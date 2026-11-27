@@ -3104,7 +3104,8 @@ module Cinch.RuntimeIr where
     name == "IO" || name == "Mut" || name == "Async" || name == "Cancel"
     || name == "Eval" || name == "Diverge" || name == "Blocking"
     || name == "STM" || name == "MVar" || name == "Channel" || name == "Foreign"
-    || name == "#kernel.STM" || name == "#kernel.MVar" || name == "#kernel.Channel"
+    || name == "Global" || name == "ThreadAffine" || name == "Fail" || name == "Reentrant"
+    || name == "#kernel.STM" || name == "#kernel.MVar" || name == "#kernel.Channel" || name == "#kernel.ForeignIO"
   ev-label-head :: UType -> Option String
   ev-label-head ty = case ty of
     UCon name kind -> Some name
@@ -11941,6 +11942,21 @@ module Cinch.RuntimeIr where
       (case args of
         CArgument at place (CArgumentsEnd end) -> eval-place-ptr definitions locals w place
         other -> unsupported w sp "refAsPtr/mutAsPtr takes one place argument")
+    else if op == "val-static-addr" then
+      (case (args, base ty) of
+        (CArgument _ (CString _ _ sname) (CArgument _ (CInt _ _ tls-str) (CArgument _ (CInt _ _ align-str) (CArgumentsEnd _))), UApp (UCon "RawPtr" _) elem) ->
+          (case pod-type-layout word-bits datas elem of
+            Some (sz, nat-al) ->
+              let req-al = (case decimal-bytes (string-to-bytes align-str) 0 0 of Some n -> n; None -> 0) in
+              let eff-sz = if sz == 0 then 1 else sz in
+              let nat-al1 = if nat-al == 0 then 1 else nat-al in
+              let eff-al = if req-al > nat-al1 then req-al else nat-al1 in
+              let tls-pfx = if tls-str == "1" && not (program-wasm (writer-program w)) then "thread_local " else "" in
+              let gsym = symbol ("cinch.static." <> sname) in
+              let gline = cat [gsym, " = internal ", tls-pfx, "global [", nat-to-string eff-sz, " x i8] zeroinitializer, align ", nat-to-string eff-al] in
+              (global w gline, gsym)
+            None -> unsupported w sp "static declaration requires a POD (non-refcounted) type")
+        other -> unsupported w sp "malformed val-static-addr")
     else if op == "val-place-load" then
       (case args of
         CArgument at place (CArgument bt (CString st sty path) (CArgumentsEnd end)) ->

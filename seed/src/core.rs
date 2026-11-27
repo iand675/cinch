@@ -1485,6 +1485,15 @@ pub struct ValueField {
     pub layout: ValueLayout,
 }
 
+/// Definition of a zero-initialized POD static or thread-local storage global.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub struct StaticDef {
+    pub symbol: String,
+    pub size: u64,
+    pub align: u64,
+    pub thread_local: bool,
+}
+
 /// Inline operations over unboxed POD value types, `FixedArray`, and stack places.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum ValOp {
@@ -1510,6 +1519,8 @@ pub enum ValOp {
     PlaceIndex { stride: u64 },
     /// Extract a native LLVM `ptr` (`Borrowed a` / `RawPtr a`) from a place-backed `Ref`/`Mut`.
     RefAsPtr,
+    /// Address of a zero-initialized POD static or thread-local global (`Program::statics[id]`).
+    StaticAddr { id: u32 },
 }
 
 impl ValOp {
@@ -1521,7 +1532,8 @@ impl ValOp {
             | ValOp::StackAlloc { .. }
             | ValOp::PlaceLoad { .. }
             | ValOp::PlaceGep { .. }
-            | ValOp::RefAsPtr => 1,
+            | ValOp::RefAsPtr
+            | ValOp::StaticAddr { .. } => 1,
             ValOp::FixedArrayGet { .. }
             | ValOp::PlaceStore { .. }
             | ValOp::PlaceIndex { .. } => 2,
@@ -1531,7 +1543,10 @@ impl ValOp {
     pub fn is_effectful(self) -> bool {
         matches!(
             self,
-            ValOp::StackAlloc { .. } | ValOp::PlaceLoad { .. } | ValOp::PlaceStore { .. }
+            ValOp::StackAlloc { .. }
+                | ValOp::PlaceLoad { .. }
+                | ValOp::PlaceStore { .. }
+                | ValOp::StaticAddr { .. }
         )
     }
 
@@ -1547,6 +1562,7 @@ impl ValOp {
             ValOp::PlaceGep { offset } => format!("cinch.val.gep.{offset}"),
             ValOp::PlaceIndex { stride } => format!("cinch.val.idx.{stride}"),
             ValOp::RefAsPtr => "cinch.val.refAsPtr".to_string(),
+            ValOp::StaticAddr { id } => format!("cinch.val.static.{id}"),
         }
     }
 }
@@ -4503,6 +4519,8 @@ pub struct Program {
     /// Recorded `Represent` fast-path specialization firings (merged into
     /// `specialization.sites` in the build manifest).
     pub repr_sites: Vec<OptSite>,
+    /// Zero-initialized POD static and thread-local storage definitions.
+    pub statics: Vec<StaticDef>,
 }
 
 /// Resolved process-wide global allocator configuration.
@@ -4571,6 +4589,7 @@ impl Program {
             global_allocator: GlobalAllocatorPlan::Default,
             repr_assumptions: Vec::new(),
             repr_sites: Vec::new(),
+            statics: Vec::new(),
         }
     }
 
@@ -4617,6 +4636,7 @@ impl Program {
             global_allocator: self.global_allocator.clone(),
             repr_assumptions: self.repr_assumptions.clone(),
             repr_sites: self.repr_sites.clone(),
+            statics: self.statics.clone(),
         }
     }
 }
@@ -10735,6 +10755,7 @@ mod tests {
             inline: Default::default(),
             value_layouts: Vec::new(),
             global_allocator: GlobalAllocatorPlan::Default,
+            statics: Vec::new(),
         };
         for reverse in [false, true] {
             if reverse { program.fns.reverse(); }
@@ -10800,6 +10821,7 @@ mod tests {
             inline: Default::default(),
             value_layouts: Vec::new(),
             global_allocator: GlobalAllocatorPlan::Default,
+            statics: Vec::new(),
         };
         share_repeated_subterms(&mut program);
         assert_eq!(program.fns.len(), 2);

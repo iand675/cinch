@@ -726,6 +726,7 @@ module Cinch.Contracts where
     DReprJustify s tgt pats pf -> patterns-references pats <> expr-references pf
     DReprSpecialize s tgt pats rhs jopt -> tgt : (patterns-references pats <> expr-references rhs <> (case jopt of Some pf -> expr-references pf; None -> []))
     DForeign s direction abi symbol name ty -> type-references ty <> (if direction == "export" then [name] else [])
+    DStatic s name ty tls align -> type-references ty
     DPrim s name ty spec-opt bodies -> type-references ty <> (case spec-opt of Some expr -> expr-references expr; None -> []) <> prim-body-references bodies
     -- A temporal contract's formulas are checked as ordinary terms over the
     -- definition's parameters (core specification section 10), so every
