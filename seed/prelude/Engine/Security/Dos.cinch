@@ -1,0 +1,2167 @@
+-- | Comprehensive, tunable, `#[no-alloc]` DoS Defense & Resource-Governance
+-- Shield (`Engine.Security.Dos`) protecting L4/L7 servers against:
+--
+--   * Slowloris (slow HTTP headers: absolute deadline, grace period, min rate,
+--     max header bytes, max header count, max request line length)
+--   * Slow POST / RUDY (slow request body: absolute deadline, min body rate,
+--     max body size)
+--   * Slow Read / Data Dribble (CVE-2019-9511: write timeout, min drain rate,
+--     continuous zero-window stall eviction)
+--   * Idle Keep-Alive & Connection Exhaustion (idle timeout, max requests per
+--     connection, global per-core connection cap)
+--   * Per-IP Connection & Request Floods + Spoofed-IP DDoS (flat 4 KiB-aligned
+--     DMA open-addressed power-of-two table keyed by SipHash-2-4 with 16-way
+--     bounded probing, IPv4 & IPv6 `/64` subnet bucketing, exact GCRA smooth
+--     rate + burst limiting with 1 timestamp / 0 timers, and O(1) stale-entry
+--     eviction so the table never fills or allocates)
+--   * HTTP/2 & HTTP/3 Protocol Floods & Compression Bombs (CVE-2023-44487
+--     RST_STREAM token bucket, control-frame token bucket, CONTINUATION frame
+--     cap, empty-frame streak cap, concurrent stream cap, HPACK/QPACK
+--     decompressed header size cap)
+--   * QUIC Initial Amplification & Handshake Flood (tracks in-flight
+--     handshakes and automatically toggles Stateless Retry at configurable
+--     utilization threshold)
+--   * WebSocket Fragmentation & Message Bombs (frame, message, fragment caps)
+--   * HashDoS (128-bit keyed SipHash-2-4 seeded via `EntropyOps`)
+--   * Adaptive Overload Shedding (503 Service Unavailable + Retry-After)
+--
+-- Memory & allocation contract:
+--   * `DosGuard` owns a single 4 KiB-aligned DMA slab allocated once at startup
+--     via `dos-guard-new` and released via `dos-guard-destroy`.
+--   * `DosPolicy` (176B), `ConnDosState` (96B), `DosTelemetry` (96B), `IpKey`
+--     (16B), and `DosVerdict` (1B) are `#[repr(C, value)]` / `#[repr(value)]`
+--     POD records.
+--   * Every hot-path guard, hash, telemetry, and HTTP/1.1 rejection writer is
+--     compile-time verified `#[no-alloc]` with 0 heap allocations and 0 atomic
+--     RC operations in steady state.
+module Engine.Security.Dos where
+
+  import Data.Bool
+  import Data.Core
+  import Data.Machine
+  import Data.Option
+  import Engine.Types
+  import Prim.Atomic
+
+  -- Connection phases (U8 wire codes + auto-niched enum)
+  export phase-idle, phase-reading-head, phase-reading-body, phase-writing-resp
+  export ConnPhase, PhaseIdle, PhaseReadingHead, PhaseReadingBody, PhaseWritingResp
+  export conn-phase-to-u8, conn-phase-from-u8, conn-phase-eq
+
+  -- DoS Verdicts (1-byte #[repr(value)] POD + U8 codes + auto-niched enum)
+  export dos-code-allow, dos-code-reject408, dos-code-reject413
+  export dos-code-reject429, dos-code-reject431, dos-code-reject503
+  export dos-code-close-immediate, dos-code-close-after-resp
+  export dos-code-goaway-enhance-your-calm
+  export DosVerdict, dos-allow, dos-reject408, dos-reject413
+  export dos-reject429, dos-reject431, dos-reject503
+  export dos-close-immediate, dos-close-after-resp, dos-goaway-enhance-your-calm
+  export DosVerdictKind, DosAllow, DosReject408, DosReject413
+  export DosReject429, DosReject431, DosReject503
+  export DosCloseImmediate, DosCloseAfterResp, DosGoAwayEnhanceYourCalm
+  export dos-verdict-eq, dos-verdict-is-allow, dos-verdict-http-status
+  export dos-verdict-to-kind, dos-verdict-from-kind
+
+  -- IP keys (IPv4 & IPv6 /64) & HashDoS-resistant keyed SipHash-2-4
+  export IpKey, dos-ip-v4, dos-ip-v6-slash64, dos-ip-eq
+  export dos-keyed-hash-u64, dos-ip-bucket-index
+
+  -- Tunable Policy POD (`DosPolicy`, 176B), Presets, and Functional Builders
+  export DosPolicy
+  export dos-policy-default, dos-policy-strict, dos-policy-permissive
+  export dos-with-header-timeout, dos-with-min-header-rate
+  export dos-with-body-timeout, dos-with-min-body-rate
+  export dos-with-write-timeout, dos-with-min-write-rate
+  export dos-with-idle-timeout, dos-with-max-conns, dos-with-per-ip-limits
+  export dos-with-h2-budgets, dos-with-h3-quic-limits, dos-with-ws-limits
+  export dos-with-overload-shed, dos-with-hash-seed, dos-seed-from-entropy
+
+  -- Per-Connection 96B POD State & DMA Accessors
+  export ConnDosState, conn-dos-state-stride
+  export conn-dos-state-empty, conn-dos-state-init
+  export conn-dos-store-dma, conn-dos-load-dma, conn-dos-init-dma
+  export dos-conn-enter-idle, dos-conn-enter-reading-head
+  export dos-conn-enter-reading-body, dos-conn-enter-writing-resp
+
+  -- Per-Core Telemetry 96B POD
+  export DosTelemetry, dos-telemetry-zero
+
+  -- Flat DMA Per-Core `DosGuard` Lifecycle & Policy Controls
+  export DosGuard, dos-guard-empty, dos-guard-valid
+  export dos-guard-new, dos-guard-destroy
+  export dos-guard-policy, dos-guard-set-policy
+  export dos-guard-table-cap, dos-guard-active-conns, dos-guard-quic-in-flight
+  export dos-telemetry-snapshot
+
+  -- O(1) #[no-alloc] DoS Enforcement Entry Points
+  export dos-on-accept, dos-on-close
+  export dos-on-header-bytes, dos-check-tick
+  export dos-on-body-bytes
+  export dos-on-write-progress, dos-on-zero-window
+  export dos-on-request-start
+  export dos-on-h2-reset, dos-on-h2-ctrl, dos-on-h2-continuation
+  export dos-on-h2-empty-frame, dos-on-decompressed-headers
+  export dos-check-h2-concurrent-streams
+  export dos-on-quic-initial, dos-on-quic-handshake-done
+  export dos-should-require-quic-retry
+  export dos-on-ws-fragment
+
+  -- Zero-alloc HTTP/1.1 Rejection Response DMA Writer
+  export dos-write-rejection-http1-dma
+
+  -- =========================================================================
+  -- 0. Internal #[no-alloc] Boolean, Bit & DMA Helpers
+  -- =========================================================================
+
+  #[inline(always)] #[no-alloc] b-true :: Bool
+  b-true = eq-u32 0 0
+
+  #[inline(always)] #[no-alloc] b-false :: Bool
+  b-false = eq-u32 0 1
+
+  #[inline(always)] #[no-alloc] b-not :: Bool -> Bool
+  b-not x = if x then b-false else b-true
+
+  #[inline(always)] #[no-alloc] both :: Bool -> Bool -> Bool
+  both a b = if a then b else b-false
+
+  #[inline(always)] #[no-alloc] either :: Bool -> Bool -> Bool
+  either a b = if a then b-true else b
+
+  #[inline(always)] #[no-alloc] addr-at :: U64 -> U64 -> I64
+  addr-at base off = wrapping-u64-to-i64 (wrapping-add-u64 base off)
+
+  #[inline(always)] #[no-alloc] slot-none :: U32
+  slot-none = 4294967295
+
+  #[inline(always)] #[no-alloc] ns-per-sec :: U64
+  ns-per-sec = 1000000000
+
+  #[inline(always)] #[no-alloc] saturating-add-u32 :: U32 -> U32 -> U32
+  saturating-add-u32 a b =
+    let s = wrapping-add-u32 a b in
+    if lt-u32 s a then 4294967295 else s
+
+  #[inline(always)] #[no-alloc] min-u32 :: U32 -> U32 -> U32
+  min-u32 a b = if lt-u32 a b then a else b
+
+  #[inline(always)] #[no-alloc] max-u64 :: U64 -> U64 -> U64
+  max-u64 a b = if gt-u64 a b then a else b
+
+  #[inline(always)] #[no-alloc] store-u16-raw :: I64 -> U16 ->{MVar} Unit
+  store-u16-raw addr v =
+    let _0 = raw-store-u8 addr (wrapping-u16-to-u8 v) in
+    raw-store-u8 (wrapping-add-i64 addr 1) (wrapping-u16-to-u8 (wrapping-shr-u16 v 8))
+
+  #[inline(always)] #[no-alloc] load-u16-raw :: I64 ->{MVar} U16
+  load-u16-raw addr =
+    let lo = u8-to-u16 (raw-load-u8 addr) in
+    let hi = u8-to-u16 (raw-load-u8 (wrapping-add-i64 addr 1)) in
+    bit-or-u16 lo (wrapping-shl-u16 hi 8)
+
+  #[inline(always)] #[no-alloc] pack-le4 :: U8 -> U8 -> U8 -> U8 -> U32
+  pack-le4 c0 c1 c2 c3 =
+    bit-or-u32
+      (bit-or-u32 (u8-to-u32 c0) (wrapping-shl-u32 (u8-to-u32 c1) 8))
+      (bit-or-u32 (wrapping-shl-u32 (u8-to-u32 c2) 16) (wrapping-shl-u32 (u8-to-u32 c3) 24))
+
+  #[inline(always)] #[no-alloc] pack-le8 :: U8 -> U8 -> U8 -> U8 -> U8 -> U8 -> U8 -> U8 -> U64
+  pack-le8 c0 c1 c2 c3 c4 c5 c6 c7 =
+    let lo = u32-to-u64 (pack-le4 c0 c1 c2 c3) in
+    let hi = u32-to-u64 (pack-le4 c4 c5 c6 c7) in
+    bit-or-u64 lo (wrapping-shl-u64 hi 32)
+
+  #[inline(always)] #[no-alloc] put1 :: I64 -> U32 -> U8 ->{MVar} U32
+  put1 base pos b0 =
+    let _ = raw-store-u8 (wrapping-add-i64 base (u32-to-i64 pos)) b0 in
+    wrapping-add-u32 pos 1
+
+  #[inline(always)] #[no-alloc] put2 :: I64 -> U32 -> U8 -> U8 ->{MVar} U32
+  put2 base pos b0 b1 =
+    let p1 = put1 base pos b0 in
+    put1 base p1 b1
+
+  #[inline(always)] #[no-alloc] put4 :: I64 -> U32 -> U8 -> U8 -> U8 -> U8 ->{MVar} U32
+  put4 base pos b0 b1 b2 b3 =
+    let _ = raw-store-u32 (wrapping-add-i64 base (u32-to-i64 pos)) (pack-le4 b0 b1 b2 b3) in
+    wrapping-add-u32 pos 4
+
+  #[inline(always)] #[no-alloc] put8 :: I64 -> U32 -> U8 -> U8 -> U8 -> U8 -> U8 -> U8 -> U8 -> U8 ->{MVar} U32
+  put8 base pos b0 b1 b2 b3 b4 b5 b6 b7 =
+    let _ = raw-store-u64 (wrapping-add-i64 base (u32-to-i64 pos)) (pack-le8 b0 b1 b2 b3 b4 b5 b6 b7) in
+    wrapping-add-u32 pos 8
+
+  #[inline(always)] #[no-alloc]
+  safe-div-u64 :: U64 -> U64 -> U64
+  safe-div-u64 a d = if d /= 0 then div-u64 a d else 0
+
+  -- Overflow-safe rate check: returns True iff `bytes / elapsed_sec < min_bps`.
+  #[inline(always)] #[no-alloc]
+  rate-below-min :: U64 -> U64 -> U32 -> Bool
+  rate-below-min bytes elapsed-ns min-bps =
+    if either (eq-u32 min-bps 0) (eq-u64 elapsed-ns 0) then b-false
+    else
+      let sec = div-u64 elapsed-ns 1000000000 in
+      let rem-ns = rem-u64 elapsed-ns 1000000000 in
+      let rate64 = u32-to-u64 min-bps in
+      let req-whole = if gt-u64 sec 1000000000 then (18446744073709551615 :: U64) else wrapping-mul-u64 sec rate64 in
+      let req-frac = div-u64 (wrapping-mul-u64 rem-ns rate64) 1000000000 in
+      let required = saturating-add-u64 req-whole req-frac in
+      lt-u64 bytes required
+
+  -- Overflow-safe token-bucket refill calculation:
+  -- returns `(elapsed_ns * rate_per_sec) / 1_000_000_000` saturated to `U32`.
+  #[inline(always)] #[no-alloc]
+  calc-refill-tokens :: U64 -> U32 -> U32
+  calc-refill-tokens elapsed-ns rate-per-sec =
+    if either (eq-u32 rate-per-sec 0) (eq-u64 elapsed-ns 0) then 0
+    else
+      let sec = div-u64 elapsed-ns 1000000000 in
+      let rem-ns = rem-u64 elapsed-ns 1000000000 in
+      let r64 = u32-to-u64 rate-per-sec in
+      if gt-u64 sec 1000000 then 4294967295
+      else
+        let whole = wrapping-mul-u64 sec r64 in
+        let frac = div-u64 (wrapping-mul-u64 rem-ns r64) 1000000000 in
+        let tot = saturating-add-u64 whole frac in
+        if gt-u64 tot 4294967295 then 4294967295 else wrapping-u64-to-u32 tot
+
+  -- =========================================================================
+  -- 1. Connection Phases & Verdicts
+  -- =========================================================================
+
+  #[inline(always)] #[no-alloc] phase-idle :: U8
+  phase-idle = 0
+  #[inline(always)] #[no-alloc] phase-reading-head :: U8
+  phase-reading-head = 1
+  #[inline(always)] #[no-alloc] phase-reading-body :: U8
+  phase-reading-body = 2
+  #[inline(always)] #[no-alloc] phase-writing-resp :: U8
+  phase-writing-resp = 3
+
+  data ConnPhase where
+    PhaseIdle :: ConnPhase
+    PhaseReadingHead :: ConnPhase
+    PhaseReadingBody :: ConnPhase
+    PhaseWritingResp :: ConnPhase
+
+  #[no-alloc]
+  conn-phase-to-u8 :: ConnPhase -> U8
+  conn-phase-to-u8 p = case p of
+    PhaseIdle -> 0
+    PhaseReadingHead -> 1
+    PhaseReadingBody -> 2
+    PhaseWritingResp -> 3
+
+  conn-phase-from-u8 :: U8 -> ConnPhase
+  conn-phase-from-u8 c =
+    if eq-u8 c 0 then PhaseIdle
+    else if eq-u8 c 1 then PhaseReadingHead
+    else if eq-u8 c 2 then PhaseReadingBody
+    else PhaseWritingResp
+
+  #[inline(always)] #[no-alloc]
+  conn-phase-eq :: ConnPhase -> ConnPhase -> Bool
+  conn-phase-eq a b = eq-u8 (conn-phase-to-u8 a) (conn-phase-to-u8 b)
+
+  #[inline(always)] #[no-alloc] dos-code-allow :: U8
+  dos-code-allow = 0
+  #[inline(always)] #[no-alloc] dos-code-reject408 :: U8
+  dos-code-reject408 = 1
+  #[inline(always)] #[no-alloc] dos-code-reject413 :: U8
+  dos-code-reject413 = 2
+  #[inline(always)] #[no-alloc] dos-code-reject429 :: U8
+  dos-code-reject429 = 3
+  #[inline(always)] #[no-alloc] dos-code-reject431 :: U8
+  dos-code-reject431 = 4
+  #[inline(always)] #[no-alloc] dos-code-reject503 :: U8
+  dos-code-reject503 = 5
+  #[inline(always)] #[no-alloc] dos-code-close-immediate :: U8
+  dos-code-close-immediate = 6
+  #[inline(always)] #[no-alloc] dos-code-close-after-resp :: U8
+  dos-code-close-after-resp = 7
+  #[inline(always)] #[no-alloc] dos-code-goaway-enhance-your-calm :: U8
+  dos-code-goaway-enhance-your-calm = 8
+
+  -- | 1-byte `#[repr(value)]` POD DoS verdict constructible inside `#[no-alloc]`.
+  #[repr(value)]
+  record DosVerdict where
+    dos-verdict-code :: U8
+
+  #[inline(always)] #[no-alloc] dos-allow :: Unit -> DosVerdict
+  dos-allow _ = DosVerdict dos-code-allow
+  #[inline(always)] #[no-alloc] dos-reject408 :: Unit -> DosVerdict
+  dos-reject408 _ = DosVerdict dos-code-reject408
+  #[inline(always)] #[no-alloc] dos-reject413 :: Unit -> DosVerdict
+  dos-reject413 _ = DosVerdict dos-code-reject413
+  #[inline(always)] #[no-alloc] dos-reject429 :: Unit -> DosVerdict
+  dos-reject429 _ = DosVerdict dos-code-reject429
+  #[inline(always)] #[no-alloc] dos-reject431 :: Unit -> DosVerdict
+  dos-reject431 _ = DosVerdict dos-code-reject431
+  #[inline(always)] #[no-alloc] dos-reject503 :: Unit -> DosVerdict
+  dos-reject503 _ = DosVerdict dos-code-reject503
+  #[inline(always)] #[no-alloc] dos-close-immediate :: Unit -> DosVerdict
+  dos-close-immediate _ = DosVerdict dos-code-close-immediate
+  #[inline(always)] #[no-alloc] dos-close-after-resp :: Unit -> DosVerdict
+  dos-close-after-resp _ = DosVerdict dos-code-close-after-resp
+  #[inline(always)] #[no-alloc] dos-goaway-enhance-your-calm :: Unit -> DosVerdict
+  dos-goaway-enhance-your-calm _ = DosVerdict dos-code-goaway-enhance-your-calm
+
+  -- | Auto-niched pattern-matchable DoS verdict enum.
+  data DosVerdictKind where
+    DosAllow :: DosVerdictKind
+    DosReject408 :: DosVerdictKind
+    DosReject413 :: DosVerdictKind
+    DosReject429 :: DosVerdictKind
+    DosReject431 :: DosVerdictKind
+    DosReject503 :: DosVerdictKind
+    DosCloseImmediate :: DosVerdictKind
+    DosCloseAfterResp :: DosVerdictKind
+    DosGoAwayEnhanceYourCalm :: DosVerdictKind
+
+  #[inline(always)] #[no-alloc]
+  dos-verdict-eq :: DosVerdict -> DosVerdict -> Bool
+  dos-verdict-eq a b = eq-u8 a.dos-verdict-code b.dos-verdict-code
+
+  #[inline(always)] #[no-alloc]
+  dos-verdict-is-allow :: DosVerdict -> Bool
+  dos-verdict-is-allow v = eq-u8 v.dos-verdict-code dos-code-allow
+
+  #[inline(always)] #[no-alloc]
+  dos-verdict-http-status :: DosVerdict -> U16
+  dos-verdict-http-status v =
+    let c = v.dos-verdict-code in
+    if eq-u8 c dos-code-reject408 then 408
+    else if eq-u8 c dos-code-reject413 then 413
+    else if eq-u8 c dos-code-reject429 then 429
+    else if eq-u8 c dos-code-reject431 then 431
+    else if eq-u8 c dos-code-reject503 then 503
+    else 0
+
+  dos-verdict-to-kind :: DosVerdict -> DosVerdictKind
+  dos-verdict-to-kind v =
+    let c = v.dos-verdict-code in
+    if eq-u8 c dos-code-allow then DosAllow
+    else if eq-u8 c dos-code-reject408 then DosReject408
+    else if eq-u8 c dos-code-reject413 then DosReject413
+    else if eq-u8 c dos-code-reject429 then DosReject429
+    else if eq-u8 c dos-code-reject431 then DosReject431
+    else if eq-u8 c dos-code-reject503 then DosReject503
+    else if eq-u8 c dos-code-close-immediate then DosCloseImmediate
+    else if eq-u8 c dos-code-close-after-resp then DosCloseAfterResp
+    else DosGoAwayEnhanceYourCalm
+
+  #[no-alloc]
+  dos-verdict-from-kind :: DosVerdictKind -> DosVerdict
+  dos-verdict-from-kind k = case k of
+    DosAllow -> DosVerdict dos-code-allow
+    DosReject408 -> DosVerdict dos-code-reject408
+    DosReject413 -> DosVerdict dos-code-reject413
+    DosReject429 -> DosVerdict dos-code-reject429
+    DosReject431 -> DosVerdict dos-code-reject431
+    DosReject503 -> DosVerdict dos-code-reject503
+    DosCloseImmediate -> DosVerdict dos-code-close-immediate
+    DosCloseAfterResp -> DosVerdict dos-code-close-after-resp
+    DosGoAwayEnhanceYourCalm -> DosVerdict dos-code-goaway-enhance-your-calm
+
+  -- =========================================================================
+  -- 2. IPv4 / IPv6 `/64` Keys & Keyed SipHash-2-4 (HashDoS Defense)
+  -- =========================================================================
+
+  -- | 16-byte POD IP identity supporting both IPv4 (IPv4-mapped `::ffff:a.b.c.d`)
+  -- and IPv6 `/64` subnets (interface identifier zeroed to defeat address rotation).
+  #[repr(C, value)]
+  record IpKey where
+    ip-hi :: U64
+    ip-lo :: U64
+
+  #[inline(always)] #[no-alloc]
+  dos-ip-v4 :: U32 -> IpKey
+  dos-ip-v4 ipv4 = IpKey 0 (bit-or-u64 0x0000FFFF00000000 (u32-to-u64 ipv4))
+
+  #[inline(always)] #[no-alloc]
+  dos-ip-v6-slash64 :: U64 -> IpKey
+  dos-ip-v6-slash64 prefix64 = IpKey prefix64 0
+
+  #[inline(always)] #[no-alloc]
+  dos-ip-eq :: IpKey -> IpKey -> Bool
+  dos-ip-eq a b = both (eq-u64 a.ip-hi b.ip-hi) (eq-u64 a.ip-lo b.ip-lo)
+
+  #[repr(C, value)]
+  record SipState where
+    sip-v0 :: U64
+    sip-v1 :: U64
+    sip-v2 :: U64
+    sip-v3 :: U64
+
+  #[inline(always)] #[no-alloc]
+  rotl-u64 :: U64 -> U32 -> U64
+  rotl-u64 x r =
+    bit-or-u64 (wrapping-shl-u64 x r) (wrapping-shr-u64 x (wrapping-sub-u32 64 r))
+
+  #[inline(always)] #[no-alloc]
+  sip-round :: SipState -> SipState
+  sip-round s =
+    let v0a = wrapping-add-u64 s.sip-v0 s.sip-v1 in
+    let v1a = bit-xor-u64 (rotl-u64 s.sip-v1 13) v0a in
+    let v0b = rotl-u64 v0a 32 in
+    let v2a = wrapping-add-u64 s.sip-v2 s.sip-v3 in
+    let v3a = bit-xor-u64 (rotl-u64 s.sip-v3 16) v2a in
+    let v0c = wrapping-add-u64 v0b v3a in
+    let v3b = bit-xor-u64 (rotl-u64 v3a 21) v0c in
+    let v2b = wrapping-add-u64 v2a v1a in
+    let v1b = bit-xor-u64 (rotl-u64 v1a 17) v2b in
+    let v2c = rotl-u64 v2b 32 in
+    SipState v0c v1b v2c v3b
+
+  -- | Keyed 128-bit SipHash-2-4 over `(ip-hi, ip-lo)` with per-startup secret
+  -- `(seed-lo, seed-hi)` for HashDoS-resistant bucket placement (`#[no-alloc]`).
+  #[no-alloc]
+  dos-keyed-hash-u64 :: U64 -> U64 -> U64 -> U64 -> U64
+  dos-keyed-hash-u64 seed-lo seed-hi ip-hi ip-lo =
+    let s0 = (SipState
+      (bit-xor-u64 seed-lo 0x736f6d6570736575)
+      (bit-xor-u64 seed-hi 0x646f72616e646f6d)
+      (bit-xor-u64 seed-lo 0x6c7967656e657261)
+      (bit-xor-u64 seed-hi 0x7465646279746573)) in
+    -- Absorb word 0: ip-hi
+    let a0 = SipState s0.sip-v0 s0.sip-v1 s0.sip-v2 (bit-xor-u64 s0.sip-v3 ip-hi) in
+    let a1 = sip-round (sip-round a0) in
+    let a2 = SipState (bit-xor-u64 a1.sip-v0 ip-hi) a1.sip-v1 a1.sip-v2 a1.sip-v3 in
+    -- Absorb word 1: ip-lo
+    let b0 = SipState a2.sip-v0 a2.sip-v1 a2.sip-v2 (bit-xor-u64 a2.sip-v3 ip-lo) in
+    let b1 = sip-round (sip-round b0) in
+    let b2 = SipState (bit-xor-u64 b1.sip-v0 ip-lo) b1.sip-v1 b1.sip-v2 b1.sip-v3 in
+    -- Absorb length tag (16 bytes << 56)
+    let m2 = 0x1000000000000000 in
+    let c0 = SipState b2.sip-v0 b2.sip-v1 b2.sip-v2 (bit-xor-u64 b2.sip-v3 m2) in
+    let c1 = sip-round (sip-round c0) in
+    let c2 = SipState (bit-xor-u64 c1.sip-v0 m2) c1.sip-v1 (bit-xor-u64 c1.sip-v2 0xff) c1.sip-v3 in
+    -- 4 finalization rounds
+    let f = sip-round (sip-round (sip-round (sip-round c2))) in
+    bit-xor-u64 (bit-xor-u64 f.sip-v0 f.sip-v1) (bit-xor-u64 f.sip-v2 f.sip-v3)
+
+  -- | Compute the home bucket index `[0, table-cap)` for `ip` under `pol`'s hash seed.
+  #[inline(always)] #[no-alloc]
+  dos-ip-bucket-index :: DosPolicy -> IpKey -> U32 -> U32
+  dos-ip-bucket-index pol ip table-mask =
+    let h = dos-keyed-hash-u64 pol.pol-hash-seed-lo pol.pol-hash-seed-hi ip.ip-hi ip.ip-lo in
+    bit-and-u32 (wrapping-u64-to-u32 h) table-mask
+
+  -- =========================================================================
+  -- 3. Tunable `DosPolicy` (176B POD), Presets & Functional Builders
+  -- =========================================================================
+
+  -- | Complete DoS defense & resource-governance policy (176-byte C-layout POD).
+  -- All 9 `U64` fields precede all 26 `U32` fields for exact 8-byte alignment
+  -- and zero internal padding.
+  #[repr(C, value)]
+  record DosPolicy where
+    -- 8-byte fields (offsets 0..71)
+    pol-header-timeout-ns :: U64
+    pol-header-grace-ns :: U64
+    pol-body-timeout-ns :: U64
+    pol-max-body-bytes :: U64
+    pol-write-timeout-ns :: U64
+    pol-max-zero-window-ns :: U64
+    pol-idle-keepalive-timeout-ns :: U64
+    pol-hash-seed-lo :: U64
+    pol-hash-seed-hi :: U64
+    -- 4-byte fields (offsets 72..175)
+    pol-min-header-rate-bps :: U32
+    pol-max-header-bytes :: U32
+    pol-max-header-count :: U32
+    pol-max-request-line-bytes :: U32
+    pol-min-body-rate-bps :: U32
+    pol-min-write-rate-bps :: U32
+    pol-max-requests-per-conn :: U32
+    pol-max-conns-per-core :: U32
+    pol-max-conns-per-ip :: U32
+    pol-per-ip-conn-rate-per-sec :: U32
+    pol-per-ip-conn-burst :: U32
+    pol-per-ip-req-rate-per-sec :: U32
+    pol-per-ip-req-burst :: U32
+    pol-h2-max-resets-per-sec :: U32
+    pol-h2-reset-burst :: U32
+    pol-h2-max-continuations :: U32
+    pol-h2-max-ctrl-frames-per-sec :: U32
+    pol-h2-max-empty-frames :: U32
+    pol-h2-max-concurrent-streams :: U32
+    pol-max-decompressed-header-bytes :: U32
+    pol-quic-retry-threshold-pct :: U32
+    pol-quic-max-handshakes-in-flight :: U32
+    pol-ws-max-frame-bytes :: U32
+    pol-ws-max-message-bytes :: U32
+    pol-ws-max-fragments :: U32
+    pol-shed-load-threshold-pct :: U32
+
+  -- | Balanced production DoS defense preset (10s header, 2s grace, 256 B/s,
+  -- 16 KiB headers, 30s body, 15s write, 5s zero-window, 60s idle, 8192/core,
+  -- 256/IP, 100 conn/s, 1000 req/s, 50 H2 RST/s, 50% QUIC Retry, 90% shed).
+  #[no-alloc]
+  dos-policy-default :: Unit -> DosPolicy
+  dos-policy-default _ =
+    DosPolicy
+      10000000000    -- header_timeout_ns (10s)
+      2000000000     -- header_grace_ns (2s)
+      30000000000    -- body_timeout_ns (30s)
+      10485760       -- max_body_bytes (10 MiB)
+      15000000000    -- write_timeout_ns (15s)
+      5000000000     -- max_zero_window_ns (5s)
+      60000000000    -- idle_keepalive_timeout_ns (60s)
+      0x243F6A8885A308D3 -- hash_seed_lo
+      0x13198A2E03707344 -- hash_seed_hi
+      256            -- min_header_rate_bps
+      16384          -- max_header_bytes (16 KiB)
+      64             -- max_header_count
+      8192           -- max_request_line_bytes (8 KiB)
+      1024           -- min_body_rate_bps
+      1024           -- min_write_rate_bps
+      10000          -- max_requests_per_conn
+      8192           -- max_conns_per_core
+      256            -- max_conns_per_ip
+      100            -- per_ip_conn_rate_per_sec
+      200            -- per_ip_conn_burst
+      1000           -- per_ip_req_rate_per_sec
+      2000           -- per_ip_req_burst
+      50             -- h2_max_resets_per_sec
+      100            -- h2_reset_burst
+      16             -- h2_max_continuations
+      200            -- h2_max_ctrl_frames_per_sec
+      8              -- h2_max_empty_frames
+      128            -- h2_max_concurrent_streams
+      32768          -- max_decompressed_header_bytes (32 KiB)
+      50             -- quic_retry_threshold_pct (50%)
+      512            -- quic_max_handshakes_in_flight
+      65536          -- ws_max_frame_bytes (64 KiB)
+      1048576        -- ws_max_message_bytes (1 MiB)
+      64             -- ws_max_fragments
+      90             -- shed_load_threshold_pct (90%)
+
+  -- | Hardened high-hostility DoS defense preset (3s header, 1s grace, 1024 B/s,
+  -- 8 KiB headers, 10s body, 5s write, 2s zero-window, 15s idle, 2048/core,
+  -- 32/IP, 20 conn/s, 100 req/s, 10 H2 RST/s, 20% QUIC Retry, 80% shed).
+  #[no-alloc]
+  dos-policy-strict :: Unit -> DosPolicy
+  dos-policy-strict _ =
+    DosPolicy
+      3000000000     -- header_timeout_ns (3s)
+      1000000000     -- header_grace_ns (1s)
+      10000000000    -- body_timeout_ns (10s)
+      1048576        -- max_body_bytes (1 MiB)
+      5000000000     -- write_timeout_ns (5s)
+      2000000000     -- max_zero_window_ns (2s)
+      15000000000    -- idle_keepalive_timeout_ns (15s)
+      0xA4093822299F31D0 -- hash_seed_lo
+      0x082EFA98EC4E6C89 -- hash_seed_hi
+      1024           -- min_header_rate_bps
+      8192           -- max_header_bytes (8 KiB)
+      32             -- max_header_count
+      4096           -- max_request_line_bytes (4 KiB)
+      4096           -- min_body_rate_bps
+      4096           -- min_write_rate_bps
+      1000           -- max_requests_per_conn
+      2048           -- max_conns_per_core
+      32             -- max_conns_per_ip
+      20             -- per_ip_conn_rate_per_sec
+      40             -- per_ip_conn_burst
+      100            -- per_ip_req_rate_per_sec
+      200            -- per_ip_req_burst
+      10             -- h2_max_resets_per_sec
+      20             -- h2_reset_burst
+      6              -- h2_max_continuations
+      60             -- h2_max_ctrl_frames_per_sec
+      3              -- h2_max_empty_frames
+      64             -- h2_max_concurrent_streams
+      16384          -- max_decompressed_header_bytes (16 KiB)
+      20             -- quic_retry_threshold_pct (20%)
+      128            -- quic_max_handshakes_in_flight
+      16384          -- ws_max_frame_bytes (16 KiB)
+      262144         -- ws_max_message_bytes (256 KiB)
+      16             -- ws_max_fragments
+      80             -- shed_load_threshold_pct (80%)
+
+  -- | Permissive internal/trusted-mesh preset (generous limits while keeping
+  -- hard upper safety rails against runaway memory or infinite stalls).
+  #[no-alloc]
+  dos-policy-permissive :: Unit -> DosPolicy
+  dos-policy-permissive _ =
+    DosPolicy
+      30000000000    -- header_timeout_ns (30s)
+      5000000000     -- header_grace_ns (5s)
+      120000000000   -- body_timeout_ns (120s)
+      104857600      -- max_body_bytes (100 MiB)
+      60000000000    -- write_timeout_ns (60s)
+      15000000000    -- max_zero_window_ns (15s)
+      300000000000   -- idle_keepalive_timeout_ns (300s)
+      0x452821E638D01377 -- hash_seed_lo
+      0xBE5466CF34E90C6C -- hash_seed_hi
+      64             -- min_header_rate_bps
+      65536          -- max_header_bytes (64 KiB)
+      128            -- max_header_count
+      16384          -- max_request_line_bytes (16 KiB)
+      128            -- min_body_rate_bps
+      128            -- min_write_rate_bps
+      100000         -- max_requests_per_conn
+      32768          -- max_conns_per_core
+      2048           -- max_conns_per_ip
+      1000           -- per_ip_conn_rate_per_sec
+      2000           -- per_ip_conn_burst
+      10000          -- per_ip_req_rate_per_sec
+      20000          -- per_ip_req_burst
+      200            -- h2_max_resets_per_sec
+      400            -- h2_reset_burst
+      64             -- h2_max_continuations
+      1000           -- h2_max_ctrl_frames_per_sec
+      32             -- h2_max_empty_frames
+      512            -- h2_max_concurrent_streams
+      131072         -- max_decompressed_header_bytes (128 KiB)
+      80             -- quic_retry_threshold_pct (80%)
+      2048           -- quic_max_handshakes_in_flight
+      1048576        -- ws_max_frame_bytes (1 MiB)
+      16777216       -- ws_max_message_bytes (16 MiB)
+      256            -- ws_max_fragments
+      98             -- shed_load_threshold_pct (98%)
+
+  -- Functional builder setters (`#[no-alloc]`)
+
+  #[no-alloc]
+  dos-with-header-timeout :: U64 -> U64 -> DosPolicy -> DosPolicy
+  dos-with-header-timeout timeout-ns grace-ns p =
+    DosPolicy
+      timeout-ns grace-ns p.pol-body-timeout-ns p.pol-max-body-bytes
+      p.pol-write-timeout-ns p.pol-max-zero-window-ns p.pol-idle-keepalive-timeout-ns
+      p.pol-hash-seed-lo p.pol-hash-seed-hi
+      p.pol-min-header-rate-bps p.pol-max-header-bytes p.pol-max-header-count
+      p.pol-max-request-line-bytes p.pol-min-body-rate-bps p.pol-min-write-rate-bps
+      p.pol-max-requests-per-conn p.pol-max-conns-per-core p.pol-max-conns-per-ip
+      p.pol-per-ip-conn-rate-per-sec p.pol-per-ip-conn-burst
+      p.pol-per-ip-req-rate-per-sec p.pol-per-ip-req-burst
+      p.pol-h2-max-resets-per-sec p.pol-h2-reset-burst p.pol-h2-max-continuations
+      p.pol-h2-max-ctrl-frames-per-sec p.pol-h2-max-empty-frames
+      p.pol-h2-max-concurrent-streams p.pol-max-decompressed-header-bytes
+      p.pol-quic-retry-threshold-pct p.pol-quic-max-handshakes-in-flight
+      p.pol-ws-max-frame-bytes p.pol-ws-max-message-bytes p.pol-ws-max-fragments
+      p.pol-shed-load-threshold-pct
+
+  #[no-alloc]
+  dos-with-min-header-rate :: U32 -> U32 -> U32 -> U32 -> DosPolicy -> DosPolicy
+  dos-with-min-header-rate min-bps max-bytes max-count max-req-line p =
+    DosPolicy
+      p.pol-header-timeout-ns p.pol-header-grace-ns p.pol-body-timeout-ns p.pol-max-body-bytes
+      p.pol-write-timeout-ns p.pol-max-zero-window-ns p.pol-idle-keepalive-timeout-ns
+      p.pol-hash-seed-lo p.pol-hash-seed-hi
+      min-bps max-bytes max-count max-req-line
+      p.pol-min-body-rate-bps p.pol-min-write-rate-bps
+      p.pol-max-requests-per-conn p.pol-max-conns-per-core p.pol-max-conns-per-ip
+      p.pol-per-ip-conn-rate-per-sec p.pol-per-ip-conn-burst
+      p.pol-per-ip-req-rate-per-sec p.pol-per-ip-req-burst
+      p.pol-h2-max-resets-per-sec p.pol-h2-reset-burst p.pol-h2-max-continuations
+      p.pol-h2-max-ctrl-frames-per-sec p.pol-h2-max-empty-frames
+      p.pol-h2-max-concurrent-streams p.pol-max-decompressed-header-bytes
+      p.pol-quic-retry-threshold-pct p.pol-quic-max-handshakes-in-flight
+      p.pol-ws-max-frame-bytes p.pol-ws-max-message-bytes p.pol-ws-max-fragments
+      p.pol-shed-load-threshold-pct
+
+  #[no-alloc]
+  dos-with-body-timeout :: U64 -> U64 -> DosPolicy -> DosPolicy
+  dos-with-body-timeout timeout-ns max-body p =
+    DosPolicy
+      p.pol-header-timeout-ns p.pol-header-grace-ns timeout-ns max-body
+      p.pol-write-timeout-ns p.pol-max-zero-window-ns p.pol-idle-keepalive-timeout-ns
+      p.pol-hash-seed-lo p.pol-hash-seed-hi
+      p.pol-min-header-rate-bps p.pol-max-header-bytes p.pol-max-header-count
+      p.pol-max-request-line-bytes p.pol-min-body-rate-bps p.pol-min-write-rate-bps
+      p.pol-max-requests-per-conn p.pol-max-conns-per-core p.pol-max-conns-per-ip
+      p.pol-per-ip-conn-rate-per-sec p.pol-per-ip-conn-burst
+      p.pol-per-ip-req-rate-per-sec p.pol-per-ip-req-burst
+      p.pol-h2-max-resets-per-sec p.pol-h2-reset-burst p.pol-h2-max-continuations
+      p.pol-h2-max-ctrl-frames-per-sec p.pol-h2-max-empty-frames
+      p.pol-h2-max-concurrent-streams p.pol-max-decompressed-header-bytes
+      p.pol-quic-retry-threshold-pct p.pol-quic-max-handshakes-in-flight
+      p.pol-ws-max-frame-bytes p.pol-ws-max-message-bytes p.pol-ws-max-fragments
+      p.pol-shed-load-threshold-pct
+
+  #[no-alloc]
+  dos-with-min-body-rate :: U32 -> DosPolicy -> DosPolicy
+  dos-with-min-body-rate min-bps p =
+    DosPolicy
+      p.pol-header-timeout-ns p.pol-header-grace-ns p.pol-body-timeout-ns p.pol-max-body-bytes
+      p.pol-write-timeout-ns p.pol-max-zero-window-ns p.pol-idle-keepalive-timeout-ns
+      p.pol-hash-seed-lo p.pol-hash-seed-hi
+      p.pol-min-header-rate-bps p.pol-max-header-bytes p.pol-max-header-count
+      p.pol-max-request-line-bytes min-bps p.pol-min-write-rate-bps
+      p.pol-max-requests-per-conn p.pol-max-conns-per-core p.pol-max-conns-per-ip
+      p.pol-per-ip-conn-rate-per-sec p.pol-per-ip-conn-burst
+      p.pol-per-ip-req-rate-per-sec p.pol-per-ip-req-burst
+      p.pol-h2-max-resets-per-sec p.pol-h2-reset-burst p.pol-h2-max-continuations
+      p.pol-h2-max-ctrl-frames-per-sec p.pol-h2-max-empty-frames
+      p.pol-h2-max-concurrent-streams p.pol-max-decompressed-header-bytes
+      p.pol-quic-retry-threshold-pct p.pol-quic-max-handshakes-in-flight
+      p.pol-ws-max-frame-bytes p.pol-ws-max-message-bytes p.pol-ws-max-fragments
+      p.pol-shed-load-threshold-pct
+
+  #[no-alloc]
+  dos-with-write-timeout :: U64 -> U64 -> DosPolicy -> DosPolicy
+  dos-with-write-timeout write-timeout-ns max-zw-ns p =
+    DosPolicy
+      p.pol-header-timeout-ns p.pol-header-grace-ns p.pol-body-timeout-ns p.pol-max-body-bytes
+      write-timeout-ns max-zw-ns p.pol-idle-keepalive-timeout-ns
+      p.pol-hash-seed-lo p.pol-hash-seed-hi
+      p.pol-min-header-rate-bps p.pol-max-header-bytes p.pol-max-header-count
+      p.pol-max-request-line-bytes p.pol-min-body-rate-bps p.pol-min-write-rate-bps
+      p.pol-max-requests-per-conn p.pol-max-conns-per-core p.pol-max-conns-per-ip
+      p.pol-per-ip-conn-rate-per-sec p.pol-per-ip-conn-burst
+      p.pol-per-ip-req-rate-per-sec p.pol-per-ip-req-burst
+      p.pol-h2-max-resets-per-sec p.pol-h2-reset-burst p.pol-h2-max-continuations
+      p.pol-h2-max-ctrl-frames-per-sec p.pol-h2-max-empty-frames
+      p.pol-h2-max-concurrent-streams p.pol-max-decompressed-header-bytes
+      p.pol-quic-retry-threshold-pct p.pol-quic-max-handshakes-in-flight
+      p.pol-ws-max-frame-bytes p.pol-ws-max-message-bytes p.pol-ws-max-fragments
+      p.pol-shed-load-threshold-pct
+
+  #[no-alloc]
+  dos-with-min-write-rate :: U32 -> DosPolicy -> DosPolicy
+  dos-with-min-write-rate min-bps p =
+    DosPolicy
+      p.pol-header-timeout-ns p.pol-header-grace-ns p.pol-body-timeout-ns p.pol-max-body-bytes
+      p.pol-write-timeout-ns p.pol-max-zero-window-ns p.pol-idle-keepalive-timeout-ns
+      p.pol-hash-seed-lo p.pol-hash-seed-hi
+      p.pol-min-header-rate-bps p.pol-max-header-bytes p.pol-max-header-count
+      p.pol-max-request-line-bytes p.pol-min-body-rate-bps min-bps
+      p.pol-max-requests-per-conn p.pol-max-conns-per-core p.pol-max-conns-per-ip
+      p.pol-per-ip-conn-rate-per-sec p.pol-per-ip-conn-burst
+      p.pol-per-ip-req-rate-per-sec p.pol-per-ip-req-burst
+      p.pol-h2-max-resets-per-sec p.pol-h2-reset-burst p.pol-h2-max-continuations
+      p.pol-h2-max-ctrl-frames-per-sec p.pol-h2-max-empty-frames
+      p.pol-h2-max-concurrent-streams p.pol-max-decompressed-header-bytes
+      p.pol-quic-retry-threshold-pct p.pol-quic-max-handshakes-in-flight
+      p.pol-ws-max-frame-bytes p.pol-ws-max-message-bytes p.pol-ws-max-fragments
+      p.pol-shed-load-threshold-pct
+
+  #[no-alloc]
+  dos-with-idle-timeout :: U64 -> U32 -> DosPolicy -> DosPolicy
+  dos-with-idle-timeout idle-ns max-reqs p =
+    DosPolicy
+      p.pol-header-timeout-ns p.pol-header-grace-ns p.pol-body-timeout-ns p.pol-max-body-bytes
+      p.pol-write-timeout-ns p.pol-max-zero-window-ns idle-ns
+      p.pol-hash-seed-lo p.pol-hash-seed-hi
+      p.pol-min-header-rate-bps p.pol-max-header-bytes p.pol-max-header-count
+      p.pol-max-request-line-bytes p.pol-min-body-rate-bps p.pol-min-write-rate-bps
+      max-reqs p.pol-max-conns-per-core p.pol-max-conns-per-ip
+      p.pol-per-ip-conn-rate-per-sec p.pol-per-ip-conn-burst
+      p.pol-per-ip-req-rate-per-sec p.pol-per-ip-req-burst
+      p.pol-h2-max-resets-per-sec p.pol-h2-reset-burst p.pol-h2-max-continuations
+      p.pol-h2-max-ctrl-frames-per-sec p.pol-h2-max-empty-frames
+      p.pol-h2-max-concurrent-streams p.pol-max-decompressed-header-bytes
+      p.pol-quic-retry-threshold-pct p.pol-quic-max-handshakes-in-flight
+      p.pol-ws-max-frame-bytes p.pol-ws-max-message-bytes p.pol-ws-max-fragments
+      p.pol-shed-load-threshold-pct
+
+  #[no-alloc]
+  dos-with-max-conns :: U32 -> U32 -> DosPolicy -> DosPolicy
+  dos-with-max-conns max-core max-ip p =
+    DosPolicy
+      p.pol-header-timeout-ns p.pol-header-grace-ns p.pol-body-timeout-ns p.pol-max-body-bytes
+      p.pol-write-timeout-ns p.pol-max-zero-window-ns p.pol-idle-keepalive-timeout-ns
+      p.pol-hash-seed-lo p.pol-hash-seed-hi
+      p.pol-min-header-rate-bps p.pol-max-header-bytes p.pol-max-header-count
+      p.pol-max-request-line-bytes p.pol-min-body-rate-bps p.pol-min-write-rate-bps
+      p.pol-max-requests-per-conn max-core max-ip
+      p.pol-per-ip-conn-rate-per-sec p.pol-per-ip-conn-burst
+      p.pol-per-ip-req-rate-per-sec p.pol-per-ip-req-burst
+      p.pol-h2-max-resets-per-sec p.pol-h2-reset-burst p.pol-h2-max-continuations
+      p.pol-h2-max-ctrl-frames-per-sec p.pol-h2-max-empty-frames
+      p.pol-h2-max-concurrent-streams p.pol-max-decompressed-header-bytes
+      p.pol-quic-retry-threshold-pct p.pol-quic-max-handshakes-in-flight
+      p.pol-ws-max-frame-bytes p.pol-ws-max-message-bytes p.pol-ws-max-fragments
+      p.pol-shed-load-threshold-pct
+
+  #[no-alloc]
+  dos-with-per-ip-limits :: U32 -> U32 -> U32 -> U32 -> U32 -> DosPolicy -> DosPolicy
+  dos-with-per-ip-limits max-ip conn-rate conn-burst req-rate req-burst p =
+    DosPolicy
+      p.pol-header-timeout-ns p.pol-header-grace-ns p.pol-body-timeout-ns p.pol-max-body-bytes
+      p.pol-write-timeout-ns p.pol-max-zero-window-ns p.pol-idle-keepalive-timeout-ns
+      p.pol-hash-seed-lo p.pol-hash-seed-hi
+      p.pol-min-header-rate-bps p.pol-max-header-bytes p.pol-max-header-count
+      p.pol-max-request-line-bytes p.pol-min-body-rate-bps p.pol-min-write-rate-bps
+      p.pol-max-requests-per-conn p.pol-max-conns-per-core max-ip
+      conn-rate conn-burst req-rate req-burst
+      p.pol-h2-max-resets-per-sec p.pol-h2-reset-burst p.pol-h2-max-continuations
+      p.pol-h2-max-ctrl-frames-per-sec p.pol-h2-max-empty-frames
+      p.pol-h2-max-concurrent-streams p.pol-max-decompressed-header-bytes
+      p.pol-quic-retry-threshold-pct p.pol-quic-max-handshakes-in-flight
+      p.pol-ws-max-frame-bytes p.pol-ws-max-message-bytes p.pol-ws-max-fragments
+      p.pol-shed-load-threshold-pct
+
+  #[no-alloc]
+  dos-with-h2-budgets :: U32 -> U32 -> U32 -> U32 -> U32 -> U32 -> U32 -> DosPolicy -> DosPolicy
+  dos-with-h2-budgets rst-rate rst-burst max-cont ctrl-rate max-empty max-streams max-decomp p =
+    DosPolicy
+      p.pol-header-timeout-ns p.pol-header-grace-ns p.pol-body-timeout-ns p.pol-max-body-bytes
+      p.pol-write-timeout-ns p.pol-max-zero-window-ns p.pol-idle-keepalive-timeout-ns
+      p.pol-hash-seed-lo p.pol-hash-seed-hi
+      p.pol-min-header-rate-bps p.pol-max-header-bytes p.pol-max-header-count
+      p.pol-max-request-line-bytes p.pol-min-body-rate-bps p.pol-min-write-rate-bps
+      p.pol-max-requests-per-conn p.pol-max-conns-per-core p.pol-max-conns-per-ip
+      p.pol-per-ip-conn-rate-per-sec p.pol-per-ip-conn-burst
+      p.pol-per-ip-req-rate-per-sec p.pol-per-ip-req-burst
+      rst-rate rst-burst max-cont ctrl-rate max-empty max-streams max-decomp
+      p.pol-quic-retry-threshold-pct p.pol-quic-max-handshakes-in-flight
+      p.pol-ws-max-frame-bytes p.pol-ws-max-message-bytes p.pol-ws-max-fragments
+      p.pol-shed-load-threshold-pct
+
+  #[no-alloc]
+  dos-with-h3-quic-limits :: U32 -> U32 -> DosPolicy -> DosPolicy
+  dos-with-h3-quic-limits retry-pct max-hs p =
+    DosPolicy
+      p.pol-header-timeout-ns p.pol-header-grace-ns p.pol-body-timeout-ns p.pol-max-body-bytes
+      p.pol-write-timeout-ns p.pol-max-zero-window-ns p.pol-idle-keepalive-timeout-ns
+      p.pol-hash-seed-lo p.pol-hash-seed-hi
+      p.pol-min-header-rate-bps p.pol-max-header-bytes p.pol-max-header-count
+      p.pol-max-request-line-bytes p.pol-min-body-rate-bps p.pol-min-write-rate-bps
+      p.pol-max-requests-per-conn p.pol-max-conns-per-core p.pol-max-conns-per-ip
+      p.pol-per-ip-conn-rate-per-sec p.pol-per-ip-conn-burst
+      p.pol-per-ip-req-rate-per-sec p.pol-per-ip-req-burst
+      p.pol-h2-max-resets-per-sec p.pol-h2-reset-burst p.pol-h2-max-continuations
+      p.pol-h2-max-ctrl-frames-per-sec p.pol-h2-max-empty-frames
+      p.pol-h2-max-concurrent-streams p.pol-max-decompressed-header-bytes
+      retry-pct max-hs
+      p.pol-ws-max-frame-bytes p.pol-ws-max-message-bytes p.pol-ws-max-fragments
+      p.pol-shed-load-threshold-pct
+
+  #[no-alloc]
+  dos-with-ws-limits :: U32 -> U32 -> U32 -> DosPolicy -> DosPolicy
+  dos-with-ws-limits max-frame max-msg max-frags p =
+    DosPolicy
+      p.pol-header-timeout-ns p.pol-header-grace-ns p.pol-body-timeout-ns p.pol-max-body-bytes
+      p.pol-write-timeout-ns p.pol-max-zero-window-ns p.pol-idle-keepalive-timeout-ns
+      p.pol-hash-seed-lo p.pol-hash-seed-hi
+      p.pol-min-header-rate-bps p.pol-max-header-bytes p.pol-max-header-count
+      p.pol-max-request-line-bytes p.pol-min-body-rate-bps p.pol-min-write-rate-bps
+      p.pol-max-requests-per-conn p.pol-max-conns-per-core p.pol-max-conns-per-ip
+      p.pol-per-ip-conn-rate-per-sec p.pol-per-ip-conn-burst
+      p.pol-per-ip-req-rate-per-sec p.pol-per-ip-req-burst
+      p.pol-h2-max-resets-per-sec p.pol-h2-reset-burst p.pol-h2-max-continuations
+      p.pol-h2-max-ctrl-frames-per-sec p.pol-h2-max-empty-frames
+      p.pol-h2-max-concurrent-streams p.pol-max-decompressed-header-bytes
+      p.pol-quic-retry-threshold-pct p.pol-quic-max-handshakes-in-flight
+      max-frame max-msg max-frags
+      p.pol-shed-load-threshold-pct
+
+  #[no-alloc]
+  dos-with-overload-shed :: U32 -> DosPolicy -> DosPolicy
+  dos-with-overload-shed shed-pct p =
+    DosPolicy
+      p.pol-header-timeout-ns p.pol-header-grace-ns p.pol-body-timeout-ns p.pol-max-body-bytes
+      p.pol-write-timeout-ns p.pol-max-zero-window-ns p.pol-idle-keepalive-timeout-ns
+      p.pol-hash-seed-lo p.pol-hash-seed-hi
+      p.pol-min-header-rate-bps p.pol-max-header-bytes p.pol-max-header-count
+      p.pol-max-request-line-bytes p.pol-min-body-rate-bps p.pol-min-write-rate-bps
+      p.pol-max-requests-per-conn p.pol-max-conns-per-core p.pol-max-conns-per-ip
+      p.pol-per-ip-conn-rate-per-sec p.pol-per-ip-conn-burst
+      p.pol-per-ip-req-rate-per-sec p.pol-per-ip-req-burst
+      p.pol-h2-max-resets-per-sec p.pol-h2-reset-burst p.pol-h2-max-continuations
+      p.pol-h2-max-ctrl-frames-per-sec p.pol-h2-max-empty-frames
+      p.pol-h2-max-concurrent-streams p.pol-max-decompressed-header-bytes
+      p.pol-quic-retry-threshold-pct p.pol-quic-max-handshakes-in-flight
+      p.pol-ws-max-frame-bytes p.pol-ws-max-message-bytes p.pol-ws-max-fragments
+      shed-pct
+
+  #[no-alloc]
+  dos-with-hash-seed :: U64 -> U64 -> DosPolicy -> DosPolicy
+  dos-with-hash-seed seed-lo seed-hi p =
+    DosPolicy
+      p.pol-header-timeout-ns p.pol-header-grace-ns p.pol-body-timeout-ns p.pol-max-body-bytes
+      p.pol-write-timeout-ns p.pol-max-zero-window-ns p.pol-idle-keepalive-timeout-ns
+      seed-lo seed-hi
+      p.pol-min-header-rate-bps p.pol-max-header-bytes p.pol-max-header-count
+      p.pol-max-request-line-bytes p.pol-min-body-rate-bps p.pol-min-write-rate-bps
+      p.pol-max-requests-per-conn p.pol-max-conns-per-core p.pol-max-conns-per-ip
+      p.pol-per-ip-conn-rate-per-sec p.pol-per-ip-conn-burst
+      p.pol-per-ip-req-rate-per-sec p.pol-per-ip-req-burst
+      p.pol-h2-max-resets-per-sec p.pol-h2-reset-burst p.pol-h2-max-continuations
+      p.pol-h2-max-ctrl-frames-per-sec p.pol-h2-max-empty-frames
+      p.pol-h2-max-concurrent-streams p.pol-max-decompressed-header-bytes
+      p.pol-quic-retry-threshold-pct p.pol-quic-max-handshakes-in-flight
+      p.pol-ws-max-frame-bytes p.pol-ws-max-message-bytes p.pol-ws-max-fragments
+      p.pol-shed-load-threshold-pct
+
+  -- | Draw a fresh 128-bit HashDoS SipHash secret from the `EntropyOps r` capability.
+  dos-seed-from-entropy :: forall (r :: Region). using (rng :: EntropyOps r) => DosPolicy ->{IO r, Mut r} DosPolicy
+  dos-seed-from-entropy p =
+    let s0 = engine-entropy-next-u64 () in
+    let s1 = engine-entropy-next-u64 () in
+    dos-with-hash-seed s0 s1 p
+
+  -- =========================================================================
+  -- 4. Per-Connection Progress & Slow-Attack Tracker (`ConnDosState`, 96B POD)
+  -- =========================================================================
+
+  -- | Exact 96-byte `#[repr(C, value)]` POD tracking per-connection phase,
+  -- progress, zero-window stall, H2/H3 flood budgets, and WebSocket fragments.
+  #[repr(C, value)]
+  record ConnDosState where
+    -- 8-byte fields (offsets 0..55)
+    cds-ip-hi :: U64
+    cds-ip-lo :: U64
+    cds-phase-start-ns :: U64
+    cds-phase-bytes :: U64
+    cds-zero-win-start-ns :: U64
+    cds-h2-reset-refill-ns :: U64
+    cds-h2-ctrl-refill-ns :: U64
+    -- 4-byte fields (offsets 56..79)
+    cds-requests-completed :: U32
+    cds-reset-tokens :: U32
+    cds-ctrl-tokens :: U32
+    cds-decompressed-header-bytes :: U32
+    cds-ws-message-bytes :: U32
+    cds-ws-fragments :: U32
+    -- 2-byte fields (offsets 80..87)
+    cds-continuation-count :: U16
+    cds-empty-frame-streak :: U16
+    cds-header-count :: U16
+    cds-req-line-bytes :: U16
+    -- 1-byte + pad (offsets 88..95)
+    cds-phase :: U8
+    cds-active :: U8
+    cds-flags :: U8
+    cds-pad0 :: U8
+    cds-pad1 :: U32
+
+  #[inline(always)] #[no-alloc] conn-dos-state-stride :: U32
+  conn-dos-state-stride = 96
+
+  #[inline(always)] #[no-alloc] conn-dos-state-empty :: Unit -> ConnDosState
+  conn-dos-state-empty _ =
+    ConnDosState 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 phase-idle 0 0 0 0
+
+  -- | Initialize a fresh active `ConnDosState` starting in `PhaseReadingHead`.
+  #[no-alloc]
+  conn-dos-state-init :: DosPolicy -> IpKey -> U64 -> ConnDosState
+  conn-dos-state-init pol ip now-ns =
+    ConnDosState
+      ip.ip-hi ip.ip-lo now-ns 0 0 now-ns now-ns
+      0 pol.pol-h2-reset-burst pol.pol-h2-max-ctrl-frames-per-sec 0 0 0
+      0 0 0 0
+      phase-reading-head 1 0 0 0
+
+  #[no-alloc]
+  conn-dos-store-dma :: I64 -> ConnDosState ->{MVar} Unit
+  conn-dos-store-dma a s =
+    let _0 = raw-store-u64 a s.cds-ip-hi in
+    let _1 = raw-store-u64 (wrapping-add-i64 a 8) s.cds-ip-lo in
+    let _2 = raw-store-u64 (wrapping-add-i64 a 16) s.cds-phase-start-ns in
+    let _3 = raw-store-u64 (wrapping-add-i64 a 24) s.cds-phase-bytes in
+    let _4 = raw-store-u64 (wrapping-add-i64 a 32) s.cds-zero-win-start-ns in
+    let _5 = raw-store-u64 (wrapping-add-i64 a 40) s.cds-h2-reset-refill-ns in
+    let _6 = raw-store-u64 (wrapping-add-i64 a 48) s.cds-h2-ctrl-refill-ns in
+    let _7 = raw-store-u32 (wrapping-add-i64 a 56) s.cds-requests-completed in
+    let _8 = raw-store-u32 (wrapping-add-i64 a 60) s.cds-reset-tokens in
+    let _9 = raw-store-u32 (wrapping-add-i64 a 64) s.cds-ctrl-tokens in
+    let _10 = raw-store-u32 (wrapping-add-i64 a 68) s.cds-decompressed-header-bytes in
+    let _11 = raw-store-u32 (wrapping-add-i64 a 72) s.cds-ws-message-bytes in
+    let _12 = raw-store-u32 (wrapping-add-i64 a 76) s.cds-ws-fragments in
+    let _13 = store-u16-raw (wrapping-add-i64 a 80) s.cds-continuation-count in
+    let _14 = store-u16-raw (wrapping-add-i64 a 82) s.cds-empty-frame-streak in
+    let _15 = store-u16-raw (wrapping-add-i64 a 84) s.cds-header-count in
+    let _16 = store-u16-raw (wrapping-add-i64 a 86) s.cds-req-line-bytes in
+    let _17 = raw-store-u8 (wrapping-add-i64 a 88) s.cds-phase in
+    let _18 = raw-store-u8 (wrapping-add-i64 a 89) s.cds-active in
+    let _19 = raw-store-u8 (wrapping-add-i64 a 90) s.cds-flags in
+    let _20 = raw-store-u8 (wrapping-add-i64 a 91) s.cds-pad0 in
+    raw-store-u32 (wrapping-add-i64 a 92) s.cds-pad1
+
+  #[no-alloc]
+  conn-dos-load-dma :: I64 ->{MVar} ConnDosState
+  conn-dos-load-dma a =
+    ConnDosState
+      (raw-load-u64 a)
+      (raw-load-u64 (wrapping-add-i64 a 8))
+      (raw-load-u64 (wrapping-add-i64 a 16))
+      (raw-load-u64 (wrapping-add-i64 a 24))
+      (raw-load-u64 (wrapping-add-i64 a 32))
+      (raw-load-u64 (wrapping-add-i64 a 40))
+      (raw-load-u64 (wrapping-add-i64 a 48))
+      (raw-load-u32 (wrapping-add-i64 a 56))
+      (raw-load-u32 (wrapping-add-i64 a 60))
+      (raw-load-u32 (wrapping-add-i64 a 64))
+      (raw-load-u32 (wrapping-add-i64 a 68))
+      (raw-load-u32 (wrapping-add-i64 a 72))
+      (raw-load-u32 (wrapping-add-i64 a 76))
+      (load-u16-raw (wrapping-add-i64 a 80))
+      (load-u16-raw (wrapping-add-i64 a 82))
+      (load-u16-raw (wrapping-add-i64 a 84))
+      (load-u16-raw (wrapping-add-i64 a 86))
+      (raw-load-u8 (wrapping-add-i64 a 88))
+      (raw-load-u8 (wrapping-add-i64 a 89))
+      (raw-load-u8 (wrapping-add-i64 a 90))
+      (raw-load-u8 (wrapping-add-i64 a 91))
+      (raw-load-u32 (wrapping-add-i64 a 92))
+
+  #[no-alloc]
+  conn-dos-init-dma :: I64 -> DosPolicy -> IpKey -> U64 ->{MVar} Unit
+  conn-dos-init-dma a pol ip now-ns =
+    conn-dos-store-dma a (conn-dos-state-init pol ip now-ns)
+
+  #[no-alloc]
+  dos-conn-enter-idle :: I64 -> U64 ->{MVar} Unit
+  dos-conn-enter-idle a now-ns =
+    let _0 = raw-store-u8 (wrapping-add-i64 a 88) phase-idle in
+    let _1 = raw-store-u64 (wrapping-add-i64 a 16) now-ns in
+    let _2 = raw-store-u64 (wrapping-add-i64 a 24) 0 in
+    let _3 = raw-store-u64 (wrapping-add-i64 a 32) 0 in
+    let _4 = store-u16-raw (wrapping-add-i64 a 84) 0 in
+    store-u16-raw (wrapping-add-i64 a 86) 0
+
+  #[no-alloc]
+  dos-conn-enter-reading-head :: I64 -> U64 ->{MVar} Unit
+  dos-conn-enter-reading-head a now-ns =
+    let _0 = raw-store-u8 (wrapping-add-i64 a 88) phase-reading-head in
+    let _1 = raw-store-u64 (wrapping-add-i64 a 16) now-ns in
+    let _2 = raw-store-u64 (wrapping-add-i64 a 24) 0 in
+    let _3 = raw-store-u64 (wrapping-add-i64 a 32) 0 in
+    let _4 = store-u16-raw (wrapping-add-i64 a 84) 0 in
+    store-u16-raw (wrapping-add-i64 a 86) 0
+
+  #[no-alloc]
+  dos-conn-enter-reading-body :: I64 -> U64 ->{MVar} Unit
+  dos-conn-enter-reading-body a now-ns =
+    let _0 = raw-store-u8 (wrapping-add-i64 a 88) phase-reading-body in
+    let _1 = raw-store-u64 (wrapping-add-i64 a 16) now-ns in
+    let _2 = raw-store-u64 (wrapping-add-i64 a 24) 0 in
+    raw-store-u64 (wrapping-add-i64 a 32) 0
+
+  #[no-alloc]
+  dos-conn-enter-writing-resp :: I64 -> U64 ->{MVar} Unit
+  dos-conn-enter-writing-resp a now-ns =
+    let _0 = raw-store-u8 (wrapping-add-i64 a 88) phase-writing-resp in
+    let _1 = raw-store-u64 (wrapping-add-i64 a 16) now-ns in
+    let _2 = raw-store-u64 (wrapping-add-i64 a 24) 0 in
+    raw-store-u64 (wrapping-add-i64 a 32) 0
+
+  -- =========================================================================
+  -- 5. Per-Core Zero-Alloc Telemetry (`DosTelemetry`, 96B POD)
+  -- =========================================================================
+
+  #[repr(C, value)]
+  record DosTelemetry where
+    tel-slowloris :: U64
+    tel-slow-post :: U64
+    tel-slow-read :: U64
+    tel-idle-timeout :: U64
+    tel-per-ip-conn-cap :: U64
+    tel-per-ip-rate :: U64
+    tel-h2-flood :: U64
+    tel-header-bomb :: U64
+    tel-quic-retry-triggered :: U64
+    tel-ws-flood :: U64
+    tel-load-shed :: U64
+    tel-ip-evictions :: U64
+
+  #[inline(always)] #[no-alloc] dos-telemetry-zero :: Unit -> DosTelemetry
+  dos-telemetry-zero _ = DosTelemetry 0 0 0 0 0 0 0 0 0 0 0 0
+
+  -- =========================================================================
+  -- 6. Flat DMA Per-Core `DosGuard` Slab Layout & Lifecycle
+  -- =========================================================================
+
+  -- | Handle to a per-core flat DMA `DosGuard` slab (matching `Engine.Timer.TimerWheel`).
+  record DosGuard where
+    dg-base :: U64
+
+  dos-guard-empty :: Unit -> DosGuard
+  dos-guard-empty _ = DosGuard 0
+
+  #[inline(always)] #[no-alloc] dos-guard-valid :: DosGuard -> Bool
+  dos-guard-valid g = ne-u64 g.dg-base 0
+
+  -- Slab header layout (bytes 0..511):
+  --   +0..175   : DosPolicy (9 x U64 at +0..+71, 26 x U32 at +72..+175)
+  --   +176      : slab-bytes               :: U64
+  --   +184      : table-cap                :: U32
+  --   +188      : table-mask               :: U32
+  --   +192      : active-conns             :: U32
+  --   +196      : quic-handshakes-in-flight:: U32
+  --   +200      : quic-retry-active        :: U32
+  --   +204      : destroyed                :: U32
+  --   +256..351 : DosTelemetry (12 x U64)
+  --   +512..    : IpBucket[table-cap] (64B each, cache-line aligned)
+
+  -- Policy offsets inside slab
+  #[inline(always)] #[no-alloc] g-off-hdr-timeout :: U64
+  g-off-hdr-timeout = 0
+  #[inline(always)] #[no-alloc] g-off-hdr-grace :: U64
+  g-off-hdr-grace = 8
+  #[inline(always)] #[no-alloc] g-off-body-timeout :: U64
+  g-off-body-timeout = 16
+  #[inline(always)] #[no-alloc] g-off-max-body :: U64
+  g-off-max-body = 24
+  #[inline(always)] #[no-alloc] g-off-write-timeout :: U64
+  g-off-write-timeout = 32
+  #[inline(always)] #[no-alloc] g-off-max-zw :: U64
+  g-off-max-zw = 40
+  #[inline(always)] #[no-alloc] g-off-idle-timeout :: U64
+  g-off-idle-timeout = 48
+  #[inline(always)] #[no-alloc] g-off-seed-lo :: U64
+  g-off-seed-lo = 56
+  #[inline(always)] #[no-alloc] g-off-seed-hi :: U64
+  g-off-seed-hi = 64
+  #[inline(always)] #[no-alloc] g-off-min-hdr-rate :: U64
+  g-off-min-hdr-rate = 72
+  #[inline(always)] #[no-alloc] g-off-max-hdr-bytes :: U64
+  g-off-max-hdr-bytes = 76
+  #[inline(always)] #[no-alloc] g-off-max-hdr-count :: U64
+  g-off-max-hdr-count = 80
+  #[inline(always)] #[no-alloc] g-off-max-req-line :: U64
+  g-off-max-req-line = 84
+  #[inline(always)] #[no-alloc] g-off-min-body-rate :: U64
+  g-off-min-body-rate = 88
+  #[inline(always)] #[no-alloc] g-off-min-write-rate :: U64
+  g-off-min-write-rate = 92
+  #[inline(always)] #[no-alloc] g-off-max-reqs-conn :: U64
+  g-off-max-reqs-conn = 96
+  #[inline(always)] #[no-alloc] g-off-max-conns-core :: U64
+  g-off-max-conns-core = 100
+  #[inline(always)] #[no-alloc] g-off-max-conns-ip :: U64
+  g-off-max-conns-ip = 104
+  #[inline(always)] #[no-alloc] g-off-ip-conn-rate :: U64
+  g-off-ip-conn-rate = 108
+  #[inline(always)] #[no-alloc] g-off-ip-conn-burst :: U64
+  g-off-ip-conn-burst = 112
+  #[inline(always)] #[no-alloc] g-off-ip-req-rate :: U64
+  g-off-ip-req-rate = 116
+  #[inline(always)] #[no-alloc] g-off-ip-req-burst :: U64
+  g-off-ip-req-burst = 120
+  #[inline(always)] #[no-alloc] g-off-h2-rst-rate :: U64
+  g-off-h2-rst-rate = 124
+  #[inline(always)] #[no-alloc] g-off-h2-rst-burst :: U64
+  g-off-h2-rst-burst = 128
+  #[inline(always)] #[no-alloc] g-off-h2-max-cont :: U64
+  g-off-h2-max-cont = 132
+  #[inline(always)] #[no-alloc] g-off-h2-ctrl-rate :: U64
+  g-off-h2-ctrl-rate = 136
+  #[inline(always)] #[no-alloc] g-off-h2-max-empty :: U64
+  g-off-h2-max-empty = 140
+  #[inline(always)] #[no-alloc] g-off-h2-max-streams :: U64
+  g-off-h2-max-streams = 144
+  #[inline(always)] #[no-alloc] g-off-max-decomp-hdr :: U64
+  g-off-max-decomp-hdr = 148
+  #[inline(always)] #[no-alloc] g-off-quic-retry-pct :: U64
+  g-off-quic-retry-pct = 152
+  #[inline(always)] #[no-alloc] g-off-quic-max-hs :: U64
+  g-off-quic-max-hs = 156
+  #[inline(always)] #[no-alloc] g-off-ws-max-frame :: U64
+  g-off-ws-max-frame = 160
+  #[inline(always)] #[no-alloc] g-off-ws-max-msg :: U64
+  g-off-ws-max-msg = 164
+  #[inline(always)] #[no-alloc] g-off-ws-max-frags :: U64
+  g-off-ws-max-frags = 168
+  #[inline(always)] #[no-alloc] g-off-shed-pct :: U64
+  g-off-shed-pct = 172
+
+  -- Guard state offsets
+  #[inline(always)] #[no-alloc] g-off-slab-bytes :: U64
+  g-off-slab-bytes = 176
+  #[inline(always)] #[no-alloc] g-off-table-cap :: U64
+  g-off-table-cap = 184
+  #[inline(always)] #[no-alloc] g-off-table-mask :: U64
+  g-off-table-mask = 188
+  #[inline(always)] #[no-alloc] g-off-active-conns :: U64
+  g-off-active-conns = 192
+  #[inline(always)] #[no-alloc] g-off-quic-in-flight :: U64
+  g-off-quic-in-flight = 196
+  #[inline(always)] #[no-alloc] g-off-quic-retry-active :: U64
+  g-off-quic-retry-active = 200
+  #[inline(always)] #[no-alloc] g-off-destroyed :: U64
+  g-off-destroyed = 204
+
+  -- Telemetry offsets (+256..+351)
+  #[inline(always)] #[no-alloc] g-off-tel-slowloris :: U64
+  g-off-tel-slowloris = 256
+  #[inline(always)] #[no-alloc] g-off-tel-slow-post :: U64
+  g-off-tel-slow-post = 264
+  #[inline(always)] #[no-alloc] g-off-tel-slow-read :: U64
+  g-off-tel-slow-read = 272
+  #[inline(always)] #[no-alloc] g-off-tel-idle-timeout :: U64
+  g-off-tel-idle-timeout = 280
+  #[inline(always)] #[no-alloc] g-off-tel-ip-conn-cap :: U64
+  g-off-tel-ip-conn-cap = 288
+  #[inline(always)] #[no-alloc] g-off-tel-ip-rate :: U64
+  g-off-tel-ip-rate = 296
+  #[inline(always)] #[no-alloc] g-off-tel-h2-flood :: U64
+  g-off-tel-h2-flood = 304
+  #[inline(always)] #[no-alloc] g-off-tel-header-bomb :: U64
+  g-off-tel-header-bomb = 312
+  #[inline(always)] #[no-alloc] g-off-tel-quic-retry :: U64
+  g-off-tel-quic-retry = 320
+  #[inline(always)] #[no-alloc] g-off-tel-ws-flood :: U64
+  g-off-tel-ws-flood = 328
+  #[inline(always)] #[no-alloc] g-off-tel-load-shed :: U64
+  g-off-tel-load-shed = 336
+  #[inline(always)] #[no-alloc] g-off-tel-ip-evictions :: U64
+  g-off-tel-ip-evictions = 344
+
+  -- IpBucket table start & bucket offsets (64B stride)
+  #[inline(always)] #[no-alloc] g-off-buckets :: U64
+  g-off-buckets = 512
+  #[inline(always)] #[no-alloc] ip-probe-window :: U32
+  ip-probe-window = 16
+
+  #[inline(always)] #[no-alloc]
+  bucket-addr :: U64 -> U32 -> U64
+  bucket-addr base slot =
+    wrapping-add-u64 (wrapping-add-u64 base g-off-buckets) (wrapping-shl-u64 (u32-to-u64 slot) 6)
+
+  #[inline(always)] #[no-alloc]
+  tel-inc :: U64 -> U64 ->{MVar} Unit
+  tel-inc base off =
+    let a = addr-at base off in
+    raw-store-u64 a (wrapping-add-u64 (raw-load-u64 a) 1)
+
+  #[no-alloc]
+  store-policy-slab :: U64 -> DosPolicy ->{MVar} Unit
+  store-policy-slab base p =
+    let _0 = raw-store-u64 (addr-at base g-off-hdr-timeout) p.pol-header-timeout-ns in
+    let _1 = raw-store-u64 (addr-at base g-off-hdr-grace) p.pol-header-grace-ns in
+    let _2 = raw-store-u64 (addr-at base g-off-body-timeout) p.pol-body-timeout-ns in
+    let _3 = raw-store-u64 (addr-at base g-off-max-body) p.pol-max-body-bytes in
+    let _4 = raw-store-u64 (addr-at base g-off-write-timeout) p.pol-write-timeout-ns in
+    let _5 = raw-store-u64 (addr-at base g-off-max-zw) p.pol-max-zero-window-ns in
+    let _6 = raw-store-u64 (addr-at base g-off-idle-timeout) p.pol-idle-keepalive-timeout-ns in
+    let _7 = raw-store-u64 (addr-at base g-off-seed-lo) p.pol-hash-seed-lo in
+    let _8 = raw-store-u64 (addr-at base g-off-seed-hi) p.pol-hash-seed-hi in
+    let _9 = raw-store-u32 (addr-at base g-off-min-hdr-rate) p.pol-min-header-rate-bps in
+    let _10 = raw-store-u32 (addr-at base g-off-max-hdr-bytes) p.pol-max-header-bytes in
+    let _11 = raw-store-u32 (addr-at base g-off-max-hdr-count) p.pol-max-header-count in
+    let _12 = raw-store-u32 (addr-at base g-off-max-req-line) p.pol-max-request-line-bytes in
+    let _13 = raw-store-u32 (addr-at base g-off-min-body-rate) p.pol-min-body-rate-bps in
+    let _14 = raw-store-u32 (addr-at base g-off-min-write-rate) p.pol-min-write-rate-bps in
+    let _15 = raw-store-u32 (addr-at base g-off-max-reqs-conn) p.pol-max-requests-per-conn in
+    let _16 = raw-store-u32 (addr-at base g-off-max-conns-core) p.pol-max-conns-per-core in
+    let _17 = raw-store-u32 (addr-at base g-off-max-conns-ip) p.pol-max-conns-per-ip in
+    let _18 = raw-store-u32 (addr-at base g-off-ip-conn-rate) p.pol-per-ip-conn-rate-per-sec in
+    let _19 = raw-store-u32 (addr-at base g-off-ip-conn-burst) p.pol-per-ip-conn-burst in
+    let _20 = raw-store-u32 (addr-at base g-off-ip-req-rate) p.pol-per-ip-req-rate-per-sec in
+    let _21 = raw-store-u32 (addr-at base g-off-ip-req-burst) p.pol-per-ip-req-burst in
+    let _22 = raw-store-u32 (addr-at base g-off-h2-rst-rate) p.pol-h2-max-resets-per-sec in
+    let _23 = raw-store-u32 (addr-at base g-off-h2-rst-burst) p.pol-h2-reset-burst in
+    let _24 = raw-store-u32 (addr-at base g-off-h2-max-cont) p.pol-h2-max-continuations in
+    let _25 = raw-store-u32 (addr-at base g-off-h2-ctrl-rate) p.pol-h2-max-ctrl-frames-per-sec in
+    let _26 = raw-store-u32 (addr-at base g-off-h2-max-empty) p.pol-h2-max-empty-frames in
+    let _27 = raw-store-u32 (addr-at base g-off-h2-max-streams) p.pol-h2-max-concurrent-streams in
+    let _28 = raw-store-u32 (addr-at base g-off-max-decomp-hdr) p.pol-max-decompressed-header-bytes in
+    let _29 = raw-store-u32 (addr-at base g-off-quic-retry-pct) p.pol-quic-retry-threshold-pct in
+    let _30 = raw-store-u32 (addr-at base g-off-quic-max-hs) p.pol-quic-max-handshakes-in-flight in
+    let _31 = raw-store-u32 (addr-at base g-off-ws-max-frame) p.pol-ws-max-frame-bytes in
+    let _32 = raw-store-u32 (addr-at base g-off-ws-max-msg) p.pol-ws-max-message-bytes in
+    let _33 = raw-store-u32 (addr-at base g-off-ws-max-frags) p.pol-ws-max-fragments in
+    raw-store-u32 (addr-at base g-off-shed-pct) p.pol-shed-load-threshold-pct
+
+  #[no-alloc]
+  load-policy-slab :: U64 ->{MVar} DosPolicy
+  load-policy-slab base =
+    DosPolicy
+      (raw-load-u64 (addr-at base g-off-hdr-timeout))
+      (raw-load-u64 (addr-at base g-off-hdr-grace))
+      (raw-load-u64 (addr-at base g-off-body-timeout))
+      (raw-load-u64 (addr-at base g-off-max-body))
+      (raw-load-u64 (addr-at base g-off-write-timeout))
+      (raw-load-u64 (addr-at base g-off-max-zw))
+      (raw-load-u64 (addr-at base g-off-idle-timeout))
+      (raw-load-u64 (addr-at base g-off-seed-lo))
+      (raw-load-u64 (addr-at base g-off-seed-hi))
+      (raw-load-u32 (addr-at base g-off-min-hdr-rate))
+      (raw-load-u32 (addr-at base g-off-max-hdr-bytes))
+      (raw-load-u32 (addr-at base g-off-max-hdr-count))
+      (raw-load-u32 (addr-at base g-off-max-req-line))
+      (raw-load-u32 (addr-at base g-off-min-body-rate))
+      (raw-load-u32 (addr-at base g-off-min-write-rate))
+      (raw-load-u32 (addr-at base g-off-max-reqs-conn))
+      (raw-load-u32 (addr-at base g-off-max-conns-core))
+      (raw-load-u32 (addr-at base g-off-max-conns-ip))
+      (raw-load-u32 (addr-at base g-off-ip-conn-rate))
+      (raw-load-u32 (addr-at base g-off-ip-conn-burst))
+      (raw-load-u32 (addr-at base g-off-ip-req-rate))
+      (raw-load-u32 (addr-at base g-off-ip-req-burst))
+      (raw-load-u32 (addr-at base g-off-h2-rst-rate))
+      (raw-load-u32 (addr-at base g-off-h2-rst-burst))
+      (raw-load-u32 (addr-at base g-off-h2-max-cont))
+      (raw-load-u32 (addr-at base g-off-h2-ctrl-rate))
+      (raw-load-u32 (addr-at base g-off-h2-max-empty))
+      (raw-load-u32 (addr-at base g-off-h2-max-streams))
+      (raw-load-u32 (addr-at base g-off-max-decomp-hdr))
+      (raw-load-u32 (addr-at base g-off-quic-retry-pct))
+      (raw-load-u32 (addr-at base g-off-quic-max-hs))
+      (raw-load-u32 (addr-at base g-off-ws-max-frame))
+      (raw-load-u32 (addr-at base g-off-ws-max-msg))
+      (raw-load-u32 (addr-at base g-off-ws-max-frags))
+      (raw-load-u32 (addr-at base g-off-shed-pct))
+
+  #[no-alloc]
+  next-pow2-u32 :: U32 -> U32 -> U32
+  next-pow2-u32 n p =
+    if ge-u32 p n then p
+    else if ge-u32 p 1048576 then 1048576
+    else next-pow2-u32 n (wrapping-shl-u32 p 1)
+
+  #[inline(never)]
+  id-opt :: forall a. Option a -> Option a
+  id-opt o = o
+
+  dos-guard-alloc-slab :: U32 ->{IO, MVar} U64
+  dos-guard-alloc-slab req-cap =
+    let cap0 = if eq-u32 req-cap 0 then (4096 :: U32) else req-cap in
+    let cap1 = if lt-u32 cap0 64 then (64 :: U32) else cap0 in
+    let cap = next-pow2-u32 cap1 64 in
+    let raw-bytes = wrapping-add-u64 g-off-buckets (wrapping-shl-u64 (u32-to-u64 cap) 6) in
+    let aligned = bit-and-u64 (wrapping-add-u64 raw-bytes 4095) (bit-not-u64 4095) in
+    let base = engine-dma-alloc aligned 4096 in
+    if eq-u64 base 0 then 0
+    else
+      let _s = raw-store-u64 (addr-at base g-off-slab-bytes) aligned in
+      let _c = raw-store-u32 (addr-at base g-off-table-cap) cap in
+      let _m = raw-store-u32 (addr-at base g-off-table-mask) (wrapping-sub-u32 cap 1) in
+      let _a = raw-store-u32 (addr-at base g-off-active-conns) 0 in
+      let _q = raw-store-u32 (addr-at base g-off-quic-in-flight) 0 in
+      let _r = raw-store-u32 (addr-at base g-off-quic-retry-active) 0 in
+      let _d = raw-store-u32 (addr-at base g-off-destroyed) 0 in
+      base
+
+  -- | Allocate a flat 4 KiB-aligned per-core `DosGuard` DMA slab with an
+  -- open-addressed IP table of `ip-table-cap` buckets (rounded up to a power
+  -- of two in `[64, 1048576]`; passing `0` defaults to `4096`).
+  dos-guard-new :: DosPolicy -> U32 ->{IO, MVar} Option DosGuard
+  dos-guard-new pol req-cap =
+    let base = dos-guard-alloc-slab req-cap in
+    if eq-u64 base 0 then id-opt None
+    else
+      let _p = store-policy-slab base pol in
+      id-opt (Some (DosGuard base))
+
+  -- | Release the DMA slab owned by `g`.
+  dos-guard-destroy :: DosGuard ->{IO, MVar} Unit
+  dos-guard-destroy g =
+    let base = g.dg-base in
+    if eq-u64 base 0 then ()
+    else if ne-u32 (raw-load-u32 (addr-at base g-off-destroyed)) 0 then ()
+    else
+      let sz = raw-load-u64 (addr-at base g-off-slab-bytes) in
+      let _d = raw-store-u32 (addr-at base g-off-destroyed) 1 in
+      let _f = engine-dma-free base sz in
+      ()
+
+  -- | Read the currently active `DosPolicy` from `g` (`#[no-alloc]`).
+  #[no-alloc]
+  dos-guard-policy :: DosGuard ->{MVar} DosPolicy
+  dos-guard-policy g =
+    if eq-u64 g.dg-base 0 then dos-policy-default ()
+    else load-policy-slab g.dg-base
+
+  -- | Live-update `g`'s active `DosPolicy` in O(1) (`#[no-alloc]`).
+  #[no-alloc]
+  dos-guard-set-policy :: DosGuard -> DosPolicy ->{MVar} Unit
+  dos-guard-set-policy g pol =
+    if eq-u64 g.dg-base 0 then ()
+    else store-policy-slab g.dg-base pol
+
+  #[inline(always)] #[no-alloc]
+  dos-guard-table-cap :: DosGuard ->{MVar} U32
+  dos-guard-table-cap g =
+    if eq-u64 g.dg-base 0 then 0 else raw-load-u32 (addr-at g.dg-base g-off-table-cap)
+
+  #[inline(always)] #[no-alloc]
+  dos-guard-active-conns :: DosGuard ->{MVar} U32
+  dos-guard-active-conns g =
+    if eq-u64 g.dg-base 0 then 0 else raw-load-u32 (addr-at g.dg-base g-off-active-conns)
+
+  #[inline(always)] #[no-alloc]
+  dos-guard-quic-in-flight :: DosGuard ->{MVar} U32
+  dos-guard-quic-in-flight g =
+    if eq-u64 g.dg-base 0 then 0 else raw-load-u32 (addr-at g.dg-base g-off-quic-in-flight)
+
+  -- | Snapshot all 12 per-core zero-alloc DoS drop counters (`#[no-alloc]`).
+  #[no-alloc]
+  dos-telemetry-snapshot :: DosGuard ->{MVar} DosTelemetry
+  dos-telemetry-snapshot g =
+    let b = g.dg-base in
+    if eq-u64 b 0 then dos-telemetry-zero ()
+    else
+      DosTelemetry
+        (raw-load-u64 (addr-at b g-off-tel-slowloris))
+        (raw-load-u64 (addr-at b g-off-tel-slow-post))
+        (raw-load-u64 (addr-at b g-off-tel-slow-read))
+        (raw-load-u64 (addr-at b g-off-tel-idle-timeout))
+        (raw-load-u64 (addr-at b g-off-tel-ip-conn-cap))
+        (raw-load-u64 (addr-at b g-off-tel-ip-rate))
+        (raw-load-u64 (addr-at b g-off-tel-h2-flood))
+        (raw-load-u64 (addr-at b g-off-tel-header-bomb))
+        (raw-load-u64 (addr-at b g-off-tel-quic-retry))
+        (raw-load-u64 (addr-at b g-off-tel-ws-flood))
+        (raw-load-u64 (addr-at b g-off-tel-load-shed))
+        (raw-load-u64 (addr-at b g-off-tel-ip-evictions))
+
+  -- =========================================================================
+  -- 7. Per-IP Open-Addressed Table (16-Way Bounded Probing + LRU Eviction)
+  --    & Exact GCRA Rate Limiter (`#[no-alloc]`)
+  -- =========================================================================
+
+  -- IpBucket (64 bytes):
+  --   +0  ip-hi        :: U64
+  --   +8  ip-lo        :: U64
+  --   +16 conn-tat-ns  :: U64
+  --   +24 req-tat-ns   :: U64
+  --   +32 last-seen-ns :: U64
+  --   +40 active-conns :: U32
+  --   +44 state        :: U32 (0 = empty, 1 = occupied)
+
+  #[repr(C, value)]
+  record ProbeRes where
+    pr-slot :: U32
+    pr-is-new :: U8
+    pr-evicted :: U8
+    pr-pad :: U16
+
+  #[no-alloc]
+  probe-ip-loop
+    :: U64 -> U32 -> U32 -> IpKey -> U32 -> U32 -> U32 -> U64 ->{MVar} ProbeRes
+  probe-ip-loop base h0 mask ip i first-empty best-evict best-seen =
+    if ge-u32 i ip-probe-window then
+      if ne-u32 first-empty slot-none then ProbeRes first-empty 1 0 0
+      else if ne-u32 best-evict slot-none then ProbeRes best-evict 1 1 0
+      else ProbeRes slot-none 0 0 0
+    else
+      let slot = bit-and-u32 (wrapping-add-u32 h0 i) mask in
+      let ba = bucket-addr base slot in
+      let st = raw-load-u32 (addr-at ba 44) in
+      if eq-u32 st 0 then
+        let fe = if eq-u32 first-empty slot-none then slot else first-empty in
+        probe-ip-loop base h0 mask ip (wrapping-add-u32 i 1) fe best-evict best-seen
+      else
+        let khi = raw-load-u64 (addr-at ba 0) in
+        let klo = raw-load-u64 (addr-at ba 8) in
+        if both (eq-u64 khi ip.ip-hi) (eq-u64 klo ip.ip-lo) then
+          ProbeRes slot 0 0 0
+        else
+          let ac = raw-load-u32 (addr-at ba 40) in
+          if eq-u32 ac 0 then
+            let seen = raw-load-u64 (addr-at ba 32) in
+            if either (eq-u32 best-evict slot-none) (lt-u64 seen best-seen) then
+              probe-ip-loop base h0 mask ip (wrapping-add-u32 i 1) first-empty slot seen
+            else
+              probe-ip-loop base h0 mask ip (wrapping-add-u32 i 1) first-empty best-evict best-seen
+          else
+            probe-ip-loop base h0 mask ip (wrapping-add-u32 i 1) first-empty best-evict best-seen
+
+  #[no-alloc]
+  find-existing-ip-loop :: U64 -> U32 -> U32 -> IpKey -> U32 ->{MVar} U32
+  find-existing-ip-loop base h0 mask ip i =
+    if ge-u32 i ip-probe-window then slot-none
+    else
+      let slot = bit-and-u32 (wrapping-add-u32 h0 i) mask in
+      let ba = bucket-addr base slot in
+      let st = raw-load-u32 (addr-at ba 44) in
+      if both (ne-u32 st 0) (both (eq-u64 (raw-load-u64 (addr-at ba 0)) ip.ip-hi) (eq-u64 (raw-load-u64 (addr-at ba 8)) ip.ip-lo)) then
+        slot
+      else
+        find-existing-ip-loop base h0 mask ip (wrapping-add-u32 i 1)
+
+  #[no-alloc]
+  lookup-or-alloc-ip :: U64 -> IpKey -> U64 ->{MVar} U32
+  lookup-or-alloc-ip base ip now-ns =
+    let seed-lo = raw-load-u64 (addr-at base g-off-seed-lo) in
+    let seed-hi = raw-load-u64 (addr-at base g-off-seed-hi) in
+    let mask = raw-load-u32 (addr-at base g-off-table-mask) in
+    let h0 = bit-and-u32 (wrapping-u64-to-u32 (dos-keyed-hash-u64 seed-lo seed-hi ip.ip-hi ip.ip-lo)) mask in
+    let pr = probe-ip-loop base h0 mask ip 0 slot-none slot-none max-bound-u64 in
+    if eq-u32 pr.pr-slot slot-none then slot-none
+    else if eq-u8 pr.pr-is-new 0 then pr.pr-slot
+    else
+      let _ev = if ne-u8 pr.pr-evicted 0 then tel-inc base g-off-tel-ip-evictions else () in
+      let ba = bucket-addr base pr.pr-slot in
+      let _0 = raw-store-u64 (addr-at ba 0) ip.ip-hi in
+      let _1 = raw-store-u64 (addr-at ba 8) ip.ip-lo in
+      let _2 = raw-store-u64 (addr-at ba 16) 0 in
+      let _3 = raw-store-u64 (addr-at ba 24) 0 in
+      let _4 = raw-store-u64 (addr-at ba 32) now-ns in
+      let _5 = raw-store-u32 (addr-at ba 40) 0 in
+      let _6 = raw-store-u32 (addr-at ba 44) 1 in
+      pr.pr-slot
+
+  -- Exact GCRA (Generic Cell Rate Algorithm) check & update at `tat-addr`:
+  -- Allows burst of `burst` immediate arrivals and smooth steady-state `rate/s`.
+  #[no-alloc]
+  gcra-check-and-update :: I64 -> U32 -> U32 -> U64 ->{MVar} Bool
+  gcra-check-and-update tat-addr rate-per-sec burst now-ns =
+    if eq-u32 rate-per-sec 0 then b-true
+    else
+      let t-ns0 = safe-div-u64 1000000000 (u32-to-u64 rate-per-sec) in
+      let t-ns = if eq-u64 t-ns0 0 then (1 :: U64) else t-ns0 in
+      let burst-eff = if eq-u32 burst 0 then (1 :: U64) else u32-to-u64 burst in
+      let limit-span = wrapping-mul-u64 burst-eff t-ns in
+      let allow-until = saturating-add-u64 now-ns limit-span in
+      let tat = raw-load-u64 tat-addr in
+      let base-t = max-u64 tat now-ns in
+      let new-tat = saturating-add-u64 base-t t-ns in
+      if le-u64 new-tat allow-until then
+        let _s = raw-store-u64 tat-addr new-tat in
+        b-true
+      else
+        b-false
+
+  -- =========================================================================
+  -- 8. O(1) #[no-alloc] DoS Enforcement Checks (All L4/L7 Attack Vectors)
+  -- =========================================================================
+
+  -- | Connection acceptance check: enforces global `max_conns_per_core`,
+  -- adaptive load shedding (`shed_load_threshold_pct` -> `503`), per-IP
+  -- `max_conns_per_ip` (`429`), and per-IP GCRA connection rate (`429`).
+  #[no-alloc]
+  dos-on-accept :: DosGuard -> IpKey -> U64 ->{MVar} DosVerdict
+  dos-on-accept g ip now-ns =
+    let base = g.dg-base in
+    if eq-u64 base 0 then DosVerdict dos-code-allow
+    else
+      let active = raw-load-u32 (addr-at base g-off-active-conns) in
+      let max-core = raw-load-u32 (addr-at base g-off-max-conns-core) in
+      let shed-pct = raw-load-u32 (addr-at base g-off-shed-pct) in
+      if both (gt-u32 max-core 0) (ge-u32 active max-core) then
+        let _t = tel-inc base g-off-tel-load-shed in
+        DosVerdict dos-code-reject503
+      else if both (gt-u32 max-core 0) (both (gt-u32 shed-pct 0) (ge-u64 (wrapping-mul-u64 (u32-to-u64 active) 100) (wrapping-mul-u64 (u32-to-u64 max-core) (u32-to-u64 shed-pct)))) then
+        let _t = tel-inc base g-off-tel-load-shed in
+        DosVerdict dos-code-reject503
+      else
+        let slot = lookup-or-alloc-ip base ip now-ns in
+        if eq-u32 slot slot-none then
+          let _t = tel-inc base g-off-tel-load-shed in
+          DosVerdict dos-code-reject503
+        else
+          let ba = bucket-addr base slot in
+          let ip-active = raw-load-u32 (addr-at ba 40) in
+          let max-ip = raw-load-u32 (addr-at base g-off-max-conns-ip) in
+          if both (gt-u32 max-ip 0) (ge-u32 ip-active max-ip) then
+            let _t = tel-inc base g-off-tel-ip-conn-cap in
+            DosVerdict dos-code-reject429
+          else
+            let conn-rate = raw-load-u32 (addr-at base g-off-ip-conn-rate) in
+            let conn-burst = raw-load-u32 (addr-at base g-off-ip-conn-burst) in
+            if b-not (gcra-check-and-update (addr-at ba 16) conn-rate conn-burst now-ns) then
+              let _t = tel-inc base g-off-tel-ip-rate in
+              DosVerdict dos-code-reject429
+            else
+              let _ls = raw-store-u64 (addr-at ba 32) now-ns in
+              let _ia = raw-store-u32 (addr-at ba 40) (wrapping-add-u32 ip-active 1) in
+              let _ga = raw-store-u32 (addr-at base g-off-active-conns) (wrapping-add-u32 active 1) in
+              DosVerdict dos-code-allow
+
+  -- | Connection close accounting: decrements global and per-IP active counts.
+  -- Retains the IP bucket's GCRA history while making it eligible for LRU eviction.
+  #[no-alloc]
+  dos-on-close :: DosGuard -> IpKey ->{MVar} Unit
+  dos-on-close g ip =
+    let base = g.dg-base in
+    if eq-u64 base 0 then ()
+    else
+      let active = raw-load-u32 (addr-at base g-off-active-conns) in
+      let _ga = if gt-u32 active 0 then raw-store-u32 (addr-at base g-off-active-conns) (wrapping-sub-u32 active 1) else () in
+      let seed-lo = raw-load-u64 (addr-at base g-off-seed-lo) in
+      let seed-hi = raw-load-u64 (addr-at base g-off-seed-hi) in
+      let mask = raw-load-u32 (addr-at base g-off-table-mask) in
+      let h0 = bit-and-u32 (wrapping-u64-to-u32 (dos-keyed-hash-u64 seed-lo seed-hi ip.ip-hi ip.ip-lo)) mask in
+      let slot = find-existing-ip-loop base h0 mask ip 0 in
+      if eq-u32 slot slot-none then ()
+      else
+        let ba = bucket-addr base slot in
+        let ip-active = raw-load-u32 (addr-at ba 40) in
+        if gt-u32 ip-active 0 then raw-store-u32 (addr-at ba 40) (wrapping-sub-u32 ip-active 1) else ()
+
+  -- | Slowloris & Header-Bomb guard on incoming request header bytes.
+  -- Enforces `max_request_line_bytes` (`431`), `max_header_bytes` (`431`),
+  -- `max_header_count` (`431`), `header_timeout_ns` (`408`), and
+  -- `min_header_rate_bps` after `header_grace_ns` (`408`).
+  #[no-alloc]
+  dos-on-header-bytes :: DosGuard -> I64 -> U32 -> U32 -> U32 -> U64 ->{MVar} DosVerdict
+  dos-on-header-bytes g cds-addr delta-bytes hdr-count req-line-bytes now-ns =
+    let base = g.dg-base in
+    if either (eq-u64 base 0) (eq-i64 cds-addr 0) then DosVerdict dos-code-allow
+    else
+      let phase0 = raw-load-u8 (wrapping-add-i64 cds-addr 88) in
+      let _tr = (
+        if eq-u8 phase0 phase-idle then dos-conn-enter-reading-head cds-addr now-ns
+        else ()) in
+      let start-ns = raw-load-u64 (wrapping-add-i64 cds-addr 16) in
+      let bytes0 = raw-load-u64 (wrapping-add-i64 cds-addr 24) in
+      let total-bytes = saturating-add-u64 bytes0 (u32-to-u64 delta-bytes) in
+      let _sb = raw-store-u64 (wrapping-add-i64 cds-addr 24) total-bytes in
+      let hc0 = u16-to-u32 (load-u16-raw (wrapping-add-i64 cds-addr 84)) in
+      let hc = if gt-u32 hdr-count hc0 then hdr-count else hc0 in
+      let _shc = store-u16-raw (wrapping-add-i64 cds-addr 84) (wrapping-u32-to-u16 (min-u32 hc 65535)) in
+      let rl0 = u16-to-u32 (load-u16-raw (wrapping-add-i64 cds-addr 86)) in
+      let rl = if gt-u32 req-line-bytes rl0 then req-line-bytes else rl0 in
+      let _srl = store-u16-raw (wrapping-add-i64 cds-addr 86) (wrapping-u32-to-u16 (min-u32 rl 65535)) in
+      let max-rl = raw-load-u32 (addr-at base g-off-max-req-line) in
+      let max-hb = raw-load-u32 (addr-at base g-off-max-hdr-bytes) in
+      let max-hc = raw-load-u32 (addr-at base g-off-max-hdr-count) in
+      if both (gt-u32 max-rl 0) (gt-u32 rl max-rl) then
+        let _t = tel-inc base g-off-tel-header-bomb in
+        DosVerdict dos-code-reject431
+      else if both (gt-u32 max-hb 0) (gt-u64 total-bytes (u32-to-u64 max-hb)) then
+        let _t = tel-inc base g-off-tel-header-bomb in
+        DosVerdict dos-code-reject431
+      else if both (gt-u32 max-hc 0) (gt-u32 hc max-hc) then
+        let _t = tel-inc base g-off-tel-header-bomb in
+        DosVerdict dos-code-reject431
+      else
+        let elapsed = saturating-sub-u64 now-ns start-ns in
+        let hdr-to = raw-load-u64 (addr-at base g-off-hdr-timeout) in
+        let hdr-grace = raw-load-u64 (addr-at base g-off-hdr-grace) in
+        let min-rate = raw-load-u32 (addr-at base g-off-min-hdr-rate) in
+        if both (gt-u64 hdr-to 0) (ge-u64 elapsed hdr-to) then
+          let _t = tel-inc base g-off-tel-slowloris in
+          DosVerdict dos-code-reject408
+        else if both (gt-u32 min-rate 0) (both (gt-u64 elapsed hdr-grace) (rate-below-min total-bytes elapsed min-rate)) then
+          let _t = tel-inc base g-off-tel-slowloris in
+          DosVerdict dos-code-reject408
+        else
+          DosVerdict dos-code-allow
+
+  -- | Periodic tick check for stalled connections across all phases:
+  --   * `PhaseIdle`: idle keep-alive eviction (`DosCloseImmediate`)
+  --   * `PhaseReadingHead`: Slowloris timeout / min-rate (`DosReject408`)
+  --   * `PhaseReadingBody`: Slow POST timeout / min-rate (`DosReject408`)
+  --   * `PhaseWritingResp`: Slow Read zero-window / timeout / min-rate (`DosCloseImmediate`)
+  #[no-alloc]
+  dos-check-tick :: DosGuard -> I64 -> U64 ->{MVar} DosVerdict
+  dos-check-tick g cds-addr now-ns =
+    let base = g.dg-base in
+    if either (eq-u64 base 0) (eq-i64 cds-addr 0) then DosVerdict dos-code-allow
+    else if eq-u8 (raw-load-u8 (wrapping-add-i64 cds-addr 89)) 0 then DosVerdict dos-code-allow
+    else
+      let phase = raw-load-u8 (wrapping-add-i64 cds-addr 88) in
+      let start-ns = raw-load-u64 (wrapping-add-i64 cds-addr 16) in
+      let bytes = raw-load-u64 (wrapping-add-i64 cds-addr 24) in
+      let elapsed = saturating-sub-u64 now-ns start-ns in
+      if eq-u8 phase phase-idle then
+        let idle-to = raw-load-u64 (addr-at base g-off-idle-timeout) in
+        if both (gt-u64 idle-to 0) (ge-u64 elapsed idle-to) then
+          let _t = tel-inc base g-off-tel-idle-timeout in
+          DosVerdict dos-code-close-immediate
+        else DosVerdict dos-code-allow
+      else if eq-u8 phase phase-reading-head then
+        let hdr-to = raw-load-u64 (addr-at base g-off-hdr-timeout) in
+        let hdr-grace = raw-load-u64 (addr-at base g-off-hdr-grace) in
+        let min-rate = raw-load-u32 (addr-at base g-off-min-hdr-rate) in
+        if both (gt-u64 hdr-to 0) (ge-u64 elapsed hdr-to) then
+          let _t = tel-inc base g-off-tel-slowloris in
+          DosVerdict dos-code-reject408
+        else if both (gt-u32 min-rate 0) (both (gt-u64 elapsed hdr-grace) (rate-below-min bytes elapsed min-rate)) then
+          let _t = tel-inc base g-off-tel-slowloris in
+          DosVerdict dos-code-reject408
+        else DosVerdict dos-code-allow
+      else if eq-u8 phase phase-reading-body then
+        let body-to = raw-load-u64 (addr-at base g-off-body-timeout) in
+        let min-rate = raw-load-u32 (addr-at base g-off-min-body-rate) in
+        if both (gt-u64 body-to 0) (ge-u64 elapsed body-to) then
+          let _t = tel-inc base g-off-tel-slow-post in
+          DosVerdict dos-code-reject408
+        else if both (gt-u32 min-rate 0) (both (ge-u64 elapsed ns-per-sec) (rate-below-min bytes elapsed min-rate)) then
+          let _t = tel-inc base g-off-tel-slow-post in
+          DosVerdict dos-code-reject408
+        else DosVerdict dos-code-allow
+      else
+        -- PhaseWritingResp
+        let zw-start = raw-load-u64 (wrapping-add-i64 cds-addr 32) in
+        let max-zw = raw-load-u64 (addr-at base g-off-max-zw) in
+        let wr-to = raw-load-u64 (addr-at base g-off-write-timeout) in
+        let min-wr = raw-load-u32 (addr-at base g-off-min-write-rate) in
+        if both (ne-u64 zw-start 0) (both (gt-u64 max-zw 0) (ge-u64 (saturating-sub-u64 now-ns zw-start) max-zw)) then
+          let _t = tel-inc base g-off-tel-slow-read in
+          DosVerdict dos-code-close-immediate
+        else if both (gt-u64 wr-to 0) (ge-u64 elapsed wr-to) then
+          let _t = tel-inc base g-off-tel-slow-read in
+          DosVerdict dos-code-close-immediate
+        else if both (gt-u32 min-wr 0) (both (ge-u64 elapsed ns-per-sec) (rate-below-min bytes elapsed min-wr)) then
+          let _t = tel-inc base g-off-tel-slow-read in
+          DosVerdict dos-code-close-immediate
+        else DosVerdict dos-code-allow
+
+  -- | Slow POST / RUDY guard on incoming request body bytes.
+  -- Enforces `max_body_bytes` (`413`), `body_timeout_ns` (`408`), and
+  -- `min_body_rate_bps` (`408`).
+  #[no-alloc]
+  dos-on-body-bytes :: DosGuard -> I64 -> U64 -> U64 ->{MVar} DosVerdict
+  dos-on-body-bytes g cds-addr delta-bytes now-ns =
+    let base = g.dg-base in
+    if either (eq-u64 base 0) (eq-i64 cds-addr 0) then DosVerdict dos-code-allow
+    else
+      let phase0 = raw-load-u8 (wrapping-add-i64 cds-addr 88) in
+      let _tr = (
+        if ne-u8 phase0 phase-reading-body then dos-conn-enter-reading-body cds-addr now-ns
+        else ()) in
+      let start-ns = raw-load-u64 (wrapping-add-i64 cds-addr 16) in
+      let bytes0 = raw-load-u64 (wrapping-add-i64 cds-addr 24) in
+      let total = saturating-add-u64 bytes0 delta-bytes in
+      let _sb = raw-store-u64 (wrapping-add-i64 cds-addr 24) total in
+      let max-body = raw-load-u64 (addr-at base g-off-max-body) in
+      if both (gt-u64 max-body 0) (gt-u64 total max-body) then
+        let _t = tel-inc base g-off-tel-slow-post in
+        DosVerdict dos-code-reject413
+      else
+        let elapsed = saturating-sub-u64 now-ns start-ns in
+        let body-to = raw-load-u64 (addr-at base g-off-body-timeout) in
+        let min-rate = raw-load-u32 (addr-at base g-off-min-body-rate) in
+        if both (gt-u64 body-to 0) (ge-u64 elapsed body-to) then
+          let _t = tel-inc base g-off-tel-slow-post in
+          DosVerdict dos-code-reject408
+        else if both (gt-u32 min-rate 0) (both (ge-u64 elapsed ns-per-sec) (rate-below-min total elapsed min-rate)) then
+          let _t = tel-inc base g-off-tel-slow-post in
+          DosVerdict dos-code-reject408
+        else DosVerdict dos-code-allow
+
+  -- | Slow Read / CVE-2019-9511 Data Dribble guard on zero-window / `EAGAIN` stalls.
+  -- Tracks continuous zero-window duration and evicts with `DosCloseImmediate`
+  -- once `max_zero_window_ns` or `write_timeout_ns` is reached.
+  #[no-alloc]
+  dos-on-zero-window :: DosGuard -> I64 -> U64 ->{MVar} DosVerdict
+  dos-on-zero-window g cds-addr now-ns =
+    let base = g.dg-base in
+    if either (eq-u64 base 0) (eq-i64 cds-addr 0) then DosVerdict dos-code-allow
+    else
+      let phase0 = raw-load-u8 (wrapping-add-i64 cds-addr 88) in
+      let _tr = (
+        if ne-u8 phase0 phase-writing-resp then dos-conn-enter-writing-resp cds-addr now-ns
+        else ()) in
+      let zw0 = raw-load-u64 (wrapping-add-i64 cds-addr 32) in
+      let start-ns = raw-load-u64 (wrapping-add-i64 cds-addr 16) in
+      let wr-to = raw-load-u64 (addr-at base g-off-write-timeout) in
+      if eq-u64 zw0 0 then
+        let _sz = raw-store-u64 (wrapping-add-i64 cds-addr 32) now-ns in
+        if both (gt-u64 wr-to 0) (ge-u64 (saturating-sub-u64 now-ns start-ns) wr-to) then
+          let _t = tel-inc base g-off-tel-slow-read in
+          DosVerdict dos-code-close-immediate
+        else DosVerdict dos-code-allow
+      else
+        let zw-elapsed = saturating-sub-u64 now-ns zw0 in
+        let max-zw = raw-load-u64 (addr-at base g-off-max-zw) in
+        if both (gt-u64 max-zw 0) (ge-u64 zw-elapsed max-zw) then
+          let _t = tel-inc base g-off-tel-slow-read in
+          DosVerdict dos-code-close-immediate
+        else if both (gt-u64 wr-to 0) (ge-u64 (saturating-sub-u64 now-ns start-ns) wr-to) then
+          let _t = tel-inc base g-off-tel-slow-read in
+          DosVerdict dos-code-close-immediate
+        else DosVerdict dos-code-allow
+
+  -- | Slow Read / Data Dribble guard on response write progress.
+  -- Enforces `write_timeout_ns`, `min_write_rate_bps`, and delegates `0`-byte
+  -- stalls to `dos-on-zero-window` -> returns `DosCloseImmediate` on attack.
+  #[no-alloc]
+  dos-on-write-progress :: DosGuard -> I64 -> U64 -> U64 ->{MVar} DosVerdict
+  dos-on-write-progress g cds-addr bytes-written now-ns =
+    let base = g.dg-base in
+    if either (eq-u64 base 0) (eq-i64 cds-addr 0) then DosVerdict dos-code-allow
+    else if eq-u64 bytes-written 0 then
+      dos-on-zero-window g cds-addr now-ns
+    else
+      let phase0 = raw-load-u8 (wrapping-add-i64 cds-addr 88) in
+      let _tr = (
+        if ne-u8 phase0 phase-writing-resp then dos-conn-enter-writing-resp cds-addr now-ns
+        else ()) in
+      let _cz = raw-store-u64 (wrapping-add-i64 cds-addr 32) 0 in
+      let start-ns = raw-load-u64 (wrapping-add-i64 cds-addr 16) in
+      let bytes0 = raw-load-u64 (wrapping-add-i64 cds-addr 24) in
+      let total = saturating-add-u64 bytes0 bytes-written in
+      let _sb = raw-store-u64 (wrapping-add-i64 cds-addr 24) total in
+      let elapsed = saturating-sub-u64 now-ns start-ns in
+      let wr-to = raw-load-u64 (addr-at base g-off-write-timeout) in
+      let min-wr = raw-load-u32 (addr-at base g-off-min-write-rate) in
+      if both (gt-u64 wr-to 0) (ge-u64 elapsed wr-to) then
+        let _t = tel-inc base g-off-tel-slow-read in
+        DosVerdict dos-code-close-immediate
+      else if both (gt-u32 min-wr 0) (both (ge-u64 elapsed ns-per-sec) (rate-below-min total elapsed min-wr)) then
+        let _t = tel-inc base g-off-tel-slow-read in
+        DosVerdict dos-code-close-immediate
+      else DosVerdict dos-code-allow
+
+  -- | Per-request start check: enforces per-IP GCRA request rate (`429`) and
+  -- `max_requests_per_conn` (`DosCloseAfterResp` -> forces `Connection: close`).
+  #[no-alloc]
+  dos-on-request-start :: DosGuard -> I64 -> U64 ->{MVar} DosVerdict
+  dos-on-request-start g cds-addr now-ns =
+    let base = g.dg-base in
+    if either (eq-u64 base 0) (eq-i64 cds-addr 0) then DosVerdict dos-code-allow
+    else
+      let ip = IpKey (raw-load-u64 cds-addr) (raw-load-u64 (wrapping-add-i64 cds-addr 8)) in
+      let slot = lookup-or-alloc-ip base ip now-ns in
+      let rate-ok = (
+        if eq-u32 slot slot-none then b-true
+        else
+          let ba = bucket-addr base slot in
+          let req-rate = raw-load-u32 (addr-at base g-off-ip-req-rate) in
+          let req-burst = raw-load-u32 (addr-at base g-off-ip-req-burst) in
+          let ok = gcra-check-and-update (addr-at ba 24) req-rate req-burst now-ns in
+          let _ls = raw-store-u64 (addr-at ba 32) now-ns in
+          ok) in
+      if b-not rate-ok then
+        let _t = tel-inc base g-off-tel-ip-rate in
+        DosVerdict dos-code-reject429
+      else
+        let reqs0 = raw-load-u32 (wrapping-add-i64 cds-addr 56) in
+        let reqs1 = wrapping-add-u32 reqs0 1 in
+        let _sr = raw-store-u32 (wrapping-add-i64 cds-addr 56) reqs1 in
+        let max-reqs = raw-load-u32 (addr-at base g-off-max-reqs-conn) in
+        if both (gt-u32 max-reqs 0) (ge-u32 reqs1 max-reqs) then
+          let fl = raw-load-u8 (wrapping-add-i64 cds-addr 90) in
+          let _sf = raw-store-u8 (wrapping-add-i64 cds-addr 90) (bit-or-u8 fl 2) in
+          DosVerdict dos-code-close-after-resp
+        else DosVerdict dos-code-allow
+
+  -- | HTTP/2 CVE-2023-44487 Rapid-Reset guard (`RST_STREAM` token bucket).
+  -- Returns `DosGoAwayEnhanceYourCalm` when budget is exhausted.
+  #[no-alloc]
+  dos-on-h2-reset :: DosGuard -> I64 -> U64 ->{MVar} DosVerdict
+  dos-on-h2-reset g cds-addr now-ns =
+    let base = g.dg-base in
+    if either (eq-u64 base 0) (eq-i64 cds-addr 0) then DosVerdict dos-code-allow
+    else
+      let rate = raw-load-u32 (addr-at base g-off-h2-rst-rate) in
+      let burst = raw-load-u32 (addr-at base g-off-h2-rst-burst) in
+      let cap = if gt-u32 burst 0 then burst else rate in
+      if eq-u32 cap 0 then DosVerdict dos-code-allow
+      else
+        let last-ns = raw-load-u64 (wrapping-add-i64 cds-addr 40) in
+        let tok0 = raw-load-u32 (wrapping-add-i64 cds-addr 60) in
+        let elapsed = saturating-sub-u64 now-ns last-ns in
+        let added = calc-refill-tokens elapsed rate in
+        let tok1 = (
+          if gt-u32 added 0 then
+            let next-tok = min-u32 cap (saturating-add-u32 tok0 added) in
+            let next-ts = (
+              if ge-u32 next-tok cap then now-ns
+              else
+                let step-ns = safe-div-u64 (wrapping-mul-u64 (u32-to-u64 added) 1000000000) (u32-to-u64 rate) in
+                saturating-add-u64 last-ns step-ns) in
+            let _sts = raw-store-u64 (wrapping-add-i64 cds-addr 40) next-ts in
+            next-tok
+          else tok0) in
+        if eq-u32 tok1 0 then
+          let _st = raw-store-u32 (wrapping-add-i64 cds-addr 60) 0 in
+          let _t = tel-inc base g-off-tel-h2-flood in
+          DosVerdict dos-code-goaway-enhance-your-calm
+        else
+          let _st = raw-store-u32 (wrapping-add-i64 cds-addr 60) (wrapping-sub-u32 tok1 1) in
+          DosVerdict dos-code-allow
+
+  -- | HTTP/2 control-frame flood guard (`PING`, `SETTINGS`, `WINDOW_UPDATE`,
+  -- `PRIORITY` token bucket). Returns `DosGoAwayEnhanceYourCalm` when exceeded.
+  #[no-alloc]
+  dos-on-h2-ctrl :: DosGuard -> I64 -> U64 ->{MVar} DosVerdict
+  dos-on-h2-ctrl g cds-addr now-ns =
+    let base = g.dg-base in
+    if either (eq-u64 base 0) (eq-i64 cds-addr 0) then DosVerdict dos-code-allow
+    else
+      let rate = raw-load-u32 (addr-at base g-off-h2-ctrl-rate) in
+      if eq-u32 rate 0 then DosVerdict dos-code-allow
+      else
+        let last-ns = raw-load-u64 (wrapping-add-i64 cds-addr 48) in
+        let tok0 = raw-load-u32 (wrapping-add-i64 cds-addr 64) in
+        let elapsed = saturating-sub-u64 now-ns last-ns in
+        let added = calc-refill-tokens elapsed rate in
+        let tok1 = (
+          if gt-u32 added 0 then
+            let next-tok = min-u32 rate (saturating-add-u32 tok0 added) in
+            let next-ts = (
+              if ge-u32 next-tok rate then now-ns
+              else
+                let step-ns = safe-div-u64 (wrapping-mul-u64 (u32-to-u64 added) 1000000000) (u32-to-u64 rate) in
+                saturating-add-u64 last-ns step-ns) in
+            let _sts = raw-store-u64 (wrapping-add-i64 cds-addr 48) next-ts in
+            next-tok
+          else tok0) in
+        if eq-u32 tok1 0 then
+          let _st = raw-store-u32 (wrapping-add-i64 cds-addr 64) 0 in
+          let _t = tel-inc base g-off-tel-h2-flood in
+          DosVerdict dos-code-goaway-enhance-your-calm
+        else
+          let _st = raw-store-u32 (wrapping-add-i64 cds-addr 64) (wrapping-sub-u32 tok1 1) in
+          DosVerdict dos-code-allow
+
+  -- | HTTP/2 CONTINUATION flood guard (CVE-2024-27316 et al.).
+  -- Enforces `h2_max_continuations` per header block, resetting on `end-headers`.
+  #[no-alloc]
+  dos-on-h2-continuation :: DosGuard -> I64 -> Bool ->{MVar} DosVerdict
+  dos-on-h2-continuation g cds-addr end-headers =
+    let base = g.dg-base in
+    if either (eq-u64 base 0) (eq-i64 cds-addr 0) then DosVerdict dos-code-allow
+    else
+      let cur = u16-to-u32 (load-u16-raw (wrapping-add-i64 cds-addr 80)) in
+      let nxt = wrapping-add-u32 cur 1 in
+      let lim = raw-load-u32 (addr-at base g-off-h2-max-cont) in
+      if both (gt-u32 lim 0) (gt-u32 nxt lim) then
+        let _sc = store-u16-raw (wrapping-add-i64 cds-addr 80) (wrapping-u32-to-u16 (min-u32 nxt 65535)) in
+        let _t = tel-inc base g-off-tel-h2-flood in
+        DosVerdict dos-code-goaway-enhance-your-calm
+      else
+        let stored = if end-headers then (0 :: U16) else wrapping-u32-to-u16 (min-u32 nxt 65535) in
+        let _sc = store-u16-raw (wrapping-add-i64 cds-addr 80) stored in
+        DosVerdict dos-code-allow
+
+  -- | HTTP/2 empty-frame flood guard (CVE-2019-9518).
+  -- Tracks consecutive empty DATA/HEADERS frames; resets streak on non-empty frame.
+  #[no-alloc]
+  dos-on-h2-empty-frame :: DosGuard -> I64 -> Bool ->{MVar} DosVerdict
+  dos-on-h2-empty-frame g cds-addr is-empty =
+    let base = g.dg-base in
+    if either (eq-u64 base 0) (eq-i64 cds-addr 0) then DosVerdict dos-code-allow
+    else if b-not is-empty then
+      let _s = store-u16-raw (wrapping-add-i64 cds-addr 82) 0 in
+      DosVerdict dos-code-allow
+    else
+      let cur = u16-to-u32 (load-u16-raw (wrapping-add-i64 cds-addr 82)) in
+      let nxt = wrapping-add-u32 cur 1 in
+      let lim = raw-load-u32 (addr-at base g-off-h2-max-empty) in
+      let _s = store-u16-raw (wrapping-add-i64 cds-addr 82) (wrapping-u32-to-u16 (min-u32 nxt 65535)) in
+      if both (gt-u32 lim 0) (gt-u32 nxt lim) then
+        let _t = tel-inc base g-off-tel-h2-flood in
+        DosVerdict dos-code-goaway-enhance-your-calm
+      else DosVerdict dos-code-allow
+
+  -- | HPACK / QPACK decompression bomb guard.
+  -- Enforces `max_decompressed_header_bytes` (`DosReject431`), resetting on `block-done`.
+  #[no-alloc]
+  dos-on-decompressed-headers :: DosGuard -> I64 -> U32 -> Bool ->{MVar} DosVerdict
+  dos-on-decompressed-headers g cds-addr delta-bytes block-done =
+    let base = g.dg-base in
+    if either (eq-u64 base 0) (eq-i64 cds-addr 0) then DosVerdict dos-code-allow
+    else
+      let cur = raw-load-u32 (wrapping-add-i64 cds-addr 68) in
+      let tot = saturating-add-u32 cur delta-bytes in
+      let lim = raw-load-u32 (addr-at base g-off-max-decomp-hdr) in
+      if both (gt-u32 lim 0) (gt-u32 tot lim) then
+        let _s = raw-store-u32 (wrapping-add-i64 cds-addr 68) tot in
+        let _t = tel-inc base g-off-tel-header-bomb in
+        DosVerdict dos-code-reject431
+      else
+        let _s = raw-store-u32 (wrapping-add-i64 cds-addr 68) (if block-done then 0 else tot) in
+        DosVerdict dos-code-allow
+
+  -- | Enforce `h2_max_concurrent_streams` (`DosGoAwayEnhanceYourCalm`).
+  #[no-alloc]
+  dos-check-h2-concurrent-streams :: DosGuard -> U32 ->{MVar} DosVerdict
+  dos-check-h2-concurrent-streams g active-streams =
+    let base = g.dg-base in
+    if eq-u64 base 0 then DosVerdict dos-code-allow
+    else
+      let lim = raw-load-u32 (addr-at base g-off-h2-max-streams) in
+      if both (gt-u32 lim 0) (gt-u32 active-streams lim) then
+        let _t = tel-inc base g-off-tel-h2-flood in
+        DosVerdict dos-code-goaway-enhance-your-calm
+      else DosVerdict dos-code-allow
+
+  #[inline(always)] #[no-alloc]
+  quic-retry-threshold-reached :: U32 -> U32 -> U32 -> Bool
+  quic-retry-threshold-reached in-flight max-hs retry-pct =
+    if either (eq-u32 max-hs 0) (eq-u32 retry-pct 0) then b-false
+    else
+      ge-u64
+        (wrapping-mul-u64 (u32-to-u64 in-flight) 100)
+        (wrapping-mul-u64 (u32-to-u64 max-hs) (u32-to-u64 retry-pct))
+
+  -- | QUIC Initial flood guard & automatic Stateless Retry activator.
+  -- Enforces per-IP connection rate, `quic_max_handshakes_in_flight`, and
+  -- automatically switches `dos-should-require-quic-retry` ON at
+  -- `quic_retry_threshold_pct`. When Retry is active and `has-valid-retry-token`
+  -- is `False`, returns `DosCloseImmediate` (signaling caller to emit Retry).
+  #[no-alloc]
+  dos-on-quic-initial :: DosGuard -> IpKey -> U64 -> Bool ->{MVar} DosVerdict
+  dos-on-quic-initial g ip now-ns has-valid-retry-token =
+    let base = g.dg-base in
+    if eq-u64 base 0 then DosVerdict dos-code-allow
+    else
+      let slot = lookup-or-alloc-ip base ip now-ns in
+      let rate-ok = (
+        if eq-u32 slot slot-none then b-true
+        else
+          let ba = bucket-addr base slot in
+          let conn-rate = raw-load-u32 (addr-at base g-off-ip-conn-rate) in
+          let conn-burst = raw-load-u32 (addr-at base g-off-ip-conn-burst) in
+          let ok = gcra-check-and-update (addr-at ba 16) conn-rate conn-burst now-ns in
+          let _ls = raw-store-u64 (addr-at ba 32) now-ns in
+          ok) in
+      if b-not rate-ok then
+        let _t = tel-inc base g-off-tel-ip-rate in
+        DosVerdict dos-code-reject429
+      else
+        let in-flight = raw-load-u32 (addr-at base g-off-quic-in-flight) in
+        let max-hs = raw-load-u32 (addr-at base g-off-quic-max-hs) in
+        let retry-pct = raw-load-u32 (addr-at base g-off-quic-retry-pct) in
+        if both (gt-u32 max-hs 0) (ge-u32 in-flight max-hs) then
+          let _t = tel-inc base g-off-tel-load-shed in
+          DosVerdict dos-code-reject503
+        else
+          let need-retry = quic-retry-threshold-reached in-flight max-hs retry-pct in
+          if both need-retry (b-not has-valid-retry-token) then
+            let _ra = raw-store-u32 (addr-at base g-off-quic-retry-active) 1 in
+            let _t = tel-inc base g-off-tel-quic-retry in
+            DosVerdict dos-code-close-immediate
+          else
+            let nxt = wrapping-add-u32 in-flight 1 in
+            let _si = raw-store-u32 (addr-at base g-off-quic-in-flight) nxt in
+            let prev-ra = raw-load-u32 (addr-at base g-off-quic-retry-active) in
+            let now-retry = quic-retry-threshold-reached nxt max-hs retry-pct in
+            let _upd = (
+              if now-retry then
+                let _s = raw-store-u32 (addr-at base g-off-quic-retry-active) 1 in
+                if eq-u32 prev-ra 0 then tel-inc base g-off-tel-quic-retry else ()
+              else ()) in
+            DosVerdict dos-code-allow
+
+  -- | Record completion/expiration of one in-flight QUIC handshake; deactivates
+  -- automatic Stateless Retry once load drops below `quic_retry_threshold_pct`.
+  #[no-alloc]
+  dos-on-quic-handshake-done :: DosGuard ->{MVar} Unit
+  dos-on-quic-handshake-done g =
+    let base = g.dg-base in
+    if eq-u64 base 0 then ()
+    else
+      let cur = raw-load-u32 (addr-at base g-off-quic-in-flight) in
+      let nxt = if gt-u32 cur 0 then wrapping-sub-u32 cur 1 else 0 in
+      let _si = raw-store-u32 (addr-at base g-off-quic-in-flight) nxt in
+      let max-hs = raw-load-u32 (addr-at base g-off-quic-max-hs) in
+      let retry-pct = raw-load-u32 (addr-at base g-off-quic-retry-pct) in
+      if quic-retry-threshold-reached nxt max-hs retry-pct then
+        raw-store-u32 (addr-at base g-off-quic-retry-active) 1
+      else
+        raw-store-u32 (addr-at base g-off-quic-retry-active) 0
+
+  -- | Return `True` iff QUIC Stateless Retry is currently required due to
+  -- in-flight handshake load >= `quic_retry_threshold_pct`.
+  #[no-alloc]
+  dos-should-require-quic-retry :: DosGuard ->{MVar} Bool
+  dos-should-require-quic-retry g =
+    let base = g.dg-base in
+    if eq-u64 base 0 then b-false
+    else
+      let in-flight = raw-load-u32 (addr-at base g-off-quic-in-flight) in
+      let max-hs = raw-load-u32 (addr-at base g-off-quic-max-hs) in
+      let retry-pct = raw-load-u32 (addr-at base g-off-quic-retry-pct) in
+      quic-retry-threshold-reached in-flight max-hs retry-pct
+
+  -- | WebSocket fragmentation & message bomb guard.
+  -- Enforces `ws_max_frame_bytes`, `ws_max_message_bytes`, and `ws_max_fragments`.
+  #[no-alloc]
+  dos-on-ws-fragment :: DosGuard -> I64 -> U32 -> Bool ->{MVar} DosVerdict
+  dos-on-ws-fragment g cds-addr frame-bytes fin =
+    let base = g.dg-base in
+    if either (eq-u64 base 0) (eq-i64 cds-addr 0) then DosVerdict dos-code-allow
+    else
+      let max-fr = raw-load-u32 (addr-at base g-off-ws-max-frame) in
+      let max-msg = raw-load-u32 (addr-at base g-off-ws-max-msg) in
+      let max-frags = raw-load-u32 (addr-at base g-off-ws-max-frags) in
+      if both (gt-u32 max-fr 0) (gt-u32 frame-bytes max-fr) then
+        let _t = tel-inc base g-off-tel-ws-flood in
+        DosVerdict dos-code-close-immediate
+      else
+        let frags1 = wrapping-add-u32 (raw-load-u32 (wrapping-add-i64 cds-addr 76)) 1 in
+        if both (gt-u32 max-frags 0) (gt-u32 frags1 max-frags) then
+          let _t = tel-inc base g-off-tel-ws-flood in
+          DosVerdict dos-code-close-immediate
+        else
+          let msg1 = saturating-add-u32 (raw-load-u32 (wrapping-add-i64 cds-addr 72)) frame-bytes in
+          if both (gt-u32 max-msg 0) (gt-u32 msg1 max-msg) then
+            let _t = tel-inc base g-off-tel-ws-flood in
+            DosVerdict dos-code-close-immediate
+          else if fin then
+            let _s0 = raw-store-u32 (wrapping-add-i64 cds-addr 72) 0 in
+            let _s1 = raw-store-u32 (wrapping-add-i64 cds-addr 76) 0 in
+            DosVerdict dos-code-allow
+          else
+            let _s0 = raw-store-u32 (wrapping-add-i64 cds-addr 72) msg1 in
+            let _s1 = raw-store-u32 (wrapping-add-i64 cds-addr 76) frags1 in
+            DosVerdict dos-code-allow
+
+  -- =========================================================================
+  -- 9. Zero-Alloc HTTP/1.1 Rejection Response Writer (`#[no-alloc]`)
+  -- =========================================================================
+
+  -- Append "Content-Length: 0\r\nConnection: close\r\n\r\n" (40 bytes)
+  #[no-alloc]
+  write-close-tail-dma :: I64 -> U32 ->{MVar} U32
+  write-close-tail-dma tx pos =
+    let p1 = put8 tx pos 67 111 110 116 101 110 116 45 in  -- "Content-"
+    let p2 = put8 tx p1 76 101 110 103 116 104 58 32 in    -- "Length: "
+    let p3 = put8 tx p2 48 13 10 67 111 110 110 101 in     -- "0\r\nConne"
+    let p4 = put8 tx p3 99 116 105 111 110 58 32 99 in     -- "ction: c"
+    put8 tx p4 108 111 115 101 13 10 13 10                 -- "lose\r\n\r\n"
+
+  -- Append "Retry-After: 1\r\n" (16 bytes)
+  #[no-alloc]
+  write-retry-after1-dma :: I64 -> U32 ->{MVar} U32
+  write-retry-after1-dma tx pos =
+    let p1 = put8 tx pos 82 101 116 114 121 45 65 102 in   -- "Retry-Af"
+    put8 tx p1 116 101 114 58 32 49 13 10                  -- "ter: 1\r\n"
+
+  -- | Write a zero-alloc HTTP/1.1 rejection response (`408`, `413`, `429` +
+  -- `Retry-After: 1`, `431`, or `503` + `Retry-After: 1`) directly into DMA
+  -- `[tx-base + pos, tx-base + cap)`. Returns updated `next-pos` (or `pos`
+  -- if the verdict has no HTTP status or `cap` is too small).
+  #[no-alloc]
+  dos-write-rejection-http1-dma :: DosVerdict -> I64 -> U32 -> U32 ->{MVar} U32
+  dos-write-rejection-http1-dma v tx-base pos cap =
+    let avail = saturating-sub-u32 cap pos in
+    let c = v.dos-verdict-code in
+    if eq-i64 tx-base 0 then pos
+    else if eq-u8 c dos-code-reject408 then
+      -- "HTTP/1.1 408 Request Timeout\r\n" (30B) + 40B = 70B
+      if lt-u32 avail 70 then pos
+      else
+        let p1 = put8 tx-base pos 72 84 84 80 47 49 46 49 in -- "HTTP/1.1"
+        let p2 = put8 tx-base p1 32 52 48 56 32 82 101 113 in -- " 408 Req"
+        let p3 = put8 tx-base p2 117 101 115 116 32 84 105 109 in -- "uest Tim"
+        let p4 = put4 tx-base p3 101 111 117 116 in -- "eout"
+        let p5 = put2 tx-base p4 13 10 in
+        write-close-tail-dma tx-base p5
+    else if eq-u8 c dos-code-reject413 then
+      -- "HTTP/1.1 413 Content Too Large\r\n" (32B) + 40B = 72B
+      if lt-u32 avail 72 then pos
+      else
+        let p1 = put8 tx-base pos 72 84 84 80 47 49 46 49 in -- "HTTP/1.1"
+        let p2 = put8 tx-base p1 32 52 49 51 32 67 111 110 in -- " 413 Con"
+        let p3 = put8 tx-base p2 116 101 110 116 32 84 111 111 in -- "tent Too"
+        let p4 = put8 tx-base p3 32 76 97 114 103 101 13 10 in -- " Large\r\n"
+        write-close-tail-dma tx-base p4
+    else if eq-u8 c dos-code-reject429 then
+      -- "HTTP/1.1 429 Too Many Requests\r\n" (32B) + 16B + 40B = 88B
+      if lt-u32 avail 88 then pos
+      else
+        let p1 = put8 tx-base pos 72 84 84 80 47 49 46 49 in -- "HTTP/1.1"
+        let p2 = put8 tx-base p1 32 52 50 57 32 84 111 111 in -- " 429 Too"
+        let p3 = put8 tx-base p2 32 77 97 110 121 32 82 101 in -- " Many Re"
+        let p4 = put8 tx-base p3 113 117 101 115 116 115 13 10 in -- "quests\r\n"
+        let p5 = write-retry-after1-dma tx-base p4 in
+        write-close-tail-dma tx-base p5
+    else if eq-u8 c dos-code-reject431 then
+      -- "HTTP/1.1 431 Request Header Fields Too Large\r\n" (46B) + 40B = 86B
+      if lt-u32 avail 86 then pos
+      else
+        let p1 = put8 tx-base pos 72 84 84 80 47 49 46 49 in -- "HTTP/1.1"
+        let p2 = put8 tx-base p1 32 52 51 49 32 82 101 113 in -- " 431 Req"
+        let p3 = put8 tx-base p2 117 101 115 116 32 72 101 97 in -- "uest Hea"
+        let p4 = put8 tx-base p3 100 101 114 32 70 105 101 108 in -- "der Fiel"
+        let p5 = put8 tx-base p4 100 115 32 84 111 111 32 76 in -- "ds Too L"
+        let p6 = put4 tx-base p5 97 114 103 101 in -- "arge"
+        let p7 = put2 tx-base p6 13 10 in
+        write-close-tail-dma tx-base p7
+    else if eq-u8 c dos-code-reject503 then
+      -- "HTTP/1.1 503 Service Unavailable\r\n" (34B) + 16B + 40B = 90B
+      if lt-u32 avail 90 then pos
+      else
+        let p1 = put8 tx-base pos 72 84 84 80 47 49 46 49 in -- "HTTP/1.1"
+        let p2 = put8 tx-base p1 32 53 48 51 32 83 101 114 in -- " 503 Ser"
+        let p3 = put8 tx-base p2 118 105 99 101 32 85 110 97 in -- "vice Una"
+        let p4 = put8 tx-base p3 118 97 105 108 97 98 108 101 in -- "vailable"
+        let p5 = put2 tx-base p4 13 10 in
+        let p6 = write-retry-after1-dma tx-base p5 in
+        write-close-tail-dma tx-base p6
+    else pos

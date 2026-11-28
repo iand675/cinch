@@ -1433,6 +1433,10 @@
       "path": "Engine/Runtime.cinch"
     },
     {
+      "name": "Engine.Security.Dos",
+      "path": "Engine/Security/Dos.cinch"
+    },
+    {
       "name": "Net.Http.Priority",
       "path": "Net/Http/Priority.cinch"
     },
@@ -2034,6 +2038,7 @@
     "Engine.Reactor.Darwin",
     "Engine.Reactor",
     "Engine.Runtime",
+    "Engine.Security.Dos",
     "Net.Http.Types",
     "Net.Http.Priority",
     "Net.Http.Router",

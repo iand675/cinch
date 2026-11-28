@@ -44,6 +44,7 @@ module Net.Http.Server where
   import Data.String
   import Engine.Mem.DmaPool
   import Engine.Reactor.Darwin
+  import Engine.Security.Dos
   import Engine.Sim
   import Engine.Timer
   import Engine.Types
@@ -94,10 +95,12 @@ module Net.Http.Server where
   export http-server-config-with-port, http-server-config-with-proto
   export http-server-config-with-alt-svc, http-server-config-with-h3
   export http-server-config-with-tls, http-server-config-with-static-prefix
+  export server-config-with-dos-policy, http-server-config-with-dos-policy
   export ServerStats, server-stats-zero
   export HttpServer, http-server-valid, http-server-port
   export http-server-tcp-fd, http-server-udp-fd, http-server-clock, http-server-router
   export http-server-ws-hub, http-server-quic-endpoint, http-server-stats
+  export http-server-set-dos-policy, http-server-dos-guard, http-server-dos-telemetry
   export http-server-ktls-available, http-server-tls-seal-record, http-server-tls-open-record
 
   -- Lifecycle & route action registration
@@ -542,8 +545,7 @@ module Net.Http.Server where
   #[inline(always)] #[no-alloc] tier1-response-empty :: Unit -> Tier1Response
   tier1-response-empty _ = Tier1Response 404 ct-kind-plain t1w-flag-none 0 0 0 0 grpc-code-ok 0 0
 
-  -- | Unified HTTP server configuration (32B POD).
-  #[repr(C, value)]
+  -- | Unified HTTP server configuration with embedded tunable `DosPolicy`.
   record HttpServerConfig where
     srv-cfg-port :: U16
     srv-cfg-proto-mode :: U8
@@ -557,46 +559,64 @@ module Net.Http.Server where
     srv-cfg-pad :: U16
     srv-cfg-alt-svc-max-age :: U32
     srv-cfg-static-prefix-len :: U32
+    srv-cfg-dos-policy :: DosPolicy
 
-  #[inline(always)] #[no-alloc] http-server-config-default :: Unit -> HttpServerConfig
+  http-server-config-default :: Unit -> HttpServerConfig
   http-server-config-default _ =
-    HttpServerConfig 0 proto-mode-auto 1 1 1 0 16 16 64 0 86400 0
+    HttpServerConfig 0 proto-mode-auto 1 1 1 0 16 16 64 0 86400 0 (dos-policy-default ())
 
-  #[inline(always)] #[no-alloc] http-server-config-with-port :: U16 -> HttpServerConfig -> HttpServerConfig
+  http-server-config-with-port :: U16 -> HttpServerConfig -> HttpServerConfig
   http-server-config-with-port p c =
     HttpServerConfig p c.srv-cfg-proto-mode c.srv-cfg-enable-alt-svc c.srv-cfg-enable-tls
       c.srv-cfg-enable-h3 c.srv-cfg-core-id c.srv-cfg-max-conns c.srv-cfg-max-pipeline
       c.srv-cfg-max-h2-streams 0 c.srv-cfg-alt-svc-max-age c.srv-cfg-static-prefix-len
+      c.srv-cfg-dos-policy
 
-  #[inline(always)] #[no-alloc] http-server-config-with-proto :: U8 -> HttpServerConfig -> HttpServerConfig
+  http-server-config-with-proto :: U8 -> HttpServerConfig -> HttpServerConfig
   http-server-config-with-proto m c =
     HttpServerConfig c.srv-cfg-port m c.srv-cfg-enable-alt-svc c.srv-cfg-enable-tls
       c.srv-cfg-enable-h3 c.srv-cfg-core-id c.srv-cfg-max-conns c.srv-cfg-max-pipeline
       c.srv-cfg-max-h2-streams 0 c.srv-cfg-alt-svc-max-age c.srv-cfg-static-prefix-len
+      c.srv-cfg-dos-policy
 
-  #[inline(always)] #[no-alloc] http-server-config-with-alt-svc :: U8 -> U32 -> HttpServerConfig -> HttpServerConfig
+  http-server-config-with-alt-svc :: U8 -> U32 -> HttpServerConfig -> HttpServerConfig
   http-server-config-with-alt-svc en ma c =
     HttpServerConfig c.srv-cfg-port c.srv-cfg-proto-mode en c.srv-cfg-enable-tls
       c.srv-cfg-enable-h3 c.srv-cfg-core-id c.srv-cfg-max-conns c.srv-cfg-max-pipeline
       c.srv-cfg-max-h2-streams 0 ma c.srv-cfg-static-prefix-len
+      c.srv-cfg-dos-policy
 
-  #[inline(always)] #[no-alloc] http-server-config-with-h3 :: U8 -> HttpServerConfig -> HttpServerConfig
+  http-server-config-with-h3 :: U8 -> HttpServerConfig -> HttpServerConfig
   http-server-config-with-h3 en c =
     HttpServerConfig c.srv-cfg-port c.srv-cfg-proto-mode c.srv-cfg-enable-alt-svc c.srv-cfg-enable-tls
       en c.srv-cfg-core-id c.srv-cfg-max-conns c.srv-cfg-max-pipeline
       c.srv-cfg-max-h2-streams 0 c.srv-cfg-alt-svc-max-age c.srv-cfg-static-prefix-len
+      c.srv-cfg-dos-policy
 
-  #[inline(always)] #[no-alloc] http-server-config-with-tls :: U8 -> HttpServerConfig -> HttpServerConfig
+  http-server-config-with-tls :: U8 -> HttpServerConfig -> HttpServerConfig
   http-server-config-with-tls en c =
     HttpServerConfig c.srv-cfg-port c.srv-cfg-proto-mode c.srv-cfg-enable-alt-svc en
       c.srv-cfg-enable-h3 c.srv-cfg-core-id c.srv-cfg-max-conns c.srv-cfg-max-pipeline
       c.srv-cfg-max-h2-streams 0 c.srv-cfg-alt-svc-max-age c.srv-cfg-static-prefix-len
+      c.srv-cfg-dos-policy
 
-  #[inline(always)] #[no-alloc] http-server-config-with-static-prefix :: U32 -> HttpServerConfig -> HttpServerConfig
+  http-server-config-with-static-prefix :: U32 -> HttpServerConfig -> HttpServerConfig
   http-server-config-with-static-prefix plen c =
     HttpServerConfig c.srv-cfg-port c.srv-cfg-proto-mode c.srv-cfg-enable-alt-svc c.srv-cfg-enable-tls
       c.srv-cfg-enable-h3 c.srv-cfg-core-id c.srv-cfg-max-conns c.srv-cfg-max-pipeline
       c.srv-cfg-max-h2-streams 0 c.srv-cfg-alt-svc-max-age plen
+      c.srv-cfg-dos-policy
+
+  -- | Configure a custom `Engine.Security.Dos.DosPolicy` on `HttpServerConfig`.
+  server-config-with-dos-policy :: DosPolicy -> HttpServerConfig -> HttpServerConfig
+  server-config-with-dos-policy pol c =
+    HttpServerConfig c.srv-cfg-port c.srv-cfg-proto-mode c.srv-cfg-enable-alt-svc c.srv-cfg-enable-tls
+      c.srv-cfg-enable-h3 c.srv-cfg-core-id c.srv-cfg-max-conns c.srv-cfg-max-pipeline
+      c.srv-cfg-max-h2-streams 0 c.srv-cfg-alt-svc-max-age c.srv-cfg-static-prefix-len
+      pol
+
+  http-server-config-with-dos-policy :: DosPolicy -> HttpServerConfig -> HttpServerConfig
+  http-server-config-with-dos-policy pol c = server-config-with-dos-policy pol c
 
   -- | Unified server telemetry snapshot (96B POD).
   #[repr(C, value)]
@@ -620,7 +640,7 @@ module Net.Http.Server where
   -- | Unified single-port multi-protocol HTTP server handle.
   -- Owns a contiguous DMA control/connection slab, startup-frozen radix trie
   -- `RouterFrozen`, 1s `CoarseClockCache`, live `DarwinReactor`, per-core
-  -- `WsHub`, and per-core `QuicEndpoint`.
+  -- `WsHub`, per-core `QuicEndpoint`, and per-core `DosGuard`.
   record HttpServer where
     srv-slab :: U64
     srv-slab-bytes :: U64
@@ -629,6 +649,7 @@ module Net.Http.Server where
     srv-reactor :: DarwinReactor
     srv-ws-hub :: WsHub
     srv-quic-ep :: QuicEndpoint
+    srv-dos-guard :: DosGuard
     srv-h3-a :: H3Conn
     srv-h3-b :: H3Conn
     srv-h3-c :: H3Conn
@@ -783,8 +804,11 @@ module Net.Http.Server where
   --   +64   h1-conn         :: 64B (64..127)
   --   +128  h1-req-view     :: 80B (128..207)
   --   +256  h1-hdrs[64]     :: 1280B (256..1535)
+  --   +1536 dos-state       :: 96B (1536..1631)
   --   +4096 rx-buf          :: 6144B (4096..10239)
   --   +10240 tx-buf         :: 6144B (10240..16383)
+  #[inline(always)] #[no-alloc] c-off-dos-state :: U64
+  c-off-dos-state = 1536
   #[inline(always)] #[no-alloc] c-proto-peeking :: U8
   c-proto-peeking = 0
   #[inline(always)] #[no-alloc] c-proto-h1 :: U8
@@ -861,6 +885,18 @@ module Net.Http.Server where
 
   #[inline(always)] #[no-alloc] http-server-quic-endpoint :: HttpServer -> QuicEndpoint
   http-server-quic-endpoint srv = srv.srv-quic-ep
+
+  -- | Return the server's per-core `Engine.Security.Dos.DosGuard` (`#[no-alloc]`).
+  #[inline(always)] #[no-alloc] http-server-dos-guard :: HttpServer -> DosGuard
+  http-server-dos-guard srv = srv.srv-dos-guard
+
+  -- | Live-update the server's active `DosPolicy` in O(1) (`#[no-alloc]`).
+  #[inline(always)] #[no-alloc] http-server-set-dos-policy :: HttpServer -> DosPolicy ->{MVar} Unit
+  http-server-set-dos-policy srv pol = dos-guard-set-policy srv.srv-dos-guard pol
+
+  -- | Snapshot all per-core zero-alloc DoS drop counters (`#[no-alloc]`).
+  #[inline(always)] #[no-alloc] http-server-dos-telemetry :: HttpServer ->{MVar} DosTelemetry
+  http-server-dos-telemetry srv = dos-telemetry-snapshot srv.srv-dos-guard
 
   -- | True on Linux kernels with kTLS support; False on macOS (falls back to `Net.Tls.Fast`).
   http-server-ktls-available :: Unit -> Bool
@@ -1060,9 +1096,22 @@ module Net.Http.Server where
                               let _fc = coarse-clock-destroy clk in
                               wrap-err-srv IoNoMem
                             Some h3-d ->
-                              let _at = if fd-is-valid tcp-fd then let _ = darwin-reactor-arm-read rx tcp-fd (IoToken 1) in () else () in
-                              let _au = if fd-is-valid udp-fd then let _ = darwin-reactor-arm-read rx udp-fd (IoToken 2) in () else () in
-                              wrap-ok-srv (HttpServer slab srv-slab-total router clk rx hub qep h3-a h3-b h3-c h3-d)
+                              case dos-guard-new cfg.srv-cfg-dos-policy 1024 of
+                                None ->
+                                  let _d3 = h3-conn-destroy h3-d in
+                                  let _d2 = h3-conn-destroy h3-c in
+                                  let _d1 = h3-conn-destroy h3-b in
+                                  let _d0 = h3-conn-destroy h3-a in
+                                  let _fs = engine-dma-free slab srv-slab-total in
+                                  let _fq = quic-endpoint-destroy qep in
+                                  let _fh = ws-hub-destroy hub in
+                                  let _fr = darwin-reactor-destroy rx in
+                                  let _fc = coarse-clock-destroy clk in
+                                  wrap-err-srv IoNoMem
+                                Some dos-g ->
+                                  let _at = if fd-is-valid tcp-fd then let _ = darwin-reactor-arm-read rx tcp-fd (IoToken 1) in () else () in
+                                  let _au = if fd-is-valid udp-fd then let _ = darwin-reactor-arm-read rx udp-fd (IoToken 2) in () else () in
+                                  wrap-ok-srv (HttpServer slab srv-slab-total router clk rx hub qep dos-g h3-a h3-b h3-c h3-d)
 
   -- | Create and bind a live single-port multi-protocol `HttpServer` (TCP + UDP
   -- `SO_REUSEPORT` on the same port number, armed on `DarwinReactor`).
@@ -1127,6 +1176,7 @@ module Net.Http.Server where
       let _ct = if fd-is-valid tfd then let _ = darwin-close-fd tfd in () else () in
       let _cu = if fd-is-valid ufd then let _ = darwin-close-fd ufd in () else () in
       let _fq = quic-endpoint-destroy srv.srv-quic-ep in
+      let _fd = dos-guard-destroy srv.srv-dos-guard in
       let _fh = ws-hub-destroy srv.srv-ws-hub in
       let _fr = darwin-reactor-destroy srv.srv-reactor in
       let _fc = coarse-clock-destroy srv.srv-clock in
@@ -1537,12 +1587,30 @@ module Net.Http.Server where
     else if eq-u8 (raw-load-u8 (addr-at (conn-slot-base base i) 4)) 0 then i
     else find-free-tcp-slot base (wrapping-add-u32 i 1) max-c
 
+  foreign import ccall "getpeername" srv-getpeername :: I32 -> I64 -> I64 ->{IO} I32
+
+  peer-ip-for-fd :: HttpServer -> Fd ->{IO, MVar} IpKey
+  peer-ip-for-fd srv fd =
+    let sa = addr-at srv.srv-slab s-off-udp-src-sa in
+    let slen = addr-at srv.srv-slab s-off-udp-src-len in
+    let _w = raw-store-u32 slen 16 in
+    let r = srv-getpeername fd.fd-raw sa slen in
+    if eq-i32 r 0 then dos-ip-v4 (darwin-sockaddr-read-ip-dma sa)
+    else dos-ip-v4 ipv4-loopback
+
   close-tcp-slot :: HttpServer -> U32 ->{IO, MVar} Unit
   close-tcp-slot srv slot =
     let cb = conn-slot-base srv.srv-slab slot in
     let act = raw-load-u8 (addr-at cb 4) in
     if eq-u8 act 0 then ()
     else
+      let cds = addr-at cb c-off-dos-state in
+      let _dos-cl = (
+        if ne-u8 (raw-load-u8 (wrapping-add-i64 cds 89)) 0 then
+          let ip = IpKey (raw-load-u64 cds) (raw-load-u64 (wrapping-add-i64 cds 8)) in
+          let _c = dos-on-close srv.srv-dos-guard ip in
+          raw-store-u8 (wrapping-add-i64 cds 89) 0
+        else ()) in
       let fd-raw = wrapping-u32-to-i32 (raw-load-u32 (addr-at cb 0)) in
       let _dis = if ge-i32 fd-raw 0 then let _ = darwin-reactor-disarm srv.srv-reactor (fd-of fd-raw) in () else () in
       let _cl = if ge-i32 fd-raw 0 then let _ = darwin-close-fd (fd-of fd-raw) in () else () in
@@ -1564,38 +1632,53 @@ module Net.Http.Server where
       let _6 = raw-store-u32 (addr-at cb 16) 0 in
       raw-store-u32 (addr-at cb 20) 0
 
-  accept-pending-tcp-loop :: HttpServer -> Fd -> U32 -> U32 ->{IO, MVar} U32
-  accept-pending-tcp-loop srv listen-fd budget done =
+  accept-pending-tcp-loop :: HttpServer -> Fd -> U64 -> U32 -> U32 ->{IO, MVar} U32
+  accept-pending-tcp-loop srv listen-fd now-ns budget done =
     if ge-u32 done budget then done
     else
       case darwin-tcp-accept-nonblock listen-fd of
         Err _ -> done
         Ok cfd ->
-          let max-c = raw-load-u32 (addr-at srv.srv-slab s-off-max-conns) in
-          let slot = find-free-tcp-slot srv.srv-slab 0 max-c in
-          if eq-u32 slot 4294967295 then
+          let ip = peer-ip-for-fd srv cfd in
+          let acc-v = dos-on-accept srv.srv-dos-guard ip now-ns in
+          if not (dos-verdict-is-allow acc-v) then
+            let rej-buf = addr-at srv.srv-slab s-off-body-scratch in
+            let wlen = dos-write-rejection-http1-dma acc-v rej-buf 0 256 in
+            let _sd = if gt-u32 wlen 0 then let _ = darwin-send-dma cfd rej-buf wlen in () else () in
             let _cl = darwin-close-fd cfd in
-            done
+            let _st = stat-inc srv.srv-slab s-off-stat-err in
+            accept-pending-tcp-loop srv listen-fd now-ns budget (wrapping-add-u32 done 1)
           else
-            let cb = conn-slot-base srv.srv-slab slot in
-            let max-p = wrapping-u32-to-u16 (raw-load-u32 (addr-at srv.srv-slab s-off-max-pipeline)) in
-            let _0 = raw-store-u32 (addr-at cb 0) (wrapping-i32-to-u32 cfd.fd-raw) in
-            let _1 = raw-store-u8 (addr-at cb 4) 1 in
-            let _2 = raw-store-u8 (addr-at cb 5) c-proto-peeking in
-            let _3 = raw-store-u8 (addr-at cb 6) 0 in
-            let _4 = raw-store-u8 (addr-at cb 7) 0 in
-            let _5 = raw-store-u8 (addr-at cb 8) ws-utf8-accept in
-            let _6 = raw-store-u8 (addr-at cb 9) 0 in
-            let _7 = raw-store-u8 (addr-at cb 10) 0 in
-            let _8 = raw-store-u32 (addr-at cb 12) 0 in
-            let _9 = raw-store-u32 (addr-at cb 16) 0 in
-            let _a = raw-store-u32 (addr-at cb 20) 0 in
-            let _b = raw-store-u64 (addr-at cb 24) 0 in
-            let _c = raw-store-u64 (addr-at cb 32) 0 in
-            let _d = h1-conn-slot-init (addr-at cb 64) max-p in
-            let _arm = darwin-reactor-arm-read srv.srv-reactor cfd (IoToken (wrapping-add-u64 100 (u32-to-u64 slot))) in
-            let _st = stat-inc srv.srv-slab s-off-stat-tcp-acc in
-            accept-pending-tcp-loop srv listen-fd budget (wrapping-add-u32 done 1)
+            let max-c = raw-load-u32 (addr-at srv.srv-slab s-off-max-conns) in
+            let slot = find-free-tcp-slot srv.srv-slab 0 max-c in
+            if eq-u32 slot 4294967295 then
+              let _dc = dos-on-close srv.srv-dos-guard ip in
+              let rej-buf = addr-at srv.srv-slab s-off-body-scratch in
+              let wlen = dos-write-rejection-http1-dma (dos-reject503 ()) rej-buf 0 256 in
+              let _sd = if gt-u32 wlen 0 then let _ = darwin-send-dma cfd rej-buf wlen in () else () in
+              let _cl = darwin-close-fd cfd in
+              done
+            else
+              let cb = conn-slot-base srv.srv-slab slot in
+              let max-p = wrapping-u32-to-u16 (raw-load-u32 (addr-at srv.srv-slab s-off-max-pipeline)) in
+              let _0 = raw-store-u32 (addr-at cb 0) (wrapping-i32-to-u32 cfd.fd-raw) in
+              let _1 = raw-store-u8 (addr-at cb 4) 1 in
+              let _2 = raw-store-u8 (addr-at cb 5) c-proto-peeking in
+              let _3 = raw-store-u8 (addr-at cb 6) 0 in
+              let _4 = raw-store-u8 (addr-at cb 7) 0 in
+              let _5 = raw-store-u8 (addr-at cb 8) ws-utf8-accept in
+              let _6 = raw-store-u8 (addr-at cb 9) 0 in
+              let _7 = raw-store-u8 (addr-at cb 10) 0 in
+              let _8 = raw-store-u32 (addr-at cb 12) 0 in
+              let _9 = raw-store-u32 (addr-at cb 16) 0 in
+              let _a = raw-store-u32 (addr-at cb 20) 0 in
+              let _b = raw-store-u64 (addr-at cb 24) 0 in
+              let _c = raw-store-u64 (addr-at cb 32) 0 in
+              let _d = h1-conn-slot-init (addr-at cb 64) max-p in
+              let _cd = conn-dos-init-dma (addr-at cb c-off-dos-state) (dos-guard-policy srv.srv-dos-guard) ip now-ns in
+              let _arm = darwin-reactor-arm-read srv.srv-reactor cfd (IoToken (wrapping-add-u64 100 (u32-to-u64 slot))) in
+              let _st = stat-inc srv.srv-slab s-off-stat-tcp-acc in
+              accept-pending-tcp-loop srv listen-fd now-ns budget (wrapping-add-u32 done 1)
 
   flush-tcp-tx :: U64 -> Fd ->{IO, MVar} Bool
   flush-tcp-tx cb fd =
@@ -1678,6 +1761,16 @@ module Net.Http.Server where
         let _s2 = stat-inc srv.srv-slab s-off-stat-h1 in
         ge-i64 sf-res 0
 
+  -- Write a DoS HTTP/1.1 rejection into `cb`'s tx buffer and transition to closing.
+  queue-dos-rejection :: HttpServer -> U64 -> DosVerdict ->{MVar} Unit
+  queue-dos-rejection srv cb v =
+    let tx-buf = addr-at cb 10240 in
+    let tx-len0 = raw-load-u32 (addr-at cb 20) in
+    let tx-len1 = dos-write-rejection-http1-dma v tx-buf tx-len0 c-buf-cap in
+    let _u = if le-u32 tx-len1 c-buf-cap then raw-store-u32 (addr-at cb 20) tx-len1 else () in
+    let _e = stat-inc srv.srv-slab s-off-stat-err in
+    raw-store-u8 (addr-at cb 5) c-proto-closing
+
   -- Pump pipelined HTTP/1.1 requests in `rx-buf[off..rx-len)`.
   pump-h1-loop
     :: HttpServer -> U32 -> Fd -> U64 -> U32 -> U32 -> U64
@@ -1689,6 +1782,7 @@ module Net.Http.Server where
     let h1-addr = addr-at cb 64 in
     let rv-addr = addr-at cb 128 in
     let hdrs-addr = addr-at cb 256 in
+    let cds-addr = addr-at cb c-off-dos-state in
     let ev = h1-conn-step-dma h1-addr rx-buf rx-off rx-len 0 hdrs-addr rv-addr in
     if eq-u8 ev.ev-kind h1-ev-need-more then rx-off
     else if eq-u8 ev.ev-kind h1-ev-error then
@@ -1701,56 +1795,84 @@ module Net.Http.Server where
     else if eq-u8 ev.ev-kind h1-ev-request-head then
       let next-off = wrapping-add-u32 rx-off ev.ev-consumed in
       let rv = h1-load-request-view-dma rv-addr in
-      let path-addr = wrapping-add-i64 rx-buf (u32-to-i64 rv.rv-path-off) in
-      let params-addr = addr-at srv.srv-slab s-off-params-scratch in
-      let body-scratch = addr-at srv.srv-slab s-off-body-scratch in
-      let rm = router-match-dma srv.srv-router (http-method-to-route-method rv.rv-method) path-addr rv.rv-path-len params-addr in
-      let ka = ne-u8 (bit-and-u8 ev.ev-flags h1-ev-flag-keep-alive) 0 in
-      let rkind = if eq-u8 rm.match-kind route-matched && gt-u32 rm.match-handler-id 0 && lt-u32 rm.match-handler-id s-max-routes then raw-load-u8 (addr-at (route-slot-base srv.srv-slab rm.match-handler-id) 0) else route-kind-none in
-      if eq-u8 rkind route-kind-ws && http-server-is-h1-ws-upgrade rv rx-buf then
-        let key = find-h1-header-loop rv 0 hdr-sec-websocket-key in
-        let key-addr = wrapping-add-i64 rx-buf (u32-to-i64 key.hp-val-off) in
-        let tx-len0 = raw-load-u32 (addr-at cb 20) in
-        let tx-len1 = ws-handshake-write-upgrade-dma tx-buf tx-len0 c-buf-cap key-addr key.hp-val-len in
-        let _u = if gt-u32 tx-len1 0 then raw-store-u32 (addr-at cb 20) tx-len1 else () in
-        let c1 = h1-conn-accept-upgrade (h1-conn-load-dma h1-addr) in
-        let _sc = h1-conn-store-dma h1-addr c1 in
-        let _sp = raw-store-u8 (addr-at cb 5) c-proto-ws in
-        let wsh = ws-hub-connect srv.srv-ws-hub fd (u32-to-u64 slot) in
-        let _sh = raw-store-u64 (addr-at cb 24) wsh.gen-handle-raw in
-        let topic = raw-load-u32 (addr-at (route-slot-base srv.srv-slab rm.match-handler-id) 28) in
-        let _sub = ws-hub-subscribe srv.srv-ws-hub wsh topic in
-        let _st = stat-inc srv.srv-slab s-off-stat-ws-upg in
-        next-off
-      else if eq-u8 rkind route-kind-static then
-        let _ok = serve-h1-static-request srv fd cb rv rx-buf ka now-ns in
-        let c1 = h1-conn-on-response-sent (h1-conn-load-dma h1-addr) in
-        let _sc = h1-conn-store-dma h1-addr c1 in
-        let _cl = if not ka then raw-store-u8 (addr-at cb 5) c-proto-closing else () in
-        if not ka then next-off else pump-h1-loop srv slot fd cb next-off rx-len now-ns compat-fn
-      else if eq-u8 rkind route-kind-compat then
-        let tx-len0 = raw-load-u32 (addr-at cb 20) in
-        let tx-len1 = compat-fn srv rv-addr rx-buf tx-buf tx-len0 c-buf-cap (if ka then 1 else 0) in
-        let _u = if le-u32 tx-len1 c-buf-cap then raw-store-u32 (addr-at cb 20) tx-len1 else () in
-        let _st = stat-inc srv.srv-slab s-off-stat-h1 in
-        let c1 = h1-conn-on-response-sent (h1-conn-load-dma h1-addr) in
-        let _sc = h1-conn-store-dma h1-addr c1 in
-        let _cl = if not ka then raw-store-u8 (addr-at cb 5) c-proto-closing else () in
-        if not ka then next-off else pump-h1-loop srv slot fd cb next-off rx-len now-ns compat-fn
+      let req-line-est = wrapping-add-u32 (wrapping-add-u32 rv.rv-path-len rv.rv-query-len) 14 in
+      let v-hdr = dos-on-header-bytes srv.srv-dos-guard cds-addr 0 (u16-to-u32 rv.rv-header-count) req-line-est now-ns in
+      if not (dos-verdict-is-allow v-hdr) then
+        let _q = queue-dos-rejection srv cb v-hdr in
+        rx-len
       else
-        let resp = http-server-execute-tier1-dma srv rm path-addr params-addr body-scratch 4096 in
-        let tx-len0 = raw-load-u32 (addr-at cb 20) in
-        let tx-len1 = http-server-serialize-h1-dma srv tx-buf tx-len0 c-buf-cap resp ka in
-        let _u = if le-u32 tx-len1 c-buf-cap then raw-store-u32 (addr-at cb 20) tx-len1 else () in
-        let _st = stat-inc srv.srv-slab s-off-stat-h1 in
-        let c1 = h1-conn-on-response-sent (h1-conn-load-dma h1-addr) in
-        let _sc = h1-conn-store-dma h1-addr c1 in
-        let _cl = if not ka then raw-store-u8 (addr-at cb 5) c-proto-closing else () in
-        if not ka then next-off else pump-h1-loop srv slot fd cb next-off rx-len now-ns compat-fn
+        let v-req = dos-on-request-start srv.srv-dos-guard cds-addr now-ns in
+        if eq-u8 v-req.dos-verdict-code dos-code-reject429 then
+          let _q = queue-dos-rejection srv cb v-req in
+          rx-len
+        else
+          let v-body = (
+            if gt-u64 rv.rv-body-len 0 then dos-on-body-bytes srv.srv-dos-guard cds-addr rv.rv-body-len now-ns
+            else dos-allow ()) in
+          if not (dos-verdict-is-allow v-body) then
+            let _q = queue-dos-rejection srv cb v-body in
+            rx-len
+          else
+            let path-addr = wrapping-add-i64 rx-buf (u32-to-i64 rv.rv-path-off) in
+            let params-addr = addr-at srv.srv-slab s-off-params-scratch in
+            let body-scratch = addr-at srv.srv-slab s-off-body-scratch in
+            let rm = router-match-dma srv.srv-router (http-method-to-route-method rv.rv-method) path-addr rv.rv-path-len params-addr in
+            let ka-raw = ne-u8 (bit-and-u8 ev.ev-flags h1-ev-flag-keep-alive) 0 in
+            let ka = ka-raw && ne-u8 v-req.dos-verdict-code dos-code-close-after-resp in
+            let rkind = if eq-u8 rm.match-kind route-matched && gt-u32 rm.match-handler-id 0 && lt-u32 rm.match-handler-id s-max-routes then raw-load-u8 (addr-at (route-slot-base srv.srv-slab rm.match-handler-id) 0) else route-kind-none in
+            if eq-u8 rkind route-kind-ws && http-server-is-h1-ws-upgrade rv rx-buf then
+              let key = find-h1-header-loop rv 0 hdr-sec-websocket-key in
+              let key-addr = wrapping-add-i64 rx-buf (u32-to-i64 key.hp-val-off) in
+              let tx-len0 = raw-load-u32 (addr-at cb 20) in
+              let tx-len1 = ws-handshake-write-upgrade-dma tx-buf tx-len0 c-buf-cap key-addr key.hp-val-len in
+              let _u = if gt-u32 tx-len1 0 then raw-store-u32 (addr-at cb 20) tx-len1 else () in
+              let c1 = h1-conn-accept-upgrade (h1-conn-load-dma h1-addr) in
+              let _sc = h1-conn-store-dma h1-addr c1 in
+              let _sp = raw-store-u8 (addr-at cb 5) c-proto-ws in
+              let _id = dos-conn-enter-idle cds-addr now-ns in
+              let wsh = ws-hub-connect srv.srv-ws-hub fd (u32-to-u64 slot) in
+              let _sh = raw-store-u64 (addr-at cb 24) wsh.gen-handle-raw in
+              let topic = raw-load-u32 (addr-at (route-slot-base srv.srv-slab rm.match-handler-id) 28) in
+              let _sub = ws-hub-subscribe srv.srv-ws-hub wsh topic in
+              let _st = stat-inc srv.srv-slab s-off-stat-ws-upg in
+              next-off
+            else if eq-u8 rkind route-kind-static then
+              let _ok = serve-h1-static-request srv fd cb rv rx-buf ka now-ns in
+              let c1 = h1-conn-on-response-sent (h1-conn-load-dma h1-addr) in
+              let _sc = h1-conn-store-dma h1-addr c1 in
+              let _id = if ka then dos-conn-enter-idle cds-addr now-ns else () in
+              let _cl = if not ka then raw-store-u8 (addr-at cb 5) c-proto-closing else () in
+              if not ka then next-off else pump-h1-loop srv slot fd cb next-off rx-len now-ns compat-fn
+            else if eq-u8 rkind route-kind-compat then
+              let tx-len0 = raw-load-u32 (addr-at cb 20) in
+              let tx-len1 = compat-fn srv rv-addr rx-buf tx-buf tx-len0 c-buf-cap (if ka then 1 else 0) in
+              let _u = if le-u32 tx-len1 c-buf-cap then raw-store-u32 (addr-at cb 20) tx-len1 else () in
+              let _st = stat-inc srv.srv-slab s-off-stat-h1 in
+              let c1 = h1-conn-on-response-sent (h1-conn-load-dma h1-addr) in
+              let _sc = h1-conn-store-dma h1-addr c1 in
+              let _id = if ka then dos-conn-enter-idle cds-addr now-ns else () in
+              let _cl = if not ka then raw-store-u8 (addr-at cb 5) c-proto-closing else () in
+              if not ka then next-off else pump-h1-loop srv slot fd cb next-off rx-len now-ns compat-fn
+            else
+              let resp = http-server-execute-tier1-dma srv rm path-addr params-addr body-scratch 4096 in
+              let tx-len0 = raw-load-u32 (addr-at cb 20) in
+              let tx-len1 = http-server-serialize-h1-dma srv tx-buf tx-len0 c-buf-cap resp ka in
+              let _u = if le-u32 tx-len1 c-buf-cap then raw-store-u32 (addr-at cb 20) tx-len1 else () in
+              let _st = stat-inc srv.srv-slab s-off-stat-h1 in
+              let c1 = h1-conn-on-response-sent (h1-conn-load-dma h1-addr) in
+              let _sc = h1-conn-store-dma h1-addr c1 in
+              let _id = if ka then dos-conn-enter-idle cds-addr now-ns else () in
+              let _cl = if not ka then raw-store-u8 (addr-at cb 5) c-proto-closing else () in
+              if not ka then next-off else pump-h1-loop srv slot fd cb next-off rx-len now-ns compat-fn
     else
       -- Body chunk / trailers advancement
       let next-off = wrapping-add-u32 rx-off ev.ev-consumed in
-      if gt-u32 ev.ev-consumed 0 then pump-h1-loop srv slot fd cb next-off rx-len now-ns compat-fn
+      if gt-u32 ev.ev-consumed 0 then
+        let vb = dos-on-body-bytes srv.srv-dos-guard cds-addr (u32-to-u64 ev.ev-consumed) now-ns in
+        if not (dos-verdict-is-allow vb) then
+          let _q = queue-dos-rejection srv cb vb in
+          rx-len
+        else pump-h1-loop srv slot fd cb next-off rx-len now-ns compat-fn
       else rx-off
 
   -- Pump WebSocket frames on an upgraded TCP slot.
@@ -1784,12 +1906,18 @@ module Net.Http.Server where
         if eq-u8 act.ctrl-kind ws-ctrl-send-close then next-off
         else pump-ws-loop srv cb next-off rx-len now-ns
       else
-        -- Data frame: publish to WsHub topic 0 and echo unmasked server frame back
-        let pay-addr = wrapping-add-i64 rx-buf (u32-to-i64 fr.wfr-payload-off) in
-        let _pub = ws-hub-publish srv.srv-ws-hub 0 fr.wfr-opcode (wrapping-i64-to-u64 pay-addr) fr.wfr-payload-len 0 now-ns in
-        let wrote = ws-frame-encode-raw (wrapping-add-i64 tx-buf (u32-to-i64 tx-len0)) (saturating-sub-u32 c-buf-cap tx-len0) (ne-u8 fr.wfr-fin 0) fr.wfr-msg-opcode pay-addr fr.wfr-payload-len in
-        let _u = raw-store-u32 (addr-at cb 20) (wrapping-add-u32 tx-len0 wrote) in
-        pump-ws-loop srv cb next-off rx-len now-ns
+        -- Data frame: check WebSocket DoS fragment/message limits, then publish and echo
+        let vws = dos-on-ws-fragment srv.srv-dos-guard (addr-at cb c-off-dos-state) fr.wfr-payload-len (ne-u8 fr.wfr-fin 0) in
+        if not (dos-verdict-is-allow vws) then
+          let _e = stat-inc srv.srv-slab s-off-stat-err in
+          let _cl = raw-store-u8 (addr-at cb 5) c-proto-closing in
+          rx-len
+        else
+          let pay-addr = wrapping-add-i64 rx-buf (u32-to-i64 fr.wfr-payload-off) in
+          let _pub = ws-hub-publish srv.srv-ws-hub 0 fr.wfr-opcode (wrapping-i64-to-u64 pay-addr) fr.wfr-payload-len 0 now-ns in
+          let wrote = ws-frame-encode-raw (wrapping-add-i64 tx-buf (u32-to-i64 tx-len0)) (saturating-sub-u32 c-buf-cap tx-len0) (ne-u8 fr.wfr-fin 0) fr.wfr-msg-opcode pay-addr fr.wfr-payload-len in
+          let _u = raw-store-u32 (addr-at cb 20) (wrapping-add-u32 tx-len0 wrote) in
+          pump-ws-loop srv cb next-off rx-len now-ns
 
   -- Pump HTTP/2 (+ gRPC + RFC 8441 WS) frames on an H2C TCP slot.
   pump-h2-loop :: HttpServer -> H2Conn -> U64 -> U32 -> U32 ->{MVar} U32
@@ -1857,6 +1985,7 @@ module Net.Http.Server where
     if eq-u8 (raw-load-u8 (addr-at cb 4)) 0 then 0
     else
       let fd = fd-of (wrapping-u32-to-i32 (raw-load-u32 (addr-at cb 0))) in
+      let cds-addr = addr-at cb c-off-dos-state in
       let rx-buf = addr-at cb 4096 in
       let rx-len0 = raw-load-u32 (addr-at cb 12) in
       let avail = saturating-sub-u32 c-buf-cap rx-len0 in
@@ -1869,8 +1998,29 @@ module Net.Http.Server where
       else
         let rx-len = if gt-i32 nr 0 then wrapping-add-u32 rx-len0 (wrapping-i32-to-u32 nr) else rx-len0 in
         let _sr = raw-store-u32 (addr-at cb 12) rx-len in
-        -- Protocol auto-detection if still peeking
         let proto0 = raw-load-u8 (addr-at cb 5) in
+        -- Enforce DoS Slowloris / Header-Bomb / Idle / Slow-Read checks
+        let dos-v = (
+          if eq-u8 proto0 c-proto-closing then dos-allow ()
+          else if gt-i32 nr 0 && (eq-u8 proto0 c-proto-peeking || eq-u8 proto0 c-proto-h1) && eq-u8 (raw-load-u8 (addr-at cb 64)) h1-state-reading-head then
+            dos-on-header-bytes srv.srv-dos-guard cds-addr (wrapping-i32-to-u32 nr) 0 0 now-ns
+          else if eq-u32 avail 0 && (eq-u8 proto0 c-proto-peeking || eq-u8 proto0 c-proto-h1) && eq-u8 (raw-load-u8 (addr-at cb 64)) h1-state-reading-head then
+            dos-on-header-bytes srv.srv-dos-guard cds-addr 65536 0 0 now-ns
+          else if eq-u8 proto0 c-proto-peeking || eq-u8 proto0 c-proto-h1 then
+            dos-check-tick srv.srv-dos-guard cds-addr now-ns
+          else dos-allow ()) in
+        if not (dos-verdict-is-allow dos-v) then
+          if gt-u16 (dos-verdict-http-status dos-v) 0 then
+            let _qr = queue-dos-rejection srv cb dos-v in
+            let tx-ok = flush-tcp-tx cb fd in
+            let tx-rem = saturating-sub-u32 (raw-load-u32 (addr-at cb 20)) (raw-load-u32 (addr-at cb 16)) in
+            let _mc = if not tx-ok || eq-u32 tx-rem 0 then close-tcp-slot srv slot else () in
+            1
+          else
+            let _cl = close-tcp-slot srv slot in
+            1
+        else
+        -- Protocol auto-detection if still peeking
         let proto = (
           if eq-u8 proto0 c-proto-peeking && gt-u32 rx-len 0 then
             let det = http-server-detect-tcp-proto rx-buf rx-len in
@@ -1916,11 +2066,17 @@ module Net.Http.Server where
         let rem-rx = saturating-sub-u32 rx-len consumed in
         let _sh = if gt-u32 consumed 0 && gt-u32 rem-rx 0 then shift-left-dma rx-buf 0 consumed rem-rx else () in
         let _ur = raw-store-u32 (addr-at cb 12) rem-rx in
+        let tx-rem-before = saturating-sub-u32 (raw-load-u32 (addr-at cb 20)) (raw-load-u32 (addr-at cb 16)) in
         let tx-ok = flush-tcp-tx cb fd in
         let proto-after = raw-load-u8 (addr-at cb 5) in
         let tx-rem = saturating-sub-u32 (raw-load-u32 (addr-at cb 20)) (raw-load-u32 (addr-at cb 16)) in
+        let wr-kill = (
+          if gt-u32 tx-rem-before 0 && gt-u32 tx-rem 0 then
+            let wrote = saturating-sub-u32 tx-rem-before tx-rem in
+            not (dos-verdict-is-allow (dos-on-write-progress srv.srv-dos-guard cds-addr (u32-to-u64 wrote) now-ns))
+          else False) in
         let _maybe-close = (
-          if not tx-ok || (eq-u8 proto-after c-proto-closing && eq-u32 tx-rem 0) || (peer-eof && eq-u32 rem-rx 0 && eq-u32 tx-rem 0) then
+          if not tx-ok || wr-kill || (eq-u8 proto-after c-proto-closing && eq-u32 tx-rem 0) || (peer-eof && eq-u32 rem-rx 0 && eq-u32 tx-rem 0) then
             close-tcp-slot srv slot
           else ()) in
         if gt-i32 nr 0 || gt-u32 consumed 0 then 1 else 0
@@ -2019,7 +2175,13 @@ module Net.Http.Server where
         let ip = darwin-sockaddr-read-ip-dma src-sa in
         let port = darwin-sockaddr-read-port-dma src-sa in
         let peer-u64 = pack-udp-peer ip port in
+        let _rr = quic-endpoint-set-require-retry srv.srv-quic-ep (if dos-should-require-quic-retry srv.srv-dos-guard then 1 else 0) in
         let out = quic-endpoint-on-datagram srv.srv-quic-ep rx-buf (wrapping-i32-to-u32 nr) peer-u64 now-ns retry-buf 1024 in
+        let _qi = (
+          if eq-u8 out.eprx-status ep-rx-new-conn then
+            let _v = dos-on-quic-initial srv.srv-dos-guard (dos-ip-v4 ip) now-ns True in
+            ()
+          else ()) in
         let _sr = (
           if eq-u8 out.eprx-status ep-rx-retry-sent && gt-u32 out.eprx-retry-len 0 then
             let _ = darwin-udp-sendto-dma ufd retry-buf out.eprx-retry-len src-sa in
@@ -2069,7 +2231,7 @@ module Net.Http.Server where
       let cqe-buf = addr-at base s-off-cqe-scratch in
       let _nev = darwin-reactor-poll srv.srv-reactor timeout-ns cqe-buf 64 in
       let tfd = http-server-tcp-fd srv in
-      let acc = if fd-is-valid tfd then accept-pending-tcp-loop srv tfd 16 0 else 0 in
+      let acc = if fd-is-valid tfd then accept-pending-tcp-loop srv tfd now-ns 16 0 else 0 in
       let max-c = raw-load-u32 (addr-at base s-off-max-conns) in
       let tcp-w = service-all-tcp-loop srv 0 max-c now-ns compat-fn 0 in
       let ufd = http-server-udp-fd srv in
