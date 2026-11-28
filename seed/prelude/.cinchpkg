@@ -1635,6 +1635,14 @@
     {
       "name": "Net.Aeron.Transport",
       "path": "Net/Aeron/Transport.cinch"
+    },
+    {
+      "name": "Net.Http.Server",
+      "path": "Net/Http/Server.cinch"
+    },
+    {
+      "name": "Net.Http.Compat",
+      "path": "Net/Http/Compat.cinch"
     }
   ],
   "order": [
@@ -2045,6 +2053,8 @@
     "Store.Lsm.Bloom",
     "Store.Lsm.BufferPool",
     "Net.Aeron.Protocol",
-    "Net.Aeron.Transport"
+    "Net.Aeron.Transport",
+    "Net.Http.Server",
+    "Net.Http.Compat"
   ]
 }
