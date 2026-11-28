@@ -40,3 +40,7 @@ Every lane publishes its work as it goes, and `main` is published after every la
 - **The main checkout pushes `main` after each landing round**: `jj git push --bookmark main`. Do it after the pin bump and the gates, not before, so the published `main` is always one that built and reached the fixed point.
 - **Never push a tree that does not build**, and never push a lane bookmark as if it were `main`. A broken lane bookmark is cheap and expected; a broken `main` is not.
 - Pushing is not a gate. The gates stay what they were: the fixed point, `cargo test --lib`, the target set against the baseline, the smokes and the leak line.
+
+## Debugging
+
+- **Do not use or trust `lldb` on this machine.** `lldb` is unreliable/unusable in this environment and can hang or mislead. Debug native binaries and codegen issues using direct print/log instrumentation, `cinch emit-ir` / `cinch core emit`, `CINCH_RC_DEBUG=1 CINCH_LEAK_CHECK=1`, or targeted minimal reproducer tests instead.
