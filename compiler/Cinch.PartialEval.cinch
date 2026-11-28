@@ -176,6 +176,16 @@ module Cinch.PartialEval where
     [] -> True
     q : rest -> (case q.kind of KType -> True; other -> False) && not (q.only) && pe-type-params-only rest
 
+  -- A closed zero-subdict class method (`CMethod` backed by a single concrete
+  -- `CEInstance` with no subdictionaries) is a pure static function value.
+  -- Recognizing it lets `CLet` substitution undo `#argument-function` hoisting
+  -- so `Cinch.RuntimeIr` lowers directly to inline ops instead of allocating a
+  -- dictionary and invoking `@__apply`.
+  pe-is-closed-method :: CoreTerm -> Bool
+  pe-is-closed-method term = case term of
+    CMethod _ _ _ _ _ _ [CEInstance _ _ _ [] (CEArgumentsEnd _)] -> True
+    other -> False
+
   pe-is-pure-value :: HashMap String Nat -> CoreTerm -> Bool
   pe-is-pure-value ctors term = case term of
     CInt _ _ _ -> True
@@ -185,6 +195,7 @@ module Cinch.PartialEval where
     CUnit _ _ -> True
     CLocal _ _ _ _ [] -> True
     CUse _ _ _ role _ -> role == "constructor" || role == "value"
+    CMethod _ _ _ _ _ _ [CEInstance _ _ _ [] (CEArgumentsEnd _)] -> True
     CTuple _ _ fields -> case pe-arg-list fields of
       Some fs -> pe-all-pure-values ctors fs
       None -> False
@@ -224,6 +235,7 @@ module Cinch.PartialEval where
       CUnit _ _ -> True
       CLocal _ ty _ _ [] -> pe-is-discardable-local-type ty
       CUse _ _ _ role _ -> role == "constructor" || role == "value"
+      CMethod _ _ _ _ _ _ [CEInstance _ _ _ [] (CEArgumentsEnd _)] -> True
       CLambda _ _ _ _ -> True
       CTuple _ _ fields -> case pe-arg-list fields of
         Some fs -> pe-all-discardable ctors fs
@@ -914,8 +926,8 @@ module Cinch.PartialEval where
         None -> (y0, n0)
     other -> (y0, n0)
 
-  pe-branch-gvn-extend :: Span -> List (Nat, CoreTerm) -> CoreTerm -> HashMap String CoreTerm -> (HashMap String CoreTerm, HashMap String CoreTerm)
-  pe-branch-gvn-extend sp env cond base-gvn =
+  pe-branch-gvn-extend-one :: Span -> List (Nat, CoreTerm) -> CoreTerm -> HashMap String CoreTerm -> (HashMap String CoreTerm, HashMap String CoreTerm)
+  pe-branch-gvn-extend-one sp env cond base-gvn =
     let (y0, n0) = case pe-gvn-key env False cond of
           Some ck -> (hash-map-insert ck (pe-bool-term sp True) base-gvn, hash-map-insert ck (pe-bool-term sp False) base-gvn)
           None -> (base-gvn, base-gvn) in
@@ -928,6 +940,20 @@ module Cinch.PartialEval where
       CApply _ _ _ _ -> case pe-spine cond [] of
         (head, args) -> pe-branch-gvn-call sp env head args y0 n0
       other -> (y0, n0)
+
+  pe-branch-gvn-extend :: Span -> List (Nat, CoreTerm) -> CoreTerm -> HashMap String CoreTerm -> (HashMap String CoreTerm, HashMap String CoreTerm)
+  pe-branch-gvn-extend sp env cond base-gvn = case cond of
+    CIf _ _ c1 c2 c3 ->
+      if pe-is-false c3 then
+        let (y1, _) = pe-branch-gvn-extend-one sp env c1 base-gvn in
+        let (y2, _) = pe-branch-gvn-extend-one sp env c2 y1 in
+        (y2, base-gvn)
+      else if pe-is-true c2 then
+        let (_, n1) = pe-branch-gvn-extend-one sp env c1 base-gvn in
+        let (_, n2) = pe-branch-gvn-extend-one sp env c3 n1 in
+        (base-gvn, n2)
+      else pe-branch-gvn-extend-one sp env cond base-gvn
+    other -> pe-branch-gvn-extend-one sp env cond base-gvn
 
   pe-branch-facts-negated :: List (Nat, CoreTerm) -> CoreTerm -> (List (Nat, CoreTerm), List (Nat, CoreTerm))
   pe-branch-facts-negated env inner = case pe-env-resolve 8 env inner of
@@ -958,12 +984,26 @@ module Cinch.PartialEval where
         (head, args) -> pe-branch-facts-call env head args
       other -> ([], [])
 
-  pe-branch-facts :: List (Nat, CoreTerm) -> CoreTerm -> (List (Nat, CoreTerm), List (Nat, CoreTerm))
-  pe-branch-facts env cond = case pe-env-resolve 8 env cond of
+  pe-branch-facts-one :: List (Nat, CoreTerm) -> CoreTerm -> (List (Nat, CoreTerm), List (Nat, CoreTerm))
+  pe-branch-facts-one env cond = case pe-env-resolve 8 env cond of
     CLocal sp ty id _ [] ->
       if pe-named ty "Bool" then ([(id, pe-bool-term sp True)], [(id, pe-bool-term sp False)])
       else ([], [])
     other -> pe-branch-facts-compound env cond
+
+  pe-branch-facts :: List (Nat, CoreTerm) -> CoreTerm -> (List (Nat, CoreTerm), List (Nat, CoreTerm))
+  pe-branch-facts env cond = case cond of
+    CIf _ _ c1 c2 c3 ->
+      if pe-is-false c3 then
+        let (y1, _) = pe-branch-facts-one env c1 in
+        let (y2, _) = pe-branch-facts-one (y1 <> env) c2 in
+        (y2 <> y1, [])
+      else if pe-is-true c2 then
+        let (_, n1) = pe-branch-facts-one env c1 in
+        let (_, n2) = pe-branch-facts-one (n1 <> env) c3 in
+        ([], n2 <> n1)
+      else pe-branch-facts-one env cond
+    other -> pe-branch-facts-one env cond
 
   pe-branch-cmp-facts :: List (Nat, CoreTerm) -> String -> CoreTerm -> CoreTerm -> (List (Nat, CoreTerm), List (Nat, CoreTerm))
   pe-branch-cmp-facts env op lhs rhs =
@@ -1108,19 +1148,68 @@ module Cinch.PartialEval where
     CUse _ _ gname role [] -> role == "value" && (case hash-map-lookup gname arities of Some n -> n > 0; None -> False)
     other -> False
 
+  pe-self-fold-op :: Span -> UType -> String -> Option CoreTerm
+  pe-self-fold-op sp ty op = case op of
+    "-" -> Some (pe-zero-for-ty sp ty)
+    "cinch.prim.wrappingSubI64" -> Some (pe-zero-for-ty sp ty)
+    "cinch.runtime.natSub" -> Some (pe-zero-for-ty sp ty)
+    "cinch.runtime.intSub" -> Some (pe-zero-for-ty sp ty)
+    "==" -> Some (pe-bool-term sp True)
+    "<=" -> Some (pe-bool-term sp True)
+    ">=" -> Some (pe-bool-term sp True)
+    "cinch.prim.eqI64" -> Some (pe-bool-term sp True)
+    "cinch.prim.leI64" -> Some (pe-bool-term sp True)
+    "cinch.prim.geI64" -> Some (pe-bool-term sp True)
+    "cinch.prim.eqBool" -> Some (pe-bool-term sp True)
+    "/=" -> Some (pe-bool-term sp False)
+    "<" -> Some (pe-bool-term sp False)
+    ">" -> Some (pe-bool-term sp False)
+    "cinch.prim.neI64" -> Some (pe-bool-term sp False)
+    "cinch.prim.ltI64" -> Some (pe-bool-term sp False)
+    "cinch.prim.gtI64" -> Some (pe-bool-term sp False)
+    "cinch.prim.neBool" -> Some (pe-bool-term sp False)
+    other -> None
+
+  pe-gvn-self-fold-bin :: Span -> UType -> List (Nat, CoreTerm) -> String -> List CoreTerm -> Option CoreTerm
+  pe-gvn-self-fold-bin sp ty vals op args = case args of
+    [a, b] ->
+      if pe-is-scalar-gvn-ty (core-type a) then
+        (case (pe-gvn-atom vals a, pe-gvn-atom vals b) of
+          (Some ka, Some kb) -> if ka == kb then pe-self-fold-op sp ty op else None
+          other -> None)
+      else None
+    other -> None
+
+  pe-gvn-self-fold :: List (Nat, CoreTerm) -> UType -> CoreTerm -> Option CoreTerm
+  pe-gvn-self-fold vals ty term = case term of
+    CPrimitive sp _ op args -> case pe-arg-list args of
+      Some xs -> pe-gvn-self-fold-bin sp ty vals op xs
+      None -> None
+    CApply sp _ _ _ -> case pe-spine term [] of
+      (head, args) -> case head of
+        CUse _ _ gname role [] ->
+          if role == "value" || role == "intrinsic" then pe-gvn-self-fold-bin sp ty vals (pe-canon-gvn-global gname) args
+          else None
+        other -> case pe-method-op head of
+          Some (op, _) -> pe-gvn-self-fold-bin sp ty vals op args
+          None -> None
+    other -> None
+
   pe-gvn-lookup :: HashMap String CoreTerm -> List (Nat, CoreTerm) -> Bool -> UType -> CoreTerm -> Option CoreTerm
   pe-gvn-lookup gvn vals direct ty term =
     if pe-has-usage-arrow ty then None
-    else case pe-gvn-key vals (not direct) term of
-      None -> None
-      Some key -> case hash-map-lookup key gvn of
+    else case pe-gvn-self-fold vals ty term of
+      Some folded -> Some folded
+      None -> case pe-gvn-key vals (not direct) term of
         None -> None
-        Some hit ->
-          let compatible = pe-type-tag ty == pe-type-tag (core-type hit) in
-          if not compatible then None
-          else if not direct then Some hit
-          else if pe-is-scalar-gvn-ty ty || pe-is-true hit || pe-is-false hit then Some hit
-          else None
+        Some key -> case hash-map-lookup key gvn of
+          None -> None
+          Some hit ->
+            let compatible = pe-type-tag ty == pe-type-tag (core-type hit) in
+            if not compatible then None
+            else if not direct then Some hit
+            else if pe-is-scalar-gvn-ty ty || pe-is-true hit || pe-is-false hit then Some hit
+            else None
 
   pe-term :: PeTables -> PeEnv -> Nat -> CoreTerm -> CoreTerm
   pe-term tables env fuel term =
@@ -1128,7 +1217,7 @@ module Cinch.PartialEval where
     else case term of
       CLocal sp ty id name [] ->
         let resolved = pe-env-resolve 8 (env.vals) term in
-        if pe-is-scalar-const resolved || pe-is-known-func (tables.arities) resolved then resolved else term
+        if pe-is-scalar-const resolved || pe-is-known-func (tables.arities) resolved || pe-is-closed-method resolved then resolved else term
       CIf sp ty cond yes no ->
         let c = pe-term tables env (fuel - 1) cond in
         (case c of

@@ -444,7 +444,9 @@ enum GvnAtom {
     Int(i64),
     Bool(bool),
     Unit,
+    Big(bool, String),
     Global(String),
+    Cmp(bool, Box<GvnAtom>, Box<GvnAtom>),
 }
 
 /// Pure, total operation head eligible for scoped value numbering.
@@ -587,7 +589,11 @@ fn gvn_op_returns_raw(op: &GvnOp) -> bool {
     }
 }
 
-fn gvn_atom(e: &Core, scope: &Scope) -> Option<GvnAtom> {
+fn gvn_atom(e: &Core, scope: &Scope, tables: &Tables) -> Option<GvnAtom> {
+    gvn_atom_depth(e, scope, tables, 1)
+}
+
+fn gvn_atom_depth(e: &Core, scope: &Scope, tables: &Tables, depth: u8) -> Option<GvnAtom> {
     match e {
         Core::Var(l) => {
             let root = scope.root_of(*l);
@@ -596,6 +602,7 @@ fn gvn_atom(e: &Core, scope: &Scope) -> Option<GvnAtom> {
                     Core::Bool(b) => Some(GvnAtom::Bool(*b)),
                     Core::Int(n) => Some(GvnAtom::Int(*n)),
                     Core::Unit => Some(GvnAtom::Unit),
+                    Core::ConstBig { nat, digits } => Some(GvnAtom::Big(*nat, digits.clone())),
                     Core::Global(id, _) => Some(GvnAtom::Global(id.0.clone())),
                     _ => Some(GvnAtom::Var(root.0)),
                 }
@@ -606,7 +613,22 @@ fn gvn_atom(e: &Core, scope: &Scope) -> Option<GvnAtom> {
         Core::Int(n) => Some(GvnAtom::Int(*n)),
         Core::Bool(b) => Some(GvnAtom::Bool(*b)),
         Core::Unit => Some(GvnAtom::Unit),
+        Core::ConstBig { nat, digits } => Some(GvnAtom::Big(*nat, digits.clone())),
         Core::Global(id, _) => Some(GvnAtom::Global(id.0.clone())),
+        Core::App(head, args) if depth > 0 && args.len() == 2 => {
+            let is_nat = match resolve_prim_op(head, tables) {
+                Some(PrimOp::Nat(NatOp::Cmp)) => Some(true),
+                Some(PrimOp::Int(IntOp::Cmp)) => Some(false),
+                _ => match &**head {
+                    Core::Global(id, _) if id.0 == "cinch.runtime.natCmp" => Some(true),
+                    Core::Global(id, _) if id.0 == "cinch.runtime.intCmp" => Some(false),
+                    _ => None,
+                },
+            }?;
+            let a = gvn_atom_depth(&args[0], scope, tables, depth - 1)?;
+            let b = gvn_atom_depth(&args[1], scope, tables, depth - 1)?;
+            Some(GvnAtom::Cmp(is_nat, Box::new(a), Box::new(b)))
+        }
         _ => None,
     }
 }
@@ -640,7 +662,7 @@ fn gvn_key_with(e: &Core, scope: &Scope, tables: &Tables, allow_let_only: bool) 
     };
     let mut atoms = Vec::with_capacity(args.len());
     for a in args {
-        atoms.push(gvn_atom(a, scope)?);
+        atoms.push(gvn_atom(a, scope, tables)?);
     }
     if atoms.len() == 2 && is_commutative_gvn_op(&op) && atoms[1] < atoms[0] {
         atoms.swap(0, 1);
@@ -648,14 +670,58 @@ fn gvn_key_with(e: &Core, scope: &Scope, tables: &Tables, allow_let_only: bool) 
     Some(GvnKey { op, args: atoms })
 }
 
-fn extract_branch_consts(
+/// Flatten short-circuit conjunctions (`if a then b else false`, `AndBool(a, b)`)
+/// so all conjuncts propagate into the dominating `then` branch.
+fn collect_conjuncts<'a>(e: &'a Core, tables: &Tables, out: &mut Vec<&'a Core>, depth: u8) {
+    if depth == 0 {
+        out.push(e);
+        return;
+    }
+    match e {
+        Core::If(c, then_b, else_b) if matches!(&*else_b.body, Core::Bool(false)) => {
+            collect_conjuncts(c, tables, out, depth - 1);
+            collect_conjuncts(&then_b.body, tables, out, depth - 1);
+        }
+        Core::App(head, args)
+            if matches!(resolve_prim_op(head, tables), Some(PrimOp::AndBool)) && args.len() == 2 =>
+        {
+            collect_conjuncts(&args[0], tables, out, depth - 1);
+            collect_conjuncts(&args[1], tables, out, depth - 1);
+        }
+        _ => out.push(e),
+    }
+}
+
+/// Flatten short-circuit disjunctions (`if a then true else b`, `OrBool(a, b)`)
+/// so all negated disjuncts propagate into the dominating `else` branch.
+fn collect_disjuncts<'a>(e: &'a Core, tables: &Tables, out: &mut Vec<&'a Core>, depth: u8) {
+    if depth == 0 {
+        out.push(e);
+        return;
+    }
+    match e {
+        Core::If(c, then_b, else_b) if matches!(&*then_b.body, Core::Bool(true)) => {
+            collect_disjuncts(c, tables, out, depth - 1);
+            collect_disjuncts(&else_b.body, tables, out, depth - 1);
+        }
+        Core::App(head, args)
+            if matches!(resolve_prim_op(head, tables), Some(PrimOp::OrBool)) && args.len() == 2 =>
+        {
+            collect_disjuncts(&args[0], tables, out, depth - 1);
+            collect_disjuncts(&args[1], tables, out, depth - 1);
+        }
+        _ => out.push(e),
+    }
+}
+
+fn extract_single_branch_consts(
     cond: &Core,
     scope: &Scope,
     tables: &Tables,
     classes: &HashMap<LocalId, Class>,
-) -> (Vec<(LocalId, Core)>, Vec<(LocalId, Core)>) {
-    let mut then_facts = Vec::new();
-    let mut else_facts = Vec::new();
+    then_facts: &mut Vec<(LocalId, Core)>,
+    else_facts: &mut Vec<(LocalId, Core)>,
+) {
     let is_raw = |root: LocalId| classes.get(&root).is_none_or(|c| matches!(c, Class::Raw));
     match cond {
         Core::Var(v) => {
@@ -715,6 +781,35 @@ fn extract_branch_consts(
         }
         _ => {}
     }
+}
+
+fn extract_branch_consts(
+    cond: &Core,
+    scope: &Scope,
+    tables: &Tables,
+    classes: &HashMap<LocalId, Class>,
+) -> (Vec<(LocalId, Core)>, Vec<(LocalId, Core)>) {
+    let mut then_facts = Vec::new();
+    let mut else_facts = Vec::new();
+    let mut conjs = Vec::new();
+    collect_conjuncts(cond, tables, &mut conjs, 8);
+    if conjs.len() > 1 {
+        let mut dummy = Vec::new();
+        for c in conjs {
+            extract_single_branch_consts(c, scope, tables, classes, &mut then_facts, &mut dummy);
+        }
+        return (then_facts, else_facts);
+    }
+    let mut disjs = Vec::new();
+    collect_disjuncts(cond, tables, &mut disjs, 8);
+    if disjs.len() > 1 {
+        let mut dummy = Vec::new();
+        for d in disjs {
+            extract_single_branch_consts(d, scope, tables, classes, &mut dummy, &mut else_facts);
+        }
+        return (then_facts, else_facts);
+    }
+    extract_single_branch_consts(cond, scope, tables, classes, &mut then_facts, &mut else_facts);
     (then_facts, else_facts)
 }
 
@@ -749,17 +844,13 @@ fn make_cmp_gvn_key(ty: Scalar, op: CmpOp, a: GvnAtom, b: GvnAtom) -> GvnKey {
     GvnKey { op: gop, args: atoms }
 }
 
-/// Extract dominating GVN boolean facts implied by an `If` condition,
-/// including negated and swapped integer comparisons (`a < b` implies
-/// `a >= b == false`, `b > a == true`, `b <= a == false`, `a == b == false`,
-/// `a /= b == true`).
-fn extract_branch_gvn_facts(
+fn extract_single_branch_gvn_facts(
     cond: &Core,
     scope: &Scope,
     tables: &Tables,
-) -> (Vec<(GvnKey, Core)>, Vec<(GvnKey, Core)>) {
-    let mut then_gvn = Vec::new();
-    let mut else_gvn = Vec::new();
+    then_gvn: &mut Vec<(GvnKey, Core)>,
+    else_gvn: &mut Vec<(GvnKey, Core)>,
+) {
     if let Some(k) = gvn_key_with(cond, scope, tables, false) {
         then_gvn.push((k.clone(), Core::Bool(true)));
         else_gvn.push((k, Core::Bool(false)));
@@ -767,7 +858,7 @@ fn extract_branch_gvn_facts(
     if let Core::App(head, args) = cond {
         if let Some(PrimOp::Cmp { ty, op }) = resolve_prim_op(head, tables) {
             if is_word_int_scalar(ty) && args.len() == 2 {
-                if let (Some(a), Some(b)) = (gvn_atom(&args[0], scope), gvn_atom(&args[1], scope)) {
+                if let (Some(a), Some(b)) = (gvn_atom(&args[0], scope, tables), gvn_atom(&args[1], scope, tables)) {
                     let inv = invert_cmp(op);
                     let sw = swap_cmp(op);
                     let inv_sw = invert_cmp(sw);
@@ -790,6 +881,38 @@ fn extract_branch_gvn_facts(
             }
         }
     }
+}
+
+/// Extract dominating GVN boolean facts implied by an `If` condition,
+/// including short-circuit `&&`/`||` conjuncts/disjuncts and negated/swapped
+/// integer comparisons (`a < b` implies `a >= b == false`, `b > a == true`,
+/// `b <= a == false`, `a == b == false`, `a /= b == true`).
+fn extract_branch_gvn_facts(
+    cond: &Core,
+    scope: &Scope,
+    tables: &Tables,
+) -> (Vec<(GvnKey, Core)>, Vec<(GvnKey, Core)>) {
+    let mut then_gvn = Vec::new();
+    let mut else_gvn = Vec::new();
+    let mut conjs = Vec::new();
+    collect_conjuncts(cond, tables, &mut conjs, 8);
+    if conjs.len() > 1 {
+        let mut dummy = Vec::new();
+        for c in conjs {
+            extract_single_branch_gvn_facts(c, scope, tables, &mut then_gvn, &mut dummy);
+        }
+        return (then_gvn, else_gvn);
+    }
+    let mut disjs = Vec::new();
+    collect_disjuncts(cond, tables, &mut disjs, 8);
+    if disjs.len() > 1 {
+        let mut dummy = Vec::new();
+        for d in disjs {
+            extract_single_branch_gvn_facts(d, scope, tables, &mut dummy, &mut else_gvn);
+        }
+        return (then_gvn, else_gvn);
+    }
+    extract_single_branch_gvn_facts(cond, scope, tables, &mut then_gvn, &mut else_gvn);
     (then_gvn, else_gvn)
 }
 
@@ -799,35 +922,41 @@ fn gvn_self_fold(key: &GvnKey) -> Option<Core> {
     if key.args.len() != 2 || key.args[0] != key.args[1] {
         return None;
     }
-    match key.op {
+    match &key.op {
         GvnOp::Prim(PrimOp::Arith { ty, op: ArithOp::Sub, mode: ArithMode::Wrapping })
-            if is_word_int_scalar(ty) =>
+            if is_word_int_scalar(*ty) =>
         {
             Some(Core::Int(0))
         }
-        GvnOp::Prim(PrimOp::Bit { ty, op: BitOp::Xor }) if is_word_int_scalar(ty) => {
+        GvnOp::Prim(PrimOp::Bit { ty, op: BitOp::Xor }) if is_word_int_scalar(*ty) => {
             Some(Core::Int(0))
         }
-        GvnOp::Prim(PrimOp::Cmp { ty, op }) if is_word_int_scalar(ty) => {
+        GvnOp::Prim(PrimOp::Cmp { ty, op }) if is_word_int_scalar(*ty) => {
             Some(Core::Bool(matches!(op, CmpOp::Eq | CmpOp::Le | CmpOp::Ge)))
         }
         GvnOp::Prim(PrimOp::EqBool) => Some(Core::Bool(true)),
         GvnOp::Prim(PrimOp::NeBool) => Some(Core::Bool(false)),
+        GvnOp::Prim(PrimOp::Nat(NatOp::Sub)) => Some(Core::ConstBig { nat: true, digits: "0".into() }),
+        GvnOp::Prim(PrimOp::Int(IntOp::Sub)) => Some(Core::ConstBig { nat: false, digits: "0".into() }),
+        GvnOp::Prim(PrimOp::Nat(NatOp::Cmp)) | GvnOp::Prim(PrimOp::Int(IntOp::Cmp)) => Some(Core::Int(0)),
+        GvnOp::PureGlobal(name) => match name.as_str() {
+            "cinch.runtime.natSub" => Some(Core::ConstBig { nat: true, digits: "0".into() }),
+            "cinch.runtime.intSub" => Some(Core::ConstBig { nat: false, digits: "0".into() }),
+            "cinch.runtime.natCmp" | "cinch.runtime.intCmp" => Some(Core::Int(0)),
+            _ => None,
+        },
         _ => None,
     }
 }
 
-/// Extract dominating raw-variable equality aliases (`if a == b` -> `b ~> a` in
-/// then-branch, `if a /= b` -> `b ~> a` in else-branch) so GVN unifies
-/// equivalent expressions across `a` and `b`.
-fn extract_branch_aliases(
+fn extract_single_branch_aliases(
     cond: &Core,
     scope: &Scope,
     tables: &Tables,
     classes: &HashMap<LocalId, Class>,
-) -> (Vec<(LocalId, LocalId)>, Vec<(LocalId, LocalId)>) {
-    let mut then_aliases = Vec::new();
-    let mut else_aliases = Vec::new();
+    then_aliases: &mut Vec<(LocalId, LocalId)>,
+    else_aliases: &mut Vec<(LocalId, LocalId)>,
+) {
     let is_raw = |root: LocalId| classes.get(&root).is_none_or(|c| matches!(c, Class::Raw));
     if let Core::App(head, args) = cond {
         if let Some(op) = resolve_prim_op(head, tables) {
@@ -851,6 +980,38 @@ fn extract_branch_aliases(
             }
         }
     }
+}
+
+/// Extract dominating raw-variable equality aliases (`if a == b` -> `b ~> a` in
+/// then-branch, `if a /= b` -> `b ~> a` in else-branch, including across
+/// short-circuit `&&`/`||`) so GVN unifies equivalent expressions across `a` and `b`.
+fn extract_branch_aliases(
+    cond: &Core,
+    scope: &Scope,
+    tables: &Tables,
+    classes: &HashMap<LocalId, Class>,
+) -> (Vec<(LocalId, LocalId)>, Vec<(LocalId, LocalId)>) {
+    let mut then_aliases = Vec::new();
+    let mut else_aliases = Vec::new();
+    let mut conjs = Vec::new();
+    collect_conjuncts(cond, tables, &mut conjs, 8);
+    if conjs.len() > 1 {
+        let mut dummy = Vec::new();
+        for c in conjs {
+            extract_single_branch_aliases(c, scope, tables, classes, &mut then_aliases, &mut dummy);
+        }
+        return (then_aliases, else_aliases);
+    }
+    let mut disjs = Vec::new();
+    collect_disjuncts(cond, tables, &mut disjs, 8);
+    if disjs.len() > 1 {
+        let mut dummy = Vec::new();
+        for d in disjs {
+            extract_single_branch_aliases(d, scope, tables, classes, &mut dummy, &mut else_aliases);
+        }
+        return (then_aliases, else_aliases);
+    }
+    extract_single_branch_aliases(cond, scope, tables, classes, &mut then_aliases, &mut else_aliases);
     (then_aliases, else_aliases)
 }
 
@@ -1844,7 +2005,41 @@ fn split_wrapping_add_const<'a>(
 /// `sub(x, x) -> 0`, `xor(x, x) -> 0`, `and(x, x) -> x`, `or(x, x) -> x`,
 /// `cmp(x, x)`) require `speculatable(x, tables)` so no effect or trap in `x`
 /// can ever be dropped.
+fn expr_mentions_any(e: &Core, ids: &[LocalId]) -> bool {
+    if ids.is_empty() {
+        return false;
+    }
+    match e {
+        Core::Var(l) => ids.contains(l),
+        Core::App(head, args) => {
+            expr_mentions_any(head, ids) || args.iter().any(|a| expr_mentions_any(a, ids))
+        }
+        _ => child_slots_imm(e).into_iter().any(|c| expr_mentions_any(c, ids)),
+    }
+}
+
+fn pat_unused_in_body(pat: &CPat, body: &Core) -> bool {
+    match pat {
+        CPat::Wild => true,
+        CPat::Var(v, _) => !expr_mentions_any(body, &[*v]),
+        CPat::Con { fields, .. } => !expr_mentions_any(body, fields),
+    }
+}
+
 fn simplify_prim(e: &mut Core, tables: &Tables) -> bool {
+    if let Core::Case { scrut, alts } = &*e {
+        if !alts.is_empty()
+            && droppable(scrut, tables)
+            && !carries_quote(&alts[0].body)
+            && alts.iter().all(|a| pat_unused_in_body(&a.pat, &a.body))
+            && alts[1..].iter().all(|a| alpha_eq(&a.body, &alts[0].body))
+        {
+            let taken = (*alts[0].body).clone();
+            *e = taken;
+            return true;
+        }
+        return false;
+    }
     if let Core::If(cond, then_b, else_b) = &*e {
         if let Core::Bool(b) = &**cond {
             if !carries_quote(&then_b.body) && !carries_quote(&else_b.body) {
@@ -2201,6 +2396,123 @@ fn simplify_prim(e: &mut Core, tables: &Tables) -> bool {
         {
             let res = matches!(cop, CmpOp::Eq | CmpOp::Le | CmpOp::Ge);
             Some(Core::Bool(res))
+        }
+
+        // --- Arbitrary-precision Nat identities & exact u128 constant folding ---
+        (PrimOp::Nat(NatOp::Add), [Core::ConstBig { nat: true, digits: a }, Core::ConstBig { nat: true, digits: b }]) => {
+            a.parse::<u128>().ok().zip(b.parse::<u128>().ok()).and_then(|(x, y)| x.checked_add(y)).map(|r| {
+                Core::ConstBig { nat: true, digits: r.to_string() }
+            })
+        }
+        (PrimOp::Nat(NatOp::Add), [x, Core::ConstBig { nat: true, digits }])
+        | (PrimOp::Nat(NatOp::Add), [Core::ConstBig { nat: true, digits }, x])
+            if digits == "0" =>
+        {
+            Some(x.clone())
+        }
+        (PrimOp::Nat(NatOp::Sub), [Core::ConstBig { nat: true, digits: a }, Core::ConstBig { nat: true, digits: b }]) => {
+            a.parse::<u128>().ok().zip(b.parse::<u128>().ok()).and_then(|(x, y)| x.checked_sub(y)).map(|r| {
+                Core::ConstBig { nat: true, digits: r.to_string() }
+            })
+        }
+        (PrimOp::Nat(NatOp::Sub), [x, Core::ConstBig { nat: true, digits }]) if digits == "0" => {
+            Some(x.clone())
+        }
+        (PrimOp::Nat(NatOp::Sub), [x, y]) if alpha_eq(x, y) && droppable(x, tables) => {
+            Some(Core::ConstBig { nat: true, digits: "0".into() })
+        }
+        (PrimOp::Nat(NatOp::Mul), [Core::ConstBig { nat: true, digits: a }, Core::ConstBig { nat: true, digits: b }]) => {
+            a.parse::<u128>().ok().zip(b.parse::<u128>().ok()).and_then(|(x, y)| x.checked_mul(y)).map(|r| {
+                Core::ConstBig { nat: true, digits: r.to_string() }
+            })
+        }
+        (PrimOp::Nat(NatOp::Mul), [x, Core::ConstBig { nat: true, digits }])
+        | (PrimOp::Nat(NatOp::Mul), [Core::ConstBig { nat: true, digits }, x])
+            if digits == "1" =>
+        {
+            Some(x.clone())
+        }
+        (PrimOp::Nat(NatOp::Mul), [x, Core::ConstBig { nat: true, digits }])
+        | (PrimOp::Nat(NatOp::Mul), [Core::ConstBig { nat: true, digits }, x])
+            if digits == "0" && droppable(x, tables) =>
+        {
+            Some(Core::ConstBig { nat: true, digits: "0".into() })
+        }
+        (PrimOp::Nat(NatOp::Cmp), [Core::ConstBig { nat: true, digits: a }, Core::ConstBig { nat: true, digits: b }]) => {
+            a.parse::<u128>().ok().zip(b.parse::<u128>().ok()).map(|(x, y)| {
+                Core::Int(match x.cmp(&y) {
+                    std::cmp::Ordering::Less => -1,
+                    std::cmp::Ordering::Equal => 0,
+                    std::cmp::Ordering::Greater => 1,
+                })
+            })
+        }
+        (PrimOp::Nat(NatOp::Cmp), [x, y]) if alpha_eq(x, y) && droppable(x, tables) => {
+            Some(Core::Int(0))
+        }
+
+        // --- Arbitrary-precision Int identities & exact i128 constant folding ---
+        (PrimOp::Int(IntOp::Add), [Core::ConstBig { nat: false, digits: a }, Core::ConstBig { nat: false, digits: b }]) => {
+            a.parse::<i128>().ok().zip(b.parse::<i128>().ok()).and_then(|(x, y)| x.checked_add(y)).map(|r| {
+                Core::ConstBig { nat: false, digits: r.to_string() }
+            })
+        }
+        (PrimOp::Int(IntOp::Add), [x, Core::ConstBig { nat: false, digits }])
+        | (PrimOp::Int(IntOp::Add), [Core::ConstBig { nat: false, digits }, x])
+            if digits == "0" =>
+        {
+            Some(x.clone())
+        }
+        (PrimOp::Int(IntOp::Sub), [Core::ConstBig { nat: false, digits: a }, Core::ConstBig { nat: false, digits: b }]) => {
+            a.parse::<i128>().ok().zip(b.parse::<i128>().ok()).and_then(|(x, y)| x.checked_sub(y)).map(|r| {
+                Core::ConstBig { nat: false, digits: r.to_string() }
+            })
+        }
+        (PrimOp::Int(IntOp::Sub), [x, Core::ConstBig { nat: false, digits }]) if digits == "0" => {
+            Some(x.clone())
+        }
+        (PrimOp::Int(IntOp::Sub), [x, y]) if alpha_eq(x, y) && droppable(x, tables) => {
+            Some(Core::ConstBig { nat: false, digits: "0".into() })
+        }
+        (PrimOp::Int(IntOp::Mul), [Core::ConstBig { nat: false, digits: a }, Core::ConstBig { nat: false, digits: b }]) => {
+            a.parse::<i128>().ok().zip(b.parse::<i128>().ok()).and_then(|(x, y)| x.checked_mul(y)).map(|r| {
+                Core::ConstBig { nat: false, digits: r.to_string() }
+            })
+        }
+        (PrimOp::Int(IntOp::Mul), [x, Core::ConstBig { nat: false, digits }])
+        | (PrimOp::Int(IntOp::Mul), [Core::ConstBig { nat: false, digits }, x])
+            if digits == "1" =>
+        {
+            Some(x.clone())
+        }
+        (PrimOp::Int(IntOp::Mul), [x, Core::ConstBig { nat: false, digits }])
+        | (PrimOp::Int(IntOp::Mul), [Core::ConstBig { nat: false, digits }, x])
+            if digits == "0" && droppable(x, tables) =>
+        {
+            Some(Core::ConstBig { nat: false, digits: "0".into() })
+        }
+        (PrimOp::Int(IntOp::Neg), [Core::ConstBig { nat: false, digits: a }]) => {
+            a.parse::<i128>().ok().and_then(|x| x.checked_neg()).map(|r| {
+                Core::ConstBig { nat: false, digits: r.to_string() }
+            })
+        }
+        (PrimOp::Int(IntOp::Neg), [Core::App(inner_h, inner_a)])
+            if matches!(resolve_prim_op(inner_h, tables), Some(PrimOp::Int(IntOp::Neg)))
+                && inner_a.len() == 1 =>
+        {
+            Some(inner_a[0].clone())
+        }
+        (PrimOp::Int(IntOp::Cmp), [Core::ConstBig { nat: false, digits: a }, Core::ConstBig { nat: false, digits: b }]) => {
+            a.parse::<i128>().ok().zip(b.parse::<i128>().ok()).map(|(x, y)| {
+                Core::Int(match x.cmp(&y) {
+                    std::cmp::Ordering::Less => -1,
+                    std::cmp::Ordering::Equal => 0,
+                    std::cmp::Ordering::Greater => 1,
+                })
+            })
+        }
+        (PrimOp::Int(IntOp::Cmp), [x, y]) if alpha_eq(x, y) && droppable(x, tables) => {
+            Some(Core::Int(0))
         }
 
         _ => None,
@@ -4551,10 +4863,12 @@ pub fn simplify_with_foreign(
                         .or_insert_with(|| nodes(&body) / UNIT_ALLOWANCE_DIVISOR + UNIT_ALLOWANCE_FLOOR);
                     let before = *own;
                     let mut remaining = before;
+                    let mut known_ctors: HashMap<LocalId, usize> = HashMap::new();
                     inline_unit(
                         &mut body,
                         &table,
                         &tables,
+                        &mut known_ctors,
                         &mut fresh,
                         &mut remaining,
                         &mut here,
@@ -4970,13 +5284,31 @@ fn fold_credit(body: &Core, tables: &Tables) -> usize {
             }
             Core::Case { scrut, alts } => {
                 go(scrut, bound, tables, credit);
-                if let Core::Var(v) = &**scrut {
-                    if bound.contains_key(v) {
+                let scrut_var = match &**scrut {
+                    Core::Var(v) => Some(*v),
+                    _ => None,
+                };
+                if let Some(v) = scrut_var {
+                    if bound.contains_key(&v) {
                         *credit += BENEFIT_BRANCH * alts.len().saturating_sub(1);
                     }
                 }
                 for a in alts {
+                    let saved = match (scrut_var, &a.pat) {
+                        (Some(v), CPat::Con { tag, .. }) => Some((v, bound.insert(v, *tag))),
+                        _ => None,
+                    };
                     go(&a.body, bound, tables, credit);
+                    if let Some((v, old)) = saved {
+                        match old {
+                            Some(prev) => {
+                                bound.insert(v, prev);
+                            }
+                            None => {
+                                bound.remove(&v);
+                            }
+                        }
+                    }
                 }
             }
             Core::Proj(inner, _) => {
@@ -5673,14 +6005,6 @@ fn unfold_body(
     }
 }
 
-/// Whether `e` is a constructor application, which is the only scrutinee
-/// shape `known_constructor` folds: a copy that carries a decision is
-/// admitted at a site without a fold test only when it is small enough that
-/// the duplicated decision costs no more than the call it replaces.
-fn known_constructor_value(e: &Core, tables: &Tables) -> bool {
-    ctor_app(e, tables).is_some()
-}
-
 /// The parameters a body scrutinizes in a `Case`, in order. A copy of a
 /// decision is admitted at a site only when each of these arguments is a
 /// known constructor, so the copy folds in the same pass.
@@ -5881,11 +6205,21 @@ fn recursive_units(edges: &HashMap<String, Vec<String>>) -> HashSet<String> {
 /// refused, which is what makes the recursion terminate when every bound
 /// would otherwise be removed. `depth` is the number of links already
 /// closed in this chain, bounded by `opts.inline_depth`.
+fn known_constructor_value_in(
+    e: &Core,
+    known_ctors: &HashMap<LocalId, usize>,
+    tables: &Tables,
+) -> bool {
+    ctor_app(e, tables).is_some()
+        || matches!(e, Core::Var(v) if known_ctors.contains_key(v))
+}
+
 #[allow(clippy::too_many_arguments)]
 fn inline_unit(
     e: &mut Core,
     table: &InlineTable,
     tables: &Tables,
+    known_ctors: &mut HashMap<LocalId, usize>,
     fresh: &mut Fresh,
     budget: &mut usize,
     facts: &mut InlineFacts,
@@ -5902,22 +6236,65 @@ fn inline_unit(
     // Children first, so a call nested in an argument is inlined before the
     // call whose argument it is.
     match e {
+        Core::Let(l, _, value, body) => {
+            inline_unit(value, table, tables, known_ctors, fresh, budget, facts, t, stack, depth, loop_body, tally, opts);
+            let tag_opt = ctor_app(value, tables).or_else(|| match &**value {
+                Core::Var(v) => known_ctors.get(v).copied(),
+                _ => None,
+            });
+            let saved = tag_opt.map(|tag| (*l, known_ctors.insert(*l, tag)));
+            inline_unit(body, table, tables, known_ctors, fresh, budget, facts, t, stack, depth, loop_body, tally, opts);
+            if let Some((id, old)) = saved {
+                match old {
+                    Some(prev) => {
+                        known_ctors.insert(id, prev);
+                    }
+                    None => {
+                        known_ctors.remove(&id);
+                    }
+                }
+            }
+        }
+        Core::Case { scrut, alts } => {
+            inline_unit(scrut, table, tables, known_ctors, fresh, budget, facts, t, stack, depth, loop_body, tally, opts);
+            let scrut_var = match &**scrut {
+                Core::Var(v) => Some(*v),
+                _ => None,
+            };
+            for alt in alts.iter_mut() {
+                let saved = match (scrut_var, &alt.pat) {
+                    (Some(v), CPat::Con { tag, .. }) => Some((v, known_ctors.insert(v, *tag))),
+                    _ => None,
+                };
+                inline_unit(&mut alt.body, table, tables, known_ctors, fresh, budget, facts, t, stack, depth, loop_body, tally, opts);
+                if let Some((v, old)) = saved {
+                    match old {
+                        Some(prev) => {
+                            known_ctors.insert(v, prev);
+                        }
+                        None => {
+                            known_ctors.remove(&v);
+                        }
+                    }
+                }
+            }
+        }
         Core::App(head, args) => {
-            inline_unit(head, table, tables, fresh, budget, facts, t, stack, depth, loop_body, tally, opts);
+            inline_unit(head, table, tables, known_ctors, fresh, budget, facts, t, stack, depth, loop_body, tally, opts);
             for a in args {
-                inline_unit(a, table, tables, fresh, budget, facts, t, stack, depth, loop_body, tally, opts);
+                inline_unit(a, table, tables, known_ctors, fresh, budget, facts, t, stack, depth, loop_body, tally, opts);
             }
         }
         Core::Quote { holes, .. } | Core::DeclsQuote { holes, .. } => {
             // A quotation's retained body is a code unit of its own.
             for h in holes {
-                inline_unit(h, table, tables, fresh, budget, facts, t, stack, depth, loop_body, tally, opts);
+                inline_unit(h, table, tables, known_ctors, fresh, budget, facts, t, stack, depth, loop_body, tally, opts);
             }
             return;
         }
         _ => {
             for k in child_slots(e) {
-                inline_unit(k, table, tables, fresh, budget, facts, t, stack, depth, loop_body, tally, opts);
+                inline_unit(k, table, tables, known_ctors, fresh, budget, facts, t, stack, depth, loop_body, tally, opts);
             }
         }
     }
@@ -5954,12 +6331,11 @@ fn inline_unit(
     // Under the benefit model the fold is also what the benefit term
     // credits, so the two cannot disagree.
     let duplicated = callee.sites > 1;
-    if callee.fold
-        && duplicated
-        && !callee.cases.iter().all(|i| {
-            args.get(*i).is_some_and(|a| known_constructor_value(a, tables))
-        })
-    {
+    let all_cases_known = !callee.cases.is_empty()
+        && callee.cases.iter().all(|i| {
+            args.get(*i).is_some_and(|a| known_constructor_value_in(a, known_ctors, tables))
+        });
+    if callee.fold && duplicated && !all_cases_known {
         tally.refused_fold += 1;
         trace_refusal("fold", &g.0);
         return;
@@ -6001,7 +6377,12 @@ fn inline_unit(
         InlineModel::Benefit => {
             if !callee.certain {
                 let growth = callee.size.saturating_mul(callee.sites.max(1));
-                let removed = callee.benefit;
+                let site_fold_bonus = if all_cases_known {
+                    BENEFIT_BRANCH.saturating_mul(callee.cases.len())
+                } else {
+                    0
+                };
+                let removed = callee.benefit.saturating_add(site_fold_bonus);
                 let allowance = if loop_body {
                     opts.inline_size_threshold / opts.inline_loop_discount.max(1)
                 } else {
@@ -6101,7 +6482,7 @@ fn inline_unit(
     // (`Eq_Nat.==` would still name `natCmp` through a second wrapper), and
     // the chain is what the depth cap and the stack bound.
     stack.push(name);
-    inline_unit(&mut copy, table, tables, fresh, budget, facts, t, stack, depth + 1, loop_body, tally, opts);
+    inline_unit(&mut copy, table, tables, known_ctors, fresh, budget, facts, t, stack, depth + 1, loop_body, tally, opts);
     stack.pop();
     *e = copy;
 }
@@ -7384,5 +7765,94 @@ mod prim_fold_tests {
             2,
             "unused bytes-len keep-alive barrier must not be dropped or GVN-replaced: {hold_text}"
         );
+    }
+
+    #[test]
+    fn nat_int_identities_nested_cmp_gvn_conj_branch_and_case_collapse() {
+        let eq_i64 = PrimOp::Cmp { ty: Scalar::I64, op: CmpOp::Eq };
+        let add_i64 = PrimOp::Arith { ty: Scalar::I64, op: ArithOp::Add, mode: ArithMode::Wrapping };
+        let nat_add = PrimOp::Nat(NatOp::Add);
+        let nat_sub = PrimOp::Nat(NatOp::Sub);
+        let nat_mul = PrimOp::Nat(NatOp::Mul);
+        let nat_cmp = PrimOp::Nat(NatOp::Cmp);
+        let int_neg = PrimOp::Int(IntOp::Neg);
+        let a = LocalId(0);
+        let b = LocalId(1);
+        let nat0 = Core::ConstBig { nat: true, digits: "0".into() };
+        let nat1 = Core::ConstBig { nat: true, digits: "1".into() };
+        let nat7 = Core::ConstBig { nat: true, digits: "7".into() };
+
+        // Nat/Int algebraic identities: a + 0 -> a, a * 1 -> a, a - a -> 0, --a -> a, natCmp(a, a) -> 0
+        assert!(alpha_eq(&run_pass(prim_app(nat_add, vec![Core::Var(a), nat0.clone()])), &Core::Var(a)));
+        assert!(alpha_eq(&run_pass(prim_app(nat_mul, vec![Core::Var(a), nat1.clone()])), &Core::Var(a)));
+        assert!(alpha_eq(&run_pass(prim_app(nat_sub, vec![Core::Var(a), Core::Var(a)])), &nat0));
+        assert!(alpha_eq(&run_pass(prim_app(nat_cmp, vec![Core::Var(a), Core::Var(a)])), &Core::Int(0)));
+        assert!(alpha_eq(
+            &run_pass(prim_app(int_neg, vec![prim_app(int_neg, vec![Core::Var(a)])])),
+            &Core::Var(a),
+        ));
+
+        // Nested natCmp GVN: if eq(natCmp(a, b), 0) then (if eq(natCmp(a, b), 0) then 7 else 99) else 3
+        let cmp_ab = prim_app(eq_i64, vec![prim_app(nat_cmp, vec![Core::Var(a), Core::Var(b)]), Core::Int(0)]);
+        let nested_nat_cmp = Core::If(
+            Box::new(cmp_ab.clone()),
+            CBranch {
+                weight: None,
+                body: Box::new(Core::If(
+                    Box::new(cmp_ab.clone()),
+                    CBranch { weight: None, body: Box::new(nat7.clone()) },
+                    CBranch { weight: None, body: Box::new(Core::ConstBig { nat: true, digits: "99".into() }) },
+                )),
+            },
+            CBranch { weight: None, body: Box::new(Core::ConstBig { nat: true, digits: "3".into() }) },
+        );
+        let expected_nat_cmp = Core::If(
+            Box::new(cmp_ab),
+            CBranch { weight: None, body: Box::new(nat7) },
+            CBranch { weight: None, body: Box::new(Core::ConstBig { nat: true, digits: "3".into() }) },
+        );
+        assert!(alpha_eq(&run_pass(nested_nat_cmp), &expected_nat_cmp));
+
+        // Short-circuit `&&` (`If(a == 7, b == 3, false)`) propagates both constants into `then`:
+        let conj_cond = Core::If(
+            Box::new(prim_app(eq_i64, vec![Core::Var(a), Core::Int(7)])),
+            CBranch {
+                weight: None,
+                body: Box::new(prim_app(eq_i64, vec![Core::Var(b), Core::Int(3)])),
+            },
+            CBranch { weight: None, body: Box::new(Core::Bool(false)) },
+        );
+        let conj_if = Core::If(
+            Box::new(conj_cond.clone()),
+            CBranch {
+                weight: None,
+                body: Box::new(prim_app(add_i64, vec![Core::Var(a), Core::Var(b)])),
+            },
+            CBranch { weight: None, body: Box::new(Core::Int(0)) },
+        );
+        let expected_conj = Core::If(
+            Box::new(conj_cond),
+            CBranch { weight: None, body: Box::new(Core::Int(10)) },
+            CBranch { weight: None, body: Box::new(Core::Int(0)) },
+        );
+        assert!(alpha_eq(&run_pass(conj_if), &expected_conj));
+
+        // Case with identical arms collapses to the common body:
+        let id_case = Core::Case {
+            scrut: Box::new(Core::Var(a)),
+            alts: vec![
+                CAlt {
+                    pat: CPat::Con { tag: 0, fields: vec![LocalId(5)], classes: vec![Class::Raw] },
+                    weight: None,
+                    body: Box::new(Core::Int(42)),
+                },
+                CAlt {
+                    pat: CPat::Con { tag: 1, fields: vec![], classes: vec![] },
+                    weight: None,
+                    body: Box::new(Core::Int(42)),
+                },
+            ],
+        };
+        assert!(alpha_eq(&run_pass(id_case), &Core::Int(42)));
     }
 }
