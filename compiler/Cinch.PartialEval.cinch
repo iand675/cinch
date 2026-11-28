@@ -1,13 +1,22 @@
--- Tier 1 online partial evaluation and memoized polyvariant specialization
--- over typed Core IR (`Cinch.Core`), run right before LLVM lowering in
--- `Cinch.RuntimeIr`.
+-- Tier 1 online partial evaluation, scoped aegraph-style GVN/CSE,
+-- dominator branch/scrutinee propagation, and memoized polyvariant
+-- specialization over typed Core IR (`Cinch.Core`), run right before LLVM
+-- lowering in `Cinch.RuntimeIr`.
+--
+-- Inspired by:
+--   - Chris Fallin, "Acyclic E-graphs (aegraphs) in Cranelift" (cfallin.org)
+--   - Andy Wingo, "Revisiting Common Subexpression Elimination in Guile" (wingolog.org)
 --
 -- Features:
 --   1. Online static environment propagation (scalar constants, constructors,
---      tuples, functions) with constant folding, known-`CIf` and known-`CCase`
---      reduction, beta-reduction of applied lambdas, point-free wrapper
---      saturation, and dead pure `CLet` elimination.
---   2. Memoized polyvariant specialization of eligible definitions on static
+--      tuples, functions) with constant folding, algebraic identities,
+--      known-`CIf` and known-`CCase` reduction, beta-reduction of applied
+--      lambdas, point-free wrapper saturation, `let`-floating out of `CIf`/
+--      `CCase`, and dead pure `CLet` elimination.
+--   2. Scoped aegraph GVN/CSE over pure primitives and total runtime calls
+--      with commutative operand canonicalization, plus dominator-scoped
+--      branch truthiness (`CIf`) and scrutinee-constructor (`CCase`) facts.
+--   3. Memoized polyvariant specialization of eligible definitions on static
 --      shapes (`Func`, `Ctor`, `Tuple`, `Bool`, `Int`) bounded by shape depth,
 --      free-variable cap, per-callee and total clone caps, an interesting-param
 --      gate, unchanged self-call knot-tying, and an anti-unrolling guard.
@@ -348,8 +357,36 @@ module Cinch.PartialEval where
   pe-i64-in-range :: Int -> Bool
   pe-i64-in-range n = n >= (int-neg 9223372036854775807 - 1) && n <= 9223372036854775807
 
-  pe-fold-prim :: Span -> UType -> String -> List CoreTerm -> Option CoreTerm
-  pe-fold-prim sp ty op args = case args of
+  pe-is-zero-lit :: CoreTerm -> Bool
+  pe-is-zero-lit term = case term of
+    CInt _ _ text -> text == "0"
+    other -> False
+
+  pe-is-one-lit :: CoreTerm -> Bool
+  pe-is-one-lit term = case term of
+    CInt _ _ text -> text == "1"
+    other -> False
+
+  pe-same-local-or-lit :: CoreTerm -> CoreTerm -> Bool
+  pe-same-local-or-lit a b = case (a, b) of
+    (CLocal _ _ id1 _ [], CLocal _ _ id2 _ []) -> id1 == id2
+    (CInt _ t1 s1, CInt _ t2 s2) -> s1 == s2 && pe-type-tag t1 == pe-type-tag t2
+    other -> (pe-is-true a && pe-is-true b) || (pe-is-false a && pe-is-false b)
+
+  pe-is-word-int-ty :: UType -> Bool
+  pe-is-word-int-ty ty =
+    pe-named ty "I8" || pe-named ty "I16" || pe-named ty "I32" || pe-named ty "I64" || pe-named ty "Isize"
+      || pe-named ty "U8" || pe-named ty "U16" || pe-named ty "U32" || pe-named ty "U64" || pe-named ty "Usize"
+
+  pe-is-scalar-gvn-ty :: UType -> Bool
+  pe-is-scalar-gvn-ty ty =
+    pe-named ty "Bool" || pe-named ty "Char" || pe-named ty "Unit" || pe-is-word-int-ty ty
+
+  pe-zero-for-ty :: Span -> UType -> CoreTerm
+  pe-zero-for-ty sp ty = CInt sp ty "0"
+
+  pe-fold-prim :: HashMap String Nat -> Span -> UType -> String -> List CoreTerm -> Option CoreTerm
+  pe-fold-prim ctors sp ty op args = case args of
     [CInt _ ity text] ->
       if op == "negate" && pe-named ity "Int" then
         case pe-parse-int text of
@@ -361,39 +398,74 @@ module Cinch.PartialEval where
         if pe-is-true b || pe-is-false b then
           let ba = pe-is-true a in
           let bb = pe-is-true b in
-          if op == "cinch.prim.eqBool" then Some (pe-bool-term sp (ba == bb))
-          else if op == "cinch.prim.neBool" then Some (pe-bool-term sp (ba /= bb))
+          if op == "cinch.prim.eqBool" || op == "==" then Some (pe-bool-term sp (ba == bb))
+          else if op == "cinch.prim.neBool" || op == "/=" then Some (pe-bool-term sp (ba /= bb))
+          else if op == "cinch.prim.andBool" then Some (pe-bool-term sp (ba && bb))
+          else if op == "cinch.prim.orBool" then Some (pe-bool-term sp (ba || bb))
           else None
+        else if (op == "cinch.prim.eqBool" || op == "==") && pe-is-true a then Some b
+        else if (op == "cinch.prim.andBool") && pe-is-true a then Some b
+        else if (op == "cinch.prim.andBool") && pe-is-false a && pe-discardable ctors b then Some (pe-bool-term sp False)
+        else if (op == "cinch.prim.orBool") && pe-is-false a then Some b
+        else if (op == "cinch.prim.orBool") && pe-is-true a && pe-discardable ctors b then Some (pe-bool-term sp True)
+        else None
+      else if pe-is-true b || pe-is-false b then
+        if (op == "cinch.prim.eqBool" || op == "==") && pe-is-true b then Some a
+        else if (op == "cinch.prim.andBool") && pe-is-true b then Some a
+        else if (op == "cinch.prim.andBool") && pe-is-false b && pe-discardable ctors a then Some (pe-bool-term sp False)
+        else if (op == "cinch.prim.orBool") && pe-is-false b then Some a
+        else if (op == "cinch.prim.orBool") && pe-is-true b && pe-discardable ctors a then Some (pe-bool-term sp True)
         else None
       else case (a, b) of
         (CInt _ ta sa, CInt _ tb sb) ->
           case (pe-parse-int sa, pe-parse-int sb) of
             (Some na, Some nb) ->
-              if op == "cinch.prim.eqI64" then Some (pe-bool-term sp (na == nb))
-              else if op == "cinch.prim.neI64" then Some (pe-bool-term sp (na /= nb))
-              else if op == "cinch.prim.ltI64" then Some (pe-bool-term sp (na < nb))
-              else if op == "cinch.prim.leI64" then Some (pe-bool-term sp (na <= nb))
-              else if op == "cinch.prim.gtI64" then Some (pe-bool-term sp (na > nb))
-              else if op == "cinch.prim.geI64" then Some (pe-bool-term sp (na >= nb))
+              let is-nat = pe-named ta "Nat" in
+              let is-int = pe-named ta "Int" in
+              let is-i64 = pe-named ta "I64" in
+              if op == "cinch.prim.eqI64" || (op == "==" && (is-nat || is-int || is-i64)) then Some (pe-bool-term sp (na == nb))
+              else if op == "cinch.prim.neI64" || (op == "/=" && (is-nat || is-int || is-i64)) then Some (pe-bool-term sp (na /= nb))
+              else if op == "cinch.prim.ltI64" || (op == "<" && (is-nat || is-int || is-i64)) then Some (pe-bool-term sp (na < nb))
+              else if op == "cinch.prim.leI64" || (op == "<=" && (is-nat || is-int || is-i64)) then Some (pe-bool-term sp (na <= nb))
+              else if op == "cinch.prim.gtI64" || (op == ">" && (is-nat || is-int || is-i64)) then Some (pe-bool-term sp (na > nb))
+              else if op == "cinch.prim.geI64" || (op == ">=" && (is-nat || is-int || is-i64)) then Some (pe-bool-term sp (na >= nb))
               else if op == "cinch.prim.wrappingAddI64" && pe-i64-in-range (na + nb) then
                 Some (CInt sp ty (int-to-string (na + nb)))
               else if op == "cinch.prim.wrappingSubI64" && pe-i64-in-range (na - nb) then
                 Some (CInt sp ty (int-to-string (na - nb)))
-              else if op == "cinch.runtime.natAdd" && na >= 0 && nb >= 0 then
-                Some (CInt sp ty (int-to-string (na + nb)))
-              else if op == "cinch.runtime.natSub" && na >= 0 && nb >= 0 && na >= nb then
-                Some (CInt sp ty (int-to-string (na - nb)))
-              else if op == "cinch.runtime.natMul" && na >= 0 && nb >= 0 then
+              else if op == "cinch.prim.wrappingMulI64" && pe-i64-in-range (na * nb) then
                 Some (CInt sp ty (int-to-string (na * nb)))
-              else if op == "cinch.runtime.intAdd" then
+              else if (op == "cinch.runtime.natAdd" || (op == "+" && is-nat)) && na >= 0 && nb >= 0 then
                 Some (CInt sp ty (int-to-string (na + nb)))
-              else if op == "cinch.runtime.intSub" then
+              else if (op == "cinch.runtime.natSub" || (op == "-" && is-nat)) && na >= 0 && nb >= 0 && na >= nb then
                 Some (CInt sp ty (int-to-string (na - nb)))
-              else if op == "cinch.runtime.intMul" then
+              else if (op == "cinch.runtime.natMul" || (op == "*" && is-nat)) && na >= 0 && nb >= 0 then
+                Some (CInt sp ty (int-to-string (na * nb)))
+              else if op == "cinch.runtime.intAdd" || (op == "+" && is-int) then
+                Some (CInt sp ty (int-to-string (na + nb)))
+              else if op == "cinch.runtime.intSub" || (op == "-" && is-int) then
+                Some (CInt sp ty (int-to-string (na - nb)))
+              else if op == "cinch.runtime.intMul" || (op == "*" && is-int) then
                 Some (CInt sp ty (int-to-string (na * nb)))
               else None
             other -> None
-        other -> None
+        other ->
+          let is-add = op == "cinch.prim.wrappingAddI64" || op == "cinch.runtime.natAdd" || op == "cinch.runtime.intAdd" || op == "+" in
+          let is-sub = op == "cinch.prim.wrappingSubI64" || op == "cinch.runtime.natSub" || op == "cinch.runtime.intSub" || op == "-" in
+          let is-mul = op == "cinch.prim.wrappingMulI64" || op == "cinch.runtime.natMul" || op == "cinch.runtime.intMul" || op == "*" in
+          if is-add && pe-is-zero-lit b then Some a
+          else if is-add && pe-is-zero-lit a then Some b
+          else if is-sub && pe-is-zero-lit b then Some a
+          else if is-sub && pe-same-local-or-lit a b && pe-discardable ctors a then Some (pe-zero-for-ty sp ty)
+          else if is-mul && pe-is-one-lit b then Some a
+          else if is-mul && pe-is-one-lit a then Some b
+          else if is-mul && pe-is-zero-lit b && pe-discardable ctors a then Some (pe-zero-for-ty sp ty)
+          else if is-mul && pe-is-zero-lit a && pe-discardable ctors b then Some (pe-zero-for-ty sp ty)
+          else if (op == "cinch.prim.eqI64" || op == "cinch.prim.leI64" || op == "cinch.prim.geI64" || op == "==" || op == "<=" || op == ">=")
+            && pe-same-local-or-lit a b && pe-discardable ctors a then Some (pe-bool-term sp True)
+          else if (op == "cinch.prim.neI64" || op == "cinch.prim.ltI64" || op == "cinch.prim.gtI64" || op == "/=" || op == "<" || op == ">")
+            && pe-same-local-or-lit a b && pe-discardable ctors a then Some (pe-bool-term sp False)
+          else None
     other -> None
 
   -- ---------------------------------------------------------------------------
@@ -468,8 +540,24 @@ module Cinch.PartialEval where
     PeTables ctors arities wrappers
 
   -- ---------------------------------------------------------------------------
-  -- Lexical environment lookup & static pattern matching
+  -- Lexical environment lookup, aegraph GVN/CSE, branch/scrutinee facts,
+  -- and static pattern matching
   -- ---------------------------------------------------------------------------
+
+  record PeEnv where
+    vals :: List (Nat, CoreTerm)
+    gvn :: HashMap String CoreTerm
+
+  pe-empty-env :: PeEnv
+  pe-empty-env = PeEnv [] hash-map-empty
+
+  pe-wild-marker :: UType -> CoreTerm
+  pe-wild-marker ty = CPrimitive pe-span ty "#pe-wild" (CArgumentsEnd pe-span)
+
+  pe-is-wild-marker :: CoreTerm -> Bool
+  pe-is-wild-marker term = case term of
+    CPrimitive _ _ op _ -> op == "#pe-wild"
+    other -> False
 
   pe-env-lookup :: Nat -> List (Nat, CoreTerm) -> Option CoreTerm
   pe-env-lookup id env = case env of
@@ -485,6 +573,149 @@ module Cinch.PartialEval where
         None -> term
       other -> term
 
+  pe-gvn-atom :: List (Nat, CoreTerm) -> CoreTerm -> Option String
+  pe-gvn-atom env term =
+    let resolved = pe-env-resolve 8 env term in
+    case resolved of
+      CLocal _ _ id _ [] -> Some ("v:" <> nat-to-string id)
+      CInt _ ty text -> Some ("i:" <> pe-type-tag ty <> ":" <> text)
+      CChar _ _ text -> Some ("c:" <> text)
+      CUnit _ _ -> Some "u"
+      CUse _ ty name role [] ->
+        if pe-named ty "Bool" && (name == "True" || name == "False") then
+          Some (if name == "True" then "b:T" else "b:F")
+        else if role == "constructor" || role == "value" then
+          Some ("g:" <> name)
+        else None
+      other -> None
+
+  pe-gvn-atoms :: List (Nat, CoreTerm) -> List CoreTerm -> Option (List String)
+  pe-gvn-atoms env xs = case xs of
+    [] -> Some []
+    first : rest -> case pe-gvn-atom env first of
+      Some a -> case pe-gvn-atoms env rest of
+        Some more -> Some (a : more)
+        None -> None
+      None -> None
+
+  pe-is-pure-prim-op :: Bool -> String -> Bool
+  pe-is-pure-prim-op allow-let-only op =
+    op == "+" || op == "-" || op == "*" || op == "==" || op == "/="
+      || op == "<" || op == "<=" || op == ">" || op == ">=" || op == "negate"
+      || op == "cinch.prim.eqBool" || op == "cinch.prim.neBool"
+      || op == "cinch.prim.notBool" || op == "cinch.prim.andBool" || op == "cinch.prim.orBool"
+      || op == "cinch.prim.eqI64" || op == "cinch.prim.neI64"
+      || op == "cinch.prim.ltI64" || op == "cinch.prim.leI64"
+      || op == "cinch.prim.gtI64" || op == "cinch.prim.geI64"
+      || op == "cinch.prim.wrappingAddI64" || op == "cinch.prim.wrappingSubI64" || op == "cinch.prim.wrappingMulI64"
+      || op == "cinch.runtime.natAdd" || op == "cinch.runtime.natMul" || op == "cinch.runtime.natCmp"
+      || op == "cinch.runtime.intAdd" || op == "cinch.runtime.intSub" || op == "cinch.runtime.intMul"
+      || op == "cinch.runtime.intNeg" || op == "cinch.runtime.intCmp"
+      || op == "cinch.runtime.bytesLen" || op == "cinch.runtime.bytesLenI64"
+      || (allow-let-only && op == "cinch.runtime.natSub")
+
+  pe-is-pure-gvn-global :: Bool -> String -> Bool
+  pe-is-pure-gvn-global allow-let-only gname =
+    pe-is-pure-prim-op allow-let-only gname
+      || (string-starts-with "cinch.prim." gname
+          && not (string-starts-with "cinch.prim.div" gname)
+          && not (string-starts-with "cinch.prim.rem" gname)
+          && not (string-starts-with "cinch.prim.checked" gname))
+
+  pe-is-commutative-gvn-op :: String -> Bool
+  pe-is-commutative-gvn-op op =
+    op == "+" || op == "*" || op == "==" || op == "/="
+      || op == "cinch.prim.eqBool" || op == "cinch.prim.neBool"
+      || op == "cinch.prim.andBool" || op == "cinch.prim.orBool"
+      || op == "cinch.prim.eqI64" || op == "cinch.prim.neI64"
+      || op == "cinch.prim.wrappingAddI64" || op == "cinch.prim.wrappingMulI64"
+      || op == "cinch.runtime.natAdd" || op == "cinch.runtime.natMul"
+      || op == "cinch.runtime.intAdd" || op == "cinch.runtime.intMul"
+      || string-starts-with "cinch.prim.wrappingAdd" op
+      || string-starts-with "cinch.prim.wrappingMul" op
+      || string-starts-with "cinch.prim.bitAnd" op
+      || string-starts-with "cinch.prim.bitOr" op
+      || string-starts-with "cinch.prim.bitXor" op
+      || string-starts-with "cinch.prim.eq" op
+      || string-starts-with "cinch.prim.ne" op
+
+  pe-join-gvn-args :: List String -> String
+  pe-join-gvn-args xs = case xs of
+    [] -> ""
+    [x] -> x
+    first : rest -> first <> "," <> pe-join-gvn-args rest
+
+  pe-build-gvn-key :: String -> String -> List String -> String
+  pe-build-gvn-key raw-op tagged-op atoms = case atoms of
+    [a, b] ->
+      if pe-is-commutative-gvn-op raw-op && b < a then tagged-op <> "(" <> b <> "," <> a <> ")"
+      else tagged-op <> "(" <> a <> "," <> b <> ")"
+    other -> tagged-op <> "(" <> pe-join-gvn-args atoms <> ")"
+
+  pe-gvn-key :: List (Nat, CoreTerm) -> Bool -> CoreTerm -> Option String
+  pe-gvn-key env allow-let-only term = case term of
+    CPrimitive _ ty op args ->
+      if pe-is-pure-prim-op allow-let-only op then
+        case pe-arg-list args of
+          Some xs ->
+            let arg-tag = case xs of first : _ -> pe-type-tag (core-type first); [] -> pe-type-tag ty in
+            if arg-tag == "F32" || arg-tag == "F64" then None
+            else case pe-gvn-atoms env xs of
+              Some atoms -> Some (pe-build-gvn-key op (op <> ":" <> arg-tag) atoms)
+              None -> None
+          None -> None
+      else None
+    CApply _ _ _ _ -> case pe-spine term [] of
+      (CUse _ _ gname "value" [], args) | pe-is-pure-gvn-global allow-let-only gname ->
+        case pe-gvn-atoms env args of
+          Some atoms -> Some (pe-build-gvn-key gname gname atoms)
+          None -> None
+      other -> None
+    other -> None
+
+  pe-unwrap-not :: CoreTerm -> Option CoreTerm
+  pe-unwrap-not term = case term of
+    CPrimitive _ _ op (CArgument _ inner (CArgumentsEnd _)) ->
+      if op == "cinch.prim.notBool" then Some inner else None
+    CApply _ _ (CUse _ _ gname "value" []) inner ->
+      if gname == "cinch.prim.notBool" || gname == "Data.Bool.not" || gname == "Data.Bool.prim-not-bool" then Some inner else None
+    other -> None
+
+  pe-branch-facts :: List (Nat, CoreTerm) -> CoreTerm -> (List (Nat, CoreTerm), List (Nat, CoreTerm))
+  pe-branch-facts env cond = case pe-env-resolve 8 env cond of
+    CLocal sp ty id _ [] ->
+      if pe-named ty "Bool" then ([(id, pe-bool-term sp True)], [(id, pe-bool-term sp False)])
+      else ([], [])
+    other -> case pe-unwrap-not cond of
+      Some inner -> case pe-env-resolve 8 env inner of
+        CLocal sp ty id _ [] ->
+          if pe-named ty "Bool" then ([(id, pe-bool-term sp False)], [(id, pe-bool-term sp True)])
+          else ([], [])
+        other2 -> ([], [])
+      None -> case pe-spine cond [] of
+        (CUse _ _ gname "value" [], [lhs, rhs]) ->
+          pe-branch-cmp-facts env gname lhs rhs
+        other2 -> case cond of
+          CPrimitive _ _ op (CArgument _ lhs (CArgument _ rhs (CArgumentsEnd _))) ->
+            pe-branch-cmp-facts env op lhs rhs
+          other3 -> ([], [])
+
+  pe-branch-cmp-facts :: List (Nat, CoreTerm) -> String -> CoreTerm -> CoreTerm -> (List (Nat, CoreTerm), List (Nat, CoreTerm))
+  pe-branch-cmp-facts env op lhs rhs =
+    let is-eq = op == "cinch.prim.eqI64" || op == "cinch.prim.eqBool" || op == "==" in
+    let is-ne = op == "cinch.prim.neI64" || op == "cinch.prim.neBool" || op == "/=" in
+    if not (is-eq || is-ne) then ([], [])
+    else
+      let l = pe-env-resolve 8 env lhs in
+      let r = pe-env-resolve 8 env rhs in
+      let pair = case (l, r) of
+            (CLocal _ ty id _ [], lit) | (pe-is-scalar-gvn-ty ty && pe-is-scalar-const lit) -> Some (id, lit)
+            (lit, CLocal _ ty id _ []) | (pe-is-scalar-gvn-ty ty && pe-is-scalar-const lit) -> Some (id, lit)
+            other -> None in
+      case pair of
+        Some fact -> if is-eq then ([fact], []) else ([], [fact])
+        None -> ([], [])
+
   pe-pat-fields-list :: CorePattern -> Option (List CorePattern)
   pe-pat-fields-list p = case p of
     CPDone _ -> Some []
@@ -497,15 +728,20 @@ module Cinch.PartialEval where
   pe-match-field-pats ctors pats vals = case (pats, vals) of
     ([], []) -> Some []
     (p : ps, v : vs) -> case p of
-      CPWild _ _ -> if pe-discardable ctors v then pe-match-field-pats ctors ps vs else None
+      CPWild _ _ -> if pe-is-wild-marker v || pe-discardable ctors v then pe-match-field-pats ctors ps vs else None
       CPVar _ pty pid pname ->
-        if not (pe-has-usage-arrow pty) then
+        if not (pe-is-wild-marker v) && not (pe-has-usage-arrow pty) then
           case pe-match-field-pats ctors ps vs of
             Some more -> Some ((pid, pname, pty, v) : more)
             None -> None
         else None
       other -> None
     other -> None
+
+  pe-all-matchable-values :: HashMap String Nat -> List CoreTerm -> Bool
+  pe-all-matchable-values ctors terms = case terms of
+    [] -> True
+    first : rest -> (pe-is-wild-marker first || pe-is-pure-value ctors first) && pe-all-matchable-values ctors rest
 
   pe-wrap-lets :: Span -> List (Nat, String, UType, CoreTerm) -> CoreTerm -> CoreTerm
   pe-wrap-lets sp binds body = case binds of
@@ -516,15 +752,15 @@ module Cinch.PartialEval where
 
   pe-match-one-pat :: HashMap String Nat -> CorePattern -> CoreTerm -> Option (List (Nat, String, UType, CoreTerm))
   pe-match-one-pat ctors pat scrut = case pat of
-    CPWild _ _ -> if pe-discardable ctors scrut then Some [] else None
+    CPWild _ _ -> if pe-is-wild-marker scrut || pe-discardable ctors scrut then Some [] else None
     CPVar _ pty pid pname ->
-      if pe-is-pure-value ctors scrut && not (pe-has-usage-arrow pty) then Some [(pid, pname, pty, scrut)] else None
+      if not (pe-is-wild-marker scrut) && pe-is-pure-value ctors scrut && not (pe-has-usage-arrow pty) then Some [(pid, pname, pty, scrut)] else None
     CPInt _ _ expected -> case scrut of
       CInt _ _ actual -> if expected == actual then Some [] else None
       other -> None
     CPTuple _ _ pfields -> case scrut of
       CTuple _ _ sfields -> case (pe-pat-fields-list pfields, pe-arg-list sfields) of
-        (Some ps, Some vs) | list-length ps == list-length vs && pe-all-pure-values ctors vs ->
+        (Some ps, Some vs) | list-length ps == list-length vs && pe-all-matchable-values ctors vs ->
           pe-match-field-pats ctors ps vs
         other -> None
       other -> None
@@ -533,11 +769,44 @@ module Cinch.PartialEval where
         (CUse _ _ sname "constructor" _, sargs) ->
           if cname /= sname then None
           else case pe-pat-fields-list pfields of
-            Some ps | list-length ps == list-length sargs && pe-all-pure-values ctors sargs ->
+            Some ps | list-length ps == list-length sargs && pe-all-matchable-values ctors sargs ->
               pe-match-field-pats ctors ps sargs
             other -> None
         other -> None
     other -> None
+
+  -- Reconstruct a constructor/tuple/literal CoreTerm from a matched pattern so
+  -- dominating `CCase` arms propagate scrutinee shape into the arm body.
+  pe-arm-pat-value :: CorePattern -> Option CoreTerm
+  pe-arm-pat-value pat = case pat of
+    CPInt sp ty text -> Some (CInt sp ty text)
+    CPConstructor sp ty cname actuals _ pfields ->
+      (case pe-pat-fields-list pfields of
+        Some ps -> case pe-arm-field-terms ps of
+          Some args -> pe-rebuild-spine sp (CUse sp ty cname "constructor" actuals) args
+          None -> None
+        None -> None)
+    CPTuple sp ty pfields ->
+      (case pe-pat-fields-list pfields of
+        Some ps -> case pe-arm-field-terms ps of
+          Some args -> Some (CTuple sp ty (pe-arg-spine sp args))
+          None -> None
+        None -> None)
+    other -> None
+
+  pe-arm-field-terms :: List CorePattern -> Option (List CoreTerm)
+  pe-arm-field-terms ps = case ps of
+    [] -> Some []
+    first : rest ->
+      let head-val = case first of
+            CPVar sp ty id name -> Some (CLocal sp ty id name [])
+            CPWild sp ty -> Some (pe-wild-marker ty)
+            other -> None in
+      case head-val of
+        Some v -> case pe-arm-field-terms rest of
+          Some more -> Some (v : more)
+          None -> None
+        None -> None
 
   -- Returns `Some (binds, chosen-body)` when the static scrutinee decisively
   -- picks an alternative with no uncertain guard. Returns `None` if stuck.
@@ -571,29 +840,80 @@ module Cinch.PartialEval where
     CUse _ _ gname role [] -> role == "value" && (case hash-map-lookup gname arities of Some n -> n > 0; None -> False)
     other -> False
 
-  pe-term :: PeTables -> List (Nat, CoreTerm) -> Nat -> CoreTerm -> CoreTerm
+  pe-gvn-lookup :: HashMap String CoreTerm -> List (Nat, CoreTerm) -> Bool -> UType -> CoreTerm -> Option CoreTerm
+  pe-gvn-lookup gvn vals direct ty term =
+    if pe-has-usage-arrow ty then None
+    else case pe-gvn-key vals (not direct) term of
+      None -> None
+      Some key -> case hash-map-lookup key gvn of
+        None -> None
+        Some hit ->
+          let compatible = pe-type-tag ty == pe-type-tag (core-type hit) in
+          if not compatible then None
+          else if not direct then Some hit
+          else if pe-is-scalar-gvn-ty ty || pe-is-true hit || pe-is-false hit then Some hit
+          else None
+
+  pe-term :: PeTables -> PeEnv -> Nat -> CoreTerm -> CoreTerm
   pe-term tables env fuel term =
     if fuel == 0 then term
     else case term of
       CLocal sp ty id name [] ->
-        let resolved = pe-env-resolve 8 env term in
+        let resolved = pe-env-resolve 8 (env.vals) term in
         if pe-is-scalar-const resolved || pe-is-known-func (tables.arities) resolved then resolved else term
       CIf sp ty cond yes no ->
         let c = pe-term tables env (fuel - 1) cond in
-        if pe-is-true c then pe-term tables env (fuel - 1) yes
-        else if pe-is-false c then pe-term tables env (fuel - 1) no
-        else CIf sp ty c (pe-term tables env (fuel - 1) yes) (pe-term tables env (fuel - 1) no)
+        (case c of
+          CLet lsp lty lid lname lsc lrhs lbody | not (pe-has-usage-arrow lty) && not (term-uses-id lid yes) && not (term-uses-id lid no) ->
+            pe-term tables env (fuel - 1) (CLet lsp lty lid lname lsc lrhs (CIf sp ty lbody yes no))
+          other ->
+            if pe-is-true c then pe-term tables env (fuel - 1) yes
+            else if pe-is-false c then pe-term tables env (fuel - 1) no
+            else if pe-is-true yes && pe-is-false no && pe-named ty "Bool" then c
+            else case pe-unwrap-not c of
+              Some inner -> pe-term tables env (fuel - 1) (CIf sp ty inner no yes)
+              None ->
+                let (yes-facts, no-facts) = pe-branch-facts (env.vals) c in
+                let ck-opt = pe-gvn-key (env.vals) False c in
+                let yes-gvn = case ck-opt of
+                      Some ck -> hash-map-insert ck (pe-bool-term sp True) (env.gvn)
+                      None -> env.gvn in
+                let no-gvn = case ck-opt of
+                      Some ck -> hash-map-insert ck (pe-bool-term sp False) (env.gvn)
+                      None -> env.gvn in
+                let yes-env = PeEnv (yes-facts <> (env.vals)) yes-gvn in
+                let no-env = PeEnv (no-facts <> (env.vals)) no-gvn in
+                CIf sp ty c (pe-term tables yes-env (fuel - 1) yes) (pe-term tables no-env (fuel - 1) no))
       CCase sp ty scrut alts ->
         let s = pe-term tables env (fuel - 1) scrut in
-        let resolved = pe-env-resolve 8 env s in
-        (case pe-match-alts (tables.ctors) resolved alts of
-          Some (binds, chosen) ->
-            pe-term tables env (fuel - 1) (pe-wrap-lets sp binds chosen)
-          None -> CCase sp ty s (pe-alts tables env (fuel - 1) alts))
+        (case s of
+          CLet lsp lty lid lname lsc lrhs lbody | not (pe-has-usage-arrow lty) && not (term-uses-id lid alts) ->
+            pe-term tables env (fuel - 1) (CLet lsp lty lid lname lsc lrhs (CCase sp ty lbody alts))
+          other ->
+            let resolved = pe-env-resolve 8 (env.vals) s in
+            (case pe-match-alts (tables.ctors) resolved alts of
+              Some (binds, chosen) ->
+                pe-term tables env (fuel - 1) (pe-wrap-lets sp binds chosen)
+              None ->
+                let scrut-id = case resolved of
+                      CLocal _ sty sid _ [] | not (pe-has-usage-arrow sty) -> Some sid
+                      other2 -> None in
+                CCase sp ty s (pe-alts tables env (fuel - 1) scrut-id alts)))
       CLet sp ty id name sc rhs body ->
-        let r = pe-term tables env (fuel - 1) rhs in
+        let r0 = pe-term tables env (fuel - 1) rhs in
         let is-mono = (case (scheme-params sc, scheme-requirements sc) of ([], []) -> True; other -> False) in
-        let env2 = if is-mono && pe-is-pure-value (tables.ctors) r then (id, r) : env else env in
+        let r = if is-mono then
+              (case pe-gvn-lookup (env.gvn) (env.vals) False ty r0 of
+                Some hit -> hit
+                None -> r0)
+            else r0 in
+        let vals2 = if is-mono && pe-is-pure-value (tables.ctors) r then (id, r) : (env.vals) else env.vals in
+        let gvn2 = if is-mono && not (pe-has-usage-arrow ty) then
+              (case pe-gvn-key (env.vals) True r of
+                Some key -> hash-map-insert key (CLocal sp ty id name []) (env.gvn)
+                None -> env.gvn)
+            else env.gvn in
+        let env2 = PeEnv vals2 gvn2 in
         let b = pe-term tables env2 (fuel - 1) body in
         if is-mono && not (term-uses-id id b) && pe-discardable (tables.ctors) r then b
         else CLet sp ty id name sc r b
@@ -602,16 +922,20 @@ module Cinch.PartialEval where
       CErasedApply sp ty row f w ->
         CErasedApply sp ty row (pe-term tables env (fuel - 1) f) (pe-term tables env (fuel - 1) w)
       CLambda sp ty p body ->
-        CLambda sp ty p (pe-term tables env (fuel - 1) body)
+        let lam-env = if pe-has-usage-arrow ty then pe-empty-env else env in
+        CLambda sp ty p (pe-term tables lam-env (fuel - 1) body)
       CTuple sp ty fields ->
         CTuple sp ty (pe-args tables env (fuel - 1) fields)
       CPrimitive sp ty op args ->
         let a = pe-args tables env (fuel - 1) args in
-        (case pe-arg-list a of
-          Some xs -> case pe-fold-prim sp ty op xs of
-            Some folded -> folded
-            None -> CPrimitive sp ty op a
-          None -> CPrimitive sp ty op a)
+        let rebuilt = case pe-arg-list a of
+              Some xs -> case pe-fold-prim (tables.ctors) sp ty op xs of
+                Some folded -> folded
+                None -> CPrimitive sp ty op a
+              None -> CPrimitive sp ty op a in
+        (case pe-gvn-lookup (env.gvn) (env.vals) True ty rebuilt of
+          Some hit -> hit
+          None -> rebuilt)
       CWith sp ty given val body ->
         CWith sp ty given (pe-term tables env (fuel - 1) val) (pe-term tables env (fuel - 1) body)
       CRecursiveFunctions sp ty ms body ->
@@ -640,7 +964,7 @@ module Cinch.PartialEval where
       CHandle sp ty lbl res body h -> CHandle sp ty lbl res (pe-term tables env (fuel - 1) body) (pe-term tables env (fuel - 1) h)
       other -> term
 
-  pe-app :: PeTables -> List (Nat, CoreTerm) -> Nat -> Span -> UType -> Option UType -> CoreTerm -> CoreTerm -> CoreTerm
+  pe-app :: PeTables -> PeEnv -> Nat -> Span -> UType -> Option UType -> CoreTerm -> CoreTerm -> CoreTerm
   pe-app tables env fuel sp ty row-opt f x =
     let f2 = pe-term tables env fuel f in
     let x2 = pe-term tables env fuel x in
@@ -661,17 +985,21 @@ module Cinch.PartialEval where
         case pe-spine rebuilt [] of
           (CUse usp uty uname urole uactuals, args) ->
             -- 2. Constant fold pure primitive/builtin calls.
-            (case pe-fold-prim sp ty uname args of
+            (case pe-fold-prim (tables.ctors) sp ty uname args of
               Some folded -> folded
               None ->
-                -- 3. Unfold saturated point-free partial-application wrappers.
-                case (uactuals, hash-map-lookup uname (tables.wrappers)) of
-                  ([], Some (PeWrapper callee tactuals saved tarity)) | list-length saved + list-length args >= tarity ->
-                    let callee-head = CUse usp (pe-wrapper-target-ty saved uty) callee "value" tactuals in
-                    (case pe-rebuild-spine sp callee-head (saved <> args) of
-                      Some saturated -> saturated
-                      None -> rebuilt)
-                  other -> rebuilt)
+                -- 3. Scoped aegraph GVN hit for pure scalar/predicate calls.
+                case (row-opt, pe-gvn-lookup (env.gvn) (env.vals) True ty rebuilt) of
+                  (None, Some hit) -> hit
+                  other2 ->
+                    -- 4. Unfold saturated point-free partial-application wrappers.
+                    case (uactuals, hash-map-lookup uname (tables.wrappers)) of
+                      ([], Some (PeWrapper callee tactuals saved tarity)) | list-length saved + list-length args >= tarity ->
+                        let callee-head = CUse usp (pe-wrapper-target-ty saved uty) callee "value" tactuals in
+                        (case pe-rebuild-spine sp callee-head (saved <> args) of
+                          Some saturated -> saturated
+                          None -> rebuilt)
+                      other3 -> rebuilt)
           other -> rebuilt
 
   pe-wrapper-target-ty :: List CoreTerm -> UType -> UType
@@ -679,23 +1007,29 @@ module Cinch.PartialEval where
     [] -> res-ty
     first : rest -> UFun (core-type first) (pe-wrapper-target-ty rest res-ty)
 
-  pe-args :: PeTables -> List (Nat, CoreTerm) -> Nat -> CoreTerm -> CoreTerm
+  pe-args :: PeTables -> PeEnv -> Nat -> CoreTerm -> CoreTerm
   pe-args tables env fuel args = case args of
     CArgument sp first rest -> CArgument sp (pe-term tables env fuel first) (pe-args tables env fuel rest)
     other -> args
 
-  pe-alts :: PeTables -> List (Nat, CoreTerm) -> Nat -> CoreTerm -> CoreTerm
-  pe-alts tables env fuel alts = case alts of
-    CAlternative sp pat body rest -> CAlternative sp pat (pe-term tables env fuel body) (pe-alts tables env fuel rest)
+  pe-alts :: PeTables -> PeEnv -> Nat -> Option Nat -> CoreTerm -> CoreTerm
+  pe-alts tables env fuel scrut-id alts = case alts of
+    CAlternative sp pat body rest ->
+      let arm-env = case scrut-id of
+            Some sid -> case pe-arm-pat-value pat of
+              Some pval -> PeEnv ((sid, pval) : (env.vals)) (env.gvn)
+              None -> env
+            None -> env in
+      CAlternative sp pat (pe-term tables arm-env fuel body) (pe-alts tables env fuel scrut-id rest)
     other -> alts
 
-  pe-rec-bindings :: PeTables -> List (Nat, CoreTerm) -> Nat -> CoreTerm -> CoreTerm
+  pe-rec-bindings :: PeTables -> PeEnv -> Nat -> CoreTerm -> CoreTerm
   pe-rec-bindings tables env fuel ms = case ms of
     CRecursiveBinding id name val rest ->
       CRecursiveBinding id name (pe-term tables env fuel val) (pe-rec-bindings tables env fuel rest)
     other -> ms
 
-  pe-handler-ops :: PeTables -> List (Nat, CoreTerm) -> Nat -> CoreTerm -> CoreTerm
+  pe-handler-ops :: PeTables -> PeEnv -> Nat -> CoreTerm -> CoreTerm
   pe-handler-ops tables env fuel ops = case ops of
     CHandlerOperation sp slot openings row cl rest ->
       CHandlerOperation sp slot openings row (pe-term tables env fuel cl) (pe-handler-ops tables env fuel rest)
@@ -705,7 +1039,7 @@ module Cinch.PartialEval where
   pe-online-clauses tables clauses = case clauses of
     [] -> []
     (CoreClause sp pats body) : rest ->
-      (CoreClause sp pats (pe-term tables [] 512 body)) : (pe-online-clauses tables rest)
+      (CoreClause sp pats (pe-term tables pe-empty-env 512 body)) : (pe-online-clauses tables rest)
 
   pe-online-def :: PeTables -> CoreDefinition -> CoreDefinition
   pe-online-def tables d =
@@ -1142,7 +1476,7 @@ module Cinch.PartialEval where
                 let free-vars = pe-free-locals (shape.free-tys) (shape.free-ids) in
                 let redirected = pe-redirect-self callee arity pos pid cname new-ty free-vars body in
                 let wrapped = CLet csp (core-type redirected) pid pname (mono pty) (shape.template) redirected in
-                let simplified = pe-term tables [] 512 wrapped in
+                let simplified = pe-term tables pe-empty-env 512 wrapped in
                 let clone-def = CoreDefinition (def.s) cname (mono new-ty) [] [] [] [CoreClause csp new-pats simplified] in
                 let info = PeCloneInfo cname new-ty in
                 let next-st = PeSpecState

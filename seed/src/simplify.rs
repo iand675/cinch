@@ -139,9 +139,9 @@
 //! generation gives the pair a block and a branch: no closure, no stack
 //! frame, no call.
 use crate::core::{
-    child_slots, child_slots_imm, alpha_eq, ArithMode, ArithOp, BitOp, CAlt, CmpOp, CPat, Class,
-    Core, FnDef, GlobalId, JoinId, LocalId, PrimOp, Program, ShiftOp, SimplifyReport,
-    symbol_has_module_prefix,
+    child_slots, child_slots_imm, alpha_eq, ArithMode, ArithOp, BitOp, BytesOp, CAlt, CmpOp,
+    CPat, Class, Core, FnDef, GlobalId, IntOp, JoinId, LocalId, NatOp, PrimOp, Program,
+    ShiftOp, SimplifyReport, SymOp, symbol_has_module_prefix,
 };
 use crate::types::Scalar;
 use std::collections::{HashMap, HashSet};
@@ -435,12 +435,42 @@ impl Tables {
 /// compiler produces around a fallthrough decision) and the locals bound
 /// to a constructor application. Both are per unit and pushed and popped
 /// with the `let` that introduced them.
+/// Canonical operand atom for scoped acyclic e-graph (aegraph) GVN/CSE
+/// (Chris Fallin, cfallin.org/blog/2023/01/18/aegraph/; Andy Wingo,
+/// wingolog.org/archives/2014/08/25/revisiting-common-subexpression-elimination-in-guile).
+#[derive(Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+enum GvnAtom {
+    Var(usize),
+    Int(i64),
+    Bool(bool),
+    Unit,
+    Global(String),
+}
+
+/// Pure, total operation head eligible for scoped value numbering.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+enum GvnOp {
+    Prim(PrimOp),
+    PureGlobal(String),
+}
+
+/// Canonical expression key for scoped value numbering. Commutative binary
+/// operations sort their two operand atoms so `a + b` and `b + a` share one key.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+struct GvnKey {
+    op: GvnOp,
+    args: Vec<GvnAtom>,
+}
+
 #[derive(Default)]
 struct Scope {
     /// `LocalId` to the local it aliases.
     alias: HashMap<LocalId, LocalId>,
     /// A resolved local to the constructor application it is bound to.
     ctor: HashMap<LocalId, Core>,
+    /// A resolved local whose constructor tag and field binders are known on
+    /// the dominating `Core::Case` arm (`scrut -> (tag, fields)`).
+    case_ctor: HashMap<LocalId, (usize, Vec<LocalId>)>,
     /// A local to the dictionary construction it is bound to, when every
     /// capture is a value (rule `direct-dict-call`).
     dicts: HashMap<LocalId, Core>,
@@ -450,6 +480,12 @@ struct Scope {
     /// A local to the static scalar constant (`Bool`, `Int`, `Unit`) it is
     /// bound to, for online partial evaluation across multiple uses.
     consts: HashMap<LocalId, Core>,
+    /// Dominator-scoped value numbering table mapping canonical pure
+    /// expressions to their in-scope `Core::Var` or dominating branch `Bool`.
+    gvn: HashMap<GvnKey, Core>,
+    /// Locals that gained at least one extra reader via GVN/CSE in this scope,
+    /// preventing `PreInline` from duplicating their right-hand side.
+    gvn_hits: HashSet<LocalId>,
     /// The lambda units whose contified copy the pass is inside. A copy can
     /// expose the recursion it came from (an unfolded recursive callee that
     /// builds the same closure again), so the same lambda is not contified
@@ -477,11 +513,208 @@ impl Scope {
         self.ctor.get(&self.root_of(l))
     }
 
+    /// The constructor tag and field binders known for a local from an
+    /// enclosing `Core::Case` arm, through aliases.
+    fn case_ctor_of(&self, l: LocalId) -> Option<&(usize, Vec<LocalId>)> {
+        self.case_ctor.get(&self.root_of(l))
+    }
+
     /// The static scalar constant (`Bool`, `Int`, `Unit`) a local is bound to,
     /// through aliases.
     fn const_of(&self, l: LocalId) -> Option<&Core> {
         self.consts.get(&self.root_of(l))
     }
+}
+
+fn is_pure_total_gvn_prim(op: PrimOp) -> bool {
+    match op {
+        PrimOp::NotBool | PrimOp::AndBool | PrimOp::OrBool | PrimOp::EqBool | PrimOp::NeBool => true,
+        PrimOp::Arith { ty, mode: ArithMode::Wrapping, .. }
+        | PrimOp::Neg { ty, mode: ArithMode::Wrapping }
+        | PrimOp::Bit { ty, .. }
+        | PrimOp::BitNot { ty }
+        | PrimOp::BitScan { ty, .. }
+        | PrimOp::Rotate { ty, .. }
+        | PrimOp::Shift { ty, checked: false, .. }
+        | PrimOp::Cmp { ty, .. } => is_word_int_scalar(ty),
+        PrimOp::Nat(NatOp::Add | NatOp::Mul | NatOp::Cmp | NatOp::FromI64) => true,
+        PrimOp::Int(IntOp::Add | IntOp::Sub | IntOp::Mul | IntOp::Neg | IntOp::Cmp | IntOp::FromI64 | IntOp::FromNat) => true,
+        // Bytes length is fixed at allocation and immutable across writes (`bytes.rs`).
+        PrimOp::Bytes(BytesOp::Len | BytesOp::LenI64) => true,
+        PrimOp::Sym(SymOp::Eq | SymOp::Cmp) => true,
+        _ => false,
+    }
+}
+
+fn is_pure_let_only_gvn_prim(op: PrimOp) -> bool {
+    matches!(op, PrimOp::Nat(NatOp::Sub))
+}
+
+fn is_commutative_gvn_op(op: &GvnOp) -> bool {
+    match op {
+        GvnOp::Prim(p) => matches!(
+            p,
+            PrimOp::AndBool
+                | PrimOp::OrBool
+                | PrimOp::EqBool
+                | PrimOp::NeBool
+                | PrimOp::Arith { op: ArithOp::Add | ArithOp::Mul, .. }
+                | PrimOp::Bit { op: BitOp::And | BitOp::Or | BitOp::Xor, .. }
+                | PrimOp::Cmp { op: CmpOp::Eq | CmpOp::Ne, .. }
+                | PrimOp::Nat(NatOp::Add | NatOp::Mul)
+                | PrimOp::Int(IntOp::Add | IntOp::Mul)
+                | PrimOp::Sym(SymOp::Eq)
+        ),
+        GvnOp::PureGlobal(name) => matches!(
+            name.as_str(),
+            "cinch.runtime.natAdd" | "cinch.runtime.natMul" | "cinch.runtime.intAdd" | "cinch.runtime.intMul"
+        ),
+    }
+}
+
+fn gvn_op_returns_raw(op: &GvnOp) -> bool {
+    match op {
+        GvnOp::Prim(p) => !matches!(
+            p,
+            PrimOp::Nat(NatOp::Add | NatOp::Sub | NatOp::Mul | NatOp::FromI64)
+                | PrimOp::Int(IntOp::Add | IntOp::Sub | IntOp::Mul | IntOp::Neg | IntOp::FromI64 | IntOp::FromNat)
+                | PrimOp::Bytes(BytesOp::Len)
+        ),
+        GvnOp::PureGlobal(name) => matches!(
+            name.as_str(),
+            "cinch.runtime.bytesLenI64" | "cinch.runtime.natCmp" | "cinch.runtime.intCmp"
+        ),
+    }
+}
+
+fn gvn_atom(e: &Core, scope: &Scope) -> Option<GvnAtom> {
+    match e {
+        Core::Var(l) => {
+            let root = scope.root_of(*l);
+            if let Some(c) = scope.consts.get(&root) {
+                match c {
+                    Core::Bool(b) => Some(GvnAtom::Bool(*b)),
+                    Core::Int(n) => Some(GvnAtom::Int(*n)),
+                    Core::Unit => Some(GvnAtom::Unit),
+                    Core::Global(id, _) => Some(GvnAtom::Global(id.0.clone())),
+                    _ => Some(GvnAtom::Var(root.0)),
+                }
+            } else {
+                Some(GvnAtom::Var(root.0))
+            }
+        }
+        Core::Int(n) => Some(GvnAtom::Int(*n)),
+        Core::Bool(b) => Some(GvnAtom::Bool(*b)),
+        Core::Unit => Some(GvnAtom::Unit),
+        Core::Global(id, _) => Some(GvnAtom::Global(id.0.clone())),
+        _ => None,
+    }
+}
+
+fn gvn_key_with(e: &Core, scope: &Scope, tables: &Tables, allow_let_only: bool) -> Option<GvnKey> {
+    let Core::App(head, args) = e else { return None };
+    let op = if let Some(prim) = resolve_prim_op(head, tables) {
+        if is_pure_total_gvn_prim(prim) || (allow_let_only && is_pure_let_only_gvn_prim(prim)) {
+            GvnOp::Prim(prim)
+        } else {
+            return None;
+        }
+    } else if let Core::Global(id, _) = &**head {
+        match id.0.as_str() {
+            "cinch.runtime.bytesLen"
+            | "cinch.runtime.bytesLenI64"
+            | "cinch.runtime.natAdd"
+            | "cinch.runtime.natMul"
+            | "cinch.runtime.natCmp"
+            | "cinch.runtime.intAdd"
+            | "cinch.runtime.intSub"
+            | "cinch.runtime.intMul"
+            | "cinch.runtime.intNeg"
+            | "cinch.runtime.intCmp" => GvnOp::PureGlobal(id.0.clone()),
+            "cinch.runtime.natSub" if allow_let_only => GvnOp::PureGlobal(id.0.clone()),
+            _ => return None,
+        }
+    } else {
+        return None;
+    };
+    let mut atoms = Vec::with_capacity(args.len());
+    for a in args {
+        atoms.push(gvn_atom(a, scope)?);
+    }
+    if atoms.len() == 2 && is_commutative_gvn_op(&op) && atoms[1] < atoms[0] {
+        atoms.swap(0, 1);
+    }
+    Some(GvnKey { op, args: atoms })
+}
+
+fn extract_branch_consts(
+    cond: &Core,
+    scope: &Scope,
+    tables: &Tables,
+    classes: &HashMap<LocalId, Class>,
+) -> (Vec<(LocalId, Core)>, Vec<(LocalId, Core)>) {
+    let mut then_facts = Vec::new();
+    let mut else_facts = Vec::new();
+    let is_raw = |root: LocalId| classes.get(&root).is_none_or(|c| matches!(c, Class::Raw));
+    match cond {
+        Core::Var(v) => {
+            let root = scope.root_of(*v);
+            if is_raw(root) {
+                then_facts.push((root, Core::Bool(true)));
+                else_facts.push((root, Core::Bool(false)));
+            }
+        }
+        Core::App(head, args) => {
+            if let Some(op) = resolve_prim_op(head, tables) {
+                match (op, args.as_slice()) {
+                    (PrimOp::NotBool, [Core::Var(v)]) => {
+                        let root = scope.root_of(*v);
+                        if is_raw(root) {
+                            then_facts.push((root, Core::Bool(false)));
+                            else_facts.push((root, Core::Bool(true)));
+                        }
+                    }
+                    (PrimOp::EqBool, [Core::Var(v), Core::Bool(b)])
+                    | (PrimOp::EqBool, [Core::Bool(b), Core::Var(v)]) => {
+                        let root = scope.root_of(*v);
+                        if is_raw(root) {
+                            then_facts.push((root, Core::Bool(*b)));
+                            else_facts.push((root, Core::Bool(!*b)));
+                        }
+                    }
+                    (PrimOp::NeBool, [Core::Var(v), Core::Bool(b)])
+                    | (PrimOp::NeBool, [Core::Bool(b), Core::Var(v)]) => {
+                        let root = scope.root_of(*v);
+                        if is_raw(root) {
+                            then_facts.push((root, Core::Bool(!*b)));
+                            else_facts.push((root, Core::Bool(*b)));
+                        }
+                    }
+                    (PrimOp::Cmp { ty, op: CmpOp::Eq }, [Core::Var(v), Core::Int(n)])
+                    | (PrimOp::Cmp { ty, op: CmpOp::Eq }, [Core::Int(n), Core::Var(v)])
+                        if is_word_int_scalar(ty) =>
+                    {
+                        let root = scope.root_of(*v);
+                        if is_raw(root) {
+                            then_facts.push((root, Core::Int(*n)));
+                        }
+                    }
+                    (PrimOp::Cmp { ty, op: CmpOp::Ne }, [Core::Var(v), Core::Int(n)])
+                    | (PrimOp::Cmp { ty, op: CmpOp::Ne }, [Core::Int(n), Core::Var(v)])
+                        if is_word_int_scalar(ty) =>
+                    {
+                        let root = scope.root_of(*v);
+                        if is_raw(root) {
+                            else_facts.push((root, Core::Int(*n)));
+                        }
+                    }
+                    _ => {}
+                }
+            }
+        }
+        _ => {}
+    }
+    (then_facts, else_facts)
 }
 
 /// A value in the sense the rules need: evaluating it cannot run an
@@ -925,8 +1158,32 @@ fn pass(
                 return;
             }
         }
-        Core::Let(l, _, value, body) => {
+        Core::Let(l, l_class, value, body) => {
             pass(value, scope, tables, classes, occ, opts, fresh, t);
+            let let_class = concrete(*l_class);
+            let mut gvn_replaced = false;
+            if let Some(key) = gvn_key_with(value, scope, tables, false) {
+                if let Some(existing) = scope.gvn.get(&key).cloned() {
+                    let ok = match &existing {
+                        Core::Bool(_) | Core::Int(_) | Core::Unit => matches!(let_class, Class::Raw),
+                        Core::Var(prev_id) => {
+                            let same_class = classes
+                                .get(prev_id)
+                                .is_none_or(|pc| *pc == let_class);
+                            same_class && matches!(let_class, Class::Raw | Class::TObj | Class::Obj)
+                        }
+                        _ => false,
+                    };
+                    if ok {
+                        if let Core::Var(prev_id) = &existing {
+                            scope.gvn_hits.insert(*prev_id);
+                        }
+                        **value = existing;
+                        gvn_replaced = true;
+                        t.fire(Rule::PrimFold);
+                    }
+                }
+            }
             let alias = match &**value {
                 Core::Var(w) => Some(scope.root_of(*w)),
                 _ => None,
@@ -940,6 +1197,11 @@ fn pass(
             let lam = matches!(&**value, Core::Lam { env, .. } if env.iter().all(capture_value));
             let is_const = matches!(&**value, Core::Bool(_) | Core::Int(_) | Core::Unit)
                 || matches!(&**value, Core::Global(id, _) if tables.arity.get(&id.0).is_some_and(|a| *a > 0));
+            let gvn_entry = if gvn_replaced || !matches!(let_class, Class::Raw | Class::TObj | Class::Obj) {
+                None
+            } else {
+                gvn_key_with(value, scope, tables, true).map(|k| (k, Core::Var(*l)))
+            };
             if lam {
                 scope.lams.insert(*l, (**value).clone());
             }
@@ -955,7 +1217,20 @@ fn pass(
             if is_const {
                 scope.consts.insert(*l, (**value).clone());
             }
+            let prev_gvn = gvn_entry
+                .as_ref()
+                .map(|(k, v)| (k.clone(), scope.gvn.insert(k.clone(), v.clone())));
             pass(body, scope, tables, classes, occ, opts, fresh, t);
+            if let Some((k, old)) = prev_gvn {
+                match old {
+                    Some(v) => {
+                        scope.gvn.insert(k, v);
+                    }
+                    None => {
+                        scope.gvn.remove(&k);
+                    }
+                }
+            }
             if alias.is_some() {
                 scope.alias.remove(&*l);
             }
@@ -970,6 +1245,95 @@ fn pass(
             }
             if is_const {
                 scope.consts.remove(&*l);
+            }
+        }
+        Core::If(cond, then_b, else_b) => {
+            pass(cond, scope, tables, classes, occ, opts, fresh, t);
+            let cond_key = gvn_key_with(cond, scope, tables, false);
+            let (then_consts, else_consts) = extract_branch_consts(cond, scope, tables, classes);
+            // Visit then-branch with dominating condition facts (`cond = true`).
+            let saved_then_consts: Vec<(LocalId, Option<Core>)> = then_consts
+                .into_iter()
+                .map(|(id, val)| (id, scope.consts.insert(id, val)))
+                .collect();
+            let saved_then_gvn = cond_key
+                .as_ref()
+                .map(|k| (k.clone(), scope.gvn.insert(k.clone(), Core::Bool(true))));
+            pass(&mut then_b.body, scope, tables, classes, occ, opts, fresh, t);
+            if let Some((k, old)) = saved_then_gvn {
+                match old {
+                    Some(v) => {
+                        scope.gvn.insert(k, v);
+                    }
+                    None => {
+                        scope.gvn.remove(&k);
+                    }
+                }
+            }
+            for (id, old) in saved_then_consts.into_iter().rev() {
+                match old {
+                    Some(v) => {
+                        scope.consts.insert(id, v);
+                    }
+                    None => {
+                        scope.consts.remove(&id);
+                    }
+                }
+            }
+            // Visit else-branch with dominating negated facts (`cond = false`).
+            let saved_else_consts: Vec<(LocalId, Option<Core>)> = else_consts
+                .into_iter()
+                .map(|(id, val)| (id, scope.consts.insert(id, val)))
+                .collect();
+            let saved_else_gvn = cond_key
+                .as_ref()
+                .map(|k| (k.clone(), scope.gvn.insert(k.clone(), Core::Bool(false))));
+            pass(&mut else_b.body, scope, tables, classes, occ, opts, fresh, t);
+            if let Some((k, old)) = saved_else_gvn {
+                match old {
+                    Some(v) => {
+                        scope.gvn.insert(k, v);
+                    }
+                    None => {
+                        scope.gvn.remove(&k);
+                    }
+                }
+            }
+            for (id, old) in saved_else_consts.into_iter().rev() {
+                match old {
+                    Some(v) => {
+                        scope.consts.insert(id, v);
+                    }
+                    None => {
+                        scope.consts.remove(&id);
+                    }
+                }
+            }
+        }
+        Core::Case { scrut, alts } => {
+            pass(scrut, scope, tables, classes, occ, opts, fresh, t);
+            let scrut_root = match &**scrut {
+                Core::Var(v) => Some(scope.root_of(*v)),
+                _ => None,
+            };
+            for alt in alts.iter_mut() {
+                let saved = match (scrut_root, &alt.pat) {
+                    (Some(root), CPat::Con { tag, fields, .. }) => {
+                        Some((root, scope.case_ctor.insert(root, (*tag, fields.clone()))))
+                    }
+                    _ => None,
+                };
+                pass(&mut alt.body, scope, tables, classes, occ, opts, fresh, t);
+                if let Some((root, old)) = saved {
+                    match old {
+                        Some(v) => {
+                            scope.case_ctor.insert(root, v);
+                        }
+                        None => {
+                            scope.case_ctor.remove(&root);
+                        }
+                    }
+                }
             }
         }
         Core::App(head, args) => {
@@ -1007,6 +1371,17 @@ fn pass(
         } else if opts.saturate_partial && saturate_partial(e, occ, tables, fresh) {
             Some(Rule::SaturatePartial)
         } else if simplify_prim(e, tables) {
+            Some(Rule::PrimFold)
+        } else if let Some(repl) = gvn_key_with(e, scope, tables, false).and_then(|key| {
+            let hit = scope.gvn.get(&key)?;
+            let raw_ok = matches!(hit, Core::Bool(_) | Core::Int(_) | Core::Unit)
+                || (gvn_op_returns_raw(&key.op) && matches!(hit, Core::Var(_)));
+            raw_ok.then(|| hit.clone())
+        }) {
+            if let Core::Var(prev_id) = &repl {
+                scope.gvn_hits.insert(*prev_id);
+            }
+            *e = repl;
             Some(Rule::PrimFold)
         } else if opts.case_of_case && case_of_case(e, classes, opts, fresh, t) {
             Some(Rule::CaseOfCase)
@@ -1052,6 +1427,7 @@ fn pass(
         // so a memo cell or a call is left where it is.
         if count.uses == 1
             && !count.in_join
+            && !scope.gvn_hits.contains(l)
             && speculatable(value, tables)
             && spine_only(body, *l, true)
         {
@@ -1216,6 +1592,28 @@ fn simplify_prim(e: &mut Core, tables: &Tables) -> bool {
                 *e = taken;
                 return true;
             }
+        }
+        if let Core::App(head, args) = &**cond {
+            if matches!(resolve_prim_op(head, tables), Some(PrimOp::NotBool)) && args.len() == 1 {
+                let new_cond = Box::new(args[0].clone());
+                let new_then = else_b.clone();
+                let new_else = then_b.clone();
+                *e = Core::If(new_cond, new_then, new_else);
+                return true;
+            }
+        }
+        if matches!(&*then_b.body, Core::Bool(true)) && matches!(&*else_b.body, Core::Bool(false)) {
+            let new_cond = (*cond).clone();
+            *e = *new_cond;
+            return true;
+        }
+        if matches!(&*then_b.body, Core::Bool(false))
+            && matches!(&*else_b.body, Core::Bool(true))
+            && speculatable(cond, tables)
+        {
+            let new_cond = (*cond).clone();
+            *e = Core::App(Box::new(Core::Prim(PrimOp::NotBool)), vec![*new_cond]);
+            return true;
         }
         return false;
     }
@@ -2104,15 +2502,18 @@ fn inner_case(
 fn known_constructor(e: &mut Core, scope: &Scope, tables: &Tables) -> bool {
     let Core::Case { scrut, .. } = e else { return false };
     // The scrutinee is a constructor application: the value a local was bound
-    // to (through the alias `let`s lowering adds), or the application itself.
-    // The second form is what `case-of-case` produces when it scrutinizes the
-    // value an inner alternative built (`case (Some x) of ...`), and folding
-    // it removes the block the inner alternative allocated.
+    // to (through the alias `let`s lowering adds), a dominating `Case` arm's
+    // matched constructor (`scope.case_ctor_of`), or the application itself.
     let (value, tag, args) = match &**scrut {
         Core::Var(v) => {
-            let Some(value) = scope.ctor_of(*v) else { return false };
-            let Some(tag) = ctor_app(value, tables) else { return false };
-            (value.clone(), tag, ctor_args(value))
+            if let Some(value) = scope.ctor_of(*v) {
+                let Some(tag) = ctor_app(value, tables) else { return false };
+                (value.clone(), tag, ctor_args(value))
+            } else if let Some((tag, fields)) = scope.case_ctor_of(*v) {
+                (Core::Var(*v), *tag, fields.iter().map(|f| Core::Var(*f)).collect())
+            } else {
+                return false;
+            }
         }
         // A decision on a top-level record (`case default-hooks of Hooks f g`).
         global if static_record_of(global, tables).is_some() => {
@@ -6334,5 +6735,161 @@ mod prim_fold_tests {
         let g_sdiv = Core::Global(GlobalId("Prim.Machine.raw-sdiv-i64".into()), vec![]);
         let sdiv_zero = Core::App(Box::new(g_sdiv), vec![Core::Int(10), Core::Int(0)]);
         assert!(alpha_eq(&run_pass(sdiv_zero.clone()), &sdiv_zero));
+    }
+
+    #[test]
+    fn aegraph_gvn_cse_and_commutative_value_numbering() {
+        let add = PrimOp::Arith { ty: Scalar::I64, op: ArithOp::Add, mode: ArithMode::Wrapping };
+        let mul = PrimOp::Arith { ty: Scalar::I64, op: ArithOp::Mul, mode: ArithMode::Wrapping };
+        let bytes_len = PrimOp::Bytes(BytesOp::LenI64);
+        let x = LocalId(0);
+        let y = LocalId(1);
+        let b = LocalId(2);
+        let s1 = LocalId(3);
+        let s2 = LocalId(4);
+        let l1 = LocalId(5);
+        let l2 = LocalId(6);
+
+        // let s1 = x + y in
+        // let s2 = y + x in       -- commutative GVN hit -> s1
+        // let l1 = bytesLenI64 b in
+        // let l2 = bytesLenI64 b in -- GVN hit -> l1
+        // (s1 + s2) * (l1 + l2)
+        let expr = Core::Let(
+            s1,
+            Class::Raw,
+            Box::new(prim_app(add, vec![Core::Var(x), Core::Var(y)])),
+            Box::new(Core::Let(
+                s2,
+                Class::Raw,
+                Box::new(prim_app(add, vec![Core::Var(y), Core::Var(x)])),
+                Box::new(Core::Let(
+                    l1,
+                    Class::Raw,
+                    Box::new(prim_app(bytes_len, vec![Core::Var(b)])),
+                    Box::new(Core::Let(
+                        l2,
+                        Class::Raw,
+                        Box::new(prim_app(bytes_len, vec![Core::Var(b)])),
+                        Box::new(prim_app(
+                            mul,
+                            vec![
+                                prim_app(add, vec![Core::Var(s1), Core::Var(s2)]),
+                                prim_app(add, vec![Core::Var(l1), Core::Var(l2)]),
+                            ],
+                        )),
+                    )),
+                )),
+            )),
+        );
+
+        let out = run_pass(expr);
+        // s2 and l2 should both be replaced by s1 and l1 aliases (only 1 add(x,y) and 1 bytesLenI64(b) remain).
+        let text = format!("{out:?}");
+        assert_eq!(text.matches("Bytes(LenI64)").count(), 1, "expected single bytesLenI64 after GVN: {text}");
+        // Only the outer s1+s1, outer l1+l1, and initial x+y should remain (3 adds, not 4).
+        assert_eq!(text.matches("op: Add").count(), 3, "expected commutative GVN to eliminate y+x: {text}");
+    }
+
+    #[test]
+    fn dominator_branch_truthiness_and_case_scrutinee_propagation() {
+        let eq_i64 = PrimOp::Cmp { ty: Scalar::I64, op: CmpOp::Eq };
+        let add = PrimOp::Arith { ty: Scalar::I64, op: ArithOp::Add, mode: ArithMode::Wrapping };
+        let flag = LocalId(0);
+        let x = LocalId(1);
+        let scrut = LocalId(2);
+        let f0 = LocalId(3);
+        let g0 = LocalId(4);
+
+        // if flag then (if not flag then 1 else 2) else (if flag then 3 else 4) -> if flag then 2 else 4
+        let nested_bool = Core::If(
+            Box::new(Core::Var(flag)),
+            CBranch {
+                weight: None,
+                body: Box::new(Core::If(
+                    Box::new(prim_app(PrimOp::NotBool, vec![Core::Var(flag)])),
+                    CBranch { weight: None, body: Box::new(Core::Int(1)) },
+                    CBranch { weight: None, body: Box::new(Core::Int(2)) },
+                )),
+            },
+            CBranch {
+                weight: None,
+                body: Box::new(Core::If(
+                    Box::new(Core::Var(flag)),
+                    CBranch { weight: None, body: Box::new(Core::Int(3)) },
+                    CBranch { weight: None, body: Box::new(Core::Int(4)) },
+                )),
+            },
+        );
+        let expected_bool = Core::If(
+            Box::new(Core::Var(flag)),
+            CBranch { weight: None, body: Box::new(Core::Int(2)) },
+            CBranch { weight: None, body: Box::new(Core::Int(4)) },
+        );
+        assert!(alpha_eq(&run_pass(nested_bool), &expected_bool));
+
+        // if x == 7 then x + 3 else 0 -> if x == 7 then 10 else 0
+        let eq_prop = Core::If(
+            Box::new(prim_app(eq_i64, vec![Core::Var(x), Core::Int(7)])),
+            CBranch {
+                weight: None,
+                body: Box::new(prim_app(add, vec![Core::Var(x), Core::Int(3)])),
+            },
+            CBranch { weight: None, body: Box::new(Core::Int(0)) },
+        );
+        let expected_eq = Core::If(
+            Box::new(prim_app(eq_i64, vec![Core::Var(x), Core::Int(7)])),
+            CBranch { weight: None, body: Box::new(Core::Int(10)) },
+            CBranch { weight: None, body: Box::new(Core::Int(0)) },
+        );
+        assert!(alpha_eq(&run_pass(eq_prop), &expected_eq));
+
+        // case scrut of | tag1(f0) -> (case scrut of | tag0() -> 99 | tag1(g0) -> g0 + 1) | tag0() -> 0
+        // Inner `case scrut` folds to `f0 + 1` via `scope.case_ctor`.
+        let nested_case = Core::Case {
+            scrut: Box::new(Core::Var(scrut)),
+            alts: vec![
+                CAlt {
+                    pat: CPat::Con { tag: 1, fields: vec![f0], classes: vec![Class::Raw] },
+                    weight: None,
+                    body: Box::new(Core::Case {
+                        scrut: Box::new(Core::Var(scrut)),
+                        alts: vec![
+                            CAlt {
+                                pat: CPat::Con { tag: 0, fields: vec![], classes: vec![] },
+                                weight: None,
+                                body: Box::new(Core::Int(99)),
+                            },
+                            CAlt {
+                                pat: CPat::Con { tag: 1, fields: vec![g0], classes: vec![Class::Raw] },
+                                weight: None,
+                                body: Box::new(prim_app(add, vec![Core::Var(g0), Core::Int(1)])),
+                            },
+                        ],
+                    }),
+                },
+                CAlt {
+                    pat: CPat::Con { tag: 0, fields: vec![], classes: vec![] },
+                    weight: None,
+                    body: Box::new(Core::Int(0)),
+                },
+            ],
+        };
+        let expected_case = Core::Case {
+            scrut: Box::new(Core::Var(scrut)),
+            alts: vec![
+                CAlt {
+                    pat: CPat::Con { tag: 1, fields: vec![f0], classes: vec![Class::Raw] },
+                    weight: None,
+                    body: Box::new(prim_app(add, vec![Core::Var(f0), Core::Int(1)])),
+                },
+                CAlt {
+                    pat: CPat::Con { tag: 0, fields: vec![], classes: vec![] },
+                    weight: None,
+                    body: Box::new(Core::Int(0)),
+                },
+            ],
+        };
+        assert!(alpha_eq(&run_pass(nested_case), &expected_case));
     }
 }
