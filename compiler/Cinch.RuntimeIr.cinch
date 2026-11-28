@@ -4691,7 +4691,11 @@ module Cinch.RuntimeIr where
             None -> unsupported w sp "function parameters need first-order or erased representation classes"
           None ->
             let dname = display-global-name name in
-            if dname == "Effect.Throw.catch" && (case (givens, args) of ([], [single]) -> True; other -> False) then
+            if dname == "Data.List.:" && list-length actuals == 1 && (case (givens, args) of ([], [_, _]) -> True; other -> False) then
+              (case constructor global-data-core-cons (writer-program w) of
+                Some _ -> direct-call definitions locals w sp global-data-core-cons actuals args
+                None -> external-call definitions locals w sp name actuals givens args)
+            else if dname == "Effect.Throw.catch" && (case (givens, args) of ([], [single]) -> True; other -> False) then
               (case args of [single] -> ev-external-catch definitions locals w sp actuals single; other -> external-call definitions locals w sp name actuals givens args)
             else if dname == "Effect.Throw.try-throw" && (case (givens, args) of ([], [single]) -> True; other -> False) then
               (case args of [single] -> ev-external-try-throw definitions locals w sp actuals single; other -> external-call definitions locals w sp name actuals givens args)
@@ -5216,26 +5220,39 @@ module Cinch.RuntimeIr where
   inline-known-unit :: List CoreDefinition -> List Local -> Writer -> String -> List CoreTerm -> Option (Writer, String)
   inline-known-unit definitions locals w sym args = case args of
     [a] ->
-      case sym of
-        "Data.Bool.not" -> Some (case expression definitions locals w a of
-          (one, operand) -> let (two, result) = fresh one "%v" in (line two (cat ["  ", result, " = xor i64 ", operand, ", 1"]), result))
-        "Data.Bool.prim-not-bool" -> Some (case expression definitions locals w a of
-          (one, operand) -> let (two, result) = fresh one "%v" in (line two (cat ["  ", result, " = xor i64 ", operand, ", 1"]), result))
-        "Data.Char.char-code" -> Some (case expression definitions locals w a of
-          (one, operand) ->
-            let (two, shifted) = fresh one "%v" in
-            let (three, result) = fresh two "%v" in
-            (emit-lines three [cat ["  ", shifted, " = shl i64 ", operand, ", 1"], cat ["  ", result, " = or i64 ", shifted, ", 1"]], result))
-        "Data.Nat.nat-to-int" -> Some (case expression definitions locals w a of
-          (one, operand) -> inline-nat-to-int one operand)
-        other -> None
+      case inline-known-unary-op sym of
+        Some op -> Some (case expression definitions locals w a of
+          (one, operand) -> inline-known-unary one op (core-type a) operand)
+        None -> None
     [a, b] ->
       case inline-known-binary-op sym of
         Some op -> Some (case expressions definitions locals w [a, b] of
-          (ready, [left, right]) -> inline-known-binary ready op left right
+          (ready, [left, right]) -> inline-known-binary ready op (core-type a) (core-type b) left right
           (ready, other) -> (ready, "0"))
         None -> None
     other -> None
+  inline-known-unary-op :: String -> Option String
+  inline-known-unary-op sym = case sym of
+    "Data.Bool.not" -> Some "BoolNot"
+    "Data.Bool.prim-not-bool" -> Some "BoolNot"
+    "Data.Char.char-code" -> Some "CharCode"
+    "Data.Nat.nat-to-int" -> Some "NatToInt"
+    "Data.Nat.nat-from-i64" -> Some "NatFromI64"
+    "Data.Nat.nat-to-i64" -> Some "NatToI64"
+    "Data.String.string-byte-length" -> Some "StrByteLen"
+    other -> None
+  inline-known-unary :: Writer -> String -> UType -> String -> (Writer, String)
+  inline-known-unary w op ty operand = case op of
+    "BoolNot" -> let (two, result) = fresh w "%v" in (line two (cat ["  ", result, " = xor i64 ", operand, ", 1"]), result)
+    "CharCode" ->
+      let (two, shifted) = fresh w "%v" in
+      let (three, result) = fresh two "%v" in
+      (emit-lines three [cat ["  ", shifted, " = shl i64 ", operand, ", 1"], cat ["  ", result, " = or i64 ", shifted, ", 1"]], result)
+    "NatToInt" -> inline-nat-to-int w operand
+    "NatFromI64" -> inline-nat-from-i64 w operand
+    "NatToI64" -> inline-nat-to-i64 w operand
+    "StrByteLen" -> inline-string-byte-length w ty operand
+    other -> (w, operand)
   inline-known-binary-op :: String -> Option String
   inline-known-binary-op sym = case sym of
     "Data.Bool.and" -> Some "BoolAnd"
@@ -5263,9 +5280,16 @@ module Cinch.RuntimeIr where
     "Data.Char.Ord_Char.>=" -> Some "CharGe"
     "Data.Nat.Sub_Nat.-" -> Some "NatSub"
     "Data.Nat.nat-sub" -> Some "NatSub"
+    "Data.String.Eq_String.==" -> Some "StrEq"
+    "Data.String.Eq_String./=" -> Some "StrNe"
+    "Data.String.Ord_String.<" -> Some "StrLt"
+    "Data.String.Ord_String.<=" -> Some "StrLe"
+    "Data.String.Ord_String.>" -> Some "StrGt"
+    "Data.String.Ord_String.>=" -> Some "StrGe"
+    "Data.String.string-compare" -> Some "StrCmp"
     other -> None
-  inline-known-binary :: Writer -> String -> String -> String -> (Writer, String)
-  inline-known-binary w op left right = case op of
+  inline-known-binary :: Writer -> String -> UType -> UType -> String -> String -> (Writer, String)
+  inline-known-binary w op ty-a ty-b left right = case op of
     "BoolAnd" -> let (next, res) = fresh w "%v" in (line next (cat ["  ", res, " = and i64 ", left, ", ", right]), res)
     "BoolOr" -> let (next, res) = fresh w "%v" in (line next (cat ["  ", res, " = or i64 ", left, ", ", right]), res)
     "BoolEq" -> compare-word w "eq" left right
@@ -5277,7 +5301,92 @@ module Cinch.RuntimeIr where
     "CharGt" -> compare-word w "ugt" left right
     "CharGe" -> compare-word w "uge" left right
     "NatSub" -> inline-nat-sub w left right
+    "StrEq" -> inline-string-cmp w ty-a ty-b "eq" "1" left right
+    "StrNe" -> inline-string-cmp w ty-a ty-b "ne" "0" left right
+    "StrLt" -> inline-string-cmp w ty-a ty-b "slt" "0" left right
+    "StrLe" -> inline-string-cmp w ty-a ty-b "sle" "1" left right
+    "StrGt" -> inline-string-cmp w ty-a ty-b "sgt" "0" left right
+    "StrGe" -> inline-string-cmp w ty-a ty-b "sge" "1" left right
+    "StrCmp" -> inline-string-cmp w ty-a ty-b "cmp" "0" left right
     other -> compare-word w "eq" left right
+  -- `String` is a single-field `StrBuf :: Bytes -> String`. Pointer equality
+  -- short-circuits identical/interned strings in O(1); distinct pointers
+  -- compare their backing `Bytes` via `@cinch_bytes_compare` and drop both.
+  inline-string-cmp :: Writer -> UType -> UType -> String -> String -> String -> String -> (Writer, String)
+  inline-string-cmp w ty-a ty-b pred same-val left right =
+    let (one, same-lbl) = fresh w "strsame" in
+    let (two, diff-lbl) = fresh one "strdiff" in
+    let (three, join-lbl) = fresh two "strdone" in
+    let (four, eq-ptr) = fresh three "%v" in
+    let headed = emit-lines four [
+      cat ["  ", eq-ptr, " = icmp eq i64 ", left, ", ", right],
+      cat ["  br i1 ", eq-ptr, ", label %", same-lbl, ", label %", diff-lbl],
+      cat [same-lbl, ":"],
+      cat ["  br label %", join-lbl],
+      cat [diff-lbl, ":"]] in
+    case string-bytes headed left of
+      (w1, lb) -> case string-bytes w1 right of
+        (w2, rb) -> case call w2 "@cinch_bytes_compare" [lb, rb] of
+          (w3, ord) ->
+            let (w4, slow-val) = if pred == "cmp" then (w3, ord) else compare-word w3 pred ord "0" in
+            let w5 = line w4 (cat ["  br label %", join-lbl]) in
+            let (w6, res) = fresh (line w5 (cat [join-lbl, ":"])) "%v" in
+            let w7 = line w6 (cat ["  ", res, " = phi i64 [ ", same-val, ", %", same-lbl, " ], [ ", slow-val, ", %", diff-lbl, " ]"]) in
+            (count-op False ty-b right (count-op False ty-a left w7), res)
+  inline-string-byte-length :: Writer -> UType -> String -> (Writer, String)
+  inline-string-byte-length w ty s =
+    case string-bytes w s of
+      (w1, bs) -> case call w1 "@cinch_bytes_len" [bs] of
+        (w2, n) ->
+          let (w3, shifted) = fresh w2 "%v" in
+          let (w4, nat-word) = fresh w3 "%v" in
+          let w5 = emit-lines w4 [cat ["  ", shifted, " = shl i64 ", n, ", 1"], cat ["  ", nat-word, " = or i64 ", shifted, ", 1"]] in
+          (count-op False ty s w5, nat-word)
+  -- Non-negative `I64` (`0 <= x <= 2^63 - 1`) always fits in an immediate
+  -- `Nat` word `(x << 1) | 1`. Negative values fall back to `@cinch_nat_from_i64`.
+  inline-nat-from-i64 :: Writer -> String -> (Writer, String)
+  inline-nat-from-i64 w operand =
+    let (one, fast) = fresh w "immediate" in
+    let (two, slow) = fresh one "neg" in
+    let (three, joined) = fresh two "natfromi64" in
+    let (four, is-neg) = fresh three "%v" in
+    let (five, shifted) = fresh four "%v" in
+    let (six, quick) = fresh five "%v" in
+    let tested = emit-lines six [
+      cat ["  ", is-neg, " = icmp slt i64 ", operand, ", 0"],
+      cat ["  br i1 ", is-neg, ", label %", slow, ", label %", fast],
+      cat [fast, ":"],
+      cat ["  ", shifted, " = shl i64 ", operand, ", 1"],
+      cat ["  ", quick, " = or i64 ", shifted, ", 1"],
+      cat ["  br label %", joined],
+      cat [slow, ":"]] in
+    case call tested "@cinch_nat_from_i64" [operand] of
+      (called, general) ->
+        let w1 = line called (cat ["  br label %", joined]) in
+        let (done, result) = fresh (line w1 (cat [joined, ":"])) "%v" in
+        (line done (cat ["  ", result, " = phi i64 [ ", quick, ", %", fast, " ], [ ", general, ", %", slow, " ]"]), result)
+  -- Immediate `Nat` (`(w & 1) != 0`) decodes to `I64` via `lshr i64 w, 1`.
+  inline-nat-to-i64 :: Writer -> String -> (Writer, String)
+  inline-nat-to-i64 w operand =
+    let (one, fast) = fresh w "immediate" in
+    let (two, slow) = fresh one "boxed" in
+    let (three, joined) = fresh two "nattoi64" in
+    let (four, tag) = fresh three "%v" in
+    let (five, is-imm) = fresh four "%v" in
+    let (six, quick) = fresh five "%v" in
+    let tested = emit-lines six [
+      cat ["  ", tag, " = and i64 ", operand, ", 1"],
+      cat ["  ", is-imm, " = icmp ne i64 ", tag, ", 0"],
+      cat ["  br i1 ", is-imm, ", label %", fast, ", label %", slow],
+      cat [fast, ":"],
+      cat ["  ", quick, " = lshr i64 ", operand, ", 1"],
+      cat ["  br label %", joined],
+      cat [slow, ":"]] in
+    case call tested "@cinch_nat_to_i64" [operand] of
+      (called, general) ->
+        let dropped = line (count-op False (UCon "Nat" KType) operand called) (cat ["  br label %", joined]) in
+        let (done, result) = fresh (line dropped (cat [joined, ":"])) "%v" in
+        (line done (cat ["  ", result, " = phi i64 [ ", quick, ", %", fast, " ], [ ", general, ", %", slow, " ]"]), result)
   -- Immediate `Nat` in `[0, 2^62 - 1]` has bit 0 = 1 and bit 63 = 0, so its
   -- word `2*v + 1` is already the identical immediate `Int` word (`seed/runtime/src/abi.rs`).
   inline-nat-to-int :: Writer -> String -> (Writer, String)
