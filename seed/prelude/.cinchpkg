@@ -1603,6 +1603,10 @@
     {
       "name": "Net.Http.Proxy.Forward",
       "path": "Net/Http/Proxy/Forward.cinch"
+    },
+    {
+      "name": "Net.Http.Grpc",
+      "path": "Net/Http/Grpc.cinch"
     }
   ],
   "order": [
@@ -2005,6 +2009,7 @@
     "Net.Http.V3.Spec",
     "Net.Http.Proxy.Maglev",
     "Net.Http.Proxy.Pool",
-    "Net.Http.Proxy.Forward"
+    "Net.Http.Proxy.Forward",
+    "Net.Http.Grpc"
   ]
 }
