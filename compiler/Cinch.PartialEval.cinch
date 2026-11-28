@@ -228,12 +228,23 @@ module Cinch.PartialEval where
       CTuple _ _ fields -> case pe-arg-list fields of
         Some fs -> pe-all-discardable ctors fs
         None -> False
+      CPrimitive _ ty op args ->
+        if pe-is-pure-prim-op False op && not (op == "-" && pe-named ty "Nat") then
+          (case pe-arg-list args of
+            Some fs -> pe-all-discardable ctors fs
+            None -> False)
+        else False
       CApply _ _ _ _ -> case pe-spine term [] of
         (CUse _ _ cname "constructor" _, args) ->
           (case hash-map-lookup cname ctors of
             Some arity -> list-length args <= arity && pe-all-discardable ctors args
             None -> False)
-        other -> False
+        (CUse _ _ gname role [], args) | (role == "value" || role == "intrinsic") && pe-is-pure-gvn-global False gname ->
+          pe-all-discardable ctors args
+        (head, args) ->
+          (case pe-method-op head of
+            Some (op, tag) | not (op == "-" && tag == "Nat") -> pe-all-discardable ctors args
+            other -> False)
       other -> False
 
   pe-all-discardable :: HashMap String Nat -> List CoreTerm -> Bool
@@ -380,18 +391,31 @@ module Cinch.PartialEval where
 
   pe-is-scalar-gvn-ty :: UType -> Bool
   pe-is-scalar-gvn-ty ty =
-    pe-named ty "Bool" || pe-named ty "Char" || pe-named ty "Unit" || pe-is-word-int-ty ty
+    pe-named ty "Bool" || pe-named ty "Char" || pe-named ty "Unit"
+      || pe-named ty "Int" || pe-named ty "Nat" || pe-is-word-int-ty ty
 
   pe-zero-for-ty :: Span -> UType -> CoreTerm
   pe-zero-for-ty sp ty = CInt sp ty "0"
 
+  pe-is-not-op :: String -> Bool
+  pe-is-not-op op =
+    op == "cinch.prim.notBool" || op == "Data.Bool.not" || op == "i.Data$2eBool$2enot"
+      || op == "Data.Bool.prim-not-bool" || op == "i.Data$2eBool$2eprim$2dnot$2dbool"
+
   pe-fold-prim :: HashMap String Nat -> Span -> UType -> String -> List CoreTerm -> Option CoreTerm
   pe-fold-prim ctors sp ty op args = case args of
-    [CInt _ ity text] ->
-      if op == "negate" && pe-named ity "Int" then
-        case pe-parse-int text of
-          Some n -> Some (CInt sp ty (int-to-string (int-neg n)))
-          None -> None
+    [a] ->
+      if pe-is-not-op op then
+        if pe-is-true a then Some (pe-bool-term sp False)
+        else if pe-is-false a then Some (pe-bool-term sp True)
+        else pe-unwrap-not a
+      else if op == "negate" || op == "cinch.runtime.intNeg" || op == "i.Data$2eInt$2eint$2dneg" then
+        (case a of
+          CInt _ ity text | pe-named ity "Int" ->
+            (case pe-parse-int text of
+              Some n -> Some (CInt sp ty (int-to-string (int-neg n)))
+              None -> None)
+          other -> None)
       else None
     [a, b] ->
       if pe-is-true a || pe-is-false a then
@@ -404,6 +428,7 @@ module Cinch.PartialEval where
           else if op == "cinch.prim.orBool" then Some (pe-bool-term sp (ba || bb))
           else None
         else if (op == "cinch.prim.eqBool" || op == "==") && pe-is-true a then Some b
+        else if (op == "cinch.prim.neBool" || op == "/=") && pe-is-false a then Some b
         else if (op == "cinch.prim.andBool") && pe-is-true a then Some b
         else if (op == "cinch.prim.andBool") && pe-is-false a && pe-discardable ctors b then Some (pe-bool-term sp False)
         else if (op == "cinch.prim.orBool") && pe-is-false a then Some b
@@ -411,24 +436,27 @@ module Cinch.PartialEval where
         else None
       else if pe-is-true b || pe-is-false b then
         if (op == "cinch.prim.eqBool" || op == "==") && pe-is-true b then Some a
+        else if (op == "cinch.prim.neBool" || op == "/=") && pe-is-false b then Some a
         else if (op == "cinch.prim.andBool") && pe-is-true b then Some a
         else if (op == "cinch.prim.andBool") && pe-is-false b && pe-discardable ctors a then Some (pe-bool-term sp False)
         else if (op == "cinch.prim.orBool") && pe-is-false b then Some a
         else if (op == "cinch.prim.orBool") && pe-is-true b && pe-discardable ctors a then Some (pe-bool-term sp True)
         else None
+      else if (op == "cinch.prim.andBool" || op == "cinch.prim.orBool") && pe-same-local-or-lit a b && pe-discardable ctors a then
+        Some a
       else case (a, b) of
         (CInt _ ta sa, CInt _ tb sb) ->
           case (pe-parse-int sa, pe-parse-int sb) of
             (Some na, Some nb) ->
               let is-nat = pe-named ta "Nat" in
               let is-int = pe-named ta "Int" in
-              let is-i64 = pe-named ta "I64" in
-              if op == "cinch.prim.eqI64" || (op == "==" && (is-nat || is-int || is-i64)) then Some (pe-bool-term sp (na == nb))
-              else if op == "cinch.prim.neI64" || (op == "/=" && (is-nat || is-int || is-i64)) then Some (pe-bool-term sp (na /= nb))
-              else if op == "cinch.prim.ltI64" || (op == "<" && (is-nat || is-int || is-i64)) then Some (pe-bool-term sp (na < nb))
-              else if op == "cinch.prim.leI64" || (op == "<=" && (is-nat || is-int || is-i64)) then Some (pe-bool-term sp (na <= nb))
-              else if op == "cinch.prim.gtI64" || (op == ">" && (is-nat || is-int || is-i64)) then Some (pe-bool-term sp (na > nb))
-              else if op == "cinch.prim.geI64" || (op == ">=" && (is-nat || is-int || is-i64)) then Some (pe-bool-term sp (na >= nb))
+              let is-word = pe-is-word-int-ty ta in
+              if op == "cinch.prim.eqI64" || (op == "==" && (is-nat || is-int || is-word)) then Some (pe-bool-term sp (na == nb))
+              else if op == "cinch.prim.neI64" || (op == "/=" && (is-nat || is-int || is-word)) then Some (pe-bool-term sp (na /= nb))
+              else if op == "cinch.prim.ltI64" || (op == "<" && (is-nat || is-int || is-word)) then Some (pe-bool-term sp (na < nb))
+              else if op == "cinch.prim.leI64" || (op == "<=" && (is-nat || is-int || is-word)) then Some (pe-bool-term sp (na <= nb))
+              else if op == "cinch.prim.gtI64" || (op == ">" && (is-nat || is-int || is-word)) then Some (pe-bool-term sp (na > nb))
+              else if op == "cinch.prim.geI64" || (op == ">=" && (is-nat || is-int || is-word)) then Some (pe-bool-term sp (na >= nb))
               else if op == "cinch.prim.wrappingAddI64" && pe-i64-in-range (na + nb) then
                 Some (CInt sp ty (int-to-string (na + nb)))
               else if op == "cinch.prim.wrappingSubI64" && pe-i64-in-range (na - nb) then
@@ -598,6 +626,59 @@ module Cinch.PartialEval where
         None -> None
       None -> None
 
+  -- Decode closed zero-subdict stdlib typeclass method calls (`CMethod` with
+  -- a single concrete `CEInstance`) into `(canonical-op, type-tag)` so online
+  -- PE, constant folding, commutative GVN, and branch propagation fire on
+  -- standard `+`, `-`, `*`, `negate`, `==`, `/=`, `<`, `<=`, `>`, `>=` calls.
+  pe-eq-slot-op :: Nat -> Option String
+  pe-eq-slot-op slot = if slot == 0 then Some "==" else if slot == 1 then Some "/=" else None
+
+  pe-ord-slot-op :: Nat -> Option String
+  pe-ord-slot-op slot =
+    if slot == 0 then Some "<"
+    else if slot == 1 then Some "<="
+    else if slot == 2 then Some ">"
+    else if slot == 3 then Some ">="
+    else None
+
+  pe-method-op :: CoreTerm -> Option (String, String)
+  pe-method-op head = case head of
+    CMethod _ _ _ _ slot _ [CEInstance _ _ dict [] (CEArgumentsEnd _)] ->
+      if dict == "i.Data$2eInt$2eAdd_Int" && slot == 0 then Some ("+", "Int")
+      else if dict == "i.Data$2eInt$2eSub_Int" && slot == 0 then Some ("-", "Int")
+      else if dict == "i.Data$2eInt$2eMul_Int" && slot == 0 then Some ("*", "Int")
+      else if dict == "i.Data$2eInt$2eNeg_Int" && slot == 0 then Some ("negate", "Int")
+      else if dict == "i.Data$2eInt$2eEq_Int" then (case pe-eq-slot-op slot of Some op -> Some (op, "Int"); None -> None)
+      else if dict == "i.Data$2eInt$2eOrd_Int" then (case pe-ord-slot-op slot of Some op -> Some (op, "Int"); None -> None)
+      else if dict == "i.Data$2eNat$2eAdd_Nat" && slot == 0 then Some ("+", "Nat")
+      else if dict == "i.Data$2eNat$2eSub_Nat" && slot == 0 then Some ("-", "Nat")
+      else if dict == "i.Data$2eNat$2eMul_Nat" && slot == 0 then Some ("*", "Nat")
+      else if dict == "i.Data$2eNat$2eEq_Nat" then (case pe-eq-slot-op slot of Some op -> Some (op, "Nat"); None -> None)
+      else if dict == "i.Data$2eNat$2eOrd_Nat" then (case pe-ord-slot-op slot of Some op -> Some (op, "Nat"); None -> None)
+      else if dict == "i.Data$2eBool$2eEq_Bool" then (case pe-eq-slot-op slot of Some op -> Some (op, "Bool"); None -> None)
+      else if dict == "i.Data$2eBool$2eOrd_Bool" then (case pe-ord-slot-op slot of Some op -> Some (op, "Bool"); None -> None)
+      else if dict == "i.Data$2eMachine$2eEq_I64" then (case pe-eq-slot-op slot of Some op -> Some (op, "I64"); None -> None)
+      else if dict == "i.Data$2eMachine$2eOrd_I64" then (case pe-ord-slot-op slot of Some op -> Some (op, "I64"); None -> None)
+      else if dict == "i.Data$2eMachine$2eEq_U64" then (case pe-eq-slot-op slot of Some op -> Some (op, "U64"); None -> None)
+      else if dict == "i.Data$2eMachine$2eOrd_U64" then (case pe-ord-slot-op slot of Some op -> Some (op, "U64"); None -> None)
+      else if dict == "i.Data$2eMachine$2eEq_I32" then (case pe-eq-slot-op slot of Some op -> Some (op, "I32"); None -> None)
+      else if dict == "i.Data$2eMachine$2eOrd_I32" then (case pe-ord-slot-op slot of Some op -> Some (op, "I32"); None -> None)
+      else if dict == "i.Data$2eMachine$2eEq_U32" then (case pe-eq-slot-op slot of Some op -> Some (op, "U32"); None -> None)
+      else if dict == "i.Data$2eMachine$2eOrd_U32" then (case pe-ord-slot-op slot of Some op -> Some (op, "U32"); None -> None)
+      else if dict == "i.Data$2eMachine$2eEq_U8" then (case pe-eq-slot-op slot of Some op -> Some (op, "U8"); None -> None)
+      else if dict == "i.Data$2eMachine$2eOrd_U8" then (case pe-ord-slot-op slot of Some op -> Some (op, "U8"); None -> None)
+      else None
+    other -> None
+
+  pe-canon-gvn-global :: String -> String
+  pe-canon-gvn-global gname =
+    if gname == "i.Data$2eBytes$2ebytes$2dlen" then "cinch.runtime.bytesLen"
+    else if gname == "i.Data$2eBytes$2ebytes$2dlen$2di64" then "cinch.runtime.bytesLenI64"
+    else if gname == "i.Data$2eArray$2earray$2dlen" then "cinch.runtime.arrayLen"
+    else if gname == "i.Data$2eBool$2enot" || gname == "Data.Bool.not" || gname == "Data.Bool.prim-not-bool" || gname == "i.Data$2eBool$2eprim$2dnot$2dbool" then "cinch.prim.notBool"
+    else if gname == "i.Data$2eInt$2eint$2dneg" then "cinch.runtime.intNeg"
+    else gname
+
   pe-is-pure-prim-op :: Bool -> String -> Bool
   pe-is-pure-prim-op allow-let-only op =
     op == "+" || op == "-" || op == "*" || op == "==" || op == "/="
@@ -610,17 +691,21 @@ module Cinch.PartialEval where
       || op == "cinch.prim.wrappingAddI64" || op == "cinch.prim.wrappingSubI64" || op == "cinch.prim.wrappingMulI64"
       || op == "cinch.runtime.natAdd" || op == "cinch.runtime.natMul" || op == "cinch.runtime.natCmp"
       || op == "cinch.runtime.intAdd" || op == "cinch.runtime.intSub" || op == "cinch.runtime.intMul"
-      || op == "cinch.runtime.intNeg" || op == "cinch.runtime.intCmp"
+      || op == "cinch.runtime.intNeg" || op == "cinch.runtime.intCmp" || op == "cinch.runtime.intFromNat"
       || op == "cinch.runtime.bytesLen" || op == "cinch.runtime.bytesLenI64"
-      || (allow-let-only && op == "cinch.runtime.natSub")
+      || op == "cinch.runtime.arrayLen"
+      || op == "i.Data$2eNat$2enat$2dto$2dint" || op == "i.Data$2eNat$2enat$2dto$2di64"
+      || op == "i.Data$2eString$2estring$2dlength"
+      || (allow-let-only && (op == "cinch.runtime.natSub" || op == "cinch.runtime.natFromI64"))
 
   pe-is-pure-gvn-global :: Bool -> String -> Bool
   pe-is-pure-gvn-global allow-let-only gname =
-    pe-is-pure-prim-op allow-let-only gname
-      || (string-starts-with "cinch.prim." gname
-          && not (string-starts-with "cinch.prim.div" gname)
-          && not (string-starts-with "cinch.prim.rem" gname)
-          && not (string-starts-with "cinch.prim.checked" gname))
+    let canon = pe-canon-gvn-global gname in
+    pe-is-pure-prim-op allow-let-only canon
+      || (string-starts-with "cinch.prim." canon
+          && not (string-starts-with "cinch.prim.div" canon)
+          && not (string-starts-with "cinch.prim.rem" canon)
+          && not (string-starts-with "cinch.prim.checked" canon))
 
   pe-is-commutative-gvn-op :: String -> Bool
   pe-is-commutative-gvn-op op =
@@ -660,26 +745,108 @@ module Cinch.PartialEval where
           Some xs ->
             let arg-tag = case xs of first : _ -> pe-type-tag (core-type first); [] -> pe-type-tag ty in
             if arg-tag == "F32" || arg-tag == "F64" then None
+            else if op == "-" && arg-tag == "Nat" && not allow-let-only then None
             else case pe-gvn-atoms env xs of
               Some atoms -> Some (pe-build-gvn-key op (op <> ":" <> arg-tag) atoms)
               None -> None
           None -> None
       else None
     CApply _ _ _ _ -> case pe-spine term [] of
-      (CUse _ _ gname "value" [], args) | pe-is-pure-gvn-global allow-let-only gname ->
-        case pe-gvn-atoms env args of
-          Some atoms -> Some (pe-build-gvn-key gname gname atoms)
-          None -> None
-      other -> None
+      (CUse _ _ gname role [], args) | (role == "value" || role == "intrinsic") && pe-is-pure-gvn-global allow-let-only gname ->
+        let canon = pe-canon-gvn-global gname in
+        (case pe-gvn-atoms env args of
+          Some atoms -> Some (pe-build-gvn-key canon canon atoms)
+          None -> None)
+      (head, args) -> case pe-method-op head of
+        Some (op, tag) | allow-let-only || not (op == "-" && tag == "Nat") ->
+          (case pe-gvn-atoms env args of
+            Some atoms -> Some (pe-build-gvn-key op (op <> ":" <> tag) atoms)
+            None -> None)
+        other -> None
     other -> None
 
   pe-unwrap-not :: CoreTerm -> Option CoreTerm
   pe-unwrap-not term = case term of
     CPrimitive _ _ op (CArgument _ inner (CArgumentsEnd _)) ->
-      if op == "cinch.prim.notBool" then Some inner else None
-    CApply _ _ (CUse _ _ gname "value" []) inner ->
-      if gname == "cinch.prim.notBool" || gname == "Data.Bool.not" || gname == "Data.Bool.prim-not-bool" then Some inner else None
+      if pe-is-not-op op then Some inner else None
+    CApply _ _ (CUse _ _ gname role []) inner ->
+      if (role == "value" || role == "intrinsic") && pe-is-not-op gname then Some inner else None
     other -> None
+
+  pe-invert-cmp-op :: String -> Option String
+  pe-invert-cmp-op op =
+    if op == "==" then Some "/="
+    else if op == "/=" then Some "=="
+    else if op == "<" then Some ">="
+    else if op == "<=" then Some ">"
+    else if op == ">" then Some "<="
+    else if op == ">=" then Some "<"
+    else if op == "cinch.prim.eqI64" then Some "cinch.prim.neI64"
+    else if op == "cinch.prim.neI64" then Some "cinch.prim.eqI64"
+    else if op == "cinch.prim.ltI64" then Some "cinch.prim.geI64"
+    else if op == "cinch.prim.leI64" then Some "cinch.prim.gtI64"
+    else if op == "cinch.prim.gtI64" then Some "cinch.prim.leI64"
+    else if op == "cinch.prim.geI64" then Some "cinch.prim.ltI64"
+    else None
+
+  pe-swap-cmp-op :: String -> Option String
+  pe-swap-cmp-op op =
+    if op == "<" then Some ">"
+    else if op == "<=" then Some ">="
+    else if op == ">" then Some "<"
+    else if op == ">=" then Some "<="
+    else if op == "cinch.prim.ltI64" then Some "cinch.prim.gtI64"
+    else if op == "cinch.prim.leI64" then Some "cinch.prim.geI64"
+    else if op == "cinch.prim.gtI64" then Some "cinch.prim.ltI64"
+    else if op == "cinch.prim.geI64" then Some "cinch.prim.leI64"
+    else None
+
+  pe-branch-gvn-insert :: Span -> String -> String -> String -> String -> Bool -> HashMap String CoreTerm -> HashMap String CoreTerm
+  pe-branch-gvn-insert sp raw-op tagged-op a b truth gvn =
+    hash-map-insert (pe-build-gvn-key raw-op tagged-op [a, b]) (pe-bool-term sp truth) gvn
+
+  pe-branch-gvn-cmp :: Span -> List (Nat, CoreTerm) -> String -> String -> CoreTerm -> CoreTerm -> HashMap String CoreTerm -> HashMap String CoreTerm -> (HashMap String CoreTerm, HashMap String CoreTerm)
+  pe-branch-gvn-cmp sp env op tag lhs rhs yes-gvn no-gvn =
+    case (pe-gvn-atom env lhs, pe-gvn-atom env rhs) of
+      (Some a, Some b) ->
+        let tagged = (\o -> if string-starts-with "cinch.prim." o then o else o <> ":" <> tag) in
+        let y1 = pe-branch-gvn-insert sp op (tagged op) a b True yes-gvn in
+        let n1 = pe-branch-gvn-insert sp op (tagged op) a b False no-gvn in
+        let (y2, n2) = case pe-invert-cmp-op op of
+              Some inv -> (pe-branch-gvn-insert sp inv (tagged inv) a b False y1, pe-branch-gvn-insert sp inv (tagged inv) a b True n1)
+              None -> (y1, n1) in
+        case pe-swap-cmp-op op of
+          Some sw ->
+            let y3 = pe-branch-gvn-insert sp sw (tagged sw) b a True y2 in
+            let n3 = pe-branch-gvn-insert sp sw (tagged sw) b a False n2 in
+            (case pe-invert-cmp-op sw of
+              Some inv-sw -> (pe-branch-gvn-insert sp inv-sw (tagged inv-sw) b a False y3, pe-branch-gvn-insert sp inv-sw (tagged inv-sw) b a True n3)
+              None -> (y3, n3))
+          None -> (y2, n2)
+      other -> (yes-gvn, no-gvn)
+
+  pe-branch-gvn-extend :: Span -> List (Nat, CoreTerm) -> CoreTerm -> HashMap String CoreTerm -> (HashMap String CoreTerm, HashMap String CoreTerm)
+  pe-branch-gvn-extend sp env cond base-gvn =
+    let (y0, n0) = case pe-gvn-key env False cond of
+          Some ck -> (hash-map-insert ck (pe-bool-term sp True) base-gvn, hash-map-insert ck (pe-bool-term sp False) base-gvn)
+          None -> (base-gvn, base-gvn) in
+    case pe-spine cond [] of
+      (CUse _ _ gname role [], [lhs, rhs]) | role == "value" || role == "intrinsic" ->
+        (case pe-invert-cmp-op gname of
+          Some _ -> pe-branch-gvn-cmp sp env gname (pe-type-tag (core-type lhs)) lhs rhs y0 n0
+          None -> (y0, n0))
+      (head, [lhs, rhs]) ->
+        (case pe-method-op head of
+          Some (op, tag) -> (case pe-invert-cmp-op op of
+            Some _ -> pe-branch-gvn-cmp sp env op tag lhs rhs y0 n0
+            None -> (y0, n0))
+          None -> (y0, n0))
+      other -> case cond of
+        CPrimitive _ _ op (CArgument _ lhs (CArgument _ rhs (CArgumentsEnd _))) ->
+          (case pe-invert-cmp-op op of
+            Some _ -> pe-branch-gvn-cmp sp env op (pe-type-tag (core-type lhs)) lhs rhs y0 n0
+            None -> (y0, n0))
+        other2 -> (y0, n0)
 
   pe-branch-facts :: List (Nat, CoreTerm) -> CoreTerm -> (List (Nat, CoreTerm), List (Nat, CoreTerm))
   pe-branch-facts env cond = case pe-env-resolve 8 env cond of
@@ -693,8 +860,11 @@ module Cinch.PartialEval where
           else ([], [])
         other2 -> ([], [])
       None -> case pe-spine cond [] of
-        (CUse _ _ gname "value" [], [lhs, rhs]) ->
+        (CUse _ _ gname role [], [lhs, rhs]) | role == "value" || role == "intrinsic" ->
           pe-branch-cmp-facts env gname lhs rhs
+        (head, [lhs, rhs]) -> case pe-method-op head of
+          Some (op, _) -> pe-branch-cmp-facts env op lhs rhs
+          None -> ([], [])
         other2 -> case cond of
           CPrimitive _ _ op (CArgument _ lhs (CArgument _ rhs (CArgumentsEnd _))) ->
             pe-branch-cmp-facts env op lhs rhs
@@ -711,6 +881,9 @@ module Cinch.PartialEval where
       let pair = case (l, r) of
             (CLocal _ ty id _ [], lit) | (pe-is-scalar-gvn-ty ty && pe-is-scalar-const lit) -> Some (id, lit)
             (lit, CLocal _ ty id _ []) | (pe-is-scalar-gvn-ty ty && pe-is-scalar-const lit) -> Some (id, lit)
+            (CLocal sp1 ty1 id1 n1 [], CLocal sp2 ty2 id2 n2 []) | (id1 /= id2 && pe-is-scalar-gvn-ty ty1 && not (pe-has-usage-arrow ty1)) ->
+              if id1 < id2 then Some (id2, CLocal sp1 ty1 id1 n1 [])
+              else Some (id1, CLocal sp2 ty2 id2 n2 [])
             other -> None in
       case pair of
         Some fact -> if is-eq then ([fact], []) else ([], [fact])
@@ -874,16 +1047,13 @@ module Cinch.PartialEval where
               Some inner -> pe-term tables env (fuel - 1) (CIf sp ty inner no yes)
               None ->
                 let (yes-facts, no-facts) = pe-branch-facts (env.vals) c in
-                let ck-opt = pe-gvn-key (env.vals) False c in
-                let yes-gvn = case ck-opt of
-                      Some ck -> hash-map-insert ck (pe-bool-term sp True) (env.gvn)
-                      None -> env.gvn in
-                let no-gvn = case ck-opt of
-                      Some ck -> hash-map-insert ck (pe-bool-term sp False) (env.gvn)
-                      None -> env.gvn in
+                let (yes-gvn, no-gvn) = pe-branch-gvn-extend sp (env.vals) c (env.gvn) in
                 let yes-env = PeEnv (yes-facts <> (env.vals)) yes-gvn in
                 let no-env = PeEnv (no-facts <> (env.vals)) no-gvn in
-                CIf sp ty c (pe-term tables yes-env (fuel - 1) yes) (pe-term tables no-env (fuel - 1) no))
+                let y2 = pe-term tables yes-env (fuel - 1) yes in
+                let n2 = pe-term tables no-env (fuel - 1) no in
+                if pe-same-local-or-lit y2 n2 && pe-discardable (tables.ctors) c then y2
+                else CIf sp ty c y2 n2)
       CCase sp ty scrut alts ->
         let s = pe-term tables env (fuel - 1) scrut in
         (case s of
@@ -902,15 +1072,17 @@ module Cinch.PartialEval where
       CLet sp ty id name sc rhs body ->
         let r0 = pe-term tables env (fuel - 1) rhs in
         let is-mono = (case (scheme-params sc, scheme-requirements sc) of ([], []) -> True; other -> False) in
+        let r0ty = core-type r0 in
         let r = (if is-mono then
-              (case pe-gvn-lookup (env.gvn) (env.vals) False ty r0 of
+              (case pe-gvn-lookup (env.gvn) (env.vals) False r0ty r0 of
                 Some hit -> hit
                 None -> r0)
               else r0) in
+        let rty = core-type r in
         let vals2 = if is-mono && pe-is-pure-value (tables.ctors) r then (id, r) : (env.vals) else env.vals in
-        let gvn2 = (if is-mono && not (pe-has-usage-arrow ty) then
+        let gvn2 = (if is-mono && not (pe-has-usage-arrow rty) then
               (case pe-gvn-key (env.vals) True r of
-                Some key -> hash-map-insert key (CLocal sp ty id name []) (env.gvn)
+                Some key -> hash-map-insert key (CLocal sp rty id name []) (env.gvn)
                 None -> env.gvn)
               else env.gvn) in
         let env2 = PeEnv vals2 gvn2 in
@@ -993,14 +1165,24 @@ module Cinch.PartialEval where
                   (None, Some hit) -> hit
                   other2 ->
                     -- 4. Unfold saturated point-free partial-application wrappers.
-                    case (uactuals, hash-map-lookup uname (tables.wrappers)) of
-                      ([], Some (PeWrapper callee tactuals saved tarity)) | list-length saved + list-length args >= tarity ->
+                    case (urole, uactuals, hash-map-lookup uname (tables.wrappers)) of
+                      ("value", [], Some (PeWrapper callee tactuals saved tarity)) | list-length saved + list-length args >= tarity ->
                         let callee-head = CUse usp (pe-wrapper-target-ty saved uty) callee "value" tactuals in
                         (case pe-rebuild-spine sp callee-head (saved <> args) of
                           Some saturated -> saturated
                           None -> rebuilt)
                       other3 -> rebuilt)
-          other -> rebuilt
+          (head, args) ->
+            -- 2b. Closed stdlib typeclass method calls (`+`, `-`, `*`, `==`, `/=`, `<`, ...).
+            (case pe-method-op head of
+              Some (op, _) ->
+                (case pe-fold-prim (tables.ctors) sp ty op args of
+                  Some folded -> folded
+                  None ->
+                    case (row-opt, pe-gvn-lookup (env.gvn) (env.vals) True ty rebuilt) of
+                      (None, Some hit) -> hit
+                      other2 -> rebuilt)
+              None -> rebuilt)
 
   pe-wrapper-target-ty :: List CoreTerm -> UType -> UType
   pe-wrapper-target-ty saved res-ty = case saved of
