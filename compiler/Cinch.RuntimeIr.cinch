@@ -1573,8 +1573,7 @@ module Cinch.RuntimeIr where
     (literal, word) -> case string-bytes literal value of
       (one, actual) -> case string-bytes one word of
         (two, expected) -> case call two "@cinch_bytes_compare" [actual, expected] of
-          (compared, order) -> case compare-word (count-op False ty word compared) "eq" order "0" of
-            (ready, condition) -> (continue-if ready condition failed, [])
+          (compared, order) -> (continue-if-cmp compared "i64" "eq" order "0" failed, [])
   head :: CoreTerm -> CoreTerm
   head term = case term of CApply sp ty f x -> head f; CApplyEff sp ty row f x -> head f; other -> term
   arguments :: CoreTerm -> List CoreTerm -> List CoreTerm
@@ -5209,11 +5208,33 @@ module Cinch.RuntimeIr where
             inline-known-unit definitions locals w (unit.symbol) args
           else (case total-term function of
             Some body -> (case plan-imported-operations body [] of
-              Some (plan, slots) | inline-linear slots count -> (case expressions definitions locals w args of
-                (ready, values) -> Some (inline-term ready (array-from-list values) plan))
+              Some (plan, slots) | inline-linear slots count -> (case borrowed-operands definitions locals w args of
+                (ready, values) -> case inline-term ready (array-from-list values) plan of
+                  (done, result, _) -> Some (done, result))
               other -> inline-known-unit definitions locals w (unit.symbol) args)
             None -> inline-known-unit definitions locals w (unit.symbol) args))
     other -> None
+  -- Borrow local variables and immortal string literals without emitting a
+  -- redundant dup/drop pair around borrowing inline operations.
+  borrowed-operand :: List CoreDefinition -> List Local -> Writer -> CoreTerm -> (Writer, String, Bool)
+  borrowed-operand definitions locals w term = case borrowed-local-word locals term of
+    Some word -> (w, word, False)
+    None -> case term of
+      CString _ _ _ -> case expression definitions locals w term of (w1, word) -> (w1, word, False)
+      other -> case expression definitions locals w term of (w1, word) -> (w1, word, True)
+  borrowed-operands :: List CoreDefinition -> List Local -> Writer -> List CoreTerm -> (Writer, List (String, Bool))
+  borrowed-operands definitions locals w terms = case terms of
+    [] -> (w, [])
+    term : rest -> case borrowed-operand definitions locals w term of
+      (first, value, needs-drop) ->
+        let next-locals = if needs-drop then (Discard (core-type term) value) : locals else locals in
+        case borrowed-operands definitions next-locals first rest of
+          (done, values) -> (done, (value, needs-drop) : values)
+  drop-if :: Bool -> UType -> String -> Writer -> Writer
+  drop-if needs-drop ty value w = if needs-drop then count-op False ty value w else w
+  call-cold :: Writer -> String -> List String -> (Writer, String)
+  call-cold w name args = let (next, result) = fresh w "%v" in
+    (line next (cat ["  ", result, " = call i64 ", name, "(", join (argument-words args), ") cold"]), result)
   -- Direct inline fast paths for hot stdlib scalar/immediate wrappers whose
   -- definitions use pattern matching, `prim llvm`, or proof-carrying foreign
   -- imports (so `base.cpk` has no `total_body` tree for them).
@@ -5221,13 +5242,13 @@ module Cinch.RuntimeIr where
   inline-known-unit definitions locals w sym args = case args of
     [a] ->
       case inline-known-unary-op sym of
-        Some op -> Some (case expression definitions locals w a of
-          (one, operand) -> inline-known-unary one op (core-type a) operand)
+        Some op -> Some (case borrowed-operand definitions locals w a of
+          (one, operand, drop-a) -> inline-known-unary one op (core-type a) operand drop-a)
         None -> None
     [a, b] ->
       case inline-known-binary-op sym of
-        Some op -> Some (case expressions definitions locals w [a, b] of
-          (ready, [left, right]) -> inline-known-binary ready op (core-type a) (core-type b) left right
+        Some op -> Some (case borrowed-operands definitions locals w [a, b] of
+          (ready, [(left, drop-a), (right, drop-b)]) -> inline-known-binary ready op (core-type a) (core-type b) left drop-a right drop-b
           (ready, other) -> (ready, "0"))
         None -> None
     other -> None
@@ -5241,17 +5262,17 @@ module Cinch.RuntimeIr where
     "Data.Nat.nat-to-i64" -> Some "NatToI64"
     "Data.String.string-byte-length" -> Some "StrByteLen"
     other -> None
-  inline-known-unary :: Writer -> String -> UType -> String -> (Writer, String)
-  inline-known-unary w op ty operand = case op of
+  inline-known-unary :: Writer -> String -> UType -> String -> Bool -> (Writer, String)
+  inline-known-unary w op ty operand drop-a = case op of
     "BoolNot" -> let (two, result) = fresh w "%v" in (line two (cat ["  ", result, " = xor i64 ", operand, ", 1"]), result)
     "CharCode" ->
       let (two, shifted) = fresh w "%v" in
       let (three, result) = fresh two "%v" in
       (emit-lines three [cat ["  ", shifted, " = shl i64 ", operand, ", 1"], cat ["  ", result, " = or i64 ", shifted, ", 1"]], result)
-    "NatToInt" -> inline-nat-to-int w operand
+    "NatToInt" -> inline-nat-to-int w operand drop-a
     "NatFromI64" -> inline-nat-from-i64 w operand
-    "NatToI64" -> inline-nat-to-i64 w operand
-    "StrByteLen" -> inline-string-byte-length w ty operand
+    "NatToI64" -> inline-nat-to-i64 w operand drop-a
+    "StrByteLen" -> inline-string-byte-length w ty operand drop-a
     other -> (w, operand)
   inline-known-binary-op :: String -> Option String
   inline-known-binary-op sym = case sym of
@@ -5288,8 +5309,8 @@ module Cinch.RuntimeIr where
     "Data.String.Ord_String.>=" -> Some "StrGe"
     "Data.String.string-compare" -> Some "StrCmp"
     other -> None
-  inline-known-binary :: Writer -> String -> UType -> UType -> String -> String -> (Writer, String)
-  inline-known-binary w op ty-a ty-b left right = case op of
+  inline-known-binary :: Writer -> String -> UType -> UType -> String -> Bool -> String -> Bool -> (Writer, String)
+  inline-known-binary w op ty-a ty-b left drop-a right drop-b = case op of
     "BoolAnd" -> let (next, res) = fresh w "%v" in (line next (cat ["  ", res, " = and i64 ", left, ", ", right]), res)
     "BoolOr" -> let (next, res) = fresh w "%v" in (line next (cat ["  ", res, " = or i64 ", left, ", ", right]), res)
     "BoolEq" -> compare-word w "eq" left right
@@ -5300,20 +5321,21 @@ module Cinch.RuntimeIr where
     "CharLe" -> compare-word w "ule" left right
     "CharGt" -> compare-word w "ugt" left right
     "CharGe" -> compare-word w "uge" left right
-    "NatSub" -> inline-nat-sub w left right
-    "StrEq" -> inline-string-cmp w ty-a ty-b "eq" "1" left right
-    "StrNe" -> inline-string-cmp w ty-a ty-b "ne" "0" left right
-    "StrLt" -> inline-string-cmp w ty-a ty-b "slt" "0" left right
-    "StrLe" -> inline-string-cmp w ty-a ty-b "sle" "1" left right
-    "StrGt" -> inline-string-cmp w ty-a ty-b "sgt" "0" left right
-    "StrGe" -> inline-string-cmp w ty-a ty-b "sge" "1" left right
-    "StrCmp" -> inline-string-cmp w ty-a ty-b "cmp" "0" left right
+    "NatSub" -> inline-nat-sub w left drop-a right drop-b
+    "StrEq" -> inline-string-cmp w ty-a ty-b "eq" "1" left drop-a right drop-b
+    "StrNe" -> inline-string-cmp w ty-a ty-b "ne" "0" left drop-a right drop-b
+    "StrLt" -> inline-string-cmp w ty-a ty-b "slt" "0" left drop-a right drop-b
+    "StrLe" -> inline-string-cmp w ty-a ty-b "sle" "1" left drop-a right drop-b
+    "StrGt" -> inline-string-cmp w ty-a ty-b "sgt" "0" left drop-a right drop-b
+    "StrGe" -> inline-string-cmp w ty-a ty-b "sge" "1" left drop-a right drop-b
+    "StrCmp" -> inline-string-cmp w ty-a ty-b "cmp" "0" left drop-a right drop-b
     other -> compare-word w "eq" left right
   -- `String` is a single-field `StrBuf :: Bytes -> String`. Pointer equality
   -- short-circuits identical/interned strings in O(1); distinct pointers
-  -- compare their backing `Bytes` via `@cinch_bytes_compare` and drop both.
-  inline-string-cmp :: Writer -> UType -> UType -> String -> String -> String -> String -> (Writer, String)
-  inline-string-cmp w ty-a ty-b pred same-val left right =
+  -- compare their backing `Bytes` via `@cinch_bytes_compare` and drop only
+  -- non-borrowed, non-immortal operands.
+  inline-string-cmp :: Writer -> UType -> UType -> String -> String -> String -> Bool -> String -> Bool -> (Writer, String)
+  inline-string-cmp w ty-a ty-b pred same-val left drop-a right drop-b =
     let (one, same-lbl) = fresh w "strsame" in
     let (two, diff-lbl) = fresh one "strdiff" in
     let (three, join-lbl) = fresh two "strdone" in
@@ -5332,16 +5354,16 @@ module Cinch.RuntimeIr where
             let w5 = line w4 (cat ["  br label %", join-lbl]) in
             let (w6, res) = fresh (line w5 (cat [join-lbl, ":"])) "%v" in
             let w7 = line w6 (cat ["  ", res, " = phi i64 [ ", same-val, ", %", same-lbl, " ], [ ", slow-val, ", %", diff-lbl, " ]"]) in
-            (count-op False ty-b right (count-op False ty-a left w7), res)
-  inline-string-byte-length :: Writer -> UType -> String -> (Writer, String)
-  inline-string-byte-length w ty s =
+            (drop-if drop-b ty-b right (drop-if drop-a ty-a left w7), res)
+  inline-string-byte-length :: Writer -> UType -> String -> Bool -> (Writer, String)
+  inline-string-byte-length w ty s drop-s =
     case string-bytes w s of
       (w1, bs) -> case call w1 "@cinch_bytes_len" [bs] of
         (w2, n) ->
           let (w3, shifted) = fresh w2 "%v" in
           let (w4, nat-word) = fresh w3 "%v" in
           let w5 = emit-lines w4 [cat ["  ", shifted, " = shl i64 ", n, ", 1"], cat ["  ", nat-word, " = or i64 ", shifted, ", 1"]] in
-          (count-op False ty s w5, nat-word)
+          (drop-if drop-s ty s w5, nat-word)
   -- Non-negative `I64` (`0 <= x <= 2^63 - 1`) always fits in an immediate
   -- `Nat` word `(x << 1) | 1`. Negative values fall back to `@cinch_nat_from_i64`.
   inline-nat-from-i64 :: Writer -> String -> (Writer, String)
@@ -5354,20 +5376,20 @@ module Cinch.RuntimeIr where
     let (six, quick) = fresh five "%v" in
     let tested = emit-lines six [
       cat ["  ", is-neg, " = icmp slt i64 ", operand, ", 0"],
-      cat ["  br i1 ", is-neg, ", label %", slow, ", label %", fast],
+      cat ["  br i1 ", is-neg, ", label %", slow, ", label %", fast, ", !prof !7"],
       cat [fast, ":"],
       cat ["  ", shifted, " = shl i64 ", operand, ", 1"],
       cat ["  ", quick, " = or i64 ", shifted, ", 1"],
       cat ["  br label %", joined],
       cat [slow, ":"]] in
-    case call tested "@cinch_nat_from_i64" [operand] of
+    case call-cold tested "@cinch_nat_from_i64" [operand] of
       (called, general) ->
         let w1 = line called (cat ["  br label %", joined]) in
         let (done, result) = fresh (line w1 (cat [joined, ":"])) "%v" in
         (line done (cat ["  ", result, " = phi i64 [ ", quick, ", %", fast, " ], [ ", general, ", %", slow, " ]"]), result)
   -- Immediate `Nat` (`(w & 1) != 0`) decodes to `I64` via `lshr i64 w, 1`.
-  inline-nat-to-i64 :: Writer -> String -> (Writer, String)
-  inline-nat-to-i64 w operand =
+  inline-nat-to-i64 :: Writer -> String -> Bool -> (Writer, String)
+  inline-nat-to-i64 w operand drop-a =
     let (one, fast) = fresh w "immediate" in
     let (two, slow) = fresh one "boxed" in
     let (three, joined) = fresh two "nattoi64" in
@@ -5377,20 +5399,20 @@ module Cinch.RuntimeIr where
     let tested = emit-lines six [
       cat ["  ", tag, " = and i64 ", operand, ", 1"],
       cat ["  ", is-imm, " = icmp ne i64 ", tag, ", 0"],
-      cat ["  br i1 ", is-imm, ", label %", fast, ", label %", slow],
+      cat ["  br i1 ", is-imm, ", label %", fast, ", label %", slow, ", !prof !6"],
       cat [fast, ":"],
       cat ["  ", quick, " = lshr i64 ", operand, ", 1"],
       cat ["  br label %", joined],
       cat [slow, ":"]] in
-    case call tested "@cinch_nat_to_i64" [operand] of
+    case call-cold tested "@cinch_nat_to_i64" [operand] of
       (called, general) ->
-        let dropped = line (count-op False (UCon "Nat" KType) operand called) (cat ["  br label %", joined]) in
+        let dropped = line (drop-if drop-a (UCon "Nat" KType) operand called) (cat ["  br label %", joined]) in
         let (done, result) = fresh (line dropped (cat [joined, ":"])) "%v" in
         (line done (cat ["  ", result, " = phi i64 [ ", quick, ", %", fast, " ], [ ", general, ", %", slow, " ]"]), result)
   -- Immediate `Nat` in `[0, 2^62 - 1]` has bit 0 = 1 and bit 63 = 0, so its
   -- word `2*v + 1` is already the identical immediate `Int` word (`seed/runtime/src/abi.rs`).
-  inline-nat-to-int :: Writer -> String -> (Writer, String)
-  inline-nat-to-int w operand =
+  inline-nat-to-int :: Writer -> String -> Bool -> (Writer, String)
+  inline-nat-to-int w operand drop-a =
     let (one, fast) = fresh w "immediate" in
     let (two, slow) = fresh one "boxed" in
     let (three, joined) = fresh two "promoted" in
@@ -5399,20 +5421,20 @@ module Cinch.RuntimeIr where
     let tested = emit-lines five [
       cat ["  ", masked, " = and i64 ", operand, ", -9223372036854775807"],
       cat ["  ", is-small, " = icmp eq i64 ", masked, ", 1"],
-      cat ["  br i1 ", is-small, ", label %", fast, ", label %", slow],
+      cat ["  br i1 ", is-small, ", label %", fast, ", label %", slow, ", !prof !6"],
       cat [fast, ":"],
       cat ["  br label %", joined],
       cat [slow, ":"]] in
-    case call tested "@cinch_int_from_nat" [operand] of
+    case call-cold tested "@cinch_int_from_nat" [operand] of
       (called, general) ->
-        let dropped = line (count-op False (UCon "Nat" KType) operand called) (cat ["  br label %", joined]) in
+        let dropped = line (drop-if drop-a (UCon "Nat" KType) operand called) (cat ["  br label %", joined]) in
         let (done, result) = fresh (line dropped (cat [joined, ":"])) "%v" in
         (line done (cat ["  ", result, " = phi i64 [ ", operand, ", %", fast, " ], [ ", general, ", %", slow, " ]"]), result)
   -- Two immediate `Nat`s `a = 2x + 1` and `b = 2y + 1` with `a >=u b`
   -- subtract in place: `(a - b) | 1 = 2(x - y) + 1`, which always fits in
   -- immediate `Nat` since `0 <= x - y <= x < 2^63`.
-  inline-nat-sub :: Writer -> String -> String -> (Writer, String)
-  inline-nat-sub w left right =
+  inline-nat-sub :: Writer -> String -> Bool -> String -> Bool -> (Writer, String)
+  inline-nat-sub w left drop-l right drop-r =
     let (one, fast) = fresh w "immediate" in
     let (two, slow) = fresh one "boxed" in
     let (three, kept) = fresh two "small" in
@@ -5423,13 +5445,13 @@ module Cinch.RuntimeIr where
     let (seven, quick) = fresh six "%v" in
     let branched = emit-lines seven [
       cat ["  ", underflow, " = icmp ult i64 ", left, ", ", right],
-      cat ["  br i1 ", underflow, ", label %", slow, ", label %", kept],
+      cat ["  br i1 ", underflow, ", label %", slow, ", label %", kept, ", !prof !7"],
       cat [kept, ":"],
       cat ["  ", diff, " = sub i64 ", left, ", ", right],
       cat ["  ", quick, " = or i64 ", diff, ", 1"],
       cat ["  br label %", joined],
       cat [slow, ":"]] in
-    case inline-runtime branched (UCon "Nat" KType) "@cinch_nat_sub" left right joined of
+    case inline-runtime branched (UCon "Nat" KType) "@cinch_nat_sub" left drop-l right drop-r joined of
       (called, general) ->
         let (done, result) = fresh (line called (cat [joined, ":"])) "%v" in
         (line done (cat ["  ", result, " = phi i64 [ ", quick, ", %", kept, " ], [ ", general, ", %", slow, " ]"]), result)
@@ -5511,28 +5533,28 @@ module Cinch.RuntimeIr where
       Some _ -> False
       None -> inline-distinct-indexed rest count (hash-map-insert first 0 seen))
 
-  inline-term :: Writer -> Array String -> ImportedOperations -> (Writer, String)
+  inline-term :: Writer -> Array (String, Bool) -> ImportedOperations -> (Writer, String, Bool)
   inline-term w values plan = case plan of
-    ImportedLocal slot -> (case array-get values slot of Some value -> (w, value); None -> (w, "0"))
-    ImportedConstant decimal -> (w, decimal)
+    ImportedLocal slot -> (case array-get values slot of Some (value, needs-drop) -> (w, value, needs-drop); None -> (w, "0", False))
+    ImportedConstant decimal -> (w, decimal, False)
     ImportedNot body -> (case inline-term w values body of
-      (one, operand) -> let (two, result) = fresh one "%v" in (line two (cat ["  ", result, " = xor i64 ", operand, ", 1"]), result))
+      (one, operand, _) -> let (two, result) = fresh one "%v" in (line two (cat ["  ", result, " = xor i64 ", operand, ", 1"]), result, False))
     ImportedBinary operation first second -> (case inline-term w values first of
-      (one, left) -> case inline-term one values second of
-        (two, right) -> inline-binary two operation left right)
-  inline-binary :: Writer -> String -> String -> String -> (Writer, String)
-  inline-binary w operation left right =
-    if operation == "I64Eq" || operation == "BoolEq" then compare-word w "eq" left right
-    else if operation == "I64Ne" then compare-word w "ne" left right
-    else if operation == "I64Lt" then compare-word w "slt" left right
-    else if operation == "I64Le" then compare-word w "sle" left right
-    else if operation == "I64Gt" then compare-word w "sgt" left right
-    else if operation == "I64Ge" then compare-word w "sge" left right
-    else if operation == "NatCmp" then inline-ordering w (UCon "Nat" KType) "u" "@cinch_nat_cmp" left right
-    else if operation == "IntCmp" then inline-ordering w (UCon "Int" KType) "s" "@cinch_int_cmp" left right
-    else if operation == "NatAdd" then inline-arithmetic w (UCon "Nat" KType) operation "@cinch_nat_add" left right
-    else if operation == "IntAdd" then inline-arithmetic w (UCon "Int" KType) operation "@cinch_int_add" left right
-    else inline-arithmetic w (UCon "Int" KType) operation "@cinch_int_sub" left right
+      (one, left, drop-l) -> case inline-term one values second of
+        (two, right, drop-r) -> inline-binary two operation left drop-l right drop-r)
+  inline-binary :: Writer -> String -> String -> Bool -> String -> Bool -> (Writer, String, Bool)
+  inline-binary w operation left drop-l right drop-r =
+    if operation == "I64Eq" || operation == "BoolEq" then case compare-word w "eq" left right of (w1, r) -> (w1, r, False)
+    else if operation == "I64Ne" then case compare-word w "ne" left right of (w1, r) -> (w1, r, False)
+    else if operation == "I64Lt" then case compare-word w "slt" left right of (w1, r) -> (w1, r, False)
+    else if operation == "I64Le" then case compare-word w "sle" left right of (w1, r) -> (w1, r, False)
+    else if operation == "I64Gt" then case compare-word w "sgt" left right of (w1, r) -> (w1, r, False)
+    else if operation == "I64Ge" then case compare-word w "sge" left right of (w1, r) -> (w1, r, False)
+    else if operation == "NatCmp" then case inline-ordering w (UCon "Nat" KType) "u" "@cinch_nat_cmp" left drop-l right drop-r of (w1, r) -> (w1, r, False)
+    else if operation == "IntCmp" then case inline-ordering w (UCon "Int" KType) "s" "@cinch_int_cmp" left drop-l right drop-r of (w1, r) -> (w1, r, False)
+    else if operation == "NatAdd" then case inline-arithmetic w (UCon "Nat" KType) operation "@cinch_nat_add" left drop-l right drop-r of (w1, r) -> (w1, r, True)
+    else if operation == "IntAdd" then case inline-arithmetic w (UCon "Int" KType) operation "@cinch_int_add" left drop-l right drop-r of (w1, r) -> (w1, r, True)
+    else case inline-arithmetic w (UCon "Int" KType) operation "@cinch_int_sub" left drop-l right drop-r of (w1, r) -> (w1, r, True)
   -- Both words odd means both are immediates. `fast` is where control goes
   -- when they are and `slow` where it goes otherwise.
   inline-immediates :: Writer -> String -> String -> String -> String -> Writer
@@ -5541,17 +5563,17 @@ module Cinch.RuntimeIr where
     let (two, tag) = fresh one "%v" in
     let (three, immediate) = fresh two "%v" in
     emit-lines three [cat ["  ", both, " = and i64 ", left, ", ", right], cat ["  ", tag, " = and i64 ", both, ", 1"],
-      cat ["  ", immediate, " = icmp ne i64 ", tag, ", 0"], cat ["  br i1 ", immediate, ", label %", fast, ", label %", slow]]
+      cat ["  ", immediate, " = icmp ne i64 ", tag, ", 0"], cat ["  br i1 ", immediate, ", label %", fast, ", label %", slow, ", !prof !6"]]
   -- The runtime entry on the operands as they are, which it borrows, then
-  -- the two counts the operation owes.
-  inline-runtime :: Writer -> UType -> String -> String -> String -> String -> (Writer, String)
-  inline-runtime w ty entry left right join-label = case call w entry [left, right] of
-    (called, result) -> (line (count-op False ty right (count-op False ty left called)) (cat ["  br label %", join-label]), result)
+  -- the counts owed for non-borrowed operands.
+  inline-runtime :: Writer -> UType -> String -> String -> Bool -> String -> Bool -> String -> (Writer, String)
+  inline-runtime w ty entry left drop-l right drop-r join-label = case call-cold w entry [left, right] of
+    (called, result) -> (line (drop-if drop-r ty right (drop-if drop-l ty left called)) (cat ["  br label %", join-label]), result)
   -- An immediate's word orders as its value does: unsigned for a `Nat`,
   -- whose payload is the word's upper 63 bits, and signed for an `Int`.
   -- The result is the ordering word the runtime answers with: -1, 0 or 1.
-  inline-ordering :: Writer -> UType -> String -> String -> String -> String -> (Writer, String)
-  inline-ordering w ty sign entry left right =
+  inline-ordering :: Writer -> UType -> String -> String -> String -> Bool -> String -> Bool -> (Writer, String)
+  inline-ordering w ty sign entry left drop-l right drop-r =
     let (one, fast) = fresh w "immediate" in
     let (two, slow) = fresh one "boxed" in
     let (three, joined) = fresh two "ordered" in
@@ -5563,7 +5585,7 @@ module Cinch.RuntimeIr where
     let decided = emit-lines eight [cat ["  ", greater, " = icmp ", sign, "gt i64 ", left, ", ", right], cat ["  ", less, " = icmp ", sign, "lt i64 ", left, ", ", right],
       cat ["  ", above, " = zext i1 ", greater, " to i64"], cat ["  ", below, " = zext i1 ", less, " to i64"],
       cat ["  ", quick, " = sub i64 ", above, ", ", below], cat ["  br label %", joined], cat [slow, ":"]] in
-    case inline-runtime decided ty entry left right joined of
+    case inline-runtime decided ty entry left drop-l right drop-r joined of
       (called, general) -> let (done, result) = fresh (line called (cat [joined, ":"])) "%v" in
         (line done (cat ["  ", result, " = phi i64 [ ", quick, ", %", fast, " ], [ ", general, ", %", slow, " ]"]), result)
   -- Two immediates add or subtract in place when the result is one too.
@@ -5571,8 +5593,8 @@ module Cinch.RuntimeIr where
   -- `(a - b) | 1` is `2(x - y) + 1`. The 64-bit operation overflows exactly
   -- when the result leaves the immediate range (unsigned for a `Nat`,
   -- signed for an `Int`), and then the runtime entry builds the answer.
-  inline-arithmetic :: Writer -> UType -> String -> String -> String -> String -> (Writer, String)
-  inline-arithmetic w ty operation entry left right =
+  inline-arithmetic :: Writer -> UType -> String -> String -> String -> Bool -> String -> Bool -> (Writer, String)
+  inline-arithmetic w ty operation entry left drop-l right drop-r =
     let (one, fast) = fresh w "immediate" in
     let (two, slow) = fresh one "boxed" in
     let (three, kept) = fresh two "small" in
@@ -5597,8 +5619,8 @@ module Cinch.RuntimeIr where
              emit-lines ten [cat ["  ", first, " = xor i64 ", left, ", ", right], cat ["  ", second, " = xor i64 ", left, ", ", lowered]]
            else emit-lines ten [cat ["  ", first, " = xor i64 ", lowered, ", ", total], cat ["  ", second, " = xor i64 ", right, ", ", total]]) in
          (emit-lines checked [cat ["  ", mixed, " = and i64 ", first, ", ", second], cat ["  ", overflow, " = icmp slt i64 ", mixed, ", 0"]], total))) in
-    let branched = emit-lines tested [cat ["  br i1 ", overflow, ", label %", slow, ", label %", kept], cat [kept, ":"], cat ["  br label %", joined], cat [slow, ":"]] in
-    case inline-runtime branched ty entry left right joined of
+    let branched = emit-lines tested [cat ["  br i1 ", overflow, ", label %", slow, ", label %", kept, ", !prof !7"], cat [kept, ":"], cat ["  br label %", joined], cat [slow, ":"]] in
+    case inline-runtime branched ty entry left drop-l right drop-r joined of
       (called, general) -> let (done, result) = fresh (line called (cat [joined, ":"])) "%v" in
         (line done (cat ["  ", result, " = phi i64 [ ", quick, ", %", kept, " ], [ ", general, ", %", slow, " ]"]), result)
   external-call-unit :: List CoreDefinition -> List Local -> Writer -> Span -> RuntimeUnit -> Scheme -> List String -> List CoreTerm -> (Writer, String)
@@ -7077,6 +7099,14 @@ module Cinch.RuntimeIr where
     let (one, flag) = fresh w "%v" in
     let (two, succeeded) = fresh one "matched" in
     line (line (line two (cat ["  ", flag, " = icmp ne i64 ", condition, ", 0"])) (cat ["  br i1 ", flag, ", label %", succeeded, ", label %", failed])) (cat [succeeded, ":"])
+  continue-if-cmp :: Writer -> String -> String -> String -> String -> String -> Writer
+  continue-if-cmp w llvm-ty pred left right failed =
+    let (one, flag) = fresh w "%v" in
+    let (two, succeeded) = fresh one "matched" in
+    emit-lines two [
+      cat ["  ", flag, " = icmp ", pred, " ", llvm-ty, " ", left, ", ", right],
+      cat ["  br i1 ", flag, ", label %", succeeded, ", label %", failed],
+      cat [succeeded, ":"]]
   -- A constructor's tag is its header's low layout byte; 255 is the escape,
   -- whose tag is word 0 of the descriptor addressed by the word before the
   -- header. The test is always made: any block, another artifact's
@@ -7105,7 +7135,7 @@ module Cinch.RuntimeIr where
       cat ["  ", layout, " = lshr i64 ", header, ", 40"],
       cat ["  ", regular-tag, " = and i64 ", layout, ", 255"],
       cat ["  ", escaped, " = icmp eq i64 ", regular-tag, ", 255"],
-      cat ["  br i1 ", escaped, ", label %", extended-label, ", label %", regular-label],
+      cat ["  br i1 ", escaped, ", label %", extended-label, ", label %", regular-label, ", !prof !7"],
       cat [extended-label, ":"],
       cat ["  ", extended-slot, " = getelementptr i64, ptr ", pointer, ", i64 -2"],
       cat ["  ", descriptor, " = load i64, ptr ", extended-slot],
@@ -7131,11 +7161,9 @@ module Cinch.RuntimeIr where
       CPConstructor sp ty name actuals sc fields ->
         if decision-word-type (shared-pattern-carrier ty) && (name == "b.Yes" || name == "b.No") && erased-decision-fields fields then
           (case constructor-tag w value of
-            (loaded, actual) -> case compare-word loaded "eq" actual (if name == "b.Yes" then "0" else "1") of
-              (compared, condition) -> (continue-if compared condition failed, []))
+            (loaded, actual) -> (continue-if-cmp loaded "i64" "eq" actual (if name == "b.Yes" then "0" else "1") failed, []))
         else if named (shared-pattern-carrier ty) "Bool" && (name == "True" || name == "False") then
-          (case compare-word w "eq" value (if name == "True" then "1" else "0") of
-            (ready, condition) -> (continue-if ready condition failed, []))
+          (continue-if-cmp w "i64" "eq" value (if name == "True" then "1" else "0") failed, [])
         else if name == "Refl" then (w, [])
         else case constructor name (writer-program w) of
           Some (owner, tag, c) -> (case data-declaration owner (writer-program w) of
@@ -7148,28 +7176,27 @@ module Cinch.RuntimeIr where
                   ValueData repr sz al vfields -> match-value-data ty sz al vfields fields value failed w
                   layout -> if tag < 16777216 then
                     (case constructor-tag w value of
-                      (loaded, actual) -> case compare-word loaded "eq" actual (nat-to-string tag) of
-                        (compared, condition) -> let (ready, pointer) = fresh (continue-if compared condition failed) "%ptr" in
-                          let pointed = line ready (cat ["  ", pointer, " = inttoptr i64 ", value, " to ptr"]) in
-                          (case layout of
-                            TransparentData field bytes align | bytes < 8 -> match-transparent fields pointer bytes align failed pointed
-                            other -> match-fields fields pointer 0 failed pointed))
+                      (loaded, actual) ->
+                        let (ready, pointer) = fresh (continue-if-cmp loaded "i64" "eq" actual (nat-to-string tag) failed) "%ptr" in
+                        let pointed = line ready (cat ["  ", pointer, " = inttoptr i64 ", value, " to ptr"]) in
+                        (case layout of
+                          TransparentData field bytes align | bytes < 8 -> match-transparent fields pointer bytes align failed pointed
+                          other -> match-fields fields pointer 0 failed pointed))
                     else (refuse w sp "constructor pattern needs a specialized runtime representation", [])
             None -> (refuse w sp "constructor pattern has no defining runtime declaration", []))
           None -> (refuse w sp "constructor pattern has no defining runtime declaration", [])
       CPInt sp ty text -> if number ty then
         (case decimal w ty text of
           (literal, word) -> case call literal (cat ["@cinch_", runtime-number ty, "_cmp"]) [value, word] of
-            (compared, order) -> case compare-word (count-op False ty word compared) "eq" order "0" of
-              (ready, condition) -> (continue-if ready condition failed, []))
-        else if raw-integer ty then (case compare-word w "eq" value text of (ready, condition) -> (continue-if ready condition failed, []))
-        else if wide-scalar ty then (case compare-typed w "i128" "eq" value (wide-literal ty text) of (ready, condition) -> (continue-if ready condition failed, []))
+            (compared, order) -> (continue-if-cmp (count-op False ty word compared) "i64" "eq" order "0" failed, []))
+        else if raw-integer ty then (continue-if-cmp w "i64" "eq" value text failed, [])
+        else if wide-scalar ty then (continue-if-cmp w "i128" "eq" value (wide-literal ty text) failed, [])
         else (refuse w sp "literal pattern needs mathematical runtime comparison", [])
       CPSymbol sp ty text -> (case symbol-literal w sp ty text of
         (interned, cell) -> case call (request-demand SymbolEquality interned) "@\"cinch.runtime.symEq\"" [value, cell] of
           (ready, condition) -> (continue-if ready condition failed, []))
       CPChar sp ty text -> if named ty "Char" then (case char-word text of
-        Some word -> (case compare-word w "eq" value word of (ready, condition) -> (continue-if ready condition failed, []))
+        Some word -> (continue-if-cmp w "i64" "eq" value word failed, [])
         None -> (refuse w sp "invalid typed character pattern", [])) else (refuse w sp "character pattern has no checked Char carrier", [])
       CPString sp ty text -> string-pattern w sp ty value text failed
       other -> (refuse w (Span 0 0 1 1) "pattern form needs typed runtime match lowering", [])
@@ -7194,8 +7221,7 @@ module Cinch.RuntimeIr where
   check-not-sentinels :: List Int -> String -> String -> Writer -> Writer
   check-not-sentinels sentinels value failed w = case sentinels of
     [] -> w
-    s : rest -> case compare-word w "ne" value (niche-word-literal False s) of
-      (compared, cond) -> check-not-sentinels rest value failed (continue-if compared cond failed)
+    s : rest -> check-not-sentinels rest value failed (continue-if-cmp w "i64" "ne" value (niche-word-literal False s) failed)
 
   check-niche-range :: Bool -> Int -> Int -> List Int -> String -> String -> Writer -> Writer
   check-niche-range unsigned lo hi excluded value failed w =
@@ -7203,14 +7229,8 @@ module Cinch.RuntimeIr where
     let max-bound = if unsigned then (18446744073709551615 :: Int) else (9223372036854775807 :: Int) in
     let ge-pred = if unsigned then "uge" else "sge" in
     let le-pred = if unsigned then "ule" else "sle" in
-    let w1 = (if lo > min-bound then
-          (case compare-word w ge-pred value (niche-word-literal unsigned lo) of
-            (compared, cond) -> continue-if compared cond failed)
-        else w) in
-    let w2 = (if hi < max-bound then
-          (case compare-word w1 le-pred value (niche-word-literal unsigned hi) of
-            (compared, cond) -> continue-if compared cond failed)
-        else w1) in
+    let w1 = (if lo > min-bound then continue-if-cmp w "i64" ge-pred value (niche-word-literal unsigned lo) failed else w) in
+    let w2 = (if hi < max-bound then continue-if-cmp w1 "i64" le-pred value (niche-word-literal unsigned hi) failed else w1) in
     check-not-sentinels excluded value failed w2
 
   niche-pow2 :: Nat -> Int
@@ -7334,8 +7354,7 @@ module Cinch.RuntimeIr where
   match-niche :: List NicheCtor -> String -> CorePattern -> String -> String -> Writer -> (Writer, List Local)
   match-niche ctors cname fields value failed w = case niche-ctor-lookup cname ctors of
     Some (NicheNullary n sentinel) ->
-      (case compare-word w "eq" value (niche-word-literal False sentinel) of
-        (ready, cond) -> (continue-if ready cond failed, []))
+      (continue-if-cmp w "i64" "eq" value (niche-word-literal False sentinel) failed, [])
     Some (NichePayload n multi unsigned lo hi excluded) ->
       let checked = (if multi then check-niche-range unsigned lo hi excluded value failed w
                     else check-not-sentinels (niche-nullary-sentinels ctors) value failed w) in
@@ -7343,12 +7362,8 @@ module Cinch.RuntimeIr where
     Some (NichePtr n ptag chk) ->
       let (w1, masked) = fresh w "%nm" in
       let w2 = line w1 (cat ["  ", masked, " = and i64 ", value, ", 7"]) in
-      let w3 = (case compare-word w2 "eq" masked (int-to-string ptag) of
-            (cmp, cond) -> continue-if cmp cond failed) in
-      let w4 = (if chk then
-            (case compare-word w3 "ne" value "0" of
-              (cmp, cond) -> continue-if cmp cond failed)
-          else w3) in
+      let w3 = continue-if-cmp w2 "i64" "eq" masked (int-to-string ptag) failed in
+      let w4 = (if chk then continue-if-cmp w3 "i64" "ne" value "0" failed else w3) in
       let (w5, extracted) = (if ptag == 0 then (w4, value) else
             let (wu, r) = fresh w4 "%nuntag" in
             (line wu (cat ["  ", r, " = and i64 ", value, ", -7"]), r)) in
@@ -7356,8 +7371,7 @@ module Cinch.RuntimeIr where
     Some (NicheShifted n mask tag-word shift signed bias) ->
       let (w1, masked) = fresh w "%nm" in
       let w2 = line w1 (cat ["  ", masked, " = and i64 ", value, ", ", int-to-string mask]) in
-      let w3 = (case compare-word w2 "eq" masked (int-to-string tag-word) of
-            (cmp, cond) -> continue-if cmp cond failed) in
+      let w3 = continue-if-cmp w2 "i64" "eq" masked (int-to-string tag-word) failed in
       let (w4, unshifted) = (if shift == 0 then (w3, value) else
             let (ws, r) = fresh w3 "%nshr" in
             let op = if signed then "ashr" else "lshr" in
@@ -7373,8 +7387,7 @@ module Cinch.RuntimeIr where
       let checked = (if mask == 0 then w else
             let (w1, masked) = fresh w "%nm" in
             let w2 = line w1 (cat ["  ", masked, " = and i64 ", value, ", ", int-to-string mask]) in
-            (case compare-word w2 "eq" masked (int-to-string tag-word) of
-              (cmp, cond) -> continue-if cmp cond failed)) in
+            continue-if-cmp w2 "i64" "eq" masked (int-to-string tag-word) failed) in
       match-packed-fields pfields fields value failed checked
     None -> (refuse w (Span 0 0 1 1) "niche pattern missing constructor layout plan", [])
 
@@ -8617,39 +8630,87 @@ module Cinch.RuntimeIr where
   trivial-pure-arms info context terms fuel = case terms of
     [] -> True
     first : rest -> trivial-pure-arm info context first fuel && trivial-pure-arms info context rest fuel
+  branch-cmp-pred :: String -> Option String
+  branch-cmp-pred op = case op of
+    "cinch.prim.eqI64" -> Some "eq"
+    "cinch.prim.neI64" -> Some "ne"
+    "cinch.prim.ltI64" -> Some "slt"
+    "cinch.prim.leI64" -> Some "sle"
+    "cinch.prim.gtI64" -> Some "sgt"
+    "cinch.prim.geI64" -> Some "sge"
+    "cinch.prim.eqBool" -> Some "eq"
+    "cinch.prim.neBool" -> Some "ne"
+    "i.Data$2eChar$2eeq$2dchar" -> Some "eq"
+    "i.Data$2eChar$2ene$2dchar" -> Some "ne"
+    "i.Data$2eChar$2elt$2dchar" -> Some "ult"
+    "i.Data$2eChar$2ele$2dchar" -> Some "ule"
+    "i.Data$2eChar$2egt$2dchar" -> Some "ugt"
+    "i.Data$2eChar$2ege$2dchar" -> Some "uge"
+    other -> None
+  branch-unwrap-not :: CoreTerm -> Option CoreTerm
+  branch-unwrap-not term = case term of
+    CPrimitive _ _ "cinch.prim.notBool" (CArgument _ inner (CArgumentsEnd _)) -> Some inner
+    CApply _ _ (CUse _ _ op _ []) inner ->
+      if op == "i.Data$2eBool$2enot" || op == "i.Data$2eBool$2eprim$2dnot$2dbool" || op == "Data.Bool.not" then Some inner else None
+    other -> None
+  branch-direct-cmp :: CoreTerm -> Option (String, CoreTerm, CoreTerm)
+  branch-direct-cmp term = case term of
+    CPrimitive _ _ op (CArgument _ a (CArgument _ b (CArgumentsEnd _))) ->
+      (case branch-cmp-pred op of
+        Some pred -> Some (pred, a, b)
+        None -> None)
+    CApply _ _ (CApply _ _ (CUse _ _ op _ []) a) b ->
+      (case branch-cmp-pred op of
+        Some pred -> Some (pred, a, b)
+        None -> None)
+    other -> None
+  branch-eval-pred :: List CoreDefinition -> List Local -> Writer -> CoreTerm -> (Writer, String)
+  branch-eval-pred definitions locals w test = case branch-direct-cmp test of
+    Some (pred, a, b) ->
+      case expressions definitions locals w [a, b] of
+        (ready, [left, right]) ->
+          let (one, predicate) = fresh ready "%v" in
+          (line one (cat ["  ", predicate, " = icmp ", pred, " i64 ", left, ", ", right]), predicate)
+        (ready, other) ->
+          let (one, predicate) = fresh ready "%v" in
+          (line one (cat ["  ", predicate, " = icmp ne i64 0, 0"]), predicate)
+    None ->
+      let (tested, condition) = expression definitions locals w test in
+      let (one, predicate) = fresh tested "%v" in
+      (line one (cat ["  ", predicate, " = icmp ne i64 ", condition, ", 0"]), predicate)
   branch :: List CoreDefinition -> List Local -> Writer -> Span -> CoreTerm -> CoreTerm -> CoreTerm -> (Writer, String)
-  branch definitions locals w sp test yes no =
-    let (tested, condition) = expression definitions locals w test in
-    case static-word locals tested yes of
-      Some left -> case static-word locals tested no of
-        Some right -> branch-select tested (value-llvm (tested.context) (core-type yes)) condition left right
-        None -> if trivial-pure-arm (writer-program tested) (tested.context) no 4 then
-          let (w1, right) = expression definitions locals tested no in
-          branch-select w1 (value-llvm (w1.context) (core-type yes)) condition left right
-          else branch-diamond definitions locals tested condition yes no
-      None -> if trivial-pure-arm (writer-program tested) (tested.context) yes 4 && trivial-pure-arm (writer-program tested) (tested.context) no 4 then
-        let (w1, left) = expression definitions locals tested yes in
-        let (w2, right) = expression definitions locals w1 no in
-        branch-select w2 (value-llvm (w2.context) (core-type yes)) condition left right
-        else branch-diamond definitions locals tested condition yes no
+  branch definitions locals w sp test yes no = case branch-unwrap-not test of
+    Some inner -> branch definitions locals w sp inner no yes
+    None ->
+      let (tested, predicate) = branch-eval-pred definitions locals w test in
+      case static-word locals tested yes of
+        Some left -> case static-word locals tested no of
+          Some right -> branch-select-i1 tested (value-llvm (tested.context) (core-type yes)) predicate left right
+          None -> if trivial-pure-arm (writer-program tested) (tested.context) no 4 then
+            let (w1, right) = expression definitions locals tested no in
+            branch-select-i1 w1 (value-llvm (w1.context) (core-type yes)) predicate left right
+            else branch-diamond-i1 definitions locals tested predicate yes no
+        None -> if trivial-pure-arm (writer-program tested) (tested.context) yes 4 && trivial-pure-arm (writer-program tested) (tested.context) no 4 then
+          let (w1, left) = expression definitions locals tested yes in
+          let (w2, right) = expression definitions locals w1 no in
+          branch-select-i1 w2 (value-llvm (w2.context) (core-type yes)) predicate left right
+          else branch-diamond-i1 definitions locals tested predicate yes no
   -- Both arms are already words, so one select chooses between them and the
   -- branch disappears.
-  branch-select :: Writer -> String -> String -> String -> String -> (Writer, String)
-  branch-select w ty condition left right =
-    let (one, predicate) = fresh w "%v" in
-    let (two, result) = fresh one "%v" in
-    (line (line two (cat ["  ", predicate, " = icmp ne i64 ", condition, ", 0"])) (cat ["  ", result, " = select i1 ", predicate, ", ", ty, " ", left, ", ", ty, " ", right]), result)
+  branch-select-i1 :: Writer -> String -> String -> String -> String -> (Writer, String)
+  branch-select-i1 w ty predicate left right =
+    let (one, result) = fresh w "%v" in
+    (line one (cat ["  ", result, " = select i1 ", predicate, ", ", ty, " ", left, ", ", ty, " ", right]), result)
   -- An arm that needs code of its own gets a block, and each arm leaves
   -- through a block of its own so the join is a phi.
-  branch-diamond :: List CoreDefinition -> List Local -> Writer -> String -> CoreTerm -> CoreTerm -> (Writer, String)
-  branch-diamond definitions locals w condition yes no =
-    let (one, predicate) = fresh w "%v" in
-    let (two, left) = fresh one "yes" in
+  branch-diamond-i1 :: List CoreDefinition -> List Local -> Writer -> String -> CoreTerm -> CoreTerm -> (Writer, String)
+  branch-diamond-i1 definitions locals w predicate yes no =
+    let (two, left) = fresh w "yes" in
     let (three, right) = fresh two "no" in
     let (four, left-out) = fresh three "yesout" in
     let (five, right-out) = fresh four "noout" in
     let (six, end) = fresh five "join" in
-    let split = line (line six (cat ["  ", predicate, " = icmp ne i64 ", condition, ", 0"])) (cat ["  br i1 ", predicate, ", label %", left, ", label %", right]) in
+    let split = line six (cat ["  br i1 ", predicate, ", label %", left, ", label %", right]) in
     let (first, a) = expression definitions locals (line split (cat [left, ":"])) yes in
     let middle = line (line (line (line first (cat ["  br label %", left-out])) (cat [left-out, ":"])) (cat ["  br label %", end])) (cat [right, ":"]) in
     let (second, b) = expression definitions locals middle no in

@@ -2621,6 +2621,30 @@ fn simplify_prim(e: &mut Core, tables: &Tables) -> bool {
         (PrimOp::Int(IntOp::Cmp), [x, y]) if alpha_eq(x, y) && droppable(x, tables) => {
             Some(Core::Int(0))
         }
+        // --- Exact Nat/Int conversion constant folding ---
+        (PrimOp::Int(IntOp::FromNat), [Core::ConstBig { nat: true, digits }]) => {
+            Some(Core::ConstBig { nat: false, digits: digits.clone() })
+        }
+        (PrimOp::Int(IntOp::FromI64), [Core::Int(n)]) => {
+            Some(Core::ConstBig { nat: false, digits: n.to_string() })
+        }
+        (PrimOp::Nat(NatOp::FromI64), [Core::Int(n)]) if *n >= 0 => {
+            Some(Core::ConstBig { nat: true, digits: n.to_string() })
+        }
+        (PrimOp::Nat(NatOp::ToI64), [Core::ConstBig { nat: true, digits }]) => {
+            digits.parse::<i64>().ok().filter(|n| *n >= 0).map(Core::Int)
+        }
+        // --- Pure Bytes comparison constant folding & reflexivity ---
+        (PrimOp::Bytes(BytesOp::Compare), [Core::ConstBytes(a), Core::ConstBytes(b)]) => {
+            Some(Core::Int(match a.cmp(b) {
+                std::cmp::Ordering::Less => -1,
+                std::cmp::Ordering::Equal => 0,
+                std::cmp::Ordering::Greater => 1,
+            }))
+        }
+        (PrimOp::Bytes(BytesOp::Compare), [x, y]) if alpha_eq(x, y) && droppable(x, tables) => {
+            Some(Core::Int(0))
+        }
 
         _ => None,
     };
@@ -8048,5 +8072,34 @@ mod prim_fold_tests {
         // `ConstBig(0)`, and `PreInline` collapses `let _9 = 0 in _9` to `0`!
         let Core::If(_, then_b, _) = &nat_e else { panic!("expected If") };
         assert!(alpha_eq(&then_b.body, &nat0), "expected natSub(a, b) -> 0 under natCmp(a, b) == 0, got {:?}", then_b.body);
+
+        // Wave 6: Nat/Int conversion & BytesCompare folding
+        assert!(alpha_eq(
+            &run_pass(prim_app(PrimOp::Int(IntOp::FromNat), vec![Core::ConstBig { nat: true, digits: "42".into() }])),
+            &Core::ConstBig { nat: false, digits: "42".into() },
+        ));
+        assert!(alpha_eq(
+            &run_pass(prim_app(PrimOp::Int(IntOp::FromI64), vec![Core::Int(-9)])),
+            &Core::ConstBig { nat: false, digits: "-9".into() },
+        ));
+        assert!(alpha_eq(
+            &run_pass(prim_app(PrimOp::Nat(NatOp::FromI64), vec![Core::Int(17)])),
+            &Core::ConstBig { nat: true, digits: "17".into() },
+        ));
+        assert!(alpha_eq(
+            &run_pass(prim_app(PrimOp::Nat(NatOp::ToI64), vec![Core::ConstBig { nat: true, digits: "123".into() }])),
+            &Core::Int(123),
+        ));
+        assert!(alpha_eq(
+            &run_pass(prim_app(
+                PrimOp::Bytes(BytesOp::Compare),
+                vec![Core::ConstBytes(b"abc".to_vec()), Core::ConstBytes(b"abd".to_vec())],
+            )),
+            &Core::Int(-1),
+        ));
+        assert!(alpha_eq(
+            &run_pass(prim_app(PrimOp::Bytes(BytesOp::Compare), vec![Core::Var(a), Core::Var(a)])),
+            &Core::Int(0),
+        ));
     }
 }

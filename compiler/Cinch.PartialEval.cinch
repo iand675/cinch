@@ -30,7 +30,7 @@ module Cinch.PartialEval where
   import Data.Nat (nat-to-int, nat-from-int)
   import Data.Int (int-neg)
   import Data.Char (char-code)
-  import Data.String (string-to-bytes, string-utf8-first)
+  import Data.String (string-to-bytes, string-utf8-first, string-length)
   import Data.Bytes (bytes-len, bytes-get)
   import Text.Show (nat-to-string, int-to-string)
   import Text.Scan (string-starts-with, string-split-on)
@@ -419,6 +419,16 @@ module Cinch.PartialEval where
     "i.Data$2eBool$2eprim$2dnot$2dbool" -> True
     other -> False
 
+  pe-is-nil-term :: CoreTerm -> Bool
+  pe-is-nil-term term = case term of
+    CUse _ _ "i.Data$2eCore$2eNil" "constructor" _ -> True
+    other -> False
+
+  pe-is-empty-str :: CoreTerm -> Bool
+  pe-is-empty-str term = case term of
+    CString _ _ "" -> True
+    other -> False
+
   pe-fold-prim :: HashMap String Nat -> Span -> UType -> String -> List CoreTerm -> Option CoreTerm
   pe-fold-prim ctors sp ty op args = case args of
     [a] ->
@@ -437,10 +447,32 @@ module Cinch.PartialEval where
         (case a of
           CInt _ nty text | pe-named nty "Nat" -> Some (CInt sp ty text)
           other -> None)
+      else if op == "i.Data$2eString$2estring$2dbyte$2dlength" then
+        (case a of
+          CString _ _ text -> Some (CInt sp ty (nat-to-string (bytes-len (string-to-bytes text))))
+          other -> None)
+      else if op == "i.Data$2eString$2estring$2dlength" then
+        (case a of
+          CString _ _ text -> Some (CInt sp ty (nat-to-string (string-length text)))
+          other -> None)
+      else if op == "i.Data$2eList$2elist$2dlength" then
+        if pe-is-nil-term a then Some (CInt sp ty "0") else None
+      else if op == "i.Data$2eList$2ereverse" then
+        if pe-is-nil-term a then Some a else None
       else None
     [a, b] ->
       let op2 = pe-canon-gvn-global op in
-      if pe-is-true a || pe-is-false a then
+      if op2 == "str<>" then
+        if pe-is-empty-str a then Some b
+        else if pe-is-empty-str b then Some a
+        else case (a, b) of
+          (CString _ _ sa, CString _ _ sb) -> Some (CString sp ty (sa <> sb))
+          other -> None
+      else if op2 == "list<>" then
+        if pe-is-nil-term a then Some b
+        else if pe-is-nil-term b then Some a
+        else None
+      else if pe-is-true a || pe-is-false a then
         if pe-is-true b || pe-is-false b then
           let ba = pe-is-true a in
           let bb = pe-is-true b in
@@ -467,6 +499,14 @@ module Cinch.PartialEval where
       else if (op2 == "cinch.prim.andBool" || op2 == "cinch.prim.orBool") && pe-same-local-or-lit a b && pe-discardable ctors a then
         Some a
       else case (a, b) of
+        (CString _ _ sa, CString _ _ sb) ->
+          if op2 == "==" then Some (pe-bool-term sp (sa == sb))
+          else if op2 == "/=" then Some (pe-bool-term sp (sa /= sb))
+          else if op2 == "<" then Some (pe-bool-term sp (sa < sb))
+          else if op2 == "<=" then Some (pe-bool-term sp (sa <= sb))
+          else if op2 == ">" then Some (pe-bool-term sp (sa > sb))
+          else if op2 == ">=" then Some (pe-bool-term sp (sa >= sb))
+          else None
         (CChar _ _ sa, CChar _ _ sb) ->
           case (string-utf8-first sa, string-utf8-first sb) of
             (Some (ca, _), Some (cb, _)) ->
@@ -703,6 +743,9 @@ module Cinch.PartialEval where
         "i.Data$2eBool$2eOrd_Bool" -> pe-tag-opt "Bool" (pe-ord-slot-op slot)
         "i.Data$2eChar$2eEq_Char" -> pe-tag-opt "Char" (pe-eq-slot-op slot)
         "i.Data$2eChar$2eOrd_Char" -> pe-tag-opt "Char" (pe-ord-slot-op slot)
+        "i.Data$2eString$2eEq_String" -> pe-tag-opt "String" (pe-eq-slot-op slot)
+        "i.Data$2eString$2eOrd_String" -> pe-tag-opt "String" (pe-ord-slot-op slot)
+        "i.Data$2eString$2eSemigroup_String" -> if slot == 0 then Some ("str<>", "String") else None
         "i.Data$2eMachine$2eEq_I64" -> pe-tag-opt "I64" (pe-eq-slot-op slot)
         "i.Data$2eMachine$2eOrd_I64" -> pe-tag-opt "I64" (pe-ord-slot-op slot)
         "i.Data$2eMachine$2eEq_U64" -> pe-tag-opt "U64" (pe-eq-slot-op slot)
@@ -714,6 +757,8 @@ module Cinch.PartialEval where
         "i.Data$2eMachine$2eEq_U8" -> pe-tag-opt "U8" (pe-eq-slot-op slot)
         "i.Data$2eMachine$2eOrd_U8" -> pe-tag-opt "U8" (pe-ord-slot-op slot)
         other -> None
+    CMethod _ _ _ _ 0 _ [CEInstance _ _ "i.Data$2eList$2eSemigroup_List" [_] (CEArgumentsEnd _)] ->
+      Some ("list<>", "List")
     other -> None
 
   pe-is-from-list-list :: CoreTerm -> Bool
@@ -742,6 +787,7 @@ module Cinch.PartialEval where
     "i.Data$2eChar$2ege$2dchar" -> ">="
     "i.Data$2eInt$2eint$2dneg" -> "cinch.runtime.intNeg"
     "i.Data$2eNat$2enat$2dto$2dint" -> "cinch.runtime.intFromNat"
+    "i.Data$2eString$2estring$2dconcat" -> "str<>"
     other -> gname
 
   -- Heap-buffer length queries are used as Perceus FFI keep-alive barriers
