@@ -1,11 +1,11 @@
 {
-  "commit": "7f00ed0a9d700dd3b1548d69a1f72fc94b5a9559",
+  "commit": "468ace9d74434a5c9bec5598fd3862c3d5fdde8c",
   "description": "ABI 10 seed with 8 IR optimizations, %1-linear Data.BytesBuilder/StringBuilder, and streaming BytesSink/StringSink.",
   "patch": "compiler/seed/stage0.patch",
   "patch_sha256": "e6d92d662b708b720d4b30109f1bda620ec140f45f00928bd67aaa1e6054daf8",
-  "revision": "7f00ed0a9d700dd3b1548d69a1f72fc94b5a9559",
+  "revision": "468ace9d74434a5c9bec5598fd3862c3d5fdde8c",
   "runtime_abi": 10,
   "schema": 1,
-  "source_hash": "e69440bb8893ce769fab6ccf1de0fc8c3f10ca4a17421ffa38b0018a51eda4f2",
-  "source_sha256": "e69440bb8893ce769fab6ccf1de0fc8c3f10ca4a17421ffa38b0018a51eda4f2"
+  "source_hash": "dd4807ea06b6807f2efcfd445045a4004ae9463e264df719765b3abaf325fbf8",
+  "source_sha256": "dd4807ea06b6807f2efcfd445045a4004ae9463e264df719765b3abaf325fbf8"
 }
