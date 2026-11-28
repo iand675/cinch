@@ -1591,6 +1591,18 @@
     {
       "name": "Net.Http.V3.Spec",
       "path": "Net/Http/V3/Spec.cinch"
+    },
+    {
+      "name": "Net.Http.Proxy.Maglev",
+      "path": "Net/Http/Proxy/Maglev.cinch"
+    },
+    {
+      "name": "Net.Http.Proxy.Pool",
+      "path": "Net/Http/Proxy/Pool.cinch"
+    },
+    {
+      "name": "Net.Http.Proxy.Forward",
+      "path": "Net/Http/Proxy/Forward.cinch"
     }
   ],
   "order": [
@@ -1990,6 +2002,9 @@
     "Store.Kv.Resp",
     "Net.Http.V3.Frame",
     "Net.Http.V3.Conn",
-    "Net.Http.V3.Spec"
+    "Net.Http.V3.Spec",
+    "Net.Http.Proxy.Maglev",
+    "Net.Http.Proxy.Pool",
+    "Net.Http.Proxy.Forward"
   ]
 }
