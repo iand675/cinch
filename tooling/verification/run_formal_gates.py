@@ -68,9 +68,12 @@ def gate_prim_verify_strict(
 
     for entry in entries:
         cmd = [cinch_bin, "build", "--prim-verify=strict", str(entry)]
+        build_cwd: Path | None = None
         if out_dir is not None:
-            cmd.extend(["--out-dir", str(out_dir)])
-        proc = run_cmd(cmd)
+            out_dir.mkdir(parents=True, exist_ok=True)
+            cmd.extend(["-o", str(out_dir / entry.stem)])
+            build_cwd = out_dir.parent if out_dir.name == "build" else out_dir
+        proc = run_cmd(cmd, cwd=build_cwd)
         ok = proc.returncode == 0
         if not ok:
             passed = False
@@ -84,10 +87,20 @@ def gate_prim_verify_strict(
                 "passed": ok,
             }
         )
-        search_dir = out_dir if out_dir is not None else Path("build")
-        candidate = search_dir / f"{entry.stem}.manifest.json"
-        if candidate.is_file():
-            discovered_manifests.append(candidate)
+        candidate_dirs = [out_dir, (build_cwd / "build") if build_cwd is not None else None, Path("build")]
+        found_manifest = False
+        for search_dir in candidate_dirs:
+            if search_dir is None or not search_dir.is_dir():
+                continue
+            for name in (f"{entry.stem}.manifest.json", "Main.manifest.json"):
+                candidate = search_dir / name
+                if candidate.is_file():
+                    if candidate not in discovered_manifests:
+                        discovered_manifests.append(candidate)
+                    found_manifest = True
+                    break
+            if found_manifest:
+                break
 
     for vf in verify_files:
         cmd = [cinch_bin, "verify-prims", "--policy=jpl", "--audit-unsafe", str(vf)]
@@ -189,11 +202,13 @@ def gate_model_inspect(cinch_bin: str, model_files: list[Path]) -> dict[str, Any
                             "name": m.get("name", ""),
                             "state_count": m.get("state_count", 0),
                             "edge_count": m.get("edge_count", 0),
+                            "diameter": m.get("diameter", 0),
                             "capped": m.get("capped", True),
                             "contracts_passed": contracts_passed,
                             "contracts_total": len(contracts),
                             "refinements_passed": refinements_passed,
                             "refinements_total": len(refinements),
+                            "refinements_with_measure": sum(1 for rf in refinements if rf.get("has_measure", False)),
                             "violations": m_violations,
                             "passed": len(m_violations) == 0,
                         }

@@ -44,6 +44,15 @@ BUILTIN_KERNEL_STRUCTS: dict[str, dict[str, Any]] = {
             "sin_addr": "sin_addr",
         },
     },
+    "sock_addr_in": {
+        "headers": ["<netinet/in.h>"],
+        "c_type": "struct sockaddr_in",
+        "fields": {
+            "sin_family": "sin_family",
+            "sin_port": "sin_port",
+            "sin_addr": "sin_addr",
+        },
+    },
     "sockaddr_in6": {
         "headers": ["<netinet/in.h>"],
         "c_type": "struct sockaddr_in6",
@@ -53,6 +62,29 @@ BUILTIN_KERNEL_STRUCTS: dict[str, dict[str, Any]] = {
             "sin6_flowinfo": "sin6_flowinfo",
             "sin6_addr": "sin6_addr",
             "sin6_scope_id": "sin6_scope_id",
+        },
+    },
+    "sock_addr_in6": {
+        "headers": ["<netinet/in.h>"],
+        "c_type": "struct sockaddr_in6",
+        "fields": {
+            "sin6_family": "sin6_family",
+            "sin6_port": "sin6_port",
+            "sin6_flowinfo": "sin6_flowinfo",
+            "sin6_addr": "sin6_addr",
+            "sin6_scope_id": "sin6_scope_id",
+        },
+    },
+    "kevent": {
+        "headers": ["<sys/types.h>", "<sys/event.h>", "<sys/time.h>"],
+        "c_type": "struct kevent",
+        "fields": {
+            "ident": "ident",
+            "filter": "filter",
+            "flags": "flags",
+            "fflags": "fflags",
+            "ev_data": "data",
+            "udata": "udata",
         },
     },
     "msghdr": {

@@ -254,6 +254,12 @@
     },
     {
       "module": "Prim.Sys.Darwin",
+      "name": "load-i32",
+      "reason": "Darwin __error() thread-local errno slot aligned 32-bit load audited by mem_contract.rs",
+      "audit_rule": "mem_contract:memory-alignment+pointer-hygiene"
+    },
+    {
+      "module": "Prim.Sys.Darwin",
       "name_prefix": "darwin-",
       "reason": "Darwin libSystem/syscall boundary primitives audited by mem_contract.rs",
       "audit_rule": "mem_contract:inline-asm-clobbers"
@@ -497,6 +503,112 @@
       "name_prefix": "portable-",
       "reason": "Portable OS I/O fallback boundary primitives",
       "audit_rule": "mem_contract:effect-accountability"
-    }
+    },
+    {
+      "module": "Prim.Wide",
+      "name": "aes-enc-round",
+      "reason": "Target-guarded hardware AES-NI / ARMv8 AES single encryption round audited by mem_contract.rs",
+      "audit_rule": "mem_contract:inline-asm-clobbers"
+    },
+    {
+      "module": "Prim.Wide",
+      "name": "aes-enc-last",
+      "reason": "Target-guarded hardware AES-NI / ARMv8 AES final encryption round audited by mem_contract.rs",
+      "audit_rule": "mem_contract:inline-asm-clobbers"
+    },
+    {
+      "module": "Prim.Wide",
+      "name": "aes-dec-round",
+      "reason": "Target-guarded hardware AES-NI / ARMv8 AES single decryption round audited by mem_contract.rs",
+      "audit_rule": "mem_contract:inline-asm-clobbers"
+    },
+    {
+      "module": "Prim.Wide",
+      "name": "aes-dec-last",
+      "reason": "Target-guarded hardware AES-NI / ARMv8 AES final decryption round audited by mem_contract.rs",
+      "audit_rule": "mem_contract:inline-asm-clobbers"
+    },
+    {
+      "module": "Prim.Wide",
+      "name": "clmul-u64",
+      "reason": "Target-guarded hardware PCLMULQDQ / PMULL 64x64 carry-less multiply audited by mem_contract.rs",
+      "audit_rule": "mem_contract:inline-asm-clobbers"
+    },
+    {
+      "module": "Prim.Wide",
+      "name": "cpu-has-aes",
+      "reason": "Target-guarded CPUID hardware AES capability probe audited by mem_contract.rs",
+      "audit_rule": "mem_contract:inline-asm-clobbers"
+    },
+    {
+      "module": "Prim.Wide",
+      "name": "cpu-has-clmul",
+      "reason": "Target-guarded CPUID hardware CLMUL capability probe audited by mem_contract.rs",
+      "audit_rule": "mem_contract:inline-asm-clobbers"
+    },
+    {
+      "module": "Text.Crc64",
+      "name": "crc64-has-clmul",
+      "reason": "Target-guarded CPUID hardware CLMUL capability probe audited by mem_contract.rs",
+      "audit_rule": "mem_contract:inline-asm-clobbers"
+    },
+    {
+      "module": "Text.Crc64",
+      "name": "crc64-clmul",
+      "reason": "Target-guarded hardware PCLMULQDQ / PMULL 64x64 carry-less multiply audited by mem_contract.rs",
+      "audit_rule": "mem_contract:inline-asm-clobbers"
+    },
+    { "module": "Prim.Machine", "name": "i8-to-f32", "reason": "IEEE-754 float conversion (non-unsafe standard LLVM sitofp)", "audit_rule": "ieee754-float-ir:non-unsafe-standard-llvm" },
+    { "module": "Prim.Machine", "name": "i8-to-f64", "reason": "IEEE-754 float conversion (non-unsafe standard LLVM sitofp)", "audit_rule": "ieee754-float-ir:non-unsafe-standard-llvm" },
+    { "module": "Prim.Machine", "name": "i16-to-f32", "reason": "IEEE-754 float conversion (non-unsafe standard LLVM sitofp)", "audit_rule": "ieee754-float-ir:non-unsafe-standard-llvm" },
+    { "module": "Prim.Machine", "name": "i16-to-f64", "reason": "IEEE-754 float conversion (non-unsafe standard LLVM sitofp)", "audit_rule": "ieee754-float-ir:non-unsafe-standard-llvm" },
+    { "module": "Prim.Machine", "name": "i32-to-f32", "reason": "IEEE-754 float conversion (non-unsafe standard LLVM sitofp)", "audit_rule": "ieee754-float-ir:non-unsafe-standard-llvm" },
+    { "module": "Prim.Machine", "name": "i32-to-f64", "reason": "IEEE-754 float conversion (non-unsafe standard LLVM sitofp)", "audit_rule": "ieee754-float-ir:non-unsafe-standard-llvm" },
+    { "module": "Prim.Machine", "name": "i64-to-f32", "reason": "IEEE-754 float conversion (non-unsafe standard LLVM sitofp)", "audit_rule": "ieee754-float-ir:non-unsafe-standard-llvm" },
+    { "module": "Prim.Machine", "name": "i64-to-f64", "reason": "IEEE-754 float conversion (non-unsafe standard LLVM sitofp)", "audit_rule": "ieee754-float-ir:non-unsafe-standard-llvm" },
+    { "module": "Prim.Machine", "name": "u8-to-f32", "reason": "IEEE-754 float conversion (non-unsafe standard LLVM uitofp)", "audit_rule": "ieee754-float-ir:non-unsafe-standard-llvm" },
+    { "module": "Prim.Machine", "name": "u8-to-f64", "reason": "IEEE-754 float conversion (non-unsafe standard LLVM uitofp)", "audit_rule": "ieee754-float-ir:non-unsafe-standard-llvm" },
+    { "module": "Prim.Machine", "name": "u16-to-f32", "reason": "IEEE-754 float conversion (non-unsafe standard LLVM uitofp)", "audit_rule": "ieee754-float-ir:non-unsafe-standard-llvm" },
+    { "module": "Prim.Machine", "name": "u16-to-f64", "reason": "IEEE-754 float conversion (non-unsafe standard LLVM uitofp)", "audit_rule": "ieee754-float-ir:non-unsafe-standard-llvm" },
+    { "module": "Prim.Machine", "name": "u32-to-f32", "reason": "IEEE-754 float conversion (non-unsafe standard LLVM uitofp)", "audit_rule": "ieee754-float-ir:non-unsafe-standard-llvm" },
+    { "module": "Prim.Machine", "name": "u32-to-f64", "reason": "IEEE-754 float conversion (non-unsafe standard LLVM uitofp)", "audit_rule": "ieee754-float-ir:non-unsafe-standard-llvm" },
+    { "module": "Prim.Machine", "name": "u64-to-f32", "reason": "IEEE-754 float conversion (non-unsafe standard LLVM uitofp)", "audit_rule": "ieee754-float-ir:non-unsafe-standard-llvm" },
+    { "module": "Prim.Machine", "name": "u64-to-f64", "reason": "IEEE-754 float conversion (non-unsafe standard LLVM uitofp)", "audit_rule": "ieee754-float-ir:non-unsafe-standard-llvm" },
+    { "module": "Prim.Machine", "name": "f32-to-f64", "reason": "IEEE-754 float extension (non-unsafe standard LLVM fpext)", "audit_rule": "ieee754-float-ir:non-unsafe-standard-llvm" },
+    { "module": "Prim.Machine", "name": "f64-to-f32", "reason": "IEEE-754 float truncation (non-unsafe standard LLVM fptrunc)", "audit_rule": "ieee754-float-ir:non-unsafe-standard-llvm" },
+    { "module": "Prim.Machine", "name": "saturating-f64-to-i8", "reason": "IEEE-754 saturating float-to-int conversion (non-unsafe standard LLVM)", "audit_rule": "ieee754-float-ir:non-unsafe-standard-llvm" },
+    { "module": "Prim.Machine", "name": "saturating-f64-to-i16", "reason": "IEEE-754 saturating float-to-int conversion (non-unsafe standard LLVM)", "audit_rule": "ieee754-float-ir:non-unsafe-standard-llvm" },
+    { "module": "Prim.Machine", "name": "saturating-f64-to-i32", "reason": "IEEE-754 saturating float-to-int conversion (non-unsafe standard LLVM)", "audit_rule": "ieee754-float-ir:non-unsafe-standard-llvm" },
+    { "module": "Prim.Machine", "name": "saturating-f64-to-i64", "reason": "IEEE-754 saturating float-to-int conversion (non-unsafe standard LLVM)", "audit_rule": "ieee754-float-ir:non-unsafe-standard-llvm" },
+    { "module": "Prim.Machine", "name": "saturating-f64-to-u8", "reason": "IEEE-754 saturating float-to-uint conversion (non-unsafe standard LLVM)", "audit_rule": "ieee754-float-ir:non-unsafe-standard-llvm" },
+    { "module": "Prim.Machine", "name": "saturating-f64-to-u16", "reason": "IEEE-754 saturating float-to-uint conversion (non-unsafe standard LLVM)", "audit_rule": "ieee754-float-ir:non-unsafe-standard-llvm" },
+    { "module": "Prim.Machine", "name": "saturating-f64-to-u32", "reason": "IEEE-754 saturating float-to-uint conversion (non-unsafe standard LLVM)", "audit_rule": "ieee754-float-ir:non-unsafe-standard-llvm" },
+    { "module": "Prim.Machine", "name": "saturating-f64-to-u64", "reason": "IEEE-754 saturating float-to-uint conversion (non-unsafe standard LLVM)", "audit_rule": "ieee754-float-ir:non-unsafe-standard-llvm" },
+    { "module": "Data.Machine", "name": "add-f32", "reason": "IEEE-754 float arithmetic (non-unsafe standard LLVM fadd)", "audit_rule": "ieee754-float-ir:non-unsafe-standard-llvm" },
+    { "module": "Data.Machine", "name": "sub-f32", "reason": "IEEE-754 float arithmetic (non-unsafe standard LLVM fsub)", "audit_rule": "ieee754-float-ir:non-unsafe-standard-llvm" },
+    { "module": "Data.Machine", "name": "mul-f32", "reason": "IEEE-754 float arithmetic (non-unsafe standard LLVM fmul)", "audit_rule": "ieee754-float-ir:non-unsafe-standard-llvm" },
+    { "module": "Data.Machine", "name": "div-f32", "reason": "IEEE-754 float arithmetic (non-unsafe standard LLVM fdiv)", "audit_rule": "ieee754-float-ir:non-unsafe-standard-llvm" },
+    { "module": "Data.Machine", "name": "sqrt-f32", "reason": "IEEE-754 float square root (non-unsafe standard LLVM intrinsic)", "audit_rule": "ieee754-float-ir:non-unsafe-standard-llvm" },
+    { "module": "Data.Machine", "name": "floor-f32", "reason": "IEEE-754 float rounding (non-unsafe standard LLVM intrinsic)", "audit_rule": "ieee754-float-ir:non-unsafe-standard-llvm" },
+    { "module": "Data.Machine", "name": "ceil-f32", "reason": "IEEE-754 float rounding (non-unsafe standard LLVM intrinsic)", "audit_rule": "ieee754-float-ir:non-unsafe-standard-llvm" },
+    { "module": "Data.Machine", "name": "trunc-f32", "reason": "IEEE-754 float rounding (non-unsafe standard LLVM intrinsic)", "audit_rule": "ieee754-float-ir:non-unsafe-standard-llvm" },
+    { "module": "Data.Machine", "name": "round-f32", "reason": "IEEE-754 float rounding (non-unsafe standard LLVM intrinsic)", "audit_rule": "ieee754-float-ir:non-unsafe-standard-llvm" },
+    { "module": "Data.Machine", "name": "round-to-even-f32", "reason": "IEEE-754 float rounding (non-unsafe standard LLVM intrinsic)", "audit_rule": "ieee754-float-ir:non-unsafe-standard-llvm" },
+    { "module": "Data.Machine", "name": "add-f64", "reason": "IEEE-754 float arithmetic (non-unsafe standard LLVM fadd)", "audit_rule": "ieee754-float-ir:non-unsafe-standard-llvm" },
+    { "module": "Data.Machine", "name": "sub-f64", "reason": "IEEE-754 float arithmetic (non-unsafe standard LLVM fsub)", "audit_rule": "ieee754-float-ir:non-unsafe-standard-llvm" },
+    { "module": "Data.Machine", "name": "mul-f64", "reason": "IEEE-754 float arithmetic (non-unsafe standard LLVM fmul)", "audit_rule": "ieee754-float-ir:non-unsafe-standard-llvm" },
+    { "module": "Data.Machine", "name": "div-f64", "reason": "IEEE-754 float arithmetic (non-unsafe standard LLVM fdiv)", "audit_rule": "ieee754-float-ir:non-unsafe-standard-llvm" },
+    { "module": "Data.Machine", "name": "sqrt-f64", "reason": "IEEE-754 float square root (non-unsafe standard LLVM intrinsic)", "audit_rule": "ieee754-float-ir:non-unsafe-standard-llvm" },
+    { "module": "Data.Machine", "name": "floor-f64", "reason": "IEEE-754 float rounding (non-unsafe standard LLVM intrinsic)", "audit_rule": "ieee754-float-ir:non-unsafe-standard-llvm" },
+    { "module": "Data.Machine", "name": "ceil-f64", "reason": "IEEE-754 float rounding (non-unsafe standard LLVM intrinsic)", "audit_rule": "ieee754-float-ir:non-unsafe-standard-llvm" },
+    { "module": "Data.Machine", "name": "trunc-f64", "reason": "IEEE-754 float rounding (non-unsafe standard LLVM intrinsic)", "audit_rule": "ieee754-float-ir:non-unsafe-standard-llvm" },
+    { "module": "Data.Machine", "name": "round-f64", "reason": "IEEE-754 float rounding (non-unsafe standard LLVM intrinsic)", "audit_rule": "ieee754-float-ir:non-unsafe-standard-llvm" },
+    { "module": "Data.Machine", "name": "round-to-even-f64", "reason": "IEEE-754 float rounding (non-unsafe standard LLVM intrinsic)", "audit_rule": "ieee754-float-ir:non-unsafe-standard-llvm" },
+    { "module": "Data.Wide", "name": "i128-to-f32", "reason": "IEEE-754 128-bit float conversion (non-unsafe standard LLVM sitofp)", "audit_rule": "ieee754-float-ir:non-unsafe-standard-llvm" },
+    { "module": "Data.Wide", "name": "i128-to-f64", "reason": "IEEE-754 128-bit float conversion (non-unsafe standard LLVM sitofp)", "audit_rule": "ieee754-float-ir:non-unsafe-standard-llvm" },
+    { "module": "Data.Wide", "name": "u128-to-f32", "reason": "IEEE-754 128-bit float conversion (non-unsafe standard LLVM uitofp)", "audit_rule": "ieee754-float-ir:non-unsafe-standard-llvm" },
+    { "module": "Data.Wide", "name": "u128-to-f64", "reason": "IEEE-754 128-bit float conversion (non-unsafe standard LLVM uitofp)", "audit_rule": "ieee754-float-ir:non-unsafe-standard-llvm" },
+    { "module": "Data.Wide", "name": "saturating-f64-to-i128", "reason": "IEEE-754 128-bit saturating float-to-int conversion (non-unsafe standard LLVM)", "audit_rule": "ieee754-float-ir:non-unsafe-standard-llvm" },
+    { "module": "Data.Wide", "name": "saturating-f64-to-u128", "reason": "IEEE-754 128-bit saturating float-to-uint conversion (non-unsafe standard LLVM)", "audit_rule": "ieee754-float-ir:non-unsafe-standard-llvm" }
   ]
 }
