@@ -120,6 +120,10 @@ pub const EMBEDDED_SOURCES: &[(&str, &str)] = &[
         "Data/Bytes.cinch",
         include_str!("../prelude/Data/Bytes.cinch"),
     ),
+    (
+        "Data/BytesBuilder.cinch",
+        include_str!("../prelude/Data/BytesBuilder.cinch"),
+    ),
     ("Data/Map.cinch", include_str!("../prelude/Data/Map.cinch")),
     (
         "Prim/Wide.cinch",

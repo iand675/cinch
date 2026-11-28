@@ -187,10 +187,35 @@ module Text.Builder where
       Some written -> written
       None -> builder-fill 0 b
 
-  -- The flattened string: flatten once, then decode the UTF-8. A builder
-  -- built through the string, line, nat and int surface is always valid UTF-8;
-  -- a raw byte chunk that is not yields the empty string (see the header).
+  -- Reverse a pure-text builder spine so `StringBuilder` can emit pieces in
+  -- append order with zero `string-to-bytes` copies and zero UTF-8 rescan.
+  data TextPiece where
+    TPStr :: String -> TextPiece
+    TPLine :: String -> TextPiece
+
+  builder-collect-text :: Builder -> List TextPiece -> Option (List TextPiece)
+  builder-collect-text b acc = case b of
+    BEnd -> Some acc
+    BString s rest -> builder-collect-text rest (Cons (TPStr s) acc)
+    BLine s rest -> builder-collect-text rest (Cons (TPLine s) acc)
+    BBytes _ _ -> None
+
+  builder-emit-text :: List TextPiece -> StringBuilder %1 -> StringBuilder
+  builder-emit-text ps sb = case ps of
+    Nil -> sb
+    Cons p rest -> case p of
+      TPStr s -> builder-emit-text rest (sb-push-str sb s)
+      TPLine s -> builder-emit-text rest (sb-push-line sb s)
+
+  -- The flattened string: pure-text builders emit straight into a pre-sized
+  -- linear `StringBuilder` (zero `string-to-bytes` copies, zero UTF-8 rescan);
+  -- builders with raw `BBytes` chunks fall back to full UTF-8 validation.
   builder-run :: Builder -> String
-  builder-run b = case string-from-bytes (builder-bytes b) of
-    Some s -> s
-    None -> empty-string
+  builder-run b = case builder-collect-text b Nil of
+    Some pieces ->
+      let size = builder-size b in
+      let init = if size <= 9223372036854775807 then sb-with-capacity (nat-to-i64 size) else sb-with-capacity 64 in
+      sb-finish (builder-emit-text pieces init)
+    None -> case string-from-bytes (builder-bytes b) of
+      Some s -> s
+      None -> empty-string

@@ -33,7 +33,8 @@ module Data.String where
   import Data.Option
   import Data.List
   import Data.Bytes
-  import Prim.Machine (wrapping-add-i64, wrapping-sub-i64, ge-i64, lt-i64, bit-and-u8, ne-u8, eq-u64, bit-and-u64, bit-or-u64, bit-not-u64, wrapping-shl-u64, count-ones-u64, count-ones-u32, u32-to-i64)
+  import Data.BytesBuilder
+  import Prim.Machine (wrapping-add-i64, wrapping-sub-i64, ge-i64, lt-i64, bit-and-u8, ne-u8, eq-u64, bit-and-u64, bit-or-u64, bit-not-u64, wrapping-shl-u64, count-ones-u64, count-ones-u32, u32-to-i64, wrapping-i64-to-u8)
   import Prim.Wide
   import Data.Char
   import Data.Hash
@@ -41,6 +42,15 @@ module Data.String where
   import Algebra.Monoid
 
   export String, compare-bytes-from, copy-bytes-into, empty-string, pack, string-byte-index-from, string-byte-length, string-char-at, string-char-at-from, string-clone, string-compare, string-concat, string-concat-all, string-from-bytes, string-join, string-length, string-length-from, string-repeat, string-slice, string-to-bytes, string-utf8-first, string-utf8-last, unpack, utf8-at, utf8-char, utf8-cont, utf8-encode-into, utf8-encode-width, utf8-lead-payload, utf8-min, utf8-valid-from, utf8-width
+  export StringBuilder, StringSink
+  export sb-new, sb-with-capacity, sb-with-headroom, sb-len, sb-is-empty, sb-reserve, sb-clear
+  export sb-push-str, sb-push-line, sb-push-strs, sb-push-line-strs, sb-push-char, sb-push-ascii
+  export sb-push-i64, sb-push-u64, sb-push-hex-u64, sb-push-repeat-ascii, sb-prepend-str, sb-push-builder
+  export sb-finish, sb-finish-bytes, sb-flush-span, with-string-builder
+  export sb-sink-new, sb-sink-span-new, sb-sink-flush, sb-sink-finish
+  export sb-sink-push-str, sb-sink-push-line, sb-sink-push-strs, sb-sink-push-line-strs
+  export sb-sink-push-char, sb-sink-push-ascii, sb-sink-push-i64, sb-sink-push-u64, sb-sink-push-hex-u64
+  export with-string-sink, with-string-span-sink
 
 
   -- ---------------------------------------------------------------------------
@@ -587,3 +597,178 @@ module Data.String where
       let next = string-count-add at 1 in
       string-count-tail raw next end next-total
     else total
+
+  -- ---------------------------------------------------------------------------
+  -- Sealed `%1`-linear `StringBuilder` and streaming `StringSink`.
+  --
+  -- Defined inside `Data.String` so `StrBuf` and `string-bytes-raw` remain
+  -- strictly module-private: every push preserves UTF-8 by construction, so
+  -- `sb-push-str` reads `String` backings zero-copy and `sb-finish` wraps the
+  -- finished `Bytes` in `StrBuf` with zero UTF-8 re-validation and zero extra
+  -- full-buffer copy.
+  -- ---------------------------------------------------------------------------
+
+  data StringBuilder where
+    MkStringBuilder :: BytesBuilder -> StringBuilder
+
+  data StringSink r where
+    MkStringSink :: BytesSink r -> StringSink r
+
+  sb-new :: Unit -> StringBuilder
+  sb-new _ = MkStringBuilder (bb-new ())
+
+  sb-with-capacity :: I64 -> StringBuilder
+  sb-with-capacity cap = MkStringBuilder (bb-with-capacity cap)
+
+  sb-with-headroom :: I64 -> I64 -> StringBuilder
+  sb-with-headroom front back = MkStringBuilder (bb-with-headroom front back)
+
+  sb-len :: StringBuilder %1 -> (I64, StringBuilder)
+  sb-len sb = case sb of
+    MkStringBuilder bb -> case bb-len bb of
+      (n, bb1) -> (n, MkStringBuilder bb1)
+
+  sb-is-empty :: StringBuilder %1 -> (Bool, StringBuilder)
+  sb-is-empty sb = case sb of
+    MkStringBuilder bb -> case bb-is-empty bb of
+      (e, bb1) -> (e, MkStringBuilder bb1)
+
+  sb-reserve :: StringBuilder %1 -> I64 -> StringBuilder
+  sb-reserve sb extra = case sb of
+    MkStringBuilder bb -> MkStringBuilder (bb-reserve bb extra)
+
+  sb-clear :: StringBuilder %1 -> StringBuilder
+  sb-clear sb = case sb of
+    MkStringBuilder bb -> MkStringBuilder (bb-clear bb)
+
+  sb-push-str :: StringBuilder %1 -> String -> StringBuilder
+  sb-push-str sb s = case sb of
+    MkStringBuilder bb -> MkStringBuilder (bb-push-bytes bb (string-bytes-raw s))
+
+  sb-push-line :: StringBuilder %1 -> String -> StringBuilder
+  sb-push-line sb s = case sb of
+    MkStringBuilder bb ->
+      let bb1 = bb-push-bytes bb (string-bytes-raw s) in
+      MkStringBuilder (bb-push-u8 bb1 10)
+
+  sb-push-strs :: StringBuilder %1 -> List String -> StringBuilder
+  sb-push-strs sb xs = case xs of
+    Nil -> sb
+    Cons s rest -> sb-push-strs (sb-push-str sb s) rest
+
+  sb-push-line-strs :: StringBuilder %1 -> List String -> StringBuilder
+  sb-push-line-strs sb xs = case sb-push-strs sb xs of
+    MkStringBuilder bb -> MkStringBuilder (bb-push-u8 bb 10)
+
+  sb-push-char :: StringBuilder %1 -> Char -> StringBuilder
+  sb-push-char sb c = case sb of
+    MkStringBuilder bb -> MkStringBuilder (bb-push-utf8-char bb c)
+
+  sb-push-ascii :: StringBuilder %1 -> InRange 0 127 Nat -> StringBuilder
+  sb-push-ascii sb b = case sb of
+    MkStringBuilder bb -> MkStringBuilder (bb-push-u8 bb (wrapping-i64-to-u8 (nat-to-i64 b)))
+
+  sb-push-repeat-ascii :: StringBuilder %1 -> InRange 0 127 Nat -> I64 -> StringBuilder
+  sb-push-repeat-ascii sb b count = case sb of
+    MkStringBuilder bb -> MkStringBuilder (bb-push-repeat bb (wrapping-i64-to-u8 (nat-to-i64 b)) count)
+
+  sb-push-i64 :: StringBuilder %1 -> I64 -> StringBuilder
+  sb-push-i64 sb x = case sb of
+    MkStringBuilder bb -> MkStringBuilder (bb-push-i64-dec bb x)
+
+  sb-push-u64 :: StringBuilder %1 -> U64 -> StringBuilder
+  sb-push-u64 sb x = case sb of
+    MkStringBuilder bb -> MkStringBuilder (bb-push-u64-dec bb x)
+
+  sb-push-hex-u64 :: StringBuilder %1 -> U64 -> StringBuilder
+  sb-push-hex-u64 sb x = case sb of
+    MkStringBuilder bb -> MkStringBuilder (bb-push-hex-u64 bb x)
+
+  sb-prepend-str :: StringBuilder %1 -> String -> StringBuilder
+  sb-prepend-str sb s = case sb of
+    MkStringBuilder bb -> MkStringBuilder (bb-prepend-bytes bb (string-bytes-raw s))
+
+  sb-push-builder :: StringBuilder %1 -> StringBuilder %1 -> StringBuilder
+  sb-push-builder dst src = case dst of
+    MkStringBuilder bbd -> case src of
+      MkStringBuilder bbs -> MkStringBuilder (bb-push-builder bbd bbs)
+
+  -- UTF-8 validity is maintained by every `StringBuilder` operation, so
+  -- finishing transfers the `Bytes` directly into `StrBuf` without rescanning.
+  sb-finish :: StringBuilder %1 -> String
+  sb-finish sb = case sb of
+    MkStringBuilder bb -> StrBuf (bb-finish bb)
+
+  sb-finish-bytes :: StringBuilder %1 -> Bytes
+  sb-finish-bytes sb = case sb of
+    MkStringBuilder bb -> bb-finish bb
+
+  sb-flush-span :: forall (e :: Row). StringBuilder %1 -> (Bytes -> I64 -> I64 ->{|e} Unit) ->{|e} StringBuilder
+  sb-flush-span sb emit = case sb of
+    MkStringBuilder bb -> MkStringBuilder (bb-flush-span bb emit)
+
+  with-string-builder :: I64 -> (StringBuilder %1 -> StringBuilder) -> String
+  with-string-builder cap f = sb-finish (f (sb-with-capacity cap))
+
+  -- Streaming linear `StringSink` (chunks flush directly to callback/handle).
+
+  sb-sink-new :: forall r. I64 -> (Bytes ->{IO r} Unit) -> StringSink r
+  sb-sink-new chunk emit = MkStringSink (bb-sink-new chunk emit)
+
+  sb-sink-span-new :: forall r. I64 -> (Bytes -> I64 -> I64 ->{IO r} Unit) -> StringSink r
+  sb-sink-span-new chunk emit = MkStringSink (bb-sink-span-new chunk emit)
+
+  sb-sink-flush :: forall r. StringSink r %1 ->{IO r} StringSink r
+  sb-sink-flush sink = case sink of
+    MkStringSink bs -> MkStringSink (bb-sink-flush bs)
+
+  sb-sink-finish :: forall r. StringSink r %1 ->{IO r} Unit
+  sb-sink-finish sink = case sink of
+    MkStringSink bs -> bb-sink-finish bs
+
+  sb-sink-push-str :: forall r. StringSink r %1 -> String ->{IO r} StringSink r
+  sb-sink-push-str sink s = case sink of
+    MkStringSink bs -> MkStringSink (bb-sink-push-bytes bs (string-bytes-raw s))
+
+  sb-sink-push-line :: forall r. StringSink r %1 -> String ->{IO r} StringSink r
+  sb-sink-push-line sink s = case sink of
+    MkStringSink bs ->
+      let bs1 = bb-sink-push-bytes bs (string-bytes-raw s) in
+      MkStringSink (bb-sink-push-u8 bs1 10)
+
+  sb-sink-push-strs :: forall r. StringSink r %1 -> List String ->{IO r} StringSink r
+  sb-sink-push-strs sink xs = case xs of
+    Nil -> sink
+    Cons s rest -> sb-sink-push-strs (sb-sink-push-str sink s) rest
+
+  sb-sink-push-line-strs :: forall r. StringSink r %1 -> List String ->{IO r} StringSink r
+  sb-sink-push-line-strs sink xs = case sb-sink-push-strs sink xs of
+    MkStringSink bs -> MkStringSink (bb-sink-push-u8 bs 10)
+
+  sb-sink-push-char :: forall r. StringSink r %1 -> Char ->{IO r} StringSink r
+  sb-sink-push-char sink c = case sink of
+    MkStringSink bs -> MkStringSink (bb-sink-push-utf8-char bs c)
+
+  sb-sink-push-ascii :: forall r. StringSink r %1 -> InRange 0 127 Nat ->{IO r} StringSink r
+  sb-sink-push-ascii sink b = case sink of
+    MkStringSink bs -> MkStringSink (bb-sink-push-u8 bs (wrapping-i64-to-u8 (nat-to-i64 b)))
+
+  sb-sink-push-i64 :: forall r. StringSink r %1 -> I64 ->{IO r} StringSink r
+  sb-sink-push-i64 sink x = case sink of
+    MkStringSink bs -> MkStringSink (bb-sink-push-i64-dec bs x)
+
+  sb-sink-push-u64 :: forall r. StringSink r %1 -> U64 ->{IO r} StringSink r
+  sb-sink-push-u64 sink x = case sink of
+    MkStringSink bs -> MkStringSink (bb-sink-push-u64-dec bs x)
+
+  sb-sink-push-hex-u64 :: forall r. StringSink r %1 -> U64 ->{IO r} StringSink r
+  sb-sink-push-hex-u64 sink x = case sink of
+    MkStringSink bs -> MkStringSink (bb-sink-push-hex-u64 bs x)
+
+  with-string-sink :: forall r. I64 -> (Bytes ->{IO r} Unit) -> (StringSink r %1 ->{IO r} StringSink r) ->{IO r} Unit
+  with-string-sink chunk emit body =
+    sb-sink-finish (body (sb-sink-new chunk emit))
+
+  with-string-span-sink :: forall r. I64 -> (Bytes -> I64 -> I64 ->{IO r} Unit) -> (StringSink r %1 ->{IO r} StringSink r) ->{IO r} Unit
+  with-string-span-sink chunk emit body =
+    sb-sink-finish (body (sb-sink-span-new chunk emit))

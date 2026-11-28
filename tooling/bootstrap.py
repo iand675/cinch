@@ -29,7 +29,7 @@ ROOT = Path(__file__).resolve().parents[1]
 # beside an existing one without overwriting its stages.
 BUILD = Path(os.environ["CINCH_BOOTSTRAP_BUILD"]).resolve() if os.environ.get("CINCH_BOOTSTRAP_BUILD") else ROOT / "build" / "bootstrap"
 LIBRARY_ARTIFACT = None
-TOOLKIT = ("Lex", "Scan", "Parse", "Json", "Builder")
+TOOLKIT = ("Lex", "Scan", "Parse", "Json", "Builder", "StringBuilder")
 # Prelude source modules the compiler itself compiles, keyed by the name the
 # bundle gives them. `Data.Array` is not in the embedded base package, and
 # `parMap` lowers through its two conversions (`Cinch.Infer`'s

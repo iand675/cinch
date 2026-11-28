@@ -1,0 +1,178 @@
+-- | High-level linear `StringBuilder`, composable linear-CPS `StringDoc`, and
+-- handle/file-descriptor streaming `StringSink` / `BytesSink` adapters.
+--
+-- Builds on the sealed `StringBuilder` / `StringSink` primitives in `Data.String`
+-- (and `Data.BytesBuilder`), adding:
+--   * Zero-allocation `sb-push-nat` / `sb-push-int` (fast `I64` path directly
+--     into the linear buffer, falling back to `Text.Show` only for bignums).
+--   * Composable `StringDoc` (`Semigroup`/`Monoid`) for arbitrary interleaving
+--     of constants, variables, loops, and recursive pretty-printers.
+--   * Zero-copy OS file-descriptor and file-path streaming sinks
+--     (`with-string-sink-fd`, `with-string-sink-file`, `with-bytes-sink-fd`,
+--     `with-bytes-sink-file`) that flush directly from the staging buffer via
+--     `Prim.Sys.sys-write` in bounded chunks without building the full output
+--     in memory first.
+module Text.StringBuilder where
+
+  import Algebra.Arithmetic
+  import Algebra.Semigroup
+  import Algebra.Monoid
+  import Data.Bool
+  import Data.Bytes
+  import Data.BytesBuilder
+  import Data.Char
+  import Data.Int
+  import Data.List
+  import Data.Nat
+  import Data.Option
+  import Data.Result
+  import Data.String
+  import Prim.Machine (gt-i64, le-i64, wrapping-add-i64, wrapping-sub-i64)
+  import Prim.Sys (SysError, sys-create, sys-write, sys-close)
+  import Text.Show (nat-to-string, int-to-string)
+
+  export StringBuilder, StringSink, StringDoc
+  export sb-new, sb-with-capacity, sb-with-headroom, sb-len, sb-is-empty, sb-reserve, sb-clear
+  export sb-push-str, sb-push-line, sb-push-strs, sb-push-line-strs, sb-push-char, sb-push-ascii
+  export sb-push-i64, sb-push-u64, sb-push-hex-u64, sb-push-repeat-ascii, sb-prepend-str, sb-push-builder
+  export sb-push-nat, sb-push-int
+  export sb-finish, sb-finish-bytes, sb-flush-span, with-string-builder
+  export sb-sink-new, sb-sink-span-new, sb-sink-flush, sb-sink-finish
+  export sb-sink-push-str, sb-sink-push-line, sb-sink-push-strs, sb-sink-push-line-strs
+  export sb-sink-push-char, sb-sink-push-ascii, sb-sink-push-i64, sb-sink-push-u64, sb-sink-push-hex-u64
+  export sb-sink-push-nat, sb-sink-push-int
+  export with-string-sink, with-string-span-sink
+  export doc-empty, doc-str, doc-line, doc-strs, doc-char, doc-i64, doc-nat, doc-int
+  export doc-join, doc-run, doc-run-with-capacity
+  export fd-write-all-span, with-bytes-sink-fd, with-string-sink-fd
+  export with-bytes-sink-file, with-string-sink-file
+
+  -- -----------------------------------------------------------------
+  -- Zero-alloc immediate `Nat` / `Int` formatting (bignum fallback)
+  -- -----------------------------------------------------------------
+
+  sb-push-nat :: StringBuilder %1 -> Nat -> StringBuilder
+  sb-push-nat sb n =
+    if n <= 9223372036854775807 then sb-push-i64 sb (nat-to-i64 n)
+    else sb-push-str sb (nat-to-string n)
+
+  sb-push-int :: StringBuilder %1 -> Int -> StringBuilder
+  sb-push-int sb x =
+    if x >= (0 - 9223372036854775807) && x <= 9223372036854775807 then
+      sb-push-i64 sb (int-to-i64 x)
+    else sb-push-str sb (int-to-string x)
+
+  sb-sink-push-nat :: forall r. StringSink r %1 -> Nat ->{IO r} StringSink r
+  sb-sink-push-nat sink n =
+    if n <= 9223372036854775807 then sb-sink-push-i64 sink (nat-to-i64 n)
+    else sb-sink-push-str sink (nat-to-string n)
+
+  sb-sink-push-int :: forall r. StringSink r %1 -> Int ->{IO r} StringSink r
+  sb-sink-push-int sink x =
+    if x >= (0 - 9223372036854775807) && x <= 9223372036854775807 then
+      sb-sink-push-i64 sink (int-to-i64 x)
+    else sb-sink-push-str sink (int-to-string x)
+
+  -- -----------------------------------------------------------------
+  -- Composable linear-CPS `StringDoc` (`Semigroup`/`Monoid`)
+  -- -----------------------------------------------------------------
+
+  data StringDoc where
+    MkStringDoc :: (StringBuilder %1 -> StringBuilder) -> StringDoc
+
+  doc-empty :: StringDoc
+  doc-empty = MkStringDoc (\sb -> sb)
+
+  doc-str :: String -> StringDoc
+  doc-str s = MkStringDoc (\sb -> sb-push-str sb s)
+
+  doc-line :: String -> StringDoc
+  doc-line s = MkStringDoc (\sb -> sb-push-line sb s)
+
+  doc-strs :: List String -> StringDoc
+  doc-strs xs = MkStringDoc (\sb -> sb-push-strs sb xs)
+
+  doc-char :: Char -> StringDoc
+  doc-char c = MkStringDoc (\sb -> sb-push-char sb c)
+
+  doc-i64 :: I64 -> StringDoc
+  doc-i64 x = MkStringDoc (\sb -> sb-push-i64 sb x)
+
+  doc-nat :: Nat -> StringDoc
+  doc-nat n = MkStringDoc (\sb -> sb-push-nat sb n)
+
+  doc-int :: Int -> StringDoc
+  doc-int x = MkStringDoc (\sb -> sb-push-int sb x)
+
+  doc-join-loop :: String -> List StringDoc -> StringBuilder %1 -> StringBuilder
+  doc-join-loop sep docs sb = case docs of
+    Nil -> sb
+    Cons d rest ->
+      let sb1 = case d of MkStringDoc f -> f sb in
+      case rest of
+        Nil -> sb1
+        Cons _ _ -> doc-join-loop sep rest (sb-push-str sb1 sep)
+
+  doc-join :: String -> List StringDoc -> StringDoc
+  doc-join sep docs = MkStringDoc (\sb -> doc-join-loop sep docs sb)
+
+  doc-run-with-capacity :: I64 -> StringDoc -> String
+  doc-run-with-capacity cap doc = case doc of
+    MkStringDoc f -> with-string-builder cap f
+
+  doc-run :: StringDoc -> String
+  doc-run doc = doc-run-with-capacity 64 doc
+
+  implicit instance Semigroup_StringDoc :: Semigroup StringDoc where
+    (<>) a b = case (a, b) of
+      (MkStringDoc fa, MkStringDoc fb) -> MkStringDoc (\sb -> fb (fa sb))
+
+  implicit instance Monoid_StringDoc :: Monoid StringDoc where
+    mempty = doc-empty
+
+  -- -----------------------------------------------------------------
+  -- Zero-copy OS file-descriptor & file streaming sinks
+  -- -----------------------------------------------------------------
+
+  -- Write `count` bytes from `buf` starting at `off` directly to OS `fd`,
+  -- looping cleanly over short writes. Zero heap copy of the staging buffer.
+  fd-write-all-span :: forall r. using (io :: Io r) => I64 -> Bytes -> I64 -> I64 ->{IO r} Result SysError Unit
+  fd-write-all-span fd buf off rem =
+    if le-i64 rem 0 then Ok ()
+    else case sys-write fd buf off rem of
+      Err e -> Err e
+      Ok wrote ->
+        if le-i64 wrote 0 then Ok ()
+        else fd-write-all-span fd buf (wrapping-add-i64 off wrote) (wrapping-sub-i64 rem wrote)
+
+  -- Stream a linear `BytesSink` directly to an open OS file descriptor in
+  -- bounded `chunk-size` writes (reusing one staging buffer).
+  with-bytes-sink-fd :: forall r. using (io :: Io r) => I64 -> I64 -> (BytesSink r %1 ->{IO r} BytesSink r) ->{IO r} Unit
+  with-bytes-sink-fd fd chunk-size body =
+    with-bytes-span-sink chunk-size (\buf off n -> case fd-write-all-span fd buf off n of Ok _ -> (); Err _ -> ()) body
+
+  -- Stream a linear `StringSink` directly to an open OS file descriptor in
+  -- bounded `chunk-size` writes (reusing one staging buffer).
+  with-string-sink-fd :: forall r. using (io :: Io r) => I64 -> I64 -> (StringSink r %1 ->{IO r} StringSink r) ->{IO r} Unit
+  with-string-sink-fd fd chunk-size body =
+    with-string-span-sink chunk-size (\buf off n -> case fd-write-all-span fd buf off n of Ok _ -> (); Err _ -> ()) body
+
+  -- Create/truncate `path`, stream a linear `BytesSink` directly to the OS fd
+  -- in `chunk-size` chunks without building the output in memory, and close it.
+  with-bytes-sink-file :: forall r. using (io :: Io r) => String -> I64 -> (BytesSink r %1 ->{IO r} BytesSink r) ->{IO r} Result SysError Unit
+  with-bytes-sink-file path chunk-size body =
+    case sys-create path of
+      Err e -> Err e
+      Ok fd ->
+        let _ = with-bytes-sink-fd fd chunk-size body in
+        sys-close fd
+
+  -- Create/truncate `path`, stream a linear `StringSink` directly to the OS fd
+  -- in `chunk-size` chunks without building the output in memory, and close it.
+  with-string-sink-file :: forall r. using (io :: Io r) => String -> I64 -> (StringSink r %1 ->{IO r} StringSink r) ->{IO r} Result SysError Unit
+  with-string-sink-file path chunk-size body =
+    case sys-create path of
+      Err e -> Err e
+      Ok fd ->
+        let _ = with-string-sink-fd fd chunk-size body in
+        sys-close fd

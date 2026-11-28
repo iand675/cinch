@@ -95,6 +95,11 @@
       "embedded": true
     },
     {
+      "name": "Data.BytesBuilder",
+      "path": "Data/BytesBuilder.cinch",
+      "embedded": true
+    },
+    {
       "name": "Data.Map",
       "path": "Data/Map.cinch",
       "embedded": true
@@ -391,6 +396,7 @@
     "Data.Bool",
     "Data.Machine",
     "Data.Bytes",
+    "Data.BytesBuilder",
     "Data.Map",
     "Prim.Wide",
     "Data.String",
