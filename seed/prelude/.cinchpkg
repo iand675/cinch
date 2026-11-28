@@ -1663,6 +1663,18 @@
     {
       "name": "Stream.Log.Broker",
       "path": "Stream/Log/Broker.cinch"
+    },
+    {
+      "name": "Consensus.Vsr.Protocol",
+      "path": "Consensus/Vsr/Protocol.cinch"
+    },
+    {
+      "name": "Consensus.Vsr.Replica",
+      "path": "Consensus/Vsr/Replica.cinch"
+    },
+    {
+      "name": "Consensus.Vsr.Spec",
+      "path": "Consensus/Vsr/Spec.cinch"
     }
   ],
   "order": [
@@ -2080,6 +2092,9 @@
     "Net.Http.Server",
     "Net.Http.Compat",
     "Stream.Log.Partition",
-    "Stream.Log.Broker"
+    "Stream.Log.Broker",
+    "Consensus.Vsr.Protocol",
+    "Consensus.Vsr.Replica",
+    "Consensus.Vsr.Spec"
   ]
 }
