@@ -1607,6 +1607,18 @@
     {
       "name": "Net.Http.Grpc",
       "path": "Net/Http/Grpc.cinch"
+    },
+    {
+      "name": "Store.Kv.Engine",
+      "path": "Store/Kv/Engine.cinch"
+    },
+    {
+      "name": "Store.Kv.Server",
+      "path": "Store/Kv/Server.cinch"
+    },
+    {
+      "name": "Store.Kv.Spec",
+      "path": "Store/Kv/Spec.cinch"
     }
   ],
   "order": [
@@ -2010,6 +2022,9 @@
     "Net.Http.Proxy.Maglev",
     "Net.Http.Proxy.Pool",
     "Net.Http.Proxy.Forward",
-    "Net.Http.Grpc"
+    "Net.Http.Grpc",
+    "Store.Kv.Engine",
+    "Store.Kv.Server",
+    "Store.Kv.Spec"
   ]
 }
