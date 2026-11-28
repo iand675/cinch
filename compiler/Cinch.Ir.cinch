@@ -51,7 +51,6 @@ module Cinch.Ir where
   import Data.String
   import Text.Lex (Span)
   import Text.Show (nat-to-string)
-  import Text.Builder (Builder, builder-new, builder-add-string, builder-add-line, builder-run)
 
   -- The rung's surface: the pipeline (wave 2) and the rung's own driver
   -- reach the emitter through these two, exactly as the interface
@@ -82,17 +81,17 @@ module Cinch.Ir where
     n :: Nat
     env :: List (String, String)
     fns :: List String
-    code :: Builder
+    code :: StringBuilder
 
   -- Append text as it stands (a prologue carries its own newlines).
   gen-text :: Gen -> String -> Gen
   gen-text g s = case g of
-    Gen n env fns code -> Gen n env fns (builder-add-string s code)
+    Gen n env fns code -> Gen n env fns (sb-push-str code s)
 
   -- Append one line.
   gen-line :: Gen -> String -> Gen
   gen-line g s = case g of
-    Gen n env fns code -> Gen n env fns (builder-add-line s code)
+    Gen n env fns code -> Gen n env fns (sb-push-line code s)
 
   -- Join string fragments; the writer combinator every emitter uses.
   cat :: List String -> String
@@ -421,7 +420,7 @@ module Cinch.Ir where
   -- The rung's entry point: the whole program as one LLVM module.
   emit-program :: Program -> String
   emit-program p =
-    builder-run ((gen-entry-wrapper (gen-modules (Gen 0 [] (program-function-names p) (builder-add-string ir-header builder-new)) (p.modules))).code)
+    sb-finish ((gen-entry-wrapper (gen-modules (Gen 0 [] (program-function-names p) (sb-push-str (sb-with-capacity 4096) ir-header)) (p.modules))).code)
 
   -- ------------------------------------------------------------ diagnostics
 

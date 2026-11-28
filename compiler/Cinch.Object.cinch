@@ -13,9 +13,9 @@ module Cinch.Object where
   import Cinch.Nominal (interface-global, raw-interface-global, global-data-string-string)
   import Data.HashMap (HashMap, hash-map-empty, hash-map-insert, hash-map-lookup)
   import Cinch.Document
-  import Data.Nat (nat-from-int)
+  import Data.Nat (nat-from-int, nat-to-i64)
+  import Data.BytesBuilder (BytesBuilder, bb-with-capacity, bb-push-bytes-slice, bb-push-u8, bb-finish)
   import Text.Json (json-space-end, json-value-end)
-  import Text.Builder (Builder, builder-new, builder-add-bytes, builder-add-string, builder-bytes)
   import Text.Lex (bytes-slice)
   import Text.Parse (ParseOutcome, Parsed, Failed)
   import Algebra.Semigroup
@@ -517,7 +517,7 @@ module Cinch.Object where
   -- same document, because the reduced manifest and every span parsed, or
   -- were bytes that had, and a value in place of `null` is the original.
   record Carved where
-    pieces :: Builder
+    pieces :: BytesBuilder
     copied :: Nat
     spans :: List (Nat, Nat, Nat)
   -- The byte at an offset, or 256 past the end.
@@ -583,21 +583,31 @@ module Cinch.Object where
       case string-from-bytes (bytes-slice src (start + 1) (end - 1)) of Some hash -> hash; None -> ""
     else ""
 
+  nat-to-i64-clamped :: Nat -> I64
+  nat-to-i64-clamped n = if n <= 9223372036854775807 then nat-to-i64 n else 0
+
   carve-span :: Bytes -> Nat -> Nat -> Nat -> Carved -> Carved
   carve-span src value after ordinal carved = case carved of
     Carved pieces copied spans ->
       if value <= bytes-len src then
-        Carved (builder-add-string "null" (builder-add-bytes (bytes-slice src copied value) pieces)) after ((ordinal, value, after) : spans)
+        let off = nat-to-i64-clamped copied in
+        let len = if copied <= value then nat-to-i64-clamped (value - copied) else 0 in
+        let p1 = bb-push-bytes-slice pieces src off len in
+        let p2 = bb-push-u8 (bb-push-u8 (bb-push-u8 (bb-push-u8 p1 110) 117) 108) 108 in
+        Carved p2 after ((ordinal, value, after) : spans)
       else carved
   carve-contracts :: ValidatedInterfaces -> Bytes -> Option (Bytes, List (Nat, Nat, Nat))
   carve-contracts validated src = let table = contract-table src in
     if table == 0 then None else
-      (case carve-rows src (json-space-end src (table + 1)) 0 (string-to-bytes "\"interface\"") (known-contract-end validated) (Carved builder-new 0 []) of
+      (case carve-rows src (json-space-end src (table + 1)) 0 (string-to-bytes "\"interface\"") (known-contract-end validated) (Carved (bb-with-capacity 4096) 0 []) of
         (after, Carved pieces copied spans) -> if after == 0 then None else
           (case spans of
             [] -> None
             other -> let end = bytes-len src in
-              if end <= bytes-len src then Some (builder-bytes (builder-add-bytes (bytes-slice src copied end) pieces), reverse spans)
+              if end <= bytes-len src then
+                let off = nat-to-i64-clamped copied in
+                let len = if copied <= end then nat-to-i64-clamped (end - copied) else 0 in
+                Some (bb-finish (bb-push-bytes-slice pieces src off len), reverse spans)
               else None))
 
   -- The build driver supplies cryptographic identities for both artifacts.

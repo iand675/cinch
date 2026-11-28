@@ -39,7 +39,7 @@ SCHEMA = 2
 # The toolkit the compiler imports and the base package does not carry. A
 # check of it is the workload the measured 10% came from, at about 4,000
 # lines, and it is the same text for every stage.
-TOOLKIT = ("Text.Lex", "Text.Scan", "Text.Parse", "Text.Json", "Text.Builder", "Data.Bytes.Word")
+TOOLKIT = ("Text.Lex", "Text.Scan", "Text.Parse", "Text.Json", "Text.Builder", "Text.StringBuilder", "Data.Bytes.Word")
 # IR level instrumentation: counters live in the module, so a `.ll` input is
 # instrumented without a frontend.
 GENERATE = "-fprofile-generate"

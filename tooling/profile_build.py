@@ -47,7 +47,7 @@ RUNNER = TOOLING / "run_stage_targets.py"
 SCRATCH = ROOT / "build" / "bootstrap-profile"  # matched by the /build/bootstrap*/ ignore rule
 DEFAULT_BUILD = ROOT / "build" / "bootstrap"
 BASELINE = ROOT / "compiler" / "evidence" / "other" / "speed-baseline.json"
-TOOLKIT = ("Lex", "Scan", "Parse", "Json", "Builder")
+TOOLKIT = ("Lex", "Scan", "Parse", "Json", "Builder", "StringBuilder")
 
 # cargo reports its own elapsed time; the stage logs carry it verbatim.
 CARGO_FINISH = re.compile(r"^\s*Finished\b.*?\bin (?:(?P<m>[0-9]+)m ?)?(?P<s>[0-9.]+)s\s*$", re.M)

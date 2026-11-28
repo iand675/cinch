@@ -61,6 +61,7 @@ module Cinch.Pipeline where
   import Text.Lex (bytes-slice)
   import Text.Parse (Bundle, Failed, ParseError, ParseOutcome, Parsed, render-bundle)
   import Text.Show (int-to-string)
+  import Text.StringBuilder (with-string-sink-file, sb-sink-push-str)
   import Relation.Eq (Eq)
 
   foreign import ccall "cinch.runtime.randomBytes" package-stage-entropy :: Nat -> Bytes
@@ -1272,8 +1273,19 @@ module Cinch.Pipeline where
       Err error -> pipeline-write-failed
       Ok cleared -> status
 
+  stream-ir-to-file :: forall r. using (io :: Io r) => Path -> String ->{IO r} Bool
+  stream-ir-to-file ir text =
+    case with-string-sink-file (path-to-string ir) 65536 (\sink -> sb-sink-push-str sink text) of
+      Err _ -> False
+      Ok _ -> True
+
   write-runtime-module :: forall r. using (io :: Io r) => Path -> Result (List Diagnostic) String ->{IO r} Int
-  write-runtime-module ir result = write-runtime-output ir (runtime-module-output result)
+  write-runtime-module ir result = case result of
+    Err found -> write-runtime-output ir (failure-output (render-diagnostics found) pipeline-emit-refused)
+    Ok text -> if not (stream-ir-to-file ir text) then pipeline-write-failed
+      else case fs-write (refusal-path ir) (string-to-bytes "") of
+        Err _ -> pipeline-write-failed
+        Ok _ -> pipeline-ok
 
   -- Output paths are caller-owned. Check the bytes before treating a repeat
   -- as done, so a deleted or replaced artifact is restored by the next request.
@@ -1303,9 +1315,8 @@ module Cinch.Pipeline where
   -- The last stage: the module lands, then the driver rung links it, runs
   -- the artifact and writes the report the caller reads.
   write-module :: forall r. using (io :: Io r) => PipelineMode -> Path -> String -> Path -> Path ->{IO r, Diverge} Int
-  write-module mode ir text exe report = case fs-write ir (string-to-bytes text) of
-    Err e -> pipeline-write-failed
-    Ok u -> case mode of
+  write-module mode ir text exe report = if not (stream-ir-to-file ir text) then pipeline-write-failed
+    else case mode of
       CompileOnly -> link-only-and-report ir exe report
       CompileAndRun -> link-and-report ir exe report
       TypesOnly -> pipeline-emit-refused

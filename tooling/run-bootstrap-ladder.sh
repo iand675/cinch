@@ -70,7 +70,7 @@ from stdlib_closure import resolve_stdlib_closure
 root = Path(sys.argv[1])
 dest = Path(sys.argv[2])
 files = {p.name: p.read_bytes() for p in dest.glob("*.cinch")}
-for m in ("Lex", "Scan", "Parse", "Json", "Builder", "Fnv"):
+for m in ("Lex", "Scan", "Parse", "Json", "Builder", "StringBuilder", "Fnv"):
     files[f"Text.{m}.cinch"] = (root / "seed/prelude/Text" / f"{m}.cinch").read_bytes()
 for m in ("Data.Array", "Data.Bytes.Word"):
     files[f"{m}.cinch"] = (root / "seed/prelude" / f"{m.replace(\".\", \"/\")}.cinch").read_bytes()

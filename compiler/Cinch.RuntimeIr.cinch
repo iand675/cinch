@@ -16,7 +16,7 @@ module Cinch.RuntimeIr where
   import Cinch.Core
   import Cinch.Foreign
   import Cinch.Layout (fixed-array-parts, pod-type-layout, value-layout-of)
-  import Data.Nat (nat-rem)
+  import Data.Nat (nat-rem, nat-to-i64)
   import Cinch.Builtin (array-plan, array-type-name, mvar-plan, cell-type-name, mvar-arity, mvar-consumes, mvar-optional, nat-arithmetic-extern, u32-wrapping-operation, fast-bytes-intrinsic, platform-intrinsic, ScalarShape, ScalarOperation, scalar-intrinsic)
   import Cinch.Index
   import Cinch.ExportType (export-global)
@@ -29,9 +29,9 @@ module Cinch.RuntimeIr where
   import Text.Builder
   import Text.Show (nat-to-string, int-to-string)
   import Text.Scan (string-split-on, string-starts-with, string-ends-with, string-contains)
-  import Data.String (string-compare, string-byte-length, string-utf8-first, string-to-bytes, string-slice)
+  import Data.String (string-compare, string-byte-length, string-utf8-first, string-to-bytes, string-slice, StringBuilder, sb-new, sb-with-capacity, sb-len, sb-push-str, sb-push-line, sb-push-line-strs, sb-push-builder, sb-finish)
   import Data.Bytes (bytes-len, bytes-get)
-  import Prim.Machine (ge-i64, lt-i64)
+  import Prim.Machine (ge-i64, lt-i64, wrapping-add-i64)
   import Text.Lex (Span)
   import Data.Array
   import Cinch.Parallel (CompileTuning, default-tuning, tuning-chunk-size, chunk-list, flatten-lists)
@@ -279,7 +279,7 @@ module Cinch.RuntimeIr where
   record Writer where
     next :: Nat
     globals :: GlobalOutput
-    code :: Builder
+    code :: StringBuilder
     errors :: List Diagnostic
     layouts :: LayoutPlan
     context :: RuntimeContext
@@ -296,7 +296,7 @@ module Cinch.RuntimeIr where
   cat :: List String -> String
   cat xs = string-concat-all xs
   line :: Writer -> String -> Writer
-  line w text = case w of Writer next globals code errors layouts datas blk -> Writer next globals (builder-add-line text code) errors layouts datas (line-block blk text)
+  line w text = case w of Writer next globals code errors layouts datas blk -> Writer next globals (sb-push-line code text) errors layouts datas (line-block blk text)
   emit-lines :: Writer -> List String -> Writer
   emit-lines w texts = case texts of [] -> w; first : rest -> emit-lines (line w first) rest
   global :: Writer -> String -> Writer
@@ -309,18 +309,35 @@ module Cinch.RuntimeIr where
       case hash-map-lookup key defined of
         Some written -> w
         None -> Writer next (GlobalOutput output (hash-map-insert key 1 defined) ((key, text) : shared)) code errors layouts context blk
-  add-shared-lines :: List (Nat, String) -> Builder -> Builder
-  add-shared-lines rows acc = case rows of
-    [] -> acc
-    (key, text) : rest -> add-shared-lines rest (builder-add-line text acc)
+  add-shared-lines-sb :: List (Nat, String) -> StringBuilder %1 -> StringBuilder
+  add-shared-lines-sb rows sb = case rows of
+    [] -> sb
+    (key, text) : rest -> add-shared-lines-sb rest (sb-push-line sb text)
   render-globals :: GlobalOutput -> String
   render-globals globals = case globals of
     GlobalOutput output defined shared ->
-      let shared-text = builder-run (add-shared-lines (reverse shared) builder-new) in
       let own-text = builder-run output in
-      if string-length shared-text == 0 then own-text
-      else if string-length own-text == 0 then shared-text
-      else shared-text <> own-text
+      case shared of
+        [] -> own-text
+        other ->
+          let sb0 = add-shared-lines-sb (reverse shared) (sb-with-capacity 4096) in
+          sb-finish (sb-push-str sb0 own-text)
+  nat-to-i64-clamped :: Nat -> I64
+  nat-to-i64-clamped n = if n <= 4611686018427387903 then nat-to-i64 n else 65536
+  assemble-ir-module :: String -> String -> String -> String -> String -> StringBuilder %1 -> String -> String
+  assemble-ir-module header decls par globals apply code suffix =
+    case sb-len code of
+      (code-n, code1) ->
+        let extra = string-byte-length header + string-byte-length decls + string-byte-length par + string-byte-length globals + string-byte-length apply + string-byte-length suffix in
+        let cap = wrapping-add-i64 code-n (nat-to-i64-clamped extra) in
+        let sb0 = sb-with-capacity cap in
+        let sb1 = sb-push-str sb0 header in
+        let sb2 = sb-push-str sb1 decls in
+        let sb3 = sb-push-str sb2 par in
+        let sb4 = sb-push-str sb3 globals in
+        let sb5 = sb-push-str sb4 apply in
+        let sb6 = sb-push-builder sb5 code1 in
+        sb-finish (sb-push-str sb6 suffix)
   -- Names come from three places, by what a name has to be unique in.
   --
   -- A local or a label is unique in its function. `fresh` numbers those
@@ -12109,23 +12126,29 @@ module Cinch.RuntimeIr where
     let key = demand-key demand in
     let base-version-count = list-length (info.versions) in
     let emitted-dict = case demand of DictionaryDemand name classes -> True; other -> False in
-    let unit-writer = Writer 0 (GlobalOutput builder-new hash-map-empty []) builder-new [] (LayoutPlan [])
+    let unit-writer = Writer 0 (GlobalOutput builder-new hash-map-empty []) (sb-with-capacity 512) [] (LayoutPlan [])
           (RuntimeContext info [] [] (WorkerQueue [] hash-map-empty emitted-dict (llvm-data-bytes key) 0 True) plan) "entry" in
     case dispatch-demand definitions demand unit-writer of
       Writer next (GlobalOutput own-globals defined shared) code errors (LayoutPlan layouts) (RuntimeContext after-info bounds rigids (WorkerQueue pending keys dict scope serial unit-mode) after-plan) blk ->
         let new-versions = drop-prefix-versions base-version-count (after-info.versions) in
-        EmittedUnit key (builder-run own-globals) (reverse shared) (builder-run code) serial (reverse errors) (reverse layouts) (reverse pending) new-versions dict
+        EmittedUnit key (builder-run own-globals) (reverse shared) (sb-finish code) serial (reverse errors) (reverse layouts) (reverse pending) new-versions dict
 
   emit-demand-batch :: List CoreDefinition -> ProgramInfo -> InlinePlan -> List Demand -> List EmittedUnit -> List EmittedUnit
   emit-demand-batch definitions info plan demands backwards = case demands of
     [] -> reverse backwards
     d : rest -> emit-demand-batch definitions info plan rest ((emit-one-demand definitions info plan d) : backwards)
 
+  join-replaced-sb :: String -> List String -> StringBuilder %1 -> StringBuilder
+  join-replaced-sb replacement parts sb = case parts of
+    [] -> sb
+    [only] -> sb-push-str sb only
+    first : rest -> join-replaced-sb replacement rest (sb-push-str (sb-push-str sb first) replacement)
+
   join-replaced :: String -> List String -> String
   join-replaced replacement parts = case parts of
     [] -> ""
     [only] -> only
-    first : rest -> cat [first, replacement, join-replaced replacement rest]
+    other -> sb-finish (join-replaced-sb replacement parts (sb-with-capacity 1024))
 
   replace-placeholder :: String -> String -> String -> String
   replace-placeholder needle replacement text =
@@ -12147,6 +12170,9 @@ module Cinch.RuntimeIr where
 
   append-builder-text :: String -> Builder -> Builder
   append-builder-text text acc = if string-length text == 0 then acc else builder-add-string text acc
+
+  append-sb-text :: String -> StringBuilder %1 -> StringBuilder
+  append-sb-text text acc = if string-byte-length text == 0 then acc else sb-push-str acc text
 
   merge-shared-globals :: List (Nat, String) -> GlobalOutput -> GlobalOutput
   merge-shared-globals rows acc = case rows of
@@ -12221,7 +12247,7 @@ module Cinch.RuntimeIr where
 
   record FrontierState where
     globals :: GlobalOutput
-    code :: Builder
+    code :: StringBuilder
     errors :: List Diagnostic
     layouts :: List (String, List Nat)
     seen :: HashMap String Unit
@@ -12250,7 +12276,7 @@ module Cinch.RuntimeIr where
             let fixed-code = renumber-meta umeta serial ucode in
             let merged-globals = case merge-shared-globals ushared globals of
                   GlobalOutput out def sh -> GlobalOutput (append-builder-text fixed-globals out) def sh in
-            let merged-code = append-builder-text fixed-code code in
+            let merged-code = append-sb-text fixed-code code in
             let merged-errors = errors <> uerrors in
             let merged-layouts = merge-unit-layouts ulayouts layouts in
             let merged-versions = merge-unit-versions uversions (info.versions) in
@@ -12500,7 +12526,7 @@ module Cinch.RuntimeIr where
   empty-writer info = empty-writer-with-plan info NoInline
   empty-writer-with-plan :: ProgramInfo -> InlinePlan -> Writer
   empty-writer-with-plan info plan =
-    Writer 0 (GlobalOutput builder-new hash-map-empty []) builder-new [] (LayoutPlan []) (RuntimeContext info [] [] empty-queue plan) "entry"
+    Writer 0 (GlobalOutput builder-new hash-map-empty []) (sb-with-capacity 4096) [] (LayoutPlan []) (RuntimeContext info [] [] empty-queue plan) "entry"
   -- Reached method vectors grow monotonically in a finite Raw/Obj/TObj
   -- space. Plan to a fixed point before emitting dictionary layouts, so
   -- every instance and every indirect projection uses one class slot table.
@@ -12708,7 +12734,7 @@ module Cinch.RuntimeIr where
     let plan = inline-plan inlining definitions info in
     let exports = checked-c-exports (elaboration-bindings typed) in
     case workers definitions (foreign-export-bridges exports (settled-workers-with-plan plan definitions (roots <> foreign-export-roots exports) info)) of
-      Writer next globals code [] layouts datas blk -> Ok (cat [declarations, par-preamble info definitions, render-globals globals, apply-entry-with-linkage False "internal ", builder-run code])
+      Writer next globals code [] layouts datas blk -> Ok (assemble-ir-module "" declarations (par-preamble info definitions) (render-globals globals) (apply-entry-with-linkage False "internal ") code "")
       Writer next globals code errors layouts datas blk -> Err errors
   -- Public ABI bridges and their metadata share this checked physical plan.
   -- The parameter prefix includes eager method values, dictionaries and
@@ -13004,8 +13030,9 @@ module Cinch.RuntimeIr where
     case library-bridges definitions roots [] (foreign-export-bridges exports (settled-workers-with-plan-tuned tuning plan definitions (selected <> foreign-export-roots exports) info)) of
       (bridged, units) -> case workers definitions bridged of
         Writer next globals code [] layouts context blk ->
-          let ir = cat [header, declarations-counting wasm32 False True, par-preamble info definitions, render-globals globals, apply-entry-with-linkage wasm32 "internal ", builder-run code] in
-          Ok (ir, units, if artifact then JObjEnd else library-object-facts (Writer next globals code [] layouts context blk))
+          let facts = if artifact then JObjEnd else library-object-facts (Writer next globals (sb-new ()) [] layouts context blk) in
+          let ir = assemble-ir-module header (declarations-counting wasm32 False True) (par-preamble info definitions) (render-globals globals) (apply-entry-with-linkage wasm32 "internal ") code "" in
+          Ok (ir, units, facts)
         Writer next globals code errors layouts context blk -> Err errors
   emit-runtime-program :: CheckedProgram -> Result (List Diagnostic) String
   emit-runtime-program checked = emit-runtime-program-with-object checked None
@@ -13055,7 +13082,7 @@ module Cinch.RuntimeIr where
     let plan = inline-plan inlining definitions info in
     let concurrent = program-uses-concurrency definitions in
     let finish = \writer next-cache emitted-n reused-n suffix -> case workers definitions (foreign-export-bridges exports writer) of
-          Writer next globals code [] layouts context blk -> Ok (cat [header, declarations-counting-mt wasm32 debug reclaim concurrent, par-preamble info definitions, render-globals globals, apply-entry-with-linkage wasm32 "", builder-run code, suffix], next-cache, emitted-n, reused-n)
+          Writer next globals code [] layouts context blk -> Ok (assemble-ir-module header (declarations-counting-mt wasm32 debug reclaim concurrent) (par-preamble info definitions) (render-globals globals) (apply-entry-with-linkage wasm32 "") code suffix, next-cache, emitted-n, reused-n)
           Writer next globals code errors layouts context blk -> Err errors in
     case runtime-entry (elaboration-core typed) None of
       Err errors -> Err errors
@@ -13584,7 +13611,7 @@ module Cinch.RuntimeIr where
           (settled, _, _, _) ->
             case settled of
               Writer next globals code [] layouts context blk ->
-                Ok (cat [header, declarations-counting-mt wasm32 debug reclaim concurrent, par-preamble info definitions, render-globals globals, apply-entry-with-linkage wasm32 "", builder-run code, test-harness-entry wasm32 tests reclaim], tests)
+                Ok (assemble-ir-module header (declarations-counting-mt wasm32 debug reclaim concurrent) (par-preamble info definitions) (render-globals globals) (apply-entry-with-linkage wasm32 "") code (test-harness-entry wasm32 tests reclaim), tests)
               Writer next globals code errors layouts context blk -> Err errors
 
   -- ------------------------------------------------------------------
@@ -14252,5 +14279,5 @@ module Cinch.RuntimeIr where
               Writer next globals code [] layouts context blk ->
                 let rendered-globals = render-globals globals in
                 let need-clock-decl = not (string-contains "@cinch_clock_monotonic_ns(" rendered-globals) in
-                Ok (cat [header, declarations-counting-mt wasm32 debug reclaim concurrent, par-preamble info definitions, rendered-globals, apply-entry-with-linkage wasm32 "", builder-run code, bench-harness-entry wasm32 need-clock-decl benches definitions reclaim], benches)
+                Ok (assemble-ir-module header (declarations-counting-mt wasm32 debug reclaim concurrent) (par-preamble info definitions) rendered-globals (apply-entry-with-linkage wasm32 "") code (bench-harness-entry wasm32 need-clock-decl benches definitions reclaim), benches)
               Writer next globals code errors layouts context blk -> Err errors

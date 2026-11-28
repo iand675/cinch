@@ -33,7 +33,7 @@ module Cinch.Inputs where
     "Algebra.Arithmetic", "Algebra.Bits", "Function.Combinators", "Data.Nat",
     "Data.Int", "Data.Option", "Data.Result", "Data.List",
     "Data.Enum", "Data.Char", "Data.Bool", "Data.Machine",
-    "Data.Bytes", "Data.Map", "Data.String", "Data.Json",
+    "Data.Bytes", "Data.BytesBuilder", "Data.Map", "Data.String", "Data.Json",
     "Data.Producer", "Data.Target", "Data.Path", "Effect.Sequencing",
     "Effect.Concurrent", "Effect.Clock", "Effect.Fs", "Effect.Process",
     "Effect.Io", "Data.FromList", "Data.FromMap", "Text.Show",

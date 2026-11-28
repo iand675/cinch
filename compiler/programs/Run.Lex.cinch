@@ -21,7 +21,6 @@
 module Main where
 
   import Text.Lex
-  import Text.Builder (Builder, builder-new, builder-add-line, builder-bytes)
   import Data.Path (path-from-string)
   import Data.Bytes
   import Data.String
@@ -92,16 +91,16 @@ module Main where
       Ok _ -> False
 
   -- One rendered token per line (`render-token` escapes a spelling's newlines,
-  -- so one token is always one line). The stream goes through `Text.Builder`:
-  -- one allocation and one copy pass, where a right-nested `string-concat`
-  -- over a whole stream is quadratic in the stream's length.
+  -- so one token is always one line). The stream goes through linear
+  -- `StringBuilder` for O(n) single-buffer growth with zero intermediate
+  -- `string-to-bytes` copies per token.
   render-all :: List LToken -> Bytes
-  render-all ts = builder-bytes (render-into builder-new ts)
+  render-all ts = sb-finish-bytes (render-into (sb-with-capacity 4096) ts)
 
-  render-into :: Builder -> List LToken -> Builder
-  render-into b ts = case ts of
-    Nil -> b
-    Cons t rest -> render-into (builder-add-line (render-token t) b) rest
+  render-into :: StringBuilder %1 -> List LToken -> StringBuilder
+  render-into sb ts = case ts of
+    Nil -> sb
+    Cons t rest -> render-into (sb-push-line sb (render-token t)) rest
 
   -- Whether `s` ends with `suffix` (bytes).
   ends-with :: String -> String -> Bool
