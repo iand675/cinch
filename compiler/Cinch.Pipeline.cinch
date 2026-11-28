@@ -1273,7 +1273,7 @@ module Cinch.Pipeline where
       Err error -> pipeline-write-failed
       Ok cleared -> status
 
-  stream-ir-to-file :: forall r. using (io :: Io r) => Path -> String ->{IO r} Bool
+  stream-ir-to-file :: forall (r :: Region). using (io :: Io r) => Path -> String ->{IO r} Bool
   stream-ir-to-file ir text =
     case with-string-sink-file (path-to-string ir) 65536 (\sink -> sb-sink-push-str sink text) of
       Err _ -> False

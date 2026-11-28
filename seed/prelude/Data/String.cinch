@@ -611,7 +611,7 @@ module Data.String where
   data StringBuilder where
     MkStringBuilder :: BytesBuilder -> StringBuilder
 
-  data StringSink r where
+  data StringSink (r :: Region) where
     MkStringSink :: BytesSink r -> StringSink r
 
   sb-new :: Unit -> StringBuilder
@@ -712,63 +712,63 @@ module Data.String where
 
   -- Streaming linear `StringSink` (chunks flush directly to callback/handle).
 
-  sb-sink-new :: forall r. I64 -> (Bytes ->{IO r} Unit) -> StringSink r
+  sb-sink-new :: forall (r :: Region). I64 -> (Bytes ->{IO r} Unit) -> StringSink r
   sb-sink-new chunk emit = MkStringSink (bb-sink-new chunk emit)
 
-  sb-sink-span-new :: forall r. I64 -> (Bytes -> I64 -> I64 ->{IO r} Unit) -> StringSink r
+  sb-sink-span-new :: forall (r :: Region). I64 -> (Bytes -> I64 -> I64 ->{IO r} Unit) -> StringSink r
   sb-sink-span-new chunk emit = MkStringSink (bb-sink-span-new chunk emit)
 
-  sb-sink-flush :: forall r. StringSink r %1 ->{IO r} StringSink r
+  sb-sink-flush :: forall (r :: Region). StringSink r %1 ->{IO r} StringSink r
   sb-sink-flush sink = case sink of
     MkStringSink bs -> MkStringSink (bb-sink-flush bs)
 
-  sb-sink-finish :: forall r. StringSink r %1 ->{IO r} Unit
+  sb-sink-finish :: forall (r :: Region). StringSink r %1 ->{IO r} Unit
   sb-sink-finish sink = case sink of
     MkStringSink bs -> bb-sink-finish bs
 
-  sb-sink-push-str :: forall r. StringSink r %1 -> String ->{IO r} StringSink r
+  sb-sink-push-str :: forall (r :: Region). StringSink r %1 -> String ->{IO r} StringSink r
   sb-sink-push-str sink s = case sink of
     MkStringSink bs -> MkStringSink (bb-sink-push-bytes bs (string-bytes-raw s))
 
-  sb-sink-push-line :: forall r. StringSink r %1 -> String ->{IO r} StringSink r
+  sb-sink-push-line :: forall (r :: Region). StringSink r %1 -> String ->{IO r} StringSink r
   sb-sink-push-line sink s = case sink of
     MkStringSink bs ->
       let bs1 = bb-sink-push-bytes bs (string-bytes-raw s) in
       MkStringSink (bb-sink-push-u8 bs1 10)
 
-  sb-sink-push-strs :: forall r. StringSink r %1 -> List String ->{IO r} StringSink r
+  sb-sink-push-strs :: forall (r :: Region). StringSink r %1 -> List String ->{IO r} StringSink r
   sb-sink-push-strs sink xs = case xs of
     Nil -> sink
     Cons s rest -> sb-sink-push-strs (sb-sink-push-str sink s) rest
 
-  sb-sink-push-line-strs :: forall r. StringSink r %1 -> List String ->{IO r} StringSink r
+  sb-sink-push-line-strs :: forall (r :: Region). StringSink r %1 -> List String ->{IO r} StringSink r
   sb-sink-push-line-strs sink xs = case sb-sink-push-strs sink xs of
     MkStringSink bs -> MkStringSink (bb-sink-push-u8 bs 10)
 
-  sb-sink-push-char :: forall r. StringSink r %1 -> Char ->{IO r} StringSink r
+  sb-sink-push-char :: forall (r :: Region). StringSink r %1 -> Char ->{IO r} StringSink r
   sb-sink-push-char sink c = case sink of
     MkStringSink bs -> MkStringSink (bb-sink-push-utf8-char bs c)
 
-  sb-sink-push-ascii :: forall r. StringSink r %1 -> InRange 0 127 Nat ->{IO r} StringSink r
+  sb-sink-push-ascii :: forall (r :: Region). StringSink r %1 -> InRange 0 127 Nat ->{IO r} StringSink r
   sb-sink-push-ascii sink b = case sink of
     MkStringSink bs -> MkStringSink (bb-sink-push-u8 bs (wrapping-i64-to-u8 (nat-to-i64 b)))
 
-  sb-sink-push-i64 :: forall r. StringSink r %1 -> I64 ->{IO r} StringSink r
+  sb-sink-push-i64 :: forall (r :: Region). StringSink r %1 -> I64 ->{IO r} StringSink r
   sb-sink-push-i64 sink x = case sink of
     MkStringSink bs -> MkStringSink (bb-sink-push-i64-dec bs x)
 
-  sb-sink-push-u64 :: forall r. StringSink r %1 -> U64 ->{IO r} StringSink r
+  sb-sink-push-u64 :: forall (r :: Region). StringSink r %1 -> U64 ->{IO r} StringSink r
   sb-sink-push-u64 sink x = case sink of
     MkStringSink bs -> MkStringSink (bb-sink-push-u64-dec bs x)
 
-  sb-sink-push-hex-u64 :: forall r. StringSink r %1 -> U64 ->{IO r} StringSink r
+  sb-sink-push-hex-u64 :: forall (r :: Region). StringSink r %1 -> U64 ->{IO r} StringSink r
   sb-sink-push-hex-u64 sink x = case sink of
     MkStringSink bs -> MkStringSink (bb-sink-push-hex-u64 bs x)
 
-  with-string-sink :: forall r. I64 -> (Bytes ->{IO r} Unit) -> (StringSink r %1 ->{IO r} StringSink r) ->{IO r} Unit
+  with-string-sink :: forall (r :: Region). I64 -> (Bytes ->{IO r} Unit) -> (StringSink r %1 ->{IO r} StringSink r) ->{IO r} Unit
   with-string-sink chunk emit body =
     sb-sink-finish (body (sb-sink-new chunk emit))
 
-  with-string-span-sink :: forall r. I64 -> (Bytes -> I64 -> I64 ->{IO r} Unit) -> (StringSink r %1 ->{IO r} StringSink r) ->{IO r} Unit
+  with-string-span-sink :: forall (r :: Region). I64 -> (Bytes -> I64 -> I64 ->{IO r} Unit) -> (StringSink r %1 ->{IO r} StringSink r) ->{IO r} Unit
   with-string-span-sink chunk emit body =
     sb-sink-finish (body (sb-sink-span-new chunk emit))

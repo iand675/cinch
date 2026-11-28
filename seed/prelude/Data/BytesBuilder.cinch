@@ -56,7 +56,7 @@ module Data.BytesBuilder where
   -- | Linear buffered streaming byte sink for an `IO r` handle/callback.
   -- Holds staging `BytesBuilder`, target chunk size, and zero-copy span flush
   -- `(buf, offset, count) ->{IO r} Unit`.
-  data BytesSink r where
+  data BytesSink (r :: Region) where
     MkBytesSink :: BytesBuilder -> I64 -> (Bytes -> I64 -> I64 ->{IO r} Unit) -> BytesSink r
 
   -- | Linear-CPS composable byte document (`Semigroup`/`Monoid`).
@@ -454,27 +454,27 @@ module Data.BytesBuilder where
     let _ = copy-slice-i64 out buf 0 off n in
     out
 
-  bb-sink-span-new :: forall r. I64 -> (Bytes -> I64 -> I64 ->{IO r} Unit) -> BytesSink r
+  bb-sink-span-new :: forall (r :: Region). I64 -> (Bytes -> I64 -> I64 ->{IO r} Unit) -> BytesSink r
   bb-sink-span-new chunk-size emit =
     let sz = if lt-i64 chunk-size 256 then 256 else chunk-size in
     MkBytesSink (bb-with-capacity sz) sz emit
 
-  bb-sink-new :: forall r. I64 -> (Bytes ->{IO r} Unit) -> BytesSink r
+  bb-sink-new :: forall (r :: Region). I64 -> (Bytes ->{IO r} Unit) -> BytesSink r
   bb-sink-new chunk-size emit =
     bb-sink-span-new chunk-size (\buf off n -> emit (copy-out-slice buf off n))
 
-  bb-sink-flush :: forall r. BytesSink r %1 ->{IO r} BytesSink r
+  bb-sink-flush :: forall (r :: Region). BytesSink r %1 ->{IO r} BytesSink r
   bb-sink-flush sink = case sink of
     MkBytesSink bb chunk emit ->
       let bb1 = bb-flush-span bb emit in
       MkBytesSink bb1 chunk emit
 
-  bb-sink-finish :: forall r. BytesSink r %1 ->{IO r} Unit
+  bb-sink-finish :: forall (r :: Region). BytesSink r %1 ->{IO r} Unit
   bb-sink-finish sink = case sink of
     MkBytesSink bb chunk emit ->
       let _ = bb-flush-span bb emit in ()
 
-  sink-ensure :: forall r. BytesSink r %1 -> I64 ->{IO r} BytesSink r
+  sink-ensure :: forall (r :: Region). BytesSink r %1 -> I64 ->{IO r} BytesSink r
   sink-ensure sink need = case sink of
     MkBytesSink bb chunk emit ->
       case bb of
@@ -485,13 +485,13 @@ module Data.BytesBuilder where
             let flushed = bb-flush-span (MkBytesBuilder buf start end cap) emit in
             MkBytesSink flushed chunk emit
 
-  bb-sink-push-u8 :: forall r. BytesSink r %1 -> U8 ->{IO r} BytesSink r
+  bb-sink-push-u8 :: forall (r :: Region). BytesSink r %1 -> U8 ->{IO r} BytesSink r
   bb-sink-push-u8 sink b =
     case sink-ensure sink 1 of
       MkBytesSink bb chunk emit ->
         MkBytesSink (bb-push-u8 bb b) chunk emit
 
-  bb-sink-push-bytes-slice :: forall r. BytesSink r %1 -> Bytes -> I64 -> I64 ->{IO r} BytesSink r
+  bb-sink-push-bytes-slice :: forall (r :: Region). BytesSink r %1 -> Bytes -> I64 -> I64 ->{IO r} BytesSink r
   bb-sink-push-bytes-slice sink src off len =
     let slen = bytes-len-i64 src in
     if le-i64 len 0 || lt-i64 off 0 || gt-i64 (wrapping-add-i64 off len) slen then sink
@@ -506,11 +506,11 @@ module Data.BytesBuilder where
             MkBytesSink bb2 chunk2 emit2 ->
               MkBytesSink (bb-push-bytes-slice bb2 src off len) chunk2 emit2
 
-  bb-sink-push-bytes :: forall r. BytesSink r %1 -> Bytes ->{IO r} BytesSink r
+  bb-sink-push-bytes :: forall (r :: Region). BytesSink r %1 -> Bytes ->{IO r} BytesSink r
   bb-sink-push-bytes sink src =
     bb-sink-push-bytes-slice sink src 0 (bytes-len-i64 src)
 
-  bb-sink-push-repeat :: forall r. BytesSink r %1 -> U8 -> I64 ->{IO r} BytesSink r
+  bb-sink-push-repeat :: forall (r :: Region). BytesSink r %1 -> U8 -> I64 ->{IO r} BytesSink r
   bb-sink-push-repeat sink b count =
     if le-i64 count 0 then sink
     else case sink of
@@ -523,35 +523,35 @@ module Data.BytesBuilder where
             if gt-i64 count step then bb-sink-push-repeat next b (wrapping-sub-i64 count step)
             else next
 
-  bb-sink-push-i64-dec :: forall r. BytesSink r %1 -> I64 ->{IO r} BytesSink r
+  bb-sink-push-i64-dec :: forall (r :: Region). BytesSink r %1 -> I64 ->{IO r} BytesSink r
   bb-sink-push-i64-dec sink x =
     case sink-ensure sink 24 of
       MkBytesSink bb chunk emit ->
         MkBytesSink (bb-push-i64-dec bb x) chunk emit
 
-  bb-sink-push-u64-dec :: forall r. BytesSink r %1 -> U64 ->{IO r} BytesSink r
+  bb-sink-push-u64-dec :: forall (r :: Region). BytesSink r %1 -> U64 ->{IO r} BytesSink r
   bb-sink-push-u64-dec sink x =
     case sink-ensure sink 24 of
       MkBytesSink bb chunk emit ->
         MkBytesSink (bb-push-u64-dec bb x) chunk emit
 
-  bb-sink-push-hex-u64 :: forall r. BytesSink r %1 -> U64 ->{IO r} BytesSink r
+  bb-sink-push-hex-u64 :: forall (r :: Region). BytesSink r %1 -> U64 ->{IO r} BytesSink r
   bb-sink-push-hex-u64 sink x =
     case sink-ensure sink 20 of
       MkBytesSink bb chunk emit ->
         MkBytesSink (bb-push-hex-u64 bb x) chunk emit
 
-  bb-sink-push-utf8-char :: forall r. BytesSink r %1 -> Char ->{IO r} BytesSink r
+  bb-sink-push-utf8-char :: forall (r :: Region). BytesSink r %1 -> Char ->{IO r} BytesSink r
   bb-sink-push-utf8-char sink c =
     case sink-ensure sink 4 of
       MkBytesSink bb chunk emit ->
         MkBytesSink (bb-push-utf8-char bb c) chunk emit
 
-  with-bytes-sink :: forall r. I64 -> (Bytes ->{IO r} Unit) -> (BytesSink r %1 ->{IO r} BytesSink r) ->{IO r} Unit
+  with-bytes-sink :: forall (r :: Region). I64 -> (Bytes ->{IO r} Unit) -> (BytesSink r %1 ->{IO r} BytesSink r) ->{IO r} Unit
   with-bytes-sink chunk emit body =
     bb-sink-finish (body (bb-sink-new chunk emit))
 
-  with-bytes-span-sink :: forall r. I64 -> (Bytes -> I64 -> I64 ->{IO r} Unit) -> (BytesSink r %1 ->{IO r} BytesSink r) ->{IO r} Unit
+  with-bytes-span-sink :: forall (r :: Region). I64 -> (Bytes -> I64 -> I64 ->{IO r} Unit) -> (BytesSink r %1 ->{IO r} BytesSink r) ->{IO r} Unit
   with-bytes-span-sink chunk emit body =
     bb-sink-finish (body (bb-sink-span-new chunk emit))
 

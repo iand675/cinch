@@ -62,12 +62,12 @@ module Text.StringBuilder where
       sb-push-i64 sb (int-to-i64 x)
     else sb-push-str sb (int-to-string x)
 
-  sb-sink-push-nat :: forall r. StringSink r %1 -> Nat ->{IO r} StringSink r
+  sb-sink-push-nat :: forall (r :: Region). StringSink r %1 -> Nat ->{IO r} StringSink r
   sb-sink-push-nat sink n =
     if n <= 9223372036854775807 then sb-sink-push-i64 sink (nat-to-i64 n)
     else sb-sink-push-str sink (nat-to-string n)
 
-  sb-sink-push-int :: forall r. StringSink r %1 -> Int ->{IO r} StringSink r
+  sb-sink-push-int :: forall (r :: Region). StringSink r %1 -> Int ->{IO r} StringSink r
   sb-sink-push-int sink x =
     if x >= (0 - 9223372036854775807) && x <= 9223372036854775807 then
       sb-sink-push-i64 sink (int-to-i64 x)
@@ -136,7 +136,7 @@ module Text.StringBuilder where
 
   -- Write `count` bytes from `buf` starting at `off` directly to OS `fd`,
   -- looping cleanly over short writes. Zero heap copy of the staging buffer.
-  fd-write-all-span :: forall r. using (io :: Io r) => I64 -> Bytes -> I64 -> I64 ->{IO r} Result SysError Unit
+  fd-write-all-span :: forall (r :: Region). using (io :: Io r) => I64 -> Bytes -> I64 -> I64 ->{IO r} Result SysError Unit
   fd-write-all-span fd buf off rem =
     if le-i64 rem 0 then Ok ()
     else case sys-write fd buf off rem of
@@ -147,19 +147,19 @@ module Text.StringBuilder where
 
   -- Stream a linear `BytesSink` directly to an open OS file descriptor in
   -- bounded `chunk-size` writes (reusing one staging buffer).
-  with-bytes-sink-fd :: forall r. using (io :: Io r) => I64 -> I64 -> (BytesSink r %1 ->{IO r} BytesSink r) ->{IO r} Unit
+  with-bytes-sink-fd :: forall (r :: Region). using (io :: Io r) => I64 -> I64 -> (BytesSink r %1 ->{IO r} BytesSink r) ->{IO r} Unit
   with-bytes-sink-fd fd chunk-size body =
     with-bytes-span-sink chunk-size (\buf off n -> case fd-write-all-span fd buf off n of Ok _ -> (); Err _ -> ()) body
 
   -- Stream a linear `StringSink` directly to an open OS file descriptor in
   -- bounded `chunk-size` writes (reusing one staging buffer).
-  with-string-sink-fd :: forall r. using (io :: Io r) => I64 -> I64 -> (StringSink r %1 ->{IO r} StringSink r) ->{IO r} Unit
+  with-string-sink-fd :: forall (r :: Region). using (io :: Io r) => I64 -> I64 -> (StringSink r %1 ->{IO r} StringSink r) ->{IO r} Unit
   with-string-sink-fd fd chunk-size body =
     with-string-span-sink chunk-size (\buf off n -> case fd-write-all-span fd buf off n of Ok _ -> (); Err _ -> ()) body
 
   -- Create/truncate `path`, stream a linear `BytesSink` directly to the OS fd
   -- in `chunk-size` chunks without building the output in memory, and close it.
-  with-bytes-sink-file :: forall r. using (io :: Io r) => String -> I64 -> (BytesSink r %1 ->{IO r} BytesSink r) ->{IO r} Result SysError Unit
+  with-bytes-sink-file :: forall (r :: Region). using (io :: Io r) => String -> I64 -> (BytesSink r %1 ->{IO r} BytesSink r) ->{IO r} Result SysError Unit
   with-bytes-sink-file path chunk-size body =
     case sys-create path of
       Err e -> Err e
@@ -169,7 +169,7 @@ module Text.StringBuilder where
 
   -- Create/truncate `path`, stream a linear `StringSink` directly to the OS fd
   -- in `chunk-size` chunks without building the output in memory, and close it.
-  with-string-sink-file :: forall r. using (io :: Io r) => String -> I64 -> (StringSink r %1 ->{IO r} StringSink r) ->{IO r} Result SysError Unit
+  with-string-sink-file :: forall (r :: Region). using (io :: Io r) => String -> I64 -> (StringSink r %1 ->{IO r} StringSink r) ->{IO r} Result SysError Unit
   with-string-sink-file path chunk-size body =
     case sys-create path of
       Err e -> Err e
