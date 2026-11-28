@@ -394,6 +394,70 @@ module Net.Http.Static where
         (either (eq-u8 b 0xC0)
           (either (eq-u8 b 0xC1) (ge-u8 b 0xF5))))
 
+  #[inline(always)]
+  #[no-alloc]
+  is-ascii-alpha :: U8 -> Bool
+  is-ascii-alpha b =
+    either (lt-u8 (wrapping-sub-u8 b 65) 26) (lt-u8 (wrapping-sub-u8 b 97) 26)
+
+  -- Strict RFC 3629 streaming UTF-8 DFA for decoded path bytes: rejects ALL
+  -- 2/3/4-byte overlong encodings (%c0%af, %e0%80%af, %f0%80%80%af), UTF-16
+  -- surrogates (%ed%a0%80..%ed%bf%bf), codepoints > U+10FFFF, lone continuation
+  -- bytes (%80..%bf), and truncated sequences.
+  #[inline(always)]
+  #[no-alloc]
+  static-utf8-step :: U8 -> U8 -> U8
+  static-utf8-step st b =
+    if eq-u8 st 0 then
+      if lt-u8 b 128 then 0
+      else if lt-u8 b 194 then 1
+      else if lt-u8 b 224 then 2
+      else if eq-u8 b 224 then 4
+      else if lt-u8 b 237 then 3
+      else if eq-u8 b 237 then 5
+      else if lt-u8 b 240 then 3
+      else if eq-u8 b 240 then 7
+      else if lt-u8 b 244 then 6
+      else if eq-u8 b 244 then 8
+      else 1
+    else if eq-u8 st 2 then
+      if both (ge-u8 b 128) (lt-u8 b 192) then 0 else 1
+    else if eq-u8 st 3 then
+      if both (ge-u8 b 128) (lt-u8 b 192) then 2 else 1
+    else if eq-u8 st 4 then
+      if both (ge-u8 b 160) (lt-u8 b 192) then 2 else 1
+    else if eq-u8 st 5 then
+      if both (ge-u8 b 128) (lt-u8 b 160) then 2 else 1
+    else if eq-u8 st 6 then
+      if both (ge-u8 b 128) (lt-u8 b 192) then 3 else 1
+    else if eq-u8 st 7 then
+      if both (ge-u8 b 144) (lt-u8 b 192) then 3 else 1
+    else if eq-u8 st 8 then
+      if both (ge-u8 b 128) (lt-u8 b 144) then 3 else 1
+    else 1
+
+  -- Reject NUL / control / CRLF smuggling in the query portion `[i..len)`.
+  #[no-alloc]
+  scan-query-safe :: I64 -> U32 -> U32 ->{MVar} U8
+  scan-query-safe addr i len =
+    if ge-u32 i len then static-path-ok
+    else
+      let b = raw-load-u8 (wrapping-add-i64 addr (u32-to-i64 i)) in
+      if eq-u8 b 0 then static-path-err-nul-byte
+      else if either (lt-u8 b 32) (eq-u8 b 127) then static-path-err-control-char
+      else if eq-u8 b 37 then
+        if lt-u32 (saturating-sub-u32 len i) 3 then static-path-err-bad-escape
+        else
+          let hi = hex-nibble-val (raw-load-u8 (wrapping-add-i64 addr (u32-to-i64 (wrapping-add-u32 i 1)))) in
+          let lo = hex-nibble-val (raw-load-u8 (wrapping-add-i64 addr (u32-to-i64 (wrapping-add-u32 i 2)))) in
+          if either (ge-u8 hi 16) (ge-u8 lo 16) then static-path-err-bad-escape
+          else
+            let dec = bit-or-u8 (wrapping-shl-u8 hi 4) lo in
+            if eq-u8 dec 0 then static-path-err-nul-byte
+            else if either (eq-u8 dec 10) (eq-u8 dec 13) then static-path-err-control-char
+            else scan-query-safe addr (wrapping-add-u32 i 3) len
+      else scan-query-safe addr (wrapping-add-u32 i 1) len
+
   -- Validate a caller-configured index filename (single safe path component).
   #[no-alloc]
   validate-index-loop :: I64 -> U32 -> U32 -> Bool ->{MVar} Bool
@@ -455,14 +519,16 @@ module Net.Http.Static where
   -- Single-pass zero-alloc lexical path decoder & confinement loop.
   -- `seg-pre-pos` records `out-pos` BEFORE the separator `'/'` of the current
   -- segment so single `"."` segments collapse cleanly in O(1), while ANY `".."`
-  -- segment (raw or percent-decoded) is strictly rejected.
+  -- (or multi-dot `"..."`, Tomcat `"..;"`, Windows drive `"C:"`) or invalid/
+  -- overlong UTF-8 byte sequence (raw or percent-decoded) is strictly rejected.
   #[no-alloc]
   resolve-scan-loop
-    :: I64 -> U32 -> U32 -> I64 -> U32 -> I64 -> U32 -> U32 -> U32 -> U32 -> Bool -> Bool ->{MVar} StaticPathResult
-  resolve-scan-loop req i eff-len idx-addr idx-len out-addr out-cap out-pos seg-pre-pos seg-len seg-all-dots ends-slash =
+    :: I64 -> U32 -> U32 -> I64 -> U32 -> I64 -> U32 -> U32 -> U32 -> U32 -> Bool -> Bool -> U8 ->{MVar} StaticPathResult
+  resolve-scan-loop req i eff-len idx-addr idx-len out-addr out-cap out-pos seg-pre-pos seg-len seg-all-dots ends-slash utf8-st =
     if ge-u32 i eff-len then
       -- Finalize trailing segment
-      if both seg-all-dots (eq-u32 seg-len 2) then sp-err static-path-err-traversal
+      if ne-u8 utf8-st 0 then sp-err static-path-err-control-char
+      else if both seg-all-dots (ge-u32 seg-len 2) then sp-err static-path-err-traversal
       else
         let final-pos = if both seg-all-dots (eq-u32 seg-len 1) then seg-pre-pos else out-pos in
         let final-slash = if both seg-all-dots (eq-u32 seg-len 1) then b-true else ends-slash in
@@ -477,15 +543,16 @@ module Net.Http.Static where
       else if eq-u8 raw-b 92 then sp-err static-path-err-backslash
       else if is-bad-byte raw-b then sp-err static-path-err-control-char
       else if eq-u8 raw-b 47 then
-        -- Raw '/' segment boundary; collapse duplicate slashes & '.' segments; reject '..'
-        if eq-u32 seg-len 0 then
-          resolve-scan-loop req (wrapping-add-u32 i 1) eff-len idx-addr idx-len out-addr out-cap out-pos out-pos 0 b-true b-true
-        else if both seg-all-dots (eq-u32 seg-len 2) then
+        -- Raw '/' segment boundary; collapse duplicate slashes & '.' segments; reject '..' & '...'
+        if ne-u8 utf8-st 0 then sp-err static-path-err-control-char
+        else if eq-u32 seg-len 0 then
+          resolve-scan-loop req (wrapping-add-u32 i 1) eff-len idx-addr idx-len out-addr out-cap out-pos out-pos 0 b-true b-true 0
+        else if both seg-all-dots (ge-u32 seg-len 2) then
           sp-err static-path-err-traversal
         else if both seg-all-dots (eq-u32 seg-len 1) then
-          resolve-scan-loop req (wrapping-add-u32 i 1) eff-len idx-addr idx-len out-addr out-cap seg-pre-pos seg-pre-pos 0 b-true b-true
+          resolve-scan-loop req (wrapping-add-u32 i 1) eff-len idx-addr idx-len out-addr out-cap seg-pre-pos seg-pre-pos 0 b-true b-true 0
         else
-          resolve-scan-loop req (wrapping-add-u32 i 1) eff-len idx-addr idx-len out-addr out-cap out-pos out-pos 0 b-true b-true
+          resolve-scan-loop req (wrapping-add-u32 i 1) eff-len idx-addr idx-len out-addr out-cap out-pos out-pos 0 b-true b-true 0
       else if eq-u8 raw-b 37 then
         -- Percent-encoded `%XX` byte
         if lt-u32 (saturating-sub-u32 eff-len i) 3 then sp-err static-path-err-bad-escape
@@ -500,30 +567,44 @@ module Net.Http.Static where
             else if eq-u8 dec 37 then sp-err static-path-err-double-encoded
             else if is-bad-byte dec then sp-err static-path-err-control-char
             else
-              let pre-pos = if eq-u32 seg-len 0 then out-pos else seg-pre-pos in
-              let p1 = (
-                if both (eq-u32 seg-len 0) (gt-u32 out-pos 0) then
-                  if ge-u32 out-pos out-cap then wrapping-add-u32 out-cap 1
-                  else put1 out-addr out-pos 47
-                else out-pos) in
-              if ge-u32 p1 out-cap then sp-err static-path-err-buf-too-small
+              let u1 = static-utf8-step utf8-st dec in
+              if eq-u8 u1 1 then sp-err static-path-err-control-char
+              else if both (eq-u8 dec 59) (both seg-all-dots (ge-u32 seg-len 2)) then
+                sp-err static-path-err-traversal
+              else if both (eq-u8 dec 58) (both (eq-u32 seg-pre-pos 0) (both (eq-u32 seg-len 1) (is-ascii-alpha (raw-load-u8 out-addr)))) then
+                sp-err static-path-err-traversal
               else
-                let p2 = put1 out-addr p1 dec in
-                let next-dots = both seg-all-dots (eq-u8 dec 46) in
-                resolve-scan-loop req (wrapping-add-u32 i 3) eff-len idx-addr idx-len out-addr out-cap p2 pre-pos (wrapping-add-u32 seg-len 1) next-dots b-false
+                let pre-pos = if eq-u32 seg-len 0 then out-pos else seg-pre-pos in
+                let p1 = (
+                  if both (eq-u32 seg-len 0) (gt-u32 out-pos 0) then
+                    if ge-u32 out-pos out-cap then wrapping-add-u32 out-cap 1
+                    else put1 out-addr out-pos 47
+                  else out-pos) in
+                if ge-u32 p1 out-cap then sp-err static-path-err-buf-too-small
+                else
+                  let p2 = put1 out-addr p1 dec in
+                  let next-dots = both seg-all-dots (eq-u8 dec 46) in
+                  resolve-scan-loop req (wrapping-add-u32 i 3) eff-len idx-addr idx-len out-addr out-cap p2 pre-pos (wrapping-add-u32 seg-len 1) next-dots b-false u1
       else
         -- Ordinary segment byte
-        let pre-pos = if eq-u32 seg-len 0 then out-pos else seg-pre-pos in
-        let p1 = (
-          if both (eq-u32 seg-len 0) (gt-u32 out-pos 0) then
-            if ge-u32 out-pos out-cap then wrapping-add-u32 out-cap 1
-            else put1 out-addr out-pos 47
-          else out-pos) in
-        if ge-u32 p1 out-cap then sp-err static-path-err-buf-too-small
+        let u1 = static-utf8-step utf8-st raw-b in
+        if eq-u8 u1 1 then sp-err static-path-err-control-char
+        else if both (eq-u8 raw-b 59) (both seg-all-dots (ge-u32 seg-len 2)) then
+          sp-err static-path-err-traversal
+        else if both (eq-u8 raw-b 58) (both (eq-u32 seg-pre-pos 0) (both (eq-u32 seg-len 1) (is-ascii-alpha (raw-load-u8 out-addr)))) then
+          sp-err static-path-err-traversal
         else
-          let p2 = put1 out-addr p1 raw-b in
-          let next-dots = both seg-all-dots (eq-u8 raw-b 46) in
-          resolve-scan-loop req (wrapping-add-u32 i 1) eff-len idx-addr idx-len out-addr out-cap p2 pre-pos (wrapping-add-u32 seg-len 1) next-dots b-false
+          let pre-pos = if eq-u32 seg-len 0 then out-pos else seg-pre-pos in
+          let p1 = (
+            if both (eq-u32 seg-len 0) (gt-u32 out-pos 0) then
+              if ge-u32 out-pos out-cap then wrapping-add-u32 out-cap 1
+              else put1 out-addr out-pos 47
+            else out-pos) in
+          if ge-u32 p1 out-cap then sp-err static-path-err-buf-too-small
+          else
+            let p2 = put1 out-addr p1 raw-b in
+            let next-dots = both seg-all-dots (eq-u8 raw-b 46) in
+            resolve-scan-loop req (wrapping-add-u32 i 1) eff-len idx-addr idx-len out-addr out-cap p2 pre-pos (wrapping-add-u32 seg-len 1) next-dots b-false u1
 
   -- | Zero-allocation strict lexical path confinement into DMA buffer `out-addr`.
   --
@@ -531,8 +612,10 @@ module Net.Http.Static where
   --   * Non-empty path starting with `'/'` and `len <= 1024`.
   --   * Strict `%XX` decoding rejecting malformed `%`, `%00`/raw NUL,
   --     `%2f`/`%5c` encoded separators, `%25` double-encoding, raw `\`,
-  --     control chars `< 0x20`/`0x7F`, overlong UTF-8 leads, and ANY `..`
-  --     segment (raw or percent-decoded).
+  --     control chars `< 0x20`/`0x7F`, ALL invalid/overlong UTF-8 sequences
+  --     (`%c0%af`, `%e0%80%af`, `%f0%80%80%af`, UTF-16 surrogates, lone
+  --     continuation bytes), Windows drive prefixes (`/C:`), Tomcat `..;`
+  --     path-parameter traversal, and ANY `..` / `...` dot segment.
   --   * Normalizes duplicate slashes (`//`) and `.` segments cleanly.
   --   * Maps `/` and trailing `/` to `idx-addr[0..idx-len)` (default `"index.html"`).
   --   * Writes a strictly confined relative path (no leading `/`) into `out-addr`.
@@ -546,7 +629,9 @@ module Net.Http.Static where
     else if not-b (is-valid-index-name idx-addr idx-len) then sp-err static-path-err-bad-index
     else
       let eff-len = find-query-pos req-addr 0 req-len in
-      resolve-scan-loop req-addr 0 eff-len idx-addr idx-len out-addr out-cap 0 0 0 b-true b-true
+      let q-err = if lt-u32 eff-len req-len then scan-query-safe req-addr eff-len req-len else static-path-ok in
+      if ne-u8 q-err static-path-ok then sp-err q-err
+      else resolve-scan-loop req-addr 0 eff-len idx-addr idx-len out-addr out-cap 0 0 0 b-true b-true 0
 
   -- Strip trailing '/' characters from `root-addr` (leaving 1 byte if root is "/").
   #[no-alloc]

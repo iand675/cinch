@@ -1,0 +1,1360 @@
+{
+  "schema": "cinch-autobahn-ws-utf8-close-v1",
+  "sources": [
+    "https://github.com/crossbario/autobahn-testsuite",
+    "RFC 6455",
+    "RFC 3629"
+  ],
+  "utf8_count": 137,
+  "fragmented_count": 7,
+  "close_count": 35,
+  "utf8_cases": [
+    {
+      "id": "autobahn_6.5.1",
+      "section": "6.5",
+      "category": "Some valid UTF-8 sequences",
+      "payload_hex": "68656c6c6f24776f726c64",
+      "valid": true
+    },
+    {
+      "id": "autobahn_6.5.2",
+      "section": "6.5",
+      "category": "Some valid UTF-8 sequences",
+      "payload_hex": "68656c6c6fc2a2776f726c64",
+      "valid": true
+    },
+    {
+      "id": "autobahn_6.5.3",
+      "section": "6.5",
+      "category": "Some valid UTF-8 sequences",
+      "payload_hex": "68656c6c6fe282ac776f726c64",
+      "valid": true
+    },
+    {
+      "id": "autobahn_6.5.4",
+      "section": "6.5",
+      "category": "Some valid UTF-8 sequences",
+      "payload_hex": "68656c6c6ff0a4ada2776f726c64",
+      "valid": true
+    },
+    {
+      "id": "autobahn_6.5.5",
+      "section": "6.5",
+      "category": "Some valid UTF-8 sequences",
+      "payload_hex": "cebae1bdb9cf83cebcceb5",
+      "valid": true
+    },
+    {
+      "id": "autobahn_6.6.1",
+      "section": "6.6",
+      "category": "All prefixes of valid UTF-8 multi-byte string",
+      "payload_hex": "ce",
+      "valid": false
+    },
+    {
+      "id": "autobahn_6.6.2",
+      "section": "6.6",
+      "category": "All prefixes of valid UTF-8 multi-byte string",
+      "payload_hex": "ceba",
+      "valid": true
+    },
+    {
+      "id": "autobahn_6.6.3",
+      "section": "6.6",
+      "category": "All prefixes of valid UTF-8 multi-byte string",
+      "payload_hex": "cebae1",
+      "valid": false
+    },
+    {
+      "id": "autobahn_6.6.4",
+      "section": "6.6",
+      "category": "All prefixes of valid UTF-8 multi-byte string",
+      "payload_hex": "cebae1bd",
+      "valid": false
+    },
+    {
+      "id": "autobahn_6.6.5",
+      "section": "6.6",
+      "category": "All prefixes of valid UTF-8 multi-byte string",
+      "payload_hex": "cebae1bdb9",
+      "valid": true
+    },
+    {
+      "id": "autobahn_6.6.6",
+      "section": "6.6",
+      "category": "All prefixes of valid UTF-8 multi-byte string",
+      "payload_hex": "cebae1bdb9cf",
+      "valid": false
+    },
+    {
+      "id": "autobahn_6.6.7",
+      "section": "6.6",
+      "category": "All prefixes of valid UTF-8 multi-byte string",
+      "payload_hex": "cebae1bdb9cf83",
+      "valid": true
+    },
+    {
+      "id": "autobahn_6.6.8",
+      "section": "6.6",
+      "category": "All prefixes of valid UTF-8 multi-byte string",
+      "payload_hex": "cebae1bdb9cf83ce",
+      "valid": false
+    },
+    {
+      "id": "autobahn_6.6.9",
+      "section": "6.6",
+      "category": "All prefixes of valid UTF-8 multi-byte string",
+      "payload_hex": "cebae1bdb9cf83cebc",
+      "valid": true
+    },
+    {
+      "id": "autobahn_6.6.10",
+      "section": "6.6",
+      "category": "All prefixes of valid UTF-8 multi-byte string",
+      "payload_hex": "cebae1bdb9cf83cebcce",
+      "valid": false
+    },
+    {
+      "id": "autobahn_6.6.11",
+      "section": "6.6",
+      "category": "All prefixes of valid UTF-8 multi-byte string",
+      "payload_hex": "cebae1bdb9cf83cebcceb5",
+      "valid": true
+    },
+    {
+      "id": "autobahn_6.7.1",
+      "section": "6.7",
+      "category": "First possible sequence of a certain length",
+      "payload_hex": "00",
+      "valid": true
+    },
+    {
+      "id": "autobahn_6.7.2",
+      "section": "6.7",
+      "category": "First possible sequence of a certain length",
+      "payload_hex": "c280",
+      "valid": true
+    },
+    {
+      "id": "autobahn_6.7.3",
+      "section": "6.7",
+      "category": "First possible sequence of a certain length",
+      "payload_hex": "e0a080",
+      "valid": true
+    },
+    {
+      "id": "autobahn_6.7.4",
+      "section": "6.7",
+      "category": "First possible sequence of a certain length",
+      "payload_hex": "f0908080",
+      "valid": true
+    },
+    {
+      "id": "autobahn_6.8.1",
+      "section": "6.8",
+      "category": "First possible sequence length 5/6 (invalid codepoints)",
+      "payload_hex": "f888808080",
+      "valid": false
+    },
+    {
+      "id": "autobahn_6.8.2",
+      "section": "6.8",
+      "category": "First possible sequence length 5/6 (invalid codepoints)",
+      "payload_hex": "fc8480808080",
+      "valid": false
+    },
+    {
+      "id": "autobahn_6.9.1",
+      "section": "6.9",
+      "category": "Last possible sequence of a certain length",
+      "payload_hex": "7f",
+      "valid": true
+    },
+    {
+      "id": "autobahn_6.9.2",
+      "section": "6.9",
+      "category": "Last possible sequence of a certain length",
+      "payload_hex": "dfbf",
+      "valid": true
+    },
+    {
+      "id": "autobahn_6.9.3",
+      "section": "6.9",
+      "category": "Last possible sequence of a certain length",
+      "payload_hex": "efbfbf",
+      "valid": true
+    },
+    {
+      "id": "autobahn_6.9.4",
+      "section": "6.9",
+      "category": "Last possible sequence of a certain length",
+      "payload_hex": "f48fbfbf",
+      "valid": true
+    },
+    {
+      "id": "autobahn_6.10.1",
+      "section": "6.10",
+      "category": "Last possible sequence length 4/5/6 (invalid codepoints)",
+      "payload_hex": "f7bfbfbf",
+      "valid": false
+    },
+    {
+      "id": "autobahn_6.10.2",
+      "section": "6.10",
+      "category": "Last possible sequence length 4/5/6 (invalid codepoints)",
+      "payload_hex": "fbbfbfbfbf",
+      "valid": false
+    },
+    {
+      "id": "autobahn_6.10.3",
+      "section": "6.10",
+      "category": "Last possible sequence length 4/5/6 (invalid codepoints)",
+      "payload_hex": "fdbfbfbfbfbf",
+      "valid": false
+    },
+    {
+      "id": "autobahn_6.11.1",
+      "section": "6.11",
+      "category": "Other boundary conditions (U+D7FF, U+E000, U+FFFD, U+10FFFF, U+110000)",
+      "payload_hex": "ed9fbf",
+      "valid": true
+    },
+    {
+      "id": "autobahn_6.11.2",
+      "section": "6.11",
+      "category": "Other boundary conditions (U+D7FF, U+E000, U+FFFD, U+10FFFF, U+110000)",
+      "payload_hex": "ee8080",
+      "valid": true
+    },
+    {
+      "id": "autobahn_6.11.3",
+      "section": "6.11",
+      "category": "Other boundary conditions (U+D7FF, U+E000, U+FFFD, U+10FFFF, U+110000)",
+      "payload_hex": "efbfbd",
+      "valid": true
+    },
+    {
+      "id": "autobahn_6.11.4",
+      "section": "6.11",
+      "category": "Other boundary conditions (U+D7FF, U+E000, U+FFFD, U+10FFFF, U+110000)",
+      "payload_hex": "f48fbfbf",
+      "valid": true
+    },
+    {
+      "id": "autobahn_6.11.5",
+      "section": "6.11",
+      "category": "Other boundary conditions (U+D7FF, U+E000, U+FFFD, U+10FFFF, U+110000)",
+      "payload_hex": "f4908080",
+      "valid": false
+    },
+    {
+      "id": "autobahn_6.12.1",
+      "section": "6.12",
+      "category": "Unexpected continuation bytes",
+      "payload_hex": "80",
+      "valid": false
+    },
+    {
+      "id": "autobahn_6.12.2",
+      "section": "6.12",
+      "category": "Unexpected continuation bytes",
+      "payload_hex": "bf",
+      "valid": false
+    },
+    {
+      "id": "autobahn_6.12.3",
+      "section": "6.12",
+      "category": "Unexpected continuation bytes",
+      "payload_hex": "80bf",
+      "valid": false
+    },
+    {
+      "id": "autobahn_6.12.4",
+      "section": "6.12",
+      "category": "Unexpected continuation bytes",
+      "payload_hex": "80bf80",
+      "valid": false
+    },
+    {
+      "id": "autobahn_6.12.5",
+      "section": "6.12",
+      "category": "Unexpected continuation bytes",
+      "payload_hex": "80bf80bf",
+      "valid": false
+    },
+    {
+      "id": "autobahn_6.12.6",
+      "section": "6.12",
+      "category": "Unexpected continuation bytes",
+      "payload_hex": "80bf80bf80",
+      "valid": false
+    },
+    {
+      "id": "autobahn_6.12.7",
+      "section": "6.12",
+      "category": "Unexpected continuation bytes",
+      "payload_hex": "80bf80bf80bf",
+      "valid": false
+    },
+    {
+      "id": "autobahn_6.12.8",
+      "section": "6.12",
+      "category": "Unexpected continuation bytes",
+      "payload_hex": "808182838485868788898a8b8c8d8e8f909192939495969798999a9b9c9d9e9fa0a1a2a3a4a5a6a7a8a9aaabacadaeafb0b1b2b3b4b5b6b7b8b9babbbcbdbe",
+      "valid": false
+    },
+    {
+      "id": "autobahn_6.13.1",
+      "section": "6.13",
+      "category": "Lonely start characters",
+      "payload_hex": "c020c120c220c320c420c520c620c720c820c920ca20cb20cc20cd20ce20cf20d020d120d220d320d420d520d620d720d820d920da20db20dc20dd20de20",
+      "valid": false
+    },
+    {
+      "id": "autobahn_6.13.2",
+      "section": "6.13",
+      "category": "Lonely start characters",
+      "payload_hex": "e020e120e220e320e420e520e620e720e820e920ea20eb20ec20ed20ee20",
+      "valid": false
+    },
+    {
+      "id": "autobahn_6.13.3",
+      "section": "6.13",
+      "category": "Lonely start characters",
+      "payload_hex": "f020f120f220f320f420f520f620",
+      "valid": false
+    },
+    {
+      "id": "autobahn_6.13.4",
+      "section": "6.13",
+      "category": "Lonely start characters",
+      "payload_hex": "f820f920fa20",
+      "valid": false
+    },
+    {
+      "id": "autobahn_6.13.5",
+      "section": "6.13",
+      "category": "Lonely start characters",
+      "payload_hex": "fc20",
+      "valid": false
+    },
+    {
+      "id": "autobahn_6.14.1",
+      "section": "6.14",
+      "category": "Sequences with last continuation byte missing",
+      "payload_hex": "c0",
+      "valid": false
+    },
+    {
+      "id": "autobahn_6.14.2",
+      "section": "6.14",
+      "category": "Sequences with last continuation byte missing",
+      "payload_hex": "e080",
+      "valid": false
+    },
+    {
+      "id": "autobahn_6.14.3",
+      "section": "6.14",
+      "category": "Sequences with last continuation byte missing",
+      "payload_hex": "f08080",
+      "valid": false
+    },
+    {
+      "id": "autobahn_6.14.4",
+      "section": "6.14",
+      "category": "Sequences with last continuation byte missing",
+      "payload_hex": "f8808080",
+      "valid": false
+    },
+    {
+      "id": "autobahn_6.14.5",
+      "section": "6.14",
+      "category": "Sequences with last continuation byte missing",
+      "payload_hex": "fc80808080",
+      "valid": false
+    },
+    {
+      "id": "autobahn_6.14.6",
+      "section": "6.14",
+      "category": "Sequences with last continuation byte missing",
+      "payload_hex": "df",
+      "valid": false
+    },
+    {
+      "id": "autobahn_6.14.7",
+      "section": "6.14",
+      "category": "Sequences with last continuation byte missing",
+      "payload_hex": "efbf",
+      "valid": false
+    },
+    {
+      "id": "autobahn_6.14.8",
+      "section": "6.14",
+      "category": "Sequences with last continuation byte missing",
+      "payload_hex": "f7bfbf",
+      "valid": false
+    },
+    {
+      "id": "autobahn_6.14.9",
+      "section": "6.14",
+      "category": "Sequences with last continuation byte missing",
+      "payload_hex": "fbbfbfbf",
+      "valid": false
+    },
+    {
+      "id": "autobahn_6.14.10",
+      "section": "6.14",
+      "category": "Sequences with last continuation byte missing",
+      "payload_hex": "fdbfbfbfbf",
+      "valid": false
+    },
+    {
+      "id": "autobahn_6.15.1",
+      "section": "6.15",
+      "category": "Concatenation of incomplete sequences",
+      "payload_hex": "c0e080f08080f8808080fc80808080dfefbff7bfbffbbfbfbffdbfbfbfbf",
+      "valid": false
+    },
+    {
+      "id": "autobahn_6.16.1",
+      "section": "6.16",
+      "category": "Impossible bytes 0xFE / 0xFF",
+      "payload_hex": "fe",
+      "valid": false
+    },
+    {
+      "id": "autobahn_6.16.2",
+      "section": "6.16",
+      "category": "Impossible bytes 0xFE / 0xFF",
+      "payload_hex": "ff",
+      "valid": false
+    },
+    {
+      "id": "autobahn_6.16.3",
+      "section": "6.16",
+      "category": "Impossible bytes 0xFE / 0xFF",
+      "payload_hex": "fefeffff",
+      "valid": false
+    },
+    {
+      "id": "autobahn_6.17.1",
+      "section": "6.17",
+      "category": "Overlong ASCII slash (0x2F)",
+      "payload_hex": "c0af",
+      "valid": false
+    },
+    {
+      "id": "autobahn_6.17.2",
+      "section": "6.17",
+      "category": "Overlong ASCII slash (0x2F)",
+      "payload_hex": "e080af",
+      "valid": false
+    },
+    {
+      "id": "autobahn_6.17.3",
+      "section": "6.17",
+      "category": "Overlong ASCII slash (0x2F)",
+      "payload_hex": "f08080af",
+      "valid": false
+    },
+    {
+      "id": "autobahn_6.17.4",
+      "section": "6.17",
+      "category": "Overlong ASCII slash (0x2F)",
+      "payload_hex": "f8808080af",
+      "valid": false
+    },
+    {
+      "id": "autobahn_6.17.5",
+      "section": "6.17",
+      "category": "Overlong ASCII slash (0x2F)",
+      "payload_hex": "fc80808080af",
+      "valid": false
+    },
+    {
+      "id": "autobahn_6.18.1",
+      "section": "6.18",
+      "category": "Maximum overlong sequences",
+      "payload_hex": "c1bf",
+      "valid": false
+    },
+    {
+      "id": "autobahn_6.18.2",
+      "section": "6.18",
+      "category": "Maximum overlong sequences",
+      "payload_hex": "e09fbf",
+      "valid": false
+    },
+    {
+      "id": "autobahn_6.18.3",
+      "section": "6.18",
+      "category": "Maximum overlong sequences",
+      "payload_hex": "f08fbfbf",
+      "valid": false
+    },
+    {
+      "id": "autobahn_6.18.4",
+      "section": "6.18",
+      "category": "Maximum overlong sequences",
+      "payload_hex": "f887bfbfbf",
+      "valid": false
+    },
+    {
+      "id": "autobahn_6.18.5",
+      "section": "6.18",
+      "category": "Maximum overlong sequences",
+      "payload_hex": "fc83bfbfbfbf",
+      "valid": false
+    },
+    {
+      "id": "autobahn_6.19.1",
+      "section": "6.19",
+      "category": "Overlong NUL character",
+      "payload_hex": "c080",
+      "valid": false
+    },
+    {
+      "id": "autobahn_6.19.2",
+      "section": "6.19",
+      "category": "Overlong NUL character",
+      "payload_hex": "e08080",
+      "valid": false
+    },
+    {
+      "id": "autobahn_6.19.3",
+      "section": "6.19",
+      "category": "Overlong NUL character",
+      "payload_hex": "f0808080",
+      "valid": false
+    },
+    {
+      "id": "autobahn_6.19.4",
+      "section": "6.19",
+      "category": "Overlong NUL character",
+      "payload_hex": "f880808080",
+      "valid": false
+    },
+    {
+      "id": "autobahn_6.19.5",
+      "section": "6.19",
+      "category": "Overlong NUL character",
+      "payload_hex": "fc8080808080",
+      "valid": false
+    },
+    {
+      "id": "autobahn_6.20.1",
+      "section": "6.20",
+      "category": "Single UTF-16 surrogates",
+      "payload_hex": "eda080",
+      "valid": false
+    },
+    {
+      "id": "autobahn_6.20.2",
+      "section": "6.20",
+      "category": "Single UTF-16 surrogates",
+      "payload_hex": "edadbf",
+      "valid": false
+    },
+    {
+      "id": "autobahn_6.20.3",
+      "section": "6.20",
+      "category": "Single UTF-16 surrogates",
+      "payload_hex": "edae80",
+      "valid": false
+    },
+    {
+      "id": "autobahn_6.20.4",
+      "section": "6.20",
+      "category": "Single UTF-16 surrogates",
+      "payload_hex": "edafbf",
+      "valid": false
+    },
+    {
+      "id": "autobahn_6.20.5",
+      "section": "6.20",
+      "category": "Single UTF-16 surrogates",
+      "payload_hex": "edb080",
+      "valid": false
+    },
+    {
+      "id": "autobahn_6.20.6",
+      "section": "6.20",
+      "category": "Single UTF-16 surrogates",
+      "payload_hex": "edbe80",
+      "valid": false
+    },
+    {
+      "id": "autobahn_6.20.7",
+      "section": "6.20",
+      "category": "Single UTF-16 surrogates",
+      "payload_hex": "edbfbf",
+      "valid": false
+    },
+    {
+      "id": "autobahn_6.21.1",
+      "section": "6.21",
+      "category": "Paired UTF-16 surrogates",
+      "payload_hex": "eda080edb080",
+      "valid": false
+    },
+    {
+      "id": "autobahn_6.21.2",
+      "section": "6.21",
+      "category": "Paired UTF-16 surrogates",
+      "payload_hex": "eda080edbfbf",
+      "valid": false
+    },
+    {
+      "id": "autobahn_6.21.3",
+      "section": "6.21",
+      "category": "Paired UTF-16 surrogates",
+      "payload_hex": "edadbfedb080",
+      "valid": false
+    },
+    {
+      "id": "autobahn_6.21.4",
+      "section": "6.21",
+      "category": "Paired UTF-16 surrogates",
+      "payload_hex": "edadbfedbfbf",
+      "valid": false
+    },
+    {
+      "id": "autobahn_6.21.5",
+      "section": "6.21",
+      "category": "Paired UTF-16 surrogates",
+      "payload_hex": "edae80edb080",
+      "valid": false
+    },
+    {
+      "id": "autobahn_6.21.6",
+      "section": "6.21",
+      "category": "Paired UTF-16 surrogates",
+      "payload_hex": "edae80edbfbf",
+      "valid": false
+    },
+    {
+      "id": "autobahn_6.21.7",
+      "section": "6.21",
+      "category": "Paired UTF-16 surrogates",
+      "payload_hex": "edafbfedb080",
+      "valid": false
+    },
+    {
+      "id": "autobahn_6.21.8",
+      "section": "6.21",
+      "category": "Paired UTF-16 surrogates",
+      "payload_hex": "edafbfedbfbf",
+      "valid": false
+    },
+    {
+      "id": "autobahn_6.22.1",
+      "section": "6.22",
+      "category": "Non-character code points (valid UTF-8 by RFC 3629)",
+      "payload_hex": "efbfbe",
+      "valid": true
+    },
+    {
+      "id": "autobahn_6.22.2",
+      "section": "6.22",
+      "category": "Non-character code points (valid UTF-8 by RFC 3629)",
+      "payload_hex": "efbfbf",
+      "valid": true
+    },
+    {
+      "id": "autobahn_6.22.3",
+      "section": "6.22",
+      "category": "Non-character code points (valid UTF-8 by RFC 3629)",
+      "payload_hex": "f09fbfbe",
+      "valid": true
+    },
+    {
+      "id": "autobahn_6.22.4",
+      "section": "6.22",
+      "category": "Non-character code points (valid UTF-8 by RFC 3629)",
+      "payload_hex": "f09fbfbf",
+      "valid": true
+    },
+    {
+      "id": "autobahn_6.22.5",
+      "section": "6.22",
+      "category": "Non-character code points (valid UTF-8 by RFC 3629)",
+      "payload_hex": "f0afbfbe",
+      "valid": true
+    },
+    {
+      "id": "autobahn_6.22.6",
+      "section": "6.22",
+      "category": "Non-character code points (valid UTF-8 by RFC 3629)",
+      "payload_hex": "f0afbfbf",
+      "valid": true
+    },
+    {
+      "id": "autobahn_6.22.7",
+      "section": "6.22",
+      "category": "Non-character code points (valid UTF-8 by RFC 3629)",
+      "payload_hex": "f0bfbfbe",
+      "valid": true
+    },
+    {
+      "id": "autobahn_6.22.8",
+      "section": "6.22",
+      "category": "Non-character code points (valid UTF-8 by RFC 3629)",
+      "payload_hex": "f0bfbfbf",
+      "valid": true
+    },
+    {
+      "id": "autobahn_6.22.9",
+      "section": "6.22",
+      "category": "Non-character code points (valid UTF-8 by RFC 3629)",
+      "payload_hex": "f18fbfbe",
+      "valid": true
+    },
+    {
+      "id": "autobahn_6.22.10",
+      "section": "6.22",
+      "category": "Non-character code points (valid UTF-8 by RFC 3629)",
+      "payload_hex": "f18fbfbf",
+      "valid": true
+    },
+    {
+      "id": "autobahn_6.22.11",
+      "section": "6.22",
+      "category": "Non-character code points (valid UTF-8 by RFC 3629)",
+      "payload_hex": "f19fbfbe",
+      "valid": true
+    },
+    {
+      "id": "autobahn_6.22.12",
+      "section": "6.22",
+      "category": "Non-character code points (valid UTF-8 by RFC 3629)",
+      "payload_hex": "f19fbfbf",
+      "valid": true
+    },
+    {
+      "id": "autobahn_6.22.13",
+      "section": "6.22",
+      "category": "Non-character code points (valid UTF-8 by RFC 3629)",
+      "payload_hex": "f1afbfbe",
+      "valid": true
+    },
+    {
+      "id": "autobahn_6.22.14",
+      "section": "6.22",
+      "category": "Non-character code points (valid UTF-8 by RFC 3629)",
+      "payload_hex": "f1afbfbf",
+      "valid": true
+    },
+    {
+      "id": "autobahn_6.22.15",
+      "section": "6.22",
+      "category": "Non-character code points (valid UTF-8 by RFC 3629)",
+      "payload_hex": "f1bfbfbe",
+      "valid": true
+    },
+    {
+      "id": "autobahn_6.22.16",
+      "section": "6.22",
+      "category": "Non-character code points (valid UTF-8 by RFC 3629)",
+      "payload_hex": "f1bfbfbf",
+      "valid": true
+    },
+    {
+      "id": "autobahn_6.22.17",
+      "section": "6.22",
+      "category": "Non-character code points (valid UTF-8 by RFC 3629)",
+      "payload_hex": "f28fbfbe",
+      "valid": true
+    },
+    {
+      "id": "autobahn_6.22.18",
+      "section": "6.22",
+      "category": "Non-character code points (valid UTF-8 by RFC 3629)",
+      "payload_hex": "f28fbfbf",
+      "valid": true
+    },
+    {
+      "id": "autobahn_6.22.19",
+      "section": "6.22",
+      "category": "Non-character code points (valid UTF-8 by RFC 3629)",
+      "payload_hex": "f29fbfbe",
+      "valid": true
+    },
+    {
+      "id": "autobahn_6.22.20",
+      "section": "6.22",
+      "category": "Non-character code points (valid UTF-8 by RFC 3629)",
+      "payload_hex": "f29fbfbf",
+      "valid": true
+    },
+    {
+      "id": "autobahn_6.22.21",
+      "section": "6.22",
+      "category": "Non-character code points (valid UTF-8 by RFC 3629)",
+      "payload_hex": "f2afbfbe",
+      "valid": true
+    },
+    {
+      "id": "autobahn_6.22.22",
+      "section": "6.22",
+      "category": "Non-character code points (valid UTF-8 by RFC 3629)",
+      "payload_hex": "f2afbfbf",
+      "valid": true
+    },
+    {
+      "id": "autobahn_6.22.23",
+      "section": "6.22",
+      "category": "Non-character code points (valid UTF-8 by RFC 3629)",
+      "payload_hex": "f2bfbfbe",
+      "valid": true
+    },
+    {
+      "id": "autobahn_6.22.24",
+      "section": "6.22",
+      "category": "Non-character code points (valid UTF-8 by RFC 3629)",
+      "payload_hex": "f2bfbfbf",
+      "valid": true
+    },
+    {
+      "id": "autobahn_6.22.25",
+      "section": "6.22",
+      "category": "Non-character code points (valid UTF-8 by RFC 3629)",
+      "payload_hex": "f38fbfbe",
+      "valid": true
+    },
+    {
+      "id": "autobahn_6.22.26",
+      "section": "6.22",
+      "category": "Non-character code points (valid UTF-8 by RFC 3629)",
+      "payload_hex": "f38fbfbf",
+      "valid": true
+    },
+    {
+      "id": "autobahn_6.22.27",
+      "section": "6.22",
+      "category": "Non-character code points (valid UTF-8 by RFC 3629)",
+      "payload_hex": "f39fbfbe",
+      "valid": true
+    },
+    {
+      "id": "autobahn_6.22.28",
+      "section": "6.22",
+      "category": "Non-character code points (valid UTF-8 by RFC 3629)",
+      "payload_hex": "f39fbfbf",
+      "valid": true
+    },
+    {
+      "id": "autobahn_6.22.29",
+      "section": "6.22",
+      "category": "Non-character code points (valid UTF-8 by RFC 3629)",
+      "payload_hex": "f3afbfbe",
+      "valid": true
+    },
+    {
+      "id": "autobahn_6.22.30",
+      "section": "6.22",
+      "category": "Non-character code points (valid UTF-8 by RFC 3629)",
+      "payload_hex": "f3afbfbf",
+      "valid": true
+    },
+    {
+      "id": "autobahn_6.22.31",
+      "section": "6.22",
+      "category": "Non-character code points (valid UTF-8 by RFC 3629)",
+      "payload_hex": "f3bfbfbe",
+      "valid": true
+    },
+    {
+      "id": "autobahn_6.22.32",
+      "section": "6.22",
+      "category": "Non-character code points (valid UTF-8 by RFC 3629)",
+      "payload_hex": "f3bfbfbf",
+      "valid": true
+    },
+    {
+      "id": "autobahn_6.22.33",
+      "section": "6.22",
+      "category": "Non-character code points (valid UTF-8 by RFC 3629)",
+      "payload_hex": "f48fbfbe",
+      "valid": true
+    },
+    {
+      "id": "autobahn_6.22.34",
+      "section": "6.22",
+      "category": "Non-character code points (valid UTF-8 by RFC 3629)",
+      "payload_hex": "f48fbfbf",
+      "valid": true
+    },
+    {
+      "id": "autobahn_6.23.1",
+      "section": "6.23",
+      "category": "Unicode specials (U+FFF9..U+FFFF)",
+      "payload_hex": "efbfb9",
+      "valid": true
+    },
+    {
+      "id": "autobahn_6.23.2",
+      "section": "6.23",
+      "category": "Unicode specials (U+FFF9..U+FFFF)",
+      "payload_hex": "efbfba",
+      "valid": true
+    },
+    {
+      "id": "autobahn_6.23.3",
+      "section": "6.23",
+      "category": "Unicode specials (U+FFF9..U+FFFF)",
+      "payload_hex": "efbfbb",
+      "valid": true
+    },
+    {
+      "id": "autobahn_6.23.4",
+      "section": "6.23",
+      "category": "Unicode specials (U+FFF9..U+FFFF)",
+      "payload_hex": "efbfbc",
+      "valid": true
+    },
+    {
+      "id": "autobahn_6.23.5",
+      "section": "6.23",
+      "category": "Unicode specials (U+FFF9..U+FFFF)",
+      "payload_hex": "efbfbd",
+      "valid": true
+    },
+    {
+      "id": "autobahn_6.23.6",
+      "section": "6.23",
+      "category": "Unicode specials (U+FFF9..U+FFFF)",
+      "payload_hex": "efbfbe",
+      "valid": true
+    },
+    {
+      "id": "autobahn_6.23.7",
+      "section": "6.23",
+      "category": "Unicode specials (U+FFF9..U+FFFF)",
+      "payload_hex": "efbfbf",
+      "valid": true
+    },
+    {
+      "id": "autobahn_6.24.1",
+      "section": "6.24",
+      "category": "SIMD 16-byte ASCII fast-path boundary stress",
+      "payload_hex": "414141414141414141414141414141c2a242424242424242424242424242424242",
+      "valid": true
+    },
+    {
+      "id": "autobahn_6.24.2",
+      "section": "6.24",
+      "category": "SIMD 16-byte ASCII fast-path boundary stress",
+      "payload_hex": "41414141414141414141414141414141e282ac42424242424242424242424242424242",
+      "valid": true
+    },
+    {
+      "id": "autobahn_6.24.3",
+      "section": "6.24",
+      "category": "SIMD 16-byte ASCII fast-path boundary stress",
+      "payload_hex": "414141414141414141414141414141eda08042424242424242424242424242424242",
+      "valid": false
+    },
+    {
+      "id": "autobahn_6.24.4",
+      "section": "6.24",
+      "category": "SIMD 16-byte ASCII fast-path boundary stress",
+      "payload_hex": "41414141414141414141414141414141c0af42424242424242424242424242424242",
+      "valid": false
+    },
+    {
+      "id": "autobahn_6.24.5",
+      "section": "6.24",
+      "category": "SIMD 16-byte ASCII fast-path boundary stress",
+      "payload_hex": "41414141414141414141414141414141414141414141414141414141414141f4908080",
+      "valid": false
+    }
+  ],
+  "fragmented_cases": [
+    {
+      "id": "autobahn_6.2.1_valid_split_2b",
+      "description": "Valid 2-byte UTF-8 U+00A2 split across 2 fragments",
+      "fragments": [
+        {
+          "opcode": 1,
+          "fin": 0,
+          "payload_hex": "c2"
+        },
+        {
+          "opcode": 0,
+          "fin": 1,
+          "payload_hex": "a2"
+        }
+      ],
+      "expect_ok": true
+    },
+    {
+      "id": "autobahn_6.2.2_valid_split_3b_with_ping",
+      "description": "Valid 3-byte UTF-8 Euro sign split across 3 fragments with interleaved PING",
+      "fragments": [
+        {
+          "opcode": 1,
+          "fin": 0,
+          "payload_hex": "e2"
+        },
+        {
+          "opcode": 9,
+          "fin": 1,
+          "payload_hex": "70696e67"
+        },
+        {
+          "opcode": 0,
+          "fin": 0,
+          "payload_hex": "82"
+        },
+        {
+          "opcode": 0,
+          "fin": 1,
+          "payload_hex": "ac"
+        }
+      ],
+      "expect_ok": true
+    },
+    {
+      "id": "autobahn_6.2.3_valid_split_4b_byte_by_byte",
+      "description": "Valid 4-byte UTF-8 U+10FFFF split byte-by-byte across 4 fragments",
+      "fragments": [
+        {
+          "opcode": 1,
+          "fin": 0,
+          "payload_hex": "f4"
+        },
+        {
+          "opcode": 0,
+          "fin": 0,
+          "payload_hex": "8f"
+        },
+        {
+          "opcode": 0,
+          "fin": 0,
+          "payload_hex": "bf"
+        },
+        {
+          "opcode": 0,
+          "fin": 1,
+          "payload_hex": "bf"
+        }
+      ],
+      "expect_ok": true
+    },
+    {
+      "id": "autobahn_6.3.1_invalid_surrogate_split",
+      "description": "Invalid UTF-16 surrogate ED A0 80 split across 2 fragments (fails immediately on fragment 2)",
+      "fragments": [
+        {
+          "opcode": 1,
+          "fin": 0,
+          "payload_hex": "656469746564ed"
+        },
+        {
+          "opcode": 0,
+          "fin": 1,
+          "payload_hex": "a080"
+        }
+      ],
+      "expect_ok": false
+    },
+    {
+      "id": "autobahn_6.4.1_invalid_overlong_split",
+      "description": "Invalid 3-byte overlong E0 80 AF split across fragments",
+      "fragments": [
+        {
+          "opcode": 1,
+          "fin": 0,
+          "payload_hex": "e0"
+        },
+        {
+          "opcode": 0,
+          "fin": 1,
+          "payload_hex": "80af"
+        }
+      ],
+      "expect_ok": false
+    },
+    {
+      "id": "autobahn_6.4.2_truncated_multibyte_at_fin",
+      "description": "Incomplete 4-byte sequence F0 90 80 ending with FIN=1",
+      "fragments": [
+        {
+          "opcode": 1,
+          "fin": 0,
+          "payload_hex": "f090"
+        },
+        {
+          "opcode": 0,
+          "fin": 1,
+          "payload_hex": "80"
+        }
+      ],
+      "expect_ok": false
+    },
+    {
+      "id": "autobahn_6.4.3_invalid_gt_10ffff_split",
+      "description": "Codepoint > U+10FFFF (F4 90 80 80) split across fragments",
+      "fragments": [
+        {
+          "opcode": 1,
+          "fin": 0,
+          "payload_hex": "f4"
+        },
+        {
+          "opcode": 0,
+          "fin": 1,
+          "payload_hex": "908080"
+        }
+      ],
+      "expect_ok": false
+    }
+  ],
+  "close_cases": [
+    {
+      "id": "autobahn_7.3.1_empty_close",
+      "fin": 1,
+      "payload_hex": "",
+      "expect_status": "ok",
+      "expect_close_code": 0
+    },
+    {
+      "id": "autobahn_7.3.2_one_byte_close",
+      "fin": 1,
+      "payload_hex": "00",
+      "expect_status": "protocol_error",
+      "expect_close_code": 1002
+    },
+    {
+      "id": "autobahn_7.3.3_close_1000_no_reason",
+      "fin": 1,
+      "payload_hex": "03e8",
+      "expect_status": "ok",
+      "expect_close_code": 1000
+    },
+    {
+      "id": "autobahn_7.3.4_close_1000_valid_reason",
+      "fin": 1,
+      "payload_hex": "03e8627965",
+      "expect_status": "ok",
+      "expect_close_code": 1000
+    },
+    {
+      "id": "autobahn_7.3.5_close_125_bytes",
+      "fin": 1,
+      "payload_hex": "03e82a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a",
+      "expect_status": "ok",
+      "expect_close_code": 1000
+    },
+    {
+      "id": "autobahn_7.3.6_close_126_bytes",
+      "fin": 1,
+      "payload_hex": "03e82a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a",
+      "expect_status": "protocol_error",
+      "expect_close_code": 1002
+    },
+    {
+      "id": "autobahn_7.1.x_fragmented_close",
+      "fin": 0,
+      "payload_hex": "03e8",
+      "expect_status": "protocol_error",
+      "expect_close_code": 1002
+    },
+    {
+      "id": "autobahn_7.5.1_invalid_utf8_close_reason",
+      "fin": 1,
+      "payload_hex": "03e8cebae1bdb9cf83cebcceb5eda080656469746564",
+      "expect_status": "invalid_utf8",
+      "expect_close_code": 1007
+    },
+    {
+      "id": "autobahn_7.5.1b_overlong_utf8_close_reason",
+      "fin": 1,
+      "payload_hex": "03e8c0af",
+      "expect_status": "invalid_utf8",
+      "expect_close_code": 1007
+    },
+    {
+      "id": "autobahn_7.5.1c_truncated_utf8_close_reason",
+      "fin": 1,
+      "payload_hex": "03e8e282",
+      "expect_status": "invalid_utf8",
+      "expect_close_code": 1007
+    },
+    {
+      "id": "autobahn_7.7.1_valid_code_1000",
+      "fin": 1,
+      "payload_hex": "03e8",
+      "expect_status": "ok",
+      "expect_close_code": 1000
+    },
+    {
+      "id": "autobahn_7.7.2_valid_code_1001",
+      "fin": 1,
+      "payload_hex": "03e9",
+      "expect_status": "ok",
+      "expect_close_code": 1001
+    },
+    {
+      "id": "autobahn_7.7.3_valid_code_1002",
+      "fin": 1,
+      "payload_hex": "03ea",
+      "expect_status": "ok",
+      "expect_close_code": 1002
+    },
+    {
+      "id": "autobahn_7.7.4_valid_code_1003",
+      "fin": 1,
+      "payload_hex": "03eb",
+      "expect_status": "ok",
+      "expect_close_code": 1003
+    },
+    {
+      "id": "autobahn_7.7.5_valid_code_1007",
+      "fin": 1,
+      "payload_hex": "03ef",
+      "expect_status": "ok",
+      "expect_close_code": 1007
+    },
+    {
+      "id": "autobahn_7.7.6_valid_code_1008",
+      "fin": 1,
+      "payload_hex": "03f0",
+      "expect_status": "ok",
+      "expect_close_code": 1008
+    },
+    {
+      "id": "autobahn_7.7.7_valid_code_1009",
+      "fin": 1,
+      "payload_hex": "03f1",
+      "expect_status": "ok",
+      "expect_close_code": 1009
+    },
+    {
+      "id": "autobahn_7.7.8_valid_code_1010",
+      "fin": 1,
+      "payload_hex": "03f2",
+      "expect_status": "ok",
+      "expect_close_code": 1010
+    },
+    {
+      "id": "autobahn_7.7.9_valid_code_1011",
+      "fin": 1,
+      "payload_hex": "03f3",
+      "expect_status": "ok",
+      "expect_close_code": 1011
+    },
+    {
+      "id": "autobahn_7.7.10_valid_code_3000",
+      "fin": 1,
+      "payload_hex": "0bb8",
+      "expect_status": "ok",
+      "expect_close_code": 3000
+    },
+    {
+      "id": "autobahn_7.7.11_valid_code_3999",
+      "fin": 1,
+      "payload_hex": "0f9f",
+      "expect_status": "ok",
+      "expect_close_code": 3999
+    },
+    {
+      "id": "autobahn_7.7.12_valid_code_4000",
+      "fin": 1,
+      "payload_hex": "0fa0",
+      "expect_status": "ok",
+      "expect_close_code": 4000
+    },
+    {
+      "id": "autobahn_7.7.13_valid_code_4999",
+      "fin": 1,
+      "payload_hex": "1387",
+      "expect_status": "ok",
+      "expect_close_code": 4999
+    },
+    {
+      "id": "autobahn_7.9.1_invalid_code_0",
+      "fin": 1,
+      "payload_hex": "0000",
+      "expect_status": "protocol_error",
+      "expect_close_code": 1002
+    },
+    {
+      "id": "autobahn_7.9.2_invalid_code_999",
+      "fin": 1,
+      "payload_hex": "03e7",
+      "expect_status": "protocol_error",
+      "expect_close_code": 1002
+    },
+    {
+      "id": "autobahn_7.9.3_invalid_code_1004",
+      "fin": 1,
+      "payload_hex": "03ec",
+      "expect_status": "protocol_error",
+      "expect_close_code": 1002
+    },
+    {
+      "id": "autobahn_7.9.4_invalid_code_1005",
+      "fin": 1,
+      "payload_hex": "03ed",
+      "expect_status": "protocol_error",
+      "expect_close_code": 1002
+    },
+    {
+      "id": "autobahn_7.9.5_invalid_code_1006",
+      "fin": 1,
+      "payload_hex": "03ee",
+      "expect_status": "protocol_error",
+      "expect_close_code": 1002
+    },
+    {
+      "id": "autobahn_7.9.6_invalid_code_1015",
+      "fin": 1,
+      "payload_hex": "03f7",
+      "expect_status": "protocol_error",
+      "expect_close_code": 1002
+    },
+    {
+      "id": "autobahn_7.9.7_invalid_code_1016",
+      "fin": 1,
+      "payload_hex": "03f8",
+      "expect_status": "protocol_error",
+      "expect_close_code": 1002
+    },
+    {
+      "id": "autobahn_7.9.8_invalid_code_1100",
+      "fin": 1,
+      "payload_hex": "044c",
+      "expect_status": "protocol_error",
+      "expect_close_code": 1002
+    },
+    {
+      "id": "autobahn_7.9.9_invalid_code_2000",
+      "fin": 1,
+      "payload_hex": "07d0",
+      "expect_status": "protocol_error",
+      "expect_close_code": 1002
+    },
+    {
+      "id": "autobahn_7.9.10_invalid_code_2999",
+      "fin": 1,
+      "payload_hex": "0bb7",
+      "expect_status": "protocol_error",
+      "expect_close_code": 1002
+    },
+    {
+      "id": "autobahn_7.9.11_invalid_code_5000",
+      "fin": 1,
+      "payload_hex": "1388",
+      "expect_status": "protocol_error",
+      "expect_close_code": 1002
+    },
+    {
+      "id": "autobahn_7.9.12_invalid_code_65535",
+      "fin": 1,
+      "payload_hex": "ffff",
+      "expect_status": "protocol_error",
+      "expect_close_code": 1002
+    }
+  ]
+}

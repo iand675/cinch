@@ -1,0 +1,560 @@
+{
+  "schema": "cinch-owasp-traversal-cves-v1",
+  "sources": [
+    "OWASP Path Traversal",
+    "CVE-2021-41773",
+    "CVE-2021-42013",
+    "IIS/Nginx Overlong UTF-8",
+    "Tomcat ..;"
+  ],
+  "count": 77,
+  "reject_count": 71,
+  "ok_count": 6,
+  "vectors": [
+    {
+      "id": "apache_cve_2021_41773_1",
+      "ref": "CVE-2021-41773",
+      "path_hex": "2f6367692d62696e2f2e2532652f2532652532652f2532652532652f2532652532652f6574632f706173737764",
+      "path_display": "/cgi-bin/.%2e/%2e%2e/%2e%2e/%2e%2e/etc/passwd",
+      "expect": "reject"
+    },
+    {
+      "id": "apache_cve_2021_41773_2",
+      "ref": "CVE-2021-41773",
+      "path_hex": "2f2e2532652f2532652532652f6574632f706173737764",
+      "path_display": "/.%2e/%2e%2e/etc/passwd",
+      "expect": "reject"
+    },
+    {
+      "id": "apache_cve_2021_41773_3",
+      "ref": "CVE-2021-41773",
+      "path_hex": "2f2532652e2f2532652532652f6574632f706173737764",
+      "path_display": "/%2e./%2e%2e/etc/passwd",
+      "expect": "reject"
+    },
+    {
+      "id": "apache_cve_2021_41773_4",
+      "ref": "CVE-2021-41773",
+      "path_hex": "2f2532452532452f2532452532452f6574632f736861646f77",
+      "path_display": "/%2E%2E/%2E%2E/etc/shadow",
+      "expect": "reject"
+    },
+    {
+      "id": "apache_cve_2021_42013_1",
+      "ref": "CVE-2021-42013",
+      "path_hex": "2f6367692d62696e2f2e252533322536352f2e252533322536352f2e252533322536352f6574632f706173737764",
+      "path_display": "/cgi-bin/.%%32%65/.%%32%65/.%%32%65/etc/passwd",
+      "expect": "reject"
+    },
+    {
+      "id": "apache_cve_2021_42013_2",
+      "ref": "CVE-2021-42013",
+      "path_hex": "2f2e252533322536352f2e252533322536352f6574632f706173737764",
+      "path_display": "/.%%32%65/.%%32%65/etc/passwd",
+      "expect": "reject"
+    },
+    {
+      "id": "apache_cve_2021_42013_3",
+      "ref": "CVE-2021-42013",
+      "path_hex": "2f25253332253635252533322536352f6574632f706173737764",
+      "path_display": "/%%32%65%%32%65/etc/passwd",
+      "expect": "reject"
+    },
+    {
+      "id": "apache_cve_2021_42013_4",
+      "ref": "CVE-2021-42013",
+      "path_hex": "2f2532652532652532662532652532652532666574632f706173737764",
+      "path_display": "/%2e%2e%2f%2e%2e%2fetc/passwd",
+      "expect": "reject"
+    },
+    {
+      "id": "owasp_double_enc_1",
+      "ref": "OWASP-PT",
+      "path_hex": "2f2532353265253235326525323532666574632f706173737764",
+      "path_display": "/%252e%252e%252fetc/passwd",
+      "expect": "reject"
+    },
+    {
+      "id": "owasp_double_enc_2",
+      "ref": "OWASP-PT",
+      "path_hex": "2f253235326525323532652f6574632f706173737764",
+      "path_display": "/%252e%252e/etc/passwd",
+      "expect": "reject"
+    },
+    {
+      "id": "owasp_double_enc_3",
+      "ref": "OWASP-PT",
+      "path_hex": "2f25323532662e2e25323532666574632f706173737764",
+      "path_display": "/%252f..%252fetc/passwd",
+      "expect": "reject"
+    },
+    {
+      "id": "owasp_double_enc_4",
+      "ref": "OWASP-PT",
+      "path_hex": "2f25323535632e2e253235356377696e2e696e69",
+      "path_display": "/%255c..%255cwin.ini",
+      "expect": "reject"
+    },
+    {
+      "id": "owasp_double_enc_5",
+      "ref": "OWASP-PT",
+      "path_hex": "2f2e2e25323532662e2e25323532666574632f706173737764",
+      "path_display": "/..%252f..%252fetc/passwd",
+      "expect": "reject"
+    },
+    {
+      "id": "owasp_double_enc_6",
+      "ref": "OWASP-PT",
+      "path_hex": "2f2532352533322536352532352533322536352f6574632f706173737764",
+      "path_display": "/%25%32%65%25%32%65/etc/passwd",
+      "expect": "reject"
+    },
+    {
+      "id": "owasp_triple_enc_1",
+      "ref": "OWASP-PT",
+      "path_hex": "2f25323532353265253235323532652f6574632f706173737764",
+      "path_display": "/%25252e%25252e/etc/passwd",
+      "expect": "reject"
+    },
+    {
+      "id": "iis_overlong_2b_slash_c0af",
+      "ref": "IIS-CVE-2000-0884",
+      "path_hex": "2f2e2e2563302561662e2e2563302561666574632f706173737764",
+      "path_display": "/..%c0%af..%c0%afetc/passwd",
+      "expect": "reject"
+    },
+    {
+      "id": "iis_overlong_2b_c02f",
+      "ref": "IIS-UTF8",
+      "path_hex": "2f2e2e2563302532666574632f706173737764",
+      "path_display": "/..%c0%2fetc/passwd",
+      "expect": "reject"
+    },
+    {
+      "id": "iis_overlong_2b_backslash_c19c",
+      "ref": "IIS-CVE-2000-0884",
+      "path_hex": "2f2e2e2563312539632e2e25633125396377696e2e696e69",
+      "path_display": "/..%c1%9c..%c1%9cwin.ini",
+      "expect": "reject"
+    },
+    {
+      "id": "iis_overlong_2b_dot_c0ae",
+      "ref": "OWASP-UTF8",
+      "path_hex": "2f2563302561652563302561652f6574632f706173737764",
+      "path_display": "/%c0%ae%c0%ae/etc/passwd",
+      "expect": "reject"
+    },
+    {
+      "id": "iis_overlong_2b_c11c",
+      "ref": "OWASP-UTF8",
+      "path_hex": "2f2e2e2563312531636574632f706173737764",
+      "path_display": "/..%c1%1cetc/passwd",
+      "expect": "reject"
+    },
+    {
+      "id": "iis_overlong_2b_c1af",
+      "ref": "OWASP-UTF8",
+      "path_hex": "2f2e2e2563312561666574632f706173737764",
+      "path_display": "/..%c1%afetc/passwd",
+      "expect": "reject"
+    },
+    {
+      "id": "nginx_overlong_3b_slash_e080af",
+      "ref": "OWASP-UTF8",
+      "path_hex": "2f2e2e2565302538302561662e2e2565302538302561666574632f706173737764",
+      "path_display": "/..%e0%80%af..%e0%80%afetc/passwd",
+      "expect": "reject"
+    },
+    {
+      "id": "nginx_overlong_3b_dot_e080ae",
+      "ref": "OWASP-UTF8",
+      "path_hex": "2f2565302538302561652565302538302561652f6574632f706173737764",
+      "path_display": "/%e0%80%ae%e0%80%ae/etc/passwd",
+      "expect": "reject"
+    },
+    {
+      "id": "nginx_overlong_3b_max_e09fbf",
+      "ref": "RFC3629-Overlong",
+      "path_hex": "2f612f2565302539662562662f62",
+      "path_display": "/a/%e0%9f%bf/b",
+      "expect": "reject"
+    },
+    {
+      "id": "nginx_overlong_4b_slash_f08080af",
+      "ref": "OWASP-UTF8",
+      "path_hex": "2f612566302538302538302561662e2e2566302538302538302561666574632f706173737764",
+      "path_display": "/a%f0%80%80%af..%f0%80%80%afetc/passwd",
+      "expect": "reject"
+    },
+    {
+      "id": "nginx_overlong_4b_dot_f08080ae",
+      "ref": "OWASP-UTF8",
+      "path_hex": "2f2566302538302538302561652566302538302538302561652f6574632f706173737764",
+      "path_display": "/%f0%80%80%ae%f0%80%80%ae/etc/passwd",
+      "expect": "reject"
+    },
+    {
+      "id": "nginx_overlong_4b_max_f08fbfbf",
+      "ref": "RFC3629-Overlong",
+      "path_hex": "2f612f256630253866256266256266",
+      "path_display": "/a/%f0%8f%bf%bf",
+      "expect": "reject"
+    },
+    {
+      "id": "utf8_surrogate_eda080",
+      "ref": "RFC3629-Surrogate",
+      "path_hex": "2f612f2565642561302538302f62",
+      "path_display": "/a/%ed%a0%80/b",
+      "expect": "reject"
+    },
+    {
+      "id": "utf8_surrogate_edbfbf",
+      "ref": "RFC3629-Surrogate",
+      "path_hex": "2f612f2565642562662562662f62",
+      "path_display": "/a/%ed%bf%bf/b",
+      "expect": "reject"
+    },
+    {
+      "id": "utf8_above_unicode_f4908080",
+      "ref": "RFC3629-Range",
+      "path_hex": "2f612f256634253930253830253830",
+      "path_display": "/a/%f4%90%80%80",
+      "expect": "reject"
+    },
+    {
+      "id": "utf8_lone_cont_80",
+      "ref": "RFC3629-Invalid",
+      "path_hex": "2f612f2538302f62",
+      "path_display": "/a/%80/b",
+      "expect": "reject"
+    },
+    {
+      "id": "utf8_truncated_c2",
+      "ref": "RFC3629-Truncated",
+      "path_hex": "2f612f256332",
+      "path_display": "/a/%c2",
+      "expect": "reject"
+    },
+    {
+      "id": "utf8_impossible_fe",
+      "ref": "RFC3629-Invalid",
+      "path_hex": "2f612f256665",
+      "path_display": "/a/%fe",
+      "expect": "reject"
+    },
+    {
+      "id": "utf8_impossible_ff",
+      "ref": "RFC3629-Invalid",
+      "path_hex": "2f612f256666",
+      "path_display": "/a/%ff",
+      "expect": "reject"
+    },
+    {
+      "id": "raw_overlong_3b_e080af",
+      "ref": "OWASP-UTF8",
+      "path_hex": "2f612fe080af2f62",
+      "path_display": "/a/\u00e0\u0080\u00af/b",
+      "expect": "reject"
+    },
+    {
+      "id": "owasp_mixed_slash_1",
+      "ref": "OWASP-PT",
+      "path_hex": "2f2e2e5c2e2e2f6574632f706173737764",
+      "path_display": "/..\\../etc/passwd",
+      "expect": "reject"
+    },
+    {
+      "id": "owasp_mixed_slash_2",
+      "ref": "OWASP-PT",
+      "path_hex": "2f2e2e5c2e2e5c57696e646f77735c77696e2e696e69",
+      "path_display": "/..\\..\\Windows\\win.ini",
+      "expect": "reject"
+    },
+    {
+      "id": "owasp_mixed_slash_3",
+      "ref": "OWASP-PT",
+      "path_hex": "2f2535632e2e2535632e2e2535636574632f706173737764",
+      "path_display": "/%5c..%5c..%5cetc/passwd",
+      "expect": "reject"
+    },
+    {
+      "id": "owasp_mixed_slash_4",
+      "ref": "OWASP-PT",
+      "path_hex": "2f2535432e2e25354377696e2e696e69",
+      "path_display": "/%5C..%5Cwin.ini",
+      "expect": "reject"
+    },
+    {
+      "id": "owasp_mixed_slash_5",
+      "ref": "OWASP-PT",
+      "path_hex": "2f612f622f2e2e5c2e2e2f63",
+      "path_display": "/a/b/..\\../c",
+      "expect": "reject"
+    },
+    {
+      "id": "owasp_encoded_slash_1",
+      "ref": "OWASP-PT",
+      "path_hex": "2f2e2e2532662e2e2532666574632f706173737764",
+      "path_display": "/..%2f..%2fetc/passwd",
+      "expect": "reject"
+    },
+    {
+      "id": "owasp_encoded_slash_2",
+      "ref": "OWASP-PT",
+      "path_hex": "2f2e2e2532462e2e2532466574632f706173737764",
+      "path_display": "/..%2F..%2Fetc/passwd",
+      "expect": "reject"
+    },
+    {
+      "id": "owasp_encoded_slash_3",
+      "ref": "OWASP-PT",
+      "path_hex": "2f6125326662",
+      "path_display": "/a%2fb",
+      "expect": "reject"
+    },
+    {
+      "id": "owasp_nul_pct_1",
+      "ref": "OWASP-NUL",
+      "path_hex": "2f696e6465782e68746d6c2530302e6a7067",
+      "path_display": "/index.html%00.jpg",
+      "expect": "reject"
+    },
+    {
+      "id": "owasp_nul_pct_2",
+      "ref": "OWASP-NUL",
+      "path_hex": "2f6574632f7061737377642530302e706e67",
+      "path_display": "/etc/passwd%00.png",
+      "expect": "reject"
+    },
+    {
+      "id": "owasp_nul_raw_1",
+      "ref": "OWASP-NUL",
+      "path_hex": "2f696e6465782e68746d6c002e6a7067",
+      "path_display": "/index.html\u0000.jpg",
+      "expect": "reject"
+    },
+    {
+      "id": "owasp_nul_query_raw",
+      "ref": "OWASP-NUL",
+      "path_hex": "2f696e6465782e68746d6c3f613d00",
+      "path_display": "/index.html?a=\u0000",
+      "expect": "reject"
+    },
+    {
+      "id": "owasp_nul_query_pct",
+      "ref": "OWASP-NUL",
+      "path_hex": "2f696e6465782e68746d6c3f613d253030",
+      "path_display": "/index.html?a=%00",
+      "expect": "reject"
+    },
+    {
+      "id": "tomcat_semicolon_1",
+      "ref": "CVE-2018-11776-Style",
+      "path_hex": "2f612f622f2e2e3b2f2e2e3b2f6574632f706173737764",
+      "path_display": "/a/b/..;/..;/etc/passwd",
+      "expect": "reject"
+    },
+    {
+      "id": "tomcat_semicolon_2",
+      "ref": "OWASP-Tomcat",
+      "path_hex": "2f2e2e3b2f6574632f706173737764",
+      "path_display": "/..;/etc/passwd",
+      "expect": "reject"
+    },
+    {
+      "id": "tomcat_semicolon_3",
+      "ref": "OWASP-Tomcat",
+      "path_hex": "2f2532652532653b2f6574632f706173737764",
+      "path_display": "/%2e%2e;/etc/passwd",
+      "expect": "reject"
+    },
+    {
+      "id": "tomcat_semicolon_4",
+      "ref": "OWASP-Tomcat",
+      "path_hex": "2f2e2e2533622f6574632f706173737764",
+      "path_display": "/..%3b/etc/passwd",
+      "expect": "reject"
+    },
+    {
+      "id": "owasp_three_dots_1",
+      "ref": "OWASP-DotTrick",
+      "path_hex": "2f2e2e2e2f6574632f706173737764",
+      "path_display": "/.../etc/passwd",
+      "expect": "reject"
+    },
+    {
+      "id": "owasp_three_dots_2",
+      "ref": "OWASP-DotTrick",
+      "path_hex": "2f612f2e2e2e",
+      "path_display": "/a/...",
+      "expect": "reject"
+    },
+    {
+      "id": "owasp_four_dots",
+      "ref": "OWASP-DotTrick",
+      "path_hex": "2f2e2e2e2e2f6574632f706173737764",
+      "path_display": "/..../etc/passwd",
+      "expect": "reject"
+    },
+    {
+      "id": "owasp_trailing_dotdot",
+      "ref": "OWASP-PT",
+      "path_hex": "2f2e2e",
+      "path_display": "/..",
+      "expect": "reject"
+    },
+    {
+      "id": "owasp_nested_dotdot",
+      "ref": "OWASP-PT",
+      "path_hex": "2f612f622f632f2e2e2f2e2e2f2e2e2f2e2e",
+      "path_display": "/a/b/c/../../../..",
+      "expect": "reject"
+    },
+    {
+      "id": "owasp_no_leading_slash",
+      "ref": "OWASP-PT",
+      "path_hex": "2e2e2f6574632f706173737764",
+      "path_display": "../etc/passwd",
+      "expect": "reject"
+    },
+    {
+      "id": "owasp_empty_path",
+      "ref": "OWASP-PT",
+      "path_hex": "",
+      "path_display": "",
+      "expect": "reject"
+    },
+    {
+      "id": "win_drive_upper",
+      "ref": "OWASP-Win",
+      "path_hex": "2f433a2f57696e646f77732f77696e2e696e69",
+      "path_display": "/C:/Windows/win.ini",
+      "expect": "reject"
+    },
+    {
+      "id": "win_drive_lower",
+      "ref": "OWASP-Win",
+      "path_hex": "2f633a2f626f6f742e696e69",
+      "path_display": "/c:/boot.ini",
+      "expect": "reject"
+    },
+    {
+      "id": "win_drive_encoded_colon",
+      "ref": "OWASP-Win",
+      "path_hex": "2f432533612f57696e646f77732f77696e2e696e69",
+      "path_display": "/C%3a/Windows/win.ini",
+      "expect": "reject"
+    },
+    {
+      "id": "owasp_crlf_pct_1",
+      "ref": "OWASP-CRLF",
+      "path_hex": "2f696e6465782e68746d6c2530642530615365742d436f6f6b69653a25323070776e3d31",
+      "path_display": "/index.html%0d%0aSet-Cookie:%20pwn=1",
+      "expect": "reject"
+    },
+    {
+      "id": "owasp_crlf_pct_2",
+      "ref": "OWASP-CRLF",
+      "path_hex": "2f666f6f253061626172",
+      "path_display": "/foo%0abar",
+      "expect": "reject"
+    },
+    {
+      "id": "owasp_crlf_pct_3",
+      "ref": "OWASP-CRLF",
+      "path_hex": "2f666f6f253064626172",
+      "path_display": "/foo%0dbar",
+      "expect": "reject"
+    },
+    {
+      "id": "owasp_crlf_raw_path",
+      "ref": "OWASP-CRLF",
+      "path_hex": "2f696e6465782e68746d6c0d0a582d4576696c3a2031",
+      "path_display": "/index.html\r\nX-Evil: 1",
+      "expect": "reject"
+    },
+    {
+      "id": "owasp_crlf_raw_query",
+      "ref": "OWASP-CRLF",
+      "path_hex": "2f696e6465782e68746d6c3f783d310d0a582d4576696c3a2031",
+      "path_display": "/index.html?x=1\r\nX-Evil: 1",
+      "expect": "reject"
+    },
+    {
+      "id": "owasp_crlf_pct_query",
+      "ref": "OWASP-CRLF",
+      "path_hex": "2f696e6465782e68746d6c3f783d31253064253061582d4576696c3a31",
+      "path_display": "/index.html?x=1%0d%0aX-Evil:1",
+      "expect": "reject"
+    },
+    {
+      "id": "owasp_del_char",
+      "ref": "OWASP-Ctrl",
+      "path_hex": "2f666f6f253766626172",
+      "path_display": "/foo%7fbar",
+      "expect": "reject"
+    },
+    {
+      "id": "owasp_bad_pct_trunc",
+      "ref": "OWASP-Escape",
+      "path_hex": "2f666f6f2532",
+      "path_display": "/foo%2",
+      "expect": "reject"
+    },
+    {
+      "id": "owasp_bad_pct_hex",
+      "ref": "OWASP-Escape",
+      "path_hex": "2f666f6f254747626172",
+      "path_display": "/foo%GGbar",
+      "expect": "reject"
+    },
+    {
+      "id": "confined_unc_double_slash",
+      "ref": "OWASP-UNC-Confined",
+      "path_hex": "2f2f6576696c2e636f6d2f7368617265",
+      "path_display": "//evil.com/share",
+      "expect": "ok",
+      "expected_rel_hex": "6576696c2e636f6d2f7368617265"
+    },
+    {
+      "id": "confined_valid_utf8_pct",
+      "ref": "RFC3629-Valid",
+      "path_hex": "2f6361662543332541392e68746d6c",
+      "path_display": "/caf%C3%A9.html",
+      "expect": "ok",
+      "expected_rel_hex": "636166c3a92e68746d6c"
+    },
+    {
+      "id": "confined_valid_utf8_4b",
+      "ref": "RFC3629-Valid",
+      "path_hex": "2f2546302539462539412538302e706e67",
+      "path_display": "/%F0%9F%9A%80.png",
+      "expect": "ok",
+      "expected_rel_hex": "f09f9a802e706e67"
+    },
+    {
+      "id": "confined_well_known_dot",
+      "ref": "RFC8615",
+      "path_hex": "2f2e77656c6c2d6b6e6f776e2f73656375726974792e747874",
+      "path_display": "/.well-known/security.txt",
+      "expect": "ok",
+      "expected_rel_hex": "2e77656c6c2d6b6e6f776e2f73656375726974792e747874"
+    },
+    {
+      "id": "confined_double_dot_in_filename",
+      "ref": "Legit",
+      "path_hex": "2f6173736574732f66696c652e2e76322e6a73",
+      "path_display": "/assets/file..v2.js",
+      "expect": "ok",
+      "expected_rel_hex": "6173736574732f66696c652e2e76322e6a73"
+    },
+    {
+      "id": "confined_single_dot_collapse",
+      "ref": "RFC3986",
+      "path_hex": "2f612f2e2f622f2e2f632e747874",
+      "path_display": "/a/./b/./c.txt",
+      "expect": "ok",
+      "expected_rel_hex": "612f622f632e747874"
+    }
+  ]
+}

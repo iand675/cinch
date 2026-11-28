@@ -46,7 +46,7 @@ module Net.Http.V2.Conn where
   export h2-feed-data-ready, h2-feed-stream-reset, h2-feed-goaway, h2-feed-error
 
   -- Default flood-defense budgets
-  export h2-default-rst-budget, h2-default-ctrl-budget
+  export h2-default-rst-budget, h2-default-ctrl-budget, h2-default-max-continuations
 
   -- POD handles & results
   export H2Conn, H2FeedResult, H2WriteResult
@@ -171,6 +171,11 @@ module Net.Http.V2.Conn where
   #[no-alloc]
   h2-default-ctrl-budget :: U32
   h2-default-ctrl-budget = 256
+
+  #[inline(always)]
+  #[no-alloc]
+  h2-default-max-continuations :: U32
+  h2-default-max-continuations = 16
 
   #[inline(always)]
   #[no-alloc]
@@ -415,6 +420,16 @@ module Net.Http.V2.Conn where
   c-off-dec-bytes :: I64
   c-off-dec-bytes = 176
 
+  #[inline(always)]
+  #[no-alloc]
+  c-off-cont-count :: I64
+  c-off-cont-count = 184
+
+  #[inline(always)]
+  #[no-alloc]
+  c-off-max-cont :: I64
+  c-off-max-cont = 188
+
   #[no-alloc]
   dma-copy :: I64 -> I64 -> U32 ->{MVar} Unit
   dma-copy dst src rem =
@@ -559,6 +574,8 @@ module Net.Http.V2.Conn where
                   let _ = raw-store-u64 (wrapping-add-i64 base c-off-enc-bytes) enc.enc-dyn-bytes in
                   let _ = raw-store-u64 (wrapping-add-i64 base c-off-dec-addr) dec.dec-dyn-addr in
                   let _ = raw-store-u64 (wrapping-add-i64 base c-off-dec-bytes) dec.dec-dyn-bytes in
+                  let _ = raw-store-u32 (wrapping-add-i64 base c-off-cont-count) 0 in
+                  let _ = raw-store-u32 (wrapping-add-i64 base c-off-max-cont) h2-default-max-continuations in
                   H2Conn slab-u64 conn-slab-size ps
 
   -- | Destroy and unmap all DMA resources owned by `conn`.
@@ -775,6 +792,7 @@ module Net.Http.V2.Conn where
     let last-sid = raw-load-u32 (wrapping-add-i64 base c-off-last-peer-sid) in
     let _ = raw-store-u8 (wrapping-add-i64 base c-off-state) h2-conn-goaway in
     let _ = raw-store-u32 (wrapping-add-i64 base c-off-cont-sid) 0 in
+    let _ = raw-store-u32 (wrapping-add-i64 base c-off-cont-count) 0 in
     let _ = raw-store-u32 (wrapping-add-i64 base c-off-hblock-len) 0 in
     let _ = raw-store-u32 (wrapping-add-i64 base c-off-goaway-err) err-code in
     let next-tx = h2-write-goaway-dma tx-addr tx-pos tx-cap last-sid err-code in
@@ -854,6 +872,16 @@ module Net.Http.V2.Conn where
         -- RFC 9113 §6.5.2: unknown settings identifiers MUST be ignored.
         apply-settings-loop conn base rx-addr next-pos end
 
+  -- Scan decoded `HpackHeader` list for empty header names (CVE-2019-9516).
+  #[no-alloc]
+  has-empty-header-name :: I64 -> U32 -> U32 ->{MVar} Bool
+  has-empty-header-name hdrs-addr i count =
+    if ge-u32 i count then b-false
+    else
+      let h = hpack-header-read-at hdrs-addr i in
+      if eq-u32 h.hh-name-len 0 then b-true
+      else has-empty-header-name hdrs-addr (wrapping-add-u32 i 1) count
+
   -- Finish an assembled HPACK header block (`HEADERS` or final `CONTINUATION`).
   #[no-alloc]
   finish-header-block :: H2Conn -> I64 -> U32 -> U8 -> I64 -> U32 -> U32 -> U32 ->{MVar} H2FeedResult
@@ -865,10 +893,13 @@ module Net.Http.V2.Conn where
     let dec = h2-conn-hpack-decoder conn in
     let dr = hpack-decode-block dec hblock-addr hblock-len hdrs-addr conn-max-decoded-hdrs text-addr conn-text-cap in
     let _ = raw-store-u32 (wrapping-add-i64 base c-off-cont-sid) 0 in
+    let _ = raw-store-u32 (wrapping-add-i64 base c-off-cont-count) 0 in
     let _ = raw-store-u32 (wrapping-add-i64 base c-off-hblock-len) 0 in
     let _ = raw-store-u8 (wrapping-add-i64 base c-off-cont-es) 0 in
     if ne-u32 dr.hd-status hpack-ok then
       emit-goaway base tx-addr tx-pos tx-cap h2-err-compression-error consumed
+    else if has-empty-header-name hdrs-addr 0 dr.hd-header-count then
+      emit-goaway base tx-addr tx-pos tx-cap h2-err-protocol-error consumed
     else
       let _ = raw-store-u32 (wrapping-add-i64 base c-off-decoded-hcount) dr.hd-header-count in
       let _ = raw-store-u32 (wrapping-add-i64 base c-off-decoded-tlen) dr.hd-bytes-written in
@@ -932,11 +963,18 @@ module Net.Http.V2.Conn where
     let sid = hdr.fh-stream-id in
     let plen = hdr.fh-length in
     let cont-sid = raw-load-u32 (wrapping-add-i64 base c-off-cont-sid) in
-    -- 1. Strict CONTINUATION Lock (RFC 9113 §6.10)
+    -- 1. Strict CONTINUATION Lock (RFC 9113 §6.10) + CVE-2024-27316 / CVE-2019-9518 Flood Guard
     if ne-u32 cont-sid 0 then
       if both (eq-u8 ftype h2-frame-continuation) (eq-u32 sid cont-sid) then
+        let cont-cnt = wrapping-add-u32 (raw-load-u32 (wrapping-add-i64 base c-off-cont-count)) 1 in
+        let max-cont = raw-load-u32 (wrapping-add-i64 base c-off-max-cont) in
+        let _ = raw-store-u32 (wrapping-add-i64 base c-off-cont-count) cont-cnt in
+        let empty-cont-flood = (
+          if both (eq-u32 plen 0) (eq-u8 (bit-and-u8 flags h2-flag-end-headers) 0) then
+            charge-ctrl-budget base
+          else b-false) in
         let cur-len = raw-load-u32 (wrapping-add-i64 base c-off-hblock-len) in
-        if gt-u32 (wrapping-add-u32 cur-len plen) conn-hblock-cap then
+        if either (gt-u32 cont-cnt max-cont) (either empty-cont-flood (gt-u32 (wrapping-add-u32 cur-len plen) conn-hblock-cap)) then
           emit-goaway base tx-addr tx-pos tx-cap h2-err-enhance-your-calm consumed
         else
           let dst = wrapping-add-i64 (wrapping-add-i64 base conn-off-hblock) (u32-to-i64 cur-len) in
@@ -997,7 +1035,9 @@ module Net.Http.V2.Conn where
             H2FeedResult h2-feed-ok consumed tx-pos 0 h2-err-no-error inc
         else
           let last-sid = raw-load-u32 (wrapping-add-i64 base c-off-last-peer-sid) in
-          if gt-u32 sid last-sid then
+          let role = raw-load-u8 (wrapping-add-i64 base c-off-role) in
+          let idle-even = both (eq-u8 role h2-role-server) (eq-u32 (bit-and-u32 sid 1) 0) in
+          if either (gt-u32 sid last-sid) idle-even then
             emit-goaway base tx-addr tx-pos tx-cap h2-err-protocol-error consumed
           else
             let st = h2-conn-streams conn in
@@ -1014,7 +1054,9 @@ module Net.Http.V2.Conn where
     -- 6. RST_STREAM (0x3) + CVE-2023-44487 Rapid-Reset Defense
     else if eq-u8 ftype h2-frame-rst-stream then
       let last-sid = raw-load-u32 (wrapping-add-i64 base c-off-last-peer-sid) in
-      if gt-u32 sid last-sid then
+      let role = raw-load-u8 (wrapping-add-i64 base c-off-role) in
+      let idle-even = both (eq-u8 role h2-role-server) (eq-u32 (bit-and-u32 sid 1) 0) in
+      if either (gt-u32 sid last-sid) idle-even then
         emit-goaway base tx-addr tx-pos tx-cap h2-err-protocol-error consumed
       else
         let rst-err = h2-read-be32 (wrapping-add-i64 rx-addr (u32-to-i64 payload-off)) in
@@ -1043,11 +1085,13 @@ module Net.Http.V2.Conn where
       let _ = raw-store-u8 (wrapping-add-i64 base c-off-state) h2-conn-goaway in
       let _ = raw-store-u32 (wrapping-add-i64 base c-off-goaway-err) gerr in
       H2FeedResult h2-feed-goaway consumed tx-pos last-sid gerr 0
-    -- 8. PRIORITY (0x2)
+    -- 8. PRIORITY (0x2) + CVE-2019-9513 Flood Guard
     else if eq-u8 ftype h2-frame-priority then
       let dep = bit-and-u32 (h2-read-be32 (wrapping-add-i64 rx-addr (u32-to-i64 payload-off))) h2-stream-id-mask in
       if eq-u32 dep sid then
         emit-goaway base tx-addr tx-pos tx-cap h2-err-protocol-error consumed
+      else if charge-ctrl-budget base then
+        emit-goaway base tx-addr tx-pos tx-cap h2-err-enhance-your-calm consumed
       else
         H2FeedResult h2-feed-ok consumed tx-pos sid h2-err-no-error 0
     -- 9. PRIORITY_UPDATE (0x10, RFC 9218)
@@ -1087,7 +1131,8 @@ module Net.Http.V2.Conn where
         else
           let has-prio = ne-u8 (bit-and-u8 flags h2-flag-priority) 0 in
           if both has-prio (lt-u32 pb.pb-data-len 5) then
-            emit-goaway base tx-addr tx-pos tx-cap h2-err-frame-size-error consumed
+            let perr = if ne-u8 (bit-and-u8 flags h2-flag-padded) 0 then h2-err-protocol-error else h2-err-frame-size-error in
+            emit-goaway base tx-addr tx-pos tx-cap perr consumed
           else
             let dep-err = (
               if has-prio then
@@ -1129,6 +1174,7 @@ module Net.Http.V2.Conn where
                         finish-header-block conn base sid es-flag tx-addr tx-pos tx-cap consumed
                       else
                         let _ = raw-store-u32 (wrapping-add-i64 base c-off-cont-sid) sid in
+                        let _ = raw-store-u32 (wrapping-add-i64 base c-off-cont-count) 0 in
                         let _ = raw-store-u8 (wrapping-add-i64 base c-off-cont-es) es-flag in
                         H2FeedResult h2-feed-ok consumed tx-pos sid h2-err-no-error 0
                 else
@@ -1143,6 +1189,7 @@ module Net.Http.V2.Conn where
                       finish-header-block conn base sid es-flag tx-addr tx-pos tx-cap consumed
                     else
                       let _ = raw-store-u32 (wrapping-add-i64 base c-off-cont-sid) sid in
+                      let _ = raw-store-u32 (wrapping-add-i64 base c-off-cont-count) 0 in
                       let _ = raw-store-u8 (wrapping-add-i64 base c-off-cont-es) es-flag in
                       H2FeedResult h2-feed-ok consumed tx-pos sid h2-err-no-error 0
                   else
@@ -1152,7 +1199,9 @@ module Net.Http.V2.Conn where
     -- 12. DATA (0x0)
     else if eq-u8 ftype h2-frame-data then
       let last-sid = raw-load-u32 (wrapping-add-i64 base c-off-last-peer-sid) in
-      if gt-u32 sid last-sid then
+      let role = raw-load-u8 (wrapping-add-i64 base c-off-role) in
+      let idle-even = both (eq-u8 role h2-role-server) (eq-u32 (bit-and-u32 sid 1) 0) in
+      if either (gt-u32 sid last-sid) idle-even then
         emit-goaway base tx-addr tx-pos tx-cap h2-err-protocol-error consumed
       else
         let st = h2-conn-streams conn in
