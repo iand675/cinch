@@ -1643,6 +1643,14 @@
     {
       "name": "Net.Http.Compat",
       "path": "Net/Http/Compat.cinch"
+    },
+    {
+      "name": "Stream.Log.Partition",
+      "path": "Stream/Log/Partition.cinch"
+    },
+    {
+      "name": "Stream.Log.Broker",
+      "path": "Stream/Log/Broker.cinch"
     }
   ],
   "order": [
@@ -2055,6 +2063,8 @@
     "Net.Aeron.Protocol",
     "Net.Aeron.Transport",
     "Net.Http.Server",
-    "Net.Http.Compat"
+    "Net.Http.Compat",
+    "Stream.Log.Partition",
+    "Stream.Log.Broker"
   ]
 }
