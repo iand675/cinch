@@ -8290,14 +8290,23 @@ module Cinch.RuntimeIr where
   -- Multi-arm String literal switch: Level-1 `switch i64 %len` by exact byte
   -- length, plus Level-2 discriminating-byte `switch i8` when a length bucket
   -- has >= 4 strings (or len == 1), avoiding O(N) `@cinch_bytes_compare` chains.
+  string-arm-seen :: String -> List (String, CoreTerm) -> Bool
+  string-arm-seen needle rows = case rows of
+    [] -> False
+    (s, _) : rest -> s == needle || string-arm-seen needle rest
+
   collect-string-arms :: CoreTerm -> List (String, CoreTerm) -> Option (List (String, CoreTerm), Option (CorePattern, CoreTerm))
   collect-string-arms alts acc = case alts of
     CAlternativesEnd _ -> Some (reverse acc, None)
-    CAlternative _ pat body rest -> case pat of
-      CPString _ _ text -> collect-string-arms rest ((text, body) : acc)
-      CPVar _ _ _ _ -> case rest of CAlternativesEnd _ -> Some (reverse acc, Some (pat, body)); other -> None
-      CPWild _ _ -> case rest of CAlternativesEnd _ -> Some (reverse acc, Some (pat, body)); other -> None
-      other -> None
+    CAlternative _ pat body rest ->
+      if row-guarded body then None
+      else case pat of
+        CPString _ _ text ->
+          if string-arm-seen text acc then None
+          else collect-string-arms rest ((text, body) : acc)
+        CPVar _ _ _ _ -> case rest of CAlternativesEnd _ -> Some (reverse acc, Some (pat, body)); other -> None
+        CPWild _ _ -> case rest of CAlternativesEnd _ -> Some (reverse acc, Some (pat, body)); other -> None
+        other -> None
     other -> None
 
   add-len-bucket :: Nat -> (String, CoreTerm) -> List (Nat, List (String, CoreTerm)) -> List (Nat, List (String, CoreTerm))
@@ -8379,7 +8388,7 @@ module Cinch.RuntimeIr where
       let done = (
             if len == 0 then
               emit-str-bucket-items definitions locals entered ty value owned bytes-reg True slot joined fallback items
-            else if len == 1 || list-length items >= 4 then
+            else if len == 1 || list-length items >= 2 then
               let limit = if len > 32 then 32 else len in
               let (best-pos, best-distinct) = if len == 1 then (0, list-length items) else best-discriminating-pos 0 limit 0 0 items in
               if len == 1 || best-distinct >= 2 then
@@ -8440,7 +8449,7 @@ module Cinch.RuntimeIr where
           HeaderDispatch entries -> switch-value definitions locals one ty value owned is-uniq True base entries alternatives
           ImmediateDispatch entries -> switch-value definitions locals one ty value owned is-uniq False base entries alternatives
           ChainDispatch ->
-            if named (shared-pattern-carrier ty) "String" then
+            if is-string-type (shared-pattern-carrier ty) then
               (case collect-string-arms alternatives [] of
                 Some (items, def-opt) | list-length items >= 3 -> string-switch-value definitions locals one ty value owned base items def-opt
                 other -> case-chain definitions locals one ty value owned alternatives)
@@ -11696,7 +11705,7 @@ module Cinch.RuntimeIr where
       let done = (
             if len == 0 then
               tail-emit-str-bucket-items definitions locals roots context entered ty value drop-scrut bytes-reg True fallback items
-            else if len == 1 || list-length items >= 4 then
+            else if len == 1 || list-length items >= 2 then
               let limit = if len > 32 then 32 else len in
               let (best-pos, best-distinct) = if len == 1 then (0, list-length items) else best-discriminating-pos 0 limit 0 0 items in
               if len == 1 || best-distinct >= 2 then
@@ -11739,7 +11748,7 @@ module Cinch.RuntimeIr where
       HeaderDispatch entries -> tail-switch definitions locals roots context one ty value drop-scrut True base entries alternatives
       ImmediateDispatch entries -> tail-switch definitions locals roots context one ty value drop-scrut False base entries alternatives
       ChainDispatch ->
-        if named (shared-pattern-carrier ty) "String" then
+        if is-string-type (shared-pattern-carrier ty) then
           (case collect-string-arms alternatives [] of
             Some (items, def-opt) | list-length items >= 3 -> tail-string-switch definitions locals roots context one ty value drop-scrut base items def-opt
             other -> tail-chain definitions locals roots context one ty value drop-scrut alternatives)
