@@ -533,19 +533,32 @@ module Cinch.TestRunner where
     Nil -> False
     Cons tg rest -> pattern-matches pat tg || any-tag-matches pat rest
 
+  xor-bool :: Bool -> Bool -> Bool
+  xor-bool a b = if a then not b else b
+
   eval-filter-expr :: FilterExpr -> DiscoveredTest -> Bool
-  eval-filter-expr expr t = case expr of
-    FEAll -> True
-    FENone -> False
-    FETest pat -> if pattern-matches pat (test-display-name t) then True else False
-    FEModule pat -> if pattern-matches pat (test-module-name t) then True else False
-    FETag pat -> if any-tag-matches pat (test-spec-tags (test-spec t)) then True else False
-    FEIgnored -> if test-spec-ignored (test-spec t) then True else False
-    FEShouldFail -> if test-spec-should-fail (test-spec t) then True else False
-    FESerial -> if test-spec-serial (test-spec t) then True else False
-    FENot inner -> not (eval-filter-expr inner t)
-    FEAnd a b -> if eval-filter-expr a t then (if eval-filter-expr b t then True else False) else False
-    FEOr a b -> if eval-filter-expr a t then True else (if eval-filter-expr b t then True else False)
+  eval-filter-expr expr t = eval-filter-expr-pol False expr t
+
+  -- Explicit `neg` polarity keeps `FENot` directly tail-recursive and avoids
+  -- LLVM 21's accumulator-recursion TRE bug (which inserts a post-call `xor`
+  -- after sibling `musttail` calls in the same function).
+  eval-filter-expr-pol :: Bool -> FilterExpr -> DiscoveredTest -> Bool
+  eval-filter-expr-pol neg expr t = case expr of
+    FENot inner -> eval-filter-expr-pol (not neg) inner t
+    FEAll -> not neg
+    FENone -> neg
+    FETest pat -> xor-bool neg (pattern-matches pat (test-display-name t))
+    FEModule pat -> xor-bool neg (pattern-matches pat (test-module-name t))
+    FETag pat -> xor-bool neg (any-tag-matches pat (test-spec-tags (test-spec t)))
+    FEIgnored -> xor-bool neg (test-spec-ignored (test-spec t))
+    FEShouldFail -> xor-bool neg (test-spec-should-fail (test-spec t))
+    FESerial -> xor-bool neg (test-spec-serial (test-spec t))
+    FEAnd a b ->
+      let v = if eval-filter-expr-pol False a t then eval-filter-expr-pol False b t else False in
+      xor-bool neg v
+    FEOr a b ->
+      let v = if eval-filter-expr-pol False a t then True else eval-filter-expr-pol False b t in
+      xor-bool neg v
 
   any-filter-expr-matches :: List FilterExpr -> DiscoveredTest -> Bool
   any-filter-expr-matches exprs t = case exprs of
