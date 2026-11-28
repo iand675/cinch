@@ -477,12 +477,12 @@ fn emit_module(
             }
         }
     }
-    out.push_str("declare ptr @cinch_alloc_raw(i64, i64)\n");
-    out.push_str("declare ptr @cinch_alloc_ctor(i64, i64)\n");
-    out.push_str("declare ptr @cinch_alloc_shaped(i64, i64, i64)\n");
-    out.push_str("declare ptr @cinch_alloc_ctor_desc(i64, ptr)\n");
-    out.push_str("declare ptr @cinch_alloc_shaped_desc(i64, i64, ptr)\n");
-    out.push_str("declare ptr @cinch_alloc_ctor_tagged(i64, i64, i64)\n");
+    out.push_str("declare noalias nonnull ptr @cinch_alloc_raw(i64, i64) nounwind\n");
+    out.push_str("declare noalias nonnull ptr @cinch_alloc_ctor(i64, i64) nounwind\n");
+    out.push_str("declare noalias nonnull ptr @cinch_alloc_shaped(i64, i64, i64) nounwind\n");
+    out.push_str("declare noalias nonnull ptr @cinch_alloc_ctor_desc(i64, ptr) nounwind\n");
+    out.push_str("declare noalias nonnull ptr @cinch_alloc_shaped_desc(i64, i64, ptr) nounwind\n");
+    out.push_str("declare noalias nonnull ptr @cinch_alloc_ctor_tagged(i64, i64, i64) nounwind\n");
     out.push_str("declare i64 @cinch_exit_check(i64)\n");
     // `memcpy`'s length is `size_t`, the target's pointer width, so a
     // 32-bit module declares it `i32` and its calls pass `i32` (a
@@ -523,34 +523,33 @@ fn emit_module(
     // runtime words (immediates or bignum block pointers) passed and
     // returned as `i64`.
     for f in [
-        "declare i64 @cinch_nat_from_i64(i64)",
-        "declare i64 @cinch_nat_to_i64(i64)",
-        "declare i64 @cinch_nat_add(i64, i64)",
-        "declare i64 @cinch_nat_sub(i64, i64)",
-        "declare i64 @cinch_nat_mul(i64, i64)",
-        "declare i64 @cinch_nat_div(i64, i64)",
-        "declare i64 @cinch_nat_rem(i64, i64)",
-        // Boxed naturals require header and limb reads. Claiming readnone
-        // permits LLVM to move the comparison after its final owner release.
-        // Keep memory effects conservative, as for the other boxed readers.
-        "declare i64 @cinch_nat_cmp(i64, i64) nounwind willreturn",
-        "declare i64 @cinch_nat_from_decimal(ptr, i64)",
-        "declare i64 @cinch_int_from_i64(i64)",
-        "declare i64 @cinch_int_to_i64(i64)",
-        "declare i64 @cinch_int_from_nat(i64)",
-        "declare i64 @cinch_int_to_nat(i64)",
-        "declare i64 @cinch_int_add(i64, i64)",
-        "declare i64 @cinch_int_sub(i64, i64)",
-        "declare i64 @cinch_int_mul(i64, i64)",
-        "declare i64 @cinch_int_div(i64, i64)",
-        "declare i64 @cinch_int_rem(i64, i64)",
-        "declare i64 @cinch_int_neg(i64)",
-        "declare i64 @cinch_int_cmp(i64, i64)",
-        "declare i64 @cinch_int_from_decimal(ptr, i64)",
+        "declare i64 @cinch_nat_from_i64(i64) nounwind",
+        "declare i64 @cinch_nat_to_i64(i64) nounwind willreturn memory(read)",
+        "declare i64 @cinch_nat_add(i64, i64) nounwind",
+        "declare i64 @cinch_nat_sub(i64, i64) nounwind",
+        "declare i64 @cinch_nat_mul(i64, i64) nounwind",
+        "declare i64 @cinch_nat_div(i64, i64) nounwind",
+        "declare i64 @cinch_nat_rem(i64, i64) nounwind",
+        // Boxed naturals require header and limb reads: `memory(read)` forbids
+        // sinking past any drop/free (unlike `readnone`) while allowing CSE/LICM.
+        "declare noundef range(i64 -1, 2) i64 @cinch_nat_cmp(i64, i64) nounwind willreturn memory(read)",
+        "declare i64 @cinch_nat_from_decimal(ptr, i64) nounwind",
+        "declare i64 @cinch_int_from_i64(i64) nounwind",
+        "declare i64 @cinch_int_to_i64(i64) nounwind willreturn memory(read)",
+        "declare i64 @cinch_int_from_nat(i64) nounwind",
+        "declare i64 @cinch_int_to_nat(i64) nounwind",
+        "declare i64 @cinch_int_add(i64, i64) nounwind",
+        "declare i64 @cinch_int_sub(i64, i64) nounwind",
+        "declare i64 @cinch_int_mul(i64, i64) nounwind",
+        "declare i64 @cinch_int_div(i64, i64) nounwind",
+        "declare i64 @cinch_int_rem(i64, i64) nounwind",
+        "declare i64 @cinch_int_neg(i64) nounwind",
+        "declare noundef range(i64 -1, 2) i64 @cinch_int_cmp(i64, i64) nounwind willreturn memory(read)",
+        "declare i64 @cinch_int_from_decimal(ptr, i64) nounwind",
         "declare i64 @cinch_array_from_list(i64, i64)",
         "declare i64 @cinch_array_replicate(i64, i64, i64)",
-        "declare noundef range(i64 0, 9223372036854775807) i64 @cinch_array_len(i64)",
-        "declare i64 @cinch_array_has(i64, i64)",
+        "declare noundef range(i64 0, 9223372036854775807) i64 @cinch_array_len(i64) nounwind",
+        "declare i64 @cinch_array_has(i64, i64) nounwind willreturn memory(read)",
         "declare i64 @cinch_array_get(i64, i64)",
         "declare i64 @cinch_array_set(i64, i64, i64)",
         "declare i64 @cinch_array_set_inplace(i64, i64, i64)",
@@ -598,26 +597,26 @@ fn emit_module(
         "declare i64 @cinch_columnar_get(i64, i64)",
         "declare i64 @cinch_columnar_child(i64, i64)",
         "declare i64 @cinch_columnar_array(i64)",
-        "declare i64 @cinch_bytes_new(i64)",
+        "declare i64 @cinch_bytes_new(i64) nounwind",
         // A `Nat` as a length or read count: bignums clamp to `i64::MAX`,
         // so a request no allocation can hold is the heap `Exhausted` exit.
-        "declare noundef range(i64 0, -9223372036854775808) i64 @cinch_nat_to_len(i64)",
-        "declare noundef range(i64 0, 9223372036854775807) i64 @cinch_bytes_len(i64)",
-        "declare noundef range(i64 0, 256) i64 @cinch_bytes_get(i64, i64)",
-        "declare i64 @cinch_bytes_set(i64, i64, i64)",
-        "declare i64 @cinch_bytes_copy(i64, i64, i64, i64, i64)",
-        "declare i64 @cinch_bytes_compare(i64, i64)",
+        "declare noundef range(i64 0, -9223372036854775808) i64 @cinch_nat_to_len(i64) nounwind willreturn memory(read)",
+        "declare noundef range(i64 0, 9223372036854775807) i64 @cinch_bytes_len(i64) nounwind",
+        "declare noundef range(i64 0, 256) i64 @cinch_bytes_get(i64, i64) nounwind",
+        "declare i64 @cinch_bytes_set(i64, i64, i64) nounwind",
+        "declare i64 @cinch_bytes_copy(i64, i64, i64, i64, i64) nounwind",
+        "declare noundef range(i64 -1, 2) i64 @cinch_bytes_compare(i64, i64) nounwind willreturn memory(read)",
         // A fresh `Bytes` from a pointer-length span: the constant
         // `Bytes` emission (the P14 constant-emission path) and the
         // canonical ABI glue both materialise buffers through it.
-        "declare i64 @cinch_bytes_from_data(i64, i64)",
+        "declare i64 @cinch_bytes_from_data(i64, i64) nounwind",
         // The data pointer of a `Bytes` word (the pointer-length
         // crossing of `seed/runtime/src/abi.rs`): the UTF-8 and
         // symbol intrinsics read buffer contents through it.
-        "declare i64 @cinch_bytes_data(i64)",
+        "declare i64 @cinch_bytes_data(i64) nounwind willreturn memory(read)",
         // UTF-8 SIMD runtime operations (`seed/runtime/src/string.rs`).
-        "declare i64 @cinch_utf8_validate(i64, i64)",
-        "declare i64 @cinch_utf8_count_chars(i64, i64)",
+        "declare i64 @cinch_utf8_validate(i64, i64) nounwind willreturn memory(read)",
+        "declare i64 @cinch_utf8_count_chars(i64, i64) nounwind willreturn memory(read)",
         "declare i64 @cinch_utf8_decode_at(i64, i64, i64)",
         "declare i64 @cinch_utf8_encode(i64, i64, i64)",
         // The interned symbol table (`seed/runtime/src/sym.rs`):

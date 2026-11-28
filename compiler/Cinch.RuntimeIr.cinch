@@ -28,8 +28,8 @@ module Cinch.RuntimeIr where
   import Algebra.Semigroup
   import Text.Builder
   import Text.Show (nat-to-string, int-to-string)
-  import Text.Scan (string-split-on, string-starts-with, string-contains)
-  import Data.String (string-compare, string-byte-length, string-utf8-first, string-to-bytes)
+  import Text.Scan (string-split-on, string-starts-with, string-ends-with, string-contains)
+  import Data.String (string-compare, string-byte-length, string-utf8-first, string-to-bytes, string-slice)
   import Data.Bytes (bytes-len, bytes-get)
   import Prim.Machine (ge-i64, lt-i64)
   import Text.Lex (Span)
@@ -120,6 +120,7 @@ module Cinch.RuntimeIr where
     SymbolEquality :: Demand
     MemoWorker :: Demand
     ExternalDemand :: RuntimeUnit -> Demand
+    ExternalDictDemand :: RuntimeUnit -> Demand
     ForeignDemand :: ForeignPlan -> Demand
     ForeignNullFault :: Demand
     PrimitiveIntrinsicDemand :: String -> Demand
@@ -282,23 +283,32 @@ module Cinch.RuntimeIr where
     errors :: List Diagnostic
     layouts :: LayoutPlan
     context :: RuntimeContext
+    block :: String
+
+  line-block :: String -> String -> String
+  line-block cur text =
+    if string-starts-with text " " || string-starts-with text ";" || string-starts-with text "}" then cur
+    else if string-ends-with ":" text then
+      let n = string-byte-length text in
+      if n >= 2 then string-slice text 0 (n - 1) else cur
+    else cur
 
   cat :: List String -> String
   cat xs = string-concat-all xs
   line :: Writer -> String -> Writer
-  line w text = case w of Writer next globals code errors layouts datas -> Writer next globals (builder-add-line text code) errors layouts datas
+  line w text = case w of Writer next globals code errors layouts datas blk -> Writer next globals (builder-add-line text code) errors layouts datas (line-block blk text)
   emit-lines :: Writer -> List String -> Writer
   emit-lines w texts = case texts of [] -> w; first : rest -> emit-lines (line w first) rest
   global :: Writer -> String -> Writer
   global w text = case w of
-    Writer next (GlobalOutput output defined shared) code errors layouts context ->
-      Writer next (GlobalOutput (builder-add-line text output) defined shared) code errors layouts context
+    Writer next (GlobalOutput output defined shared) code errors layouts context blk ->
+      Writer next (GlobalOutput (builder-add-line text output) defined shared) code errors layouts context blk
   shared-global :: Writer -> Nat -> String -> Writer
   shared-global w key text = case w of
-    Writer next (GlobalOutput output defined shared) code errors layouts context ->
+    Writer next (GlobalOutput output defined shared) code errors layouts context blk ->
       case hash-map-lookup key defined of
         Some written -> w
-        None -> Writer next (GlobalOutput output (hash-map-insert key 1 defined) ((key, text) : shared)) code errors layouts context
+        None -> Writer next (GlobalOutput output (hash-map-insert key 1 defined) ((key, text) : shared)) code errors layouts context blk
   add-shared-lines :: List (Nat, String) -> Builder -> Builder
   add-shared-lines rows acc = case rows of
     [] -> acc
@@ -333,24 +343,24 @@ module Cinch.RuntimeIr where
   -- unit-local metadata placeholders (`!__cmN__`) in parallel frontier mode
   -- that are deterministically renumbered at wave merge.
   fresh :: Writer -> String -> (Writer, String)
-  fresh w prefix = case w of Writer next globals code errors layouts datas -> (Writer (next + 1) globals code errors layouts datas, cat [prefix, nat-to-string next])
+  fresh w prefix = case w of Writer next globals code errors layouts datas blk -> (Writer (next + 1) globals code errors layouts datas blk, cat [prefix, nat-to-string next])
   fresh-serial :: Writer -> String -> (Writer, String)
   fresh-serial w prefix = case w of
-    Writer next globals code errors layouts (RuntimeContext datas bounds rigids (WorkerQueue pending keys dictionaries scope serial unit-mode) inlining) ->
+    Writer next globals code errors layouts (RuntimeContext datas bounds rigids (WorkerQueue pending keys dictionaries scope serial unit-mode) inlining) blk ->
       let emitted = if unit-mode && prefix == "!" then cat ["!__cm", nat-to-string serial, "__"] else cat [prefix, nat-to-string serial] in
-      (Writer next globals code errors layouts (RuntimeContext datas bounds rigids (WorkerQueue pending keys dictionaries scope (serial + 1) unit-mode) inlining), emitted)
+      (Writer next globals code errors layouts (RuntimeContext datas bounds rigids (WorkerQueue pending keys dictionaries scope (serial + 1) unit-mode) inlining) blk, emitted)
   -- `kind` is `.kind` for a worker, whose name `symbol` wraps later, and a
   -- bare word for a global, whose name is quoted here because a unit's name
   -- holds characters a bare LLVM name may not.
   fresh-scoped :: Writer -> String -> (Writer, String)
   fresh-scoped w prefix = case w of
-    Writer next globals code errors layouts (RuntimeContext datas bounds rigids (WorkerQueue pending keys dictionaries scope serial unit-mode) inlining) ->
+    Writer next globals code errors layouts (RuntimeContext datas bounds rigids (WorkerQueue pending keys dictionaries scope serial unit-mode) inlining) blk ->
       let worker = ge-i64 (string-compare prefix ".") 0 && lt-i64 (string-compare prefix "/") 0 in
       if scope == "" then fresh-serial w (if worker then prefix else cat ["@", prefix])
-      else (Writer (next + 1) globals code errors layouts (RuntimeContext datas bounds rigids (WorkerQueue pending keys dictionaries scope serial unit-mode) inlining),
+      else (Writer (next + 1) globals code errors layouts (RuntimeContext datas bounds rigids (WorkerQueue pending keys dictionaries scope serial unit-mode) inlining) blk,
         if worker then cat [scope, prefix, nat-to-string next] else cat ["@\"", scope, ".", prefix, nat-to-string next, "\""])
   refuse :: Writer -> Span -> String -> Writer
-  refuse w sp text = case w of Writer next globals code errors layouts datas -> Writer next globals code ((Diagnostic "bootstrap.runtime-ir" sp text) : errors) layouts datas
+  refuse w sp text = case w of Writer next globals code errors layouts datas blk -> Writer next globals code ((Diagnostic "bootstrap.runtime-ir" sp text) : errors) layouts datas blk
   unsupported :: Writer -> Span -> String -> (Writer, String)
   unsupported w sp text = (refuse w sp text, "0")
   symbol :: String -> String
@@ -515,9 +525,9 @@ module Cinch.RuntimeIr where
     (MethodVersion name index actual) : rest -> (owner == name && slot == index && same-classes classes actual) || version-present owner slot classes rest
   note-version :: String -> Nat -> List Nat -> Writer -> Writer
   note-version owner slot classes w = case w of
-    Writer next globals code errors layouts (RuntimeContext info bounds rigids queue inlining) ->
+    Writer next globals code errors layouts (RuntimeContext info bounds rigids queue inlining) blk ->
       if list-length classes == 0 || version-present owner slot classes (info.versions) then w else
-        Writer next globals code errors layouts (RuntimeContext (with-versions (info.versions <> [MethodVersion owner slot classes]) info) bounds rigids queue inlining)
+        Writer next globals code errors layouts (RuntimeContext (with-versions (info.versions <> [MethodVersion owner slot classes]) info) bounds rigids queue inlining) blk
   method-class-ids :: CoreClassMethod -> List Nat
   method-class-ids member = case scheme-requirements (class-method-scheme member) of self : rest -> type-free-bound (self.ty); [] -> []
   id-present :: Nat -> List Nat -> Bool
@@ -1075,8 +1085,8 @@ module Cinch.RuntimeIr where
     Some opened -> Some (opened <> private-word-classes (d.private-types))
   with-representations :: List (Nat, Nat) -> List (Nat, Nat) -> Writer -> Writer
   with-representations bounds rigids w = case w of
-    Writer next globals code errors layouts (RuntimeContext datas old-bound old-rigid queue inlining) ->
-      Writer next globals code errors layouts (RuntimeContext datas bounds rigids queue inlining)
+    Writer next globals code errors layouts (RuntimeContext datas old-bound old-rigid queue inlining) blk ->
+      Writer next globals code errors layouts (RuntimeContext datas bounds rigids queue inlining) blk
   demand-key :: Demand -> String
   demand-key demand = case demand of
     Demand name classes -> specialized-name name classes
@@ -1091,6 +1101,7 @@ module Cinch.RuntimeIr where
     SymbolEquality -> "runtime:symEq"
     MemoWorker -> "runtime:memo"
     ExternalDemand unit -> cat ["external:", unit.symbol]
+    ExternalDictDemand unit -> cat ["external:", unit.symbol]
     ForeignDemand plan -> cat ["foreign:", plan.symbol]
     ForeignNullFault -> "foreign pointer fault"
     PrimitiveIntrinsicDemand symbol -> cat ["inline intrinsic:", symbol]
@@ -1107,11 +1118,11 @@ module Cinch.RuntimeIr where
     MemsetDemand -> "intrinsic:llvm.memset"
   request-demand :: Demand -> Writer -> Writer
   request-demand demand w = case w of
-    Writer next globals code errors layouts (RuntimeContext datas bounds rigids (WorkerQueue pending keys dictionaries scope serial unit-mode) inlining) ->
+    Writer next globals code errors layouts (RuntimeContext datas bounds rigids (WorkerQueue pending keys dictionaries scope serial unit-mode) inlining) blk ->
       let key = demand-key demand in case hash-map-lookup key keys of
         Some found -> w
         None -> let queue = WorkerQueue (demand : pending) (hash-map-insert key () keys) dictionaries scope serial unit-mode in
-          Writer next globals code errors layouts (RuntimeContext datas bounds rigids queue inlining)
+          Writer next globals code errors layouts (RuntimeContext datas bounds rigids queue inlining) blk
   demand-worker :: String -> List Nat -> Writer -> Writer
   demand-worker name classes w = request-demand (Demand name classes) w
   runtime-number :: UType -> String
@@ -1451,7 +1462,7 @@ module Cinch.RuntimeIr where
   request-data sp d classes w = case class-bindings (core-data-params d) classes of
     None -> (refuse w sp "data parameters need first-order runtime representation classes", [])
     Some bounds -> case w of
-      Writer next globals code errors (LayoutPlan names) (RuntimeContext datas old-bound rigids queue inlining) ->
+      Writer next globals code errors (LayoutPlan names) (RuntimeContext datas old-bound rigids queue inlining) blk ->
         let key = specialized-name (core-data-name d) classes in
         case named-layout key names of
           Some descriptions -> (w, descriptions)
@@ -1461,7 +1472,7 @@ module Cinch.RuntimeIr where
               (described, descriptions) -> (remember-layout key descriptions described, descriptions)
   remember-layout :: String -> List Nat -> Writer -> Writer
   remember-layout key descriptions w = case w of
-    Writer next globals code errors (LayoutPlan names) context -> Writer next globals code errors (LayoutPlan ((key, descriptions) : names)) context
+    Writer next globals code errors (LayoutPlan names) context blk -> Writer next globals code errors (LayoutPlan ((key, descriptions) : names)) context blk
   -- The description of a family's constructor `tag`.
   data-descriptor :: List Nat -> Nat -> Nat
   data-descriptor descriptions tag = case descriptions of
@@ -1567,7 +1578,7 @@ module Cinch.RuntimeIr where
   string-bytes :: Writer -> String -> (Writer, String)
   string-bytes w word = let (one, pointer) = fresh w "%ptr" in
     let (two, bytes) = fresh one "%v" in
-    (line (line two (cat ["  ", pointer, " = inttoptr i64 ", word, " to ptr"])) (cat ["  ", bytes, " = load i64, ptr ", pointer]), bytes)
+    (line (line two (cat ["  ", pointer, " = inttoptr i64 ", word, " to ptr"])) (cat ["  ", bytes, " = load i64, ptr ", pointer, ", align 8, !tbaa !12"]), bytes)
   string-pattern :: Writer -> Span -> UType -> String -> String -> String -> (Writer, List Local)
   string-pattern w sp ty value text failed = case string-literal w sp ty text of
     (literal, word) -> case string-bytes literal value of
@@ -5136,8 +5147,10 @@ module Cinch.RuntimeIr where
   class-llvm code = if code == 3 then "i128" else "i64"
   external-worker :: RuntimeUnit -> Writer -> Writer
   external-worker unit w = global (global w (cat ["declare ", (case unit.result of Some code -> class-llvm code; None -> "i64"), " ", llvm-object-symbol (unit.symbol), "(", join (external-param-types (unit.params)), ")"]))
-
-    (cat ["declare i64 ", llvm-object-symbol (unit.closure), "()"])
+    (cat ["declare i64 ", llvm-object-symbol (unit.closure), "() nounwind willreturn memory(none)"])
+  external-dict-worker :: RuntimeUnit -> Writer -> Writer
+  external-dict-worker unit w = global (global w (cat ["declare ", (case unit.result of Some code -> class-llvm code; None -> "i64"), " ", llvm-object-symbol (unit.symbol), "(", join (external-param-types (unit.params)), ") nounwind willreturn memory(none)"]))
+    (cat ["declare i64 ", llvm-object-symbol (unit.closure), "() nounwind willreturn memory(none)"])
   requirement-types :: List Requirement -> List UType
   requirement-types requirements = case requirements of [] -> []; first : rest -> (first.ty) : (requirement-types rest)
   apply-words :: Writer -> String -> List String -> (Writer, String)
@@ -5336,24 +5349,23 @@ module Cinch.RuntimeIr where
   -- non-borrowed, non-immortal operands.
   inline-string-cmp :: Writer -> UType -> UType -> String -> String -> String -> Bool -> String -> Bool -> (Writer, String)
   inline-string-cmp w ty-a ty-b pred same-val left drop-a right drop-b =
-    let (one, same-lbl) = fresh w "strsame" in
-    let (two, diff-lbl) = fresh one "strdiff" in
+    let (two, diff-lbl) = fresh w "strdiff" in
     let (three, join-lbl) = fresh two "strdone" in
     let (four, eq-ptr) = fresh three "%v" in
+    let pre-blk = four.block in
     let headed = emit-lines four [
       cat ["  ", eq-ptr, " = icmp eq i64 ", left, ", ", right],
-      cat ["  br i1 ", eq-ptr, ", label %", same-lbl, ", label %", diff-lbl],
-      cat [same-lbl, ":"],
-      cat ["  br label %", join-lbl],
+      cat ["  br i1 ", eq-ptr, ", label %", join-lbl, ", label %", diff-lbl],
       cat [diff-lbl, ":"]] in
     case string-bytes headed left of
       (w1, lb) -> case string-bytes w1 right of
         (w2, rb) -> case call w2 "@cinch_bytes_compare" [lb, rb] of
           (w3, ord) ->
             let (w4, slow-val) = if pred == "cmp" then (w3, ord) else compare-word w3 pred ord "0" in
+            let diff-out = w4.block in
             let w5 = line w4 (cat ["  br label %", join-lbl]) in
             let (w6, res) = fresh (line w5 (cat [join-lbl, ":"])) "%v" in
-            let w7 = line w6 (cat ["  ", res, " = phi i64 [ ", same-val, ", %", same-lbl, " ], [ ", slow-val, ", %", diff-lbl, " ]"]) in
+            let w7 = line w6 (cat ["  ", res, " = phi i64 [ ", same-val, ", %", pre-blk, " ], [ ", slow-val, ", %", diff-out, " ]"]) in
             (drop-if drop-b ty-b right (drop-if drop-a ty-a left w7), res)
   inline-string-byte-length :: Writer -> UType -> String -> Bool -> (Writer, String)
   inline-string-byte-length w ty s drop-s =
@@ -6075,7 +6087,8 @@ module Cinch.RuntimeIr where
                           Some expected-params -> if not (same-classes expected-fields fields && same-classes expected-params (unit.params)) then unsupported w sp "external factory word ABI disagrees with its checked class fields" else
                             (case evidence-values definitions locals w args of
                               (ready, values) -> if list-length values /= context-count then unsupported ready sp "external factory context arity disagrees with checked evidence" else
-                                call (request-demand (ExternalDemand unit) ready) (llvm-object-symbol (unit.symbol)) values)
+                                let demand = if context-count == 0 then ExternalDictDemand unit else ExternalDemand unit in
+                                call (request-demand demand ready) (llvm-object-symbol (unit.symbol)) values)
                           None -> unsupported w sp "external factory lacks checked runtime field representations"
                         None -> unsupported w sp "external factory lacks checked runtime field representations"
                       other -> unsupported w sp "external factory lacks checked runtime field representations")
@@ -6277,18 +6290,19 @@ module Cinch.RuntimeIr where
         case dictionary-map factory plans scoped of
           Some fields -> case request-dictionary-shape (Span 0 0 1 1) fields scoped of
             (planned, descriptor) ->
-              let started = line (line planned (cat ["define ", worker-linkage planned (dictionary-name (factory.name) classes), "i64 ", symbol-for-dictionary (factory.name) classes, "(", join (argument-words (value-parameters (list-length context) 0)), ")", worker-open w])) "entry:" in
               let count = list-length fields in
-              let fixed = if list-length context == 0 && not (has-strict-values started factory (factory.fields)) then static-dictionary-fields factory classes count plans started else None in
+              let fixed = if list-length context == 0 && not (has-strict-values planned factory (factory.fields)) then static-dictionary-fields factory classes count plans planned else None in
               case fixed of
                 Some (ready, words) ->
-                  let (declared, storage) = fresh-scoped ready "dictionary" in
+                  let started = line (line ready (cat ["define ", worker-linkage ready (dictionary-name (factory.name) classes), "i64 ", symbol-for-dictionary (factory.name) classes, "(", join (argument-words (value-parameters (list-length context) 0)), ") nounwind willreturn memory(none)", worker-open w])) "entry:" in
+                  let (declared, storage) = fresh-scoped started "dictionary" in
                   let skip = static-prefix-words descriptor in
                   let block = cat ["[", nat-to-string (count + 2 + skip), " x i64]"] in
                   let stored = static-block declared storage descriptor 3 ((StaticBits count) : (physical-words 0 count words)) in
                   let (done, result) = fresh stored "%v" in
                   line (line (line done (cat ["  ", result, " = ptrtoint ptr getelementptr inbounds (", block, ", ptr ", storage, ", i64 0, i64 ", nat-to-string (1 + skip), ") to i64"])) (cat ["  ret i64 ", result])) "}"
                 None ->
+                  let started = line (line planned (cat ["define ", worker-linkage planned (dictionary-name (factory.name) classes), "i64 ", symbol-for-dictionary (factory.name) classes, "(", join (argument-words (value-parameters (list-length context) 0)), ")", worker-open w])) "entry:" in
                   let (one, pointer) = fresh started "%ptr" in
                   let allocated = shaped-allocation one pointer (nat-to-string (8 * (1 + count))) 3 descriptor in
                   let initialized = store-fields allocated pointer 0 ((nat-to-string count) : (zeros count)) in
@@ -6686,7 +6700,7 @@ module Cinch.RuntimeIr where
   load-word w pointer index =
     let (one, slot) = fresh w "%ptr" in
     let (two, value) = fresh one "%v" in
-    (line (line two (cat ["  ", slot, " = getelementptr i64, ptr ", pointer, ", i64 ", index])) (cat ["  ", value, " = load i64, ptr ", slot]), value)
+    (line (line two (cat ["  ", slot, " = getelementptr i64, ptr ", pointer, ", i64 ", index])) (cat ["  ", value, " = load i64, ptr ", slot, ", align 8, !tbaa !12"]), value)
   saved-dups :: List Nat -> Nat -> String -> String -> Writer -> Writer
   saved-dups classes index filled merged w = case classes of
     [] -> w
@@ -6960,8 +6974,8 @@ module Cinch.RuntimeIr where
   writer-rigids w = case w.context of RuntimeContext info bounds rigids queue inlining -> rigids
   with-writer-rigids :: List (Nat, Nat) -> Writer -> Writer
   with-writer-rigids rigids w = case w of
-    Writer next globals code errors layouts (RuntimeContext info bounds old queue inlining) ->
-      Writer next globals code errors layouts (RuntimeContext info bounds rigids queue inlining)
+    Writer next globals code errors layouts (RuntimeContext info bounds old queue inlining) blk ->
+      Writer next globals code errors layouts (RuntimeContext info bounds rigids queue inlining) blk
   poly-project :: List CoreDefinition -> List Local -> Writer -> Span -> UType -> CoreTerm -> List UType -> (Writer, String)
   poly-project definitions locals w sp ty value args = case core-type value of
     UForall qs inner -> (case class-vector (w.context) (select-positions (poly-class-positions (quants-list qs) 0) args) of
@@ -7053,12 +7067,12 @@ module Cinch.RuntimeIr where
             let copied = line (request-demand MemcpyDemand zeroed) (cat ["  call void @llvm.memcpy.p0.p0.i64(ptr align 1 ", slot, ", ptr align ", nat-to-string al, " ", value, ", i64 ", nat-to-string sz, ", i1 false)"]) in
             store-typed-slots copied pointer (index + words) ts vs
           else if sz > 8 then
-            store-typed-slots (line pointed (cat ["  store { i64, i64 } ", value, ", ptr ", slot, ", align 8"])) pointer (index + 2) ts vs
+            store-typed-slots (line pointed (cat ["  store { i64, i64 } ", value, ", ptr ", slot, ", align 8, !tbaa !12"])) pointer (index + 2) ts vs
           else
-            store-typed-slots (line pointed (cat ["  store i64 ", value, ", ptr ", slot])) pointer (index + 1) ts vs
+            store-typed-slots (line pointed (cat ["  store i64 ", value, ", ptr ", slot, ", align 8, !tbaa !12"])) pointer (index + 1) ts vs
         None ->
           let wide = wide-type (pointed.context) ty in
-          store-typed-slots (line pointed (cat ["  store ", if wide then "i128 " else "i64 ", value, ", ptr ", slot, if wide then ", align 8" else ""])) pointer (index + (if wide then 2 else 1)) ts vs)
+          store-typed-slots (line pointed (cat ["  store ", if wide then "i128 " else "i64 ", value, ", ptr ", slot, ", align 8, !tbaa !12"])) pointer (index + (if wide then 2 else 1)) ts vs)
     other -> w
   allocate-typed :: Writer -> Nat -> List (String, String) -> (Writer, String)
   allocate-typed w descriptor values = case values of
@@ -7075,13 +7089,13 @@ module Cinch.RuntimeIr where
     (ty, value) : rest -> let (ready, slot) = fresh w "%ptr" in
       let pointed = line ready (cat ["  ", slot, " = getelementptr i64, ptr ", pointer, ", i64 ", nat-to-string index]) in
       let wide = ty == "i128" in
-      store-typed (line pointed (cat ["  store ", ty, " ", value, ", ptr ", slot, if wide then ", align 8" else ""])) pointer (index + (if wide then 2 else 1)) rest
+      store-typed (line pointed (cat ["  store ", ty, " ", value, ", ptr ", slot, ", align 8, !tbaa !12"])) pointer (index + (if wide then 2 else 1)) rest
   store-fields :: Writer -> String -> Nat -> List String -> Writer
   store-fields w pointer index values = case values of
     [] -> w
     value : rest -> let (ready, slot) = fresh w "%ptr" in
       let pointed = line ready (cat ["  ", slot, " = getelementptr i64, ptr ", pointer, ", i64 ", nat-to-string index]) in
-      store-fields (line pointed (cat ["  store i64 ", value, ", ptr ", slot])) pointer (index + 1) rest
+      store-fields (line pointed (cat ["  store i64 ", value, ", ptr ", slot, ", align 8, !tbaa !12"])) pointer (index + 1) rest
   pattern-type :: CorePattern -> UType
   pattern-type pattern = case pattern of
     CPVar sp ty id name -> ty
@@ -7111,6 +7125,51 @@ module Cinch.RuntimeIr where
   -- whose tag is word 0 of the descriptor addressed by the word before the
   -- header. The test is always made: any block, another artifact's
   -- included, may be escaped.
+  -- Inline 5-instruction tag read when a closed uniform ADT is guaranteed
+  -- to have tag < 255 and <= 16 single-word payload slots (never escaped).
+  constructor-tag-inline :: Writer -> String -> (Writer, String)
+  constructor-tag-inline w value =
+    let (one, pointer) = fresh w "%ptr" in
+    let (two, slot) = fresh one "%ptr" in
+    let (three, header) = fresh two "%v" in
+    let (four, layout) = fresh three "%v" in
+    let (five, tag) = fresh four "%v" in
+    let address = line (line five (cat ["  ", pointer, " = inttoptr i64 ", value, " to ptr"])) (cat ["  ", slot, " = getelementptr i64, ptr ", pointer, ", i64 -1"]) in
+    let load-op = if program-concurrent (writer-program address) then " = load atomic i64, ptr " else " = load i64, ptr " in
+    let load-ord = if program-concurrent (writer-program address) then " monotonic, align 8, !tbaa !10" else ", align 8, !tbaa !10" in
+    let loaded = line address (cat ["  ", header, load-op, slot, load-ord]) in
+    (emit-lines loaded [
+      cat ["  ", layout, " = lshr i64 ", header, ", 40"],
+      cat ["  ", tag, " = and i64 ", layout, ", 255"]], tag)
+  all-single-word-types :: RuntimeContext -> List UType -> Bool
+  all-single-word-types ctx tys = case tys of
+    [] -> True
+    ty : rest -> not (wide-type ctx ty) && not (is-value-type ctx ty) && all-single-word-types ctx rest
+  all-ctors-inline-tag :: RuntimeContext -> CoreData -> List CoreConstructor -> Bool
+  all-ctors-inline-tag ctx d ctors = case ctors of
+    [] -> True
+    c : rest ->
+      let fields = storage-fields d c in
+      list-length fields <= 16 && all-single-word-types ctx fields && all-ctors-inline-tag ctx d rest
+  data-inline-tags-only :: Writer -> UType -> Bool
+  data-inline-tags-only w ty =
+    let carrier = base (shared-pattern-carrier ty) in
+    case type-head carrier of
+      UCon owner _ ->
+        case data-declaration owner (writer-program w) of
+          Some d ->
+            (case core-data-layout d of
+              UniformData ->
+                list-length (core-data-constructors d) < 255
+                && all-single-word-types (w.context) (type-arg-list carrier [])
+                && all-ctors-inline-tag (w.context) d (core-data-constructors d)
+              other -> False)
+          None -> False
+      other -> False
+  constructor-tag-for :: Writer -> UType -> String -> (Writer, String)
+  constructor-tag-for w ty value =
+    if data-inline-tags-only w ty then constructor-tag-inline w value
+    else constructor-tag w value
   constructor-tag :: Writer -> String -> (Writer, String)
   constructor-tag w value =
     let (one, pointer) = fresh w "%ptr" in
@@ -7119,8 +7178,7 @@ module Cinch.RuntimeIr where
     let (four, layout) = fresh three "%v" in
     let (five, escaped) = fresh four "%v" in
     let (six, extended-label) = fresh five "escaped-tag" in
-    let (seven, regular-label) = fresh six "regular-tag" in
-    let (eight, joined-label) = fresh seven "tag-join" in
+    let (eight, joined-label) = fresh six "tag-join" in
     let (nine, extended-slot) = fresh eight "%ptr" in
     let (ten, descriptor) = fresh nine "%v" in
     let (eleven, descriptor-pointer) = fresh ten "%ptr" in
@@ -7129,30 +7187,31 @@ module Cinch.RuntimeIr where
     let (fourteen, tag) = fresh thirteen "%v" in
     let address = line (line fourteen (cat ["  ", pointer, " = inttoptr i64 ", value, " to ptr"])) (cat ["  ", slot, " = getelementptr i64, ptr ", pointer, ", i64 -1"]) in
     let load-op = if program-concurrent (writer-program address) then " = load atomic i64, ptr " else " = load i64, ptr " in
-    let load-ord = if program-concurrent (writer-program address) then " monotonic, align 8" else ", align 8" in
+    let load-ord = if program-concurrent (writer-program address) then " monotonic, align 8, !tbaa !10" else ", align 8, !tbaa !10" in
     let loaded = line address (cat ["  ", header, load-op, slot, load-ord]) in
+    let regular-pred = loaded.block in
     (emit-lines loaded [
       cat ["  ", layout, " = lshr i64 ", header, ", 40"],
       cat ["  ", regular-tag, " = and i64 ", layout, ", 255"],
       cat ["  ", escaped, " = icmp eq i64 ", regular-tag, ", 255"],
-      cat ["  br i1 ", escaped, ", label %", extended-label, ", label %", regular-label, ", !prof !7"],
+      cat ["  br i1 ", escaped, ", label %", extended-label, ", label %", joined-label, ", !prof !7"],
       cat [extended-label, ":"],
       cat ["  ", extended-slot, " = getelementptr i64, ptr ", pointer, ", i64 -2"],
-      cat ["  ", descriptor, " = load i64, ptr ", extended-slot],
+      cat ["  ", descriptor, " = load i64, ptr ", extended-slot, ", align 8, !tbaa !10"],
       cat ["  ", descriptor-pointer, " = inttoptr i64 ", descriptor, " to ptr"],
-      cat ["  ", extended-tag, " = load i64, ptr ", descriptor-pointer],
-      cat ["  br label %", joined-label],
-      cat [regular-label, ":"],
+      cat ["  ", extended-tag, " = load i64, ptr ", descriptor-pointer, ", align 8, !tbaa !10"],
       cat ["  br label %", joined-label],
       cat [joined-label, ":"],
-      cat ["  ", tag, " = phi i64 [ ", extended-tag, ", %", extended-label, " ], [ ", regular-tag, ", %", regular-label, " ]"]], tag)
+      cat ["  ", tag, " = phi i64 [ ", extended-tag, ", %", extended-label, " ], [ ", regular-tag, ", %", regular-pred, " ]"]], tag)
   match-pattern :: CorePattern -> String -> String -> Writer -> (Writer, List Local)
-  match-pattern pattern value failed w = if not (word-type (w.context) (pattern-type pattern)) then
+  match-pattern pattern value failed w = match-pattern-with-tag None pattern value failed w
+  match-pattern-with-tag :: Option String -> CorePattern -> String -> String -> Writer -> (Writer, List Local)
+  match-pattern-with-tag hoisted pattern value failed w = if not (word-type (w.context) (pattern-type pattern)) then
     (refuse w (Span 0 0 1 1) "pattern needs typed runtime match lowering", [])
     else case pattern of
       CPVar sp ty id name -> (w, [Borrowed id ty value])
       CPWild sp ty -> (w, [])
-      CPAs sp ty id name inner -> case match-pattern inner value failed w of
+      CPAs sp ty id name inner -> case match-pattern-with-tag hoisted inner value failed w of
         (done, bindings) -> (done, (Borrowed id ty value) : bindings)
       CPTuple sp ty fields -> case fields of
         CPDone end -> (w, [])
@@ -7160,8 +7219,10 @@ module Cinch.RuntimeIr where
           match-fields fields pointer 0 failed (line ready (cat ["  ", pointer, " = inttoptr i64 ", value, " to ptr"]))
       CPConstructor sp ty name actuals sc fields ->
         if decision-word-type (shared-pattern-carrier ty) && (name == "b.Yes" || name == "b.No") && erased-decision-fields fields then
-          (case constructor-tag w value of
-            (loaded, actual) -> (continue-if-cmp loaded "i64" "eq" actual (if name == "b.Yes" then "0" else "1") failed, []))
+          (case hoisted of
+            Some actual -> (continue-if-cmp w "i64" "eq" actual (if name == "b.Yes" then "0" else "1") failed, [])
+            None -> case constructor-tag-inline w value of
+              (loaded, actual) -> (continue-if-cmp loaded "i64" "eq" actual (if name == "b.Yes" then "0" else "1") failed, []))
         else if named (shared-pattern-carrier ty) "Bool" && (name == "True" || name == "False") then
           (continue-if-cmp w "i64" "eq" value (if name == "True" then "1" else "0") failed, [])
         else if name == "Refl" then (w, [])
@@ -7175,20 +7236,24 @@ module Cinch.RuntimeIr where
                   UnboxedData label word bytes align -> match-unboxed fields value failed w
                   ValueData repr sz al vfields -> match-value-data ty sz al vfields fields value failed w
                   layout -> if tag < 16777216 then
-                    (case constructor-tag w value of
-                      (loaded, actual) ->
-                        let (ready, pointer) = fresh (continue-if-cmp loaded "i64" "eq" actual (nat-to-string tag) failed) "%ptr" in
-                        let pointed = line ready (cat ["  ", pointer, " = inttoptr i64 ", value, " to ptr"]) in
-                        (case layout of
-                          TransparentData field bytes align | bytes < 8 -> match-transparent fields pointer bytes align failed pointed
-                          other -> match-fields fields pointer 0 failed pointed))
+                    (let (loaded, actual) = (case hoisted of
+                          Some t -> (w, t)
+                          None -> constructor-tag-for w ty value) in
+                     let (ready, pointer) = fresh (continue-if-cmp loaded "i64" "eq" actual (nat-to-string tag) failed) "%ptr" in
+                     let pointed = line ready (cat ["  ", pointer, " = inttoptr i64 ", value, " to ptr"]) in
+                     (case layout of
+                       TransparentData field bytes align | bytes < 8 -> match-transparent fields pointer bytes align failed pointed
+                       other -> match-fields fields pointer 0 failed pointed))
                     else (refuse w sp "constructor pattern needs a specialized runtime representation", [])
             None -> (refuse w sp "constructor pattern has no defining runtime declaration", []))
           None -> (refuse w sp "constructor pattern has no defining runtime declaration", [])
       CPInt sp ty text -> if number ty then
-        (case decimal w ty text of
-          (literal, word) -> case call literal (cat ["@cinch_", runtime-number ty, "_cmp"]) [value, word] of
-            (compared, order) -> (continue-if-cmp (count-op False ty word compared) "i64" "eq" order "0" failed, []))
+        (case immediate-literal (named ty "Nat") text of
+          Some imm -> (continue-if-cmp w "i64" "eq" value imm failed, [])
+          None ->
+            (case decimal w ty text of
+              (literal, word) -> case call literal (cat ["@cinch_", runtime-number ty, "_cmp"]) [value, word] of
+                (compared, order) -> (continue-if-cmp (count-op False ty word compared) "i64" "eq" order "0" failed, [])))
         else if raw-integer ty then (continue-if-cmp w "i64" "eq" value text failed, [])
         else if wide-scalar ty then (continue-if-cmp w "i128" "eq" value (wide-literal ty text) failed, [])
         else (refuse w sp "literal pattern needs mathematical runtime comparison", [])
@@ -7416,16 +7481,15 @@ module Cinch.RuntimeIr where
           (copied, "ptr", buf, index + words)
         else if sz > 8 then
           let (two, value) = fresh pointed "%v" in
-          (line two (cat ["  ", value, " = load { i64, i64 }, ptr ", slot, ", align 8"]), "{ i64, i64 }", value, index + 2)
+          (line two (cat ["  ", value, " = load { i64, i64 }, ptr ", slot, ", align 8, !tbaa !12"]), "{ i64, i64 }", value, index + 2)
         else
           let (two, value) = fresh pointed "%v" in
-          (line two (cat ["  ", value, " = load i64, ptr ", slot]), "i64", value, index + 1)
+          (line two (cat ["  ", value, " = load i64, ptr ", slot, ", align 8, !tbaa !12"]), "i64", value, index + 1)
       None ->
         let wide = wide-type (pointed.context) ty in
         let access = if wide then "i128" else "i64" in
-        let alignment = if wide then ", align 8" else "" in
         let (two, value) = fresh pointed "%v" in
-        (line two (cat ["  ", value, " = load ", access, ", ptr ", slot, alignment]), access, value, index + (if wide then 2 else 1))
+        (line two (cat ["  ", value, " = load ", access, ", ptr ", slot, ", align 8, !tbaa !12"]), access, value, index + (if wide then 2 else 1))
   guarded-expression :: List CoreDefinition -> List Local -> Writer -> String -> CoreTerm -> (Writer, String)
   guarded-expression definitions locals w failed term = case term of
     CRequire sp ty body -> guarded-expression definitions locals w failed body
@@ -7841,7 +7905,7 @@ module Cinch.RuntimeIr where
   inline-plan :: Bool -> List CoreDefinition -> ProgramInfo -> InlinePlan
   inline-plan enabled definitions info = if enabled then InlinePlan True (inline-name-map (inline-admitted-names definitions) hash-map-empty) [] else NoInline
   with-inline :: InlinePlan -> Writer -> Writer
-  with-inline plan w = case w of Writer next globals code errors layouts context -> Writer next globals code errors layouts (context-inline plan context)
+  with-inline plan w = case w of Writer next globals code errors layouts context blk -> Writer next globals code errors layouts (context-inline plan context) blk
   context-inline :: InlinePlan -> RuntimeContext -> RuntimeContext
   context-inline plan context = case context of RuntimeContext info bounds rigids queue current -> RuntimeContext info bounds rigids queue plan
   inline-admitted :: RuntimeContext -> String -> Bool
@@ -7865,7 +7929,7 @@ module Cinch.RuntimeIr where
       InlinePlan enabled names stack -> RuntimeContext info bounds rigids queue (InlinePlan enabled names (name : stack))
       NoInline -> context
   push-inline :: String -> Writer -> Writer
-  push-inline name w = case w of Writer next globals code errors layouts context -> Writer next globals code errors layouts (context-push-inline name context)
+  push-inline name w = case w of Writer next globals code errors layouts context blk -> Writer next globals code errors layouts (context-push-inline name context) blk
   -- The push is only in scope while the copy is being emitted. Popping the
   -- head restores the plan the site was reached with, because every nested
   -- push inside the copy has already popped itself.
@@ -7875,7 +7939,7 @@ module Cinch.RuntimeIr where
       InlinePlan enabled names (first : stack) -> RuntimeContext info bounds rigids queue (InlinePlan enabled names stack)
       other -> context
   pop-inline :: Writer -> Writer
-  pop-inline w = case w of Writer next globals code errors layouts context -> Writer next globals code errors layouts (context-pop-inline context)
+  pop-inline w = case w of Writer next globals code errors layouts context blk -> Writer next globals code errors layouts (context-pop-inline context) blk
   inline-call :: List CoreDefinition -> List Local -> Writer -> Span -> CoreDefinition -> List Nat -> List String -> List CoreTerm -> Option (Writer, String)
   inline-call definitions locals w sp d classes givens args =
     if not (inline-admitted (w.context) (d.name)) || definition-uses-ev d then None
@@ -7997,6 +8061,19 @@ module Cinch.RuntimeIr where
         else case constructor name (writer-program w) of
           Some (owner, tag, c) -> if uniform-owner owner w && tag < 16777216 && irrefutable-fields fields then TagArm (nat-to-string tag) else NoArm
           None -> NoArm
+      CPInt sp ty text ->
+        if raw-integer ty then WordArm text
+        else if number ty then
+          (case immediate-literal (named ty "Nat") text of
+            Some imm -> WordArm imm
+            None -> NoArm)
+        else NoArm
+      CPChar sp ty text ->
+        if named ty "Char" then
+          (case char-word text of
+            Some word -> WordArm word
+            None -> NoArm)
+        else NoArm
       other -> NoArm
   -- The dispatch a case can use. The switch's case list is fixed before any
   -- arm is emitted, so the switch can name labels the arms have not yet
@@ -8038,6 +8115,295 @@ module Cinch.RuntimeIr where
     HeaderClass -> case next of HeaderClass -> True; other -> False
     ImmediateClass -> case next of ImmediateClass -> True; other -> False
     other -> False
+  -- 2-arm trivial WordArm case (`case b of True -> x | False -> y` or
+  -- `case c of 'a' -> 1 | _ -> 0`) lowers to branchless `icmp eq` + `select`.
+  try-select-case :: List CoreDefinition -> List Local -> Writer -> UType -> String -> Bool -> CoreTerm -> Option (Writer, String)
+  try-select-case definitions locals w ty value owned alternatives = case alternatives of
+    CAlternative _ pat1 body1 (CAlternative _ pat2 body2 (CAlternativesEnd _)) ->
+      if row-guarded body1 || row-guarded body2 then None
+      else case arm-plan w pat1 of
+        WordArm w1 ->
+          let ok2 = (case pat2 of
+                CPWild _ _ -> True
+                other -> case arm-plan w pat2 of
+                  WordArm w2 -> w1 /= w2 && named (shared-pattern-carrier ty) "Bool"
+                  other2 -> False) in
+          if not ok2 then None
+          else
+            let info = writer-program w in
+            let ctx = w.context in
+            let trivial1 = (case static-word locals w body1 of Some _ -> True; None -> trivial-pure-arm info ctx body1 4) in
+            let trivial2 = (case static-word locals w body2 of Some _ -> True; None -> trivial-pure-arm info ctx body2 4) in
+            if not (trivial1 && trivial2) then None
+            else
+              let (w1a, pred) = fresh w "%v" in
+              let w1b = line w1a (cat ["  ", pred, " = icmp eq i64 ", value, ", ", w1]) in
+              let w1c = if owned then count-op False ty value w1b else w1b in
+              let (w2a, left) = (case static-word locals w1c body1 of Some v -> (w1c, v); None -> expression definitions locals w1c body1) in
+              let (w2b, right) = (case static-word locals w2a body2 of Some v -> (w2a, v); None -> expression definitions locals w2a body2) in
+              Some (branch-select-i1 w2b (value-llvm (w2b.context) (core-type body1)) pred left right)
+        other -> None
+    other -> None
+
+  -- Count top-level boxed constructor arms so `case-chain`/`tail-chain` can
+  -- hoist `constructor-tag-for` once instead of reloading the header per arm.
+  pattern-is-boxed-ctor :: Writer -> CorePattern -> Bool
+  pattern-is-boxed-ctor w pat = case pat of
+    CPAs _ _ _ _ inner -> pattern-is-boxed-ctor w inner
+    CPConstructor _ ty name _ _ fields ->
+      if decision-word-type (shared-pattern-carrier ty) && (name == "b.Yes" || name == "b.No") && erased-decision-fields fields then True
+      else if named (shared-pattern-carrier ty) "Bool" && (name == "True" || name == "False") then False
+      else if name == "Refl" then False
+      else case constructor name (writer-program w) of
+        Some (owner, tag, _) -> case data-declaration owner (writer-program w) of
+          Some d ->
+            let pat-classes = (case arg-word-classes (w.context) (type-arg-list (base (shared-pattern-carrier ty)) []) of Some cs -> cs; None -> []) in
+            (case active-niche-layout d pat-classes of
+              Some _ -> False
+              None -> case core-data-layout d of
+                UnboxedData _ _ _ _ -> False
+                ValueData _ _ _ _ -> False
+                other -> tag < 16777216)
+          None -> False
+        None -> False
+    other -> False
+
+  count-boxed-ctor-arms :: Writer -> CoreTerm -> Nat
+  count-boxed-ctor-arms w alternatives = case alternatives of
+    CAlternative _ pat _ rest -> (if pattern-is-boxed-ctor w pat then 1 else 0) + count-boxed-ctor-arms w rest
+    other -> 0
+
+  -- Tag-grouped switch for multi-arm boxed uniform ADT cases that have nested
+  -- refutable sub-patterns or guards (so `case-dispatch` fell back to chain).
+  pattern-uniform-tag :: Writer -> CorePattern -> Option Nat
+  pattern-uniform-tag w pat = case pat of
+    CPConstructor _ ty name _ _ _ ->
+      if decision-word-type (shared-pattern-carrier ty) || (named (shared-pattern-carrier ty) "Bool" && (name == "True" || name == "False")) || name == "Refl" then None
+      else case constructor name (writer-program w) of
+        Some (owner, tag, _) -> if uniform-owner owner w && tag < 16777216 then Some tag else None
+        None -> None
+    other -> None
+
+  add-tag-group :: Nat -> (CorePattern, CoreTerm) -> List (Nat, List (CorePattern, CoreTerm)) -> List (Nat, List (CorePattern, CoreTerm))
+  add-tag-group tag item groups = case groups of
+    [] -> [(tag, [item])]
+    (t, items) : rest -> if t == tag then (t, items <> [item]) : rest else (t, items) : add-tag-group tag item rest
+
+  collect-tag-groups :: Writer -> CoreTerm -> List (Nat, List (CorePattern, CoreTerm)) -> Option (List (Nat, List (CorePattern, CoreTerm)), Option (CorePattern, CoreTerm))
+  collect-tag-groups w alts groups = case alts of
+    CAlternativesEnd _ -> Some (groups, None)
+    CAlternative _ pat body rest -> case pat of
+      CPVar _ _ _ _ -> case rest of
+        CAlternativesEnd _ -> Some (groups, Some (pat, body))
+        other -> None
+      CPWild _ _ -> case rest of
+        CAlternativesEnd _ -> Some (groups, Some (pat, body))
+        other -> None
+      other -> case pattern-uniform-tag w pat of
+        Some tag -> collect-tag-groups w rest (add-tag-group tag (pat, body) groups)
+        None -> None
+    other -> None
+
+  tag-group-switch-entries :: String -> Nat -> List (Nat, List (CorePattern, CoreTerm)) -> String
+  tag-group-switch-entries base idx groups = case groups of
+    [] -> ""
+    (tag, _) : rest ->
+      cat ["\n  i64 ", nat-to-string tag, ", label %", base, ".", nat-to-string idx, tag-group-switch-entries base (idx + 1) rest]
+
+  emit-tag-group-rows :: List CoreDefinition -> List Local -> Writer -> UType -> String -> Bool -> String -> String -> String -> String -> List (CorePattern, CoreTerm) -> Writer
+  emit-tag-group-rows definitions locals w ty value owned tag-reg slot joined fallback items = case items of
+    [] -> line w (cat ["  br label %", fallback])
+    (pat, body) : rest ->
+      let (one, failed) = case rest of [] -> (w, fallback); _ : _ -> fresh w "nextgrp" in
+      case match-alternative-with-tag (Some tag-reg) pat body locals value failed one of
+        (matched, bindings, rebuilt) ->
+          let arm-locals = if owned then bindings <> ((Discard ty value) : locals) else bindings <> locals in
+          case guarded-expression definitions arm-locals matched failed rebuilt of
+            (done, result) ->
+              let cleaned = if owned then count-op False ty value done else done in
+              let stored = line cleaned (cat ["  store ", value-llvm (done.context) (core-type body), " ", result, ", ptr ", slot]) in
+              let jumped = line stored (cat ["  br label %", joined]) in
+              case rest of
+                [] -> jumped
+                _ : _ -> emit-tag-group-rows definitions locals (line jumped (cat [failed, ":"])) ty value owned tag-reg slot joined fallback rest
+
+  emit-tag-groups :: List CoreDefinition -> List Local -> Writer -> UType -> String -> Bool -> String -> String -> String -> String -> String -> Nat -> List (Nat, List (CorePattern, CoreTerm)) -> Writer
+  emit-tag-groups definitions locals w ty value owned tag-reg slot joined fallback base idx groups = case groups of
+    [] -> w
+    (_, items) : rest ->
+      let entered = line w (cat [base, ".", nat-to-string idx, ":"]) in
+      let done = emit-tag-group-rows definitions locals entered ty value owned tag-reg slot joined fallback items in
+      emit-tag-groups definitions locals done ty value owned tag-reg slot joined fallback base (idx + 1) rest
+
+  emit-default-slot-arm :: List CoreDefinition -> List Local -> Writer -> UType -> String -> Bool -> String -> String -> String -> Option (CorePattern, CoreTerm) -> Writer
+  emit-default-slot-arm definitions locals w ty value owned slot joined fallback def-opt =
+    let entered = line w (cat [fallback, ":"]) in
+    case def-opt of
+      None -> line entered "  unreachable"
+      Some (pat, body) ->
+        let (one, missed) = fresh entered "defmiss" in
+        case match-alternative pat body locals value missed one of
+          (matched, bindings, rebuilt) ->
+            let arm-locals = if owned then bindings <> ((Discard ty value) : locals) else bindings <> locals in
+            case guarded-expression definitions arm-locals matched missed rebuilt of
+              (done, result) ->
+                let cleaned = if owned then count-op False ty value done else done in
+                let stored = line cleaned (cat ["  store ", value-llvm (done.context) (core-type body), " ", result, ", ptr ", slot]) in
+                let jumped = line stored (cat ["  br label %", joined]) in
+                if row-guarded body then line (line jumped (cat [missed, ":"])) "  unreachable" else jumped
+
+  case-grouped-switch :: List CoreDefinition -> List Local -> Writer -> UType -> String -> Bool -> String -> List (Nat, List (CorePattern, CoreTerm)) -> Option (CorePattern, CoreTerm) -> (Writer, String)
+  case-grouped-switch definitions locals w ty value owned base groups def-opt =
+    let result-ty = case groups of
+          (_, (_, b0) : _) : _ -> value-llvm (w.context) (core-type b0)
+          other -> "i64" in
+    let (w1, slot) = fresh w "%slot" in
+    let (w2, fallback) = fresh w1 "grpdef" in
+    let (w3, joined) = fresh w2 "casejoin" in
+    let w4 = line w3 (cat ["  ", slot, " = alloca ", result-ty]) in
+    case constructor-tag-for w4 ty value of
+      (w5, tag-reg) ->
+        let entries = tag-group-switch-entries base 0 groups in
+        let w6 = line w5 (cat ["  switch i64 ", tag-reg, ", label %", fallback, " [", entries, "\n]"]) in
+        let w7 = emit-tag-groups definitions locals w6 ty value owned tag-reg slot joined fallback base 0 groups in
+        let w8 = emit-default-slot-arm definitions locals w7 ty value owned slot joined fallback def-opt in
+        let (w9, result) = fresh (line w8 (cat [joined, ":"])) "%v" in
+        (line w9 (cat ["  ", result, " = load ", result-ty, ", ptr ", slot]), result)
+
+  -- Multi-arm String literal switch: Level-1 `switch i64 %len` by exact byte
+  -- length, plus Level-2 discriminating-byte `switch i8` when a length bucket
+  -- has >= 4 strings (or len == 1), avoiding O(N) `@cinch_bytes_compare` chains.
+  collect-string-arms :: CoreTerm -> List (String, CoreTerm) -> Option (List (String, CoreTerm), Option (CorePattern, CoreTerm))
+  collect-string-arms alts acc = case alts of
+    CAlternativesEnd _ -> Some (reverse acc, None)
+    CAlternative _ pat body rest -> case pat of
+      CPString _ _ text -> collect-string-arms rest ((text, body) : acc)
+      CPVar _ _ _ _ -> case rest of CAlternativesEnd _ -> Some (reverse acc, Some (pat, body)); other -> None
+      CPWild _ _ -> case rest of CAlternativesEnd _ -> Some (reverse acc, Some (pat, body)); other -> None
+      other -> None
+    other -> None
+
+  add-len-bucket :: Nat -> (String, CoreTerm) -> List (Nat, List (String, CoreTerm)) -> List (Nat, List (String, CoreTerm))
+  add-len-bucket n item buckets = case buckets of
+    [] -> [(n, [item])]
+    (k, items) : rest -> if k == n then (k, items <> [item]) : rest else (k, items) : add-len-bucket n item rest
+
+  group-strings-by-len :: List (String, CoreTerm) -> List (Nat, List (String, CoreTerm)) -> List (Nat, List (String, CoreTerm))
+  group-strings-by-len items acc = case items of
+    [] -> acc
+    (text, body) : rest -> group-strings-by-len rest (add-len-bucket (bytes-len (string-to-bytes text)) (text, body) acc)
+
+  add-byte-bucket :: Nat -> (String, CoreTerm) -> List (Nat, List (String, CoreTerm)) -> List (Nat, List (String, CoreTerm))
+  add-byte-bucket b item buckets = case buckets of
+    [] -> [(b, [item])]
+    (k, items) : rest -> if k == b then (k, items <> [item]) : rest else (k, items) : add-byte-bucket b item rest
+
+  group-strings-by-byte :: Nat -> List (String, CoreTerm) -> List (Nat, List (String, CoreTerm)) -> List (Nat, List (String, CoreTerm))
+  group-strings-by-byte pos items acc = case items of
+    [] -> acc
+    (text, body) : rest ->
+      let bs = string-to-bytes text in
+      let byte-val = if pos < bytes-len bs then bytes-get bs pos else 0 in
+      group-strings-by-byte pos rest (add-byte-bucket byte-val (text, body) acc)
+
+  best-discriminating-pos :: Nat -> Nat -> Nat -> Nat -> List (String, CoreTerm) -> (Nat, Nat)
+  best-discriminating-pos pos limit best-pos best-distinct items =
+    if pos >= limit then (best-pos, best-distinct)
+    else
+      let distinct = list-length (group-strings-by-byte pos items []) in
+      if distinct > best-distinct then
+        best-discriminating-pos (pos + 1) limit pos distinct items
+      else
+        best-discriminating-pos (pos + 1) limit best-pos best-distinct items
+
+  nat-switch-entries :: String -> String -> Nat -> List (Nat, List (String, CoreTerm)) -> String
+  nat-switch-entries llvm-ty prefix idx buckets = case buckets of
+    [] -> ""
+    (k, _) : rest ->
+      cat ["\n  ", llvm-ty, " ", nat-to-string k, ", label %", prefix, ".", nat-to-string idx, nat-switch-entries llvm-ty prefix (idx + 1) rest]
+
+  emit-str-arm-body :: List CoreDefinition -> List Local -> Writer -> UType -> String -> Bool -> String -> String -> String -> CoreTerm -> Writer
+  emit-str-arm-body definitions locals w ty value owned slot joined failed body =
+    let arm-locals = if owned then (Discard ty value) : locals else locals in
+    case guarded-expression definitions arm-locals w failed body of
+      (done, result) ->
+        let cleaned = if owned then count-op False ty value done else done in
+        let stored = line cleaned (cat ["  store ", value-llvm (done.context) (core-type body), " ", result, ", ptr ", slot]) in
+        line stored (cat ["  br label %", joined])
+
+  emit-str-bucket-items :: List CoreDefinition -> List Local -> Writer -> UType -> String -> Bool -> String -> Bool -> String -> String -> String -> List (String, CoreTerm) -> Writer
+  emit-str-bucket-items definitions locals w ty value owned bytes-reg exact slot joined fallback items = case items of
+    [] -> line w (cat ["  br label %", fallback])
+    (text, body) : rest ->
+      let (w1, failed) = case rest of [] -> (w, fallback); _ : _ -> fresh w "nextstr" in
+      let matched = (if exact then w1
+            else case string-literal w1 (Span 0 0 1 1) ty text of
+              (lit, lit-word) -> case string-bytes lit lit-word of
+                (w2, expected) -> case call w2 "@cinch_bytes_compare" [bytes-reg, expected] of
+                  (compared, order) -> continue-if-cmp compared "i64" "eq" order "0" failed) in
+      let done = emit-str-arm-body definitions locals matched ty value owned slot joined failed body in
+      case rest of
+        [] -> done
+        _ : _ -> emit-str-bucket-items definitions locals (line done (cat [failed, ":"])) ty value owned bytes-reg exact slot joined fallback rest
+
+  emit-str-byte-subbuckets :: List CoreDefinition -> List Local -> Writer -> UType -> String -> Bool -> String -> Bool -> String -> String -> String -> String -> Nat -> List (Nat, List (String, CoreTerm)) -> Writer
+  emit-str-byte-subbuckets definitions locals w ty value owned bytes-reg exact slot joined fallback prefix idx subbuckets = case subbuckets of
+    [] -> w
+    (_, items) : rest ->
+      let entered = line w (cat [prefix, ".", nat-to-string idx, ":"]) in
+      let done = emit-str-bucket-items definitions locals entered ty value owned bytes-reg exact slot joined fallback items in
+      emit-str-byte-subbuckets definitions locals done ty value owned bytes-reg exact slot joined fallback prefix (idx + 1) rest
+
+  emit-str-len-buckets :: List CoreDefinition -> List Local -> Writer -> UType -> String -> Bool -> String -> String -> String -> String -> String -> Nat -> List (Nat, List (String, CoreTerm)) -> Writer
+  emit-str-len-buckets definitions locals w ty value owned bytes-reg slot joined fallback base idx buckets = case buckets of
+    [] -> w
+    (len, items) : rest ->
+      let entered = line w (cat [base, ".", nat-to-string idx, ":"]) in
+      let done = (
+            if len == 0 then
+              emit-str-bucket-items definitions locals entered ty value owned bytes-reg True slot joined fallback items
+            else if len == 1 || list-length items >= 4 then
+              let limit = if len > 32 then 32 else len in
+              let (best-pos, best-distinct) = if len == 1 then (0, list-length items) else best-discriminating-pos 0 limit 0 0 items in
+              if len == 1 || best-distinct >= 2 then
+                let subbuckets = group-strings-by-byte best-pos items [] in
+                let sub-prefix = cat [base, ".", nat-to-string idx, ".b"] in
+                case call entered "@cinch_bytes_data" [bytes-reg] of
+                  (w1, dptr-i64) ->
+                    let (w2, dptr) = fresh w1 "%ptr" in
+                    let (w3, bptr) = fresh w2 "%ptr" in
+                    let (w4, bval) = fresh w3 "%v" in
+                    let entries = nat-switch-entries "i8" sub-prefix 0 subbuckets in
+                    let w5 = emit-lines w4 [
+                      cat ["  ", dptr, " = inttoptr i64 ", dptr-i64, " to ptr"],
+                      cat ["  ", bptr, " = getelementptr i8, ptr ", dptr, ", i64 ", nat-to-string best-pos],
+                      cat ["  ", bval, " = load i8, ptr ", bptr, ", align 1, !tbaa !5"],
+                      cat ["  switch i8 ", bval, ", label %", fallback, " [", entries, "\n]"]] in
+                    emit-str-byte-subbuckets definitions locals w5 ty value owned bytes-reg (len == 1) slot joined fallback sub-prefix 0 subbuckets
+              else
+                emit-str-bucket-items definitions locals entered ty value owned bytes-reg False slot joined fallback items
+            else
+              emit-str-bucket-items definitions locals entered ty value owned bytes-reg False slot joined fallback items) in
+      emit-str-len-buckets definitions locals done ty value owned bytes-reg slot joined fallback base (idx + 1) rest
+
+  string-switch-value :: List CoreDefinition -> List Local -> Writer -> UType -> String -> Bool -> String -> List (String, CoreTerm) -> Option (CorePattern, CoreTerm) -> (Writer, String)
+  string-switch-value definitions locals w ty value owned base items def-opt =
+    let result-ty = case items of (_, b0) : _ -> value-llvm (w.context) (core-type b0); [] -> "i64" in
+    let buckets = group-strings-by-len items [] in
+    let (w1, slot) = fresh w "%slot" in
+    let (w2, fallback) = fresh w1 "strdef" in
+    let (w3, joined) = fresh w2 "casejoin" in
+    let w4 = line w3 (cat ["  ", slot, " = alloca ", result-ty]) in
+    case string-bytes w4 value of
+      (w5, bytes-reg) -> case call w5 "@cinch_bytes_len" [bytes-reg] of
+        (w6, len-reg) ->
+          let entries = nat-switch-entries "i64" base 0 buckets in
+          let w7 = line w6 (cat ["  switch i64 ", len-reg, ", label %", fallback, " [", entries, "\n]"]) in
+          let w8 = emit-str-len-buckets definitions locals w7 ty value owned bytes-reg slot joined fallback base 0 buckets in
+          let w9 = emit-default-slot-arm definitions locals w8 ty value owned slot joined fallback def-opt in
+          let (w10, result) = fresh (line w9 (cat [joined, ":"])) "%v" in
+          (line w10 (cat ["  ", result, " = load ", result-ty, ", ptr ", slot]), result)
+
   case-value :: List CoreDefinition -> List Local -> Writer -> UType -> String -> CoreTerm -> (Writer, String)
   case-value definitions locals w ty value alternatives =
     case-value-mode-u definitions locals w ty value True False alternatives
@@ -8050,10 +8416,21 @@ module Cinch.RuntimeIr where
     -- A switch names i64 cases and joins at an i64 phi; a wide scrutinee or
     -- result takes the chain, whose tests and slot are typed.
     if wide-type (w.context) ty || is-value-type (w.context) ty || alternatives-llvm w alternatives /= "i64" then case-chain definitions locals one ty value owned alternatives else
-    case case-dispatch one alternatives base of
-      HeaderDispatch entries -> switch-value definitions locals one ty value owned is-uniq True base entries alternatives
-      ImmediateDispatch entries -> switch-value definitions locals one ty value owned is-uniq False base entries alternatives
-      ChainDispatch -> case-chain definitions locals one ty value owned alternatives
+    case try-select-case definitions locals one ty value owned alternatives of
+      Some selected -> selected
+      None ->
+        case case-dispatch one alternatives base of
+          HeaderDispatch entries -> switch-value definitions locals one ty value owned is-uniq True base entries alternatives
+          ImmediateDispatch entries -> switch-value definitions locals one ty value owned is-uniq False base entries alternatives
+          ChainDispatch ->
+            if named (shared-pattern-carrier ty) "String" then
+              (case collect-string-arms alternatives [] of
+                Some (items, def-opt) | list-length items >= 3 -> string-switch-value definitions locals one ty value owned base items def-opt
+                other -> case-chain definitions locals one ty value owned alternatives)
+            else
+              (case collect-tag-groups one alternatives [] of
+                Some (groups, def-opt) | list-length groups >= 3 -> case-grouped-switch definitions locals one ty value owned base groups def-opt
+                other -> case-chain definitions locals one ty value owned alternatives)
   -- The chain tests one alternative at a time and stores the taken arm's
   -- word in the join's slot. Any shape reaches a slot, guarded or not, so
   -- this is the fallback for everything a single dispatch cannot take.
@@ -8062,7 +8439,12 @@ module Cinch.RuntimeIr where
     let result-ty = alternatives-llvm w alternatives in
     let (one, slot) = fresh w "%slot" in
     let (two, joined) = fresh one "casejoin" in
-    let finished = case-rows definitions locals (line two (cat ["  ", slot, " = alloca ", result-ty])) ty value owned slot joined alternatives in
+    let allocated = line two (cat ["  ", slot, " = alloca ", result-ty]) in
+    let (ready-w, hoisted) =
+          if count-boxed-ctor-arms allocated alternatives >= 2 then
+            (case constructor-tag-for allocated ty value of (loaded, tag) -> (loaded, Some tag))
+          else (allocated, None) in
+    let finished = case-rows-with-tag hoisted definitions locals ready-w ty value owned slot joined alternatives in
     let (ready, result) = fresh (line finished (cat [joined, ":"])) "%v" in
     (line ready (cat ["  ", result, " = load ", result-ty, ", ptr ", slot]), result)
   -- The LLVM type of the value a case's alternatives produce.
@@ -8071,18 +8453,21 @@ module Cinch.RuntimeIr where
     CAlternative sp pattern body rest -> value-llvm (w.context) (core-type body)
     other -> "i64"
   case-rows :: List CoreDefinition -> List Local -> Writer -> UType -> String -> Bool -> String -> String -> CoreTerm -> Writer
-  case-rows definitions locals w ty value owned slot joined alternatives = case alternatives of
+  case-rows definitions locals w ty value owned slot joined alternatives =
+    case-rows-with-tag None definitions locals w ty value owned slot joined alternatives
+  case-rows-with-tag :: Option String -> List CoreDefinition -> List Local -> Writer -> UType -> String -> Bool -> String -> String -> CoreTerm -> Writer
+  case-rows-with-tag hoisted definitions locals w ty value owned slot joined alternatives = case alternatives of
     CAlternativesEnd end -> line w "  unreachable"
     CAlternative sp pattern body rest ->
       let (one, failed) = fresh w "nextalt" in
-      case match-alternative pattern body locals value failed one of
+      case match-alternative-with-tag hoisted pattern body locals value failed one of
         (matched, bindings, rebuilt) ->
           let arm-locals = if owned then bindings <> ((Discard ty value) : locals) else bindings <> locals in
           case guarded-expression definitions arm-locals matched failed rebuilt of
           (done, result) -> let cleaned = if owned then count-op False ty value done else done in
             let stored = line cleaned (cat ["  store ", value-llvm (done.context) (core-type body), " ", result, ", ptr ", slot]) in
             let next = line (line stored (cat ["  br label %", joined])) (cat [failed, ":"]) in
-            case-rows definitions locals next ty value owned slot joined rest
+            case-rows-with-tag hoisted definitions locals next ty value owned slot joined rest
     other -> line (refuse w (Span 0 0 1 1) "malformed case alternative spine") "  unreachable"
   -- One switch for the whole case, then one block per arm. Each arm leaves
   -- through a block of its own, so the join names every predecessor and
@@ -8092,7 +8477,7 @@ module Cinch.RuntimeIr where
     let (one, missed) = fresh w "switchmiss" in
     let (two, joined) = fresh one "casejoin" in
     let join = SwitchJoin joined missed base ty value owned is-uniq in
-    if header then (case constructor-tag w value of
+    if header then (case constructor-tag-for w ty value of
       (loaded, tag) -> switch-arms definitions locals (line loaded (cat ["  switch i64 ", tag, ", label %", missed, " [", entries, "\n]"])) join alternatives 0 "" False)
     else switch-arms definitions locals (line w (cat ["  switch i64 ", value, ", label %", missed, " [", entries, "\n]"])) join alternatives 0 "" False
   switch-arms :: List CoreDefinition -> List Local -> Writer -> SwitchJoin -> CoreTerm -> Nat -> String -> Bool -> (Writer, String)
@@ -8116,11 +8501,10 @@ module Cinch.RuntimeIr where
   switch-default-arm :: List CoreDefinition -> List Local -> Writer -> SwitchJoin -> CoreTerm -> CoreTerm -> Nat -> String -> (Writer, String)
   switch-default-arm definitions locals w join body rest index incoming = case join of
     SwitchJoin joined missed base ty value owned is-uniq ->
-      let (one, out) = fresh w "armout" in
-      let entry = line one (cat [missed, ":"]) in
+      let entry = line w (cat [missed, ":"]) in
       let arm-locals = if owned then (Discard ty value) : locals else locals in
       case guarded-expression definitions arm-locals entry missed body of
-        (done, result) -> switch-leave definitions locals done join out result rest index incoming True
+        (done, result) -> switch-leave definitions locals done join result rest index incoming True
   -- A field passed unchanged, or consumed by one saturated word worker.
   -- Both forms evaluate once and give the next owner the existing reference.
   record FieldMove where
@@ -8521,41 +8905,38 @@ module Cinch.RuntimeIr where
   switch-tag-arm definitions locals w join pattern body rest index incoming defaulted = case join of
     SwitchJoin joined missed base ty value owned is-uniq -> case pattern of
       CPConstructor sp aty name actuals sc fields ->
-        let (one, out) = fresh w "armout" in
-        let entry = line one (cat [base, ".", nat-to-string index, ":"]) in
+        let entry = line w (cat [base, ".", nat-to-string index, ":"]) in
         let (pointed, pointer) = fresh entry "%ptr" in
         let cell = line pointed (cat ["  ", pointer, " = inttoptr i64 ", value, " to ptr"]) in
         case (if owned && not (term-uses-ev body) then reset-reuse-arm definitions locals cell ty value pointer is-uniq pattern body else None) of
-          Some (done, result) -> switch-finish definitions locals done join out result rest index incoming defaulted
+          Some (done, result) -> switch-finish definitions locals done join result rest index incoming defaulted
           None -> case match-fields fields pointer 0 missed cell of
             (bound, bindings) -> case (if owned && not (term-uses-ev body) then rebuild-case-cell definitions bindings bound ty value pointer is-uniq pattern body else None) of
-              Some (done, result) -> switch-finish definitions locals done join out result rest index incoming defaulted
+              Some (done, result) -> switch-finish definitions locals done join result rest index incoming defaulted
               None ->
                 let arm-locals = if owned then bindings <> ((Discard ty value) : locals) else bindings <> locals in
                 (case guarded-expression definitions arm-locals bound missed body of
-                  (done, result) -> switch-leave definitions locals done join out result rest index incoming defaulted)
+                  (done, result) -> switch-leave definitions locals done join result rest index incoming defaulted)
       other -> (line (refuse w (Span 0 0 1 1) "dispatched arm is not a constructor pattern") "  unreachable", incoming)
   switch-word-arm :: List CoreDefinition -> List Local -> Writer -> SwitchJoin -> CoreTerm -> CoreTerm -> Nat -> String -> Bool -> (Writer, String)
   switch-word-arm definitions locals w join body rest index incoming defaulted = case join of
     SwitchJoin joined missed base ty value owned is-uniq ->
-      let (one, out) = fresh w "armout" in
-      let entry = line one (cat [base, ".", nat-to-string index, ":"]) in
+      let entry = line w (cat [base, ".", nat-to-string index, ":"]) in
       let arm-locals = if owned then (Discard ty value) : locals else locals in
       case guarded-expression definitions arm-locals entry missed body of
-        (done, result) -> switch-leave definitions locals done join out result rest index incoming defaulted
-  -- Deliver one arm's word to the join. The arm's own block names the join's
-  -- predecessor, so the join reaches it without a slot.
-  switch-leave :: List CoreDefinition -> List Local -> Writer -> SwitchJoin -> String -> String -> CoreTerm -> Nat -> String -> Bool -> (Writer, String)
-  switch-leave definitions locals w join out result rest index incoming defaulted = case join of
+        (done, result) -> switch-leave definitions locals done join result rest index incoming defaulted
+  -- Deliver one arm's word to the join directly from its active basic block.
+  switch-leave :: List CoreDefinition -> List Local -> Writer -> SwitchJoin -> String -> CoreTerm -> Nat -> String -> Bool -> (Writer, String)
+  switch-leave definitions locals w join result rest index incoming defaulted = case join of
     SwitchJoin joined missed base ty value owned is-uniq ->
       let cleaned = if owned then count-op False ty value w else w in
-      switch-finish definitions locals cleaned join out result rest index incoming defaulted
-  switch-finish :: List CoreDefinition -> List Local -> Writer -> SwitchJoin -> String -> String -> CoreTerm -> Nat -> String -> Bool -> (Writer, String)
-  switch-finish definitions locals w join out result rest index incoming defaulted = case join of
+      switch-finish definitions locals cleaned join result rest index incoming defaulted
+  switch-finish :: List CoreDefinition -> List Local -> Writer -> SwitchJoin -> String -> CoreTerm -> Nat -> String -> Bool -> (Writer, String)
+  switch-finish definitions locals w join result rest index incoming defaulted = case join of
     SwitchJoin joined missed base ty value owned is-uniq ->
-      let left = line (line w (cat ["  br label %", out])) (cat [out, ":"]) in
-      switch-arms definitions locals (line left (cat ["  br label %", joined])) join rest (index + 1)
-        (cat [incoming, if index == 0 then "" else ", ", "[ ", result, ", %", out, " ]"]) defaulted
+      let pred-blk = w.block in
+      switch-arms definitions locals (line w (cat ["  br label %", joined])) join rest (index + 1)
+        (cat [incoming, if index == 0 then "" else ", ", "[ ", result, ", %", pred-blk, " ]"]) defaulted
   -- A word an arm contributes without emitting code and without a reference
   -- operation. Only then may a select choose between the arms: an operation
   -- emitted for both would run for the arm not taken.
@@ -8701,22 +9082,22 @@ module Cinch.RuntimeIr where
   branch-select-i1 w ty predicate left right =
     let (one, result) = fresh w "%v" in
     (line one (cat ["  ", result, " = select i1 ", predicate, ", ", ty, " ", left, ", ", ty, " ", right]), result)
-  -- An arm that needs code of its own gets a block, and each arm leaves
-  -- through a block of its own so the join is a phi.
+  -- An arm that needs code of its own gets a block, and joins directly from
+  -- each arm's active basic block so no empty trampoline blocks are emitted.
   branch-diamond-i1 :: List CoreDefinition -> List Local -> Writer -> String -> CoreTerm -> CoreTerm -> (Writer, String)
   branch-diamond-i1 definitions locals w predicate yes no =
     let (two, left) = fresh w "yes" in
     let (three, right) = fresh two "no" in
-    let (four, left-out) = fresh three "yesout" in
-    let (five, right-out) = fresh four "noout" in
-    let (six, end) = fresh five "join" in
+    let (six, end) = fresh three "join" in
     let split = line six (cat ["  br i1 ", predicate, ", label %", left, ", label %", right]) in
     let (first, a) = expression definitions locals (line split (cat [left, ":"])) yes in
-    let middle = line (line (line (line first (cat ["  br label %", left-out])) (cat [left-out, ":"])) (cat ["  br label %", end])) (cat [right, ":"]) in
+    let left-pred = first.block in
+    let middle = line (line first (cat ["  br label %", end])) (cat [right, ":"]) in
     let (second, b) = expression definitions locals middle no in
-    let joined = line (line (line (line second (cat ["  br label %", right-out])) (cat [right-out, ":"])) (cat ["  br label %", end])) (cat [end, ":"]) in
+    let right-pred = second.block in
+    let joined = line (line second (cat ["  br label %", end])) (cat [end, ":"]) in
     let (ready, result) = fresh joined "%v" in
-    (line ready (cat ["  ", result, " = phi ", value-llvm (ready.context) (core-type yes), " [ ", a, ", %", left-out, " ], [ ", b, ", %", right-out, " ]"]), result)
+    (line ready (cat ["  ", result, " = phi ", value-llvm (ready.context) (core-type yes), " [ ", a, ", %", left-pred, " ], [ ", b, ", %", right-pred, " ]"]), result)
   -- A knot slot is an owned block, irrespective of its stored value's
   -- representation. Closures retain the slot and read it on invocation.
   knot-slot-type :: UType -> UType -> UType
@@ -9620,8 +10001,10 @@ module Cinch.RuntimeIr where
   match-clause patterns body locals offset failed w = case prepare-match patterns body locals w of
     (physical, rebuilt, ready) -> (case match-parameters physical offset failed ready of (done, bindings) -> (done, bindings, rebuilt))
   match-alternative :: CorePattern -> CoreTerm -> List Local -> String -> String -> Writer -> (Writer, List Local, CoreTerm)
-  match-alternative pat body locals value failed w = case prepare-match [pat] body locals w of
-    ([physical], rebuilt, ready) -> (case match-pattern physical value failed ready of (done, bindings) -> (done, bindings, rebuilt))
+  match-alternative pat body locals value failed w = match-alternative-with-tag None pat body locals value failed w
+  match-alternative-with-tag :: Option String -> CorePattern -> CoreTerm -> List Local -> String -> String -> Writer -> (Writer, List Local, CoreTerm)
+  match-alternative-with-tag hoisted pat body locals value failed w = case prepare-match [pat] body locals w of
+    ([physical], rebuilt, ready) -> (case match-pattern-with-tag hoisted physical value failed ready of (done, bindings) -> (done, bindings, rebuilt))
     other -> (refuse w (Span 0 0 1 1) "missing checked alternative pattern", [], body)
   match-parameters :: List CorePattern -> Nat -> String -> Writer -> (Writer, List Local)
   match-parameters patterns index failed w = case patterns of
@@ -11220,19 +11603,139 @@ module Cinch.RuntimeIr where
     let released = count-op False ty word (line emitted (cat [cleanup, ":"])) in
     line released (cat ["  br label %", failed])
 
+  tail-emit-default :: List CoreDefinition -> List Local -> List Local -> TailContext -> Writer -> UType -> String -> Bool -> String -> Option (CorePattern, CoreTerm) -> Writer
+  tail-emit-default definitions locals roots context w ty value drop-scrut fallback def-opt =
+    let entered = line w (cat [fallback, ":"]) in
+    case def-opt of
+      None -> line entered "  unreachable"
+      Some (pat, body) ->
+        let (one, missed) = fresh entered "taildefmiss" in
+        case match-alternative pat body locals value missed one of
+          (matched, bindings, rebuilt) ->
+            let owned = if drop-scrut then (Discard ty value) : roots else roots in
+            let done = tail-result definitions (bindings <> locals) owned context matched missed rebuilt in
+            if row-guarded body then line (line done (cat [missed, ":"])) "  unreachable" else done
+
+  tail-emit-tag-group-rows :: List CoreDefinition -> List Local -> List Local -> TailContext -> Writer -> UType -> String -> Bool -> String -> String -> List (CorePattern, CoreTerm) -> Writer
+  tail-emit-tag-group-rows definitions locals roots context w ty value drop-scrut tag-reg fallback items = case items of
+    [] -> line w (cat ["  br label %", fallback])
+    (pat, body) : rest ->
+      let (one, failed) = case rest of [] -> (w, fallback); _ : _ -> fresh w "nexttailgrp" in
+      case match-alternative-with-tag (Some tag-reg) pat body locals value failed one of
+        (matched, bindings, rebuilt) ->
+          let owned = if drop-scrut then (Discard ty value) : roots else roots in
+          let done = tail-result definitions (bindings <> locals) owned context matched failed rebuilt in
+          case rest of
+            [] -> done
+            _ : _ -> tail-emit-tag-group-rows definitions locals roots context (line done (cat [failed, ":"])) ty value drop-scrut tag-reg fallback rest
+
+  tail-emit-tag-groups :: List CoreDefinition -> List Local -> List Local -> TailContext -> Writer -> UType -> String -> Bool -> String -> String -> String -> Nat -> List (Nat, List (CorePattern, CoreTerm)) -> Writer
+  tail-emit-tag-groups definitions locals roots context w ty value drop-scrut tag-reg fallback base idx groups = case groups of
+    [] -> w
+    (_, items) : rest ->
+      let entered = line w (cat [base, ".", nat-to-string idx, ":"]) in
+      let done = tail-emit-tag-group-rows definitions locals roots context entered ty value drop-scrut tag-reg fallback items in
+      tail-emit-tag-groups definitions locals roots context done ty value drop-scrut tag-reg fallback base (idx + 1) rest
+
+  tail-grouped-switch :: List CoreDefinition -> List Local -> List Local -> TailContext -> Writer -> UType -> String -> Bool -> String -> List (Nat, List (CorePattern, CoreTerm)) -> Option (CorePattern, CoreTerm) -> Writer
+  tail-grouped-switch definitions locals roots context w ty value drop-scrut base groups def-opt =
+    let (w1, fallback) = fresh w "tailgrpdef" in
+    case constructor-tag-for w1 ty value of
+      (w2, tag-reg) ->
+        let entries = tag-group-switch-entries base 0 groups in
+        let w3 = line w2 (cat ["  switch i64 ", tag-reg, ", label %", fallback, " [", entries, "\n]"]) in
+        let w4 = tail-emit-tag-groups definitions locals roots context w3 ty value drop-scrut tag-reg fallback base 0 groups in
+        tail-emit-default definitions locals roots context w4 ty value drop-scrut fallback def-opt
+
+  tail-emit-str-bucket-items :: List CoreDefinition -> List Local -> List Local -> TailContext -> Writer -> UType -> String -> Bool -> String -> Bool -> String -> List (String, CoreTerm) -> Writer
+  tail-emit-str-bucket-items definitions locals roots context w ty value drop-scrut bytes-reg exact fallback items = case items of
+    [] -> line w (cat ["  br label %", fallback])
+    (text, body) : rest ->
+      let (w1, failed) = case rest of [] -> (w, fallback); _ : _ -> fresh w "nexttailstr" in
+      let matched = (if exact then w1
+            else case string-literal w1 (Span 0 0 1 1) ty text of
+              (lit, lit-word) -> case string-bytes lit lit-word of
+                (w2, expected) -> case call w2 "@cinch_bytes_compare" [bytes-reg, expected] of
+                  (compared, order) -> continue-if-cmp compared "i64" "eq" order "0" failed) in
+      let owned = if drop-scrut then (Discard ty value) : roots else roots in
+      let done = tail-result definitions locals owned context matched failed body in
+      case rest of
+        [] -> done
+        _ : _ -> tail-emit-str-bucket-items definitions locals roots context (line done (cat [failed, ":"])) ty value drop-scrut bytes-reg exact fallback rest
+
+  tail-emit-str-byte-subbuckets :: List CoreDefinition -> List Local -> List Local -> TailContext -> Writer -> UType -> String -> Bool -> String -> Bool -> String -> String -> Nat -> List (Nat, List (String, CoreTerm)) -> Writer
+  tail-emit-str-byte-subbuckets definitions locals roots context w ty value drop-scrut bytes-reg exact fallback prefix idx subbuckets = case subbuckets of
+    [] -> w
+    (_, items) : rest ->
+      let entered = line w (cat [prefix, ".", nat-to-string idx, ":"]) in
+      let done = tail-emit-str-bucket-items definitions locals roots context entered ty value drop-scrut bytes-reg exact fallback items in
+      tail-emit-str-byte-subbuckets definitions locals roots context done ty value drop-scrut bytes-reg exact fallback prefix (idx + 1) rest
+
+  tail-emit-str-len-buckets :: List CoreDefinition -> List Local -> List Local -> TailContext -> Writer -> UType -> String -> Bool -> String -> String -> String -> Nat -> List (Nat, List (String, CoreTerm)) -> Writer
+  tail-emit-str-len-buckets definitions locals roots context w ty value drop-scrut bytes-reg fallback base idx buckets = case buckets of
+    [] -> w
+    (len, items) : rest ->
+      let entered = line w (cat [base, ".", nat-to-string idx, ":"]) in
+      let done = (
+            if len == 0 then
+              tail-emit-str-bucket-items definitions locals roots context entered ty value drop-scrut bytes-reg True fallback items
+            else if len == 1 || list-length items >= 4 then
+              let limit = if len > 32 then 32 else len in
+              let (best-pos, best-distinct) = if len == 1 then (0, list-length items) else best-discriminating-pos 0 limit 0 0 items in
+              if len == 1 || best-distinct >= 2 then
+                let subbuckets = group-strings-by-byte best-pos items [] in
+                let sub-prefix = cat [base, ".", nat-to-string idx, ".b"] in
+                case call entered "@cinch_bytes_data" [bytes-reg] of
+                  (w1, dptr-i64) ->
+                    let (w2, dptr) = fresh w1 "%ptr" in
+                    let (w3, bptr) = fresh w2 "%ptr" in
+                    let (w4, bval) = fresh w3 "%v" in
+                    let entries = nat-switch-entries "i8" sub-prefix 0 subbuckets in
+                    let w5 = emit-lines w4 [
+                      cat ["  ", dptr, " = inttoptr i64 ", dptr-i64, " to ptr"],
+                      cat ["  ", bptr, " = getelementptr i8, ptr ", dptr, ", i64 ", nat-to-string best-pos],
+                      cat ["  ", bval, " = load i8, ptr ", bptr, ", align 1, !tbaa !5"],
+                      cat ["  switch i8 ", bval, ", label %", fallback, " [", entries, "\n]"]] in
+                    tail-emit-str-byte-subbuckets definitions locals roots context w5 ty value drop-scrut bytes-reg (len == 1) fallback sub-prefix 0 subbuckets
+              else
+                tail-emit-str-bucket-items definitions locals roots context entered ty value drop-scrut bytes-reg False fallback items
+            else
+              tail-emit-str-bucket-items definitions locals roots context entered ty value drop-scrut bytes-reg False fallback items) in
+      tail-emit-str-len-buckets definitions locals roots context done ty value drop-scrut bytes-reg fallback base (idx + 1) rest
+
+  tail-string-switch :: List CoreDefinition -> List Local -> List Local -> TailContext -> Writer -> UType -> String -> Bool -> String -> List (String, CoreTerm) -> Option (CorePattern, CoreTerm) -> Writer
+  tail-string-switch definitions locals roots context w ty value drop-scrut base items def-opt =
+    let buckets = group-strings-by-len items [] in
+    let (w1, fallback) = fresh w "tailstrdef" in
+    case string-bytes w1 value of
+      (w2, bytes-reg) -> case call w2 "@cinch_bytes_len" [bytes-reg] of
+        (w3, len-reg) ->
+          let entries = nat-switch-entries "i64" base 0 buckets in
+          let w4 = line w3 (cat ["  switch i64 ", len-reg, ", label %", fallback, " [", entries, "\n]"]) in
+          let w5 = tail-emit-str-len-buckets definitions locals roots context w4 ty value drop-scrut bytes-reg fallback base 0 buckets in
+          tail-emit-default definitions locals roots context w5 ty value drop-scrut fallback def-opt
+
   tail-rows :: List CoreDefinition -> List Local -> List Local -> TailContext -> Writer -> UType -> String -> Bool -> CoreTerm -> Writer
   tail-rows definitions locals roots context w ty value drop-scrut alternatives =
     let (one, base) = fresh w "alt" in
     case case-dispatch one alternatives base of
       HeaderDispatch entries -> tail-switch definitions locals roots context one ty value drop-scrut True base entries alternatives
       ImmediateDispatch entries -> tail-switch definitions locals roots context one ty value drop-scrut False base entries alternatives
-      ChainDispatch -> tail-chain definitions locals roots context one ty value drop-scrut alternatives
+      ChainDispatch ->
+        if named (shared-pattern-carrier ty) "String" then
+          (case collect-string-arms alternatives [] of
+            Some (items, def-opt) | list-length items >= 3 -> tail-string-switch definitions locals roots context one ty value drop-scrut base items def-opt
+            other -> tail-chain definitions locals roots context one ty value drop-scrut alternatives)
+        else
+          (case collect-tag-groups one alternatives [] of
+            Some (groups, def-opt) | list-length groups >= 3 -> tail-grouped-switch definitions locals roots context one ty value drop-scrut base groups def-opt
+            other -> tail-chain definitions locals roots context one ty value drop-scrut alternatives)
   -- The tail case dispatches once too: an arm returns from its own block, so
   -- an unmatched tag reaches the default arm, or no continuation at all.
   tail-switch :: List CoreDefinition -> List Local -> List Local -> TailContext -> Writer -> UType -> String -> Bool -> Bool -> String -> String -> CoreTerm -> Writer
   tail-switch definitions locals roots context w ty value drop-scrut header base entries alternatives =
     let (one, missed) = fresh w "tailmiss" in
-    if header then (case constructor-tag w value of
+    if header then (case constructor-tag-for w ty value of
       (loaded, tag) -> tail-switch-arms definitions locals roots context (line loaded (cat ["  switch i64 ", tag, ", label %", missed, " [", entries, "\n]"])) ty value drop-scrut base missed alternatives 0 False)
     else tail-switch-arms definitions locals roots context (line w (cat ["  switch i64 ", value, ", label %", missed, " [", entries, "\n]"])) ty value drop-scrut base missed alternatives 0 False
   tail-switch-arms :: List CoreDefinition -> List Local -> List Local -> TailContext -> Writer -> UType -> String -> Bool -> String -> String -> CoreTerm -> Nat -> Bool -> Writer
@@ -11268,15 +11771,22 @@ module Cinch.RuntimeIr where
     tail-switch-arms definitions locals roots context
       (tail-result definitions locals owned context (line w (cat [base, ".", nat-to-string index, ":"])) missed body) ty value drop-scrut base missed rest (index + 1) False
   tail-chain :: List CoreDefinition -> List Local -> List Local -> TailContext -> Writer -> UType -> String -> Bool -> CoreTerm -> Writer
-  tail-chain definitions locals roots context w ty value drop-scrut alternatives = case alternatives of
+  tail-chain definitions locals roots context w ty value drop-scrut alternatives =
+    let (ready-w, hoisted) =
+          if count-boxed-ctor-arms w alternatives >= 2 then
+            (case constructor-tag-for w ty value of (loaded, tag) -> (loaded, Some tag))
+          else (w, None) in
+    tail-chain-with-tag hoisted definitions locals roots context ready-w ty value drop-scrut alternatives
+  tail-chain-with-tag :: Option String -> List CoreDefinition -> List Local -> List Local -> TailContext -> Writer -> UType -> String -> Bool -> CoreTerm -> Writer
+  tail-chain-with-tag hoisted definitions locals roots context w ty value drop-scrut alternatives = case alternatives of
     CAlternativesEnd end -> line w "  unreachable"
     CAlternative sp pattern body rest ->
       let (one, failed) = fresh w "nexttailalt" in
-      case match-alternative pattern body locals value failed one of
+      case match-alternative-with-tag hoisted pattern body locals value failed one of
         (matched, bindings, rebuilt) ->
           let owned = if drop-scrut then (Discard ty value) : roots else roots in
           let done = tail-result definitions (bindings <> locals) owned context matched failed rebuilt in
-          tail-chain definitions locals roots context (line done (cat [failed, ":"])) ty value drop-scrut rest
+          tail-chain-with-tag hoisted definitions locals roots context (line done (cat [failed, ":"])) ty value drop-scrut rest
     other -> line (refuse w (Span 0 0 1 1) "malformed case alternative spine") "  unreachable"
 
   -- The back edge stores all evaluated arguments after releasing the old
@@ -11529,6 +12039,7 @@ module Cinch.RuntimeIr where
     SymbolEquality -> global claimed "define internal i64 @\"cinch.runtime.symEq\"(i64 %a, i64 %b) alwaysinline {\n  %same = icmp eq i64 %a, %b\n  %result = zext i1 %same to i64\n  ret i64 %result\n}"
     MemoWorker -> memo-worker claimed
     ExternalDemand unit -> external-worker unit claimed
+    ExternalDictDemand unit -> external-dict-worker unit claimed
     ForeignDemand plan -> foreign-worker plan claimed
     ForeignNullFault -> foreign-null-declarations claimed
     PrimitiveIntrinsicDemand symbol -> primitive-intrinsic-worker symbol claimed
@@ -11546,14 +12057,14 @@ module Cinch.RuntimeIr where
 
   workers :: List CoreDefinition -> Writer -> Writer
   workers definitions w = case w of
-    Writer next globals code errors layouts (RuntimeContext datas bounds rigids (WorkerQueue pending keys dictionaries scope serial unit-mode) inlining) -> case pending of
+    Writer next globals code errors layouts (RuntimeContext datas bounds rigids (WorkerQueue pending keys dictionaries scope serial unit-mode) inlining) blk -> case pending of
       -- Between units nothing is in scope, so a later name is the module's.
-      [] -> Writer next globals code errors layouts (RuntimeContext datas bounds rigids (WorkerQueue [] keys dictionaries "" serial unit-mode) inlining)
+      [] -> Writer next globals code errors layouts (RuntimeContext datas bounds rigids (WorkerQueue [] keys dictionaries "" serial unit-mode) inlining) blk
       demand : rest ->
         let emitted-dictionary = dictionaries || (case demand of DictionaryDemand name classes -> True; other -> False) in
         -- A unit starts its own numbering and names what it lifts by its
         -- demand key, which is what makes the unit unique in the queue.
-        let claimed = Writer 0 globals code errors layouts (RuntimeContext datas [] [] (WorkerQueue rest keys emitted-dictionary (llvm-data-bytes (demand-key demand)) serial unit-mode) inlining) in
+        let claimed = Writer 0 globals code errors layouts (RuntimeContext datas [] [] (WorkerQueue rest keys emitted-dictionary (llvm-data-bytes (demand-key demand)) serial unit-mode) inlining) "entry" in
         workers definitions (dispatch-demand definitions demand claimed)
 
   -- Self-contained per-unit IR output produced by one frontier worker.
@@ -11599,9 +12110,9 @@ module Cinch.RuntimeIr where
     let base-version-count = list-length (info.versions) in
     let emitted-dict = case demand of DictionaryDemand name classes -> True; other -> False in
     let unit-writer = Writer 0 (GlobalOutput builder-new hash-map-empty []) builder-new [] (LayoutPlan [])
-          (RuntimeContext info [] [] (WorkerQueue [] hash-map-empty emitted-dict (llvm-data-bytes key) 0 True) plan) in
+          (RuntimeContext info [] [] (WorkerQueue [] hash-map-empty emitted-dict (llvm-data-bytes key) 0 True) plan) "entry" in
     case dispatch-demand definitions demand unit-writer of
-      Writer next (GlobalOutput own-globals defined shared) code errors (LayoutPlan layouts) (RuntimeContext after-info bounds rigids (WorkerQueue pending keys dict scope serial unit-mode) after-plan) ->
+      Writer next (GlobalOutput own-globals defined shared) code errors (LayoutPlan layouts) (RuntimeContext after-info bounds rigids (WorkerQueue pending keys dict scope serial unit-mode) after-plan) blk ->
         let new-versions = drop-prefix-versions base-version-count (after-info.versions) in
         EmittedUnit key (builder-run own-globals) (reverse shared) (builder-run code) serial (reverse errors) (reverse layouts) (reverse pending) new-versions dict
 
@@ -11770,12 +12281,12 @@ module Cinch.RuntimeIr where
 
   workers-frontier-tuned :: CompileTuning -> List CoreDefinition -> HashMap String EmittedUnit -> HashMap String Nat -> Writer -> (Writer, HashMap String EmittedUnit, Nat, Nat)
   workers-frontier-tuned tuning definitions cache dirty-names w = case w of
-    Writer next globals code errors (LayoutPlan layouts) (RuntimeContext info bounds rigids (WorkerQueue pending keys dict scope serial unit-mode) plan) ->
+    Writer next globals code errors (LayoutPlan layouts) (RuntimeContext info bounds rigids (WorkerQueue pending keys dict scope serial unit-mode) plan) blk ->
       let initial-frontier = reverse pending in
       let start = FrontierState globals code errors layouts keys dict serial info hash-map-empty hash-map-empty 0 0 in
       case workers-frontier-loop tuning definitions plan cache dirty-names initial-frontier start of
         FrontierState fg fc fe fl fs fd fserial finfo collected fdirty emitted-n reused-n ->
-          (Writer 0 fg fc fe (LayoutPlan fl) (RuntimeContext finfo [] [] (WorkerQueue [] fs fd "" fserial False) plan), collected, emitted-n, reused-n)
+          (Writer 0 fg fc fe (LayoutPlan fl) (RuntimeContext finfo [] [] (WorkerQueue [] fs fd "" fserial False) plan) "entry", collected, emitted-n, reused-n)
   declarations :: String
   declarations = declarations-counting False False True
   -- The four pooled parallel entries (runtime ABI 8). They are declared
@@ -11819,27 +12330,27 @@ module Cinch.RuntimeIr where
   declarations-counting wasm32 debug reclaim = declarations-counting-mt wasm32 debug reclaim True
   declarations-counting-mt :: Bool -> Bool -> Bool -> Bool -> String
   declarations-counting-mt wasm32 debug reclaim concurrent = cat [
-    "declare i64 @cinch_alloc(i64, i64)\ndeclare void @cinch_blackhole() noreturn\n",
-    "declare ptr @cinch_alloc_ctor(i64, i64)\ndeclare ptr @cinch_alloc_shaped(i64, i64, i64)\ndeclare ptr @cinch_alloc_ctor_desc(i64, ptr)\ndeclare ptr @cinch_alloc_shaped_desc(i64, i64, ptr)\n",
+    "declare i64 @cinch_alloc(i64, i64) nounwind\ndeclare void @cinch_blackhole() noreturn\n",
+    "declare noalias nonnull ptr @cinch_alloc_ctor(i64, i64) nounwind\ndeclare noalias nonnull ptr @cinch_alloc_shaped(i64, i64, i64) nounwind\ndeclare noalias nonnull ptr @cinch_alloc_ctor_desc(i64, ptr) nounwind\ndeclare noalias nonnull ptr @cinch_alloc_shaped_desc(i64, i64, ptr) nounwind\n",
     if wasm32 then "" else "declare i64 @cinch_sched_blocking_enter()\ndeclare i64 @cinch_sched_blocking_exit()\n",
-    if wasm32 then "declare ptr @memcpy(ptr, ptr, i32)\n" else "declare ptr @memcpy(ptr, ptr, i64)\n",
-    "declare void @cinch_dup(i64)\ndeclare void @cinch_dup_mt(i64)\ndeclare void @cinch_drop_mt(i64)\ndeclare void @cinch_drop_slow(i64)\ndeclare void @cinch_free(i64)\ndeclare void @cinch_frame_release(i64)\ndeclare void @cinch_reclaim_enable()\ndeclare i64 @cinch_exit_check(i64)\n",
+    if wasm32 then "declare ptr @memcpy(ptr, ptr, i32) nounwind\n" else "declare ptr @memcpy(ptr, ptr, i64) nounwind\n",
+    "declare void @cinch_dup(i64) nounwind\ndeclare void @cinch_dup_mt(i64) nounwind\ndeclare void @cinch_drop_mt(i64) nounwind\ndeclare void @cinch_drop_slow(i64) nounwind\ndeclare void @cinch_free(i64) nounwind\ndeclare void @cinch_frame_release(i64) nounwind\ndeclare void @cinch_reclaim_enable() nounwind\ndeclare i64 @cinch_exit_check(i64)\n",
     if not reclaim then "" else if debug then debug-count-helpers wasm32 else count-helpers-mt wasm32 concurrent,
-    "declare noundef range(i64 0, -9223372036854775808) i64 @cinch_nat_to_len(i64)\ndeclare i64 @cinch_nat_from_i64(i64)\ndeclare i64 @cinch_int_from_nat(i64)\ndeclare i64 @cinch_bytes_new(i64)\ndeclare noundef range(i64 0, 9223372036854775807) i64 @cinch_bytes_len(i64)\ndeclare i64 @cinch_bytes_data(i64)\ndeclare noundef range(i64 0, 256) i64 @cinch_bytes_get(i64, i64)\ndeclare i64 @cinch_bytes_set(i64, i64, i64)\ndeclare i64 @cinch_bytes_from_data(ptr, i64)\ndeclare i64 @cinch_sym_intern(i64, i64)\ndeclare i64 @cinch_bytes_compare(i64, i64)\ndeclare i64 @cinch_utf8_validate(i64, i64)\ndeclare i64 @cinch_utf8_count_chars(i64, i64)\ndeclare i64 @cinch_io_write(i64)\ndeclare i64 @cinch_io_sleep(i64)\ndeclare i64 @cinch_task_poll_cancel()\ndeclare i64 @cinch_scope_open()\ndeclare i64 @cinch_scope_close(i64)\ndeclare i64 @cinch_task_spawn(i64, i64)\ndeclare i64 @cinch_task_join_all_or_cancel(i64, i64, i64, i64)\n",
-    "declare i64 @cinch_array_from_list(i64, i64)\ndeclare i64 @cinch_array_replicate(i64, i64, i64)\ndeclare noundef range(i64 0, 9223372036854775807) i64 @cinch_array_len(i64)\ndeclare i64 @cinch_array_has(i64, i64)\ndeclare i64 @cinch_array_get(i64, i64)\ndeclare i64 @cinch_array_set(i64, i64, i64)\ndeclare i64 @cinch_array_slice(i64, i64, i64)\ndeclare i64 @cinch_array_append(i64, i64)\ndeclare i64 @cinch_array_tabulate_packed(i64, i64, i64)\ndeclare i64 @cinch_array_map_packed(i64, i64, i64)\ndeclare i64 @cinch_array_zip_with_packed(i64, i64, i64, i64)\ndeclare i64 @cinch_array_foldl_packed(i64, i64, i64)\ndeclare i64 @cinch_array_zip_binop_f32(i64, i64, i64)\ndeclare i64 @cinch_array_zip_binop_f64(i64, i64, i64)\ndeclare i64 @cinch_array_zip_binop_i32(i64, i64, i64)\ndeclare i64 @cinch_array_map_unary_f32(i64, i64, i64)\ndeclare i64 @cinch_array_reduce_f32(i64, i64)\ndeclare i64 @cinch_array_reduce_f64(i64, i64)\ndeclare i64 @cinch_array_reduce_i32(i64, i64)\ndeclare i64 @cinch_array_reduce_u32(i64, i64)\ndeclare i64 @cinch_array_reduce_i64(i64, i64)\ndeclare i64 @cinch_array_dot_f32(i64, i64, i64)\ndeclare i64 @cinch_array_dot_f64(i64, i64, i64)\ndeclare i64 @cinch_array_dot_i32(i64, i64)\ndeclare i64 @cinch_array_strided_dot_f32(i64, i64, i64, i64, i64, i64, i64, i64)\ndeclare i64 @cinch_array_fused_map_reduce_f32(i64, i64, i64, i64)\ndeclare i64 @cinch_array_row_reduce_f32(i64, i64, i64, i64)\ndeclare i64 @cinch_array_row_reduce_i32(i64, i64, i64, i64)\ndeclare i64 @cinch_array_scan_i32(i64, i64, i64)\ndeclare i64 @cinch_array_scan_u32(i64, i64, i64)\ndeclare i64 @cinch_array_filter_i32_gt(i64, i64)\ndeclare i64 @cinch_array_filter_packed(i64, i64)\ndeclare i64 @cinch_array_gather_f32(i64, i64, i64)\ndeclare i64 @cinch_array_gather_i32(i64, i64, i64)\ndeclare i64 @cinch_array_scatter_unique_u32(i64, i64, i64)\ndeclare i64 @cinch_array_scatter_combine_i32(i64, i64, i64, i64)\ndeclare i64 @cinch_array_histogram_u8(i64, i64)\ndeclare i64 @cinch_array_histogram_u32(i64, i64)\ndeclare i64 @cinch_array_histogram_batch_u8(i64, i64, i64, i64, i64)\ndeclare i64 @cinch_array_stencil2d_u8(i64, i64, i64, i64, i64, i64, i64, i64)\ndeclare i64 @cinch_array_stencil2d_f32(i64, i64, i64, i64, i64, i64, i64)\ndeclare i64 @cinch_array_segmented_reduce_f32(i64, i64, i64)\ndeclare i64 @cinch_array_spmv_csr_f32(i64, i64, i64, i64, i64)\ndeclare i64 @cinch_array_pack_strided_1d(i64, i64, i64, i64)\ndeclare i64 @cinch_array_pack_strided_2d(i64, i64, i64, i64, i64, i64)\ndeclare i64 @cinch_array_set_exec_mode(i64)\ndeclare i64 @cinch_array_last_report_bytes()\ndeclare i64 @cinch_array_fill_f32(i64, i64)\ndeclare i64 @cinch_array_fill_f64(i64, i64)\ndeclare i64 @cinch_array_scale_f64(i64, i64)\ndeclare i64 @cinch_array_row_broadcast_f32(i64, i64, i64)\ndeclare i64 @cinch_array_scatter_add_f32(i64, i64, i64, i64)\ndeclare i64 @cinch_array_stencil2d_adjoint_f32(i64, i64, i64, i64, i64, i64, i64)\ndeclare i64 @cinch_device_open(i64)\ndeclare i64 @cinch_device_close(i64)\ndeclare i64 @cinch_device_reset_telemetry(i64)\ndeclare i64 @cinch_device_upload_array(i64, i64)\ndeclare i64 @cinch_device_download_array(i64, i64, i64)\ndeclare i64 @cinch_device_buffer_free(i64)\ndeclare i64 @cinch_device_buffer_bytes(i64)\ndeclare i64 @cinch_device_dot_f32_bits(i64, i64, i64, i64, i64)\ndeclare i64 @cinch_device_scan_i32(i64, i64, i64, i64)\ndeclare i64 @cinch_device_filter_i32_gt_handle(i64, i64, i64, i64)\ndeclare i64 @cinch_device_row_reduce_f32(i64, i64, i64, i64)\ndeclare i64 @cinch_device_stencil_histogram_u8_arr(i64, i64, i64, i64, i64, i64, i64, i64, i64, i64)\ndeclare i64 @cinch_device_stencil2d_f32_arr(i64, i64, i64, i64, i64, i64, i64, i64)\ndeclare i64 @cinch_device_spmv_csr_f32(i64, i64, i64, i64, i64, i64, i64, i64)\ndeclare i64 @cinch_device_report_bytes(i64)\ndeclare i64 @cinch_tensor_reshape(i64, i64)\ndeclare i64 @cinch_tensor_shape(i64)\ndeclare i64 @cinch_tensor_data(i64)\ndeclare i64 @cinch_tensor_index(i64, i64)\ndeclare i64 @cinch_tensor_get(i64, i64)\ndeclare i64 @cinch_tensor_set(i64, i64, i64)\ndeclare i64 @cinch_columnar_column(i64)\ndeclare i64 @cinch_columnar_zip(i64, i64, i64)\ndeclare i64 @cinch_columnar_rows(i64)\ndeclare i64 @cinch_columnar_columns(i64)\ndeclare i64 @cinch_columnar_get(i64, i64)\ndeclare i64 @cinch_columnar_child(i64, i64)\ndeclare i64 @cinch_columnar_array(i64)\n",
+    "declare noundef range(i64 0, -9223372036854775808) i64 @cinch_nat_to_len(i64) nounwind willreturn memory(read)\ndeclare i64 @cinch_nat_from_i64(i64) nounwind\ndeclare i64 @cinch_int_from_nat(i64) nounwind\ndeclare i64 @cinch_bytes_new(i64) nounwind\ndeclare noundef range(i64 0, 9223372036854775807) i64 @cinch_bytes_len(i64) nounwind\ndeclare i64 @cinch_bytes_data(i64) nounwind willreturn memory(read)\ndeclare noundef range(i64 0, 256) i64 @cinch_bytes_get(i64, i64) nounwind\ndeclare i64 @cinch_bytes_set(i64, i64, i64) nounwind\ndeclare i64 @cinch_bytes_from_data(ptr, i64) nounwind\ndeclare i64 @cinch_sym_intern(i64, i64) nounwind\ndeclare noundef range(i64 -1, 2) i64 @cinch_bytes_compare(i64, i64) nounwind willreturn memory(read)\ndeclare i64 @cinch_utf8_validate(i64, i64) nounwind willreturn memory(read)\ndeclare i64 @cinch_utf8_count_chars(i64, i64) nounwind willreturn memory(read)\ndeclare i64 @cinch_io_write(i64)\ndeclare i64 @cinch_io_sleep(i64)\ndeclare i64 @cinch_task_poll_cancel()\ndeclare i64 @cinch_scope_open()\ndeclare i64 @cinch_scope_close(i64)\ndeclare i64 @cinch_task_spawn(i64, i64)\ndeclare i64 @cinch_task_join_all_or_cancel(i64, i64, i64, i64)\n",
+    "declare i64 @cinch_array_from_list(i64, i64)\ndeclare i64 @cinch_array_replicate(i64, i64, i64)\ndeclare noundef range(i64 0, 9223372036854775807) i64 @cinch_array_len(i64) nounwind\ndeclare i64 @cinch_array_has(i64, i64) nounwind willreturn memory(read)\ndeclare i64 @cinch_array_get(i64, i64)\ndeclare i64 @cinch_array_set(i64, i64, i64)\ndeclare i64 @cinch_array_slice(i64, i64, i64)\ndeclare i64 @cinch_array_append(i64, i64)\ndeclare i64 @cinch_array_tabulate_packed(i64, i64, i64)\ndeclare i64 @cinch_array_map_packed(i64, i64, i64)\ndeclare i64 @cinch_array_zip_with_packed(i64, i64, i64, i64)\ndeclare i64 @cinch_array_foldl_packed(i64, i64, i64)\ndeclare i64 @cinch_array_zip_binop_f32(i64, i64, i64)\ndeclare i64 @cinch_array_zip_binop_f64(i64, i64, i64)\ndeclare i64 @cinch_array_zip_binop_i32(i64, i64, i64)\ndeclare i64 @cinch_array_map_unary_f32(i64, i64, i64)\ndeclare i64 @cinch_array_reduce_f32(i64, i64)\ndeclare i64 @cinch_array_reduce_f64(i64, i64)\ndeclare i64 @cinch_array_reduce_i32(i64, i64)\ndeclare i64 @cinch_array_reduce_u32(i64, i64)\ndeclare i64 @cinch_array_reduce_i64(i64, i64)\ndeclare i64 @cinch_array_dot_f32(i64, i64, i64)\ndeclare i64 @cinch_array_dot_f64(i64, i64, i64)\ndeclare i64 @cinch_array_dot_i32(i64, i64)\ndeclare i64 @cinch_array_strided_dot_f32(i64, i64, i64, i64, i64, i64, i64, i64)\ndeclare i64 @cinch_array_fused_map_reduce_f32(i64, i64, i64, i64)\ndeclare i64 @cinch_array_row_reduce_f32(i64, i64, i64, i64)\ndeclare i64 @cinch_array_row_reduce_i32(i64, i64, i64, i64)\ndeclare i64 @cinch_array_scan_i32(i64, i64, i64)\ndeclare i64 @cinch_array_scan_u32(i64, i64, i64)\ndeclare i64 @cinch_array_filter_i32_gt(i64, i64)\ndeclare i64 @cinch_array_filter_packed(i64, i64)\ndeclare i64 @cinch_array_gather_f32(i64, i64, i64)\ndeclare i64 @cinch_array_gather_i32(i64, i64, i64)\ndeclare i64 @cinch_array_scatter_unique_u32(i64, i64, i64)\ndeclare i64 @cinch_array_scatter_combine_i32(i64, i64, i64, i64)\ndeclare i64 @cinch_array_histogram_u8(i64, i64)\ndeclare i64 @cinch_array_histogram_u32(i64, i64)\ndeclare i64 @cinch_array_histogram_batch_u8(i64, i64, i64, i64, i64)\ndeclare i64 @cinch_array_stencil2d_u8(i64, i64, i64, i64, i64, i64, i64, i64)\ndeclare i64 @cinch_array_stencil2d_f32(i64, i64, i64, i64, i64, i64, i64)\ndeclare i64 @cinch_array_segmented_reduce_f32(i64, i64, i64)\ndeclare i64 @cinch_array_spmv_csr_f32(i64, i64, i64, i64, i64)\ndeclare i64 @cinch_array_pack_strided_1d(i64, i64, i64, i64)\ndeclare i64 @cinch_array_pack_strided_2d(i64, i64, i64, i64, i64, i64)\ndeclare i64 @cinch_array_set_exec_mode(i64)\ndeclare i64 @cinch_array_last_report_bytes()\ndeclare i64 @cinch_array_fill_f32(i64, i64)\ndeclare i64 @cinch_array_fill_f64(i64, i64)\ndeclare i64 @cinch_array_scale_f64(i64, i64)\ndeclare i64 @cinch_array_row_broadcast_f32(i64, i64, i64)\ndeclare i64 @cinch_array_scatter_add_f32(i64, i64, i64, i64)\ndeclare i64 @cinch_array_stencil2d_adjoint_f32(i64, i64, i64, i64, i64, i64, i64)\ndeclare i64 @cinch_device_open(i64)\ndeclare i64 @cinch_device_close(i64)\ndeclare i64 @cinch_device_reset_telemetry(i64)\ndeclare i64 @cinch_device_upload_array(i64, i64)\ndeclare i64 @cinch_device_download_array(i64, i64, i64)\ndeclare i64 @cinch_device_buffer_free(i64)\ndeclare i64 @cinch_device_buffer_bytes(i64)\ndeclare i64 @cinch_device_dot_f32_bits(i64, i64, i64, i64, i64)\ndeclare i64 @cinch_device_scan_i32(i64, i64, i64, i64)\ndeclare i64 @cinch_device_filter_i32_gt_handle(i64, i64, i64, i64)\ndeclare i64 @cinch_device_row_reduce_f32(i64, i64, i64, i64)\ndeclare i64 @cinch_device_stencil_histogram_u8_arr(i64, i64, i64, i64, i64, i64, i64, i64, i64, i64)\ndeclare i64 @cinch_device_stencil2d_f32_arr(i64, i64, i64, i64, i64, i64, i64, i64)\ndeclare i64 @cinch_device_spmv_csr_f32(i64, i64, i64, i64, i64, i64, i64, i64)\ndeclare i64 @cinch_device_report_bytes(i64)\ndeclare i64 @cinch_tensor_reshape(i64, i64)\ndeclare i64 @cinch_tensor_shape(i64)\ndeclare i64 @cinch_tensor_data(i64)\ndeclare i64 @cinch_tensor_index(i64, i64)\ndeclare i64 @cinch_tensor_get(i64, i64)\ndeclare i64 @cinch_tensor_set(i64, i64, i64)\ndeclare i64 @cinch_columnar_column(i64)\ndeclare i64 @cinch_columnar_zip(i64, i64, i64)\ndeclare i64 @cinch_columnar_rows(i64)\ndeclare i64 @cinch_columnar_columns(i64)\ndeclare i64 @cinch_columnar_get(i64, i64)\ndeclare i64 @cinch_columnar_child(i64, i64)\ndeclare i64 @cinch_columnar_array(i64)\n",
     "declare i64 @cinch_text_f64_to_decimal(double)\ndeclare double @cinch_text_f64_from_decimal(i64)\n",
     "declare i64 @cinch_stm_state(i64)\ndeclare i64 @cinch_stm_publish(i64, i64)\ndeclare i64 @cinch_stm_wait_begin(i64)\ndeclare i64 @cinch_stm_wait_park(i64)\ndeclare i64 @cinch_stm_wait_cancel(i64)\ndeclare i64 @cinch_stm_wake(i64)\ndeclare i64 @cinch_stm_yield(i64)\n",
     "declare i64 @cinch_mvar_new(i64, i64, i64)\ndeclare i64 @cinch_mvar_access(i64, i64, i64, i64, ptr)\ndeclare i64 @cinch_atomic_new(i64)\ndeclare i64 @cinch_atomic_load(i64, i64)\ndeclare i64 @cinch_atomic_store(i64, i64, i64)\ndeclare i64 @cinch_atomic_swap(i64, i64, i64)\ndeclare i64 @cinch_atomic_fetch_add(i64, i64, i64)\ndeclare i64 @cinch_atomic_fetch_sub(i64, i64, i64)\ndeclare i64 @cinch_atomic_fetch_and(i64, i64, i64)\ndeclare i64 @cinch_atomic_fetch_or(i64, i64, i64)\ndeclare i64 @cinch_atomic_fetch_xor(i64, i64, i64)\ndeclare i64 @cinch_atomic_cas(i64, i64, i64, i64, i64)\ndeclare i64 @cinch_atomic_fence(i64)\ndeclare i64 @cinch_rwlock_new(i64, i64)\ndeclare i64 @cinch_rwlock_access(i64, i64, i64, ptr)\n",
-    "declare i64 @cinch_slots_new(i64, i64)\ndeclare i64 @cinch_slots_move(i64, i64, i64, i64, i64)\ndeclare i64 @cinch_slots_clear(i64, i64, i64)\ndeclare i64 @cinch_slots_fault(i64)\ndeclare i64 @cinch_nat_low_word(i64)\ndeclare void @llvm.prefetch.p0(ptr, i32, i32, i32)\n",
+    "declare i64 @cinch_slots_new(i64, i64)\ndeclare i64 @cinch_slots_move(i64, i64, i64, i64, i64)\ndeclare i64 @cinch_slots_clear(i64, i64, i64)\ndeclare i64 @cinch_slots_fault(i64)\ndeclare i64 @cinch_nat_low_word(i64) nounwind willreturn memory(read)\ndeclare void @llvm.prefetch.p0(ptr, i32, i32, i32)\n",
     "declare i64 @cinch_io_read(i64)\ndeclare i64 @cinch_text_sha256(i64)\ndeclare i64 @cinch_text_sha512(i64)\ndeclare i64 @cinch_text_sha1(i64)\ndeclare i64 @cinch_text_md5(i64)\ndeclare i64 @cinch_text_hmac_sha256(i64, i64)\n",
-    "declare i64 @cinch_random_bytes(i64)\ndeclare i64 @cinch_fs_mkdir(i64, i64)\ndeclare i64 @cinch_fs_remove(i64, i64)\ndeclare i64 @cinch_fs_temp_dir()\ndeclare i64 @cinch_map_package_bytes(i64, i64)\ndeclare i64 @cinch_package_text(i64, i64, i64)\ndeclare i64 @cinch_nat_to_i64(i64)\ndeclare i64 @cinch_signal_send(i64, i64)\ndeclare i64 @cinch_arena_new(i64)\ndeclare i64 @cinch_arena_leave(i64)\ndeclare i64 @cinch_arena_enter_phase(i64)\ndeclare i64 @cinch_arena_exit_phase(i64)\ndeclare i64 @cinch_arena_escape_run(i64, i64, i64, i64, i64)\ndeclare i64 @cinch_arena_escape_abort(i64, i64)\ndeclare i64 @cinch_ev_push(ptr, i64, i64, i64)\ndeclare i64 @cinch_ev_pop(ptr)\ndeclare ptr @cinch_ev_lookup(i64)\ndeclare i64 @cinch_ev_entry_vtable(ptr)\ndeclare i64 @cinch_ev_vtable_slot(ptr, i64)\ndeclare i64 @cinch_ev_entry_marker(ptr)\ndeclare i64 @cinch_ev_entry_slot_aborts(ptr, i64)\ndeclare i64 @cinch_ev_abort(i64, i64, i64)\ndeclare i64 @cinch_ev_is_yielding()\ndeclare i64 @cinch_ev_is_caught(i64)\ndeclare i64 @cinch_ev_yield_slot()\ndeclare i64 @cinch_ev_take_yield_arg()\ndeclare i64 @cinch_ev_id_closure()\ndeclare i64 @cinch_argv_count()\n",
+    "declare i64 @cinch_random_bytes(i64)\ndeclare i64 @cinch_fs_mkdir(i64, i64)\ndeclare i64 @cinch_fs_remove(i64, i64)\ndeclare i64 @cinch_fs_temp_dir()\ndeclare i64 @cinch_map_package_bytes(i64, i64)\ndeclare i64 @cinch_package_text(i64, i64, i64)\ndeclare i64 @cinch_nat_to_i64(i64) nounwind willreturn memory(read)\ndeclare i64 @cinch_signal_send(i64, i64)\ndeclare i64 @cinch_arena_new(i64)\ndeclare i64 @cinch_arena_leave(i64)\ndeclare i64 @cinch_arena_enter_phase(i64)\ndeclare i64 @cinch_arena_exit_phase(i64)\ndeclare i64 @cinch_arena_escape_run(i64, i64, i64, i64, i64)\ndeclare i64 @cinch_arena_escape_abort(i64, i64)\ndeclare i64 @cinch_ev_push(ptr, i64, i64, i64)\ndeclare i64 @cinch_ev_pop(ptr)\ndeclare ptr @cinch_ev_lookup(i64)\ndeclare i64 @cinch_ev_entry_vtable(ptr)\ndeclare i64 @cinch_ev_vtable_slot(ptr, i64)\ndeclare i64 @cinch_ev_entry_marker(ptr)\ndeclare i64 @cinch_ev_entry_slot_aborts(ptr, i64)\ndeclare i64 @cinch_ev_abort(i64, i64, i64)\ndeclare i64 @cinch_ev_is_yielding()\ndeclare i64 @cinch_ev_is_caught(i64)\ndeclare i64 @cinch_ev_yield_slot()\ndeclare i64 @cinch_ev_take_yield_arg()\ndeclare i64 @cinch_ev_id_closure()\ndeclare i64 @cinch_argv_count()\n",
     "declare i64 @cinch_net_tcp_connect(i64, i64)\ndeclare i64 @cinch_net_tcp_listen(i64, i64)\ndeclare i64 @cinch_net_tcp_accept(i64)\ndeclare i64 @cinch_net_listener_addr(i64)\ndeclare i64 @cinch_net_listener_close(i64)\ndeclare i64 @cinch_net_udp_send(i64, i64, i64)\ndeclare i64 @cinch_net_read(i64, i64)\ndeclare i64 @cinch_net_write(i64, i64)\ndeclare i64 @cinch_net_close(i64)\ndeclare i64 @cinch_net_resolve(i64, i64)\n",
     "declare i64 @cinch_process_spawn(i64, i64, i64, i64)\ndeclare i64 @cinch_process_write_stdin(i64, i64)\ndeclare i64 @cinch_process_close_stdin(i64)\ndeclare i64 @cinch_process_read(i64, i64, i64)\ndeclare i64 @cinch_process_wait(i64)\ndeclare i64 @cinch_process_close(i64)\n",
     "declare i64 @cinch_pty_open()\ndeclare i64 @cinch_pty_spawn(i64, i64, i64, i64, i64)\ndeclare i64 @cinch_pty_read(i64, i64)\ndeclare i64 @cinch_pty_write(i64, i64)\ndeclare i64 @cinch_pty_wait(i64)\ndeclare i64 @cinch_pty_close(i64)\ndeclare i64 @cinch_pty_resize(i64, i64, i64)\n",
     "declare i64 @cinch_argv_init(i64, ptr)\ndeclare i64 @cinch_run_main(ptr)\n",
-    "declare i64 @cinch_int_from_decimal(ptr, i64)\ndeclare i64 @cinch_nat_from_decimal(ptr, i64)\ndeclare i64 @cinch_int_to_i64(i64)\n",
-    "declare i64 @cinch_int_add(i64, i64)\ndeclare i64 @cinch_int_sub(i64, i64)\ndeclare i64 @cinch_int_mul(i64, i64)\ndeclare i64 @cinch_int_div(i64, i64)\ndeclare i64 @cinch_int_neg(i64)\ndeclare i64 @cinch_int_cmp(i64, i64)\n",
-    "declare i64 @cinch_nat_add(i64, i64)\ndeclare i64 @cinch_nat_sub(i64, i64)\ndeclare i64 @cinch_nat_mul(i64, i64)\ndeclare i64 @cinch_nat_div(i64, i64)\ndeclare i64 @cinch_nat_cmp(i64, i64)\n",
+    "declare i64 @cinch_int_from_decimal(ptr, i64) nounwind\ndeclare i64 @cinch_nat_from_decimal(ptr, i64) nounwind\ndeclare i64 @cinch_int_to_i64(i64) nounwind willreturn memory(read)\n",
+    "declare i64 @cinch_int_add(i64, i64) nounwind\ndeclare i64 @cinch_int_sub(i64, i64) nounwind\ndeclare i64 @cinch_int_mul(i64, i64) nounwind\ndeclare i64 @cinch_int_div(i64, i64) nounwind\ndeclare i64 @cinch_int_neg(i64) nounwind\ndeclare noundef range(i64 -1, 2) i64 @cinch_int_cmp(i64, i64) nounwind willreturn memory(read)\n",
+    "declare i64 @cinch_nat_add(i64, i64) nounwind\ndeclare i64 @cinch_nat_sub(i64, i64) nounwind\ndeclare i64 @cinch_nat_mul(i64, i64) nounwind\ndeclare i64 @cinch_nat_div(i64, i64) nounwind\ndeclare noundef range(i64 -1, 2) i64 @cinch_nat_cmp(i64, i64) nounwind willreturn memory(read)\n",
     "declare i8 @llvm.fshl.i8(i8, i8, i8)\ndeclare i8 @llvm.fshr.i8(i8, i8, i8)\ndeclare i8 @llvm.ctpop.i8(i8)\ndeclare i8 @llvm.ctlz.i8(i8, i1)\ndeclare i8 @llvm.cttz.i8(i8, i1)\ndeclare i8 @llvm.bitreverse.i8(i8)\n",
     "declare i16 @llvm.fshl.i16(i16, i16, i16)\ndeclare i16 @llvm.fshr.i16(i16, i16, i16)\ndeclare i16 @llvm.ctpop.i16(i16)\ndeclare i16 @llvm.ctlz.i16(i16, i1)\ndeclare i16 @llvm.cttz.i16(i16, i1)\ndeclare i16 @llvm.bitreverse.i16(i16)\ndeclare i16 @llvm.bswap.i16(i16)\n",
     "declare i32 @llvm.fshl.i32(i32, i32, i32)\ndeclare i32 @llvm.fshr.i32(i32, i32, i32)\ndeclare i32 @llvm.ctpop.i32(i32)\ndeclare i32 @llvm.ctlz.i32(i32, i1)\ndeclare i32 @llvm.cttz.i32(i32, i1)\ndeclare i32 @llvm.bitreverse.i32(i32)\ndeclare i32 @llvm.bswap.i32(i32)\n",
@@ -11847,7 +12358,7 @@ module Cinch.RuntimeIr where
     "declare i128 @llvm.fshl.i128(i128, i128, i128)\ndeclare i128 @llvm.fshr.i128(i128, i128, i128)\ndeclare i128 @llvm.ctpop.i128(i128)\ndeclare i128 @llvm.ctlz.i128(i128, i1)\ndeclare i128 @llvm.cttz.i128(i128, i1)\ndeclare i128 @llvm.bitreverse.i128(i128)\ndeclare i128 @llvm.bswap.i128(i128)\n",
     "declare float @llvm.copysign.f32(float, float)\ndeclare double @llvm.copysign.f64(double, double)\ndeclare float @llvm.fabs.f32(float)\ndeclare double @llvm.fabs.f64(double)\ndeclare float @llvm.sqrt.f32(float)\ndeclare double @llvm.sqrt.f64(double)\ndeclare float @llvm.sin.f32(float)\ndeclare double @llvm.sin.f64(double)\ndeclare float @llvm.cos.f32(float)\ndeclare double @llvm.cos.f64(double)\ndeclare float @llvm.exp.f32(float)\ndeclare double @llvm.exp.f64(double)\ndeclare float @llvm.log.f32(float)\ndeclare double @llvm.log.f64(double)\ndeclare float @llvm.floor.f32(float)\ndeclare double @llvm.floor.f64(double)\ndeclare float @llvm.ceil.f32(float)\ndeclare double @llvm.ceil.f64(double)\ndeclare float @llvm.trunc.f32(float)\ndeclare double @llvm.trunc.f64(double)\ndeclare float @llvm.round.f32(float)\ndeclare double @llvm.round.f64(double)\ndeclare float @llvm.roundeven.f32(float)\ndeclare double @llvm.roundeven.f64(double)\n",
     "declare <8 x i16> @llvm.smin.v8i16(<8 x i16>, <8 x i16>)\ndeclare <8 x i16> @llvm.smax.v8i16(<8 x i16>, <8 x i16>)\ndeclare <4 x i32> @llvm.smin.v4i32(<4 x i32>, <4 x i32>)\ndeclare <4 x i32> @llvm.smax.v4i32(<4 x i32>, <4 x i32>)\ndeclare <4 x i32> @llvm.fshl.v4i32(<4 x i32>, <4 x i32>, <4 x i32>)\ndeclare <4 x i32> @llvm.fshr.v4i32(<4 x i32>, <4 x i32>, <4 x i32>)\ndeclare <2 x i64> @llvm.fshl.v2i64(<2 x i64>, <2 x i64>, <2 x i64>)\ndeclare <2 x i64> @llvm.fshr.v2i64(<2 x i64>, <2 x i64>, <2 x i64>)\n",
-    "!0 = !{}\n!1 = !{!\"cinch.tbaa\"}\n!2 = !{!\"cinch.hdr\", !1, i64 0}\n!3 = !{!2, !2, i64 0}\n!4 = !{!\"cinch.bytes\", !1, i64 0}\n!5 = !{!4, !4, i64 0}\n!6 = !{!\"branch_weights\", i32 9999, i32 1}\n!7 = !{!\"branch_weights\", i32 1, i32 9999}\n!8 = !{i64 0, i64 9223372036854775807}\n"]
+    "!0 = !{}\n!1 = !{!\"cinch.tbaa\"}\n!2 = !{!\"cinch.hdr\", !1, i64 0}\n!3 = !{!2, !2, i64 0}\n!4 = !{!\"cinch.bytes\", !1, i64 0}\n!5 = !{!4, !4, i64 0}\n!6 = !{!\"branch_weights\", i32 9999, i32 1}\n!7 = !{!\"branch_weights\", i32 1, i32 9999}\n!8 = !{i64 0, i64 9223372036854775807}\n!9 = !{!\"cinch.rc\", !1, i64 0}\n!10 = !{!9, !9, i64 0}\n!11 = !{!\"cinch.field\", !1, i64 0}\n!12 = !{!11, !11, i64 0}\n"]
   -- Inline count helpers with RC_FRAME/RC_FRAME_RELEASED support (Idea 3) and
   -- static thread-locality specialization (Idea 5): when `concurrent` is False,
   -- all header loads are plain non-atomic loads with no MT branch; `.local`
@@ -11856,7 +12367,7 @@ module Cinch.RuntimeIr where
   count-helpers wasm32 = count-helpers-mt wasm32 True
   count-helpers-mt :: Bool -> Bool -> String
   count-helpers-mt wasm32 concurrent =
-    let hdr-load = if concurrent then "  %h = load atomic i64, ptr %hp monotonic, align 8\n" else "  %h = load i64, ptr %hp, align 8\n" in
+    let hdr-load = if concurrent then "  %h = load atomic i64, ptr %hp monotonic, align 8, !tbaa !10\n" else "  %h = load i64, ptr %hp, align 8, !tbaa !10\n" in
     cat [
       "define internal i1 @cinch.typed.rc.unique(ptr %p) alwaysinline", function-open wasm32, "\nentry:\n",
       "  %hp = getelementptr inbounds i8, ptr %p, i64 -8\n", hdr-load,
@@ -11865,7 +12376,7 @@ module Cinch.RuntimeIr where
       "  %u = and i64 %w, -7\n  %lo = and i64 %w, 1\n  %null = icmp eq i64 %u, 0\n  %imm = icmp ne i64 %lo, 0\n  %skip = or i1 %null, %imm\n  br i1 %skip, label %done, label %block\nblock:\n",
       "  %p = inttoptr i64 %u to ptr\n  %hp = getelementptr inbounds i8, ptr %p, i64 -8\n", hdr-load,
       "  %top = shl i64 %h, 29\n  %nf = icmp slt i64 %top, 9223372035781033984\n  %pos = icmp sgt i64 %top, 0\n  %plain = and i1 %pos, %nf\n",
-      "  br i1 %plain, label %inc, label %other\ninc:\n  %h1 = add i64 %h, 1\n  store i64 %h1, ptr %hp\n  br label %done\n",
+      "  br i1 %plain, label %inc, label %other\ninc:\n  %h1 = add i64 %h, 1\n  store i64 %h1, ptr %hp, align 8, !tbaa !10\n  br label %done\n",
       if concurrent then
         "other:\n  %nz = icmp ne i64 %top, 0\n  %shared = and i1 %nz, %nf\n  br i1 %shared, label %mt, label %done\nmt:\n  call void @cinch_dup_mt(i64 %u)\n  br label %done\ndone:\n  ret void\n}\n"
       else
@@ -11874,21 +12385,21 @@ module Cinch.RuntimeIr where
       "  %u = and i64 %w, -7\n  %lo = and i64 %w, 1\n  %null = icmp eq i64 %u, 0\n  %imm = icmp ne i64 %lo, 0\n  %skip = or i1 %null, %imm\n  br i1 %skip, label %done, label %block\nblock:\n",
       "  %p = inttoptr i64 %u to ptr\n  %hp = getelementptr inbounds i8, ptr %p, i64 -8\n", hdr-load,
       "  %top = shl i64 %h, 29\n  %nf = icmp slt i64 %top, 9223372035781033984\n  %gt1 = icmp sgt i64 %top, 536870912\n  %plain = and i1 %gt1, %nf\n",
-      "  br i1 %plain, label %dec, label %other\ndec:\n  %h1 = sub i64 %h, 1\n  store i64 %h1, ptr %hp\n  br label %done\n",
+      "  br i1 %plain, label %dec, label %other\ndec:\n  %h1 = sub i64 %h, 1\n  store i64 %h1, ptr %hp, align 8, !tbaa !10\n  br label %done\n",
       "other:\n  switch i64 %top, label %", if concurrent then "mt" else "done", " [\n    i64 0, label %done\n    i64 536870912, label %slow\n    i64 9223372036317904896, label %frame\n    i64 9223372035781033984, label %done\n  ]\n",
       "slow:\n  call void @cinch_drop_slow(i64 %u)\n  br label %done\nframe:\n  call void @cinch_frame_release(i64 %u)\n  br label %done\n",
       if concurrent then "mt:\n  call void @cinch_drop_mt(i64 %u)\n  br label %done\n" else "",
       "done:\n  ret void\n}\n",
       "define internal void @cinch.typed.rc.dup.local(i64 %w) alwaysinline", function-open wasm32, "\nentry:\n",
       "  %u = and i64 %w, -7\n  %lo = and i64 %w, 1\n  %null = icmp eq i64 %u, 0\n  %imm = icmp ne i64 %lo, 0\n  %skip = or i1 %null, %imm\n  br i1 %skip, label %done, label %block\nblock:\n",
-      "  %p = inttoptr i64 %u to ptr\n  %hp = getelementptr inbounds i8, ptr %p, i64 -8\n  %h = load i64, ptr %hp, align 8\n",
+      "  %p = inttoptr i64 %u to ptr\n  %hp = getelementptr inbounds i8, ptr %p, i64 -8\n  %h = load i64, ptr %hp, align 8, !tbaa !10\n",
       "  %top = shl i64 %h, 29\n  %nf = icmp slt i64 %top, 9223372035781033984\n  %pos = icmp sgt i64 %top, 0\n  %plain = and i1 %pos, %nf\n",
-      "  br i1 %plain, label %inc, label %done\ninc:\n  %h1 = add i64 %h, 1\n  store i64 %h1, ptr %hp\n  br label %done\ndone:\n  ret void\n}\n",
+      "  br i1 %plain, label %inc, label %done\ninc:\n  %h1 = add i64 %h, 1\n  store i64 %h1, ptr %hp, align 8, !tbaa !10\n  br label %done\ndone:\n  ret void\n}\n",
       "define internal void @cinch.typed.rc.drop.local(i64 %w) alwaysinline", function-open wasm32, "\nentry:\n",
       "  %u = and i64 %w, -7\n  %lo = and i64 %w, 1\n  %null = icmp eq i64 %u, 0\n  %imm = icmp ne i64 %lo, 0\n  %skip = or i1 %null, %imm\n  br i1 %skip, label %done, label %block\nblock:\n",
-      "  %p = inttoptr i64 %u to ptr\n  %hp = getelementptr inbounds i8, ptr %p, i64 -8\n  %h = load i64, ptr %hp, align 8\n",
+      "  %p = inttoptr i64 %u to ptr\n  %hp = getelementptr inbounds i8, ptr %p, i64 -8\n  %h = load i64, ptr %hp, align 8, !tbaa !10\n",
       "  %top = shl i64 %h, 29\n  %nf = icmp slt i64 %top, 9223372035781033984\n  %gt1 = icmp sgt i64 %top, 536870912\n  %plain = and i1 %gt1, %nf\n",
-      "  br i1 %plain, label %dec, label %other\ndec:\n  %h1 = sub i64 %h, 1\n  store i64 %h1, ptr %hp\n  br label %done\n",
+      "  br i1 %plain, label %dec, label %other\ndec:\n  %h1 = sub i64 %h, 1\n  store i64 %h1, ptr %hp, align 8, !tbaa !10\n  br label %done\n",
       "other:\n  switch i64 %top, label %done [\n    i64 536870912, label %slow\n    i64 9223372036317904896, label %frame\n  ]\n",
       "slow:\n  call void @cinch_drop_slow(i64 %u)\n  br label %done\nframe:\n  call void @cinch_frame_release(i64 %u)\n  br label %done\ndone:\n  ret void\n}\n"]
   -- The reference count debugging build (TargetProfile::rc_debug in
@@ -11989,7 +12500,7 @@ module Cinch.RuntimeIr where
   empty-writer info = empty-writer-with-plan info NoInline
   empty-writer-with-plan :: ProgramInfo -> InlinePlan -> Writer
   empty-writer-with-plan info plan =
-    Writer 0 (GlobalOutput builder-new hash-map-empty []) builder-new [] (LayoutPlan []) (RuntimeContext info [] [] empty-queue plan)
+    Writer 0 (GlobalOutput builder-new hash-map-empty []) builder-new [] (LayoutPlan []) (RuntimeContext info [] [] empty-queue plan) "entry"
   -- Reached method vectors grow monotonically in a finite Raw/Obj/TObj
   -- space. Plan to a fixed point before emitting dictionary layouts, so
   -- every instance and every indirect projection uses one class slot table.
@@ -12197,8 +12708,8 @@ module Cinch.RuntimeIr where
     let plan = inline-plan inlining definitions info in
     let exports = checked-c-exports (elaboration-bindings typed) in
     case workers definitions (foreign-export-bridges exports (settled-workers-with-plan plan definitions (roots <> foreign-export-roots exports) info)) of
-      Writer next globals code [] layouts datas -> Ok (cat [declarations, par-preamble info definitions, render-globals globals, apply-entry-with-linkage False "internal ", builder-run code])
-      Writer next globals code errors layouts datas -> Err errors
+      Writer next globals code [] layouts datas blk -> Ok (cat [declarations, par-preamble info definitions, render-globals globals, apply-entry-with-linkage False "internal ", builder-run code])
+      Writer next globals code errors layouts datas blk -> Err errors
   -- Public ABI bridges and their metadata share this checked physical plan.
   -- The parameter prefix includes eager method values, dictionaries and
   -- quantified value indices; a proof stage returns an owned continuation.
@@ -12443,7 +12954,7 @@ module Cinch.RuntimeIr where
           (JObj "slots" (library-method-slot-facts (class-method-slots w description)) JObjEnd))) (library-method-family-facts w rest)
   library-object-facts :: Writer -> Json
   library-object-facts w = case w of
-    Writer next globals code errors (LayoutPlan names) context ->
+    Writer next globals code errors (LayoutPlan names) context blk ->
       let datas = program-data (writer-program w) in
       let dictionary-demand = (case context of RuntimeContext info bounds rigids (WorkerQueue pending keys emitted scope serial unit-mode) inlining -> emitted) in
       JObj "method_families" (library-method-family-facts w ((writer-program w).classes)) (JObj "unpublished_dictionaries" (JBool dictionary-demand)
@@ -12492,10 +13003,10 @@ module Cinch.RuntimeIr where
     let exports = checked-c-exports (elaboration-bindings typed) in
     case library-bridges definitions roots [] (foreign-export-bridges exports (settled-workers-with-plan-tuned tuning plan definitions (selected <> foreign-export-roots exports) info)) of
       (bridged, units) -> case workers definitions bridged of
-        Writer next globals code [] layouts context ->
+        Writer next globals code [] layouts context blk ->
           let ir = cat [header, declarations-counting wasm32 False True, par-preamble info definitions, render-globals globals, apply-entry-with-linkage wasm32 "internal ", builder-run code] in
-          Ok (ir, units, if artifact then JObjEnd else library-object-facts (Writer next globals code [] layouts context))
-        Writer next globals code errors layouts context -> Err errors
+          Ok (ir, units, if artifact then JObjEnd else library-object-facts (Writer next globals code [] layouts context blk))
+        Writer next globals code errors layouts context blk -> Err errors
   emit-runtime-program :: CheckedProgram -> Result (List Diagnostic) String
   emit-runtime-program checked = emit-runtime-program-with-object checked None
   emit-runtime-program-mode :: Bool -> Bool -> CheckedProgram -> Result (List Diagnostic) String
@@ -12544,8 +13055,8 @@ module Cinch.RuntimeIr where
     let plan = inline-plan inlining definitions info in
     let concurrent = program-uses-concurrency definitions in
     let finish = \writer next-cache emitted-n reused-n suffix -> case workers definitions (foreign-export-bridges exports writer) of
-          Writer next globals code [] layouts context -> Ok (cat [header, declarations-counting-mt wasm32 debug reclaim concurrent, par-preamble info definitions, render-globals globals, apply-entry-with-linkage wasm32 "", builder-run code, suffix], next-cache, emitted-n, reused-n)
-          Writer next globals code errors layouts context -> Err errors in
+          Writer next globals code [] layouts context blk -> Ok (cat [header, declarations-counting-mt wasm32 debug reclaim concurrent, par-preamble info definitions, render-globals globals, apply-entry-with-linkage wasm32 "", builder-run code, suffix], next-cache, emitted-n, reused-n)
+          Writer next globals code errors layouts context blk -> Err errors in
     case runtime-entry (elaboration-core typed) None of
       Err errors -> Err errors
       Ok None -> (case exports of
@@ -13072,9 +13583,9 @@ module Cinch.RuntimeIr where
         case settled-workers-with-plan-cached tuning plan definitions roots info empty-unit-ir-cache hash-map-empty of
           (settled, _, _, _) ->
             case settled of
-              Writer next globals code [] layouts context ->
+              Writer next globals code [] layouts context blk ->
                 Ok (cat [header, declarations-counting-mt wasm32 debug reclaim concurrent, par-preamble info definitions, render-globals globals, apply-entry-with-linkage wasm32 "", builder-run code, test-harness-entry wasm32 tests reclaim], tests)
-              Writer next globals code errors layouts context -> Err errors
+              Writer next globals code errors layouts context blk -> Err errors
 
   -- ------------------------------------------------------------------
   -- Benchmark pragmas: boundary enforcement, discovery, and single-binary
@@ -13738,8 +14249,8 @@ module Cinch.RuntimeIr where
         case settled-workers-with-plan-cached tuning plan definitions roots info empty-unit-ir-cache hash-map-empty of
           (settled, _, _, _) ->
             case settled of
-              Writer next globals code [] layouts context ->
+              Writer next globals code [] layouts context blk ->
                 let rendered-globals = render-globals globals in
                 let need-clock-decl = not (string-contains "@cinch_clock_monotonic_ns(" rendered-globals) in
                 Ok (cat [header, declarations-counting-mt wasm32 debug reclaim concurrent, par-preamble info definitions, rendered-globals, apply-entry-with-linkage wasm32 "", builder-run code, bench-harness-entry wasm32 need-clock-decl benches definitions reclaim], benches)
-              Writer next globals code errors layouts context -> Err errors
+              Writer next globals code errors layouts context blk -> Err errors
