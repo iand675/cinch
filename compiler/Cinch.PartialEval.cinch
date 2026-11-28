@@ -902,17 +902,17 @@ module Cinch.PartialEval where
       CLet sp ty id name sc rhs body ->
         let r0 = pe-term tables env (fuel - 1) rhs in
         let is-mono = (case (scheme-params sc, scheme-requirements sc) of ([], []) -> True; other -> False) in
-        let r = if is-mono then
+        let r = (if is-mono then
               (case pe-gvn-lookup (env.gvn) (env.vals) False ty r0 of
                 Some hit -> hit
                 None -> r0)
-            else r0 in
+              else r0) in
         let vals2 = if is-mono && pe-is-pure-value (tables.ctors) r then (id, r) : (env.vals) else env.vals in
-        let gvn2 = if is-mono && not (pe-has-usage-arrow ty) then
+        let gvn2 = (if is-mono && not (pe-has-usage-arrow ty) then
               (case pe-gvn-key (env.vals) True r of
                 Some key -> hash-map-insert key (CLocal sp ty id name []) (env.gvn)
                 None -> env.gvn)
-            else env.gvn in
+              else env.gvn) in
         let env2 = PeEnv vals2 gvn2 in
         let b = pe-term tables env2 (fuel - 1) body in
         if is-mono && not (term-uses-id id b) && pe-discardable (tables.ctors) r then b
