@@ -361,24 +361,25 @@ def run_external_benchmarks(args: argparse.Namespace) -> dict[str, Any]:
 
 def print_summary_table(report: dict[str, Any]) -> None:
     host = report["host"]
-    print(f"Cinch Engine Wave 1 Microbenchmarks ({host['cpu']}, {host['os']}, opt=-O{host['opt_level']})")
-    print("-" * 102)
+    print(f"Cinch Engine Wave 1-6 Microbenchmarks ({host['cpu']}, {host['os']}, opt=-O{host['opt_level']})")
+    print("-" * 116)
     print(
-        f"{'Metric':<28} {'Ops':>10} {'Elapsed (ms)':>13} {'ns/op':>9} "
-        f"{'Throughput':>18} {'Allocs':>7} {'AtomRC':>7}"
+        f"{'Metric':<28} {'Ops':>10} {'Elapsed (ms)':>13} {'ns/op':>10} "
+        f"{'Throughput':>31} {'Allocs':>7} {'AtomRC':>7}"
     )
-    print("-" * 102)
+    print("-" * 116)
     for m in report["microbenchmarks"]["metrics"]:
         elapsed_ms = m["elapsed_ns"] / 1_000_000.0
         if "gb_per_sec" in m:
-            tput = f"{m['gb_per_sec']:>7.2f} GB/s"
+            ops_m = m["ops_per_sec"] / 1_000_000.0
+            tput = f"{m['gb_per_sec']:>6.2f} GB/s ({ops_m:>6.2f} M/s)"
         else:
             tput = f"{m['ops_per_sec'] / 1_000_000.0:>7.2f} M ops/s"
         print(
-            f"{m['metric']:<28} {m['ops']:>10,d} {elapsed_ms:>13.2f} {m['ns_per_op']:>9.2f} "
-            f"{tput:>18} {m['allocs']:>7d} {m['atomic_rc']:>7d}"
+            f"{m['metric']:<28} {m['ops']:>10,d} {elapsed_ms:>13.2f} {m['ns_per_op']:>10.2f} "
+            f"{tput:>31} {m['allocs']:>7d} {m['atomic_rc']:>7d}"
         )
-    print("-" * 102)
+    print("-" * 116)
     mb = report["microbenchmarks"]
     print(
         f"Zero-alloc gate: {'PASS' if not mb['zero_alloc_violations'] else 'FAIL'} | "

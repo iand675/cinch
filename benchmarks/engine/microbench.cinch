@@ -1,9 +1,10 @@
--- | Wave 1 Engine Microbenchmark Suite (pure Cinch).
+-- | Wave 1-6 Engine Microbenchmark Suite (pure Cinch).
 --
--- Benchmarks every Wave 1 zero-allocation engine primitive using `Effect.Clock`
--- monotonic nanoseconds and emits one machine-readable JSON line per benchmark:
+-- Benchmarks Wave 1 zero-allocation engine primitives AND Wave 2-6 protocol,
+-- crypto, networking, storage, and consensus hot paths using `Effect.Clock`
+-- monotonic nanoseconds, emitting one machine-readable JSON line per benchmark:
 --   {"metric":...,"ops":...,"elapsed_ns":...,"ops_per_sec":...,"allocs":...,"atomic_rc":...}
--- (plus "bytes" and "gb_per_sec" for SIMD byte-throughput kernels).
+-- (plus "bytes" and "gb_per_sec" for byte-throughput kernels).
 --
 -- Strictly asserts `allocs == 0` and `atomic_rc == 0` inside every single hot
 -- loop via `engine-thread-counters-reset`, `engine-thread-alloc-count`, and
@@ -12,12 +13,14 @@
 module Main where
 
   import Algebra.Arithmetic
+  import Crypto.Tls
   import Data.Bool
   import Data.Bytes
   import Data.List
   import Data.Machine
   import Data.Nat
   import Data.Option
+  import Data.Result
   import Data.String
   import Effect.Clock
   import Engine.Types
@@ -29,10 +32,24 @@ module Main where
   import Engine.Simd.Scan
   import Engine.Simd.Crc32c
   import Engine.Simd.Mask
+  import Net.Http.Types
+  import Net.Http.Router
+  import Net.Http.V1.Parser
+  import Net.Http.Hpack.Codec
+  import Net.Http.Qpack.Codec
+  import Net.Http.Proxy.Maglev
+  import Net.Tls.Fast
+  import Net.Quic.Types
+  import Net.Quic.Varint
+  import Net.Quic.Packet
+  import Store.Kv.Resp
+  import Store.Lsm.Bloom
+  import Store.Wal.Format
+  import Consensus.Vsr.Protocol
   import Prim.Atomic
 
   -- =========================================================================
-  -- 0. Helpers: U64 -> Nat, JSON line formatting, stdout output
+  -- 0. Helpers: U64 -> Nat, DMA staging, JSON line formatting, stdout output
   -- =========================================================================
 
   u64-to-nat :: U64 -> Nat
@@ -112,6 +129,29 @@ module Main where
     else if ne-u64 atomic-rcs 0 then 1
     else if eq-u64 checksum 0 then 1
     else 0
+
+  copy-bytes-to-dma-loop :: Bytes -> Nat -> I64 -> Nat ->{MVar} Unit
+  copy-bytes-to-dma-loop src i dst n =
+    if i >= n then ()
+    else if i < bytes-len src then
+      let _ = raw-store-u8 (wrapping-add-i64 dst (nat-to-i64 i)) (bytes-get-u8 src i) in
+      copy-bytes-to-dma-loop src (i + 1) dst n
+    else ()
+
+  copy-str-to-dma :: String -> I64 ->{MVar} U32
+  copy-str-to-dma s dst =
+    let b = string-to-bytes s in
+    let n = bytes-len b in
+    let _ = copy-bytes-to-dma-loop b 0 dst n in
+    wrapping-i64-to-u32 (nat-to-i64 n)
+
+  fill-pattern-dma :: I64 -> U32 -> U32 ->{MVar} Unit
+  fill-pattern-dma base i len =
+    if ge-u32 i len then ()
+    else
+      let b = wrapping-add-u8 33 (wrapping-u32-to-u8 (rem-u32 i 90)) in
+      let _ = raw-store-u8 (wrapping-add-i64 base (u32-to-i64 i)) b in
+      fill-pattern-dma base (wrapping-add-u32 i 1) len
 
   -- =========================================================================
   -- 1. slab_alloc_free: 500,000 cycles on Engine.Mem.Slab.RawSlab
@@ -373,6 +413,570 @@ module Main where
       r1 + r2 + r3
 
   -- =========================================================================
+  -- 9. http_router_lookup: 500,000 static + :param lookups on Net.Http.Router
+  -- =========================================================================
+
+  build-bench-router :: Unit -> Result String RouterBuilder
+  build-bench-router _ =
+    let b0 = router-builder-new () in
+    case router-add b0 route-method-get "/health" 1 of
+      Err e -> Err e
+      Ok b1 -> case router-add b1 route-method-get "/api/v1/users" 2 of
+        Err e -> Err e
+        Ok b2 -> case router-add b2 route-method-post "/api/v1/users" 3 of
+          Err e -> Err e
+          Ok b3 -> case router-add b3 route-method-get "/api/v1/users/:id" 4 of
+            Err e -> Err e
+            Ok b4 -> case router-add b4 route-method-get "/api/v1/users/:id/orders/:oid" 5 of
+              Err e -> Err e
+              Ok b5 -> case router-add b5 route-method-delete "/api/v1/users/:id" 6 of
+                Err e -> Err e
+                Ok b6 -> case router-add b6 route-method-get "/api/v1/items/:sku" 7 of
+                  Err e -> Err e
+                  Ok b7 -> case router-add b7 route-method-get "/api/v1/metrics" 8 of
+                    Err e -> Err e
+                    Ok b8 -> case router-add b8 route-method-get "/static/*filepath" 9 of
+                      Err e -> Err e
+                      Ok b9 -> router-add b9 route-method-put "/api/v1/settings/:section" 10
+
+  #[no-alloc]
+  router-bench-loop :: RouterFrozen -> I64 -> U32 -> I64 -> U32 -> I64 -> U32 -> U64 ->{MVar} U64
+  router-bench-loop router p-static len-static p-param len-param params-out rem acc =
+    if eq-u32 rem 0 then acc
+    else
+      let is-even = eq-u32 (bit-and-u32 rem 1) 0 in
+      let rm = (if is-even then
+          router-match-dma router route-method-get p-static len-static params-out
+        else
+          router-match-dma router route-method-get p-param len-param params-out) in
+      let delta = (if eq-u8 rm.match-kind route-matched then
+          (let p0 = if gt-u8 rm.match-param-count 0 then (router-param-get params-out 0).param-len else 0 in
+           wrapping-add-u64 (u32-to-u64 rm.match-handler-id) (u32-to-u64 p0))
+        else 0) in
+      router-bench-loop router p-static len-static p-param len-param params-out (wrapping-sub-u32 rem 1) (wrapping-add-u64 acc delta)
+
+  bench-http-router :: forall r. using (io :: Io r) => Unit ->{IO r, IO, MVar} Int
+  bench-http-router _ =
+    case build-bench-router () of
+      Err _ -> 20
+      Ok builder -> case router-freeze builder of
+        Err _ -> 21
+        Ok router ->
+          let dma-u64 = engine-dma-alloc 4096 4096 in
+          if eq-u64 dma-u64 0 then
+            let _ = router-destroy router in
+            22
+          else
+            let dma = wrapping-u64-to-i64 dma-u64 in
+            let p-static = dma in
+            let len-static = copy-str-to-dma "/api/v1/users" p-static in
+            let p-param = wrapping-add-i64 dma 256 in
+            let len-param = copy-str-to-dma "/api/v1/users/4294967/orders/98765" p-param in
+            let params-out = wrapping-add-i64 dma 512 in
+            let _ = router-bench-loop router p-static len-static p-param len-param params-out 64 0 in
+            let t0 = clock-monotonic-ns () in
+            let _ = engine-thread-counters-reset () in
+            let sum = router-bench-loop router p-static len-static p-param len-param params-out 500000 0 in
+            let allocs = engine-thread-alloc-count () in
+            let atomic-rcs = engine-thread-atomic-rc-count () in
+            let t1 = clock-monotonic-ns () in
+            let _ = engine-dma-free dma-u64 4096 in
+            let _ = router-destroy router in
+            emit-op-metric "http_router_lookup" 500000 (saturating-sub t1 t0) allocs atomic-rcs sum
+
+  -- =========================================================================
+  -- 10. http1_parse_request: 500,000 SIMD HTTP/1.1 request parses (req/s & GB/s)
+  -- =========================================================================
+
+  #[no-alloc]
+  http1-bench-loop :: I64 -> U32 -> I64 -> U32 -> U64 ->{MVar} U64
+  http1-bench-loop req-addr req-len hdrs-out rem acc =
+    if eq-u32 rem 0 then acc
+    else
+      let rv = h1-parse-request-dma req-addr 0 req-len 0 hdrs-out in
+      let delta = (if eq-u8 rv.rv-status h1-ok then
+          wrapping-add-u64 (u32-to-u64 rv.rv-consumed) (u16-to-u64 rv.rv-header-count)
+        else 0) in
+      http1-bench-loop req-addr req-len hdrs-out (wrapping-sub-u32 rem 1) (wrapping-add-u64 acc delta)
+
+  bench-http1-parser :: forall r. using (io :: Io r) => Unit ->{IO r, IO, MVar} Int
+  bench-http1-parser _ =
+    let dma-u64 = engine-dma-alloc 8192 4096 in
+    if eq-u64 dma-u64 0 then 23
+    else
+      let dma = wrapping-u64-to-i64 dma-u64 in
+      let req-str = "GET /api/v1/users/4294967/orders?limit=25&offset=0 HTTP/1.1\r\nHost: api.cinch.internal\r\nUser-Agent: wrk/4.2.0\r\nAccept: application/json\r\nAccept-Encoding: gzip, br\r\nConnection: keep-alive\r\nX-Request-Id: 9f86d081884c7d65\r\n\r\n" in
+      let req-len = copy-str-to-dma req-str dma in
+      let hdrs-out = wrapping-add-i64 dma 4096 in
+      let _ = http1-bench-loop dma req-len hdrs-out 64 0 in
+      let t0 = clock-monotonic-ns () in
+      let _ = engine-thread-counters-reset () in
+      let sum = http1-bench-loop dma req-len hdrs-out 500000 0 in
+      let allocs = engine-thread-alloc-count () in
+      let atomic-rcs = engine-thread-atomic-rc-count () in
+      let t1 = clock-monotonic-ns () in
+      let _ = engine-dma-free dma-u64 8192 in
+      let total-bytes = 500000 * u32-to-nat req-len in
+      emit-simd-metric "http1_parse_request" 500000 total-bytes (saturating-sub t1 t0) allocs atomic-rcs sum
+
+  -- =========================================================================
+  -- 11. hpack_encode_decode: 200,000 steady-state 5-header encode+decode cycles
+  -- =========================================================================
+
+  #[no-alloc]
+  hpack-one-roundtrip :: HpackEncoder -> HpackDecoder -> I64 -> I64 -> I64 -> I64 ->{MVar} U64
+  hpack-one-roundtrip enc dec src wire-buf out-hdrs out-txt =
+    -- Header offsets staged in `src` (each fixed 64B slot):
+    --   +0  ":method" (7)      +32 "GET" (3)
+    --   +64 ":scheme" (7)      +96 "https" (5)
+    --   +128 ":path" (5)       +160 "/api/v1/users" (13)
+    --   +192 ":authority" (10) +224 "api.cinch.internal" (18)
+    --   +256 "accept" (6)      +288 "application/json" (16)
+    let r0 = hpack-encode-header enc src 7 (wrapping-add-i64 src 32) 3 wire-buf 0 1024 in
+    if ne-u32 r0.hw-status hpack-ok then 0
+    else
+      let r1 = hpack-encode-header enc (wrapping-add-i64 src 64) 7 (wrapping-add-i64 src 96) 5 wire-buf r0.hw-next-pos 1024 in
+      if ne-u32 r1.hw-status hpack-ok then 0
+      else
+        let r2 = hpack-encode-header enc (wrapping-add-i64 src 128) 5 (wrapping-add-i64 src 160) 13 wire-buf r1.hw-next-pos 1024 in
+        if ne-u32 r2.hw-status hpack-ok then 0
+        else
+          let r3 = hpack-encode-header enc (wrapping-add-i64 src 192) 10 (wrapping-add-i64 src 224) 18 wire-buf r2.hw-next-pos 1024 in
+          if ne-u32 r3.hw-status hpack-ok then 0
+          else
+            let r4 = hpack-encode-header enc (wrapping-add-i64 src 256) 6 (wrapping-add-i64 src 288) 16 wire-buf r3.hw-next-pos 1024 in
+            if ne-u32 r4.hw-status hpack-ok then 0
+            else
+              let dr = hpack-decode-block dec wire-buf r4.hw-next-pos out-hdrs 32 out-txt 1024 in
+              if ne-u32 dr.hd-status hpack-ok then 0
+              else wrapping-add-u64 (u32-to-u64 dr.hd-header-count) (u32-to-u64 dr.hd-bytes-written)
+
+  #[no-alloc]
+  hpack-bench-loop :: HpackEncoder -> HpackDecoder -> I64 -> I64 -> I64 -> I64 -> U32 -> U64 ->{MVar} U64
+  hpack-bench-loop enc dec src wire-buf out-hdrs out-txt rem acc =
+    if eq-u32 rem 0 then acc
+    else
+      let delta = hpack-one-roundtrip enc dec src wire-buf out-hdrs out-txt in
+      hpack-bench-loop enc dec src wire-buf out-hdrs out-txt (wrapping-sub-u32 rem 1) (wrapping-add-u64 acc delta)
+
+  bench-hpack :: forall r. using (io :: Io r) => Unit ->{IO r, IO, MVar} Int
+  bench-hpack _ =
+    let enc = hpack-encoder-new 4096 hpack-str-auto in
+    let dec = hpack-decoder-new 4096 in
+    let dma-u64 = engine-dma-alloc 4096 4096 in
+    if not (hpack-encoder-valid enc) || not (hpack-decoder-valid dec) || eq-u64 dma-u64 0 then
+      let _ = hpack-encoder-destroy enc in
+      let _ = hpack-decoder-destroy dec in
+      let _ = if ne-u64 dma-u64 0 then engine-dma-free dma-u64 4096 else IoOk in
+      24
+    else
+      let dma = wrapping-u64-to-i64 dma-u64 in
+      let _0 = copy-str-to-dma ":method" dma in
+      let _1 = copy-str-to-dma "GET" (wrapping-add-i64 dma 32) in
+      let _2 = copy-str-to-dma ":scheme" (wrapping-add-i64 dma 64) in
+      let _3 = copy-str-to-dma "https" (wrapping-add-i64 dma 96) in
+      let _4 = copy-str-to-dma ":path" (wrapping-add-i64 dma 128) in
+      let _5 = copy-str-to-dma "/api/v1/users" (wrapping-add-i64 dma 160) in
+      let _6 = copy-str-to-dma ":authority" (wrapping-add-i64 dma 192) in
+      let _7 = copy-str-to-dma "api.cinch.internal" (wrapping-add-i64 dma 224) in
+      let _8 = copy-str-to-dma "accept" (wrapping-add-i64 dma 256) in
+      let _9 = copy-str-to-dma "application/json" (wrapping-add-i64 dma 288) in
+      let wire-buf = wrapping-add-i64 dma 1024 in
+      let out-hdrs = wrapping-add-i64 dma 2048 in
+      let out-txt = wrapping-add-i64 dma 3072 in
+      -- Warm up dynamic table so hot loop measures steady-state HPACK indexing.
+      let _ = hpack-bench-loop enc dec dma wire-buf out-hdrs out-txt 32 0 in
+      let t0 = clock-monotonic-ns () in
+      let _ = engine-thread-counters-reset () in
+      let sum = hpack-bench-loop enc dec dma wire-buf out-hdrs out-txt 200000 0 in
+      let allocs = engine-thread-alloc-count () in
+      let atomic-rcs = engine-thread-atomic-rc-count () in
+      let t1 = clock-monotonic-ns () in
+      let _ = engine-dma-free dma-u64 4096 in
+      let _ = hpack-encoder-destroy enc in
+      let _ = hpack-decoder-destroy dec in
+      emit-op-metric "hpack_encode_decode" 200000 (saturating-sub t1 t0) allocs atomic-rcs sum
+
+  -- =========================================================================
+  -- 12. qpack_zero_hol: 200,000 steady-state Zero-HOL 5-header encode+decode
+  -- =========================================================================
+
+  #[no-alloc]
+  qpack-bench-loop :: I64 -> I64 -> I64 -> I64 -> I64 -> U32 -> U64 ->{MVar} U64
+  qpack-bench-loop in-pairs src-txt wire-buf out-txt out-pairs rem acc =
+    if eq-u32 rem 0 then acc
+    else
+      let er = qpack-encode-section-zero-hol in-pairs 5 src-txt qpack-huff-auto wire-buf 1024 in
+      if ne-u8 er.qe-err qpack-ok then 0
+      else
+        let dr = qpack-decode-section-zero-hol wire-buf er.qe-written out-txt 1024 out-pairs 16 in
+        let delta = (if eq-u8 dr.qd-err qpack-ok then
+            wrapping-add-u64 (u32-to-u64 dr.qd-header-count) (u32-to-u64 dr.qd-text-written)
+          else 0) in
+        qpack-bench-loop in-pairs src-txt wire-buf out-txt out-pairs (wrapping-sub-u32 rem 1) (wrapping-add-u64 acc delta)
+
+  bench-qpack :: forall r. using (io :: Io r) => Unit ->{IO r, IO, MVar} Int
+  bench-qpack _ =
+    let dma-u64 = engine-dma-alloc 4096 4096 in
+    if eq-u64 dma-u64 0 then 25
+    else
+      let dma = wrapping-u64-to-i64 dma-u64 in
+      let src-txt = dma in
+      let _0 = copy-str-to-dma ":method" src-txt in
+      let _1 = copy-str-to-dma "GET" (wrapping-add-i64 src-txt 32) in
+      let _2 = copy-str-to-dma ":scheme" (wrapping-add-i64 src-txt 64) in
+      let _3 = copy-str-to-dma "https" (wrapping-add-i64 src-txt 96) in
+      let _4 = copy-str-to-dma ":path" (wrapping-add-i64 src-txt 128) in
+      let _5 = copy-str-to-dma "/" (wrapping-add-i64 src-txt 160) in
+      let _6 = copy-str-to-dma ":authority" (wrapping-add-i64 src-txt 192) in
+      let _7 = copy-str-to-dma "api.cinch.internal" (wrapping-add-i64 src-txt 224) in
+      let _8 = copy-str-to-dma "accept" (wrapping-add-i64 src-txt 256) in
+      let _9 = copy-str-to-dma "*/*" (wrapping-add-i64 src-txt 288) in
+      let in-pairs = wrapping-add-i64 dma 512 in
+      let _p0 = qpack-pair-store in-pairs 0 (header-pair-make hdr-method 0 7 32 3) in
+      let _p1 = qpack-pair-store in-pairs 1 (header-pair-make hdr-scheme 64 7 96 5) in
+      let _p2 = qpack-pair-store in-pairs 2 (header-pair-make hdr-path 128 5 160 1) in
+      let _p3 = qpack-pair-store in-pairs 3 (header-pair-make hdr-authority 192 10 224 18) in
+      let _p4 = qpack-pair-store in-pairs 4 (header-pair-make hdr-accept 256 6 288 3) in
+      let wire-buf = wrapping-add-i64 dma 1024 in
+      let out-txt = wrapping-add-i64 dma 2048 in
+      let out-pairs = wrapping-add-i64 dma 3072 in
+      let _ = qpack-bench-loop in-pairs src-txt wire-buf out-txt out-pairs 32 0 in
+      let t0 = clock-monotonic-ns () in
+      let _ = engine-thread-counters-reset () in
+      let sum = qpack-bench-loop in-pairs src-txt wire-buf out-txt out-pairs 200000 0 in
+      let allocs = engine-thread-alloc-count () in
+      let atomic-rcs = engine-thread-atomic-rc-count () in
+      let t1 = clock-monotonic-ns () in
+      let _ = engine-dma-free dma-u64 4096 in
+      emit-op-metric "qpack_zero_hol" 200000 (saturating-sub t1 t0) allocs atomic-rcs sum
+
+  -- =========================================================================
+  -- 13. tls_aes128_gcm_inplace: 20,000 x 16 KiB record seal + open (GB/s)
+  -- =========================================================================
+
+  #[no-alloc]
+  tls-gcm-bench-loop :: TlsAeadKey -> I64 -> U64 -> U32 -> U64 ->{MVar} U64
+  tls-gcm-bench-loop key rec-addr seq rem acc =
+    if eq-u32 rem 0 then acc
+    else
+      let wlen = tls-fast-record-seal-in-place key seq rec-addr 16384 23 in
+      if eq-u32 wlen 0 then 0
+      else
+        let opened = tls-fast-record-open-in-place key seq rec-addr wlen in
+        if eq-u8 opened.rec-ok 0 then 0
+        else
+          let sample = raw-load-u64 (wrapping-add-i64 rec-addr 5) in
+          tls-gcm-bench-loop key rec-addr (wrapping-add-u64 seq 1) (wrapping-sub-u32 rem 1) (wrapping-add-u64 acc sample)
+
+  bench-tls-aes128-gcm :: forall r. using (io :: Io r) => Unit ->{IO r, IO, MVar} Int
+  bench-tls-aes128-gcm _ =
+    let key-bytes = bytes-from-u8s [
+      0x11, 0x22, 0x33, 0x44, 0x55, 0x66, 0x77, 0x88,
+      0x99, 0xaa, 0xbb, 0xcc, 0xdd, 0xee, 0xff, 0x01
+    ] in
+    let iv-bytes = bytes-from-u8s [
+      0xa1, 0xa2, 0xa3, 0xa4, 0xa5, 0xa6, 0xa7, 0xa8,
+      0xa9, 0xaa, 0xab, 0xac
+    ] in
+    let k = tls-aead-key-new TlsAes128GcmSha256 key-bytes iv-bytes in
+    let dma-u64 = engine-dma-alloc 32768 4096 in
+    if not (tls-aead-key-is-valid k) || eq-u64 dma-u64 0 then
+      let _ = tls-aead-key-destroy k in
+      let _ = if ne-u64 dma-u64 0 then engine-dma-free dma-u64 32768 else IoOk in
+      26
+    else
+      let rec-addr = wrapping-u64-to-i64 dma-u64 in
+      let _ = fill-pattern-dma (wrapping-add-i64 rec-addr 5) 0 16384 in
+      let _ = tls-gcm-bench-loop k rec-addr 1 8 0 in
+      let t0 = clock-monotonic-ns () in
+      let _ = engine-thread-counters-reset () in
+      -- 2,000 cycles * (16,384B seal + 16,384B open) = 65,536,000 AEAD bytes.
+      let sum = tls-gcm-bench-loop k rec-addr 100 2000 0 in
+      let allocs = engine-thread-alloc-count () in
+      let atomic-rcs = engine-thread-atomic-rc-count () in
+      let t1 = clock-monotonic-ns () in
+      let _ = engine-dma-free dma-u64 32768 in
+      let _ = tls-aead-key-destroy k in
+      emit-simd-metric "tls_aes128_gcm_inplace" 2000 65536000 (saturating-sub t1 t0) allocs atomic-rcs sum
+
+  -- =========================================================================
+  -- 14. quic_varint_and_1rtt: 50,000 cycles varint + 1-RTT protect/unprotect
+  -- =========================================================================
+
+  #[no-alloc]
+  quic-bench-loop :: QuicCryptoKey -> ConnId -> I64 -> I64 -> U64 -> U32 -> U64 ->{MVar} U64
+  quic-bench-loop qkey dcid pkt-addr vbuf pn rem acc =
+    if eq-u32 rem 0 then acc
+    else
+      -- Varint 1B, 2B, 4B, 8B encode + decode roundtrip
+      let w1 = quic-varint-encode-raw vbuf 0 64 37 in
+      let d1 = quic-varint-decode-raw vbuf 0 w1 in
+      let w2 = quic-varint-encode-raw vbuf 0 64 15293 in
+      let d2 = quic-varint-decode-raw vbuf 0 w2 in
+      let w4 = quic-varint-encode-raw vbuf 0 64 494878333 in
+      let d4 = quic-varint-decode-raw vbuf 0 w4 in
+      let w8 = quic-varint-encode-raw vbuf 0 64 151288809941952652 in
+      let d8 = quic-varint-decode-raw vbuf 0 w8 in
+      -- 1-RTT Short Header + in-place AEAD + Header Protection protect & unprotect (1168B payload)
+      let hdr-len = quic-encode-short-header pkt-addr 2048 dcid 0 0 pn 2 in
+      let wlen = quic-packet-protect-in-place qkey pkt-addr 9 hdr-len 1168 pn in
+      let uhdr = quic-packet-unprotect-in-place qkey pkt-addr wlen 8 (wrapping-sub-u64 pn 1) in
+      let ok-var = if eq-u8 d1.ok 0 then 0 else if eq-u8 d2.ok 0 then 0 else if eq-u8 d4.ok 0 then 0 else if eq-u8 d8.ok 0 then 0 else 1 in
+      let delta = (if eq-u32 ok-var 0 then 0
+        else if eq-u8 uhdr.qph-ok 0 then 0
+        else wrapping-add-u64 uhdr.qph-full-pn (wrapping-add-u64 d1.val (wrapping-add-u64 d2.val (wrapping-add-u64 d4.val d8.val)))) in
+      quic-bench-loop qkey dcid pkt-addr vbuf (wrapping-add-u64 pn 1) (wrapping-sub-u32 rem 1) (wrapping-add-u64 acc delta)
+
+  bench-quic-one-rtt :: forall r. using (io :: Io r) => Unit ->{IO r, IO, MVar} Int
+  bench-quic-one-rtt _ =
+    let key-bytes = bytes-from-u8s [
+      0x31, 0x32, 0x33, 0x34, 0x35, 0x36, 0x37, 0x38,
+      0x39, 0x3a, 0x3b, 0x3c, 0x3d, 0x3e, 0x3f, 0x40
+    ] in
+    let iv-bytes = bytes-from-u8s [
+      0x51, 0x52, 0x53, 0x54, 0x55, 0x56, 0x57, 0x58,
+      0x59, 0x5a, 0x5b, 0x5c
+    ] in
+    let hp-bytes = bytes-from-u8s [
+      0x71, 0x72, 0x73, 0x74, 0x75, 0x76, 0x77, 0x78,
+      0x79, 0x7a, 0x7b, 0x7c, 0x7d, 0x7e, 0x7f, 0x80
+    ] in
+    let qkey = quic-crypto-key-new TlsAes128GcmSha256 key-bytes iv-bytes hp-bytes in
+    let dma-u64 = engine-dma-alloc 4096 4096 in
+    if not (quic-crypto-key-is-valid qkey) || eq-u64 dma-u64 0 then
+      let _ = quic-crypto-key-destroy qkey in
+      let _ = if ne-u64 dma-u64 0 then engine-dma-free dma-u64 4096 else IoOk in
+      27
+    else
+      let pkt-addr = wrapping-u64-to-i64 dma-u64 in
+      let vbuf = wrapping-add-i64 pkt-addr 2048 in
+      let _ = fill-pattern-dma (wrapping-add-i64 pkt-addr 11) 0 1168 in
+      let dcid = conn-id-make 0x0102030405060708 0 0 8 in
+      let _ = quic-bench-loop qkey dcid pkt-addr vbuf 10 16 0 in
+      let t0 = clock-monotonic-ns () in
+      let _ = engine-thread-counters-reset () in
+      -- 10,000 cycles * (1168B protect + 1168B unprotect) = 23,360,000 payload bytes.
+      let sum = quic-bench-loop qkey dcid pkt-addr vbuf 100 10000 0 in
+      let allocs = engine-thread-alloc-count () in
+      let atomic-rcs = engine-thread-atomic-rc-count () in
+      let t1 = clock-monotonic-ns () in
+      let _ = engine-dma-free dma-u64 4096 in
+      let _ = quic-crypto-key-destroy qkey in
+      emit-simd-metric "quic_varint_and_1rtt" 10000 23360000 (saturating-sub t1 t0) allocs atomic-rcs sum
+
+  -- =========================================================================
+  -- 15. resp3_pipeline_parse: 100,000 x 16-cmd RESP3 batch parse + resp encode
+  -- =========================================================================
+
+  stage-resp3-batch :: I64 -> U32 -> U32 ->{MVar} U32
+  stage-resp3-batch rx-base off idx =
+    if ge-u32 idx 8 then off
+    else
+      let g-len = copy-str-to-dma "*2\r\n$3\r\nGET\r\n$12\r\nkey:00000001\r\n" (wrapping-add-i64 rx-base (u32-to-i64 off)) in
+      let off1 = wrapping-add-u32 off g-len in
+      let s-len = copy-str-to-dma "*3\r\n$3\r\nSET\r\n$12\r\nkey:00000001\r\n$16\r\nval:000000000001\r\n" (wrapping-add-i64 rx-base (u32-to-i64 off1)) in
+      stage-resp3-batch rx-base (wrapping-add-u32 off1 s-len) (wrapping-add-u32 idx 1)
+
+  #[no-alloc]
+  resp3-encode-batch-resps :: I64 -> U32 -> U32 -> I64 -> U32 -> I64 ->{MVar} U32
+  resp3-encode-batch-resps cmds-out i count tx-out tx-pos val-buf =
+    if ge-u32 i count then tx-pos
+    else
+      let cv = resp-load-cmd cmds-out i in
+      let next-pos = (if eq-u8 cv.rc-cmd cmd-get then
+          resp-write-bulk-raw tx-out tx-pos 4096 val-buf 16
+        else
+          resp-write-ok tx-out tx-pos 4096) in
+      resp3-encode-batch-resps cmds-out (wrapping-add-u32 i 1) count tx-out next-pos val-buf
+
+  #[no-alloc]
+  resp3-bench-loop :: I64 -> U32 -> I64 -> I64 -> I64 -> I64 -> U32 -> U64 ->{MVar} U64
+  resp3-bench-loop rx-buf rx-len cmds-out args-out tx-out val-buf rem acc =
+    if eq-u32 rem 0 then acc
+    else
+      let br = resp-extract-pipeline-batch rx-buf 0 rx-len 0 cmds-out 16 args-out 64 8 in
+      if ne-u8 br.rb-status resp-ok then 0
+      else
+        let tx-written = resp3-encode-batch-resps cmds-out 0 br.rb-parsed-count tx-out 0 val-buf in
+        let delta = wrapping-add-u64 (u32-to-u64 br.rb-parsed-count) (u32-to-u64 tx-written) in
+        resp3-bench-loop rx-buf rx-len cmds-out args-out tx-out val-buf (wrapping-sub-u32 rem 1) (wrapping-add-u64 acc delta)
+
+  bench-resp3-pipeline :: forall r. using (io :: Io r) => Unit ->{IO r, IO, MVar} Int
+  bench-resp3-pipeline _ =
+    let dma-u64 = engine-dma-alloc 16384 4096 in
+    if eq-u64 dma-u64 0 then 28
+    else
+      let dma = wrapping-u64-to-i64 dma-u64 in
+      let rx-buf = dma in
+      let rx-len = stage-resp3-batch rx-buf 0 0 in
+      let cmds-out = wrapping-add-i64 dma 4096 in
+      let args-out = wrapping-add-i64 dma 5120 in
+      let val-buf = wrapping-add-i64 dma 8192 in
+      let _ = copy-str-to-dma "val:000000000001" val-buf in
+      let tx-out = wrapping-add-i64 dma 12288 in
+      let _ = resp3-bench-loop rx-buf rx-len cmds-out args-out tx-out val-buf 32 0 in
+      let t0 = clock-monotonic-ns () in
+      let _ = engine-thread-counters-reset () in
+      -- 100,000 batches * 16 commands = 1,600,000 RESP3 commands parsed + responses encoded.
+      let sum = resp3-bench-loop rx-buf rx-len cmds-out args-out tx-out val-buf 100000 0 in
+      let allocs = engine-thread-alloc-count () in
+      let atomic-rcs = engine-thread-atomic-rc-count () in
+      let t1 = clock-monotonic-ns () in
+      -- Wire bytes per batch: rx-len (712B) + tx-len (8 * 23B + 8 * 5B = 224B) = 936B.
+      let batch-bytes = u32-to-nat rx-len + 224 in
+      let total-bytes = 100000 * batch-bytes in
+      let _ = engine-dma-free dma-u64 16384 in
+      emit-simd-metric "resp3_pipeline_parse" 1600000 total-bytes (saturating-sub t1 t0) allocs atomic-rcs sum
+
+  -- =========================================================================
+  -- 16. lsm_blocked_bloom_probe: 2,000,000 512-bit cache-line Bloom probes
+  -- =========================================================================
+
+  #[no-alloc]
+  bloom-fill-loop :: BlockedBloom -> U32 -> U32 ->{MVar} Unit
+  bloom-fill-loop bf i count =
+    if ge-u32 i count then ()
+    else
+      let h = wyhash-u64 (u32-to-u64 i) 0x424C4F4F4D353132 in
+      let _ = bloom-add-hash bf h in
+      bloom-fill-loop bf (wrapping-add-u32 i 1) count
+
+  #[no-alloc]
+  bloom-probe-loop :: BlockedBloom -> U32 -> U64 ->{MVar} U64
+  bloom-probe-loop bf rem acc =
+    if eq-u32 rem 0 then acc
+    else
+      let key = (if eq-u32 (bit-and-u32 rem 1) 0 then
+          (u32-to-u64 (bit-and-u32 rem 65535) :: U64)
+        else
+          (wrapping-add-u64 1000000 (u32-to-u64 rem) :: U64)) in
+      let h = wyhash-u64 key 0x424C4F4F4D353132 in
+      let delta = if bloom-may-contain-hash bf h then (1 :: U64) else 0 in
+      bloom-probe-loop bf (wrapping-sub-u32 rem 1) (wrapping-add-u64 acc delta)
+
+  bench-lsm-bloom :: forall r. using (io :: Io r) => Unit ->{IO r, IO, MVar} Int
+  bench-lsm-bloom _ =
+    let bf = bloom-create 100000 10 in
+    if not (bloom-is-valid bf) then 29
+    else
+      let _ = bloom-fill-loop bf 0 100000 in
+      let _ = bloom-probe-loop bf 128 0 in
+      let t0 = clock-monotonic-ns () in
+      let _ = engine-thread-counters-reset () in
+      let sum = bloom-probe-loop bf 2000000 0 in
+      let allocs = engine-thread-alloc-count () in
+      let atomic-rcs = engine-thread-atomic-rc-count () in
+      let t1 = clock-monotonic-ns () in
+      let _ = bloom-destroy bf in
+      emit-op-metric "lsm_blocked_bloom_probe" 2000000 (saturating-sub t1 t0) allocs atomic-rcs sum
+
+  -- =========================================================================
+  -- 17. maglev_lookup: 2,000,000 O(1) consistent-hash lookups (M=65537)
+  -- =========================================================================
+
+  #[no-alloc]
+  maglev-setup-backends :: MaglevTable -> U32 -> U32 ->{MVar} Unit
+  maglev-setup-backends tbl i count =
+    if ge-u32 i count then ()
+    else
+      let key = wrapping-mul-u64 (wrapping-add-u64 (u32-to-u64 i) 1) 0x9E3779B97F4A7C15 in
+      let _ = maglev-set-backend tbl (wrapping-u32-to-u16 i) key 1 (eq-u32 0 0) in
+      maglev-setup-backends tbl (wrapping-add-u32 i 1) count
+
+  #[no-alloc]
+  maglev-bench-loop :: MaglevTable -> U32 -> U64 -> U64 ->{MVar} U64
+  maglev-bench-loop tbl rem h acc =
+    if eq-u32 rem 0 then acc
+    else
+      let backend = maglev-lookup tbl h in
+      let next-h = wrapping-add-u64 h 0x9E3779B97F4A7C15 in
+      maglev-bench-loop tbl (wrapping-sub-u32 rem 1) next-h (wrapping-add-u64 acc (u16-to-u64 backend))
+
+  bench-maglev :: forall r. using (io :: Io r) => Unit ->{IO r, IO, MVar} Int
+  bench-maglev _ =
+    let tbl = maglev-table-new maglev-default-size 64 in
+    if not (maglev-table-valid tbl) then 30
+    else
+      let _ = maglev-setup-backends tbl 0 64 in
+      let filled = maglev-rebuild tbl in
+      if ne-u32 filled maglev-default-size then
+        let _ = maglev-table-destroy tbl in
+        31
+      else
+        let _ = maglev-bench-loop tbl 128 0x123456789ABCDEF0 0 in
+        let t0 = clock-monotonic-ns () in
+        let _ = engine-thread-counters-reset () in
+        let sum = maglev-bench-loop tbl 2000000 0x123456789ABCDEF0 0 in
+        let allocs = engine-thread-alloc-count () in
+        let atomic-rcs = engine-thread-atomic-rc-count () in
+        let t1 = clock-monotonic-ns () in
+        let _ = maglev-table-destroy tbl in
+        emit-op-metric "maglev_lookup" 2000000 (saturating-sub t1 t0) allocs atomic-rcs sum
+
+  -- =========================================================================
+  -- 18. wal_crc32c_frame: 125,000 x 4 KiB hash-chained CRC32C record frames
+  -- =========================================================================
+
+  #[no-alloc]
+  wal-frame-bench-loop :: I64 -> I64 -> U64 -> U32 -> U32 -> U64 ->{MVar} U64
+  wal-frame-bench-loop dst-addr payload-addr lsn prev-crc rem acc =
+    if eq-u32 rem 0 then acc
+    else
+      let crc = wal-write-record-raw dst-addr wal-flag-data lsn prev-crc 1 payload-addr 4064 in
+      wal-frame-bench-loop dst-addr payload-addr (wrapping-add-u64 lsn 1) crc (wrapping-sub-u32 rem 1) (wrapping-add-u64 acc (u32-to-u64 crc))
+
+  bench-wal-frame :: forall r. using (io :: Io r) => Unit ->{IO r, IO, MVar} Int
+  bench-wal-frame _ =
+    let dma-u64 = engine-dma-alloc 8192 4096 in
+    if eq-u64 dma-u64 0 then 32
+    else
+      let payload-addr = wrapping-u64-to-i64 dma-u64 in
+      let dst-addr = wrapping-add-i64 payload-addr 4096 in
+      let _ = fill-pattern-dma payload-addr 0 4064 in
+      let _ = wal-frame-bench-loop dst-addr payload-addr 1 wal-initial-chain-seed 32 0 in
+      let t0 = clock-monotonic-ns () in
+      let _ = engine-thread-counters-reset () in
+      -- 125,000 * 4096B (32B header + 4064B payload) = 512,000,000 bytes.
+      let sum = wal-frame-bench-loop dst-addr payload-addr 100 wal-initial-chain-seed 125000 0 in
+      let allocs = engine-thread-alloc-count () in
+      let atomic-rcs = engine-thread-atomic-rc-count () in
+      let t1 = clock-monotonic-ns () in
+      let _ = engine-dma-free dma-u64 8192 in
+      emit-simd-metric "wal_crc32c_frame" 125000 512000000 (saturating-sub t1 t0) allocs atomic-rcs sum
+
+  -- =========================================================================
+  -- 19. vsr_header_codec: 1,000,000 x 64B header + CRC32C encode/validate
+  -- =========================================================================
+
+  #[no-alloc]
+  vsr-codec-bench-loop :: I64 -> U64 -> U32 -> U64 ->{MVar} U64
+  vsr-codec-bench-loop msg-buf op rem acc =
+    if eq-u32 rem 0 then acc
+    else
+      let hdr = vsr-header-make vsr-kind-prepare 1 0 1 op (wrapping-sub-u64 op 1) 1 0 0xDEADBEEF12345678 in
+      let wlen = vsr-encode-msg-raw msg-buf 4096 hdr 0 0 in
+      let st = vsr-validate-msg-raw msg-buf wlen in
+      let delta = if eq-u32 st vsr-decode-ok then u32-to-u64 (raw-load-u32 (wrapping-add-i64 msg-buf 52)) else 0 in
+      vsr-codec-bench-loop msg-buf (wrapping-add-u64 op 1) (wrapping-sub-u32 rem 1) (wrapping-add-u64 acc delta)
+
+  bench-vsr-codec :: forall r. using (io :: Io r) => Unit ->{IO r, IO, MVar} Int
+  bench-vsr-codec _ =
+    let dma-u64 = engine-dma-alloc 4096 4096 in
+    if eq-u64 dma-u64 0 then 33
+    else
+      let msg-buf = wrapping-u64-to-i64 dma-u64 in
+      let _ = vsr-codec-bench-loop msg-buf 10 64 0 in
+      let t0 = clock-monotonic-ns () in
+      let _ = engine-thread-counters-reset () in
+      let sum = vsr-codec-bench-loop msg-buf 100 1000000 0 in
+      let allocs = engine-thread-alloc-count () in
+      let atomic-rcs = engine-thread-atomic-rc-count () in
+      let t1 = clock-monotonic-ns () in
+      let _ = engine-dma-free dma-u64 4096 in
+      emit-op-metric "vsr_header_codec" 1000000 (saturating-sub t1 t0) allocs atomic-rcs sum
+
+  -- =========================================================================
   -- Main entry
   -- =========================================================================
 
@@ -384,7 +988,18 @@ module Main where
     let r4 = bench-spsc-batch () in
     let r5 = bench-timer-wheel () in
     let r6 = bench-simd-all () in
-    r1 + r2 + r3 + r4 + r5 + r6
+    let r7 = bench-http-router () in
+    let r8 = bench-http1-parser () in
+    let r9 = bench-hpack () in
+    let r10 = bench-qpack () in
+    let r11 = bench-tls-aes128-gcm () in
+    let r12 = bench-quic-one-rtt () in
+    let r13 = bench-resp3-pipeline () in
+    let r14 = bench-lsm-bloom () in
+    let r15 = bench-maglev () in
+    let r16 = bench-wal-frame () in
+    let r17 = bench-vsr-codec () in
+    r1 + r2 + r3 + r4 + r5 + r6 + r7 + r8 + r9 + r10 + r11 + r12 + r13 + r14 + r15 + r16 + r17
 
   main :: Unit ->{IO r, IO, MVar} Int
   main _ = with (io = newIO ()) in run-all ()

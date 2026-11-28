@@ -1,6 +1,6 @@
-# Cinch Engine Benchmark & Formal-Gate Harness (Waves 1–7)
+# Cinch Engine Benchmark, LLVM IR Audit & Formal-Gate Harness (Waves 1–7)
 
-Reproducible microbenchmark suite, Linux hardware-counter capture, external HTTP/KV load-generator driver, baseline regression checker, and unified formal-verification gate sweep for the Cinch high-performance engine (`Engine.*`, `Net.*`, `Store.*`, `Stream.*`, `Consensus.*`).
+Reproducible Wave 1–6 microbenchmark suite, automated LLVM IR hot-loop audit (`audit_llvm_ir.py`), Linux hardware-counter capture, external HTTP/KV load-generator driver, baseline regression checker, world-record performance report (`world_record_report.md`), and unified formal-verification gate sweep for the Cinch high-performance engine (`Engine.*`, `Net.*`, `Store.*`, `Stream.*`, `Consensus.*`).
 
 ## 1. Prerequisites
 
@@ -13,9 +13,9 @@ cargo build --release --manifest-path seed/runtime/Cargo.toml
 
 (Or pass `--compiler build/bootstrap/stage3/cinch` once the Stage 3 self-hosted compiler is built.)
 
-## 2. Running Wave 1 Microbenchmarks
+## 2. Running Wave 1–6 Microbenchmarks
 
-`benchmarks/engine/microbench.cinch` is a pure Cinch executable that times each Wave 1 primitive using `Effect.Clock.clock-monotonic-ns` and enforces `engine-thread-alloc-count () == 0` and `engine-thread-atomic-rc-count () == 0` on every single hot loop:
+`benchmarks/engine/microbench.cinch` is a pure Cinch executable that times all 19 Wave 1–6 primitives and protocol/storage/consensus hot paths using `Effect.Clock.clock-monotonic-ns` and enforces `engine-thread-alloc-count () == 0` and `engine-thread-atomic-rc-count () == 0` on every single hot loop:
 
 | Metric | Module | Workload | Invariant |
 | --- | --- | --- | --- |
@@ -27,6 +27,17 @@ cargo build --release --manifest-path seed/runtime/Cargo.toml
 | `simd_scan_crlf` | `Engine.Simd.Scan` | 250,000 × 4 KiB (~1.024 GB) DMA CRLF scan | `allocs == 0`, `atomic_rc == 0` |
 | `simd_crc32c_4k` | `Engine.Simd.Crc32c` | 250,000 × 4 KiB (~1.024 GB) HW Castagnoli CRC32C | `allocs == 0`, `atomic_rc == 0` |
 | `simd_ws_mask_4k` | `Engine.Simd.Mask` | 250,000 × 4 KiB (~1.024 GB) 128-bit SIMD WS XOR | `allocs == 0`, `atomic_rc == 0` |
+| `http_router_lookup` | `Net.Http.Router` | 500,000 static + `:param` radix trie lookups | `allocs == 0`, `atomic_rc == 0` |
+| `http1_parse_request` | `Net.Http.V1.Parser` | 500,000 SIMD RFC 9112 request-line + 6-header parses | `allocs == 0`, `atomic_rc == 0` |
+| `hpack_encode_decode` | `Net.Http.Hpack.Codec` | 200,000 steady-state 5-header encode + decode cycles | `allocs == 0`, `atomic_rc == 0` |
+| `qpack_zero_hol` | `Net.Http.Qpack.Codec` | 200,000 Zero-HOL 5-header encode + decode cycles | `allocs == 0`, `atomic_rc == 0` |
+| `tls_aes128_gcm_inplace` | `Net.Tls.Fast` | 2,000 × 16 KiB in-place AES-128-GCM seal + open | `allocs == 0`, `atomic_rc == 0` |
+| `quic_varint_and_1rtt` | `Net.Quic.Varint` + `Packet` | 10,000 varint + 1-RTT packet protect + unprotect | `allocs == 0`, `atomic_rc == 0` |
+| `resp3_pipeline_parse` | `Store.Kv.Resp` | 100,000 × 16-cmd RESP3 batch parse + resp encode | `allocs == 0`, `atomic_rc == 0` |
+| `lsm_blocked_bloom_probe` | `Store.Lsm.Bloom` | 2,000,000 512-bit cache-line Bloom probes | `allocs == 0`, `atomic_rc == 0` |
+| `maglev_lookup` | `Net.Http.Proxy.Maglev` | 2,000,000 O(1) consistent-hash lookups (`M=65537`) | `allocs == 0`, `atomic_rc == 0` |
+| `wal_crc32c_frame` | `Store.Wal.Format` | 125,000 × 4 KiB hash-chained CRC32C record frames | `allocs == 0`, `atomic_rc == 0` |
+| `vsr_header_codec` | `Consensus.Vsr.Protocol` | 1,000,000 64B header + CRC32C encode/validate cycles | `allocs == 0`, `atomic_rc == 0` |
 
 Run the suite and save a structured JSON report:
 
@@ -45,6 +56,16 @@ To refresh `baselines.json` after intentional performance improvements (refuses 
 ```bash
 python3 benchmarks/engine/compare_baseline.py build/engine-bench-report.json --update-baseline
 ```
+
+### Automated LLVM IR Hot-Loop Audit
+
+Verify that `cinch emit-ir` emits **0** `cinch_alloc*` calls, **0** atomic RC ops (`cmpxchg`/`atomicrmw`/`cinch_*_mt`), and **0** indirect `cinch_apply` dispatches across all 120 hot inner functions in 15 engine/protocol/storage/consensus modules, alongside native SIMD (`tbl`/`pshufb`, vector ops) and hardware `crc32c*` instructions:
+
+```bash
+python3 benchmarks/engine/audit_llvm_ir.py --out build/engine-ir-audit.json
+```
+
+See [world_record_report.md](world_record_report.md) for the complete measured Apple M5 Max performance report and IR audit breakdown.
 
 ### Linux Hardware Counters (`perf stat`)
 

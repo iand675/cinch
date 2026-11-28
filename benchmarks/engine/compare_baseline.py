@@ -24,12 +24,31 @@ def load_json(path: Path) -> dict[str, Any]:
     return json.loads(path.read_text(encoding="utf-8"))
 
 
+WAVE1_METRICS = {
+    "slab_alloc_free",
+    "bump_arena_alloc_reset",
+    "dma_pool_acquire_release",
+    "spsc_ring_batch_push_pop",
+    "timer_wheel_sched_cancel",
+    "simd_scan_crlf",
+    "simd_crc32c_4k",
+    "simd_ws_mask_4k",
+}
+
+
+def load_baseline_metrics(baseline: dict[str, Any]) -> dict[str, dict[str, Any]]:
+    merged: dict[str, dict[str, Any]] = {}
+    merged.update(baseline.get("wave1_microbenchmarks", {}))
+    merged.update(baseline.get("wave2_6_microbenchmarks", {}))
+    return merged
+
+
 def compare_reports(
     current: dict[str, Any],
     baseline: dict[str, Any],
     default_threshold_pct: float,
 ) -> dict[str, Any]:
-    base_metrics: dict[str, dict[str, Any]] = baseline.get("wave1_microbenchmarks", {})
+    base_metrics = load_baseline_metrics(baseline)
     cur_list: list[dict[str, Any]] = current.get("microbenchmarks", {}).get("metrics", [])
     cur_by_name = {m["metric"]: m for m in cur_list}
 
@@ -133,11 +152,16 @@ def compare_reports(
 
 def update_baseline_from_report(baseline: dict[str, Any], current: dict[str, Any], threshold_pct: float) -> dict[str, Any]:
     updated = dict(baseline)
+    updated["description"] = (
+        "Reference industry targets and live measured Wave 1-6 host baselines for the Cinch Engine."
+    )
     updated["host"] = current.get("host", updated.get("host", {}))
+    prev_all = load_baseline_metrics(baseline)
     wave1: dict[str, Any] = {}
+    wave2_6: dict[str, Any] = {}
     for m in current.get("microbenchmarks", {}).get("metrics", []):
         name = m["metric"]
-        prev = baseline.get("wave1_microbenchmarks", {}).get(name, {})
+        prev = prev_all.get(name, {})
         entry: dict[str, Any] = {
             "ops": m["ops"],
             "elapsed_ns": m["elapsed_ns"],
@@ -151,8 +175,12 @@ def update_baseline_from_report(baseline: dict[str, Any], current: dict[str, Any
             entry["bytes"] = m["bytes"]
         if "gb_per_sec" in m:
             entry["gb_per_sec"] = m["gb_per_sec"]
-        wave1[name] = entry
+        if name in WAVE1_METRICS:
+            wave1[name] = entry
+        else:
+            wave2_6[name] = entry
     updated["wave1_microbenchmarks"] = wave1
+    updated["wave2_6_microbenchmarks"] = wave2_6
     return updated
 
 
@@ -211,7 +239,7 @@ def main(argv: list[str] | None = None) -> int:
             return 1
         updated = update_baseline_from_report(baseline, current, args.threshold)
         args.baseline.write_text(json.dumps(updated, indent=2) + "\n", encoding="utf-8")
-        print(f"Updated Wave 1 baselines in {args.baseline}")
+        print(f"Updated Wave 1-6 baselines in {args.baseline}")
         baseline = updated
 
     result = compare_reports(current, baseline, args.threshold)

@@ -1,16 +1,16 @@
 {
   "schema_version": 1,
-  "description": "Reference industry targets (Waves 2-7) and live measured Wave 1 host baselines for the Cinch Engine.",
+  "description": "Reference industry targets and live measured Wave 1-6 host baselines for the Cinch Engine.",
   "host": {
-    "timestamp_utc": "2026-11-28T14:17:57.858112+00:00",
+    "timestamp_utc": "2026-11-28T19:13:00.203764+00:00",
     "os": "macOS 27.2.1 (arm64)",
     "arch": "arm64",
     "cpu": "Apple M5 Max",
     "cpu_cores": 18,
     "ram_gb": 128,
-    "compiler": "/Users/ian/Code/personal/dasl-w2-bench-harness/seed/target/release/cinch",
+    "compiler": "/Users/ian/Code/personal/dasl-w7-perf-tuning/seed/target/release/cinch",
     "opt_level": 3,
-    "revision": "qolxpzqxlozylplknyxwmspulskokvlx 60c89211f9ff5a61a3e91da0aae2d2b84e446a56"
+    "revision": "xypqonowwzyylqpqtwttnttyysnpkqlw c581ef9ebb9cd6e3fe5abcc37152f6326703ae7a"
   },
   "reference_targets": {
     "http1_plaintext": {
@@ -109,81 +109,192 @@
   "wave1_microbenchmarks": {
     "slab_alloc_free": {
       "ops": 500000,
-      "elapsed_ns": 1462208,
-      "ns_per_op": 2.924,
-      "ops_per_sec": 341948614.7,
+      "elapsed_ns": 1565667,
+      "ns_per_op": 3.131,
+      "ops_per_sec": 319352710.38,
       "allocs": 0,
       "atomic_rc": 0,
       "max_regression_pct": 20.0
     },
     "bump_arena_alloc_reset": {
       "ops": 500000,
-      "elapsed_ns": 513000,
-      "ns_per_op": 1.026,
-      "ops_per_sec": 974658869.4,
+      "elapsed_ns": 560917,
+      "ns_per_op": 1.122,
+      "ops_per_sec": 891397479.48,
       "allocs": 0,
       "atomic_rc": 0,
       "max_regression_pct": 20.0
     },
     "dma_pool_acquire_release": {
       "ops": 500000,
-      "elapsed_ns": 563416,
-      "ns_per_op": 1.127,
-      "ops_per_sec": 887443736.07,
+      "elapsed_ns": 657500,
+      "ns_per_op": 1.315,
+      "ops_per_sec": 760456273.76,
       "allocs": 0,
       "atomic_rc": 0,
       "max_regression_pct": 20.0
     },
     "spsc_ring_batch_push_pop": {
       "ops": 1000000,
-      "elapsed_ns": 2056500,
-      "ns_per_op": 2.057,
-      "ops_per_sec": 486263068.32,
+      "elapsed_ns": 2100333,
+      "ns_per_op": 2.1,
+      "ops_per_sec": 476114977.96,
       "allocs": 0,
       "atomic_rc": 0,
       "max_regression_pct": 20.0
     },
     "timer_wheel_sched_cancel": {
       "ops": 500000,
-      "elapsed_ns": 1705125,
-      "ns_per_op": 3.41,
-      "ops_per_sec": 293233633.9,
+      "elapsed_ns": 1822333,
+      "ns_per_op": 3.645,
+      "ops_per_sec": 274373564.0,
       "allocs": 0,
       "atomic_rc": 0,
       "max_regression_pct": 20.0
     },
     "simd_scan_crlf": {
       "ops": 250000,
-      "elapsed_ns": 19765875,
-      "ns_per_op": 79.064,
-      "ops_per_sec": 12648061.37,
+      "elapsed_ns": 21422250,
+      "ns_per_op": 85.689,
+      "ops_per_sec": 11670109.35,
       "allocs": 0,
       "atomic_rc": 0,
       "max_regression_pct": 20.0,
       "bytes": 1024000000,
-      "gb_per_sec": 51.806
+      "gb_per_sec": 47.801
     },
     "simd_crc32c_4k": {
       "ops": 250000,
-      "elapsed_ns": 89588542,
-      "ns_per_op": 358.354,
-      "ops_per_sec": 2790535.42,
+      "elapsed_ns": 90421000,
+      "ns_per_op": 361.684,
+      "ops_per_sec": 2764844.45,
       "allocs": 0,
       "atomic_rc": 0,
       "max_regression_pct": 20.0,
       "bytes": 1024000000,
-      "gb_per_sec": 11.43
+      "gb_per_sec": 11.325
     },
     "simd_ws_mask_4k": {
       "ops": 250000,
-      "elapsed_ns": 14336000,
-      "ns_per_op": 57.344,
-      "ops_per_sec": 17438616.07,
+      "elapsed_ns": 16616625,
+      "ns_per_op": 66.466,
+      "ops_per_sec": 15045173.13,
       "allocs": 0,
       "atomic_rc": 0,
       "max_regression_pct": 20.0,
       "bytes": 1024000000,
-      "gb_per_sec": 71.429
+      "gb_per_sec": 61.625
+    }
+  },
+  "wave2_6_microbenchmarks": {
+    "http_router_lookup": {
+      "ops": 500000,
+      "elapsed_ns": 12095417,
+      "ns_per_op": 24.191,
+      "ops_per_sec": 41337971.23,
+      "allocs": 0,
+      "atomic_rc": 0,
+      "max_regression_pct": 20.0
+    },
+    "http1_parse_request": {
+      "ops": 500000,
+      "elapsed_ns": 59511917,
+      "ns_per_op": 119.024,
+      "ops_per_sec": 8401678.61,
+      "allocs": 0,
+      "atomic_rc": 0,
+      "max_regression_pct": 20.0,
+      "bytes": 110500000,
+      "gb_per_sec": 1.857
+    },
+    "hpack_encode_decode": {
+      "ops": 200000,
+      "elapsed_ns": 21978750,
+      "ns_per_op": 109.894,
+      "ops_per_sec": 9099698.57,
+      "allocs": 0,
+      "atomic_rc": 0,
+      "max_regression_pct": 20.0
+    },
+    "qpack_zero_hol": {
+      "ops": 200000,
+      "elapsed_ns": 33648917,
+      "ns_per_op": 168.245,
+      "ops_per_sec": 5943727.7,
+      "allocs": 0,
+      "atomic_rc": 0,
+      "max_regression_pct": 20.0
+    },
+    "tls_aes128_gcm_inplace": {
+      "ops": 2000,
+      "elapsed_ns": 1283469125,
+      "ns_per_op": 641734.562,
+      "ops_per_sec": 1558.28,
+      "allocs": 0,
+      "atomic_rc": 0,
+      "max_regression_pct": 20.0,
+      "bytes": 65536000,
+      "gb_per_sec": 0.051
+    },
+    "quic_varint_and_1rtt": {
+      "ops": 10000,
+      "elapsed_ns": 468556542,
+      "ns_per_op": 46855.654,
+      "ops_per_sec": 21342.14,
+      "allocs": 0,
+      "atomic_rc": 0,
+      "max_regression_pct": 20.0,
+      "bytes": 23360000,
+      "gb_per_sec": 0.05
+    },
+    "resp3_pipeline_parse": {
+      "ops": 1600000,
+      "elapsed_ns": 47644042,
+      "ns_per_op": 29.778,
+      "ops_per_sec": 33582373.22,
+      "allocs": 0,
+      "atomic_rc": 0,
+      "max_regression_pct": 20.0,
+      "bytes": 92000000,
+      "gb_per_sec": 1.931
+    },
+    "lsm_blocked_bloom_probe": {
+      "ops": 2000000,
+      "elapsed_ns": 15879125,
+      "ns_per_op": 7.94,
+      "ops_per_sec": 125951524.41,
+      "allocs": 0,
+      "atomic_rc": 0,
+      "max_regression_pct": 20.0
+    },
+    "maglev_lookup": {
+      "ops": 2000000,
+      "elapsed_ns": 1521959,
+      "ns_per_op": 0.761,
+      "ops_per_sec": 1314095846.21,
+      "allocs": 0,
+      "atomic_rc": 0,
+      "max_regression_pct": 20.0
+    },
+    "wal_crc32c_frame": {
+      "ops": 125000,
+      "elapsed_ns": 63877584,
+      "ns_per_op": 511.021,
+      "ops_per_sec": 1956868.0,
+      "allocs": 0,
+      "atomic_rc": 0,
+      "max_regression_pct": 20.0,
+      "bytes": 512000000,
+      "gb_per_sec": 8.015
+    },
+    "vsr_header_codec": {
+      "ops": 1000000,
+      "elapsed_ns": 5501917,
+      "ns_per_op": 5.502,
+      "ops_per_sec": 181754832.0,
+      "allocs": 0,
+      "atomic_rc": 0,
+      "max_regression_pct": 20.0
     }
   }
 }
