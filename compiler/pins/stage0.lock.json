@@ -1,11 +1,11 @@
 {
-  "commit": "6458ae1b8c4d135ca0572f88f61c9eab430093cf",
+  "commit": "1ebfbbffd37d494a6ef949bbe3a68610052adfcb",
   "description": "ABI 10 seed with Wave 0A (model fair_each, prim_verify BvShuffle16/BvCrc32c, pinned OS workers, DMA mmap, #[alloc(bounded)]/#[fip]).",
   "patch": "compiler/seed/stage0.patch",
   "patch_sha256": "e6d92d662b708b720d4b30109f1bda620ec140f45f00928bd67aaa1e6054daf8",
-  "revision": "6458ae1b8c4d135ca0572f88f61c9eab430093cf",
+  "revision": "1ebfbbffd37d494a6ef949bbe3a68610052adfcb",
   "runtime_abi": 10,
   "schema": 1,
-  "source_hash": "82724069b3d906f604b74b1e1b1d7f73a339c2230d3bb571f48416674cc4bdc7",
-  "source_sha256": "82724069b3d906f604b74b1e1b1d7f73a339c2230d3bb571f48416674cc4bdc7"
+  "source_hash": "756fb3fef1a8d79fc7d1634186d04f89ba519f495300c6cb662f372b08049177",
+  "source_sha256": "756fb3fef1a8d79fc7d1634186d04f89ba519f495300c6cb662f372b08049177"
 }
