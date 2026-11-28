@@ -784,15 +784,28 @@ module Net.Http.V1.Parser where
         (both (eq-ci4 base off 49 48 48 45) (eq-ci4 base (wrapping-add-u32 off 4) 99 111 110 116))
         (eq-ci4 base (wrapping-add-u32 off 8) 105 110 117 101)
 
-  -- | Verify `Host` value contains no internal whitespace (rejects `Host: a b`).
+  -- | Verify `Host` value contains only legal RFC 9110 §7.2 / RFC 3986 §3.2.2
+  -- `uri-host [ ":" port ]` ASCII characters (rejects whitespace, CTLs,
+  -- `obs-text >= 0x80` per HTTP Garden #46, and authority/path delimiters
+  -- `/`, `?`, `#`, `@`, `\`, `"`, `<`, `>`, `{`, `}`, `|`, `^`, `` ` ``).
+  #[inline(always)]
   #[no-alloc]
-  host-val-has-no-ws :: I64 -> U32 -> U32 ->{MVar} Bool
-  host-val-has-no-ws base pos end =
+  is-host-char :: U8 -> Bool
+  is-host-char ch =
+    if either (le-u8 ch 32) (ge-u8 ch 127) then b-false
+    else if either (eq-u8 ch 47) (either (eq-u8 ch 63) (either (eq-u8 ch 35) (eq-u8 ch 64))) then b-false -- / ? # @
+    else if either (eq-u8 ch 92) (either (eq-u8 ch 34) (either (eq-u8 ch 60) (eq-u8 ch 62))) then b-false -- \ " < >
+    else if either (eq-u8 ch 123) (either (eq-u8 ch 125) (either (eq-u8 ch 124) (either (eq-u8 ch 94) (eq-u8 ch 96)))) then b-false -- { } | ^ `
+    else b-true
+
+  #[no-alloc]
+  host-val-is-valid :: I64 -> U32 -> U32 ->{MVar} Bool
+  host-val-is-valid base pos end =
     if ge-u32 pos end then b-true
     else
       let ch = load-u8-at base pos in
-      if is-ows ch then b-false
-      else host-val-has-no-ws base (wrapping-add-u32 pos 1) end
+      if is-host-char ch then host-val-is-valid base (wrapping-add-u32 pos 1) end
+      else b-false
 
   -- =========================================================================
   -- 5. Header Block Loop (#[no-alloc])
@@ -915,7 +928,7 @@ module Net.Http.V1.Parser where
                             acc.hsa-host-count next-cnt 0 0 acc.hsa-cl-val next-mask)
                     else if eq-u8 known hdr-host then
                       if ge-u16 acc.hsa-host-count 1 then hsa-err h1-err-duplicate-host
-                      else if not-b (host-val-has-no-ws base val-start val-end) then hsa-err h1-err-bad-header-value
+                      else if not-b (host-val-is-valid base val-start val-end) then hsa-err h1-err-bad-header-value
                       else
                         parse-headers-loop base next-pos end hdrs-out (HeaderScanAcc
                           h1-ok acc.hsa-te-state acc.hsa-conn-flags acc.hsa-extra-flags
@@ -1053,6 +1066,7 @@ module Net.Http.V1.Parser where
                       let has-cl = ne-u8 (bit-and-u8 hres.hsa-extra-flags 1) 0 in
                       let has-te = ne-u8 hres.hsa-te-state 0 in
                       if both has-cl has-te then request-view-err h1-err-smuggling-te-cl
+                      else if both has-te (eq-u8 ver-code version-code-http10) then request-view-err h1-err-bad-te
                       else if both has-te (ne-u8 hres.hsa-te-state 2) then request-view-err h1-err-bad-te
                       else if both (eq-u8 ver-code version-code-http11) (eq-u16 hres.hsa-host-count 0) then
                         request-view-err h1-err-missing-host
@@ -1135,6 +1149,90 @@ module Net.Http.V1.Parser where
       ChunkSizeResult h1-ok (wrapping-sub-u32 (wrapping-add-u32 cr-pos 2) start) acc
     else chunk-size-result-err h1-err-bare-cr
 
+  -- | Scan RFC 9110 §5.6.4 `quoted-string` starting immediately after the opening `"`.
+  -- Returns next byte offset after closing `"`, or `-1` (need more), `-2` (bare LF), `-3` (bad syntax).
+  #[no-alloc]
+  scan-chunk-ext-quoted :: I64 -> U32 -> U32 ->{MVar} I32
+  scan-chunk-ext-quoted base pos end =
+    if ge-u32 pos end then -1
+    else
+      let ch = load-u8-at base pos in
+      if eq-u8 ch 34 then wrapping-u32-to-i32 (wrapping-add-u32 pos 1) -- closing '"'
+      else if eq-u8 ch 92 then -- backslash quoted-pair
+        let next = wrapping-add-u32 pos 1 in
+        if ge-u32 next end then -1
+        else
+          let esc = load-u8-at base next in
+          if eq-u8 esc 10 then -2
+          else if either (eq-u8 esc 127) (both (lt-u8 esc 32) (ne-u8 esc 9)) then -3
+          else scan-chunk-ext-quoted base (wrapping-add-u32 pos 2) end
+      else if eq-u8 ch 10 then -2
+      else if either (eq-u8 ch 127) (both (lt-u8 ch 32) (ne-u8 ch 9)) then -3
+      else scan-chunk-ext-quoted base (wrapping-add-u32 pos 1) end
+
+  -- | Strict RFC 9112 §7.1.1 chunk-ext validator:
+  --   `*( BWS ";" BWS token [ BWS "=" BWS ( token / quoted-string ) ] ) CRLF`
+  -- Rejects bare `;`, non-tchar names, illegal CTLs/NUL/DEL, bare CR/LF, and
+  -- unterminated quoted strings. Outlined cleanly at top level so `parse-chunk-hex`
+  -- stays flat and zero-alloc.
+  #[no-alloc]
+  parse-chunk-ext-loop :: I64 -> U32 -> U32 -> U32 -> U64 ->{MVar} ChunkSizeResult
+  parse-chunk-ext-loop base start pos end acc =
+    let p = skip-ows-fwd base pos end in
+    if ge-u32 p end then chunk-size-result-err h1-need-more
+    else
+      let ch = load-u8-at base p in
+      if eq-u8 ch 13 then finish-chunk-size-crlf base start p end acc
+      else if eq-u8 ch 10 then chunk-size-result-err h1-err-bare-lf
+      else if ne-u8 ch 59 then chunk-size-result-err h1-err-bad-chunk-size
+      else
+        let name-start = skip-ows-fwd base (wrapping-add-u32 p 1) end in
+        if ge-u32 name-start end then chunk-size-result-err h1-need-more
+        else
+          let name-end = dma-scan-http-token base name-start end in
+          if ge-u32 name-end end then chunk-size-result-err h1-need-more
+          else if eq-u32 name-end name-start then
+            let nc = load-u8-at base name-start in
+            if eq-u8 nc 10 then chunk-size-result-err h1-err-bare-lf
+            else chunk-size-result-err h1-err-bad-chunk-size
+          else
+            let after-name = skip-ows-fwd base name-end end in
+            if ge-u32 after-name end then chunk-size-result-err h1-need-more
+            else
+              let eq-ch = load-u8-at base after-name in
+              if ne-u8 eq-ch 61 then
+                parse-chunk-ext-loop base start after-name end acc
+              else
+                let val-start = skip-ows-fwd base (wrapping-add-u32 after-name 1) end in
+                if ge-u32 val-start end then chunk-size-result-err h1-need-more
+                else
+                  let vc = load-u8-at base val-start in
+                  if eq-u8 vc 34 then
+                    let qres = scan-chunk-ext-quoted base (wrapping-add-u32 val-start 1) end in
+                    if eq-i32 qres -1 then chunk-size-result-err h1-need-more
+                    else if eq-i32 qres -2 then chunk-size-result-err h1-err-bare-lf
+                    else if lt-i32 qres 0 then chunk-size-result-err h1-err-bad-chunk-size
+                    else parse-chunk-ext-loop base start (wrapping-i32-to-u32 qres) end acc
+                  else
+                    let val-end = dma-scan-http-token base val-start end in
+                    if ge-u32 val-end end then chunk-size-result-err h1-need-more
+                    else if eq-u32 val-end val-start then
+                      if eq-u8 vc 10 then chunk-size-result-err h1-err-bare-lf
+                      else chunk-size-result-err h1-err-bad-chunk-size
+                    else parse-chunk-ext-loop base start val-end end acc
+
+  #[no-alloc]
+  finish-chunk-after-hex :: I64 -> U32 -> U32 -> U32 -> U64 -> U8 ->{MVar} ChunkSizeResult
+  finish-chunk-after-hex base start pos end acc ch =
+    if eq-u8 ch 13 then finish-chunk-size-crlf base start pos end acc
+    else if eq-u8 ch 10 then chunk-size-result-err h1-err-bare-lf
+    else
+      -- RFC 9112 §7.1.1: optional BWS followed strictly by `;` chunk-ext.
+      let ext-pos = skip-ows-fwd base pos end in
+      if ge-u32 ext-pos end then chunk-size-result-err h1-need-more
+      else if ne-u8 (load-u8-at base ext-pos) 59 then chunk-size-result-err h1-err-bad-chunk-size
+      else parse-chunk-ext-loop base start ext-pos end acc
+
   #[no-alloc]
   parse-chunk-hex :: I64 -> U32 -> U32 -> U32 -> U64 -> U32 ->{MVar} ChunkSizeResult
   parse-chunk-hex base start pos end acc digits =
@@ -1151,26 +1249,7 @@ module Net.Http.V1.Parser where
       else if eq-u32 digits 0 then
         if eq-u8 ch 10 then chunk-size-result-err h1-err-bare-lf
         else chunk-size-result-err h1-err-bad-chunk-size
-      else if eq-u8 ch 13 then
-        finish-chunk-size-crlf base start pos end acc
-      else if eq-u8 ch 10 then
-        chunk-size-result-err h1-err-bare-lf
-      else
-        -- RFC 9112 §7.1.1: optional BWS followed strictly by `;` chunk-ext.
-        let ext-pos = skip-ows-fwd base pos end in
-        if ge-u32 ext-pos end then chunk-size-result-err h1-need-more
-        else if ne-u8 (load-u8-at base ext-pos) 59 then
-          -- Reject trailing spaces without `;` or garbage after hex digits.
-          chunk-size-result-err h1-err-bad-chunk-size
-        else
-          let fv = dma-scan-field-value base (wrapping-add-u32 ext-pos 1) end in
-          if eq-i32 fv -1 then chunk-size-result-err h1-need-more
-          else if eq-i32 fv -2 then
-            let ec = classify-fv-error base (wrapping-add-u32 ext-pos 1) end in
-            if eq-u8 ec h1-err-bare-lf then chunk-size-result-err h1-err-bare-lf
-            else chunk-size-result-err h1-err-bad-chunk-size
-          else
-            finish-chunk-size-crlf base start (wrapping-i32-to-u32 fv) end acc
+      else finish-chunk-after-hex base start pos end acc ch
 
   -- | Parse an HTTP/1.1 chunk-size line (`1*HEXDIG [ chunk-ext ] CRLF`) from DMA
   -- region `[base + start, base + end)`. Zero heap allocations.

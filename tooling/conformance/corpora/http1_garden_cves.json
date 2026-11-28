@@ -1,0 +1,1195 @@
+{
+  "schema": 1,
+  "description": "Real-world HTTP/1.1 request-smuggling, differential parsing, and CVE regression corpus derived from narfindustries/http-garden TROPHIES.md and documented CVEs (CVE-2019-16276, CVE-2020-8287, CVE-2022-32213/32214/32215, CVE-2023-30589, CVE-2023-34188, CVE-2023-40175, CVE-2023-40225, CVE-2023-40518, CVE-2023-47627) plus canonical RFC 9112 acceptance vectors.",
+  "attribution": [
+    "narfindustries/http-garden (https://github.com/narfindustries/http-garden, GPL-3.0 reference payloads & TROPHIES.md)",
+    "RFC 9110 / RFC 9112 (HTTP Semantics & HTTP/1.1)",
+    "Node.js llhttp, Go net/http, HAProxy, H2O, Envoy, AIOHTTP, Gunicorn, Tornado, Puma, OpenLiteSpeed, Mongoose, OpenBSD relayd CVEs"
+  ],
+  "vector_count": 109,
+  "vectors": [
+    {
+      "id": "cve-2019-16276-sp-before-colon-host",
+      "source": "CVE-2019-16276 (Go net/http)",
+      "category": "space_before_colon",
+      "scope": "request",
+      "wire_hex": "474554202f20485454502f312e310d0a486f7374203a20610d0a0d0a",
+      "wire_display": "GET / HTTP/1.1\\r\\nHost : a\\r\\n\\r\\n",
+      "expected": "reject",
+      "notes": "Space between field-name and ':' forbidden by RFC 9112 \u00a75.1."
+    },
+    {
+      "id": "cve-2019-16276-htab-before-colon-te",
+      "source": "CVE-2019-16276 (Go net/http)",
+      "category": "space_before_colon",
+      "scope": "request",
+      "wire_hex": "504f5354202f20485454502f312e310d0a486f73743a20610d0a5472616e736665722d456e636f64696e67093a206368756e6b65640d0a0d0a",
+      "wire_display": "POST / HTTP/1.1\\r\\nHost: a\\r\\nTransfer-Encoding\\t: chunked\\r\\n\\r\\n",
+      "expected": "reject",
+      "notes": "HTAB between Transfer-Encoding and ':'."
+    },
+    {
+      "id": "cve-2023-40518-sp-before-colon-cl",
+      "source": "CVE-2023-40518 / HTTP Garden Server Bug #3 (OpenLiteSpeed/AIOHTTP/Cheroot)",
+      "category": "space_before_colon",
+      "scope": "request",
+      "wire_hex": "474554202f20485454502f312e310d0a486f73743a2077686174657665720d0a436f6e74656e742d4c656e677468203a2033340d0a0d0a",
+      "wire_display": "GET / HTTP/1.1\\r\\nHost: whatever\\r\\nContent-Length : 34\\r\\n\\r\\n",
+      "expected": "reject",
+      "notes": "Space before colon on Content-Length stripped by vulnerable servers."
+    },
+    {
+      "id": "garden-sb4-leading-tab-first-header",
+      "source": "HTTP Garden Server Bug #4 (AIOHTTP GHSA-gfw2-4jvh-wgfg)",
+      "category": "obs_fold",
+      "scope": "request",
+      "wire_hex": "474554202f20485454502f312e310d0a09436f6e74656e742d4c656e6774683a20310d0a486f73743a20610d0a0d0a",
+      "wire_display": "GET / HTTP/1.1\\r\\n\\tContent-Length: 1\\r\\nHost: a\\r\\n\\r\\n",
+      "expected": "reject",
+      "notes": "Leading HTAB on first header line."
+    },
+    {
+      "id": "garden-sb20-x85-before-colon",
+      "source": "HTTP Garden Server Bug #20 / Transducer Bug #6 (Gunicorn/ATS/relayd)",
+      "category": "bad_header_name",
+      "scope": "request",
+      "wire_hex": "474554202f20485454502f312e310d0a486f73743a20610d0a436f6e74656e742d4c656e677468853a2031300d0a0d0a",
+      "wire_display": "GET / HTTP/1.1\\r\\nHost: a\\r\\nContent-Length\\x85: 10\\r\\n\\r\\n",
+      "expected": "reject",
+      "notes": "Non-ASCII 0x85 NEL byte before colon in header name."
+    },
+    {
+      "id": "garden-sb20-xa0-before-colon",
+      "source": "HTTP Garden Server Bug #20 (Gunicorn)",
+      "category": "bad_header_name",
+      "scope": "request",
+      "wire_hex": "474554202f20485454502f312e310d0a486f73743a20610d0a436f6e74656e742d4c656e677468a03a2031300d0a0d0a",
+      "wire_display": "GET / HTTP/1.1\\r\\nHost: a\\r\\nContent-Length\\xa0: 10\\r\\n\\r\\n",
+      "expected": "reject",
+      "notes": "Non-ASCII 0xA0 NBSP byte before colon in header name."
+    },
+    {
+      "id": "garden-sb8-non-ascii-header-name",
+      "source": "HTTP Garden Server Bug #8 (AIOHTTP/Daphne/Mongoose)",
+      "category": "bad_header_name",
+      "scope": "request",
+      "wire_hex": "474554202f20485454502f312e310d0a486f73743a20610d0aef6f6f3a206261720d0a0d0a",
+      "wire_display": "GET / HTTP/1.1\\r\\nHost: a\\r\\n\\xefoo: bar\\r\\n\\r\\n",
+      "expected": "reject",
+      "notes": "Non-ASCII 0xEF byte in header name."
+    },
+    {
+      "id": "garden-sb14-disallowed-ascii-header-name",
+      "source": "HTTP Garden Server Bug #14 (Daphne/Mongoose/Tornado/OLS)",
+      "category": "bad_header_name",
+      "scope": "request",
+      "wire_hex": "474554202f20485454502f312e310d0a486f73743a20610d0a582842616429404e616d653a2076616c0d0a0d0a",
+      "wire_display": "GET / HTTP/1.1\\r\\nHost: a\\r\\nX(Bad)@Name: val\\r\\n\\r\\n",
+      "expected": "reject",
+      "notes": "Non-tchar delimiters in header name."
+    },
+    {
+      "id": "garden-sb18-empty-header-name",
+      "source": "HTTP Garden Server Bug #18 (Go/Gunicorn/Node llhttp/Tornado)",
+      "category": "bad_header_name",
+      "scope": "request",
+      "wire_hex": "474554202f20485454502f312e310d0a3a2069676e6f7265640d0a486f73743a2077686174657665720d0a0d0a",
+      "wire_display": "GET / HTTP/1.1\\r\\n: ignored\\r\\nHost: whatever\\r\\n\\r\\n",
+      "expected": "reject",
+      "notes": "Empty header field-name before ':'."
+    },
+    {
+      "id": "garden-sb27-empty-colon-line",
+      "source": "HTTP Garden Server Bug #27 (Mongoose)",
+      "category": "bad_header_name",
+      "scope": "request",
+      "wire_hex": "474554202f20485454502f312e310d0a3a0d0a486f73743a20610d0a0d0a",
+      "wire_display": "GET / HTTP/1.1\\r\\n:\\r\\nHost: a\\r\\n\\r\\n",
+      "expected": "reject",
+      "notes": "Bare ':' header line caused header block truncation in Mongoose."
+    },
+    {
+      "id": "garden-sb28-no-colon-space-sep",
+      "source": "HTTP Garden Server Bug #28 (Mongoose)",
+      "category": "bad_header_name",
+      "scope": "request",
+      "wire_hex": "474554202f20485454502f312e310d0a486f73743a20610d0a436f6e74656e742d4c656e6774682031300d0a0d0a",
+      "wire_display": "GET / HTTP/1.1\\r\\nHost: a\\r\\nContent-Length 10\\r\\n\\r\\n",
+      "expected": "reject",
+      "notes": "Header line missing ':' separator."
+    },
+    {
+      "id": "garden-sb37-multiline-header-name",
+      "source": "HTTP Garden Server Bug #37 (Passenger)",
+      "category": "bad_header_name",
+      "scope": "request",
+      "wire_hex": "504f5354202f20485454502f312e310d0a486f73743a2077686174657665720d0a5472616e736665722d0d0a456e636f64696e673a206368756e6b65640d0a0d0a",
+      "wire_display": "POST / HTTP/1.1\\r\\nHost: whatever\\r\\nTransfer-\\r\\nEncoding: chunked\\r\\n\\r\\n",
+      "expected": "reject",
+      "notes": "Header name split across CRLF without ':'."
+    },
+    {
+      "id": "cve-2020-8287-dup-te-chunked",
+      "source": "CVE-2020-8287 / HTTP Garden Server Bug #11 & Transducer Bug #25 (Node.js/Tornado/Pound)",
+      "category": "duplicate_te",
+      "scope": "request",
+      "wire_hex": "504f5354202f20485454502f312e310d0a486f73743a20610d0a5472616e736665722d456e636f64696e673a206368756e6b65640d0a5472616e736665722d456e636f64696e673a206368756e6b65640d0a0d0a",
+      "wire_display": "POST / HTTP/1.1\\r\\nHost: a\\r\\nTransfer-Encoding: chunked\\r\\nTransfer-Encoding: chunked\\r\\n\\r\\n",
+      "expected": "reject",
+      "notes": "Duplicate Transfer-Encoding: chunked headers must be rejected."
+    },
+    {
+      "id": "cve-2020-8287-te-chunked-identity",
+      "source": "CVE-2020-8287 / RFC 9112 \u00a76.1",
+      "category": "bad_te",
+      "scope": "request",
+      "wire_hex": "504f5354202f20485454502f312e310d0a486f73743a20610d0a5472616e736665722d456e636f64696e673a206368756e6b65642c206964656e746974790d0a0d0a",
+      "wire_display": "POST / HTTP/1.1\\r\\nHost: a\\r\\nTransfer-Encoding: chunked, identity\\r\\n\\r\\n",
+      "expected": "reject",
+      "notes": "Non-final chunked followed by unknown/obsolete identity coding."
+    },
+    {
+      "id": "cve-2020-8287-te-identity-chunked",
+      "source": "RFC 9112 \u00a76.1 / HTTP Garden",
+      "category": "bad_te",
+      "scope": "request",
+      "wire_hex": "504f5354202f20485454502f312e310d0a486f73743a20610d0a5472616e736665722d456e636f64696e673a206964656e746974792c206368756e6b65640d0a0d0a",
+      "wire_display": "POST / HTTP/1.1\\r\\nHost: a\\r\\nTransfer-Encoding: identity, chunked\\r\\n\\r\\n",
+      "expected": "reject",
+      "notes": "Obsolete identity coding in Transfer-Encoding rejected strictly."
+    },
+    {
+      "id": "garden-sb21-te-leading-comma-chunked",
+      "source": "HTTP Garden Server Bug #21 & Transducer Bugs #9/#18 (Gunicorn/Mongoose/Passenger/Azure/nghttpx/relayd)",
+      "category": "bad_te",
+      "scope": "request",
+      "wire_hex": "504f5354202f20485454502f312e310d0a486f73743a20610d0a5472616e736665722d456e636f64696e673a202c6368756e6b65640d0a0d0a",
+      "wire_display": "POST / HTTP/1.1\\r\\nHost: a\\r\\nTransfer-Encoding: ,chunked\\r\\n\\r\\n",
+      "expected": "reject",
+      "notes": "Leading empty list element ',chunked' causes proxy/backend desync."
+    },
+    {
+      "id": "garden-sb12-te-xa0-obfuscation",
+      "source": "HTTP Garden Server Bug #12 (Tornado)",
+      "category": "bad_te",
+      "scope": "request",
+      "wire_hex": "504f5354202f20485454502f312e310d0a486f73743a20610d0a5472616e736665722d456e636f64696e673a20a06368756e6b6564a00d0a0d0a",
+      "wire_display": "POST / HTTP/1.1\\r\\nHost: a\\r\\nTransfer-Encoding: \\xa0chunked\\xa0\\r\\n\\r\\n",
+      "expected": "reject",
+      "notes": "NBSP 0xA0 wrapping chunked must not be stripped as OWS."
+    },
+    {
+      "id": "garden-sb44-te-unknown-coding",
+      "source": "HTTP Garden Server Bug #44 (FastHTTP)",
+      "category": "bad_te",
+      "scope": "request",
+      "wire_hex": "504f5354202f20485454502f312e310d0a486f73743a20610d0a5472616e736665722d456e636f64696e673a20626c6567680d0a0d0a",
+      "wire_display": "POST / HTTP/1.1\\r\\nHost: a\\r\\nTransfer-Encoding: blegh\\r\\n\\r\\n",
+      "expected": "reject",
+      "notes": "Unknown transfer coding must not be treated as chunked."
+    },
+    {
+      "id": "garden-te-http10-downgrade",
+      "source": "RFC 9112 \u00a76.1 (HTTP/1.0 Transfer-Encoding downgrade smuggling)",
+      "category": "bad_te",
+      "scope": "request",
+      "wire_hex": "504f5354202f20485454502f312e300d0a486f73743a20610d0a5472616e736665722d456e636f64696e673a206368756e6b65640d0a0d0a",
+      "wire_display": "POST / HTTP/1.0\\r\\nHost: a\\r\\nTransfer-Encoding: chunked\\r\\n\\r\\n",
+      "expected": "reject",
+      "notes": "Transfer-Encoding was introduced in HTTP/1.1 and is forbidden on HTTP/1.0 requests."
+    },
+    {
+      "id": "cve-2022-32213-te-obs-fold-sp",
+      "source": "CVE-2022-32213 / CVE-2022-32214 (Node.js llhttp)",
+      "category": "obs_fold",
+      "scope": "request",
+      "wire_hex": "504f5354202f20485454502f312e310d0a486f73743a20610d0a5472616e736665722d456e636f64696e673a0d0a206368756e6b65640d0a0d0a",
+      "wire_display": "POST / HTTP/1.1\\r\\nHost: a\\r\\nTransfer-Encoding:\\r\\n chunked\\r\\n\\r\\n",
+      "expected": "reject",
+      "notes": "obs-fold SP continuation on Transfer-Encoding."
+    },
+    {
+      "id": "cve-2022-32214-obs-fold-htab",
+      "source": "CVE-2022-32214 (Node.js llhttp)",
+      "category": "obs_fold",
+      "scope": "request",
+      "wire_hex": "474554202f20485454502f312e310d0a486f73743a20610d0a582d413a20310d0a09320d0a0d0a",
+      "wire_display": "GET / HTTP/1.1\\r\\nHost: a\\r\\nX-A: 1\\r\\n\\t2\\r\\n\\r\\n",
+      "expected": "reject",
+      "notes": "obs-fold HTAB continuation in header block."
+    },
+    {
+      "id": "cve-2022-32215-cl-and-te",
+      "source": "CVE-2022-32215 / HTTP Garden Transducer Bug #23 (CL.TE smuggling)",
+      "category": "te_cl_smuggling",
+      "scope": "request",
+      "wire_hex": "504f5354202f20485454502f312e310d0a486f73743a20610d0a436f6e74656e742d4c656e6774683a20350d0a5472616e736665722d456e636f64696e673a206368756e6b65640d0a0d0a",
+      "wire_display": "POST / HTTP/1.1\\r\\nHost: a\\r\\nContent-Length: 5\\r\\nTransfer-Encoding: chunked\\r\\n\\r\\n",
+      "expected": "reject",
+      "notes": "Simultaneous Content-Length and Transfer-Encoding must be rejected."
+    },
+    {
+      "id": "cve-2022-32215-te-and-cl",
+      "source": "CVE-2022-32215 (TE.CL smuggling)",
+      "category": "te_cl_smuggling",
+      "scope": "request",
+      "wire_hex": "504f5354202f20485454502f312e310d0a486f73743a20610d0a5472616e736665722d456e636f64696e673a206368756e6b65640d0a436f6e74656e742d4c656e6774683a20350d0a0d0a",
+      "wire_display": "POST / HTTP/1.1\\r\\nHost: a\\r\\nTransfer-Encoding: chunked\\r\\nContent-Length: 5\\r\\n\\r\\n",
+      "expected": "reject",
+      "notes": "Transfer-Encoding followed by Content-Length must be rejected."
+    },
+    {
+      "id": "garden-tb15-unknown-te-and-cl",
+      "source": "HTTP Garden Transducer Bug #15 (OpenLiteSpeed/Pound)",
+      "category": "te_cl_smuggling",
+      "scope": "request",
+      "wire_hex": "504f5354202f20485454502f312e310d0a486f73743a20610d0a5472616e736665722d456e636f64696e673a202c6368756e6b65640d0a436f6e74656e742d4c656e6774683a20350d0a0d0a",
+      "wire_display": "POST / HTTP/1.1\\r\\nHost: a\\r\\nTransfer-Encoding: ,chunked\\r\\nContent-Length: 5\\r\\n\\r\\n",
+      "expected": "reject",
+      "notes": "Invalid Transfer-Encoding combined with Content-Length."
+    },
+    {
+      "id": "cve-2023-34188-negative-cl",
+      "source": "CVE-2023-34188 / HTTP Garden Server Bug #26 (Mongoose DoS)",
+      "category": "bad_cl",
+      "scope": "request",
+      "wire_hex": "504f5354202f20485454502f312e310d0a486f73743a20610d0a436f6e74656e742d4c656e6774683a202d34380d0a0d0a",
+      "wire_display": "POST / HTTP/1.1\\r\\nHost: a\\r\\nContent-Length: -48\\r\\n\\r\\n",
+      "expected": "reject",
+      "notes": "Negative Content-Length."
+    },
+    {
+      "id": "garden-sb10-plus-cl",
+      "source": "HTTP Garden Server Bug #10 (AIOHTTP/CPython/Tornado/Werkzeug)",
+      "category": "bad_cl",
+      "scope": "request",
+      "wire_hex": "504f5354202f20485454502f312e310d0a486f73743a20610d0a436f6e74656e742d4c656e6774683a202b350d0a0d0a",
+      "wire_display": "POST / HTTP/1.1\\r\\nHost: a\\r\\nContent-Length: +5\\r\\n\\r\\n",
+      "expected": "reject",
+      "notes": "Plus-signed Content-Length."
+    },
+    {
+      "id": "garden-sb10-underscore-cl",
+      "source": "HTTP Garden Server Bug #10 (Python int() underscore)",
+      "category": "bad_cl",
+      "scope": "request",
+      "wire_hex": "504f5354202f20485454502f312e310d0a486f73743a20610d0a436f6e74656e742d4c656e6774683a202b315f300d0a0d0a",
+      "wire_display": "POST / HTTP/1.1\\r\\nHost: a\\r\\nContent-Length: +1_0\\r\\n\\r\\n",
+      "expected": "reject",
+      "notes": "Python int() underscore/plus in Content-Length."
+    },
+    {
+      "id": "garden-tb1-hex-cl",
+      "source": "HTTP Garden Transducer Bug #1 (Akamai CDN)",
+      "category": "bad_cl",
+      "scope": "request",
+      "wire_hex": "504f5354202f20485454502f312e310d0a486f73743a20610d0a436f6e74656e742d4c656e6774683a20307831300d0a0d0a",
+      "wire_display": "POST / HTTP/1.1\\r\\nHost: a\\r\\nContent-Length: 0x10\\r\\n\\r\\n",
+      "expected": "reject",
+      "notes": "0x-prefixed hex Content-Length."
+    },
+    {
+      "id": "garden-sb29-trailing-alpha-cl",
+      "source": "HTTP Garden Server Bug #29 (Mongoose/OpenLiteSpeed)",
+      "category": "bad_cl",
+      "scope": "request",
+      "wire_hex": "504f5354202f20485454502f312e310d0a486f73743a20610d0a436f6e74656e742d4c656e6774683a20315a0d0a0d0a",
+      "wire_display": "POST / HTTP/1.1\\r\\nHost: a\\r\\nContent-Length: 1Z\\r\\n\\r\\n",
+      "expected": "reject",
+      "notes": "Trailing non-digit in Content-Length."
+    },
+    {
+      "id": "cve-2022-32215-comma-cl",
+      "source": "CVE-2022-32215 / RFC 9112 \u00a76.3",
+      "category": "bad_cl",
+      "scope": "request",
+      "wire_hex": "504f5354202f20485454502f312e310d0a486f73743a20610d0a436f6e74656e742d4c656e6774683a20352c20350d0a0d0a",
+      "wire_display": "POST / HTTP/1.1\\r\\nHost: a\\r\\nContent-Length: 5, 5\\r\\n\\r\\n",
+      "expected": "reject",
+      "notes": "Comma-separated Content-Length."
+    },
+    {
+      "id": "cve-2023-40225-empty-cl",
+      "source": "CVE-2023-40225 / HTTP Garden Server Bugs #16/#38 (Go/Lighttpd/OLS/Puma/HAProxy)",
+      "category": "bad_cl",
+      "scope": "request",
+      "wire_hex": "474554202f20485454502f312e310d0a486f73743a2077686174657665720d0a436f6e74656e742d4c656e6774683a200d0a0d0a",
+      "wire_display": "GET / HTTP/1.1\\r\\nHost: whatever\\r\\nContent-Length: \\r\\n\\r\\n",
+      "expected": "reject",
+      "notes": "Empty Content-Length header value."
+    },
+    {
+      "id": "cve-2023-40225-empty-then-nonempty-cl",
+      "source": "CVE-2023-40225 / HTTP Garden Server Bug #42 & Transducer Bug #11 (HAProxy/WEBrick)",
+      "category": "bad_cl",
+      "scope": "request",
+      "wire_hex": "474554202f20485454502f312e310d0a486f73743a2077686174657665720d0a436f6e74656e742d4c656e6774683a200d0a436f6e74656e742d4c656e6774683a2034330d0a0d0a",
+      "wire_display": "GET / HTTP/1.1\\r\\nHost: whatever\\r\\nContent-Length: \\r\\nContent-Length: 43\\r\\n\\r\\n",
+      "expected": "reject",
+      "notes": "Empty Content-Length followed by non-empty Content-Length."
+    },
+    {
+      "id": "garden-sb23-dup-conflicting-cl-1-0",
+      "source": "HTTP Garden Server Bug #23 & Transducer Bug #22 (H2O/OLS/relayd)",
+      "category": "duplicate_cl",
+      "scope": "request",
+      "wire_hex": "504f5354202f20485454502f312e310d0a486f73743a20610d0a436f6e74656e742d4c656e6774683a20310d0a436f6e74656e742d4c656e6774683a20300d0a0d0a",
+      "wire_display": "POST / HTTP/1.1\\r\\nHost: a\\r\\nContent-Length: 1\\r\\nContent-Length: 0\\r\\n\\r\\n",
+      "expected": "reject",
+      "notes": "Conflicting duplicate Content-Length (1 vs 0)."
+    },
+    {
+      "id": "garden-sb33-dup-conflicting-cl-0-1",
+      "source": "HTTP Garden Server Bug #33 (FastHTTP)",
+      "category": "duplicate_cl",
+      "scope": "request",
+      "wire_hex": "504f5354202f20485454502f312e310d0a486f73743a20610d0a436f6e74656e742d4c656e6774683a20300d0a436f6e74656e742d4c656e6774683a20310d0a0d0a",
+      "wire_display": "POST / HTTP/1.1\\r\\nHost: a\\r\\nContent-Length: 0\\r\\nContent-Length: 1\\r\\n\\r\\n",
+      "expected": "reject",
+      "notes": "Conflicting duplicate Content-Length (0 vs 1)."
+    },
+    {
+      "id": "cve-2022-32215-dup-identical-cl",
+      "source": "CVE-2022-32215 (Strict single CL enforcement)",
+      "category": "duplicate_cl",
+      "scope": "request",
+      "wire_hex": "504f5354202f20485454502f312e310d0a486f73743a20610d0a436f6e74656e742d4c656e6774683a20350d0a436f6e74656e742d4c656e6774683a20350d0a0d0a",
+      "wire_display": "POST / HTTP/1.1\\r\\nHost: a\\r\\nContent-Length: 5\\r\\nContent-Length: 5\\r\\n\\r\\n",
+      "expected": "reject",
+      "notes": "Duplicate identical Content-Length rejected strictly."
+    },
+    {
+      "id": "cl-u64-overflow",
+      "source": "RFC 9112 \u00a76.3 integer overflow",
+      "category": "bad_cl",
+      "scope": "request",
+      "wire_hex": "504f5354202f20485454502f312e310d0a486f73743a20610d0a436f6e74656e742d4c656e6774683a2031383434363734343037333730393535313631360d0a0d0a",
+      "wire_display": "POST / HTTP/1.1\\r\\nHost: a\\r\\nContent-Length: 18446744073709551616\\r\\n\\r\\n",
+      "expected": "reject",
+      "notes": "Content-Length exceeding U64 max."
+    },
+    {
+      "id": "cve-2023-30589-bare-cr-in-hdr-val",
+      "source": "CVE-2023-30589 / HTTP Garden Server Bugs #13/#34 (CPython/Mongoose/OLS/GCP ALB)",
+      "category": "bare_cr",
+      "scope": "request",
+      "wire_hex": "474554202f20485454502f312e310d0a486f73743a20610d0a582d413a20620d582d423a20630d0a0d0a",
+      "wire_display": "GET / HTTP/1.1\\r\\nHost: a\\r\\nX-A: b\\rX-B: c\\r\\n\\r\\n",
+      "expected": "reject",
+      "notes": "Bare CR inside header field value."
+    },
+    {
+      "id": "cve-2023-30589-header-block-end-crx",
+      "source": "CVE-2023-30589 / HTTP Garden Server Bug #30 (Node.js llhttp)",
+      "category": "bare_cr",
+      "scope": "request",
+      "wire_hex": "474554202f20485454502f312e310d0a486f73743a20610d0a0d5a474554202f6576696c3a20485454502f312e310d0a486f73743a20610d0a0d0a",
+      "wire_display": "GET / HTTP/1.1\\r\\nHost: a\\r\\n\\rZGET /evil: HTTP/1.1\\r\\nHost: a\\r\\n\\r\\n",
+      "expected": "reject",
+      "notes": "Bare CR at start of header line (\\r\\n\\rZ)."
+    },
+    {
+      "id": "garden-tb16-bare-lf-whole-req",
+      "source": "HTTP Garden Transducer Bug #16 (OpenLiteSpeed)",
+      "category": "bare_lf",
+      "scope": "request",
+      "wire_hex": "474554202f20485454502f312e310a486f73743a20610a0a",
+      "wire_display": "GET / HTTP/1.1\\nHost: a\\n\\n",
+      "expected": "reject",
+      "notes": "Bare LF request-line and header line terminators."
+    },
+    {
+      "id": "garden-sb9-bare-lf-in-req-line",
+      "source": "HTTP Garden Server Bug #9 (AIOHTTP)",
+      "category": "bare_lf",
+      "scope": "request",
+      "wire_hex": "474554202f0a485454502f312e310d0a486f73743a20610d0a0d0a",
+      "wire_display": "GET /\\nHTTP/1.1\\r\\nHost: a\\r\\n\\r\\n",
+      "expected": "reject",
+      "notes": "Bare LF between request-target and HTTP-version."
+    },
+    {
+      "id": "garden-sb19-bare-lf-after-colon",
+      "source": "HTTP Garden Server Bug #19 (Gunicorn)",
+      "category": "bare_lf",
+      "scope": "request",
+      "wire_hex": "474554202f20485454502f312e310d0a486f73743a20610d0a5573656c6573733a0a0a474554202f20485454502f312e310d0a0d0a",
+      "wire_display": "GET / HTTP/1.1\\r\\nHost: a\\r\\nUseless:\\n\\nGET / HTTP/1.1\\r\\n\\r\\n",
+      "expected": "reject",
+      "notes": "Bare LF immediately after ':' in header."
+    },
+    {
+      "id": "garden-tb14-bare-lf-in-hdr-name",
+      "source": "HTTP Garden Transducer Bug #14 (OpenLiteSpeed)",
+      "category": "bare_lf",
+      "scope": "request",
+      "wire_hex": "474554202f20485454502f312e310d0a486f73743a2077686174657665720d0a54650a73743a20746573740d0a436f6e6e656374696f6e3a20636c6f73650d0a0d0a",
+      "wire_display": "GET / HTTP/1.1\\r\\nHost: whatever\\r\\nTe\\nst: test\\r\\nConnection: close\\r\\n\\r\\n",
+      "expected": "reject",
+      "notes": "Bare LF splitting header name."
+    },
+    {
+      "id": "garden-sb2-nul-cr-in-hdr-val",
+      "source": "HTTP Garden Server Bug #2 (AIOHTTP/Gunicorn/Tornado)",
+      "category": "ctl_nul_del",
+      "scope": "request",
+      "wire_hex": "474554202f20485454502f312e310d0a486f73743a20610d0a4865616465723a2076000d616c75650d0a0d0a",
+      "wire_display": "GET / HTTP/1.1\\r\\nHost: a\\r\\nHeader: v\\x00\\ralue\\r\\n\\r\\n",
+      "expected": "reject",
+      "notes": "NUL and bare CR inside header value."
+    },
+    {
+      "id": "garden-sb35-nul-in-hdr-val",
+      "source": "HTTP Garden Server Bug #35 & #43 (OpenLiteSpeed/Libevent/WEBrick)",
+      "category": "ctl_nul_del",
+      "scope": "request",
+      "wire_hex": "474554202f20485454502f312e310d0a486f73743a2077686174657665720d0a546573743a20746573740044524f500d0a0d0a",
+      "wire_display": "GET / HTTP/1.1\\r\\nHost: whatever\\r\\nTest: test\\x00DROP\\r\\n\\r\\n",
+      "expected": "reject",
+      "notes": "NUL byte inside header value."
+    },
+    {
+      "id": "garden-tb12-nul-in-host",
+      "source": "HTTP Garden Transducer Bug #12 (HAProxy/OpenLiteSpeed)",
+      "category": "ctl_nul_del",
+      "scope": "request",
+      "wire_hex": "474554202f20485454502f312e310d0a486f73743a20676f6f676c652e636f6d002e6b616c6c75732e6f72670d0a0d0a",
+      "wire_display": "GET / HTTP/1.1\\r\\nHost: google.com\\x00.kallus.org\\r\\n\\r\\n",
+      "expected": "reject",
+      "notes": "NUL byte inside Host header."
+    },
+    {
+      "id": "garden-tb20-nul-in-hdr-name",
+      "source": "HTTP Garden Transducer Bug #20 (OpenBSD relayd)",
+      "category": "ctl_nul_del",
+      "scope": "request",
+      "wire_hex": "474554202f20485454502f312e310d0a486f73743a20610d0a613a620d0a63000d0a0d0a",
+      "wire_display": "GET / HTTP/1.1\\r\\nHost: a\\r\\na:b\\r\\nc\\x00\\r\\n\\r\\n",
+      "expected": "reject",
+      "notes": "NUL byte inside header line."
+    },
+    {
+      "id": "ctl-vt-in-hdr-val",
+      "source": "RFC 9110 \u00a75.5 (Vertical tab 0x0B in header value)",
+      "category": "ctl_nul_del",
+      "scope": "request",
+      "wire_hex": "474554202f20485454502f312e310d0a486f73743a20610d0a582d413a20666f6f0b6261720d0a0d0a",
+      "wire_display": "GET / HTTP/1.1\\r\\nHost: a\\r\\nX-A: foo\\x0bbar\\r\\n\\r\\n",
+      "expected": "reject",
+      "notes": "Vertical tab 0x0B is an illegal CTL in header values."
+    },
+    {
+      "id": "ctl-ff-in-hdr-val",
+      "source": "RFC 9110 \u00a75.5 (Form feed 0x0C in header value)",
+      "category": "ctl_nul_del",
+      "scope": "request",
+      "wire_hex": "474554202f20485454502f312e310d0a486f73743a20610d0a582d413a20666f6f0c6261720d0a0d0a",
+      "wire_display": "GET / HTTP/1.1\\r\\nHost: a\\r\\nX-A: foo\\x0cbar\\r\\n\\r\\n",
+      "expected": "reject",
+      "notes": "Form feed 0x0C is an illegal CTL in header values."
+    },
+    {
+      "id": "ctl-del-in-hdr-val",
+      "source": "RFC 9110 \u00a75.5 (DEL 0x7F in header value)",
+      "category": "ctl_nul_del",
+      "scope": "request",
+      "wire_hex": "474554202f20485454502f312e310d0a486f73743a20610d0a582d413a20666f6f7f6261720d0a0d0a",
+      "wire_display": "GET / HTTP/1.1\\r\\nHost: a\\r\\nX-A: foo\\x7fbar\\r\\n\\r\\n",
+      "expected": "reject",
+      "notes": "DEL 0x7F is forbidden in header values."
+    },
+    {
+      "id": "ctl-vt-in-target",
+      "source": "RFC 9112 \u00a73.2 (Vertical tab 0x0B in request-target)",
+      "category": "ctl_nul_del",
+      "scope": "request",
+      "wire_hex": "474554202f0b7061746820485454502f312e310d0a486f73743a20610d0a0d0a",
+      "wire_display": "GET /\\x0bpath HTTP/1.1\\r\\nHost: a\\r\\n\\r\\n",
+      "expected": "reject",
+      "notes": "Vertical tab 0x0B forbidden in request-target."
+    },
+    {
+      "id": "ctl-ff-in-target",
+      "source": "RFC 9112 \u00a73.2 (Form feed 0x0C in request-target)",
+      "category": "ctl_nul_del",
+      "scope": "request",
+      "wire_hex": "474554202f0c7061746820485454502f312e310d0a486f73743a20610d0a0d0a",
+      "wire_display": "GET /\\x0cpath HTTP/1.1\\r\\nHost: a\\r\\n\\r\\n",
+      "expected": "reject",
+      "notes": "Form feed 0x0C forbidden in request-target."
+    },
+    {
+      "id": "ctl-del-in-target",
+      "source": "RFC 9112 \u00a73.2 (DEL 0x7F in request-target)",
+      "category": "ctl_nul_del",
+      "scope": "request",
+      "wire_hex": "474554202f7f7061746820485454502f312e310d0a486f73743a20610d0a0d0a",
+      "wire_display": "GET /\\x7fpath HTTP/1.1\\r\\nHost: a\\r\\n\\r\\n",
+      "expected": "reject",
+      "notes": "DEL 0x7F forbidden in request-target."
+    },
+    {
+      "id": "ctl-nul-in-target",
+      "source": "RFC 9112 \u00a73.2 (NUL 0x00 in request-target)",
+      "category": "ctl_nul_del",
+      "scope": "request",
+      "wire_hex": "474554202f007061746820485454502f312e310d0a486f73743a20610d0a0d0a",
+      "wire_display": "GET /\\x00path HTTP/1.1\\r\\nHost: a\\r\\n\\r\\n",
+      "expected": "reject",
+      "notes": "NUL 0x00 forbidden in request-target."
+    },
+    {
+      "id": "garden-sb46-host-high-bytes",
+      "source": "HTTP Garden Server Bug #46 (Bun #8893)",
+      "category": "host_validation",
+      "scope": "request",
+      "wire_hex": "474554202f20485454502f312e310d0a486f73743a20ff61ff0d0a0d0a",
+      "wire_display": "GET / HTTP/1.1\\r\\nHost: \\xffa\\xff\\r\\n\\r\\n",
+      "expected": "reject",
+      "notes": "Non-ASCII obs-text (> 0x7F) in Host header must be rejected per RFC 9110 \u00a77.2."
+    },
+    {
+      "id": "host-authority-slash-injection",
+      "source": "RFC 9110 \u00a77.2 (Host path/authority confusion)",
+      "category": "host_validation",
+      "scope": "request",
+      "wire_hex": "474554202f20485454502f312e310d0a486f73743a206576696c2e636f6d2f61646d696e0d0a0d0a",
+      "wire_display": "GET / HTTP/1.1\\r\\nHost: evil.com/admin\\r\\n\\r\\n",
+      "expected": "reject",
+      "notes": "Slash '/' is illegal in Host (uri-host [ ':' port ])."
+    },
+    {
+      "id": "host-userinfo-at-injection",
+      "source": "RFC 9110 \u00a77.2 (Host userinfo '@' confusion)",
+      "category": "host_validation",
+      "scope": "request",
+      "wire_hex": "474554202f20485454502f312e310d0a486f73743a20676f6f642e636f6d406576696c2e636f6d0d0a0d0a",
+      "wire_display": "GET / HTTP/1.1\\r\\nHost: good.com@evil.com\\r\\n\\r\\n",
+      "expected": "reject",
+      "notes": "Userinfo '@' is illegal in Host header."
+    },
+    {
+      "id": "host-space-injection",
+      "source": "RFC 9110 \u00a77.2",
+      "category": "host_validation",
+      "scope": "request",
+      "wire_hex": "474554202f20485454502f312e310d0a486f73743a20676f6f642e636f6d206576696c2e636f6d0d0a0d0a",
+      "wire_display": "GET / HTTP/1.1\\r\\nHost: good.com evil.com\\r\\n\\r\\n",
+      "expected": "reject",
+      "notes": "Whitespace inside Host header value."
+    },
+    {
+      "id": "host-missing-http11",
+      "source": "RFC 9112 \u00a73.2 (Missing Host on HTTP/1.1)",
+      "category": "host_validation",
+      "scope": "request",
+      "wire_hex": "474554202f20485454502f312e310d0a557365722d4167656e743a20746573740d0a0d0a",
+      "wire_display": "GET / HTTP/1.1\\r\\nUser-Agent: test\\r\\n\\r\\n",
+      "expected": "reject",
+      "notes": "HTTP/1.1 requires exactly one Host header."
+    },
+    {
+      "id": "host-duplicate-http11",
+      "source": "RFC 9112 \u00a73.2 (Duplicate Host on HTTP/1.1)",
+      "category": "host_validation",
+      "scope": "request",
+      "wire_hex": "474554202f20485454502f312e310d0a486f73743a20610d0a486f73743a20620d0a0d0a",
+      "wire_display": "GET / HTTP/1.1\\r\\nHost: a\\r\\nHost: b\\r\\n\\r\\n",
+      "expected": "reject",
+      "notes": "Duplicate Host headers must be rejected."
+    },
+    {
+      "id": "version-http09",
+      "source": "HTTP Garden probe_quirks.py (HTTP/0.9)",
+      "category": "version_smuggling",
+      "scope": "request",
+      "wire_hex": "474554202f0d0a0d0a",
+      "wire_display": "GET /\\r\\n\\r\\n",
+      "expected": "reject",
+      "notes": "HTTP/0.9 request without version must be rejected."
+    },
+    {
+      "id": "version-http12",
+      "source": "RFC 9112 \u00a72.3 (HTTP/1.2)",
+      "category": "version_smuggling",
+      "scope": "request",
+      "wire_hex": "474554202f20485454502f312e320d0a486f73743a20610d0a0d0a",
+      "wire_display": "GET / HTTP/1.2\\r\\nHost: a\\r\\n\\r\\n",
+      "expected": "reject",
+      "notes": "Unsupported HTTP/1.2 version."
+    },
+    {
+      "id": "garden-sb5-version-http132",
+      "source": "HTTP Garden Server Bug #5 (AIOHTTP)",
+      "category": "version_smuggling",
+      "scope": "request",
+      "wire_hex": "474554202f7465737420485454502f312e33320d0a486f73743a20610d0a0d0a",
+      "wire_display": "GET /test HTTP/1.32\\r\\nHost: a\\r\\n\\r\\n",
+      "expected": "reject",
+      "notes": "Multi-digit minor HTTP version."
+    },
+    {
+      "id": "version-http20-on-h1",
+      "source": "HTTP Garden probe_quirks.py (HTTP/2.0 on H1)",
+      "category": "version_smuggling",
+      "scope": "request",
+      "wire_hex": "474554202f20485454502f322e300d0a486f73743a20610d0a0d0a",
+      "wire_display": "GET / HTTP/2.0\\r\\nHost: a\\r\\n\\r\\n",
+      "expected": "reject",
+      "notes": "HTTP/2.0 version on HTTP/1.x parser."
+    },
+    {
+      "id": "garden-sb24-version-u32-overflow",
+      "source": "HTTP Garden Server Bug #24 (Libevent)",
+      "category": "version_smuggling",
+      "scope": "request",
+      "wire_hex": "474554202f20485454502f343239343936373239352e3235350d0a486f73743a20610d0a0d0a",
+      "wire_display": "GET / HTTP/4294967295.255\\r\\nHost: a\\r\\n\\r\\n",
+      "expected": "reject",
+      "notes": "Integer-overflowing HTTP version number."
+    },
+    {
+      "id": "garden-sb15-version-bare-cr",
+      "source": "HTTP Garden Server Bug #15 (FastHTTP)",
+      "category": "version_smuggling",
+      "scope": "request",
+      "wire_hex": "474554202f20485454502f0d0d312e310d0a486f73743a20610d0a0d0a",
+      "wire_display": "GET / HTTP/\\r\\r1.1\\r\\nHost: a\\r\\n\\r\\n",
+      "expected": "reject",
+      "notes": "Bare CR inside HTTP version."
+    },
+    {
+      "id": "garden-sb6-bad-method-delims",
+      "source": "HTTP Garden Server Bug #6 (AIOHTTP)",
+      "category": "method_target",
+      "scope": "request",
+      "wire_hex": "473d223a3c3e2865292c5b545d3b3f202f67657420485454502f312e310d0a486f73743a20610d0a0d0a",
+      "wire_display": "G=\":<>(e),[T];? /get HTTP/1.1\\r\\nHost: a\\r\\n\\r\\n",
+      "expected": "reject",
+      "notes": "Non-tchar delimiters in HTTP method."
+    },
+    {
+      "id": "garden-sb40-nul-method",
+      "source": "HTTP Garden Server Bug #40 (Waitress)",
+      "category": "method_target",
+      "scope": "request",
+      "wire_hex": "00202f20485454502f312e310d0a486f73743a20610d0a0d0a",
+      "wire_display": "\\x00 / HTTP/1.1\\r\\nHost: a\\r\\n\\r\\n",
+      "expected": "reject",
+      "notes": "NUL byte as HTTP method."
+    },
+    {
+      "id": "leading-sp-before-method",
+      "source": "RFC 9112 \u00a73 (Leading whitespace before method)",
+      "category": "method_target",
+      "scope": "request",
+      "wire_hex": "20474554202f20485454502f312e310d0a486f73743a20610d0a0d0a",
+      "wire_display": " GET / HTTP/1.1\\r\\nHost: a\\r\\n\\r\\n",
+      "expected": "reject",
+      "notes": "Leading space before method."
+    },
+    {
+      "id": "cve-2023-47627-chunk-underscore",
+      "source": "CVE-2023-47627 / HTTP Garden Server Bug #1 & #22 (AIOHTTP/Gunicorn/Tornado/H2O/OLS/WEBrick)",
+      "category": "chunk_size",
+      "scope": "chunk_size",
+      "wire_hex": "305f32650d0a",
+      "wire_display": "0_2e\\r\\n",
+      "expected": "reject",
+      "notes": "Python int() underscore in chunk-size."
+    },
+    {
+      "id": "cve-2023-47627-chunk-plus",
+      "source": "CVE-2023-47627 / HTTP Garden Server Bug #25 (Libevent/OLS/AIOHTTP)",
+      "category": "chunk_size",
+      "scope": "chunk_size",
+      "wire_hex": "2b310d0a",
+      "wire_display": "+1\\r\\n",
+      "expected": "reject",
+      "notes": "Plus sign prefix in chunk-size."
+    },
+    {
+      "id": "cve-2023-47627-chunk-minus",
+      "source": "CVE-2023-47627 / HTTP Garden Transducer Bug #19 (relayd/Pound)",
+      "category": "chunk_size",
+      "scope": "chunk_size",
+      "wire_hex": "2d310d0a",
+      "wire_display": "-1\\r\\n",
+      "expected": "reject",
+      "notes": "Minus sign prefix in chunk-size."
+    },
+    {
+      "id": "cve-2023-47627-chunk-0x",
+      "source": "CVE-2023-47627 / HTTP Garden Server Bug #25 (strtoll 0x)",
+      "category": "chunk_size",
+      "scope": "chunk_size",
+      "wire_hex": "3078350d0a",
+      "wire_display": "0x5\\r\\n",
+      "expected": "reject",
+      "notes": "0x hex prefix in chunk-size."
+    },
+    {
+      "id": "garden-tb24-chunk-leading-sp",
+      "source": "HTTP Garden Transducer Bug #24 (OpenBSD relayd/Pound)",
+      "category": "chunk_size",
+      "scope": "chunk_size",
+      "wire_hex": "20350d0a",
+      "wire_display": " 5\\r\\n",
+      "expected": "reject",
+      "notes": "Leading SP before chunk-size."
+    },
+    {
+      "id": "garden-tb24-chunk-leading-tab",
+      "source": "HTTP Garden Transducer Bug #24",
+      "category": "chunk_size",
+      "scope": "chunk_size",
+      "wire_hex": "09350d0a",
+      "wire_display": "\\t5\\r\\n",
+      "expected": "reject",
+      "notes": "Leading HTAB before chunk-size."
+    },
+    {
+      "id": "garden-sb17-chunk-empty-crlf",
+      "source": "HTTP Garden Server Bug #17 (Go/Hyper/Mongoose)",
+      "category": "chunk_size",
+      "scope": "chunk_size",
+      "wire_hex": "0d0a",
+      "wire_display": "\\r\\n",
+      "expected": "reject",
+      "notes": "Empty chunk-size line must not be treated as 0."
+    },
+    {
+      "id": "garden-tb7-chunk-trailing-garbage",
+      "source": "HTTP Garden Transducer Bug #7 (ATS)",
+      "category": "chunk_size",
+      "scope": "chunk_size",
+      "wire_hex": "3174686573652d62797465732d6e657665722d6765742d76616c6964617465640d0a",
+      "wire_display": "1these-bytes-never-get-validated\\r\\n",
+      "expected": "reject",
+      "notes": "Garbage after chunk-size hex without semicolon."
+    },
+    {
+      "id": "chunk-bare-lf",
+      "source": "RFC 9112 \u00a77.1 (Bare LF after chunk-size)",
+      "category": "chunk_size",
+      "scope": "chunk_size",
+      "wire_hex": "350a",
+      "wire_display": "5\\n",
+      "expected": "reject",
+      "notes": "Bare LF terminating chunk-size line."
+    },
+    {
+      "id": "chunk-u64-overflow",
+      "source": "RFC 9112 \u00a77.1 (Chunk-size U64 overflow)",
+      "category": "chunk_size",
+      "scope": "chunk_size",
+      "wire_hex": "31303030303030303030303030303030300d0a",
+      "wire_display": "10000000000000000\\r\\n",
+      "expected": "reject",
+      "notes": "Chunk-size hex exceeding 64-bit unsigned max."
+    },
+    {
+      "id": "cve-2023-30589-chunk-cr-cr-ext",
+      "source": "CVE-2023-30589 / HTTP Garden Server Bug #31 & Transducer Bug #3 (Node llhttp/Akamai/ATS/GCP)",
+      "category": "chunk_ext",
+      "scope": "chunk_size",
+      "wire_hex": "350d0d3b414243440d0a",
+      "wire_display": "5\\r\\r;ABCD\\r\\n",
+      "expected": "reject",
+      "notes": "Bare CR before chunk-ext semicolon."
+    },
+    {
+      "id": "garden-sb36-chunk-ext-cr-cr",
+      "source": "HTTP Garden Server Bug #36 (Akamai CDN)",
+      "category": "chunk_ext",
+      "scope": "chunk_size",
+      "wire_hex": "34313b613d620d0d",
+      "wire_display": "41;a=b\\r\\r",
+      "expected": "reject",
+      "notes": "Double CR inside chunk-ext without LF."
+    },
+    {
+      "id": "chunk-ext-ctl-vt",
+      "source": "RFC 9112 \u00a77.1.1 (VT 0x0B in chunk-ext)",
+      "category": "chunk_ext",
+      "scope": "chunk_size",
+      "wire_hex": "353b6578743d610b620d0a",
+      "wire_display": "5;ext=a\\x0bb\\r\\n",
+      "expected": "reject",
+      "notes": "Vertical tab 0x0B inside chunk-ext."
+    },
+    {
+      "id": "chunk-ext-ctl-nul",
+      "source": "RFC 9112 \u00a77.1.1 (NUL 0x00 in chunk-ext)",
+      "category": "chunk_ext",
+      "scope": "chunk_size",
+      "wire_hex": "353b6578743d6100620d0a",
+      "wire_display": "5;ext=a\\x00b\\r\\n",
+      "expected": "reject",
+      "notes": "NUL 0x00 inside chunk-ext."
+    },
+    {
+      "id": "chunk-ext-ctl-del",
+      "source": "RFC 9112 \u00a77.1.1 (DEL 0x7F in chunk-ext)",
+      "category": "chunk_ext",
+      "scope": "chunk_size",
+      "wire_hex": "353b6578743d617f620d0a",
+      "wire_display": "5;ext=a\\x7fb\\r\\n",
+      "expected": "reject",
+      "notes": "DEL 0x7F inside chunk-ext."
+    },
+    {
+      "id": "chunk-ext-bare-semicolon",
+      "source": "RFC 9112 \u00a77.1.1 (Empty chunk-ext-name after ';')",
+      "category": "chunk_ext",
+      "scope": "chunk_size",
+      "wire_hex": "353b0d0a",
+      "wire_display": "5;\\r\\n",
+      "expected": "reject",
+      "notes": "Semicolon without chunk-ext-name token violates RFC 9112 \u00a77.1.1."
+    },
+    {
+      "id": "chunk-ext-bad-name-space",
+      "source": "RFC 9112 \u00a77.1.1 (Space inside chunk-ext-name)",
+      "category": "chunk_ext",
+      "scope": "chunk_size",
+      "wire_hex": "353b626164206e616d653d310d0a",
+      "wire_display": "5;bad name=1\\r\\n",
+      "expected": "reject",
+      "notes": "Unquoted space in chunk-ext-name violates RFC 9112 \u00a77.1.1."
+    },
+    {
+      "id": "chunk-ext-unterminated-quote",
+      "source": "RFC 9112 \u00a77.1.1 (Unterminated quoted chunk-ext-val)",
+      "category": "chunk_ext",
+      "scope": "chunk_size",
+      "wire_hex": "353b613d22756e7465726d696e617465640d0a",
+      "wire_display": "5;a=\"unterminated\\r\\n",
+      "expected": "reject",
+      "notes": "Unterminated quoted-string in chunk-ext-val."
+    },
+    {
+      "id": "cve-2022-32215-chunk-crlf-garbage",
+      "source": "CVE-2022-32215 (Trailing garbage after chunk data)",
+      "category": "chunk_crlf",
+      "scope": "chunk_crlf",
+      "wire_hex": "5859",
+      "wire_display": "XY",
+      "expected": "reject",
+      "notes": "Non-CRLF bytes after chunk data."
+    },
+    {
+      "id": "garden-tb13-chunk-crlf-bare-lf",
+      "source": "HTTP Garden Transducer Bug #13 (HAProxy)",
+      "category": "chunk_crlf",
+      "scope": "chunk_crlf",
+      "wire_hex": "0a",
+      "wire_display": "\\n",
+      "expected": "reject",
+      "notes": "Bare LF after chunk data."
+    },
+    {
+      "id": "chunk-crlf-bare-cr",
+      "source": "CVE-2023-30589 (Bare CR after chunk data)",
+      "category": "chunk_crlf",
+      "scope": "chunk_crlf",
+      "wire_hex": "0d58",
+      "wire_display": "\\rX",
+      "expected": "reject",
+      "notes": "Bare CR followed by non-LF after chunk data."
+    },
+    {
+      "id": "trailer-forbidden-cl",
+      "source": "RFC 9110 \u00a76.5.1 (Content-Length in chunked trailers)",
+      "category": "trailers",
+      "scope": "trailers",
+      "wire_hex": "436f6e74656e742d4c656e6774683a20350d0a0d0a",
+      "wire_display": "Content-Length: 5\\r\\n\\r\\n",
+      "expected": "reject",
+      "notes": "Framing header Content-Length forbidden in trailers."
+    },
+    {
+      "id": "trailer-forbidden-te",
+      "source": "RFC 9110 \u00a76.5.1 (Transfer-Encoding in chunked trailers)",
+      "category": "trailers",
+      "scope": "trailers",
+      "wire_hex": "5472616e736665722d456e636f64696e673a206368756e6b65640d0a0d0a",
+      "wire_display": "Transfer-Encoding: chunked\\r\\n\\r\\n",
+      "expected": "reject",
+      "notes": "Framing header Transfer-Encoding forbidden in trailers."
+    },
+    {
+      "id": "trailer-forbidden-host",
+      "source": "RFC 9110 \u00a76.5.1 (Host in chunked trailers)",
+      "category": "trailers",
+      "scope": "trailers",
+      "wire_hex": "486f73743a206576696c2e636f6d0d0a0d0a",
+      "wire_display": "Host: evil.com\\r\\n\\r\\n",
+      "expected": "reject",
+      "notes": "Routing header Host forbidden in trailers."
+    },
+    {
+      "id": "trailer-obs-fold",
+      "source": "RFC 9112 \u00a75.2 (obs-fold in trailers)",
+      "category": "trailers",
+      "scope": "trailers",
+      "wire_hex": "582d543a20310d0a20666f6c6465640d0a0d0a",
+      "wire_display": "X-T: 1\\r\\n folded\\r\\n\\r\\n",
+      "expected": "reject",
+      "notes": "obs-fold forbidden in trailers."
+    },
+    {
+      "id": "trailer-space-before-colon",
+      "source": "CVE-2019-16276 (Space before colon in trailers)",
+      "category": "trailers",
+      "scope": "trailers",
+      "wire_hex": "582d54203a20310d0a0d0a",
+      "wire_display": "X-T : 1\\r\\n\\r\\n",
+      "expected": "reject",
+      "notes": "Space before colon forbidden in trailers."
+    },
+    {
+      "id": "trailer-bare-lf",
+      "source": "RFC 9112 \u00a77.1.2 (Bare LF in trailers)",
+      "category": "trailers",
+      "scope": "trailers",
+      "wire_hex": "582d543a20310a0d0a",
+      "wire_display": "X-T: 1\\n\\r\\n",
+      "expected": "reject",
+      "notes": "Bare LF forbidden in trailers."
+    },
+    {
+      "id": "trailer-bare-cr",
+      "source": "CVE-2023-30589 (Bare CR in trailers)",
+      "category": "trailers",
+      "scope": "trailers",
+      "wire_hex": "582d543a20310d582d4576696c3a20320d0a0d0a",
+      "wire_display": "X-T: 1\\rX-Evil: 2\\r\\n\\r\\n",
+      "expected": "reject",
+      "notes": "Bare CR forbidden in trailers."
+    },
+    {
+      "id": "garden-sb47-invalid-chunk-must-lock-error",
+      "source": "HTTP Garden Server Bug #47 (Cheroot response queue poisoning)",
+      "category": "conn_pipeline",
+      "scope": "conn_stream",
+      "wire_hex": "504f5354202f20485454502f312e310d0a486f73743a2077686174657665720d0a5472616e736665722d456e636f64696e673a206368756e6b65640d0a0d0a494e56414c49442121210d0a474554202f736d7567676c656420485454502f312e310d0a486f73743a2077686174657665720d0a0d0a",
+      "wire_display": "POST / HTTP/1.1\\r\\nHost: whatever\\r\\nTransfer-Encoding: chunked\\r\\n\\r\\nINVALID!!!\\r\\nGET /smuggled HTTP/1.1\\r\\nHost: whatever\\r\\n\\r\\n",
+      "expected": "reject",
+      "notes": "Invalid chunk line must lock connection into absorbing ProtocolError and NEVER parse the pipelined GET /smuggled."
+    },
+    {
+      "id": "garden-sb48-cl0-pipeline-boundary",
+      "source": "HTTP Garden Server Bug #48 (Puma CL:0 pipelined body confusion)",
+      "category": "conn_pipeline",
+      "scope": "conn_stream",
+      "wire_hex": "504f5354202f666972737420485454502f312e310d0a436f6e74656e742d4c656e6774683a20300d0a436f6e6e656374696f6e3a206b6565702d616c6976650d0a486f73743a20610d0a0d0a504f5354202f7365636f6e6420485454502f312e310d0a486f73743a20610d0a436f6e74656e742d4c656e6774683a20350d0a0d0a68656c6c6f",
+      "wire_display": "POST /first HTTP/1.1\\r\\nContent-Length: 0\\r\\nConnection: keep-alive\\r\\nHost: a\\r\\n\\r\\nPOST /second HTTP/1.1\\r\\nHost: a\\r\\nContent-Length: 5\\r\\n\\r\\nhello",
+      "expected": "accept",
+      "notes": "Content-Length: 0 must not swallow the pipelined second request; both requests parse cleanly and req 2 delivers body 'hello'.",
+      "canonical": {
+        "requests_parsed": 2,
+        "body_hex": "68656c6c6f"
+      }
+    },
+    {
+      "id": "cve-2023-40175-puma-trailer-no-smuggle",
+      "source": "CVE-2023-40175 / HTTP Garden Server Bug #39 (Puma trailer boundary)",
+      "category": "conn_pipeline",
+      "scope": "conn_stream",
+      "wire_hex": "504f5354202f6368756e6b656420485454502f312e310d0a486f73743a20610d0a5472616e736665722d456e636f64696e673a206368756e6b65640d0a0d0a300d0a583a504f5354202f20485454502f312e310d0a0d0a",
+      "wire_display": "POST /chunked HTTP/1.1\\r\\nHost: a\\r\\nTransfer-Encoding: chunked\\r\\n\\r\\n0\\r\\nX:POST / HTTP/1.1\\r\\n\\r\\n",
+      "expected": "accept",
+      "notes": "Line 'X:POST / HTTP/1.1\\r\\n' after 0\\r\\n is a single trailer of request 1 (1 request parsed, 0 smuggled requests).",
+      "canonical": {
+        "requests_parsed": 1,
+        "body_hex": ""
+      }
+    },
+    {
+      "id": "valid-chunked-ext-and-trailer",
+      "source": "RFC 9112 \u00a77.1.1 & \u00a77.1.2 (Valid chunk-ext + quoted-string + trailer)",
+      "category": "valid_canonical",
+      "scope": "conn_stream",
+      "wire_hex": "504f5354202f6368756e6b7320485454502f312e310d0a486f73743a20610d0a5472616e736665722d456e636f64696e673a20677a69702c206368756e6b65640d0a0d0a353b6578743d313b713d22615c3b62220d0a68656c6c6f0d0a363b666c61670d0a20776f726c640d0a300d0a582d4469676573743a207368613235363d6162630d0a0d0a",
+      "wire_display": "POST /chunks HTTP/1.1\\r\\nHost: a\\r\\nTransfer-Encoding: gzip, chunked\\r\\n\\r\\n5;ext=1;q=\"a\\\\;b\"\\r\\nhello\\r\\n6;flag\\r\\n world\\r\\n0\\r\\nX-Digest: sha256=abc\\r\\n\\r\\n",
+      "expected": "accept",
+      "notes": "Valid multi-chunk request with token & quoted-string chunk extensions and legal trailer.",
+      "canonical": {
+        "requests_parsed": 1,
+        "body_hex": "68656c6c6f20776f726c64"
+      }
+    },
+    {
+      "id": "valid-origin-form-with-query",
+      "source": "RFC 9112 \u00a73.2.1 (origin-form)",
+      "category": "valid_canonical",
+      "scope": "request",
+      "wire_hex": "474554202f6170692f76312f6974656d733f6c696d69743d313026736f72743d61736320485454502f312e310d0a486f73743a206170692e6578616d706c652e636f6d3a383434330d0a4163636570743a202a2f2a0d0a0d0a",
+      "wire_display": "GET /api/v1/items?limit=10&sort=asc HTTP/1.1\\r\\nHost: api.example.com:8443\\r\\nAccept: */*\\r\\n\\r\\n",
+      "expected": "accept",
+      "notes": "Canonical HTTP/1.1 origin-form request with query and port in Host.",
+      "canonical": {
+        "method": "GET",
+        "version": "HTTP/1.1",
+        "path": "/api/v1/items",
+        "query": "limit=10&sort=asc",
+        "body_len": 0,
+        "is_chunked": false,
+        "header_count": 2
+      }
+    },
+    {
+      "id": "valid-absolute-form",
+      "source": "RFC 9112 \u00a73.2.2 (absolute-form)",
+      "category": "valid_canonical",
+      "scope": "request",
+      "wire_hex": "47455420687474703a2f2f7777772e6578616d706c652e6f72672f7075622f5757572f54686550726f6a6563742e68746d6c20485454502f312e310d0a486f73743a207777772e6578616d706c652e6f72670d0a0d0a",
+      "wire_display": "GET http://www.example.org/pub/WWW/TheProject.html HTTP/1.1\\r\\nHost: www.example.org\\r\\n\\r\\n",
+      "expected": "accept",
+      "notes": "Canonical HTTP/1.1 absolute-form proxy request.",
+      "canonical": {
+        "method": "GET",
+        "version": "HTTP/1.1",
+        "path": "http://www.example.org/pub/WWW/TheProject.html",
+        "query": "",
+        "body_len": 0,
+        "is_chunked": false,
+        "header_count": 1
+      }
+    },
+    {
+      "id": "valid-asterisk-form-options",
+      "source": "RFC 9112 \u00a73.2.4 (asterisk-form)",
+      "category": "valid_canonical",
+      "scope": "request",
+      "wire_hex": "4f5054494f4e53202a20485454502f312e310d0a486f73743a207777772e6578616d706c652e6f72673a383030310d0a0d0a",
+      "wire_display": "OPTIONS * HTTP/1.1\\r\\nHost: www.example.org:8001\\r\\n\\r\\n",
+      "expected": "accept",
+      "notes": "Canonical HTTP/1.1 asterisk-form OPTIONS request.",
+      "canonical": {
+        "method": "OPTIONS",
+        "version": "HTTP/1.1",
+        "path": "*",
+        "query": "",
+        "body_len": 0,
+        "is_chunked": false,
+        "header_count": 1
+      }
+    },
+    {
+      "id": "valid-authority-form-connect",
+      "source": "RFC 9112 \u00a73.2.3 (authority-form)",
+      "category": "valid_canonical",
+      "scope": "request",
+      "wire_hex": "434f4e4e454354207365727665722e6578616d706c652e636f6d3a34343320485454502f312e310d0a486f73743a207365727665722e6578616d706c652e636f6d3a3434330d0a0d0a",
+      "wire_display": "CONNECT server.example.com:443 HTTP/1.1\\r\\nHost: server.example.com:443\\r\\n\\r\\n",
+      "expected": "accept",
+      "notes": "Canonical HTTP/1.1 authority-form CONNECT request.",
+      "canonical": {
+        "method": "CONNECT",
+        "version": "HTTP/1.1",
+        "path": "server.example.com:443",
+        "query": "",
+        "body_len": 0,
+        "is_chunked": false,
+        "header_count": 1
+      }
+    },
+    {
+      "id": "valid-cl-leading-zero-decimal-not-octal",
+      "source": "HTTP Garden Server Bug #32 (OpenLiteSpeed strtoll octal bug)",
+      "category": "valid_canonical",
+      "scope": "request",
+      "wire_hex": "504f5354202f64656320485454502f312e310d0a486f73743a206578616d706c652e636f6d0d0a436f6e74656e742d4c656e6774683a203031300d0a0d0a",
+      "wire_display": "POST /dec HTTP/1.1\\r\\nHost: example.com\\r\\nContent-Length: 010\\r\\n\\r\\n",
+      "expected": "accept",
+      "notes": "RFC 9110 \u00a78.6 allows leading zeros; '010' MUST be parsed as decimal 10 (NEVER octal 8!).",
+      "canonical": {
+        "method": "POST",
+        "version": "HTTP/1.1",
+        "path": "/dec",
+        "query": "",
+        "body_len": 10,
+        "is_chunked": false,
+        "header_count": 2
+      }
+    },
+    {
+      "id": "valid-cl-ows-trimmed",
+      "source": "RFC 9110 \u00a75.5 (Leading/trailing OWS around Content-Length)",
+      "category": "valid_canonical",
+      "scope": "request",
+      "wire_hex": "504f5354202f6f777320485454502f312e310d0a486f73743a206578616d706c652e636f6d0d0a436f6e74656e742d4c656e6774683a0920343220090d0a0d0a",
+      "wire_display": "POST /ows HTTP/1.1\\r\\nHost: example.com\\r\\nContent-Length:\\t 42 \\t\\r\\n\\r\\n",
+      "expected": "accept",
+      "notes": "Leading/trailing SP and HTAB OWS around valid Content-Length value.",
+      "canonical": {
+        "method": "POST",
+        "version": "HTTP/1.1",
+        "path": "/ows",
+        "query": "",
+        "body_len": 42,
+        "is_chunked": false,
+        "header_count": 2
+      }
+    },
+    {
+      "id": "valid-te-tab-ows-chunked",
+      "source": "RFC 9110 \u00a75.5 (HTAB OWS before chunked)",
+      "category": "valid_canonical",
+      "scope": "request",
+      "wire_hex": "504f5354202f74616220485454502f312e310d0a486f73743a206578616d706c652e636f6d0d0a5472616e736665722d456e636f64696e673a096368756e6b65640d0a0d0a",
+      "wire_display": "POST /tab HTTP/1.1\\r\\nHost: example.com\\r\\nTransfer-Encoding:\\tchunked\\r\\n\\r\\n",
+      "expected": "accept",
+      "notes": "Valid HTAB OWS after ':' in Transfer-Encoding: chunked.",
+      "canonical": {
+        "method": "POST",
+        "version": "HTTP/1.1",
+        "path": "/tab",
+        "query": "",
+        "body_len": 0,
+        "is_chunked": true,
+        "header_count": 2
+      }
+    },
+    {
+      "id": "valid-http10-no-host",
+      "source": "RFC 9112 \u00a73.2 (HTTP/1.0 without Host)",
+      "category": "valid_canonical",
+      "scope": "request",
+      "wire_hex": "474554202f6c656761637920485454502f312e300d0a0d0a",
+      "wire_display": "GET /legacy HTTP/1.0\\r\\n\\r\\n",
+      "expected": "accept",
+      "notes": "HTTP/1.0 does not require a Host header.",
+      "canonical": {
+        "method": "GET",
+        "version": "HTTP/1.0",
+        "path": "/legacy",
+        "query": "",
+        "body_len": 0,
+        "is_chunked": false,
+        "header_count": 0
+      }
+    },
+    {
+      "id": "valid-ipv6-host",
+      "source": "RFC 9110 \u00a77.2 (IPv6 literal Host)",
+      "category": "valid_canonical",
+      "scope": "request",
+      "wire_hex": "474554202f763620485454502f312e310d0a486f73743a205b323030313a6462383a3a315d3a383038300d0a0d0a",
+      "wire_display": "GET /v6 HTTP/1.1\\r\\nHost: [2001:db8::1]:8080\\r\\n\\r\\n",
+      "expected": "accept",
+      "notes": "Valid bracketed IPv6 literal with port in Host header.",
+      "canonical": {
+        "method": "GET",
+        "version": "HTTP/1.1",
+        "path": "/v6",
+        "query": "",
+        "body_len": 0,
+        "is_chunked": false,
+        "header_count": 1
+      }
+    }
+  ]
+}
