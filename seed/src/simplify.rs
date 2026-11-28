@@ -958,6 +958,7 @@ fn extract_single_branch_aliases(
     else_aliases: &mut Vec<(LocalId, LocalId)>,
 ) {
     let is_raw = |root: LocalId| classes.get(&root).is_none_or(|c| matches!(c, Class::Raw));
+    let is_tobj = |root: LocalId| classes.get(&root).is_some_and(|c| matches!(c, Class::TObj));
     if let Core::App(head, args) = cond {
         if let Some(op) = resolve_prim_op(head, tables) {
             if let [Core::Var(va), Core::Var(vb)] = args.as_slice() {
@@ -975,6 +976,34 @@ fn extract_single_branch_aliases(
                         PrimOp::EqBool => then_aliases.push((alias, canon)),
                         PrimOp::NeBool => else_aliases.push((alias, canon)),
                         _ => {}
+                    }
+                }
+            }
+            // `eq-i64(natCmp(a, b), 0)` / `eq-i64(intCmp(a, b), 0)` -> alias
+            // `b ~> a` in `scope.alias` (used strictly for GVN / self-folding,
+            // never direct AST substitution so Perceus RC ownership is untouched).
+            if matches!(op, PrimOp::Cmp { ty: Scalar::I64, op: CmpOp::Eq | CmpOp::Ne }) {
+                let cmp_expr = match args.as_slice() {
+                    [e, Core::Int(0)] | [Core::Int(0), e] => Some(e),
+                    _ => None,
+                };
+                if let Some(Core::App(ch, ca)) = cmp_expr {
+                    if matches!(
+                        resolve_prim_op(ch, tables),
+                        Some(PrimOp::Nat(NatOp::Cmp) | PrimOp::Int(IntOp::Cmp))
+                    ) {
+                        if let [Core::Var(va), Core::Var(vb)] = ca.as_slice() {
+                            let ra = scope.root_of(*va);
+                            let rb = scope.root_of(*vb);
+                            if ra != rb && is_tobj(ra) && is_tobj(rb) {
+                                let (canon, alias) = if ra.0 < rb.0 { (ra, rb) } else { (rb, ra) };
+                                if matches!(op, PrimOp::Cmp { op: CmpOp::Eq, .. }) {
+                                    then_aliases.push((alias, canon));
+                                } else {
+                                    else_aliases.push((alias, canon));
+                                }
+                            }
+                        }
                     }
                 }
             }
@@ -1511,7 +1540,7 @@ fn pass(
             pass(value, scope, tables, classes, occ, opts, fresh, t);
             let let_class = concrete(*l_class);
             let mut gvn_replaced = false;
-            if let Some(key) = gvn_key_with(value, scope, tables, false) {
+            if let Some(key) = gvn_key_with(value, scope, tables, true) {
                 // Never GVN-replace an unused `bytes-len`/`array-len` binding:
                 // `sys-held b x = case bytes-len b of _ -> x` relies on that
                 // read to keep `b` alive across raw-pointer FFI calls.
@@ -1525,6 +1554,7 @@ fn pass(
                 if let Some(existing) = gvn_hit {
                     let ok = match &existing {
                         Core::Bool(_) | Core::Int(_) | Core::Unit => matches!(let_class, Class::Raw),
+                        Core::ConstBig { .. } => matches!(let_class, Class::TObj),
                         Core::Var(prev_id) => {
                             let same_class = classes
                                 .get(prev_id)
@@ -2233,6 +2263,45 @@ fn simplify_prim(e: &mut Core, tables: &Tables) -> bool {
                 }
             })
         }
+        // Wrapping additive cancellation: `(x + y) - y -> x`, `(y + x) - y -> x`,
+        // `(x - y) + y -> x`, `y + (x - y) -> x`.
+        (
+            PrimOp::Arith { ty, op: ArithOp::Sub, mode: ArithMode::Wrapping },
+            [Core::App(inner_h, inner_a), y],
+        ) if is_word_int_scalar(ty)
+            && matches!(
+                resolve_prim_op(inner_h, tables),
+                Some(PrimOp::Arith { ty: ity, op: ArithOp::Add, mode: ArithMode::Wrapping }) if ity == ty
+            )
+            && inner_a.len() == 2
+            && droppable(y, tables) =>
+        {
+            if alpha_eq(&inner_a[1], y) {
+                Some(inner_a[0].clone())
+            } else if alpha_eq(&inner_a[0], y) {
+                Some(inner_a[1].clone())
+            } else {
+                None
+            }
+        }
+        (
+            PrimOp::Arith { ty, op: ArithOp::Add, mode: ArithMode::Wrapping },
+            [Core::App(inner_h, inner_a), y],
+        )
+        | (
+            PrimOp::Arith { ty, op: ArithOp::Add, mode: ArithMode::Wrapping },
+            [y, Core::App(inner_h, inner_a)],
+        ) if is_word_int_scalar(ty)
+            && matches!(
+                resolve_prim_op(inner_h, tables),
+                Some(PrimOp::Arith { ty: ity, op: ArithOp::Sub, mode: ArithMode::Wrapping }) if ity == ty
+            )
+            && inner_a.len() == 2
+            && alpha_eq(&inner_a[1], y)
+            && droppable(y, tables) =>
+        {
+            Some(inner_a[0].clone())
+        }
 
         // --- Wrapping unary negation & involution ---
         (PrimOp::Neg { ty, mode: ArithMode::Wrapping }, [Core::Int(a)])
@@ -2278,9 +2347,15 @@ fn simplify_prim(e: &mut Core, tables: &Tables) -> bool {
         }
         (PrimOp::Bit { ty, op: BitOp::And }, [x, Core::Int(0)])
         | (PrimOp::Bit { ty, op: BitOp::And }, [Core::Int(0), x])
-            if is_word_int_scalar(ty) && speculatable(x, tables) =>
+            if is_word_int_scalar(ty) && droppable(x, tables) =>
         {
             Some(Core::Int(0))
+        }
+        (PrimOp::Bit { ty, op: BitOp::And }, [x, Core::Int(c)])
+        | (PrimOp::Bit { ty, op: BitOp::And }, [Core::Int(c), x])
+            if fixed_scalar_bits(ty).is_some_and(|(bits, signed)| *c == trunc_fixed(-1, bits, signed)) =>
+        {
+            Some(x.clone())
         }
         (PrimOp::Bit { ty, op: BitOp::And }, [x, y])
             if is_word_int_scalar(ty) && alpha_eq(x, y) && speculatable(x, tables) =>
@@ -2308,6 +2383,13 @@ fn simplify_prim(e: &mut Core, tables: &Tables) -> bool {
         {
             Some(x.clone())
         }
+        (PrimOp::Bit { ty, op: BitOp::Or }, [x, Core::Int(c)])
+        | (PrimOp::Bit { ty, op: BitOp::Or }, [Core::Int(c), x])
+            if fixed_scalar_bits(ty).is_some_and(|(bits, signed)| *c == trunc_fixed(-1, bits, signed))
+                && droppable(x, tables) =>
+        {
+            Some(Core::Int(*c))
+        }
         (PrimOp::Bit { ty, op: BitOp::Or }, [x, y])
             if is_word_int_scalar(ty) && alpha_eq(x, y) && speculatable(x, tables) =>
         {
@@ -2334,6 +2416,12 @@ fn simplify_prim(e: &mut Core, tables: &Tables) -> bool {
         {
             Some(x.clone())
         }
+        (PrimOp::Bit { ty, op: BitOp::Xor }, [x, Core::Int(c)])
+        | (PrimOp::Bit { ty, op: BitOp::Xor }, [Core::Int(c), x])
+            if fixed_scalar_bits(ty).is_some_and(|(bits, signed)| *c == trunc_fixed(-1, bits, signed)) =>
+        {
+            Some(Core::App(Box::new(Core::Prim(PrimOp::BitNot { ty })), vec![x.clone()]))
+        }
         (PrimOp::Bit { ty, op: BitOp::Xor }, [x, y])
             if is_word_int_scalar(ty) && alpha_eq(x, y) && speculatable(x, tables) =>
         {
@@ -2356,7 +2444,7 @@ fn simplify_prim(e: &mut Core, tables: &Tables) -> bool {
             }
         }
 
-        // --- Wrapping shifts: constant folding and shift-by-0 identity ---
+        // --- Wrapping shifts: constant folding, shift-by-0, and shift-of-0 ---
         (PrimOp::Shift { ty, op: sop, checked: false }, [Core::Int(a), Core::Int(b)])
             if fixed_scalar_bits(ty).is_some() =>
         {
@@ -2374,8 +2462,13 @@ fn simplify_prim(e: &mut Core, tables: &Tables) -> bool {
         {
             Some(x.clone())
         }
+        (PrimOp::Shift { ty, checked: false, .. }, [Core::Int(0), y])
+            if is_word_int_scalar(ty) && droppable(y, tables) =>
+        {
+            Some(Core::Int(0))
+        }
 
-        // --- Machine integer comparisons: constant folding and reflexive ops ---
+        // --- Machine integer comparisons: constant folding, reflexive ops, and offset cancellation ---
         (PrimOp::Cmp { ty, op: cop }, [Core::Int(a), Core::Int(b)])
             if fixed_scalar_bits(ty).is_some() =>
         {
@@ -2396,6 +2489,20 @@ fn simplify_prim(e: &mut Core, tables: &Tables) -> bool {
         {
             let res = matches!(cop, CmpOp::Eq | CmpOp::Le | CmpOp::Ge);
             Some(Core::Bool(res))
+        }
+        // Modular bijection: `(x + c1) == c2  <=>  x == (c2 - c1)` (and `!=`).
+        (PrimOp::Cmp { ty, op: cop @ (CmpOp::Eq | CmpOp::Ne) }, [inner, Core::Int(c2)])
+        | (PrimOp::Cmp { ty, op: cop @ (CmpOp::Eq | CmpOp::Ne) }, [Core::Int(c2), inner])
+            if fixed_scalar_bits(ty).is_some() =>
+        {
+            let (bits, signed) = fixed_scalar_bits(ty).unwrap();
+            split_wrapping_add_const(inner, tables, ty, bits, signed).map(|(x, c1)| {
+                let rhs = trunc_fixed(fixed_val(*c2, bits, signed).wrapping_sub(c1), bits, signed);
+                Core::App(
+                    Box::new(Core::Prim(PrimOp::Cmp { ty, op: cop })),
+                    vec![x.clone(), Core::Int(rhs)],
+                )
+            })
         }
 
         // --- Arbitrary-precision Nat identities & exact u128 constant folding ---
@@ -5270,6 +5377,10 @@ fn site_benefit(body: &Core, tables: &Tables, folds: bool) -> usize {
 /// the one its tag selects, and a projection of a local bound to a
 /// constructor application becomes the field itself.
 fn fold_credit(body: &Core, tables: &Tables) -> usize {
+    fold_credit_with_params(body, &[], tables)
+}
+
+fn fold_credit_with_params(body: &Core, known_params: &[usize], tables: &Tables) -> usize {
     fn go(e: &Core, bound: &mut HashMap<LocalId, usize>, tables: &Tables, credit: &mut usize) {
         match e {
             Core::Let(l, _, value, rest) => {
@@ -5326,7 +5437,7 @@ fn fold_credit(body: &Core, tables: &Tables) -> usize {
             }
         }
     }
-    let mut bound: HashMap<LocalId, usize> = HashMap::new();
+    let mut bound: HashMap<LocalId, usize> = known_params.iter().map(|p| (LocalId(*p), 0)).collect();
     let mut credit = 0;
     go(body, &mut bound, tables, &mut credit);
     credit
@@ -5397,6 +5508,10 @@ struct InlineBody {
     /// The benefit model's estimate of the work a copy removes
     /// ([`removed_benefit`]).
     benefit: usize,
+    /// Incremental fold benefit unlocked when every `cases` parameter is a
+    /// known constructor at the call site (`BENEFIT_BRANCH * (alts - 1)` plus
+    /// folded projections).
+    case_fold_benefit: usize,
     /// The number of saturated direct call sites the program has for this
     /// body, which is the `sites` factor in the benefit model's growth
     /// term. Zero for a body only the foreign table provides.
@@ -5541,6 +5656,7 @@ fn inline_table(
                     weight: admitted.weight,
                     size: admitted.size,
                     benefit: admitted.benefit,
+                    case_fold_benefit: admitted.case_fold_benefit,
                     sites,
                     recursive: admitted.recursive,
                     valued: admitted.valued,
@@ -5615,6 +5731,8 @@ struct Admitted {
     size: usize,
     /// The benefit model's per-site benefit ([`site_benefit`]).
     benefit: usize,
+    /// Incremental fold benefit when all `cases` parameters arrive as known constructors.
+    case_fold_benefit: usize,
     /// Whether the benefit model may credit a fold at the site: the same
     /// condition as [`Admitted::fold`], restated because the two models
     /// treat other non-folding decisions differently. A single-arm field
@@ -5693,6 +5811,7 @@ fn candidate(
             weight: weighted(&f.body, tables),
             size,
             benefit: BENEFIT_CALL,
+            case_fold_benefit: 0,
             folds: false,
             recursive: false,
             valued: false,
@@ -5725,6 +5844,7 @@ fn candidate(
                         weight: weighted(&f.body, tables),
                         size,
                         benefit: BENEFIT_CALL,
+                        case_fold_benefit: 0,
                         folds: false,
                         recursive: is_recursive,
                         valued,
@@ -5747,6 +5867,7 @@ fn candidate(
                     weight: weighted(&f.body, tables),
                     size,
                     benefit: BENEFIT_CALL,
+                    case_fold_benefit: 0,
                     folds: fold,
                     recursive: is_recursive,
                     valued,
@@ -5777,6 +5898,7 @@ fn candidate(
                 weight,
                 size,
                 benefit: BENEFIT_CALL,
+                case_fold_benefit: 0,
                 folds: false,
                 recursive: is_recursive,
                 valued,
@@ -5801,6 +5923,12 @@ fn candidate(
             // constructor at each call; later product-return lowering can
             // then see the caller taking apart that product directly.
             let folds = !cases.is_empty() && !constructor_field_projector(f);
+            let case_fold_benefit = if cases.is_empty() {
+                0
+            } else {
+                fold_credit_with_params(&f.body, &cases, tables)
+                    .saturating_sub(fold_credit(&f.body, tables))
+            };
             Ok(Admitted {
                 params: params(),
                 cases,
@@ -5814,6 +5942,7 @@ fn candidate(
                 weight,
                 size,
                 benefit: site_benefit(&f.body, tables, folds),
+                case_fold_benefit,
                 folds,
                 recursive: is_recursive,
                 valued,
@@ -6376,12 +6505,16 @@ fn inline_unit(
         // benefit is paid once.
         InlineModel::Benefit => {
             if !callee.certain {
-                let growth = callee.size.saturating_mul(callee.sites.max(1));
                 let site_fold_bonus = if all_cases_known {
-                    BENEFIT_BRANCH.saturating_mul(callee.cases.len())
+                    callee.case_fold_benefit
                 } else {
                     0
                 };
+                // When every `Case` parameter arrives as a known constructor at
+                // this site, `known-constructor` deletes the untaken arms in
+                // the very next pass, so the folded copy does not pay their size.
+                let effective_size = callee.size.saturating_sub(site_fold_bonus);
+                let growth = effective_size.saturating_mul(callee.sites.max(1));
                 let removed = callee.benefit.saturating_add(site_fold_bonus);
                 let allowance = if loop_body {
                     opts.inline_size_threshold / opts.inline_loop_discount.max(1)
@@ -7854,5 +7987,66 @@ mod prim_fold_tests {
             ],
         };
         assert!(alpha_eq(&run_pass(id_case), &Core::Int(42)));
+
+        // Wave 4: wrapping additive cancellation, bitwise all-ones, shift-of-0,
+        // modular comparison offset cancellation, and Nat branch equality aliasing.
+        let sub_i64 = PrimOp::Arith { ty: Scalar::I64, op: ArithOp::Sub, mode: ArithMode::Wrapping };
+        let and_i64 = PrimOp::Bit { ty: Scalar::I64, op: BitOp::And };
+        let or_i64 = PrimOp::Bit { ty: Scalar::I64, op: BitOp::Or };
+        let xor_i64 = PrimOp::Bit { ty: Scalar::I64, op: BitOp::Xor };
+        let not_i64 = PrimOp::BitNot { ty: Scalar::I64 };
+        let shl_i64 = PrimOp::Shift { ty: Scalar::I64, op: ShiftOp::Shl, checked: false };
+        assert!(alpha_eq(
+            &run_pass(prim_app(sub_i64, vec![prim_app(add_i64, vec![Core::Var(a), Core::Var(b)]), Core::Var(b)])),
+            &Core::Var(a),
+        ));
+        assert!(alpha_eq(
+            &run_pass(prim_app(add_i64, vec![prim_app(sub_i64, vec![Core::Var(a), Core::Var(b)]), Core::Var(b)])),
+            &Core::Var(a),
+        ));
+        assert!(alpha_eq(&run_pass(prim_app(and_i64, vec![Core::Var(a), Core::Int(-1)])), &Core::Var(a)));
+        assert!(alpha_eq(&run_pass(prim_app(or_i64, vec![Core::Var(a), Core::Int(-1)])), &Core::Int(-1)));
+        assert!(alpha_eq(
+            &run_pass(prim_app(xor_i64, vec![Core::Var(a), Core::Int(-1)])),
+            &prim_app(not_i64, vec![Core::Var(a)]),
+        ));
+        assert!(alpha_eq(&run_pass(prim_app(shl_i64, vec![Core::Int(0), Core::Var(a)])), &Core::Int(0)));
+        assert!(alpha_eq(
+            &run_pass(prim_app(eq_i64, vec![prim_app(add_i64, vec![Core::Var(a), Core::Int(5)]), Core::Int(12)])),
+            &prim_app(eq_i64, vec![Core::Var(a), Core::Int(7)]),
+        ));
+
+        // Nat branch equality aliasing (`if natCmp(a, b) == 0 then natSub(a, b) else 7` -> `0` in then):
+        let nat_eq_cond = prim_app(eq_i64, vec![prim_app(nat_cmp, vec![Core::Var(a), Core::Var(b)]), Core::Int(0)]);
+        let nat_alias_if = Core::If(
+            Box::new(nat_eq_cond.clone()),
+            CBranch {
+                weight: None,
+                body: Box::new(Core::Let(
+                    LocalId(9),
+                    Class::TObj,
+                    Box::new(prim_app(nat_sub, vec![Core::Var(a), Core::Var(b)])),
+                    Box::new(Core::Var(LocalId(9))),
+                )),
+            },
+            CBranch { weight: None, body: Box::new(Core::ConstBig { nat: true, digits: "7".into() }) },
+        );
+        let mut nat_classes = HashMap::new();
+        nat_classes.insert(a, Class::TObj);
+        nat_classes.insert(b, Class::TObj);
+        nat_classes.insert(LocalId(9), Class::TObj);
+        let mut nat_e = nat_alias_if;
+        let mut nat_scope = Scope::default();
+        let mut nat_fresh = Fresh { local: 20, join: 0 };
+        let mut nat_ticks = Ticks::default();
+        let mut nat_occ = HashMap::new();
+        occurrences(&nat_e, false, &mut nat_occ);
+        let nat_tables = empty_tables();
+        let nat_opts = SimplifyOptions::default();
+        pass(&mut nat_e, &mut nat_scope, &nat_tables, &nat_classes, &nat_occ, &nat_opts, &mut nat_fresh, &mut nat_ticks);
+        // After branch alias `b ~> a`, `gvn_self_fold` turns `natSub(a, b)` into
+        // `ConstBig(0)`, and `PreInline` collapses `let _9 = 0 in _9` to `0`!
+        let Core::If(_, then_b, _) = &nat_e else { panic!("expected If") };
+        assert!(alpha_eq(&then_b.body, &nat0), "expected natSub(a, b) -> 0 under natCmp(a, b) == 0, got {:?}", then_b.body);
     }
 }

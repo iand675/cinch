@@ -29,7 +29,8 @@ module Cinch.PartialEval where
   import Data.List (list-length, reverse)
   import Data.Nat (nat-to-int, nat-from-int)
   import Data.Int (int-neg)
-  import Data.String (string-to-bytes)
+  import Data.Char (char-code)
+  import Data.String (string-to-bytes, string-utf8-first)
   import Data.Bytes (bytes-len, bytes-get)
   import Text.Show (nat-to-string, int-to-string)
   import Text.Scan (string-starts-with, string-split-on)
@@ -432,71 +433,89 @@ module Cinch.PartialEval where
               Some n -> Some (CInt sp ty (int-to-string (int-neg n)))
               None -> None)
           other -> None)
+      else if op == "i.Data$2eNat$2enat$2dto$2dint" || op == "cinch.runtime.intFromNat" then
+        (case a of
+          CInt _ nty text | pe-named nty "Nat" -> Some (CInt sp ty text)
+          other -> None)
       else None
     [a, b] ->
+      let op2 = pe-canon-gvn-global op in
       if pe-is-true a || pe-is-false a then
         if pe-is-true b || pe-is-false b then
           let ba = pe-is-true a in
           let bb = pe-is-true b in
-          if op == "cinch.prim.eqBool" || op == "==" then Some (pe-bool-term sp (ba == bb))
-          else if op == "cinch.prim.neBool" || op == "/=" then Some (pe-bool-term sp (ba /= bb))
-          else if op == "cinch.prim.andBool" then Some (pe-bool-term sp (ba && bb))
-          else if op == "cinch.prim.orBool" then Some (pe-bool-term sp (ba || bb))
+          if op2 == "cinch.prim.eqBool" || op2 == "==" then Some (pe-bool-term sp (ba == bb))
+          else if op2 == "cinch.prim.neBool" || op2 == "/=" then Some (pe-bool-term sp (ba /= bb))
+          else if op2 == "cinch.prim.andBool" then Some (pe-bool-term sp (ba && bb))
+          else if op2 == "cinch.prim.orBool" then Some (pe-bool-term sp (ba || bb))
           else None
-        else if (op == "cinch.prim.eqBool" || op == "==") && pe-is-true a then Some b
-        else if (op == "cinch.prim.neBool" || op == "/=") && pe-is-false a then Some b
-        else if (op == "cinch.prim.andBool") && pe-is-true a then Some b
-        else if (op == "cinch.prim.andBool") && pe-is-false a && pe-discardable ctors b then Some (pe-bool-term sp False)
-        else if (op == "cinch.prim.orBool") && pe-is-false a then Some b
-        else if (op == "cinch.prim.orBool") && pe-is-true a && pe-discardable ctors b then Some (pe-bool-term sp True)
+        else if (op2 == "cinch.prim.eqBool" || op2 == "==") && pe-is-true a then Some b
+        else if (op2 == "cinch.prim.neBool" || op2 == "/=") && pe-is-false a then Some b
+        else if (op2 == "cinch.prim.andBool") && pe-is-true a then Some b
+        else if (op2 == "cinch.prim.andBool") && pe-is-false a && pe-discardable ctors b then Some (pe-bool-term sp False)
+        else if (op2 == "cinch.prim.orBool") && pe-is-false a then Some b
+        else if (op2 == "cinch.prim.orBool") && pe-is-true a && pe-discardable ctors b then Some (pe-bool-term sp True)
         else None
       else if pe-is-true b || pe-is-false b then
-        if (op == "cinch.prim.eqBool" || op == "==") && pe-is-true b then Some a
-        else if (op == "cinch.prim.neBool" || op == "/=") && pe-is-false b then Some a
-        else if (op == "cinch.prim.andBool") && pe-is-true b then Some a
-        else if (op == "cinch.prim.andBool") && pe-is-false b && pe-discardable ctors a then Some (pe-bool-term sp False)
-        else if (op == "cinch.prim.orBool") && pe-is-false b then Some a
-        else if (op == "cinch.prim.orBool") && pe-is-true b && pe-discardable ctors a then Some (pe-bool-term sp True)
+        if (op2 == "cinch.prim.eqBool" || op2 == "==") && pe-is-true b then Some a
+        else if (op2 == "cinch.prim.neBool" || op2 == "/=") && pe-is-false b then Some a
+        else if (op2 == "cinch.prim.andBool") && pe-is-true b then Some a
+        else if (op2 == "cinch.prim.andBool") && pe-is-false b && pe-discardable ctors a then Some (pe-bool-term sp False)
+        else if (op2 == "cinch.prim.orBool") && pe-is-false b then Some a
+        else if (op2 == "cinch.prim.orBool") && pe-is-true b && pe-discardable ctors a then Some (pe-bool-term sp True)
         else None
-      else if (op == "cinch.prim.andBool" || op == "cinch.prim.orBool") && pe-same-local-or-lit a b && pe-discardable ctors a then
+      else if (op2 == "cinch.prim.andBool" || op2 == "cinch.prim.orBool") && pe-same-local-or-lit a b && pe-discardable ctors a then
         Some a
       else case (a, b) of
+        (CChar _ _ sa, CChar _ _ sb) ->
+          case (string-utf8-first sa, string-utf8-first sb) of
+            (Some (ca, _), Some (cb, _)) ->
+              let na = char-code ca in
+              let nb = char-code cb in
+              if op2 == "==" then Some (pe-bool-term sp (na == nb))
+              else if op2 == "/=" then Some (pe-bool-term sp (na /= nb))
+              else if op2 == "<" then Some (pe-bool-term sp (na < nb))
+              else if op2 == "<=" then Some (pe-bool-term sp (na <= nb))
+              else if op2 == ">" then Some (pe-bool-term sp (na > nb))
+              else if op2 == ">=" then Some (pe-bool-term sp (na >= nb))
+              else None
+            other -> None
         (CInt _ ta sa, CInt _ tb sb) ->
           case (pe-parse-int sa, pe-parse-int sb) of
             (Some na, Some nb) ->
               let is-nat = pe-named ta "Nat" in
               let is-int = pe-named ta "Int" in
               let is-word = pe-is-word-int-ty ta in
-              if op == "cinch.prim.eqI64" || (op == "==" && (is-nat || is-int || is-word)) then Some (pe-bool-term sp (na == nb))
-              else if op == "cinch.prim.neI64" || (op == "/=" && (is-nat || is-int || is-word)) then Some (pe-bool-term sp (na /= nb))
-              else if op == "cinch.prim.ltI64" || (op == "<" && (is-nat || is-int || is-word)) then Some (pe-bool-term sp (na < nb))
-              else if op == "cinch.prim.leI64" || (op == "<=" && (is-nat || is-int || is-word)) then Some (pe-bool-term sp (na <= nb))
-              else if op == "cinch.prim.gtI64" || (op == ">" && (is-nat || is-int || is-word)) then Some (pe-bool-term sp (na > nb))
-              else if op == "cinch.prim.geI64" || (op == ">=" && (is-nat || is-int || is-word)) then Some (pe-bool-term sp (na >= nb))
-              else if op == "cinch.prim.wrappingAddI64" && pe-i64-in-range (na + nb) then
+              if op2 == "cinch.prim.eqI64" || (op2 == "==" && (is-nat || is-int || is-word)) then Some (pe-bool-term sp (na == nb))
+              else if op2 == "cinch.prim.neI64" || (op2 == "/=" && (is-nat || is-int || is-word)) then Some (pe-bool-term sp (na /= nb))
+              else if op2 == "cinch.prim.ltI64" || (op2 == "<" && (is-nat || is-int || is-word)) then Some (pe-bool-term sp (na < nb))
+              else if op2 == "cinch.prim.leI64" || (op2 == "<=" && (is-nat || is-int || is-word)) then Some (pe-bool-term sp (na <= nb))
+              else if op2 == "cinch.prim.gtI64" || (op2 == ">" && (is-nat || is-int || is-word)) then Some (pe-bool-term sp (na > nb))
+              else if op2 == "cinch.prim.geI64" || (op2 == ">=" && (is-nat || is-int || is-word)) then Some (pe-bool-term sp (na >= nb))
+              else if op2 == "cinch.prim.wrappingAddI64" && pe-i64-in-range (na + nb) then
                 Some (CInt sp ty (int-to-string (na + nb)))
-              else if op == "cinch.prim.wrappingSubI64" && pe-i64-in-range (na - nb) then
+              else if op2 == "cinch.prim.wrappingSubI64" && pe-i64-in-range (na - nb) then
                 Some (CInt sp ty (int-to-string (na - nb)))
-              else if op == "cinch.prim.wrappingMulI64" && pe-i64-in-range (na * nb) then
+              else if op2 == "cinch.prim.wrappingMulI64" && pe-i64-in-range (na * nb) then
                 Some (CInt sp ty (int-to-string (na * nb)))
-              else if (op == "cinch.runtime.natAdd" || (op == "+" && is-nat)) && na >= 0 && nb >= 0 then
+              else if (op2 == "cinch.runtime.natAdd" || (op2 == "+" && is-nat)) && na >= 0 && nb >= 0 then
                 Some (CInt sp ty (int-to-string (na + nb)))
-              else if (op == "cinch.runtime.natSub" || (op == "-" && is-nat)) && na >= 0 && nb >= 0 && na >= nb then
+              else if (op2 == "cinch.runtime.natSub" || (op2 == "-" && is-nat)) && na >= 0 && nb >= 0 && na >= nb then
                 Some (CInt sp ty (int-to-string (na - nb)))
-              else if (op == "cinch.runtime.natMul" || (op == "*" && is-nat)) && na >= 0 && nb >= 0 then
+              else if (op2 == "cinch.runtime.natMul" || (op2 == "*" && is-nat)) && na >= 0 && nb >= 0 then
                 Some (CInt sp ty (int-to-string (na * nb)))
-              else if op == "cinch.runtime.intAdd" || (op == "+" && is-int) then
+              else if op2 == "cinch.runtime.intAdd" || (op2 == "+" && is-int) then
                 Some (CInt sp ty (int-to-string (na + nb)))
-              else if op == "cinch.runtime.intSub" || (op == "-" && is-int) then
+              else if op2 == "cinch.runtime.intSub" || (op2 == "-" && is-int) then
                 Some (CInt sp ty (int-to-string (na - nb)))
-              else if op == "cinch.runtime.intMul" || (op == "*" && is-int) then
+              else if op2 == "cinch.runtime.intMul" || (op2 == "*" && is-int) then
                 Some (CInt sp ty (int-to-string (na * nb)))
               else None
             other -> None
         other ->
-          let is-add = op == "cinch.prim.wrappingAddI64" || op == "cinch.runtime.natAdd" || op == "cinch.runtime.intAdd" || op == "+" in
-          let is-sub = op == "cinch.prim.wrappingSubI64" || op == "cinch.runtime.natSub" || op == "cinch.runtime.intSub" || op == "-" in
-          let is-mul = op == "cinch.prim.wrappingMulI64" || op == "cinch.runtime.natMul" || op == "cinch.runtime.intMul" || op == "*" in
+          let is-add = op2 == "cinch.prim.wrappingAddI64" || op2 == "cinch.runtime.natAdd" || op2 == "cinch.runtime.intAdd" || op2 == "+" in
+          let is-sub = op2 == "cinch.prim.wrappingSubI64" || op2 == "cinch.runtime.natSub" || op2 == "cinch.runtime.intSub" || op2 == "-" in
+          let is-mul = op2 == "cinch.prim.wrappingMulI64" || op2 == "cinch.runtime.natMul" || op2 == "cinch.runtime.intMul" || op2 == "*" in
           if is-add && pe-is-zero-lit b then Some a
           else if is-add && pe-is-zero-lit a then Some b
           else if is-sub && pe-is-zero-lit b then Some a
@@ -505,9 +524,9 @@ module Cinch.PartialEval where
           else if is-mul && pe-is-one-lit a then Some b
           else if is-mul && pe-is-zero-lit b && pe-discardable ctors a then Some (pe-zero-for-ty sp ty)
           else if is-mul && pe-is-zero-lit a && pe-discardable ctors b then Some (pe-zero-for-ty sp ty)
-          else if (op == "cinch.prim.eqI64" || op == "cinch.prim.leI64" || op == "cinch.prim.geI64" || op == "==" || op == "<=" || op == ">=")
+          else if (op2 == "cinch.prim.eqI64" || op2 == "cinch.prim.leI64" || op2 == "cinch.prim.geI64" || op2 == "==" || op2 == "<=" || op2 == ">=")
             && pe-same-local-or-lit a b && pe-discardable ctors a then Some (pe-bool-term sp True)
-          else if (op == "cinch.prim.neI64" || op == "cinch.prim.ltI64" || op == "cinch.prim.gtI64" || op == "/=" || op == "<" || op == ">")
+          else if (op2 == "cinch.prim.neI64" || op2 == "cinch.prim.ltI64" || op2 == "cinch.prim.gtI64" || op2 == "/=" || op2 == "<" || op2 == ">")
             && pe-same-local-or-lit a b && pe-discardable ctors a then Some (pe-bool-term sp False)
           else None
     other -> None
@@ -682,6 +701,8 @@ module Cinch.PartialEval where
         "i.Data$2eNat$2eOrd_Nat" -> pe-tag-opt "Nat" (pe-ord-slot-op slot)
         "i.Data$2eBool$2eEq_Bool" -> pe-tag-opt "Bool" (pe-eq-slot-op slot)
         "i.Data$2eBool$2eOrd_Bool" -> pe-tag-opt "Bool" (pe-ord-slot-op slot)
+        "i.Data$2eChar$2eEq_Char" -> pe-tag-opt "Char" (pe-eq-slot-op slot)
+        "i.Data$2eChar$2eOrd_Char" -> pe-tag-opt "Char" (pe-ord-slot-op slot)
         "i.Data$2eMachine$2eEq_I64" -> pe-tag-opt "I64" (pe-eq-slot-op slot)
         "i.Data$2eMachine$2eOrd_I64" -> pe-tag-opt "I64" (pe-ord-slot-op slot)
         "i.Data$2eMachine$2eEq_U64" -> pe-tag-opt "U64" (pe-eq-slot-op slot)
@@ -695,6 +716,11 @@ module Cinch.PartialEval where
         other -> None
     other -> None
 
+  pe-is-from-list-list :: CoreTerm -> Bool
+  pe-is-from-list-list head = case head of
+    CMethod _ _ _ _ 0 _ [CEInstance _ _ "i.Data$2eList$2eFromList_List" [_] (CEArgumentsEnd _)] -> True
+    other -> False
+
   pe-canon-gvn-global :: String -> String
   pe-canon-gvn-global gname = case gname of
     "i.Data$2eBytes$2ebytes$2dlen" -> "cinch.runtime.bytesLen"
@@ -704,7 +730,18 @@ module Cinch.PartialEval where
     "Data.Bool.not" -> "cinch.prim.notBool"
     "Data.Bool.prim-not-bool" -> "cinch.prim.notBool"
     "i.Data$2eBool$2eprim$2dnot$2dbool" -> "cinch.prim.notBool"
+    "i.Data$2eBool$2eand" -> "cinch.prim.andBool"
+    "i.Data$2eBool$2eprim$2dand$2dbool" -> "cinch.prim.andBool"
+    "i.Data$2eBool$2eor" -> "cinch.prim.orBool"
+    "i.Data$2eBool$2eprim$2dor$2dbool" -> "cinch.prim.orBool"
+    "i.Data$2eChar$2eeq$2dchar" -> "=="
+    "i.Data$2eChar$2ene$2dchar" -> "/="
+    "i.Data$2eChar$2elt$2dchar" -> "<"
+    "i.Data$2eChar$2ele$2dchar" -> "<="
+    "i.Data$2eChar$2egt$2dchar" -> ">"
+    "i.Data$2eChar$2ege$2dchar" -> ">="
     "i.Data$2eInt$2eint$2dneg" -> "cinch.runtime.intNeg"
+    "i.Data$2eNat$2enat$2dto$2dint" -> "cinch.runtime.intFromNat"
     other -> gname
 
   -- Heap-buffer length queries are used as Perceus FFI keep-alive barriers
@@ -1341,6 +1378,17 @@ module Cinch.PartialEval where
               Some row -> CApplyEff sp ty row f2 x2 in
         case pe-spine rebuilt [] of
           (CUse usp uty uname urole uactuals, args) ->
+            -- 2a. Rewrite saturated `Data.List.(:)` to `Data.Core.Cons` when
+            -- `Data.Core.Cons` is in scope, eliminating the out-of-line wrapper
+            -- call and exposing list constructors to PE matching & specialization.
+            if uname == "i.Data$2eList$2e$3a" && urole == "value" && list-length uactuals == 1 && list-length args == 2 then
+              (case hash-map-lookup "i.Data$2eCore$2eCons" (tables.ctors) of
+                Some 2 ->
+                  (case pe-rebuild-spine sp (CUse usp uty "i.Data$2eCore$2eCons" "constructor" uactuals) args of
+                    Some cons-term -> cons-term
+                    None -> rebuilt)
+                other2 -> rebuilt)
+            else
             -- 2. Constant fold pure primitive/builtin calls.
             (case pe-fold-prim (tables.ctors) sp ty uname args of
               Some folded -> folded
@@ -1358,6 +1406,14 @@ module Cinch.PartialEval where
                           None -> rebuilt)
                       other3 -> rebuilt)
           (head, args) ->
+            -- 2a-list. `FromList_List.from-list xs = xs` is the identity on
+            -- `List`; eliminating it removes list-literal wrapper calls and
+            -- exposes `Cons`/`Nil` directly to pattern matching & specialization.
+            if pe-is-from-list-list head then
+              (case args of
+                [xs] -> xs
+                other2 -> rebuilt)
+            else
             -- 2b. Closed stdlib typeclass method calls (`+`, `-`, `*`, `==`, `/=`, `<`, ...).
             (case pe-method-op head of
               Some (op, _) ->
