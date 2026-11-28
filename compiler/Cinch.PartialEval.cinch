@@ -229,7 +229,7 @@ module Cinch.PartialEval where
         Some fs -> pe-all-discardable ctors fs
         None -> False
       CPrimitive _ ty op args ->
-        if pe-is-pure-prim-op False op && not (op == "-" && pe-named ty "Nat") then
+        if pe-is-pure-prim-op False op && not (op == "-" && pe-named ty "Nat") && not (pe-is-keepalive-op op) then
           (case pe-arg-list args of
             Some fs -> pe-all-discardable ctors fs
             None -> False)
@@ -239,7 +239,7 @@ module Cinch.PartialEval where
           (case hash-map-lookup cname ctors of
             Some arity -> list-length args <= arity && pe-all-discardable ctors args
             None -> False)
-        (CUse _ _ gname role [], args) | (role == "value" || role == "intrinsic") && pe-is-pure-gvn-global False gname ->
+        (CUse _ _ gname role [], args) | (role == "value" || role == "intrinsic") && pe-is-pure-gvn-global False gname && not (pe-is-keepalive-op (pe-canon-gvn-global gname)) ->
           pe-all-discardable ctors args
         (head, args) ->
           (case pe-method-op head of
@@ -398,9 +398,13 @@ module Cinch.PartialEval where
   pe-zero-for-ty sp ty = CInt sp ty "0"
 
   pe-is-not-op :: String -> Bool
-  pe-is-not-op op =
-    op == "cinch.prim.notBool" || op == "Data.Bool.not" || op == "i.Data$2eBool$2enot"
-      || op == "Data.Bool.prim-not-bool" || op == "i.Data$2eBool$2eprim$2dnot$2dbool"
+  pe-is-not-op op = case op of
+    "cinch.prim.notBool" -> True
+    "Data.Bool.not" -> True
+    "i.Data$2eBool$2enot" -> True
+    "Data.Bool.prim-not-bool" -> True
+    "i.Data$2eBool$2eprim$2dnot$2dbool" -> True
+    other -> False
 
   pe-fold-prim :: HashMap String Nat -> Span -> UType -> String -> List CoreTerm -> Option CoreTerm
   pe-fold-prim ctors sp ty op args = case args of
@@ -631,98 +635,167 @@ module Cinch.PartialEval where
   -- PE, constant folding, commutative GVN, and branch propagation fire on
   -- standard `+`, `-`, `*`, `negate`, `==`, `/=`, `<`, `<=`, `>`, `>=` calls.
   pe-eq-slot-op :: Nat -> Option String
-  pe-eq-slot-op slot = if slot == 0 then Some "==" else if slot == 1 then Some "/=" else None
+  pe-eq-slot-op slot = case slot of
+    0 -> Some "=="
+    1 -> Some "/="
+    other -> None
 
   pe-ord-slot-op :: Nat -> Option String
-  pe-ord-slot-op slot =
-    if slot == 0 then Some "<"
-    else if slot == 1 then Some "<="
-    else if slot == 2 then Some ">"
-    else if slot == 3 then Some ">="
-    else None
+  pe-ord-slot-op slot = case slot of
+    0 -> Some "<"
+    1 -> Some "<="
+    2 -> Some ">"
+    3 -> Some ">="
+    other -> None
+
+  pe-tag-opt :: String -> Option String -> Option (String, String)
+  pe-tag-opt tag opt = case opt of
+    Some op -> Some (op, tag)
+    None -> None
 
   pe-method-op :: CoreTerm -> Option (String, String)
   pe-method-op head = case head of
     CMethod _ _ _ _ slot _ [CEInstance _ _ dict [] (CEArgumentsEnd _)] ->
-      if dict == "i.Data$2eInt$2eAdd_Int" && slot == 0 then Some ("+", "Int")
-      else if dict == "i.Data$2eInt$2eSub_Int" && slot == 0 then Some ("-", "Int")
-      else if dict == "i.Data$2eInt$2eMul_Int" && slot == 0 then Some ("*", "Int")
-      else if dict == "i.Data$2eInt$2eNeg_Int" && slot == 0 then Some ("negate", "Int")
-      else if dict == "i.Data$2eInt$2eEq_Int" then (case pe-eq-slot-op slot of Some op -> Some (op, "Int"); None -> None)
-      else if dict == "i.Data$2eInt$2eOrd_Int" then (case pe-ord-slot-op slot of Some op -> Some (op, "Int"); None -> None)
-      else if dict == "i.Data$2eNat$2eAdd_Nat" && slot == 0 then Some ("+", "Nat")
-      else if dict == "i.Data$2eNat$2eSub_Nat" && slot == 0 then Some ("-", "Nat")
-      else if dict == "i.Data$2eNat$2eMul_Nat" && slot == 0 then Some ("*", "Nat")
-      else if dict == "i.Data$2eNat$2eEq_Nat" then (case pe-eq-slot-op slot of Some op -> Some (op, "Nat"); None -> None)
-      else if dict == "i.Data$2eNat$2eOrd_Nat" then (case pe-ord-slot-op slot of Some op -> Some (op, "Nat"); None -> None)
-      else if dict == "i.Data$2eBool$2eEq_Bool" then (case pe-eq-slot-op slot of Some op -> Some (op, "Bool"); None -> None)
-      else if dict == "i.Data$2eBool$2eOrd_Bool" then (case pe-ord-slot-op slot of Some op -> Some (op, "Bool"); None -> None)
-      else if dict == "i.Data$2eMachine$2eEq_I64" then (case pe-eq-slot-op slot of Some op -> Some (op, "I64"); None -> None)
-      else if dict == "i.Data$2eMachine$2eOrd_I64" then (case pe-ord-slot-op slot of Some op -> Some (op, "I64"); None -> None)
-      else if dict == "i.Data$2eMachine$2eEq_U64" then (case pe-eq-slot-op slot of Some op -> Some (op, "U64"); None -> None)
-      else if dict == "i.Data$2eMachine$2eOrd_U64" then (case pe-ord-slot-op slot of Some op -> Some (op, "U64"); None -> None)
-      else if dict == "i.Data$2eMachine$2eEq_I32" then (case pe-eq-slot-op slot of Some op -> Some (op, "I32"); None -> None)
-      else if dict == "i.Data$2eMachine$2eOrd_I32" then (case pe-ord-slot-op slot of Some op -> Some (op, "I32"); None -> None)
-      else if dict == "i.Data$2eMachine$2eEq_U32" then (case pe-eq-slot-op slot of Some op -> Some (op, "U32"); None -> None)
-      else if dict == "i.Data$2eMachine$2eOrd_U32" then (case pe-ord-slot-op slot of Some op -> Some (op, "U32"); None -> None)
-      else if dict == "i.Data$2eMachine$2eEq_U8" then (case pe-eq-slot-op slot of Some op -> Some (op, "U8"); None -> None)
-      else if dict == "i.Data$2eMachine$2eOrd_U8" then (case pe-ord-slot-op slot of Some op -> Some (op, "U8"); None -> None)
-      else None
+      case dict of
+        "i.Data$2eInt$2eAdd_Int" -> if slot == 0 then Some ("+", "Int") else None
+        "i.Data$2eInt$2eSub_Int" -> if slot == 0 then Some ("-", "Int") else None
+        "i.Data$2eInt$2eMul_Int" -> if slot == 0 then Some ("*", "Int") else None
+        "i.Data$2eInt$2eNeg_Int" -> if slot == 0 then Some ("negate", "Int") else None
+        "i.Data$2eInt$2eEq_Int" -> pe-tag-opt "Int" (pe-eq-slot-op slot)
+        "i.Data$2eInt$2eOrd_Int" -> pe-tag-opt "Int" (pe-ord-slot-op slot)
+        "i.Data$2eNat$2eAdd_Nat" -> if slot == 0 then Some ("+", "Nat") else None
+        "i.Data$2eNat$2eSub_Nat" -> if slot == 0 then Some ("-", "Nat") else None
+        "i.Data$2eNat$2eMul_Nat" -> if slot == 0 then Some ("*", "Nat") else None
+        "i.Data$2eNat$2eEq_Nat" -> pe-tag-opt "Nat" (pe-eq-slot-op slot)
+        "i.Data$2eNat$2eOrd_Nat" -> pe-tag-opt "Nat" (pe-ord-slot-op slot)
+        "i.Data$2eBool$2eEq_Bool" -> pe-tag-opt "Bool" (pe-eq-slot-op slot)
+        "i.Data$2eBool$2eOrd_Bool" -> pe-tag-opt "Bool" (pe-ord-slot-op slot)
+        "i.Data$2eMachine$2eEq_I64" -> pe-tag-opt "I64" (pe-eq-slot-op slot)
+        "i.Data$2eMachine$2eOrd_I64" -> pe-tag-opt "I64" (pe-ord-slot-op slot)
+        "i.Data$2eMachine$2eEq_U64" -> pe-tag-opt "U64" (pe-eq-slot-op slot)
+        "i.Data$2eMachine$2eOrd_U64" -> pe-tag-opt "U64" (pe-ord-slot-op slot)
+        "i.Data$2eMachine$2eEq_I32" -> pe-tag-opt "I32" (pe-eq-slot-op slot)
+        "i.Data$2eMachine$2eOrd_I32" -> pe-tag-opt "I32" (pe-ord-slot-op slot)
+        "i.Data$2eMachine$2eEq_U32" -> pe-tag-opt "U32" (pe-eq-slot-op slot)
+        "i.Data$2eMachine$2eOrd_U32" -> pe-tag-opt "U32" (pe-ord-slot-op slot)
+        "i.Data$2eMachine$2eEq_U8" -> pe-tag-opt "U8" (pe-eq-slot-op slot)
+        "i.Data$2eMachine$2eOrd_U8" -> pe-tag-opt "U8" (pe-ord-slot-op slot)
+        other -> None
     other -> None
 
   pe-canon-gvn-global :: String -> String
-  pe-canon-gvn-global gname =
-    if gname == "i.Data$2eBytes$2ebytes$2dlen" then "cinch.runtime.bytesLen"
-    else if gname == "i.Data$2eBytes$2ebytes$2dlen$2di64" then "cinch.runtime.bytesLenI64"
-    else if gname == "i.Data$2eArray$2earray$2dlen" then "cinch.runtime.arrayLen"
-    else if gname == "i.Data$2eBool$2enot" || gname == "Data.Bool.not" || gname == "Data.Bool.prim-not-bool" || gname == "i.Data$2eBool$2eprim$2dnot$2dbool" then "cinch.prim.notBool"
-    else if gname == "i.Data$2eInt$2eint$2dneg" then "cinch.runtime.intNeg"
-    else gname
+  pe-canon-gvn-global gname = case gname of
+    "i.Data$2eBytes$2ebytes$2dlen" -> "cinch.runtime.bytesLen"
+    "i.Data$2eBytes$2ebytes$2dlen$2di64" -> "cinch.runtime.bytesLenI64"
+    "i.Data$2eArray$2earray$2dlen" -> "cinch.runtime.arrayLen"
+    "i.Data$2eBool$2enot" -> "cinch.prim.notBool"
+    "Data.Bool.not" -> "cinch.prim.notBool"
+    "Data.Bool.prim-not-bool" -> "cinch.prim.notBool"
+    "i.Data$2eBool$2eprim$2dnot$2dbool" -> "cinch.prim.notBool"
+    "i.Data$2eInt$2eint$2dneg" -> "cinch.runtime.intNeg"
+    other -> gname
+
+  -- Heap-buffer length queries are used as Perceus FFI keep-alive barriers
+  -- (`sys-held b x = case bytes-len b of _ -> x` in `Prim.Sys.Darwin`), so
+  -- never drop or GVN-replace an unused binding of one.
+  pe-is-keepalive-op :: String -> Bool
+  pe-is-keepalive-op op = case op of
+    "cinch.runtime.bytesLen" -> True
+    "cinch.runtime.bytesLenI64" -> True
+    "cinch.runtime.arrayLen" -> True
+    "i.Data$2eString$2estring$2dlength" -> True
+    other -> False
+
+  pe-term-is-keepalive :: CoreTerm -> Bool
+  pe-term-is-keepalive term = case term of
+    CPrimitive _ _ op _ -> pe-is-keepalive-op op
+    CApply _ _ _ _ -> case pe-spine term [] of
+      (CUse _ _ gname role [], _) ->
+        (role == "value" || role == "intrinsic") && pe-is-keepalive-op (pe-canon-gvn-global gname)
+      other -> False
+    other -> False
 
   pe-is-pure-prim-op :: Bool -> String -> Bool
-  pe-is-pure-prim-op allow-let-only op =
-    op == "+" || op == "-" || op == "*" || op == "==" || op == "/="
-      || op == "<" || op == "<=" || op == ">" || op == ">=" || op == "negate"
-      || op == "cinch.prim.eqBool" || op == "cinch.prim.neBool"
-      || op == "cinch.prim.notBool" || op == "cinch.prim.andBool" || op == "cinch.prim.orBool"
-      || op == "cinch.prim.eqI64" || op == "cinch.prim.neI64"
-      || op == "cinch.prim.ltI64" || op == "cinch.prim.leI64"
-      || op == "cinch.prim.gtI64" || op == "cinch.prim.geI64"
-      || op == "cinch.prim.wrappingAddI64" || op == "cinch.prim.wrappingSubI64" || op == "cinch.prim.wrappingMulI64"
-      || op == "cinch.runtime.natAdd" || op == "cinch.runtime.natMul" || op == "cinch.runtime.natCmp"
-      || op == "cinch.runtime.intAdd" || op == "cinch.runtime.intSub" || op == "cinch.runtime.intMul"
-      || op == "cinch.runtime.intNeg" || op == "cinch.runtime.intCmp" || op == "cinch.runtime.intFromNat"
-      || op == "cinch.runtime.bytesLen" || op == "cinch.runtime.bytesLenI64"
-      || op == "cinch.runtime.arrayLen"
-      || op == "i.Data$2eNat$2enat$2dto$2dint" || op == "i.Data$2eNat$2enat$2dto$2di64"
-      || op == "i.Data$2eString$2estring$2dlength"
-      || (allow-let-only && (op == "cinch.runtime.natSub" || op == "cinch.runtime.natFromI64"))
+  pe-is-pure-prim-op allow-let-only op = case op of
+    "+" -> True
+    "-" -> True
+    "*" -> True
+    "==" -> True
+    "/=" -> True
+    "<" -> True
+    "<=" -> True
+    ">" -> True
+    ">=" -> True
+    "negate" -> True
+    "cinch.prim.eqBool" -> True
+    "cinch.prim.neBool" -> True
+    "cinch.prim.notBool" -> True
+    "cinch.prim.andBool" -> True
+    "cinch.prim.orBool" -> True
+    "cinch.prim.eqI64" -> True
+    "cinch.prim.neI64" -> True
+    "cinch.prim.ltI64" -> True
+    "cinch.prim.leI64" -> True
+    "cinch.prim.gtI64" -> True
+    "cinch.prim.geI64" -> True
+    "cinch.prim.wrappingAddI64" -> True
+    "cinch.prim.wrappingSubI64" -> True
+    "cinch.prim.wrappingMulI64" -> True
+    "cinch.runtime.natAdd" -> True
+    "cinch.runtime.natMul" -> True
+    "cinch.runtime.natCmp" -> True
+    "cinch.runtime.intAdd" -> True
+    "cinch.runtime.intSub" -> True
+    "cinch.runtime.intMul" -> True
+    "cinch.runtime.intNeg" -> True
+    "cinch.runtime.intCmp" -> True
+    "cinch.runtime.intFromNat" -> True
+    "cinch.runtime.bytesLen" -> True
+    "cinch.runtime.bytesLenI64" -> True
+    "cinch.runtime.arrayLen" -> True
+    "i.Data$2eNat$2enat$2dto$2dint" -> True
+    "i.Data$2eNat$2enat$2dto$2di64" -> True
+    "i.Data$2eString$2estring$2dlength" -> True
+    "cinch.runtime.natSub" -> allow-let-only
+    "cinch.runtime.natFromI64" -> allow-let-only
+    other -> False
 
   pe-is-pure-gvn-global :: Bool -> String -> Bool
   pe-is-pure-gvn-global allow-let-only gname =
     let canon = pe-canon-gvn-global gname in
-    pe-is-pure-prim-op allow-let-only canon
-      || (string-starts-with "cinch.prim." canon
-          && not (string-starts-with "cinch.prim.div" canon)
-          && not (string-starts-with "cinch.prim.rem" canon)
-          && not (string-starts-with "cinch.prim.checked" canon))
+    if pe-is-pure-prim-op allow-let-only canon then True
+    else if string-starts-with "cinch.prim." canon then
+      if string-starts-with "cinch.prim.div" canon then False
+      else if string-starts-with "cinch.prim.rem" canon then False
+      else not (string-starts-with "cinch.prim.checked" canon)
+    else False
 
   pe-is-commutative-gvn-op :: String -> Bool
-  pe-is-commutative-gvn-op op =
-    op == "+" || op == "*" || op == "==" || op == "/="
-      || op == "cinch.prim.eqBool" || op == "cinch.prim.neBool"
-      || op == "cinch.prim.andBool" || op == "cinch.prim.orBool"
-      || op == "cinch.prim.eqI64" || op == "cinch.prim.neI64"
-      || op == "cinch.prim.wrappingAddI64" || op == "cinch.prim.wrappingMulI64"
-      || op == "cinch.runtime.natAdd" || op == "cinch.runtime.natMul"
-      || op == "cinch.runtime.intAdd" || op == "cinch.runtime.intMul"
-      || string-starts-with "cinch.prim.wrappingAdd" op
-      || string-starts-with "cinch.prim.wrappingMul" op
-      || string-starts-with "cinch.prim.bitAnd" op
-      || string-starts-with "cinch.prim.bitOr" op
-      || string-starts-with "cinch.prim.bitXor" op
-      || string-starts-with "cinch.prim.eq" op
-      || string-starts-with "cinch.prim.ne" op
+  pe-is-commutative-gvn-op op = case op of
+    "+" -> True
+    "*" -> True
+    "==" -> True
+    "/=" -> True
+    "cinch.prim.eqBool" -> True
+    "cinch.prim.neBool" -> True
+    "cinch.prim.andBool" -> True
+    "cinch.prim.orBool" -> True
+    "cinch.prim.eqI64" -> True
+    "cinch.prim.neI64" -> True
+    "cinch.prim.wrappingAddI64" -> True
+    "cinch.prim.wrappingMulI64" -> True
+    "cinch.runtime.natAdd" -> True
+    "cinch.runtime.natMul" -> True
+    "cinch.runtime.intAdd" -> True
+    "cinch.runtime.intMul" -> True
+    other ->
+      if string-starts-with "cinch.prim.wrappingAdd" op then True
+      else if string-starts-with "cinch.prim.wrappingMul" op then True
+      else if string-starts-with "cinch.prim.bitAnd" op then True
+      else if string-starts-with "cinch.prim.bitOr" op then True
+      else if string-starts-with "cinch.prim.bitXor" op then True
+      else if string-starts-with "cinch.prim.eq" op then True
+      else string-starts-with "cinch.prim.ne" op
 
   pe-join-gvn-args :: List String -> String
   pe-join-gvn-args xs = case xs of
@@ -774,32 +847,32 @@ module Cinch.PartialEval where
     other -> None
 
   pe-invert-cmp-op :: String -> Option String
-  pe-invert-cmp-op op =
-    if op == "==" then Some "/="
-    else if op == "/=" then Some "=="
-    else if op == "<" then Some ">="
-    else if op == "<=" then Some ">"
-    else if op == ">" then Some "<="
-    else if op == ">=" then Some "<"
-    else if op == "cinch.prim.eqI64" then Some "cinch.prim.neI64"
-    else if op == "cinch.prim.neI64" then Some "cinch.prim.eqI64"
-    else if op == "cinch.prim.ltI64" then Some "cinch.prim.geI64"
-    else if op == "cinch.prim.leI64" then Some "cinch.prim.gtI64"
-    else if op == "cinch.prim.gtI64" then Some "cinch.prim.leI64"
-    else if op == "cinch.prim.geI64" then Some "cinch.prim.ltI64"
-    else None
+  pe-invert-cmp-op op = case op of
+    "==" -> Some "/="
+    "/=" -> Some "=="
+    "<" -> Some ">="
+    "<=" -> Some ">"
+    ">" -> Some "<="
+    ">=" -> Some "<"
+    "cinch.prim.eqI64" -> Some "cinch.prim.neI64"
+    "cinch.prim.neI64" -> Some "cinch.prim.eqI64"
+    "cinch.prim.ltI64" -> Some "cinch.prim.geI64"
+    "cinch.prim.leI64" -> Some "cinch.prim.gtI64"
+    "cinch.prim.gtI64" -> Some "cinch.prim.leI64"
+    "cinch.prim.geI64" -> Some "cinch.prim.ltI64"
+    other -> None
 
   pe-swap-cmp-op :: String -> Option String
-  pe-swap-cmp-op op =
-    if op == "<" then Some ">"
-    else if op == "<=" then Some ">="
-    else if op == ">" then Some "<"
-    else if op == ">=" then Some "<="
-    else if op == "cinch.prim.ltI64" then Some "cinch.prim.gtI64"
-    else if op == "cinch.prim.leI64" then Some "cinch.prim.geI64"
-    else if op == "cinch.prim.gtI64" then Some "cinch.prim.ltI64"
-    else if op == "cinch.prim.geI64" then Some "cinch.prim.leI64"
-    else None
+  pe-swap-cmp-op op = case op of
+    "<" -> Some ">"
+    "<=" -> Some ">="
+    ">" -> Some "<"
+    ">=" -> Some "<="
+    "cinch.prim.ltI64" -> Some "cinch.prim.gtI64"
+    "cinch.prim.leI64" -> Some "cinch.prim.geI64"
+    "cinch.prim.gtI64" -> Some "cinch.prim.ltI64"
+    "cinch.prim.geI64" -> Some "cinch.prim.leI64"
+    other -> None
 
   pe-branch-gvn-insert :: Span -> String -> String -> String -> String -> Bool -> HashMap String CoreTerm -> HashMap String CoreTerm
   pe-branch-gvn-insert sp raw-op tagged-op a b truth gvn =
@@ -825,50 +898,72 @@ module Cinch.PartialEval where
           None -> (y2, n2)
       other -> (yes-gvn, no-gvn)
 
+  pe-branch-gvn-call :: Span -> List (Nat, CoreTerm) -> CoreTerm -> List CoreTerm -> HashMap String CoreTerm -> HashMap String CoreTerm -> (HashMap String CoreTerm, HashMap String CoreTerm)
+  pe-branch-gvn-call sp env head args y0 n0 = case args of
+    [lhs, rhs] -> case head of
+      CUse _ _ gname role [] ->
+        if role == "value" || role == "intrinsic" then
+          (case pe-invert-cmp-op gname of
+            Some _ -> pe-branch-gvn-cmp sp env gname (pe-type-tag (core-type lhs)) lhs rhs y0 n0
+            None -> (y0, n0))
+        else (y0, n0)
+      other -> case pe-method-op head of
+        Some (op, tag) -> (case pe-invert-cmp-op op of
+          Some _ -> pe-branch-gvn-cmp sp env op tag lhs rhs y0 n0
+          None -> (y0, n0))
+        None -> (y0, n0)
+    other -> (y0, n0)
+
   pe-branch-gvn-extend :: Span -> List (Nat, CoreTerm) -> CoreTerm -> HashMap String CoreTerm -> (HashMap String CoreTerm, HashMap String CoreTerm)
   pe-branch-gvn-extend sp env cond base-gvn =
     let (y0, n0) = case pe-gvn-key env False cond of
           Some ck -> (hash-map-insert ck (pe-bool-term sp True) base-gvn, hash-map-insert ck (pe-bool-term sp False) base-gvn)
           None -> (base-gvn, base-gvn) in
-    case pe-spine cond [] of
-      (CUse _ _ gname role [], [lhs, rhs]) | role == "value" || role == "intrinsic" ->
-        (case pe-invert-cmp-op gname of
-          Some _ -> pe-branch-gvn-cmp sp env gname (pe-type-tag (core-type lhs)) lhs rhs y0 n0
+    case cond of
+      CPrimitive _ _ op args -> case pe-arg-list args of
+        Some [lhs, rhs] -> (case pe-invert-cmp-op op of
+          Some _ -> pe-branch-gvn-cmp sp env op (pe-type-tag (core-type lhs)) lhs rhs y0 n0
           None -> (y0, n0))
-      (head, [lhs, rhs]) ->
-        (case pe-method-op head of
-          Some (op, tag) -> (case pe-invert-cmp-op op of
-            Some _ -> pe-branch-gvn-cmp sp env op tag lhs rhs y0 n0
-            None -> (y0, n0))
-          None -> (y0, n0))
-      other -> case cond of
-        CPrimitive _ _ op (CArgument _ lhs (CArgument _ rhs (CArgumentsEnd _))) ->
-          (case pe-invert-cmp-op op of
-            Some _ -> pe-branch-gvn-cmp sp env op (pe-type-tag (core-type lhs)) lhs rhs y0 n0
-            None -> (y0, n0))
-        other2 -> (y0, n0)
+        other -> (y0, n0)
+      CApply _ _ _ _ -> case pe-spine cond [] of
+        (head, args) -> pe-branch-gvn-call sp env head args y0 n0
+      other -> (y0, n0)
+
+  pe-branch-facts-negated :: List (Nat, CoreTerm) -> CoreTerm -> (List (Nat, CoreTerm), List (Nat, CoreTerm))
+  pe-branch-facts-negated env inner = case pe-env-resolve 8 env inner of
+    CLocal sp ty id _ [] ->
+      if pe-named ty "Bool" then ([(id, pe-bool-term sp False)], [(id, pe-bool-term sp True)])
+      else ([], [])
+    other -> ([], [])
+
+  pe-branch-facts-call :: List (Nat, CoreTerm) -> CoreTerm -> List CoreTerm -> (List (Nat, CoreTerm), List (Nat, CoreTerm))
+  pe-branch-facts-call env head args = case args of
+    [lhs, rhs] -> case head of
+      CUse _ _ gname role [] ->
+        if role == "value" || role == "intrinsic" then pe-branch-cmp-facts env gname lhs rhs
+        else ([], [])
+      other -> case pe-method-op head of
+        Some (op, _) -> pe-branch-cmp-facts env op lhs rhs
+        None -> ([], [])
+    other -> ([], [])
+
+  pe-branch-facts-compound :: List (Nat, CoreTerm) -> CoreTerm -> (List (Nat, CoreTerm), List (Nat, CoreTerm))
+  pe-branch-facts-compound env cond = case pe-unwrap-not cond of
+    Some inner -> pe-branch-facts-negated env inner
+    None -> case cond of
+      CPrimitive _ _ op args -> case pe-arg-list args of
+        Some [lhs, rhs] -> pe-branch-cmp-facts env op lhs rhs
+        other -> ([], [])
+      CApply _ _ _ _ -> case pe-spine cond [] of
+        (head, args) -> pe-branch-facts-call env head args
+      other -> ([], [])
 
   pe-branch-facts :: List (Nat, CoreTerm) -> CoreTerm -> (List (Nat, CoreTerm), List (Nat, CoreTerm))
   pe-branch-facts env cond = case pe-env-resolve 8 env cond of
     CLocal sp ty id _ [] ->
       if pe-named ty "Bool" then ([(id, pe-bool-term sp True)], [(id, pe-bool-term sp False)])
       else ([], [])
-    other -> case pe-unwrap-not cond of
-      Some inner -> case pe-env-resolve 8 env inner of
-        CLocal sp ty id _ [] ->
-          if pe-named ty "Bool" then ([(id, pe-bool-term sp False)], [(id, pe-bool-term sp True)])
-          else ([], [])
-        other2 -> ([], [])
-      None -> case pe-spine cond [] of
-        (CUse _ _ gname role [], [lhs, rhs]) | role == "value" || role == "intrinsic" ->
-          pe-branch-cmp-facts env gname lhs rhs
-        (head, [lhs, rhs]) -> case pe-method-op head of
-          Some (op, _) -> pe-branch-cmp-facts env op lhs rhs
-          None -> ([], [])
-        other2 -> case cond of
-          CPrimitive _ _ op (CArgument _ lhs (CArgument _ rhs (CArgumentsEnd _))) ->
-            pe-branch-cmp-facts env op lhs rhs
-          other3 -> ([], [])
+    other -> pe-branch-facts-compound env cond
 
   pe-branch-cmp-facts :: List (Nat, CoreTerm) -> String -> CoreTerm -> CoreTerm -> (List (Nat, CoreTerm), List (Nat, CoreTerm))
   pe-branch-cmp-facts env op lhs rhs =
@@ -1073,7 +1168,8 @@ module Cinch.PartialEval where
         let r0 = pe-term tables env (fuel - 1) rhs in
         let is-mono = (case (scheme-params sc, scheme-requirements sc) of ([], []) -> True; other -> False) in
         let r0ty = core-type r0 in
-        let r = (if is-mono then
+        let allow-gvn = is-mono && (not (pe-term-is-keepalive r0) || term-uses-id id body) in
+        let r = (if allow-gvn then
               (case pe-gvn-lookup (env.gvn) (env.vals) False r0ty r0 of
                 Some hit -> hit
                 None -> r0)

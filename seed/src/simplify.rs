@@ -1164,14 +1164,46 @@ fn speculatable(e: &Core, tables: &Tables) -> bool {
     }
 }
 
+/// Pure total *scalar-only* primitive ops (boolean & machine-word ops with no
+/// heap-object operands) that are safe to drop even when their result is unused.
+/// Heap-reading length queries (`BytesLen`, `BytesLenI64`, `ArrayLen`) are
+/// deliberately excluded because Cinch's FFI keep-alive idiom (`sys-held b x =
+/// case bytes-len b of _ -> x` in `Prim.Sys.Darwin`) relies on an unused
+/// `bytes-len b` keeping `b` live past a raw `bytes-data b` C call.
+fn is_droppable_scalar_prim(op: PrimOp) -> bool {
+    match op {
+        PrimOp::NotBool | PrimOp::AndBool | PrimOp::OrBool | PrimOp::EqBool | PrimOp::NeBool => true,
+        PrimOp::Arith { ty, mode: ArithMode::Wrapping, .. }
+        | PrimOp::Neg { ty, mode: ArithMode::Wrapping }
+        | PrimOp::Bit { ty, .. }
+        | PrimOp::BitNot { ty }
+        | PrimOp::BitScan { ty, .. }
+        | PrimOp::Rotate { ty, .. }
+        | PrimOp::Shift { ty, checked: false, .. }
+        | PrimOp::Cmp { ty, .. } => is_word_int_scalar(ty),
+        _ => false,
+    }
+}
+
+fn is_keepalive_len_gvn_op(op: &GvnOp) -> bool {
+    match op {
+        GvnOp::Prim(PrimOp::Bytes(BytesOp::Len | BytesOp::LenI64)) => true,
+        GvnOp::PureGlobal(name) => matches!(
+            name.as_str(),
+            "cinch.runtime.bytesLen" | "cinch.runtime.bytesLenI64" | "cinch.runtime.arrayLen"
+        ),
+        _ => false,
+    }
+}
+
 /// Whether `e` is pure, total, and safe to *drop* without observable effect
 /// (used by `Rule::DeadBinder` and absorbing/same-branch rewrites in
-/// `simplify_prim`). Extends `speculatable` with pure total primitive calls
-/// over droppable arguments.
+/// `simplify_prim`). Extends `speculatable` with pure total scalar-only
+/// primitive calls over droppable arguments.
 fn droppable(e: &Core, tables: &Tables) -> bool {
     match e {
         Core::App(head, args)
-            if resolve_prim_op(head, tables).is_some_and(is_pure_total_gvn_prim) =>
+            if resolve_prim_op(head, tables).is_some_and(is_droppable_scalar_prim) =>
         {
             args.iter().all(|a| droppable(a, tables))
         }
@@ -1319,7 +1351,16 @@ fn pass(
             let let_class = concrete(*l_class);
             let mut gvn_replaced = false;
             if let Some(key) = gvn_key_with(value, scope, tables, false) {
-                let gvn_hit = gvn_self_fold(&key).or_else(|| scope.gvn.get(&key).cloned());
+                // Never GVN-replace an unused `bytes-len`/`array-len` binding:
+                // `sys-held b x = case bytes-len b of _ -> x` relies on that
+                // read to keep `b` alive across raw-pointer FFI calls.
+                let keepalive_unused = is_keepalive_len_gvn_op(&key.op)
+                    && occ.get(l).is_none_or(|c| c.uses == 0);
+                let gvn_hit = if keepalive_unused {
+                    None
+                } else {
+                    gvn_self_fold(&key).or_else(|| scope.gvn.get(&key).cloned())
+                };
                 if let Some(existing) = gvn_hit {
                     let ok = match &existing {
                         Core::Bool(_) | Core::Int(_) | Core::Unit => matches!(let_class, Class::Raw),
@@ -7317,5 +7358,31 @@ mod prim_fold_tests {
             &run_pass(not_lt),
             &prim_app(ge_i64, vec![Core::Var(a), Core::Var(b)]),
         ));
+
+        // Keep-alive barrier (`sys-held b x = let _ = bytes-len b in x`):
+        // an unused `bytes-len b` must NEVER be dropped or GVN-replaced, even
+        // when dominated by an earlier `bytes-len b`.
+        let buf = LocalId(10);
+        let l1 = LocalId(11);
+        let keepalive = LocalId(12);
+        let blen = PrimOp::Bytes(BytesOp::Len);
+        let hold_expr = Core::Let(
+            l1,
+            Class::TObj,
+            Box::new(prim_app(blen, vec![Core::Var(buf)])),
+            Box::new(Core::Let(
+                keepalive,
+                Class::TObj,
+                Box::new(prim_app(blen, vec![Core::Var(buf)])),
+                Box::new(Core::Var(l1)),
+            )),
+        );
+        let after_hold = run_pass(hold_expr);
+        let hold_text = format!("{after_hold:?}");
+        assert_eq!(
+            hold_text.matches("Bytes(Len)").count(),
+            2,
+            "unused bytes-len keep-alive barrier must not be dropped or GVN-replaced: {hold_text}"
+        );
     }
 }
