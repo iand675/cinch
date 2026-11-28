@@ -1629,6 +1629,18 @@
       "path": "Store/Lsm/BufferPool.cinch"
     },
     {
+      "name": "Store.Lsm.MemTable",
+      "path": "Store/Lsm/MemTable.cinch"
+    },
+    {
+      "name": "Store.Lsm.Compaction",
+      "path": "Store/Lsm/Compaction.cinch"
+    },
+    {
+      "name": "Store.Lsm.Engine",
+      "path": "Store/Lsm/Engine.cinch"
+    },
+    {
       "name": "Net.Aeron.Protocol",
       "path": "Net/Aeron/Protocol.cinch"
     },
@@ -2060,6 +2072,9 @@
     "Store.Kv.Spec",
     "Store.Lsm.Bloom",
     "Store.Lsm.BufferPool",
+    "Store.Lsm.MemTable",
+    "Store.Lsm.Compaction",
+    "Store.Lsm.Engine",
     "Net.Aeron.Protocol",
     "Net.Aeron.Transport",
     "Net.Http.Server",

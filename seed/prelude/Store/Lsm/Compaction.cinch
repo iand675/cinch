@@ -1,0 +1,2205 @@
+-- | SSTable 4 KiB-aligned on-disk format, durable double-buffered
+-- `VersionManifest`, MemTable-to-L0 flush (`lsm-flush-memtable-to-sst`), and
+-- leveled K-way merge compaction (`CompactionPlanner`, `CompactionRunner`,
+-- `lsm-compact-tables`) for the Cinch NVMe-native LSM storage engine
+-- (`Store.Lsm.Compaction`).
+--
+-- On-disk SSTable layout (every section is strictly 4 KiB-aligned for
+-- `O_DIRECT` / macOS `F_NOCACHE` and `Engine.Sim` virtual disks):
+--   * **Data pages `[0 .. num-data-blocks - 1]`**: 4 KiB prefix-compressed
+--     blocks built by `Store.Lsm.BufferPool.SstBlockBuilder` (16-key restart
+--     anchors + LRAT-verified Castagnoli CRC32C trailer).
+--   * **Filter pages `[filter-page .. filter-page + filter-pages - 1]`**:
+--     64B cache-line-aligned 512-bit `Store.Lsm.Bloom.BlockedBloom` serialized
+--     with header `"CBLM"` and Castagnoli CRC32C footer `"CBLF"`.
+--   * **Index pages `[index-page .. index-page + index-pages - 1]`**:
+--     O(log B) binary-searchable table mapping each data block's `last-key`
+--     to `page-no`, authenticated by magic `"SIDX"` and Castagnoli CRC32C.
+--   * **Footer page `footer-page = index-page + index-pages`** (4096 bytes):
+--     magic `"CNCHSST1"`, `min-key`, `max-key`, `num-data-blocks`,
+--     `filter-page`, `index-page`, sequence bounds, and `footer-crc32c`.
+--
+-- Durable `VersionManifest` (atomic double-buffered 4 KiB superblock at
+-- manifest pages `0` and `1`):
+--   * Alternates writes between page `0` and page `1` by monotonic
+--     `generation`, validating magic `"CNCHMAN1"` and Castagnoli CRC32C on
+--     recovery so a torn write to the newer slot never corrupts the prior
+--     committed generation.
+module Store.Lsm.Compaction where
+
+  import Data.Bool
+  import Data.Core
+  import Data.Machine
+  import Engine.Simd.Crc32c
+  import Engine.Types
+  import Prim.Atomic
+  import Store.Lsm.Bloom
+  import Store.Lsm.BufferPool
+  import Store.Lsm.MemTable
+  import Store.Wal.Engine
+  import Store.Wal.Format
+
+  -- Format constants & status codes
+  export sst-magic-lo, sst-magic-hi, sst-index-magic, sst-format-version
+  export sst-max-key-len, sst-max-merge-inputs, sst-status-cache-miss
+  export manifest-magic-lo, manifest-magic-hi, manifest-max-tables
+  export compact-ok, compact-err-io, compact-err-corrupt, compact-err-invalid, compact-err-empty
+
+  -- SSTable handle, lifecycle, metadata & #[no-alloc] cached point lookup
+  export SstFile
+  export sst-file-invalid, sst-file-is-valid, sst-file-destroy
+  export sst-file-id, sst-file-level, sst-file-fd, sst-file-pages, sst-file-num-data-blocks
+  export sst-file-filter-page, sst-file-index-page, sst-file-entry-count
+  export sst-file-min-seq, sst-file-max-seq
+  export sst-file-min-key-addr, sst-file-min-key-len, sst-file-max-key-addr, sst-file-max-key-len
+  export sst-file-bloom, sst-file-in-range, sst-file-may-contain-key
+  export sst-file-overlaps-range, sst-files-overlap, sst-file-find-block
+  export sst-file-get-cached-raw, sst-file-get-raw, sst-file-open
+
+  -- Sequential prefix-compressed block & SSTable iterators
+  export SstBlockIter, SstTableIter
+  export sst-block-iter-invalid, sst-block-iter-new, sst-block-iter-destroy
+  export sst-block-iter-first, sst-block-iter-next
+  export sst-block-iter-valid, sst-block-iter-corrupt
+  export sst-block-iter-key-addr, sst-block-iter-key-len
+  export sst-block-iter-val-addr, sst-block-iter-val-len
+  export sst-block-iter-seq, sst-block-iter-is-tombstone
+  export sst-table-iter-invalid, sst-table-iter-new, sst-table-iter-destroy
+  export sst-table-iter-first, sst-table-iter-seek-raw, sst-table-iter-next
+  export sst-table-iter-valid, sst-table-iter-corrupt
+  export sst-table-iter-key-addr, sst-table-iter-key-len
+  export sst-table-iter-val-addr, sst-table-iter-val-len
+  export sst-table-iter-seq, sst-table-iter-is-tombstone
+
+  -- MemTable -> L0 SSTable flush
+  export lsm-flush-memtable-to-sst
+
+  -- Durable double-buffered VersionManifest
+  export VersionManifest
+  export version-manifest-invalid, version-manifest-is-valid
+  export version-manifest-new, version-manifest-destroy
+  export version-manifest-generation, version-manifest-flushed-seq, version-manifest-set-flushed-seq
+  export version-manifest-next-file-id, version-manifest-alloc-file-id
+  export version-manifest-table-count, version-manifest-level-count
+  export version-manifest-get-table, version-manifest-add-table
+  export version-manifest-remove-table-id, version-manifest-clear-tables
+  export version-manifest-sync, version-manifest-load
+
+  -- Leveled Compaction Planner & K-Way Merge Runner
+  export CompactionPlanner, CompactionRunner, CompactionPlan, CompactionResult
+  export compaction-planner-default, compaction-runner-default
+  export compaction-plan-pick, lsm-compact-tables, lsm-compact-level
+
+  -- =========================================================================
+  -- 0. Internal #[no-alloc] boolean, comparison & DMA helpers
+  -- =========================================================================
+
+  -- | Internal `#[no-alloc]` boolean true.
+  #[inline(always)]
+  #[no-alloc]
+  na-true :: Bool
+  na-true = eq-u32 0 0
+
+  -- | Internal `#[no-alloc]` boolean false.
+  #[inline(always)]
+  #[no-alloc]
+  na-false :: Bool
+  na-false = eq-u32 0 1
+
+  -- | Internal `#[no-alloc]` boolean conjunction.
+  #[inline(always)]
+  #[no-alloc]
+  na-and :: Bool -> Bool -> Bool
+  na-and a b = if a then b else na-false
+
+  -- | Internal `#[no-alloc]` boolean disjunction.
+  #[inline(always)]
+  #[no-alloc]
+  na-or :: Bool -> Bool -> Bool
+  na-or a b = if a then na-true else b
+
+  -- | Zero-fill `len` bytes tail helper (`#[no-alloc]`).
+  #[no-alloc]
+  zero-dma-tail :: I64 -> U32 ->{MVar} Unit
+  zero-dma-tail dst rem =
+    if eq-u32 rem 0 then ()
+    else
+      let _ = raw-store-u8 dst 0 in
+      zero-dma-tail (wrapping-add-i64 dst 1) (wrapping-sub-u32 rem 1)
+
+  -- | Zero-fill `len` raw DMA bytes starting at `dst` (`#[no-alloc]`).
+  #[no-alloc]
+  zero-dma :: I64 -> U32 ->{MVar} Unit
+  zero-dma dst len =
+    if ge-u32 len 8 then
+      let _ = raw-store-u64 dst 0 in
+      zero-dma (wrapping-add-i64 dst 8) (wrapping-sub-u32 len 8)
+    else zero-dma-tail dst len
+
+  -- | Byte-wise tail copy helper (`#[no-alloc]`).
+  #[no-alloc]
+  copy-dma-tail :: I64 -> I64 -> U32 ->{MVar} Unit
+  copy-dma-tail dst src rem =
+    if eq-u32 rem 0 then ()
+    else
+      let b = raw-load-u8 src in
+      let _ = raw-store-u8 dst b in
+      copy-dma-tail (wrapping-add-i64 dst 1) (wrapping-add-i64 src 1) (wrapping-sub-u32 rem 1)
+
+  -- | Copy `len` raw DMA bytes from `src` to `dst` (`#[no-alloc]`).
+  #[no-alloc]
+  copy-dma :: I64 -> I64 -> U32 ->{MVar} Unit
+  copy-dma dst src len =
+    if ge-u32 len 8 then
+      let w = raw-load-u64 src in
+      let _ = raw-store-u64 dst w in
+      copy-dma (wrapping-add-i64 dst 8) (wrapping-add-i64 src 8) (wrapping-sub-u32 len 8)
+    else copy-dma-tail dst src len
+
+  -- | Lexicographically compare two raw DMA byte slices (`-1`, `0`, or `1`).
+  #[no-alloc]
+  cmp-bytes-loop :: I64 -> U32 -> I64 -> U32 -> U32 -> U32 ->{MVar} I32
+  cmp-bytes-loop a a-len b b-len i min-len =
+    if ge-u32 i min-len then
+      if lt-u32 a-len b-len then -1
+      else if gt-u32 a-len b-len then 1
+      else 0
+    else
+      let ca = raw-load-u8 (wrapping-add-i64 a (u32-to-i64 i)) in
+      let cb = raw-load-u8 (wrapping-add-i64 b (u32-to-i64 i)) in
+      if lt-u8 ca cb then -1
+      else if gt-u8 ca cb then 1
+      else cmp-bytes-loop a a-len b b-len (wrapping-add-u32 i 1) min-len
+
+  -- | Three-way lexicographical comparison of raw DMA byte slices.
+  #[inline(always)]
+  #[no-alloc]
+  cmp-bytes-dma :: I64 -> U32 -> I64 -> U32 ->{MVar} I32
+  cmp-bytes-dma a a-len b b-len =
+    let min-len = if lt-u32 a-len b-len then a-len else b-len in
+    cmp-bytes-loop a a-len b b-len 0 min-len
+
+  -- | Write `pages` contiguous 4 KiB pages from `buf` to `fd` starting at `page-no * 4096`.
+  pwrite-pages :: forall (r :: Region). WalDiskOps r -> Fd -> I64 -> U32 -> U32 ->{IO, IO r, MVar, Mut r} Bool
+  pwrite-pages ops fd buf start-page num-pages =
+    if eq-u32 num-pages 0 then True
+    else
+      let off = wrapping-shl-u64 (u32-to-u64 start-page) 12 in
+      let nw = ops.wal-disk-pwrite-dma fd buf 4096 off in
+      if ne-i32 nw 4096 then False
+      else pwrite-pages ops fd (wrapping-add-i64 buf 4096) (wrapping-add-u32 start-page 1) (wrapping-sub-u32 num-pages 1)
+
+  -- | Read `pages` contiguous 4 KiB pages from `fd` starting at `page-no * 4096` into `buf`.
+  pread-pages :: forall (r :: Region). WalDiskOps r -> Fd -> I64 -> U32 -> U32 ->{IO, IO r, MVar, Mut r} Bool
+  pread-pages ops fd buf start-page num-pages =
+    if eq-u32 num-pages 0 then True
+    else
+      let off = wrapping-shl-u64 (u32-to-u64 start-page) 12 in
+      let nr = ops.wal-disk-pread-dma fd buf 4096 off in
+      if ne-i32 nr 4096 then False
+      else pread-pages ops fd (wrapping-add-i64 buf 4096) (wrapping-add-u32 start-page 1) (wrapping-sub-u32 num-pages 1)
+
+  -- =========================================================================
+  -- 1. Constants & Status Codes
+  -- =========================================================================
+
+  -- | Lower 4 bytes of SSTable footer magic `"CNCHSST1"` (`"CNCH"` LE = `0x48434E43`).
+  #[inline(always)]
+  #[no-alloc]
+  sst-magic-lo :: U32
+  sst-magic-lo = 0x48434E43
+
+  -- | Upper 4 bytes of SSTable footer magic `"CNCHSST1"` (`"SST1"` LE = `0x31545353`).
+  #[inline(always)]
+  #[no-alloc]
+  sst-magic-hi :: U32
+  sst-magic-hi = 0x31545353
+
+  -- | Little-endian SSTable index block magic `"SIDX"` (`0x58444953`).
+  #[inline(always)]
+  #[no-alloc]
+  sst-index-magic :: U32
+  sst-index-magic = 0x58444953
+
+  -- | SSTable on-disk format version (`1`).
+  #[inline(always)]
+  #[no-alloc]
+  sst-format-version :: U32
+  sst-format-version = 1
+
+  -- | Maximum inline key byte length supported by SSTable footer/index (`1024` bytes).
+  #[inline(always)]
+  #[no-alloc]
+  sst-max-key-len :: U32
+  sst-max-key-len = 1024
+
+  -- | Maximum number of simultaneous input SSTables merged in one compaction pass (`32`).
+  #[inline(always)]
+  #[no-alloc]
+  sst-max-merge-inputs :: U32
+  sst-max-merge-inputs = 32
+
+  -- | Lookup status returned by `sst-file-get-cached-raw` when target page is not cached (`5`).
+  #[inline(always)]
+  #[no-alloc]
+  sst-status-cache-miss :: U32
+  sst-status-cache-miss = 5
+
+  -- | Lower 4 bytes of durable manifest magic `"CNCHMAN1"` (`"CNCH"` LE = `0x48434E43`).
+  #[inline(always)]
+  #[no-alloc]
+  manifest-magic-lo :: U32
+  manifest-magic-lo = 0x48434E43
+
+  -- | Upper 4 bytes of durable manifest magic `"CNCHMAN1"` (`"MAN1"` LE = `0x314E414D`).
+  #[inline(always)]
+  #[no-alloc]
+  manifest-magic-hi :: U32
+  manifest-magic-hi = 0x314E414D
+
+  -- | Maximum active SSTables tracked in one 4 KiB atomic manifest superblock (`128`).
+  #[inline(always)]
+  #[no-alloc]
+  manifest-max-tables :: U32
+  manifest-max-tables = 128
+
+  -- | Compaction status: completed cleanly (`0`).
+  #[inline(always)]
+  #[no-alloc]
+  compact-ok :: U32
+  compact-ok = 0
+
+  -- | Compaction status: disk read, write, open, or fsync failed (`1`).
+  #[inline(always)]
+  #[no-alloc]
+  compact-err-io :: U32
+  compact-err-io = 1
+
+  -- | Compaction status: input SSTable block failed CRC32C or format validation (`2`).
+  #[inline(always)]
+  #[no-alloc]
+  compact-err-corrupt :: U32
+  compact-err-corrupt = 2
+
+  -- | Compaction status: invalid arguments or allocation failure (`3`).
+  #[inline(always)]
+  #[no-alloc]
+  compact-err-invalid :: U32
+  compact-err-invalid = 3
+
+  -- | Compaction status: nothing eligible to compact (`4`).
+  #[inline(always)]
+  #[no-alloc]
+  compact-err-empty :: U32
+  compact-err-empty = 4
+
+  -- =========================================================================
+  -- 2. SstFile POD Handle, Footer/Index Validation & Zero-Alloc Point Lookup
+  -- =========================================================================
+
+  -- SstFile DMA metadata slab layout (`4096 + filter-pages*4096 + index-pages*4096`):
+  --   Page 0 (`0..4096`, matches on-disk 4 KiB SSTable Footer layout):
+  --     +0   : magic-lo        :: U32 = 0x48434E43 ("CNCH")
+  --     +4   : magic-hi        :: U32 = 0x31545353 ("SST1")
+  --     +8   : format-version  :: U32 = 1
+  --     +12  : file-id         :: U32
+  --     +16  : level           :: U32
+  --     +20  : num-data-blocks :: U32
+  --     +24  : filter-page     :: U32
+  --     +28  : filter-pages    :: U32
+  --     +32  : filter-bytes    :: U32
+  --     +36  : index-page      :: U32
+  --     +40  : index-pages     :: U32
+  --     +44  : index-bytes     :: U32
+  --     +48  : entry-count     :: U32
+  --     +52  : min-key-len     :: U32
+  --     +56  : max-key-len     :: U32
+  --     +60  : footer-crc32c   :: U32 (CRC32C over [0..60) ++ [64..4096))
+  --     +64  : min-seq         :: U64
+  --     +72  : max-seq         :: U64
+  --     +80  : file-pages      :: U32
+  --     +84  : fd-raw          :: I32 (0 on disk; populated in-memory on open)
+  --     +88  : slab-bytes      :: U64 (0 on disk; populated in-memory on open)
+  --     +96  : filter-off      :: U64 (0 on disk; 4096 in-memory)
+  --     +104 : index-off       :: U64 (0 on disk; 4096 + filter-pages*4096 in-memory)
+  --     +112 : destroyed       :: U32 (0 on disk)
+  --     +116 : bloom-blocks    :: U32 (0 on disk; populated from attached bloom)
+  --     +128 : min-key         :: [U8; 1024]
+  --     +1152: max-key         :: [U8; 1024]
+  --   Filter pages (`filter-off .. index-off`): serialized BlockedBloom
+  --   Index pages  (`index-off .. slab-bytes`): serialized SIDX index block
+
+  -- | 8-byte POD handle to an opened, CRC32C-validated immutable SSTable.
+  #[repr(C, value)]
+  record SstFile where
+    -- | Base address of the SSTable's 4 KiB-aligned DMA metadata/filter/index slab (`0` = invalid).
+    sst-meta-addr :: I64
+
+  -- | Construct an invalid sentinel `SstFile`.
+  #[inline(always)]
+  #[no-alloc]
+  sst-file-invalid :: Unit -> SstFile
+  sst-file-invalid _ = SstFile 0
+
+  -- | Return `True` iff `f` refers to a live, opened `SstFile` (`#[no-alloc]`).
+  #[inline(always)]
+  #[no-alloc]
+  sst-file-is-valid :: SstFile ->{MVar} Bool
+  sst-file-is-valid f =
+    if eq-i64 f.sst-meta-addr 0 then na-false
+    else eq-u32 (raw-load-u32 (wrapping-add-i64 f.sst-meta-addr 112)) 0
+
+  -- | Release the DMA slab holding `f`'s footer, cached Bloom filter, and Index. Idempotent.
+  sst-file-destroy :: SstFile ->{IO, MVar} Unit
+  sst-file-destroy f =
+    let m = f.sst-meta-addr in
+    if eq-i64 m 0 then ()
+    else if ne-u32 (raw-load-u32 (wrapping-add-i64 m 112)) 0 then ()
+    else
+      let sb = raw-load-u64 (wrapping-add-i64 m 88) in
+      let _d = raw-store-u32 (wrapping-add-i64 m 112) 1 in
+      let _fr = if gt-u64 sb 0 then engine-dma-free (wrapping-i64-to-u64 m) sb else IoOk in
+      ()
+
+  -- | Return the unique monotonic `file-id` of `f` (`#[no-alloc]`).
+  #[inline(always)]
+  #[no-alloc]
+  sst-file-id :: SstFile ->{MVar} U32
+  sst-file-id f = if sst-file-is-valid f then raw-load-u32 (wrapping-add-i64 f.sst-meta-addr 12) else 0
+
+  -- | Return the LSM level (`0`, `1`, or `2`) of `f` (`#[no-alloc]`).
+  #[inline(always)]
+  #[no-alloc]
+  sst-file-level :: SstFile ->{MVar} U32
+  sst-file-level f = if sst-file-is-valid f then raw-load-u32 (wrapping-add-i64 f.sst-meta-addr 16) else 0
+
+  -- | Return the open file descriptor `Fd` backing `f` (`#[no-alloc]`).
+  #[inline(always)]
+  #[no-alloc]
+  sst-file-fd :: SstFile ->{MVar} Fd
+  sst-file-fd f =
+    if sst-file-is-valid f then fd-of (wrapping-u32-to-i32 (raw-load-u32 (wrapping-add-i64 f.sst-meta-addr 84)))
+    else fd-invalid ()
+
+  -- | Return the total number of 4 KiB pages in `f` including footer (`#[no-alloc]`).
+  #[inline(always)]
+  #[no-alloc]
+  sst-file-pages :: SstFile ->{MVar} U32
+  sst-file-pages f = if sst-file-is-valid f then raw-load-u32 (wrapping-add-i64 f.sst-meta-addr 80) else 0
+
+  -- | Return the number of 4 KiB prefix-compressed data blocks in `f` (`#[no-alloc]`).
+  #[inline(always)]
+  #[no-alloc]
+  sst-file-num-data-blocks :: SstFile ->{MVar} U32
+  sst-file-num-data-blocks f = if sst-file-is-valid f then raw-load-u32 (wrapping-add-i64 f.sst-meta-addr 20) else 0
+
+  -- | Return the starting 4 KiB page number of the `BlockedBloom` filter block (`#[no-alloc]`).
+  #[inline(always)]
+  #[no-alloc]
+  sst-file-filter-page :: SstFile ->{MVar} U32
+  sst-file-filter-page f = if sst-file-is-valid f then raw-load-u32 (wrapping-add-i64 f.sst-meta-addr 24) else 0
+
+  -- | Return the starting 4 KiB page number of the `"SIDX"` index block (`#[no-alloc]`).
+  #[inline(always)]
+  #[no-alloc]
+  sst-file-index-page :: SstFile ->{MVar} U32
+  sst-file-index-page f = if sst-file-is-valid f then raw-load-u32 (wrapping-add-i64 f.sst-meta-addr 36) else 0
+
+  -- | Return the number of distinct entries stored in `f` (`#[no-alloc]`).
+  #[inline(always)]
+  #[no-alloc]
+  sst-file-entry-count :: SstFile ->{MVar} U32
+  sst-file-entry-count f = if sst-file-is-valid f then raw-load-u32 (wrapping-add-i64 f.sst-meta-addr 48) else 0
+
+  -- | Return the minimum MVCC sequence number stored in `f` (`#[no-alloc]`).
+  #[inline(always)]
+  #[no-alloc]
+  sst-file-min-seq :: SstFile ->{MVar} U64
+  sst-file-min-seq f = if sst-file-is-valid f then raw-load-u64 (wrapping-add-i64 f.sst-meta-addr 64) else 0
+
+  -- | Return the maximum MVCC sequence number stored in `f` (`#[no-alloc]`).
+  #[inline(always)]
+  #[no-alloc]
+  sst-file-max-seq :: SstFile ->{MVar} U64
+  sst-file-max-seq f = if sst-file-is-valid f then raw-load-u64 (wrapping-add-i64 f.sst-meta-addr 72) else 0
+
+  -- | Return the raw DMA pointer to `f`'s smallest key (`#[no-alloc]`).
+  #[inline(always)]
+  #[no-alloc]
+  sst-file-min-key-addr :: SstFile ->{MVar} I64
+  sst-file-min-key-addr f = if sst-file-is-valid f then wrapping-add-i64 f.sst-meta-addr 128 else 0
+
+  -- | Return the byte length of `f`'s smallest key (`#[no-alloc]`).
+  #[inline(always)]
+  #[no-alloc]
+  sst-file-min-key-len :: SstFile ->{MVar} U32
+  sst-file-min-key-len f = if sst-file-is-valid f then raw-load-u32 (wrapping-add-i64 f.sst-meta-addr 52) else 0
+
+  -- | Return the raw DMA pointer to `f`'s largest key (`#[no-alloc]`).
+  #[inline(always)]
+  #[no-alloc]
+  sst-file-max-key-addr :: SstFile ->{MVar} I64
+  sst-file-max-key-addr f = if sst-file-is-valid f then wrapping-add-i64 f.sst-meta-addr 1152 else 0
+
+  -- | Return the byte length of `f`'s largest key (`#[no-alloc]`).
+  #[inline(always)]
+  #[no-alloc]
+  sst-file-max-key-len :: SstFile ->{MVar} U32
+  sst-file-max-key-len f = if sst-file-is-valid f then raw-load-u32 (wrapping-add-i64 f.sst-meta-addr 56) else 0
+
+  -- | Return the zero-copy non-owning `BlockedBloom` attached to `f`'s cached filter slab (`#[no-alloc]`).
+  #[inline(always)]
+  #[no-alloc]
+  sst-file-bloom :: SstFile ->{MVar} BlockedBloom
+  sst-file-bloom f =
+    if not (sst-file-is-valid f) then bloom-invalid ()
+    else
+      let m = f.sst-meta-addr in
+      let nb = raw-load-u32 (wrapping-add-i64 m 116) in
+      if eq-u32 nb 0 then bloom-invalid ()
+      else
+        let foff = raw-load-u64 (wrapping-add-i64 m 96) in
+        let base = wrapping-add-i64 (wrapping-add-i64 m (wrapping-u64-to-i64 foff)) 64 in
+        BlockedBloom base 0 0 nb 0
+
+  -- | Return `True` iff `(key-addr, key-len)` falls inside `f`'s `[min-key, max-key]` bounds (`#[no-alloc]`).
+  #[inline(always)]
+  #[no-alloc]
+  sst-file-in-range :: SstFile -> I64 -> U32 ->{MVar} Bool
+  sst-file-in-range f key-addr key-len =
+    if not (sst-file-is-valid f) then na-false
+    else
+      let cmin = cmp-bytes-dma key-addr key-len (sst-file-min-key-addr f) (sst-file-min-key-len f) in
+      if lt-i32 cmin 0 then na-false
+      else
+        let cmax = cmp-bytes-dma key-addr key-len (sst-file-max-key-addr f) (sst-file-max-key-len f) in
+        le-i32 cmax 0
+
+  -- | Return `True` iff `(key-addr, key-len)` is within `[min-key, max-key]` AND
+  -- passes `f`'s single-cache-line `BlockedBloom` filter (`#[no-alloc]`).
+  #[inline(always)]
+  #[no-alloc]
+  sst-file-may-contain-key :: SstFile -> I64 -> U32 ->{MVar} Bool
+  sst-file-may-contain-key f key-addr key-len =
+    if not (sst-file-in-range f key-addr key-len) then na-false
+    else bloom-may-contain-raw (sst-file-bloom f) key-addr key-len
+
+  -- | Return `True` iff `f`'s `[min-key, max-key]` overlaps `[start-key, end-key]`
+  -- (`end-len == 0` denotes an unbounded upper limit, `#[no-alloc]`).
+  #[inline(always)]
+  #[no-alloc]
+  sst-file-overlaps-range :: SstFile -> I64 -> U32 -> I64 -> U32 ->{MVar} Bool
+  sst-file-overlaps-range f start-addr start-len end-addr end-len =
+    if not (sst-file-is-valid f) then na-false
+    else
+      let ok-lo = (if eq-u32 start-len 0 then na-true
+        else ge-i32 (cmp-bytes-dma (sst-file-max-key-addr f) (sst-file-max-key-len f) start-addr start-len) 0) in
+      if not ok-lo then na-false
+      else if eq-u32 end-len 0 then na-true
+      else le-i32 (cmp-bytes-dma (sst-file-min-key-addr f) (sst-file-min-key-len f) end-addr end-len) 0
+
+  -- | Return `True` iff SSTables `a` and `b` have overlapping key ranges (`#[no-alloc]`).
+  #[inline(always)]
+  #[no-alloc]
+  sst-files-overlap :: SstFile -> SstFile ->{MVar} Bool
+  sst-files-overlap a b =
+    if na-or (not (sst-file-is-valid a)) (not (sst-file-is-valid b)) then na-false
+    else
+      let c1 = cmp-bytes-dma (sst-file-min-key-addr a) (sst-file-min-key-len a) (sst-file-max-key-addr b) (sst-file-max-key-len b) in
+      if gt-i32 c1 0 then na-false
+      else
+        let c2 = cmp-bytes-dma (sst-file-min-key-addr b) (sst-file-min-key-len b) (sst-file-max-key-addr a) (sst-file-max-key-len a) in
+        le-i32 c2 0
+
+  -- | Compute Castagnoli CRC32C over the 4096-byte SSTable Footer page (excluding
+  -- bytes `60..64` where `footer-crc32c` itself is stored, `#[no-alloc]`).
+  #[inline(always)]
+  #[no-alloc]
+  sst-footer-crc :: I64 ->{MVar} U32
+  sst-footer-crc ftr =
+    let c0 = crc32c-update-dma crc32c-init ftr 60 in
+    let c1 = crc32c-update-dma c0 (wrapping-add-i64 ftr 64) 4032 in
+    crc32c-finish c1
+
+  -- | Compute Castagnoli CRC32C over an `"SIDX"` index buffer (excluding bytes
+  -- `12..16` where `crc32c` itself is stored, `#[no-alloc]`).
+  #[inline(always)]
+  #[no-alloc]
+  sst-index-crc :: I64 -> U32 ->{MVar} U32
+  sst-index-crc idx-buf data-bytes =
+    let c0 = crc32c-update-dma crc32c-init idx-buf 12 in
+    let tail = saturating-sub-u32 data-bytes 16 in
+    let c1 = crc32c-update-dma c0 (wrapping-add-i64 idx-buf 16) tail in
+    crc32c-finish c1
+
+  -- | Validate an `"SIDX"` index buffer of `buf-len` bytes (`#[no-alloc]`).
+  #[no-alloc]
+  sst-index-validate :: I64 -> U32 -> U32 ->{MVar} Bool
+  sst-index-validate idx-buf buf-len expect-blocks =
+    if lt-u32 buf-len 16 then na-false
+    else
+      let magic = raw-load-u32 idx-buf in
+      let nblk = raw-load-u32 (wrapping-add-i64 idx-buf 4) in
+      let dbytes = raw-load-u32 (wrapping-add-i64 idx-buf 8) in
+      let stored-crc = raw-load-u32 (wrapping-add-i64 idx-buf 12) in
+      if na-or (ne-u32 magic sst-index-magic) (ne-u32 nblk expect-blocks) then na-false
+      else if na-or (lt-u32 dbytes 16) (gt-u32 dbytes buf-len) then na-false
+      else
+        let calc = sst-index-crc idx-buf dbytes in
+        eq-u32 calc stored-crc
+
+  -- | Binary-search the cached `"SIDX"` index buffer for the smallest block index
+  -- `b` in `[lo, hi]` whose `last-key >= target`. Returns `0xFFFFFFFF` if none.
+  #[no-alloc]
+  index-bsearch-loop :: I64 -> I64 -> U32 -> U32 -> U32 -> U32 ->{MVar} U32
+  index-bsearch-loop idx-buf key-addr key-len lo hi ans =
+    if gt-u32 lo hi then ans
+    else
+      let mid = wrapping-add-u32 lo (wrapping-shr-u32 (wrapping-sub-u32 hi lo) 1) in
+      let eoff = raw-load-u32 (wrapping-add-i64 (wrapping-add-i64 idx-buf 16) (wrapping-shl-i64 (u32-to-i64 mid) 2)) in
+      let ep = wrapping-add-i64 idx-buf (u32-to-i64 eoff) in
+      let pno = raw-load-u32 ep in
+      let klen = raw-load-u32 (wrapping-add-i64 ep 4) in
+      let kaddr = wrapping-add-i64 ep 8 in
+      let c = cmp-bytes-dma kaddr klen key-addr key-len in
+      if ge-i32 c 0 then
+        if eq-u32 mid 0 then pno
+        else index-bsearch-loop idx-buf key-addr key-len lo (wrapping-sub-u32 mid 1) pno
+      else
+        index-bsearch-loop idx-buf key-addr key-len (wrapping-add-u32 mid 1) hi ans
+
+  -- | Find the data block `page-no` that could contain `(key-addr, key-len)` via
+  -- O(log B) binary search on `f`'s in-memory DMA Index block (`#[no-alloc]`).
+  -- Returns `0xFFFFFFFF` if `key` exceeds every data block's `last-key`.
+  #[no-alloc]
+  sst-file-find-block :: SstFile -> I64 -> U32 ->{MVar} U32
+  sst-file-find-block f key-addr key-len =
+    if not (sst-file-is-valid f) then 0xFFFFFFFF
+    else
+      let m = f.sst-meta-addr in
+      let nblk = raw-load-u32 (wrapping-add-i64 m 20) in
+      if eq-u32 nblk 0 then 0xFFFFFFFF
+      else
+        let ioff = raw-load-u64 (wrapping-add-i64 m 104) in
+        let idx-buf = wrapping-add-i64 m (wrapping-u64-to-i64 ioff) in
+        index-bsearch-loop idx-buf key-addr key-len 0 (wrapping-sub-u32 nblk 1) 0xFFFFFFFF
+
+  -- | Zero-allocation (`#[no-alloc]`) cached point lookup in `f` backed by
+  -- `S3FifoPool`:
+  --   1. Rejects keys outside `[min-key, max-key]` in O(1).
+  --   2. Probes single-cache-line `BlockedBloom`; returns `sst-status-not-found`
+  --      immediately on definite absence.
+  --   3. Binary-searches `"SIDX"` index to locate `page-no`.
+  --   4. Probes `S3FifoPool` via `pool-pin-hit`. On hit, runs `sst-block-get-raw`
+  --      (verifying Castagnoli CRC32C), copies matched value into `out-val-addr`
+  --      (when non-zero), and unpins the frame before returning!
+  --   5. On buffer-pool miss, returns status `sst-status-cache-miss` (`5`) with
+  --      `sst-val-off = page-no` so `sst-file-get-raw` can load the page from disk.
+  #[no-alloc]
+  sst-file-get-cached-raw :: SstFile -> S3FifoPool -> I64 -> U32 -> I64 -> U32 ->{MVar} SstLookupResult
+  sst-file-get-cached-raw f pool key-addr key-len out-val-addr out-val-cap =
+    if not (sst-file-may-contain-key f key-addr key-len) then
+      SstLookupResult sst-status-not-found 0 0 0 0 0
+    else
+      let pno = sst-file-find-block f key-addr key-len in
+      if eq-u32 pno 0xFFFFFFFF then
+        SstLookupResult sst-status-not-found 0 0 0 0 0
+      else
+        let fid = sst-file-id f in
+        let pin = pool-pin-hit pool fid pno in
+        if ne-u32 pin.pin-status pool-status-hit then
+          SstLookupResult sst-status-cache-miss pno 0 0 0 0
+        else
+          let lk = sst-block-get-raw pin.pin-page-addr key-addr key-len in
+          let _cp = (if na-and (eq-u32 lk.sst-status sst-status-found) (ne-i64 out-val-addr 0) then
+              let clen = if lt-u32 lk.sst-val-len out-val-cap then lk.sst-val-len else out-val-cap in
+              if gt-u32 clen 0 then copy-dma out-val-addr lk.sst-val-addr clen else ()
+            else ()) in
+          let _up = pool-unpin pool pin.pin-frame-idx na-false in
+          lk
+
+  -- | Full SSTable point lookup backed by `S3FifoPool` and `WalDiskOps r`:
+  -- uses the `#[no-alloc]` `sst-file-get-cached-raw` fast path on buffer-pool
+  -- hits, and transparently pins + loads the 4 KiB data block via
+  -- `ops.wal-disk-pread-dma` on cache misses (verifying Castagnoli CRC32C).
+  sst-file-get-raw :: forall (r :: Region). WalDiskOps r -> SstFile -> S3FifoPool -> I64 -> U32 -> I64 -> U32 ->{IO, IO r, MVar, Mut r} SstLookupResult
+  sst-file-get-raw ops f pool key-addr key-len out-val-addr out-val-cap =
+    let cached = sst-file-get-cached-raw f pool key-addr key-len out-val-addr out-val-cap in
+    if ne-u32 cached.sst-status sst-status-cache-miss then cached
+    else
+      let pno = cached.sst-val-off in
+      let fid = sst-file-id f in
+      let fd = sst-file-fd f in
+      let pin = pool-pin pool fid pno in
+      if eq-u32 pin.pin-status pool-status-hit then
+        let lk = sst-block-get-raw pin.pin-page-addr key-addr key-len in
+        let _cp = (if eq-u32 lk.sst-status sst-status-found && ne-i64 out-val-addr 0 then
+            let clen = if lt-u32 lk.sst-val-len out-val-cap then lk.sst-val-len else out-val-cap in
+            if gt-u32 clen 0 then copy-dma out-val-addr lk.sst-val-addr clen else ()
+          else ()) in
+        let _up = pool-unpin pool pin.pin-frame-idx False in
+        lk
+      else if ne-u32 pin.pin-status pool-status-miss then
+        SstLookupResult sst-status-corrupt 0 0 0 0 0
+      else
+        let off = wrapping-shl-u64 (u32-to-u64 pno) 12 in
+        let nr = ops.wal-disk-pread-dma fd pin.pin-page-addr 4096 off in
+        if ne-i32 nr 4096 then
+          let _up = pool-unpin pool pin.pin-frame-idx False in
+          SstLookupResult sst-status-corrupt 0 0 0 0 0
+        else
+          let lk = sst-block-get-raw pin.pin-page-addr key-addr key-len in
+          let _cp = (if eq-u32 lk.sst-status sst-status-found && ne-i64 out-val-addr 0 then
+              let clen = if lt-u32 lk.sst-val-len out-val-cap then lk.sst-val-len else out-val-cap in
+              if gt-u32 clen 0 then copy-dma out-val-addr lk.sst-val-addr clen else ()
+            else ()) in
+          let _up = pool-unpin pool pin.pin-frame-idx False in
+          lk
+
+  -- | Open and validate an on-disk SSTable from `fd` whose total length is
+  -- `file-pages` 4 KiB pages (`>= 4`). Verifies `"CNCHSST1"` footer CRC32C,
+  -- loads and CRC32C-attaches the `BlockedBloom` filter, and loads and
+  -- CRC32C-verifies the `"SIDX"` index block into one contiguous DMA slab.
+  sst-file-open :: forall (r :: Region). WalDiskOps r -> Fd -> U32 ->{IO, IO r, MVar, Mut r} SstFile
+  sst-file-open ops fd file-pages =
+    if lt-u32 file-pages 4 then sst-file-invalid ()
+    else
+      let tmp-u64 = engine-dma-alloc 4096 4096 in
+      if eq-u64 tmp-u64 0 then sst-file-invalid ()
+      else
+        let tmp = wrapping-u64-to-i64 tmp-u64 in
+        let ftr-page = wrapping-sub-u32 file-pages 1 in
+        let ok-r = pread-pages ops fd tmp ftr-page 1 in
+        if not ok-r then
+          let _ = engine-dma-free tmp-u64 4096 in sst-file-invalid ()
+        else
+          let mlo = raw-load-u32 tmp in
+          let mhi = raw-load-u32 (wrapping-add-i64 tmp 4) in
+          let ver = raw-load-u32 (wrapping-add-i64 tmp 8) in
+          let nblk = raw-load-u32 (wrapping-add-i64 tmp 20) in
+          let fpage = raw-load-u32 (wrapping-add-i64 tmp 24) in
+          let fpages = raw-load-u32 (wrapping-add-i64 tmp 28) in
+          let fbytes = raw-load-u32 (wrapping-add-i64 tmp 32) in
+          let ipage = raw-load-u32 (wrapping-add-i64 tmp 36) in
+          let ipages = raw-load-u32 (wrapping-add-i64 tmp 40) in
+          let ibytes = raw-load-u32 (wrapping-add-i64 tmp 44) in
+          let mink-len = raw-load-u32 (wrapping-add-i64 tmp 52) in
+          let maxk-len = raw-load-u32 (wrapping-add-i64 tmp 56) in
+          let stored-crc = raw-load-u32 (wrapping-add-i64 tmp 60) in
+          let ftr-pages = raw-load-u32 (wrapping-add-i64 tmp 80) in
+          let calc-crc = sst-footer-crc tmp in
+          let geom-ok = (eq-u32 mlo sst-magic-lo && eq-u32 mhi sst-magic-hi && eq-u32 ver sst-format-version
+            && eq-u32 stored-crc calc-crc && eq-u32 ftr-pages file-pages
+            && gt-u32 nblk 0 && gt-u32 fpages 0 && gt-u32 ipages 0
+            && eq-u32 fpage nblk && eq-u32 ipage (wrapping-add-u32 fpage fpages)
+            && eq-u32 ftr-page (wrapping-add-u32 ipage ipages)
+            && le-u32 mink-len sst-max-key-len && le-u32 maxk-len sst-max-key-len) in
+          if not geom-ok then
+            let _ = engine-dma-free tmp-u64 4096 in sst-file-invalid ()
+          else
+            let total-meta-pages = wrapping-add-u32 1 (wrapping-add-u32 fpages ipages) in
+            let slab-bytes = wrapping-shl-u64 (u32-to-u64 total-meta-pages) 12 in
+            let slab-u64 = engine-dma-alloc slab-bytes 4096 in
+            if eq-u64 slab-u64 0 then
+              let _ = engine-dma-free tmp-u64 4096 in sst-file-invalid ()
+            else
+              let slab = wrapping-u64-to-i64 slab-u64 in
+              let _cp = copy-dma slab tmp 4096 in
+              let _ft = engine-dma-free tmp-u64 4096 in
+              let foff = 4096 :: U64 in
+              let ioff = wrapping-add-u64 4096 (wrapping-shl-u64 (u32-to-u64 fpages) 12) in
+              let faddr = wrapping-add-i64 slab (wrapping-u64-to-i64 foff) in
+              let iaddr = wrapping-add-i64 slab (wrapping-u64-to-i64 ioff) in
+              let ok-f = pread-pages ops fd faddr fpage fpages in
+              let ok-i = pread-pages ops fd iaddr ipage ipages in
+              if not ok-f || not ok-i then
+                let _ = engine-dma-free slab-u64 slab-bytes in sst-file-invalid ()
+              else
+                let bf = bloom-attach-raw faddr fbytes in
+                let idx-ok = sst-index-validate iaddr (wrapping-shl-u32 ipages 12) nblk in
+                if not (bloom-is-valid bf) || not idx-ok then
+                  let _ = engine-dma-free slab-u64 slab-bytes in sst-file-invalid ()
+                else
+                  let _0 = raw-store-u32 (wrapping-add-i64 slab 84) (wrapping-i32-to-u32 fd.fd-raw) in
+                  let _1 = raw-store-u64 (wrapping-add-i64 slab 88) slab-bytes in
+                  let _2 = raw-store-u64 (wrapping-add-i64 slab 96) foff in
+                  let _3 = raw-store-u64 (wrapping-add-i64 slab 104) ioff in
+                  let _4 = raw-store-u32 (wrapping-add-i64 slab 112) 0 in
+                  let _5 = raw-store-u32 (wrapping-add-i64 slab 116) bf.bloom-num-blocks in
+                  SstFile slab
+
+  -- =========================================================================
+  -- 3. Sequential Prefix-Compressed Block & Table Iterators (#[no-alloc] step)
+  -- =========================================================================
+
+  -- | Internal POD result of decoding a 32-bit LEB128 varint.
+  #[repr(C, value)]
+  record DecVar32 where
+    -- | Decoded `U32` value.
+    dv32-val :: U32
+    -- | Next byte offset.
+    dv32-next :: U32
+    -- | Validity flag (`1` = ok).
+    dv32-ok :: U32
+    -- | Alignment padding.
+    dv32-pad :: U32
+
+  -- | Internal POD result of decoding a 64-bit LEB128 varint.
+  #[repr(C, value)]
+  record DecVar64 where
+    -- | Decoded `U64` value.
+    dv64-val :: U64
+    -- | Next byte offset.
+    dv64-next :: U32
+    -- | Validity flag (`1` = ok).
+    dv64-ok :: U32
+
+  -- | Decode a bounds-checked LEB128 `U32` from `base + off` within `limit`.
+  #[no-alloc]
+  dec-var32-loop :: I64 -> U32 -> U32 -> U32 -> U32 ->{MVar} DecVar32
+  dec-var32-loop base off limit acc shift =
+    if na-or (ge-u32 off limit) (gt-u32 shift 28) then DecVar32 0 off 0 0
+    else
+      let b = raw-load-u8 (wrapping-add-i64 base (u32-to-i64 off)) in
+      let low = u8-to-u32 (bit-and-u8 b 127) in
+      let next-acc = bit-or-u32 acc (wrapping-shl-u32 low shift) in
+      let next-off = wrapping-add-u32 off 1 in
+      if eq-u8 (bit-and-u8 b 128) 0 then DecVar32 next-acc next-off 1 0
+      else dec-var32-loop base next-off limit next-acc (wrapping-add-u32 shift 7)
+
+  -- | Decode a bounds-checked LEB128 `U64` from `base + off` within `limit`.
+  #[no-alloc]
+  dec-var64-loop :: I64 -> U32 -> U32 -> U64 -> U32 ->{MVar} DecVar64
+  dec-var64-loop base off limit acc shift =
+    if na-or (ge-u32 off limit) (gt-u32 shift 63) then DecVar64 0 off 0
+    else
+      let b = raw-load-u8 (wrapping-add-i64 base (u32-to-i64 off)) in
+      let low = u8-to-u64 (bit-and-u8 b 127) in
+      let next-acc = bit-or-u64 acc (wrapping-shl-u64 low shift) in
+      let next-off = wrapping-add-u32 off 1 in
+      if eq-u8 (bit-and-u8 b 128) 0 then DecVar64 next-acc next-off 1
+      else dec-var64-loop base next-off limit next-acc (wrapping-add-u32 shift 7)
+
+  -- SstBlockIter workspace slab (4096 bytes):
+  --   +0    : blk-addr   :: I64
+  --   +8    : data-end   :: U32
+  --   +12   : next-off   :: U32
+  --   +16   : valid      :: U32
+  --   +20   : corrupt    :: U32
+  --   +24   : cur-klen   :: U32
+  --   +28   : cur-vlen   :: U32
+  --   +32   : cur-vaddr  :: I64
+  --   +40   : cur-seq    :: U64
+  --   +48   : cur-tomb   :: U8
+  --   +64   : cur-key    :: [U8; 2048]
+
+  -- | 8-byte POD handle to a sequential iterator over one 4 KiB SSTable data block.
+  #[repr(C, value)]
+  record SstBlockIter where
+    -- | Base address of the iterator's 4 KiB DMA workspace slab (`0` = invalid).
+    sbi-slab-addr :: I64
+
+  -- | Construct an invalid sentinel `SstBlockIter`.
+  #[inline(always)]
+  #[no-alloc]
+  sst-block-iter-invalid :: Unit -> SstBlockIter
+  sst-block-iter-invalid _ = SstBlockIter 0
+
+  -- | Allocate a reusable 4 KiB DMA workspace for `SstBlockIter`.
+  sst-block-iter-new :: Unit ->{IO, MVar} SstBlockIter
+  sst-block-iter-new _ =
+    let u = engine-dma-alloc 4096 4096 in
+    if eq-u64 u 0 then sst-block-iter-invalid ()
+    else SstBlockIter (wrapping-u64-to-i64 u)
+
+  -- | Free an `SstBlockIter`'s 4 KiB DMA workspace.
+  sst-block-iter-destroy :: SstBlockIter ->{IO, MVar} Unit
+  sst-block-iter-destroy it =
+    if eq-i64 it.sbi-slab-addr 0 then ()
+    else
+      let _ = engine-dma-free (wrapping-i64-to-u64 it.sbi-slab-addr) 4096 in
+      ()
+
+  -- | Decode the entry at `off` into `it`'s workspace slab (`#[no-alloc]`).
+  #[no-alloc]
+  block-iter-decode-at :: I64 -> I64 -> U32 -> U32 ->{MVar} Unit
+  block-iter-decode-at slab blk off limit =
+    if ge-u32 off limit then
+      let _v = raw-store-u32 (wrapping-add-i64 slab 16) 0 in
+      raw-store-u32 (wrapping-add-i64 slab 20) 0
+    else
+      let v-sh = dec-var32-loop blk off limit 0 0 in
+      if eq-u32 v-sh.dv32-ok 0 then
+        let _v = raw-store-u32 (wrapping-add-i64 slab 16) 0 in
+        raw-store-u32 (wrapping-add-i64 slab 20) 1
+      else
+        let v-un = dec-var32-loop blk v-sh.dv32-next limit 0 0 in
+        if eq-u32 v-un.dv32-ok 0 then
+          let _v = raw-store-u32 (wrapping-add-i64 slab 16) 0 in
+          raw-store-u32 (wrapping-add-i64 slab 20) 1
+        else
+          let v-vl = dec-var32-loop blk v-un.dv32-next limit 0 0 in
+          if na-or (eq-u32 v-vl.dv32-ok 0) (ge-u32 v-vl.dv32-next limit) then
+            let _v = raw-store-u32 (wrapping-add-i64 slab 16) 0 in
+            raw-store-u32 (wrapping-add-i64 slab 20) 1
+          else
+            let tomb = raw-load-u8 (wrapping-add-i64 blk (u32-to-i64 v-vl.dv32-next)) in
+            let v-sq = dec-var64-loop blk (wrapping-add-u32 v-vl.dv32-next 1) limit 0 0 in
+            if eq-u32 v-sq.dv64-ok 0 then
+              let _v = raw-store-u32 (wrapping-add-i64 slab 16) 0 in
+              raw-store-u32 (wrapping-add-i64 slab 20) 1
+            else
+              let shared = v-sh.dv32-val in
+              let unshared = v-un.dv32-val in
+              let vlen = v-vl.dv32-val in
+              let new-klen = wrapping-add-u32 shared unshared in
+              let koff = v-sq.dv64-next in
+              let voff = wrapping-add-u32 koff unshared in
+              let next-off = wrapping-add-u32 voff vlen in
+              if na-or (gt-u32 new-klen 2048) (na-or (gt-u32 voff limit) (gt-u32 next-off limit)) then
+                let _v = raw-store-u32 (wrapping-add-i64 slab 16) 0 in
+                raw-store-u32 (wrapping-add-i64 slab 20) 1
+              else
+                let kbuf = wrapping-add-i64 slab 64 in
+                let _ck = if gt-u32 unshared 0 then copy-dma (wrapping-add-i64 kbuf (u32-to-i64 shared)) (wrapping-add-i64 blk (u32-to-i64 koff)) unshared else () in
+                let _0 = raw-store-u32 (wrapping-add-i64 slab 12) next-off in
+                let _1 = raw-store-u32 (wrapping-add-i64 slab 16) 1 in
+                let _2 = raw-store-u32 (wrapping-add-i64 slab 20) 0 in
+                let _3 = raw-store-u32 (wrapping-add-i64 slab 24) new-klen in
+                let _4 = raw-store-u32 (wrapping-add-i64 slab 28) vlen in
+                let _5 = raw-store-i64 (wrapping-add-i64 slab 32) (wrapping-add-i64 blk (u32-to-i64 voff)) in
+                let _6 = raw-store-u64 (wrapping-add-i64 slab 40) v-sq.dv64-val in
+                raw-store-u8 (wrapping-add-i64 slab 48) tomb
+
+  -- | Validate CRC32C of `blk-addr` via `sst-block-open-raw` and position `it`
+  -- on the first entry (`#[no-alloc]`).
+  #[no-alloc]
+  sst-block-iter-first :: SstBlockIter -> I64 ->{MVar} Unit
+  sst-block-iter-first it blk-addr =
+    let slab = it.sbi-slab-addr in
+    if eq-i64 slab 0 then ()
+    else
+      let r = sst-block-open-raw blk-addr in
+      if not (sst-block-reader-is-valid r) then
+        let _0 = raw-store-i64 slab 0 in
+        let _1 = raw-store-u32 (wrapping-add-i64 slab 16) 0 in
+        raw-store-u32 (wrapping-add-i64 slab 20) 1
+      else
+        let _0 = raw-store-i64 slab blk-addr in
+        let _1 = raw-store-u32 (wrapping-add-i64 slab 8) r.reader-data-end in
+        if eq-u32 r.reader-entry-count 0 then
+          let _2 = raw-store-u32 (wrapping-add-i64 slab 16) 0 in
+          raw-store-u32 (wrapping-add-i64 slab 20) 0
+        else
+          block-iter-decode-at slab blk-addr 0 r.reader-data-end
+
+  -- | Advance `it` to the next entry in the current 4 KiB SSTable block (`#[no-alloc]`).
+  #[no-alloc]
+  sst-block-iter-next :: SstBlockIter ->{MVar} Unit
+  sst-block-iter-next it =
+    let slab = it.sbi-slab-addr in
+    if eq-i64 slab 0 then ()
+    else if eq-u32 (raw-load-u32 (wrapping-add-i64 slab 16)) 0 then ()
+    else
+      let blk = raw-load-i64 slab in
+      let limit = raw-load-u32 (wrapping-add-i64 slab 8) in
+      let next-off = raw-load-u32 (wrapping-add-i64 slab 12) in
+      block-iter-decode-at slab blk next-off limit
+
+  -- | Return `True` iff `it` points to a valid decoded block entry (`#[no-alloc]`).
+  #[inline(always)]
+  #[no-alloc]
+  sst-block-iter-valid :: SstBlockIter ->{MVar} Bool
+  sst-block-iter-valid it =
+    if eq-i64 it.sbi-slab-addr 0 then na-false
+    else ne-u32 (raw-load-u32 (wrapping-add-i64 it.sbi-slab-addr 16)) 0
+
+  -- | Return `True` iff the underlying block failed CRC32C or format validation (`#[no-alloc]`).
+  #[inline(always)]
+  #[no-alloc]
+  sst-block-iter-corrupt :: SstBlockIter ->{MVar} Bool
+  sst-block-iter-corrupt it =
+    if eq-i64 it.sbi-slab-addr 0 then na-false
+    else ne-u32 (raw-load-u32 (wrapping-add-i64 it.sbi-slab-addr 20)) 0
+
+  -- | Return raw DMA pointer to the reconstructed full key of the current entry (`#[no-alloc]`).
+  #[inline(always)]
+  #[no-alloc]
+  sst-block-iter-key-addr :: SstBlockIter ->{MVar} I64
+  sst-block-iter-key-addr it = wrapping-add-i64 it.sbi-slab-addr 64
+
+  -- | Return byte length of the current entry's key (`#[no-alloc]`).
+  #[inline(always)]
+  #[no-alloc]
+  sst-block-iter-key-len :: SstBlockIter ->{MVar} U32
+  sst-block-iter-key-len it = raw-load-u32 (wrapping-add-i64 it.sbi-slab-addr 24)
+
+  -- | Return raw DMA pointer to the current entry's value bytes (`#[no-alloc]`).
+  #[inline(always)]
+  #[no-alloc]
+  sst-block-iter-val-addr :: SstBlockIter ->{MVar} I64
+  sst-block-iter-val-addr it = raw-load-i64 (wrapping-add-i64 it.sbi-slab-addr 32)
+
+  -- | Return byte length of the current entry's value (`#[no-alloc]`).
+  #[inline(always)]
+  #[no-alloc]
+  sst-block-iter-val-len :: SstBlockIter ->{MVar} U32
+  sst-block-iter-val-len it = raw-load-u32 (wrapping-add-i64 it.sbi-slab-addr 28)
+
+  -- | Return the 64-bit MVCC sequence number of the current entry (`#[no-alloc]`).
+  #[inline(always)]
+  #[no-alloc]
+  sst-block-iter-seq :: SstBlockIter ->{MVar} U64
+  sst-block-iter-seq it = raw-load-u64 (wrapping-add-i64 it.sbi-slab-addr 40)
+
+  -- | Return the tombstone flag (`0` = live, `1` = tombstone) of the current entry (`#[no-alloc]`).
+  #[inline(always)]
+  #[no-alloc]
+  sst-block-iter-is-tombstone :: SstBlockIter ->{MVar} U8
+  sst-block-iter-is-tombstone it = raw-load-u8 (wrapping-add-i64 it.sbi-slab-addr 48)
+
+  -- SstTableIter owns an 8 KiB DMA slab:
+  --   Page 0 (`0..4096`): SstBlockIter workspace + table state at bytes 3072..3120:
+  --     +3072 : sst-meta-addr :: I64
+  --     +3080 : cur-page      :: U32
+  --     +3084 : num-blocks    :: U32
+  --     +3088 : table-corrupt :: U32
+  --   Page 1 (`4096..8192`): 4 KiB raw page buffer for the currently loaded data block
+
+  -- | 8-byte POD handle to a full-SSTable sequential/seekable iterator.
+  #[repr(C, value)]
+  record SstTableIter where
+    -- | Base address of the iterator's 8 KiB DMA slab (`0` = invalid).
+    sti-slab-addr :: I64
+
+  -- | Construct an invalid sentinel `SstTableIter`.
+  #[inline(always)]
+  #[no-alloc]
+  sst-table-iter-invalid :: Unit -> SstTableIter
+  sst-table-iter-invalid _ = SstTableIter 0
+
+  -- | Allocate a streaming `SstTableIter` bound to `f`.
+  sst-table-iter-new :: SstFile ->{IO, MVar} SstTableIter
+  sst-table-iter-new f =
+    if not (sst-file-is-valid f) then sst-table-iter-invalid ()
+    else
+      let u = engine-dma-alloc 8192 4096 in
+      if eq-u64 u 0 then sst-table-iter-invalid ()
+      else
+        let slab = wrapping-u64-to-i64 u in
+        let _0 = raw-store-i64 (wrapping-add-i64 slab 3072) f.sst-meta-addr in
+        let _1 = raw-store-u32 (wrapping-add-i64 slab 3080) 0 in
+        let _2 = raw-store-u32 (wrapping-add-i64 slab 3084) (sst-file-num-data-blocks f) in
+        let _3 = raw-store-u32 (wrapping-add-i64 slab 3088) 0 in
+        SstTableIter slab
+
+  -- | Free an `SstTableIter`'s 8 KiB DMA slab.
+  sst-table-iter-destroy :: SstTableIter ->{IO, MVar} Unit
+  sst-table-iter-destroy it =
+    if eq-i64 it.sti-slab-addr 0 then ()
+    else
+      let _ = engine-dma-free (wrapping-i64-to-u64 it.sti-slab-addr) 8192 in
+      ()
+
+  -- | Load data block `page-no` into `it`'s page buffer and position `SstBlockIter` on entry 0.
+  table-iter-load-page :: forall (r :: Region). WalDiskOps r -> SstTableIter -> U32 ->{IO, IO r, MVar, Mut r} Unit
+  table-iter-load-page ops it page-no =
+    let slab = it.sti-slab-addr in
+    let nblk = raw-load-u32 (wrapping-add-i64 slab 3084) in
+    if ge-u32 page-no nblk then
+      raw-store-u32 (wrapping-add-i64 slab 16) 0
+    else
+      let f = SstFile (raw-load-i64 (wrapping-add-i64 slab 3072)) in
+      let fd = sst-file-fd f in
+      let pbuf = wrapping-add-i64 slab 4096 in
+      let ok = pread-pages ops fd pbuf page-no 1 in
+      if not ok then
+        let _0 = raw-store-u32 (wrapping-add-i64 slab 16) 0 in
+        raw-store-u32 (wrapping-add-i64 slab 3088) 1
+      else
+        let _p = raw-store-u32 (wrapping-add-i64 slab 3080) page-no in
+        let bi = SstBlockIter slab in
+        let _f = sst-block-iter-first bi pbuf in
+        if sst-block-iter-corrupt bi then
+          raw-store-u32 (wrapping-add-i64 slab 3088) 1
+        else if not (sst-block-iter-valid bi) then
+          table-iter-load-page ops it (wrapping-add-u32 page-no 1)
+        else ()
+
+  -- | Position `it` on the first entry of its SSTable.
+  sst-table-iter-first :: forall (r :: Region). WalDiskOps r -> SstTableIter ->{IO, IO r, MVar, Mut r} Unit
+  sst-table-iter-first ops it =
+    if eq-i64 it.sti-slab-addr 0 then ()
+    else table-iter-load-page ops it 0
+
+  -- | Advance `it` until `cur-key >= target-key` or exhausted.
+  table-iter-skip-lt :: forall (r :: Region). WalDiskOps r -> SstTableIter -> I64 -> U32 ->{IO, IO r, MVar, Mut r} Unit
+  table-iter-skip-lt ops it key-addr key-len =
+    if not (sst-table-iter-valid it) then ()
+    else
+      let c = cmp-bytes-dma (sst-table-iter-key-addr it) (sst-table-iter-key-len it) key-addr key-len in
+      if lt-i32 c 0 then
+        let _ = sst-table-iter-next ops it in
+        table-iter-skip-lt ops it key-addr key-len
+      else ()
+
+  -- | Seek `it` to the first entry whose key is `>= (key-addr, key-len)` using
+  -- the cached `"SIDX"` index block (`key-len == 0` seeks to the first entry).
+  sst-table-iter-seek-raw :: forall (r :: Region). WalDiskOps r -> SstTableIter -> I64 -> U32 ->{IO, IO r, MVar, Mut r} Unit
+  sst-table-iter-seek-raw ops it key-addr key-len =
+    if eq-i64 it.sti-slab-addr 0 then ()
+    else if eq-u32 key-len 0 then sst-table-iter-first ops it
+    else
+      let f = SstFile (raw-load-i64 (wrapping-add-i64 it.sti-slab-addr 3072)) in
+      let pno = sst-file-find-block f key-addr key-len in
+      if eq-u32 pno 0xFFFFFFFF then
+        raw-store-u32 (wrapping-add-i64 it.sti-slab-addr 16) 0
+      else
+        let _lp = table-iter-load-page ops it pno in
+        table-iter-skip-lt ops it key-addr key-len
+
+  -- | Advance `it` to the next entry across data block boundaries.
+  sst-table-iter-next :: forall (r :: Region). WalDiskOps r -> SstTableIter ->{IO, IO r, MVar, Mut r} Unit
+  sst-table-iter-next ops it =
+    let slab = it.sti-slab-addr in
+    if eq-i64 slab 0 then ()
+    else
+      let bi = SstBlockIter slab in
+      if not (sst-block-iter-valid bi) then ()
+      else
+        let _n = sst-block-iter-next bi in
+        if sst-block-iter-corrupt bi then
+          raw-store-u32 (wrapping-add-i64 slab 3088) 1
+        else if sst-block-iter-valid bi then ()
+        else
+          let cur-p = raw-load-u32 (wrapping-add-i64 slab 3080) in
+          table-iter-load-page ops it (wrapping-add-u32 cur-p 1)
+
+  -- | Return `True` iff `it` points to a valid entry (`#[no-alloc]`).
+  #[inline(always)]
+  #[no-alloc]
+  sst-table-iter-valid :: SstTableIter ->{MVar} Bool
+  sst-table-iter-valid it = sst-block-iter-valid (SstBlockIter it.sti-slab-addr)
+
+  -- | Return `True` iff any block read by `it` failed CRC32C or format checks (`#[no-alloc]`).
+  #[inline(always)]
+  #[no-alloc]
+  sst-table-iter-corrupt :: SstTableIter ->{MVar} Bool
+  sst-table-iter-corrupt it =
+    if eq-i64 it.sti-slab-addr 0 then na-false
+    else ne-u32 (raw-load-u32 (wrapping-add-i64 it.sti-slab-addr 3088)) 0
+
+  -- | Return raw DMA pointer to the current entry's key (`#[no-alloc]`).
+  #[inline(always)]
+  #[no-alloc]
+  sst-table-iter-key-addr :: SstTableIter ->{MVar} I64
+  sst-table-iter-key-addr it = sst-block-iter-key-addr (SstBlockIter it.sti-slab-addr)
+
+  -- | Return byte length of the current entry's key (`#[no-alloc]`).
+  #[inline(always)]
+  #[no-alloc]
+  sst-table-iter-key-len :: SstTableIter ->{MVar} U32
+  sst-table-iter-key-len it = sst-block-iter-key-len (SstBlockIter it.sti-slab-addr)
+
+  -- | Return raw DMA pointer to the current entry's value (`#[no-alloc]`).
+  #[inline(always)]
+  #[no-alloc]
+  sst-table-iter-val-addr :: SstTableIter ->{MVar} I64
+  sst-table-iter-val-addr it = sst-block-iter-val-addr (SstBlockIter it.sti-slab-addr)
+
+  -- | Return byte length of the current entry's value (`#[no-alloc]`).
+  #[inline(always)]
+  #[no-alloc]
+  sst-table-iter-val-len :: SstTableIter ->{MVar} U32
+  sst-table-iter-val-len it = sst-block-iter-val-len (SstBlockIter it.sti-slab-addr)
+
+  -- | Return the 64-bit MVCC sequence number of the current entry (`#[no-alloc]`).
+  #[inline(always)]
+  #[no-alloc]
+  sst-table-iter-seq :: SstTableIter ->{MVar} U64
+  sst-table-iter-seq it = sst-block-iter-seq (SstBlockIter it.sti-slab-addr)
+
+  -- | Return the tombstone flag (`0` or `1`) of the current entry (`#[no-alloc]`).
+  #[inline(always)]
+  #[no-alloc]
+  sst-table-iter-is-tombstone :: SstTableIter ->{MVar} U8
+  sst-table-iter-is-tombstone it = sst-block-iter-is-tombstone (SstBlockIter it.sti-slab-addr)
+
+  -- =========================================================================
+  -- 4. Shared Streaming SSTable Writer & MemTable Flush (`lsm-flush-memtable-to-sst`)
+  -- =========================================================================
+
+  -- Internal streaming SSTable writer state slab (128 KiB contiguous DMA slab):
+  --   Header (`0..4096`):
+  --     +0    : entry-count     :: U32
+  --     +4    : num-data-blocks :: U32
+  --     +8    : min-key-len     :: U32
+  --     +12   : max-key-len     :: U32
+  --     +16   : min-seq         :: U64
+  --     +24   : max-seq         :: U64
+  --     +32   : idx-entries-pos :: U32 (offset inside index-entries scratch area)
+  --     +36   : io-failed       :: U32
+  --     +40   : idx-max-blocks  :: U32 (1024)
+  --     +44   : pad             :: U32
+  --     +128  : min-key         :: [U8; 1024]
+  --     +1152 : max-key         :: [U8; 1024]
+  --     +2176 : last-key        :: [U8; 1024]
+  --     +3200 : last-key-len    :: U32
+  --   Data block staging page (`4096..8192`): 4 KiB target for SstBlockBuilder
+  --   Footer staging page     (`8192..12288`): 4 KiB footer assembly page
+  --   Index offsets scratch   (`12288..16384`): [U32; 1024] relative offsets into entries
+  --   Index entries scratch   (`16384..81920`): 64 KiB of `(page-no, klen, last-key)` records
+  --   Final Index assembly    (`81920..131072`): 48 KiB 4 KiB-aligned `"SIDX"` page output
+
+  -- | Internal streaming SSTable writer handle.
+  #[repr(C, value)]
+  record SstWriter where
+    -- | Base address of the 128 KiB writer DMA slab (`0` = invalid).
+    sw-slab-addr :: I64
+    -- | Reusable 4 KiB prefix-compressed block builder.
+    sw-builder :: SstBlockBuilder
+    -- | Owned cache-line-aligned `BlockedBloom` accumulating keys for this SSTable.
+    sw-bloom :: BlockedBloom
+
+  -- | Allocate a streaming `SstWriter` sized for `est-keys` at `bits-per-key`.
+  sst-writer-new :: U32 -> U32 ->{IO, MVar} SstWriter
+  sst-writer-new est-keys bits-per-key =
+    let ek = if lt-u32 est-keys 64 then 64 else est-keys in
+    let slab-u64 = engine-dma-alloc 131072 4096 in
+    if eq-u64 slab-u64 0 then SstWriter 0 (sst-block-builder-invalid ()) (bloom-invalid ())
+    else
+      let slab = wrapping-u64-to-i64 slab-u64 in
+      let bld = sst-block-builder-new (wrapping-add-i64 slab 4096) in
+      if not (sst-block-builder-is-valid bld) then
+        let _ = engine-dma-free slab-u64 131072 in
+        SstWriter 0 (sst-block-builder-invalid ()) (bloom-invalid ())
+      else
+        let bf = bloom-create ek bits-per-key in
+        if not (bloom-is-valid bf) then
+          let _0 = sst-block-builder-destroy bld in
+          let _1 = engine-dma-free slab-u64 131072 in
+          SstWriter 0 (sst-block-builder-invalid ()) (bloom-invalid ())
+        else
+          let _0 = raw-store-u32 (wrapping-add-i64 slab 40) 1024 in
+          SstWriter slab bld bf
+
+  -- | Release all DMA slabs owned by `w`.
+  sst-writer-destroy :: SstWriter ->{IO, MVar} Unit
+  sst-writer-destroy w =
+    if eq-i64 w.sw-slab-addr 0 then ()
+    else
+      let _0 = bloom-destroy w.sw-bloom in
+      let _1 = sst-block-builder-destroy w.sw-builder in
+      let _2 = engine-dma-free (wrapping-i64-to-u64 w.sw-slab-addr) 131072 in
+      ()
+
+  -- | Finalize the currently buffered 4 KiB data block, `pwrite` it to `fd` at
+  -- `page-no * 4096`, record `(page-no, last-key)` in the index scratch area,
+  -- and reset `SstBlockBuilder` for the next block.
+  sst-writer-flush-block :: forall (r :: Region). WalDiskOps r -> Fd -> SstWriter ->{IO, IO r, MVar, Mut r} Bool
+  sst-writer-flush-block ops fd w =
+    let slab = w.sw-slab-addr in
+    let cnt = sst-block-builder-count w.sw-builder in
+    if eq-u32 cnt 0 then True
+    else
+      let fin = sst-block-builder-finish w.sw-builder in
+      if ne-u32 fin 4096 then
+        let _ = raw-store-u32 (wrapping-add-i64 slab 36) 1 in False
+      else
+        let pno = raw-load-u32 (wrapping-add-i64 slab 4) in
+        let max-blks = raw-load-u32 (wrapping-add-i64 slab 40) in
+        if ge-u32 pno max-blks then
+          let _ = raw-store-u32 (wrapping-add-i64 slab 36) 1 in False
+        else
+          let blk-addr = wrapping-add-i64 slab 4096 in
+          let ok = pwrite-pages ops fd blk-addr pno 1 in
+          if not ok then
+            let _ = raw-store-u32 (wrapping-add-i64 slab 36) 1 in False
+          else
+            -- Append `(pno, last-key-len, last-key)` to index scratch buffer
+            let klen = raw-load-u32 (wrapping-add-i64 slab 3200) in
+            let epos = raw-load-u32 (wrapping-add-i64 slab 32) in
+            let need = wrapping-add-u32 8 klen in
+            if gt-u32 (wrapping-add-u32 epos need) 65536 then
+              let _ = raw-store-u32 (wrapping-add-i64 slab 36) 1 in False
+            else
+              let off-slot = wrapping-add-i64 (wrapping-add-i64 slab 12288) (wrapping-shl-i64 (u32-to-i64 pno) 2) in
+              let _so = raw-store-u32 off-slot epos in
+              let dst = wrapping-add-i64 (wrapping-add-i64 slab 16384) (u32-to-i64 epos) in
+              let _0 = raw-store-u32 dst pno in
+              let _1 = raw-store-u32 (wrapping-add-i64 dst 4) klen in
+              let _2 = if gt-u32 klen 0 then copy-dma (wrapping-add-i64 dst 8) (wrapping-add-i64 slab 2176) klen else () in
+              let _u0 = raw-store-u32 (wrapping-add-i64 slab 32) (wrapping-add-u32 epos need) in
+              let _u1 = raw-store-u32 (wrapping-add-i64 slab 4) (wrapping-add-u32 pno 1) in
+              let _rst = sst-block-builder-reset w.sw-builder blk-addr in
+              True
+
+  -- | Append one strictly-sorted unique key entry to `w`.
+  sst-writer-add-raw :: forall (r :: Region). WalDiskOps r -> Fd -> SstWriter -> I64 -> U32 -> I64 -> U32 -> U64 -> U8 ->{IO, IO r, MVar, Mut r} Bool
+  sst-writer-add-raw ops fd w key-addr key-len val-addr val-len seq-no is-tomb =
+    let slab = w.sw-slab-addr in
+    if eq-i64 slab 0 || gt-u32 key-len sst-max-key-len then False
+    else
+      let tomb-b = ne-u8 is-tomb 0 in
+      let added0 = sst-block-builder-add-raw w.sw-builder key-addr key-len val-addr val-len seq-no tomb-b in
+      let added = (if added0 then True
+        else
+          if not (sst-writer-flush-block ops fd w) then False
+          else sst-block-builder-add-raw w.sw-builder key-addr key-len val-addr val-len seq-no tomb-b) in
+      if not added then False
+      else
+        let _bf = bloom-add-raw w.sw-bloom key-addr key-len in
+        let ec = raw-load-u32 slab in
+        let _min = (if eq-u32 ec 0 then
+            let _c = if gt-u32 key-len 0 then copy-dma (wrapping-add-i64 slab 128) key-addr key-len else () in
+            let _l = raw-store-u32 (wrapping-add-i64 slab 8) key-len in
+            let _s0 = raw-store-u64 (wrapping-add-i64 slab 16) seq-no in
+            raw-store-u64 (wrapping-add-i64 slab 24) seq-no
+          else
+            let cur-min = raw-load-u64 (wrapping-add-i64 slab 16) in
+            let cur-max = raw-load-u64 (wrapping-add-i64 slab 24) in
+            let _s0 = if lt-u64 seq-no cur-min then raw-store-u64 (wrapping-add-i64 slab 16) seq-no else () in
+            if gt-u64 seq-no cur-max then raw-store-u64 (wrapping-add-i64 slab 24) seq-no else ()) in
+        let _cm = if gt-u32 key-len 0 then copy-dma (wrapping-add-i64 slab 1152) key-addr key-len else () in
+        let _cl = if gt-u32 key-len 0 then copy-dma (wrapping-add-i64 slab 2176) key-addr key-len else () in
+        let _u0 = raw-store-u32 (wrapping-add-i64 slab 12) key-len in
+        let _u1 = raw-store-u32 (wrapping-add-i64 slab 3200) key-len in
+        let _u2 = raw-store-u32 slab (wrapping-add-u32 ec 1) in
+        True
+
+  -- | Adjust relative entry offsets inside the assembled `"SIDX"` index buffer by `base-off`.
+  #[no-alloc]
+  write-index-offsets :: I64 -> I64 -> U32 -> U32 -> U32 ->{MVar} Unit
+  write-index-offsets dst-offs src-offs base-off i n =
+    if ge-u32 i n then ()
+    else
+      let rel = raw-load-u32 (wrapping-add-i64 src-offs (wrapping-shl-i64 (u32-to-i64 i) 2)) in
+      let _ = raw-store-u32 (wrapping-add-i64 dst-offs (wrapping-shl-i64 (u32-to-i64 i) 2)) (wrapping-add-u32 base-off rel) in
+      write-index-offsets dst-offs src-offs base-off (wrapping-add-u32 i 1) n
+
+  -- | Finalize `w`: flush remaining data block, serialize + write `BlockedBloom`
+  -- filter pages, serialize + write `"SIDX"` index pages, assemble + write the
+  -- 4 KiB `"CNCHSST1"` Footer page, call `fsync`, and return the opened `SstFile`.
+  sst-writer-finish :: forall (r :: Region). WalDiskOps r -> Fd -> SstWriter -> U32 -> U32 ->{IO, IO r, MVar, Mut r} SstFile
+  sst-writer-finish ops fd w file-id level =
+    let slab = w.sw-slab-addr in
+    if eq-i64 slab 0 then sst-file-invalid ()
+    else if eq-u32 (raw-load-u32 slab) 0 then sst-file-invalid ()
+    else if not (sst-writer-flush-block ops fd w) then sst-file-invalid ()
+    else
+      let nblk = raw-load-u32 (wrapping-add-i64 slab 4) in
+      let ec = raw-load-u32 slab in
+      let mink-len = raw-load-u32 (wrapping-add-i64 slab 8) in
+      let maxk-len = raw-load-u32 (wrapping-add-i64 slab 12) in
+      let min-seq = raw-load-u64 (wrapping-add-i64 slab 16) in
+      let max-seq = raw-load-u64 (wrapping-add-i64 slab 24) in
+      -- 1. Serialize BlockedBloom filter into a 4 KiB-aligned DMA buffer
+      let fbytes-need = bloom-serialized-size w.sw-bloom.bloom-num-blocks in
+      let fbuf-cap = wal-align4k-u32 fbytes-need in
+      let fpages = wrapping-shr-u32 fbuf-cap 12 in
+      let fbuf-u64 = engine-dma-alloc (u32-to-u64 fbuf-cap) 4096 in
+      if eq-u64 fbuf-u64 0 then sst-file-invalid ()
+      else
+        let fbuf = wrapping-u64-to-i64 fbuf-u64 in
+        let fbytes = bloom-serialize-raw w.sw-bloom fbuf fbuf-cap in
+        let fpage = nblk in
+        let ok-f = gt-u32 fbytes 0 && pwrite-pages ops fd fbuf fpage fpages in
+        let _ff = engine-dma-free fbuf-u64 (u32-to-u64 fbuf-cap) in
+        if not ok-f then sst-file-invalid ()
+        else
+          -- 2. Assemble `"SIDX"` index block into 4 KiB-aligned output buffer
+          let ebytes = raw-load-u32 (wrapping-add-i64 slab 32) in
+          let base-off = wrapping-add-u32 16 (wrapping-shl-u32 nblk 2) in
+          let ibytes = wrapping-add-u32 base-off ebytes in
+          let ibuf-cap = wal-align4k-u32 ibytes in
+          let ipages = wrapping-shr-u32 ibuf-cap 12 in
+          if gt-u32 ibuf-cap 49152 then sst-file-invalid ()
+          else
+            let ibuf = wrapping-add-i64 slab 81920 in
+            let _zi = zero-dma ibuf ibuf-cap in
+            let _i0 = raw-store-u32 ibuf sst-index-magic in
+            let _i1 = raw-store-u32 (wrapping-add-i64 ibuf 4) nblk in
+            let _i2 = raw-store-u32 (wrapping-add-i64 ibuf 8) ibytes in
+            let _io = write-index-offsets (wrapping-add-i64 ibuf 16) (wrapping-add-i64 slab 12288) base-off 0 nblk in
+            let _ie = if gt-u32 ebytes 0 then copy-dma (wrapping-add-i64 ibuf (u32-to-i64 base-off)) (wrapping-add-i64 slab 16384) ebytes else () in
+            let icrc = sst-index-crc ibuf ibytes in
+            let _i3 = raw-store-u32 (wrapping-add-i64 ibuf 12) icrc in
+            let ipage = wrapping-add-u32 fpage fpages in
+            let ok-i = pwrite-pages ops fd ibuf ipage ipages in
+            if not ok-i then sst-file-invalid ()
+            else
+              -- 3. Assemble 4 KiB `"CNCHSST1"` Footer page
+              let ftr-page = wrapping-add-u32 ipage ipages in
+              let file-pages = wrapping-add-u32 ftr-page 1 in
+              let ftr = wrapping-add-i64 slab 8192 in
+              let _zf = zero-dma ftr 4096 in
+              let _0 = raw-store-u32 ftr sst-magic-lo in
+              let _1 = raw-store-u32 (wrapping-add-i64 ftr 4) sst-magic-hi in
+              let _2 = raw-store-u32 (wrapping-add-i64 ftr 8) sst-format-version in
+              let _3 = raw-store-u32 (wrapping-add-i64 ftr 12) file-id in
+              let _4 = raw-store-u32 (wrapping-add-i64 ftr 16) level in
+              let _5 = raw-store-u32 (wrapping-add-i64 ftr 20) nblk in
+              let _6 = raw-store-u32 (wrapping-add-i64 ftr 24) fpage in
+              let _7 = raw-store-u32 (wrapping-add-i64 ftr 28) fpages in
+              let _8 = raw-store-u32 (wrapping-add-i64 ftr 32) fbytes in
+              let _9 = raw-store-u32 (wrapping-add-i64 ftr 36) ipage in
+              let _10 = raw-store-u32 (wrapping-add-i64 ftr 40) ipages in
+              let _11 = raw-store-u32 (wrapping-add-i64 ftr 44) ibytes in
+              let _12 = raw-store-u32 (wrapping-add-i64 ftr 48) ec in
+              let _13 = raw-store-u32 (wrapping-add-i64 ftr 52) mink-len in
+              let _14 = raw-store-u32 (wrapping-add-i64 ftr 56) maxk-len in
+              let _15 = raw-store-u64 (wrapping-add-i64 ftr 64) min-seq in
+              let _16 = raw-store-u64 (wrapping-add-i64 ftr 72) max-seq in
+              let _17 = raw-store-u32 (wrapping-add-i64 ftr 80) file-pages in
+              let _18 = if gt-u32 mink-len 0 then copy-dma (wrapping-add-i64 ftr 128) (wrapping-add-i64 slab 128) mink-len else () in
+              let _19 = if gt-u32 maxk-len 0 then copy-dma (wrapping-add-i64 ftr 1152) (wrapping-add-i64 slab 1152) maxk-len else () in
+              let fcrc = sst-footer-crc ftr in
+              let _20 = raw-store-u32 (wrapping-add-i64 ftr 60) fcrc in
+              let ok-ftr = pwrite-pages ops fd ftr ftr-page 1 in
+              if not ok-ftr then sst-file-invalid ()
+              else
+                let sync-err = ops.wal-disk-fsync fd in
+                if not (io-error-is-ok sync-err) then sst-file-invalid ()
+                else sst-file-open ops fd file-pages
+
+  -- | Stream `LsmMemTable` iterator into `SstWriter`, deduplicating shadowed
+  -- older versions of identical user keys (keeping newest `seq-no`, preserving
+  -- tombstones).
+  flush-mt-loop :: forall (r :: Region). WalDiskOps r -> Fd -> SstWriter -> LsmMemIter -> I64 -> U32 -> Bool ->{IO, IO r, MVar, Mut r} Bool
+  flush-mt-loop ops fd w it prev-key-buf prev-klen has-prev =
+    if not (memtable-iter-valid it) then True
+    else
+      let kaddr = memtable-iter-key-addr it in
+      let klen = memtable-iter-key-len it in
+      let is-dup = has-prev && eq-i32 (cmp-bytes-dma kaddr klen prev-key-buf prev-klen) 0 in
+      if is-dup then
+        flush-mt-loop ops fd w (memtable-iter-next it) prev-key-buf prev-klen has-prev
+      else
+        let vaddr = memtable-iter-val-addr it in
+        let vlen = memtable-iter-val-len it in
+        let seq = memtable-iter-seq it in
+        let tomb = memtable-iter-is-tombstone it in
+        let ok = sst-writer-add-raw ops fd w kaddr klen vaddr vlen seq tomb in
+        if not ok then False
+        else
+          let _cp = if gt-u32 klen 0 && le-u32 klen sst-max-key-len then copy-dma prev-key-buf kaddr klen else () in
+          flush-mt-loop ops fd w (memtable-iter-next it) prev-key-buf klen True
+
+  -- | Stream a frozen `LsmMemTable` in sorted `(key ASC, seq-no DESC)` order
+  -- into a durable L0 (or specified `level`) `SstFile` (Data blocks +
+  -- `BlockedBloom` + `"SIDX"` Index + 4 KiB `"CNCHSST1"` Footer), writing and
+  -- `fsync`ing through `WalDiskOps r`.
+  --
+  -- Deduplicates multiple in-MemTable versions of the same user key (keeping
+  -- only the newest `seq-no`) while preserving deletion tombstones so shadowed
+  -- lower-level keys never resurrect.
+  lsm-flush-memtable-to-sst :: forall (r :: Region). WalDiskOps r -> Fd -> U32 -> U32 -> LsmMemTable ->{IO, IO r, MVar, Mut r} SstFile
+  lsm-flush-memtable-to-sst ops fd file-id level mt =
+    if not (memtable-is-valid mt) then sst-file-invalid ()
+    else
+      let cnt = memtable-count mt in
+      if eq-u32 cnt 0 then sst-file-invalid ()
+      else
+        let w = sst-writer-new cnt 10 in
+        if eq-i64 w.sw-slab-addr 0 then sst-file-invalid ()
+        else
+          let prev-u64 = engine-dma-alloc 4096 4096 in
+          if eq-u64 prev-u64 0 then
+            let _ = sst-writer-destroy w in sst-file-invalid ()
+          else
+            let prev-buf = wrapping-u64-to-i64 prev-u64 in
+            let it0 = memtable-iter-first mt in
+            let ok = flush-mt-loop ops fd w it0 prev-buf 0 False in
+            let _fp = engine-dma-free prev-u64 4096 in
+            let sst = if ok then sst-writer-finish ops fd w file-id level else sst-file-invalid () in
+            let _dw = sst-writer-destroy w in
+            sst
+
+  -- =========================================================================
+  -- 5. Atomic Double-Buffered 4 KiB Durable `VersionManifest`
+  -- =========================================================================
+
+  -- In-memory VersionManifest DMA slab (8192 bytes):
+  --   Header (`0..64`):
+  --     +0  : generation   :: U64
+  --     +8  : flushed-seq  :: U64
+  --     +16 : next-file-id :: U32 (starts at 1)
+  --     +20 : num-tables   :: U32 (<= 128)
+  --     +24 : destroyed    :: U32
+  --     +28 : pad          :: U32
+  --   In-memory table array (`64 .. 64 + 128*24 = 3136`):
+  --     Each slot (24 bytes):
+  --       +0  : sst-meta-addr :: I64
+  --       +8  : file-id       :: U32
+  --       +12 : level         :: U32
+  --       +16 : file-pages    :: U32
+  --       +20 : pad           :: U32
+  --   Page 1 (`4096..8192`): 4 KiB staging buffer for atomic on-disk manifest I/O
+  --
+  -- On-disk 4 KiB Manifest Superblock (alternating page 0 and page 1):
+  --   +0  : magic-lo     :: U32 = 0x48434E43 ("CNCH")
+  --   +4  : magic-hi     :: U32 = 0x314E414D ("MAN1")
+  --   +8  : version      :: U32 = 1
+  --   +12 : crc32c       :: U32 (Castagnoli CRC32C over [0..12) ++ [16..4096))
+  --   +16 : generation   :: U64
+  --   +24 : flushed-seq  :: U64
+  --   +32 : next-file-id :: U32
+  --   +36 : num-tables   :: U32
+  --   +64 : entries[num-tables] (16 bytes each: file-id U32, level U32, file-pages U32, pad U32)
+
+  -- | 8-byte POD handle to the LSM engine's active leveled `VersionManifest`.
+  #[repr(C, value)]
+  record VersionManifest where
+    -- | Base address of the manifest's 8 KiB DMA slab (`0` = invalid).
+    vm-slab-addr :: I64
+
+  -- | Construct an invalid sentinel `VersionManifest`.
+  #[inline(always)]
+  #[no-alloc]
+  version-manifest-invalid :: Unit -> VersionManifest
+  version-manifest-invalid _ = VersionManifest 0
+
+  -- | Return `True` iff `vm` refers to a live `VersionManifest` (`#[no-alloc]`).
+  #[inline(always)]
+  #[no-alloc]
+  version-manifest-is-valid :: VersionManifest ->{MVar} Bool
+  version-manifest-is-valid vm =
+    if eq-i64 vm.vm-slab-addr 0 then na-false
+    else eq-u32 (raw-load-u32 (wrapping-add-i64 vm.vm-slab-addr 24)) 0
+
+  -- | Allocate an empty `VersionManifest` (generation `0`, `next-file-id = 1`).
+  version-manifest-new :: Unit ->{IO, MVar} VersionManifest
+  version-manifest-new _ =
+    let u = engine-dma-alloc 8192 4096 in
+    if eq-u64 u 0 then version-manifest-invalid ()
+    else
+      let s = wrapping-u64-to-i64 u in
+      let _0 = raw-store-u64 s 0 in
+      let _1 = raw-store-u64 (wrapping-add-i64 s 8) 0 in
+      let _2 = raw-store-u32 (wrapping-add-i64 s 16) 1 in
+      let _3 = raw-store-u32 (wrapping-add-i64 s 20) 0 in
+      let _4 = raw-store-u32 (wrapping-add-i64 s 24) 0 in
+      VersionManifest s
+
+  -- | Release all `SstFile` slabs currently tracked in `vm`, resetting count to `0`.
+  destroy-manifest-tables-loop :: I64 -> U32 -> U32 ->{IO, MVar} Unit
+  destroy-manifest-tables-loop s i n =
+    if ge-u32 i n then ()
+    else
+      let slot = wrapping-add-i64 (wrapping-add-i64 s 64) (wrapping-mul-i64 (u32-to-i64 i) 24) in
+      let m = raw-load-i64 slot in
+      let _d = if ne-i64 m 0 then sst-file-destroy (SstFile m) else () in
+      destroy-manifest-tables-loop s (wrapping-add-u32 i 1) n
+
+  -- | Destroy every tracked `SstFile` in `vm` and clear the table list.
+  version-manifest-clear-tables :: VersionManifest ->{IO, MVar} Unit
+  version-manifest-clear-tables vm =
+    if not (version-manifest-is-valid vm) then ()
+    else
+      let s = vm.vm-slab-addr in
+      let n = raw-load-u32 (wrapping-add-i64 s 20) in
+      let _d = destroy-manifest-tables-loop s 0 n in
+      raw-store-u32 (wrapping-add-i64 s 20) 0
+
+  -- | Destroy all tracked `SstFile`s and unmap `vm`'s DMA slab. Idempotent.
+  version-manifest-destroy :: VersionManifest ->{IO, MVar} Unit
+  version-manifest-destroy vm =
+    let s = vm.vm-slab-addr in
+    if eq-i64 s 0 then ()
+    else if ne-u32 (raw-load-u32 (wrapping-add-i64 s 24)) 0 then ()
+    else
+      let _c = version-manifest-clear-tables vm in
+      let _d = raw-store-u32 (wrapping-add-i64 s 24) 1 in
+      let _f = engine-dma-free (wrapping-i64-to-u64 s) 8192 in
+      ()
+
+  -- | Return the current committed manifest generation (`#[no-alloc]`).
+  #[inline(always)]
+  #[no-alloc]
+  version-manifest-generation :: VersionManifest ->{MVar} U64
+  version-manifest-generation vm = if version-manifest-is-valid vm then raw-load-u64 vm.vm-slab-addr else 0
+
+  -- | Return the highest sequence number durably flushed into SSTables (`#[no-alloc]`).
+  #[inline(always)]
+  #[no-alloc]
+  version-manifest-flushed-seq :: VersionManifest ->{MVar} U64
+  version-manifest-flushed-seq vm = if version-manifest-is-valid vm then raw-load-u64 (wrapping-add-i64 vm.vm-slab-addr 8) else 0
+
+  -- | Update `flushed-seq` monotonically (`max(old, seq)`, `#[no-alloc]`).
+  #[inline(always)]
+  #[no-alloc]
+  version-manifest-set-flushed-seq :: VersionManifest -> U64 ->{MVar} Unit
+  version-manifest-set-flushed-seq vm seq =
+    if not (version-manifest-is-valid vm) then ()
+    else
+      let cur = raw-load-u64 (wrapping-add-i64 vm.vm-slab-addr 8) in
+      if gt-u64 seq cur then raw-store-u64 (wrapping-add-i64 vm.vm-slab-addr 8) seq else ()
+
+  -- | Return the next monotonic SSTable `file-id` (`#[no-alloc]`).
+  #[inline(always)]
+  #[no-alloc]
+  version-manifest-next-file-id :: VersionManifest ->{MVar} U32
+  version-manifest-next-file-id vm = if version-manifest-is-valid vm then raw-load-u32 (wrapping-add-i64 vm.vm-slab-addr 16) else 0
+
+  -- | Allocate and advance the next monotonic SSTable `file-id` (`#[no-alloc]`).
+  #[inline(always)]
+  #[no-alloc]
+  version-manifest-alloc-file-id :: VersionManifest ->{MVar} U32
+  version-manifest-alloc-file-id vm =
+    if not (version-manifest-is-valid vm) then 0
+    else
+      let id = raw-load-u32 (wrapping-add-i64 vm.vm-slab-addr 16) in
+      let _ = raw-store-u32 (wrapping-add-i64 vm.vm-slab-addr 16) (wrapping-add-u32 id 1) in
+      id
+
+  -- | Return the total number of active SSTables across all levels (`#[no-alloc]`).
+  #[inline(always)]
+  #[no-alloc]
+  version-manifest-table-count :: VersionManifest ->{MVar} U32
+  version-manifest-table-count vm = if version-manifest-is-valid vm then raw-load-u32 (wrapping-add-i64 vm.vm-slab-addr 20) else 0
+
+  -- | Pointer to manifest table slot `idx`.
+  #[inline(always)]
+  #[no-alloc]
+  vm-slot :: I64 -> U32 -> I64
+  vm-slot s idx = wrapping-add-i64 (wrapping-add-i64 s 64) (wrapping-mul-i64 (u32-to-i64 idx) 24)
+
+  -- | Count active SSTables at `level` (`#[no-alloc]`).
+  #[no-alloc]
+  vm-level-count-loop :: I64 -> U32 -> U32 -> U32 -> U32 ->{MVar} U32
+  vm-level-count-loop s i n lvl acc =
+    if ge-u32 i n then acc
+    else
+      let slot = vm-slot s i in
+      let t-lvl = raw-load-u32 (wrapping-add-i64 slot 12) in
+      let next-acc = if eq-u32 t-lvl lvl then wrapping-add-u32 acc 1 else acc in
+      vm-level-count-loop s (wrapping-add-u32 i 1) n lvl next-acc
+
+  -- | Return the number of active SSTables at `level` (`0`, `1`, or `2`, `#[no-alloc]`).
+  #[no-alloc]
+  version-manifest-level-count :: VersionManifest -> U32 ->{MVar} U32
+  version-manifest-level-count vm lvl =
+    if not (version-manifest-is-valid vm) then 0
+    else vm-level-count-loop vm.vm-slab-addr 0 (version-manifest-table-count vm) lvl 0
+
+  -- | Return the `idx`-th active `SstFile` handle (`#[no-alloc]`).
+  #[inline(always)]
+  #[no-alloc]
+  version-manifest-get-table :: VersionManifest -> U32 ->{MVar} SstFile
+  version-manifest-get-table vm idx =
+    if not (version-manifest-is-valid vm) then sst-file-invalid ()
+    else if ge-u32 idx (version-manifest-table-count vm) then sst-file-invalid ()
+    else SstFile (raw-load-i64 (vm-slot vm.vm-slab-addr idx))
+
+  -- | Append an opened `SstFile` to `vm` (`#[no-alloc]`). Returns `False` if full or invalid.
+  #[no-alloc]
+  version-manifest-add-table :: VersionManifest -> SstFile ->{MVar} Bool
+  version-manifest-add-table vm f =
+    if na-or (not (version-manifest-is-valid vm)) (not (sst-file-is-valid f)) then na-false
+    else
+      let s = vm.vm-slab-addr in
+      let n = raw-load-u32 (wrapping-add-i64 s 20) in
+      if ge-u32 n manifest-max-tables then na-false
+      else
+        let slot = vm-slot s n in
+        let _0 = raw-store-i64 slot f.sst-meta-addr in
+        let _1 = raw-store-u32 (wrapping-add-i64 slot 8) (sst-file-id f) in
+        let _2 = raw-store-u32 (wrapping-add-i64 slot 12) (sst-file-level f) in
+        let _3 = raw-store-u32 (wrapping-add-i64 slot 16) (sst-file-pages f) in
+        let _4 = raw-store-u32 (wrapping-add-i64 s 20) (wrapping-add-u32 n 1) in
+        let fid = sst-file-id f in
+        let next-id = raw-load-u32 (wrapping-add-i64 s 16) in
+        let _5 = if ge-u32 fid next-id then raw-store-u32 (wrapping-add-i64 s 16) (wrapping-add-u32 fid 1) else () in
+        na-true
+
+  -- | Shift table slots left by 1 starting at `idx` (`#[no-alloc]`).
+  #[no-alloc]
+  vm-shift-left :: I64 -> U32 -> U32 ->{MVar} Unit
+  vm-shift-left s i last =
+    if ge-u32 i last then ()
+    else
+      let dst = vm-slot s i in
+      let src = vm-slot s (wrapping-add-u32 i 1) in
+      let _ = copy-dma dst src 24 in
+      vm-shift-left s (wrapping-add-u32 i 1) last
+
+  -- | Search and remove the entry matching `target-id`, returning the removed `SstFile` (caller frees!).
+  #[no-alloc]
+  vm-remove-loop :: I64 -> U32 -> U32 -> U32 ->{MVar} SstFile
+  vm-remove-loop s i n target-id =
+    if ge-u32 i n then sst-file-invalid ()
+    else
+      let slot = vm-slot s i in
+      let fid = raw-load-u32 (wrapping-add-i64 slot 8) in
+      if eq-u32 fid target-id then
+        let removed = SstFile (raw-load-i64 slot) in
+        let new-n = wrapping-sub-u32 n 1 in
+        let _sh = vm-shift-left s i new-n in
+        let _u = raw-store-u32 (wrapping-add-i64 s 20) new-n in
+        removed
+      else vm-remove-loop s (wrapping-add-u32 i 1) n target-id
+
+  -- | Remove `file-id` from `vm` without destroying its `SstFile` slab,
+  -- returning the removed `SstFile` handle (`#[no-alloc]`).
+  #[no-alloc]
+  version-manifest-remove-table-id :: VersionManifest -> U32 ->{MVar} SstFile
+  version-manifest-remove-table-id vm file-id =
+    if not (version-manifest-is-valid vm) then sst-file-invalid ()
+    else vm-remove-loop vm.vm-slab-addr 0 (version-manifest-table-count vm) file-id
+
+  -- | Compute Castagnoli CRC32C over a 4 KiB on-disk manifest superblock
+  -- (excluding bytes `12..16` where `crc32c` is stored, `#[no-alloc]`).
+  #[inline(always)]
+  #[no-alloc]
+  manifest-page-crc :: I64 ->{MVar} U32
+  manifest-page-crc page =
+    let c0 = crc32c-update-dma crc32c-init page 12 in
+    let c1 = crc32c-update-dma c0 (wrapping-add-i64 page 16) 4080 in
+    crc32c-finish c1
+
+  -- | Copy active table descriptors into a 4 KiB manifest superblock page.
+  #[no-alloc]
+  encode-manifest-entries :: I64 -> I64 -> U32 -> U32 ->{MVar} Unit
+  encode-manifest-entries s page i n =
+    if ge-u32 i n then ()
+    else
+      let slot = vm-slot s i in
+      let dst = wrapping-add-i64 (wrapping-add-i64 page 64) (wrapping-shl-i64 (u32-to-i64 i) 4) in
+      let _0 = raw-store-u32 dst (raw-load-u32 (wrapping-add-i64 slot 8)) in
+      let _1 = raw-store-u32 (wrapping-add-i64 dst 4) (raw-load-u32 (wrapping-add-i64 slot 12)) in
+      let _2 = raw-store-u32 (wrapping-add-i64 dst 8) (raw-load-u32 (wrapping-add-i64 slot 16)) in
+      let _3 = raw-store-u32 (wrapping-add-i64 dst 12) 0 in
+      encode-manifest-entries s page (wrapping-add-u32 i 1) n
+
+  -- | Atomically commit `vm` to `manifest-fd` by incrementing `generation`,
+  -- writing the CRC32C-protected 4 KiB superblock to alternating slot
+  -- `(generation & 1)`, and calling `wal-disk-fsync`.
+  version-manifest-sync :: forall (r :: Region). WalDiskOps r -> Fd -> VersionManifest ->{IO, IO r, MVar, Mut r} IoError
+  version-manifest-sync ops manifest-fd vm =
+    if not (version-manifest-is-valid vm) then IoOther
+    else
+      let s = vm.vm-slab-addr in
+      let next-gen = wrapping-add-u64 (raw-load-u64 s) 1 in
+      let fseq = raw-load-u64 (wrapping-add-i64 s 8) in
+      let nfid = raw-load-u32 (wrapping-add-i64 s 16) in
+      let ntab = raw-load-u32 (wrapping-add-i64 s 20) in
+      let page = wrapping-add-i64 s 4096 in
+      let _z = zero-dma page 4096 in
+      let _0 = raw-store-u32 page manifest-magic-lo in
+      let _1 = raw-store-u32 (wrapping-add-i64 page 4) manifest-magic-hi in
+      let _2 = raw-store-u32 (wrapping-add-i64 page 8) sst-format-version in
+      let _3 = raw-store-u64 (wrapping-add-i64 page 16) next-gen in
+      let _4 = raw-store-u64 (wrapping-add-i64 page 24) fseq in
+      let _5 = raw-store-u32 (wrapping-add-i64 page 32) nfid in
+      let _6 = raw-store-u32 (wrapping-add-i64 page 36) ntab in
+      let _e = encode-manifest-entries s page 0 ntab in
+      let crc = manifest-page-crc page in
+      let _7 = raw-store-u32 (wrapping-add-i64 page 12) crc in
+      let slot-page = wrapping-u64-to-u32 (bit-and-u64 next-gen 1) in
+      if not (pwrite-pages ops manifest-fd page slot-page 1) then IoOther
+      else
+        let serr = ops.wal-disk-fsync manifest-fd in
+        if io-error-is-ok serr then
+          let _g = raw-store-u64 s next-gen in
+          IoOk
+        else serr
+
+  -- | Validate a 4 KiB manifest page buffer (`#[no-alloc]`).
+  #[no-alloc]
+  manifest-page-valid :: I64 ->{MVar} Bool
+  manifest-page-valid page =
+    let mlo = raw-load-u32 page in
+    let mhi = raw-load-u32 (wrapping-add-i64 page 4) in
+    let ver = raw-load-u32 (wrapping-add-i64 page 8) in
+    let stored = raw-load-u32 (wrapping-add-i64 page 12) in
+    let gen = raw-load-u64 (wrapping-add-i64 page 16) in
+    let ntab = raw-load-u32 (wrapping-add-i64 page 36) in
+    if na-or (ne-u32 mlo manifest-magic-lo) (ne-u32 mhi manifest-magic-hi) then na-false
+    else if na-or (ne-u32 ver sst-format-version) (eq-u64 gen 0) then na-false
+    else if gt-u32 ntab manifest-max-tables then na-false
+    else eq-u32 stored (manifest-page-crc page)
+
+  -- | Open every SSTable recorded in a validated manifest page into `vm`.
+  load-manifest-tables-loop :: forall (r :: Region). WalDiskOps r -> (U32 ->{IO, IO r, MVar, Mut r} Fd) -> VersionManifest -> I64 -> U32 -> U32 ->{IO, IO r, MVar, Mut r} Bool
+  load-manifest-tables-loop ops open-sst vm page i n =
+    if ge-u32 i n then True
+    else
+      let ent = wrapping-add-i64 (wrapping-add-i64 page 64) (wrapping-shl-i64 (u32-to-i64 i) 4) in
+      let fid = raw-load-u32 ent in
+      let fpages = raw-load-u32 (wrapping-add-i64 ent 8) in
+      let fd = open-sst fid in
+      if not (fd-is-valid fd) then False
+      else
+        let sst = sst-file-open ops fd fpages in
+        if not (sst-file-is-valid sst) then False
+        else if not (version-manifest-add-table vm sst) then
+          let _d = sst-file-destroy sst in False
+        else load-manifest-tables-loop ops open-sst vm page (wrapping-add-u32 i 1) n
+
+  -- | Load the highest valid generation from double-buffered manifest pages `0`
+  -- and `1` of `manifest-fd`, opening and CRC32C-validating all referenced
+  -- SSTables via `open-sst`.
+  --
+  -- If neither slot contains a valid manifest (brand-new database before first
+  -- flush), resets `vm` to generation `0` and returns `IoOk`.
+  version-manifest-load :: forall (r :: Region). WalDiskOps r -> Fd -> (U32 ->{IO, IO r, MVar, Mut r} Fd) -> VersionManifest ->{IO, IO r, MVar, Mut r} IoError
+  version-manifest-load ops manifest-fd open-sst vm =
+    if not (version-manifest-is-valid vm) then IoOther
+    else
+      let _clr = version-manifest-clear-tables vm in
+      let buf-u64 = engine-dma-alloc 8192 4096 in
+      if eq-u64 buf-u64 0 then IoNoMem
+      else
+        let p0 = wrapping-u64-to-i64 buf-u64 in
+        let p1 = wrapping-add-i64 p0 4096 in
+        let ok0 = pread-pages ops manifest-fd p0 0 1 && manifest-page-valid p0 in
+        let ok1 = pread-pages ops manifest-fd p1 1 1 && manifest-page-valid p1 in
+        let chosen = (if ok0 && ok1 then
+            let g0 = raw-load-u64 (wrapping-add-i64 p0 16) in
+            let g1 = raw-load-u64 (wrapping-add-i64 p1 16) in
+            if ge-u64 g1 g0 then p1 else p0
+          else if ok0 then p0
+          else if ok1 then p1
+          else 0) in
+        if eq-i64 chosen 0 then
+          let _f = engine-dma-free buf-u64 8192 in
+          let s = vm.vm-slab-addr in
+          let _0 = raw-store-u64 s 0 in
+          let _1 = raw-store-u64 (wrapping-add-i64 s 8) 0 in
+          let _2 = raw-store-u32 (wrapping-add-i64 s 16) 1 in
+          IoOk
+        else
+          let gen = raw-load-u64 (wrapping-add-i64 chosen 16) in
+          let fseq = raw-load-u64 (wrapping-add-i64 chosen 24) in
+          let nfid = raw-load-u32 (wrapping-add-i64 chosen 32) in
+          let ntab = raw-load-u32 (wrapping-add-i64 chosen 36) in
+          let s = vm.vm-slab-addr in
+          let _0 = raw-store-u64 s gen in
+          let _1 = raw-store-u64 (wrapping-add-i64 s 8) fseq in
+          let _2 = raw-store-u32 (wrapping-add-i64 s 16) nfid in
+          let ok-t = load-manifest-tables-loop ops open-sst vm chosen 0 ntab in
+          let _f = engine-dma-free buf-u64 8192 in
+          if ok-t then IoOk
+          else
+            let _cl = version-manifest-clear-tables vm in
+            IoOther
+
+  -- =========================================================================
+  -- 6. Leveled Compaction Planner & K-Way Merge Runner (`lsm-compact-tables`)
+  -- =========================================================================
+
+  -- | Policy knobs governing automatic leveled compaction triggers.
+  #[repr(C, value)]
+  record CompactionPlanner where
+    -- | Number of L0 SSTables that triggers L0 -> L1 compaction (default `4`).
+    cpl-l0-trigger :: U32
+    -- | Number of L1 SSTables that triggers L1 -> L2 compaction (default `4`).
+    cpl-l1-trigger :: U32
+    -- | Maximum 4 KiB data blocks per output SSTable before splitting (default `64`).
+    cpl-max-output-blocks :: U32
+    -- | Alignment padding word.
+    cpl-pad :: U32
+
+  -- | Execution parameters for `lsm-compact-tables`.
+  #[repr(C, value)]
+  record CompactionRunner where
+    -- | Maximum 4 KiB data blocks per output SSTable (`0` = unlimited).
+    cr-max-output-blocks :: U32
+    -- | `BlockedBloom` bits per key for compacted output SSTables (default `10`).
+    cr-bits-per-key :: U32
+
+  -- | Selected compaction job describing source/target levels and input count.
+  #[repr(C, value)]
+  record CompactionPlan where
+    -- | `1` if a compaction job was selected, `0` if nothing to compact.
+    cp-valid :: U32
+    -- | Source level (`0` for L0 -> L1, `1` for L1 -> L2).
+    cp-source-level :: U32
+    -- | Destination level (`1` or `2`).
+    cp-target-level :: U32
+    -- | `1` iff destination is the bottommost level (safe to drop tombstones!).
+    cp-is-bottommost :: U32
+    -- | Number of input `SstFile` pointers written into caller's input array.
+    cp-input-count :: U32
+    -- | Alignment padding word.
+    cp-pad :: U32
+
+  -- | Summary returned by `lsm-compact-tables` and `lsm-compact-level`.
+  #[repr(C, value)]
+  record CompactionResult where
+    -- | Status code (`compact-ok`, `compact-err-io`, `compact-err-corrupt`, `compact-err-invalid`, `compact-err-empty`).
+    cres-status :: U32
+    -- | Number of output `SstFile`s written (may be `0` if all entries were dropped bottommost tombstones).
+    cres-output-count :: U32
+    -- | Total input entries scanned across all K merge streams.
+    cres-entries-read :: U64
+    -- | Total clean entries written into output SSTable(s).
+    cres-entries-written :: U64
+    -- | Number of deletion tombstones garbage-collected at bottommost level.
+    cres-tombstones-dropped :: U64
+    -- | Number of shadowed older duplicate key versions discarded.
+    cres-dups-dropped :: U64
+
+  -- | Construct default leveled `CompactionPlanner` (L0 trigger 4, L1 trigger 4, 64 blocks/SST).
+  #[inline(always)]
+  #[no-alloc]
+  compaction-planner-default :: Unit -> CompactionPlanner
+  compaction-planner-default _ = CompactionPlanner 4 4 64 0
+
+  -- | Construct default `CompactionRunner` (64 blocks/SST, 10 bits/key Bloom).
+  #[inline(always)]
+  #[no-alloc]
+  compaction-runner-default :: Unit -> CompactionRunner
+  compaction-runner-default _ = CompactionRunner 64 10
+
+  -- | Collect all SSTables at `level` into `arr` (array of `I64` `sst-meta-addr`s).
+  #[no-alloc]
+  collect-level-tables :: VersionManifest -> U32 -> I64 -> U32 -> U32 -> U32 -> U32 ->{MVar} U32
+  collect-level-tables vm lvl arr max-n i total count =
+    if na-or (ge-u32 i total) (ge-u32 count max-n) then count
+    else
+      let f = version-manifest-get-table vm i in
+      if eq-u32 (sst-file-level f) lvl then
+        let _ = raw-store-i64 (wrapping-add-i64 arr (wrapping-shl-i64 (u32-to-i64 count) 3)) f.sst-meta-addr in
+        collect-level-tables vm lvl arr max-n (wrapping-add-u32 i 1) total (wrapping-add-u32 count 1)
+      else
+        collect-level-tables vm lvl arr max-n (wrapping-add-u32 i 1) total count
+
+  -- | Return `True` iff `cand` overlaps ANY of the first `base-count` SSTables in `arr`.
+  #[no-alloc]
+  overlaps-any-in-arr :: SstFile -> I64 -> U32 -> U32 ->{MVar} Bool
+  overlaps-any-in-arr cand arr i base-count =
+    if ge-u32 i base-count then na-false
+    else
+      let f = SstFile (raw-load-i64 (wrapping-add-i64 arr (wrapping-shl-i64 (u32-to-i64 i) 3))) in
+      if sst-files-overlap cand f then na-true
+      else overlaps-any-in-arr cand arr (wrapping-add-u32 i 1) base-count
+
+  -- | Append all SSTables at `target-lvl` overlapping any of `arr[0..base-count)`.
+  #[no-alloc]
+  collect-overlapping-target :: VersionManifest -> U32 -> I64 -> U32 -> U32 -> U32 -> U32 -> U32 ->{MVar} U32
+  collect-overlapping-target vm target-lvl arr base-count max-n i total count =
+    if na-or (ge-u32 i total) (ge-u32 count max-n) then count
+    else
+      let f = version-manifest-get-table vm i in
+      if na-and (eq-u32 (sst-file-level f) target-lvl) (overlaps-any-in-arr f arr 0 base-count) then
+        let _ = raw-store-i64 (wrapping-add-i64 arr (wrapping-shl-i64 (u32-to-i64 count) 3)) f.sst-meta-addr in
+        collect-overlapping-target vm target-lvl arr base-count max-n (wrapping-add-u32 i 1) total (wrapping-add-u32 count 1)
+      else
+        collect-overlapping-target vm target-lvl arr base-count max-n (wrapping-add-u32 i 1) total count
+
+  -- | Pick the next leveled compaction job from `vm`, populating `inputs-arr`
+  -- (an array of up to `sst-max-merge-inputs` `I64` `sst-meta-addr` pointers).
+  -- When `force` is `True`, compacts even if level counts are below trigger thresholds
+  -- (preferring L0 -> L1 first, then L1 -> L2).
+  --
+  -- Tombstone GC safety: sets `cp-is-bottommost = 1` ONLY when `target-level == 2`
+  -- (preserving tombstones at L1 so shadowed keys in L2 NEVER resurrect!).
+  #[no-alloc]
+  compaction-plan-pick :: CompactionPlanner -> VersionManifest -> I64 -> Bool ->{MVar} CompactionPlan
+  compaction-plan-pick planner vm inputs-arr force =
+    if not (version-manifest-is-valid vm) then CompactionPlan 0 0 0 0 0 0
+    else
+      let total = version-manifest-table-count vm in
+      let l0-n = version-manifest-level-count vm 0 in
+      let l1-n = version-manifest-level-count vm 1 in
+      let do-l0 = if force then gt-u32 l0-n 0 else ge-u32 l0-n planner.cpl-l0-trigger in
+      if do-l0 then
+        let c0 = collect-level-tables vm 0 inputs-arr sst-max-merge-inputs 0 total 0 in
+        let c1 = collect-overlapping-target vm 1 inputs-arr c0 sst-max-merge-inputs 0 total c0 in
+        CompactionPlan 1 0 1 0 c1 0
+      else
+        let do-l1 = if force then gt-u32 l1-n 0 else ge-u32 l1-n planner.cpl-l1-trigger in
+        if do-l1 then
+          let c0 = collect-level-tables vm 1 inputs-arr sst-max-merge-inputs 0 total 0 in
+          let c1 = collect-overlapping-target vm 2 inputs-arr c0 sst-max-merge-inputs 0 total c0 in
+          CompactionPlan 1 1 2 1 c1 0
+        else CompactionPlan 0 0 0 0 0 0
+
+  -- | Open `SstTableIter`s for all `input-count` SSTables in `inputs-arr`,
+  -- storing their `sti-slab-addr`s in `iters-arr` and returning total estimated entries.
+  open-merge-iters :: forall (r :: Region). WalDiskOps r -> I64 -> I64 -> U32 -> U32 -> U32 ->{IO, IO r, MVar, Mut r} U32
+  open-merge-iters ops inputs-arr iters-arr i n est-acc =
+    if ge-u32 i n then est-acc
+    else
+      let f = SstFile (raw-load-i64 (wrapping-add-i64 inputs-arr (wrapping-shl-i64 (u32-to-i64 i) 3))) in
+      let it = sst-table-iter-new f in
+      let _ = raw-store-i64 (wrapping-add-i64 iters-arr (wrapping-shl-i64 (u32-to-i64 i) 3)) it.sti-slab-addr in
+      let _first = sst-table-iter-first ops it in
+      let next-est = wrapping-add-u32 est-acc (sst-file-entry-count f) in
+      open-merge-iters ops inputs-arr iters-arr (wrapping-add-u32 i 1) n next-est
+
+  -- | Destroy all `n` `SstTableIter`s stored in `iters-arr`.
+  close-merge-iters :: I64 -> U32 -> U32 ->{IO, MVar} Unit
+  close-merge-iters iters-arr i n =
+    if ge-u32 i n then ()
+    else
+      let p = raw-load-i64 (wrapping-add-i64 iters-arr (wrapping-shl-i64 (u32-to-i64 i) 3)) in
+      let _d = if ne-i64 p 0 then sst-table-iter-destroy (SstTableIter p) else () in
+      close-merge-iters iters-arr (wrapping-add-u32 i 1) n
+
+  -- | Return `True` iff any of the `n` iterators detected a CRC32C/corrupt block.
+  #[no-alloc]
+  any-iter-corrupt :: I64 -> U32 -> U32 ->{MVar} Bool
+  any-iter-corrupt iters-arr i n =
+    if ge-u32 i n then na-false
+    else
+      let it = SstTableIter (raw-load-i64 (wrapping-add-i64 iters-arr (wrapping-shl-i64 (u32-to-i64 i) 3))) in
+      if sst-table-iter-corrupt it then na-true
+      else any-iter-corrupt iters-arr (wrapping-add-u32 i 1) n
+
+  -- | Select the iterator index in `0..n-1` with the smallest `(key ASC, seq-no DESC)`
+  -- (`0xFFFFFFFF` when all iterators are exhausted, `#[no-alloc]`).
+  #[no-alloc]
+  pick-min-iter :: I64 -> U32 -> U32 -> U32 ->{MVar} U32
+  pick-min-iter iters-arr i n best =
+    if ge-u32 i n then best
+    else
+      let it = SstTableIter (raw-load-i64 (wrapping-add-i64 iters-arr (wrapping-shl-i64 (u32-to-i64 i) 3))) in
+      if not (sst-table-iter-valid it) then pick-min-iter iters-arr (wrapping-add-u32 i 1) n best
+      else if eq-u32 best 0xFFFFFFFF then pick-min-iter iters-arr (wrapping-add-u32 i 1) n i
+      else
+        let bit = SstTableIter (raw-load-i64 (wrapping-add-i64 iters-arr (wrapping-shl-i64 (u32-to-i64 best) 3))) in
+        let kc = cmp-bytes-dma (sst-table-iter-key-addr it) (sst-table-iter-key-len it) (sst-table-iter-key-addr bit) (sst-table-iter-key-len bit) in
+        let better = (if lt-i32 kc 0 then na-true
+          else if gt-i32 kc 0 then na-false
+          else gt-u64 (sst-table-iter-seq it) (sst-table-iter-seq bit)) in
+        let next-best = if better then i else best in
+        pick-min-iter iters-arr (wrapping-add-u32 i 1) n next-best
+
+  -- Merge state block (4096 bytes scratch):
+  --   +0    : out-count        :: U32
+  --   +4    : cur-fid          :: U32
+  --   +8    : cur-fd           :: I32
+  --   +12   : has-prev         :: U32
+  --   +16   : prev-klen        :: U32
+  --   +20   : status           :: U32
+  --   +24   : entries-read     :: U64
+  --   +32   : entries-written  :: U64
+  --   +40   : tombs-dropped    :: U64
+  --   +48   : dups-dropped     :: U64
+  --   +64   : iters-arr[32]    :: [I64; 32] (256 bytes)
+  --   +512  : prev-key         :: [U8; 1024]
+
+  -- | K-way merge loop streaming all inputs into 0 or more sorted output SSTables.
+  kway-merge-loop :: forall (r :: Region). WalDiskOps r -> (U32 ->{IO, IO r, MVar, Mut r} Fd) -> (Unit ->{IO, IO r, MVar, Mut r} U32) -> CompactionRunner -> U32 -> Bool -> U32 -> U32 -> I64 -> I64 -> U32 -> SstWriter ->{IO, IO r, MVar, Mut r} SstWriter
+  kway-merge-loop ops open-sst alloc-fid runner target-level is-bottommost n-inputs est-keys mst out-arr max-out cur-w =
+    let iters-arr = wrapping-add-i64 mst 64 in
+    if any-iter-corrupt iters-arr 0 n-inputs then
+      let _ = raw-store-u32 (wrapping-add-i64 mst 20) compact-err-corrupt in cur-w
+    else
+      let best-idx = pick-min-iter iters-arr 0 n-inputs 0xFFFFFFFF in
+      if eq-u32 best-idx 0xFFFFFFFF then cur-w
+      else
+        let bit = SstTableIter (raw-load-i64 (wrapping-add-i64 iters-arr (wrapping-shl-i64 (u32-to-i64 best-idx) 3))) in
+        let kaddr = sst-table-iter-key-addr bit in
+        let klen = sst-table-iter-key-len bit in
+        let vaddr = sst-table-iter-val-addr bit in
+        let vlen = sst-table-iter-val-len bit in
+        let seq = sst-table-iter-seq bit in
+        let tomb = sst-table-iter-is-tombstone bit in
+        let _rinc = raw-store-u64 (wrapping-add-i64 mst 24) (wrapping-add-u64 (raw-load-u64 (wrapping-add-i64 mst 24)) 1) in
+        let has-prev = ne-u32 (raw-load-u32 (wrapping-add-i64 mst 12)) 0 in
+        let prev-buf = wrapping-add-i64 mst 512 in
+        let prev-klen = raw-load-u32 (wrapping-add-i64 mst 16) in
+        let is-dup = has-prev && eq-i32 (cmp-bytes-dma kaddr klen prev-buf prev-klen) 0 in
+        if is-dup then
+          let _dinc = raw-store-u64 (wrapping-add-i64 mst 48) (wrapping-add-u64 (raw-load-u64 (wrapping-add-i64 mst 48)) 1) in
+          let _adv = sst-table-iter-next ops bit in
+          kway-merge-loop ops open-sst alloc-fid runner target-level is-bottommost n-inputs est-keys mst out-arr max-out cur-w
+        else
+          let _cp = if gt-u32 klen 0 && le-u32 klen sst-max-key-len then copy-dma prev-buf kaddr klen else () in
+          let _hp = raw-store-u32 (wrapping-add-i64 mst 12) 1 in
+          let _pl = raw-store-u32 (wrapping-add-i64 mst 16) klen in
+          if ne-u8 tomb 0 && is-bottommost then
+            let _tinc = raw-store-u64 (wrapping-add-i64 mst 40) (wrapping-add-u64 (raw-load-u64 (wrapping-add-i64 mst 40)) 1) in
+            let _adv = sst-table-iter-next ops bit in
+            kway-merge-loop ops open-sst alloc-fid runner target-level is-bottommost n-inputs est-keys mst out-arr max-out cur-w
+          else
+            -- Check whether we need to split the current output SSTable
+            let need-split = (ne-i64 cur-w.sw-slab-addr 0
+              && gt-u32 runner.cr-max-output-blocks 0
+              && ge-u32 (raw-load-u32 (wrapping-add-i64 cur-w.sw-slab-addr 4)) runner.cr-max-output-blocks) in
+            let w1 = (if need-split then
+                let oc = raw-load-u32 mst in
+                if ge-u32 oc max-out then cur-w
+                else
+                  let cfid = raw-load-u32 (wrapping-add-i64 mst 4) in
+                  let cfd = fd-of (wrapping-u32-to-i32 (raw-load-u32 (wrapping-add-i64 mst 8))) in
+                  let finished = sst-writer-finish ops cfd cur-w cfid target-level in
+                  let _dw = sst-writer-destroy cur-w in
+                  if not (sst-file-is-valid finished) then
+                    let _ = raw-store-u32 (wrapping-add-i64 mst 20) compact-err-io in
+                    SstWriter 0 (sst-block-builder-invalid ()) (bloom-invalid ())
+                  else
+                    let _st = raw-store-i64 (wrapping-add-i64 out-arr (wrapping-shl-i64 (u32-to-i64 oc) 3)) finished.sst-meta-addr in
+                    let _uc = raw-store-u32 mst (wrapping-add-u32 oc 1) in
+                    SstWriter 0 (sst-block-builder-invalid ()) (bloom-invalid ())
+              else cur-w) in
+            if ne-u32 (raw-load-u32 (wrapping-add-i64 mst 20)) compact-ok then w1
+            else
+              -- Lazily open a fresh output SSTable writer if none is active
+              let w2 = (if ne-i64 w1.sw-slab-addr 0 then w1
+                else
+                  let oc = raw-load-u32 mst in
+                  if ge-u32 oc max-out then
+                    let _ = raw-store-u32 (wrapping-add-i64 mst 20) compact-err-invalid in w1
+                  else
+                    let nfid = alloc-fid () in
+                    let nfd = open-sst nfid in
+                    if not (fd-is-valid nfd) then
+                      let _ = raw-store-u32 (wrapping-add-i64 mst 20) compact-err-io in w1
+                    else
+                      let nw = sst-writer-new est-keys runner.cr-bits-per-key in
+                      if eq-i64 nw.sw-slab-addr 0 then
+                        let _ = raw-store-u32 (wrapping-add-i64 mst 20) compact-err-invalid in w1
+                      else
+                        let _0 = raw-store-u32 (wrapping-add-i64 mst 4) nfid in
+                        let _1 = raw-store-u32 (wrapping-add-i64 mst 8) (wrapping-i32-to-u32 nfd.fd-raw) in
+                        nw) in
+              if ne-u32 (raw-load-u32 (wrapping-add-i64 mst 20)) compact-ok then w2
+              else
+                let cfd = fd-of (wrapping-u32-to-i32 (raw-load-u32 (wrapping-add-i64 mst 8))) in
+                let ok-add = sst-writer-add-raw ops cfd w2 kaddr klen vaddr vlen seq tomb in
+                if not ok-add then
+                  let _ = raw-store-u32 (wrapping-add-i64 mst 20) compact-err-io in w2
+                else
+                  let _winc = raw-store-u64 (wrapping-add-i64 mst 32) (wrapping-add-u64 (raw-load-u64 (wrapping-add-i64 mst 32)) 1) in
+                  let _adv = sst-table-iter-next ops bit in
+                  kway-merge-loop ops open-sst alloc-fid runner target-level is-bottommost n-inputs est-keys mst out-arr max-out w2
+
+  -- | Clean up any partially written output `SstFile`s on compaction error.
+  destroy-sst-array :: I64 -> U32 -> U32 ->{IO, MVar} Unit
+  destroy-sst-array arr i n =
+    if ge-u32 i n then ()
+    else
+      let m = raw-load-i64 (wrapping-add-i64 arr (wrapping-shl-i64 (u32-to-i64 i) 3)) in
+      let _d = if ne-i64 m 0 then sst-file-destroy (SstFile m) else () in
+      destroy-sst-array arr (wrapping-add-u32 i 1) n
+
+  -- | Leveled K-Way Merge Compaction (`lsm-compact-tables`):
+  -- merges `n-inputs` overlapping SSTables (pointers in `inputs-arr`) in sorted
+  -- `(key ASC, seq-no DESC)` order, deduplicating shadowed older versions of
+  -- identical keys, dropping tombstones ONLY when `is-bottommost` is `True`
+  -- (preserving tombstones at non-bottom levels so lower-level keys never
+  -- resurrect!), writing clean output SSTable(s) with fresh `BlockedBloom` +
+  -- `"SIDX"` Index + CRC32C blocks + `fsync`, and populating `outputs-arr`
+  -- (up to `max-outputs` `SstFile` metadata addresses).
+  lsm-compact-tables :: forall (r :: Region). WalDiskOps r -> (U32 ->{IO, IO r, MVar, Mut r} Fd) -> (Unit ->{IO, IO r, MVar, Mut r} U32) -> CompactionRunner -> I64 -> U32 -> U32 -> Bool -> I64 -> U32 ->{IO, IO r, MVar, Mut r} CompactionResult
+  lsm-compact-tables ops open-sst alloc-fid runner inputs-arr n-inputs target-level is-bottommost outputs-arr max-outputs =
+    if eq-u32 n-inputs 0 then CompactionResult compact-err-empty 0 0 0 0 0
+    else if gt-u32 n-inputs sst-max-merge-inputs || eq-u32 max-outputs 0 then
+      CompactionResult compact-err-invalid 0 0 0 0 0
+    else
+      let mst-u64 = engine-dma-alloc 4096 4096 in
+      if eq-u64 mst-u64 0 then CompactionResult compact-err-invalid 0 0 0 0 0
+      else
+        let mst = wrapping-u64-to-i64 mst-u64 in
+        let iters-arr = wrapping-add-i64 mst 64 in
+        let _s0 = raw-store-u32 (wrapping-add-i64 mst 20) compact-ok in
+        let est = open-merge-iters ops inputs-arr iters-arr 0 n-inputs 0 in
+        let empty-w = SstWriter 0 (sst-block-builder-invalid ()) (bloom-invalid ()) in
+        let final-w = kway-merge-loop ops open-sst alloc-fid runner target-level is-bottommost n-inputs est mst outputs-arr max-outputs empty-w in
+        let _ci = close-merge-iters iters-arr 0 n-inputs in
+        let st0 = raw-load-u32 (wrapping-add-i64 mst 20) in
+        let st1 = (if eq-u32 st0 compact-ok && ne-i64 final-w.sw-slab-addr 0 then
+            let oc = raw-load-u32 mst in
+            if ge-u32 oc max-outputs then compact-err-invalid
+            else
+              let cfid = raw-load-u32 (wrapping-add-i64 mst 4) in
+              let cfd = fd-of (wrapping-u32-to-i32 (raw-load-u32 (wrapping-add-i64 mst 8))) in
+              let finished = sst-writer-finish ops cfd final-w cfid target-level in
+              if not (sst-file-is-valid finished) then compact-err-io
+              else
+                let _st = raw-store-i64 (wrapping-add-i64 outputs-arr (wrapping-shl-i64 (u32-to-i64 oc) 3)) finished.sst-meta-addr in
+                let _uc = raw-store-u32 mst (wrapping-add-u32 oc 1) in
+                compact-ok
+          else st0) in
+        let _dw = sst-writer-destroy final-w in
+        let out-count = raw-load-u32 mst in
+        let eread = raw-load-u64 (wrapping-add-i64 mst 24) in
+        let ewrit = raw-load-u64 (wrapping-add-i64 mst 32) in
+        let tdrops = raw-load-u64 (wrapping-add-i64 mst 40) in
+        let ddrops = raw-load-u64 (wrapping-add-i64 mst 48) in
+        let _fm = engine-dma-free mst-u64 4096 in
+        if ne-u32 st1 compact-ok then
+          let _do = destroy-sst-array outputs-arr 0 out-count in
+          CompactionResult st1 0 eread ewrit tdrops ddrops
+        else
+          CompactionResult compact-ok out-count eread ewrit tdrops ddrops
+
+  -- | Remove compacted input SSTables from `vm` (keeping handles in `inputs-arr`
+  -- so they can be closed & freed ONLY AFTER manifest `fsync` succeeds).
+  remove-inputs-from-manifest :: VersionManifest -> I64 -> U32 -> U32 ->{MVar} Unit
+  remove-inputs-from-manifest vm inputs-arr i n =
+    if ge-u32 i n then ()
+    else
+      let f = SstFile (raw-load-i64 (wrapping-add-i64 inputs-arr (wrapping-shl-i64 (u32-to-i64 i) 3))) in
+      let _rm = version-manifest-remove-table-id vm (sst-file-id f) in
+      remove-inputs-from-manifest vm inputs-arr (wrapping-add-u32 i 1) n
+
+  -- | Add newly compacted output SSTables from `outputs-arr` into `vm`.
+  add-outputs-to-manifest :: VersionManifest -> I64 -> U32 -> U32 ->{MVar} Bool
+  add-outputs-to-manifest vm outputs-arr i n =
+    if ge-u32 i n then True
+    else
+      let f = SstFile (raw-load-i64 (wrapping-add-i64 outputs-arr (wrapping-shl-i64 (u32-to-i64 i) 3))) in
+      if not (version-manifest-add-table vm f) then False
+      else add-outputs-to-manifest vm outputs-arr (wrapping-add-u32 i 1) n
+
+  -- | Close and destroy obsolete input SSTables after atomic manifest switch.
+  retire-old-inputs :: forall (r :: Region). (U32 -> Fd ->{IO, IO r, MVar, Mut r} Unit) -> I64 -> U32 -> U32 ->{IO, IO r, MVar, Mut r} Unit
+  retire-old-inputs close-sst inputs-arr i n =
+    if ge-u32 i n then ()
+    else
+      let f = SstFile (raw-load-i64 (wrapping-add-i64 inputs-arr (wrapping-shl-i64 (u32-to-i64 i) 3))) in
+      let fid = sst-file-id f in
+      let fd = sst-file-fd f in
+      let _d = sst-file-destroy f in
+      let _cl = close-sst fid fd in
+      retire-old-inputs close-sst inputs-arr (wrapping-add-u32 i 1) n
+
+  -- | Execute one planned leveled compaction step (L0 -> L1 or L1 -> L2) and
+  -- atomically switch + `fsync` the durable `VersionManifest` on `manifest-fd`.
+  -- Old input SSTables are retired ONLY AFTER `version-manifest-sync` succeeds.
+  lsm-compact-level :: forall (r :: Region). WalDiskOps r -> Fd -> (U32 ->{IO, IO r, MVar, Mut r} Fd) -> (U32 -> Fd ->{IO, IO r, MVar, Mut r} Unit) -> CompactionPlanner -> CompactionRunner -> VersionManifest -> Bool ->{IO, IO r, MVar, Mut r} CompactionResult
+  lsm-compact-level ops manifest-fd open-sst close-sst planner runner vm force =
+    let scratch-u64 = engine-dma-alloc 4096 4096 in
+    if eq-u64 scratch-u64 0 then CompactionResult compact-err-invalid 0 0 0 0 0
+    else
+      let scratch = wrapping-u64-to-i64 scratch-u64 in
+      let inputs-arr = scratch in
+      let outputs-arr = wrapping-add-i64 scratch 512 in
+      let plan = compaction-plan-pick planner vm inputs-arr force in
+      if eq-u32 plan.cp-valid 0 then
+        let _f = engine-dma-free scratch-u64 4096 in
+        CompactionResult compact-err-empty 0 0 0 0 0
+      else
+        let is-bot = ne-u32 plan.cp-is-bottommost 0 in
+        let res = lsm-compact-tables ops open-sst (\_ -> version-manifest-alloc-file-id vm) runner inputs-arr plan.cp-input-count plan.cp-target-level is-bot outputs-arr 32 in
+        if ne-u32 res.cres-status compact-ok then
+          let _f = engine-dma-free scratch-u64 4096 in
+          res
+        else
+          -- Atomically switch VersionManifest: remove old inputs, add new outputs, sync!
+          let _rm = remove-inputs-from-manifest vm inputs-arr 0 plan.cp-input-count in
+          let ok-add = add-outputs-to-manifest vm outputs-arr 0 res.cres-output-count in
+          if not ok-add then
+            -- Restore inputs on unexpected manifest capacity error
+            let _ra = add-outputs-to-manifest vm inputs-arr 0 plan.cp-input-count in
+            let _do = destroy-sst-array outputs-arr 0 res.cres-output-count in
+            let _f = engine-dma-free scratch-u64 4096 in
+            CompactionResult compact-err-invalid 0 res.cres-entries-read res.cres-entries-written res.cres-tombstones-dropped res.cres-dups-dropped
+          else
+            let serr = version-manifest-sync ops manifest-fd vm in
+            if not (io-error-is-ok serr) then
+              -- Roll back in-memory manifest switch since fsync did not commit
+              let _rmo = remove-inputs-from-manifest vm outputs-arr 0 res.cres-output-count in
+              let _ra = add-outputs-to-manifest vm inputs-arr 0 plan.cp-input-count in
+              let _do = destroy-sst-array outputs-arr 0 res.cres-output-count in
+              let _f = engine-dma-free scratch-u64 4096 in
+              CompactionResult compact-err-io 0 res.cres-entries-read res.cres-entries-written res.cres-tombstones-dropped res.cres-dups-dropped
+            else
+              let _ret = retire-old-inputs close-sst inputs-arr 0 plan.cp-input-count in
+              let _f = engine-dma-free scratch-u64 4096 in
+              res
