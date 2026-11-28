@@ -1627,6 +1627,14 @@
     {
       "name": "Store.Lsm.BufferPool",
       "path": "Store/Lsm/BufferPool.cinch"
+    },
+    {
+      "name": "Net.Aeron.Protocol",
+      "path": "Net/Aeron/Protocol.cinch"
+    },
+    {
+      "name": "Net.Aeron.Transport",
+      "path": "Net/Aeron/Transport.cinch"
     }
   ],
   "order": [
@@ -2035,6 +2043,8 @@
     "Store.Kv.Server",
     "Store.Kv.Spec",
     "Store.Lsm.Bloom",
-    "Store.Lsm.BufferPool"
+    "Store.Lsm.BufferPool",
+    "Net.Aeron.Protocol",
+    "Net.Aeron.Transport"
   ]
 }
