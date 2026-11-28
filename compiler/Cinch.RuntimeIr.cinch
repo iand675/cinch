@@ -37,7 +37,7 @@ module Cinch.RuntimeIr where
   import Cinch.Borrow (compute-borrow-modes, same-borrow-modes, any-borrowed)
   import Cinch.Ownership (term-uses-id, terms-use-id, term-use-count, arm-has-reuse-alloc, compute-consumed-params, same-bool-maps, frame-let-mode, compute-arena-phases, same-arena-phases, program-uses-concurrency, is-immortal-enum-data, compute-returns-unique, term-is-unique-alloc)
   import Cinch.Document
-  import Cinch.Target (TargetProfile, host-profile, selection-arch, target-ir-header)
+  import Cinch.Target (TargetProfile, host-profile, selection-arch, target-ir-header, isa-llvm-features)
   import Data.List (split-at)
   import Data.HashMap (HashMap, hash-map-empty, hash-map-insert, hash-map-lookup, hash-map-to-list)
 
@@ -80,6 +80,9 @@ module Cinch.RuntimeIr where
     -- Marker indicating codegen is inside a self-tail loop body so stack
     -- frame allocas are skipped and stack space stays O(1).
     LoopMarker :: Local
+    -- Runtime ISA specialization scope: `(mask, is-hw)` inside a multi-versioned
+    -- `$mv_hw` (`is-hw = True`, `mask > 0`) or `$mv_base` (`is-hw = False`) worker.
+    IsaScope :: Nat -> Bool -> Local
     -- Evidence-passing handler prompt boundary: bubbling drops locals above
     -- this marker and branches to its bubble label.
     EvScope :: String -> Local
@@ -148,6 +151,7 @@ module Cinch.RuntimeIr where
     inline :: String
     cold :: Bool
     loop :: Option String
+    multiversion :: Bool
   -- Keep the first binding for each identity and the original order inside
   -- each candidate list. None of these maps determines emission order.
   record CallableBindings where
@@ -160,6 +164,7 @@ module Cinch.RuntimeIr where
     field0 :: HashMap String (Option ForeignPlan)
     field1 :: HashMap String (List ForeignPlan)
     field2 :: List UType
+    field3 :: HashMap String Nat
   -- Static ownership plan computed once per program:
   --   borrows, consumed-params (for RC_FRAME escape analysis),
   --   bounded region-arena phases, and whether concurrency primitives are used.
@@ -456,22 +461,23 @@ module Cinch.RuntimeIr where
   -- a later binding of the same name carries a foreign plan.
   program-foreign-binding :: String -> ProgramInfo -> Option ForeignPlan
   program-foreign-binding name info = case info of
-    ProgramInfo datas descriptions instances (BindingIndex callable (ForeignBindings names symbols pointers) hints definitions borrows) versions provider exposed effects tail-groups reclaim wasm32 families promoted -> case hash-map-lookup name names of
+    ProgramInfo datas descriptions instances (BindingIndex callable (ForeignBindings names symbols pointers isa-masks) hints definitions borrows) versions provider exposed effects tail-groups reclaim wasm32 families promoted -> case hash-map-lookup name names of
       Some plan -> plan
       None -> None
   foreign-symbol-plans :: String -> ProgramInfo -> List ForeignPlan
   foreign-symbol-plans symbol info = case info of
-    ProgramInfo datas descriptions instances (BindingIndex callable (ForeignBindings names symbols pointers) hints definitions borrows) versions provider exposed effects tail-groups reclaim wasm32 families promoted -> case hash-map-lookup symbol symbols of
+    ProgramInfo datas descriptions instances (BindingIndex callable (ForeignBindings names symbols pointers isa-masks) hints definitions borrows) versions provider exposed effects tail-groups reclaim wasm32 families promoted -> case hash-map-lookup symbol symbols of
       Some plans -> plans
       None -> []
   foreign-pointer-types :: ProgramInfo -> List UType
   foreign-pointer-types info = case info of
-    ProgramInfo datas descriptions instances (BindingIndex callable (ForeignBindings names symbols pointers) hints definitions borrows) versions provider exposed effects tail-groups reclaim wasm32 families promoted -> pointers
+    ProgramInfo datas descriptions instances (BindingIndex callable (ForeignBindings names symbols pointers isa-masks) hints definitions borrows) versions provider exposed effects tail-groups reclaim wasm32 families promoted -> pointers
   index-bindings :: CheckedProgram -> List CoreDefinition -> BindingIndex
   index-bindings checked definitions =
     let bindings = reverse (elaboration-bindings (checked.elaboration)) in
     let callable = index-callable bindings (CallableBindings hash-map-empty hash-map-empty hash-map-empty hash-map-empty hash-map-empty) in
-    let foreigns = index-foreign bindings (ForeignBindings hash-map-empty hash-map-empty []) in
+    let (foreigns-raw, has-isa) = index-foreign-with-isa bindings (ForeignBindings hash-map-empty hash-map-empty [] hash-map-empty) False in
+    let foreigns = if has-isa then propagate-foreign-isa definitions foreigns-raw else foreigns-raw in
     BindingIndex callable foreigns (collect-function-hints (checked.surface.modules) None) (index-definitions (reverse definitions) hash-map-empty) empty-ownership-plan
   program-ownership :: ProgramInfo -> OwnershipPlan
   program-ownership info = case info of
@@ -527,37 +533,108 @@ module Cinch.RuntimeIr where
     [] -> hints
     m : rest -> collect-function-hints rest (index-function-hints (module-decls m) hints)
   lookup-hints :: String -> HashMap String FunctionHints -> FunctionHints
-  lookup-hints name hints = case hash-map-lookup name hints of Some attributes -> attributes; None -> FunctionHints "" False None
+  lookup-hints name hints = case hash-map-lookup name hints of Some attributes -> attributes; None -> FunctionHints "" False None False
   index-function-hints :: List Decl -> Option (HashMap String FunctionHints) -> Option (HashMap String FunctionHints)
   index-function-hints ds hints = case ds of
     [] -> hints
     (DInlineHint sp name (Ok hint)) : rest ->
       if hint == "no-alloc" || hint == "fip" || hint == "no-raw-ptr" || hint == "byval" || hint == "sret" || string-starts-with "alloc=" hint then index-function-hints rest hints
       else let table = (case hints of Some entries -> entries; None -> hash-map-empty) in (case lookup-hints name table of
-        FunctionHints inline cold loop -> let updated = if hint == "cold" then FunctionHints inline True loop else FunctionHints hint cold loop in
+        FunctionHints inline cold loop mv -> let updated = if hint == "cold" then FunctionHints inline True loop mv else if hint == "multiversion" then FunctionHints inline cold loop True else FunctionHints hint cold loop mv in
           index-function-hints rest (Some (hash-map-insert name updated table)))
     (DUnrollHint sp name (Ok count)) : rest -> let table = (case hints of Some entries -> entries; None -> hash-map-empty) in (case lookup-hints name table of
-      FunctionHints inline cold loop -> index-function-hints rest (Some (hash-map-insert name (FunctionHints inline cold (Some count)) table)))
+      FunctionHints inline cold loop mv -> index-function-hints rest (Some (hash-map-insert name (FunctionHints inline cold (Some count) mv) table)))
     other : rest -> index-function-hints rest hints
   function-hints :: ProgramInfo -> String -> FunctionHints
   function-hints info name = case info of
     ProgramInfo datas descriptions instances (BindingIndex callable foreigns (Some hints) definitions borrows) versions provider exposed effects tail-groups reclaim wasm32 families promoted -> lookup-hints name hints
-    other -> FunctionHints "" False None
+    other -> FunctionHints "" False None False
   function-hint :: ProgramInfo -> String -> String
-  function-hint info name = case function-hints info name of FunctionHints inline cold loop -> inline
+  function-hint info name = case function-hints info name of FunctionHints inline cold loop mv -> inline
+  function-is-multiversion :: ProgramInfo -> String -> Bool
+  function-is-multiversion info name = case function-hints info name of FunctionHints inline cold loop mv -> mv
   llvm-hint :: Writer -> String -> String
   llvm-hint w name = case function-hints (writer-program w) name of
-    FunctionHints inline cold loop -> (if inline == "" then "" else " " <> inline) <> (if cold then " cold" else "")
-  index-foreign :: List CheckedBinding -> ForeignBindings -> ForeignBindings
-  index-foreign bindings index = case bindings of
-    [] -> index
+    FunctionHints inline cold loop mv -> (if inline == "" then "" else " " <> inline) <> (if cold then " cold" else "")
+  nat-hex-digit :: Nat -> String
+  nat-hex-digit d = case d of
+    0 -> "0"; 1 -> "1"; 2 -> "2"; 3 -> "3"; 4 -> "4"; 5 -> "5"; 6 -> "6"; 7 -> "7"
+    8 -> "8"; 9 -> "9"; 10 -> "a"; 11 -> "b"; 12 -> "c"; 13 -> "d"; 14 -> "e"; _ -> "f"
+  nat-to-hex :: Nat -> String
+  nat-to-hex n =
+    if n < 16 then nat-hex-digit n
+    else cat [nat-to-hex (n / 16), nat-hex-digit (n % 16)]
+  external-prim-isa-mask :: String -> String -> Nat
+  external-prim-isa-mask arch sym =
+    if arch == "aarch64" || arch == "arm64" then
+      if sym == "Prim.Wide.aes-enc-round" || sym == "Prim.Wide.aes-enc-last"
+          || sym == "Prim.Wide.aes-dec-round" || sym == "Prim.Wide.aes-dec-last"
+          || sym == "Prim.Wide.clmul-u64" || sym == "Prim.Wide.cpu-has-aes"
+          || sym == "Prim.Wide.cpu-has-clmul" then 1
+      else 0
+    else if arch == "x86_64" || arch == "amd64" then
+      if sym == "Prim.Wide.aes-enc-round" || sym == "Prim.Wide.aes-enc-last"
+          || sym == "Prim.Wide.aes-dec-round" || sym == "Prim.Wide.aes-dec-last"
+          || sym == "Prim.Wide.cpu-has-aes" then 512
+      else if sym == "Prim.Wide.clmul-u64" || sym == "Prim.Wide.cpu-has-clmul" then 1024
+      else 0
+    else 0
+  index-foreign-with-isa :: List CheckedBinding -> ForeignBindings -> Bool -> (ForeignBindings, Bool)
+  index-foreign-with-isa bindings index has-isa = case bindings of
+    [] -> (index, has-isa)
     binding : rest -> case index of
-      ForeignBindings names symbols pointers ->
+      ForeignBindings names symbols pointers isa-masks ->
+        let bname = checked-name binding in
         let plan = checked-foreign-plan binding in
-        let next = hash-map-insert (checked-name binding) plan names in
+        let next = hash-map-insert bname plan names in
         case plan of
-          None -> index-foreign rest (ForeignBindings next symbols pointers)
-          Some abi -> index-foreign rest (ForeignBindings next (prepend-binding (abi.symbol) abi symbols) (add-pointer-types (abi.parameters) (add-pointer-type (abi.result) pointers)))
+          None ->
+            let emask = (case export-global bname of Ok plain -> external-prim-isa-mask (host-profile.arch) plain; Err err -> 0) in
+            let next-isa = if emask /= 0 then hash-map-insert bname emask isa-masks else isa-masks in
+            let next-has = has-isa || emask /= 0 in
+            index-foreign-with-isa rest (ForeignBindings next symbols pointers next-isa) next-has
+          Some abi ->
+            let pmask = prim-plan-isa-mask abi in
+            let next-isa = if pmask /= 0 then hash-map-insert bname pmask isa-masks else isa-masks in
+            let next-has = has-isa || pmask /= 0 in
+            index-foreign-with-isa rest (ForeignBindings next (prepend-binding (abi.symbol) abi symbols) (add-pointer-types (abi.parameters) (add-pointer-type (abi.result) pointers)) next-isa) next-has
+  propagate-foreign-isa :: List CoreDefinition -> ForeignBindings -> ForeignBindings
+  propagate-foreign-isa definitions fb = case fb of
+    ForeignBindings names symbols pointers isa-seed ->
+      ForeignBindings names symbols pointers (propagate-isa-rounds 4 definitions isa-seed)
+  propagate-isa-rounds :: Nat -> List CoreDefinition -> HashMap String Nat -> HashMap String Nat
+  propagate-isa-rounds rounds definitions masks =
+    if rounds == 0 then masks
+    else case propagate-isa-pass definitions masks masks False of
+      (next, changed) -> if changed then propagate-isa-rounds (rounds - 1) definitions next else next
+  propagate-isa-pass :: List CoreDefinition -> HashMap String Nat -> HashMap String Nat -> Bool -> (HashMap String Nat, Bool)
+  propagate-isa-pass definitions prev acc changed = case definitions of
+    [] -> (acc, changed)
+    d : rest ->
+      let m = clauses-isa-mask-flat prev (d.clauses) 0 in
+      if m == 0 then propagate-isa-pass rest prev acc changed
+      else
+        let old = case hash-map-lookup (d.name) acc of Some v -> v; None -> 0 in
+        let combined = isa-mask-union old m in
+        if combined == old then propagate-isa-pass rest prev acc changed
+        else propagate-isa-pass rest prev (hash-map-insert (d.name) combined acc) True
+  term-isa-mask-flat :: HashMap String Nat -> CoreTerm -> Nat
+  term-isa-mask-flat masks term =
+    let here = case term of
+          CUse sp ty name role actuals ->
+            (case hash-map-lookup name masks of Some m -> m; None -> 0)
+          CQualifiedUse sp ty name role actuals evidence ->
+            (case hash-map-lookup name masks of Some m -> m; None -> 0)
+          other -> 0 in
+    isa-mask-union here (terms-isa-mask-flat masks (runtime-term-children term) 0)
+  terms-isa-mask-flat :: HashMap String Nat -> List CoreTerm -> Nat -> Nat
+  terms-isa-mask-flat masks terms acc = case terms of
+    [] -> acc
+    first : rest -> terms-isa-mask-flat masks rest (isa-mask-union acc (term-isa-mask-flat masks first))
+  clauses-isa-mask-flat :: HashMap String Nat -> List CoreClause -> Nat -> Nat
+  clauses-isa-mask-flat masks clauses acc = case clauses of
+    [] -> acc
+    (CoreClause sp pats body) : rest -> clauses-isa-mask-flat masks rest (isa-mask-union acc (term-isa-mask-flat masks body))
   add-pointer-type :: ForeignParameter -> List UType -> List UType
   add-pointer-type parameter tail = if parameter.class == "ptr" then (parameter.parameter-type) : tail else tail
   add-pointer-types :: List ForeignParameter -> List UType -> List UType
@@ -1262,6 +1339,7 @@ module Cinch.RuntimeIr where
     (DeferredConstructor id ty name actuals args) : rest -> drop-locals rest w
     (SelfValue owner slot ty word) : rest -> drop-locals rest w
     LoopMarker : rest -> drop-locals rest w
+    (IsaScope mask is-hw) : rest -> drop-locals rest w
     (EvScope bubble) : rest -> drop-locals rest w
     (EvFunction ret-ty fn-roots) : rest -> drop-locals rest w
     (StackCell id ty ptr-reg) : rest -> drop-locals rest w
@@ -1271,6 +1349,11 @@ module Cinch.RuntimeIr where
     [] -> False
     LoopMarker : rest -> True
     other : rest -> in-loop-locals rest
+  local-isa-scope :: List Local -> Option (Nat, Bool)
+  local-isa-scope locals = case locals of
+    [] -> None
+    (IsaScope mask is-hw) : rest -> Some (mask, is-hw)
+    other : rest -> local-isa-scope rest
   local :: Nat -> List Local -> Option (UType, String)
   local id locals = case locals of
     [] -> None
@@ -1283,6 +1366,7 @@ module Cinch.RuntimeIr where
     (SelfValue owner slot ty word) : rest -> local id rest
     (DeferredConstructor key ty name actuals args) : rest -> local id rest
     LoopMarker : rest -> local id rest
+    (IsaScope mask is-hw) : rest -> local id rest
     (EvScope bubble) : rest -> local id rest
     (EvFunction ret-ty fn-roots) : rest -> local id rest
     (StackCell key ty ptr-reg) : rest -> local id rest
@@ -4763,18 +4847,22 @@ module Cinch.RuntimeIr where
         let sret-prefix = if res-sret then [cat ["ptr sret([", nat-to-string (res.width), " x i8]) align ", nat-to-string (res.align)]] else [] in
         let c-params = sret-prefix <> foreign-c-parameter-types-for arch (plan.parameters) in
         global-parts w ["declare ", foreign-c-result res, " ", llvm-object-symbol symbol, "(", join c-params, ")"]
-      Some (InlinePrimitive owner family selected llvm assembly) ->
+      Some (InlinePrimitive owner family selected llvm assembly variants req-isa) ->
+        let base-feats = if req-isa == 0 then "" else isa-llvm-features arch req-isa in
         let defined = case llvm of
               None -> w
               Some (PrimitiveFragment fragment symbols indices contracts) ->
-                primitive-worker (cat [owner, ".llvm"]) result arguments fragment indices (primitive-uses contracts (primitive-intrinsics symbols w)) in
+                primitive-worker-isa (cat [owner, ".llvm"]) result arguments fragment indices "alwaysinline" base-feats (primitive-uses contracts (primitive-intrinsics symbols w)) in
+        let with-variants =
+              if program-wasm32 (writer-program defined) then defined
+              else emit-prim-runtime-variants owner result arguments variants (emit-prim-runtime-dispatcher owner result arguments variants defined) in
         case assembly of
-          None -> defined
+          None -> with-variants
           Some (PrimitiveFragment template symbols indices contracts) ->
             let constraints = string-concat-all ["=", primitive-register result, primitive-registers arguments] in
             let body = cat ["  call void @llvm.sideeffect()\n  %asmresult = call ", result, " asm sideeffect \"",
               llvm-data-bytes template, "\", \"", constraints, "\"(", join (primitive-arguments arguments 0), ")\n  ret ", result, " %asmresult"] in
-            primitive-worker (cat [owner, ".asm"]) result arguments body indices (primitive-uses contracts (request-demand (PrimitiveIntrinsicDemand "@llvm.sideeffect") defined))
+            primitive-worker-isa (cat [owner, ".asm"]) result arguments body indices "alwaysinline" base-feats (primitive-uses contracts (request-demand (PrimitiveIntrinsicDemand "@llvm.sideeffect") with-variants))
   primitive-register :: String -> String
   primitive-register ty = if ty == "float" || ty == "double" then "f" else "r"
   primitive-registers :: List String -> String
@@ -4787,9 +4875,51 @@ module Cinch.RuntimeIr where
     ty : rest -> (cat [ty, " %", nat-to-string index]) : (primitive-arguments rest (index + 1))
   primitive-worker :: String -> String -> List String -> String -> List Nat -> Writer -> Writer
   primitive-worker name result arguments body immediates w =
+    primitive-worker-isa name result arguments body immediates "alwaysinline" "" w
+  primitive-worker-isa :: String -> String -> List String -> String -> List Nat -> String -> String -> Writer -> Writer
+  primitive-worker-isa name result arguments body immediates inline-attr feats w =
     let (ready, attachment) = primitive-immediate-metadata immediates w in
+    let feat-attr = if string-length feats == 0 then "" else cat [" \"target-features\"=\"", feats, "\""] in
     global-parts ready ["define internal ", result, " ", llvm-object-symbol name, "(", join (primitive-arguments arguments 0),
-      ") alwaysinline", attachment, " {\n", body, "\n}"]
+      ") ", inline-attr, feat-attr, attachment, " {\n", body, "\n}"]
+  emit-prim-runtime-variants :: String -> String -> List String -> List RuntimePrimVariant -> Writer -> Writer
+  emit-prim-runtime-variants owner result arguments variants w = case variants of
+    [] -> w
+    (RuntimePrimVariant mask feats (PrimitiveFragment fragment symbols indices contracts)) : rest ->
+      let w0 = primitive-uses contracts (primitive-intrinsics symbols w) in
+      let suffix = nat-to-string mask in
+      let w1 = primitive-worker-isa (cat [owner, ".llvm.isa_", suffix]) result arguments fragment indices "noinline" feats w0 in
+      let w2 = primitive-worker-isa (cat [owner, ".hw_", suffix, ".llvm"]) result arguments fragment indices "alwaysinline" feats w1 in
+      emit-prim-runtime-variants owner result arguments rest w2
+  prim-call-args :: List String -> Nat -> List String
+  prim-call-args arguments index = case arguments of
+    [] -> []
+    ty : rest -> (cat [ty, " %", nat-to-string index]) : (prim-call-args rest (index + 1))
+  prim-dispatch-branches :: String -> String -> String -> List RuntimePrimVariant -> Nat -> String
+  prim-dispatch-branches owner result call-args variants idx = case variants of
+    [] ->
+      if result == "void" then cat ["  call void ", llvm-object-symbol (cat [owner, ".llvm"]), "(", call-args, ")\n  ret void"]
+      else cat ["  %vb = call ", result, " ", llvm-object-symbol (cat [owner, ".llvm"]), "(", call-args, ")\n  ret ", result, " %vb"]
+    (RuntimePrimVariant mask feats frag) : rest ->
+      let i = nat-to-string idx in
+      let ms = nat-to-string mask in
+      let hit = if result == "void" then cat ["  call void ", llvm-object-symbol (cat [owner, ".llvm.isa_", ms]), "(", call-args, ")\n  ret void"]
+                else cat ["  %v", i, " = call ", result, " ", llvm-object-symbol (cat [owner, ".llvm.isa_", ms]), "(", call-args, ")\n  ret ", result, " %v", i] in
+      cat [
+        "  %m", i, " = and i64 %feat, ", ms, "\n",
+        "  %ok", i, " = icmp eq i64 %m", i, ", ", ms, "\n",
+        "  br i1 %ok", i, ", label %isa_hit_", i, ", label %isa_next_", i, "\n",
+        "isa_hit_", i, ":\n", hit, "\n",
+        "isa_next_", i, ":\n",
+        prim-dispatch-branches owner result call-args rest (idx + 1)
+      ]
+  emit-prim-runtime-dispatcher :: String -> String -> List String -> List RuntimePrimVariant -> Writer -> Writer
+  emit-prim-runtime-dispatcher owner result arguments variants w = case variants of
+    [] -> w
+    first : rest ->
+      let call-args = join (prim-call-args arguments 0) in
+      let body = cat ["  %feat = call i64 @cinch_cpu_features()\n", prim-dispatch-branches owner result call-args variants 0] in
+      global-parts w ["define internal ", result, " ", llvm-object-symbol (cat [owner, ".rt"]), "(", call-args, ") inlinehint {\nentry:\n", body, "\n}"]
   primitive-immediate-metadata :: List Nat -> Writer -> (Writer, String)
   primitive-immediate-metadata indices w = case indices of
     [] -> (w, "")
@@ -4805,7 +4935,7 @@ module Cinch.RuntimeIr where
       || sym == "cinch_dup" || sym == "cinch_dup_mt" || sym == "cinch_drop_mt" || sym == "cinch_drop_slow"
       || sym == "cinch_stm_state" || sym == "cinch_stm_publish" || sym == "cinch_stm_wait_begin"
       || sym == "cinch_stm_wait_park" || sym == "cinch_stm_wait_cancel" || sym == "cinch_stm_wake" || sym == "cinch_stm_yield"
-      || sym == "cinch_alloc" || sym == "cinch_blackhole"
+      || sym == "cinch_alloc" || sym == "cinch_blackhole" || sym == "cinch_cpu_features"
   primitive-uses :: List PrimUseContract -> Writer -> Writer
   primitive-uses contracts w = case contracts of
     [] -> w
@@ -5093,21 +5223,56 @@ module Cinch.RuntimeIr where
           (ready, arguments) -> let result = plan.result in let ty = foreign-llvm-type result in
             let blocking = boundary && not (program-wasm32 (writer-program ready)) && foreign-blocking plan in
             let entered = if blocking then line ready "  call i64 @cinch_sched_blocking_enter()" else ready in
+            let call-target = resolve-foreign-target locals (program-wasm32 (writer-program entered)) plan in
             let (called, value) =
                   if boundary && result.class == "aggregate" && result.width > 16 then
                     let (w1, sret) = fresh entered "%sret" in
                     let w2 = insn6 w1 "  " sret " = alloca [" (nat-to-string (result.width)) " x i8], align " (nat-to-string (result.align)) in
                     let sret-arg = cat ["ptr sret([", nat-to-string (result.width), " x i8]) align ", nat-to-string (result.align), " ", sret] in
-                    (insn5 w2 "  call void " (llvm-object-symbol (plan.symbol)) "(" (join (sret-arg : arguments)) ")", sret)
-                  else if ty == "void" then (insn5 entered "  call void " (llvm-object-symbol (plan.symbol)) "(" (join arguments) ")", "0")
+                    (insn5 w2 "  call void " (llvm-object-symbol call-target) "(" (join (sret-arg : arguments)) ")", sret)
+                  else if ty == "void" then (insn5 entered "  call void " (llvm-object-symbol call-target) "(" (join arguments) ")", "0")
                   else (case fresh entered "%foreign" of
-                    (next, name) -> (insn-parts next ["  ", name, " = call ", if boundary then foreign-c-result result else ty, " ", llvm-object-symbol (plan.symbol), "(", join arguments, ")"], name)) in
+                    (next, name) -> (insn-parts next ["  ", name, " = call ", if boundary then foreign-c-result result else ty, " ", llvm-object-symbol call-target, "(", join arguments, ")"], name)) in
             let exited = if blocking then line called "  call i64 @cinch_sched_blocking_exit()" else called in
             if ty == "void" || result.class == "aggregate" then (exited, value) else foreign-result-word exited result value
+  isa-mask-covers :: Nat -> Nat -> Bool
+  isa-mask-covers avail req =
+    if req == 0 then True
+    else ((req % 2) == 0 || (avail % 2) == 1) && isa-mask-covers (avail / 2) (req / 2)
+  isa-mask-union :: Nat -> Nat -> Nat
+  isa-mask-union a b = isa-union-bits a b 1 0
+  isa-union-bits :: Nat -> Nat -> Nat -> Nat -> Nat
+  isa-union-bits a b bit acc =
+    if a == 0 && b == 0 then acc
+    else let ha = (a % 2) == 1 in
+         let hb = (b % 2) == 1 in
+         isa-union-bits (a / 2) (b / 2) (bit * 2) (if ha || hb then acc + bit else acc)
+  pick-covered-variant :: Nat -> List RuntimePrimVariant -> Option Nat
+  pick-covered-variant avail variants = case variants of
+    [] -> None
+    (RuntimePrimVariant mask feats frag) : rest ->
+      if mask /= 0 && isa-mask-covers avail mask then Some mask
+      else pick-covered-variant avail rest
+  resolve-foreign-target :: List Local -> Bool -> ForeignPlan -> String
+  resolve-foreign-target locals wasm32 plan =
+    if wasm32 then plan.symbol
+    else case foreign-inline plan of
+      Some (InlinePrimitive owner family indices llvm assembly variants req-isa) ->
+        (case variants of
+          [] -> plan.symbol
+          first : rest ->
+            (case local-isa-scope locals of
+              Some (mask, True) ->
+                (case pick-covered-variant mask variants of
+                  Some vmask -> cat [owner, ".hw_", nat-to-string vmask, ".llvm"]
+                  None -> cat [owner, ".llvm"])
+              Some (mask, False) -> cat [owner, ".llvm"]
+              None -> cat [owner, ".rt"]))
+      None -> plan.symbol
   primitive-immediate-arguments :: Option InlinePrimitive -> List CoreTerm -> Bool
   primitive-immediate-arguments plan args = case plan of
     None -> True
-    Some (InlinePrimitive owner family indices llvm assembly) -> immediate-operands indices args
+    Some (InlinePrimitive owner family indices llvm assembly variants req-isa) -> immediate-operands indices args
   immediate-operands :: List Nat -> List CoreTerm -> Bool
   immediate-operands indices args = case indices of
     [] -> True
@@ -5855,10 +6020,26 @@ module Cinch.RuntimeIr where
             Some actual-result -> case class-vector (w.context) (requirement-types (scheme-requirements sc) <> params) of
               Some expected -> case word-class (w.context) result-type of
                 Some result -> if not (same-classes expected (unit.params)) || result /= actual-result then unsupported w sp "external function word ABI disagrees with its checked scheme" else
-                  let ready = request-demand (ExternalDemand unit) w in
+                  let ext-isa = external-prim-isa-mask (program-arch (writer-program w)) (unit.symbol) in
+                  let eff-unit = if ext-isa == 0 then unit else (case local-isa-scope locals of
+                    Some (cm, True) | isa-mask-covers cm ext-isa ->
+                      let sym = cat [unit.symbol, "$isa_", nat-to-hex ext-isa] in
+                      RuntimeUnit sym (cat [sym, ".object-closure"]) (unit.params) (unit.result)
+                    Some (cm, False) ->
+                      let sym = cat [unit.symbol, "$base"] in
+                      RuntimeUnit sym (cat [sym, ".object-closure"]) (unit.params) (unit.result)
+                    other -> unit) in
+                  let is-isa-probe = ext-isa /= 0 && (unit.symbol == "Prim.Wide.cpu-has-aes" || unit.symbol == "Prim.Wide.cpu-has-clmul") in
+                  let probe-const = if not is-isa-probe then None else (case local-isa-scope locals of
+                    Some (cm, True) | isa-mask-covers cm ext-isa -> Some "1"
+                    Some (cm, False) -> Some "0"
+                    other -> None) in
+                  let ready = request-demand (ExternalDemand eff-unit) w in
                   let typed = value-llvms (w.context) (requirement-types (scheme-requirements sc) <> params) in
                   if list-length args == list-length params then
-                    (case expressions definitions locals ready args of (next, values) -> typed-call next (value-llvm (w.context) result-type) (llvm-object-symbol (unit.symbol)) (typed-values typed (givens <> values)))
+                    (case probe-const of
+                      Some cval -> (case expressions definitions locals w args of (next, values) -> (next, cval))
+                      None -> (case expressions definitions locals ready args of (next, values) -> typed-call next (value-llvm (w.context) result-type) (llvm-object-symbol (eff-unit.symbol)) (typed-values typed (givens <> values))))
                   else if wide-code (result : expected) then unsupported w sp wide-refusal
                   else if list-length args < list-length params then
                     (if native-count > 13 then unsupported w sp "closure shape needs an extended runtime descriptor" else
@@ -5993,7 +6174,14 @@ module Cinch.RuntimeIr where
                       let planned = request-demand (BorrowDemand (d.name) classes) indexed in
                       (case eval-borrow-args definitions locals planned (take-terms count args) mask of
                         (ready, values, post-drops) ->
-                          case typed-call ready (definition-result-llvm context d) (symbol (cat [specialized-name (d.name) classes, "#b"])) (typed-values (value-llvms context all-types) values) of
+                          let bname = cat [specialized-name (d.name) classes, "#b"] in
+                          let callee-mask = def-isa-mask (writer-program ready) definitions d in
+                          let has-mv = callee-mask /= 0 && (function-is-multiversion (writer-program ready) (d.name) || self-tail-present (d.name) classes count (d.clauses) || (case (if wide-code classes then None else hash-map-lookup (d.name) ((writer-program ready).tail-groups)) of Some pair -> True; None -> False)) in
+                          let call-sym = if not has-mv then bname else (case local-isa-scope locals of
+                            Some (cm, True) | isa-mask-covers cm callee-mask -> cat [bname, "$mv_hw_", nat-to-string callee-mask]
+                            Some (cm, False) -> cat [bname, "$mv_base"]
+                            other -> bname) in
+                          case typed-call ready (definition-result-llvm context d) (symbol call-sym) (typed-values (value-llvms context all-types) values) of
                             (called, result) -> apply-terms-class definitions locals (drop-locals post-drops called) result rem-args over-ret-class)
                     other -> case expressions definitions locals (request-fn indexed) (take-terms count args) of
                       (ready, values) ->
@@ -6005,7 +6193,14 @@ module Cinch.RuntimeIr where
                             let sret-arg = cat ["ptr sret([", nat-to-string sz, " x i8]) align ", nat-to-string al, " ", retbuf] in
                             let called = insn5 w2 "  call void " (symbol target-name) "(" (join (sret-arg : (typed-arguments call-args))) ")" in
                             apply-terms-class definitions locals called retbuf rem-args over-ret-class
-                          None -> case typed-call ready (definition-result-llvm context d) (symbol target-name) call-args of
+                          None ->
+                            let callee-mask = if not poly-ev && not non-word && not uses-ev && list-length saved == 0 && list-length givens == 0 && list-length witnesses == 0 && (case external-binding (d.name) (writer-program ready) of None -> True; Some eb -> False) && (case hash-map-lookup (d.name) ((writer-program ready).tail-groups) of Some (tg, tw) -> count == tw && self-tail-present (d.name) classes count (d.clauses); None -> True) then def-isa-mask (writer-program ready) definitions d else 0 in
+                            let has-mv = callee-mask /= 0 && (function-is-multiversion (writer-program ready) (d.name) || self-tail-present (d.name) classes count (d.clauses)) && list-length (proof-stage-arities (definition-parameters d) 0) == 1 in
+                            let call-sym = if not has-mv then target-name else (case local-isa-scope locals of
+                              Some (cm, True) | isa-mask-covers cm callee-mask -> cat [target-name, "$mv_hw_", nat-to-string callee-mask]
+                              Some (cm, False) -> cat [target-name, "$mv_base"]
+                              other -> target-name) in
+                            case typed-call ready (definition-result-llvm context d) (symbol call-sym) call-args of
                             (called, result) ->
                               case rem-args of
                                 [] -> (called, result)
@@ -6684,6 +6879,7 @@ module Cinch.RuntimeIr where
     (Discard ty value) : rest -> captures-from parameter body all rest
     (DeferredConstructor id ty name actuals args) : rest -> captures-from parameter body all rest
     LoopMarker : rest -> captures-from parameter body all rest
+    (IsaScope mask is-hw) : rest -> captures-from parameter body all rest
     (EvScope bubble) : rest -> captures-from parameter body all rest
     (EvFunction ret-ty fn-roots) : rest -> captures-from parameter body all rest
     (StackCell id ty ptr-reg) : rest -> captures-from parameter body all rest
@@ -8242,6 +8438,7 @@ module Cinch.RuntimeIr where
   inline-call :: List CoreDefinition -> List Local -> Writer -> Span -> CoreDefinition -> List Nat -> List String -> List CoreTerm -> Option (Writer, String)
   inline-call definitions locals w sp d classes givens args =
     if not (inline-admitted (w.context) (d.name)) || definition-uses-ev d then None
+    else if function-is-multiversion (writer-program w) (d.name) && (case local-isa-scope locals of None -> True; other -> False) then None
     else if inline-depth (w.context) >= 6 then None
     else if (case givens of [] -> True; other -> False) then
       (case inline-body-shape d of
@@ -9381,7 +9578,7 @@ module Cinch.RuntimeIr where
       && (case foreign-primitive-assumptions plan of
             Some (identity, []) ->
               (case foreign-inline plan of
-                Some (InlinePrimitive owner family immediates (Some (PrimitiveFragment code lines imm uses)) assembly) ->
+                Some (InlinePrimitive owner family immediates (Some (PrimitiveFragment code lines imm uses)) assembly variants req-isa) ->
                   not (string-contains "udiv " code)
                     && not (string-contains "sdiv " code)
                     && not (string-contains "urem " code)
@@ -10576,7 +10773,33 @@ module Cinch.RuntimeIr where
   store-typed-loop-args llvms vals index w = case llvms of
     [] -> w
     ty : ts -> case vals of val : vs -> store-typed-loop-args ts vs (index + 1) (insn-parts w ["  store ", ty, " ", val, ", ptr %arg", nat-to-string index, ".slot"]); [] -> w
+  -- | O(1) lookup of the precomputed union of runtime-detectable ISA masks reachable
+  -- from a definition (propagated once per program in `index-bindings`).
+  prim-plan-isa-mask :: ForeignPlan -> Nat
+  prim-plan-isa-mask plan = case foreign-inline plan of
+    Some (InlinePrimitive owner family indices llvm assembly variants req-isa) ->
+      (case variants of
+        [] -> 0
+        (RuntimePrimVariant mask feats frag) : rest -> mask)
+    None -> 0
+  def-isa-mask :: ProgramInfo -> List CoreDefinition -> CoreDefinition -> Nat
+  def-isa-mask info definitions d =
+    if program-wasm32 info then 0
+    else case info of
+      ProgramInfo datas descriptions instances (BindingIndex callable (ForeignBindings names symbols pointers isa-masks) hints defs borrows) versions provider exposed effects tail-groups reclaim wasm32 families promoted ->
+        case hash-map-lookup (d.name) isa-masks of
+          Some m -> m
+          None -> 0
+  worker-open-isa :: Writer -> Nat -> String
+  worker-open-isa w mask =
+    if mask == 0 then worker-open w
+    else let feats = isa-llvm-features (program-arch (writer-program w)) mask in
+      if string-length feats == 0 then worker-open w
+      else if program-wasm32 (writer-program w) then cat [" \"target-features\"=\"+tail-call,", feats, "\" {"]
+      else cat [" \"target-features\"=\"", feats, "\" {"]
   -- | Emit a typed wrapper + private SSA self-tail loop worker for functions with i64 or i128 parameters.
+  -- When the loop reaches runtime-detectable ISA primitives, emits HW (`target-features`) and Base loop clones
+  -- dispatched once at entry via `@cinch_cpu_features()`.
   self-loop-worker :: List CoreDefinition -> List Nat -> CoreDefinition -> List Local -> List Local -> List UType -> Nat -> Writer -> Writer
   self-loop-worker definitions classes d prefix roots types arity w =
     let name = specialized-name (d.name) classes in
@@ -10586,6 +10809,32 @@ module Cinch.RuntimeIr where
     let params = value-parameters arity 0 in
     let typed = typed-values param-llvms params in
     let init-typed = typed-values param-llvms (map (\word -> word <> ".initial") params) in
+    let isa-mask = def-isa-mask (writer-program w) definitions d in
+    if isa-mask /= 0 then
+      let hw-loop = cat [name, "$mv_hw_", nat-to-string isa-mask] in
+      let base-loop = cat [name, "$mv_base"] in
+      let ms = nat-to-string isa-mask in
+      let wrapper-head = line (line w (cat ["define ", worker-linkage w name, result, " ", symbol name, "(", join (typed-arguments typed), ")", worker-open w])) "entry:" in
+      let checked = emit-lines wrapper-head [
+        "  %isa.feat = call i64 @cinch_cpu_features()",
+        cat ["  %isa.m = and i64 %isa.feat, ", ms],
+        cat ["  %isa.ok = icmp eq i64 %isa.m, ", ms],
+        "  br i1 %isa.ok, label %isa.hw, label %isa.base",
+        "isa.hw:"
+      ] in
+      case typed-call checked result (symbol hw-loop) typed of
+        (w-hw, res-hw) ->
+          let w-mid = emit-lines w-hw [cat ["  ret ", result, " ", res-hw], "isa.base:"] in
+          case typed-call w-mid result (symbol base-loop) typed of
+            (w-base, res-base) ->
+              let wrapped = emit-lines w-base [cat ["  ret ", result, " ", res-base], "}"] in
+              let hw-start = line (line wrapped (cat ["define private ", result, " ", symbol hw-loop, "(", join (typed-arguments init-typed), ") inlinehint", worker-open-isa wrapped isa-mask])) "entry:" in
+              let hw-looped = load-typed-loop-args typed (line (line (allocate-typed-loop-args typed hw-start) "  br label %self.loop") "self.loop:") in
+              let hw-done = line (self-loop-clauses definitions (d.name) classes param-llvms result ((IsaScope isa-mask True) : (LoopMarker : prefix)) roots (d.clauses) hw-looped) "}" in
+              let base-start = line (line hw-done (cat ["define private ", result, " ", symbol base-loop, "(", join (typed-arguments init-typed), ")", llvm-hint hw-done (d.name), worker-open hw-done])) "entry:" in
+              let base-looped = load-typed-loop-args typed (line (line (allocate-typed-loop-args typed base-start) "  br label %self.loop") "self.loop:") in
+              line (self-loop-clauses definitions (d.name) classes param-llvms result ((IsaScope 0 False) : (LoopMarker : prefix)) roots (d.clauses) base-looped) "}"
+    else
     let wrapper-head = line (line w (cat ["define ", worker-linkage w name, result, " ", symbol name, "(", join (typed-arguments typed), ")", llvm-hint w (d.name), worker-open w])) "entry:" in
     case typed-call wrapper-head result (symbol loop-name) typed of
       (called, res) ->
@@ -11438,6 +11687,31 @@ module Cinch.RuntimeIr where
       let result = (case (rest, sret-opt) of ([], Some info) -> "void"; ([], None) -> definition-result-llvm (w.context) d; other -> "i64") in
       let base-params = typed-arguments (typed-values (value-param-llvms (w.context) (take-types count types)) (value-parameters count 0)) in
       let parameters = (case sret-opt of Some (sret-attr, sz, al) -> (cat [sret-attr, " %sret"]) : base-params; None -> base-params) in
+      let mv-mask = if rung == 0 && (case (rest, sret-opt) of ([], None) -> True; other -> False) && function-is-multiversion (writer-program w) (d.name) then def-isa-mask (writer-program w) definitions d else 0 in
+      if mv-mask /= 0 then
+        let hw-name = cat [name, "$mv_hw_", nat-to-string mv-mask] in
+        let base-clone = cat [name, "$mv_base"] in
+        let ms = nat-to-string mv-mask in
+        let call-args = typed-values (value-param-llvms (w.context) (take-types count types)) (value-parameters count 0) in
+        let disp-head = line (line w (cat ["define ", worker-linkage w name, result, " ", symbol name, "(", join parameters, ")", worker-open w])) "entry:" in
+        let checked = emit-lines disp-head [
+          "  %isa.feat = call i64 @cinch_cpu_features()",
+          cat ["  %isa.m = and i64 %isa.feat, ", ms],
+          cat ["  %isa.ok = icmp eq i64 %isa.m, ", ms],
+          "  br i1 %isa.ok, label %isa.hw, label %isa.base",
+          "isa.hw:"
+        ] in
+        case typed-call checked result (symbol hw-name) call-args of
+          (w-hw, res-hw) ->
+            let w-mid = emit-lines w-hw [cat ["  ret ", result, " ", res-hw], "isa.base:"] in
+            case typed-call w-mid result (symbol base-clone) call-args of
+              (w-base, res-base) ->
+                let disp-done = emit-lines w-base [cat ["  ret ", result, " ", res-base], "}"] in
+                let hw-started = line (line disp-done (cat ["define private ", result, " ", symbol hw-name, "(", join parameters, ") inlinehint", worker-open-isa disp-done mv-mask])) "entry:" in
+                let hw-done = line (worker-clauses definitions ((IsaScope mv-mask True) : prefix) roots offset (d.clauses) hw-started) "}" in
+                let base-started = line (line hw-done (cat ["define private ", result, " ", symbol base-clone, "(", join parameters, ")", llvm-hint hw-done (d.name), worker-open hw-done])) "entry:" in
+                line (worker-clauses definitions ((IsaScope 0 False) : prefix) roots offset (d.clauses) base-started) "}"
+      else
       let started = line (line w (cat ["define ", worker-linkage w name, result, " ", symbol name, "(", join parameters, ")", llvm-hint w (d.name), worker-open w])) "entry:" in
       (case (rest, sret-opt) of
         ([], Some (sret-attr, sz, al)) ->
@@ -12244,10 +12518,42 @@ module Cinch.RuntimeIr where
     let self-loop = exposed-worker self (source-tail-clauses arities (d.clauses)) in
     let (prepared, loop) = (if not self-loop then (w, None) else
       case function-hints (writer-program w) (d.name) of
-        FunctionHints inline cold (Some count) ->
+        FunctionHints inline cold (Some count) mv ->
           (case loop-metadata count w of (next, metadata) -> (next, Some (tail-worker-name name, metadata)))
         other -> (w, Some (tail-worker-name name, ""))) in
-    if self-loop && offset == 0 && arity == width then
+    let isa-mask = if self-loop && offset == 0 && arity == width then def-isa-mask (writer-program w) definitions d else 0 in
+    if isa-mask /= 0 then
+      let hw-name = cat [name, "$mv_hw_", nat-to-string isa-mask] in
+      let base-name = cat [name, "$mv_base"] in
+      let ms = nat-to-string isa-mask in
+      let widened = value-parameters width 0 in
+      let init-params = map (\word -> word <> ".initial") widened in
+      let md = case loop of Some (ln, meta) -> meta; None -> "" in
+      let disp-head = line (line prepared (cat ["define ", worker-linkage prepared name, "i64 ", symbol name, "(", join (argument-words widened), ")", worker-open prepared])) "entry:" in
+      let checked = emit-lines disp-head [
+        "  %isa.feat = call i64 @cinch_cpu_features()",
+        cat ["  %isa.m = and i64 %isa.feat, ", ms],
+        cat ["  %isa.ok = icmp eq i64 %isa.m, ", ms],
+        "  br i1 %isa.ok, label %isa.hw, label %isa.base",
+        "isa.hw:"
+      ] in
+      case call checked (symbol hw-name) widened of
+        (w-hw, res-hw) ->
+          let w-mid = emit-lines w-hw [cat ["  ret i64 ", res-hw], "isa.base:"] in
+          case call w-mid (symbol base-name) widened of
+            (w-base, res-base) ->
+              let disp-done = emit-lines w-base [cat ["  ret i64 ", res-base], "}"] in
+              let tail-wrap = line (line disp-done (cat ["define private i64 ", symbol (tail-worker-name name), "(", join (argument-words widened), ")", worker-open disp-done])) "entry:" in
+              case call tail-wrap (symbol name) widened of
+                (w-tw, res-tw) ->
+                  let tw-done = emit-lines w-tw [cat ["  ret i64 ", res-tw], "}"] in
+                  let hw-start = line (line tw-done (cat ["define private i64 ", symbol hw-name, "(", join (argument-words init-params), ") inlinehint", worker-open-isa tw-done isa-mask])) "entry:" in
+                  let hw-looped = load-loop-arguments widened (line (line (allocate-loop-arguments widened hw-start) "  br label %self.loop") "self.loop:") in
+                  let hw-done = line (global-tail-clauses definitions ((IsaScope isa-mask True) : (LoopMarker : prefix)) roots offset (GlobalTail group width (Some (hw-name, md)) []) (d.clauses) hw-looped) "}" in
+                  let base-start = line (line hw-done (cat ["define private i64 ", symbol base-name, "(", join (argument-words init-params), ")", llvm-hint hw-done (d.name), worker-open hw-done])) "entry:" in
+                  let base-looped = load-loop-arguments widened (line (line (allocate-loop-arguments widened base-start) "  br label %self.loop") "self.loop:") in
+                  line (global-tail-clauses definitions ((IsaScope 0 False) : (LoopMarker : prefix)) roots offset (GlobalTail group width (Some (base-name, md)) []) (d.clauses) base-looped) "}"
+    else if self-loop && offset == 0 && arity == width then
       (case try-unboxed-acc-tail-worker definitions d classes prefix prepared arity loop of
         Some emitted -> emitted
         None ->
@@ -12275,6 +12581,32 @@ module Cinch.RuntimeIr where
     let params = value-parameters arity 0 in
     let typed = typed-values param-llvms params in
     let init-typed = typed-values param-llvms (map (\word -> word <> ".initial") params) in
+    let isa-mask = def-isa-mask (writer-program w) definitions d in
+    if isa-mask /= 0 then
+      let hw-name = cat [bname, "$mv_hw_", nat-to-string isa-mask] in
+      let base-name = cat [bname, "$mv_base"] in
+      let ms = nat-to-string isa-mask in
+      let disp-head = line (line w (cat ["define private ", result, " ", symbol bname, "(", join (typed-arguments typed), ")", worker-open w])) "entry:" in
+      let checked = emit-lines disp-head [
+        "  %isa.feat = call i64 @cinch_cpu_features()",
+        cat ["  %isa.m = and i64 %isa.feat, ", ms],
+        cat ["  %isa.ok = icmp eq i64 %isa.m, ", ms],
+        "  br i1 %isa.ok, label %isa.hw, label %isa.base",
+        "isa.hw:"
+      ] in
+      case typed-call checked result (symbol hw-name) typed of
+        (w-hw, res-hw) ->
+          let w-mid = emit-lines w-hw [cat ["  ret ", result, " ", res-hw], "isa.base:"] in
+          case typed-call w-mid result (symbol base-name) typed of
+            (w-base, res-base) ->
+              let wrapped = emit-lines w-base [cat ["  ret ", result, " ", res-base], "}"] in
+              let hw-start = line (line wrapped (cat ["define private ", result, " ", symbol hw-name, "(", join (typed-arguments init-typed), ") inlinehint", worker-open-isa wrapped isa-mask])) "entry:" in
+              let hw-looped = load-typed-loop-args typed (line (line (allocate-typed-loop-args typed hw-start) "  br label %self.loop") "self.loop:") in
+              let hw-done = line (self-loop-clauses-borrowed definitions (d.name) classes param-llvms result ((IsaScope isa-mask True) : (LoopMarker : prefix)) roots mask (d.clauses) hw-looped) "}" in
+              let base-start = line (line hw-done (cat ["define private ", result, " ", symbol base-name, "(", join (typed-arguments init-typed), ")", llvm-hint hw-done (d.name), worker-open hw-done])) "entry:" in
+              let base-looped = load-typed-loop-args typed (line (line (allocate-typed-loop-args typed base-start) "  br label %self.loop") "self.loop:") in
+              line (self-loop-clauses-borrowed definitions (d.name) classes param-llvms result ((IsaScope 0 False) : (LoopMarker : prefix)) roots mask (d.clauses) base-looped) "}"
+    else
     let started = line (line w (cat ["define private ", result, " ", symbol bname, "(", join (typed-arguments init-typed), ")", llvm-hint w (d.name), worker-open w])) "entry:" in
     let looped = load-typed-loop-args typed (line (line (allocate-typed-loop-args typed started) "  br label %self.loop") "self.loop:") in
     line (self-loop-clauses-borrowed definitions (d.name) classes param-llvms result (LoopMarker : prefix) roots mask (d.clauses) looped) "}"
@@ -12332,11 +12664,38 @@ module Cinch.RuntimeIr where
   global-tail-worker-borrowed definitions d classes prefix roots w group width arity mask =
     let bname = cat [specialized-name (d.name) classes, "#b"] in
     let (prepared, loop) = (case function-hints (writer-program w) (d.name) of
-        FunctionHints inline cold (Some count) ->
+        FunctionHints inline cold (Some count) mv ->
           (case loop-metadata count w of (next, metadata) -> (next, Some (bname, metadata)))
         other -> (w, Some (bname, ""))) in
     let widened = value-parameters arity 0 in
     let init-params = map (\word -> word <> ".initial") widened in
+    let isa-mask = def-isa-mask (writer-program w) definitions d in
+    if isa-mask /= 0 then
+      let hw-name = cat [bname, "$mv_hw_", nat-to-string isa-mask] in
+      let base-name = cat [bname, "$mv_base"] in
+      let ms = nat-to-string isa-mask in
+      let md = case loop of Some (ln, meta) -> meta; None -> "" in
+      let disp-head = line (line prepared (cat ["define private i64 ", symbol bname, "(", join (argument-words widened), ")", worker-open prepared])) "entry:" in
+      let checked = emit-lines disp-head [
+        "  %isa.feat = call i64 @cinch_cpu_features()",
+        cat ["  %isa.m = and i64 %isa.feat, ", ms],
+        cat ["  %isa.ok = icmp eq i64 %isa.m, ", ms],
+        "  br i1 %isa.ok, label %isa.hw, label %isa.base",
+        "isa.hw:"
+      ] in
+      case call checked (symbol hw-name) widened of
+        (w-hw, res-hw) ->
+          let w-mid = emit-lines w-hw [cat ["  ret i64 ", res-hw], "isa.base:"] in
+          case call w-mid (symbol base-name) widened of
+            (w-base, res-base) ->
+              let disp-done = emit-lines w-base [cat ["  ret i64 ", res-base], "}"] in
+              let hw-start = line (line disp-done (cat ["define private i64 ", symbol hw-name, "(", join (argument-words init-params), ") inlinehint", worker-open-isa disp-done isa-mask])) "entry:" in
+              let hw-looped = load-loop-arguments widened (line (line (allocate-loop-arguments widened hw-start) "  br label %self.loop") "self.loop:") in
+              let hw-done = line (global-tail-clauses definitions ((IsaScope isa-mask True) : (LoopMarker : prefix)) roots 0 (GlobalTail group arity (Some (hw-name, md)) mask) (d.clauses) hw-looped) "}" in
+              let base-start = line (line hw-done (cat ["define private i64 ", symbol base-name, "(", join (argument-words init-params), ")", llvm-hint hw-done (d.name), worker-open hw-done])) "entry:" in
+              let base-looped = load-loop-arguments widened (line (line (allocate-loop-arguments widened base-start) "  br label %self.loop") "self.loop:") in
+              line (global-tail-clauses definitions ((IsaScope 0 False) : (LoopMarker : prefix)) roots 0 (GlobalTail group arity (Some (base-name, md)) mask) (d.clauses) base-looped) "}"
+    else
     let started = line (line prepared (cat ["define private i64 ", symbol bname, "(", join (argument-words init-params), ")", llvm-hint prepared (d.name), worker-open prepared])) "entry:" in
     let looped = load-loop-arguments widened (line (line (allocate-loop-arguments widened started) "  br label %self.loop") "self.loop:") in
     line (global-tail-clauses definitions (LoopMarker : prefix) roots 0 (GlobalTail group arity loop mask) (d.clauses) looped) "}"
@@ -12365,7 +12724,32 @@ module Cinch.RuntimeIr where
                     else
                       let bname = cat [specialized-name name classes, "#b"] in
                       let result = definition-result-llvm (scoped.context) d in
-                      let params = typed-arguments (typed-values (value-llvms (scoped.context) types) (value-parameters arity 0)) in
+                      let call-args = typed-values (value-llvms (scoped.context) types) (value-parameters arity 0) in
+                      let params = typed-arguments call-args in
+                      let mv-mask = if function-is-multiversion (writer-program scoped) name then def-isa-mask (writer-program scoped) definitions d else 0 in
+                      if mv-mask /= 0 then
+                        let hw-name = cat [bname, "$mv_hw_", nat-to-string mv-mask] in
+                        let base-name = cat [bname, "$mv_base"] in
+                        let ms = nat-to-string mv-mask in
+                        let disp-head = line (line scoped (cat ["define private ", result, " ", symbol bname, "(", join params, ")", worker-open scoped])) "entry:" in
+                        let checked = emit-lines disp-head [
+                          "  %isa.feat = call i64 @cinch_cpu_features()",
+                          cat ["  %isa.m = and i64 %isa.feat, ", ms],
+                          cat ["  %isa.ok = icmp eq i64 %isa.m, ", ms],
+                          "  br i1 %isa.ok, label %isa.hw, label %isa.base",
+                          "isa.hw:"
+                        ] in
+                        case typed-call checked result (symbol hw-name) call-args of
+                          (w-hw, res-hw) ->
+                            let w-mid = emit-lines w-hw [cat ["  ret ", result, " ", res-hw], "isa.base:"] in
+                            case typed-call w-mid result (symbol base-name) call-args of
+                              (w-base, res-base) ->
+                                let disp-done = emit-lines w-base [cat ["  ret ", result, " ", res-base], "}"] in
+                                let hw-start = line (line disp-done (cat ["define private ", result, " ", symbol hw-name, "(", join params, ") inlinehint", worker-open-isa disp-done mv-mask])) "entry:" in
+                                let hw-done = line (worker-clauses definitions ((IsaScope mv-mask True) : prefix) roots 0 (d.clauses) hw-start) "}" in
+                                let base-start = line (line hw-done (cat ["define private ", result, " ", symbol base-name, "(", join params, ")", llvm-hint hw-done name, worker-open hw-done])) "entry:" in
+                                line (worker-clauses definitions ((IsaScope 0 False) : prefix) roots 0 (d.clauses) base-start) "}"
+                      else
                       let started = line (line scoped (cat ["define private ", result, " ", symbol bname, "(", join params, ")", llvm-hint scoped name, worker-open scoped])) "entry:" in
                       if worker-uses-arena name started then
                         let entered = line started "  %arena.phase = call i64 @cinch_arena_enter_phase(i64 4096)" in
@@ -12738,6 +13122,7 @@ module Cinch.RuntimeIr where
     if wasm32 then "" else "declare i64 @cinch_sched_blocking_enter()\ndeclare i64 @cinch_sched_blocking_exit()\n",
     if wasm32 then "declare ptr @memcpy(ptr, ptr, i32) nounwind\ndeclare i32 @memcmp(ptr nocapture, ptr nocapture, i32) nounwind willreturn memory(argmem: read)\n" else "declare ptr @memcpy(ptr, ptr, i64) nounwind\ndeclare i32 @memcmp(ptr nocapture, ptr nocapture, i64) nounwind willreturn memory(argmem: read)\n",
     "declare void @cinch_dup(i64) nounwind\ndeclare void @cinch_dup_mt(i64) nounwind\ndeclare void @cinch_drop_mt(i64) nounwind\ndeclare void @cinch_drop_slow(i64) nounwind\ndeclare void @cinch_free(i64) nounwind\ndeclare void @cinch_frame_release(i64) nounwind\ndeclare void @cinch_reclaim_enable() nounwind\ndeclare i64 @cinch_exit_check(i64)\n",
+    if wasm32 then "" else "declare i64 @cinch_cpu_features() nounwind readonly willreturn\n",
     if not reclaim then "" else if debug then debug-count-helpers wasm32 else count-helpers-mt wasm32 concurrent,
     "declare noundef range(i64 0, -9223372036854775808) i64 @cinch_nat_to_len(i64) nounwind willreturn memory(read)\ndeclare i64 @cinch_nat_from_i64(i64) nounwind\ndeclare i64 @cinch_int_from_nat(i64) nounwind\ndeclare i64 @cinch_bytes_new(i64) nounwind\ndeclare noundef range(i64 0, 9223372036854775807) i64 @cinch_bytes_len(i64) nounwind\ndeclare i64 @cinch_bytes_data(i64) nounwind willreturn memory(read)\ndeclare noundef range(i64 0, 256) i64 @cinch_bytes_get(i64, i64) nounwind\ndeclare i64 @cinch_bytes_set(i64, i64, i64) nounwind\ndeclare i64 @cinch_bytes_from_data(ptr, i64) nounwind\ndeclare i64 @cinch_sym_intern(i64, i64) nounwind\ndeclare noundef range(i64 -1, 2) i64 @cinch_bytes_compare(i64, i64) nounwind willreturn memory(read)\ndeclare i64 @cinch_utf8_validate(i64, i64) nounwind willreturn memory(read)\ndeclare i64 @cinch_utf8_count_chars(i64, i64) nounwind willreturn memory(read)\ndeclare i64 @cinch_io_write(i64)\ndeclare i64 @cinch_io_sleep(i64)\ndeclare i64 @cinch_task_poll_cancel()\ndeclare i64 @cinch_scope_open()\ndeclare i64 @cinch_scope_close(i64)\ndeclare i64 @cinch_task_spawn(i64, i64)\ndeclare i64 @cinch_task_join_all_or_cancel(i64, i64, i64, i64)\n",
     "declare i64 @cinch_array_from_list(i64, i64)\ndeclare i64 @cinch_array_replicate(i64, i64, i64)\ndeclare noundef range(i64 0, 9223372036854775807) i64 @cinch_array_len(i64) nounwind\ndeclare i64 @cinch_array_has(i64, i64) nounwind willreturn memory(read)\ndeclare i64 @cinch_array_get(i64, i64)\ndeclare i64 @cinch_array_set(i64, i64, i64)\ndeclare i64 @cinch_array_slice(i64, i64, i64)\ndeclare i64 @cinch_array_append(i64, i64)\ndeclare i64 @cinch_array_tabulate_packed(i64, i64, i64)\ndeclare i64 @cinch_array_map_packed(i64, i64, i64)\ndeclare i64 @cinch_array_zip_with_packed(i64, i64, i64, i64)\ndeclare i64 @cinch_array_foldl_packed(i64, i64, i64)\ndeclare i64 @cinch_array_zip_binop_f32(i64, i64, i64)\ndeclare i64 @cinch_array_zip_binop_f64(i64, i64, i64)\ndeclare i64 @cinch_array_zip_binop_i32(i64, i64, i64)\ndeclare i64 @cinch_array_map_unary_f32(i64, i64, i64)\ndeclare i64 @cinch_array_reduce_f32(i64, i64)\ndeclare i64 @cinch_array_reduce_f64(i64, i64)\ndeclare i64 @cinch_array_reduce_i32(i64, i64)\ndeclare i64 @cinch_array_reduce_u32(i64, i64)\ndeclare i64 @cinch_array_reduce_i64(i64, i64)\ndeclare i64 @cinch_array_dot_f32(i64, i64, i64)\ndeclare i64 @cinch_array_dot_f64(i64, i64, i64)\ndeclare i64 @cinch_array_dot_i32(i64, i64)\ndeclare i64 @cinch_array_strided_dot_f32(i64, i64, i64, i64, i64, i64, i64, i64)\ndeclare i64 @cinch_array_fused_map_reduce_f32(i64, i64, i64, i64)\ndeclare i64 @cinch_array_row_reduce_f32(i64, i64, i64, i64)\ndeclare i64 @cinch_array_row_reduce_i32(i64, i64, i64, i64)\ndeclare i64 @cinch_array_scan_i32(i64, i64, i64)\ndeclare i64 @cinch_array_scan_u32(i64, i64, i64)\ndeclare i64 @cinch_array_filter_i32_gt(i64, i64)\ndeclare i64 @cinch_array_filter_packed(i64, i64)\ndeclare i64 @cinch_array_gather_f32(i64, i64, i64)\ndeclare i64 @cinch_array_gather_i32(i64, i64, i64)\ndeclare i64 @cinch_array_scatter_unique_u32(i64, i64, i64)\ndeclare i64 @cinch_array_scatter_combine_i32(i64, i64, i64, i64)\ndeclare i64 @cinch_array_histogram_u8(i64, i64)\ndeclare i64 @cinch_array_histogram_u32(i64, i64)\ndeclare i64 @cinch_array_histogram_batch_u8(i64, i64, i64, i64, i64)\ndeclare i64 @cinch_array_stencil2d_u8(i64, i64, i64, i64, i64, i64, i64, i64)\ndeclare i64 @cinch_array_stencil2d_f32(i64, i64, i64, i64, i64, i64, i64)\ndeclare i64 @cinch_array_segmented_reduce_f32(i64, i64, i64)\ndeclare i64 @cinch_array_spmv_csr_f32(i64, i64, i64, i64, i64)\ndeclare i64 @cinch_array_pack_strided_1d(i64, i64, i64, i64)\ndeclare i64 @cinch_array_pack_strided_2d(i64, i64, i64, i64, i64, i64)\ndeclare i64 @cinch_array_set_exec_mode(i64)\ndeclare i64 @cinch_array_last_report_bytes()\ndeclare i64 @cinch_array_fill_f32(i64, i64)\ndeclare i64 @cinch_array_fill_f64(i64, i64)\ndeclare i64 @cinch_array_scale_f64(i64, i64)\ndeclare i64 @cinch_array_row_broadcast_f32(i64, i64, i64)\ndeclare i64 @cinch_array_scatter_add_f32(i64, i64, i64, i64)\ndeclare i64 @cinch_array_stencil2d_adjoint_f32(i64, i64, i64, i64, i64, i64, i64)\ndeclare i64 @cinch_device_open(i64)\ndeclare i64 @cinch_device_close(i64)\ndeclare i64 @cinch_device_reset_telemetry(i64)\ndeclare i64 @cinch_device_upload_array(i64, i64)\ndeclare i64 @cinch_device_download_array(i64, i64, i64)\ndeclare i64 @cinch_device_buffer_free(i64)\ndeclare i64 @cinch_device_buffer_bytes(i64)\ndeclare i64 @cinch_device_dot_f32_bits(i64, i64, i64, i64, i64)\ndeclare i64 @cinch_device_scan_i32(i64, i64, i64, i64)\ndeclare i64 @cinch_device_filter_i32_gt_handle(i64, i64, i64, i64)\ndeclare i64 @cinch_device_row_reduce_f32(i64, i64, i64, i64)\ndeclare i64 @cinch_device_stencil_histogram_u8_arr(i64, i64, i64, i64, i64, i64, i64, i64, i64, i64)\ndeclare i64 @cinch_device_stencil2d_f32_arr(i64, i64, i64, i64, i64, i64, i64, i64)\ndeclare i64 @cinch_device_spmv_csr_f32(i64, i64, i64, i64, i64, i64, i64, i64)\ndeclare i64 @cinch_device_report_bytes(i64)\ndeclare i64 @cinch_tensor_reshape(i64, i64)\ndeclare i64 @cinch_tensor_shape(i64)\ndeclare i64 @cinch_tensor_data(i64)\ndeclare i64 @cinch_tensor_index(i64, i64)\ndeclare i64 @cinch_tensor_get(i64, i64)\ndeclare i64 @cinch_tensor_set(i64, i64, i64)\ndeclare i64 @cinch_columnar_column(i64)\ndeclare i64 @cinch_columnar_zip(i64, i64, i64)\ndeclare i64 @cinch_columnar_rows(i64)\ndeclare i64 @cinch_columnar_columns(i64)\ndeclare i64 @cinch_columnar_get(i64, i64)\ndeclare i64 @cinch_columnar_child(i64, i64)\ndeclare i64 @cinch_columnar_array(i64)\n",

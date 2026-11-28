@@ -2,7 +2,7 @@
 -- string never supplies a calling convention, ownership fact or total body.
 module Cinch.Foreign where
   import Cinch.Type
-  import Cinch.Target (condition-render, primitive-target, when-vocabulary, host-profile)
+  import Cinch.Target (condition-render, primitive-target, when-vocabulary, host-profile, condition-runtime-isa, condition-static-isa, isa-llvm-features)
   import Cinch.Ast (PrimBody, PrimTarget, UnprojectedPrimitive, ApplicablePrimitive, InapplicablePrimitive, RewriteJustification, RewriteTerm, Expr, EVar, source-identity-expr)
   import Cinch.PrimVerify (TrustReceipt, receipts-to-json, receipt-goal-hash, receipt-prover-id, receipt-evidence-payload, PrimProofFact, MkPrimProofFact, VerifyOutcome, OutcomeVerified, OutcomeAssumed, OutcomeDisproved, OutcomeRejected, OutcomeOpen, PrimParamSpec, MkPrimParamSpec, SpecDef, verify-prim-body-cached, verify-prim-cross-target, is-verify-justification-word, worst-trust-tier, receipts-tcb-union)
   import Cinch.Core (contract-scheme-closed)
@@ -19,7 +19,7 @@ module Cinch.Foreign where
   export ForeignPlan, ForeignParameter, foreign-plan, foreign-export-plan, foreign-plan-with-values, foreign-export-plan-with-values
   export foreign-blocking
   export foreign-pointer, foreign-document, foreign-display-scheme
-  export InlinePrimitive, primitive-plan, foreign-inline, foreign-primitive-assumptions
+  export InlinePrimitive, RuntimePrimVariant, primitive-plan, foreign-inline, foreign-primitive-assumptions
   export primitive-object-callable, foreign-primitive-selection, foreign-primitive-total-op, foreign-primitive-proof, foreign-primitive-cache-entries
   export PrimitiveFragment
   export PrimUseContract
@@ -42,15 +42,23 @@ module Cinch.Foreign where
     symbols :: List String
     immediates :: List Nat
     contracts :: List PrimUseContract
+  record RuntimePrimVariant where
+    variant-mask :: Nat
+    variant-features :: String
+    variant-fragment :: PrimitiveFragment
   record FamilyCandidates where
     fallback :: Option PrimitiveFragment
     matched :: Option (String, PrimitiveFragment)
+    matched-isa :: Nat
+    variants :: List RuntimePrimVariant
   record InlinePrimitive where
     owner :: String
     chosen :: String
     immediates :: List Nat
     llvm :: Option PrimitiveFragment
     assembly :: Option PrimitiveFragment
+    variants :: List RuntimePrimVariant
+    required-isa :: Nat
   record ForeignPlan where
     symbol :: String
     scheme :: Scheme
@@ -63,7 +71,7 @@ module Cinch.Foreign where
   -- must still be checked at a direct call with their actual literal values.
   primitive-object-callable :: ForeignPlan -> Bool
   primitive-object-callable plan = case foreign-inline plan of
-    Some (InlinePrimitive owner family [] llvm assembly) -> pure-primitive-arrows (scheme-body (plan.scheme))
+    Some (InlinePrimitive owner family [] llvm assembly variants req-isa) -> pure-primitive-arrows (scheme-body (plan.scheme))
     other -> False
   pure-primitive-arrows :: UType -> Bool
   pure-primitive-arrows ty = case refinement-view ty of
@@ -114,7 +122,7 @@ module Cinch.Foreign where
     _ -> None
   foreign-primitive-total-op :: ForeignPlan -> Option (String, List String, String)
   foreign-primitive-total-op plan = case foreign-inline plan of
-    Some (InlinePrimitive owner family [] (Some (PrimitiveFragment fragment symbols immarg uses)) assembly) ->
+    Some (InlinePrimitive owner family [] (Some (PrimitiveFragment fragment symbols immarg uses)) assembly [] 0) ->
       (case nonempty-ir-lines (string-split-on "\n" fragment) of
         [[c, op1, pred, ty1, a0, a1], [r, op2, ty2, c2, kw, ty3], [op3, ty4, r2]] ->
           if op1 == "icmp" && ty1 == "i64" && a0 == "%0" && a1 == "%1"
@@ -662,32 +670,49 @@ module Cinch.Foreign where
   contained-assembly fragment = let words = string-words (pack (ir-token-chars (unpack fragment))) in
     list-length words /= 0 && not (ir-has-word ["syscall", "svc", "int", "udf", "brk", "hlt", "ud2", "trap",
       "call", "callq", "bl", "blr", "ret", "jmp", "br"] words)
-  record-candidate :: String -> List Expr -> Bool -> PrimitiveFragment -> FamilyCandidates -> Result String FamilyCandidates
-  record-candidate family clauses holds fragment candidates = case candidates of
-    FamilyCandidates fallback matched -> case clauses of
+  has-variant-mask :: Nat -> List RuntimePrimVariant -> Bool
+  has-variant-mask mask vs = case vs of
+    [] -> False
+    (RuntimePrimVariant m f frag) : rest -> m == mask || has-variant-mask mask rest
+
+  record-candidate :: Nat -> String -> List Expr -> Bool -> PrimitiveFragment -> FamilyCandidates -> Result String FamilyCandidates
+  record-candidate word-bits family clauses holds fragment candidates = case candidates of
+    FamilyCandidates fallback matched matched-isa variants -> case clauses of
       [] -> (case fallback of
         Some prior -> Err (string-concat-all ["two baseline `", family, "` bodies overlap"])
-        None -> Ok (FamilyCandidates (Some fragment) matched))
-      other -> if not holds then Ok candidates else (case matched of
-        Some prior -> Err (string-concat-all ["overlapping `when` conditions in family `", family, "`"])
-        None -> Ok (FamilyCandidates fallback (Some (condition-text clauses, fragment))))
+        None -> Ok (FamilyCandidates (Some fragment) matched matched-isa variants))
+      other ->
+        if not holds then
+          (if word-bits /= 64 then Ok candidates
+          else case condition-runtime-isa clauses host-profile of
+            Ok (Some mask) ->
+              let feats = isa-llvm-features (host-profile.arch) mask in
+              if mask /= 0 && string-length feats > 0 && not (has-variant-mask mask variants) then
+                Ok (FamilyCandidates fallback matched matched-isa (variants <> [RuntimePrimVariant mask feats fragment]))
+              else Ok candidates
+            other-rt -> Ok candidates)
+        else (case matched of
+          Some prior -> Err (string-concat-all ["overlapping `when` conditions in family `", family, "`"])
+          None ->
+            let static-isa = case condition-static-isa clauses host-profile of Ok m -> m; Err _ -> 0 in
+            Ok (FamilyCandidates fallback (Some (condition-text clauses, fragment)) static-isa variants))
 
   family-body :: FamilyCandidates -> Option PrimitiveFragment
   family-body candidates = case candidates of
-    FamilyCandidates fallback (Some (condition, fragment)) -> Some fragment
-    FamilyCandidates fallback None -> fallback
+    FamilyCandidates fallback (Some (condition, fragment)) matched-isa variants -> Some fragment
+    FamilyCandidates fallback None matched-isa variants -> fallback
 
   -- Keep a worker for each applicable family. Calls prefer a guarded body
   -- from either family before falling back to an unconditional body.
   choose-primitive :: String -> FamilyCandidates -> FamilyCandidates -> List String -> Result String (InlinePrimitive, Option String)
   choose-primitive owner llvm assembly missing =
-    let finish = \family condition fragment -> case fragment of
-          PrimitiveFragment text symbols immediates contracts -> Ok (InlinePrimitive owner family immediates (family-body llvm) (family-body assembly), condition) in
+    let finish = \family condition fragment variants req-isa -> case fragment of
+          PrimitiveFragment text symbols immediates contracts -> Ok (InlinePrimitive owner family immediates (family-body llvm) (family-body assembly) variants req-isa, condition) in
     case (llvm, assembly) of
-      (FamilyCandidates base (Some (clause, fragment)), other) -> finish "llvm" (Some clause) fragment
-      (other, FamilyCandidates base (Some (clause, fragment))) -> finish "asm" (Some clause) fragment
-      (FamilyCandidates (Some fragment) None, other) -> finish "llvm" None fragment
-      (other, FamilyCandidates (Some fragment) None) -> finish "asm" None fragment
+      (FamilyCandidates base (Some (clause, fragment)) req-isa vs, other) -> finish "llvm" (Some clause) fragment [] req-isa
+      (other, FamilyCandidates base (Some (clause, fragment)) req-isa vs) -> finish "asm" (Some clause) fragment [] req-isa
+      (FamilyCandidates (Some fragment) None _ vs, other) -> finish "llvm" None fragment vs 0
+      (other, FamilyCandidates (Some fragment) None _ vs) -> finish "asm" None fragment vs 0
       other -> Err (string-concat-all ["no body applies to the current target profile: ", strings "; " (reverse missing), ". ", when-vocabulary])
 
   body-word-bits-for :: Nat -> List Expr -> Nat
@@ -718,10 +743,10 @@ module Cinch.Foreign where
             let has-verify = case verify-justification-word justification of Some w -> True; None -> False in
             if family == "llvm" then (case contained-ir body-result pure unverified has-verify (prim-use-symbols contracts) (string-split-on "\n" fragment) False [] of
               Err message -> Err message
-              Ok symbols -> (case record-candidate family when holds (PrimitiveFragment fragment symbols immediates contracts) llvm of
+              Ok symbols -> (case record-candidate word-bits family when holds (PrimitiveFragment fragment symbols immediates contracts) llvm of
                 Err message -> Err message
                 Ok next -> checked-prim-bodies word-bits owner pure rest rest-uses arity result ptr-sized next assembly reason))
-            else if family == "asm" then (case record-candidate family when holds (PrimitiveFragment fragment [] immediates contracts) assembly of
+            else if family == "asm" then (case record-candidate word-bits family when holds (PrimitiveFragment fragment [] immediates contracts) assembly of
               Err message -> Err message
               Ok next -> checked-prim-bodies word-bits owner pure rest rest-uses arity result ptr-sized llvm next reason)
             else Err (string-concat "unsupported inline primitive family " family)))
@@ -904,11 +929,11 @@ module Cinch.Foreign where
         let pure = pure-primitive-arrows (scheme-body scheme) in
         let ptr-sized = case result.parameter-type of UCon rname KType -> has rname ["Usize", "Isize"]; other -> False in
         let fb-bits = effective-fallback-word-bits word-bits bodies in
-        (case checked-prim-bodies fb-bits symbol pure bodies body-uses arity (foreign-llvm-type result) ptr-sized (FamilyCandidates None None) (FamilyCandidates None None) [] of
+        (case checked-prim-bodies fb-bits symbol pure bodies body-uses arity (foreign-llvm-type result) ptr-sized (FamilyCandidates None None 0 []) (FamilyCandidates None None 0 []) [] of
           Err message -> Err message
           Ok (body, condition) ->
             let trust = primitive-trust symbol bodies in
-            let family = case body of InlinePrimitive owner chosen immediates llvm assembly -> chosen in
+            let family = case body of InlinePrimitive owner chosen immediates llvm assembly variants req-isa -> chosen in
             if bodies-use-verify bodies then
               let (pnames, req-preds, param-preds, post-meta) = extract-scheme-meta (scheme-body scheme) 0 in
               let (post-binder, postcond) = case post-meta of
@@ -962,7 +987,7 @@ module Cinch.Foreign where
 
   selection-document-verified :: InlinePrimitive -> Option String -> String -> String -> Option String -> List TrustReceipt -> List String -> List PrimBody -> Json
   selection-document-verified body condition identity tier-name spec-id-opt receipts trust bodies = case body of
-    InlinePrimitive owner family immediates llvm assembly ->
+    InlinePrimitive owner family immediates llvm assembly variants req-isa ->
       let why = case condition of
             None -> string-concat-all ["the baseline `", family, "` body (the fallback when no `when` condition matches)"]
             Some clause -> string-concat-all ["the `", family, "` body's `when ", clause, "` condition holds in the target profile"] in
@@ -999,7 +1024,7 @@ module Cinch.Foreign where
   -- continue to use the target-independent identities of all checked bodies.
   selection-document :: InlinePrimitive -> Option String -> String -> Bool -> List String -> List PrimBody -> Json
   selection-document body condition identity justified trust bodies = case body of
-    InlinePrimitive owner family immediates llvm assembly ->
+    InlinePrimitive owner family immediates llvm assembly variants req-isa ->
       let why = case condition of
             None -> string-concat-all ["the baseline `", family, "` body (the fallback when no `when` condition matches)"]
             Some clause -> string-concat-all ["the `", family, "` body's `when ", clause, "` condition holds in the target profile"] in

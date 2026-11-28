@@ -997,6 +997,8 @@ module Cinch.Parse where
         else if arg == "never" then Ok "noinline" else Err "`#[inline]` expects always or never")
     else if family == "cold" then
       Some (family, if open == end then Ok "cold" else Err "`#[cold]` takes no arguments")
+    else if family == "multiversion" then
+      Some (family, if open == end then Ok "multiversion" else Err "`#[multiversion]` takes no arguments")
     else if family == "no-alloc" then
       Some (family, if open == end then Ok "no-alloc" else Err "`#[no-alloc]` takes no arguments")
     else if family == "fip" then
@@ -1066,7 +1068,7 @@ module Cinch.Parse where
     (DUnrollHint sp owner hint) : rest -> (name == owner && family == "unroll") || prior-function-hint name family rest
     (DInlineHint sp owner hint) : rest ->
       let category = (case hint of
-        Ok value | (value == "cold" || value == "no-alloc" || value == "fip" || value == "no-raw-ptr" || value == "byval" || value == "sret") -> value
+        Ok value | (value == "cold" || value == "multiversion" || value == "no-alloc" || value == "fip" || value == "no-raw-ptr" || value == "byval" || value == "sret") -> value
         Ok value | string-starts-with "alloc=" value -> "alloc"
         other -> "inline") in
       (name == owner && family == category) || prior-function-hint name family rest
@@ -1084,6 +1086,7 @@ module Cinch.Parse where
         None -> if prior-function-hint name category prior then
           (if category == "unroll" then Err "function carries two unroll hints: one hint family"
            else if category == "cold" then Err "two `cold` attributes on one construct"
+           else if category == "multiversion" then Err "two `multiversion` attributes on one construct"
            else if category == "alloc" || category == "fip" || category == "no-alloc" then Err ("two `" <> category <> "` attributes on one construct")
            else Err "one function carries one inline hint")
           else value) in

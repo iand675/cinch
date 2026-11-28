@@ -881,6 +881,7 @@ pub fn optimize_object_with_foreign(
     validate_object_roots(&residual, roots)?;
     let mut families = Vec::new();
     let mut out = specialize_with_roots(&residual, &mut report, roots, Some(&mut families));
+    crate::multiversion::apply(&mut out, profile);
     crate::simplify::simplify_with_foreign(&mut out, foreign, simplifier, &mut report.simplify);
     if report.unrecorded != 0 {
         return Err(crate::Error::plain(format!("object specialization has {} unrecorded representation arguments", report.unrecorded)));
@@ -918,6 +919,7 @@ pub fn optimize_with_foreign(
 ) -> crate::Result<(Program, OptReport)> {
     let (residual, mut report) = crate::core::optimize(program, profile)?;
     let mut out = specialize(&residual, &mut report);
+    crate::multiversion::apply(&mut out, profile);
     crate::simplify::simplify_with_foreign(&mut out, foreign, simplifier, &mut report.simplify);
     Ok((out, report))
 }

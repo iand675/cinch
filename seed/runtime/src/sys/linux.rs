@@ -422,6 +422,7 @@ mod c {
         pub(super) fn atexit(f: extern "C" fn()) -> i32;
         pub(super) fn dlopen(path: *const u8, mode: i32) -> *mut c_void;
         pub(super) fn dlsym(handle: *mut c_void, symbol: *const u8) -> *mut c_void;
+        pub(super) fn getauxval(kind: usize) -> usize;
     }
 
     /// Storage for a `pthread_attr_t`: 56 bytes on glibc x86_64 and
@@ -516,4 +517,8 @@ pub(crate) fn dlopen(path_nul: &[u8]) -> *mut c_void {
 
 pub(crate) fn dlsym(handle: *mut c_void, sym_nul: &[u8]) -> *mut c_void {
     unsafe { c::dlsym(handle, sym_nul.as_ptr()) }
+}
+
+pub(crate) fn getauxval(kind: usize) -> usize {
+    unsafe { c::getauxval(kind) }
 }

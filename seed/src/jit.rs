@@ -18,6 +18,10 @@ type LLVMContextRef = *mut c_void;
 type LLVMModuleRef = *mut c_void;
 type LLVMMemoryBufferRef = *mut c_void;
 type LLVMOrcLLJITRef = *mut c_void;
+type LLVMOrcLLJITBuilderRef = *mut c_void;
+type LLVMOrcJITTargetMachineBuilderRef = *mut c_void;
+type LLVMTargetMachineRef = *mut c_void;
+type LLVMPassBuilderOptionsRef = *mut c_void;
 type LLVMOrcThreadSafeContextRef = *mut c_void;
 type LLVMOrcThreadSafeModuleRef = *mut c_void;
 type LLVMOrcExecutionSessionRef = *mut c_void;
@@ -62,7 +66,48 @@ extern "C" {
     fn LLVMGetDataLayoutStr(module: LLVMModuleRef) -> *const c_char;
     fn LLVMSetDataLayout(module: LLVMModuleRef, layout: *const c_char);
 
-    fn LLVMOrcCreateLLJIT(result: *mut LLVMOrcLLJITRef, builder: *mut c_void) -> LLVMErrorRef;
+    fn LLVMOrcCreateLLJITBuilder() -> LLVMOrcLLJITBuilderRef;
+    fn LLVMOrcDisposeLLJITBuilder(builder: LLVMOrcLLJITBuilderRef);
+    fn LLVMOrcJITTargetMachineBuilderDetectHost(
+        result: *mut LLVMOrcJITTargetMachineBuilderRef,
+    ) -> LLVMErrorRef;
+    fn LLVMOrcLLJITBuilderSetJITTargetMachineBuilder(
+        builder: LLVMOrcLLJITBuilderRef,
+        jtmb: LLVMOrcJITTargetMachineBuilderRef,
+    );
+    fn LLVMOrcCreateLLJIT(
+        result: *mut LLVMOrcLLJITRef,
+        builder: LLVMOrcLLJITBuilderRef,
+    ) -> LLVMErrorRef;
+    fn LLVMCreatePassBuilderOptions() -> LLVMPassBuilderOptionsRef;
+    fn LLVMDisposePassBuilderOptions(options: LLVMPassBuilderOptionsRef);
+    fn LLVMRunPasses(
+        module: LLVMModuleRef,
+        passes: *const c_char,
+        tm: LLVMTargetMachineRef,
+        options: LLVMPassBuilderOptionsRef,
+    ) -> LLVMErrorRef;
+    fn LLVMOrcJITTargetMachineBuilderCreateFromTargetMachine(
+        tm: LLVMTargetMachineRef,
+    ) -> LLVMOrcJITTargetMachineBuilderRef;
+    fn LLVMGetDefaultTargetTriple() -> *mut c_char;
+    fn LLVMGetHostCPUName() -> *mut c_char;
+    fn LLVMGetHostCPUFeatures() -> *mut c_char;
+    fn LLVMGetTargetFromTriple(
+        triple: *const c_char,
+        target: *mut *mut c_void,
+        error_message: *mut *mut c_char,
+    ) -> c_int;
+    fn LLVMCreateTargetMachine(
+        target: *mut c_void,
+        triple: *const c_char,
+        cpu: *const c_char,
+        features: *const c_char,
+        level: c_int,
+        reloc: c_int,
+        code_model: c_int,
+    ) -> LLVMTargetMachineRef;
+    fn LLVMDisposeTargetMachine(tm: LLVMTargetMachineRef);
     fn LLVMOrcDisposeLLJIT(jit: LLVMOrcLLJITRef) -> LLVMErrorRef;
     fn LLVMOrcLLJITGetExecutionSession(jit: LLVMOrcLLJITRef) -> LLVMOrcExecutionSessionRef;
     fn LLVMOrcLLJITGetMainJITDylib(jit: LLVMOrcLLJITRef) -> LLVMOrcJITDylibRef;
@@ -178,8 +223,19 @@ impl JitEngine {
     pub fn new(runtime: Option<&Path>) -> Result<JitEngine> {
         initialize_llvm();
         unsafe {
+            // Configure ORC LLJIT with a host-detected TargetMachineBuilder so
+            // JIT-compiled code targets the exact live host CPU model and ISA
+            // extensions (ArmAes/ArmPmull/ArmCrc32/AesNi/Avx2/etc.).
+            let builder = LLVMOrcCreateLLJITBuilder();
+            let mut jtmb: LLVMOrcJITTargetMachineBuilderRef = ptr::null_mut();
+            let detect_err = LLVMOrcJITTargetMachineBuilderDetectHost(&mut jtmb);
+            if let Some(message) = take_error(detect_err) {
+                LLVMOrcDisposeLLJITBuilder(builder);
+                return Err(Error::plain(format!("detect ORC host target: {message}")));
+            }
+            LLVMOrcLLJITBuilderSetJITTargetMachineBuilder(builder, jtmb);
             let mut jit = ptr::null_mut();
-            let error = LLVMOrcCreateLLJIT(&mut jit, ptr::null_mut());
+            let error = LLVMOrcCreateLLJIT(&mut jit, builder);
             if let Some(message) = take_error(error) {
                 return Err(Error::plain(format!("create ORC LLJIT: {message}")));
             }
@@ -230,9 +286,12 @@ impl JitEngine {
         }
     }
 
-    /// Add one textual LLVM module to the engine.
+    /// Add one textual LLVM module to the engine, optionally running LLVM's
+    /// `-O3` optimization pipeline for the detected host CPU & ISA features
+    /// so specialized primitives inline directly across callers.
     pub fn add_ir(&mut self, ir: &str, name: &str) -> Result<()> {
         let module = self.parse_ir(ir, name)?;
+        self.optimize_module_for_host(module)?;
         unsafe {
             let module = LLVMOrcCreateNewThreadSafeModule(module, self.context);
             let dylib = LLVMOrcLLJITGetMainJITDylib(self.jit);
@@ -242,6 +301,121 @@ impl JitEngine {
             }
         }
         Ok(())
+    }
+
+    /// Run LLVM's `default<O3>` pass pipeline tuned for the live host CPU &
+    /// ISA features before handing a module to ORC LLJIT.
+    fn optimize_module_for_host(&self, module: LLVMModuleRef) -> Result<()> {
+        unsafe {
+            let triple = LLVMGetDefaultTargetTriple();
+            let cpu = LLVMGetHostCPUName();
+            let features = LLVMGetHostCPUFeatures();
+            let mut target: *mut c_void = ptr::null_mut();
+            let mut err_msg: *mut c_char = ptr::null_mut();
+            let failed = LLVMGetTargetFromTriple(triple, &mut target, &mut err_msg);
+            if failed != 0 {
+                if !err_msg.is_null() {
+                    LLVMDisposeMessage(err_msg);
+                }
+                LLVMDisposeMessage(triple);
+                LLVMDisposeMessage(cpu);
+                LLVMDisposeMessage(features);
+                return Ok(());
+            }
+            // LLVMCodeGenLevelAggressive = 3, LLVMRelocDefault = 0, LLVMCodeModelJITDefault = 1
+            let tm = LLVMCreateTargetMachine(target, triple, cpu, features, 3, 0, 1);
+            LLVMDisposeMessage(triple);
+            LLVMDisposeMessage(cpu);
+            LLVMDisposeMessage(features);
+            if tm.is_null() {
+                return Ok(());
+            }
+            let opts = LLVMCreatePassBuilderOptions();
+            let err = LLVMRunPasses(module, c"default<O3>".as_ptr(), tm, opts);
+            LLVMDisposePassBuilderOptions(opts);
+            LLVMDisposeTargetMachine(tm);
+            if let Some(message) = take_error(err) {
+                return Err(Error::plain(format!("JIT O3 optimize: {message}")));
+            }
+        }
+        Ok(())
+    }
+
+    /// Install a live-replaceable function dispatch slot (see
+    /// `crate::jit_specialize::build_replaceable_slot_ir`), returning the
+    /// initial `LLVMOrcResourceTrackerRef` owning the initial implementation.
+    pub fn install_replaceable_slot(
+        &mut self,
+        slot: &str,
+        entry: &str,
+        initial_target: &str,
+        initial_ir: &str,
+        ret_ty: &str,
+        param_tys: &[&str],
+    ) -> Result<LLVMOrcResourceTrackerRef> {
+        let tracker = self.add_ir_tracked(initial_ir, &format!("{slot}-initial"))?;
+        let slot_ir = crate::jit_specialize::build_replaceable_slot_ir(
+            slot,
+            entry,
+            initial_target,
+            ret_ty,
+            param_tys,
+        );
+        self.add_ir(&slot_ir, &format!("{slot}-trampoline"))?;
+        Ok(tracker)
+    }
+
+    /// Add one textual LLVM module owned by a fresh `LLVMOrcResourceTrackerRef`
+    /// so it can later be replaced and freed cleanly.
+    pub fn add_ir_tracked(
+        &mut self,
+        ir: &str,
+        name: &str,
+    ) -> Result<LLVMOrcResourceTrackerRef> {
+        let module = self.parse_ir(ir, name)?;
+        self.optimize_module_for_host(module)?;
+        unsafe {
+            let module = LLVMOrcCreateNewThreadSafeModule(module, self.context);
+            let dylib = LLVMOrcLLJITGetMainJITDylib(self.jit);
+            let tracker = LLVMOrcJITDylibCreateResourceTracker(dylib);
+            let error = LLVMOrcLLJITAddLLVMIRModuleWithRT(self.jit, tracker, module);
+            if let Some(message) = take_error(error) {
+                LLVMOrcReleaseResourceTracker(tracker);
+                return Err(Error::plain(format!("add tracked JIT module: {message}")));
+            }
+            Ok(tracker)
+        }
+    }
+
+    /// Live-replace an active dispatch slot with a newly compiled host-ISA
+    /// specialized LLVM IR module (`new_symbol`), atomically swapping the
+    /// slot pointer via `@__cinch_isa_swap_<slot>` and retiring `previous_rt`.
+    pub fn replace_with_specialized(
+        &mut self,
+        slot: &str,
+        previous_rt: Option<LLVMOrcResourceTrackerRef>,
+        specialized_ir: &str,
+        new_symbol: &str,
+    ) -> Result<LLVMOrcResourceTrackerRef> {
+        let next_rt = self.add_ir_tracked(specialized_ir, &format!("{slot}-specialized"))?;
+        let next_addr = self.lookup(new_symbol)?;
+        let swap_sym = crate::jit_specialize::swap_symbol_name(slot);
+        let swap_addr = self.lookup(&swap_sym)?;
+        let swap_fn: extern "C" fn(*mut c_void) -> *mut c_void =
+            unsafe { std::mem::transmute(swap_addr) };
+        let _prev_ptr = swap_fn(next_addr as *mut c_void);
+        if let Some(old) = previous_rt {
+            unsafe {
+                let err = LLVMOrcResourceTrackerRemove(old);
+                LLVMOrcReleaseResourceTracker(old);
+                if let Some(message) = take_error(err) {
+                    return Err(Error::plain(format!(
+                        "retire previous JIT implementation: {message}"
+                    )));
+                }
+            }
+        }
+        Ok(next_rt)
     }
 
     fn parse_ir(&self, ir: &str, name: &str) -> Result<LLVMModuleRef> {

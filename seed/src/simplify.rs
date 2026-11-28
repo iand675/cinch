@@ -4995,6 +4995,7 @@ pub fn simplify_with_foreign(
                     let before = *own;
                     let mut remaining = before;
                     let mut known_ctors: HashMap<LocalId, usize> = HashMap::new();
+                    let caller_isa = f.hints.required_isa;
                     inline_unit(
                         &mut body,
                         &table,
@@ -5007,6 +5008,7 @@ pub fn simplify_with_foreign(
                         &mut stack,
                         0,
                         loop_body,
+                        caller_isa,
                         &mut benefit,
                         opts,
                     );
@@ -5549,6 +5551,9 @@ struct InlineBody {
     /// Whether the callee is used as a value somewhere in the program, so a
     /// copy is not a replacement for every reference.
     valued: bool,
+    /// CPU ISA bitmask required by this callee (SIGILL soundness guard: never
+    /// inline into a caller whose `required_isa` does not cover these bits).
+    required_isa: u64,
 }
 
 impl InlineTable {
@@ -5684,6 +5689,7 @@ fn inline_table(
                     sites,
                     recursive: admitted.recursive,
                     valued: admitted.valued,
+                    required_isa: f.hints.required_isa,
                 },
             );
         }
@@ -6383,6 +6389,8 @@ fn inline_unit(
     // tail worker or a member of a recursive group), which divides the
     // benefit model's allowance at every site below it.
     loop_body: bool,
+    // ISA bitmask guaranteed by the enclosing caller (`FnHints::required_isa`).
+    caller_isa: u64,
     tally: &mut BenefitTally,
     opts: &SimplifyOptions,
 ) {
@@ -6390,13 +6398,13 @@ fn inline_unit(
     // call whose argument it is.
     match e {
         Core::Let(l, _, value, body) => {
-            inline_unit(value, table, tables, known_ctors, fresh, budget, facts, t, stack, depth, loop_body, tally, opts);
+            inline_unit(value, table, tables, known_ctors, fresh, budget, facts, t, stack, depth, loop_body, caller_isa, tally, opts);
             let tag_opt = ctor_app(value, tables).or_else(|| match &**value {
                 Core::Var(v) => known_ctors.get(v).copied(),
                 _ => None,
             });
             let saved = tag_opt.map(|tag| (*l, known_ctors.insert(*l, tag)));
-            inline_unit(body, table, tables, known_ctors, fresh, budget, facts, t, stack, depth, loop_body, tally, opts);
+            inline_unit(body, table, tables, known_ctors, fresh, budget, facts, t, stack, depth, loop_body, caller_isa, tally, opts);
             if let Some((id, old)) = saved {
                 match old {
                     Some(prev) => {
@@ -6409,7 +6417,7 @@ fn inline_unit(
             }
         }
         Core::Case { scrut, alts } => {
-            inline_unit(scrut, table, tables, known_ctors, fresh, budget, facts, t, stack, depth, loop_body, tally, opts);
+            inline_unit(scrut, table, tables, known_ctors, fresh, budget, facts, t, stack, depth, loop_body, caller_isa, tally, opts);
             let scrut_var = match &**scrut {
                 Core::Var(v) => Some(*v),
                 _ => None,
@@ -6419,7 +6427,7 @@ fn inline_unit(
                     (Some(v), CPat::Con { tag, .. }) => Some((v, known_ctors.insert(v, *tag))),
                     _ => None,
                 };
-                inline_unit(&mut alt.body, table, tables, known_ctors, fresh, budget, facts, t, stack, depth, loop_body, tally, opts);
+                inline_unit(&mut alt.body, table, tables, known_ctors, fresh, budget, facts, t, stack, depth, loop_body, caller_isa, tally, opts);
                 if let Some((v, old)) = saved {
                     match old {
                         Some(prev) => {
@@ -6433,21 +6441,21 @@ fn inline_unit(
             }
         }
         Core::App(head, args) => {
-            inline_unit(head, table, tables, known_ctors, fresh, budget, facts, t, stack, depth, loop_body, tally, opts);
+            inline_unit(head, table, tables, known_ctors, fresh, budget, facts, t, stack, depth, loop_body, caller_isa, tally, opts);
             for a in args {
-                inline_unit(a, table, tables, known_ctors, fresh, budget, facts, t, stack, depth, loop_body, tally, opts);
+                inline_unit(a, table, tables, known_ctors, fresh, budget, facts, t, stack, depth, loop_body, caller_isa, tally, opts);
             }
         }
         Core::Quote { holes, .. } | Core::DeclsQuote { holes, .. } => {
             // A quotation's retained body is a code unit of its own.
             for h in holes {
-                inline_unit(h, table, tables, known_ctors, fresh, budget, facts, t, stack, depth, loop_body, tally, opts);
+                inline_unit(h, table, tables, known_ctors, fresh, budget, facts, t, stack, depth, loop_body, caller_isa, tally, opts);
             }
             return;
         }
         _ => {
             for k in child_slots(e) {
-                inline_unit(k, table, tables, known_ctors, fresh, budget, facts, t, stack, depth, loop_body, tally, opts);
+                inline_unit(k, table, tables, known_ctors, fresh, budget, facts, t, stack, depth, loop_body, caller_isa, tally, opts);
             }
         }
     }
@@ -6455,6 +6463,11 @@ fn inline_unit(
     let Core::Global(g, _) = &**head else { return };
     let Some(callee) = table.get(&g.0) else { return };
     if tables.arity.get(&g.0) != Some(&args.len()) {
+        return;
+    }
+    // SIGILL soundness guard: never inline a function requiring ISA extensions
+    // that the enclosing caller does not guarantee.
+    if (caller_isa & callee.required_isa) != callee.required_isa {
         return;
     }
     // The stack rule: a unit already being unfolded in this chain is never
@@ -6639,7 +6652,7 @@ fn inline_unit(
     // (`Eq_Nat.==` would still name `natCmp` through a second wrapper), and
     // the chain is what the depth cap and the stack bound.
     stack.push(name);
-    inline_unit(&mut copy, table, tables, known_ctors, fresh, budget, facts, t, stack, depth + 1, loop_body, tally, opts);
+    inline_unit(&mut copy, table, tables, known_ctors, fresh, budget, facts, t, stack, depth + 1, loop_body, caller_isa, tally, opts);
     stack.pop();
     *e = copy;
 }

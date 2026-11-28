@@ -3268,6 +3268,13 @@ pub struct FnHints {
     /// loop metadata on the loop the definition's self tail recursion
     /// lowers to ([`crate::loopmeta`]).
     pub unroll: Option<UnrollHint>,
+    /// `#[multiversion]` on a function declaration: clone-then-inline ISA
+    /// specialization boundary (`crate::multiversion`).
+    pub multiversion: bool,
+    /// Bitmask of CPU ISA extensions (`crate::isa`) required to execute this
+    /// function safely. Non-zero values emit LLVM `"target-features"` and
+    /// forbid inlining into callers lacking those bits (SIGILL guard).
+    pub required_isa: u64,
 }
 
 /// Per-function metadata the optimizer's preservation discipline needs
@@ -4175,6 +4182,18 @@ pub enum PrimAbiTy {
     Unit,
 }
 
+/// One runtime-detectable ISA specialization of a `prim` retained beside its
+/// baseline fallback when `TargetProfile::runtime_dispatch` is enabled.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RuntimePrimVariant {
+    /// Index into `PrimPlan::bodies`.
+    pub body_index: usize,
+    /// Canonical ISA feature bitmask (`crate::isa`) required by this body.
+    pub required_isa: u64,
+    /// LLVM `"target-features"` string for this variant (e.g. `"+aes"`).
+    pub llvm_features: String,
+}
+
 /// A checked `prim` (primitive operations and inline target IR
 /// specification section 8): the report and artifact manifest record,
 /// per prim, the selected body's family and condition, its tier, its
@@ -4215,6 +4234,12 @@ pub struct PrimPlan {
     /// The artifact identity: the signature plus the law identities for
     /// a justified prim; the body content hash for an assumed one.
     pub identity: String,
+    /// Runtime-detectable ISA variants retained beside the baseline body,
+    /// ordered from most specific (highest bit count) to least specific.
+    pub runtime_variants: Vec<RuntimePrimVariant>,
+    /// ISA bitmask required unconditionally by `selected` (non-zero on
+    /// specialized `$isa_<hex>` prim clones or statically guaranteed ISA builds).
+    pub required_isa: u64,
 }
 
 /// One instance's law check row for the artifact manifest (primitive
@@ -4777,6 +4802,10 @@ pub struct TargetProfile {
     pub proof_cache: Option<std::path::PathBuf>,
     /// Air-gapped replay-only verification (`--replay-only` or `CINCH_REPLAY_ONLY=1`).
     pub replay_only: bool,
+    /// Retain runtime-detectable ISA `prim` variants and run Core clone-then-inline
+    /// multi-versioning on native targets. On by default for `native()`; disabled on
+    /// Wasm, `--no-runtime-dispatch` / `CINCH_NO_RUNTIME_DISPATCH=1`, or `--target-cpu=native`.
+    pub runtime_dispatch: bool,
 }
 
 /// The build host's `(os, arch, libc)` as last-resort defaults for the
@@ -4864,7 +4893,24 @@ impl TargetProfile {
             prim_verify: crate::prim_verify::PrimVerifyMode::from_env(),
             proof_cache: crate::prim_verify::proof_cache_dir_from_env(),
             replay_only: crate::prim_verify::replay_only_from_env(),
+            runtime_dispatch: runtime_dispatch_from_env(),
         }
+    }
+
+    /// Native profile populated with the live host CPU's detected ISA capabilities
+    /// (`--target-cpu=native` and `cinch jit`). Statically guarantees every host
+    /// ISA extension so zero runtime dispatch checks are emitted and optimal
+    /// implementations inline directly across all callers.
+    pub fn native_detected() -> Self {
+        let mut p = Self::native();
+        p.name = "native-host".to_string();
+        for cap in crate::isa::detect_host_capability_names(&p.arch) {
+            if !p.features.contains(&cap) {
+                p.features.push(cap);
+            }
+        }
+        p.runtime_dispatch = false;
+        p
     }
 
     /// A wasm32 target (WebAssembly and WASI specification sections 2
@@ -4908,8 +4954,15 @@ impl TargetProfile {
             prim_verify: crate::prim_verify::PrimVerifyMode::from_env(),
             proof_cache: crate::prim_verify::proof_cache_dir_from_env(),
             replay_only: crate::prim_verify::replay_only_from_env(),
+            runtime_dispatch: false,
         }
     }
+}
+
+/// Runtime CPU ISA dispatch is enabled on native builds unless
+/// `CINCH_NO_RUNTIME_DISPATCH=1` is set in the compiler environment.
+pub fn runtime_dispatch_from_env() -> bool {
+    std::env::var_os("CINCH_NO_RUNTIME_DISPATCH").is_none_or(|v| v == "0" || v.is_empty())
 }
 
 /// Reclamation is on unless `CINCH_RECLAIM=0` is in the compiler's
@@ -5346,6 +5399,55 @@ impl WhenCond {
     /// Does every atom hold in the target profile?
     pub(crate) fn holds(&self, target: &TargetProfile) -> bool {
         self.atoms.iter().all(|a| a.holds(target))
+    }
+
+    /// If this `when` condition does not statically hold in `target` ONLY
+    /// because one or more positive `Available <Cap>` atoms name runtime-
+    /// detectable ISA capabilities for `target.arch`, return the combined
+    /// canonical ISA bitmask required at runtime. Returns `None` if the
+    /// condition already holds statically, if any platform atom fails, if any
+    /// negated atom fails, or if any failing capability is not detectable.
+    pub(crate) fn runtime_detectable_isa(&self, target: &TargetProfile) -> Option<u64> {
+        if !target.runtime_dispatch || target.artifact != ArtifactProfile::Native {
+            return None;
+        }
+        let mut mask = 0u64;
+        for atom in &self.atoms {
+            if atom.holds(target) {
+                continue;
+            }
+            if atom.negated {
+                return None;
+            }
+            match &atom.kind {
+                WhenKind::Capability(cap) => {
+                    let info = crate::isa::lookup_for_arch(&target.arch, cap)?;
+                    mask |= info.bit;
+                }
+                _ => return None,
+            }
+        }
+        if mask != 0 {
+            Some(mask)
+        } else {
+            None
+        }
+    }
+
+    /// The ISA bitmask statically required by positive `Available <Cap>` atoms
+    /// in this condition when it already holds statically (e.g. `--target-cpu=native`).
+    pub(crate) fn static_isa_mask(&self, target: &TargetProfile) -> u64 {
+        let mut mask = 0u64;
+        for atom in &self.atoms {
+            if !atom.negated {
+                if let WhenKind::Capability(cap) = &atom.kind {
+                    if let Some(info) = crate::isa::lookup_for_arch(&target.arch, cap) {
+                        mask |= info.bit;
+                    }
+                }
+            }
+        }
+        mask
     }
 
     /// Every atom with its outcome in the target profile, so a false

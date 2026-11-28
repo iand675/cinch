@@ -26,10 +26,13 @@ pub mod ifaceopt;
 pub mod interface;
 mod package_interfaces;
 pub mod intern;
+pub mod isa;
 #[cfg(feature = "jit")]
 pub mod jit;
+pub mod jit_specialize;
 #[cfg(all(feature = "jit", any(target_os = "macos", target_os = "linux")))]
 pub mod native_jit;
+pub mod multiversion;
 pub mod known;
 pub mod layout;
 pub mod lexer;

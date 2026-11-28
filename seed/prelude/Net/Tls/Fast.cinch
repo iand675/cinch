@@ -428,6 +428,7 @@ module Net.Tls.Fast where
 
   #[inline(always)]
   #[no-alloc]
+  #[multiversion]
   aes-enc10-loop :: I64 -> U8 -> U32 -> U128 ->{MVar} U128
   aes-enc10-loop base hw-aes r st =
     let rk = raw-load-u128 (wrapping-add-i64 base (wrapping-shl-i64 (u32-to-i64 r) 4)) in
@@ -439,6 +440,7 @@ module Net.Tls.Fast where
 
   #[inline(always)]
   #[no-alloc]
+  #[multiversion]
   aes-enc14-loop :: I64 -> U8 -> U32 -> U128 ->{MVar} U128
   aes-enc14-loop base hw-aes r st =
     let rk = raw-load-u128 (wrapping-add-i64 base (wrapping-shl-i64 (u32-to-i64 r) 4)) in
@@ -668,6 +670,7 @@ module Net.Tls.Fast where
 
   -- | Absorb a raw DMA buffer `[addr .. addr + len)` into GHASH accumulator `y`.
   #[no-alloc]
+  #[multiversion]
   ghash-dma :: U8 -> U128 -> U128 -> I64 -> U32 -> U32 ->{MVar} U128
   ghash-dma hw-clmul h y addr off len =
     if ge-u32 off len then y
@@ -693,6 +696,7 @@ module Net.Tls.Fast where
 
   -- | In-place GCTR encryption/decryption over `[buf-addr .. buf-addr + len)`.
   #[no-alloc]
+  #[multiversion]
   gctr-dma-in-place :: I64 -> U8 -> U8 -> U128 -> I64 -> U32 -> U32 ->{MVar} Unit
   gctr-dma-in-place key-base suite hw-aes ctr buf-addr off len =
     if ge-u32 off len then ()
@@ -709,22 +713,27 @@ module Net.Tls.Fast where
 
   -- | Compute the 16-byte GCM authentication tag over `(aad, ct)` under `j0`.
   #[no-alloc]
+  #[multiversion]
   gcm-tag-dma :: TlsAeadKey -> U128 -> I64 -> U32 -> I64 -> U32 ->{MVar} U128
   gcm-tag-dma key j0 ct-addr ct-len aad-addr aad-len =
     let base = wrapping-u64-to-i64 key.aead-dma-base in
     let h = raw-load-u128 (wrapping-add-i64 base off-ghash-h) in
-    let ya = ghash-dma key.aead-hw-clmul h 0 aad-addr 0 aad-len in
-    let yc = ghash-dma key.aead-hw-clmul h ya ct-addr 0 ct-len in
-    let s = ghash-step-na key.aead-hw-clmul h (bit-xor-u128 yc (ghash-length-block aad-len ct-len)) in
-    bit-xor-u128 s (aes-encrypt-block-dma base key.aead-suite key.aead-hw-aes j0)
+    let hw-clmul = if ne-u32 (cpu-has-clmul 0) 0 then 1 else 0 in
+    let hw-aes = if ne-u32 (cpu-has-aes 0) 0 then 1 else 0 in
+    let ya = ghash-dma hw-clmul h 0 aad-addr 0 aad-len in
+    let yc = ghash-dma hw-clmul h ya ct-addr 0 ct-len in
+    let s = ghash-step-na hw-clmul h (bit-xor-u128 yc (ghash-length-block aad-len ct-len)) in
+    bit-xor-u128 s (aes-encrypt-block-dma base key.aead-suite hw-aes j0)
 
   -- | In-place AES-GCM seal (shared by AES-128-GCM and AES-256-GCM).
   #[no-alloc]
+  #[multiversion]
   gcm-seal-in-place-core :: TlsAeadKey -> U64 -> I64 -> U32 -> I64 -> U32 ->{MVar} Bool
   gcm-seal-in-place-core key seq buf-addr len aad-addr aad-len =
     let base = wrapping-u64-to-i64 key.aead-dma-base in
+    let hw-aes = if ne-u32 (cpu-has-aes 0) 0 then 1 else 0 in
     let j0 = gcm-j0-from-key key seq in
-    let _ = gctr-dma-in-place base key.aead-suite key.aead-hw-aes (gcm-inc32 j0) buf-addr 0 len in
+    let _ = gctr-dma-in-place base key.aead-suite hw-aes (gcm-inc32 j0) buf-addr 0 len in
     let tag = gcm-tag-dma key j0 buf-addr len aad-addr aad-len in
     let _ = raw-store-u128 (wrapping-add-i64 buf-addr (u32-to-i64 len)) tag in
     na-true
@@ -732,15 +741,17 @@ module Net.Tls.Fast where
   -- | In-place AES-GCM open: verifies 16-byte tag at `buf-addr + len` in constant
   -- time before decrypting; zeroes `buf-addr[0..len]` on authentication failure.
   #[no-alloc]
+  #[multiversion]
   gcm-open-in-place-core :: TlsAeadKey -> U64 -> I64 -> U32 -> I64 -> U32 ->{MVar} Bool
   gcm-open-in-place-core key seq buf-addr len aad-addr aad-len =
     let base = wrapping-u64-to-i64 key.aead-dma-base in
+    let hw-aes = if ne-u32 (cpu-has-aes 0) 0 then 1 else 0 in
     let j0 = gcm-j0-from-key key seq in
     let expected = gcm-tag-dma key j0 buf-addr len aad-addr aad-len in
     let received = raw-load-u128 (wrapping-add-i64 buf-addr (u32-to-i64 len)) in
     let diff = bit-xor-u128 expected received in
     if eq-u128 diff 0 then
-      let _ = gctr-dma-in-place base key.aead-suite key.aead-hw-aes (gcm-inc32 j0) buf-addr 0 len in
+      let _ = gctr-dma-in-place base key.aead-suite hw-aes (gcm-inc32 j0) buf-addr 0 len in
       na-true
     else
       let _ = raw-zero-bytes buf-addr 0 len in

@@ -394,6 +394,19 @@ fn main() {
             }
             "--emit-interface-optimisations" => opts.emit_interface_optimisations = true,
             "--no-reclaim" => opts.no_reclaim = true,
+            "--no-runtime-dispatch" => opts.no_runtime_dispatch = true,
+            "--target-cpu=native" => opts.target_cpu_native = true,
+            "--target-cpu" => {
+                i += 1;
+                match rest.get(i).map(String::as_str) {
+                    Some("native") => opts.target_cpu_native = true,
+                    Some("generic") | Some("baseline") => opts.target_cpu_native = false,
+                    _ => {
+                        eprintln!("cinch: --target-cpu expects `native` or `generic`");
+                        exit(2);
+                    }
+                }
+            }
             "--lax-prim-verify" => opts.prim_verify = Some(cinch::prim_verify::PrimVerifyMode::Lax),
             "--model-fail-on-capped" => opts.model_fail_on_capped = true,
             "--replay-only" => opts.replay_only = true,

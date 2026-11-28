@@ -112,6 +112,13 @@ mod c {
         pub(super) fn atexit(f: extern "C" fn()) -> i32;
         pub(super) fn dlopen(path: *const u8, mode: i32) -> *mut c_void;
         pub(super) fn dlsym(handle: *mut c_void, symbol: *const u8) -> *mut c_void;
+        pub(super) fn sysctlbyname(
+            name: *const u8,
+            oldp: *mut c_void,
+            oldlenp: *mut usize,
+            newp: *const c_void,
+            newlen: usize,
+        ) -> i32;
         // This platform's per-thread `errno` slot (`__errno_location`
         // elsewhere).
         pub(super) fn __error() -> *mut i32;
@@ -367,4 +374,20 @@ pub(crate) fn dlopen(path_nul: &[u8]) -> *mut c_void {
 
 pub(crate) fn dlsym(handle: *mut c_void, sym_nul: &[u8]) -> *mut c_void {
     unsafe { c::dlsym(handle, sym_nul.as_ptr()) }
+}
+
+/// Query a boolean `sysctlbyname` flag (`i32 != 0`) using a NUL-terminated name.
+pub(crate) fn sysctl_flag_nul(name_nul: &[u8]) -> bool {
+    let mut val: i32 = 0;
+    let mut len = std::mem::size_of::<i32>();
+    let rc = unsafe {
+        c::sysctlbyname(
+            name_nul.as_ptr(),
+            (&mut val as *mut i32).cast(),
+            &mut len,
+            std::ptr::null(),
+            0,
+        )
+    };
+    rc == 0 && val != 0
 }

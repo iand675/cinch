@@ -4821,6 +4821,12 @@ pub struct DriverOptions {
     /// `--model-fail-on-capped` (`CINCH_MODEL_FAIL_ON_CAPPED=1`): fail checking
     /// if any `machine` state-space exploration hits its `max_states` cap.
     pub model_fail_on_capped: bool,
+    /// `--target-cpu=native`: probe live host CPU ISA features into the target
+    /// profile (statically specialized, zero runtime dispatch).
+    pub target_cpu_native: bool,
+    /// `--no-runtime-dispatch`: disable runtime ISA feature detection and Core
+    /// multi-versioning (pure static baseline).
+    pub no_runtime_dispatch: bool,
     /// The words the CLI forwards to the program `Mode::Run` executes:
     /// every argument after the entry file (`cinch run f.cinch a b`, or
     /// everything after `--` verbatim). They land on the built program's
@@ -5309,6 +5315,8 @@ fn core_emit(args: &[String]) -> i32 {
             "--case-of-case" => opts.case_of_case = true,
             "--no-stack-alloc" => opts.no_stack_alloc = true,
             "--no-reclaim" => opts.no_reclaim = true,
+            "--no-runtime-dispatch" => opts.no_runtime_dispatch = true,
+            "--target-cpu=native" => opts.target_cpu_native = true,
             "--escape-report" => opts.escape_report = true,
             "--stack-frame-limit" => {
                 i += 1;
@@ -5521,6 +5529,21 @@ pub fn target_profile(opts: &DriverOptions) -> Result<crate::core::TargetProfile
     }
     if opts.replay_only {
         profile.replay_only = true;
+    }
+    if opts.target_cpu_native {
+        if profile.artifact == crate::core::ArtifactProfile::Native
+            && !is_foreign(&profile)
+        {
+            for cap in crate::isa::detect_host_capability_names(&profile.arch) {
+                if !profile.features.contains(&cap) {
+                    profile.features.push(cap);
+                }
+            }
+            profile.runtime_dispatch = false;
+        }
+    }
+    if opts.no_runtime_dispatch {
+        profile.runtime_dispatch = false;
     }
     Ok(profile)
 }
@@ -6717,11 +6740,15 @@ pub fn jit_file(path: &Path) -> Result<i32> {
     let tmp =
         tempfile::tempdir().map_err(|e| Error::plain(format!("jit scratch directory: {e}")))?;
     let ir_path = tmp.path().join("program.ll");
+    // JIT always targets the live host CPU: detect host ISA extensions so
+    // optimal hardware implementations inline directly with zero dispatch.
+    let mut opts = DriverOptions::default();
+    opts.target_cpu_native = true;
     driver_opts(
         Mode::EmitIr,
         path,
         Some(&ir_path),
-        &DriverOptions::default(),
+        &opts,
     )?;
     let ir = std::fs::read_to_string(&ir_path)
         .map_err(|e| Error::plain(format!("{}: {e}", ir_path.display())))?;

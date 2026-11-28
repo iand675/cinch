@@ -2990,6 +2990,7 @@ impl Checker {
             set.inline,
             set.unroll,
             set.fn_cold,
+            set.multiversion,
             *span,
         )?;
         self.record_fn_safety(
@@ -3885,6 +3886,7 @@ impl Checker {
                         set.inline,
                         set.unroll,
                         set.fn_cold,
+                        set.multiversion,
                         eq.span,
                     )?;
                     self.record_fn_safety(
@@ -4174,7 +4176,7 @@ impl Checker {
                     // (primitive operations and inline target IR
                     // specification section 7).
                     let unit = fn_id(&module, &p.name.text).0;
-                    self.record_fn_hints(&unit, set.inline, set.unroll, set.fn_cold, p.span)?;
+                    self.record_fn_hints(&unit, set.inline, set.unroll, set.fn_cold, set.multiversion, p.span)?;
                     if unit.starts_with("cinch.prim.") || unit.starts_with("cinch.runtime.") {
                         return Err(Error::at(
                             p.name.span,
@@ -6370,6 +6372,18 @@ impl Checker {
                         ));
                     }
                     out.unroll = Some(hint);
+                }
+                "multiversion" => {
+                    if site != AttrSite::FnDecl {
+                        return Err(Error::at(a.span, site.placement_error("multiversion")));
+                    }
+                    if !args.trim().is_empty() {
+                        return Err(Error::at(
+                            a.span,
+                            "`#[multiversion]` takes no arguments",
+                        ));
+                    }
+                    out.multiversion = true;
                 }
                 "unpack" | "nounpack" => {
                     if site != AttrSite::Field || a.args.is_some() {
@@ -9973,6 +9987,45 @@ impl Checker {
                     format!("prim:{unit}#{}", crate::interface::content_hash(&body_text))
                 }
             };
+            let mut runtime_variants: Vec<crate::core::RuntimePrimVariant> = Vec::new();
+            if target.runtime_dispatch && target.artifact == crate::core::ArtifactProfile::Native {
+                // Retain runtime-detectable `llvm` (and `asm`) bodies whose `when`
+                // condition matches the target platform and fails ONLY on
+                // detectable ISA capabilities (e.g. `when arch aarch64 when Available ArmAes`).
+                let sel_fam = bodies[selected].family.as_str();
+                for (i, bd) in bodies.iter().enumerate() {
+                    if i == selected || bd.family != sel_fam {
+                        continue;
+                    }
+                    if let Some(cond) = &conds[i] {
+                        if let Some(mask) = cond.runtime_detectable_isa(target) {
+                            if let Some(llvm_features) =
+                                crate::isa::llvm_target_features(&target.arch, mask)
+                            {
+                                // Deduplicate by required_isa mask (first wins if equal).
+                                if !runtime_variants.iter().any(|v| v.required_isa == mask) {
+                                    runtime_variants.push(crate::core::RuntimePrimVariant {
+                                        body_index: i,
+                                        required_isa: mask,
+                                        llvm_features,
+                                    });
+                                }
+                            }
+                        }
+                    }
+                }
+                // Most specific (highest bit count, then highest mask) first for deterministic dispatch.
+                runtime_variants.sort_by(|a, b| {
+                    b.required_isa
+                        .count_ones()
+                        .cmp(&a.required_isa.count_ones())
+                        .then_with(|| b.required_isa.cmp(&a.required_isa))
+                });
+            }
+            let selected_required_isa = conds[selected]
+                .as_ref()
+                .map(|c| c.static_isa_mask(target))
+                .unwrap_or(0);
             let plan = crate::core::PrimPlan {
                 unit: unit.clone(),
                 module: module.clone(),
@@ -9994,19 +10047,25 @@ impl Checker {
                 family_units,
                 bodies,
                 identity,
+                runtime_variants,
+                required_isa: selected_required_isa,
             };
             // The synthesized unit is a leaf like a foreign import: its
             // content is the inline target fragment (section 7).
             let mut meta = crate::core::FnMeta::default();
             meta.prim_body = true;
             meta.pure = pure;
+            let mut prim_hints = self.fn_hints.get(&unit).cloned().unwrap_or_default();
+            if selected_required_isa != 0 {
+                prim_hints.required_isa |= selected_required_isa;
+            }
             self.fns.push(crate::core::FnDef {
                 id: crate::core::GlobalId(unit.clone()),
                 params: (0..arity).map(|i| format!("p{i}")).collect(),
                 body: crate::core::Core::Unit,
                 prim: None,
                 ctor: None,
-                hints: self.fn_hints.get(&unit).cloned().unwrap_or_default(),
+                hints: prim_hints,
                 meta,
                 // An inline target fragment receives its arguments as
                 // machine scalars (`validate_prim_body` refuses anything
@@ -14432,6 +14491,9 @@ pub(crate) struct AttrSet {
     /// `#[cold]` at a function declaration: the function-level hint of
     /// section 5.
     pub fn_cold: bool,
+    /// `#[multiversion]` at a function declaration: clone-then-inline ISA
+    /// specialization boundary.
+    pub multiversion: bool,
     pub repr: Option<ReprSpec>,
     pub capability: bool,
     pub unpack: Option<bool>,
@@ -20625,9 +20687,10 @@ impl Checker {
         inline: Option<InlineHint>,
         unroll: Option<UnrollHint>,
         cold: bool,
+        multiversion: bool,
         span: ast::Span,
     ) -> Result<()> {
-        if inline.is_none() && unroll.is_none() && !cold {
+        if inline.is_none() && unroll.is_none() && !cold && !multiversion {
             return Ok(());
         }
         let entry = self.fn_hints.entry(key.to_string()).or_default();
@@ -20663,6 +20726,15 @@ impl Checker {
                 ));
             }
             entry.cold = true;
+        }
+        if multiversion {
+            if entry.multiversion {
+                return Err(Error::at(
+                    span,
+                    format!("{key} carries two `#[multiversion]` hints"),
+                ));
+            }
+            entry.multiversion = true;
         }
         Ok(())
     }

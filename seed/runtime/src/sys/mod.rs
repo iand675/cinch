@@ -431,6 +431,18 @@ pub(crate) fn dlsym(handle: *mut std::ffi::c_void, sym: &[u8]) -> *mut std::ffi:
     with_name(sym, |s| back::dlsym(handle, s)).unwrap_or(std::ptr::null_mut())
 }
 
+/// Query a boolean Darwin `sysctlbyname` flag by NUL-terminated name.
+#[cfg(target_os = "macos")]
+pub(crate) fn sysctl_flag_nul(name_nul: &[u8]) -> bool {
+    back::sysctl_flag_nul(name_nul)
+}
+
+/// Query a Linux ELF auxiliary vector entry (`AT_HWCAP`, `AT_HWCAP2`, ...).
+#[cfg(target_os = "linux")]
+pub(crate) fn getauxval(kind: usize) -> usize {
+    back::getauxval(kind)
+}
+
 // ---------------------------------------------------------------------------
 // Names
 // ---------------------------------------------------------------------------

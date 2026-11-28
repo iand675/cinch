@@ -487,6 +487,9 @@ fn emit_module(
     out.push_str("declare noalias nonnull ptr @cinch_alloc_shaped_desc(i64, i64, ptr) nounwind\n");
     out.push_str("declare noalias nonnull ptr @cinch_alloc_ctor_tagged(i64, i64, i64) nounwind\n");
     out.push_str("declare i64 @cinch_exit_check(i64)\n");
+    if cx.native {
+        out.push_str("declare i64 @cinch_cpu_features() nounwind readonly willreturn\n");
+    }
     // `memcpy`'s length is `size_t`, the target's pointer width, so a
     // 32-bit module declares it `i32` and its calls pass `i32` (a
     // 64-bit declaration makes wasm-ld reject the module: the runtime's
@@ -1143,6 +1146,7 @@ fn emit_module(
             &classes[&u.name],
             cx.native,
             profile.arch == "wasm32",
+            &profile.arch,
         );
         assemble_unit(
             &mut out,
@@ -1830,6 +1834,7 @@ impl Registry {
         class: &UnitClass,
         native: bool,
         wasm: bool,
+        arch: &str,
     ) -> Option<String> {
         let mut attrs: Vec<String> = Vec::new();
         if native {
@@ -1851,8 +1856,17 @@ impl Registry {
         // It is a per-function attribute, not a module directive, and
         // every function carries it because a callee without it is not a
         // legal `musttail` target.
+        let mut target_feats: Vec<String> = Vec::new();
         if wasm {
-            attrs.push("\"target-features\"=\"+tail-call\"".to_string());
+            target_feats.push("+tail-call".to_string());
+        }
+        if hints.required_isa != 0 {
+            if let Some(isa_feats) = crate::isa::llvm_target_features(arch, hints.required_isa) {
+                target_feats.push(isa_feats);
+            }
+        }
+        if !target_feats.is_empty() {
+            attrs.push(format!("\"target-features\"=\"{}\"", target_feats.join(",")));
         }
         // Cinch has no unwinding: a definition cannot resume past a
         // callee that does not return. The one hole is a foreign call,
@@ -3539,6 +3553,7 @@ fn classify_callee(sym: &str, units: &HashSet<String>, extra: Option<&str>) -> C
         // unused result is dead code, and the hint would be deleted before
         // it could be inlined (`crate::slots`'s `slotsPrefetch`).
         s if s.starts_with("llvm.prefetch") => Callee::Extern,
+        "cinch_cpu_features" | "cinch_cpu_has_feature" => Callee::Pure,
         s if s.starts_with("llvm.") => Callee::Pure,
         _ => Callee::Extern,
     }
@@ -19288,9 +19303,40 @@ fn prim_decl_units(
             continue;
         }
         impl_names.push(format!("{}.{}", plan.unit, fam));
-        units.push(prim_impl_unit(reg, plan, *bi, asm)?);
+        units.push(prim_impl_unit(
+            reg,
+            plan,
+            *bi,
+            asm,
+            None,
+            plan.required_isa,
+            crate::core::InlineHint::Always,
+        )?);
     }
-    units.push(prim_wrapper_unit(cx, reg, plan, f, &impl_names)?);
+    let mut rt_dispatch: Vec<(u64, String)> = Vec::new();
+    if cx.native {
+        for rv in &plan.runtime_variants {
+            let body = &plan.bodies[rv.body_index];
+            let asm = body.family == "asm";
+            let suffix = crate::isa::mask_suffix(rv.required_isa);
+            let variant_name = format!("{}.{}.{}", plan.unit, body.family, suffix);
+            // Keep runtime-variant workers called from the baseline canonical
+            // dispatcher out of line (`Never`) so LLVM never hoists target-specific
+            // instructions above the runtime guard. Multi-versioned `$mv_hw` callers
+            // invoke `<prim>$isa_<hex>` directly, whose worker is `Always` inline.
+            units.push(prim_impl_unit(
+                reg,
+                plan,
+                rv.body_index,
+                asm,
+                Some(&suffix),
+                rv.required_isa,
+                crate::core::InlineHint::Never,
+            )?);
+            rt_dispatch.push((rv.required_isa, variant_name));
+        }
+    }
+    units.push(prim_wrapper_unit(cx, reg, plan, f, &impl_names, &rt_dispatch)?);
     Ok(())
 }
 
@@ -19301,9 +19347,20 @@ fn prim_decl_units(
 /// metadata naming the immediate parameters: LLVM admits the `immarg`
 /// parameter attribute only on intrinsics, and the checker enforces the
 /// constant arguments (`design/llvm-contract-attributes.md`).
-fn prim_impl_unit(reg: &Registry, plan: &PrimPlan, idx: usize, asm: bool) -> Result<EmittedUnit> {
+fn prim_impl_unit(
+    reg: &Registry,
+    plan: &PrimPlan,
+    idx: usize,
+    asm: bool,
+    variant_suffix: Option<&str>,
+    required_isa: u64,
+    inline_hint: crate::core::InlineHint,
+) -> Result<EmittedUnit> {
     let body = &plan.bodies[idx];
-    let name = format!("{}.{}", plan.unit, body.family);
+    let name = match variant_suffix {
+        Some(suf) => format!("{}.{}.{}", plan.unit, body.family, suf),
+        None => format!("{}.{}", plan.unit, body.family),
+    };
     let params: Vec<String> = plan
         .args
         .iter()
@@ -19363,7 +19420,8 @@ fn prim_impl_unit(reg: &Registry, plan: &PrimPlan, idx: usize, asm: bool) -> Res
     };
     let scan = scan_body(&code, reg.unit_symbols(), None);
     let mut impl_hints = crate::core::FnHints::default();
-    impl_hints.inline = Some(crate::core::InlineHint::Always);
+    impl_hints.inline = Some(inline_hint);
+    impl_hints.required_isa = required_isa;
     Ok(EmittedUnit {
         name,
         hints: impl_hints,
@@ -19388,12 +19446,16 @@ fn prim_impl_unit(reg: &Registry, plan: &PrimPlan, idx: usize, asm: bool) -> Res
 /// The canonical word unit of a `prim`: the closure ABI bridged to the
 /// selected body's implementation (the intrinsic units' bridge
 /// convention: truncate the word in, canonicalize the result out).
+/// When `rt_dispatch` is non-empty, emits a fast `cinch_cpu_features()`
+/// bitmask branch chain selecting the most specific live host ISA variant
+/// before falling back to the portable baseline body.
 fn prim_wrapper_unit(
     _cx: &LowerCx,
     reg: &Registry,
     plan: &PrimPlan,
     f: &FnDef,
     impl_names: &[String],
+    rt_dispatch: &[(u64, String)],
 ) -> Result<EmittedUnit> {
     let name = &plan.unit;
     let sel = &plan.bodies[plan.selected];
@@ -19414,32 +19476,60 @@ fn prim_wrapper_unit(
     }
     let ret_ty = abi_word(&plan.res);
     let ret_cross = narrow.map_or(Cross::WORD, |s| s.ret);
-    if matches!(plan.res, PrimAbiTy::Unit) {
-        b.line(&format!(
-            "call void @{}({})",
-            quote(&impl_name),
-            args.join(", ")
-        ));
-        b.line("ret i64 0");
-    } else {
-        let v = b.reg();
-        b.line(&format!(
-            "{v} = call {ret_ty} @{}({})",
-            quote(&impl_name),
-            args.join(", ")
-        ));
-        if ret_cross.is_ptr() {
-            b.line(&format!("ret ptr {v}"));
+    let emit_call_and_ret = |b: &mut Builder, target: &str, args: &[String]| {
+        if matches!(plan.res, PrimAbiTy::Unit) {
+            b.line(&format!("call void @{}({})", quote(target), args.join(", ")));
+            b.line("ret i64 0");
         } else {
-            let r = prim_res_bridge(&mut b, &plan.res, &v);
-            let result = ret_cross.narrow(&mut b, &r);
-            b.line(&format!("ret {} {result}", ret_cross.ty()));
+            let v = b.reg();
+            b.line(&format!(
+                "{v} = call {ret_ty} @{}({})",
+                quote(target),
+                args.join(", ")
+            ));
+            if ret_cross.is_ptr() {
+                b.line(&format!("ret ptr {v}"));
+            } else {
+                let r = prim_res_bridge(b, &plan.res, &v);
+                let result = ret_cross.narrow(b, &r);
+                b.line(&format!("ret {} {result}", ret_cross.ty()));
+            }
         }
+    };
+
+    if rt_dispatch.is_empty() {
+        emit_call_and_ret(&mut b, &impl_name, &args);
+    } else {
+        let feat = b.reg();
+        b.line(&format!("{feat} = call i64 @cinch_cpu_features()"));
+        for (idx, (mask, target)) in rt_dispatch.iter().enumerate() {
+            let masked = b.reg();
+            let ok = b.reg();
+            let hit_lbl = format!("isa_hit_{idx}");
+            let next_lbl = format!("isa_next_{idx}");
+            b.line(&format!("{masked} = and i64 {feat}, {mask}"));
+            b.line(&format!("{ok} = icmp eq i64 {masked}, {mask}"));
+            b.line(&format!("br i1 {ok}, label %{hit_lbl}, label %{next_lbl}"));
+            b.start(&hit_lbl);
+            emit_call_and_ret(&mut b, target, &args);
+            b.start(&next_lbl);
+        }
+        emit_call_and_ret(&mut b, &impl_name, &args);
     }
-    let scan = scan_body(&format!("{}{}", b.allocas, b.code), reg.unit_symbols(), Some(impl_name.as_str()));
-    let mut wrapper_hints = f.hints.clone();
+
+    let mut scan = scan_body(&format!("{}{}", b.allocas, b.code), reg.unit_symbols(), Some(impl_name.as_str()));
+    for (_, target) in rt_dispatch {
+        scan.callees.insert(target.clone());
+        scan.refs.insert(target.clone());
+    }
+    let mut wrapper_hints = f.hints;
+    wrapper_hints.required_isa |= plan.required_isa;
     if wrapper_hints.inline.is_none() {
-        wrapper_hints.inline = Some(crate::core::InlineHint::Always);
+        if plan.required_isa != 0 || !rt_dispatch.is_empty() {
+            wrapper_hints.inline = Some(crate::core::InlineHint::Inline);
+        } else {
+            wrapper_hints.inline = Some(crate::core::InlineHint::Always);
+        }
     }
     Ok(EmittedUnit {
         name: name.clone(),
