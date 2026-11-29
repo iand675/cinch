@@ -20,7 +20,7 @@ module Cinch.Foreign where
   export foreign-blocking
   export foreign-pointer, foreign-document, foreign-display-scheme
   export InlinePrimitive, RuntimePrimVariant, primitive-plan, foreign-inline, foreign-primitive-assumptions
-  export primitive-object-callable, foreign-primitive-selection, foreign-primitive-total-op, foreign-primitive-proof, foreign-primitive-cache-entries
+  export primitive-object-callable, foreign-primitive-selection, foreign-primitive-total-op, foreign-primitive-scalar-op, foreign-primitive-proof, foreign-primitive-cache-entries
   export PrimitiveFragment
   export PrimUseContract
   export foreign-llvm-type, primitive-layout
@@ -132,6 +132,176 @@ module Cinch.Foreign where
               Some total-op -> Some (total-op, ["I64", "I64"], "Bool")
               None -> None)
           else None
+        other -> None)
+    other -> None
+  -- Extract a canonical `cinch.prim.*` op tag solely from a verified `prim`'s
+  -- checked carrier types and baseline LLVM IR body (never from the binding's
+  -- source spelling). Mirrors `seed/src/interface.rs::extract_scalar_dprim_canonical`.
+  -- Note: `ir-line-words` replaces `(`, `)`, `,`, `=` with spaces.
+  scalar-carrier-info :: String -> Option (String, String, Nat, Bool, String, String)
+  scalar-carrier-info name = case name of
+    "I8" -> Some ("I8", "i8", 8, True, "i8", "7")
+    "I16" -> Some ("I16", "i16", 16, True, "i16", "15")
+    "I32" -> Some ("I32", "i32", 32, True, "i32", "31")
+    "I64" -> Some ("I64", "i64", 64, True, "i64", "63")
+    "U8" -> Some ("U8", "u8", 8, False, "i8", "7")
+    "U16" -> Some ("U16", "u16", 16, False, "i16", "15")
+    "U32" -> Some ("U32", "u32", 32, False, "i32", "31")
+    "U64" -> Some ("U64", "u64", 64, False, "i64", "63")
+    _ -> None
+  foreign-param-carrier-name :: ForeignParameter -> Option String
+  foreign-param-carrier-name p = case refinement-view (p.parameter-type) of
+    UCon name KType -> Some name
+    other -> None
+  scalar-llvm-cmp-fam :: String -> Bool -> Option String
+  scalar-llvm-cmp-fam pred signed = case pred of
+    "eq" -> Some "eq"
+    "ne" -> Some "ne"
+    "slt" -> if signed then Some "lt" else None
+    "ult" -> if not signed then Some "lt" else None
+    "sle" -> if signed then Some "le" else None
+    "ule" -> if not signed then Some "le" else None
+    "sgt" -> if signed then Some "gt" else None
+    "ugt" -> if not signed then Some "gt" else None
+    "sge" -> if signed then Some "ge" else None
+    "uge" -> if not signed then Some "ge" else None
+    _ -> None
+  scalar-llvm-binop-fam :: String -> Bool -> Option String
+  scalar-llvm-binop-fam op signed = case op of
+    "add" -> Some "wrappingAdd"
+    "sub" -> Some "wrappingSub"
+    "mul" -> Some "wrappingMul"
+    "and" -> Some "bitAnd"
+    "or" -> Some "bitOr"
+    "xor" -> Some "bitXor"
+    "udiv" -> if not signed then Some "div" else None
+    "urem" -> if not signed then Some "rem" else None
+    _ -> None
+  foreign-primitive-scalar-op :: ForeignPlan -> Option String
+  foreign-primitive-scalar-op plan = case foreign-inline plan of
+    Some (InlinePrimitive owner family [] (Some (PrimitiveFragment fragment symbols [] [])) assembly [] 0) | family == "llvm" ->
+      let lines = nonempty-ir-lines (string-split-on "\n" fragment) in
+      (case (plan.parameters, foreign-param-carrier-name (plan.result)) of
+        ([p0], Some rname) -> (case (foreign-param-carrier-name p0, scalar-carrier-info rname) of
+          (Some s0, Some (dname, dlower, dbits, dsigned, dty, dmask)) -> (case scalar-carrier-info s0 of
+            Some (sname, slower, sbits, ssigned, sty, smask) -> (case lines of
+              [[rkw, rt, a0]] ->
+                if rkw == "ret" && rt == dty && a0 == "%0" && sbits == dbits then
+                  if sname == dname then Some (string-concat-all ["cinch.prim.", slower, "To", dname])
+                  else Some (string-concat-all ["cinch.prim.wrapping", sname, "To", dname])
+                else None
+              [[r, op, t1, a0, a1], [rkw, rt, r2]] ->
+                if rkw == "ret" && rt == dty && r == r2 && sname == dname then
+                  if op == "xor" && t1 == sty && a0 == "%0" && a1 == "-1" then Some (string-concat "cinch.prim.bitNot" sname)
+                  else if op == "sub" && t1 == sty && a0 == "0" && a1 == "%0" then Some (string-concat "cinch.prim.wrappingNeg" sname)
+                  else None
+                else None
+              [[r, op, t1, a0, to-kw, t2], [rkw, rt, r2]] ->
+                if t1 == sty && a0 == "%0" && to-kw == "to" && t2 == dty && rkw == "ret" && rt == dty && r == r2 then
+                  if op == "trunc" && dbits < sbits then Some (string-concat-all ["cinch.prim.wrapping", sname, "To", dname])
+                  else if op == "zext" && not ssigned && dbits > sbits then Some (string-concat-all ["cinch.prim.", slower, "To", dname])
+                  else if op == "sext" && ssigned && dbits > sbits then
+                    if dsigned then Some (string-concat-all ["cinch.prim.", slower, "To", dname])
+                    else Some (string-concat-all ["cinch.prim.wrapping", sname, "To", dname])
+                  else None
+                else None
+              [[r, ckw, ct, callee, aty, a0], [rkw, rt, r2]] ->
+                if ckw == "call" && ct == dty && aty == sty && a0 == "%0" && rkw == "ret" && rt == dty && r == r2 then
+                  if callee == string-concat "@llvm.ctpop." sty && dname == "U32" && sbits == 32 then Some (string-concat "cinch.prim.countOnes" sname)
+                  else if callee == string-concat "@llvm.bitreverse." sty && sname == dname then Some (string-concat "cinch.prim.reverseBits" sname)
+                  else if callee == string-concat "@llvm.bswap." sty && sname == dname then Some (string-concat "cinch.prim.swapBytes" sname)
+                  else None
+                else None
+              [[r, ckw, ct, callee, aty, a0, tflag, fval], [rkw, rt, r2]] ->
+                if ckw == "call" && ct == "i32" && aty == "i32" && a0 == "%0" && tflag == "i1" && fval == "false"
+                    && rkw == "ret" && rt == "i32" && r == r2 && dname == "U32" && sbits == 32 then
+                  if callee == "@llvm.ctlz.i32" then Some (string-concat "cinch.prim.leadingZeros" sname)
+                  else if callee == "@llvm.cttz.i32" then Some (string-concat "cinch.prim.trailingZeros" sname)
+                  else None
+                else None
+              [[c, ckw, ct, callee, aty, a0], [r, conv, t1, c2, to-kw, t2], [rkw, rt, r2]] ->
+                if ckw == "call" && ct == sty && aty == sty && a0 == "%0"
+                    && t1 == sty && c == c2 && to-kw == "to" && t2 == "i32"
+                    && rkw == "ret" && rt == "i32" && r == r2 && dname == "U32"
+                    && ((sbits < 32 && conv == "zext") || (sbits > 32 && conv == "trunc"))
+                    && callee == string-concat "@llvm.ctpop." sty then
+                  Some (string-concat "cinch.prim.countOnes" sname)
+                else None
+              [[c, ckw, ct, callee, aty, a0, tflag, fval], [r, conv, t1, c2, to-kw, t2], [rkw, rt, r2]] ->
+                if ckw == "call" && ct == sty && aty == sty && a0 == "%0" && tflag == "i1" && fval == "false"
+                    && t1 == sty && c == c2 && to-kw == "to" && t2 == "i32"
+                    && rkw == "ret" && rt == "i32" && r == r2 && dname == "U32"
+                    && ((sbits < 32 && conv == "zext") || (sbits > 32 && conv == "trunc")) then
+                  if callee == string-concat "@llvm.ctlz." sty then Some (string-concat "cinch.prim.leadingZeros" sname)
+                  else if callee == string-concat "@llvm.cttz." sty then Some (string-concat "cinch.prim.trailingZeros" sname)
+                  else None
+                else None
+              other -> None)
+            None -> None)
+          other -> None)
+        ([p0, p1], Some rname) -> (case (foreign-param-carrier-name p0, foreign-param-carrier-name p1) of
+          (Some s0, Some s1) -> (case scalar-carrier-info s0 of
+            Some (sname, slower, sbits, ssigned, sty, smask) ->
+              if s1 == s0 && rname == "Bool" then
+                (case lines of
+                  [[c, ikw, pred, t1, a0, a1], [r, zkw, ti1, c2, to-kw, ti8], [rkw, rt, r2]] ->
+                    if ikw == "icmp" && t1 == sty && a0 == "%0" && a1 == "%1"
+                        && zkw == "zext" && ti1 == "i1" && c == c2 && to-kw == "to" && ti8 == "i8"
+                        && rkw == "ret" && rt == "i8" && r == r2 then
+                      (case scalar-llvm-cmp-fam pred ssigned of
+                        Some fam -> Some (string-concat-all ["cinch.prim.", fam, sname])
+                        None -> None)
+                    else None
+                  other -> None)
+              else if s1 == s0 && rname == s0 then
+                (case lines of
+                  [[r, op, t1, a0, a1], [rkw, rt, r2]] ->
+                    if t1 == sty && a0 == "%0" && a1 == "%1" && rkw == "ret" && rt == sty && r == r2 then
+                      (case scalar-llvm-binop-fam op ssigned of
+                        Some fam -> Some (string-concat-all ["cinch.prim.", fam, sname])
+                        None -> None)
+                    else None
+                  other -> None)
+              else if s1 == "U32" && rname == s0 then
+                let shr-op = if ssigned then "ashr" else "lshr" in
+                (case lines of
+                  [[s, akw, t32, a1, m], [r, sop, t2, a0, s2], [rkw, rt, r2]] ->
+                    if sbits == 32 && akw == "and" && t32 == "i32" && a1 == "%1" && m == smask
+                        && t2 == "i32" && a0 == "%0" && s == s2 && rkw == "ret" && rt == "i32" && r == r2 then
+                      if sop == "shl" then Some (string-concat "cinch.prim.wrappingShl" sname)
+                      else if sop == shr-op then Some (string-concat "cinch.prim.wrappingShr" sname)
+                      else None
+                    else None
+                  [[mv, akw, t32, a1, m], [s, ckw, t32b, mv2, to-kw, tw], [r, sop, tw2, a0, s2], [rkw, rt, r2]] ->
+                    if akw == "and" && t32 == "i32" && a1 == "%1" && m == smask
+                        && ((sbits < 32 && ckw == "trunc") || (sbits > 32 && ckw == "zext"))
+                        && t32b == "i32" && mv == mv2 && to-kw == "to" && tw == sty
+                        && tw2 == sty && a0 == "%0" && s == s2 && rkw == "ret" && rt == sty && r == r2 then
+                      if sop == "shl" then Some (string-concat "cinch.prim.wrappingShl" sname)
+                      else if sop == shr-op then Some (string-concat "cinch.prim.wrappingShr" sname)
+                      else None
+                    else None
+                  [[r, ckw, ct, callee, t0a, a0a, t0b, a0b, t1, a1], [rkw, rt, r2]] ->
+                    if sbits == 32 && ckw == "call" && ct == "i32"
+                        && t0a == "i32" && a0a == "%0" && t0b == "i32" && a0b == "%0" && t1 == "i32" && a1 == "%1"
+                        && rkw == "ret" && rt == "i32" && r == r2 then
+                      if callee == "@llvm.fshl.i32" then Some (string-concat "cinch.prim.rotateLeft" sname)
+                      else if callee == "@llvm.fshr.i32" then Some (string-concat "cinch.prim.rotateRight" sname)
+                      else None
+                    else None
+                  [[s, conv, t32, a1, to-kw, tw], [r, ckw, ct, callee, twa, a0a, twb, a0b, twc, s2], [rkw, rt, r2]] ->
+                    if ((sbits < 32 && conv == "trunc") || (sbits > 32 && conv == "zext"))
+                        && t32 == "i32" && a1 == "%1" && to-kw == "to" && tw == sty
+                        && ckw == "call" && ct == sty && twa == sty && a0a == "%0" && twb == sty && a0b == "%0" && twc == sty && s2 == s
+                        && rkw == "ret" && rt == sty && r == r2 then
+                      if callee == string-concat "@llvm.fshl." sty then Some (string-concat "cinch.prim.rotateLeft" sname)
+                      else if callee == string-concat "@llvm.fshr." sty then Some (string-concat "cinch.prim.rotateRight" sname)
+                      else None
+                    else None
+                  other -> None)
+              else None
+            None -> None)
+          other -> None)
         other -> None)
     other -> None
   foreign-llvm-type :: ForeignParameter -> String

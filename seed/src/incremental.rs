@@ -307,7 +307,7 @@ fn surface_rows(iface: &Iface, id: &str) -> String {
         .to_string();
     for v in &iface.exports.values {
         if local == v.name {
-            out.push_str(&format!("v|{}|{}|{}|{}", v.name, v.scheme, v.symbol, v.arity));
+            out.push_str(&format!("v|{}|{}|{}|{}|{:?}", v.name, v.scheme, v.symbol, v.arity, v.prim_op));
         }
     }
     for t in &iface.exports.types {
@@ -341,8 +341,8 @@ fn surface_rows(iface: &Iface, id: &str) -> String {
     for i in &iface.exports.instances {
         if local == i.id {
             out.push_str(&format!(
-                "i|{}|{}|{}|{:?}|{:?}|{}",
-                i.id, i.class, i.target, i.ctx, i.methods, i.implicit
+                "i|{}|{}|{}|{:?}|{:?}|{}|{:?}",
+                i.id, i.class, i.target, i.ctx, i.methods, i.implicit, i.method_ops
             ));
         }
     }

@@ -5000,6 +5000,9 @@ struct Checker {
     poly_niche_plans: HashMap<(String, String), crate::core::PolyNichePlan>,
     /// Polymorphic niche constructor metadata keyed by constructor `GlobalId`.
     poly_niche_ctors: HashMap<GlobalId, (String, crate::core::PolyNicheCtor)>,
+    /// Verified canonical `prim_op` tag per unit symbol (from `DPrim` verified
+    /// LLVM IR bodies, canonical intrinsics, and imported interfaces).
+    prim_ops: HashMap<String, String>,
     /// Closed multi-constructor source `data` declarations eligible for default auto-niche.
     auto_niche_candidates: Vec<(String, String, ast::Span)>,
     layout_recipes: HashMap<(String, String), LayoutRecipe>,
@@ -5635,6 +5638,7 @@ impl Checker {
             niche_ctors: HashMap::new(),
             poly_niche_plans: HashMap::new(),
             poly_niche_ctors: HashMap::new(),
+            prim_ops: HashMap::new(),
             auto_niche_candidates: Vec::new(),
             layout_recipes: HashMap::new(),
             type_layouts: HashMap::new(),

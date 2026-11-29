@@ -11,6 +11,7 @@
 module Cinch.Load where
 
   import Cinch.Ast (TypeExpr, portable-law-syntax)
+  import Cinch.Builtin (canonical-prim-op-arity)
   import Cinch.RuntimeAbi (runtime-abi)
   import Cinch.Total
   import Cinch.Interface (iface-parse, iface-schema-version, iface-hash, fnv-source-hash)
@@ -726,6 +727,29 @@ module Cinch.Load where
       (JArrEnd, JArrEnd, resolved) -> method-bodies-valid bodies (field "method_bodies" row) (field "methods" row) [] []
       other -> False)
     other -> False
+  json-array-len :: Json -> Nat
+  json-array-len arr = case arr of
+    JArr first rest -> 1 + json-array-len rest
+    other -> 0
+  method-ops-valid :: Json -> Nat -> List Nat -> Bool
+  method-ops-valid rows method-count slots = case rows of
+    JArr row rest ->
+      let slot = number (field "slot" row) in
+      nat-p (field "slot" row)
+      && slot < method-count
+      && not (member-slot slot slots)
+      && (case field "op" row of
+        JStr op -> (case canonical-prim-op-arity op of Some a -> True; None -> False)
+        other -> False)
+      && method-ops-valid rest method-count (slot : slots)
+    JArrEnd -> True
+    other -> False
+  optional-method-ops-valid :: Json -> Bool
+  optional-method-ops-valid row = if not (has-field "method_ops" row) then True else case field "method_ops" row of
+    JArr first rest -> (case field "ctx" row of
+      JArrEnd -> method-ops-valid (field "method_ops" row) (json-array-len (field "methods" row)) []
+      other -> False)
+    other -> False
   member-slot :: Nat -> List Nat -> Bool
   member-slot slot slots = case slots of [] -> False; first : rest -> slot == first || member-slot slot rest
   instance-row-valid :: Option PackedBodyTable -> Json -> Bool
@@ -734,6 +758,7 @@ module Cinch.Load where
     && strings-p (field "ctx" row) && strings-p (field "methods" row)
     && (case field "implicit" row of JBool value -> True; other -> False)
     && optional-method-bodies-valid bodies row
+    && optional-method-ops-valid row
     && resolved-entry-valid row && measure-bodies-valid bodies (resolved-measures row) && instance-methods-valid bodies (field "method_contracts" row) (field "methods" row) [] []
     && (case field "method_contracts" row of JArrEnd -> True; other -> (case field "resolved" row of JNull -> True; other -> False))
 
@@ -757,11 +782,19 @@ module Cinch.Load where
     case (field "total_body" row, field "resolved" row, field "arity" row) of
       (JNull, JObj key value rest, JNum 4) -> (case read-keyed-ordering (text (field "symbol" row)) (field "keyed_ordering" row) of Some function -> True; None -> False)
       other -> False
+  optional-prim-op-valid :: Json -> Bool
+  optional-prim-op-valid v = if not (has-field "prim_op" v) then True else
+    case field "prim_op" v of
+      JStr op -> (case canonical-prim-op-arity op of
+        Some expected -> nat-p (field "arity" v) && expected == number (field "arity" v)
+        None -> False)
+      other -> False
   value-row-valid :: Option PackedBodyTable -> Json -> Bool
   value-row-valid bodies v =
     string-length (text (field "symbol" v)) > 0
     && string-length (text (field "scheme" v)) > 0
     && resolved-entry-valid v && measure-bodies-valid bodies (resolved-measures v) && value-body-valid bodies v && keyed-ordering-valid v
+    && optional-prim-op-valid v
     && nat-p (field "arity" v)
 
   ref-row-valid :: Json -> Bool

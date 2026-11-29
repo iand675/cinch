@@ -3,21 +3,21 @@
 -- calls transfer arguments to the callee. Mathematical numbers remain
 -- runtime words throughout. Unsupported Core produces errors, never IR.
 module Cinch.RuntimeIr where
-  import Cinch.Ast (Module, module-decls, Decl, DInlineHint, DUnrollHint, DTestAttr, TestSpec, declaration-test-attrs, test-spec-is-test, test-spec-is-test-only, test-spec-ignored, test-spec-ignore-reason, test-spec-should-fail, test-spec-fail-expected, test-spec-timeout-ms, test-spec-retries, test-spec-serial, test-spec-tags, DBenchAttr, BenchSpec, declaration-bench-attrs, bench-spec-is-bench, bench-spec-is-bench-only, bench-spec-ignored, bench-spec-ignore-reason, bench-spec-group, bench-spec-tags, bench-spec-warmup-ms, bench-spec-measurement-ms, bench-spec-sample-size, bench-spec-throughput-bytes, bench-spec-throughput-elements)
+  import Cinch.Ast (Module, module-decls, Decl, DInterface, DInlineHint, DUnrollHint, DTestAttr, TestSpec, declaration-test-attrs, test-spec-is-test, test-spec-is-test-only, test-spec-ignored, test-spec-ignore-reason, test-spec-should-fail, test-spec-fail-expected, test-spec-timeout-ms, test-spec-retries, test-spec-serial, test-spec-tags, DBenchAttr, BenchSpec, declaration-bench-attrs, bench-spec-is-bench, bench-spec-is-bench-only, bench-spec-ignored, bench-spec-ignore-reason, bench-spec-group, bench-spec-tags, bench-spec-warmup-ms, bench-spec-measurement-ms, bench-spec-sample-size, bench-spec-throughput-bytes, bench-spec-throughput-elements)
   import Cinch.Check (CheckedProgram)
-  import Cinch.Infer (elaboration-core, elaboration-data, elaboration-effects, elaboration-classes, elaboration-instances, elaboration-bindings, elaboration-type-families, elaboration-promoted-fns, CheckedBinding, checked-name, checked-scheme, checked-role, checked-method-matches, checked-conditional-target, checked-foreign-plan, checked-c-exports, checked-intrinsic-symbol, scalar-intrinsic-scheme, checked-body-binding)
+  import Cinch.Infer (Elaboration, elaboration-core, elaboration-data, elaboration-effects, elaboration-classes, elaboration-instances, elaboration-bindings, elaboration-declarations, elaboration-type-families, elaboration-promoted-fns, CheckedBinding, checked-name, checked-scheme, checked-role, checked-method-matches, checked-conditional-target, checked-foreign-plan, checked-c-exports, checked-intrinsic-symbol, scalar-intrinsic-scheme, checked-body-binding)
   import Cinch.Promote (PromotedFn, is-promoted-fn-name)
   import Cinch.BodyContract (binding-name, binding-native, binding-function)
   import Cinch.Total (TotalFunction, TotalTerm, TotalArguments, total-term, total-parameters, total-result, term-node, argument-node, LocalTerm, NumberTerm, PrimitiveTerm, NextArgument, NoArguments)
   import Cinch.Object (RuntimeObject, RuntimeUnit, object-unit, object-variant, object-dictionary, object-family, object-conditional-unit, object-closed-method-unit, object-specialized-method-unit, object-string-layout, llvm-object-symbol, llvm-data-bytes)
   import Cinch.UnpackMatch (lower-unpacked-patterns, needs-unpacked-patterns)
   import Cinch.Ad (lower-ad-program)
-  import Cinch.PartialEval (partial-eval-program-with)
+  import Cinch.PartialEval (partial-eval-program-with-ops)
   import Cinch.Core
   import Cinch.Foreign
   import Cinch.Layout (fixed-array-parts, pod-type-layout, value-layout-of)
-  import Data.Nat (nat-rem, nat-to-i64)
-  import Cinch.Builtin (array-plan, array-type-name, mvar-plan, cell-type-name, mvar-arity, mvar-consumes, mvar-optional, nat-arithmetic-extern, u32-wrapping-operation, fast-bytes-intrinsic, platform-intrinsic, ScalarShape, ScalarOperation, scalar-intrinsic)
+  import Data.Nat (nat-rem, nat-to-i64, nat-from-int)
+  import Cinch.Builtin (array-plan, array-type-name, mvar-plan, cell-type-name, mvar-arity, mvar-consumes, mvar-optional, nat-arithmetic-extern, u32-wrapping-operation, fast-bytes-intrinsic, platform-intrinsic, ScalarShape, ScalarOperation, scalar-intrinsic, canonical-prim-op-arity)
   import Cinch.Index
   import Cinch.ExportType (export-global)
   import Cinch.Nominal (interface-global, global-data-core-cons, global-data-core-err, global-data-core-list, global-data-core-nil, global-data-core-none, global-data-core-ok, global-data-core-option, global-data-core-result, global-data-core-some, global-data-string-length)
@@ -13829,16 +13829,236 @@ module Cinch.RuntimeIr where
     case emit-runtime-program-for-caps-cached default-tuning header (target-caps-of-wasm wasm32) inlining debug reclaim checked provider empty-unit-ir-cache hash-map-empty of
       Err errors -> Err errors
       Ok (ir, cache, emitted-n, reused-n) -> Ok ir
-  pe-intrinsic-table :: List CheckedBinding -> HashMap String String
-  pe-intrinsic-table bindings = pe-intrinsic-table-loop bindings hash-map-empty
-  pe-intrinsic-table-loop :: List CheckedBinding -> HashMap String String -> HashMap String String
-  pe-intrinsic-table-loop bindings acc = case bindings of
+  pe-ir-json-field :: String -> Json -> Json
+  pe-ir-json-field key doc = case doc of
+    JObj k v rest -> if k == key then v else pe-ir-json-field key rest
+    other -> JNull
+
+  pe-ir-json-nth-str :: Nat -> Json -> Option String
+  pe-ir-json-nth-str idx arr = case arr of
+    JArr (JStr s) rest -> if idx == 0 then Some s else pe-ir-json-nth-str (idx - 1) rest
+    JArr _ rest -> if idx == 0 then None else pe-ir-json-nth-str (idx - 1) rest
+    other -> None
+
+  -- Pure-Cinch stdlib functions/instances whose bodies are ordinary Cinch
+  -- (not `prim`/`foreign`), resolved symbolically via `interface-global`.
+  pe-ir-stdlib-global-ops :: List (String, String)
+  pe-ir-stdlib-global-ops =
+    [ (interface-global "Data.Bool.not", "cinch.prim.notBool")
+    , (interface-global "Data.Bool.prim-not-bool", "cinch.prim.notBool")
+    , (interface-global "Data.Bool.and", "cinch.prim.andBool")
+    , (interface-global "Data.Bool.prim-and-bool", "cinch.prim.andBool")
+    , (interface-global "Data.Bool.or", "cinch.prim.orBool")
+    , (interface-global "Data.Bool.prim-or-bool", "cinch.prim.orBool")
+    , (interface-global "Data.Bool.prim-eq-bool", "cinch.prim.eqBool")
+    , (interface-global "Data.Bool.prim-ne-bool", "cinch.prim.neBool")
+    , (interface-global "Data.Char.eq-char", "cinch.prim.eqChar")
+    , (interface-global "Data.Char.ne-char", "cinch.prim.neChar")
+    , (interface-global "Data.Char.lt-char", "cinch.prim.ltChar")
+    , (interface-global "Data.Char.le-char", "cinch.prim.leChar")
+    , (interface-global "Data.Char.gt-char", "cinch.prim.gtChar")
+    , (interface-global "Data.Char.ge-char", "cinch.prim.geChar")
+    , (interface-global "Data.String.string-length", "cinch.runtime.stringLength")
+    , (interface-global "Data.String.string-byte-length", "cinch.runtime.stringByteLength")
+    , (interface-global "Data.String.string-compare", "cinch.runtime.stringCompare")
+    , (interface-global "Data.String.string-concat", "cinch.runtime.stringConcat")
+    , (interface-global "Data.List.list-length", "cinch.runtime.listLength")
+    , (interface-global "Data.List.reverse", "cinch.runtime.listReverse")
+    , (interface-global "Data.Nat.nat-to-int", "cinch.runtime.intFromNat")
+    ]
+
+  pe-ir-stdlib-method-ops :: List (String, String)
+  pe-ir-stdlib-method-ops =
+    [ (interface-global "Data.Bool.Eq_Bool" <> ":0", "cinch.prim.eqBool")
+    , (interface-global "Data.Bool.Eq_Bool" <> ":1", "cinch.prim.neBool")
+    , (interface-global "Data.Char.Eq_Char" <> ":0", "cinch.prim.eqChar")
+    , (interface-global "Data.Char.Eq_Char" <> ":1", "cinch.prim.neChar")
+    , (interface-global "Data.Char.Ord_Char" <> ":0", "cinch.prim.ltChar")
+    , (interface-global "Data.Char.Ord_Char" <> ":1", "cinch.prim.leChar")
+    , (interface-global "Data.Char.Ord_Char" <> ":2", "cinch.prim.gtChar")
+    , (interface-global "Data.Char.Ord_Char" <> ":3", "cinch.prim.geChar")
+    , (interface-global "Data.String.Eq_String" <> ":0", "cinch.prim.eqString")
+    , (interface-global "Data.String.Eq_String" <> ":1", "cinch.prim.neString")
+    , (interface-global "Data.String.Ord_String" <> ":0", "cinch.prim.ltString")
+    , (interface-global "Data.String.Ord_String" <> ":1", "cinch.prim.leString")
+    , (interface-global "Data.String.Ord_String" <> ":2", "cinch.prim.gtString")
+    , (interface-global "Data.String.Ord_String" <> ":3", "cinch.prim.geString")
+    , (interface-global "Data.String.Semigroup_String" <> ":0", "cinch.runtime.stringConcat")
+    , (interface-global "Data.List.Semigroup_List" <> ":0", "cinch.runtime.listConcat")
+    ]
+
+  pe-ir-collect-iface-values :: Json -> List (String, String) -> List (String, String)
+  pe-ir-collect-iface-values rows acc = case rows of
+    JArr row rest ->
+      let next = case (pe-ir-json-field "symbol" row, pe-ir-json-field "prim_op" row) of
+            (JStr sym, JStr op) -> (sym, op) : (interface-global sym, op) : acc
+            other -> acc in
+      pe-ir-collect-iface-values rest next
+    other -> acc
+
+  pe-ir-collect-iface-mops :: String -> Json -> Json -> List (String, String) -> List (String, String) -> (List (String, String), List (String, String))
+  pe-ir-collect-iface-mops iid methods mops gacc macc = case mops of
+    JArr row rest ->
+      let (gnext, mnext) = case (pe-ir-json-field "slot" row, pe-ir-json-field "op" row) of
+            (JNum s, JStr op) -> (case decide (0 <= s) of
+              Yes _ ->
+                let sn = nat-from-int s in
+                let sstr = nat-to-string sn in
+                let macc2 = (iid <> ":" <> sstr, op) : (interface-global iid <> ":" <> sstr, op) : macc in
+                let gacc2 = case pe-ir-json-nth-str sn methods of
+                      Some msym -> (msym, op) : (interface-global msym, op) : gacc
+                      None -> gacc in
+                (gacc2, macc2)
+              No _ -> (gacc, macc))
+            other -> (gacc, macc) in
+      pe-ir-collect-iface-mops iid methods rest gnext mnext
+    other -> (gacc, macc)
+
+  pe-ir-collect-iface-instances :: Json -> List (String, String) -> List (String, String) -> (List (String, String), List (String, String))
+  pe-ir-collect-iface-instances rows gacc macc = case rows of
+    JArr row rest ->
+      let (gnext, mnext) = case (pe-ir-json-field "id" row, pe-ir-json-field "method_ops" row) of
+            (JStr iid, JArr first more) ->
+              pe-ir-collect-iface-mops iid (pe-ir-json-field "methods" row) (JArr first more) gacc macc
+            other -> (gacc, macc) in
+      pe-ir-collect-iface-instances rest gnext mnext
+    other -> (gacc, macc)
+
+  pe-ir-collect-decl-ifaces :: List Decl -> List (String, String) -> List (String, String) -> (List (String, String), List (String, String))
+  pe-ir-collect-decl-ifaces decls gacc macc = case decls of
+    [] -> (gacc, macc)
+    (DInterface _ _ _ doc) : rest ->
+      let exports = pe-ir-json-field "exports" doc in
+      let g1 = pe-ir-collect-iface-values (pe-ir-json-field "values" exports) gacc in
+      let (g2, m2) = pe-ir-collect-iface-instances (pe-ir-json-field "instances" exports) g1 macc in
+      pe-ir-collect-decl-ifaces rest g2 m2
+    _ : rest -> pe-ir-collect-decl-ifaces rest gacc macc
+
+  pe-ir-collect-bindings :: List CheckedBinding -> List (String, String) -> List (String, String)
+  pe-ir-collect-bindings bindings acc = case bindings of
     [] -> acc
     b : rest ->
-      let next = case checked-intrinsic-symbol b of
-            Some sym -> hash-map-insert (checked-name b) sym acc
+      let found = case checked-intrinsic-symbol b of
+            Some sym -> (case canonical-prim-op-arity sym of Some _ -> Some sym; None -> None)
+            None -> (case checked-foreign-plan b of
+              Some plan -> (case foreign-primitive-scalar-op plan of
+                Some op -> Some op
+                None -> (case canonical-prim-op-arity (plan.symbol) of Some _ -> Some (plan.symbol); None -> None))
+              None -> None) in
+      let next = case found of
+            Some op -> (checked-name b, op) : acc
             None -> acc in
-      pe-intrinsic-table-loop rest next
+      pe-ir-collect-bindings rest next
+
+  pe-ir-unwrap-transparent :: CoreTerm -> CoreTerm
+  pe-ir-unwrap-transparent term = case term of
+    CForget _ _ inner -> pe-ir-unwrap-transparent inner
+    CCast _ _ inner -> pe-ir-unwrap-transparent inner
+    CProved _ _ _ inner -> pe-ir-unwrap-transparent inner
+    CRefine _ _ _ inner -> pe-ir-unwrap-transparent inner
+    CRequire _ _ inner -> pe-ir-unwrap-transparent inner
+    CDischarge _ _ _ _ inner -> pe-ir-unwrap-transparent inner
+    other -> term
+
+  pe-ir-app-spine :: CoreTerm -> List CoreTerm -> (CoreTerm, List CoreTerm)
+  pe-ir-app-spine term acc = case pe-ir-unwrap-transparent term of
+    CApply _ _ f x -> pe-ir-app-spine f (x : acc)
+    CApplyEff _ _ _ f x -> pe-ir-app-spine f (x : acc)
+    other -> (other, acc)
+
+  pe-ir-pat-binders :: List CorePattern -> Option (List Nat)
+  pe-ir-pat-binders pats = case pats of
+    [] -> Some []
+    (CPVar _ _ id _) : rest -> (case pe-ir-pat-binders rest of Some ids -> Some (id : ids); None -> None)
+    other -> None
+
+  pe-ir-args-match :: List Nat -> List CoreTerm -> Bool
+  pe-ir-args-match ids args = case (ids, args) of
+    ([], []) -> True
+    (id : mis, a : mas) -> (case pe-ir-unwrap-transparent a of
+      CLocal _ _ lid _ _ -> id == lid && pe-ir-args-match mis mas
+      other -> False)
+    other -> False
+
+  pe-ir-i64-cmp-prefix :: String -> Option String
+  pe-ir-i64-cmp-prefix op = case op of
+    "cinch.prim.eqI64" -> Some "eq"
+    "cinch.prim.neI64" -> Some "ne"
+    "cinch.prim.ltI64" -> Some "lt"
+    "cinch.prim.leI64" -> Some "le"
+    "cinch.prim.gtI64" -> Some "gt"
+    "cinch.prim.geI64" -> Some "ge"
+    other -> None
+
+  pe-ir-ord-carrier :: String -> Option String
+  pe-ir-ord-carrier op = case op of
+    "cinch.runtime.natCmp" -> Some "Nat"
+    "cinch.runtime.intCmp" -> Some "Int"
+    "cinch.runtime.stringCompare" -> Some "String"
+    other -> None
+
+  pe-ir-lookup-head-op :: HashMap String String -> CoreTerm -> Option String
+  pe-ir-lookup-head-op gmap head = case pe-ir-unwrap-transparent head of
+    CUse _ _ name _ _ -> hash-map-lookup name gmap
+    other -> None
+
+  pe-ir-local-method-op :: HashMap String String -> CoreDefinition -> Option String
+  pe-ir-local-method-op gmap def = case def.clauses of
+    [CoreClause _ pats body] -> (case pe-ir-pat-binders pats of
+      Some ids ->
+        let arity = list-length ids in
+        let (head, args) = pe-ir-app-spine body [] in
+        if pe-ir-args-match ids args then
+          (case pe-ir-lookup-head-op gmap head of
+            Some op -> (case canonical-prim-op-arity op of
+              Some expected -> if expected == arity then Some op else None
+              None -> None)
+            None -> None)
+        else (case (ids, args) of
+          ([id0, id1], [arg0, arg1]) -> (case pe-ir-unwrap-transparent arg1 of
+            CInt _ _ "0" ->
+              let (ord-head, ord-args) = pe-ir-app-spine arg0 [] in
+              if pe-ir-args-match [id0, id1] ord-args then
+                (case (pe-ir-lookup-head-op gmap head, pe-ir-lookup-head-op gmap ord-head) of
+                  (Some cmp-op, Some ord-op) -> (case (pe-ir-i64-cmp-prefix cmp-op, pe-ir-ord-carrier ord-op) of
+                    (Some cp, Some car) -> Some ("cinch.prim." <> cp <> car)
+                    other -> None)
+                  other -> None)
+              else None
+            other -> None)
+          other -> None)
+      None -> None)
+    other -> None
+
+  pe-ir-pairs-to-map :: List (String, String) -> HashMap String String -> HashMap String String
+  pe-ir-pairs-to-map pairs acc = case pairs of
+    [] -> acc
+    (k, v) : rest -> pe-ir-pairs-to-map rest (hash-map-insert k v acc)
+
+  pe-ir-collect-instance-fields :: HashMap String String -> String -> List CoreDictionaryField -> List (String, String) -> List (String, String) -> (List (String, String), List (String, String))
+  pe-ir-collect-instance-fields gmap iname fields gacc macc = case fields of
+    [] -> (gacc, macc)
+    (CoreDictionaryField _ slot def) : rest ->
+      let (gnext, mnext) = case pe-ir-local-method-op gmap def of
+            Some op -> ((def.name, op) : gacc, (iname <> ":" <> nat-to-string slot, op) : macc)
+            None -> (gacc, macc) in
+      pe-ir-collect-instance-fields gmap iname rest gnext mnext
+
+  pe-ir-collect-local-instances :: HashMap String String -> List CoreInstance -> List (String, String) -> List (String, String) -> (List (String, String), List (String, String))
+  pe-ir-collect-local-instances gmap insts gacc macc = case insts of
+    [] -> (gacc, macc)
+    inst : rest ->
+      let (gnext, mnext) = case scheme-requirements (inst.scheme) of
+            [] -> pe-ir-collect-instance-fields gmap (inst.name) (inst.fields) gacc macc
+            other -> (gacc, macc) in
+      pe-ir-collect-local-instances gmap rest gnext mnext
+
+  pe-op-tables :: Elaboration -> (List (String, String), List (String, String))
+  pe-op-tables typed =
+    let (g1, m1) = pe-ir-collect-decl-ifaces (elaboration-declarations typed) pe-ir-stdlib-global-ops pe-ir-stdlib-method-ops in
+    let g2 = pe-ir-collect-bindings (elaboration-bindings typed) g1 in
+    let gmap = pe-ir-pairs-to-map g2 hash-map-empty in
+    pe-ir-collect-local-instances gmap (elaboration-instances typed) g2 m1
   emit-runtime-program-for-caps-cached :: CompileTuning -> String -> TargetCaps -> Bool -> Bool -> Bool -> CheckedProgram -> Option RuntimeObject -> UnitIrCache -> HashMap String Nat -> Result (List Diagnostic) (String, UnitIrCache, Nat, Nat)
   emit-runtime-program-for-caps-cached tuning header caps inlining debug reclaim checked provider cache dirty-names =
     let wasm32 = caps.caps-arch == "wasm32" in
@@ -13847,7 +14067,8 @@ module Cinch.RuntimeIr where
     let datas = elaboration-data typed in
     let binding-names = map checked-name (elaboration-bindings typed) in
     let ad-definitions = lower-ad-program datas (elaboration-type-families typed) (elaboration-promoted-fns typed) binding-names raw-definitions in
-    let definitions = partial-eval-program-with (pe-intrinsic-table (elaboration-bindings typed)) datas ad-definitions in
+    let (pe-gops, pe-mops) = pe-op-tables typed in
+    let definitions = partial-eval-program-with-ops pe-gops pe-mops datas ad-definitions in
     let info = ProgramInfo (index-data datas) (elaboration-classes typed) (elaboration-instances typed) (index-bindings checked definitions) [] provider None (elaboration-effects typed) hash-map-empty reclaim caps (elaboration-type-families typed) (elaboration-promoted-fns typed) in
     let exports = checked-c-exports (elaboration-bindings typed) in
     let roots = foreign-export-roots exports in
@@ -14374,7 +14595,8 @@ module Cinch.RuntimeIr where
         let datas = elaboration-data typed in
         let binding-names = map checked-name (elaboration-bindings typed) in
         let ad-definitions = lower-ad-program datas (elaboration-type-families typed) (elaboration-promoted-fns typed) binding-names raw-definitions in
-        let definitions = partial-eval-program-with (pe-intrinsic-table (elaboration-bindings typed)) datas ad-definitions in
+        let (pe-gops, pe-mops) = pe-op-tables typed in
+        let definitions = partial-eval-program-with-ops pe-gops pe-mops datas ad-definitions in
         let info = ProgramInfo (index-data datas) (elaboration-classes typed) (elaboration-instances typed) (index-bindings checked definitions) [] provider None (elaboration-effects typed) hash-map-empty reclaim caps (elaboration-type-families typed) (elaboration-promoted-fns typed) in
         let roots = test-worker-roots tests in
         let plan = inline-plan inlining definitions info in
@@ -15040,7 +15262,8 @@ module Cinch.RuntimeIr where
         let datas = elaboration-data typed in
         let binding-names = map checked-name (elaboration-bindings typed) in
         let ad-definitions = lower-ad-program datas (elaboration-type-families typed) (elaboration-promoted-fns typed) binding-names raw-definitions in
-        let definitions = partial-eval-program-with (pe-intrinsic-table (elaboration-bindings typed)) datas ad-definitions in
+        let (pe-gops, pe-mops) = pe-op-tables typed in
+        let definitions = partial-eval-program-with-ops pe-gops pe-mops datas ad-definitions in
         let info = ProgramInfo (index-data datas) (elaboration-classes typed) (elaboration-instances typed) (index-bindings checked definitions) [] provider None (elaboration-effects typed) hash-map-empty reclaim caps (elaboration-type-families typed) (elaboration-promoted-fns typed) in
         let roots = bench-worker-roots benches definitions in
         let plan = inline-plan inlining definitions info in

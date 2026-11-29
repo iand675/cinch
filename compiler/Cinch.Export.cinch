@@ -1,7 +1,7 @@
 -- Checked schema 10 interface production. Every public spelling is matched
 -- against a retained checked binding or defining data declaration.
 module Cinch.Export where
-  import Cinch.Builtin (array-plan, mvar-plan, total-primitive, scalar-intrinsic)
+  import Cinch.Builtin (array-plan, mvar-plan, total-primitive, scalar-intrinsic, canonical-prim-op-arity)
   import Algebra.Semigroup
   import Cinch.Check (CheckedProgram)
   import Cinch.Ast (Program, Module, Decl, TypeExpr, TypeParam, module-decls, DClass, DInstance, DForeign, DExternal, DRefine, DRecord, DCodata, DEffect, DLaw, DTypeFamily, DCapability, DInlineHint, decls-of, source-clauses-document, source-law-document, portable-law-syntax, qualify-default-clauses, TName, TApp, TArg, TArgsEnd)
@@ -10,7 +10,7 @@ module Cinch.Export where
   import Cinch.Logical (specification-names)
   import Cinch.Core (CoreEffect, CoreData, DataLayout, UniformData, UnboxedData, TransparentData, UnpackedRecord, ValueData, ValueField, CStructData, NicheData, PolyNicheData, core-data-layout, CoreConstructor, CoreDefinition, core-data-name, core-data-params, core-data-constructors, core-method-total-function, core-definition-closed)
   import Cinch.Typing (task-source-forwarder, task-forwarder-type)
-  import Cinch.Core (CoreTerm, CLocal, CUse, CApply, CApplyEff, CRequire, CDischarge, CorePattern, CPVar, CPWild, CoreClause)
+  import Cinch.Core (CoreTerm, CLocal, CUse, CInt, CApply, CApplyEff, CRequire, CDischarge, CForget, CCast, CProved, CRefine, CorePattern, CPVar, CPWild, CoreClause)
   import Cinch.Guarded (check-guarded-binding)
   import Cinch.Instance
   import Cinch.Type
@@ -18,7 +18,7 @@ module Cinch.Export where
   import Cinch.Total (TotalFunction, total-identity, total-function-document, total-function-equal, total-parameters, total-result, total-source-projection)
   import Cinch.BodyContract (BodyBinding, binding-function, binding-scheme)
   import Cinch.ExportType
-  import Cinch.Foreign (ForeignPlan, foreign-document, foreign-display-scheme, foreign-primitive-assumptions, primitive-object-callable, foreign-primitive-selection, foreign-primitive-total-op, foreign-primitive-proof, foreign-primitive-cache-entries)
+  import Cinch.Foreign (ForeignPlan, foreign-document, foreign-display-scheme, foreign-primitive-assumptions, primitive-object-callable, foreign-primitive-selection, foreign-primitive-total-op, foreign-primitive-scalar-op, foreign-primitive-proof, foreign-primitive-cache-entries)
   import Cinch.PrimVerify (PrimProofFact, prim-proof-fact-to-json)
   import Cinch.ExportNominal
   import Cinch.Load (contract-intrinsic, LoadedInterface, loaded-entry, nominal-owner)
@@ -338,6 +338,28 @@ module Cinch.Export where
         (JObj "cpu_parallel" (JBool True) (JObj "gpu_metal" (JBool False) JObjEnd))
     else
       JObj "cpu_parallel" (JBool True) (JObj "gpu_metal" (JBool True) JObjEnd)
+  binding-prim-op-raw :: CheckedBinding -> Option String
+  binding-prim-op-raw binding = case checked-intrinsic-symbol binding of
+    Some sym -> (case canonical-prim-op-arity sym of
+      Some a -> Some sym
+      None -> None)
+    None -> (case checked-foreign-plan binding of
+      Some plan -> (case foreign-primitive-scalar-op plan of
+        Some op -> Some op
+        None -> (case canonical-prim-op-arity (plan.symbol) of
+          Some a -> Some (plan.symbol)
+          None -> None))
+      None -> None)
+  binding-value-prim-op :: CheckedBinding -> Nat -> Option String
+  binding-value-prim-op binding arity = case binding-prim-op-raw binding of
+    Some op -> (case canonical-prim-op-arity op of
+      Some expected -> if expected == arity then Some op else None
+      None -> None)
+    None -> None
+  with-value-prim-op :: Option String -> Json -> Json
+  with-value-prim-op maybe-op row = case maybe-op of
+    Some op -> set-field "prim_op" (JStr op) row
+    None -> row
   value-row :: Bool -> Bool -> Elaboration -> List LoadedInterface -> DeclarationReferences -> String -> String -> CheckedBinding -> Result String Json
   value-row require-worker alias-display typed interfaces references name symbol binding =
     if imported-symbol symbol then imported-value-row interfaces name symbol
@@ -351,11 +373,12 @@ module Cinch.Export where
         (Ok identity, Ok JNull, Ok spelling) -> opaque-value-row name symbol binding
         (Ok identity, Ok resolved, Ok spelling) ->
           let display = value-display-spelling alias-display typed interfaces references symbol scheme spelling in
-          Ok (JObj "name" (JStr name)
-            (JObj "symbol" (JStr identity) (JObj "scheme" (JStr display)
-              (JObj "resolved" resolved (JObj "arity" (JNum (nat-to-int arity))
-                (JObj "total_body" (value-total-body binding)
-                  (JObj "kernel" (kernel-eligibility-json display) JObjEnd)))))))
+          Ok (with-value-prim-op (binding-value-prim-op binding arity)
+            (JObj "name" (JStr name)
+              (JObj "symbol" (JStr identity) (JObj "scheme" (JStr display)
+                (JObj "resolved" resolved (JObj "arity" (JNum (nat-to-int arity))
+                  (JObj "total_body" (value-total-body binding)
+                    (JObj "kernel" (kernel-eligibility-json display) JObjEnd))))))))
         (Err error, other, more) -> Err error
         (other, Err error, more) -> Err error
         (other, more, Err error) -> Err error
@@ -374,9 +397,11 @@ module Cinch.Export where
     Some plan | (case foreign-primitive-assumptions plan of Some checked -> True; None -> False) ->
       if not require-worker || primitive-object-callable plan then opaque-value-row name symbol binding
       else Err "public inline primitive needs a checked uniform-word object entry"
-    Some plan -> case (export-global symbol, foreign-display-scheme plan) of
-      (Ok identity, Ok spelling) -> Ok (JObj "name" (JStr name) (JObj "symbol" (JStr identity)
-        (JObj "scheme" (JStr spelling) (JObj "resolved" JNull (JObj "arity" (JNum (nat-to-int (interface-value-arity (checked-scheme binding)))) (JObj "total_body" JNull JObjEnd))))))
+    Some plan -> let arity = interface-value-arity (checked-scheme binding) in
+      case (export-global symbol, foreign-display-scheme plan) of
+      (Ok identity, Ok spelling) -> Ok (with-value-prim-op (binding-value-prim-op binding arity)
+        (JObj "name" (JStr name) (JObj "symbol" (JStr identity)
+          (JObj "scheme" (JStr spelling) (JObj "resolved" JNull (JObj "arity" (JNum (nat-to-int arity)) (JObj "total_body" JNull JObjEnd)))))))
       (Err error, other) -> Err error
       (other, Err error) -> Err error
   imported-value :: String -> List LoadedInterface -> Option Json
@@ -403,10 +428,11 @@ module Cinch.Export where
   opaque-value-row name symbol binding = let scheme = checked-scheme binding in
     let arity = interface-value-arity scheme in
     case (export-global symbol, export-display-scheme scheme) of
-      (Ok identity, Ok spelling) -> Ok (JObj "name" (JStr name)
-        (JObj "symbol" (JStr identity) (JObj "scheme" (JStr spelling)
-          (JObj "resolved" JNull (JObj "arity" (JNum (nat-to-int arity))
-            (JObj "total_body" JNull (JObj "kernel" (kernel-eligibility-json spelling) JObjEnd)))))))
+      (Ok identity, Ok spelling) -> Ok (with-value-prim-op (binding-value-prim-op binding arity)
+        (JObj "name" (JStr name)
+          (JObj "symbol" (JStr identity) (JObj "scheme" (JStr spelling)
+            (JObj "resolved" JNull (JObj "arity" (JNum (nat-to-int arity))
+              (JObj "total_body" JNull (JObj "kernel" (kernel-eligibility-json spelling) JObjEnd))))))))
       (Err error, other) -> Err error
       (other, Err error) -> Err error
   constructor-result :: UType -> UType
@@ -777,6 +803,103 @@ module Cinch.Export where
     other -> JArrEnd
   with-instance-method-bodies :: Json -> Json -> Json
   with-instance-method-bodies bodies row = case bodies of JArrEnd -> row; other -> set-field "method_bodies" bodies row
+  with-instance-method-ops :: Json -> Json -> Json
+  with-instance-method-ops ops row = case ops of JArrEnd -> row; other -> set-field "method_ops" ops row
+  unwrap-method-term :: CoreTerm -> CoreTerm
+  unwrap-method-term term = case term of
+    CForget sp ty inner -> unwrap-method-term inner
+    CCast sp ty inner -> unwrap-method-term inner
+    CProved sp ty prf inner -> unwrap-method-term inner
+    CRefine sp ty prf inner -> unwrap-method-term inner
+    CRequire sp ty inner -> unwrap-method-term inner
+    CDischarge sp ty prfs flag inner -> unwrap-method-term inner
+    other -> term
+  method-app-spine :: CoreTerm -> List CoreTerm -> (CoreTerm, List CoreTerm)
+  method-app-spine term acc = case unwrap-method-term term of
+    CApply sp ty f x -> method-app-spine f (x : acc)
+    CApplyEff sp ty row f x -> method-app-spine f (x : acc)
+    other -> (other, acc)
+  resolve-method-callee-op :: List CheckedBinding -> List LoadedInterface -> CoreTerm -> Option String
+  resolve-method-callee-op bindings interfaces head = case unwrap-method-term head of
+    CUse sp ty name role actuals ->
+      (case find-binding name bindings of
+        Some binding -> (case binding-prim-op-raw binding of
+          Some op -> Some op
+          None -> (case export-global name of
+            Ok identity -> (case imported-value identity interfaces of
+              Some row -> (case field "prim_op" row of JStr op -> Some op; other -> None)
+              None -> None)
+            Err err -> None))
+        None -> (case export-global name of
+          Ok identity -> (case imported-value identity interfaces of
+            Some row -> (case field "prim_op" row of JStr op -> Some op; other -> None)
+            None -> None)
+          Err err -> None))
+    other -> None
+  method-pattern-binders :: List CorePattern -> Option (List Nat)
+  method-pattern-binders pats = case pats of
+    [] -> Some []
+    (CPVar sp ty id name) : rest -> (case method-pattern-binders rest of
+      Some ids -> Some (id : ids)
+      None -> None)
+    other -> None
+  method-args-match-binders :: List Nat -> List CoreTerm -> Bool
+  method-args-match-binders ids args = case (ids, args) of
+    ([], []) -> True
+    (id : more-ids, arg : more-args) -> (case unwrap-method-term arg of
+      CLocal sp ty lid name actuals -> id == lid && method-args-match-binders more-ids more-args
+      other -> False)
+    other -> False
+  method-i64-cmp-prefix :: String -> Option String
+  method-i64-cmp-prefix op = case op of
+    "cinch.prim.eqI64" -> Some "eq"
+    "cinch.prim.neI64" -> Some "ne"
+    "cinch.prim.ltI64" -> Some "lt"
+    "cinch.prim.leI64" -> Some "le"
+    "cinch.prim.gtI64" -> Some "gt"
+    "cinch.prim.geI64" -> Some "ge"
+    _ -> None
+  method-ord-carrier :: String -> Option String
+  method-ord-carrier op = case op of
+    "cinch.runtime.natCmp" -> Some "Nat"
+    "cinch.runtime.intCmp" -> Some "Int"
+    "cinch.runtime.stringCompare" -> Some "String"
+    _ -> None
+  method-definition-op :: List CheckedBinding -> List LoadedInterface -> CoreDefinition -> Option String
+  method-definition-op bindings interfaces def = case def.clauses of
+    [CoreClause sp pats body] -> (case method-pattern-binders pats of
+      Some ids ->
+        let arity = list-length ids in
+        let (head, args) = method-app-spine body [] in
+        if method-args-match-binders ids args then
+          (case resolve-method-callee-op bindings interfaces head of
+            Some op -> (case canonical-prim-op-arity op of
+              Some expected -> if expected == arity then Some op else None
+              None -> None)
+            None -> None)
+        else (case (ids, args) of
+          ([id0, id1], [arg0, arg1]) -> (case unwrap-method-term arg1 of
+            CInt isp ity "0" ->
+              let (ord-head, ord-args) = method-app-spine arg0 [] in
+              if method-args-match-binders [id0, id1] ord-args then
+                (case (resolve-method-callee-op bindings interfaces head, resolve-method-callee-op bindings interfaces ord-head) of
+                  (Some cmp-op, Some ord-op) -> (case (method-i64-cmp-prefix cmp-op, method-ord-carrier ord-op) of
+                    (Some cp, Some car) -> Some (string-concat-all ["cinch.prim.", cp, car])
+                    other -> None)
+                  other -> None)
+              else None
+            other -> None)
+          other -> None)
+      None -> None)
+    other -> None
+  instance-method-ops :: List CheckedBinding -> List LoadedInterface -> List (Nat, String, String, CoreDefinition) -> Json
+  instance-method-ops bindings interfaces remaining = case remaining of
+    (slot, selector, native, definition) : rest ->
+      let more = instance-method-ops bindings interfaces rest in
+      (case method-definition-op bindings interfaces definition of
+        Some op -> JArr (JObj "slot" (JNum (nat-to-int slot)) (JObj "op" (JStr op) JObjEnd)) more
+        None -> more)
+    [] -> JArrEnd
   instance-row :: Elaboration -> List LoadedInterface -> DeclarationReferences -> CoreInstance -> Result String Json
   instance-row typed interfaces references declaration = let scheme = declaration.scheme in
     case class-head (scheme-body scheme) of
@@ -788,10 +911,11 @@ module Cinch.Export where
             Err error -> Err error
             Ok methods -> let table = instance-method-table typed owner identity declaring (description.methods) (declaration.fields) in
               let bodies = case context of [] -> instance-method-bodies typed declaration owner table table; other -> JArrEnd in
-              Ok (with-instance-method-bodies bodies
+              let mops = case context of [] -> instance-method-ops (elaboration-bindings typed) interfaces table; other -> JArrEnd in
+              Ok (with-instance-method-ops mops (with-instance-method-bodies bodies
               (JObj "id" (JStr identity) (JObj "class" (JStr declaring)
                 (JObj "target" (JStr head) (JObj "resolved" (set-field "scheme" (JStr spelling) resolved) (JObj "ctx" (strings context)
-                  (JObj "methods" methods (JObj "method_contracts" JArrEnd (JObj "implicit" (JBool (declaration.flag)) JObjEnd)))))))))
+                  (JObj "methods" methods (JObj "method_contracts" JArrEnd (JObj "implicit" (JBool (declaration.flag)) JObjEnd))))))))))
           (Err error, other, more, forms) -> Err error
           (other, Err error, more, forms) -> Err error
           (other, more, Err error, forms) -> Err error

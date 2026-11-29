@@ -412,6 +412,9 @@ impl Tables {
                 }
             }
         }
+        for (unit, op) in &program.prim_exports {
+            tables.prims.entry(unit.clone()).or_insert(*op);
+        }
         for inst in &program.instances {
             tables
                 .instances
@@ -2833,6 +2836,9 @@ fn is_droppable_scalar_prim(op: PrimOp) -> bool {
         | PrimOp::Rotate { ty, .. }
         | PrimOp::Shift { ty, checked: false, .. }
         | PrimOp::Cmp { ty, .. } => is_word_int_scalar(ty),
+        PrimOp::Conv { from, to, mode: ConvMode::Total | ConvMode::Wrapping } => {
+            is_word_int_scalar(from) && is_word_int_scalar(to)
+        }
         _ => false,
     }
 }
@@ -3468,54 +3474,14 @@ fn fixed_val(word: i64, bits: u32, signed: bool) -> i128 {
     }
 }
 
-/// Map canonical pure total `Prim.Machine.<op>-<scalar>` globals to their
-/// equivalent `PrimOp`. Trapping (`raw-sdiv`, `raw-srem`, `raw-udiv`,
-/// `raw-urem`) and overflow-flag (`ov-*`) operations are deliberately excluded.
-fn prim_machine_global_op(name: &str) -> Option<PrimOp> {
-    let rest = name.strip_prefix("Prim.Machine.")?;
-    let (op_name, ty_name) = rest.rsplit_once('-')?;
-    let ty = match ty_name {
-        "i8" => Scalar::I8,
-        "i16" => Scalar::I16,
-        "i32" => Scalar::I32,
-        "i64" => Scalar::I64,
-        "u8" => Scalar::U8,
-        "u16" => Scalar::U16,
-        "u32" => Scalar::U32,
-        "u64" => Scalar::U64,
-        _ => return None,
-    };
-    match op_name {
-        "wrapping-add" => Some(PrimOp::Arith { ty, op: ArithOp::Add, mode: ArithMode::Wrapping }),
-        "wrapping-sub" => Some(PrimOp::Arith { ty, op: ArithOp::Sub, mode: ArithMode::Wrapping }),
-        "wrapping-mul" => Some(PrimOp::Arith { ty, op: ArithOp::Mul, mode: ArithMode::Wrapping }),
-        "wrapping-neg" => Some(PrimOp::Neg { ty, mode: ArithMode::Wrapping }),
-        "bit-and" => Some(PrimOp::Bit { ty, op: BitOp::And }),
-        "bit-or" => Some(PrimOp::Bit { ty, op: BitOp::Or }),
-        "bit-xor" => Some(PrimOp::Bit { ty, op: BitOp::Xor }),
-        "bit-not" => Some(PrimOp::BitNot { ty }),
-        "wrapping-shl" => Some(PrimOp::Shift { ty, op: ShiftOp::Shl, checked: false }),
-        "wrapping-shr" => Some(PrimOp::Shift { ty, op: ShiftOp::Shr, checked: false }),
-        "eq" => Some(PrimOp::Cmp { ty, op: CmpOp::Eq }),
-        "ne" => Some(PrimOp::Cmp { ty, op: CmpOp::Ne }),
-        "lt" => Some(PrimOp::Cmp { ty, op: CmpOp::Lt }),
-        "le" => Some(PrimOp::Cmp { ty, op: CmpOp::Le }),
-        "gt" => Some(PrimOp::Cmp { ty, op: CmpOp::Gt }),
-        "ge" => Some(PrimOp::Cmp { ty, op: CmpOp::Ge }),
-        _ => None,
-    }
-}
-
-/// Resolve an application head to a `PrimOp`, covering both direct `Core::Prim`
-/// nodes and global references to kernel primops / pure `Prim.Machine` units.
+/// Resolve an application head to a typed `PrimOp`, covering both direct
+/// `Core::Prim` nodes and units whose verified `PrimOp` identity was indexed
+/// into `tables.prims` from checked `DPrim` LLVM IR, runtime intrinsics, or
+/// imported interface metadata (never guessed from global name strings).
 fn resolve_prim_op(head: &Core, tables: &Tables) -> Option<PrimOp> {
     match head {
         Core::Prim(op) => Some(*op),
-        Core::Global(id, _) => tables
-            .prims
-            .get(&id.0)
-            .copied()
-            .or_else(|| prim_machine_global_op(&id.0)),
+        Core::Global(id, _) => tables.prims.get(&id.0).copied(),
         _ => None,
     }
 }
@@ -9189,10 +9155,11 @@ mod prim_fold_tests {
         let eff_mul = prim_app(mul, vec![call.clone(), Core::Int(0)]);
         assert!(alpha_eq(&run_pass(eff_mul.clone()), &eff_mul));
 
-        // Prim.Machine global folding works, while raw-sdiv-i64 is NEVER folded
+        // Indexed prim globals fold cleanly via `tables.prims`, while unindexed
+        // trapping globals (e.g. raw-sdiv-i64) are NEVER folded.
         let g_and = Core::Global(GlobalId("Prim.Machine.bit-and-i64".into()), vec![]);
         let x = Core::Var(LocalId(0));
-        let nested_g = Core::App(
+        let mut nested_g = Core::App(
             Box::new(g_and.clone()),
             vec![
                 Core::App(Box::new(g_and.clone()), vec![x.clone(), Core::Int(0xFF)]),
@@ -9200,7 +9167,19 @@ mod prim_fold_tests {
             ],
         );
         let expected_g = Core::App(Box::new(g_and), vec![x, Core::Int(0x0F)]);
-        assert!(alpha_eq(&run_pass(nested_g), &expected_g));
+        let mut g_tables = empty_tables();
+        g_tables.prims.insert(
+            "Prim.Machine.bit-and-i64".into(),
+            PrimOp::Bit { ty: Scalar::I64, op: BitOp::And },
+        );
+        let mut g_scope = Scope::default();
+        let g_classes = HashMap::new();
+        let mut g_occ = HashMap::new();
+        occurrences(&nested_g, false, &mut g_occ);
+        let mut g_fresh = Fresh { local: 100, join: 0 };
+        let mut g_ticks = Ticks::default();
+        pass(&mut nested_g, &mut g_scope, &g_tables, &g_classes, &g_occ, &SimplifyOptions::default(), &mut g_fresh, &mut g_ticks);
+        assert!(alpha_eq(&nested_g, &expected_g));
 
         let g_sdiv = Core::Global(GlobalId("Prim.Machine.raw-sdiv-i64".into()), vec![]);
         let sdiv_zero = Core::App(Box::new(g_sdiv), vec![Core::Int(10), Core::Int(0)]);

@@ -10050,6 +10050,31 @@ impl Checker {
                 runtime_variants,
                 required_isa: selected_required_isa,
             };
+            if let Some(body) = plan.bodies.get(plan.selected) {
+                if body.family == "llvm" && body.when.is_none() && body.immarg.is_empty() && body.uses.is_empty() {
+                    let ty_name = |ty: &Ty| -> Option<&'static str> {
+                        use crate::types::Scalar;
+                        match self.unwrap_prim_abi_ty(ty) {
+                            Ty::Bool => Some("Bool"),
+                            Ty::Prim(Scalar::I8) => Some("I8"),
+                            Ty::Prim(Scalar::I16) => Some("I16"),
+                            Ty::Prim(Scalar::I32) => Some("I32"),
+                            Ty::Prim(Scalar::I64) => Some("I64"),
+                            Ty::Prim(Scalar::U8) => Some("U8"),
+                            Ty::Prim(Scalar::U16) => Some("U16"),
+                            Ty::Prim(Scalar::U32) => Some("U32"),
+                            Ty::Prim(Scalar::U64) => Some("U64"),
+                            _ => None,
+                        }
+                    };
+                    let arg_names: Option<Vec<&'static str>> = arg_tys.iter().map(ty_name).collect();
+                    if let (Some(anames), Some(rname)) = (arg_names, ty_name(&res_ty)) {
+                        if let Some(op) = crate::interface::extract_scalar_dprim_canonical(&anames, rname, &body.fragment) {
+                            self.prim_ops.insert(unit.clone(), op);
+                        }
+                    }
+                }
+            }
             // The synthesized unit is a leaf like a foreign import: its
             // content is the inline target fragment (section 7).
             let mut meta = crate::core::FnMeta::default();
@@ -12979,6 +13004,11 @@ impl Checker {
         }
         for (gid, entry) in self.poly_niche_ctors {
             program.poly_niche_ctors.insert(gid.0, entry);
+        }
+        for (unit, canonical) in &self.prim_ops {
+            if let Some(op) = crate::interface::prim_op_from_canonical(canonical) {
+                program.prim_exports.insert(unit.clone(), op);
+            }
         }
         // This is the original complete checked constructor inventory,
         // before dictionary lowering, specialization or reachability pruning.
@@ -22396,6 +22426,65 @@ mod interface_scheme_tests {
         assert_eq!(original.con_params, back.con_params, "{rendered}");
         assert_eq!(original.ty, back.ty, "{rendered}");
     }
+
+    #[test]
+    fn machine_primitives_and_instances_export_canonical_prim_and_method_ops() {
+        let source = "module Main where
+  import Data.Machine
+  main :: Int
+  main = 0
+";
+        let (_, interfaces) = crate::driver::check_sources_ifaces(source, "machine-ops.cinch").unwrap();
+        let prim_iface = interfaces.iter().find(|i| i.module == "Prim.Machine").unwrap();
+        let find_prim = |name: &str| {
+            prim_iface
+                .exports
+                .values
+                .iter()
+                .find(|v| v.name == name)
+                .and_then(|v| v.prim_op.as_deref())
+        };
+        assert_eq!(find_prim("u8-to-u64"), Some("cinch.prim.u8ToU64"));
+        assert_eq!(find_prim("bit-and-i64"), Some("cinch.prim.bitAndI64"));
+        assert_eq!(find_prim("wrapping-shl-i64"), Some("cinch.prim.wrappingShlI64"));
+        assert_eq!(find_prim("count-ones-u64"), Some("cinch.prim.countOnesU64"));
+        assert_eq!(find_prim("ge-u64"), Some("cinch.prim.geU64"));
+
+        let data_iface = interfaces.iter().find(|i| i.module == "Data.Machine").unwrap();
+        let bits_i64 = data_iface
+            .exports
+            .instances
+            .iter()
+            .find(|i| i.id == "Data.Machine.Bits_I64")
+            .unwrap();
+        let bits_ops: Vec<&str> = bits_i64.method_ops.iter().map(|m| m.op.as_str()).collect();
+        for expected in [
+            "cinch.prim.bitAndI64",
+            "cinch.prim.bitOrI64",
+            "cinch.prim.bitXorI64",
+            "cinch.prim.bitNotI64",
+            "cinch.prim.wrappingShlI64",
+            "cinch.prim.wrappingShrI64",
+            "cinch.prim.rotateLeftI64",
+            "cinch.prim.rotateRightI64",
+            "cinch.prim.countOnesI64",
+            "cinch.prim.leadingZerosI64",
+            "cinch.prim.trailingZerosI64",
+        ] {
+            assert!(bits_ops.contains(&expected), "Bits_I64 missing {expected}: {bits_ops:?}");
+        }
+        let ord_i64 = data_iface
+            .exports
+            .instances
+            .iter()
+            .find(|i| i.id == "Data.Machine.Ord_I64")
+            .unwrap();
+        let ord_ops: Vec<&str> = ord_i64.method_ops.iter().map(|m| m.op.as_str()).collect();
+        assert_eq!(
+            ord_ops,
+            vec!["cinch.prim.ltI64", "cinch.prim.leI64", "cinch.prim.gtI64", "cinch.prim.geI64"]
+        );
+    }
 }
 
 /// A module's declared import names, keyed by their full dotted names.
@@ -23186,6 +23275,7 @@ struct InterfaceMembers<'a> {
     instances: HashMap<&'a str, Vec<&'a InstanceInfo>>,
     definitions: HashMap<&'a GlobalId, &'a InstanceDef>,
     functions: HashSet<&'a GlobalId>,
+    fn_defs: HashMap<&'a str, &'a crate::core::FnDef>,
     signatures: HashMap<(&'a str, &'a str), Vec<(usize, &'a SigInfo)>>,
     fixities: HashMap<(&'a str, &'a str), &'a crate::interface::FixityExport>,
     primitives: HashMap<&'a str, Vec<&'a crate::core::PrimPlan>>,
@@ -23227,6 +23317,7 @@ impl<'a> InterfaceMembers<'a> {
             fixities.entry((owner.as_str(), fixity.op.as_str())).or_insert(fixity);
         }
         let functions = checker.fns.iter().map(|function| &function.id).collect();
+        let fn_defs = checker.fns.iter().map(|function| (function.id.0.as_str(), function)).collect();
         let mut signatures = HashMap::<_, Vec<_>>::new();
         for (position, signature) in checker.qualified_sigs.values().enumerate() {
             if checker.is_user_capability(&checker.signature_key(&signature.module, &signature.name)) {
@@ -23247,7 +23338,7 @@ impl<'a> InterfaceMembers<'a> {
         let laws = group_interface_rows(checker.law_rows.iter().flat_map(|law| {
             law.instance.match_indices('.').map(move |(end, _)| (&law.instance[..end], law))
         }));
-        Self { declared_names, instances, definitions, functions, signatures, fixities,
+        Self { declared_names, instances, definitions, functions, fn_defs, signatures, fixities,
             primitives, foreign, evaluations, upgrades, units, laws }
     }
 }
@@ -23259,6 +23350,138 @@ struct InterfacePlan<'a> {
 }
 
 impl Checker {
+    fn foreign_symbol_canonical(&self, symbol: &str, members: &InterfaceMembers<'_>) -> Option<String> {
+        let (owner, local) = symbol.rsplit_once('.')?;
+        let rows = members.foreign.get(owner)?;
+        for row in rows {
+            if row.kind == "intrinsic"
+                && row.symbol == local
+                && crate::interface::canonical_prim_op_arity(&row.external).is_some()
+            {
+                return Some(row.external.clone());
+            }
+        }
+        None
+    }
+
+    fn resolve_core_head_canonical(
+        &self,
+        head: &crate::core::Core,
+        members: &InterfaceMembers<'_>,
+    ) -> Option<String> {
+        use crate::core::Core;
+        match head {
+            Core::Prim(op) => crate::interface::canonical_from_prim_op(*op),
+            Core::Global(id, _) => self
+                .prim_ops
+                .get(&id.0)
+                .cloned()
+                .or_else(|| {
+                    members
+                        .fn_defs
+                        .get(id.0.as_str())
+                        .and_then(|f| f.prim)
+                        .and_then(crate::interface::canonical_from_prim_op)
+                })
+                .or_else(|| self.foreign_symbol_canonical(&id.0, members)),
+            _ => None,
+        }
+    }
+
+    fn interface_value_prim_op(
+        &self,
+        symbol: &str,
+        v: &ValueInfo,
+        arity: u64,
+        members: &InterfaceMembers<'_>,
+    ) -> Option<String> {
+        let op = match &v.kind {
+            ValueKind::Prim(p) => crate::interface::canonical_from_prim_op(*p),
+            ValueKind::PrimDecl { unit, .. } => self.prim_ops.get(unit).cloned(),
+            ValueKind::Foreign { unit, .. } => self
+                .prim_ops
+                .get(unit)
+                .cloned()
+                .or_else(|| self.foreign_symbol_canonical(symbol, members)),
+            ValueKind::TopFn => self
+                .prim_ops
+                .get(symbol)
+                .cloned()
+                .or_else(|| self.foreign_symbol_canonical(symbol, members)),
+            _ => None,
+        }?;
+        (crate::interface::canonical_prim_op_arity(&op) == Some(arity)).then_some(op)
+    }
+
+    fn interface_instance_method_ops(
+        &self,
+        def: &crate::core::InstanceDef,
+        members: &InterfaceMembers<'_>,
+    ) -> Vec<crate::interface::InstanceMethodOp> {
+        use crate::core::{Core, LocalId};
+        let mut out = Vec::new();
+        for (slot, method_id) in def.methods.iter().enumerate() {
+            let Some(f) = members.fn_defs.get(method_id.0.as_str()) else {
+                continue;
+            };
+            let arity = f.params.len();
+            let Core::App(head, args) = &f.body else {
+                continue;
+            };
+            let mut matched: Option<String> = None;
+            if args.len() == arity
+                && args
+                    .iter()
+                    .enumerate()
+                    .all(|(idx, a)| matches!(a, Core::Var(LocalId(k)) if *k == idx))
+            {
+                if let Some(op) = self.resolve_core_head_canonical(head.as_ref(), members) {
+                    if crate::interface::canonical_prim_op_arity(&op) == Some(arity as u64) {
+                        matched = Some(op);
+                    }
+                }
+            } else if arity == 2 && args.len() == 2 && matches!(args[1], Core::Int(0)) {
+                if let Core::App(ord_head, ord_args) = &args[0] {
+                    if matches!(
+                        ord_args.as_slice(),
+                        [Core::Var(LocalId(0)), Core::Var(LocalId(1))]
+                    ) {
+                        if let (Some(cmp_op), Some(ord_op)) = (
+                            self.resolve_core_head_canonical(head.as_ref(), members),
+                            self.resolve_core_head_canonical(ord_head.as_ref(), members),
+                        ) {
+                            let cmp_prefix = match cmp_op.as_str() {
+                                "cinch.prim.eqI64" => Some("eq"),
+                                "cinch.prim.neI64" => Some("ne"),
+                                "cinch.prim.ltI64" => Some("lt"),
+                                "cinch.prim.leI64" => Some("le"),
+                                "cinch.prim.gtI64" => Some("gt"),
+                                "cinch.prim.geI64" => Some("ge"),
+                                _ => None,
+                            };
+                            let carrier = match ord_op.as_str() {
+                                "cinch.runtime.natCmp" => Some("Nat"),
+                                "cinch.runtime.intCmp" => Some("Int"),
+                                "cinch.runtime.stringCompare" => Some("String"),
+                                _ => None,
+                            };
+                            if let (Some(cp), Some(car)) = (cmp_prefix, carrier) {
+                                matched = Some(format!("cinch.prim.{cp}{car}"));
+                            }
+                        }
+                    }
+                }
+            }
+            if let Some(op) = matched {
+                out.push(crate::interface::InstanceMethodOp {
+                    slot: slot as u64,
+                    op,
+                });
+            }
+        }
+        out
+    }
+
     /// Build one module's `.cinchif` content (design note, section 2).
     fn module_iface(
         &self,
@@ -23329,17 +23552,21 @@ impl Checker {
                         } else {
                             None
                         };
+                        let symbol = format!("{}.{}", d.module, d.name);
+                        let arity = (v.scheme.ty.arity()
+                            + v.scheme.ctx.len()
+                            + v.scheme.val_params.len()) as u64;
+                        let prim_op = self.interface_value_prim_op(&symbol, v, arity, members);
                         iface.exports.values.push(ValueExport {
                             name: local.clone(),
                             total_body: self.interface_value_body(v),
                             keyed_ordering: resolved.as_ref().and_then(|resolved| self.interface_keyed_ordering(v, resolved)),
                             kernel,
+                            prim_op,
                             scheme,
                             resolved,
-                            symbol: format!("{}.{}", d.module, d.name),
-                            arity: (v.scheme.ty.arity()
-                                + v.scheme.ctx.len()
-                                + v.scheme.val_params.len()) as u64,
+                            symbol,
+                            arity,
                         });
                         // The satisfied safety assertions are contract
                         // facts (attribute annotations specification
@@ -23573,6 +23800,13 @@ impl Checker {
                 }).collect(),
             });
             let definition = members.definitions.get(&i.base_id).copied();
+            let method_ops = if context.is_empty() {
+                definition
+                    .map(|def| self.interface_instance_method_ops(def, members))
+                    .unwrap_or_default()
+            } else {
+                Vec::new()
+            };
             iface.exports.instances.push(InstanceExport {
                 id: i.base_id.0.clone(),
                 class,
@@ -23582,6 +23816,7 @@ impl Checker {
                 } else {
                     Vec::new()
                 },
+                method_ops,
                 resolved,
                 method_contracts: i.method_contracts.iter().filter_map(|(slot, name, scheme)| {
                     let checked = self.checked_conditional_method(i, definition?, *slot, &members.functions)?;

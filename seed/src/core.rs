@@ -3954,6 +3954,10 @@ pub struct Program {
     pub poly_niche: std::collections::HashMap<String, PolyNichePlan>,
     /// Constructor unit name -> `(data_identity, PolyNicheCtor)`.
     pub poly_niche_ctors: std::collections::HashMap<String, (String, PolyNicheCtor)>,
+    /// Verified canonical `PrimOp` identity per unit symbol (derived from
+    /// verified `prim` LLVM IR, runtime intrinsics, concrete instance method
+    /// bodies, and imported `.cinchif` `prim_op`/`method_ops` metadata).
+    pub prim_exports: std::collections::BTreeMap<String, PrimOp>,
 }
 
 /// Where a unit with lent parameters takes them ([`Program::lent_entries`]).
@@ -3993,6 +3997,7 @@ impl Program {
             unique_releases: Default::default(),
             poly_niche: Default::default(),
             poly_niche_ctors: Default::default(),
+            prim_exports: Default::default(),
         }
     }
 
@@ -4036,6 +4041,7 @@ impl Program {
             unique_releases: self.unique_releases.clone(),
             poly_niche: self.poly_niche.clone(),
             poly_niche_ctors: self.poly_niche_ctors.clone(),
+            prim_exports: self.prim_exports.clone(),
         }
     }
 }
@@ -9855,6 +9861,7 @@ mod tests {
             unique_releases: Default::default(),
             poly_niche: Default::default(),
             poly_niche_ctors: Default::default(),
+            prim_exports: Default::default(),
             inline: Default::default(),
             value_layouts: Vec::new(),
         };
@@ -9917,6 +9924,7 @@ mod tests {
             unique_releases: Default::default(),
             poly_niche: Default::default(),
             poly_niche_ctors: Default::default(),
+            prim_exports: Default::default(),
             inline: Default::default(),
             value_layouts: Vec::new(),
         };

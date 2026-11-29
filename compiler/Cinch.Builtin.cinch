@@ -15,7 +15,7 @@ module Cinch.Builtin where
   export mvar-plan, mvar-type-name, cell-type-name, cell-effect-name, mvar-arity, mvar-consumes, mvar-optional
   export par-lowering-name
   export ScalarShape, ScalarOperation
-  export scalar-operation-scheme, scalar-intrinsic
+  export scalar-operation-scheme, scalar-intrinsic, canonical-prim-op-arity
 
   -- | Describe one canonical integer carrier independently of a source binding's display name.
   record ScalarShape where
@@ -117,6 +117,79 @@ module Cinch.Builtin where
           then Some (ScalarOperation [source] destination "widen") else None
         other -> None)
       else scalar-widening-conversion body rest
+
+  -- | Closed canonical vocabulary of pure/known-range primitive and runtime ops
+  -- permitted in `.cinchif` `prim_op` / `method_ops` metadata. Returns the
+  -- expected runtime arity when the op is valid. Mirrors
+  -- `seed/src/interface.rs::canonical_prim_op_arity`.
+  canonical-prim-op-arity :: String -> Option Nat
+  canonical-prim-op-arity op = case scalar-intrinsic op of
+    Some s -> case s.operation-arguments of
+      [a] -> Some 1
+      [a, b] -> Some 2
+      other -> None
+    None -> case op of
+      "cinch.prim.notBool" -> Some 1
+      "cinch.prim.eqBool" -> Some 2
+      "cinch.prim.neBool" -> Some 2
+      "cinch.prim.andBool" -> Some 2
+      "cinch.prim.orBool" -> Some 2
+      "cinch.prim.eqChar" -> Some 2
+      "cinch.prim.neChar" -> Some 2
+      "cinch.prim.ltChar" -> Some 2
+      "cinch.prim.leChar" -> Some 2
+      "cinch.prim.gtChar" -> Some 2
+      "cinch.prim.geChar" -> Some 2
+      "cinch.prim.eqString" -> Some 2
+      "cinch.prim.neString" -> Some 2
+      "cinch.prim.ltString" -> Some 2
+      "cinch.prim.leString" -> Some 2
+      "cinch.prim.gtString" -> Some 2
+      "cinch.prim.geString" -> Some 2
+      "cinch.prim.eqNat" -> Some 2
+      "cinch.prim.neNat" -> Some 2
+      "cinch.prim.ltNat" -> Some 2
+      "cinch.prim.leNat" -> Some 2
+      "cinch.prim.gtNat" -> Some 2
+      "cinch.prim.geNat" -> Some 2
+      "cinch.prim.eqInt" -> Some 2
+      "cinch.prim.neInt" -> Some 2
+      "cinch.prim.ltInt" -> Some 2
+      "cinch.prim.leInt" -> Some 2
+      "cinch.prim.gtInt" -> Some 2
+      "cinch.prim.geInt" -> Some 2
+      "cinch.runtime.intNeg" -> Some 1
+      "cinch.runtime.intFromNat" -> Some 1
+      "cinch.runtime.intFromI64" -> Some 1
+      "cinch.runtime.intToI64" -> Some 1
+      "cinch.runtime.natFromI64" -> Some 1
+      "cinch.runtime.natToI64" -> Some 1
+      "cinch.runtime.bytesLen" -> Some 1
+      "cinch.runtime.bytesLenI64" -> Some 1
+      "cinch.runtime.arrayLen" -> Some 1
+      "cinch.runtime.stringLength" -> Some 1
+      "cinch.runtime.stringByteLength" -> Some 1
+      "cinch.runtime.listLength" -> Some 1
+      "cinch.runtime.listReverse" -> Some 1
+      "cinch.runtime.natAdd" -> Some 2
+      "cinch.runtime.natSub" -> Some 2
+      "cinch.runtime.natMul" -> Some 2
+      "cinch.runtime.natRem" -> Some 2
+      "cinch.runtime.natCmp" -> Some 2
+      "cinch.runtime.intAdd" -> Some 2
+      "cinch.runtime.intSub" -> Some 2
+      "cinch.runtime.intMul" -> Some 2
+      "cinch.runtime.intCmp" -> Some 2
+      "cinch.runtime.bytesGet" -> Some 2
+      "cinch.runtime.bytesGetU8" -> Some 2
+      "cinch.runtime.bytesGetU8At" -> Some 2
+      "cinch.runtime.bytesLoadLe32" -> Some 2
+      "cinch.runtime.bytesLoadLe32At" -> Some 2
+      "cinch.runtime.bytesCompare" -> Some 2
+      "cinch.runtime.stringCompare" -> Some 2
+      "cinch.runtime.stringConcat" -> Some 2
+      "cinch.runtime.listConcat" -> Some 2
+      _ -> None
 
   nat-arithmetic-extern :: String -> Option String
   nat-arithmetic-extern symbol =

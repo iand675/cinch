@@ -399,6 +399,10 @@ pub struct ValueExport {
     pub keyed_ordering: Option<KeyedOrderingBody>,
     /// Exported parallel/GPU kernel eligibility metadata (present on array/kernel modules).
     pub kernel: Option<KernelEligibilityExport>,
+    /// Canonical closed primitive/scalar operation identity derived from verified
+    /// `prim` LLVM IR, runtime intrinsics, or pure eta-wrappers (never guessed
+    /// from source spelling). Omitted when absent.
+    pub prim_op: Option<String>,
     /// Canonical rendering of the scheme (quantifiers, `using` context,
     /// type with effect rows).
     pub scheme: String,
@@ -597,6 +601,11 @@ pub struct InstanceExport {
     /// Optional closed bodies for the dictionary's actual implementation
     /// slots. This contract metadata grants no source import names.
     pub method_bodies: Vec<InstanceMethodBody>,
+    /// Optional closed canonical primitive/scalar op summaries for concrete
+    /// dictionary slots (e.g. `Bits_I64`, `Eq_U8`, `Ord_I64`, `Add_Int`),
+    /// derived from checked method ASTs so cross-module PSSI/PE never guesses
+    /// semantics from dictionary names. Omitted when empty.
+    pub method_ops: Vec<InstanceMethodOp>,
     pub ctx: Vec<String>,
     pub methods: Vec<String>,
     /// Whether automatic resolution may select this instance (default
@@ -604,6 +613,12 @@ pub struct InstanceExport {
     /// dictionary is selected by name and may coexist with other
     /// implementations of the same class).
     pub implicit: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub struct InstanceMethodOp {
+    pub slot: u64,
+    pub op: String,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -1002,6 +1017,9 @@ impl Iface {
                         }
                         row.insert("kernel".into(), JsonValue::Obj(ko));
                     }
+                    if let Some(ref op) = v.prim_op {
+                        row.insert("prim_op".into(), op.into());
+                    }
                     JsonValue::Obj(row)
                 }),
             ),
@@ -1119,6 +1137,15 @@ impl Iface {
                                 ("implementation", (&body.implementation).into()),
                                 ("resolved", resolved_scheme_json(Some(&body.resolved), bodies)),
                                 ("total_body", bodies.export(&body.total_body)),
+                            ])));
+                        }
+                    }
+                    if !inst.method_ops.is_empty() {
+                        let ops = ordered(&inst.method_ops);
+                        if let JsonValue::Obj(fields) = &mut row {
+                            fields.insert("method_ops".into(), JsonValue::arr(&ops, |m| JsonValue::obj([
+                                ("slot", m.slot.into()),
+                                ("op", (&m.op).into()),
                             ])));
                         }
                     }
@@ -1384,7 +1411,8 @@ impl Iface {
             let total_body = field_total_body(o, resolved.is_some(), &symbol, arity)?;
             let keyed_ordering = field_keyed_ordering(o, resolved.is_some(), arity)?;
             let kernel = field_kernel_eligibility(o)?;
-            let value = ValueExport { name, scheme, resolved, symbol, arity, total_body, keyed_ordering, kernel };
+            let prim_op = field_prim_op(o, arity)?;
+            let value = ValueExport { name, scheme, resolved, symbol, arity, total_body, keyed_ordering, kernel, prim_op };
             values.push(value);
         }
         let mut types = Vec::new();
@@ -1565,6 +1593,7 @@ impl Iface {
                 resolved: field_resolved_scheme(o)?,
                 method_contracts,
                 method_bodies: read_instance_method_bodies(o)?,
+                method_ops: read_instance_method_ops(o)?,
                 ctx: field_list(o, "ctx")?,
                 methods: field_list(o, "methods")?,
                 implicit: field_bool(o, "implicit")?,
@@ -1577,6 +1606,14 @@ impl Iface {
             }
             if !instance.method_bodies.is_empty() && (instance.resolved.is_none() || !instance.ctx.is_empty() || !instance.method_contracts.is_empty()) {
                 return Err(ParseError("method bodies require a closed unrestricted dictionary declaration".into()));
+            }
+            if !instance.method_ops.is_empty() && !instance.ctx.is_empty() {
+                return Err(ParseError("method ops require a concrete dictionary without context".into()));
+            }
+            for m in &instance.method_ops {
+                if (m.slot as usize) >= instance.methods.len() {
+                    return Err(ParseError("method op slot out of range for dictionary".into()));
+                }
             }
             for body in &instance.method_bodies {
                 if instance.methods.get(body.slot as usize) != Some(&body.implementation) {
@@ -2153,6 +2190,613 @@ fn field_keyed_ordering(o: &BTreeMap<String, JsonValue>, resolved: bool, arity: 
     Ok(Some(KeyedOrderingBody { less_slot, greater_slot }))
 }
 
+fn parse_scalar_shape_name(name: &str) -> Option<(crate::types::Scalar, &'static str, &'static str, u32, bool)> {
+    use crate::types::Scalar;
+    match name {
+        "I8" => Some((Scalar::I8, "I8", "i8", 8, true)),
+        "I16" => Some((Scalar::I16, "I16", "i16", 16, true)),
+        "I32" => Some((Scalar::I32, "I32", "i32", 32, true)),
+        "I64" => Some((Scalar::I64, "I64", "i64", 64, true)),
+        "U8" => Some((Scalar::U8, "U8", "u8", 8, false)),
+        "U16" => Some((Scalar::U16, "U16", "u16", 16, false)),
+        "U32" => Some((Scalar::U32, "U32", "u32", 32, false)),
+        "U64" => Some((Scalar::U64, "U64", "u64", 64, false)),
+        _ => None,
+    }
+}
+
+fn parse_scalar_lower_prefix(rest: &str) -> Option<(crate::types::Scalar, u32, bool, &str)> {
+    use crate::types::Scalar;
+    for (prefix, sc, bits, signed) in [
+        ("i8To", Scalar::I8, 8, true),
+        ("i16To", Scalar::I16, 16, true),
+        ("i32To", Scalar::I32, 32, true),
+        ("i64To", Scalar::I64, 64, true),
+        ("u8To", Scalar::U8, 8, false),
+        ("u16To", Scalar::U16, 16, false),
+        ("u32To", Scalar::U32, 32, false),
+        ("u64To", Scalar::U64, 64, false),
+    ] {
+        if let Some(tail) = rest.strip_prefix(prefix) {
+            return Some((sc, bits, signed, tail));
+        }
+    }
+    None
+}
+
+/// Closed canonical vocabulary of pure/known-range primitive and runtime ops
+/// permitted in `.cinchif` `prim_op` / `method_ops` metadata. Returns the
+/// expected runtime arity when the op is valid.
+pub fn canonical_prim_op_arity(op: &str) -> Option<u64> {
+    if let Some(body) = op.strip_prefix("cinch.prim.") {
+        match body {
+            "notBool" => return Some(1),
+            "eqBool" | "neBool" | "andBool" | "orBool"
+            | "eqChar" | "neChar" | "ltChar" | "leChar" | "gtChar" | "geChar"
+            | "eqString" | "neString" | "ltString" | "leString" | "gtString" | "geString"
+            | "eqNat" | "neNat" | "ltNat" | "leNat" | "gtNat" | "geNat"
+            | "eqInt" | "neInt" | "ltInt" | "leInt" | "gtInt" | "geInt" => return Some(2),
+            _ => {}
+        }
+        for (prefix, arity, unsigned_only) in [
+            ("wrappingNeg", 1u64, false),
+            ("bitNot", 1, false),
+            ("countOnes", 1, false),
+            ("leadingZeros", 1, false),
+            ("trailingZeros", 1, false),
+            ("reverseBits", 1, false),
+            ("swapBytes", 1, false),
+            ("wrappingAdd", 2, false),
+            ("wrappingSub", 2, false),
+            ("wrappingMul", 2, false),
+            ("bitAnd", 2, false),
+            ("bitOr", 2, false),
+            ("bitXor", 2, false),
+            ("wrappingShl", 2, false),
+            ("wrappingShr", 2, false),
+            ("rotateLeft", 2, false),
+            ("rotateRight", 2, false),
+            ("div", 2, true),
+            ("rem", 2, true),
+            ("eq", 2, false),
+            ("ne", 2, false),
+            ("lt", 2, false),
+            ("le", 2, false),
+            ("gt", 2, false),
+            ("ge", 2, false),
+        ] {
+            if let Some(tail) = body.strip_prefix(prefix) {
+                if let Some((_, _, _, _, signed)) = parse_scalar_shape_name(tail) {
+                    if !unsigned_only || !signed {
+                        return Some(arity);
+                    }
+                }
+            }
+        }
+        if let Some(after) = body.strip_prefix("wrapping") {
+            if let Some((src, dst)) = after.split_once("To") {
+                if parse_scalar_shape_name(src).is_some() && parse_scalar_shape_name(dst).is_some() {
+                    return Some(1);
+                }
+            }
+        }
+        if let Some((_, sbits, ssigned, dst_name)) = parse_scalar_lower_prefix(body) {
+            if let Some((_, _, _, dbits, dsigned)) = parse_scalar_shape_name(dst_name) {
+                if (ssigned == dsigned && sbits <= dbits) || (!ssigned && dsigned && sbits < dbits) {
+                    return Some(1);
+                }
+            }
+        }
+        return None;
+    }
+    match op {
+        "cinch.runtime.intNeg"
+        | "cinch.runtime.intFromNat"
+        | "cinch.runtime.intFromI64"
+        | "cinch.runtime.intToI64"
+        | "cinch.runtime.natFromI64"
+        | "cinch.runtime.natToI64"
+        | "cinch.runtime.bytesLen"
+        | "cinch.runtime.bytesLenI64"
+        | "cinch.runtime.arrayLen"
+        | "cinch.runtime.stringLength"
+        | "cinch.runtime.stringByteLength"
+        | "cinch.runtime.listLength"
+        | "cinch.runtime.listReverse" => Some(1),
+        "cinch.runtime.natAdd"
+        | "cinch.runtime.natSub"
+        | "cinch.runtime.natMul"
+        | "cinch.runtime.natRem"
+        | "cinch.runtime.natCmp"
+        | "cinch.runtime.intAdd"
+        | "cinch.runtime.intSub"
+        | "cinch.runtime.intMul"
+        | "cinch.runtime.intCmp"
+        | "cinch.runtime.bytesGet"
+        | "cinch.runtime.bytesGetU8"
+        | "cinch.runtime.bytesGetU8At"
+        | "cinch.runtime.bytesLoadLe32"
+        | "cinch.runtime.bytesLoadLe32At"
+        | "cinch.runtime.bytesCompare"
+        | "cinch.runtime.stringCompare"
+        | "cinch.runtime.stringConcat"
+        | "cinch.runtime.listConcat" => Some(2),
+        _ => None,
+    }
+}
+
+/// Convert a canonical `.cinchif` `prim_op` tag into the Rust seed's typed `PrimOp`.
+pub fn prim_op_from_canonical(op: &str) -> Option<crate::core::PrimOp> {
+    use crate::arrays::ArrayOp;
+    use crate::core::{
+        ArithMode, ArithOp, BitOp, BitScanOp, BytesOp, CmpOp, ConvMode, IntOp, NatOp,
+        PrimOp, ShiftOp,
+    };
+    use crate::repr::Class;
+    if let Some(body) = op.strip_prefix("cinch.prim.") {
+        match body {
+            "eqBool" => return Some(PrimOp::EqBool),
+            "neBool" => return Some(PrimOp::NeBool),
+            "notBool" => return Some(PrimOp::NotBool),
+            "andBool" => return Some(PrimOp::AndBool),
+            "orBool" => return Some(PrimOp::OrBool),
+            _ => {}
+        }
+        if let Some(after) = body.strip_prefix("wrapping") {
+            if let Some((src, dst)) = after.split_once("To") {
+                if let (Some((from, _, _, _, _)), Some((to, _, _, _, _))) =
+                    (parse_scalar_shape_name(src), parse_scalar_shape_name(dst))
+                {
+                    return Some(PrimOp::Conv { from, to, mode: ConvMode::Wrapping });
+                }
+            }
+        }
+        if let Some((from, sbits, ssigned, dst_name)) = parse_scalar_lower_prefix(body) {
+            if let Some((to, _, _, dbits, dsigned)) = parse_scalar_shape_name(dst_name) {
+                if (ssigned == dsigned && sbits <= dbits) || (!ssigned && dsigned && sbits < dbits) {
+                    return Some(PrimOp::Conv { from, to, mode: ConvMode::Total });
+                }
+            }
+        }
+        for (prefix, kind) in [
+            ("wrappingAdd", 0u8), ("wrappingSub", 1), ("wrappingMul", 2), ("wrappingNeg", 3),
+            ("bitAnd", 4), ("bitOr", 5), ("bitXor", 6), ("bitNot", 7),
+            ("wrappingShl", 8), ("wrappingShr", 9),
+            ("countOnes", 10), ("leadingZeros", 11), ("trailingZeros", 12),
+            ("reverseBits", 21), ("swapBytes", 22),
+            ("rotateLeft", 23), ("rotateRight", 24),
+            ("div", 13), ("rem", 14),
+            ("eq", 15), ("ne", 16), ("lt", 17), ("le", 18), ("gt", 19), ("ge", 20),
+        ] {
+            if let Some(tail) = body.strip_prefix(prefix) {
+                if let Some((ty, _, _, _, signed)) = parse_scalar_shape_name(tail) {
+                    return match kind {
+                        0 => Some(PrimOp::Arith { ty, op: ArithOp::Add, mode: ArithMode::Wrapping }),
+                        1 => Some(PrimOp::Arith { ty, op: ArithOp::Sub, mode: ArithMode::Wrapping }),
+                        2 => Some(PrimOp::Arith { ty, op: ArithOp::Mul, mode: ArithMode::Wrapping }),
+                        3 => Some(PrimOp::Neg { ty, mode: ArithMode::Wrapping }),
+                        4 => Some(PrimOp::Bit { ty, op: BitOp::And }),
+                        5 => Some(PrimOp::Bit { ty, op: BitOp::Or }),
+                        6 => Some(PrimOp::Bit { ty, op: BitOp::Xor }),
+                        7 => Some(PrimOp::BitNot { ty }),
+                        8 => Some(PrimOp::Shift { ty, op: ShiftOp::Shl, checked: false }),
+                        9 => Some(PrimOp::Shift { ty, op: ShiftOp::Shr, checked: false }),
+                        10 => Some(PrimOp::BitScan { ty, op: BitScanOp::CountOnes }),
+                        11 => Some(PrimOp::BitScan { ty, op: BitScanOp::LeadingZeros }),
+                        12 => Some(PrimOp::BitScan { ty, op: BitScanOp::TrailingZeros }),
+                        21 => Some(PrimOp::BitScan { ty, op: BitScanOp::ReverseBits }),
+                        22 => Some(PrimOp::BitScan { ty, op: BitScanOp::SwapBytes }),
+                        23 => Some(PrimOp::Rotate { ty, right: false }),
+                        24 => Some(PrimOp::Rotate { ty, right: true }),
+                        13 if !signed => Some(PrimOp::Div { ty }),
+                        14 if !signed => Some(PrimOp::Rem { ty }),
+                        15 => Some(PrimOp::Cmp { ty, op: CmpOp::Eq }),
+                        16 => Some(PrimOp::Cmp { ty, op: CmpOp::Ne }),
+                        17 => Some(PrimOp::Cmp { ty, op: CmpOp::Lt }),
+                        18 => Some(PrimOp::Cmp { ty, op: CmpOp::Le }),
+                        19 => Some(PrimOp::Cmp { ty, op: CmpOp::Gt }),
+                        20 => Some(PrimOp::Cmp { ty, op: CmpOp::Ge }),
+                        _ => None,
+                    };
+                }
+            }
+        }
+        return None;
+    }
+    match op {
+        "cinch.runtime.natAdd" => Some(PrimOp::Nat(NatOp::Add)),
+        "cinch.runtime.natSub" => Some(PrimOp::Nat(NatOp::Sub)),
+        "cinch.runtime.natMul" => Some(PrimOp::Nat(NatOp::Mul)),
+        "cinch.runtime.natRem" => Some(PrimOp::Nat(NatOp::Rem)),
+        "cinch.runtime.natCmp" => Some(PrimOp::Nat(NatOp::Cmp)),
+        "cinch.runtime.natFromI64" => Some(PrimOp::Nat(NatOp::FromI64)),
+        "cinch.runtime.natToI64" => Some(PrimOp::Nat(NatOp::ToI64)),
+        "cinch.runtime.intAdd" => Some(PrimOp::Int(IntOp::Add)),
+        "cinch.runtime.intSub" => Some(PrimOp::Int(IntOp::Sub)),
+        "cinch.runtime.intMul" => Some(PrimOp::Int(IntOp::Mul)),
+        "cinch.runtime.intNeg" => Some(PrimOp::Int(IntOp::Neg)),
+        "cinch.runtime.intCmp" => Some(PrimOp::Int(IntOp::Cmp)),
+        "cinch.runtime.intFromNat" => Some(PrimOp::Int(IntOp::FromNat)),
+        "cinch.runtime.intFromI64" => Some(PrimOp::Int(IntOp::FromI64)),
+        "cinch.runtime.intToI64" => Some(PrimOp::Int(IntOp::ToI64)),
+        "cinch.runtime.bytesLen" => Some(PrimOp::Bytes(BytesOp::Len)),
+        "cinch.runtime.bytesLenI64" => Some(PrimOp::Bytes(BytesOp::LenI64)),
+        "cinch.runtime.bytesGet" => Some(PrimOp::Bytes(BytesOp::Get)),
+        "cinch.runtime.bytesGetU8" => Some(PrimOp::Bytes(BytesOp::GetU8)),
+        "cinch.runtime.bytesGetU8At" => Some(PrimOp::Bytes(BytesOp::GetU8At)),
+        "cinch.runtime.bytesLoadLe32" => Some(PrimOp::Bytes(BytesOp::LoadLe32)),
+        "cinch.runtime.bytesLoadLe32At" => Some(PrimOp::Bytes(BytesOp::LoadLe32At)),
+        "cinch.runtime.bytesCompare" => Some(PrimOp::Bytes(BytesOp::Compare)),
+        "cinch.runtime.arrayLen" => Some(PrimOp::Array { op: ArrayOp::Len, classes: [Class::Raw, Class::Raw], packed: None }),
+        _ => None,
+    }
+}
+
+fn scalar_canonical_upper(ty: crate::types::Scalar) -> Option<&'static str> {
+    use crate::types::Scalar;
+    match ty {
+        Scalar::I8 => Some("I8"),
+        Scalar::I16 => Some("I16"),
+        Scalar::I32 => Some("I32"),
+        Scalar::I64 => Some("I64"),
+        Scalar::U8 => Some("U8"),
+        Scalar::U16 => Some("U16"),
+        Scalar::U32 => Some("U32"),
+        Scalar::U64 => Some("U64"),
+        _ => None,
+    }
+}
+
+fn scalar_canonical_lower(ty: crate::types::Scalar) -> Option<&'static str> {
+    use crate::types::Scalar;
+    match ty {
+        Scalar::I8 => Some("i8"),
+        Scalar::I16 => Some("i16"),
+        Scalar::I32 => Some("i32"),
+        Scalar::I64 => Some("i64"),
+        Scalar::U8 => Some("u8"),
+        Scalar::U16 => Some("u16"),
+        Scalar::U32 => Some("u32"),
+        Scalar::U64 => Some("u64"),
+        _ => None,
+    }
+}
+
+/// Convert a typed `PrimOp` into its canonical `.cinchif` `prim_op` tag.
+pub fn canonical_from_prim_op(op: crate::core::PrimOp) -> Option<String> {
+    use crate::arrays::ArrayOp;
+    use crate::core::{
+        ArithMode, ArithOp, BitOp, BitScanOp, BytesOp, CmpOp, ConvMode, IntOp, NatOp,
+        PrimOp, ShiftOp,
+    };
+    let s = match op {
+        PrimOp::EqBool => "cinch.prim.eqBool".to_string(),
+        PrimOp::NeBool => "cinch.prim.neBool".to_string(),
+        PrimOp::NotBool => "cinch.prim.notBool".to_string(),
+        PrimOp::AndBool => "cinch.prim.andBool".to_string(),
+        PrimOp::OrBool => "cinch.prim.orBool".to_string(),
+        PrimOp::Arith { ty, op: ArithOp::Add, mode: ArithMode::Wrapping } => format!("cinch.prim.wrappingAdd{}", scalar_canonical_upper(ty)?),
+        PrimOp::Arith { ty, op: ArithOp::Sub, mode: ArithMode::Wrapping } => format!("cinch.prim.wrappingSub{}", scalar_canonical_upper(ty)?),
+        PrimOp::Arith { ty, op: ArithOp::Mul, mode: ArithMode::Wrapping } => format!("cinch.prim.wrappingMul{}", scalar_canonical_upper(ty)?),
+        PrimOp::Neg { ty, mode: ArithMode::Wrapping } => format!("cinch.prim.wrappingNeg{}", scalar_canonical_upper(ty)?),
+        PrimOp::Bit { ty, op: BitOp::And } => format!("cinch.prim.bitAnd{}", scalar_canonical_upper(ty)?),
+        PrimOp::Bit { ty, op: BitOp::Or } => format!("cinch.prim.bitOr{}", scalar_canonical_upper(ty)?),
+        PrimOp::Bit { ty, op: BitOp::Xor } => format!("cinch.prim.bitXor{}", scalar_canonical_upper(ty)?),
+        PrimOp::BitNot { ty } => format!("cinch.prim.bitNot{}", scalar_canonical_upper(ty)?),
+        PrimOp::Shift { ty, op: ShiftOp::Shl, checked: false } => format!("cinch.prim.wrappingShl{}", scalar_canonical_upper(ty)?),
+        PrimOp::Shift { ty, op: ShiftOp::Shr, checked: false } => format!("cinch.prim.wrappingShr{}", scalar_canonical_upper(ty)?),
+        PrimOp::BitScan { ty, op: BitScanOp::CountOnes } => format!("cinch.prim.countOnes{}", scalar_canonical_upper(ty)?),
+        PrimOp::BitScan { ty, op: BitScanOp::LeadingZeros } => format!("cinch.prim.leadingZeros{}", scalar_canonical_upper(ty)?),
+        PrimOp::BitScan { ty, op: BitScanOp::TrailingZeros } => format!("cinch.prim.trailingZeros{}", scalar_canonical_upper(ty)?),
+        PrimOp::BitScan { ty, op: BitScanOp::ReverseBits } => format!("cinch.prim.reverseBits{}", scalar_canonical_upper(ty)?),
+        PrimOp::BitScan { ty, op: BitScanOp::SwapBytes } => format!("cinch.prim.swapBytes{}", scalar_canonical_upper(ty)?),
+        PrimOp::Rotate { ty, right: false } => format!("cinch.prim.rotateLeft{}", scalar_canonical_upper(ty)?),
+        PrimOp::Rotate { ty, right: true } => format!("cinch.prim.rotateRight{}", scalar_canonical_upper(ty)?),
+        PrimOp::Div { ty } if !ty.is_signed() => format!("cinch.prim.div{}", scalar_canonical_upper(ty)?),
+        PrimOp::Rem { ty } if !ty.is_signed() => format!("cinch.prim.rem{}", scalar_canonical_upper(ty)?),
+        PrimOp::Cmp { ty, op: CmpOp::Eq } => format!("cinch.prim.eq{}", scalar_canonical_upper(ty)?),
+        PrimOp::Cmp { ty, op: CmpOp::Ne } => format!("cinch.prim.ne{}", scalar_canonical_upper(ty)?),
+        PrimOp::Cmp { ty, op: CmpOp::Lt } => format!("cinch.prim.lt{}", scalar_canonical_upper(ty)?),
+        PrimOp::Cmp { ty, op: CmpOp::Le } => format!("cinch.prim.le{}", scalar_canonical_upper(ty)?),
+        PrimOp::Cmp { ty, op: CmpOp::Gt } => format!("cinch.prim.gt{}", scalar_canonical_upper(ty)?),
+        PrimOp::Cmp { ty, op: CmpOp::Ge } => format!("cinch.prim.ge{}", scalar_canonical_upper(ty)?),
+        PrimOp::Conv { from, to, mode: ConvMode::Total } => {
+            format!("cinch.prim.{}To{}", scalar_canonical_lower(from)?, scalar_canonical_upper(to)?)
+        }
+        PrimOp::Conv { from, to, mode: ConvMode::Wrapping } => {
+            format!("cinch.prim.wrapping{}To{}", scalar_canonical_upper(from)?, scalar_canonical_upper(to)?)
+        }
+        PrimOp::Nat(NatOp::Add) => "cinch.runtime.natAdd".to_string(),
+        PrimOp::Nat(NatOp::Sub) => "cinch.runtime.natSub".to_string(),
+        PrimOp::Nat(NatOp::Mul) => "cinch.runtime.natMul".to_string(),
+        PrimOp::Nat(NatOp::Rem) => "cinch.runtime.natRem".to_string(),
+        PrimOp::Nat(NatOp::Cmp) => "cinch.runtime.natCmp".to_string(),
+        PrimOp::Nat(NatOp::FromI64) => "cinch.runtime.natFromI64".to_string(),
+        PrimOp::Nat(NatOp::ToI64) => "cinch.runtime.natToI64".to_string(),
+        PrimOp::Int(IntOp::Add) => "cinch.runtime.intAdd".to_string(),
+        PrimOp::Int(IntOp::Sub) => "cinch.runtime.intSub".to_string(),
+        PrimOp::Int(IntOp::Mul) => "cinch.runtime.intMul".to_string(),
+        PrimOp::Int(IntOp::Neg) => "cinch.runtime.intNeg".to_string(),
+        PrimOp::Int(IntOp::Cmp) => "cinch.runtime.intCmp".to_string(),
+        PrimOp::Int(IntOp::FromNat) => "cinch.runtime.intFromNat".to_string(),
+        PrimOp::Int(IntOp::FromI64) => "cinch.runtime.intFromI64".to_string(),
+        PrimOp::Int(IntOp::ToI64) => "cinch.runtime.intToI64".to_string(),
+        PrimOp::Bytes(BytesOp::Len) => "cinch.runtime.bytesLen".to_string(),
+        PrimOp::Bytes(BytesOp::LenI64) => "cinch.runtime.bytesLenI64".to_string(),
+        PrimOp::Bytes(BytesOp::Get) => "cinch.runtime.bytesGet".to_string(),
+        PrimOp::Bytes(BytesOp::GetU8) => "cinch.runtime.bytesGetU8".to_string(),
+        PrimOp::Bytes(BytesOp::GetU8At) => "cinch.runtime.bytesGetU8At".to_string(),
+        PrimOp::Bytes(BytesOp::LoadLe32) => "cinch.runtime.bytesLoadLe32".to_string(),
+        PrimOp::Bytes(BytesOp::LoadLe32At) => "cinch.runtime.bytesLoadLe32At".to_string(),
+        PrimOp::Bytes(BytesOp::Compare) => "cinch.runtime.bytesCompare".to_string(),
+        PrimOp::Array { op: ArrayOp::Len, .. } => "cinch.runtime.arrayLen".to_string(),
+        _ => return None,
+    };
+    canonical_prim_op_arity(&s).map(|_| s)
+}
+
+/// Extract a canonical `cinch.prim.*` tag solely from a verified `prim`'s
+/// checked parameter/result carrier names and LLVM IR body (never from the
+/// binding's source spelling). Mirrors `Cinch.Foreign.foreign-primitive-scalar-op`.
+pub fn extract_scalar_dprim_canonical(params: &[&str], result: &str, llvm_ir: &str) -> Option<String> {
+    let lines: Vec<Vec<&str>> = llvm_ir
+        .lines()
+        .map(|l| l.split_whitespace().collect::<Vec<_>>())
+        .filter(|w| !w.is_empty())
+        .collect();
+    let line_slices: Vec<&[&str]> = lines.iter().map(|v| v.as_slice()).collect();
+    let llvm_ty = |bits: u32| -> &'static str {
+        match bits { 8 => "i8", 16 => "i16", 32 => "i32", 64 => "i64", _ => "" }
+    };
+    let shift_mask_str = |bits: u32| -> &'static str {
+        match bits { 8 => "7", 16 => "15", 32 => "31", 64 => "63", _ => "" }
+    };
+    match params {
+        [p0] => {
+            let (_, sname, slower, sbits, ssigned) = parse_scalar_shape_name(p0)?;
+            let (_, dname, _, dbits, dsigned) = parse_scalar_shape_name(result)?;
+            let sty = llvm_ty(sbits);
+            let dty = llvm_ty(dbits);
+            match line_slices.as_slice() {
+                // Identity / same-width reinterpret: `ret iW %0`
+                [[rkw, rt, a0]] if *rkw == "ret" && *rt == dty && *a0 == "%0" && sbits == dbits => {
+                    if sname == dname {
+                        Some(format!("cinch.prim.{slower}To{dname}"))
+                    } else {
+                        Some(format!("cinch.prim.wrapping{sname}To{dname}"))
+                    }
+                }
+                // Unary ops / conversions / bit-counts / bitrev / bswap
+                [[r, eq, op, t1, a0, a1], [rkw, rt, r2]]
+                    if *eq == "=" && *rkw == "ret" && *rt == dty && *r == *r2 =>
+                {
+                    if *op == "xor" && *t1 == sty && *a0 == "%0," && *a1 == "-1" && sname == dname {
+                        Some(format!("cinch.prim.bitNot{sname}"))
+                    } else if *op == "sub" && *t1 == sty && *a0 == "0," && *a1 == "%0" && sname == dname {
+                        Some(format!("cinch.prim.wrappingNeg{sname}"))
+                    } else {
+                        None
+                    }
+                }
+                // zext / sext / trunc: `%r = (zext|sext|trunc) iSrc %0 to iDst ; ret iDst %r`
+                [[r, eq, op, t1, a0, to_kw, t2], [rkw, rt, r2]]
+                    if *eq == "=" && *t1 == sty && *a0 == "%0" && *to_kw == "to" && *t2 == dty
+                        && *rkw == "ret" && *rt == dty && *r == *r2 =>
+                {
+                    if *op == "trunc" && dbits < sbits {
+                        Some(format!("cinch.prim.wrapping{sname}To{dname}"))
+                    } else if *op == "zext" && !ssigned && dbits > sbits {
+                        Some(format!("cinch.prim.{slower}To{dname}"))
+                    } else if *op == "sext" && ssigned && dbits > sbits {
+                        if dsigned {
+                            Some(format!("cinch.prim.{slower}To{dname}"))
+                        } else {
+                            Some(format!("cinch.prim.wrapping{sname}To{dname}"))
+                        }
+                    } else {
+                        None
+                    }
+                }
+                // Direct i32 bitcount / bitrev / bswap:
+                // `%r = call iW @llvm.ctpop.iW(iW %0) ; ret iW %r`
+                [[r, eq, ckw, ct, callee, arg], [rkw, rt, r2]]
+                    if *eq == "=" && *ckw == "call" && *ct == dty && *rkw == "ret" && *rt == dty && *r == *r2 =>
+                {
+                    if *arg == "%0)" {
+                        if *callee == format!("@llvm.ctpop.{sty}({sty}") && dname == "U32" && sbits == 32 {
+                            Some(format!("cinch.prim.countOnes{sname}"))
+                        } else if *callee == format!("@llvm.bitreverse.{sty}({sty}") && sname == dname {
+                            Some(format!("cinch.prim.reverseBits{sname}"))
+                        } else if *callee == format!("@llvm.bswap.{sty}({sty}") && sname == dname {
+                            Some(format!("cinch.prim.swapBytes{sname}"))
+                        } else {
+                            None
+                        }
+                    } else {
+                        None
+                    }
+                }
+                // Direct i32 ctlz/cttz: `%r = call i32 @llvm.ctlz.i32(i32 %0, i1 false) ; ret i32 %r`
+                [[r, eq, ckw, ct, callee, a0, tflag, fval], [rkw, rt, r2]]
+                    if *eq == "=" && *ckw == "call" && *ct == "i32" && *a0 == "%0," && *tflag == "i1"
+                        && *fval == "false)" && *rkw == "ret" && *rt == "i32" && *r == *r2
+                        && dname == "U32" && sbits == 32 =>
+                {
+                    if *callee == "@llvm.ctlz.i32(i32" {
+                        Some(format!("cinch.prim.leadingZeros{sname}"))
+                    } else if *callee == "@llvm.cttz.i32(i32" {
+                        Some(format!("cinch.prim.trailingZeros{sname}"))
+                    } else {
+                        None
+                    }
+                }
+                // Narrow/wide ctpop + zext/trunc to i32:
+                // `%c = call iW @llvm.ctpop.iW(iW %0) ; %r = (zext|trunc) iW %c to i32 ; ret i32 %r`
+                [[c, eq1, ckw, ct, callee, arg], [r, eq2, conv, t1, c2, to_kw, t2], [rkw, rt, r2]]
+                    if *eq1 == "=" && *ckw == "call" && *ct == sty && *arg == "%0)"
+                        && *eq2 == "=" && *t1 == sty && *c == *c2 && *to_kw == "to" && *t2 == "i32"
+                        && *rkw == "ret" && *rt == "i32" && *r == *r2 && dname == "U32"
+                        && ((sbits < 32 && *conv == "zext") || (sbits > 32 && *conv == "trunc")) =>
+                {
+                    if *callee == format!("@llvm.ctpop.{sty}({sty}") {
+                        Some(format!("cinch.prim.countOnes{sname}"))
+                    } else {
+                        None
+                    }
+                }
+                // Narrow/wide ctlz/cttz + zext/trunc to i32:
+                [[c, eq1, ckw, ct, callee, a0, tflag, fval], [r, eq2, conv, t1, c2, to_kw, t2], [rkw, rt, r2]]
+                    if *eq1 == "=" && *ckw == "call" && *ct == sty && *a0 == "%0," && *tflag == "i1"
+                        && *fval == "false)" && *eq2 == "=" && *t1 == sty && *c == *c2 && *to_kw == "to"
+                        && *t2 == "i32" && *rkw == "ret" && *rt == "i32" && *r == *r2 && dname == "U32"
+                        && ((sbits < 32 && *conv == "zext") || (sbits > 32 && *conv == "trunc")) =>
+                {
+                    if *callee == format!("@llvm.ctlz.{sty}({sty}") {
+                        Some(format!("cinch.prim.leadingZeros{sname}"))
+                    } else if *callee == format!("@llvm.cttz.{sty}({sty}") {
+                        Some(format!("cinch.prim.trailingZeros{sname}"))
+                    } else {
+                        None
+                    }
+                }
+                _ => None,
+            }
+        }
+        [p0, p1] => {
+            let (_, sname, _, sbits, ssigned) = parse_scalar_shape_name(p0)?;
+            let sty = llvm_ty(sbits);
+            if *p1 == *p0 && result == "Bool" {
+                match line_slices.as_slice() {
+                    [[c, eq1, ikw, pred, t1, a0, a1], [r, eq2, zkw, ti1, c2, to_kw, ti8], [rkw, rt, r2]]
+                        if *eq1 == "=" && *ikw == "icmp" && *t1 == sty && *a0 == "%0," && *a1 == "%1"
+                            && *eq2 == "=" && *zkw == "zext" && *ti1 == "i1" && *c == *c2 && *to_kw == "to"
+                            && *ti8 == "i8" && *rkw == "ret" && *rt == "i8" && *r == *r2 =>
+                    {
+                        let fam = match (*pred, ssigned) {
+                            ("eq", _) => "eq",
+                            ("ne", _) => "ne",
+                            ("slt", true) | ("ult", false) => "lt",
+                            ("sle", true) | ("ule", false) => "le",
+                            ("sgt", true) | ("ugt", false) => "gt",
+                            ("sge", true) | ("uge", false) => "ge",
+                            _ => return None,
+                        };
+                        Some(format!("cinch.prim.{fam}{sname}"))
+                    }
+                    _ => None,
+                }
+            } else if *p1 == *p0 && result == *p0 {
+                match line_slices.as_slice() {
+                    [[r, eq, op, t1, a0, a1], [rkw, rt, r2]]
+                        if *eq == "=" && *t1 == sty && *a0 == "%0," && *a1 == "%1"
+                            && *rkw == "ret" && *rt == sty && *r == *r2 =>
+                    {
+                        let fam = match (*op, ssigned) {
+                            ("add", _) => "wrappingAdd",
+                            ("sub", _) => "wrappingSub",
+                            ("mul", _) => "wrappingMul",
+                            ("and", _) => "bitAnd",
+                            ("or", _) => "bitOr",
+                            ("xor", _) => "bitXor",
+                            ("udiv", false) => "div",
+                            ("urem", false) => "rem",
+                            _ => return None,
+                        };
+                        Some(format!("cinch.prim.{fam}{sname}"))
+                    }
+                    _ => None,
+                }
+            } else if *p1 == "U32" && result == *p0 {
+                let mask = shift_mask_str(sbits);
+                let shr_op = if ssigned { "ashr" } else { "lshr" };
+                match line_slices.as_slice() {
+                    // i32 shift: `%s = and i32 %1, 31 ; %r = shl|ashr|lshr i32 %0, %s ; ret i32 %r`
+                    [[s, eq1, akw, t32, a1, m], [r, eq2, sop, t2, a0, s2], [rkw, rt, r2]]
+                        if sbits == 32 && *eq1 == "=" && *akw == "and" && *t32 == "i32" && *a1 == "%1," && *m == mask
+                            && *eq2 == "=" && *t2 == "i32" && *a0 == "%0," && *s == *s2
+                            && *rkw == "ret" && *rt == "i32" && *r == *r2 =>
+                    {
+                        if *sop == "shl" { Some(format!("cinch.prim.wrappingShl{sname}")) }
+                        else if *sop == shr_op { Some(format!("cinch.prim.wrappingShr{sname}")) }
+                        else { None }
+                    }
+                    // i8/i16/i64 shift: `%m = and i32 %1, M ; %s = (trunc|zext) i32 %m to iW ; %r = shl|ashr|lshr iW %0, %s ; ret iW %r`
+                    [[mv, eq1, akw, t32, a1, m], [s, eq2, ckw, t32b, mv2, to_kw, tw], [r, eq3, sop, tw2, a0, s2], [rkw, rt, r2]]
+                        if *eq1 == "=" && *akw == "and" && *t32 == "i32" && *a1 == "%1," && *m == mask
+                            && *eq2 == "=" && ((sbits < 32 && *ckw == "trunc") || (sbits > 32 && *ckw == "zext"))
+                            && *t32b == "i32" && *mv == *mv2 && *to_kw == "to" && *tw == sty
+                            && *eq3 == "=" && *tw2 == sty && *a0 == "%0," && *s == *s2
+                            && *rkw == "ret" && *rt == sty && *r == *r2 =>
+                    {
+                        if *sop == "shl" { Some(format!("cinch.prim.wrappingShl{sname}")) }
+                        else if *sop == shr_op { Some(format!("cinch.prim.wrappingShr{sname}")) }
+                        else { None }
+                    }
+                    // i32 rotate: `%r = call i32 @llvm.(fshl|fshr).i32(i32 %0, i32 %0, i32 %1) ; ret i32 %r`
+                    [[r, eq, ckw, ct, callee, a0a, t0b, a0b, t1, a1], [rkw, rt, r2]]
+                        if sbits == 32 && *eq == "=" && *ckw == "call" && *ct == "i32"
+                            && *a0a == "%0," && *t0b == "i32" && *a0b == "%0," && *t1 == "i32" && *a1 == "%1)"
+                            && *rkw == "ret" && *rt == "i32" && *r == *r2 =>
+                    {
+                        if *callee == "@llvm.fshl.i32(i32" { Some(format!("cinch.prim.rotateLeft{sname}")) }
+                        else if *callee == "@llvm.fshr.i32(i32" { Some(format!("cinch.prim.rotateRight{sname}")) }
+                        else { None }
+                    }
+                    // i8/i16/i64 rotate: `%s = (trunc|zext) i32 %1 to iW ; %r = call iW @llvm.(fshl|fshr).iW(iW %0, iW %0, iW %s) ; ret iW %r`
+                    [[s, eq1, conv, t32, a1, to_kw, tw], [r, eq2, ckw, ct, callee, a0a, twb, a0b, twc, s2], [rkw, rt, r2]]
+                        if *eq1 == "=" && ((sbits < 32 && *conv == "trunc") || (sbits > 32 && *conv == "zext"))
+                            && *t32 == "i32" && *a1 == "%1" && *to_kw == "to" && *tw == sty
+                            && *eq2 == "=" && *ckw == "call" && *ct == sty
+                            && *a0a == "%0," && *twb == sty && *a0b == "%0," && *twc == sty && *s2 == format!("{s})")
+                            && *rkw == "ret" && *rt == sty && *r == *r2 =>
+                    {
+                        if *callee == format!("@llvm.fshl.{sty}({sty}") { Some(format!("cinch.prim.rotateLeft{sname}")) }
+                        else if *callee == format!("@llvm.fshr.{sty}({sty}") { Some(format!("cinch.prim.rotateRight{sname}")) }
+                        else { None }
+                    }
+                    _ => None,
+                }
+            } else {
+                None
+            }
+        }
+        _ => None,
+    }
+}
+
+fn field_prim_op(o: &BTreeMap<String, JsonValue>, arity: u64) -> Result<Option<String>, ParseError> {
+    let Some(val) = o.get("prim_op") else { return Ok(None) };
+    let op = val.as_str()?;
+    let expected = canonical_prim_op_arity(op)
+        .ok_or_else(|| ParseError(format!("unknown canonical prim_op: {op}")))?;
+    if expected != arity {
+        return Err(ParseError(format!("prim_op {op} arity {expected} disagrees with export arity {arity}")));
+    }
+    Ok(Some(op.to_string()))
+}
+
+fn read_instance_method_ops(object: &BTreeMap<String, JsonValue>) -> Result<Vec<InstanceMethodOp>, ParseError> {
+    let Some(rows) = object.get("method_ops") else { return Ok(Vec::new()) };
+    let rows = rows.as_array()?;
+    if rows.is_empty() {
+        return Err(ParseError("empty method_ops must be omitted".into()));
+    }
+    let mut ops: Vec<InstanceMethodOp> = Vec::new();
+    for row in rows {
+        let row = row.as_object()?;
+        if row.len() != 2 {
+            return Err(ParseError("invalid method_ops entry".into()));
+        }
+        let slot = field_num(row, "slot")?;
+        let op = field_str(row, "op")?;
+        if canonical_prim_op_arity(&op).is_none() || ops.iter().any(|m| m.slot == slot) {
+            return Err(ParseError(format!("invalid or duplicate method_op {op} at slot {slot}")));
+        }
+        ops.push(InstanceMethodOp { slot, op });
+    }
+    Ok(ops)
+}
+
 fn exact_body_root(
     value: &JsonValue,
     graph: &crate::total::CheckedGraph,
@@ -2706,6 +3350,7 @@ mod tests {
             total_body: None,
             keyed_ordering: None,
             kernel: None,
+            prim_op: None,
             name: "main".into(),
             scheme: "Int".into(),
             resolved: None,
@@ -2716,6 +3361,7 @@ mod tests {
             total_body: None,
             keyed_ordering: None,
             kernel: None,
+            prim_op: None,
             name: "plus".into(),
             scheme: "forall a. using (add :: Add a) => a -> a -> a".into(),
             resolved: None,
@@ -2760,6 +3406,7 @@ mod tests {
             resolved: None,
             method_contracts: vec![],
             method_bodies: vec![],
+            method_ops: vec![],
             ctx: vec![],
             methods: vec!["Main.Add_Int.+".into()],
             implicit: true,
@@ -3032,6 +3679,7 @@ mod tests {
             resolved: None,
             method_contracts: vec![],
             method_bodies: vec![],
+            method_ops: vec![],
             ctx: vec![],
             methods: vec![],
             implicit: true,

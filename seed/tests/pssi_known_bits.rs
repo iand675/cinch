@@ -139,3 +139,54 @@ fn pssi_soundness_preserves_wrapping_overflow_and_boundary_inputs() {
     run_checked(&exe, "pssi_sound_run");
     common::cleanup(&dir);
 }
+
+#[test]
+fn pssi_typeclass_instances_bits_eq_ord_prune_dead_branches() {
+    let source = r#"module Main where
+  import Data.Machine
+  import Data.Int (int-from-i64)
+
+  bits-i64-tag :: I64 -> I64
+  bits-i64-tag x =
+    let aligned = shift-left x 3 in
+    let tagged = bit-or aligned 5 in
+    if bit-and tagged 7 /= 5 then 19997777
+    else if bit-and tagged 2 /= 0 then 19998888
+    else 14
+
+  bits-u64-interval :: U8 -> U64
+  bits-u64-interval b =
+    let w = u8-to-u64 b in
+    let masked = bit-and w 255 in
+    if masked >= 256 then 19999999
+    else if bit-and masked 15 == 10 then
+      if bit-and masked 3 /= 2 then 19996543 else 18
+    else 10
+
+  bits-u64-popcnt :: U8 -> U32
+  bits-u64-popcnt b =
+    let w = bit-or (u8-to-u64 b) 255 in
+    let c = count-ones w in
+    if c < 8 then 19995432 else 10
+
+  main :: Int
+  main =
+    let a = bits-i64-tag 99 in
+    let b = wrapping-u64-to-i64 (bits-u64-interval 10) in
+    let c = wrapping-u64-to-i64 (u32-to-u64 (bits-u64-popcnt 7)) in
+    int-from-i64 (wrapping-add-i64 a (wrapping-add-i64 b c))
+"#;
+
+    let opts = DriverOptions::default();
+    let emitted = ir("pssi_tc_ir", source, &opts);
+    for dead_sentinel in ["19997777", "19998888", "19999999", "19996543", "19995432"] {
+        assert!(
+            !emitted.contains(dead_sentinel),
+            "expected dead branch sentinel {dead_sentinel} eliminated through Bits/Eq/Ord instances"
+        );
+    }
+
+    let (dir, exe) = compile("pssi_tc_run", source, Mode::Build, &opts);
+    run_checked(&exe, "pssi_tc_run");
+    common::cleanup(&dir);
+}
