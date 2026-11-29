@@ -424,13 +424,34 @@ module Engine.Simd.Scan where
         dma-find-byte-loop16 base (wrapping-add-u32 pos 16) end needle
     else dma-find-byte-tail base pos end needle
 
+  #[no-alloc]
+  dma-find-byte-skip64 :: I64 -> U32 -> U32 -> U8 ->{MVar} U32
+  dma-find-byte-skip64 base pos end needle =
+    let rem = wrapping-sub-u32 end pos in
+    if ge-u32 rem 64 then
+      let p = wrapping-add-i64 base (u32-to-i64 pos) in
+      let vn = simd-u8x16-splat needle in
+      let m0 = simd-u8x16-cmpeq (raw-load-u128 p) vn in
+      let m1 = simd-u8x16-cmpeq (raw-load-u128 (wrapping-add-i64 p 16)) vn in
+      let m2 = simd-u8x16-cmpeq (raw-load-u128 (wrapping-add-i64 p 32)) vn in
+      let m3 = simd-u8x16-cmpeq (raw-load-u128 (wrapping-add-i64 p 48)) vn in
+      let any = simd-u8x16-or (simd-u8x16-or m0 m1) (simd-u8x16-or m2 m3) in
+      if eq-u128 any 0 then
+        dma-find-byte-skip64 base (wrapping-add-u32 pos 64) end needle
+      else pos
+    else pos
+
   -- | Find the first occurrence of `needle` in DMA region `[base + start, base + end)`.
   -- Returns the byte offset in `[start, end)` or `-1` if not found.
   #[no-alloc]
   dma-find-byte :: I64 -> U32 -> U32 -> U8 ->{MVar} I32
   dma-find-byte base start end needle =
     if ge-u32 start end then -1
-    else dma-find-byte-loop16 base start end needle
+    else
+      let pos = (if ge-u32 (wrapping-sub-u32 end start) 256 then
+          dma-find-byte-skip64 base start end needle
+        else start) in
+      dma-find-byte-loop16 base pos end needle
 
   #[no-alloc]
   dma-find-crlf-tail :: I64 -> U32 -> U32 ->{MVar} I32
@@ -439,13 +460,12 @@ module Engine.Simd.Scan where
     if ge-u32 rem 2 then
       let c0 = raw-load-u8 (wrapping-add-i64 base (u32-to-i64 pos)) in
       let next = wrapping-add-u32 pos 1 in
-      if eq-u8 c0 13 then
-        let c1 = raw-load-u8 (wrapping-add-i64 base (u32-to-i64 next)) in
-        if eq-u8 c1 10 then wrapping-u32-to-i32 pos
-        else dma-find-crlf-tail base next end
+      let hit = if eq-u8 c0 13 then eq-u8 (raw-load-u8 (wrapping-add-i64 base (u32-to-i64 next))) 10 else eq-u32 0 1 in
+      if hit then wrapping-u32-to-i32 pos
       else dma-find-crlf-tail base next end
     else -1
 
+  #[inline(always)]
   #[no-alloc]
   dma-find-crlf-check-mask :: I64 -> U32 -> U32 -> U32 ->{MVar} I32
   dma-find-crlf-check-mask base pos end mask =
@@ -465,14 +485,29 @@ module Engine.Simd.Scan where
     let rem = wrapping-sub-u32 end pos in
     if ge-u32 rem 16 then
       let chunk = raw-load-u128 (wrapping-add-i64 base (u32-to-i64 pos)) in
-      let cr-mask = simd-mask-eq-byte chunk 13 in
-      if eq-u32 cr-mask 0 then
-        dma-find-crlf-loop16 base (wrapping-add-u32 pos 16) end
-      else
-        let hit = dma-find-crlf-check-mask base pos end cr-mask in
-        if ge-i32 hit 0 then hit
-        else dma-find-crlf-loop16 base (wrapping-add-u32 pos 16) end
+      let cr-vec = simd-u8x16-cmpeq chunk (simd-u8x16-splat 13) in
+      let hit = (if eq-u128 cr-vec 0 then -1
+        else dma-find-crlf-check-mask base pos end (simd-u8x16-movemask cr-vec)) in
+      if ge-i32 hit 0 then hit
+      else dma-find-crlf-loop16 base (wrapping-add-u32 pos 16) end
     else dma-find-crlf-tail base pos end
+
+  #[no-alloc]
+  dma-find-crlf-skip64 :: I64 -> U32 -> U32 ->{MVar} U32
+  dma-find-crlf-skip64 base pos end =
+    let rem = wrapping-sub-u32 end pos in
+    if ge-u32 rem 64 then
+      let p = wrapping-add-i64 base (u32-to-i64 pos) in
+      let v13 = simd-u8x16-splat 13 in
+      let m0 = simd-u8x16-cmpeq (raw-load-u128 p) v13 in
+      let m1 = simd-u8x16-cmpeq (raw-load-u128 (wrapping-add-i64 p 16)) v13 in
+      let m2 = simd-u8x16-cmpeq (raw-load-u128 (wrapping-add-i64 p 32)) v13 in
+      let m3 = simd-u8x16-cmpeq (raw-load-u128 (wrapping-add-i64 p 48)) v13 in
+      let any = simd-u8x16-or (simd-u8x16-or m0 m1) (simd-u8x16-or m2 m3) in
+      if eq-u128 any 0 then
+        dma-find-crlf-skip64 base (wrapping-add-u32 pos 64) end
+      else pos
+    else pos
 
   -- | Find the first `\r\n` sequence in DMA region `[base + start, base + end)`.
   -- Returns the byte offset of `\r` or `-1` if not found.
@@ -481,7 +516,11 @@ module Engine.Simd.Scan where
   dma-find-crlf base start end =
     if ge-u32 start end then -1
     else if lt-u32 (wrapping-sub-u32 end start) 2 then -1
-    else dma-find-crlf-loop16 base start end
+    else
+      let pos = (if ge-u32 (wrapping-sub-u32 end start) 256 then
+          dma-find-crlf-skip64 base start end
+        else start) in
+      dma-find-crlf-loop16 base pos end
 
   #[no-alloc]
   dma-scan-token-tail :: I64 -> U32 -> U32 ->{MVar} U32
