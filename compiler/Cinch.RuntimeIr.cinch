@@ -9,7 +9,7 @@ module Cinch.RuntimeIr where
   import Cinch.Promote (PromotedFn, is-promoted-fn-name)
   import Cinch.BodyContract (binding-name, binding-native, binding-function)
   import Cinch.Total (TotalFunction, TotalTerm, TotalArguments, total-term, total-parameters, total-result, term-node, argument-node, LocalTerm, NumberTerm, PrimitiveTerm, NextArgument, NoArguments)
-  import Cinch.Object (RuntimeObject, RuntimeUnit, object-unit, object-variant, object-dictionary, object-family, object-conditional-unit, object-closed-method-unit, object-specialized-method-unit, object-string-layout, llvm-object-symbol, llvm-data-bytes)
+  import Cinch.Object (RuntimeObject, RuntimeUnit, LentContract, object-unit, object-variant, object-dictionary, object-family, object-conditional-unit, object-closed-method-unit, object-specialized-method-unit, object-string-layout, object-lent-fns, object-lent-methods, llvm-object-symbol, llvm-data-bytes)
   import Cinch.UnpackMatch (lower-unpacked-patterns, needs-unpacked-patterns)
   import Cinch.Ad (lower-ad-program)
   import Cinch.PartialEval (partial-eval-program)
@@ -34,7 +34,7 @@ module Cinch.RuntimeIr where
   import Text.Lex (Span)
   import Data.Array
   import Cinch.Parallel (CompileTuning, default-tuning, tuning-chunk-size, chunk-list, flatten-lists)
-  import Cinch.Borrow (compute-borrow-modes, same-borrow-modes, any-borrowed)
+  import Cinch.Borrow (ImportedBorrows, empty-imported-borrows, compute-borrow-modes, same-borrow-modes, any-borrowed)
   import Cinch.Ownership (term-uses-id, terms-use-id, term-use-count, arm-has-reuse-alloc, compute-consumed-params, same-bool-maps, frame-let-mode, compute-arena-phases, same-arena-phases, program-uses-concurrency, is-immortal-enum-data, compute-returns-unique, term-is-unique-alloc)
   import Cinch.Document
   import Cinch.Target (TargetProfile, host-profile, selection-arch, target-ir-header, isa-llvm-features)
@@ -122,6 +122,7 @@ module Cinch.RuntimeIr where
     SymbolEquality :: Demand
     MemoWorker :: Demand
     ExternalDemand :: RuntimeUnit -> Demand
+    ExternalLentDemand :: RuntimeUnit -> Demand
     ExternalDictDemand :: RuntimeUnit -> Demand
     ForeignDemand :: ForeignPlan -> Demand
     ForeignNullFault :: Demand
@@ -501,6 +502,10 @@ module Cinch.RuntimeIr where
   program-returns-unique :: ProgramInfo -> HashMap String Bool
   program-returns-unique info = case program-ownership info of
     OwnershipPlan borrows consumed arenas concurrent ret-uniq -> ret-uniq
+  program-imported-borrows :: ProgramInfo -> ImportedBorrows
+  program-imported-borrows info = case info.object of
+    Some provider -> ImportedBorrows (object-lent-fns provider) (object-lent-methods provider)
+    None -> empty-imported-borrows
   same-ownership-plan :: List CoreDefinition -> OwnershipPlan -> OwnershipPlan -> Bool
   same-ownership-plan definitions left right = case left of
     OwnershipPlan b1 c1 a1 m1 u1 -> case right of
@@ -1244,6 +1249,7 @@ module Cinch.RuntimeIr where
     SymbolEquality -> "runtime:symEq"
     MemoWorker -> "runtime:memo"
     ExternalDemand unit -> cat ["external:", unit.symbol]
+    ExternalLentDemand unit -> cat ["external-lent:", unit.symbol]
     ExternalDictDemand unit -> cat ["external:", unit.symbol]
     ForeignDemand plan -> cat ["foreign:", plan.symbol]
     ForeignNullFault -> "foreign pointer fault"
@@ -2327,7 +2333,7 @@ module Cinch.RuntimeIr where
     else case word-class (w.context) ty of
       Some 1 ->
         let info = writer-program w in
-        let mode = frame-let-mode id body (program-borrow-modes info) (program-consumed-params info) False in
+        let mode = frame-let-mode id body (program-borrow-modes info) (program-consumed-params info) (program-imported-borrows info) False in
         if mode == 0 then None
         else (case frame-rhs-shape w rhs of
           None -> None
@@ -5295,9 +5301,39 @@ module Cinch.RuntimeIr where
   external-param-types params = case params of [] -> []; first : rest -> (class-llvm first) : (external-param-types rest)
   class-llvm :: Nat -> String
   class-llvm code = if code == 3 then "i128" else "i64"
+  repeat-word-types :: Nat -> List String
+  repeat-word-types n = if n == 0 then [] else "i64" : (repeat-word-types (n - 1))
+  repeat-zeros :: Nat -> List String
+  repeat-zeros n = if n == 0 then [] else "0" : (repeat-zeros (n - 1))
+  pad-word-args :: Nat -> List String -> List String
+  pad-word-args width values =
+    let have = list-length values in
+    if have < width then values <> repeat-zeros (width - have) else values
+  take-bools :: Nat -> List Bool -> List Bool
+  take-bools n xs =
+    if n == 0 then []
+    else case xs of
+      [] -> []
+      b : rest -> b : (take-bools (n - 1) rest)
+  drop-bools :: Nat -> List Bool -> List Bool
+  drop-bools n xs =
+    if n == 0 then xs
+    else case xs of
+      [] -> []
+      b : rest -> drop-bools (n - 1) rest
+  given-borrow-drops :: List String -> List UType -> List Bool -> List Local
+  given-borrow-drops givens tys mask = case (givens, tys, mask) of
+    (g : gs, t : ts, True : ms) -> (Discard t g) : (given-borrow-drops gs ts ms)
+    (g : gs, t : ts, False : ms) -> given-borrow-drops gs ts ms
+    other -> []
   external-worker :: RuntimeUnit -> Writer -> Writer
   external-worker unit w = global (global-parts w ["declare ", (case unit.result of Some code -> class-llvm code; None -> "i64"), " ", llvm-object-symbol (unit.symbol), "(", join (external-param-types (unit.params)), ")"])
     (cat ["declare i64 ", llvm-object-symbol (unit.closure), "() nounwind willreturn memory(none)"])
+  external-lent-worker :: RuntimeUnit -> Writer -> Writer
+  external-lent-worker unit w = case unit.lent of
+    Some (LentContract modes entry width) ->
+      global-parts w ["declare i64 ", llvm-object-symbol entry, "(", join (repeat-word-types width), ")"]
+    None -> external-worker unit w
   external-dict-worker :: RuntimeUnit -> Writer -> Writer
   external-dict-worker unit w = global (global-parts w ["declare ", (case unit.result of Some code -> class-llvm code; None -> "i64"), " ", llvm-object-symbol (unit.symbol), "(", join (external-param-types (unit.params)), ") nounwind willreturn memory(none)"])
     (cat ["declare i64 ", llvm-object-symbol (unit.closure), "() nounwind willreturn memory(none)"])
@@ -5441,10 +5477,17 @@ module Cinch.RuntimeIr where
               case object-variant mono-name [v-code] provider of
                 Some unit ->
                   if same-classes arg-codes (unit.params) && (case unit.result of Some rc -> rc == res-code; None -> False) then
-                    let ready = request-demand (ExternalDemand unit) w in
-                    let typed = value-llvms (w.context) (term-types args) in
-                    Some (case expressions definitions locals ready args of
-                      (next, values) -> typed-call next (value-llvm (w.context) result-ty) (llvm-object-symbol (unit.symbol)) (typed-values typed values))
+                    (case (wide-code (res-code : arg-codes), unit.lent) of
+                      (False, Some (LentContract modes entry width)) | list-length modes == list-length args ->
+                        let ready = request-demand (ExternalLentDemand unit) w in
+                        Some (case eval-borrow-args definitions locals ready args modes of
+                          (next, values, post-drops) -> case call next (llvm-object-symbol entry) (pad-word-args width values) of
+                            (called, value) -> (drop-locals post-drops called, value))
+                      other ->
+                        let ready = request-demand (ExternalDemand unit) w in
+                        let typed = value-llvms (w.context) (term-types args) in
+                        Some (case expressions definitions locals ready args of
+                          (next, values) -> typed-call next (value-llvm (w.context) result-ty) (llvm-object-symbol (unit.symbol)) (typed-values typed values)))
                   else None
                 None -> None
             other -> None
@@ -6024,31 +6067,54 @@ module Cinch.RuntimeIr where
                   let eff-unit = if ext-isa == 0 then unit else (case local-isa-scope locals of
                     Some (cm, True) | isa-mask-covers cm ext-isa ->
                       let sym = cat [unit.symbol, "$isa_", nat-to-hex ext-isa] in
-                      RuntimeUnit sym (cat [sym, ".object-closure"]) (unit.params) (unit.result)
+                      RuntimeUnit sym (cat [sym, ".object-closure"]) (unit.params) (unit.result) None
                     Some (cm, False) ->
                       let sym = cat [unit.symbol, "$base"] in
-                      RuntimeUnit sym (cat [sym, ".object-closure"]) (unit.params) (unit.result)
+                      RuntimeUnit sym (cat [sym, ".object-closure"]) (unit.params) (unit.result) None
                     other -> unit) in
                   let is-isa-probe = ext-isa /= 0 && (unit.symbol == "Prim.Wide.cpu-has-aes" || unit.symbol == "Prim.Wide.cpu-has-clmul") in
                   let probe-const = if not is-isa-probe then None else (case local-isa-scope locals of
                     Some (cm, True) | isa-mask-covers cm ext-isa -> Some "1"
                     Some (cm, False) -> Some "0"
                     other -> None) in
-                  let ready = request-demand (ExternalDemand eff-unit) w in
-                  let typed = value-llvms (w.context) (requirement-types (scheme-requirements sc) <> params) in
+                  let ev-types = requirement-types (scheme-requirements sc) in
+                  let typed = value-llvms (w.context) (ev-types <> params) in
                   if list-length args == list-length params then
                     (case probe-const of
                       Some cval -> (case expressions definitions locals w args of (next, values) -> (next, cval))
-                      None -> (case expressions definitions locals ready args of (next, values) -> typed-call next (value-llvm (w.context) result-type) (llvm-object-symbol (eff-unit.symbol)) (typed-values typed (givens <> values))))
+                      None ->
+                        (case (wide-code (result : expected), eff-unit.lent) of
+                          (False, Some (LentContract modes entry width)) | list-length modes == native-count ->
+                            let ready = request-demand (ExternalLentDemand eff-unit) w in
+                            let ev-drops = given-borrow-drops givens ev-types (take-bools evidence-count modes) in
+                            let arg-mask = drop-bools evidence-count modes in
+                            (case eval-borrow-args definitions locals ready args arg-mask of
+                              (next, values, post-drops) -> case call next (llvm-object-symbol entry) (pad-word-args width (givens <> values)) of
+                                (called, value) -> (drop-locals (ev-drops <> post-drops) called, value))
+                          other ->
+                            let ready = request-demand (ExternalDemand eff-unit) w in
+                            (case expressions definitions locals ready args of
+                              (next, values) -> typed-call next (value-llvm (w.context) result-type) (llvm-object-symbol (eff-unit.symbol)) (typed-values typed (givens <> values)))))
                   else if wide-code (result : expected) then unsupported w sp wide-refusal
                   else if list-length args < list-length params then
-                    (if native-count > 13 then unsupported w sp "closure shape needs an extended runtime descriptor" else
+                    (let ready = request-demand (ExternalDemand eff-unit) w in
+                    if native-count > 13 then unsupported w sp "closure shape needs an extended runtime descriptor" else
                     case call ready (llvm-object-symbol (unit.closure)) [] of
                       (next, closure-value) -> case apply-words next closure-value givens of (applied, value) -> apply-terms definitions locals applied value args)
-                  else (case expressions definitions locals ready (take-terms (list-length params) args) of
-                    (next, values) -> case typed-call next (value-llvm (w.context) result-type) (llvm-object-symbol (unit.symbol)) (typed-values typed (givens <> values)) of
-
-                      (called, value) -> apply-terms definitions locals called value (drop-terms (list-length params) args))
+                  else
+                    (case eff-unit.lent of
+                      Some (LentContract modes entry width) | list-length modes == native-count ->
+                        let ready = request-demand (ExternalLentDemand eff-unit) w in
+                        let ev-drops = given-borrow-drops givens ev-types (take-bools evidence-count modes) in
+                        let arg-mask = drop-bools evidence-count modes in
+                        (case eval-borrow-args definitions locals ready (take-terms (list-length params) args) arg-mask of
+                          (next, values, post-drops) -> case call next (llvm-object-symbol entry) (pad-word-args width (givens <> values)) of
+                            (called, value) -> apply-terms definitions locals (drop-locals (ev-drops <> post-drops) called) value (drop-terms (list-length params) args))
+                      other ->
+                        let ready = request-demand (ExternalDemand eff-unit) w in
+                        (case expressions definitions locals ready (take-terms (list-length params) args) of
+                          (next, values) -> case typed-call next (value-llvm (w.context) result-type) (llvm-object-symbol (unit.symbol)) (typed-values typed (givens <> values)) of
+                            (called, value) -> apply-terms definitions locals called value (drop-terms (list-length params) args)))
                 None -> unsupported w sp (cat ["external function lacks concrete checked word representations: ", unit.symbol, " with checked type ", type-text (scheme-body sc)])
               None -> unsupported w sp (cat ["external function lacks concrete checked word representations: ", unit.symbol, " with checked type ", type-text (scheme-body sc)])
             None -> unsupported w sp (cat ["external function lacks concrete checked word representations: ", unit.symbol, " with checked type ", type-text (scheme-body sc)])
@@ -6209,8 +6275,18 @@ module Cinch.RuntimeIr where
                                   apply-terms-class definitions locals checked fn-word more over-ret-class
     None -> unsupported w sp "function parameters need first-order or erased representation classes"
   -- Evaluate arguments for a borrowed-parameter worker call:
-  -- local variables at borrowed positions pass directly without dup/drop;
-  -- computed expressions at borrowed positions are dropped right after the call.
+  -- local variables and static immortal literals at borrowed positions pass
+  -- directly without dup/drop; computed expressions at borrowed positions are
+  -- dropped right after the call.
+  is-immortal-borrow-arg :: CoreTerm -> Bool
+  is-immortal-borrow-arg term = case term of
+    CForget sp ty inner -> is-immortal-borrow-arg inner
+    CCast sp ty inner -> is-immortal-borrow-arg inner
+    CString sp ty text -> True
+    CUnit sp ty -> True
+    CChar sp ty text -> True
+    CSymbol sp ty text -> True
+    other -> False
   eval-borrow-args :: List CoreDefinition -> List Local -> Writer -> List CoreTerm -> List Bool -> (Writer, List String, List Local)
   eval-borrow-args definitions locals w args mask = case args of
     [] -> (w, [], [])
@@ -6220,7 +6296,9 @@ module Cinch.RuntimeIr where
           (done, vals, drops) -> (done, word : vals, drops)
         None -> case expression definitions locals w arg of
           (ready, val) -> case eval-borrow-args definitions locals ready rest more of
-            (done, vals, drops) -> (done, val : vals, (Discard (core-type arg) val) : drops)
+            (done, vals, drops) ->
+              let next-drops = if is-immortal-borrow-arg arg then drops else (Discard (core-type arg) val) : drops in
+              (done, val : vals, next-drops)
       False : more -> case expression definitions locals w arg of
         (ready, val) -> case eval-borrow-args definitions locals ready rest more of
           (done, vals, drops) -> (done, val : vals, drops)
@@ -12820,6 +12898,7 @@ module Cinch.RuntimeIr where
     SymbolEquality -> global claimed "define internal i64 @\"cinch.runtime.symEq\"(i64 %a, i64 %b) alwaysinline {\n  %same = icmp eq i64 %a, %b\n  %result = zext i1 %same to i64\n  ret i64 %result\n}"
     MemoWorker -> memo-worker claimed
     ExternalDemand unit -> external-worker unit claimed
+    ExternalLentDemand unit -> external-lent-worker unit claimed
     ExternalDictDemand unit -> external-dict-worker unit claimed
     ForeignDemand plan -> foreign-worker plan claimed
     ForeignNullFault -> foreign-null-declarations claimed
@@ -13330,8 +13409,9 @@ module Cinch.RuntimeIr where
   settled-workers-with-plan-cached tuning plan definitions roots info cache dirty-names =
     let planned-tails = plan-tail-groups definitions info in
     let new-tails = planned-tails.tail-groups in
-    let new-borrows = compute-borrow-modes definitions new-tails in
-    let new-consumed = compute-consumed-params definitions new-borrows in
+    let imported-borrows = program-imported-borrows planned-tails in
+    let new-borrows = compute-borrow-modes definitions new-tails imported-borrows in
+    let new-consumed = compute-consumed-params definitions new-borrows imported-borrows in
     let new-arenas = compute-arena-phases definitions new-tails in
     let new-concurrent = program-uses-concurrency definitions in
     let new-ret-uniq = compute-returns-unique definitions in
