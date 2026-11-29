@@ -1,9 +1,9 @@
 {
-  "commit": "9aa72aa7b32f64090b621e2a85f89101c0d08824",
-  "description": "ABI 10 packed library provider with aarch64-linux c_char and svc inline-asm fixes, Core::Bubble CSR return-type fix, runtime CPU ISA detection, Core clone-then-inline multiversioning (#[multiversion]), and JIT host-ISA specialization.",
-  "revision": "9aa72aa7b32f64090b621e2a85f89101c0d08824",
+  "commit": "5bcc9aff11994204482bcfd75104b389a2210e72",
+  "description": "ABI 10 packed library provider with O(1) clz digits10, hoisted 4-digit SWAR decimal formatting, and zero-copy 8-digit SWAR parsing.",
+  "revision": "5bcc9aff11994204482bcfd75104b389a2210e72",
   "runtime_abi": 10,
   "schema": 1,
-  "source_hash": "6c3a5e5ac77dc894bb69f7ef1766a6aa618c9e1af5bf051e19a375920ca3f577",
-  "source_sha256": "6c3a5e5ac77dc894bb69f7ef1766a6aa618c9e1af5bf051e19a375920ca3f577"
+  "source_hash": "f71d539d2e6f97ffb1346aedf2bfe34c77fab0eda164abfc19fbcc085b7ef0b3",
+  "source_sha256": "f71d539d2e6f97ffb1346aedf2bfe34c77fab0eda164abfc19fbcc085b7ef0b3"
 }
