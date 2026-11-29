@@ -364,7 +364,7 @@ module Main where
     let fk = tls-aead-key-new suite key iv in
     if not (tls-aead-key-is-valid fk) then False
     else
-      let ok = check-lengths suite fk key iv dma-buf 0 [0, 1, 15, 16, 17, 63, 64, 65, 255, 1024] in
+      let ok = check-lengths suite fk key iv dma-buf 0 [0, 1, 15, 16, 17, 31, 48, 63, 64, 65, 80, 127, 128, 129, 255, 256, 1024, 4096] in
       let _ = tls-aead-key-destroy fk in
       ok
 
