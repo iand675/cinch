@@ -1,9 +1,9 @@
 {
-  "commit": "d8fa9ac6d90017a72dad335c866618aed10dcfb0",
-  "description": "ABI 10 packed library provider with Wave 8 fixed-size ctor allocators, monomorphic HashMap, and linear Text.Json.",
-  "revision": "d8fa9ac6d90017a72dad335c866618aed10dcfb0",
+  "commit": "db8a082cbbb670a25cb6f268c48e9f2f64fceb18",
+  "description": "ABI 10 packed library provider with Wave 8 optimizations, runtime CPU ISA detection, Core clone-then-inline multiversioning (#[multiversion]), and JIT host-ISA specialization.",
+  "revision": "db8a082cbbb670a25cb6f268c48e9f2f64fceb18",
   "runtime_abi": 10,
   "schema": 1,
-  "source_hash": "9a57101b6cc7363d77cbcf54d7aace2c19fde9997aa5f91c8b8a7ad9a9a4b139",
-  "source_sha256": "9a57101b6cc7363d77cbcf54d7aace2c19fde9997aa5f91c8b8a7ad9a9a4b139"
+  "source_hash": "3461c90ebf7f6b79c187426eecc65076d8d634bf7763b24db1a5d95e93c29d62",
+  "source_sha256": "3461c90ebf7f6b79c187426eecc65076d8d634bf7763b24db1a5d95e93c29d62"
 }

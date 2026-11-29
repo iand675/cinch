@@ -1,11 +1,11 @@
 {
-  "commit": "d8fa9ac6d90017a72dad335c866618aed10dcfb0",
-  "description": "ABI 10 seed with Wave 8: fixed-size ctor allocators, monomorphic HashMap, linear Text.Json, and 10 compiler IR/codegen wins.",
+  "commit": "db8a082cbbb670a25cb6f268c48e9f2f64fceb18",
+  "description": "ABI 10 seed with Wave 8 optimizations, runtime CPU ISA detection, Core clone-then-inline multiversioning (#[multiversion]), and JIT host-ISA specialization.",
   "patch": "compiler/seed/stage0.patch",
   "patch_sha256": "e6d92d662b708b720d4b30109f1bda620ec140f45f00928bd67aaa1e6054daf8",
-  "revision": "d8fa9ac6d90017a72dad335c866618aed10dcfb0",
+  "revision": "db8a082cbbb670a25cb6f268c48e9f2f64fceb18",
   "runtime_abi": 10,
   "schema": 1,
-  "source_hash": "057c92a81793f0c577a36cd2989fbf3e276016904acf85f2aa102126dfab60cb",
-  "source_sha256": "057c92a81793f0c577a36cd2989fbf3e276016904acf85f2aa102126dfab60cb"
+  "source_hash": "132a2d77991130f8de723e6e70c8af82eb0ede78e6beff4670b4252046886624",
+  "source_sha256": "132a2d77991130f8de723e6e70c8af82eb0ede78e6beff4670b4252046886624"
 }
