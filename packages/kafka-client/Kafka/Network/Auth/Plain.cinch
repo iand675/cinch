@@ -1,29 +1,22 @@
--- | SASL/PLAIN authentication mechanism (RFC 4616): `[authzid]\0authcid\0passwd`.
+-- | Kafka SASL/PLAIN wrapper delegating to stdlib `Crypto.Sasl.Plain`.
 module Kafka.Network.Auth.Plain where
 
   import Data.Bytes
-  import Data.BytesBuilder
   import Data.Option
+  import Data.Result
   import Data.String
-  import Kafka.Protocol.Wire
+  import Crypto.Sasl.Plain as P
 
   export plain-mechanism-name, plain-auth-bytes, plain-auth-bytes-with-authzid
 
   plain-mechanism-name :: String
-  plain-mechanism-name = "PLAIN"
+  plain-mechanism-name = P.plain-mechanism-name
 
   plain-auth-bytes :: String -> String -> Bytes
   plain-auth-bytes user pass = plain-auth-bytes-with-authzid None user pass
 
   plain-auth-bytes-with-authzid :: Option String -> String -> String -> Bytes
   plain-auth-bytes-with-authzid authzid user pass =
-    let az = case authzid of None -> bytes-new 0; Some s -> string-to-bytes s in
-    let u = string-to-bytes user in
-    let p = string-to-bytes pass in
-    run-wire-put (\bb0 ->
-      let bb1 = put-raw-bytes bb0 az in
-      let bb2 = put-u8 bb1 0 in
-      let bb3 = put-raw-bytes bb2 u in
-      let bb4 = put-u8 bb3 0 in
-      put-raw-bytes bb4 p
-    )
+    case P.plain-initial-response-authzid authzid user pass of
+      Ok bs -> bs
+      Err _ -> bytes-new 0

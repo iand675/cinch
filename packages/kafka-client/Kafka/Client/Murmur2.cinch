@@ -1,62 +1,22 @@
--- | Apache Kafka compatible Murmur2 32-bit hash for default key partitioning.
+-- | Apache Kafka compatible Murmur2 32-bit partitioner delegating to stdlib `Text.Murmur`.
 --
 -- Mirrors `org.apache.kafka.common.utils.Utils.murmur2(byte[])` byte-for-byte
--- (seed = 0x9747b28c, m = 0x5bd1e995, r = 24) so keys partition identically
--- alongside JVM, librdkafka, and Go Kafka clients.
+-- (seed = 0x9747b28c) so keys partition identically alongside JVM, librdkafka,
+-- and Go Kafka clients.
 module Kafka.Client.Murmur2 where
 
-  import Data.Bool
   import Data.Bytes
   import Data.Machine
-  import Data.Nat
+  import Text.Murmur
 
   export murmur2, to-positive, partition-for-key
 
-  mm2-m :: U32
-  mm2-m = 0x5bd1e995
-
-  mm2-seed :: U32
-  mm2-seed = 0x9747b28c
-
-  safe-u8 :: Bytes -> I64 -> U32
-  safe-u8 bs idx =
-    if 0 <= idx && idx < bytes-len-i64 bs then u8-to-u32 (bytes-get-u8-at bs idx) else 0
-
-  safe-le32 :: Bytes -> I64 -> U32
-  safe-le32 bs idx =
-    if 0 <= idx then
-      let ni = nat-from-i64 idx in
-      if ni + 4 <= bytes-len bs then bytes-load-le32 bs ni else 0
-    else 0
-
-  body-loop :: Bytes -> I64 -> I64 -> U32 -> U32
-  body-loop bs idx end4 h =
-    if ge-i64 idx end4 then h
-    else
-      let k0 = safe-le32 bs idx in
-      let k1 = wrapping-mul-u32 k0 mm2-m in
-      let k2 = bit-xor-u32 k1 (wrapping-shr-u32 k1 24) in
-      let k3 = wrapping-mul-u32 k2 mm2-m in
-      let h1 = wrapping-mul-u32 h mm2-m in
-      let h2 = bit-xor-u32 h1 k3 in
-      body-loop bs (wrapping-add-i64 idx 4) end4 h2
+  kafka-murmur2-seed :: U32
+  kafka-murmur2-seed = 0x9747b28c
 
   -- | Compute the 32-bit Kafka Murmur2 hash (signed I32 to match Java's `int`).
   murmur2 :: Bytes -> I32
-  murmur2 bs =
-    let n = bytes-len-i64 bs in
-    let len4 = wrapping-shr-i64 n 2 in
-    let tail-start = wrapping-shl-i64 len4 2 in
-    let h0 = bit-xor-u32 mm2-seed (wrapping-i64-to-u32 n) in
-    let h-body = body-loop bs 0 tail-start h0 in
-    let rem = bit-and-i64 n 3 in
-    let ht1 = if ge-i64 rem 3 then bit-xor-u32 h-body (wrapping-shl-u32 (safe-u8 bs (wrapping-add-i64 tail-start 2)) 16) else h-body in
-    let ht2 = if ge-i64 rem 2 then bit-xor-u32 ht1 (wrapping-shl-u32 (safe-u8 bs (wrapping-add-i64 tail-start 1)) 8) else ht1 in
-    let ht3 = if ge-i64 rem 1 then wrapping-mul-u32 (bit-xor-u32 ht2 (safe-u8 bs tail-start)) mm2-m else ht2 in
-    let h4 = bit-xor-u32 ht3 (wrapping-shr-u32 ht3 13) in
-    let h5 = wrapping-mul-u32 h4 mm2-m in
-    let h6 = bit-xor-u32 h5 (wrapping-shr-u32 h5 15) in
-    wrapping-u32-to-i32 h6
+  murmur2 bs = murmur2-signed kafka-murmur2-seed bs
 
   -- | Clear the sign bit (`h & 0x7FFFFFFF`), matching `Utils.toPositive`.
   to-positive :: I32 -> I32

@@ -1695,6 +1695,46 @@
     {
       "name": "Consensus.Vsr.Spec",
       "path": "Consensus/Vsr/Spec.cinch"
+    },
+    {
+      "name": "Text.XxHash",
+      "path": "Text/XxHash.cinch"
+    },
+    {
+      "name": "Text.Murmur",
+      "path": "Text/Murmur.cinch"
+    },
+    {
+      "name": "Text.Snappy",
+      "path": "Text/Snappy.cinch"
+    },
+    {
+      "name": "Text.Lz4",
+      "path": "Text/Lz4.cinch"
+    },
+    {
+      "name": "Text.Zstd",
+      "path": "Text/Zstd.cinch"
+    },
+    {
+      "name": "Crypto.SigV4",
+      "path": "Crypto/SigV4.cinch"
+    },
+    {
+      "name": "Crypto.Sasl.Plain",
+      "path": "Crypto/Sasl/Plain.cinch"
+    },
+    {
+      "name": "Crypto.Sasl.Scram",
+      "path": "Crypto/Sasl/Scram.cinch"
+    },
+    {
+      "name": "Crypto.Sasl.OAuthBearer",
+      "path": "Crypto/Sasl/OAuthBearer.cinch"
+    },
+    {
+      "name": "Crypto.Sasl",
+      "path": "Crypto/Sasl.cinch"
     }
   ],
   "order": [
@@ -2120,6 +2160,16 @@
     "Stream.Log.Broker",
     "Consensus.Vsr.Protocol",
     "Consensus.Vsr.Replica",
-    "Consensus.Vsr.Spec"
+    "Consensus.Vsr.Spec",
+    "Text.XxHash",
+    "Text.Murmur",
+    "Text.Snappy",
+    "Text.Lz4",
+    "Text.Zstd",
+    "Crypto.SigV4",
+    "Crypto.Sasl.Plain",
+    "Crypto.Sasl.Scram",
+    "Crypto.Sasl.OAuthBearer",
+    "Crypto.Sasl"
   ]
 }

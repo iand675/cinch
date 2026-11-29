@@ -1,62 +1,6 @@
--- | SASL/OAUTHBEARER authentication (RFC 7628) for Kafka brokers.
+-- | Kafka SASL/OAUTHBEARER wrapper delegating to stdlib `Crypto.Sasl.OAuthBearer`.
 module Kafka.Network.Auth.OAuthBearer where
 
-  import Data.Bytes
-  import Data.BytesBuilder
-  import Data.Core
-  import Data.List
-  import Data.Machine
-  import Data.Nat
-  import Data.Option
-  import Data.String
-  import Kafka.Protocol.Wire
+  import Crypto.Sasl.OAuthBearer
 
-  export oauthbearer-mechanism-name, OAuthBearerConfig
-  export oauthbearer-initial-response, oauthbearer-reauth-delay-ms
-
-  oauthbearer-mechanism-name :: String
-  oauthbearer-mechanism-name = "OAUTHBEARER"
-
-  record OAuthBearerConfig where
-    token :: String
-    authzid :: Option String
-    extensions :: List (String, String)
-
-  put-extensions :: BytesBuilder %1 -> List (String, String) -> BytesBuilder
-  put-extensions bb xs = case xs of
-    Nil -> bb
-    Cons (k, v) rest ->
-      let bb1 = put-raw-bytes bb (string-to-bytes k) in
-      let bb2 = put-u8 bb1 61 in -- '='
-      let bb3 = put-raw-bytes bb2 (string-to-bytes v) in
-      let bb4 = put-u8 bb3 1 in -- SOH
-      put-extensions bb4 rest
-
-  -- | Build RFC 7628 client initial response:
-  -- `n,[a=authzid],\x01auth=Bearer <token>\x01[k=v\x01]*\x01`
-  oauthbearer-initial-response :: OAuthBearerConfig -> Bytes
-  oauthbearer-initial-response cfg =
-    let gs2 = (case cfg.authzid of
-      None -> "n,,"
-      Some az -> string-concat "n,a=" (string-concat az ",")) in
-    run-wire-put (\bb0 ->
-      let bb1 = put-raw-bytes bb0 (string-to-bytes gs2) in
-      let bb2 = put-u8 bb1 1 in
-      let bb3 = put-raw-bytes bb2 (string-to-bytes "auth=Bearer ") in
-      let bb4 = put-raw-bytes bb3 (string-to-bytes cfg.token) in
-      let bb5 = put-u8 bb4 1 in
-      let bb6 = put-extensions bb5 cfg.extensions in
-      put-u8 bb6 1
-    )
-
-  -- | Compute proactive re-authentication delay (85% of broker session lifetime, min 1000 ms).
-  oauthbearer-reauth-delay-ms :: I64 -> I64
-  oauthbearer-reauth-delay-ms lifetime-ms =
-    if 0 < lifetime-ms then
-      let n = nat-from-i64 lifetime-ms in
-      let scaled = nat-div (n * 85) 100 in
-      let target-ms = (case checked-nat-to-i64 scaled of
-        Some v -> v
-        None -> lifetime-ms) in
-      if lt-i64 target-ms 1000 then 1000 else target-ms
-    else 0
+  export module Crypto.Sasl.OAuthBearer

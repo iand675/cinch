@@ -1,0 +1,93 @@
+-- | General-purpose SASL authentication framework (RFC 4422) re-exporting
+-- PLAIN (RFC 4616), EXTERNAL (RFC 4422), ANONYMOUS (RFC 4505), CRAM-MD5
+-- (RFC 2195), SCRAM-SHA-256/512 & `-PLUS` channel binding (RFC 5802 / RFC 7677 /
+-- RFC 9266), and OAUTHBEARER (RFC 7628), plus mechanism negotiation.
+module Crypto.Sasl where
+
+  import Data.Bool
+  import Data.Core
+  import Data.List
+  import Data.Machine
+  import Data.Option
+  import Data.String
+  import Crypto.Sasl.Plain
+  import Crypto.Sasl.Scram
+  import Crypto.Sasl.OAuthBearer
+
+  export module Crypto.Sasl.Plain
+  export module Crypto.Sasl.Scram
+  export module Crypto.Sasl.OAuthBearer
+  export SaslMechanism, MechScramSha512Plus, MechScramSha512, MechScramSha256Plus, MechScramSha256
+  export MechOAuthBearer, MechExternal, MechCramMd5, MechPlain, MechAnonymous
+  export sasl-mechanism-wire-name, sasl-parse-mechanism, sasl-mechanism-strength
+  export sasl-select-strongest
+
+  data SaslMechanism where
+    MechScramSha512Plus :: SaslMechanism
+    MechScramSha512 :: SaslMechanism
+    MechScramSha256Plus :: SaslMechanism
+    MechScramSha256 :: SaslMechanism
+    MechOAuthBearer :: SaslMechanism
+    MechExternal :: SaslMechanism
+    MechCramMd5 :: SaslMechanism
+    MechPlain :: SaslMechanism
+    MechAnonymous :: SaslMechanism
+
+  sasl-mechanism-wire-name :: SaslMechanism -> String
+  sasl-mechanism-wire-name m = case m of
+    MechScramSha512Plus -> "SCRAM-SHA-512-PLUS"
+    MechScramSha512 -> "SCRAM-SHA-512"
+    MechScramSha256Plus -> "SCRAM-SHA-256-PLUS"
+    MechScramSha256 -> "SCRAM-SHA-256"
+    MechOAuthBearer -> "OAUTHBEARER"
+    MechExternal -> "EXTERNAL"
+    MechCramMd5 -> "CRAM-MD5"
+    MechPlain -> "PLAIN"
+    MechAnonymous -> "ANONYMOUS"
+
+  sasl-parse-mechanism :: String -> Option SaslMechanism
+  sasl-parse-mechanism s =
+    if eq-i64 (string-compare s "SCRAM-SHA-512-PLUS") 0 then Some MechScramSha512Plus
+    else if eq-i64 (string-compare s "SCRAM-SHA-512") 0 then Some MechScramSha512
+    else if eq-i64 (string-compare s "SCRAM-SHA-256-PLUS") 0 then Some MechScramSha256Plus
+    else if eq-i64 (string-compare s "SCRAM-SHA-256") 0 then Some MechScramSha256
+    else if eq-i64 (string-compare s "OAUTHBEARER") 0 then Some MechOAuthBearer
+    else if eq-i64 (string-compare s "EXTERNAL") 0 then Some MechExternal
+    else if eq-i64 (string-compare s "CRAM-MD5") 0 then Some MechCramMd5
+    else if eq-i64 (string-compare s "PLAIN") 0 then Some MechPlain
+    else if eq-i64 (string-compare s "ANONYMOUS") 0 then Some MechAnonymous
+    else None
+
+  -- | Preference ranking for mechanism negotiation (higher is stronger).
+  sasl-mechanism-strength :: SaslMechanism -> I64
+  sasl-mechanism-strength m = case m of
+    MechScramSha512Plus -> 90
+    MechScramSha512 -> 80
+    MechScramSha256Plus -> 70
+    MechScramSha256 -> 60
+    MechOAuthBearer -> 50
+    MechExternal -> 40
+    MechCramMd5 -> 30
+    MechPlain -> 20
+    MechAnonymous -> 10
+
+  str-in-list :: String -> List String -> Bool
+  str-in-list s xs = case xs of
+    Nil -> False
+    Cons x rest -> if eq-i64 (string-compare s x) 0 then True else str-in-list s rest
+
+  pick-best :: List String -> List SaslMechanism -> Option SaslMechanism -> Option SaslMechanism
+  pick-best server-mechs client-mechs best = case client-mechs of
+    Nil -> best
+    Cons m rest ->
+      if str-in-list (sasl-mechanism-wire-name m) server-mechs then
+        let next-best = (case best of
+          None -> Some m
+          Some b -> if gt-i64 (sasl-mechanism-strength m) (sasl-mechanism-strength b) then Some m else Some b) in
+        pick-best server-mechs rest next-best
+      else
+        pick-best server-mechs rest best
+
+  -- | Select the strongest mutually supported SASL mechanism.
+  sasl-select-strongest :: List String -> List SaslMechanism -> Option SaslMechanism
+  sasl-select-strongest server-mechs client-mechs = pick-best server-mechs client-mechs None

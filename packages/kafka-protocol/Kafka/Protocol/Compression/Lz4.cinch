@@ -1,444 +1,61 @@
--- | Pure-Cinch LZ4 Frame format (v1.6.1) + xxHash32 + LZ4 Block codec
--- for Apache Kafka RecordBatch v2.
+-- | Kafka RecordBatch v2 LZ4 Frame + Block compression delegating to stdlib
+-- `Text.Lz4` and `Text.XxHash`.
 module Kafka.Protocol.Compression.Lz4 where
 
   import Data.Bool
   import Data.Bytes
-  import Data.BytesBuilder
-  import Data.Core
   import Data.Machine
   import Data.Nat
   import Data.Result
+  import Text.Lz4
+  import Text.XxHash
   import Kafka.Protocol.Compression.Types
 
   export xxhash32, xxhash32-slice
   export compress-lz4-block, decompress-lz4-block
   export compress-lz4, decompress-lz4
 
-  -- ---------------------------------------------------------------------------
-  -- Safe byte helpers
-  -- ---------------------------------------------------------------------------
-
-  safe-get-u8 :: Bytes -> I64 -> U8
-  safe-get-u8 bs idx =
-    if 0 <= idx && idx < bytes-len-i64 bs then bytes-get-u8-at bs idx else 0
-
-  safe-set-u8 :: Bytes -> I64 -> U8 -> Unit
-  safe-set-u8 bs idx val =
-    if 0 <= idx && idx < bytes-len-i64 bs then bytes-set-u8-at bs idx val else ()
-
-  safe-load-le16 :: Bytes -> I64 -> U16
-  safe-load-le16 bs idx =
-    let b0 = u8-to-u16 (safe-get-u8 bs idx) in
-    let b1 = u8-to-u16 (safe-get-u8 bs (wrapping-add-i64 idx 1)) in
-    bit-or-u16 b0 (wrapping-shl-u16 b1 8)
-
-  safe-load-le32 :: Bytes -> I64 -> U32
-  safe-load-le32 bs idx =
-    if 0 <= idx then
-      let ni = nat-from-i64 idx in
-      if ni + 4 <= bytes-len bs then bytes-load-le32 bs ni else 0
-    else 0
-
-  safe-store-le32 :: Bytes -> I64 -> U32 -> Unit
-  safe-store-le32 bs idx val =
-    if 0 <= idx then
-      let ni = nat-from-i64 idx in
-      if ni + 4 <= bytes-len bs then bytes-store-le32 bs ni val else ()
-    else ()
-
-  -- ---------------------------------------------------------------------------
-  -- xxHash32 (exact Cyan4973 reference specification)
-  -- ---------------------------------------------------------------------------
-
-  xxp1 :: U32
-  xxp1 = 0x9E3779B1
-
-  xxp2 :: U32
-  xxp2 = 0x85EBCA77
-
-  xxp3 :: U32
-  xxp3 = 0xC2B2AE3D
-
-  xxp4 :: U32
-  xxp4 = 0x27D4EB2F
-
-  xxp5 :: U32
-  xxp5 = 0x165667B1
-
-  xx-round :: U32 -> U32 -> U32
-  xx-round acc lane =
-    let a1 = wrapping-add-u32 acc (wrapping-mul-u32 lane xxp2) in
-    let a2 = rotate-left-u32 a1 13 in
-    wrapping-mul-u32 a2 xxp1
-
-  xx-stripe-loop :: Bytes -> I64 -> I64 -> U32 -> U32 -> U32 -> U32 -> (I64, U32)
-  xx-stripe-loop bs pos limit v1 v2 v3 v4 =
-    if le-i64 pos limit then
-      let nv1 = xx-round v1 (safe-load-le32 bs pos) in
-      let nv2 = xx-round v2 (safe-load-le32 bs (wrapping-add-i64 pos 4)) in
-      let nv3 = xx-round v3 (safe-load-le32 bs (wrapping-add-i64 pos 8)) in
-      let nv4 = xx-round v4 (safe-load-le32 bs (wrapping-add-i64 pos 12)) in
-      xx-stripe-loop bs (wrapping-add-i64 pos 16) limit nv1 nv2 nv3 nv4
-    else
-      let h = (wrapping-add-u32
-        (wrapping-add-u32 (rotate-left-u32 v1 1) (rotate-left-u32 v2 7))
-        (wrapping-add-u32 (rotate-left-u32 v3 12) (rotate-left-u32 v4 18))) in
-      (pos, h)
-
-  xx-tail4 :: Bytes -> I64 -> I64 -> U32 -> (I64, U32)
-  xx-tail4 bs pos end h =
-    if le-i64 (wrapping-add-i64 pos 4) end then
-      let lane = safe-load-le32 bs pos in
-      let h1 = wrapping-add-u32 h (wrapping-mul-u32 lane xxp3) in
-      let h2 = wrapping-mul-u32 (rotate-left-u32 h1 17) xxp4 in
-      xx-tail4 bs (wrapping-add-i64 pos 4) end h2
-    else (pos, h)
-
-  xx-tail1 :: Bytes -> I64 -> I64 -> U32 -> U32
-  xx-tail1 bs pos end h =
-    if lt-i64 pos end then
-      let b = u8-to-u32 (safe-get-u8 bs pos) in
-      let h1 = wrapping-add-u32 h (wrapping-mul-u32 b xxp5) in
-      let h2 = wrapping-mul-u32 (rotate-left-u32 h1 11) xxp1 in
-      xx-tail1 bs (wrapping-add-i64 pos 1) end h2
-    else h
-
-  xx-avalanche :: U32 -> U32
-  xx-avalanche h0 =
-    let h1 = bit-xor-u32 h0 (wrapping-shr-u32 h0 15) in
-    let h2 = wrapping-mul-u32 h1 xxp2 in
-    let h3 = bit-xor-u32 h2 (wrapping-shr-u32 h2 13) in
-    let h4 = wrapping-mul-u32 h3 xxp3 in
-    bit-xor-u32 h4 (wrapping-shr-u32 h4 16)
+  slice-i64 :: Bytes -> I64 -> I64 -> Bytes
+  slice-i64 src start len =
+    if 0 <= start && 0 <= len then
+      let sn = nat-from-i64 start in
+      let ln = nat-from-i64 len in
+      let dst = bytes-new ln in
+      if sn + ln <= bytes-len src && ln <= bytes-len dst then
+        let _ = bytes-copy-range dst src 0 sn ln in dst
+      else dst
+    else bytes-new 0
 
   xxhash32-slice :: Bytes -> I64 -> I64 -> U32 -> U32
   xxhash32-slice bs start len seed =
-    let end = wrapping-add-i64 start len in
-    let init = (
-      if ge-i64 len 16 then
-        let v1 = wrapping-add-u32 (wrapping-add-u32 seed xxp1) xxp2 in
-        let v2 = wrapping-add-u32 seed xxp2 in
-        let v3 = seed in
-        let v4 = wrapping-sub-u32 seed xxp1 in
-        xx-stripe-loop bs start (wrapping-sub-i64 end 16) v1 v2 v3 v4
-      else
-        (start, wrapping-add-u32 seed xxp5)
-    ) in
-    case init of
-      (p1, h1) ->
-        let h2 = wrapping-add-u32 h1 (wrapping-i64-to-u32 len) in
-        case xx-tail4 bs p1 end h2 of
-          (p2, h3) ->
-            let h4 = xx-tail1 bs p2 end h3 in
-            xx-avalanche h4
+    xxh32-seeded seed (slice-i64 bs start len)
 
   xxhash32 :: Bytes -> U32 -> U32
-  xxhash32 bs seed = xxhash32-slice bs 0 (bytes-len-i64 bs) seed
+  xxhash32 bs seed = xxh32-seeded seed bs
 
-  -- ---------------------------------------------------------------------------
-  -- LZ4 block encoder
-  -- ---------------------------------------------------------------------------
-
-  push-ext-len :: BytesBuilder %1 -> I64 -> BytesBuilder
-  push-ext-len bb rem =
-    if ge-i64 rem 255 then
-      push-ext-len (bb-push-u8 bb 255) (wrapping-sub-i64 rem 255)
-    else
-      bb-push-u8 bb (wrapping-i64-to-u8 rem)
-
-  emit-lz4-seq :: BytesBuilder %1 -> Bytes -> I64 -> I64 -> I64 -> I64 -> BytesBuilder
-  emit-lz4-seq bb src lit-start lit-len offset match-len =
-    let m-extra = wrapping-sub-i64 match-len 4 in
-    let lit-nib = if ge-i64 lit-len 15 then 15 else wrapping-i64-to-u8 lit-len in
-    let mat-nib = if ge-i64 m-extra 15 then 15 else wrapping-i64-to-u8 m-extra in
-    let token = bit-or-u8 (wrapping-shl-u8 lit-nib 4) mat-nib in
-    let bb1 = bb-push-u8 bb token in
-    let bb2 = if ge-i64 lit-len 15 then push-ext-len bb1 (wrapping-sub-i64 lit-len 15) else bb1 in
-    let bb3 = bb-push-bytes-slice bb2 src lit-start lit-len in
-    let bb4 = bb-push-u16-le bb3 (wrapping-i64-to-u16 offset) in
-    if ge-i64 m-extra 15 then push-ext-len bb4 (wrapping-sub-i64 m-extra 15) else bb4
-
-  emit-lz4-last-literals :: BytesBuilder %1 -> Bytes -> I64 -> I64 -> BytesBuilder
-  emit-lz4-last-literals bb src lit-start lit-len =
-    let lit-nib = if ge-i64 lit-len 15 then 15 else wrapping-i64-to-u8 lit-len in
-    let token = wrapping-shl-u8 lit-nib 4 in
-    let bb1 = bb-push-u8 bb token in
-    let bb2 = if ge-i64 lit-len 15 then push-ext-len bb1 (wrapping-sub-i64 lit-len 15) else bb1 in
-    bb-push-bytes-slice bb2 src lit-start lit-len
-
-  lz4-hash :: U32 -> I64
-  lz4-hash v = u32-to-i64 (wrapping-shr-u32 (wrapping-mul-u32 v 2654435761) 20)
-
-  lz4-match-len :: Bytes -> I64 -> I64 -> I64 -> I64 -> I64
-  lz4-match-len src p1 p2 limit acc =
-    if lt-i64 p2 limit && eq-u8 (safe-get-u8 src p1) (safe-get-u8 src p2) then
-      lz4-match-len src (wrapping-add-i64 p1 1) (wrapping-add-i64 p2 1) limit (wrapping-add-i64 acc 1)
-    else acc
-
-  lz4-block-loop :: BytesBuilder %1 -> Bytes -> Bytes -> I64 -> I64 -> I64 -> I64 -> I64 -> BytesBuilder
-  lz4-block-loop bb src table lit-start pos src-end mf-limit match-limit =
-    if gt-i64 pos mf-limit then
-      emit-lz4-last-literals bb src lit-start (wrapping-sub-i64 src-end lit-start)
-    else
-      let w = safe-load-le32 src pos in
-      let slot = wrapping-shl-i64 (lz4-hash w) 2 in
-      let cand-plus1 = safe-load-le32 table slot in
-      let _ = safe-store-le32 table slot (wrapping-add-u32 (wrapping-i64-to-u32 pos) 1) in
-      if ne-u32 cand-plus1 0 then
-        let cand = u32-to-i64 (wrapping-sub-u32 cand-plus1 1) in
-        let off = wrapping-sub-i64 pos cand in
-        if gt-i64 off 0 && le-i64 off 65535 && eq-u32 (safe-load-le32 src cand) w then
-          let mlen = lz4-match-len src (wrapping-add-i64 cand 4) (wrapping-add-i64 pos 4) match-limit 4 in
-          let bb1 = emit-lz4-seq bb src lit-start (wrapping-sub-i64 pos lit-start) off mlen in
-          let next-pos = wrapping-add-i64 pos mlen in
-          lz4-block-loop bb1 src table next-pos next-pos src-end mf-limit match-limit
-        else
-          lz4-block-loop bb src table lit-start (wrapping-add-i64 pos 1) src-end mf-limit match-limit
-      else
-        lz4-block-loop bb src table lit-start (wrapping-add-i64 pos 1) src-end mf-limit match-limit
+  map-lz4-err :: Lz4Error -> CompressionError
+  map-lz4-err e = case e of
+    Lz4Truncated -> CompressionTruncated (lz4-error-message e)
+    Lz4OutputLimitExceeded -> CompressionOverflow (lz4-error-message e)
+    Lz4HeaderChecksumMismatch -> CompressionChecksumMismatch (lz4-error-message e)
+    Lz4BlockChecksumMismatch -> CompressionChecksumMismatch (lz4-error-message e)
+    Lz4ContentChecksumMismatch -> CompressionChecksumMismatch (lz4-error-message e)
+    _ -> CompressionCorruptData (lz4-error-message e)
 
   compress-lz4-block :: Bytes -> Bytes
-  compress-lz4-block src =
-    let n = bytes-len-i64 src in
-    let bb0 = bb-with-capacity (wrapping-add-i64 n 16) in
-    if lt-i64 n 13 then
-      bb-finish (emit-lz4-last-literals bb0 src 0 n)
-    else
-      let table = bytes-new 16384 in
-      let mf-limit = wrapping-sub-i64 n 12 in
-      let match-limit = wrapping-sub-i64 n 5 in
-      bb-finish (lz4-block-loop bb0 src table 0 0 n mf-limit match-limit)
-
-  -- ---------------------------------------------------------------------------
-  -- LZ4 block decoder
-  -- ---------------------------------------------------------------------------
-
-  read-ext-len :: Bytes -> I64 -> I64 -> I64 -> Result CompressionError (I64, I64)
-  read-ext-len src pos end acc =
-    if ge-i64 pos end then Err (CompressionTruncated "lz4 extended length")
-    else
-      let b = u8-to-i64 (safe-get-u8 src pos) in
-      let next-pos = wrapping-add-i64 pos 1 in
-      let next-acc = wrapping-add-i64 acc b in
-      if eq-i64 b 255 then read-ext-len src next-pos end next-acc
-      else Ok (next-acc, next-pos)
-
-  -- Append overlapping match bytes from `bb` itself via finish-less growable copy:
-  -- We decode into a mutable `Bytes` buffer that grows if needed, or simpler:
-  -- keep a mutable output `Bytes` + `opos` + `cap`!
-  grow-out :: Bytes -> I64 -> I64 -> Bytes
-  grow-out buf used need =
-    let cur = bytes-len-i64 buf in
-    if ge-i64 cur need then buf
-    else
-      let doubled = if lt-i64 cur 64 then 128 else wrapping-mul-i64 cur 2 in
-      let ncap = if lt-i64 doubled need then need else doubled in
-      if 0 <= ncap then
-        let nb = bytes-new (nat-from-i64 ncap) in
-        let _ = (
-          if 0 <= used then
-            let nu = nat-from-i64 used in
-            if nu <= bytes-len nb && nu <= bytes-len buf then
-              bytes-copy-range nb buf 0 0 nu
-            else ()
-          else ()
-        ) in
-        nb
-      else buf
-
-  lz4-copy-overlap :: Bytes -> I64 -> I64 -> I64 -> Unit
-  lz4-copy-overlap out dst src rem =
-    if le-i64 rem 0 then ()
-    else
-      let b = safe-get-u8 out src in
-      let _ = safe-set-u8 out dst b in
-      lz4-copy-overlap out (wrapping-add-i64 dst 1) (wrapping-add-i64 src 1) (wrapping-sub-i64 rem 1)
-
-  slice-prefix :: Bytes -> I64 -> Bytes
-  slice-prefix buf n =
-    if 0 <= n then
-      let nn = nat-from-i64 n in
-      let out = bytes-new nn in
-      if nn <= bytes-len buf && nn <= bytes-len out then
-        let _ = bytes-copy-range out buf 0 0 nn in out
-      else out
-    else bytes-new 0
-
-  decode-lz4-block-loop :: Bytes -> I64 -> I64 -> Bytes -> I64 -> Result CompressionError Bytes
-  decode-lz4-block-loop src pos end out opos =
-    if eq-i64 pos end then Ok (slice-prefix out opos)
-    else if gt-i64 pos end then Err (CompressionTruncated "lz4 block past end")
-    else
-      let token = safe-get-u8 src pos in
-      let p1 = wrapping-add-i64 pos 1 in
-      let lit-init = u8-to-i64 (wrapping-shr-u8 token 4) in
-      let lit-res = (
-        if eq-i64 lit-init 15 then read-ext-len src p1 end 15
-        else Ok (lit-init, p1)
-      ) in
-      case lit-res of
-        Err e -> Err e
-        Ok (lit-len, p2) ->
-          if gt-i64 lit-len (wrapping-sub-i64 end p2) then
-            Err (CompressionTruncated "lz4 literal exceeds block")
-          else
-            let out1 = grow-out out opos (wrapping-add-i64 opos lit-len) in
-            let _ = (
-              if 0 <= opos && 0 <= p2 && 0 <= lit-len then
-                let nd = nat-from-i64 opos in
-                let ns = nat-from-i64 p2 in
-                let nl = nat-from-i64 lit-len in
-                if nd + nl <= bytes-len out1 && ns + nl <= bytes-len src then
-                  bytes-copy-range out1 src nd ns nl
-                else ()
-              else ()
-            ) in
-            let opos1 = wrapping-add-i64 opos lit-len in
-            let p3 = wrapping-add-i64 p2 lit-len in
-            if eq-i64 p3 end then Ok (slice-prefix out1 opos1)
-            else if lt-i64 (wrapping-sub-i64 end p3) 2 then
-              Err (CompressionTruncated "lz4 match offset")
-            else
-              let offset = u16-to-i64 (safe-load-le16 src p3) in
-              let p4 = wrapping-add-i64 p3 2 in
-              if le-i64 offset 0 || gt-i64 offset opos1 then
-                Err (CompressionCorruptData "lz4 invalid match offset")
-              else
-                let mat-init = u8-to-i64 (bit-and-u8 token 15) in
-                let mat-res = (
-                  if eq-i64 mat-init 15 then read-ext-len src p4 end 19
-                  else Ok (wrapping-add-i64 mat-init 4, p4)
-                ) in
-                case mat-res of
-                  Err e -> Err e
-                  Ok (mat-len, p5) ->
-                    let out2 = grow-out out1 opos1 (wrapping-add-i64 opos1 mat-len) in
-                    let _ = lz4-copy-overlap out2 opos1 (wrapping-sub-i64 opos1 offset) mat-len in
-                    decode-lz4-block-loop src p5 end out2 (wrapping-add-i64 opos1 mat-len)
-
-  decompress-lz4-block-range :: Bytes -> I64 -> I64 -> Result CompressionError Bytes
-  decompress-lz4-block-range src start end =
-    let init-cap = wrapping-mul-i64 (wrapping-add-i64 (wrapping-sub-i64 end start) 16) 2 in
-    let cap = if lt-i64 init-cap 64 then 64 else init-cap in
-    let out = if 0 <= cap then bytes-new (nat-from-i64 cap) else bytes-new 64 in
-    decode-lz4-block-loop src start end out 0
+  compress-lz4-block src = lz4-block-compress src
 
   decompress-lz4-block :: Bytes -> Result CompressionError Bytes
   decompress-lz4-block src =
-    if bytes-len src == 0 then Ok (bytes-new 0)
-    else decompress-lz4-block-range src 0 (bytes-len-i64 src)
+    case lz4-block-decompress src 67108864 of
+      Ok out -> Ok out
+      Err e -> Err (map-lz4-err e)
 
-  -- ---------------------------------------------------------------------------
-  -- LZ4 Frame format (magic 0x184D2204)
-  -- ---------------------------------------------------------------------------
-
-  lz4-frame-magic :: U32
-  lz4-frame-magic = 0x184D2204
-
-  -- | Compress bytes into a standard LZ4 Frame (independent 4MB blocks, content checksum).
   compress-lz4 :: Bytes -> Result CompressionError Bytes
-  compress-lz4 src =
-    if bytes-len src == 0 then Ok (bytes-new 0)
-    else
-      let flg = (0x64 :: U8) in -- Version=01, B.Indep=1, B.Checksum=0, C.Size=0, C.Checksum=1
-      let bd = (0x70 :: U8) in  -- Block MaxSize = 4MB
-      let desc = bytes-from-u8s [flg, bd] in
-      let hchk = wrapping-u32-to-u8 (bit-and-u32 (wrapping-shr-u32 (xxhash32 desc 0) 8) 255) in
-      let compressed = compress-lz4-block src in
-      let use-raw = ge-i64 (bytes-len-i64 compressed) (bytes-len-i64 src) in
-      let payload = if use-raw then src else compressed in
-      let bsize0 = wrapping-i64-to-u32 (bytes-len-i64 payload) in
-      let bsize = if use-raw then bit-or-u32 bsize0 0x80000000 else bsize0 in
-      let cchk = xxhash32 src 0 in
-      let bb0 = bb-with-capacity (wrapping-add-i64 (bytes-len-i64 payload) 24) in
-      let bb1 = bb-push-u32-le bb0 lz4-frame-magic in
-      let bb2 = bb-push-u8 bb1 flg in
-      let bb3 = bb-push-u8 bb2 bd in
-      let bb4 = bb-push-u8 bb3 hchk in
-      let bb5 = bb-push-u32-le bb4 bsize in
-      let bb6 = bb-push-bytes bb5 payload in
-      let bb7 = bb-push-u32-le bb6 0 in -- EndMark
-      let bb8 = bb-push-u32-le bb7 cchk in
-      Ok (bb-finish bb8)
-
-  decode-lz4-blocks :: Bytes -> I64 -> I64 -> Bool -> Bool -> BytesBuilder %1 -> Result CompressionError Bytes
-  decode-lz4-blocks src pos end has-bchk has-cchk bb =
-    if lt-i64 (wrapping-sub-i64 end pos) 4 then
-      let _ = bb-finish bb in
-      Err (CompressionTruncated "lz4 block size")
-    else
-      let raw-sz = safe-load-le32 src pos in
-      let p1 = wrapping-add-i64 pos 4 in
-      if eq-u32 raw-sz 0 then
-        -- EndMark
-        let out = bb-finish bb in
-        if has-cchk then
-          if lt-i64 (wrapping-sub-i64 end p1) 4 then
-            Err (CompressionTruncated "lz4 content checksum")
-          else
-            let expected = safe-load-le32 src p1 in
-            let actual = xxhash32 out 0 in
-            if eq-u32 expected actual then Ok out
-            else Err (CompressionChecksumMismatch "lz4 content xxhash32 mismatch")
-        else
-          Ok out
-      else
-        let is-uncomp = ne-u32 (bit-and-u32 raw-sz 0x80000000) 0 in
-        let bsize = u32-to-i64 (bit-and-u32 raw-sz 0x7FFFFFFF) in
-        let p-after-block = wrapping-add-i64 p1 bsize in
-        if gt-i64 bsize (wrapping-sub-i64 end p1) then
-          let _ = bb-finish bb in
-          Err (CompressionTruncated "lz4 block payload")
-        else
-          let p-next = if has-bchk then wrapping-add-i64 p-after-block 4 else p-after-block in
-          if gt-i64 p-next end then
-            let _ = bb-finish bb in
-            Err (CompressionTruncated "lz4 block checksum")
-          else
-            let bchk-ok = (
-              if has-bchk then
-                eq-u32 (safe-load-le32 src p-after-block) (xxhash32-slice src p1 bsize 0)
-              else True
-            ) in
-            if not bchk-ok then
-              let _ = bb-finish bb in
-              Err (CompressionChecksumMismatch "lz4 block checksum mismatch")
-            else if is-uncomp then
-              decode-lz4-blocks src p-next end has-bchk has-cchk (bb-push-bytes-slice bb src p1 bsize)
-            else
-              case decompress-lz4-block-range src p1 p-after-block of
-                Err e ->
-                  let _ = bb-finish bb in
-                  Err e
-                Ok chunk ->
-                  decode-lz4-blocks src p-next end has-bchk has-cchk (bb-push-bytes bb chunk)
+  compress-lz4 src = Ok (lz4-frame-compress src)
 
   decompress-lz4 :: Bytes -> Result CompressionError Bytes
   decompress-lz4 src =
-    let n = bytes-len-i64 src in
-    if eq-i64 n 0 then Ok (bytes-new 0)
-    else if lt-i64 n 7 then Err (CompressionTruncated "lz4 frame header")
-    else
-      let magic = safe-load-le32 src 0 in
-      if ne-u32 magic lz4-frame-magic then Err (CompressionCorruptData "lz4 bad magic")
-      else
-        let flg = safe-get-u8 src 4 in
-        let version = bit-and-u8 (wrapping-shr-u8 flg 6) 3 in
-        if ne-u8 version 1 then Err (CompressionCorruptData "lz4 unsupported frame version")
-        else
-          let has-bchk = ne-u8 (bit-and-u8 flg 16) 0 in
-          let has-csize = ne-u8 (bit-and-u8 flg 8) 0 in
-          let has-cchk = ne-u8 (bit-and-u8 flg 4) 0 in
-          let has-dict = ne-u8 (bit-and-u8 flg 1) 0 in
-          let p1 = wrapping-add-i64 6 (if has-csize then 8 else 0) in
-          let p2 = wrapping-add-i64 p1 (if has-dict then 4 else 0) in
-          if ge-i64 p2 n then Err (CompressionTruncated "lz4 header descriptor")
-          else
-            let expected-hc = safe-get-u8 src p2 in
-            let desc-len = wrapping-sub-i64 p2 4 in
-            let actual-hc = wrapping-u32-to-u8 (bit-and-u32 (wrapping-shr-u32 (xxhash32-slice src 4 desc-len 0) 8) 255) in
-            if ne-u8 expected-hc actual-hc then
-              Err (CompressionChecksumMismatch "lz4 header checksum mismatch")
-            else
-              decode-lz4-blocks src (wrapping-add-i64 p2 1) n has-bchk has-cchk (bb-with-capacity n)
+    case lz4-frame-decompress src of
+      Ok out -> Ok out
+      Err e -> Err (map-lz4-err e)

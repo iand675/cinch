@@ -1,0 +1,193 @@
+-- | SASL PLAIN (RFC 4616), EXTERNAL (RFC 4422), ANONYMOUS (RFC 4505), and
+-- CRAM-MD5 (RFC 2195) client & server authentication primitives.
+module Crypto.Sasl.Plain where
+
+  import Algebra.Arithmetic
+  import Crypto.ConstantTime
+  import Data.Bool
+  import Data.Bytes
+  import Data.Bytes.Build
+  import Data.BytesBuilder
+  import Data.Core
+  import Data.List
+  import Data.Machine
+  import Data.Nat
+  import Data.Option
+  import Data.Result
+  import Data.String
+  import Text.Digest
+  import Text.Hex
+
+  export PlainCredentials
+  export plain-mechanism-name, plain-initial-response, plain-initial-response-authzid
+  export plain-parse-response, plain-verify-password
+  export external-mechanism-name, external-initial-response, external-parse-response
+  export anonymous-mechanism-name, anonymous-initial-response, anonymous-parse-response
+  export cram-md5-mechanism-name, cram-md5-response, cram-md5-verify
+
+  -- ---------------------------------------------------------------------------
+  -- PLAIN (RFC 4616)
+  -- ---------------------------------------------------------------------------
+
+  plain-mechanism-name :: String
+  plain-mechanism-name = "PLAIN"
+
+  record PlainCredentials where
+    authzid :: Option String
+    authcid :: String
+    password :: String
+
+  has-nul-byte :: Bytes -> I64 -> I64 -> Bool
+  has-nul-byte b i n =
+    if lt-i64 i n then
+      if 0 <= i && i < bytes-len-i64 b && eq-u8 (bytes-get-u8-at b i) 0 then True
+      else has-nul-byte b (wrapping-add-i64 i 1) n
+    else False
+
+  contains-nul :: Bytes -> Bool
+  contains-nul b = has-nul-byte b 0 (bytes-len-i64 b)
+
+  -- | Encode SASL/PLAIN initial response: `authzid NUL authcid NUL password`.
+  -- Rejects embedded NUL bytes in any field per RFC 4616 §2.
+  plain-initial-response-authzid :: Option String -> String -> String -> Result String Bytes
+  plain-initial-response-authzid authzid-opt authcid password =
+    let az-b = case authzid-opt of None -> bytes-new 0; Some s -> string-to-bytes s in
+    let ac-b = string-to-bytes authcid in
+    let pw-b = string-to-bytes password in
+    if contains-nul az-b || contains-nul ac-b || contains-nul pw-b then
+      Err "sasl plain: credentials must not contain NUL bytes"
+    else if eq-i64 (bytes-len-i64 ac-b) 0 then
+      Err "sasl plain: authcid must not be empty"
+    else
+      let total = wrapping-add-i64 (wrapping-add-i64 (bytes-len-i64 az-b) (bytes-len-i64 ac-b)) (wrapping-add-i64 (bytes-len-i64 pw-b) 2) in
+      let bb0 = bb-with-capacity total in
+      let bb1 = bb-push-u8 (bb-push-bytes bb0 az-b) 0 in
+      let bb2 = bb-push-u8 (bb-push-bytes bb1 ac-b) 0 in
+      Ok (bb-finish (bb-push-bytes bb2 pw-b))
+
+  -- | Encode SASL/PLAIN initial response with empty `authzid`: `\0username\0password`.
+  plain-initial-response :: String -> String -> Result String Bytes
+  plain-initial-response user pass = plain-initial-response-authzid None user pass
+
+  find-nul :: Bytes -> I64 -> I64 -> Option I64
+  find-nul b i n =
+    if lt-i64 i n then
+      if 0 <= i && i < bytes-len-i64 b && eq-u8 (bytes-get-u8-at b i) 0 then Some i
+      else find-nul b (wrapping-add-i64 i 1) n
+    else None
+
+  slice-i64 :: Bytes -> I64 -> I64 -> Bytes
+  slice-i64 src start len =
+    if 0 <= start && 0 <= len then
+      let sn = nat-from-i64 start in
+      let ln = nat-from-i64 len in
+      let dst = bytes-new ln in
+      if sn + ln <= bytes-len src && ln <= bytes-len dst then
+        let _ = bytes-copy-range dst src 0 sn ln in dst
+      else dst
+    else bytes-new 0
+
+  -- | Server-side RFC 4616 PLAIN parser.
+  plain-parse-response :: Bytes -> Result String PlainCredentials
+  plain-parse-response raw =
+    let n = bytes-len-i64 raw in
+    case find-nul raw 0 n of
+      None -> Err "sasl plain: missing first NUL separator"
+      Some n1 ->
+        case find-nul raw (wrapping-add-i64 n1 1) n of
+          None -> Err "sasl plain: missing second NUL separator"
+          Some n2 ->
+            let p3 = wrapping-add-i64 n2 1 in
+            case find-nul raw p3 n of
+              Some _ -> Err "sasl plain: unexpected extra NUL byte"
+              None ->
+                let az-b = slice-i64 raw 0 n1 in
+                let ac-b = slice-i64 raw (wrapping-add-i64 n1 1) (wrapping-sub-i64 n2 (wrapping-add-i64 n1 1)) in
+                let pw-b = slice-i64 raw p3 (wrapping-sub-i64 n p3) in
+                case (string-from-bytes az-b, string-from-bytes ac-b, string-from-bytes pw-b) of
+                  (Some az, Some ac, Some pw) ->
+                    if eq-i64 (bytes-len-i64 ac-b) 0 then Err "sasl plain: empty authcid"
+                    else
+                      let az-opt = if eq-i64 (bytes-len-i64 az-b) 0 then None else Some az in
+                      Ok (PlainCredentials { authzid = az-opt, authcid = ac, password = pw })
+                  _ -> Err "sasl plain: invalid UTF-8 in credentials"
+
+  -- | Constant-time password equality check.
+  plain-verify-password :: String -> String -> Bool
+  plain-verify-password provided expected =
+    constant-bytes-equal (string-to-bytes provided) (string-to-bytes expected)
+
+  -- ---------------------------------------------------------------------------
+  -- EXTERNAL (RFC 4422 Appendix A)
+  -- ---------------------------------------------------------------------------
+
+  external-mechanism-name :: String
+  external-mechanism-name = "EXTERNAL"
+
+  external-initial-response :: Option String -> Bytes
+  external-initial-response authzid = case authzid of
+    None -> bytes-new 0
+    Some s -> string-to-bytes s
+
+  external-parse-response :: Bytes -> Result String (Option String)
+  external-parse-response raw =
+    if eq-i64 (bytes-len-i64 raw) 0 then Ok None
+    else case string-from-bytes raw of
+      Some s -> Ok (Some s)
+      None -> Err "sasl external: invalid UTF-8 authzid"
+
+  -- ---------------------------------------------------------------------------
+  -- ANONYMOUS (RFC 4505)
+  -- ---------------------------------------------------------------------------
+
+  anonymous-mechanism-name :: String
+  anonymous-mechanism-name = "ANONYMOUS"
+
+  anonymous-initial-response :: String -> Result String Bytes
+  anonymous-initial-response trace =
+    let bs = string-to-bytes trace in
+    if gt-i64 (bytes-len-i64 bs) 255 then Err "sasl anonymous: trace token exceeds 255 bytes"
+    else Ok bs
+
+  anonymous-parse-response :: Bytes -> Result String String
+  anonymous-parse-response raw =
+    if gt-i64 (bytes-len-i64 raw) 255 then Err "sasl anonymous: trace token exceeds 255 bytes"
+    else case string-from-bytes raw of
+      Some s -> Ok s
+      None -> Err "sasl anonymous: invalid UTF-8 trace token"
+
+  -- ---------------------------------------------------------------------------
+  -- CRAM-MD5 (RFC 2195)
+  -- ---------------------------------------------------------------------------
+
+  cram-md5-mechanism-name :: String
+  cram-md5-mechanism-name = "CRAM-MD5"
+
+  hmac-md5-bytes :: Bytes -> Bytes -> Bytes
+  hmac-md5-bytes key msg =
+    let k0 = if bytes-len key > 64 then digest-bytes DigestMd5 key else key in
+    let ipad = bytes-new 64 in
+    let opad = bytes-new 64 in
+    let _ = fill-md5-pads k0 ipad opad 0 in
+    let inner = digest-bytes DigestMd5 (bytes-concat [ipad, msg]) in
+    digest-bytes DigestMd5 (bytes-concat [opad, inner])
+
+  fill-md5-pads :: Bytes -> Bytes -> Bytes -> I64 -> Unit
+  fill-md5-pads k ipad opad i =
+    if 0 <= i && i < 64 then
+      let b = if i < bytes-len-i64 k then bytes-get-u8-at k i else (0 :: U8) in
+      let _ = if i < bytes-len-i64 ipad then bytes-set-u8-at ipad i (bit-xor-u8 b 0x36) else () in
+      let _ = if i < bytes-len-i64 opad then bytes-set-u8-at opad i (bit-xor-u8 b 0x5C) else () in
+      fill-md5-pads k ipad opad (wrapping-add-i64 i 1)
+    else ()
+
+  -- | Compute CRAM-MD5 client response: `"<username> <hex(HMAC-MD5(password, challenge))>"`.
+  cram-md5-response :: String -> String -> Bytes -> Bytes
+  cram-md5-response username password challenge =
+    let mac-hex = hex-encode (hmac-md5-bytes (string-to-bytes password) challenge) in
+    string-to-bytes (string-concat username (string-concat " " mac-hex))
+
+  -- | Constant-time CRAM-MD5 server verification.
+  cram-md5-verify :: String -> String -> Bytes -> Bytes -> Bool
+  cram-md5-verify expected-user expected-pass challenge response =
+    constant-bytes-equal response (cram-md5-response expected-user expected-pass challenge)
