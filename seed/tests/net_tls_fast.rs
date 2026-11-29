@@ -857,3 +857,177 @@ module Main where
     );
     build_and_run_leak_checked("fast-handoff-e2e", &src, 0);
 }
+
+// =========================================================================
+// 9. Multi-tier `CINCH_CPU_FEATURES` bit-exact parity across `auto`,
+//    lower HW tier (`ArmAes,ArmPmull` / `AesNi,Clmul`), and `baseline`
+// =========================================================================
+
+#[test]
+fn multi_tier_cpu_features_bit_exact_parity_zero_sigill() {
+    let src = r#"
+module Main where
+  import Crypto.Tls
+  import Data.Bool
+  import Data.Bytes
+  import Data.List
+  import Data.Machine
+  import Data.Nat
+  import Data.String
+  import Engine.Types
+  import Net.Tls.Fast
+  import Prim.Atomic
+
+  u64-to-nat :: U64 -> Nat
+  u64-to-nat x =
+    let hi = u32-to-nat (wrapping-u64-to-u32 (wrapping-shr-u64 x 32)) in
+    let lo = u32-to-nat (wrapping-u64-to-u32 x) in
+    hi * 4294967296 + lo
+
+  make-pattern :: Nat -> U8 -> Bytes
+  make-pattern n seed =
+    let b = bytes-new n in
+    let _ = fill-pat b 0 n seed in
+    b
+
+  fill-pat :: Bytes -> Nat -> Nat -> U8 -> Unit
+  fill-pat b i n seed =
+    if i >= n then ()
+    else if i < bytes-len b then
+      let v = wrapping-add-u8 (wrapping-mul-u8 (wrapping-i64-to-u8 (nat-to-i64 i)) 37) seed in
+      let _ = bytes-set-u8 b i v in
+      fill-pat b (i + 1) n seed
+    else ()
+
+  fill-dma :: I64 -> U32 -> U32 -> U8 ->{MVar} Unit
+  fill-dma dst i n seed =
+    if ge-u32 i n then ()
+    else
+      let v = wrapping-add-u8 (wrapping-mul-u8 (wrapping-u32-to-u8 i) 37) seed in
+      let _ = raw-store-u8 (wrapping-add-i64 dst (u32-to-i64 i)) v in
+      fill-dma dst (wrapping-add-u32 i 1) n seed
+
+  hash-dma :: I64 -> U32 -> U32 -> U64 ->{MVar} U64
+  hash-dma src i n acc =
+    if ge-u32 i n then acc
+    else
+      let b = u8-to-u64 (raw-load-u8 (wrapping-add-i64 src (u32-to-i64 i))) in
+      let next = wrapping-mul-u64 (bit-xor-u64 acc b) 1099511628211 in
+      hash-dma src (wrapping-add-u32 i 1) n next
+
+  check-dma-pattern :: I64 -> U32 -> U32 -> U8 ->{MVar} Bool
+  check-dma-pattern src i n seed =
+    if ge-u32 i n then True
+    else
+      let got = raw-load-u8 (wrapping-add-i64 src (u32-to-i64 i)) in
+      let exp = wrapping-add-u8 (wrapping-mul-u8 (wrapping-u32-to-u8 i) 37) seed in
+      if eq-u8 got exp then check-dma-pattern src (wrapping-add-u32 i 1) n seed
+      else False
+
+  run-lengths :: TlsAeadKey -> I64 -> U64 -> List U32 -> U64 ->{MVar} U64
+  run-lengths fk buf seq lengths acc = case lengths of
+    Nil -> acc
+    Cons plen rest ->
+      let seed = wrapping-add-u8 (wrapping-u64-to-u8 seq) 19 in
+      let _ = fill-dma (wrapping-add-i64 buf 5) 0 plen seed in
+      let wlen = tls-fast-record-seal-in-place fk seq buf plen 23 in
+      if ne-u32 wlen (wrapping-add-u32 plen 22) then 0
+      else
+        let acc2 = hash-dma buf 0 wlen acc in
+        let opened = tls-fast-record-open-in-place fk seq buf wlen in
+        if not (tls-fast-record-ok opened) || ne-u32 (tls-fast-record-len opened) plen || ne-u8 (tls-fast-record-type opened) 23 then 0
+        else if not (check-dma-pattern (tls-fast-record-addr opened) 0 plen seed) then 0
+        else run-lengths fk buf (wrapping-add-u64 seq 1) rest acc2
+
+  run-suite :: TlsCipherSuite -> Nat -> U8 -> I64 -> U64 ->{IO, MVar} U64
+  run-suite suite klen seed buf acc =
+    let key = make-pattern klen seed in
+    let iv = make-pattern 12 (wrapping-add-u8 seed 99) in
+    let fk = tls-aead-key-new suite key iv in
+    if not (tls-aead-key-is-valid fk) then 0
+    else
+      let h = run-lengths fk buf 0 [0, 1, 15, 16, 17, 63, 64, 128, 255, 256, 257, 512, 1024, 4096, 16384] acc in
+      let _ = tls-aead-key-destroy fk in
+      h
+
+  run-all :: forall r. using (io :: Io r) => Unit ->{IO r, IO, MVar} Int
+  run-all _ =
+    let dma = engine-dma-alloc 32768 4096 in
+    if eq-u64 dma 0 then 99
+    else
+      let buf = wrapping-u64-to-i64 dma in
+      let h0 = (14695981039346656037 :: U64) in
+      let h1 = run-suite TlsAes128GcmSha256 16 13 buf h0 in
+      let h2 = if eq-u64 h1 0 then 0 else run-suite TlsAes256GcmSha384 32 41 buf h1 in
+      let h3 = if eq-u64 h2 0 then 0 else run-suite TlsChacha20Poly1305Sha256 32 73 buf h2 in
+      let _ = engine-dma-free dma 32768 in
+      if eq-u64 h3 0 then 1
+      else
+        let _ = ioWrite (string-to-bytes (string-concat (nat-to-string (u64-to-nat h3)) "\n")) in
+        0
+
+  main :: Unit ->{IO r, IO, MVar} Int
+  main _ = with (io = newIO ()) in run-all ()
+"#;
+    let dir = fresh_dir("multi-tier-parity");
+    std::fs::write(dir.join("Main.cinch"), src).expect("write Main.cinch");
+    let exe = dir.join("tls-fast-multi-tier");
+    let opts = DriverOptions::default();
+    common::drive_with_profile_opts(
+        Mode::Build,
+        StageMode::Refresh,
+        &dir,
+        "Main.cinch",
+        Some(exe.clone()),
+        &TargetProfile::native(),
+        &opts,
+    )
+    .expect("build multi-tier parity binary");
+
+    let mid_tier = if cfg!(target_arch = "aarch64") {
+        "ArmAes,ArmPmull"
+    } else {
+        "AesNi,Clmul"
+    };
+    let tiers: [(&str, Option<&str>); 3] = [
+        ("auto", None),
+        ("mid-hw", Some(mid_tier)),
+        ("baseline", Some("baseline")),
+    ];
+    let mut hashes: Vec<(String, String)> = Vec::new();
+    for (label, env_val) in tiers {
+        let mut cmd = Command::new(&exe);
+        cmd.env("CINCH_RC_DEBUG", "1")
+            .env("CINCH_LEAK_CHECK", "1")
+            .env("CINCH_HEAP_LIMIT", "128M");
+        if let Some(v) = env_val {
+            cmd.env("CINCH_CPU_FEATURES", v);
+        } else {
+            cmd.env_remove("CINCH_CPU_FEATURES");
+        }
+        let out = cmd.output().expect("run multi-tier parity binary");
+        let stdout = String::from_utf8_lossy(&out.stdout).trim().to_string();
+        let stderr = String::from_utf8_lossy(&out.stderr).into_owned();
+        assert_eq!(
+            out.status.code(),
+            Some(0),
+            "tier {label} failed (code {:?}):\nstdout:\n{stdout}\nstderr:\n{stderr}",
+            out.status.code()
+        );
+        assert!(
+            stderr.contains("cinch-leak: live=0 immortal=0 leaked=0"),
+            "tier {label} leaked:\n{stderr}"
+        );
+        assert!(!stdout.is_empty(), "tier {label} emitted empty hash");
+        hashes.push((label.to_string(), stdout));
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+    assert_eq!(
+        hashes[0].1, hashes[1].1,
+        "auto vs mid-hw checksum mismatch: {hashes:?}"
+    );
+    assert_eq!(
+        hashes[0].1, hashes[2].1,
+        "auto vs baseline checksum mismatch: {hashes:?}"
+    );
+}
