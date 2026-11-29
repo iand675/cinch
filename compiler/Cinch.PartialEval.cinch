@@ -416,7 +416,7 @@ module Cinch.PartialEval where
 
   pe-resolve-head-op :: PeTables -> CoreTerm -> Option PeOp
   pe-resolve-head-op tables head = case head of
-    CUse _ _ gname role [] | role == "value" || role == "intrinsic" || role == "foreign" ->
+    CUse _ _ gname role _ | role == "value" || role == "intrinsic" || role == "foreign" || role == "external" ->
       hash-map-lookup gname (tables.global-ops)
     CMethod _ _ _ _ slot _ [CEInstance _ _ dict _ (CEArgumentsEnd _)] ->
       hash-map-lookup (dict <> ":" <> nat-to-string slot) (tables.method-ops)
@@ -640,7 +640,7 @@ module Cinch.PartialEval where
       CString _ _ _ -> True
       CUnit _ _ -> True
       CLocal _ ty _ _ [] -> pe-is-discardable-local-type ty
-      CUse _ _ _ role _ -> role == "constructor" || role == "value" || role == "foreign"
+      CUse _ _ _ role _ -> role == "constructor" || role == "value" || role == "foreign" || role == "external"
       CMethod _ _ _ _ _ _ [CEInstance _ _ _ _ (CEArgumentsEnd _)] -> True
       CLambda _ _ _ _ -> True
       CTuple _ _ fields -> case pe-arg-list fields of
@@ -2815,9 +2815,7 @@ module Cinch.PartialEval where
                 other2 -> rebuilt)
             else
             -- 2. Constant fold & PSSI simplify pure primitive/builtin calls via typed `PeOp`.
-            let op-opt = case uactuals of
-                  [] -> pe-resolve-head-op tables (CUse usp uty uname urole [])
-                  other2 -> None in
+            let op-opt = pe-resolve-head-op tables (CUse usp uty uname urole uactuals) in
             (case op-opt of
               Some parsed -> (case pe-fold-op tables sp ty parsed args of
                 Some folded -> folded
