@@ -693,3 +693,213 @@ module Main where
         ns_per_lookup
     );
 }
+
+#[test]
+fn net_http_router_static_hash_edge_lengths_collisions_and_backtracking() {
+    let src = r#"
+module Main where
+  import Data.Bool
+  import Data.Bytes
+  import Data.Core
+  import Data.Machine
+  import Data.Nat
+  import Data.Result
+  import Data.String
+  import Engine.Types
+  import Net.Http.Router
+  import Prim.Atomic
+
+  add-r :: Result String RouterBuilder -> U8 -> String -> U32 -> Result String RouterBuilder
+  add-r res m pat hid = case res of
+    Err e -> Err e
+    Ok b -> router-add b m pat hid
+
+  span-eq-str :: Bytes -> ParamSpan -> String -> Bool
+  span-eq-str path sp expected =
+    let eb = string-to-bytes expected in
+    let elen = bytes-len-i64 eb in
+    if ne-i64 (u32-to-i64 sp.param-len) elen then False
+    else span-bytes-eq path (u32-to-i64 sp.param-off) eb 0 elen
+
+  span-bytes-eq :: Bytes -> I64 -> Bytes -> I64 -> I64 -> Bool
+  span-bytes-eq a aoff b boff rem =
+    if le-i64 rem 0 then True
+    else if 0 <= aoff && aoff < bytes-len-i64 a && 0 <= boff && boff < bytes-len-i64 b then
+      if eq-u8 (bytes-get-u8-at a aoff) (bytes-get-u8-at b boff) then
+        span-bytes-eq a (wrapping-add-i64 aoff 1) b (wrapping-add-i64 boff 1) (wrapping-sub-i64 rem 1)
+      else False
+    else False
+
+  check-hit :: RouterFrozen -> I64 -> U8 -> String -> U32 -> U8 ->{MVar} Bool
+  check-hit router scratch m path exp-id exp-params =
+    let pb = string-to-bytes path in
+    let res = router-match-bytes router m pb scratch in
+    eq-u8 res.match-kind route-matched
+      && eq-u32 res.match-handler-id exp-id
+      && eq-u8 res.match-param-count exp-params
+      && router-allow-has res.match-allow-mask m
+
+  check-not-found :: RouterFrozen -> I64 -> U8 -> String ->{MVar} Bool
+  check-not-found router scratch m path =
+    let pb = string-to-bytes path in
+    let res = router-match-bytes router m pb scratch in
+    eq-u8 res.match-kind route-not-found && eq-u16 res.match-allow-mask 0
+
+  check-method-na :: RouterFrozen -> I64 -> U8 -> String -> U16 ->{MVar} Bool
+  check-method-na router scratch m path exp-mask =
+    let pb = string-to-bytes path in
+    let res = router-match-bytes router m pb scratch in
+    eq-u8 res.match-kind route-method-not-allowed && eq-u16 res.match-allow-mask exp-mask
+
+  build-edge-router :: Unit -> Result String RouterBuilder
+  build-edge-router _ =
+    let r0 = Ok (router-builder-new ()) in
+    -- Exact static length boundaries: 1, 2, 3, 4, 7, 8, 9, 15, 16, 17, 32, 33, 48, 49, 65
+    let r1 = add-r r0 route-method-get "/" 1 in
+    let r2 = add-r r1 route-method-get "/a" 2 in
+    let r3 = add-r r2 route-method-get "/ab" 3 in
+    let r4 = add-r r3 route-method-get "/abc" 4 in
+    let r5 = add-r r4 route-method-get "/abcdef" 7 in
+    let r6 = add-r r5 route-method-get "/abcdefg" 8 in
+    let r7 = add-r r6 route-method-get "/abcdefgh" 9 in
+    let r8 = add-r r7 route-method-get "/0123456789abcd" 15 in
+    let r9 = add-r r8 route-method-get "/0123456789abcde" 16 in
+    let r10 = add-r r9 route-method-get "/0123456789abcdef" 17 in
+    let r11 = add-r r10 route-method-get "/0123456789abcdef0123456789abcde" 32 in
+    let r12 = add-r r11 route-method-get "/0123456789abcdef0123456789abcdef" 33 in
+    let r13 = add-r r12 route-method-get "/0123456789abcdef0123456789abcdef0123456789abcde" 48 in
+    let r14 = add-r r13 route-method-get "/0123456789abcdef0123456789abcdef0123456789abcdef" 49 in
+    let r15 = add-r r14 route-method-get "/0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef" 65 in
+    -- Mixed static (GET/POST) + dynamic (DELETE/PATCH) on same path for 405 Allow union
+    let r16 = add-r r15 route-method-post "/0123456789abcd" 115 in
+    let r17 = add-r r16 route-method-delete "/:seg" 116 in
+    let r18 = add-r r17 route-method-patch "/*all" 117 in
+    -- Short dynamic path (< 8B), >16B param segment, >16B static prefix inside dynamic trie
+    let r19 = add-r r18 route-method-get "/x/:id" 201 in
+    let r20 = add-r r19 route-method-get "/items/:slug/info" 202 in
+    let r21 = add-r r20 route-method-get "/very-long-static-prefix-exceeding-sixteen/:val" 203 in
+    -- Static + :param + *wildcard backtracking on same prefix
+    let r22 = add-r r21 route-method-get "/mix/alpha/beta" 210 in
+    let r23 = add-r r22 route-method-get "/mix/:p/gamma" 211 in
+    let r24 = add-r r23 route-method-get "/mix/*rest" 212 in
+    -- Wide fanout (> 16 distinct first bytes) under `/w/` dynamic subtree
+    let w0 = add-r r24 route-method-get "/w/a/:v" 300 in
+    let w1 = add-r w0 route-method-get "/w/b/:v" 301 in
+    let w2 = add-r w1 route-method-get "/w/c/:v" 302 in
+    let w3 = add-r w2 route-method-get "/w/d/:v" 303 in
+    let w4 = add-r w3 route-method-get "/w/e/:v" 304 in
+    let w5 = add-r w4 route-method-get "/w/f/:v" 305 in
+    let w6 = add-r w5 route-method-get "/w/g/:v" 306 in
+    let w7 = add-r w6 route-method-get "/w/h/:v" 307 in
+    let w8 = add-r w7 route-method-get "/w/i/:v" 308 in
+    let w9 = add-r w8 route-method-get "/w/j/:v" 309 in
+    let w10 = add-r w9 route-method-get "/w/k/:v" 310 in
+    let w11 = add-r w10 route-method-get "/w/l/:v" 311 in
+    let w12 = add-r w11 route-method-get "/w/m/:v" 312 in
+    let w13 = add-r w12 route-method-get "/w/n/:v" 313 in
+    let w14 = add-r w13 route-method-get "/w/o/:v" 314 in
+    let w15 = add-r w14 route-method-get "/w/p/:v" 315 in
+    let w16 = add-r w15 route-method-get "/w/q/:v" 316 in
+    let w17 = add-r w16 route-method-get "/w/r/:v" 317 in
+    add-r w17 route-method-get "/w/s/:v" 318
+
+  run-checks :: RouterFrozen -> I64 ->{MVar} Int
+  run-checks router scratch =
+    if not (check-hit router scratch route-method-get "/" 1 0) then 10
+    else if not (check-hit router scratch route-method-get "/?q=1" 1 0) then 11
+    else if not (check-hit router scratch route-method-get "/a" 2 0) then 12
+    else if not (check-hit router scratch route-method-get "/ab?x=2" 3 0) then 13
+    else if not (check-hit router scratch route-method-get "/abc" 4 0) then 14
+    else if not (check-hit router scratch route-method-get "/abcdef" 7 0) then 15
+    else if not (check-hit router scratch route-method-get "/abcdefg" 8 0) then 16
+    else if not (check-hit router scratch route-method-get "/abcdefg?foo=bar" 8 0) then 17
+    else if not (check-hit router scratch route-method-get "/abcdefgh" 9 0) then 18
+    else if not (check-hit router scratch route-method-get "/0123456789abcd" 15 0) then 19
+    else if not (check-hit router scratch route-method-get "/0123456789abcde" 16 0) then 20
+    else if not (check-hit router scratch route-method-get "/0123456789abcde?z=9" 16 0) then 21
+    else if not (check-hit router scratch route-method-get "/0123456789abcdef" 17 0) then 22
+    else if not (check-hit router scratch route-method-get "/0123456789abcdef0123456789abcde" 32 0) then 23
+    else if not (check-hit router scratch route-method-get "/0123456789abcdef0123456789abcdef" 33 0) then 24
+    else if not (check-hit router scratch route-method-get "/0123456789abcdef0123456789abcdef0123456789abcde" 48 0) then 25
+    else if not (check-hit router scratch route-method-get "/0123456789abcdef0123456789abcdef0123456789abcdef" 49 0) then 26
+    else if not (check-hit router scratch route-method-get "/0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef" 65 0) then 27
+    else if not (check-hit router scratch route-method-get "/0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef?tail=1" 65 0) then 28
+    else if not (check-not-found router scratch route-method-get "?only-query") then 29
+    else
+      -- 405 Allow union across static GET(1) + static POST(4) + dynamic DELETE(16) + wildcard PATCH(32) = 53
+      let exp-mask = bit-or-u16 (bit-or-u16 (router-method-bit route-method-get) (router-method-bit route-method-post)) (bit-or-u16 (router-method-bit route-method-delete) (router-method-bit route-method-patch)) in
+      if not (check-method-na router scratch route-method-put "/0123456789abcd" exp-mask) then 30
+      else if not (check-hit router scratch route-method-get "/x/1" 201 1) then 31
+      else
+        -- >24B param segment + >16B static prefix inside dynamic trie
+        let longp = string-to-bytes "/items/abcdefghijklmnopqrstuvwxyz012345/info" in
+        let lres = router-match-bytes router route-method-get longp scratch in
+        if not (eq-u8 lres.match-kind route-matched && eq-u32 lres.match-handler-id 202 && eq-u8 lres.match-param-count 1 && span-eq-str longp (router-param-get scratch 0) "abcdefghijklmnopqrstuvwxyz012345") then 32
+        else
+          let p16 = string-to-bytes "/very-long-static-prefix-exceeding-sixteen/val99?k=v" in
+          let p16r = router-match-bytes router route-method-get p16 scratch in
+          if not (eq-u8 p16r.match-kind route-matched && eq-u32 p16r.match-handler-id 203 && eq-u8 p16r.match-param-count 1 && span-eq-str p16 (router-param-get scratch 0) "val99") then 33
+          else
+            -- Priority & backtracking: static > :param > *wildcard
+            if not (check-hit router scratch route-method-get "/mix/alpha/beta" 210 0) then 34
+            else
+              let bt1 = string-to-bytes "/mix/alpha/gamma" in
+              let bt1r = router-match-bytes router route-method-get bt1 scratch in
+              if not (eq-u8 bt1r.match-kind route-matched && eq-u32 bt1r.match-handler-id 211 && span-eq-str bt1 (router-param-get scratch 0) "alpha") then 35
+              else
+                let bt2 = string-to-bytes "/mix/alpha/other" in
+                let bt2r = router-match-bytes router route-method-get bt2 scratch in
+                if not (eq-u8 bt2r.match-kind route-matched && eq-u32 bt2r.match-handler-id 212 && span-eq-str bt2 (router-param-get scratch 0) "alpha/other") then 36
+                else if not (check-method-na router scratch route-method-get "/items//info" (router-method-bit route-method-patch)) then 37
+                else if not (check-hit router scratch route-method-get "/w/a/1" 300 1) then 38
+                else if not (check-hit router scratch route-method-get "/w/j/2" 309 1) then 39
+                else if not (check-hit router scratch route-method-get "/w/s/3" 318 1) then 40
+                else 0
+
+  -- Also verify static-only (zero dynamic nodes) and dynamic-only (zero static routes) routers.
+  test-pure-modes :: I64 ->{IO, MVar} Int
+  test-pure-modes scratch =
+    case add-r (Ok (router-builder-new ())) route-method-get "/only-static" 77 of
+      Err _ -> 50
+      Ok sb -> case router-freeze sb of
+        Err _ -> 51
+        Ok sr ->
+          let ok1 = check-hit sr scratch route-method-get "/only-static" 77 0 in
+          let ok2 = check-method-na sr scratch route-method-post "/only-static" (router-method-bit route-method-get) in
+          let ok3 = check-not-found sr scratch route-method-get "/missing" in
+          let _ = router-destroy sr in
+          if not (ok1 && ok2 && ok3) then 52
+          else
+            case add-r (Ok (router-builder-new ())) route-method-get "/only/:dyn" 88 of
+              Err _ -> 53
+              Ok db -> case router-freeze db of
+                Err _ -> 54
+                Ok dr ->
+                  let ok4 = check-hit dr scratch route-method-get "/only/hello" 88 1 in
+                  let ok5 = check-method-na dr scratch route-method-delete "/only/hello" (router-method-bit route-method-get) in
+                  let ok6 = check-not-found dr scratch route-method-get "/other" in
+                  let _ = router-destroy dr in
+                  if ok4 && ok5 && ok6 then 0 else 55
+
+  main :: Unit ->{IO, MVar} Int
+  main _ =
+    case build-edge-router () of
+      Err _ -> 1
+      Ok b -> case router-freeze b of
+        Err _ -> 2
+        Ok router ->
+          let dma = engine-dma-alloc 4096 4096 in
+          if eq-u64 dma 0 then
+            let _ = router-destroy router in
+            3
+          else
+            let scratch = wrapping-u64-to-i64 dma in
+            let rc1 = run-checks router scratch in
+            let rc2 = if rc1 == 0 then test-pure-modes scratch else rc1 in
+            let _ = engine-dma-free dma 4096 in
+            let _ = router-destroy router in
+            rc2
+"#;
+
+    run_leak_checked("net-http-router-edge-suite", src, 0);
+}
