@@ -3232,7 +3232,7 @@ impl<'a> Parser<'a> {
     fn is_builtin_tactic_name(name: &str) -> bool {
         matches!(
             name,
-            "assumption" | "linear" | "refl" | "decide" | "omega" | "simp" | "grind"
+            "assumption" | "linear" | "refl" | "decide" | "omega" | "simp" | "grind" | "bv_decide"
         )
     }
 

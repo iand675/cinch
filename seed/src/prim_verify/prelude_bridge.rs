@@ -6,10 +6,12 @@
 //! and compiler-checked `prim ... spec <fn> where ... justify verify` declarations
 //! are verified directly against the shared `SemGraph`.
 
-use super::sem::{FpFmt, FpPred, NodeId, Obligation, ObligationKind, SemGraph, SemParam, SemProgram, SemTy};
+use super::sem::{FpFmt, FpPred, NodeId, Obligation, ObligationKind, SemGraph, SemOp, SemParam, SemProgram, SemTy};
 use super::{IrSemantics, SemError};
 use crate::ast::{Assoc, Decl, Equation, LocalDecl, Pat, PrimBody, PrimDecl, Term, Type};
+use crate::core::LocalId;
 use crate::parser::FixityTable;
+use crate::types::{ITerm, IdxCmp, IdxOp, PTerm, PredFn};
 use std::collections::HashMap;
 use std::path::Path;
 
@@ -989,10 +991,319 @@ fn render_type_pred(ty: &Type) -> String {
 // Source-Level `spec <expr>` Lowering into `SemGraph`
 // =========================================================================
 
-#[derive(Clone, Copy, Debug)]
-struct SpecVal {
-    node: NodeId,
-    signed: bool,
+/// Shape of a bit-vector/Bool/POD-record value modeled by `bv_decide` and `rewrite ... justify verify`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum SpecTypeShape {
+    Scalar(SemTy, bool),
+    Record(String),
+    Unit,
+}
+
+/// Field layout of a POD `record` type whose fields can be symbolically modeled.
+#[derive(Clone, Debug)]
+pub struct SpecRecordDef {
+    pub ctor: String,
+    pub fields: Vec<(String, SpecTypeShape)>,
+}
+
+#[derive(Clone, Debug)]
+enum SpecVal {
+    Scalar { node: NodeId, signed: bool },
+    Record { ctor: String, fields: Vec<(String, SpecVal)> },
+    Unit,
+}
+
+impl SpecVal {
+    fn scalar(node: NodeId, signed: bool) -> Self {
+        Self::Scalar { node, signed }
+    }
+
+    fn as_scalar(&self) -> Result<(NodeId, bool), String> {
+        match self {
+            SpecVal::Scalar { node, signed } => Ok((*node, *signed)),
+            SpecVal::Record { ctor, .. } => Err(format!("expected scalar value, got record `{ctor}`")),
+            SpecVal::Unit => Err("expected scalar value, got `()`".to_string()),
+        }
+    }
+}
+
+/// Symbolic byte-addressed memory for constant-offset DMA `raw-load-*` / `raw-store-*`
+/// store-to-load forwarding inside bit-vector verification.
+#[derive(Clone, Debug, Default)]
+struct SpecMem {
+    bytes: HashMap<(NodeId, i64), NodeId>,
+    next_param: usize,
+    extra_params: Vec<SemParam>,
+}
+
+impl SpecMem {
+    fn new(next_param: usize) -> Self {
+        Self {
+            bytes: HashMap::new(),
+            next_param,
+            extra_params: Vec::new(),
+        }
+    }
+
+    fn split_base_offset(g: &SemGraph, id: NodeId) -> (NodeId, i64) {
+        match g.op(id) {
+            SemOp::BvAdd(a, b) => {
+                if let SemOp::BvConst { bits, .. } = g.op(*b) {
+                    let (base, off) = Self::split_base_offset(g, *a);
+                    return (base, off.wrapping_add(*bits as i64));
+                }
+                if let SemOp::BvConst { bits, .. } = g.op(*a) {
+                    let (base, off) = Self::split_base_offset(g, *b);
+                    return (base, off.wrapping_add(*bits as i64));
+                }
+                (id, 0)
+            }
+            SemOp::BvSub(a, b) => {
+                if let SemOp::BvConst { bits, .. } = g.op(*b) {
+                    let (base, off) = Self::split_base_offset(g, *a);
+                    return (base, off.wrapping_sub(*bits as i64));
+                }
+                (id, 0)
+            }
+            _ => (id, 0),
+        }
+    }
+
+    fn load_byte(&mut self, g: &mut SemGraph, base: NodeId, off: i64) -> NodeId {
+        if let Some(&b) = self.bytes.get(&(base, off)) {
+            return b;
+        }
+        let idx = self.next_param;
+        self.next_param += 1;
+        let name = format!("mem_b{}_{}", base.0, off);
+        let node = g.param(idx, name.clone(), SemTy::Bv(8));
+        self.extra_params.push(SemParam {
+            index: idx,
+            name,
+            ty: SemTy::Bv(8),
+            signed: false,
+        });
+        self.bytes.insert((base, off), node);
+        node
+    }
+
+    fn store_le(&mut self, g: &mut SemGraph, addr: NodeId, val: NodeId, nbytes: usize) {
+        let (base, off) = Self::split_base_offset(g, addr);
+        for i in 0..nbytes {
+            let lo = (i * 8) as u16;
+            let hi = lo + 7;
+            let byte = if nbytes == 1 { val } else { g.bv_extract(val, hi, lo) };
+            self.bytes.insert((base, off.wrapping_add(i as i64)), byte);
+        }
+    }
+
+    fn load_le(&mut self, g: &mut SemGraph, addr: NodeId, nbytes: usize) -> NodeId {
+        let (base, off) = Self::split_base_offset(g, addr);
+        let mut acc = self.load_byte(g, base, off);
+        for i in 1..nbytes {
+            let b = self.load_byte(g, base, off.wrapping_add(i as i64));
+            acc = g.bv_concat(b, acc);
+        }
+        acc
+    }
+
+    fn merge_branches(&mut self, g: &mut SemGraph, cond: NodeId, mut then_mem: SpecMem, mut else_mem: SpecMem) {
+        let mut keys: Vec<(NodeId, i64)> = Vec::new();
+        for &k in then_mem.bytes.keys() {
+            if !keys.contains(&k) {
+                keys.push(k);
+            }
+        }
+        for &k in else_mem.bytes.keys() {
+            if !keys.contains(&k) {
+                keys.push(k);
+            }
+        }
+        self.next_param = then_mem.next_param.max(else_mem.next_param);
+        for p in then_mem.extra_params.drain(..) {
+            if !self.extra_params.iter().any(|x| x.index == p.index) {
+                self.extra_params.push(p);
+            }
+        }
+        for p in else_mem.extra_params.drain(..) {
+            if !self.extra_params.iter().any(|x| x.index == p.index) {
+                self.extra_params.push(p);
+            }
+        }
+        let mut merged = HashMap::with_capacity(keys.len());
+        for (base, off) in keys {
+            let bt = then_mem.bytes.get(&(base, off)).copied().unwrap_or_else(|| self.load_byte(g, base, off));
+            let be = else_mem.bytes.get(&(base, off)).copied().unwrap_or_else(|| self.load_byte(g, base, off));
+            merged.insert((base, off), g.ite(cond, bt, be));
+        }
+        self.bytes = merged;
+    }
+}
+
+struct SpecCtx<'a> {
+    word_bits: u16,
+    fn_defs: &'a HashMap<String, SpecFnDef<'a>>,
+    record_defs: &'a HashMap<String, SpecRecordDef>,
+    field_to_record: HashMap<String, String>,
+    mem: SpecMem,
+}
+
+impl<'a> SpecCtx<'a> {
+    fn new(
+        word_bits: u16,
+        fn_defs: &'a HashMap<String, SpecFnDef<'a>>,
+        record_defs: &'a HashMap<String, SpecRecordDef>,
+        next_param: usize,
+    ) -> Self {
+        let mut field_to_record = HashMap::new();
+        for (rname, rdef) in record_defs {
+            for (fname, _) in &rdef.fields {
+                field_to_record.insert(fname.clone(), rname.clone());
+            }
+        }
+        Self {
+            word_bits,
+            fn_defs,
+            record_defs,
+            field_to_record,
+            mem: SpecMem::new(next_param),
+        }
+    }
+
+    fn lookup_record(&self, name: &str) -> Option<&'a SpecRecordDef> {
+        let short = name.rsplit('.').next().unwrap_or(name);
+        self.record_defs.get(name).or_else(|| self.record_defs.get(short))
+    }
+
+    fn lookup_fn(&self, name: &str) -> Option<&'a SpecFnDef<'a>> {
+        let short = name.rsplit('.').next().unwrap_or(name);
+        self.fn_defs.get(name).or_else(|| self.fn_defs.get(short))
+    }
+}
+
+fn alloc_shape_param(
+    g: &mut SemGraph,
+    prefix: &str,
+    shape: &SpecTypeShape,
+    record_defs: &HashMap<String, SpecRecordDef>,
+    sem_params: &mut Vec<SemParam>,
+    depth: u32,
+) -> Result<SpecVal, String> {
+    match shape {
+        SpecTypeShape::Scalar(ty, signed) => {
+            let idx = sem_params.len();
+            let node = g.param(idx, prefix.to_string(), *ty);
+            sem_params.push(SemParam {
+                index: idx,
+                name: prefix.to_string(),
+                ty: *ty,
+                signed: *signed,
+            });
+            Ok(SpecVal::Scalar { node, signed: *signed })
+        }
+        SpecTypeShape::Unit => Ok(SpecVal::Unit),
+        SpecTypeShape::Record(rname) => {
+            if depth == 0 {
+                return Err(format!("recursive record `{rname}` cannot be bit-blasted"));
+            }
+            let short = rname.rsplit('.').next().unwrap_or(rname);
+            let rdef = record_defs
+                .get(rname)
+                .or_else(|| record_defs.get(short))
+                .ok_or_else(|| format!("unknown record `{rname}` in bit-vector parameter allocation"))?;
+            let mut fields = Vec::with_capacity(rdef.fields.len());
+            for (fname, fshape) in &rdef.fields {
+                let fval = alloc_shape_param(
+                    g,
+                    &format!("{prefix}.{fname}"),
+                    fshape,
+                    record_defs,
+                    sem_params,
+                    depth - 1,
+                )?;
+                fields.push((fname.clone(), fval));
+            }
+            Ok(SpecVal::Record {
+                ctor: rdef.ctor.clone(),
+                fields,
+            })
+        }
+    }
+}
+
+fn spec_val_eq(g: &mut SemGraph, a: &SpecVal, b: &SpecVal) -> Result<NodeId, String> {
+    match (a, b) {
+        (SpecVal::Unit, SpecVal::Unit) => Ok(g.bool_const(true)),
+        (SpecVal::Scalar { node: na, .. }, SpecVal::Scalar { node: nb, .. }) => {
+            match (g.ty(*na), g.ty(*nb)) {
+                (SemTy::Bool, SemTy::Bool) => Ok(g.iff(*na, *nb)),
+                (SemTy::Bv(w1), SemTy::Bv(w2)) if w1 == w2 => Ok(g.bv_eq(*na, *nb)),
+                (t1, t2) => Err(format!("mismatched semantic types in equality: {t1} vs {t2}")),
+            }
+        }
+        (
+            SpecVal::Record { ctor: ca, fields: fa },
+            SpecVal::Record { ctor: cb, fields: fb },
+        ) => {
+            if ca != cb || fa.len() != fb.len() {
+                return Err(format!("mismatched record types in equality: `{ca}` vs `{cb}`"));
+            }
+            let mut acc = g.bool_const(true);
+            for ((na, va), (nb, vb)) in fa.iter().zip(fb.iter()) {
+                if na != nb {
+                    return Err(format!("mismatched record field `{na}` vs `{nb}`"));
+                }
+                let eq = spec_val_eq(g, va, vb)?;
+                acc = g.and(acc, eq);
+            }
+            Ok(acc)
+        }
+        _ => Err("cannot compare scalar and record values for equality".to_string()),
+    }
+}
+
+fn spec_val_ite(g: &mut SemGraph, cond: NodeId, th: &SpecVal, el: &SpecVal) -> Result<SpecVal, String> {
+    match (th, el) {
+        (SpecVal::Unit, SpecVal::Unit) => Ok(SpecVal::Unit),
+        (SpecVal::Scalar { node: nt, signed: st }, SpecVal::Scalar { node: ne, .. }) => {
+            if g.ty(*nt) != g.ty(*ne) {
+                return Err(format!(
+                    "mismatched branch semantic types in `if`: {} vs {}",
+                    g.ty(*nt),
+                    g.ty(*ne)
+                ));
+            }
+            Ok(SpecVal::Scalar {
+                node: g.ite(cond, *nt, *ne),
+                signed: *st,
+            })
+        }
+        (
+            SpecVal::Record { ctor: ct, fields: ft },
+            SpecVal::Record { ctor: ce, fields: fe },
+        ) => {
+            if ct != ce || ft.len() != fe.len() {
+                return Err(format!("mismatched record branch types in `if`: `{ct}` vs `{ce}`"));
+            }
+            let mut out = Vec::with_capacity(ft.len());
+            for ((nt, vt), (_, ve)) in ft.iter().zip(fe.iter()) {
+                out.push((nt.clone(), spec_val_ite(g, cond, vt, ve)?));
+            }
+            Ok(SpecVal::Record {
+                ctor: ct.clone(),
+                fields: out,
+            })
+        }
+        _ => Err("mismatched scalar/record branch shapes in `if`".to_string()),
+    }
+}
+
+fn spec_val_shape_hint(g: &SemGraph, v: &SpecVal) -> Option<SpecTypeShape> {
+    match v {
+        SpecVal::Scalar { node, signed } => Some(SpecTypeShape::Scalar(g.ty(*node), *signed)),
+        SpecVal::Record { ctor, .. } => Some(SpecTypeShape::Record(ctor.clone())),
+        SpecVal::Unit => Some(SpecTypeShape::Unit),
+    }
 }
 
 /// Build a `RewriteEquiv` obligation proving `lhs == rhs` for a `rewrite ... justify verify` rule.
@@ -1009,11 +1320,11 @@ pub fn build_rewrite_obligation(
 
 /// Optional pure module function definitions `(params, param_hints, body)` that
 /// `lower_spec_term_ctx` can unfold with bounded fuel when verifying
-/// `rewrite ... justify verify` laws directly against real module implementations.
+/// `rewrite ... justify verify` and `by bv_decide` proofs directly against real module implementations.
 pub struct SpecFnDef<'a> {
     pub params: Vec<String>,
-    pub param_hints: Vec<Option<(SemTy, bool)>>,
-    pub ret_hint: Option<(SemTy, bool)>,
+    pub param_hints: Vec<Option<SpecTypeShape>>,
+    pub ret_hint: Option<SpecTypeShape>,
     pub body: &'a Term,
 }
 
@@ -1053,30 +1364,55 @@ pub fn build_rewrite_obligation_with_defs(
     fn_defs: &HashMap<String, SpecFnDef<'_>>,
     word_bits: u16,
 ) -> Result<Obligation, String> {
+    let empty_recs: HashMap<String, SpecRecordDef> = HashMap::new();
+    let shape_binders: Vec<(String, SpecTypeShape)> = binders
+        .iter()
+        .map(|(n, ty, s)| (n.clone(), SpecTypeShape::Scalar(*ty, *s)))
+        .collect();
+    build_rewrite_obligation_with_defs_and_records(
+        module,
+        rule_name,
+        &shape_binders,
+        &SpecTypeShape::Scalar(ret_ty.0, ret_ty.1),
+        match_tm,
+        replace_tm,
+        fn_defs,
+        &empty_recs,
+        word_bits,
+    )
+}
+
+/// Build a `RewriteEquiv` obligation supporting scalar, POD record, bounded-loop,
+/// SIMD lane, and symbolic byte-level DMA unfolding.
+#[allow(clippy::too_many_arguments)]
+pub fn build_rewrite_obligation_with_defs_and_records(
+    module: &str,
+    rule_name: &str,
+    binders: &[(String, SpecTypeShape)],
+    ret_shape: &SpecTypeShape,
+    match_tm: &Term,
+    replace_tm: &Term,
+    fn_defs: &HashMap<String, SpecFnDef<'_>>,
+    record_defs: &HashMap<String, SpecRecordDef>,
+    word_bits: u16,
+) -> Result<Obligation, String> {
     let mut g = SemGraph::new();
     let mut env: HashMap<String, SpecVal> = HashMap::new();
-    let mut sem_params = Vec::with_capacity(binders.len());
-    for (idx, (name, ty, signed)) in binders.iter().enumerate() {
-        let node = g.param(idx, name.clone(), *ty);
-        sem_params.push(SemParam {
-            index: idx,
-            name: name.clone(),
-            ty: *ty,
-            signed: *signed,
-        });
-        env.insert(name.clone(), SpecVal { node, signed: *signed });
+    let mut sem_params = Vec::new();
+    for (name, shape) in binders {
+        let v = alloc_shape_param(&mut g, name, shape, record_defs, &mut sem_params, 8)?;
+        env.insert(name.clone(), v);
     }
-    let lhs = lower_spec_term_ctx(&mut g, match_tm, &env, Some(ret_ty), word_bits, fn_defs, 24)?;
-    let rhs = lower_spec_term_ctx(&mut g, replace_tm, &env, Some(ret_ty), word_bits, fn_defs, 24)?;
-    let goal = match (g.ty(lhs.node), g.ty(rhs.node)) {
-        (SemTy::Bool, SemTy::Bool) => g.iff(lhs.node, rhs.node),
-        (SemTy::Bv(w1), SemTy::Bv(w2)) if w1 == w2 => g.bv_eq(lhs.node, rhs.node),
-        (t1, t2) => {
-            return Err(format!(
-                "rewrite `{module}.{rule_name}` LHS ({t1}) and RHS ({t2}) have mismatched semantic types"
-            ))
-        }
-    };
+    let mut ctx = SpecCtx::new(word_bits, fn_defs, record_defs, sem_params.len());
+    let lhs = lower_spec_term_ctx(&mut g, match_tm, &env, Some(ret_shape), &mut ctx, 64)?;
+    // Reset memory to fresh symbolic initial state for RHS if LHS wrote memory?
+    // Wait: both LHS and RHS are pure terms or share initial memory; reset only writes while preserving
+    // any initial unread symbolic bytes allocated on reads so LHS and RHS observe the same initial memory.
+    let rhs = lower_spec_term_ctx(&mut g, replace_tm, &env, Some(ret_shape), &mut ctx, 64)?;
+    let goal = spec_val_eq(&mut g, &lhs, &rhs).map_err(|e| {
+        format!("rewrite `{module}.{rule_name}`: {e}")
+    })?;
+    sem_params.extend(ctx.mem.extra_params);
     Ok(Obligation::new(
         format!("{module}.rewrite.{rule_name}::equiv"),
         "cinch-rewrite-sem@1",
@@ -1087,6 +1423,283 @@ pub fn build_rewrite_obligation_with_defs(
         g,
         goal,
     ))
+}
+
+/// Build a bit-vector LRAT `Obligation` for `by bv_decide` directly from a checked
+/// Cinch `PTerm` goal and in-scope hypotheses, unfolding real pure/POD/loop/SIMD functions.
+/// Returns `(obligation, used_hypothesis_indices)`.
+#[allow(clippy::too_many_arguments)]
+pub fn build_prop_bv_obligation(
+    module: &str,
+    locals: &[(LocalId, String, SpecTypeShape)],
+    hypotheses: &[(usize, &PTerm)],
+    goal_prop: &PTerm,
+    fn_defs: &HashMap<String, SpecFnDef<'_>>,
+    record_defs: &HashMap<String, SpecRecordDef>,
+    word_bits: u16,
+) -> Result<(Obligation, Vec<usize>), String> {
+    let mut g = SemGraph::new();
+    let mut local_env: HashMap<LocalId, SpecVal> = HashMap::new();
+    let mut name_env: HashMap<String, SpecVal> = HashMap::new();
+    let mut sem_params = Vec::new();
+    for (lid, name, shape) in locals {
+        if let Ok(v) = alloc_shape_param(&mut g, name, shape, record_defs, &mut sem_params, 8) {
+            local_env.insert(*lid, v.clone());
+            name_env.insert(name.clone(), v);
+        }
+    }
+    let mut ctx = SpecCtx::new(word_bits, fn_defs, record_defs, sem_params.len());
+    let mut precond = g.bool_const(true);
+    let mut used = Vec::new();
+    for &(ev_idx, hyp) in hypotheses {
+        if let Ok(hnode) = lower_pterm_bv(&mut g, hyp, &local_env, &name_env, &mut ctx, 64) {
+            precond = g.and(precond, hnode);
+            used.push(ev_idx);
+        }
+    }
+    let goal_node = lower_pterm_bv(&mut g, goal_prop, &local_env, &name_env, &mut ctx, 64)?;
+    let full_goal = g.implies(precond, goal_node);
+    sem_params.extend(ctx.mem.extra_params);
+    let ob = Obligation::new(
+        format!("{module}.bv_decide::goal"),
+        "cinch-bv-decide@1",
+        ObligationKind::RewriteEquiv {
+            rule_name: format!("{module}.bv_decide"),
+        },
+        sem_params,
+        g,
+        full_goal,
+    );
+    Ok((ob, used))
+}
+
+fn lower_pterm_bv(
+    g: &mut SemGraph,
+    p: &PTerm,
+    local_env: &HashMap<LocalId, SpecVal>,
+    name_env: &HashMap<String, SpecVal>,
+    ctx: &mut SpecCtx<'_>,
+    fuel: u32,
+) -> Result<NodeId, String> {
+    match p {
+        PTerm::Lit(b) => Ok(g.bool_const(*b)),
+        PTerm::Not(inner) => {
+            let v = lower_pterm_bv(g, inner, local_env, name_env, ctx, fuel)?;
+            Ok(g.not(v))
+        }
+        PTerm::And(a, b) => {
+            let va = lower_pterm_bv(g, a, local_env, name_env, ctx, fuel)?;
+            let vb = lower_pterm_bv(g, b, local_env, name_env, ctx, fuel)?;
+            Ok(g.and(va, vb))
+        }
+        PTerm::Or(a, b) => {
+            let va = lower_pterm_bv(g, a, local_env, name_env, ctx, fuel)?;
+            let vb = lower_pterm_bv(g, b, local_env, name_env, ctx, fuel)?;
+            Ok(g.or(va, vb))
+        }
+        PTerm::Eq(a, b) => {
+            let (va, vb) = lower_iterm_pair_bv(g, a, b, local_env, name_env, ctx, fuel)?;
+            spec_val_eq(g, &va, &vb)
+        }
+        PTerm::Cmp(op, a, b) => {
+            let (va, vb) = lower_iterm_pair_bv(g, a, b, local_env, name_env, ctx, fuel)?;
+            match op {
+                IdxCmp::Eq => spec_val_eq(g, &va, &vb),
+                IdxCmp::Ne => {
+                    let eq = spec_val_eq(g, &va, &vb)?;
+                    Ok(g.not(eq))
+                }
+                IdxCmp::Lt | IdxCmp::Le | IdxCmp::Gt | IdxCmp::Ge => {
+                    let (na, sa) = va.as_scalar()?;
+                    let (nb, _) = vb.as_scalar()?;
+                    Ok(match op {
+                        IdxCmp::Lt => if sa { g.bv_slt(na, nb) } else { g.bv_ult(na, nb) },
+                        IdxCmp::Le => if sa { g.bv_sle(na, nb) } else { g.bv_ule(na, nb) },
+                        IdxCmp::Gt => if sa { g.bv_slt(nb, na) } else { g.bv_ult(nb, na) },
+                        IdxCmp::Ge => if sa { g.bv_sle(nb, na) } else { g.bv_ule(nb, na) },
+                        _ => unreachable!(),
+                    })
+                }
+            }
+        }
+        PTerm::Pred(PredFn::NonZero, a) => {
+            let va = lower_iterm_bv(g, a, local_env, name_env, None, ctx, fuel)?;
+            let (na, _) = va.as_scalar()?;
+            let w = g.bv_width(na);
+            let z = g.bv_const(w, 0);
+            let eqz = g.bv_eq(na, z);
+            Ok(g.not(eqz))
+        }
+        other => Err(format!("unsupported proposition form in `bv_decide`: {other:?}")),
+    }
+}
+
+fn lower_iterm_pair_bv(
+    g: &mut SemGraph,
+    a: &ITerm,
+    b: &ITerm,
+    local_env: &HashMap<LocalId, SpecVal>,
+    name_env: &HashMap<String, SpecVal>,
+    ctx: &mut SpecCtx<'_>,
+    fuel: u32,
+) -> Result<(SpecVal, SpecVal), String> {
+    // If LHS is a bare number literal and RHS carries a concrete bit-width, lower RHS first
+    // so the literal inherits RHS's width/signedness hint (e.g. `Eq 0 (bit-and-u32 x 31)`).
+    if matches!(a, ITerm::Num(_)) && !matches!(b, ITerm::Num(_)) {
+        let vb = lower_iterm_bv(g, b, local_env, name_env, None, ctx, fuel)?;
+        let hint = spec_val_shape_hint(g, &vb);
+        let va = lower_iterm_bv(g, a, local_env, name_env, hint.as_ref(), ctx, fuel)?;
+        Ok((va, vb))
+    } else {
+        let va = lower_iterm_bv(g, a, local_env, name_env, None, ctx, fuel)?;
+        let hint = spec_val_shape_hint(g, &va);
+        let vb = lower_iterm_bv(g, b, local_env, name_env, hint.as_ref(), ctx, fuel)?;
+        Ok((va, vb))
+    }
+}
+
+fn lower_iterm_bv(
+    g: &mut SemGraph,
+    it: &ITerm,
+    local_env: &HashMap<LocalId, SpecVal>,
+    name_env: &HashMap<String, SpecVal>,
+    hint: Option<&SpecTypeShape>,
+    ctx: &mut SpecCtx<'_>,
+    fuel: u32,
+) -> Result<SpecVal, String> {
+    match it {
+        ITerm::LocalValue(lid) => local_env
+            .get(lid)
+            .cloned()
+            .ok_or_else(|| format!("local value {lid:?} is not a bit-vector/POD value for `bv_decide`")),
+        ITerm::Var(name) => {
+            if let Some(v) = name_env.get(name.as_str()) {
+                return Ok(v.clone());
+            }
+            lower_nullary_name_bv(g, name.as_str(), hint, ctx, fuel)
+        }
+        ITerm::Num(digits) => {
+            let v: i128 = digits
+                .as_str()
+                .parse()
+                .map_err(|_| format!("invalid integer literal `{}` in `bv_decide`", digits.as_str()))?;
+            let (w, signed) = match hint {
+                Some(SpecTypeShape::Scalar(SemTy::Bv(w), sgn)) => (*w, *sgn),
+                _ => (64, v < 0),
+            };
+            Ok(SpecVal::scalar(g.bv_const(w, v as u128), signed))
+        }
+        ITerm::Fn(head) => lower_nullary_name_bv(g, head.as_str(), hint, ctx, fuel),
+        ITerm::Inst(call) => match &call.head {
+            crate::types::IndexHead::Function(head) => {
+                lower_nullary_name_bv(g, head.as_str(), hint, ctx, fuel)
+            }
+            _ => Err("unsupported instantiated index head in `bv_decide`".to_string()),
+        },
+        ITerm::Bin(op, a, b) => {
+            let va = lower_iterm_bv(g, a, local_env, name_env, hint, ctx, fuel)?;
+            let (na, sa) = va.as_scalar()?;
+            let vb_hint = SpecTypeShape::Scalar(g.ty(na), sa);
+            let vb = lower_iterm_bv(g, b, local_env, name_env, Some(&vb_hint), ctx, fuel)?;
+            let (nb, _) = vb.as_scalar()?;
+            let node = match op {
+                IdxOp::Add => g.bv_add(na, nb),
+                IdxOp::Sub => g.bv_sub(na, nb),
+                IdxOp::Mul => g.bv_mul(na, nb),
+            };
+            Ok(SpecVal::scalar(node, sa))
+        }
+        ITerm::App(head, args) => {
+            // Flatten nested ITerm::App
+            let mut flat: Vec<&ITerm> = Vec::new();
+            let mut cur = head.as_ref();
+            let mut stack: Vec<&[ITerm]> = vec![args.as_slice()];
+            while let ITerm::App(h2, a2) = cur {
+                stack.push(a2.as_slice());
+                cur = h2.as_ref();
+            }
+            for s in stack.into_iter().rev() {
+                flat.extend(s.iter());
+            }
+            let raw_name = match cur {
+                ITerm::Fn(h) => h.as_str(),
+                ITerm::Var(v) => v.as_str(),
+                ITerm::Inst(call) => match &call.head {
+                    crate::types::IndexHead::Function(h) => h.as_str(),
+                    _ => return Err("unsupported instantiated application head in `bv_decide`".to_string()),
+                },
+                other => return Err(format!("unsupported application head `{other:?}` in `bv_decide`")),
+            };
+            let short = raw_name.rsplit('.').next().unwrap_or(raw_name);
+            // Record constructor application
+            if let Some(rdef) = ctx.lookup_record(raw_name) {
+                if rdef.fields.len() == flat.len() {
+                    let mut fields = Vec::with_capacity(flat.len());
+                    for ((fname, fshape), arg_it) in rdef.fields.iter().zip(flat.iter()) {
+                        let fv = lower_iterm_bv(g, arg_it, local_env, name_env, Some(fshape), ctx, fuel)?;
+                        fields.push((fname.clone(), fv));
+                    }
+                    return Ok(SpecVal::Record {
+                        ctor: rdef.ctor.clone(),
+                        fields,
+                    });
+                }
+            }
+            // Record field projection function `field-name rec`
+            if flat.len() == 1 && ctx.field_to_record.contains_key(short) {
+                let recv = lower_iterm_bv(g, flat[0], local_env, name_env, None, ctx, fuel)?;
+                if let SpecVal::Record { fields, .. } = recv {
+                    if let Some((_, fv)) = fields.into_iter().find(|(k, _)| k == short) {
+                        return Ok(fv);
+                    }
+                }
+            }
+            // Lower arguments with parameter hints if known
+            let param_hints: Vec<Option<SpecTypeShape>> = ctx
+                .lookup_fn(raw_name)
+                .map(|d| d.param_hints.clone())
+                .unwrap_or_default();
+            let mut arg_vals = Vec::with_capacity(flat.len());
+            for (i, arg_it) in flat.iter().enumerate() {
+                let phint = param_hints.get(i).and_then(|o| o.as_ref());
+                arg_vals.push(lower_iterm_bv(g, arg_it, local_env, name_env, phint, ctx, fuel)?);
+            }
+            eval_spec_op_vals(g, raw_name, short, &arg_vals, hint, ctx, fuel)
+        }
+        other => Err(format!("unsupported index term `{other:?}` in `bv_decide`")),
+    }
+}
+
+fn lower_nullary_name_bv(
+    g: &mut SemGraph,
+    raw_name: &str,
+    hint: Option<&SpecTypeShape>,
+    ctx: &mut SpecCtx<'_>,
+    fuel: u32,
+) -> Result<SpecVal, String> {
+    let short = raw_name.rsplit('.').next().unwrap_or(raw_name);
+    match short {
+        "True" | "true" | "na-true" | "b-true" => return Ok(SpecVal::scalar(g.bool_const(true), false)),
+        "False" | "false" | "na-false" | "b-false" => return Ok(SpecVal::scalar(g.bool_const(false), false)),
+        "Unit" | "()" => return Ok(SpecVal::Unit),
+        _ => {}
+    }
+    if fuel > 0 {
+        if let Some(def) = ctx.lookup_fn(raw_name) {
+            if def.params.is_empty() {
+                let empty_env = HashMap::new();
+                return lower_spec_term_ctx(
+                    g,
+                    def.body,
+                    &empty_env,
+                    def.ret_hint.as_ref().or(hint),
+                    ctx,
+                    fuel - 1,
+                );
+            }
+        }
+    }
+    Err(format!("unknown symbol `{raw_name}` in `bv_decide`"))
 }
 
 fn build_source_spec_obligation(
@@ -1172,7 +1785,7 @@ fn build_source_spec_obligation(
         } else {
             *pnode
         };
-        env.insert(pname.clone(), SpecVal { node, signed: info.signed });
+        env.insert(pname.clone(), SpecVal::scalar(node, info.signed));
     }
 
     let expected_ty = if ret_info.is_bool {
@@ -1181,13 +1794,14 @@ fn build_source_spec_obligation(
         ret_info.llvm_param_ty
     };
     let spec_val = lower_spec_term(&mut g, spec_body, &env, Some((expected_ty, ret_info.signed)), word_bits)?;
+    let (spec_node, _) = spec_val.as_scalar()?;
 
     let eq_node = if ret_info.is_bool {
         let one = g.bv_const(8, 1);
         let zero = g.bv_const(8, 0);
-        let expected_i8 = match g.ty(spec_val.node) {
-            SemTy::Bool => g.ite(spec_val.node, one, zero),
-            SemTy::Bv(8) => spec_val.node,
+        let expected_i8 = match g.ty(spec_node) {
+            SemTy::Bool => g.ite(spec_node, one, zero),
+            SemTy::Bv(8) => spec_node,
             other => {
                 return Err(format!(
                     "spec `{spec_name}` returned {other}, expected Bool"
@@ -1196,14 +1810,14 @@ fn build_source_spec_obligation(
         };
         g.bv_eq(res_node, expected_i8)
     } else {
-        if g.ty(spec_val.node) != g.ty(res_node) {
+        if g.ty(spec_node) != g.ty(res_node) {
             return Err(format!(
                 "spec `{spec_name}` type mismatch: spec produced {}, prim returns {}",
-                g.ty(spec_val.node),
+                g.ty(spec_node),
                 g.ty(res_node)
             ));
         }
-        g.bv_eq(res_node, spec_val.node)
+        g.bv_eq(res_node, spec_node)
     };
 
     let precond = build_param_precond(&mut g, param_specs, &lowered.params);
@@ -1231,84 +1845,269 @@ fn lower_spec_term(
     hint: Option<(SemTy, bool)>,
     word_bits: u16,
 ) -> Result<SpecVal, String> {
-    let empty: HashMap<String, SpecFnDef<'_>> = HashMap::new();
-    lower_spec_term_ctx(g, term, env, hint, word_bits, &empty, 0)
+    let empty_fns: HashMap<String, SpecFnDef<'_>> = HashMap::new();
+    let empty_recs: HashMap<String, SpecRecordDef> = HashMap::new();
+    let mut ctx = SpecCtx::new(word_bits, &empty_fns, &empty_recs, env.len());
+    let shape_hint = hint.map(|(ty, s)| SpecTypeShape::Scalar(ty, s));
+    lower_spec_term_ctx(g, term, env, shape_hint.as_ref(), &mut ctx, 0)
+}
+
+fn bind_spec_pat(pat: &Pat, val: &SpecVal, env: &mut HashMap<String, SpecVal>) -> Result<(), String> {
+    match pat {
+        Pat::Wild(_) | Pat::Unit(_) => Ok(()),
+        Pat::Var(name, _) => {
+            if name.text != "_" {
+                env.insert(name.text.clone(), val.clone());
+            }
+            Ok(())
+        }
+        Pat::Con(cp, subpats, _) => {
+            let ctor = cp.segments.last().map(|s| s.text.as_str()).unwrap_or("");
+            match val {
+                SpecVal::Record { ctor: rctor, fields } if rctor == ctor && fields.len() == subpats.len() => {
+                    for (sp, (_, fv)) in subpats.iter().zip(fields.iter()) {
+                        bind_spec_pat(sp, fv, env)?;
+                    }
+                    Ok(())
+                }
+                _ => Err(format!("pattern `{ctor}` does not match value in bit-vector lowering")),
+            }
+        }
+        other => Err(format!("unsupported pattern `{other:?}` in bit-vector lowering")),
+    }
 }
 
 fn lower_spec_term_ctx(
     g: &mut SemGraph,
     term: &Term,
     env: &HashMap<String, SpecVal>,
-    hint: Option<(SemTy, bool)>,
-    word_bits: u16,
-    fn_defs: &HashMap<String, SpecFnDef<'_>>,
+    hint: Option<&SpecTypeShape>,
+    ctx: &mut SpecCtx<'_>,
     fuel: u32,
 ) -> Result<SpecVal, String> {
     match term {
+        Term::Unit(_) => Ok(SpecVal::Unit),
         Term::Var(vp) => {
-            if let Some(&v) = env.get(&vp.name.text) {
-                return Ok(v);
+            if let Some(v) = env.get(&vp.name.text) {
+                return Ok(v.clone());
+            }
+            let full = if vp.quals.is_empty() {
+                vp.name.text.clone()
+            } else {
+                let mut s = vp.quals.iter().map(|q| q.text.as_str()).collect::<Vec<_>>().join(".");
+                s.push('.');
+                s.push_str(&vp.name.text);
+                s
+            };
+            match vp.name.text.as_str() {
+                "true" | "na-true" | "b-true" => return Ok(SpecVal::scalar(g.bool_const(true), false)),
+                "false" | "na-false" | "b-false" => return Ok(SpecVal::scalar(g.bool_const(false), false)),
+                _ => {}
             }
             if fuel > 0 {
-                if let Some(def) = fn_defs.get(&vp.name.text) {
+                if let Some(def) = ctx.lookup_fn(&full) {
                     if def.params.is_empty() {
                         let empty_env = HashMap::new();
                         return lower_spec_term_ctx(
                             g,
                             def.body,
                             &empty_env,
-                            def.ret_hint.or(hint),
-                            word_bits,
-                            fn_defs,
+                            def.ret_hint.as_ref().or(hint),
+                            ctx,
                             fuel - 1,
                         );
                     }
                 }
             }
-            match vp.name.text.as_str() {
-                "true" => Ok(SpecVal { node: g.bool_const(true), signed: false }),
-                "false" => Ok(SpecVal { node: g.bool_const(false), signed: false }),
-                other => Err(format!("unbound variable `{other}` in prim spec")),
+            Err(format!("unbound variable `{full}` in prim spec"))
+        }
+        Term::Con(cp) => {
+            let cname = cp.segments.last().map(|s| s.text.as_str()).unwrap_or("");
+            match cname {
+                "True" => Ok(SpecVal::scalar(g.bool_const(true), false)),
+                "False" => Ok(SpecVal::scalar(g.bool_const(false), false)),
+                "Unit" => Ok(SpecVal::Unit),
+                other => {
+                    if let Some(rdef) = ctx.lookup_record(other) {
+                        if rdef.fields.is_empty() {
+                            return Ok(SpecVal::Record {
+                                ctor: rdef.ctor.clone(),
+                                fields: Vec::new(),
+                            });
+                        }
+                    }
+                    Err(format!("unsupported constructor `{other}` in prim spec"))
+                }
             }
         }
-        Term::Con(cp) => match cp.segments.last().map(|s| s.text.as_str()).unwrap_or("") {
-            "True" => Ok(SpecVal { node: g.bool_const(true), signed: false }),
-            "False" => Ok(SpecVal { node: g.bool_const(false), signed: false }),
-            other => Err(format!("unsupported constructor `{other}` in prim spec")),
-        },
         Term::Int(s, _) => {
             let v: i128 = s.parse().map_err(|_| format!("invalid integer `{s}` in spec"))?;
             let (w, signed) = match hint {
-                Some((SemTy::Bv(w), sgn)) => (w, sgn),
+                Some(SpecTypeShape::Scalar(SemTy::Bv(w), sgn)) => (*w, *sgn),
                 _ => (64, v < 0),
             };
-            Ok(SpecVal { node: g.bv_const(w, v as u128), signed })
+            Ok(SpecVal::scalar(g.bv_const(w, v as u128), signed))
         }
         Term::Neg(inner, _) => {
-            let v = lower_spec_term_ctx(g, inner, env, hint, word_bits, fn_defs, fuel)?;
-            Ok(SpecVal { node: g.bv_neg(v.node), signed: v.signed })
+            let v = lower_spec_term_ctx(g, inner, env, hint, ctx, fuel)?;
+            let (n, s) = v.as_scalar()?;
+            Ok(SpecVal::scalar(g.bv_neg(n), s))
+        }
+        Term::Proj(recv, field, _) => {
+            let rv = lower_spec_term_ctx(g, recv, env, None, ctx, fuel)?;
+            match rv {
+                SpecVal::Record { ctor, fields } => fields
+                    .into_iter()
+                    .find(|(k, _)| k == &field.text)
+                    .map(|(_, v)| v)
+                    .ok_or_else(|| format!("record `{ctor}` has no field `{}`", field.text)),
+                other => Err(format!(
+                    "field projection `.{}` on non-record value `{other:?}`",
+                    field.text
+                )),
+            }
+        }
+        Term::Record(cp, named_fields, _) => {
+            let cname = cp.segments.last().map(|s| s.text.as_str()).unwrap_or("");
+            let rdef = ctx
+                .lookup_record(cname)
+                .ok_or_else(|| format!("unknown record `{cname}` in bit-vector lowering"))?;
+            let mut out = Vec::with_capacity(rdef.fields.len());
+            for (fname, fshape) in &rdef.fields {
+                let (_, fterm) = named_fields
+                    .iter()
+                    .find(|(n, _)| &n.text == fname)
+                    .ok_or_else(|| format!("record literal `{cname}` missing field `{fname}`"))?;
+                let fv = lower_spec_term_ctx(g, fterm, env, Some(fshape), ctx, fuel)?;
+                out.push((fname.clone(), fv));
+            }
+            Ok(SpecVal::Record {
+                ctor: rdef.ctor.clone(),
+                fields: out,
+            })
         }
         Term::If { cond, then, els, .. } => {
-            let vc = lower_spec_term_ctx(g, cond, env, Some((SemTy::Bool, false)), word_bits, fn_defs, fuel)?;
-            let vt = lower_spec_term_ctx(g, then, env, hint, word_bits, fn_defs, fuel)?;
-            let ve = lower_spec_term_ctx(g, els, env, Some((g.ty(vt.node), vt.signed)), word_bits, fn_defs, fuel)?;
-            Ok(SpecVal { node: g.ite(vc.node, vt.node, ve.node), signed: vt.signed })
+            let vc = lower_spec_term_ctx(
+                g,
+                cond,
+                env,
+                Some(&SpecTypeShape::Scalar(SemTy::Bool, false)),
+                ctx,
+                fuel,
+            )?;
+            let (cnode, _) = vc.as_scalar()?;
+            // Constant-condition short-circuiting enables bounded recursive loops to unroll cleanly!
+            match g.op(cnode) {
+                SemOp::BoolConst(true) => return lower_spec_term_ctx(g, then, env, hint, ctx, fuel),
+                SemOp::BoolConst(false) => return lower_spec_term_ctx(g, els, env, hint, ctx, fuel),
+                _ => {}
+            }
+            let saved_mem = ctx.mem.clone();
+            let vt = lower_spec_term_ctx(g, then, env, hint, ctx, fuel)?;
+            let then_mem = std::mem::replace(&mut ctx.mem, saved_mem);
+            ctx.mem.next_param = ctx.mem.next_param.max(then_mem.next_param);
+            let el_hint = spec_val_shape_hint(g, &vt);
+            let ve = lower_spec_term_ctx(g, els, env, el_hint.as_ref().or(hint), ctx, fuel)?;
+            let else_mem = std::mem::take(&mut ctx.mem);
+            ctx.mem.merge_branches(g, cnode, then_mem, else_mem);
+            spec_val_ite(g, cnode, &vt, &ve)
+        }
+        Term::Case(scrut, alts, _) => {
+            let sv = lower_spec_term_ctx(g, scrut, env, None, ctx, fuel)?;
+            // Single-constructor record destructuring / wildcard / variable pattern
+            if alts.len() == 1 && alts[0].guard.is_none() {
+                let mut alt_env = env.clone();
+                bind_spec_pat(&alts[0].pat, &sv, &mut alt_env)?;
+                return lower_spec_term_ctx(g, &alts[0].body, &alt_env, hint, ctx, fuel);
+            }
+            // Bool / scalar integer case ladder
+            let (snode, _) = sv.as_scalar()?;
+            let mut acc: Option<SpecVal> = None;
+            let saved_base_mem = ctx.mem.clone();
+            for alt in alts.iter().rev() {
+                if alt.guard.is_some() {
+                    return Err("guarded `case` alternative unsupported in bit-vector lowering".to_string());
+                }
+                match &alt.pat {
+                    Pat::Wild(_) => {
+                        ctx.mem = saved_base_mem.clone();
+                        let v = lower_spec_term_ctx(g, &alt.body, env, hint, ctx, fuel)?;
+                        acc = Some(v);
+                    }
+                    Pat::Var(name, _) => {
+                        ctx.mem = saved_base_mem.clone();
+                        let mut alt_env = env.clone();
+                        alt_env.insert(name.text.clone(), sv.clone());
+                        let v = lower_spec_term_ctx(g, &alt.body, &alt_env, hint, ctx, fuel)?;
+                        acc = Some(v);
+                    }
+                    Pat::Con(cp, sub, _) if sub.is_empty() => {
+                        let cname = cp.segments.last().map(|s| s.text.as_str()).unwrap_or("");
+                        let cond = match cname {
+                            "True" => snode,
+                            "False" => g.not(snode),
+                            _ => return Err(format!("unsupported case constructor `{cname}` in bit-vector lowering")),
+                        };
+                        let mut branch_ctx_mem = saved_base_mem.clone();
+                        std::mem::swap(&mut ctx.mem, &mut branch_ctx_mem);
+                        let v = lower_spec_term_ctx(g, &alt.body, env, hint, ctx, fuel)?;
+                        let then_mem = std::mem::replace(&mut ctx.mem, branch_ctx_mem);
+                        acc = Some(match acc {
+                            None => {
+                                ctx.mem = then_mem;
+                                v
+                            }
+                            Some(prev) => {
+                                let else_mem = std::mem::take(&mut ctx.mem);
+                                ctx.mem.merge_branches(g, cond, then_mem, else_mem);
+                                spec_val_ite(g, cond, &v, &prev)?
+                            }
+                        });
+                    }
+                    Pat::Int(digits, _) => {
+                        let w = g.bv_width(snode);
+                        let n: i128 = digits.parse().map_err(|_| format!("invalid int pattern `{digits}`"))?;
+                        let c = g.bv_const(w, n as u128);
+                        let cond = g.bv_eq(snode, c);
+                        let mut branch_ctx_mem = saved_base_mem.clone();
+                        std::mem::swap(&mut ctx.mem, &mut branch_ctx_mem);
+                        let v = lower_spec_term_ctx(g, &alt.body, env, hint, ctx, fuel)?;
+                        let then_mem = std::mem::replace(&mut ctx.mem, branch_ctx_mem);
+                        acc = Some(match acc {
+                            None => {
+                                ctx.mem = then_mem;
+                                v
+                            }
+                            Some(prev) => {
+                                let else_mem = std::mem::take(&mut ctx.mem);
+                                ctx.mem.merge_branches(g, cond, then_mem, else_mem);
+                                spec_val_ite(g, cond, &v, &prev)?
+                            }
+                        });
+                    }
+                    other => return Err(format!("unsupported `case` pattern `{other:?}` in bit-vector lowering")),
+                }
+            }
+            acc.ok_or_else(|| "empty `case` in bit-vector lowering".to_string())
         }
         Term::Let(locals, body, _) => {
             let mut local_env = env.clone();
             for l in locals {
                 match l {
-                    LocalDecl::Bind { pat: Pat::Var(name, _), body: rhs, .. }
-                    | LocalDecl::Eq { name, body: rhs, .. } => {
-                        let v = lower_spec_term_ctx(g, rhs, &local_env, None, word_bits, fn_defs, fuel)?;
+                    LocalDecl::Bind { pat, body: rhs, .. } => {
+                        let v = lower_spec_term_ctx(g, rhs, &local_env, None, ctx, fuel)?;
+                        bind_spec_pat(pat, &v, &mut local_env)?;
+                    }
+                    LocalDecl::Eq { name, body: rhs, .. } => {
+                        let v = lower_spec_term_ctx(g, rhs, &local_env, None, ctx, fuel)?;
                         local_env.insert(name.text.clone(), v);
                     }
                     _ => return Err("unsupported `let` binding in prim spec".to_string()),
                 }
             }
-            lower_spec_term_ctx(g, body, &local_env, hint, word_bits, fn_defs, fuel)
+            lower_spec_term_ctx(g, body, &local_env, hint, ctx, fuel)
         }
-        Term::Ann(inner, _, _) => lower_spec_term_ctx(g, inner, env, hint, word_bits, fn_defs, fuel),
+        Term::Ann(inner, _, _) => lower_spec_term_ctx(g, inner, env, hint, ctx, fuel),
         Term::App(head, args, _) => {
             // Flatten curried applications `((f a) b)` into `(f, [a, b])`.
             let mut flat_args: Vec<&Term> = Vec::new();
@@ -1321,105 +2120,308 @@ fn lower_spec_term_ctx(
             for slice in stack.into_iter().rev() {
                 flat_args.extend(slice.iter());
             }
-            let op_name = match cur_head {
-                Term::Var(vp) => vp.name.text.as_str(),
-                other => return Err(format!("unsupported application head {other:?} in prim spec")),
-            };
-            lower_spec_app_ctx(g, op_name, &flat_args, env, hint, word_bits, fn_defs, fuel)
+            match cur_head {
+                Term::Con(cp) => {
+                    let cname = cp.segments.last().map(|s| s.text.as_str()).unwrap_or("");
+                    let rdef = ctx
+                        .lookup_record(cname)
+                        .ok_or_else(|| format!("unknown constructor `{cname}` in bit-vector lowering"))?;
+                    if rdef.fields.len() != flat_args.len() {
+                        return Err(format!(
+                            "constructor `{cname}` expects {} field(s), got {}",
+                            rdef.fields.len(),
+                            flat_args.len()
+                        ));
+                    }
+                    let mut fields = Vec::with_capacity(flat_args.len());
+                    for ((fname, fshape), arg_tm) in rdef.fields.iter().zip(flat_args.iter()) {
+                        let fv = lower_spec_term_ctx(g, arg_tm, env, Some(fshape), ctx, fuel)?;
+                        fields.push((fname.clone(), fv));
+                    }
+                    Ok(SpecVal::Record {
+                        ctor: rdef.ctor.clone(),
+                        fields,
+                    })
+                }
+                Term::Var(vp) => {
+                    let full = if vp.quals.is_empty() {
+                        vp.name.text.clone()
+                    } else {
+                        let mut s = vp.quals.iter().map(|q| q.text.as_str()).collect::<Vec<_>>().join(".");
+                        s.push('.');
+                        s.push_str(&vp.name.text);
+                        s
+                    };
+                    lower_spec_app_ctx(g, &full, &vp.name.text, &flat_args, env, hint, ctx, fuel)
+                }
+                other => Err(format!("unsupported application head {other:?} in prim spec")),
+            }
         }
         other => Err(format!("unsupported term in prim spec: {other:?}")),
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn lower_spec_app_ctx(
     g: &mut SemGraph,
+    raw_op: &str,
     op: &str,
     args: &[&Term],
     env: &HashMap<String, SpecVal>,
-    hint: Option<(SemTy, bool)>,
-    word_bits: u16,
-    fn_defs: &HashMap<String, SpecFnDef<'_>>,
+    hint: Option<&SpecTypeShape>,
+    ctx: &mut SpecCtx<'_>,
     fuel: u32,
 ) -> Result<SpecVal, String> {
+    let word_bits = ctx.word_bits;
+
+    // Record field getter application `field-name rec`
+    if args.len() == 1 && ctx.field_to_record.contains_key(op) {
+        let rv = lower_spec_term_ctx(g, args[0], env, None, ctx, fuel)?;
+        if let SpecVal::Record { fields, .. } = rv {
+            if let Some((_, fv)) = fields.into_iter().find(|(k, _)| k == op) {
+                return Ok(fv);
+            }
+        }
+    }
+
+    // Argument-width-aware lowering for built-in scalar/SIMD/DMA ops
+    let scalar_hint = |ty: SemTy, signed: bool| SpecTypeShape::Scalar(ty, signed);
+    let bool_hint = scalar_hint(SemTy::Bool, false);
+
     // Unary helpers
     if args.len() == 1 {
-        if op == "not" {
-            let a = lower_spec_term_ctx(g, args[0], env, Some((SemTy::Bool, false)), word_bits, fn_defs, fuel)?;
-            return Ok(SpecVal { node: g.not(a.node), signed: false });
+        if op == "not" || op == "na-not" {
+            let a = lower_spec_term_ctx(g, args[0], env, Some(&bool_hint), ctx, fuel)?;
+            let (na, _) = a.as_scalar()?;
+            return Ok(SpecVal::scalar(g.not(na), false));
+        }
+        if op == "u128-lo-u64" {
+            let a = lower_spec_term_ctx(g, args[0], env, Some(&scalar_hint(SemTy::Bv(128), false)), ctx, fuel)?;
+            let (na, _) = a.as_scalar()?;
+            return Ok(SpecVal::scalar(g.bv_extract(na, 63, 0), false));
+        }
+        if op == "u128-hi-u64" {
+            let a = lower_spec_term_ctx(g, args[0], env, Some(&scalar_hint(SemTy::Bv(128), false)), ctx, fuel)?;
+            let (na, _) = a.as_scalar()?;
+            return Ok(SpecVal::scalar(g.bv_extract(na, 127, 64), false));
+        }
+        if let Some((w, signed)) = suffix_width(op, "raw-load-", word_bits) {
+            let addr = lower_spec_term_ctx(g, args[0], env, Some(&scalar_hint(SemTy::Bv(64), true)), ctx, fuel)?;
+            let (anode, _) = addr.as_scalar()?;
+            let val = ctx.mem.load_le(g, anode, (w / 8) as usize);
+            return Ok(SpecVal::scalar(val, signed));
+        }
+        if matches!(op, "simd-u8x16-splat" | "simd-u16x8-splat" | "simd-u32x4-splat" | "simd-u64x2-splat") {
+            let (lanes, ew): (usize, u16) = match op {
+                "simd-u8x16-splat" => (16, 8),
+                "simd-u16x8-splat" => (8, 16),
+                "simd-u32x4-splat" => (4, 32),
+                _ => (2, 64),
+            };
+            let a = lower_spec_term_ctx(g, args[0], env, Some(&scalar_hint(SemTy::Bv(ew), false)), ctx, fuel)?;
+            let (lane, _) = a.as_scalar()?;
+            let mut acc = lane;
+            for _ in 1..lanes {
+                acc = g.bv_concat(acc, lane);
+            }
+            return Ok(SpecVal::scalar(acc, false));
         }
         if let Some((w, signed)) = suffix_width(op, "bit-not-", word_bits) {
-            let a = lower_spec_term_ctx(g, args[0], env, Some((SemTy::Bv(w), signed)), word_bits, fn_defs, fuel)?;
-            return Ok(SpecVal { node: g.bv_not(a.node), signed });
+            let a = lower_spec_term_ctx(g, args[0], env, Some(&scalar_hint(SemTy::Bv(w), signed)), ctx, fuel)?;
+            let (na, _) = a.as_scalar()?;
+            return Ok(SpecVal::scalar(g.bv_not(na), signed));
         }
         if let Some((w, signed)) = suffix_width(op, "wrapping-neg-", word_bits) {
-            let a = lower_spec_term_ctx(g, args[0], env, Some((SemTy::Bv(w), signed)), word_bits, fn_defs, fuel)?;
-            return Ok(SpecVal { node: g.bv_neg(a.node), signed });
+            let a = lower_spec_term_ctx(g, args[0], env, Some(&scalar_hint(SemTy::Bv(w), signed)), ctx, fuel)?;
+            let (na, _) = a.as_scalar()?;
+            return Ok(SpecVal::scalar(g.bv_neg(na), signed));
         }
         if let Some((w, signed)) = suffix_width(op, "reverse-bits-", word_bits) {
-            let a = lower_spec_term_ctx(g, args[0], env, Some((SemTy::Bv(w), signed)), word_bits, fn_defs, fuel)?;
-            return Ok(SpecVal { node: g.bv_bitreverse(a.node), signed });
+            let a = lower_spec_term_ctx(g, args[0], env, Some(&scalar_hint(SemTy::Bv(w), signed)), ctx, fuel)?;
+            let (na, _) = a.as_scalar()?;
+            return Ok(SpecVal::scalar(g.bv_bitreverse(na), signed));
         }
         if let Some((w, signed)) = suffix_width(op, "swap-bytes-", word_bits) {
-            let a = lower_spec_term_ctx(g, args[0], env, Some((SemTy::Bv(w), signed)), word_bits, fn_defs, fuel)?;
-            return Ok(SpecVal { node: g.bv_bswap(a.node), signed });
+            let a = lower_spec_term_ctx(g, args[0], env, Some(&scalar_hint(SemTy::Bv(w), signed)), ctx, fuel)?;
+            let (na, _) = a.as_scalar()?;
+            return Ok(SpecVal::scalar(g.bv_bswap(na), signed));
         }
         if let Some((from_w, from_s, to_w, to_s)) = parse_conv_name(op, word_bits) {
-            let a = lower_spec_term_ctx(g, args[0], env, Some((SemTy::Bv(from_w), from_s)), word_bits, fn_defs, fuel)?;
+            let a = lower_spec_term_ctx(g, args[0], env, Some(&scalar_hint(SemTy::Bv(from_w), from_s)), ctx, fuel)?;
+            let (na, _) = a.as_scalar()?;
             let node = if to_w == from_w {
-                a.node
+                na
             } else if to_w < from_w {
-                g.bv_trunc(a.node, to_w)
+                g.bv_trunc(na, to_w)
             } else if from_s {
-                g.bv_sext(a.node, to_w)
+                g.bv_sext(na, to_w)
             } else {
-                g.bv_zext(a.node, to_w)
+                g.bv_zext(na, to_w)
             };
-            return Ok(SpecVal { node, signed: to_s });
+            return Ok(SpecVal::scalar(node, to_s));
         }
     }
 
     // Binary helpers & operators
     if args.len() == 2 {
+        if let Some((w, signed)) = suffix_width(op, "raw-store-", word_bits) {
+            let addr = lower_spec_term_ctx(g, args[0], env, Some(&scalar_hint(SemTy::Bv(64), true)), ctx, fuel)?;
+            let val = lower_spec_term_ctx(g, args[1], env, Some(&scalar_hint(SemTy::Bv(w), signed)), ctx, fuel)?;
+            let (anode, _) = addr.as_scalar()?;
+            let (vnode, _) = val.as_scalar()?;
+            ctx.mem.store_le(g, anode, vnode, (w / 8) as usize);
+            return Ok(SpecVal::Unit);
+        }
         match op {
-            "&&" => {
-                let a = lower_spec_term_ctx(g, args[0], env, Some((SemTy::Bool, false)), word_bits, fn_defs, fuel)?;
-                let b = lower_spec_term_ctx(g, args[1], env, Some((SemTy::Bool, false)), word_bits, fn_defs, fuel)?;
-                return Ok(SpecVal { node: g.and(a.node, b.node), signed: false });
+            "&&" | "both" | "na-and" => {
+                let a = lower_spec_term_ctx(g, args[0], env, Some(&bool_hint), ctx, fuel)?;
+                let b = lower_spec_term_ctx(g, args[1], env, Some(&bool_hint), ctx, fuel)?;
+                let (na, _) = a.as_scalar()?;
+                let (nb, _) = b.as_scalar()?;
+                return Ok(SpecVal::scalar(g.and(na, nb), false));
             }
-            "||" => {
-                let a = lower_spec_term_ctx(g, args[0], env, Some((SemTy::Bool, false)), word_bits, fn_defs, fuel)?;
-                let b = lower_spec_term_ctx(g, args[1], env, Some((SemTy::Bool, false)), word_bits, fn_defs, fuel)?;
-                return Ok(SpecVal { node: g.or(a.node, b.node), signed: false });
+            "||" | "na-or" => {
+                let a = lower_spec_term_ctx(g, args[0], env, Some(&bool_hint), ctx, fuel)?;
+                let b = lower_spec_term_ctx(g, args[1], env, Some(&bool_hint), ctx, fuel)?;
+                let (na, _) = a.as_scalar()?;
+                let (nb, _) = b.as_scalar()?;
+                return Ok(SpecVal::scalar(g.or(na, nb), false));
+            }
+            "clmul-u64" => {
+                let h64 = scalar_hint(SemTy::Bv(64), false);
+                let a = lower_spec_term_ctx(g, args[0], env, Some(&h64), ctx, fuel)?;
+                let b = lower_spec_term_ctx(g, args[1], env, Some(&h64), ctx, fuel)?;
+                let (na, _) = a.as_scalar()?;
+                let (nb, _) = b.as_scalar()?;
+                return Ok(SpecVal::scalar(g.bv_clmul(na, nb), false));
+            }
+            "simd-u64x2-pack" => {
+                let h64 = scalar_hint(SemTy::Bv(64), false);
+                let lo = lower_spec_term_ctx(g, args[0], env, Some(&h64), ctx, fuel)?;
+                let hi = lower_spec_term_ctx(g, args[1], env, Some(&h64), ctx, fuel)?;
+                let (nlo, _) = lo.as_scalar()?;
+                let (nhi, _) = hi.as_scalar()?;
+                return Ok(SpecVal::scalar(g.bv_concat(nhi, nlo), false));
+            }
+            "simd-u8x16-add" | "simd-u8x16-sub" | "simd-u8x16-cmpeq" | "simd-u8x16-cmplt" | "simd-u8x16-cmpgt"
+            | "simd-u32x4-add" | "simd-u32x4-sub" => {
+                let h128 = scalar_hint(SemTy::Bv(128), false);
+                let a = lower_spec_term_ctx(g, args[0], env, Some(&h128), ctx, fuel)?;
+                let b = lower_spec_term_ctx(g, args[1], env, Some(&h128), ctx, fuel)?;
+                let (va, _) = a.as_scalar()?;
+                let (vb, _) = b.as_scalar()?;
+                let (lanes, ew): (u16, u16) = if op.contains("x16-") { (16, 8) } else { (4, 32) };
+                let all_ones = g.bv_const(ew, SemGraph::mask(ew));
+                let zeros = g.bv_const(ew, 0);
+                let mut lvals = Vec::with_capacity(lanes as usize);
+                for lane in 0..lanes {
+                    let lo = lane * ew;
+                    let hi = lo + ew - 1;
+                    let la = g.bv_extract(va, hi, lo);
+                    let lb = g.bv_extract(vb, hi, lo);
+                    let out = if op.ends_with("-add") {
+                        g.bv_add(la, lb)
+                    } else if op.ends_with("-sub") {
+                        g.bv_sub(la, lb)
+                    } else if op.ends_with("-cmpeq") {
+                        let c = g.bv_eq(la, lb);
+                        g.ite(c, all_ones, zeros)
+                    } else if op.ends_with("-cmplt") {
+                        let c = g.bv_ult(la, lb);
+                        g.ite(c, all_ones, zeros)
+                    } else {
+                        let c = g.bv_ult(lb, la);
+                        g.ite(c, all_ones, zeros)
+                    };
+                    lvals.push(out);
+                }
+                let mut acc = *lvals.last().unwrap();
+                for &lv in lvals.iter().rev().skip(1) {
+                    acc = g.bv_concat(acc, lv);
+                }
+                return Ok(SpecVal::scalar(acc, false));
+            }
+            "simd-u32x4-rotl" | "simd-u32x4-rotr" | "simd-u64x2-rotl" | "simd-u64x2-rotr" => {
+                let h128 = scalar_hint(SemTy::Bv(128), false);
+                let h32 = scalar_hint(SemTy::Bv(32), false);
+                let a = lower_spec_term_ctx(g, args[0], env, Some(&h128), ctx, fuel)?;
+                let b = lower_spec_term_ctx(g, args[1], env, Some(&h32), ctx, fuel)?;
+                let (va, _) = a.as_scalar()?;
+                let (s32, _) = b.as_scalar()?;
+                let (lanes, ew): (u16, u16) = if op.contains("x4-") { (4, 32) } else { (2, 64) };
+                let mask = g.bv_const(32, (ew - 1) as u128);
+                let sm = g.bv_and(s32, mask);
+                let sh = if ew > 32 { g.bv_zext(sm, ew) } else { sm };
+                let mut lvals = Vec::with_capacity(lanes as usize);
+                for lane in 0..lanes {
+                    let lo = lane * ew;
+                    let hi = lo + ew - 1;
+                    let la = g.bv_extract(va, hi, lo);
+                    let out = if op.ends_with("-rotl") {
+                        g.bv_fshl(la, la, sh)
+                    } else {
+                        g.bv_fshr(la, la, sh)
+                    };
+                    lvals.push(out);
+                }
+                let mut acc = *lvals.last().unwrap();
+                for &lv in lvals.iter().rev().skip(1) {
+                    acc = g.bv_concat(acc, lv);
+                }
+                return Ok(SpecVal::scalar(acc, false));
             }
             "+" | "-" | "*" => {
-                let a = lower_spec_term_ctx(g, args[0], env, hint, word_bits, fn_defs, fuel)?;
-                let b = lower_spec_term_ctx(g, args[1], env, Some((g.ty(a.node), a.signed)), word_bits, fn_defs, fuel)?;
+                let a = lower_spec_term_ctx(g, args[0], env, hint, ctx, fuel)?;
+                let (na, sa) = a.as_scalar()?;
+                let bh = scalar_hint(g.ty(na), sa);
+                let b = lower_spec_term_ctx(g, args[1], env, Some(&bh), ctx, fuel)?;
+                let (nb, _) = b.as_scalar()?;
                 let node = match op {
-                    "+" => g.bv_add(a.node, b.node),
-                    "-" => g.bv_sub(a.node, b.node),
-                    "*" => g.bv_mul(a.node, b.node),
+                    "+" => g.bv_add(na, nb),
+                    "-" => g.bv_sub(na, nb),
+                    "*" => g.bv_mul(na, nb),
                     _ => unreachable!(),
                 };
-                return Ok(SpecVal { node, signed: a.signed });
+                return Ok(SpecVal::scalar(node, sa));
             }
             "==" | "/=" | "<" | "<=" | ">" | ">=" => {
-                let a = lower_spec_term_ctx(g, args[0], env, None, word_bits, fn_defs, fuel)?;
-                let b = lower_spec_term_ctx(g, args[1], env, Some((g.ty(a.node), a.signed)), word_bits, fn_defs, fuel)?;
+                let a = lower_spec_term_ctx(g, args[0], env, None, ctx, fuel)?;
+                let bh = spec_val_shape_hint(g, &a);
+                let b = lower_spec_term_ctx(g, args[1], env, bh.as_ref(), ctx, fuel)?;
                 let node = match op {
-                    "==" => if g.ty(a.node) == SemTy::Bool { g.iff(a.node, b.node) } else { g.bv_eq(a.node, b.node) },
+                    "==" => spec_val_eq(g, &a, &b)?,
                     "/=" => {
-                        let e = if g.ty(a.node) == SemTy::Bool { g.iff(a.node, b.node) } else { g.bv_eq(a.node, b.node) };
+                        let e = spec_val_eq(g, &a, &b)?;
                         g.not(e)
                     }
-                    "<" => if a.signed { g.bv_slt(a.node, b.node) } else { g.bv_ult(a.node, b.node) },
-                    "<=" => if a.signed { g.bv_sle(a.node, b.node) } else { g.bv_ule(a.node, b.node) },
-                    ">" => if a.signed { g.bv_slt(b.node, a.node) } else { g.bv_ult(b.node, a.node) },
-                    ">=" => if a.signed { g.bv_sle(b.node, a.node) } else { g.bv_ule(b.node, a.node) },
+                    "<" | "<=" | ">" | ">=" => {
+                        let (na, sa) = a.as_scalar()?;
+                        let (nb, _) = b.as_scalar()?;
+                        match op {
+                            "<" => if sa { g.bv_slt(na, nb) } else { g.bv_ult(na, nb) },
+                            "<=" => if sa { g.bv_sle(na, nb) } else { g.bv_ule(na, nb) },
+                            ">" => if sa { g.bv_slt(nb, na) } else { g.bv_ult(nb, na) },
+                            ">=" => if sa { g.bv_sle(nb, na) } else { g.bv_ule(nb, na) },
+                            _ => unreachable!(),
+                        }
+                    }
                     _ => unreachable!(),
                 };
-                return Ok(SpecVal { node, signed: false });
+                return Ok(SpecVal::scalar(node, false));
             }
             _ => {}
+        }
+
+        if let Some((w, false)) = suffix_width(op, "saturating-sub-", word_bits) {
+            let h = scalar_hint(SemTy::Bv(w), false);
+            let a = lower_spec_term_ctx(g, args[0], env, Some(&h), ctx, fuel)?;
+            let b = lower_spec_term_ctx(g, args[1], env, Some(&h), ctx, fuel)?;
+            let (na, _) = a.as_scalar()?;
+            let (nb, _) = b.as_scalar()?;
+            let under = g.bv_ult(na, nb);
+            let zero = g.bv_const(w, 0);
+            let diff = g.bv_sub(na, nb);
+            return Ok(SpecVal::scalar(g.ite(under, zero, diff), false));
         }
 
         for (prefix, kind) in [
@@ -1437,27 +2439,30 @@ fn lower_spec_app_ctx(
             ("ge-", "ge"),
         ] {
             if let Some((w, signed)) = suffix_width(op, prefix, word_bits) {
-                let a = lower_spec_term_ctx(g, args[0], env, Some((SemTy::Bv(w), signed)), word_bits, fn_defs, fuel)?;
-                let b = lower_spec_term_ctx(g, args[1], env, Some((SemTy::Bv(w), signed)), word_bits, fn_defs, fuel)?;
+                let h = scalar_hint(SemTy::Bv(w), signed);
+                let a = lower_spec_term_ctx(g, args[0], env, Some(&h), ctx, fuel)?;
+                let b = lower_spec_term_ctx(g, args[1], env, Some(&h), ctx, fuel)?;
+                let (na, _) = a.as_scalar()?;
+                let (nb, _) = b.as_scalar()?;
                 let (node, out_signed) = match kind {
-                    "add" => (g.bv_add(a.node, b.node), signed),
-                    "sub" => (g.bv_sub(a.node, b.node), signed),
-                    "mul" => (g.bv_mul(a.node, b.node), signed),
-                    "and" => (g.bv_and(a.node, b.node), signed),
-                    "or" => (g.bv_or(a.node, b.node), signed),
-                    "xor" => (g.bv_xor(a.node, b.node), signed),
-                    "eq" => (g.bv_eq(a.node, b.node), false),
+                    "add" => (g.bv_add(na, nb), signed),
+                    "sub" => (g.bv_sub(na, nb), signed),
+                    "mul" => (g.bv_mul(na, nb), signed),
+                    "and" => (g.bv_and(na, nb), signed),
+                    "or" => (g.bv_or(na, nb), signed),
+                    "xor" => (g.bv_xor(na, nb), signed),
+                    "eq" => (g.bv_eq(na, nb), false),
                     "ne" => {
-                        let e = g.bv_eq(a.node, b.node);
+                        let e = g.bv_eq(na, nb);
                         (g.not(e), false)
                     }
-                    "lt" => (if signed { g.bv_slt(a.node, b.node) } else { g.bv_ult(a.node, b.node) }, false),
-                    "le" => (if signed { g.bv_sle(a.node, b.node) } else { g.bv_ule(a.node, b.node) }, false),
-                    "gt" => (if signed { g.bv_slt(b.node, a.node) } else { g.bv_ult(b.node, a.node) }, false),
-                    "ge" => (if signed { g.bv_sle(b.node, a.node) } else { g.bv_ule(b.node, a.node) }, false),
+                    "lt" => (if signed { g.bv_slt(na, nb) } else { g.bv_ult(na, nb) }, false),
+                    "le" => (if signed { g.bv_sle(na, nb) } else { g.bv_ule(na, nb) }, false),
+                    "gt" => (if signed { g.bv_slt(nb, na) } else { g.bv_ult(nb, na) }, false),
+                    "ge" => (if signed { g.bv_sle(nb, na) } else { g.bv_ule(nb, na) }, false),
                     _ => unreachable!(),
                 };
-                return Ok(SpecVal { node, signed: out_signed });
+                return Ok(SpecVal::scalar(node, out_signed));
             }
         }
 
@@ -1468,11 +2473,13 @@ fn lower_spec_app_ctx(
             ("rotate-right-", "rotr"),
         ] {
             if let Some((w, signed)) = suffix_width(op, prefix, word_bits) {
-                let a = lower_spec_term_ctx(g, args[0], env, Some((SemTy::Bv(w), signed)), word_bits, fn_defs, fuel)?;
-                let b = lower_spec_term_ctx(g, args[1], env, Some((SemTy::Bv(32), false)), word_bits, fn_defs, fuel)?;
-                let bw = g.bv_width(b.node);
+                let a = lower_spec_term_ctx(g, args[0], env, Some(&scalar_hint(SemTy::Bv(w), signed)), ctx, fuel)?;
+                let b = lower_spec_term_ctx(g, args[1], env, Some(&scalar_hint(SemTy::Bv(32), false)), ctx, fuel)?;
+                let (na, _) = a.as_scalar()?;
+                let (nb, _) = b.as_scalar()?;
+                let bw = g.bv_width(nb);
                 let mask = g.bv_const(bw, (w - 1) as u128);
-                let masked = g.bv_and(b.node, mask);
+                let masked = g.bv_and(nb, mask);
                 let sh = if bw > w {
                     g.bv_trunc(masked, w)
                 } else if bw < w {
@@ -1481,25 +2488,46 @@ fn lower_spec_app_ctx(
                     masked
                 };
                 let node = match kind {
-                    "shl" => g.bv_shl(a.node, sh),
-                    "shr" => if signed { g.bv_ashr(a.node, sh) } else { g.bv_lshr(a.node, sh) },
-                    "rotl" => g.bv_fshl(a.node, a.node, sh),
-                    "rotr" => g.bv_fshr(a.node, a.node, sh),
+                    "shl" => g.bv_shl(na, sh),
+                    "shr" => if signed { g.bv_ashr(na, sh) } else { g.bv_lshr(na, sh) },
+                    "rotl" => g.bv_fshl(na, na, sh),
+                    "rotr" => g.bv_fshr(na, na, sh),
                     _ => unreachable!(),
                 };
-                return Ok(SpecVal { node, signed });
+                return Ok(SpecVal::scalar(node, signed));
             }
         }
     }
 
-    // Unfold pure module function definitions directly into the bit-vector graph.
+    // 3-arg / 4-arg SIMD helpers
+    if args.len() == 3 && op == "simd-bitselect" {
+        let h128 = scalar_hint(SemTy::Bv(128), false);
+        let m = lower_spec_term_ctx(g, args[0], env, Some(&h128), ctx, fuel)?.as_scalar()?.0;
+        let a = lower_spec_term_ctx(g, args[1], env, Some(&h128), ctx, fuel)?.as_scalar()?.0;
+        let b = lower_spec_term_ctx(g, args[2], env, Some(&h128), ctx, fuel)?.as_scalar()?.0;
+        let x = g.bv_xor(a, b);
+        let y = g.bv_and(x, m);
+        return Ok(SpecVal::scalar(g.bv_xor(y, b), false));
+    }
+    if args.len() == 4 && op == "simd-u32x4-pack" {
+        let h32 = scalar_hint(SemTy::Bv(32), false);
+        let a = lower_spec_term_ctx(g, args[0], env, Some(&h32), ctx, fuel)?.as_scalar()?.0;
+        let b = lower_spec_term_ctx(g, args[1], env, Some(&h32), ctx, fuel)?.as_scalar()?.0;
+        let c = lower_spec_term_ctx(g, args[2], env, Some(&h32), ctx, fuel)?.as_scalar()?.0;
+        let d = lower_spec_term_ctx(g, args[3], env, Some(&h32), ctx, fuel)?.as_scalar()?.0;
+        let hi = g.bv_concat(d, c);
+        let lo = g.bv_concat(b, a);
+        return Ok(SpecVal::scalar(g.bv_concat(hi, lo), false));
+    }
+
+    // Unfold module/imported function definitions directly into the bit-vector graph.
     if fuel > 0 {
-        if let Some(def) = fn_defs.get(op) {
+        if let Some(def) = ctx.lookup_fn(raw_op) {
             if def.params.len() == args.len() {
                 let mut callee_env = HashMap::with_capacity(args.len());
                 for (i, (pname, arg_tm)) in def.params.iter().zip(args.iter()).enumerate() {
-                    let phint = def.param_hints.get(i).copied().flatten();
-                    let val = lower_spec_term_ctx(g, arg_tm, env, phint, word_bits, fn_defs, fuel)?;
+                    let phint = def.param_hints.get(i).and_then(|o| o.as_ref());
+                    let val = lower_spec_term_ctx(g, arg_tm, env, phint, ctx, fuel)?;
                     if pname != "_" {
                         callee_env.insert(pname.clone(), val);
                     }
@@ -1508,9 +2536,8 @@ fn lower_spec_app_ctx(
                     g,
                     def.body,
                     &callee_env,
-                    def.ret_hint.or(hint),
-                    word_bits,
-                    fn_defs,
+                    def.ret_hint.as_ref().or(hint),
+                    ctx,
                     fuel - 1,
                 );
             }
@@ -1518,8 +2545,239 @@ fn lower_spec_app_ctx(
     }
 
     Err(format!(
-        "unsupported operation `{op}` ({} arg(s)) in prim spec lowering",
+        "unsupported operation `{raw_op}` ({} arg(s)) in prim spec lowering",
         args.len()
+    ))
+}
+
+/// Evaluate an already-lowered `ITerm::App` operation over `SpecVal` arguments
+/// (used by `by bv_decide` on index-level function applications).
+fn eval_spec_op_vals(
+    g: &mut SemGraph,
+    raw_op: &str,
+    op: &str,
+    vals: &[SpecVal],
+    hint: Option<&SpecTypeShape>,
+    ctx: &mut SpecCtx<'_>,
+    fuel: u32,
+) -> Result<SpecVal, String> {
+    let word_bits = ctx.word_bits;
+
+    // 1-arg ops
+    if vals.len() == 1 {
+        if op == "not" || op == "na-not" {
+            let (na, _) = vals[0].as_scalar()?;
+            return Ok(SpecVal::scalar(g.not(na), false));
+        }
+        if op == "u128-lo-u64" {
+            let (na, _) = vals[0].as_scalar()?;
+            return Ok(SpecVal::scalar(g.bv_extract(na, 63, 0), false));
+        }
+        if op == "u128-hi-u64" {
+            let (na, _) = vals[0].as_scalar()?;
+            return Ok(SpecVal::scalar(g.bv_extract(na, 127, 64), false));
+        }
+        if let Some((_, signed)) = suffix_width(op, "bit-not-", word_bits) {
+            let (na, _) = vals[0].as_scalar()?;
+            return Ok(SpecVal::scalar(g.bv_not(na), signed));
+        }
+        if let Some((_, signed)) = suffix_width(op, "wrapping-neg-", word_bits) {
+            let (na, _) = vals[0].as_scalar()?;
+            return Ok(SpecVal::scalar(g.bv_neg(na), signed));
+        }
+        if let Some((_, signed)) = suffix_width(op, "reverse-bits-", word_bits) {
+            let (na, _) = vals[0].as_scalar()?;
+            return Ok(SpecVal::scalar(g.bv_bitreverse(na), signed));
+        }
+        if let Some((_, signed)) = suffix_width(op, "swap-bytes-", word_bits) {
+            let (na, _) = vals[0].as_scalar()?;
+            return Ok(SpecVal::scalar(g.bv_bswap(na), signed));
+        }
+        if let Some((from_w, from_s, to_w, to_s)) = parse_conv_name(op, word_bits) {
+            let (na, _) = vals[0].as_scalar()?;
+            let actual_w = g.bv_width(na);
+            let src = if actual_w == from_w {
+                na
+            } else if actual_w > from_w {
+                g.bv_trunc(na, from_w)
+            } else {
+                g.bv_zext(na, from_w)
+            };
+            let node = if to_w == from_w {
+                src
+            } else if to_w < from_w {
+                g.bv_trunc(src, to_w)
+            } else if from_s {
+                g.bv_sext(src, to_w)
+            } else {
+                g.bv_zext(src, to_w)
+            };
+            return Ok(SpecVal::scalar(node, to_s));
+        }
+        if matches!(op, "simd-u8x16-splat" | "simd-u16x8-splat" | "simd-u32x4-splat" | "simd-u64x2-splat") {
+            let (lanes, ew): (usize, u16) = match op {
+                "simd-u8x16-splat" => (16, 8),
+                "simd-u16x8-splat" => (8, 16),
+                "simd-u32x4-splat" => (4, 32),
+                _ => (2, 64),
+            };
+            let (raw_lane, _) = vals[0].as_scalar()?;
+            let lane = if g.bv_width(raw_lane) == ew {
+                raw_lane
+            } else if g.bv_width(raw_lane) > ew {
+                g.bv_trunc(raw_lane, ew)
+            } else {
+                g.bv_zext(raw_lane, ew)
+            };
+            let mut acc = lane;
+            for _ in 1..lanes {
+                acc = g.bv_concat(acc, lane);
+            }
+            return Ok(SpecVal::scalar(acc, false));
+        }
+    }
+
+    // 2-arg ops
+    if vals.len() == 2 {
+        match op {
+            "&&" | "both" | "na-and" => {
+                let (na, _) = vals[0].as_scalar()?;
+                let (nb, _) = vals[1].as_scalar()?;
+                return Ok(SpecVal::scalar(g.and(na, nb), false));
+            }
+            "||" | "na-or" => {
+                let (na, _) = vals[0].as_scalar()?;
+                let (nb, _) = vals[1].as_scalar()?;
+                return Ok(SpecVal::scalar(g.or(na, nb), false));
+            }
+            "clmul-u64" => {
+                let (na, _) = vals[0].as_scalar()?;
+                let (nb, _) = vals[1].as_scalar()?;
+                return Ok(SpecVal::scalar(g.bv_clmul(na, nb), false));
+            }
+            "simd-u64x2-pack" => {
+                let (nlo, _) = vals[0].as_scalar()?;
+                let (nhi, _) = vals[1].as_scalar()?;
+                return Ok(SpecVal::scalar(g.bv_concat(nhi, nlo), false));
+            }
+            _ => {}
+        }
+        let coerce_w = |g: &mut SemGraph, n: NodeId, w: u16| {
+            let aw = g.bv_width(n);
+            if aw == w { n } else if aw > w { g.bv_trunc(n, w) } else { g.bv_zext(n, w) }
+        };
+        if let Some((w, false)) = suffix_width(op, "saturating-sub-", word_bits) {
+            let na = coerce_w(g, vals[0].as_scalar()?.0, w);
+            let nb = coerce_w(g, vals[1].as_scalar()?.0, w);
+            let under = g.bv_ult(na, nb);
+            let zero = g.bv_const(w, 0);
+            let diff = g.bv_sub(na, nb);
+            return Ok(SpecVal::scalar(g.ite(under, zero, diff), false));
+        }
+        for (prefix, kind) in [
+            ("wrapping-add-", "add"),
+            ("wrapping-sub-", "sub"),
+            ("wrapping-mul-", "mul"),
+            ("bit-and-", "and"),
+            ("bit-or-", "or"),
+            ("bit-xor-", "xor"),
+            ("eq-", "eq"),
+            ("ne-", "ne"),
+            ("lt-", "lt"),
+            ("le-", "le"),
+            ("gt-", "gt"),
+            ("ge-", "ge"),
+        ] {
+            if let Some((w, signed)) = suffix_width(op, prefix, word_bits) {
+                let na = coerce_w(g, vals[0].as_scalar()?.0, w);
+                let nb = coerce_w(g, vals[1].as_scalar()?.0, w);
+                let (node, out_signed) = match kind {
+                    "add" => (g.bv_add(na, nb), signed),
+                    "sub" => (g.bv_sub(na, nb), signed),
+                    "mul" => (g.bv_mul(na, nb), signed),
+                    "and" => (g.bv_and(na, nb), signed),
+                    "or" => (g.bv_or(na, nb), signed),
+                    "xor" => (g.bv_xor(na, nb), signed),
+                    "eq" => (g.bv_eq(na, nb), false),
+                    "ne" => {
+                        let e = g.bv_eq(na, nb);
+                        (g.not(e), false)
+                    }
+                    "lt" => (if signed { g.bv_slt(na, nb) } else { g.bv_ult(na, nb) }, false),
+                    "le" => (if signed { g.bv_sle(na, nb) } else { g.bv_ule(na, nb) }, false),
+                    "gt" => (if signed { g.bv_slt(nb, na) } else { g.bv_ult(nb, na) }, false),
+                    "ge" => (if signed { g.bv_sle(nb, na) } else { g.bv_ule(nb, na) }, false),
+                    _ => unreachable!(),
+                };
+                return Ok(SpecVal::scalar(node, out_signed));
+            }
+        }
+        for (prefix, kind) in [
+            ("wrapping-shl-", "shl"),
+            ("wrapping-shr-", "shr"),
+            ("rotate-left-", "rotl"),
+            ("rotate-right-", "rotr"),
+        ] {
+            if let Some((w, signed)) = suffix_width(op, prefix, word_bits) {
+                let na = coerce_w(g, vals[0].as_scalar()?.0, w);
+                let nb = vals[1].as_scalar()?.0;
+                let bw = g.bv_width(nb);
+                let mask = g.bv_const(bw, (w - 1) as u128);
+                let masked = g.bv_and(nb, mask);
+                let sh = if bw > w {
+                    g.bv_trunc(masked, w)
+                } else if bw < w {
+                    g.bv_zext(masked, w)
+                } else {
+                    masked
+                };
+                let node = match kind {
+                    "shl" => g.bv_shl(na, sh),
+                    "shr" => if signed { g.bv_ashr(na, sh) } else { g.bv_lshr(na, sh) },
+                    "rotl" => g.bv_fshl(na, na, sh),
+                    "rotr" => g.bv_fshr(na, na, sh),
+                    _ => unreachable!(),
+                };
+                return Ok(SpecVal::scalar(node, signed));
+            }
+        }
+    }
+
+    // Unfold module/imported function definition directly over evaluated SpecVal args.
+    if fuel > 0 {
+        if let Some(def) = ctx.lookup_fn(raw_op) {
+            if def.params.len() == vals.len() {
+                let mut callee_env = HashMap::with_capacity(vals.len());
+                for (i, (pname, val)) in def.params.iter().zip(vals.iter()).enumerate() {
+                    let coerced = match (def.param_hints.get(i).and_then(|o| o.as_ref()), val) {
+                        (Some(SpecTypeShape::Scalar(SemTy::Bv(w), sgn)), SpecVal::Scalar { node, .. })
+                            if g.ty(*node) != SemTy::Bv(*w) =>
+                        {
+                            let aw = g.bv_width(*node);
+                            let n2 = if aw > *w { g.bv_trunc(*node, *w) } else { g.bv_zext(*node, *w) };
+                            SpecVal::scalar(n2, *sgn)
+                        }
+                        _ => val.clone(),
+                    };
+                    if pname != "_" {
+                        callee_env.insert(pname.clone(), coerced);
+                    }
+                }
+                return lower_spec_term_ctx(
+                    g,
+                    def.body,
+                    &callee_env,
+                    def.ret_hint.as_ref().or(hint),
+                    ctx,
+                    fuel - 1,
+                );
+            }
+        }
+    }
+
+    Err(format!(
+        "unsupported operation `{raw_op}` ({} arg(s)) in `bv_decide`",
+        vals.len()
     ))
 }
 

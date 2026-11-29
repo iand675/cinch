@@ -6,7 +6,7 @@ module Cinch.Core where
 
   import Cinch.Index
   import Cinch.Type
-  import Cinch.Promote (PromotedFn)
+  import Cinch.Promote (PromotedFn, is-promoted-fn-name)
   import Cinch.Nominal (global-data-string-length, global-data-string-string, interface-global, global-data-core-cons, global-data-core-nil, global-data-core-result, global-data-ordering-eq, global-data-ordering-gt, global-data-ordering-lt, global-data-ordering-ordering)
   import Cinch.Proof
   import Cinch.Total
@@ -59,6 +59,8 @@ module Cinch.Core where
   export scoped-refinement-predicate
   export core-arithmetic, proof-variable, borrow-read-variable, number-sort, bool-type, same-number-sort
   export scoped-core-equation-facts, extend-equation-prefix, pattern-value
+  export PriorClause, PriorCovering, PriorGuarded, normalize-prior-clauses, extend-equation-prefix-with, scoped-prior-equation-facts
+  export PriorCaseGuard, MkPriorCaseGuard, normalize-case-guards, extend-case-guards, prior-guard-case-facts
   export nullary-constructor-index, constructor-index-parts, scoped-total-call-index, scope-bodies, with-body-bindings, core-definition-bodies-closed, seal-definition-with-bodies
   export CoreClause, CoreDefinition
   export valid-integer-literal, term-children, runtime-term-children
@@ -1899,15 +1901,16 @@ module Cinch.Core where
   unique entries seen = case entries of [] -> []; (id, k) : rest -> if has-id id seen then unique rest seen else (id, k) : unique rest ((id, k) : seen)
   seal-patterns :: Store -> List CorePattern -> List CorePattern
   seal-patterns st ps = case ps of [] -> []; p : rest -> (map-pattern-types (freeze-type st) p) : (seal-patterns st rest)
-  seal-clauses :: BodyBindings -> List GuardedBinding -> List CoreEffect -> List (Nat, UType) -> Store -> List (List CorePattern) -> List CoreClause -> List CoreClause
+  seal-clauses :: BodyBindings -> List GuardedBinding -> List CoreEffect -> List (Nat, UType) -> Store -> List PriorClause -> List CoreClause -> List CoreClause
   seal-clauses bodies guards effs values st earlier clauses = case clauses of
     [] -> []
     (CoreClause s ps body) : rest -> let patterns = seal-patterns st ps in
       let frozen = map-term-types (freeze-type st) body in
       let scope = with-proof-effects effs (with-guarded-bindings guards (with-checked-body-bindings bodies (make-proof-scope values []))) in
       let gamma = proof-patterns patterns scope in
-      let checked = refresh-certificates gamma (scoped-core-equation-facts gamma earlier patterns) frozen in
-      (CoreClause s patterns checked) : (seal-clauses bodies guards effs values st (extend-equation-prefix patterns checked earlier) rest)
+      let eq-facts = scoped-prior-equation-facts gamma earlier patterns in
+      let checked = refresh-certificates gamma eq-facts frozen in
+      (CoreClause s patterns checked) : (seal-clauses bodies guards effs values st (extend-equation-prefix-with gamma eq-facts patterns checked earlier) rest)
   normalize-valid-type :: Store -> UType -> UType
   normalize-valid-type st ty = if valid-type ty then normalize st ty else UError
   seal-definition :: Store -> CoreDefinition -> CoreDefinition
@@ -2191,7 +2194,7 @@ module Cinch.Core where
     UBound id name kind -> kind-index-scope bound rigid kind && (case value-carrier kind of Some carrier -> local-id id bound; None -> True)
     URigid id name level kind -> kind-index-scope bound rigid kind && (case value-carrier kind of Some carrier -> local-id id rigid || (ge-i64 (string-compare name "$sing_") 0 && lt-i64 (string-compare name "$sing`") 0) || (ge-i64 (string-compare name "$gadt_") 0 && lt-i64 (string-compare name "$gadt`") 0); None -> True)
     UMeta id kind -> False
-    UCon name kind -> kind-index-scope bound rigid kind && (case value-carrier kind of Some carrier -> False; None -> True)
+    UCon name kind -> kind-index-scope bound rigid kind && (case value-carrier kind of Some carrier -> is-promoted-fn-name name; None -> True)
     UApp a b -> type-index-scope bound rigid a && type-index-scope bound rigid b
     UFun a b -> type-index-scope bound rigid a && type-index-scope bound rigid b
     UFunEff a row b -> type-index-scope bound rigid a && type-index-scope bound rigid row && type-index-scope bound rigid b
@@ -3246,6 +3249,262 @@ module Cinch.Core where
   case-rest-facts :: ProofScope -> List Proposition -> CoreTerm -> CorePattern -> CoreTerm -> List Proposition
   case-rest-facts gamma facts value pattern body = facts-after-writes gamma
     (scoped-core-case-rest-facts gamma facts value pattern body <> facts) (guard-fallthrough-writes body)
+  -- Pattern-guard fallthrough tracking: an earlier guarded row (in either a
+  -- `case` expression or a multi-equation function definition) whose pattern
+  -- subsumes a later row must have matched on entry to that later row, so its
+  -- pure guard must have evaluated to `False`. Negated guard facts are renamed
+  -- simultaneously from the earlier pattern's binders to the later row's
+  -- binders (or scrutinee), rejecting any proposition that would mention an
+  -- unmapped binder.
+  data PriorClause where
+    PriorCovering :: List CorePattern -> PriorClause
+    PriorGuarded :: List CorePattern -> List Nat -> Proposition -> PriorClause
+
+  data PriorCaseGuard where
+    MkPriorCaseGuard :: CorePattern -> List Nat -> Proposition -> PriorCaseGuard
+
+  normalize-prior-clauses :: Store -> List PriorClause -> List PriorClause
+  normalize-prior-clauses st clauses = case clauses of
+    [] -> []
+    (PriorCovering ps) : rest -> (PriorCovering (normalize-patterns-list st ps)) : (normalize-prior-clauses st rest)
+    (PriorGuarded ps ids prop) : rest -> (PriorGuarded (normalize-patterns-list st ps) ids prop) : (normalize-prior-clauses st rest)
+
+  normalize-patterns-list :: Store -> List CorePattern -> List CorePattern
+  normalize-patterns-list st ps = case ps of
+    [] -> []
+    p : rest -> (normalize-pattern-types st p) : (normalize-patterns-list st rest)
+
+  normalize-case-guards :: Store -> List PriorCaseGuard -> List PriorCaseGuard
+  normalize-case-guards st priors = case priors of
+    [] -> []
+    (MkPriorCaseGuard p ids prop) : rest -> (MkPriorCaseGuard (normalize-pattern-types st p) ids prop) : (normalize-case-guards st rest)
+
+  pattern-bound-ids :: CorePattern -> List Nat
+  pattern-bound-ids pat = case pat of
+    CPVar sp ty id name -> [id]
+    CPProof sp ty id name -> [id]
+    CPErasedValue sp ty id name -> [id]
+    CPAs sp ty id name inner -> id : (pattern-bound-ids inner)
+    CPConstructor sp ty name actuals ctor fields -> pattern-bound-ids fields
+    CPTuple sp ty fields -> pattern-bound-ids fields
+    CPField sp first rest -> pattern-bound-ids first <> pattern-bound-ids rest
+    other -> []
+
+  patterns-bound-ids :: List CorePattern -> List Nat
+  patterns-bound-ids ps = case ps of
+    [] -> []
+    p : rest -> pattern-bound-ids p <> patterns-bound-ids rest
+
+  pattern-subsumes :: CorePattern -> CorePattern -> Option CoreTerm -> Option (List (Nat, CoreTerm))
+  pattern-subsumes prior current scrut = case prior of
+    CPWild sp ty -> Some []
+    CPProof sp ty pid name -> Some []
+    CPVar sp ty pid name -> case pattern-value current of
+      Some v -> Some [(pid, v)]
+      None -> case scrut of
+        Some s -> Some [(pid, s)]
+        None -> Some []
+    CPErasedValue sp ty pid name -> case pattern-value current of
+      Some v -> Some [(pid, v)]
+      None -> Some []
+    CPAs sp ty pid name pinner -> case pattern-subsumes pinner current scrut of
+      Some pairs -> case pattern-value current of
+        Some v -> Some ((pid, v) : pairs)
+        None -> case scrut of
+          Some s -> Some ((pid, s) : pairs)
+          None -> Some pairs
+      None -> None
+    other -> case current of
+      CPAs csp cty cid cname cinner -> pattern-subsumes prior cinner (Some (CLocal csp cty cid cname []))
+      other2 -> case prior of
+        CPInt sp ty t1 -> (case current of CPInt _ _ t2 -> if t1 == t2 then Some [] else None; other3 -> None)
+        CPString sp ty t1 -> (case current of CPString _ _ t2 -> if t1 == t2 then Some [] else None; other3 -> None)
+        CPChar sp ty t1 -> (case current of CPChar _ _ t2 -> if t1 == t2 then Some [] else None; other3 -> None)
+        CPSymbol sp ty t1 -> (case current of CPSymbol _ _ t2 -> if t1 == t2 then Some [] else None; other3 -> None)
+        CPTuple sp ty f1 -> (case current of CPTuple _ _ f2 -> pattern-fields-subsumes f1 f2; other3 -> None)
+        CPConstructor sp ty n1 _ _ f1 -> (case current of
+          CPConstructor _ _ n2 _ _ f2 -> if n1 == n2 then pattern-fields-subsumes f1 f2 else None
+          other3 -> None)
+        other3 -> None
+
+  pattern-fields-subsumes :: CorePattern -> CorePattern -> Option (List (Nat, CoreTerm))
+  pattern-fields-subsumes f1 f2 = case (f1, f2) of
+    (CPDone _, CPDone _) -> Some []
+    (CPField _ p1 r1, CPField _ p2 r2) -> case pattern-subsumes p1 p2 None of
+      Some head-pairs -> case pattern-fields-subsumes r1 r2 of
+        Some tail-pairs -> Some (head-pairs <> tail-pairs)
+        None -> None
+      None -> None
+    other -> None
+
+  patterns-subsume :: List CorePattern -> List CorePattern -> Option (List (Nat, CoreTerm))
+  patterns-subsume ps1 ps2 = case (ps1, ps2) of
+    ([], []) -> Some []
+    (p1 : r1, p2 : r2) -> case pattern-subsumes p1 p2 None of
+      Some head-pairs -> case patterns-subsume r1 r2 of
+        Some tail-pairs -> Some (head-pairs <> tail-pairs)
+        None -> None
+      None -> None
+    other -> None
+
+  build-var-mapping :: ProofScope -> List Proposition -> List (Nat, CoreTerm) -> List (String, Arithmetic)
+  build-var-mapping gamma facts pairs = case pairs of
+    [] -> []
+    (pid, dest) : rest ->
+      let more = build-var-mapping gamma facts rest in
+      let ps = nat-to-string pid in
+      case dest of
+        CLocal sp ty tid name [] ->
+          let ts = nat-to-string tid in
+          (string-concat "#value:" ps, AVariable (string-concat "#value:" ts))
+            : (string-concat "#bytes-length:" ps, AVariable (string-concat "#bytes-length:" ts))
+            : (string-concat "#list-length:" ps, AVariable (string-concat "#list-length:" ts))
+            : (string-concat "#list-shape:" ps, AVariable (string-concat "#list-shape:" ts))
+            : (string-concat "#nominal-value:" ps, AVariable (string-concat "#nominal-value:" ts))
+            : (string-concat "#total-bool:" ps, AVariable (string-concat "#total-bool:" ts))
+            : more
+        other -> case core-arithmetic gamma facts dest of
+          Some arith -> (string-concat "#value:" ps, arith) : more
+          None -> more
+
+  var-mentions-prior-id :: List Nat -> String -> Bool
+  var-mentions-prior-id ids name = case ids of
+    [] -> False
+    id : rest ->
+      let s = nat-to-string id in
+      name == string-concat "#value:" s
+        || name == string-concat "#bytes-length:" s
+        || name == string-concat "#list-length:" s
+        || name == string-concat "#list-shape:" s
+        || name == string-concat "#nominal-value:" s
+        || name == string-concat "#total-bool:" s
+        || name == string-concat "#borrow-read:" s
+        || (ge-i64 (string-compare name "#tf:") 0 && lt-i64 (string-compare name "#tf;") 0)
+        || var-mentions-prior-id rest name
+
+  lookup-var-mapping :: List (String, Arithmetic) -> String -> Option Arithmetic
+  lookup-var-mapping mapping name = case mapping of
+    [] -> None
+    (lhs-key, rhs-val) : rest -> if name == lhs-key then Some rhs-val else lookup-var-mapping rest name
+
+  subst-arithmetic-checked :: List Nat -> List (String, Arithmetic) -> Arithmetic -> Option Arithmetic
+  subst-arithmetic-checked ids mapping term = case term of
+    AInteger n -> Some (AInteger n)
+    AVariable name -> case lookup-var-mapping mapping name of
+      Some rhs-val -> Some rhs-val
+      None -> if var-mentions-prior-id ids name then None else Some (AVariable name)
+    APlus a b -> case subst-arithmetic-checked ids mapping a of
+      Some x -> case subst-arithmetic-checked ids mapping b of Some y -> Some (APlus x y); None -> None
+      None -> None
+    AMinus a b -> case subst-arithmetic-checked ids mapping a of
+      Some x -> case subst-arithmetic-checked ids mapping b of Some y -> Some (AMinus x y); None -> None
+      None -> None
+    ATimes a b -> case subst-arithmetic-checked ids mapping a of
+      Some x -> case subst-arithmetic-checked ids mapping b of Some y -> Some (ATimes x y); None -> None
+      None -> None
+    ACall f args -> case subst-arithmetic-checked ids mapping args of
+      Some a -> Some (ACall f a)
+      None -> None
+    AArgument first rest -> case subst-arithmetic-checked ids mapping first of
+      Some x -> case subst-arithmetic-checked ids mapping rest of Some y -> Some (AArgument x y); None -> None
+      None -> None
+    AArgumentsEnd -> Some AArgumentsEnd
+
+  subst-proposition-checked :: List Nat -> List (String, Arithmetic) -> Proposition -> Option Proposition
+  subst-proposition-checked ids mapping prop = case prop of
+    PTruth -> Some PTruth
+    PFalsehood -> Some PFalsehood
+    PCompare rel a b -> case subst-arithmetic-checked ids mapping a of
+      Some x -> case subst-arithmetic-checked ids mapping b of Some y -> Some (PCompare rel x y); None -> None
+      None -> None
+    PBoth a b -> case subst-proposition-checked ids mapping a of
+      Some x -> case subst-proposition-checked ids mapping b of Some y -> Some (PBoth x y); None -> None
+      None -> None
+    PEither a b -> case subst-proposition-checked ids mapping a of
+      Some x -> case subst-proposition-checked ids mapping b of Some y -> Some (PEither x y); None -> None
+      None -> None
+    PNegate a -> case subst-proposition-checked ids mapping a of
+      Some x -> Some (PNegate x)
+      None -> None
+
+  extract-guard-fallthrough :: ProofScope -> List Proposition -> List CorePattern -> CoreTerm -> Option (List Nat, Proposition)
+  extract-guard-fallthrough gamma facts patterns body = case body of
+    CRequire sp ty inner -> case ty of
+      URequire predicates _ -> case scoped-core-predicates gamma predicates of
+        Some ps -> extract-guard-fallthrough gamma (ps <> facts) patterns inner
+        None -> None
+      other -> None
+    CGuard sp ty guard rhs ->
+      if not (core-alternative-covers body)
+        && bool-type (core-type guard)
+        && contract-equal (core-effects guard) (URow UEnd)
+        && (case guard-fallthrough-writes body of [] -> True; other -> False)
+        && proof-term gamma facts guard then
+        (case scoped-core-branch gamma facts guard False of
+          Some negated -> Some (patterns-bound-ids patterns, negated)
+          None -> None)
+      else None
+    other -> None
+
+  keep-covering-clauses :: List PriorClause -> List PriorClause
+  keep-covering-clauses earlier = case earlier of
+    [] -> []
+    (PriorCovering ps) : rest -> (PriorCovering ps) : (keep-covering-clauses rest)
+    (PriorGuarded _ _ _) : rest -> keep-covering-clauses rest
+
+  extend-equation-prefix-with :: ProofScope -> List Proposition -> List CorePattern -> CoreTerm -> List PriorClause -> List PriorClause
+  extend-equation-prefix-with gamma facts patterns body earlier = case body of
+    CError sp -> earlier
+    other ->
+      if core-alternative-covers body then
+        if refutable-equation-proofs patterns then (PriorCovering patterns) : earlier else earlier
+      else case guard-fallthrough-writes body of
+        [] -> case extract-guard-fallthrough gamma facts patterns body of
+          Some (ids, negated) -> (PriorGuarded patterns ids negated) : earlier
+          None -> earlier
+        writes -> keep-covering-clauses earlier
+
+  scoped-prior-equation-facts :: ProofScope -> List PriorClause -> List CorePattern -> List Proposition
+  scoped-prior-equation-facts gamma earlier patterns = case earlier of
+    [] -> []
+    (PriorCovering first) : rest ->
+      (case single-refutable-column first patterns None of
+        Some (prior, current) -> (case pattern-value current of
+          Some value -> scoped-core-case-facts gamma [] value prior False
+          None -> [])
+        None -> []) <> scoped-prior-equation-facts gamma rest patterns
+    (PriorGuarded first ids negated) : rest ->
+      let more = scoped-prior-equation-facts gamma rest patterns in
+      case patterns-subsume first patterns of
+        Some pairs ->
+          let mapping = build-var-mapping gamma [] pairs in
+          (case subst-proposition-checked ids mapping negated of
+            Some fact -> fact : more
+            None -> more)
+        None -> more
+
+  extend-case-guards :: ProofScope -> List Proposition -> CorePattern -> CoreTerm -> List PriorCaseGuard -> List PriorCaseGuard
+  extend-case-guards gamma facts pattern body priors =
+    if core-alternative-covers body then priors
+    else case guard-fallthrough-writes body of
+      [] -> case extract-guard-fallthrough gamma facts [pattern] body of
+        Some (ids, negated) -> (MkPriorCaseGuard pattern ids negated) : priors
+        None -> priors
+      writes -> []
+
+  prior-guard-case-facts :: ProofScope -> List Proposition -> CoreTerm -> CorePattern -> List PriorCaseGuard -> List Proposition
+  prior-guard-case-facts gamma facts value pattern priors = case priors of
+    [] -> []
+    (MkPriorCaseGuard prior ids negated) : rest ->
+      let more = prior-guard-case-facts gamma facts value pattern rest in
+      case pattern-subsumes prior pattern (Some value) of
+        Some pairs ->
+          let mapping = build-var-mapping gamma facts pairs in
+          (case subst-proposition-checked ids mapping negated of
+            Some fact -> fact : more
+            None -> more)
+        None -> more
+
   -- A failed earlier equation refutes a column only if every other
   -- pattern always matches and the equation has no fallible guard.
   extend-equation-prefix :: List CorePattern -> CoreTerm -> List (List CorePattern) -> List (List CorePattern)
@@ -3465,11 +3724,15 @@ module Cinch.Core where
     else let writes = child-writes [f, x] in
       application-type (proof-after-writes gamma writes) (facts-after-writes gamma facts writes) ty row f x
   proof-case-alternatives :: ProofScope -> List Proposition -> CoreTerm -> CoreTerm -> Bool
-  proof-case-alternatives gamma facts value alternatives = case alternatives of
+  proof-case-alternatives gamma facts value alternatives =
+    proof-case-alternatives-with gamma facts value [] alternatives
+  proof-case-alternatives-with :: ProofScope -> List Proposition -> CoreTerm -> List PriorCaseGuard -> CoreTerm -> Bool
+  proof-case-alternatives-with gamma facts value priors alternatives = case alternatives of
     CAlternativesEnd sp -> True
     CAlternative sp pattern body rest -> let bound = proof-pattern pattern gamma in
-      proof-term bound (case-branch-facts bound facts value pattern True) body
-        && proof-case-alternatives (proof-after-writes gamma (guard-fallthrough-writes body)) (case-rest-facts gamma facts value pattern body) value rest
+      let branch-facts = prior-guard-case-facts bound facts value pattern priors <> case-branch-facts bound facts value pattern True in
+      proof-term bound branch-facts body
+        && proof-case-alternatives-with (proof-after-writes gamma (guard-fallthrough-writes body)) (case-rest-facts gamma facts value pattern body) value (extend-case-guards bound branch-facts pattern body priors) rest
     other -> False
   is-refinement :: UType -> Bool
   is-refinement ty = case refinement-view ty of URefine id name carrier predicate -> True; other -> False
@@ -3624,11 +3887,15 @@ module Cinch.Core where
       proof-term gamma facts value && proof-expected (proof-after-writes gamma writes) (facts-after-writes gamma facts writes) ty body
     other -> False
   refined-alternatives :: ProofScope -> List Proposition -> CoreTerm -> UType -> CoreTerm -> Bool
-  refined-alternatives gamma facts value ty alternatives = case alternatives of
+  refined-alternatives gamma facts value ty alternatives =
+    refined-alternatives-with gamma facts value ty [] alternatives
+  refined-alternatives-with :: ProofScope -> List Proposition -> CoreTerm -> UType -> List PriorCaseGuard -> CoreTerm -> Bool
+  refined-alternatives-with gamma facts value ty priors alternatives = case alternatives of
     CAlternativesEnd s -> True
     CAlternative s pattern body rest -> let bound = proof-pattern pattern gamma in
-      proof-expected bound (case-branch-facts bound facts value pattern True) ty body
-        && refined-alternatives (proof-after-writes gamma (guard-fallthrough-writes body)) (case-rest-facts gamma facts value pattern body) value ty rest
+      let branch-facts = prior-guard-case-facts bound facts value pattern priors <> case-branch-facts bound facts value pattern True in
+      proof-expected bound branch-facts ty body
+        && refined-alternatives-with (proof-after-writes gamma (guard-fallthrough-writes body)) (case-rest-facts gamma facts value pattern body) value ty (extend-case-guards bound branch-facts pattern body priors) rest
     other -> False
 
   proof-clauses :: List CoreClause -> Bool
@@ -3640,10 +3907,15 @@ module Cinch.Core where
   -- otherwise search again in the actual frozen context. The independent
   -- proof-term pass still checks the resulting certificate without repair.
   refresh-case-alternatives :: ProofScope -> List Proposition -> CoreTerm -> CoreTerm -> CoreTerm
-  refresh-case-alternatives gamma facts value alternatives = case alternatives of
+  refresh-case-alternatives gamma facts value alternatives =
+    refresh-case-alternatives-with gamma facts value [] alternatives
+  refresh-case-alternatives-with :: ProofScope -> List Proposition -> CoreTerm -> List PriorCaseGuard -> CoreTerm -> CoreTerm
+  refresh-case-alternatives-with gamma facts value priors alternatives = case alternatives of
     CAlternative sp pattern body rest -> let bound = proof-pattern pattern gamma in
-      CAlternative sp pattern (refresh-certificates bound (case-branch-facts bound facts value pattern True) body)
-        (refresh-case-alternatives (proof-after-writes gamma (guard-fallthrough-writes body)) (case-rest-facts gamma facts value pattern body) value rest)
+      let branch-facts = prior-guard-case-facts bound facts value pattern priors <> case-branch-facts bound facts value pattern True in
+      let refreshed = refresh-certificates bound branch-facts body in
+      CAlternative sp pattern refreshed
+        (refresh-case-alternatives-with (proof-after-writes gamma (guard-fallthrough-writes refreshed)) (case-rest-facts gamma facts value pattern refreshed) value (extend-case-guards bound branch-facts pattern refreshed priors) rest)
     other -> other
   refresh-certificates :: ProofScope -> List Proposition -> CoreTerm -> CoreTerm
   refresh-certificates gamma facts term = case term of
@@ -4073,6 +4345,18 @@ module Cinch.Core where
       else if string-length-function ty function symbol role then
         (case actual-index gamma facts input of Some value -> (case string-length-reading gamma value of Some reading -> Some (UIndexStringLength value); None -> None); None -> None)
       else None
+    CRefine s ty evidence body -> if certified-refinement gamma facts ty evidence body then
+      (case actual-index gamma facts body of
+        Some inner -> case index-of-type inner of
+          Some idx -> let out = UIndex ty idx in if valid-type out && index-runtime-admissible ty idx then Some out else None
+          None -> None
+        None -> None) else None
+    CRefineProof s ty witness body -> if scoped-refinement-proof gamma facts ty witness body then
+      (case actual-index gamma facts body of
+        Some inner -> case index-of-type inner of
+          Some idx -> let out = UIndex ty idx in if valid-type out && index-runtime-admissible ty idx then Some out else None
+          None -> None
+        None -> None) else None
     CForget s ty body -> if forgotten gamma facts ty body then (case body of
       CRefine at refined evidence actual -> actual-index gamma facts actual
       CRefineProof at refined witness actual -> actual-index gamma facts actual
@@ -4256,13 +4540,15 @@ module Cinch.Core where
   proof-contract-clauses-checked-in-effects :: List TypeFamilyRuleSet -> List PromotedFn -> BodyBindings -> List GuardedBinding -> List CoreEffect -> List (Nat, UType) -> UType -> List CoreClause -> Bool
   proof-contract-clauses-checked-in-effects fams proms bodies guards effs values expected clauses =
     proof-equations-in fams proms (with-proof-effects effs (with-guarded-bindings guards (with-checked-body-bindings bodies (make-proof-scope values [])))) expected [] clauses
-  proof-equations-in :: List TypeFamilyRuleSet -> List PromotedFn -> ProofScope -> UType -> List (List CorePattern) -> List CoreClause -> Bool
+  proof-equations-in :: List TypeFamilyRuleSet -> List PromotedFn -> ProofScope -> UType -> List PriorClause -> List CoreClause -> Bool
   proof-equations-in fams proms scope expected earlier clauses = case clauses of
     [] -> True
-    (CoreClause s patterns body) : rest -> (case patterns-result-in fams proms expected patterns of
-      Some result -> let gamma = proof-patterns patterns scope in
-        proof-expected-in fams proms gamma (scoped-core-equation-facts gamma earlier patterns) result body
-      None -> False) && proof-equations-in fams proms scope expected (extend-equation-prefix patterns body earlier) rest
+    (CoreClause s patterns body) : rest ->
+      let gamma = proof-patterns patterns scope in
+      let eq-facts = scoped-prior-equation-facts gamma earlier patterns in
+      (case patterns-result-in fams proms expected patterns of
+        Some result -> proof-expected-in fams proms gamma eq-facts result body
+        None -> False) && proof-equations-in fams proms scope expected (extend-equation-prefix-with gamma eq-facts patterns body earlier) rest
 
   selected-method-function :: ProofScope -> CoreTerm -> UType -> UType -> Option TotalFunction
   selected-method-function gamma method first second = case method of

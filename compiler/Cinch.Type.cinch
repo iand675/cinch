@@ -1448,7 +1448,7 @@ module Cinch.Type where
 
   normalized-variable :: Store -> UType -> UType
   normalized-variable st ty = case ty of
-    UCon name k -> if kind-is-ground k then ty else case normalize-kind st k of KValue carrier -> UIndex carrier (IGlobal name); kind -> UCon name kind
+    UCon name k -> if kind-is-ground k then ty else case normalize-kind st k of KValue carrier -> if is-promoted-fn-name name then UCon name (KValue carrier) else UIndex carrier (IGlobal name); kind -> UCon name kind
     UMeta id k -> if kind-is-ground k then ty else case normalize-kind st k of KValue carrier -> UIndex carrier (IMeta id); kind -> UMeta id kind
     UBound id name k -> if kind-is-ground k then ty else case normalize-kind st k of KValue carrier -> UIndex carrier (IBound id name); kind -> UBound id name kind
     URigid id name level k -> if kind-is-ground k then ty else case normalize-kind st k of KValue carrier -> UIndex carrier (IRigid id name level); kind -> URigid id name level kind
@@ -3165,6 +3165,7 @@ module Cinch.Type where
     UIndexPromote input -> typed-index-admissible input
     UIndexMath op left right -> typed-index-admissible left && typed-index-admissible right
     UApp f x -> (case typed-index-carrier value of Some carrier -> True; None -> False)
+    UCon name _ | is-promoted-fn-name name -> (case typed-index-carrier value of Some carrier -> True; None -> False)
     other -> case typed-index-carrier value of
       Some carrier -> case index-of-type value of Some term -> index-runtime-admissible carrier term; None -> False
       None -> False)

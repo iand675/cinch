@@ -353,6 +353,7 @@ module Main where
 #[test]
 fn verify_codegen_proves_real_networking_prelude_modules() {
     for module in [
+        "Crypto.Tls.Kernel",
         "Net.Aeron.Protocol",
         "Net.Quic.Varint",
         "Net.Http.V2.Frame",
@@ -365,4 +366,169 @@ fn verify_codegen_proves_real_networking_prelude_modules() {
             "cinch verify-codegen --module={module} must prove SemGraph(Core) ⊑ SemGraph(LLVM) with 0 disproved"
         );
     }
+}
+
+#[test]
+fn tls_kernel_and_crypto_bv_decide_proofs_are_mutation_sensitive() {
+    // Positive: import all verified modules (which executes every `by bv_decide` proof and
+    // TLA+ model check on the shared `Crypto.Tls.Kernel`) and run leak-checked execution.
+    let good = r#"
+module Main where
+  import Crypto.Tls.Kernel
+  import Crypto.Tls
+  import Net.Tls.Fast
+  import Net.Tls.Fast.Spec
+  import Net.Http.V2.Frame
+  import Net.Aeron.Protocol
+  import Data.Machine
+
+  main :: Int
+  main =
+    let st0 = tls-record-state-established 0 0 in
+    let st1 = tls-kernel-step-record st0 tls-evt-seal in
+    let st2 = tls-kernel-step-record st1 tls-evt-tx-key-update in
+    let st3 = tls-kernel-step-record st2 tls-evt-close in
+    let st4 = tls-kernel-step-record st3 tls-evt-seal in
+    let hdr = h2-frame-header-make 1234 1 5 42 in
+    let hdr2 = h2-frame-header-unpack-u128 (h2-frame-header-pack-u128 hdr) in
+    let sm = aeron-sm-header-make 1 2 3 64 4096 9876543210 in
+    if eq-u8 (tls-rs-last-ok st1) 1
+       && eq-u64 (tls-rs-tx-seq st1) 1
+       && eq-u32 (tls-rs-tx-epoch st2) 1
+       && eq-u64 (tls-rs-tx-seq st2) 0
+       && eq-u8 (tls-rs-phase st3) tls-rec-phase-closed
+       && eq-u8 (tls-rs-last-ok st4) 0
+       && h2-frame-header-eq hdr hdr2
+       && eq-i64 (aeron-sm-receiver-id sm) 9876543210
+    then 0
+    else 1
+"#;
+    build_and_run_leak_checked("tls-kernel-and-codecs", good, 0);
+
+    // Negative 1: mutating the TLS record kernel to allow tx-seq wrap at 2^64-1 MUST fail `by bv_decide`.
+    let bad_seq_wrap = r#"
+module Main where
+  import Crypto.Tls.Kernel
+  import Data.Machine
+
+  mutated-step :: TlsRecordState -> TlsRecordState
+  mutated-step st =
+    if eq-u8 st.rs-phase tls-rec-phase-established then
+      TlsRecordState tls-rec-phase-established 1 0 st.rs-tx-epoch st.rs-rx-epoch 0 (wrapping-add-u64 st.rs-tx-seq 1) st.rs-rx-seq
+    else
+      TlsRecordState st.rs-phase 0 0 st.rs-tx-epoch st.rs-rx-epoch 0 st.rs-tx-seq st.rs-rx-seq
+
+  proof mutated-never-wraps ::
+    (st :: TlsRecordState) ->
+    (h :: Eq (tls-rs-tx-seq st) tls-kernel-max-seq) ->
+    Eq (tls-rs-last-ok (mutated-step st)) 0
+  proof mutated-never-wraps st h = by bv_decide
+
+  main :: Int
+  main = 0
+"#;
+    let err = check_project("bad-tls-seq-wrap", bad_seq_wrap)
+        .expect_err("mutating TLS seq-wrap guard must be disproved by bv_decide");
+    assert!(
+        err.contains("bv_decide") || err.contains("disproved") || err.contains("counterexample") || err.contains("could not discharge"),
+        "expected bv_decide disproof error, got: {err}"
+    );
+
+    // Negative 2: mutating the TLS handshake kernel to allow auth bypass (SH -> Established) MUST fail `by bv_decide`.
+    let bad_auth_bypass = r#"
+module Main where
+  import Crypto.Tls.Kernel
+  import Data.Machine
+
+  mutated-client-hs :: U8 -> U8 -> U8
+  mutated-client-hs phase mtype =
+    if eq-u8 phase tls-cli-wait-sh then
+      if eq-u8 mtype 2 then tls-cli-established else tls-cli-alert
+    else tls-kernel-step-client-hs phase mtype
+
+  proof mutated-requires-finished ::
+    (phase :: U8) -> (mtype :: U8) ->
+    (h1 :: Eq (ne-u8 phase tls-cli-established) True) ->
+    (h2 :: Eq (mutated-client-hs phase mtype) tls-cli-established) ->
+    Eq phase tls-cli-wait-fin && Eq mtype 20
+  proof mutated-requires-finished phase mtype h1 h2 = by bv_decide
+
+  main :: Int
+  main = 0
+"#;
+    let err = check_project("bad-tls-auth-bypass", bad_auth_bypass)
+        .expect_err("mutating TLS handshake to bypass Finished must be disproved by bv_decide");
+    assert!(
+        err.contains("bv_decide") || err.contains("disproved") || err.contains("counterexample") || err.contains("could not discharge"),
+        "expected bv_decide disproof error, got: {err}"
+    );
+
+    // Negative 3: mutating AES MixColumns column rotation (`rotr 24` -> `rotr 16`) MUST break M^2 = P.
+    let bad_aes_mix = r#"
+module Main where
+  import Data.Machine
+  import Data.Wide
+
+  good-xtime :: U128 -> U128
+  good-xtime v =
+    let doubled = simd-u8x16-add v v in
+    let high = simd-u8x16-cmpgt v (simd-u8x16-splat 127) in
+    bit-xor-u128 doubled (bit-and-u128 high (simd-u8x16-splat 27))
+
+  good-prep :: U128 -> U128
+  good-prep v =
+    let r2 = simd-u32x4-rotr v 16 in
+    bit-xor-u128 v (good-xtime (good-xtime (bit-xor-u128 v r2)))
+
+  bad-mix-columns :: U128 -> U128
+  bad-mix-columns v =
+    let r1 = simd-u32x4-rotr v 8 in
+    let r2 = simd-u32x4-rotr v 16 in
+    let r3 = simd-u32x4-rotr v 16 in
+    bit-xor-u128 (bit-xor-u128 (good-xtime (bit-xor-u128 v r1)) r1) (bit-xor-u128 r2 r3)
+
+  proof bad-mix-square ::
+    (v :: U128) ->
+    Eq (bad-mix-columns (bad-mix-columns v)) (good-prep v)
+  proof bad-mix-square v = by bv_decide
+
+  main :: Int
+  main = 0
+"#;
+    let err = check_project("bad-aes-mix", bad_aes_mix)
+        .expect_err("mutating AES MixColumns rotation must break M^2 = P under bv_decide");
+    assert!(
+        err.contains("bv_decide") || err.contains("disproved") || err.contains("counterexample") || err.contains("could not discharge"),
+        "expected bv_decide disproof error, got: {err}"
+    );
+
+    // Negative 4: mutating HTTP/2 frame header bit shift MUST break the wire roundtrip under bv_decide.
+    let bad_h2_codec = r#"
+module Main where
+  import Net.Http.V2.Frame
+  import Data.Machine
+  import Data.Wide
+
+  bad-pack :: H2FrameHeader -> U128
+  bad-pack hdr =
+    bit-xor-u128 (h2-frame-header-pack-u128 hdr) 1
+
+  proof bad-h2-roundtrip ::
+    (len :: U32) -> (ftype :: U8) -> (flags :: U8) -> (sid :: U32) ->
+    Eq
+      (h2-frame-header-eq
+        (h2-frame-header-unpack-u128 (bad-pack (h2-frame-header-make len ftype flags sid)))
+        (h2-frame-header-make len ftype flags sid))
+      True
+  proof bad-h2-roundtrip len ftype flags sid = by bv_decide
+
+  main :: Int
+  main = 0
+"#;
+    let err = check_project("bad-h2-codec", bad_h2_codec)
+        .expect_err("mutating HTTP/2 wire header encoder must be disproved by bv_decide");
+    assert!(
+        err.contains("bv_decide") || err.contains("disproved") || err.contains("counterexample") || err.contains("could not discharge"),
+        "expected bv_decide disproof error, got: {err}"
+    );
 }

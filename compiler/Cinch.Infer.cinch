@@ -8,7 +8,7 @@ module Cinch.Infer where
   import Cinch.Type
   import Cinch.Promote
   import Cinch.Foreign (ForeignPlan, foreign-export-plan, foreign-plan, foreign-plan-with-values, foreign-export-plan-with-values, foreign-document, primitive-plan)
-  import Cinch.PrimVerify (SpecDef, MkSpecDef, VerifyOutcome, OutcomeVerified, OutcomeAssumed, OutcomeDisproved, OutcomeRejected, OutcomeOpen, verify-rewrite-rule-for, verify-rewrite-rule-with-defs, is-verify-justification-word)
+  import Cinch.PrimVerify (SpecDef, MkSpecDef, SpecShape, SSScalar, SSRecord, SSUnit, SpecRecordDef, MkSpecRecordDef, SemType, SBool, SBv, VerifyOutcome, OutcomeVerified, OutcomeAssumed, OutcomeDisproved, OutcomeRejected, OutcomeOpen, verify-rewrite-rule-for, verify-rewrite-rule-with-defs, verify-rewrite-rule-with-defs-and-records, verify-prop-bv, is-verify-justification-word)
   import Cinch.Index
   import Cinch.Total
   import Cinch.BodyContract
@@ -253,6 +253,17 @@ module Cinch.Infer where
       let indexed = (case alias of DRefine site name parameters binder predicate -> hash-map-insert name alias refinements; other -> refinements) in
       TypeContext handling kinds (alias : aliases, indexed, parsed, foreign-rows, update-record-index alias records)
         active observers effects source-classes (declaration-payloads alias payloads) fams
+
+  context-add-bv-sig :: String -> Decl -> TypeContext -> TypeContext
+  context-add-bv-sig name decl context = case context of
+    TypeContext handling kinds (aliases, refinements, parsed, foreign-rows, records) active observers effects source-classes payloads fams ->
+      TypeContext handling kinds (aliases, hash-map-insert ("bv-sig:" <> name) decl refinements, parsed, foreign-rows, records)
+        active observers effects source-classes payloads fams
+
+  context-lookup-bv-sig :: String -> TypeContext -> Option Decl
+  context-lookup-bv-sig name context = case context of
+    TypeContext handling kinds (aliases, refinements, parsed, foreign-rows, records) active observers effects source-classes payloads fams ->
+      hash-map-lookup ("bv-sig:" <> name) refinements
   -- | Enter a checked alias once while retaining the same sealed primitive authority.
   context-enter-alias :: String -> TypeContext -> Option TypeContext
   context-enter-alias name context = case context of
@@ -365,12 +376,13 @@ module Cinch.Infer where
     MkOverloadBinding :: String -> List String -> CheckedBinding
     MkSyntaxBinding :: String -> CheckedBinding
     MkCapabilityBinding :: String -> CheckedBinding
+    MkBvContext :: Nat -> List SpecDef -> List SpecRecordDef -> List (String, String) -> CheckedBinding
   checked-name :: CheckedBinding -> String
-  checked-name b = case b of MkBodyContext context names index cache -> ""; MkBindingIndex half left right -> ""; MkRegistrationLookup names trie -> ""; MkRegNode value zero one -> ""; MkRegistrationMissing -> ""; MkBodyBinding binding -> binding-name binding; MkCheckedBinding name sc role -> name; MkForeignExport name plan -> ""; MkForeignBinding name sc plan -> name; MkMethodBinding name sc owner slot -> name; MkConditionalBinding origin name owner slot dictionary head sc guarded -> name; MkGivenBinding name ty symbol -> name; MkLocalBinding name sc id level -> name; MkRefinedLocal name orig ref id level -> name; MkMemoBinding name ty id -> name; MkValueBinding name sc id level value -> name; MkIntrinsicBinding name sc symbol -> name; MkProofBinding origin invalidated fact -> ""; MkErasedBinding name predicate id origin invalidated -> name; MkOverloadBinding name candidates -> name; MkSyntaxBinding name -> name; MkCapabilityBinding name -> ""
+  checked-name b = case b of MkBodyContext context names index cache -> ""; MkBindingIndex half left right -> ""; MkRegistrationLookup names trie -> ""; MkRegNode value zero one -> ""; MkRegistrationMissing -> ""; MkBodyBinding binding -> binding-name binding; MkCheckedBinding name sc role -> name; MkForeignExport name plan -> ""; MkForeignBinding name sc plan -> name; MkMethodBinding name sc owner slot -> name; MkConditionalBinding origin name owner slot dictionary head sc guarded -> name; MkGivenBinding name ty symbol -> name; MkLocalBinding name sc id level -> name; MkRefinedLocal name orig ref id level -> name; MkMemoBinding name ty id -> name; MkValueBinding name sc id level value -> name; MkIntrinsicBinding name sc symbol -> name; MkProofBinding origin invalidated fact -> ""; MkErasedBinding name predicate id origin invalidated -> name; MkOverloadBinding name candidates -> name; MkSyntaxBinding name -> name; MkCapabilityBinding name -> ""; MkBvContext wb defs recs cache -> ""
   checked-scheme :: CheckedBinding -> Scheme
-  checked-scheme b = case b of MkBodyContext context names index cache -> mono UError; MkBindingIndex half left right -> mono UError; MkRegistrationLookup names trie -> mono UError; MkRegNode value zero one -> mono UError; MkRegistrationMissing -> mono UError; MkBodyBinding binding -> binding-scheme binding; MkCheckedBinding name sc role -> sc; MkForeignExport name plan -> mono UError; MkForeignBinding name sc plan -> sc; MkMethodBinding name sc owner slot -> sc; MkConditionalBinding origin name owner slot dictionary head sc guarded -> sc; MkGivenBinding name ty symbol -> mono ty; MkLocalBinding name sc id level -> sc; MkRefinedLocal name orig ref id level -> mono ref; MkMemoBinding name ty id -> mono ty; MkValueBinding name sc id level value -> sc; MkIntrinsicBinding name sc symbol -> sc; MkProofBinding origin invalidated fact -> mono UError; MkErasedBinding name predicate id origin invalidated -> mono predicate; MkOverloadBinding name candidates -> mono UError; MkSyntaxBinding name -> mono UError; MkCapabilityBinding name -> mono UError
+  checked-scheme b = case b of MkBodyContext context names index cache -> mono UError; MkBindingIndex half left right -> mono UError; MkRegistrationLookup names trie -> mono UError; MkRegNode value zero one -> mono UError; MkRegistrationMissing -> mono UError; MkBodyBinding binding -> binding-scheme binding; MkCheckedBinding name sc role -> sc; MkForeignExport name plan -> mono UError; MkForeignBinding name sc plan -> sc; MkMethodBinding name sc owner slot -> sc; MkConditionalBinding origin name owner slot dictionary head sc guarded -> sc; MkGivenBinding name ty symbol -> mono ty; MkLocalBinding name sc id level -> sc; MkRefinedLocal name orig ref id level -> mono ref; MkMemoBinding name ty id -> mono ty; MkValueBinding name sc id level value -> sc; MkIntrinsicBinding name sc symbol -> sc; MkProofBinding origin invalidated fact -> mono UError; MkErasedBinding name predicate id origin invalidated -> mono predicate; MkOverloadBinding name candidates -> mono UError; MkSyntaxBinding name -> mono UError; MkCapabilityBinding name -> mono UError; MkBvContext wb defs recs cache -> mono UError
   checked-role :: CheckedBinding -> String
-  checked-role b = case b of MkBodyContext context names index cache -> "body-context"; MkBindingIndex half left right -> "binding-index"; MkRegistrationLookup names trie -> "registration-lookup"; MkRegNode value zero one -> "registration-node"; MkRegistrationMissing -> "registration-missing"; MkBodyBinding binding -> binding-role binding; MkCheckedBinding name sc role -> role; MkForeignExport name plan -> "foreign-export"; MkForeignBinding name sc plan -> "foreign"; MkMethodBinding name sc owner slot -> "method"; MkConditionalBinding origin name owner slot dictionary head sc guarded -> conditional-role origin; MkGivenBinding name ty symbol -> "dictionary"; MkLocalBinding name sc id level -> "local"; MkRefinedLocal name orig ref id level -> "local"; MkMemoBinding name ty id -> "local"; MkValueBinding name sc id level value -> "local"; MkIntrinsicBinding name sc symbol -> "intrinsic"; MkProofBinding origin invalidated fact -> "proof"; MkErasedBinding name predicate id origin invalidated -> "erased-proof"; MkOverloadBinding name candidates -> "overload"; MkSyntaxBinding name -> "builtin-syntax"; MkCapabilityBinding name -> "capability"
+  checked-role b = case b of MkBodyContext context names index cache -> "body-context"; MkBindingIndex half left right -> "binding-index"; MkRegistrationLookup names trie -> "registration-lookup"; MkRegNode value zero one -> "registration-node"; MkRegistrationMissing -> "registration-missing"; MkBodyBinding binding -> binding-role binding; MkCheckedBinding name sc role -> role; MkForeignExport name plan -> "foreign-export"; MkForeignBinding name sc plan -> "foreign"; MkMethodBinding name sc owner slot -> "method"; MkConditionalBinding origin name owner slot dictionary head sc guarded -> conditional-role origin; MkGivenBinding name ty symbol -> "dictionary"; MkLocalBinding name sc id level -> "local"; MkRefinedLocal name orig ref id level -> "local"; MkMemoBinding name ty id -> "local"; MkValueBinding name sc id level value -> "local"; MkIntrinsicBinding name sc symbol -> "intrinsic"; MkProofBinding origin invalidated fact -> "proof"; MkErasedBinding name predicate id origin invalidated -> "erased-proof"; MkOverloadBinding name candidates -> "overload"; MkSyntaxBinding name -> "builtin-syntax"; MkCapabilityBinding name -> "capability"; MkBvContext wb defs recs cache -> "bv-context"
   -- Retain the declaring instance/slot for backend authorization. This
   -- does not introduce a source binding for the private implementation.
   checked-conditional-target :: CheckedBinding -> Option (String, String, Nat)
@@ -2096,6 +2108,18 @@ module Cinch.Infer where
         (case reify-argument sp env input st of
           (value, checked) -> checked-typed-source-index sp (UIndexStringLength value) checked)
       else bad sp "argument call needs checked pure total reification or a checked observation contract" st
+    CRefine source ty evidence body -> case reify-argument sp env body st of
+      (inner, checked) -> let norm = normalize checked inner in
+        let refined = normalize checked ty in
+        (case index-of-type norm of
+          Some idx | index-runtime-admissible refined idx -> checked-source-index sp refined idx checked
+          other -> bad sp "refined argument index needs a checked index term" checked)
+    CRefineProof source ty witness body -> case reify-argument sp env body st of
+      (inner, checked) -> let norm = normalize checked inner in
+        let refined = normalize checked ty in
+        (case index-of-type norm of
+          Some idx | index-runtime-admissible refined idx -> checked-source-index sp refined idx checked
+          other -> bad sp "refined argument index needs a checked index term" checked)
     CForget source carrier body -> case refinement-view (normalize st (core-type body)) of
       URefine id name domain predicate -> if not (comparison-refinement (normalize st (core-type body))) then bad sp "refinement projection needs checked mathematical semantics" st
         else case body of
@@ -3237,8 +3261,11 @@ module Cinch.Infer where
             other -> ks) sk
       -- The generated single-constructor data has already checked the
       -- kind. Keep the defining labels as separate source provenance.
-      DRecord s name ps fields -> collect-kinds rest (context-add-alias d kinds)
-        (duplicate-names-with (string-concat "duplicate record field ") s (record-labels fields) [] st)
+      DRecord s name ps fields ->
+        let k-rec = if list-length ps == 0 then context-add-bv-sig name d (context-add-alias d kinds) else context-add-alias d kinds in
+        collect-kinds rest k-rec
+          (duplicate-names-with (string-concat "duplicate record field ") s (record-labels fields) [] st)
+      DSig s name ty -> collect-kinds rest (context-add-bv-sig name d kinds) st
       DWrapperLayout s name repr labels -> collect-kinds rest (context-add-alias d kinds) st
       DCodata s name ps observations -> collect-kinds rest (context-add-alias d kinds) st
       DSource s name metadata -> (case field "record_scope" metadata of
@@ -3280,6 +3307,10 @@ module Cinch.Infer where
                     None -> collect-kinds rest (context-add-alias d (context-add-kind name (kind-arrow qs) kinds)) sq
               else collect-kinds rest kinds (add-error s "imported class/refinement type needs kind and proof elaboration" st)
             other -> collect-kinds rest kinds (add-error s "imported type has no declaration kind" st)
+        else if category == "value" || category == "constructor" then
+          (case scheme of
+            Some _ -> collect-kinds rest (context-add-bv-sig name d kinds) st
+            None -> collect-kinds rest kinds st)
         else collect-kinds rest kinds st
       other -> collect-kinds rest kinds st
 
@@ -8802,48 +8833,97 @@ module Cinch.Infer where
   tactic-steps-valid :: List String -> Bool
   tactic-steps-valid steps = case steps of
     [] -> True
-    step : rest -> has step ["assumption", "linear", "refl", "decide", "omega", "simp", "grind"] && tactic-steps-valid rest
-  try-proof-tactics :: Span -> ProofScope -> List Proposition -> UType -> List String -> Option CoreTerm
-  try-proof-tactics at scope facts goal steps = case steps of
+    step : rest -> has step ["assumption", "linear", "refl", "decide", "omega", "simp", "grind", "bv_decide"] && tactic-steps-valid rest
+
+  bv-context-of :: List CheckedBinding -> Option (Nat, List SpecDef, List SpecRecordDef, List (String, String))
+  bv-context-of env = case env of
     [] -> None
+    (MkBvContext wb defs recs cache) : rest -> Some (wb, defs, recs, cache)
+    other : rest -> bv-context-of rest
+
+  bv-env-locals :: Store -> List CheckedBinding -> List (String, UType)
+  bv-env-locals st env = case env of
+    [] -> []
+    (MkBodyContext _ _ _ _) : rest -> []
+    (MkBvContext _ _ _ _) : rest -> []
+    (MkLocalBinding name sc id level) : rest -> (name, normalize st (scheme-body sc)) : (bv-env-locals st rest)
+    (MkRefinedLocal name orig ref id level) : rest -> (name, normalize st orig) : (bv-env-locals st rest)
+    (MkValueBinding name sc id level value) : rest -> (name, normalize st (scheme-body sc)) : (bv-env-locals st rest)
+    other : rest -> bv-env-locals st rest
+
+  bv-env-hyps :: Store -> List CheckedBinding -> List UType
+  bv-env-hyps st env = case env of
+    [] -> []
+    (MkBodyContext _ _ _ _) : rest -> []
+    (MkBvContext _ _ _ _) : rest -> []
+    (MkErasedBinding name predicate id origin None) : rest -> (normalize st predicate) : (bv-env-hyps st rest)
+    other : rest -> bv-env-hyps st rest
+
+  try-bv-decide :: Span -> List CheckedBinding -> Store -> UType -> Result (Option String) CoreTerm
+  try-bv-decide at env st goal = case bv-context-of env of
+    None -> Err None
+    Some (wb, defs, recs, cache) ->
+      let locals = bv-env-locals st env in
+      let hyps = bv-env-hyps st env in
+      case verify-prop-bv wb defs recs cache locals hyps goal of
+        OutcomeVerified _ -> Ok (CProofComb at goal "bv_decide" (CArgumentsEnd at))
+        OutcomeDisproved detail -> Err (Some ("disproved: " <> detail))
+        OutcomeOpen reason -> Err (Some reason)
+        OutcomeRejected reason -> Err (Some reason)
+        other -> Err None
+
+  try-proof-tactics :: Span -> List CheckedBinding -> Store -> ProofScope -> List Proposition -> UType -> List String -> Option String -> (Option CoreTerm, Option String)
+  try-proof-tactics at env st scope facts goal steps cex = case steps of
+    [] -> (None, cex)
     first : rest ->
-      let found = (if first == "refl" then
-            (if reflexive-equality goal then Some (CProofRefl at goal) else None)
-          else if first == "decide" then
-            (if reflexive-equality goal then Some (CProofRefl at goal)
-             else
-               let ground-scope = ProofScope (scope.types) (scope.values) [] (scope.bodies) (scope.guarded-bodies) (scope.proof-effects) in
-               case prove-erased-goal ground-scope [] goal False of
+      if first == "bv_decide" then
+        (case try-bv-decide at env st goal of
+          Ok witness -> (Some witness, cex)
+          Err (Some detail) -> try-proof-tactics at env st scope facts goal rest (Some detail)
+          Err None -> try-proof-tactics at env st scope facts goal rest cex)
+      else
+        let found = (if first == "refl" then
+              (if reflexive-equality goal then Some (CProofRefl at goal) else None)
+            else if first == "decide" then
+              (if reflexive-equality goal then Some (CProofRefl at goal)
+               else
+                 let ground-scope = ProofScope (scope.types) (scope.values) [] (scope.bodies) (scope.guarded-bodies) (scope.proof-effects) in
+                 case prove-erased-goal ground-scope [] goal False of
+                   Some evidence -> Some (CProofSearch at goal False evidence)
+                   None -> None)
+            else if first == "assumption" then
+              (case prove-erased-goal scope facts goal True of
+                Some evidence -> Some (CProofSearch at goal True evidence)
+                None -> None)
+            else if first == "simp" || first == "grind" then
+              (if reflexive-equality goal then Some (CProofRefl at goal)
+               else case prove-erased-goal scope facts goal False of
                  Some evidence -> Some (CProofSearch at goal False evidence)
                  None -> None)
-          else if first == "assumption" then
-            (case prove-erased-goal scope facts goal True of
-              Some evidence -> Some (CProofSearch at goal True evidence)
-              None -> None)
-          else if first == "simp" || first == "grind" then
-            (if reflexive-equality goal then Some (CProofRefl at goal)
-             else case prove-erased-goal scope facts goal False of
-               Some evidence -> Some (CProofSearch at goal False evidence)
-               None -> None)
-          else
-            (case prove-erased-goal scope facts goal False of
-              Some evidence -> Some (CProofSearch at goal False evidence)
-              None -> None)) in
-      case found of
-        Some witness -> Some witness
-        None -> try-proof-tactics at scope facts goal rest
+            else
+              (case prove-erased-goal scope facts goal False of
+                Some evidence -> Some (CProofSearch at goal False evidence)
+                None -> None)) in
+        case found of
+          Some witness -> (Some witness, cex)
+          None -> try-proof-tactics at env st scope facts goal rest cex
   search-proof :: Span -> List CheckedBinding -> UType -> Expr -> Store -> (CoreTerm, Store)
   search-proof at env expected argument st = case argument of
     ELitStr sp plan -> if bytes-len (string-to-bytes plan) > 128 then term-error at "tactic plan exceeds 128 bytes" st else
       let steps = string-words plan in
       if list-length steps == 0 || list-length steps > 8 || not (tactic-steps-valid steps) then
-        term-error at "tactic plan needs 1–8 steps: assumption, linear, refl, decide, omega, simp, or grind" st
+        term-error at "tactic plan needs 1–8 steps: assumption, linear, refl, decide, omega, simp, grind, or bv_decide" st
       else let goal = normalize st expected in
         let gamma = proof-context env st in
-        case try-proof-tactics at gamma (proof-facts env) goal steps of
-          Some witness -> (witness, st)
-          None -> case stale-proof-message env st (\prior ->
-            case try-proof-tactics at gamma prior goal steps of Some witness -> True; None -> False) of
+        case try-proof-tactics at env st gamma (proof-facts env) goal steps None of
+          (Some witness, _) -> (witness, st)
+          (None, Some detail) ->
+            if string-starts-with "disproved:" detail then
+              term-error at (string-concat-all ["tactic `bv_decide` ", detail, " (`", obligation-text goal, "`)"]) st
+            else
+              term-error at (string-concat-all ["tactic `bv_decide` could not prove `", obligation-text goal, "`: ", detail]) st
+          (None, None) -> case stale-proof-message env st (\prior ->
+            case try-proof-tactics at env st gamma prior goal steps None of (Some witness, _) -> True; other -> False) of
               Some message -> term-error at message st
               None -> if disproved-predicate gamma goal then term-error at ("obligation disproved: " <> obligation-text goal) st
                 else term-error at (string-concat-all ["tactic plan `", plan, "` could not prove `", obligation-text goal, "`"]) st
@@ -10524,11 +10604,18 @@ module Cinch.Infer where
     other -> term-error sp "malformed do let binding group" st
 
   check-alternatives :: List (String, Kind) -> TypeContext -> ConstructorFamilies -> List CheckedBinding -> List (String, UType) -> CoreTerm -> UType -> Expr -> Store -> (CoreTerm, Store)
-  check-alternatives classes kinds families env locals scrut result alts st = case alts of
+  check-alternatives classes kinds families env locals scrut result alts st =
+    check-alternatives-with classes kinds families env locals scrut result [] alts st
+  check-alternatives-with :: List (String, Kind) -> TypeContext -> ConstructorFamilies -> List CheckedBinding -> List (String, UType) -> CoreTerm -> UType -> List PriorCaseGuard -> Expr -> Store -> (CoreTerm, Store)
+  check-alternatives-with classes kinds families env locals scrut result priors alts st = case alts of
     EAltsEnd s -> (CAlternativesEnd s, st)
     EAlt s p body rest -> case bind-pattern-refined classes kinds families env locals p (core-type scrut) (duplicate-names s (pattern-names p) [] st) of
       (bound, pattern, refs, sb) ->
-        let branch-env = proof-case-env s bound scrut pattern True sb in
+        let case-env = proof-case-env s bound scrut pattern True sb in
+        let guard-facts = case priors of
+              [] -> []
+              first : more -> prior-guard-case-facts (proof-context case-env sb) (proof-facts case-env) (normalize-term-types sb scrut) (normalize-pattern-types sb pattern) (normalize-case-guards sb priors) in
+        let branch-env = prepend-proof-facts s guard-facts case-env in
         let (eff-env, eff-result) = case refs of
               [] -> (branch-env, result)
               more -> (refine-env-locals refs sb branch-env, normalize sb (substitute-rigids refs (normalize sb result))) in
@@ -10542,8 +10629,10 @@ module Cinch.Infer where
                     else CCast s outer-res raw-rhs in
             case rest of
               EAltsEnd end -> (CAlternative s pattern rhs (CAlternativesEnd end), sr)
-              other -> case check-alternatives classes kinds families (proof-case-rest-env s env scrut pattern rhs sr) locals scrut result rest sr of
-                (more, ss) -> (CAlternative s pattern rhs more, ss)
+              other ->
+                let next-priors = extend-case-guards (proof-context branch-env sr) (proof-facts branch-env) (normalize-pattern-types sr pattern) (normalize-term-types sr rhs) (normalize-case-guards sr priors) in
+                case check-alternatives-with classes kinds families (proof-case-rest-env s env scrut pattern rhs sr) locals scrut result next-priors rest sr of
+                  (more, ss) -> (CAlternative s pattern rhs more, ss)
     other -> term-error (expr-span alts) "malformed alternative spine" st
   check-alt-body :: List (String, Kind) -> TypeContext -> ConstructorFamilies -> List CheckedBinding -> List (String, UType) -> Expr -> UType -> Store -> (CoreTerm, Store)
   check-alt-body classes kinds families env locals body result st = case body of
@@ -10916,13 +11005,13 @@ module Cinch.Infer where
     UMeta id KRow -> unify sp row (URow UEnd) st
     URowJoin first second -> close-performed-tails sp second (close-performed-tails sp first st)
     other -> st
-  check-equation :: List (String, Kind) -> TypeContext -> ConstructorFamilies -> List CheckedBinding -> List (String, UType) -> List (List CorePattern) -> List CorePattern -> List Pat -> Expr -> UType -> UType -> Store -> (List CorePattern, CoreTerm, Store)
+  check-equation :: List (String, Kind) -> TypeContext -> ConstructorFamilies -> List CheckedBinding -> List (String, UType) -> List PriorClause -> List CorePattern -> List Pat -> Expr -> UType -> UType -> Store -> (List CorePattern, CoreTerm, Store)
   check-equation classes kinds families env locals earlier reversed ps body expected allowed st = case ps of
     [] -> let patterns = reverse reversed in
       let bound = case earlier of
             [] -> env
             first : rest -> prepend-proof-facts zero
-              (scoped-core-equation-facts (proof-context env st) (normalize-equation-prefix st earlier) (normalize-patterns st patterns)) env in
+              (scoped-prior-equation-facts (proof-context env st) (normalize-prior-clauses st earlier) (normalize-patterns st patterns)) env in
       (case check-required classes kinds families bound locals body expected st of
         (rhs, ss) -> let site = expr-span body in
           let performed = core-effects rhs in
@@ -10937,11 +11026,7 @@ module Cinch.Infer where
           (patterns, rhs, finished))
     p : rest -> case bind-arrow-pattern classes kinds families env locals p expected (include-effects (pat-span p) allowed (URow UEnd) st) of
       (bound, pattern, row, result, checked) -> check-equation classes kinds families bound locals earlier (pattern : reversed) rest body result row checked
-  normalize-equation-prefix :: Store -> List (List CorePattern) -> List (List CorePattern)
-  normalize-equation-prefix st earlier = case earlier of
-    [] -> []
-    first : rest -> (normalize-patterns st first) : (normalize-equation-prefix st rest)
-  check-clauses :: List (String, Kind) -> TypeContext -> ConstructorFamilies -> List CheckedBinding -> List (String, UType) -> UType -> List (List CorePattern) -> List (List Pat, Expr) -> Store -> (List CoreClause, Store)
+  check-clauses :: List (String, Kind) -> TypeContext -> ConstructorFamilies -> List CheckedBinding -> List (String, UType) -> UType -> List PriorClause -> List (List Pat, Expr) -> Store -> (List CoreClause, Store)
   check-clauses classes kinds families env locals ty earlier cs st = case cs of
     [] -> ([], st)
     (ps, body) : rest -> case check-equation classes kinds families env locals earlier [] ps body ty (URow UEnd) (duplicate-names (expr-span body) (patterns-names ps) [] st) of
@@ -10951,7 +11036,12 @@ module Cinch.Infer where
           let remaining = (if not (core-alternative-covers rhs) && proof-env-invalidatable env then
             live-proof-env-after-writes env (normalized-fallthrough-writes (normalize sr) rhs) sr
             else env) in
-          case check-clauses classes kinds families remaining locals ty (extend-equation-prefix patterns rhs earlier) rest sr of
+          let norm-pats = normalize-patterns sr patterns in
+          let norm-earlier = normalize-prior-clauses sr earlier in
+          let eq-gamma = proof-patterns norm-pats (proof-context env sr) in
+          let eq-facts = scoped-prior-equation-facts eq-gamma norm-earlier norm-pats in
+          let next-earlier = extend-equation-prefix-with eq-gamma eq-facts norm-pats (normalize-term-types sr rhs) norm-earlier in
+          case check-clauses classes kinds families remaining locals ty next-earlier rest sr of
             (clauses, ss) -> ((CoreClause (expr-span body) patterns rhs) : clauses, ss)
   bind-value-parameters :: List Quant -> List (Nat, UType) -> List CheckedBinding -> Store -> (List CheckedBinding, Store)
   bind-value-parameters params pairs env st = case params of
@@ -11222,6 +11312,7 @@ module Cinch.Infer where
     MkOverloadBinding name candidates -> b
     MkSyntaxBinding name -> b
     MkCapabilityBinding name -> b
+    MkBvContext wb defs recs cache -> b
     MkForeignExport name plan -> b
   finish-bindings :: Store -> List CheckedBinding -> List CheckedBinding
   finish-bindings st env = case env of [] -> []; (MkBodyContext context names index cache) : rest -> finish-bindings st rest; b : rest -> (finish-binding st b) : (finish-bindings st rest)
@@ -11954,7 +12045,8 @@ module Cinch.Infer where
               Some carrier -> (nm, carrier)
               None -> (nm, nt)) locals in
       let spec-defs = collect-rewrite-spec-defs declarations in
-      (case verify-rewrite-rule-with-defs word-bits spec-defs rule-name is-jpl verify-mode jword proof-cache replay-only norm-locals res-ty pat-expr rep-expr of
+      let rec-defs = collect-spec-record-defs word-bits kinds declarations in
+      (case verify-rewrite-rule-with-defs-and-records word-bits spec-defs rec-defs rule-name is-jpl verify-mode jword proof-cache replay-only norm-locals res-ty pat-expr rep-expr of
         OutcomeVerified receipts -> (None, st)
         OutcomeAssumed receipts -> (None, st)
         OutcomeDisproved detail ->
@@ -11980,6 +12072,75 @@ module Cinch.Infer where
         Some pnames -> (MkSpecDef name pnames body) : (collect-rewrite-spec-defs rest)
         None -> collect-rewrite-spec-defs rest)
     other : rest -> collect-rewrite-spec-defs rest
+
+  type-expr-spec-shape :: Nat -> HashMap String RecordShape -> TypeExpr -> Option SpecShape
+  type-expr-spec-shape word-bits records te = case te of
+    TName _ nm ->
+      if nm == "Bool" then Some (SSScalar SBool False)
+      else if nm == "Unit" then Some SSUnit
+      else if nm == "I8" then Some (SSScalar (SBv 8) True)
+      else if nm == "I16" then Some (SSScalar (SBv 16) True)
+      else if nm == "I32" then Some (SSScalar (SBv 32) True)
+      else if nm == "I64" then Some (SSScalar (SBv 64) True)
+      else if nm == "I128" then Some (SSScalar (SBv 128) True)
+      else if nm == "U8" then Some (SSScalar (SBv 8) False)
+      else if nm == "U16" then Some (SSScalar (SBv 16) False)
+      else if nm == "U32" then Some (SSScalar (SBv 32) False)
+      else if nm == "U64" then Some (SSScalar (SBv 64) False)
+      else if nm == "U128" then Some (SSScalar (SBv 128) False)
+      else if nm == "Usize" then Some (SSScalar (SBv word-bits) False)
+      else if nm == "Isize" then Some (SSScalar (SBv word-bits) True)
+      else (case hash-map-lookup nm records of
+        Some _ -> Some (SSRecord nm)
+        None -> None)
+    other -> None
+
+  ctor-arrow-field-types :: TypeExpr -> List TypeExpr
+  ctor-arrow-field-types ty = case ty of
+    TFun _ a b -> a : (ctor-arrow-field-types b)
+    TFunEff _ a _ b -> a : (ctor-arrow-field-types b)
+    TUsageArrow _ _ inner -> ctor-arrow-field-types inner
+    other -> []
+
+  pair-record-field-shapes :: Nat -> HashMap String RecordShape -> List String -> List TypeExpr -> Option (List (String, SpecShape))
+  pair-record-field-shapes word-bits records names tys = case (names, tys) of
+    ([], []) -> Some []
+    (nm : nrest, ty : trest) -> case type-expr-spec-shape word-bits records ty of
+      Some sh -> (case pair-record-field-shapes word-bits records nrest trest of
+        Some more -> Some ((nm, sh) : more)
+        None -> None)
+      None -> None
+    other -> None
+
+  collect-spec-record-defs :: Nat -> TypeContext -> List Decl -> List SpecRecordDef
+  collect-spec-record-defs word-bits kinds ds =
+    let records = context-records kinds in
+    collect-spec-record-defs-loop word-bits records ds
+
+  record-fields-to-shapes :: Nat -> HashMap String RecordShape -> List (String, TypeExpr) -> Option (List (String, SpecShape))
+  record-fields-to-shapes word-bits records fs = case fs of
+    [] -> Some []
+    (nm, ty) : rest -> case type-expr-spec-shape word-bits records ty of
+      Some sh -> (case record-fields-to-shapes word-bits records rest of
+        Some more -> Some ((nm, sh) : more)
+        None -> None)
+      None -> None
+
+  collect-spec-record-defs-loop :: Nat -> HashMap String RecordShape -> List Decl -> List SpecRecordDef
+  collect-spec-record-defs-loop word-bits records ds = case ds of
+    [] -> []
+    (DRecord _ name [] fields) : rest ->
+      (case record-fields-to-shapes word-bits records fields of
+        Some fs -> (MkSpecRecordDef name fs) : (collect-spec-record-defs-loop word-bits records rest)
+        None -> collect-spec-record-defs-loop word-bits records rest)
+    (DData _ name [] [(ctor-name, ctor-ty)]) : rest ->
+      (case hash-map-lookup name records of
+        Some (RecordShape _ labels _) ->
+          (case pair-record-field-shapes word-bits records labels (ctor-arrow-field-types ctor-ty) of
+            Some fs -> (MkSpecRecordDef ctor-name fs) : (collect-spec-record-defs-loop word-bits records rest)
+            None -> collect-spec-record-defs-loop word-bits records rest)
+        other -> collect-spec-record-defs-loop word-bits records rest)
+    other : rest -> collect-spec-record-defs-loop word-bits records rest
 
   check-rewrite-guard :: List (String, Kind) -> TypeContext -> ConstructorFamilies -> List CheckedBinding -> List (String, UType) -> Option Expr -> Store -> (Option CoreTerm, Store)
   check-rewrite-guard classes kinds families env locals guard st = case guard of
@@ -13205,15 +13366,19 @@ module Cinch.Infer where
     let (kinds, body-store) = add-source-bodies bodies method-kinds method-store in
     let is-jpl-mod = tuning.jpl || module-has-jpl-profile ds in
     let word-bits = tuning.word-size in
-    let vcfg = (word-bits, is-jpl-mod, tuning.prim-verify, collect-spec-defs (ds <> specs), tuning.proof-cache, tuning.replay-only) in
+    let mod-spec-defs = collect-spec-defs (ds <> specs) in
+    let mod-rec-defs = collect-spec-record-defs word-bits kinds ds in
+    let bv-ctx = MkBvContext word-bits mod-spec-defs mod-rec-defs (tuning.proof-cache) in
+    let vcfg = (word-bits, is-jpl-mod, tuning.prim-verify, mod-spec-defs, tuning.proof-cache, tuning.replay-only) in
     let rw-cfg = (word-bits, is-jpl-mod, tuning.prim-verify, tuning.proof-cache, tuning.replay-only) in
     let (values, sv) = register-with-verify vcfg (data-graph ds) rows classes kinds ds (context-body-bindings kinds <> builtins) body-store in
     let families = add-families (reverse (("Bool", ["True", "False"]) : ("Same", ["Refl"]) : ("b.Dec", ["b.Yes", "b.No"]) : (families-of ds))) (extend-external-families ds external-families) in
     let named-proofs = proof-declarations ds in
-    let (proofs, proof-store) = register-source-proofs classes kinds families named-proofs (proof-signatures named-proofs hash-map-empty) named-proofs values sv in
+    let (proofs, proof-store) = register-source-proofs classes kinds families named-proofs (proof-signatures named-proofs hash-map-empty) named-proofs (bv-ctx : values) sv in
     let (ordinary-env, si) = register-implicit-instances classes kinds ds proofs None proof-store in
     let (uncached-env, registration-store) = register-conditional-instances rows classes kinds ds ordinary-env si in
-    let (env, conditional-store) = cache-body-context uncached-env registration-store in
+    let (cached-env, conditional-store) = cache-body-context uncached-env registration-store in
+    let env = bv-ctx : cached-env in
     let se = check-instance-coherence (env-instances env <> conditional-heads env hash-map-empty) conditional-store in
     let default-decls = source-default-definitions ds (kinds.source-classes) in
     let law-store = case store-errors se of [] -> check-source-laws classes kinds families env ds se; other -> se in
@@ -14478,13 +14643,86 @@ module Cinch.Infer where
     other -> False
   kind-result :: Kind -> Kind
   kind-result k = case k of KFun _ b -> kind-result b; other -> k
+  bv-type-expr-carrier :: TypeContext -> TypeExpr -> Option UType
+  bv-type-expr-carrier kinds ty = case ty of
+    TName _ nm ->
+      if has nm ["Bool", "I8", "I16", "I32", "I64", "I128", "Isize", "U8", "U16", "U32", "U64", "U128", "Usize", "Nat", "Int", "Unit"] then
+        Some (primitive-type nm)
+      else case context-kind nm kinds of
+        Some KType -> Some (UCon nm KType)
+        other ->
+          let ig = interface-global nm in
+          case context-kind ig kinds of
+            Some KType -> Some (UCon ig KType)
+            other2 -> None
+    other -> None
+
+  bv-sig-arrow-parts :: TypeContext -> TypeExpr -> Option (List UType, UType)
+  bv-sig-arrow-parts kinds ty = case ty of
+    TFun _ dom cod ->
+      case bv-type-expr-carrier kinds dom of
+        Some dt -> case bv-sig-arrow-parts kinds cod of
+          Some (rest, ret) -> Some (dt : rest, ret)
+          None -> None
+        None -> None
+    TFunEff _ dom row cod | list-length (row-effect-names row) == 0 ->
+      case bv-type-expr-carrier kinds dom of
+        Some dt -> case bv-sig-arrow-parts kinds cod of
+          Some (rest, ret) -> Some (dt : rest, ret)
+          None -> None
+        None -> None
+    other ->
+      case bv-type-expr-carrier kinds ty of
+        Some ret -> Some ([], ret)
+        None -> None
+
+  bv-record-field-carriers :: TypeContext -> List (String, TypeExpr) -> Option (List UType)
+  bv-record-field-carriers kinds fs = case fs of
+    [] -> Some []
+    (_, fty) : rest ->
+      case bv-type-expr-carrier kinds fty of
+        Some ft -> case bv-record-field-carriers kinds rest of
+          Some more -> Some (ft : more)
+          None -> None
+        None -> None
+
+  lookup-bv-index-sig :: TypeContext -> String -> Option (List UType, UType)
+  lookup-bv-index-sig kinds name = case context-lookup-bv-sig name kinds of
+    Some (DSig _ _ ty) -> bv-sig-arrow-parts kinds ty
+    Some (DExternal _ _ _ (Some ty) metadata) ->
+      let eff-ty = case qualify-resolved metadata ty of (q, []) -> q; other -> ty in
+      bv-sig-arrow-parts kinds eff-ty
+    Some (DRecord _ rname [] fields) ->
+      case bv-record-field-carriers kinds fields of
+        Some fts -> Some (fts, UCon rname KType)
+        None -> None
+    other -> None
+
+  bv-fn-kind :: Nat -> UType -> Kind
+  bv-fn-kind arity ret =
+    if arity == 0 then value-kind ret
+    else KFun KType (bv-fn-kind (saturating-sub arity 1) ret)
+
+  convert-bv-predicate-args :: Bool -> TypeContext -> List (String, UType) -> List UType -> List TypeExpr -> Store -> (List UType, Store)
+  convert-bv-predicate-args external kinds locals ptys args st = case (ptys, args) of
+    ([], []) -> ([], st)
+    (pt : pr, a : ar) ->
+      case convert-predicate-index external kinds locals pt a st of
+        (v, s1) -> case convert-bv-predicate-args external kinds locals pr ar s1 of
+          (vs, s2) -> (v : vs, s2)
+    other -> ([], st)
+
   predicate-carrier :: TypeContext -> List (String, UType) -> TypeExpr -> Option UType
   predicate-carrier kinds locals syntax = case syntax of
     TName s name -> case lookup-local name locals of
       Some ty -> value-carrier (type-kind ty)
-      None -> if is-type-family-in name (context-type-families kinds) then
-        (case context-kind name kinds of Some k -> value-carrier (kind-result k); None -> None)
-        else None
+      None ->
+        if name == "True" || name == "False" then Some (primitive-type "Bool")
+        else if is-type-family-in name (context-type-families kinds) then
+          (case context-kind name kinds of Some k -> value-carrier (kind-result k); None -> None)
+        else case lookup-bv-index-sig kinds name of
+          Some ([], ret) -> Some ret
+          other -> None
     TApp sp (TName at name) arguments | (name == "SizeOf") || name == "AlignOf" || name == "OffsetOf" -> Some (primitive-type "Nat")
     TApp sp (TName at name) arguments | (case builtin-index-measure name of Some measure -> True; None -> False) -> Some (primitive-type "Nat")
     TApp sp (TName at name) arguments -> (case lookup-local name locals of
@@ -14496,7 +14734,9 @@ module Cinch.Infer where
         else if (case lookup-promoted-fn-in kinds name of Some (_, _, True) -> True; other -> False) then Some (primitive-type "Nat")
         else (case context-total-observation name kinds of
           Some binding -> Some (primitive-type (total-result (binding-function binding)))
-          None -> None))
+          None -> case lookup-bv-index-sig kinds name of
+            Some (_, ret) -> Some ret
+            None -> None))
     TInfix s op a b -> merge-predicate-carriers (predicate-carrier kinds locals a) (predicate-carrier kinds locals b)
     TNegate s a -> predicate-carrier kinds locals a
     other -> None
@@ -14544,13 +14784,41 @@ module Cinch.Infer where
     None -> bad sp "a type cannot be used as a predicate value" st
   convert-predicate-index :: Bool -> TypeContext -> List (String, UType) -> UType -> TypeExpr -> Store -> (UType, Store)
   convert-predicate-index external kinds locals carrier syntax st = case syntax of
-    TApp sp (TName at name) arguments -> (case convert-index-application external kinds locals sp name arguments st of
-      (value, checked) -> predicate-index-value sp carrier value checked)
+    TApp sp (TName at name) arguments ->
+      let use-legacy =
+            name == "SizeOf" || name == "AlignOf" || name == "OffsetOf"
+            || is-type-family-in name (context-type-families kinds)
+            || (case lookup-promoted-rejection kinds name of Some _ -> True; None -> False)
+            || is-promoted-length-call kinds locals name arguments
+            || (case lookup-promoted-fn-in kinds name of Some (_, _, True) -> True; other -> False)
+            || (case builtin-index-measure name of Some _ -> True; None -> False)
+            || byte-length-binding name kinds
+            || string-length-binding name kinds
+            || (case context-total-observation name kinds of Some _ -> True; None -> False) in
+      if use-legacy then
+        (case convert-index-application external kinds locals sp name arguments st of
+          (value, checked) -> predicate-index-value sp carrier value checked)
+      else
+        let arg-list = type-args-of arguments in
+        (case lookup-bv-index-sig kinds name of
+          Some (ptys, ret) | list-length ptys == list-length arg-list ->
+            (case convert-bv-predicate-args external kinds locals ptys arg-list st of
+              (arg-vals, checked) ->
+                let head = UCon ("fn:" <> canonical-identity name) (bv-fn-kind (list-length ptys) ret) in
+                predicate-index-value sp carrier (apply-app-spine head arg-vals) checked)
+          other ->
+            (case convert-index-application external kinds locals sp name arguments st of
+              (value, checked) -> predicate-index-value sp carrier value checked))
     TName sp name -> case lookup-local name locals of
       Some value -> predicate-index-value sp carrier value st
-      None -> (case constant-index kinds name of
-        Some value -> predicate-index-value sp carrier value st
-        None -> bad sp (string-concat-all ["source index has no checked local binding: `", name, "` does not resolve to ", if math-carrier carrier then "a numeric index" else "an index", " in this scope"]) st)
+      None ->
+        if name == "True" || name == "False" then
+          predicate-index-value sp carrier (UIndexConstructor name (primitive-type "Bool") UEnd) st
+        else case constant-index kinds name of
+          Some value -> predicate-index-value sp carrier value st
+          None -> case lookup-bv-index-sig kinds name of
+            Some ([], ret) -> predicate-index-value sp carrier (UCon ("fn:" <> canonical-identity name) (value-kind ret)) st
+            other -> bad sp (string-concat-all ["source index has no checked local binding: `", name, "` does not resolve to ", if math-carrier carrier then "a numeric index" else "an index", " in this scope"]) st
     TInfix sp op first second -> if not (predicate-arithmetic-input kinds locals syntax) then bad sp "machine arithmetic cannot enter mathematical index conversion" st
       else if has op ["+", "-", "*"] then
         (case convert-predicate-index external kinds locals carrier first st of

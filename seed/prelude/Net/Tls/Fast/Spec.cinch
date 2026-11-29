@@ -23,7 +23,9 @@
 --         infinite stuttering.
 module Net.Tls.Fast.Spec where
 
+  import Crypto.Tls.Kernel
   import Data.Bool
+  import Data.Machine
   import Data.Nat
   import Data.Option
 
@@ -152,74 +154,17 @@ module Net.Tls.Fast.Spec where
   -- 3. Transition actions (shared by compile-time MC and Hegel simulation)
   -- =========================================================================
 
-  -- | Honest peer handshake receive step:
+  -- | Honest peer handshake receive step authorized by `Crypto.Tls.Kernel.tls-kernel-step-server-hs`:
   --   * `HsStart -> HsRecvdCH` (ClientHello1)
   --   * `HsSentHRR -> HsRecvdCH` (ClientHello2 after HRR)
   --   * `HsWaitFin -> HsConnected` (verified Client Finished; upgrades to `LevelApp1RTT`)
   tls-step-recv :: TlsState -> Option TlsState
   tls-step-recv s = case s.hs-state of
     HsStart ->
-      Some (TlsState {
-        hs-state = HsRecvdCH,
-        key-level = s.key-level,
-        prev-key-level = s.key-level,
-        nonce-seen = s.nonce-seen,
-        hrr-sent = s.hrr-sent,
-        honest-peer = s.honest-peer,
-        alert-entered = s.alert-entered,
-        app-data-before-fin = s.app-data-before-fin,
-        replay-accepted = s.replay-accepted
-      })
-    HsSentHRR ->
-      Some (TlsState {
-        hs-state = HsRecvdCH,
-        key-level = s.key-level,
-        prev-key-level = s.key-level,
-        nonce-seen = s.nonce-seen,
-        hrr-sent = s.hrr-sent,
-        honest-peer = s.honest-peer,
-        alert-entered = s.alert-entered,
-        app-data-before-fin = s.app-data-before-fin,
-        replay-accepted = s.replay-accepted
-      })
-    HsWaitFin ->
-      Some (TlsState {
-        hs-state = HsConnected,
-        key-level = LevelApp1RTT,
-        prev-key-level = s.key-level,
-        nonce-seen = s.nonce-seen,
-        hrr-sent = s.hrr-sent,
-        honest-peer = s.honest-peer,
-        alert-entered = s.alert-entered,
-        app-data-before-fin = s.app-data-before-fin,
-        replay-accepted = s.replay-accepted
-      })
-    _ -> None
-
-  -- | Server flight send step after receiving `ClientHello`:
-  --   * `SendHrr`: emit `HelloRetryRequest` (at most once: `not s.hrr-sent`)
-  --   * `SendFlight`: emit `SH + EE + Cert + CV + SF` and install `LevelHandshake`
-  tls-step-send :: SendAction -> TlsState -> Option TlsState
-  tls-step-send act s = case s.hs-state of
-    HsRecvdCH -> case act of
-      SendHrr ->
-        if not s.hrr-sent then
-          Some (TlsState {
-            hs-state = HsSentHRR,
-            key-level = LevelInitial,
-            prev-key-level = s.key-level,
-            nonce-seen = s.nonce-seen,
-            hrr-sent = True,
-            honest-peer = s.honest-peer,
-            alert-entered = s.alert-entered,
-            app-data-before-fin = s.app-data-before-fin,
-            replay-accepted = s.replay-accepted
-          })
-        else None
-      SendFlight ->
+      if eq-u8 (tls-kernel-step-server-hs tls-srv-wait-ch-one 1 0) tls-srv-wait-fin then
         Some (TlsState {
-          hs-state = HsWaitFin,
-          key-level = LevelHandshake,
+          hs-state = HsRecvdCH,
+          key-level = s.key-level,
           prev-key-level = s.key-level,
           nonce-seen = s.nonce-seen,
           hrr-sent = s.hrr-sent,
@@ -228,6 +173,73 @@ module Net.Tls.Fast.Spec where
           app-data-before-fin = s.app-data-before-fin,
           replay-accepted = s.replay-accepted
         })
+      else None
+    HsSentHRR ->
+      if eq-u8 (tls-kernel-step-server-hs tls-srv-wait-ch-two 1 0) tls-srv-wait-fin then
+        Some (TlsState {
+          hs-state = HsRecvdCH,
+          key-level = s.key-level,
+          prev-key-level = s.key-level,
+          nonce-seen = s.nonce-seen,
+          hrr-sent = s.hrr-sent,
+          honest-peer = s.honest-peer,
+          alert-entered = s.alert-entered,
+          app-data-before-fin = s.app-data-before-fin,
+          replay-accepted = s.replay-accepted
+        })
+      else None
+    HsWaitFin ->
+      if eq-u8 (tls-kernel-step-server-hs tls-srv-wait-fin 20 0) tls-srv-established then
+        Some (TlsState {
+          hs-state = HsConnected,
+          key-level = LevelApp1RTT,
+          prev-key-level = s.key-level,
+          nonce-seen = s.nonce-seen,
+          hrr-sent = s.hrr-sent,
+          honest-peer = s.honest-peer,
+          alert-entered = s.alert-entered,
+          app-data-before-fin = s.app-data-before-fin,
+          replay-accepted = s.replay-accepted
+        })
+      else None
+    _ -> None
+
+  -- | Server flight send step authorized by `Crypto.Tls.Kernel.tls-kernel-step-server-hs`:
+  --   * `SendHrr`: emit `HelloRetryRequest` (at most once; second HRR rejected by kernel)
+  --   * `SendFlight`: emit `SH + EE + Cert + CV + SF` and install `LevelHandshake`
+  tls-step-send :: SendAction -> TlsState -> Option TlsState
+  tls-step-send act s = case s.hs-state of
+    HsRecvdCH ->
+      let kphase = if s.hrr-sent then tls-srv-wait-ch-two else tls-srv-wait-ch-one in
+      case act of
+        SendHrr ->
+          if eq-u8 (tls-kernel-step-server-hs kphase 1 1) tls-srv-wait-ch-two then
+            Some (TlsState {
+              hs-state = HsSentHRR,
+              key-level = LevelInitial,
+              prev-key-level = s.key-level,
+              nonce-seen = s.nonce-seen,
+              hrr-sent = True,
+              honest-peer = s.honest-peer,
+              alert-entered = s.alert-entered,
+              app-data-before-fin = s.app-data-before-fin,
+              replay-accepted = s.replay-accepted
+            })
+          else None
+        SendFlight ->
+          if eq-u8 (tls-kernel-step-server-hs kphase 1 0) tls-srv-wait-fin then
+            Some (TlsState {
+              hs-state = HsWaitFin,
+              key-level = LevelHandshake,
+              prev-key-level = s.key-level,
+              nonce-seen = s.nonce-seen,
+              hrr-sent = s.hrr-sent,
+              honest-peer = s.honest-peer,
+              alert-entered = s.alert-entered,
+              app-data-before-fin = s.app-data-before-fin,
+              replay-accepted = s.replay-accepted
+            })
+          else None
     _ -> None
 
   -- | 0-RTT early-data ticket nonce admission with anti-replay Bloom guard (`Fin 3`):
@@ -557,10 +569,38 @@ module Net.Tls.Fast.Spec where
       })
     _ -> None
 
+  proto-nat-to-u32-epoch :: Nat -> U32
+  proto-nat-to-u32-epoch n =
+    if n == 0 then 0 else if n == 1 then 1 else 2
+
+  proto-nat-to-u64-seq :: Nat -> U64
+  proto-nat-to-u64-seq n =
+    if n == 0 then 0
+    else if n == 1 then 1
+    else if n == 2 then 2
+    else tls-kernel-max-seq
+
+  proto-u64-to-nat-seq :: U64 -> Nat
+  proto-u64-to-nat-seq s =
+    if eq-u64 s 0 then 0
+    else if eq-u64 s 1 then 1
+    else if eq-u64 s 2 then 2
+    else 3
+
+  proto-u32-to-nat-epoch :: U32 -> Nat
+  proto-u32-to-nat-epoch e =
+    if eq-u32 e 0 then 0
+    else if eq-u32 e 1 then 1
+    else 2
+
   proto-server-hrr :: TlsProtoState -> Option TlsProtoState
   proto-server-hrr s = case (s.cli-phase, s.srv-phase) of
     (CliSentCH1, HsRecvdCH) ->
-      if not s.hrr-used then
+      let hrr-flag = if s.hrr-used then 1 else 0 in
+      let srv-kphase = if s.hrr-used then tls-srv-wait-ch-two else tls-srv-wait-ch-one in
+      let cli-next = tls-kernel-step-client-hrr tls-cli-wait-sh hrr-flag in
+      let srv-next = tls-kernel-step-server-hs srv-kphase 1 1 in
+      if eq-u8 cli-next tls-cli-wait-sh && eq-u8 srv-next tls-srv-wait-ch-two then
         Some (TlsProtoState {
           cli-phase = CliGotHRR, srv-phase = HsSentHRR,
           cli-level = LevelInitial, srv-level = LevelInitial,
@@ -586,56 +626,71 @@ module Net.Tls.Fast.Spec where
   proto-server-flight :: TlsProtoState -> Option TlsProtoState
   proto-server-flight s = case (s.cli-phase, s.srv-phase) of
     (CliSentCH1, HsRecvdCH) ->
-      Some (TlsProtoState {
-        cli-phase = CliSentCH1, srv-phase = HsWaitFin,
-        cli-level = LevelHandshake, srv-level = LevelHandshake,
-        hrr-used = s.hrr-used, key-epoch = s.key-epoch, tx-seq = 0,
-        honest-net = s.honest-net, downgrade-seen = s.downgrade-seen,
-        alert-sticky = s.alert-sticky, nonce-reused = s.nonce-reused, auth-bypass = s.auth-bypass
-      })
+      if eq-u8 (tls-kernel-step-server-hs tls-srv-wait-ch-one 1 0) tls-srv-wait-fin then
+        Some (TlsProtoState {
+          cli-phase = CliSentCH1, srv-phase = HsWaitFin,
+          cli-level = LevelHandshake, srv-level = LevelHandshake,
+          hrr-used = s.hrr-used, key-epoch = s.key-epoch, tx-seq = 0,
+          honest-net = s.honest-net, downgrade-seen = s.downgrade-seen,
+          alert-sticky = s.alert-sticky, nonce-reused = s.nonce-reused, auth-bypass = s.auth-bypass
+        })
+      else None
     (CliSentCH2, HsRecvdCH) ->
-      Some (TlsProtoState {
-        cli-phase = CliSentCH2, srv-phase = HsWaitFin,
-        cli-level = LevelHandshake, srv-level = LevelHandshake,
-        hrr-used = s.hrr-used, key-epoch = s.key-epoch, tx-seq = 0,
-        honest-net = s.honest-net, downgrade-seen = s.downgrade-seen,
-        alert-sticky = s.alert-sticky, nonce-reused = s.nonce-reused, auth-bypass = s.auth-bypass
-      })
+      if eq-u8 (tls-kernel-step-server-hs tls-srv-wait-ch-two 1 0) tls-srv-wait-fin then
+        Some (TlsProtoState {
+          cli-phase = CliSentCH2, srv-phase = HsWaitFin,
+          cli-level = LevelHandshake, srv-level = LevelHandshake,
+          hrr-used = s.hrr-used, key-epoch = s.key-epoch, tx-seq = 0,
+          honest-net = s.honest-net, downgrade-seen = s.downgrade-seen,
+          alert-sticky = s.alert-sticky, nonce-reused = s.nonce-reused, auth-bypass = s.auth-bypass
+        })
+      else None
     _ -> None
 
   proto-client-finish :: TlsProtoState -> Option TlsProtoState
-  proto-client-finish s = case (s.cli-phase, s.srv-phase) of
-    (CliSentCH1, HsWaitFin) ->
-      Some (TlsProtoState {
-        cli-phase = CliEstablished, srv-phase = HsConnected,
-        cli-level = LevelApp1RTT, srv-level = LevelApp1RTT,
-        hrr-used = s.hrr-used, key-epoch = 0, tx-seq = 0,
-        honest-net = s.honest-net, downgrade-seen = s.downgrade-seen,
-        alert-sticky = s.alert-sticky, nonce-reused = s.nonce-reused, auth-bypass = s.auth-bypass
-      })
-    (CliSentCH2, HsWaitFin) ->
-      Some (TlsProtoState {
-        cli-phase = CliEstablished, srv-phase = HsConnected,
-        cli-level = LevelApp1RTT, srv-level = LevelApp1RTT,
-        hrr-used = s.hrr-used, key-epoch = 0, tx-seq = 0,
-        honest-net = s.honest-net, downgrade-seen = s.downgrade-seen,
-        alert-sticky = s.alert-sticky, nonce-reused = s.nonce-reused, auth-bypass = s.auth-bypass
-      })
-    _ -> None
+  proto-client-finish s =
+    let cli-ok = eq-u8 (tls-kernel-step-client-hs tls-cli-wait-fin 20) tls-cli-established in
+    let srv-ok = eq-u8 (tls-kernel-step-server-hs tls-srv-wait-fin 20 0) tls-srv-established in
+    if cli-ok && srv-ok then
+      case (s.cli-phase, s.srv-phase) of
+        (CliSentCH1, HsWaitFin) ->
+          Some (TlsProtoState {
+            cli-phase = CliEstablished, srv-phase = HsConnected,
+            cli-level = LevelApp1RTT, srv-level = LevelApp1RTT,
+            hrr-used = s.hrr-used, key-epoch = 0, tx-seq = 0,
+            honest-net = s.honest-net, downgrade-seen = s.downgrade-seen,
+            alert-sticky = s.alert-sticky, nonce-reused = s.nonce-reused, auth-bypass = s.auth-bypass
+          })
+        (CliSentCH2, HsWaitFin) ->
+          Some (TlsProtoState {
+            cli-phase = CliEstablished, srv-phase = HsConnected,
+            cli-level = LevelApp1RTT, srv-level = LevelApp1RTT,
+            hrr-used = s.hrr-used, key-epoch = 0, tx-seq = 0,
+            honest-net = s.honest-net, downgrade-seen = s.downgrade-seen,
+            alert-sticky = s.alert-sticky, nonce-reused = s.nonce-reused, auth-bypass = s.auth-bypass
+          })
+        _ -> None
+    else None
 
-  -- | Seal/send one 1-RTT application record: increments `tx-seq` while `< 3`;
-  -- refuses at the sequence limit (`tx-seq == 3`) by transitioning to Alert
-  -- rather than wrapping and reusing a nonce (RFC 8446 §5.3).
+  -- | Seal/send one 1-RTT application record directly through `Crypto.Tls.Kernel`:
+  -- maps the bounded model's sequence ceiling (`3`) to `tls-kernel-max-seq` (`2^64 - 1`) so the
+  -- exact same kernel guard rejects saturation by transitioning to Alert instead of wrapping.
   proto-app-record :: TlsProtoState -> Option TlsProtoState
   proto-app-record s = case (s.cli-phase, s.srv-phase) of
     (CliEstablished, HsConnected) ->
-      if s.tx-seq < 3 then
+      let ep = proto-nat-to-u32-epoch s.key-epoch in
+      let seq = proto-nat-to-u64-seq s.tx-seq in
+      let ok = tls-kernel-record-next-ok tls-rec-phase-established ep 0 seq 0 tls-evt-seal in
+      let next-ep = tls-kernel-record-next-tx-epoch tls-rec-phase-established ep tls-evt-seal in
+      let next-seq = tls-kernel-record-next-tx-seq tls-rec-phase-established ep seq tls-evt-seal in
+      if eq-u8 ok 1 then
+        let mono-ok = tls-nonce-lex-gt next-ep next-seq ep seq in
         Some (TlsProtoState {
           cli-phase = CliEstablished, srv-phase = HsConnected,
           cli-level = LevelApp1RTT, srv-level = LevelApp1RTT,
-          hrr-used = s.hrr-used, key-epoch = s.key-epoch, tx-seq = s.tx-seq + 1,
+          hrr-used = s.hrr-used, key-epoch = s.key-epoch, tx-seq = proto-u64-to-nat-seq next-seq,
           honest-net = s.honest-net, downgrade-seen = s.downgrade-seen,
-          alert-sticky = s.alert-sticky, nonce-reused = False, auth-bypass = False
+          alert-sticky = s.alert-sticky, nonce-reused = not mono-ok, auth-bypass = False
         })
       else
         Some (TlsProtoState {
@@ -647,19 +702,27 @@ module Net.Tls.Fast.Spec where
         })
     _ -> None
 
-  -- | RFC 8446 §4.6.3 in-place KeyUpdate: advances `key-epoch` and resets `tx-seq = 0`
-  -- with a fresh HKDF traffic secret, preserving global `(key-epoch, tx-seq)` uniqueness.
+  -- | RFC 8446 §4.6.3 in-place KeyUpdate driven directly by `Crypto.Tls.Kernel`:
+  -- advances `key-epoch` and resets `tx-seq = 0`, verifying global `(key-epoch, tx-seq)` monotonicity.
   proto-key-update :: TlsProtoState -> Option TlsProtoState
   proto-key-update s = case (s.cli-phase, s.srv-phase) of
     (CliEstablished, HsConnected) ->
       if s.key-epoch < 2 then
-        Some (TlsProtoState {
-          cli-phase = CliEstablished, srv-phase = HsConnected,
-          cli-level = LevelApp1RTT, srv-level = LevelApp1RTT,
-          hrr-used = s.hrr-used, key-epoch = s.key-epoch + 1, tx-seq = 0,
-          honest-net = s.honest-net, downgrade-seen = s.downgrade-seen,
-          alert-sticky = s.alert-sticky, nonce-reused = False, auth-bypass = False
-        })
+        let ep = proto-nat-to-u32-epoch s.key-epoch in
+        let seq = proto-nat-to-u64-seq s.tx-seq in
+        let ok = tls-kernel-record-next-ok tls-rec-phase-established ep 0 seq 0 tls-evt-tx-key-update in
+        let next-ep = tls-kernel-record-next-tx-epoch tls-rec-phase-established ep tls-evt-tx-key-update in
+        let next-seq = tls-kernel-record-next-tx-seq tls-rec-phase-established ep seq tls-evt-tx-key-update in
+        if eq-u8 ok 1 then
+          let mono-ok = tls-nonce-lex-gt next-ep next-seq ep seq in
+          Some (TlsProtoState {
+            cli-phase = CliEstablished, srv-phase = HsConnected,
+            cli-level = LevelApp1RTT, srv-level = LevelApp1RTT,
+            hrr-used = s.hrr-used, key-epoch = proto-u32-to-nat-epoch next-ep, tx-seq = proto-u64-to-nat-seq next-seq,
+            honest-net = s.honest-net, downgrade-seen = s.downgrade-seen,
+            alert-sticky = s.alert-sticky, nonce-reused = not mono-ok, auth-bypass = False
+          })
+        else None
       else None
     _ -> None
 
@@ -688,13 +751,18 @@ module Net.Tls.Fast.Spec where
   proto-close :: TlsProtoState -> Option TlsProtoState
   proto-close s = case (s.cli-phase, s.srv-phase) of
     (CliEstablished, HsConnected) ->
-      Some (TlsProtoState {
-        cli-phase = CliClosed, srv-phase = HsClosed,
-        cli-level = LevelApp1RTT, srv-level = LevelApp1RTT,
-        hrr-used = s.hrr-used, key-epoch = s.key-epoch, tx-seq = s.tx-seq,
-        honest-net = s.honest-net, downgrade-seen = s.downgrade-seen,
-        alert-sticky = s.alert-sticky, nonce-reused = False, auth-bypass = False
-      })
+      let ep = proto-nat-to-u32-epoch s.key-epoch in
+      let seq = proto-nat-to-u64-seq s.tx-seq in
+      let next-ph = tls-kernel-record-next-phase tls-rec-phase-established ep 0 seq 0 tls-evt-close in
+      if eq-u8 next-ph tls-rec-phase-closed then
+        Some (TlsProtoState {
+          cli-phase = CliClosed, srv-phase = HsClosed,
+          cli-level = LevelApp1RTT, srv-level = LevelApp1RTT,
+          hrr-used = s.hrr-used, key-epoch = s.key-epoch, tx-seq = s.tx-seq,
+          honest-net = s.honest-net, downgrade-seen = s.downgrade-seen,
+          alert-sticky = s.alert-sticky, nonce-reused = False, auth-bypass = False
+        })
+      else None
     _ -> None
 
   proto-terminal :: TlsProtoState -> Option TlsProtoState

@@ -20,6 +20,7 @@
 module Net.Tls.Fast where
 
   import Crypto.Tls
+  import Crypto.Tls.Kernel
   import Data.Bool
   import Data.Bytes
   import Data.Bytes.Word
@@ -37,6 +38,7 @@ module Net.Tls.Fast where
   -- Key & connection types
   export TlsAeadKey, tls-aead-key-empty, tls-aead-key-is-valid, tls-aead-key-suite
   export tls-aead-key-new, tls-aead-key-destroy, tls-aead-key-seq, tls-aead-key-set-seq
+  export tls-aead-key-phase, tls-aead-key-epoch
   export tls-aead-key-iv-addr, tls-aead-key-scratch-addr
   export tls-suite-code-aes128-gcm, tls-suite-code-aes256-gcm, tls-suite-code-chacha20
   export tls-fast-max-seq
@@ -265,6 +267,16 @@ module Net.Tls.Fast where
 
   #[inline(always)]
   #[no-alloc]
+  off-kernel-phase :: I64
+  off-kernel-phase = 960
+
+  #[inline(always)]
+  #[no-alloc]
+  off-kernel-epoch :: I64
+  off-kernel-epoch = 964
+
+  #[inline(always)]
+  #[no-alloc]
   off-static-iv :: I64
   off-static-iv = 288
 
@@ -385,6 +397,36 @@ module Net.Tls.Fast where
     if eq-u64 k.aead-dma-base 0 then ()
     else raw-store-u64 (wrapping-add-i64 (wrapping-u64-to-i64 k.aead-dma-base) off-seq) seq
 
+  -- | Read the live `Crypto.Tls.Kernel` record-layer phase from a `TlsAeadKey` DMA slab.
+  #[inline(always)]
+  #[no-alloc]
+  tls-aead-key-phase :: TlsAeadKey ->{MVar} U8
+  tls-aead-key-phase k =
+    if eq-u64 k.aead-dma-base 0 then tls-rec-phase-closed
+    else raw-load-u8 (wrapping-add-i64 (wrapping-u64-to-i64 k.aead-dma-base) off-kernel-phase)
+
+  #[inline(always)]
+  #[no-alloc]
+  tls-aead-key-set-phase :: TlsAeadKey -> U8 ->{MVar} Unit
+  tls-aead-key-set-phase k ph =
+    if eq-u64 k.aead-dma-base 0 then ()
+    else raw-store-u8 (wrapping-add-i64 (wrapping-u64-to-i64 k.aead-dma-base) off-kernel-phase) ph
+
+  -- | Read the live `Crypto.Tls.Kernel` KeyUpdate epoch from a `TlsAeadKey` DMA slab.
+  #[inline(always)]
+  #[no-alloc]
+  tls-aead-key-epoch :: TlsAeadKey ->{MVar} U32
+  tls-aead-key-epoch k =
+    if eq-u64 k.aead-dma-base 0 then 0
+    else raw-load-u32 (wrapping-add-i64 (wrapping-u64-to-i64 k.aead-dma-base) off-kernel-epoch)
+
+  #[inline(always)]
+  #[no-alloc]
+  tls-aead-key-set-epoch :: TlsAeadKey -> U32 ->{MVar} Unit
+  tls-aead-key-set-epoch k ep =
+    if eq-u64 k.aead-dma-base 0 then ()
+    else raw-store-u32 (wrapping-add-i64 (wrapping-u64-to-i64 k.aead-dma-base) off-kernel-epoch) ep
+
   -- | Result of zero-copy in-place TLS 1.3 record opening (16-byte POD).
   #[repr(C, value)]
   record TlsFastRecord where
@@ -464,6 +506,42 @@ module Net.Tls.Fast where
   tls-fast-conn-rx-key :: TlsFastConn -> TlsAeadKey
   tls-fast-conn-rx-key c =
     TlsAeadKey c.conn-rx-base c.conn-suite c.conn-hw-aes c.conn-hw-clmul 0 c.conn-slab-size
+
+  -- | Load the live `Crypto.Tls.Kernel.TlsRecordState` from the connection's TX/RX DMA slabs.
+  #[inline(always)]
+  #[no-alloc]
+  tls-fast-conn-load-kernel-state :: TlsFastConn ->{MVar} TlsRecordState
+  tls-fast-conn-load-kernel-state c =
+    if na-and (ne-u64 c.conn-tx-base 0) (ne-u64 c.conn-rx-base 0) then
+      let tx = tls-fast-conn-tx-key c in
+      let rx = tls-fast-conn-rx-key c in
+      TlsRecordState
+        (tls-aead-key-phase tx)
+        1
+        0
+        (tls-aead-key-epoch tx)
+        (tls-aead-key-epoch rx)
+        0
+        (tls-aead-key-seq tx)
+        (tls-aead-key-seq rx)
+    else
+      TlsRecordState tls-rec-phase-closed 0 0 0 0 0 0 0
+
+  -- | Commit a `Crypto.Tls.Kernel.TlsRecordState` back to the connection's TX/RX DMA slabs.
+  #[inline(always)]
+  #[no-alloc]
+  tls-fast-conn-store-kernel-state :: TlsFastConn -> TlsRecordState ->{MVar} Unit
+  tls-fast-conn-store-kernel-state c st =
+    if na-and (ne-u64 c.conn-tx-base 0) (ne-u64 c.conn-rx-base 0) then
+      let tx = tls-fast-conn-tx-key c in
+      let rx = tls-fast-conn-rx-key c in
+      let _ = tls-aead-key-set-phase tx st.rs-phase in
+      let _ = tls-aead-key-set-phase rx st.rs-phase in
+      let _ = tls-aead-key-set-epoch tx st.rs-tx-epoch in
+      let _ = tls-aead-key-set-epoch rx st.rs-rx-epoch in
+      let _ = tls-aead-key-set-seq tx st.rs-tx-seq in
+      tls-aead-key-set-seq rx st.rs-rx-seq
+    else ()
 
   -- =========================================================================
   -- 2. Constant-time portable & hardware AES-128 / AES-256 block cipher (#[no-alloc])
@@ -617,6 +695,56 @@ module Net.Tls.Fast where
     let r2 = simd-u32x4-rotr v 16 in
     let r3 = simd-u32x4-rotr v 24 in
     bit-xor-u128 (bit-xor-u128 (aes-xtime-na (bit-xor-u128 v r1)) r1) (bit-xor-u128 r2 r3)
+
+  -- Universally proved via `by bv_decide` (LRAT KernelCert) directly against the live
+  -- `aes-xtime-na` implementation over all 2^256 block pairs: GF(2^8) doubling is linear
+  -- and reduces `x^8` modulo the FIPS 197 irreducible polynomial `0x11b` (`27`).
+  proof aes-xtime-na-linear ::
+    (a :: U128) -> (b :: U128) ->
+    Eq (aes-xtime-na (bit-xor-u128 a b)) (bit-xor-u128 (aes-xtime-na a) (aes-xtime-na b))
+    && Eq (aes-xtime-na (simd-u8x16-splat 128)) (simd-u8x16-splat 27)
+  -- | Proof witness that `aes-xtime-na` is GF(2)-linear and reduces modulo `0x11b`.
+  aes-xtime-na-linear a b = by bv_decide
+
+  -- Universally proved via `by bv_decide` directly against `aes-shift-rows-na` over
+  -- all 2^128 AES states: 4 applications of ShiftRows equal the identity permutation.
+  proof aes-shift-rows-order-four ::
+    (v :: U128) ->
+    Eq (aes-shift-rows-na (aes-shift-rows-na (aes-shift-rows-na (aes-shift-rows-na v)))) v
+  -- | Proof witness that `aes-shift-rows-na` has order 4.
+  aes-shift-rows-order-four v = by bv_decide
+
+  -- Universally proved via `by bv_decide` directly against `aes-mix-columns-na` over
+  -- all 2^256 block pairs: MixColumns is GF(2)-linear across all four 32-bit columns.
+  proof aes-mix-columns-linear ::
+    (a :: U128) -> (b :: U128) ->
+    Eq (aes-mix-columns-na (bit-xor-u128 a b)) (bit-xor-u128 (aes-mix-columns-na a) (aes-mix-columns-na b))
+  -- | Proof witness that `aes-mix-columns-na` is GF(2)-linear.
+  aes-mix-columns-linear a b = by bv_decide
+
+  -- | FIPS 197 InvMixColumns preprocessing involution: `P(v) = v ^ xtime^2(v ^ rotr32(v, 16))`.
+  #[inline(always)]
+  #[no-alloc]
+  aes-inv-mix-prep-na :: U128 -> U128
+  aes-inv-mix-prep-na v =
+    let r2 = simd-u32x4-rotr v 16 in
+    bit-xor-u128 v (aes-xtime-na (aes-xtime-na (bit-xor-u128 v r2)))
+
+  -- Universally proved via `by bv_decide` directly against `aes-mix-columns-na` over
+  -- all 2^128 AES states: `M^2(v) = v ^ 0x04*(v ^ rotr32(v, 16))` in GF(2^8)[x]/(x^4 + 1).
+  proof aes-mix-columns-square ::
+    (v :: U128) ->
+    Eq (aes-mix-columns-na (aes-mix-columns-na v)) (aes-inv-mix-prep-na v)
+  -- | Proof witness that `M^2(v) = P(v)` across all 2^128 AES states.
+  aes-mix-columns-square v = by bv_decide
+
+  -- Universally proved via `by bv_decide`: `P(P(v)) = v`, which combined with
+  -- `aes-mix-columns-square` proves `M^4 = I` (invertibility of AES MixColumns).
+  proof aes-inv-mix-prep-involutive ::
+    (v :: U128) ->
+    Eq (aes-inv-mix-prep-na (aes-inv-mix-prep-na v)) v
+  -- | Proof witness that `aes-inv-mix-prep-na` is involutive (`P^2 = I`, hence `M^4 = I`).
+  aes-inv-mix-prep-involutive v = by bv_decide
 
   #[inline(always)]
   #[no-alloc]
@@ -3431,11 +3559,9 @@ module Net.Tls.Fast where
     else
       let inner-len = wrapping-add-u32 plaintext-len 1 in
       let ct-len = wrapping-add-u32 inner-len 16 in
-      let _ = raw-store-u8 rec-addr 23 in
-      let _ = raw-store-u8 (wrapping-add-i64 rec-addr 1) 3 in
-      let _ = raw-store-u8 (wrapping-add-i64 rec-addr 2) 3 in
-      let _ = raw-store-u8 (wrapping-add-i64 rec-addr 3) (wrapping-u32-to-u8 (wrapping-shr-u32 ct-len 8)) in
-      let _ = raw-store-u8 (wrapping-add-i64 rec-addr 4) (wrapping-u32-to-u8 ct-len) in
+      let hdr40 = tls-record-header-pack-u64 plaintext-len in
+      let _ = raw-store-u32 rec-addr (wrapping-u64-to-u32 hdr40) in
+      let _ = raw-store-u8 (wrapping-add-i64 rec-addr 4) (wrapping-u64-to-u8 (wrapping-shr-u64 hdr40 32)) in
       let body-addr = wrapping-add-i64 rec-addr 5 in
       let _ = raw-store-u8 (wrapping-add-i64 body-addr (u32-to-i64 plaintext-len)) inner-type in
       if tls-fast-aead-seal-in-place key seq body-addr inner-len rec-addr 5 then
@@ -3466,25 +3592,10 @@ module Net.Tls.Fast where
   record-header-inner-len rec-addr wire-len =
     if lt-u32 wire-len 22 then 0
     else
-      let b0 = raw-load-u8 rec-addr in
-      let b1 = raw-load-u8 (wrapping-add-i64 rec-addr 1) in
-      let b2 = raw-load-u8 (wrapping-add-i64 rec-addr 2) in
-      let hi = u8-to-u32 (raw-load-u8 (wrapping-add-i64 rec-addr 3)) in
-      let lo = u8-to-u32 (raw-load-u8 (wrapping-add-i64 rec-addr 4)) in
-      let declared = bit-or-u32 (wrapping-shl-u32 hi 8) lo in
-      let body-len = wrapping-sub-u32 wire-len 5 in
-      if eq-u8 b0 23 then
-        if eq-u8 b1 3 then
-          if eq-u8 b2 3 then
-            if eq-u32 declared body-len then
-              if ge-u32 declared 17 then
-                if le-u32 declared 16640 then wrapping-sub-u32 declared 16
-                else 0
-              else 0
-            else 0
-          else 0
-        else 0
-      else 0
+      let lo32 = u32-to-u64 (raw-load-u32 rec-addr) in
+      let b4 = u8-to-u64 (raw-load-u8 (wrapping-add-i64 rec-addr 4)) in
+      let hdr40 = bit-or-u64 lo32 (wrapping-shl-u64 b4 32) in
+      tls-record-header-decode-inner-len hdr40 wire-len
 
   -- | Verify and decrypt a wire TLS 1.3 `application_data` record sitting at
   -- `[rec-addr .. rec-addr + wire-len)` in-place. On success returns
@@ -3584,6 +3695,8 @@ module Net.Tls.Fast where
         let hw-aes = detect-hw-aes () in
         let hw-clmul = detect-hw-clmul () in
         let _ = init-aead-dma-slab code hw-aes base key iv in
+        let _ = raw-store-u8 (wrapping-add-i64 base off-kernel-phase) tls-rec-phase-established in
+        let _ = raw-store-u32 (wrapping-add-i64 base off-kernel-epoch) 0 in
         TlsAeadKey dma code hw-aes hw-clmul 0 4096
     else tls-aead-key-empty ()
 
@@ -3609,40 +3722,46 @@ module Net.Tls.Fast where
       else
         TlsFastConn tk.aead-dma-base rk.aead-dma-base tk.aead-suite tk.aead-hw-aes tk.aead-hw-clmul 0 tk.aead-slab-size
 
-  -- | Zero and free both DMA key slabs of a `TlsFastConn`.
+  -- | Transition through the verified `Crypto.Tls.Kernel` close state, then zero and free both DMA slabs.
   tls-fast-conn-destroy :: TlsFastConn ->{IO, MVar} IoError
   tls-fast-conn-destroy conn =
+    let closed = tls-kernel-step-record (tls-fast-conn-load-kernel-state conn) tls-evt-close in
+    let _ = tls-fast-conn-store-kernel-state conn closed in
     let e1 = tls-aead-key-destroy (tls-fast-conn-tx-key conn) in
     let e2 = tls-aead-key-destroy (tls-fast-conn-rx-key conn) in
     if io-error-is-ok e1 then e2 else e1
 
-  -- | Seal an outbound TLS 1.3 record in-place on `conn`, automatically advancing TX seq.
-  -- Fails closed (`0`) when `seq == tls-fast-max-seq` (`2^64 - 1`) to prevent nonce reuse.
+  -- | Seal an outbound TLS 1.3 record in-place on `conn`, authorizing the state/sequence
+  -- transition through the `by bv_decide`-verified `Crypto.Tls.Kernel.tls-kernel-step-record`.
+  -- Fails closed (`0`) outside `Established` or at `seq == 2^64 - 1` to prevent nonce reuse.
   #[no-alloc]
   tls-fast-conn-seal-in-place :: TlsFastConn -> I64 -> U32 -> U8 ->{MVar} U32
   tls-fast-conn-seal-in-place conn rec-addr plaintext-len inner-type =
     let tx = tls-fast-conn-tx-key conn in
-    let seq = tls-aead-key-seq tx in
-    if eq-u64 seq tls-fast-max-seq then 0
+    let st = tls-fast-conn-load-kernel-state conn in
+    let next = tls-kernel-step-record st tls-evt-seal in
+    if eq-u8 next.rs-last-ok 0 then 0
     else
-      let wire-len = tls-fast-record-seal-in-place tx seq rec-addr plaintext-len inner-type in
+      let wire-len = tls-fast-record-seal-in-place tx st.rs-tx-seq rec-addr plaintext-len inner-type in
       if gt-u32 wire-len 0 then
-        let _ = tls-aead-key-set-seq tx (wrapping-add-u64 seq 1) in
+        let _ = tls-fast-conn-store-kernel-state conn next in
         wire-len
       else 0
 
-  -- | Open an inbound TLS 1.3 record in-place on `conn`, automatically advancing RX seq.
-  -- Fails closed (`rec-ok == 0`) when `seq == tls-fast-max-seq` (`2^64 - 1`).
+  -- | Open an inbound TLS 1.3 record in-place on `conn`, authorizing the state/sequence
+  -- transition through the `by bv_decide`-verified `Crypto.Tls.Kernel.tls-kernel-step-record`.
+  -- Fails closed (`rec-ok == 0`) outside `Established` or at `seq == 2^64 - 1`.
   #[no-alloc]
   tls-fast-conn-open-in-place :: TlsFastConn -> I64 -> U32 ->{MVar} TlsFastRecord
   tls-fast-conn-open-in-place conn rec-addr wire-len =
     let rx = tls-fast-conn-rx-key conn in
-    let seq = tls-aead-key-seq rx in
-    if eq-u64 seq tls-fast-max-seq then tls-fast-record-err ()
+    let st = tls-fast-conn-load-kernel-state conn in
+    let next = tls-kernel-step-record st tls-evt-open in
+    if eq-u8 next.rs-last-ok 0 then tls-fast-record-err ()
     else
-      let res = tls-fast-record-open-in-place rx seq rec-addr wire-len in
+      let res = tls-fast-record-open-in-place rx st.rs-rx-seq rec-addr wire-len in
       if ne-u8 res.rec-ok 0 then
-        let _ = tls-aead-key-set-seq rx (wrapping-add-u64 seq 1) in
+        let _ = tls-fast-conn-store-kernel-state conn next in
         res
       else res
 
@@ -3658,17 +3777,33 @@ module Net.Tls.Fast where
       let _ = init-aead-dma-slab k.aead-suite k.aead-hw-aes base new-key new-iv in
       True
 
-  -- | Rotate the TX traffic key/IV of `conn` in place (RFC 8446 section 7.2 KeyUpdate)
-  -- and reset the TX sequence number to `0` without reallocating the DMA slab.
+  -- | Rotate the TX traffic key/IV of `conn` in place (RFC 8446 section 7.2 KeyUpdate),
+  -- advancing `tx-epoch` and resetting `tx-seq = 0` via `Crypto.Tls.Kernel.tls-kernel-step-record`.
   tls-fast-conn-update-tx-key :: TlsFastConn -> Bytes -> Bytes ->{MVar} Bool
   tls-fast-conn-update-tx-key conn new-key new-iv =
-    rekey-aead-slab-in-place (tls-fast-conn-tx-key conn) new-key new-iv
+    let st = tls-fast-conn-load-kernel-state conn in
+    let next = tls-kernel-step-record st tls-evt-tx-key-update in
+    if eq-u8 next.rs-last-ok 0 then
+      let _ = tls-fast-conn-store-kernel-state conn next in
+      False
+    else if rekey-aead-slab-in-place (tls-fast-conn-tx-key conn) new-key new-iv then
+      let _ = tls-fast-conn-store-kernel-state conn next in
+      True
+    else False
 
-  -- | Rotate the RX traffic key/IV of `conn` in place (RFC 8446 section 7.2 KeyUpdate)
-  -- and reset the RX sequence number to `0` without reallocating the DMA slab.
+  -- | Rotate the RX traffic key/IV of `conn` in place (RFC 8446 section 7.2 KeyUpdate),
+  -- advancing `rx-epoch` and resetting `rx-seq = 0` via `Crypto.Tls.Kernel.tls-kernel-step-record`.
   tls-fast-conn-update-rx-key :: TlsFastConn -> Bytes -> Bytes ->{MVar} Bool
   tls-fast-conn-update-rx-key conn new-key new-iv =
-    rekey-aead-slab-in-place (tls-fast-conn-rx-key conn) new-key new-iv
+    let st = tls-fast-conn-load-kernel-state conn in
+    let next = tls-kernel-step-record st tls-evt-rx-key-update in
+    if eq-u8 next.rs-last-ok 0 then
+      let _ = tls-fast-conn-store-kernel-state conn next in
+      False
+    else if rekey-aead-slab-in-place (tls-fast-conn-rx-key conn) new-key new-iv then
+      let _ = tls-fast-conn-store-kernel-state conn next in
+      True
+    else False
 
   nat-seq-to-u64 :: Nat -> Option U64
   nat-seq-to-u64 n =

@@ -24,19 +24,20 @@
 module Cinch.PrimVerify where
 
   import Algebra.Semigroup
-  import Cinch.Ast (Expr, EVar, ECon, ELitInt, EApp, EBin, ENeg, EIf, ELet, ELetScope, ELam, EAnn, EBinding, EBindingsEnd, EArg, EArgsEnd, EUnit, Pat, PVar, exprs-of)
+  import Cinch.Ast (Expr, EVar, ECon, ERecord, ERecordField, EProject, ELitInt, EApp, EBin, ENeg, EIf, ECase, EAlt, EAltsEnd, ELet, ELetScope, ELocalGroup, ELocalStrict, ELocalEnd, ELam, EAnn, EBinding, EBindingsEnd, EArg, EArgsEnd, EUnit, Pat, PVar, PWild, PCon, PLitInt, PAnn, exprs-of, pats-of, alts-of)
   import Cinch.Core (CoreDefinition, CoreClause, CorePattern, CPVar, CPWild, CoreTerm, CUse, CLocal, CInt, CUnit, CApply, CApplyEff, CLet, CIf, CPrimitive, CArgument, CArgumentsEnd, CMethod, CProved, CRefine, CForget, CCast, CRequire, CDischarge, CPolyElim, core-type)
   import Cinch.Document
   import Cinch.Interface (fnv-source-hash, sha256-hex, u64-decimal)
   import Cinch.Index (IndexTerm, IInteger, IBound, IRigid, IAdd, ISubtract, IMultiply)
   import Cinch.Nominal (decode-identity)
-  import Cinch.Type (UType, KType, UCon, UApp, UFun, UFunEff, UPi, UBound, URigid, URefine, URequire, UCompare, UPropAnd, UPropOr, UPropNot, UPropNonZero, UPropNotNaN, UPropFinite, UIndex, UIndexMath, UIndexForget, UIndexPromote, refinement-view, float-literal-bits, float-string-bits)
+  import Cinch.Total (total-identity)
+  import Cinch.Type (UType, Kind, KType, KFun, KValue, UCon, UApp, UFun, UFunEff, UPi, UBound, URigid, URefine, URequire, UCompare, UPropLit, UPropAnd, UPropOr, UPropNot, UPropNonZero, UPropNotNaN, UPropFinite, UIndex, UIndexMath, UIndexForget, UIndexPromote, UIndexCall, UIndexConstructor, UArg, UEnd, refinement-view, unwrap-app-spine, float-literal-bits, float-string-bits)
   import Data.Bool
   import Data.Char (is-ascii-digit, char-code, char-from-code)
   import Data.Int
   import Data.List (reverse)
   import Data.Machine
-  import Data.Nat (nat-from-int, nat-to-int, saturating-sub)
+  import Data.Nat (nat-from-int, nat-to-int, nat-rem, saturating-sub)
   import Data.Option (Option, None, Some)
   import Data.Result (Result, Ok, Err)
   import Data.String (string-compare, string-concat, string-concat-all, string-length, string-slice, string-to-bytes, unpack, pack)
@@ -49,11 +50,11 @@ module Cinch.PrimVerify where
   export PrimProofFact, MkPrimProofFact, prim-proof-fact-to-json
   export VerifyOutcome, OutcomeVerified, OutcomeAssumed, OutcomeDisproved, OutcomeRejected, OutcomeOpen
   export PrimParamSpec, MkPrimParamSpec, param-spec-name, param-spec-width, param-spec-signed, param-spec-fp, param-spec-bool
-  export SpecDef, MkSpecDef
+  export SpecDef, MkSpecDef, SpecShape, SSScalar, SSRecord, SSUnit, SpecRecordDef, MkSpecRecordDef
   export LratStep, LratAdd, verify-lrat, parse-lrat-steps, verify-lrat-text, serialize-lrat-steps
   export SemGraph, SemType, SBool, SBv, SFp, SVec, obligation-to-smtlib2
   export verify-prim-body, verify-prim-body-cached, verify-prim-cross-target
-  export verify-alethe, verify-rewrite-rule, verify-rewrite-rule-for, verify-rewrite-rule-with-defs, audit-memory-atomic-contract, audit-memory-atomic-contract-for, validate-llvm-equiv, validate-llvm-memory-equiv, validate-fn-rc-safety, validate-module-rc-safety
+  export verify-alethe, verify-rewrite-rule, verify-rewrite-rule-for, verify-rewrite-rule-with-defs, verify-rewrite-rule-with-defs-and-records, verify-prop-bv, audit-memory-atomic-contract, audit-memory-atomic-contract-for, validate-llvm-equiv, validate-llvm-memory-equiv, validate-fn-rc-safety, validate-module-rc-safety
   export lookup-linux-syscall, validate-linux-syscall-pair, CacheLineField, MkCacheLineField, CacheLineStructLayout, MkCacheLineStructLayout, audit-cache-line-layout
   export TvReport, MkTvReport, tv-report-fn, tv-report-stage, tv-report-status, tv-report-details, validate-program-codegen-for-word-bits, render-tv-reports, tv-reports-disproved
   export is-verify-justification-word, worst-trust-tier, receipts-tcb-union
@@ -271,15 +272,62 @@ module Cinch.PrimVerify where
   data SpecDef where
     MkSpecDef :: String -> List String -> Expr -> SpecDef
 
+  data SpecShape where
+    SSScalar :: SemType -> Bool -> SpecShape
+    SSRecord :: String -> SpecShape
+    SSUnit :: SpecShape
+
+  data SpecRecordDef where
+    MkSpecRecordDef :: String -> List (String, SpecShape) -> SpecRecordDef
+
+  -- Positivity-safe mutual inductive group for scalar + POD record bit-vector values.
+  data SpecVal where
+    SvScalar :: Nat -> SemType -> Bool -> SpecVal
+    SvRecord :: String -> SpecFields -> SpecVal
+    SvUnit :: SpecVal
+
+  data SpecFields where
+    SFEnd :: SpecFields
+    SFCons :: String -> SpecVal -> SpecFields -> SpecFields
+
   spec-def-name :: SpecDef -> String
   spec-def-name d = case d of MkSpecDef nm ps body -> nm
 
+  decode-ident-segments :: List String -> List String
+  decode-ident-segments segs = case segs of
+    Nil -> Nil
+    Cons s rest ->
+      let dec = case decode-identity (unpack s) of
+            Some (d, Nil) -> d
+            other -> s in
+      Cons dec (decode-ident-segments rest)
+
+  join-dots :: List String -> String
+  join-dots segs = case segs of
+    Nil -> ""
+    Cons s Nil -> s
+    Cons s rest -> string-concat-all [s, ".", join-dots rest]
+
+  decode-ident-str :: String -> String
+  decode-ident-str s = join-dots (decode-ident-segments (string-split-on "." s))
+
   lookup-spec-def :: String -> List SpecDef -> Option SpecDef
-  lookup-spec-def wanted defs = case defs of
+  lookup-spec-def wanted defs =
+    let w-dec = decode-ident-str wanted in
+    let w-short = strip-module-prefix w-dec in
+    lookup-spec-def-loop wanted w-dec w-short defs
+
+  lookup-spec-def-loop :: String -> String -> String -> List SpecDef -> Option SpecDef
+  lookup-spec-def-loop wanted w-dec w-short defs = case defs of
     Nil -> None
     Cons d rest ->
-      if same (spec-def-name d) wanted || string-ends-with (string-concat "." wanted) (spec-def-name d) then Some d
-      else lookup-spec-def wanted rest
+      let d-raw = spec-def-name d in
+      let d-dec = decode-ident-str d-raw in
+      let d-short = strip-module-prefix d-dec in
+      if same d-raw wanted || same d-dec w-dec
+        || string-ends-with (string-concat "." w-dec) d-dec
+        || same d-short w-short then Some d
+      else lookup-spec-def-loop wanted w-dec w-short rest
 
   -- ==========================================================================
   -- 3. Shared Semantic DAG (`SemGraph`)
@@ -487,8 +535,85 @@ module Cinch.PrimVerify where
   g-bv-mask :: Nat -> SemGraph -> (Nat, SemGraph)
   g-bv-mask w g = case u128-mask w of (lo, hi) -> g-bv-pair w lo hi g
 
+  node-bv-width :: Nat -> SemGraph -> Option Nat
+  node-bv-width id g = case graph-node id g of
+    None -> None
+    Some n -> case n of
+      NBvConst w _ _ -> Some w
+      NVar _ (SBv w) _ -> Some w
+      NBvUn _ w _ -> Some w
+      NBvBin _ w _ _ -> Some w
+      NBvCast _ _ tw _ -> Some tw
+      NBvExtract hi lo _ -> Some (saturating-sub hi lo + 1)
+      NBvConcat hi lo -> case (node-bv-width hi g, node-bv-width lo g) of
+        (Some wh, Some wl) -> Some (wh + wl)
+        other -> None
+      NBvTri _ w _ _ _ -> Some w
+      NIte _ t _ -> node-bv-width t g
+      other -> None
+
+  u128-shr :: (U64, U64) -> Nat -> (U64, U64)
+  u128-shr p k = case p of
+    (lo, hi) ->
+      if k == 0 then (lo, hi)
+      else if k >= 128 then (0, 0)
+      else if k >= 64 then (wrapping-shr-u64 hi (nat-u32 (saturating-sub k 64)), 0)
+      else
+        let nlo = bit-or-u64 (wrapping-shr-u64 lo (nat-u32 k)) (wrapping-shl-u64 hi (nat-u32 (saturating-sub 64 k))) in
+        let nhi = wrapping-shr-u64 hi (nat-u32 k) in
+        (nlo, nhi)
+
   g-bv-extract :: Nat -> Nat -> Nat -> SemGraph -> (Nat, SemGraph)
-  g-bv-extract hi lo a g = g-intern (NBvExtract hi lo a) g
+  g-bv-extract hi lo a g =
+    let out-w = saturating-sub hi lo + 1 in
+    case node-bv-width a g of
+      Some w | lo == 0 && hi + 1 == w -> (a, g)
+      other -> case graph-node a g of
+        Some (NBvConst _ vlo vhi) ->
+          case u128-shr (vlo, vhi) lo of (rlo, rhi) -> g-bv-pair out-w rlo rhi g
+        Some (NBvExtract _ ilo inner) -> g-bv-extract (ilo + hi) (ilo + lo) inner g
+        Some (NBvConcat c-hi c-lo) -> case node-bv-width c-lo g of
+          Some lw ->
+            if hi < lw then g-bv-extract hi lo c-lo g
+            else if lo >= lw then g-bv-extract (saturating-sub hi lw) (saturating-sub lo lw) c-hi g
+            else
+              let (ph, g1) = g-bv-extract (saturating-sub hi lw) 0 c-hi g in
+              let (pl, g2) = g-bv-extract (saturating-sub lw 1) lo c-lo g1 in
+              g-bv-concat ph pl g2
+          None -> g-intern (NBvExtract hi lo a) g
+        other2 -> g-intern (NBvExtract hi lo a) g
+
+  -- Memoized O(N) single-bit cone-of-influence extractor (key = id * 256 + bit).
+  g-extract-bit-memo :: Nat -> Nat -> NatMap Nat -> SemGraph -> (Nat, NatMap Nat, SemGraph)
+  g-extract-bit-memo a bit memo g =
+    let key = a * 256 + bit in
+    case nm-lookup key memo of
+      Some cached -> (cached, memo, g)
+      None ->
+        let (res, memo1, g1) = (case graph-node a g of
+              Some (NBvConst _ vlo vhi) ->
+                (case u128-shr (vlo, vhi) bit of
+                  (rlo, rhi) ->
+                    let (v, g0) = g-bv-pair 1 rlo rhi g in (v, memo, g0))
+              Some (NBvExtract _ ilo inner) -> g-extract-bit-memo inner (ilo + bit) memo g
+              Some (NBvConcat c-hi c-lo) -> (case node-bv-width c-lo g of
+                Some lw ->
+                  if bit < lw then g-extract-bit-memo c-lo bit memo g
+                  else g-extract-bit-memo c-hi (saturating-sub bit lw) memo g
+                None -> let (v, g0) = g-bv-extract bit bit a g in (v, memo, g0))
+              Some (NBvUn "not" _ x) ->
+                let (ex, m1, g0) = g-extract-bit-memo x bit memo g in
+                let (v, g2) = g-intern (NBvUn "not" 1 ex) g0 in (v, m1, g2)
+              Some (NBvBin op _ x y) | same op "and" || same op "or" || same op "xor" ->
+                let (ex, m1, g0) = g-extract-bit-memo x bit memo g in
+                let (ey, m2, g2) = g-extract-bit-memo y bit m1 g0 in
+                let (v, g3) = g-bv-bin op 1 ex ey g2 in (v, m2, g3)
+              Some (NIte c t e) ->
+                let (et, m1, g0) = g-extract-bit-memo t bit memo g in
+                let (ee, m2, g2) = g-extract-bit-memo e bit m1 g0 in
+                let (v, g3) = g-ite c et ee g2 in (v, m2, g3)
+              other -> let (v, g0) = g-bv-extract bit bit a g in (v, memo, g0)) in
+        (res, nm-insert key res memo1, g1)
 
   g-bv-concat :: Nat -> Nat -> SemGraph -> (Nat, SemGraph)
   g-bv-concat hi lo g = g-intern (NBvConcat hi lo) g
@@ -537,19 +662,143 @@ module Cinch.PrimVerify where
       Some (NBoolConst False) -> (e, g)
       other -> g-intern (NIte c t e) g
 
+  u128-sub :: (U64, U64) -> (U64, U64) -> (U64, U64)
+  u128-sub a b = u128-add a (u128-neg b)
+
+  u128-lt :: (U64, U64) -> (U64, U64) -> Bool
+  u128-lt a b = case (a, b) of
+    ((lo1, hi1), (lo2, hi2)) ->
+      if ne-u64 hi1 hi2 then lt-u64 hi1 hi2 else lt-u64 lo1 lo2
+
+  u128-eq :: (U64, U64) -> (U64, U64) -> Bool
+  u128-eq a b = case (a, b) of
+    ((lo1, hi1), (lo2, hi2)) -> eq-u64 lo1 lo2 && eq-u64 hi1 hi2
+
   g-bv-bin :: String -> Nat -> Nat -> Nat -> SemGraph -> (Nat, SemGraph)
-  g-bv-bin op w a b g = g-intern (NBvBin op w a b) g
+  g-bv-bin op w a b g =
+    if a == b && same op "add" then
+      let (one, g1) = g-bv w 1 g in
+      g-bv-bin "shl" w a one g1
+    else if a == b && (same op "sub" || same op "xor") then g-bv w 0 g
+    else if a == b && (same op "and" || same op "or") then (a, g)
+    else case (graph-node a g, graph-node b g) of
+      (Some (NBvConst wa lo1 hi1), Some (NBvConst wb lo2 hi2)) ->
+        if same op "add" then
+          case u128-add (lo1, hi1) (lo2, hi2) of (lo, hi) -> g-bv-pair w lo hi g
+        else if same op "sub" then
+          case u128-sub (lo1, hi1) (lo2, hi2) of (lo, hi) -> g-bv-pair w lo hi g
+        else if same op "and" then
+          g-bv-pair w (bit-and-u64 lo1 lo2) (bit-and-u64 hi1 hi2) g
+        else if same op "or" then
+          g-bv-pair w (bit-or-u64 lo1 lo2) (bit-or-u64 hi1 hi2) g
+        else if same op "xor" then
+          g-bv-pair w (bit-xor-u64 lo1 lo2) (bit-xor-u64 hi1 hi2) g
+        else if same op "shl" && eq-u64 hi2 0 && lt-u64 lo2 256 then
+          let k = u8-to-nat (wrapping-u64-to-u8 lo2) in
+          if k == 0 then (a, g)
+          else if k >= w then g-bv w 0 g
+          else
+            let (hi, g1) = g-bv-extract (saturating-sub (saturating-sub w k) 1) 0 a g in
+            let (lo, g2) = g-bv k 0 g1 in
+            g-bv-concat hi lo g2
+        else if same op "lshr" && eq-u64 hi2 0 && lt-u64 lo2 256 then
+          let k = u8-to-nat (wrapping-u64-to-u8 lo2) in
+          if k == 0 then (a, g)
+          else if k >= w then g-bv w 0 g
+          else
+            let (hi, g1) = g-bv k 0 g in
+            let (lo, g2) = g-bv-extract (saturating-sub w 1) k a g1 in
+            g-bv-concat hi lo g2
+        else g-intern (NBvBin op w a b) g
+      (Some (NBvConst wa lo1 hi1), _) ->
+        let is-zero = eq-u64 lo1 0 && eq-u64 hi1 0 in
+        let is-all1 = case u128-mask w of (mlo, mhi) -> eq-u64 lo1 mlo && eq-u64 hi1 mhi in
+        if is-zero && (same op "add" || same op "or" || same op "xor") then (b, g)
+        else if is-zero && same op "and" then g-bv w 0 g
+        else if is-all1 && same op "and" then (b, g)
+        else if is-all1 && same op "or" then (a, g)
+        else g-intern (NBvBin op w a b) g
+      (_, Some (NBvConst wb lo2 hi2)) ->
+        let is-zero = eq-u64 lo2 0 && eq-u64 hi2 0 in
+        let is-all1 = case u128-mask w of (mlo, mhi) -> eq-u64 lo2 mlo && eq-u64 hi2 mhi in
+        if is-zero && (same op "add" || same op "sub" || same op "or" || same op "xor" || same op "shl" || same op "lshr" || same op "ashr") then (a, g)
+        else if is-zero && same op "and" then g-bv w 0 g
+        else if is-all1 && same op "and" then (a, g)
+        else if is-all1 && same op "or" then (b, g)
+        else if same op "shl" && eq-u64 hi2 0 && lt-u64 lo2 128 then
+          let k = u8-to-nat (wrapping-u64-to-u8 lo2) in
+          if k >= w then g-bv w 0 g
+          else
+            let (hi, g1) = g-bv-extract (saturating-sub (saturating-sub w k) 1) 0 a g in
+            let (lo, g2) = g-bv k 0 g1 in
+            g-bv-concat hi lo g2
+        else if same op "lshr" && eq-u64 hi2 0 && lt-u64 lo2 128 then
+          let k = u8-to-nat (wrapping-u64-to-u8 lo2) in
+          if k >= w then g-bv w 0 g
+          else
+            let (hi, g1) = g-bv k 0 g in
+            let (lo, g2) = g-bv-extract (saturating-sub w 1) k a g1 in
+            g-bv-concat hi lo g2
+        else g-intern (NBvBin op w a b) g
+      other -> g-intern (NBvBin op w a b) g
+
+  g-bv-tri :: String -> Nat -> Nat -> Nat -> Nat -> SemGraph -> (Nat, SemGraph)
+  g-bv-tri op w a b s g = case graph-node s g of
+    Some (NBvConst _ lo hi) | eq-u64 hi 0 && lt-u64 lo 256 && w > 0 ->
+      let raw-k = u8-to-nat (wrapping-u64-to-u8 lo) in
+      let k = nat-rem raw-k w in
+      if same op "fshl" then
+        if k == 0 then (a, g)
+        else
+          let (hi-p, g1) = g-bv-extract (saturating-sub (saturating-sub w k) 1) 0 a g in
+          let (lo-p, g2) = g-bv-extract (saturating-sub w 1) (saturating-sub w k) b g1 in
+          g-bv-concat hi-p lo-p g2
+      else if same op "fshr" then
+        if k == 0 then (b, g)
+        else
+          let (hi-p, g1) = g-bv-extract (saturating-sub k 1) 0 a g in
+          let (lo-p, g2) = g-bv-extract (saturating-sub w 1) k b g1 in
+          g-bv-concat hi-p lo-p g2
+      else g-intern (NBvTri op w a b s) g
+    other -> g-intern (NBvTri op w a b s) g
 
   g-bv-cmp :: String -> Nat -> Nat -> Nat -> SemGraph -> (Nat, SemGraph)
   g-bv-cmp pred w a b g =
     if a == b && (same pred "eq" || same pred "ule" || same pred "uge" || same pred "sle" || same pred "sge") then g-bool True g
     else if a == b && (same pred "ne" || same pred "ult" || same pred "ugt" || same pred "slt" || same pred "sgt") then g-bool False g
-    else g-intern (NBvCmp pred w a b) g
+    else case (graph-node a g, graph-node b g) of
+      (Some (NBvConst wa lo1 hi1), Some (NBvConst wb lo2 hi2)) ->
+        if same pred "eq" then g-bool (u128-eq (lo1, hi1) (lo2, hi2)) g
+        else if same pred "ne" then g-bool (not (u128-eq (lo1, hi1) (lo2, hi2))) g
+        else if same pred "ult" then g-bool (u128-lt (lo1, hi1) (lo2, hi2)) g
+        else if same pred "ugt" then g-bool (u128-lt (lo2, hi2) (lo1, hi1)) g
+        else if same pred "ule" then g-bool (not (u128-lt (lo2, hi2) (lo1, hi1))) g
+        else if same pred "uge" then g-bool (not (u128-lt (lo1, hi1) (lo2, hi2))) g
+        else g-intern (NBvCmp pred w a b) g
+      (Some (NBvConst wa lo1 hi1), _) | same pred "ult" && w > 1 ->
+        case u128-mask (saturating-sub w 1) of
+          (mlo, mhi) ->
+            if eq-u64 lo1 mlo && eq-u64 hi1 mhi then
+              let (msb, g1) = g-bv-extract (saturating-sub w 1) (saturating-sub w 1) b g in
+              let (one, g2) = g-bv 1 1 g1 in
+              g-bv-cmp "eq" 1 msb one g2
+            else g-intern (NBvCmp pred w a b) g
+      (_, Some (NBvConst wb lo2 hi2)) | same pred "ugt" && w > 1 ->
+        case u128-mask (saturating-sub w 1) of
+          (mlo, mhi) ->
+            if eq-u64 lo2 mlo && eq-u64 hi2 mhi then
+              let (msb, g1) = g-bv-extract (saturating-sub w 1) (saturating-sub w 1) a g in
+              let (one, g2) = g-bv 1 1 g1 in
+              g-bv-cmp "eq" 1 msb one g2
+            else g-intern (NBvCmp pred w a b) g
+      other -> g-intern (NBvCmp pred w a b) g
 
   g-bv-cast :: String -> Nat -> Nat -> Nat -> SemGraph -> (Nat, SemGraph)
   g-bv-cast op fw tw a g =
     if fw == tw then (a, g)
-    else g-intern (NBvCast op fw tw a) g
+    else case graph-node a g of
+      Some (NBvConst wa lo hi) | same op "zext" || same op "trunc" -> g-bv-pair tw lo hi g
+      other -> g-intern (NBvCast op fw tw a) g
 
   -- Canonical serialization of a goal node for content-addressed goal_hash.
   serialize-sem :: Nat -> SemGraph -> String
@@ -4591,6 +4840,1119 @@ module Cinch.PrimVerify where
                             (SBv w1, SBv w2) | w1 == w2 -> g-bv-cmp "eq" w1 lv rv g3
                             other -> g-bool False g3 in
                       run-obligations-cached is-jpl verify-mode just-word proof-cache replay-only g4 [(string-concat "rewrite:" rule-name, eq-id)] Nil
+
+  -- ==========================================================================
+  -- 12b. Extended Bit-Vector Unfolding (`by bv_decide` & POD/Loop/SIMD/DMA)
+  -- ==========================================================================
+
+  sv-lookup-field :: String -> SpecFields -> Option SpecVal
+  sv-lookup-field wanted fs =
+    let w-dec = decode-ident-str wanted in
+    sv-lookup-field-loop wanted w-dec fs
+
+  sv-lookup-field-loop :: String -> String -> SpecFields -> Option SpecVal
+  sv-lookup-field-loop wanted w-dec fs = case fs of
+    SFEnd -> None
+    SFCons k v rest ->
+      if same k wanted || same (decode-ident-str k) w-dec then Some v
+      else sv-lookup-field-loop wanted w-dec rest
+
+  sv-lookup-var :: String -> List (String, SpecVal) -> Option SpecVal
+  sv-lookup-var wanted binds = case binds of
+    Nil -> None
+    Cons (k, v) rest -> if same k wanted then Some v else sv-lookup-var wanted rest
+
+  lookup-record-def :: String -> List SpecRecordDef -> Option SpecRecordDef
+  lookup-record-def wanted recs =
+    let w-dec = decode-ident-str wanted in
+    let short = strip-module-prefix w-dec in
+    lookup-record-def-loop w-dec short recs
+
+  lookup-record-def-loop :: String -> String -> List SpecRecordDef -> Option SpecRecordDef
+  lookup-record-def-loop raw short recs = case recs of
+    Nil -> None
+    Cons (MkSpecRecordDef cname fs) rest ->
+      let c-dec = decode-ident-str cname in
+      if same c-dec raw || same c-dec short || same (strip-module-prefix c-dec) short then
+        Some (MkSpecRecordDef cname fs)
+      else lookup-record-def-loop raw short rest
+
+  fields-have-name :: String -> List (String, SpecShape) -> Bool
+  fields-have-name wanted fs =
+    let w-dec = decode-ident-str wanted in
+    fields-have-name-loop wanted w-dec fs
+
+  fields-have-name-loop :: String -> String -> List (String, SpecShape) -> Bool
+  fields-have-name-loop wanted w-dec fs = case fs of
+    Nil -> False
+    Cons (k, _) rest -> same k wanted || same (decode-ident-str k) w-dec || fields-have-name-loop wanted w-dec rest
+
+  record-defs-have-field :: String -> List SpecRecordDef -> Bool
+  record-defs-have-field wanted recs = case recs of
+    Nil -> False
+    Cons (MkSpecRecordDef _ fs) rest -> fields-have-name wanted fs || record-defs-have-field wanted rest
+
+  sv-shape-of :: SpecVal -> SpecShape
+  sv-shape-of v = case v of
+    SvScalar _ ty sg -> SSScalar ty sg
+    SvRecord cname _ -> SSRecord cname
+    SvUnit -> SSUnit
+
+  sv-as-scalar :: SpecVal -> Result String (Nat, SemType, Bool)
+  sv-as-scalar v = case v of
+    SvScalar n ty sg -> Ok (n, ty, sg)
+    SvRecord cname _ -> Err (string-concat "expected scalar value, got record " cname)
+    SvUnit -> Err "expected scalar value, got ()"
+
+  sv-fields-eq :: SpecFields -> SpecFields -> SemGraph -> Result String (Nat, SemGraph)
+  sv-fields-eq fa fb g = case (fa, fb) of
+    (SFEnd, SFEnd) -> Ok (g-bool True g)
+    (SFCons ka va ra, SFCons kb vb rb) ->
+      case sv-eq va vb g of
+        Err e -> Err e
+        Ok (eq1, g1) -> case sv-fields-eq ra rb g1 of
+          Err e -> Err e
+          Ok (eq2, g2) -> Ok (g-and eq1 eq2 g2)
+    other -> Err "mismatched record field count in equality"
+
+  sv-eq :: SpecVal -> SpecVal -> SemGraph -> Result String (Nat, SemGraph)
+  sv-eq a b g = case (a, b) of
+    (SvUnit, SvUnit) -> Ok (g-bool True g)
+    (SvScalar na SBool _, SvScalar nb SBool _) -> Ok (g-intern (NEqBool na nb) g)
+    (SvScalar na (SBv w1) _, SvScalar nb (SBv w2) _) | w1 == w2 -> Ok (g-bv-cmp "eq" w1 na nb g)
+    (SvRecord ca fa, SvRecord cb fb) | same (strip-module-prefix ca) (strip-module-prefix cb) ->
+      sv-fields-eq fa fb g
+    other -> Err "mismatched value shapes in bit-vector equality"
+
+  sv-fields-ite :: Nat -> SpecFields -> SpecFields -> SemGraph -> Result String (SpecFields, SemGraph)
+  sv-fields-ite cond fa fb g = case (fa, fb) of
+    (SFEnd, SFEnd) -> Ok (SFEnd, g)
+    (SFCons ka va ra, SFCons kb vb rb) ->
+      case sv-ite cond va vb g of
+        Err e -> Err e
+        Ok (vm, g1) -> case sv-fields-ite cond ra rb g1 of
+          Err e -> Err e
+          Ok (rm, g2) -> Ok (SFCons ka vm rm, g2)
+    other -> Err "mismatched record branch fields in if"
+
+  sv-ite :: Nat -> SpecVal -> SpecVal -> SemGraph -> Result String (SpecVal, SemGraph)
+  sv-ite cond th el g = case (th, el) of
+    (SvUnit, SvUnit) -> Ok (SvUnit, g)
+    (SvScalar nt ty1 sg1, SvScalar ne ty2 sg2) ->
+      let (r, g1) = g-ite cond nt ne g in
+      Ok (SvScalar r ty1 sg1, g1)
+    (SvRecord ct ft, SvRecord ce fe) | same (strip-module-prefix ct) (strip-module-prefix ce) ->
+      case sv-fields-ite cond ft fe g of
+        Err e -> Err e
+        Ok (fm, g1) -> Ok (SvRecord ct fm, g1)
+    other -> Err "mismatched scalar/record branch shapes in if"
+
+  alloc-shape-fields :: String -> List (String, SpecShape) -> List SpecRecordDef -> Nat -> Nat -> SemGraph -> Result String (SpecFields, Nat, SemGraph)
+  alloc-shape-fields prefix fs recs next-idx depth g = case fs of
+    Nil -> Ok (SFEnd, next-idx, g)
+    Cons (fname, fsh) rest ->
+      case alloc-shape-param (string-concat-all [prefix, ".", fname]) fsh recs next-idx depth g of
+        Err e -> Err e
+        Ok (fv, idx1, g1) -> case alloc-shape-fields prefix rest recs idx1 depth g1 of
+          Err e -> Err e
+          Ok (frest, idx2, g2) -> Ok (SFCons fname fv frest, idx2, g2)
+
+  alloc-shape-param :: String -> SpecShape -> List SpecRecordDef -> Nat -> Nat -> SemGraph -> Result String (SpecVal, Nat, SemGraph)
+  alloc-shape-param prefix sh recs next-idx depth g = case sh of
+    SSUnit -> Ok (SvUnit, next-idx, g)
+    SSScalar ty sg ->
+      let (nid, g1) = g-var next-idx ty prefix g in
+      Ok (SvScalar nid ty sg, next-idx + 1, g1)
+    SSRecord rname ->
+      if depth == 0 then Err (string-concat "recursive record in bv_decide: " rname)
+      else case lookup-record-def rname recs of
+        None -> Err (string-concat "unknown record in bv_decide: " rname)
+        Some (MkSpecRecordDef cname fs) ->
+          case alloc-shape-fields prefix fs recs next-idx (saturating-sub depth 1) g of
+            Err e -> Err e
+            Ok (sfs, idx1, g1) -> Ok (SvRecord cname sfs, idx1, g1)
+
+  -- Symbolic byte-addressed DMA memory: `(slots: List (Nat, U64, Nat), next-param: Nat)`.
+  data SpecMem where
+    MkSpecMem :: List (Nat, U64, Nat) -> Nat -> SpecMem
+
+  mem-split-base-off :: Nat -> SemGraph -> (Nat, U64)
+  mem-split-base-off id g = case graph-node id g of
+    Some (NBvBin "add" w a b) ->
+      (case graph-node b g of
+        Some (NBvConst _ lo _) ->
+          let (base, off) = mem-split-base-off a g in (base, wrapping-add-u64 off lo)
+        other -> case graph-node a g of
+          Some (NBvConst _ lo _) ->
+            let (base, off) = mem-split-base-off b g in (base, wrapping-add-u64 off lo)
+          other2 -> (id, 0))
+    Some (NBvBin "sub" w a b) ->
+      (case graph-node b g of
+        Some (NBvConst _ lo _) ->
+          let (base, off) = mem-split-base-off a g in (base, wrapping-sub-u64 off lo)
+        other -> (id, 0))
+    other -> (id, 0)
+
+  mem-lookup-slot :: Nat -> U64 -> List (Nat, U64, Nat) -> Option Nat
+  mem-lookup-slot base off slots = case slots of
+    Nil -> None
+    Cons (b, o, v) rest -> if b == base && eq-u64 o off then Some v else mem-lookup-slot base off rest
+
+  mem-insert-slot :: Nat -> U64 -> Nat -> List (Nat, U64, Nat) -> List (Nat, U64, Nat)
+  mem-insert-slot base off v slots = case slots of
+    Nil -> Cons (base, off, v) Nil
+    Cons (b, o, prev) rest ->
+      if b == base && eq-u64 o off then Cons (base, off, v) rest
+      else Cons (b, o, prev) (mem-insert-slot base off v rest)
+
+  mem-load-byte :: Nat -> U64 -> SpecMem -> SemGraph -> (Nat, SpecMem, SemGraph)
+  mem-load-byte base off mem g = case mem of
+    MkSpecMem slots next-p -> case mem-lookup-slot base off slots of
+      Some b -> (b, mem, g)
+      None ->
+        let nm = string-concat-all ["mem_b", nat-to-string base, "_", u64-decimal off] in
+        let (nid, g1) = g-var next-p (SBv 8) nm g in
+        (nid, MkSpecMem (Cons (base, off, nid) slots) (next-p + 1), g1)
+
+  mem-store-le-loop :: Nat -> U64 -> Nat -> Nat -> Nat -> SpecMem -> SemGraph -> (SpecMem, SemGraph)
+  mem-store-le-loop base off val i nbytes mem g =
+    if i >= nbytes then (mem, g)
+    else
+      let lo = i * 8 in
+      let hi = lo + 7 in
+      let (byte, g1) = if nbytes == 1 then (val, g) else g-bv-extract hi lo val g in
+      let mem1 = case mem of MkSpecMem slots np -> MkSpecMem (mem-insert-slot base (wrapping-add-u64 off (nat-u64 i)) byte slots) np in
+      mem-store-le-loop base off val (i + 1) nbytes mem1 g1
+
+  mem-load-le-loop :: Nat -> U64 -> Nat -> Nat -> Nat -> SpecMem -> SemGraph -> (Nat, SpecMem, SemGraph)
+  mem-load-le-loop base off acc i nbytes mem g =
+    if i >= nbytes then (acc, mem, g)
+    else
+      let (b, mem1, g1) = mem-load-byte base (wrapping-add-u64 off (nat-u64 i)) mem g in
+      let (acc1, g2) = g-bv-concat b acc g1 in
+      mem-load-le-loop base off acc1 (i + 1) nbytes mem1 g2
+
+  mem-load-le :: Nat -> Nat -> SpecMem -> SemGraph -> (Nat, SpecMem, SemGraph)
+  mem-load-le addr nbytes mem g =
+    let (base, off) = mem-split-base-off addr g in
+    let (b0, mem1, g1) = mem-load-byte base off mem g in
+    mem-load-le-loop base off b0 1 nbytes mem1 g1
+
+  mem-store-le :: Nat -> Nat -> Nat -> SpecMem -> SemGraph -> (SpecMem, SemGraph)
+  mem-store-le addr val nbytes mem g =
+    let (base, off) = mem-split-base-off addr g in
+    mem-store-le-loop base off val 0 nbytes mem g
+
+  mem-keys-union :: List (Nat, U64, Nat) -> List (Nat, U64) -> List (Nat, U64)
+  mem-keys-union slots acc = case slots of
+    Nil -> acc
+    Cons (b, o, _) rest ->
+      if mem-has-key b o acc then mem-keys-union rest acc
+      else mem-keys-union rest (Cons (b, o) acc)
+
+  mem-has-key :: Nat -> U64 -> List (Nat, U64) -> Bool
+  mem-has-key b o ks = case ks of
+    Nil -> False
+    Cons (b1, o1) rest -> (b == b1 && eq-u64 o o1) || mem-has-key b o rest
+
+  mem-merge-keys :: Nat -> List (Nat, U64) -> List (Nat, U64, Nat) -> List (Nat, U64, Nat) -> SpecMem -> List (Nat, U64, Nat) -> SemGraph -> (List (Nat, U64, Nat), SpecMem, SemGraph)
+  mem-merge-keys cond ks ts es base-mem acc g = case ks of
+    Nil -> (acc, base-mem, g)
+    Cons (b, o) rest ->
+      let (bt, bm1, g1) = case mem-lookup-slot b o ts of Some v -> (v, base-mem, g); None -> mem-load-byte b o base-mem g in
+      let (be, bm2, g2) = case mem-lookup-slot b o es of Some v -> (v, bm1, g1); None -> mem-load-byte b o bm1 g1 in
+      let (mv, g3) = g-ite cond bt be g2 in
+      mem-merge-keys cond rest ts es bm2 (Cons (b, o, mv) acc) g3
+
+  mem-merge-branches :: Nat -> SpecMem -> SpecMem -> SpecMem -> SemGraph -> (SpecMem, SemGraph)
+  mem-merge-branches cond base-mem th-mem el-mem g = case (base-mem, th-mem, el-mem) of
+    (MkSpecMem bslots bnp, MkSpecMem tslots tnp, MkSpecMem eslots enp) ->
+      let max-np = if tnp >= enp then (if tnp >= bnp then tnp else bnp) else (if enp >= bnp then enp else bnp) in
+      let ks = mem-keys-union eslots (mem-keys-union tslots Nil) in
+      case mem-merge-keys cond ks tslots eslots (MkSpecMem bslots max-np) Nil g of
+        (merged, MkSpecMem _ final-np, g1) -> (MkSpecMem merged final-np, g1)
+
+  bind-sv-pats-fields :: List Pat -> SpecFields -> List (String, SpecVal) -> Result String (List (String, SpecVal))
+  bind-sv-pats-fields ps fs env = case (ps, fs) of
+    (Nil, SFEnd) -> Ok env
+    (Cons p prest, SFCons _ fv frest) ->
+      case bind-sv-pat p fv env of
+        Err e -> Err e
+        Ok env1 -> bind-sv-pats-fields prest frest env1
+    other -> Err "record constructor pattern arity mismatch in bv_decide"
+
+  bind-sv-pat :: Pat -> SpecVal -> List (String, SpecVal) -> Result String (List (String, SpecVal))
+  bind-sv-pat pat val env = case pat of
+    PWild _ -> Ok env
+    PVar _ nm -> if same nm "_" then Ok env else Ok (Cons (nm, val) env)
+    PAnn _ inner _ -> bind-sv-pat inner val env
+    PCon _ cname sub ->
+      let short = strip-module-prefix cname in
+      (case val of
+        SvRecord rctor fs | same (strip-module-prefix rctor) short ->
+          bind-sv-pats-fields (pats-of sub) fs env
+        other -> Err (string-concat "constructor pattern mismatch in bv_decide: " short))
+    other -> Err "unsupported pattern in bv_decide"
+
+  sv-coerce-bv :: Nat -> SemType -> Nat -> SemGraph -> (Nat, SemGraph)
+  sv-coerce-bv v ty want-w g = case ty of
+    SBv aw ->
+      if aw == want-w then (v, g)
+      else if aw > want-w then g-bv-cast "trunc" aw want-w v g
+      else g-bv-cast "zext" aw want-w v g
+    other -> (v, g)
+
+  lower-sv-record-args :: Nat -> List SpecDef -> List SpecRecordDef -> Nat -> List (String, SpecVal) -> List (String, SpecShape) -> List Expr -> SpecMem -> SemGraph -> Result String (SpecFields, SpecMem, SemGraph)
+  lower-sv-record-args word-bits defs recs fuel env fs args mem g = case (fs, args) of
+    (Nil, Nil) -> Ok (SFEnd, mem, g)
+    (Cons (fname, fsh) frest, Cons a arest) ->
+      case lower-sv-expr word-bits defs recs fuel env fsh a mem g of
+        Err e -> Err e
+        Ok (fv, mem1, g1) -> case lower-sv-record-args word-bits defs recs fuel env frest arest mem1 g1 of
+          Err e -> Err e
+          Ok (sfrest, mem2, g2) -> Ok (SFCons fname fv sfrest, mem2, g2)
+    other -> Err "record constructor argument count mismatch in bv_decide"
+
+  lookup-named-expr-field :: String -> Expr -> Option Expr
+  lookup-named-expr-field wanted fields = case fields of
+    ERecordField _ nm val rest -> if same nm wanted then Some val else lookup-named-expr-field wanted rest
+    other -> None
+
+  lower-sv-named-fields :: Nat -> List SpecDef -> List SpecRecordDef -> Nat -> List (String, SpecVal) -> List (String, SpecShape) -> Expr -> SpecMem -> SemGraph -> Result String (SpecFields, SpecMem, SemGraph)
+  lower-sv-named-fields word-bits defs recs fuel env fs named mem g = case fs of
+    Nil -> Ok (SFEnd, mem, g)
+    Cons (fname, fsh) frest ->
+      case lookup-named-expr-field fname named of
+        None -> Err (string-concat "record literal missing field in bv_decide: " fname)
+        Some fexpr -> case lower-sv-expr word-bits defs recs fuel env fsh fexpr mem g of
+          Err e -> Err e
+          Ok (fv, mem1, g1) -> case lower-sv-named-fields word-bits defs recs fuel env frest named mem1 g1 of
+            Err e -> Err e
+            Ok (sfrest, mem2, g2) -> Ok (SFCons fname fv sfrest, mem2, g2)
+
+  lower-sv-let :: Nat -> List SpecDef -> List SpecRecordDef -> Nat -> List (String, SpecVal) -> SpecShape -> Expr -> Expr -> SpecMem -> SemGraph -> Result String (SpecVal, SpecMem, SemGraph)
+  lower-sv-let word-bits defs recs fuel env expected bs body mem g = case bs of
+    EBindingsEnd _ -> lower-sv-expr word-bits defs recs fuel env expected body mem g
+    ELocalEnd _ -> lower-sv-expr word-bits defs recs fuel env expected body mem g
+    EBinding _ nm rhs rest ->
+      case lower-sv-expr word-bits defs recs fuel env expected rhs mem g of
+        Err e -> Err e
+        Ok (v, mem1, g1) ->
+          let env1 = if same nm "_" then env else Cons (nm, v) env in
+          lower-sv-let word-bits defs recs fuel env1 expected rest body mem1 g1
+    ELocalStrict _ pat rhs rest ->
+      case lower-sv-expr word-bits defs recs fuel env expected rhs mem g of
+        Err e -> Err e
+        Ok (v, mem1, g1) -> case bind-sv-pat pat v env of
+          Err e -> Err e
+          Ok env1 -> lower-sv-let word-bits defs recs fuel env1 expected rest body mem1 g1
+    other -> lower-sv-expr word-bits defs recs fuel env expected body mem g
+
+  lower-sv-case-alts :: Nat -> List SpecDef -> List SpecRecordDef -> Nat -> List (String, SpecVal) -> SpecShape -> SpecVal -> List (Pat, Expr) -> SpecMem -> SpecMem -> Option (SpecVal, SpecMem) -> SemGraph -> Result String (SpecVal, SpecMem, SemGraph)
+  lower-sv-case-alts word-bits defs recs fuel env expected sv rev-alts base-mem cur-mem acc g = case rev-alts of
+    Nil -> case acc of
+      Some (v, m) -> Ok (v, m, g)
+      None -> Err "empty case in bv_decide"
+    Cons (pat, body) rest -> case pat of
+      PWild _ ->
+        case lower-sv-expr word-bits defs recs fuel env expected body base-mem g of
+          Err e -> Err e
+          Ok (v, m1, g1) -> lower-sv-case-alts word-bits defs recs fuel env expected sv rest base-mem m1 (Some (v, m1)) g1
+      PVar _ nm ->
+        let env1 = if same nm "_" then env else Cons (nm, sv) env in
+        case lower-sv-expr word-bits defs recs fuel env1 expected body base-mem g of
+          Err e -> Err e
+          Ok (v, m1, g1) -> lower-sv-case-alts word-bits defs recs fuel env expected sv rest base-mem m1 (Some (v, m1)) g1
+      PCon _ cname sub ->
+        let short = strip-module-prefix cname in
+        case sv-as-scalar sv of
+          Err e -> Err e
+          Ok (snode, _, _) ->
+            let (cond, g0) = if same short "True" then (snode, g) else g-not snode g in
+            case lower-sv-expr word-bits defs recs fuel env expected body base-mem g0 of
+              Err e -> Err e
+              Ok (v, m-th, g1) -> case acc of
+                None -> lower-sv-case-alts word-bits defs recs fuel env expected sv rest base-mem m-th (Some (v, m-th)) g1
+                Some (prev-v, prev-m) ->
+                  let (m-merged, g2) = mem-merge-branches cond base-mem m-th prev-m g1 in
+                  case sv-ite cond v prev-v g2 of
+                    Err e -> Err e
+                    Ok (v-merged, g3) -> lower-sv-case-alts word-bits defs recs fuel env expected sv rest base-mem m-merged (Some (v-merged, m-merged)) g3
+      PLitInt _ digits ->
+        case sv-as-scalar sv of
+          Err e -> Err e
+          Ok (snode, SBv w, _) ->
+            (case parse-ir-u128 digits of
+              None -> Err (string-concat "invalid int pattern in bv_decide: " digits)
+              Some (lo, hi) ->
+                let (c, g0a) = g-bv-pair w lo hi g in
+                let (cond, g0) = g-bv-cmp "eq" w snode c g0a in
+                case lower-sv-expr word-bits defs recs fuel env expected body base-mem g0 of
+                  Err e -> Err e
+                  Ok (v, m-th, g1) -> case acc of
+                    None -> lower-sv-case-alts word-bits defs recs fuel env expected sv rest base-mem m-th (Some (v, m-th)) g1
+                    Some (prev-v, prev-m) ->
+                      let (m-merged, g2) = mem-merge-branches cond base-mem m-th prev-m g1 in
+                      case sv-ite cond v prev-v g2 of
+                        Err e -> Err e
+                        Ok (v-merged, g3) -> lower-sv-case-alts word-bits defs recs fuel env expected sv rest base-mem m-merged (Some (v-merged, m-merged)) g3)
+          other -> Err "integer pattern on non-bitvector scrutinee in bv_decide"
+      other -> Err "unsupported case pattern in bv_decide"
+
+  lower-sv-expr :: Nat -> List SpecDef -> List SpecRecordDef -> Nat -> List (String, SpecVal) -> SpecShape -> Expr -> SpecMem -> SemGraph -> Result String (SpecVal, SpecMem, SemGraph)
+  lower-sv-expr word-bits defs recs fuel env expected e mem g = case e of
+    EUnit _ -> Ok (SvUnit, mem, g)
+    EAnn _ inner _ -> lower-sv-expr word-bits defs recs fuel env expected inner mem g
+    ELetScope _ inner -> lower-sv-expr word-bits defs recs fuel env expected inner mem g
+    EVar _ name ->
+      case sv-lookup-var name env of
+        Some v -> Ok (v, mem, g)
+        None ->
+          let short = strip-module-prefix name in
+          case sv-lookup-var short env of
+            Some v -> Ok (v, mem, g)
+            None ->
+              if same short "true" || same short "na-true" || same short "b-true" then
+                let (v, g1) = g-bool True g in Ok (SvScalar v SBool False, mem, g1)
+              else if same short "false" || same short "na-false" || same short "b-false" then
+                let (v, g1) = g-bool False g in Ok (SvScalar v SBool False, mem, g1)
+              else if fuel > 0 then
+                let found = case lookup-spec-def name defs of Some d -> Some d; None -> lookup-spec-def short defs in
+                (case found of
+                  Some (MkSpecDef _ Nil body) -> lower-sv-expr word-bits defs recs (saturating-sub fuel 1) Nil expected body mem g
+                  other -> Err (string-concat "unbound variable in bv_decide: " name))
+              else Err (string-concat "unbound variable in bv_decide: " name)
+    ECon _ cname args-spine ->
+      let short = strip-module-prefix cname in
+      let args = exprs-of args-spine in
+      if same short "True" then let (v, g1) = g-bool True g in Ok (SvScalar v SBool False, mem, g1)
+      else if same short "False" then let (v, g1) = g-bool False g in Ok (SvScalar v SBool False, mem, g1)
+      else if same short "Unit" then Ok (SvUnit, mem, g)
+      else case lookup-record-def cname recs of
+        Some (MkSpecRecordDef rname fs) ->
+          case lower-sv-record-args word-bits defs recs fuel env fs args mem g of
+            Err err -> Err err
+            Ok (sfs, mem1, g1) -> Ok (SvRecord rname sfs, mem1, g1)
+        None -> Err (string-concat "unsupported constructor in bv_decide: " cname)
+    ERecord _ cname named-fields ->
+      case lookup-record-def cname recs of
+        Some (MkSpecRecordDef rname fs) ->
+          case lower-sv-named-fields word-bits defs recs fuel env fs named-fields mem g of
+            Err err -> Err err
+            Ok (sfs, mem1, g1) -> Ok (SvRecord rname sfs, mem1, g1)
+        None -> Err (string-concat "unknown record literal in bv_decide: " cname)
+    EProject _ recv fname ->
+      case lower-sv-expr word-bits defs recs fuel env expected recv mem g of
+        Err err -> Err err
+        Ok (rv, mem1, g1) -> case rv of
+          SvRecord rname fs -> case sv-lookup-field fname fs of
+            Some fv -> Ok (fv, mem1, g1)
+            None -> Err (string-concat-all ["record ", rname, " has no field ", fname])
+          other -> Err (string-concat "field projection on non-record: " fname)
+    ELitInt _ digits ->
+      case parse-ir-u128 digits of
+        Some (lo, hi) ->
+          let (w, sg) = case expected of SSScalar (SBv n) s -> (n, s); other -> (64, False) in
+          let (v, g1) = g-bv-pair w lo hi g in
+          Ok (SvScalar v (SBv w) sg, mem, g1)
+        None -> Err (string-concat "invalid integer literal in bv_decide: " digits)
+    ENeg _ inner ->
+      case lower-sv-expr word-bits defs recs fuel env expected inner mem g of
+        Err err -> Err err
+        Ok (v, mem1, g1) -> case v of
+          SvScalar n (SBv w) sg ->
+            let (z, g2) = g-bv w 0 g1 in
+            let (r, g3) = g-bv-bin "sub" w z n g2 in
+            Ok (SvScalar r (SBv w) sg, mem1, g3)
+          other -> Err "negation on non-bitvector in bv_decide"
+    EIf _ cond th el ->
+      case lower-sv-expr word-bits defs recs fuel env (SSScalar SBool False) cond mem g of
+        Err err -> Err err
+        Ok (cv, mem-c, g1) -> case sv-as-scalar cv of
+          Err err -> Err err
+          Ok (cnode, _, _) ->
+            -- Constant-condition short-circuiting unrolls bounded fixed-iteration loops cleanly!
+            case graph-node cnode g1 of
+              Some (NBoolConst True) -> lower-sv-expr word-bits defs recs fuel env expected th mem-c g1
+              Some (NBoolConst False) -> lower-sv-expr word-bits defs recs fuel env expected el mem-c g1
+              other ->
+                case lower-sv-expr word-bits defs recs fuel env expected th mem-c g1 of
+                  Err err -> Err err
+                  Ok (tv, mem-t, g2) ->
+                    case lower-sv-expr word-bits defs recs fuel env (sv-shape-of tv) el mem-c g2 of
+                      Err err -> Err err
+                      Ok (ev, mem-e, g3) ->
+                        let (mem-m, g4) = mem-merge-branches cnode mem-c mem-t mem-e g3 in
+                        case sv-ite cnode tv ev g4 of
+                          Err err -> Err err
+                          Ok (vm, g5) -> Ok (vm, mem-m, g5)
+    ECase _ scrut alts-spine ->
+      case lower-sv-expr word-bits defs recs fuel env expected scrut mem g of
+        Err err -> Err err
+        Ok (sv, mem1, g1) ->
+          let alts = alts-of alts-spine in
+          case alts of
+            Cons (pat, body) Nil ->
+              case bind-sv-pat pat sv env of
+                Err err -> Err err
+                Ok env1 -> lower-sv-expr word-bits defs recs fuel env1 expected body mem1 g1
+            other -> lower-sv-case-alts word-bits defs recs fuel env expected sv (reverse alts) mem1 mem1 None g1
+    ELet _ bs body -> lower-sv-let word-bits defs recs fuel env expected bs body mem g
+    ELocalGroup _ bs body -> lower-sv-let word-bits defs recs fuel env expected bs body mem g
+    EBin _ op a b -> lower-sv-bin word-bits defs recs fuel env expected op a b mem g
+    EApp _ _ _ ->
+      case unroll-app e Nil of
+        (EVar _ fn-name, args) ->
+          lower-sv-call word-bits defs recs fuel env expected fn-name (strip-module-prefix fn-name) args mem g
+        (ECon _ cname existing, args) ->
+          let all-args = exprs-of existing <> args in
+          case lookup-record-def cname recs of
+            Some (MkSpecRecordDef rname fs) ->
+              case lower-sv-record-args word-bits defs recs fuel env fs all-args mem g of
+                Err err -> Err err
+                Ok (sfs, mem1, g1) -> Ok (SvRecord rname sfs, mem1, g1)
+            None -> Err (string-concat "unsupported constructor call in bv_decide: " cname)
+        other -> Err "unsupported higher-order application in bv_decide"
+    other -> Err "unsupported expression in bv_decide"
+
+  lower-sv-bin :: Nat -> List SpecDef -> List SpecRecordDef -> Nat -> List (String, SpecVal) -> SpecShape -> String -> Expr -> Expr -> SpecMem -> SemGraph -> Result String (SpecVal, SpecMem, SemGraph)
+  lower-sv-bin word-bits defs recs fuel env expected op a b mem g =
+    if same op "&&" || same op "||" then
+      case lower-sv-expr word-bits defs recs fuel env (SSScalar SBool False) a mem g of
+        Err e -> Err e
+        Ok (va, mem1, g1) -> case lower-sv-expr word-bits defs recs fuel env (SSScalar SBool False) b mem1 g1 of
+          Err e -> Err e
+          Ok (vb, mem2, g2) -> case (sv-as-scalar va, sv-as-scalar vb) of
+            (Ok (na, _, _), Ok (nb, _, _)) ->
+              let (r, g3) = if same op "&&" then g-and na nb g2 else g-or na nb g2 in
+              Ok (SvScalar r SBool False, mem2, g3)
+            other -> Err "non-bool logical operand in bv_decide"
+    else
+      case lower-sv-expr word-bits defs recs fuel env expected a mem g of
+        Err e -> Err e
+        Ok (va, mem1, g1) -> case lower-sv-expr word-bits defs recs fuel env (sv-shape-of va) b mem1 g1 of
+          Err e -> Err e
+          Ok (vb, mem2, g2) ->
+            if same op "==" then
+              case sv-eq va vb g2 of
+                Err e -> Err e
+                Ok (r, g3) -> Ok (SvScalar r SBool False, mem2, g3)
+            else if same op "/=" then
+              case sv-eq va vb g2 of
+                Err e -> Err e
+                Ok (eqv, g3) -> let (r, g4) = g-not eqv g3 in Ok (SvScalar r SBool False, mem2, g4)
+            else case (sv-as-scalar va, sv-as-scalar vb) of
+              (Ok (na, SBv w, sg), Ok (nb, _, _)) ->
+                if same op "+" then let (r, g3) = g-bv-bin "add" w na nb g2 in Ok (SvScalar r (SBv w) sg, mem2, g3)
+                else if same op "-" then let (r, g3) = g-bv-bin "sub" w na nb g2 in Ok (SvScalar r (SBv w) sg, mem2, g3)
+                else if same op "*" then let (r, g3) = g-bv-bin "mul" w na nb g2 in Ok (SvScalar r (SBv w) sg, mem2, g3)
+                else if same op "<" then let (r, g3) = g-bv-cmp (if sg then "slt" else "ult") w na nb g2 in Ok (SvScalar r SBool False, mem2, g3)
+                else if same op "<=" then let (r, g3) = g-bv-cmp (if sg then "sle" else "ule") w na nb g2 in Ok (SvScalar r SBool False, mem2, g3)
+                else if same op ">" then let (r, g3) = g-bv-cmp (if sg then "sgt" else "ugt") w na nb g2 in Ok (SvScalar r SBool False, mem2, g3)
+                else if same op ">=" then let (r, g3) = g-bv-cmp (if sg then "sge" else "uge") w na nb g2 in Ok (SvScalar r SBool False, mem2, g3)
+                else Err (string-concat "unsupported binary operator in bv_decide: " op)
+              other -> Err (string-concat "non-bitvector operator in bv_decide: " op)
+
+  sv-splat-loop :: Nat -> Nat -> Nat -> SemGraph -> (Nat, SemGraph)
+  sv-splat-loop rem lane acc g =
+    if rem == 0 then (acc, g)
+    else let (acc1, g1) = g-bv-concat acc lane g in sv-splat-loop (saturating-sub rem 1) lane acc1 g1
+
+  sv-simd-bin-lanes :: String -> Nat -> Nat -> Nat -> Nat -> Nat -> SemGraph -> (Nat, SemGraph)
+  sv-simd-bin-lanes op lane lanes ew va vb g =
+    let lo = lane * ew in
+    let hi = saturating-sub (lo + ew) 1 in
+    let (la, g1) = g-bv-extract hi lo va g in
+    let (lb, g2) = g-bv-extract hi lo vb g1 in
+    let (out, g3) =
+          if string-ends-with "-add" op then g-bv-bin "add" ew la lb g2
+          else if string-ends-with "-sub" op then g-bv-bin "sub" ew la lb g2
+          else
+            let (ones, g2a) = g-bv-mask ew g2 in
+            let (zeros, g2b) = g-bv ew 0 g2a in
+            let cmp = if string-ends-with "-cmpeq" op then "eq" else if string-ends-with "-cmplt" op then "ult" else "ugt" in
+            let (c, g2c) = g-bv-cmp cmp ew la lb g2b in
+            g-ite c ones zeros g2c in
+    if lane + 1 >= lanes then (out, g3)
+    else
+      let (hi-rest, g4) = sv-simd-bin-lanes op (lane + 1) lanes ew va vb g3 in
+      g-bv-concat hi-rest out g4
+
+  sv-simd-rot-lanes :: String -> Nat -> Nat -> Nat -> Nat -> Nat -> SemGraph -> (Nat, SemGraph)
+  sv-simd-rot-lanes op lane lanes ew va sh g =
+    let lo = lane * ew in
+    let hi = saturating-sub (lo + ew) 1 in
+    let (la, g1) = g-bv-extract hi lo va g in
+    let fop = if string-ends-with "-rotl" op then "fshl" else "fshr" in
+    let (out, g2) = g-bv-tri fop ew la la sh g1 in
+    if lane + 1 >= lanes then (out, g2)
+    else
+      let (hi-rest, g3) = sv-simd-rot-lanes op (lane + 1) lanes ew va sh g2 in
+      g-bv-concat hi-rest out g3
+
+  lower-sv-arg-vals :: Nat -> List SpecDef -> List SpecRecordDef -> Nat -> List (String, SpecVal) -> List Expr -> SpecMem -> SemGraph -> Result String (List SpecVal, SpecMem, SemGraph)
+  lower-sv-arg-vals word-bits defs recs fuel env args mem g = case args of
+    Nil -> Ok (Nil, mem, g)
+    Cons a rest ->
+      case lower-sv-expr word-bits defs recs fuel env (SSScalar (SBv 64) False) a mem g of
+        Err e -> Err e
+        Ok (v, mem1, g1) -> case lower-sv-arg-vals word-bits defs recs fuel env rest mem1 g1 of
+          Err e -> Err e
+          Ok (vs, mem2, g2) -> Ok (Cons v vs, mem2, g2)
+
+  bind-callee-sv-args :: List String -> List SpecVal -> List (String, SpecVal) -> Result String (List (String, SpecVal))
+  bind-callee-sv-args pnames vals acc = case (pnames, vals) of
+    (Nil, Nil) -> Ok acc
+    (Cons p prest, Cons v vrest) ->
+      let next = if same p "_" then acc else Cons (p, v) acc in
+      bind-callee-sv-args prest vrest next
+    other -> Err "function arity mismatch in bv_decide"
+
+  eval-sv-op-vals :: Nat -> List SpecDef -> List SpecRecordDef -> Nat -> SpecShape -> String -> String -> List SpecVal -> SpecMem -> SemGraph -> Result String (SpecVal, SpecMem, SemGraph)
+  eval-sv-op-vals word-bits defs recs fuel expected raw-fn fn vals mem g =
+    -- Record constructor or field getter over already-lowered values
+    case lookup-record-def raw-fn recs of
+      Some (MkSpecRecordDef rname fs) | list-len-str-shape fs == list-len-sv vals ->
+        Ok (SvRecord rname (zip-sv-fields fs vals), mem, g)
+      other ->
+        case vals of
+          Cons (SvRecord rname fs) Nil | record-defs-have-field fn recs ->
+            (case sv-lookup-field fn fs of
+              Some fv -> Ok (fv, mem, g)
+              None -> eval-sv-builtin-or-unfold word-bits defs recs fuel expected raw-fn fn vals mem g)
+          other2 -> eval-sv-builtin-or-unfold word-bits defs recs fuel expected raw-fn fn vals mem g
+
+  list-len-str-shape :: List (String, SpecShape) -> Nat
+  list-len-str-shape xs = case xs of Nil -> 0; Cons _ r -> 1 + list-len-str-shape r
+
+  list-len-sv :: List SpecVal -> Nat
+  list-len-sv xs = case xs of Nil -> 0; Cons _ r -> 1 + list-len-sv r
+
+  zip-sv-fields :: List (String, SpecShape) -> List SpecVal -> SpecFields
+  zip-sv-fields fs vs = case (fs, vs) of
+    (Cons (k, _) fr, Cons v vr) -> SFCons k v (zip-sv-fields fr vr)
+    other -> SFEnd
+
+  eval-sv-builtin-or-unfold :: Nat -> List SpecDef -> List SpecRecordDef -> Nat -> SpecShape -> String -> String -> List SpecVal -> SpecMem -> SemGraph -> Result String (SpecVal, SpecMem, SemGraph)
+  eval-sv-builtin-or-unfold word-bits defs recs fuel expected raw-fn fn vals mem g = case vals of
+    Cons a Nil ->
+      if same fn "not" || same fn "na-not" then
+        case sv-as-scalar a of
+          Err e -> Err e
+          Ok (na, _, _) -> let (r, g1) = g-not na g in Ok (SvScalar r SBool False, mem, g1)
+      else if same fn "u128-lo-u64" then
+        case sv-as-scalar a of
+          Err e -> Err e
+          Ok (na, _, _) -> let (r, g1) = g-bv-extract 63 0 na g in Ok (SvScalar r (SBv 64) False, mem, g1)
+      else if same fn "u128-hi-u64" then
+        case sv-as-scalar a of
+          Err e -> Err e
+          Ok (na, _, _) -> let (r, g1) = g-bv-extract 127 64 na g in Ok (SvScalar r (SBv 64) False, mem, g1)
+      else if same fn "simd-u8x16-splat" || same fn "simd-u16x8-splat" || same fn "simd-u32x4-splat" || same fn "simd-u64x2-splat" then
+        let (lanes, ew) = if same fn "simd-u8x16-splat" then (16, 8) else if same fn "simd-u16x8-splat" then (8, 16) else if same fn "simd-u32x4-splat" then (4, 32) else (2, 64) in
+        case sv-as-scalar a of
+          Err e -> Err e
+          Ok (na, ta, _) ->
+            let (lane, g1) = sv-coerce-bv na ta ew g in
+            let (r, g2) = sv-splat-loop (saturating-sub lanes 1) lane lane g1 in
+            Ok (SvScalar r (SBv 128) False, mem, g2)
+      else if string-starts-with "raw-load-" fn then
+        case spec-width-tag word-bits (string-slice fn 9 (string-length fn)) of
+          Some (w, sg) ->
+            (case sv-as-scalar a of
+              Err e -> Err e
+              Ok (anode, _, _) ->
+                let nbytes = nat-half (nat-half (nat-half w)) in
+                let (v, mem1, g1) = mem-load-le anode nbytes mem g in
+                Ok (SvScalar v (SBv w) sg, mem1, g1))
+          None -> unfold-sv-fn-vals word-bits defs recs fuel expected raw-fn fn vals mem g
+      else case spec-conv-parts word-bits fn of
+        Some (fw, fs, tw, ts) ->
+          case sv-as-scalar a of
+            Err e -> Err e
+            Ok (na, ta, _) ->
+              let (src, g1) = sv-coerce-bv na ta fw g in
+              let (r, g2) = if tw == fw then (src, g1) else if tw < fw then g-bv-cast "trunc" fw tw src g1 else g-bv-cast (if fs then "sext" else "zext") fw tw src g1 in
+              Ok (SvScalar r (SBv tw) ts, mem, g2)
+        None ->
+          if string-starts-with "bit-not-" fn || string-starts-with "wrapping-neg-" fn || string-starts-with "swap-bytes-" fn || string-starts-with "reverse-bits-" fn then
+            let w = case spec-op-width word-bits fn (SBv 64) of SBv n -> n; other -> 64 in
+            let sg = infer-op-signed fn in
+            case sv-as-scalar a of
+              Err e -> Err e
+              Ok (na, ta, _) ->
+                let (na2, g0) = sv-coerce-bv na ta w g in
+                if string-starts-with "bit-not-" fn then
+                  let (ones, g1) = g-bv-mask w g0 in
+                  let (r, g2) = g-bv-bin "xor" w na2 ones g1 in Ok (SvScalar r (SBv w) sg, mem, g2)
+                else if string-starts-with "wrapping-neg-" fn then
+                  let (z, g1) = g-bv w 0 g0 in
+                  let (r, g2) = g-bv-bin "sub" w z na2 g1 in Ok (SvScalar r (SBv w) sg, mem, g2)
+                else if string-starts-with "swap-bytes-" fn then
+                  let (r, g1) = g-intern (NBvUn "bswap" w na2) g0 in Ok (SvScalar r (SBv w) sg, mem, g1)
+                else
+                  let (r, g1) = g-intern (NBvUn "bitreverse" w na2) g0 in Ok (SvScalar r (SBv w) sg, mem, g1)
+          else unfold-sv-fn-vals word-bits defs recs fuel expected raw-fn fn vals mem g
+    Cons a (Cons b Nil) ->
+      if same fn "&&" || same fn "both" || same fn "na-and" then
+        case (sv-as-scalar a, sv-as-scalar b) of
+          (Ok (na, _, _), Ok (nb, _, _)) -> let (r, g1) = g-and na nb g in Ok (SvScalar r SBool False, mem, g1)
+          other -> Err "non-bool logical arg in bv_decide"
+      else if same fn "||" || same fn "na-or" then
+        case (sv-as-scalar a, sv-as-scalar b) of
+          (Ok (na, _, _), Ok (nb, _, _)) -> let (r, g1) = g-or na nb g in Ok (SvScalar r SBool False, mem, g1)
+          other -> Err "non-bool logical arg in bv_decide"
+      else if same fn "clmul-u64" then
+        case (sv-as-scalar a, sv-as-scalar b) of
+          (Ok (na, ta, _), Ok (nb, tb, _)) ->
+            let (na2, g1) = sv-coerce-bv na ta 64 g in
+            let (nb2, g2) = sv-coerce-bv nb tb 64 g1 in
+            let (r, g3) = g-intern (NBvBin "clmul" 128 na2 nb2) g2 in
+            Ok (SvScalar r (SBv 128) False, mem, g3)
+          other -> Err "non-u64 clmul arg in bv_decide"
+      else if same fn "simd-u64x2-pack" then
+        case (sv-as-scalar a, sv-as-scalar b) of
+          (Ok (na, ta, _), Ok (nb, tb, _)) ->
+            let (nlo, g1) = sv-coerce-bv na ta 64 g in
+            let (nhi, g2) = sv-coerce-bv nb tb 64 g1 in
+            let (r, g3) = g-bv-concat nhi nlo g2 in
+            Ok (SvScalar r (SBv 128) False, mem, g3)
+          other -> Err "non-u64 pack arg in bv_decide"
+      else if same fn "simd-u8x16-add" || same fn "simd-u8x16-sub" || same fn "simd-u8x16-cmpeq" || same fn "simd-u8x16-cmplt" || same fn "simd-u8x16-cmpgt" || same fn "simd-u32x4-add" || same fn "simd-u32x4-sub" then
+        let (lanes, ew) = if string-contains "x16-" fn then (16, 8) else (4, 32) in
+        case (sv-as-scalar a, sv-as-scalar b) of
+          (Ok (va, _, _), Ok (vb, _, _)) ->
+            let (r, g1) = sv-simd-bin-lanes fn 0 lanes ew va vb g in
+            Ok (SvScalar r (SBv 128) False, mem, g1)
+          other -> Err "non-u128 simd arg in bv_decide"
+      else if same fn "simd-u32x4-rotl" || same fn "simd-u32x4-rotr" || same fn "simd-u64x2-rotl" || same fn "simd-u64x2-rotr" then
+        let (lanes, ew) = if string-contains "x4-" fn then (4, 32) else (2, 64) in
+        case (sv-as-scalar a, sv-as-scalar b) of
+          (Ok (va, _, _), Ok (sraw, ts, _)) ->
+            let (s32, g0) = sv-coerce-bv sraw ts 32 g in
+            let (m32, g1) = g-bv 32 (nat-u64 (saturating-sub ew 1)) g0 in
+            let (sm, g2) = g-bv-bin "and" 32 s32 m32 g1 in
+            let (sh, g3) = if ew > 32 then g-bv-cast "zext" 32 ew sm g2 else (sm, g2) in
+            let (r, g4) = sv-simd-rot-lanes fn 0 lanes ew va sh g3 in
+            Ok (SvScalar r (SBv 128) False, mem, g4)
+          other -> Err "non-u128 simd rot arg in bv_decide"
+      else if string-starts-with "raw-store-" fn then
+        case spec-width-tag word-bits (string-slice fn 10 (string-length fn)) of
+          Some (w, _) ->
+            (case (sv-as-scalar a, sv-as-scalar b) of
+              (Ok (anode, _, _), Ok (vnode, tv, _)) ->
+                let (v2, g0) = sv-coerce-bv vnode tv w g in
+                let nbytes = nat-half (nat-half (nat-half w)) in
+                let (mem1, g1) = mem-store-le anode v2 nbytes mem g0 in
+                Ok (SvUnit, mem1, g1)
+              other -> Err "invalid raw-store args in bv_decide")
+          None -> unfold-sv-fn-vals word-bits defs recs fuel expected raw-fn fn vals mem g
+      else
+        let is-bin =
+              string-starts-with "wrapping-add-" fn || string-starts-with "wrapping-sub-" fn || string-starts-with "wrapping-mul-" fn
+              || string-starts-with "saturating-add-" fn || string-starts-with "saturating-sub-" fn
+              || string-starts-with "bit-and-" fn || string-starts-with "bit-or-" fn || string-starts-with "bit-xor-" fn
+              || string-starts-with "wrapping-shl-" fn || string-starts-with "shl-" fn
+              || string-starts-with "wrapping-shr-" fn || string-starts-with "shr-" fn
+              || string-starts-with "rotate-left-" fn || string-starts-with "rotate-right-" fn
+              || string-starts-with "eq-" fn || string-starts-with "ne-" fn
+              || string-starts-with "lt-" fn || string-starts-with "le-" fn
+              || string-starts-with "gt-" fn || string-starts-with "ge-" fn in
+        if is-bin then
+          let w = case spec-op-width word-bits fn (SBv 64) of SBv n -> n; other -> 64 in
+          let sg = infer-op-signed fn in
+          case (sv-as-scalar a, sv-as-scalar b) of
+            (Ok (na, ta, _), Ok (nb, tb, _)) ->
+              let (na2, g1) = sv-coerce-bv na ta w g in
+              let (nb2, g2) = sv-coerce-bv nb tb w g1 in
+              if string-starts-with "wrapping-add-" fn then let (r, g3) = g-bv-bin "add" w na2 nb2 g2 in Ok (SvScalar r (SBv w) sg, mem, g3)
+              else if string-starts-with "wrapping-sub-" fn then let (r, g3) = g-bv-bin "sub" w na2 nb2 g2 in Ok (SvScalar r (SBv w) sg, mem, g3)
+              else if string-starts-with "wrapping-mul-" fn then let (r, g3) = g-bv-bin "mul" w na2 nb2 g2 in Ok (SvScalar r (SBv w) sg, mem, g3)
+              else if string-starts-with "saturating-add-" fn then let (r, g3) = g-bv-bin (if sg then "sadd_sat" else "uadd_sat") w na2 nb2 g2 in Ok (SvScalar r (SBv w) sg, mem, g3)
+              else if string-starts-with "saturating-sub-" fn then let (r, g3) = g-bv-bin (if sg then "ssub_sat" else "usub_sat") w na2 nb2 g2 in Ok (SvScalar r (SBv w) sg, mem, g3)
+              else if string-starts-with "bit-and-" fn then let (r, g3) = g-bv-bin "and" w na2 nb2 g2 in Ok (SvScalar r (SBv w) sg, mem, g3)
+              else if string-starts-with "bit-or-" fn then let (r, g3) = g-bv-bin "or" w na2 nb2 g2 in Ok (SvScalar r (SBv w) sg, mem, g3)
+              else if string-starts-with "bit-xor-" fn then let (r, g3) = g-bv-bin "xor" w na2 nb2 g2 in Ok (SvScalar r (SBv w) sg, mem, g3)
+              else if string-starts-with "wrapping-shl-" fn || string-starts-with "shl-" fn then
+                let (mc, g2a) = g-bv w (nat-u64 (saturating-sub w 1)) g2 in
+                let (ms, g2b) = g-bv-bin "and" w nb2 mc g2a in
+                let (r, g3) = g-bv-bin "shl" w na2 ms g2b in Ok (SvScalar r (SBv w) sg, mem, g3)
+              else if string-starts-with "wrapping-shr-" fn || string-starts-with "shr-" fn then
+                let (mc, g2a) = g-bv w (nat-u64 (saturating-sub w 1)) g2 in
+                let (ms, g2b) = g-bv-bin "and" w nb2 mc g2a in
+                let (r, g3) = g-bv-bin (if sg then "ashr" else "lshr") w na2 ms g2b in Ok (SvScalar r (SBv w) sg, mem, g3)
+              else if string-starts-with "rotate-left-" fn then
+                let (r, g3) = g-bv-tri "fshl" w na2 na2 nb2 g2 in Ok (SvScalar r (SBv w) sg, mem, g3)
+              else if string-starts-with "rotate-right-" fn then
+                let (r, g3) = g-bv-tri "fshr" w na2 na2 nb2 g2 in Ok (SvScalar r (SBv w) sg, mem, g3)
+              else if string-starts-with "eq-" fn then let (r, g3) = g-bv-cmp "eq" w na2 nb2 g2 in Ok (SvScalar r SBool False, mem, g3)
+              else if string-starts-with "ne-" fn then let (r, g3) = g-bv-cmp "ne" w na2 nb2 g2 in Ok (SvScalar r SBool False, mem, g3)
+              else if string-starts-with "lt-" fn then let (r, g3) = g-bv-cmp (if sg then "slt" else "ult") w na2 nb2 g2 in Ok (SvScalar r SBool False, mem, g3)
+              else if string-starts-with "le-" fn then let (r, g3) = g-bv-cmp (if sg then "sle" else "ule") w na2 nb2 g2 in Ok (SvScalar r SBool False, mem, g3)
+              else if string-starts-with "gt-" fn then let (r, g3) = g-bv-cmp (if sg then "sgt" else "ugt") w na2 nb2 g2 in Ok (SvScalar r SBool False, mem, g3)
+              else let (r, g3) = g-bv-cmp (if sg then "sge" else "uge") w na2 nb2 g2 in Ok (SvScalar r SBool False, mem, g3)
+            other -> Err (string-concat "non-bitvector binary call in bv_decide: " fn)
+        else unfold-sv-fn-vals word-bits defs recs fuel expected raw-fn fn vals mem g
+    other -> unfold-sv-fn-vals word-bits defs recs fuel expected raw-fn fn vals mem g
+
+  unfold-sv-fn-vals :: Nat -> List SpecDef -> List SpecRecordDef -> Nat -> SpecShape -> String -> String -> List SpecVal -> SpecMem -> SemGraph -> Result String (SpecVal, SpecMem, SemGraph)
+  unfold-sv-fn-vals word-bits defs recs fuel expected raw-fn fn vals mem g =
+    if fuel == 0 then Err (string-concat "unfolding fuel exhausted or unsupported function in bv_decide: " fn)
+    else
+      let found = case lookup-spec-def raw-fn defs of Some d -> Some d; None -> lookup-spec-def fn defs in
+      case found of
+        Some (MkSpecDef _ pnames body) ->
+          case bind-callee-sv-args pnames vals Nil of
+            Err e -> Err e
+            Ok callee-env -> lower-sv-expr word-bits defs recs (saturating-sub fuel 1) callee-env expected body mem g
+        None -> Err (string-concat "unsupported function in bv_decide: " fn)
+
+  lower-sv-call :: Nat -> List SpecDef -> List SpecRecordDef -> Nat -> List (String, SpecVal) -> SpecShape -> String -> String -> List Expr -> SpecMem -> SemGraph -> Result String (SpecVal, SpecMem, SemGraph)
+  lower-sv-call word-bits defs recs fuel env expected raw-fn fn args mem g =
+    -- Handle width-sensitive 2-arg builtin ops so integer literals inherit the exact op width!
+    case args of
+      Cons a (Cons b Nil) ->
+        let is-sized =
+              string-starts-with "wrapping-add-" fn || string-starts-with "wrapping-sub-" fn || string-starts-with "wrapping-mul-" fn
+              || string-starts-with "saturating-add-" fn || string-starts-with "saturating-sub-" fn
+              || string-starts-with "bit-and-" fn || string-starts-with "bit-or-" fn || string-starts-with "bit-xor-" fn
+              || string-starts-with "wrapping-shl-" fn || string-starts-with "shl-" fn
+              || string-starts-with "wrapping-shr-" fn || string-starts-with "shr-" fn
+              || string-starts-with "rotate-left-" fn || string-starts-with "rotate-right-" fn
+              || string-starts-with "eq-" fn || string-starts-with "ne-" fn
+              || string-starts-with "lt-" fn || string-starts-with "le-" fn
+              || string-starts-with "gt-" fn || string-starts-with "ge-" fn in
+        if is-sized then
+          let op-ty = spec-op-width word-bits fn (SBv 64) in
+          let sg = infer-op-signed fn in
+          let is-sh = string-starts-with "wrapping-shl-" fn || string-starts-with "shl-" fn || string-starts-with "wrapping-shr-" fn || string-starts-with "shr-" fn || string-starts-with "rotate-left-" fn || string-starts-with "rotate-right-" fn in
+          case lower-sv-expr word-bits defs recs fuel env (SSScalar op-ty sg) a mem g of
+            Err e -> Err e
+            Ok (va, mem1, g1) ->
+              let b-sh = if is-sh then SSScalar (SBv 32) False else SSScalar op-ty sg in
+              case lower-sv-expr word-bits defs recs fuel env b-sh b mem1 g1 of
+                Err e -> Err e
+                Ok (vb, mem2, g2) -> eval-sv-op-vals word-bits defs recs fuel expected raw-fn fn (Cons va (Cons vb Nil)) mem2 g2
+        else
+          case lower-sv-arg-vals word-bits defs recs fuel env args mem g of
+            Err e -> Err e
+            Ok (vs, mem1, g1) -> eval-sv-op-vals word-bits defs recs fuel expected raw-fn fn vs mem1 g1
+      other ->
+        case lower-sv-arg-vals word-bits defs recs fuel env args mem g of
+          Err e -> Err e
+          Ok (vs, mem1, g1) -> eval-sv-op-vals word-bits defs recs fuel expected raw-fn fn vs mem1 g1
+
+  -- Lower `UType` index expressions and propositions from `Cinch.Infer` into `SemGraph` for `by bv_decide`.
+  uarg-list :: UType -> List UType
+  uarg-list spine = case spine of
+    UArg h t -> Cons h (uarg-list t)
+    other -> Nil
+
+  lower-utype-idx-args :: Nat -> List SpecDef -> List SpecRecordDef -> Nat -> List (String, SpecVal) -> List UType -> SpecMem -> SemGraph -> Result String (List SpecVal, SpecMem, SemGraph)
+  lower-utype-idx-args word-bits defs recs fuel env args mem g = case args of
+    Nil -> Ok (Nil, mem, g)
+    Cons a rest ->
+      case lower-utype-idx-bv word-bits defs recs fuel env (SSScalar (SBv 64) False) a mem g of
+        Err e -> Err e
+        Ok (v, mem1, g1) -> case lower-utype-idx-args word-bits defs recs fuel env rest mem1 g1 of
+          Err e -> Err e
+          Ok (vs, mem2, g2) -> Ok (Cons v vs, mem2, g2)
+
+  utype-is-int-lit :: UType -> Bool
+  utype-is-int-lit u = case refinement-view u of
+    UIndex _ (IInteger _) -> True
+    UIndexForget inner -> utype-is-int-lit inner
+    UIndexPromote inner -> utype-is-int-lit inner
+    other -> False
+
+  utype-carrier-shape :: Nat -> List SpecRecordDef -> UType -> Option SpecShape
+  utype-carrier-shape word-bits recs u = case refinement-view u of
+    URefine _ _ base _ -> utype-carrier-shape word-bits recs base
+    UCon nm _ ->
+      let short = strip-module-prefix nm in
+      if same short "Bool" then Some (SSScalar SBool False)
+      else if same short "Unit" then Some SSUnit
+      else if same short "I8" then Some (SSScalar (SBv 8) True)
+      else if same short "I16" then Some (SSScalar (SBv 16) True)
+      else if same short "I32" then Some (SSScalar (SBv 32) True)
+      else if same short "I64" then Some (SSScalar (SBv 64) True)
+      else if same short "I128" then Some (SSScalar (SBv 128) True)
+      else if same short "U8" then Some (SSScalar (SBv 8) False)
+      else if same short "U16" then Some (SSScalar (SBv 16) False)
+      else if same short "U32" then Some (SSScalar (SBv 32) False)
+      else if same short "U64" then Some (SSScalar (SBv 64) False)
+      else if same short "U128" then Some (SSScalar (SBv 128) False)
+      else if same short "Usize" then Some (SSScalar (SBv word-bits) False)
+      else if same short "Isize" then Some (SSScalar (SBv word-bits) True)
+      else (case lookup-record-def nm recs of
+        Some (MkSpecRecordDef rname _) -> Some (SSRecord rname)
+        None -> None)
+    other -> None
+
+  lower-utype-idx-bv :: Nat -> List SpecDef -> List SpecRecordDef -> Nat -> List (String, SpecVal) -> SpecShape -> UType -> SpecMem -> SemGraph -> Result String (SpecVal, SpecMem, SemGraph)
+  lower-utype-idx-bv word-bits defs recs fuel env expected u mem g = case refinement-view u of
+    UIndexForget inner -> lower-utype-idx-bv word-bits defs recs fuel env expected inner mem g
+    UIndexPromote inner -> lower-utype-idx-bv word-bits defs recs fuel env expected inner mem g
+    UIndex carrier term ->
+      let eff-exp = case utype-carrier-shape word-bits recs carrier of Some sh -> sh; None -> expected in
+      (case term of
+        IInteger n ->
+          let (w, sg) = case eff-exp of SSScalar (SBv bits) s -> (bits, s); other -> (64, False) in
+          (case parse-ir-u128 (int-to-string n) of
+            Some (lo, hi) -> let (v, g1) = g-bv-pair w lo hi g in Ok (SvScalar v (SBv w) sg, mem, g1)
+            None -> Err "invalid integer index in bv_decide")
+        IBound id nm -> lower-utype-var-bv word-bits defs recs fuel env eff-exp nm mem g
+        IRigid id nm lvl -> lower-utype-var-bv word-bits defs recs fuel env eff-exp nm mem g
+        IAdd a b -> lower-utype-idx-bv word-bits defs recs fuel env eff-exp (UIndexMath "+" (UIndex carrier a) (UIndex carrier b)) mem g
+        ISubtract a b -> lower-utype-idx-bv word-bits defs recs fuel env eff-exp (UIndexMath "-" (UIndex carrier a) (UIndex carrier b)) mem g
+        IMultiply a b -> lower-utype-idx-bv word-bits defs recs fuel env eff-exp (UIndexMath "*" (UIndex carrier a) (UIndex carrier b)) mem g
+        other -> Err "unsupported IndexTerm in bv_decide")
+    UBound _ nm _ -> lower-utype-var-bv word-bits defs recs fuel env expected nm mem g
+    URigid _ nm _ _ -> lower-utype-var-bv word-bits defs recs fuel env expected nm mem g
+    UCon nm k ->
+      let eff-exp = case k of
+            KValue carrier -> (case utype-carrier-shape word-bits recs carrier of Some sh -> sh; None -> expected)
+            other -> expected in
+      lower-utype-var-bv word-bits defs recs fuel env eff-exp nm mem g
+    UIndexConstructor cname _ arg-spine ->
+      let short = strip-module-prefix cname in
+      if same short "True" then let (v, g1) = g-bool True g in Ok (SvScalar v SBool False, mem, g1)
+      else if same short "False" then let (v, g1) = g-bool False g in Ok (SvScalar v SBool False, mem, g1)
+      else if same short "Unit" then Ok (SvUnit, mem, g)
+      else case lower-utype-idx-args word-bits defs recs fuel env (uarg-list arg-spine) mem g of
+        Err e -> Err e
+        Ok (vs, mem1, g1) -> eval-sv-op-vals word-bits defs recs fuel expected cname short vs mem1 g1
+    UIndexCall total-fn arg-spine ->
+      let raw-fn = total-identity total-fn in
+      let fn = strip-module-prefix raw-fn in
+      let args = uarg-list arg-spine in
+      case lower-utype-idx-args word-bits defs recs fuel env args mem g of
+        Err e -> Err e
+        Ok (vs, mem1, g1) -> eval-sv-op-vals word-bits defs recs fuel expected raw-fn fn vs mem1 g1
+    UIndexMath op a b ->
+      case lower-utype-idx-bv word-bits defs recs fuel env expected a mem g of
+        Err e -> Err e
+        Ok (va, mem1, g1) -> case lower-utype-idx-bv word-bits defs recs fuel env (sv-shape-of va) b mem1 g1 of
+          Err e -> Err e
+          Ok (vb, mem2, g2) -> case (sv-as-scalar va, sv-as-scalar vb) of
+            (Ok (na, SBv w, sg), Ok (nb, _, _)) ->
+              let bop = if same op "+" then "add" else if same op "-" then "sub" else "mul" in
+              let (r, g3) = g-bv-bin bop w na nb g2 in
+              Ok (SvScalar r (SBv w) sg, mem2, g3)
+            other -> Err "non-bitvector UIndexMath in bv_decide"
+    UApp _ _ ->
+      case unwrap-app-spine u Nil of
+        (UCon hname hkind, args) ->
+          let eff-exp = case kind-result-shape word-bits recs hkind of
+                Some sh -> sh
+                None -> expected in
+          let raw-fn = strip-fn-or-ctor-prefix hname in
+          let fn = strip-module-prefix raw-fn in
+          case lower-utype-idx-args word-bits defs recs fuel env args mem g of
+            Err e -> Err e
+            Ok (vs, mem1, g1) -> eval-sv-op-vals word-bits defs recs fuel eff-exp raw-fn fn vs mem1 g1
+        other -> Err "unsupported UApp head in bv_decide"
+    other -> Err "unsupported UType index term in bv_decide"
+
+  kind-result-shape :: Nat -> List SpecRecordDef -> Kind -> Option SpecShape
+  kind-result-shape word-bits recs k = case k of
+    KFun _ b -> kind-result-shape word-bits recs b
+    KValue carrier -> utype-carrier-shape word-bits recs carrier
+    other -> None
+
+  strip-fn-or-ctor-prefix :: String -> String
+  strip-fn-or-ctor-prefix name =
+    let stripped =
+          if string-starts-with "fn:" name then string-slice name 3 (string-length name)
+          else if string-starts-with "ctor:" name then string-slice name 5 (string-length name)
+          else name in
+    decode-ident-str stripped
+
+  lower-utype-var-bv :: Nat -> List SpecDef -> List SpecRecordDef -> Nat -> List (String, SpecVal) -> SpecShape -> String -> SpecMem -> SemGraph -> Result String (SpecVal, SpecMem, SemGraph)
+  lower-utype-var-bv word-bits defs recs fuel env expected raw-name mem g =
+    let name = strip-fn-or-ctor-prefix raw-name in
+    case sv-lookup-var name env of
+      Some v -> Ok (v, mem, g)
+      None ->
+        let short = strip-module-prefix name in
+        case sv-lookup-var short env of
+          Some v -> Ok (v, mem, g)
+          None ->
+            if same short "True" || same short "true" || same short "na-true" || same short "b-true" then
+              let (v, g1) = g-bool True g in Ok (SvScalar v SBool False, mem, g1)
+            else if same short "False" || same short "false" || same short "na-false" || same short "b-false" then
+              let (v, g1) = g-bool False g in Ok (SvScalar v SBool False, mem, g1)
+            else if fuel > 0 then
+              let found = case lookup-spec-def name defs of Some d -> Some d; None -> lookup-spec-def short defs in
+              (case found of
+                Some (MkSpecDef _ Nil body) -> lower-sv-expr word-bits defs recs (saturating-sub fuel 1) Nil expected body mem g
+                other -> Err (string-concat "unknown index symbol in bv_decide: " name))
+            else Err (string-concat "unknown index symbol in bv_decide: " name)
+
+  lower-utype-pair-bv :: Nat -> List SpecDef -> List SpecRecordDef -> Nat -> List (String, SpecVal) -> UType -> UType -> SpecMem -> SemGraph -> Result String (SpecVal, SpecVal, SpecMem, SemGraph)
+  lower-utype-pair-bv word-bits defs recs fuel env a b mem g =
+    if utype-is-int-lit a && not (utype-is-int-lit b) then
+      case lower-utype-idx-bv word-bits defs recs fuel env (SSScalar (SBv 64) False) b mem g of
+        Err e -> Err e
+        Ok (vb, mem1, g1) -> case lower-utype-idx-bv word-bits defs recs fuel env (sv-shape-of vb) a mem1 g1 of
+          Err e -> Err e
+          Ok (va, mem2, g2) -> Ok (va, vb, mem2, g2)
+    else
+      case lower-utype-idx-bv word-bits defs recs fuel env (SSScalar (SBv 64) False) a mem g of
+        Err e -> Err e
+        Ok (va, mem1, g1) -> case lower-utype-idx-bv word-bits defs recs fuel env (sv-shape-of va) b mem1 g1 of
+          Err e -> Err e
+          Ok (vb, mem2, g2) -> Ok (va, vb, mem2, g2)
+
+  lower-utype-prop-bv :: Nat -> List SpecDef -> List SpecRecordDef -> Nat -> List (String, SpecVal) -> UType -> SpecMem -> SemGraph -> Result String (Nat, SpecMem, SemGraph)
+  lower-utype-prop-bv word-bits defs recs fuel env prop mem g = case refinement-view prop of
+    UPropLit b -> let (v, g1) = g-bool b g in Ok (v, mem, g1)
+    UPropNot inner ->
+      case lower-utype-prop-bv word-bits defs recs fuel env inner mem g of
+        Err e -> Err e
+        Ok (v, mem1, g1) -> let (r, g2) = g-not v g1 in Ok (r, mem1, g2)
+    UPropAnd a b ->
+      case lower-utype-prop-bv word-bits defs recs fuel env a mem g of
+        Err e -> Err e
+        Ok (va, mem1, g1) -> case lower-utype-prop-bv word-bits defs recs fuel env b mem1 g1 of
+          Err e -> Err e
+          Ok (vb, mem2, g2) -> let (r, g3) = g-and va vb g2 in Ok (r, mem2, g3)
+    UPropOr a b ->
+      case lower-utype-prop-bv word-bits defs recs fuel env a mem g of
+        Err e -> Err e
+        Ok (va, mem1, g1) -> case lower-utype-prop-bv word-bits defs recs fuel env b mem1 g1 of
+          Err e -> Err e
+          Ok (vb, mem2, g2) -> let (r, g3) = g-or va vb g2 in Ok (r, mem2, g3)
+    UPropNonZero a ->
+      case lower-utype-idx-bv word-bits defs recs fuel env (SSScalar (SBv 64) False) a mem g of
+        Err e -> Err e
+        Ok (va, mem1, g1) -> case sv-as-scalar va of
+          Err e -> Err e
+          Ok (na, SBv w, _) ->
+            let (z, g2) = g-bv w 0 g1 in
+            let (r, g3) = g-bv-cmp "ne" w na z g2 in
+            Ok (r, mem1, g3)
+          other -> Err "NonZero on non-bitvector in bv_decide"
+    UCompare rel a b ->
+      case lower-utype-pair-bv word-bits defs recs fuel env a b mem g of
+        Err e -> Err e
+        Ok (va, vb, mem1, g1) ->
+          if same rel "Eq" || same rel "==" || same rel "=" then
+            case sv-eq va vb g1 of
+              Err e -> Err e
+              Ok (r, g2) -> Ok (r, mem1, g2)
+          else if same rel "/=" || same rel "!=" then
+            case sv-eq va vb g1 of
+              Err e -> Err e
+              Ok (eqv, g2) -> let (r, g3) = g-not eqv g2 in Ok (r, mem1, g3)
+          else case (sv-as-scalar va, sv-as-scalar vb) of
+            (Ok (na, SBv w, sg), Ok (nb, _, _)) ->
+              let cmp =
+                    if same rel "<" then (if sg then "slt" else "ult")
+                    else if same rel "<=" then (if sg then "sle" else "ule")
+                    else if same rel ">" then (if sg then "sgt" else "ugt")
+                    else (if sg then "sge" else "uge") in
+              let (r, g2) = g-bv-cmp cmp w na nb g1 in
+              Ok (r, mem1, g2)
+            other -> Err "ordered comparison on non-bitvector in bv_decide"
+    other -> Err "unsupported proposition in bv_decide"
+
+  init-sv-locals :: List (String, SpecShape) -> List SpecRecordDef -> Nat -> SemGraph -> Result String (List (String, SpecVal), Nat, SemGraph)
+  init-sv-locals locals recs next-idx g = case locals of
+    Nil -> Ok (Nil, next-idx, g)
+    Cons (nm, sh) rest ->
+      case alloc-shape-param nm sh recs next-idx 8 g of
+        Err e -> Err e
+        Ok (v, idx1, g1) -> case init-sv-locals rest recs idx1 g1 of
+          Err e -> Err e
+          Ok (more, idx2, g2) -> Ok (Cons (nm, v) more, idx2, g2)
+
+  lower-hyps-bv :: Nat -> List SpecDef -> List SpecRecordDef -> List (String, SpecVal) -> List UType -> Nat -> SpecMem -> SemGraph -> (Nat, SpecMem, SemGraph)
+  lower-hyps-bv word-bits defs recs env hyps acc mem g = case hyps of
+    Nil -> (acc, mem, g)
+    Cons h rest ->
+      case lower-utype-prop-bv word-bits defs recs 64 env h mem g of
+        Ok (hv, mem1, g1) ->
+          let (acc1, g2) = g-and acc hv g1 in
+          lower-hyps-bv word-bits defs recs env rest acc1 mem1 g2
+        Err _ -> lower-hyps-bv word-bits defs recs env rest acc mem g
+
+  verify-rewrite-rule-with-defs-and-records :: Nat -> List SpecDef -> List SpecRecordDef -> String -> Bool -> String -> String -> List (String, String) -> Bool -> List (String, UType) -> UType -> Expr -> Expr -> VerifyOutcome
+  verify-rewrite-rule-with-defs-and-records word-bits defs recs rule-name is-jpl verify-mode just-word proof-cache replay-only locals res-utype lhs-expr rhs-expr =
+    if same verify-mode "off" then
+      let gh = sha256-hex (string-to-bytes (string-concat "rewrite:" rule-name)) in
+      OutcomeAssumed [make-assumed-receipt gh "cinch-verify-off@1" "assumed (prim-verify=off)"]
+    else
+      case utype-carrier-shape word-bits recs res-utype of
+        None -> OutcomeOpen (string-concat rule-name ": rewrite result type is not a modeled bitvector/Bool/POD type")
+        Some res-sh ->
+          case map-locals-to-shapes word-bits recs locals of
+            Err err-b -> OutcomeOpen (string-concat-all [rule-name, ": ", err-b])
+            Ok shape-locals ->
+              case init-sv-locals shape-locals recs 0 empty-sem-graph of
+                Err err-i -> OutcomeOpen (string-concat-all [rule-name, ": ", err-i])
+                Ok (binds, next-p, g1) ->
+                  let mem0 = MkSpecMem Nil next-p in
+                  case lower-sv-expr word-bits defs recs 64 binds res-sh lhs-expr mem0 g1 of
+                    Err err-l -> OutcomeOpen (string-concat-all [rule-name, " lhs: ", err-l])
+                    Ok (lv, mem1, g2) ->
+                      case lower-sv-expr word-bits defs recs 64 binds (sv-shape-of lv) rhs-expr mem1 g2 of
+                        Err err-r -> OutcomeOpen (string-concat-all [rule-name, " rhs: ", err-r])
+                        Ok (rv, _, g3) ->
+                          case sv-eq lv rv g3 of
+                            Err err-eq -> OutcomeOpen (string-concat-all [rule-name, ": ", err-eq])
+                            Ok (eq-id, g4) ->
+                              run-obligations-cached is-jpl verify-mode just-word proof-cache replay-only g4 [(string-concat "rewrite:" rule-name, eq-id)] Nil
+
+  map-locals-to-shapes :: Nat -> List SpecRecordDef -> List (String, UType) -> Result String (List (String, SpecShape))
+  map-locals-to-shapes word-bits recs locals = case locals of
+    Nil -> Ok Nil
+    Cons (nm, ty) rest -> case utype-carrier-shape word-bits recs ty of
+      None -> Err (string-concat "formal has non-bitvector/non-POD type: " nm)
+      Some sh -> case map-locals-to-shapes word-bits recs rest of
+        Err e -> Err e
+        Ok more -> Ok (Cons (nm, sh) more)
+
+  verify-bv-bits-loop :: List (String, String) -> SemGraph -> Nat -> Nat -> Nat -> Nat -> Nat -> VerifyOutcome
+  verify-bv-bits-loop proof-cache g precond lhs rhs bit w =
+    if bit >= w then OutcomeVerified Nil
+    else
+      let (bl, m1, g1) = g-extract-bit-memo lhs bit nm-empty g in
+      let (br, _, g2) = g-extract-bit-memo rhs bit m1 g1 in
+      let (beq, g3) = g-bv-cmp "eq" 1 bl br g2 in
+      let (sub-goal, g4) = g-implies precond beq g3 in
+      let tag = string-concat "bv_decide:bit" (nat-to-string bit) in
+      case run-obligations-cached True "strict" "verify" proof-cache False g4 [(tag, sub-goal)] Nil of
+        OutcomeVerified _ -> verify-bv-bits-loop proof-cache g precond lhs rhs (bit + 1) w
+        other -> other
+
+  verify-prop-bv :: Nat -> List SpecDef -> List SpecRecordDef -> List (String, String) -> List (String, UType) -> List UType -> UType -> VerifyOutcome
+  verify-prop-bv word-bits defs recs proof-cache locals hyps goal-utype =
+    let shape-locals = filter-locals-to-shapes word-bits recs locals in
+    case init-sv-locals shape-locals recs 0 empty-sem-graph of
+      Err err-i -> OutcomeOpen err-i
+      Ok (env, next-p, g1) ->
+        let mem0 = MkSpecMem Nil next-p in
+        let (t-node, g2) = g-bool True g1 in
+        let (precond, mem1, g3) = lower-hyps-bv word-bits defs recs env hyps t-node mem0 g2 in
+        case lower-utype-prop-bv word-bits defs recs 64 env goal-utype mem1 g3 of
+          Err err-g -> OutcomeOpen err-g
+          Ok (gnode, _, g4) ->
+            let (full-goal, g5) = g-implies precond gnode g4 in
+            case run-obligations-cached True "strict" "verify" proof-cache False g5 [("bv_decide:goal", full-goal)] Nil of
+              OutcomeOpen reason ->
+                (case graph-node gnode g5 of
+                  Some (NBvCmp "eq" w lhs rhs) | w > 1 ->
+                    verify-bv-bits-loop proof-cache g5 precond lhs rhs 0 w
+                  other -> OutcomeOpen reason)
+              other -> other
+
+  filter-locals-to-shapes :: Nat -> List SpecRecordDef -> List (String, UType) -> List (String, SpecShape)
+  filter-locals-to-shapes word-bits recs locals = case locals of
+    Nil -> Nil
+    Cons (nm, ty) rest -> case utype-carrier-shape word-bits recs ty of
+      Some sh -> Cons (nm, sh) (filter-locals-to-shapes word-bits recs rest)
+      None -> filter-locals-to-shapes word-bits recs rest
 
   -- ==========================================================================
   -- 13. Memory & Atomic Boundary Contract Auditor + LLVM Translation Validation

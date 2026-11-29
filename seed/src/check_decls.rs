@@ -10563,79 +10563,97 @@ impl Checker {
         Ok((receipts, all_discharged))
     }
 
-    fn verify_rewrite_formally(
+    pub(crate) fn ty_to_spec_shape(
         &self,
-        module: &str,
-        r: &ast::RewriteDecl,
-        kinds: &HashMap<String, ParamKind>,
-        ret_ty: &Ty,
-        strategy: &str,
-    ) -> Result<Vec<String>> {
-        use crate::prim_verify::prelude_bridge::{build_rewrite_obligation_with_defs, SpecFnDef};
+        t: &Ty,
+    ) -> Option<crate::prim_verify::prelude_bridge::SpecTypeShape> {
+        use crate::prim_verify::prelude_bridge::SpecTypeShape;
         use crate::prim_verify::sem::SemTy;
-        use crate::prim_verify::{Policy, PrimVerifyMode, VerificationStatus, VerifierEngine};
         use crate::types::Scalar;
 
-        let mode = self.prim_verify_mode();
-        if mode == PrimVerifyMode::Off {
-            return Ok(vec![format!("rewrite:{module}.{}#verify-off", r.name.text)]);
-        }
-
-        let ty_to_sem = |t: &Ty| -> Option<(SemTy, bool)> {
-            match self.unwrap_prim_abi_ty(t) {
-                Ty::Bool => Some((SemTy::Bool, false)),
-                Ty::Prim(Scalar::I8) => Some((SemTy::Bv(8), true)),
-                Ty::Prim(Scalar::I16) => Some((SemTy::Bv(16), true)),
-                Ty::Prim(Scalar::I32) => Some((SemTy::Bv(32), true)),
-                Ty::Prim(Scalar::I64) => Some((SemTy::Bv(64), true)),
-                Ty::Prim(Scalar::I128) => Some((SemTy::Bv(128), true)),
-                Ty::Prim(Scalar::U8) => Some((SemTy::Bv(8), false)),
-                Ty::Prim(Scalar::U16) => Some((SemTy::Bv(16), false)),
-                Ty::Prim(Scalar::U32) => Some((SemTy::Bv(32), false)),
-                Ty::Prim(Scalar::U64) => Some((SemTy::Bv(64), false)),
-                Ty::Prim(Scalar::U128) => Some((SemTy::Bv(128), false)),
-                Ty::Prim(Scalar::Usize) => Some((SemTy::Bv(self.usize_bits as u16), false)),
-                Ty::Prim(Scalar::Isize) => Some((SemTy::Bv(self.usize_bits as u16), true)),
-                _ => None,
+        match self.unwrap_prim_abi_ty(t) {
+            Ty::Unit => Some(SpecTypeShape::Unit),
+            Ty::Bool => Some(SpecTypeShape::Scalar(SemTy::Bool, false)),
+            Ty::Prim(Scalar::I8) => Some(SpecTypeShape::Scalar(SemTy::Bv(8), true)),
+            Ty::Prim(Scalar::I16) => Some(SpecTypeShape::Scalar(SemTy::Bv(16), true)),
+            Ty::Prim(Scalar::I32) => Some(SpecTypeShape::Scalar(SemTy::Bv(32), true)),
+            Ty::Prim(Scalar::I64) => Some(SpecTypeShape::Scalar(SemTy::Bv(64), true)),
+            Ty::Prim(Scalar::I128) => Some(SpecTypeShape::Scalar(SemTy::Bv(128), true)),
+            Ty::Prim(Scalar::U8) => Some(SpecTypeShape::Scalar(SemTy::Bv(8), false)),
+            Ty::Prim(Scalar::U16) => Some(SpecTypeShape::Scalar(SemTy::Bv(16), false)),
+            Ty::Prim(Scalar::U32) => Some(SpecTypeShape::Scalar(SemTy::Bv(32), false)),
+            Ty::Prim(Scalar::U64) => Some(SpecTypeShape::Scalar(SemTy::Bv(64), false)),
+            Ty::Prim(Scalar::U128) => Some(SpecTypeShape::Scalar(SemTy::Bv(128), false)),
+            Ty::Prim(Scalar::Usize) => {
+                Some(SpecTypeShape::Scalar(SemTy::Bv(self.usize_bits as u16), false))
             }
-        };
+            Ty::Prim(Scalar::Isize) => {
+                Some(SpecTypeShape::Scalar(SemTy::Bv(self.usize_bits as u16), true))
+            }
+            Ty::Adt(name, args) if args.is_empty() => {
+                let s = name.as_str();
+                let short = s.rsplit('.').next().unwrap_or(s);
+                let has_rec = self.layout_recipes.values().any(|r| {
+                    r.record && (r.name == short || format!("{}.{}", r.module, r.name) == s)
+                });
+                if has_rec {
+                    Some(SpecTypeShape::Record(s.to_string()))
+                } else {
+                    None
+                }
+            }
+            _ => None,
+        }
+    }
 
-        let mut binders = Vec::new();
-        for b in &r.binders {
-            if let Some(ParamKind::Val(t) | ParamKind::Data(t)) = kinds.get(&b.name.text) {
-                let (st, signed) = ty_to_sem(t).ok_or_else(|| {
-                    Error::at(
-                        b.name.span,
-                        format!(
-                            "rewrite `{}` binder `{}` has non-bitvector type for `justify verify`",
-                            r.name.text, b.name.text
-                        ),
-                    )
-                })?;
-                binders.push((b.name.text.clone(), st, signed));
+    pub(crate) fn collect_bv_defs_and_records(
+        &self,
+        module: &str,
+    ) -> (
+        HashMap<String, crate::prim_verify::prelude_bridge::SpecFnDef<'_>>,
+        HashMap<String, crate::prim_verify::prelude_bridge::SpecRecordDef>,
+    ) {
+        use crate::prim_verify::prelude_bridge::{SpecFnDef, SpecRecordDef};
+
+        let mut record_defs: HashMap<String, SpecRecordDef> = HashMap::new();
+        for recipe in self.layout_recipes.values() {
+            if !recipe.record || recipe.ctor_count != 1 {
+                continue;
+            }
+            let mut fields = Vec::with_capacity(recipe.fields.len());
+            let mut ok = true;
+            for (fname, fty, erased, _) in &recipe.fields {
+                if *erased {
+                    continue;
+                }
+                match self.ty_to_spec_shape(fty) {
+                    Some(sh) => fields.push((fname.clone(), sh)),
+                    None => {
+                        ok = false;
+                        break;
+                    }
+                }
+            }
+            if ok {
+                let rdef = SpecRecordDef {
+                    ctor: recipe.name.clone(),
+                    fields,
+                };
+                record_defs.insert(format!("{}.{}", recipe.module, recipe.name), rdef.clone());
+                if recipe.module == module || !record_defs.contains_key(&recipe.name) {
+                    record_defs.insert(recipe.name.clone(), rdef);
+                }
             }
         }
-        let ret_sem = ty_to_sem(ret_ty).ok_or_else(|| {
-            Error::at(
-                r.span,
-                format!(
-                    "rewrite `{}` result type is outside bit-vector/Bool `justify verify`",
-                    r.name.text
-                ),
-            )
-        })?;
 
         let mut fn_defs: HashMap<String, SpecFnDef<'_>> = HashMap::new();
         for ((eq_mod, eq_name), eq) in &self.spec_equations {
-            if eq_mod != module {
-                continue;
-            }
             let mut pnames = Vec::with_capacity(eq.pats.len());
             let mut simple = true;
             for pat in &eq.pats {
                 match pat {
                     ast::Pat::Var(n, _) => pnames.push(n.text.clone()),
-                    ast::Pat::Wild(_) => pnames.push("_".to_string()),
+                    ast::Pat::Wild(_) | ast::Pat::Unit(_) => pnames.push("_".to_string()),
                     _ => {
                         simple = false;
                         break;
@@ -10650,30 +10668,86 @@ impl Checker {
             if let Some(v) = self.qualified.get(&(eq_mod.clone(), eq_name.clone())) {
                 let mut cur = &v.scheme.ty;
                 while let Ty::Fun(dom, _, _, cod) | Ty::Pi { dom, cod, .. } = cur {
-                    param_hints.push(ty_to_sem(dom));
+                    param_hints.push(self.ty_to_spec_shape(dom));
                     cur = cod;
                 }
-                ret_hint = ty_to_sem(cur);
+                ret_hint = self.ty_to_spec_shape(cur);
             }
-            fn_defs.insert(
-                eq_name.clone(),
-                SpecFnDef {
-                    params: pnames,
-                    param_hints,
-                    ret_hint,
-                    body: &eq.body,
-                },
-            );
+            let full_key = format!("{eq_mod}.{eq_name}");
+            let def_full = SpecFnDef {
+                params: pnames.clone(),
+                param_hints: param_hints.clone(),
+                ret_hint: ret_hint.clone(),
+                body: &eq.body,
+            };
+            fn_defs.insert(full_key, def_full);
+            if eq_mod == module || !fn_defs.contains_key(eq_name) {
+                fn_defs.insert(
+                    eq_name.clone(),
+                    SpecFnDef {
+                        params: pnames,
+                        param_hints,
+                        ret_hint,
+                        body: &eq.body,
+                    },
+                );
+            }
+        }
+        (fn_defs, record_defs)
+    }
+
+    fn verify_rewrite_formally(
+        &self,
+        module: &str,
+        r: &ast::RewriteDecl,
+        kinds: &HashMap<String, ParamKind>,
+        ret_ty: &Ty,
+        strategy: &str,
+    ) -> Result<Vec<String>> {
+        use crate::prim_verify::prelude_bridge::build_rewrite_obligation_with_defs_and_records;
+        use crate::prim_verify::{Policy, PrimVerifyMode, VerificationStatus, VerifierEngine};
+
+        let mode = self.prim_verify_mode();
+        if mode == PrimVerifyMode::Off {
+            return Ok(vec![format!("rewrite:{module}.{}#verify-off", r.name.text)]);
         }
 
-        let ob = build_rewrite_obligation_with_defs(
+        let mut binders = Vec::new();
+        for b in &r.binders {
+            if let Some(ParamKind::Val(t) | ParamKind::Data(t)) = kinds.get(&b.name.text) {
+                let shape = self.ty_to_spec_shape(t).ok_or_else(|| {
+                    Error::at(
+                        b.name.span,
+                        format!(
+                            "rewrite `{}` binder `{}` has non-bitvector/non-POD type for `justify verify`",
+                            r.name.text, b.name.text
+                        ),
+                    )
+                })?;
+                binders.push((b.name.text.clone(), shape));
+            }
+        }
+        let ret_shape = self.ty_to_spec_shape(ret_ty).ok_or_else(|| {
+            Error::at(
+                r.span,
+                format!(
+                    "rewrite `{}` result type is outside bit-vector/Bool/POD `justify verify`",
+                    r.name.text
+                ),
+            )
+        })?;
+
+        let (fn_defs, record_defs) = self.collect_bv_defs_and_records(module);
+
+        let ob = build_rewrite_obligation_with_defs_and_records(
             module,
             &r.name.text,
             &binders,
-            ret_sem,
+            &ret_shape,
             &r.match_tm,
             &r.replace_tm,
             &fn_defs,
+            &record_defs,
             self.usize_bits as u16,
         )
         .map_err(|msg| {

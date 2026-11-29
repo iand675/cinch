@@ -1,0 +1,560 @@
+-- | Single-source-of-truth executable TLS 1.3 (RFC 8446) protocol state-transition
+-- kernel shared by:
+--   1. `Crypto.Tls` (sans-I/O client & server handshake engines),
+--   2. `Net.Tls.Fast` (zero-copy `#[no-alloc]` DMA record layer & `TlsTypedChannel`),
+--   3. `Net.Tls.Fast.Spec` (compile-time TLA+ model checking & stuttering refinement).
+--
+-- Every safety invariant below is proved directly against the live executable
+-- transition functions via `by bv_decide` (SAT + independently checked LRAT
+-- `KernelCert`) over all bit-vector states and events. Mutating any state guard,
+-- sequence-number overflow check, KeyUpdate epoch increment, handshake ordering
+-- rule, or record header wire codec causes compilation to fail immediately with
+-- a concrete SAT counterexample.
+module Crypto.Tls.Kernel where
+
+  import Data.Bool
+  import Data.Machine
+
+  export tls-cli-wait-sh, tls-cli-wait-ee, tls-cli-wait-cert-or-req, tls-cli-wait-cert
+  export tls-cli-wait-cv, tls-cli-wait-fin, tls-cli-established, tls-cli-closed, tls-cli-alert
+  export tls-srv-wait-ch-one, tls-srv-wait-ch-two, tls-srv-wait-fin, tls-srv-established, tls-srv-closed, tls-srv-alert
+  export tls-rec-phase-handshake, tls-rec-phase-established, tls-rec-phase-closed, tls-rec-phase-alert
+  export tls-evt-seal, tls-evt-open, tls-evt-tx-key-update, tls-evt-rx-key-update, tls-evt-close, tls-evt-fatal-alert
+  export tls-kernel-max-seq, tls-kernel-max-epoch
+  export TlsRecordState, tls-record-state-init, tls-record-state-established
+  export tls-rs-phase, tls-rs-last-ok, tls-rs-tx-epoch, tls-rs-rx-epoch, tls-rs-tx-seq, tls-rs-rx-seq
+  export tls-kernel-step-client-hs, tls-kernel-step-client-hrr, tls-kernel-step-server-hs
+  export tls-kernel-record-next-phase, tls-kernel-record-next-ok
+  export tls-kernel-record-next-tx-epoch, tls-kernel-record-next-rx-epoch
+  export tls-kernel-record-next-tx-seq, tls-kernel-record-next-rx-seq
+  export tls-kernel-step-record, tls-nonce-lex-gt
+  export tls-record-header-pack-u64, tls-record-header-decode-inner-len
+
+  -- =========================================================================
+  -- 1. Canonical TLS 1.3 Client, Server, and Record-Layer Phase Codes
+  -- =========================================================================
+
+  #[inline(always)]
+  #[no-alloc]
+  tls-cli-wait-sh :: U8
+  tls-cli-wait-sh = 0
+
+  #[inline(always)]
+  #[no-alloc]
+  tls-cli-wait-ee :: U8
+  tls-cli-wait-ee = 1
+
+  #[inline(always)]
+  #[no-alloc]
+  tls-cli-wait-cert-or-req :: U8
+  tls-cli-wait-cert-or-req = 2
+
+  #[inline(always)]
+  #[no-alloc]
+  tls-cli-wait-cert :: U8
+  tls-cli-wait-cert = 3
+
+  #[inline(always)]
+  #[no-alloc]
+  tls-cli-wait-cv :: U8
+  tls-cli-wait-cv = 4
+
+  #[inline(always)]
+  #[no-alloc]
+  tls-cli-wait-fin :: U8
+  tls-cli-wait-fin = 5
+
+  #[inline(always)]
+  #[no-alloc]
+  tls-cli-established :: U8
+  tls-cli-established = 6
+
+  #[inline(always)]
+  #[no-alloc]
+  tls-cli-closed :: U8
+  tls-cli-closed = 7
+
+  #[inline(always)]
+  #[no-alloc]
+  tls-cli-alert :: U8
+  tls-cli-alert = 8
+
+  #[inline(always)]
+  #[no-alloc]
+  tls-srv-wait-ch-one :: U8
+  tls-srv-wait-ch-one = 0
+
+  #[inline(always)]
+  #[no-alloc]
+  tls-srv-wait-ch-two :: U8
+  tls-srv-wait-ch-two = 1
+
+  #[inline(always)]
+  #[no-alloc]
+  tls-srv-wait-fin :: U8
+  tls-srv-wait-fin = 2
+
+  #[inline(always)]
+  #[no-alloc]
+  tls-srv-established :: U8
+  tls-srv-established = 3
+
+  #[inline(always)]
+  #[no-alloc]
+  tls-srv-closed :: U8
+  tls-srv-closed = 4
+
+  #[inline(always)]
+  #[no-alloc]
+  tls-srv-alert :: U8
+  tls-srv-alert = 5
+
+  #[inline(always)]
+  #[no-alloc]
+  tls-rec-phase-handshake :: U8
+  tls-rec-phase-handshake = 0
+
+  #[inline(always)]
+  #[no-alloc]
+  tls-rec-phase-established :: U8
+  tls-rec-phase-established = 1
+
+  #[inline(always)]
+  #[no-alloc]
+  tls-rec-phase-closed :: U8
+  tls-rec-phase-closed = 2
+
+  #[inline(always)]
+  #[no-alloc]
+  tls-rec-phase-alert :: U8
+  tls-rec-phase-alert = 3
+
+  #[inline(always)]
+  #[no-alloc]
+  tls-evt-seal :: U8
+  tls-evt-seal = 1
+
+  #[inline(always)]
+  #[no-alloc]
+  tls-evt-open :: U8
+  tls-evt-open = 2
+
+  #[inline(always)]
+  #[no-alloc]
+  tls-evt-tx-key-update :: U8
+  tls-evt-tx-key-update = 3
+
+  #[inline(always)]
+  #[no-alloc]
+  tls-evt-rx-key-update :: U8
+  tls-evt-rx-key-update = 4
+
+  #[inline(always)]
+  #[no-alloc]
+  tls-evt-close :: U8
+  tls-evt-close = 5
+
+  #[inline(always)]
+  #[no-alloc]
+  tls-evt-fatal-alert :: U8
+  tls-evt-fatal-alert = 6
+
+  -- | Maximum 64-bit RFC 8446 record sequence number (`2^64 - 1`).
+  #[inline(always)]
+  #[no-alloc]
+  tls-kernel-max-seq :: U64
+  tls-kernel-max-seq = 18446744073709551615
+
+  -- | Maximum 32-bit key-rotation epoch (`2^32 - 1`).
+  #[inline(always)]
+  #[no-alloc]
+  tls-kernel-max-epoch :: U32
+  tls-kernel-max-epoch = 4294967295
+
+  -- =========================================================================
+  -- 2. Verified POD Record-Layer State & Transition Functions
+  -- =========================================================================
+
+  -- | 32-byte `#[repr(C, value)]` POD record tracking live TLS 1.3 record-layer
+  -- phase, key epochs, and 64-bit TX/RX sequence numbers.
+  #[repr(C, value)]
+  record TlsRecordState where
+    rs-phase :: U8
+    rs-last-ok :: U8
+    rs-pad :: U16
+    rs-tx-epoch :: U32
+    rs-rx-epoch :: U32
+    rs-pad-two :: U32
+    rs-tx-seq :: U64
+    rs-rx-seq :: U64
+
+  -- | Native compile-time ABI verification of `TlsRecordState`.
+  proof tls-record-state-abi ::
+    Eq (SizeOf TlsRecordState) 32
+    && Eq (AlignOf TlsRecordState) 8
+    && Eq (OffsetOf TlsRecordState rs-phase) 0
+    && Eq (OffsetOf TlsRecordState rs-last-ok) 1
+    && Eq (OffsetOf TlsRecordState rs-tx-epoch) 4
+    && Eq (OffsetOf TlsRecordState rs-rx-epoch) 8
+    && Eq (OffsetOf TlsRecordState rs-tx-seq) 16
+    && Eq (OffsetOf TlsRecordState rs-rx-seq) 24
+  proof tls-record-state-abi = by decide
+
+  #[inline(always)]
+  #[no-alloc]
+  tls-record-state-init :: Unit -> TlsRecordState
+  tls-record-state-init _ = TlsRecordState tls-rec-phase-handshake 1 0 0 0 0 0 0
+
+  #[inline(always)]
+  #[no-alloc]
+  tls-record-state-established :: U64 -> U64 -> TlsRecordState
+  tls-record-state-established tx-seq rx-seq =
+    TlsRecordState tls-rec-phase-established 1 0 0 0 0 tx-seq rx-seq
+
+  #[inline(always)]
+  #[no-alloc]
+  tls-rs-phase :: TlsRecordState -> U8
+  tls-rs-phase st = st.rs-phase
+
+  #[inline(always)]
+  #[no-alloc]
+  tls-rs-last-ok :: TlsRecordState -> U8
+  tls-rs-last-ok st = st.rs-last-ok
+
+  #[inline(always)]
+  #[no-alloc]
+  tls-rs-tx-epoch :: TlsRecordState -> U32
+  tls-rs-tx-epoch st = st.rs-tx-epoch
+
+  #[inline(always)]
+  #[no-alloc]
+  tls-rs-rx-epoch :: TlsRecordState -> U32
+  tls-rs-rx-epoch st = st.rs-rx-epoch
+
+  #[inline(always)]
+  #[no-alloc]
+  tls-rs-tx-seq :: TlsRecordState -> U64
+  tls-rs-tx-seq st = st.rs-tx-seq
+
+  #[inline(always)]
+  #[no-alloc]
+  tls-rs-rx-seq :: TlsRecordState -> U64
+  tls-rs-rx-seq st = st.rs-rx-seq
+
+  -- | RFC 8446 §4 client handshake message authorization kernel.
+  -- Returns the authorized next client phase, or `tls-cli-alert` on any invalid
+  -- message type or out-of-order transition.
+  #[inline(always)]
+  #[no-alloc]
+  tls-kernel-step-client-hs :: U8 -> U8 -> U8
+  tls-kernel-step-client-hs phase mtype =
+    if eq-u8 phase tls-cli-wait-sh then
+      if eq-u8 mtype 2 then tls-cli-wait-ee else tls-cli-alert
+    else if eq-u8 phase tls-cli-wait-ee then
+      if eq-u8 mtype 8 then tls-cli-wait-cert-or-req else tls-cli-alert
+    else if eq-u8 phase tls-cli-wait-cert-or-req then
+      if eq-u8 mtype 13 then tls-cli-wait-cert
+      else if eq-u8 mtype 11 then tls-cli-wait-cv
+      else tls-cli-alert
+    else if eq-u8 phase tls-cli-wait-cert then
+      if eq-u8 mtype 11 then tls-cli-wait-cv else tls-cli-alert
+    else if eq-u8 phase tls-cli-wait-cv then
+      if eq-u8 mtype 15 then tls-cli-wait-fin else tls-cli-alert
+    else if eq-u8 phase tls-cli-wait-fin then
+      if eq-u8 mtype 20 then tls-cli-established else tls-cli-alert
+    else if eq-u8 phase tls-cli-established then
+      if eq-u8 mtype 4 then tls-cli-established
+      else if eq-u8 mtype 24 then tls-cli-established
+      else tls-cli-alert
+    else if eq-u8 phase tls-cli-closed then
+      if eq-u8 mtype 4 then tls-cli-closed else tls-cli-alert
+    else tls-cli-alert
+
+  -- | RFC 8446 §4.1.4 client HelloRetryRequest authorization kernel:
+  -- at most one HRR is ever permitted, and only while waiting for ServerHello.
+  #[inline(always)]
+  #[no-alloc]
+  tls-kernel-step-client-hrr :: U8 -> U8 -> U8
+  tls-kernel-step-client-hrr phase hrr-done =
+    if eq-u8 phase tls-cli-wait-sh then
+      if eq-u8 hrr-done 0 then tls-cli-wait-sh else tls-cli-alert
+    else tls-cli-alert
+
+  -- | RFC 8446 §4 server handshake message authorization kernel.
+  -- `send-hrr == 1` requests a HelloRetryRequest (forbidden after the first CH).
+  #[inline(always)]
+  #[no-alloc]
+  tls-kernel-step-server-hs :: U8 -> U8 -> U8 -> U8
+  tls-kernel-step-server-hs phase mtype send-hrr =
+    if eq-u8 phase tls-srv-wait-ch-one then
+      if eq-u8 mtype 1 then
+        if ne-u8 send-hrr 0 then tls-srv-wait-ch-two else tls-srv-wait-fin
+      else tls-srv-alert
+    else if eq-u8 phase tls-srv-wait-ch-two then
+      if eq-u8 mtype 1 then
+        if eq-u8 send-hrr 0 then tls-srv-wait-fin else tls-srv-alert
+      else tls-srv-alert
+    else if eq-u8 phase tls-srv-wait-fin then
+      if eq-u8 mtype 20 then tls-srv-established else tls-srv-alert
+    else if eq-u8 phase tls-srv-established then
+      if eq-u8 mtype 24 then tls-srv-established else tls-srv-alert
+    else tls-srv-alert
+
+  -- | Pure scalar record-layer transition rules shared directly by `tls-kernel-step-record`,
+  -- `Net.Tls.Fast`, and the compile-time TLA+ model checker in `Net.Tls.Fast.Spec`.
+  #[inline(always)]
+  #[no-alloc]
+  tls-kernel-record-next-phase :: U8 -> U32 -> U32 -> U64 -> U64 -> U8 -> U8
+  tls-kernel-record-next-phase phase tx-ep rx-ep tx-seq rx-seq evt =
+    if eq-u8 phase tls-rec-phase-alert then tls-rec-phase-alert
+    else if eq-u8 evt tls-evt-fatal-alert then tls-rec-phase-alert
+    else if eq-u8 phase tls-rec-phase-closed then tls-rec-phase-closed
+    else if eq-u8 evt tls-evt-close then tls-rec-phase-closed
+    else if eq-u8 phase tls-rec-phase-established then
+      if eq-u8 evt tls-evt-seal then
+        if lt-u64 tx-seq tls-kernel-max-seq then tls-rec-phase-established else tls-rec-phase-alert
+      else if eq-u8 evt tls-evt-open then
+        if lt-u64 rx-seq tls-kernel-max-seq then tls-rec-phase-established else tls-rec-phase-alert
+      else if eq-u8 evt tls-evt-tx-key-update then
+        if lt-u32 tx-ep tls-kernel-max-epoch then tls-rec-phase-established else tls-rec-phase-alert
+      else if eq-u8 evt tls-evt-rx-key-update then
+        if lt-u32 rx-ep tls-kernel-max-epoch then tls-rec-phase-established else tls-rec-phase-alert
+      else tls-rec-phase-established
+    else phase
+
+  #[inline(always)]
+  #[no-alloc]
+  tls-kernel-record-next-ok :: U8 -> U32 -> U32 -> U64 -> U64 -> U8 -> U8
+  tls-kernel-record-next-ok phase tx-ep rx-ep tx-seq rx-seq evt =
+    if eq-u8 phase tls-rec-phase-alert then 0
+    else if eq-u8 evt tls-evt-fatal-alert then 0
+    else if eq-u8 phase tls-rec-phase-closed then 0
+    else if eq-u8 evt tls-evt-close then 1
+    else if eq-u8 phase tls-rec-phase-established then
+      if eq-u8 evt tls-evt-seal then
+        if lt-u64 tx-seq tls-kernel-max-seq then 1 else 0
+      else if eq-u8 evt tls-evt-open then
+        if lt-u64 rx-seq tls-kernel-max-seq then 1 else 0
+      else if eq-u8 evt tls-evt-tx-key-update then
+        if lt-u32 tx-ep tls-kernel-max-epoch then 1 else 0
+      else if eq-u8 evt tls-evt-rx-key-update then
+        if lt-u32 rx-ep tls-kernel-max-epoch then 1 else 0
+      else 0
+    else 0
+
+  #[inline(always)]
+  #[no-alloc]
+  tls-kernel-record-next-tx-epoch :: U8 -> U32 -> U8 -> U32
+  tls-kernel-record-next-tx-epoch phase tx-ep evt =
+    if eq-u8 phase tls-rec-phase-established then
+      if eq-u8 evt tls-evt-tx-key-update then
+        if lt-u32 tx-ep tls-kernel-max-epoch then wrapping-add-u32 tx-ep 1 else tx-ep
+      else tx-ep
+    else tx-ep
+
+  #[inline(always)]
+  #[no-alloc]
+  tls-kernel-record-next-rx-epoch :: U8 -> U32 -> U8 -> U32
+  tls-kernel-record-next-rx-epoch phase rx-ep evt =
+    if eq-u8 phase tls-rec-phase-established then
+      if eq-u8 evt tls-evt-rx-key-update then
+        if lt-u32 rx-ep tls-kernel-max-epoch then wrapping-add-u32 rx-ep 1 else rx-ep
+      else rx-ep
+    else rx-ep
+
+  #[inline(always)]
+  #[no-alloc]
+  tls-kernel-record-next-tx-seq :: U8 -> U32 -> U64 -> U8 -> U64
+  tls-kernel-record-next-tx-seq phase tx-ep tx-seq evt =
+    if eq-u8 phase tls-rec-phase-established then
+      if eq-u8 evt tls-evt-seal then
+        if lt-u64 tx-seq tls-kernel-max-seq then wrapping-add-u64 tx-seq 1 else tx-seq
+      else if eq-u8 evt tls-evt-tx-key-update then
+        if lt-u32 tx-ep tls-kernel-max-epoch then 0 else tx-seq
+      else tx-seq
+    else tx-seq
+
+  #[inline(always)]
+  #[no-alloc]
+  tls-kernel-record-next-rx-seq :: U8 -> U32 -> U64 -> U8 -> U64
+  tls-kernel-record-next-rx-seq phase rx-ep rx-seq evt =
+    if eq-u8 phase tls-rec-phase-established then
+      if eq-u8 evt tls-evt-open then
+        if lt-u64 rx-seq tls-kernel-max-seq then wrapping-add-u64 rx-seq 1 else rx-seq
+      else if eq-u8 evt tls-evt-rx-key-update then
+        if lt-u32 rx-ep tls-kernel-max-epoch then 0 else rx-seq
+      else rx-seq
+    else rx-seq
+
+  -- | Executable TLS 1.3 record-layer state transition kernel.
+  -- Enforces:
+  --   * No sealing or opening outside `tls-rec-phase-established`.
+  --   * Strict non-wrapping 64-bit sequence counter (`seq < 2^64 - 1`).
+  --   * Strict lexicographic `(epoch, seq)` increase across seals and KeyUpdates.
+  --   * Absorbing `Closed` and `Alert` terminal states.
+  #[inline(always)]
+  #[no-alloc]
+  tls-kernel-step-record :: TlsRecordState -> U8 -> TlsRecordState
+  tls-kernel-step-record st evt =
+    TlsRecordState
+      (tls-kernel-record-next-phase st.rs-phase st.rs-tx-epoch st.rs-rx-epoch st.rs-tx-seq st.rs-rx-seq evt)
+      (tls-kernel-record-next-ok st.rs-phase st.rs-tx-epoch st.rs-rx-epoch st.rs-tx-seq st.rs-rx-seq evt)
+      0
+      (tls-kernel-record-next-tx-epoch st.rs-phase st.rs-tx-epoch evt)
+      (tls-kernel-record-next-rx-epoch st.rs-phase st.rs-rx-epoch evt)
+      0
+      (tls-kernel-record-next-tx-seq st.rs-phase st.rs-tx-epoch st.rs-tx-seq evt)
+      (tls-kernel-record-next-rx-seq st.rs-phase st.rs-rx-epoch st.rs-rx-seq evt)
+
+  -- | Lexicographic strict ordering on `(key-epoch, record-seq)` nonce coordinates.
+  #[inline(always)]
+  #[no-alloc]
+  tls-nonce-lex-gt :: U32 -> U64 -> U32 -> U64 -> Bool
+  tls-nonce-lex-gt e2 s2 e1 s1 =
+    if gt-u32 e2 e1 then eq-u32 0 0
+    else if eq-u32 e2 e1 then gt-u64 s2 s1
+    else eq-u32 0 1
+
+  -- =========================================================================
+  -- 3. Pure 5-Byte TLS 1.3 Wire Record Header Codec (shared with `Net.Tls.Fast`)
+  -- =========================================================================
+
+  -- | Pack the 5-byte RFC 8446 outer record header (`0x17 0x03 0x03 len_hi len_lo`)
+  -- for a `plaintext-len` payload (`ct-len = plaintext-len + 17`) into the low 40 bits of `U64`.
+  #[inline(always)]
+  #[no-alloc]
+  tls-record-header-pack-u64 :: U32 -> U64
+  tls-record-header-pack-u64 plaintext-len =
+    let ct-len = wrapping-add-u32 plaintext-len 17 in
+    let b3 = u8-to-u64 (wrapping-u32-to-u8 (wrapping-shr-u32 ct-len 8)) in
+    let b4 = u8-to-u64 (wrapping-u32-to-u8 ct-len) in
+    bit-or-u64
+      197399
+      (bit-or-u64 (wrapping-shl-u64 b3 24) (wrapping-shl-u64 b4 32))
+
+  -- | Validate a 5-byte TLS 1.3 outer record header packed in the low 40 bits of `hdr40`
+  -- against `wire-len`. Returns `inner-len` (`plaintext-len + 1`) on valid headers, else `0`.
+  #[inline(always)]
+  #[no-alloc]
+  tls-record-header-decode-inner-len :: U64 -> U32 -> U32
+  tls-record-header-decode-inner-len hdr40 wire-len =
+    if lt-u32 wire-len 22 then 0
+    else
+      let b0 = wrapping-u64-to-u8 hdr40 in
+      let b1 = wrapping-u64-to-u8 (wrapping-shr-u64 hdr40 8) in
+      let b2 = wrapping-u64-to-u8 (wrapping-shr-u64 hdr40 16) in
+      let hi = u8-to-u32 (wrapping-u64-to-u8 (wrapping-shr-u64 hdr40 24)) in
+      let lo = u8-to-u32 (wrapping-u64-to-u8 (wrapping-shr-u64 hdr40 32)) in
+      let declared = bit-or-u32 (wrapping-shl-u32 hi 8) lo in
+      let body-len = wrapping-sub-u32 wire-len 5 in
+      if eq-u8 b0 23 then
+        if eq-u8 b1 3 then
+          if eq-u8 b2 3 then
+            if eq-u32 declared body-len then
+              if ge-u32 declared 17 then
+                if le-u32 declared 16640 then wrapping-sub-u32 declared 16
+                else 0
+              else 0
+            else 0
+          else 0
+        else 0
+      else 0
+
+  -- =========================================================================
+  -- 4. Machine-Checked `by bv_decide` LRAT Proofs Directly Over the Kernel
+  -- =========================================================================
+
+  -- | No outbound record can ever be sealed outside `Established` (all 2^192 states).
+  proof tls-kernel-no-seal-before-established ::
+    (st :: TlsRecordState) ->
+    (h :: Eq (ne-u8 (tls-rs-phase st) tls-rec-phase-established) True) ->
+    Eq (tls-rs-last-ok (tls-kernel-step-record st tls-evt-seal)) 0
+    && Eq (tls-rs-tx-seq (tls-kernel-step-record st tls-evt-seal)) (tls-rs-tx-seq st)
+  proof tls-kernel-no-seal-before-established st h = by bv_decide
+
+  -- | No inbound record can ever be opened outside `Established`.
+  proof tls-kernel-no-open-before-established ::
+    (st :: TlsRecordState) ->
+    (h :: Eq (ne-u8 (tls-rs-phase st) tls-rec-phase-established) True) ->
+    Eq (tls-rs-last-ok (tls-kernel-step-record st tls-evt-open)) 0
+    && Eq (tls-rs-rx-seq (tls-kernel-step-record st tls-evt-open)) (tls-rs-rx-seq st)
+  proof tls-kernel-no-open-before-established st h = by bv_decide
+
+  -- | Sealing at `tx-seq == 2^64 - 1` ALWAYS fails closed and NEVER wraps `tx-seq` to `0`.
+  proof tls-kernel-seal-never-wraps ::
+    (st :: TlsRecordState) ->
+    (h :: Eq (tls-rs-tx-seq st) tls-kernel-max-seq) ->
+    Eq (tls-rs-last-ok (tls-kernel-step-record st tls-evt-seal)) 0
+    && Eq (tls-rs-tx-seq (tls-kernel-step-record st tls-evt-seal)) tls-kernel-max-seq
+  proof tls-kernel-seal-never-wraps st h = by bv_decide
+
+  -- | Every accepted `EvtSeal` strictly increases the `(tx-epoch, tx-seq)` nonce coordinate.
+  proof tls-kernel-seal-nonce-strictly-increases ::
+    (st :: TlsRecordState) ->
+    (h :: Eq (tls-rs-last-ok (tls-kernel-step-record st tls-evt-seal)) 1) ->
+    Eq (tls-nonce-lex-gt (tls-rs-tx-epoch (tls-kernel-step-record st tls-evt-seal)) (tls-rs-tx-seq (tls-kernel-step-record st tls-evt-seal)) (tls-rs-tx-epoch st) (tls-rs-tx-seq st)) True
+  proof tls-kernel-seal-nonce-strictly-increases st h = by bv_decide
+
+  -- | Every accepted `EvtTxKeyUpdate` strictly increases `(tx-epoch, tx-seq)` and resets `tx-seq` to `0`.
+  proof tls-kernel-key-update-nonce-strictly-increases ::
+    (st :: TlsRecordState) ->
+    (h :: Eq (tls-rs-last-ok (tls-kernel-step-record st tls-evt-tx-key-update)) 1) ->
+    Eq (tls-nonce-lex-gt (tls-rs-tx-epoch (tls-kernel-step-record st tls-evt-tx-key-update)) (tls-rs-tx-seq (tls-kernel-step-record st tls-evt-tx-key-update)) (tls-rs-tx-epoch st) (tls-rs-tx-seq st)) True
+    && Eq (tls-rs-tx-seq (tls-kernel-step-record st tls-evt-tx-key-update)) 0
+  proof tls-kernel-key-update-nonce-strictly-increases st h = by bv_decide
+
+  -- | `Closed` is absorbing: no event can return to `Handshake` or `Established` or advance sequences.
+  proof tls-kernel-closed-absorbing ::
+    (st :: TlsRecordState) -> (evt :: U8) ->
+    (h :: Eq (tls-rs-phase st) tls-rec-phase-closed) ->
+    Eq (ne-u8 (tls-rs-phase (tls-kernel-step-record st evt)) tls-rec-phase-established) True
+    && Eq (ne-u8 (tls-rs-phase (tls-kernel-step-record st evt)) tls-rec-phase-handshake) True
+    && Eq (tls-rs-last-ok (tls-kernel-step-record st evt)) 0
+    && Eq (tls-rs-tx-seq (tls-kernel-step-record st evt)) (tls-rs-tx-seq st)
+  proof tls-kernel-closed-absorbing st evt h = by bv_decide
+
+  -- | `Alert` is strictly absorbing across all 256 possible event codes.
+  proof tls-kernel-alert-absorbing ::
+    (st :: TlsRecordState) -> (evt :: U8) ->
+    (h :: Eq (tls-rs-phase st) tls-rec-phase-alert) ->
+    Eq (tls-rs-phase (tls-kernel-step-record st evt)) tls-rec-phase-alert
+    && Eq (tls-rs-last-ok (tls-kernel-step-record st evt)) 0
+  proof tls-kernel-alert-absorbing st evt h = by bv_decide
+
+  -- | Authentication cannot be bypassed: entering `ClientEstablished` from any earlier
+  -- phase is ONLY possible from `ClientWaitFinished` on message type `20` (`Finished`).
+  proof tls-kernel-client-hs-requires-finished ::
+    (phase :: U8) -> (mtype :: U8) ->
+    (h1 :: Eq (ne-u8 phase tls-cli-established) True) ->
+    (h2 :: Eq (tls-kernel-step-client-hs phase mtype) tls-cli-established) ->
+    Eq phase tls-cli-wait-fin && Eq mtype 20
+  proof tls-kernel-client-hs-requires-finished phase mtype h1 h2 = by bv_decide
+
+  -- | RFC 8446 §4.1.4: a second HelloRetryRequest is ALWAYS rejected on the client.
+  proof tls-kernel-client-no-double-hrr ::
+    (phase :: U8) -> (hrr :: U8) ->
+    (h :: Eq (ne-u8 hrr 0) True) ->
+    Eq (tls-kernel-step-client-hrr phase hrr) tls-cli-alert
+  proof tls-kernel-client-no-double-hrr phase hrr h = by bv_decide
+
+  -- | RFC 8446 §4.1.4: a second HelloRetryRequest is ALWAYS rejected on the server.
+  proof tls-kernel-server-no-double-hrr ::
+    (mtype :: U8) ->
+    Eq (tls-kernel-step-server-hs tls-srv-wait-ch-two mtype 1) tls-srv-alert
+  proof tls-kernel-server-no-double-hrr mtype = by bv_decide
+
+  -- | Server authentication cannot be bypassed: entering `ServerEstablished` from any
+  -- earlier phase is ONLY possible from `ServerWaitClientFinished` on `Finished` (`20`).
+  proof tls-kernel-server-hs-requires-finished ::
+    (phase :: U8) -> (mtype :: U8) -> (hrr :: U8) ->
+    (h1 :: Eq (ne-u8 phase tls-srv-established) True) ->
+    (h2 :: Eq (tls-kernel-step-server-hs phase mtype hrr) tls-srv-established) ->
+    Eq phase tls-srv-wait-fin && Eq mtype 20
+  proof tls-kernel-server-hs-requires-finished phase mtype hrr h1 h2 = by bv_decide
+
+  -- | Wire record header encode/decode roundtrip across all valid RFC 8446 plaintext lengths (`0..=16384`).
+  proof tls-record-header-roundtrip ::
+    (plen :: U32) ->
+    (h :: Eq (le-u32 plen 16384) True) ->
+    Eq (tls-record-header-decode-inner-len (tls-record-header-pack-u64 plen) (wrapping-add-u32 plen 22)) (wrapping-add-u32 plen 1)
+  proof tls-record-header-roundtrip plen h = by bv_decide

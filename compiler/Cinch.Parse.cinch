@@ -3440,7 +3440,7 @@ module Cinch.Parse where
 
   is-builtin-tactic-name :: String -> Bool
   is-builtin-tactic-name name =
-    name == "assumption" || name == "linear" || name == "refl" || name == "decide" || name == "omega" || name == "simp" || name == "grind"
+    name == "assumption" || name == "linear" || name == "refl" || name == "decide" || name == "omega" || name == "simp" || name == "grind" || name == "bv_decide"
 
   join-strings-with :: String -> List String -> String
   join-strings-with sep items = case items of

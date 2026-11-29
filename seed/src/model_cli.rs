@@ -35,6 +35,18 @@ struct LoadedSources {
 fn load_entry_sources(entry: &Path) -> crate::Result<LoadedSources> {
     let prelude = driver::parse_prelude(&[])?;
     let root = entry.parent().unwrap_or_else(|| Path::new("."));
+    let pkg_root = {
+        let mut cur = Some(root);
+        let mut found = None;
+        while let Some(d) = cur {
+            if d.join(".cinchpkg").is_file() {
+                found = Some(d.to_path_buf());
+                break;
+            }
+            cur = d.parent();
+        }
+        found
+    };
     let mut visited: HashSet<PathBuf> = HashSet::new();
     let mut ordered_files: Vec<(PathBuf, String)> = Vec::new();
     let mut queue: Vec<PathBuf> = vec![entry.to_path_buf()];
@@ -47,7 +59,7 @@ fn load_entry_sources(entry: &Path) -> crate::Result<LoadedSources> {
         let text = fs::read_to_string(&path).map_err(|e| {
             crate::Error::plain(format!("{}: {e}", path.display()))
         })?;
-        // Discover local sibling module files referenced by `import Mod.Name`.
+        // Discover local sibling and package-root module files referenced by `import Mod.Name`.
         for line in text.lines() {
             let trimmed = line.trim();
             if let Some(rest) = trimmed.strip_prefix("import ") {
@@ -59,11 +71,19 @@ fn load_entry_sources(entry: &Path) -> crate::Result<LoadedSources> {
                 if mod_name.is_empty() || mod_name == "data" {
                     continue;
                 }
+                if prelude.modules.iter().any(|m| m.name.text == mod_name) {
+                    continue;
+                }
                 let rel_slash = mod_name.replace('.', "/") + ".cinch";
                 let rel_dot = format!("{mod_name}.cinch");
-                for candidate in [root.join(&rel_slash), root.join(&rel_dot)] {
+                let mut candidates = vec![root.join(&rel_slash), root.join(&rel_dot)];
+                if let Some(pr) = &pkg_root {
+                    candidates.push(pr.join(&rel_slash));
+                }
+                for candidate in candidates {
                     if candidate.is_file() {
                         queue.push(candidate);
+                        break;
                     }
                 }
             }

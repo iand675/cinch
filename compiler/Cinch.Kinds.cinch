@@ -183,9 +183,17 @@ module Cinch.Kinds where
     Some sc -> (case scheme-requirements sc of
       [] -> (case fresh-for-types [carrier, scheme-body sc] (restore-level (highest (type-level carrier) (type-level (scheme-body sc)) + 1) (empty-store "local index carrier")) of
         (fresh, prepared) -> case open-scheme False sc prepared of
-          (expected, pairs, opened) -> (case store-errors (unify (Span 0 0 1 1) expected carrier opened) of [] -> True; other -> False))
+          (expected, pairs, opened) -> (case store-errors (unify (Span 0 0 1 1) expected carrier opened) of
+            [] -> True
+            other -> case refinement-view carrier of
+              URefine _ _ base _ -> local-carrier base id scope
+              other2 -> False))
       other -> False)
     None -> False
+  index-arithmetic-carrier :: UType -> UType
+  index-arithmetic-carrier carrier = case refinement-view carrier of
+    URefine _ _ base _ -> index-arithmetic-carrier base
+    other -> carrier
   kind-well-formed-in :: KindIndex -> TypeScope -> Kind -> Bool
   kind-well-formed-in kinds scope kind = valid-kind kind && kind-authorized kinds scope kind
 
@@ -204,9 +212,9 @@ module Cinch.Kinds where
     IInteger n -> integer-literal-valid carrier n
     IBound id name -> index-binding carrier id (scope.bound)
     IRigid id name level -> index-binding carrier id (scope.rigid) || local-carrier carrier id scope
-    IAdd a b -> index-well-formed kinds scope carrier a && index-well-formed kinds scope carrier b
-    ISubtract a b -> index-well-formed kinds scope carrier a && index-well-formed kinds scope carrier b
-    IMultiply a b -> index-well-formed kinds scope carrier a && index-well-formed kinds scope carrier b
+    IAdd a b -> let base = index-arithmetic-carrier carrier in index-well-formed kinds scope base a && index-well-formed kinds scope base b
+    ISubtract a b -> let base = index-arithmetic-carrier carrier in index-well-formed kinds scope base a && index-well-formed kinds scope base b
+    IMultiply a b -> let base = index-arithmetic-carrier carrier in index-well-formed kinds scope base a && index-well-formed kinds scope base b
     other -> False
   binder-body :: KindIndex -> TypeScope -> Nat -> UType -> UType -> Bool
   binder-body kinds scope id carrier body = type-authorized kinds scope carrier && (case add-bound-kind id (value-kind carrier) scope of

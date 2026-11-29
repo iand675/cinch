@@ -536,15 +536,20 @@ module Cinch.Typing where
       && (let (next, live) = term-scope gamma facts first in argument-terms context scope next live rest)
     other -> False
   alternatives-typed :: TypingContext -> TypeScope -> ProofScope -> List Proposition -> CoreTerm -> UType -> CoreTerm -> Bool
-  alternatives-typed context scope gamma facts scrutinee expected alternatives = case alternatives of
+  alternatives-typed context scope gamma facts scrutinee expected alternatives =
+    alternatives-typed-with context scope gamma facts scrutinee expected [] alternatives
+  alternatives-typed-with :: TypingContext -> TypeScope -> ProofScope -> List Proposition -> CoreTerm -> UType -> List PriorCaseGuard -> CoreTerm -> Bool
+  alternatives-typed-with context scope gamma facts scrutinee expected priors alternatives = case alternatives of
     CAlternativesEnd sp -> True
-    CAlternative sp pattern body rest -> (case pattern-scope context scope (core-type scrutinee) pattern of
-      Some bound -> let row-scope = proof-pattern pattern gamma in
-        let introduced = facts-after-writes row-scope (scoped-core-case-facts row-scope facts scrutinee pattern True) (core-mutable-writes scrutinee) in
-        equal-type-in context expected (core-type body) && checked-term context bound row-scope (introduced <> facts) body
-      None -> False) && (let writes = guard-fallthrough-writes body in
-        let introduced = scoped-core-case-rest-facts gamma facts scrutinee pattern body <> facts in
-        alternatives-typed context scope (proof-after-writes gamma writes) (facts-after-writes gamma introduced writes) scrutinee expected rest)
+    CAlternative sp pattern body rest ->
+      let row-scope = proof-pattern pattern gamma in
+      let branch-facts = prior-guard-case-facts row-scope facts scrutinee pattern priors <> facts-after-writes row-scope (scoped-core-case-facts row-scope facts scrutinee pattern True) (core-mutable-writes scrutinee) <> facts in
+      (case pattern-scope context scope (core-type scrutinee) pattern of
+        Some bound -> equal-type-in context expected (core-type body) && checked-term context bound row-scope branch-facts body
+        None -> False) && (let writes = guard-fallthrough-writes body in
+          let introduced = scoped-core-case-rest-facts gamma facts scrutinee pattern body <> facts in
+          let next-priors = extend-case-guards row-scope branch-facts pattern body priors in
+          alternatives-typed-with context scope (proof-after-writes gamma writes) (facts-after-writes gamma introduced writes) scrutinee expected next-priors rest)
     other -> False
   -- A term's carrier is a value type or a proposition. `proper-type` alone is
   -- right for a runtime value and wrong for a proof former's body: `same v =
@@ -2342,12 +2347,12 @@ module Cinch.Typing where
   private-kinds context scope entries = case entries of [] -> True; (id, kind) : rest -> body-kind-authorized (context-bodies context) kind && kind-well-formed-in (context.kinds) scope kind && private-kinds context scope rest
   givens-typed :: TypingContext -> TypeScope -> List CoreGiven -> Bool
   givens-typed context scope givens = case givens of [] -> True; given : rest -> wf context scope (given.ty) && givens-typed context scope rest
-  clause-typed :: TypingContext -> TypeScope -> ProofScope -> UType -> UType -> List CorePattern -> CoreTerm -> Bool
-  clause-typed context scope gamma expected allowed patterns body = case patterns of
-    [] -> equal-type-in context expected (core-type body) && checked-term context scope gamma [] body && effects-fit (core-effects body) allowed
+  clause-typed :: TypingContext -> TypeScope -> ProofScope -> List Proposition -> UType -> UType -> List CorePattern -> CoreTerm -> Bool
+  clause-typed context scope gamma facts expected allowed patterns body = case patterns of
+    [] -> equal-type-in context expected (core-type body) && checked-term context scope gamma facts body && effects-fit (core-effects body) allowed
     pattern : rest -> effects-fit allowed empty-row && (case (arrow-domain (reduce-in context expected), pattern-result (reduce-in context expected) pattern) of
       (Some (domain, row), Some result) -> pattern-usage-allowed context expected pattern body
-        && (case arrow-pattern-scope context scope expected domain pattern of Some bound -> clause-typed context bound (proof-pattern pattern gamma) result row rest body; None -> False)
+        && (case arrow-pattern-scope context scope expected domain pattern of Some bound -> clause-typed context bound (proof-pattern pattern gamma) facts result row rest body; None -> False)
       other -> False)
   value-parameters-scope :: TypeScope -> List (Nat, UType) -> Option TypeScope
   value-parameters-scope scope values = case values of
@@ -2356,9 +2361,17 @@ module Cinch.Typing where
   clauses-typed :: TypingContext -> TypeScope -> UType -> List CoreClause -> Bool
   clauses-typed context scope expected clauses = clauses-typed-with context scope [] expected clauses
   clauses-typed-with :: TypingContext -> TypeScope -> List (Nat, UType) -> UType -> List CoreClause -> Bool
-  clauses-typed-with context scope values expected clauses = case clauses of
+  clauses-typed-with context scope values expected clauses =
+    clauses-typed-prior context scope values expected [] clauses
+  clauses-typed-prior :: TypingContext -> TypeScope -> List (Nat, UType) -> UType -> List PriorClause -> List CoreClause -> Bool
+  clauses-typed-prior context scope values expected earlier clauses = case clauses of
     [] -> True
-    (CoreClause sp patterns body) : rest -> clause-typed context scope (with-guarded-bindings (context-guarded-bodies context) (with-checked-body-bindings (context-body-context context) (make-proof-scope values []))) expected empty-row patterns body && clauses-typed-with context scope values expected rest
+    (CoreClause sp patterns body) : rest ->
+      let base-scope = with-guarded-bindings (context-guarded-bodies context) (with-checked-body-bindings (context-body-context context) (make-proof-scope values [])) in
+      let row-gamma = proof-patterns patterns base-scope in
+      let eq-facts = scoped-prior-equation-facts row-gamma earlier patterns in
+      clause-typed context scope base-scope eq-facts expected empty-row patterns body
+        && clauses-typed-prior context scope values expected (extend-equation-prefix-with row-gamma eq-facts patterns body earlier) rest
   typing-definition-closed :: TypingContext -> CoreDefinition -> Bool
   typing-definition-closed context definition =
     core-definition-checked-contracts-closed-with-effects (context.type-families) (context.promoted) (context-body-context context) (context-guarded-bodies context) (context.effects) definition

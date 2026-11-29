@@ -5471,14 +5471,51 @@ impl Checker {
     /// not on its path); writes between its test and the end of its
     /// condition (`end`) still count against it.
     fn bind_facts(&mut self, env: &mut Env, facts: &[Fact], end: usize, span: ast::Span) -> Result<()> {
-        for f in facts {
+        'facts: for f in facts {
             let mut values = Vec::new(); f.prop.local_values(&mut values);
             if !self.values_in_scope(env, &values) { continue; }
-            let same = f.names.iter().all(|(n, l)| env.lookup(n).is_some_and(|(x, _)| x == *l));
-            if !same {
-                continue;
+            let mut renames: Vec<(&str, String)> = Vec::new();
+            for (n, l) in &f.names {
+                if env.lookup(n).is_some_and(|(x, _)| x == *l) {
+                    continue;
+                }
+                let canonical = self.value_aliases.get(l).copied().unwrap_or(*l);
+                let Some(alias) = env
+                    .locals
+                    .iter()
+                    .rev()
+                    .map(|(m, _, _)| m)
+                    .find(|m| {
+                        env.lookup(m).is_some_and(|(x, _)| {
+                            x == *l || self.value_aliases.get(&x).copied().unwrap_or(x) == canonical
+                        })
+                    })
+                    .cloned()
+                else {
+                    continue 'facts;
+                };
+                if !renames.iter().any(|(orig, _)| *orig == n.as_str()) {
+                    renames.push((n.as_str(), alias));
+                }
             }
-            for atom in pred_conjuncts(&f.prop) {
+            let prop = if renames.is_empty() {
+                f.prop.clone()
+            } else {
+                // Two-pass simultaneous rename so swapping names across equations
+                // (e.g. `f x y | x > y = ...; f y x = ...`) never collides.
+                let mut renamed = f.prop.clone();
+                let mut temps: Vec<(String, String)> = Vec::with_capacity(renames.len());
+                for (i, (orig, target)) in renames.into_iter().enumerate() {
+                    let tmp = format!("$fact_rename_{i}");
+                    renamed = renamed.subst(orig, &ITerm::Var(tmp.clone().into()));
+                    temps.push((tmp, target));
+                }
+                for (tmp, target) in temps {
+                    renamed = renamed.subst(&tmp, &ITerm::Var(target.into()));
+                }
+                renamed
+            };
+            for atom in pred_conjuncts(&prop) {
                 let l = self.fresh_local();
                 if !f.comparisons.is_empty() { self.comparison_facts.insert(l, f.comparisons.clone()); }
                 self.bind_local(
@@ -6801,12 +6838,12 @@ impl Checker {
         if steps.is_empty() || steps.len() > 8
             || steps.iter().any(|s| !matches!(
                 *s,
-                "assumption" | "linear" | "refl" | "decide" | "omega" | "simp" | "grind"
+                "assumption" | "linear" | "refl" | "decide" | "omega" | "simp" | "grind" | "bv_decide"
             ))
         {
             return Err(Error::at(
                 span,
-                "tactic plan needs 1–8 steps: assumption, linear, refl, decide, omega, simp, or grind",
+                "tactic plan needs 1–8 steps: assumption, linear, refl, decide, omega, simp, grind, or bv_decide",
             ));
         }
         // The bootstrap branch tracks proof values across strict aliases
@@ -6818,6 +6855,8 @@ impl Checker {
         let goal = self.canonicalize_promoted_prop(&self.proof_values_in_scope(prop, &caller, env));
         let reduced_goal = self.reduce_prop(&goal);
         let evidence = self.evidence_in(env);
+        let mut bv_counterexample: Option<String> = None;
+        let mut bv_open_reason: Option<String> = None;
         for step in steps {
             let used = match step {
                 "assumption" => evidence.items.iter().rposition(|(_, q, _, _)| {
@@ -6835,12 +6874,38 @@ impl Checker {
                 "omega" => self.omega_discharge(&evidence, &goal, &reduced_goal),
                 "simp" => self.simp_discharge(&evidence, &goal, &reduced_goal),
                 "grind" => self.grind_discharge(&evidence, &goal, 8),
+                "bv_decide" => match self.bv_decide_discharge(env, &evidence, &goal) {
+                    Ok(Some(u)) => Some(u),
+                    Ok(None) => None,
+                    Err((true, cex)) => {
+                        bv_counterexample = Some(cex);
+                        None
+                    }
+                    Err((false, reason)) => {
+                        bv_open_reason = Some(reason);
+                        None
+                    }
+                },
                 _ => unreachable!("plan validated above"),
             };
             if let Some(used) = used {
                 let items: Vec<_> = used.iter().map(|i| &evidence.items[*i]).collect();
                 self.note_ev_used(&items, span);
                 return Ok(ECore::Unit);
+            }
+        }
+        if let Some(cex) = bv_counterexample {
+            return Err(Error::at(
+                span,
+                format!("tactic `bv_decide` disproved `{}`: {cex}", prop),
+            ));
+        }
+        if let Some(reason) = bv_open_reason {
+            if plan == "bv_decide" {
+                return Err(Error::at(
+                    span,
+                    format!("tactic `bv_decide` could not prove `{}`: {reason}", prop),
+                ));
             }
         }
         // The scoped facts are a variable-length list, so they are one
@@ -7037,6 +7102,143 @@ impl Checker {
             Some(Vec::new())
         } else {
             None
+        }
+    }
+
+    /// Discharge a bit-vector/Bool/POD-record proposition via SAT + independent LRAT `KernelCert`
+    /// verification, unfolding real pure/POD/loop/SIMD module definitions into `SemGraph`.
+    /// Returns `Ok(Some(used_evidence))` when proved, `Err(counterexample)` when disproved,
+    /// or `Ok(None)` when the goal is outside the bit-vector fragment.
+    fn bv_decide_discharge(
+        &self,
+        env: &Env,
+        evidence: &Evidence,
+        goal: &PTerm,
+    ) -> std::result::Result<Option<Vec<usize>>, (bool, String)> {
+        use crate::prim_verify::prelude_bridge::build_prop_bv_obligation;
+        use crate::prim_verify::{
+            EvidenceStore, Policy, TrustTier, VerificationStatus, VerifierEngine,
+        };
+
+        let mut locals = Vec::new();
+        let mut seen = HashSet::new();
+        for (name, id, scheme) in &env.locals {
+            let ty = self.uni.zonk(&scheme.ty);
+            if let Some(shape) = self.ty_to_spec_shape(&ty) {
+                if seen.insert(*id) {
+                    locals.push((*id, name.clone(), shape));
+                }
+            }
+        }
+        // Also include any referenced local IDs from `self.local_tys` (e.g. aliases).
+        for (&lid, ty) in &self.local_tys {
+            if seen.contains(&lid) {
+                continue;
+            }
+            let zty = self.uni.zonk(ty);
+            if let Some(shape) = self.ty_to_spec_shape(&zty) {
+                seen.insert(lid);
+                locals.push((lid, format!("v{}", lid.0), shape));
+            }
+        }
+
+        let (fn_defs, record_defs) = self.collect_bv_defs_and_records(&self.current_module);
+        let hyps: Vec<(usize, &PTerm)> = evidence
+            .items
+            .iter()
+            .enumerate()
+            .map(|(i, (_, p, _, _))| (i, p))
+            .collect();
+        let (ob, used) = match build_prop_bv_obligation(
+            &self.current_module,
+            &locals,
+            &hyps,
+            goal,
+            &fn_defs,
+            &record_defs,
+            self.usize_bits as u16,
+        ) {
+            Ok(pair) => pair,
+            Err(msg) => return Err((false, msg)),
+        };
+
+        let store = match self.prim_proof_cache() {
+            Some(dir) => EvidenceStore::with_disk_dir(dir).with_shared_memory(),
+            None => EvidenceStore::in_memory().with_shared_memory(),
+        };
+        let mut engine = VerifierEngine::default_engine(Policy::jpl_strict()).with_store(store);
+        let report = engine.verify(&ob);
+        match report.status {
+            VerificationStatus::Verified { receipt, .. } if receipt.tier != TrustTier::Assumed => {
+                Ok(Some(used))
+            }
+            VerificationStatus::Disproved { counterexample, .. } => {
+                let inputs = counterexample
+                    .inputs
+                    .iter()
+                    .map(|(k, v)| format!("{k} = {v}"))
+                    .collect::<Vec<_>>()
+                    .join(", ");
+                Err((true, format!("{} [{}]", counterexample.summary, inputs)))
+            }
+            VerificationStatus::RejectedByPolicy { reason, .. } => Err((false, reason)),
+            other => {
+                // Bit-slice fallback for wide bit-vector equalities (e.g. 128-bit AES
+                // linearity / M^4 = I): prove every bit `b in 0..w` independently under
+                // `Policy::jpl_strict()` (`KernelCert`), exploiting `bv_extract` cone-of-influence
+                // push-down while preserving 100% LRAT kernel soundness and exact counterexamples.
+                let (precond_opt, inner) = match ob.graph.op(ob.goal) {
+                    crate::prim_verify::sem::SemOp::Implies(p, c) => (Some(*p), *c),
+                    _ => (None, ob.goal),
+                };
+                if let crate::prim_verify::sem::SemOp::BvEq(lhs, rhs) = ob.graph.op(inner).clone() {
+                    let w = ob.graph.bv_width(lhs);
+                    if w > 1 {
+                        let mut all_ok = true;
+                        for bit in 0..w {
+                            let mut sg = ob.graph.clone();
+                            let mut memo = std::collections::HashMap::new();
+                            let bl = sg.bv_extract_bit_sliced(lhs, bit, &mut memo);
+                            let br = sg.bv_extract_bit_sliced(rhs, bit, &mut memo);
+                            let beq = sg.bv_eq(bl, br);
+                            let sub_goal = match precond_opt {
+                                Some(p) => sg.implies(p, beq),
+                                None => beq,
+                            };
+                            let sub_ob = crate::prim_verify::sem::Obligation::new(
+                                format!("{}::bit{bit}", ob.name),
+                                ob.semantics_id.clone(),
+                                ob.kind.clone(),
+                                ob.params.clone(),
+                                sg,
+                                sub_goal,
+                            );
+                            let sub_rep = engine.verify(&sub_ob);
+                            match sub_rep.status {
+                                VerificationStatus::Verified { receipt, .. }
+                                    if receipt.tier != TrustTier::Assumed => {}
+                                VerificationStatus::Disproved { counterexample, .. } => {
+                                    let inputs = counterexample
+                                        .inputs
+                                        .iter()
+                                        .map(|(k, v)| format!("{k} = {v}"))
+                                        .collect::<Vec<_>>()
+                                        .join(", ");
+                                    return Err((true, format!("{} [{}]", counterexample.summary, inputs)));
+                                }
+                                _ => {
+                                    all_ok = false;
+                                    break;
+                                }
+                            }
+                        }
+                        if all_ok {
+                            return Ok(Some(used));
+                        }
+                    }
+                }
+                Err((false, format!("{other:?}")))
+            }
         }
     }
 

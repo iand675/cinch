@@ -1181,6 +1181,10 @@
       "path": "Crypto/X509.cinch"
     },
     {
+      "name": "Crypto.Tls.Kernel",
+      "path": "Crypto/Tls/Kernel.cinch"
+    },
+    {
       "name": "Crypto.Tls",
       "path": "Crypto/Tls.cinch"
     },
@@ -1988,6 +1992,7 @@
     "Data.MapHash",
     "Data.NetIp",
     "Crypto.X509",
+    "Crypto.Tls.Kernel",
     "Crypto.Tls",
     "Data.Pe",
     "Data.Sql",

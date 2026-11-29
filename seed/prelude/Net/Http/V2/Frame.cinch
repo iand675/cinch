@@ -18,6 +18,7 @@ module Net.Http.V2.Frame where
   import Data.Bool
   import Data.Core
   import Data.Machine
+  import Data.Wide
   import Engine.Types
   import Engine.Mem.DmaPool
   import Prim.Atomic
@@ -63,6 +64,7 @@ module Net.Http.V2.Frame where
 
   -- Preface, header codec, zero-copy headroom framing, and validation
   export h2-preface-write-dma, h2-preface-match-dma
+  export h2-frame-header-pack-u128, h2-frame-header-unpack-u128
   export h2-frame-read-header-dma, h2-frame-write-header-dma
   export h2-frame-write-headroom, h2-frame-write-headroom-raw
   export h2-frame-validate-header, h2-frame-strip-padding-dma
@@ -553,6 +555,75 @@ module Net.Http.V2.Frame where
   -- 5. 9-Byte Frame Header Codec & Zero-Copy Headroom Framing (`#[no-alloc]`)
   -- =========================================================================
 
+  -- | Pack an `H2FrameHeader` into the low 72 bits of a little-endian `U128`
+  -- matching the exact 9-byte RFC 9113 §4.1 big-endian wire representation
+  -- (24-bit length, 8-bit type, 8-bit flags, 31-bit stream ID with R=0).
+  #[inline(always)]
+  #[no-alloc]
+  h2-frame-header-pack-u128 :: H2FrameHeader -> U128
+  h2-frame-header-pack-u128 hdr =
+    let len = bit-and-u32 hdr.fh-length h2-max-allowed-frame-size in
+    let sid = bit-and-u32 hdr.fh-stream-id h2-stream-id-mask in
+    let b0 = u8-to-u64 (wrapping-u32-to-u8 (wrapping-shr-u32 len 16)) in
+    let b1 = u8-to-u64 (wrapping-u32-to-u8 (wrapping-shr-u32 len 8)) in
+    let b2 = u8-to-u64 (wrapping-u32-to-u8 len) in
+    let b3 = u8-to-u64 hdr.fh-type in
+    let b4 = u8-to-u64 hdr.fh-flags in
+    let b5 = u8-to-u64 (wrapping-u32-to-u8 (wrapping-shr-u32 sid 24)) in
+    let b6 = u8-to-u64 (wrapping-u32-to-u8 (wrapping-shr-u32 sid 16)) in
+    let b7 = u8-to-u64 (wrapping-u32-to-u8 (wrapping-shr-u32 sid 8)) in
+    let b8 = u8-to-u64 (wrapping-u32-to-u8 sid) in
+    let lo03 = bit-or-u64 (bit-or-u64 b0 (wrapping-shl-u64 b1 8)) (bit-or-u64 (wrapping-shl-u64 b2 16) (wrapping-shl-u64 b3 24)) in
+    let lo47 = bit-or-u64 (bit-or-u64 (wrapping-shl-u64 b4 32) (wrapping-shl-u64 b5 40)) (bit-or-u64 (wrapping-shl-u64 b6 48) (wrapping-shl-u64 b7 56)) in
+    bit-or-u128 (u64-to-u128 (bit-or-u64 lo03 lo47)) (wrapping-shl-u128 (u64-to-u128 b8) 64)
+
+  -- | Unpack the low 72 bits of a little-endian `U128` holding a 9-byte
+  -- RFC 9113 §4.1 wire frame header into `H2FrameHeader` (clearing reserved bit R).
+  #[inline(always)]
+  #[no-alloc]
+  h2-frame-header-unpack-u128 :: U128 -> H2FrameHeader
+  h2-frame-header-unpack-u128 w =
+    let lo = wrapping-u128-to-u64 w in
+    let hi = wrapping-u128-to-u64 (wrapping-shr-u128 w 64) in
+    let b0 = u8-to-u32 (wrapping-u64-to-u8 lo) in
+    let b1 = u8-to-u32 (wrapping-u64-to-u8 (wrapping-shr-u64 lo 8)) in
+    let b2 = u8-to-u32 (wrapping-u64-to-u8 (wrapping-shr-u64 lo 16)) in
+    let ftype = wrapping-u64-to-u8 (wrapping-shr-u64 lo 24) in
+    let flags = wrapping-u64-to-u8 (wrapping-shr-u64 lo 32) in
+    let b5 = u8-to-u32 (wrapping-u64-to-u8 (wrapping-shr-u64 lo 40)) in
+    let b6 = u8-to-u32 (wrapping-u64-to-u8 (wrapping-shr-u64 lo 48)) in
+    let b7 = u8-to-u32 (wrapping-u64-to-u8 (wrapping-shr-u64 lo 56)) in
+    let b8 = u8-to-u32 (wrapping-u64-to-u8 hi) in
+    let len = bit-or-u32 (bit-or-u32 (wrapping-shl-u32 b0 16) (wrapping-shl-u32 b1 8)) b2 in
+    let raw-sid = bit-or-u32 (bit-or-u32 (wrapping-shl-u32 b5 24) (wrapping-shl-u32 b6 16)) (bit-or-u32 (wrapping-shl-u32 b7 8) b8) in
+    H2FrameHeader len ftype flags 0 (bit-and-u32 raw-sid h2-stream-id-mask)
+
+  -- Universally proved via `by bv_decide` (LRAT KernelCert) across all 2^80
+  -- `(len, ftype, flags, sid)` combinations: encoding and decoding a 9-byte
+  -- RFC 9113 HTTP/2 frame header is an exact roundtrip with reserved bit R cleared.
+  proof h2-frame-header-codec-roundtrip ::
+    (len :: U32) -> (ftype :: U8) -> (flags :: U8) -> (sid :: U32) ->
+    Eq
+      (h2-frame-header-eq
+        (h2-frame-header-unpack-u128 (h2-frame-header-pack-u128 (h2-frame-header-make len ftype flags sid)))
+        (h2-frame-header-make len ftype flags sid))
+      True
+  -- | Proof witness that the 9-byte HTTP/2 frame header codec is an exact roundtrip.
+  h2-frame-header-codec-roundtrip len ftype flags sid = by bv_decide
+
+  #[inline(always)]
+  #[no-alloc]
+  h2-hdr-stream-id :: H2FrameHeader -> U32
+  h2-hdr-stream-id hdr = hdr.fh-stream-id
+
+  -- Universally proved via `by bv_decide`: packing any `H2FrameHeader` clears
+  -- the RFC 9113 §4.1 reserved R-bit (bit 31 of `stream_id`).
+  proof h2-frame-header-pack-clears-rbit ::
+    (hdr :: H2FrameHeader) ->
+    Eq (bit-and-u32 (h2-hdr-stream-id (h2-frame-header-unpack-u128 (h2-frame-header-pack-u128 hdr))) 2147483648) 0
+  -- | Proof witness that `h2-frame-header-pack-u128` clears the reserved stream-ID R-bit.
+  h2-frame-header-pack-clears-rbit hdr = by bv_decide
+
   -- | Decode a 9-byte RFC 9113 frame header at `src + off`.
   -- Masks the reserved high bit (R) of `stream_id` to `0` per RFC 9113 §4.1.
   -- Caller must ensure at least 9 bytes are readable at `src + off`.
@@ -561,11 +632,9 @@ module Net.Http.V2.Frame where
   h2-frame-read-header-dma :: I64 -> U32 ->{MVar} H2FrameHeader
   h2-frame-read-header-dma src off =
     let p = wrapping-add-i64 src (u32-to-i64 off) in
-    let len = h2-read-be24 p in
-    let ftype = raw-load-u8 (wrapping-add-i64 p 3) in
-    let flags = raw-load-u8 (wrapping-add-i64 p 4) in
-    let sid = bit-and-u32 (h2-read-be32 (wrapping-add-i64 p 5)) h2-stream-id-mask in
-    H2FrameHeader len ftype flags 0 sid
+    let lo = u64-to-u128 (raw-load-u64 p) in
+    let b8 = u64-to-u128 (u8-to-u64 (raw-load-u8 (wrapping-add-i64 p 8))) in
+    h2-frame-header-unpack-u128 (bit-or-u128 lo (wrapping-shl-u128 b8 64))
 
   -- | Encode a 9-byte RFC 9113 frame header into `[dst + pos, dst + cap)`,
   -- clearing the reserved bit (R=0) and masking length to 24 bits.
@@ -578,10 +647,9 @@ module Net.Http.V2.Frame where
     else if lt-u32 (saturating-sub-u32 cap pos) h2-frame-header-len then 0
     else
       let p = wrapping-add-i64 dst (u32-to-i64 pos) in
-      let _ = h2-write-be24 p (bit-and-u32 hdr.fh-length h2-max-allowed-frame-size) in
-      let _ = raw-store-u8 (wrapping-add-i64 p 3) hdr.fh-type in
-      let _ = raw-store-u8 (wrapping-add-i64 p 4) hdr.fh-flags in
-      let _ = h2-write-be32 (wrapping-add-i64 p 5) (bit-and-u32 hdr.fh-stream-id h2-stream-id-mask) in
+      let w = h2-frame-header-pack-u128 hdr in
+      let _ = raw-store-u64 p (wrapping-u128-to-u64 w) in
+      let _ = raw-store-u8 (wrapping-add-i64 p 8) (wrapping-u64-to-u8 (wrapping-u128-to-u64 (wrapping-shr-u128 w 64))) in
       wrapping-add-u32 pos h2-frame-header-len
 
   -- | Zero-copy 9-byte headroom DMA framing directly ahead of payload in a
@@ -594,10 +662,9 @@ module Net.Http.V2.Frame where
     else if gt-u32 payload-len h2-max-allowed-frame-size then b-false
     else
       let hdr-addr = wrapping-sub-i64 payload-addr 9 in
-      let _ = h2-write-be24 hdr-addr payload-len in
-      let _ = raw-store-u8 (wrapping-add-i64 hdr-addr 3) ftype in
-      let _ = raw-store-u8 (wrapping-add-i64 hdr-addr 4) flags in
-      let _ = h2-write-be32 (wrapping-add-i64 hdr-addr 5) (bit-and-u32 sid h2-stream-id-mask) in
+      let w = h2-frame-header-pack-u128 (H2FrameHeader payload-len ftype flags 0 sid) in
+      let _ = raw-store-u64 hdr-addr (wrapping-u128-to-u64 w) in
+      let _ = raw-store-u8 (wrapping-add-i64 hdr-addr 8) (wrapping-u64-to-u8 (wrapping-u128-to-u64 (wrapping-shr-u128 w 64))) in
       b-true
 
   -- | Zero-copy 9-byte headroom DMA framing on a `DmaSlice` (from

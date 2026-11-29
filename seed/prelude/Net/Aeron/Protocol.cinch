@@ -454,6 +454,14 @@ module Net.Aeron.Protocol where
     let u = bit-or-u64 (u32-to-u64 sm.sm-receiver-id-lo) (wrapping-shl-u64 (u32-to-u64 sm.sm-receiver-id-hi) 32) in
     wrapping-u64-to-i64 u
 
+  -- Universally proved via `by bv_decide` (LRAT KernelCert): constructing an
+  -- `AeronStatusHeader` and decoding its 64-bit `receiver-id` preserves all 2^64 IDs.
+  proof aeron-sm-receiver-id-roundtrip ::
+    (sid :: I32) -> (stid :: I32) -> (tid :: I32) -> (toff :: U32) -> (win :: U32) -> (rid :: I64) ->
+    Eq (aeron-sm-receiver-id (aeron-sm-header-make sid stid tid toff win rid)) rid
+  -- | Proof witness that `aeron-sm-receiver-id` inverts `aeron-sm-header-make` over all 2^64 IDs.
+  aeron-sm-receiver-id-roundtrip sid stid tid toff win rid = by bv_decide
+
   -- | Construct a 28-byte `NAK` header requesting retransmission of `[term-off .. term-off + len)`.
   #[inline(always)]
   #[no-alloc]
@@ -478,6 +486,15 @@ module Net.Aeron.Protocol where
   aeron-align32 :: U32 -> U32
   aeron-align32 n =
     bit-and-u32 (wrapping-add-u32 n 31) (bit-not-u32 31)
+
+  -- Universally proved via `by bv_decide`: `aeron-align32` clears the low 5 alignment bits
+  -- and is idempotent across all 2^32 unsigned byte lengths.
+  proof aeron-align32-idempotent-and-aligned ::
+    (n :: U32) ->
+    Eq (bit-and-u32 (aeron-align32 n) 31) 0
+    && Eq (aeron-align32 (aeron-align32 n)) (aeron-align32 n)
+  -- | Proof witness that `aeron-align32` aligns to 32 bytes and is idempotent over all U32 inputs.
+  aeron-align32-idempotent-and-aligned n = by bv_decide
 
   -- | Round a signed 32-bit frame length up to a 32-byte Aeron frame boundary (`<= 0 -> 0`).
   #[inline(always)]

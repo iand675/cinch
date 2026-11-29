@@ -391,6 +391,14 @@ impl SemGraph {
         if a == b {
             return self.bool_const(true);
         }
+        match (self.op(a), self.op(b)) {
+            (SemOp::BoolConst(x), SemOp::BoolConst(y)) => return self.bool_const(x == y),
+            (SemOp::BoolConst(true), _) => return b,
+            (_, SemOp::BoolConst(true)) => return a,
+            (SemOp::BoolConst(false), _) => return self.not(b),
+            (_, SemOp::BoolConst(false)) => return self.not(a),
+            _ => {}
+        }
         self.push(SemOp::Iff(a, b), SemTy::Bool)
     }
 
@@ -418,13 +426,35 @@ impl SemGraph {
         self.push(SemOp::Ite(c, t, e), ty)
     }
 
+    fn sign_extend_bits(bits: u128, width: u16) -> i128 {
+        let masked = bits & Self::mask(width);
+        if width == 0 {
+            0
+        } else if width >= 128 {
+            masked as i128
+        } else {
+            let sign_bit = 1u128 << (width - 1);
+            if (masked & sign_bit) != 0 {
+                (masked | !Self::mask(width)) as i128
+            } else {
+                masked as i128
+            }
+        }
+    }
+
     pub fn bv_not(&mut self, a: NodeId) -> NodeId {
         let w = self.bv_width(a);
+        if let SemOp::BvConst { bits, .. } = self.op(a) {
+            return self.bv_const(w, !*bits);
+        }
         self.push(SemOp::BvNot(a), SemTy::Bv(w))
     }
 
     pub fn bv_neg(&mut self, a: NodeId) -> NodeId {
         let w = self.bv_width(a);
+        if let SemOp::BvConst { bits, .. } = self.op(a) {
+            return self.bv_const(w, (*bits).wrapping_neg());
+        }
         self.push(SemOp::BvNeg(a), SemTy::Bv(w))
     }
 
@@ -435,11 +465,92 @@ impl SemGraph {
             return x;
         }
         let out_w = hi - lo + 1;
+        match self.op(x).clone() {
+            SemOp::BvConst { bits, .. } => {
+                let shifted = bits >> (lo as u32);
+                return self.bv_const(out_w, shifted);
+            }
+            SemOp::BvExtract { x: inner, lo: inner_lo, .. } => {
+                return self.bv_extract(inner, inner_lo + hi, inner_lo + lo);
+            }
+            SemOp::BvConcat(c_hi, c_lo) => {
+                let lo_w = self.bv_width(c_lo);
+                if hi < lo_w {
+                    return self.bv_extract(c_lo, hi, lo);
+                }
+                if lo >= lo_w {
+                    return self.bv_extract(c_hi, hi - lo_w, lo - lo_w);
+                }
+                let p_hi = self.bv_extract(c_hi, hi - lo_w, 0);
+                let p_lo = self.bv_extract(c_lo, lo_w - 1, lo);
+                return self.bv_concat(p_hi, p_lo);
+            }
+            _ => {}
+        }
         self.push(SemOp::BvExtract { x, hi, lo }, SemTy::Bv(out_w))
     }
 
+    /// Memoized O(N) cone-of-influence single-bit extraction pushing through
+    /// bitwise and concat/extract/ite operations without DAG blowup.
+    pub fn bv_extract_bit_sliced(
+        &mut self,
+        x: NodeId,
+        bit: u16,
+        memo: &mut std::collections::HashMap<(NodeId, u16), NodeId>,
+    ) -> NodeId {
+        if let Some(&cached) = memo.get(&(x, bit)) {
+            return cached;
+        }
+        let w = self.bv_width(x);
+        debug_assert!(bit < w);
+        let res = match self.op(x).clone() {
+            SemOp::BvConst { bits, .. } => self.bv_const(1, (bits >> (bit as u32)) & 1),
+            SemOp::BvExtract { x: inner, lo, .. } => self.bv_extract_bit_sliced(inner, lo + bit, memo),
+            SemOp::BvConcat(c_hi, c_lo) => {
+                let lo_w = self.bv_width(c_lo);
+                if bit < lo_w {
+                    self.bv_extract_bit_sliced(c_lo, bit, memo)
+                } else {
+                    self.bv_extract_bit_sliced(c_hi, bit - lo_w, memo)
+                }
+            }
+            SemOp::BvNot(a) => {
+                let ea = self.bv_extract_bit_sliced(a, bit, memo);
+                self.bv_not(ea)
+            }
+            SemOp::BvAnd(a, b) => {
+                let ea = self.bv_extract_bit_sliced(a, bit, memo);
+                let eb = self.bv_extract_bit_sliced(b, bit, memo);
+                self.bv_and(ea, eb)
+            }
+            SemOp::BvOr(a, b) => {
+                let ea = self.bv_extract_bit_sliced(a, bit, memo);
+                let eb = self.bv_extract_bit_sliced(b, bit, memo);
+                self.bv_or(ea, eb)
+            }
+            SemOp::BvXor(a, b) => {
+                let ea = self.bv_extract_bit_sliced(a, bit, memo);
+                let eb = self.bv_extract_bit_sliced(b, bit, memo);
+                self.bv_xor(ea, eb)
+            }
+            SemOp::Ite(c, t, e) => {
+                let et = self.bv_extract_bit_sliced(t, bit, memo);
+                let ee = self.bv_extract_bit_sliced(e, bit, memo);
+                self.ite(c, et, ee)
+            }
+            _ => self.bv_extract(x, bit, bit),
+        };
+        memo.insert((x, bit), res);
+        res
+    }
+
     pub fn bv_concat(&mut self, hi: NodeId, lo: NodeId) -> NodeId {
-        let w = self.bv_width(hi) + self.bv_width(lo);
+        let lo_w = self.bv_width(lo);
+        let w = self.bv_width(hi) + lo_w;
+        if let (SemOp::BvConst { bits: hb, .. }, SemOp::BvConst { bits: lb, .. }) = (self.op(hi), self.op(lo)) {
+            let combined = ((*hb) << (lo_w as u32)) | (*lb & Self::mask(lo_w));
+            return self.bv_const(w, combined);
+        }
         self.push(SemOp::BvConcat(hi, lo), SemTy::Bv(w))
     }
 
@@ -449,6 +560,9 @@ impl SemGraph {
             return x;
         }
         debug_assert!(to > from);
+        if let SemOp::BvConst { bits, .. } = self.op(x) {
+            return self.bv_const(to, *bits);
+        }
         self.push(SemOp::BvZExt { x, to }, SemTy::Bv(to))
     }
 
@@ -458,6 +572,10 @@ impl SemGraph {
             return x;
         }
         debug_assert!(to > from);
+        if let SemOp::BvConst { bits, .. } = self.op(x) {
+            let s = Self::sign_extend_bits(*bits, from) as u128;
+            return self.bv_const(to, s);
+        }
         self.push(SemOp::BvSExt { x, to }, SemTy::Bv(to))
     }
 
@@ -497,16 +615,49 @@ impl SemGraph {
 
     pub fn bv_add(&mut self, a: NodeId, b: NodeId) -> NodeId {
         let w = self.bv_width(a);
+        if a == b {
+            let one = self.bv_const(w, 1);
+            return self.bv_shl(a, one);
+        }
+        match (self.op(a), self.op(b)) {
+            (SemOp::BvConst { bits: x, .. }, SemOp::BvConst { bits: y, .. }) => {
+                return self.bv_const(w, x.wrapping_add(*y));
+            }
+            (SemOp::BvConst { bits: 0, .. }, _) => return b,
+            (_, SemOp::BvConst { bits: 0, .. }) => return a,
+            _ => {}
+        }
         self.push(SemOp::BvAdd(a, b), SemTy::Bv(w))
     }
 
     pub fn bv_sub(&mut self, a: NodeId, b: NodeId) -> NodeId {
         let w = self.bv_width(a);
+        if a == b {
+            return self.bv_const(w, 0);
+        }
+        match (self.op(a), self.op(b)) {
+            (SemOp::BvConst { bits: x, .. }, SemOp::BvConst { bits: y, .. }) => {
+                return self.bv_const(w, x.wrapping_sub(*y));
+            }
+            (_, SemOp::BvConst { bits: 0, .. }) => return a,
+            _ => {}
+        }
         self.push(SemOp::BvSub(a, b), SemTy::Bv(w))
     }
 
     pub fn bv_mul(&mut self, a: NodeId, b: NodeId) -> NodeId {
         let w = self.bv_width(a);
+        match (self.op(a), self.op(b)) {
+            (SemOp::BvConst { bits: x, .. }, SemOp::BvConst { bits: y, .. }) => {
+                return self.bv_const(w, x.wrapping_mul(*y));
+            }
+            (SemOp::BvConst { bits: 0, .. }, _) | (_, SemOp::BvConst { bits: 0, .. }) => {
+                return self.bv_const(w, 0);
+            }
+            (SemOp::BvConst { bits: 1, .. }, _) => return b,
+            (_, SemOp::BvConst { bits: 1, .. }) => return a,
+            _ => {}
+        }
         self.push(SemOp::BvMul(a, b), SemTy::Bv(w))
     }
 
@@ -532,41 +683,142 @@ impl SemGraph {
 
     pub fn bv_and(&mut self, a: NodeId, b: NodeId) -> NodeId {
         let w = self.bv_width(a);
+        if a == b {
+            return a;
+        }
+        let m = Self::mask(w);
+        match (self.op(a), self.op(b)) {
+            (SemOp::BvConst { bits: x, .. }, SemOp::BvConst { bits: y, .. }) => {
+                return self.bv_const(w, *x & *y);
+            }
+            (SemOp::BvConst { bits: 0, .. }, _) | (_, SemOp::BvConst { bits: 0, .. }) => {
+                return self.bv_const(w, 0);
+            }
+            (SemOp::BvConst { bits, .. }, _) if *bits == m => return b,
+            (_, SemOp::BvConst { bits, .. }) if *bits == m => return a,
+            _ => {}
+        }
         self.push(SemOp::BvAnd(a, b), SemTy::Bv(w))
     }
 
     pub fn bv_or(&mut self, a: NodeId, b: NodeId) -> NodeId {
         let w = self.bv_width(a);
+        if a == b {
+            return a;
+        }
+        let m = Self::mask(w);
+        match (self.op(a), self.op(b)) {
+            (SemOp::BvConst { bits: x, .. }, SemOp::BvConst { bits: y, .. }) => {
+                return self.bv_const(w, *x | *y);
+            }
+            (SemOp::BvConst { bits: 0, .. }, _) => return b,
+            (_, SemOp::BvConst { bits: 0, .. }) => return a,
+            (SemOp::BvConst { bits, .. }, _) if *bits == m => return a,
+            (_, SemOp::BvConst { bits, .. }) if *bits == m => return b,
+            _ => {}
+        }
         self.push(SemOp::BvOr(a, b), SemTy::Bv(w))
     }
 
     pub fn bv_xor(&mut self, a: NodeId, b: NodeId) -> NodeId {
         let w = self.bv_width(a);
+        if a == b {
+            return self.bv_const(w, 0);
+        }
+        match (self.op(a), self.op(b)) {
+            (SemOp::BvConst { bits: x, .. }, SemOp::BvConst { bits: y, .. }) => {
+                return self.bv_const(w, *x ^ *y);
+            }
+            (SemOp::BvConst { bits: 0, .. }, _) => return b,
+            (_, SemOp::BvConst { bits: 0, .. }) => return a,
+            _ => {}
+        }
         self.push(SemOp::BvXor(a, b), SemTy::Bv(w))
     }
 
     pub fn bv_shl(&mut self, a: NodeId, b: NodeId) -> NodeId {
         let w = self.bv_width(a);
+        if let SemOp::BvConst { bits: y, .. } = self.op(b) {
+            let k = *y;
+            if let SemOp::BvConst { bits: x, .. } = self.op(a) {
+                let res = if k >= (w as u128) { 0 } else { (*x).wrapping_shl(k as u32) };
+                return self.bv_const(w, res);
+            }
+            if k == 0 {
+                return a;
+            }
+            if k >= (w as u128) {
+                return self.bv_const(w, 0);
+            }
+            let ku = k as u16;
+            let hi = self.bv_extract(a, w - ku - 1, 0);
+            let lo = self.bv_const(ku, 0);
+            return self.bv_concat(hi, lo);
+        }
         self.push(SemOp::BvShl(a, b), SemTy::Bv(w))
     }
 
     pub fn bv_lshr(&mut self, a: NodeId, b: NodeId) -> NodeId {
         let w = self.bv_width(a);
+        if let SemOp::BvConst { bits: y, .. } = self.op(b) {
+            let k = *y;
+            if let SemOp::BvConst { bits: x, .. } = self.op(a) {
+                let res = if k >= (w as u128) { 0 } else { (*x) >> (k as u32) };
+                return self.bv_const(w, res);
+            }
+            if k == 0 {
+                return a;
+            }
+            if k >= (w as u128) {
+                return self.bv_const(w, 0);
+            }
+            let ku = k as u16;
+            let hi = self.bv_const(ku, 0);
+            let lo = self.bv_extract(a, w - 1, ku);
+            return self.bv_concat(hi, lo);
+        }
         self.push(SemOp::BvLShr(a, b), SemTy::Bv(w))
     }
 
     pub fn bv_ashr(&mut self, a: NodeId, b: NodeId) -> NodeId {
         let w = self.bv_width(a);
+        if let (SemOp::BvConst { bits: x, .. }, SemOp::BvConst { bits: y, .. }) = (self.op(a), self.op(b)) {
+            let sx = Self::sign_extend_bits(*x, w);
+            let res = if *y >= (w as u128) {
+                if sx < 0 { !0u128 } else { 0u128 }
+            } else {
+                (sx >> (*y as u32)) as u128
+            };
+            return self.bv_const(w, res);
+        }
         self.push(SemOp::BvAShr(a, b), SemTy::Bv(w))
     }
 
     pub fn bv_fshl(&mut self, a: NodeId, b: NodeId, s: NodeId) -> NodeId {
         let w = self.bv_width(a);
+        if let SemOp::BvConst { bits: y, .. } = self.op(s) {
+            let k = (*y % (w as u128)) as u16;
+            if k == 0 {
+                return a;
+            }
+            let hi = self.bv_extract(a, w - k - 1, 0);
+            let lo = self.bv_extract(b, w - 1, w - k);
+            return self.bv_concat(hi, lo);
+        }
         self.push(SemOp::BvFshl(a, b, s), SemTy::Bv(w))
     }
 
     pub fn bv_fshr(&mut self, a: NodeId, b: NodeId, s: NodeId) -> NodeId {
         let w = self.bv_width(a);
+        if let SemOp::BvConst { bits: y, .. } = self.op(s) {
+            let k = (*y % (w as u128)) as u16;
+            if k == 0 {
+                return b;
+            }
+            let hi = self.bv_extract(a, k - 1, 0);
+            let lo = self.bv_extract(b, w - 1, k);
+            return self.bv_concat(hi, lo);
+        }
         self.push(SemOp::BvFshr(a, b, s), SemTy::Bv(w))
     }
 
@@ -574,22 +826,54 @@ impl SemGraph {
         if a == b {
             return self.bool_const(true);
         }
+        if let (SemOp::BvConst { bits: x, .. }, SemOp::BvConst { bits: y, .. }) = (self.op(a), self.op(b)) {
+            return self.bool_const(*x == *y);
+        }
         self.push(SemOp::BvEq(a, b), SemTy::Bool)
     }
 
     pub fn bv_ult(&mut self, a: NodeId, b: NodeId) -> NodeId {
+        if a == b {
+            return self.bool_const(false);
+        }
+        let w = self.bv_width(a);
+        if let SemOp::BvConst { bits: x, .. } = self.op(a) {
+            let xv = *x;
+            if let SemOp::BvConst { bits: y, .. } = self.op(b) {
+                return self.bool_const(xv < *y);
+            }
+            if xv == Self::mask(w) {
+                return self.bool_const(false);
+            }
+            if w > 1 && xv == Self::mask(w - 1) {
+                let msb = self.bv_extract(b, w - 1, w - 1);
+                let one = self.bv_const(1, 1);
+                return self.bv_eq(msb, one);
+            }
+        }
         self.push(SemOp::BvULt(a, b), SemTy::Bool)
     }
 
     pub fn bv_ule(&mut self, a: NodeId, b: NodeId) -> NodeId {
+        if let (SemOp::BvConst { bits: x, .. }, SemOp::BvConst { bits: y, .. }) = (self.op(a), self.op(b)) {
+            return self.bool_const(*x <= *y);
+        }
         self.push(SemOp::BvULe(a, b), SemTy::Bool)
     }
 
     pub fn bv_slt(&mut self, a: NodeId, b: NodeId) -> NodeId {
+        let w = self.bv_width(a);
+        if let (SemOp::BvConst { bits: x, .. }, SemOp::BvConst { bits: y, .. }) = (self.op(a), self.op(b)) {
+            return self.bool_const(Self::sign_extend_bits(*x, w) < Self::sign_extend_bits(*y, w));
+        }
         self.push(SemOp::BvSLt(a, b), SemTy::Bool)
     }
 
     pub fn bv_sle(&mut self, a: NodeId, b: NodeId) -> NodeId {
+        let w = self.bv_width(a);
+        if let (SemOp::BvConst { bits: x, .. }, SemOp::BvConst { bits: y, .. }) = (self.op(a), self.op(b)) {
+            return self.bool_const(Self::sign_extend_bits(*x, w) <= Self::sign_extend_bits(*y, w));
+        }
         self.push(SemOp::BvSLe(a, b), SemTy::Bool)
     }
 

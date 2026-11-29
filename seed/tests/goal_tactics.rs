@@ -457,3 +457,214 @@ fn by_tactic_syntax_and_pluggable_macro_tactics() {
   bad = by decide
 "#, "needs an expected proposition");
 }
+
+#[test]
+fn bv_decide_proves_and_refutes_functions_records_and_bounded_loops() {
+    // Runs on both the Rust seed and Stage 3 self-hosted compiler:
+    // 1. Pure scalar function unfolding (`by bv_decide` proves over all 2^32 inputs via LRAT KernelCert).
+    // 2. POD record construction & field-projection roundtrip (`by bv_decide` over all 2^64+ inputs).
+    // 3. Bounded fixed-iteration recursive loop unrolling (`by bv_decide` folds constant loop guards).
+    // 4. Hypothesis-guarded state-transition invariant (`(h :: ...) -> ... = by bv_decide`).
+    // 5. Negative tamper tests: mutating any function body or guard is disproved with a counterexample.
+    checks(r#"
+  import Data.Machine
+
+  align32 :: U32 -> U32
+  align32 n = bit-and-u32 (wrapping-add-u32 n 31) 4294967264
+
+  proof align32-idempotent-bv :: (x :: U32) -> Eq (align32 (align32 x)) (align32 x)
+  proof align32-idempotent-bv x = by bv_decide
+
+  proof align32-low-bits-bv :: (x :: U32) -> Eq (bit-and-u32 (align32 x) 31) 0
+  proof align32-low-bits-bv x = by bv_decide
+
+  #[repr(C, value)]
+  record SplitU64 where
+    split-lo :: U32
+    split-hi :: U32
+
+  split-u64 :: U64 -> SplitU64
+  split-u64 x = SplitU64 (wrapping-u64-to-u32 x) (wrapping-u64-to-u32 (wrapping-shr-u64 x 32))
+
+  join-u64 :: SplitU64 -> U64
+  join-u64 s = bit-or-u64 (u32-to-u64 s.split-lo) (wrapping-shl-u64 (u32-to-u64 s.split-hi) 32)
+
+  proof split-join-roundtrip :: (x :: U64) -> Eq (join-u64 (split-u64 x)) x
+  proof split-join-roundtrip x = by bv_decide
+
+  xor-rounds :: U32 -> U32 -> U32 -> U32
+  xor-rounds rem k acc =
+    if eq-u32 rem 0 then acc
+    else xor-rounds (wrapping-sub-u32 rem 1) k (bit-xor-u32 acc k)
+
+  proof xor-four-rounds-cancel :: (k :: U32) -> (x :: U32) -> Eq (xor-rounds 4 k x) x
+  proof xor-four-rounds-cancel k x = by bv_decide
+
+  step-seq :: U8 -> U64 -> U64
+  step-seq phase seq =
+    if eq-u8 phase 2 then
+      if lt-u64 seq 18446744073709551615 then wrapping-add-u64 seq 1 else seq
+    else seq
+
+  proof step-seq-monotone ::
+    (phase :: U8) -> (seq :: U64) ->
+    (h1 :: Eq phase 2) ->
+    (h2 :: Eq (lt-u64 seq 18446744073709551615) True) ->
+    Eq (gt-u64 (step-seq phase seq) seq) True
+  proof step-seq-monotone phase seq h1 h2 = by bv_decide
+
+  proof step-seq-no-wrap-at-max ::
+    (phase :: U8) ->
+    Eq (step-seq phase 18446744073709551615) 18446744073709551615
+  proof step-seq-no-wrap-at-max phase = by bv_decide
+"#);
+
+    // Negative 1: mutated alignment mask must be disproved by `bv_decide`.
+    refuses(r#"
+  import Data.Machine
+
+  broken-align32 :: U32 -> U32
+  broken-align32 n = bit-and-u32 (wrapping-add-u32 n 31) 4294967265
+
+  proof broken-low-bits :: (x :: U32) -> Eq (bit-and-u32 (broken-align32 x) 31) 0
+  proof broken-low-bits x = by bv_decide
+"#, "disproved");
+
+    // Negative 2: mutated record roundtrip (wrong shift 31 instead of 32) must be disproved.
+    refuses(r#"
+  import Data.Machine
+
+  #[repr(C, value)]
+  record SplitU64 where
+    split-lo :: U32
+    split-hi :: U32
+
+  split-u64 :: U64 -> SplitU64
+  split-u64 x = SplitU64 (wrapping-u64-to-u32 x) (wrapping-u64-to-u32 (wrapping-shr-u64 x 31))
+
+  join-u64 :: SplitU64 -> U64
+  join-u64 s = bit-or-u64 (u32-to-u64 s.split-lo) (wrapping-shl-u64 (u32-to-u64 s.split-hi) 32)
+
+  proof broken-split-join :: (x :: U64) -> Eq (join-u64 (split-u64 x)) x
+  proof broken-split-join x = by bv_decide
+"#, "disproved");
+
+    // Negative 3: odd number of XOR rounds does NOT cancel (`k = 1` counterexample).
+    refuses(r#"
+  import Data.Machine
+
+  xor-rounds :: U32 -> U32 -> U32 -> U32
+  xor-rounds rem k acc =
+    if eq-u32 rem 0 then acc
+    else xor-rounds (wrapping-sub-u32 rem 1) k (bit-xor-u32 acc k)
+
+  proof broken-xor-three-rounds :: (k :: U32) -> (x :: U32) -> Eq (xor-rounds 3 k x) x
+  proof broken-xor-three-rounds k x = by bv_decide
+"#, "disproved");
+}
+
+#[test]
+fn pattern_guards_carry_proofs_like_if_statements() {
+    // Positive: every guard form (`case` and multi-equation, positive branch
+    // and negated fallthrough, compound `&&`/`||`, variable/scrutinee/renamed/
+    // swapped binders, constructor/tuple patterns, chained guards, and
+    // dependent `nat-rem`) carries flow-sensitive proofs just like `if`.
+    checks(r#"
+  import Data.Bool
+  import Data.Machine
+  import Data.Nat (nat-rem)
+  import Data.Option (Option, None, Some)
+
+  case-con-guard :: Nat -> Option Nat -> Nat
+  case-con-guard a opt = case opt of
+    Some n | n > 0 -> a / n
+    _ -> 0
+
+  case-and-natrem :: Nat -> Nat -> Option (U64, U64) -> Nat
+  case-and-natrem raw-k w opt = case opt of
+    Some (lo, hi) | eq-u64 hi 0 && lt-u64 lo 256 && w > 0 -> nat-rem raw-k w
+    _ -> 0
+
+  case-wild-fallthrough :: Nat -> Nat -> Nat
+  case-wild-fallthrough a w = case w of
+    _ | w == 0 -> 0
+    _ -> a / w
+
+  case-var-same-fallthrough :: Nat -> Nat -> Nat
+  case-var-same-fallthrough a w = case w of
+    x | x == 0 -> 0
+    x -> a / x
+
+  case-var-scrut-fallthrough :: Nat -> Nat -> Nat
+  case-var-scrut-fallthrough a w = case w of
+    x | x == 0 -> 0
+    _ -> a / w
+
+  case-or-fallthrough :: Bool -> Nat -> Nat -> Nat
+  case-or-fallthrough flag a w = case w of
+    _ | flag || w == 0 -> 0
+    _ -> a / w
+
+  case-con-fallthrough :: Nat -> Option Nat -> Nat
+  case-con-fallthrough a opt = case opt of
+    Some x | x == 0 -> 0
+    Some x -> a / x
+    None -> 0
+
+  case-con-tuple-fallthrough :: Option (Nat, Nat) -> Nat
+  case-con-tuple-fallthrough opt = case opt of
+    Some (a, b) | a >= b -> a - b
+    Some (a, b) -> b - a
+    None -> 0
+
+  case-chained-guards :: Nat -> Nat
+  case-chained-guards n = case n of
+    x | x == 0 -> 0
+    x | x < 10 -> 10 - x
+    x -> x - 10
+
+  eq-same-fallthrough :: Nat -> Nat -> Nat
+  eq-same-fallthrough a b | b == 0 = 0
+  eq-same-fallthrough a b = a / b
+
+  eq-renamed-fallthrough :: Nat -> Nat -> Nat
+  eq-renamed-fallthrough a x | x == 0 = 0
+  eq-renamed-fallthrough a y = a / y
+
+  eq-swapped-fallthrough :: Nat -> Nat -> Nat
+  eq-swapped-fallthrough x y | x >= y = x - y
+  eq-swapped-fallthrough y x = x - y
+
+  eq-con-fallthrough :: Nat -> Option Nat -> Nat
+  eq-con-fallthrough a (Some x) | x == 0 = 0
+  eq-con-fallthrough a (Some x) = a / x
+  eq-con-fallthrough a None = 0
+
+  eq-nat-sub :: Nat -> Nat -> Nat
+  eq-nat-sub x y | x >= y = x - y
+  eq-nat-sub x y = y - x
+"#);
+
+    // Negative 1: insufficient guard (`w >= 0` does not prove `NonZero w`).
+    refuses(r#"
+  import Data.Nat (nat-rem)
+  import Data.Option (Option, None, Some)
+
+  bad-guard :: Nat -> Nat -> Option Nat -> Nat
+  bad-guard raw-k w opt = case opt of
+    Some _ | w >= 0 -> nat-rem raw-k w
+    _ -> 0
+"#, "NonZero");
+
+    // Negative 2: guard on a refutable constructor (`Some _ | w == 0`) must NOT
+    // leak `w /= 0` into `None -> ...`, because the `Some` pattern itself failed.
+    refuses(r#"
+  import Data.Option (Option, None, Some)
+
+  bad-constructor-leak :: Nat -> Nat -> Option Nat -> Nat
+  bad-constructor-leak a w opt = case opt of
+    Some _ | w == 0 -> 0
+    None -> a / w
+    Some _ -> 0
+"#, "NonZero");
+}
