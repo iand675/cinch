@@ -716,30 +716,47 @@ module Net.Http.Hpack.Huffman where
   encode-raw-loop :: I64 -> I64 -> U32 -> U32 -> I64 -> U32 -> U32 -> U64 -> U32 ->{MVar} U64
   encode-raw-loop tbl-base src src-len i dst dst-cap out-pos acc nbits =
     if ge-u32 i src-len then
-      if eq-u32 nbits 0 then pack-hr huff-ok out-pos
-      else if ge-u32 out-pos dst-cap then pack-hr huff-err-buf-overflow out-pos
-      else
-        -- Pad remaining `pad = 8 - nbits` LSBs with 1-bits (EOS prefix, RFC 7541 §5.2).
-        let pad = wrapping-sub-u32 8 nbits in
-        let pad-mask = wrapping-sub-u64 (wrapping-shl-u64 1 pad) 1 in
-        let last-b = wrapping-u64-to-u8 (bit-or-u64 (wrapping-shl-u64 acc pad) pad-mask) in
-        let _ = raw-store-u8 (wrapping-add-i64 dst (u32-to-i64 out-pos)) last-b in
-        pack-hr huff-ok (wrapping-add-u32 out-pos 1)
-    else
-      let b = raw-load-u8 (wrapping-add-i64 src (u32-to-i64 i)) in
-      let eoff = wrapping-shl-i64 (u8-to-i64 b) 3 in
-      let code = raw-load-u32 (wrapping-add-i64 tbl-base eoff) in
-      let clen = raw-load-u32 (wrapping-add-i64 tbl-base (wrapping-add-i64 eoff 4)) in
-      -- Invariant: nbits in 0..7, clen in 5..30 => next-nbits in 5..37 <= 64.
-      let acc1 = bit-or-u64 (wrapping-shl-u64 acc clen) (u32-to-u64 code) in
-      let nbits1 = wrapping-add-u32 nbits clen in
-      let packed = flush-acc-bytes dst dst-cap out-pos acc1 nbits1 in
+      -- Flush any remaining whole bytes from `acc` (nbits in 0..31), then EOS pad tail.
+      let packed = flush-acc-bytes dst dst-cap out-pos acc nbits in
       if eq-u64 packed 18446744073709551615 then pack-hr huff-err-buf-overflow out-pos
       else
         let out1 = wrapping-u64-to-u32 packed in
-        let nbits2 = wrapping-u64-to-u32 (wrapping-shr-u64 packed 32) in
-        let rem-mask = if eq-u32 nbits2 0 then 0 else wrapping-sub-u64 (wrapping-shl-u64 1 nbits2) 1 in
-        encode-raw-loop tbl-base src src-len (wrapping-add-u32 i 1) dst dst-cap out1 (bit-and-u64 acc1 rem-mask) nbits2
+        let nb1 = wrapping-u64-to-u32 (wrapping-shr-u64 packed 32) in
+        if eq-u32 nb1 0 then pack-hr huff-ok out1
+        else if ge-u32 out1 dst-cap then pack-hr huff-err-buf-overflow out1
+        else
+          let pad = wrapping-sub-u32 8 nb1 in
+          let pad-mask = wrapping-sub-u64 (wrapping-shl-u64 1 pad) 1 in
+          let last-b = wrapping-u64-to-u8 (bit-or-u64 (wrapping-shl-u64 acc pad) pad-mask) in
+          let _ = raw-store-u8 (wrapping-add-i64 dst (u32-to-i64 out1)) last-b in
+          pack-hr huff-ok (wrapping-add-u32 out1 1)
+    else
+      let b = raw-load-u8 (wrapping-add-i64 src (u32-to-i64 i)) in
+      let eoff = wrapping-shl-i64 (u8-to-i64 b) 3 in
+      let entry = raw-load-u64 (wrapping-add-i64 tbl-base eoff) in
+      let code = wrapping-u64-to-u32 entry in
+      let clen = wrapping-u64-to-u32 (wrapping-shr-u64 entry 32) in
+      -- Invariant: nbits in 0..31, clen in 5..30 => next-nbits in 5..61 <= 64!
+      let acc1 = bit-or-u64 (wrapping-shl-u64 acc clen) (u32-to-u64 code) in
+      let nbits1 = wrapping-add-u32 nbits clen in
+      if ge-u32 nbits1 32 then
+        -- Batched 4-byte flush via `swap-bytes-u32` + `raw-store-u32`!
+        if gt-u32 (wrapping-add-u32 out-pos 4) dst-cap then
+          let packed = flush-acc-bytes dst dst-cap out-pos acc1 nbits1 in
+          if eq-u64 packed 18446744073709551615 then pack-hr huff-err-buf-overflow out-pos
+          else
+            let out1 = wrapping-u64-to-u32 packed in
+            let nb2 = wrapping-u64-to-u32 (wrapping-shr-u64 packed 32) in
+            let rem-mask = if eq-u32 nb2 0 then 0 else wrapping-sub-u64 (wrapping-shl-u64 1 nb2) 1 in
+            encode-raw-loop tbl-base src src-len (wrapping-add-u32 i 1) dst dst-cap out1 (bit-and-u64 acc1 rem-mask) nb2
+        else
+          let nb2 = wrapping-sub-u32 nbits1 32 in
+          let w32 = wrapping-u64-to-u32 (wrapping-shr-u64 acc1 nb2) in
+          let _ = raw-store-u32 (wrapping-add-i64 dst (u32-to-i64 out-pos)) (swap-bytes-u32 w32) in
+          let rem-mask = if eq-u32 nb2 0 then 0 else wrapping-sub-u64 (wrapping-shl-u64 1 nb2) 1 in
+          encode-raw-loop tbl-base src src-len (wrapping-add-u32 i 1) dst dst-cap (wrapping-add-u32 out-pos 4) (bit-and-u64 acc1 rem-mask) nb2
+      else
+        encode-raw-loop tbl-base src src-len (wrapping-add-u32 i 1) dst dst-cap out-pos acc1 nbits1
 
   -- | RFC 7541 Huffman-encode raw DMA bytes `[src, src + src-len)` directly into
   -- `[dst, dst + dst-cap)` using a 64-bit bit accumulator (`#[no-alloc]`).
@@ -762,12 +779,23 @@ module Net.Http.Hpack.Huffman where
       else pack-hr huff-ok out-pos
     else
       let b = raw-load-u8 (wrapping-add-i64 src (u32-to-i64 i)) in
-      -- Level 1: high 4-bit nibble
       let hi = u8-to-u32 (wrapping-shr-u8 b 4) in
-      let idx1 = bit-or-u32 (wrapping-shl-u32 st 4) hi in
-      let e1 = raw-load-u32 (wrapping-add-i64 dfa-base (wrapping-shl-i64 (u32-to-i64 idx1) 2)) in
-      if ne-u32 (bit-and-u32 e1 dfa-flag-fail) 0 then
+      let e1 = raw-load-u32 (wrapping-add-i64 dfa-base (wrapping-shl-i64 (u32-to-i64 (bit-or-u32 (wrapping-shl-u32 st 4) hi)) 2)) in
+      let st1 = bit-and-u32 e1 255 in
+      let lo = u8-to-u32 (bit-and-u8 b 15) in
+      let e2 = raw-load-u32 (wrapping-add-i64 dfa-base (wrapping-shl-i64 (u32-to-i64 (bit-or-u32 (wrapping-shl-u32 st1 4) lo)) 2)) in
+      if ne-u32 (bit-and-u32 (bit-or-u32 e1 e2) dfa-flag-fail) 0 then
         pack-hr huff-err-eos out-pos
+      else if le-u32 (wrapping-add-u32 out-pos 2) dst-cap then
+        -- Branchless speculative emit: both nibbles written unconditionally, advancing
+        -- `out-pos` by `(e >> 16) & 1` with zero unpredictable emit branches!
+        let _s1 = raw-store-u8 (wrapping-add-i64 dst (u32-to-i64 out-pos)) (wrapping-u32-to-u8 (wrapping-shr-u32 e1 8)) in
+        let out1 = wrapping-add-u32 out-pos (bit-and-u32 (wrapping-shr-u32 e1 16) 1) in
+        let _s2 = raw-store-u8 (wrapping-add-i64 dst (u32-to-i64 out1)) (wrapping-u32-to-u8 (wrapping-shr-u32 e2 8)) in
+        let out2 = wrapping-add-u32 out1 (bit-and-u32 (wrapping-shr-u32 e2 16) 1) in
+        let st2 = bit-and-u32 e2 255 in
+        let acc2 = bit-and-u32 (wrapping-shr-u32 e2 17) 1 in
+        decode-dfa-loop dfa-base src src-len (wrapping-add-u32 i 1) dst dst-cap out2 st2 acc2
       else
         let emit1 = ne-u32 (bit-and-u32 e1 dfa-flag-emit) 0 in
         if both emit1 (ge-u32 out-pos dst-cap) then
@@ -775,31 +803,21 @@ module Net.Http.Hpack.Huffman where
         else
           let out1 = (
             if emit1 then (
-              let sym1 = wrapping-u32-to-u8 (wrapping-shr-u32 e1 8) in
-              let _ = raw-store-u8 (wrapping-add-i64 dst (u32-to-i64 out-pos)) sym1 in
+              let _ = raw-store-u8 (wrapping-add-i64 dst (u32-to-i64 out-pos)) (wrapping-u32-to-u8 (wrapping-shr-u32 e1 8)) in
               wrapping-add-u32 out-pos 1)
             else out-pos) in
-          let st1 = bit-and-u32 e1 255 in
-          -- Level 2: low 4-bit nibble
-          let lo = u8-to-u32 (bit-and-u8 b 15) in
-          let idx2 = bit-or-u32 (wrapping-shl-u32 st1 4) lo in
-          let e2 = raw-load-u32 (wrapping-add-i64 dfa-base (wrapping-shl-i64 (u32-to-i64 idx2) 2)) in
-          if ne-u32 (bit-and-u32 e2 dfa-flag-fail) 0 then
-            pack-hr huff-err-eos out1
+          let emit2 = ne-u32 (bit-and-u32 e2 dfa-flag-emit) 0 in
+          if both emit2 (ge-u32 out1 dst-cap) then
+            pack-hr huff-err-buf-overflow out1
           else
-            let emit2 = ne-u32 (bit-and-u32 e2 dfa-flag-emit) 0 in
-            if both emit2 (ge-u32 out1 dst-cap) then
-              pack-hr huff-err-buf-overflow out1
-            else
-              let out2 = (
-                if emit2 then (
-                  let sym2 = wrapping-u32-to-u8 (wrapping-shr-u32 e2 8) in
-                  let _ = raw-store-u8 (wrapping-add-i64 dst (u32-to-i64 out1)) sym2 in
-                  wrapping-add-u32 out1 1)
-                else out1) in
-              let st2 = bit-and-u32 e2 255 in
-              let acc2 = bit-and-u32 (wrapping-shr-u32 e2 17) 1 in
-              decode-dfa-loop dfa-base src src-len (wrapping-add-u32 i 1) dst dst-cap out2 st2 acc2
+            let out2 = (
+              if emit2 then (
+                let _ = raw-store-u8 (wrapping-add-i64 dst (u32-to-i64 out1)) (wrapping-u32-to-u8 (wrapping-shr-u32 e2 8)) in
+                wrapping-add-u32 out1 1)
+              else out1) in
+            let st2 = bit-and-u32 e2 255 in
+            let acc2 = bit-and-u32 (wrapping-shr-u32 e2 17) 1 in
+            decode-dfa-loop dfa-base src src-len (wrapping-add-u32 i 1) dst dst-cap out2 st2 acc2
 
   -- | Decode RFC 7541 Huffman-encoded bytes `[src, src + src-len)` directly into
   -- raw DMA `[dst, dst + dst-cap)` using the 2-level 4-bit nibble DFA (`#[no-alloc]`).

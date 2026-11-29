@@ -19,6 +19,7 @@ module Net.Http.Qpack.StaticTable where
   export qpack-static-is-sensitive, qpack-static-is-sensitive-dma
   export qpack-static-write-name-dma, qpack-static-write-value-dma
   export qpack-static-match-name-dma, qpack-static-match-exact-by-name-dma
+  export qpack-static-match-exact-fast-dma
   export qpack-static-match-known-exact-dma, qpack-static-match-pair-dma
 
   -- =========================================================================
@@ -621,6 +622,7 @@ module Net.Http.Qpack.StaticTable where
 
   -- | Map RFC 9204 static table index `0..98` to `Net.Http.Types.KnownHeader` (`0..60`),
   -- or `hdr-unknown` (`255`) for QPACK-only static headers.
+  #[inline(always)]
   #[no-alloc]
   qpack-static-known-header :: U8 -> U8
   qpack-static-known-header idx = case idx of
@@ -730,7 +732,69 @@ module Net.Http.Qpack.StaticTable where
   #[inline(always)]
   #[no-alloc]
   qpack-static-from-known :: U8 -> U8
-  qpack-static-from-known known-id = known-header-qpack-index known-id
+  qpack-static-from-known known-id = case known-id of
+    0 -> 0
+    1 -> 15
+    2 -> 1
+    3 -> 22
+    4 -> 24
+    5 -> 29
+    6 -> 255
+    7 -> 31
+    8 -> 72
+    9 -> 32
+    10 -> 35
+    11 -> 2
+    12 -> 255
+    13 -> 84
+    14 -> 36
+    15 -> 255
+    16 -> 3
+    17 -> 42
+    18 -> 255
+    19 -> 4
+    20 -> 255
+    21 -> 255
+    22 -> 44
+    23 -> 5
+    24 -> 6
+    25 -> 7
+    26 -> 255
+    27 -> 255
+    28 -> 255
+    29 -> 255
+    30 -> 255
+    31 -> 8
+    32 -> 9
+    33 -> 89
+    34 -> 255
+    35 -> 10
+    36 -> 11
+    37 -> 12
+    38 -> 255
+    39 -> 90
+    40 -> 255
+    41 -> 255
+    42 -> 255
+    43 -> 55
+    44 -> 13
+    45 -> 255
+    46 -> 255
+    47 -> 255
+    48 -> 255
+    49 -> 255
+    50 -> 92
+    51 -> 14
+    52 -> 56
+    53 -> 255
+    54 -> 255
+    55 -> 255
+    56 -> 95
+    57 -> 59
+    58 -> 255
+    59 -> 255
+    60 -> 83
+    other -> 255
 
   -- | True when QPACK static index `idx` is a high-entropy sensitive credential
   -- header (`cookie`, `set-cookie`, `authorization`) that must use `N=1` never-indexed.
@@ -1699,15 +1763,51 @@ module Net.Http.Qpack.StaticTable where
         else qpack-static-none
       other -> qpack-static-none
 
+  -- | Inline fast-path exact matcher for the hottest canonical QPACK static
+  -- header names (`:authority`, `:path`, `:method`, `:scheme`, `:status`,
+  -- `accept`, `content-length`), falling back to `qpack-static-match-exact-by-name-dma`.
+  #[inline(always)]
+  #[no-alloc]
+  qpack-static-match-exact-fast-dma :: U8 -> I64 -> U32 ->{MVar} U8
+  qpack-static-match-exact-fast-dma name-idx addr len =
+    if eq-u8 name-idx 0 then
+      if eq-u32 len 0 then 0 else qpack-static-none
+    else if eq-u8 name-idx 1 then
+      if both (eq-u32 len 1) (eq-u8 (raw-load-u8 addr) 47) then 1 else qpack-static-none
+    else if eq-u8 name-idx 15 then
+      if eq-u32 len 3 then
+        if both (dma-ex2 addr 0 71 69) (dma-ex1 addr 2 84) then 17
+        else if both (dma-ex2 addr 0 80 85) (dma-ex1 addr 2 84) then 21
+        else qpack-static-none
+      else if eq-u32 len 4 then
+        if dma-ex4 addr 0 80 79 83 84 then 20
+        else if dma-ex4 addr 0 72 69 65 68 then 18
+        else qpack-static-none
+      else qpack-static-match-exact-by-name-dma name-idx addr len
+    else if eq-u8 name-idx 22 then
+      if eq-u32 len 5 then
+        if both (dma-ex4 addr 0 104 116 116 112) (dma-ex1 addr 4 115) then 23 else qpack-static-none
+      else if eq-u32 len 4 then
+        if dma-ex4 addr 0 104 116 116 112 then 22 else qpack-static-none
+      else qpack-static-none
+    else if eq-u8 name-idx 29 then
+      if eq-u32 len 3 then
+        if both (dma-ex2 addr 0 42 47) (dma-ex1 addr 2 42) then 29 else qpack-static-none
+      else if eq-u32 len 23 then qpack-static-match-exact-by-name-dma name-idx addr len
+      else qpack-static-none
+    else if eq-u8 name-idx 4 then
+      if both (eq-u32 len 1) (eq-u8 (raw-load-u8 addr) 48) then 4 else qpack-static-none
+    else qpack-static-match-exact-by-name-dma name-idx addr len
+
   -- | Given a `Net.Http.Types.KnownHeader` ID (`0..60`) and value DMA slice,
   -- return the exact RFC 9204 static index (`0..98`) or `255`.
   #[inline(always)]
   #[no-alloc]
   qpack-static-match-known-exact-dma :: U8 -> I64 -> U32 ->{MVar} U8
   qpack-static-match-known-exact-dma known-id val-addr val-len =
-    let name-idx = known-header-qpack-index known-id in
+    let name-idx = qpack-static-from-known known-id in
     if eq-u8 name-idx qpack-static-none then qpack-static-none
-    else qpack-static-match-exact-by-name-dma name-idx val-addr val-len
+    else qpack-static-match-exact-fast-dma name-idx val-addr val-len
 
   -- | Match `(name, value)` DMA slices against the RFC 9204 static table in one call.
   -- Returns packed `U16`: `(qpack-match-exact << 8) | idx` on exact match,

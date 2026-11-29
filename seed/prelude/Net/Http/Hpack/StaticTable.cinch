@@ -19,6 +19,7 @@ module Net.Http.Hpack.StaticTable where
   export hpack-static-write-name-dma, hpack-static-write-value-dma
   export hpack-static-match-known-dma, hpack-static-match-dma
   export hpack-is-sensitive-known, hpack-is-sensitive-name-dma
+  export hpack-classify-name-fast-dma
 
   -- =========================================================================
   -- 0. Internal #[no-alloc] boolean & DMA helpers
@@ -112,15 +113,31 @@ module Net.Http.Hpack.StaticTable where
   dma-eq8-exact addr off c0 c1 c2 c3 c4 c5 c6 c7 =
     eq-u64 (raw-load-u64 (wrapping-add-i64 addr (u32-to-i64 off))) (pack-le8 c0 c1 c2 c3 c4 c5 c6 c7)
 
-  -- Check that DMA bytes `[addr, addr + len)` contain no uppercase ASCII `'A'..'Z'`.
+  -- Zero-carry 8-byte SWAR check for any uppercase ASCII `'A'..'Z'` (`65..90`).
+  #[inline(always)]
+  #[no-alloc]
+  swar-has-upper-u64 :: U64 -> Bool
+  swar-has-upper-u64 w =
+    let low7 = bit-and-u64 w 0x7F7F7F7F7F7F7F7F in
+    let ge-a = wrapping-add-u64 low7 0x3F3F3F3F3F3F3F3F in
+    let gt-z = wrapping-add-u64 low7 0x2525252525252525 in
+    let is-up = bit-and-u64 (bit-and-u64 ge-a (bit-not-u64 gt-z)) (bit-not-u64 w) in
+    ne-u64 (bit-and-u64 is-up 0x8080808080808080) 0
+
+  -- Check that DMA bytes `[addr, addr + len)` contain no uppercase ASCII `'A'..'Z'`
+  -- using 8-byte SWAR fast path with scalar tail.
   #[no-alloc]
   dma-has-no-upper :: I64 -> U32 -> U32 ->{MVar} Bool
   dma-has-no-upper addr len i =
-    if ge-u32 i len then b-true
-    else
+    let rem = wrapping-sub-u32 len i in
+    if ge-u32 rem 8 then
+      if swar-has-upper-u64 (raw-load-u64 (wrapping-add-i64 addr (u32-to-i64 i))) then b-false
+      else dma-has-no-upper addr len (wrapping-add-u32 i 8)
+    else if lt-u32 i len then
       let b = dma-byte-at addr i in
       if lt-u8 (wrapping-sub-u8 b 65) 26 then b-false
       else dma-has-no-upper addr len (wrapping-add-u32 i 1)
+    else b-true
 
   -- =========================================================================
   -- 1. Constants & POD static match result
@@ -165,67 +182,73 @@ module Net.Http.Hpack.StaticTable where
 
   -- | Map an RFC 7541 HPACK static table index (`1..61`) to its canonical
   -- `Net.Http.Types.KnownHeader` ID (`0..59`), or `hdr-unknown` (`255`) if invalid.
+  -- Lowered by LLVM to a single `.rodata` LUT load.
+  #[inline(always)]
   #[no-alloc]
   hpack-static-to-known :: U32 -> U8
-  hpack-static-to-known idx =
-    if eq-u32 idx 0 then hdr-unknown
-    else if gt-u32 idx 61 then hdr-unknown
-    else if le-u32 idx 14 then
-      if eq-u32 idx 1 then hdr-authority
-      else if le-u32 idx 3 then hdr-method
-      else if le-u32 idx 5 then hdr-path
-      else if le-u32 idx 7 then hdr-scheme
-      else hdr-status
-    else if le-u32 idx 30 then
-      if eq-u32 idx 15 then hdr-accept-charset
-      else if eq-u32 idx 16 then hdr-accept-encoding
-      else if eq-u32 idx 17 then hdr-accept-language
-      else if eq-u32 idx 18 then hdr-accept-ranges
-      else if eq-u32 idx 19 then hdr-accept
-      else if eq-u32 idx 20 then hdr-access-control-allow-origin
-      else if eq-u32 idx 21 then hdr-age
-      else if eq-u32 idx 22 then hdr-allow
-      else if eq-u32 idx 23 then hdr-authorization
-      else if eq-u32 idx 24 then hdr-cache-control
-      else if eq-u32 idx 25 then hdr-content-disposition
-      else if eq-u32 idx 26 then hdr-content-encoding
-      else if eq-u32 idx 27 then hdr-content-language
-      else if eq-u32 idx 28 then hdr-content-length
-      else if eq-u32 idx 29 then hdr-content-location
-      else hdr-content-range
-    else if le-u32 idx 46 then
-      if eq-u32 idx 31 then hdr-content-type
-      else if eq-u32 idx 32 then hdr-cookie
-      else if eq-u32 idx 33 then hdr-date
-      else if eq-u32 idx 34 then hdr-etag
-      else if eq-u32 idx 35 then hdr-expect
-      else if eq-u32 idx 36 then hdr-expires
-      else if eq-u32 idx 37 then hdr-from
-      else if eq-u32 idx 38 then hdr-host
-      else if eq-u32 idx 39 then hdr-if-match
-      else if eq-u32 idx 40 then hdr-if-modified-since
-      else if eq-u32 idx 41 then hdr-if-none-match
-      else if eq-u32 idx 42 then hdr-if-range
-      else if eq-u32 idx 43 then hdr-if-unmodified-since
-      else if eq-u32 idx 44 then hdr-last-modified
-      else if eq-u32 idx 45 then hdr-link
-      else hdr-location
-    else
-      if eq-u32 idx 47 then hdr-max-forwards
-      else if eq-u32 idx 48 then hdr-proxy-authenticate
-      else if eq-u32 idx 49 then hdr-proxy-authorization
-      else if eq-u32 idx 50 then hdr-range
-      else if eq-u32 idx 51 then hdr-referer
-      else if eq-u32 idx 52 then hdr-refresh
-      else if eq-u32 idx 53 then hdr-retry-after
-      else if eq-u32 idx 54 then hdr-server
-      else if eq-u32 idx 55 then hdr-set-cookie
-      else if eq-u32 idx 56 then hdr-strict-transport-security
-      else if eq-u32 idx 57 then hdr-transfer-encoding
-      else if eq-u32 idx 58 then hdr-user-agent
-      else if eq-u32 idx 59 then hdr-vary
-      else if eq-u32 idx 60 then hdr-via
-      else hdr-www-authenticate
+  hpack-static-to-known idx = case idx of
+    1 -> hdr-authority
+    2 -> hdr-method
+    3 -> hdr-method
+    4 -> hdr-path
+    5 -> hdr-path
+    6 -> hdr-scheme
+    7 -> hdr-scheme
+    8 -> hdr-status
+    9 -> hdr-status
+    10 -> hdr-status
+    11 -> hdr-status
+    12 -> hdr-status
+    13 -> hdr-status
+    14 -> hdr-status
+    15 -> hdr-accept-charset
+    16 -> hdr-accept-encoding
+    17 -> hdr-accept-language
+    18 -> hdr-accept-ranges
+    19 -> hdr-accept
+    20 -> hdr-access-control-allow-origin
+    21 -> hdr-age
+    22 -> hdr-allow
+    23 -> hdr-authorization
+    24 -> hdr-cache-control
+    25 -> hdr-content-disposition
+    26 -> hdr-content-encoding
+    27 -> hdr-content-language
+    28 -> hdr-content-length
+    29 -> hdr-content-location
+    30 -> hdr-content-range
+    31 -> hdr-content-type
+    32 -> hdr-cookie
+    33 -> hdr-date
+    34 -> hdr-etag
+    35 -> hdr-expect
+    36 -> hdr-expires
+    37 -> hdr-from
+    38 -> hdr-host
+    39 -> hdr-if-match
+    40 -> hdr-if-modified-since
+    41 -> hdr-if-none-match
+    42 -> hdr-if-range
+    43 -> hdr-if-unmodified-since
+    44 -> hdr-last-modified
+    45 -> hdr-link
+    46 -> hdr-location
+    47 -> hdr-max-forwards
+    48 -> hdr-proxy-authenticate
+    49 -> hdr-proxy-authorization
+    50 -> hdr-range
+    51 -> hdr-referer
+    52 -> hdr-refresh
+    53 -> hdr-retry-after
+    54 -> hdr-server
+    55 -> hdr-set-cookie
+    56 -> hdr-strict-transport-security
+    57 -> hdr-transfer-encoding
+    58 -> hdr-user-agent
+    59 -> hdr-vary
+    60 -> hdr-via
+    61 -> hdr-www-authenticate
+    _ -> hdr-unknown
 
   -- =========================================================================
   -- 3. RFC 7541 Appendix A Static Table Names, Values, & Byte Lengths
@@ -244,98 +267,112 @@ module Net.Http.Hpack.StaticTable where
   -- as an immortal (`rc == 0`) string literal (`""` for empty-value entries).
   #[no-alloc]
   hpack-static-value :: U32 -> String
-  hpack-static-value idx =
-    if eq-u32 idx 2 then "GET"
-    else if eq-u32 idx 3 then "POST"
-    else if eq-u32 idx 4 then "/"
-    else if eq-u32 idx 5 then "/index.html"
-    else if eq-u32 idx 6 then "http"
-    else if eq-u32 idx 7 then "https"
-    else if eq-u32 idx 8 then "200"
-    else if eq-u32 idx 9 then "204"
-    else if eq-u32 idx 10 then "206"
-    else if eq-u32 idx 11 then "304"
-    else if eq-u32 idx 12 then "400"
-    else if eq-u32 idx 13 then "404"
-    else if eq-u32 idx 14 then "500"
-    else if eq-u32 idx 16 then "gzip, deflate"
-    else ""
+  hpack-static-value idx = case idx of
+    2 -> "GET"
+    3 -> "POST"
+    4 -> "/"
+    5 -> "/index.html"
+    6 -> "http"
+    7 -> "https"
+    8 -> "200"
+    9 -> "204"
+    10 -> "206"
+    11 -> "304"
+    12 -> "400"
+    13 -> "404"
+    14 -> "500"
+    16 -> "gzip, deflate"
+    _ -> ""
 
   -- | Exact byte length of static entry `idx`'s name (`0` if out of range).
+  -- Lowered by LLVM to a single `.rodata` LUT load.
+  #[inline(always)]
   #[no-alloc]
   hpack-static-name-len :: U32 -> U32
-  hpack-static-name-len idx =
-    if eq-u32 idx 0 then 0
-    else if gt-u32 idx 61 then 0
-    else if le-u32 idx 14 then
-      if eq-u32 idx 1 then 10
-      else if le-u32 idx 3 then 7
-      else if le-u32 idx 5 then 5
-      else 7
-    else if le-u32 idx 30 then
-      if eq-u32 idx 15 then 14
-      else if eq-u32 idx 16 then 15
-      else if eq-u32 idx 17 then 15
-      else if eq-u32 idx 18 then 13
-      else if eq-u32 idx 19 then 6
-      else if eq-u32 idx 20 then 27
-      else if eq-u32 idx 21 then 3
-      else if eq-u32 idx 22 then 5
-      else if eq-u32 idx 23 then 13
-      else if eq-u32 idx 24 then 13
-      else if eq-u32 idx 25 then 19
-      else if eq-u32 idx 26 then 16
-      else if eq-u32 idx 27 then 16
-      else if eq-u32 idx 28 then 14
-      else if eq-u32 idx 29 then 16
-      else 13
-    else if le-u32 idx 46 then
-      if eq-u32 idx 31 then 12
-      else if eq-u32 idx 32 then 6
-      else if eq-u32 idx 33 then 4
-      else if eq-u32 idx 34 then 4
-      else if eq-u32 idx 35 then 6
-      else if eq-u32 idx 36 then 7
-      else if eq-u32 idx 37 then 4
-      else if eq-u32 idx 38 then 4
-      else if eq-u32 idx 39 then 8
-      else if eq-u32 idx 40 then 17
-      else if eq-u32 idx 41 then 13
-      else if eq-u32 idx 42 then 8
-      else if eq-u32 idx 43 then 19
-      else if eq-u32 idx 44 then 13
-      else if eq-u32 idx 45 then 4
-      else 8
-    else
-      if eq-u32 idx 47 then 12
-      else if eq-u32 idx 48 then 18
-      else if eq-u32 idx 49 then 19
-      else if eq-u32 idx 50 then 5
-      else if eq-u32 idx 51 then 7
-      else if eq-u32 idx 52 then 7
-      else if eq-u32 idx 53 then 11
-      else if eq-u32 idx 54 then 6
-      else if eq-u32 idx 55 then 10
-      else if eq-u32 idx 56 then 25
-      else if eq-u32 idx 57 then 17
-      else if eq-u32 idx 58 then 10
-      else if eq-u32 idx 59 then 4
-      else if eq-u32 idx 60 then 3
-      else 16
+  hpack-static-name-len idx = case idx of
+    1 -> 10
+    2 -> 7
+    3 -> 7
+    4 -> 5
+    5 -> 5
+    6 -> 7
+    7 -> 7
+    8 -> 7
+    9 -> 7
+    10 -> 7
+    11 -> 7
+    12 -> 7
+    13 -> 7
+    14 -> 7
+    15 -> 14
+    16 -> 15
+    17 -> 15
+    18 -> 13
+    19 -> 6
+    20 -> 27
+    21 -> 3
+    22 -> 5
+    23 -> 13
+    24 -> 13
+    25 -> 19
+    26 -> 16
+    27 -> 16
+    28 -> 14
+    29 -> 16
+    30 -> 13
+    31 -> 12
+    32 -> 6
+    33 -> 4
+    34 -> 4
+    35 -> 6
+    36 -> 7
+    37 -> 4
+    38 -> 4
+    39 -> 8
+    40 -> 17
+    41 -> 13
+    42 -> 8
+    43 -> 19
+    44 -> 13
+    45 -> 4
+    46 -> 8
+    47 -> 12
+    48 -> 18
+    49 -> 19
+    50 -> 5
+    51 -> 7
+    52 -> 7
+    53 -> 11
+    54 -> 6
+    55 -> 10
+    56 -> 25
+    57 -> 17
+    58 -> 10
+    59 -> 4
+    60 -> 3
+    61 -> 16
+    _ -> 0
 
   -- | Exact byte length of static entry `idx`'s value (`0` if empty or invalid).
+  #[inline(always)]
   #[no-alloc]
   hpack-static-value-len :: U32 -> U32
-  hpack-static-value-len idx =
-    if eq-u32 idx 2 then 3
-    else if eq-u32 idx 3 then 4
-    else if eq-u32 idx 4 then 1
-    else if eq-u32 idx 5 then 11
-    else if eq-u32 idx 6 then 4
-    else if eq-u32 idx 7 then 5
-    else if both (ge-u32 idx 8) (le-u32 idx 14) then 3
-    else if eq-u32 idx 16 then 13
-    else 0
+  hpack-static-value-len idx = case idx of
+    2 -> 3
+    3 -> 4
+    4 -> 1
+    5 -> 11
+    6 -> 4
+    7 -> 5
+    8 -> 3
+    9 -> 3
+    10 -> 3
+    11 -> 3
+    12 -> 3
+    13 -> 3
+    14 -> 3
+    16 -> 13
+    _ -> 0
 
   -- =========================================================================
   -- 4. Zero-Alloc DMA Serialization of Static Names & Values
@@ -640,15 +677,69 @@ module Net.Http.Hpack.StaticTable where
       else if eq-u32 val-len 0 then HpackStaticMatch (u8-to-u32 base) 1 0 0
       else HpackStaticMatch (u8-to-u32 base) 0 0 0
 
+  -- | Single-pass fast lowercase header-name classifier for HPACK encoding.
+  -- Returns packed `U32`:
+  --   bits 0..7   : `KnownHeader` ID (`0..60`, or `hdr-unknown = 255`)
+  --   bit 8       : `1` if sensitive (`Authorization`, `Cookie`, `Set-Cookie`, `Proxy-Authorization`)
+  --   bit 16      : `1` if guaranteed all-lowercase (eligible for HPACK static table match)
+  #[inline(always)]
+  #[no-alloc]
+  hpack-classify-name-fast-dma :: I64 -> U32 ->{MVar} U32
+  hpack-classify-name-fast-dma addr len =
+    if eq-u32 len 7 then
+      let w0 = raw-load-u32 addr in
+      let w1 = raw-load-u32 (wrapping-add-i64 addr 3) in
+      if both (eq-u32 w0 0x74656D3A) (eq-u32 w1 0x646F6874) then bit-or-u32 0x10000 (u8-to-u32 hdr-method)      -- ":method"
+      else if both (eq-u32 w0 0x6863733A) (eq-u32 w1 0x656D6568) then bit-or-u32 0x10000 (u8-to-u32 hdr-scheme) -- ":scheme"
+      else if both (eq-u32 w0 0x6174733A) (eq-u32 w1 0x73757461) then bit-or-u32 0x10000 (u8-to-u32 hdr-status) -- ":status"
+      else
+        let k = known-header-match-dma addr len in
+        let sens = if hpack-is-sensitive-known k then 256 else 0 in
+        let lc = if both (ne-u8 k hdr-unknown) (dma-has-no-upper addr len 0) then 0x10000 else 0 in
+        bit-or-u32 (bit-or-u32 lc sens) (u8-to-u32 k)
+    else if eq-u32 len 5 then
+      if both (eq-u32 (raw-load-u32 addr) 0x7461703A) (eq-u8 (dma-byte-at addr 4) 104) then
+        bit-or-u32 0x10000 (u8-to-u32 hdr-path)                                                                 -- ":path"
+      else
+        let k = known-header-match-dma addr len in
+        let sens = if hpack-is-sensitive-known k then 256 else 0 in
+        let lc = if both (ne-u8 k hdr-unknown) (dma-has-no-upper addr len 0) then 0x10000 else 0 in
+        bit-or-u32 (bit-or-u32 lc sens) (u8-to-u32 k)
+    else if eq-u32 len 10 then
+      let w0 = raw-load-u64 addr in
+      let w2 = raw-load-u32 (wrapping-add-i64 addr 6) in
+      if both (eq-u64 w0 0x69726F687475613A) (eq-u32 w2 0x79746972) then
+        bit-or-u32 0x10000 (u8-to-u32 hdr-authority)                                                            -- ":authority"
+      else
+        let k = known-header-match-dma addr len in
+        let sens = if hpack-is-sensitive-known k then 256 else 0 in
+        let lc = if both (ne-u8 k hdr-unknown) (dma-has-no-upper addr len 0) then 0x10000 else 0 in
+        bit-or-u32 (bit-or-u32 lc sens) (u8-to-u32 k)
+    else if eq-u32 len 6 then
+      let w0 = raw-load-u32 addr in
+      let w2 = raw-load-u32 (wrapping-add-i64 addr 2) in
+      if both (eq-u32 w0 0x65636361) (eq-u32 w2 0x74706563) then
+        bit-or-u32 0x10000 (u8-to-u32 hdr-accept)                                                               -- "accept"
+      else if both (eq-u32 w0 0x6B6F6F63) (eq-u32 w2 0x65696B6F) then
+        bit-or-u32 0x10100 (u8-to-u32 hdr-cookie)                                                               -- "cookie" (sensitive!)
+      else
+        let k = known-header-match-dma addr len in
+        let sens = if hpack-is-sensitive-known k then 256 else 0 in
+        let lc = if both (ne-u8 k hdr-unknown) (dma-has-no-upper addr len 0) then 0x10000 else 0 in
+        bit-or-u32 (bit-or-u32 lc sens) (u8-to-u32 k)
+    else
+      let k = known-header-match-dma addr len in
+      let sens = if hpack-is-sensitive-known k then 256 else 0 in
+      let lc = if both (ne-u8 k hdr-unknown) (dma-has-no-upper addr len 0) then 0x10000 else 0 in
+      bit-or-u32 (bit-or-u32 lc sens) (u8-to-u32 k)
+
   -- | O(1) `#[no-alloc]` static table lookup from raw lowercase DMA name and value.
   #[no-alloc]
   hpack-static-match-dma :: I64 -> U32 -> I64 -> U32 ->{MVar} HpackStaticMatch
   hpack-static-match-dma name-addr name-len val-addr val-len =
-    let k = known-header-match-dma name-addr name-len in
-    if eq-u8 k hdr-unknown then HpackStaticMatch 0 0 0 0
-    else if dma-has-no-upper name-addr name-len 0 then
-      hpack-static-match-known-dma k val-addr val-len
-    else HpackStaticMatch 0 0 0 0
+    let info = hpack-classify-name-fast-dma name-addr name-len in
+    if eq-u32 (bit-and-u32 info 0x10000) 0 then HpackStaticMatch 0 0 0 0
+    else hpack-static-match-known-dma (wrapping-u32-to-u8 info) val-addr val-len
 
   -- | High-entropy / credential header classification for automatic RFC 7541
   -- §6.2.3 Never-Indexed policy (`Authorization`, `Cookie`, `Set-Cookie`,
