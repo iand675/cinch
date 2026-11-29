@@ -1875,7 +1875,7 @@ module Cinch.Infer where
   reify-checked-argument sp env term st =
     let gamma = proof-context env st in
     let facts = proof-facts env in
-    let checked = map-term-types (normalize st) term in
+    let checked = normalize-term-types st term in
     case constructor-index-parts checked of
       Some (name, function, child) -> (case reify-argument sp env child st of
         (input, prepared) -> checked-typed-source-index sp (UIndexConstructor name function input) prepared)
@@ -1894,14 +1894,14 @@ module Cinch.Infer where
   reify-ordinary-argument sp env term st = case term of
     CPrimitive at ty op (CArgument arg value (CArgumentsEnd end)) | (op == "#kernel.length") ->
       (case value of
-        CForget at base body -> (case checked-length-index (proof-context env st) (proof-facts env) (normalize st ty) (map-term-types (normalize st) value) of
+        CForget at base body -> (case checked-length-index (proof-context env st) (proof-facts env) (normalize st ty) (normalize-term-types st value) of
           Some index -> checked-typed-source-index sp index st
           None -> case reify-argument sp env body st of
             (input, checked) -> (case predicate-index-value sp (normalize checked base) input checked of
               (projected, done) -> checked-typed-source-index sp (UIndexMeasure BufferLength projected) done))
         CLocal at carrier id name actuals -> (case reify-argument sp env value st of
           (input, checked) -> checked-typed-source-index sp (UIndexMeasure BufferLength input) checked)
-        other -> (case checked-length-index (proof-context env st) (proof-facts env) (normalize st ty) (map-term-types (normalize st) value) of
+        other -> (case checked-length-index (proof-context env st) (proof-facts env) (normalize st ty) (normalize-term-types st value) of
           Some index -> checked-typed-source-index sp index st
           None -> bad sp "length needs a checked pure container operand" st))
     CApply source ty (CUse at function symbol role []) input ->
@@ -1927,12 +1927,12 @@ module Cinch.Infer where
           other -> case reify-argument sp env body st of
             (value, checked) -> checked-typed-source-index sp (UIndexForget value) (unify sp carrier domain checked)
       other -> bad sp "refinement projection needs an actual refined operand" st
-    CDischarge source ty evidence _ body -> (case scoped-guarded-call-index (proof-context env st) (proof-facts env) (map-term-types (normalize st) term) of
+    CDischarge source ty evidence _ body -> (case scoped-guarded-call-index (proof-context env st) (proof-facts env) (normalize-term-types st term) of
       Some index -> checked-typed-source-index sp index st
       None -> bad sp "conditional argument needs checked defining body authority" st)
     CProved source ty evidence (CPrimitive at output operation (CArgument a first (CArgument b second (CArgumentsEnd end)))) ->
       if operation == "-" && same-type (normalize st ty) (primitive-type "Nat") && same-type ty output then
-        (case scoped-prove-subtraction (proof-context env st) (proof-facts env) (map-term-types (normalize st) first) (map-term-types (normalize st) second) of
+        (case scoped-prove-subtraction (proof-context env st) (proof-facts env) (normalize-term-types st first) (normalize-term-types st second) of
           Some checked -> case reify-argument sp env first st of
             (left, sl) -> case reify-argument sp env second sl of
               (right, sr) -> checked-typed-source-index sp (UIndexMath "-" left right) sr
@@ -5757,7 +5757,7 @@ module Cinch.Infer where
                   if not (scope-region-closed region res-ty) then
                     term-error sp "region escape: local mutable reference cannot escape withLocal" closed
                   else
-                    (let scoped-let = CLet sp res-ty mid bname (mono mut-ty) alloc-term (map-term-types (normalize s4) body-term) in
+                    (let scoped-let = CLet sp res-ty mid bname (mono mut-ty) alloc-term (normalize-term-types s4 body-term) in
                     (CPrimitive sp res-ty "val-local-scope" (CArgument sp scoped-let (CArgumentsEnd sp)), closed))) in
                 (case cb-expr of
                   ELam lsp [PVar psp pname] body-expr ->
@@ -6500,10 +6500,10 @@ module Cinch.Infer where
   -- rebuilds such an environment entry for entry.
   proof-env-after-term :: List CheckedBinding -> CoreTerm -> Store -> List CheckedBinding
   proof-env-after-term env term st = if proof-env-invalidatable env then
-    live-proof-env-after-writes env (core-mutable-writes (map-term-types (normalize st) term)) st
+    live-proof-env-after-writes env (core-mutable-writes (normalize-term-types st term)) st
     else env
   proof-branch :: Span -> List CheckedBinding -> CoreTerm -> Bool -> Store -> List CheckedBinding
-  proof-branch origin env condition positive st = let term = map-term-types (normalize st) condition in
+  proof-branch origin env condition positive st = let term = normalize-term-types st condition in
     let introduced = (case scoped-core-branch (proof-context env st) (proof-facts env) term positive of
       Some fact -> (MkProofBinding origin None fact) : env
       None -> env) in
@@ -6523,16 +6523,16 @@ module Cinch.Infer where
   proof-case-env :: Span -> List CheckedBinding -> CoreTerm -> CorePattern -> Bool -> Store -> List CheckedBinding
   proof-case-env origin env value pattern positive st =
     if not (case-pattern-may-prove pattern positive) then proof-env-after-term env value st
-    else let term = map-term-types (normalize st) value in
-      let facts = scoped-core-case-facts (proof-context env st) (proof-facts env) term (map-pattern-types (normalize st) pattern) positive in
+    else let term = normalize-term-types st value in
+      let facts = scoped-core-case-facts (proof-context env st) (proof-facts env) term (normalize-pattern-types st pattern) positive in
       let introduced = prepend-proof-facts origin facts env in
       if proof-env-invalidatable introduced then live-proof-env-after-writes introduced (core-mutable-writes term) st else introduced
   proof-case-rest-env :: Span -> List CheckedBinding -> CoreTerm -> CorePattern -> CoreTerm -> Store -> List CheckedBinding
   proof-case-rest-env origin env value pattern body st =
     let candidate = (case body of CGuard sp ty guard rhs -> True; other -> case-pattern-may-prove pattern False) in
     let facts = (if candidate then
-      normalized-case-rest-facts (normalize st) (proof-context env st) (proof-facts env) (map-term-types (normalize st) value)
-        (map-pattern-types (normalize st) pattern) body
+      normalized-case-rest-facts (normalize st) (proof-context env st) (proof-facts env) (normalize-term-types st value)
+        (normalize-pattern-types st pattern) body
       else []) in
     let introduced = prepend-proof-facts origin facts env in
     if proof-env-invalidatable introduced then live-proof-env-after-writes introduced (normalized-fallthrough-writes (normalize st) body) st
@@ -6545,7 +6545,7 @@ module Cinch.Infer where
         [] ->
           let ty = normalize st (scheme-body sc) in
           if let-type-may-prove ty then
-            let term = map-term-types (normalize st) value in
+            let term = normalize-term-types st value in
             let introduced = (case scoped-core-let-fact (proof-context env st) (proof-facts env) id (mono ty) term of
               Some fact -> (MkProofBinding zero None fact) : extended
               None -> extended) in
@@ -6656,7 +6656,7 @@ module Cinch.Infer where
         (left, sl) -> case decision-value classes kinds families env locals carrier second sl of
           (right, sr) -> let body = CPrimitive sp carrier operation (CArgument sp left (CArgument sp right (CArgumentsEnd sp))) in
             if operation == "-" && same-type carrier (primitive-type "Nat") then
-              (case scoped-prove-subtraction (proof-context env sr) (proof-facts env) (map-term-types (normalize sr) left) (map-term-types (normalize sr) right) of
+              (case scoped-prove-subtraction (proof-context env sr) (proof-facts env) (normalize-term-types sr left) (normalize-term-types sr right) of
                 Some certificate -> (CProved sp carrier certificate body, sr)
                 None -> term-error sp "decision Nat subtraction needs checked ordering evidence" sr)
             else (body, sr))
@@ -6688,7 +6688,7 @@ module Cinch.Infer where
         UMeta id KType | integer-carrier carrier -> (projected, unify sp carrier (core-type projected) checked)
         other -> (projected, add-error sp "decision operand is not a numeric runtime value" checked)
   decision-index :: Span -> List CheckedBinding -> UType -> CoreTerm -> Store -> (UType, Store)
-  decision-index sp env carrier value st = case reify-argument sp env (map-term-types (normalize st) value) st of
+  decision-index sp env carrier value st = case reify-argument sp env (normalize-term-types st value) st of
     (index, checked) -> predicate-index-value sp (if same-type carrier (primitive-type "Nat") then primitive-type "Nat" else primitive-type "Int") index checked
   decision-failure :: Span -> String -> Store -> (UType, CoreTerm, Store)
   decision-failure sp message st = (UError, CError sp, add-error sp ("obligation status: unsupported: " <> message) st)
@@ -6743,12 +6743,12 @@ module Cinch.Infer where
            (index, done) -> (UPropNonZero index, CPrimitive sp (primitive-type "Bool") "/=" (CArgument sp value (CArgument sp (CInt sp carrier "0") (CArgumentsEnd sp))), done))
     else if name == "NotNull" then decision-not-null classes kinds families env locals sp input st
     else if name == "Ascii" then (case infer classes kinds families env locals input st of
-      (value, checked) -> let operand = map-term-types (normalize checked) value in
+      (value, checked) -> let operand = normalize-term-types checked value in
         if not (ascii-carrier (core-type operand)) then decision-failure sp "Ascii decides String or List Char" checked
         else case reify-argument sp env operand checked of
           (index, done) -> (UPropAscii index, CPrimitive sp (primitive-type "Bool") "#kernel.ascii" (CArgument sp operand (CArgumentsEnd sp)), done))
     else if name == "Ordered" then (case infer classes kinds families env locals input st of
-      (value, checked) -> let actual = map-term-types (normalize checked) value in
+      (value, checked) -> let actual = normalize-term-types checked value in
         let operand = case refinement-view (core-type actual) of
               URefine id display carrier predicate -> CForget sp carrier actual
               other -> actual in
@@ -6756,7 +6756,7 @@ module Cinch.Infer where
         else case reify-argument sp env operand checked of
           (index, done) -> (UPropOrdered index, CPrimitive sp (primitive-type "Bool") "#kernel.ordered" (CArgument sp operand (CArgumentsEnd sp)), done))
     else if name == "NotNaN" then (case infer classes kinds families env locals input st of
-      (value, checked) -> let actual = map-term-types (normalize checked) value in
+      (value, checked) -> let actual = normalize-term-types checked value in
         let operand = case refinement-view (core-type actual) of
               URefine id display carrier predicate -> CForget sp carrier actual
               other -> actual in
@@ -6764,7 +6764,7 @@ module Cinch.Infer where
         else case reify-argument sp env operand checked of
           (index, done) -> (UPropNotNaN index, CPrimitive sp (primitive-type "Bool") "#kernel.not-nan" (CArgument sp operand (CArgumentsEnd sp)), done))
     else if name == "Finite" then (case infer classes kinds families env locals input st of
-      (value, checked) -> let actual = map-term-types (normalize checked) value in
+      (value, checked) -> let actual = normalize-term-types checked value in
         let operand = case refinement-view (core-type actual) of
               URefine id display carrier predicate -> CForget sp carrier actual
               other -> actual in
@@ -6776,7 +6776,7 @@ module Cinch.Infer where
   decision-not-null classes kinds families env locals sp input st = case fresh-meta KType st of
     (element, opened) -> let list = collection-list element in
       case check classes kinds families env locals input list opened of
-        (value, checked) -> case reify-argument sp env (map-term-types (normalize checked) value) checked of
+        (value, checked) -> case reify-argument sp env (normalize-term-types checked value) checked of
           (index, indexed) -> case bind-pattern classes kinds families env locals (PCon sp (global-data-core-nil) (PArgsEnd sp)) list indexed of
             (empty-scope, empty, matched) ->
               let cons = PCon sp (global-data-core-cons) (pat-spine sp [PWild sp, PWild sp]) in
@@ -6786,7 +6786,7 @@ module Cinch.Infer where
                   (UPropNotNull index, CCase sp (primitive-type "Bool") value branches, done)
   infer-decision :: List (String, Kind) -> TypeContext -> ConstructorFamilies -> List CheckedBinding -> List (String, UType) -> Span -> Expr -> Store -> (CoreTerm, Store)
   infer-decision classes kinds families env locals sp syntax st = case decision-predicate classes kinds families env locals syntax st of
-    (predicate, condition, checked) -> let p = normalize checked predicate in let test = map-term-types (normalize checked) condition in let ty = decision-type p in
+    (predicate, condition, checked) -> let p = normalize checked predicate in let test = normalize-term-types checked condition in let ty = decision-type p in
       if scoped-decision-valid (proof-context env checked) (proof-facts env) ty p test then (CDecision sp ty p test, checked)
       else term-error sp "decision test does not establish its scoped predicate" checked
 
@@ -8087,7 +8087,7 @@ module Cinch.Infer where
     [] -> let gamma = proof-context env st in
       let facts = proof-facts env in
       let refined = normalize st expected in
-      let value = map-term-types (normalize st) term in
+      let value = normalize-term-types st term in
       case scoped-prove-refinement gamma facts refined value of
         Some evidence -> (CRefine sp expected evidence term, st)
         None -> case stale-proof-message env st (\prior ->
@@ -8271,7 +8271,7 @@ module Cinch.Infer where
         CLet s ty id display sc rhs inner ->
           let binding = MkLocalBinding display sc id level in
           let bound = proof-let-env env binding id sc rhs st in
-          case check-refined-binding classes kinds families bound locals sp at name rest body expected level (eligible && strict-value-pure value st) (map-term-types (relocate-local-index id level) (map-term-types (normalize st) inner)) st of
+          case check-refined-binding classes kinds families bound locals sp at name rest body expected level (eligible && strict-value-pure value st) (map-term-types (relocate-local-index id level) (normalize-term-types st inner)) st of
             (result, done) -> (CLet s expected id display sc rhs result, done)
         other -> term-error at "dependent let result has no retained witness scope" st)
       else let (scheme, pairs) = strict-value-scheme eligible level env value st in
@@ -8660,8 +8660,8 @@ module Cinch.Infer where
             case handler-residual (normalize matched label) (normalize matched (core-effects value)) of
               Some residual -> case source-effect (normalize matched label) (kinds.effects) of
                 Some declaration ->
-                  let norm-h = map-term-types (normalize matched) h in
-                  let norm-val = map-term-types (normalize matched) value in
+                  let norm-h = normalize-term-types matched h in
+                  let norm-val = normalize-term-types matched value in
                   if handler-is-evidence norm-h then (CHandle sp result label residual value h, matched)
                   else
                     let checked-do = case handled-do-error body of Some (site, reason) -> add-error site reason matched; None -> matched in
@@ -8762,7 +8762,7 @@ module Cinch.Infer where
         CLet s ty id display sc rhs inner ->
           let binding = MkLocalBinding display sc id level in
           let bound = proof-let-env env binding id sc rhs st in
-          case infer-let-binding classes kinds families bound locals sp at name rest body level wanted (eligible && strict-value-pure value st) (map-term-types (relocate-local-index id level) (map-term-types (normalize st) inner)) st of
+          case infer-let-binding classes kinds families bound locals sp at name rest body level wanted (eligible && strict-value-pure value st) (map-term-types (relocate-local-index id level) (normalize-term-types st inner)) st of
             (result, done) -> (CLet s (core-type result) id display sc rhs result, done)
         other -> term-error at "dependent let result has no retained witness scope" st)
       else let (scheme, pairs) = strict-value-scheme eligible level env value st in
@@ -8906,7 +8906,7 @@ module Cinch.Infer where
     (MemoLocal sp name id region row carrier syntax) : rest ->
       let captured = proof-env-after-writes env [(sp, None)] st in
       (case check classes kinds families captured locals syntax carrier st of
-        (value, checked) -> let effects = normalize checked (core-effects (map-term-types (normalize checked) value)) in
+        (value, checked) -> let effects = normalize checked (core-effects (normalize-term-types checked value)) in
           let allowed = (if scope-region-closed region effects then unify sp row effects checked else
             add-error (expr-span syntax) "this memo binding demands its own memo group" checked) in
           (case fresh-id allowed of
@@ -8955,7 +8955,7 @@ module Cinch.Infer where
   schedule-memo-steps region strict pending links st = case ready-memos (strict-ids strict) pending of
     (ready, waiting) -> case strict of
       [] -> (ready, st)
-      step : rest -> let value = map-term-types (normalize st) (step-value step) in
+      step : rest -> let value = normalize-term-types st (step-value step) in
         let refs = referenced-memos (task-free [] value) links in
         let checked = (if not (scope-region-closed region (core-effects value)) && pending-memo-demand refs waiting then
             add-error (step-span step) "a strict binding demands a memo before its captured locals are initialized" st
@@ -9000,7 +9000,7 @@ module Cinch.Infer where
                         -- Solved row variables inside nested calls can
                         -- introduce this scope's Eval label.
                         if scope-region-closed region result then
-                          (CMemoScope sp result region (map-term-types (normalize scheduled) term), closed)
+                          (CMemoScope sp result region (normalize-term-types scheduled term), closed)
                         else term-error sp "region escape: a value leaves its local memo group" closed))))))
 
   record RecursiveMember where
@@ -9272,7 +9272,7 @@ module Cinch.Infer where
   recursive-observation-order st group definitions = case definitions of
     [] -> []
     (RecursiveDefinition sp id name syntax value) : rest ->
-      let effects = normalize st (core-effects (map-term-types (normalize st) value)) in
+      let effects = normalize st (core-effects (normalize-term-types st value)) in
       let more = recursive-observation-order st group rest in
       case effects of
         URow UEnd -> if stable-recursive-initializer group value then more else id : more
@@ -9416,11 +9416,11 @@ module Cinch.Infer where
             case check classes kinds families env locals b carrier sorted of
               (second, sb) -> let operation = CPrimitive sp (if has op ["+", "-", "*", "/"] then carrier else primitive-type "Bool") op (CArgument sp first (CArgument sp second (CArgumentsEnd sp))) in
                 if op == "-" && type-text carrier == "Nat" then
-                  (case scoped-prove-subtraction (proof-context env sb) (proof-facts env) (map-term-types (normalize sb) first) (map-term-types (normalize sb) second) of
+                  (case scoped-prove-subtraction (proof-context env sb) (proof-facts env) (normalize-term-types sb first) (normalize-term-types sb second) of
                     Some evidence -> (CProved sp carrier evidence operation, sb)
                     None -> term-error sp "Nat subtraction needs checked ordering evidence" sb)
                 else if op == "/" then
-                  (case scoped-prove-division (proof-context env sb) (proof-facts env) (map-term-types (normalize sb) first) (map-term-types (normalize sb) second) of
+                  (case scoped-prove-division (proof-context env sb) (proof-facts env) (normalize-term-types sb first) (normalize-term-types sb second) of
                     Some evidence -> (CProved sp carrier evidence operation, sb)
                     None -> term-error sp "division needs checked NonZero evidence for its divisor" sb)
                 else (operation, sb)
@@ -9886,9 +9886,9 @@ module Cinch.Infer where
   -- the arrow walk must skip it too or it sees no arrow at all and one
   -- argument is consumed instead of the declared two.
   method-arrows :: UType -> Store -> Nat -> List UType -> (List UType, Store)
-  method-arrows ty st remaining acc = if remaining == 0 then (acc, st) else
+  method-arrows ty st remaining acc = if remaining == 0 then (reverse acc, st) else
     case method-arrow-domain ty st of
-      (domain, result, one) -> method-arrows result one (remaining - 1) (acc <> [domain])
+      (domain, result, one) -> method-arrows result one (remaining - 1) (domain : acc)
   method-arrow-domain :: UType -> Store -> (UType, UType, Store)
   method-arrow-domain ty st = case normalize st ty of
     URequire predicates body -> method-arrow-domain body st
@@ -11081,11 +11081,15 @@ module Cinch.Infer where
         (MkCoreData zero (core-data-name d) (core-data-kind d) (core-data-params d) (append-unique-ctors (core-data-constructors d) ctors)) : rest
       else d : (append-ctors-to-core-data owner ctors rest)
   append-unique-ctors :: List CoreConstructor -> List CoreConstructor -> List CoreConstructor
-  append-unique-ctors existing added = case added of
-    [] -> existing
+  append-unique-ctors existing added =
+    existing <> collect-new-ctors existing added []
+  collect-new-ctors :: List CoreConstructor -> List CoreConstructor -> List CoreConstructor -> List CoreConstructor
+  collect-new-ctors existing added acc = case added of
+    [] -> reverse acc
     c : rest ->
-      if has-core-ctor (c.constructor-name) existing then append-unique-ctors existing rest
-      else append-unique-ctors (existing <> [c]) rest
+      if has-core-ctor (c.constructor-name) existing || has-core-ctor (c.constructor-name) acc then
+        collect-new-ctors existing rest acc
+      else collect-new-ctors existing rest (c : acc)
   has-core-ctor :: String -> List CoreConstructor -> Bool
   has-core-ctor name ctors = case ctors of
     [] -> False
@@ -11556,7 +11560,7 @@ module Cinch.Infer where
   normalize-citation-arguments :: Store -> List (Nat, CoreTerm) -> List (Nat, CoreTerm)
   normalize-citation-arguments st values = case values of
     [] -> []
-    (id, value) : rest -> (id, map-term-types (normalize st) value) : (normalize-citation-arguments st rest)
+    (id, value) : rest -> (id, normalize-term-types st value) : (normalize-citation-arguments st rest)
 
   check-rewrite-citation :: List (String, Kind) -> TypeContext -> ConstructorFamilies -> List CheckedBinding -> List (String, UType) -> List CoreGiven -> CoreClass -> LawSyntax -> List Expr -> CoreTerm -> CoreTerm -> Span -> Store -> Store
   check-rewrite-citation classes kinds families env locals givens description syntax args lhs rhs sp st =
@@ -11572,7 +11576,7 @@ module Cinch.Infer where
         let (law-right, second-store) = resolve-rewrite-term classes env givens second first-store in
         let (actuals, resolved) = resolve-citation-arguments classes env givens values second-store in
         let done = finish-numbers resolved in
-        let typed = map-term-types (normalize done) in
+        let typed = normalize-term-types done in
         let substitutions = normalize-citation-arguments done actuals in
         if (case store-errors done of [] -> True; other -> False) &&
           not (rewrite-term-equal substitutions (typed rule-left) (typed law-left)
@@ -11600,7 +11604,7 @@ module Cinch.Infer where
       let (first, checked) = resolve-rewrite-term classes env givens lhs st in
       let (second, final) = resolve-rewrite-term classes env givens rhs checked in
       let done = finish-numbers final in
-      (None, if rewrite-term-equal [] (map-term-types (normalize done) first) (map-term-types (normalize done) second)
+      (None, if rewrite-term-equal [] (normalize-term-types done first) (normalize-term-types done second)
         then done else add-error sp "the justification does not prove the rule's equation" done)
     RewriteTerm (EVar sp jword) | is-verify-justification-word jword ->
       let (word-bits, is-jpl, verify-mode, proof-cache, replay-only) = rw-cfg in
@@ -11660,7 +11664,7 @@ module Cinch.Infer where
       None -> (None, replaced)
       Some test -> (case resolve-rewrite-term classes env givens test replaced of
         (resolved, done) -> (Some resolved, done))) in
-    let typed = map-term-types (normalize final) in
+    let typed = normalize-term-types final in
     let test = (case condition of None -> None; Some value -> Some (typed value)) in
     let done = restore-level level final in
     case store-errors done of
@@ -11751,13 +11755,13 @@ module Cinch.Infer where
                     let done = restore-level level checked-right in
                     if store-error-count done /= store-error-count st then ("", done) else
                       report-finite-law-samples sp (law-diagnostic-owner kinds description) name families env sampler dictionary givens
-                        (normalize-patterns checked-right patterns) (map-term-types (normalize checked-right) left) (map-term-types (normalize checked-right) right) done)
+                        (normalize-patterns checked-right patterns) (normalize-term-types checked-right left) (normalize-term-types checked-right right) done)
             (patterns, None, checked) -> (unchecked-law "the law has no checked equation", restore-level level checked))
 
   normalize-patterns :: Store -> List CorePattern -> List CorePattern
   normalize-patterns st patterns = case patterns of
     [] -> []
-    p : rest -> (map-pattern-types (normalize st) p) : (normalize-patterns st rest)
+    p : rest -> (normalize-pattern-types st p) : (normalize-patterns st rest)
 
   unchecked-law :: String -> String
   unchecked-law reason = string-concat-all ["not checked (", reason, ")"]
@@ -13109,57 +13113,111 @@ module Cinch.Infer where
   -- before the guard is returned.
   guarded-recursive-reference :: HashMap String RecordShape -> (String -> Bool) -> Bool -> Bool -> ObservationPosition -> GuardFlow -> Expr -> Option (Span, String)
   guarded-recursive-reference records group productive diverges position flow expression =
-    let nested = guarded-recursive-reference records group productive diverges position in
-    let eager = nested NoGuardFlow in
     case expression of
       ERecord sp name values -> (case position of
         GuardedObservation -> None
         other -> (case hash-map-lookup name records of
           Some (RecordShape owner labels (Some fields)) -> guarded-observation-fields records group productive diverges (is-codata-flow owner flow) fields values
-          other -> eager values))
-      ERecordField sp name value rest -> first-guard-error (eager value) (eager rest)
+          other -> guarded-recursive-reference records group productive diverges position NoGuardFlow values))
+      ERecordField sp name value rest ->
+        first-guard-error
+          (guarded-recursive-reference records group productive diverges position NoGuardFlow value)
+          (guarded-recursive-reference records group productive diverges position NoGuardFlow rest)
       EApp sp (EVar at name) (ELam site patterns body) | (name == "b.delay") -> (case position of
         GuardedObservation -> None
         other -> guarded-recursive-reference records group productive diverges
           (if is-later-flow flow then GuardedObservation else DeferredObservation) NoGuardFlow body)
-      EApp sp first second -> first-guard-error (eager first) (eager second)
-      EForget sp atoms body -> nested flow body
-      EAnn sp body annotation -> nested flow body
-      EIf sp condition yes no -> first-guard-error (eager condition) (first-guard-error (nested flow yes) (nested flow no))
-      ECase sp value alternatives -> first-guard-error (eager value) (nested flow alternatives)
-      EAlt sp pattern body rest -> first-guard-error (nested flow body) (nested flow rest)
-      ELet sp bindings body -> first-guard-error (eager bindings) (nested flow body)
-      ELetScope sp body -> nested flow body
-      ELocalGroup sp bindings body -> first-guard-error (eager bindings) (nested flow body)
-      ELetRec sp bindings body -> first-guard-error (eager bindings) (nested flow body)
-      ELocalSignature sp name ty rest -> eager rest
-      ELocalStrict sp pattern value rest -> first-guard-error (eager value) (eager rest)
-      ELocalMemo sp name value rest -> first-guard-error (eager value) (eager rest)
-      EBinding sp name rhs rest -> first-guard-error (eager rhs) (eager rest)
-      EGuarded sp condition body -> first-guard-error (eager condition) (nested flow body)
-      EArg sp first rest -> first-guard-error (eager first) (eager rest)
-      EFamilyCon sp fallback candidate arguments -> eager arguments
-      ECon sp name arguments -> eager arguments
-      EProject sp body label -> eager body
-      ETuple sp fields -> eager fields
-      EList sp fields -> eager fields
-      ERange sp fields -> eager fields
-      EMap sp fields -> eager fields
-      EBin sp operation left right -> first-guard-error (eager left) (eager right)
-      ENeg sp value -> eager value
-      ELam sp patterns body -> eager body
-      EForall sp names body -> nested flow body
-      EUsing sp bounds body -> nested flow body
-      EBind sp name rhs -> eager rhs
-      EDoLet sp simple bindings -> eager bindings
-      EDo sp statements -> eager statements
-      ESupplied sp head supplies -> first-guard-error (eager head) (eager supplies)
-      EWith sp bindings body -> first-guard-error (eager bindings) (nested flow body)
-      EHandle sp body handler-value -> first-guard-error (eager body) (eager handler-value)
-      EHandler sp label clauses -> eager clauses
-      EHandlerClause sp name patterns continuation body rest -> first-guard-error (eager body) (eager rest)
-      EQuote sp body -> nested flow body
-      ESplice sp body -> eager body
+      EApp sp first second ->
+        first-guard-error
+          (guarded-recursive-reference records group productive diverges position NoGuardFlow first)
+          (guarded-recursive-reference records group productive diverges position NoGuardFlow second)
+      EForget sp atoms body -> guarded-recursive-reference records group productive diverges position flow body
+      EAnn sp body annotation -> guarded-recursive-reference records group productive diverges position flow body
+      EIf sp condition yes no ->
+        first-guard-error
+          (guarded-recursive-reference records group productive diverges position NoGuardFlow condition)
+          (first-guard-error
+            (guarded-recursive-reference records group productive diverges position flow yes)
+            (guarded-recursive-reference records group productive diverges position flow no))
+      ECase sp value alternatives ->
+        first-guard-error
+          (guarded-recursive-reference records group productive diverges position NoGuardFlow value)
+          (guarded-recursive-reference records group productive diverges position flow alternatives)
+      EAlt sp pattern body rest ->
+        first-guard-error
+          (guarded-recursive-reference records group productive diverges position flow body)
+          (guarded-recursive-reference records group productive diverges position flow rest)
+      ELet sp bindings body ->
+        first-guard-error
+          (guarded-recursive-reference records group productive diverges position NoGuardFlow bindings)
+          (guarded-recursive-reference records group productive diverges position flow body)
+      ELetScope sp body -> guarded-recursive-reference records group productive diverges position flow body
+      ELocalGroup sp bindings body ->
+        first-guard-error
+          (guarded-recursive-reference records group productive diverges position NoGuardFlow bindings)
+          (guarded-recursive-reference records group productive diverges position flow body)
+      ELetRec sp bindings body ->
+        first-guard-error
+          (guarded-recursive-reference records group productive diverges position NoGuardFlow bindings)
+          (guarded-recursive-reference records group productive diverges position flow body)
+      ELocalSignature sp name ty rest -> guarded-recursive-reference records group productive diverges position NoGuardFlow rest
+      ELocalStrict sp pattern value rest ->
+        first-guard-error
+          (guarded-recursive-reference records group productive diverges position NoGuardFlow value)
+          (guarded-recursive-reference records group productive diverges position NoGuardFlow rest)
+      ELocalMemo sp name value rest ->
+        first-guard-error
+          (guarded-recursive-reference records group productive diverges position NoGuardFlow value)
+          (guarded-recursive-reference records group productive diverges position NoGuardFlow rest)
+      EBinding sp name rhs rest ->
+        first-guard-error
+          (guarded-recursive-reference records group productive diverges position NoGuardFlow rhs)
+          (guarded-recursive-reference records group productive diverges position NoGuardFlow rest)
+      EGuarded sp condition body ->
+        first-guard-error
+          (guarded-recursive-reference records group productive diverges position NoGuardFlow condition)
+          (guarded-recursive-reference records group productive diverges position flow body)
+      EArg sp first rest ->
+        first-guard-error
+          (guarded-recursive-reference records group productive diverges position NoGuardFlow first)
+          (guarded-recursive-reference records group productive diverges position NoGuardFlow rest)
+      EFamilyCon sp fallback candidate arguments -> guarded-recursive-reference records group productive diverges position NoGuardFlow arguments
+      ECon sp name arguments -> guarded-recursive-reference records group productive diverges position NoGuardFlow arguments
+      EProject sp body label -> guarded-recursive-reference records group productive diverges position NoGuardFlow body
+      ETuple sp fields -> guarded-recursive-reference records group productive diverges position NoGuardFlow fields
+      EList sp fields -> guarded-recursive-reference records group productive diverges position NoGuardFlow fields
+      ERange sp fields -> guarded-recursive-reference records group productive diverges position NoGuardFlow fields
+      EMap sp fields -> guarded-recursive-reference records group productive diverges position NoGuardFlow fields
+      EBin sp operation left right ->
+        first-guard-error
+          (guarded-recursive-reference records group productive diverges position NoGuardFlow left)
+          (guarded-recursive-reference records group productive diverges position NoGuardFlow right)
+      ENeg sp value -> guarded-recursive-reference records group productive diverges position NoGuardFlow value
+      ELam sp patterns body -> guarded-recursive-reference records group productive diverges position NoGuardFlow body
+      EForall sp names body -> guarded-recursive-reference records group productive diverges position flow body
+      EUsing sp bounds body -> guarded-recursive-reference records group productive diverges position flow body
+      EBind sp name rhs -> guarded-recursive-reference records group productive diverges position NoGuardFlow rhs
+      EDoLet sp simple bindings -> guarded-recursive-reference records group productive diverges position NoGuardFlow bindings
+      EDo sp statements -> guarded-recursive-reference records group productive diverges position NoGuardFlow statements
+      ESupplied sp head supplies ->
+        first-guard-error
+          (guarded-recursive-reference records group productive diverges position NoGuardFlow head)
+          (guarded-recursive-reference records group productive diverges position NoGuardFlow supplies)
+      EWith sp bindings body ->
+        first-guard-error
+          (guarded-recursive-reference records group productive diverges position NoGuardFlow bindings)
+          (guarded-recursive-reference records group productive diverges position flow body)
+      EHandle sp body handler-value ->
+        first-guard-error
+          (guarded-recursive-reference records group productive diverges position NoGuardFlow body)
+          (guarded-recursive-reference records group productive diverges position NoGuardFlow handler-value)
+      EHandler sp label clauses -> guarded-recursive-reference records group productive diverges position NoGuardFlow clauses
+      EHandlerClause sp name patterns continuation body rest ->
+        first-guard-error
+          (guarded-recursive-reference records group productive diverges position NoGuardFlow body)
+          (guarded-recursive-reference records group productive diverges position NoGuardFlow rest)
+      EQuote sp body -> guarded-recursive-reference records group productive diverges position flow body
+      ESplice sp body -> guarded-recursive-reference records group productive diverges position NoGuardFlow body
       other -> if recursive-call-allowed productive diverges position then None else case first-recursive-reference group (expr-references expression) of
         Some name -> Some (expr-span expression, name)
         None -> None
@@ -14302,7 +14360,7 @@ module Cinch.Infer where
   discharge-checked-call sp env term st = let ty = normalize st (core-type term) in
     case ty of
       URequire predicates result -> case store-error-count st of
-        0 -> let evaluated = if proof-env-invalidatable env then proof-env-after-writes env (call-operand-writes (map-term-types (normalize st) term)) st else env in
+        0 -> let evaluated = if proof-env-invalidatable env then proof-env-after-writes env (call-operand-writes (normalize-term-types st term)) st else env in
           let gamma = proof-context evaluated st in
           (case scoped-prove-predicates gamma (proof-facts evaluated) ty of
             Some evidence -> (CDischarge sp (required-body ty) evidence (dictionary-free-call term) term, st)
@@ -14669,7 +14727,7 @@ module Cinch.Infer where
   numeric-operands :: List CheckedBinding -> CoreTerm -> CoreTerm -> CoreTerm -> Store -> Option String
   numeric-operands env method left right st = case method of
     CMethod sp ty name owner slot actuals evidence -> numeric-method-for-types (proof-context env st)
-      (map-term-types (normalize st) method) (normalize st (core-type left)) (normalize st (core-type right))
+      (normalize-term-types st method) (normalize st (core-type left)) (normalize st (core-type right))
     other -> None
   checked-arithmetic-application :: List (String, Kind) -> Span -> List CheckedBinding -> CoreTerm -> CoreTerm -> Store -> Option (CoreTerm, Store)
   checked-arithmetic-application classes sp env fun right st = case fun of
@@ -14733,7 +14791,7 @@ module Cinch.Infer where
 
   apply-checked-erased-value :: List (String, Kind) -> Span -> List CheckedBinding -> CoreTerm -> CoreTerm -> Store -> (CoreTerm, Store)
   apply-checked-erased-value classes sp env fun value st =
-    let witness = map-term-types (normalize st) value in
+    let witness = normalize-term-types st value in
     let function = normalize st (core-type fun) in
     if not (erasable-value-argument witness) then term-error sp "multiplicity %0: an erased argument cannot perform effects or writes" st
     else case arrow-shape function of
@@ -14903,7 +14961,7 @@ module Cinch.Infer where
   resolve-mc-term :: List (String, Kind) -> List CheckedBinding -> CoreTerm -> Store -> (CoreTerm, Store)
   resolve-mc-term classes env term st =
     case resolve-inventory-term False classes (env-inventory env) (env-givens env) term st of
-      (resolved, checked) -> (map-term-types (normalize checked) resolved, checked)
+      (resolved, checked) -> (normalize-term-types checked resolved, checked)
 
   elaborate-machines :: List (String, Kind) -> TypeContext -> ConstructorFamilies -> List CheckedBinding
     -> List (Span, String, MachineSyntax) -> List CoreDefinition -> HashMap String UType -> List CheckedMachineInput -> Store

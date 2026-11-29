@@ -8,7 +8,7 @@
 module Cinch.Report where
 
   import Text.Lex (Span, span-start, span-end, span-line, span-col, bytes-slice)
-  import Data.String (utf8-valid-from)
+  import Data.String (utf8-valid-from, StringBuilder, sb-with-capacity, sb-push-str, sb-push-ascii, sb-finish)
   import Data.Char (is-ascii-lower)
   import Text.Scan (string-starts-with, string-drop, string-contains)
   import Text.Show (Show, show, nat-to-string)
@@ -35,37 +35,56 @@ module Cinch.Report where
   implicit instance Show_Diagnostic :: Show Diagnostic where
     show d = render-diagnostic d
 
+  -- Push `line:col` directly into a linear StringBuilder.
+  push-position :: Span -> StringBuilder %1 -> StringBuilder
+  push-position s sb =
+    let sb1 = sb-push-str sb (nat-to-string (span-line s)) in
+    let sb2 = sb-push-ascii sb1 58 in
+    sb-push-str sb2 (nat-to-string (span-col s))
+
   -- `line:col`, the position a reader navigates to.
   render-position :: Span -> String
-  render-position s =
-    string-concat (nat-to-string (span-line s)) (string-concat ":" (nat-to-string (span-col s)))
+  render-position s = sb-finish (push-position s (sb-with-capacity 16))
+
+  -- Push `rung:line:col: message` directly into a linear StringBuilder.
+  push-diagnostic :: Diagnostic -> StringBuilder %1 -> StringBuilder
+  push-diagnostic d sb =
+    let message = d.message in
+    let sb1 = sb-push-str sb (d.rung) in
+    let sb2 = sb-push-ascii sb1 58 in
+    let sb3 = push-position (d.span) sb2 in
+    let sb4 = sb-push-str sb3 ": " in
+    if string-starts-with "name is not in scope: " message then
+      let name = string-drop (string-length "name is not in scope: ") message in
+      sb-push-ascii (sb-push-str (sb-push-str (sb-push-str (sb-push-str sb4 "unknown name ") name) " (") message) 41
+    else if string-starts-with "unknown type constructor or unbound type variable: " message then
+      let name = string-drop (string-length "unknown type constructor or unbound type variable: ") message in
+      let variable = case unpack name of first : rest -> is-ascii-lower first && not (string-contains "." name); [] -> False in
+      let prefix = if variable then "unknown type variable " else "unknown type " in
+      sb-push-ascii (sb-push-str (sb-push-str (sb-push-str (sb-push-str sb4 prefix) name) " (") message) 41
+    else sb-push-str sb4 message
 
   -- `rung:line:col: message`: the shape the compiler's own diagnostics use,
   -- with the rung name where the file name goes.
   render-diagnostic :: Diagnostic -> String
-  render-diagnostic d =
-    let rung = d.rung in
-    let pos = render-position (d.span) in
-    let message = d.message in
-    let rendered = (if string-starts-with "name is not in scope: " message then
-      string-concat-all ["unknown name ", string-drop (string-length "name is not in scope: ") message, " (", message, ")"] else
-      if string-starts-with "unknown type constructor or unbound type variable: " message then
-        let name = string-drop (string-length "unknown type constructor or unbound type variable: ") message in
-        let variable = case unpack name of first : rest -> is-ascii-lower first && not (string-contains "." name); [] -> False in
-        string-concat-all [if variable then "unknown type variable " else "unknown type ", name, " (", message, ")"] else message) in
-    string-concat rung (string-concat ":" (string-concat pos (string-concat ": " rendered)))
+  render-diagnostic d = sb-finish (push-diagnostic d (sb-with-capacity 128))
 
   diagnostics-count :: List Diagnostic -> Nat
   diagnostics-count ds = case ds of
     [] -> 0
     d : rest -> 1 + diagnostics-count rest
 
+  push-diagnostics :: List Diagnostic -> StringBuilder %1 -> StringBuilder
+  push-diagnostics ds sb = case ds of
+    [] -> sb
+    d : rest -> push-diagnostics rest (sb-push-ascii (push-diagnostic d sb) 10)
+
   -- One per line, newline-terminated, so a rung can write its report to a
   -- file or a stream without further formatting.
   render-diagnostics :: List Diagnostic -> String
   render-diagnostics ds = case ds of
     [] -> empty-string
-    d : rest -> string-concat (render-diagnostic d) (string-concat "\n" (render-diagnostics rest))
+    other -> sb-finish (push-diagnostics ds (sb-with-capacity 256))
 
   -- Project bundles label their actual input files with column-one
   -- `-- source: <escaped path>` comments. These affect presentation only:
@@ -102,17 +121,30 @@ module Cinch.Report where
       case origin-label prefix source offset end of
         Some path -> origin-at wanted-line prefix source (end + 1) (line + 1) path line
         None -> origin-at wanted-line prefix source (end + 1) (line + 1) label start
+  push-source-diagnostic :: Bytes -> Bytes -> Diagnostic -> StringBuilder %1 -> StringBuilder
+  push-source-diagnostic prefix source diagnostic sb =
+    let sb1 = push-diagnostic diagnostic sb in
+    case origin-at (span-line (diagnostic.span)) prefix source 0 1 "" 0 of
+      None -> sb1
+      Some (path, line) ->
+        let sb2 = sb-push-str sb1 " (in " in
+        let sb3 = sb-push-str sb2 path in
+        let sb4 = sb-push-ascii sb3 58 in
+        let sb5 = sb-push-str sb4 (nat-to-string line) in
+        let sb6 = sb-push-ascii sb5 58 in
+        let sb7 = sb-push-str sb6 (nat-to-string (span-col (diagnostic.span))) in
+        sb-push-ascii sb7 41
   render-source-diagnostic :: Bytes -> Bytes -> Diagnostic -> String
-  render-source-diagnostic prefix source diagnostic = case origin-at (span-line (diagnostic.span)) prefix source 0 1 "" 0 of
-    None -> render-diagnostic diagnostic
-    Some (path, line) -> string-concat (render-diagnostic diagnostic)
-      (string-concat " (in " (string-concat path (string-concat ":" (string-concat (nat-to-string line)
-        (string-concat ":" (string-concat (nat-to-string (span-col (diagnostic.span))) ")"))))))
+  render-source-diagnostic prefix source diagnostic =
+    sb-finish (push-source-diagnostic prefix source diagnostic (sb-with-capacity 160))
+  push-source-diagnostics :: Bytes -> Bytes -> List Diagnostic -> StringBuilder %1 -> StringBuilder
+  push-source-diagnostics prefix source diagnostics sb = case diagnostics of
+    [] -> sb
+    first : rest -> push-source-diagnostics prefix source rest (sb-push-ascii (push-source-diagnostic prefix source first sb) 10)
   render-source-diagnostics-from :: Bytes -> Bytes -> List Diagnostic -> String
   render-source-diagnostics-from prefix source diagnostics = case diagnostics of
     [] -> empty-string
-    first : rest -> string-concat (render-source-diagnostic prefix source first)
-      (string-concat "\n" (render-source-diagnostics-from prefix source rest))
+    other -> sb-finish (push-source-diagnostics prefix source diagnostics (sb-with-capacity 256))
   render-source-diagnostics :: Bytes -> List Diagnostic -> String
   render-source-diagnostics source diagnostics =
     if utf8-valid-from source 0 then render-source-diagnostics-from (string-to-bytes "-- source: ") source diagnostics

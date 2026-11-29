@@ -72,7 +72,7 @@ module Cinch.Core where
   export CEArgument, CEArgumentsEnd
   export CQualifiedUse, CMethod, evidence-type
   export map-givens, map-evidence, map-evidences, scheme-closed, declaration-scheme-closed
-  export map-pattern-types, map-term-types, abstract-term, seal-definition, core-definition-closed
+  export map-pattern-types, map-term-types, normalize-pattern-types, normalize-term-types, abstract-term, seal-definition, core-definition-closed
   export core-definition-refusal, core-definition-refusal-with-families, core-definition-refusal-with
 
   export contract-quants-closed, contract-scheme-closed, contract-scheme-refusal, core-definition-result-types, core-definition-result-types-with-families, core-definition-result-types-with
@@ -1552,7 +1552,7 @@ module Cinch.Core where
     CHandlerEnd s -> term
     CLambda s ty p body -> CLambda s (f ty) (map-pattern-types f p) (map-term-types f body)
     CLet s ty id name sc rhs body -> CLet s (f ty) id name (map-scheme f sc) (map-term-types f rhs) (map-term-types f body)
-    CRecursiveFunctions s ty members body -> CRecursiveFunctions s (f ty) (map-recursive-functions (map-term-types f) members) (map-term-types f body)
+    CRecursiveFunctions s ty members body -> CRecursiveFunctions s (f ty) (map-term-types f members) (map-term-types f body)
     CRecursiveValues s ty region members body -> CRecursiveValues s (f ty) (f region) (map-term-types f members) (map-term-types f body)
     CRecursiveBinding id name value rest -> CRecursiveBinding id name (map-term-types f value) (map-term-types f rest)
     CRecursiveBindingsEnd -> term
@@ -1575,6 +1575,105 @@ module Cinch.Core where
     CArgument s x rest -> CArgument s (map-term-types f x) (map-term-types f rest)
     CArgumentsEnd s -> term
     CAlternative s p body rest -> CAlternative s (map-pattern-types f p) (map-term-types f body) (map-term-types f rest)
+    CAlternativesEnd s -> term
+    CError s -> term
+
+  -- Direct first-order `normalize st` traversals over CoreTerm/CorePattern
+  -- eliminating `(normalize st)` partial-application closures and `@__apply`
+  -- dispatch at every AST node during typechecking.
+  normalize-types :: Store -> List UType -> List UType
+  normalize-types st types = case types of [] -> []; ty : rest -> normalize st ty : normalize-types st rest
+
+  normalize-givens :: Store -> List CoreGiven -> List CoreGiven
+  normalize-givens st givens = case givens of [] -> []; (CoreGiven s name ty) : rest -> CoreGiven s name (normalize st ty) : normalize-givens st rest
+
+  normalize-evidence :: Store -> CoreEvidence -> CoreEvidence
+  normalize-evidence st evidence = case evidence of
+    CENeeded s ty scope -> CENeeded s (normalize st ty) (normalize-givens st scope)
+    CEGiven s ty name -> CEGiven s (normalize st ty) name
+    CECopy s carrier -> CECopy s (normalize st carrier)
+    CEKernel s carrier -> CEKernel s (normalize st carrier)
+    CEBoxed s carrier -> CEBoxed s (normalize st carrier)
+    CEInstance s ty name actuals args -> CEInstance s (normalize st ty) name (normalize-types st actuals) (normalize-evidence st args)
+    CEArgument s arg rest -> CEArgument s (normalize-evidence st arg) (normalize-evidence st rest)
+    CEArgumentsEnd s -> evidence
+
+  normalize-evidences :: Store -> List CoreEvidence -> List CoreEvidence
+  normalize-evidences st evidences = case evidences of [] -> []; e : rest -> normalize-evidence st e : normalize-evidences st rest
+
+  normalize-handler-openings :: Store -> List (Nat, UType) -> List (Nat, UType)
+  normalize-handler-openings st entries = case entries of [] -> []; (key, ty) : rest -> (key, normalize st ty) : normalize-handler-openings st rest
+
+  normalize-pattern-types :: Store -> CorePattern -> CorePattern
+  normalize-pattern-types st p = case p of
+    CPWild s ty -> CPWild s (normalize st ty)
+    CPVar s ty id name -> CPVar s (normalize st ty) id name
+    CPProof s ty id name -> CPProof s (normalize st ty) id name
+    CPErasedValue s ty id name -> CPErasedValue s (normalize st ty) id name
+    CPAs s ty id name inner -> CPAs s (normalize st ty) id name (normalize-pattern-types st inner)
+    CPConstructor s ty name actuals constructor fields -> CPConstructor s (normalize st ty) name (normalize-types st actuals) (normalize st constructor) (normalize-pattern-types st fields)
+    CPInt s ty text -> CPInt s (normalize st ty) text
+    CPString s ty text -> CPString s (normalize st ty) text
+    CPChar s ty text -> CPChar s (normalize st ty) text
+    CPSymbol s ty text -> CPSymbol s (normalize st ty) text
+    CPTuple s ty fields -> CPTuple s (normalize st ty) (normalize-pattern-types st fields)
+    CPField s x rest -> CPField s (normalize-pattern-types st x) (normalize-pattern-types st rest)
+    CPDone s -> p
+
+  normalize-term-types :: Store -> CoreTerm -> CoreTerm
+  normalize-term-types st term = case term of
+    CUse s ty name role actuals -> CUse s (normalize st ty) name role (normalize-types st actuals)
+    CLocal s ty id name actuals -> CLocal s (normalize st ty) id name (normalize-types st actuals)
+    CProofRef s ty id name -> CProofRef s (normalize st ty) id name
+    CProofRefl s predicate -> CProofRefl s (normalize st predicate)
+    CProofSearch s predicate assumption evidence -> CProofSearch s (normalize st predicate) assumption evidence
+    CDecision s ty predicate condition -> CDecision s (normalize st ty) (normalize st predicate) (normalize-term-types st condition)
+    CQualifiedUse s ty name role actuals evidence -> CQualifiedUse s (normalize st ty) name role (normalize-types st actuals) (normalize-evidences st evidence)
+    CMethod s ty name owner slot actuals evidence -> CMethod s (normalize st ty) name owner slot (normalize-types st actuals) (normalize-evidences st evidence)
+    CInt s ty text -> CInt s (normalize st ty) text
+    CString s ty text -> CString s (normalize st ty) text
+    CChar s ty text -> CChar s (normalize st ty) text
+    CSymbol s ty text -> CSymbol s (normalize st ty) text
+    CUnit s ty -> CUnit s (normalize st ty)
+    CApply s ty fun arg -> CApply s (normalize st ty) (normalize-term-types st fun) (normalize-term-types st arg)
+    CErasedApply s ty row fun witness -> CErasedApply s (normalize st ty) (normalize st row) (normalize-term-types st fun) (normalize-term-types st witness)
+    CApplyEff s ty row fun arg -> case normalize st row of
+      URow UEnd -> CApply s (normalize st ty) (normalize-term-types st fun) (normalize-term-types st arg)
+      effects -> CApplyEff s (normalize st ty) effects (normalize-term-types st fun) (normalize-term-types st arg)
+    CScope s ty region evidence callback -> CScope s (normalize st ty) (normalize st region) (normalize-evidence st evidence) (normalize-term-types st callback)
+    CMemoScope s ty region body -> CMemoScope s (normalize st ty) (normalize st region) (normalize-term-types st body)
+    CSpawn s ty token body -> CSpawn s (normalize st ty) (normalize-term-types st token) (normalize-term-types st body)
+    CJoin s ty token body -> CJoin s (normalize st ty) (normalize-term-types st token) (normalize-term-types st body)
+    CWith s ty given value body -> CWith s (normalize st ty) (CoreGiven s (given.symbol) (normalize st (given.ty))) (normalize-term-types st value) (normalize-term-types st body)
+    CHandler s ty returned operations -> CHandler s (normalize st ty) (normalize-term-types st returned) (normalize-term-types st operations)
+    CHandle s ty label residual body handled-by -> CHandle s (normalize st ty) (normalize st label) (normalize st residual) (normalize-term-types st body) (normalize-term-types st handled-by)
+    CHandlerOperation s slot openings row closure rest -> CHandlerOperation s slot (normalize-handler-openings st openings) (normalize st row) (normalize-term-types st closure) (normalize-term-types st rest)
+    CHandlerEnd s -> term
+    CLambda s ty p body -> CLambda s (normalize st ty) (normalize-pattern-types st p) (normalize-term-types st body)
+    CLet s ty id name sc rhs body -> CLet s (normalize st ty) id name (map-scheme (normalize st) sc) (normalize-term-types st rhs) (normalize-term-types st body)
+    CRecursiveFunctions s ty members body -> CRecursiveFunctions s (normalize st ty) (normalize-term-types st members) (normalize-term-types st body)
+    CRecursiveValues s ty region members body -> CRecursiveValues s (normalize st ty) (normalize st region) (normalize-term-types st members) (normalize-term-types st body)
+    CRecursiveBinding id name value rest -> CRecursiveBinding id name (normalize-term-types st value) (normalize-term-types st rest)
+    CRecursiveBindingsEnd -> term
+    CIf s ty condition yes no -> CIf s (normalize st ty) (normalize-term-types st condition) (normalize-term-types st yes) (normalize-term-types st no)
+    CCase s ty value alts -> CCase s (normalize st ty) (normalize-term-types st value) (normalize-term-types st alts)
+    CTuple s ty fields -> CTuple s (normalize st ty) (normalize-term-types st fields)
+    CPolyIntro s ty ids body -> CPolyIntro s (normalize st ty) ids (normalize-term-types st body)
+    CPolyElim s ty value args -> CPolyElim s (normalize st ty) (normalize-term-types st value) (normalize-types st args)
+    CQualIntro s ty givens body -> CQualIntro s (normalize st ty) (normalize-givens st givens) (normalize-term-types st body)
+    CQualElim s ty value evidence -> CQualElim s (normalize st ty) (normalize-term-types st value) (normalize-evidences st evidence)
+    CPrimitive s ty name args -> CPrimitive s (normalize st ty) name (normalize-term-types st args)
+    CProved s ty evidence body -> CProved s (normalize st ty) evidence (normalize-term-types st body)
+    CRefine s ty evidence body -> CRefine s (normalize st ty) evidence (normalize-term-types st body)
+    CRefineProof s ty witness body -> CRefineProof s (normalize st ty) (normalize-term-types st witness) (normalize-term-types st body)
+    CForget s ty body -> CForget s (normalize st ty) (normalize-term-types st body)
+    CCast s ty body -> CCast s (normalize st ty) (normalize-term-types st body)
+    CRequire s ty body -> CRequire s (normalize st ty) (normalize-term-types st body)
+    CDischarge s ty evidence dictionary-free body -> CDischarge s (normalize st ty) evidence dictionary-free (normalize-term-types st body)
+    CGuard s ty guard rhs -> CGuard s (normalize st ty) (normalize-term-types st guard) (normalize-term-types st rhs)
+    CArgument s x rest -> CArgument s (normalize-term-types st x) (normalize-term-types st rest)
+    CArgumentsEnd s -> term
+    CAlternative s p body rest -> CAlternative s (normalize-pattern-types st p) (normalize-term-types st body) (normalize-term-types st rest)
     CAlternativesEnd s -> term
     CError s -> term
 

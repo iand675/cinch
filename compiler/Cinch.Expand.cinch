@@ -279,17 +279,17 @@ module Cinch.Expand where
 
   scoped-template :: String -> (String -> Bool) -> (String -> Bool) -> List String -> List String -> List (String, SyntaxHandle) -> List String -> Expr -> Option Expr
   scoped-template home available stage-value names inputs handles introduced rhs =
-    let code = scoped-template home available stage-value names inputs handles introduced in
-    let handle-of = syntax-handle available names handles in case rhs of
-      ELetScope at body -> code body
+    case rhs of
+      ELetScope at body -> scoped-template home available stage-value names inputs handles introduced body
       ELet at (EBinding site local value (EBindingsEnd end)) body ->
-        let within = \bound -> scoped-template home available stage-value (without-spelling local names) (without-spelling local inputs) ((local, bound) : handles) introduced body in
-        (case handle-of value of
-          Some binding-value -> within binding-value
-          None -> (case code value of Some fragment -> within (SyntaxCode fragment); None -> None))
+        (case syntax-handle available names handles value of
+          Some binding-value -> scoped-template home available stage-value (without-spelling local names) (without-spelling local inputs) ((local, binding-value) : handles) introduced body
+          None -> (case scoped-template home available stage-value names inputs handles introduced value of
+            Some fragment -> scoped-template home available stage-value (without-spelling local names) (without-spelling local inputs) ((local, SyntaxCode fragment) : handles) introduced body
+            None -> None))
       EQuote at (ESplice site (EVar occurrence name)) | (case find-handle name handles of Some binding-value -> True; None -> False) ->
         Some (EUnmodeled site "SyntaxBinding cannot be spliced as Code")
-      EQuote at body -> (case fill-splices-with (quotation-hole code handles) body [] [] of
+      EQuote at body -> (case fill-splices-with (quotation-hole (scoped-template home available stage-value names inputs handles introduced) handles) body [] [] of
         Ok filled -> Some filled
         Err errors -> None)
       EVar at name -> (case find-syntax-local name handles of
@@ -303,26 +303,26 @@ module Cinch.Expand where
         (case template-name available names requested of Some name -> Some (ESyntaxNamed at home name (Some fields)); None -> None)
       EApp at (EVar sp op) (EVar arg param) | (op == "Syntax.capture") && available op && syntax-input param inputs ->
         Some (ESplice at (EVar arg param))
-      EApp at (EVar site op) arg | (op == "Syntax.reference") && available op -> (case handle-of arg of
+      EApp at (EVar site op) arg | (op == "Syntax.reference") && available op -> (case syntax-handle available names handles arg of
         Some (SyntaxHandle key name) -> Some (ESyntaxReference at key name)
         other -> None)
-      EApp at (EApp inner (EVar sp op) binding-value) (EVar arg param) | (op == "Syntax.captureUnder") && available op && syntax-input param inputs -> (case handle-of binding-value of
+      EApp at (EApp inner (EVar sp op) binding-value) (EVar arg param) | (op == "Syntax.captureUnder") && available op && syntax-input param inputs -> (case syntax-handle available names handles binding-value of
         Some (SyntaxHandle key name) -> Some (ESyntaxCaptureUnder at key name (EVar arg param))
         other -> None)
-      EApp at (EApp inner (EVar sp op) binding-value) body | (op == "Syntax.lambda") && available op -> (case handle-of binding-value of
+      EApp at (EApp inner (EVar sp op) binding-value) body | (op == "Syntax.lambda") && available op -> (case syntax-handle available names handles binding-value of
         Some (SyntaxHandle key name) -> if syntax-input key introduced then Some (EUnmodeled at "a syntax binding was introduced twice in the same lexical scope") else
           (case scoped-template home available stage-value names inputs handles (key : introduced) body of
             Some result -> Some (ELam at [PVar at key] result)
             None -> None)
         other -> None)
-      EApp at (EApp inner (EApp head (EVar sp op) binding-value) value) body | (op == "Syntax.letIn") && available op -> (case handle-of binding-value of
+      EApp at (EApp inner (EApp head (EVar sp op) binding-value) value) body | (op == "Syntax.letIn") && available op -> (case syntax-handle available names handles binding-value of
         Some (SyntaxHandle key name) -> if syntax-input key introduced then Some (EUnmodeled at "a syntax binding was introduced twice in the same lexical scope") else
-          (case (code value, scoped-template home available stage-value names inputs handles (key : introduced) body) of
+          (case (scoped-template home available stage-value names inputs handles introduced value, scoped-template home available stage-value names inputs handles (key : introduced) body) of
             (Some bound, Some result) -> Some (ELet at (EBinding at key bound (EBindingsEnd at)) result)
             other -> None)
         other -> None)
       EApp at (EApp inner (EVar sp op) function) argument | (op == "Syntax.apply") && available op ->
-        (case (code function, code argument) of
+        (case (scoped-template home available stage-value names inputs handles introduced function, scoped-template home available stage-value names inputs handles introduced argument) of
           (Some head, Some value) -> Some (EApp at head value)
           other -> None)
       other -> None
