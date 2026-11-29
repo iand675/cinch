@@ -214,9 +214,14 @@ module Cinch.Ownership where
     CPField sp first rest -> 1 + pattern-field-count rest
     other -> 0
 
-  -- Does `term` allocate a uniform `arity`-field constructor on its evaluation
-  -- spine (matching `expression-with-reuse`: `let`, `if`, proof wrappers, and
-  -- direct constructor applications, NOT nested `case` which frees the token)?
+  tuple-arg-count :: CoreTerm -> Nat
+  tuple-arg-count args = case args of
+    CArgument sp first rest -> 1 + tuple-arg-count rest
+    other -> 0
+
+  -- Does `term` allocate a uniform `arity`-field constructor or tuple on its
+  -- evaluation spine (matching `expression-with-reuse`: `let`, `if`, proof
+  -- wrappers, direct constructor applications, and `CTuple`)?
   arm-has-reuse-alloc :: Nat -> CoreTerm -> Bool
   arm-has-reuse-alloc arity term =
     if arity == 0 then False
@@ -232,6 +237,7 @@ module Cinch.Ownership where
       CCast sp ty body -> arm-has-reuse-alloc arity body
       CRequire sp ty body -> arm-has-reuse-alloc arity body
       CDischarge sp ty ev _ body -> arm-has-reuse-alloc arity body
+      CTuple sp ty fields -> tuple-arg-count fields == arity
       other -> case call-head term of
         CUse sp ty name role actuals | same-str role "constructor" ->
           list-length (call-args term []) == arity
