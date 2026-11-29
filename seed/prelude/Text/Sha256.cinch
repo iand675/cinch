@@ -12,7 +12,8 @@ module Text.Sha256 where
   import Data.Nat
   import Data.Result
   import Data.String
-  import Data.Wide (bit-or-u128, bit-xor-u128, simd-u32x4-add, simd-u32x4-rotr, simd-u32x4-shr, simd-u64x2-pack, u64-to-u128, wrapping-shl-u128, wrapping-shr-u128, wrapping-u128-to-u32, wrapping-u128-to-u64)
+  import Data.Wide (bit-or-u128, bit-xor-u128, simd-u32x4-add, simd-u32x4-pack, simd-u32x4-rotr, simd-u32x4-shr, simd-u64x2-pack, u64-to-u128, wrapping-shl-u128, wrapping-shr-u128, wrapping-u128-to-u32, wrapping-u128-to-u64)
+  import Prim.Wide (cpu-has-sha2, cpu-has-shani, sha256-h-u128, sha256-h2-u128, sha256-su0-u128, sha256-su1-u128, sha256-rnds2-u128)
   import Text.Binary
 
   export sha256-size, sha224-size, sha256-block-size, sha256-sum, sha224-sum
@@ -408,9 +409,248 @@ module Text.Sha256 where
     63 -> 3329325298
     _ -> 0
 
+  -- | Byte-swap four big-endian 32-bit words packed inside one U128 load.
+  #[inline(always)]
+  bswap-u32x4 :: U128 -> U128
+  bswap-u32x4 raw =
+    let lo = wire-pair (wrapping-u128-to-u64 raw) in
+    let hi = wire-pair (wrapping-u128-to-u64 (wrapping-shr-u128 raw 64)) in
+    simd-u64x2-pack lo hi
+
   -- | Compress every complete 64-byte block starting at offset without allocating per block.
+  -- Automatically dispatches across ARMv8 SHA-2 (`ArmSha2`), x86_64 SHA-NI (`ShaNi`),
+  -- and the portable 128-bit SIMD-schedule baseline via runtime ISA multiversioning.
+  #[multiversion]
   blocks-from :: Sha256Words -> Bytes -> I64 -> Sha256Words
-  blocks-from words input offset = case words of
+  blocks-from words input offset =
+    if ne-u32 (cpu-has-sha2 0) 0 then
+      blocks-from-arm words input offset
+    else if ne-u32 (cpu-has-shani 0) 0 then
+      blocks-from-shani words input offset
+    else
+      blocks-from-portable words input offset
+
+  -- | ARMv8 hardware SHA-256 (`sha256h`/`sha256h2`/`sha256su0`/`sha256su1`) entry.
+  blocks-from-arm :: Sha256Words -> Bytes -> I64 -> Sha256Words
+  blocks-from-arm words input offset =
+    let nn = bytes-len input in
+    if 64 <= nn then
+      let lim16-n = nn - 16 in
+      let lim16 = nat-to-i64 lim16-n in
+      case words of
+        ShaWords ab cd ef gh ->
+          sha256-arm-loop input lim16-n lim16 offset (simd-u64x2-pack ab cd) (simd-u64x2-pack ef gh)
+    else words
+
+  -- | Fully unrolled 64-round ARMv8 SHA-256 multi-block loop with hoisted I64 bounds and zero Nat boxing.
+  sha256-arm-loop :: using (lim16-n + 16 <= bytes-len input) => (input :: Bytes) -> (lim16-n :: Nat) -> (lim16 :: refined (r == lim16-n) I64) -> I64 -> U128 -> U128 -> Sha256Words
+  sha256-arm-loop input lim16-n lim16 pos h0 h1 =
+    let p1 = wrapping-add-i64 pos 16 in
+    let p2 = wrapping-add-i64 pos 32 in
+    let p3 = wrapping-add-i64 pos 48 in
+    if 0 <= pos && pos <= lim16 && 0 <= p1 && p1 <= lim16 && 0 <= p2 && p2 <= lim16 && 0 <= p3 && p3 <= lim16 then
+      let w0 = bswap-u32x4 (bytes-load-u128-at input pos) in
+      let w1 = bswap-u32x4 (bytes-load-u128-at input p1) in
+      let w2 = bswap-u32x4 (bytes-load-u128-at input p2) in
+      let w3 = bswap-u32x4 (bytes-load-u128-at input p3) in
+      -- Rounds 0..3
+      let wk0 = simd-u32x4-add w0 (simd-u32x4-pack 0x428a2f98 0x71374491 0xb5c0fbcf 0xe9b5dba5) in
+      let a1 = sha256-h-u128 h0 h1 wk0 in
+      let e1 = sha256-h2-u128 h1 h0 wk0 in
+      let w4 = sha256-su1-u128 (sha256-su0-u128 w0 w1) w2 w3 in
+      -- Rounds 4..7
+      let wk1 = simd-u32x4-add w1 (simd-u32x4-pack 0x3956c25b 0x59f111f1 0x923f82a4 0xab1c5ed5) in
+      let a2 = sha256-h-u128 a1 e1 wk1 in
+      let e2 = sha256-h2-u128 e1 a1 wk1 in
+      let w5 = sha256-su1-u128 (sha256-su0-u128 w1 w2) w3 w4 in
+      -- Rounds 8..11
+      let wk2 = simd-u32x4-add w2 (simd-u32x4-pack 0xd807aa98 0x12835b01 0x243185be 0x550c7dc3) in
+      let a3 = sha256-h-u128 a2 e2 wk2 in
+      let e3 = sha256-h2-u128 e2 a2 wk2 in
+      let w6 = sha256-su1-u128 (sha256-su0-u128 w2 w3) w4 w5 in
+      -- Rounds 12..15
+      let wk3 = simd-u32x4-add w3 (simd-u32x4-pack 0x72be5d74 0x80deb1fe 0x9bdc06a7 0xc19bf174) in
+      let a4 = sha256-h-u128 a3 e3 wk3 in
+      let e4 = sha256-h2-u128 e3 a3 wk3 in
+      let w7 = sha256-su1-u128 (sha256-su0-u128 w3 w4) w5 w6 in
+      -- Rounds 16..19
+      let wk4 = simd-u32x4-add w4 (simd-u32x4-pack 0xe49b69c1 0xefbe4786 0x0fc19dc6 0x240ca1cc) in
+      let a5 = sha256-h-u128 a4 e4 wk4 in
+      let e5 = sha256-h2-u128 e4 a4 wk4 in
+      let w8 = sha256-su1-u128 (sha256-su0-u128 w4 w5) w6 w7 in
+      -- Rounds 20..23
+      let wk5 = simd-u32x4-add w5 (simd-u32x4-pack 0x2de92c6f 0x4a7484aa 0x5cb0a9dc 0x76f988da) in
+      let a6 = sha256-h-u128 a5 e5 wk5 in
+      let e6 = sha256-h2-u128 e5 a5 wk5 in
+      let w9 = sha256-su1-u128 (sha256-su0-u128 w5 w6) w7 w8 in
+      -- Rounds 24..27
+      let wk6 = simd-u32x4-add w6 (simd-u32x4-pack 0x983e5152 0xa831c66d 0xb00327c8 0xbf597fc7) in
+      let a7 = sha256-h-u128 a6 e6 wk6 in
+      let e7 = sha256-h2-u128 e6 a6 wk6 in
+      let w10 = sha256-su1-u128 (sha256-su0-u128 w6 w7) w8 w9 in
+      -- Rounds 28..31
+      let wk7 = simd-u32x4-add w7 (simd-u32x4-pack 0xc6e00bf3 0xd5a79147 0x06ca6351 0x14292967) in
+      let a8 = sha256-h-u128 a7 e7 wk7 in
+      let e8 = sha256-h2-u128 e7 a7 wk7 in
+      let w11 = sha256-su1-u128 (sha256-su0-u128 w7 w8) w9 w10 in
+      -- Rounds 32..35
+      let wk8 = simd-u32x4-add w8 (simd-u32x4-pack 0x27b70a85 0x2e1b2138 0x4d2c6dfc 0x53380d13) in
+      let a9 = sha256-h-u128 a8 e8 wk8 in
+      let e9 = sha256-h2-u128 e8 a8 wk8 in
+      let w12 = sha256-su1-u128 (sha256-su0-u128 w8 w9) w10 w11 in
+      -- Rounds 36..39
+      let wk9 = simd-u32x4-add w9 (simd-u32x4-pack 0x650a7354 0x766a0abb 0x81c2c92e 0x92722c85) in
+      let a10 = sha256-h-u128 a9 e9 wk9 in
+      let e10 = sha256-h2-u128 e9 a9 wk9 in
+      let w13 = sha256-su1-u128 (sha256-su0-u128 w9 w10) w11 w12 in
+      -- Rounds 40..43
+      let wk10 = simd-u32x4-add w10 (simd-u32x4-pack 0xa2bfe8a1 0xa81a664b 0xc24b8b70 0xc76c51a3) in
+      let a11 = sha256-h-u128 a10 e10 wk10 in
+      let e11 = sha256-h2-u128 e10 a10 wk10 in
+      let w14 = sha256-su1-u128 (sha256-su0-u128 w10 w11) w12 w13 in
+      -- Rounds 44..47
+      let wk11 = simd-u32x4-add w11 (simd-u32x4-pack 0xd192e819 0xd6990624 0xf40e3585 0x106aa070) in
+      let a12 = sha256-h-u128 a11 e11 wk11 in
+      let e12 = sha256-h2-u128 e11 a11 wk11 in
+      let w15 = sha256-su1-u128 (sha256-su0-u128 w11 w12) w13 w14 in
+      -- Rounds 48..51
+      let wk12 = simd-u32x4-add w12 (simd-u32x4-pack 0x19a4c116 0x1e376c08 0x2748774c 0x34b0bcb5) in
+      let a13 = sha256-h-u128 a12 e12 wk12 in
+      let e13 = sha256-h2-u128 e12 a12 wk12 in
+      -- Rounds 52..55
+      let wk13 = simd-u32x4-add w13 (simd-u32x4-pack 0x391c0cb3 0x4ed8aa4a 0x5b9cca4f 0x682e6ff3) in
+      let a14 = sha256-h-u128 a13 e13 wk13 in
+      let e14 = sha256-h2-u128 e13 a13 wk13 in
+      -- Rounds 56..59
+      let wk14 = simd-u32x4-add w14 (simd-u32x4-pack 0x748f82ee 0x78a5636f 0x84c87814 0x8cc70208) in
+      let a15 = sha256-h-u128 a14 e14 wk14 in
+      let e15 = sha256-h2-u128 e14 a14 wk14 in
+      -- Rounds 60..63
+      let wk15 = simd-u32x4-add w15 (simd-u32x4-pack 0x90befffa 0xa4506ceb 0xbef9a3f7 0xc67178f2) in
+      let a16 = sha256-h-u128 a15 e15 wk15 in
+      let e16 = sha256-h2-u128 e15 a15 wk15 in
+      sha256-arm-loop input lim16-n lim16 (wrapping-add-i64 pos 64)
+        (simd-u32x4-add h0 a16) (simd-u32x4-add h1 e16)
+    else
+      ShaWords
+        (wrapping-u128-to-u64 h0)
+        (wrapping-u128-to-u64 (wrapping-shr-u128 h0 64))
+        (wrapping-u128-to-u64 h1)
+        (wrapping-u128-to-u64 (wrapping-shr-u128 h1 64))
+
+  -- | x86_64 SHA-NI hardware SHA-256 (`sha256rnds2` + SSE2 schedule) entry.
+  blocks-from-shani :: Sha256Words -> Bytes -> I64 -> Sha256Words
+  blocks-from-shani words input offset =
+    let nn = bytes-len input in
+    if 64 <= nn then
+      let lim16-n = nn - 16 in
+      let lim16 = nat-to-i64 lim16-n in
+      case words of
+        ShaWords ab cd ef gh ->
+          let s0 = simd-u32x4-pack (word-high ef) (word-low ef) (word-high ab) (word-low ab) in
+          let s1 = simd-u32x4-pack (word-high gh) (word-low gh) (word-high cd) (word-low cd) in
+          sha256-shani-loop input lim16-n lim16 offset s0 s1
+    else words
+
+  -- | Fully unrolled 64-round x86_64 SHA-NI multi-block loop (`s0 = [f,e,b,a]`, `s1 = [h,g,d,c]`).
+  sha256-shani-loop :: using (lim16-n + 16 <= bytes-len input) => (input :: Bytes) -> (lim16-n :: Nat) -> (lim16 :: refined (r == lim16-n) I64) -> I64 -> U128 -> U128 -> Sha256Words
+  sha256-shani-loop input lim16-n lim16 pos h0 h1 =
+    let p1 = wrapping-add-i64 pos 16 in
+    let p2 = wrapping-add-i64 pos 32 in
+    let p3 = wrapping-add-i64 pos 48 in
+    if 0 <= pos && pos <= lim16 && 0 <= p1 && p1 <= lim16 && 0 <= p2 && p2 <= lim16 && 0 <= p3 && p3 <= lim16 then
+      let w0 = bswap-u32x4 (bytes-load-u128-at input pos) in
+      let w1 = bswap-u32x4 (bytes-load-u128-at input p1) in
+      let w2 = bswap-u32x4 (bytes-load-u128-at input p2) in
+      let w3 = bswap-u32x4 (bytes-load-u128-at input p3) in
+      -- Rounds 0..3
+      let wk0 = simd-u32x4-add w0 (simd-u32x4-pack 0x428a2f98 0x71374491 0xb5c0fbcf 0xe9b5dba5) in
+      let t1 = sha256-rnds2-u128 h1 h0 wk0 in
+      let a1 = sha256-rnds2-u128 h0 t1 (wrapping-shr-u128 wk0 64) in
+      let w4 = sha256-schedule w0 w1 w2 w3 in
+      -- Rounds 4..7
+      let wk1 = simd-u32x4-add w1 (simd-u32x4-pack 0x3956c25b 0x59f111f1 0x923f82a4 0xab1c5ed5) in
+      let t2 = sha256-rnds2-u128 t1 a1 wk1 in
+      let a2 = sha256-rnds2-u128 a1 t2 (wrapping-shr-u128 wk1 64) in
+      let w5 = sha256-schedule w1 w2 w3 w4 in
+      -- Rounds 8..11
+      let wk2 = simd-u32x4-add w2 (simd-u32x4-pack 0xd807aa98 0x12835b01 0x243185be 0x550c7dc3) in
+      let t3 = sha256-rnds2-u128 t2 a2 wk2 in
+      let a3 = sha256-rnds2-u128 a2 t3 (wrapping-shr-u128 wk2 64) in
+      let w6 = sha256-schedule w2 w3 w4 w5 in
+      -- Rounds 12..15
+      let wk3 = simd-u32x4-add w3 (simd-u32x4-pack 0x72be5d74 0x80deb1fe 0x9bdc06a7 0xc19bf174) in
+      let t4 = sha256-rnds2-u128 t3 a3 wk3 in
+      let a4 = sha256-rnds2-u128 a3 t4 (wrapping-shr-u128 wk3 64) in
+      let w7 = sha256-schedule w3 w4 w5 w6 in
+      -- Rounds 16..19
+      let wk4 = simd-u32x4-add w4 (simd-u32x4-pack 0xe49b69c1 0xefbe4786 0x0fc19dc6 0x240ca1cc) in
+      let t5 = sha256-rnds2-u128 t4 a4 wk4 in
+      let a5 = sha256-rnds2-u128 a4 t5 (wrapping-shr-u128 wk4 64) in
+      let w8 = sha256-schedule w4 w5 w6 w7 in
+      -- Rounds 20..23
+      let wk5 = simd-u32x4-add w5 (simd-u32x4-pack 0x2de92c6f 0x4a7484aa 0x5cb0a9dc 0x76f988da) in
+      let t6 = sha256-rnds2-u128 t5 a5 wk5 in
+      let a6 = sha256-rnds2-u128 a5 t6 (wrapping-shr-u128 wk5 64) in
+      let w9 = sha256-schedule w5 w6 w7 w8 in
+      -- Rounds 24..27
+      let wk6 = simd-u32x4-add w6 (simd-u32x4-pack 0x983e5152 0xa831c66d 0xb00327c8 0xbf597fc7) in
+      let t7 = sha256-rnds2-u128 t6 a6 wk6 in
+      let a7 = sha256-rnds2-u128 a6 t7 (wrapping-shr-u128 wk6 64) in
+      let w10 = sha256-schedule w6 w7 w8 w9 in
+      -- Rounds 28..31
+      let wk7 = simd-u32x4-add w7 (simd-u32x4-pack 0xc6e00bf3 0xd5a79147 0x06ca6351 0x14292967) in
+      let t8 = sha256-rnds2-u128 t7 a7 wk7 in
+      let a8 = sha256-rnds2-u128 a7 t8 (wrapping-shr-u128 wk7 64) in
+      let w11 = sha256-schedule w7 w8 w9 w10 in
+      -- Rounds 32..35
+      let wk8 = simd-u32x4-add w8 (simd-u32x4-pack 0x27b70a85 0x2e1b2138 0x4d2c6dfc 0x53380d13) in
+      let t9 = sha256-rnds2-u128 t8 a8 wk8 in
+      let a9 = sha256-rnds2-u128 a8 t9 (wrapping-shr-u128 wk8 64) in
+      let w12 = sha256-schedule w8 w9 w10 w11 in
+      -- Rounds 36..39
+      let wk9 = simd-u32x4-add w9 (simd-u32x4-pack 0x650a7354 0x766a0abb 0x81c2c92e 0x92722c85) in
+      let t10 = sha256-rnds2-u128 t9 a9 wk9 in
+      let a10 = sha256-rnds2-u128 a9 t10 (wrapping-shr-u128 wk9 64) in
+      let w13 = sha256-schedule w9 w10 w11 w12 in
+      -- Rounds 40..43
+      let wk10 = simd-u32x4-add w10 (simd-u32x4-pack 0xa2bfe8a1 0xa81a664b 0xc24b8b70 0xc76c51a3) in
+      let t11 = sha256-rnds2-u128 t10 a10 wk10 in
+      let a11 = sha256-rnds2-u128 a10 t11 (wrapping-shr-u128 wk10 64) in
+      let w14 = sha256-schedule w10 w11 w12 w13 in
+      -- Rounds 44..47
+      let wk11 = simd-u32x4-add w11 (simd-u32x4-pack 0xd192e819 0xd6990624 0xf40e3585 0x106aa070) in
+      let t12 = sha256-rnds2-u128 t11 a11 wk11 in
+      let a12 = sha256-rnds2-u128 a11 t12 (wrapping-shr-u128 wk11 64) in
+      let w15 = sha256-schedule w11 w12 w13 w14 in
+      -- Rounds 48..51
+      let wk12 = simd-u32x4-add w12 (simd-u32x4-pack 0x19a4c116 0x1e376c08 0x2748774c 0x34b0bcb5) in
+      let t13 = sha256-rnds2-u128 t12 a12 wk12 in
+      let a13 = sha256-rnds2-u128 a12 t13 (wrapping-shr-u128 wk12 64) in
+      -- Rounds 52..55
+      let wk13 = simd-u32x4-add w13 (simd-u32x4-pack 0x391c0cb3 0x4ed8aa4a 0x5b9cca4f 0x682e6ff3) in
+      let t14 = sha256-rnds2-u128 t13 a13 wk13 in
+      let a14 = sha256-rnds2-u128 a13 t14 (wrapping-shr-u128 wk13 64) in
+      -- Rounds 56..59
+      let wk14 = simd-u32x4-add w14 (simd-u32x4-pack 0x748f82ee 0x78a5636f 0x84c87814 0x8cc70208) in
+      let t15 = sha256-rnds2-u128 t14 a14 wk14 in
+      let a15 = sha256-rnds2-u128 a14 t15 (wrapping-shr-u128 wk14 64) in
+      -- Rounds 60..63
+      let wk15 = simd-u32x4-add w15 (simd-u32x4-pack 0x90befffa 0xa4506ceb 0xbef9a3f7 0xc67178f2) in
+      let t16 = sha256-rnds2-u128 t15 a15 wk15 in
+      let a16 = sha256-rnds2-u128 a15 t16 (wrapping-shr-u128 wk15 64) in
+      sha256-shani-loop input lim16-n lim16 (wrapping-add-i64 pos 64)
+        (simd-u32x4-add h0 a16) (simd-u32x4-add h1 t16)
+    else
+      ShaWords
+        (pack-pair (lane3 h0) (lane2 h0))
+        (pack-pair (lane3 h1) (lane2 h1))
+        (pack-pair (lane1 h0) (lane0 h0))
+        (pack-pair (lane1 h1) (lane0 h1))
+
+  -- | Portable baseline multi-block compression entry.
+  blocks-from-portable :: Sha256Words -> Bytes -> I64 -> Sha256Words
+  blocks-from-portable words input offset = case words of
     ShaWords ab cd ef gh ->
       blocks-loop input offset (bytes-len-i64 input)
         (word-low ab) (word-high ab) (word-low cd) (word-high cd)
