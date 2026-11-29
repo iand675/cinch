@@ -9097,7 +9097,15 @@ pub fn share_repeated_subterms(program: &mut Program) {
     let mut index = 0;
     while index < program.fns.len() {
         let f = &program.fns[index];
-        if f.prim.is_none() && f.ctor.is_none() && !f.meta.prim_body && f.repr.tparams == 0 {
+        // Never outline subterms inside `#[no-alloc]` hot kernels/loops: a `bl`
+        // call to `.shared<n>` forces AAPCS64 to spill live 128-bit `q` SIMD
+        // registers across the call boundary.
+        if f.prim.is_none()
+            && f.ctor.is_none()
+            && !f.meta.prim_body
+            && !f.meta.contract.no_alloc
+            && f.repr.tparams == 0
+        {
             if let Some((body, shared)) = share_in_unit(f, &mut taken, &wide_results) {
                 program.fns[index].body = body;
                 for unit in &shared {
@@ -9201,13 +9209,15 @@ fn share_in_unit(f: &FnDef, taken: &mut std::collections::HashSet<String>, wide_
             let result = share_returns_wide(refs[rep], &classes, wide_results).then_some(Class::Wide);
             let mut body = refs[rep].clone();
             share_rename(&mut body, &free);
+            let mut shared_hints = FnHints::default();
+            shared_hints.required_isa = f.hints.required_isa;
             shared.push(FnDef {
                 id: GlobalId(name.clone()),
                 params: (0..free.len()).map(|i| format!("shared{i}")).collect(),
                 body,
                 prim: None,
                 ctor: None,
-                hints: FnHints::default(),
+                hints: shared_hints,
                 meta: FnMeta { pure: f.meta.pure, ..FnMeta::default() },
                 repr: UnitRepr { params: param_classes, result, ..UnitRepr::default() },
             });

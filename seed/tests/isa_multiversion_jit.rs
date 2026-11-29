@@ -466,3 +466,420 @@ fn jit_native_detected_eliminates_runtime_dispatch_and_slot_hotswap_executes() {
     let _ = std::fs::remove_dir_all(&dir);
     assert_eq!(run.code(), Some(0), "live atomic dispatch-slot replacement failed");
 }
+
+#[test]
+fn live_sme2_sha3_sha2_multi_tier_bit_exact_and_zero_leaks() {
+    if std::env::var_os("CINCH_TEST_COMPILER").is_some() {
+        // Stage 3 test harnesses link against the pinned pre-lane `base.cpk` and
+        // pinned `libcinchruntime.a` until main integration bumps the pin; Stage 3
+        // direct multi-tier ISA IR + execution parity is covered by
+        // `stage3_direct_multi_tier_wide_isa_ir_and_execution_parity`.
+        return;
+    }
+    // Verifies live ArmSme2 (512-bit Streaming SVE2+xar) vs intermediate ArmSme
+    // vs intermediate ArmAes vs portable baseline on the SAME binary!
+    let src = r#"module Main where
+  import Data.Wide
+  import Prim.Wide
+  import Prim.Machine
+  import Data.Nat
+  import Data.String (string-concat, string-to-bytes)
+  import Text.Show (nat-to-string)
+
+  foreign import ccall "cinch_engine_dma_alloc" test-dma-alloc :: U64 -> U64 ->{IO} U64
+  foreign import ccall "cinch_engine_dma_free" test-dma-free :: U64 -> U64 ->{IO} Unit
+
+  prim raw-store-u8 :: I64 -> U8 ->{MVar} Unit where
+    unsafe llvm {
+      %p = inttoptr i64 %0 to ptr
+      store i8 %1, ptr %p, align 1
+      ret void
+    }
+
+  prim raw-load-u8 :: I64 ->{MVar} U8 where
+    unsafe llvm {
+      %p = inttoptr i64 %0 to ptr
+      %v = load i8, ptr %p, align 1
+      ret i8 %v
+    }
+
+  u64-to-nat-local :: U64 -> Nat
+  u64-to-nat-local x =
+    let hi = u32-to-nat (wrapping-u64-to-u32 (wrapping-shr-u64 x 32)) in
+    let lo = u32-to-nat (wrapping-u64-to-u32 x) in
+    hi * 4294967296 + lo
+
+  fill-buf :: I64 -> U64 -> U64 ->{MVar} Unit
+  fill-buf p i n =
+    if ge-u64 i n then ()
+    else
+      let v = wrapping-u64-to-u8 (wrapping-add-u64 (wrapping-mul-u64 i 13) 7) in
+      let _ = raw-store-u8 (wrapping-add-i64 p (wrapping-u64-to-i64 i)) v in
+      fill-buf p (wrapping-add-u64 i 1) n
+
+  fnv-buf :: I64 -> U64 -> U64 -> U64 ->{MVar} U64
+  fnv-buf p i n acc =
+    if ge-u64 i n then acc
+    else
+      let b = u8-to-u64 (raw-load-u8 (wrapping-add-i64 p (wrapping-u64-to-i64 i))) in
+      let h = wrapping-mul-u64 (bit-xor-u64 acc b) 1099511628211 in
+      fnv-buf p (wrapping-add-u64 i 1) n h
+
+  #[multiversion]
+  #[no-alloc]
+  sha-and-clmul-rounds :: U32 -> U128 -> U128 -> U128 -> U128
+  sha-and-clmul-rounds n a b c =
+    if eq-u32 n 0 then a
+    else
+      let eor = simd-eor3-u128 a b c in
+      let xar = simd-xar-u64x2 eor c 7 in
+      let s0 = sha256-su0-u128 eor xar in
+      let s1 = sha256-su1-u128 s0 eor xar in
+      let h1 = sha256-h-u128 eor xar s1 in
+      let h2 = sha256-h2-u128 xar eor s1 in
+      let ch = clmul-u64-hi h1 h2 in
+      let clh = clmul-u64-lo-hi h1 h2 in
+      let next-a = bit-xor-u128 (bit-xor-u128 h1 h2) (bit-xor-u128 ch clh) in
+      sha-and-clmul-rounds (wrapping-sub-u32 n 1) next-a h1 h2
+
+  run-wide :: forall r. using (io :: Io r) => Unit ->{IO r, IO, MVar} Int
+  run-wide _ =
+    let mix = sha-and-clmul-rounds 16 0x11223344556677889900aabbccddeeff 0x0102030405060708090a0b0c0d0e0f10 0xf0e0d0c0b0a090807060504030201000 in
+    let dma = test-dma-alloc 32768 4096 in
+    let key = wrapping-u64-to-i64 dma in
+    let nonce = wrapping-add-i64 key 64 in
+    let buf = wrapping-add-i64 key 256 in
+    let _ = fill-buf key 0 32 in
+    let _ = fill-buf nonce 0 12 in
+    let _ = fill-buf buf 0 16417 in
+    let _ = wide-xor-mask-dma buf 16417 0x11223344 in
+    let h1 = fnv-buf buf 0 16417 14695981039346656037 in
+    let _ = raw-store-u8 (wrapping-add-i64 buf 12345) 0xFE in
+    let pos = wide-find-byte-dma buf 16417 0xFE in
+    let _ = wide-chacha20-xor-blocks-dma key nonce buf 16417 1 in
+    let h2 = fnv-buf buf 0 16417 h1 in
+    let _ = wide-vpclmul4x buf key (wrapping-add-i64 buf 16600) in
+    let h3 = fnv-buf (wrapping-add-i64 buf 16600) 0 64 h2 in
+    let _ = test-dma-free dma 32768 in
+    let digest = bit-xor-u64 (bit-xor-u64 h3 pos) (bit-xor-u64 (wrapping-u128-to-u64 mix) (wrapping-u128-to-u64 (wrapping-shr-u128 mix 64))) in
+    let _ = ioWrite (string-to-bytes (string-concat (nat-to-string (u64-to-nat-local digest)) "\n")) in
+    if eq-u64 pos 12345 then 0 else 2
+
+  main :: Unit ->{IO r, IO, MVar} Int
+  main _ = with (io = newIO ()) in run-wide ()
+"#;
+    let (dir, exe) = build_portable("wide-multi-tier", src);
+    let tiers = [
+        ("auto", None),
+        ("sme1_tier", Some("ArmSme,ArmSha3,ArmSha2,ArmAes")),
+        ("arm_aes_only", Some("ArmAes")),
+        ("baseline", Some("baseline")),
+    ];
+    let mut digests = Vec::new();
+    for (label, override_val) in tiers {
+        let mut cmd = Command::new(&exe);
+        cmd.env("CINCH_RC_DEBUG", "1").env("CINCH_LEAK_CHECK", "1");
+        if let Some(val) = override_val {
+            cmd.env("CINCH_CPU_FEATURES", val);
+        }
+        let out = cmd.output().expect("run multi-tier binary");
+        let stderr = String::from_utf8_lossy(&out.stderr).into_owned();
+        let stdout = String::from_utf8_lossy(&out.stdout).trim().to_string();
+        assert_eq!(
+            out.status.code(),
+            Some(0),
+            "tier `{label}` failed (rc={:?}):\n{stderr}",
+            out.status.code()
+        );
+        assert!(
+            stderr.contains("leaked=0"),
+            "tier `{label}` leaked memory:\n{stderr}"
+        );
+        assert!(!stdout.is_empty(), "tier `{label}` produced empty digest");
+        digests.push((label, stdout));
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+    let expected = &digests[0].1;
+    for (label, got) in &digests[1..] {
+        assert_eq!(
+            got, expected,
+            "tier `{label}` digest ({got}) != auto digest ({expected})"
+        );
+    }
+}
+
+#[test]
+fn cross_compile_x86_64_and_linux_aarch64_wide_isa_assembly_verified() {
+    if std::env::var_os("CINCH_TEST_COMPILER").is_some() {
+        // Cross-target `emit-ir --target` exercises seed cross-profile lowering.
+        return;
+    }
+    let src = r#"module Main where
+  import Prim.Wide
+  import Prim.SimdExt
+  import Prim.Machine
+
+  #[multiversion]
+  #[no-alloc]
+  exercise-wide :: I64 -> I64 -> I64 -> U64 -> U128 -> U128 -> U128 ->{MVar} U64
+  exercise-wide k n b len x y z =
+    let eor = simd-eor3-u128 x y z in
+    let sh = sha256-rnds2-u128 eor y z in
+    let sh2 = sha256-h-u128 sh y z in
+    let c1 = clmul-u64-hi sh2 x in
+    let c2 = clmul-u64-lo-hi c1 y in
+    let crc = hw-crc32c-u64 0 (u32-to-u64 (cpu-has-avx512 0)) in
+    let _ = wide-xor-mask-dma b len 0x11223344 in
+    let pos = wide-find-byte-dma b len 0x0A in
+    let _ = wide-chacha20-xor-blocks-dma k n b len 1 in
+    let _ = wide-vaes4x-round b k n in
+    let _ = wide-vpclmul4x b k n in
+    let _ = c2 in
+    wrapping-add-u64 pos (u32-to-u64 crc)
+
+  main :: Unit ->{MVar} Int
+  main _ =
+    let r = exercise-wide 0 0 0 0 1 2 3 in
+    if eq-u64 r 0 then 0 else 1
+"#;
+
+    let targets: &[(&str, &[&str])] = &[
+        (
+            "x86_64-unknown-linux-gnu",
+            &[
+                "vaesenc",
+                "vpclmulqdq",
+                "vpxor",
+                "vpxorq",
+                "vpcmpeqb",
+                "kmovq",
+                "vpmovmskb",
+                "vprold",
+                "sha256rnds2",
+                "pclmulqdq",
+                "crc32q",
+                "cinch_cpu_features",
+            ],
+        ),
+        (
+            "aarch64-unknown-linux-gnu",
+            &[
+                "smstart",
+                "smstop",
+                "ld1b",
+                "cmpeq",
+                "brkb",
+                "cntp",
+                "xar",
+                "sha256h",
+                "pmull",
+                "crc32cx",
+                "cinch_cpu_features",
+            ],
+        ),
+    ];
+
+    for &(triple, required_tokens) in targets {
+        let arch = if triple.starts_with("x86_64") { "x86_64" } else { "aarch64" };
+        let profile = TargetProfile {
+            name: triple.to_string(),
+            triple: triple.to_string(),
+            arch: arch.to_string(),
+            os: "linux".to_string(),
+            libc: "glibc".to_string(),
+            ..TargetProfile::native()
+        };
+        let ir = emit_ir_with_profile(&format!("xcompile-{triple}"), src, &profile);
+        assert!(
+            ir.contains("@cinch_cpu_features"),
+            "{triple}: IR missing runtime @cinch_cpu_features dispatch"
+        );
+        // Verify SIGILL soundness: no `$mv_base` definition carries ISA target-features.
+        for line in ir.lines() {
+            if line.contains("define ") && line.contains("$mv_base") {
+                assert!(
+                    !line.contains("target-features"),
+                    "{triple}: SIGILL violation: $mv_base carries target-features: {line}"
+                );
+            }
+        }
+        // Verify `#[no-alloc]` function did not get `.shared0` outlined.
+        assert!(
+            !ir.contains("exercise-wide.shared"),
+            "{triple}: #[no-alloc] function should not be .shared-outlined"
+        );
+        let dir = fresh_dir(&format!("clang-{triple}"));
+        let ir_path = dir.join("out.ll");
+        let asm_path = dir.join("out.s");
+        std::fs::write(&ir_path, &ir).expect("write ir");
+        let status = Command::new("clang")
+            .args(["-O3", &format!("--target={triple}"), "-x", "ir"])
+            .arg(&ir_path)
+            .args(["-S", "-o"])
+            .arg(&asm_path)
+            .output()
+            .expect("invoke clang");
+        assert!(
+            status.status.success(),
+            "{triple}: clang -O3 -S failed:\n{}",
+            String::from_utf8_lossy(&status.stderr)
+        );
+        let asm = std::fs::read_to_string(&asm_path).expect("read asm");
+        let _ = std::fs::remove_dir_all(&dir);
+        for tok in required_tokens {
+            assert!(
+                asm.contains(tok),
+                "{triple}: expected `{tok}` in cross-compiled assembly"
+            );
+        }
+    }
+}
+
+#[test]
+fn stage3_direct_multi_tier_wide_isa_ir_and_execution_parity() {
+    // Runs on BOTH Rust seed AND Stage 3 self-hosted compiler (zero dependency on
+    // post-pin `base.cpk` exports!). Declares multi-tier `ArmSme2` / `ArmSme` /
+    // `ArmSve2` / `ArmSha3` / `ArmSha2` / baseline prims directly in source and
+    // verifies:
+    //   1. Both seed and Stage 3 emit `"target-features"="+sme2"`, `"+sme"`,
+    //      `"+sve2"`, `"+sha3"`, `"+sha2"` with SIGILL-sound `$mv_base` and
+    //      descending-specificity runtime dispatch via `@cinch_cpu_features()`.
+    //   2. Native execution produces bit-exact results across `auto`, `ArmSha3`,
+    //      and `baseline` with zero leaks.
+    let src = r#"module Main where
+  import Data.Wide
+  import Prim.Machine
+  import Data.Nat
+  import Data.String (string-concat, string-to-bytes)
+  import Text.Show (nat-to-string)
+
+  signature ArmSme where
+    sme-ev :: Unit -> Unit
+
+  signature ArmSme2 where
+    sme2-ev :: Unit -> Unit
+
+  signature ArmSve2 where
+    sve2-ev :: Unit -> Unit
+
+  signature ArmSha3 where
+    sha3-ev :: Unit -> Unit
+
+  signature ArmSha2 where
+    sha2-ev :: Unit -> Unit
+
+  prim local-eor3 :: U128 -> U128 -> U128 -> U128 where
+    llvm {
+      %va = bitcast i128 %0 to <16 x i8>
+      %vb = bitcast i128 %1 to <16 x i8>
+      %vc = bitcast i128 %2 to <16 x i8>
+      %t = xor <16 x i8> %va, %vb
+      %vr = xor <16 x i8> %t, %vc
+      %r = bitcast <16 x i8> %vr to i128
+      ret i128 %r
+    } when arch aarch64 when Available ArmSha3 justify verify
+    llvm {
+      %t = xor i128 %0, %1
+      %r = xor i128 %t, %2
+      ret i128 %r
+    } justify verify
+
+  prim local-multi-tier :: U64 -> U64 where
+    unsafe llvm {
+      %r = add i64 %0, 1
+      ret i64 %r
+    } when arch aarch64 when Available ArmSve2 when not (Available ArmSme) when not (Available ArmSme2)
+    unsafe llvm {
+      %r = add i64 %0, 1
+      ret i64 %r
+    } when arch aarch64 when Available ArmSme when not (Available ArmSme2)
+    unsafe llvm {
+      %r = add i64 %0, 1
+      ret i64 %r
+    } when arch aarch64 when Available ArmSme2
+    unsafe llvm {
+      %r = add i64 %0, 1
+      ret i64 %r
+    }
+
+  prim local-sha2-probe :: U64 -> U64 where
+    llvm {
+      %r = xor i64 %0, 305419896
+      ret i64 %r
+    } when arch aarch64 when Available ArmSha2
+    llvm {
+      %r = xor i64 %0, 305419896
+      ret i64 %r
+    }
+
+  u64-to-nat-local :: U64 -> Nat
+  u64-to-nat-local x =
+    let hi = u32-to-nat (wrapping-u64-to-u32 (wrapping-shr-u64 x 32)) in
+    let lo = u32-to-nat (wrapping-u64-to-u32 x) in
+    hi * 4294967296 + lo
+
+  #[multiversion]
+  #[no-alloc]
+  mix-tiers :: U32 -> U128 -> U128 -> U128 -> U64
+  mix-tiers n a b c =
+    if eq-u32 n 0 then
+      local-multi-tier (local-sha2-probe (wrapping-u128-to-u64 a))
+    else
+      let e = local-eor3 a b c in
+      mix-tiers (wrapping-sub-u32 n 1) e c a
+
+  run-test :: forall r. using (io :: Io r) => Unit ->{IO r} Int
+  run-test _ =
+    let v = mix-tiers 32 0x11223344556677889900aabbccddeeff 0x0102030405060708090a0b0c0d0e0f10 0xf0e0d0c0b0a090807060504030201000 in
+    let _ = ioWrite (string-to-bytes (string-concat (nat-to-string (u64-to-nat-local v)) "\n")) in
+    0
+
+  main :: Unit ->{IO r} Int
+  main _ = with (io = newIO ()) in run-test ()
+"#;
+
+    // 1. Check emitted IR from active compiler (seed OR Stage 3).
+    let ir = emit_ir_with_profile("stage3-wide-ir", src, &TargetProfile::native());
+    assert!(
+        ir.contains("@cinch_cpu_features"),
+        "expected @cinch_cpu_features in IR"
+    );
+    #[cfg(target_arch = "aarch64")]
+    {
+        for feat in ["+sme2", "+sme", "+sve2", "+sha3", "+sha2"] {
+            assert!(
+                ir.contains(feat),
+                "expected LLVM target-feature `{feat}` in IR"
+            );
+        }
+        // Verify SIGILL soundness: `$mv_base` must not carry ISA target-features.
+        for line in ir.lines() {
+            if line.contains("define ") && line.contains("$mv_base") {
+                assert!(
+                    !line.contains("target-features"),
+                    "SIGILL violation on $mv_base: {line}"
+                );
+            }
+        }
+    }
+
+    // 2. Build & run natively across tiers (seed AND Stage 3!).
+    let (dir, exe) = build_portable("stage3-wide-run", src);
+    let mut outs = Vec::new();
+    for (label, env_val) in [("auto", None), ("sha3", Some("ArmSha3")), ("baseline", Some("baseline"))] {
+        let mut cmd = Command::new(&exe);
+        cmd.env("CINCH_RC_DEBUG", "1").env("CINCH_LEAK_CHECK", "1");
+        if let Some(v) = env_val {
+            cmd.env("CINCH_CPU_FEATURES", v);
+        }
+        let out = cmd.output().expect("run stage3-wide-run");
+        let stderr = String::from_utf8_lossy(&out.stderr).into_owned();
+        let stdout = String::from_utf8_lossy(&out.stdout).trim().to_string();
+        assert_eq!(out.status.code(), Some(0), "{label} failed:\n{stderr}");
+        assert!(!stdout.is_empty(), "{label} empty output");
+        outs.push((label, stdout));
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+    assert_eq!(outs[0].1, outs[1].1, "auto != sha3");
+    assert_eq!(outs[0].1, outs[2].1, "auto != baseline");
+}

@@ -39,6 +39,10 @@ const AUTO_MV_NODE_BUDGET: usize = 900;
 /// program to keep binary size tightly bounded.
 const AUTO_MV_MAX_UNITS: usize = 64;
 
+/// Maximum number of distinct hardware ISA tier clones emitted per
+/// multi-versioned function (ordered most-specific first, before `$mv_base`).
+const MAX_MV_TIERS: usize = 4;
+
 /// Summary of multi-version transformations applied to one `Program`.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct MultiversionReport {
@@ -46,6 +50,14 @@ pub struct MultiversionReport {
     pub cloned_functions: usize,
     pub explicit_roots: usize,
     pub auto_hoisted: usize,
+}
+
+/// Returns true when every mask in `masks` is guaranteed false given that every
+/// mask in `failed_tiers` has already tested false at runtime.
+/// (If `failed` is a bit-subset of `m`, then `has(m) => has(failed)`, so
+/// `!has(failed) => !has(m)`.)
+fn all_masks_refuted<'a>(mut masks: impl Iterator<Item = u64>, failed_tiers: &[u64]) -> bool {
+    masks.all(|m| failed_tiers.iter().any(|&f| f != 0 && (m & f) == f))
 }
 
 /// Apply Core-level Clone-Then-Inline multi-versioning to `program` when
@@ -57,21 +69,32 @@ pub fn apply(program: &mut Program, profile: &TargetProfile) -> MultiversionRepo
     }
 
     // 1. Collect all `prim` units with at least one runtime-detectable variant.
-    //    Map: prim unit name -> (top_variant_mask, top_variant_body_idx, llvm_features)
-    let mut prim_masks: BTreeMap<String, (u64, usize, String)> = BTreeMap::new();
+    //    Preserve ALL variants in descending specificity order so multi-tier
+    //    prims (e.g. SME2 -> SME -> SVE -> baseline, or AVX-512 -> AVX2 -> baseline)
+    //    get specialized leaf units for every tier.
+    //    Map: prim unit name -> Vec<(required_isa, body_index, llvm_features)>
+    let mut prim_variants: BTreeMap<String, Vec<(u64, usize, String)>> = BTreeMap::new();
     for p in &program.prims {
-        if let Some(top) = p.runtime_variants.first() {
-            prim_masks.insert(
-                p.unit.clone(),
-                (top.required_isa, top.body_index, top.llvm_features.clone()),
-            );
+        if !p.runtime_variants.is_empty() {
+            let mut vs: Vec<(u64, usize, String)> = p
+                .runtime_variants
+                .iter()
+                .map(|v| (v.required_isa, v.body_index, v.llvm_features.clone()))
+                .collect();
+            vs.sort_by(|a, b| {
+                b.0.count_ones()
+                    .cmp(&a.0.count_ones())
+                    .then_with(|| b.0.cmp(&a.0))
+            });
+            prim_variants.insert(p.unit.clone(), vs);
         }
     }
-    if prim_masks.is_empty() {
+    if prim_variants.is_empty() {
         return report;
     }
 
-    // 2. Build direct call graph and bottom-up `isa_deps(fn) -> u64`.
+    // 2. Build direct call graph and bottom-up `isa_top(fn) -> u64` +
+    //    `isa_variant_sets(fn) -> BTreeSet<u64>`.
     let mut direct_calls: HashMap<String, Vec<String>> = HashMap::new();
     let mut self_recursive: HashSet<String> = HashSet::new();
     let mut fn_nodes: HashMap<String, usize> = HashMap::new();
@@ -90,21 +113,35 @@ pub fn apply(program: &mut Program, profile: &TargetProfile) -> MultiversionRepo
     }
 
     let mut isa_deps: HashMap<String, u64> = HashMap::new();
-    for (unit, (mask, _, _)) in &prim_masks {
-        isa_deps.insert(unit.clone(), *mask);
+    let mut isa_variant_sets: HashMap<String, BTreeSet<u64>> = HashMap::new();
+    for (unit, vs) in &prim_variants {
+        if let Some(&(top_mask, _, _)) = vs.first() {
+            isa_deps.insert(unit.clone(), top_mask);
+        }
+        let set: BTreeSet<u64> = vs.iter().map(|(m, _, _)| *m).filter(|&m| m != 0).collect();
+        isa_variant_sets.insert(unit.clone(), set);
     }
     // Fixed-point propagation up the call graph.
     loop {
         let mut changed = false;
         for (caller, callees) in &direct_calls {
             let mut m = isa_deps.get(caller).copied().unwrap_or(0);
+            let mut vset = isa_variant_sets.get(caller).cloned().unwrap_or_default();
+            let old_len = vset.len();
             for callee in callees {
                 if let Some(&cm) = isa_deps.get(callee) {
                     m |= cm;
                 }
+                if let Some(cset) = isa_variant_sets.get(callee) {
+                    vset.extend(cset.iter().copied());
+                }
             }
             if m != 0 && isa_deps.get(caller).copied().unwrap_or(0) != m {
                 isa_deps.insert(caller.clone(), m);
+                changed = true;
+            }
+            if vset.len() != old_len {
+                isa_variant_sets.insert(caller.clone(), vset);
                 changed = true;
             }
         }
@@ -113,15 +150,29 @@ pub fn apply(program: &mut Program, profile: &TargetProfile) -> MultiversionRepo
         }
     }
 
+    // Helper: compute ordered multi-tier ISA mask list for a function.
+    let compute_tiers = |name: &str| -> Vec<u64> {
+        let mut cands: BTreeSet<u64> = isa_variant_sets.get(name).cloned().unwrap_or_default();
+        if let Some(&top) = isa_deps.get(name) {
+            if top != 0 {
+                cands.insert(top);
+            }
+        }
+        let mut tiers: Vec<u64> = cands.into_iter().filter(|&m| m != 0).collect();
+        tiers.sort_by(|a, b| b.count_ones().cmp(&a.count_ones()).then_with(|| b.cmp(a)));
+        tiers.truncate(MAX_MV_TIERS);
+        tiers
+    };
+
     // 3. Determine which regular functions to multi-version:
     //    - Explicit `#[multiversion]` roots with `isa_deps != 0` and `arity >= 1`.
     //    - Auto-hoisted callers: any function with `isa_deps != 0`, `arity >= 1`,
     //      not `main`, that directly calls an ISA prim or ISA-dependent callee and
     //      is either loop-bearing (`self_recursive` or `#tail`) or within
     //      `AUTO_MV_NODE_BUDGET`.
-    //    - Closure closure: for every selected function, also clone its transitive
+    //    - Transitive closure: for every selected function, also clone its transitive
     //      non-prim callees that have `isa_deps != 0` so inner calls bypass dispatchers!
-    let mut to_clone: BTreeMap<String, u64> = BTreeMap::new();
+    let mut to_clone: BTreeMap<String, Vec<u64>> = BTreeMap::new();
     let fn_index: HashMap<String, usize> = program
         .fns
         .iter()
@@ -134,15 +185,15 @@ pub fn apply(program: &mut Program, profile: &TargetProfile) -> MultiversionRepo
         if !is_cloneable_fn(f) {
             continue;
         }
-        let mask = isa_deps.get(&f.id.0).copied().unwrap_or(0);
-        if mask != 0 && f.hints.multiversion {
-            to_clone.insert(f.id.0.clone(), mask);
+        let tiers = compute_tiers(&f.id.0);
+        if !tiers.is_empty() && f.hints.multiversion {
+            to_clone.insert(f.id.0.clone(), tiers);
             report.explicit_roots += 1;
         }
     }
 
     // Second pass: automatic hoisting of hot/loop callers up to budget.
-    let mut auto_candidates: Vec<(String, u64)> = Vec::new();
+    let mut auto_candidates: Vec<(String, Vec<u64>)> = Vec::new();
     for f in &program.fns {
         if !is_cloneable_fn(f) || to_clone.contains_key(&f.id.0) {
             continue;
@@ -150,8 +201,8 @@ pub fn apply(program: &mut Program, profile: &TargetProfile) -> MultiversionRepo
         if is_entry_or_test_driver(&f.id.0) {
             continue;
         }
-        let mask = isa_deps.get(&f.id.0).copied().unwrap_or(0);
-        if mask == 0 {
+        let tiers = compute_tiers(&f.id.0);
+        if tiers.is_empty() {
             continue;
         }
         let is_loop = self_recursive.contains(&f.id.0) || f.id.0.contains("#tail");
@@ -159,18 +210,18 @@ pub fn apply(program: &mut Program, profile: &TargetProfile) -> MultiversionRepo
         // Directly uses a runtime-dispatched prim, OR is a loop/small helper wrapping one.
         let calls_prim_or_loop = direct_calls
             .get(&f.id.0)
-            .map(|cs| cs.iter().any(|c| prim_masks.contains_key(c)))
+            .map(|cs| cs.iter().any(|c| prim_variants.contains_key(c)))
             .unwrap_or(false)
             || is_loop
             || size <= AUTO_MV_NODE_BUDGET;
         if calls_prim_or_loop && (is_loop || size <= AUTO_MV_NODE_BUDGET) {
-            auto_candidates.push((f.id.0.clone(), mask));
+            auto_candidates.push((f.id.0.clone(), tiers));
         }
     }
     // Deterministic ordering by name so Stage 2/3 output is stable.
     auto_candidates.sort_by(|a, b| a.0.cmp(&b.0));
-    for (name, mask) in auto_candidates.into_iter().take(AUTO_MV_MAX_UNITS) {
-        if to_clone.insert(name, mask).is_none() {
+    for (name, tiers) in auto_candidates.into_iter().take(AUTO_MV_MAX_UNITS) {
+        if to_clone.insert(name, tiers).is_none() {
             report.auto_hoisted += 1;
         }
     }
@@ -181,15 +232,15 @@ pub fn apply(program: &mut Program, profile: &TargetProfile) -> MultiversionRepo
     while let Some(name) = worklist.pop() {
         if let Some(callees) = direct_calls.get(&name) {
             for callee in callees {
-                if to_clone.contains_key(callee) || prim_masks.contains_key(callee) {
+                if to_clone.contains_key(callee) || prim_variants.contains_key(callee) {
                     continue;
                 }
                 if let Some(&idx) = fn_index.get(callee) {
                     let cf = &program.fns[idx];
                     if is_cloneable_fn(cf) {
-                        let cmask = isa_deps.get(callee).copied().unwrap_or(0);
-                        if cmask != 0 {
-                            to_clone.insert(callee.clone(), cmask);
+                        let ctiers = compute_tiers(callee);
+                        if !ctiers.is_empty() {
+                            to_clone.insert(callee.clone(), ctiers);
                             worklist.push(callee.clone());
                         }
                     }
@@ -198,69 +249,72 @@ pub fn apply(program: &mut Program, profile: &TargetProfile) -> MultiversionRepo
         }
     }
 
-    // 4. Synthesize specialized leaf prim pairs (`<prim>$isa_<hex>` and `<prim>$base`)
-    //    for every runtime-dispatched `prim` referenced by a cloned function (or at all).
-    let mut hw_prim_name: HashMap<String, (String, u64)> = HashMap::new();
+    // 4. Synthesize specialized leaf prims (`<prim>$isa_<hex>` for EVERY
+    //    runtime variant, plus `<prim>$base`) for every runtime-dispatched `prim`.
+    let mut hw_prim_variants: HashMap<String, Vec<(u64, String)>> = HashMap::new();
     let mut base_prim_name: HashMap<String, String> = HashMap::new();
     let mut new_prims: Vec<PrimPlan> = Vec::new();
     let mut new_fns: Vec<FnDef> = Vec::new();
 
     for p in &program.prims {
-        let Some((mask, hw_idx, _feats)) = prim_masks.get(&p.unit) else {
+        let Some(variants) = prim_variants.get(&p.unit) else {
             continue;
         };
-        let suffix = crate::isa::mask_suffix(*mask);
-        let hw_unit = format!("{}${suffix}", p.unit);
+        let mut specialized_list: Vec<(u64, String)> = Vec::with_capacity(variants.len());
+        let orig_fn = fn_index.get(&p.unit).map(|&idx| &program.fns[idx]);
+
+        for &(mask, hw_idx, _) in variants {
+            let suffix = crate::isa::mask_suffix(mask);
+            let hw_unit = format!("{}${suffix}", p.unit);
+
+            let mut hw_plan = p.clone();
+            hw_plan.unit = hw_unit.clone();
+            hw_plan.name = format!("{}${suffix}", p.name);
+            hw_plan.selected = hw_idx;
+            hw_plan.selected_why = format!("runtime-specialized ISA variant (mask 0x{mask:x})");
+            hw_plan.family_units = vec![(p.bodies[hw_idx].family.clone(), hw_idx)];
+            hw_plan.runtime_variants.clear();
+            hw_plan.required_isa = mask;
+            new_prims.push(hw_plan);
+
+            if let Some(orig) = orig_fn {
+                let mut hw_fn = orig.clone();
+                hw_fn.id = GlobalId(hw_unit.clone());
+                // Use `InlineHint::Inline` (NOT `Always`) so LLVM inlines freely into
+                // matching `target-features` callers (`$mv_hw`) while never forcing
+                // cross-feature inlining into baseline dispatchers.
+                hw_fn.hints.inline = Some(InlineHint::Inline);
+                hw_fn.hints.required_isa = mask;
+                new_fns.push(hw_fn);
+            }
+            specialized_list.push((mask, hw_unit));
+        }
+
         let base_unit = format!("{}$base", p.unit);
-
-        let mut hw_plan = p.clone();
-        hw_plan.unit = hw_unit.clone();
-        hw_plan.name = format!("{}${suffix}", p.name);
-        hw_plan.selected = *hw_idx;
-        hw_plan.selected_why = format!("runtime-specialized ISA variant (mask 0x{mask:x})");
-        hw_plan.family_units = vec![(p.bodies[*hw_idx].family.clone(), *hw_idx)];
-        hw_plan.runtime_variants.clear();
-        hw_plan.required_isa = *mask;
-
         let mut base_plan = p.clone();
         base_plan.unit = base_unit.clone();
         base_plan.name = format!("{}$base", p.name);
         base_plan.family_units = vec![(p.bodies[p.selected].family.clone(), p.selected)];
         base_plan.runtime_variants.clear();
         base_plan.required_isa = 0;
-
-        new_prims.push(hw_plan);
         new_prims.push(base_plan);
 
-        // Clone the corresponding leaf `FnDef`s for both specialized prims.
-        if let Some(&orig_idx) = fn_index.get(&p.unit) {
-            let orig_fn = &program.fns[orig_idx];
-
-            let mut hw_fn = orig_fn.clone();
-            hw_fn.id = GlobalId(hw_unit.clone());
-            // Use `InlineHint::Inline` (NOT `Always`) so LLVM inlines freely into
-            // matching `target-features` callers (`$mv_hw`) while never forcing
-            // cross-feature inlining into baseline dispatchers.
-            hw_fn.hints.inline = Some(InlineHint::Inline);
-            hw_fn.hints.required_isa = *mask;
-
-            let mut base_fn = orig_fn.clone();
+        if let Some(orig) = orig_fn {
+            let mut base_fn = orig.clone();
             base_fn.id = GlobalId(base_unit.clone());
             base_fn.hints.inline = Some(InlineHint::Inline);
             base_fn.hints.required_isa = 0;
-
-            new_fns.push(hw_fn);
             new_fns.push(base_fn);
         }
 
-        hw_prim_name.insert(p.unit.clone(), (hw_unit, *mask));
+        hw_prim_variants.insert(p.unit.clone(), specialized_list);
         base_prim_name.insert(p.unit.clone(), base_unit);
         report.specialized_prims += 1;
     }
 
     // 5. Synthesize one pure `PrimPlan` feature-check helper per distinct ISA mask
     //    needed by cloned dispatchers (`__cinch.cpu_has_isa_<hex>`).
-    let needed_masks: BTreeSet<u64> = to_clone.values().copied().collect();
+    let needed_masks: BTreeSet<u64> = to_clone.values().flat_map(|ts| ts.iter().copied()).collect();
     let mut check_unit_for_mask: HashMap<u64, String> = HashMap::new();
     for mask in needed_masks {
         let check_unit = format!("__cinch.cpu_has_isa_{mask:x}");
@@ -272,76 +326,105 @@ pub fn apply(program: &mut Program, profile: &TargetProfile) -> MultiversionRepo
         check_unit_for_mask.insert(mask, check_unit);
     }
 
-    // 6. Clone every selected function into `<fn>$mv_hw_<hex>` and `<fn>$mv_base`,
-    //    rewrite calls inside both clones, and replace `<fn>` with a single tail dispatcher.
-    let mut hw_fn_names: HashMap<String, (String, u64)> = HashMap::new();
+    // 6. Clone every selected function into `<fn>$mv_hw_<hex>` (one per tier)
+    //    and `<fn>$mv_base`, rewrite calls inside every clone, and replace `<fn>`
+    //    with a descending-specificity runtime tier dispatch chain.
+    let mut hw_fn_tiers: HashMap<String, Vec<(u64, String)>> = HashMap::new();
     let mut base_fn_names: HashMap<String, String> = HashMap::new();
-    for (orig, &mask) in &to_clone {
-        hw_fn_names.insert(orig.clone(), (format!("{orig}$mv_hw_{mask:x}"), mask));
+    for (orig, tiers) in &to_clone {
+        let tier_names: Vec<(u64, String)> = tiers
+            .iter()
+            .map(|&m| (m, format!("{orig}$mv_hw_{m:x}")))
+            .collect();
+        hw_fn_tiers.insert(orig.clone(), tier_names);
         base_fn_names.insert(orig.clone(), format!("{orig}$mv_base"));
     }
 
-    for (orig, &mask) in &to_clone {
+    for (orig, tiers) in &to_clone {
         let Some(&idx) = fn_index.get(orig) else {
             continue;
         };
         let orig_fn = program.fns[idx].clone();
-        let (hw_name, _) = &hw_fn_names[orig];
+        let tier_clones = &hw_fn_tiers[orig];
         let base_name = &base_fn_names[orig];
 
-        // Build HW clone: rewrite calls to HW prims and HW callees (where mask covers callee mask).
-        let mut hw_fn = orig_fn.clone();
-        hw_fn.id = GlobalId(hw_name.clone());
-        hw_fn.hints.multiversion = false;
-        hw_fn.hints.required_isa |= mask;
-        rewrite_globals(&mut hw_fn.body, &|g| {
-            if let Some((target, pmask)) = hw_prim_name.get(g) {
-                if (mask & *pmask) == *pmask {
-                    return Some(target.clone());
+        // Build one HW clone per tier mask in descending specificity order.
+        for (tier_idx, &(mask, ref hw_name)) in tier_clones.iter().enumerate() {
+            let prior_tiers = &tiers[..tier_idx];
+            let mut hw_fn = orig_fn.clone();
+            hw_fn.id = GlobalId(hw_name.clone());
+            hw_fn.hints.multiversion = false;
+            hw_fn.hints.required_isa |= mask;
+            rewrite_globals(&mut hw_fn.body, &|g| {
+                if let Some(pvs) = hw_prim_variants.get(g) {
+                    if let Some((_, target)) = pvs.iter().find(|(pm, _)| (mask & *pm) == *pm) {
+                        return Some(target.clone());
+                    }
+                    if all_masks_refuted(pvs.iter().map(|(pm, _)| *pm), prior_tiers) {
+                        return base_prim_name.get(g).cloned();
+                    }
+                    return None;
                 }
-            }
-            if let Some((target, cmask)) = hw_fn_names.get(g) {
-                if (mask & *cmask) == *cmask {
-                    return Some(target.clone());
+                if let Some(fvs) = hw_fn_tiers.get(g) {
+                    if let Some((_, target)) = fvs.iter().find(|(cm, _)| (mask & *cm) == *cm) {
+                        return Some(target.clone());
+                    }
+                    if all_masks_refuted(fvs.iter().map(|(cm, _)| *cm), prior_tiers) {
+                        return base_fn_names.get(g).cloned();
+                    }
+                    return None;
                 }
-            }
-            None
-        });
+                None
+            });
+            new_fns.push(hw_fn);
+        }
 
-        // Build baseline clone: rewrite calls to baseline prims and baseline callees.
+        // Build baseline clone: rewrite calls to baseline prims/callees when all
+        // their HW variants have already been refuted by this dispatcher's tiers.
         let mut base_fn = orig_fn.clone();
         base_fn.id = GlobalId(base_name.clone());
         base_fn.hints.multiversion = false;
         base_fn.hints.required_isa = 0;
         rewrite_globals(&mut base_fn.body, &|g| {
-            if let Some(target) = base_prim_name.get(g) {
-                return Some(target.clone());
+            if let Some(pvs) = hw_prim_variants.get(g) {
+                if all_masks_refuted(pvs.iter().map(|(pm, _)| *pm), tiers) {
+                    return base_prim_name.get(g).cloned();
+                }
+                return None;
             }
-            if let Some(target) = base_fn_names.get(g) {
-                return Some(target.clone());
+            if let Some(fvs) = hw_fn_tiers.get(g) {
+                if all_masks_refuted(fvs.iter().map(|(cm, _)| *cm), tiers) {
+                    return base_fn_names.get(g).cloned();
+                }
+                return None;
             }
             None
         });
+        new_fns.push(base_fn);
 
-        // Replace original function body with single runtime check + tail dispatch.
-        let check_unit = check_unit_for_mask[&mask].clone();
+        // Replace original function body with multi-tier runtime check chain
+        // (highest specificity first, falling back through intermediate tiers to `$mv_base`).
         let param_vars: Vec<Core> = (0..orig_fn.params.len())
             .map(|i| Core::Var(LocalId(i)))
             .collect();
-        let dispatch_body = Core::If(
-            Box::new(Core::App(
-                Box::new(Core::Global(GlobalId(check_unit), Vec::new())),
-                vec![Core::Unit],
-            )),
-            CBranch::new(Core::App(
-                Box::new(Core::Global(GlobalId(hw_name.clone()), Vec::new())),
-                param_vars.clone(),
-            )),
-            CBranch::new(Core::App(
-                Box::new(Core::Global(GlobalId(base_name.clone()), Vec::new())),
-                param_vars,
-            )),
+        let mut dispatch_body = Core::App(
+            Box::new(Core::Global(GlobalId(base_name.clone()), Vec::new())),
+            param_vars.clone(),
         );
+        for &(tier_mask, ref hw_name) in tier_clones.iter().rev() {
+            let check_unit = check_unit_for_mask[&tier_mask].clone();
+            dispatch_body = Core::If(
+                Box::new(Core::App(
+                    Box::new(Core::Global(GlobalId(check_unit), Vec::new())),
+                    vec![Core::Unit],
+                )),
+                CBranch::new(Core::App(
+                    Box::new(Core::Global(GlobalId(hw_name.clone()), Vec::new())),
+                    param_vars.clone(),
+                )),
+                CBranch::new(dispatch_body),
+            );
+        }
 
         let orig_mut = &mut program.fns[idx];
         orig_mut.body = dispatch_body;
@@ -350,8 +433,6 @@ pub fn apply(program: &mut Program, profile: &TargetProfile) -> MultiversionRepo
         orig_mut.hints.multiversion = false;
         orig_mut.hints.required_isa = 0;
 
-        new_fns.push(hw_fn);
-        new_fns.push(base_fn);
         report.cloned_functions += 1;
     }
 

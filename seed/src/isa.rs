@@ -36,6 +36,14 @@ pub const ISA_FMA: u64 = 1 << 13;
 pub const ISA_AVX512F: u64 = 1 << 14;
 pub const ISA_VAES: u64 = 1 << 15;
 
+pub const ISA_ARM_SME: u64 = 1 << 16;
+pub const ISA_ARM_SME2: u64 = 1 << 17;
+pub const ISA_ARM_SVE2: u64 = 1 << 18;
+pub const ISA_AVX512BW: u64 = 1 << 19;
+pub const ISA_AVX512VL: u64 = 1 << 20;
+pub const ISA_VPCLMULQDQ: u64 = 1 << 21;
+pub const ISA_SHA_NI: u64 = 1 << 22;
+
 pub const CAPABILITIES: &[IsaCapability] = &[
     IsaCapability { name: "ArmAes", arch: "aarch64", bit: ISA_ARM_AES, llvm_feature: "+aes" },
     IsaCapability { name: "ArmPmull", arch: "aarch64", bit: ISA_ARM_PMULL, llvm_feature: "+aes" },
@@ -53,6 +61,13 @@ pub const CAPABILITIES: &[IsaCapability] = &[
     IsaCapability { name: "Fma", arch: "x86_64", bit: ISA_FMA, llvm_feature: "+fma" },
     IsaCapability { name: "Avx512F", arch: "x86_64", bit: ISA_AVX512F, llvm_feature: "+avx512f" },
     IsaCapability { name: "Vaes", arch: "x86_64", bit: ISA_VAES, llvm_feature: "+vaes" },
+    IsaCapability { name: "ArmSme", arch: "aarch64", bit: ISA_ARM_SME, llvm_feature: "+sme" },
+    IsaCapability { name: "ArmSme2", arch: "aarch64", bit: ISA_ARM_SME2, llvm_feature: "+sme2" },
+    IsaCapability { name: "ArmSve2", arch: "aarch64", bit: ISA_ARM_SVE2, llvm_feature: "+sve2" },
+    IsaCapability { name: "Avx512Bw", arch: "x86_64", bit: ISA_AVX512BW, llvm_feature: "+avx512bw" },
+    IsaCapability { name: "Avx512Vl", arch: "x86_64", bit: ISA_AVX512VL, llvm_feature: "+avx512vl" },
+    IsaCapability { name: "Vpclmulqdq", arch: "x86_64", bit: ISA_VPCLMULQDQ, llvm_feature: "+vpclmulqdq" },
+    IsaCapability { name: "ShaNi", arch: "x86_64", bit: ISA_SHA_NI, llvm_feature: "+sha" },
 ];
 
 /// Normalize architecture spellings (`arm64` -> `aarch64`, `amd64` -> `x86_64`).
@@ -164,36 +179,51 @@ pub fn detect_host_mask() -> u64 {
         if sysctl_flag(c"hw.optional.arm.FEAT_I8MM") {
             mask |= ISA_ARM_I8MM;
         }
+        if sysctl_flag(c"hw.optional.arm.FEAT_SME") {
+            mask |= ISA_ARM_SME;
+        }
+        if sysctl_flag(c"hw.optional.arm.FEAT_SME2") {
+            mask |= ISA_ARM_SME2;
+        }
         mask
     }
     #[cfg(all(target_arch = "aarch64", target_os = "linux"))]
     {
-        let hwcap = unsafe { libc::getauxval(libc::AT_HWCAP) };
-        let hwcap2 = unsafe { libc::getauxval(libc::AT_HWCAP2) };
+        let hwcap = unsafe { libc::getauxval(libc::AT_HWCAP) } as u64;
+        let hwcap2 = unsafe { libc::getauxval(libc::AT_HWCAP2) } as u64;
         let mut mask = 0u64;
-        if hwcap & (1 << 3) != 0 {
+        if hwcap & (1u64 << 3) != 0 {
             mask |= ISA_ARM_AES;
         }
-        if hwcap & (1 << 4) != 0 {
+        if hwcap & (1u64 << 4) != 0 {
             mask |= ISA_ARM_PMULL;
         }
-        if hwcap & (1 << 7) != 0 {
+        if hwcap & (1u64 << 7) != 0 {
             mask |= ISA_ARM_CRC32;
         }
-        if hwcap & (1 << 6) != 0 {
+        if hwcap & (1u64 << 6) != 0 {
             mask |= ISA_ARM_SHA2;
         }
-        if hwcap & (1 << 17) != 0 {
+        if hwcap & (1u64 << 17) != 0 {
             mask |= ISA_ARM_SHA3;
         }
-        if hwcap & (1 << 20) != 0 {
+        if hwcap & (1u64 << 20) != 0 {
             mask |= ISA_ARM_DOTPROD;
         }
-        if hwcap & (1 << 22) != 0 {
+        if hwcap & (1u64 << 22) != 0 {
             mask |= ISA_ARM_SVE;
         }
-        if hwcap2 & (1 << 13) != 0 {
+        if hwcap2 & (1u64 << 1) != 0 {
+            mask |= ISA_ARM_SVE2;
+        }
+        if hwcap2 & (1u64 << 13) != 0 {
             mask |= ISA_ARM_I8MM;
+        }
+        if hwcap2 & (1u64 << 23) != 0 {
+            mask |= ISA_ARM_SME;
+        }
+        if hwcap2 & (1u64 << 37) != 0 {
+            mask |= ISA_ARM_SME2;
         }
         mask
     }
@@ -238,8 +268,20 @@ pub fn detect_host_mask() -> u64 {
             if os_avx512 && (leaf7.ebx & (1 << 16) != 0) {
                 mask |= ISA_AVX512F;
             }
+            if leaf7.ebx & (1 << 29) != 0 {
+                mask |= ISA_SHA_NI;
+            }
+            if os_avx512 && (leaf7.ebx & (1 << 30) != 0) {
+                mask |= ISA_AVX512BW;
+            }
+            if os_avx512 && (leaf7.ebx & (1 << 31) != 0) {
+                mask |= ISA_AVX512VL;
+            }
             if os_avx && (leaf7.ecx & (1 << 9) != 0) {
                 mask |= ISA_VAES;
+            }
+            if os_avx && (leaf7.ecx & (1 << 10) != 0) {
+                mask |= ISA_VPCLMULQDQ;
             }
         }
         mask
@@ -253,12 +295,42 @@ pub fn detect_host_mask() -> u64 {
     }
 }
 
-/// Probe the current host CPU's active ISA bitmask (honoring `CINCH_CPU_FEATURES`).
-pub fn active_host_mask() -> u64 {
-    let hw = detect_host_mask();
-    let Ok(raw) = std::env::var("CINCH_CPU_FEATURES") else {
-        return hw;
-    };
+/// Parse a single `CINCH_CPU_FEATURES` token (case-insensitive, supports common aliases).
+pub fn parse_feature_token(tok: &str) -> u64 {
+    let trimmed = tok.trim();
+    if let Some(cap) = lookup_by_name(trimmed) {
+        return cap.bit;
+    }
+    match trimmed.to_ascii_lowercase().as_str() {
+        "armaes" | "arm-aes" | "arm_aes" | "+aes" => ISA_ARM_AES,
+        "armpmull" | "arm-pmull" | "arm_pmull" | "pmull" => ISA_ARM_PMULL,
+        "armcrc32" | "arm-crc32" | "arm_crc32" | "crc32" | "+crc" => ISA_ARM_CRC32,
+        "armsha2" | "arm-sha2" | "arm_sha2" | "sha2" | "+sha2" => ISA_ARM_SHA2,
+        "armsha3" | "arm-sha3" | "arm_sha3" | "sha3" | "+sha3" => ISA_ARM_SHA3,
+        "armdotprod" | "arm-dotprod" | "arm_dotprod" | "dotprod" | "+dotprod" => ISA_ARM_DOTPROD,
+        "armi8mm" | "arm-i8mm" | "arm_i8mm" | "i8mm" | "+i8mm" => ISA_ARM_I8MM,
+        "armsve" | "arm-sve" | "arm_sve" | "sve" | "+sve" => ISA_ARM_SVE,
+        "armsme" | "arm-sme" | "arm_sme" | "sme" | "+sme" => ISA_ARM_SME,
+        "armsme2" | "arm-sme2" | "arm_sme2" | "sme2" | "+sme2" => ISA_ARM_SME2,
+        "armsve2" | "arm-sve2" | "arm_sve2" | "sve2" | "+sve2" => ISA_ARM_SVE2,
+        "sse42" | "sse4.2" | "sse4_2" | "+sse4.2" => ISA_SSE42,
+        "aesni" | "aes-ni" | "aes_ni" => ISA_AES_NI,
+        "clmul" | "pclmul" | "pclmulqdq" | "+pclmul" => ISA_CLMUL,
+        "avx2" | "+avx2" => ISA_AVX2,
+        "bmi2" | "+bmi2" => ISA_BMI2,
+        "fma" | "+fma" => ISA_FMA,
+        "avx512f" | "avx-512f" | "avx512" | "+avx512f" => ISA_AVX512F,
+        "vaes" | "+vaes" => ISA_VAES,
+        "avx512bw" | "avx-512bw" | "avx512_bw" | "+avx512bw" => ISA_AVX512BW,
+        "avx512vl" | "avx-512vl" | "avx512_vl" | "+avx512vl" => ISA_AVX512VL,
+        "vpclmulqdq" | "vpclmul" | "+vpclmulqdq" => ISA_VPCLMULQDQ,
+        "shani" | "sha-ni" | "sha_ni" | "sha" | "+sha" => ISA_SHA_NI,
+        _ => 0,
+    }
+}
+
+/// Parse a `CINCH_CPU_FEATURES` specification string against a hardware bitmask.
+pub fn parse_features_spec(raw: &str, hw: u64) -> u64 {
     let s = raw.trim();
     if s.is_empty() || s.eq_ignore_ascii_case("auto") || s.eq_ignore_ascii_case("native") {
         return hw;
@@ -273,11 +345,18 @@ pub fn active_host_mask() -> u64 {
     };
     let mut wanted = 0u64;
     for part in rest.split(',') {
-        if let Some(cap) = lookup_by_name(part.trim()) {
-            wanted |= cap.bit;
-        }
+        wanted |= parse_feature_token(part);
     }
     if forced { wanted } else { wanted & hw }
+}
+
+/// Probe the current host CPU's active ISA bitmask (honoring `CINCH_CPU_FEATURES`).
+pub fn active_host_mask() -> u64 {
+    let hw = detect_host_mask();
+    let Ok(raw) = std::env::var("CINCH_CPU_FEATURES") else {
+        return hw;
+    };
+    parse_features_spec(&raw, hw)
 }
 
 /// Return the surface capability names supported by the current host CPU
@@ -321,5 +400,43 @@ mod tests {
             assert_ne!(mask & ISA_ARM_CRC32, 0, "expected ArmCrc32 on Apple Silicon");
         }
         let _ = mask;
+    }
+
+    #[test]
+    fn all_23_capabilities_parse_case_insensitively_and_force() {
+        assert_eq!(CAPABILITIES.len(), 23);
+        let mut all_bits = 0u64;
+        for (idx, cap) in CAPABILITIES.iter().enumerate() {
+            assert_eq!(cap.bit, 1u64 << idx, "bit mismatch for {}", cap.name);
+            assert_eq!(parse_feature_token(cap.name), cap.bit);
+            assert_eq!(parse_feature_token(&cap.name.to_ascii_lowercase()), cap.bit);
+            assert_eq!(parse_feature_token(&cap.name.to_ascii_uppercase()), cap.bit);
+            assert_eq!(
+                parse_features_spec(&format!("force:{}", cap.name.to_ascii_lowercase()), 0),
+                cap.bit
+            );
+            assert_eq!(
+                parse_features_spec(&cap.name.to_ascii_lowercase(), 0),
+                0
+            );
+            assert_eq!(
+                parse_features_spec(&cap.name.to_ascii_lowercase(), cap.bit),
+                cap.bit
+            );
+            all_bits |= cap.bit;
+        }
+        assert_eq!(all_bits, (1u64 << 23) - 1);
+        assert_eq!(
+            llvm_target_features("aarch64", ISA_ARM_SME | ISA_ARM_SME2 | ISA_ARM_SVE2).as_deref(),
+            Some("+sme,+sme2,+sve2")
+        );
+        assert_eq!(
+            llvm_target_features(
+                "x86_64",
+                ISA_AVX512F | ISA_AVX512BW | ISA_AVX512VL | ISA_VAES | ISA_VPCLMULQDQ | ISA_SHA_NI
+            )
+            .as_deref(),
+            Some("+avx512f,+vaes,+avx512bw,+avx512vl,+vpclmulqdq,+sha")
+        );
     }
 }

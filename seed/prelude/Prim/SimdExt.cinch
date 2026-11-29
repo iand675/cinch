@@ -3,6 +3,8 @@
 -- across x86_64, aarch64, and the portable LLVM baseline with zero `unsafe` or `Assumed` bodies.
 module Prim.SimdExt where
 
+  import Prim.Wide (ArmCrc32, Sse42)
+
   export simd-u8x16-shuffle, simd-u8x16-xor, simd-u8x16-or, simd-u8x16-not
   export hw-crc32c-u8, hw-crc32c-u32, hw-crc32c-u64
 
@@ -493,12 +495,12 @@ module Prim.SimdExt where
     llvm {
       %r = call i32 asm "crc32b $2, $0", "=r,0,q"(i32 %0, i8 %1)
       ret i32 %r
-    } when arch x86_64 justify verify
+    } when arch x86_64 when Available Sse42 justify verify
     llvm {
       %d = zext i8 %1 to i32
       %r = call i32 asm ".arch_extension crc\0Acrc32cb ${0:w}, ${1:w}, ${2:w}", "=r,r,r"(i32 %0, i32 %d)
       ret i32 %r
-    } when arch aarch64 justify verify
+    } when arch aarch64 when Available ArmCrc32 justify verify
     llvm {
       %d = zext i8 %1 to i32
       %c0 = xor i32 %0, %d
@@ -550,11 +552,11 @@ module Prim.SimdExt where
     llvm {
       %r = call i32 asm "crc32l $2, $0", "=r,0,r"(i32 %0, i32 %1)
       ret i32 %r
-    } when arch x86_64 justify verify
+    } when arch x86_64 when Available Sse42 justify verify
     llvm {
       %r = call i32 asm ".arch_extension crc\0Acrc32cw ${0:w}, ${1:w}, ${2:w}", "=r,r,r"(i32 %0, i32 %1)
       ret i32 %r
-    } when arch aarch64 justify verify
+    } when arch aarch64 when Available ArmCrc32 justify verify
     llvm {
       %c0 = xor i32 %0, %1
       %b0 = trunc i32 %c0 to i1
@@ -727,11 +729,11 @@ module Prim.SimdExt where
       %r64 = call i64 asm "crc32q $2, $0", "=r,0,r"(i64 %a64, i64 %1)
       %r = trunc i64 %r64 to i32
       ret i32 %r
-    } when arch x86_64 justify verify
+    } when arch x86_64 when Available Sse42 justify verify
     llvm {
       %r = call i32 asm ".arch_extension crc\0Acrc32cx ${0:w}, ${1:w}, $2", "=r,r,r"(i32 %0, i64 %1)
       ret i32 %r
-    } when arch aarch64 justify verify
+    } when arch aarch64 when Available ArmCrc32 justify verify
     llvm {
       %a = zext i32 %0 to i64
       %c0 = xor i64 %a, %1

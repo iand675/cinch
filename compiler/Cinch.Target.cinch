@@ -440,6 +440,9 @@ module Cinch.Target where
         "ArmDotProd" -> 32
         "ArmI8mm" -> 64
         "ArmSve" -> 128
+        "ArmSme" -> 65536
+        "ArmSme2" -> 131072
+        "ArmSve2" -> 262144
         _ -> 0
     else if arch == "x86_64" || arch == "amd64" then
       case name of
@@ -451,6 +454,10 @@ module Cinch.Target where
         "Fma" -> 8192
         "Avx512F" -> 16384
         "Vaes" -> 32768
+        "Avx512Bw" -> 524288
+        "Avx512Vl" -> 1048576
+        "Vpclmulqdq" -> 2097152
+        "ShaNi" -> 4194304
         _ -> 0
     else 0
 
@@ -474,7 +481,10 @@ module Cinch.Target where
       let f4 = if isa-bit-set mask 32 then isa-add-feat "+dotprod" f3 else f3 in
       let f5 = if isa-bit-set mask 64 then isa-add-feat "+i8mm" f4 else f4 in
       let f6 = if isa-bit-set mask 128 then isa-add-feat "+sve" f5 else f5 in
-      join-with "," f6
+      let f7 = if isa-bit-set mask 65536 then isa-add-feat "+sme" f6 else f6 in
+      let f8 = if isa-bit-set mask 131072 then isa-add-feat "+sme2" f7 else f7 in
+      let f9 = if isa-bit-set mask 262144 then isa-add-feat "+sve2" f8 else f8 in
+      join-with "," f9
     else if arch == "x86_64" || arch == "amd64" then
       let f0 = if isa-bit-set mask 256 then ["+sse4.2"] else [] in
       let f1 = if isa-bit-set mask 512 then isa-add-feat "+aes" f0 else f0 in
@@ -484,7 +494,11 @@ module Cinch.Target where
       let f5 = if isa-bit-set mask 8192 then isa-add-feat "+fma" f4 else f4 in
       let f6 = if isa-bit-set mask 16384 then isa-add-feat "+avx512f" f5 else f5 in
       let f7 = if isa-bit-set mask 32768 then isa-add-feat "+vaes" f6 else f6 in
-      join-with "," f7
+      let f8 = if isa-bit-set mask 524288 then isa-add-feat "+avx512bw" f7 else f7 in
+      let f9 = if isa-bit-set mask 1048576 then isa-add-feat "+avx512vl" f8 else f8 in
+      let f10 = if isa-bit-set mask 2097152 then isa-add-feat "+vpclmulqdq" f9 else f9 in
+      let f11 = if isa-bit-set mask 4194304 then isa-add-feat "+sha" f10 else f10 in
+      join-with "," f11
     else ""
 
   atoms-runtime-isa-loop :: List WhenAtom -> TargetProfile -> Nat -> Option Nat

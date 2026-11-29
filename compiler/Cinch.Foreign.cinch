@@ -675,6 +675,26 @@ module Cinch.Foreign where
     [] -> False
     (RuntimePrimVariant m f frag) : rest -> m == mask || has-variant-mask mask rest
 
+  isa-popcount :: Nat -> Nat
+  isa-popcount n =
+    if n == 0 then 0
+    else (n % 2) + isa-popcount (n / 2)
+
+  variant-more-specific :: Nat -> Nat -> Bool
+  variant-more-specific a b =
+    let pa = isa-popcount a in
+    let pb = isa-popcount b in
+    pa > pb || (pa == pb && a > b)
+
+  insert-runtime-variant :: RuntimePrimVariant -> List RuntimePrimVariant -> List RuntimePrimVariant
+  insert-runtime-variant v vs = case v of
+    RuntimePrimVariant vm vf vfrag -> case vs of
+      [] -> [v]
+      first : rest -> case first of
+        RuntimePrimVariant fm ff ffrag ->
+          if variant-more-specific vm fm then v : (first : rest)
+          else first : (insert-runtime-variant v rest)
+
   record-candidate :: Nat -> String -> List Expr -> Bool -> PrimitiveFragment -> FamilyCandidates -> Result String FamilyCandidates
   record-candidate word-bits family clauses holds fragment candidates = case candidates of
     FamilyCandidates fallback matched matched-isa variants -> case clauses of
@@ -688,7 +708,7 @@ module Cinch.Foreign where
             Ok (Some mask) ->
               let feats = isa-llvm-features (host-profile.arch) mask in
               if mask /= 0 && string-length feats > 0 && not (has-variant-mask mask variants) then
-                Ok (FamilyCandidates fallback matched matched-isa (variants <> [RuntimePrimVariant mask feats fragment]))
+                Ok (FamilyCandidates fallback matched matched-isa (insert-runtime-variant (RuntimePrimVariant mask feats fragment) variants))
               else Ok candidates
             other-rt -> Ok candidates)
         else (case matched of

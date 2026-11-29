@@ -23,6 +23,13 @@
 //! - bit 13 (0x2000): `Fma`         (x86_64 `+fma`)
 //! - bit 14 (0x4000): `Avx512F`     (x86_64 `+avx512f`)
 //! - bit 15 (0x8000): `Vaes`        (x86_64 `+vaes`)
+//! - bit 16 (0x10000): `ArmSme`     (aarch64 `+sme`)
+//! - bit 17 (0x20000): `ArmSme2`    (aarch64 `+sme2`)
+//! - bit 18 (0x40000): `ArmSve2`    (aarch64 `+sve2`)
+//! - bit 19 (0x80000): `Avx512Bw`   (x86_64 `+avx512bw`)
+//! - bit 20 (0x100000): `Avx512Vl`  (x86_64 `+avx512vl`)
+//! - bit 21 (0x200000): `Vpclmulqdq` (x86_64 `+vpclmulqdq`)
+//! - bit 22 (0x400000): `ShaNi`     (x86_64 `+sha`)
 //!
 //! Environment override (`CINCH_CPU_FEATURES`):
 //! - unset / `"auto"` : live host hardware probe
@@ -49,6 +56,14 @@ pub const ISA_BMI2: u64 = 1 << 12;
 pub const ISA_FMA: u64 = 1 << 13;
 pub const ISA_AVX512F: u64 = 1 << 14;
 pub const ISA_VAES: u64 = 1 << 15;
+
+pub const ISA_ARM_SME: u64 = 1 << 16;
+pub const ISA_ARM_SME2: u64 = 1 << 17;
+pub const ISA_ARM_SVE2: u64 = 1 << 18;
+pub const ISA_AVX512BW: u64 = 1 << 19;
+pub const ISA_AVX512VL: u64 = 1 << 20;
+pub const ISA_VPCLMULQDQ: u64 = 1 << 21;
+pub const ISA_SHA_NI: u64 = 1 << 22;
 
 /// Sentinel bit indicating the cache has been initialized (bit 63 is never an ISA feature).
 const INITIALIZED_BIT: u64 = 1u64 << 63;
@@ -105,6 +120,12 @@ fn probe_macos_aarch64() -> u64 {
     if crate::sys::sysctl_flag_nul(b"hw.optional.arm.FEAT_I8MM\0") {
         mask |= ISA_ARM_I8MM;
     }
+    if crate::sys::sysctl_flag_nul(b"hw.optional.arm.FEAT_SME\0") {
+        mask |= ISA_ARM_SME;
+    }
+    if crate::sys::sysctl_flag_nul(b"hw.optional.arm.FEAT_SME2\0") {
+        mask |= ISA_ARM_SME2;
+    }
     mask
 }
 
@@ -114,17 +135,20 @@ fn probe_linux_aarch64() -> u64 {
     const AT_HWCAP2: usize = 26;
 
     // Linux arch/arm64/include/uapi/asm/hwcap.h
-    const HWCAP_AES: usize = 1 << 3;
-    const HWCAP_PMULL: usize = 1 << 4;
-    const HWCAP_SHA2: usize = 1 << 6;
-    const HWCAP_CRC32: usize = 1 << 7;
-    const HWCAP_SHA3: usize = 1 << 17;
-    const HWCAP_ASIMDDP: usize = 1 << 20;
-    const HWCAP_SVE: usize = 1 << 22;
-    const HWCAP2_I8MM: usize = 1 << 13;
+    const HWCAP_AES: u64 = 1 << 3;
+    const HWCAP_PMULL: u64 = 1 << 4;
+    const HWCAP_SHA2: u64 = 1 << 6;
+    const HWCAP_CRC32: u64 = 1 << 7;
+    const HWCAP_SHA3: u64 = 1 << 17;
+    const HWCAP_ASIMDDP: u64 = 1 << 20;
+    const HWCAP_SVE: u64 = 1 << 22;
+    const HWCAP2_SVE2: u64 = 1 << 1;
+    const HWCAP2_I8MM: u64 = 1 << 13;
+    const HWCAP2_SME: u64 = 1 << 23;
+    const HWCAP2_SME2: u64 = 1 << 37;
 
-    let hwcap = crate::sys::getauxval(AT_HWCAP);
-    let hwcap2 = crate::sys::getauxval(AT_HWCAP2);
+    let hwcap = crate::sys::getauxval(AT_HWCAP) as u64;
+    let hwcap2 = crate::sys::getauxval(AT_HWCAP2) as u64;
     let mut mask = 0u64;
     if hwcap & HWCAP_AES != 0 {
         mask |= ISA_ARM_AES;
@@ -147,8 +171,17 @@ fn probe_linux_aarch64() -> u64 {
     if hwcap & HWCAP_SVE != 0 {
         mask |= ISA_ARM_SVE;
     }
+    if hwcap2 & HWCAP2_SVE2 != 0 {
+        mask |= ISA_ARM_SVE2;
+    }
     if hwcap2 & HWCAP2_I8MM != 0 {
         mask |= ISA_ARM_I8MM;
+    }
+    if hwcap2 & HWCAP2_SME != 0 {
+        mask |= ISA_ARM_SME;
+    }
+    if hwcap2 & HWCAP2_SME2 != 0 {
+        mask |= ISA_ARM_SME2;
     }
     mask
 }
@@ -197,8 +230,20 @@ fn probe_x86_64() -> u64 {
         if os_avx512 && (leaf7.ebx & (1 << 16) != 0) {
             mask |= ISA_AVX512F;
         }
+        if leaf7.ebx & (1 << 29) != 0 {
+            mask |= ISA_SHA_NI;
+        }
+        if os_avx512 && (leaf7.ebx & (1 << 30) != 0) {
+            mask |= ISA_AVX512BW;
+        }
+        if os_avx512 && (leaf7.ebx & (1 << 31) != 0) {
+            mask |= ISA_AVX512VL;
+        }
         if os_avx && (leaf7.ecx & (1 << 9) != 0) {
             mask |= ISA_VAES;
+        }
+        if os_avx && (leaf7.ecx & (1 << 10) != 0) {
+            mask |= ISA_VPCLMULQDQ;
         }
     }
     mask
@@ -209,19 +254,26 @@ fn parse_feature_token(tok: &str) -> u64 {
         "armaes" | "arm-aes" | "arm_aes" | "+aes" => ISA_ARM_AES,
         "armpmull" | "arm-pmull" | "arm_pmull" | "pmull" => ISA_ARM_PMULL,
         "armcrc32" | "arm-crc32" | "arm_crc32" | "crc32" | "+crc" => ISA_ARM_CRC32,
-        "armsha2" | "arm-sha2" | "arm_sha2" | "sha2" => ISA_ARM_SHA2,
-        "armsha3" | "arm-sha3" | "arm_sha3" | "sha3" => ISA_ARM_SHA3,
-        "armdotprod" | "arm-dotprod" | "arm_dotprod" | "dotprod" => ISA_ARM_DOTPROD,
-        "armi8mm" | "arm-i8mm" | "arm_i8mm" | "i8mm" => ISA_ARM_I8MM,
-        "armsve" | "arm-sve" | "arm_sve" | "sve" => ISA_ARM_SVE,
-        "sse42" | "sse4.2" | "sse4_2" => ISA_SSE42,
+        "armsha2" | "arm-sha2" | "arm_sha2" | "sha2" | "+sha2" => ISA_ARM_SHA2,
+        "armsha3" | "arm-sha3" | "arm_sha3" | "sha3" | "+sha3" => ISA_ARM_SHA3,
+        "armdotprod" | "arm-dotprod" | "arm_dotprod" | "dotprod" | "+dotprod" => ISA_ARM_DOTPROD,
+        "armi8mm" | "arm-i8mm" | "arm_i8mm" | "i8mm" | "+i8mm" => ISA_ARM_I8MM,
+        "armsve" | "arm-sve" | "arm_sve" | "sve" | "+sve" => ISA_ARM_SVE,
+        "armsme" | "arm-sme" | "arm_sme" | "sme" | "+sme" => ISA_ARM_SME,
+        "armsme2" | "arm-sme2" | "arm_sme2" | "sme2" | "+sme2" => ISA_ARM_SME2,
+        "armsve2" | "arm-sve2" | "arm_sve2" | "sve2" | "+sve2" => ISA_ARM_SVE2,
+        "sse42" | "sse4.2" | "sse4_2" | "+sse4.2" => ISA_SSE42,
         "aesni" | "aes-ni" | "aes_ni" => ISA_AES_NI,
-        "clmul" | "pclmul" | "pclmulqdq" => ISA_CLMUL,
-        "avx2" => ISA_AVX2,
-        "bmi2" => ISA_BMI2,
-        "fma" => ISA_FMA,
-        "avx512f" | "avx-512f" | "avx512" => ISA_AVX512F,
-        "vaes" => ISA_VAES,
+        "clmul" | "pclmul" | "pclmulqdq" | "+pclmul" => ISA_CLMUL,
+        "avx2" | "+avx2" => ISA_AVX2,
+        "bmi2" | "+bmi2" => ISA_BMI2,
+        "fma" | "+fma" => ISA_FMA,
+        "avx512f" | "avx-512f" | "avx512" | "+avx512f" => ISA_AVX512F,
+        "vaes" | "+vaes" => ISA_VAES,
+        "avx512bw" | "avx-512bw" | "avx512_bw" | "+avx512bw" => ISA_AVX512BW,
+        "avx512vl" | "avx-512vl" | "avx512_vl" | "+avx512vl" => ISA_AVX512VL,
+        "vpclmulqdq" | "vpclmul" | "+vpclmulqdq" => ISA_VPCLMULQDQ,
+        "shani" | "sha-ni" | "sha_ni" | "sha" | "+sha" => ISA_SHA_NI,
         _ => 0,
     }
 }
@@ -309,5 +361,40 @@ mod tests {
         assert_eq!(cinch_cpu_has_feature(ISA_ARM_AES), 0);
         assert_eq!(cinch_cpu_has_feature(0), 1);
         cinch_cpu_clear_override();
+    }
+
+    #[test]
+    fn parse_all_23_tokens_case_insensitive() {
+        let cases: &[(&str, u64)] = &[
+            ("ArmAes", ISA_ARM_AES),
+            ("ArmPmull", ISA_ARM_PMULL),
+            ("ArmCrc32", ISA_ARM_CRC32),
+            ("ArmSha2", ISA_ARM_SHA2),
+            ("ArmSha3", ISA_ARM_SHA3),
+            ("ArmDotProd", ISA_ARM_DOTPROD),
+            ("ArmI8mm", ISA_ARM_I8MM),
+            ("ArmSve", ISA_ARM_SVE),
+            ("Sse42", ISA_SSE42),
+            ("AesNi", ISA_AES_NI),
+            ("Clmul", ISA_CLMUL),
+            ("Avx2", ISA_AVX2),
+            ("Bmi2", ISA_BMI2),
+            ("Fma", ISA_FMA),
+            ("Avx512F", ISA_AVX512F),
+            ("Vaes", ISA_VAES),
+            ("ArmSme", ISA_ARM_SME),
+            ("ArmSme2", ISA_ARM_SME2),
+            ("ArmSve2", ISA_ARM_SVE2),
+            ("Avx512Bw", ISA_AVX512BW),
+            ("Avx512Vl", ISA_AVX512VL),
+            ("Vpclmulqdq", ISA_VPCLMULQDQ),
+            ("ShaNi", ISA_SHA_NI),
+        ];
+        assert_eq!(cases.len(), 23);
+        for &(name, bit) in cases {
+            assert_eq!(parse_feature_token(name), bit, "name={name}");
+            assert_eq!(parse_feature_token(&name.to_ascii_lowercase()), bit);
+            assert_eq!(parse_feature_token(&name.to_ascii_uppercase()), bit);
+        }
     }
 }

@@ -574,14 +574,30 @@ module Cinch.RuntimeIr where
     if arch == "aarch64" || arch == "arm64" then
       if sym == "Prim.Wide.aes-enc-round" || sym == "Prim.Wide.aes-enc-last"
           || sym == "Prim.Wide.aes-dec-round" || sym == "Prim.Wide.aes-dec-last"
-          || sym == "Prim.Wide.clmul-u64" || sym == "Prim.Wide.cpu-has-aes"
-          || sym == "Prim.Wide.cpu-has-clmul" then 1
+          || sym == "Prim.Wide.clmul-u64" || sym == "Prim.Wide.clmul-u64-hi" || sym == "Prim.Wide.clmul-u64-lo-hi"
+          || sym == "Prim.Wide.cpu-has-aes" || sym == "Prim.Wide.cpu-has-clmul" then 1
+      else if sym == "Prim.Wide.sha256-h-u128" || sym == "Prim.Wide.sha256-h2-u128"
+          || sym == "Prim.Wide.sha256-su0-u128" || sym == "Prim.Wide.sha256-su1-u128"
+          || sym == "Prim.Wide.cpu-has-sha2" then 8
+      else if sym == "Prim.Wide.simd-eor3-u128" || sym == "Prim.Wide.simd-xar-u64x2"
+          || sym == "Prim.Wide.cpu-has-sha3" then 16
+      else if sym == "Prim.Wide.cpu-has-sve" then 128
+      else if sym == "Prim.Wide.cpu-has-sme" then 65536
+      else if sym == "Prim.Wide.cpu-has-sme2" then 131072
+      else if sym == "Prim.Wide.cpu-has-sve2" then 262144
       else 0
     else if arch == "x86_64" || arch == "amd64" then
       if sym == "Prim.Wide.aes-enc-round" || sym == "Prim.Wide.aes-enc-last"
           || sym == "Prim.Wide.aes-dec-round" || sym == "Prim.Wide.aes-dec-last"
           || sym == "Prim.Wide.cpu-has-aes" then 512
-      else if sym == "Prim.Wide.clmul-u64" || sym == "Prim.Wide.cpu-has-clmul" then 1024
+      else if sym == "Prim.Wide.clmul-u64" || sym == "Prim.Wide.clmul-u64-hi" || sym == "Prim.Wide.clmul-u64-lo-hi"
+          || sym == "Prim.Wide.cpu-has-clmul" then 1024
+      else if sym == "Prim.Wide.cpu-has-avx2" then 2048
+      else if sym == "Prim.Wide.cpu-has-avx512" then 16384
+      else if sym == "Prim.Wide.cpu-has-vaes" then 32768
+      else if sym == "Prim.Wide.simd-eor3-u128" then 1064960
+      else if sym == "Prim.Wide.cpu-has-vpclmul" then 2097152
+      else if sym == "Prim.Wide.sha256-rnds2-u128" || sym == "Prim.Wide.cpu-has-shani" then 4194304
       else 0
     else 0
   index-foreign-with-isa :: List CheckedBinding -> ForeignBindings -> Bool -> (ForeignBindings, Bool)
@@ -6072,7 +6088,7 @@ module Cinch.RuntimeIr where
                       let sym = cat [unit.symbol, "$base"] in
                       RuntimeUnit sym (cat [sym, ".object-closure"]) (unit.params) (unit.result) None
                     other -> unit) in
-                  let is-isa-probe = ext-isa /= 0 && (unit.symbol == "Prim.Wide.cpu-has-aes" || unit.symbol == "Prim.Wide.cpu-has-clmul") in
+                  let is-isa-probe = ext-isa /= 0 && (unit.symbol == "Prim.Wide.cpu-has-aes" || unit.symbol == "Prim.Wide.cpu-has-clmul" || unit.symbol == "Prim.Wide.cpu-has-sha2" || unit.symbol == "Prim.Wide.cpu-has-sha3" || unit.symbol == "Prim.Wide.cpu-has-sve" || unit.symbol == "Prim.Wide.cpu-has-sve2" || unit.symbol == "Prim.Wide.cpu-has-sme" || unit.symbol == "Prim.Wide.cpu-has-sme2" || unit.symbol == "Prim.Wide.cpu-has-avx2" || unit.symbol == "Prim.Wide.cpu-has-avx512" || unit.symbol == "Prim.Wide.cpu-has-vaes" || unit.symbol == "Prim.Wide.cpu-has-vpclmul" || unit.symbol == "Prim.Wide.cpu-has-shani") in
                   let probe-const = if not is-isa-probe then None else (case local-isa-scope locals of
                     Some (cm, True) | isa-mask-covers cm ext-isa -> Some "1"
                     Some (cm, False) -> Some "0"
