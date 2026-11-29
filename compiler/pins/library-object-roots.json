@@ -37,6 +37,128 @@
       "symbol": "Data.Result.SeqResult"
     }
   ],
+  "methods": [
+    {
+      "class": "Effect.Sequencing.OptionSequencing",
+      "own": "O",
+      "slot": 0
+    },
+    {
+      "class": "Effect.Sequencing.OptionSequencing",
+      "own": "R",
+      "slot": 0
+    },
+    {
+      "class": "Effect.Sequencing.OptionSequencing",
+      "own": "T",
+      "slot": 0
+    },
+    {
+      "class": "Effect.Sequencing.OptionSequencing",
+      "own": "OO",
+      "slot": 1
+    },
+    {
+      "class": "Effect.Sequencing.OptionSequencing",
+      "own": "OR",
+      "slot": 1
+    },
+    {
+      "class": "Effect.Sequencing.OptionSequencing",
+      "own": "OT",
+      "slot": 1
+    },
+    {
+      "class": "Effect.Sequencing.OptionSequencing",
+      "own": "RO",
+      "slot": 1
+    },
+    {
+      "class": "Effect.Sequencing.OptionSequencing",
+      "own": "RR",
+      "slot": 1
+    },
+    {
+      "class": "Effect.Sequencing.OptionSequencing",
+      "own": "RT",
+      "slot": 1
+    },
+    {
+      "class": "Effect.Sequencing.OptionSequencing",
+      "own": "TO",
+      "slot": 1
+    },
+    {
+      "class": "Effect.Sequencing.OptionSequencing",
+      "own": "TR",
+      "slot": 1
+    },
+    {
+      "class": "Effect.Sequencing.OptionSequencing",
+      "own": "TT",
+      "slot": 1
+    },
+    {
+      "class": "Effect.Sequencing.ResultSequencing",
+      "own": "O",
+      "slot": 0
+    },
+    {
+      "class": "Effect.Sequencing.ResultSequencing",
+      "own": "R",
+      "slot": 0
+    },
+    {
+      "class": "Effect.Sequencing.ResultSequencing",
+      "own": "T",
+      "slot": 0
+    },
+    {
+      "class": "Effect.Sequencing.ResultSequencing",
+      "own": "OO",
+      "slot": 1
+    },
+    {
+      "class": "Effect.Sequencing.ResultSequencing",
+      "own": "OR",
+      "slot": 1
+    },
+    {
+      "class": "Effect.Sequencing.ResultSequencing",
+      "own": "OT",
+      "slot": 1
+    },
+    {
+      "class": "Effect.Sequencing.ResultSequencing",
+      "own": "RO",
+      "slot": 1
+    },
+    {
+      "class": "Effect.Sequencing.ResultSequencing",
+      "own": "RR",
+      "slot": 1
+    },
+    {
+      "class": "Effect.Sequencing.ResultSequencing",
+      "own": "RT",
+      "slot": 1
+    },
+    {
+      "class": "Effect.Sequencing.ResultSequencing",
+      "own": "TO",
+      "slot": 1
+    },
+    {
+      "class": "Effect.Sequencing.ResultSequencing",
+      "own": "TR",
+      "slot": 1
+    },
+    {
+      "class": "Effect.Sequencing.ResultSequencing",
+      "own": "TT",
+      "slot": 1
+    }
+  ],
   "schema": 1,
   "units": [
     {
@@ -142,6 +264,30 @@
     {
       "classes": "O",
       "symbol": "Data.Enum.enum-from-to"
+    },
+    {
+      "classes": "O",
+      "symbol": "Data.HashMap.hash-map-delete-nat"
+    },
+    {
+      "classes": "O",
+      "symbol": "Data.HashMap.hash-map-delete-str"
+    },
+    {
+      "classes": "O",
+      "symbol": "Data.HashMap.hash-map-insert-nat"
+    },
+    {
+      "classes": "O",
+      "symbol": "Data.HashMap.hash-map-insert-str"
+    },
+    {
+      "classes": "O",
+      "symbol": "Data.HashMap.hash-map-lookup-nat"
+    },
+    {
+      "classes": "O",
+      "symbol": "Data.HashMap.hash-map-lookup-str"
     },
     {
       "classes": "O",
@@ -497,6 +643,30 @@
     },
     {
       "classes": "R",
+      "symbol": "Data.HashMap.hash-map-delete-nat"
+    },
+    {
+      "classes": "R",
+      "symbol": "Data.HashMap.hash-map-delete-str"
+    },
+    {
+      "classes": "R",
+      "symbol": "Data.HashMap.hash-map-insert-nat"
+    },
+    {
+      "classes": "R",
+      "symbol": "Data.HashMap.hash-map-insert-str"
+    },
+    {
+      "classes": "R",
+      "symbol": "Data.HashMap.hash-map-lookup-nat"
+    },
+    {
+      "classes": "R",
+      "symbol": "Data.HashMap.hash-map-lookup-str"
+    },
+    {
+      "classes": "R",
       "symbol": "Data.Identity.run-identity"
     },
     {
@@ -578,6 +748,30 @@
     {
       "classes": "T",
       "symbol": "Data.Enum.enum-from-to"
+    },
+    {
+      "classes": "T",
+      "symbol": "Data.HashMap.hash-map-delete-nat"
+    },
+    {
+      "classes": "T",
+      "symbol": "Data.HashMap.hash-map-delete-str"
+    },
+    {
+      "classes": "T",
+      "symbol": "Data.HashMap.hash-map-insert-nat"
+    },
+    {
+      "classes": "T",
+      "symbol": "Data.HashMap.hash-map-insert-str"
+    },
+    {
+      "classes": "T",
+      "symbol": "Data.HashMap.hash-map-lookup-nat"
+    },
+    {
+      "classes": "T",
+      "symbol": "Data.HashMap.hash-map-lookup-str"
     },
     {
       "classes": "T",
@@ -1218,128 +1412,6 @@
     {
       "classes": "TTT",
       "symbol": "Function.Combinators.uncurry"
-    }
-  ],
-  "methods": [
-    {
-      "class": "Effect.Sequencing.OptionSequencing",
-      "own": "O",
-      "slot": 0
-    },
-    {
-      "class": "Effect.Sequencing.OptionSequencing",
-      "own": "R",
-      "slot": 0
-    },
-    {
-      "class": "Effect.Sequencing.OptionSequencing",
-      "own": "T",
-      "slot": 0
-    },
-    {
-      "class": "Effect.Sequencing.OptionSequencing",
-      "own": "OO",
-      "slot": 1
-    },
-    {
-      "class": "Effect.Sequencing.OptionSequencing",
-      "own": "OR",
-      "slot": 1
-    },
-    {
-      "class": "Effect.Sequencing.OptionSequencing",
-      "own": "OT",
-      "slot": 1
-    },
-    {
-      "class": "Effect.Sequencing.OptionSequencing",
-      "own": "RO",
-      "slot": 1
-    },
-    {
-      "class": "Effect.Sequencing.OptionSequencing",
-      "own": "RR",
-      "slot": 1
-    },
-    {
-      "class": "Effect.Sequencing.OptionSequencing",
-      "own": "RT",
-      "slot": 1
-    },
-    {
-      "class": "Effect.Sequencing.OptionSequencing",
-      "own": "TO",
-      "slot": 1
-    },
-    {
-      "class": "Effect.Sequencing.OptionSequencing",
-      "own": "TR",
-      "slot": 1
-    },
-    {
-      "class": "Effect.Sequencing.OptionSequencing",
-      "own": "TT",
-      "slot": 1
-    },
-    {
-      "class": "Effect.Sequencing.ResultSequencing",
-      "own": "O",
-      "slot": 0
-    },
-    {
-      "class": "Effect.Sequencing.ResultSequencing",
-      "own": "R",
-      "slot": 0
-    },
-    {
-      "class": "Effect.Sequencing.ResultSequencing",
-      "own": "T",
-      "slot": 0
-    },
-    {
-      "class": "Effect.Sequencing.ResultSequencing",
-      "own": "OO",
-      "slot": 1
-    },
-    {
-      "class": "Effect.Sequencing.ResultSequencing",
-      "own": "OR",
-      "slot": 1
-    },
-    {
-      "class": "Effect.Sequencing.ResultSequencing",
-      "own": "OT",
-      "slot": 1
-    },
-    {
-      "class": "Effect.Sequencing.ResultSequencing",
-      "own": "RO",
-      "slot": 1
-    },
-    {
-      "class": "Effect.Sequencing.ResultSequencing",
-      "own": "RR",
-      "slot": 1
-    },
-    {
-      "class": "Effect.Sequencing.ResultSequencing",
-      "own": "RT",
-      "slot": 1
-    },
-    {
-      "class": "Effect.Sequencing.ResultSequencing",
-      "own": "TO",
-      "slot": 1
-    },
-    {
-      "class": "Effect.Sequencing.ResultSequencing",
-      "own": "TR",
-      "slot": 1
-    },
-    {
-      "class": "Effect.Sequencing.ResultSequencing",
-      "own": "TT",
-      "slot": 1
     }
   ]
 }

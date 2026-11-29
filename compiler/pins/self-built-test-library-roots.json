@@ -65,18 +65,6 @@
       "symbol": "Data.Int.int-sub"
     },
     {
-      "classes": "T",
-      "symbol": "Data.List.list-length"
-    },
-    {
-      "classes": "OO",
-      "symbol": "Data.List.map"
-    },
-    {
-      "classes": "O",
-      "symbol": "Data.List.sort-by"
-    },
-    {
       "classes": "",
       "symbol": "Data.Machine.checked-div-u64"
     },
@@ -141,24 +129,124 @@
       "symbol": "Data.Nat.nat-to-int"
     },
     {
-      "classes": "T",
-      "symbol": "Data.List.length"
+      "classes": "O",
+      "symbol": "Data.HashMap.hash-map-delete-nat"
+    },
+    {
+      "classes": "O",
+      "symbol": "Data.HashMap.hash-map-delete-str"
+    },
+    {
+      "classes": "O",
+      "symbol": "Data.HashMap.hash-map-insert-nat"
+    },
+    {
+      "classes": "O",
+      "symbol": "Data.HashMap.hash-map-insert-str"
+    },
+    {
+      "classes": "O",
+      "symbol": "Data.HashMap.hash-map-lookup-nat"
+    },
+    {
+      "classes": "O",
+      "symbol": "Data.HashMap.hash-map-lookup-str"
+    },
+    {
+      "classes": "O",
+      "symbol": "Data.List.sort-by"
     },
     {
       "classes": "O",
       "symbol": "Data.Option.is-none"
     },
     {
-      "classes": "OT",
-      "symbol": "Data.HashMap.hash-map-delete"
+      "classes": "OO",
+      "symbol": "Data.List.map"
     },
     {
-      "classes": "TT",
+      "classes": "OT",
       "symbol": "Data.HashMap.hash-map-delete"
     },
     {
       "classes": "OT",
       "symbol": "Data.HashMap.hash-map-empty"
+    },
+    {
+      "classes": "OT",
+      "symbol": "Data.HashMap.hash-map-insert"
+    },
+    {
+      "classes": "OT",
+      "symbol": "Data.HashMap.hash-map-is-empty"
+    },
+    {
+      "classes": "OT",
+      "symbol": "Data.HashMap.hash-map-lookup"
+    },
+    {
+      "classes": "OT",
+      "symbol": "Data.HashMap.hash-map-size"
+    },
+    {
+      "classes": "R",
+      "symbol": "Data.HashMap.hash-map-delete-nat"
+    },
+    {
+      "classes": "R",
+      "symbol": "Data.HashMap.hash-map-delete-str"
+    },
+    {
+      "classes": "R",
+      "symbol": "Data.HashMap.hash-map-insert-nat"
+    },
+    {
+      "classes": "R",
+      "symbol": "Data.HashMap.hash-map-insert-str"
+    },
+    {
+      "classes": "R",
+      "symbol": "Data.HashMap.hash-map-lookup-nat"
+    },
+    {
+      "classes": "R",
+      "symbol": "Data.HashMap.hash-map-lookup-str"
+    },
+    {
+      "classes": "T",
+      "symbol": "Data.HashMap.hash-map-delete-nat"
+    },
+    {
+      "classes": "T",
+      "symbol": "Data.HashMap.hash-map-delete-str"
+    },
+    {
+      "classes": "T",
+      "symbol": "Data.HashMap.hash-map-insert-nat"
+    },
+    {
+      "classes": "T",
+      "symbol": "Data.HashMap.hash-map-insert-str"
+    },
+    {
+      "classes": "T",
+      "symbol": "Data.HashMap.hash-map-lookup-nat"
+    },
+    {
+      "classes": "T",
+      "symbol": "Data.HashMap.hash-map-lookup-str"
+    },
+    {
+      "classes": "T",
+      "symbol": "Data.List.length"
+    },
+    {
+      "classes": "T",
+      "symbol": "Data.List.list-length"
+    },
+    {
+      "classes": "TT",
+      "symbol": "Data.HashMap.hash-map-delete"
     },
     {
       "classes": "TT",
@@ -169,32 +257,16 @@
       "symbol": "Data.HashMap.hash-map-from-pairs"
     },
     {
-      "classes": "OT",
-      "symbol": "Data.HashMap.hash-map-insert"
-    },
-    {
       "classes": "TT",
       "symbol": "Data.HashMap.hash-map-insert"
-    },
-    {
-      "classes": "OT",
-      "symbol": "Data.HashMap.hash-map-is-empty"
     },
     {
       "classes": "TT",
       "symbol": "Data.HashMap.hash-map-is-empty"
     },
     {
-      "classes": "OT",
-      "symbol": "Data.HashMap.hash-map-lookup"
-    },
-    {
       "classes": "TT",
       "symbol": "Data.HashMap.hash-map-lookup"
-    },
-    {
-      "classes": "OT",
-      "symbol": "Data.HashMap.hash-map-size"
     },
     {
       "classes": "TT",

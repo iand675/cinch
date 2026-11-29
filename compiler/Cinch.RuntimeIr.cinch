@@ -3283,7 +3283,7 @@ module Cinch.RuntimeIr where
       -- Auto-specialize `Data.HashMap` String/Nat ops to their zero-dictionary
       -- monomorphic equivalents whenever exported by the library provider.
       CQualifiedUse at function name role actuals evidence ->
-        case specialize-hashmap-call definitions locals w sp name actuals evidence (arguments term []) of
+        case specialize-hashmap-call definitions locals w sp (core-type term) name actuals evidence (arguments term []) of
           Some lowered -> lowered
           None -> case evidences definitions locals w evidence of
             (ready, values) -> call-name definitions locals ready sp name actuals values (arguments term [])
@@ -5265,15 +5265,24 @@ module Cinch.RuntimeIr where
         Some suffix -> Some (cat [prefix, suffix])
         None -> None
 
-  specialize-hashmap-call :: List CoreDefinition -> List Local -> Writer -> Span -> String -> List UType -> List CoreEvidence -> List CoreTerm -> Option (Writer, String)
-  specialize-hashmap-call definitions locals w sp name actuals evidence args =
+  specialize-hashmap-call :: List CoreDefinition -> List Local -> Writer -> Span -> UType -> String -> List UType -> List CoreEvidence -> List CoreTerm -> Option (Writer, String)
+  specialize-hashmap-call definitions locals w sp result-ty name actuals evidence args =
     case (writer-program w).object of
       None -> None
-      Some _ -> case actuals of
+      Some provider -> case actuals of
         [_, v-ty] -> case hashmap-mono-target name (list-length args) evidence of
-          Some mono-name -> case external-binding mono-name (writer-program w) of
-            Some _ -> Some (external-call definitions locals w sp mono-name [v-ty] [] args)
-            None -> None
+          Some mono-name -> case (word-class (w.context) v-ty, class-vector (w.context) (term-types args), word-class (w.context) result-ty) of
+            (Some v-code, Some arg-codes, Some res-code) ->
+              case object-variant mono-name [v-code] provider of
+                Some unit ->
+                  if same-classes arg-codes (unit.params) && (case unit.result of Some rc -> rc == res-code; None -> False) then
+                    let ready = request-demand (ExternalDemand unit) w in
+                    let typed = value-llvms (w.context) (term-types args) in
+                    Some (case expressions definitions locals ready args of
+                      (next, values) -> typed-call next (value-llvm (w.context) result-ty) (llvm-object-symbol (unit.symbol)) (typed-values typed values))
+                  else None
+                None -> None
+            other -> None
           None -> None
         other -> None
 
