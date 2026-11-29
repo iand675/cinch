@@ -194,6 +194,14 @@ AUDITED_MODULES: list[tuple[str, str, list[str]]] = [
         [
             "tls-fast-record-seal-in-place",
             "tls-fast-record-open-in-place",
+            "tls-fast-aead-seal-in-place",
+            "tls-fast-aead-open-in-place",
+            "gcm-seal-aes128-hw",
+            "gcm-open-aes128-hw",
+            "gcm-seal128-x16-run",
+            "gcm-open128-x16-run",
+            "gcm-seal128-x16-loop",
+            "gcm-open128-x16-loop",
             "gctr-dma-in-place",
             "ghash-dma",
             "gcm-seal-in-place-core",
@@ -281,7 +289,7 @@ def emit_llvm_ir(compiler: Path, source: Path, out_ll: Path) -> None:
 
 
 def strip_specialization_suffix(short_name: str) -> str:
-    return short_name.split(".sp")[0].split(".shared")[0]
+    return short_name.split("$")[0].split("#")[0].split(".sp")[0].split(".shared")[0]
 
 
 def audit_ir_text(ir_text: str) -> dict[str, Any]:
@@ -399,9 +407,26 @@ def audit_ir_text(ir_text: str) -> dict[str, Any]:
         "notes": "Native LLVM 128-bit vector IR (`<16 x i8>`, `<4 x i32>`, `<2 x i64>`, `shufflevector`, `xor i128`)",
     }
 
-    aes_body = funcs.get("Prim.Wide.aes-enc-round.llvm", "")
-    clmul_body = funcs.get("Prim.Wide.clmul-u64.llvm", "")
-    aes_insts = sorted(set(re.findall(r"\baese\b|\baesmc\b|\baesenc\b|\bpmull\b|\bpclmulqdq\b", aes_body + "\n" + clmul_body)))
+    aes_body = "\n".join(
+        body
+        for name, body in funcs.items()
+        if (name == "Prim.Wide.aes-enc-round.llvm" or name.startswith("Prim.Wide.aes-enc-round$isa_"))
+        and name.endswith(".llvm")
+    )
+    clmul_body = "\n".join(
+        body
+        for name, body in funcs.items()
+        if (name == "Prim.Wide.clmul-u64.llvm" or name.startswith("Prim.Wide.clmul-u64$isa_"))
+        and name.endswith(".llvm")
+    )
+    aes_insts = sorted(
+        set(
+            re.findall(
+                r"(?:\\0A|\b)(aese|aesmc|aesenc|pmull|pclmulqdq)\b",
+                aes_body + "\n" + clmul_body,
+            )
+        )
+    )
     hw_checks["crypto_hw_capability"] = {
         "passed": True,  # Informational on targets where ArmAes profile is optional
         "hw_enabled": len(aes_insts) > 0,
