@@ -11897,11 +11897,11 @@ module Cinch.RuntimeIr where
     CCase sp ty value alternatives -> case tail-fold-csr-case definitions locals roots context w failed value alternatives of
       Some folded -> folded
       None -> case parameter-value locals roots value of
-        Some (word, remaining) -> tail-rows definitions locals remaining context w (core-type value) word True alternatives
+        Some (word, remaining) -> tail-rows definitions locals remaining context w failed (core-type value) word True alternatives
         None -> case borrowed-local-word locals value of
-          Some word -> tail-rows definitions locals roots context w (core-type value) word False alternatives
+          Some word -> tail-rows definitions locals roots context w failed (core-type value) word False alternatives
           None -> case expression definitions locals w value of
-            (ready, word) -> tail-rows definitions locals roots context ready (core-type value) word True alternatives
+            (ready, word) -> tail-rows definitions locals roots context ready failed (core-type value) word True alternatives
     CGuard sp ty condition body -> if core-alternative-covers term then
       tail-result definitions locals roots context w failed body
       else (case expression definitions locals w condition of
@@ -12083,28 +12083,28 @@ module Cinch.RuntimeIr where
           let w5 = tail-emit-str-len-buckets definitions locals roots context w4 ty value drop-scrut bytes-reg fallback base 0 buckets in
           tail-emit-default definitions locals roots context w5 ty value drop-scrut fallback def-opt
 
-  try-tail-single-arm :: List CoreDefinition -> List Local -> List Local -> TailContext -> Writer -> UType -> String -> Bool -> CoreTerm -> Option Writer
-  try-tail-single-arm definitions locals roots context w ty value drop-scrut alternatives = case alternatives of
+  try-tail-single-arm :: List CoreDefinition -> List Local -> List Local -> TailContext -> Writer -> String -> UType -> String -> Bool -> CoreTerm -> Option Writer
+  try-tail-single-arm definitions locals roots context w failed ty value drop-scrut alternatives = case alternatives of
     CAlternative _ pat body (CAlternativesEnd _) | not (row-guarded body) ->
       let owned = if drop-scrut then (Discard ty value) : roots else roots in
       case pat of
-        CPVar _ pty id _ -> Some (tail-result definitions ((Borrowed id pty value) : locals) owned context w "" body)
-        CPWild _ _ -> Some (tail-result definitions locals owned context w "" body)
+        CPVar _ pty id _ -> Some (tail-result definitions ((Borrowed id pty value) : locals) owned context w failed body)
+        CPWild _ _ -> Some (tail-result definitions locals owned context w failed body)
         other -> case single-ctor-fields w pat of
           Some fields ->
             if fields-are-dead (Some body) fields then
-              Some (tail-result definitions locals owned context w "" body)
+              Some (tail-result definitions locals owned context w failed body)
             else
               let (pointed, pointer) = fresh w "%ptr" in
               let cell = insn5 pointed "  " pointer " = inttoptr i64 " value " to ptr" in
-              case match-fields-for (Some body) fields pointer 0 "" cell of
-                (bound, bindings) -> Some (tail-result definitions (bindings <> locals) owned context bound "" body)
+              case match-fields-for (Some body) fields pointer 0 failed cell of
+                (bound, bindings) -> Some (tail-result definitions (bindings <> locals) owned context bound failed body)
           None -> None
     other -> None
 
-  tail-rows :: List CoreDefinition -> List Local -> List Local -> TailContext -> Writer -> UType -> String -> Bool -> CoreTerm -> Writer
-  tail-rows definitions locals roots context w ty value drop-scrut alternatives =
-    case try-tail-single-arm definitions locals roots context w ty value drop-scrut alternatives of
+  tail-rows :: List CoreDefinition -> List Local -> List Local -> TailContext -> Writer -> String -> UType -> String -> Bool -> CoreTerm -> Writer
+  tail-rows definitions locals roots context w failed ty value drop-scrut alternatives =
+    case try-tail-single-arm definitions locals roots context w failed ty value drop-scrut alternatives of
       Some elided -> elided
       None ->
         let (one, base) = fresh w "alt" in
