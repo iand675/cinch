@@ -32,6 +32,7 @@ module Store.Kv.Resp where
   import Data.Bool
   import Data.Core
   import Data.Machine
+  import Data.Wide
   import Engine.Simd.Scan
   import Engine.Types
   import Prim.Atomic
@@ -727,16 +728,37 @@ module Store.Kv.Resp where
       byte-span-make rv.rv-buf-id rv.rv-aux-off 3 0
     else byte-span-empty ()
 
-  -- | Store one 16-byte `ByteSpan` argument at slot `idx` of a DMA arg array.
+  -- | Store one 16-byte `ByteSpan` argument at slot `idx` of a DMA arg array
+  -- using two adjacent 64-bit stores (coalesced to `stp` on ARM64).
   #[inline(always)]
   #[no-alloc]
   resp-store-arg :: I64 -> U32 -> ByteSpan ->{MVar} Unit
   resp-store-arg args-addr idx sp =
     let p = wrapping-add-i64 args-addr (wrapping-shl-i64 (u32-to-i64 idx) 4) in
-    let _0 = raw-store-u32 p sp.span-buf in
-    let _1 = raw-store-u32 (wrapping-add-i64 p 4) sp.span-off in
-    let _2 = raw-store-u32 (wrapping-add-i64 p 8) sp.span-len in
-    raw-store-u32 (wrapping-add-i64 p 12) sp.span-flags
+    let w0 = bit-or-u64 (u32-to-u64 sp.span-buf) (wrapping-shl-u64 (u32-to-u64 sp.span-off) 32) in
+    let w1 = bit-or-u64 (u32-to-u64 sp.span-len) (wrapping-shl-u64 (u32-to-u64 sp.span-flags) 32) in
+    let _0 = raw-store-u64 p w0 in
+    raw-store-u64 (wrapping-add-i64 p 8) w1
+
+  -- | Fast internal store of a 16-byte `ByteSpan` with `span-flags == 0`.
+  #[inline(always)]
+  #[no-alloc]
+  store-arg-fast :: I64 -> U32 -> U32 -> U32 -> U32 ->{MVar} Unit
+  store-arg-fast args-addr idx buf-id off len =
+    let p = wrapping-add-i64 args-addr (wrapping-shl-i64 (u32-to-i64 idx) 4) in
+    let w0 = bit-or-u64 (u32-to-u64 buf-id) (wrapping-shl-u64 (u32-to-u64 off) 32) in
+    let _0 = raw-store-u64 p w0 in
+    raw-store-u64 (wrapping-add-i64 p 8) (u32-to-u64 len)
+
+  -- | Direct-pointer store of a 16-byte `ByteSpan` (`span-flags == 0`) with zero
+  -- 32-bit index wrap masking, lowering to a single `stp` on ARM64.
+  #[inline(always)]
+  #[no-alloc]
+  store-arg-ptr :: I64 -> U32 -> U32 -> U32 ->{MVar} Unit
+  store-arg-ptr p buf-id off len =
+    let w0 = bit-or-u64 (u32-to-u64 buf-id) (wrapping-shl-u64 (u32-to-u64 off) 32) in
+    let _0 = raw-store-u64 p w0 in
+    raw-store-u64 (wrapping-add-i64 p 8) (u32-to-u64 len)
 
   -- | Load one 16-byte `ByteSpan` argument from slot `idx` of a DMA arg array.
   #[inline(always)]
@@ -744,25 +766,42 @@ module Store.Kv.Resp where
   resp-load-arg :: I64 -> U32 ->{MVar} ByteSpan
   resp-load-arg args-addr idx =
     let p = wrapping-add-i64 args-addr (wrapping-shl-i64 (u32-to-i64 idx) 4) in
-    let b = raw-load-u32 p in
-    let o = raw-load-u32 (wrapping-add-i64 p 4) in
-    let l = raw-load-u32 (wrapping-add-i64 p 8) in
-    let f = raw-load-u32 (wrapping-add-i64 p 12) in
+    let w0 = raw-load-u64 p in
+    let w1 = raw-load-u64 (wrapping-add-i64 p 8) in
+    let b = wrapping-u64-to-u32 w0 in
+    let o = wrapping-u64-to-u32 (wrapping-shr-u64 w0 32) in
+    let l = wrapping-u64-to-u32 w1 in
+    let f = wrapping-u64-to-u32 (wrapping-shr-u64 w1 32) in
     byte-span-make b o l f
 
-  -- | Store one 24-byte `RespCmdView` at slot `idx` of a DMA command array.
+  -- | Store one 24-byte `RespCmdView` at slot `idx` of a DMA command array
+  -- using three 64-bit stores (`stp` + `str` on ARM64).
   #[inline(always)]
   #[no-alloc]
   resp-store-cmd :: I64 -> U32 -> RespCmdView ->{MVar} Unit
   resp-store-cmd cmds-addr idx cv =
     let p = wrapping-add-i64 cmds-addr (u32-to-i64 (wrapping-mul-u32 idx resp-cmd-stride)) in
-    let w0 = pack-le4 cv.rc-status cv.rc-cmd cv.rc-is-inline 0 in
-    let _0 = raw-store-u32 p w0 in
-    let _1 = raw-store-u32 (wrapping-add-i64 p 4) cv.rc-argc in
-    let _2 = raw-store-u32 (wrapping-add-i64 p 8) cv.rc-arg-offset in
-    let _3 = raw-store-u32 (wrapping-add-i64 p 12) cv.rc-consumed in
-    let _4 = raw-store-u32 (wrapping-add-i64 p 16) cv.rc-buf-id in
-    raw-store-u32 (wrapping-add-i64 p 20) 0
+    let w0 = u32-to-u64 (pack-le4 cv.rc-status cv.rc-cmd cv.rc-is-inline 0) in
+    let q0 = bit-or-u64 w0 (wrapping-shl-u64 (u32-to-u64 cv.rc-argc) 32) in
+    let q1 = bit-or-u64 (u32-to-u64 cv.rc-arg-offset) (wrapping-shl-u64 (u32-to-u64 cv.rc-consumed) 32) in
+    let _0 = raw-store-u64 p q0 in
+    let _1 = raw-store-u64 (wrapping-add-i64 p 8) q1 in
+    raw-store-u64 (wrapping-add-i64 p 16) (u32-to-u64 cv.rc-buf-id)
+
+  -- | Fast internal store of a valid multibulk `RespCmdView` directly from scalar registers
+  -- (`rc-status = resp-ok (0)`, `rc-is-inline = 0`, `rc-pad0 = 0`, `rc-pad1 = 0`).
+  #[inline(always)]
+  #[no-alloc]
+  store-cmd-fast :: I64 -> U32 -> U8 -> U32 -> U32 -> U32 -> U32 ->{MVar} Unit
+  store-cmd-fast cmds-addr idx cmd argc arg-offset consumed buf-id =
+    let idx64 = u32-to-i64 idx in
+    let off24 = wrapping-shl-i64 (wrapping-add-i64 idx64 (wrapping-shl-i64 idx64 1)) 3 in
+    let p = wrapping-add-i64 cmds-addr off24 in
+    let q0 = bit-or-u64 (wrapping-shl-u64 (u8-to-u64 cmd) 8) (wrapping-shl-u64 (u32-to-u64 argc) 32) in
+    let q1 = bit-or-u64 (u32-to-u64 arg-offset) (wrapping-shl-u64 (u32-to-u64 consumed) 32) in
+    let _0 = raw-store-u64 p q0 in
+    let _1 = raw-store-u64 (wrapping-add-i64 p 8) q1 in
+    raw-store-u64 (wrapping-add-i64 p 16) (u32-to-u64 buf-id)
 
   -- | Load one 24-byte `RespCmdView` from slot `idx` of a DMA command array.
   #[inline(always)]
@@ -770,10 +809,9 @@ module Store.Kv.Resp where
   resp-load-cmd :: I64 -> U32 ->{MVar} RespCmdView
   resp-load-cmd cmds-addr idx =
     let p = wrapping-add-i64 cmds-addr (u32-to-i64 (wrapping-mul-u32 idx resp-cmd-stride)) in
-    let w0 = raw-load-u32 p in
-    let st = wrapping-u32-to-u8 w0 in
-    let cmd = wrapping-u32-to-u8 (wrapping-shr-u32 w0 8) in
-    let inl = wrapping-u32-to-u8 (wrapping-shr-u32 w0 16) in
+    let st = raw-load-u8 p in
+    let cmd = raw-load-u8 (wrapping-add-i64 p 1) in
+    let inl = raw-load-u8 (wrapping-add-i64 p 2) in
     let argc = raw-load-u32 (wrapping-add-i64 p 4) in
     let aoff = raw-load-u32 (wrapping-add-i64 p 8) in
     let cons = raw-load-u32 (wrapping-add-i64 p 12) in
@@ -830,6 +868,46 @@ module Store.Kv.Resp where
       let w1 = u32-to-u64 (wrapping-shr-u32 (raw-load-u32 (wrapping-add-i64 p 3)) 8) in
       let w64 = bit-or-u64 (bit-or-u64 w0 (wrapping-shl-u64 w1 32)) 9042521604759584 in -- 0x0020202020202020
       if eq-u64 w64 (pack-le8 99 111 109 109 97 110 100 0) then cmd-command -- "command"
+      else cmd-unknown
+    else cmd-unknown
+
+  -- | Pure-leaf internal command matcher for validated bulk strings where at least 2
+  -- trailing bytes (`\r\n`) follow `[base + off, base + off + len)`.
+  -- Uses a branchless `csel` chain for 3-byte commands (`GET`, `SET`, `DEL`, `TTL`)
+  -- with zero out-of-bounds loads and zero `bl` calls for any length.
+  #[inline(always)]
+  #[no-alloc]
+  match-cmd-bulk-fast :: I64 -> U32 -> U32 ->{MVar} U8
+  match-cmd-bulk-fast base off len =
+    let p = wrapping-add-i64 base (u32-to-i64 off) in
+    if eq-u32 len 3 then
+      let w = bit-or-u32 (bit-and-u32 (raw-load-u32 p) 0x00FFFFFF) 0x00202020 in
+      let c0 = if eq-u32 w 0x006C7474 then cmd-ttl else cmd-unknown in -- "ttl"
+      let c1 = if eq-u32 w 0x006C6564 then cmd-del else c0 in          -- "del"
+      let c2 = if eq-u32 w 0x00746573 then cmd-set else c1 in          -- "set"
+      if eq-u32 w 0x00746567 then cmd-get else c2                      -- "get"
+    else if eq-u32 len 4 then
+      let w = bit-or-u32 (raw-load-u32 p) 0x20202020 in
+      let c0 = if eq-u32 w 0x6F666E69 then cmd-info else cmd-unknown in
+      let c1 = if eq-u32 w 0x74697571 then cmd-quit else c0 in
+      let c2 = if eq-u32 w 0x676E6970 then cmd-ping else c1 in
+      let c3 = if eq-u32 w 0x72636564 then cmd-decr else c2 in
+      let c4 = if eq-u32 w 0x72636E69 then cmd-incr else c3 in
+      let c5 = if eq-u32 w 0x7465736D then cmd-mset else c4 in
+      if eq-u32 w 0x7465676D then cmd-mget else c5
+    else if eq-u32 len 5 then
+      let lo = u32-to-u64 (raw-load-u32 p) in
+      let b4 = u8-to-u64 (raw-load-u8 (wrapping-add-i64 p 4)) in
+      let w64 = bit-or-u64 (bit-or-u64 lo (wrapping-shl-u64 b4 32)) 0x0000002020202020 in
+      if eq-u64 w64 0x0000006F6C6C6568 then cmd-hello -- "hello"
+      else cmd-unknown
+    else if eq-u32 len 6 then
+      let w64 = bit-or-u64 (bit-and-u64 (raw-load-u64 p) 0x0000FFFFFFFFFFFF) 0x0000202020202020 in
+      let c0 = if eq-u64 w64 0x0000737473697865 then cmd-exists else cmd-unknown in
+      if eq-u64 w64 0x0000657269707865 then cmd-expire else c0
+    else if eq-u32 len 7 then
+      let w64 = bit-or-u64 (bit-and-u64 (raw-load-u64 p) 0x00FFFFFFFFFFFFFF) 0x0020202020202020 in
+      if eq-u64 w64 0x00646E616D6D6F63 then cmd-command -- "command"
       else cmd-unknown
     else cmd-unknown
 
@@ -956,12 +1034,83 @@ module Store.Kv.Resp where
       else
         parse-u64-bounded base start end 0 922337203685477580 7
 
+  -- | Check `\r\n` at `base + off` (caller guarantees `off + 2 <= end`).
+  #[inline(always)]
+  #[no-alloc]
+  is-crlf-at :: I64 -> U32 ->{MVar} Bool
+  is-crlf-at base off =
+    let p = wrapping-add-i64 base (u32-to-i64 off) in
+    let b0 = u8-to-u32 (raw-load-u8 p) in
+    let b1 = u8-to-u32 (raw-load-u8 (wrapping-add-i64 p 1)) in
+    eq-u32 (bit-or-u32 b0 (wrapping-shl-u32 b1 8)) 2573
+
+  -- | Single-load `\r\n` trailer check at `base + end-off - 2` where `end-off >= 4`
+  -- is guaranteed (every bulk string has at least a 4-byte `$<d>\r\n` header before
+  -- its trailer, so reading 4 bytes at `end-off - 4` is 100% in-bounds).
+  #[inline(always)]
+  #[no-alloc]
+  is-crlf-before :: I64 -> U32 ->{MVar} Bool
+  is-crlf-before base end-off =
+    let w = raw-load-u32 (wrapping-add-i64 base (u32-to-i64 (wrapping-sub-u32 end-off 4))) in
+    eq-u32 (wrapping-shr-u32 w 16) 2573
+
+  -- | Branchless 3-byte command matcher directly from a loaded word `w32` whose
+  -- low 3 bytes are the command name.
+  #[inline(always)]
+  #[no-alloc]
+  match-cmd3-word :: U32 -> U8
+  match-cmd3-word raw =
+    let w = bit-or-u32 (bit-and-u32 raw 0x00FFFFFF) 0x00202020 in
+    let c0 = if eq-u32 w 0x006C7474 then cmd-ttl else cmd-unknown in -- "ttl"
+    let c1 = if eq-u32 w 0x006C6564 then cmd-del else c0 in          -- "del"
+    let c2 = if eq-u32 w 0x00746573 then cmd-set else c1 in          -- "set"
+    if eq-u32 w 0x00746567 then cmd-get else c2                      -- "get"
+
+  -- | Pure SWAR single-word bulk header parser for `$<0..999>\r\n` given 8 wire bytes `w`.
+  -- Returns `(hdr_len << 32) | blen` where `hdr_len in {4, 5, 6}`, or `0` on mismatch
+  -- (lengths >= 1000, negative lengths, bare LF/CR, non-digits, or non-`$` prefix).
+  -- 1-digit vs 2-digit selection is branchless (`csel` on ARM64).
+  #[inline(always)]
+  #[no-alloc]
+  swar-bulk-hdr :: U64 -> U64
+  swar-bulk-hdr w =
+    let w32 = wrapping-u64-to-u32 w in
+    let b0 = bit-and-u32 w32 255 in
+    let d0 = wrapping-sub-u32 (bit-and-u32 (wrapping-shr-u32 w32 8) 255) 48 in
+    if either (ne-u32 b0 36) (gt-u32 d0 9) then 0
+    else
+      let t1 = wrapping-shr-u32 w32 16 in
+      let d1 = wrapping-sub-u32 (bit-and-u32 t1 255) 48 in
+      let t2 = bit-and-u32 (wrapping-u64-to-u32 (wrapping-shr-u64 w 24)) 65535 in
+      let v2 = wrapping-add-u32 (wrapping-mul-u32 d0 10) d1 in
+      let r1 = bit-or-u64 0x400000000 (u32-to-u64 d0) in
+      let r2 = bit-or-u64 0x500000000 (u32-to-u64 v2) in
+      let r2-ok = if both (eq-u32 t2 2573) (le-u32 d1 9) then r2 else 0 in
+      let r12 = if eq-u32 t1 2573 then r1 else r2-ok in
+      if ne-u64 r12 0 then r12
+      else
+        let d2 = wrapping-sub-u32 (wrapping-shr-u32 w32 24) 48 in
+        let t3 = bit-and-u32 (wrapping-u64-to-u32 (wrapping-shr-u64 w 32)) 65535 in
+        if both (le-u32 d1 9) (both (le-u32 d2 9) (eq-u32 t3 2573)) then
+          let v3 = wrapping-add-u32 (wrapping-mul-u32 v2 10) d2 in
+          bit-or-u64 0x600000000 (u32-to-u64 v3)
+        else 0
+
   -- | Validate bulk payload `[payload-off, payload-off + blen)` and trailing `\r\n`.
+  -- Fast-paths the happy `\r\n` trailer in a single 16-bit check before distinguishing
+  -- `resp-need-more`, `resp-err-bare-lf`, and `resp-err-missing-crlf`.
   #[no-alloc]
   check-bulk-trailer :: I64 -> U32 -> U32 -> U32 ->{MVar} U8
   check-bulk-trailer base payload-off blen end =
     let avail = saturating-sub-u32 end payload-off in
-    if lt-u32 avail blen then resp-need-more
+    if both (ge-u32 avail 2) (le-u32 blen (wrapping-sub-u32 avail 2)) then
+      let tr-off = wrapping-add-u32 payload-off blen in
+      if is-crlf-at base tr-off then resp-ok
+      else
+        let b0 = load-u8-at base tr-off in
+        if eq-u8 b0 10 then resp-err-bare-lf
+        else resp-err-missing-crlf
+    else if lt-u32 avail blen then resp-need-more
     else
       let tr-off = wrapping-add-u32 payload-off blen in
       let rem = saturating-sub-u32 end tr-off in
@@ -970,10 +1119,7 @@ module Store.Kv.Resp where
         let b0 = load-u8-at base tr-off in
         if eq-u8 b0 10 then resp-err-bare-lf
         else if ne-u8 b0 13 then resp-err-missing-crlf
-        else if lt-u32 rem 2 then resp-need-more
-        else
-          let b1 = load-u8-at base (wrapping-add-u32 tr-off 1) in
-          if eq-u8 b1 10 then resp-ok else resp-err-missing-crlf
+        else resp-need-more
 
   -- | Validate RESP3 BigNumber `([+-]?[0-9]+)`.
   #[no-alloc]
@@ -1049,39 +1195,67 @@ module Store.Kv.Resp where
     :: I64 -> U32 -> U32 -> U32 -> U32 -> I64 -> U32 -> U32 -> U32 -> U32 -> U32 ->{MVar} RespCmdView
   parse-cmd-bulk-args base start-off pos end buf-id args-out arg-base argc i arg0-off arg0-len =
     if ge-u32 i argc then
-      let cmd = resp-match-cmd-dma base arg0-off arg0-len in
+      let cmd = match-cmd-bulk-fast base arg0-off arg0-len in
       RespCmdView resp-ok cmd 0 0 argc arg-base (wrapping-sub-u32 pos start-off) buf-id 0
     else if ge-u32 pos end then
       resp-cmd-view-err resp-need-more
     else
-      let prefix = load-u8-at base pos in
-      if ne-u8 prefix 36 then
-        resp-cmd-view-err resp-err-bad-cmd-arg
-      else
-        let ls = scan-line-strict base (wrapping-add-u32 pos 1) end in
-        if ne-u8 ls.ls-status resp-ok then
-          resp-cmd-view-err ls.ls-status
-        else
-          let lr = parse-resp-len base (wrapping-add-u32 pos 1) ls.ls-cr-pos b-false in
-          if ne-u8 lr.ip-status resp-ok then
-            resp-cmd-view-err lr.ip-status
-          else if gt-i64 lr.ip-val (u32-to-i64 resp-max-bulk-len) then
-            resp-cmd-view-err resp-err-bad-bulk-len
+      let rem = wrapping-sub-u32 end pos in
+      -- SWAR fast path for 1..3-digit bulk string `$<0..999>\r\n<payload>\r\n`
+      let fast-hdr = (if ge-u32 rem 8 then swar-bulk-hdr (raw-load-u64 (wrapping-add-i64 base (u32-to-i64 pos))) else 0) in
+      if ne-u64 fast-hdr 0 then
+        let hlen = wrapping-u64-to-u32 (wrapping-shr-u64 fast-hdr 32) in
+        let blen = wrapping-u64-to-u32 fast-hdr in
+        let tot = wrapping-add-u32 (wrapping-add-u32 hlen blen) 2 in
+        if le-u32 tot rem then
+          let pay-off = wrapping-add-u32 pos hlen in
+          let tr-off = wrapping-add-u32 pay-off blen in
+          if is-crlf-at base tr-off then
+            let _st = (
+              if ne-i64 args-out 0 then
+                store-arg-fast args-out (wrapping-add-u32 arg-base i) buf-id pay-off blen
+              else ()) in
+            let next-pos = wrapping-add-u32 pos tot in
+            let a0-off = if eq-u32 i 0 then pay-off else arg0-off in
+            let a0-len = if eq-u32 i 0 then blen else arg0-len in
+            parse-cmd-bulk-args base start-off next-pos end buf-id args-out arg-base argc (wrapping-add-u32 i 1) a0-off a0-len
           else
-            let blen = wrapping-i64-to-u32 lr.ip-val in
-            let pay-off = wrapping-add-u32 ls.ls-cr-pos 2 in
-            let tr = check-bulk-trailer base pay-off blen end in
-            if ne-u8 tr resp-ok then
-              resp-cmd-view-err tr
+            let b0 = load-u8-at base tr-off in
+            if eq-u8 b0 10 then resp-cmd-view-err resp-err-bare-lf
+            else resp-cmd-view-err resp-err-missing-crlf
+        else
+          let pay-off = wrapping-add-u32 pos hlen in
+          let tr = check-bulk-trailer base pay-off blen end in
+          resp-cmd-view-err tr
+      else
+        let prefix = load-u8-at base pos in
+        if ne-u8 prefix 36 then
+          resp-cmd-view-err resp-err-bad-cmd-arg
+        else
+          let ls = scan-line-strict base (wrapping-add-u32 pos 1) end in
+          if ne-u8 ls.ls-status resp-ok then
+            resp-cmd-view-err ls.ls-status
+          else
+            let lr = parse-resp-len base (wrapping-add-u32 pos 1) ls.ls-cr-pos b-false in
+            if ne-u8 lr.ip-status resp-ok then
+              resp-cmd-view-err lr.ip-status
+            else if gt-i64 lr.ip-val (u32-to-i64 resp-max-bulk-len) then
+              resp-cmd-view-err resp-err-bad-bulk-len
             else
-              let _st = (
-                if ne-i64 args-out 0 then
-                  resp-store-arg args-out (wrapping-add-u32 arg-base i) (byte-span-make buf-id pay-off blen 0)
-                else ()) in
-              let next-pos = wrapping-add-u32 (wrapping-add-u32 pay-off blen) 2 in
-              let a0-off = if eq-u32 i 0 then pay-off else arg0-off in
-              let a0-len = if eq-u32 i 0 then blen else arg0-len in
-              parse-cmd-bulk-args base start-off next-pos end buf-id args-out arg-base argc (wrapping-add-u32 i 1) a0-off a0-len
+              let blen = wrapping-i64-to-u32 lr.ip-val in
+              let pay-off = wrapping-add-u32 ls.ls-cr-pos 2 in
+              let tr = check-bulk-trailer base pay-off blen end in
+              if ne-u8 tr resp-ok then
+                resp-cmd-view-err tr
+              else
+                let _st = (
+                  if ne-i64 args-out 0 then
+                    store-arg-fast args-out (wrapping-add-u32 arg-base i) buf-id pay-off blen
+                  else ()) in
+                let next-pos = wrapping-add-u32 (wrapping-add-u32 pay-off blen) 2 in
+                let a0-off = if eq-u32 i 0 then pay-off else arg0-off in
+                let a0-len = if eq-u32 i 0 then blen else arg0-len in
+                parse-cmd-bulk-args base start-off next-pos end buf-id args-out arg-base argc (wrapping-add-u32 i 1) a0-off a0-len
 
   #[inline(always)]
   #[no-alloc]
@@ -1169,63 +1343,492 @@ module Store.Kv.Resp where
     if ge-u32 rx-off rx-end then
       resp-cmd-view-err resp-need-more
     else
-      let b0 = load-u8-at rx-base rx-off in
-      if eq-u8 b0 42 then
-        -- Multibulk RESP command array `*<argc>\r\n`
-        let ls = scan-line-strict rx-base (wrapping-add-u32 rx-off 1) rx-end in
-        if ne-u8 ls.ls-status resp-ok then
-          resp-cmd-view-err ls.ls-status
-        else
-          let lr = parse-resp-len rx-base (wrapping-add-u32 rx-off 1) ls.ls-cr-pos b-false in
-          if ne-u8 lr.ip-status resp-ok then
-            resp-cmd-view-err lr.ip-status
-          else if eq-i64 lr.ip-val 0 then
-            resp-cmd-view-err resp-err-bad-cmd-arg
-          else if gt-i64 lr.ip-val (u32-to-i64 max-args) then
+      let avail = wrapping-sub-u32 rx-end rx-off in
+      -- SWAR single-word fast path for `*<1..9>\r\n` multibulk header
+      if ge-u32 avail 4 then
+        let w32 = raw-load-u32 (wrapping-add-i64 rx-base (u32-to-i64 rx-off)) in
+        let d = wrapping-sub-u32 (bit-and-u32 (wrapping-shr-u32 w32 8) 255) 49 in
+        if both (eq-u32 (bit-and-u32 w32 0xFFFF00FF) 0x0A0D002A) (le-u32 d 8) then
+          let argc = wrapping-add-u32 d 1 in
+          if gt-u32 argc max-args then
             resp-cmd-view-err resp-err-too-many-args
           else
-            let argc = wrapping-i64-to-u32 lr.ip-val in
-            let body-off = wrapping-add-u32 ls.ls-cr-pos 2 in
-            parse-cmd-bulk-args rx-base rx-off body-off rx-end buf-id args-out arg-base-idx argc 0 0 0
-      else
-        -- Inline command (`PING\r\n`, `GET key\r\n`, ...)
-        let ls = scan-line-strict rx-base rx-off rx-end in
-        if ne-u8 ls.ls-status resp-ok then
-          resp-cmd-view-err ls.ls-status
+            parse-cmd-bulk-args rx-base rx-off (wrapping-add-u32 rx-off 4) rx-end buf-id args-out arg-base-idx argc 0 0 0
         else
-          parse-inline-tokens rx-base rx-off rx-off ls.ls-cr-pos buf-id args-out arg-base-idx max-args 0 0 0
+          resp-parse-command-slow rx-base rx-off rx-end buf-id args-out arg-base-idx max-args
+      else
+        resp-parse-command-slow rx-base rx-off rx-end buf-id args-out arg-base-idx max-args
 
   #[no-alloc]
-  extract-pipeline-loop
-    :: I64 -> U32 -> U32 -> U32 -> U32 -> I64 -> U32 -> I64 -> U32 -> U32 -> U32 -> U32 ->{MVar} RespBatchResult
-  extract-pipeline-loop rx-base start-off pos rx-end buf-id cmds-out max-cmds args-out max-total-args max-per-cmd parsed total-args =
-    if ge-u32 pos rx-end then
-      RespBatchResult resp-ok 0 0 parsed (wrapping-sub-u32 pos start-off) total-args
-    else if ge-u32 parsed max-cmds then
-      RespBatchResult resp-ok 0 0 parsed (wrapping-sub-u32 pos start-off) total-args
+  resp-parse-command-slow :: I64 -> U32 -> U32 -> U32 -> I64 -> U32 -> U32 ->{MVar} RespCmdView
+  resp-parse-command-slow rx-base rx-off rx-end buf-id args-out arg-base-idx max-args =
+    let b0 = load-u8-at rx-base rx-off in
+    if eq-u8 b0 42 then
+      -- Multibulk RESP command array `*<argc>\r\n`
+      let ls = scan-line-strict rx-base (wrapping-add-u32 rx-off 1) rx-end in
+      if ne-u8 ls.ls-status resp-ok then
+        resp-cmd-view-err ls.ls-status
+      else
+        let lr = parse-resp-len rx-base (wrapping-add-u32 rx-off 1) ls.ls-cr-pos b-false in
+        if ne-u8 lr.ip-status resp-ok then
+          resp-cmd-view-err lr.ip-status
+        else if eq-i64 lr.ip-val 0 then
+          resp-cmd-view-err resp-err-bad-cmd-arg
+        else if gt-i64 lr.ip-val (u32-to-i64 max-args) then
+          resp-cmd-view-err resp-err-too-many-args
+        else
+          let argc = wrapping-i64-to-u32 lr.ip-val in
+          let body-off = wrapping-add-u32 ls.ls-cr-pos 2 in
+          parse-cmd-bulk-args rx-base rx-off body-off rx-end buf-id args-out arg-base-idx argc 0 0 0
     else
+      -- Inline command (`PING\r\n`, `GET key\r\n`, ...)
+      let ls = scan-line-strict rx-base rx-off rx-end in
+      if ne-u8 ls.ls-status resp-ok then
+        resp-cmd-view-err ls.ls-status
+      else
+        parse-inline-tokens rx-base rx-off rx-off ls.ls-cr-pos buf-id args-out arg-base-idx max-args 0 0 0
+
+  -- | Pack `(status, parsed, end-pos, total-args)` into a register-fit scalar `U128`
+  -- so `extract-pipeline-loop` returns `i128` directly (no `alloca`/`memcpy`) and
+  -- compiles its self-recursion into a true zero-call, zero-frame local loop.
+  #[inline(always)]
+  #[no-alloc]
+  pack-batch-u128 :: U8 -> U32 -> U32 -> U32 -> U128
+  pack-batch-u128 st parsed end-pos total-args =
+    let lo = bit-or-u64 (u8-to-u64 st) (wrapping-shl-u64 (u32-to-u64 parsed) 32) in
+    let hi = bit-or-u64 (u32-to-u64 end-pos) (wrapping-shl-u64 (u32-to-u64 total-args) 32) in
+    bit-or-u128 (u64-to-u128 lo) (wrapping-shl-u128 (u64-to-u128 hi) 64)
+
+  -- | Cold fallback loop for `extract-pipeline-loop`: handles null `cmds-out`/`args-out`,
+  -- inline commands, `argc >= 4`, >=4-digit bulk lengths, partial input (`RespNeedMore`),
+  -- and exact RFC/DoS error codes via SWAR-accelerated `resp-parse-command`.
+  -- Takes 8 register arguments (`x0..x7` on ARM64) and returns packed `U128`.
+  #[inline(never)]
+  #[no-alloc]
+  extract-pipeline-slow
+    :: I64 -> I64 -> I64 -> U32 -> U32 -> U64 -> U64 -> U64 ->{MVar} U128
+  extract-pipeline-slow rx-base cmds-out args-out pos rx-end parsed-total buf-maxcmds maxargs-percmd =
+    let parsed = wrapping-u64-to-u32 parsed-total in
+    let total-args = wrapping-u64-to-u32 (wrapping-shr-u64 parsed-total 32) in
+    let max-cmds = wrapping-u64-to-u32 buf-maxcmds in
+    if ge-u32 pos rx-end then
+      pack-batch-u128 resp-ok parsed pos total-args
+    else if ge-u32 parsed max-cmds then
+      pack-batch-u128 resp-ok parsed pos total-args
+    else
+      let max-total-args = wrapping-u64-to-u32 (wrapping-shr-u64 maxargs-percmd 32) in
+      let max-per-cmd = wrapping-u64-to-u32 maxargs-percmd in
       let rem-args = saturating-sub-u32 max-total-args total-args in
       if eq-u32 rem-args 0 then
         if gt-u32 parsed 0 then
-          RespBatchResult resp-ok 0 0 parsed (wrapping-sub-u32 pos start-off) total-args
+          pack-batch-u128 resp-ok parsed pos total-args
         else
-          RespBatchResult resp-err-too-many-args 0 0 0 0 0
+          pack-batch-u128 resp-err-too-many-args 0 pos 0
       else
+        let buf-id = wrapping-u64-to-u32 (wrapping-shr-u64 buf-maxcmds 32) in
         let eff-max = if lt-u32 rem-args max-per-cmd then rem-args else max-per-cmd in
         let cv = resp-parse-command rx-base pos rx-end buf-id args-out total-args eff-max in
         if eq-u8 cv.rc-status resp-ok then
           let _sc = (
             if ne-i64 cmds-out 0 then resp-store-cmd cmds-out parsed cv else ()) in
-          extract-pipeline-loop rx-base start-off (wrapping-add-u32 pos cv.rc-consumed) rx-end buf-id
-            cmds-out max-cmds args-out max-total-args max-per-cmd
-            (wrapping-add-u32 parsed 1) (wrapping-add-u32 total-args cv.rc-argc)
+          let next-pt = bit-or-u64 (u32-to-u64 (wrapping-add-u32 parsed 1)) (wrapping-shl-u64 (u32-to-u64 (wrapping-add-u32 total-args cv.rc-argc)) 32) in
+          extract-pipeline-slow rx-base cmds-out args-out
+            (wrapping-add-u32 pos cv.rc-consumed) rx-end next-pt buf-maxcmds maxargs-percmd
         else if eq-u8 cv.rc-status resp-need-more then
-          RespBatchResult resp-need-more 0 0 parsed (wrapping-sub-u32 pos start-off) total-args
+          pack-batch-u128 resp-need-more parsed pos total-args
         else if both (eq-u8 cv.rc-status resp-err-too-many-args) (both (gt-u32 parsed 0) (lt-u32 rem-args max-per-cmd)) then
           -- Remaining flat arg buffer ran low mid-batch; stop cleanly so caller can flush and continue.
-          RespBatchResult resp-ok 0 0 parsed (wrapping-sub-u32 pos start-off) total-args
+          pack-batch-u128 resp-ok parsed pos total-args
         else
-          RespBatchResult cv.rc-status 0 0 parsed (wrapping-sub-u32 pos start-off) total-args
+          pack-batch-u128 cv.rc-status parsed pos total-args
+
+  -- | Pure-leaf, 8-register-arg, scalar-`U128`-returning SWAR pipelined command extraction loop.
+  -- Marked `#[inline(never)]` so Core simplification never unrolls a second copy of the
+  -- `argc != 1` body (which would trigger `.shared` mutual-tail-call outlining).
+  -- Compiles to a single zero-call, zero-spill local ARM64 loop (`cmds-out != 0`
+  -- and `args-out != 0` guaranteed on entry):
+  --   * Speculative `len0 == 3` (`*<1..3>\r\n$3\r\n`) path breaks the `pos -> cur1`
+  --     load dependency (`cur1 = pos + 13` immediately in parallel with `w0` load),
+  --     reading both the 3-byte command name and its `\r\n` trailer in one 64-bit load.
+  --   * Direct unpacked branchless 1/2-digit SWAR bulk header decoding avoids packing
+  --     on the `cur1 -> cur2 -> cur3` critical path.
+  --   * Single-load `is-crlf-before` (`ldrh`) trailer verification and `stp`-coalesced `store-arg-ptr`.
+  --   * Tail-jumps to `extract-pipeline-slow` on `argc >= 4`, non-3-byte command names,
+  --     inline commands, >=3-digit lengths, partial input, or any protocol/DoS error.
+  #[inline(never)]
+  #[no-alloc]
+  extract-pipeline-loop
+    :: I64 -> I64 -> I64 -> U32 -> U32 -> U64 -> U64 -> U64 ->{MVar} U128
+  extract-pipeline-loop rx-base cmds-out args-out pos rx-end parsed-total buf-maxcmds maxargs-percmd =
+    let parsed = wrapping-u64-to-u32 parsed-total in
+    let total-args = wrapping-u64-to-u32 (wrapping-shr-u64 parsed-total 32) in
+    let max-cmds = wrapping-u64-to-u32 buf-maxcmds in
+    if ge-u32 pos rx-end then
+      pack-batch-u128 resp-ok parsed pos total-args
+    else if ge-u32 parsed max-cmds then
+      pack-batch-u128 resp-ok parsed pos total-args
+    else
+      let avail = wrapping-sub-u32 rx-end pos in
+      if lt-u32 avail 16 then
+        extract-pipeline-slow rx-base cmds-out args-out pos rx-end parsed-total buf-maxcmds maxargs-percmd
+      else
+        let w0 = raw-load-u64 (wrapping-add-i64 rx-base (u32-to-i64 pos)) in
+        if ne-u64 (bit-and-u64 w0 0xFFFFFFFFFFFF00FF) 0x0A0D33240A0D002A then
+          extract-pipeline-slow rx-base cmds-out args-out pos rx-end parsed-total buf-maxcmds maxargs-percmd
+        else
+          let argc-m1 = wrapping-sub-u32 (bit-and-u32 (wrapping-u64-to-u32 (wrapping-shr-u64 w0 8)) 255) 49 in
+          if gt-u32 argc-m1 2 then
+            extract-pipeline-slow rx-base cmds-out args-out pos rx-end parsed-total buf-maxcmds maxargs-percmd
+          else
+            let argc = wrapping-add-u32 argc-m1 1 in
+            let max-total-args = wrapping-u64-to-u32 (wrapping-shr-u64 maxargs-percmd 32) in
+            let max-per-cmd = wrapping-u64-to-u32 maxargs-percmd in
+            let rem-args = wrapping-sub-u32 max-total-args total-args in
+            let eff-max = if lt-u32 rem-args max-per-cmd then rem-args else max-per-cmd in
+            if gt-u32 argc eff-max then
+              extract-pipeline-slow rx-base cmds-out args-out pos rx-end parsed-total buf-maxcmds maxargs-percmd
+            else
+              let pay0 = wrapping-add-u32 pos 8 in
+              let cur1 = wrapping-add-u32 pos 13 in
+              let cw0 = raw-load-u64 (wrapping-add-i64 rx-base (u32-to-i64 pay0)) in
+              if ne-u32 (bit-and-u32 (wrapping-u64-to-u32 (wrapping-shr-u64 cw0 24)) 65535) 2573 then
+                extract-pipeline-slow rx-base cmds-out args-out pos rx-end parsed-total buf-maxcmds maxargs-percmd
+              else
+                let buf-id = wrapping-u64-to-u32 (wrapping-shr-u64 buf-maxcmds 32) in
+                let arg-ptr = wrapping-add-i64 args-out (wrapping-shl-i64 (u32-to-i64 total-args) 4) in
+                let cmd = match-cmd3-word (wrapping-u64-to-u32 cw0) in
+                let _sa0 = store-arg-ptr arg-ptr buf-id pay0 3 in
+                if eq-u32 argc 1 then
+                  let _sc = store-cmd-fast cmds-out parsed cmd 1 total-args 13 buf-id in
+                  extract-pipeline-loop rx-base cmds-out args-out cur1 rx-end
+                    (wrapping-add-u64 parsed-total 0x100000001) buf-maxcmds maxargs-percmd
+                else
+                  -- Arg 1 via 2-digit-first SWAR helper
+                  let r2 = step-bulk-arg-ptr rx-base cur1 rx-end (wrapping-add-i64 arg-ptr 16) buf-id in
+                  if eq-u64 r2 0 then
+                    extract-pipeline-slow rx-base cmds-out args-out pos rx-end parsed-total buf-maxcmds maxargs-percmd
+                  else
+                    let cur2 = wrapping-u64-to-u32 r2 in
+                    if eq-u32 argc 2 then
+                      let _sc = store-cmd-fast cmds-out parsed cmd 2 total-args (wrapping-sub-u32 cur2 pos) buf-id in
+                      extract-pipeline-loop rx-base cmds-out args-out cur2 rx-end
+                        (wrapping-add-u64 parsed-total 0x200000001) buf-maxcmds maxargs-percmd
+                    else
+                      -- Arg 2 via 2-digit-first SWAR helper (argc == 3)
+                      let r3 = step-bulk-arg-ptr rx-base cur2 rx-end (wrapping-add-i64 arg-ptr 32) buf-id in
+                      if eq-u64 r3 0 then
+                        extract-pipeline-slow rx-base cmds-out args-out pos rx-end parsed-total buf-maxcmds maxargs-percmd
+                      else
+                        let cur3 = wrapping-u64-to-u32 r3 in
+                        let _sc = store-cmd-fast cmds-out parsed cmd 3 total-args (wrapping-sub-u32 cur3 pos) buf-id in
+                        extract-pipeline-loop rx-base cmds-out args-out cur3 rx-end
+                          (wrapping-add-u64 parsed-total 0x300000001) buf-maxcmds maxargs-percmd
+
+  -- | 128-bit SIMD midpoint candidate command finder (`simd-mask-eq-byte` for `'*'`).
+  -- Fast-paths the first `'*'` hit inline so common batches avoid any nested call.
+  #[no-alloc]
+  find-cand-in-mask :: I64 -> U32 -> U32 -> U32 ->{MVar} U32
+  find-cand-in-mask rx-base base-off rx-end mask =
+    if eq-u32 mask 0 then 0
+    else
+      let lane = trailing-zeros-u32 mask in
+      let cand = wrapping-add-u32 base-off lane in
+      if le-u32 (wrapping-add-u32 cand 16) rx-end then
+        let w0 = raw-load-u64 (wrapping-add-i64 rx-base (u32-to-i64 cand)) in
+        if eq-u64 (bit-and-u64 w0 0xFFFFFFFFFFFFFEFF) 0x0A0D33240A0D322A then
+          cand
+        else
+          find-cand-in-mask rx-base base-off rx-end (bit-and-u32 mask (wrapping-sub-u32 mask 1))
+      else 0
+
+  #[inline(never)]
+  #[no-alloc]
+  find-cand-cmd-simd :: I64 -> U32 -> U32 -> U32 ->{MVar} U32
+  find-cand-cmd-simd rx-base cur limit rx-end =
+    if gt-u32 (wrapping-add-u32 cur 16) limit then 0
+    else
+      let chunk = raw-load-u128 (wrapping-add-i64 rx-base (u32-to-i64 cur)) in
+      let mask = simd-mask-eq-byte chunk 42 in
+      let hit = (
+        if eq-u32 mask 0 then 0
+        else
+          let lane = trailing-zeros-u32 mask in
+          let cand = wrapping-add-u32 cur lane in
+          if le-u32 (wrapping-add-u32 cand 16) rx-end then
+            let w0 = raw-load-u64 (wrapping-add-i64 rx-base (u32-to-i64 cand)) in
+            if eq-u64 (bit-and-u64 w0 0xFFFFFFFFFFFFFEFF) 0x0A0D33240A0D322A then
+              cand
+            else
+              let rest = bit-and-u32 mask (wrapping-sub-u32 mask 1) in
+              if ne-u32 rest 0 then find-cand-in-mask rx-base cur rx-end rest else 0
+          else 0) in
+      if ne-u32 hit 0 then hit
+      else find-cand-cmd-simd rx-base (wrapping-add-u32 cur 16) limit rx-end
+
+  -- | 128-bit pointer-stepping leftward compaction of Stream B's `ByteSpan` arg slots.
+  #[no-alloc]
+  compact-dual-args-ptr :: I64 -> I64 -> U32 ->{MVar} Unit
+  compact-dual-args-ptr dst-p src-p rem =
+    if eq-u32 rem 0 then ()
+    else
+      let _ = raw-store-u128 dst-p (raw-load-u128 src-p) in
+      compact-dual-args-ptr (wrapping-add-i64 dst-p 16) (wrapping-add-i64 src-p 16) (wrapping-sub-u32 rem 1)
+
+  -- | Pointer-stepping in-place `rc-arg-offset` fixup for Stream B's `RespCmdView` slots.
+  #[no-alloc]
+  fixup-dual-cmds-ptr :: I64 -> U32 -> U32 ->{MVar} Unit
+  fixup-dual-cmds-ptr aoff-p rem arg-delta =
+    if eq-u32 rem 0 then ()
+    else
+      let _ = raw-store-u32 aoff-p (wrapping-sub-u32 (raw-load-u32 aoff-p) arg-delta) in
+      fixup-dual-cmds-ptr (wrapping-add-i64 aoff-p 24) (wrapping-sub-u32 rem 1) arg-delta
+
+  -- | Pointer-stepping leftward move + `rc-arg-offset` fixup for Stream B's `RespCmdView` slots.
+  -- Because every Stream B command has `rc-arg-offset >= lim-arg >= arg-delta`, subtracting
+  -- `u32-to-u64 arg-delta` from the packed 64-bit `(rc-arg-offset | (rc-consumed << 32))` word
+  -- never borrows into `rc-consumed`.
+  #[no-alloc]
+  compact-dual-cmds-ptr :: I64 -> I64 -> U32 -> U32 ->{MVar} Unit
+  compact-dual-cmds-ptr dp sp rem arg-delta =
+    if eq-u32 rem 0 then ()
+    else
+      let q0 = raw-load-u64 sp in
+      let q1 = wrapping-sub-u64 (raw-load-u64 (wrapping-add-i64 sp 8)) (u32-to-u64 arg-delta) in
+      let q2 = raw-load-u64 (wrapping-add-i64 sp 16) in
+      let _0 = raw-store-u64 dp q0 in
+      let _1 = raw-store-u64 (wrapping-add-i64 dp 8) q1 in
+      let _2 = raw-store-u64 (wrapping-add-i64 dp 16) q2 in
+      compact-dual-cmds-ptr (wrapping-add-i64 dp 24) (wrapping-add-i64 sp 24) (wrapping-sub-u32 rem 1) arg-delta
+
+  -- | Finalize 2-way speculative parallel parse: verifies `posA == cand` (100% sound
+  -- proof that `cand` was a genuine command boundary, never inside a binary bulk string).
+  -- If verified, compacts Stream B onto Stream A; otherwise discards Stream B cleanly.
+  -- Takes 7 register arguments (`x0..x6`) and returns packed `U128`.
+  #[inline(never)]
+  #[no-alloc]
+  finalize-dual
+    :: I64 -> I64 -> U64 -> U64 -> U64 -> U64 -> U64 ->{MVar} U128
+  finalize-dual cmds-out args-out posAB endAB ptA ptB cfg =
+    let posA = wrapping-u64-to-u32 posAB in
+    let cand = wrapping-u64-to-u32 endAB in
+    let parsedA = wrapping-u64-to-u32 ptA in
+    let argsA = wrapping-u64-to-u32 (wrapping-shr-u64 ptA 32) in
+    if ne-u32 posA cand then
+      pack-batch-u128 255 parsedA posA argsA
+    else
+      let posB = wrapping-u64-to-u32 (wrapping-shr-u64 posAB 32) in
+      let rx-end = wrapping-u64-to-u32 (wrapping-shr-u64 endAB 32) in
+      let parsedB = wrapping-u64-to-u32 ptB in
+      let argsB = wrapping-u64-to-u32 (wrapping-shr-u64 ptB 32) in
+      let lim-cmd = bit-and-u32 (wrapping-u64-to-u32 cfg) 65535 in
+      let lim-arg = wrapping-shr-u32 (wrapping-u64-to-u32 cfg) 16 in
+      let arg-delta = wrapping-sub-u32 lim-arg argsA in
+      let _ca = (
+        if both (gt-u32 argsB 0) (gt-u32 arg-delta 0) then
+          let dst-p = wrapping-add-i64 args-out (wrapping-shl-i64 (u32-to-i64 argsA) 4) in
+          let src-p = wrapping-add-i64 args-out (wrapping-shl-i64 (u32-to-i64 lim-arg) 4) in
+          compact-dual-args-ptr dst-p src-p argsB
+        else ()) in
+      let _cc = (
+        if gt-u32 parsedB 0 then
+          let lim64 = u32-to-i64 lim-cmd in
+          let sp = wrapping-add-i64 cmds-out (wrapping-shl-i64 (wrapping-add-i64 lim64 (wrapping-shl-i64 lim64 1)) 3) in
+          if eq-u32 parsedA lim-cmd then
+            if gt-u32 arg-delta 0 then
+              fixup-dual-cmds-ptr (wrapping-add-i64 sp 8) parsedB arg-delta
+            else ()
+          else
+            let pa64 = u32-to-i64 parsedA in
+            let dp = wrapping-add-i64 cmds-out (wrapping-shl-i64 (wrapping-add-i64 pa64 (wrapping-shl-i64 pa64 1)) 3) in
+            compact-dual-cmds-ptr dp sp parsedB arg-delta
+        else ()) in
+      let tot-parsed = wrapping-add-u32 parsedA parsedB in
+      let tot-args = wrapping-add-u32 argsA argsB in
+      if eq-u32 posB rx-end then
+        pack-batch-u128 resp-ok tot-parsed rx-end tot-args
+      else
+        pack-batch-u128 255 tot-parsed posB tot-args
+
+  -- | Ultra-lean 2-digit-first SWAR bulk arg decoder (`$<0..99>\r\n<payload>\r\n`).
+  -- Uses single-mask SWAR digit+delimiter validation (`(w & 0xFFFFF0F0FF) == 0x0A0D303024`
+  -- and `((w32 + 0x060600) & 0x404000) == 0`) with 2-cycle shift-add `*10` (zero multiply),
+  -- falling through to an exact 1-digit SWAR check (`$<0..9>\r\n`).
+  -- Returns `next-cur` (`>= cur + 6 > 0`) on success, or `0` on fallback.
+  -- | Ultra-lean 2-digit-first SWAR bulk arg decoder (`$<0..99>\r\n<payload>\r\n`).
+  -- Returns `(1 << 32) | next-cur` on success (`0` on fallback) so LLVM folds the
+  -- caller's `== 0` check away completely with zero redundant `cbz` branches.
+  #[inline(always)]
+  #[no-alloc]
+  step-bulk-arg-ptr :: I64 -> U32 -> U32 -> I64 -> U32 ->{MVar} U64
+  step-bulk-arg-ptr rx-base cur lim-end arg-dst buf-id =
+    let rem = wrapping-sub-u32 lim-end cur in
+    if lt-u32 rem 8 then 0
+    else
+      let w = raw-load-u64 (wrapping-add-i64 rx-base (u32-to-i64 cur)) in
+      let w32 = wrapping-u64-to-u32 w in
+      if eq-u64 (bit-and-u64 w 0x000000FFFFF0F0FF) 0x0000000A0D303024 then
+        if ne-u32 (bit-and-u32 (wrapping-add-u32 w32 0x00060600) 0x00404000) 0 then 0
+        else
+          let d0 = bit-and-u32 (wrapping-shr-u32 w32 8) 15 in
+          let d1 = bit-and-u32 (wrapping-shr-u32 w32 16) 15 in
+          let d0x5 = wrapping-add-u32 d0 (wrapping-shl-u32 d0 2) in
+          let blen = wrapping-add-u32 (wrapping-shl-u32 d0x5 1) d1 in
+          let tot = wrapping-add-u32 blen 7 in
+          if gt-u32 tot rem then 0
+          else
+            let next-cur = wrapping-add-u32 cur tot in
+            if not-b (is-crlf-before rx-base next-cur) then 0
+            else
+              let _sa = store-arg-ptr arg-dst buf-id (wrapping-add-u32 cur 5) blen in
+              bit-or-u64 0x100000000 (u32-to-u64 next-cur)
+      else if eq-u32 (bit-and-u32 w32 0xFFFFF0FF) 0x0A0D3024 then
+        if ne-u32 (bit-and-u32 (wrapping-add-u32 w32 0x00000600) 0x00004000) 0 then 0
+        else
+          let d0 = bit-and-u32 (wrapping-shr-u32 w32 8) 15 in
+          let tot = wrapping-add-u32 d0 6 in
+          if gt-u32 tot rem then 0
+          else
+            let next-cur = wrapping-add-u32 cur tot in
+            if not-b (is-crlf-before rx-base next-cur) then 0
+            else
+              let _sa = store-arg-ptr arg-dst buf-id (wrapping-add-u32 cur 4) d0 in
+              bit-or-u64 0x100000000 (u32-to-u64 next-cur)
+      else 0
+
+  -- | Same as `step-bulk-arg-ptr`, when caller already proved `lim-end - cur >= 8`.
+  #[inline(always)]
+  #[no-alloc]
+  step-bulk-arg-ptr-ge8 :: I64 -> U32 -> U32 -> I64 -> U32 ->{MVar} U64
+  step-bulk-arg-ptr-ge8 rx-base cur lim-end arg-dst buf-id =
+    let rem = wrapping-sub-u32 lim-end cur in
+    let w = raw-load-u64 (wrapping-add-i64 rx-base (u32-to-i64 cur)) in
+    let w32 = wrapping-u64-to-u32 w in
+    if eq-u64 (bit-and-u64 w 0x000000FFFFF0F0FF) 0x0000000A0D303024 then
+      if ne-u32 (bit-and-u32 (wrapping-add-u32 w32 0x00060600) 0x00404000) 0 then 0
+      else
+        let d0 = bit-and-u32 (wrapping-shr-u32 w32 8) 15 in
+        let d1 = bit-and-u32 (wrapping-shr-u32 w32 16) 15 in
+        let d0x5 = wrapping-add-u32 d0 (wrapping-shl-u32 d0 2) in
+        let blen = wrapping-add-u32 (wrapping-shl-u32 d0x5 1) d1 in
+        let tot = wrapping-add-u32 blen 7 in
+        if gt-u32 tot rem then 0
+        else
+          let next-cur = wrapping-add-u32 cur tot in
+          if not-b (is-crlf-before rx-base next-cur) then 0
+          else
+            let _sa = store-arg-ptr arg-dst buf-id (wrapping-add-u32 cur 5) blen in
+            bit-or-u64 0x100000000 (u32-to-u64 next-cur)
+    else if eq-u32 (bit-and-u32 w32 0xFFFFF0FF) 0x0A0D3024 then
+      if ne-u32 (bit-and-u32 (wrapping-add-u32 w32 0x00000600) 0x00004000) 0 then 0
+      else
+        let d0 = bit-and-u32 (wrapping-shr-u32 w32 8) 15 in
+        let tot = wrapping-add-u32 d0 6 in
+        if gt-u32 tot rem then 0
+        else
+          let next-cur = wrapping-add-u32 cur tot in
+          if not-b (is-crlf-before rx-base next-cur) then 0
+          else
+            let _sa = store-arg-ptr arg-dst buf-id (wrapping-add-u32 cur 4) d0 in
+            bit-or-u64 0x100000000 (u32-to-u64 next-cur)
+    else 0
+
+  -- | 2-Way Speculative SIMD-Split Parallel Pipeline Loop (8 register args `x0..x7`,
+  -- zero stack spills, zero `bl` calls):
+  -- Advances Stream A (`[rx-off, cand)`) and Stream B (`[cand, rx-end)`) inside ONE
+  -- loop body with independent `posA` and `posB` chains and non-overlapping register lifetimes.
+  -- Invariant: `posA <= cand` and `posB <= rx-end` on every iteration, so `avail < 21`
+  -- subsumes `pos >= end` in a single branch.
+  #[inline(never)]
+  #[no-alloc]
+  extract-pipeline-dual
+    :: I64 -> I64 -> I64 -> U64 -> U64 -> U64 -> U64 -> U64 ->{MVar} U128
+  extract-pipeline-dual rx-base cmds-out args-out posAB ptA ptB endAB cfg =
+    let posA = wrapping-u64-to-u32 posAB in
+    let posB = wrapping-u64-to-u32 (wrapping-shr-u64 posAB 32) in
+    let cand = wrapping-u64-to-u32 endAB in
+    let rx-end = wrapping-u64-to-u32 (wrapping-shr-u64 endAB 32) in
+    let parsedA = wrapping-u64-to-u32 ptA in
+    let parsedB = wrapping-u64-to-u32 ptB in
+    let lim-cmd = bit-and-u32 (wrapping-u64-to-u32 cfg) 65535 in
+    if lt-u32 (wrapping-sub-u32 cand posA) 21 then
+      finalize-dual cmds-out args-out posAB endAB ptA ptB cfg
+    else if ge-u32 parsedA lim-cmd then
+      finalize-dual cmds-out args-out posAB endAB ptA ptB cfg
+    else if lt-u32 (wrapping-sub-u32 rx-end posB) 21 then
+      finalize-dual cmds-out args-out posAB endAB ptA ptB cfg
+    else if ge-u32 parsedB lim-cmd then
+      finalize-dual cmds-out args-out posAB endAB ptA ptB cfg
+    else
+      let lim-arg = wrapping-shr-u32 (wrapping-u64-to-u32 cfg) 16 in
+      let buf-id = wrapping-u64-to-u32 (wrapping-shr-u64 cfg 32) in
+      -- Stream A: single-mask `*<2|3>\r\n$3\r\n` check (bit 8 selects argc 2 vs 3)
+      let w0A = raw-load-u64 (wrapping-add-i64 rx-base (u32-to-i64 posA)) in
+      if ne-u64 (bit-and-u64 w0A 0xFFFFFFFFFFFFFEFF) 0x0A0D33240A0D322A then
+        finalize-dual cmds-out args-out posAB endAB ptA ptB cfg
+      else
+        let argcA = wrapping-add-u32 (bit-and-u32 (wrapping-u64-to-u32 (wrapping-shr-u64 w0A 8)) 1) 2 in
+        let argsA = wrapping-u64-to-u32 (wrapping-shr-u64 ptA 32) in
+        if gt-u32 argcA (wrapping-sub-u32 lim-arg argsA) then
+          finalize-dual cmds-out args-out posAB endAB ptA ptB cfg
+        else
+          let pay0A = wrapping-add-u32 posA 8 in
+          let cw0A = raw-load-u64 (wrapping-add-i64 rx-base (u32-to-i64 pay0A)) in
+          if ne-u32 (bit-and-u32 (wrapping-u64-to-u32 (wrapping-shr-u64 cw0A 24)) 65535) 2573 then
+            finalize-dual cmds-out args-out posAB endAB ptA ptB cfg
+          else
+            let arg-ptrA = wrapping-add-i64 args-out (wrapping-shl-i64 (u32-to-i64 argsA) 4) in
+            let _sa0 = store-arg-ptr arg-ptrA buf-id pay0A 3 in
+            let r2A = step-bulk-arg-ptr-ge8 rx-base (wrapping-add-u32 posA 13) cand (wrapping-add-i64 arg-ptrA 16) buf-id in
+            if eq-u64 r2A 0 then
+              finalize-dual cmds-out args-out posAB endAB ptA ptB cfg
+            else
+              let cur2A = wrapping-u64-to-u32 r2A in
+              let rEndA = (
+                if eq-u32 argcA 2 then r2A
+                else step-bulk-arg-ptr rx-base cur2A cand (wrapping-add-i64 arg-ptrA 32) buf-id) in
+              if eq-u64 rEndA 0 then
+                finalize-dual cmds-out args-out posAB endAB ptA ptB cfg
+              else
+                let endA = wrapping-u64-to-u32 rEndA in
+                let cmdA = match-cmd3-word (wrapping-u64-to-u32 cw0A) in
+                let _scA = store-cmd-fast cmds-out parsedA cmdA argcA argsA (wrapping-sub-u32 endA posA) buf-id in
+                let next-ptA = wrapping-add-u64 ptA (bit-or-u64 1 (wrapping-shl-u64 (u32-to-u64 argcA) 32)) in
+                let posAB1 = bit-or-u64 (u32-to-u64 endA) (wrapping-shl-u64 (u32-to-u64 posB) 32) in
+                -- Stream B: single-mask `*<2|3>\r\n$3\r\n` check (independent of Stream A!)
+                let w0B = raw-load-u64 (wrapping-add-i64 rx-base (u32-to-i64 posB)) in
+                if ne-u64 (bit-and-u64 w0B 0xFFFFFFFFFFFFFEFF) 0x0A0D33240A0D322A then
+                  finalize-dual cmds-out args-out posAB1 endAB next-ptA ptB cfg
+                else
+                  let argcB = wrapping-add-u32 (bit-and-u32 (wrapping-u64-to-u32 (wrapping-shr-u64 w0B 8)) 1) 2 in
+                  let argsB = wrapping-u64-to-u32 (wrapping-shr-u64 ptB 32) in
+                  if gt-u32 argcB (wrapping-sub-u32 lim-arg argsB) then
+                    finalize-dual cmds-out args-out posAB1 endAB next-ptA ptB cfg
+                  else
+                    let pay0B = wrapping-add-u32 posB 8 in
+                    let cw0B = raw-load-u64 (wrapping-add-i64 rx-base (u32-to-i64 pay0B)) in
+                    if ne-u32 (bit-and-u32 (wrapping-u64-to-u32 (wrapping-shr-u64 cw0B 24)) 65535) 2573 then
+                      finalize-dual cmds-out args-out posAB1 endAB next-ptA ptB cfg
+                    else
+                      let arg-idxB = wrapping-add-u32 lim-arg argsB in
+                      let arg-ptrB = wrapping-add-i64 args-out (wrapping-shl-i64 (u32-to-i64 arg-idxB) 4) in
+                      let _sb0 = store-arg-ptr arg-ptrB buf-id pay0B 3 in
+                      let r2B = step-bulk-arg-ptr-ge8 rx-base (wrapping-add-u32 posB 13) rx-end (wrapping-add-i64 arg-ptrB 16) buf-id in
+                      if eq-u64 r2B 0 then
+                        finalize-dual cmds-out args-out posAB1 endAB next-ptA ptB cfg
+                      else
+                        let cur2B = wrapping-u64-to-u32 r2B in
+                        let rEndB = (
+                          if eq-u32 argcB 2 then r2B
+                          else step-bulk-arg-ptr rx-base cur2B rx-end (wrapping-add-i64 arg-ptrB 32) buf-id) in
+                        if eq-u64 rEndB 0 then
+                          finalize-dual cmds-out args-out posAB1 endAB next-ptA ptB cfg
+                        else
+                          let endB = wrapping-u64-to-u32 rEndB in
+                          let cmdB = match-cmd3-word (wrapping-u64-to-u32 cw0B) in
+                          let _scB = store-cmd-fast cmds-out (wrapping-add-u32 lim-cmd parsedB) cmdB argcB arg-idxB (wrapping-sub-u32 endB posB) buf-id in
+                          let next-ptB = wrapping-add-u64 ptB (bit-or-u64 1 (wrapping-shl-u64 (u32-to-u64 argcB) 32)) in
+                          let next-posAB = bit-or-u64 (u32-to-u64 endA) (wrapping-shl-u64 (u32-to-u64 endB) 32) in
+                          extract-pipeline-dual rx-base cmds-out args-out next-posAB next-ptA next-ptB endAB cfg
 
   -- | Single-pass zero-copy pipelined batch extractor: parses `1..max-cmds`
   -- pipelined commands from `[rx-base + rx-off, rx-base + rx-end)` into flat
@@ -1237,7 +1840,47 @@ module Store.Kv.Resp where
     if ge-u32 rx-off rx-end then
       resp-batch-empty ()
     else
-      extract-pipeline-loop rx-base rx-off rx-off rx-end buf-id cmds-out max-cmds args-out max-total-args max-args-per-cmd 0 0
+      let buf-maxcmds = bit-or-u64 (u32-to-u64 max-cmds) (wrapping-shl-u64 (u32-to-u64 buf-id) 32) in
+      let maxargs-percmd = bit-or-u64 (u32-to-u64 max-args-per-cmd) (wrapping-shl-u64 (u32-to-u64 max-total-args) 32) in
+      let total-len = wrapping-sub-u32 rx-end rx-off in
+      let packed = (
+        if both (ne-i64 cmds-out 0) (ne-i64 args-out 0) then
+          -- Engage 2-way speculative SIMD-split dual-stream parser on multi-command batches
+          if both (ge-u32 total-len 192) (both (ge-u32 max-cmds 8) (both (le-u32 max-cmds 65535) (both (ge-u32 max-total-args 24) (both (le-u32 max-total-args 65535) (ge-u32 max-args-per-cmd 3))))) then
+            let mid = wrapping-add-u32 rx-off (wrapping-shr-u32 total-len 1) in
+            let scan-lim-raw = wrapping-add-u32 mid 128 in
+            let scan-lim = if lt-u32 scan-lim-raw rx-end then scan-lim-raw else rx-end in
+            let cand = find-cand-cmd-simd rx-base mid scan-lim rx-end in
+            if gt-u32 cand rx-off then
+              let lim-cmd = wrapping-shr-u32 max-cmds 1 in
+              let lim-arg = wrapping-shr-u32 max-total-args 1 in
+              let posAB0 = bit-or-u64 (u32-to-u64 rx-off) (wrapping-shl-u64 (u32-to-u64 cand) 32) in
+              let endAB = bit-or-u64 (u32-to-u64 cand) (wrapping-shl-u64 (u32-to-u64 rx-end) 32) in
+              let cfg = bit-or-u64 (bit-or-u64 (u32-to-u64 lim-cmd) (wrapping-shl-u64 (u32-to-u64 lim-arg) 16)) (wrapping-shl-u64 (u32-to-u64 buf-id) 32) in
+              let dp = extract-pipeline-dual rx-base cmds-out args-out posAB0 0 0 endAB cfg in
+              let d-lo = wrapping-u128-to-u64 dp in
+              let d-st = wrapping-u64-to-u8 d-lo in
+              if ne-u8 d-st 255 then dp
+              else
+                let d-hi = wrapping-u128-to-u64 (wrapping-shr-u128 dp 64) in
+                let d-parsed = wrapping-u64-to-u32 (wrapping-shr-u64 d-lo 32) in
+                let d-pos = wrapping-u64-to-u32 d-hi in
+                let d-args = wrapping-u64-to-u32 (wrapping-shr-u64 d-hi 32) in
+                let d-pt = bit-or-u64 (u32-to-u64 d-parsed) (wrapping-shl-u64 (u32-to-u64 d-args) 32) in
+                extract-pipeline-loop rx-base cmds-out args-out d-pos rx-end d-pt buf-maxcmds maxargs-percmd
+            else
+              extract-pipeline-loop rx-base cmds-out args-out rx-off rx-end 0 buf-maxcmds maxargs-percmd
+          else
+            extract-pipeline-loop rx-base cmds-out args-out rx-off rx-end 0 buf-maxcmds maxargs-percmd
+        else
+          extract-pipeline-slow rx-base cmds-out args-out rx-off rx-end 0 buf-maxcmds maxargs-percmd) in
+      let lo = wrapping-u128-to-u64 packed in
+      let hi = wrapping-u128-to-u64 (wrapping-shr-u128 packed 64) in
+      let st = wrapping-u64-to-u8 lo in
+      let parsed = wrapping-u64-to-u32 (wrapping-shr-u64 lo 32) in
+      let end-pos = wrapping-u64-to-u32 hi in
+      let total-args = wrapping-u64-to-u32 (wrapping-shr-u64 hi 32) in
+      RespBatchResult st 0 0 parsed (wrapping-sub-u32 end-pos rx-off) total-args
 
   -- =========================================================================
   -- 6. General RESP2 & RESP3 Value Parser (All 14 Wire Types, #[no-alloc])
@@ -1479,8 +2122,10 @@ module Store.Kv.Resp where
   resp-write-ok base pos cap =
     if gt-u32 5 (saturating-sub-u32 cap pos) then wrapping-add-u32 cap 1
     else
-      let p1 = put4 base pos 43 79 75 13 in -- "+OK\r"
-      put1 base p1 10
+      let dst = wrapping-add-i64 base (u32-to-i64 pos) in
+      let _0 = raw-store-u32 dst 0x0D4B4F2B in -- "+OK\r"
+      let _1 = raw-store-u8 (wrapping-add-i64 dst 4) 10 in
+      wrapping-add-u32 pos 5
 
   -- | Write pre-rendered `"+PONG\r\n"` (7 bytes).
   #[inline(always)]
@@ -1489,8 +2134,10 @@ module Store.Kv.Resp where
   resp-write-pong base pos cap =
     if gt-u32 7 (saturating-sub-u32 cap pos) then wrapping-add-u32 cap 1
     else
-      let p1 = put4 base pos 43 80 79 78 in -- "+PON"
-      put3 base p1 71 13 10                 -- "G\r\n"
+      let dst = wrapping-add-i64 base (u32-to-i64 pos) in
+      let _0 = raw-store-u32 dst 0x4E4F502B in -- "+PON"
+      let _1 = raw-store-u32 (wrapping-add-i64 dst 3) 0x0A0D474E in -- "NG\r\n"
+      wrapping-add-u32 pos 7
 
   -- | Write pre-rendered RESP2 null bulk string `"$-1\r\n"` (5 bytes).
   #[inline(always)]
@@ -1499,8 +2146,10 @@ module Store.Kv.Resp where
   resp-write-null-v2 base pos cap =
     if gt-u32 5 (saturating-sub-u32 cap pos) then wrapping-add-u32 cap 1
     else
-      let p1 = put4 base pos 36 45 49 13 in -- "$-1\r"
-      put1 base p1 10
+      let dst = wrapping-add-i64 base (u32-to-i64 pos) in
+      let _0 = raw-store-u32 dst 0x0D312D24 in -- "$-1\r"
+      let _1 = raw-store-u8 (wrapping-add-i64 dst 4) 10 in
+      wrapping-add-u32 pos 5
 
   -- | Write pre-rendered RESP3 null `"_\r\n"` (3 bytes).
   #[inline(always)]
@@ -1508,7 +2157,12 @@ module Store.Kv.Resp where
   resp-write-null-v3 :: I64 -> U32 -> U32 ->{MVar} U32
   resp-write-null-v3 base pos cap =
     if gt-u32 3 (saturating-sub-u32 cap pos) then wrapping-add-u32 cap 1
-    else put3 base pos 95 13 10
+    else
+      let dst = wrapping-add-i64 base (u32-to-i64 pos) in
+      let _0 = raw-store-u8 dst 95 in
+      let _1 = raw-store-u8 (wrapping-add-i64 dst 1) 13 in
+      let _2 = raw-store-u8 (wrapping-add-i64 dst 2) 10 in
+      wrapping-add-u32 pos 3
 
   -- | Write pre-rendered integer zero `":0\r\n"` (4 bytes).
   #[inline(always)]
@@ -1516,7 +2170,9 @@ module Store.Kv.Resp where
   resp-write-zero :: I64 -> U32 -> U32 ->{MVar} U32
   resp-write-zero base pos cap =
     if gt-u32 4 (saturating-sub-u32 cap pos) then wrapping-add-u32 cap 1
-    else put4 base pos 58 48 13 10
+    else
+      let _0 = raw-store-u32 (wrapping-add-i64 base (u32-to-i64 pos)) 0x0A0D303A in
+      wrapping-add-u32 pos 4
 
   -- | Write pre-rendered integer one `":1\r\n"` (4 bytes).
   #[inline(always)]
@@ -1524,7 +2180,9 @@ module Store.Kv.Resp where
   resp-write-one :: I64 -> U32 -> U32 ->{MVar} U32
   resp-write-one base pos cap =
     if gt-u32 4 (saturating-sub-u32 cap pos) then wrapping-add-u32 cap 1
-    else put4 base pos 58 49 13 10
+    else
+      let _0 = raw-store-u32 (wrapping-add-i64 base (u32-to-i64 pos)) 0x0A0D313A in
+      wrapping-add-u32 pos 4
 
   -- | Write pre-rendered RESP2 null array `"*-1\r\n"` (5 bytes).
   #[inline(always)]
@@ -1533,8 +2191,10 @@ module Store.Kv.Resp where
   resp-write-null-array base pos cap =
     if gt-u32 5 (saturating-sub-u32 cap pos) then wrapping-add-u32 cap 1
     else
-      let p1 = put4 base pos 42 45 49 13 in -- "*-1\r"
-      put1 base p1 10
+      let dst = wrapping-add-i64 base (u32-to-i64 pos) in
+      let _0 = raw-store-u32 dst 0x0D312D2A in -- "*-1\r"
+      let _1 = raw-store-u8 (wrapping-add-i64 dst 4) 10 in
+      wrapping-add-u32 pos 5
 
   #[inline(always)]
   #[no-alloc]
@@ -1630,19 +2290,79 @@ module Store.Kv.Resp where
   #[no-alloc]
   write-bulk-prefixed :: I64 -> U32 -> U32 -> U8 -> I64 -> U32 ->{MVar} U32
   write-bulk-prefixed base pos cap prefix src-addr len =
-    let l64 = u32-to-u64 len in
-    let nd = u64-dec-digits l64 in
-    let overhead = wrapping-add-u32 nd 5 in -- prefix + digits + \r\n + \r\n
     let rem = saturating-sub-u32 cap pos in
-    if gt-u32 overhead rem then wrapping-add-u32 cap 1
-    else if gt-u32 len (wrapping-sub-u32 rem overhead) then wrapping-add-u32 cap 1
+    if lt-u32 len 10 then
+      let need = wrapping-add-u32 len 6 in
+      if gt-u32 need rem then wrapping-add-u32 cap 1
+      else
+        let dst = wrapping-add-i64 base (u32-to-i64 pos) in
+        let hdr32 = pack-le4 prefix (wrapping-add-u8 48 (wrapping-u32-to-u8 len)) 13 10 in
+        let _h = raw-store-u32 dst hdr32 in
+        let p-pay = wrapping-add-i64 dst 4 in
+        let _c = (
+          if ge-u32 len 8 then
+            let _c0 = raw-store-u64 p-pay (raw-load-u64 src-addr) in
+            if eq-u32 len 9 then
+              raw-store-u8 (wrapping-add-i64 p-pay 8) (raw-load-u8 (wrapping-add-i64 src-addr 8))
+            else ()
+          else if ge-u32 len 4 then
+            let tail = u32-to-i64 (wrapping-sub-u32 len 4) in
+            let _c0 = raw-store-u32 p-pay (raw-load-u32 src-addr) in
+            raw-store-u32 (wrapping-add-i64 p-pay tail) (raw-load-u32 (wrapping-add-i64 src-addr tail))
+          else if gt-u32 len 0 then
+            dma-copy-raw p-pay src-addr len
+          else ()) in
+        let p-end = wrapping-add-i64 p-pay (u32-to-i64 len) in
+        let _t0 = raw-store-u8 p-end 13 in
+        let _t1 = raw-store-u8 (wrapping-add-i64 p-end 1) 10 in
+        wrapping-add-u32 pos need
+    else if lt-u32 len 100 then
+      let need = wrapping-add-u32 len 7 in
+      if gt-u32 need rem then wrapping-add-u32 cap 1
+      else
+        let dst = wrapping-add-i64 base (u32-to-i64 pos) in
+        let d0 = div-u32 len 10 in
+        let d1 = wrapping-sub-u32 len (wrapping-mul-u32 d0 10) in
+        let hdr64 = pack-le8 prefix (wrapping-add-u8 48 (wrapping-u32-to-u8 d0)) (wrapping-add-u8 48 (wrapping-u32-to-u8 d1)) 13 10 0 0 0 in
+        -- Safe 8-byte write: `rem >= len + 7 >= 17`; bytes 5..7 are overwritten immediately by payload.
+        let _h = raw-store-u64 dst hdr64 in
+        let p-pay = wrapping-add-i64 dst 5 in
+        if eq-u32 len 16 then
+          let v = raw-load-u128 src-addr in
+          let _c0 = raw-store-u128 p-pay v in
+          let hi16 = wrapping-u128-to-u32 (wrapping-shr-u128 v 112) in
+          let _t = raw-store-u32 (wrapping-add-i64 p-pay 14) (bit-or-u32 hi16 0x0A0D0000) in
+          wrapping-add-u32 pos 23
+        else
+          let _c = (
+            if le-u32 len 32 then
+              if ge-u32 len 16 then
+                let tail = u32-to-i64 (wrapping-sub-u32 len 16) in
+                let _c0 = raw-store-u128 p-pay (raw-load-u128 src-addr) in
+                raw-store-u128 (wrapping-add-i64 p-pay tail) (raw-load-u128 (wrapping-add-i64 src-addr tail))
+              else
+                let tail = u32-to-i64 (wrapping-sub-u32 len 8) in
+                let _c0 = raw-store-u64 p-pay (raw-load-u64 src-addr) in
+                raw-store-u64 (wrapping-add-i64 p-pay tail) (raw-load-u64 (wrapping-add-i64 src-addr tail))
+            else
+              dma-copy-raw p-pay src-addr len) in
+          let p-end = wrapping-add-i64 p-pay (u32-to-i64 len) in
+          let _t0 = raw-store-u8 p-end 13 in
+          let _t1 = raw-store-u8 (wrapping-add-i64 p-end 1) 10 in
+          wrapping-add-u32 pos need
     else
-      let p1 = put1 base pos prefix in
-      let end-d = wrapping-add-u32 p1 nd in
-      let _d = write-u64-dec-back base end-d l64 nd in
-      let p2 = put2 base end-d 13 10 in
-      let _c = if gt-u32 len 0 then dma-copy-raw (wrapping-add-i64 base (u32-to-i64 p2)) src-addr len else () in
-      put2 base (wrapping-add-u32 p2 len) 13 10
+      let l64 = u32-to-u64 len in
+      let nd = u64-dec-digits l64 in
+      let overhead = wrapping-add-u32 nd 5 in -- prefix + digits + \r\n + \r\n
+      if gt-u32 overhead rem then wrapping-add-u32 cap 1
+      else if gt-u32 len (wrapping-sub-u32 rem overhead) then wrapping-add-u32 cap 1
+      else
+        let p1 = put1 base pos prefix in
+        let end-d = wrapping-add-u32 p1 nd in
+        let _d = write-u64-dec-back base end-d l64 nd in
+        let p2 = put2 base end-d 13 10 in
+        let _c = if gt-u32 len 0 then dma-copy-raw (wrapping-add-i64 base (u32-to-i64 p2)) src-addr len else () in
+        put2 base (wrapping-add-u32 p2 len) 13 10
 
   -- | Write binary-safe Bulk String `$<len>\r\n<bytes>\r\n` directly into DMA buffer.
   #[inline(always)]

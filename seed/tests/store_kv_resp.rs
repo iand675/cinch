@@ -1145,3 +1145,230 @@ module Main where
         ops_per_sec / 1_000_000.0
     );
 }
+
+// =========================================================================
+// 5. SWAR & 2-way speculative SIMD-split adversarial / boundary differential
+// =========================================================================
+
+#[test]
+fn swar_dual_stream_adversarial_and_boundary_differential() {
+    let src = r##"
+module Main where
+  import Data.Bool
+  import Data.Bytes
+  import Data.Machine
+  import Data.Nat
+  import Data.String
+  import Engine.Types
+  import Prim.Atomic
+  import Store.Kv.Resp
+
+  copy-str-to-dma :: String -> I64 ->{MVar} U32
+  copy-str-to-dma s dst =
+    let b = string-to-bytes s in
+    let n = bytes-len b in
+    let _ = copy-bytes-to-dma b 0 dst n in
+    wrapping-i64-to-u32 (nat-to-i64 n)
+
+  copy-bytes-to-dma :: Bytes -> Nat -> I64 -> Nat ->{MVar} Unit
+  copy-bytes-to-dma b i dst n =
+    if i >= n then ()
+    else if i < bytes-len b then
+      let _ = raw-store-u8 (wrapping-add-i64 dst (nat-to-i64 i)) (bytes-get-u8 b i) in
+      copy-bytes-to-dma b (i + 1) dst n
+    else ()
+
+  fill-byte :: I64 -> U32 -> U32 -> U8 ->{MVar} Unit
+  fill-byte base off n ch =
+    if eq-u32 n 0 then ()
+    else
+      let _ = raw-store-u8 (wrapping-add-i64 base (u32-to-i64 off)) ch in
+      fill-byte base (wrapping-add-u32 off 1) (wrapping-sub-u32 n 1) ch
+
+  -- Reference sequential oracle using single-command `resp-parse-command`
+  oracle-loop :: I64 -> U32 -> U32 -> U32 -> I64 -> U32 -> I64 -> U32 -> U32 -> U32 -> U32 ->{MVar} RespBatchResult
+  oracle-loop rx pos rx-end buf-id cmds max-cmds args max-total-args max-per-cmd parsed tot-args =
+    if ge-u32 pos rx-end || ge-u32 parsed max-cmds then
+      RespBatchResult resp-ok 0 0 parsed pos tot-args
+    else
+      let rem-args = saturating-sub-u32 max-total-args tot-args in
+      if eq-u32 rem-args 0 then
+        if gt-u32 parsed 0 then RespBatchResult resp-ok 0 0 parsed pos tot-args
+        else RespBatchResult resp-err-too-many-args 0 0 0 pos 0
+      else
+        let eff = if lt-u32 rem-args max-per-cmd then rem-args else max-per-cmd in
+        let cv = resp-parse-command rx pos rx-end buf-id args tot-args eff in
+        if eq-u8 cv.rc-status resp-ok then
+          let _ = resp-store-cmd cmds parsed cv in
+          oracle-loop rx (wrapping-add-u32 pos cv.rc-consumed) rx-end buf-id cmds max-cmds args max-total-args max-per-cmd (wrapping-add-u32 parsed 1) (wrapping-add-u32 tot-args cv.rc-argc)
+        else if eq-u8 cv.rc-status resp-need-more then
+          RespBatchResult resp-need-more 0 0 parsed pos tot-args
+        else if eq-u8 cv.rc-status resp-err-too-many-args && gt-u32 parsed 0 && lt-u32 rem-args max-per-cmd then
+          RespBatchResult resp-ok 0 0 parsed pos tot-args
+        else
+          RespBatchResult cv.rc-status 0 0 parsed pos tot-args
+
+  eq-cmds :: I64 -> I64 -> U32 -> U32 ->{MVar} Bool
+  eq-cmds a b i n =
+    if ge-u32 i n then True
+    else
+      let ca = resp-load-cmd a i in
+      let cb = resp-load-cmd b i in
+      if eq-u8 ca.rc-status cb.rc-status
+         && eq-u8 ca.rc-cmd cb.rc-cmd
+         && eq-u8 ca.rc-is-inline cb.rc-is-inline
+         && eq-u32 ca.rc-argc cb.rc-argc
+         && eq-u32 ca.rc-arg-offset cb.rc-arg-offset
+         && eq-u32 ca.rc-consumed cb.rc-consumed
+         && eq-u32 ca.rc-buf-id cb.rc-buf-id then
+        eq-cmds a b (wrapping-add-u32 i 1) n
+      else False
+
+  eq-args :: I64 -> I64 -> U32 -> U32 ->{MVar} Bool
+  eq-args a b i n =
+    if ge-u32 i n then True
+    else
+      if byte-span-eq (resp-load-arg a i) (resp-load-arg b i) then
+        eq-args a b (wrapping-add-u32 i 1) n
+      else False
+
+  -- Compare `resp-extract-pipeline-batch` slot-for-slot against sequential oracle
+  diff-batch :: I64 -> U32 -> U32 -> U32 -> I64 -> I64 -> I64 -> I64 -> U32 -> U32 -> U32 ->{MVar} Bool
+  diff-batch rx rx-off rx-end buf-id cmds-a cmds-b args-a args-b max-cmds max-total-args max-per-cmd =
+    let _z0 = fill-byte cmds-a 0 2048 0xAA in
+    let _z1 = fill-byte cmds-b 0 2048 0x55 in
+    let _z2 = fill-byte args-a 0 4096 0xAA in
+    let _z3 = fill-byte args-b 0 4096 0x55 in
+    let got = resp-extract-pipeline-batch rx rx-off rx-end buf-id cmds-a max-cmds args-a max-total-args max-per-cmd in
+    let raw-ref = oracle-loop rx rx-off rx-end buf-id cmds-b max-cmds args-b max-total-args max-per-cmd 0 0 in
+    let ref-cons = wrapping-sub-u32 raw-ref.rb-bytes-consumed rx-off in
+    eq-u8 got.rb-status raw-ref.rb-status
+      && eq-u32 got.rb-parsed-count raw-ref.rb-parsed-count
+      && eq-u32 got.rb-bytes-consumed ref-cons
+      && eq-u32 got.rb-total-args raw-ref.rb-total-args
+      && eq-cmds cmds-a cmds-b 0 got.rb-parsed-count
+      && eq-args args-a args-b 0 got.rb-total-args
+
+  append-str :: I64 -> U32 -> String ->{MVar} U32
+  append-str buf pos s =
+    let n = copy-str-to-dma s (wrapping-add-i64 buf (u32-to-i64 pos)) in
+    wrapping-add-u32 pos n
+
+  build-pipe16-mixed :: I64 -> U32 -> U32 -> U32 ->{MVar} U32
+  build-pipe16-mixed buf pos i total =
+    if ge-u32 i total then pos
+    else
+      let wire = (
+        if eq-u32 (rem-u32 i 4) 0 then "*2\r\n$3\r\nGET\r\n$12\r\nkey:00000001\r\n"
+        else if eq-u32 (rem-u32 i 4) 1 then "*3\r\n$3\r\nSET\r\n$12\r\nkey:00000001\r\n$16\r\nval:000000000001\r\n"
+        else if eq-u32 (rem-u32 i 4) 2 then "*2\r\n$3\r\ndel\r\n$1\r\nx\r\n"
+        else "*2\r\n$3\r\nTTL\r\n$9\r\n123456789\r\n") in
+      let p1 = append-str buf pos wire in
+      build-pipe16-mixed buf p1 (wrapping-add-u32 i 1) total
+
+  check-enc-len :: I64 -> I64 -> U32 ->{MVar} Bool
+  check-enc-len tx scratch len =
+    let _f = fill-byte scratch 0 len 0x5A in
+    let exact-end = resp-write-bulk-raw tx 0 4096 scratch len in
+    let rv = resp-parse-value tx 0 exact-end 2 in
+    let ok-exact = eq-u8 rv.rv-status resp-ok && eq-u8 rv.rv-kind resp-kind-bulk-string && eq-u32 rv.rv-data-len len && eq-u32 rv.rv-consumed exact-end in
+    -- Exact-fit capacity must succeed; 1 byte short must fail with `cap + 1`
+    let fit-end = resp-write-bulk-raw tx 0 exact-end scratch len in
+    let short-cap = wrapping-sub-u32 exact-end 1 in
+    let ovf-end = resp-write-bulk-raw tx 0 short-cap scratch len in
+    -- Bulk error with same length
+    let err-end = resp-write-bulk-error tx 0 4096 scratch len in
+    let rve = resp-parse-value tx 0 err-end 2 in
+    let ok-err = eq-u8 rve.rv-status resp-ok && eq-u8 rve.rv-kind resp-kind-bulk-error && eq-u32 rve.rv-data-len len && eq-u32 rve.rv-consumed err-end in
+    ok-exact && eq-u32 fit-end exact-end && gt-u32 ovf-end short-cap && ok-err
+
+  main :: Unit ->{IO, MVar} Int
+  main _ =
+    let dma = engine-dma-alloc 32768 4096 in
+    if eq-u64 dma 0 then 99
+    else
+      let rx = wrapping-u64-to-i64 dma in
+      let cmds-a = wrapping-add-i64 rx 8192 in
+      let cmds-b = wrapping-add-i64 rx 10240 in
+      let args-a = wrapping-add-i64 rx 12288 in
+      let args-b = wrapping-add-i64 rx 16384 in
+      let tx = wrapping-add-i64 rx 20480 in
+      let scratch = wrapping-add-i64 rx 26624 in
+
+      -- 1. Adversarial false-boundary injection inside a binary bulk payload spanning midpoint:
+      --    Stream B finds `*2\r\n$3\r\nGET\r\n...` INSIDE the SET payload, then `finalize-dual`
+      --    proves `posA != cand`, discards Stream B cleanly, and parses sequentially!
+      let fake = "*2\r\n$3\r\nGET\r\n$12\r\nkey:00000001\r\n" in
+      let p0 = append-str rx 0 "*2\r\n$3\r\nGET\r\n$12\r\nkey:00000000\r\n" in
+      let p1 = append-str rx p0 "*3\r\n$3\r\nSET\r\n$4\r\nevil\r\n$160\r\n" in
+      let p2 = append-str rx p1 fake in
+      let p3 = append-str rx p2 fake in
+      let p4 = append-str rx p3 fake in
+      let p5 = append-str rx p4 fake in
+      let p6 = append-str rx p5 fake in
+      let p7 = append-str rx p6 "\r\n*2\r\n$3\r\nGET\r\n$12\r\nkey:99999999\r\n*3\r\n$3\r\nSET\r\n$12\r\nkey:88888888\r\n$16\r\nval:000000000002\r\n" in
+      let ok1 = diff-batch rx 0 p7 7 cmds-a cmds-b args-a args-b 32 128 16 in
+
+      -- 2. Non-zero `rx-off = 17` + 16-cmd mixed 1/2-digit batch tested across:
+      --    * `max-cmds = 16` (`parsedA == lim-cmd`, exercises `fixup-dual-cmds-ptr`)
+      --    * `max-cmds = 64` (`parsedA < lim-cmd`, exercises `compact-dual-cmds-ptr`)
+      --    * odd `max-cmds = 9` and `max-cmds = 15`
+      --    * tight `max-total-args = 25` (mid-batch arg exhaustion)
+      let _junk = fill-byte rx 0 17 0x2A in
+      let end2 = build-pipe16-mixed rx 17 0 16 in
+      let ok2a = diff-batch rx 17 end2 3 cmds-a cmds-b args-a args-b 16 64 16 in
+      let ok2b = diff-batch rx 17 end2 3 cmds-a cmds-b args-a args-b 64 256 16 in
+      let ok2c = diff-batch rx 17 end2 3 cmds-a cmds-b args-a args-b 9 64 16 in
+      let ok2d = diff-batch rx 17 end2 3 cmds-a cmds-b args-a args-b 15 64 16 in
+      let ok2e = diff-batch rx 17 end2 3 cmds-a cmds-b args-a args-b 32 25 16 in
+
+      -- 3. Mid-batch truncation in Stream B half (`RespNeedMore`) + mid-batch bare LF (`RespErrBareLf`)
+      let ok3a = diff-batch rx 17 (wrapping-sub-u32 end2 5) 4 cmds-a cmds-b args-a args-b 64 256 16 in
+      let _bad-lf = raw-store-u8 (wrapping-add-i64 rx (u32-to-i64 (wrapping-sub-u32 end2 2))) 10 in
+      let ok3b = diff-batch rx 17 end2 4 cmds-a cmds-b args-a args-b 64 256 16 in
+
+      -- 4. Mixed argc=1 (`PING`), argc=2, argc=3, argc=5 (`MSET`), 3-digit & 4-digit bulks, inline cmd
+      let m0 = append-str rx 0 "*2\r\n$3\r\nGET\r\n$12\r\nkey:00000001\r\n*1\r\n$4\r\nPING\r\n*3\r\n$3\r\nSET\r\n$0\r\n\r\n$10\r\n0123456789\r\n" in
+      let m1 = append-str rx m0 "*5\r\n$4\r\nMSET\r\n$1\r\na\r\n$1\r\n1\r\n$1\r\nb\r\n$1\r\n2\r\n*2\r\n$3\r\nGET\r\n$12\r\nkey:00000002\r\n" in
+      let m2 = append-str rx m1 "*2\r\n$3\r\nGET\r\n$12\r\nkey:00000003\r\n*3\r\n$3\r\nSET\r\n$12\r\nkey:00000004\r\n$16\r\nval:000000000004\r\nPING\r\n" in
+      let ok4 = diff-batch rx 0 m2 9 cmds-a cmds-b args-a args-b 64 256 16 in
+
+      -- 5. SWAR non-digit edge characters (`0x3A` ':', `0x3F` '?', `0x2F` '/') must be rejected
+      let e0 = copy-str-to-dma "*2\r\n$3\r\nGET\r\n$1:\r\n1234567890\r\n" rx in
+      let e1 = copy-str-to-dma "*2\r\n$3\r\nGET\r\n$1?\r\n1234567890\r\n" (wrapping-add-i64 rx 64) in
+      let e2 = copy-str-to-dma "*2\r\n$3\r\nGET\r\n$:\r\n1234567890\r\n" (wrapping-add-i64 rx 128) in
+      let ok5 = (
+        eq-u8 (resp-parse-command rx 0 e0 0 args-a 0 16).rc-status resp-err-bad-int
+          && eq-u8 (resp-parse-command rx 64 (wrapping-add-u32 64 e1) 0 args-a 0 16).rc-status resp-err-bad-int
+          && eq-u8 (resp-parse-command rx 128 (wrapping-add-u32 128 e2) 0 args-a 0 16).rc-status resp-err-bad-int) in
+
+      -- 6. Coalesced bulk encoder boundary lengths (0,1,2,3,4,7,8,9,10,15,16,17,32,99,100,1000)
+      let ok6 = (
+        check-enc-len tx scratch 0
+          && check-enc-len tx scratch 1
+          && check-enc-len tx scratch 2
+          && check-enc-len tx scratch 3
+          && check-enc-len tx scratch 4
+          && check-enc-len tx scratch 7
+          && check-enc-len tx scratch 8
+          && check-enc-len tx scratch 9
+          && check-enc-len tx scratch 10
+          && check-enc-len tx scratch 15
+          && check-enc-len tx scratch 16
+          && check-enc-len tx scratch 17
+          && check-enc-len tx scratch 32
+          && check-enc-len tx scratch 99
+          && check-enc-len tx scratch 100
+          && check-enc-len tx scratch 1000) in
+
+      let _ = engine-dma-free dma 32768 in
+      if not ok1 then 1
+      else if not (ok2a && ok2b && ok2c && ok2d && ok2e) then 2
+      else if not (ok3a && ok3b) then 3
+      else if not ok4 then 4
+      else if not ok5 then 5
+      else if not ok6 then 6
+      else 0
+"##;
+    build_and_run_leak_checked("swar-dual-diff", src, 0);
+}
