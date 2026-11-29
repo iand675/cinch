@@ -12,7 +12,7 @@ module Cinch.RuntimeIr where
   import Cinch.Object (RuntimeObject, RuntimeUnit, object-unit, object-variant, object-dictionary, object-family, object-conditional-unit, object-closed-method-unit, object-specialized-method-unit, object-string-layout, llvm-object-symbol, llvm-data-bytes)
   import Cinch.UnpackMatch (lower-unpacked-patterns, needs-unpacked-patterns)
   import Cinch.Ad (lower-ad-program)
-  import Cinch.PartialEval (partial-eval-program)
+  import Cinch.PartialEval (partial-eval-program-with)
   import Cinch.Core
   import Cinch.Foreign
   import Cinch.Layout (fixed-array-parts, pod-type-layout, value-layout-of)
@@ -13829,6 +13829,16 @@ module Cinch.RuntimeIr where
     case emit-runtime-program-for-caps-cached default-tuning header (target-caps-of-wasm wasm32) inlining debug reclaim checked provider empty-unit-ir-cache hash-map-empty of
       Err errors -> Err errors
       Ok (ir, cache, emitted-n, reused-n) -> Ok ir
+  pe-intrinsic-table :: List CheckedBinding -> HashMap String String
+  pe-intrinsic-table bindings = pe-intrinsic-table-loop bindings hash-map-empty
+  pe-intrinsic-table-loop :: List CheckedBinding -> HashMap String String -> HashMap String String
+  pe-intrinsic-table-loop bindings acc = case bindings of
+    [] -> acc
+    b : rest ->
+      let next = case checked-intrinsic-symbol b of
+            Some sym -> hash-map-insert (checked-name b) sym acc
+            None -> acc in
+      pe-intrinsic-table-loop rest next
   emit-runtime-program-for-caps-cached :: CompileTuning -> String -> TargetCaps -> Bool -> Bool -> Bool -> CheckedProgram -> Option RuntimeObject -> UnitIrCache -> HashMap String Nat -> Result (List Diagnostic) (String, UnitIrCache, Nat, Nat)
   emit-runtime-program-for-caps-cached tuning header caps inlining debug reclaim checked provider cache dirty-names =
     let wasm32 = caps.caps-arch == "wasm32" in
@@ -13837,7 +13847,7 @@ module Cinch.RuntimeIr where
     let datas = elaboration-data typed in
     let binding-names = map checked-name (elaboration-bindings typed) in
     let ad-definitions = lower-ad-program datas (elaboration-type-families typed) (elaboration-promoted-fns typed) binding-names raw-definitions in
-    let definitions = partial-eval-program datas ad-definitions in
+    let definitions = partial-eval-program-with (pe-intrinsic-table (elaboration-bindings typed)) datas ad-definitions in
     let info = ProgramInfo (index-data datas) (elaboration-classes typed) (elaboration-instances typed) (index-bindings checked definitions) [] provider None (elaboration-effects typed) hash-map-empty reclaim caps (elaboration-type-families typed) (elaboration-promoted-fns typed) in
     let exports = checked-c-exports (elaboration-bindings typed) in
     let roots = foreign-export-roots exports in
@@ -14364,7 +14374,7 @@ module Cinch.RuntimeIr where
         let datas = elaboration-data typed in
         let binding-names = map checked-name (elaboration-bindings typed) in
         let ad-definitions = lower-ad-program datas (elaboration-type-families typed) (elaboration-promoted-fns typed) binding-names raw-definitions in
-        let definitions = partial-eval-program datas ad-definitions in
+        let definitions = partial-eval-program-with (pe-intrinsic-table (elaboration-bindings typed)) datas ad-definitions in
         let info = ProgramInfo (index-data datas) (elaboration-classes typed) (elaboration-instances typed) (index-bindings checked definitions) [] provider None (elaboration-effects typed) hash-map-empty reclaim caps (elaboration-type-families typed) (elaboration-promoted-fns typed) in
         let roots = test-worker-roots tests in
         let plan = inline-plan inlining definitions info in
@@ -15030,7 +15040,7 @@ module Cinch.RuntimeIr where
         let datas = elaboration-data typed in
         let binding-names = map checked-name (elaboration-bindings typed) in
         let ad-definitions = lower-ad-program datas (elaboration-type-families typed) (elaboration-promoted-fns typed) binding-names raw-definitions in
-        let definitions = partial-eval-program datas ad-definitions in
+        let definitions = partial-eval-program-with (pe-intrinsic-table (elaboration-bindings typed)) datas ad-definitions in
         let info = ProgramInfo (index-data datas) (elaboration-classes typed) (elaboration-instances typed) (index-bindings checked definitions) [] provider None (elaboration-effects typed) hash-map-empty reclaim caps (elaboration-type-families typed) (elaboration-promoted-fns typed) in
         let roots = bench-worker-roots benches definitions in
         let plan = inline-plan inlining definitions info in

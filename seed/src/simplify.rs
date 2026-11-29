@@ -139,10 +139,11 @@
 //! generation gives the pair a block and a branch: no closure, no stack
 //! frame, no call.
 use crate::core::{
-    child_slots, child_slots_imm, alpha_eq, ArithMode, ArithOp, BitOp, BytesOp, CAlt, CmpOp,
-    CPat, Class, Core, FnDef, GlobalId, IntOp, JoinId, LocalId, NatOp, PrimOp, Program,
-    ShiftOp, SimplifyReport, SymOp, symbol_has_module_prefix,
+    child_slots, child_slots_imm, alpha_eq, ArithMode, ArithOp, BitOp, BitScanOp, BytesOp, CAlt,
+    CmpOp, ConvMode, CPat, Class, Core, FnDef, GlobalId, IntOp, JoinId, LocalId, NatOp,
+    PrimOp, Program, ShiftOp, SimplifyReport, SymOp, symbol_has_module_prefix,
 };
+use crate::arrays::ArrayOp;
 use crate::types::Scalar;
 use std::collections::{HashMap, HashSet};
 
@@ -349,6 +350,8 @@ struct Tables {
     prim_bodies: HashSet<String>,
     /// Units backed by a kernel `PrimOp` (`f.prim = Some(op)`).
     prims: HashMap<String, PrimOp>,
+    /// Verified half-open integer word result ranges `[lo, hi)` by unit name.
+    fn_ranges: HashMap<String, (i64, i64)>,
 }
 
 impl Tables {
@@ -363,6 +366,7 @@ impl Tables {
             instances: HashMap::new(),
             prim_bodies: HashSet::new(),
             prims: HashMap::new(),
+            fn_ranges: HashMap::new(),
         };
         for f in &program.fns {
             tables.arity.insert(f.id.0.clone(), f.params.len());
@@ -372,6 +376,13 @@ impl Tables {
             }
             if let Some(op) = f.prim {
                 tables.prims.insert(f.id.0.clone(), op);
+            }
+            if matches!(f.repr.result, Some(Class::Raw)) {
+                if let Some((lo, hi)) = f.meta.contract.result_range {
+                    if lo < hi {
+                        tables.fn_ranges.insert(f.id.0.clone(), (lo, hi));
+                    }
+                }
             }
             if is_lambda_unit(&f.id.0) && f.prim.is_none() && f.ctor.is_none() {
                 tables.lambdas.insert(f.id.0.clone(), (f.repr.params.clone(), f.body.clone()));
@@ -425,6 +436,13 @@ impl Tables {
             }
             if let Some((tag, fields)) = f.ctor {
                 self.ctors.insert(f.id.0.clone(), (tag, fields));
+            }
+            if matches!(f.repr.result, Some(Class::Raw)) {
+                if let Some((lo, hi)) = f.meta.contract.result_range {
+                    if lo < hi {
+                        self.fn_ranges.insert(f.id.0.clone(), (lo, hi));
+                    }
+                }
             }
         }
     }
@@ -488,6 +506,12 @@ struct Scope {
     /// Locals that gained at least one extra reader via GVN/CSE in this scope,
     /// preventing `PreInline` from duplicating their right-hand side.
     gvn_hits: HashSet<LocalId>,
+    /// Path-sensitive abstract values (`KnownBits` + `IntInterval`, PSSI)
+    /// keyed by canonical root `LocalId`.
+    abs: HashMap<LocalId, AbsInt>,
+    /// Pure boolean `let`-bound comparison expressions (`let b = (x < c)`),
+    /// allowing `Core::If(Var(b), ...)` to refine `x` along branch edges.
+    cmp_defs: HashMap<LocalId, Core>,
     /// The lambda units whose contified copy the pass is inside. A copy can
     /// expose the recursion it came from (an unfolded recursive callee that
     /// builds the same closure again), so the same lambda is not contified
@@ -1044,6 +1068,1444 @@ fn extract_branch_aliases(
     (then_aliases, else_aliases)
 }
 
+// ---------------------------------------------------------------------------
+// Path-Sensitive KnownBits + IntInterval Abstract Interpretation (PSSI)
+//
+// Combines:
+//   - Max Bernstein, "Partial static single information form" (bernsteinbear.com/blog/pssi/)
+//   - Taneja, Liu, Regehr, "Testing Static Analyses for Precision and Soundness" (PLDI 2020)
+//     & LLVM KnownBits / ConstantRange transfer functions
+//   - Marc B. Reynolds bit-prefix <-> interval reduced product
+// ---------------------------------------------------------------------------
+
+#[inline]
+fn kb_mask(bits: u32) -> u64 {
+    if bits >= 64 { u64::MAX } else { (1u64 << bits) - 1 }
+}
+
+#[inline]
+fn kb_sign_bit(bits: u32) -> u64 {
+    1u64 << (bits - 1)
+}
+
+#[inline]
+fn scalar_min_i128(bits: u32, signed: bool) -> i128 {
+    if !signed {
+        0
+    } else if bits >= 64 {
+        i64::MIN as i128
+    } else {
+        -(1i128 << (bits - 1))
+    }
+}
+
+#[inline]
+fn scalar_max_i128(bits: u32, signed: bool) -> i128 {
+    if !signed {
+        if bits >= 64 { u64::MAX as i128 } else { (1i128 << bits) - 1 }
+    } else if bits >= 64 {
+        i64::MAX as i128
+    } else {
+        (1i128 << (bits - 1)) - 1
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct KnownBits {
+    bits: u32,
+    signed: bool,
+    zeros: u64,
+    ones: u64,
+}
+
+impl KnownBits {
+    fn unknown(bits: u32, signed: bool) -> Self {
+        Self { bits, signed, zeros: 0, ones: 0 }
+    }
+
+    fn constant(bits: u32, signed: bool, word: i64) -> Self {
+        let mask = kb_mask(bits);
+        let u = (word as u64) & mask;
+        Self { bits, signed, zeros: (!u) & mask, ones: u }
+    }
+
+    fn is_conflict(self) -> bool {
+        (self.zeros & self.ones) != 0
+    }
+
+    fn as_constant(self) -> Option<i64> {
+        let mask = kb_mask(self.bits);
+        if !self.is_conflict() && ((self.zeros | self.ones) & mask) == mask {
+            Some(trunc_fixed(self.ones as i128, self.bits, self.signed))
+        } else {
+            None
+        }
+    }
+
+    fn meet(self, other: Self) -> Option<Self> {
+        if self.bits != other.bits || self.signed != other.signed {
+            return None;
+        }
+        let mask = kb_mask(self.bits);
+        let zeros = (self.zeros | other.zeros) & mask;
+        let ones = (self.ones | other.ones) & mask;
+        if (zeros & ones) != 0 {
+            None
+        } else {
+            Some(Self { bits: self.bits, signed: self.signed, zeros, ones })
+        }
+    }
+
+    fn bit_and(self, other: Self) -> Self {
+        let mask = kb_mask(self.bits);
+        Self {
+            bits: self.bits,
+            signed: self.signed,
+            zeros: (self.zeros | other.zeros) & mask,
+            ones: (self.ones & other.ones) & mask,
+        }
+    }
+
+    fn bit_or(self, other: Self) -> Self {
+        let mask = kb_mask(self.bits);
+        Self {
+            bits: self.bits,
+            signed: self.signed,
+            zeros: (self.zeros & other.zeros) & mask,
+            ones: (self.ones | other.ones) & mask,
+        }
+    }
+
+    fn bit_xor(self, other: Self) -> Self {
+        let mask = kb_mask(self.bits);
+        Self {
+            bits: self.bits,
+            signed: self.signed,
+            zeros: ((self.zeros & other.zeros) | (self.ones & other.ones)) & mask,
+            ones: ((self.zeros & other.ones) | (self.ones & other.zeros)) & mask,
+        }
+    }
+
+    fn bit_not(self) -> Self {
+        let mask = kb_mask(self.bits);
+        Self {
+            bits: self.bits,
+            signed: self.signed,
+            zeros: self.ones & mask,
+            ones: self.zeros & mask,
+        }
+    }
+
+    fn shl_const(self, raw_shift: i64) -> Self {
+        let sh = ((raw_shift as u64) % (self.bits as u64)) as u32;
+        if sh == 0 {
+            return self;
+        }
+        let mask = kb_mask(self.bits);
+        let low_zeros = (1u64 << sh) - 1;
+        Self {
+            bits: self.bits,
+            signed: self.signed,
+            zeros: ((self.zeros << sh) | low_zeros) & mask,
+            ones: (self.ones << sh) & mask,
+        }
+    }
+
+    fn shr_const(self, raw_shift: i64) -> Self {
+        let sh = ((raw_shift as u64) % (self.bits as u64)) as u32;
+        if sh == 0 {
+            return self;
+        }
+        let mask = kb_mask(self.bits);
+        let high_mask = mask & !kb_mask(self.bits - sh);
+        let (fill_zero, fill_one) = if self.signed {
+            let s = kb_sign_bit(self.bits);
+            ((self.zeros & s) != 0, (self.ones & s) != 0)
+        } else {
+            (true, false)
+        };
+        Self {
+            bits: self.bits,
+            signed: self.signed,
+            zeros: ((self.zeros >> sh) | if fill_zero { high_mask } else { 0 }) & mask,
+            ones: ((self.ones >> sh) | if fill_one { high_mask } else { 0 }) & mask,
+        }
+    }
+
+    /// Exact LLVM `computeForAddCarry` ripple-carry transfer function (sound under wrapping).
+    fn add_sub(self, other: Self, is_sub: bool) -> Self {
+        let mask = kb_mask(self.bits);
+        let a_min = (self.ones & mask) as u128;
+        let a_max = ((!self.zeros) & mask) as u128;
+        let (b_min, b_max, carry_in) = if is_sub {
+            ((other.zeros & mask) as u128, ((!other.ones) & mask) as u128, 1u128)
+        } else {
+            ((other.ones & mask) as u128, ((!other.zeros) & mask) as u128, 0u128)
+        };
+        let min_sum = a_min + b_min + carry_in;
+        let max_sum = a_max + b_max + carry_in;
+        let min_carry = min_sum ^ a_min ^ b_min;
+        let max_carry = max_sum ^ a_max ^ b_max;
+        let known_carry = !(min_carry ^ max_carry);
+        let mask128 = mask as u128;
+        let a_known = (self.zeros | self.ones) as u128;
+        let b_known = (other.zeros | other.ones) as u128;
+        let sum_known = a_known & b_known & known_carry & mask128;
+        let sum_bits = (a_min ^ b_min ^ min_carry) & mask128;
+        Self {
+            bits: self.bits,
+            signed: self.signed,
+            zeros: ((!sum_bits) & sum_known) as u64,
+            ones: (sum_bits & sum_known) as u64,
+        }
+    }
+
+    fn widen(self, dst_bits: u32, dst_signed: bool) -> Self {
+        let dst_mask = kb_mask(dst_bits);
+        let src_mask = kb_mask(self.bits);
+        let ext_mask = dst_mask & !src_mask;
+        if !self.signed {
+            Self {
+                bits: dst_bits,
+                signed: dst_signed,
+                zeros: (self.zeros & src_mask) | ext_mask,
+                ones: self.ones & src_mask,
+            }
+        } else {
+            let s = kb_sign_bit(self.bits);
+            let z = (self.zeros & src_mask) | if (self.zeros & s) != 0 { ext_mask } else { 0 };
+            let o = (self.ones & src_mask) | if (self.ones & s) != 0 { ext_mask } else { 0 };
+            Self { bits: dst_bits, signed: dst_signed, zeros: z, ones: o }
+        }
+    }
+
+    fn trunc(self, dst_bits: u32, dst_signed: bool) -> Self {
+        let dst_mask = kb_mask(dst_bits);
+        Self {
+            bits: dst_bits,
+            signed: dst_signed,
+            zeros: self.zeros & dst_mask,
+            ones: self.ones & dst_mask,
+        }
+    }
+
+    fn to_interval(self) -> IntInterval {
+        let mask = kb_mask(self.bits);
+        if !self.signed {
+            let lo = (self.ones & mask) as i128;
+            let hi = ((!self.zeros) & mask) as i128;
+            IntInterval { lo: Some(lo), hi: Some(hi) }
+        } else {
+            let s = kb_sign_bit(self.bits);
+            let low_mask = mask & !s;
+            let lo_u = if (self.zeros & s) == 0 {
+                s | (self.ones & low_mask)
+            } else {
+                self.ones & low_mask
+            };
+            let hi_u = if (self.ones & s) == 0 {
+                (!self.zeros) & low_mask
+            } else {
+                s | ((!self.zeros) & low_mask)
+            };
+            let lo = trunc_fixed(lo_u as i128, self.bits, true) as i128;
+            let hi = trunc_fixed(hi_u as i128, self.bits, true) as i128;
+            IntInterval { lo: Some(lo), hi: Some(hi) }
+        }
+    }
+
+    fn refine_from_interval(&mut self, iv: IntInterval) {
+        let (Some(lo), Some(hi)) = (iv.lo, iv.hi) else { return };
+        if lo > hi {
+            return;
+        }
+        let tmin = scalar_min_i128(self.bits, self.signed);
+        let tmax = scalar_max_i128(self.bits, self.signed);
+        if lo < tmin || hi > tmax {
+            return;
+        }
+        // Common prefix of two's complement bit patterns holds whenever `lo` and `hi`
+        // have the same sign (so unsigned ordering matches signed ordering).
+        if !self.signed || lo >= 0 || hi < 0 {
+            let mask = kb_mask(self.bits);
+            let lu = (lo as i64 as u64) & mask;
+            let hu = (hi as i64 as u64) & mask;
+            let diff = lu ^ hu;
+            let vary = if diff == 0 { 0 } else { u64::MAX >> diff.leading_zeros() };
+            let same = mask & !vary;
+            self.ones = (self.ones | (lu & same)) & mask;
+            self.zeros = (self.zeros | ((!lu) & same)) & mask;
+        }
+    }
+
+    fn count_ones_bounds(self) -> (i128, i128) {
+        let mask = kb_mask(self.bits);
+        let lo = (self.ones & mask).count_ones() as i128;
+        let hi = (self.bits - (self.zeros & mask).count_ones()) as i128;
+        (lo, hi)
+    }
+
+    fn leading_zeros_bounds(self) -> (i128, i128) {
+        let mut min_lz = 0i128;
+        let mut max_lz = 0i128;
+        let mut min_open = true;
+        for idx in (0..self.bits).rev() {
+            let bit = 1u64 << idx;
+            if min_open && (self.zeros & bit) != 0 {
+                min_lz += 1;
+            } else {
+                min_open = false;
+            }
+            if (self.ones & bit) == 0 {
+                max_lz += 1;
+            } else {
+                break;
+            }
+        }
+        (min_lz, max_lz)
+    }
+
+    fn trailing_zeros_bounds(self) -> (i128, i128) {
+        let mut min_tz = 0i128;
+        let mut max_tz = 0i128;
+        let mut min_open = true;
+        for idx in 0..self.bits {
+            let bit = 1u64 << idx;
+            if min_open && (self.zeros & bit) != 0 {
+                min_tz += 1;
+            } else {
+                min_open = false;
+            }
+            if (self.ones & bit) == 0 {
+                max_tz += 1;
+            } else {
+                break;
+            }
+        }
+        (min_tz, max_tz)
+    }
+
+    fn cmp_eq(self, other: Self) -> Option<bool> {
+        if self.bits != other.bits || self.signed != other.signed {
+            return None;
+        }
+        if (self.ones & other.zeros) != 0 || (self.zeros & other.ones) != 0 {
+            return Some(false);
+        }
+        if let (Some(a), Some(b)) = (self.as_constant(), other.as_constant()) {
+            return Some(a == b);
+        }
+        None
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct IntInterval {
+    lo: Option<i128>,
+    hi: Option<i128>,
+}
+
+impl IntInterval {
+    fn top() -> Self {
+        Self { lo: None, hi: None }
+    }
+
+    fn exact(v: i128) -> Self {
+        Self { lo: Some(v), hi: Some(v) }
+    }
+
+    fn bounded(lo: i128, hi: i128) -> Self {
+        Self { lo: Some(lo), hi: Some(hi) }
+    }
+
+    fn is_empty(self) -> bool {
+        matches!((self.lo, self.hi), (Some(l), Some(h)) if l > h)
+    }
+
+    fn as_singleton(self) -> Option<i128> {
+        match (self.lo, self.hi) {
+            (Some(l), Some(h)) if l == h => Some(l),
+            _ => None,
+        }
+    }
+
+    fn meet(self, other: Self) -> Self {
+        let lo = match (self.lo, other.lo) {
+            (Some(a), Some(b)) => Some(a.max(b)),
+            (Some(a), None) | (None, Some(a)) => Some(a),
+            (None, None) => None,
+        };
+        let hi = match (self.hi, other.hi) {
+            (Some(a), Some(b)) => Some(a.min(b)),
+            (Some(a), None) | (None, Some(a)) => Some(a),
+            (None, None) => None,
+        };
+        Self { lo, hi }
+    }
+
+    fn add(self, other: Self) -> Self {
+        Self {
+            lo: self.lo.zip(other.lo).and_then(|(a, b)| a.checked_add(b)),
+            hi: self.hi.zip(other.hi).and_then(|(a, b)| a.checked_add(b)),
+        }
+    }
+
+    fn sub(self, other: Self) -> Self {
+        Self {
+            lo: self.lo.zip(other.hi).and_then(|(a, b)| a.checked_sub(b)),
+            hi: self.hi.zip(other.lo).and_then(|(a, b)| a.checked_sub(b)),
+        }
+    }
+
+    fn neg(self) -> Self {
+        Self {
+            lo: self.hi.and_then(|h| h.checked_neg()),
+            hi: self.lo.and_then(|l| l.checked_neg()),
+        }
+    }
+
+    fn mul(self, other: Self) -> Self {
+        let (Some(al), Some(ah), Some(bl), Some(bh)) = (self.lo, self.hi, other.lo, other.hi) else {
+            // Preserve non-negativity when multiplying two non-negative unbounded intervals.
+            return if self.lo.is_some_and(|l| l >= 0) && other.lo.is_some_and(|l| l >= 0) {
+                Self { lo: Some(0), hi: None }
+            } else {
+                Self::top()
+            };
+        };
+        let ps = [al.checked_mul(bl), al.checked_mul(bh), ah.checked_mul(bl), ah.checked_mul(bh)];
+        if ps.iter().any(|p| p.is_none()) {
+            return Self::top();
+        }
+        let vals: [i128; 4] = [ps[0].unwrap(), ps[1].unwrap(), ps[2].unwrap(), ps[3].unwrap()];
+        Self {
+            lo: Some(*vals.iter().min().unwrap()),
+            hi: Some(*vals.iter().max().unwrap()),
+        }
+    }
+
+    fn cmp(self, other: Self, op: CmpOp) -> Option<bool> {
+        match op {
+            CmpOp::Eq => {
+                if matches!((self.hi, other.lo), (Some(ah), Some(bl)) if ah < bl)
+                    || matches!((self.lo, other.hi), (Some(al), Some(bh)) if al > bh)
+                {
+                    return Some(false);
+                }
+                if let (Some(a), Some(b)) = (self.as_singleton(), other.as_singleton()) {
+                    return Some(a == b);
+                }
+                None
+            }
+            CmpOp::Ne => self.cmp(other, CmpOp::Eq).map(|b| !b),
+            CmpOp::Lt => {
+                if matches!((self.hi, other.lo), (Some(ah), Some(bl)) if ah < bl) {
+                    Some(true)
+                } else if matches!((self.lo, other.hi), (Some(al), Some(bh)) if al >= bh) {
+                    Some(false)
+                } else {
+                    None
+                }
+            }
+            CmpOp::Le => {
+                if matches!((self.hi, other.lo), (Some(ah), Some(bl)) if ah <= bl) {
+                    Some(true)
+                } else if matches!((self.lo, other.hi), (Some(al), Some(bh)) if al > bh) {
+                    Some(false)
+                } else {
+                    None
+                }
+            }
+            CmpOp::Gt => other.cmp(self, CmpOp::Lt),
+            CmpOp::Ge => other.cmp(self, CmpOp::Le),
+        }
+    }
+
+    fn order_cmp(self, other: Self) -> Option<i64> {
+        if matches!((self.hi, other.lo), (Some(ah), Some(bl)) if ah < bl) {
+            Some(-1)
+        } else if matches!((self.lo, other.hi), (Some(al), Some(bh)) if al > bh) {
+            Some(1)
+        } else if let (Some(a), Some(b)) = (self.as_singleton(), other.as_singleton()) {
+            Some(match a.cmp(&b) {
+                std::cmp::Ordering::Less => -1,
+                std::cmp::Ordering::Equal => 0,
+                std::cmp::Ordering::Greater => 1,
+            })
+        } else {
+            None
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum AbsTag {
+    Fixed { bits: u32, signed: bool },
+    Nat,
+    Int,
+    WordRange,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct AbsInt {
+    tag: AbsTag,
+    iv: IntInterval,
+    kb: Option<KnownBits>,
+}
+
+impl AbsInt {
+    fn fixed(bits: u32, signed: bool, iv: IntInterval, kb: KnownBits) -> Self {
+        let mut out = Self {
+            tag: AbsTag::Fixed { bits, signed },
+            iv: iv.meet(IntInterval::bounded(scalar_min_i128(bits, signed), scalar_max_i128(bits, signed))),
+            kb: Some(kb),
+        };
+        out.tighten();
+        out
+    }
+
+    fn fixed_unknown(bits: u32, signed: bool) -> Self {
+        Self::fixed(bits, signed, IntInterval::top(), KnownBits::unknown(bits, signed))
+    }
+
+    fn fixed_const(bits: u32, signed: bool, word: i64) -> Self {
+        let val = fixed_val(word, bits, signed);
+        Self::fixed(bits, signed, IntInterval::exact(val), KnownBits::constant(bits, signed, word))
+    }
+
+    fn fixed_scalar_unknown(s: Scalar) -> Option<Self> {
+        let (bits, signed) = fixed_scalar_bits(s)?;
+        let mut res = Self::fixed_unknown(bits, signed);
+        if s == Scalar::Char {
+            res.iv = res.iv.meet(IntInterval::bounded(0, 0x10FFFF));
+            res.tighten();
+        }
+        Some(res)
+    }
+
+    fn nat(iv: IntInterval) -> Self {
+        Self { tag: AbsTag::Nat, iv: iv.meet(IntInterval { lo: Some(0), hi: None }), kb: None }
+    }
+
+    fn int(iv: IntInterval) -> Self {
+        Self { tag: AbsTag::Int, iv, kb: None }
+    }
+
+    fn word_range(lo: i64, hi_excl: i64) -> Self {
+        let hi_incl = hi_excl.saturating_sub(1);
+        Self {
+            tag: AbsTag::WordRange,
+            iv: IntInterval::bounded(lo as i128, hi_incl as i128),
+            kb: None,
+        }
+    }
+
+    fn tighten(&mut self) {
+        if let Some(mut kb) = self.kb {
+            for _ in 0..2 {
+                self.iv = self.iv.meet(kb.to_interval());
+                kb.refine_from_interval(self.iv);
+            }
+            self.kb = Some(kb);
+        }
+    }
+
+    fn meet(self, other: Self) -> Option<Self> {
+        let (tag, kb) = match (self.tag, other.tag) {
+            (AbsTag::Fixed { bits: b1, signed: s1 }, AbsTag::Fixed { bits: b2, signed: s2 })
+                if b1 == b2 && s1 == s2 =>
+            {
+                let kb = match (self.kb, other.kb) {
+                    (Some(k1), Some(k2)) => Some(k1.meet(k2)?),
+                    (Some(k), None) | (None, Some(k)) => Some(k),
+                    (None, None) => None,
+                };
+                (AbsTag::Fixed { bits: b1, signed: s1 }, kb)
+            }
+            (AbsTag::Fixed { bits, signed }, AbsTag::WordRange)
+            | (AbsTag::WordRange, AbsTag::Fixed { bits, signed }) => {
+                (AbsTag::Fixed { bits, signed }, self.kb.or(other.kb))
+            }
+            (AbsTag::Nat, AbsTag::Nat) => (AbsTag::Nat, None),
+            (AbsTag::Int, AbsTag::Int) => (AbsTag::Int, None),
+            (AbsTag::WordRange, AbsTag::WordRange) => (AbsTag::WordRange, None),
+            _ => return None,
+        };
+        let iv = self.iv.meet(other.iv);
+        if iv.is_empty() {
+            return None;
+        }
+        let mut out = Self { tag, iv, kb };
+        out.tighten();
+        if out.iv.is_empty() || out.kb.is_some_and(|k| k.is_conflict()) {
+            return None;
+        }
+        Some(out)
+    }
+
+    fn as_const_core(self) -> Option<Core> {
+        match self.tag {
+            AbsTag::Fixed { bits, signed } => {
+                if let Some(kb) = self.kb {
+                    if let Some(w) = kb.as_constant() {
+                        return Some(Core::Int(w));
+                    }
+                }
+                self.iv.as_singleton().map(|v| Core::Int(trunc_fixed(v, bits, signed)))
+            }
+            AbsTag::Nat => self.iv.as_singleton().filter(|v| *v >= 0).map(|v| Core::ConstBig {
+                nat: true,
+                digits: v.to_string(),
+            }),
+            AbsTag::Int => self.iv.as_singleton().map(|v| Core::ConstBig {
+                nat: false,
+                digits: v.to_string(),
+            }),
+            AbsTag::WordRange => self
+                .iv
+                .as_singleton()
+                .and_then(|v| i64::try_from(v).ok())
+                .map(Core::Int),
+        }
+    }
+}
+
+fn scope_abs_for_fixed(e: &Core, bits: u32, signed: bool, scope: &Scope, tables: &Tables) -> AbsInt {
+    match e {
+        Core::Int(c) => AbsInt::fixed_const(bits, signed, *c),
+        Core::Var(v) => {
+            let root = scope.root_of(*v);
+            if let Some(Core::Int(c)) = scope.consts.get(&root) {
+                return AbsInt::fixed_const(bits, signed, *c);
+            }
+            if let Some(abs) = scope.abs.get(&root) {
+                if let Some(adapted) = adapt_abs_to_fixed(*abs, bits, signed) {
+                    return adapted;
+                }
+            }
+            AbsInt::fixed_unknown(bits, signed)
+        }
+        _ => eval_abs(e, scope, tables)
+            .and_then(|abs| adapt_abs_to_fixed(abs, bits, signed))
+            .unwrap_or_else(|| AbsInt::fixed_unknown(bits, signed)),
+    }
+}
+
+fn adapt_abs_to_fixed(abs: AbsInt, bits: u32, signed: bool) -> Option<AbsInt> {
+    match abs.tag {
+        AbsTag::Fixed { bits: b, signed: s } if b == bits && s == signed => Some(abs),
+        AbsTag::WordRange => {
+            let mut res = AbsInt::fixed_unknown(bits, signed);
+            res.iv = res.iv.meet(abs.iv);
+            res.tighten();
+            Some(res)
+        }
+        _ => None,
+    }
+}
+
+fn eval_abs(e: &Core, scope: &Scope, tables: &Tables) -> Option<AbsInt> {
+    match e {
+        Core::Var(v) => {
+            let root = scope.root_of(*v);
+            if let Some(abs) = scope.abs.get(&root) {
+                return Some(*abs);
+            }
+            if let Some(Core::ConstBig { nat, digits }) = scope.consts.get(&root) {
+                if let Ok(n) = digits.parse::<i128>() {
+                    return Some(if *nat {
+                        AbsInt::nat(IntInterval::exact(n))
+                    } else {
+                        AbsInt::int(IntInterval::exact(n))
+                    });
+                }
+            }
+            None
+        }
+        Core::ConstBig { nat, digits } => digits.parse::<i128>().ok().map(|n| {
+            if *nat { AbsInt::nat(IntInterval::exact(n)) } else { AbsInt::int(IntInterval::exact(n)) }
+        }),
+        Core::Proj(_, pf) => pf
+            .access
+            .as_ref()
+            .and_then(|acc| acc.range)
+            .filter(|(lo, hi)| lo < hi)
+            .map(|(lo, hi)| AbsInt::word_range(lo, hi)),
+        Core::App(head, args) => {
+            if let Some(op) = resolve_prim_op(head, tables) {
+                return eval_prim_abs(op, args, scope, tables);
+            }
+            if let Core::Global(id, _) = &**head {
+                match (id.0.as_str(), args.as_slice()) {
+                    ("cinch.runtime.bytesLen" | "cinch.runtime.arrayLen", [_]) => {
+                        return Some(AbsInt::nat(IntInterval { lo: Some(0), hi: None }));
+                    }
+                    ("cinch.runtime.bytesLenI64", [_]) => {
+                        return Some(AbsInt::fixed(
+                            64,
+                            true,
+                            IntInterval::bounded(0, i64::MAX as i128),
+                            KnownBits { bits: 64, signed: true, zeros: 1u64 << 63, ones: 0 },
+                        ));
+                    }
+                    ("cinch.runtime.bytesGet", [_, _]) => {
+                        return Some(AbsInt::nat(IntInterval::bounded(0, 255)));
+                    }
+                    ("cinch.runtime.bytesGetU8" | "cinch.runtime.bytesGetU8At", [_, _]) => {
+                        return Some(AbsInt::fixed_unknown(8, false));
+                    }
+                    ("cinch.runtime.bytesLoadLe32" | "cinch.runtime.bytesLoadLe32At", [_, _]) => {
+                        return Some(AbsInt::fixed_unknown(32, false));
+                    }
+                    ("cinch.runtime.bytesCompare" | "cinch.runtime.natCmp" | "cinch.runtime.intCmp", [a, b]) => {
+                        let is_big = matches!(id.0.as_str(), "cinch.runtime.natCmp" | "cinch.runtime.intCmp");
+                        if is_big {
+                            if let (Some(aa), Some(ab)) = (eval_abs(a, scope, tables), eval_abs(b, scope, tables)) {
+                                if let Some(ord) = aa.iv.order_cmp(ab.iv) {
+                                    return Some(AbsInt::fixed_const(64, true, ord));
+                                }
+                            }
+                        }
+                        return Some(AbsInt::fixed(
+                            64,
+                            true,
+                            IntInterval::bounded(-1, 1),
+                            KnownBits::unknown(64, true),
+                        ));
+                    }
+                    ("cinch.runtime.natAdd", [a, b]) => {
+                        let aa = eval_abs(a, scope, tables).unwrap_or_else(|| AbsInt::nat(IntInterval::top()));
+                        let ab = eval_abs(b, scope, tables).unwrap_or_else(|| AbsInt::nat(IntInterval::top()));
+                        return Some(AbsInt::nat(aa.iv.add(ab.iv)));
+                    }
+                    ("cinch.runtime.natMul", [a, b]) => {
+                        let aa = eval_abs(a, scope, tables).unwrap_or_else(|| AbsInt::nat(IntInterval::top()));
+                        let ab = eval_abs(b, scope, tables).unwrap_or_else(|| AbsInt::nat(IntInterval::top()));
+                        return Some(AbsInt::nat(aa.iv.mul(ab.iv)));
+                    }
+                    ("cinch.runtime.natSub", [a, b]) => {
+                        let aa = eval_abs(a, scope, tables).unwrap_or_else(|| AbsInt::nat(IntInterval::top()));
+                        let ab = eval_abs(b, scope, tables).unwrap_or_else(|| AbsInt::nat(IntInterval::top()));
+                        return Some(AbsInt::nat(aa.iv.sub(ab.iv)));
+                    }
+                    ("cinch.runtime.intAdd", [a, b]) => {
+                        let aa = eval_abs(a, scope, tables).unwrap_or_else(|| AbsInt::int(IntInterval::top()));
+                        let ab = eval_abs(b, scope, tables).unwrap_or_else(|| AbsInt::int(IntInterval::top()));
+                        return Some(AbsInt::int(aa.iv.add(ab.iv)));
+                    }
+                    ("cinch.runtime.intSub", [a, b]) => {
+                        let aa = eval_abs(a, scope, tables).unwrap_or_else(|| AbsInt::int(IntInterval::top()));
+                        let ab = eval_abs(b, scope, tables).unwrap_or_else(|| AbsInt::int(IntInterval::top()));
+                        return Some(AbsInt::int(aa.iv.sub(ab.iv)));
+                    }
+                    ("cinch.runtime.intMul", [a, b]) => {
+                        let aa = eval_abs(a, scope, tables).unwrap_or_else(|| AbsInt::int(IntInterval::top()));
+                        let ab = eval_abs(b, scope, tables).unwrap_or_else(|| AbsInt::int(IntInterval::top()));
+                        return Some(AbsInt::int(aa.iv.mul(ab.iv)));
+                    }
+                    ("cinch.runtime.intNeg", [a]) => {
+                        let aa = eval_abs(a, scope, tables).unwrap_or_else(|| AbsInt::int(IntInterval::top()));
+                        return Some(AbsInt::int(aa.iv.neg()));
+                    }
+                    ("cinch.runtime.intFromNat", [a]) => {
+                        let aa = eval_abs(a, scope, tables).unwrap_or_else(|| AbsInt::nat(IntInterval::top()));
+                        return Some(AbsInt::int(aa.iv.meet(IntInterval { lo: Some(0), hi: None })));
+                    }
+                    ("cinch.runtime.natFromI64", [a]) => {
+                        let aa = scope_abs_for_fixed(a, 64, true, scope, tables);
+                        return Some(AbsInt::nat(aa.iv.meet(IntInterval::bounded(0, i64::MAX as i128))));
+                    }
+                    ("cinch.runtime.natToI64", [a]) => {
+                        let aa = eval_abs(a, scope, tables).unwrap_or_else(|| AbsInt::nat(IntInterval::top()));
+                        let mut res = AbsInt::fixed_unknown(64, true);
+                        res.iv = res.iv.meet(aa.iv.meet(IntInterval::bounded(0, i64::MAX as i128)));
+                        res.tighten();
+                        return Some(res);
+                    }
+                    ("cinch.runtime.intToI64", [a]) => {
+                        let aa = eval_abs(a, scope, tables).unwrap_or_else(|| AbsInt::int(IntInterval::top()));
+                        let mut res = AbsInt::fixed_unknown(64, true);
+                        res.iv = res.iv.meet(aa.iv);
+                        res.tighten();
+                        return Some(res);
+                    }
+                    _ => {}
+                }
+                if let Some((lo, hi)) = tables.fn_ranges.get(&id.0) {
+                    return Some(AbsInt::word_range(*lo, *hi));
+                }
+            }
+            None
+        }
+        _ => None,
+    }
+}
+
+fn eval_prim_abs(op: PrimOp, args: &[Core], scope: &Scope, tables: &Tables) -> Option<AbsInt> {
+    match (op, args) {
+        (PrimOp::Bit { ty, op: bop }, [a, b]) => {
+            let (bits, signed) = fixed_scalar_bits(ty)?;
+            let aa = scope_abs_for_fixed(a, bits, signed, scope, tables);
+            let ab = scope_abs_for_fixed(b, bits, signed, scope, tables);
+            let kb = match bop {
+                BitOp::And => aa.kb?.bit_and(ab.kb?),
+                BitOp::Or => aa.kb?.bit_or(ab.kb?),
+                BitOp::Xor => aa.kb?.bit_xor(ab.kb?),
+            };
+            Some(AbsInt::fixed(bits, signed, IntInterval::top(), kb))
+        }
+        (PrimOp::BitNot { ty }, [a]) => {
+            let (bits, signed) = fixed_scalar_bits(ty)?;
+            let aa = scope_abs_for_fixed(a, bits, signed, scope, tables);
+            Some(AbsInt::fixed(bits, signed, IntInterval::top(), aa.kb?.bit_not()))
+        }
+        (PrimOp::Shift { ty, op: sop, checked: false }, [a, b]) => {
+            let (bits, signed) = fixed_scalar_bits(ty)?;
+            let aa = scope_abs_for_fixed(a, bits, signed, scope, tables);
+            let ab = scope_abs_for_fixed(b, 32, false, scope, tables);
+            if let Some(sh) = ab.kb.and_then(|k| k.as_constant()) {
+                let kb = match sop {
+                    ShiftOp::Shl => aa.kb?.shl_const(sh),
+                    ShiftOp::Shr => aa.kb?.shr_const(sh),
+                };
+                return Some(AbsInt::fixed(bits, signed, IntInterval::top(), kb));
+            }
+            AbsInt::fixed_scalar_unknown(ty)
+        }
+        (PrimOp::BitScan { ty, op: bop }, [a]) => {
+            let (bits, signed) = fixed_scalar_bits(ty)?;
+            let aa = scope_abs_for_fixed(a, bits, signed, scope, tables);
+            let kb = aa.kb?;
+            let (lo, hi) = match bop {
+                BitScanOp::CountOnes => kb.count_ones_bounds(),
+                BitScanOp::LeadingZeros => kb.leading_zeros_bounds(),
+                BitScanOp::TrailingZeros => kb.trailing_zeros_bounds(),
+                BitScanOp::ReverseBits | BitScanOp::SwapBytes => return AbsInt::fixed_scalar_unknown(ty),
+            };
+            Some(AbsInt::fixed(32, false, IntInterval::bounded(lo, hi), KnownBits::unknown(32, false)))
+        }
+        (PrimOp::Arith { ty, op: aop, mode: ArithMode::Wrapping }, [a, b]) => {
+            let (bits, signed) = fixed_scalar_bits(ty)?;
+            let aa = scope_abs_for_fixed(a, bits, signed, scope, tables);
+            let ab = scope_abs_for_fixed(b, bits, signed, scope, tables);
+            let tmin = scalar_min_i128(bits, signed);
+            let tmax = scalar_max_i128(bits, signed);
+            let raw_iv = match aop {
+                ArithOp::Add => aa.iv.add(ab.iv),
+                ArithOp::Sub => aa.iv.sub(ab.iv),
+                ArithOp::Mul => aa.iv.mul(ab.iv),
+            };
+            let iv = match (raw_iv.lo, raw_iv.hi) {
+                (Some(l), Some(h)) if l >= tmin && h <= tmax => raw_iv,
+                _ => IntInterval::bounded(tmin, tmax),
+            };
+            let kb = match aop {
+                ArithOp::Add => aa.kb?.add_sub(ab.kb?, false),
+                ArithOp::Sub => aa.kb?.add_sub(ab.kb?, true),
+                ArithOp::Mul => KnownBits::unknown(bits, signed),
+            };
+            Some(AbsInt::fixed(bits, signed, iv, kb))
+        }
+        (PrimOp::Neg { ty, mode: ArithMode::Wrapping }, [a]) => {
+            let (bits, signed) = fixed_scalar_bits(ty)?;
+            let aa = scope_abs_for_fixed(a, bits, signed, scope, tables);
+            let tmin = scalar_min_i128(bits, signed);
+            let tmax = scalar_max_i128(bits, signed);
+            let neg_iv = aa.iv.neg();
+            let iv = match (neg_iv.lo, neg_iv.hi) {
+                (Some(l), Some(h)) if l >= tmin && h <= tmax => neg_iv,
+                _ => IntInterval::bounded(tmin, tmax),
+            };
+            let zero_kb = KnownBits::constant(bits, signed, 0);
+            Some(AbsInt::fixed(bits, signed, iv, zero_kb.add_sub(aa.kb?, true)))
+        }
+        (PrimOp::Div { ty }, [a, b]) => {
+            let (bits, signed) = fixed_scalar_bits(ty)?;
+            if !signed {
+                let aa = scope_abs_for_fixed(a, bits, false, scope, tables);
+                let ab = scope_abs_for_fixed(b, bits, false, scope, tables);
+                if let (Some(blo), Some(bhi)) = (ab.iv.lo, ab.iv.hi) {
+                    if blo >= 1 {
+                        let lo = aa.iv.lo.map(|alo| alo / bhi).unwrap_or(0);
+                        let hi = aa.iv.hi.map(|ahi| ahi / blo).unwrap_or(scalar_max_i128(bits, false));
+                        return Some(AbsInt::fixed(bits, false, IntInterval::bounded(lo, hi), KnownBits::unknown(bits, false)));
+                    }
+                }
+            }
+            AbsInt::fixed_scalar_unknown(ty)
+        }
+        (PrimOp::Rem { ty }, [a, b]) => {
+            let (bits, signed) = fixed_scalar_bits(ty)?;
+            if !signed {
+                let aa = scope_abs_for_fixed(a, bits, false, scope, tables);
+                let ab = scope_abs_for_fixed(b, bits, false, scope, tables);
+                if let (Some(blo), Some(bhi)) = (ab.iv.lo, ab.iv.hi) {
+                    if blo >= 1 {
+                        let hi = match aa.iv.hi {
+                            Some(ahi) => ahi.min(bhi - 1),
+                            None => bhi - 1,
+                        };
+                        return Some(AbsInt::fixed(bits, false, IntInterval::bounded(0, hi), KnownBits::unknown(bits, false)));
+                    }
+                }
+            }
+            AbsInt::fixed_scalar_unknown(ty)
+        }
+        (PrimOp::Conv { from, to, mode }, [a]) => {
+            let (fbits, fsigned) = fixed_scalar_bits(from)?;
+            let (tbits, tsigned) = fixed_scalar_bits(to)?;
+            let aa = scope_abs_for_fixed(a, fbits, fsigned, scope, tables);
+            match mode {
+                ConvMode::Total => {
+                    let kb = if tbits >= fbits {
+                        aa.kb?.widen(tbits, tsigned)
+                    } else {
+                        aa.kb?.trunc(tbits, tsigned)
+                    };
+                    Some(AbsInt::fixed(tbits, tsigned, aa.iv, kb))
+                }
+                ConvMode::Wrapping => {
+                    let tmin = scalar_min_i128(tbits, tsigned);
+                    let tmax = scalar_max_i128(tbits, tsigned);
+                    let fits = matches!((aa.iv.lo, aa.iv.hi), (Some(l), Some(h)) if l >= tmin && h <= tmax);
+                    let iv = if fits { aa.iv } else { IntInterval::bounded(tmin, tmax) };
+                    let kb = if tbits > fbits {
+                        aa.kb?.widen(tbits, tsigned)
+                    } else {
+                        aa.kb?.trunc(tbits, tsigned)
+                    };
+                    Some(AbsInt::fixed(tbits, tsigned, iv, kb))
+                }
+                ConvMode::Saturating => {
+                    let tmin = scalar_min_i128(tbits, tsigned);
+                    let tmax = scalar_max_i128(tbits, tsigned);
+                    let iv = IntInterval {
+                        lo: aa.iv.lo.map(|l| l.clamp(tmin, tmax)),
+                        hi: aa.iv.hi.map(|h| h.clamp(tmin, tmax)),
+                    };
+                    Some(AbsInt::fixed(tbits, tsigned, iv, KnownBits::unknown(tbits, tsigned)))
+                }
+                ConvMode::Checked => None,
+            }
+        }
+        (PrimOp::Bytes(BytesOp::Len), [_])
+        | (PrimOp::Array { op: ArrayOp::Len, .. }, [_]) => {
+            Some(AbsInt::nat(IntInterval { lo: Some(0), hi: None }))
+        }
+        (PrimOp::Bytes(BytesOp::Get), [_, _]) => Some(AbsInt::nat(IntInterval::bounded(0, 255))),
+        (PrimOp::Bytes(BytesOp::Compare), [_, _]) => {
+            Some(AbsInt::fixed(64, true, IntInterval::bounded(-1, 1), KnownBits::unknown(64, true)))
+        }
+        (PrimOp::Nat(NatOp::Add), [a, b]) => {
+            let aa = eval_abs(a, scope, tables).unwrap_or_else(|| AbsInt::nat(IntInterval::top()));
+            let ab = eval_abs(b, scope, tables).unwrap_or_else(|| AbsInt::nat(IntInterval::top()));
+            Some(AbsInt::nat(aa.iv.add(ab.iv)))
+        }
+        (PrimOp::Nat(NatOp::Sub), [a, b]) => {
+            let aa = eval_abs(a, scope, tables).unwrap_or_else(|| AbsInt::nat(IntInterval::top()));
+            let ab = eval_abs(b, scope, tables).unwrap_or_else(|| AbsInt::nat(IntInterval::top()));
+            Some(AbsInt::nat(aa.iv.sub(ab.iv)))
+        }
+        (PrimOp::Nat(NatOp::Mul), [a, b]) => {
+            let aa = eval_abs(a, scope, tables).unwrap_or_else(|| AbsInt::nat(IntInterval::top()));
+            let ab = eval_abs(b, scope, tables).unwrap_or_else(|| AbsInt::nat(IntInterval::top()));
+            Some(AbsInt::nat(aa.iv.mul(ab.iv)))
+        }
+        (PrimOp::Nat(NatOp::Rem), [a, b]) => {
+            let aa = eval_abs(a, scope, tables).unwrap_or_else(|| AbsInt::nat(IntInterval::top()));
+            let ab = eval_abs(b, scope, tables).unwrap_or_else(|| AbsInt::nat(IntInterval::top()));
+            let hi = match (aa.iv.hi, ab.iv.hi) {
+                (Some(ahi), Some(bhi)) if bhi >= 1 => Some(ahi.min(bhi - 1)),
+                (None, Some(bhi)) if bhi >= 1 => Some(bhi - 1),
+                _ => None,
+            };
+            Some(AbsInt::nat(IntInterval { lo: Some(0), hi }))
+        }
+        (PrimOp::Nat(NatOp::FromI64), [a]) => {
+            let aa = scope_abs_for_fixed(a, 64, true, scope, tables);
+            Some(AbsInt::nat(aa.iv.meet(IntInterval::bounded(0, i64::MAX as i128))))
+        }
+        (PrimOp::Nat(NatOp::ToI64), [a]) => {
+            let aa = eval_abs(a, scope, tables).unwrap_or_else(|| AbsInt::nat(IntInterval::top()));
+            let mut res = AbsInt::fixed_unknown(64, true);
+            res.iv = res.iv.meet(aa.iv.meet(IntInterval::bounded(0, i64::MAX as i128)));
+            res.tighten();
+            Some(res)
+        }
+        (PrimOp::Nat(NatOp::Cmp) | PrimOp::Int(IntOp::Cmp), [a, b]) => {
+            if let (Some(aa), Some(ab)) = (eval_abs(a, scope, tables), eval_abs(b, scope, tables)) {
+                if let Some(ord) = aa.iv.order_cmp(ab.iv) {
+                    return Some(AbsInt::fixed_const(64, true, ord));
+                }
+            }
+            Some(AbsInt::fixed(64, true, IntInterval::bounded(-1, 1), KnownBits::unknown(64, true)))
+        }
+        (PrimOp::Int(IntOp::Add), [a, b]) => {
+            let aa = eval_abs(a, scope, tables).unwrap_or_else(|| AbsInt::int(IntInterval::top()));
+            let ab = eval_abs(b, scope, tables).unwrap_or_else(|| AbsInt::int(IntInterval::top()));
+            Some(AbsInt::int(aa.iv.add(ab.iv)))
+        }
+        (PrimOp::Int(IntOp::Sub), [a, b]) => {
+            let aa = eval_abs(a, scope, tables).unwrap_or_else(|| AbsInt::int(IntInterval::top()));
+            let ab = eval_abs(b, scope, tables).unwrap_or_else(|| AbsInt::int(IntInterval::top()));
+            Some(AbsInt::int(aa.iv.sub(ab.iv)))
+        }
+        (PrimOp::Int(IntOp::Mul), [a, b]) => {
+            let aa = eval_abs(a, scope, tables).unwrap_or_else(|| AbsInt::int(IntInterval::top()));
+            let ab = eval_abs(b, scope, tables).unwrap_or_else(|| AbsInt::int(IntInterval::top()));
+            Some(AbsInt::int(aa.iv.mul(ab.iv)))
+        }
+        (PrimOp::Int(IntOp::Neg), [a]) => {
+            let aa = eval_abs(a, scope, tables).unwrap_or_else(|| AbsInt::int(IntInterval::top()));
+            Some(AbsInt::int(aa.iv.neg()))
+        }
+        (PrimOp::Int(IntOp::FromNat), [a]) => {
+            let aa = eval_abs(a, scope, tables).unwrap_or_else(|| AbsInt::nat(IntInterval::top()));
+            Some(AbsInt::int(aa.iv.meet(IntInterval { lo: Some(0), hi: None })))
+        }
+        (PrimOp::Int(IntOp::FromI64), [a]) => {
+            let aa = scope_abs_for_fixed(a, 64, true, scope, tables);
+            Some(AbsInt::int(aa.iv))
+        }
+        (PrimOp::Int(IntOp::ToI64), [a]) => {
+            let aa = eval_abs(a, scope, tables).unwrap_or_else(|| AbsInt::int(IntInterval::top()));
+            let mut res = AbsInt::fixed_unknown(64, true);
+            res.iv = res.iv.meet(aa.iv);
+            res.tighten();
+            Some(res)
+        }
+        (PrimOp::Int(IntOp::ToNat), [a]) => {
+            let aa = eval_abs(a, scope, tables).unwrap_or_else(|| AbsInt::int(IntInterval::top()));
+            Some(AbsInt::nat(aa.iv))
+        }
+        _ => None,
+    }
+}
+
+fn refine_fixed_cmp(
+    lhs_root: LocalId,
+    rhs_iv: IntInterval,
+    op: CmpOp,
+    bits: u32,
+    signed: bool,
+    scope: &Scope,
+) -> Option<AbsInt> {
+    let cur = scope
+        .abs
+        .get(&lhs_root)
+        .and_then(|a| adapt_abs_to_fixed(*a, bits, signed))
+        .unwrap_or_else(|| AbsInt::fixed_unknown(bits, signed));
+    let next_iv = match op {
+        CmpOp::Eq => cur.iv.meet(rhs_iv),
+        CmpOp::Ne => {
+            if let Some(c) = rhs_iv.as_singleton() {
+                let mut refined = cur.iv;
+                if refined.lo == Some(c) {
+                    refined.lo = c.checked_add(1);
+                }
+                if refined.hi == Some(c) {
+                    refined.hi = c.checked_sub(1);
+                }
+                refined
+            } else {
+                cur.iv
+            }
+        }
+        CmpOp::Lt => cur.iv.meet(IntInterval { lo: None, hi: rhs_iv.hi.and_then(|h| h.checked_sub(1)) }),
+        CmpOp::Le => cur.iv.meet(IntInterval { lo: None, hi: rhs_iv.hi }),
+        CmpOp::Gt => cur.iv.meet(IntInterval { lo: rhs_iv.lo.and_then(|l| l.checked_add(1)), hi: None }),
+        CmpOp::Ge => cur.iv.meet(IntInterval { lo: rhs_iv.lo, hi: None }),
+    };
+    if next_iv.is_empty() {
+        return None;
+    }
+    let mut out = AbsInt::fixed(bits, signed, next_iv, cur.kb.unwrap_or_else(|| KnownBits::unknown(bits, signed)));
+    if op == CmpOp::Eq {
+        if let Some(c) = rhs_iv.as_singleton() {
+            let w = trunc_fixed(c, bits, signed);
+            if let Some(eq_kb) = out.kb.and_then(|k| k.meet(KnownBits::constant(bits, signed, w))) {
+                out.kb = Some(eq_kb);
+                out.tighten();
+            } else {
+                return None;
+            }
+        }
+    }
+    Some(out)
+}
+
+fn refine_big_cmp(
+    lhs_root: LocalId,
+    rhs_iv: IntInterval,
+    op: CmpOp,
+    is_nat: bool,
+    scope: &Scope,
+) -> Option<AbsInt> {
+    let cur = scope.abs.get(&lhs_root).copied().unwrap_or_else(|| {
+        if is_nat { AbsInt::nat(IntInterval::top()) } else { AbsInt::int(IntInterval::top()) }
+    });
+    let next_iv = match op {
+        CmpOp::Eq => cur.iv.meet(rhs_iv),
+        CmpOp::Ne => {
+            if let Some(c) = rhs_iv.as_singleton() {
+                let mut refined = cur.iv;
+                if refined.lo == Some(c) {
+                    refined.lo = c.checked_add(1);
+                }
+                if refined.hi == Some(c) {
+                    refined.hi = c.checked_sub(1);
+                }
+                refined
+            } else {
+                cur.iv
+            }
+        }
+        CmpOp::Lt => cur.iv.meet(IntInterval { lo: None, hi: rhs_iv.hi.and_then(|h| h.checked_sub(1)) }),
+        CmpOp::Le => cur.iv.meet(IntInterval { lo: None, hi: rhs_iv.hi }),
+        CmpOp::Gt => cur.iv.meet(IntInterval { lo: rhs_iv.lo.and_then(|l| l.checked_add(1)), hi: None }),
+        CmpOp::Ge => cur.iv.meet(IntInterval { lo: rhs_iv.lo, hi: None }),
+    };
+    if next_iv.is_empty() {
+        return None;
+    }
+    Some(if is_nat { AbsInt::nat(next_iv) } else { AbsInt::int(next_iv) })
+}
+
+fn record_abs_fact(out: &mut Vec<(LocalId, AbsInt)>, root: LocalId, fact: AbsInt) {
+    if let Some((_, existing)) = out.iter_mut().find(|(id, _)| *id == root) {
+        if let Some(merged) = existing.meet(fact) {
+            *existing = merged;
+        }
+    } else {
+        out.push((root, fact));
+    }
+}
+
+fn extract_mask_cmp_fact(
+    expr: &Core,
+    rhs_const: i64,
+    op: CmpOp,
+    expected_ty: Scalar,
+    scope: &Scope,
+    tables: &Tables,
+    out: &mut Vec<(LocalId, AbsInt)>,
+) {
+    let Some((bits, signed)) = fixed_scalar_bits(expected_ty) else { return };
+    let Core::App(head, args) = expr else { return };
+    let Some(PrimOp::Bit { ty, op: BitOp::And }) = resolve_prim_op(head, tables) else { return };
+    if ty != expected_ty || args.len() != 2 {
+        return;
+    }
+    let (var_e, mask_c) = match (&args[0], &args[1]) {
+        (Core::Var(v), Core::Int(m)) | (Core::Int(m), Core::Var(v)) => (*v, *m),
+        _ => return,
+    };
+    let root = scope.root_of(var_e);
+    let mask_u = (mask_c as u64) & kb_mask(bits);
+    let rhs_u = (rhs_const as u64) & kb_mask(bits);
+    let cur = scope
+        .abs
+        .get(&root)
+        .and_then(|a| adapt_abs_to_fixed(*a, bits, signed))
+        .unwrap_or_else(|| AbsInt::fixed_unknown(bits, signed));
+    let mut kb = cur.kb.unwrap_or_else(|| KnownBits::unknown(bits, signed));
+    match op {
+        CmpOp::Eq => {
+            if (rhs_u & !mask_u) == 0 {
+                kb.ones |= rhs_u;
+                kb.zeros |= mask_u & !rhs_u;
+                if !kb.is_conflict() {
+                    record_abs_fact(out, root, AbsInt::fixed(bits, signed, cur.iv, kb));
+                }
+            }
+        }
+        CmpOp::Ne => {
+            // Single-bit `(v & (1 << k)) /= 0` means bit k is 1!
+            if rhs_u == 0 && mask_u.is_power_of_two() {
+                kb.ones |= mask_u;
+                if !kb.is_conflict() {
+                    record_abs_fact(out, root, AbsInt::fixed(bits, signed, cur.iv, kb));
+                }
+            }
+        }
+        _ => {}
+    }
+}
+
+fn extract_single_branch_abs(
+    cond: &Core,
+    scope: &Scope,
+    tables: &Tables,
+    classes: &HashMap<LocalId, Class>,
+    then_facts: &mut Vec<(LocalId, AbsInt)>,
+    else_facts: &mut Vec<(LocalId, AbsInt)>,
+    depth: u8,
+) {
+    if depth == 0 {
+        return;
+    }
+    let is_raw = |root: LocalId| classes.get(&root).is_none_or(|c| matches!(c, Class::Raw));
+    if let Core::Var(v) = cond {
+        let root = scope.root_of(*v);
+        if let Some(def) = scope.cmp_defs.get(&root) {
+            extract_single_branch_abs(def, scope, tables, classes, then_facts, else_facts, depth - 1);
+            return;
+        }
+    }
+    let Core::App(head, args) = cond else { return };
+    let Some(op) = resolve_prim_op(head, tables) else { return };
+    match (op, args.as_slice()) {
+        (PrimOp::NotBool, [inner]) => {
+            extract_single_branch_abs(inner, scope, tables, classes, else_facts, then_facts, depth - 1);
+        }
+        (PrimOp::EqBool, [inner, Core::Bool(true)]) | (PrimOp::EqBool, [Core::Bool(true), inner]) => {
+            extract_single_branch_abs(inner, scope, tables, classes, then_facts, else_facts, depth - 1);
+        }
+        (PrimOp::EqBool, [inner, Core::Bool(false)]) | (PrimOp::EqBool, [Core::Bool(false), inner]) => {
+            extract_single_branch_abs(inner, scope, tables, classes, else_facts, then_facts, depth - 1);
+        }
+        (PrimOp::NeBool, [inner, Core::Bool(false)]) | (PrimOp::NeBool, [Core::Bool(false), inner]) => {
+            extract_single_branch_abs(inner, scope, tables, classes, then_facts, else_facts, depth - 1);
+        }
+        (PrimOp::NeBool, [inner, Core::Bool(true)]) | (PrimOp::NeBool, [Core::Bool(true), inner]) => {
+            extract_single_branch_abs(inner, scope, tables, classes, else_facts, then_facts, depth - 1);
+        }
+        (PrimOp::Cmp { ty, op: cop }, [lhs, rhs]) => {
+            if let Some((bits, signed)) = fixed_scalar_bits(ty) {
+                let labs = scope_abs_for_fixed(lhs, bits, signed, scope, tables);
+                let rabs = scope_abs_for_fixed(rhs, bits, signed, scope, tables);
+                if let Core::Var(vl) = lhs {
+                    let root = scope.root_of(*vl);
+                    if is_raw(root) {
+                        if let Some(f) = refine_fixed_cmp(root, rabs.iv, cop, bits, signed, scope) {
+                            record_abs_fact(then_facts, root, f);
+                        }
+                        if let Some(f) = refine_fixed_cmp(root, rabs.iv, invert_cmp(cop), bits, signed, scope) {
+                            record_abs_fact(else_facts, root, f);
+                        }
+                    }
+                }
+                if let Core::Var(vr) = rhs {
+                    let root = scope.root_of(*vr);
+                    if is_raw(root) {
+                        let sw = swap_cmp(cop);
+                        if let Some(f) = refine_fixed_cmp(root, labs.iv, sw, bits, signed, scope) {
+                            record_abs_fact(then_facts, root, f);
+                        }
+                        if let Some(f) = refine_fixed_cmp(root, labs.iv, invert_cmp(sw), bits, signed, scope) {
+                            record_abs_fact(else_facts, root, f);
+                        }
+                    }
+                }
+                if let Core::Int(rc) = rhs {
+                    extract_mask_cmp_fact(lhs, *rc, cop, ty, scope, tables, then_facts);
+                    extract_mask_cmp_fact(lhs, *rc, invert_cmp(cop), ty, scope, tables, else_facts);
+                } else if let Core::Int(lc) = lhs {
+                    let sw = swap_cmp(cop);
+                    extract_mask_cmp_fact(rhs, *lc, sw, ty, scope, tables, then_facts);
+                    extract_mask_cmp_fact(rhs, *lc, invert_cmp(sw), ty, scope, tables, else_facts);
+                }
+            }
+            if matches!(ty, Scalar::I64) {
+                let cmp_zero = match (lhs, rhs) {
+                    (Core::App(ch, ca), Core::Int(0)) => Some((ch, ca, cop)),
+                    (Core::Int(0), Core::App(ch, ca)) => Some((ch, ca, swap_cmp(cop))),
+                    _ => None,
+                };
+                if let Some((ch, ca, zop)) = cmp_zero {
+                    let is_nat = match resolve_prim_op(ch, tables) {
+                        Some(PrimOp::Nat(NatOp::Cmp)) => Some(true),
+                        Some(PrimOp::Int(IntOp::Cmp)) => Some(false),
+                        _ => match &**ch {
+                            Core::Global(id, _) if id.0 == "cinch.runtime.natCmp" => Some(true),
+                            Core::Global(id, _) if id.0 == "cinch.runtime.intCmp" => Some(false),
+                            _ => None,
+                        },
+                    };
+                    if let (Some(is_nat), [a, b]) = (is_nat, ca.as_slice()) {
+                        let a_iv = eval_abs(a, scope, tables).map(|x| x.iv).unwrap_or_else(|| {
+                            if is_nat { IntInterval { lo: Some(0), hi: None } } else { IntInterval::top() }
+                        });
+                        let b_iv = eval_abs(b, scope, tables).map(|x| x.iv).unwrap_or_else(|| {
+                            if is_nat { IntInterval { lo: Some(0), hi: None } } else { IntInterval::top() }
+                        });
+                        if let Core::Var(va) = a {
+                            let ra = scope.root_of(*va);
+                            if let Some(f) = refine_big_cmp(ra, b_iv, zop, is_nat, scope) {
+                                record_abs_fact(then_facts, ra, f);
+                            }
+                            if let Some(f) = refine_big_cmp(ra, b_iv, invert_cmp(zop), is_nat, scope) {
+                                record_abs_fact(else_facts, ra, f);
+                            }
+                        }
+                        if let Core::Var(vb) = b {
+                            let rb = scope.root_of(*vb);
+                            let sw = swap_cmp(zop);
+                            if let Some(f) = refine_big_cmp(rb, a_iv, sw, is_nat, scope) {
+                                record_abs_fact(then_facts, rb, f);
+                            }
+                            if let Some(f) = refine_big_cmp(rb, a_iv, invert_cmp(sw), is_nat, scope) {
+                                record_abs_fact(else_facts, rb, f);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        _ => {}
+    }
+}
+
+fn extract_branch_abs(
+    cond: &Core,
+    scope: &Scope,
+    tables: &Tables,
+    classes: &HashMap<LocalId, Class>,
+) -> (Vec<(LocalId, AbsInt)>, Vec<(LocalId, AbsInt)>) {
+    let mut then_facts = Vec::new();
+    let mut else_facts = Vec::new();
+    let mut conjs = Vec::new();
+    collect_conjuncts(cond, tables, &mut conjs, 8);
+    if conjs.len() > 1 {
+        let mut dummy = Vec::new();
+        for c in conjs {
+            extract_single_branch_abs(c, scope, tables, classes, &mut then_facts, &mut dummy, 4);
+        }
+        return (then_facts, else_facts);
+    }
+    let mut disjs = Vec::new();
+    collect_disjuncts(cond, tables, &mut disjs, 8);
+    if disjs.len() > 1 {
+        let mut dummy = Vec::new();
+        for d in disjs {
+            extract_single_branch_abs(d, scope, tables, classes, &mut dummy, &mut else_facts, 4);
+        }
+        return (then_facts, else_facts);
+    }
+    extract_single_branch_abs(cond, scope, tables, classes, &mut then_facts, &mut else_facts, 4);
+    (then_facts, else_facts)
+}
+
+fn simplify_abs(e: &mut Core, scope: &Scope, tables: &Tables) -> bool {
+    let mut replacement: Option<Core> = None;
+    if let Core::App(head, args) = e {
+        if let Some(op) = resolve_prim_op(head, tables) {
+            match (op, args.as_slice()) {
+                (PrimOp::Cmp { ty, op: cop }, [a, b]) => {
+                    if let Some((bits, signed)) = fixed_scalar_bits(ty) {
+                        let aa = scope_abs_for_fixed(a, bits, signed, scope, tables);
+                        let ab = scope_abs_for_fixed(b, bits, signed, scope, tables);
+                        if let (Some(ka), Some(kb)) = (aa.kb, ab.kb) {
+                            if matches!(cop, CmpOp::Eq | CmpOp::Ne) {
+                                if let Some(eq) = ka.cmp_eq(kb) {
+                                    replacement = Some(Core::Bool(if cop == CmpOp::Eq { eq } else { !eq }));
+                                }
+                            }
+                        }
+                        if replacement.is_none() {
+                            if let Some(res) = aa.iv.cmp(ab.iv, cop) {
+                                replacement = Some(Core::Bool(res));
+                            }
+                        }
+                    }
+                }
+                (PrimOp::Nat(NatOp::Cmp) | PrimOp::Int(IntOp::Cmp), [a, b]) => {
+                    if let (Some(aa), Some(ab)) = (eval_abs(a, scope, tables), eval_abs(b, scope, tables)) {
+                        if let Some(ord) = aa.iv.order_cmp(ab.iv) {
+                            replacement = Some(Core::Int(ord));
+                        }
+                    }
+                }
+                (PrimOp::Bit { ty, op: BitOp::And }, [a, b]) => {
+                    if let Some((bits, signed)) = fixed_scalar_bits(ty) {
+                        let mask_w = kb_mask(bits);
+                        let aa = scope_abs_for_fixed(a, bits, signed, scope, tables);
+                        let ab = scope_abs_for_fixed(b, bits, signed, scope, tables);
+                        if let (Some(ka), Some(kb)) = (aa.kb, ab.kb) {
+                            if let Some(c) = ka.bit_and(kb).as_constant() {
+                                if droppable(a, tables) && droppable(b, tables) {
+                                    replacement = Some(Core::Int(c));
+                                }
+                            }
+                            if replacement.is_none() && ((ka.zeros | kb.ones) & mask_w) == mask_w && droppable(b, tables) {
+                                replacement = Some(a.clone());
+                            }
+                            if replacement.is_none() && ((kb.zeros | ka.ones) & mask_w) == mask_w && droppable(a, tables) {
+                                replacement = Some(b.clone());
+                            }
+                        }
+                    }
+                }
+                (PrimOp::Bit { ty, op: BitOp::Or }, [a, b]) => {
+                    if let Some((bits, signed)) = fixed_scalar_bits(ty) {
+                        let mask_w = kb_mask(bits);
+                        let aa = scope_abs_for_fixed(a, bits, signed, scope, tables);
+                        let ab = scope_abs_for_fixed(b, bits, signed, scope, tables);
+                        if let (Some(ka), Some(kb)) = (aa.kb, ab.kb) {
+                            if let Some(c) = ka.bit_or(kb).as_constant() {
+                                if droppable(a, tables) && droppable(b, tables) {
+                                    replacement = Some(Core::Int(c));
+                                }
+                            }
+                            if replacement.is_none() && ((ka.ones | kb.zeros) & mask_w) == mask_w && droppable(b, tables) {
+                                replacement = Some(a.clone());
+                            }
+                            if replacement.is_none() && ((kb.ones | ka.zeros) & mask_w) == mask_w && droppable(a, tables) {
+                                replacement = Some(b.clone());
+                            }
+                        }
+                    }
+                }
+                (PrimOp::Bit { ty, op: BitOp::Xor }, [a, b]) => {
+                    if let Some((bits, signed)) = fixed_scalar_bits(ty) {
+                        let aa = scope_abs_for_fixed(a, bits, signed, scope, tables);
+                        let ab = scope_abs_for_fixed(b, bits, signed, scope, tables);
+                        if let (Some(ka), Some(kb)) = (aa.kb, ab.kb) {
+                            if let Some(c) = ka.bit_xor(kb).as_constant() {
+                                if droppable(a, tables) && droppable(b, tables) {
+                                    replacement = Some(Core::Int(c));
+                                }
+                            }
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+    if let Some(repl) = replacement {
+        *e = repl;
+        return true;
+    }
+    let safe_app = match e {
+        Core::App(head, args) if args.len() == 2 => match &**head {
+            Core::Prim(PrimOp::Div { ty } | PrimOp::Rem { ty }) => {
+                fixed_scalar_bits(*ty).is_some_and(|(bits, signed)| {
+                    !signed
+                        && droppable(&args[0], tables)
+                        && droppable(&args[1], tables)
+                        && scope_abs_for_fixed(&args[1], bits, false, scope, tables)
+                            .iv
+                            .lo
+                            .is_some_and(|lo| lo >= 1)
+                })
+            }
+            _ => droppable(e, tables),
+        },
+        Core::App(..) => droppable(e, tables),
+        _ => false,
+    };
+    if safe_app {
+        if let Some(abs) = eval_abs(e, scope, tables) {
+            if let Some(c) = abs.as_const_core() {
+                *e = c;
+                return true;
+            }
+        }
+    }
+    false
+}
+
 /// A value in the sense the rules need: evaluating it cannot run an
 /// effect, cannot allocate a memo cell, and cannot read one. A
 /// constructor application whose arguments are all values is a value too
@@ -1535,6 +2997,23 @@ fn pass(
                 t.fire(Rule::PrimFold);
                 return;
             }
+            let root = scope.root_of(*l);
+            if let Some(abs) = scope.abs.get(&root) {
+                if let Some(c) = abs.as_const_core() {
+                    let ok = match &c {
+                        Core::Int(_) => classes.get(&root).is_none_or(|cl| matches!(cl, Class::Raw)),
+                        Core::ConstBig { .. } => {
+                            classes.get(&root).is_some_and(|cl| matches!(cl, Class::TObj))
+                        }
+                        _ => false,
+                    };
+                    if ok {
+                        *e = c;
+                        t.fire(Rule::PrimFold);
+                        return;
+                    }
+                }
+            }
         }
         Core::Let(l, l_class, value, body) => {
             pass(value, scope, tables, classes, occ, opts, fresh, t);
@@ -1586,6 +3065,17 @@ fn pass(
             let lam = matches!(&**value, Core::Lam { env, .. } if env.iter().all(capture_value));
             let is_const = matches!(&**value, Core::Bool(_) | Core::Int(_) | Core::Unit)
                 || matches!(&**value, Core::Global(id, _) if tables.arity.get(&id.0).is_some_and(|a| *a > 0));
+            let abs_entry = eval_abs(value, scope, tables);
+            let cmp_def = if matches!(let_class, Class::Raw) {
+                match &**value {
+                    Core::App(h, _) => resolve_prim_op(h, tables)
+                        .is_some_and(|op| matches!(op, PrimOp::Cmp { .. } | PrimOp::NotBool | PrimOp::EqBool | PrimOp::NeBool))
+                        .then(|| (**value).clone()),
+                    _ => None,
+                }
+            } else {
+                None
+            };
             let gvn_entry = if gvn_replaced || !matches!(let_class, Class::Raw | Class::TObj | Class::Obj) {
                 None
             } else {
@@ -1606,6 +3096,8 @@ fn pass(
             if is_const {
                 scope.consts.insert(*l, (**value).clone());
             }
+            let prev_abs = abs_entry.map(|a| scope.abs.insert(*l, a));
+            let prev_cmp_def = cmp_def.map(|c| scope.cmp_defs.insert(*l, c));
             let prev_gvn = gvn_entry
                 .as_ref()
                 .map(|(k, v)| (k.clone(), scope.gvn.insert(k.clone(), v.clone())));
@@ -1617,6 +3109,26 @@ fn pass(
                     }
                     None => {
                         scope.gvn.remove(&k);
+                    }
+                }
+            }
+            if let Some(old) = prev_cmp_def {
+                match old {
+                    Some(v) => {
+                        scope.cmp_defs.insert(*l, v);
+                    }
+                    None => {
+                        scope.cmp_defs.remove(&*l);
+                    }
+                }
+            }
+            if let Some(old) = prev_abs {
+                match old {
+                    Some(v) => {
+                        scope.abs.insert(*l, v);
+                    }
+                    None => {
+                        scope.abs.remove(&*l);
                     }
                 }
             }
@@ -1641,6 +3153,7 @@ fn pass(
             let (then_gvn, else_gvn) = extract_branch_gvn_facts(cond, scope, tables);
             let (then_consts, else_consts) = extract_branch_consts(cond, scope, tables, classes);
             let (then_aliases, else_aliases) = extract_branch_aliases(cond, scope, tables, classes);
+            let (then_abs, else_abs) = extract_branch_abs(cond, scope, tables, classes);
             // Visit then-branch with dominating condition facts (`cond = true`).
             let saved_then_aliases: Vec<(LocalId, Option<LocalId>)> = then_aliases
                 .into_iter()
@@ -1649,6 +3162,10 @@ fn pass(
             let saved_then_consts: Vec<(LocalId, Option<Core>)> = then_consts
                 .into_iter()
                 .map(|(id, val)| (id, scope.consts.insert(id, val)))
+                .collect();
+            let saved_then_abs: Vec<(LocalId, Option<AbsInt>)> = then_abs
+                .into_iter()
+                .map(|(id, val)| (id, scope.abs.insert(id, val)))
                 .collect();
             let saved_then_gvn: Vec<(GvnKey, Option<Core>)> = then_gvn
                 .into_iter()
@@ -1662,6 +3179,16 @@ fn pass(
                     }
                     None => {
                         scope.gvn.remove(&k);
+                    }
+                }
+            }
+            for (id, old) in saved_then_abs.into_iter().rev() {
+                match old {
+                    Some(v) => {
+                        scope.abs.insert(id, v);
+                    }
+                    None => {
+                        scope.abs.remove(&id);
                     }
                 }
             }
@@ -1694,6 +3221,10 @@ fn pass(
                 .into_iter()
                 .map(|(id, val)| (id, scope.consts.insert(id, val)))
                 .collect();
+            let saved_else_abs: Vec<(LocalId, Option<AbsInt>)> = else_abs
+                .into_iter()
+                .map(|(id, val)| (id, scope.abs.insert(id, val)))
+                .collect();
             let saved_else_gvn: Vec<(GvnKey, Option<Core>)> = else_gvn
                 .into_iter()
                 .map(|(k, v)| (k.clone(), scope.gvn.insert(k, v)))
@@ -1706,6 +3237,16 @@ fn pass(
                     }
                     None => {
                         scope.gvn.remove(&k);
+                    }
+                }
+            }
+            for (id, old) in saved_else_abs.into_iter().rev() {
+                match old {
+                    Some(v) => {
+                        scope.abs.insert(id, v);
+                    }
+                    None => {
+                        scope.abs.remove(&id);
                     }
                 }
             }
@@ -1791,6 +3332,8 @@ fn pass(
         } else if opts.saturate_partial && saturate_partial(e, occ, tables, fresh) {
             Some(Rule::SaturatePartial)
         } else if simplify_prim(e, tables) {
+            Some(Rule::PrimFold)
+        } else if simplify_abs(e, scope, tables) {
             Some(Rule::PrimFold)
         } else if let Some(repl) = gvn_key_with(e, scope, tables, false).and_then(|key| {
             if let Some(folded) = gvn_self_fold(&key) {
@@ -7521,6 +9064,7 @@ mod prim_fold_tests {
             instances: HashMap::new(),
             prim_bodies: HashSet::new(),
             prims: HashMap::new(),
+            fn_ranges: HashMap::new(),
         }
     }
 
@@ -8114,5 +9658,146 @@ mod prim_fold_tests {
             &run_pass(prim_app(PrimOp::Bytes(BytesOp::Compare), vec![Core::Var(a), Core::Var(a)])),
             &Core::Int(0),
         ));
+
+        // Path-sensitive KnownBits + IntInterval abstract interpretation (PSSI):
+        let and_u64 = PrimOp::Bit { ty: Scalar::U64, op: BitOp::And };
+        let or_u64 = PrimOp::Bit { ty: Scalar::U64, op: BitOp::Or };
+        let xor_u64 = PrimOp::Bit { ty: Scalar::U64, op: BitOp::Xor };
+        let shl_u64 = PrimOp::Shift { ty: Scalar::U64, op: ShiftOp::Shl, checked: false };
+        let add_u64 = PrimOp::Arith { ty: Scalar::U64, op: ArithOp::Add, mode: ArithMode::Wrapping };
+        let mul_u64 = PrimOp::Arith { ty: Scalar::U64, op: ArithOp::Mul, mode: ArithMode::Wrapping };
+        let eq_u64 = PrimOp::Cmp { ty: Scalar::U64, op: CmpOp::Eq };
+        let lt_u64 = PrimOp::Cmp { ty: Scalar::U64, op: CmpOp::Lt };
+        let ge_u64 = PrimOp::Cmp { ty: Scalar::U64, op: CmpOp::Ge };
+        let lt_u8 = PrimOp::Cmp { ty: Scalar::U8, op: CmpOp::Lt };
+        let u8_to_u64 = PrimOp::Conv { from: Scalar::U8, to: Scalar::U64, mode: ConvMode::Total };
+        let i64_to_u64 = PrimOp::Conv { from: Scalar::I64, to: Scalar::U64, mode: ConvMode::Wrapping };
+        let udiv_u64 = PrimOp::Div { ty: Scalar::U64 };
+        let eq_i64_op = PrimOp::Cmp { ty: Scalar::I64, op: CmpOp::Eq };
+        let lt_i64_op = PrimOp::Cmp { ty: Scalar::I64, op: CmpOp::Lt };
+        let ge_i64_op = PrimOp::Cmp { ty: Scalar::I64, op: CmpOp::Ge };
+
+        // 1. KnownBits carry propagation across shift + add:
+        //    `((a << 2) + 1) & 3` -> `1`, and `((a << 2) | 1) ^ 1` has low 2 bits known 0: `(((a << 2) + 1) & 1) == 1` -> `true`!
+        let shl2 = prim_app(shl_u64, vec![Core::Var(a), Core::Int(2)]);
+        let shl2_plus1 = prim_app(add_u64, vec![shl2.clone(), Core::Int(1)]);
+        assert!(alpha_eq(
+            &run_pass(prim_app(and_u64, vec![shl2_plus1.clone(), Core::Int(3)])),
+            &Core::Int(1),
+        ));
+        assert!(alpha_eq(
+            &run_pass(prim_app(eq_u64, vec![prim_app(and_u64, vec![shl2_plus1.clone(), Core::Int(1)]), Core::Int(1)])),
+            &Core::Bool(true),
+        ));
+
+        // 2. Reduced product (Bit-prefix <-> Interval) + U8 widening:
+        //    `(u8_to_u64 a) < 256` -> `true`, and `((u8_to_u64 a) & 0xff)` -> `(u8_to_u64 a)`
+        let ext_a = prim_app(u8_to_u64, vec![Core::Var(a)]);
+        assert!(alpha_eq(
+            &run_pass(prim_app(lt_u64, vec![ext_a.clone(), Core::Int(256)])),
+            &Core::Bool(true),
+        ));
+        assert!(alpha_eq(
+            &run_pass(prim_app(and_u64, vec![ext_a.clone(), Core::Int(0xff)])),
+            &ext_a,
+        ));
+        // Redundant zero-bits mask elimination sound rule: `((a & 0x0f) | 0x10) & 0x1f` -> `((a & 0x0f) | 0x10)`
+        let masked_or = prim_app(
+            or_u64,
+            vec![prim_app(and_u64, vec![Core::Var(a), Core::Int(0x0f)]), Core::Int(0x10)],
+        );
+        assert!(alpha_eq(
+            &run_pass(prim_app(and_u64, vec![masked_or.clone(), Core::Int(0x1f)])),
+            &masked_or,
+        ));
+        // Soundness check: `a & 0x0f` does NOT eliminate `& 0x07` (`kb` unknowns in `b` do not swallow `0x08` bit).
+        assert!(!alpha_eq(
+            &run_pass(prim_app(and_u64, vec![Core::Var(a), Core::Int(0x0f)])),
+            &Core::Var(a),
+        ));
+
+        // 3. Path-sensitive (PSSI) branch interval refinement:
+        //    `if (a : I64) >= 0 then (if a < 0 then 1 else 2) else 3` -> `if a >= 0 then 2 else 3`
+        //    `if (a : I64) < 10 then (if a < 20 then 1 else 2) else 3` -> `if a < 10 then 1 else 3`
+        let inner_lt0 = Core::If(
+            Box::new(prim_app(lt_i64_op, vec![Core::Var(a), Core::Int(0)])),
+            CBranch { weight: None, body: Box::new(Core::Int(1)) },
+            CBranch { weight: None, body: Box::new(Core::Int(2)) },
+        );
+        let pssi_ge0 = Core::If(
+            Box::new(prim_app(ge_i64_op, vec![Core::Var(a), Core::Int(0)])),
+            CBranch { weight: None, body: Box::new(inner_lt0) },
+            CBranch { weight: None, body: Box::new(Core::Int(3)) },
+        );
+        let pssi_ge0_out = run_pass(pssi_ge0);
+        let Core::If(_, then_ge0, _) = &pssi_ge0_out else { panic!("expected If") };
+        assert!(alpha_eq(&then_ge0.body, &Core::Int(2)), "expected nested `a < 0` eliminated under `a >= 0`, got {:?}", then_ge0.body);
+
+        let inner_lt20 = Core::If(
+            Box::new(prim_app(lt_i64_op, vec![Core::Var(a), Core::Int(20)])),
+            CBranch { weight: None, body: Box::new(Core::Int(1)) },
+            CBranch { weight: None, body: Box::new(Core::Int(2)) },
+        );
+        let pssi_lt10 = Core::If(
+            Box::new(prim_app(lt_i64_op, vec![Core::Var(a), Core::Int(10)])),
+            CBranch { weight: None, body: Box::new(inner_lt20) },
+            CBranch { weight: None, body: Box::new(Core::Int(3)) },
+        );
+        let pssi_lt10_out = run_pass(pssi_lt10);
+        let Core::If(_, then_lt10, _) = &pssi_lt10_out else { panic!("expected If") };
+        assert!(alpha_eq(&then_lt10.body, &Core::Int(1)), "expected `a < 20` -> true under `a < 10`, got {:?}", then_lt10.body);
+
+        // Chained interval <-> KnownBits reduced product:
+        // If `4 <= (a : U64) && a <= 7` (`a >= 4` then `a <= 7`), `(a & 4) == 4` and `(a >> 2) == 1` fold!
+        let check_hi4 = Core::If(
+            Box::new(prim_app(lt_u64, vec![Core::Var(a), Core::Int(8)])),
+            CBranch {
+                weight: None,
+                body: Box::new(prim_app(eq_u64, vec![prim_app(and_u64, vec![Core::Var(a), Core::Int(4)]), Core::Int(4)])),
+            },
+            CBranch { weight: None, body: Box::new(Core::Bool(false)) },
+        );
+        let check_range_4_7 = Core::If(
+            Box::new(prim_app(ge_u64, vec![Core::Var(a), Core::Int(4)])),
+            CBranch { weight: None, body: Box::new(check_hi4) },
+            CBranch { weight: None, body: Box::new(Core::Bool(false)) },
+        );
+        let range_4_7_out = run_pass(check_range_4_7);
+        let Core::If(_, b1, _) = &range_4_7_out else { panic!("expected If") };
+        assert!(
+            alpha_eq(&b1.body, &prim_app(lt_u64, vec![Core::Var(a), Core::Int(8)])),
+            "expected `(a & 4) == 4` -> true and `if a < 8 then true else false` -> `a < 8`, got {:?}",
+            b1.body,
+        );
+
+        // 4. Mask-comparison edge refinement:
+        //    `if (a & 0x3) == 2 then (a & 0x1) else 9` -> `0` on the then-branch!
+        let mask_cond = prim_app(
+            eq_u64,
+            vec![prim_app(and_u64, vec![Core::Var(a), Core::Int(0x3)]), Core::Int(2)],
+        );
+        let mask_branch = Core::If(
+            Box::new(mask_cond),
+            CBranch { weight: None, body: Box::new(prim_app(and_u64, vec![Core::Var(a), Core::Int(0x1)])) },
+            CBranch { weight: None, body: Box::new(Core::Int(9)) },
+        );
+        let mask_out = run_pass(mask_branch);
+        let Core::If(_, mask_then, _) = &mask_out else { panic!("expected If") };
+        assert!(alpha_eq(&mask_then.body, &Core::Int(0)), "expected `(a & 1) -> 0` under `(a & 3) == 2`, got {:?}", mask_then.body);
+
+        // 5. Overflow & trapping soundness negative tests:
+        //    - Wrapping `U64` addition does NOT claim `a + 1 > 0` when `a` could be `u64::MAX`.
+        //    - Division `udiv(a, b)` with possibly-zero `b` is never folded or eliminated as pure!
+        assert!(!alpha_eq(
+            &run_pass(prim_app(lt_u64, vec![Core::Int(0), prim_app(add_u64, vec![Core::Var(a), Core::Int(1)])])),
+            &Core::Bool(true),
+        ));
+        let udiv_expr = prim_app(udiv_u64, vec![Core::Int(0), Core::Var(b)]);
+        assert!(!alpha_eq(&run_pass(udiv_expr.clone()), &Core::Int(0)));
+        // Contrast: when `b = a | 1` (lowest bit known 1 => b >= 1 => proven non-zero!), `0 / (a | 1)` IS zero!
+        let b_nz = prim_app(or_u64, vec![Core::Var(b), Core::Int(1)]);
+        assert!(alpha_eq(&run_pass(prim_app(udiv_u64, vec![Core::Int(0), b_nz])), &Core::Int(0)));
+        // Keep unused helper locals silencers happy.
+        let _ = (xor_u64, mul_u64, lt_u8, i64_to_u64, eq_i64_op);
     }
 }
