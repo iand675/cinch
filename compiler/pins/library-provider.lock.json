@@ -1,9 +1,9 @@
 {
-  "commit": "639e48ed6af29e5b2e6e0867e361c829b6e5214a",
-  "description": "ABI 10 packed library provider with 8 IR optimizations, %1-linear Data.BytesBuilder/StringBuilder, and streaming BytesSink/StringSink.",
-  "revision": "639e48ed6af29e5b2e6e0867e361c829b6e5214a",
+  "commit": "d8fa9ac6d90017a72dad335c866618aed10dcfb0",
+  "description": "ABI 10 packed library provider with Wave 8 fixed-size ctor allocators, monomorphic HashMap, and linear Text.Json.",
+  "revision": "d8fa9ac6d90017a72dad335c866618aed10dcfb0",
   "runtime_abi": 10,
   "schema": 1,
-  "source_hash": "6ba4e98019270109dfb08034df06dc7ca3cb5116094b587ac83bac92d73d325d",
-  "source_sha256": "6ba4e98019270109dfb08034df06dc7ca3cb5116094b587ac83bac92d73d325d"
+  "source_hash": "9a57101b6cc7363d77cbcf54d7aace2c19fde9997aa5f91c8b8a7ad9a9a4b139",
+  "source_sha256": "9a57101b6cc7363d77cbcf54d7aace2c19fde9997aa5f91c8b8a7ad9a9a4b139"
 }

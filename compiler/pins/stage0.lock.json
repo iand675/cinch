@@ -1,11 +1,11 @@
 {
-  "commit": "639e48ed6af29e5b2e6e0867e361c829b6e5214a",
-  "description": "ABI 10 seed with 8 IR optimizations, %1-linear Data.BytesBuilder/StringBuilder, and streaming BytesSink/StringSink.",
+  "commit": "d8fa9ac6d90017a72dad335c866618aed10dcfb0",
+  "description": "ABI 10 seed with Wave 8: fixed-size ctor allocators, monomorphic HashMap, linear Text.Json, and 10 compiler IR/codegen wins.",
   "patch": "compiler/seed/stage0.patch",
   "patch_sha256": "e6d92d662b708b720d4b30109f1bda620ec140f45f00928bd67aaa1e6054daf8",
-  "revision": "639e48ed6af29e5b2e6e0867e361c829b6e5214a",
+  "revision": "d8fa9ac6d90017a72dad335c866618aed10dcfb0",
   "runtime_abi": 10,
   "schema": 1,
-  "source_hash": "f9c7e7854b201c2213dc517e4559706e8ee953ddac9a5efa4e8c874ec002a70b",
-  "source_sha256": "f9c7e7854b201c2213dc517e4559706e8ee953ddac9a5efa4e8c874ec002a70b"
+  "source_hash": "057c92a81793f0c577a36cd2989fbf3e276016904acf85f2aa102126dfab60cb",
+  "source_sha256": "057c92a81793f0c577a36cd2989fbf3e276016904acf85f2aa102126dfab60cb"
 }
