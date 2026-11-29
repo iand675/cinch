@@ -172,15 +172,15 @@ fn show_bignum_and_padded_digits_contracts() {
 
   main :: Int
   main =
-    let big1 = 9223372036854775808 in
-    let big2 = 18446744073709551615 in
-    let big3 = 18446744073709551616 in
-    let p18 = 1000000000000000000 in
+    let big1 = (9223372036854775808 :: Nat) in
+    let big2 = (18446744073709551615 :: Nat) in
+    let big3 = (18446744073709551616 :: Nat) in
+    let p18 = (1000000000000000000 :: Nat) in
     let p36 = p18 * p18 in
     let big4 = p36 + 123456789012345678 in
     let big5 = saturating-sub p36 1 in
-    let neg-big1 = 0 - 9223372036854775809 in
-    let neg-big2 = 0 - (nat-to-int big4) in
+    let neg-big1 = int-neg (nat-to-int (9223372036854775809 :: Nat)) in
+    let neg-big2 = int-neg (nat-to-int big4) in
     if nat-to-string 0 /= "0" then 1
     else if nat-to-string 9223372036854775807 /= "9223372036854775807" then 2
     else if nat-to-string big1 /= "9223372036854775808" then 3

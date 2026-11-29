@@ -389,39 +389,91 @@ module Data.BytesBuilder where
                    (bit-or-u32 (wrapping-shl-u32 d2 16) (wrapping-shl-u32 d3 24)) in
     wrapping-add-u32 packed 808464432
 
-  -- | Write the 1..4 ASCII decimal digits of `r < 10000` ending at exclusive `end-pos`.
+  -- | Write the 1..4 ASCII decimal digits of `r < 10000` ending at exclusive `end-pos`
+  -- using direct inline `bytes-set-u8-at` / `bytes-store-le32-at` writes (no per-byte RC dups).
   write-u32-tail-end :: Bytes -> I64 -> U32 -> Unit
   write-u32-tail-end buf end-pos r =
     if lt-u32 r 10 then
-      set-byte-safe buf (wrapping-sub-i64 end-pos 1) (wrapping-add-u8 (wrapping-u32-to-u8 r) 48)
+      let p0 = wrapping-sub-i64 end-pos 1 in
+      if 0 <= p0 && p0 < bytes-len-i64 buf then
+        bytes-set-u8-at buf p0 (wrapping-add-u8 (wrapping-u32-to-u8 r) 48)
+      else ()
     else if lt-u32 r 100 then
       let d0 = wrapping-shr-u32 (wrapping-mul-u32 r 205) 11 in
       let d1 = wrapping-sub-u32 r (wrapping-mul-u32 d0 10) in
-      let _ = set-byte-safe buf (wrapping-sub-i64 end-pos 2) (wrapping-add-u8 (wrapping-u32-to-u8 d0) 48) in
-      set-byte-safe buf (wrapping-sub-i64 end-pos 1) (wrapping-add-u8 (wrapping-u32-to-u8 d1) 48)
+      let len = bytes-len-i64 buf in
+      let p0 = wrapping-sub-i64 end-pos 2 in
+      let p1 = wrapping-sub-i64 end-pos 1 in
+      let _ = if 0 <= p0 && p0 < len then bytes-set-u8-at buf p0 (wrapping-add-u8 (wrapping-u32-to-u8 d0) 48) else () in
+      if 0 <= p1 && p1 < len then bytes-set-u8-at buf p1 (wrapping-add-u8 (wrapping-u32-to-u8 d1) 48) else ()
     else if lt-u32 r 1000 then
       let d0 = wrapping-shr-u32 (wrapping-mul-u32 r 5243) 19 in
       let rem = wrapping-sub-u32 r (wrapping-mul-u32 d0 100) in
       let d1 = wrapping-shr-u32 (wrapping-mul-u32 rem 205) 11 in
       let d2 = wrapping-sub-u32 rem (wrapping-mul-u32 d1 10) in
-      let _ = set-byte-safe buf (wrapping-sub-i64 end-pos 3) (wrapping-add-u8 (wrapping-u32-to-u8 d0) 48) in
-      let _ = set-byte-safe buf (wrapping-sub-i64 end-pos 2) (wrapping-add-u8 (wrapping-u32-to-u8 d1) 48) in
-      set-byte-safe buf (wrapping-sub-i64 end-pos 1) (wrapping-add-u8 (wrapping-u32-to-u8 d2) 48)
+      let len = bytes-len-i64 buf in
+      let p0 = wrapping-sub-i64 end-pos 3 in
+      let p1 = wrapping-sub-i64 end-pos 2 in
+      let p2 = wrapping-sub-i64 end-pos 1 in
+      let _ = if 0 <= p0 && p0 < len then bytes-set-u8-at buf p0 (wrapping-add-u8 (wrapping-u32-to-u8 d0) 48) else () in
+      let _ = if 0 <= p1 && p1 < len then bytes-set-u8-at buf p1 (wrapping-add-u8 (wrapping-u32-to-u8 d1) 48) else () in
+      if 0 <= p2 && p2 < len then bytes-set-u8-at buf p2 (wrapping-add-u8 (wrapping-u32-to-u8 d2) 48) else ()
     else
       store-le32-safe buf (wrapping-sub-i64 end-pos 4) (pack-four-digits-le32 r)
 
-  -- | Write the exact ASCII decimal digits of `v` into `[end-pos - u64-dec-len v, end-pos)`,
-  -- emitting 4 digits per step via `bytes-store-le32-at`.
-  write-u64-dec-end :: Bytes -> I64 -> U64 -> Unit
-  write-u64-dec-end buf end-pos v =
+  -- | Inner 4-digit SWAR loop with pre-hoisted `lim4 = bytes-len buf - 4`.
+  write-u64-dec-loop :: using (lim4 + 4 <= bytes-len buf) => (buf :: Bytes) -> (lim4 :: Nat) -> I64 -> U64 -> Unit
+  write-u64-dec-loop buf lim4 end-pos v =
     if ge-u64 v 10000 then
       let q = raw-div-u64 v 10000 in
       let r = wrapping-u64-to-u32 (wrapping-sub-u64 v (wrapping-mul-u64 q 10000)) in
       let next-end = wrapping-sub-i64 end-pos 4 in
-      let _ = store-le32-safe buf next-end (pack-four-digits-le32 r) in
-      write-u64-dec-end buf next-end q
+      let _ =
+            if 0 <= next-end && nat-from-i64 next-end <= lim4 then
+              bytes-store-le32-at buf next-end (pack-four-digits-le32 r)
+            else () in
+      write-u64-dec-loop buf lim4 next-end q
     else
       write-u32-tail-end buf end-pos (wrapping-u64-to-u32 v)
+
+  -- | Write the exact ASCII decimal digits of `v` into `[end-pos - u64-dec-len v, end-pos)`,
+  -- emitting 4 digits per step via `bytes-store-le32-at` with hoisted buffer bound.
+  write-u64-dec-end :: Bytes -> I64 -> U64 -> Unit
+  write-u64-dec-end buf end-pos v =
+    if ge-u64 v 10000 then
+      let n = bytes-len buf in
+      if 4 <= n then write-u64-dec-loop buf (n - 4) end-pos v
+      else ()
+    else
+      write-u32-tail-end buf end-pos (wrapping-u64-to-u32 v)
+
+  -- | Inner padded 4-digit loop with pre-hoisted `lim4 = bytes-len buf - 4`.
+  write-u64-dec-padded-loop :: using (lim4 + 4 <= bytes-len buf) => (buf :: Bytes) -> (lim4 :: Nat) -> I64 -> I64 -> U64 -> Unit
+  write-u64-dec-padded-loop buf lim4 end-pos count v =
+    if ge-i64 count 4 then
+      let q = raw-div-u64 v 10000 in
+      let r = wrapping-u64-to-u32 (wrapping-sub-u64 v (wrapping-mul-u64 q 10000)) in
+      let next-end = wrapping-sub-i64 end-pos 4 in
+      let _ =
+            if 0 <= next-end && nat-from-i64 next-end <= lim4 then
+              bytes-store-le32-at buf next-end (pack-four-digits-le32 r)
+            else () in
+      write-u64-dec-padded-loop buf lim4 next-end (wrapping-sub-i64 count 4) q
+    else
+      write-u64-dec-padded-tail buf end-pos count v
+
+  -- | Write the remaining 0..3 padded digits one byte at a time.
+  write-u64-dec-padded-tail :: Bytes -> I64 -> I64 -> U64 -> Unit
+  write-u64-dec-padded-tail buf end-pos count v =
+    if le-i64 count 0 then ()
+    else
+      let q = raw-div-u64 v 10 in
+      let r = wrapping-sub-u64 v (wrapping-mul-u64 q 10) in
+      let next-end = wrapping-sub-i64 end-pos 1 in
+      let _ = if 0 <= next-end && next-end < bytes-len-i64 buf then
+                bytes-set-u8-at buf next-end (wrapping-add-u8 (wrapping-u64-to-u8 r) 48)
+              else () in
+      write-u64-dec-padded-tail buf next-end (wrapping-sub-i64 count 1) q
 
   -- | Write exactly `count` low decimal digits of `v` (zero-padded on the left)
   -- into `[end-pos - count, end-pos)`, 4 digits at a time where possible.
@@ -429,17 +481,11 @@ module Data.BytesBuilder where
   write-u64-dec-padded buf end-pos count v =
     if le-i64 count 0 then ()
     else if ge-i64 count 4 then
-      let q = raw-div-u64 v 10000 in
-      let r = wrapping-u64-to-u32 (wrapping-sub-u64 v (wrapping-mul-u64 q 10000)) in
-      let next-end = wrapping-sub-i64 end-pos 4 in
-      let _ = store-le32-safe buf next-end (pack-four-digits-le32 r) in
-      write-u64-dec-padded buf next-end (wrapping-sub-i64 count 4) q
+      let n = bytes-len buf in
+      if 4 <= n then write-u64-dec-padded-loop buf (n - 4) end-pos count v
+      else ()
     else
-      let q = raw-div-u64 v 10 in
-      let r = wrapping-sub-u64 v (wrapping-mul-u64 q 10) in
-      let next-end = wrapping-sub-i64 end-pos 1 in
-      let _ = set-byte-safe buf next-end (wrapping-add-u8 (wrapping-u64-to-u8 r) 48) in
-      write-u64-dec-padded buf next-end (wrapping-sub-i64 count 1) q
+      write-u64-dec-padded-tail buf end-pos count v
 
   -- | Format an unsigned 64-bit integer into one exact-length ASCII decimal `Bytes`.
   format-u64-dec-bytes :: U64 -> Bytes

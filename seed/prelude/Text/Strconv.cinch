@@ -25,7 +25,6 @@ module Text.Strconv where
   import Data.String
   import Data.Unicode.Kernel
   import Data.Wide (u64-to-u128, wrapping-u128-to-u64, wrapping-mul-u128, wrapping-add-u128, wrapping-shl-u128, wrapping-shr-u128, bit-or-u128, leading-zeros-u128)
-  import Prim.Machine (raw-div-u64)
   import Relation.Eq
   import Text.Builder
   import Text.Show
@@ -522,7 +521,7 @@ module Text.Strconv where
     else
       let buf = bytes-new 66 in
       let b64 = wrapping-i64-to-u64 base in
-      let pos = if b64 /= 0 then format-uint-fill buf 66 u b64 else 66 in
+      let pos = (case decide (b64 /= 0) of Yes _ -> format-uint-fill buf 66 u b64; No _ -> 66) in
       if neg && gt-i64 pos 0 && lt-i64 (wrapping-sub-i64 pos 1) (bytes-len-i64 buf) then
         let start = wrapping-sub-i64 pos 1 in
         let _ = if 0 <= start && start < bytes-len-i64 buf then bytes-set-u8-at buf start 45 else () in
@@ -531,12 +530,12 @@ module Text.Strconv where
       else bytes-new 0
 
   -- | Fill base-b digits backward into a scratch buffer using unboxed `I64`/`U64` arithmetic, returning the starting index.
-  format-uint-fill :: Bytes -> I64 -> U64 -> refined (r /= 0) U64 -> I64
+  format-uint-fill :: using (b64 /= 0) => Bytes -> I64 -> U64 -> (b64 :: U64) -> I64
   format-uint-fill buf pos u b64 =
     if le-i64 pos 0 then 0
     else
       let next-pos = wrapping-sub-i64 pos 1 in
-      let q = raw-div-u64 u b64 in
+      let q = div-u64 u b64 in
       let r = wrapping-sub-u64 u (wrapping-mul-u64 q b64) in
       let ch = digit-char-lower-u8 (wrapping-u64-to-u8 r) in
       let _ = if 0 <= next-pos && next-pos < bytes-len-i64 buf then bytes-set-u8-at buf next-pos ch else () in
@@ -760,9 +759,9 @@ module Text.Strconv where
                 if mi >= nat-to-int (bytes-len dd) then dec
                 else
                   let li = ui - udp + ldp in
-                  let l = if li >= 0 && nat-from-int li < bytes-len ld then bytes-get ld (nat-from-int li) else 48 in
-                  let m = if mi >= 0 && nat-from-int mi < bytes-len dd then bytes-get dd (nat-from-int mi) else 48 in
-                  let u = if ui >= 0 && nat-from-int ui < bytes-len ud then bytes-get ud (nat-from-int ui) else 48 in
+                  let l = if li >= 0 then (let nli = nat-from-int li in if nli < bytes-len ld then bytes-get ld nli else 48) else 48 in
+                  let m = if mi >= 0 then (let nmi = nat-from-int mi in if nmi < bytes-len dd then bytes-get dd nmi else 48) else 48 in
+                  let u = if ui >= 0 then (let nui = nat-from-int ui in if nui < bytes-len ud then bytes-get ud nui else 48) else 48 in
                   let ok-down = l /= m || (inclusive && li + 1 == nat-to-int (bytes-len ld)) in
                   let next-delta = (if upper-delta == 0 && m + 1 < u then (2 :: Nat) else if upper-delta == 0 && m /= u then 1 else if upper-delta == 1 && (m /= 57 || u /= 48) then 2 else upper-delta) in
                   let ok-up = next-delta > 0 && (inclusive || next-delta > 1 || ui + 1 < nat-to-int (bytes-len ud)) in
@@ -1004,12 +1003,11 @@ module Text.Strconv where
     ExactDec digs dp ->
       let nd = bytes-len digs in
       let b0 = if neg then builder-add-byte 45 builder-new else builder-new in
-      let first = if nd > 0 then bytes-get digs 0 else 48 in
-      let b1 = builder-add-byte first b0 in
+      let b1 = if nd > 0 then builder-add-byte (bytes-get digs 0) b0 else builder-add-byte 48 b0 in
       let b2 = fmt-e-frac digs nd prec b1 in
-      let b3 = builder-add-byte (if efmt == 69 then 69 else 101) b2 in
+      let b3 = if efmt == 69 then builder-add-byte 69 b2 else builder-add-byte 101 b2 in
       let exp = if nd == 0 then 0 else dp - 1 in
-      let b4 = builder-add-byte (if exp < 0 then 45 else 43) b3 in
+      let b4 = if exp < 0 then builder-add-byte 45 b3 else builder-add-byte 43 b3 in
       let aexp = if exp < 0 then (nat-from-int (0 - exp) :: Nat) else nat-from-int exp in
       builder-run (append-exp-digits aexp b4)
 
@@ -2248,11 +2246,13 @@ module Text.Strconv where
           else
             let c1 = bytes-get buf after in
             let c2 = bytes-get buf (after + 1) in
-            if c1 < 48 || c1 > 55 || c2 < 48 || c2 > 55 then Err StrconvSyntax
-            else
-              let v = (c - 48) * 64 + (c1 - 48) * 8 + (c2 - 48) in
-              if v > 255 then Err StrconvSyntax
-              else Ok (v, False, after + 2)
+            if 48 <= c1 && c1 <= 55 then
+              if 48 <= c2 && c2 <= 55 then
+                let v = (c - 48) * 64 + (c1 - 48) * 8 + (c2 - 48) in
+                if v > 255 then Err StrconvSyntax
+                else Ok (v, False, after + 2)
+              else Err StrconvSyntax
+            else Err StrconvSyntax
         else Err StrconvSyntax
 
   -- | Decode the first character or byte escape in a quoted literal body.
