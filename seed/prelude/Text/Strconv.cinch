@@ -13,6 +13,7 @@
 module Text.Strconv where
   import Data.Bool
   import Data.Bytes
+  import Data.BytesBuilder (u64-dec-len, write-u64-dec-end, format-u64-dec-bytes, format-u64-hex-bytes)
   import Data.Char
   import Data.Float
   import Data.Int
@@ -24,6 +25,7 @@ module Text.Strconv where
   import Data.String
   import Data.Unicode.Kernel
   import Data.Wide (u64-to-u128, wrapping-u128-to-u64, wrapping-mul-u128, wrapping-add-u128, wrapping-shl-u128, wrapping-shr-u128, bit-or-u128, leading-zeros-u128)
+  import Prim.Machine (raw-div-u64)
   import Relation.Eq
   import Text.Builder
   import Text.Show
@@ -257,16 +259,85 @@ module Text.Strconv where
 
   -- ---------------------------------------------------------------------
   -- Integer parsing and formatting.
+  --
+  -- Base-10 integer parsing reads UTF-8 string bytes zero-copy and parses
+  -- 8-digit runs in parallel via SWAR (`is-eight-ascii-digits` +
+  -- `parse-eight-digits-swar`; Johnny Lee / Wojciech Muła / Daniel Lemire,
+  -- "SWAR explained: parsing eight digits", lemire.me, 2022).
+  -- Base-10 formatting delegates to O(1) `clz` digit counting and 4-digit
+  -- SWAR packing in `Data.BytesBuilder` / `Data.String`.
   -- ---------------------------------------------------------------------
 
-  -- | Decode an ASCII alphanumeric digit byte to 0..35.
-  base-digit-val :: Nat -> Option (InRange 0 35 Nat)
-  base-digit-val c =
-    if c >= 48 && c <= 57 then Some (c - 48)
+  -- | Lowercase an ASCII letter byte (`U8`); non-letters are returned unchanged.
+  ascii-lower-u8 :: U8 -> U8
+  ascii-lower-u8 c =
+    if ge-u8 c 65 && le-u8 c 90 then wrapping-add-u8 c 32 else c
+
+  -- | Decode an ASCII alphanumeric digit byte (`U8`) to 0..35, or 255 if invalid.
+  base-digit-u8 :: U8 -> U8
+  base-digit-u8 c =
+    let d = wrapping-sub-u8 c 48 in
+    if lt-u8 d 10 then d
     else
-      let lc = ascii-lower-byte c in
-      if lc >= 97 && lc <= 122 then Some (lc - 87)
-      else None
+      let a = wrapping-sub-u8 (bit-or-u8 c 32) 97 in
+      if lt-u8 a 26 then wrapping-add-u8 a 10
+      else 255
+
+  -- | Convert a digit index 0..35 (`U8`) to its lowercase ASCII character byte.
+  digit-char-lower-u8 :: U8 -> U8
+  digit-char-lower-u8 d =
+    if lt-u8 d 10 then wrapping-add-u8 d 48
+    else if lt-u8 d 36 then wrapping-add-u8 d 87
+    else 48
+
+  -- | Test in branch-free SWAR whether all eight little-endian bytes of `word`
+  -- are ASCII decimal digits `'0'..'9'` (Daniel Lemire, `fast_float` / `simdjson`).
+  is-eight-ascii-digits :: U64 -> Bool
+  is-eight-ascii-digits word =
+    let hi-add = wrapping-add-u64 word 5063812098665367110 in
+    let lo-sub = wrapping-sub-u64 word 3472328296227680304 in
+    eq-u64 (bit-and-u64 (bit-or-u64 hi-add lo-sub) 9259542123273814144) 0
+
+  -- | Parse eight validated little-endian ASCII decimal digits packed in `word`
+  -- into their 0..99999999 unsigned value in three multiplications (SWAR).
+  parse-eight-digits-swar :: U64 -> U64
+  parse-eight-digits-swar word =
+    let v0 = wrapping-sub-u64 word 3472328296227680304 in
+    let v1 = bit-and-u64 (wrapping-shr-u64 (wrapping-mul-u64 v0 2561) 8) 71777214294589695 in
+    let v2 = bit-and-u64 (wrapping-shr-u64 (wrapping-mul-u64 v1 6553601) 16) 281470681808895 in
+    wrapping-shr-u64 (wrapping-mul-u64 v2 42949672960001) 32
+
+  -- | Validate underscore placement directly over a `String` slice `[start, end)`.
+  underscore-ok-str :: String -> I64 -> I64 -> Bool
+  underscore-ok-str s start end =
+    let s1 =
+          if lt-i64 start end then
+            let b0 = string-get-u8-at s start in
+            if eq-u8 b0 45 || eq-u8 b0 43 then wrapping-add-i64 start 1 else start
+          else start in
+    if lt-i64 (wrapping-add-i64 s1 1) end && eq-u8 (string-get-u8-at s s1) 48 then
+      let c1 = ascii-lower-u8 (string-get-u8-at s (wrapping-add-i64 s1 1)) in
+      if eq-u8 c1 98 || eq-u8 c1 111 || eq-u8 c1 120 then
+        underscore-ok-str-loop s (wrapping-add-i64 s1 2) end 48 (eq-u8 c1 120)
+      else
+        underscore-ok-str-loop s s1 end 94 False
+    else
+      underscore-ok-str-loop s s1 end 94 False
+
+  -- | Tail-recursive state machine validating numeric underscores directly on a `String`.
+  underscore-ok-str-loop :: String -> I64 -> I64 -> U8 -> Bool -> Bool
+  underscore-ok-str-loop s i end saw hex =
+    if ge-i64 i end then ne-u8 saw 95
+    else
+      let c = string-get-u8-at s i in
+      let lc = ascii-lower-u8 c in
+      if lt-u8 (wrapping-sub-u8 c 48) 10 || (hex && lt-u8 (wrapping-sub-u8 lc 97) 6) then
+        underscore-ok-str-loop s (wrapping-add-i64 i 1) end 48 hex
+      else if eq-u8 c 95 then
+        if ne-u8 saw 48 then False
+        else underscore-ok-str-loop s (wrapping-add-i64 i 1) end 95 hex
+      else if eq-u8 saw 95 then False
+      else underscore-ok-str-loop s (wrapping-add-i64 i 1) end 33 hex
 
   -- | Compute max-bound-u64 / base + 1 for base >= 2.
   uint-cutoff :: U64 -> U64
@@ -280,66 +351,103 @@ module Text.Strconv where
     if eq-i64 bits 64 then max-bound-u64
     else wrapping-sub-u64 (wrapping-shl-u64 1 (wrapping-i64-to-u32 bits)) 1
 
-  -- | Parse an unsigned integer in a byte slice [start, end), returning the clamped value on range errors.
-  parse-uint-bytes :: Bytes -> Nat -> Nat -> I64 -> I64 -> (U64, Option StrconvError)
-  parse-uint-bytes buf start end base bit-size =
-    if start >= end || end > bytes-len buf then (0, Some StrconvSyntax)
+  -- | Determine the effective base and first digit offset directly on a `String` slice `[start, end)`.
+  resolve-uint-base-str :: String -> I64 -> I64 -> I64 -> (I64, I64)
+  resolve-uint-base-str s start end base =
+    if ne-i64 base 0 then (base, start)
+    else if lt-i64 start end && eq-u8 (string-get-u8-at s start) 48 then
+      if lt-i64 (wrapping-add-i64 start 2) end then
+        let c1 = ascii-lower-u8 (string-get-u8-at s (wrapping-add-i64 start 1)) in
+        if eq-u8 c1 98 then (2, wrapping-add-i64 start 2)
+        else if eq-u8 c1 111 then (8, wrapping-add-i64 start 2)
+        else if eq-u8 c1 120 then (16, wrapping-add-i64 start 2)
+        else (8, wrapping-add-i64 start 1)
+      else (8, wrapping-add-i64 start 1)
+    else (10, start)
+
+  -- | Fast base-10 unsigned parser using SWAR 8-digit chunks with exact overflow/syntax fallback.
+  parse-uint-dec-fast :: String -> I64 -> I64 -> I64 -> Bool -> U64 -> U64 -> Bool -> (U64, Option StrconvError)
+  parse-uint-dec-fast s orig-start i end base0 max-val acc saw-us =
+    if ge-i64 (wrapping-sub-i64 end i) 8 && le-u64 acc 184467440736 then
+      let word = string-load-le64-at s i in
+      if is-eight-ascii-digits word then
+        let chunk = parse-eight-digits-swar word in
+        let next = wrapping-add-u64 (wrapping-mul-u64 acc 100000000) chunk in
+        if le-u64 next max-val then
+          parse-uint-dec-fast s orig-start (wrapping-add-i64 i 8) end base0 max-val next saw-us
+        else
+          parse-uint-dec-scalar s orig-start i end base0 max-val acc saw-us
+      else
+        parse-uint-dec-scalar s orig-start i end base0 max-val acc saw-us
+    else
+      parse-uint-dec-scalar s orig-start i end base0 max-val acc saw-us
+
+  -- | Scalar base-10 unsigned tail/fallback loop using unboxed `U8`/`I64`/`U64` arithmetic.
+  parse-uint-dec-scalar :: String -> I64 -> I64 -> I64 -> Bool -> U64 -> U64 -> Bool -> (U64, Option StrconvError)
+  parse-uint-dec-scalar s orig-start i end base0 max-val acc saw-us =
+    if ge-i64 i end then
+      if saw-us && not (underscore-ok-str s orig-start end) then (0, Some StrconvSyntax)
+      else (acc, None)
+    else
+      let c = string-get-u8-at s i in
+      let d = wrapping-sub-u8 c 48 in
+      if lt-u8 d 10 then
+        if ge-u64 acc 1844674407370955162 then (max-val, Some StrconvRange)
+        else
+          let prod = wrapping-mul-u64 acc 10 in
+          let next = wrapping-add-u64 prod (u8-to-u64 d) in
+          if lt-u64 next prod || gt-u64 next max-val then (max-val, Some StrconvRange)
+          else parse-uint-dec-scalar s orig-start (wrapping-add-i64 i 1) end base0 max-val next saw-us
+      else if eq-u8 c 95 && base0 then
+        parse-uint-dec-scalar s orig-start (wrapping-add-i64 i 1) end base0 max-val acc True
+      else (0, Some StrconvSyntax)
+
+  -- | General base (2..36) unsigned digit accumulation loop directly over a `String` slice.
+  parse-uint-base-loop :: String -> I64 -> I64 -> I64 -> Bool -> U8 -> U64 -> U64 -> U64 -> U64 -> Bool -> (U64, Option StrconvError)
+  parse-uint-base-loop s orig-start i end base0 eff-base-u8 b64 cutoff max-val acc saw-us =
+    if ge-i64 i end then
+      if saw-us && not (underscore-ok-str s orig-start end) then (0, Some StrconvSyntax)
+      else (acc, None)
+    else
+      let c = string-get-u8-at s i in
+      if eq-u8 c 95 && base0 then
+        parse-uint-base-loop s orig-start (wrapping-add-i64 i 1) end base0 eff-base-u8 b64 cutoff max-val acc True
+      else
+        let d = base-digit-u8 c in
+        if ge-u8 d eff-base-u8 then (0, Some StrconvSyntax)
+        else if ge-u64 acc cutoff then (max-val, Some StrconvRange)
+        else
+          let prod = wrapping-mul-u64 acc b64 in
+          let next = wrapping-add-u64 prod (u8-to-u64 d) in
+          if lt-u64 next prod || gt-u64 next max-val then (max-val, Some StrconvRange)
+          else parse-uint-base-loop s orig-start (wrapping-add-i64 i 1) end base0 eff-base-u8 b64 cutoff max-val next saw-us
+
+  -- | Parse an unsigned integer directly from a `String` slice `[start, end)` without copying.
+  parse-uint-str :: String -> I64 -> I64 -> I64 -> I64 -> (U64, Option StrconvError)
+  parse-uint-str s start end base bit-size =
+    if ge-i64 start end then (0, Some StrconvSyntax)
     else
       let base0 = eq-i64 base 0 in
       if not base0 && (lt-i64 base 2 || gt-i64 base 36) then (0, Some StrconvBadBase)
       else
-        let resolved = resolve-uint-base buf start end base in
-        case resolved of
+        case resolve-uint-base-str s start end base of
           (eff-base, digit-start) ->
             if lt-i64 bit-size 0 || gt-i64 bit-size 64 then (0, Some StrconvBadBitSize)
             else
               let eff-bits = if eq-i64 bit-size 0 then (64 :: I64) else bit-size in
-              let b64 = wrapping-i64-to-u64 eff-base in
-              let cutoff = uint-cutoff b64 in
               let max-val = uint-max-val eff-bits in
-              parse-uint-loop buf start digit-start end base0 eff-base b64 cutoff max-val 0 False
-
-  -- | Determine the effective base and first digit index when base == 0 or explicit.
-  resolve-uint-base :: Bytes -> Nat -> Nat -> I64 -> (I64, Nat)
-  resolve-uint-base buf start end base =
-    if ne-i64 base 0 then (base, start)
-    else if start < end && start < bytes-len buf && bytes-get buf start == 48 then
-      if start + 2 < end && start + 1 < bytes-len buf then
-        let c1 = ascii-lower-byte (bytes-get buf (start + 1)) in
-        if c1 == 98 then (2, start + 2)
-        else if c1 == 111 then (8, start + 2)
-        else if c1 == 120 then (16, start + 2)
-        else (8, start + 1)
-      else (8, start + 1)
-    else (10, start)
-
-  -- | Tail-recursive unsigned digit accumulation loop with overflow detection.
-  parse-uint-loop :: Bytes -> Nat -> Nat -> Nat -> Bool -> I64 -> U64 -> U64 -> U64 -> U64 -> Bool -> (U64, Option StrconvError)
-  parse-uint-loop buf orig-start i end base0 eff-base b64 cutoff max-val acc saw-us =
-    if i >= end || i >= bytes-len buf then
-      if saw-us && not (underscore-ok-range buf orig-start end) then (0, Some StrconvSyntax)
-      else (acc, None)
-    else
-      let c = bytes-get buf i in
-      if c == 95 && base0 then
-        parse-uint-loop buf orig-start (i + 1) end base0 eff-base b64 cutoff max-val acc True
-      else case base-digit-val c of
-        None -> (0, Some StrconvSyntax)
-        Some d ->
-          let di = nat-to-i64 d in
-          if ge-i64 di eff-base then (0, Some StrconvSyntax)
-          else if ge-u64 acc cutoff then (max-val, Some StrconvRange)
-          else
-            let prod = wrapping-mul-u64 acc b64 in
-            let next = wrapping-add-u64 prod (wrapping-i64-to-u64 di) in
-            if lt-u64 next prod || gt-u64 next max-val then (max-val, Some StrconvRange)
-            else parse-uint-loop buf orig-start (i + 1) end base0 eff-base b64 cutoff max-val next saw-us
+              if eq-i64 eff-base 10 then
+                parse-uint-dec-fast s start digit-start end base0 max-val 0 False
+              else
+                let b64 = wrapping-i64-to-u64 eff-base in
+                let cutoff = uint-cutoff b64 in
+                let eff-base-u8 = wrapping-i64-to-u8 eff-base in
+                parse-uint-base-loop s start digit-start end base0 eff-base-u8 b64 cutoff max-val 0 False
 
   -- | Parse an unsigned integer, returning both the value (clamped to the bit-size maximum on overflow) and any error.
   parse-uint-with-clamp :: String -> I64 -> I64 -> (U64, Option StrconvError)
   parse-uint-with-clamp s base bit-size =
-    let buf = string-to-bytes s in
-    parse-uint-bytes buf 0 (bytes-len buf) base bit-size
+    parse-uint-str s 0 (string-byte-length-i64 s) base bit-size
 
   -- | Parse an unsigned integer in the given base (0, or 2..36) and bit size (0..64).
   parse-uint :: String -> I64 -> I64 -> Result StrconvError U64
@@ -350,14 +458,13 @@ module Text.Strconv where
   -- | Parse a signed integer, returning both the value (clamped to the bit-size minimum or maximum on overflow) and any error.
   parse-int-with-clamp :: String -> I64 -> I64 -> (I64, Option StrconvError)
   parse-int-with-clamp s base bit-size =
-    let buf = string-to-bytes s in
-    let len = bytes-len buf in
-    if len == 0 then (0, Some StrconvSyntax)
+    let len = string-byte-length-i64 s in
+    if eq-i64 len 0 then (0, Some StrconvSyntax)
     else
-      let b0 = bytes-get buf 0 in
-      let neg = b0 == 45 in
-      let start = if b0 == 45 || b0 == 43 then (1 :: Nat) else 0 in
-      case parse-uint-bytes buf start len base bit-size of
+      let b0 = string-get-u8-at s 0 in
+      let neg = eq-u8 b0 45 in
+      let start = if eq-u8 b0 45 || eq-u8 b0 43 then (1 :: I64) else 0 in
+      case parse-uint-str s start len base bit-size of
         (un, err) ->
           case err of
             Some e ->
@@ -393,40 +500,78 @@ module Text.Strconv where
   atoi :: String -> Result StrconvError I64
   atoi s = parse-int s 10 0
 
+  -- | Format an unsigned 64-bit integer in base 10 with optional leading minus into one exact-length buffer.
+  format-dec-bytes-signed :: U64 -> Bool -> Bytes
+  format-dec-bytes-signed u neg =
+    if not neg then format-u64-dec-bytes u
+    else
+      let digits = u64-dec-len u in
+      let total = wrapping-add-i64 digits 1 in
+      if 0 <= total then
+        let buf = bytes-new (nat-from-i64 total) in
+        let _ = if 0 < bytes-len-i64 buf then bytes-set-u8-at buf 0 45 else () in
+        let _ = write-u64-dec-end buf total u in
+        buf
+      else bytes-new 0
+
   -- | Format an unsigned 64-bit integer in base 2..36 into a fresh byte buffer with optional leading minus.
   format-uint-bytes :: U64 -> I64 -> Bool -> Bytes
   format-uint-bytes u base neg =
-    let buf = bytes-new 66 in
-    let b64 = wrapping-i64-to-u64 base in
-    let pos = format-uint-fill buf 66 u b64 in
-    if neg && pos > 0 && pos - 1 < bytes-len buf then
-      let u0 = bytes-set buf (pos - 1) 45 in
-      bytes-slice buf (pos - 1) 66
-    else bytes-slice buf pos 66
-
-  -- | Fill base-b digits backward into a scratch buffer, returning the starting index.
-  format-uint-fill :: Bytes -> Nat -> U64 -> U64 -> Nat
-  format-uint-fill buf pos u b64 =
-    if pos == 0 then 0
+    if eq-i64 base 10 then format-dec-bytes-signed u neg
+    else if eq-i64 base 16 && not neg then format-u64-hex-bytes u
     else
-      let next-pos = pos - 1 in
-      let q = case checked-div-u64 u b64 of Some v -> v; None -> 0 in
+      let buf = bytes-new 66 in
+      let b64 = wrapping-i64-to-u64 base in
+      let pos = if b64 /= 0 then format-uint-fill buf 66 u b64 else 66 in
+      if neg && gt-i64 pos 0 && lt-i64 (wrapping-sub-i64 pos 1) (bytes-len-i64 buf) then
+        let start = wrapping-sub-i64 pos 1 in
+        let _ = if 0 <= start && start < bytes-len-i64 buf then bytes-set-u8-at buf start 45 else () in
+        if 0 <= start then bytes-slice buf (nat-from-i64 start) 66 else bytes-new 0
+      else if 0 <= pos then bytes-slice buf (nat-from-i64 pos) 66
+      else bytes-new 0
+
+  -- | Fill base-b digits backward into a scratch buffer using unboxed `I64`/`U64` arithmetic, returning the starting index.
+  format-uint-fill :: Bytes -> I64 -> U64 -> refined (r /= 0) U64 -> I64
+  format-uint-fill buf pos u b64 =
+    if le-i64 pos 0 then 0
+    else
+      let next-pos = wrapping-sub-i64 pos 1 in
+      let q = raw-div-u64 u b64 in
       let r = wrapping-sub-u64 u (wrapping-mul-u64 q b64) in
-      let d = u32-to-nat (wrapping-u64-to-u32 r) in
-      let w = if next-pos < bytes-len buf then bytes-set buf next-pos (digit-char-lower d) else () in
+      let ch = digit-char-lower-u8 (wrapping-u64-to-u8 r) in
+      let _ = if 0 <= next-pos && next-pos < bytes-len-i64 buf then bytes-set-u8-at buf next-pos ch else () in
       if eq-u64 q 0 then next-pos
       else format-uint-fill buf next-pos q b64
+
+  -- | Append base-10 digits of `u` (with optional leading '-') directly onto `dst` in one allocation.
+  append-dec-bytes :: Bytes -> U64 -> Bool -> Bytes
+  append-dec-bytes dst u neg =
+    let plen = bytes-len-i64 dst in
+    let digits = u64-dec-len u in
+    let sign-len = if neg then (1 :: I64) else 0 in
+    let total = wrapping-add-i64 (wrapping-add-i64 plen sign-len) digits in
+    if 0 <= total then
+      let out = bytes-new (nat-from-i64 total) in
+      let plen-nat = bytes-len dst in
+      let _ = if plen-nat <= bytes-len out then bytes-copy-range out dst 0 0 plen-nat else () in
+      let _ = if neg && 0 <= plen && plen < bytes-len-i64 out then bytes-set-u8-at out plen 45 else () in
+      let _ = write-u64-dec-end out total u in
+      out
+    else dst
 
   -- | Format an unsigned 64-bit integer in the given base (2..36) using lowercase letters a..z.
   format-uint :: U64 -> I64 -> Result StrconvError String
   format-uint u base =
     if lt-i64 base 2 || gt-i64 base 36 then Err StrconvBadBase
+    else if eq-i64 base 10 then Ok (string-from-u64 u)
+    else if eq-i64 base 16 then Ok (string-from-hex-u64 u)
     else Ok (ascii-bytes-to-string (format-uint-bytes u base False))
 
   -- | Format a signed 64-bit integer in the given base (2..36) using lowercase letters a..z.
   format-int :: I64 -> I64 -> Result StrconvError String
   format-int i base =
     if lt-i64 base 2 || gt-i64 base 36 then Err StrconvBadBase
+    else if eq-i64 base 10 then Ok (string-from-i64 i)
     else
       let neg = lt-i64 i 0 in
       let mag = if neg then wrapping-neg-u64 (wrapping-i64-to-u64 i) else wrapping-i64-to-u64 i in
@@ -434,10 +579,7 @@ module Text.Strconv where
 
   -- | Format a signed 64-bit integer in base 10.
   itoa :: I64 -> String
-  itoa i =
-    let neg = lt-i64 i 0 in
-    let mag = if neg then wrapping-neg-u64 (wrapping-i64-to-u64 i) else wrapping-i64-to-u64 i in
-    ascii-bytes-to-string (format-uint-bytes mag 10 neg)
+  itoa i = string-from-i64 i
 
   -- | Append the base-b representation of a signed 64-bit integer to a byte buffer.
   append-int :: Bytes -> I64 -> I64 -> Result StrconvError Bytes
@@ -446,12 +588,14 @@ module Text.Strconv where
     else
       let neg = lt-i64 i 0 in
       let mag = if neg then wrapping-neg-u64 (wrapping-i64-to-u64 i) else wrapping-i64-to-u64 i in
-      Ok (append-raw-bytes dst (format-uint-bytes mag base neg))
+      if eq-i64 base 10 then Ok (append-dec-bytes dst mag neg)
+      else Ok (append-raw-bytes dst (format-uint-bytes mag base neg))
 
   -- | Append the base-b representation of an unsigned 64-bit integer to a byte buffer.
   append-uint :: Bytes -> U64 -> I64 -> Result StrconvError Bytes
   append-uint dst u base =
     if lt-i64 base 2 || gt-i64 base 36 then Err StrconvBadBase
+    else if eq-i64 base 10 then Ok (append-dec-bytes dst u False)
     else Ok (append-raw-bytes dst (format-uint-bytes u base False))
 
   -- ---------------------------------------------------------------------

@@ -23,15 +23,22 @@ module Data.BytesBuilder where
   import Data.Nat
   import Prim.Machine (
     eq-i64, ne-i64, lt-i64, le-i64, gt-i64, ge-i64,
-    wrapping-add-i64, wrapping-sub-i64, wrapping-mul-i64,
+    wrapping-add-i64, wrapping-sub-i64, wrapping-mul-i64, wrapping-shr-i64,
     wrapping-i64-to-u8, wrapping-i64-to-u64, wrapping-u64-to-i64,
     u8-to-i64, u16-to-i64, u32-to-i64,
-    wrapping-u64-to-u8, wrapping-u32-to-u8, wrapping-u16-to-u8,
-    wrapping-shr-u64, wrapping-shr-u32, wrapping-shr-u16,
-    bit-and-u64, bit-and-i64, eq-u64, ne-u64, lt-u64,
-    raw-div-u64, raw-rem-u64, wrapping-add-u8)
+    wrapping-u64-to-u8, wrapping-u64-to-u32, wrapping-u32-to-u8, wrapping-u16-to-u8,
+    wrapping-shl-u32, wrapping-shr-u32, wrapping-add-u32, wrapping-sub-u32, wrapping-mul-u32,
+    bit-or-u32, lt-u32,
+    wrapping-shr-u64, wrapping-shr-u16,
+    wrapping-add-u64, wrapping-sub-u64, wrapping-mul-u64,
+    bit-and-u64, bit-or-u64, bit-and-i64,
+    eq-u64, ne-u64, lt-u64, ge-u64,
+    leading-zeros-u64,
+    raw-div-u64, wrapping-add-u8)
 
   export BytesBuilder, BytesSink, BytesDoc
+  export u64-dec-len, u64-hex-len, write-u64-dec-end, write-u64-dec-padded
+  export format-u64-dec-bytes, format-i64-dec-bytes, format-u64-hex-bytes
   export bb-new, bb-with-capacity, bb-with-headroom
   export bb-len, bb-cap, bb-is-empty, bb-reserve, bb-reserve-front, bb-clear
   export bb-push-u8, bb-push-u16-le, bb-push-u32-le, bb-push-u64-le
@@ -309,40 +316,180 @@ module Data.BytesBuilder where
 
   -- -----------------------------------------------------------------
   -- Zero-allocation direct ASCII decimal, hex, and UTF-8 formatting
+  --
+  -- Techniques:
+  --   * O(1) `clz`-based 64-bit `u64-dec-len` via `(bit-len * 1233) >> 12`
+  --     plus exact power-of-10 threshold adjustment (Kendall Willets /
+  --     Andrei Alexandrescu / Daniel Lemire, "Counting the digits of
+  --     64-bit integers", lemire.me, 2025).
+  --   * 4-digits-at-a-time SWAR packing into one `bytes-store-le32-at`
+  --     using exact multiplicative reciprocals (`5243 / 2^19` for `/100`,
+  --     `205 / 2^11` for `/10`) — zero hardware divisions and zero
+  --     lookup-table memory loads (Terje Mathisen / Andrei Alexandrescu /
+  --     Daniel Lemire).
   -- -----------------------------------------------------------------
 
-  count-u64-digits :: U64 -> I64 -> I64
-  count-u64-digits v acc =
-    if lt-u64 v 10 then wrapping-add-i64 acc 1
-    else count-u64-digits (raw-div-u64 v 10) (wrapping-add-i64 acc 1)
+  -- | Power-of-10 thresholds for `u64-dec-len`: `pow10-threshold 0 = 0`,
+  -- `pow10-threshold k = 10^k` for `1 <= k <= 19`.
+  pow10-threshold :: I64 -> U64
+  pow10-threshold k =
+    if lt-i64 k 10 then
+      if lt-i64 k 5 then
+        if lt-i64 k 2 then
+          if eq-i64 k 0 then 0 else 10
+        else if eq-i64 k 2 then 100
+        else if eq-i64 k 3 then 1000
+        else 10000
+      else if lt-i64 k 7 then
+        if eq-i64 k 5 then 100000 else 1000000
+      else if eq-i64 k 7 then 10000000
+      else if eq-i64 k 8 then 100000000
+      else 1000000000
+    else if lt-i64 k 15 then
+      if lt-i64 k 12 then
+        if eq-i64 k 10 then 10000000000 else 100000000000
+      else if eq-i64 k 12 then 1000000000000
+      else if eq-i64 k 13 then 10000000000000
+      else 100000000000000
+    else if lt-i64 k 17 then
+      if eq-i64 k 15 then 1000000000000000 else 10000000000000000
+    else if eq-i64 k 17 then 100000000000000000
+    else if eq-i64 k 18 then 1000000000000000000
+    else 10000000000000000000
 
-  write-u64-digits-back :: Bytes -> I64 -> U64 -> Unit
-  write-u64-digits-back buf pos v =
-    let q = raw-div-u64 v 10 in
-    let r = raw-rem-u64 v 10 in
-    let d = wrapping-add-u8 (wrapping-u64-to-u8 r) 48 in
-    let _ = set-byte-safe buf pos d in
-    if ne-u64 q 0 then write-u64-digits-back buf (wrapping-sub-i64 pos 1) q
+  -- | Exact base-10 digit count (1..20) of `v` in O(1) time with zero divisions.
+  u64-dec-len :: U64 -> I64
+  u64-dec-len v =
+    let lz = u32-to-i64 (leading-zeros-u64 (bit-or-u64 v 1)) in
+    let bit-len = wrapping-sub-i64 64 lz in
+    let t = wrapping-shr-i64 (wrapping-mul-i64 bit-len 1233) 12 in
+    if ge-u64 v (pow10-threshold t) then wrapping-add-i64 t 1
+    else t
+
+  -- | Checked 4-byte little-endian store at `pos`.
+  store-le32-safe :: Bytes -> I64 -> U32 -> Unit
+  store-le32-safe buf pos w =
+    let n = bytes-len buf in
+    if 4 <= n && 0 <= pos && nat-from-i64 pos <= n - 4 then
+      bytes-store-le32-at buf pos w
     else ()
+
+  -- | Pack a 4-digit integer `r` (0..9999) into four little-endian ASCII digit
+  -- bytes in one `U32` using exact multiplicative reciprocals.
+  pack-four-digits-le32 :: U32 -> U32
+  pack-four-digits-le32 r =
+    let hi = wrapping-shr-u32 (wrapping-mul-u32 r 5243) 19 in
+    let lo = wrapping-sub-u32 r (wrapping-mul-u32 hi 100) in
+    let d0 = wrapping-shr-u32 (wrapping-mul-u32 hi 205) 11 in
+    let d1 = wrapping-sub-u32 hi (wrapping-mul-u32 d0 10) in
+    let d2 = wrapping-shr-u32 (wrapping-mul-u32 lo 205) 11 in
+    let d3 = wrapping-sub-u32 lo (wrapping-mul-u32 d2 10) in
+    let packed = bit-or-u32
+                   (bit-or-u32 d0 (wrapping-shl-u32 d1 8))
+                   (bit-or-u32 (wrapping-shl-u32 d2 16) (wrapping-shl-u32 d3 24)) in
+    wrapping-add-u32 packed 808464432
+
+  -- | Write the 1..4 ASCII decimal digits of `r < 10000` ending at exclusive `end-pos`.
+  write-u32-tail-end :: Bytes -> I64 -> U32 -> Unit
+  write-u32-tail-end buf end-pos r =
+    if lt-u32 r 10 then
+      set-byte-safe buf (wrapping-sub-i64 end-pos 1) (wrapping-add-u8 (wrapping-u32-to-u8 r) 48)
+    else if lt-u32 r 100 then
+      let d0 = wrapping-shr-u32 (wrapping-mul-u32 r 205) 11 in
+      let d1 = wrapping-sub-u32 r (wrapping-mul-u32 d0 10) in
+      let _ = set-byte-safe buf (wrapping-sub-i64 end-pos 2) (wrapping-add-u8 (wrapping-u32-to-u8 d0) 48) in
+      set-byte-safe buf (wrapping-sub-i64 end-pos 1) (wrapping-add-u8 (wrapping-u32-to-u8 d1) 48)
+    else if lt-u32 r 1000 then
+      let d0 = wrapping-shr-u32 (wrapping-mul-u32 r 5243) 19 in
+      let rem = wrapping-sub-u32 r (wrapping-mul-u32 d0 100) in
+      let d1 = wrapping-shr-u32 (wrapping-mul-u32 rem 205) 11 in
+      let d2 = wrapping-sub-u32 rem (wrapping-mul-u32 d1 10) in
+      let _ = set-byte-safe buf (wrapping-sub-i64 end-pos 3) (wrapping-add-u8 (wrapping-u32-to-u8 d0) 48) in
+      let _ = set-byte-safe buf (wrapping-sub-i64 end-pos 2) (wrapping-add-u8 (wrapping-u32-to-u8 d1) 48) in
+      set-byte-safe buf (wrapping-sub-i64 end-pos 1) (wrapping-add-u8 (wrapping-u32-to-u8 d2) 48)
+    else
+      store-le32-safe buf (wrapping-sub-i64 end-pos 4) (pack-four-digits-le32 r)
+
+  -- | Write the exact ASCII decimal digits of `v` into `[end-pos - u64-dec-len v, end-pos)`,
+  -- emitting 4 digits per step via `bytes-store-le32-at`.
+  write-u64-dec-end :: Bytes -> I64 -> U64 -> Unit
+  write-u64-dec-end buf end-pos v =
+    if ge-u64 v 10000 then
+      let q = raw-div-u64 v 10000 in
+      let r = wrapping-u64-to-u32 (wrapping-sub-u64 v (wrapping-mul-u64 q 10000)) in
+      let next-end = wrapping-sub-i64 end-pos 4 in
+      let _ = store-le32-safe buf next-end (pack-four-digits-le32 r) in
+      write-u64-dec-end buf next-end q
+    else
+      write-u32-tail-end buf end-pos (wrapping-u64-to-u32 v)
+
+  -- | Write exactly `count` low decimal digits of `v` (zero-padded on the left)
+  -- into `[end-pos - count, end-pos)`, 4 digits at a time where possible.
+  write-u64-dec-padded :: Bytes -> I64 -> I64 -> U64 -> Unit
+  write-u64-dec-padded buf end-pos count v =
+    if le-i64 count 0 then ()
+    else if ge-i64 count 4 then
+      let q = raw-div-u64 v 10000 in
+      let r = wrapping-u64-to-u32 (wrapping-sub-u64 v (wrapping-mul-u64 q 10000)) in
+      let next-end = wrapping-sub-i64 end-pos 4 in
+      let _ = store-le32-safe buf next-end (pack-four-digits-le32 r) in
+      write-u64-dec-padded buf next-end (wrapping-sub-i64 count 4) q
+    else
+      let q = raw-div-u64 v 10 in
+      let r = wrapping-sub-u64 v (wrapping-mul-u64 q 10) in
+      let next-end = wrapping-sub-i64 end-pos 1 in
+      let _ = set-byte-safe buf next-end (wrapping-add-u8 (wrapping-u64-to-u8 r) 48) in
+      write-u64-dec-padded buf next-end (wrapping-sub-i64 count 1) q
+
+  -- | Format an unsigned 64-bit integer into one exact-length ASCII decimal `Bytes`.
+  format-u64-dec-bytes :: U64 -> Bytes
+  format-u64-dec-bytes v =
+    let digits = u64-dec-len v in
+    let buf = alloc-bytes-i64 digits in
+    let _ = write-u64-dec-end buf digits v in
+    buf
+
+  -- | Format a signed 64-bit integer into one exact-length ASCII decimal `Bytes`.
+  format-i64-dec-bytes :: I64 -> Bytes
+  format-i64-dec-bytes x =
+    if ge-i64 x 0 then
+      format-u64-dec-bytes (wrapping-i64-to-u64 x)
+    else
+      let mag = wrapping-i64-to-u64 (wrapping-sub-i64 0 x) in
+      let digits = u64-dec-len mag in
+      let total = wrapping-add-i64 digits 1 in
+      let buf = alloc-bytes-i64 total in
+      let _ = set-byte-safe buf 0 45 in
+      let _ = write-u64-dec-end buf total mag in
+      buf
 
   bb-push-u64-dec :: BytesBuilder %1 -> U64 -> BytesBuilder
   bb-push-u64-dec bb v =
-    let digits = count-u64-digits v 0 in
-    case bb-reserve bb digits of
-      MkBytesBuilder buf start end cap ->
-        let last = wrapping-sub-i64 (wrapping-add-i64 end digits) 1 in
-        let _ = write-u64-digits-back buf last v in
-        MkBytesBuilder buf start (wrapping-add-i64 end digits) cap
+    if lt-u64 v 10 then
+      bb-push-u8 bb (wrapping-add-u8 (wrapping-u64-to-u8 v) 48)
+    else
+      let digits = u64-dec-len v in
+      case bb-reserve bb digits of
+        MkBytesBuilder buf start end cap ->
+          let next-end = wrapping-add-i64 end digits in
+          let _ = write-u64-dec-end buf next-end v in
+          MkBytesBuilder buf start next-end cap
 
   bb-push-i64-dec :: BytesBuilder %1 -> I64 -> BytesBuilder
   bb-push-i64-dec bb x =
     if ge-i64 x 0 then
       bb-push-u64-dec bb (wrapping-i64-to-u64 x)
     else
-      let bb1 = bb-push-u8 bb 45 in
       -- Two's-complement negation in U64 handles `I64::MIN` without overflow.
       let mag = wrapping-i64-to-u64 (wrapping-sub-i64 0 x) in
-      bb-push-u64-dec bb1 mag
+      let digits = u64-dec-len mag in
+      let total = wrapping-add-i64 digits 1 in
+      case bb-reserve bb total of
+        MkBytesBuilder buf start end cap ->
+          let next-end = wrapping-add-i64 end total in
+          let _ = set-byte-safe buf end 45 in
+          let _ = write-u64-dec-end buf next-end mag in
+          MkBytesBuilder buf start next-end cap
 
   hex-nibble :: U64 -> U8
   hex-nibble d =
@@ -350,10 +497,11 @@ module Data.BytesBuilder where
     if lt-u64 d 10 then wrapping-add-u8 b 48
     else wrapping-add-u8 b 87
 
-  count-u64-hex :: U64 -> I64 -> I64
-  count-u64-hex v acc =
-    if lt-u64 v 16 then wrapping-add-i64 acc 1
-    else count-u64-hex (wrapping-shr-u64 v 4) (wrapping-add-i64 acc 1)
+  -- | Exact lowercase hexadecimal digit count (1..16) of `v` in O(1) via `clz`.
+  u64-hex-len :: U64 -> I64
+  u64-hex-len v =
+    let lz = u32-to-i64 (leading-zeros-u64 (bit-or-u64 v 1)) in
+    wrapping-shr-i64 (wrapping-sub-i64 67 lz) 2
 
   write-u64-hex-back :: Bytes -> I64 -> U64 -> Unit
   write-u64-hex-back buf pos v =
@@ -363,9 +511,17 @@ module Data.BytesBuilder where
     if ne-u64 q 0 then write-u64-hex-back buf (wrapping-sub-i64 pos 1) q
     else ()
 
+  -- | Format an unsigned 64-bit integer into one exact-length lowercase hex `Bytes`.
+  format-u64-hex-bytes :: U64 -> Bytes
+  format-u64-hex-bytes v =
+    let digits = u64-hex-len v in
+    let buf = alloc-bytes-i64 digits in
+    let _ = write-u64-hex-back buf (wrapping-sub-i64 digits 1) v in
+    buf
+
   bb-push-hex-u64 :: BytesBuilder %1 -> U64 -> BytesBuilder
   bb-push-hex-u64 bb v =
-    let digits = count-u64-hex v 0 in
+    let digits = u64-hex-len v in
     case bb-reserve bb digits of
       MkBytesBuilder buf start end cap ->
         let last = wrapping-sub-i64 (wrapping-add-i64 end digits) 1 in

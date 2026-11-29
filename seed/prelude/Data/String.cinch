@@ -41,7 +41,7 @@ module Data.String where
   import Algebra.Semigroup
   import Algebra.Monoid
 
-  export String, compare-bytes-from, copy-bytes-into, empty-string, pack, string-byte-index-from, string-byte-length, string-char-at, string-char-at-from, string-clone, string-compare, string-concat, string-concat-all, string-from-bytes, string-join, string-length, string-length-from, string-repeat, string-slice, string-to-bytes, string-utf8-first, string-utf8-last, unpack, utf8-at, utf8-char, utf8-cont, utf8-encode-into, utf8-encode-width, utf8-lead-payload, utf8-min, utf8-valid-from, utf8-width
+  export String, compare-bytes-from, copy-bytes-into, empty-string, pack, string-byte-index-from, string-byte-length, string-byte-length-i64, string-char-at, string-char-at-from, string-clone, string-compare, string-concat, string-concat-all, string-from-bytes, string-from-i64, string-from-u64, string-from-hex-u64, string-get-u8-at, string-join, string-length, string-length-from, string-load-le64-at, string-repeat, string-slice, string-to-bytes, string-utf8-first, string-utf8-last, unpack, utf8-at, utf8-char, utf8-cont, utf8-encode-into, utf8-encode-width, utf8-lead-payload, utf8-min, utf8-valid-from, utf8-width
   export StringBuilder, StringSink
   export sb-new, sb-with-capacity, sb-with-headroom, sb-len, sb-is-empty, sb-reserve, sb-clear
   export sb-push-str, sb-push-line, sb-push-strs, sb-push-line-strs, sb-push-char, sb-push-ascii
@@ -194,6 +194,40 @@ module Data.String where
 
   string-byte-length :: String -> Nat
   string-byte-length s = bytes-len (string-bytes-raw s)
+
+  -- | Byte length of a `String` as a non-negative `I64`, read in place without copying.
+  string-byte-length-i64 :: String -> refined (0 <= r) I64
+  string-byte-length-i64 s = bytes-len-i64 (string-bytes-raw s)
+
+  -- | Read one UTF-8 byte at `i` in place without copying or exposing the backing buffer.
+  -- Returns `0` if `i` is out of bounds.
+  string-get-u8-at :: String -> I64 -> U8
+  string-get-u8-at s i =
+    let raw = string-bytes-raw s in
+    if 0 <= i && i < bytes-len-i64 raw then bytes-get-u8-at raw i else 0
+
+  -- | Read eight little-endian UTF-8 bytes at `i` in place without copying or exposing the backing.
+  -- Returns `0` if `[i, i + 8)` does not lie within the string.
+  string-load-le64-at :: String -> I64 -> U64
+  string-load-le64-at s i =
+    let raw = string-bytes-raw s in
+    let n = bytes-len raw in
+    if 8 <= n && 0 <= i && nat-from-i64 i <= n - 8 then bytes-load-le64-at raw i else 0
+
+  -- | Format an unsigned 64-bit integer as decimal ASCII directly into an immutable `String`
+  -- with one exact-length allocation, zero extra copy, and zero UTF-8 re-validation.
+  string-from-u64 :: U64 -> String
+  string-from-u64 v = StrBuf (format-u64-dec-bytes v)
+
+  -- | Format a signed 64-bit integer as decimal ASCII directly into an immutable `String`
+  -- with one exact-length allocation, zero extra copy, and zero UTF-8 re-validation.
+  string-from-i64 :: I64 -> String
+  string-from-i64 x = StrBuf (format-i64-dec-bytes x)
+
+  -- | Format an unsigned 64-bit integer as lowercase hex ASCII directly into an immutable `String`
+  -- with one exact-length allocation, zero extra copy, and zero UTF-8 re-validation.
+  string-from-hex-u64 :: U64 -> String
+  string-from-hex-u64 v = StrBuf (format-u64-hex-bytes v)
 
   -- | Observe the first scalar and its encoded byte width without copying private backing.
   -- Empty text has no scalar; every present width is between one and four bytes.
