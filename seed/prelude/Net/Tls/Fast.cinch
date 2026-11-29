@@ -278,6 +278,17 @@ module Net.Tls.Fast where
   off-seq :: I64
   off-seq = 320
 
+  -- Poly1305 Radix-2^64 key-power table in DMA slab (120B at base + 768..888):
+  --   +0..+24   : r^4 (r40, r41, r42)
+  --   +24..+48  : r^3 (r30, r31, r32)
+  --   +48..+72  : r^2 (r20, r21, r22)
+  --   +72..+96  : r^1 (r10, r11, 0)
+  --   +96..+120 : T = (r^3 + r^2 + r^1) mod p (t0, t1, t2)
+  #[inline(always)]
+  #[no-alloc]
+  off-poly-base :: I64
+  off-poly-base = 768
+
   #[inline(always)]
   #[no-alloc]
   tls-suite-code-aes128-gcm :: U8
@@ -1638,31 +1649,174 @@ module Net.Tls.Fast where
       let _ = aes-ctr128-x8-block iv96-rk0 rk1 rk2 rk3 rk4 rk5 rk6 rk7 rk8 rk9 rk10 p ctr in
       gy-out
 
+  #[inline(always)]
+  #[no-alloc]
+  aes-enc14-base-hw :: I64 -> U128 ->{MVar} U128
+  aes-enc14-base-hw base s0 =
+    let s1 = aes-enc-round s0 (raw-load-u128 (wrapping-add-i64 base 16)) in
+    let s2 = aes-enc-round s1 (raw-load-u128 (wrapping-add-i64 base 32)) in
+    let s3 = aes-enc-round s2 (raw-load-u128 (wrapping-add-i64 base 48)) in
+    let s4 = aes-enc-round s3 (raw-load-u128 (wrapping-add-i64 base 64)) in
+    let s5 = aes-enc-round s4 (raw-load-u128 (wrapping-add-i64 base 80)) in
+    let s6 = aes-enc-round s5 (raw-load-u128 (wrapping-add-i64 base 96)) in
+    let s7 = aes-enc-round s6 (raw-load-u128 (wrapping-add-i64 base 112)) in
+    let s8 = aes-enc-round s7 (raw-load-u128 (wrapping-add-i64 base 128)) in
+    let s9 = aes-enc-round s8 (raw-load-u128 (wrapping-add-i64 base 144)) in
+    let s10 = aes-enc-round s9 (raw-load-u128 (wrapping-add-i64 base 160)) in
+    let s11 = aes-enc-round s10 (raw-load-u128 (wrapping-add-i64 base 176)) in
+    let s12 = aes-enc-round s11 (raw-load-u128 (wrapping-add-i64 base 192)) in
+    let s13 = aes-enc-round s12 (raw-load-u128 (wrapping-add-i64 base 208)) in
+    aes-enc-last s13 (raw-load-u128 (wrapping-add-i64 base 224))
+
   #[inline(never)]
   #[unroll(0)]
   #[no-alloc]
-  gcm-seal256-tail-hw :: U128 -> U128 -> U128 -> U128 -> U128 -> U128 -> U128 -> U128 -> U128 -> U128 -> U128 -> U128 -> U128 -> U128 -> U128 -> U64 -> U64 -> U64 -> I64 -> U32 -> U32 -> U32 -> U128 ->{MVar} U128
-  gcm-seal256-tail-hw iv96-rk0 rk1 rk2 rk3 rk4 rk5 rk6 rk7 rk8 rk9 rk10 rk11 rk12 rk13 rk14 h1l h1h h1x buf-addr off len ctr gy =
-    if ge-u32 off len then gy
+  gcm-seal256-tail-hw :: I64 -> U128 -> I64 -> U32 -> U32 -> U128 ->{MVar} U128
+  gcm-seal256-tail-hw base iv96-rk0 p rem ctr gy =
+    if eq-u32 rem 0 then gy
     else
-      let rem = wrapping-sub-u32 len off in
-      let p = wrapping-add-i64 buf-addr (u32-to-i64 off) in
+      let h1l = raw-load-u64 (wrapping-add-i64 base off-ghash-h1) in
+      let h1h = raw-load-u64 (wrapping-add-i64 base (wrapping-add-i64 off-ghash-h1 8)) in
+      let h1x = raw-load-u64 (wrapping-add-i64 base off-ghash-hx1) in
       let s0 = bit-xor-u128 iv96-rk0 (wrapping-shl-u128 (u32-to-u128 (swap-bytes-u32 ctr)) 96) in
-      let ks = aes-enc14-hw s0 rk1 rk2 rk3 rk4 rk5 rk6 rk7 rk8 rk9 rk10 rk11 rk12 rk13 rk14 in
-      if ge-u32 rem 16 then
+      let ks = aes-enc14-base-hw base s0 in
+      if eq-u32 rem 1 then
+        let cb = bit-xor-u8 (raw-load-u8 p) (wrapping-u128-to-u8 ks) in
+        let _ = raw-store-u8 p cb in
+        let gblk = wrapping-shl-u128 (u8-to-u128 cb) 120 in
+        ghash-mul1-bar-hw (bit-xor-u128 gy gblk) h1l h1h h1x
+      else if ge-u32 rem 16 then
         let ct = bit-xor-u128 (raw-load-u128 p) ks in
         let _ = raw-store-u128 p ct in
         let gy1 = ghash-mul1-bar-hw (bit-xor-u128 gy (swap-bytes-u128 ct)) h1l h1h h1x in
-        gcm-seal256-tail-hw iv96-rk0 rk1 rk2 rk3 rk4 rk5 rk6 rk7 rk8 rk9 rk10 rk11 rk12 rk13 rk14 h1l h1h h1x buf-addr (wrapping-add-u32 off 16) len (wrapping-add-u32 ctr 1) gy1
+        gcm-seal256-tail-hw base iv96-rk0 (wrapping-add-i64 p 16) (wrapping-sub-u32 rem 16) (wrapping-add-u32 ctr 1) gy1
       else
         let _ = raw-xor-partial-in-place p 0 rem ks in
         let ct = raw-load-partial-fast p rem in
         ghash-mul1-bar-hw (bit-xor-u128 gy (swap-bytes-u128 ct)) h1l h1h h1x
 
+  -- | 16-way parallel AES-256-CTR (256B in one pass, 16 independent chains saturating all crypto pipes).
+  -- Split into 3 #[inline(always)] stages (rounds 1..4, 5..9, 10..14) so each stage stays under let-depth 128
+  -- and loads each rk_i right before round i (peak ~19 NEON regs, zero NEON spills).
   #[inline(always)]
   #[no-alloc]
-  gcm-seal256-x8-half2 :: U128 -> U128 -> U128 -> U128 -> U128 -> U128 -> U128 -> U128 -> U128 -> U128 -> U128 -> U128 -> U128 -> U128 -> U128 -> I64 -> I64 -> U128 ->{MVar} U128
-  gcm-seal256-x8-half2 g0 g1 g2 g3 g4 g5 g6 g7 rk8 rk9 rk10 rk11 rk12 rk13 rk14 base p gy =
+  aes-ctr256-x16-s3 :: U128 -> U128 -> U128 -> U128 -> U128 -> U128 -> U128 -> U128 -> U128 -> U128 -> U128 -> U128 -> U128 -> U128 -> U128 -> U128 -> I64 -> I64 ->{MVar} Unit
+  aes-ctr256-x16-s3 i0 i1 i2 i3 i4 i5 i6 i7 i8 i9 ia ib ic id ie if0 base p =
+    let rk10 = raw-load-u128 (wrapping-add-i64 base 160) in
+    let j0 = aes-enc-round i0 rk10 in let j1 = aes-enc-round i1 rk10 in let j2 = aes-enc-round i2 rk10 in let j3 = aes-enc-round i3 rk10 in
+    let j4 = aes-enc-round i4 rk10 in let j5 = aes-enc-round i5 rk10 in let j6 = aes-enc-round i6 rk10 in let j7 = aes-enc-round i7 rk10 in
+    let j8 = aes-enc-round i8 rk10 in let j9 = aes-enc-round i9 rk10 in let ja = aes-enc-round ia rk10 in let jb = aes-enc-round ib rk10 in
+    let jc = aes-enc-round ic rk10 in let jd = aes-enc-round id rk10 in let je = aes-enc-round ie rk10 in let jf = aes-enc-round if0 rk10 in
+    let rk11 = raw-load-u128 (wrapping-add-i64 base 176) in
+    let l0 = aes-enc-round j0 rk11 in let l1 = aes-enc-round j1 rk11 in let l2 = aes-enc-round j2 rk11 in let l3 = aes-enc-round j3 rk11 in
+    let l4 = aes-enc-round j4 rk11 in let l5 = aes-enc-round j5 rk11 in let l6 = aes-enc-round j6 rk11 in let l7 = aes-enc-round j7 rk11 in
+    let l8 = aes-enc-round j8 rk11 in let l9 = aes-enc-round j9 rk11 in let la = aes-enc-round ja rk11 in let lb = aes-enc-round jb rk11 in
+    let lc = aes-enc-round jc rk11 in let ld = aes-enc-round jd rk11 in let le = aes-enc-round je rk11 in let lf = aes-enc-round jf rk11 in
+    let rk12 = raw-load-u128 (wrapping-add-i64 base 192) in
+    let m0 = aes-enc-round l0 rk12 in let m1 = aes-enc-round l1 rk12 in let m2 = aes-enc-round l2 rk12 in let m3 = aes-enc-round l3 rk12 in
+    let m4 = aes-enc-round l4 rk12 in let m5 = aes-enc-round l5 rk12 in let m6 = aes-enc-round l6 rk12 in let m7 = aes-enc-round l7 rk12 in
+    let m8 = aes-enc-round l8 rk12 in let m9 = aes-enc-round l9 rk12 in let ma = aes-enc-round la rk12 in let mb = aes-enc-round lb rk12 in
+    let mc = aes-enc-round lc rk12 in let md = aes-enc-round ld rk12 in let me = aes-enc-round le rk12 in let mf = aes-enc-round lf rk12 in
+    let rk13 = raw-load-u128 (wrapping-add-i64 base 208) in
+    let n0 = aes-enc-round m0 rk13 in let n1 = aes-enc-round m1 rk13 in let n2 = aes-enc-round m2 rk13 in let n3 = aes-enc-round m3 rk13 in
+    let n4 = aes-enc-round m4 rk13 in let n5 = aes-enc-round m5 rk13 in let n6 = aes-enc-round m6 rk13 in let n7 = aes-enc-round m7 rk13 in
+    let n8 = aes-enc-round m8 rk13 in let n9 = aes-enc-round m9 rk13 in let na = aes-enc-round ma rk13 in let nb = aes-enc-round mb rk13 in
+    let nc = aes-enc-round mc rk13 in let nd = aes-enc-round md rk13 in let ne = aes-enc-round me rk13 in let nf = aes-enc-round mf rk13 in
+    let rk14 = raw-load-u128 (wrapping-add-i64 base 224) in
+    let _0 = raw-store-u128 p (bit-xor-u128 (raw-load-u128 p) (aes-enc-last n0 rk14)) in
+    let _1 = raw-store-u128 (wrapping-add-i64 p 16) (bit-xor-u128 (raw-load-u128 (wrapping-add-i64 p 16)) (aes-enc-last n1 rk14)) in
+    let _2 = raw-store-u128 (wrapping-add-i64 p 32) (bit-xor-u128 (raw-load-u128 (wrapping-add-i64 p 32)) (aes-enc-last n2 rk14)) in
+    let _3 = raw-store-u128 (wrapping-add-i64 p 48) (bit-xor-u128 (raw-load-u128 (wrapping-add-i64 p 48)) (aes-enc-last n3 rk14)) in
+    let _4 = raw-store-u128 (wrapping-add-i64 p 64) (bit-xor-u128 (raw-load-u128 (wrapping-add-i64 p 64)) (aes-enc-last n4 rk14)) in
+    let _5 = raw-store-u128 (wrapping-add-i64 p 80) (bit-xor-u128 (raw-load-u128 (wrapping-add-i64 p 80)) (aes-enc-last n5 rk14)) in
+    let _6 = raw-store-u128 (wrapping-add-i64 p 96) (bit-xor-u128 (raw-load-u128 (wrapping-add-i64 p 96)) (aes-enc-last n6 rk14)) in
+    let _7 = raw-store-u128 (wrapping-add-i64 p 112) (bit-xor-u128 (raw-load-u128 (wrapping-add-i64 p 112)) (aes-enc-last n7 rk14)) in
+    let _8 = raw-store-u128 (wrapping-add-i64 p 128) (bit-xor-u128 (raw-load-u128 (wrapping-add-i64 p 128)) (aes-enc-last n8 rk14)) in
+    let _9 = raw-store-u128 (wrapping-add-i64 p 144) (bit-xor-u128 (raw-load-u128 (wrapping-add-i64 p 144)) (aes-enc-last n9 rk14)) in
+    let _a = raw-store-u128 (wrapping-add-i64 p 160) (bit-xor-u128 (raw-load-u128 (wrapping-add-i64 p 160)) (aes-enc-last na rk14)) in
+    let _b = raw-store-u128 (wrapping-add-i64 p 176) (bit-xor-u128 (raw-load-u128 (wrapping-add-i64 p 176)) (aes-enc-last nb rk14)) in
+    let _c = raw-store-u128 (wrapping-add-i64 p 192) (bit-xor-u128 (raw-load-u128 (wrapping-add-i64 p 192)) (aes-enc-last nc rk14)) in
+    let _d = raw-store-u128 (wrapping-add-i64 p 208) (bit-xor-u128 (raw-load-u128 (wrapping-add-i64 p 208)) (aes-enc-last nd rk14)) in
+    let _e = raw-store-u128 (wrapping-add-i64 p 224) (bit-xor-u128 (raw-load-u128 (wrapping-add-i64 p 224)) (aes-enc-last ne rk14)) in
+    raw-store-u128 (wrapping-add-i64 p 240) (bit-xor-u128 (raw-load-u128 (wrapping-add-i64 p 240)) (aes-enc-last nf rk14))
+
+  #[inline(always)]
+  #[no-alloc]
+  aes-ctr256-x16-s2 :: U128 -> U128 -> U128 -> U128 -> U128 -> U128 -> U128 -> U128 -> U128 -> U128 -> U128 -> U128 -> U128 -> U128 -> U128 -> U128 -> I64 -> I64 ->{MVar} Unit
+  aes-ctr256-x16-s2 d0 d1 d2 d3 d4 d5 d6 d7 d8 d9 da db dc dd de df base p =
+    let rk5 = raw-load-u128 (wrapping-add-i64 base 80) in
+    let e0 = aes-enc-round d0 rk5 in let e1 = aes-enc-round d1 rk5 in let e2 = aes-enc-round d2 rk5 in let e3 = aes-enc-round d3 rk5 in
+    let e4 = aes-enc-round d4 rk5 in let e5 = aes-enc-round d5 rk5 in let e6 = aes-enc-round d6 rk5 in let e7 = aes-enc-round d7 rk5 in
+    let e8 = aes-enc-round d8 rk5 in let e9 = aes-enc-round d9 rk5 in let ea = aes-enc-round da rk5 in let eb = aes-enc-round db rk5 in
+    let ec = aes-enc-round dc rk5 in let ed = aes-enc-round dd rk5 in let ee = aes-enc-round de rk5 in let ef = aes-enc-round df rk5 in
+    let rk6 = raw-load-u128 (wrapping-add-i64 base 96) in
+    let f0 = aes-enc-round e0 rk6 in let f1 = aes-enc-round e1 rk6 in let f2 = aes-enc-round e2 rk6 in let f3 = aes-enc-round e3 rk6 in
+    let f4 = aes-enc-round e4 rk6 in let f5 = aes-enc-round e5 rk6 in let f6 = aes-enc-round e6 rk6 in let f7 = aes-enc-round e7 rk6 in
+    let f8 = aes-enc-round e8 rk6 in let f9 = aes-enc-round e9 rk6 in let fa = aes-enc-round ea rk6 in let fb = aes-enc-round eb rk6 in
+    let fc = aes-enc-round ec rk6 in let fd = aes-enc-round ed rk6 in let fe = aes-enc-round ee rk6 in let ff = aes-enc-round ef rk6 in
+    let rk7 = raw-load-u128 (wrapping-add-i64 base 112) in
+    let g0 = aes-enc-round f0 rk7 in let g1 = aes-enc-round f1 rk7 in let g2 = aes-enc-round f2 rk7 in let g3 = aes-enc-round f3 rk7 in
+    let g4 = aes-enc-round f4 rk7 in let g5 = aes-enc-round f5 rk7 in let g6 = aes-enc-round f6 rk7 in let g7 = aes-enc-round f7 rk7 in
+    let g8 = aes-enc-round f8 rk7 in let g9 = aes-enc-round f9 rk7 in let ga = aes-enc-round fa rk7 in let gb = aes-enc-round fb rk7 in
+    let gc = aes-enc-round fc rk7 in let gd = aes-enc-round fd rk7 in let ge = aes-enc-round fe rk7 in let gf = aes-enc-round ff rk7 in
+    let rk8 = raw-load-u128 (wrapping-add-i64 base 128) in
+    let h0 = aes-enc-round g0 rk8 in let h1 = aes-enc-round g1 rk8 in let h2 = aes-enc-round g2 rk8 in let h3 = aes-enc-round g3 rk8 in
+    let h4 = aes-enc-round g4 rk8 in let h5 = aes-enc-round g5 rk8 in let h6 = aes-enc-round g6 rk8 in let h7 = aes-enc-round g7 rk8 in
+    let h8 = aes-enc-round g8 rk8 in let h9 = aes-enc-round g9 rk8 in let ha = aes-enc-round ga rk8 in let hb = aes-enc-round gb rk8 in
+    let hc = aes-enc-round gc rk8 in let hd = aes-enc-round gd rk8 in let he = aes-enc-round ge rk8 in let hf = aes-enc-round gf rk8 in
+    let rk9 = raw-load-u128 (wrapping-add-i64 base 144) in
+    let i0 = aes-enc-round h0 rk9 in let i1 = aes-enc-round h1 rk9 in let i2 = aes-enc-round h2 rk9 in let i3 = aes-enc-round h3 rk9 in
+    let i4 = aes-enc-round h4 rk9 in let i5 = aes-enc-round h5 rk9 in let i6 = aes-enc-round h6 rk9 in let i7 = aes-enc-round h7 rk9 in
+    let i8 = aes-enc-round h8 rk9 in let i9 = aes-enc-round h9 rk9 in let ia = aes-enc-round ha rk9 in let ib = aes-enc-round hb rk9 in
+    let ic = aes-enc-round hc rk9 in let id = aes-enc-round hd rk9 in let ie = aes-enc-round he rk9 in let if0 = aes-enc-round hf rk9 in
+    aes-ctr256-x16-s3 i0 i1 i2 i3 i4 i5 i6 i7 i8 i9 ia ib ic id ie if0 base p
+
+  #[inline(always)]
+  #[no-alloc]
+  aes-ctr256-x16-block :: U128 -> I64 -> I64 -> U32 ->{MVar} Unit
+  aes-ctr256-x16-block iv96-rk0 base p ctr =
+    let s0 = bit-xor-u128 iv96-rk0 (wrapping-shl-u128 (u32-to-u128 (swap-bytes-u32 ctr)) 96) in
+    let s1 = bit-xor-u128 iv96-rk0 (wrapping-shl-u128 (u32-to-u128 (swap-bytes-u32 (wrapping-add-u32 ctr 1))) 96) in
+    let s2 = bit-xor-u128 iv96-rk0 (wrapping-shl-u128 (u32-to-u128 (swap-bytes-u32 (wrapping-add-u32 ctr 2))) 96) in
+    let s3 = bit-xor-u128 iv96-rk0 (wrapping-shl-u128 (u32-to-u128 (swap-bytes-u32 (wrapping-add-u32 ctr 3))) 96) in
+    let s4 = bit-xor-u128 iv96-rk0 (wrapping-shl-u128 (u32-to-u128 (swap-bytes-u32 (wrapping-add-u32 ctr 4))) 96) in
+    let s5 = bit-xor-u128 iv96-rk0 (wrapping-shl-u128 (u32-to-u128 (swap-bytes-u32 (wrapping-add-u32 ctr 5))) 96) in
+    let s6 = bit-xor-u128 iv96-rk0 (wrapping-shl-u128 (u32-to-u128 (swap-bytes-u32 (wrapping-add-u32 ctr 6))) 96) in
+    let s7 = bit-xor-u128 iv96-rk0 (wrapping-shl-u128 (u32-to-u128 (swap-bytes-u32 (wrapping-add-u32 ctr 7))) 96) in
+    let s8 = bit-xor-u128 iv96-rk0 (wrapping-shl-u128 (u32-to-u128 (swap-bytes-u32 (wrapping-add-u32 ctr 8))) 96) in
+    let s9 = bit-xor-u128 iv96-rk0 (wrapping-shl-u128 (u32-to-u128 (swap-bytes-u32 (wrapping-add-u32 ctr 9))) 96) in
+    let sa = bit-xor-u128 iv96-rk0 (wrapping-shl-u128 (u32-to-u128 (swap-bytes-u32 (wrapping-add-u32 ctr 10))) 96) in
+    let sb = bit-xor-u128 iv96-rk0 (wrapping-shl-u128 (u32-to-u128 (swap-bytes-u32 (wrapping-add-u32 ctr 11))) 96) in
+    let sc = bit-xor-u128 iv96-rk0 (wrapping-shl-u128 (u32-to-u128 (swap-bytes-u32 (wrapping-add-u32 ctr 12))) 96) in
+    let sd = bit-xor-u128 iv96-rk0 (wrapping-shl-u128 (u32-to-u128 (swap-bytes-u32 (wrapping-add-u32 ctr 13))) 96) in
+    let se = bit-xor-u128 iv96-rk0 (wrapping-shl-u128 (u32-to-u128 (swap-bytes-u32 (wrapping-add-u32 ctr 14))) 96) in
+    let sf = bit-xor-u128 iv96-rk0 (wrapping-shl-u128 (u32-to-u128 (swap-bytes-u32 (wrapping-add-u32 ctr 15))) 96) in
+    let rk1 = raw-load-u128 (wrapping-add-i64 base 16) in
+    let a0 = aes-enc-round s0 rk1 in let a1 = aes-enc-round s1 rk1 in let a2 = aes-enc-round s2 rk1 in let a3 = aes-enc-round s3 rk1 in
+    let a4 = aes-enc-round s4 rk1 in let a5 = aes-enc-round s5 rk1 in let a6 = aes-enc-round s6 rk1 in let a7 = aes-enc-round s7 rk1 in
+    let a8 = aes-enc-round s8 rk1 in let a9 = aes-enc-round s9 rk1 in let aa = aes-enc-round sa rk1 in let ab = aes-enc-round sb rk1 in
+    let ac = aes-enc-round sc rk1 in let ad = aes-enc-round sd rk1 in let ae = aes-enc-round se rk1 in let af = aes-enc-round sf rk1 in
+    let rk2 = raw-load-u128 (wrapping-add-i64 base 32) in
+    let b0 = aes-enc-round a0 rk2 in let b1 = aes-enc-round a1 rk2 in let b2 = aes-enc-round a2 rk2 in let b3 = aes-enc-round a3 rk2 in
+    let b4 = aes-enc-round a4 rk2 in let b5 = aes-enc-round a5 rk2 in let b6 = aes-enc-round a6 rk2 in let b7 = aes-enc-round a7 rk2 in
+    let b8 = aes-enc-round a8 rk2 in let b9 = aes-enc-round a9 rk2 in let ba = aes-enc-round aa rk2 in let bb = aes-enc-round ab rk2 in
+    let bc = aes-enc-round ac rk2 in let bd = aes-enc-round ad rk2 in let be = aes-enc-round ae rk2 in let bf = aes-enc-round af rk2 in
+    let rk3 = raw-load-u128 (wrapping-add-i64 base 48) in
+    let c0 = aes-enc-round b0 rk3 in let c1 = aes-enc-round b1 rk3 in let c2 = aes-enc-round b2 rk3 in let c3 = aes-enc-round b3 rk3 in
+    let c4 = aes-enc-round b4 rk3 in let c5 = aes-enc-round b5 rk3 in let c6 = aes-enc-round b6 rk3 in let c7 = aes-enc-round b7 rk3 in
+    let c8 = aes-enc-round b8 rk3 in let c9 = aes-enc-round b9 rk3 in let ca = aes-enc-round ba rk3 in let cb = aes-enc-round bb rk3 in
+    let cc = aes-enc-round bc rk3 in let cd = aes-enc-round bd rk3 in let ce = aes-enc-round be rk3 in let cf = aes-enc-round bf rk3 in
+    let rk4 = raw-load-u128 (wrapping-add-i64 base 64) in
+    let d0 = aes-enc-round c0 rk4 in let d1 = aes-enc-round c1 rk4 in let d2 = aes-enc-round c2 rk4 in let d3 = aes-enc-round c3 rk4 in
+    let d4 = aes-enc-round c4 rk4 in let d5 = aes-enc-round c5 rk4 in let d6 = aes-enc-round c6 rk4 in let d7 = aes-enc-round c7 rk4 in
+    let d8 = aes-enc-round c8 rk4 in let d9 = aes-enc-round c9 rk4 in let da = aes-enc-round ca rk4 in let db = aes-enc-round cb rk4 in
+    let dc = aes-enc-round cc rk4 in let dd = aes-enc-round cd rk4 in let de = aes-enc-round ce rk4 in let df = aes-enc-round cf rk4 in
+    aes-ctr256-x16-s2 d0 d1 d2 d3 d4 d5 d6 d7 d8 d9 da db dc dd de df base p
+
+  #[inline(always)]
+  #[no-alloc]
+  aes-ctr256-x8-half2 :: U128 -> U128 -> U128 -> U128 -> U128 -> U128 -> U128 -> U128 -> U128 -> U128 -> U128 -> U128 -> U128 -> U128 -> U128 -> I64 ->{MVar} Unit
+  aes-ctr256-x8-half2 g0 g1 g2 g3 g4 g5 g6 g7 rk8 rk9 rk10 rk11 rk12 rk13 rk14 p =
     let h0 = aes-enc-round g0 rk8 in
     let h1 = aes-enc-round g1 rk8 in
     let h2 = aes-enc-round g2 rk8 in
@@ -1719,286 +1873,410 @@ module Net.Tls.Fast where
     let k5 = aes-enc-last n5 rk14 in
     let k6 = aes-enc-last n6 rk14 in
     let k7 = aes-enc-last n7 rk14 in
-    let p16 = wrapping-add-i64 p 16 in
-    let p32 = wrapping-add-i64 p 32 in
-    let p48 = wrapping-add-i64 p 48 in
-    let p64 = wrapping-add-i64 p 64 in
-    let p80 = wrapping-add-i64 p 80 in
-    let p96 = wrapping-add-i64 p 96 in
-    let p112 = wrapping-add-i64 p 112 in
-    let ct0 = bit-xor-u128 (raw-load-u128 p) k0 in
-    let ct1 = bit-xor-u128 (raw-load-u128 p16) k1 in
-    let ct2 = bit-xor-u128 (raw-load-u128 p32) k2 in
-    let ct3 = bit-xor-u128 (raw-load-u128 p48) k3 in
-    let ct4 = bit-xor-u128 (raw-load-u128 p64) k4 in
-    let ct5 = bit-xor-u128 (raw-load-u128 p80) k5 in
-    let ct6 = bit-xor-u128 (raw-load-u128 p96) k6 in
-    let ct7 = bit-xor-u128 (raw-load-u128 p112) k7 in
-    let _0 = raw-store-u128 p ct0 in
-    let _1 = raw-store-u128 p16 ct1 in
-    let _2 = raw-store-u128 p32 ct2 in
-    let _3 = raw-store-u128 p48 ct3 in
-    let _4 = raw-store-u128 p64 ct4 in
-    let _5 = raw-store-u128 p80 ct5 in
-    let _6 = raw-store-u128 p96 ct6 in
-    let _7 = raw-store-u128 p112 ct7 in
-    ghash-x8-bar-hw base gy ct0 ct1 ct2 ct3 ct4 ct5 ct6 ct7
+    let _0 = raw-store-u128 p (bit-xor-u128 (raw-load-u128 p) k0) in
+    let _1 = raw-store-u128 (wrapping-add-i64 p 16) (bit-xor-u128 (raw-load-u128 (wrapping-add-i64 p 16)) k1) in
+    let _2 = raw-store-u128 (wrapping-add-i64 p 32) (bit-xor-u128 (raw-load-u128 (wrapping-add-i64 p 32)) k2) in
+    let _3 = raw-store-u128 (wrapping-add-i64 p 48) (bit-xor-u128 (raw-load-u128 (wrapping-add-i64 p 48)) k3) in
+    let _4 = raw-store-u128 (wrapping-add-i64 p 64) (bit-xor-u128 (raw-load-u128 (wrapping-add-i64 p 64)) k4) in
+    let _5 = raw-store-u128 (wrapping-add-i64 p 80) (bit-xor-u128 (raw-load-u128 (wrapping-add-i64 p 80)) k5) in
+    let _6 = raw-store-u128 (wrapping-add-i64 p 96) (bit-xor-u128 (raw-load-u128 (wrapping-add-i64 p 96)) k6) in
+    raw-store-u128 (wrapping-add-i64 p 112) (bit-xor-u128 (raw-load-u128 (wrapping-add-i64 p 112)) k7)
+
+  #[inline(always)]
+  #[no-alloc]
+  aes-ctr256-x8-block :: U128 -> U128 -> U128 -> U128 -> U128 -> U128 -> U128 -> U128 -> U128 -> U128 -> U128 -> U128 -> U128 -> U128 -> U128 -> I64 -> U32 ->{MVar} Unit
+  aes-ctr256-x8-block iv96-rk0 rk1 rk2 rk3 rk4 rk5 rk6 rk7 rk8 rk9 rk10 rk11 rk12 rk13 rk14 p ctr =
+    let s0 = bit-xor-u128 iv96-rk0 (wrapping-shl-u128 (u32-to-u128 (swap-bytes-u32 ctr)) 96) in
+    let s1 = bit-xor-u128 iv96-rk0 (wrapping-shl-u128 (u32-to-u128 (swap-bytes-u32 (wrapping-add-u32 ctr 1))) 96) in
+    let s2 = bit-xor-u128 iv96-rk0 (wrapping-shl-u128 (u32-to-u128 (swap-bytes-u32 (wrapping-add-u32 ctr 2))) 96) in
+    let s3 = bit-xor-u128 iv96-rk0 (wrapping-shl-u128 (u32-to-u128 (swap-bytes-u32 (wrapping-add-u32 ctr 3))) 96) in
+    let s4 = bit-xor-u128 iv96-rk0 (wrapping-shl-u128 (u32-to-u128 (swap-bytes-u32 (wrapping-add-u32 ctr 4))) 96) in
+    let s5 = bit-xor-u128 iv96-rk0 (wrapping-shl-u128 (u32-to-u128 (swap-bytes-u32 (wrapping-add-u32 ctr 5))) 96) in
+    let s6 = bit-xor-u128 iv96-rk0 (wrapping-shl-u128 (u32-to-u128 (swap-bytes-u32 (wrapping-add-u32 ctr 6))) 96) in
+    let s7 = bit-xor-u128 iv96-rk0 (wrapping-shl-u128 (u32-to-u128 (swap-bytes-u32 (wrapping-add-u32 ctr 7))) 96) in
+    let a0 = aes-enc-round s0 rk1 in
+    let a1 = aes-enc-round s1 rk1 in
+    let a2 = aes-enc-round s2 rk1 in
+    let a3 = aes-enc-round s3 rk1 in
+    let a4 = aes-enc-round s4 rk1 in
+    let a5 = aes-enc-round s5 rk1 in
+    let a6 = aes-enc-round s6 rk1 in
+    let a7 = aes-enc-round s7 rk1 in
+    let b0 = aes-enc-round a0 rk2 in
+    let b1 = aes-enc-round a1 rk2 in
+    let b2 = aes-enc-round a2 rk2 in
+    let b3 = aes-enc-round a3 rk2 in
+    let b4 = aes-enc-round a4 rk2 in
+    let b5 = aes-enc-round a5 rk2 in
+    let b6 = aes-enc-round a6 rk2 in
+    let b7 = aes-enc-round a7 rk2 in
+    let c0 = aes-enc-round b0 rk3 in
+    let c1 = aes-enc-round b1 rk3 in
+    let c2 = aes-enc-round b2 rk3 in
+    let c3 = aes-enc-round b3 rk3 in
+    let c4 = aes-enc-round b4 rk3 in
+    let c5 = aes-enc-round b5 rk3 in
+    let c6 = aes-enc-round b6 rk3 in
+    let c7 = aes-enc-round b7 rk3 in
+    let d0 = aes-enc-round c0 rk4 in
+    let d1 = aes-enc-round c1 rk4 in
+    let d2 = aes-enc-round c2 rk4 in
+    let d3 = aes-enc-round c3 rk4 in
+    let d4 = aes-enc-round c4 rk4 in
+    let d5 = aes-enc-round c5 rk4 in
+    let d6 = aes-enc-round c6 rk4 in
+    let d7 = aes-enc-round c7 rk4 in
+    let e0 = aes-enc-round d0 rk5 in
+    let e1 = aes-enc-round d1 rk5 in
+    let e2 = aes-enc-round d2 rk5 in
+    let e3 = aes-enc-round d3 rk5 in
+    let e4 = aes-enc-round d4 rk5 in
+    let e5 = aes-enc-round d5 rk5 in
+    let e6 = aes-enc-round d6 rk5 in
+    let e7 = aes-enc-round d7 rk5 in
+    let f0 = aes-enc-round e0 rk6 in
+    let f1 = aes-enc-round e1 rk6 in
+    let f2 = aes-enc-round e2 rk6 in
+    let f3 = aes-enc-round e3 rk6 in
+    let f4 = aes-enc-round e4 rk6 in
+    let f5 = aes-enc-round e5 rk6 in
+    let f6 = aes-enc-round e6 rk6 in
+    let f7 = aes-enc-round e7 rk6 in
+    let g0 = aes-enc-round f0 rk7 in
+    let g1 = aes-enc-round f1 rk7 in
+    let g2 = aes-enc-round f2 rk7 in
+    let g3 = aes-enc-round f3 rk7 in
+    let g4 = aes-enc-round f4 rk7 in
+    let g5 = aes-enc-round f5 rk7 in
+    let g6 = aes-enc-round f6 rk7 in
+    let g7 = aes-enc-round f7 rk7 in
+    aes-ctr256-x8-half2 g0 g1 g2 g3 g4 g5 g6 g7 rk8 rk9 rk10 rk11 rk12 rk13 rk14 p
 
   #[inline(never)]
   #[unroll(0)]
   #[no-alloc]
-  gcm-seal256-x8-loop :: U128 -> U128 -> U128 -> U128 -> U128 -> U128 -> U128 -> U128 -> U128 -> U128 -> U128 -> U128 -> U128 -> U128 -> U128 -> I64 -> I64 -> U32 -> U32 -> U32 -> U128 ->{MVar} U128
-  gcm-seal256-x8-loop iv96-rk0 rk1 rk2 rk3 rk4 rk5 rk6 rk7 rk8 rk9 rk10 rk11 rk12 rk13 rk14 base buf-addr off end ctr gy =
+  gcm-seal256-x16-loop :: U128 -> I64 -> I64 -> U32 -> U32 -> U32 -> U128 ->{MVar} U128
+  gcm-seal256-x16-loop iv96-rk0 base buf-addr off end ctr gy =
     if ge-u32 off end then gy
     else
       let p = wrapping-add-i64 buf-addr (u32-to-i64 off) in
-      let s0 = bit-xor-u128 iv96-rk0 (wrapping-shl-u128 (u32-to-u128 (swap-bytes-u32 ctr)) 96) in
-      let s1 = bit-xor-u128 iv96-rk0 (wrapping-shl-u128 (u32-to-u128 (swap-bytes-u32 (wrapping-add-u32 ctr 1))) 96) in
-      let s2 = bit-xor-u128 iv96-rk0 (wrapping-shl-u128 (u32-to-u128 (swap-bytes-u32 (wrapping-add-u32 ctr 2))) 96) in
-      let s3 = bit-xor-u128 iv96-rk0 (wrapping-shl-u128 (u32-to-u128 (swap-bytes-u32 (wrapping-add-u32 ctr 3))) 96) in
-      let s4 = bit-xor-u128 iv96-rk0 (wrapping-shl-u128 (u32-to-u128 (swap-bytes-u32 (wrapping-add-u32 ctr 4))) 96) in
-      let s5 = bit-xor-u128 iv96-rk0 (wrapping-shl-u128 (u32-to-u128 (swap-bytes-u32 (wrapping-add-u32 ctr 5))) 96) in
-      let s6 = bit-xor-u128 iv96-rk0 (wrapping-shl-u128 (u32-to-u128 (swap-bytes-u32 (wrapping-add-u32 ctr 6))) 96) in
-      let s7 = bit-xor-u128 iv96-rk0 (wrapping-shl-u128 (u32-to-u128 (swap-bytes-u32 (wrapping-add-u32 ctr 7))) 96) in
-      let a0 = aes-enc-round s0 rk1 in
-      let a1 = aes-enc-round s1 rk1 in
-      let a2 = aes-enc-round s2 rk1 in
-      let a3 = aes-enc-round s3 rk1 in
-      let a4 = aes-enc-round s4 rk1 in
-      let a5 = aes-enc-round s5 rk1 in
-      let a6 = aes-enc-round s6 rk1 in
-      let a7 = aes-enc-round s7 rk1 in
-      let b0 = aes-enc-round a0 rk2 in
-      let b1 = aes-enc-round a1 rk2 in
-      let b2 = aes-enc-round a2 rk2 in
-      let b3 = aes-enc-round a3 rk2 in
-      let b4 = aes-enc-round a4 rk2 in
-      let b5 = aes-enc-round a5 rk2 in
-      let b6 = aes-enc-round a6 rk2 in
-      let b7 = aes-enc-round a7 rk2 in
-      let c0 = aes-enc-round b0 rk3 in
-      let c1 = aes-enc-round b1 rk3 in
-      let c2 = aes-enc-round b2 rk3 in
-      let c3 = aes-enc-round b3 rk3 in
-      let c4 = aes-enc-round b4 rk3 in
-      let c5 = aes-enc-round b5 rk3 in
-      let c6 = aes-enc-round b6 rk3 in
-      let c7 = aes-enc-round b7 rk3 in
-      let d0 = aes-enc-round c0 rk4 in
-      let d1 = aes-enc-round c1 rk4 in
-      let d2 = aes-enc-round c2 rk4 in
-      let d3 = aes-enc-round c3 rk4 in
-      let d4 = aes-enc-round c4 rk4 in
-      let d5 = aes-enc-round c5 rk4 in
-      let d6 = aes-enc-round c6 rk4 in
-      let d7 = aes-enc-round c7 rk4 in
-      let e0 = aes-enc-round d0 rk5 in
-      let e1 = aes-enc-round d1 rk5 in
-      let e2 = aes-enc-round d2 rk5 in
-      let e3 = aes-enc-round d3 rk5 in
-      let e4 = aes-enc-round d4 rk5 in
-      let e5 = aes-enc-round d5 rk5 in
-      let e6 = aes-enc-round d6 rk5 in
-      let e7 = aes-enc-round d7 rk5 in
-      let f0 = aes-enc-round e0 rk6 in
-      let f1 = aes-enc-round e1 rk6 in
-      let f2 = aes-enc-round e2 rk6 in
-      let f3 = aes-enc-round e3 rk6 in
-      let f4 = aes-enc-round e4 rk6 in
-      let f5 = aes-enc-round e5 rk6 in
-      let f6 = aes-enc-round e6 rk6 in
-      let f7 = aes-enc-round e7 rk6 in
-      let g0 = aes-enc-round f0 rk7 in
-      let g1 = aes-enc-round f1 rk7 in
-      let g2 = aes-enc-round f2 rk7 in
-      let g3 = aes-enc-round f3 rk7 in
-      let g4 = aes-enc-round f4 rk7 in
-      let g5 = aes-enc-round f5 rk7 in
-      let g6 = aes-enc-round f6 rk7 in
-      let g7 = aes-enc-round f7 rk7 in
-      let gy1 = gcm-seal256-x8-half2 g0 g1 g2 g3 g4 g5 g6 g7 rk8 rk9 rk10 rk11 rk12 rk13 rk14 base p gy in
-      gcm-seal256-x8-loop iv96-rk0 rk1 rk2 rk3 rk4 rk5 rk6 rk7 rk8 rk9 rk10 rk11 rk12 rk13 rk14 base buf-addr (wrapping-add-u32 off 128) end (wrapping-add-u32 ctr 8) gy1
+      let _a = aes-ctr256-x16-block iv96-rk0 base p ctr in
+      let gy1 = ghash-x16-dma-hw base gy (wrapping-sub-i64 p 256) in
+      gcm-seal256-x16-loop iv96-rk0 base buf-addr (wrapping-add-u32 off 256) end (wrapping-add-u32 ctr 16) gy1
+
+  #[inline(never)]
+  #[no-alloc]
+  gcm-seal256-x16-run :: I64 -> U128 -> I64 -> U32 -> U128 ->{MVar} U128
+  gcm-seal256-x16-run base iv96-rk0 buf-addr end128 gy0 =
+    let end256 = bit-and-u32 end128 4294967040 in
+    let gy256 = (if eq-u32 end256 0 then gy0
+      else
+        let _p0 = aes-ctr256-x16-block iv96-rk0 base buf-addr 2 in
+        let gy-mid = (if gt-u32 end256 256 then
+          gcm-seal256-x16-loop iv96-rk0 base buf-addr 256 end256 18 gy0
+          else gy0) in
+        ghash-x16-dma-hw base gy-mid (wrapping-add-i64 buf-addr (u32-to-i64 (wrapping-sub-u32 end256 256)))) in
+    if eq-u32 end256 end128 then gy256
+    else
+      let rk1 = raw-load-u128 (wrapping-add-i64 base 16) in
+      let rk2 = raw-load-u128 (wrapping-add-i64 base 32) in
+      let rk3 = raw-load-u128 (wrapping-add-i64 base 48) in
+      let rk4 = raw-load-u128 (wrapping-add-i64 base 64) in
+      let rk5 = raw-load-u128 (wrapping-add-i64 base 80) in
+      let rk6 = raw-load-u128 (wrapping-add-i64 base 96) in
+      let rk7 = raw-load-u128 (wrapping-add-i64 base 112) in
+      let rk8 = raw-load-u128 (wrapping-add-i64 base 128) in
+      let rk9 = raw-load-u128 (wrapping-add-i64 base 144) in
+      let rk10 = raw-load-u128 (wrapping-add-i64 base 160) in
+      let rk11 = raw-load-u128 (wrapping-add-i64 base 176) in
+      let rk12 = raw-load-u128 (wrapping-add-i64 base 192) in
+      let rk13 = raw-load-u128 (wrapping-add-i64 base 208) in
+      let rk14 = raw-load-u128 (wrapping-add-i64 base 224) in
+      let p = wrapping-add-i64 buf-addr (u32-to-i64 end256) in
+      let ctr = wrapping-add-u32 2 (wrapping-shr-u32 end256 4) in
+      let _ = aes-ctr256-x8-block iv96-rk0 rk1 rk2 rk3 rk4 rk5 rk6 rk7 rk8 rk9 rk10 rk11 rk12 rk13 rk14 p ctr in
+      ghash-x8-dma-hw base gy256 p
 
   #[inline(never)]
   #[unroll(0)]
   #[no-alloc]
-  gcm-open256-tail-hw :: U128 -> U128 -> U128 -> U128 -> U128 -> U128 -> U128 -> U128 -> U128 -> U128 -> U128 -> U128 -> U128 -> U128 -> U128 -> U64 -> U64 -> U64 -> I64 -> U32 -> U32 -> U32 -> U128 ->{MVar} U128
-  gcm-open256-tail-hw iv96-rk0 rk1 rk2 rk3 rk4 rk5 rk6 rk7 rk8 rk9 rk10 rk11 rk12 rk13 rk14 h1l h1h h1x buf-addr off len ctr gy =
-    if ge-u32 off len then gy
+  gcm-open256-tail-hw :: I64 -> U128 -> I64 -> U32 -> U32 -> U128 ->{MVar} U128
+  gcm-open256-tail-hw base iv96-rk0 p rem ctr gy =
+    if eq-u32 rem 0 then gy
     else
-      let rem = wrapping-sub-u32 len off in
-      let p = wrapping-add-i64 buf-addr (u32-to-i64 off) in
+      let h1l = raw-load-u64 (wrapping-add-i64 base off-ghash-h1) in
+      let h1h = raw-load-u64 (wrapping-add-i64 base (wrapping-add-i64 off-ghash-h1 8)) in
+      let h1x = raw-load-u64 (wrapping-add-i64 base off-ghash-hx1) in
       let s0 = bit-xor-u128 iv96-rk0 (wrapping-shl-u128 (u32-to-u128 (swap-bytes-u32 ctr)) 96) in
-      let ks = aes-enc14-hw s0 rk1 rk2 rk3 rk4 rk5 rk6 rk7 rk8 rk9 rk10 rk11 rk12 rk13 rk14 in
-      if ge-u32 rem 16 then
+      let ks = aes-enc14-base-hw base s0 in
+      if eq-u32 rem 1 then
+        let cb = raw-load-u8 p in
+        let _ = raw-store-u8 p (bit-xor-u8 cb (wrapping-u128-to-u8 ks)) in
+        let gblk = wrapping-shl-u128 (u8-to-u128 cb) 120 in
+        ghash-mul1-bar-hw (bit-xor-u128 gy gblk) h1l h1h h1x
+      else if ge-u32 rem 16 then
         let ct = raw-load-u128 p in
         let _ = raw-store-u128 p (bit-xor-u128 ct ks) in
         let gy1 = ghash-mul1-bar-hw (bit-xor-u128 gy (swap-bytes-u128 ct)) h1l h1h h1x in
-        gcm-open256-tail-hw iv96-rk0 rk1 rk2 rk3 rk4 rk5 rk6 rk7 rk8 rk9 rk10 rk11 rk12 rk13 rk14 h1l h1h h1x buf-addr (wrapping-add-u32 off 16) len (wrapping-add-u32 ctr 1) gy1
+        gcm-open256-tail-hw base iv96-rk0 (wrapping-add-i64 p 16) (wrapping-sub-u32 rem 16) (wrapping-add-u32 ctr 1) gy1
       else
         let ct = raw-load-partial-fast p rem in
         let _ = raw-xor-partial-in-place p 0 rem ks in
         ghash-mul1-bar-hw (bit-xor-u128 gy (swap-bytes-u128 ct)) h1l h1h h1x
 
-  #[inline(always)]
-  #[no-alloc]
-  gcm-open256-x8-half2 :: U128 -> U128 -> U128 -> U128 -> U128 -> U128 -> U128 -> U128 -> U128 -> U128 -> U128 -> U128 -> U128 -> U128 -> U128 -> I64 -> I64 -> U128 ->{MVar} U128
-  gcm-open256-x8-half2 g0 g1 g2 g3 g4 g5 g6 g7 rk8 rk9 rk10 rk11 rk12 rk13 rk14 base p gy =
-    let h0 = aes-enc-round g0 rk8 in
-    let h1 = aes-enc-round g1 rk8 in
-    let h2 = aes-enc-round g2 rk8 in
-    let h3 = aes-enc-round g3 rk8 in
-    let h4 = aes-enc-round g4 rk8 in
-    let h5 = aes-enc-round g5 rk8 in
-    let h6 = aes-enc-round g6 rk8 in
-    let h7 = aes-enc-round g7 rk8 in
-    let i0 = aes-enc-round h0 rk9 in
-    let i1 = aes-enc-round h1 rk9 in
-    let i2 = aes-enc-round h2 rk9 in
-    let i3 = aes-enc-round h3 rk9 in
-    let i4 = aes-enc-round h4 rk9 in
-    let i5 = aes-enc-round h5 rk9 in
-    let i6 = aes-enc-round h6 rk9 in
-    let i7 = aes-enc-round h7 rk9 in
-    let j0 = aes-enc-round i0 rk10 in
-    let j1 = aes-enc-round i1 rk10 in
-    let j2 = aes-enc-round i2 rk10 in
-    let j3 = aes-enc-round i3 rk10 in
-    let j4 = aes-enc-round i4 rk10 in
-    let j5 = aes-enc-round i5 rk10 in
-    let j6 = aes-enc-round i6 rk10 in
-    let j7 = aes-enc-round i7 rk10 in
-    let l0 = aes-enc-round j0 rk11 in
-    let l1 = aes-enc-round j1 rk11 in
-    let l2 = aes-enc-round j2 rk11 in
-    let l3 = aes-enc-round j3 rk11 in
-    let l4 = aes-enc-round j4 rk11 in
-    let l5 = aes-enc-round j5 rk11 in
-    let l6 = aes-enc-round j6 rk11 in
-    let l7 = aes-enc-round j7 rk11 in
-    let m0 = aes-enc-round l0 rk12 in
-    let m1 = aes-enc-round l1 rk12 in
-    let m2 = aes-enc-round l2 rk12 in
-    let m3 = aes-enc-round l3 rk12 in
-    let m4 = aes-enc-round l4 rk12 in
-    let m5 = aes-enc-round l5 rk12 in
-    let m6 = aes-enc-round l6 rk12 in
-    let m7 = aes-enc-round l7 rk12 in
-    let n0 = aes-enc-round m0 rk13 in
-    let n1 = aes-enc-round m1 rk13 in
-    let n2 = aes-enc-round m2 rk13 in
-    let n3 = aes-enc-round m3 rk13 in
-    let n4 = aes-enc-round m4 rk13 in
-    let n5 = aes-enc-round m5 rk13 in
-    let n6 = aes-enc-round m6 rk13 in
-    let n7 = aes-enc-round m7 rk13 in
-    let k0 = aes-enc-last n0 rk14 in
-    let k1 = aes-enc-last n1 rk14 in
-    let k2 = aes-enc-last n2 rk14 in
-    let k3 = aes-enc-last n3 rk14 in
-    let k4 = aes-enc-last n4 rk14 in
-    let k5 = aes-enc-last n5 rk14 in
-    let k6 = aes-enc-last n6 rk14 in
-    let k7 = aes-enc-last n7 rk14 in
-    let p16 = wrapping-add-i64 p 16 in
-    let p32 = wrapping-add-i64 p 32 in
-    let p48 = wrapping-add-i64 p 48 in
-    let p64 = wrapping-add-i64 p 64 in
-    let p80 = wrapping-add-i64 p 80 in
-    let p96 = wrapping-add-i64 p 96 in
-    let p112 = wrapping-add-i64 p 112 in
-    let ct0 = raw-load-u128 p in
-    let ct1 = raw-load-u128 p16 in
-    let ct2 = raw-load-u128 p32 in
-    let ct3 = raw-load-u128 p48 in
-    let ct4 = raw-load-u128 p64 in
-    let ct5 = raw-load-u128 p80 in
-    let ct6 = raw-load-u128 p96 in
-    let ct7 = raw-load-u128 p112 in
-    let _0 = raw-store-u128 p (bit-xor-u128 ct0 k0) in
-    let _1 = raw-store-u128 p16 (bit-xor-u128 ct1 k1) in
-    let _2 = raw-store-u128 p32 (bit-xor-u128 ct2 k2) in
-    let _3 = raw-store-u128 p48 (bit-xor-u128 ct3 k3) in
-    let _4 = raw-store-u128 p64 (bit-xor-u128 ct4 k4) in
-    let _5 = raw-store-u128 p80 (bit-xor-u128 ct5 k5) in
-    let _6 = raw-store-u128 p96 (bit-xor-u128 ct6 k6) in
-    let _7 = raw-store-u128 p112 (bit-xor-u128 ct7 k7) in
-    ghash-x8-bar-hw base gy ct0 ct1 ct2 ct3 ct4 ct5 ct6 ct7
-
   #[inline(never)]
   #[unroll(0)]
   #[no-alloc]
-  gcm-open256-x8-loop :: U128 -> U128 -> U128 -> U128 -> U128 -> U128 -> U128 -> U128 -> U128 -> U128 -> U128 -> U128 -> U128 -> U128 -> U128 -> I64 -> I64 -> U32 -> U32 -> U32 -> U128 ->{MVar} U128
-  gcm-open256-x8-loop iv96-rk0 rk1 rk2 rk3 rk4 rk5 rk6 rk7 rk8 rk9 rk10 rk11 rk12 rk13 rk14 base buf-addr off end ctr gy =
+  gcm-open256-x16-loop :: U128 -> I64 -> I64 -> U32 -> U32 -> U32 -> U128 ->{MVar} U128
+  gcm-open256-x16-loop iv96-rk0 base buf-addr off end ctr gy =
     if ge-u32 off end then gy
     else
       let p = wrapping-add-i64 buf-addr (u32-to-i64 off) in
-      let s0 = bit-xor-u128 iv96-rk0 (wrapping-shl-u128 (u32-to-u128 (swap-bytes-u32 ctr)) 96) in
-      let s1 = bit-xor-u128 iv96-rk0 (wrapping-shl-u128 (u32-to-u128 (swap-bytes-u32 (wrapping-add-u32 ctr 1))) 96) in
-      let s2 = bit-xor-u128 iv96-rk0 (wrapping-shl-u128 (u32-to-u128 (swap-bytes-u32 (wrapping-add-u32 ctr 2))) 96) in
-      let s3 = bit-xor-u128 iv96-rk0 (wrapping-shl-u128 (u32-to-u128 (swap-bytes-u32 (wrapping-add-u32 ctr 3))) 96) in
-      let s4 = bit-xor-u128 iv96-rk0 (wrapping-shl-u128 (u32-to-u128 (swap-bytes-u32 (wrapping-add-u32 ctr 4))) 96) in
-      let s5 = bit-xor-u128 iv96-rk0 (wrapping-shl-u128 (u32-to-u128 (swap-bytes-u32 (wrapping-add-u32 ctr 5))) 96) in
-      let s6 = bit-xor-u128 iv96-rk0 (wrapping-shl-u128 (u32-to-u128 (swap-bytes-u32 (wrapping-add-u32 ctr 6))) 96) in
-      let s7 = bit-xor-u128 iv96-rk0 (wrapping-shl-u128 (u32-to-u128 (swap-bytes-u32 (wrapping-add-u32 ctr 7))) 96) in
-      let a0 = aes-enc-round s0 rk1 in
-      let a1 = aes-enc-round s1 rk1 in
-      let a2 = aes-enc-round s2 rk1 in
-      let a3 = aes-enc-round s3 rk1 in
-      let a4 = aes-enc-round s4 rk1 in
-      let a5 = aes-enc-round s5 rk1 in
-      let a6 = aes-enc-round s6 rk1 in
-      let a7 = aes-enc-round s7 rk1 in
-      let b0 = aes-enc-round a0 rk2 in
-      let b1 = aes-enc-round a1 rk2 in
-      let b2 = aes-enc-round a2 rk2 in
-      let b3 = aes-enc-round a3 rk2 in
-      let b4 = aes-enc-round a4 rk2 in
-      let b5 = aes-enc-round a5 rk2 in
-      let b6 = aes-enc-round a6 rk2 in
-      let b7 = aes-enc-round a7 rk2 in
-      let c0 = aes-enc-round b0 rk3 in
-      let c1 = aes-enc-round b1 rk3 in
-      let c2 = aes-enc-round b2 rk3 in
-      let c3 = aes-enc-round b3 rk3 in
-      let c4 = aes-enc-round b4 rk3 in
-      let c5 = aes-enc-round b5 rk3 in
-      let c6 = aes-enc-round b6 rk3 in
-      let c7 = aes-enc-round b7 rk3 in
-      let d0 = aes-enc-round c0 rk4 in
-      let d1 = aes-enc-round c1 rk4 in
-      let d2 = aes-enc-round c2 rk4 in
-      let d3 = aes-enc-round c3 rk4 in
-      let d4 = aes-enc-round c4 rk4 in
-      let d5 = aes-enc-round c5 rk4 in
-      let d6 = aes-enc-round c6 rk4 in
-      let d7 = aes-enc-round c7 rk4 in
-      let e0 = aes-enc-round d0 rk5 in
-      let e1 = aes-enc-round d1 rk5 in
-      let e2 = aes-enc-round d2 rk5 in
-      let e3 = aes-enc-round d3 rk5 in
-      let e4 = aes-enc-round d4 rk5 in
-      let e5 = aes-enc-round d5 rk5 in
-      let e6 = aes-enc-round d6 rk5 in
-      let e7 = aes-enc-round d7 rk5 in
-      let f0 = aes-enc-round e0 rk6 in
-      let f1 = aes-enc-round e1 rk6 in
-      let f2 = aes-enc-round e2 rk6 in
-      let f3 = aes-enc-round e3 rk6 in
-      let f4 = aes-enc-round e4 rk6 in
-      let f5 = aes-enc-round e5 rk6 in
-      let f6 = aes-enc-round e6 rk6 in
-      let f7 = aes-enc-round e7 rk6 in
-      let g0 = aes-enc-round f0 rk7 in
-      let g1 = aes-enc-round f1 rk7 in
-      let g2 = aes-enc-round f2 rk7 in
-      let g3 = aes-enc-round f3 rk7 in
-      let g4 = aes-enc-round f4 rk7 in
-      let g5 = aes-enc-round f5 rk7 in
-      let g6 = aes-enc-round f6 rk7 in
-      let g7 = aes-enc-round f7 rk7 in
-      let gy1 = gcm-open256-x8-half2 g0 g1 g2 g3 g4 g5 g6 g7 rk8 rk9 rk10 rk11 rk12 rk13 rk14 base p gy in
-      gcm-open256-x8-loop iv96-rk0 rk1 rk2 rk3 rk4 rk5 rk6 rk7 rk8 rk9 rk10 rk11 rk12 rk13 rk14 base buf-addr (wrapping-add-u32 off 128) end (wrapping-add-u32 ctr 8) gy1
+      let _a = aes-ctr256-x16-block iv96-rk0 base p ctr in
+      let gy1 = ghash-x16-dma-hw base gy (wrapping-add-i64 p 256) in
+      gcm-open256-x16-loop iv96-rk0 base buf-addr (wrapping-add-u32 off 256) end (wrapping-add-u32 ctr 16) gy1
+
+  #[inline(never)]
+  #[no-alloc]
+  gcm-open256-x16-run :: I64 -> U128 -> I64 -> U32 -> U128 ->{MVar} U128
+  gcm-open256-x16-run base iv96-rk0 buf-addr end128 gy0 =
+    let end256 = bit-and-u32 end128 4294967040 in
+    let gy256 = (if eq-u32 end256 0 then gy0
+      else
+        let gy1 = ghash-x16-dma-hw base gy0 buf-addr in
+        let loop-end = wrapping-sub-u32 end256 256 in
+        let gy-final = (if gt-u32 loop-end 0 then
+          gcm-open256-x16-loop iv96-rk0 base buf-addr 0 loop-end 2 gy1
+          else gy1) in
+        let last-ctr = wrapping-add-u32 2 (wrapping-shr-u32 loop-end 4) in
+        let last-p = wrapping-add-i64 buf-addr (u32-to-i64 loop-end) in
+        let _e0 = aes-ctr256-x16-block iv96-rk0 base last-p last-ctr in
+        gy-final) in
+    if eq-u32 end256 end128 then gy256
+    else
+      let p = wrapping-add-i64 buf-addr (u32-to-i64 end256) in
+      let ctr = wrapping-add-u32 2 (wrapping-shr-u32 end256 4) in
+      let gy-out = ghash-x8-dma-hw base gy256 p in
+      let rk1 = raw-load-u128 (wrapping-add-i64 base 16) in
+      let rk2 = raw-load-u128 (wrapping-add-i64 base 32) in
+      let rk3 = raw-load-u128 (wrapping-add-i64 base 48) in
+      let rk4 = raw-load-u128 (wrapping-add-i64 base 64) in
+      let rk5 = raw-load-u128 (wrapping-add-i64 base 80) in
+      let rk6 = raw-load-u128 (wrapping-add-i64 base 96) in
+      let rk7 = raw-load-u128 (wrapping-add-i64 base 112) in
+      let rk8 = raw-load-u128 (wrapping-add-i64 base 128) in
+      let rk9 = raw-load-u128 (wrapping-add-i64 base 144) in
+      let rk10 = raw-load-u128 (wrapping-add-i64 base 160) in
+      let rk11 = raw-load-u128 (wrapping-add-i64 base 176) in
+      let rk12 = raw-load-u128 (wrapping-add-i64 base 192) in
+      let rk13 = raw-load-u128 (wrapping-add-i64 base 208) in
+      let rk14 = raw-load-u128 (wrapping-add-i64 base 224) in
+      let _ = aes-ctr256-x8-block iv96-rk0 rk1 rk2 rk3 rk4 rk5 rk6 rk7 rk8 rk9 rk10 rk11 rk12 rk13 rk14 p ctr in
+      gy-out
+
+  #[inline(always)]
+  #[no-alloc]
+  gcm-seal256-finish-rem1 :: I64 -> U128 -> U128 -> I64 -> U32 -> U32 -> U128 -> U64 -> U64 -> U64 ->{MVar} U128
+  gcm-seal256-finish-rem1 base j0-rk0 s0 pt aad-len len gy128 h1l h1h h1x =
+    let rk1 = raw-load-u128 (wrapping-add-i64 base 16) in
+    let a0 = aes-enc-round j0-rk0 rk1 in
+    let a1 = aes-enc-round s0 rk1 in
+    let rk2 = raw-load-u128 (wrapping-add-i64 base 32) in
+    let b0 = aes-enc-round a0 rk2 in
+    let b1 = aes-enc-round a1 rk2 in
+    let rk3 = raw-load-u128 (wrapping-add-i64 base 48) in
+    let c0 = aes-enc-round b0 rk3 in
+    let c1 = aes-enc-round b1 rk3 in
+    let rk4 = raw-load-u128 (wrapping-add-i64 base 64) in
+    let d0 = aes-enc-round c0 rk4 in
+    let d1 = aes-enc-round c1 rk4 in
+    let rk5 = raw-load-u128 (wrapping-add-i64 base 80) in
+    let e0 = aes-enc-round d0 rk5 in
+    let e1 = aes-enc-round d1 rk5 in
+    let rk6 = raw-load-u128 (wrapping-add-i64 base 96) in
+    let f0 = aes-enc-round e0 rk6 in
+    let f1 = aes-enc-round e1 rk6 in
+    let rk7 = raw-load-u128 (wrapping-add-i64 base 112) in
+    let g0 = aes-enc-round f0 rk7 in
+    let g1 = aes-enc-round f1 rk7 in
+    let rk8 = raw-load-u128 (wrapping-add-i64 base 128) in
+    let h0 = aes-enc-round g0 rk8 in
+    let h1 = aes-enc-round g1 rk8 in
+    let rk9 = raw-load-u128 (wrapping-add-i64 base 144) in
+    let i0 = aes-enc-round h0 rk9 in
+    let i1 = aes-enc-round h1 rk9 in
+    let rk10 = raw-load-u128 (wrapping-add-i64 base 160) in
+    let j0 = aes-enc-round i0 rk10 in
+    let j1 = aes-enc-round i1 rk10 in
+    let rk11 = raw-load-u128 (wrapping-add-i64 base 176) in
+    let l0 = aes-enc-round j0 rk11 in
+    let l1 = aes-enc-round j1 rk11 in
+    let rk12 = raw-load-u128 (wrapping-add-i64 base 192) in
+    let m0 = aes-enc-round l0 rk12 in
+    let m1 = aes-enc-round l1 rk12 in
+    let rk13 = raw-load-u128 (wrapping-add-i64 base 208) in
+    let n0 = aes-enc-round m0 rk13 in
+    let n1 = aes-enc-round m1 rk13 in
+    let rk14 = raw-load-u128 (wrapping-add-i64 base 224) in
+    let e-j0 = aes-enc-last n0 rk14 in
+    let ks = aes-enc-last n1 rk14 in
+    let cb = bit-xor-u8 (raw-load-u8 pt) (wrapping-u128-to-u8 ks) in
+    let _ = raw-store-u8 pt cb in
+    let gyl = ghash-mul2-bar-hw base (bit-xor-u128 gy128 (wrapping-shl-u128 (u8-to-u128 cb) 120)) (swap-bytes-u128 (ghash-length-block aad-len len)) h1l h1h h1x in
+    bit-xor-u128 (swap-bytes-u128 gyl) e-j0
+
+  #[inline(always)]
+  #[no-alloc]
+  gcm-seal256-finish-rem16 :: I64 -> U128 -> U128 -> I64 -> U32 -> U32 -> U128 -> U64 -> U64 -> U64 ->{MVar} U128
+  gcm-seal256-finish-rem16 base j0-rk0 s0 pt aad-len len gy128 h1l h1h h1x =
+    let rk1 = raw-load-u128 (wrapping-add-i64 base 16) in
+    let a0 = aes-enc-round j0-rk0 rk1 in
+    let a1 = aes-enc-round s0 rk1 in
+    let rk2 = raw-load-u128 (wrapping-add-i64 base 32) in
+    let b0 = aes-enc-round a0 rk2 in
+    let b1 = aes-enc-round a1 rk2 in
+    let rk3 = raw-load-u128 (wrapping-add-i64 base 48) in
+    let c0 = aes-enc-round b0 rk3 in
+    let c1 = aes-enc-round b1 rk3 in
+    let rk4 = raw-load-u128 (wrapping-add-i64 base 64) in
+    let d0 = aes-enc-round c0 rk4 in
+    let d1 = aes-enc-round c1 rk4 in
+    let rk5 = raw-load-u128 (wrapping-add-i64 base 80) in
+    let e0 = aes-enc-round d0 rk5 in
+    let e1 = aes-enc-round d1 rk5 in
+    let rk6 = raw-load-u128 (wrapping-add-i64 base 96) in
+    let f0 = aes-enc-round e0 rk6 in
+    let f1 = aes-enc-round e1 rk6 in
+    let rk7 = raw-load-u128 (wrapping-add-i64 base 112) in
+    let g0 = aes-enc-round f0 rk7 in
+    let g1 = aes-enc-round f1 rk7 in
+    let rk8 = raw-load-u128 (wrapping-add-i64 base 128) in
+    let h0 = aes-enc-round g0 rk8 in
+    let h1 = aes-enc-round g1 rk8 in
+    let rk9 = raw-load-u128 (wrapping-add-i64 base 144) in
+    let i0 = aes-enc-round h0 rk9 in
+    let i1 = aes-enc-round h1 rk9 in
+    let rk10 = raw-load-u128 (wrapping-add-i64 base 160) in
+    let j0 = aes-enc-round i0 rk10 in
+    let j1 = aes-enc-round i1 rk10 in
+    let rk11 = raw-load-u128 (wrapping-add-i64 base 176) in
+    let l0 = aes-enc-round j0 rk11 in
+    let l1 = aes-enc-round j1 rk11 in
+    let rk12 = raw-load-u128 (wrapping-add-i64 base 192) in
+    let m0 = aes-enc-round l0 rk12 in
+    let m1 = aes-enc-round l1 rk12 in
+    let rk13 = raw-load-u128 (wrapping-add-i64 base 208) in
+    let n0 = aes-enc-round m0 rk13 in
+    let n1 = aes-enc-round m1 rk13 in
+    let rk14 = raw-load-u128 (wrapping-add-i64 base 224) in
+    let e-j0 = aes-enc-last n0 rk14 in
+    let ks = aes-enc-last n1 rk14 in
+    let ct = bit-xor-u128 (raw-load-u128 pt) ks in
+    let _ = raw-store-u128 pt ct in
+    let gyl = ghash-mul2-bar-hw base (bit-xor-u128 gy128 (swap-bytes-u128 ct)) (swap-bytes-u128 (ghash-length-block aad-len len)) h1l h1h h1x in
+    bit-xor-u128 (swap-bytes-u128 gyl) e-j0
+
+  #[inline(always)]
+  #[no-alloc]
+  gcm-open256-finish-rem1 :: I64 -> U128 -> U128 -> I64 -> U32 -> U32 -> U128 -> U64 -> U64 -> U64 ->{MVar} U128
+  gcm-open256-finish-rem1 base j0-rk0 s0 pt aad-len len gy128 h1l h1h h1x =
+    let rk1 = raw-load-u128 (wrapping-add-i64 base 16) in
+    let a0 = aes-enc-round j0-rk0 rk1 in
+    let a1 = aes-enc-round s0 rk1 in
+    let rk2 = raw-load-u128 (wrapping-add-i64 base 32) in
+    let b0 = aes-enc-round a0 rk2 in
+    let b1 = aes-enc-round a1 rk2 in
+    let rk3 = raw-load-u128 (wrapping-add-i64 base 48) in
+    let c0 = aes-enc-round b0 rk3 in
+    let c1 = aes-enc-round b1 rk3 in
+    let rk4 = raw-load-u128 (wrapping-add-i64 base 64) in
+    let d0 = aes-enc-round c0 rk4 in
+    let d1 = aes-enc-round c1 rk4 in
+    let rk5 = raw-load-u128 (wrapping-add-i64 base 80) in
+    let e0 = aes-enc-round d0 rk5 in
+    let e1 = aes-enc-round d1 rk5 in
+    let rk6 = raw-load-u128 (wrapping-add-i64 base 96) in
+    let f0 = aes-enc-round e0 rk6 in
+    let f1 = aes-enc-round e1 rk6 in
+    let rk7 = raw-load-u128 (wrapping-add-i64 base 112) in
+    let g0 = aes-enc-round f0 rk7 in
+    let g1 = aes-enc-round f1 rk7 in
+    let rk8 = raw-load-u128 (wrapping-add-i64 base 128) in
+    let h0 = aes-enc-round g0 rk8 in
+    let h1 = aes-enc-round g1 rk8 in
+    let rk9 = raw-load-u128 (wrapping-add-i64 base 144) in
+    let i0 = aes-enc-round h0 rk9 in
+    let i1 = aes-enc-round h1 rk9 in
+    let rk10 = raw-load-u128 (wrapping-add-i64 base 160) in
+    let j0 = aes-enc-round i0 rk10 in
+    let j1 = aes-enc-round i1 rk10 in
+    let rk11 = raw-load-u128 (wrapping-add-i64 base 176) in
+    let l0 = aes-enc-round j0 rk11 in
+    let l1 = aes-enc-round j1 rk11 in
+    let rk12 = raw-load-u128 (wrapping-add-i64 base 192) in
+    let m0 = aes-enc-round l0 rk12 in
+    let m1 = aes-enc-round l1 rk12 in
+    let rk13 = raw-load-u128 (wrapping-add-i64 base 208) in
+    let n0 = aes-enc-round m0 rk13 in
+    let n1 = aes-enc-round m1 rk13 in
+    let rk14 = raw-load-u128 (wrapping-add-i64 base 224) in
+    let e-j0 = aes-enc-last n0 rk14 in
+    let ks = aes-enc-last n1 rk14 in
+    let cb = raw-load-u8 pt in
+    let _ = raw-store-u8 pt (bit-xor-u8 cb (wrapping-u128-to-u8 ks)) in
+    let gyl = ghash-mul2-bar-hw base (bit-xor-u128 gy128 (wrapping-shl-u128 (u8-to-u128 cb) 120)) (swap-bytes-u128 (ghash-length-block aad-len len)) h1l h1h h1x in
+    bit-xor-u128 (swap-bytes-u128 gyl) e-j0
+
+  #[inline(always)]
+  #[no-alloc]
+  gcm-open256-finish-rem16 :: I64 -> U128 -> U128 -> I64 -> U32 -> U32 -> U128 -> U64 -> U64 -> U64 ->{MVar} U128
+  gcm-open256-finish-rem16 base j0-rk0 s0 pt aad-len len gy128 h1l h1h h1x =
+    let rk1 = raw-load-u128 (wrapping-add-i64 base 16) in
+    let a0 = aes-enc-round j0-rk0 rk1 in
+    let a1 = aes-enc-round s0 rk1 in
+    let rk2 = raw-load-u128 (wrapping-add-i64 base 32) in
+    let b0 = aes-enc-round a0 rk2 in
+    let b1 = aes-enc-round a1 rk2 in
+    let rk3 = raw-load-u128 (wrapping-add-i64 base 48) in
+    let c0 = aes-enc-round b0 rk3 in
+    let c1 = aes-enc-round b1 rk3 in
+    let rk4 = raw-load-u128 (wrapping-add-i64 base 64) in
+    let d0 = aes-enc-round c0 rk4 in
+    let d1 = aes-enc-round c1 rk4 in
+    let rk5 = raw-load-u128 (wrapping-add-i64 base 80) in
+    let e0 = aes-enc-round d0 rk5 in
+    let e1 = aes-enc-round d1 rk5 in
+    let rk6 = raw-load-u128 (wrapping-add-i64 base 96) in
+    let f0 = aes-enc-round e0 rk6 in
+    let f1 = aes-enc-round e1 rk6 in
+    let rk7 = raw-load-u128 (wrapping-add-i64 base 112) in
+    let g0 = aes-enc-round f0 rk7 in
+    let g1 = aes-enc-round f1 rk7 in
+    let rk8 = raw-load-u128 (wrapping-add-i64 base 128) in
+    let h0 = aes-enc-round g0 rk8 in
+    let h1 = aes-enc-round g1 rk8 in
+    let rk9 = raw-load-u128 (wrapping-add-i64 base 144) in
+    let i0 = aes-enc-round h0 rk9 in
+    let i1 = aes-enc-round h1 rk9 in
+    let rk10 = raw-load-u128 (wrapping-add-i64 base 160) in
+    let j0 = aes-enc-round i0 rk10 in
+    let j1 = aes-enc-round i1 rk10 in
+    let rk11 = raw-load-u128 (wrapping-add-i64 base 176) in
+    let l0 = aes-enc-round j0 rk11 in
+    let l1 = aes-enc-round j1 rk11 in
+    let rk12 = raw-load-u128 (wrapping-add-i64 base 192) in
+    let m0 = aes-enc-round l0 rk12 in
+    let m1 = aes-enc-round l1 rk12 in
+    let rk13 = raw-load-u128 (wrapping-add-i64 base 208) in
+    let n0 = aes-enc-round m0 rk13 in
+    let n1 = aes-enc-round m1 rk13 in
+    let rk14 = raw-load-u128 (wrapping-add-i64 base 224) in
+    let e-j0 = aes-enc-last n0 rk14 in
+    let ks = aes-enc-last n1 rk14 in
+    let ct = raw-load-u128 pt in
+    let _ = raw-store-u128 pt (bit-xor-u128 ct ks) in
+    let gyl = ghash-mul2-bar-hw base (bit-xor-u128 gy128 (swap-bytes-u128 ct)) (swap-bytes-u128 (ghash-length-block aad-len len)) h1l h1h h1x in
+    bit-xor-u128 (swap-bytes-u128 gyl) e-j0
 
   #[inline(always)]
   #[no-alloc]
@@ -2235,35 +2513,33 @@ module Net.Tls.Fast where
   gcm-seal-aes256-hw key seq buf-addr len aad-addr aad-len =
     let base = wrapping-u64-to-i64 key.aead-dma-base in
     let rk0 = raw-load-u128 base in
-    let rk1 = raw-load-u128 (wrapping-add-i64 base 16) in
-    let rk2 = raw-load-u128 (wrapping-add-i64 base 32) in
-    let rk3 = raw-load-u128 (wrapping-add-i64 base 48) in
-    let rk4 = raw-load-u128 (wrapping-add-i64 base 64) in
-    let rk5 = raw-load-u128 (wrapping-add-i64 base 80) in
-    let rk6 = raw-load-u128 (wrapping-add-i64 base 96) in
-    let rk7 = raw-load-u128 (wrapping-add-i64 base 112) in
-    let rk8 = raw-load-u128 (wrapping-add-i64 base 128) in
-    let rk9 = raw-load-u128 (wrapping-add-i64 base 144) in
-    let rk10 = raw-load-u128 (wrapping-add-i64 base 160) in
-    let rk11 = raw-load-u128 (wrapping-add-i64 base 176) in
-    let rk12 = raw-load-u128 (wrapping-add-i64 base 192) in
-    let rk13 = raw-load-u128 (wrapping-add-i64 base 208) in
-    let rk14 = raw-load-u128 (wrapping-add-i64 base 224) in
     let h1l = raw-load-u64 (wrapping-add-i64 base off-ghash-h1) in
     let h1h = raw-load-u64 (wrapping-add-i64 base (wrapping-add-i64 off-ghash-h1 8)) in
     let h1x = raw-load-u64 (wrapping-add-i64 base off-ghash-hx1) in
     let iv96 = gcm-iv96-from-base base seq in
     let iv96-rk0 = bit-xor-u128 iv96 rk0 in
     let j0-rk0 = bit-xor-u128 iv96-rk0 (wrapping-shl-u128 (u32-to-u128 (swap-bytes-u32 1)) 96) in
-    let e-j0 = aes-enc14-hw j0-rk0 rk1 rk2 rk3 rk4 rk5 rk6 rk7 rk8 rk9 rk10 rk11 rk12 rk13 rk14 in
     let gya = ghash-aad-hw base h1l h1h h1x aad-addr aad-len in
     let end128 = bit-and-u32 len 4294967168 in
     let gy128 = (if eq-u32 end128 0 then gya
-      else gcm-seal256-x8-loop iv96-rk0 rk1 rk2 rk3 rk4 rk5 rk6 rk7 rk8 rk9 rk10 rk11 rk12 rk13 rk14 base buf-addr 0 end128 2 gya) in
-    let gyc = (if eq-u32 end128 len then gy128
-      else gcm-seal256-tail-hw iv96-rk0 rk1 rk2 rk3 rk4 rk5 rk6 rk7 rk8 rk9 rk10 rk11 rk12 rk13 rk14 h1l h1h h1x buf-addr end128 len (wrapping-add-u32 2 (wrapping-shr-u32 end128 4)) gy128) in
-    let gyl = ghash-mul1-bar-hw (bit-xor-u128 gyc (swap-bytes-u128 (ghash-length-block aad-len len))) h1l h1h h1x in
-    let tag = bit-xor-u128 (swap-bytes-u128 gyl) e-j0 in
+      else gcm-seal256-x16-run base iv96-rk0 buf-addr end128 gya) in
+    let rem = wrapping-sub-u32 len end128 in
+    let tag = (if eq-u32 rem 1 then
+        let pt = wrapping-add-i64 buf-addr (u32-to-i64 end128) in
+        let ctr = wrapping-add-u32 2 (wrapping-shr-u32 end128 4) in
+        let s0 = bit-xor-u128 iv96-rk0 (wrapping-shl-u128 (u32-to-u128 (swap-bytes-u32 ctr)) 96) in
+        gcm-seal256-finish-rem1 base j0-rk0 s0 pt aad-len len gy128 h1l h1h h1x
+      else if eq-u32 rem 16 then
+        let pt = wrapping-add-i64 buf-addr (u32-to-i64 end128) in
+        let ctr = wrapping-add-u32 2 (wrapping-shr-u32 end128 4) in
+        let s0 = bit-xor-u128 iv96-rk0 (wrapping-shl-u128 (u32-to-u128 (swap-bytes-u32 ctr)) 96) in
+        gcm-seal256-finish-rem16 base j0-rk0 s0 pt aad-len len gy128 h1l h1h h1x
+      else
+        let gyc = (if eq-u32 rem 0 then gy128
+          else gcm-seal256-tail-hw base iv96-rk0 (wrapping-add-i64 buf-addr (u32-to-i64 end128)) rem (wrapping-add-u32 2 (wrapping-shr-u32 end128 4)) gy128) in
+        let e-j0 = aes-enc14-base-hw base j0-rk0 in
+        let gyl = ghash-mul1-bar-hw (bit-xor-u128 gyc (swap-bytes-u128 (ghash-length-block aad-len len))) h1l h1h h1x in
+        bit-xor-u128 (swap-bytes-u128 gyl) e-j0) in
     let _ = raw-store-u128 (wrapping-add-i64 buf-addr (u32-to-i64 len)) tag in
     na-true
 
@@ -2272,35 +2548,33 @@ module Net.Tls.Fast where
   gcm-open-aes256-hw key seq buf-addr len aad-addr aad-len =
     let base = wrapping-u64-to-i64 key.aead-dma-base in
     let rk0 = raw-load-u128 base in
-    let rk1 = raw-load-u128 (wrapping-add-i64 base 16) in
-    let rk2 = raw-load-u128 (wrapping-add-i64 base 32) in
-    let rk3 = raw-load-u128 (wrapping-add-i64 base 48) in
-    let rk4 = raw-load-u128 (wrapping-add-i64 base 64) in
-    let rk5 = raw-load-u128 (wrapping-add-i64 base 80) in
-    let rk6 = raw-load-u128 (wrapping-add-i64 base 96) in
-    let rk7 = raw-load-u128 (wrapping-add-i64 base 112) in
-    let rk8 = raw-load-u128 (wrapping-add-i64 base 128) in
-    let rk9 = raw-load-u128 (wrapping-add-i64 base 144) in
-    let rk10 = raw-load-u128 (wrapping-add-i64 base 160) in
-    let rk11 = raw-load-u128 (wrapping-add-i64 base 176) in
-    let rk12 = raw-load-u128 (wrapping-add-i64 base 192) in
-    let rk13 = raw-load-u128 (wrapping-add-i64 base 208) in
-    let rk14 = raw-load-u128 (wrapping-add-i64 base 224) in
     let h1l = raw-load-u64 (wrapping-add-i64 base off-ghash-h1) in
     let h1h = raw-load-u64 (wrapping-add-i64 base (wrapping-add-i64 off-ghash-h1 8)) in
     let h1x = raw-load-u64 (wrapping-add-i64 base off-ghash-hx1) in
     let iv96 = gcm-iv96-from-base base seq in
     let iv96-rk0 = bit-xor-u128 iv96 rk0 in
     let j0-rk0 = bit-xor-u128 iv96-rk0 (wrapping-shl-u128 (u32-to-u128 (swap-bytes-u32 1)) 96) in
-    let e-j0 = aes-enc14-hw j0-rk0 rk1 rk2 rk3 rk4 rk5 rk6 rk7 rk8 rk9 rk10 rk11 rk12 rk13 rk14 in
     let gya = ghash-aad-hw base h1l h1h h1x aad-addr aad-len in
     let end128 = bit-and-u32 len 4294967168 in
     let gy128 = (if eq-u32 end128 0 then gya
-      else gcm-open256-x8-loop iv96-rk0 rk1 rk2 rk3 rk4 rk5 rk6 rk7 rk8 rk9 rk10 rk11 rk12 rk13 rk14 base buf-addr 0 end128 2 gya) in
-    let gyc = (if eq-u32 end128 len then gy128
-      else gcm-open256-tail-hw iv96-rk0 rk1 rk2 rk3 rk4 rk5 rk6 rk7 rk8 rk9 rk10 rk11 rk12 rk13 rk14 h1l h1h h1x buf-addr end128 len (wrapping-add-u32 2 (wrapping-shr-u32 end128 4)) gy128) in
-    let gyl = ghash-mul1-bar-hw (bit-xor-u128 gyc (swap-bytes-u128 (ghash-length-block aad-len len))) h1l h1h h1x in
-    let expected = bit-xor-u128 (swap-bytes-u128 gyl) e-j0 in
+      else gcm-open256-x16-run base iv96-rk0 buf-addr end128 gya) in
+    let rem = wrapping-sub-u32 len end128 in
+    let expected = (if eq-u32 rem 1 then
+        let pt = wrapping-add-i64 buf-addr (u32-to-i64 end128) in
+        let ctr = wrapping-add-u32 2 (wrapping-shr-u32 end128 4) in
+        let s0 = bit-xor-u128 iv96-rk0 (wrapping-shl-u128 (u32-to-u128 (swap-bytes-u32 ctr)) 96) in
+        gcm-open256-finish-rem1 base j0-rk0 s0 pt aad-len len gy128 h1l h1h h1x
+      else if eq-u32 rem 16 then
+        let pt = wrapping-add-i64 buf-addr (u32-to-i64 end128) in
+        let ctr = wrapping-add-u32 2 (wrapping-shr-u32 end128 4) in
+        let s0 = bit-xor-u128 iv96-rk0 (wrapping-shl-u128 (u32-to-u128 (swap-bytes-u32 ctr)) 96) in
+        gcm-open256-finish-rem16 base j0-rk0 s0 pt aad-len len gy128 h1l h1h h1x
+      else
+        let gyc = (if eq-u32 rem 0 then gy128
+          else gcm-open256-tail-hw base iv96-rk0 (wrapping-add-i64 buf-addr (u32-to-i64 end128)) rem (wrapping-add-u32 2 (wrapping-shr-u32 end128 4)) gy128) in
+        let e-j0 = aes-enc14-base-hw base j0-rk0 in
+        let gyl = ghash-mul1-bar-hw (bit-xor-u128 gyc (swap-bytes-u128 (ghash-length-block aad-len len))) h1l h1h h1x in
+        bit-xor-u128 (swap-bytes-u128 gyl) e-j0) in
     let received = raw-load-u128 (wrapping-add-i64 buf-addr (u32-to-i64 len)) in
     let diff = bit-xor-u128 expected received in
     if eq-u128 diff 0 then na-true
@@ -2385,7 +2659,7 @@ module Net.Tls.Fast where
     else na-false
 
   -- =========================================================================
-  -- 7. Zero-alloc ChaCha20-Poly1305 In-Place Seal / Open over DMA buffers
+  -- 7. Zero-alloc 4-Way Interleaved NEON ChaCha20 + 4-Way Radix-2^44 Poly1305
   -- =========================================================================
 
   -- | Unboxed 3-limb Poly1305 accumulator (24-byte POD, zero heap allocation).
@@ -2411,50 +2685,6 @@ module Net.Tls.Fast where
 
   #[inline(always)]
   #[no-alloc]
-  chacha-bump :: U128 -> U128
-  chacha-bump row3 = simd-u32x4-add row3 (u64-to-u128 1)
-
-  #[no-alloc]
-  chacha-xor-full-dma :: I64 -> U128 -> U128 -> U128 -> U128 -> U128 -> U128 -> U128 -> U128 -> I64 ->{MVar} Unit
-  chacha-xor-full-dma rem i0 i1 i2 i3 a b c d p =
-    if eq-i64 rem 0 then
-      let s0 = simd-u32x4-add a i0 in
-      let s1 = simd-u32x4-add b i1 in
-      let s2 = simd-u32x4-add c i2 in
-      let s3 = simd-u32x4-add d i3 in
-      let _ = raw-store-u128 p (bit-xor-u128 (raw-load-u128 p) s0) in
-      let p16 = wrapping-add-i64 p 16 in
-      let _ = raw-store-u128 p16 (bit-xor-u128 (raw-load-u128 p16) s1) in
-      let p32 = wrapping-add-i64 p 32 in
-      let _ = raw-store-u128 p32 (bit-xor-u128 (raw-load-u128 p32) s2) in
-      let p48 = wrapping-add-i64 p 48 in
-      raw-store-u128 p48 (bit-xor-u128 (raw-load-u128 p48) s3)
-    else
-      let a1 = simd-u32x4-add a b in
-      let d1 = simd-u32x4-rotl (bit-xor-u128 d a1) 16 in
-      let c1 = simd-u32x4-add c d1 in
-      let b1 = simd-u32x4-rotl (bit-xor-u128 b c1) 12 in
-      let a2 = simd-u32x4-add a1 b1 in
-      let d2 = simd-u32x4-rotl (bit-xor-u128 d1 a2) 8 in
-      let c2 = simd-u32x4-add c1 d2 in
-      let b2 = simd-u32x4-rotl (bit-xor-u128 b1 c2) 7 in
-      let b3 = rotate-left-u128 b2 96 in
-      let c3 = rotate-left-u128 c2 64 in
-      let d3 = rotate-left-u128 d2 32 in
-      let a4 = simd-u32x4-add a2 b3 in
-      let d4 = simd-u32x4-rotl (bit-xor-u128 d3 a4) 16 in
-      let c4 = simd-u32x4-add c3 d4 in
-      let b4 = simd-u32x4-rotl (bit-xor-u128 b3 c4) 12 in
-      let a5 = simd-u32x4-add a4 b4 in
-      let d5 = simd-u32x4-rotl (bit-xor-u128 d4 a5) 8 in
-      let c5 = simd-u32x4-add c4 d5 in
-      let b5 = simd-u32x4-rotl (bit-xor-u128 b4 c5) 7 in
-      let b6 = rotate-left-u128 b5 32 in
-      let c6 = rotate-left-u128 c5 64 in
-      let d6 = rotate-left-u128 d5 96 in
-      chacha-xor-full-dma (wrapping-sub-i64 rem 1) i0 i1 i2 i3 a5 b6 c6 d6 p
-
-  #[no-alloc]
   xor-row-dma :: I64 -> U32 -> U32 -> U128 ->{MVar} Unit
   xor-row-dma p off len ks =
     if ge-u32 off len then ()
@@ -2466,175 +2696,623 @@ module Net.Tls.Fast where
       else
         raw-xor-partial-in-place dst 0 rem ks
 
+  -- | Pure GP U32 scalar ChaCha20 1-block rounds (zero fmov, zero NEON-GP bounce).
+  #[inline(always)]
   #[no-alloc]
-  chacha-xor-tail-dma :: I64 -> U128 -> U128 -> U128 -> U128 -> U128 -> U128 -> U128 -> U128 -> I64 -> U32 ->{MVar} Unit
-  chacha-xor-tail-dma rem i0 i1 i2 i3 a b c d p rem-len =
-    if eq-i64 rem 0 then
-      let s0 = simd-u32x4-add a i0 in
-      let s1 = simd-u32x4-add b i1 in
-      let s2 = simd-u32x4-add c i2 in
-      let s3 = simd-u32x4-add d i3 in
-      let _ = xor-row-dma p 0 rem-len s0 in
-      let _ = xor-row-dma p 16 rem-len s1 in
-      let _ = xor-row-dma p 32 rem-len s2 in
-      xor-row-dma p 48 rem-len s3
-    else
-      let a1 = simd-u32x4-add a b in
-      let d1 = simd-u32x4-rotl (bit-xor-u128 d a1) 16 in
-      let c1 = simd-u32x4-add c d1 in
-      let b1 = simd-u32x4-rotl (bit-xor-u128 b c1) 12 in
-      let a2 = simd-u32x4-add a1 b1 in
-      let d2 = simd-u32x4-rotl (bit-xor-u128 d1 a2) 8 in
-      let c2 = simd-u32x4-add c1 d2 in
-      let b2 = simd-u32x4-rotl (bit-xor-u128 b1 c2) 7 in
-      let b3 = rotate-left-u128 b2 96 in
-      let c3 = rotate-left-u128 c2 64 in
-      let d3 = rotate-left-u128 d2 32 in
-      let a4 = simd-u32x4-add a2 b3 in
-      let d4 = simd-u32x4-rotl (bit-xor-u128 d3 a4) 16 in
-      let c4 = simd-u32x4-add c3 d4 in
-      let b4 = simd-u32x4-rotl (bit-xor-u128 b3 c4) 12 in
-      let a5 = simd-u32x4-add a4 b4 in
-      let d5 = simd-u32x4-rotl (bit-xor-u128 d4 a5) 8 in
-      let c5 = simd-u32x4-add c4 d5 in
-      let b5 = simd-u32x4-rotl (bit-xor-u128 b4 c5) 7 in
-      let b6 = rotate-left-u128 b5 32 in
-      let c6 = rotate-left-u128 c5 64 in
-      let d6 = rotate-left-u128 d5 96 in
-      chacha-xor-tail-dma (wrapping-sub-i64 rem 1) i0 i1 i2 i3 a5 b6 c6 d6 p rem-len
-
-  #[no-alloc]
-  chacha-xor-dma-loop :: U128 -> U128 -> U128 -> U128 -> I64 -> U32 -> U32 ->{MVar} Unit
-  chacha-xor-dma-loop r0 k0 k1 row3 buf-addr off len =
-    if ge-u32 off len then ()
-    else
-      let rem = wrapping-sub-u32 len off in
-      let p = wrapping-add-i64 buf-addr (u32-to-i64 off) in
-      if ge-u32 rem 64 then
-        let _ = chacha-xor-full-dma 10 r0 k0 k1 row3 r0 k0 k1 row3 p in
-        chacha-xor-dma-loop r0 k0 k1 (chacha-bump row3) buf-addr (wrapping-add-u32 off 64) len
+  chacha1-gp-xor-rounds :: U32 -> I64 -> U32 -> I64 -> U32 -> U32 -> U32 -> U32 -> U32 -> U32 -> U32 -> U32 -> U32 -> U32 -> U32 -> U32 -> U32 -> U32 -> U32 -> U32 -> U32 ->{MVar} Unit
+  chacha1-gp-xor-rounds rem base ctr p rem-len v0 v1 v2 v3 v4 v5 v6 v7 v8 v9 v10 v11 v12 v13 v14 v15 =
+    if eq-u32 rem 0 then
+      let w0 = wrapping-add-u32 v0 1634760805 in
+      if eq-u32 rem-len 1 then
+        raw-store-u8 p (bit-xor-u8 (raw-load-u8 p) (wrapping-u32-to-u8 w0))
       else
-        chacha-xor-tail-dma 10 r0 k0 k1 row3 r0 k0 k1 row3 p rem
+        let w1 = wrapping-add-u32 v1 857760878 in
+        let w2 = wrapping-add-u32 v2 2036477234 in
+        let w3 = wrapping-add-u32 v3 1797285236 in
+        let w4 = wrapping-add-u32 v4 (raw-load-u32 (wrapping-add-i64 base off-chacha-k0)) in
+        let w5 = wrapping-add-u32 v5 (raw-load-u32 (wrapping-add-i64 base (wrapping-add-i64 off-chacha-k0 4))) in
+        let w6 = wrapping-add-u32 v6 (raw-load-u32 (wrapping-add-i64 base (wrapping-add-i64 off-chacha-k0 8))) in
+        let w7 = wrapping-add-u32 v7 (raw-load-u32 (wrapping-add-i64 base (wrapping-add-i64 off-chacha-k0 12))) in
+        let w8 = wrapping-add-u32 v8 (raw-load-u32 (wrapping-add-i64 base off-chacha-k1)) in
+        let w9 = wrapping-add-u32 v9 (raw-load-u32 (wrapping-add-i64 base (wrapping-add-i64 off-chacha-k1 4))) in
+        let w10 = wrapping-add-u32 v10 (raw-load-u32 (wrapping-add-i64 base (wrapping-add-i64 off-chacha-k1 8))) in
+        let w11 = wrapping-add-u32 v11 (raw-load-u32 (wrapping-add-i64 base (wrapping-add-i64 off-chacha-k1 12))) in
+        let w12 = wrapping-add-u32 v12 ctr in
+        let w13 = wrapping-add-u32 v13 (raw-load-u32 (wrapping-add-i64 base off-scratch-nonce)) in
+        let w14 = wrapping-add-u32 v14 (raw-load-u32 (wrapping-add-i64 base (wrapping-add-i64 off-scratch-nonce 4))) in
+        let w15 = wrapping-add-u32 v15 (raw-load-u32 (wrapping-add-i64 base (wrapping-add-i64 off-scratch-nonce 8))) in
+        if ge-u32 rem-len 64 then
+          let _0 = raw-store-u32 p (bit-xor-u32 (raw-load-u32 p) w0) in
+          let _1 = raw-store-u32 (wrapping-add-i64 p 4) (bit-xor-u32 (raw-load-u32 (wrapping-add-i64 p 4)) w1) in
+          let _2 = raw-store-u32 (wrapping-add-i64 p 8) (bit-xor-u32 (raw-load-u32 (wrapping-add-i64 p 8)) w2) in
+          let _3 = raw-store-u32 (wrapping-add-i64 p 12) (bit-xor-u32 (raw-load-u32 (wrapping-add-i64 p 12)) w3) in
+          let _4 = raw-store-u32 (wrapping-add-i64 p 16) (bit-xor-u32 (raw-load-u32 (wrapping-add-i64 p 16)) w4) in
+          let _5 = raw-store-u32 (wrapping-add-i64 p 20) (bit-xor-u32 (raw-load-u32 (wrapping-add-i64 p 20)) w5) in
+          let _6 = raw-store-u32 (wrapping-add-i64 p 24) (bit-xor-u32 (raw-load-u32 (wrapping-add-i64 p 24)) w6) in
+          let _7 = raw-store-u32 (wrapping-add-i64 p 28) (bit-xor-u32 (raw-load-u32 (wrapping-add-i64 p 28)) w7) in
+          let _8 = raw-store-u32 (wrapping-add-i64 p 32) (bit-xor-u32 (raw-load-u32 (wrapping-add-i64 p 32)) w8) in
+          let _9 = raw-store-u32 (wrapping-add-i64 p 36) (bit-xor-u32 (raw-load-u32 (wrapping-add-i64 p 36)) w9) in
+          let _a = raw-store-u32 (wrapping-add-i64 p 40) (bit-xor-u32 (raw-load-u32 (wrapping-add-i64 p 40)) w10) in
+          let _b = raw-store-u32 (wrapping-add-i64 p 44) (bit-xor-u32 (raw-load-u32 (wrapping-add-i64 p 44)) w11) in
+          let _c = raw-store-u32 (wrapping-add-i64 p 48) (bit-xor-u32 (raw-load-u32 (wrapping-add-i64 p 48)) w12) in
+          let _d = raw-store-u32 (wrapping-add-i64 p 52) (bit-xor-u32 (raw-load-u32 (wrapping-add-i64 p 52)) w13) in
+          let _e = raw-store-u32 (wrapping-add-i64 p 56) (bit-xor-u32 (raw-load-u32 (wrapping-add-i64 p 56)) w14) in
+          raw-store-u32 (wrapping-add-i64 p 60) (bit-xor-u32 (raw-load-u32 (wrapping-add-i64 p 60)) w15)
+        else
+          let _0 = xor-row-dma p 0 rem-len (simd-u32x4-pack w0 w1 w2 w3) in
+          let _1 = xor-row-dma p 16 rem-len (simd-u32x4-pack w4 w5 w6 w7) in
+          let _2 = xor-row-dma p 32 rem-len (simd-u32x4-pack w8 w9 w10 w11) in
+          xor-row-dma p 48 rem-len (simd-u32x4-pack w12 w13 w14 w15)
+    else
+      let a0 = wrapping-add-u32 v0 v4 in let d0 = rotate-left-u32 (bit-xor-u32 v12 a0) 16 in let c0 = wrapping-add-u32 v8 d0 in let b0 = rotate-left-u32 (bit-xor-u32 v4 c0) 12 in
+      let a0b = wrapping-add-u32 a0 b0 in let d0b = rotate-left-u32 (bit-xor-u32 d0 a0b) 8 in let c0b = wrapping-add-u32 c0 d0b in let b0b = rotate-left-u32 (bit-xor-u32 b0 c0b) 7 in
+      let a1 = wrapping-add-u32 v1 v5 in let d1 = rotate-left-u32 (bit-xor-u32 v13 a1) 16 in let c1 = wrapping-add-u32 v9 d1 in let b1 = rotate-left-u32 (bit-xor-u32 v5 c1) 12 in
+      let a1b = wrapping-add-u32 a1 b1 in let d1b = rotate-left-u32 (bit-xor-u32 d1 a1b) 8 in let c1b = wrapping-add-u32 c1 d1b in let b1b = rotate-left-u32 (bit-xor-u32 b1 c1b) 7 in
+      let a2 = wrapping-add-u32 v2 v6 in let d2 = rotate-left-u32 (bit-xor-u32 v14 a2) 16 in let c2 = wrapping-add-u32 v10 d2 in let b2 = rotate-left-u32 (bit-xor-u32 v6 c2) 12 in
+      let a2b = wrapping-add-u32 a2 b2 in let d2b = rotate-left-u32 (bit-xor-u32 d2 a2b) 8 in let c2b = wrapping-add-u32 c2 d2b in let b2b = rotate-left-u32 (bit-xor-u32 b2 c2b) 7 in
+      let a3 = wrapping-add-u32 v3 v7 in let d3 = rotate-left-u32 (bit-xor-u32 v15 a3) 16 in let c3 = wrapping-add-u32 v11 d3 in let b3 = rotate-left-u32 (bit-xor-u32 v7 c3) 12 in
+      let a3b = wrapping-add-u32 a3 b3 in let d3b = rotate-left-u32 (bit-xor-u32 d3 a3b) 8 in let c3b = wrapping-add-u32 c3 d3b in let b3b = rotate-left-u32 (bit-xor-u32 b3 c3b) 7 in
+      let e0 = wrapping-add-u32 a0b b1b in let h3 = rotate-left-u32 (bit-xor-u32 d3b e0) 16 in let g2 = wrapping-add-u32 c2b h3 in let f1 = rotate-left-u32 (bit-xor-u32 b1b g2) 12 in
+      let e0b = wrapping-add-u32 e0 f1 in let h3b = rotate-left-u32 (bit-xor-u32 h3 e0b) 8 in let g2b = wrapping-add-u32 g2 h3b in let f1b = rotate-left-u32 (bit-xor-u32 f1 g2b) 7 in
+      let e1 = wrapping-add-u32 a1b b2b in let h0 = rotate-left-u32 (bit-xor-u32 d0b e1) 16 in let g3 = wrapping-add-u32 c3b h0 in let f2 = rotate-left-u32 (bit-xor-u32 b2b g3) 12 in
+      let e1b = wrapping-add-u32 e1 f2 in let h0b = rotate-left-u32 (bit-xor-u32 h0 e1b) 8 in let g3b = wrapping-add-u32 g3 h0b in let f2b = rotate-left-u32 (bit-xor-u32 f2 g3b) 7 in
+      let e2 = wrapping-add-u32 a2b b3b in let h1 = rotate-left-u32 (bit-xor-u32 d1b e2) 16 in let g0 = wrapping-add-u32 c0b h1 in let f3 = rotate-left-u32 (bit-xor-u32 b3b g0) 12 in
+      let e2b = wrapping-add-u32 e2 f3 in let h1b = rotate-left-u32 (bit-xor-u32 h1 e2b) 8 in let g0b = wrapping-add-u32 g0 h1b in let f3b = rotate-left-u32 (bit-xor-u32 f3 g0b) 7 in
+      let e3 = wrapping-add-u32 a3b b0b in let h2 = rotate-left-u32 (bit-xor-u32 d2b e3) 16 in let g1 = wrapping-add-u32 c1b h2 in let f0 = rotate-left-u32 (bit-xor-u32 b0b g1) 12 in
+      let e3b = wrapping-add-u32 e3 f0 in let h2b = rotate-left-u32 (bit-xor-u32 h2 e3b) 8 in let g1b = wrapping-add-u32 g1 h2b in let f0b = rotate-left-u32 (bit-xor-u32 f0 g1b) 7 in
+      chacha1-gp-xor-rounds (wrapping-sub-u32 rem 1) base ctr p rem-len e0b e1b e2b e3b f0b f1b f2b f3b g0b g1b g2b g3b h0b h1b h2b h3b
+
+  #[inline(never)]
+  #[unroll(0)]
+  #[no-alloc]
+  chacha1-xor-tail-loop :: I64 -> I64 -> U32 -> U32 ->{MVar} Unit
+  chacha1-xor-tail-loop base p rem ctr =
+    if eq-u32 rem 0 then ()
+    else
+      let k0 = raw-load-u32 (wrapping-add-i64 base off-chacha-k0) in
+      let k1 = raw-load-u32 (wrapping-add-i64 base (wrapping-add-i64 off-chacha-k0 4)) in
+      let k2 = raw-load-u32 (wrapping-add-i64 base (wrapping-add-i64 off-chacha-k0 8)) in
+      let k3 = raw-load-u32 (wrapping-add-i64 base (wrapping-add-i64 off-chacha-k0 12)) in
+      let k4 = raw-load-u32 (wrapping-add-i64 base off-chacha-k1) in
+      let k5 = raw-load-u32 (wrapping-add-i64 base (wrapping-add-i64 off-chacha-k1 4)) in
+      let k6 = raw-load-u32 (wrapping-add-i64 base (wrapping-add-i64 off-chacha-k1 8)) in
+      let k7 = raw-load-u32 (wrapping-add-i64 base (wrapping-add-i64 off-chacha-k1 12)) in
+      let n0 = raw-load-u32 (wrapping-add-i64 base off-scratch-nonce) in
+      let n1 = raw-load-u32 (wrapping-add-i64 base (wrapping-add-i64 off-scratch-nonce 4)) in
+      let n2 = raw-load-u32 (wrapping-add-i64 base (wrapping-add-i64 off-scratch-nonce 8)) in
+      let _ = chacha1-gp-xor-rounds 10 base ctr p rem 1634760805 857760878 2036477234 1797285236 k0 k1 k2 k3 k4 k5 k6 k7 ctr n0 n1 n2 in
+      if ge-u32 rem 64 then
+        chacha1-xor-tail-loop base (wrapping-add-i64 p 64) (wrapping-sub-u32 rem 64) (wrapping-add-u32 ctr 1)
+      else ()
+
+  -- --- 4-Way Radix-2^64 Poly1305 (64 bytes per single reduction mod 2^130 - 5) ---
 
   #[inline(always)]
   #[no-alloc]
-  poly-step-na :: U64 -> U64 -> U64 -> U64 -> U64 -> U64 -> U64 -> U64 -> U64 -> PolyState
-  poly-step-na r0 r1 s1 h0 h1 h2 m0 m1 hibit =
-    let t0 = wrapping-add-u128 (u64-to-u128 h0) (u64-to-u128 m0) in
-    let a0 = wrapping-u128-to-u64 t0 in
-    let t1 = wrapping-add-u128 (wrapping-add-u128 (u64-to-u128 h1) (u64-to-u128 m1)) (wrapping-shr-u128 t0 64) in
-    let a1 = wrapping-u128-to-u64 t1 in
-    let a2 = wrapping-add-u64 (wrapping-add-u64 h2 hibit) (wrapping-u128-to-u64 (wrapping-shr-u128 t1 64)) in
-    let ua0 = u64-to-u128 a0 in
-    let ua1 = u64-to-u128 a1 in
-    let d0 = wrapping-add-u128 (wrapping-mul-u128 ua0 (u64-to-u128 r0)) (wrapping-mul-u128 ua1 (u64-to-u128 s1)) in
-    let p0 = wrapping-u128-to-u64 d0 in
-    let d1a = wrapping-add-u128 (wrapping-mul-u128 ua0 (u64-to-u128 r1)) (wrapping-mul-u128 ua1 (u64-to-u128 r0)) in
-    let d1b = wrapping-add-u128 (u64-to-u128 (wrapping-mul-u64 a2 s1)) (wrapping-shr-u128 d0 64) in
-    let d1 = wrapping-add-u128 d1a d1b in
-    let p1 = wrapping-u128-to-u64 d1 in
-    let d2 = wrapping-add-u64 (wrapping-mul-u64 a2 r0) (wrapping-u128-to-u64 (wrapping-shr-u128 d1 64)) in
-    let h2lo = bit-and-u64 d2 3 in
-    let c = wrapping-shr-u64 d2 2 in
+  poly64-reduce :: U128 -> U128 -> U128 -> U128 -> U64 -> PolyState
+  poly64-reduce s0 s1 s2 s3 s4 =
+    let w0 = wrapping-u128-to-u64 s0 in
+    let t1 = wrapping-add-u128 s1 (wrapping-shr-u128 s0 64) in
+    let w1 = wrapping-u128-to-u64 t1 in
+    let t2 = wrapping-add-u128 s2 (wrapping-shr-u128 t1 64) in
+    let w2 = wrapping-u128-to-u64 t2 in
+    let t3 = wrapping-add-u128 s3 (wrapping-shr-u128 t2 64) in
+    let w3 = wrapping-u128-to-u64 t3 in
+    let w4 = wrapping-add-u64 s4 (wrapping-u128-to-u64 (wrapping-shr-u128 t3 64)) in
+    let rem2 = bit-and-u64 w2 3 in
+    let q0 = bit-or-u64 (wrapping-shr-u64 w2 2) (wrapping-shl-u64 w3 62) in
+    let q1 = bit-or-u64 (wrapping-shr-u64 w3 2) (wrapping-shl-u64 w4 62) in
+    let q2 = wrapping-shr-u64 w4 2 in
+    let z0 = wrapping-add-u128 (u64-to-u128 w0) (wrapping-mul-u128 (u64-to-u128 q0) 5) in
+    let z1 = wrapping-add-u128 (wrapping-add-u128 (u64-to-u128 w1) (wrapping-shr-u128 z0 64)) (wrapping-mul-u128 (u64-to-u128 q1) 5) in
+    let z2 = wrapping-add-u64 (wrapping-add-u64 rem2 (wrapping-u128-to-u64 (wrapping-shr-u128 z1 64))) (wrapping-mul-u64 q2 5) in
+    let c = wrapping-shr-u64 z2 2 in
     let fivec = wrapping-add-u64 c (wrapping-shl-u64 c 2) in
-    let u0 = wrapping-add-u128 (u64-to-u128 p0) (u64-to-u128 fivec) in
-    let nh0 = wrapping-u128-to-u64 u0 in
-    let u1 = wrapping-add-u128 (u64-to-u128 p1) (wrapping-shr-u128 u0 64) in
-    let nh1 = wrapping-u128-to-u64 u1 in
-    let nh2 = wrapping-add-u64 h2lo (wrapping-u128-to-u64 (wrapping-shr-u128 u1 64)) in
-    PolyState nh0 nh1 nh2
+    let f0 = wrapping-add-u128 (u64-to-u128 (wrapping-u128-to-u64 z0)) (u64-to-u128 fivec) in
+    let f1 = wrapping-add-u128 (u64-to-u128 (wrapping-u128-to-u64 z1)) (wrapping-shr-u128 f0 64) in
+    let f2 = wrapping-add-u64 (bit-and-u64 z2 3) (wrapping-u128-to-u64 (wrapping-shr-u128 f1 64)) in
+    PolyState (wrapping-u128-to-u64 f0) (wrapping-u128-to-u64 f1) f2
 
+  #[inline(always)]
   #[no-alloc]
-  poly-absorb-dma :: I64 -> U64 -> U64 -> U64 -> I64 -> U32 -> U32 -> U64 -> U64 -> U64 ->{MVar} Unit
-  poly-absorb-dma scratch r0 r1 s1 addr off len h0 h1 h2 =
-    if ge-u32 off len then
-      let _ = raw-store-u64 scratch h0 in
-      let _ = raw-store-u64 (wrapping-add-i64 scratch 8) h1 in
-      raw-store-u64 (wrapping-add-i64 scratch 16) h2
+  poly64-canon :: U64 -> U64 -> U64 -> PolyState
+  poly64-canon h0 h1 h2 =
+    let c = wrapping-shr-u64 h2 2 in
+    let fivec = wrapping-add-u64 c (wrapping-shl-u64 c 2) in
+    let u0w = wrapping-add-u128 (u64-to-u128 h0) (u64-to-u128 fivec) in
+    let u0 = wrapping-u128-to-u64 u0w in
+    let u1w = wrapping-add-u128 (u64-to-u128 h1) (wrapping-shr-u128 u0w 64) in
+    let u1 = wrapping-u128-to-u64 u1w in
+    let u2 = wrapping-add-u64 (bit-and-u64 h2 3) (wrapping-u128-to-u64 (wrapping-shr-u128 u1w 64)) in
+    let g0w = wrapping-add-u128 (u64-to-u128 u0) 5 in
+    let g0 = wrapping-u128-to-u64 g0w in
+    let g1w = wrapping-add-u128 (u64-to-u128 u1) (wrapping-shr-u128 g0w 64) in
+    let g1 = wrapping-u128-to-u64 g1w in
+    let g2 = wrapping-add-u64 u2 (wrapping-u128-to-u64 (wrapping-shr-u128 g1w 64)) in
+    let mask = wrapping-sub-u64 0 (wrapping-shr-u64 g2 2) in
+    let nmask = bit-not-u64 mask in
+    let r0 = bit-or-u64 (bit-and-u64 g0 mask) (bit-and-u64 u0 nmask) in
+    let r1 = bit-or-u64 (bit-and-u64 g1 mask) (bit-and-u64 u1 nmask) in
+    let r2 = bit-or-u64 (bit-and-u64 (bit-and-u64 g2 3) mask) (bit-and-u64 u2 nmask) in
+    PolyState r0 r1 r2
+
+  #[inline(always)]
+  #[no-alloc]
+  poly64-mul-norm :: U64 -> U64 -> U64 -> U64 -> U64 -> U64 -> PolyState
+  poly64-mul-norm a0 a1 a2 b0 b1 b2 =
+    let p00 = wrapping-mul-u128 (u64-to-u128 a0) (u64-to-u128 b0) in
+    let p01 = wrapping-mul-u128 (u64-to-u128 a0) (u64-to-u128 b1) in
+    let p10 = wrapping-mul-u128 (u64-to-u128 a1) (u64-to-u128 b0) in
+    let p11 = wrapping-mul-u128 (u64-to-u128 a1) (u64-to-u128 b1) in
+    let p02 = wrapping-mul-u128 (u64-to-u128 a0) (u64-to-u128 b2) in
+    let p20 = wrapping-mul-u128 (u64-to-u128 a2) (u64-to-u128 b0) in
+    let p12 = wrapping-mul-u128 (u64-to-u128 a1) (u64-to-u128 b2) in
+    let p21 = wrapping-mul-u128 (u64-to-u128 a2) (u64-to-u128 b1) in
+    let s0 = u64-to-u128 (wrapping-u128-to-u64 p00) in
+    let s1 = wrapping-add-u128 (wrapping-add-u128 (wrapping-shr-u128 p00 64) (u64-to-u128 (wrapping-u128-to-u64 p01))) (u64-to-u128 (wrapping-u128-to-u64 p10)) in
+    let s2 = wrapping-add-u128 (wrapping-add-u128 (wrapping-add-u128 (wrapping-add-u128 (wrapping-shr-u128 p01 64) (wrapping-shr-u128 p10 64)) (u64-to-u128 (wrapping-u128-to-u64 p11))) p02) p20 in
+    let s3 = wrapping-add-u128 (wrapping-add-u128 (wrapping-shr-u128 p11 64) p12) p21 in
+    let s4 = wrapping-mul-u64 a2 b2 in
+    let red = poly64-reduce s0 s1 s2 s3 s4 in
+    poly64-canon red.poly-h0 red.poly-h1 red.poly-h2
+
+  #[inline(always)]
+  #[no-alloc]
+  poly64-init-powers :: I64 -> U128 ->{MVar} Unit
+  poly64-init-powers base rk =
+    let r10 = bit-and-u64 (wrapping-u128-to-u64 rk) 1152921487695413247 in
+    let r11 = bit-and-u64 (wrapping-u128-to-u64 (wrapping-shr-u128 rk 64)) 1152921487695413244 in
+    let r2 = poly64-mul-norm r10 r11 0 r10 r11 0 in
+    let r3 = poly64-mul-norm r2.poly-h0 r2.poly-h1 r2.poly-h2 r10 r11 0 in
+    let r4 = poly64-mul-norm r2.poly-h0 r2.poly-h1 r2.poly-h2 r2.poly-h0 r2.poly-h1 r2.poly-h2 in
+    let t0w = wrapping-add-u128 (wrapping-add-u128 (u64-to-u128 r3.poly-h0) (u64-to-u128 r2.poly-h0)) (u64-to-u128 r10) in
+    let t1w = wrapping-add-u128 (wrapping-add-u128 (wrapping-add-u128 (u64-to-u128 r3.poly-h1) (u64-to-u128 r2.poly-h1)) (u64-to-u128 r11)) (wrapping-shr-u128 t0w 64) in
+    let t2w = wrapping-add-u64 (wrapping-add-u64 r3.poly-h2 r2.poly-h2) (wrapping-u128-to-u64 (wrapping-shr-u128 t1w 64)) in
+    let ts = poly64-canon (wrapping-u128-to-u64 t0w) (wrapping-u128-to-u64 t1w) t2w in
+    let pp = wrapping-add-i64 base off-poly-base in
+    let _0 = raw-store-u64 pp r4.poly-h0 in
+    let _1 = raw-store-u64 (wrapping-add-i64 pp 8) r4.poly-h1 in
+    let _2 = raw-store-u64 (wrapping-add-i64 pp 16) r4.poly-h2 in
+    let _3 = raw-store-u64 (wrapping-add-i64 pp 24) r3.poly-h0 in
+    let _4 = raw-store-u64 (wrapping-add-i64 pp 32) r3.poly-h1 in
+    let _5 = raw-store-u64 (wrapping-add-i64 pp 40) r3.poly-h2 in
+    let _6 = raw-store-u64 (wrapping-add-i64 pp 48) r2.poly-h0 in
+    let _7 = raw-store-u64 (wrapping-add-i64 pp 56) r2.poly-h1 in
+    let _8 = raw-store-u64 (wrapping-add-i64 pp 64) r2.poly-h2 in
+    let _9 = raw-store-u64 (wrapping-add-i64 pp 72) r10 in
+    let _a = raw-store-u64 (wrapping-add-i64 pp 80) r11 in
+    let _b = raw-store-u64 (wrapping-add-i64 pp 88) 0 in
+    let _c = raw-store-u64 (wrapping-add-i64 pp 96) ts.poly-h0 in
+    let _d = raw-store-u64 (wrapping-add-i64 pp 104) ts.poly-h1 in
+    raw-store-u64 (wrapping-add-i64 pp 112) ts.poly-h2
+
+  #[inline(always)]
+  #[no-alloc]
+  chacha1-otk-gp-rounds :: U32 -> I64 -> U32 -> U32 -> U32 -> U32 -> U32 -> U32 -> U32 -> U32 -> U32 -> U32 -> U32 -> U32 -> U32 -> U32 -> U32 -> U32 ->{MVar} U128
+  chacha1-otk-gp-rounds rem base v0 v1 v2 v3 v4 v5 v6 v7 v8 v9 v10 v11 v12 v13 v14 v15 =
+    if eq-u32 rem 0 then
+      let r0 = wrapping-add-u32 v0 1634760805 in
+      let r1 = wrapping-add-u32 v1 857760878 in
+      let r2 = wrapping-add-u32 v2 2036477234 in
+      let r3 = wrapping-add-u32 v3 1797285236 in
+      let s0 = wrapping-add-u32 v4 (raw-load-u32 (wrapping-add-i64 base off-chacha-k0)) in
+      let s1 = wrapping-add-u32 v5 (raw-load-u32 (wrapping-add-i64 base (wrapping-add-i64 off-chacha-k0 4))) in
+      let s2 = wrapping-add-u32 v6 (raw-load-u32 (wrapping-add-i64 base (wrapping-add-i64 off-chacha-k0 8))) in
+      let s3 = wrapping-add-u32 v7 (raw-load-u32 (wrapping-add-i64 base (wrapping-add-i64 off-chacha-k0 12))) in
+      let rk = simd-u32x4-pack r0 r1 r2 r3 in
+      let s = simd-u32x4-pack s0 s1 s2 s3 in
+      let _ = poly64-init-powers base rk in
+      s
+    else
+      let a0 = wrapping-add-u32 v0 v4 in let d0 = rotate-left-u32 (bit-xor-u32 v12 a0) 16 in let c0 = wrapping-add-u32 v8 d0 in let b0 = rotate-left-u32 (bit-xor-u32 v4 c0) 12 in
+      let a0b = wrapping-add-u32 a0 b0 in let d0b = rotate-left-u32 (bit-xor-u32 d0 a0b) 8 in let c0b = wrapping-add-u32 c0 d0b in let b0b = rotate-left-u32 (bit-xor-u32 b0 c0b) 7 in
+      let a1 = wrapping-add-u32 v1 v5 in let d1 = rotate-left-u32 (bit-xor-u32 v13 a1) 16 in let c1 = wrapping-add-u32 v9 d1 in let b1 = rotate-left-u32 (bit-xor-u32 v5 c1) 12 in
+      let a1b = wrapping-add-u32 a1 b1 in let d1b = rotate-left-u32 (bit-xor-u32 d1 a1b) 8 in let c1b = wrapping-add-u32 c1 d1b in let b1b = rotate-left-u32 (bit-xor-u32 b1 c1b) 7 in
+      let a2 = wrapping-add-u32 v2 v6 in let d2 = rotate-left-u32 (bit-xor-u32 v14 a2) 16 in let c2 = wrapping-add-u32 v10 d2 in let b2 = rotate-left-u32 (bit-xor-u32 v6 c2) 12 in
+      let a2b = wrapping-add-u32 a2 b2 in let d2b = rotate-left-u32 (bit-xor-u32 d2 a2b) 8 in let c2b = wrapping-add-u32 c2 d2b in let b2b = rotate-left-u32 (bit-xor-u32 b2 c2b) 7 in
+      let a3 = wrapping-add-u32 v3 v7 in let d3 = rotate-left-u32 (bit-xor-u32 v15 a3) 16 in let c3 = wrapping-add-u32 v11 d3 in let b3 = rotate-left-u32 (bit-xor-u32 v7 c3) 12 in
+      let a3b = wrapping-add-u32 a3 b3 in let d3b = rotate-left-u32 (bit-xor-u32 d3 a3b) 8 in let c3b = wrapping-add-u32 c3 d3b in let b3b = rotate-left-u32 (bit-xor-u32 b3 c3b) 7 in
+      let e0 = wrapping-add-u32 a0b b1b in let h3 = rotate-left-u32 (bit-xor-u32 d3b e0) 16 in let g2 = wrapping-add-u32 c2b h3 in let f1 = rotate-left-u32 (bit-xor-u32 b1b g2) 12 in
+      let e0b = wrapping-add-u32 e0 f1 in let h3b = rotate-left-u32 (bit-xor-u32 h3 e0b) 8 in let g2b = wrapping-add-u32 g2 h3b in let f1b = rotate-left-u32 (bit-xor-u32 f1 g2b) 7 in
+      let e1 = wrapping-add-u32 a1b b2b in let h0 = rotate-left-u32 (bit-xor-u32 d0b e1) 16 in let g3 = wrapping-add-u32 c3b h0 in let f2 = rotate-left-u32 (bit-xor-u32 b2b g3) 12 in
+      let e1b = wrapping-add-u32 e1 f2 in let h0b = rotate-left-u32 (bit-xor-u32 h0 e1b) 8 in let g3b = wrapping-add-u32 g3 h0b in let f2b = rotate-left-u32 (bit-xor-u32 f2 g3b) 7 in
+      let e2 = wrapping-add-u32 a2b b3b in let h1 = rotate-left-u32 (bit-xor-u32 d1b e2) 16 in let g0 = wrapping-add-u32 c0b h1 in let f3 = rotate-left-u32 (bit-xor-u32 b3b g0) 12 in
+      let e2b = wrapping-add-u32 e2 f3 in let h1b = rotate-left-u32 (bit-xor-u32 h1 e2b) 8 in let g0b = wrapping-add-u32 g0 h1b in let f3b = rotate-left-u32 (bit-xor-u32 f3 g0b) 7 in
+      let e3 = wrapping-add-u32 a3b b0b in let h2 = rotate-left-u32 (bit-xor-u32 d2b e3) 16 in let g1 = wrapping-add-u32 c1b h2 in let f0 = rotate-left-u32 (bit-xor-u32 b0b g1) 12 in
+      let e3b = wrapping-add-u32 e3 f0 in let h2b = rotate-left-u32 (bit-xor-u32 h2 e3b) 8 in let g1b = wrapping-add-u32 g1 h2b in let f0b = rotate-left-u32 (bit-xor-u32 f0 g1b) 7 in
+      chacha1-otk-gp-rounds (wrapping-sub-u32 rem 1) base e0b e1b e2b e3b f0b f1b f2b f3b g0b g1b g2b g3b h0b h1b h2b h3b
+
+  -- | Derive ChaCha20 block 0 OTK, store Poly1305 r^1..r^4 & T in slab, return `s`.
+  #[inline(never)]
+  #[no-alloc]
+  chacha-init-poly64-from-block0 :: I64 ->{MVar} U128
+  chacha-init-poly64-from-block0 base =
+    let k0 = raw-load-u32 (wrapping-add-i64 base off-chacha-k0) in
+    let k1 = raw-load-u32 (wrapping-add-i64 base (wrapping-add-i64 off-chacha-k0 4)) in
+    let k2 = raw-load-u32 (wrapping-add-i64 base (wrapping-add-i64 off-chacha-k0 8)) in
+    let k3 = raw-load-u32 (wrapping-add-i64 base (wrapping-add-i64 off-chacha-k0 12)) in
+    let k4 = raw-load-u32 (wrapping-add-i64 base off-chacha-k1) in
+    let k5 = raw-load-u32 (wrapping-add-i64 base (wrapping-add-i64 off-chacha-k1 4)) in
+    let k6 = raw-load-u32 (wrapping-add-i64 base (wrapping-add-i64 off-chacha-k1 8)) in
+    let k7 = raw-load-u32 (wrapping-add-i64 base (wrapping-add-i64 off-chacha-k1 12)) in
+    let n0 = raw-load-u32 (wrapping-add-i64 base off-scratch-nonce) in
+    let n1 = raw-load-u32 (wrapping-add-i64 base (wrapping-add-i64 off-scratch-nonce 4)) in
+    let n2 = raw-load-u32 (wrapping-add-i64 base (wrapping-add-i64 off-scratch-nonce 8)) in
+    chacha1-otk-gp-rounds 10 base 1634760805 857760878 2036477234 1797285236 k0 k1 k2 k3 k4 k5 k6 k7 0 n0 n1 n2
+
+  #[inline(always)]
+  #[no-alloc]
+  poly64-step1 :: I64 -> U64 -> U64 -> U64 -> U64 -> U64 ->{MVar} PolyState
+  poly64-step1 base h0 h1 h2 m-lo m-hi =
+    let a0w = wrapping-add-u128 (u64-to-u128 h0) (u64-to-u128 m-lo) in
+    let a0 = wrapping-u128-to-u64 a0w in
+    let a1w = wrapping-add-u128 (wrapping-add-u128 (u64-to-u128 h1) (u64-to-u128 m-hi)) (wrapping-shr-u128 a0w 64) in
+    let a1 = wrapping-u128-to-u64 a1w in
+    let a2 = wrapping-add-u64 (wrapping-add-u64 h2 1) (wrapping-u128-to-u64 (wrapping-shr-u128 a1w 64)) in
+    let pp = wrapping-add-i64 base off-poly-base in
+    let r10 = raw-load-u64 (wrapping-add-i64 pp 72) in
+    let r11 = raw-load-u64 (wrapping-add-i64 pp 80) in
+    let p00 = wrapping-mul-u128 (u64-to-u128 a0) (u64-to-u128 r10) in
+    let p01 = wrapping-mul-u128 (u64-to-u128 a0) (u64-to-u128 r11) in
+    let p10 = wrapping-mul-u128 (u64-to-u128 a1) (u64-to-u128 r10) in
+    let p11 = wrapping-mul-u128 (u64-to-u128 a1) (u64-to-u128 r11) in
+    let s0 = u64-to-u128 (wrapping-u128-to-u64 p00) in
+    let s1 = wrapping-add-u128 (wrapping-add-u128 (wrapping-shr-u128 p00 64) (u64-to-u128 (wrapping-u128-to-u64 p01))) (u64-to-u128 (wrapping-u128-to-u64 p10)) in
+    let s2 = wrapping-add-u128 (wrapping-add-u128 (wrapping-add-u128 (wrapping-mul-u128 (u64-to-u128 a2) (u64-to-u128 r10)) (wrapping-shr-u128 p01 64)) (wrapping-shr-u128 p10 64)) (u64-to-u128 (wrapping-u128-to-u64 p11)) in
+    let s3 = wrapping-add-u128 (wrapping-mul-u128 (u64-to-u128 a2) (u64-to-u128 r11)) (wrapping-shr-u128 p11 64) in
+    poly64-reduce s0 s1 s2 s3 0
+
+  #[inline(always)]
+  #[no-alloc]
+  poly64-step-b3 :: I64 -> I64 -> U128 -> U128 -> U128 -> U128 -> U64 ->{MVar} PolyState
+  poly64-step-b3 pp q s0 s1 s2 s3 s4 =
+    let m3l = raw-load-u64 (wrapping-add-i64 q 48) in
+    let m3h = raw-load-u64 (wrapping-add-i64 q 56) in
+    let r10 = raw-load-u64 (wrapping-add-i64 pp 72) in
+    let r11 = raw-load-u64 (wrapping-add-i64 pp 80) in
+    let p00 = wrapping-mul-u128 (u64-to-u128 m3l) (u64-to-u128 r10) in
+    let p01 = wrapping-mul-u128 (u64-to-u128 m3l) (u64-to-u128 r11) in
+    let p10 = wrapping-mul-u128 (u64-to-u128 m3h) (u64-to-u128 r10) in
+    let p11 = wrapping-mul-u128 (u64-to-u128 m3h) (u64-to-u128 r11) in
+    let ns0 = wrapping-add-u128 s0 (u64-to-u128 (wrapping-u128-to-u64 p00)) in
+    let ns1 = wrapping-add-u128 (wrapping-add-u128 (wrapping-add-u128 s1 (wrapping-shr-u128 p00 64)) (u64-to-u128 (wrapping-u128-to-u64 p01))) (u64-to-u128 (wrapping-u128-to-u64 p10)) in
+    let ns2 = wrapping-add-u128 (wrapping-add-u128 (wrapping-add-u128 s2 (wrapping-shr-u128 p01 64)) (wrapping-shr-u128 p10 64)) (u64-to-u128 (wrapping-u128-to-u64 p11)) in
+    let ns3 = wrapping-add-u128 s3 (wrapping-shr-u128 p11 64) in
+    poly64-reduce ns0 ns1 ns2 ns3 s4
+
+  #[inline(always)]
+  #[no-alloc]
+  poly64-step-b2 :: I64 -> I64 -> U128 -> U128 -> U128 -> U128 -> U64 ->{MVar} PolyState
+  poly64-step-b2 pp q s0 s1 s2 s3 s4 =
+    let m2l = raw-load-u64 (wrapping-add-i64 q 32) in
+    let m2h = raw-load-u64 (wrapping-add-i64 q 40) in
+    let r20 = raw-load-u64 (wrapping-add-i64 pp 48) in
+    let r21 = raw-load-u64 (wrapping-add-i64 pp 56) in
+    let r22 = raw-load-u64 (wrapping-add-i64 pp 64) in
+    let p00 = wrapping-mul-u128 (u64-to-u128 m2l) (u64-to-u128 r20) in
+    let p01 = wrapping-mul-u128 (u64-to-u128 m2l) (u64-to-u128 r21) in
+    let p10 = wrapping-mul-u128 (u64-to-u128 m2h) (u64-to-u128 r20) in
+    let p11 = wrapping-mul-u128 (u64-to-u128 m2h) (u64-to-u128 r21) in
+    let p02 = wrapping-mul-u128 (u64-to-u128 m2l) (u64-to-u128 r22) in
+    let p12 = wrapping-mul-u128 (u64-to-u128 m2h) (u64-to-u128 r22) in
+    let ns0 = wrapping-add-u128 s0 (u64-to-u128 (wrapping-u128-to-u64 p00)) in
+    let ns1 = wrapping-add-u128 (wrapping-add-u128 (wrapping-add-u128 s1 (wrapping-shr-u128 p00 64)) (u64-to-u128 (wrapping-u128-to-u64 p01))) (u64-to-u128 (wrapping-u128-to-u64 p10)) in
+    let ns2 = wrapping-add-u128 (wrapping-add-u128 (wrapping-add-u128 (wrapping-add-u128 s2 (wrapping-shr-u128 p01 64)) (wrapping-shr-u128 p10 64)) (u64-to-u128 (wrapping-u128-to-u64 p11))) p02 in
+    let ns3 = wrapping-add-u128 (wrapping-add-u128 s3 (wrapping-shr-u128 p11 64)) p12 in
+    poly64-step-b3 pp q ns0 ns1 ns2 ns3 s4
+
+  #[inline(always)]
+  #[no-alloc]
+  poly64-step-b1 :: I64 -> I64 -> U128 -> U128 -> U128 -> U128 -> U64 ->{MVar} PolyState
+  poly64-step-b1 pp q s0 s1 s2 s3 s4 =
+    let m1l = raw-load-u64 (wrapping-add-i64 q 16) in
+    let m1h = raw-load-u64 (wrapping-add-i64 q 24) in
+    let r30 = raw-load-u64 (wrapping-add-i64 pp 24) in
+    let r31 = raw-load-u64 (wrapping-add-i64 pp 32) in
+    let r32 = raw-load-u64 (wrapping-add-i64 pp 40) in
+    let p00 = wrapping-mul-u128 (u64-to-u128 m1l) (u64-to-u128 r30) in
+    let p01 = wrapping-mul-u128 (u64-to-u128 m1l) (u64-to-u128 r31) in
+    let p10 = wrapping-mul-u128 (u64-to-u128 m1h) (u64-to-u128 r30) in
+    let p11 = wrapping-mul-u128 (u64-to-u128 m1h) (u64-to-u128 r31) in
+    let p02 = wrapping-mul-u128 (u64-to-u128 m1l) (u64-to-u128 r32) in
+    let p12 = wrapping-mul-u128 (u64-to-u128 m1h) (u64-to-u128 r32) in
+    let ns0 = wrapping-add-u128 s0 (u64-to-u128 (wrapping-u128-to-u64 p00)) in
+    let ns1 = wrapping-add-u128 (wrapping-add-u128 (wrapping-add-u128 s1 (wrapping-shr-u128 p00 64)) (u64-to-u128 (wrapping-u128-to-u64 p01))) (u64-to-u128 (wrapping-u128-to-u64 p10)) in
+    let ns2 = wrapping-add-u128 (wrapping-add-u128 (wrapping-add-u128 (wrapping-add-u128 s2 (wrapping-shr-u128 p01 64)) (wrapping-shr-u128 p10 64)) (u64-to-u128 (wrapping-u128-to-u64 p11))) p02 in
+    let ns3 = wrapping-add-u128 (wrapping-add-u128 s3 (wrapping-shr-u128 p11 64)) p12 in
+    poly64-step-b2 pp q ns0 ns1 ns2 ns3 s4
+
+  #[inline(always)]
+  #[no-alloc]
+  poly64-step4-pp :: I64 -> I64 -> U64 -> U64 -> U64 ->{MVar} PolyState
+  poly64-step4-pp pp q h0 h1 h2 =
+    let m0l = raw-load-u64 q in
+    let m0h = raw-load-u64 (wrapping-add-i64 q 8) in
+    let a0w = wrapping-add-u128 (u64-to-u128 h0) (u64-to-u128 m0l) in
+    let a0 = wrapping-u128-to-u64 a0w in
+    let a1w = wrapping-add-u128 (wrapping-add-u128 (u64-to-u128 h1) (u64-to-u128 m0h)) (wrapping-shr-u128 a0w 64) in
+    let a1 = wrapping-u128-to-u64 a1w in
+    let a2 = wrapping-add-u64 (wrapping-add-u64 h2 1) (wrapping-u128-to-u64 (wrapping-shr-u128 a1w 64)) in
+    let r40 = raw-load-u64 pp in
+    let r41 = raw-load-u64 (wrapping-add-i64 pp 8) in
+    let r42 = raw-load-u64 (wrapping-add-i64 pp 16) in
+    let tlo = raw-load-u64 (wrapping-add-i64 pp 96) in
+    let thi = raw-load-u64 (wrapping-add-i64 pp 104) in
+    let t2 = raw-load-u64 (wrapping-add-i64 pp 112) in
+    let p00 = wrapping-mul-u128 (u64-to-u128 a0) (u64-to-u128 r40) in
+    let p01 = wrapping-mul-u128 (u64-to-u128 a0) (u64-to-u128 r41) in
+    let p10 = wrapping-mul-u128 (u64-to-u128 a1) (u64-to-u128 r40) in
+    let p11 = wrapping-mul-u128 (u64-to-u128 a1) (u64-to-u128 r41) in
+    let p02 = wrapping-mul-u128 (u64-to-u128 a0) (u64-to-u128 r42) in
+    let p12 = wrapping-mul-u128 (u64-to-u128 a1) (u64-to-u128 r42) in
+    let s0 = u64-to-u128 (wrapping-u128-to-u64 p00) in
+    let s1 = wrapping-add-u128 (wrapping-add-u128 (wrapping-shr-u128 p00 64) (u64-to-u128 (wrapping-u128-to-u64 p01))) (u64-to-u128 (wrapping-u128-to-u64 p10)) in
+    let s2 = wrapping-add-u128 (wrapping-add-u128 (wrapping-add-u128 (wrapping-add-u128 (wrapping-add-u128 (u64-to-u128 tlo) (wrapping-mul-u128 (u64-to-u128 a2) (u64-to-u128 r40))) (wrapping-shr-u128 p01 64)) (wrapping-shr-u128 p10 64)) (u64-to-u128 (wrapping-u128-to-u64 p11))) p02 in
+    let s3 = wrapping-add-u128 (wrapping-add-u128 (wrapping-add-u128 (u64-to-u128 thi) (wrapping-mul-u128 (u64-to-u128 a2) (u64-to-u128 r41))) (wrapping-shr-u128 p11 64)) p12 in
+    let s4 = wrapping-add-u64 t2 (wrapping-mul-u64 a2 r42) in
+    poly64-step-b1 pp q s0 s1 s2 s3 s4
+
+  #[inline(never)]
+  #[unroll(0)]
+  #[no-alloc]
+  poly64-absorb-dma :: I64 -> I64 -> U32 -> U32 -> U64 -> U64 -> U64 ->{MVar} PolyState
+  poly64-absorb-dma base addr off len h0 h1 h2 =
+    if ge-u32 off len then PolyState h0 h1 h2
     else
       let rem = wrapping-sub-u32 len off in
       let p = wrapping-add-i64 addr (u32-to-i64 off) in
-      if ge-u32 rem 16 then
-        let m = raw-load-u128 p in
-        let m0 = wrapping-u128-to-u64 m in
-        let m1 = wrapping-u128-to-u64 (wrapping-shr-u128 m 64) in
-        let st = poly-step-na r0 r1 s1 h0 h1 h2 m0 m1 1 in
-        poly-absorb-dma scratch r0 r1 s1 addr (wrapping-add-u32 off 16) len st.poly-h0 st.poly-h1 st.poly-h2
+      if ge-u32 rem 64 then
+        let st = poly64-step4-pp (wrapping-add-i64 base off-poly-base) p h0 h1 h2 in
+        poly64-absorb-dma base addr (wrapping-add-u32 off 64) len st.poly-h0 st.poly-h1 st.poly-h2
+      else if ge-u32 rem 16 then
+        let ml = raw-load-u64 p in
+        let mh = raw-load-u64 (wrapping-add-i64 p 8) in
+        let st = poly64-step1 base h0 h1 h2 ml mh in
+        poly64-absorb-dma base addr (wrapping-add-u32 off 16) len st.poly-h0 st.poly-h1 st.poly-h2
       else
-        let m = raw-load-partial-u128 p 0 rem 0 in
-        let m0 = wrapping-u128-to-u64 m in
-        let m1 = wrapping-u128-to-u64 (wrapping-shr-u128 m 64) in
-        let st = poly-step-na r0 r1 s1 h0 h1 h2 m0 m1 1 in
-        let _ = raw-store-u64 scratch st.poly-h0 in
-        let _ = raw-store-u64 (wrapping-add-i64 scratch 8) st.poly-h1 in
-        raw-store-u64 (wrapping-add-i64 scratch 16) st.poly-h2
+        let m = raw-load-partial-fast p rem in
+        let ml = wrapping-u128-to-u64 m in
+        let mh = wrapping-u128-to-u64 (wrapping-shr-u128 m 64) in
+        poly64-step1 base h0 h1 h2 ml mh
 
   #[inline(always)]
   #[no-alloc]
-  poly-finish-na :: U64 -> U64 -> U64 -> U128 -> U128
-  poly-finish-na h0 h1 h2 s =
-    let c = wrapping-shr-u64 h2 2 in
-    let f2lo = bit-and-u64 h2 3 in
-    let fivec = wrapping-add-u64 c (wrapping-shl-u64 c 2) in
-    let t0 = wrapping-add-u128 (u64-to-u128 h0) (u64-to-u128 fivec) in
-    let f0 = wrapping-u128-to-u64 t0 in
-    let t1 = wrapping-add-u128 (u64-to-u128 h1) (wrapping-shr-u128 t0 64) in
-    let f1 = wrapping-u128-to-u64 t1 in
-    let f2 = wrapping-add-u64 f2lo (wrapping-u128-to-u64 (wrapping-shr-u128 t1 64)) in
-    let g0t = wrapping-add-u128 (u64-to-u128 f0) (u64-to-u128 5) in
-    let g0 = wrapping-u128-to-u64 g0t in
-    let g1t = wrapping-add-u128 (u64-to-u128 f1) (wrapping-shr-u128 g0t 64) in
-    let g1 = wrapping-u128-to-u64 g1t in
-    let g2 = wrapping-add-u64 f2 (wrapping-u128-to-u64 (wrapping-shr-u128 g1t 64)) in
-    let mask = wrapping-neg-u64 (wrapping-shr-u64 g2 2) in
-    let nmask = bit-not-u64 mask in
-    let o0 = bit-or-u64 (bit-and-u64 g0 mask) (bit-and-u64 f0 nmask) in
-    let o1 = bit-or-u64 (bit-and-u64 g1 mask) (bit-and-u64 f1 nmask) in
-    wrapping-add-u128 (simd-u64x2-pack o0 o1) s
-
-  #[no-alloc]
-  chacha-poly-tag-rounds :: I64 -> I64 -> U128 -> U128 -> U128 -> U128 -> U128 -> U128 -> U128 -> U128 -> I64 -> U32 -> I64 -> U32 ->{MVar} U128
-  chacha-poly-tag-rounds poly-scratch rem i0 i1 i2 i3 a b c d aad-addr aad-len ct-addr ct-len =
-    if eq-i64 rem 0 then
-      let rk = simd-u32x4-add a i0 in
-      let s = simd-u32x4-add b i1 in
-      let r0 = bit-and-u64 (wrapping-u128-to-u64 rk) 1152921487695413247 in
-      let r1 = bit-and-u64 (wrapping-u128-to-u64 (wrapping-shr-u128 rk 64)) 1152921487695413244 in
-      let s1 = wrapping-add-u64 r1 (wrapping-shr-u64 r1 2) in
-      let _ = poly-absorb-dma poly-scratch r0 r1 s1 aad-addr 0 aad-len 0 0 0 in
-      let h0 = raw-load-u64 poly-scratch in
-      let h1 = raw-load-u64 (wrapping-add-i64 poly-scratch 8) in
-      let h2 = raw-load-u64 (wrapping-add-i64 poly-scratch 16) in
-      let _ = poly-absorb-dma poly-scratch r0 r1 s1 ct-addr 0 ct-len h0 h1 h2 in
-      let l0 = raw-load-u64 poly-scratch in
-      let l1 = raw-load-u64 (wrapping-add-i64 poly-scratch 8) in
-      let l2 = raw-load-u64 (wrapping-add-i64 poly-scratch 16) in
-      let st3 = poly-step-na r0 r1 s1 l0 l1 l2 (u32-to-u64 aad-len) (u32-to-u64 ct-len) 1 in
-      poly-finish-na st3.poly-h0 st3.poly-h1 st3.poly-h2 s
+  poly64-absorb-aad :: I64 -> I64 -> U32 ->{MVar} PolyState
+  poly64-absorb-aad base aad-addr aad-len =
+    if eq-u32 aad-len 0 then PolyState 0 0 0
+    else if eq-u32 aad-len 5 then
+      let w0 = u32-to-u64 (raw-load-u32 aad-addr) in
+      let b4 = wrapping-shl-u64 (u8-to-u64 (raw-load-u8 (wrapping-add-i64 aad-addr 4))) 32 in
+      poly64-step1 base 0 0 0 (bit-or-u64 w0 b4) 0
     else
-      let a1 = simd-u32x4-add a b in
-      let d1 = simd-u32x4-rotl (bit-xor-u128 d a1) 16 in
-      let c1 = simd-u32x4-add c d1 in
-      let b1 = simd-u32x4-rotl (bit-xor-u128 b c1) 12 in
-      let a2 = simd-u32x4-add a1 b1 in
-      let d2 = simd-u32x4-rotl (bit-xor-u128 d1 a2) 8 in
-      let c2 = simd-u32x4-add c1 d2 in
-      let b2 = simd-u32x4-rotl (bit-xor-u128 b1 c2) 7 in
-      let b3 = rotate-left-u128 b2 96 in
-      let c3 = rotate-left-u128 c2 64 in
-      let d3 = rotate-left-u128 d2 32 in
-      let a4 = simd-u32x4-add a2 b3 in
-      let d4 = simd-u32x4-rotl (bit-xor-u128 d3 a4) 16 in
-      let c4 = simd-u32x4-add c3 d4 in
-      let b4 = simd-u32x4-rotl (bit-xor-u128 b3 c4) 12 in
-      let a5 = simd-u32x4-add a4 b4 in
-      let d5 = simd-u32x4-rotl (bit-xor-u128 d4 a5) 8 in
-      let c5 = simd-u32x4-add c4 d5 in
-      let b5 = simd-u32x4-rotl (bit-xor-u128 b4 c5) 7 in
-      let b6 = rotate-left-u128 b5 32 in
-      let c6 = rotate-left-u128 c5 64 in
-      let d6 = rotate-left-u128 d5 96 in
-      chacha-poly-tag-rounds poly-scratch (wrapping-sub-i64 rem 1) i0 i1 i2 i3 a5 b6 c6 d6 aad-addr aad-len ct-addr ct-len
+      poly64-absorb-dma base aad-addr 0 aad-len 0 0 0
+
+  #[inline(always)]
+  #[no-alloc]
+  poly64-finish :: U64 -> U64 -> U64 -> U128 -> U128
+  poly64-finish h0 h1 h2 s =
+    let st = poly64-canon h0 h1 h2 in
+    wrapping-add-u128 (simd-u64x2-pack st.poly-h0 st.poly-h1) s
+
+  -- --- 2x4-Way Transposed NEON ChaCha20 (512B/iter) + Branchless Stitched Poly64 ---
+
+  -- | Stage-1 NEON transpose + 64-bit XOR in place across 4 blocks (256B stride: +0,+64,+128,+192).
+  #[inline(always)]
+  #[no-alloc]
+  chacha4-fast-xor-row :: I64 -> U128 -> U128 -> U128 -> U128 ->{MVar} Unit
+  chacha4-fast-xor-row p x0 x1 x2 x3 =
+    let lo0 = simd-u64x2-shr (simd-u64x2-shl x0 32) 32 in
+    let t0 = simd-u64x2-add lo0 (simd-u64x2-shl x1 32) in
+    let hi1 = simd-u64x2-shl (simd-u64x2-shr x1 32) 32 in
+    let t1 = simd-u64x2-add (simd-u64x2-shr x0 32) hi1 in
+    let lo2 = simd-u64x2-shr (simd-u64x2-shl x2 32) 32 in
+    let t2 = simd-u64x2-add lo2 (simd-u64x2-shl x3 32) in
+    let hi3 = simd-u64x2-shl (simd-u64x2-shr x3 32) 32 in
+    let t3 = simd-u64x2-add (simd-u64x2-shr x2 32) hi3 in
+    let p8 = wrapping-add-i64 p 8 in
+    let p64 = wrapping-add-i64 p 64 in
+    let p72 = wrapping-add-i64 p 72 in
+    let p128 = wrapping-add-i64 p 128 in
+    let p136 = wrapping-add-i64 p 136 in
+    let p192 = wrapping-add-i64 p 192 in
+    let p200 = wrapping-add-i64 p 200 in
+    let _0 = raw-store-u64 p (bit-xor-u64 (raw-load-u64 p) (wrapping-u128-to-u64 t0)) in
+    let _1 = raw-store-u64 p8 (bit-xor-u64 (raw-load-u64 p8) (wrapping-u128-to-u64 t2)) in
+    let _2 = raw-store-u64 p64 (bit-xor-u64 (raw-load-u64 p64) (wrapping-u128-to-u64 t1)) in
+    let _3 = raw-store-u64 p72 (bit-xor-u64 (raw-load-u64 p72) (wrapping-u128-to-u64 t3)) in
+    let _4 = raw-store-u64 p128 (bit-xor-u64 (raw-load-u64 p128) (wrapping-u128-to-u64 (wrapping-shr-u128 t0 64))) in
+    let _5 = raw-store-u64 p136 (bit-xor-u64 (raw-load-u64 p136) (wrapping-u128-to-u64 (wrapping-shr-u128 t2 64))) in
+    let _6 = raw-store-u64 p192 (bit-xor-u64 (raw-load-u64 p192) (wrapping-u128-to-u64 (wrapping-shr-u128 t1 64))) in
+    raw-store-u64 p200 (bit-xor-u64 (raw-load-u64 p200) (wrapping-u128-to-u64 (wrapping-shr-u128 t3 64)))
+
+  #[inline(always)]
+  #[no-alloc]
+  chacha4-finalize-xor :: I64 -> U32 -> I64 -> U128 -> U128 -> U128 -> U128 -> U128 -> U128 -> U128 -> U128 -> U128 -> U128 -> U128 -> U128 -> U128 -> U128 -> U128 -> U128 ->{MVar} Unit
+  chacha4-finalize-xor base ctr p v0 v1 v2 v3 v4 v5 v6 v7 v8 v9 v10 v11 v12 v13 v14 v15 =
+    let _r0 = chacha4-fast-xor-row p (simd-u32x4-add v0 (simd-u32x4-splat 1634760805)) (simd-u32x4-add v1 (simd-u32x4-splat 857760878)) (simd-u32x4-add v2 (simd-u32x4-splat 2036477234)) (simd-u32x4-add v3 (simd-u32x4-splat 1797285236)) in
+    let _r1 = chacha4-fast-xor-row (wrapping-add-i64 p 16) (simd-u32x4-add v4 (simd-u32x4-splat (raw-load-u32 (wrapping-add-i64 base off-chacha-k0)))) (simd-u32x4-add v5 (simd-u32x4-splat (raw-load-u32 (wrapping-add-i64 base (wrapping-add-i64 off-chacha-k0 4))))) (simd-u32x4-add v6 (simd-u32x4-splat (raw-load-u32 (wrapping-add-i64 base (wrapping-add-i64 off-chacha-k0 8))))) (simd-u32x4-add v7 (simd-u32x4-splat (raw-load-u32 (wrapping-add-i64 base (wrapping-add-i64 off-chacha-k0 12))))) in
+    let _r2 = chacha4-fast-xor-row (wrapping-add-i64 p 32) (simd-u32x4-add v8 (simd-u32x4-splat (raw-load-u32 (wrapping-add-i64 base off-chacha-k1)))) (simd-u32x4-add v9 (simd-u32x4-splat (raw-load-u32 (wrapping-add-i64 base (wrapping-add-i64 off-chacha-k1 4))))) (simd-u32x4-add v10 (simd-u32x4-splat (raw-load-u32 (wrapping-add-i64 base (wrapping-add-i64 off-chacha-k1 8))))) (simd-u32x4-add v11 (simd-u32x4-splat (raw-load-u32 (wrapping-add-i64 base (wrapping-add-i64 off-chacha-k1 12))))) in
+    let cvec = simd-u32x4-pack ctr (wrapping-add-u32 ctr 1) (wrapping-add-u32 ctr 2) (wrapping-add-u32 ctr 3) in
+    chacha4-fast-xor-row (wrapping-add-i64 p 48) (simd-u32x4-add v12 cvec) (simd-u32x4-add v13 (simd-u32x4-splat (raw-load-u32 (wrapping-add-i64 base off-scratch-nonce)))) (simd-u32x4-add v14 (simd-u32x4-splat (raw-load-u32 (wrapping-add-i64 base (wrapping-add-i64 off-scratch-nonce 4))))) (simd-u32x4-add v15 (simd-u32x4-splat (raw-load-u32 (wrapping-add-i64 base (wrapping-add-i64 off-scratch-nonce 8)))))
+
+  -- Tail 2 double-rounds (pure NEON 2x4-way, vertical QR for minimal NEON register pressure)
+  #[inline(always)]
+  #[no-alloc]
+  c8t-diag-b :: U32 -> I64 -> I64 -> U32 -> U64 -> U64 -> U64 -> U128 -> U128 -> U128 -> U128 -> U128 -> U128 -> U128 -> U128 -> U128 -> U128 -> U128 -> U128 -> U128 -> U128 -> U128 -> U128 -> U128 -> U128 -> U128 -> U128 -> U128 -> U128 -> U128 -> U128 -> U128 -> U128 -> U128 -> U128 -> U128 -> U128 -> U128 -> U128 ->{MVar} PolyState
+  c8t-diag-b rem base p ctr h0 h1 h2 x0 x1 x2 x3 x4 x5 x6 x7 x8 x9 x10 x11 x12 x13 x14 x15 v0 v1 v2 v3 v4 v5 v6 v7 v8 v9 v10 v11 v12 v13 v14 v15 =
+    let e0 = simd-u32x4-add v0 v5 in let h3 = simd-u32x4-rotl (bit-xor-u128 v15 e0) 16 in let g2 = simd-u32x4-add v10 h3 in let f1 = simd-u32x4-rotl (bit-xor-u128 v5 g2) 12 in
+    let e0b = simd-u32x4-add e0 f1 in let h3b = simd-u32x4-rotl (bit-xor-u128 h3 e0b) 8 in let g2b = simd-u32x4-add g2 h3b in let f1b = simd-u32x4-rotl (bit-xor-u128 f1 g2b) 7 in
+    let e1 = simd-u32x4-add v1 v6 in let ha = simd-u32x4-rotl (bit-xor-u128 v12 e1) 16 in let g3 = simd-u32x4-add v11 ha in let f2 = simd-u32x4-rotl (bit-xor-u128 v6 g3) 12 in
+    let e1b = simd-u32x4-add e1 f2 in let hab = simd-u32x4-rotl (bit-xor-u128 ha e1b) 8 in let g3b = simd-u32x4-add g3 hab in let f2b = simd-u32x4-rotl (bit-xor-u128 f2 g3b) 7 in
+    let e2 = simd-u32x4-add v2 v7 in let hb = simd-u32x4-rotl (bit-xor-u128 v13 e2) 16 in let g0 = simd-u32x4-add v8 hb in let f3 = simd-u32x4-rotl (bit-xor-u128 v7 g0) 12 in
+    let e2b = simd-u32x4-add e2 f3 in let hbb = simd-u32x4-rotl (bit-xor-u128 hb e2b) 8 in let g0b = simd-u32x4-add g0 hbb in let f3b = simd-u32x4-rotl (bit-xor-u128 f3 g0b) 7 in
+    let e3 = simd-u32x4-add v3 v4 in let hc = simd-u32x4-rotl (bit-xor-u128 v14 e3) 16 in let g1 = simd-u32x4-add v9 hc in let f0 = simd-u32x4-rotl (bit-xor-u128 v4 g1) 12 in
+    let e3b = simd-u32x4-add e3 f0 in let hcb = simd-u32x4-rotl (bit-xor-u128 hc e3b) 8 in let g1b = simd-u32x4-add g1 hcb in let f0b = simd-u32x4-rotl (bit-xor-u128 f0 g1b) 7 in
+    c8t-col-a (wrapping-sub-u32 rem 1) base p ctr h0 h1 h2 x0 x1 x2 x3 x4 x5 x6 x7 x8 x9 x10 x11 x12 x13 x14 x15 e0b e1b e2b e3b f0b f1b f2b f3b g0b g1b g2b g3b hab hbb hcb h3b
+
+  #[inline(always)]
+  #[no-alloc]
+  c8t-diag-a :: U32 -> I64 -> I64 -> U32 -> U64 -> U64 -> U64 -> U128 -> U128 -> U128 -> U128 -> U128 -> U128 -> U128 -> U128 -> U128 -> U128 -> U128 -> U128 -> U128 -> U128 -> U128 -> U128 -> U128 -> U128 -> U128 -> U128 -> U128 -> U128 -> U128 -> U128 -> U128 -> U128 -> U128 -> U128 -> U128 -> U128 -> U128 -> U128 ->{MVar} PolyState
+  c8t-diag-a rem base p ctr h0 h1 h2 v0 v1 v2 v3 v4 v5 v6 v7 v8 v9 v10 v11 v12 v13 v14 v15 y0 y1 y2 y3 y4 y5 y6 y7 y8 y9 y10 y11 y12 y13 y14 y15 =
+    let e0 = simd-u32x4-add v0 v5 in let h3 = simd-u32x4-rotl (bit-xor-u128 v15 e0) 16 in let g2 = simd-u32x4-add v10 h3 in let f1 = simd-u32x4-rotl (bit-xor-u128 v5 g2) 12 in
+    let e0b = simd-u32x4-add e0 f1 in let h3b = simd-u32x4-rotl (bit-xor-u128 h3 e0b) 8 in let g2b = simd-u32x4-add g2 h3b in let f1b = simd-u32x4-rotl (bit-xor-u128 f1 g2b) 7 in
+    let e1 = simd-u32x4-add v1 v6 in let ha = simd-u32x4-rotl (bit-xor-u128 v12 e1) 16 in let g3 = simd-u32x4-add v11 ha in let f2 = simd-u32x4-rotl (bit-xor-u128 v6 g3) 12 in
+    let e1b = simd-u32x4-add e1 f2 in let hab = simd-u32x4-rotl (bit-xor-u128 ha e1b) 8 in let g3b = simd-u32x4-add g3 hab in let f2b = simd-u32x4-rotl (bit-xor-u128 f2 g3b) 7 in
+    let e2 = simd-u32x4-add v2 v7 in let hb = simd-u32x4-rotl (bit-xor-u128 v13 e2) 16 in let g0 = simd-u32x4-add v8 hb in let f3 = simd-u32x4-rotl (bit-xor-u128 v7 g0) 12 in
+    let e2b = simd-u32x4-add e2 f3 in let hbb = simd-u32x4-rotl (bit-xor-u128 hb e2b) 8 in let g0b = simd-u32x4-add g0 hbb in let f3b = simd-u32x4-rotl (bit-xor-u128 f3 g0b) 7 in
+    let e3 = simd-u32x4-add v3 v4 in let hc = simd-u32x4-rotl (bit-xor-u128 v14 e3) 16 in let g1 = simd-u32x4-add v9 hc in let f0 = simd-u32x4-rotl (bit-xor-u128 v4 g1) 12 in
+    let e3b = simd-u32x4-add e3 f0 in let hcb = simd-u32x4-rotl (bit-xor-u128 hc e3b) 8 in let g1b = simd-u32x4-add g1 hcb in let f0b = simd-u32x4-rotl (bit-xor-u128 f0 g1b) 7 in
+    c8t-diag-b rem base p ctr h0 h1 h2 e0b e1b e2b e3b f0b f1b f2b f3b g0b g1b g2b g3b hab hbb hcb h3b y0 y1 y2 y3 y4 y5 y6 y7 y8 y9 y10 y11 y12 y13 y14 y15
+
+  #[inline(always)]
+  #[no-alloc]
+  c8t-col-b :: U32 -> I64 -> I64 -> U32 -> U64 -> U64 -> U64 -> U128 -> U128 -> U128 -> U128 -> U128 -> U128 -> U128 -> U128 -> U128 -> U128 -> U128 -> U128 -> U128 -> U128 -> U128 -> U128 -> U128 -> U128 -> U128 -> U128 -> U128 -> U128 -> U128 -> U128 -> U128 -> U128 -> U128 -> U128 -> U128 -> U128 -> U128 -> U128 ->{MVar} PolyState
+  c8t-col-b rem base p ctr h0 h1 h2 x0 x1 x2 x3 x4 x5 x6 x7 x8 x9 x10 x11 x12 x13 x14 x15 v0 v1 v2 v3 v4 v5 v6 v7 v8 v9 v10 v11 v12 v13 v14 v15 =
+    let a0 = simd-u32x4-add v0 v4 in let d0 = simd-u32x4-rotl (bit-xor-u128 v12 a0) 16 in let c0 = simd-u32x4-add v8 d0 in let b0 = simd-u32x4-rotl (bit-xor-u128 v4 c0) 12 in
+    let a0b = simd-u32x4-add a0 b0 in let d0b = simd-u32x4-rotl (bit-xor-u128 d0 a0b) 8 in let c0b = simd-u32x4-add c0 d0b in let b0b = simd-u32x4-rotl (bit-xor-u128 b0 c0b) 7 in
+    let a1 = simd-u32x4-add v1 v5 in let d1 = simd-u32x4-rotl (bit-xor-u128 v13 a1) 16 in let c1 = simd-u32x4-add v9 d1 in let b1 = simd-u32x4-rotl (bit-xor-u128 v5 c1) 12 in
+    let a1b = simd-u32x4-add a1 b1 in let d1b = simd-u32x4-rotl (bit-xor-u128 d1 a1b) 8 in let c1b = simd-u32x4-add c1 d1b in let b1b = simd-u32x4-rotl (bit-xor-u128 b1 c1b) 7 in
+    let a2 = simd-u32x4-add v2 v6 in let d2 = simd-u32x4-rotl (bit-xor-u128 v14 a2) 16 in let c2 = simd-u32x4-add v10 d2 in let b2 = simd-u32x4-rotl (bit-xor-u128 v6 c2) 12 in
+    let a2b = simd-u32x4-add a2 b2 in let d2b = simd-u32x4-rotl (bit-xor-u128 d2 a2b) 8 in let c2b = simd-u32x4-add c2 d2b in let b2b = simd-u32x4-rotl (bit-xor-u128 b2 c2b) 7 in
+    let a3 = simd-u32x4-add v3 v7 in let d3 = simd-u32x4-rotl (bit-xor-u128 v15 a3) 16 in let c3 = simd-u32x4-add v11 d3 in let b3 = simd-u32x4-rotl (bit-xor-u128 v7 c3) 12 in
+    let a3b = simd-u32x4-add a3 b3 in let d3b = simd-u32x4-rotl (bit-xor-u128 d3 a3b) 8 in let c3b = simd-u32x4-add c3 d3b in let b3b = simd-u32x4-rotl (bit-xor-u128 b3 c3b) 7 in
+    c8t-diag-a rem base p ctr h0 h1 h2 x0 x1 x2 x3 x4 x5 x6 x7 x8 x9 x10 x11 x12 x13 x14 x15 a0b a1b a2b a3b b0b b1b b2b b3b c0b c1b c2b c3b d0b d1b d2b d3b
+
+  #[inline(always)]
+  #[no-alloc]
+  c8t-col-a :: U32 -> I64 -> I64 -> U32 -> U64 -> U64 -> U64 -> U128 -> U128 -> U128 -> U128 -> U128 -> U128 -> U128 -> U128 -> U128 -> U128 -> U128 -> U128 -> U128 -> U128 -> U128 -> U128 -> U128 -> U128 -> U128 -> U128 -> U128 -> U128 -> U128 -> U128 -> U128 -> U128 -> U128 -> U128 -> U128 -> U128 -> U128 -> U128 ->{MVar} PolyState
+  c8t-col-a rem base p ctr h0 h1 h2 v0 v1 v2 v3 v4 v5 v6 v7 v8 v9 v10 v11 v12 v13 v14 v15 y0 y1 y2 y3 y4 y5 y6 y7 y8 y9 y10 y11 y12 y13 y14 y15 =
+    if eq-u32 rem 0 then
+      let _0 = chacha4-finalize-xor base ctr p v0 v1 v2 v3 v4 v5 v6 v7 v8 v9 v10 v11 v12 v13 v14 v15 in
+      let _1 = chacha4-finalize-xor base (wrapping-add-u32 ctr 4) (wrapping-add-i64 p 256) y0 y1 y2 y3 y4 y5 y6 y7 y8 y9 y10 y11 y12 y13 y14 y15 in
+      PolyState h0 h1 h2
+    else
+      let a0 = simd-u32x4-add v0 v4 in let d0 = simd-u32x4-rotl (bit-xor-u128 v12 a0) 16 in let c0 = simd-u32x4-add v8 d0 in let b0 = simd-u32x4-rotl (bit-xor-u128 v4 c0) 12 in
+      let a0b = simd-u32x4-add a0 b0 in let d0b = simd-u32x4-rotl (bit-xor-u128 d0 a0b) 8 in let c0b = simd-u32x4-add c0 d0b in let b0b = simd-u32x4-rotl (bit-xor-u128 b0 c0b) 7 in
+      let a1 = simd-u32x4-add v1 v5 in let d1 = simd-u32x4-rotl (bit-xor-u128 v13 a1) 16 in let c1 = simd-u32x4-add v9 d1 in let b1 = simd-u32x4-rotl (bit-xor-u128 v5 c1) 12 in
+      let a1b = simd-u32x4-add a1 b1 in let d1b = simd-u32x4-rotl (bit-xor-u128 d1 a1b) 8 in let c1b = simd-u32x4-add c1 d1b in let b1b = simd-u32x4-rotl (bit-xor-u128 b1 c1b) 7 in
+      let a2 = simd-u32x4-add v2 v6 in let d2 = simd-u32x4-rotl (bit-xor-u128 v14 a2) 16 in let c2 = simd-u32x4-add v10 d2 in let b2 = simd-u32x4-rotl (bit-xor-u128 v6 c2) 12 in
+      let a2b = simd-u32x4-add a2 b2 in let d2b = simd-u32x4-rotl (bit-xor-u128 d2 a2b) 8 in let c2b = simd-u32x4-add c2 d2b in let b2b = simd-u32x4-rotl (bit-xor-u128 b2 c2b) 7 in
+      let a3 = simd-u32x4-add v3 v7 in let d3 = simd-u32x4-rotl (bit-xor-u128 v15 a3) 16 in let c3 = simd-u32x4-add v11 d3 in let b3 = simd-u32x4-rotl (bit-xor-u128 v7 c3) 12 in
+      let a3b = simd-u32x4-add a3 b3 in let d3b = simd-u32x4-rotl (bit-xor-u128 d3 a3b) 8 in let c3b = simd-u32x4-add c3 d3b in let b3b = simd-u32x4-rotl (bit-xor-u128 b3 c3b) 7 in
+      c8t-col-b rem base p ctr h0 h1 h2 a0b a1b a2b a3b b0b b1b b2b b3b c0b c1b c2b c3b d0b d1b d2b d3b y0 y1 y2 y3 y4 y5 y6 y7 y8 y9 y10 y11 y12 y13 y14 y15
+
+  -- Branchless stitched 8 double-rounds (1x64B Poly64 step per double-round = 512B!) -> hands off to 2-round c8t
+  #[inline(always)]
+  #[no-alloc]
+  c8s-diag-b :: U32 -> I64 -> I64 -> I64 -> I64 -> U32 -> U64 -> U64 -> U64 -> U128 -> U128 -> U128 -> U128 -> U128 -> U128 -> U128 -> U128 -> U128 -> U128 -> U128 -> U128 -> U128 -> U128 -> U128 -> U128 -> U128 -> U128 -> U128 -> U128 -> U128 -> U128 -> U128 -> U128 -> U128 -> U128 -> U128 -> U128 -> U128 -> U128 -> U128 -> U128 ->{MVar} PolyState
+  c8s-diag-b rem base pp p q ctr h0 h1 h2 x0 x1 x2 x3 x4 x5 x6 x7 x8 x9 x10 x11 x12 x13 x14 x15 v0 v1 v2 v3 v4 v5 v6 v7 v8 v9 v10 v11 v12 v13 v14 v15 =
+    let e0 = simd-u32x4-add v0 v5 in let h3 = simd-u32x4-rotl (bit-xor-u128 v15 e0) 16 in let g2 = simd-u32x4-add v10 h3 in let f1 = simd-u32x4-rotl (bit-xor-u128 v5 g2) 12 in
+    let e0b = simd-u32x4-add e0 f1 in let h3b = simd-u32x4-rotl (bit-xor-u128 h3 e0b) 8 in let g2b = simd-u32x4-add g2 h3b in let f1b = simd-u32x4-rotl (bit-xor-u128 f1 g2b) 7 in
+    let e1 = simd-u32x4-add v1 v6 in let ha = simd-u32x4-rotl (bit-xor-u128 v12 e1) 16 in let g3 = simd-u32x4-add v11 ha in let f2 = simd-u32x4-rotl (bit-xor-u128 v6 g3) 12 in
+    let e1b = simd-u32x4-add e1 f2 in let hab = simd-u32x4-rotl (bit-xor-u128 ha e1b) 8 in let g3b = simd-u32x4-add g3 hab in let f2b = simd-u32x4-rotl (bit-xor-u128 f2 g3b) 7 in
+    let e2 = simd-u32x4-add v2 v7 in let hb = simd-u32x4-rotl (bit-xor-u128 v13 e2) 16 in let g0 = simd-u32x4-add v8 hb in let f3 = simd-u32x4-rotl (bit-xor-u128 v7 g0) 12 in
+    let e2b = simd-u32x4-add e2 f3 in let hbb = simd-u32x4-rotl (bit-xor-u128 hb e2b) 8 in let g0b = simd-u32x4-add g0 hbb in let f3b = simd-u32x4-rotl (bit-xor-u128 f3 g0b) 7 in
+    let e3 = simd-u32x4-add v3 v4 in let hc = simd-u32x4-rotl (bit-xor-u128 v14 e3) 16 in let g1 = simd-u32x4-add v9 hc in let f0 = simd-u32x4-rotl (bit-xor-u128 v4 g1) 12 in
+    let e3b = simd-u32x4-add e3 f0 in let hcb = simd-u32x4-rotl (bit-xor-u128 hc e3b) 8 in let g1b = simd-u32x4-add g1 hcb in let f0b = simd-u32x4-rotl (bit-xor-u128 f0 g1b) 7 in
+    c8s-col-a (wrapping-sub-u32 rem 1) base pp p q ctr h0 h1 h2 x0 x1 x2 x3 x4 x5 x6 x7 x8 x9 x10 x11 x12 x13 x14 x15 e0b e1b e2b e3b f0b f1b f2b f3b g0b g1b g2b g3b hab hbb hcb h3b
+
+  #[inline(always)]
+  #[no-alloc]
+  c8s-diag-a :: U32 -> I64 -> I64 -> I64 -> I64 -> U32 -> U64 -> U64 -> U64 -> U128 -> U128 -> U128 -> U128 -> U128 -> U128 -> U128 -> U128 -> U128 -> U128 -> U128 -> U128 -> U128 -> U128 -> U128 -> U128 -> U128 -> U128 -> U128 -> U128 -> U128 -> U128 -> U128 -> U128 -> U128 -> U128 -> U128 -> U128 -> U128 -> U128 -> U128 -> U128 ->{MVar} PolyState
+  c8s-diag-a rem base pp p q ctr h0 h1 h2 v0 v1 v2 v3 v4 v5 v6 v7 v8 v9 v10 v11 v12 v13 v14 v15 y0 y1 y2 y3 y4 y5 y6 y7 y8 y9 y10 y11 y12 y13 y14 y15 =
+    let e0 = simd-u32x4-add v0 v5 in let h3 = simd-u32x4-rotl (bit-xor-u128 v15 e0) 16 in let g2 = simd-u32x4-add v10 h3 in let f1 = simd-u32x4-rotl (bit-xor-u128 v5 g2) 12 in
+    let e0b = simd-u32x4-add e0 f1 in let h3b = simd-u32x4-rotl (bit-xor-u128 h3 e0b) 8 in let g2b = simd-u32x4-add g2 h3b in let f1b = simd-u32x4-rotl (bit-xor-u128 f1 g2b) 7 in
+    let e1 = simd-u32x4-add v1 v6 in let ha = simd-u32x4-rotl (bit-xor-u128 v12 e1) 16 in let g3 = simd-u32x4-add v11 ha in let f2 = simd-u32x4-rotl (bit-xor-u128 v6 g3) 12 in
+    let e1b = simd-u32x4-add e1 f2 in let hab = simd-u32x4-rotl (bit-xor-u128 ha e1b) 8 in let g3b = simd-u32x4-add g3 hab in let f2b = simd-u32x4-rotl (bit-xor-u128 f2 g3b) 7 in
+    let e2 = simd-u32x4-add v2 v7 in let hb = simd-u32x4-rotl (bit-xor-u128 v13 e2) 16 in let g0 = simd-u32x4-add v8 hb in let f3 = simd-u32x4-rotl (bit-xor-u128 v7 g0) 12 in
+    let e2b = simd-u32x4-add e2 f3 in let hbb = simd-u32x4-rotl (bit-xor-u128 hb e2b) 8 in let g0b = simd-u32x4-add g0 hbb in let f3b = simd-u32x4-rotl (bit-xor-u128 f3 g0b) 7 in
+    let e3 = simd-u32x4-add v3 v4 in let hc = simd-u32x4-rotl (bit-xor-u128 v14 e3) 16 in let g1 = simd-u32x4-add v9 hc in let f0 = simd-u32x4-rotl (bit-xor-u128 v4 g1) 12 in
+    let e3b = simd-u32x4-add e3 f0 in let hcb = simd-u32x4-rotl (bit-xor-u128 hc e3b) 8 in let g1b = simd-u32x4-add g1 hcb in let f0b = simd-u32x4-rotl (bit-xor-u128 f0 g1b) 7 in
+    c8s-diag-b rem base pp p q ctr h0 h1 h2 e0b e1b e2b e3b f0b f1b f2b f3b g0b g1b g2b g3b hab hbb hcb h3b y0 y1 y2 y3 y4 y5 y6 y7 y8 y9 y10 y11 y12 y13 y14 y15
+
+  #[inline(always)]
+  #[no-alloc]
+  c8s-col-b :: U32 -> I64 -> I64 -> I64 -> I64 -> U32 -> U64 -> U64 -> U64 -> U128 -> U128 -> U128 -> U128 -> U128 -> U128 -> U128 -> U128 -> U128 -> U128 -> U128 -> U128 -> U128 -> U128 -> U128 -> U128 -> U128 -> U128 -> U128 -> U128 -> U128 -> U128 -> U128 -> U128 -> U128 -> U128 -> U128 -> U128 -> U128 -> U128 -> U128 -> U128 ->{MVar} PolyState
+  c8s-col-b rem base pp p q ctr h0 h1 h2 x0 x1 x2 x3 x4 x5 x6 x7 x8 x9 x10 x11 x12 x13 x14 x15 v0 v1 v2 v3 v4 v5 v6 v7 v8 v9 v10 v11 v12 v13 v14 v15 =
+    let a0 = simd-u32x4-add v0 v4 in let d0 = simd-u32x4-rotl (bit-xor-u128 v12 a0) 16 in let c0 = simd-u32x4-add v8 d0 in let b0 = simd-u32x4-rotl (bit-xor-u128 v4 c0) 12 in
+    let a0b = simd-u32x4-add a0 b0 in let d0b = simd-u32x4-rotl (bit-xor-u128 d0 a0b) 8 in let c0b = simd-u32x4-add c0 d0b in let b0b = simd-u32x4-rotl (bit-xor-u128 b0 c0b) 7 in
+    let a1 = simd-u32x4-add v1 v5 in let d1 = simd-u32x4-rotl (bit-xor-u128 v13 a1) 16 in let c1 = simd-u32x4-add v9 d1 in let b1 = simd-u32x4-rotl (bit-xor-u128 v5 c1) 12 in
+    let a1b = simd-u32x4-add a1 b1 in let d1b = simd-u32x4-rotl (bit-xor-u128 d1 a1b) 8 in let c1b = simd-u32x4-add c1 d1b in let b1b = simd-u32x4-rotl (bit-xor-u128 b1 c1b) 7 in
+    let a2 = simd-u32x4-add v2 v6 in let d2 = simd-u32x4-rotl (bit-xor-u128 v14 a2) 16 in let c2 = simd-u32x4-add v10 d2 in let b2 = simd-u32x4-rotl (bit-xor-u128 v6 c2) 12 in
+    let a2b = simd-u32x4-add a2 b2 in let d2b = simd-u32x4-rotl (bit-xor-u128 d2 a2b) 8 in let c2b = simd-u32x4-add c2 d2b in let b2b = simd-u32x4-rotl (bit-xor-u128 b2 c2b) 7 in
+    let a3 = simd-u32x4-add v3 v7 in let d3 = simd-u32x4-rotl (bit-xor-u128 v15 a3) 16 in let c3 = simd-u32x4-add v11 d3 in let b3 = simd-u32x4-rotl (bit-xor-u128 v7 c3) 12 in
+    let a3b = simd-u32x4-add a3 b3 in let d3b = simd-u32x4-rotl (bit-xor-u128 d3 a3b) 8 in let c3b = simd-u32x4-add c3 d3b in let b3b = simd-u32x4-rotl (bit-xor-u128 b3 c3b) 7 in
+    c8s-diag-a rem base pp p q ctr h0 h1 h2 x0 x1 x2 x3 x4 x5 x6 x7 x8 x9 x10 x11 x12 x13 x14 x15 a0b a1b a2b a3b b0b b1b b2b b3b c0b c1b c2b c3b d0b d1b d2b d3b
+
+  #[inline(always)]
+  #[no-alloc]
+  c8s-col-a :: U32 -> I64 -> I64 -> I64 -> I64 -> U32 -> U64 -> U64 -> U64 -> U128 -> U128 -> U128 -> U128 -> U128 -> U128 -> U128 -> U128 -> U128 -> U128 -> U128 -> U128 -> U128 -> U128 -> U128 -> U128 -> U128 -> U128 -> U128 -> U128 -> U128 -> U128 -> U128 -> U128 -> U128 -> U128 -> U128 -> U128 -> U128 -> U128 -> U128 -> U128 ->{MVar} PolyState
+  c8s-col-a rem base pp p q ctr h0 h1 h2 v0 v1 v2 v3 v4 v5 v6 v7 v8 v9 v10 v11 v12 v13 v14 v15 y0 y1 y2 y3 y4 y5 y6 y7 y8 y9 y10 y11 y12 y13 y14 y15 =
+    if eq-u32 rem 0 then
+      c8t-col-a 2 base p ctr h0 h1 h2 v0 v1 v2 v3 v4 v5 v6 v7 v8 v9 v10 v11 v12 v13 v14 v15 y0 y1 y2 y3 y4 y5 y6 y7 y8 y9 y10 y11 y12 y13 y14 y15
+    else
+      let st = poly64-step4-pp pp q h0 h1 h2 in
+      let a0 = simd-u32x4-add v0 v4 in let d0 = simd-u32x4-rotl (bit-xor-u128 v12 a0) 16 in let c0 = simd-u32x4-add v8 d0 in let b0 = simd-u32x4-rotl (bit-xor-u128 v4 c0) 12 in
+      let a0b = simd-u32x4-add a0 b0 in let d0b = simd-u32x4-rotl (bit-xor-u128 d0 a0b) 8 in let c0b = simd-u32x4-add c0 d0b in let b0b = simd-u32x4-rotl (bit-xor-u128 b0 c0b) 7 in
+      let a1 = simd-u32x4-add v1 v5 in let d1 = simd-u32x4-rotl (bit-xor-u128 v13 a1) 16 in let c1 = simd-u32x4-add v9 d1 in let b1 = simd-u32x4-rotl (bit-xor-u128 v5 c1) 12 in
+      let a1b = simd-u32x4-add a1 b1 in let d1b = simd-u32x4-rotl (bit-xor-u128 d1 a1b) 8 in let c1b = simd-u32x4-add c1 d1b in let b1b = simd-u32x4-rotl (bit-xor-u128 b1 c1b) 7 in
+      let a2 = simd-u32x4-add v2 v6 in let d2 = simd-u32x4-rotl (bit-xor-u128 v14 a2) 16 in let c2 = simd-u32x4-add v10 d2 in let b2 = simd-u32x4-rotl (bit-xor-u128 v6 c2) 12 in
+      let a2b = simd-u32x4-add a2 b2 in let d2b = simd-u32x4-rotl (bit-xor-u128 d2 a2b) 8 in let c2b = simd-u32x4-add c2 d2b in let b2b = simd-u32x4-rotl (bit-xor-u128 b2 c2b) 7 in
+      let a3 = simd-u32x4-add v3 v7 in let d3 = simd-u32x4-rotl (bit-xor-u128 v15 a3) 16 in let c3 = simd-u32x4-add v11 d3 in let b3 = simd-u32x4-rotl (bit-xor-u128 v7 c3) 12 in
+      let a3b = simd-u32x4-add a3 b3 in let d3b = simd-u32x4-rotl (bit-xor-u128 d3 a3b) 8 in let c3b = simd-u32x4-add c3 d3b in let b3b = simd-u32x4-rotl (bit-xor-u128 b3 c3b) 7 in
+      c8s-col-b rem base pp p (wrapping-add-i64 q 64) ctr st.poly-h0 st.poly-h1 st.poly-h2 a0b a1b a2b a3b b0b b1b b2b b3b c0b c1b c2b c3b d0b d1b d2b d3b y0 y1 y2 y3 y4 y5 y6 y7 y8 y9 y10 y11 y12 y13 y14 y15
+
+  -- | Pure 2x4-way NEON ChaCha20 for 512 bytes (used to prime SEAL pipeline).
+  #[inline(never)]
+  #[no-alloc]
+  chacha8-xor-blk512 :: I64 -> I64 -> U32 ->{MVar} Unit
+  chacha8-xor-blk512 base p ctr =
+    let i0 = simd-u32x4-splat 1634760805 in
+    let i1 = simd-u32x4-splat 857760878 in
+    let i2 = simd-u32x4-splat 2036477234 in
+    let i3 = simd-u32x4-splat 1797285236 in
+    let i4 = simd-u32x4-splat (raw-load-u32 (wrapping-add-i64 base off-chacha-k0)) in
+    let i5 = simd-u32x4-splat (raw-load-u32 (wrapping-add-i64 base (wrapping-add-i64 off-chacha-k0 4))) in
+    let i6 = simd-u32x4-splat (raw-load-u32 (wrapping-add-i64 base (wrapping-add-i64 off-chacha-k0 8))) in
+    let i7 = simd-u32x4-splat (raw-load-u32 (wrapping-add-i64 base (wrapping-add-i64 off-chacha-k0 12))) in
+    let i8 = simd-u32x4-splat (raw-load-u32 (wrapping-add-i64 base off-chacha-k1)) in
+    let i9 = simd-u32x4-splat (raw-load-u32 (wrapping-add-i64 base (wrapping-add-i64 off-chacha-k1 4))) in
+    let i10 = simd-u32x4-splat (raw-load-u32 (wrapping-add-i64 base (wrapping-add-i64 off-chacha-k1 8))) in
+    let i11 = simd-u32x4-splat (raw-load-u32 (wrapping-add-i64 base (wrapping-add-i64 off-chacha-k1 12))) in
+    let c0 = simd-u32x4-pack ctr (wrapping-add-u32 ctr 1) (wrapping-add-u32 ctr 2) (wrapping-add-u32 ctr 3) in
+    let c1 = simd-u32x4-pack (wrapping-add-u32 ctr 4) (wrapping-add-u32 ctr 5) (wrapping-add-u32 ctr 6) (wrapping-add-u32 ctr 7) in
+    let i13 = simd-u32x4-splat (raw-load-u32 (wrapping-add-i64 base off-scratch-nonce)) in
+    let i14 = simd-u32x4-splat (raw-load-u32 (wrapping-add-i64 base (wrapping-add-i64 off-scratch-nonce 4))) in
+    let i15 = simd-u32x4-splat (raw-load-u32 (wrapping-add-i64 base (wrapping-add-i64 off-scratch-nonce 8))) in
+    let _ = c8t-col-a 10 base p ctr 0 0 0 i0 i1 i2 i3 i4 i5 i6 i7 i8 i9 i10 i11 c0 i13 i14 i15 i0 i1 i2 i3 i4 i5 i6 i7 i8 i9 i10 i11 c1 i13 i14 i15 in
+    ()
+
+  -- | Stitched 2x4-way NEON ChaCha20 (512B) + 8x64B GP Radix-2^64 Poly1305.
+  -- Reads `poly-p + 0..511` during rounds 1..8 BEFORE writing `chacha-p + 0..511` after round 10,
+  -- so both SEAL (`poly-p = chacha-p - 512`) and OPEN (`poly-p == chacha-p`) share this loop.
+  #[inline(never)]
+  #[unroll(0)]
+  #[no-alloc]
+  chacha8-poly64-stitched-loop :: I64 -> I64 -> I64 -> U32 -> U32 -> U64 -> U64 -> U64 ->{MVar} PolyState
+  chacha8-poly64-stitched-loop base chacha-p poly-p rem512 ctr h0 h1 h2 =
+    if eq-u32 rem512 0 then PolyState h0 h1 h2
+    else
+      let pp = wrapping-add-i64 base off-poly-base in
+      let i0 = simd-u32x4-splat 1634760805 in
+      let i1 = simd-u32x4-splat 857760878 in
+      let i2 = simd-u32x4-splat 2036477234 in
+      let i3 = simd-u32x4-splat 1797285236 in
+      let i4 = simd-u32x4-splat (raw-load-u32 (wrapping-add-i64 base off-chacha-k0)) in
+      let i5 = simd-u32x4-splat (raw-load-u32 (wrapping-add-i64 base (wrapping-add-i64 off-chacha-k0 4))) in
+      let i6 = simd-u32x4-splat (raw-load-u32 (wrapping-add-i64 base (wrapping-add-i64 off-chacha-k0 8))) in
+      let i7 = simd-u32x4-splat (raw-load-u32 (wrapping-add-i64 base (wrapping-add-i64 off-chacha-k0 12))) in
+      let i8 = simd-u32x4-splat (raw-load-u32 (wrapping-add-i64 base off-chacha-k1)) in
+      let i9 = simd-u32x4-splat (raw-load-u32 (wrapping-add-i64 base (wrapping-add-i64 off-chacha-k1 4))) in
+      let i10 = simd-u32x4-splat (raw-load-u32 (wrapping-add-i64 base (wrapping-add-i64 off-chacha-k1 8))) in
+      let i11 = simd-u32x4-splat (raw-load-u32 (wrapping-add-i64 base (wrapping-add-i64 off-chacha-k1 12))) in
+      let c0 = simd-u32x4-pack ctr (wrapping-add-u32 ctr 1) (wrapping-add-u32 ctr 2) (wrapping-add-u32 ctr 3) in
+      let c1 = simd-u32x4-pack (wrapping-add-u32 ctr 4) (wrapping-add-u32 ctr 5) (wrapping-add-u32 ctr 6) (wrapping-add-u32 ctr 7) in
+      let i13 = simd-u32x4-splat (raw-load-u32 (wrapping-add-i64 base off-scratch-nonce)) in
+      let i14 = simd-u32x4-splat (raw-load-u32 (wrapping-add-i64 base (wrapping-add-i64 off-scratch-nonce 4))) in
+      let i15 = simd-u32x4-splat (raw-load-u32 (wrapping-add-i64 base (wrapping-add-i64 off-scratch-nonce 8))) in
+      let st = c8s-col-a 8 base pp chacha-p poly-p ctr h0 h1 h2 i0 i1 i2 i3 i4 i5 i6 i7 i8 i9 i10 i11 c0 i13 i14 i15 i0 i1 i2 i3 i4 i5 i6 i7 i8 i9 i10 i11 c1 i13 i14 i15 in
+      chacha8-poly64-stitched-loop base (wrapping-add-i64 chacha-p 512) (wrapping-add-i64 poly-p 512) (wrapping-sub-u32 rem512 1) (wrapping-add-u32 ctr 8) st.poly-h0 st.poly-h1 st.poly-h2
 
   -- | Encrypt `len` bytes in-place at `buf-addr` with ChaCha20-Poly1305 and write
   -- the 16-byte authentication tag immediately at `buf-addr + len`. Zero heap allocs.
@@ -2643,16 +3321,30 @@ module Net.Tls.Fast where
   tls-fast-chacha20-poly1305-seal-in-place key seq buf-addr len aad-addr aad-len =
     if na-and (ne-u64 key.aead-dma-base 0) (eq-u8 key.aead-suite tls-suite-code-chacha20) then
       let base = wrapping-u64-to-i64 key.aead-dma-base in
-      let k0 = raw-load-u128 (wrapping-add-i64 base off-chacha-k0) in
-      let k1 = raw-load-u128 (wrapping-add-i64 base off-chacha-k1) in
-      let iv-addr = wrapping-add-i64 base off-static-iv in
-      let nonce-addr = wrapping-add-i64 base off-scratch-nonce in
-      let poly-scratch = wrapping-add-i64 base 336 in
-      let _ = tls-fast-nonce iv-addr seq nonce-addr in
-      let row1 = chacha-counter-row-dma 1 nonce-addr in
-      let _ = chacha-xor-dma-loop chacha-sigma-row k0 k1 row1 buf-addr 0 len in
-      let row0 = chacha-counter-row-dma 0 nonce-addr in
-      let tag = chacha-poly-tag-rounds poly-scratch 10 chacha-sigma-row k0 k1 row0 chacha-sigma-row k0 k1 row0 aad-addr aad-len buf-addr len in
+      let _n = tls-fast-nonce (wrapping-add-i64 base off-static-iv) seq (wrapping-add-i64 base off-scratch-nonce) in
+      let s = chacha-init-poly64-from-block0 base in
+      let pa = poly64-absorb-aad base aad-addr aad-len in
+      let end512 = bit-and-u32 len 4294966784 in
+      let pc = (if eq-u32 end512 0 then
+          let _e = chacha1-xor-tail-loop base buf-addr len 1 in
+          poly64-absorb-dma base buf-addr 0 len pa.poly-h0 pa.poly-h1 pa.poly-h2
+        else
+          let _p0 = chacha8-xor-blk512 base buf-addr 1 in
+          let chunks = wrapping-shr-u32 (wrapping-sub-u32 end512 512) 9 in
+          let pm = (if gt-u32 chunks 0 then
+            chacha8-poly64-stitched-loop base (wrapping-add-i64 buf-addr 512) buf-addr chunks 9 pa.poly-h0 pa.poly-h1 pa.poly-h2
+            else pa) in
+          let drain-addr = wrapping-add-i64 buf-addr (u32-to-i64 (wrapping-sub-u32 end512 512)) in
+          let pe = poly64-absorb-dma base drain-addr 0 512 pm.poly-h0 pm.poly-h1 pm.poly-h2 in
+          let rem = wrapping-sub-u32 len end512 in
+          if eq-u32 rem 0 then pe
+          else
+            let tp = wrapping-add-i64 buf-addr (u32-to-i64 end512) in
+            let tctr = wrapping-add-u32 1 (wrapping-shr-u32 end512 6) in
+            let _t = chacha1-xor-tail-loop base tp rem tctr in
+            poly64-absorb-dma base tp 0 rem pe.poly-h0 pe.poly-h1 pe.poly-h2) in
+      let pl = poly64-step1 base pc.poly-h0 pc.poly-h1 pc.poly-h2 (u32-to-u64 aad-len) (u32-to-u64 len) in
+      let tag = poly64-finish pl.poly-h0 pl.poly-h1 pl.poly-h2 s in
       let _ = raw-store-u128 (wrapping-add-i64 buf-addr (u32-to-i64 len)) tag in
       na-true
     else na-false
@@ -2664,23 +3356,38 @@ module Net.Tls.Fast where
   tls-fast-chacha20-poly1305-open-in-place key seq buf-addr len aad-addr aad-len =
     if na-and (ne-u64 key.aead-dma-base 0) (eq-u8 key.aead-suite tls-suite-code-chacha20) then
       let base = wrapping-u64-to-i64 key.aead-dma-base in
-      let k0 = raw-load-u128 (wrapping-add-i64 base off-chacha-k0) in
-      let k1 = raw-load-u128 (wrapping-add-i64 base off-chacha-k1) in
-      let iv-addr = wrapping-add-i64 base off-static-iv in
-      let nonce-addr = wrapping-add-i64 base off-scratch-nonce in
-      let poly-scratch = wrapping-add-i64 base 336 in
-      let _ = tls-fast-nonce iv-addr seq nonce-addr in
-      let row0 = chacha-counter-row-dma 0 nonce-addr in
-      let expected = chacha-poly-tag-rounds poly-scratch 10 chacha-sigma-row k0 k1 row0 chacha-sigma-row k0 k1 row0 aad-addr aad-len buf-addr len in
-      let received = raw-load-u128 (wrapping-add-i64 buf-addr (u32-to-i64 len)) in
-      let diff = bit-xor-u128 expected received in
-      if eq-u128 diff 0 then
-        let row1 = chacha-counter-row-dma 1 nonce-addr in
-        let _ = chacha-xor-dma-loop chacha-sigma-row k0 k1 row1 buf-addr 0 len in
-        na-true
+      let _n = tls-fast-nonce (wrapping-add-i64 base off-static-iv) seq (wrapping-add-i64 base off-scratch-nonce) in
+      let s = chacha-init-poly64-from-block0 base in
+      let pa = poly64-absorb-aad base aad-addr aad-len in
+      let end512 = bit-and-u32 len 4294966784 in
+      if eq-u32 end512 0 then
+        let pc = poly64-absorb-dma base buf-addr 0 len pa.poly-h0 pa.poly-h1 pa.poly-h2 in
+        let pl = poly64-step1 base pc.poly-h0 pc.poly-h1 pc.poly-h2 (u32-to-u64 aad-len) (u32-to-u64 len) in
+        let expected = poly64-finish pl.poly-h0 pl.poly-h1 pl.poly-h2 s in
+        let received = raw-load-u128 (wrapping-add-i64 buf-addr (u32-to-i64 len)) in
+        if eq-u128 (bit-xor-u128 expected received) 0 then
+          let _d = chacha1-xor-tail-loop base buf-addr len 1 in
+          na-true
+        else
+          let _z = raw-zero-bytes buf-addr 0 len in
+          na-false
       else
-        let _ = raw-zero-bytes buf-addr 0 len in
-        na-false
+        let chunks = wrapping-shr-u32 end512 9 in
+        let pm = chacha8-poly64-stitched-loop base buf-addr buf-addr chunks 1 pa.poly-h0 pa.poly-h1 pa.poly-h2 in
+        let rem = wrapping-sub-u32 len end512 in
+        let pc = (if eq-u32 rem 0 then pm
+          else
+            let tp = wrapping-add-i64 buf-addr (u32-to-i64 end512) in
+            let pt = poly64-absorb-dma base tp 0 rem pm.poly-h0 pm.poly-h1 pm.poly-h2 in
+            let _dt = chacha1-xor-tail-loop base tp rem (wrapping-add-u32 1 (wrapping-shr-u32 end512 6)) in
+            pt) in
+        let pl = poly64-step1 base pc.poly-h0 pc.poly-h1 pc.poly-h2 (u32-to-u64 aad-len) (u32-to-u64 len) in
+        let expected = poly64-finish pl.poly-h0 pl.poly-h1 pl.poly-h2 s in
+        let received = raw-load-u128 (wrapping-add-i64 buf-addr (u32-to-i64 len)) in
+        if eq-u128 (bit-xor-u128 expected received) 0 then na-true
+        else
+          let _z = raw-zero-bytes buf-addr 0 len in
+          na-false
     else na-false
 
   -- | Dispatch in-place AEAD seal according to `key.aead-suite`.
@@ -2886,7 +3593,7 @@ module Net.Tls.Fast where
   tls-aead-key-destroy k =
     if eq-u64 k.aead-dma-base 0 then IoOk
     else
-      let _ = raw-zero-bytes (wrapping-u64-to-i64 k.aead-dma-base) 0 640 in
+      let _ = raw-zero-bytes (wrapping-u64-to-i64 k.aead-dma-base) 0 1024 in
       engine-dma-free k.aead-dma-base (u32-to-u64 k.aead-slab-size)
 
   -- | Construct a bidirectional zero-copy `TlsFastConn` from TX and RX key/IV pairs.
