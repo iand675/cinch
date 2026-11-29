@@ -3159,11 +3159,13 @@ impl<'a> Parser<'a> {
             )),
             Tok::If => self.parse_if(),
             Tok::Case => self.parse_case(),
-            // `forget p from e` and `narrow e to T with w` (the
-            // refinement lattice) are contextual forms at term start:
-            // `forget`/`from`/`narrow` stay ordinary names elsewhere.
+            // `forget p from e`, `narrow e to T with w`, and `by <tactic>`
+            // are contextual forms at term start: `forget`/`from`/`narrow`/`by`
+            // stay ordinary names everywhere else (patterns, argument spines,
+            // infix expressions like `by * constant` or `by == 0`).
             Tok::VarId(s) if s == "forget" => self.parse_forget(),
             Tok::VarId(s) if s == "narrow" => self.parse_narrow(),
+            Tok::VarId(s) if s == "by" && self.starts_by_tactic() => self.parse_by_tactic(),
             Tok::Do => self.parse_do(),
             Tok::Handle => self.parse_handle(),
             Tok::With => self.parse_with(),
@@ -3214,6 +3216,223 @@ impl<'a> Parser<'a> {
         }
         let value = self.parse_term()?;
         Ok(Term::Forget { atoms, value: Box::new(value), span })
+    }
+
+    fn starts_by_tactic(&self) -> bool {
+        let Some(next) = self.toks.get(self.pos + 1) else {
+            return false;
+        };
+        match &next.tok {
+            Tok::VarId(_) | Tok::ConId(_) => true,
+            Tok::LBrace if !next.virtual_ => true,
+            _ => false,
+        }
+    }
+
+    fn is_builtin_tactic_name(name: &str) -> bool {
+        matches!(
+            name,
+            "assumption" | "linear" | "refl" | "decide" | "omega" | "simp" | "grind"
+        )
+    }
+
+    fn starts_tactic_arg_atom(&self) -> bool {
+        match self.peek_tok() {
+            Tok::VarId(_)
+            | Tok::ConId(_)
+            | Tok::Int(_)
+            | Tok::FloatLit(_)
+            | Tok::StrLit(_)
+            | Tok::CharLit(_)
+            | Tok::SymLit(_)
+            | Tok::LParen
+            | Tok::LBracket => true,
+            Tok::LBrace if !self.peek().virtual_ => true,
+            _ => false,
+        }
+    }
+
+    fn parse_tactic_arg_tokens(&mut self) -> Result<Vec<Token>> {
+        if matches!(self.peek_tok(), Tok::LParen | Tok::LBracket)
+            || (matches!(self.peek_tok(), Tok::LBrace) && !self.peek().virtual_)
+        {
+            let tree = self.parse_token_tree()?;
+            return Ok(tree.tokens);
+        }
+        let mut out = vec![self.bump().clone()];
+        // Keep qualified names like `Mod.item` in one argument group.
+        while matches!(out.last().map(|t| &t.tok), Some(Tok::ConId(_)))
+            && self.at(&Tok::Dot)
+            && matches!(self.peek_tok_at(1), Some(Tok::ConId(_) | Tok::VarId(_)))
+        {
+            out.push(self.bump().clone());
+            out.push(self.bump().clone());
+        }
+        Ok(out)
+    }
+
+    /// `by <tactic>` / `by <t1> <|> <t2>` / `by { <t1>; <t2>; ... }`:
+    /// First-class identifier-based tactic syntax (no strings). Built-in tactics
+    /// (`assumption`, `linear`, `refl`, `decide`, `omega`, `simp`, `grind`) lower
+    /// directly to `Proof.search`; pluggable user/library tactics lower to
+    /// macro calls `t!(args...)` composed via `Proof.orElse`, with every emitted
+    /// proof term independently checked by the trusted kernel.
+    fn parse_by_tactic(&mut self) -> Result<Term> {
+        enum TacticStep {
+            BuiltIn(String, Span),
+            Macro { path: VarPath, arg_groups: Vec<Vec<Token>>, span: Span },
+        }
+
+        let by_span = self.peek().span;
+        self.bump(); // consume `by`
+
+        let in_braces = matches!(self.peek_tok(), Tok::LBrace) && !self.peek().virtual_;
+        if in_braces {
+            self.bump();
+        }
+
+        let mut steps: Vec<TacticStep> = Vec::new();
+        loop {
+            if in_braces && matches!(self.peek_tok(), Tok::RBrace) && !self.peek().virtual_ {
+                break;
+            }
+            let step_span = self.peek().span;
+            let path = match self.peek_tok().clone() {
+                Tok::VarId(s) => {
+                    self.bump();
+                    VarPath { quals: Vec::new(), name: Name::new(s, step_span) }
+                }
+                Tok::ConId(_) => {
+                    let cpath = self.parse_con_path()?;
+                    if self.at(&Tok::Dot) && matches!(self.peek_tok_at(1), Some(Tok::VarId(_))) {
+                        self.bump();
+                        let v_span = self.peek().span;
+                        if let Tok::VarId(v) = self.peek_tok().clone() {
+                            self.bump();
+                            VarPath { quals: cpath.segments, name: Name::new(v, v_span) }
+                        } else {
+                            unreachable!()
+                        }
+                    } else {
+                        return Err(Error::at(
+                            step_span,
+                            "expected a tactic name after `by` (e.g. `by decide`, `by omega`, or `by my-tactic`)",
+                        ));
+                    }
+                }
+                t => {
+                    return Err(self.err(format!(
+                        "expected a tactic name after `by`, found {}",
+                        describe(&t)
+                    )));
+                }
+            };
+
+            let mut arg_groups: Vec<Vec<Token>> = Vec::new();
+            while self.starts_tactic_arg_atom() {
+                arg_groups.push(self.parse_tactic_arg_tokens()?);
+            }
+
+            if path.quals.is_empty()
+                && arg_groups.is_empty()
+                && Self::is_builtin_tactic_name(&path.name.text)
+            {
+                steps.push(TacticStep::BuiltIn(path.name.text, step_span));
+            } else {
+                steps.push(TacticStep::Macro { path, arg_groups, span: step_span });
+            }
+
+            let is_alt_op = matches!(self.peek_tok(), Tok::Op(op) if op == "<|>");
+            let is_brace_sep = in_braces && matches!(self.peek_tok(), Tok::Semicolon) && !self.peek().virtual_;
+            if is_alt_op || is_brace_sep {
+                self.bump();
+                if in_braces && matches!(self.peek_tok(), Tok::RBrace) && !self.peek().virtual_ {
+                    break;
+                }
+            } else {
+                break;
+            }
+        }
+
+        if in_braces {
+            self.expect(&Tok::RBrace, "`}` closing the `by { ... }` tactic block")?;
+        }
+        if steps.is_empty() {
+            return Err(Error::at(by_span, "`by` requires at least one tactic step"));
+        }
+
+        let make_search = |names: &[String], sp: Span| -> Term {
+            Term::App(
+                Box::new(Term::Var(VarPath {
+                    quals: vec![Name::new("Proof", sp)],
+                    name: Name::new("search", sp),
+                })),
+                vec![Term::Str(names.join(" "), sp)],
+                sp,
+            )
+        };
+        let make_or_else = |a: Term, b: Term, sp: Span| -> Term {
+            Term::App(
+                Box::new(Term::Var(VarPath {
+                    quals: vec![Name::new("Proof", sp)],
+                    name: Name::new("orElse", sp),
+                })),
+                vec![a, b],
+                sp,
+            )
+        };
+
+        // Group consecutive built-in tactics into compact `Proof.search` plans,
+        // and lower pluggable macro tactics to `path!(arg1, arg2, ...)`.
+        let mut terms: Vec<Term> = Vec::new();
+        let mut pending_builtins: Vec<String> = Vec::new();
+        let mut pending_span = by_span;
+        for step in steps {
+            match step {
+                TacticStep::BuiltIn(name, sp) => {
+                    if pending_builtins.is_empty() {
+                        pending_span = sp;
+                    }
+                    pending_builtins.push(name);
+                }
+                TacticStep::Macro { path, arg_groups, span } => {
+                    if !pending_builtins.is_empty() {
+                        terms.push(make_search(&pending_builtins, pending_span));
+                        pending_builtins.clear();
+                    }
+                    let mut tokens = Vec::new();
+                    tokens.push(Token { tok: Tok::LParen, span, virtual_: false });
+                    for (idx, group) in arg_groups.into_iter().enumerate() {
+                        if idx > 0 {
+                            tokens.push(Token { tok: Tok::Comma, span, virtual_: false });
+                        }
+                        tokens.extend(group);
+                    }
+                    tokens.push(Token { tok: Tok::RParen, span, virtual_: false });
+                    terms.push(Term::MacroCall {
+                        path,
+                        args: TokenTree {
+                            tokens,
+                            span,
+                            lexical: None,
+                            globals: None,
+                            declarations: None,
+                        },
+                        span,
+                    });
+                }
+            }
+        }
+        if !pending_builtins.is_empty() {
+            terms.push(make_search(&pending_builtins, pending_span));
+        }
+
+        let mut iter = terms.into_iter().rev();
+        let mut acc = iter.next().expect("non-empty tactic terms");
+        for prev in iter {
+            acc = make_or_else(prev, acc, by_span);
+        }
+        Ok(acc)
     }
 
     /// `narrow e to T with w` (refinement types design, "narrowings"):

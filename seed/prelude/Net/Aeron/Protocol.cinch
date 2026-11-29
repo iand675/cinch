@@ -419,7 +419,7 @@ module Net.Aeron.Protocol where
     && Eq (SizeOf AeronSetupHeader) 32
     && Eq (AlignOf AeronSetupHeader) 4
   -- | Proof witness verifying all four Aeron `#[repr(C, value)]` wire header layouts.
-  aeron-headers-abi-verified = Proof.search "decide"
+  aeron-headers-abi-verified = by decide
 
   -- | Construct a `DATA` frame header for `payload-len` bytes.
   #[inline(always)]

@@ -5825,7 +5825,7 @@ module Cinch.Infer where
       else (env, add-error sp "decision constructor disagrees with the kernel proof/erasure contract" st)
     other -> (env, add-error sp "unknown kernel decision constructor" st)
   register-decision-syntax :: Span -> String -> Json -> List CheckedBinding -> Store -> (List CheckedBinding, Store)
-  register-decision-syntax sp name metadata env st = if has name ["b.unrefine", "b.copyOut", "b.borrow", "b.mutBorrow", "b.refSet", "b.delay", "b.force", "b.demand", "b.laterPure", "b.laterAp", "b.laterFix", "b.forceClock", "b.Proof.search", "b.withLocal", "b.refAsPtr", "b.mutAsPtr", "b.fixedArrayRepeat", "b.fixedArrayGet", "b.fixedArraySet", "b.fixedArrayRef", "b.fixedArrayMut", "b.fixedArrayLen"] then register-ownership-syntax sp name metadata env st else if task-syntax-name name then register-task-syntax sp name metadata env st else if par-syntax-name name then register-par-syntax sp name metadata env st
+  register-decision-syntax sp name metadata env st = if has name ["b.unrefine", "b.copyOut", "b.borrow", "b.mutBorrow", "b.refSet", "b.delay", "b.force", "b.demand", "b.laterPure", "b.laterAp", "b.laterFix", "b.forceClock", "b.Proof.search", "b.Proof.orElse", "b.withLocal", "b.refAsPtr", "b.mutAsPtr", "b.fixedArrayRepeat", "b.fixedArrayGet", "b.fixedArraySet", "b.fixedArrayRef", "b.fixedArrayMut", "b.fixedArrayLen"] then register-ownership-syntax sp name metadata env st else if task-syntax-name name then register-task-syntax sp name metadata env st else if par-syntax-name name then register-par-syntax sp name metadata env st
     else if name /= "b.decide" then (env, add-error sp "unknown kernel predicate syntax" st) else
     case builtin-syntax-metadata name of
       Some trusted -> if same-kernel-fields ["name", "operation", "runtime_abi", "first_class", "predicate_kind", "scheme"] metadata trusted then
@@ -6539,6 +6539,7 @@ module Cinch.Infer where
           MkSyntaxBinding symbol -> if symbol == "b.spawn" then
             term-error sp "spawn must be applied directly to check the task callback" ss
             else if symbol == "b.Proof.search" then term-error sp "Proof.search needs an expected proposition" ss
+            else if symbol == "b.Proof.orElse" then term-error sp "Proof.orElse needs an expected proposition" ss
             else if symbol == "b.parWorkers" then term-error sp "parWorkers must be applied directly to its participant count" ss
             else if par-syntax-name symbol then
               term-error sp (string-concat (par-spelling symbol) " must be applied directly to check its parallel callback (design/parallel-evaluation.md section 4.1)") ss
@@ -8575,13 +8576,10 @@ module Cinch.Infer where
             (other, checked) -> term-error sp "erased argument requires a checked decision" checked)
         -- A quoted expression may carry a type ascription from its producer.
         -- Check that contract before accepting any evidence at the use site.
-        (callee, EAnn at body annotation) -> (case convert False kinds (value-locals env locals) annotation st of
-          (ty, opened) -> (case type-kind (normalize opened ty) of
-            KProp -> (case erased-argument at env body ty (unify at ty predicate opened) of
-              (witness, checked) -> discharge-call classes sp env (CErasedApply sp result effects fun witness) checked)
-            other -> (case check classes kinds families env locals body ty (expect-type at ty opened) of
-              (value, checked) -> term-error at "an erased proof argument requires a proposition" checked)))
-        other -> case erased-argument sp env arg predicate st of
+        (callee, EAnn at body annotation) ->
+          (case erased-argument-checked classes kinds families env locals sp arg predicate st of
+            (witness, checked) -> discharge-call classes sp env (CErasedApply sp result effects fun witness) checked)
+        other -> case erased-argument-checked classes kinds families env locals sp arg predicate st of
           (witness, checked) -> discharge-call classes sp env (CErasedApply sp result effects fun witness) checked
       UPi id name domain effects result -> case check classes kinds families env locals arg domain st of
         (value, checked) -> apply-source-argument classes kinds families env locals sp fun arg value st checked
@@ -8646,6 +8644,29 @@ module Cinch.Infer where
              let (b, s2) = fresh-meta (value-kind (UCon "Nat" KType)) s1 in
              let (c, s3) = erased-argument sp env expr (UCompare "Eq" a b) s2 in
              (normalize s3 a, normalize s3 b, c, s3)
+
+  is-core-error :: CoreTerm -> Bool
+  is-core-error t = case t of
+    CError _ -> True
+    other -> False
+
+  erased-argument-checked :: List (String, Kind) -> TypeContext -> ConstructorFamilies -> List CheckedBinding -> List (String, UType) -> Span -> Expr -> UType -> Store -> (CoreTerm, Store)
+  erased-argument-checked classes kinds families env locals sp arg predicate st = case arg of
+    EAnn at body annotation -> (case convert False kinds (value-locals env locals) annotation st of
+      (ty, opened) -> (case type-kind (normalize opened ty) of
+        KProp -> erased-argument-checked classes kinds families env locals at body ty (unify at ty predicate opened)
+        other -> (case check classes kinds families env locals body ty (expect-type at ty opened) of
+          (value, checked) -> term-error at "an erased proof argument requires a proposition" checked)))
+    EApp at f a -> case unwind-proof-app arg [] of
+      (EVar head-at symbol, [first, second]) | symbol == "b.Proof.orElse" ->
+        (case lookup-binding symbol env of
+          Some (MkSyntaxBinding owned) | owned == symbol ->
+            let (c1, s1) = erased-argument-checked classes kinds families env locals at first predicate st in
+            if list-length (store-errors s1) == list-length (store-errors st) && not (is-core-error c1) then (c1, s1)
+            else erased-argument-checked classes kinds families env locals at second predicate st
+          other -> term-error at "unowned proof tactic" st)
+      other -> erased-argument sp env arg predicate st
+    other -> erased-argument sp env arg predicate st
 
   erased-argument :: Span -> List CheckedBinding -> Expr -> UType -> Store -> (CoreTerm, Store)
   erased-argument sp env syntax expected st = case syntax of
@@ -8766,6 +8787,13 @@ module Cinch.Infer where
       (EVar head-at symbol, [argument]) | symbol == "b.Proof.search" ->
         (case lookup-binding symbol env of
           Some (MkSyntaxBinding owned) -> if owned == symbol then Some (search-proof at env goal argument st) else None
+          other -> None)
+      (EVar head-at symbol, [first, second]) | symbol == "b.Proof.orElse" ->
+        (case lookup-binding symbol env of
+          Some (MkSyntaxBinding owned) | owned == symbol ->
+            let (c1, s1) = check classes kinds families env locals first goal st in
+            if list-length (store-errors s1) == list-length (store-errors st) && not (is-core-error c1) then Some (c1, s1)
+            else Some (check classes kinds families env locals second goal st)
           other -> None)
       (EVar head-at symbol, args) | proof-combinator-symbol symbol ->
         Some (erased-argument at env expr goal st)
@@ -12410,7 +12438,7 @@ module Cinch.Infer where
         let (predicate, checked) = convert-predicate False kinds [] syntax st in
         let closed = normalize checked predicate in
         let before = store-error-count checked in
-        let (witness, done) = erased-argument (expr-span body) env body closed checked in
+        let (witness, done) = erased-argument-checked classes kinds families env [] (expr-span body) body closed checked in
         if store-error-count done == before then (Some (mono closed), done)
         else (None, done)
       [(pats, body)] ->
@@ -12427,7 +12455,7 @@ module Cinch.Infer where
               (None, restore-level level (add-error at "a `proof` declaration must conclude with a proposition" sb))
             else
               let before = store-error-count sb in
-              let (witness, done) = erased-argument (expr-span body) bound body goal sb in
+              let (witness, done) = erased-argument-checked classes kinds families bound locals (expr-span body) body goal sb in
               let restored = restore-level level done in
               if store-error-count done == before then (Some sc, restored)
               else (None, restored)

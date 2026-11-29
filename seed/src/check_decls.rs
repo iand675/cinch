@@ -3025,6 +3025,14 @@ impl Checker {
         // unqualified runtime value for this elaboration-only operation.
         self.qualified.insert((search.module.clone(), search.name.clone()), search.clone());
         self.qualified.insert(("Proof".into(), "search".into()), search);
+        let or_else = ValueInfo {
+            module: "<builtin>".into(),
+            name: "proof-or-else".into(),
+            scheme: Scheme::mono(Ty::Unit),
+            kind: ValueKind::ProofSearch,
+        };
+        self.qualified.insert((or_else.module.clone(), or_else.name.clone()), or_else.clone());
+        self.qualified.insert(("Proof".into(), "orElse".into()), or_else);
     }
 
     fn add_value(&mut self, v: ValueInfo, span: ast::Span) -> Result<()> {

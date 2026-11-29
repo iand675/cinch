@@ -662,6 +662,10 @@ module Cinch.Stage where
       Err errors -> Err errors
       Ok ([], remaining) -> Ok ([], remaining)
       Ok (expanded, remaining) -> Ok ([DConditional site clauses (decl-spine site expanded)], remaining)
+    DProof site inner -> case expand-declaration evaluator site-context owner module-decls inner fuel of
+      Err errors -> Err errors
+      Ok ([single], remaining) -> Ok ([DProof site single], remaining)
+      Ok (expanded, remaining) -> Ok (map (\d -> DProof site d) expanded, remaining)
     other -> Ok ([declaration], fuel)
 
   -- Every clause of an ordinary definition: macro calls in ordinary code

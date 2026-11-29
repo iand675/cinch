@@ -394,7 +394,7 @@ module Net.Tls.Fast where
     && Eq (OffsetOf TlsFastRecord rec-payload-len) 8
     && Eq (OffsetOf TlsFastRecord rec-inner-type) 12
     && Eq (OffsetOf TlsFastRecord rec-ok) 13
-  proof tls-fast-pod-abi = Proof.search "decide"
+  proof tls-fast-pod-abi = by decide
 
   #[inline(always)]
   #[no-alloc]

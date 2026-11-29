@@ -35,7 +35,7 @@ module Cinch.Parse where
   import Cinch.Report
   import Text.Lex (Span, span-start, span-end, span-line, span-col,
                    Token, TVar, TCon, TOp, TInt, TFloat, TStr, TChar, TTickName, TTickType, TWord, TPrimFrag,
-                   TPunct, TAttr, TEOF, LToken, lt-span, lt-virtual, lt-token,
+                   TPunct, TAttr, TEOF, LToken, mk-ltoken, lt-span, lt-virtual, lt-token,
                    Lexed, LexedTokens, LexedFail, LexErrorKind, lex-error-message,
                    lex-source, lex-source-slice, bytes-slice)
   import Text.Parse (ParseOutcome, Parsed, Failed, ParseErrorBundle, Bundle,
@@ -3434,17 +3434,176 @@ module Cinch.Parse where
       _ -> False
     _ -> False
 
+  data ByTacticStep where
+    ByBuiltIn :: String -> Span -> ByTacticStep
+    ByMacro :: String -> List (List LToken) -> Span -> ByTacticStep
+
+  is-builtin-tactic-name :: String -> Bool
+  is-builtin-tactic-name name =
+    name == "assumption" || name == "linear" || name == "refl" || name == "decide" || name == "omega" || name == "simp" || name == "grind"
+
+  join-strings-with :: String -> List String -> String
+  join-strings-with sep items = case items of
+    [] -> ""
+    [only] -> only
+    first : rest -> string-concat-all [first, sep, join-strings-with sep rest]
+
+  starts-by-tactic :: List LToken -> Bool
+  starts-by-tactic toks = case toks of
+    by-tok : next : _ -> case lt-token by-tok of
+      TVar "by" -> case lt-token next of
+        TVar _ -> True
+        TCon _ -> True
+        TPunct "{" -> not (lt-virtual next)
+        other -> False
+      other -> False
+    other -> False
+
+  starts-tactic-arg-tok :: LToken -> Bool
+  starts-tactic-arg-tok tok = case lt-token tok of
+    TVar _ -> True
+    TCon _ -> True
+    TInt _ -> True
+    TFloat _ -> True
+    TStr _ -> True
+    TChar _ -> True
+    TTickName _ -> True
+    TPunct "(" -> True
+    TPunct "[" -> True
+    TPunct "{" -> not (lt-virtual tok)
+    other -> False
+
+  parse-tactic-arg-qual-tail :: List LToken -> List LToken -> Ps (List LToken)
+  parse-tactic-arg-qual-tail acc toks = case toks of
+    dot : next : rest | is-punct-t (lt-token dot) "." -> case lt-token next of
+      TCon _ -> parse-tactic-arg-qual-tail (next : dot : acc) rest
+      TVar _ -> POk (reverse (next : dot : acc)) rest
+      other -> POk (reverse acc) toks
+    other -> POk (reverse acc) toks
+
+  parse-tactic-arg-group :: List LToken -> Ps (List LToken)
+  parse-tactic-arg-group toks = case toks of
+    t : rest -> case lt-token t of
+      TPunct "(" -> parse-token-tree t rest
+      TPunct "[" -> parse-token-tree t rest
+      TPunct "{" | not (lt-virtual t) -> parse-token-tree t rest
+      TCon _ -> parse-tactic-arg-qual-tail [t] rest
+      other -> POk [t] rest
+    [] -> PBad
+
+  parse-tactic-arg-groups :: List LToken -> List (List LToken) -> Ps (List (List LToken))
+  parse-tactic-arg-groups toks acc = case toks of
+    t : rest | starts-tactic-arg-tok t -> case parse-tactic-arg-group toks of
+      POk group after -> parse-tactic-arg-groups after (group : acc)
+      PBad -> POk (reverse acc) toks
+    other -> POk (reverse acc) toks
+
+  parse-tactic-head-path :: List String -> List LToken -> Ps String
+  parse-tactic-head-path quals toks = case toks of
+    dot : next : rest | is-punct-t (lt-token dot) "." -> case lt-token next of
+      TCon seg -> parse-tactic-head-path (seg : quals) rest
+      TVar name -> POk (join-strings-with "." (reverse (name : quals))) rest
+      other -> PBad
+    other -> PBad
+
+  parse-by-step :: List LToken -> Ps ByTacticStep
+  parse-by-step toks = case toks of
+    t : rest -> let sp = sp-of t in case lt-token t of
+      TVar name -> case parse-tactic-arg-groups rest [] of
+        POk groups after ->
+          if is-builtin-tactic-name name && list-length groups == 0 then
+            POk (ByBuiltIn name sp) after
+          else POk (ByMacro name groups sp) after
+        PBad -> PBad
+      TCon seg -> case parse-tactic-head-path [seg] rest of
+        POk path after-head -> case parse-tactic-arg-groups after-head [] of
+          POk groups after -> POk (ByMacro path groups sp) after
+          PBad -> PBad
+        PBad -> PBad
+      other -> PBad
+    [] -> PBad
+
+  parse-by-steps :: Bool -> List LToken -> List ByTacticStep -> Ps (List ByTacticStep)
+  parse-by-steps in-braces toks acc = case toks of
+    t : rest | in-braces && is-punct-t (lt-token t) "}" && not (lt-virtual t) ->
+      POk (reverse acc) rest
+    other -> case parse-by-step toks of
+      PBad -> PBad
+      POk step after -> case after of
+        sep : more ->
+          let is-alt = case lt-token sep of TOp op -> op == "<|>"; _ -> False in
+          let is-semi = in-braces && is-punct-t (lt-token sep) ";" && not (lt-virtual sep) in
+          if is-alt || is-semi then parse-by-steps in-braces more (step : acc)
+          else if in-braces then (case lt-token sep of
+            TPunct "}" | not (lt-virtual sep) -> POk (reverse (step : acc)) more
+            _ -> PBad)
+          else POk (reverse (step : acc)) after
+        [] -> if in-braces then PBad else POk (reverse (step : acc)) []
+
+  join-tactic-arg-tokens :: Span -> List (List LToken) -> List LToken
+  join-tactic-arg-tokens sp groups = case groups of
+    [] -> []
+    [only] -> only
+    first : rest -> first <> [mk-ltoken sp False (TPunct ",")] <> join-tactic-arg-tokens sp rest
+
+  make-proof-search-expr :: Span -> List String -> Expr
+  make-proof-search-expr sp names =
+    EApp sp (EVar sp "Proof.search") (ELitStr sp (join-strings-with " " names))
+
+  make-proof-or-else-expr :: Span -> Expr -> Expr -> Expr
+  make-proof-or-else-expr sp a b =
+    EApp sp (EApp sp (EVar sp "Proof.orElse") a) b
+
+  lower-by-steps :: Span -> List ByTacticStep -> List String -> Span -> List Expr -> List Expr
+  lower-by-steps by-sp steps pending pending-sp acc = case steps of
+    [] -> case pending of
+      [] -> reverse acc
+      _ : _ -> reverse (make-proof-search-expr pending-sp (reverse pending) : acc)
+    (ByBuiltIn name sp) : rest ->
+      let next-sp = case pending of [] -> sp; _ : _ -> pending-sp in
+      lower-by-steps by-sp rest (name : pending) next-sp acc
+    (ByMacro path groups sp) : rest ->
+      let acc1 = case pending of
+            [] -> acc
+            _ : _ -> make-proof-search-expr pending-sp (reverse pending) : acc in
+      let tree = [mk-ltoken sp False (TPunct "(")] <> join-tactic-arg-tokens sp groups <> [mk-ltoken sp False (TPunct ")")] in
+      let call = EMacroCall sp path (freeze-macro-tokens tree) in
+      lower-by-steps by-sp rest [] by-sp (call : acc1)
+
+  fold-by-terms :: Span -> List Expr -> Option Expr
+  fold-by-terms sp terms = case terms of
+    [] -> None
+    [only] -> Some only
+    first : rest -> case fold-by-terms sp rest of
+      Some tail -> Some (make-proof-or-else-expr sp first tail)
+      None -> Some first
+
+  parse-by-tactic :: List LToken -> Ps Expr
+  parse-by-tactic toks = if not (starts-by-tactic toks) then PBad else case toks of
+    by-tok : next : rest ->
+      let by-sp = sp-of by-tok in
+      let in-braces = is-punct-t (lt-token next) "{" && not (lt-virtual next) in
+      let body-toks = if in-braces then rest else next : rest in
+      case parse-by-steps in-braces body-toks [] of
+        POk steps after -> case fold-by-terms by-sp (lower-by-steps by-sp steps [] by-sp []) of
+          Some expr -> POk expr after
+          None -> PBad
+        PBad -> PBad
+    other -> PBad
+
   parse-expr :: List LToken -> Bytes -> List (String, Fix) -> Ps Expr
-  parse-expr toks src fix = case parse-chain toks src 0 fix of
-    POk e rest -> case rest of
-      t : rest2 ->
-        if is-punct-t (lt-token t) "::" then
-          case parse-type rest2 src of
-            POk ty rest3 -> POk (EAnn (expr-span e) e ty) rest3
-            PBad -> POk e rest
-        else POk e rest
-      [] -> POk e rest
-    PBad -> PBad
+  parse-expr toks src fix = case parse-by-tactic toks of
+    POk e rest -> POk e rest
+    PBad -> case parse-chain toks src 0 fix of
+      POk e rest -> case rest of
+        t : rest2 ->
+          if is-punct-t (lt-token t) "::" then
+            case parse-type rest2 src of
+              POk ty rest3 -> POk (EAnn (expr-span e) e ty) rest3
+              PBad -> POk e rest
+          else POk e rest
+        [] -> POk e rest
+      PBad -> PBad
 
   parse-chain :: List LToken -> Bytes -> Nat -> List (String, Fix) -> Ps Expr
   parse-chain toks src minp fix = case parse-app toks src fix of

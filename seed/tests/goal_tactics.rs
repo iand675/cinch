@@ -354,3 +354,106 @@ fn native_sizeof_offsetof_and_function_unfolding_lrat_rewrite() {
     justify verify
 "#, "");
 }
+
+#[test]
+fn by_tactic_syntax_and_pluggable_macro_tactics() {
+    // Runs on both the Rust seed and Stage 3 self-hosted compiler:
+    // 1. Built-in tactics without strings: `by refl`, `by decide`, `by assumption`,
+    //    `by linear`, `by omega`, `by simp`, `by grind`, `by a <|> b`, `by { a; b }`.
+    // 2. Pluggable user/library tactics via pure `macro`s: zero-arg `by my-bound`,
+    //    parameterized `by sym-trans hab hbc`, and mixed fallback `by only-refl <|> omega`
+    //    and `by { only-refl; assumption; linear }` — all checked by the same small kernel.
+    // 3. Ordinary identifiers named `by` remain valid in patterns, args, and operators.
+    checks(r#"
+  macro tactic :: forall a. Syntax -> Code a
+  macro tactic source = Syntax.capture source
+
+  macro my-bound :: forall a. Code a
+  macro my-bound = tactic!(by assumption <|> omega)
+
+  macro only-refl :: forall a. Code a
+  macro only-refl = tactic!(by refl)
+
+  macro exact :: forall a. Syntax -> Code a
+  macro exact witness = Syntax.capture witness
+
+  proof ground-bound :: 16384 + 22 <= 16645
+  proof ground-bound = by decide
+
+  proof arith-refl :: Eq (2 + 3) 5
+  proof arith-refl = by refl
+
+  proof frame-bound :: (n :: Nat) -> (h :: n <= 16384) -> n + 22 <= 16406
+  proof frame-bound n h = by omega
+
+  proof eq-chain :: (a :: Nat) -> (b :: Nat) -> (c :: Nat) -> (hab :: Eq a b) -> (hbc :: Eq b c) -> Eq c a
+  proof eq-chain a b c hab hbc = by exact (sym (trans hab hbc))
+
+  proof pluggable-fallback :: (n :: Nat) -> (h :: n <= 100) -> n + 1 <= 101
+  proof pluggable-fallback n h = by only-refl <|> omega
+
+  safe-alt :: (i :: Nat) -> (j :: Nat) -> (n :: Nat) -> Option (Fin n)
+  safe-alt i j n = if i <= j then
+    if j + 1 <= n then Some (Fin i (by assumption <|> linear)) else None
+    else None
+
+  safe-block :: (i :: Nat) -> (j :: Nat) -> (n :: Nat) -> Option (Fin n)
+  safe-block i j n = if i <= j then
+    if j + 1 <= n then Some (Fin i (by { only-refl; assumption; linear })) else None
+    else None
+
+  safe-pluggable :: (i :: Nat) -> (j :: Nat) -> (n :: Nat) -> Option (Fin n)
+  safe-pluggable i j n = if i <= j then
+    if j + 1 <= n then Some (Fin i (by my-bound)) else None
+    else None
+
+  -- Contextual `by`: ordinary variable named `by` still works everywhere.
+  scale-by :: Int -> Int -> Int
+  scale-by by x = if by == 0 then 0 else by * x
+
+  pass-by :: Int -> Int
+  pass-by by = scale-by by by
+"#);
+
+    // Soundness 1: pluggable tactic returning non-Prop `Code Int` is still rejected by kernel.
+    refuses(r#"
+  macro tactic :: forall a. Syntax -> Code a
+  macro tactic source = Syntax.capture source
+
+  macro dishonest :: Code Int
+  macro dishonest = tactic!(by assumption)
+
+  unsafe :: (i :: Nat) -> (n :: Nat) -> Option (Fin n)
+  unsafe i n = case decide (i < n) of
+    Yes bound -> Some (Fin i (by dishonest))
+    No _ -> None
+"#, "needs an expected proposition");
+
+    // Soundness 2: pluggable tactic cannot bypass stale mutable evidence invalidation.
+    refuses(r#"
+  macro tactic :: forall a. Syntax -> Code a
+  macro tactic source = Syntax.capture source
+
+  macro my-bound :: forall a. Code a
+  macro my-bound = tactic!(by assumption <|> omega)
+
+  unsafe :: forall region. Mut region Nat -> Option (Fin 5)
+  unsafe m = case decide (copyOut m < 5) of
+    Yes bound -> let u = refSet m 9 in Some (Fin (copyOut m) (by my-bound))
+    No _ -> None
+"#, "stale evidence");
+
+    // Soundness 3: `by decide` refuses non-ground goals even with a hypothesis in scope.
+    refuses(r#"
+  unsafe :: (i :: Nat) -> (n :: Nat) -> Option (Fin n)
+  unsafe i n = case decide (i < n) of
+    Yes bound -> Some (Fin i (by decide))
+    No _ -> None
+"#, "could not prove");
+
+    // Soundness 4: `by` cannot escape into runtime value inference.
+    refuses(r#"
+  bad :: Int
+  bad = by decide
+"#, "needs an expected proposition");
+}

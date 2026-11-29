@@ -156,7 +156,7 @@ module Net.Tls.Ktls where
     && Eq (OffsetOf Tls12CryptoInfoAesGcm128 tls128-key-w0) 12
     && Eq (OffsetOf Tls12CryptoInfoAesGcm128 tls128-salt) 28
     && Eq (OffsetOf Tls12CryptoInfoAesGcm128 tls128-seq-w0) 32
-  proof ktls-aes128-abi-verified = Proof.search "decide"
+  proof ktls-aes128-abi-verified = by decide
 
   proof ktls-aes256-abi-verified ::
     Eq (SizeOf Tls12CryptoInfoAesGcm256) 56
@@ -165,7 +165,7 @@ module Net.Tls.Ktls where
     && Eq (OffsetOf Tls12CryptoInfoAesGcm256 tls256-key-w0) 12
     && Eq (OffsetOf Tls12CryptoInfoAesGcm256 tls256-salt) 44
     && Eq (OffsetOf Tls12CryptoInfoAesGcm256 tls256-seq-w0) 48
-  proof ktls-aes256-abi-verified = Proof.search "decide"
+  proof ktls-aes256-abi-verified = by decide
 
   proof ktls-chacha20-abi-verified ::
     Eq (SizeOf Tls12CryptoInfoChaCha20Poly1305) 56
@@ -173,7 +173,7 @@ module Net.Tls.Ktls where
     && Eq (OffsetOf Tls12CryptoInfoChaCha20Poly1305 tlscc-iv-w0) 4
     && Eq (OffsetOf Tls12CryptoInfoChaCha20Poly1305 tlscc-key-w0) 16
     && Eq (OffsetOf Tls12CryptoInfoChaCha20Poly1305 tlscc-seq-w0) 48
-  proof ktls-chacha20-abi-verified = Proof.search "decide"
+  proof ktls-chacha20-abi-verified = by decide
 
   -- =========================================================================
   -- 3. Pure ABI struct construction & serialization

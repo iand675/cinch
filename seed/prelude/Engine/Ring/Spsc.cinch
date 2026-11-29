@@ -112,7 +112,7 @@ module Engine.Ring.Spsc where
     && Eq (OffsetOf SpscRingHeader head) 0
     && OffsetOf SpscRingHeader head + 128 <= OffsetOf SpscRingHeader tail
     && OffsetOf SpscRingHeader tail + 128 <= OffsetOf SpscRingHeader ring-mask
-  proof spsc-ring-header-cache-line-proof = Proof.search "decide"
+  proof spsc-ring-header-cache-line-proof = by decide
 
   -- | Cache-line-aligned 128-byte handle to a DMA-backed SPSC ring.
   -- `chan-head-addr` is the DMA slab base (where atomic `head` lives at offset 0).

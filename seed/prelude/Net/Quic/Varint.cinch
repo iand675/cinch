@@ -49,7 +49,7 @@ module Net.Quic.Varint where
     && Eq (OffsetOf VarintDecoded val) 0
     && Eq (OffsetOf VarintDecoded consumed) 8
     && Eq (OffsetOf VarintDecoded ok) 12
-  proof quic-varint-decoded-abi = Proof.search "decide"
+  proof quic-varint-decoded-abi = by decide
 
   #[inline(always)]
   #[no-alloc]

@@ -6462,6 +6462,21 @@ impl Checker {
                     self.resolve_var(p, p.span())?
                 };
                 if matches!(v.kind, ValueKind::ProofSearch) {
+                    if v.name == "proof-or-else" {
+                        let [first, second] = args.as_slice() else {
+                            return Err(Error::at(*span, "Proof.orElse expects two proof/tactic alternatives"));
+                        };
+                        let uni_snap = self.uni.clone();
+                        let ev_len = self.ev_uses.borrow().len();
+                        let saved_site = self.proof_goal_site;
+                        if let Ok(core) = self.check_proof(env, first, prop) {
+                            return Ok(core);
+                        }
+                        self.uni = uni_snap;
+                        self.ev_uses.borrow_mut().truncate(ev_len);
+                        self.proof_goal_site = saved_site;
+                        return self.check_proof(env, second, prop);
+                    }
                     return self.search_proof(env, args, prop, *span);
                 }
                 self.check_proof_former(&v, *span)?;
@@ -9105,7 +9120,8 @@ impl Checker {
                 ));
             }
             ValueKind::ProofSearch => {
-                return Err(Error::at(span, "Proof.search needs an expected proposition; it cannot be inferred or used at runtime"));
+                let label = if v.name == "proof-or-else" { "Proof.orElse" } else { "Proof.search" };
+                return Err(Error::at(span, format!("{label} needs an expected proposition; it cannot be inferred or used at runtime")));
             }
             ValueKind::ProofCtor => {
                 // Evidence constructors are erased: they are checked as

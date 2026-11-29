@@ -136,7 +136,7 @@ module Main where
     && SizeOf VarintDecoded == 16
     && SizeOf H2FrameHeader == 12
     && SizeOf TlsFastRecord == 16
-  real-abi-layouts = Proof.search "decide"
+  real-abi-layouts = by decide
 
   main :: Int
   main = 0
@@ -149,7 +149,7 @@ module Main where
   import Net.Tls.Ktls
 
   proof wrong-ktls-size :: SizeOf Tls12CryptoInfoAesGcm128 == 32
-  wrong-ktls-size = Proof.search "decide"
+  wrong-ktls-size = by decide
 
   main :: Int
   main = 0
@@ -167,7 +167,7 @@ module Main where
   import Net.Aeron.Protocol
 
   proof wrong-aeron-offset :: OffsetOf AeronDataHeader data-stream-id == 12
-  wrong-aeron-offset = Proof.search "decide"
+  wrong-aeron-offset = by decide
 
   main :: Int
   main = 0
@@ -185,7 +185,7 @@ module Main where
   import Net.Aeron.Protocol
 
   proof unknown-aeron-field :: OffsetOf AeronDataHeader nonexistent-field == 0
-  unknown-aeron-field = Proof.search "decide"
+  unknown-aeron-field = by decide
 
   main :: Int
   main = 0

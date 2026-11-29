@@ -423,7 +423,7 @@ module Net.Http.WebSocket.Frame where
     Eq (SizeOf Sha1RegState) 20
     && Eq (AlignOf Sha1RegState) 4
     && Eq (OffsetOf Sha1RegState sh-h4) 16
-  proof ws-sha1-state-abi = Proof.search "decide"
+  proof ws-sha1-state-abi = by decide
 
   #[inline(always)]
   #[no-alloc]

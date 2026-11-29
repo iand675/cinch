@@ -389,7 +389,7 @@ module Net.Http.V2.Frame where
     && Eq (OffsetOf H2FrameHeader fh-type) 4
     && Eq (OffsetOf H2FrameHeader fh-flags) 5
     && Eq (OffsetOf H2FrameHeader fh-stream-id) 8
-  proof h2-frame-header-abi = Proof.search "decide"
+  proof h2-frame-header-abi = by decide
 
   -- | Universally proved via LRAT KernelCert: masking with `h2-stream-id-mask`
   -- clears the RFC 9113 §4.1 reserved R-bit (bit 31) for all 2^32 raw stream IDs.
@@ -434,7 +434,7 @@ module Net.Http.V2.Frame where
     Eq (SizeOf H2PayloadBounds) 16
     && Eq (AlignOf H2PayloadBounds) 4
     && Eq (OffsetOf H2PayloadBounds pb-data-len) 8
-  proof h2-payload-bounds-abi = Proof.search "decide"
+  proof h2-payload-bounds-abi = by decide
 
   #[inline(always)]
   #[no-alloc]
