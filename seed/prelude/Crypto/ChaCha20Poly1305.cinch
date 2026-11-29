@@ -16,7 +16,7 @@ module Crypto.ChaCha20Poly1305 where
   import Data.Nat
   import Data.Result
   import Data.String
-  import Data.Wide (bit-or-u128, bit-xor-u128, rotate-left-u128, simd-u32x4-add, simd-u32x4-pack, simd-u32x4-rotl, simd-u64x2-pack, u64-to-u128, u8-to-u128, wrapping-add-u128, wrapping-mul-u128, wrapping-shl-u128, wrapping-shr-u128, wrapping-u128-to-u64)
+  import Data.Wide (bit-or-u128, simd-u32x4-add, simd-u32x4-pack, simd-u32x4-rotl, simd-u64x2-pack, u64-to-u128, u8-to-u128, wrapping-add-u128, wrapping-mul-u128, wrapping-shl-u128, wrapping-shr-u128, wrapping-u128-to-u64)
   import Crypto.ConstantTime (constant-bytes-equal)
 
   export ChaChaError, ChaChaKeySize, ChaChaNonceSize, ChaChaTooLarge, ChaChaAuthentication, chacha-error-message
@@ -65,10 +65,64 @@ module Crypto.ChaCha20Poly1305 where
     PolyAcc :: U64 -> U64 -> U64 -> PolyAcc
 
   -- ---------------------------------------------------------------------
+  -- Pure-NEON <4 x i32> ChaCha20 vector primitives (JPL-verified).
+  -- ---------------------------------------------------------------------
+
+  -- | Lane-wise XOR on <4 x i32> keeping ChaCha20 state inside vector registers.
+  prim chacha-xor-v4 :: U128 -> U128 -> U128 where
+    llvm {
+      %va = bitcast i128 %0 to <4 x i32>
+      %vb = bitcast i128 %1 to <4 x i32>
+      %vr = xor <4 x i32> %va, %vb
+      %r = bitcast <4 x i32> %vr to i128
+      ret i128 %r
+    } justify verify
+
+  -- | Rotate a 4-lane U32 ChaCha20 row right by 1 lane (bits left by 96): (w0,w1,w2,w3) -> (w1,w2,w3,w0).
+  prim chacha-rot-l1 :: U128 -> U128 where
+    llvm {
+      %r = call i128 @llvm.fshl.i128(i128 %0, i128 %0, i128 96)
+      ret i128 %r
+    } when endian big justify verify
+    llvm {
+      %va = bitcast i128 %0 to <4 x i32>
+      %vr = shufflevector <4 x i32> %va, <4 x i32> poison, <4 x i32> <i32 1, i32 2, i32 3, i32 0>
+      %r = bitcast <4 x i32> %vr to i128
+      ret i128 %r
+    } justify verify
+
+  -- | Rotate a 4-lane U32 ChaCha20 row by 2 lanes (bits left by 64): (w0,w1,w2,w3) -> (w2,w3,w0,w1).
+  prim chacha-rot-l2 :: U128 -> U128 where
+    llvm {
+      %r = call i128 @llvm.fshl.i128(i128 %0, i128 %0, i128 64)
+      ret i128 %r
+    } when endian big justify verify
+    llvm {
+      %va = bitcast i128 %0 to <4 x i32>
+      %vr = shufflevector <4 x i32> %va, <4 x i32> poison, <4 x i32> <i32 2, i32 3, i32 0, i32 1>
+      %r = bitcast <4 x i32> %vr to i128
+      ret i128 %r
+    } justify verify
+
+  -- | Rotate a 4-lane U32 ChaCha20 row left by 1 lane (bits left by 32): (w0,w1,w2,w3) -> (w3,w0,w1,w2).
+  prim chacha-rot-l3 :: U128 -> U128 where
+    llvm {
+      %r = call i128 @llvm.fshl.i128(i128 %0, i128 %0, i128 32)
+      ret i128 %r
+    } when endian big justify verify
+    llvm {
+      %va = bitcast i128 %0 to <4 x i32>
+      %vr = shufflevector <4 x i32> %va, <4 x i32> poison, <4 x i32> <i32 3, i32 0, i32 1, i32 2>
+      %r = bitcast <4 x i32> %vr to i128
+      ret i128 %r
+    } justify verify
+
+  -- ---------------------------------------------------------------------
   -- Helpers.
   -- ---------------------------------------------------------------------
 
   -- | The ChaCha20 sigma constant row ("expand 32-byte k").
+  #[inline(always)]
   sigma-row :: U128
   sigma-row = simd-u32x4-pack 1634760805 857760878 2036477234 1797285236
 
@@ -85,6 +139,7 @@ module Crypto.ChaCha20Poly1305 where
     else tail128 b o (i + 1) (bit-or-u128 acc (wrapping-shl-u128 (u8-to-u128 (bytes-get-u8 b (o + i))) (word (8 * i))))
 
   -- | A value below 2^32 as a 32-bit word.
+  #[inline(always)]
   word :: Nat -> U32
   word n = if n < 4294967296 then wrapping-i64-to-u32 (nat-to-i64 n) else 0
 
@@ -110,10 +165,12 @@ module Crypto.ChaCha20Poly1305 where
   slice b o n = let out = bytes-new n in let c = (if o + n <= bytes-len b then bytes-copy-range out b 0 o n else ()) in out
 
   -- | Saturating subtraction.
+  #[inline(always)]
   minus :: Nat -> Nat -> Nat
   minus a b = if b <= a then a - b else 0
 
   -- | The counter-and-nonce row: the counter in word 0 and the twelve nonce bytes after it.
+  #[inline(never)]
   counter-row :: Nat -> Bytes -> Nat -> U128
   counter-row counter nonce o =
     let w0 = word counter in
@@ -123,8 +180,9 @@ module Crypto.ChaCha20Poly1305 where
     simd-u32x4-pack w0 n0 n1 n2
 
   -- | The next block counter (lane 0 incremented modulo 2^32 without carrying into lane 1).
+  #[inline(always)]
   bump :: U128 -> U128
-  bump row = simd-u32x4-add row (u64-to-u128 1)
+  bump row = simd-u32x4-add row (simd-u32x4-pack 1 0 0 0)
 
   -- ---------------------------------------------------------------------
   -- ChaCha20.
@@ -143,108 +201,244 @@ module Crypto.ChaCha20Poly1305 where
   keystream-xor k0 k1 nonce no counter input =
     let n = bytes-len input in
     let out = bytes-new n in
-    let row3 = counter-row counter nonce no in
-    let done = (if 64 <= n then
-        let lim = n - 64 in
-        xor-blocks-fast sigma-row k0 k1 row3 input out lim 0
-      else if 0 < n then chacha-xor-tail 10 sigma-row k0 k1 row3 sigma-row k0 k1 row3 input out 0
-      else ()) in
+    let done = keystream-xor-into k0 k1 nonce no counter input out in
     out
 
-  -- | Process all full 64-byte blocks with unboxed I64 offsets, then one final partial block if needed.
-  xor-blocks-fast :: using (lim + 64 <= bytes-len input, lim + 64 <= bytes-len out) => U128 -> U128 -> U128 -> U128 -> (input :: Bytes) -> (out :: Bytes) -> (lim :: Nat) -> I64 -> Unit
-  xor-blocks-fast r0 k0 k1 row3 input out lim o =
-    if 0 <= o then
-      let no = nat-from-i64 o in
-      if no <= lim then
-        let done = chacha-xor-full 10 r0 k0 k1 row3 r0 k0 k1 row3 input out no in
-        xor-blocks-fast r0 k0 k1 (bump row3) input out lim (wrapping-add-i64 o 64)
-      else if no < bytes-len input then
-        chacha-xor-tail 10 r0 k0 k1 row3 r0 k0 k1 row3 input out no
-      else ()
+  -- | XOR `input` with the ChaCha20 keystream directly into the prefix `out[0..bytes-len input]`.
+  keystream-xor-into :: using (bytes-len input <= bytes-len out) => U128 -> U128 -> Bytes -> Nat -> Nat -> (input :: Bytes) -> (out :: Bytes) -> Unit
+  keystream-xor-into k0 k1 nonce no counter input out =
+    let n = bytes-len input in
+    let end = bytes-len-i64 input in
+    let row3 = counter-row counter nonce no in
+    if 64 <= n then
+      let lim16-n = n - 16 in
+      let lim16 = nat-to-i64 lim16-n in
+      xor-blocks-fast k0 k1 row3 input out lim16-n lim16 0 end
+    else if 0 < n then
+      chacha-xor-tail k0 k1 row3 input out 0 end
     else ()
 
-  -- | Run remaining ChaCha20 double-rounds on four <4 x i32> rows and XOR a complete 64-byte block into out.
-  chacha-xor-full :: using (o + 64 <= bytes-len input, o + 64 <= bytes-len out) => I64 -> U128 -> U128 -> U128 -> U128 -> U128 -> U128 -> U128 -> U128 -> (input :: Bytes) -> (out :: Bytes) -> (o :: Nat) -> Unit
-  chacha-xor-full rem i0 i1 i2 i3 a b c d input out o =
-    if eq-i64 rem 0 then
-      let s0 = simd-u32x4-add a i0 in
-      let s1 = simd-u32x4-add b i1 in
-      let s2 = simd-u32x4-add c i2 in
-      let s3 = simd-u32x4-add d i3 in
-      let w0 = bytes-store-u128 out o (bit-xor-u128 (bytes-load-u128 input o) s0) in
-      let w1 = bytes-store-u128 out (o + 16) (bit-xor-u128 (bytes-load-u128 input (o + 16)) s1) in
-      let w2 = bytes-store-u128 out (o + 32) (bit-xor-u128 (bytes-load-u128 input (o + 32)) s2) in
-      bytes-store-u128 out (o + 48) (bit-xor-u128 (bytes-load-u128 input (o + 48)) s3)
-    else
-      -- Column round
-      let a1 = simd-u32x4-add a b in
-      let d1 = simd-u32x4-rotl (bit-xor-u128 d a1) 16 in
-      let c1 = simd-u32x4-add c d1 in
-      let b1 = simd-u32x4-rotl (bit-xor-u128 b c1) 12 in
-      let a2 = simd-u32x4-add a1 b1 in
-      let d2 = simd-u32x4-rotl (bit-xor-u128 d1 a2) 8 in
-      let c2 = simd-u32x4-add c1 d2 in
-      let b2 = simd-u32x4-rotl (bit-xor-u128 b1 c2) 7 in
-      -- Rotate rows 1, 2, 3 left by 1, 2, 3 lanes for diagonal round
-      let b3 = rotate-left-u128 b2 96 in
-      let c3 = rotate-left-u128 c2 64 in
-      let d3 = rotate-left-u128 d2 32 in
-      -- Diagonal round
-      let a4 = simd-u32x4-add a2 b3 in
-      let d4 = simd-u32x4-rotl (bit-xor-u128 d3 a4) 16 in
-      let c4 = simd-u32x4-add c3 d4 in
-      let b4 = simd-u32x4-rotl (bit-xor-u128 b3 c4) 12 in
-      let a5 = simd-u32x4-add a4 b4 in
-      let d5 = simd-u32x4-rotl (bit-xor-u128 d4 a5) 8 in
-      let c5 = simd-u32x4-add c4 d5 in
-      let b5 = simd-u32x4-rotl (bit-xor-u128 b4 c5) 7 in
-      -- Un-rotate rows 1, 2, 3 back
-      let b6 = rotate-left-u128 b5 32 in
-      let c6 = rotate-left-u128 c5 64 in
-      let d6 = rotate-left-u128 d5 96 in
-      chacha-xor-full (wrapping-sub-i64 rem 1) i0 i1 i2 i3 a5 b6 c6 d6 input out o
+  -- | Pure-NEON 64-byte ChaCha20 block loop with fully unrolled 20-round straight-line <4 x i32> core
+  -- split across 4+4+2 `#[inline(always)]` stages (zero inner-loop i128 phis, zero spills).
+  #[inline(never)]
+  xor-blocks-fast :: using (lim16-n + 16 <= bytes-len input, lim16-n + 16 <= bytes-len out) => U128 -> U128 -> U128 -> (input :: Bytes) -> (out :: Bytes) -> (lim16-n :: Nat) -> (lim16 :: refined (r == lim16-n) I64) -> I64 -> I64 -> Unit
+  xor-blocks-fast k0 k1 i3 input out lim16-n lim16 o end =
+    let o1 = wrapping-add-i64 o 16 in
+    let o2 = wrapping-add-i64 o 32 in
+    let o3 = wrapping-add-i64 o 48 in
+    if 0 <= o && o <= lim16 && 0 <= o1 && o1 <= lim16 && 0 <= o2 && o2 <= lim16 && 0 <= o3 && o3 <= lim16 then
+      let i0 = sigma-row in
+      -- Double round 1
+      let a = simd-u32x4-add i0 k0 in let d = simd-u32x4-rotl (chacha-xor-v4 i3 a) 16 in let c = simd-u32x4-add k1 d in let b = simd-u32x4-rotl (chacha-xor-v4 k0 c) 12 in
+      let a = simd-u32x4-add a b in let d = simd-u32x4-rotl (chacha-xor-v4 d a) 8 in let c = simd-u32x4-add c d in let b = simd-u32x4-rotl (chacha-xor-v4 b c) 7 in
+      let b = chacha-rot-l1 b in let c = chacha-rot-l2 c in let d = chacha-rot-l3 d in
+      let a = simd-u32x4-add a b in let d = simd-u32x4-rotl (chacha-xor-v4 d a) 16 in let c = simd-u32x4-add c d in let b = simd-u32x4-rotl (chacha-xor-v4 b c) 12 in
+      let a = simd-u32x4-add a b in let d = simd-u32x4-rotl (chacha-xor-v4 d a) 8 in let c = simd-u32x4-add c d in let b = simd-u32x4-rotl (chacha-xor-v4 b c) 7 in
+      let b = chacha-rot-l3 b in let c = chacha-rot-l2 c in let d = chacha-rot-l1 d in
+      -- Double round 2
+      let a = simd-u32x4-add a b in let d = simd-u32x4-rotl (chacha-xor-v4 d a) 16 in let c = simd-u32x4-add c d in let b = simd-u32x4-rotl (chacha-xor-v4 b c) 12 in
+      let a = simd-u32x4-add a b in let d = simd-u32x4-rotl (chacha-xor-v4 d a) 8 in let c = simd-u32x4-add c d in let b = simd-u32x4-rotl (chacha-xor-v4 b c) 7 in
+      let b = chacha-rot-l1 b in let c = chacha-rot-l2 c in let d = chacha-rot-l3 d in
+      let a = simd-u32x4-add a b in let d = simd-u32x4-rotl (chacha-xor-v4 d a) 16 in let c = simd-u32x4-add c d in let b = simd-u32x4-rotl (chacha-xor-v4 b c) 12 in
+      let a = simd-u32x4-add a b in let d = simd-u32x4-rotl (chacha-xor-v4 d a) 8 in let c = simd-u32x4-add c d in let b = simd-u32x4-rotl (chacha-xor-v4 b c) 7 in
+      let b = chacha-rot-l3 b in let c = chacha-rot-l2 c in let d = chacha-rot-l1 d in
+      -- Double round 3
+      let a = simd-u32x4-add a b in let d = simd-u32x4-rotl (chacha-xor-v4 d a) 16 in let c = simd-u32x4-add c d in let b = simd-u32x4-rotl (chacha-xor-v4 b c) 12 in
+      let a = simd-u32x4-add a b in let d = simd-u32x4-rotl (chacha-xor-v4 d a) 8 in let c = simd-u32x4-add c d in let b = simd-u32x4-rotl (chacha-xor-v4 b c) 7 in
+      let b = chacha-rot-l1 b in let c = chacha-rot-l2 c in let d = chacha-rot-l3 d in
+      let a = simd-u32x4-add a b in let d = simd-u32x4-rotl (chacha-xor-v4 d a) 16 in let c = simd-u32x4-add c d in let b = simd-u32x4-rotl (chacha-xor-v4 b c) 12 in
+      let a = simd-u32x4-add a b in let d = simd-u32x4-rotl (chacha-xor-v4 d a) 8 in let c = simd-u32x4-add c d in let b = simd-u32x4-rotl (chacha-xor-v4 b c) 7 in
+      let b = chacha-rot-l3 b in let c = chacha-rot-l2 c in let d = chacha-rot-l1 d in
+      -- Double round 4
+      let a = simd-u32x4-add a b in let d = simd-u32x4-rotl (chacha-xor-v4 d a) 16 in let c = simd-u32x4-add c d in let b = simd-u32x4-rotl (chacha-xor-v4 b c) 12 in
+      let a = simd-u32x4-add a b in let d = simd-u32x4-rotl (chacha-xor-v4 d a) 8 in let c = simd-u32x4-add c d in let b = simd-u32x4-rotl (chacha-xor-v4 b c) 7 in
+      let b = chacha-rot-l1 b in let c = chacha-rot-l2 c in let d = chacha-rot-l3 d in
+      let a = simd-u32x4-add a b in let d = simd-u32x4-rotl (chacha-xor-v4 d a) 16 in let c = simd-u32x4-add c d in let b = simd-u32x4-rotl (chacha-xor-v4 b c) 12 in
+      let a = simd-u32x4-add a b in let d = simd-u32x4-rotl (chacha-xor-v4 d a) 8 in let c = simd-u32x4-add c d in let b = simd-u32x4-rotl (chacha-xor-v4 b c) 7 in
+      let b = chacha-rot-l3 b in let c = chacha-rot-l2 c in let d = chacha-rot-l1 d in
+      xor-blocks-s2 k0 k1 i3 a b c d input out lim16-n lim16 o o1 o2 o3 end
+    else if lt-i64 o end then
+      chacha-xor-tail k0 k1 i3 input out o end
+    else ()
 
-  -- | Run remaining ChaCha20 double-rounds and XOR a final partial (1..63 byte) block into out.
-  chacha-xor-tail :: I64 -> U128 -> U128 -> U128 -> U128 -> U128 -> U128 -> U128 -> U128 -> Bytes -> Bytes -> Nat -> Unit
-  chacha-xor-tail rem i0 i1 i2 i3 a b c d input out o =
-    if eq-i64 rem 0 then
-      let s0 = simd-u32x4-add a i0 in
-      let s1 = simd-u32x4-add b i1 in
-      let s2 = simd-u32x4-add c i2 in
-      let s3 = simd-u32x4-add d i3 in
-      let w0 = xor-row input out o s0 in
-      let w1 = xor-row input out (o + 16) s1 in
-      let w2 = xor-row input out (o + 32) s2 in
-      xor-row input out (o + 48) s3
-    else
-      let a1 = simd-u32x4-add a b in
-      let d1 = simd-u32x4-rotl (bit-xor-u128 d a1) 16 in
-      let c1 = simd-u32x4-add c d1 in
-      let b1 = simd-u32x4-rotl (bit-xor-u128 b c1) 12 in
-      let a2 = simd-u32x4-add a1 b1 in
-      let d2 = simd-u32x4-rotl (bit-xor-u128 d1 a2) 8 in
-      let c2 = simd-u32x4-add c1 d2 in
-      let b2 = simd-u32x4-rotl (bit-xor-u128 b1 c2) 7 in
-      let b3 = rotate-left-u128 b2 96 in
-      let c3 = rotate-left-u128 c2 64 in
-      let d3 = rotate-left-u128 d2 32 in
-      let a4 = simd-u32x4-add a2 b3 in
-      let d4 = simd-u32x4-rotl (bit-xor-u128 d3 a4) 16 in
-      let c4 = simd-u32x4-add c3 d4 in
-      let b4 = simd-u32x4-rotl (bit-xor-u128 b3 c4) 12 in
-      let a5 = simd-u32x4-add a4 b4 in
-      let d5 = simd-u32x4-rotl (bit-xor-u128 d4 a5) 8 in
-      let c5 = simd-u32x4-add c4 d5 in
-      let b5 = simd-u32x4-rotl (bit-xor-u128 b4 c5) 7 in
-      let b6 = rotate-left-u128 b5 32 in
-      let c6 = rotate-left-u128 c5 64 in
-      let d6 = rotate-left-u128 d5 96 in
-      chacha-xor-tail (wrapping-sub-i64 rem 1) i0 i1 i2 i3 a5 b6 c6 d6 input out o
+  -- | Second stage (double rounds 5 through 8) of the unrolled ChaCha20 full-block loop.
+  #[inline(always)]
+  xor-blocks-s2 :: using (lim16-n + 16 <= bytes-len input, lim16-n + 16 <= bytes-len out, 0 <= o, o <= lim16, 0 <= o1, o1 <= lim16, 0 <= o2, o2 <= lim16, 0 <= o3, o3 <= lim16) => U128 -> U128 -> U128 -> U128 -> U128 -> U128 -> U128 -> (input :: Bytes) -> (out :: Bytes) -> (lim16-n :: Nat) -> (lim16 :: refined (r == lim16-n) I64) -> (o :: I64) -> (o1 :: I64) -> (o2 :: I64) -> (o3 :: I64) -> I64 -> Unit
+  xor-blocks-s2 k0 k1 i3 a b c d input out lim16-n lim16 o o1 o2 o3 end =
+    -- Double round 5
+    let a = simd-u32x4-add a b in let d = simd-u32x4-rotl (chacha-xor-v4 d a) 16 in let c = simd-u32x4-add c d in let b = simd-u32x4-rotl (chacha-xor-v4 b c) 12 in
+    let a = simd-u32x4-add a b in let d = simd-u32x4-rotl (chacha-xor-v4 d a) 8 in let c = simd-u32x4-add c d in let b = simd-u32x4-rotl (chacha-xor-v4 b c) 7 in
+    let b = chacha-rot-l1 b in let c = chacha-rot-l2 c in let d = chacha-rot-l3 d in
+    let a = simd-u32x4-add a b in let d = simd-u32x4-rotl (chacha-xor-v4 d a) 16 in let c = simd-u32x4-add c d in let b = simd-u32x4-rotl (chacha-xor-v4 b c) 12 in
+    let a = simd-u32x4-add a b in let d = simd-u32x4-rotl (chacha-xor-v4 d a) 8 in let c = simd-u32x4-add c d in let b = simd-u32x4-rotl (chacha-xor-v4 b c) 7 in
+    let b = chacha-rot-l3 b in let c = chacha-rot-l2 c in let d = chacha-rot-l1 d in
+    -- Double round 6
+    let a = simd-u32x4-add a b in let d = simd-u32x4-rotl (chacha-xor-v4 d a) 16 in let c = simd-u32x4-add c d in let b = simd-u32x4-rotl (chacha-xor-v4 b c) 12 in
+    let a = simd-u32x4-add a b in let d = simd-u32x4-rotl (chacha-xor-v4 d a) 8 in let c = simd-u32x4-add c d in let b = simd-u32x4-rotl (chacha-xor-v4 b c) 7 in
+    let b = chacha-rot-l1 b in let c = chacha-rot-l2 c in let d = chacha-rot-l3 d in
+    let a = simd-u32x4-add a b in let d = simd-u32x4-rotl (chacha-xor-v4 d a) 16 in let c = simd-u32x4-add c d in let b = simd-u32x4-rotl (chacha-xor-v4 b c) 12 in
+    let a = simd-u32x4-add a b in let d = simd-u32x4-rotl (chacha-xor-v4 d a) 8 in let c = simd-u32x4-add c d in let b = simd-u32x4-rotl (chacha-xor-v4 b c) 7 in
+    let b = chacha-rot-l3 b in let c = chacha-rot-l2 c in let d = chacha-rot-l1 d in
+    -- Double round 7
+    let a = simd-u32x4-add a b in let d = simd-u32x4-rotl (chacha-xor-v4 d a) 16 in let c = simd-u32x4-add c d in let b = simd-u32x4-rotl (chacha-xor-v4 b c) 12 in
+    let a = simd-u32x4-add a b in let d = simd-u32x4-rotl (chacha-xor-v4 d a) 8 in let c = simd-u32x4-add c d in let b = simd-u32x4-rotl (chacha-xor-v4 b c) 7 in
+    let b = chacha-rot-l1 b in let c = chacha-rot-l2 c in let d = chacha-rot-l3 d in
+    let a = simd-u32x4-add a b in let d = simd-u32x4-rotl (chacha-xor-v4 d a) 16 in let c = simd-u32x4-add c d in let b = simd-u32x4-rotl (chacha-xor-v4 b c) 12 in
+    let a = simd-u32x4-add a b in let d = simd-u32x4-rotl (chacha-xor-v4 d a) 8 in let c = simd-u32x4-add c d in let b = simd-u32x4-rotl (chacha-xor-v4 b c) 7 in
+    let b = chacha-rot-l3 b in let c = chacha-rot-l2 c in let d = chacha-rot-l1 d in
+    -- Double round 8
+    let a = simd-u32x4-add a b in let d = simd-u32x4-rotl (chacha-xor-v4 d a) 16 in let c = simd-u32x4-add c d in let b = simd-u32x4-rotl (chacha-xor-v4 b c) 12 in
+    let a = simd-u32x4-add a b in let d = simd-u32x4-rotl (chacha-xor-v4 d a) 8 in let c = simd-u32x4-add c d in let b = simd-u32x4-rotl (chacha-xor-v4 b c) 7 in
+    let b = chacha-rot-l1 b in let c = chacha-rot-l2 c in let d = chacha-rot-l3 d in
+    let a = simd-u32x4-add a b in let d = simd-u32x4-rotl (chacha-xor-v4 d a) 16 in let c = simd-u32x4-add c d in let b = simd-u32x4-rotl (chacha-xor-v4 b c) 12 in
+    let a = simd-u32x4-add a b in let d = simd-u32x4-rotl (chacha-xor-v4 d a) 8 in let c = simd-u32x4-add c d in let b = simd-u32x4-rotl (chacha-xor-v4 b c) 7 in
+    let b = chacha-rot-l3 b in let c = chacha-rot-l2 c in let d = chacha-rot-l1 d in
+    xor-blocks-s3 k0 k1 i3 a b c d input out lim16-n lim16 o o1 o2 o3 end
 
-  -- | XOR sixteen keystream bytes (fewer at the end) into the output.
-  xor-row :: Bytes -> Bytes -> Nat -> U128 -> Unit
-  xor-row input out o ks = if o >= bytes-len input then () else put128 out o (bit-xor-u128 (get128 input o) ks) (minus (bytes-len input) o)
+  -- | Final stage (double rounds 9 through 10, feed-forward, and 64-byte XOR store) of the ChaCha20 full-block loop.
+  #[inline(always)]
+  xor-blocks-s3 :: using (lim16-n + 16 <= bytes-len input, lim16-n + 16 <= bytes-len out, 0 <= o, o <= lim16, 0 <= o1, o1 <= lim16, 0 <= o2, o2 <= lim16, 0 <= o3, o3 <= lim16) => U128 -> U128 -> U128 -> U128 -> U128 -> U128 -> U128 -> (input :: Bytes) -> (out :: Bytes) -> (lim16-n :: Nat) -> (lim16 :: refined (r == lim16-n) I64) -> (o :: I64) -> (o1 :: I64) -> (o2 :: I64) -> (o3 :: I64) -> I64 -> Unit
+  xor-blocks-s3 k0 k1 i3 a b c d input out lim16-n lim16 o o1 o2 o3 end =
+    -- Double round 9
+    let a = simd-u32x4-add a b in let d = simd-u32x4-rotl (chacha-xor-v4 d a) 16 in let c = simd-u32x4-add c d in let b = simd-u32x4-rotl (chacha-xor-v4 b c) 12 in
+    let a = simd-u32x4-add a b in let d = simd-u32x4-rotl (chacha-xor-v4 d a) 8 in let c = simd-u32x4-add c d in let b = simd-u32x4-rotl (chacha-xor-v4 b c) 7 in
+    let b = chacha-rot-l1 b in let c = chacha-rot-l2 c in let d = chacha-rot-l3 d in
+    let a = simd-u32x4-add a b in let d = simd-u32x4-rotl (chacha-xor-v4 d a) 16 in let c = simd-u32x4-add c d in let b = simd-u32x4-rotl (chacha-xor-v4 b c) 12 in
+    let a = simd-u32x4-add a b in let d = simd-u32x4-rotl (chacha-xor-v4 d a) 8 in let c = simd-u32x4-add c d in let b = simd-u32x4-rotl (chacha-xor-v4 b c) 7 in
+    let b = chacha-rot-l3 b in let c = chacha-rot-l2 c in let d = chacha-rot-l1 d in
+    -- Double round 10
+    let a = simd-u32x4-add a b in let d = simd-u32x4-rotl (chacha-xor-v4 d a) 16 in let c = simd-u32x4-add c d in let b = simd-u32x4-rotl (chacha-xor-v4 b c) 12 in
+    let a = simd-u32x4-add a b in let d = simd-u32x4-rotl (chacha-xor-v4 d a) 8 in let c = simd-u32x4-add c d in let b = simd-u32x4-rotl (chacha-xor-v4 b c) 7 in
+    let b = chacha-rot-l1 b in let c = chacha-rot-l2 c in let d = chacha-rot-l3 d in
+    let a = simd-u32x4-add a b in let d = simd-u32x4-rotl (chacha-xor-v4 d a) 16 in let c = simd-u32x4-add c d in let b = simd-u32x4-rotl (chacha-xor-v4 b c) 12 in
+    let a = simd-u32x4-add a b in let d = simd-u32x4-rotl (chacha-xor-v4 d a) 8 in let c = simd-u32x4-add c d in let b = simd-u32x4-rotl (chacha-xor-v4 b c) 7 in
+    let b = chacha-rot-l3 b in let c = chacha-rot-l2 c in let d = chacha-rot-l1 d in
+    -- Feed-forward and XOR 64 bytes
+    let s0 = simd-u32x4-add a sigma-row in
+    let s1 = simd-u32x4-add b k0 in
+    let s2 = simd-u32x4-add c k1 in
+    let s3 = simd-u32x4-add d i3 in
+    let w0 = bytes-store-u128-at out o (chacha-xor-v4 (bytes-load-u128-at input o) s0) in
+    let w1 = bytes-store-u128-at out o1 (chacha-xor-v4 (bytes-load-u128-at input o1) s1) in
+    let w2 = bytes-store-u128-at out o2 (chacha-xor-v4 (bytes-load-u128-at input o2) s2) in
+    let w3 = bytes-store-u128-at out o3 (chacha-xor-v4 (bytes-load-u128-at input o3) s3) in
+    xor-blocks-fast k0 k1 (bump i3) input out lim16-n lim16 (wrapping-add-i64 o 64) end
+
+  -- | Pure-NEON 20-round straight-line ChaCha20 tail block (1..63 bytes), zero vector spills.
+  #[inline(never)]
+  chacha-xor-tail :: U128 -> U128 -> U128 -> Bytes -> Bytes -> I64 -> I64 -> Unit
+  chacha-xor-tail k0 k1 i3 input out o end =
+    let i0 = sigma-row in
+    -- Double round 1
+    let a = simd-u32x4-add i0 k0 in let d = simd-u32x4-rotl (chacha-xor-v4 i3 a) 16 in let c = simd-u32x4-add k1 d in let b = simd-u32x4-rotl (chacha-xor-v4 k0 c) 12 in
+    let a = simd-u32x4-add a b in let d = simd-u32x4-rotl (chacha-xor-v4 d a) 8 in let c = simd-u32x4-add c d in let b = simd-u32x4-rotl (chacha-xor-v4 b c) 7 in
+    let b = chacha-rot-l1 b in let c = chacha-rot-l2 c in let d = chacha-rot-l3 d in
+    let a = simd-u32x4-add a b in let d = simd-u32x4-rotl (chacha-xor-v4 d a) 16 in let c = simd-u32x4-add c d in let b = simd-u32x4-rotl (chacha-xor-v4 b c) 12 in
+    let a = simd-u32x4-add a b in let d = simd-u32x4-rotl (chacha-xor-v4 d a) 8 in let c = simd-u32x4-add c d in let b = simd-u32x4-rotl (chacha-xor-v4 b c) 7 in
+    let b = chacha-rot-l3 b in let c = chacha-rot-l2 c in let d = chacha-rot-l1 d in
+    -- Double round 2
+    let a = simd-u32x4-add a b in let d = simd-u32x4-rotl (chacha-xor-v4 d a) 16 in let c = simd-u32x4-add c d in let b = simd-u32x4-rotl (chacha-xor-v4 b c) 12 in
+    let a = simd-u32x4-add a b in let d = simd-u32x4-rotl (chacha-xor-v4 d a) 8 in let c = simd-u32x4-add c d in let b = simd-u32x4-rotl (chacha-xor-v4 b c) 7 in
+    let b = chacha-rot-l1 b in let c = chacha-rot-l2 c in let d = chacha-rot-l3 d in
+    let a = simd-u32x4-add a b in let d = simd-u32x4-rotl (chacha-xor-v4 d a) 16 in let c = simd-u32x4-add c d in let b = simd-u32x4-rotl (chacha-xor-v4 b c) 12 in
+    let a = simd-u32x4-add a b in let d = simd-u32x4-rotl (chacha-xor-v4 d a) 8 in let c = simd-u32x4-add c d in let b = simd-u32x4-rotl (chacha-xor-v4 b c) 7 in
+    let b = chacha-rot-l3 b in let c = chacha-rot-l2 c in let d = chacha-rot-l1 d in
+    -- Double round 3
+    let a = simd-u32x4-add a b in let d = simd-u32x4-rotl (chacha-xor-v4 d a) 16 in let c = simd-u32x4-add c d in let b = simd-u32x4-rotl (chacha-xor-v4 b c) 12 in
+    let a = simd-u32x4-add a b in let d = simd-u32x4-rotl (chacha-xor-v4 d a) 8 in let c = simd-u32x4-add c d in let b = simd-u32x4-rotl (chacha-xor-v4 b c) 7 in
+    let b = chacha-rot-l1 b in let c = chacha-rot-l2 c in let d = chacha-rot-l3 d in
+    let a = simd-u32x4-add a b in let d = simd-u32x4-rotl (chacha-xor-v4 d a) 16 in let c = simd-u32x4-add c d in let b = simd-u32x4-rotl (chacha-xor-v4 b c) 12 in
+    let a = simd-u32x4-add a b in let d = simd-u32x4-rotl (chacha-xor-v4 d a) 8 in let c = simd-u32x4-add c d in let b = simd-u32x4-rotl (chacha-xor-v4 b c) 7 in
+    let b = chacha-rot-l3 b in let c = chacha-rot-l2 c in let d = chacha-rot-l1 d in
+    -- Double round 4
+    let a = simd-u32x4-add a b in let d = simd-u32x4-rotl (chacha-xor-v4 d a) 16 in let c = simd-u32x4-add c d in let b = simd-u32x4-rotl (chacha-xor-v4 b c) 12 in
+    let a = simd-u32x4-add a b in let d = simd-u32x4-rotl (chacha-xor-v4 d a) 8 in let c = simd-u32x4-add c d in let b = simd-u32x4-rotl (chacha-xor-v4 b c) 7 in
+    let b = chacha-rot-l1 b in let c = chacha-rot-l2 c in let d = chacha-rot-l3 d in
+    let a = simd-u32x4-add a b in let d = simd-u32x4-rotl (chacha-xor-v4 d a) 16 in let c = simd-u32x4-add c d in let b = simd-u32x4-rotl (chacha-xor-v4 b c) 12 in
+    let a = simd-u32x4-add a b in let d = simd-u32x4-rotl (chacha-xor-v4 d a) 8 in let c = simd-u32x4-add c d in let b = simd-u32x4-rotl (chacha-xor-v4 b c) 7 in
+    let b = chacha-rot-l3 b in let c = chacha-rot-l2 c in let d = chacha-rot-l1 d in
+    chacha-xor-tail-s2 k0 k1 i3 a b c d input out o end
+
+  -- | Second stage (double rounds 5 through 8) of the unrolled ChaCha20 partial tail block.
+  #[inline(always)]
+  chacha-xor-tail-s2 :: U128 -> U128 -> U128 -> U128 -> U128 -> U128 -> U128 -> Bytes -> Bytes -> I64 -> I64 -> Unit
+  chacha-xor-tail-s2 k0 k1 i3 a b c d input out o end =
+    -- Double round 5
+    let a = simd-u32x4-add a b in let d = simd-u32x4-rotl (chacha-xor-v4 d a) 16 in let c = simd-u32x4-add c d in let b = simd-u32x4-rotl (chacha-xor-v4 b c) 12 in
+    let a = simd-u32x4-add a b in let d = simd-u32x4-rotl (chacha-xor-v4 d a) 8 in let c = simd-u32x4-add c d in let b = simd-u32x4-rotl (chacha-xor-v4 b c) 7 in
+    let b = chacha-rot-l1 b in let c = chacha-rot-l2 c in let d = chacha-rot-l3 d in
+    let a = simd-u32x4-add a b in let d = simd-u32x4-rotl (chacha-xor-v4 d a) 16 in let c = simd-u32x4-add c d in let b = simd-u32x4-rotl (chacha-xor-v4 b c) 12 in
+    let a = simd-u32x4-add a b in let d = simd-u32x4-rotl (chacha-xor-v4 d a) 8 in let c = simd-u32x4-add c d in let b = simd-u32x4-rotl (chacha-xor-v4 b c) 7 in
+    let b = chacha-rot-l3 b in let c = chacha-rot-l2 c in let d = chacha-rot-l1 d in
+    -- Double round 6
+    let a = simd-u32x4-add a b in let d = simd-u32x4-rotl (chacha-xor-v4 d a) 16 in let c = simd-u32x4-add c d in let b = simd-u32x4-rotl (chacha-xor-v4 b c) 12 in
+    let a = simd-u32x4-add a b in let d = simd-u32x4-rotl (chacha-xor-v4 d a) 8 in let c = simd-u32x4-add c d in let b = simd-u32x4-rotl (chacha-xor-v4 b c) 7 in
+    let b = chacha-rot-l1 b in let c = chacha-rot-l2 c in let d = chacha-rot-l3 d in
+    let a = simd-u32x4-add a b in let d = simd-u32x4-rotl (chacha-xor-v4 d a) 16 in let c = simd-u32x4-add c d in let b = simd-u32x4-rotl (chacha-xor-v4 b c) 12 in
+    let a = simd-u32x4-add a b in let d = simd-u32x4-rotl (chacha-xor-v4 d a) 8 in let c = simd-u32x4-add c d in let b = simd-u32x4-rotl (chacha-xor-v4 b c) 7 in
+    let b = chacha-rot-l3 b in let c = chacha-rot-l2 c in let d = chacha-rot-l1 d in
+    -- Double round 7
+    let a = simd-u32x4-add a b in let d = simd-u32x4-rotl (chacha-xor-v4 d a) 16 in let c = simd-u32x4-add c d in let b = simd-u32x4-rotl (chacha-xor-v4 b c) 12 in
+    let a = simd-u32x4-add a b in let d = simd-u32x4-rotl (chacha-xor-v4 d a) 8 in let c = simd-u32x4-add c d in let b = simd-u32x4-rotl (chacha-xor-v4 b c) 7 in
+    let b = chacha-rot-l1 b in let c = chacha-rot-l2 c in let d = chacha-rot-l3 d in
+    let a = simd-u32x4-add a b in let d = simd-u32x4-rotl (chacha-xor-v4 d a) 16 in let c = simd-u32x4-add c d in let b = simd-u32x4-rotl (chacha-xor-v4 b c) 12 in
+    let a = simd-u32x4-add a b in let d = simd-u32x4-rotl (chacha-xor-v4 d a) 8 in let c = simd-u32x4-add c d in let b = simd-u32x4-rotl (chacha-xor-v4 b c) 7 in
+    let b = chacha-rot-l3 b in let c = chacha-rot-l2 c in let d = chacha-rot-l1 d in
+    -- Double round 8
+    let a = simd-u32x4-add a b in let d = simd-u32x4-rotl (chacha-xor-v4 d a) 16 in let c = simd-u32x4-add c d in let b = simd-u32x4-rotl (chacha-xor-v4 b c) 12 in
+    let a = simd-u32x4-add a b in let d = simd-u32x4-rotl (chacha-xor-v4 d a) 8 in let c = simd-u32x4-add c d in let b = simd-u32x4-rotl (chacha-xor-v4 b c) 7 in
+    let b = chacha-rot-l1 b in let c = chacha-rot-l2 c in let d = chacha-rot-l3 d in
+    let a = simd-u32x4-add a b in let d = simd-u32x4-rotl (chacha-xor-v4 d a) 16 in let c = simd-u32x4-add c d in let b = simd-u32x4-rotl (chacha-xor-v4 b c) 12 in
+    let a = simd-u32x4-add a b in let d = simd-u32x4-rotl (chacha-xor-v4 d a) 8 in let c = simd-u32x4-add c d in let b = simd-u32x4-rotl (chacha-xor-v4 b c) 7 in
+    let b = chacha-rot-l3 b in let c = chacha-rot-l2 c in let d = chacha-rot-l1 d in
+    chacha-xor-tail-s3 k0 k1 i3 a b c d input out o end
+
+  -- | Final stage (double rounds 9 through 10 and feed-forward) of the unrolled ChaCha20 partial tail block.
+  #[inline(always)]
+  chacha-xor-tail-s3 :: U128 -> U128 -> U128 -> U128 -> U128 -> U128 -> U128 -> Bytes -> Bytes -> I64 -> I64 -> Unit
+  chacha-xor-tail-s3 k0 k1 i3 a b c d input out o end =
+    -- Double round 9
+    let a = simd-u32x4-add a b in let d = simd-u32x4-rotl (chacha-xor-v4 d a) 16 in let c = simd-u32x4-add c d in let b = simd-u32x4-rotl (chacha-xor-v4 b c) 12 in
+    let a = simd-u32x4-add a b in let d = simd-u32x4-rotl (chacha-xor-v4 d a) 8 in let c = simd-u32x4-add c d in let b = simd-u32x4-rotl (chacha-xor-v4 b c) 7 in
+    let b = chacha-rot-l1 b in let c = chacha-rot-l2 c in let d = chacha-rot-l3 d in
+    let a = simd-u32x4-add a b in let d = simd-u32x4-rotl (chacha-xor-v4 d a) 16 in let c = simd-u32x4-add c d in let b = simd-u32x4-rotl (chacha-xor-v4 b c) 12 in
+    let a = simd-u32x4-add a b in let d = simd-u32x4-rotl (chacha-xor-v4 d a) 8 in let c = simd-u32x4-add c d in let b = simd-u32x4-rotl (chacha-xor-v4 b c) 7 in
+    let b = chacha-rot-l3 b in let c = chacha-rot-l2 c in let d = chacha-rot-l1 d in
+    -- Double round 10
+    let a = simd-u32x4-add a b in let d = simd-u32x4-rotl (chacha-xor-v4 d a) 16 in let c = simd-u32x4-add c d in let b = simd-u32x4-rotl (chacha-xor-v4 b c) 12 in
+    let a = simd-u32x4-add a b in let d = simd-u32x4-rotl (chacha-xor-v4 d a) 8 in let c = simd-u32x4-add c d in let b = simd-u32x4-rotl (chacha-xor-v4 b c) 7 in
+    let b = chacha-rot-l1 b in let c = chacha-rot-l2 c in let d = chacha-rot-l3 d in
+    let a = simd-u32x4-add a b in let d = simd-u32x4-rotl (chacha-xor-v4 d a) 16 in let c = simd-u32x4-add c d in let b = simd-u32x4-rotl (chacha-xor-v4 b c) 12 in
+    let a = simd-u32x4-add a b in let d = simd-u32x4-rotl (chacha-xor-v4 d a) 8 in let c = simd-u32x4-add c d in let b = simd-u32x4-rotl (chacha-xor-v4 b c) 7 in
+    let b = chacha-rot-l3 b in let c = chacha-rot-l2 c in let d = chacha-rot-l1 d in
+    let s0 = simd-u32x4-add a sigma-row in
+    let s1 = simd-u32x4-add b k0 in
+    let s2 = simd-u32x4-add c k1 in
+    let s3 = simd-u32x4-add d i3 in
+    chacha-xor-tail-write input out o end s0 s1 s2 s3
+
+  -- | XOR up to 63 remaining bytes from four keystream rows using pure I64 byte loops (zero Nat boxing).
+  #[inline(never)]
+  chacha-xor-tail-write :: Bytes -> Bytes -> I64 -> I64 -> U128 -> U128 -> U128 -> U128 -> Unit
+  chacha-xor-tail-write input out o end s0 s1 s2 s3 =
+    let w0 = xor-row-i64 input out o end s0 0 in
+    let w1 = xor-row-i64 input out (wrapping-add-i64 o 16) end s1 0 in
+    let w2 = xor-row-i64 input out (wrapping-add-i64 o 32) end s2 0 in
+    xor-row-i64 input out (wrapping-add-i64 o 48) end s3 0
+
+  -- | XOR up to 16 bytes of one keystream row into `out` at unboxed I64 offset `o`.
+  xor-row-i64 :: Bytes -> Bytes -> I64 -> I64 -> U128 -> I64 -> Unit
+  xor-row-i64 input out o end ks i =
+    if ge-i64 i 16 then ()
+    else
+      let pos = wrapping-add-i64 o i in
+      if lt-i64 pos end && 0 <= pos && pos < bytes-len-i64 input && pos < bytes-len-i64 out then
+        let shift = wrapping-i64-to-u32 (wrapping-shl-i64 i 3) in
+        let kb = wrapping-u64-to-u8 (wrapping-u128-to-u64 (wrapping-shr-u128 ks shift)) in
+        let b = bit-xor-u8 (bytes-get-u8-at input pos) kb in
+        let s = bytes-set-u8-at out pos b in
+        xor-row-i64 input out o end ks (wrapping-add-i64 i 1)
+      else ()
 
   -- | HChaCha20 of a 32-byte key and the first 16 bytes of a nonce: rows 0 and 3 of the state after twenty
   -- rounds without the final addition, as a 32-byte subkey.
@@ -269,27 +463,27 @@ module Crypto.ChaCha20Poly1305 where
       bytes-store-u128-at out 16 d
     else
       let a1 = simd-u32x4-add a b in
-      let d1 = simd-u32x4-rotl (bit-xor-u128 d a1) 16 in
+      let d1 = simd-u32x4-rotl (chacha-xor-v4 d a1) 16 in
       let c1 = simd-u32x4-add c d1 in
-      let b1 = simd-u32x4-rotl (bit-xor-u128 b c1) 12 in
+      let b1 = simd-u32x4-rotl (chacha-xor-v4 b c1) 12 in
       let a2 = simd-u32x4-add a1 b1 in
-      let d2 = simd-u32x4-rotl (bit-xor-u128 d1 a2) 8 in
+      let d2 = simd-u32x4-rotl (chacha-xor-v4 d1 a2) 8 in
       let c2 = simd-u32x4-add c1 d2 in
-      let b2 = simd-u32x4-rotl (bit-xor-u128 b1 c2) 7 in
-      let b3 = rotate-left-u128 b2 96 in
-      let c3 = rotate-left-u128 c2 64 in
-      let d3 = rotate-left-u128 d2 32 in
+      let b2 = simd-u32x4-rotl (chacha-xor-v4 b1 c2) 7 in
+      let b3 = chacha-rot-l1 b2 in
+      let c3 = chacha-rot-l2 c2 in
+      let d3 = chacha-rot-l3 d2 in
       let a4 = simd-u32x4-add a2 b3 in
-      let d4 = simd-u32x4-rotl (bit-xor-u128 d3 a4) 16 in
+      let d4 = simd-u32x4-rotl (chacha-xor-v4 d3 a4) 16 in
       let c4 = simd-u32x4-add c3 d4 in
-      let b4 = simd-u32x4-rotl (bit-xor-u128 b3 c4) 12 in
+      let b4 = simd-u32x4-rotl (chacha-xor-v4 b3 c4) 12 in
       let a5 = simd-u32x4-add a4 b4 in
-      let d5 = simd-u32x4-rotl (bit-xor-u128 d4 a5) 8 in
+      let d5 = simd-u32x4-rotl (chacha-xor-v4 d4 a5) 8 in
       let c5 = simd-u32x4-add c4 d5 in
-      let b5 = simd-u32x4-rotl (bit-xor-u128 b4 c5) 7 in
-      let b6 = rotate-left-u128 b5 32 in
-      let c6 = rotate-left-u128 c5 64 in
-      let d6 = rotate-left-u128 d5 96 in
+      let b5 = simd-u32x4-rotl (chacha-xor-v4 b4 c5) 7 in
+      let b6 = chacha-rot-l3 b5 in
+      let c6 = chacha-rot-l2 c5 in
+      let d6 = chacha-rot-l1 d5 in
       hchacha-rounds (wrapping-sub-i64 rem 1) a5 b6 c6 d6 out
 
   -- | XOR with the XChaCha20 keystream of a 32-byte key and 24-byte nonce: ChaCha20 under the HChaCha20 subkey of
@@ -339,49 +533,50 @@ module Crypto.ChaCha20Poly1305 where
     let s1 = poly-s1 r1 in
     let s = get128 key 16 in
     let n = bytes-len message in
+    let end = bytes-len-i64 message in
     if 16 <= n then
-      let lim = n - 16 in
-      absorb-mac-blocks r0 r1 s1 s message lim 0 0 0 0
+      let lim16-n = n - 16 in
+      let lim16 = nat-to-i64 lim16-n in
+      absorb-mac-blocks r0 r1 s1 s message lim16-n lim16 0 end 0 0 0
     else absorb-mac-tail r0 r1 s1 s message 0 0 0 0
 
-  -- | Absorb all complete 16-byte blocks with unboxed I64 offsets, then finalize with any partial tail.
-  absorb-mac-blocks :: using (lim + 16 <= bytes-len message) => U64 -> U64 -> U64 -> U128 -> (message :: Bytes) -> (lim :: Nat) -> I64 -> U64 -> U64 -> U64 -> U128
-  absorb-mac-blocks r0 r1 s1 s message lim o h0 h1 h2 =
-    if 0 <= o then
-      let no = nat-from-i64 o in
-      if no <= lim then
-        let m = bytes-load-u128-at message o in
-        let m0 = wrapping-u128-to-u64 m in
-        let m1 = wrapping-u128-to-u64 (wrapping-shr-u128 m 64) in
-        let t0 = wrapping-add-u128 (u64-to-u128 h0) (u64-to-u128 m0) in
-        let a0 = wrapping-u128-to-u64 t0 in
-        let t1 = wrapping-add-u128 (wrapping-add-u128 (u64-to-u128 h1) (u64-to-u128 m1)) (wrapping-shr-u128 t0 64) in
-        let a1 = wrapping-u128-to-u64 t1 in
-        let a2 = wrapping-add-u64 (wrapping-add-u64 h2 1) (wrapping-u128-to-u64 (wrapping-shr-u128 t1 64)) in
-        let ua0 = u64-to-u128 a0 in
-        let ua1 = u64-to-u128 a1 in
-        let d0 = wrapping-add-u128 (wrapping-mul-u128 ua0 (u64-to-u128 r0)) (wrapping-mul-u128 ua1 (u64-to-u128 s1)) in
-        let p0 = wrapping-u128-to-u64 d0 in
-        let d1a = wrapping-add-u128 (wrapping-mul-u128 ua0 (u64-to-u128 r1)) (wrapping-mul-u128 ua1 (u64-to-u128 r0)) in
-        let d1b = wrapping-add-u128 (u64-to-u128 (wrapping-mul-u64 a2 s1)) (wrapping-shr-u128 d0 64) in
-        let d1 = wrapping-add-u128 d1a d1b in
-        let p1 = wrapping-u128-to-u64 d1 in
-        let d2 = wrapping-add-u64 (wrapping-mul-u64 a2 r0) (wrapping-u128-to-u64 (wrapping-shr-u128 d1 64)) in
-        let h2lo = bit-and-u64 d2 3 in
-        let c = wrapping-shr-u64 d2 2 in
-        let fivec = wrapping-add-u64 c (wrapping-shl-u64 c 2) in
-        let u0 = wrapping-add-u128 (u64-to-u128 p0) (u64-to-u128 fivec) in
-        let nh0 = wrapping-u128-to-u64 u0 in
-        let u1 = wrapping-add-u128 (u64-to-u128 p1) (wrapping-shr-u128 u0 64) in
-        let nh1 = wrapping-u128-to-u64 u1 in
-        let nh2 = wrapping-add-u64 h2lo (wrapping-u128-to-u64 (wrapping-shr-u128 u1 64)) in
-        absorb-mac-blocks r0 r1 s1 s message lim (wrapping-add-i64 o 16) nh0 nh1 nh2
-      else if no < bytes-len message then
-        absorb-mac-tail r0 r1 s1 s message no h0 h1 h2
-      else poly-finish h0 h1 h2 s
+  -- | Absorb all complete 16-byte blocks with unboxed I64 offsets (zero Nat ops), then finalize with any partial tail.
+  #[inline(never)]
+  absorb-mac-blocks :: using (lim16-n + 16 <= bytes-len message) => U64 -> U64 -> U64 -> U128 -> (message :: Bytes) -> (lim16-n :: Nat) -> (lim16 :: refined (r == lim16-n) I64) -> I64 -> I64 -> U64 -> U64 -> U64 -> U128
+  absorb-mac-blocks r0 r1 s1 s message lim16-n lim16 o end h0 h1 h2 =
+    if 0 <= o && o <= lim16 then
+      let m = bytes-load-u128-at message o in
+      let m0 = wrapping-u128-to-u64 m in
+      let m1 = wrapping-u128-to-u64 (wrapping-shr-u128 m 64) in
+      let t0 = wrapping-add-u128 (u64-to-u128 h0) (u64-to-u128 m0) in
+      let a0 = wrapping-u128-to-u64 t0 in
+      let t1 = wrapping-add-u128 (wrapping-add-u128 (u64-to-u128 h1) (u64-to-u128 m1)) (wrapping-shr-u128 t0 64) in
+      let a1 = wrapping-u128-to-u64 t1 in
+      let a2 = wrapping-add-u64 (wrapping-add-u64 h2 1) (wrapping-u128-to-u64 (wrapping-shr-u128 t1 64)) in
+      let ua0 = u64-to-u128 a0 in
+      let ua1 = u64-to-u128 a1 in
+      let d0 = wrapping-add-u128 (wrapping-mul-u128 ua0 (u64-to-u128 r0)) (wrapping-mul-u128 ua1 (u64-to-u128 s1)) in
+      let p0 = wrapping-u128-to-u64 d0 in
+      let d1a = wrapping-add-u128 (wrapping-mul-u128 ua0 (u64-to-u128 r1)) (wrapping-mul-u128 ua1 (u64-to-u128 r0)) in
+      let d1b = wrapping-add-u128 (u64-to-u128 (wrapping-mul-u64 a2 s1)) (wrapping-shr-u128 d0 64) in
+      let d1 = wrapping-add-u128 d1a d1b in
+      let p1 = wrapping-u128-to-u64 d1 in
+      let d2 = wrapping-add-u64 (wrapping-mul-u64 a2 r0) (wrapping-u128-to-u64 (wrapping-shr-u128 d1 64)) in
+      let h2lo = bit-and-u64 d2 3 in
+      let c = wrapping-shr-u64 d2 2 in
+      let fivec = wrapping-add-u64 c (wrapping-shl-u64 c 2) in
+      let u0 = wrapping-add-u128 (u64-to-u128 p0) (u64-to-u128 fivec) in
+      let nh0 = wrapping-u128-to-u64 u0 in
+      let u1 = wrapping-add-u128 (u64-to-u128 p1) (wrapping-shr-u128 u0 64) in
+      let nh1 = wrapping-u128-to-u64 u1 in
+      let nh2 = wrapping-add-u64 h2lo (wrapping-u128-to-u64 (wrapping-shr-u128 u1 64)) in
+      absorb-mac-blocks r0 r1 s1 s message lim16-n lim16 (wrapping-add-i64 o 16) end nh0 nh1 nh2
+    else if lt-i64 o end && 0 <= o then
+      absorb-mac-tail r0 r1 s1 s message (nat-from-i64 o) h0 h1 h2
     else poly-finish h0 h1 h2 s
 
   -- | Absorb a trailing 0..15 byte Poly1305 message tail with 0x01 sentinel and finalize.
+  #[inline(never)]
   absorb-mac-tail :: U64 -> U64 -> U64 -> U128 -> Bytes -> Nat -> U64 -> U64 -> U64 -> U128
   absorb-mac-tail r0 r1 s1 s message o h0 h1 h2 =
     if o >= bytes-len message then poly-finish h0 h1 h2 s
@@ -394,6 +589,7 @@ module Crypto.ChaCha20Poly1305 where
         PolyAcc nh0 nh1 nh2 -> poly-finish nh0 nh1 nh2 s
 
   -- | Absorb one 16-byte block (m0, m1, hibit) into (h0, h1, h2), reducing once modulo 2^130 - 5.
+  #[inline(always)]
   poly-step :: U64 -> U64 -> U64 -> U64 -> U64 -> U64 -> U64 -> U64 -> U64 -> PolyAcc
   poly-step r0 r1 s1 h0 h1 h2 m0 m1 hibit =
     let t0 = wrapping-add-u128 (u64-to-u128 h0) (u64-to-u128 m0) in
@@ -420,55 +616,72 @@ module Crypto.ChaCha20Poly1305 where
     let nh2 = wrapping-add-u64 h2lo (wrapping-u128-to-u64 (wrapping-shr-u128 u1 64)) in
     PolyAcc nh0 nh1 nh2
 
-  -- | Absorb a buffer as zero-padded sixteen-byte blocks, all with the 2^128 bit.
-  absorb-padded :: U64 -> U64 -> U64 -> Bytes -> U64 -> U64 -> U64 -> PolyAcc
-  absorb-padded r0 r1 s1 msg h0 h1 h2 =
-    let n = bytes-len msg in
-    if 16 <= n then
-      let lim = n - 16 in
-      absorb-padded-blocks r0 r1 s1 msg lim 0 h0 h1 h2
-    else if 0 < n then
-      let m = get128 msg 0 in
+  -- | Read a partial 1..15 byte prefix tail `msg[o..end)` as a zero-padded U128 using pure I64.
+  tail128-end :: Bytes -> I64 -> I64 -> I64 -> U128 -> U128
+  tail128-end b o end i acc =
+    if ge-i64 i 16 then acc
+    else
+      let pos = wrapping-add-i64 o i in
+      if lt-i64 pos end && 0 <= pos && pos < bytes-len-i64 b then
+        let shift = wrapping-i64-to-u32 (wrapping-shl-i64 i 3) in
+        tail128-end b o end (wrapping-add-i64 i 1) (bit-or-u128 acc (wrapping-shl-u128 (u8-to-u128 (bytes-get-u8-at b pos)) shift))
+      else acc
+
+  -- | Absorb a prefix `msg[0..len)` as zero-padded sixteen-byte blocks, all with the 2^128 bit.
+  absorb-padded-prefix :: using (len <= bytes-len msg) => U64 -> U64 -> U64 -> (msg :: Bytes) -> (len :: Nat) -> U64 -> U64 -> U64 -> PolyAcc
+  absorb-padded-prefix r0 r1 s1 msg len h0 h1 h2 =
+    if 16 <= len then
+      let lim16-n = len - 16 in
+      let lim16 = nat-to-i64 lim16-n in
+      let end = nat-to-i64 len in
+      absorb-padded-blocks r0 r1 s1 msg lim16-n lim16 0 end h0 h1 h2
+    else if 0 < len then
+      let end = nat-to-i64 len in
+      let m = tail128-end msg 0 end 0 (0 :: U128) in
       poly-step r0 r1 s1 h0 h1 h2 (wrapping-u128-to-u64 m) (wrapping-u128-to-u64 (wrapping-shr-u128 m 64)) 1
     else PolyAcc h0 h1 h2
 
-  -- | Absorb complete 16-byte blocks with unboxed I64 offsets, then one zero-padded tail if present.
-  absorb-padded-blocks :: using (lim + 16 <= bytes-len msg) => U64 -> U64 -> U64 -> (msg :: Bytes) -> (lim :: Nat) -> I64 -> U64 -> U64 -> U64 -> PolyAcc
-  absorb-padded-blocks r0 r1 s1 msg lim o h0 h1 h2 =
-    if 0 <= o then
-      let no = nat-from-i64 o in
-      if no <= lim then
-        let m = bytes-load-u128-at msg o in
-        let m0 = wrapping-u128-to-u64 m in
-        let m1 = wrapping-u128-to-u64 (wrapping-shr-u128 m 64) in
-        let t0 = wrapping-add-u128 (u64-to-u128 h0) (u64-to-u128 m0) in
-        let a0 = wrapping-u128-to-u64 t0 in
-        let t1 = wrapping-add-u128 (wrapping-add-u128 (u64-to-u128 h1) (u64-to-u128 m1)) (wrapping-shr-u128 t0 64) in
-        let a1 = wrapping-u128-to-u64 t1 in
-        let a2 = wrapping-add-u64 (wrapping-add-u64 h2 1) (wrapping-u128-to-u64 (wrapping-shr-u128 t1 64)) in
-        let ua0 = u64-to-u128 a0 in
-        let ua1 = u64-to-u128 a1 in
-        let d0 = wrapping-add-u128 (wrapping-mul-u128 ua0 (u64-to-u128 r0)) (wrapping-mul-u128 ua1 (u64-to-u128 s1)) in
-        let p0 = wrapping-u128-to-u64 d0 in
-        let d1a = wrapping-add-u128 (wrapping-mul-u128 ua0 (u64-to-u128 r1)) (wrapping-mul-u128 ua1 (u64-to-u128 r0)) in
-        let d1b = wrapping-add-u128 (u64-to-u128 (wrapping-mul-u64 a2 s1)) (wrapping-shr-u128 d0 64) in
-        let d1 = wrapping-add-u128 d1a d1b in
-        let p1 = wrapping-u128-to-u64 d1 in
-        let d2 = wrapping-add-u64 (wrapping-mul-u64 a2 r0) (wrapping-u128-to-u64 (wrapping-shr-u128 d1 64)) in
-        let h2lo = bit-and-u64 d2 3 in
-        let c = wrapping-shr-u64 d2 2 in
-        let fivec = wrapping-add-u64 c (wrapping-shl-u64 c 2) in
-        let u0 = wrapping-add-u128 (u64-to-u128 p0) (u64-to-u128 fivec) in
-        let nh0 = wrapping-u128-to-u64 u0 in
-        let u1 = wrapping-add-u128 (u64-to-u128 p1) (wrapping-shr-u128 u0 64) in
-        let nh1 = wrapping-u128-to-u64 u1 in
-        let nh2 = wrapping-add-u64 h2lo (wrapping-u128-to-u64 (wrapping-shr-u128 u1 64)) in
-        absorb-padded-blocks r0 r1 s1 msg lim (wrapping-add-i64 o 16) nh0 nh1 nh2
-      else if no < bytes-len msg then
-        let m = get128 msg no in
-        poly-step r0 r1 s1 h0 h1 h2 (wrapping-u128-to-u64 m) (wrapping-u128-to-u64 (wrapping-shr-u128 m 64)) 1
-      else PolyAcc h0 h1 h2
+  -- | Absorb complete 16-byte blocks with unboxed I64 offsets (zero Nat ops), then one zero-padded tail if present.
+  #[inline(never)]
+  absorb-padded-blocks :: using (lim16-n + 16 <= bytes-len msg) => U64 -> U64 -> U64 -> (msg :: Bytes) -> (lim16-n :: Nat) -> (lim16 :: refined (r == lim16-n) I64) -> I64 -> I64 -> U64 -> U64 -> U64 -> PolyAcc
+  absorb-padded-blocks r0 r1 s1 msg lim16-n lim16 o end h0 h1 h2 =
+    if 0 <= o && o <= lim16 then
+      let m = bytes-load-u128-at msg o in
+      let m0 = wrapping-u128-to-u64 m in
+      let m1 = wrapping-u128-to-u64 (wrapping-shr-u128 m 64) in
+      let t0 = wrapping-add-u128 (u64-to-u128 h0) (u64-to-u128 m0) in
+      let a0 = wrapping-u128-to-u64 t0 in
+      let t1 = wrapping-add-u128 (wrapping-add-u128 (u64-to-u128 h1) (u64-to-u128 m1)) (wrapping-shr-u128 t0 64) in
+      let a1 = wrapping-u128-to-u64 t1 in
+      let a2 = wrapping-add-u64 (wrapping-add-u64 h2 1) (wrapping-u128-to-u64 (wrapping-shr-u128 t1 64)) in
+      let ua0 = u64-to-u128 a0 in
+      let ua1 = u64-to-u128 a1 in
+      let d0 = wrapping-add-u128 (wrapping-mul-u128 ua0 (u64-to-u128 r0)) (wrapping-mul-u128 ua1 (u64-to-u128 s1)) in
+      let p0 = wrapping-u128-to-u64 d0 in
+      let d1a = wrapping-add-u128 (wrapping-mul-u128 ua0 (u64-to-u128 r1)) (wrapping-mul-u128 ua1 (u64-to-u128 r0)) in
+      let d1b = wrapping-add-u128 (u64-to-u128 (wrapping-mul-u64 a2 s1)) (wrapping-shr-u128 d0 64) in
+      let d1 = wrapping-add-u128 d1a d1b in
+      let p1 = wrapping-u128-to-u64 d1 in
+      let d2 = wrapping-add-u64 (wrapping-mul-u64 a2 r0) (wrapping-u128-to-u64 (wrapping-shr-u128 d1 64)) in
+      let h2lo = bit-and-u64 d2 3 in
+      let c = wrapping-shr-u64 d2 2 in
+      let fivec = wrapping-add-u64 c (wrapping-shl-u64 c 2) in
+      let u0 = wrapping-add-u128 (u64-to-u128 p0) (u64-to-u128 fivec) in
+      let nh0 = wrapping-u128-to-u64 u0 in
+      let u1 = wrapping-add-u128 (u64-to-u128 p1) (wrapping-shr-u128 u0 64) in
+      let nh1 = wrapping-u128-to-u64 u1 in
+      let nh2 = wrapping-add-u64 h2lo (wrapping-u128-to-u64 (wrapping-shr-u128 u1 64)) in
+      absorb-padded-blocks r0 r1 s1 msg lim16-n lim16 (wrapping-add-i64 o 16) end nh0 nh1 nh2
+    else if lt-i64 o end && 0 <= o then
+      absorb-padded-tail r0 r1 s1 msg o end h0 h1 h2
     else PolyAcc h0 h1 h2
+
+  -- | Absorb a final zero-padded partial Poly1305 block at the end of an AEAD input prefix.
+  #[inline(never)]
+  absorb-padded-tail :: U64 -> U64 -> U64 -> Bytes -> I64 -> I64 -> U64 -> U64 -> U64 -> PolyAcc
+  absorb-padded-tail r0 r1 s1 msg o end h0 h1 h2 =
+    let m = tail128-end msg o end 0 (0 :: U128) in
+    poly-step r0 r1 s1 h0 h1 h2 (wrapping-u128-to-u64 m) (wrapping-u128-to-u64 (wrapping-shr-u128 m 64)) 1
 
   -- | Fully reduce (h0, h1, h2) modulo 2^130 - 5 in constant time and add s modulo 2^128.
   poly-finish :: U64 -> U64 -> U64 -> U128 -> U128
@@ -496,50 +709,49 @@ module Crypto.ChaCha20Poly1305 where
   -- ChaCha20-Poly1305.
   -- ---------------------------------------------------------------------
 
-  -- | The AEAD tag: Poly1305 under the first 32 bytes of keystream block 0 over the padded additional data, the
-  -- padded ciphertext and their 64-bit little-endian lengths.
-  aead-tag :: U128 -> U128 -> Bytes -> Nat -> Bytes -> Bytes -> U128
-  aead-tag k0 k1 nonce no aad ct =
+  -- | The AEAD tag over `aad` and prefix `ct[0..ct-len]`.
+  aead-tag-prefix :: using (ct-len <= bytes-len ct) => U128 -> U128 -> Bytes -> Nat -> Bytes -> (ct :: Bytes) -> (ct-len :: Nat) -> U128
+  aead-tag-prefix k0 k1 nonce no aad ct ct-len =
     let row0 = counter-row 0 nonce no in
-    aead-otk-rounds 10 sigma-row k0 k1 row0 sigma-row k0 k1 row0 aad ct
+    aead-otk-rounds 10 sigma-row k0 k1 row0 sigma-row k0 k1 row0 aad ct ct-len
 
   -- | Run remaining ChaCha20 double-rounds for AEAD block 0, derive one-time Poly1305 key (r, s), and compute tag.
-  aead-otk-rounds :: I64 -> U128 -> U128 -> U128 -> U128 -> U128 -> U128 -> U128 -> U128 -> Bytes -> Bytes -> U128
-  aead-otk-rounds rem i0 i1 i2 i3 a b c d aad ct =
+  aead-otk-rounds :: using (ct-len <= bytes-len ct) => I64 -> U128 -> U128 -> U128 -> U128 -> U128 -> U128 -> U128 -> U128 -> Bytes -> (ct :: Bytes) -> (ct-len :: Nat) -> U128
+  aead-otk-rounds rem i0 i1 i2 i3 a b c d aad ct ct-len =
     if eq-i64 rem 0 then
       let rk = simd-u32x4-add a i0 in
       let s = simd-u32x4-add b i1 in
       let r0 = clamp-r0 rk in
       let r1 = clamp-r1 rk in
       let s1 = poly-s1 r1 in
-      case absorb-padded r0 r1 s1 aad 0 0 0 of
-        PolyAcc h0 h1 h2 -> case absorb-padded r0 r1 s1 ct h0 h1 h2 of
-          PolyAcc l0 l1 l2 -> case poly-step r0 r1 s1 l0 l1 l2 (u64-of (bytes-len aad)) (u64-of (bytes-len ct)) 1 of
+      case absorb-padded-prefix r0 r1 s1 aad (bytes-len aad) 0 0 0 of
+        PolyAcc h0 h1 h2 -> case absorb-padded-prefix r0 r1 s1 ct ct-len h0 h1 h2 of
+          PolyAcc l0 l1 l2 -> case poly-step r0 r1 s1 l0 l1 l2 (u64-of (bytes-len aad)) (u64-of ct-len) 1 of
             PolyAcc f0 f1 f2 -> poly-finish f0 f1 f2 s
     else
       let a1 = simd-u32x4-add a b in
-      let d1 = simd-u32x4-rotl (bit-xor-u128 d a1) 16 in
+      let d1 = simd-u32x4-rotl (chacha-xor-v4 d a1) 16 in
       let c1 = simd-u32x4-add c d1 in
-      let b1 = simd-u32x4-rotl (bit-xor-u128 b c1) 12 in
+      let b1 = simd-u32x4-rotl (chacha-xor-v4 b c1) 12 in
       let a2 = simd-u32x4-add a1 b1 in
-      let d2 = simd-u32x4-rotl (bit-xor-u128 d1 a2) 8 in
+      let d2 = simd-u32x4-rotl (chacha-xor-v4 d1 a2) 8 in
       let c2 = simd-u32x4-add c1 d2 in
-      let b2 = simd-u32x4-rotl (bit-xor-u128 b1 c2) 7 in
-      let b3 = rotate-left-u128 b2 96 in
-      let c3 = rotate-left-u128 c2 64 in
-      let d3 = rotate-left-u128 d2 32 in
+      let b2 = simd-u32x4-rotl (chacha-xor-v4 b1 c2) 7 in
+      let b3 = chacha-rot-l1 b2 in
+      let c3 = chacha-rot-l2 c2 in
+      let d3 = chacha-rot-l3 d2 in
       let a4 = simd-u32x4-add a2 b3 in
-      let d4 = simd-u32x4-rotl (bit-xor-u128 d3 a4) 16 in
+      let d4 = simd-u32x4-rotl (chacha-xor-v4 d3 a4) 16 in
       let c4 = simd-u32x4-add c3 d4 in
-      let b4 = simd-u32x4-rotl (bit-xor-u128 b3 c4) 12 in
+      let b4 = simd-u32x4-rotl (chacha-xor-v4 b3 c4) 12 in
       let a5 = simd-u32x4-add a4 b4 in
-      let d5 = simd-u32x4-rotl (bit-xor-u128 d4 a5) 8 in
+      let d5 = simd-u32x4-rotl (chacha-xor-v4 d4 a5) 8 in
       let c5 = simd-u32x4-add c4 d5 in
-      let b5 = simd-u32x4-rotl (bit-xor-u128 b4 c5) 7 in
-      let b6 = rotate-left-u128 b5 32 in
-      let c6 = rotate-left-u128 c5 64 in
-      let d6 = rotate-left-u128 d5 96 in
-      aead-otk-rounds (wrapping-sub-i64 rem 1) i0 i1 i2 i3 a5 b6 c6 d6 aad ct
+      let b5 = simd-u32x4-rotl (chacha-xor-v4 b4 c5) 7 in
+      let b6 = chacha-rot-l3 b5 in
+      let c6 = chacha-rot-l2 c5 in
+      let d6 = chacha-rot-l1 d5 in
+      aead-otk-rounds (wrapping-sub-i64 rem 1) i0 i1 i2 i3 a5 b6 c6 d6 aad ct ct-len
 
   -- | A number below 2^63 as a 64-bit word (zero otherwise; larger lengths are refused before this is reached).
   u64-of :: Nat -> U64
@@ -553,13 +765,14 @@ module Crypto.ChaCha20Poly1305 where
     else if bytes-len plaintext > 274877906880 then Err ChaChaTooLarge
     else Ok (seal-with (get128 key 0) (get128 key 16) nonce 0 plaintext aad)
 
-  -- | Seal under key halves and the nonce at an offset.
+  -- | Seal under key halves and the nonce at an offset in one allocation (no ciphertext copy).
   seal-with :: U128 -> U128 -> Bytes -> Nat -> Bytes -> Bytes -> Bytes
   seal-with k0 k1 nonce no plaintext aad =
-    let ct = keystream-xor k0 k1 nonce no 1 plaintext in
-    let out = bytes-new (bytes-len ct + 16) in
-    let c = if bytes-len ct <= bytes-len out then bytes-copy-range out ct 0 0 (bytes-len ct) else () in
-    let t = put128 out (bytes-len ct) (aead-tag k0 k1 nonce no aad ct) 16 in
+    let n = bytes-len plaintext in
+    let out = bytes-new (n + 16) in
+    let enc = keystream-xor-into k0 k1 nonce no 1 plaintext out in
+    let tag = aead-tag-prefix k0 k1 nonce no aad out n in
+    let t = bytes-store-u128 out n tag in
     out
 
   -- | Verify and decrypt a sealed message; nothing is decrypted unless the tag verifies.
@@ -574,8 +787,9 @@ module Crypto.ChaCha20Poly1305 where
   open-with :: U128 -> U128 -> Bytes -> Nat -> Bytes -> Bytes -> Result ChaChaError Bytes
   open-with k0 k1 nonce no sealed aad =
     let n = minus (bytes-len sealed) 16 in
-    let ct = slice sealed 0 n in
-    if constant-bytes-equal (bytes-of128 (aead-tag k0 k1 nonce no aad ct)) (slice sealed n 16) then Ok (keystream-xor k0 k1 nonce no 1 ct)
+    if n <= bytes-len sealed && constant-bytes-equal (bytes-of128 (aead-tag-prefix k0 k1 nonce no aad sealed n)) (slice sealed n 16) then
+      let ct = slice sealed 0 n in
+      Ok (keystream-xor k0 k1 nonce no 1 ct)
     else Err ChaChaAuthentication
 
   -- | XChaCha20-Poly1305 sealing with a 24-byte nonce.

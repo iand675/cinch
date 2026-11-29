@@ -611,16 +611,21 @@ module Text.Crc64 where
   word-from-blocks :: Bytes -> Bytes -> I64 -> U64 -> U64
   word-from-blocks storage input pos acc =
     if 16384 <= bytes-len-i64 storage then
-      let n = bytes-len-i64 input in
-      if 8 <= n then
-        let nn = nat-from-i64 n in
-        let lim = nn - 8 in
-        if 0 <= pos && pos <= wrapping-sub-i64 n 8 && nat-from-i64 pos <= lim then
-          let w = bytes-load-le64-at input pos in
-          word-from-blocks storage input (wrapping-add-i64 pos 8) (slice-eight storage (bit-xor-u64 acc w))
-        else word-from-tail storage input pos acc
+      let nn = bytes-len input in
+      if 8 <= nn then
+        let lim8-n = nn - 8 in
+        let lim8 = nat-to-i64 lim8-n in
+        word-from-blocks-loop storage input lim8-n lim8 pos acc
       else word-from-tail storage input pos acc
     else acc
+
+  -- | Inner slicing-by-eight loop with hoisted unboxed I64 upper bound and zero Nat boxing.
+  word-from-blocks-loop :: using (16384 <= bytes-len storage, lim8-n + 8 <= bytes-len input) => (storage :: Bytes) -> (input :: Bytes) -> (lim8-n :: Nat) -> (lim8 :: refined (r == lim8-n) I64) -> I64 -> U64 -> U64
+  word-from-blocks-loop storage input lim8-n lim8 pos acc =
+    if 0 <= pos && pos <= lim8 then
+      let w = bytes-load-le64-at input pos in
+      word-from-blocks-loop storage input lim8-n lim8 (wrapping-add-i64 pos 8) (slice-eight storage (bit-xor-u64 acc w))
+    else word-from-tail storage input pos acc
 
   -- | Finish remaining tail bytes after the final complete 8-byte block.
   word-from-tail :: Bytes -> Bytes -> I64 -> U64 -> U64
@@ -749,14 +754,20 @@ module Text.Crc64 where
   -- 4-way hardware CLMUL folding for reflected CRC-64 (ISO and ECMA).
   -- -----------------------------------------------------------------
 
-  -- | Fold a 128-bit accumulator (lo, hi) forward using reflected GF(2) constants (klo, khi).
-  clmul-fold-pair :: U64 -> U64 -> U64 -> U64 -> U128
-  clmul-fold-pair lo hi klo khi =
+  -- | Fold a 128-bit accumulator lane forward using reflected GF(2) constants (klo, khi).
+  #[inline(always)]
+  clmul-fold128 :: U128 -> U64 -> U64 -> U128
+  clmul-fold128 lane klo khi =
+    let lo = wrapping-u128-to-u64 lane in
+    let hi = wrapping-u128-to-u64 (wrapping-shr-u128 lane 64) in
     bit-xor-u128 (crc64-clmul lo klo) (crc64-clmul hi khi)
 
-  -- | Barrett-reduce a 128-bit reflected polynomial (lo, hi) modulo P to a 64-bit CRC register.
-  clmul-reduce128 :: U64 -> U64 -> U64 -> U64 -> U64 -> U64
-  clmul-reduce128 lo hi k64 mu-lo poly =
+  -- | Barrett-reduce a 128-bit reflected polynomial lane modulo P to a 64-bit CRC register.
+  #[inline(always)]
+  clmul-reduce128 :: U128 -> U64 -> U64 -> U64 -> U64
+  clmul-reduce128 lane k64 mu-lo poly =
+    let lo = wrapping-u128-to-u64 lane in
+    let hi = wrapping-u128-to-u64 (wrapping-shr-u128 lane 64) in
     let t = bit-xor-u128 (crc64-clmul lo k64) (u64-to-u128 hi) in
     let t-lo = wrapping-u128-to-u64 t in
     let t-hi = wrapping-u128-to-u64 (wrapping-shr-u128 t 64) in
@@ -764,92 +775,60 @@ module Text.Crc64 where
     let p = wrapping-u128-to-u64 (wrapping-shr-u128 (crc64-clmul q poly) 63) in
     bit-xor-u64 t-hi p
 
-  -- | Load one 64-bit little-endian word from a checked input buffer.
-  load-le64-safe :: Bytes -> I64 -> U64
-  load-le64-safe b pos =
-    let n = bytes-len-i64 b in
-    if 8 <= n && 0 <= pos then
-      let nn = nat-from-i64 n in
-      if 8 <= nn && nat-from-i64 pos <= nn - 8 then bytes-load-le64-at b pos else 0
-    else 0
-
-  -- | Load one 128-bit word from a checked input buffer.
-  load-u128-safe :: Bytes -> I64 -> U128
-  load-u128-safe b pos =
-    let n = bytes-len-i64 b in
-    if 16 <= n && 0 <= pos then
-      let nn = nat-from-i64 n in
-      if 16 <= nn && nat-from-i64 pos <= nn - 16 then bytes-load-u128-at b pos else 0
-    else 0
-
-  -- | Four-way 64-byte hardware CLMUL loop with unboxed accumulators and hoisted bound.
-  clmul-loop64 :: Bytes -> I64 -> I64 -> U64 -> U64 -> U64 -> U64 -> U64 -> U64 -> U64 -> U64 -> U64 -> U64 -> U64 -> U64 -> U64 -> U64 -> U64
-  clmul-loop64 b n pos x0l x0h x1l x1h x2l x2h x3l x3h k512l k512h k128l k128h mu-lo poly =
-    if 0 <= pos && wrapping-add-i64 pos 64 <= n then
-      let p0 = clmul-fold-pair x0l x0h k512l k512h in
-      let p1 = clmul-fold-pair x1l x1h k512l k512h in
-      let p2 = clmul-fold-pair x2l x2h k512l k512h in
-      let p3 = clmul-fold-pair x3l x3h k512l k512h in
-      let d0 = bit-xor-u128 p0 (load-u128-safe b pos) in
-      let d1 = bit-xor-u128 p1 (load-u128-safe b (wrapping-add-i64 pos 16)) in
-      let d2 = bit-xor-u128 p2 (load-u128-safe b (wrapping-add-i64 pos 32)) in
-      let d3 = bit-xor-u128 p3 (load-u128-safe b (wrapping-add-i64 pos 48)) in
-      let nx0l = wrapping-u128-to-u64 d0 in
-      let nx0h = wrapping-u128-to-u64 (wrapping-shr-u128 d0 64) in
-      let nx1l = wrapping-u128-to-u64 d1 in
-      let nx1h = wrapping-u128-to-u64 (wrapping-shr-u128 d1 64) in
-      let nx2l = wrapping-u128-to-u64 d2 in
-      let nx2h = wrapping-u128-to-u64 (wrapping-shr-u128 d2 64) in
-      let nx3l = wrapping-u128-to-u64 d3 in
-      let nx3h = wrapping-u128-to-u64 (wrapping-shr-u128 d3 64) in
-      clmul-loop64 b n (wrapping-add-i64 pos 64) nx0l nx0h nx1l nx1h nx2l nx2h nx3l nx3h k512l k512h k128l k128h mu-lo poly
-    else clmul-finish4 b n pos x0l x0h x1l x1h x2l x2h x3l x3h k128l k128h mu-lo poly
-
-  -- | Collapse four 128-bit lanes down to one and fold any remaining 16-byte blocks.
-  clmul-finish4 :: Bytes -> I64 -> I64 -> U64 -> U64 -> U64 -> U64 -> U64 -> U64 -> U64 -> U64 -> U64 -> U64 -> U64 -> U64 -> U64
-  clmul-finish4 b n pos x0l x0h x1l x1h x2l x2h x3l x3h k128l k128h mu-lo poly =
-    let f0 = clmul-fold-pair x0l x0h k128l k128h in
-    let y1l = bit-xor-u64 x1l (wrapping-u128-to-u64 f0) in
-    let y1h = bit-xor-u64 x1h (wrapping-u128-to-u64 (wrapping-shr-u128 f0 64)) in
-    let f1 = clmul-fold-pair y1l y1h k128l k128h in
-    let y2l = bit-xor-u64 x2l (wrapping-u128-to-u64 f1) in
-    let y2h = bit-xor-u64 x2h (wrapping-u128-to-u64 (wrapping-shr-u128 f1 64)) in
-    let f2 = clmul-fold-pair y2l y2h k128l k128h in
-    let y3l = bit-xor-u64 x3l (wrapping-u128-to-u64 f2) in
-    let y3h = bit-xor-u64 x3h (wrapping-u128-to-u64 (wrapping-shr-u128 f2 64)) in
-    clmul-loop16 b n pos y3l y3h k128l k128h mu-lo poly
+  -- | Four-way 64-byte hardware CLMUL loop with unboxed U128 lanes and pure I64 hoisted bound.
+  clmul-loop64 :: using (lim16-n + 16 <= bytes-len b) => (b :: Bytes) -> (lim16-n :: Nat) -> (lim16 :: refined (r == lim16-n) I64) -> I64 -> U128 -> U128 -> U128 -> U128 -> U64 -> U64 -> U64 -> U64 -> U64 -> U64 -> U64
+  clmul-loop64 b lim16-n lim16 pos x0 x1 x2 x3 k512l k512h k128l k128h mu-lo poly =
+    let p1 = wrapping-add-i64 pos 16 in
+    let p2 = wrapping-add-i64 pos 32 in
+    let p3 = wrapping-add-i64 pos 48 in
+    if 0 <= pos && pos <= lim16 && 0 <= p1 && p1 <= lim16 && 0 <= p2 && p2 <= lim16 && 0 <= p3 && p3 <= lim16 then
+      let d0 = bit-xor-u128 (clmul-fold128 x0 k512l k512h) (bytes-load-u128-at b pos) in
+      let d1 = bit-xor-u128 (clmul-fold128 x1 k512l k512h) (bytes-load-u128-at b p1) in
+      let d2 = bit-xor-u128 (clmul-fold128 x2 k512l k512h) (bytes-load-u128-at b p2) in
+      let d3 = bit-xor-u128 (clmul-fold128 x3 k512l k512h) (bytes-load-u128-at b p3) in
+      clmul-loop64 b lim16-n lim16 (wrapping-add-i64 pos 64) d0 d1 d2 d3 k512l k512h k128l k128h mu-lo poly
+    else
+      let y1 = bit-xor-u128 x1 (clmul-fold128 x0 k128l k128h) in
+      let y2 = bit-xor-u128 x2 (clmul-fold128 y1 k128l k128h) in
+      let y3 = bit-xor-u128 x3 (clmul-fold128 y2 k128l k128h) in
+      clmul-loop16 b lim16-n lim16 pos y3 k128l k128h mu-lo poly
 
   -- | Single-lane 16-byte CLMUL fold loop followed by Barrett reduction and byte tail.
-  clmul-loop16 :: Bytes -> I64 -> I64 -> U64 -> U64 -> U64 -> U64 -> U64 -> U64 -> U64
-  clmul-loop16 b n pos xl xh k128l k128h mu-lo poly =
-    if 0 <= pos && wrapping-add-i64 pos 16 <= n then
-      let f = clmul-fold-pair xl xh k128l k128h in
-      let nxl = bit-xor-u64 (wrapping-u128-to-u64 f) (load-le64-safe b pos) in
-      let nxh = bit-xor-u64 (wrapping-u128-to-u64 (wrapping-shr-u128 f 64)) (load-le64-safe b (wrapping-add-i64 pos 8)) in
-      clmul-loop16 b n (wrapping-add-i64 pos 16) nxl nxh k128l k128h mu-lo poly
+  clmul-loop16 :: using (lim16-n + 16 <= bytes-len b) => (b :: Bytes) -> (lim16-n :: Nat) -> (lim16 :: refined (r == lim16-n) I64) -> I64 -> U128 -> U64 -> U64 -> U64 -> U64 -> U64
+  clmul-loop16 b lim16-n lim16 pos lane k128l k128h mu-lo poly =
+    if 0 <= pos && pos <= lim16 then
+      let next = bit-xor-u128 (clmul-fold128 lane k128l k128h) (bytes-load-u128-at b pos) in
+      clmul-loop16 b lim16-n lim16 (wrapping-add-i64 pos 16) next k128l k128h mu-lo poly
     else
-      let reduced = clmul-reduce128 xl xh k128h mu-lo poly in
-      bit-not-u64 (crc64-tail poly b pos reduced)
+      clmul-reduce-tail b pos lane k128h mu-lo poly
+
+  -- | Barrett-reduce the final 128-bit lane to 64 bits and finish any <16-byte tail.
+  #[inline(never)]
+  clmul-reduce-tail :: Bytes -> I64 -> U128 -> U64 -> U64 -> U64 -> U64
+  clmul-reduce-tail b pos lane k128h mu-lo poly =
+    let reduced = clmul-reduce128 lane k128h mu-lo poly in
+    bit-not-u64 (crc64-tail poly b pos reduced)
 
   -- | Run 4-way CLMUL folding with caller-supplied GF(2) constants for an input of at least 16 bytes.
   crc64-clmul-run :: U64 -> Bytes -> U64 -> U64 -> U64 -> U64 -> U64 -> U64 -> U64
   crc64-clmul-run previous b k512l k512h k128l k128h mu-lo poly =
-    let n = bytes-len-i64 b in
+    let nn = bytes-len b in
     let acc = bit-not-u64 previous in
-    if ge-i64 n 64 then
-      let x0l = bit-xor-u64 (load-le64-safe b 0) acc in
-      let x0h = load-le64-safe b 8 in
-      let x1l = load-le64-safe b 16 in
-      let x1h = load-le64-safe b 24 in
-      let x2l = load-le64-safe b 32 in
-      let x2h = load-le64-safe b 40 in
-      let x3l = load-le64-safe b 48 in
-      let x3h = load-le64-safe b 56 in
-      clmul-loop64 b n 64 x0l x0h x1l x1h x2l x2h x3l x3h k512l k512h k128l k128h mu-lo poly
+    if 64 <= nn then
+      let lim16-n = nn - 16 in
+      let lim16 = nat-to-i64 lim16-n in
+      let x0 = bit-xor-u128 (bytes-load-u128-at b 0) (u64-to-u128 acc) in
+      let x1 = bytes-load-u128-at b 16 in
+      let x2 = bytes-load-u128-at b 32 in
+      let x3 = bytes-load-u128-at b 48 in
+      clmul-loop64 b lim16-n lim16 64 x0 x1 x2 x3 k512l k512h k128l k128h mu-lo poly
+    else if 16 <= nn then
+      let lim16-n = nn - 16 in
+      let lim16 = nat-to-i64 lim16-n in
+      let lane = bit-xor-u128 (bytes-load-u128-at b 0) (u64-to-u128 acc) in
+      clmul-loop16 b lim16-n lim16 16 lane k128l k128h mu-lo poly
     else
-      let xl = bit-xor-u64 (load-le64-safe b 0) acc in
-      let xh = load-le64-safe b 8 in
-      clmul-loop16 b n 16 xl xh k128l k128h mu-lo poly
+      bit-not-u64 (crc64-tail poly b 0 acc)
 
   -- | Hardware CLMUL CRC-64 for the reflected ECMA polynomial (0xC96C5795D7870F42).
   crc64-clmul-ecma :: U64 -> Bytes -> U64
@@ -868,14 +847,19 @@ module Text.Crc64 where
   -- | Consume complete eight-byte shift-register blocks without per-iteration Nat boxing.
   crc64-blocks :: U64 -> Bytes -> I64 -> U64 -> U64
   crc64-blocks poly b pos acc =
-    let n = bytes-len-i64 b in
-    if 8 <= n then
-      let nn = nat-from-i64 n in
-      let lim = nn - 8 in
-      if 0 <= pos && pos <= wrapping-sub-i64 n 8 && nat-from-i64 pos <= lim then
-        let w = bytes-load-le64-at b pos in
-        crc64-blocks poly b (wrapping-add-i64 pos 8) (crc64-word acc w poly)
-      else crc64-tail poly b pos acc
+    let nn = bytes-len b in
+    if 8 <= nn then
+      let lim8-n = nn - 8 in
+      let lim8 = nat-to-i64 lim8-n in
+      crc64-blocks-loop poly b lim8-n lim8 pos acc
+    else crc64-tail poly b pos acc
+
+  -- | Inner eight-byte shift-register loop with hoisted unboxed I64 upper bound.
+  crc64-blocks-loop :: using (lim8-n + 8 <= bytes-len b) => U64 -> (b :: Bytes) -> (lim8-n :: Nat) -> (lim8 :: refined (r == lim8-n) I64) -> I64 -> U64 -> U64
+  crc64-blocks-loop poly b lim8-n lim8 pos acc =
+    if 0 <= pos && pos <= lim8 then
+      let w = bytes-load-le64-at b pos in
+      crc64-blocks-loop poly b lim8-n lim8 (wrapping-add-i64 pos 8) (crc64-word acc w poly)
     else crc64-tail poly b pos acc
 
   -- | Consume remaining tail bytes after the final complete eight-byte block.
@@ -915,15 +899,17 @@ module Text.Crc64 where
   pair-high pair = wrapping-u128-to-u64 (wrapping-shr-u128 pair 64)
 
   -- | Load one 64-bit slicing-table word at slice base plus byte * 8 with zero bounds checks at -O2.
+  #[inline(always)]
   load-slice :: using (16384 <= bytes-len storage) => (storage :: Bytes) -> I64 -> U8 -> U64
   load-slice storage base byte =
     let idx = u8-to-i64 byte in
     let pos = wrapping-add-i64 base (wrapping-shl-i64 idx 3) in
-    if 0 <= pos && pos <= 16376 && nat-from-i64 pos <= 16376 then
+    if 0 <= pos && pos <= 16376 then
       bytes-load-le64-at storage pos
     else 0
 
   -- | Combine eight masked table indices with balanced XORs over the owned 16384-byte table.
+  #[inline(always)]
   slice-eight :: using (16384 <= bytes-len storage) => (storage :: Bytes) -> U64 -> U64
   slice-eight storage word =
     let w0 = load-slice storage 14336 (wrapping-u64-to-u8 word) in
@@ -941,12 +927,14 @@ module Text.Crc64 where
     bit-xor-u64 (bit-xor-u64 a0 a1) (bit-xor-u64 a2 a3)
 
   -- | Advance a reflected CRC-64 register by one bit using branchless masking.
+  #[inline(always)]
   crc64-bit :: U64 -> U64 -> U64
   crc64-bit acc poly =
     let mask = wrapping-sub-u64 0 (bit-and-u64 acc 1) in
     bit-xor-u64 (wrapping-shr-u64 acc 1) (bit-and-u64 poly mask)
 
   -- | Advance a reflected CRC-64 register by eight bits.
+  #[inline(always)]
   crc64-byte :: U64 -> U64 -> U64
   crc64-byte acc poly =
     let a1 = crc64-bit acc poly in let a2 = crc64-bit a1 poly in
@@ -955,6 +943,7 @@ module Text.Crc64 where
     let a7 = crc64-bit a6 poly in crc64-bit a7 poly
 
   -- | Advance a reflected CRC through eight packed bytes using an unrolled shift register.
+  #[inline(always)]
   crc64-word :: U64 -> U64 -> U64 -> U64
   crc64-word acc word poly =
     let a1 = crc64-byte (bit-xor-u64 acc word) poly in
@@ -964,6 +953,7 @@ module Text.Crc64 where
     crc64-byte a7 poly
 
   -- | Advance one exact tail byte using a masked index in the retained 16384-byte table.
+  #[inline(always)]
   slice-one :: using (16384 <= bytes-len storage) => (storage :: Bytes) -> U64 -> U8 -> U64
   slice-one storage acc byte =
     let idx = bit-xor-u8 (wrapping-u64-to-u8 acc) byte in

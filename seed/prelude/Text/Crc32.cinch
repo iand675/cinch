@@ -120,20 +120,23 @@ module Text.Crc32 where
         else if 64 <= n && ne-u32 (cpu-has-clmul 0) 0 && eq-u32 poly 0x82F63B78 then
           bit-not-u32 (clmul-crc32 storage input acc0 0x740EEF02 0x9E4ADDF8 0xF20C0DFE 0x14CD00BD6 0xDD45AAB8 0xDEA713F1 0x105EC76F1)
         else if 8 <= n then
-          bit-not-u32 (update-slice8 storage input (n - 8) 0 acc0)
+          let lim8-n = n - 8 in
+          let lim8 = nat-to-i64 lim8-n in
+          bit-not-u32 (update-slice8 storage input lim8-n lim8 0 acc0)
         else
           bit-not-u32 (update-tail storage input 0 acc0)
       else bit-not-u32 (update-from storage input 0 acc0)
 
   -- | Zero-branch table lookup into an 8192-byte Slice-by-8 table at (slice-base | byte-index*4).
+  #[inline(always)]
   slice-load :: using (bytes-len-i64 storage == 8192) => (storage :: Bytes) -> I64 -> I64 -> U32
   slice-load storage base idx4 =
     bytes-load-le32-at storage (mask-i64 (bit-or-i64 base idx4) 8188)
 
   -- | Fold 8 bytes per iteration using Slice-by-8 and unboxed I64 offsets, then finish the <8-byte tail.
-  update-slice8 :: using (bytes-len-i64 storage == 8192, lim8 + 8 <= bytes-len input) => (storage :: Bytes) -> (input :: Bytes) -> (lim8 :: Nat) -> I64 -> U32 -> U32
-  update-slice8 storage input lim8 pos acc =
-    if 0 <= pos && nat-from-i64 pos <= lim8 then
+  update-slice8 :: using (bytes-len-i64 storage == 8192, lim8-n + 8 <= bytes-len input) => (storage :: Bytes) -> (input :: Bytes) -> (lim8-n :: Nat) -> (lim8 :: refined (r == lim8-n) I64) -> I64 -> U32 -> U32
+  update-slice8 storage input lim8-n lim8 pos acc =
+    if 0 <= pos && pos <= lim8 then
       let w = bytes-load-le64-at input pos in
       let lo = bit-xor-u32 (wrapping-u64-to-u32 w) acc in
       let hi = wrapping-u64-to-u32 (wrapping-shr-u64 w 32) in
@@ -148,7 +151,7 @@ module Text.Crc32 where
       let t1 = slice-load storage 1024 (mask-i64 (wrapping-shr-i64 hi-i 14) 1020) in
       let t0 = slice-load storage 0 (mask-i64 (wrapping-shr-i64 hi-i 22) 1020) in
       let next = bit-xor-u32 (bit-xor-u32 (bit-xor-u32 t7 t6) (bit-xor-u32 t5 t4)) (bit-xor-u32 (bit-xor-u32 t3 t2) (bit-xor-u32 t1 t0)) in
-      update-slice8 storage input lim8 (wrapping-add-i64 pos 8) next
+      update-slice8 storage input lim8-n lim8 (wrapping-add-i64 pos 8) next
     else update-tail storage input pos acc
 
   -- | Fold remaining tail bytes (< 8 bytes) using table 0 and unboxed I64 indexing.
@@ -162,6 +165,7 @@ module Text.Crc32 where
     else acc
 
   -- | Carry-less fold one 128-bit lane forward by a fixed bit distance using reflected constants (k-lo, k-hi).
+  #[inline(always)]
   clmul-fold128 :: U128 -> U64 -> U64 -> U128
   clmul-fold128 lane k-lo k-hi =
     let lo = wrapping-u128-to-u64 lane in
@@ -177,46 +181,56 @@ module Text.Crc32 where
     let x2 = bytes-load-u128-at input 32 in
     let x3 = bytes-load-u128-at input 48 in
     let n = bytes-len input in
-    let lim16 = n - 16 in
-    clmul-loop64 storage input lim16 64 x0 x1 x2 x3 k544 k480 k160 k96 k64 mu p-prime
+    let lim16-n = n - 16 in
+    let lim16 = nat-to-i64 lim16-n in
+    clmul-loop64 storage input lim16-n lim16 64 x0 x1 x2 x3 k544 k480 k160 k96 k64 mu p-prime
 
   -- | Fold 64 bytes per iteration across four independent 128-bit lanes.
-  clmul-loop64 :: using (bytes-len-i64 storage == 8192, lim16 + 16 <= bytes-len input) => (storage :: Bytes) -> (input :: Bytes) -> (lim16 :: Nat) -> I64 -> U128 -> U128 -> U128 -> U128 -> U64 -> U64 -> U64 -> U64 -> U64 -> U64 -> U64 -> U32
-  clmul-loop64 storage input lim16 pos x0 x1 x2 x3 k544 k480 k160 k96 k64 mu p-prime =
+  clmul-loop64 :: using (bytes-len-i64 storage == 8192, lim16-n + 16 <= bytes-len input) => (storage :: Bytes) -> (input :: Bytes) -> (lim16-n :: Nat) -> (lim16 :: refined (r == lim16-n) I64) -> I64 -> U128 -> U128 -> U128 -> U128 -> U64 -> U64 -> U64 -> U64 -> U64 -> U64 -> U64 -> U32
+  clmul-loop64 storage input lim16-n lim16 pos x0 x1 x2 x3 k544 k480 k160 k96 k64 mu p-prime =
     let p1 = wrapping-add-i64 pos 16 in
     let p2 = wrapping-add-i64 pos 32 in
     let p3 = wrapping-add-i64 pos 48 in
-    if 0 <= pos && 0 <= p1 && 0 <= p2 && 0 <= p3 && nat-from-i64 pos <= lim16 && nat-from-i64 p1 <= lim16 && nat-from-i64 p2 <= lim16 && nat-from-i64 p3 <= lim16 then
+    if 0 <= pos && pos <= lim16 && 0 <= p1 && p1 <= lim16 && 0 <= p2 && p2 <= lim16 && 0 <= p3 && p3 <= lim16 then
       let y0 = bit-xor-u128 (clmul-fold128 x0 k544 k480) (bytes-load-u128-at input pos) in
       let y1 = bit-xor-u128 (clmul-fold128 x1 k544 k480) (bytes-load-u128-at input p1) in
       let y2 = bit-xor-u128 (clmul-fold128 x2 k544 k480) (bytes-load-u128-at input p2) in
       let y3 = bit-xor-u128 (clmul-fold128 x3 k544 k480) (bytes-load-u128-at input p3) in
-      clmul-loop64 storage input lim16 (wrapping-add-i64 pos 64) y0 y1 y2 y3 k544 k480 k160 k96 k64 mu p-prime
+      clmul-loop64 storage input lim16-n lim16 (wrapping-add-i64 pos 64) y0 y1 y2 y3 k544 k480 k160 k96 k64 mu p-prime
     else
       let f1 = bit-xor-u128 x1 (clmul-fold128 x0 k160 k96) in
       let f2 = bit-xor-u128 x2 (clmul-fold128 f1 k160 k96) in
       let f3 = bit-xor-u128 x3 (clmul-fold128 f2 k160 k96) in
-      clmul-loop16 storage input lim16 pos f3 k160 k96 k64 mu p-prime
+      clmul-loop16 storage input lim16-n lim16 pos f3 k160 k96 k64 mu p-prime
 
-  -- | Fold remaining 16-byte chunks, reduce 128 -> 32 via Barrett reduction, and finish any <16-byte tail.
-  clmul-loop16 :: using (bytes-len-i64 storage == 8192, lim16 + 16 <= bytes-len input) => (storage :: Bytes) -> (input :: Bytes) -> (lim16 :: Nat) -> I64 -> U128 -> U64 -> U64 -> U64 -> U64 -> U64 -> U32
-  clmul-loop16 storage input lim16 pos lane k160 k96 k64 mu p-prime =
-    if 0 <= pos && nat-from-i64 pos <= lim16 then
+  -- | Fold remaining 16-byte chunks, then tail-call Barrett reduction + tail finish.
+  clmul-loop16 :: using (bytes-len-i64 storage == 8192, lim16-n + 16 <= bytes-len input) => (storage :: Bytes) -> (input :: Bytes) -> (lim16-n :: Nat) -> (lim16 :: refined (r == lim16-n) I64) -> I64 -> U128 -> U64 -> U64 -> U64 -> U64 -> U64 -> U32
+  clmul-loop16 storage input lim16-n lim16 pos lane k160 k96 k64 mu p-prime =
+    if 0 <= pos && pos <= lim16 then
       let next = bit-xor-u128 (clmul-fold128 lane k160 k96) (bytes-load-u128-at input pos) in
-      clmul-loop16 storage input lim16 (wrapping-add-i64 pos 16) next k160 k96 k64 mu p-prime
+      clmul-loop16 storage input lim16-n lim16 (wrapping-add-i64 pos 16) next k160 k96 k64 mu p-prime
     else
-      let lo64 = wrapping-u128-to-u64 lane in
-      let hi64 = wrapping-u128-to-u64 (wrapping-shr-u128 lane 64) in
-      let a = bit-xor-u128 (clmul-u64 lo64 k96) (u64-to-u128 hi64) in
-      let alo = u32-to-u64 (wrapping-u128-to-u32 a) in
-      let b = bit-xor-u128 (clmul-u64 alo k64) (wrapping-shr-u128 a 32) in
-      let blo = u32-to-u64 (wrapping-u128-to-u32 b) in
-      let t1 = u32-to-u64 (wrapping-u128-to-u32 (clmul-u64 blo mu)) in
-      let t2 = clmul-u64 t1 p-prime in
-      let acc = wrapping-u128-to-u32 (wrapping-shr-u128 (bit-xor-u128 b t2) 32) in
-      let n = bytes-len input in
-      if 8 <= n then update-slice8 storage input (n - 8) pos acc
-      else update-tail storage input pos acc
+      clmul-reduce-tail storage input pos lane k96 k64 mu p-prime
+
+  -- | Barrett-reduce the final 128-bit lane to 32 bits and finish any <16-byte tail.
+  #[inline(never)]
+  clmul-reduce-tail :: using (bytes-len-i64 storage == 8192) => (storage :: Bytes) -> (input :: Bytes) -> I64 -> U128 -> U64 -> U64 -> U64 -> U64 -> U32
+  clmul-reduce-tail storage input pos lane k96 k64 mu p-prime =
+    let lo64 = wrapping-u128-to-u64 lane in
+    let hi64 = wrapping-u128-to-u64 (wrapping-shr-u128 lane 64) in
+    let a = bit-xor-u128 (clmul-u64 lo64 k96) (u64-to-u128 hi64) in
+    let alo = u32-to-u64 (wrapping-u128-to-u32 a) in
+    let b = bit-xor-u128 (clmul-u64 alo k64) (wrapping-shr-u128 a 32) in
+    let blo = u32-to-u64 (wrapping-u128-to-u32 b) in
+    let t1 = u32-to-u64 (wrapping-u128-to-u32 (clmul-u64 blo mu)) in
+    let t2 = clmul-u64 t1 p-prime in
+    let acc = wrapping-u128-to-u32 (wrapping-shr-u128 (bit-xor-u128 b t2) 32) in
+    let n = bytes-len input in
+    if 8 <= n then
+      let lim8-n = n - 8 in
+      let lim8 = nat-to-i64 lim8-n in
+      update-slice8 storage input lim8-n lim8 pos acc
+    else update-tail storage input pos acc
 
   -- | Fallback byte-by-byte fold using a prepared table and a complemented accumulator.
   update-from :: Bytes -> Bytes -> Nat -> U32 -> U32
