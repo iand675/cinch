@@ -32,10 +32,13 @@
 module Data.HashMap where
 
   import Data.Hash
-  import Data.Nat (nat-from-i64, nat-to-i64, nat-rem)
-  import Prim.Machine (lt-i64, le-i64, gt-i64, ge-i64, wrapping-add-i64)
+  import Data.Nat (nat-from-i64, nat-to-i64, nat-rem, nat-cmp)
+  import Data.String (string-compare)
+  import Prim.Machine (eq-i64, lt-i64, le-i64, gt-i64, ge-i64, wrapping-add-i64)
 
   export HashMap, hash-map-empty, hash-map-insert, hash-map-lookup, hash-map-from-pairs
+  export hash-map-lookup-str, hash-map-insert-str, hash-map-delete-str
+  export hash-map-lookup-nat, hash-map-insert-nat, hash-map-delete-nat
   export hash-map-delete, hash-map-union, hash-map-union-with, hash-map-size, hash-map-is-empty
   export hash-map-to-list, hash-map-keys, hash-map-values, hash-map-map, hash-map-filter, hash-map-fold
 
@@ -610,3 +613,185 @@ module Data.HashMap where
   -- section 10).
   implicit instance FromMap_HashMap k v :: using (h :: Hash k, eq :: Eq k) => FromMap (HashMap k v) k v where
     from-map kvs = hash-map-from-pairs kvs
+
+  -- -----------------------------------------------------------------
+  -- Monomorphic zero-dictionary specializations for `String` and `Nat` keys.
+  -- Eliminate `Hash_String.mk`/`Eq_String.mk`/`Hash_Nat.mk`/`Eq_Nat.mk`
+  -- dictionary passing and indirect `@__apply` dispatch on hot maps.
+  -- -----------------------------------------------------------------
+
+  bucket-lookup-str :: forall v. String -> List (String, v) -> Option v
+  bucket-lookup-str x b = case b of
+    Nil -> None
+    Cons p ps -> case p of
+      (k2, v2) -> if eq-i64 (string-compare k2 x) 0 then Some v2 else bucket-lookup-str x ps
+
+  bucket-insert-str :: forall v. String -> v -> List (String, v) -> List (String, v)
+  bucket-insert-str x v b = case b of
+    Nil -> Cons (x, v) Nil
+    Cons p ps -> case p of
+      (k2, _) -> if eq-i64 (string-compare k2 x) 0 then Cons (x, v) ps else Cons p (bucket-insert-str x v ps)
+
+  bucket-delete-str :: forall v. String -> List (String, v) -> List (String, v)
+  bucket-delete-str x b = case b of
+    Nil -> Nil
+    Cons p ps -> case p of
+      (k2, _) -> if eq-i64 (string-compare k2 x) 0 then ps else Cons p (bucket-delete-str x ps)
+
+  spine-lookup-str :: forall v. I64 -> String -> Spine String v -> Option v
+  spine-lookup-str d x s = case s of
+    STip -> None
+    SBin1 _ d2 k2 v2 l r ->
+      if lt-i64 d d2 then spine-lookup-str d x l
+      else if gt-i64 d d2 then spine-lookup-str d x r
+      else if eq-i64 (string-compare k2 x) 0 then Some v2 else None
+    SBinMany _ d2 b l r ->
+      if lt-i64 d d2 then spine-lookup-str d x l
+      else if gt-i64 d d2 then spine-lookup-str d x r
+      else bucket-lookup-str x b
+
+  spine-insert-str :: forall v. I64 -> String -> v -> Spine String v -> Spine String v
+  spine-insert-str d x v s = case s of
+    STip -> SBin1 1 d x v STip STip
+    SBin1 h d2 k2 v2 l r ->
+      if lt-i64 d d2 then
+        let l1 = spine-insert-str d x v l in
+        let hl = spine-height l1 in
+        let hr = spine-height r in
+        if lt-i64 (wrapping-add-i64 hr 1) hl then spine-rotate-right1 d2 k2 v2 l1 r
+        else SBin1 (wrapping-add-i64 1 (if lt-i64 hl hr then hr else hl)) d2 k2 v2 l1 r
+      else if gt-i64 d d2 then
+        let r1 = spine-insert-str d x v r in
+        let hl = spine-height l in
+        let hr = spine-height r1 in
+        if lt-i64 (wrapping-add-i64 hl 1) hr then spine-rotate-left1 d2 k2 v2 l r1
+        else SBin1 (wrapping-add-i64 1 (if lt-i64 hl hr then hr else hl)) d2 k2 v2 l r1
+      else if eq-i64 (string-compare k2 x) 0 then SBin1 h d2 x v l r
+      else SBinMany h d2 (Cons (x, v) (Cons (k2, v2) Nil)) l r
+    SBinMany h d2 b l r ->
+      if lt-i64 d d2 then spine-balance-many d2 b (spine-insert-str d x v l) r
+      else if gt-i64 d d2 then spine-balance-many d2 b l (spine-insert-str d x v r)
+      else SBinMany h d2 (bucket-insert-str x v b) l r
+
+  spine-delete-str :: forall v. I64 -> String -> Spine String v -> Spine String v
+  spine-delete-str d x s = case s of
+    STip -> STip
+    SBin1 _ d2 k2 v2 l r ->
+      if lt-i64 d d2 then
+        let l1 = spine-delete-str d x l in
+        let hl = spine-height l1 in
+        let hr = spine-height r in
+        if lt-i64 (wrapping-add-i64 hl 1) hr then spine-rotate-left1 d2 k2 v2 l1 r
+        else SBin1 (wrapping-add-i64 1 (if lt-i64 hl hr then hr else hl)) d2 k2 v2 l1 r
+      else if gt-i64 d d2 then
+        let r1 = spine-delete-str d x r in
+        let hl = spine-height l in
+        let hr = spine-height r1 in
+        if lt-i64 (wrapping-add-i64 hr 1) hl then spine-rotate-right1 d2 k2 v2 l r1
+        else SBin1 (wrapping-add-i64 1 (if lt-i64 hl hr then hr else hl)) d2 k2 v2 l r1
+      else if eq-i64 (string-compare k2 x) 0 then spine-glue l r
+      else s
+    SBinMany h d2 b l r ->
+      if lt-i64 d d2 then spine-balance-many d2 b (spine-delete-str d x l) r
+      else if gt-i64 d d2 then spine-balance-many d2 b l (spine-delete-str d x r)
+      else spine-drop-digest h d2 (bucket-delete-str x b) l r
+
+  hash-map-lookup-str :: forall v. String -> HashMap String v -> Option v
+  hash-map-lookup-str x m = case m of
+    HashMap s -> spine-lookup-str (digest-key (hash x)) x s
+
+  hash-map-insert-str :: forall v. String -> v -> HashMap String v -> HashMap String v
+  hash-map-insert-str x v m = case m of
+    HashMap s -> HashMap (spine-insert-str (digest-key (hash x)) x v s)
+
+  hash-map-delete-str :: forall v. String -> HashMap String v -> HashMap String v
+  hash-map-delete-str x m = case m of
+    HashMap s -> HashMap (spine-delete-str (digest-key (hash x)) x s)
+
+  bucket-lookup-nat :: forall v. Nat -> List (Nat, v) -> Option v
+  bucket-lookup-nat x b = case b of
+    Nil -> None
+    Cons p ps -> case p of
+      (k2, v2) -> if eq-i64 (nat-cmp k2 x) 0 then Some v2 else bucket-lookup-nat x ps
+
+  bucket-insert-nat :: forall v. Nat -> v -> List (Nat, v) -> List (Nat, v)
+  bucket-insert-nat x v b = case b of
+    Nil -> Cons (x, v) Nil
+    Cons p ps -> case p of
+      (k2, _) -> if eq-i64 (nat-cmp k2 x) 0 then Cons (x, v) ps else Cons p (bucket-insert-nat x v ps)
+
+  bucket-delete-nat :: forall v. Nat -> List (Nat, v) -> List (Nat, v)
+  bucket-delete-nat x b = case b of
+    Nil -> Nil
+    Cons p ps -> case p of
+      (k2, _) -> if eq-i64 (nat-cmp k2 x) 0 then ps else Cons p (bucket-delete-nat x ps)
+
+  spine-lookup-nat :: forall v. I64 -> Nat -> Spine Nat v -> Option v
+  spine-lookup-nat d x s = case s of
+    STip -> None
+    SBin1 _ d2 k2 v2 l r ->
+      if lt-i64 d d2 then spine-lookup-nat d x l
+      else if gt-i64 d d2 then spine-lookup-nat d x r
+      else if eq-i64 (nat-cmp k2 x) 0 then Some v2 else None
+    SBinMany _ d2 b l r ->
+      if lt-i64 d d2 then spine-lookup-nat d x l
+      else if gt-i64 d d2 then spine-lookup-nat d x r
+      else bucket-lookup-nat x b
+
+  spine-insert-nat :: forall v. I64 -> Nat -> v -> Spine Nat v -> Spine Nat v
+  spine-insert-nat d x v s = case s of
+    STip -> SBin1 1 d x v STip STip
+    SBin1 h d2 k2 v2 l r ->
+      if lt-i64 d d2 then
+        let l1 = spine-insert-nat d x v l in
+        let hl = spine-height l1 in
+        let hr = spine-height r in
+        if lt-i64 (wrapping-add-i64 hr 1) hl then spine-rotate-right1 d2 k2 v2 l1 r
+        else SBin1 (wrapping-add-i64 1 (if lt-i64 hl hr then hr else hl)) d2 k2 v2 l1 r
+      else if gt-i64 d d2 then
+        let r1 = spine-insert-nat d x v r in
+        let hl = spine-height l in
+        let hr = spine-height r1 in
+        if lt-i64 (wrapping-add-i64 hl 1) hr then spine-rotate-left1 d2 k2 v2 l r1
+        else SBin1 (wrapping-add-i64 1 (if lt-i64 hl hr then hr else hl)) d2 k2 v2 l r1
+      else if eq-i64 (nat-cmp k2 x) 0 then SBin1 h d2 x v l r
+      else SBinMany h d2 (Cons (x, v) (Cons (k2, v2) Nil)) l r
+    SBinMany h d2 b l r ->
+      if lt-i64 d d2 then spine-balance-many d2 b (spine-insert-nat d x v l) r
+      else if gt-i64 d d2 then spine-balance-many d2 b l (spine-insert-nat d x v r)
+      else SBinMany h d2 (bucket-insert-nat x v b) l r
+
+  spine-delete-nat :: forall v. I64 -> Nat -> Spine Nat v -> Spine Nat v
+  spine-delete-nat d x s = case s of
+    STip -> STip
+    SBin1 _ d2 k2 v2 l r ->
+      if lt-i64 d d2 then
+        let l1 = spine-delete-nat d x l in
+        let hl = spine-height l1 in
+        let hr = spine-height r in
+        if lt-i64 (wrapping-add-i64 hl 1) hr then spine-rotate-left1 d2 k2 v2 l1 r
+        else SBin1 (wrapping-add-i64 1 (if lt-i64 hl hr then hr else hl)) d2 k2 v2 l1 r
+      else if gt-i64 d d2 then
+        let r1 = spine-delete-nat d x r in
+        let hl = spine-height l in
+        let hr = spine-height r1 in
+        if lt-i64 (wrapping-add-i64 hr 1) hl then spine-rotate-right1 d2 k2 v2 l r1
+        else SBin1 (wrapping-add-i64 1 (if lt-i64 hl hr then hr else hl)) d2 k2 v2 l r1
+      else if eq-i64 (nat-cmp k2 x) 0 then spine-glue l r
+      else s
+    SBinMany h d2 b l r ->
+      if lt-i64 d d2 then spine-balance-many d2 b (spine-delete-nat d x l) r
+      else if gt-i64 d d2 then spine-balance-many d2 b l (spine-delete-nat d x r)
+      else spine-drop-digest h d2 (bucket-delete-nat x b) l r
+
+  hash-map-lookup-nat :: forall v. Nat -> HashMap Nat v -> Option v
+  hash-map-lookup-nat x m = case m of
+    HashMap s -> spine-lookup-nat (digest-key (hash x)) x s
+
+  hash-map-insert-nat :: forall v. Nat -> v -> HashMap Nat v -> HashMap Nat v
+  hash-map-insert-nat x v m = case m of
+    HashMap s -> HashMap (spine-insert-nat (digest-key (hash x)) x v s)
+
+  hash-map-delete-nat :: forall v. Nat -> HashMap Nat v -> HashMap Nat v
+  hash-map-delete-nat x m = case m of
+    HashMap s -> HashMap (spine-delete-nat (digest-key (hash x)) x s)

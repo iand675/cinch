@@ -559,6 +559,22 @@ pub unsafe extern "C" fn cinch_alloc_ctor(size: i64, field: i64) -> *mut u8 {
     unsafe { crate::block::allocate_ctor(size as usize, field as u32, false) }
 }
 
+/// Specialized fast-path constructor allocators for 1-, 2-, and 3-word payloads.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn cinch_alloc_ctor_8(field: i64) -> *mut u8 {
+    unsafe { crate::block::allocate_ctor_fixed::<8>(field as u32) }
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn cinch_alloc_ctor_16(field: i64) -> *mut u8 {
+    unsafe { crate::block::allocate_ctor_fixed::<16>(field as u32) }
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn cinch_alloc_ctor_24(field: i64) -> *mut u8 {
+    unsafe { crate::block::allocate_ctor_fixed::<24>(field as u32) }
+}
+
 /// [`cinch_alloc_ctor`] of an escaped constructor: its tag, size and
 /// counted mask are in the static descriptor `desc` (`block_kinds.rs`'s
 /// `DESC_*`), which goes in the word before the header.

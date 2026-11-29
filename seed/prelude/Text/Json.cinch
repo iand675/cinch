@@ -76,6 +76,7 @@ module Text.Json where
   import Text.Show
   import Data.Bool
   import Data.Bytes
+  import Data.BytesBuilder (BytesBuilder, bb-with-capacity, bb-push-u8, bb-push-bytes, bb-push-bytes-slice, bb-push-i64-dec, bb-finish)
   import Data.Bytes.Word (bytes-read-le32, bytes-read-le64)
   import Data.Char
   import Data.Int
@@ -1223,39 +1224,56 @@ module Text.Json where
   -- whole suffix at every step, quadratic in the document's length.
 
   -- The total printer: object entries in spine order, no whitespace.
+  -- Uses `%1`-linear `BytesBuilder` for single-buffer growth with zero
+  -- linked-list node allocation and zero `bytes-slice` copies per run.
   print-json :: Json -> String
-  print-json v = builder-run (emit-value False v builder-new)
+  print-json v = case string-from-bytes (ordered-json-bytes v) of
+    Some s -> s
+    None -> empty-string
 
   -- Render in object spine order. This is canonical when the input order is
   -- already checked, so a structured reader need not sort every object again.
   ordered-json-bytes :: Json -> Bytes
-  ordered-json-bytes value = builder-bytes (emit-value False value builder-new)
+  ordered-json-bytes value = bb-finish (emit-value False value (bb-with-capacity 256))
 
   -- The canonical form (the header's rules): object keys sorted.
   canonical-json :: Json -> String
-  canonical-json v = builder-run (emit-value True v builder-new)
+  canonical-json v = case string-from-bytes (canonical-bytes v) of
+    Some s -> s
+    None -> empty-string
 
   canonical-bytes :: Json -> Bytes
-  canonical-bytes v = builder-bytes (emit-value True v builder-new)
+  canonical-bytes v = bb-finish (emit-value True v (bb-with-capacity 256))
 
   -- The content identity of a value: SHA-256 over its canonical bytes
   -- (the hex digest).
   canonical-hash :: Json -> String
   canonical-hash v = digest-hex (sha256-bytes (canonical-bytes v))
 
+  bb-push-str-raw :: BytesBuilder %1 -> String -> BytesBuilder
+  bb-push-str-raw bb s = bb-push-bytes bb (string-to-bytes s)
+
+  json-nat-to-i64 :: Nat -> I64
+  json-nat-to-i64 n = if n <= 9223372036854775807 then nat-to-i64 n else 0
+
   -- `b` followed by the rendering of `v`.
-  emit-value :: Bool -> Json -> Builder -> Builder
+  emit-value :: Bool -> Json -> BytesBuilder %1 -> BytesBuilder
   emit-value sorted v b = case v of
-    JNull -> builder-add-string "null" b
-    JBool x -> builder-add-string (if x then "true" else "false") b
-    JNum n -> builder-add-string (int-to-string n) b
-    JFloat f -> builder-add-string (write-float f) b
+    JNull -> bb-push-u8 (bb-push-u8 (bb-push-u8 (bb-push-u8 b 110) 117) 108) 108
+    JBool x -> if x then bb-push-u8 (bb-push-u8 (bb-push-u8 (bb-push-u8 b 116) 114) 117) 101
+      else bb-push-u8 (bb-push-u8 (bb-push-u8 (bb-push-u8 (bb-push-u8 b 102) 97) 108) 115) 101
+    JNum n ->
+      if n >= (0 - 9223372036854775807) && n <= 9223372036854775807 then bb-push-i64-dec b (int-to-i64 n)
+      else bb-push-str-raw b (int-to-string n)
+    JFloat f ->
+      if is-na-nf64 f || is-infinite-f64 f then bb-push-u8 (bb-push-u8 (bb-push-u8 (bb-push-u8 b 110) 117) 108) 108
+      else bb-push-bytes b (f64-to-decimal f)
     JStr s -> emit-string s b
-    JArr h t -> emit-array-rest sorted t (emit-value sorted h (builder-add-string "[" b))
-    JObj k x t -> if sorted then emit-entries True (sort-by compare-keys (entries-of v)) (builder-add-string "{" b)
-      else emit-spine v (builder-add-string "{" b)
-    JArrEnd -> builder-add-string "[]" b
-    JObjEnd -> builder-add-string "{}" b
+    JArr h t -> emit-array-rest sorted t (emit-value sorted h (bb-push-u8 b 91))
+    JObj k x t -> if sorted then emit-entries True (sort-by compare-keys (entries-of v)) (bb-push-u8 b 123)
+      else emit-spine v (bb-push-u8 b 123)
+    JArrEnd -> bb-push-u8 (bb-push-u8 b 91) 93
+    JObjEnd -> bb-push-u8 (bb-push-u8 b 123) 125
 
   write-float :: F64 -> String
   write-float f =
@@ -1266,20 +1284,20 @@ module Text.Json where
 
   -- The array after its first item: each further item comma separated,
   -- closed by `]`.
-  emit-array-rest :: Bool -> Json -> Builder -> Builder
+  emit-array-rest :: Bool -> Json -> BytesBuilder %1 -> BytesBuilder
   emit-array-rest sorted t b = case t of
-    JArr h t2 -> emit-array-rest sorted t2 (emit-value sorted h (builder-add-string "," b))
-    JArrEnd -> builder-add-string "]" b
-    other -> builder-add-string "]" (emit-value sorted other (builder-add-string "," b))
+    JArr h t2 -> emit-array-rest sorted t2 (emit-value sorted h (bb-push-u8 b 44))
+    JArrEnd -> bb-push-u8 b 93
+    other -> bb-push-u8 (emit-value sorted other (bb-push-u8 b 44)) 93
 
   -- The object body after its `{`: the entries, comma separated,
   -- closed by `}`.
-  emit-entries :: Bool -> List JEntry -> Builder -> Builder
+  emit-entries :: Bool -> List JEntry -> BytesBuilder %1 -> BytesBuilder
   emit-entries sorted es b = case es of
-    Nil -> builder-add-string "}" b
+    Nil -> bb-push-u8 b 125
     Cons e rest -> case rest of
-      Nil -> builder-add-string "}" (emit-entry sorted e b)
-      _ -> emit-entries sorted rest (builder-add-string "," (emit-entry sorted e b))
+      Nil -> bb-push-u8 (emit-entry sorted e b) 125
+      _ -> emit-entries sorted rest (bb-push-u8 (emit-entry sorted e b) 44)
 
   entries-of :: Json -> List JEntry
   entries-of t = case t of
@@ -1287,19 +1305,19 @@ module Text.Json where
     JObjEnd -> Nil
     other -> Cons (JEntry "" other) Nil
 
-  emit-entry :: Bool -> JEntry -> Builder -> Builder
+  emit-entry :: Bool -> JEntry -> BytesBuilder %1 -> BytesBuilder
   emit-entry sorted e b = case e of
-    JEntry k v -> emit-value sorted v (builder-add-string ":" (emit-string k b))
+    JEntry k v -> emit-value sorted v (bb-push-u8 (emit-string k b) 58)
 
-  emit-spine :: Json -> Builder -> Builder
+  emit-spine :: Json -> BytesBuilder %1 -> BytesBuilder
   emit-spine v b = case v of
     JObj key value tail ->
-      let field = emit-value False value (builder-add-string ":" (emit-string key b)) in
+      let field = emit-value False value (bb-push-u8 (emit-string key b) 58) in
       (case tail of
-        JObjEnd -> builder-add-string "}" field
-        other -> emit-spine tail (builder-add-string "," field))
-    JObjEnd -> builder-add-string "}" b
-    other -> builder-add-string "}" (emit-value False other (builder-add-string "\"\":" b))
+        JObjEnd -> bb-push-u8 field 125
+        other -> emit-spine tail (bb-push-u8 field 44))
+    JObjEnd -> bb-push-u8 b 125
+    other -> bb-push-u8 (emit-value False other (bb-push-u8 (bb-push-u8 (bb-push-u8 b 34) 34) 58)) 125
 
   compare-keys :: JEntry -> JEntry -> Ordering
   compare-keys e f = case e of
@@ -1312,43 +1330,48 @@ module Text.Json where
   -- `\r`, `\t` and `\u00xx` escapes, every other scalar raw UTF-8. Every
   -- escaped scalar is ASCII and no byte of a multi-byte UTF-8 sequence is
   -- below 128, so the scan runs over bytes and appends each unescaped run
-  -- as one slice.
-  emit-string :: String -> Builder -> Builder
+  -- directly via `bb-push-bytes-slice` with zero intermediate slice copies.
+  emit-string :: String -> BytesBuilder %1 -> BytesBuilder
   emit-string s b =
     let raw = string-to-bytes s in
-    builder-add-string "\"" (emit-string-from raw 0 0 (builder-add-string "\"" b))
+    bb-push-u8 (emit-string-from raw 0 0 (bb-push-u8 b 34)) 34
 
   -- `start` is the first byte of the pending unescaped run, `i` the scan
   -- position.
-  emit-string-from :: using (i <= bytes-len raw) => (raw :: Bytes) -> Nat -> (i :: Nat) -> Builder -> Builder
+  emit-string-from :: using (i <= bytes-len raw) => (raw :: Bytes) -> Nat -> (i :: Nat) -> BytesBuilder %1 -> BytesBuilder
   emit-string-from raw start i b =
     if i < bytes-len raw then
       let x = bytes-get raw i in
-      if needs-escape x then emit-string-from raw (i + 1) (i + 1) (builder-add-string (escape-byte x) (flush-run raw start i b))
+      if needs-escape x then emit-string-from raw (i + 1) (i + 1) (emit-escape-byte x (flush-run raw start i b))
       else emit-string-from raw start (i + 1) b
     else flush-run raw start i b
 
-  -- The unescaped run [start, i), appended without a copy when it is the
-  -- whole (private) buffer.
-  flush-run :: using (i <= bytes-len raw) => (raw :: Bytes) -> Nat -> (i :: Nat) -> Builder -> Builder
+  -- The unescaped run [start, i), copied directly into the linear buffer.
+  flush-run :: using (i <= bytes-len raw) => (raw :: Bytes) -> Nat -> (i :: Nat) -> BytesBuilder %1 -> BytesBuilder
   flush-run raw start i b =
     if nat-cmp start i == 0 then b
-    else if nat-cmp start 0 == 0 && nat-cmp i (bytes-len raw) == 0 then builder-add-bytes raw b
-    else builder-add-bytes (bytes-slice raw start i) b
+    else if start <= i then bb-push-bytes-slice b raw (json-nat-to-i64 start) (json-nat-to-i64 (i - start))
+    else b
 
   needs-escape :: Nat -> Bool
   needs-escape x = lt-i64 (nat-cmp x 32) 0 || nat-cmp x 34 == 0 || nat-cmp x 92 == 0
 
-  escape-byte :: Nat -> String
-  escape-byte x =
-    if nat-cmp x 34 == 0 then "\\\""
-    else if nat-cmp x 92 == 0 then "\\\\"
-    else if nat-cmp x 8 == 0 then "\\b"
-    else if nat-cmp x 12 == 0 then "\\f"
-    else if nat-cmp x 10 == 0 then "\\n"
-    else if nat-cmp x 13 == 0 then "\\r"
-    else if nat-cmp x 9 == 0 then "\\t"
-    else string-concat "\\u00" (string-concat (hex-digit (nat-div x 16)) (hex-digit (nat-rem x 16)))
+  hex-u8 :: Nat -> U8
+  hex-u8 d =
+    let di = json-nat-to-i64 d in
+    if lt-i64 di 10 then wrapping-i64-to-u8 (wrapping-add-i64 di 48)
+    else wrapping-i64-to-u8 (wrapping-add-i64 di 87)
+
+  emit-escape-byte :: Nat -> BytesBuilder %1 -> BytesBuilder
+  emit-escape-byte x b =
+    if nat-cmp x 34 == 0 then bb-push-u8 (bb-push-u8 b 92) 34
+    else if nat-cmp x 92 == 0 then bb-push-u8 (bb-push-u8 b 92) 92
+    else if nat-cmp x 8 == 0 then bb-push-u8 (bb-push-u8 b 92) 98
+    else if nat-cmp x 12 == 0 then bb-push-u8 (bb-push-u8 b 92) 102
+    else if nat-cmp x 10 == 0 then bb-push-u8 (bb-push-u8 b 92) 110
+    else if nat-cmp x 13 == 0 then bb-push-u8 (bb-push-u8 b 92) 114
+    else if nat-cmp x 9 == 0 then bb-push-u8 (bb-push-u8 b 92) 116
+    else bb-push-u8 (bb-push-u8 (bb-push-u8 (bb-push-u8 (bb-push-u8 (bb-push-u8 b 92) 117) 48) 48) (hex-u8 (nat-div x 16))) (hex-u8 (nat-rem x 16))
 
 
   -- ---------------------------------------------------------------------------

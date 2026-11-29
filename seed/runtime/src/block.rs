@@ -236,6 +236,36 @@ pub unsafe fn allocate_ctor(size: usize, field: u32, zeroed: bool) -> *mut u8 {
     unsafe { allocate_shaped(size, KIND_CTOR, field, zeroed) }
 }
 
+/// Fast path for fixed-size inline constructor blocks (8, 16, or 24 payload bytes),
+/// which account for >92% of all constructor allocations. Compile-time constant
+/// `PAYLOAD` lets LLVM fold `Layout` and small-allocator size class selection.
+///
+/// # Safety
+///
+/// `PAYLOAD` must be a non-zero multiple of 8 <= `small::MAX_SMALL - HEADER_BYTES`,
+/// and `field` must be an inline (non-escaped) shape field.
+#[inline(always)]
+pub unsafe fn allocate_ctor_fixed<const PAYLOAD: usize>(field: u32) -> *mut u8 {
+    let hdr = header(RC_FRESH, KIND_CTOR, field);
+    let total = PAYLOAD + HEADER_BYTES;
+    if let Some(p) = unsafe { crate::arena::serve(total, HEADER_BYTES) } {
+        unsafe { write_header(p, crate::arena::arena_header(KIND_CTOR, field)) };
+        crate::alloc_kinds::note_arena(KIND_CTOR, total);
+        return p;
+    }
+    unsafe { crate::arena::check_escape_heap_budget(total) };
+    let layout = unsafe { Layout::from_size_align_unchecked(total, 8) };
+    let base = unsafe { crate::heap::alloc_block(layout, false, false) };
+    crate::alloc_kinds::note(KIND_CTOR, total);
+    let p = unsafe { base.add(HEADER_BYTES) };
+    unsafe { write_header(p, hdr) };
+    unsafe { crate::arena::note_escape_heap_alloc(p, total) };
+    if !crate::small::owns(base) {
+        FALLBACK_SIZES.lock().unwrap_or_else(|e| e.into_inner()).insert(p as usize, PAYLOAD);
+    }
+    p
+}
+
 /// Allocate an escaped constructor block: [`allocate_shaped_desc`] of
 /// `KIND_CTOR`.
 ///

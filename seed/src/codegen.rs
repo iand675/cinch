@@ -479,6 +479,9 @@ fn emit_module(
     }
     out.push_str("declare noalias nonnull ptr @cinch_alloc_raw(i64, i64) nounwind\n");
     out.push_str("declare noalias nonnull ptr @cinch_alloc_ctor(i64, i64) nounwind\n");
+    out.push_str("declare noalias nonnull ptr @cinch_alloc_ctor_8(i64) nounwind\n");
+    out.push_str("declare noalias nonnull ptr @cinch_alloc_ctor_16(i64) nounwind\n");
+    out.push_str("declare noalias nonnull ptr @cinch_alloc_ctor_24(i64) nounwind\n");
     out.push_str("declare noalias nonnull ptr @cinch_alloc_shaped(i64, i64, i64) nounwind\n");
     out.push_str("declare noalias nonnull ptr @cinch_alloc_ctor_desc(i64, ptr) nounwind\n");
     out.push_str("declare noalias nonnull ptr @cinch_alloc_shaped_desc(i64, i64, ptr) nounwind\n");
@@ -490,6 +493,7 @@ fn emit_module(
     // own `memcpy` is `(i32, i32, i32)`).
     let size_ty = if cx.size_ty() == "i32" { "i32" } else { "i64" };
     out.push_str(&format!("declare ptr @memcpy(ptr, ptr, {size_ty})\n"));
+    out.push_str(&format!("declare i32 @memcmp(ptr nocapture, ptr nocapture, {size_ty}) nounwind willreturn memory(argmem: read)\n"));
     // The arguments of a guaranteed unknown tail call that do not fit the
     // twin's registers ([`tail_regs`]): a `musttail` callee cannot read the
     // frame it replaced, so they travel in a per-thread buffer the callee's
@@ -3093,10 +3097,17 @@ fn reclaim_init(reclaim: bool) -> String {
 /// with description `desc` into `dst`: its layout field inline, or its
 /// static descriptor when it is escaped.
 fn ctor_alloc_call(dst: &str, bytes: impl std::fmt::Display, desc: u64) -> String {
+    let b = bytes.to_string();
     if desc_escaped(desc) {
-        format!("{dst} = call ptr @cinch_alloc_ctor_desc(i64 {bytes}, ptr {})", desc_symbol(desc))
+        format!("{dst} = call ptr @cinch_alloc_ctor_desc(i64 {b}, ptr {})", desc_symbol(desc))
+    } else if b == "8" {
+        format!("{dst} = call ptr @cinch_alloc_ctor_8(i64 {})", desc_field(desc))
+    } else if b == "16" {
+        format!("{dst} = call ptr @cinch_alloc_ctor_16(i64 {})", desc_field(desc))
+    } else if b == "24" {
+        format!("{dst} = call ptr @cinch_alloc_ctor_24(i64 {})", desc_field(desc))
     } else {
-        format!("{dst} = call ptr @cinch_alloc_ctor(i64 {bytes}, i64 {})", desc_field(desc))
+        format!("{dst} = call ptr @cinch_alloc_ctor(i64 {b}, i64 {})", desc_field(desc))
     }
 }
 
@@ -3506,7 +3517,7 @@ fn classify_callee(sym: &str, units: &HashSet<String>, extra: Option<&str>) -> C
         return Callee::Unit;
     }
     match sym {
-        "cinch_alloc_raw" | "cinch_alloc_ctor" | "cinch_alloc_shaped" => Callee::Alloc,
+        "cinch_alloc_raw" | "cinch_alloc_ctor" | "cinch_alloc_ctor_8" | "cinch_alloc_ctor_16" | "cinch_alloc_ctor_24" | "cinch_alloc_shaped" => Callee::Alloc,
         "memcpy" => Callee::Copy,
         // A dup writes a header (design/reclamation.md section 11, item 9);
         // the uniqueness test reads one, and its unit also frees.
