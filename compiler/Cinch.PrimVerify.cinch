@@ -53,7 +53,7 @@ module Cinch.PrimVerify where
   export LratStep, LratAdd, verify-lrat, parse-lrat-steps, verify-lrat-text, serialize-lrat-steps
   export SemGraph, SemType, SBool, SBv, SFp, SVec, obligation-to-smtlib2
   export verify-prim-body, verify-prim-body-cached, verify-prim-cross-target
-  export verify-alethe, verify-rewrite-rule, verify-rewrite-rule-for, audit-memory-atomic-contract, audit-memory-atomic-contract-for, validate-llvm-equiv, validate-llvm-memory-equiv, validate-fn-rc-safety, validate-module-rc-safety
+  export verify-alethe, verify-rewrite-rule, verify-rewrite-rule-for, verify-rewrite-rule-with-defs, audit-memory-atomic-contract, audit-memory-atomic-contract-for, validate-llvm-equiv, validate-llvm-memory-equiv, validate-fn-rc-safety, validate-module-rc-safety
   export lookup-linux-syscall, validate-linux-syscall-pair, CacheLineField, MkCacheLineField, CacheLineStructLayout, MkCacheLineStructLayout, audit-cache-line-layout
   export TvReport, MkTvReport, tv-report-fn, tv-report-stage, tv-report-status, tv-report-details, validate-program-codegen-for-word-bits, render-tv-reports, tv-reports-disproved
   export is-verify-justification-word, worst-trust-tier, receipts-tcb-union
@@ -2103,10 +2103,60 @@ module Cinch.PrimVerify where
     Cons (k, id, ty) rest -> if same nm k then Some (id, ty) else lookup-spec-var nm rest
 
   -- Lower a Cinch `spec` expression into `SemGraph`.
+  spec-width-tag :: Nat -> String -> Option (Nat, Bool)
+  spec-width-tag word-bits tag =
+    if same tag "i8" then Some (8, True)
+    else if same tag "i16" then Some (16, True)
+    else if same tag "i32" then Some (32, True)
+    else if same tag "i64" then Some (64, True)
+    else if same tag "i128" then Some (128, True)
+    else if same tag "u8" then Some (8, False)
+    else if same tag "u16" then Some (16, False)
+    else if same tag "u32" then Some (32, False)
+    else if same tag "u64" then Some (64, False)
+    else if same tag "u128" then Some (128, False)
+    else if same tag "usize" then Some (word-bits, False)
+    else if same tag "isize" then Some (word-bits, True)
+    else None
+
+  spec-conv-parts :: Nat -> String -> Option (Nat, Bool, Nat, Bool)
+  spec-conv-parts word-bits fn =
+    let trimmed = if string-starts-with "wrapping-" fn then string-slice fn 9 (string-length fn) else fn in
+    case string-split-on "-to-" trimmed of
+      Cons lhs (Cons rhs Nil) ->
+        (case (spec-width-tag word-bits lhs, spec-width-tag word-bits rhs) of
+          (Some (fw, fs), Some (tw, ts)) -> Some (fw, fs, tw, ts)
+          other -> None)
+      other -> None
+
+  spec-op-width :: Nat -> String -> SemType -> SemType
+  spec-op-width word-bits fn fallback =
+    if string-ends-with "-u8" fn || string-ends-with "-i8" fn then SBv 8
+    else if string-ends-with "-u16" fn || string-ends-with "-i16" fn then SBv 16
+    else if string-ends-with "-u32" fn || string-ends-with "-i32" fn then SBv 32
+    else if string-ends-with "-u64" fn || string-ends-with "-i64" fn then SBv 64
+    else if string-ends-with "-u128" fn || string-ends-with "-i128" fn then SBv 128
+    else if string-ends-with "-usize" fn || string-ends-with "-isize" fn then SBv word-bits
+    else fallback
+
+  lower-spec-args-defs :: Nat -> List SpecDef -> Nat -> List (String, Nat, SemType) -> List String -> List Expr -> List (String, Nat, SemType) -> SemGraph -> Result String (List (String, Nat, SemType), SemGraph)
+  lower-spec-args-defs word-bits defs fuel binds pnames args acc g = case (pnames, args) of
+    (Nil, Nil) -> Ok (acc, g)
+    (Cons pname prest, Cons arg arest) ->
+      case lower-spec-expr-defs word-bits defs fuel binds (SBv 32) arg g of
+        Err err -> Err err
+        Ok (v, ty, g1) ->
+          let next-acc = if same pname "_" then acc else Cons (pname, v, ty) acc in
+          lower-spec-args-defs word-bits defs fuel binds prest arest next-acc g1
+    other -> Err "spec function arity mismatch"
+
   lower-spec-expr :: List (String, Nat, SemType) -> SemType -> Expr -> SemGraph -> Result String (Nat, SemType, SemGraph)
-  lower-spec-expr binds expected e g = case e of
-    EAnn sp inner ty -> lower-spec-expr binds expected inner g
-    ELetScope sp inner -> lower-spec-expr binds expected inner g
+  lower-spec-expr binds expected e g = lower-spec-expr-defs 64 Nil 0 binds expected e g
+
+  lower-spec-expr-defs :: Nat -> List SpecDef -> Nat -> List (String, Nat, SemType) -> SemType -> Expr -> SemGraph -> Result String (Nat, SemType, SemGraph)
+  lower-spec-expr-defs word-bits defs fuel binds expected e g = case e of
+    EAnn sp inner ty -> lower-spec-expr-defs word-bits defs fuel binds expected inner g
+    ELetScope sp inner -> lower-spec-expr-defs word-bits defs fuel binds expected inner g
     EVar sp name ->
       case lookup-spec-var name binds of
         Some (id, ty) -> Ok (id, ty, g)
@@ -2114,7 +2164,14 @@ module Cinch.PrimVerify where
           let short = strip-module-prefix name in
           case lookup-spec-var short binds of
             Some (id, ty) -> Ok (id, ty, g)
-            None -> Err (string-concat "unbound variable in prim spec: " name)
+            None ->
+              if fuel > 0 then
+                (case lookup-spec-def name defs of
+                  Some (MkSpecDef _ Nil body) -> lower-spec-expr-defs word-bits defs (saturating-sub fuel 1) Nil expected body g
+                  other -> (case lookup-spec-def short defs of
+                    Some (MkSpecDef _ Nil body) -> lower-spec-expr-defs word-bits defs (saturating-sub fuel 1) Nil expected body g
+                    other2 -> Err (string-concat "unbound variable in prim spec: " name)))
+              else Err (string-concat "unbound variable in prim spec: " name)
     ECon sp name args ->
       let short = strip-module-prefix name in
       if same short "True" then
@@ -2129,7 +2186,7 @@ module Cinch.PrimVerify where
           let (v, g1) = g-bv-pair w lo hi g in Ok (v, SBv w, g1)
         None -> Err (string-concat "invalid integer literal in prim spec: " digits)
     ENeg sp inner ->
-      case lower-spec-expr binds expected inner g of
+      case lower-spec-expr-defs word-bits defs fuel binds expected inner g of
         Err err -> Err err
         Ok (v, ty, g1) -> case ty of
           SBv w ->
@@ -2138,48 +2195,48 @@ module Cinch.PrimVerify where
             Ok (res, SBv w, g3)
           other -> Err "negation on non-bitvector in prim spec"
     EIf sp cond th el ->
-      case lower-spec-expr binds SBool cond g of
+      case lower-spec-expr-defs word-bits defs fuel binds SBool cond g of
         Err err -> Err err
         Ok (cv, cty, g1) ->
-          case lower-spec-expr binds expected th g1 of
+          case lower-spec-expr-defs word-bits defs fuel binds expected th g1 of
             Err err -> Err err
             Ok (tv, tty, g2) ->
-              case lower-spec-expr binds tty el g2 of
+              case lower-spec-expr-defs word-bits defs fuel binds tty el g2 of
                 Err err -> Err err
                 Ok (ev, ety, g3) ->
                   let (res, g4) = g-ite cv tv ev g3 in
                   Ok (res, tty, g4)
-    ELet sp bs body -> lower-spec-let binds expected bs body g
-    EBin sp op a b -> lower-spec-binop binds expected op a b g
+    ELet sp bs body -> lower-spec-let-defs word-bits defs fuel binds expected bs body g
+    EBin sp op a b -> lower-spec-binop-defs word-bits defs fuel binds expected op a b g
     EApp sp f x ->
       case unroll-app e Nil of
-        (EVar head-sp fn-name, args) -> lower-spec-call binds expected (strip-module-prefix fn-name) args g
+        (EVar head-sp fn-name, args) -> lower-spec-call-defs word-bits defs fuel binds expected fn-name (strip-module-prefix fn-name) args g
         other -> Err "unsupported higher-order application in prim spec"
     other -> Err "unsupported expression form in prim spec"
 
-  lower-spec-let :: List (String, Nat, SemType) -> SemType -> Expr -> Expr -> SemGraph -> Result String (Nat, SemType, SemGraph)
-  lower-spec-let binds expected bs body g = case bs of
-    EBindingsEnd sp -> lower-spec-expr binds expected body g
+  lower-spec-let-defs :: Nat -> List SpecDef -> Nat -> List (String, Nat, SemType) -> SemType -> Expr -> Expr -> SemGraph -> Result String (Nat, SemType, SemGraph)
+  lower-spec-let-defs word-bits defs fuel binds expected bs body g = case bs of
+    EBindingsEnd sp -> lower-spec-expr-defs word-bits defs fuel binds expected body g
     EBinding sp name rhs rest ->
-      case lower-spec-expr binds expected rhs g of
+      case lower-spec-expr-defs word-bits defs fuel binds expected rhs g of
         Err err -> Err err
-        Ok (v, ty, g1) -> lower-spec-let (Cons (name, v, ty) binds) expected rest body g1
-    other -> lower-spec-expr binds expected body g
+        Ok (v, ty, g1) -> lower-spec-let-defs word-bits defs fuel (Cons (name, v, ty) binds) expected rest body g1
+    other -> lower-spec-expr-defs word-bits defs fuel binds expected body g
 
-  lower-spec-binop :: List (String, Nat, SemType) -> SemType -> String -> Expr -> Expr -> SemGraph -> Result String (Nat, SemType, SemGraph)
-  lower-spec-binop binds expected op a b g =
+  lower-spec-binop-defs :: Nat -> List SpecDef -> Nat -> List (String, Nat, SemType) -> SemType -> String -> Expr -> Expr -> SemGraph -> Result String (Nat, SemType, SemGraph)
+  lower-spec-binop-defs word-bits defs fuel binds expected op a b g =
     if same op "&&" || same op "||" then
-      case lower-spec-expr binds SBool a g of
+      case lower-spec-expr-defs word-bits defs fuel binds SBool a g of
         Err err -> Err err
-        Ok (va, ta, g1) -> case lower-spec-expr binds SBool b g1 of
+        Ok (va, ta, g1) -> case lower-spec-expr-defs word-bits defs fuel binds SBool b g1 of
           Err err -> Err err
           Ok (vb, tb, g2) ->
             let (res, g3) = if same op "&&" then g-and va vb g2 else g-or va vb g2 in
             Ok (res, SBool, g3)
     else
-      case lower-spec-expr binds expected a g of
+      case lower-spec-expr-defs word-bits defs fuel binds expected a g of
         Err err -> Err err
-        Ok (va, ta, g1) -> case lower-spec-expr binds ta b g1 of
+        Ok (va, ta, g1) -> case lower-spec-expr-defs word-bits defs fuel binds ta b g1 of
           Err err -> Err err
           Ok (vb, tb, g2) -> case ta of
             SBv w ->
@@ -2204,75 +2261,115 @@ module Cinch.PrimVerify where
     string-ends-with "-i8" fn || string-ends-with "-i16" fn || string-ends-with "-i32" fn
       || string-ends-with "-i64" fn || string-ends-with "-i128" fn || string-ends-with "-isize" fn
 
-  lower-spec-call :: List (String, Nat, SemType) -> SemType -> String -> List Expr -> SemGraph -> Result String (Nat, SemType, SemGraph)
-  lower-spec-call binds expected fn args g = case args of
+  unfold-spec-fn-call :: Nat -> List SpecDef -> Nat -> List (String, Nat, SemType) -> SemType -> String -> String -> List Expr -> SemGraph -> Result String (Nat, SemType, SemGraph)
+  unfold-spec-fn-call word-bits defs fuel binds expected raw-fn fn args g =
+    if fuel == 0 then Err (string-concat "unsupported function in prim spec: " fn)
+    else
+      let found = case lookup-spec-def raw-fn defs of
+            Some d -> Some d
+            None -> lookup-spec-def fn defs in
+      case found of
+        Some (MkSpecDef _ pnames body) ->
+          case lower-spec-args-defs word-bits defs fuel binds pnames args Nil g of
+            Err err -> Err err
+            Ok (callee-binds, g1) ->
+              lower-spec-expr-defs word-bits defs (saturating-sub fuel 1) callee-binds expected body g1
+        None -> Err (string-concat "unsupported function in prim spec: " fn)
+
+  lower-spec-call-defs :: Nat -> List SpecDef -> Nat -> List (String, Nat, SemType) -> SemType -> String -> String -> List Expr -> SemGraph -> Result String (Nat, SemType, SemGraph)
+  lower-spec-call-defs word-bits defs fuel binds expected raw-fn fn args g = case args of
     Cons a Nil ->
       if same fn "not" then
-        case lower-spec-expr binds SBool a g of
+        case lower-spec-expr-defs word-bits defs fuel binds SBool a g of
           Err err -> Err err
           Ok (va, ta, g1) -> let (r, g2) = g-not va g1 in Ok (r, SBool, g2)
-      else
-        case lower-spec-expr binds expected a g of
+      else case spec-conv-parts word-bits fn of
+        Some (fw, fs, tw, ts) ->
+          case lower-spec-expr-defs word-bits defs fuel binds (SBv fw) a g of
+            Err err -> Err err
+            Ok (va, SBv aw, g1) ->
+              if tw == aw then Ok (va, SBv tw, g1)
+              else if tw < aw then let (r, g2) = g-bv-cast "trunc" aw tw va g1 in Ok (r, SBv tw, g2)
+              else let (r, g2) = g-bv-cast (if fs then "sext" else "zext") aw tw va g1 in Ok (r, SBv tw, g2)
+            Ok (va, other, g1) -> Err (string-concat "non-bitvector conversion spec call: " fn)
+        None ->
+          let arg-exp = spec-op-width word-bits fn expected in
+          if string-starts-with "bit-not-" fn || string-starts-with "wrapping-neg-" fn || string-starts-with "swap-bytes-" fn || string-starts-with "reverse-bits-" fn || string-starts-with "count-ones-" fn || string-starts-with "leading-zeros-" fn || string-starts-with "trailing-zeros-" fn then
+            case lower-spec-expr-defs word-bits defs fuel binds arg-exp a g of
+              Err err -> Err err
+              Ok (va, SBv w, g1) ->
+                if string-starts-with "bit-not-" fn then
+                  let (ones, g2) = g-bv-mask w g1 in
+                  let (r, g3) = g-bv-bin "xor" w va ones g2 in Ok (r, SBv w, g3)
+                else if string-starts-with "wrapping-neg-" fn then
+                  let (zero, g2) = g-bv w 0 g1 in
+                  let (r, g3) = g-bv-bin "sub" w zero va g2 in Ok (r, SBv w, g3)
+                else if string-starts-with "swap-bytes-" fn then
+                  let (r, g2) = g-intern (NBvUn "bswap" w va) g1 in Ok (r, SBv w, g2)
+                else if string-starts-with "reverse-bits-" fn then
+                  let (r, g2) = g-intern (NBvUn "bitreverse" w va) g1 in Ok (r, SBv w, g2)
+                else if string-starts-with "count-ones-" fn then
+                  let (r, g2) = g-intern (NBvUn "ctpop" w va) g1 in Ok (r, SBv w, g2)
+                else if string-starts-with "leading-zeros-" fn then
+                  let (r, g2) = g-intern (NBvUn "ctlz" w va) g1 in Ok (r, SBv w, g2)
+                else
+                  let (r, g2) = g-intern (NBvUn "cttz" w va) g1 in Ok (r, SBv w, g2)
+              Ok (va, other, g1) -> Err (string-concat "non-bitvector unary spec call: " fn)
+          else unfold-spec-fn-call word-bits defs fuel binds expected raw-fn fn args g
+    Cons a (Cons b Nil) ->
+      let is-builtin-bin =
+            string-starts-with "wrapping-add-" fn || string-starts-with "wrapping-sub-" fn || string-starts-with "wrapping-mul-" fn
+            || string-starts-with "saturating-add-" fn || string-starts-with "saturating-sub-" fn
+            || string-starts-with "bit-and-" fn || string-starts-with "bit-or-" fn || string-starts-with "bit-xor-" fn
+            || string-starts-with "wrapping-shl-" fn || string-starts-with "shl-" fn
+            || string-starts-with "wrapping-shr-" fn || string-starts-with "shr-" fn
+            || string-starts-with "rotate-left-" fn || string-starts-with "rotate-right-" fn
+            || string-starts-with "eq-" fn || string-starts-with "ne-" fn
+            || string-starts-with "lt-" fn || string-starts-with "le-" fn
+            || string-starts-with "gt-" fn || string-starts-with "ge-" fn in
+      if is-builtin-bin then
+        let op-ty = spec-op-width word-bits fn expected in
+        let is-shift = string-starts-with "wrapping-shl-" fn || string-starts-with "shl-" fn || string-starts-with "wrapping-shr-" fn || string-starts-with "shr-" fn || string-starts-with "rotate-left-" fn || string-starts-with "rotate-right-" fn in
+        case lower-spec-expr-defs word-bits defs fuel binds op-ty a g of
           Err err -> Err err
           Ok (va, SBv w, g1) ->
-            if string-starts-with "bit-not-" fn then
-              let (ones, g2) = g-bv-mask w g1 in
-              let (r, g3) = g-bv-bin "xor" w va ones g2 in Ok (r, SBv w, g3)
-            else if string-starts-with "wrapping-neg-" fn then
-              let (zero, g2) = g-bv w 0 g1 in
-              let (r, g3) = g-bv-bin "sub" w zero va g2 in Ok (r, SBv w, g3)
-            else if string-starts-with "swap-bytes-" fn then
-              let (r, g2) = g-intern (NBvUn "bswap" w va) g1 in Ok (r, SBv w, g2)
-            else if string-starts-with "reverse-bits-" fn then
-              let (r, g2) = g-intern (NBvUn "bitreverse" w va) g1 in Ok (r, SBv w, g2)
-            else if string-starts-with "count-ones-" fn then
-              let (r, g2) = g-intern (NBvUn "ctpop" w va) g1 in Ok (r, SBv w, g2)
-            else if string-starts-with "leading-zeros-" fn then
-              let (r, g2) = g-intern (NBvUn "ctlz" w va) g1 in Ok (r, SBv w, g2)
-            else if string-starts-with "trailing-zeros-" fn then
-              let (r, g2) = g-intern (NBvUn "cttz" w va) g1 in Ok (r, SBv w, g2)
-            else Err (string-concat "unsupported unary function in prim spec: " fn)
-          Ok (va, other, g1) -> Err (string-concat "non-bitvector unary spec call: " fn)
-    Cons a (Cons b Nil) ->
-      case lower-spec-expr binds expected a g of
-        Err err -> Err err
-        Ok (va, SBv w, g1) ->
-          case lower-spec-expr binds (SBv w) b g1 of
-            Err err -> Err err
-            Ok (vb, tb, g2) ->
-              let sg = infer-op-signed fn in
-              let (vb-cast, g3) = case tb of
-                    SBv wb | wb /= w -> g-bv-cast (if wb < w then "zext" else "trunc") wb w vb g2
-                    other -> (vb, g2) in
-              if string-starts-with "wrapping-add-" fn then let (r, g4) = g-bv-bin "add" w va vb-cast g3 in Ok (r, SBv w, g4)
-              else if string-starts-with "wrapping-sub-" fn then let (r, g4) = g-bv-bin "sub" w va vb-cast g3 in Ok (r, SBv w, g4)
-              else if string-starts-with "wrapping-mul-" fn then let (r, g4) = g-bv-bin "mul" w va vb-cast g3 in Ok (r, SBv w, g4)
-              else if string-starts-with "saturating-add-" fn then let (r, g4) = g-bv-bin (if sg then "sadd_sat" else "uadd_sat") w va vb-cast g3 in Ok (r, SBv w, g4)
-              else if string-starts-with "saturating-sub-" fn then let (r, g4) = g-bv-bin (if sg then "ssub_sat" else "usub_sat") w va vb-cast g3 in Ok (r, SBv w, g4)
-              else if string-starts-with "bit-and-" fn then let (r, g4) = g-bv-bin "and" w va vb-cast g3 in Ok (r, SBv w, g4)
-              else if string-starts-with "bit-or-" fn then let (r, g4) = g-bv-bin "or" w va vb-cast g3 in Ok (r, SBv w, g4)
-              else if string-starts-with "bit-xor-" fn then let (r, g4) = g-bv-bin "xor" w va vb-cast g3 in Ok (r, SBv w, g4)
-              else if string-starts-with "wrapping-shl-" fn || string-starts-with "shl-" fn then
-                let (mconst, g3a) = g-bv w (nat-u64 (saturating-sub w 1)) g3 in
-                let (masked, g3b) = g-bv-bin "and" w vb-cast mconst g3a in
-                let (r, g4) = g-bv-bin "shl" w va masked g3b in Ok (r, SBv w, g4)
-              else if string-starts-with "wrapping-shr-" fn || string-starts-with "shr-" fn then
-                let (mconst, g3a) = g-bv w (nat-u64 (saturating-sub w 1)) g3 in
-                let (masked, g3b) = g-bv-bin "and" w vb-cast mconst g3a in
-                let (r, g4) = g-bv-bin (if sg then "ashr" else "lshr") w va masked g3b in Ok (r, SBv w, g4)
-              else if string-starts-with "rotate-left-" fn then
-                let (r, g4) = g-intern (NBvTri "fshl" w va va vb-cast) g3 in Ok (r, SBv w, g4)
-              else if string-starts-with "rotate-right-" fn then
-                let (r, g4) = g-intern (NBvTri "fshr" w va va vb-cast) g3 in Ok (r, SBv w, g4)
-              else if string-starts-with "eq-" fn then let (r, g4) = g-bv-cmp "eq" w va vb-cast g3 in Ok (r, SBool, g4)
-              else if string-starts-with "ne-" fn then let (r, g4) = g-bv-cmp "ne" w va vb-cast g3 in Ok (r, SBool, g4)
-              else if string-starts-with "lt-" fn then let (r, g4) = g-bv-cmp (if sg then "slt" else "ult") w va vb-cast g3 in Ok (r, SBool, g4)
-              else if string-starts-with "le-" fn then let (r, g4) = g-bv-cmp (if sg then "sle" else "ule") w va vb-cast g3 in Ok (r, SBool, g4)
-              else if string-starts-with "gt-" fn then let (r, g4) = g-bv-cmp (if sg then "sgt" else "ugt") w va vb-cast g3 in Ok (r, SBool, g4)
-              else if string-starts-with "ge-" fn then let (r, g4) = g-bv-cmp (if sg then "sge" else "uge") w va vb-cast g3 in Ok (r, SBool, g4)
-              else Err (string-concat "unsupported binary function in prim spec: " fn)
-        Ok (va, other, g1) -> Err (string-concat "non-bitvector binary spec call: " fn)
-    other -> Err (string-concat "unsupported spec call arity for " fn)
+            let b-exp = if is-shift then SBv 32 else SBv w in
+            case lower-spec-expr-defs word-bits defs fuel binds b-exp b g1 of
+              Err err -> Err err
+              Ok (vb, tb, g2) ->
+                let sg = infer-op-signed fn in
+                let (vb-cast, g3) = case tb of
+                      SBv wb | wb /= w -> g-bv-cast (if wb < w then "zext" else "trunc") wb w vb g2
+                      other -> (vb, g2) in
+                if string-starts-with "wrapping-add-" fn then let (r, g4) = g-bv-bin "add" w va vb-cast g3 in Ok (r, SBv w, g4)
+                else if string-starts-with "wrapping-sub-" fn then let (r, g4) = g-bv-bin "sub" w va vb-cast g3 in Ok (r, SBv w, g4)
+                else if string-starts-with "wrapping-mul-" fn then let (r, g4) = g-bv-bin "mul" w va vb-cast g3 in Ok (r, SBv w, g4)
+                else if string-starts-with "saturating-add-" fn then let (r, g4) = g-bv-bin (if sg then "sadd_sat" else "uadd_sat") w va vb-cast g3 in Ok (r, SBv w, g4)
+                else if string-starts-with "saturating-sub-" fn then let (r, g4) = g-bv-bin (if sg then "ssub_sat" else "usub_sat") w va vb-cast g3 in Ok (r, SBv w, g4)
+                else if string-starts-with "bit-and-" fn then let (r, g4) = g-bv-bin "and" w va vb-cast g3 in Ok (r, SBv w, g4)
+                else if string-starts-with "bit-or-" fn then let (r, g4) = g-bv-bin "or" w va vb-cast g3 in Ok (r, SBv w, g4)
+                else if string-starts-with "bit-xor-" fn then let (r, g4) = g-bv-bin "xor" w va vb-cast g3 in Ok (r, SBv w, g4)
+                else if string-starts-with "wrapping-shl-" fn || string-starts-with "shl-" fn then
+                  let (mconst, g3a) = g-bv w (nat-u64 (saturating-sub w 1)) g3 in
+                  let (masked, g3b) = g-bv-bin "and" w vb-cast mconst g3a in
+                  let (r, g4) = g-bv-bin "shl" w va masked g3b in Ok (r, SBv w, g4)
+                else if string-starts-with "wrapping-shr-" fn || string-starts-with "shr-" fn then
+                  let (mconst, g3a) = g-bv w (nat-u64 (saturating-sub w 1)) g3 in
+                  let (masked, g3b) = g-bv-bin "and" w vb-cast mconst g3a in
+                  let (r, g4) = g-bv-bin (if sg then "ashr" else "lshr") w va masked g3b in Ok (r, SBv w, g4)
+                else if string-starts-with "rotate-left-" fn then
+                  let (r, g4) = g-intern (NBvTri "fshl" w va va vb-cast) g3 in Ok (r, SBv w, g4)
+                else if string-starts-with "rotate-right-" fn then
+                  let (r, g4) = g-intern (NBvTri "fshr" w va va vb-cast) g3 in Ok (r, SBv w, g4)
+                else if string-starts-with "eq-" fn then let (r, g4) = g-bv-cmp "eq" w va vb-cast g3 in Ok (r, SBool, g4)
+                else if string-starts-with "ne-" fn then let (r, g4) = g-bv-cmp "ne" w va vb-cast g3 in Ok (r, SBool, g4)
+                else if string-starts-with "lt-" fn then let (r, g4) = g-bv-cmp (if sg then "slt" else "ult") w va vb-cast g3 in Ok (r, SBool, g4)
+                else if string-starts-with "le-" fn then let (r, g4) = g-bv-cmp (if sg then "sle" else "ule") w va vb-cast g3 in Ok (r, SBool, g4)
+                else if string-starts-with "gt-" fn then let (r, g4) = g-bv-cmp (if sg then "sgt" else "ugt") w va vb-cast g3 in Ok (r, SBool, g4)
+                else let (r, g4) = g-bv-cmp (if sg then "sge" else "uge") w va vb-cast g3 in Ok (r, SBool, g4)
+          Ok (va, other, g1) -> Err (string-concat "non-bitvector binary spec call: " fn)
+      else unfold-spec-fn-call word-bits defs fuel binds expected raw-fn fn args g
+    other -> unfold-spec-fn-call word-bits defs fuel binds expected raw-fn fn args g
 
   pair-spec-params :: List String -> List (Nat, SemType, String) -> List (String, Nat, SemType)
   pair-spec-params pnames vars = case (pnames, vars) of
@@ -4469,6 +4566,10 @@ module Cinch.PrimVerify where
 
   verify-rewrite-rule-for :: Nat -> String -> Bool -> String -> String -> List (String, String) -> Bool -> List (String, UType) -> UType -> Expr -> Expr -> VerifyOutcome
   verify-rewrite-rule-for word-bits rule-name is-jpl verify-mode just-word proof-cache replay-only locals res-utype lhs-expr rhs-expr =
+    verify-rewrite-rule-with-defs word-bits Nil rule-name is-jpl verify-mode just-word proof-cache replay-only locals res-utype lhs-expr rhs-expr
+
+  verify-rewrite-rule-with-defs :: Nat -> List SpecDef -> String -> Bool -> String -> String -> List (String, String) -> Bool -> List (String, UType) -> UType -> Expr -> Expr -> VerifyOutcome
+  verify-rewrite-rule-with-defs word-bits defs rule-name is-jpl verify-mode just-word proof-cache replay-only locals res-utype lhs-expr rhs-expr =
     if same verify-mode "off" then
       let gh = sha256-hex (string-to-bytes (string-concat "rewrite:" rule-name)) in
       OutcomeAssumed [make-assumed-receipt gh "cinch-verify-off@1" "assumed (prim-verify=off)"]
@@ -4479,10 +4580,10 @@ module Cinch.PrimVerify where
           case init-rewrite-binds word-bits locals 0 empty-sem-graph of
             Err err-b -> OutcomeOpen (string-concat-all [rule-name, ": ", err-b])
             Ok (binds, g1) ->
-              case lower-spec-expr binds res-st lhs-expr g1 of
+              case lower-spec-expr-defs word-bits defs 24 binds res-st lhs-expr g1 of
                 Err err-l -> OutcomeOpen (string-concat-all [rule-name, " lhs: ", err-l])
                 Ok (lv, lty, g2) ->
-                  case lower-spec-expr binds lty rhs-expr g2 of
+                  case lower-spec-expr-defs word-bits defs 24 binds lty rhs-expr g2 of
                     Err err-r -> OutcomeOpen (string-concat-all [rule-name, " rhs: ", err-r])
                     Ok (rv, rty, g3) ->
                       let (eq-id, g4) = case (lty, rty) of

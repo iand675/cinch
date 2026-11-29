@@ -1007,7 +1007,18 @@ pub fn build_rewrite_obligation(
     build_rewrite_obligation_for_word_bits(module, rule_name, binders, ret_ty, match_tm, replace_tm, 64)
 }
 
-/// Build a `RewriteEquiv` obligation using `word_bits` (32 or 64) for `Usize`/`Isize` ops.
+/// Optional pure module function definitions `(params, param_hints, body)` that
+/// `lower_spec_term_ctx` can unfold with bounded fuel when verifying
+/// `rewrite ... justify verify` laws directly against real module implementations.
+pub struct SpecFnDef<'a> {
+    pub params: Vec<String>,
+    pub param_hints: Vec<Option<(SemTy, bool)>>,
+    pub ret_hint: Option<(SemTy, bool)>,
+    pub body: &'a Term,
+}
+
+/// Build a `RewriteEquiv` obligation using `word_bits` (32 or 64) for `Usize`/`Isize` ops,
+/// optionally unfolding pure module functions from `fn_defs` directly into the `SemGraph`.
 pub fn build_rewrite_obligation_for_word_bits(
     module: &str,
     rule_name: &str,
@@ -1015,6 +1026,31 @@ pub fn build_rewrite_obligation_for_word_bits(
     ret_ty: (SemTy, bool),
     match_tm: &Term,
     replace_tm: &Term,
+    word_bits: u16,
+) -> Result<Obligation, String> {
+    let empty: HashMap<String, SpecFnDef<'_>> = HashMap::new();
+    build_rewrite_obligation_with_defs(
+        module,
+        rule_name,
+        binders,
+        ret_ty,
+        match_tm,
+        replace_tm,
+        &empty,
+        word_bits,
+    )
+}
+
+/// Build a `RewriteEquiv` obligation that can unfold pure scalar module functions
+/// from `fn_defs` directly into the bit-vector `SemGraph` (proved via LRAT `KernelCert`).
+pub fn build_rewrite_obligation_with_defs(
+    module: &str,
+    rule_name: &str,
+    binders: &[(String, SemTy, bool)],
+    ret_ty: (SemTy, bool),
+    match_tm: &Term,
+    replace_tm: &Term,
+    fn_defs: &HashMap<String, SpecFnDef<'_>>,
     word_bits: u16,
 ) -> Result<Obligation, String> {
     let mut g = SemGraph::new();
@@ -1030,8 +1066,8 @@ pub fn build_rewrite_obligation_for_word_bits(
         });
         env.insert(name.clone(), SpecVal { node, signed: *signed });
     }
-    let lhs = lower_spec_term(&mut g, match_tm, &env, Some(ret_ty), word_bits)?;
-    let rhs = lower_spec_term(&mut g, replace_tm, &env, Some(ret_ty), word_bits)?;
+    let lhs = lower_spec_term_ctx(&mut g, match_tm, &env, Some(ret_ty), word_bits, fn_defs, 24)?;
+    let rhs = lower_spec_term_ctx(&mut g, replace_tm, &env, Some(ret_ty), word_bits, fn_defs, 24)?;
     let goal = match (g.ty(lhs.node), g.ty(rhs.node)) {
         (SemTy::Bool, SemTy::Bool) => g.iff(lhs.node, rhs.node),
         (SemTy::Bv(w1), SemTy::Bv(w2)) if w1 == w2 => g.bv_eq(lhs.node, rhs.node),
@@ -1195,10 +1231,39 @@ fn lower_spec_term(
     hint: Option<(SemTy, bool)>,
     word_bits: u16,
 ) -> Result<SpecVal, String> {
+    let empty: HashMap<String, SpecFnDef<'_>> = HashMap::new();
+    lower_spec_term_ctx(g, term, env, hint, word_bits, &empty, 0)
+}
+
+fn lower_spec_term_ctx(
+    g: &mut SemGraph,
+    term: &Term,
+    env: &HashMap<String, SpecVal>,
+    hint: Option<(SemTy, bool)>,
+    word_bits: u16,
+    fn_defs: &HashMap<String, SpecFnDef<'_>>,
+    fuel: u32,
+) -> Result<SpecVal, String> {
     match term {
         Term::Var(vp) => {
             if let Some(&v) = env.get(&vp.name.text) {
                 return Ok(v);
+            }
+            if fuel > 0 {
+                if let Some(def) = fn_defs.get(&vp.name.text) {
+                    if def.params.is_empty() {
+                        let empty_env = HashMap::new();
+                        return lower_spec_term_ctx(
+                            g,
+                            def.body,
+                            &empty_env,
+                            def.ret_hint.or(hint),
+                            word_bits,
+                            fn_defs,
+                            fuel - 1,
+                        );
+                    }
+                }
             }
             match vp.name.text.as_str() {
                 "true" => Ok(SpecVal { node: g.bool_const(true), signed: false }),
@@ -1220,13 +1285,13 @@ fn lower_spec_term(
             Ok(SpecVal { node: g.bv_const(w, v as u128), signed })
         }
         Term::Neg(inner, _) => {
-            let v = lower_spec_term(g, inner, env, hint, word_bits)?;
+            let v = lower_spec_term_ctx(g, inner, env, hint, word_bits, fn_defs, fuel)?;
             Ok(SpecVal { node: g.bv_neg(v.node), signed: v.signed })
         }
         Term::If { cond, then, els, .. } => {
-            let vc = lower_spec_term(g, cond, env, Some((SemTy::Bool, false)), word_bits)?;
-            let vt = lower_spec_term(g, then, env, hint, word_bits)?;
-            let ve = lower_spec_term(g, els, env, Some((g.ty(vt.node), vt.signed)), word_bits)?;
+            let vc = lower_spec_term_ctx(g, cond, env, Some((SemTy::Bool, false)), word_bits, fn_defs, fuel)?;
+            let vt = lower_spec_term_ctx(g, then, env, hint, word_bits, fn_defs, fuel)?;
+            let ve = lower_spec_term_ctx(g, els, env, Some((g.ty(vt.node), vt.signed)), word_bits, fn_defs, fuel)?;
             Ok(SpecVal { node: g.ite(vc.node, vt.node, ve.node), signed: vt.signed })
         }
         Term::Let(locals, body, _) => {
@@ -1235,15 +1300,15 @@ fn lower_spec_term(
                 match l {
                     LocalDecl::Bind { pat: Pat::Var(name, _), body: rhs, .. }
                     | LocalDecl::Eq { name, body: rhs, .. } => {
-                        let v = lower_spec_term(g, rhs, &local_env, None, word_bits)?;
+                        let v = lower_spec_term_ctx(g, rhs, &local_env, None, word_bits, fn_defs, fuel)?;
                         local_env.insert(name.text.clone(), v);
                     }
                     _ => return Err("unsupported `let` binding in prim spec".to_string()),
                 }
             }
-            lower_spec_term(g, body, &local_env, hint, word_bits)
+            lower_spec_term_ctx(g, body, &local_env, hint, word_bits, fn_defs, fuel)
         }
-        Term::Ann(inner, _, _) => lower_spec_term(g, inner, env, hint, word_bits),
+        Term::Ann(inner, _, _) => lower_spec_term_ctx(g, inner, env, hint, word_bits, fn_defs, fuel),
         Term::App(head, args, _) => {
             // Flatten curried applications `((f a) b)` into `(f, [a, b])`.
             let mut flat_args: Vec<&Term> = Vec::new();
@@ -1260,44 +1325,46 @@ fn lower_spec_term(
                 Term::Var(vp) => vp.name.text.as_str(),
                 other => return Err(format!("unsupported application head {other:?} in prim spec")),
             };
-            lower_spec_app(g, op_name, &flat_args, env, hint, word_bits)
+            lower_spec_app_ctx(g, op_name, &flat_args, env, hint, word_bits, fn_defs, fuel)
         }
         other => Err(format!("unsupported term in prim spec: {other:?}")),
     }
 }
 
-fn lower_spec_app(
+fn lower_spec_app_ctx(
     g: &mut SemGraph,
     op: &str,
     args: &[&Term],
     env: &HashMap<String, SpecVal>,
     hint: Option<(SemTy, bool)>,
     word_bits: u16,
+    fn_defs: &HashMap<String, SpecFnDef<'_>>,
+    fuel: u32,
 ) -> Result<SpecVal, String> {
     // Unary helpers
     if args.len() == 1 {
         if op == "not" {
-            let a = lower_spec_term(g, args[0], env, Some((SemTy::Bool, false)), word_bits)?;
+            let a = lower_spec_term_ctx(g, args[0], env, Some((SemTy::Bool, false)), word_bits, fn_defs, fuel)?;
             return Ok(SpecVal { node: g.not(a.node), signed: false });
         }
         if let Some((w, signed)) = suffix_width(op, "bit-not-", word_bits) {
-            let a = lower_spec_term(g, args[0], env, Some((SemTy::Bv(w), signed)), word_bits)?;
+            let a = lower_spec_term_ctx(g, args[0], env, Some((SemTy::Bv(w), signed)), word_bits, fn_defs, fuel)?;
             return Ok(SpecVal { node: g.bv_not(a.node), signed });
         }
         if let Some((w, signed)) = suffix_width(op, "wrapping-neg-", word_bits) {
-            let a = lower_spec_term(g, args[0], env, Some((SemTy::Bv(w), signed)), word_bits)?;
+            let a = lower_spec_term_ctx(g, args[0], env, Some((SemTy::Bv(w), signed)), word_bits, fn_defs, fuel)?;
             return Ok(SpecVal { node: g.bv_neg(a.node), signed });
         }
         if let Some((w, signed)) = suffix_width(op, "reverse-bits-", word_bits) {
-            let a = lower_spec_term(g, args[0], env, Some((SemTy::Bv(w), signed)), word_bits)?;
+            let a = lower_spec_term_ctx(g, args[0], env, Some((SemTy::Bv(w), signed)), word_bits, fn_defs, fuel)?;
             return Ok(SpecVal { node: g.bv_bitreverse(a.node), signed });
         }
         if let Some((w, signed)) = suffix_width(op, "swap-bytes-", word_bits) {
-            let a = lower_spec_term(g, args[0], env, Some((SemTy::Bv(w), signed)), word_bits)?;
+            let a = lower_spec_term_ctx(g, args[0], env, Some((SemTy::Bv(w), signed)), word_bits, fn_defs, fuel)?;
             return Ok(SpecVal { node: g.bv_bswap(a.node), signed });
         }
         if let Some((from_w, from_s, to_w, to_s)) = parse_conv_name(op, word_bits) {
-            let a = lower_spec_term(g, args[0], env, Some((SemTy::Bv(from_w), from_s)), word_bits)?;
+            let a = lower_spec_term_ctx(g, args[0], env, Some((SemTy::Bv(from_w), from_s)), word_bits, fn_defs, fuel)?;
             let node = if to_w == from_w {
                 a.node
             } else if to_w < from_w {
@@ -1315,18 +1382,18 @@ fn lower_spec_app(
     if args.len() == 2 {
         match op {
             "&&" => {
-                let a = lower_spec_term(g, args[0], env, Some((SemTy::Bool, false)), word_bits)?;
-                let b = lower_spec_term(g, args[1], env, Some((SemTy::Bool, false)), word_bits)?;
+                let a = lower_spec_term_ctx(g, args[0], env, Some((SemTy::Bool, false)), word_bits, fn_defs, fuel)?;
+                let b = lower_spec_term_ctx(g, args[1], env, Some((SemTy::Bool, false)), word_bits, fn_defs, fuel)?;
                 return Ok(SpecVal { node: g.and(a.node, b.node), signed: false });
             }
             "||" => {
-                let a = lower_spec_term(g, args[0], env, Some((SemTy::Bool, false)), word_bits)?;
-                let b = lower_spec_term(g, args[1], env, Some((SemTy::Bool, false)), word_bits)?;
+                let a = lower_spec_term_ctx(g, args[0], env, Some((SemTy::Bool, false)), word_bits, fn_defs, fuel)?;
+                let b = lower_spec_term_ctx(g, args[1], env, Some((SemTy::Bool, false)), word_bits, fn_defs, fuel)?;
                 return Ok(SpecVal { node: g.or(a.node, b.node), signed: false });
             }
             "+" | "-" | "*" => {
-                let a = lower_spec_term(g, args[0], env, hint, word_bits)?;
-                let b = lower_spec_term(g, args[1], env, Some((g.ty(a.node), a.signed)), word_bits)?;
+                let a = lower_spec_term_ctx(g, args[0], env, hint, word_bits, fn_defs, fuel)?;
+                let b = lower_spec_term_ctx(g, args[1], env, Some((g.ty(a.node), a.signed)), word_bits, fn_defs, fuel)?;
                 let node = match op {
                     "+" => g.bv_add(a.node, b.node),
                     "-" => g.bv_sub(a.node, b.node),
@@ -1336,12 +1403,12 @@ fn lower_spec_app(
                 return Ok(SpecVal { node, signed: a.signed });
             }
             "==" | "/=" | "<" | "<=" | ">" | ">=" => {
-                let a = lower_spec_term(g, args[0], env, None, word_bits)?;
-                let b = lower_spec_term(g, args[1], env, Some((g.ty(a.node), a.signed)), word_bits)?;
+                let a = lower_spec_term_ctx(g, args[0], env, None, word_bits, fn_defs, fuel)?;
+                let b = lower_spec_term_ctx(g, args[1], env, Some((g.ty(a.node), a.signed)), word_bits, fn_defs, fuel)?;
                 let node = match op {
-                    "==" => g.bv_eq(a.node, b.node),
+                    "==" => if g.ty(a.node) == SemTy::Bool { g.iff(a.node, b.node) } else { g.bv_eq(a.node, b.node) },
                     "/=" => {
-                        let e = g.bv_eq(a.node, b.node);
+                        let e = if g.ty(a.node) == SemTy::Bool { g.iff(a.node, b.node) } else { g.bv_eq(a.node, b.node) };
                         g.not(e)
                     }
                     "<" => if a.signed { g.bv_slt(a.node, b.node) } else { g.bv_ult(a.node, b.node) },
@@ -1370,8 +1437,8 @@ fn lower_spec_app(
             ("ge-", "ge"),
         ] {
             if let Some((w, signed)) = suffix_width(op, prefix, word_bits) {
-                let a = lower_spec_term(g, args[0], env, Some((SemTy::Bv(w), signed)), word_bits)?;
-                let b = lower_spec_term(g, args[1], env, Some((SemTy::Bv(w), signed)), word_bits)?;
+                let a = lower_spec_term_ctx(g, args[0], env, Some((SemTy::Bv(w), signed)), word_bits, fn_defs, fuel)?;
+                let b = lower_spec_term_ctx(g, args[1], env, Some((SemTy::Bv(w), signed)), word_bits, fn_defs, fuel)?;
                 let (node, out_signed) = match kind {
                     "add" => (g.bv_add(a.node, b.node), signed),
                     "sub" => (g.bv_sub(a.node, b.node), signed),
@@ -1401,8 +1468,8 @@ fn lower_spec_app(
             ("rotate-right-", "rotr"),
         ] {
             if let Some((w, signed)) = suffix_width(op, prefix, word_bits) {
-                let a = lower_spec_term(g, args[0], env, Some((SemTy::Bv(w), signed)), word_bits)?;
-                let b = lower_spec_term(g, args[1], env, Some((SemTy::Bv(32), false)), word_bits)?;
+                let a = lower_spec_term_ctx(g, args[0], env, Some((SemTy::Bv(w), signed)), word_bits, fn_defs, fuel)?;
+                let b = lower_spec_term_ctx(g, args[1], env, Some((SemTy::Bv(32), false)), word_bits, fn_defs, fuel)?;
                 let bw = g.bv_width(b.node);
                 let mask = g.bv_const(bw, (w - 1) as u128);
                 let masked = g.bv_and(b.node, mask);
@@ -1421,6 +1488,31 @@ fn lower_spec_app(
                     _ => unreachable!(),
                 };
                 return Ok(SpecVal { node, signed });
+            }
+        }
+    }
+
+    // Unfold pure module function definitions directly into the bit-vector graph.
+    if fuel > 0 {
+        if let Some(def) = fn_defs.get(op) {
+            if def.params.len() == args.len() {
+                let mut callee_env = HashMap::with_capacity(args.len());
+                for (i, (pname, arg_tm)) in def.params.iter().zip(args.iter()).enumerate() {
+                    let phint = def.param_hints.get(i).copied().flatten();
+                    let val = lower_spec_term_ctx(g, arg_tm, env, phint, word_bits, fn_defs, fuel)?;
+                    if pname != "_" {
+                        callee_env.insert(pname.clone(), val);
+                    }
+                }
+                return lower_spec_term_ctx(
+                    g,
+                    def.body,
+                    &callee_env,
+                    def.ret_hint.or(hint),
+                    word_bits,
+                    fn_defs,
+                    fuel - 1,
+                );
             }
         }
     }

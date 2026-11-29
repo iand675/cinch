@@ -318,7 +318,11 @@ module Cinch.Builtin where
     , ("delay", "b.delay"), ("force", "b.force"), ("demand", "b.demand")
     , ("laterPure", "b.laterPure"), ("laterAp", "b.laterAp"), ("laterFix", "b.laterFix"), ("forceClock", "b.forceClock")
     , ("decide", "b.decide"), ("Yes", "b.Yes"), ("No", "b.No"), ("Dec", "b.Dec")
-    , ("refl", "b.refl"), ("Fin", "b.Fin"), ("Vec", "b.Vec"), ("Proof.search", "b.Proof.search")
+    , ("refl", "b.refl"), ("congr", "b.congr"), ("sym", "b.sym"), ("trans", "b.trans"), ("subst", "b.subst")
+    , ("and-intro", "b.and-intro"), ("and-left", "b.and-left"), ("and-right", "b.and-right")
+    , ("or-left", "b.or-left"), ("or-right", "b.or-right")
+    , ("absurd", "b.absurd"), ("contradict", "b.contradict")
+    , ("Fin", "b.Fin"), ("Vec", "b.Vec"), ("Proof.search", "b.Proof.search")
     , ("Box", "b.Box"), ("unbox", "b.unbox")
     ]
 

@@ -2789,7 +2789,13 @@ impl Checker {
             let a_u_idx = abs.index.get(a_u_key).copied();
             for &(_, ref lbl, v) in &concrete.edges[u] {
                 let a_v_key = &projected_keys[v];
-                if a_u_key == a_v_key {
+                let explicit_allowed = match a_u_idx {
+                    Some(au) => abs.edges[au].iter().any(|&(_, _, av)| &abs.keys[av] == a_v_key),
+                    None => false,
+                };
+                if explicit_allowed {
+                    simulated_steps += 1;
+                } else if a_u_key == a_v_key {
                     stuttering_steps += 1;
                     // If a stuttering ranking measure was supplied, verify strict decrease!
                     if let Some(mfn) = &measure_val {
@@ -2813,26 +2819,19 @@ impl Checker {
                         }
                     }
                 } else {
-                    let allowed = match a_u_idx {
-                        Some(au) => abs.edges[au].iter().any(|&(_, _, av)| &abs.keys[av] == a_v_key),
-                        None => false,
-                    };
-                    if !allowed {
-                        let trace = concrete.trace_to(u).join("\n");
-                        return Err(Error::at(
-                            decl.span,
-                            format!(
-                                "refinement violation (`refines {} {}`): concrete transition `--[{lbl}]-->` maps `{}` -> `{}`, which is NOT an allowed transition of `{}`:\n{trace}\n  --[{lbl}]-->\n  Concrete next: {}",
-                                concrete.name,
-                                abs.name,
-                                format_mc_value(&projected_vals[u], &abs.record_fields),
-                                format_mc_value(&projected_vals[v], &abs.record_fields),
-                                abs.name,
-                                format_mc_value(&concrete.states[v], &concrete.record_fields),
-                            ),
-                        ));
-                    }
-                    simulated_steps += 1;
+                    let trace = concrete.trace_to(u).join("\n");
+                    return Err(Error::at(
+                        decl.span,
+                        format!(
+                            "refinement violation (`refines {} {}`): concrete transition `--[{lbl}]-->` maps `{}` -> `{}`, which is NOT an allowed transition of `{}`:\n{trace}\n  --[{lbl}]-->\n  Concrete next: {}",
+                            concrete.name,
+                            abs.name,
+                            format_mc_value(&projected_vals[u], &abs.record_fields),
+                            format_mc_value(&projected_vals[v], &abs.record_fields),
+                            abs.name,
+                            format_mc_value(&concrete.states[v], &concrete.record_fields),
+                        ),
+                    ));
                 }
             }
         }

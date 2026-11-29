@@ -46,8 +46,8 @@ module Cinch.Core where
   export handler-kind, handler-type, handler-parts, handler-residual, handler-operation-scheme, handler-clause-type, handler-resumption-safe, handler-resumption-count, handler-body-direct, handler-performs
   export handler-is-evidence, handler-abort-mask, handler-body-allowed, handler-strip-evidence, handler-closure-classify, scheme-is-uninhabited-op
   export term-aborts-uninhabited, row-has-uninhabited-effect
-  export CProofRef, CProofRefl, CProofSearch, CErasedApply, scope-erased, scoped-proof-reference, reflexive-equality
-  export prove-erased-goal, scoped-erased-witness
+  export CProofRef, CProofRefl, CProofSearch, CProofComb, CErasedApply, scope-erased, scoped-proof-reference, reflexive-equality
+  export prove-erased-goal, scoped-erased-witness, replace-utype
   export scoped-list-index, checked-length-index, exact-refined-length
   export CDecision, decision-type, decision-constructor-scheme, scoped-decision-valid, stable-index-source
   export string-length-function
@@ -368,6 +368,7 @@ module Cinch.Core where
     CProofRef :: Span -> UType -> Nat -> String -> CoreTerm
     CProofRefl :: Span -> UType -> CoreTerm
     CProofSearch :: Span -> UType -> Bool -> Proof -> CoreTerm
+    CProofComb :: Span -> UType -> String -> CoreTerm -> CoreTerm
     CQualifiedUse :: Span -> UType -> String -> String -> List UType -> List CoreEvidence -> CoreTerm
     CMethod :: Span -> UType -> String -> String -> Nat -> List UType -> List CoreEvidence -> CoreTerm
     CInt :: Span -> UType -> String -> CoreTerm
@@ -978,6 +979,7 @@ module Cinch.Core where
     CApply sp ty f x -> [f, x]
     CApplyEff sp ty row f x -> [f, x]
     CErasedApply sp ty row f x -> [f, x]
+    CProofComb sp ty rule args -> [args]
     CDecision sp ty predicate condition -> [condition]
     CScope sp ty region evidence callback -> [callback]
     CMemoScope sp ty region body -> [body]
@@ -1134,6 +1136,7 @@ module Cinch.Core where
     CProofRef s ty id name -> ty
     CProofRefl s predicate -> predicate
     CProofSearch s predicate assumption evidence -> predicate
+    CProofComb s predicate rule args -> predicate
     CQualifiedUse s ty name role actuals evidence -> ty
     CMethod s ty name owner slot actuals evidence -> ty
     CInt s ty text -> ty
@@ -1528,6 +1531,7 @@ module Cinch.Core where
     CProofRef s ty id name -> CProofRef s (f ty) id name
     CProofRefl s predicate -> CProofRefl s (f predicate)
     CProofSearch s predicate assumption evidence -> CProofSearch s (f predicate) assumption evidence
+    CProofComb s predicate rule args -> CProofComb s (f predicate) rule (map-term-types f args)
     CDecision s ty predicate condition -> CDecision s (f ty) (f predicate) (map-term-types f condition)
     CQualifiedUse s ty name role actuals evidence -> CQualifiedUse s (f ty) name role (map-types f actuals) (map-evidences f evidence)
     CMethod s ty name owner slot actuals evidence -> CMethod s (f ty) name owner slot (map-types f actuals) (map-evidences f evidence)
@@ -1627,6 +1631,7 @@ module Cinch.Core where
     CProofRef s ty id name -> CProofRef s (normalize st ty) id name
     CProofRefl s predicate -> CProofRefl s (normalize st predicate)
     CProofSearch s predicate assumption evidence -> CProofSearch s (normalize st predicate) assumption evidence
+    CProofComb s predicate rule args -> CProofComb s (normalize st predicate) rule (normalize-term-types st args)
     CDecision s ty predicate condition -> CDecision s (normalize st ty) (normalize st predicate) (normalize-term-types st condition)
     CQualifiedUse s ty name role actuals evidence -> CQualifiedUse s (normalize st ty) name role (normalize-types st actuals) (normalize-evidences st evidence)
     CMethod s ty name owner slot actuals evidence -> CMethod s (normalize st ty) name owner slot (normalize-types st actuals) (normalize-evidences st evidence)
@@ -1841,6 +1846,7 @@ module Cinch.Core where
     CProofRef s ty id name -> type-metas st ty
     CProofRefl s predicate -> type-metas st predicate
     CProofSearch s predicate assumption evidence -> type-metas st predicate
+    CProofComb s predicate rule args -> type-metas st predicate <> term-metas st args
     CQualifiedUse s ty name role actuals evidence -> type-metas st ty <> types-metas st actuals <> evidences-metas st evidence
     CMethod s ty name owner slot actuals evidence -> type-metas st ty <> types-metas st actuals <> evidences-metas st evidence
     CInt s ty text -> type-metas st ty
@@ -2038,11 +2044,17 @@ module Cinch.Core where
     UCompare relation left right -> relation == "Eq" && contract-equal left right
     other -> False)
   -- Evidence is legal only in an erased operand position.
+  valid-proof-spine :: CoreTerm -> Bool
+  valid-proof-spine spine = case spine of
+    CArgumentsEnd s -> True
+    CArgument s first rest -> valid-proof-reference first && valid-proof-spine rest
+    other -> False
   valid-proof-reference :: CoreTerm -> Bool
   valid-proof-reference term = case term of
     CProofRef s predicate id name -> closed-type predicate && valid-type predicate && kind-equal (type-kind predicate) KProp
     CProofRefl s predicate -> reflexive-equality predicate
     CProofSearch s predicate assumption evidence -> closed-type predicate && kind-equal (type-kind predicate) KProp
+    CProofComb s predicate rule args -> closed-type predicate && valid-type predicate && kind-equal (type-kind predicate) KProp && valid-proof-spine args
     other -> False
   valid-term :: CoreTerm -> Bool
   valid-term term = case term of
@@ -2056,6 +2068,7 @@ module Cinch.Core where
     -- `valid-clauses` before the proof-clause check could see it.
     CProofRefl s predicate -> reflexive-equality predicate
     CProofSearch s predicate assumption evidence -> False
+    CProofComb s predicate rule args -> False
     CDecision s ty predicate condition -> closed-runtime-type ty && closed-type predicate && valid-type predicate && kind-equal (type-kind predicate) KProp && valid-term condition
     CQualifiedUse s ty name role actuals evidence -> closed-runtime-type ty && closed-types actuals && evidences-closed evidence
     CMethod s ty name owner slot actuals evidence -> closed-runtime-type ty && closed-types actuals && evidences-closed evidence && (case evidence of first : rest -> True; [] -> False)
@@ -2176,7 +2189,7 @@ module Cinch.Core where
     UIndex carrier value -> type-index-scope bound rigid carrier && index-scoped bound rigid [] value
     UPi id name domain row result -> type-index-scope bound rigid domain && type-index-scope (id : bound) rigid row && type-index-scope (id : bound) rigid result
     UBound id name kind -> kind-index-scope bound rigid kind && (case value-carrier kind of Some carrier -> local-id id bound; None -> True)
-    URigid id name level kind -> kind-index-scope bound rigid kind && (case value-carrier kind of Some carrier -> local-id id rigid || (ge-i64 (string-compare name "$sing_") 0 && lt-i64 (string-compare name "$sing`") 0); None -> True)
+    URigid id name level kind -> kind-index-scope bound rigid kind && (case value-carrier kind of Some carrier -> local-id id rigid || (ge-i64 (string-compare name "$sing_") 0 && lt-i64 (string-compare name "$sing`") 0) || (ge-i64 (string-compare name "$gadt_") 0 && lt-i64 (string-compare name "$gadt`") 0); None -> True)
     UMeta id kind -> False
     UCon name kind -> kind-index-scope bound rigid kind && (case value-carrier kind of Some carrier -> False; None -> True)
     UApp a b -> type-index-scope bound rigid a && type-index-scope bound rigid b
@@ -2284,6 +2297,7 @@ module Cinch.Core where
     typed && (case term of
       CLocal s ty id name actuals -> local-id id scope && types-index-scope universals rigid actuals
       CProofRef s ty id name -> local-id id scope
+      CProofComb s ty rule args -> scoped-term-with universals values scope args
       CDecision s ty predicate condition -> type-index-scope universals rigid predicate && scoped-term-with universals values scope condition
       CUse s ty name role actuals -> role /= "local" && types-index-scope universals rigid actuals
       CQualifiedUse s ty name role actuals evidence -> role /= "local" && types-index-scope universals rigid actuals && evidences-index-scope-with universals rigid evidence
@@ -3374,6 +3388,7 @@ module Cinch.Core where
     -- The predicate is the goal itself, so reflexivity is the whole test.
     CProofRefl s predicate -> reflexive-equality predicate
     CProofSearch s predicate assumption evidence -> False
+    CProofComb s predicate rule args -> False
     CRefine s ty evidence body -> certified-refinement gamma facts ty evidence body
     CRefineProof s ty witness body -> scoped-refinement-proof gamma facts ty witness body
     CForget s ty body -> forgotten gamma facts ty body
@@ -3669,6 +3684,7 @@ module Cinch.Core where
       if scoped-erased-witness gamma facts predicate term then term else case prove-erased-goal gamma facts predicate assumption of
         Some fresh -> CProofSearch s predicate assumption fresh
         None -> CError s
+    CProofComb s predicate rule args -> CProofComb s predicate rule (refresh-certificates gamma facts args)
     CDecision s ty predicate condition -> CDecision s ty predicate (refresh-certificates gamma facts condition)
     CScope s ty region evidence callback -> CScope s ty region evidence (refresh-certificates gamma facts callback)
     CMemoScope s ty region body -> CMemoScope s ty region (refresh-certificates gamma facts body)
@@ -3880,6 +3896,37 @@ module Cinch.Core where
         None -> None
     None -> None
 
+  proof-spine-list :: CoreTerm -> Option (List CoreTerm)
+  proof-spine-list spine = case spine of
+    CArgumentsEnd s -> Some []
+    CArgument s first rest -> case proof-spine-list rest of
+      Some more -> Some (first : more)
+      None -> None
+    other -> None
+
+  replace-utype :: UType -> UType -> UType -> UType
+  replace-utype src dst ty = if contract-equal ty src then dst else case ty of
+    UCompare relation left right -> UCompare relation (replace-utype src dst left) (replace-utype src dst right)
+    UPropAnd a b -> UPropAnd (replace-utype src dst a) (replace-utype src dst b)
+    UPropOr a b -> UPropOr (replace-utype src dst a) (replace-utype src dst b)
+    UPropNot a -> UPropNot (replace-utype src dst a)
+    UPropNonZero a -> UPropNonZero (replace-utype src dst a)
+    UPropNotNull a -> UPropNotNull (replace-utype src dst a)
+    UPropAscii a -> UPropAscii (replace-utype src dst a)
+    UPropOrdered a -> UPropOrdered (replace-utype src dst a)
+    UPropNotNaN a -> UPropNotNaN (replace-utype src dst a)
+    UPropFinite a -> UPropFinite (replace-utype src dst a)
+    UIndexMath op left right -> UIndexMath op (replace-utype src dst left) (replace-utype src dst right)
+    UIndexForget a -> UIndexForget (replace-utype src dst a)
+    UIndexPromote a -> UIndexPromote (replace-utype src dst a)
+    UIndexByteLength a -> UIndexByteLength (replace-utype src dst a)
+    UIndexMeasure m a -> UIndexMeasure m (replace-utype src dst a)
+    UIndexStringLength a -> UIndexStringLength (replace-utype src dst a)
+    UIndexBorrowRead a -> UIndexBorrowRead (replace-utype src dst a)
+    UApp f x -> UApp (replace-utype src dst f) (replace-utype src dst x)
+    UArg a b -> UArg (replace-utype src dst a) (replace-utype src dst b)
+    other -> ty
+
   scoped-erased-witness :: ProofScope -> List Proposition -> UType -> CoreTerm -> Bool
   scoped-erased-witness gamma facts expected witness = case witness of
     CProofSearch sp predicate assumption evidence ->
@@ -3887,6 +3934,60 @@ module Cinch.Core where
         Some goal -> (not assumption || proof-fact-present goal (proof-assumptions gamma facts))
           && check-proof (goal-assumptions gamma facts [goal]) goal evidence
         None -> False)
+    CProofComb sp predicate rule spine ->
+      valid-type expected && kind-equal (type-kind expected) KProp && contract-equal expected predicate &&
+      (case proof-spine-list spine of
+        None -> False
+        Some args ->
+          if rule == "sym" then (case (expected, args) of
+              (UCompare rel a b, [e]) -> rel == "Eq" && scoped-erased-witness gamma facts (UCompare "Eq" b a) e
+              other -> False)
+           else if rule == "trans" then (case (expected, args) of
+              (UCompare rel a c, [e1, e2]) -> rel == "Eq" && (case (core-type e1, core-type e2) of
+                (UCompare r1 a1 b1, UCompare r2 b2 c2) ->
+                  r1 == "Eq" && r2 == "Eq" && contract-equal a a1 && contract-equal b1 b2 && contract-equal c c2
+                  && scoped-erased-witness gamma facts (core-type e1) e1
+                  && scoped-erased-witness gamma facts (core-type e2) e2
+                other -> False)
+              other -> False)
+           else if rule == "subst" then (case args of
+              [eq-e, p-e] -> (case core-type eq-e of
+                UCompare rel a b -> rel == "Eq"
+                  && scoped-erased-witness gamma facts (core-type eq-e) eq-e
+                  && scoped-erased-witness gamma facts (core-type p-e) p-e
+                  && contract-equal (replace-utype b a expected) (core-type p-e)
+                other -> False)
+              other -> False)
+           else if rule == "and-intro" then (case (expected, args) of
+              (UPropAnd p q, [e1, e2]) -> scoped-erased-witness gamma facts p e1 && scoped-erased-witness gamma facts q e2
+              other -> False)
+           else if rule == "and-left" then (case args of
+              [e] -> (case core-type e of
+                UPropAnd p q -> contract-equal p expected && scoped-erased-witness gamma facts (core-type e) e
+                other -> False)
+              other -> False)
+           else if rule == "and-right" then (case args of
+              [e] -> (case core-type e of
+                UPropAnd p q -> contract-equal q expected && scoped-erased-witness gamma facts (core-type e) e
+                other -> False)
+              other -> False)
+           else if rule == "or-left" then (case (expected, args) of
+              (UPropOr p q, [e]) -> scoped-erased-witness gamma facts p e
+              other -> False)
+           else if rule == "or-right" then (case (expected, args) of
+              (UPropOr p q, [e]) -> scoped-erased-witness gamma facts q e
+              other -> False)
+           else if rule == "absurd" then (case args of
+              [e] -> scoped-erased-witness gamma facts (UPropLit False) e
+              other -> False)
+           else if rule == "contradict" then (case args of
+              [ep, enp] -> (case core-type enp of
+                UPropNot p -> contract-equal (core-type ep) p
+                  && scoped-erased-witness gamma facts p ep
+                  && scoped-erased-witness gamma facts (core-type enp) enp
+                other -> False)
+              other -> False)
+           else False)
     other -> scoped-proof-reference gamma expected witness
 
   prove-goals :: List Proposition -> List Proposition -> Option (List Proof)

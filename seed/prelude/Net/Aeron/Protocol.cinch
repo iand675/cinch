@@ -402,6 +402,25 @@ module Net.Aeron.Protocol where
     -- | Maximum transmission unit (including 32B `DATA` header) in bytes.
     setup-mtu :: U32
 
+  -- Native compile-time wire ABI proofs directly against the four `#[repr(C, value)]`
+  -- Aeron header structs (`SizeOf`, `AlignOf`, and exact field byte offsets).
+  proof aeron-headers-abi-verified ::
+    Eq (SizeOf AeronDataHeader) 32
+    && Eq (AlignOf AeronDataHeader) 4
+    && Eq (OffsetOf AeronDataHeader data-term-offset) 8
+    && Eq (OffsetOf AeronDataHeader data-reserved-crc32c) 24
+    && Eq (OffsetOf AeronDataHeader data-padding) 28
+    && Eq (SizeOf AeronStatusHeader) 36
+    && Eq (AlignOf AeronStatusHeader) 4
+    && Eq (OffsetOf AeronStatusHeader sm-receiver-id-lo) 28
+    && Eq (OffsetOf AeronStatusHeader sm-receiver-id-hi) 32
+    && Eq (SizeOf AeronNakHeader) 28
+    && Eq (AlignOf AeronNakHeader) 4
+    && Eq (SizeOf AeronSetupHeader) 32
+    && Eq (AlignOf AeronSetupHeader) 4
+  -- | Proof witness verifying all four Aeron `#[repr(C, value)]` wire header layouts.
+  aeron-headers-abi-verified = Proof.search "decide"
+
   -- | Construct a `DATA` frame header for `payload-len` bytes.
   #[inline(always)]
   #[no-alloc]
@@ -522,6 +541,50 @@ module Net.Aeron.Protocol where
   aeron-term-offset-from-position pos term-length =
     let mask = wrapping-sub-u32 term-length 1 in
     bit-and-u32 (wrapping-u64-to-u32 pos) mask
+
+  -- | Universally proved over all 2^32 U32 inputs via LRAT KernelCert directly
+  -- against `aeron-align32`: aligning an already-aligned length is idempotent.
+  rewrite aeron-align32-idempotent forall (n :: U32). where
+    match (aeron-align32 (aeron-align32 n))
+    replace (aeron-align32 n)
+    justify verify
+
+  -- | Universally proved over all 2^32 U32 inputs via LRAT KernelCert:
+  -- `aeron-align32 n` always clears the low 5 bits (multiple of 32 bytes).
+  rewrite aeron-align32-aligned forall (n :: U32). where
+    match (bit-and-u32 (aeron-align32 n) 31)
+    replace 0
+    justify verify
+
+  -- | Universally proved over all 2^32 I32 inputs via LRAT KernelCert:
+  -- signed `aeron-align32-i32 n` is also always 32-byte aligned.
+  rewrite aeron-align32-i32-aligned forall (n :: I32). where
+    match (bit-and-u32 (aeron-align32-i32 n) 31)
+    replace 0
+    justify verify
+
+  -- | Universally proved over all 2^32 U32 inputs via LRAT KernelCert:
+  -- `aeron-is-power-of-two-u32 0` is strictly `False`.
+  rewrite aeron-pow2-rejects-zero forall (n :: U32). where
+    match (na-and (aeron-is-power-of-two-u32 n) (eq-u32 n 0))
+    replace False
+    justify verify
+
+  -- | Universally proved over all 2^96 `(tid, off, init)` triples via LRAT KernelCert
+  -- directly against `aeron-compute-position` & `aeron-term-id-from-position`:
+  -- encoding and decoding a 64KB-term stream position recovers the exact `term-id`.
+  rewrite aeron-position-roundtrip-term-id forall (tid :: I32) (off :: U32) (init :: I32). where
+    match (aeron-term-id-from-position (aeron-compute-position tid (bit-and-u32 off 65535) 16 init) 16 init)
+    replace tid
+    justify verify
+
+  -- | Universally proved over all 2^96 `(tid, off, init)` triples via LRAT KernelCert
+  -- directly against `aeron-compute-position` & `aeron-term-offset-from-position`:
+  -- encoding and decoding a 64KB-term stream position recovers the exact `term-offset`.
+  rewrite aeron-position-roundtrip-term-offset forall (tid :: I32) (off :: U32) (init :: I32). where
+    match (aeron-term-offset-from-position (aeron-compute-position tid (bit-and-u32 off 65535) 16 init) 65536)
+    replace (bit-and-u32 off 65535)
+    justify verify
 
   -- | Byte-copy tail helper for `aeron-copy-dma`.
   #[no-alloc]

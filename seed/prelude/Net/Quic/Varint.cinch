@@ -42,6 +42,15 @@ module Net.Quic.Varint where
     pad0 :: U8
     pad1 :: U16
 
+  -- | Native compile-time ABI verification of the 16-byte `#[repr(C, value)]` decode result.
+  proof quic-varint-decoded-abi ::
+    Eq (SizeOf VarintDecoded) 16
+    && Eq (AlignOf VarintDecoded) 8
+    && Eq (OffsetOf VarintDecoded val) 0
+    && Eq (OffsetOf VarintDecoded consumed) 8
+    && Eq (OffsetOf VarintDecoded ok) 12
+  proof quic-varint-decoded-abi = Proof.search "decide"
+
   #[inline(always)]
   #[no-alloc]
   varint-decoded-err :: Unit -> VarintDecoded
@@ -67,6 +76,43 @@ module Net.Quic.Varint where
     else if lt-u64 v 1073741824 then 4
     else if le-u64 v quic-varint-max then 8
     else 0
+
+  -- | Internal pure `#[no-alloc]` boolean combinators for LRAT-verified functional laws.
+  #[inline(always)]
+  #[no-alloc]
+  varint-bool-and :: Bool -> Bool -> Bool
+  varint-bool-and a b = if a then b else eq-u32 0 1
+
+  #[inline(always)]
+  #[no-alloc]
+  varint-bool-or :: Bool -> Bool -> Bool
+  varint-bool-or a b = if a then eq-u32 0 0 else b
+
+  #[inline(always)]
+  #[no-alloc]
+  varint-bool-not :: Bool -> Bool
+  varint-bool-not a = if a then eq-u32 0 1 else eq-u32 0 0
+
+  -- | Universally proved over all 2^64 U64 inputs via LRAT KernelCert directly
+  -- against `quic-varint-len`: every output is strictly in {0, 1, 2, 4, 8}.
+  rewrite quic-varint-len-valid-width forall (v :: U64). where
+    match (varint-bool-or (eq-u32 (quic-varint-len v) 0) (varint-bool-or (eq-u32 (quic-varint-len v) 1) (varint-bool-or (eq-u32 (quic-varint-len v) 2) (varint-bool-or (eq-u32 (quic-varint-len v) 4) (eq-u32 (quic-varint-len v) 8)))))
+    replace True
+    justify verify
+
+  -- | Universally proved via LRAT KernelCert: every RFC 9000 §16 representable
+  -- value (`v <= quic-varint-max`) yields a non-zero encoded byte length.
+  rewrite quic-varint-len-representable-nonzero forall (v :: U64). where
+    match (varint-bool-and (le-u64 v quic-varint-max) (eq-u32 (quic-varint-len v) 0))
+    replace False
+    justify verify
+
+  -- | Universally proved via LRAT KernelCert: every overflowing value
+  -- (`v > quic-varint-max`) is strictly rejected with length `0`.
+  rewrite quic-varint-len-overflow-zero forall (v :: U64). where
+    match (varint-bool-and (gt-u64 v quic-varint-max) (varint-bool-not (eq-u32 (quic-varint-len v) 0)))
+    replace False
+    justify verify
 
   -- | Encode `v` (`0 <= v <= 16383`) as a fixed 2-byte QUIC varint at
   -- `buf-addr + off` (prefix `0b01`). Returns `2` on success, or `0` on

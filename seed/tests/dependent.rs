@@ -806,3 +806,58 @@ module Main where
         "mutually recursive",
     );
 }
+
+#[test]
+fn rigid_index_gadt_refinement_for_indexed_families() {
+    // Ordinary indexed `data` families refine rigid index parameters locally
+    // in each `case` branch (respecting D28 definitional equality): `vmap-head`
+    // (preserving rigid length `n`), cross-argument `vzip-head` (refining
+    // `ys :: Vec n b` to `Vec 0 b` / `Vec ($gadt + 1) b` so impossible arms
+    // are refuted), and phase-indexed `TlsChannel`.
+    expect_ok(
+        "rigid-index-gadt-refinement",
+        r#"
+module Main where
+  vmap-head :: forall (n :: Nat) (a :: Type). (a -> a) -> Vec n a -> Vec n a
+  vmap-head f xs = case xs of
+    Nil -> Nil
+    Cons x rest -> Cons (f x) rest
+
+  vzip-head :: forall (n :: Nat) (a :: Type) (b :: Type). Vec n a -> Vec n b -> Option (a, b)
+  vzip-head xs ys = case xs of
+    Nil -> case ys of
+      Nil -> None
+    Cons x _ -> case ys of
+      Cons y _ -> Some (x, y)
+
+  vhead :: forall (n :: Nat) (a :: Type). Vec (n + 1) a -> a
+  vhead xs = case xs of
+    Cons x _ -> x
+
+  data TlsChannel (ph :: Nat) where
+    ChanHandshake :: TlsChannel 0
+    ChanAppData :: Int -> TlsChannel 1
+
+  read-app :: TlsChannel 1 -> Int
+  read-app ch = case ch of
+    ChanAppData tag -> tag
+
+  describe :: forall (ph :: Nat). TlsChannel ph -> Int
+  describe ch = case ch of
+    ChanHandshake -> 0
+    ChanAppData tag -> tag
+
+  main :: Int
+  main =
+    let xs = vmap-head (\x -> x + 1) (Cons 9 (Cons 19 Nil)) in
+    let h = vhead xs in
+    let z = (case vzip-head xs (Cons 1 (Cons 2 Nil)) of
+      Some (a, b) -> a + b
+      None -> 0) in
+    let t = read-app (ChanAppData 7) in
+    let d = describe ChanHandshake + describe (ChanAppData 5) in
+    if h == 10 && z == 11 && t == 7 && d == 5 then 0 else 1
+"#,
+        0,
+    );
+}

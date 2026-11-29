@@ -2020,6 +2020,8 @@ fn read_cmp(op: IdxCmp, l: &ITerm, r: &ITerm, sorts: &Sorts) -> DiffReading {
 /// /= 0`, `NotNull x` is `length x >= 1`, and `Not` flips the operator.
 fn diff_lit(a: &PTerm) -> Option<(IdxCmp, ITerm, ITerm)> {
     match a {
+        PTerm::Lit(true) => Some((IdxCmp::Le, ITerm::num(0), ITerm::num(0))),
+        PTerm::Lit(false) => Some((IdxCmp::Lt, ITerm::num(0), ITerm::num(0))),
         PTerm::Cmp(op, l, r) => Some((*op, l.normalize(), r.normalize())),
         PTerm::Eq(l, r) => Some((IdxCmp::Eq, l.normalize(), r.normalize())),
         PTerm::Pred(PredFn::NonZero, x) => Some((IdxCmp::Ne, x.normalize(), ITerm::num(0))),

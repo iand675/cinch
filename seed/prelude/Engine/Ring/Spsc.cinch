@@ -103,6 +103,17 @@ module Engine.Ring.Spsc where
     padding-m11 :: U64
     padding-m12 :: U64
 
+  -- | Native compile-time cache-line isolation proof directly from `SpscRingHeader`'s
+  -- `#[repr(C, align(128))]` layout: producer `head` (CL 0), consumer `tail` (CL 1),
+  -- and read-only `ring-mask` (CL 2) are separated by >= 128 bytes.
+  proof spsc-ring-header-cache-line-proof ::
+    Eq (SizeOf SpscRingHeader) 384
+    && Eq (AlignOf SpscRingHeader) 128
+    && Eq (OffsetOf SpscRingHeader head) 0
+    && OffsetOf SpscRingHeader head + 128 <= OffsetOf SpscRingHeader tail
+    && OffsetOf SpscRingHeader tail + 128 <= OffsetOf SpscRingHeader ring-mask
+  proof spsc-ring-header-cache-line-proof = Proof.search "decide"
+
   -- | Cache-line-aligned 128-byte handle to a DMA-backed SPSC ring.
   -- `chan-head-addr` is the DMA slab base (where atomic `head` lives at offset 0).
   #[repr(C, align(128))]

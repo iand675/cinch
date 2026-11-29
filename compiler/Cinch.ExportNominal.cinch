@@ -235,8 +235,16 @@ module Cinch.ExportNominal where
       (Ok a, Ok b) -> Ok (string-concat-all ["(", a, " -> ", b, ")"])
       (Err error, other) -> Err error
       (other, Err error) -> Err error)
+    TApp sp (TName at name) (TArg first ty (TArg second (TName fsp fname) (TArgsEnd end))) | (name == "OffsetOf") ->
+      (case template-text declarations locals ty of
+        Ok ttext -> Ok (string-concat-all ["(OffsetOf ", ttext, " ", fname, ")"])
+        Err error -> Err error)
     TApp sp (TName at name) (TArg arg input (TArgsEnd end)) ->
-      if name == "NotNull" then
+      if name == "SizeOf" || name == "AlignOf" then
+        (case template-text declarations locals input of
+          Ok value -> Ok (string-concat-all ["(", name, " ", value, ")"])
+          Err error -> Err error)
+      else if name == "NotNull" then
         (case template-text declarations locals input of Ok value -> Ok (string-concat "NotNull " value); Err error -> Err error)
       else if name == "Ascii" then
         (case template-text declarations locals input of Ok value -> Ok (string-concat "Ascii " value); Err error -> Err error)

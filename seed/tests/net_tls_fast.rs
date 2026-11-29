@@ -664,3 +664,196 @@ module Main where
 "#;
     build_and_run_leak_checked("hot-5000-zero-alloc", src, 0);
 }
+
+// =========================================================================
+// 7. RFC 8446 §5.3 sequence-number exhaustion, §5.4 inner-type=0 refusal,
+//    and zero-alloc in-place KeyUpdate rotation
+// =========================================================================
+
+#[test]
+fn seq_overflow_inner_type_zero_and_in_place_rekey_safety() {
+    let src = r#"
+module Main where
+  import Crypto.Tls
+  import Data.Bool
+  import Data.Bytes
+  import Data.Machine
+  import Data.Nat
+  import Data.Result
+  import Engine.Types
+  import Net.Tls.Fast
+  import Prim.Atomic
+
+  main :: Unit ->{IO, MVar} Int
+  main _ =
+    let key1 = bytes-from-u8s [1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16] in
+    let iv1 = bytes-from-u8s [0x10,0x20,0x30,0x40,0x50,0x60,0x70,0x80,0x90,0xa0,0xb0,0xc0] in
+    let key2 = bytes-from-u8s [16,15,14,13,12,11,10,9,8,7,6,5,4,3,2,1] in
+    let iv2 = bytes-from-u8s [0xc0,0xb0,0xa0,0x90,0x80,0x70,0x60,0x50,0x40,0x30,0x20,0x10] in
+    -- 1. Crypto.Tls refuses seq == 2^64 - 1 (TlsSeqOverflow) and inner-type == 0
+    let pt = bytes-from-u8s [0x41, 0x42, 0x43, 0x44] in
+    case tls-record-seal TlsAes128GcmSha256 key1 iv1 tls-max-record-seq 23 pt of
+      Ok _ -> 1
+      Err TlsSeqOverflow ->
+        case tls-record-seal TlsAes128GcmSha256 key1 iv1 0 0 pt of
+          Ok _ -> 2
+          Err _ ->
+            -- 2. Net.Tls.Fast refuses inner-type == 0 and seq == 2^64 - 1
+            let dma = engine-dma-alloc 4096 4096 in
+            if eq-u64 dma 0 then 3
+            else
+              let rec = wrapping-u64-to-i64 dma in
+              let conn = tls-fast-conn-from-keys TlsAes128GcmSha256 key1 iv1 key1 iv1 in
+              if not (tls-fast-conn-is-valid conn) then
+                let _ = engine-dma-free dma 4096 in 4
+              else
+                let _ = raw-store-u32 (wrapping-add-i64 rec 5) 0x44434241 in
+                let bad-type = tls-fast-conn-seal-in-place conn rec 4 0 in
+                if ne-u32 bad-type 0 then
+                  let _ = tls-fast-conn-destroy conn in
+                  let _ = engine-dma-free dma 4096 in 5
+                else
+                  let tx = tls-fast-conn-tx-key conn in
+                  let rx = tls-fast-conn-rx-key conn in
+                  let _ = tls-aead-key-set-seq tx tls-fast-max-seq in
+                  let _ = tls-aead-key-set-seq rx tls-fast-max-seq in
+                  let bad-seq-seal = tls-fast-conn-seal-in-place conn rec 4 23 in
+                  let bad-seq-open = tls-fast-conn-open-in-place conn rec 26 in
+                  if ne-u32 bad-seq-seal 0 || tls-fast-record-ok bad-seq-open then
+                    let _ = tls-fast-conn-destroy conn in
+                    let _ = engine-dma-free dma 4096 in 6
+                  else
+                    -- 3. In-place KeyUpdate rotates keys and resets seq to 0 cleanly
+                    let u1 = tls-fast-conn-update-tx-key conn key2 iv2 in
+                    let u2 = tls-fast-conn-update-rx-key conn key2 iv2 in
+                    let s-tx = tls-aead-key-seq tx in
+                    let s-rx = tls-aead-key-seq rx in
+                    let _ = raw-store-u32 (wrapping-add-i64 rec 5) 0x55667788 in
+                    let wlen = tls-fast-conn-seal-in-place conn rec 4 23 in
+                    let opened = tls-fast-conn-open-in-place conn rec wlen in
+                    let got = raw-load-u32 (tls-fast-record-addr opened) in
+                    let _ = tls-fast-conn-destroy conn in
+                    let _ = engine-dma-free dma 4096 in
+                    if not u1 || not u2 then 7
+                    else if ne-u64 s-tx 0 || ne-u64 s-rx 0 then 8
+                    else if ne-u32 wlen 26 then 9
+                    else if not (tls-fast-record-ok opened) then 10
+                    else if ne-u32 got 0x55667788 then 11
+                    else 0
+      Err _ -> 12
+"#;
+    build_and_run_leak_checked("seq-overflow-rekey", src, 0);
+}
+
+// =========================================================================
+// 8. End-to-end TLS 1.3 handshake -> real 1-RTT traffic-key handoff into
+//    TlsFastConn (both client & server) + bidirectional zero-copy record flow
+// =========================================================================
+
+#[test]
+fn end_to_end_client_server_fast_handoff_roundtrip() {
+    let fixture: serde_json::Value =
+        serde_json::from_str(include_str!("fixtures/tls-vectors.json")).expect("parse tls-vectors");
+    let ed = &fixture["certs"].as_array().unwrap()[0];
+    let valid_now: i64 = 1700003600;
+    let lit = |s: &str| {
+        let mut out = String::from("\"");
+        for c in s.chars() {
+            match c {
+                '"' => out.push_str("\\\""),
+                '\\' => out.push_str("\\\\"),
+                '\r' => out.push_str("\\r"),
+                '\n' => out.push_str("\\n"),
+                '\t' => out.push_str("\\t"),
+                c => out.push(c),
+            }
+        }
+        out.push('"');
+        out
+    };
+    let src = format!(
+        r#"
+module Main where
+  import Crypto.Tls
+  import Crypto.X509
+  import Data.Bool
+  import Data.Bytes
+  import Data.List
+  import Data.Machine
+  import Data.Nat
+  import Data.Result
+  import Data.String
+  import Engine.Types
+  import Net.Tls.Fast
+  import Prim.Atomic
+
+  make-entropy :: U8 -> Bytes
+  make-entropy seed =
+    let b = bytes-new 64 in
+    let _ = fill-ent b 0 64 seed in
+    b
+
+  fill-ent :: Bytes -> Nat -> Nat -> U8 -> Unit
+  fill-ent b i n seed =
+    if i >= n then ()
+    else if i < bytes-len b then
+      let _ = bytes-set-u8 b i (wrapping-add-u8 (wrapping-i64-to-u8 (nat-to-i64 i)) seed) in
+      fill-ent b (i + 1) n seed
+    else ()
+
+  main :: Unit ->{{IO, MVar}} Int
+  main _ =
+    let root-pem = string-to-bytes {ed_root} in
+    let chain-pem = string-to-bytes {ed_chain} in
+    let key-pem = string-to-bytes {ed_key} in
+    case cert-pool-append-pem cert-pool-new root-pem of
+      (roots, _) -> case tls-load-x509-key-pair chain-pem key-pem of
+        Err _ -> 2
+        Ok cert ->
+          let cli-cfg = (tls-config-with-now {valid_now} (tls-config-with-roots roots (tls-config-with-server-name "ed25519.test" tls-config-default))) in
+          let srv-cfg = tls-config-with-certificate cert tls-config-default in
+          case tls-fast-client-start cli-cfg (make-entropy 11) of
+            Err _ -> 3
+            Ok (cli0, ch-wire) -> case tls-fast-server-new srv-cfg (make-entropy 77) of
+              Err _ -> 4
+              Ok srv0 -> case tls-fast-server-feed srv0 ch-wire of
+                Err _ -> 5
+                Ok (srv1, sh-flight, _, _) -> case tls-fast-client-feed cli0 sh-flight of
+                  Err _ -> 6
+                  Ok (cli1, cf-flight, _, _) -> case tls-fast-server-feed srv1 cf-flight of
+                    Err _ -> 7
+                    Ok (srv2, _, _, _) ->
+                      if not (tls-fast-client-handshake-complete cli1) || not (tls-fast-server-handshake-complete srv2) then 8
+                      else
+                        let fcli = tls-fast-client-handoff cli1 in
+                        let fsrv = tls-fast-server-handoff srv2 in
+                        if not (tls-fast-conn-is-valid fcli) || not (tls-fast-conn-is-valid fsrv) then 9
+                        else
+                          let dma = engine-dma-alloc 4096 4096 in
+                          if eq-u64 dma 0 then 10
+                          else
+                            let rec = wrapping-u64-to-i64 dma in
+                            -- Client -> Server zero-copy in-place encrypted record
+                            let _ = raw-store-u64 (wrapping-add-i64 rec 5) 0x0102030405060708 in
+                            let w1 = tls-fast-conn-seal-in-place fcli rec 8 23 in
+                            let r1 = tls-fast-conn-open-in-place fsrv rec w1 in
+                            let v1 = raw-load-u64 (tls-fast-record-addr r1) in
+                            -- Server -> Client zero-copy in-place encrypted record
+                            let _ = raw-store-u64 (wrapping-add-i64 rec 5) 0x8877665544332211 in
+                            let w2 = tls-fast-conn-seal-in-place fsrv rec 8 23 in
+                            let r2 = tls-fast-conn-open-in-place fcli rec w2 in
+                            let v2 = raw-load-u64 (tls-fast-record-addr r2) in
+                            let _ = tls-fast-conn-destroy fcli in
+                            let _ = tls-fast-conn-destroy fsrv in
+                            let _ = engine-dma-free dma 4096 in
+                            if ne-u32 w1 30 || not (tls-fast-record-ok r1) || ne-u64 v1 0x0102030405060708 then 11
+                            else if ne-u32 w2 30 || not (tls-fast-record-ok r2) || ne-u64 v2 0x8877665544332211 then 12
+                            else 0
+"#,
+        ed_root = lit(ed["root_pem"].as_str().unwrap()),
+        ed_chain = lit(ed["chain_pem"].as_str().unwrap()),
+        ed_key = lit(ed["key_pem"].as_str().unwrap()),
+        valid_now = valid_now,
+    );
+    build_and_run_leak_checked("fast-handoff-e2e", &src, 0);
+}

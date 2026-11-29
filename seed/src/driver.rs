@@ -3713,6 +3713,97 @@ fn prelude_source_with(adapters: &[crate::interface::WitAdapter]) -> String {
 }
 
 /// Check the prelude plus `user_src`, returning the elaborated program.
+/// Check a project entry file (resolving `cinch/stdlib` and package imports) and
+/// return its checked `Core` program for `cinch verify-codegen --module=...`.
+pub fn check_project_for_codegen_verify(
+    path: &Path,
+    profile: &crate::core::TargetProfile,
+) -> Result<crate::core::Program> {
+    let build = crate::core::BuildProfiles::of_target(profile);
+    let profile = &build.target;
+    let mut parse_tokens = HashMap::new();
+    let project = load_project_for(path, &build, Some(&mut parse_tokens), None)?;
+    let adapters = wit_for_source(path)?;
+    let prelude = parse_prelude(&adapters)?;
+    let prelude_fixities = prelude.base.clone();
+    let mut module_fixities: HashMap<String, FixityTable> = prelude.fixities.clone();
+    let mut exported_fixities = prelude.exported_fixities.clone();
+    let files_using_prelude: HashSet<String> = project
+        .module_file
+        .iter()
+        .filter(|(name, _)| !project.module_preludes.get(*name).is_some_and(String::is_empty))
+        .map(|(_, path)| path.display().to_string())
+        .collect();
+    let mut parsed_by_file: HashMap<String, HashMap<String, crate::ast::Module>> = HashMap::new();
+    let empty_fixities = FixityTable::default();
+    let mut modules: Vec<crate::ast::Module> = Vec::new();
+    for name in &project.order {
+        let file = &project.module_file[name];
+        let key = file.display().to_string();
+        let parsed = match parsed_by_file.entry(key) {
+            std::collections::hash_map::Entry::Occupied(entry) => entry.into_mut(),
+            std::collections::hash_map::Entry::Vacant(entry) => {
+                let key = entry.key();
+                let base = if files_using_prelude.contains(key) {
+                    &prelude_fixities
+                } else {
+                    &empty_fixities
+                };
+                let tokens = parse_tokens.remove(key).ok_or_else(|| {
+                    Error::plain(format!("{key}: missing token stream for loaded source"))
+                })?;
+                let parsed = parse_source_tokens(&tokens, key, base, &exported_fixities)?;
+                module_fixities.extend(parsed.fixities);
+                exported_fixities.extend(parsed.exported_fixities);
+                let mut by_name = HashMap::new();
+                for module in parsed.modules {
+                    by_name.entry(module.name.text.clone()).or_insert(module);
+                }
+                entry.insert(by_name)
+            }
+        };
+        let m = parsed
+            .remove(name)
+            .ok_or_else(|| Error::plain(format!("{file:?}: no module {name}")))?;
+        modules.push(m);
+    }
+    let mut hashes: HashMap<String, String> = HashMap::new();
+    let mut files: HashMap<String, String> = HashMap::new();
+    for name in &project.order {
+        let key = project.module_file[name].display().to_string();
+        let digest = crate::interface::content_hash(&project.sources[&key]);
+        hashes.insert(name.clone(), digest);
+        files.insert(name.clone(), key);
+    }
+    for (name, hash) in family_source_hashes() {
+        let file = format!("prelude/{name}.cinch");
+        hashes.entry(name.clone()).or_insert(hash);
+        files.entry(name).or_insert(file);
+    }
+    let dir = path.parent().map(|p| p.to_path_buf()).unwrap_or_default();
+    let scx = StagingCx {
+        fixities: module_fixities,
+        files,
+        prior_inputs: Vec::new(),
+        mode: StageMode::Refresh,
+        workdir: dir,
+        entry_modules: project.entry_modules.clone(),
+        schema_tool: std::env::var("CINCH_SCHEMA_TOOL").ok(),
+        machine_inspect_only: false,
+        machine_trace_query: None,
+    };
+    let (program, _, _, _) = check::check_program_with_interface_hashes(
+        &prelude.modules,
+        &modules,
+        &hashes,
+        &scx,
+        &adapters,
+        profile,
+        &project.module_preludes,
+    )?;
+    Ok(program)
+}
+
 pub fn check_sources(user_src: &str, user_file: &str) -> Result<crate::core::Program> {
     check_sources_with(user_src, user_file, &mut StagingCx::default())
 }

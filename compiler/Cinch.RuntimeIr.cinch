@@ -8181,6 +8181,7 @@ module Cinch.RuntimeIr where
     CUnit sp ty -> True
     CProofRef sp ty id name -> True
     CProofRefl sp ty -> True
+    CProofComb sp ty rule args -> True
     CUse sp ty name role actuals -> role == "constructor"
     other -> False
   -- Exactly one use of the binder, and that use is a case scrutinee.
@@ -8419,6 +8420,7 @@ module Cinch.RuntimeIr where
     CProofRef sp ty index name -> Some (UnfoldShape False 0)
     CProofRefl sp ty -> Some (UnfoldShape False 0)
     CProofSearch sp ty decide warrant -> Some (UnfoldShape False 0)
+    CProofComb sp ty rule args -> Some (UnfoldShape False 0)
     CApply sp ty f x -> case unfold-merge (unfold-shape f) (unfold-shape x) of
       Some (UnfoldShape chain cases) -> Some (UnfoldShape (chain || is-unit-spine f) cases)
       None -> None

@@ -396,6 +396,7 @@ fn builtin_type_name(name: &str) -> bool {
             | "CLong" | "CULong" | "CLongLong" | "CULongLong" | "CSize" | "SizeT"
             | "CSsize" | "CFloat" | "CDouble" | "CVoid"
             | "SchemaSnapshot" | "Database" | "SchemaRead"
+            | "SizeOf" | "AlignOf" | "OffsetOf"
     )
 }
 
@@ -2897,6 +2898,119 @@ impl Checker {
         };
         self.add_value(congr, ast::Span::new(0, 0))
             .expect("builtin");
+        // Additional kernel proof combinators: equality symmetry/transitivity/transport,
+        // propositional conjunction/disjunction intro/elim, and ex falso. All are erased
+        // ProofCtors checked strictly in `check_proof` and never emitted at runtime.
+        let mk_proof_ctor = |name: &str, idx_params: Vec<IxParam>, prop_params: Vec<String>, ty: Ty| {
+            ValueInfo {
+                module: "<builtin>".to_string(),
+                name: name.to_string(),
+                scheme: Scheme {
+                    evidence_params: Vec::new(),
+                    con_params: Vec::new(),
+                    obligs: Vec::new(),
+                    params: Vec::new(),
+                    idx_params,
+                    val_params: Vec::new(),
+                    prop_params,
+                    row_params: Vec::new(),
+                    region_params: Vec::new(),
+                    ctx: Vec::new(),
+                    ty,
+                },
+                kind: ValueKind::ProofCtor,
+            }
+        };
+        let iv = |s: &str| Box::new(ITerm::Var(s.to_string().into()));
+        let pv = |s: &str| Ty::Prp(Box::new(PTerm::Var(s.to_string())));
+        let eq_ab = Ty::Prp(Box::new(PTerm::Eq(iv("a"), iv("b"))));
+        let eq_ba = Ty::Prp(Box::new(PTerm::Eq(iv("b"), iv("a"))));
+        let eq_bc = Ty::Prp(Box::new(PTerm::Eq(iv("b"), iv("c"))));
+        let eq_ac = Ty::Prp(Box::new(PTerm::Eq(iv("a"), iv("c"))));
+        let p_and_q = Ty::Prp(Box::new(PTerm::And(
+            Box::new(PTerm::Var("p".to_string())),
+            Box::new(PTerm::Var("q".to_string())),
+        )));
+        let p_or_q = Ty::Prp(Box::new(PTerm::Or(
+            Box::new(PTerm::Var("p".to_string())),
+            Box::new(PTerm::Var("q".to_string())),
+        )));
+        let not_p = Ty::Prp(Box::new(PTerm::Not(Box::new(PTerm::Var("p".to_string())))));
+        let extra_proof_ctors = [
+            mk_proof_ctor(
+                "sym",
+                vec![
+                    IxParam::Val("a".to_string().into(), Ty::Nat),
+                    IxParam::Val("b".to_string().into(), Ty::Nat),
+                ],
+                Vec::new(),
+                Ty::fun(eq_ab.clone(), eq_ba),
+            ),
+            mk_proof_ctor(
+                "trans",
+                vec![
+                    IxParam::Val("a".to_string().into(), Ty::Nat),
+                    IxParam::Val("b".to_string().into(), Ty::Nat),
+                    IxParam::Val("c".to_string().into(), Ty::Nat),
+                ],
+                Vec::new(),
+                Ty::fun(eq_ab.clone(), Ty::fun(eq_bc, eq_ac)),
+            ),
+            mk_proof_ctor(
+                "subst",
+                vec![
+                    IxParam::Val("a".to_string().into(), Ty::Nat),
+                    IxParam::Val("b".to_string().into(), Ty::Nat),
+                ],
+                vec!["p".to_string(), "q".to_string()],
+                Ty::fun(eq_ab, Ty::fun(pv("p"), pv("q"))),
+            ),
+            mk_proof_ctor(
+                "and-intro",
+                Vec::new(),
+                vec!["p".to_string(), "q".to_string()],
+                Ty::fun(pv("p"), Ty::fun(pv("q"), p_and_q.clone())),
+            ),
+            mk_proof_ctor(
+                "and-left",
+                Vec::new(),
+                vec!["p".to_string(), "q".to_string()],
+                Ty::fun(p_and_q.clone(), pv("p")),
+            ),
+            mk_proof_ctor(
+                "and-right",
+                Vec::new(),
+                vec!["p".to_string(), "q".to_string()],
+                Ty::fun(p_and_q, pv("q")),
+            ),
+            mk_proof_ctor(
+                "or-left",
+                Vec::new(),
+                vec!["p".to_string(), "q".to_string()],
+                Ty::fun(pv("p"), p_or_q.clone()),
+            ),
+            mk_proof_ctor(
+                "or-right",
+                Vec::new(),
+                vec!["p".to_string(), "q".to_string()],
+                Ty::fun(pv("q"), p_or_q),
+            ),
+            mk_proof_ctor(
+                "absurd",
+                Vec::new(),
+                vec!["p".to_string()],
+                Ty::fun(Ty::Prp(Box::new(PTerm::Lit(false))), pv("p")),
+            ),
+            mk_proof_ctor(
+                "contradict",
+                Vec::new(),
+                vec!["p".to_string(), "q".to_string()],
+                Ty::fun(pv("p"), Ty::fun(not_p, pv("q"))),
+            ),
+        ];
+        for ctor in extra_proof_ctors {
+            self.add_value(ctor, ast::Span::new(0, 0)).expect("builtin");
+        }
         // A bounded plan interpreted only where an expected proposition
         // exists. The placeholder scheme must never be instantiated as
         // evidence: value inference rejects this kind.
@@ -10449,7 +10563,7 @@ impl Checker {
         ret_ty: &Ty,
         strategy: &str,
     ) -> Result<Vec<String>> {
-        use crate::prim_verify::prelude_bridge::build_rewrite_obligation_for_word_bits;
+        use crate::prim_verify::prelude_bridge::{build_rewrite_obligation_with_defs, SpecFnDef};
         use crate::prim_verify::sem::SemTy;
         use crate::prim_verify::{Policy, PrimVerifyMode, VerificationStatus, VerifierEngine};
         use crate::types::Scalar;
@@ -10503,13 +10617,55 @@ impl Checker {
             )
         })?;
 
-        let ob = build_rewrite_obligation_for_word_bits(
+        let mut fn_defs: HashMap<String, SpecFnDef<'_>> = HashMap::new();
+        for ((eq_mod, eq_name), eq) in &self.spec_equations {
+            if eq_mod != module {
+                continue;
+            }
+            let mut pnames = Vec::with_capacity(eq.pats.len());
+            let mut simple = true;
+            for pat in &eq.pats {
+                match pat {
+                    ast::Pat::Var(n, _) => pnames.push(n.text.clone()),
+                    ast::Pat::Wild(_) => pnames.push("_".to_string()),
+                    _ => {
+                        simple = false;
+                        break;
+                    }
+                }
+            }
+            if !simple {
+                continue;
+            }
+            let mut param_hints = Vec::new();
+            let mut ret_hint = None;
+            if let Some(v) = self.qualified.get(&(eq_mod.clone(), eq_name.clone())) {
+                let mut cur = &v.scheme.ty;
+                while let Ty::Fun(dom, _, _, cod) | Ty::Pi { dom, cod, .. } = cur {
+                    param_hints.push(ty_to_sem(dom));
+                    cur = cod;
+                }
+                ret_hint = ty_to_sem(cur);
+            }
+            fn_defs.insert(
+                eq_name.clone(),
+                SpecFnDef {
+                    params: pnames,
+                    param_hints,
+                    ret_hint,
+                    body: &eq.body,
+                },
+            );
+        }
+
+        let ob = build_rewrite_obligation_with_defs(
             module,
             &r.name.text,
             &binders,
             ret_sem,
             &r.match_tm,
             &r.replace_tm,
+            &fn_defs,
             self.usize_bits as u16,
         )
         .map_err(|msg| {
@@ -21251,6 +21407,272 @@ impl Checker {
                 "a representation attribute fixes every field's layout, but this field's type is not fixed (a type parameter or an unresolved index); attribute annotations specification section 4.1".to_string(),
             )),
             _ => Ok((WORD_SIZE, WORD_ALIGN)),
+        }
+    }
+
+    /// Read-only query of a nominal type's computed ABI layout (for `SizeOf`,
+    /// `AlignOf`, and `OffsetOf` type-level layout operators). Reads from
+    /// `self.type_layouts` when already populated (including imported module
+    /// ABI facts) or computes directly from `self.layout_recipes` on demand.
+    pub(crate) fn query_abi_layout(
+        &self,
+        module: &str,
+        name: &str,
+        span: ast::Span,
+        stack: &mut Vec<(String, String)>,
+    ) -> Result<crate::interface::AbiLayout> {
+        use crate::interface::{AbiField, AbiLayout};
+        let key = (module.to_string(), name.to_string());
+        if let Some(l) = self.type_layouts.get(&key) {
+            return Ok(l.clone());
+        }
+        if stack.contains(&key) {
+            return Err(Error::at(
+                span,
+                format!("{module}.{name} has an infinite explicit layout"),
+            ));
+        }
+        let Some(recipe) = self.layout_recipes.get(&key) else {
+            return Ok(AbiLayout {
+                name: name.to_string(),
+                repr: "uniform-word".to_string(),
+                size: WORD_SIZE,
+                align: WORD_ALIGN,
+                fields: Vec::new(),
+                discriminant: None,
+            });
+        };
+        let repr = &recipe.repr;
+        if repr.discriminant.is_some() {
+            return Ok(AbiLayout {
+                name: recipe.name.clone(),
+                repr: repr.spelled.clone(),
+                size: WORD_SIZE,
+                align: WORD_ALIGN,
+                fields: Vec::new(),
+                discriminant: repr.discriminant,
+            });
+        }
+        if repr.niche {
+            return Ok(AbiLayout {
+                name: recipe.name.clone(),
+                repr: "niche".to_string(),
+                size: WORD_SIZE,
+                align: WORD_ALIGN,
+                fields: Vec::new(),
+                discriminant: None,
+            });
+        }
+        let mut fields: Vec<(&String, &Ty, &ReprSpec)> = Vec::new();
+        for (n, t, erased, fr) in &recipe.fields {
+            if !*erased {
+                fields.push((n, t, fr));
+            }
+        }
+        stack.push(key);
+        let res = (|| -> Result<AbiLayout> {
+            if repr.transparent || repr.unboxed {
+                if fields.len() != 1 {
+                    return Err(Error::at(
+                        span,
+                        format!(
+                            "`repr(transparent)`/`repr(unboxed)` on {module}.{name} requires exactly one represented field"
+                        ),
+                    ));
+                }
+                let (fn_name, fty, _) = fields[0];
+                let (size, align) = self.query_type_size_align(fty, span, stack)?;
+                return Ok(AbiLayout {
+                    name: recipe.name.clone(),
+                    repr: repr.spelled.clone(),
+                    size,
+                    align,
+                    fields: vec![AbiField {
+                        name: fn_name.to_string(),
+                        offset: 0,
+                        size,
+                        align,
+                    }],
+                    discriminant: None,
+                });
+            }
+            let mut offset: u64 = 0;
+            let mut natural: u64 = 1;
+            let mut out: Vec<AbiField> = Vec::new();
+            for (fn_name, fty, fr) in &fields {
+                let (size, nat) = self.query_type_size_align(fty, span, stack)?;
+                let mut align = nat;
+                if let Some(raise) = fr.align {
+                    if raise < nat {
+                        return Err(Error::at(
+                            span,
+                            format!("`repr(align({raise}))` on field {fn_name} cannot lower natural alignment {nat}"),
+                        ));
+                    }
+                    align = raise;
+                }
+                if let Some(cap) = fr.packed.or(repr.packed) {
+                    align = align.min(cap);
+                }
+                offset = offset.div_ceil(align.max(1)) * align.max(1);
+                out.push(AbiField {
+                    name: (*fn_name).to_string(),
+                    offset,
+                    size,
+                    align: nat,
+                });
+                offset += size;
+                natural = natural.max(align);
+            }
+            let mut type_align = natural;
+            if let Some(raise) = repr.align {
+                if raise < natural {
+                    return Err(Error::at(
+                        span,
+                        format!("`repr(align({raise}))` on {module}.{name} cannot lower natural alignment {natural}"),
+                    ));
+                }
+                type_align = raise;
+            }
+            if let Some(cap) = repr.packed {
+                type_align = type_align.min(cap);
+            }
+            let total_size = offset.div_ceil(type_align.max(1)) * type_align.max(1);
+            Ok(AbiLayout {
+                name: recipe.name.clone(),
+                repr: repr.spelled.clone(),
+                size: total_size,
+                align: type_align,
+                fields: out,
+                discriminant: None,
+            })
+        })();
+        stack.pop();
+        res
+    }
+
+    /// Read-only `(size, align)` query for any concrete type, backing `SizeOf` and `AlignOf`.
+    pub(crate) fn query_type_size_align(
+        &self,
+        ty: &Ty,
+        span: ast::Span,
+        stack: &mut Vec<(String, String)>,
+    ) -> Result<(u64, u64)> {
+        let ty = self.unwrap_prim_abi_ty(&self.uni.zonk(ty));
+        match &ty {
+            Ty::Unit => Ok((0, 1)),
+            Ty::Bool => Ok((1, 1)),
+            Ty::Prim(s) => Ok((s.size_for(self.usize_bits), s.align_for(self.usize_bits))),
+            Ty::Ptr { .. } => Ok((self.ptr_bytes(), self.ptr_bytes())),
+            Ty::Adt(name, args) if name.as_str() == "FixedArray" && args.len() == 2 => {
+                let len = match &args[0] {
+                    Ty::Idx(n) => self.const_nat_of_idx(n).ok_or_else(|| {
+                        Error::at(
+                            span,
+                            "`SizeOf`/`AlignOf` on `FixedArray` requires a compile-time constant `Nat` length".to_string(),
+                        )
+                    })?,
+                    _ => {
+                        return Err(Error::at(
+                            span,
+                            "`SizeOf`/`AlignOf` on `FixedArray` requires a compile-time constant `Nat` length".to_string(),
+                        ))
+                    }
+                };
+                let (esz, eal) = self.query_type_size_align(&args[1], span, stack)?;
+                let stride = esz.div_ceil(eal.max(1)) * eal.max(1);
+                let total = len.checked_mul(stride).ok_or_else(|| {
+                    Error::at(span, "`FixedArray` byte size overflows u64".to_string())
+                })?;
+                Ok((total, eal.max(1)))
+            }
+            Ty::Adt(name, _) => {
+                let kind = self.lookup_known_type(name.as_str())?;
+                if kind.opaque {
+                    return Ok((self.ptr_bytes(), self.ptr_bytes()));
+                }
+                let l = self.query_abi_layout(&kind.module, &kind.name, span, stack)?;
+                Ok((l.size, l.align))
+            }
+            Ty::Param(_) | Ty::Meta(_) | Ty::Idx(_) | Ty::Prp(_) | Ty::Sort(_) => Err(Error::at(
+                span,
+                "`SizeOf`/`AlignOf` requires a concrete type with a statically known layout".to_string(),
+            )),
+            _ => Ok((WORD_SIZE, WORD_ALIGN)),
+        }
+    }
+
+    /// Evaluate a native type-level layout operator (`SizeOf T`, `AlignOf T`,
+    /// or `OffsetOf T field`) directly from the compiler's computed ABI layout.
+    pub(crate) fn eval_layout_index(
+        &self,
+        op: &str,
+        args: &[&ast::Type],
+        vars: &[String],
+        span: ast::Span,
+    ) -> Result<ITerm> {
+        match op {
+            "SizeOf" | "AlignOf" => {
+                if args.len() != 1 {
+                    return Err(Error::at(
+                        span,
+                        format!("`{op}` expects 1 type argument, got {}", args.len()),
+                    ));
+                }
+                let ty = self.conv_type(args[0], vars)?;
+                let (size, align) = self.query_type_size_align(&ty, span, &mut Vec::new())?;
+                let val = if op == "SizeOf" { size } else { align };
+                Ok(ITerm::Num(val.to_string().into()))
+            }
+            "OffsetOf" => {
+                if args.len() != 2 {
+                    return Err(Error::at(
+                        span,
+                        format!("`OffsetOf` expects 2 arguments (Type and field name), got {}", args.len()),
+                    ));
+                }
+                let ty = self.unwrap_prim_abi_ty(&self.uni.zonk(&self.conv_type(args[0], vars)?));
+                let field_name = match args[1] {
+                    ast::Type::Var(n, _) => n.source_spelling(),
+                    _ => {
+                        return Err(Error::at(
+                            args[1].span(),
+                            "`OffsetOf` expects a record field name as its second argument".to_string(),
+                        ))
+                    }
+                };
+                let Ty::Adt(name, _) = &ty else {
+                    return Err(Error::at(
+                        args[0].span(),
+                        "`OffsetOf` requires a `#[repr(C)]`, `#[repr(value)]`, or `#[repr(transparent)]` record type".to_string(),
+                    ));
+                };
+                let kind = self.lookup_known_type(name.as_str())?;
+                let layout = self.query_abi_layout(&kind.module, &kind.name, span, &mut Vec::new())?;
+                if layout.fields.is_empty() {
+                    return Err(Error::at(
+                        span,
+                        format!(
+                            "`OffsetOf`: type `{}` has no explicit field layout (add `#[repr(C)]` or `#[repr(value)]`)",
+                            kind.name
+                        ),
+                    ));
+                }
+                let Some(f) = layout.fields.iter().find(|f| f.name == field_name) else {
+                    let available: Vec<&str> = layout.fields.iter().map(|f| f.name.as_str()).collect();
+                    return Err(Error::at(
+                        args[1].span(),
+                        format!(
+                            "`OffsetOf`: type `{}` has no represented field `{}` (available: {})",
+                            kind.name,
+                            field_name,
+                            available.join(", ")
+                        ),
+                    ));
+                };
+                Ok(ITerm::Num(f.offset.to_string().into()))
+            }
+            _ => unreachable!(),
         }
     }
 

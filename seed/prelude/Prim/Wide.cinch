@@ -498,108 +498,496 @@ module Prim.Wide where
     } justify verify
 
   -- | One hardware AES encryption round (SubBytes, ShiftRows, MixColumns, AddRoundKey); callers must guard with cpu-has-aes.
+  -- Hardware x86_64 AES-NI and aarch64 ARMv8 AES arms are LRAT-verified bit-exact equivalent (`justify verify`).
   prim aes-enc-round :: U128 -> U128 -> U128 where
-    unsafe llvm {
+    llvm {
       %vs = bitcast i128 %0 to <2 x i64>
       %vk = bitcast i128 %1 to <2 x i64>
       %vr = call <2 x i64> asm "aesenc $2, $0", "=x,0,x"(<2 x i64> %vs, <2 x i64> %vk)
       %r = bitcast <2 x i64> %vr to i128
       ret i128 %r
-    } when arch x86_64
-    unsafe llvm {
+    } when arch x86_64 justify verify
+    llvm {
       %vs = bitcast i128 %0 to <16 x i8>
       %vk = bitcast i128 %1 to <16 x i8>
       %s1 = call <16 x i8> asm ".arch_extension aes\0Aaese $0.16b, $2.16b\0Aaesmc $0.16b, $0.16b", "=w,0,w"(<16 x i8> %vs, <16 x i8> zeroinitializer)
       %vr = xor <16 x i8> %s1, %vk
       %r = bitcast <16 x i8> %vr to i128
       ret i128 %r
-    } when arch aarch64 when Available ArmAes
-    llvm {
+    } when arch aarch64 when Available ArmAes justify verify
+    unsafe llvm {
       ret i128 %0
     }
 
   -- | Final hardware AES encryption round (SubBytes, ShiftRows, AddRoundKey); callers must guard with cpu-has-aes.
+  -- Hardware x86_64 AES-NI and aarch64 ARMv8 AES arms are LRAT-verified bit-exact equivalent (`justify verify`).
   prim aes-enc-last :: U128 -> U128 -> U128 where
-    unsafe llvm {
+    llvm {
       %vs = bitcast i128 %0 to <2 x i64>
       %vk = bitcast i128 %1 to <2 x i64>
       %vr = call <2 x i64> asm "aesenclast $2, $0", "=x,0,x"(<2 x i64> %vs, <2 x i64> %vk)
       %r = bitcast <2 x i64> %vr to i128
       ret i128 %r
-    } when arch x86_64
-    unsafe llvm {
+    } when arch x86_64 justify verify
+    llvm {
       %vs = bitcast i128 %0 to <16 x i8>
       %vk = bitcast i128 %1 to <16 x i8>
       %s1 = call <16 x i8> asm ".arch_extension aes\0Aaese $0.16b, $2.16b", "=w,0,w"(<16 x i8> %vs, <16 x i8> zeroinitializer)
       %vr = xor <16 x i8> %s1, %vk
       %r = bitcast <16 x i8> %vr to i128
       ret i128 %r
-    } when arch aarch64 when Available ArmAes
-    llvm {
+    } when arch aarch64 when Available ArmAes justify verify
+    unsafe llvm {
       ret i128 %0
     }
 
   -- | One hardware AES equivalent-inverse decryption round (InvShiftRows, InvSubBytes, InvMixColumns, AddRoundKey); callers must guard with cpu-has-aes.
+  -- Hardware x86_64 AES-NI and aarch64 ARMv8 AES arms are LRAT-verified bit-exact equivalent (`justify verify`).
   prim aes-dec-round :: U128 -> U128 -> U128 where
-    unsafe llvm {
+    llvm {
       %vs = bitcast i128 %0 to <2 x i64>
       %vk = bitcast i128 %1 to <2 x i64>
       %vr = call <2 x i64> asm "aesdec $2, $0", "=x,0,x"(<2 x i64> %vs, <2 x i64> %vk)
       %r = bitcast <2 x i64> %vr to i128
       ret i128 %r
-    } when arch x86_64
-    unsafe llvm {
+    } when arch x86_64 justify verify
+    llvm {
       %vs = bitcast i128 %0 to <16 x i8>
       %vk = bitcast i128 %1 to <16 x i8>
       %s1 = call <16 x i8> asm ".arch_extension aes\0Aaesd $0.16b, $2.16b\0Aaesimc $0.16b, $0.16b", "=w,0,w"(<16 x i8> %vs, <16 x i8> zeroinitializer)
       %vr = xor <16 x i8> %s1, %vk
       %r = bitcast <16 x i8> %vr to i128
       ret i128 %r
-    } when arch aarch64 when Available ArmAes
-    llvm {
+    } when arch aarch64 when Available ArmAes justify verify
+    unsafe llvm {
       ret i128 %0
     }
 
   -- | Final hardware AES equivalent-inverse decryption round (InvShiftRows, InvSubBytes, AddRoundKey); callers must guard with cpu-has-aes.
+  -- Hardware x86_64 AES-NI and aarch64 ARMv8 AES arms are LRAT-verified bit-exact equivalent (`justify verify`).
   prim aes-dec-last :: U128 -> U128 -> U128 where
-    unsafe llvm {
+    llvm {
       %vs = bitcast i128 %0 to <2 x i64>
       %vk = bitcast i128 %1 to <2 x i64>
       %vr = call <2 x i64> asm "aesdeclast $2, $0", "=x,0,x"(<2 x i64> %vs, <2 x i64> %vk)
       %r = bitcast <2 x i64> %vr to i128
       ret i128 %r
-    } when arch x86_64
-    unsafe llvm {
+    } when arch x86_64 justify verify
+    llvm {
       %vs = bitcast i128 %0 to <16 x i8>
       %vk = bitcast i128 %1 to <16 x i8>
       %s1 = call <16 x i8> asm ".arch_extension aes\0Aaesd $0.16b, $2.16b", "=w,0,w"(<16 x i8> %vs, <16 x i8> zeroinitializer)
       %vr = xor <16 x i8> %s1, %vk
       %r = bitcast <16 x i8> %vr to i128
       ret i128 %r
-    } when arch aarch64 when Available ArmAes
-    llvm {
+    } when arch aarch64 when Available ArmAes justify verify
+    unsafe llvm {
       ret i128 %0
     }
 
-  -- | 64x64-bit hardware carry-less multiplication into U128; callers must guard with cpu-has-clmul.
+  -- | 64x64-bit carry-less multiplication into U128 (`GF(2)[x]` polynomial product).
+  -- All three arms (`x86_64` PCLMULQDQ, `aarch64` PMULL, and portable LLVM) are LRAT-verified bit-exact equivalent (`TrustTier::KernelCert`).
   prim clmul-u64 :: U64 -> U64 -> U128 where
-    unsafe llvm {
+    llvm {
       %va = insertelement <2 x i64> zeroinitializer, i64 %0, i64 0
       %vb = insertelement <2 x i64> zeroinitializer, i64 %1, i64 0
       %vr = call <2 x i64> asm "pclmulqdq $$0, $2, $0", "=x,0,x"(<2 x i64> %va, <2 x i64> %vb)
       %r = bitcast <2 x i64> %vr to i128
       ret i128 %r
-    } when arch x86_64
-    unsafe llvm {
+    } when arch x86_64 justify verify
+    llvm {
       %va = insertelement <1 x i64> poison, i64 %0, i64 0
       %vb = insertelement <1 x i64> poison, i64 %1, i64 0
       %vr = call <16 x i8> asm ".arch_extension aes\0Apmull $0.1q, $1.1d, $2.1d", "=w,w,w"(<1 x i64> %va, <1 x i64> %vb)
       %r = bitcast <16 x i8> %vr to i128
       ret i128 %r
-    } when arch aarch64 when Available ArmAes
+    } when arch aarch64 when Available ArmAes justify verify
     llvm {
-      ret i128 0
-    }
+      %a = zext i64 %0 to i128
+      %b = zext i64 %1 to i128
+      %k0 = trunc i128 %a to i1
+      %m0 = sext i1 %k0 to i128
+      %r0 = and i128 %m0, %b
+      %s1 = lshr i128 %a, 1
+      %k1 = trunc i128 %s1 to i1
+      %m1 = sext i1 %k1 to i128
+      %b1 = shl i128 %b, 1
+      %p1 = and i128 %m1, %b1
+      %r1 = xor i128 %r0, %p1
+      %s2 = lshr i128 %a, 2
+      %k2 = trunc i128 %s2 to i1
+      %m2 = sext i1 %k2 to i128
+      %b2 = shl i128 %b, 2
+      %p2 = and i128 %m2, %b2
+      %r2 = xor i128 %r1, %p2
+      %s3 = lshr i128 %a, 3
+      %k3 = trunc i128 %s3 to i1
+      %m3 = sext i1 %k3 to i128
+      %b3 = shl i128 %b, 3
+      %p3 = and i128 %m3, %b3
+      %r3 = xor i128 %r2, %p3
+      %s4 = lshr i128 %a, 4
+      %k4 = trunc i128 %s4 to i1
+      %m4 = sext i1 %k4 to i128
+      %b4 = shl i128 %b, 4
+      %p4 = and i128 %m4, %b4
+      %r4 = xor i128 %r3, %p4
+      %s5 = lshr i128 %a, 5
+      %k5 = trunc i128 %s5 to i1
+      %m5 = sext i1 %k5 to i128
+      %b5 = shl i128 %b, 5
+      %p5 = and i128 %m5, %b5
+      %r5 = xor i128 %r4, %p5
+      %s6 = lshr i128 %a, 6
+      %k6 = trunc i128 %s6 to i1
+      %m6 = sext i1 %k6 to i128
+      %b6 = shl i128 %b, 6
+      %p6 = and i128 %m6, %b6
+      %r6 = xor i128 %r5, %p6
+      %s7 = lshr i128 %a, 7
+      %k7 = trunc i128 %s7 to i1
+      %m7 = sext i1 %k7 to i128
+      %b7 = shl i128 %b, 7
+      %p7 = and i128 %m7, %b7
+      %r7 = xor i128 %r6, %p7
+      %s8 = lshr i128 %a, 8
+      %k8 = trunc i128 %s8 to i1
+      %m8 = sext i1 %k8 to i128
+      %b8 = shl i128 %b, 8
+      %p8 = and i128 %m8, %b8
+      %r8 = xor i128 %r7, %p8
+      %s9 = lshr i128 %a, 9
+      %k9 = trunc i128 %s9 to i1
+      %m9 = sext i1 %k9 to i128
+      %b9 = shl i128 %b, 9
+      %p9 = and i128 %m9, %b9
+      %r9 = xor i128 %r8, %p9
+      %s10 = lshr i128 %a, 10
+      %k10 = trunc i128 %s10 to i1
+      %m10 = sext i1 %k10 to i128
+      %b10 = shl i128 %b, 10
+      %p10 = and i128 %m10, %b10
+      %r10 = xor i128 %r9, %p10
+      %s11 = lshr i128 %a, 11
+      %k11 = trunc i128 %s11 to i1
+      %m11 = sext i1 %k11 to i128
+      %b11 = shl i128 %b, 11
+      %p11 = and i128 %m11, %b11
+      %r11 = xor i128 %r10, %p11
+      %s12 = lshr i128 %a, 12
+      %k12 = trunc i128 %s12 to i1
+      %m12 = sext i1 %k12 to i128
+      %b12 = shl i128 %b, 12
+      %p12 = and i128 %m12, %b12
+      %r12 = xor i128 %r11, %p12
+      %s13 = lshr i128 %a, 13
+      %k13 = trunc i128 %s13 to i1
+      %m13 = sext i1 %k13 to i128
+      %b13 = shl i128 %b, 13
+      %p13 = and i128 %m13, %b13
+      %r13 = xor i128 %r12, %p13
+      %s14 = lshr i128 %a, 14
+      %k14 = trunc i128 %s14 to i1
+      %m14 = sext i1 %k14 to i128
+      %b14 = shl i128 %b, 14
+      %p14 = and i128 %m14, %b14
+      %r14 = xor i128 %r13, %p14
+      %s15 = lshr i128 %a, 15
+      %k15 = trunc i128 %s15 to i1
+      %m15 = sext i1 %k15 to i128
+      %b15 = shl i128 %b, 15
+      %p15 = and i128 %m15, %b15
+      %r15 = xor i128 %r14, %p15
+      %s16 = lshr i128 %a, 16
+      %k16 = trunc i128 %s16 to i1
+      %m16 = sext i1 %k16 to i128
+      %b16 = shl i128 %b, 16
+      %p16 = and i128 %m16, %b16
+      %r16 = xor i128 %r15, %p16
+      %s17 = lshr i128 %a, 17
+      %k17 = trunc i128 %s17 to i1
+      %m17 = sext i1 %k17 to i128
+      %b17 = shl i128 %b, 17
+      %p17 = and i128 %m17, %b17
+      %r17 = xor i128 %r16, %p17
+      %s18 = lshr i128 %a, 18
+      %k18 = trunc i128 %s18 to i1
+      %m18 = sext i1 %k18 to i128
+      %b18 = shl i128 %b, 18
+      %p18 = and i128 %m18, %b18
+      %r18 = xor i128 %r17, %p18
+      %s19 = lshr i128 %a, 19
+      %k19 = trunc i128 %s19 to i1
+      %m19 = sext i1 %k19 to i128
+      %b19 = shl i128 %b, 19
+      %p19 = and i128 %m19, %b19
+      %r19 = xor i128 %r18, %p19
+      %s20 = lshr i128 %a, 20
+      %k20 = trunc i128 %s20 to i1
+      %m20 = sext i1 %k20 to i128
+      %b20 = shl i128 %b, 20
+      %p20 = and i128 %m20, %b20
+      %r20 = xor i128 %r19, %p20
+      %s21 = lshr i128 %a, 21
+      %k21 = trunc i128 %s21 to i1
+      %m21 = sext i1 %k21 to i128
+      %b21 = shl i128 %b, 21
+      %p21 = and i128 %m21, %b21
+      %r21 = xor i128 %r20, %p21
+      %s22 = lshr i128 %a, 22
+      %k22 = trunc i128 %s22 to i1
+      %m22 = sext i1 %k22 to i128
+      %b22 = shl i128 %b, 22
+      %p22 = and i128 %m22, %b22
+      %r22 = xor i128 %r21, %p22
+      %s23 = lshr i128 %a, 23
+      %k23 = trunc i128 %s23 to i1
+      %m23 = sext i1 %k23 to i128
+      %b23 = shl i128 %b, 23
+      %p23 = and i128 %m23, %b23
+      %r23 = xor i128 %r22, %p23
+      %s24 = lshr i128 %a, 24
+      %k24 = trunc i128 %s24 to i1
+      %m24 = sext i1 %k24 to i128
+      %b24 = shl i128 %b, 24
+      %p24 = and i128 %m24, %b24
+      %r24 = xor i128 %r23, %p24
+      %s25 = lshr i128 %a, 25
+      %k25 = trunc i128 %s25 to i1
+      %m25 = sext i1 %k25 to i128
+      %b25 = shl i128 %b, 25
+      %p25 = and i128 %m25, %b25
+      %r25 = xor i128 %r24, %p25
+      %s26 = lshr i128 %a, 26
+      %k26 = trunc i128 %s26 to i1
+      %m26 = sext i1 %k26 to i128
+      %b26 = shl i128 %b, 26
+      %p26 = and i128 %m26, %b26
+      %r26 = xor i128 %r25, %p26
+      %s27 = lshr i128 %a, 27
+      %k27 = trunc i128 %s27 to i1
+      %m27 = sext i1 %k27 to i128
+      %b27 = shl i128 %b, 27
+      %p27 = and i128 %m27, %b27
+      %r27 = xor i128 %r26, %p27
+      %s28 = lshr i128 %a, 28
+      %k28 = trunc i128 %s28 to i1
+      %m28 = sext i1 %k28 to i128
+      %b28 = shl i128 %b, 28
+      %p28 = and i128 %m28, %b28
+      %r28 = xor i128 %r27, %p28
+      %s29 = lshr i128 %a, 29
+      %k29 = trunc i128 %s29 to i1
+      %m29 = sext i1 %k29 to i128
+      %b29 = shl i128 %b, 29
+      %p29 = and i128 %m29, %b29
+      %r29 = xor i128 %r28, %p29
+      %s30 = lshr i128 %a, 30
+      %k30 = trunc i128 %s30 to i1
+      %m30 = sext i1 %k30 to i128
+      %b30 = shl i128 %b, 30
+      %p30 = and i128 %m30, %b30
+      %r30 = xor i128 %r29, %p30
+      %s31 = lshr i128 %a, 31
+      %k31 = trunc i128 %s31 to i1
+      %m31 = sext i1 %k31 to i128
+      %b31 = shl i128 %b, 31
+      %p31 = and i128 %m31, %b31
+      %r31 = xor i128 %r30, %p31
+      %s32 = lshr i128 %a, 32
+      %k32 = trunc i128 %s32 to i1
+      %m32 = sext i1 %k32 to i128
+      %b32 = shl i128 %b, 32
+      %p32 = and i128 %m32, %b32
+      %r32 = xor i128 %r31, %p32
+      %s33 = lshr i128 %a, 33
+      %k33 = trunc i128 %s33 to i1
+      %m33 = sext i1 %k33 to i128
+      %b33 = shl i128 %b, 33
+      %p33 = and i128 %m33, %b33
+      %r33 = xor i128 %r32, %p33
+      %s34 = lshr i128 %a, 34
+      %k34 = trunc i128 %s34 to i1
+      %m34 = sext i1 %k34 to i128
+      %b34 = shl i128 %b, 34
+      %p34 = and i128 %m34, %b34
+      %r34 = xor i128 %r33, %p34
+      %s35 = lshr i128 %a, 35
+      %k35 = trunc i128 %s35 to i1
+      %m35 = sext i1 %k35 to i128
+      %b35 = shl i128 %b, 35
+      %p35 = and i128 %m35, %b35
+      %r35 = xor i128 %r34, %p35
+      %s36 = lshr i128 %a, 36
+      %k36 = trunc i128 %s36 to i1
+      %m36 = sext i1 %k36 to i128
+      %b36 = shl i128 %b, 36
+      %p36 = and i128 %m36, %b36
+      %r36 = xor i128 %r35, %p36
+      %s37 = lshr i128 %a, 37
+      %k37 = trunc i128 %s37 to i1
+      %m37 = sext i1 %k37 to i128
+      %b37 = shl i128 %b, 37
+      %p37 = and i128 %m37, %b37
+      %r37 = xor i128 %r36, %p37
+      %s38 = lshr i128 %a, 38
+      %k38 = trunc i128 %s38 to i1
+      %m38 = sext i1 %k38 to i128
+      %b38 = shl i128 %b, 38
+      %p38 = and i128 %m38, %b38
+      %r38 = xor i128 %r37, %p38
+      %s39 = lshr i128 %a, 39
+      %k39 = trunc i128 %s39 to i1
+      %m39 = sext i1 %k39 to i128
+      %b39 = shl i128 %b, 39
+      %p39 = and i128 %m39, %b39
+      %r39 = xor i128 %r38, %p39
+      %s40 = lshr i128 %a, 40
+      %k40 = trunc i128 %s40 to i1
+      %m40 = sext i1 %k40 to i128
+      %b40 = shl i128 %b, 40
+      %p40 = and i128 %m40, %b40
+      %r40 = xor i128 %r39, %p40
+      %s41 = lshr i128 %a, 41
+      %k41 = trunc i128 %s41 to i1
+      %m41 = sext i1 %k41 to i128
+      %b41 = shl i128 %b, 41
+      %p41 = and i128 %m41, %b41
+      %r41 = xor i128 %r40, %p41
+      %s42 = lshr i128 %a, 42
+      %k42 = trunc i128 %s42 to i1
+      %m42 = sext i1 %k42 to i128
+      %b42 = shl i128 %b, 42
+      %p42 = and i128 %m42, %b42
+      %r42 = xor i128 %r41, %p42
+      %s43 = lshr i128 %a, 43
+      %k43 = trunc i128 %s43 to i1
+      %m43 = sext i1 %k43 to i128
+      %b43 = shl i128 %b, 43
+      %p43 = and i128 %m43, %b43
+      %r43 = xor i128 %r42, %p43
+      %s44 = lshr i128 %a, 44
+      %k44 = trunc i128 %s44 to i1
+      %m44 = sext i1 %k44 to i128
+      %b44 = shl i128 %b, 44
+      %p44 = and i128 %m44, %b44
+      %r44 = xor i128 %r43, %p44
+      %s45 = lshr i128 %a, 45
+      %k45 = trunc i128 %s45 to i1
+      %m45 = sext i1 %k45 to i128
+      %b45 = shl i128 %b, 45
+      %p45 = and i128 %m45, %b45
+      %r45 = xor i128 %r44, %p45
+      %s46 = lshr i128 %a, 46
+      %k46 = trunc i128 %s46 to i1
+      %m46 = sext i1 %k46 to i128
+      %b46 = shl i128 %b, 46
+      %p46 = and i128 %m46, %b46
+      %r46 = xor i128 %r45, %p46
+      %s47 = lshr i128 %a, 47
+      %k47 = trunc i128 %s47 to i1
+      %m47 = sext i1 %k47 to i128
+      %b47 = shl i128 %b, 47
+      %p47 = and i128 %m47, %b47
+      %r47 = xor i128 %r46, %p47
+      %s48 = lshr i128 %a, 48
+      %k48 = trunc i128 %s48 to i1
+      %m48 = sext i1 %k48 to i128
+      %b48 = shl i128 %b, 48
+      %p48 = and i128 %m48, %b48
+      %r48 = xor i128 %r47, %p48
+      %s49 = lshr i128 %a, 49
+      %k49 = trunc i128 %s49 to i1
+      %m49 = sext i1 %k49 to i128
+      %b49 = shl i128 %b, 49
+      %p49 = and i128 %m49, %b49
+      %r49 = xor i128 %r48, %p49
+      %s50 = lshr i128 %a, 50
+      %k50 = trunc i128 %s50 to i1
+      %m50 = sext i1 %k50 to i128
+      %b50 = shl i128 %b, 50
+      %p50 = and i128 %m50, %b50
+      %r50 = xor i128 %r49, %p50
+      %s51 = lshr i128 %a, 51
+      %k51 = trunc i128 %s51 to i1
+      %m51 = sext i1 %k51 to i128
+      %b51 = shl i128 %b, 51
+      %p51 = and i128 %m51, %b51
+      %r51 = xor i128 %r50, %p51
+      %s52 = lshr i128 %a, 52
+      %k52 = trunc i128 %s52 to i1
+      %m52 = sext i1 %k52 to i128
+      %b52 = shl i128 %b, 52
+      %p52 = and i128 %m52, %b52
+      %r52 = xor i128 %r51, %p52
+      %s53 = lshr i128 %a, 53
+      %k53 = trunc i128 %s53 to i1
+      %m53 = sext i1 %k53 to i128
+      %b53 = shl i128 %b, 53
+      %p53 = and i128 %m53, %b53
+      %r53 = xor i128 %r52, %p53
+      %s54 = lshr i128 %a, 54
+      %k54 = trunc i128 %s54 to i1
+      %m54 = sext i1 %k54 to i128
+      %b54 = shl i128 %b, 54
+      %p54 = and i128 %m54, %b54
+      %r54 = xor i128 %r53, %p54
+      %s55 = lshr i128 %a, 55
+      %k55 = trunc i128 %s55 to i1
+      %m55 = sext i1 %k55 to i128
+      %b55 = shl i128 %b, 55
+      %p55 = and i128 %m55, %b55
+      %r55 = xor i128 %r54, %p55
+      %s56 = lshr i128 %a, 56
+      %k56 = trunc i128 %s56 to i1
+      %m56 = sext i1 %k56 to i128
+      %b56 = shl i128 %b, 56
+      %p56 = and i128 %m56, %b56
+      %r56 = xor i128 %r55, %p56
+      %s57 = lshr i128 %a, 57
+      %k57 = trunc i128 %s57 to i1
+      %m57 = sext i1 %k57 to i128
+      %b57 = shl i128 %b, 57
+      %p57 = and i128 %m57, %b57
+      %r57 = xor i128 %r56, %p57
+      %s58 = lshr i128 %a, 58
+      %k58 = trunc i128 %s58 to i1
+      %m58 = sext i1 %k58 to i128
+      %b58 = shl i128 %b, 58
+      %p58 = and i128 %m58, %b58
+      %r58 = xor i128 %r57, %p58
+      %s59 = lshr i128 %a, 59
+      %k59 = trunc i128 %s59 to i1
+      %m59 = sext i1 %k59 to i128
+      %b59 = shl i128 %b, 59
+      %p59 = and i128 %m59, %b59
+      %r59 = xor i128 %r58, %p59
+      %s60 = lshr i128 %a, 60
+      %k60 = trunc i128 %s60 to i1
+      %m60 = sext i1 %k60 to i128
+      %b60 = shl i128 %b, 60
+      %p60 = and i128 %m60, %b60
+      %r60 = xor i128 %r59, %p60
+      %s61 = lshr i128 %a, 61
+      %k61 = trunc i128 %s61 to i1
+      %m61 = sext i1 %k61 to i128
+      %b61 = shl i128 %b, 61
+      %p61 = and i128 %m61, %b61
+      %r61 = xor i128 %r60, %p61
+      %s62 = lshr i128 %a, 62
+      %k62 = trunc i128 %s62 to i1
+      %m62 = sext i1 %k62 to i128
+      %b62 = shl i128 %b, 62
+      %p62 = and i128 %m62, %b62
+      %r62 = xor i128 %r61, %p62
+      %s63 = lshr i128 %a, 63
+      %k63 = trunc i128 %s63 to i1
+      %m63 = sext i1 %k63 to i128
+      %b63 = shl i128 %b, 63
+      %p63 = and i128 %m63, %b63
+      %r63 = xor i128 %r62, %p63
+      ret i128 %r63
+    } justify verify
 
   -- | Report non-zero when hardware AES round instructions may execute on the target processor.
   prim cpu-has-aes :: U32 -> U32 where

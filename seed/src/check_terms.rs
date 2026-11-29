@@ -70,6 +70,8 @@ struct CtorParts {
     ty_refinements: HashMap<String, Ty>,
     /// Branch-local GADT / data-family index parameter refinements (`n -> 0`, etc.).
     idx_refinements: HashMap<String, ITerm>,
+    /// Branch-local rigid local-value index refinements (`@value[id] -> 0`, `@value[id] -> $gadt + 1`, etc.).
+    local_idx_refinements: HashMap<LocalId, ITerm>,
     /// Dependent field binders promoted to branch-local index skolems: `(field_index, skolem_name)`.
     dep_field_skolems: Vec<(usize, String)>,
 }
@@ -6467,37 +6469,131 @@ impl Checker {
                 // term (e.g. `\ys -> Cons (f (g x)) ys`) and the evidence
                 // argument follows it. The one-argument form `congr e`
                 // keeps the lifting function implicit.
-                if matches!(v.kind, ValueKind::ProofCtor)
-                    && v.name == "congr"
-                    && args.len() == 2
-                {
-                    let f_it = self.idx_of_term(&args[0], env)?;
-                    let a = self.uni.fresh_idx_term();
-                    let b = self.uni.fresh_idx_term();
-                    let evidence_core = self.check_proof(
-                        env,
-                        &args[1],
-                        &PTerm::Eq(Box::new(a.clone()), Box::new(b.clone())),
-                    )?;
-                    let q = PTerm::Eq(
-                        Box::new(self.reduce_idx(&ITerm::App(
-                            Box::new(f_it.clone()),
-                            vec![a],
-                        ))),
-                        Box::new(self.reduce_idx(&ITerm::App(Box::new(f_it), vec![b]))),
-                    );
-                    let source = env.locals.iter().map(|(name, local, _)| (name.clone(), *local)).collect();
-                    let q = self.proof_values_in_scope(&q, &source, env);
-                    return match self.unify_prop_reduced(&q, prop) {
-                        Ok(()) => Ok(evidence_core),
-                        Err(m) => Err(Error::at(
-                            *span,
-                            format!(
-                                "{m}: `congr` with this lifting function proves `{}`, not `{prop}`",
-                                self.reduce_prop(&q)
-                            ),
-                        )),
-                    };
+                if matches!(v.kind, ValueKind::ProofCtor) {
+                    match (v.name.as_str(), args.len()) {
+                        ("congr", 2) => {
+                            let f_it = self.idx_of_term(&args[0], env)?;
+                            let a = self.uni.fresh_idx_term();
+                            let b = self.uni.fresh_idx_term();
+                            let evidence_core = self.check_proof(
+                                env,
+                                &args[1],
+                                &PTerm::Eq(Box::new(a.clone()), Box::new(b.clone())),
+                            )?;
+                            let q = PTerm::Eq(
+                                Box::new(self.reduce_idx(&ITerm::App(
+                                    Box::new(f_it.clone()),
+                                    vec![a],
+                                ))),
+                                Box::new(self.reduce_idx(&ITerm::App(Box::new(f_it), vec![b]))),
+                            );
+                            let source = env.locals.iter().map(|(name, local, _)| (name.clone(), *local)).collect();
+                            let q = self.proof_values_in_scope(&q, &source, env);
+                            return match self.unify_prop_reduced(&q, prop) {
+                                Ok(()) => Ok(evidence_core),
+                                Err(m) => Err(Error::at(
+                                    *span,
+                                    format!(
+                                        "{m}: `congr` with this lifting function proves `{}`, not `{prop}`",
+                                        self.reduce_prop(&q)
+                                    ),
+                                )),
+                            };
+                        }
+                        ("sym", 1) => {
+                            let reduced = self.reduce_prop(prop);
+                            let PTerm::Eq(a, b) = reduced else {
+                                return Err(Error::at(
+                                    *span,
+                                    crate::diagnostic!("`sym` proves an equality `Eq a b`, not `{}`", prop),
+                                ));
+                            };
+                            return self.check_proof(env, &args[0], &PTerm::Eq(b, a));
+                        }
+                        ("trans", 2) => {
+                            let reduced = self.reduce_prop(prop);
+                            let PTerm::Eq(a, c) = reduced else {
+                                return Err(Error::at(
+                                    *span,
+                                    crate::diagnostic!("`trans` proves an equality `Eq a c`, not `{}`", prop),
+                                ));
+                            };
+                            let b = self.uni.fresh_idx_term();
+                            let c1 = self.check_proof(env, &args[0], &PTerm::Eq(a, Box::new(b.clone())))?;
+                            let c2 = self.check_proof(env, &args[1], &PTerm::Eq(Box::new(b), c))?;
+                            return Ok(app_spine(ECore::Unit, vec![c1, c2]));
+                        }
+                        ("subst", 2) => {
+                            let a_meta = self.uni.fresh_idx_term();
+                            let b_meta = self.uni.fresh_idx_term();
+                            let c1 = self.check_proof(
+                                env,
+                                &args[0],
+                                &PTerm::Eq(Box::new(a_meta.clone()), Box::new(b_meta.clone())),
+                            )?;
+                            let a = self.reduce_idx(&a_meta);
+                            let b = self.reduce_idx(&b_meta);
+                            if matches!(a, ITerm::MVar(_)) || matches!(b, ITerm::MVar(_)) {
+                                return Err(Error::at(
+                                    *span,
+                                    "`subst` requires a concrete equality witness `Eq a b`",
+                                ));
+                            }
+                            let p_goal = Self::replace_idx_in_prop(&self.reduce_prop(prop), &b, &a);
+                            let c2 = self.check_proof(env, &args[1], &p_goal)?;
+                            return Ok(app_spine(ECore::Unit, vec![c1, c2]));
+                        }
+                        ("and-intro", 2) => {
+                            let reduced = self.reduce_prop(prop);
+                            let PTerm::And(p, q) = reduced else {
+                                return Err(Error::at(
+                                    *span,
+                                    crate::diagnostic!("`and-intro` proves a conjunction `p && q`, not `{}`", prop),
+                                ));
+                            };
+                            let c1 = self.check_proof(env, &args[0], &p)?;
+                            let c2 = self.check_proof(env, &args[1], &q)?;
+                            return Ok(app_spine(ECore::Unit, vec![c1, c2]));
+                        }
+                        ("and-left", 1) => {
+                            let Ty::Prp(q) = self.uni.fresh_prop() else { unreachable!() };
+                            return self.check_proof(env, &args[0], &PTerm::And(Box::new(prop.clone()), q));
+                        }
+                        ("and-right", 1) => {
+                            let Ty::Prp(p) = self.uni.fresh_prop() else { unreachable!() };
+                            return self.check_proof(env, &args[0], &PTerm::And(p, Box::new(prop.clone())));
+                        }
+                        ("or-left", 1) => {
+                            let reduced = self.reduce_prop(prop);
+                            let PTerm::Or(p, _) = reduced else {
+                                return Err(Error::at(
+                                    *span,
+                                    crate::diagnostic!("`or-left` proves a disjunction `p || q`, not `{}`", prop),
+                                ));
+                            };
+                            return self.check_proof(env, &args[0], &p);
+                        }
+                        ("or-right", 1) => {
+                            let reduced = self.reduce_prop(prop);
+                            let PTerm::Or(_, q) = reduced else {
+                                return Err(Error::at(
+                                    *span,
+                                    crate::diagnostic!("`or-right` proves a disjunction `p || q`, not `{}`", prop),
+                                ));
+                            };
+                            return self.check_proof(env, &args[0], &q);
+                        }
+                        ("absurd", 1) => {
+                            return self.check_proof(env, &args[0], &PTerm::Lit(false));
+                        }
+                        ("contradict", 2) => {
+                            let Ty::Prp(p) = self.uni.fresh_prop() else { unreachable!() };
+                            let c1 = self.check_proof(env, &args[0], &p)?;
+                            let c2 = self.check_proof(env, &args[1], &PTerm::Not(p))?;
+                            return Ok(app_spine(ECore::Unit, vec![c1, c2]));
+                        }
+                        _ => {}
+                    }
                 }
                 let (mut ty, context, _, ptys) = self.instantiate_at(&v.scheme);
                 for constraint in &context { self.new_context_want(constraint, *span, env); }
@@ -6688,9 +6784,15 @@ impl Checker {
         }
         let steps: Vec<_> = plan.split_whitespace().collect();
         if steps.is_empty() || steps.len() > 8
-            || steps.iter().any(|s| !matches!(*s, "assumption" | "linear"))
+            || steps.iter().any(|s| !matches!(
+                *s,
+                "assumption" | "linear" | "refl" | "decide" | "omega" | "simp" | "grind"
+            ))
         {
-            return Err(Error::at(span, "tactic plan needs 1–8 steps: assumption or linear"));
+            return Err(Error::at(
+                span,
+                "tactic plan needs 1–8 steps: assumption, linear, refl, decide, omega, simp, or grind",
+            ));
         }
         // The bootstrap branch tracks proof values across strict aliases
         // and shadowing. Put the goal in the same current value scope as
@@ -6698,7 +6800,7 @@ impl Checker {
         let caller = env.locals.iter().map(|(name, id, _)| (name.clone(), *id)).collect();
         // Keep opaque measures intact for arithmetic search, just as
         // `evidence_in` does. Reduction belongs to exact proof matching.
-        let goal = self.proof_values_in_scope(prop, &caller, env);
+        let goal = self.canonicalize_promoted_prop(&self.proof_values_in_scope(prop, &caller, env));
         let reduced_goal = self.reduce_prop(&goal);
         let evidence = self.evidence_in(env);
         for step in steps {
@@ -6713,6 +6815,11 @@ impl Checker {
                 // `check_linear_proof` rechecks them before it returns. Only
                 // facts actually cited by those certificates count as uses.
                 "linear" => self.linear_discharge(&evidence, &goal),
+                "refl" => Self::refl_discharge(&reduced_goal),
+                "decide" => Self::decide_discharge(&reduced_goal),
+                "omega" => self.omega_discharge(&evidence, &goal, &reduced_goal),
+                "simp" => self.simp_discharge(&evidence, &goal, &reduced_goal),
+                "grind" => self.grind_discharge(&evidence, &goal, 8),
                 _ => unreachable!("plan validated above"),
             };
             if let Some(used) = used {
@@ -6734,6 +6841,318 @@ impl Checker {
                 separator: "; ",
             }
         )))
+    }
+
+    fn canonicalize_promoted_idx(&self, t: &ITerm) -> ITerm {
+        match self.uni.resolve_idx(t) {
+            ITerm::TyFamily(fam, args) => {
+                if let Some(fn_name) = fam.as_str().strip_prefix("fn:") {
+                    let idx_args: Option<Vec<ITerm>> = args
+                        .iter()
+                        .map(|a| match self.uni.zonk(a) {
+                            Ty::Idx(it) => Some(self.canonicalize_promoted_idx(&it)),
+                            Ty::Param(v) => Some(ITerm::Var(v.into())),
+                            _ => None,
+                        })
+                        .collect();
+                    if let Some(idx_args) = idx_args {
+                        return ITerm::App(Box::new(ITerm::Fn(fn_name.to_string().into())), idx_args);
+                    }
+                }
+                ITerm::TyFamily(fam, args)
+            }
+            ITerm::App(f, args) => ITerm::App(
+                Box::new(self.canonicalize_promoted_idx(&f)),
+                args.iter().map(|a| self.canonicalize_promoted_idx(a)).collect(),
+            ),
+            ITerm::Bin(op, a, b) => ITerm::Bin(
+                op,
+                Box::new(self.canonicalize_promoted_idx(&a)),
+                Box::new(self.canonicalize_promoted_idx(&b)),
+            ),
+            ITerm::Lam(x, body) => ITerm::Lam(x, Box::new(self.canonicalize_promoted_idx(&body))),
+            other => other,
+        }
+    }
+
+    fn canonicalize_promoted_prop(&self, p: &PTerm) -> PTerm {
+        match self.uni.resolve_prop(p) {
+            PTerm::Cmp(op, a, b) => PTerm::Cmp(
+                op,
+                Box::new(self.canonicalize_promoted_idx(&a)),
+                Box::new(self.canonicalize_promoted_idx(&b)),
+            ),
+            PTerm::Eq(a, b) => PTerm::Eq(
+                Box::new(self.canonicalize_promoted_idx(&a)),
+                Box::new(self.canonicalize_promoted_idx(&b)),
+            ),
+            PTerm::Not(q) => PTerm::Not(Box::new(self.canonicalize_promoted_prop(&q))),
+            PTerm::And(a, b) => PTerm::And(
+                Box::new(self.canonicalize_promoted_prop(&a)),
+                Box::new(self.canonicalize_promoted_prop(&b)),
+            ),
+            PTerm::Or(a, b) => PTerm::Or(
+                Box::new(self.canonicalize_promoted_prop(&a)),
+                Box::new(self.canonicalize_promoted_prop(&b)),
+            ),
+            PTerm::Pred(pf, a) => PTerm::Pred(pf, Box::new(self.canonicalize_promoted_idx(&a))),
+            other => other,
+        }
+    }
+
+    fn replace_idx_in_term(term: &ITerm, from: &ITerm, to: &ITerm) -> ITerm {
+        if term == from {
+            return to.clone();
+        }
+        match term {
+            ITerm::Bin(op, a, b) => ITerm::Bin(
+                *op,
+                Box::new(Self::replace_idx_in_term(a, from, to)),
+                Box::new(Self::replace_idx_in_term(b, from, to)),
+            ).normalize(),
+            ITerm::App(f, args) => ITerm::App(
+                Box::new(Self::replace_idx_in_term(f, from, to)),
+                args.iter().map(|a| Self::replace_idx_in_term(a, from, to)).collect(),
+            ),
+            ITerm::Lam(x, body) => ITerm::Lam(x.clone(), Box::new(Self::replace_idx_in_term(body, from, to))),
+            other => other.clone(),
+        }
+    }
+
+    fn replace_idx_in_prop(prop: &PTerm, from: &ITerm, to: &ITerm) -> PTerm {
+        match prop {
+            PTerm::Cmp(op, a, b) => PTerm::Cmp(
+                *op,
+                Box::new(Self::replace_idx_in_term(a, from, to)),
+                Box::new(Self::replace_idx_in_term(b, from, to)),
+            ),
+            PTerm::Eq(a, b) => PTerm::Eq(
+                Box::new(Self::replace_idx_in_term(a, from, to)),
+                Box::new(Self::replace_idx_in_term(b, from, to)),
+            ),
+            PTerm::Not(p) => PTerm::Not(Box::new(Self::replace_idx_in_prop(p, from, to))),
+            PTerm::And(a, b) => PTerm::And(
+                Box::new(Self::replace_idx_in_prop(a, from, to)),
+                Box::new(Self::replace_idx_in_prop(b, from, to)),
+            ),
+            PTerm::Or(a, b) => PTerm::Or(
+                Box::new(Self::replace_idx_in_prop(a, from, to)),
+                Box::new(Self::replace_idx_in_prop(b, from, to)),
+            ),
+            PTerm::Pred(pf, a) => PTerm::Pred(*pf, Box::new(Self::replace_idx_in_term(a, from, to))),
+            other => other.clone(),
+        }
+    }
+
+    fn refl_discharge(reduced_goal: &PTerm) -> Option<Vec<usize>> {
+        match reduced_goal {
+            PTerm::Eq(a, b) | PTerm::Cmp(IdxCmp::Eq, a, b) if a.normalize() == b.normalize() => {
+                Some(Vec::new())
+            }
+            _ => None,
+        }
+    }
+
+    fn eval_ground_idx(t: &ITerm) -> Option<i128> {
+        match t.normalize() {
+            ITerm::Num(n) => n.as_str().parse::<i128>().ok(),
+            ITerm::Bin(op, a, b) => {
+                let x = Self::eval_ground_idx(&a)?;
+                let y = Self::eval_ground_idx(&b)?;
+                match op {
+                    IdxOp::Add => x.checked_add(y),
+                    IdxOp::Sub => x.checked_sub(y),
+                    IdxOp::Mul => x.checked_mul(y),
+                }
+            }
+            _ => None,
+        }
+    }
+
+    fn eval_ground_prop(p: &PTerm) -> Option<bool> {
+        match p {
+            PTerm::Lit(b) => Some(*b),
+            PTerm::Eq(a, b) => {
+                let na = a.normalize();
+                let nb = b.normalize();
+                if na == nb {
+                    Some(true)
+                } else if let (Some(x), Some(y)) = (Self::eval_ground_idx(&na), Self::eval_ground_idx(&nb)) {
+                    Some(x == y)
+                } else {
+                    None
+                }
+            }
+            PTerm::Cmp(op, a, b) => {
+                let x = Self::eval_ground_idx(a)?;
+                let y = Self::eval_ground_idx(b)?;
+                Some(match op {
+                    IdxCmp::Lt => x < y,
+                    IdxCmp::Le => x <= y,
+                    IdxCmp::Gt => x > y,
+                    IdxCmp::Ge => x >= y,
+                    IdxCmp::Eq => x == y,
+                    IdxCmp::Ne => x != y,
+                })
+            }
+            PTerm::Not(q) => Self::eval_ground_prop(q).map(|b| !b),
+            PTerm::And(a, b) => {
+                let x = Self::eval_ground_prop(a)?;
+                if !x {
+                    Some(false)
+                } else {
+                    Self::eval_ground_prop(b)
+                }
+            }
+            PTerm::Or(a, b) => {
+                let x = Self::eval_ground_prop(a)?;
+                if x {
+                    Some(true)
+                } else {
+                    Self::eval_ground_prop(b)
+                }
+            }
+            PTerm::Pred(PredFn::NonZero, a) => Self::eval_ground_idx(a).map(|x| x != 0),
+            _ => None,
+        }
+    }
+
+    fn decide_discharge(reduced_goal: &PTerm) -> Option<Vec<usize>> {
+        if Self::eval_ground_prop(reduced_goal) == Some(true) {
+            Some(Vec::new())
+        } else {
+            None
+        }
+    }
+
+    fn omega_discharge(&self, evidence: &Evidence, goal: &PTerm, reduced_goal: &PTerm) -> Option<Vec<usize>> {
+        if let Some(used) = self.linear_discharge(evidence, goal) {
+            return Some(used);
+        }
+        if reduced_goal != goal {
+            if let Some(used) = self.linear_discharge(evidence, reduced_goal) {
+                return Some(used);
+            }
+        }
+        match reduced_goal {
+            PTerm::And(a, b) => {
+                let mut u1 = self.omega_discharge(evidence, a, a)?;
+                let u2 = self.omega_discharge(evidence, b, b)?;
+                for i in u2 {
+                    if !u1.contains(&i) {
+                        u1.push(i);
+                    }
+                }
+                Some(u1)
+            }
+            PTerm::Or(a, b) => self
+                .omega_discharge(evidence, a, a)
+                .or_else(|| self.omega_discharge(evidence, b, b)),
+            _ => None,
+        }
+    }
+
+    fn simp_rewrite_goal(&self, evidence: &Evidence, reduced_goal: &PTerm) -> (PTerm, Vec<usize>) {
+        // Collect scoped equalities newest-first; track exact item indices used.
+        let mut eqs: Vec<(usize, ITerm, ITerm)> = Vec::new();
+        for (idx, (_, q, _, _)) in evidence.items.iter().enumerate().rev() {
+            let rq = self.reduce_prop(q);
+            match rq {
+                PTerm::Eq(l, r) | PTerm::Cmp(IdxCmp::Eq, l, r) => {
+                    let nl = l.normalize();
+                    let nr = r.normalize();
+                    if nl != nr {
+                        eqs.push((idx, nl, nr));
+                    }
+                }
+                _ => {}
+            }
+        }
+        let mut cur = reduced_goal.clone();
+        let mut used: Vec<usize> = Vec::new();
+        for _ in 0..8 {
+            let mut changed = false;
+            for (idx, lhs, rhs) in &eqs {
+                let candidate = self.reduce_prop(&Self::replace_idx_in_prop(&cur, lhs, rhs));
+                if candidate != cur {
+                    cur = candidate;
+                    if !used.contains(idx) {
+                        used.push(*idx);
+                    }
+                    changed = true;
+                    break;
+                }
+            }
+            if !changed {
+                break;
+            }
+        }
+        (cur, used)
+    }
+
+    fn simp_discharge(&self, evidence: &Evidence, _goal: &PTerm, reduced_goal: &PTerm) -> Option<Vec<usize>> {
+        if let Some(u) = Self::refl_discharge(reduced_goal).or_else(|| Self::decide_discharge(reduced_goal)) {
+            return Some(u);
+        }
+        let (rewritten, mut used) = self.simp_rewrite_goal(evidence, reduced_goal);
+        if Self::refl_discharge(&rewritten).is_some() || Self::decide_discharge(&rewritten).is_some() {
+            return Some(used);
+        }
+        if let Some(i) = evidence.items.iter().rposition(|(_, q, _, _)| self.reduce_prop(q) == rewritten) {
+            if !used.contains(&i) {
+                used.push(i);
+            }
+            return Some(used);
+        }
+        None
+    }
+
+    fn grind_discharge(&self, evidence: &Evidence, goal: &PTerm, depth: usize) -> Option<Vec<usize>> {
+        if depth == 0 {
+            return None;
+        }
+        let reduced = self.reduce_prop(goal);
+        if let PTerm::And(a, b) = &reduced {
+            let mut u1 = self.grind_discharge(evidence, a, depth - 1)?;
+            let u2 = self.grind_discharge(evidence, b, depth - 1)?;
+            for i in u2 {
+                if !u1.contains(&i) {
+                    u1.push(i);
+                }
+            }
+            return Some(u1);
+        }
+        if let Some(u) = Self::refl_discharge(&reduced)
+            .or_else(|| Self::decide_discharge(&reduced))
+            .or_else(|| {
+                evidence
+                    .items
+                    .iter()
+                    .rposition(|(_, q, _, _)| self.reduce_prop(q) == reduced)
+                    .map(|i| vec![i])
+            })
+            .or_else(|| self.omega_discharge(evidence, goal, &reduced))
+            .or_else(|| self.simp_discharge(evidence, goal, &reduced))
+        {
+            return Some(u);
+        }
+        let (rewritten, mut used) = self.simp_rewrite_goal(evidence, &reduced);
+        if rewritten != reduced {
+            if let Some(more) = self.omega_discharge(evidence, &rewritten, &rewritten) {
+                for i in more {
+                    if !used.contains(&i) {
+                        used.push(i);
+                    }
+                }
+                return Some(used);
+            }
+        }
+        if let PTerm::Or(a, b) = &reduced {
+            return self
+                .grind_discharge(evidence, a, depth - 1)
+                .or_else(|| self.grind_discharge(evidence, b, depth - 1));
+        }
+        None
     }
 
     /// Proof-goal matching with named-helper reduction: the proof layer
@@ -6758,6 +7177,14 @@ impl Checker {
                 PTerm::Eq(Box::new(self.reduce_idx(&a)), Box::new(self.reduce_idx(&b)))
             }
             PTerm::Not(q) => PTerm::Not(Box::new(self.reduce_prop(&q))),
+            PTerm::And(a, b) => PTerm::And(
+                Box::new(self.reduce_prop(&a)),
+                Box::new(self.reduce_prop(&b)),
+            ),
+            PTerm::Or(a, b) => PTerm::Or(
+                Box::new(self.reduce_prop(&a)),
+                Box::new(self.reduce_prop(&b)),
+            ),
             PTerm::Pred(pf, a) => PTerm::Pred(pf, Box::new(self.reduce_idx(&a))),
             other => other,
         }
@@ -6809,7 +7236,17 @@ impl Checker {
                 op,
                 Box::new(self.reduce_idx_fuel(&a, fuel - 1)),
                 Box::new(self.reduce_idx_fuel(&b, fuel - 1)),
-            ),
+            ).normalize(),
+            ITerm::Inst(call)
+                if call.types.is_empty()
+                    && call.dictionaries.is_empty()
+                    && call.arguments.is_empty() =>
+            {
+                match &call.head {
+                    IndexHead::Function(id) => ITerm::Fn(id.clone().into()),
+                    _ => ITerm::Inst(call),
+                }
+            }
             ITerm::TyFamily(..) => self.uni.resolve_idx(&t),
             other => other,
         }
@@ -11064,7 +11501,10 @@ impl Checker {
                     let key = BranchKey::Ctor { name: name.clone(), arity, list: list_shaped };
                     self.bind_column_facts(&mut branch_rows, &col0, &key, ctx_span)?;
                     let mut branch_expected = expected.clone();
-                    if !parts.ty_refinements.is_empty() || !parts.idx_refinements.is_empty() {
+                    if !parts.ty_refinements.is_empty()
+                        || !parts.idx_refinements.is_empty()
+                        || !parts.local_idx_refinements.is_empty()
+                    {
                         // When a dependent constructor field binder (like `d :: Nat` in
                         // `SWDim :: (d :: Nat) -> ShapeWitness rest -> ShapeWitness (Dim d rest)`)
                         // was promoted to a GADT skolem `$gadt_i_k` and every row binds
@@ -11129,9 +11569,31 @@ impl Checker {
                         for (k, v) in &skolem_to_pat {
                             refine_map.insert(k.clone(), v.clone());
                         }
-                        branch_expected = self.uni.zonk(&Self::subst_ty(&branch_expected, &refine_map));
+                        let mut local_refine_map: HashMap<LocalId, ITerm> = HashMap::new();
+                        for (lid, v) in &parts.local_idx_refinements {
+                            let vt = Ty::Idx(Box::new(v.clone()));
+                            let v2 = if skolem_to_pat.is_empty() {
+                                vt
+                            } else {
+                                Self::subst_ty(&vt, &skolem_to_pat)
+                            };
+                            if let Ty::Idx(it) = self.uni.zonk(&v2) {
+                                local_refine_map.insert(*lid, it.normalize());
+                            }
+                        }
+                        if !refine_map.is_empty() {
+                            branch_expected = self.uni.zonk(&Self::subst_ty(&branch_expected, &refine_map));
+                        }
+                        if !local_refine_map.is_empty() {
+                            branch_expected = self.uni.zonk(&branch_expected.subst_local_values(&local_refine_map));
+                        }
                         for bt in &mut branch_tys {
-                            *bt = self.uni.zonk(&Self::subst_ty(bt, &refine_map));
+                            if !refine_map.is_empty() {
+                                *bt = self.uni.zonk(&Self::subst_ty(bt, &refine_map));
+                            }
+                            if !local_refine_map.is_empty() {
+                                *bt = self.uni.zonk(&bt.subst_local_values(&local_refine_map));
+                            }
                         }
                         for row in &mut branch_rows {
                             for (_, _, scheme) in &mut row.env.locals {
@@ -11144,6 +11606,9 @@ impl Checker {
                                 }
                                 if !filtered.is_empty() {
                                     scheme.ty = self.uni.zonk(&Self::subst_ty(&scheme.ty, &filtered));
+                                }
+                                if !local_refine_map.is_empty() {
+                                    scheme.ty = self.uni.zonk(&scheme.ty.subst_local_values(&local_refine_map));
                                 }
                             }
                         }
@@ -12087,6 +12552,7 @@ impl Checker {
                     res_args: res_args.iter().map(|t| Self::subst_ty(t, &map)).collect(),
                     ty_refinements: HashMap::new(),
                     idx_refinements: HashMap::new(),
+                    local_idx_refinements: HashMap::new(),
                     dep_field_skolems: Vec::new(),
                 })
             }
@@ -12133,6 +12599,7 @@ impl Checker {
         local_idx_metas: &[usize],
         ty_refinements: &mut HashMap<String, Ty>,
         idx_refinements: &mut HashMap<String, ITerm>,
+        local_idx_refinements: &mut HashMap<LocalId, ITerm>,
     ) -> std::result::Result<(), CtorMatch> {
         if self.uni.unify(a, b).is_ok() {
             return Ok(());
@@ -12161,9 +12628,41 @@ impl Checker {
             }
             (Ty::Idx(ia), Ty::Idx(ib)) => match ib.normalize() {
                 ITerm::Var(rigid_idx) => {
+                    if let Some(prev) = idx_refinements.get(rigid_idx.as_str()).cloned() {
+                        if self.uni.unify_idx(ia, &prev).is_ok() {
+                            return Ok(());
+                        }
+                        let zia = self.uni.resolve_idx(ia).normalize();
+                        let zp = self.uni.resolve_idx(&prev).normalize();
+                        if idx_ground(&Ty::Idx(Box::new(zia.clone())))
+                            && idx_ground(&Ty::Idx(Box::new(zp.clone())))
+                        {
+                            return Err(CtorMatch::Refuted);
+                        }
+                        return Err(CtorMatch::Unknown(crate::diagnostic!("{} vs {}", zia, zp)));
+                    }
                     self.promote_local_metas(local_ty_metas, local_idx_metas);
                     let refined = self.uni.resolve_idx(ia).normalize();
                     idx_refinements.insert(rigid_idx.to_string(), refined);
+                    Ok(())
+                }
+                ITerm::LocalValue(rigid_local) => {
+                    if let Some(prev) = local_idx_refinements.get(&rigid_local).cloned() {
+                        if self.uni.unify_idx(ia, &prev).is_ok() {
+                            return Ok(());
+                        }
+                        let zia = self.uni.resolve_idx(ia).normalize();
+                        let zp = self.uni.resolve_idx(&prev).normalize();
+                        if idx_ground(&Ty::Idx(Box::new(zia.clone())))
+                            && idx_ground(&Ty::Idx(Box::new(zp.clone())))
+                        {
+                            return Err(CtorMatch::Refuted);
+                        }
+                        return Err(CtorMatch::Unknown(crate::diagnostic!("{} vs {}", zia, zp)));
+                    }
+                    self.promote_local_metas(local_ty_metas, local_idx_metas);
+                    let refined = self.uni.resolve_idx(ia).normalize();
+                    local_idx_refinements.insert(rigid_local, refined);
                     Ok(())
                 }
                 _ => {
@@ -12183,6 +12682,7 @@ impl Checker {
                         local_idx_metas,
                         ty_refinements,
                         idx_refinements,
+                        local_idx_refinements,
                     )?;
                 }
                 Ok(())
@@ -12196,6 +12696,7 @@ impl Checker {
                         local_idx_metas,
                         ty_refinements,
                         idx_refinements,
+                        local_idx_refinements,
                     )?;
                 }
                 Ok(())
@@ -12225,7 +12726,6 @@ impl Checker {
             .ctor_local_ty_params
             .get(&(v.module.clone(), v.name.clone()))
             .cloned();
-        let is_data_instance = local_ty_params.is_some();
         if let Some(ltps) = local_ty_params {
             for tp in ltps {
                 let m = self.uni.fresh();
@@ -12245,21 +12745,19 @@ impl Checker {
             meta_of.insert(p.name().to_string(), m);
         }
         let mut dep_field_metas: Vec<(usize, usize)> = Vec::new();
-        if is_data_instance {
-            for (i, (b, t, _)) in parts.fields.iter().enumerate() {
-                if !meta_of.contains_key(b)
-                    && matches!(t, Ty::Nat | Ty::Int)
-                    && parts.res_args.iter().any(|r| ty_mentions(r, b))
-                {
-                    let m = self.uni.fresh_idx();
-                    if let Ty::Idx(ref it) = m {
-                        if let ITerm::MVar(mid) = **it {
-                            local_idx_metas.push(mid);
-                            dep_field_metas.push((i, mid));
-                        }
+        for (i, (b, t, _)) in parts.fields.iter().enumerate() {
+            if !meta_of.contains_key(b)
+                && matches!(t, Ty::Nat | Ty::Int)
+                && parts.res_args.iter().any(|r| ty_mentions(r, b))
+            {
+                let m = self.uni.fresh_idx();
+                if let Ty::Idx(ref it) = m {
+                    if let ITerm::MVar(mid) = **it {
+                        local_idx_metas.push(mid);
+                        dep_field_metas.push((i, mid));
                     }
-                    meta_of.insert(b.clone(), m);
                 }
+                meta_of.insert(b.clone(), m);
             }
         }
         // Solve the index/type equations on a trial substitution and commit it
@@ -12273,6 +12771,7 @@ impl Checker {
             .collect();
         let mut ty_refinements: HashMap<String, Ty> = HashMap::new();
         let mut idx_refinements: HashMap<String, ITerm> = HashMap::new();
+        let mut local_idx_refinements: HashMap<LocalId, ITerm> = HashMap::new();
         if v.module == "<builtin>" && v.name == "Refl" && ty_args.len() == 2 {
             if let Err(outcome) = self.match_refl_eq(
                 &ty_args[0],
@@ -12284,30 +12783,40 @@ impl Checker {
                 return Ok(outcome);
             }
         } else {
-            for (a, b) in res.iter().zip(ty_args.iter()) {
-                if is_data_instance {
-                    if let Err(outcome) = self.match_data_instance_arg(
-                        a,
-                        b,
-                        &local_ty_metas,
-                        &local_idx_metas,
-                        &mut ty_refinements,
-                        &mut idx_refinements,
-                    ) {
+            let mut ret_ty = &v.scheme.ty;
+            while let Ty::Fun(_, _, _, cod) | Ty::Pi { cod, .. } = ret_ty {
+                ret_ty = cod;
+            }
+            let nat_positions: Vec<bool> = match ret_ty {
+                Ty::Adt(adt_name, _) => self
+                    .lookup_known_type(adt_name)
+                    .map(|info| {
+                        info.param_kinds
+                            .iter()
+                            .map(|k| matches!(k, ParamKind::Val(Ty::Nat)))
+                            .collect()
+                    })
+                    .unwrap_or_default(),
+                _ => Vec::new(),
+            };
+            for (pos, (a, b)) in res.iter().zip(ty_args.iter()).enumerate() {
+                if let Err(outcome) = self.match_data_instance_arg(
+                    a,
+                    b,
+                    &local_ty_metas,
+                    &local_idx_metas,
+                    &mut ty_refinements,
+                    &mut idx_refinements,
+                    &mut local_idx_refinements,
+                ) {
+                    if nat_positions.get(pos).copied().unwrap_or(false)
+                        && nat_idx_apart(&self.uni.zonk(a), &self.uni.zonk(b))
+                    {
                         self.uni.rollback_to(trial);
-                        return Ok(outcome);
-                    }
-                } else {
-                    if self.uni.unify(a, b).is_ok() {
-                        continue;
-                    }
-                    let za = self.uni.zonk(a);
-                    let zb = self.uni.zonk(b);
-                    self.uni.rollback_to(trial);
-                    if idx_ground(&za) && idx_ground(&zb) {
                         return Ok(CtorMatch::Refuted);
                     }
-                    return Ok(CtorMatch::Unknown(crate::diagnostic!("{} vs {}", za, zb)));
+                    self.uni.rollback_to(trial);
+                    return Ok(outcome);
                 }
             }
         }
@@ -12348,8 +12857,38 @@ impl Checker {
             res_args,
             ty_refinements,
             idx_refinements,
+            local_idx_refinements,
             dep_field_skolems,
         }))
+    }
+}
+
+/// Lower bound for a `Nat`-sorted index term (matching `compiler/Cinch.Infer.cinch`'s
+/// `natural-index-minimum` / `coverage-index-apart`).
+fn nat_idx_min(it: &ITerm) -> Option<i128> {
+    match it.normalize() {
+        ITerm::Num(d) => d.parse::<i128>().ok().filter(|&v| v >= 0),
+        ITerm::Bin(IdxOp::Add, a, b) => nat_idx_min(&a)?.checked_add(nat_idx_min(&b)?),
+        ITerm::Bin(IdxOp::Mul, a, b) => nat_idx_min(&a)?.checked_mul(nat_idx_min(&b)?),
+        ITerm::Var(_) | ITerm::LocalValue(_) | ITerm::MVar(_) => Some(0),
+        _ => None,
+    }
+}
+
+fn nat_idx_apart(a: &Ty, b: &Ty) -> bool {
+    let (Ty::Idx(ia), Ty::Idx(ib)) = (a, b) else { return false };
+    match (ia.normalize(), ib.normalize()) {
+        (ITerm::Num(da), other) => da
+            .parse::<i128>()
+            .ok()
+            .zip(nat_idx_min(&other))
+            .is_some_and(|(x, min_b)| min_b > x),
+        (other, ITerm::Num(db)) => db
+            .parse::<i128>()
+            .ok()
+            .zip(nat_idx_min(&other))
+            .is_some_and(|(y, min_a)| min_a > y),
+        _ => false,
     }
 }
 

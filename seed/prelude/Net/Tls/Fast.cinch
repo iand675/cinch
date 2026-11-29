@@ -39,6 +39,7 @@ module Net.Tls.Fast where
   export tls-aead-key-new, tls-aead-key-destroy, tls-aead-key-seq, tls-aead-key-set-seq
   export tls-aead-key-iv-addr, tls-aead-key-scratch-addr
   export tls-suite-code-aes128-gcm, tls-suite-code-aes256-gcm, tls-suite-code-chacha20
+  export tls-fast-max-seq
 
   -- Zero-alloc in-place nonce & AEAD primitives
   export tls-fast-nonce
@@ -51,13 +52,23 @@ module Net.Tls.Fast where
   export TlsFastRecord, tls-fast-record-ok, tls-fast-record-addr, tls-fast-record-len, tls-fast-record-type
   export tls-fast-record-seal-in-place, tls-fast-record-open-in-place
 
-  -- Zero-copy connection & Crypto.Tls server handshake handoff
-  export TlsFastConn, tls-fast-conn-empty, tls-fast-conn-from-keys, tls-fast-conn-destroy, tls-fast-conn-is-valid
+  -- Zero-copy connection & Crypto.Tls client/server handshake handoff
+  export TlsFastConn, tls-fast-conn-empty, tls-fast-conn-from-keys, tls-fast-conn-from-tkm, tls-fast-conn-destroy, tls-fast-conn-is-valid
   export tls-fast-conn-tx-key, tls-fast-conn-rx-key
   export tls-fast-conn-seal-in-place, tls-fast-conn-open-in-place
+  export tls-fast-conn-update-tx-key, tls-fast-conn-update-rx-key
   export TlsFastHandshake, tls-fast-server-new, tls-fast-server-feed
   export tls-fast-server-handshake-complete, tls-fast-server-state
-  export tls-fast-server-handoff-keys, tls-fast-server-handoff-exported
+  export tls-fast-server-handoff, tls-fast-server-handoff-keys, tls-fast-server-handoff-exported
+  export TlsFastClientHandshake, tls-fast-client-start, tls-fast-client-feed
+  export tls-fast-client-handshake-complete, tls-fast-client-state, tls-fast-client-handoff
+
+  -- Phase-indexed compile-time-safe TLS 1.3 channel handles (rigid-index GADT)
+  export TlsTypedChannel, TlsChanHandshaking, TlsChanEstablished, TlsChanClosed
+  export tls-typed-client-start, tls-typed-client-feed, tls-typed-client-establish
+  export tls-typed-from-established, tls-typed-conn, tls-typed-phase
+  export tls-typed-seal-in-place, tls-typed-open-in-place
+  export tls-typed-update-tx-key, tls-typed-update-rx-key, tls-typed-close
 
   -- =========================================================================
   -- 0. Internal #[no-alloc] helpers & DMA slab layout constants
@@ -282,6 +293,13 @@ module Net.Tls.Fast where
   tls-suite-code-chacha20 :: U8
   tls-suite-code-chacha20 = 3
 
+  -- | RFC 8446 section 5.3 exclusive upper bound on 64-bit sequence numbers (`2^64 - 1`).
+  -- Attempting to seal or open at `tls-fast-max-seq` fails closed instead of wrapping.
+  #[inline(always)]
+  #[no-alloc]
+  tls-fast-max-seq :: U64
+  tls-fast-max-seq = 0xFFFFFFFFFFFFFFFF
+
   #[inline(always)]
   #[no-alloc]
   na-true :: Bool
@@ -364,6 +382,19 @@ module Net.Tls.Fast where
     rec-inner-type :: U8
     rec-ok :: U8
     rec-pad :: U16
+
+  -- | Native compile-time ABI verification of the zero-alloc 16-byte TLS 1.3 POD handles.
+  proof tls-fast-pod-abi ::
+    Eq (SizeOf TlsAeadKey) 16
+    && Eq (AlignOf TlsAeadKey) 8
+    && Eq (OffsetOf TlsAeadKey aead-suite) 8
+    && Eq (OffsetOf TlsAeadKey aead-slab-size) 12
+    && Eq (SizeOf TlsFastRecord) 16
+    && Eq (AlignOf TlsFastRecord) 8
+    && Eq (OffsetOf TlsFastRecord rec-payload-len) 8
+    && Eq (OffsetOf TlsFastRecord rec-inner-type) 12
+    && Eq (OffsetOf TlsFastRecord rec-ok) 13
+  proof tls-fast-pod-abi = Proof.search "decide"
 
   #[inline(always)]
   #[no-alloc]
@@ -1223,6 +1254,30 @@ module Net.Tls.Fast where
     bit-or-u128
       (u64-to-u128 (swap-bytes-u64 aad-bits))
       (wrapping-shl-u128 (u64-to-u128 (swap-bytes-u64 ct-bits)) 64)
+
+  #[inline(always)]
+  #[no-alloc]
+  ghash-block-lo-u64 :: U128 -> U64
+  ghash-block-lo-u64 blk = wrapping-u128-to-u64 blk
+
+  #[inline(always)]
+  #[no-alloc]
+  ghash-block-hi-u64 :: U128 -> U64
+  ghash-block-hi-u64 blk = wrapping-u128-to-u64 (wrapping-shr-u128 blk 64)
+
+  -- | Universally proved over all 2^64 `(aad, ct)` pairs via LRAT KernelCert
+  -- directly against `ghash-length-block`: the low 64-bit lane encodes `aad * 8` big-endian.
+  rewrite ghash-length-block-aad-bits forall (aad :: U32) (ct :: U32). where
+    match (swap-bytes-u64 (ghash-block-lo-u64 (ghash-length-block aad ct)))
+    replace (wrapping-shl-u64 (u32-to-u64 aad) 3)
+    justify verify
+
+  -- | Universally proved over all 2^64 `(aad, ct)` pairs via LRAT KernelCert
+  -- directly against `ghash-length-block`: the high 64-bit lane encodes `ct * 8` big-endian.
+  rewrite ghash-length-block-ct-bits forall (aad :: U32) (ct :: U32). where
+    match (swap-bytes-u64 (ghash-block-hi-u64 (ghash-length-block aad ct)))
+    replace (wrapping-shl-u64 (u32-to-u64 ct) 3)
+    justify verify
 
   -- | Pure portable in-place GCTR encryption/decryption over `[buf-addr .. buf-addr + len)`.
   #[no-alloc]
@@ -2664,6 +2719,8 @@ module Net.Tls.Fast where
   tls-fast-record-seal-in-place :: TlsAeadKey -> U64 -> I64 -> U32 -> U8 ->{MVar} U32
   tls-fast-record-seal-in-place key seq rec-addr plaintext-len inner-type =
     if gt-u32 plaintext-len 16384 then 0
+    else if eq-u8 inner-type 0 then 0
+    else if eq-u64 seq tls-fast-max-seq then 0
     else if eq-u64 key.aead-dma-base 0 then 0
     else
       let inner-len = wrapping-add-u32 plaintext-len 1 in
@@ -2854,31 +2911,87 @@ module Net.Tls.Fast where
     if io-error-is-ok e1 then e2 else e1
 
   -- | Seal an outbound TLS 1.3 record in-place on `conn`, automatically advancing TX seq.
+  -- Fails closed (`0`) when `seq == tls-fast-max-seq` (`2^64 - 1`) to prevent nonce reuse.
   #[no-alloc]
   tls-fast-conn-seal-in-place :: TlsFastConn -> I64 -> U32 -> U8 ->{MVar} U32
   tls-fast-conn-seal-in-place conn rec-addr plaintext-len inner-type =
     let tx = tls-fast-conn-tx-key conn in
     let seq = tls-aead-key-seq tx in
-    let wire-len = tls-fast-record-seal-in-place tx seq rec-addr plaintext-len inner-type in
-    if gt-u32 wire-len 0 then
-      let _ = tls-aead-key-set-seq tx (wrapping-add-u64 seq 1) in
-      wire-len
-    else 0
+    if eq-u64 seq tls-fast-max-seq then 0
+    else
+      let wire-len = tls-fast-record-seal-in-place tx seq rec-addr plaintext-len inner-type in
+      if gt-u32 wire-len 0 then
+        let _ = tls-aead-key-set-seq tx (wrapping-add-u64 seq 1) in
+        wire-len
+      else 0
 
   -- | Open an inbound TLS 1.3 record in-place on `conn`, automatically advancing RX seq.
+  -- Fails closed (`rec-ok == 0`) when `seq == tls-fast-max-seq` (`2^64 - 1`).
   #[no-alloc]
   tls-fast-conn-open-in-place :: TlsFastConn -> I64 -> U32 ->{MVar} TlsFastRecord
   tls-fast-conn-open-in-place conn rec-addr wire-len =
     let rx = tls-fast-conn-rx-key conn in
     let seq = tls-aead-key-seq rx in
-    let res = tls-fast-record-open-in-place rx seq rec-addr wire-len in
-    if ne-u8 res.rec-ok 0 then
-      let _ = tls-aead-key-set-seq rx (wrapping-add-u64 seq 1) in
-      res
-    else res
+    if eq-u64 seq tls-fast-max-seq then tls-fast-record-err ()
+    else
+      let res = tls-fast-record-open-in-place rx seq rec-addr wire-len in
+      if ne-u8 res.rec-ok 0 then
+        let _ = tls-aead-key-set-seq rx (wrapping-add-u64 seq 1) in
+        res
+      else res
+
+  -- | Re-key an existing DMA `TlsAeadKey` slab in place (zero new DMA allocations):
+  -- zeroes previous round keys, expands `(new-key, new-iv)`, and resets sequence to `0`.
+  rekey-aead-slab-in-place :: TlsAeadKey -> Bytes -> Bytes ->{MVar} Bool
+  rekey-aead-slab-in-place k new-key new-iv =
+    if eq-u64 k.aead-dma-base 0 then False
+    else if not (key-lengths-valid k.aead-suite new-key new-iv) then False
+    else
+      let base = wrapping-u64-to-i64 k.aead-dma-base in
+      let _ = raw-zero-bytes base 0 384 in
+      let _ = init-aead-dma-slab k.aead-suite k.aead-hw-aes base new-key new-iv in
+      True
+
+  -- | Rotate the TX traffic key/IV of `conn` in place (RFC 8446 section 7.2 KeyUpdate)
+  -- and reset the TX sequence number to `0` without reallocating the DMA slab.
+  tls-fast-conn-update-tx-key :: TlsFastConn -> Bytes -> Bytes ->{MVar} Bool
+  tls-fast-conn-update-tx-key conn new-key new-iv =
+    rekey-aead-slab-in-place (tls-fast-conn-tx-key conn) new-key new-iv
+
+  -- | Rotate the RX traffic key/IV of `conn` in place (RFC 8446 section 7.2 KeyUpdate)
+  -- and reset the RX sequence number to `0` without reallocating the DMA slab.
+  tls-fast-conn-update-rx-key :: TlsFastConn -> Bytes -> Bytes ->{MVar} Bool
+  tls-fast-conn-update-rx-key conn new-key new-iv =
+    rekey-aead-slab-in-place (tls-fast-conn-rx-key conn) new-key new-iv
+
+  nat-seq-to-u64 :: Nat -> Option U64
+  nat-seq-to-u64 n =
+    if n >= tls-max-record-seq then None
+    else case checked-nat-to-i64 n of
+      Some s -> Some (wrapping-i64-to-u64 s)
+      None -> None
+
+  -- | Construct a bidirectional zero-copy `TlsFastConn` directly from `Crypto.Tls.TlsTrafficKeyMaterial`,
+  -- installing both traffic keys/IVs and synchronizing exact active TX/RX sequence numbers.
+  tls-fast-conn-from-tkm :: TlsTrafficKeyMaterial ->{IO, MVar} TlsFastConn
+  tls-fast-conn-from-tkm tkm =
+    case (nat-seq-to-u64 (tls-tkm-tx-seq tkm), nat-seq-to-u64 (tls-tkm-rx-seq tkm)) of
+      (Some tx-seq, Some rx-seq) ->
+        let conn = tls-fast-conn-from-keys
+              (tls-tkm-suite tkm)
+              (tls-tkm-tx-key tkm)
+              (tls-tkm-tx-iv tkm)
+              (tls-tkm-rx-key tkm)
+              (tls-tkm-rx-iv tkm) in
+        if tls-fast-conn-is-valid conn then
+          let _ = tls-aead-key-set-seq (tls-fast-conn-tx-key conn) tx-seq in
+          let _ = tls-aead-key-set-seq (tls-fast-conn-rx-key conn) rx-seq in
+          conn
+        else tls-fast-conn-empty ()
+      _ -> tls-fast-conn-empty ()
 
   -- =========================================================================
-  -- 10. `Crypto.Tls` Server Handshake Wrapper & Traffic-Key Handoff
+  -- 10. `Crypto.Tls` Server & Client Handshake Wrappers & Traffic-Key Handoff
   -- =========================================================================
 
   -- | Wrapper driving a `Crypto.Tls.TlsServer` handshake before handing off
@@ -2911,6 +3024,14 @@ module Net.Tls.Fast where
   tls-fast-server-state hs = case hs of
     MkTlsFastHandshake srv -> tls-server-state srv
 
+  -- | Hand off the actual negotiated RFC 8446 1-RTT server traffic keys and sequence
+  -- numbers directly into a zero-copy `TlsFastConn` once the handshake is complete.
+  tls-fast-server-handoff :: TlsFastHandshake ->{IO, MVar} TlsFastConn
+  tls-fast-server-handoff hs = case hs of
+    MkTlsFastHandshake srv -> case tls-server-traffic-keys srv of
+      Err _ -> tls-fast-conn-empty ()
+      Ok tkm -> tls-fast-conn-from-tkm tkm
+
   -- | Hand off negotiated cipher suite and traffic secrets/keys into a zero-copy
   -- `TlsFastConn` once `tls-fast-server-handshake-complete` is `True`.
   -- Returns an invalid `TlsFastConn` if handshake is incomplete or keys invalid.
@@ -2940,3 +3061,127 @@ module Net.Tls.Fast where
               Ok rx-key -> case tls-server-export-keying-material srv "EXPORTER-cinch-fast-c2s-iv" context 12 of
                 Err _ -> tls-fast-conn-empty ()
                 Ok rx-iv -> tls-fast-conn-from-keys suite tx-key tx-iv rx-key rx-iv
+
+  -- | Wrapper driving a `Crypto.Tls.TlsClient` handshake before handing off
+  -- real 1-RTT traffic keys to the zero-copy `TlsFastConn` record layer.
+  data TlsFastClientHandshake where
+    MkTlsFastClientHandshake :: TlsClient -> TlsFastClientHandshake
+
+  -- | Start a TLS 1.3 client handshake via `Crypto.Tls.tls-client-start`.
+  tls-fast-client-start :: TlsConfig -> Bytes -> Result TlsError (TlsFastClientHandshake, Bytes)
+  tls-fast-client-start cfg entropy = case tls-client-start cfg entropy of
+    Err e -> Err e
+    Ok (cli, wire) -> Ok (MkTlsFastClientHandshake cli, wire)
+
+  -- | Feed incoming handshake wire bytes into `TlsFastClientHandshake`.
+  tls-fast-client-feed :: TlsFastClientHandshake -> Bytes -> Result TlsError (TlsFastClientHandshake, Bytes, Bytes, Bool)
+  tls-fast-client-feed hs incoming = case hs of
+    MkTlsFastClientHandshake cli -> case tls-client-feed cli incoming of
+      Err e -> Err e
+      Ok out ->
+        Ok (MkTlsFastClientHandshake (tls-out-state out), tls-out-wire out, tls-out-data out, tls-out-eof out)
+
+  -- | Return `True` once the underlying `Crypto.Tls.TlsClient` handshake is complete.
+  tls-fast-client-handshake-complete :: TlsFastClientHandshake -> Bool
+  tls-fast-client-handshake-complete hs = case hs of
+    MkTlsFastClientHandshake cli -> tls-client-handshake-complete cli
+
+  -- | Inspect the negotiated `TlsConnectionState` of the underlying client.
+  tls-fast-client-state :: TlsFastClientHandshake -> TlsConnectionState
+  tls-fast-client-state hs = case hs of
+    MkTlsFastClientHandshake cli -> tls-client-state cli
+
+  -- | Hand off the actual negotiated RFC 8446 1-RTT client traffic keys and sequence
+  -- numbers directly into a zero-copy `TlsFastConn` once the handshake is complete.
+  tls-fast-client-handoff :: TlsFastClientHandshake ->{IO, MVar} TlsFastConn
+  tls-fast-client-handoff hs = case hs of
+    MkTlsFastClientHandshake cli -> case tls-client-traffic-keys cli of
+      Err _ -> tls-fast-conn-empty ()
+      Ok tkm -> tls-fast-conn-from-tkm tkm
+
+  -- =========================================================================
+  -- 11. Phase-Indexed Compile-Time-Safe TLS 1.3 Channel Handles (GADT)
+  -- =========================================================================
+
+  -- | Phase-indexed TLS 1.3 channel handle (`0 = Handshaking`, `1 = Established 1-RTT`,
+  -- `2 = Closed`). Rigid-index GADT refinement makes calling 1-RTT seal, open, or
+  -- KeyUpdate on a handshaking or closed channel a compile-time type error.
+  data TlsTypedChannel (phase :: Nat) where
+    TlsChanHandshaking :: TlsClient -> TlsTypedChannel 0
+    TlsChanEstablished :: TlsFastConn -> TlsTypedChannel 1
+    TlsChanClosed :: TlsTypedChannel 2
+
+  -- | Begin a TLS 1.3 client handshake in phase `0` (`Handshaking`).
+  tls-typed-client-start :: TlsConfig -> Bytes -> Result TlsError (TlsTypedChannel 0, Bytes)
+  tls-typed-client-start cfg entropy = case tls-client-start cfg entropy of
+    Err e -> Err e
+    Ok (cli, wire) -> Ok (TlsChanHandshaking cli, wire)
+
+  -- | Feed incoming handshake wire bytes into a phase-`0` handshaking client channel.
+  tls-typed-client-feed :: TlsTypedChannel 0 -> Bytes -> Result TlsError (TlsTypedChannel 0, Bytes, Bytes, Bool)
+  tls-typed-client-feed ch incoming = case ch of
+    TlsChanHandshaking cli -> case tls-client-feed cli incoming of
+      Err e -> Err e
+      Ok out ->
+        Ok (TlsChanHandshaking (tls-out-state out), tls-out-wire out, tls-out-data out, tls-out-eof out)
+
+  -- | Promote a completed phase-`0` handshake into a phase-`1` established 1-RTT channel
+  -- by handing off the negotiated RFC 8446 traffic keys to a zero-copy `TlsFastConn`.
+  -- Fails closed with `Err` if the handshake has not reached `TlsEstablished`.
+  tls-typed-client-establish :: TlsTypedChannel 0 ->{IO, MVar} Result TlsError (TlsTypedChannel 1)
+  tls-typed-client-establish ch = case ch of
+    TlsChanHandshaking cli -> case tls-client-traffic-keys cli of
+      Err e -> Err e
+      Ok tkm ->
+        let conn = tls-fast-conn-from-tkm tkm in
+        if tls-fast-conn-is-valid conn then Ok (TlsChanEstablished conn)
+        else Err (TlsProtocolError AlertInternalError "failed to allocate zero-copy TLS 1.3 key slab")
+
+  -- | Wrap an already-established `TlsFastConn` in a phase-`1` typed channel.
+  tls-typed-from-established :: TlsFastConn -> TlsTypedChannel 1
+  tls-typed-from-established conn = TlsChanEstablished conn
+
+  -- | Extract the live 1-RTT `TlsFastConn` exclusively from an established (`phase == 1`)
+  -- channel. Handshaking (`0`) and closed (`2`) channels are statically refuted.
+  tls-typed-conn :: TlsTypedChannel 1 -> TlsFastConn
+  tls-typed-conn ch = case ch of
+    TlsChanEstablished conn -> conn
+
+  -- | Seal an outbound 1-RTT record in place exclusively on an established (`phase == 1`) channel.
+  #[no-alloc]
+  tls-typed-seal-in-place :: TlsTypedChannel 1 -> I64 -> U32 -> U8 ->{MVar} U32
+  tls-typed-seal-in-place ch rec-addr plaintext-len inner-type = case ch of
+    TlsChanEstablished conn -> tls-fast-conn-seal-in-place conn rec-addr plaintext-len inner-type
+
+  -- | Open an inbound 1-RTT record in place exclusively on an established (`phase == 1`) channel.
+  #[no-alloc]
+  tls-typed-open-in-place :: TlsTypedChannel 1 -> I64 -> U32 ->{MVar} TlsFastRecord
+  tls-typed-open-in-place ch rec-addr wire-len = case ch of
+    TlsChanEstablished conn -> tls-fast-conn-open-in-place conn rec-addr wire-len
+
+  -- | Rotate TX 1-RTT traffic keys exclusively on an established (`phase == 1`) channel.
+  tls-typed-update-tx-key :: TlsTypedChannel 1 -> Bytes -> Bytes ->{MVar} Bool
+  tls-typed-update-tx-key ch new-key new-iv = case ch of
+    TlsChanEstablished conn -> tls-fast-conn-update-tx-key conn new-key new-iv
+
+  -- | Rotate RX 1-RTT traffic keys exclusively on an established (`phase == 1`) channel.
+  tls-typed-update-rx-key :: TlsTypedChannel 1 -> Bytes -> Bytes ->{MVar} Bool
+  tls-typed-update-rx-key ch new-key new-iv = case ch of
+    TlsChanEstablished conn -> tls-fast-conn-update-rx-key conn new-key new-iv
+
+  -- | Inspect the protocol phase tag across any `TlsTypedChannel ph`.
+  tls-typed-phase :: forall (ph :: Nat). TlsTypedChannel ph -> Nat
+  tls-typed-phase ch = case ch of
+    TlsChanHandshaking _ -> 0
+    TlsChanEstablished _ -> 1
+    TlsChanClosed -> 2
+
+  -- | Close any phase-indexed TLS channel, zeroing/releasing established DMA slabs
+  -- and transitioning into the absorbing closed phase (`2`).
+  tls-typed-close :: forall (ph :: Nat). TlsTypedChannel ph ->{IO, MVar} TlsTypedChannel 2
+  tls-typed-close ch = case ch of
+    TlsChanHandshaking _ -> TlsChanClosed
+    TlsChanEstablished conn ->
+      let _ = tls-fast-conn-destroy conn in
+      TlsChanClosed
+    TlsChanClosed -> TlsChanClosed

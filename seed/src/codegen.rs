@@ -15810,18 +15810,15 @@ impl CoreEmitter<'_, '_> {
                 self.settle_tokens(dest.base());
                 match dest {
                     Dest::ValSlot { .. } => self.b.line("unreachable"),
-                    Dest::Ret if self.val_ret.is_some() => {
-                        let (sz, al) = self.val_ret.unwrap();
-                        match ValueAbi::of_size_align(sz, al) {
+                    _ => match (&self.cpr, &self.csr, self.val_ret) {
+                        (Some(cpr), _, _) => self.b.line(&format!("ret {} zeroinitializer", cpr.ty())),
+                        (None, Some(csr), _) => self.b.line(&format!("ret {} zeroinitializer", csr.ty())),
+                        (None, None, Some((sz, al))) => match ValueAbi::of_size_align(sz, al) {
                             ValueAbi::Zero | ValueAbi::SmallWord => self.b.line("ret i64 0"),
                             ValueAbi::SmallPair => self.b.line("ret { i64, i64 } zeroinitializer"),
                             ValueAbi::Indirect { .. } => self.b.line("ret void"),
-                        }
-                    }
-                    _ => match (&self.cpr, &self.csr) {
-                        (Some(cpr), _) => self.b.line(&format!("ret {} zeroinitializer", cpr.ty())),
-                        (None, Some(csr)) => self.b.line(&format!("ret {} zeroinitializer", csr.ty())),
-                        (None, None) => self.b.line(&format!("ret {} 0", self.ret.ty())),
+                        },
+                        (None, None, None) => self.b.line(&format!("ret {} 0", self.ret.ty())),
                     },
                 }
             }

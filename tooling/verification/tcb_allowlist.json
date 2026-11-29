@@ -507,31 +507,25 @@
     {
       "module": "Prim.Wide",
       "name": "aes-enc-round",
-      "reason": "Target-guarded hardware AES-NI / ARMv8 AES single encryption round audited by mem_contract.rs",
+      "reason": "Unreachable non-AES-CPU fallback stub (guarded by cpu-has-aes); x86_64 AES-NI and aarch64 ARMv8 AES arms are LRAT KernelCert verified",
       "audit_rule": "mem_contract:inline-asm-clobbers"
     },
     {
       "module": "Prim.Wide",
       "name": "aes-enc-last",
-      "reason": "Target-guarded hardware AES-NI / ARMv8 AES final encryption round audited by mem_contract.rs",
+      "reason": "Unreachable non-AES-CPU fallback stub (guarded by cpu-has-aes); x86_64 AES-NI and aarch64 ARMv8 AES arms are LRAT KernelCert verified",
       "audit_rule": "mem_contract:inline-asm-clobbers"
     },
     {
       "module": "Prim.Wide",
       "name": "aes-dec-round",
-      "reason": "Target-guarded hardware AES-NI / ARMv8 AES single decryption round audited by mem_contract.rs",
+      "reason": "Unreachable non-AES-CPU fallback stub (guarded by cpu-has-aes); x86_64 AES-NI and aarch64 ARMv8 AES arms are LRAT KernelCert verified",
       "audit_rule": "mem_contract:inline-asm-clobbers"
     },
     {
       "module": "Prim.Wide",
       "name": "aes-dec-last",
-      "reason": "Target-guarded hardware AES-NI / ARMv8 AES final decryption round audited by mem_contract.rs",
-      "audit_rule": "mem_contract:inline-asm-clobbers"
-    },
-    {
-      "module": "Prim.Wide",
-      "name": "clmul-u64",
-      "reason": "Target-guarded hardware PCLMULQDQ / PMULL 64x64 carry-less multiply audited by mem_contract.rs",
+      "reason": "Unreachable non-AES-CPU fallback stub (guarded by cpu-has-aes); x86_64 AES-NI and aarch64 ARMv8 AES arms are LRAT KernelCert verified",
       "audit_rule": "mem_contract:inline-asm-clobbers"
     },
     {
@@ -550,12 +544,6 @@
       "module": "Text.Crc64",
       "name": "crc64-has-clmul",
       "reason": "Target-guarded CPUID hardware CLMUL capability probe audited by mem_contract.rs",
-      "audit_rule": "mem_contract:inline-asm-clobbers"
-    },
-    {
-      "module": "Text.Crc64",
-      "name": "crc64-clmul",
-      "reason": "Target-guarded hardware PCLMULQDQ / PMULL 64x64 carry-less multiply audited by mem_contract.rs",
       "audit_rule": "mem_contract:inline-asm-clobbers"
     },
     { "module": "Prim.Machine", "name": "i8-to-f32", "reason": "IEEE-754 float conversion (non-unsafe standard LLVM sitofp)", "audit_rule": "ieee754-float-ir:non-unsafe-standard-llvm" },

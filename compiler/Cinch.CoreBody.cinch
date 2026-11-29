@@ -340,6 +340,10 @@ module Cinch.CoreBody where
     CProofSearch s ty decide warrant ->
       let (doc, t1) = dense-type-doc dense ty table in
       (dense-node "proof-search" [doc, JBool decide, dense-proof warrant], t1)
+    CProofComb s ty rule args ->
+      let (doc, t1) = dense-type-doc dense ty table in
+      let (docs, t2) = dense-term dense args t1 in
+      (dense-node "proof-comb" [doc, JStr rule, docs], t2)
     CQualifiedUse s ty name role actuals evidence ->
       let (doc, t1) = dense-type-doc dense ty table in
       let (types, t2) = dense-type-docs dense actuals t1 in
@@ -990,6 +994,12 @@ module Cinch.CoreBody where
       JArr typeDoc (JArr decideDoc (JArr proofDoc JArrEnd)) ->
         (case (dense-type-of types typeDoc, dense-bool decideDoc, dense-proof-of proofDoc) of
           (Some ty, Some decide, Some warrant) -> Some (CProofSearch dense-zero ty decide warrant)
+          other -> None)
+      other -> None)
+    else if dense-same tag "proof-comb" then (case rest of
+      JArr typeDoc (JArr ruleDoc (JArr argsDoc JArrEnd)) ->
+        (case (dense-type-of types typeDoc, dense-text ruleDoc, dense-term-of types argsDoc) of
+          (Some ty, Some rule, Some args) -> Some (CProofComb dense-zero ty rule args)
           other -> None)
       other -> None)
     else if dense-same tag "qualified-use" then (case rest of

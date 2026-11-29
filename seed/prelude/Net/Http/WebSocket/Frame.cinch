@@ -336,6 +336,28 @@ module Net.Http.WebSocket.Frame where
     else if lt-u16 code 3000 then b-false
     else lt-u16 code 5000
 
+  -- | Universally proved over all 2^8 opcodes via LRAT KernelCert directly
+  -- against `ws-opcode-is-control` and `ws-opcode-is-data`: strictly disjoint.
+  rewrite ws-opcode-control-data-disjoint forall (op :: U8). where
+    match (both (ws-opcode-is-control op) (ws-opcode-is-data op))
+    replace False
+    justify verify
+
+  -- | Universally proved over all 2^8 opcodes via LRAT KernelCert: every valid
+  -- RFC 6455 opcode is either control or data (no reserved opcode is admitted).
+  rewrite ws-opcode-valid-partition forall (op :: U8). where
+    match (both (ws-opcode-is-valid op) (not-b (either (ws-opcode-is-control op) (ws-opcode-is-data op))))
+    replace False
+    justify verify
+
+  -- | Universally proved over all 2^16 U16 close codes via LRAT KernelCert:
+  -- RFC 6455 §7.4.1 out-of-range (< 1000 or >= 5000) and forbidden wire codes
+  -- (1005, 1006, 1015) are never accepted by `ws-close-code-is-valid`.
+  rewrite ws-close-code-rejects-forbidden forall (code :: U16). where
+    match (both (ws-close-code-is-valid code) (either (lt-u16 code 1000) (either (ge-u16 code 5000) (either (eq-u16 code 1005) (either (eq-u16 code 1006) (eq-u16 code 1015))))))
+    replace False
+    justify verify
+
   -- =========================================================================
   -- 2. RFC 6455 HTTP/1.1 & RFC 8441 HTTP/2 + HTTP/3 Handshake Helpers
   -- =========================================================================
@@ -396,6 +418,12 @@ module Net.Http.WebSocket.Frame where
     sh-h2 :: U32
     sh-h3 :: U32
     sh-h4 :: U32
+
+  proof ws-sha1-state-abi ::
+    Eq (SizeOf Sha1RegState) 20
+    && Eq (AlignOf Sha1RegState) 4
+    && Eq (OffsetOf Sha1RegState sh-h4) 16
+  proof ws-sha1-state-abi = Proof.search "decide"
 
   #[inline(always)]
   #[no-alloc]

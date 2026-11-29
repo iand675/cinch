@@ -1569,6 +1569,10 @@
       "path": "Net/Http/WebSocket/Hub.cinch"
     },
     {
+      "name": "Net.Http.WebSocket.Spec",
+      "path": "Net/Http/WebSocket/Spec.cinch"
+    },
+    {
       "name": "Store.Wal.Format",
       "path": "Store/Wal/Format.cinch"
     },
@@ -1607,6 +1611,10 @@
     {
       "name": "Net.Http.Proxy.Forward",
       "path": "Net/Http/Proxy/Forward.cinch"
+    },
+    {
+      "name": "Net.Http.Proxy.Spec",
+      "path": "Net/Http/Proxy/Spec.cinch"
     },
     {
       "name": "Net.Http.Grpc",
@@ -1651,6 +1659,10 @@
     {
       "name": "Net.Aeron.Transport",
       "path": "Net/Aeron/Transport.cinch"
+    },
+    {
+      "name": "Net.Aeron.Spec",
+      "path": "Net/Aeron/Spec.cinch"
     },
     {
       "name": "Net.Http.Server",
@@ -2073,6 +2085,7 @@
     "Net.Http.Static",
     "Net.Http.WebSocket.Frame",
     "Net.Http.WebSocket.Hub",
+    "Net.Http.WebSocket.Spec",
     "Store.Wal.Format",
     "Store.Wal.Engine",
     "Store.Wal.Spec",
@@ -2083,6 +2096,7 @@
     "Net.Http.Proxy.Maglev",
     "Net.Http.Proxy.Pool",
     "Net.Http.Proxy.Forward",
+    "Net.Http.Proxy.Spec",
     "Net.Http.Grpc",
     "Store.Kv.Engine",
     "Store.Kv.Server",
@@ -2094,6 +2108,7 @@
     "Store.Lsm.Engine",
     "Net.Aeron.Protocol",
     "Net.Aeron.Transport",
+    "Net.Aeron.Spec",
     "Net.Http.Server",
     "Net.Http.Compat",
     "Stream.Log.Partition",

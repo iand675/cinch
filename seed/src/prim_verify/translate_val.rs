@@ -142,6 +142,159 @@ pub fn lower_core_fn(
     lower_core_fn_for_word_bits(f, prim_bodies, 64)
 }
 
+/// Parse scalar `define`/`declare ... @"<name>"(<scalar_params...>)` signatures from LLVM IR
+/// so Core-side UF calls use exact LLVM parameter/return widths for Ackermann congruence.
+fn extract_llvm_fn_sigs(ir: &str) -> HashMap<String, (Vec<SemTy>, SemTy)> {
+    let mut sigs = HashMap::new();
+    for line in ir.lines() {
+        let trimmed = line.trim();
+        let rest = if let Some(r) = trimmed.strip_prefix("define ") {
+            r
+        } else if let Some(r) = trimmed.strip_prefix("declare ") {
+            r
+        } else {
+            continue;
+        };
+        let Some(at_q) = rest.find("@\"") else { continue };
+        let ret_section = rest[..at_q].trim();
+        let Some(ret_ty) = ret_section
+            .split_whitespace()
+            .rev()
+            .find_map(parse_llvm_scalar_ty)
+        else {
+            continue;
+        };
+        let after_q = &rest[at_q + 2..];
+        let Some(end_q) = after_q.find('"') else { continue };
+        let name = &after_q[..end_q];
+        let after_name = &after_q[end_q + 1..];
+        let Some(lparen) = after_name.find('(') else { continue };
+        let Some(rparen) = after_name.rfind(')') else { continue };
+        let params_str = after_name[lparen + 1..rparen].trim();
+        let mut p_tys = Vec::new();
+        let mut ok = true;
+        if !params_str.is_empty() {
+            for item in params_str.split(',') {
+                if let Some(st) = item.split_whitespace().find_map(parse_llvm_scalar_ty) {
+                    p_tys.push(st);
+                } else {
+                    ok = false;
+                    break;
+                }
+            }
+        }
+        if ok {
+            sigs.insert(name.to_string(), (p_tys, ret_ty));
+        }
+    }
+    sigs
+}
+
+fn record_uf_with_llvm_sig(
+    g: &mut SemGraph,
+    uf: &mut UfRegistry,
+    callee: &str,
+    arg_nodes: &[NodeId],
+    default_ret: SemTy,
+    llvm_sigs: &HashMap<String, (Vec<SemTy>, SemTy)>,
+) -> Result<NodeId, String> {
+    if let Some((sig_params, sig_ret)) = llvm_sigs.get(callee) {
+        if sig_params.len() == arg_nodes.len() {
+            let mut coerced_args = Vec::with_capacity(arg_nodes.len());
+            for (&an, &pty) in arg_nodes.iter().zip(sig_params.iter()) {
+                coerced_args.push(coerce_bv(g, an, pty)?);
+            }
+            let res = uf.record(g, callee, &coerced_args, *sig_ret);
+            return match *sig_ret {
+                SemTy::Bv(128) => Ok(res),
+                SemTy::Bv(w) if w < 64 => Ok(g.bv_zext(res, 64)),
+                _ => Ok(res),
+            };
+        }
+    }
+    if llvm_sigs.is_empty() {
+        Ok(uf.record(g, callee, arg_nodes, default_ret))
+    } else {
+        Err(format!(
+            "callee `{callee}` has no matching scalar LLVM signature for UF modeling"
+        ))
+    }
+}
+
+/// Compute the exact set of scalar `define @"<name>"` functions in `ir` that
+/// `inline_direct_calls` will inline (straight-line / trivial-linear-chain bodies
+/// with no conditional branches, switches, phis, or loops). Keeping Core and LLVM
+/// inlining strictly synchronized ensures Ackermann UF congruence matches 1-to-1!
+fn extract_inlinable_llvm_callees(ir: &str) -> HashSet<String> {
+    let mut out = HashSet::new();
+    let lines: Vec<&str> = ir.lines().collect();
+    let mut i = 0;
+    while i < lines.len() {
+        let trimmed = lines[i].trim();
+        if let Some(rest) = trimmed.strip_prefix("define ") {
+            if let Some(at_q) = rest.find("@\"") {
+                let ret_section = rest[..at_q].trim();
+                let after_q = &rest[at_q + 2..];
+                if let (Some(_ret_ty), Some(end_q)) = (
+                    ret_section.split_whitespace().rev().find_map(parse_llvm_scalar_ty),
+                    after_q.find('"'),
+                ) {
+                    let name = &after_q[..end_q];
+                    let mut body = Vec::new();
+                    let mut j = i + 1;
+                    while j < lines.len() {
+                        let bt = lines[j].trim();
+                        if bt == "}" {
+                            break;
+                        }
+                        if !bt.is_empty() && !bt.starts_with(';') {
+                            body.push(bt);
+                        }
+                        j += 1;
+                    }
+                    // Check straight-line / trivial-linear-chain property matching `inline_direct_calls`.
+                    let mut straight = true;
+                    let mut saw_ret = false;
+                    let mut k = 0;
+                    while k < body.len() {
+                        let t = body[k];
+                        if t.starts_with("br i1 ")
+                            || t.starts_with("switch ")
+                            || t.contains("= phi ")
+                            || t.starts_with("indirectbr ")
+                            || t.starts_with("invoke ")
+                        {
+                            straight = false;
+                            break;
+                        }
+                        if let Some(target) = t.strip_prefix("br label %") {
+                            if let Some(&next) = body.get(k + 1) {
+                                if next.strip_suffix(':') == Some(target.trim()) {
+                                    k += 2;
+                                    continue;
+                                }
+                            }
+                            straight = false;
+                            break;
+                        }
+                        if t.starts_with("ret ") {
+                            saw_ret = true;
+                        }
+                        k += 1;
+                    }
+                    if straight && saw_ret {
+                        out.insert(name.to_string());
+                    }
+                    i = j + 1;
+                    continue;
+                }
+            }
+        }
+        i += 1;
+    }
+    out
+}
+
 /// Lower a pure scalar/branching `Core::FnDef` using `word_bits` (32 or 64) for `Usize`/`Isize`.
 pub fn lower_core_fn_for_word_bits(
     f: &FnDef,
@@ -149,13 +302,18 @@ pub fn lower_core_fn_for_word_bits(
     word_bits: u16,
 ) -> Result<SemProgram, String> {
     let mut uf = UfRegistry::new(f.params.len());
-    lower_core_fn_with_env(f, prim_bodies, &HashMap::new(), word_bits, &mut uf, false)
+    let empty_sigs = HashMap::new();
+    let empty_inl = HashSet::new();
+    lower_core_fn_with_env(f, prim_bodies, &HashMap::new(), &empty_sigs, &empty_inl, word_bits, &mut uf, false)
 }
 
+#[allow(clippy::too_many_arguments)]
 fn lower_core_fn_with_env(
     f: &FnDef,
     prim_bodies: &HashMap<String, (Vec<SemParam>, SemTy, String)>,
     all_fns: &HashMap<String, &FnDef>,
+    llvm_sigs: &HashMap<String, (Vec<SemTy>, SemTy)>,
+    inlinable_callees: &HashSet<String>,
     word_bits: u16,
     uf: &mut UfRegistry,
     allow_uf: bool,
@@ -187,6 +345,8 @@ fn lower_core_fn_with_env(
         &env,
         prim_bodies,
         all_fns,
+        llvm_sigs,
+        inlinable_callees,
         &mut visiting,
         word_bits,
         uf,
@@ -238,6 +398,8 @@ fn lower_core_expr_ext(
     env: &HashMap<LocalId, NodeId>,
     prim_bodies: &HashMap<String, (Vec<SemParam>, SemTy, String)>,
     all_fns: &HashMap<String, &FnDef>,
+    llvm_sigs: &HashMap<String, (Vec<SemTy>, SemTy)>,
+    inlinable_callees: &HashSet<String>,
     visiting: &mut HashSet<String>,
     word_bits: u16,
     uf: &mut UfRegistry,
@@ -253,16 +415,16 @@ fn lower_core_expr_ext(
             .copied()
             .ok_or_else(|| format!("unbound local `{lid:?}` in Core TV")),
         Core::Let(lid, _cls, rhs, body) => {
-            let rv = lower_core_expr_ext(g, rhs, env, prim_bodies, all_fns, visiting, word_bits, uf, allow_uf)?;
+            let rv = lower_core_expr_ext(g, rhs, env, prim_bodies, all_fns, llvm_sigs, inlinable_callees, visiting, word_bits, uf, allow_uf)?;
             let mut next = env.clone();
             next.insert(*lid, rv);
-            lower_core_expr_ext(g, body, &next, prim_bodies, all_fns, visiting, word_bits, uf, allow_uf)
+            lower_core_expr_ext(g, body, &next, prim_bodies, all_fns, llvm_sigs, inlinable_callees, visiting, word_bits, uf, allow_uf)
         }
         Core::If(cond, then_b, else_b) => {
-            let cv = lower_core_expr_ext(g, cond, env, prim_bodies, all_fns, visiting, word_bits, uf, allow_uf)?;
+            let cv = lower_core_expr_ext(g, cond, env, prim_bodies, all_fns, llvm_sigs, inlinable_callees, visiting, word_bits, uf, allow_uf)?;
             let c_bool = coerce_bv(g, cv, SemTy::Bool)?;
-            let tv = lower_core_expr_ext(g, &then_b.body, env, prim_bodies, all_fns, visiting, word_bits, uf, allow_uf)?;
-            let ev = lower_core_expr_ext(g, &else_b.body, env, prim_bodies, all_fns, visiting, word_bits, uf, allow_uf)?;
+            let tv = lower_core_expr_ext(g, &then_b.body, env, prim_bodies, all_fns, llvm_sigs, inlinable_callees, visiting, word_bits, uf, allow_uf)?;
+            let ev = lower_core_expr_ext(g, &else_b.body, env, prim_bodies, all_fns, llvm_sigs, inlinable_callees, visiting, word_bits, uf, allow_uf)?;
             let tv_ty = g.ty(tv);
             let ev_c = coerce_bv(g, ev, tv_ty)?;
             Ok(g.ite(c_bool, tv, ev_c))
@@ -271,35 +433,44 @@ fn lower_core_expr_ext(
             let mut arg_nodes = Vec::with_capacity(args.len());
             for a in args {
                 arg_nodes.push(lower_core_expr_ext(
-                    g, a, env, prim_bodies, all_fns, visiting, word_bits, uf, allow_uf,
+                    g, a, env, prim_bodies, all_fns, llvm_sigs, inlinable_callees, visiting, word_bits, uf, allow_uf,
                 )?);
             }
             match head.as_ref() {
                 Core::Prim(op) => lower_core_primop(g, *op, &arg_nodes, word_bits),
                 Core::Global(gid, _) => {
-                    if let Some((p_params, p_ret, frag)) = prim_bodies.get(&gid.0) {
-                        let sub = lower_llvm_fragment(frag, p_params, *p_ret)
-                            .map_err(|e| format!("lowering callee `{}`: {e}", gid.0))?;
-                        let mut coerced_args = Vec::with_capacity(arg_nodes.len());
-                        for (an, pp) in arg_nodes.iter().zip(p_params.iter()) {
-                            coerced_args.push(coerce_bv(g, *an, pp.ty)?);
+                    let can_inline_in_llvm = !allow_uf
+                        || llvm_sigs.is_empty()
+                        || inlinable_callees.contains(&gid.0);
+                    if can_inline_in_llvm {
+                        if let Some((p_params, p_ret, frag)) = prim_bodies.get(&gid.0) {
+                            let sub = lower_llvm_fragment(frag, p_params, *p_ret)
+                                .map_err(|e| format!("lowering callee `{}`: {e}", gid.0))?;
+                            let mut coerced_args = Vec::with_capacity(arg_nodes.len());
+                            for (an, pp) in arg_nodes.iter().zip(p_params.iter()) {
+                                coerced_args.push(coerce_bv(g, *an, pp.ty)?);
+                            }
+                            let map = g.import_graph(&sub.graph, &coerced_args);
+                            let (rv, _) = sub
+                                .result
+                                .as_scalar()
+                                .ok_or_else(|| format!("non-scalar callee `{}`", gid.0))?;
+                            let out = map[rv.0 as usize];
+                            return match g.ty(out) {
+                                SemTy::Bv(128) => Ok(out),
+                                SemTy::Bv(w) if w < 64 => Ok(g.bv_zext(out, 64)),
+                                _ => Ok(out),
+                            };
                         }
-                        let map = g.import_graph(&sub.graph, &coerced_args);
-                        let (rv, _) = sub
-                            .result
-                            .as_scalar()
-                            .ok_or_else(|| format!("non-scalar callee `{}`", gid.0))?;
-                        let out = map[rv.0 as usize];
-                        match g.ty(out) {
-                            SemTy::Bv(128) => Ok(out),
-                            SemTy::Bv(w) if w < 64 => Ok(g.bv_zext(out, 64)),
-                            _ => Ok(out),
+                        if let Ok(named) = lower_named_scalar_global(g, &gid.0, &arg_nodes, word_bits) {
+                            return Ok(named);
                         }
-                    } else if let Ok(named) = lower_named_scalar_global(g, &gid.0, &arg_nodes, word_bits) {
-                        Ok(named)
-                    } else if let Some(&callee_fn) = all_fns.get(&gid.0) {
-                        if visiting.len() < 5
+                    }
+                    if let Some(&callee_fn) = all_fns.get(&gid.0) {
+                        if can_inline_in_llvm
+                            && visiting.len() < 5
                             && !visiting.contains(&gid.0)
+                            && !core_has_self_tail_call(&callee_fn.body, &gid.0)
                             && callee_fn.params.len() == arg_nodes.len()
                             && callee_fn
                                 .repr
@@ -325,6 +496,8 @@ fn lower_core_expr_ext(
                                 &sub_env,
                                 prim_bodies,
                                 all_fns,
+                                llvm_sigs,
+                                inlinable_callees,
                                 visiting,
                                 word_bits,
                                 uf,
@@ -348,17 +521,29 @@ fn lower_core_expr_ext(
                                 .as_ref()
                                 .and_then(class_to_sem_ty)
                                 .unwrap_or(SemTy::Bv(64));
-                            Ok(uf.record(g, &gid.0, &arg_nodes, rty))
+                            record_uf_with_llvm_sig(g, uf, &gid.0, &arg_nodes, rty, llvm_sigs)
                         } else {
                             Err(format!("callee `{}` could not be inlined in Core TV", gid.0))
                         }
                     } else if allow_uf {
-                        Ok(uf.record(g, &gid.0, &arg_nodes, SemTy::Bv(64)))
+                        // Never model impure/trusted low-level memory/atomic/IO prims as pure UFs!
+                        if gid.0.starts_with("Prim.Atomic.")
+                            || gid.0.starts_with("Prim.Memory.")
+                            || gid.0.starts_with("Prim.Os.")
+                            || gid.0.starts_with("Prim.Io.")
+                            || gid.0.starts_with("Prim.Time.")
+                        {
+                            Err(format!("impure primitive `{}` is outside pure scalar Core TV", gid.0))
+                        } else {
+                            record_uf_with_llvm_sig(g, uf, &gid.0, &arg_nodes, SemTy::Bv(64), llvm_sigs)
+                        }
                     } else {
                         Err(format!("callee `{}` is not a modeled pure scalar op in Core TV", gid.0))
                     }
                 }
-                Core::Foreign(fname) if allow_uf => Ok(uf.record(g, fname, &arg_nodes, SemTy::Bv(64))),
+                Core::Foreign(fname) if allow_uf => {
+                    record_uf_with_llvm_sig(g, uf, fname, &arg_nodes, SemTy::Bv(64), llvm_sigs)
+                }
                 _ => Err("unsupported non-direct application in Core TV".to_string()),
             }
         }
@@ -1327,13 +1512,36 @@ pub fn build_core_vs_llvm_obligation_with_fns(
     all_fns: &HashMap<String, &FnDef>,
     word_bits: u16,
 ) -> Result<Obligation, String> {
+    let llvm_sigs = extract_llvm_fn_sigs(ir);
+    let inlinable = extract_inlinable_llvm_callees(ir);
+    build_core_vs_llvm_obligation_with_sigs(f, ir, prim_bodies, all_fns, &llvm_sigs, &inlinable, word_bits)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn build_core_vs_llvm_obligation_with_sigs(
+    f: &FnDef,
+    ir: &str,
+    prim_bodies: &HashMap<String, (Vec<SemParam>, SemTy, String)>,
+    all_fns: &HashMap<String, &FnDef>,
+    llvm_sigs: &HashMap<String, (Vec<SemTy>, SemTy)>,
+    inlinable_callees: &HashSet<String>,
+    word_bits: u16,
+) -> Result<Obligation, String> {
     if core_has_self_tail_call(&f.body, &f.id.0) {
         return build_tail_loop_bisimulation_obligation(f, ir, prim_bodies, all_fns, word_bits);
     }
 
     let mut uf_core = UfRegistry::new(f.params.len());
-    let core_prog =
-        lower_core_fn_with_env(f, prim_bodies, all_fns, word_bits, &mut uf_core, true)?;
+    let core_prog = lower_core_fn_with_env(
+        f,
+        prim_bodies,
+        all_fns,
+        llvm_sigs,
+        inlinable_callees,
+        word_bits,
+        &mut uf_core,
+        true,
+    )?;
     let (llvm_params, llvm_ret, llvm_frag) = extract_emitted_llvm_fn(ir, &f.id.0)
         .ok_or_else(|| format!("emitted LLVM IR has no scalar `define` for `{}`", f.id.0))?;
     if llvm_params.len() != core_prog.params.len() {
@@ -1534,6 +1742,8 @@ fn lower_core_tail_step(
     param_tys: &[SemTy],
     prim_bodies: &HashMap<String, (Vec<SemParam>, SemTy, String)>,
     all_fns: &HashMap<String, &FnDef>,
+    llvm_sigs: &HashMap<String, (Vec<SemTy>, SemTy)>,
+    inlinable_callees: &HashSet<String>,
     word_bits: u16,
     uf: &mut UfRegistry,
 ) -> Result<CoreStep, String> {
@@ -1542,24 +1752,24 @@ fn lower_core_tail_step(
     match expr {
         Core::Let(lid, _, rhs, body) => {
             let rv = lower_core_expr_ext(
-                g, rhs, env, prim_bodies, all_fns, &mut visiting, word_bits, uf, true,
+                g, rhs, env, prim_bodies, all_fns, llvm_sigs, inlinable_callees, &mut visiting, word_bits, uf, true,
             )?;
             let mut next = env.clone();
             next.insert(*lid, rv);
             lower_core_tail_step(
-                g, body, &next, self_id, ret_ty, param_tys, prim_bodies, all_fns, word_bits, uf,
+                g, body, &next, self_id, ret_ty, param_tys, prim_bodies, all_fns, llvm_sigs, inlinable_callees, word_bits, uf,
             )
         }
         Core::If(cond, th, el) => {
             let cv = lower_core_expr_ext(
-                g, cond, env, prim_bodies, all_fns, &mut visiting, word_bits, uf, true,
+                g, cond, env, prim_bodies, all_fns, llvm_sigs, inlinable_callees, &mut visiting, word_bits, uf, true,
             )?;
             let cb = coerce_bv(g, cv, SemTy::Bool)?;
             let ts = lower_core_tail_step(
-                g, &th.body, env, self_id, ret_ty, param_tys, prim_bodies, all_fns, word_bits, uf,
+                g, &th.body, env, self_id, ret_ty, param_tys, prim_bodies, all_fns, llvm_sigs, inlinable_callees, word_bits, uf,
             )?;
             let es = lower_core_tail_step(
-                g, &el.body, env, self_id, ret_ty, param_tys, prim_bodies, all_fns, word_bits, uf,
+                g, &el.body, env, self_id, ret_ty, param_tys, prim_bodies, all_fns, llvm_sigs, inlinable_callees, word_bits, uf,
             )?;
             let done = g.ite(cb, ts.done, es.done);
             let ret_val = g.ite(cb, ts.ret_val, es.ret_val);
@@ -1578,7 +1788,7 @@ fn lower_core_tail_step(
             let mut next_args = Vec::with_capacity(args.len());
             for (a, &pty) in args.iter().zip(param_tys.iter()) {
                 let v = lower_core_expr_ext(
-                    g, a, env, prim_bodies, all_fns, &mut visiting, word_bits, uf, true,
+                    g, a, env, prim_bodies, all_fns, llvm_sigs, inlinable_callees, &mut visiting, word_bits, uf, true,
                 )?;
                 next_args.push(coerce_bv(g, v, pty)?);
             }
@@ -1594,7 +1804,7 @@ fn lower_core_tail_step(
         }
         other => {
             let rv = lower_core_expr_ext(
-                g, other, env, prim_bodies, all_fns, &mut visiting, word_bits, uf, true,
+                g, other, env, prim_bodies, all_fns, llvm_sigs, inlinable_callees, &mut visiting, word_bits, uf, true,
             )?;
             let coerced = coerce_bv(g, rv, ret_ty)?;
             let next_zeros = param_tys
@@ -1870,6 +2080,8 @@ pub fn build_tail_loop_bisimulation_obligation(
         .unwrap_or(SemTy::Bv(64));
 
     let mut uf = UfRegistry::new(f.params.len());
+    let llvm_sigs = extract_llvm_fn_sigs(ir);
+    let inlinable = extract_inlinable_llvm_callees(ir);
     let core_step = lower_core_tail_step(
         &mut g,
         &f.body,
@@ -1879,6 +2091,8 @@ pub fn build_tail_loop_bisimulation_obligation(
         &param_tys,
         prim_bodies,
         all_fns,
+        &llvm_sigs,
+        &inlinable,
         word_bits,
         &mut uf,
     )?;
@@ -2481,6 +2695,8 @@ pub fn validate_program_codegen_for_word_bits(
     word_bits: u16,
 ) -> Vec<TvFunctionReport> {
     let prim_bodies = collect_program_prim_bodies(program);
+    let llvm_sigs = extract_llvm_fn_sigs(ir);
+    let inlinable = extract_inlinable_llvm_callees(ir);
     let all_fns: HashMap<String, &FnDef> = program
         .fns
         .iter()
@@ -2498,7 +2714,7 @@ pub fn validate_program_codegen_for_word_bits(
         } else {
             "core->llvm"
         };
-        match build_core_vs_llvm_obligation_with_fns(f, ir, &prim_bodies, &all_fns, word_bits) {
+        match build_core_vs_llvm_obligation_with_sigs(f, ir, &prim_bodies, &all_fns, &llvm_sigs, &inlinable, word_bits) {
             Ok(ob) => {
                 let rep = engine.verify(&ob);
                 let (status, details) = match rep.status {

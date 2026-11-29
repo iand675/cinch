@@ -46,16 +46,18 @@ module Crypto.Tls where
   export tls-signature-scheme-id, tls-signature-scheme-from-id, tls-signature-scheme-equal
   export TlsAlert, AlertCloseNotify, AlertUnexpectedMessage, AlertBadRecordMac, AlertRecordOverflow, AlertHandshakeFailure, AlertBadCertificate, AlertUnsupportedCertificate, AlertCertificateExpired, AlertCertificateUnknown, AlertIllegalParameter, AlertUnknownCa, AlertDecodeError, AlertDecryptError, AlertProtocolVersion, AlertInsufficientSecurity, AlertInternalError, AlertUserCanceled, AlertMissingExtension, AlertUnsupportedExtension, AlertUnrecognizedName, AlertCertificateRequired, AlertNoApplicationProtocol, AlertOther
   export tls-alert-code, tls-alert-from-code, tls-alert-message
-  export TlsError, TlsProtocolError, TlsAlertReceived, TlsBadRecordMac, TlsRecordOverflow, TlsUnsupportedVersion, TlsNoCommonCipherSuite, TlsNoCommonCurve, TlsNoCommonSignatureScheme, TlsBadSignature, TlsVerifyDataMismatch, TlsCertVerifyFailed, TlsInvalidConfig, TlsInvalidEntropy, TlsHandshakeNotComplete, TlsConnectionClosed, TlsKeyExchangeFailed
+  export TlsError, TlsProtocolError, TlsAlertReceived, TlsBadRecordMac, TlsRecordOverflow, TlsSeqOverflow, TlsUnsupportedVersion, TlsNoCommonCipherSuite, TlsNoCommonCurve, TlsNoCommonSignatureScheme, TlsBadSignature, TlsVerifyDataMismatch, TlsCertVerifyFailed, TlsInvalidConfig, TlsInvalidEntropy, TlsHandshakeNotComplete, TlsConnectionClosed, TlsKeyExchangeFailed
   export tls-error-message, tls-error-alert
+  export tls-record-max-plaintext, tls-record-max-ciphertext, tls-max-record-seq
   export TlsCertificate, tls-certificate, tls-certificate-chain, tls-certificate-key, tls-load-x509-key-pair
   export TlsConfig, tls-config-default, tls-config-with-server-name, tls-config-with-roots, tls-config-with-insecure-skip-verify, tls-config-with-certificate, tls-config-with-cipher-suites, tls-config-with-curves, tls-config-with-alpn, tls-config-with-now
   export tls-config-server-name, tls-config-roots, tls-config-insecure-skip-verify, tls-config-certificate, tls-config-cipher-suites, tls-config-curves, tls-config-alpn, tls-config-now
   export TlsConnectionState, tls-state-version, tls-state-cipher-suite, tls-state-server-name, tls-state-negotiated-protocol, tls-state-peer-certificates, tls-state-handshake-complete, tls-state-peer-closed
+  export TlsTrafficKeyMaterial, tls-tkm-suite, tls-tkm-tx-secret, tls-tkm-tx-key, tls-tkm-tx-iv, tls-tkm-tx-seq, tls-tkm-rx-secret, tls-tkm-rx-key, tls-tkm-rx-iv, tls-tkm-rx-seq
   export tls-hkdf-extract, tls-hkdf-expand-label, tls-derive-secret, tls-traffic-keys, tls-finished-verify-data, tls-record-nonce, tls-record-seal, tls-record-open, tls-update-traffic-secret, tls-export-keying-material
   export TlsOutput, tls-out-state, tls-out-wire, tls-out-data, tls-out-eof
-  export TlsClient, tls-client-start, tls-client-feed, tls-client-send, tls-client-key-update, tls-client-close, tls-client-state, tls-client-handshake-complete, tls-client-export-keying-material
-  export TlsServer, tls-server-new, tls-server-feed, tls-server-send, tls-server-key-update, tls-server-close, tls-server-state, tls-server-handshake-complete, tls-server-export-keying-material
+  export TlsClient, tls-client-start, tls-client-feed, tls-client-send, tls-client-key-update, tls-client-close, tls-client-state, tls-client-handshake-complete, tls-client-export-keying-material, tls-client-traffic-keys
+  export TlsServer, tls-server-new, tls-server-feed, tls-server-send, tls-server-key-update, tls-server-close, tls-server-state, tls-server-handshake-complete, tls-server-export-keying-material, tls-server-traffic-keys
 
   -- ---------------------------------------------------------------------
   -- Protocol identifiers: versions, cipher suites, curves, signature schemes.
@@ -319,6 +321,8 @@ module Crypto.Tls where
     TlsBadRecordMac :: TlsError
     -- | Record payload or ciphertext exceeded RFC 8446 length limits.
     TlsRecordOverflow :: Nat -> TlsError
+    -- | Record sequence number reached the RFC 8446 section 5.3 64-bit limit (must rekey).
+    TlsSeqOverflow :: TlsError
     -- | Peer did not negotiate TLS 1.3.
     TlsUnsupportedVersion :: TlsError
     -- | Client and server share no supported TLS 1.3 cipher suite.
@@ -351,6 +355,7 @@ module Crypto.Tls where
     TlsAlertReceived alert -> string-concat "tls: peer alert: " (tls-alert-message alert)
     TlsBadRecordMac -> "tls: bad record MAC"
     TlsRecordOverflow n -> string-concat "tls: record overflow (" (string-concat (nat-to-string n) " bytes)")
+    TlsSeqOverflow -> "tls: record sequence number limit reached"
     TlsUnsupportedVersion -> "tls: peer does not support TLS 1.3"
     TlsNoCommonCipherSuite -> "tls: no common TLS 1.3 cipher suite"
     TlsNoCommonCurve -> "tls: no common ECDHE key exchange group"
@@ -371,6 +376,7 @@ module Crypto.Tls where
     TlsAlertReceived alert -> alert
     TlsBadRecordMac -> AlertBadRecordMac
     TlsRecordOverflow _ -> AlertRecordOverflow
+    TlsSeqOverflow -> AlertInternalError
     TlsUnsupportedVersion -> AlertProtocolVersion
     TlsNoCommonCipherSuite -> AlertHandshakeFailure
     TlsNoCommonCurve -> AlertHandshakeFailure
@@ -601,6 +607,48 @@ module Crypto.Tls where
   -- | Return `True` if the peer has sent `close_notify`.
   tls-out-eof :: forall a. TlsOutput a -> Bool
   tls-out-eof o = case o of MkTlsOutput _ _ _ eof -> eof
+
+  -- | Negotiated 1-RTT traffic key material exported from an established TLS 1.3 connection
+  -- for zero-copy userspace (`Net.Tls.Fast`) or Linux kernel (`Net.Tls.Ktls`) offload.
+  data TlsTrafficKeyMaterial where
+    -- | Cipher suite, TX secret/key/IV/seq, and RX secret/key/IV/seq.
+    MkTlsTrafficKeyMaterial :: TlsCipherSuite -> Bytes -> Bytes -> Bytes -> Nat -> Bytes -> Bytes -> Bytes -> Nat -> TlsTrafficKeyMaterial
+
+  -- | Return the negotiated cipher suite of exported traffic key material.
+  tls-tkm-suite :: TlsTrafficKeyMaterial -> TlsCipherSuite
+  tls-tkm-suite m = case m of MkTlsTrafficKeyMaterial s _ _ _ _ _ _ _ _ -> s
+
+  -- | Return the active transmit traffic secret of exported traffic key material.
+  tls-tkm-tx-secret :: TlsTrafficKeyMaterial -> Bytes
+  tls-tkm-tx-secret m = case m of MkTlsTrafficKeyMaterial _ s _ _ _ _ _ _ _ -> s
+
+  -- | Return the active transmit AEAD key bytes of exported traffic key material.
+  tls-tkm-tx-key :: TlsTrafficKeyMaterial -> Bytes
+  tls-tkm-tx-key m = case m of MkTlsTrafficKeyMaterial _ _ k _ _ _ _ _ _ -> k
+
+  -- | Return the active transmit 12-byte static IV of exported traffic key material.
+  tls-tkm-tx-iv :: TlsTrafficKeyMaterial -> Bytes
+  tls-tkm-tx-iv m = case m of MkTlsTrafficKeyMaterial _ _ _ iv _ _ _ _ _ -> iv
+
+  -- | Return the next transmit record sequence number of exported traffic key material.
+  tls-tkm-tx-seq :: TlsTrafficKeyMaterial -> Nat
+  tls-tkm-tx-seq m = case m of MkTlsTrafficKeyMaterial _ _ _ _ seq _ _ _ _ -> seq
+
+  -- | Return the active receive traffic secret of exported traffic key material.
+  tls-tkm-rx-secret :: TlsTrafficKeyMaterial -> Bytes
+  tls-tkm-rx-secret m = case m of MkTlsTrafficKeyMaterial _ _ _ _ _ s _ _ _ -> s
+
+  -- | Return the active receive AEAD key bytes of exported traffic key material.
+  tls-tkm-rx-key :: TlsTrafficKeyMaterial -> Bytes
+  tls-tkm-rx-key m = case m of MkTlsTrafficKeyMaterial _ _ _ _ _ _ k _ _ -> k
+
+  -- | Return the active receive 12-byte static IV of exported traffic key material.
+  tls-tkm-rx-iv :: TlsTrafficKeyMaterial -> Bytes
+  tls-tkm-rx-iv m = case m of MkTlsTrafficKeyMaterial _ _ _ _ _ _ _ iv _ -> iv
+
+  -- | Return the next receive record sequence number of exported traffic key material.
+  tls-tkm-rx-seq :: TlsTrafficKeyMaterial -> Nat
+  tls-tkm-rx-seq m = case m of MkTlsTrafficKeyMaterial _ _ _ _ _ _ _ _ seq -> seq
 
   -- ---------------------------------------------------------------------
   -- Byte, integer, and list helpers.
@@ -893,6 +941,19 @@ module Crypto.Tls where
   -- RFC 8446 section 5.2 & 5.3 Record AEAD protection.
   -- ---------------------------------------------------------------------
 
+  -- | RFC 8446 section 5.1 maximum unencrypted plaintext fragment length (`2^14 = 16384` bytes).
+  tls-record-max-plaintext :: Nat
+  tls-record-max-plaintext = 16384
+
+  -- | RFC 8446 section 5.2 maximum `TLSCiphertext` payload length (`2^14 + 256 = 16640` bytes).
+  tls-record-max-ciphertext :: Nat
+  tls-record-max-ciphertext = 16640
+
+  -- | RFC 8446 section 5.3 exclusive upper bound on 64-bit record sequence numbers (`2^64 - 1`).
+  -- Reaching this limit MUST trigger a KeyUpdate or connection termination rather than wrapping.
+  tls-max-record-seq :: Nat
+  tls-max-record-seq = 18446744073709551615
+
   -- | Compute the 12-byte per-record AEAD nonce by XORing the static IV with the big-endian sequence number.
   tls-record-nonce :: Bytes -> Nat -> Bytes
   tls-record-nonce iv seq =
@@ -941,7 +1002,10 @@ module Crypto.Tls where
   seal-with-cipher tc inner-type plaintext = case tc of
     TrafficPlain -> Err (TlsProtocolError AlertInternalError "encrypt requested in plaintext state")
     TrafficAead suite secret key maybe-gcm iv seq ->
-      if bytes-len plaintext > 16384 then Err (TlsRecordOverflow (bytes-len plaintext))
+      if seq >= tls-max-record-seq then Err TlsSeqOverflow
+      else if inner-type == 0 || inner-type > 255 then
+        Err (TlsProtocolError AlertInternalError "invalid inner record content type")
+      else if bytes-len plaintext > tls-record-max-plaintext then Err (TlsRecordOverflow (bytes-len plaintext))
       else
         let inner = bytes-concat [plaintext, u8-byte inner-type] in
         let ct-len = bytes-len inner + 16 in
@@ -958,19 +1022,22 @@ module Crypto.Tls where
   open-with-cipher tc aad ct = case tc of
     TrafficPlain -> Err (TlsProtocolError AlertInternalError "decrypt requested in plaintext state")
     TrafficAead suite secret key maybe-gcm iv seq ->
-      if bytes-len ct < 17 then Err TlsBadRecordMac
-      else if bytes-len ct > 16640 then Err (TlsRecordOverflow (bytes-len ct))
+      if seq >= tls-max-record-seq then Err TlsSeqOverflow
+      else if bytes-len ct < 17 then Err TlsBadRecordMac
+      else if bytes-len ct > tls-record-max-ciphertext then Err (TlsRecordOverflow (bytes-len ct))
       else
         let nonce = tls-record-nonce iv seq in
         case aead-open-cached suite key maybe-gcm nonce ct aad of
           Err e -> Err e
-          Ok inner -> case unpad-inner-plaintext inner of
-            Err e -> Err e
-            Ok (inner-type, content) ->
-              if bytes-len content > 16384 then Err (TlsRecordOverflow (bytes-len content))
-              else
-                let next-tc = TrafficAead suite secret key maybe-gcm iv (seq + 1) in
-                Ok (next-tc, inner-type, content)
+          Ok inner ->
+            if bytes-len inner > 16624 then Err (TlsRecordOverflow (bytes-len inner))
+            else case unpad-inner-plaintext inner of
+              Err e -> Err e
+              Ok (inner-type, content) ->
+                if bytes-len content > tls-record-max-plaintext then Err (TlsRecordOverflow (bytes-len content))
+                else
+                  let next-tc = TrafficAead suite secret key maybe-gcm iv (seq + 1) in
+                  Ok (next-tc, inner-type, content)
 
   -- | Encrypt plaintext under the cached AEAD primitive.
   aead-seal-cached :: TlsCipherSuite -> Bytes -> Option Gcm -> Bytes -> Bytes -> Bytes -> Result TlsError Bytes
@@ -1721,6 +1788,17 @@ module Crypto.Tls where
       MkTlsClient _ _ (MkClientCrypto _ _ _ _ _ suite _ _ _ exp-secret _) _ _ _ _ _ _ _ _ ->
         tls-export-keying-material suite exp-secret label context out-len
 
+  -- | Extract active 1-RTT TX and RX traffic keys, static IVs, and sequence numbers from an established `TlsClient`.
+  tls-client-traffic-keys :: TlsClient -> Result TlsError TlsTrafficKeyMaterial
+  tls-client-traffic-keys cli = case cli of
+    MkTlsClient _ phase _ rd wr _ _ _ _ _ _ -> case phase of
+      ClientEstablished -> case (wr, rd) of
+        (TrafficAead suite tx-sec tx-key _ tx-iv tx-seq, TrafficAead _ rx-sec rx-key _ rx-iv rx-seq) ->
+          Ok (MkTlsTrafficKeyMaterial suite tx-sec tx-key tx-iv tx-seq rx-sec rx-key rx-iv rx-seq)
+        _ -> Err (TlsProtocolError AlertInternalError "missing 1-RTT traffic cipher state")
+      ClientClosed -> Err TlsConnectionClosed
+      _ -> Err TlsHandshakeNotComplete
+
   -- | Start a new TLS 1.3 client handshake using `cfg` and at least 32 bytes of `entropy`, returning `(client, client_hello_wire_bytes)`.
   tls-client-start :: TlsConfig -> Bytes -> Result TlsError (TlsClient, Bytes)
   tls-client-start cfg entropy =
@@ -1837,6 +1915,8 @@ module Crypto.Tls where
             client-handle-alert cli body
           else if rtype /= 23 then
             Err (TlsProtocolError AlertUnexpectedMessage "expected encrypted application_data record")
+          else if at hdr 1 /= 3 || at hdr 2 /= 3 then
+            Err (TlsProtocolError AlertProtocolVersion "invalid encrypted record legacy_version")
           else case open-with-cipher rd hdr body of
             Err e -> Err e
             Ok (rd2, inner-type, content) ->
@@ -1929,6 +2009,29 @@ module Crypto.Tls where
         if mtype == 4 then Ok (cli, bytes-new 0)
         else Err (TlsProtocolError AlertUnexpectedMessage "handshake message after close")
 
+  -- | RFC 8446 section 4.1.3 TLS 1.2 downgrade protection sentinel (`"DOWNGRD\x01"`).
+  downgrade-tls12-sentinel :: Bytes
+  downgrade-tls12-sentinel = bytes-from-u8s [0x44, 0x4f, 0x57, 0x4e, 0x47, 0x52, 0x44, 0x01]
+
+  -- | RFC 8446 section 4.1.3 TLS 1.1/1.0 downgrade protection sentinel (`"DOWNGRD\x00"`).
+  downgrade-tls11-sentinel :: Bytes
+  downgrade-tls11-sentinel = bytes-from-u8s [0x44, 0x4f, 0x57, 0x4e, 0x47, 0x52, 0x44, 0x00]
+
+  -- | Return `True` when a 32-byte `ServerHello.random` carries an RFC 8446 section 4.1.3 downgrade sentinel.
+  has-downgrade-sentinel :: Bytes -> Bool
+  has-downgrade-sentinel sh-rand =
+    let tail8 = slice sh-rand 24 32 in
+    bytes-eq tail8 downgrade-tls12-sentinel || bytes-eq tail8 downgrade-tls11-sentinel
+
+  -- | Validate that every extension in `ServerHello` (or `HelloRetryRequest`) is allowed by RFC 8446 section 4.2.
+  validate-sh-extensions :: Bool -> List RawExt -> Result TlsError Unit
+  validate-sh-extensions is-hrr exts = case exts of
+    Nil -> Ok ()
+    Cons (MkRawExt etype _) rest ->
+      if etype == 43 || etype == 51 || (not is-hrr && etype == 41) || (is-hrr && etype == 44) then
+        validate-sh-extensions is-hrr rest
+      else Err (TlsProtocolError AlertUnsupportedExtension "unsolicited extension in ServerHello")
+
   -- | Handle `ServerHello` or `HelloRetryRequest` on the client.
   client-on-server-hello :: TlsClient -> Bytes -> Bytes -> Result TlsError (TlsClient, Bytes)
   client-on-server-hello cli raw-msg body = case cli of
@@ -1950,45 +2053,51 @@ module Crypto.Tls where
             if cs-pos + 5 + ext-len /= n then Err (TlsProtocolError AlertDecodeError "malformed ServerHello extensions")
             else if not (bytes-eq sh-sid sess-id) then Err (TlsProtocolError AlertIllegalParameter "ServerHello session ID mismatch")
             else if comp /= 0 then Err (TlsProtocolError AlertIllegalParameter "non-zero compression method")
+            else if not (bytes-eq sh-rand hrr-magic) && has-downgrade-sentinel sh-rand then
+              Err (TlsProtocolError AlertIllegalParameter "ServerHello carries TLS downgrade sentinel")
             else case tls-cipher-suite-from-id cs-id of
               None -> Err TlsNoCommonCipherSuite
               Some suite ->
                 if not (suite-in-list suite (tls-config-cipher-suites cfg)) then Err TlsNoCommonCipherSuite
                 else case parse-extensions (slice body (cs-pos + 5) n) of
                   Err e -> Err e
-                  Ok exts -> case find-ext 43 exts of
-                    None -> Err TlsUnsupportedVersion
-                    Some sv ->
-                      if bytes-len sv /= 2 || at sv 0 /= 3 || at sv 1 /= 4 then Err TlsUnsupportedVersion
-                      else if bytes-eq sh-rand hrr-magic then
-                        client-on-hrr cfg crypto rx hs tr alpn certs eof raw-msg suite exts
-                      else case find-ext 51 exts of
-                        None -> Err (TlsProtocolError AlertMissingExtension "ServerHello missing key_share")
-                        Some ks-buf ->
-                          if bytes-len ks-buf < 4 then Err (TlsProtocolError AlertDecodeError "truncated ServerHello key_share")
-                          else
-                            let gid = read-u16-be ks-buf 0 in
-                            let klen = read-u16-be ks-buf 2 in
-                            if 4 + klen /= bytes-len ks-buf then Err (TlsProtocolError AlertDecodeError "malformed ServerHello key_share")
-                            else case tls-curve-from-id gid of
-                              None -> Err TlsNoCommonCurve
-                              Some curve -> case find-keypair curve kps of
-                                None -> Err (TlsProtocolError AlertIllegalParameter "server chose unoffered key_share group")
-                                Some my-kp -> case keypair-ecdh my-kp (slice ks-buf 4 (4 + klen)) of
-                                  Err e -> Err e
-                                  Ok shared ->
-                                    let tr2 = join2 tr raw-msg in
-                                    let h-ch-sh = suite-hash suite tr2 in
-                                    case derive-handshake-secrets suite shared h-ch-sh of
+                  Ok exts ->
+                    let is-hrr = bytes-eq sh-rand hrr-magic in
+                    case validate-sh-extensions is-hrr exts of
+                      Err e -> Err e
+                      Ok _ -> case find-ext 43 exts of
+                        None -> Err TlsUnsupportedVersion
+                        Some sv ->
+                          if bytes-len sv /= 2 || at sv 0 /= 3 || at sv 1 /= 4 then Err TlsUnsupportedVersion
+                          else if is-hrr then
+                            client-on-hrr cfg crypto rx hs tr alpn certs eof raw-msg suite exts
+                          else case find-ext 51 exts of
+                            None -> Err (TlsProtocolError AlertMissingExtension "ServerHello missing key_share")
+                            Some ks-buf ->
+                              if bytes-len ks-buf < 4 then Err (TlsProtocolError AlertDecodeError "truncated ServerHello key_share")
+                              else
+                                let gid = read-u16-be ks-buf 0 in
+                                let klen = read-u16-be ks-buf 2 in
+                                if 4 + klen /= bytes-len ks-buf then Err (TlsProtocolError AlertDecodeError "malformed ServerHello key_share")
+                                else case tls-curve-from-id gid of
+                                  None -> Err TlsNoCommonCurve
+                                  Some curve -> case find-keypair curve kps of
+                                    None -> Err (TlsProtocolError AlertIllegalParameter "server chose unoffered key_share group")
+                                    Some my-kp -> case keypair-ecdh my-kp (slice ks-buf 4 (4 + klen)) of
                                       Err e -> Err e
-                                      Ok (hs-sec, c-hs, s-hs) -> case make-traffic-cipher suite s-hs of
-                                        Err e -> Err e
-                                        Ok rd-hs -> case make-traffic-cipher suite c-hs of
+                                      Ok shared ->
+                                        let tr2 = join2 tr raw-msg in
+                                        let h-ch-sh = suite-hash suite tr2 in
+                                        case derive-handshake-secrets suite shared h-ch-sh of
                                           Err e -> Err e
-                                          Ok wr-hs ->
-                                            let crypto2 = MkClientCrypto seed ch-rand sess-id kps hrr-done suite hs-sec c-hs s-hs (bytes-new 0) None in
-                                            let cli2 = MkTlsClient cfg ClientWaitEncryptedExtensions crypto2 rd-hs wr-hs rx hs tr2 alpn certs eof in
-                                            Ok (cli2, bytes-new 0)
+                                          Ok (hs-sec, c-hs, s-hs) -> case make-traffic-cipher suite s-hs of
+                                            Err e -> Err e
+                                            Ok rd-hs -> case make-traffic-cipher suite c-hs of
+                                              Err e -> Err e
+                                              Ok wr-hs ->
+                                                let crypto2 = MkClientCrypto seed ch-rand sess-id kps hrr-done suite hs-sec c-hs s-hs (bytes-new 0) None in
+                                                let cli2 = MkTlsClient cfg ClientWaitEncryptedExtensions crypto2 rd-hs wr-hs rx hs tr2 alpn certs eof in
+                                                Ok (cli2, bytes-new 0)
 
   -- | Handle a `HelloRetryRequest` on the client: replace transcript with synthetic `message_hash` and send `ClientHello2`.
   client-on-hrr :: TlsConfig -> ClientCrypto -> Bytes -> Bytes -> Bytes -> String -> List Certificate -> Bool -> Bytes -> TlsCipherSuite -> List RawExt -> Result TlsError (TlsClient, Bytes)
@@ -2233,6 +2342,17 @@ module Crypto.Tls where
       MkTlsServer _ _ (MkServerCrypto _ _ suite _ _ exp-secret _) _ _ _ _ _ _ _ _ ->
         tls-export-keying-material suite exp-secret label context out-len
 
+  -- | Extract active 1-RTT TX and RX traffic keys, static IVs, and sequence numbers from an established `TlsServer`.
+  tls-server-traffic-keys :: TlsServer -> Result TlsError TlsTrafficKeyMaterial
+  tls-server-traffic-keys srv = case srv of
+    MkTlsServer _ phase _ rd wr _ _ _ _ _ _ -> case phase of
+      ServerEstablished -> case (wr, rd) of
+        (TrafficAead suite tx-sec tx-key _ tx-iv tx-seq, TrafficAead _ rx-sec rx-key _ rx-iv rx-seq) ->
+          Ok (MkTlsTrafficKeyMaterial suite tx-sec tx-key tx-iv tx-seq rx-sec rx-key rx-iv rx-seq)
+        _ -> Err (TlsProtocolError AlertInternalError "missing 1-RTT traffic cipher state")
+      ServerClosed -> Err TlsConnectionClosed
+      _ -> Err TlsHandshakeNotComplete
+
   -- | Create a new sans-I/O TLS 1.3 server ready to accept a `ClientHello`.
   tls-server-new :: TlsConfig -> Bytes -> Result TlsError TlsServer
   tls-server-new cfg entropy =
@@ -2343,6 +2463,8 @@ module Crypto.Tls where
             server-handle-alert srv body
           else if rtype /= 23 then
             Err (TlsProtocolError AlertUnexpectedMessage "expected encrypted application_data record")
+          else if at hdr 1 /= 3 || at hdr 2 /= 3 then
+            Err (TlsProtocolError AlertProtocolVersion "invalid encrypted record legacy_version")
           else case open-with-cipher rd hdr body of
             Err e -> Err e
             Ok (rd2, inner-type, content) ->

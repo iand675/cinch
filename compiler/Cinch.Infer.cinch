@@ -8,7 +8,7 @@ module Cinch.Infer where
   import Cinch.Type
   import Cinch.Promote
   import Cinch.Foreign (ForeignPlan, foreign-export-plan, foreign-plan, foreign-plan-with-values, foreign-export-plan-with-values, foreign-document, primitive-plan)
-  import Cinch.PrimVerify (SpecDef, MkSpecDef, VerifyOutcome, OutcomeVerified, OutcomeAssumed, OutcomeDisproved, OutcomeRejected, OutcomeOpen, verify-rewrite-rule-for, is-verify-justification-word)
+  import Cinch.PrimVerify (SpecDef, MkSpecDef, VerifyOutcome, OutcomeVerified, OutcomeAssumed, OutcomeDisproved, OutcomeRejected, OutcomeOpen, verify-rewrite-rule-for, verify-rewrite-rule-with-defs, is-verify-justification-word)
   import Cinch.Index
   import Cinch.Total
   import Cinch.BodyContract
@@ -16,7 +16,7 @@ module Cinch.Infer where
   import Cinch.Proof (Proposition, PNegate, PCompare, Equal, disproved)
   import Data.Nat (nat-from-int, nat-to-int, nat-rem, saturating-sub)
   import Text.Show (int-to-string)
-  import Text.Scan (string-words, string-starts-with, string-split-on, string-drop)
+  import Text.Scan (string-words, string-starts-with, string-ends-with, string-split-on, string-strip, string-drop, string-take)
   import Data.Bytes (bytes-len, bytes-get)
   import Data.String (string-compare, string-byte-length, string-slice, string-utf8-first)
   import Prim.Machine (ge-i64, lt-i64)
@@ -1253,6 +1253,10 @@ module Cinch.Infer where
     TFun s a b -> convert-arrow external kinds locals s a None b st
     TApp s (TName at name) (TArg first a (TArg second b (TArgsEnd end))) | (name == "Eq") ->
       convert-predicate external kinds locals ty st
+    TApp s (TName at name) (TArg first a (TArgsEnd end)) | (name == "Not") ->
+      convert-predicate external kinds locals ty st
+    TInfix s op a b | has op ["<", "<=", "==", "/=", ">=", ">", "&&", "||"] ->
+      convert-predicate external kinds locals ty st
     TApp s (TName at name) (TArg first arg (TArgsEnd end)) | (name == "Sing") ->
       case convert-promoted external kinds locals None arg st of
         (raw-val, s1) ->
@@ -1657,9 +1661,185 @@ module Cinch.Infer where
     UApp f _ -> is-promoted-value-utype f
     other -> False
 
+  layout-min-nat :: Nat -> Nat -> Nat
+  layout-min-nat a b = if a < b then a else b
+
+  layout-parse-paren-nat :: String -> String -> Option Nat
+  layout-parse-paren-nat prefix raw =
+    let s = string-strip raw in
+    let plen = string-length prefix in
+    let slen = string-length s in
+    if string-starts-with prefix s && string-ends-with ")" s && slen > plen + 1 then
+      (case index-number (string-take (slen - plen - 1) (string-drop plen s)) of
+        Some n | n >= 0 -> Some (nat-from-int n)
+        other -> None)
+    else None
+
+  layout-parse-repr-items :: List String -> Option Nat -> Option Nat -> (Option Nat, Option Nat)
+  layout-parse-repr-items items packed-opt align-opt = case items of
+    [] -> (packed-opt, align-opt)
+    raw : rest ->
+      let s = string-strip raw in
+      if s == "packed" then layout-parse-repr-items rest (Some 1) align-opt
+      else if string-starts-with "packed(" s then
+        layout-parse-repr-items rest (layout-parse-paren-nat "packed(" s) align-opt
+      else if string-starts-with "align(" s then
+        layout-parse-repr-items rest packed-opt (layout-parse-paren-nat "align(" s)
+      else layout-parse-repr-items rest packed-opt align-opt
+
+  layout-find-wrapper :: String -> List Decl -> Option String
+  layout-find-wrapper wanted decls = case decls of
+    [] -> None
+    (DWrapperLayout sp name repr labels) : rest ->
+      if name == wanted then Some repr else layout-find-wrapper wanted rest
+    other : rest -> layout-find-wrapper wanted rest
+
+  layout-find-record-fields :: String -> List Decl -> Option (List (String, TypeExpr))
+  layout-find-record-fields wanted decls = case decls of
+    [] -> None
+    (DRecord sp name params fields) : rest ->
+      if name == wanted then Some fields else layout-find-record-fields wanted rest
+    other : rest -> layout-find-record-fields wanted rest
+
+  layout-json-fields :: Json -> List (String, Nat)
+  layout-json-fields rows = case rows of
+    JArr entry rest ->
+      (case (field "name" entry, field "offset" entry) of
+        (JStr fname, JNum off) | off >= 0 -> (fname, nat-from-int off) : (layout-json-fields rest)
+        other -> layout-json-fields rest)
+    other -> []
+
+  layout-find-in-json :: String -> String -> Json -> Option (Nat, Nat, List (String, Nat))
+  layout-find-in-json wanted home rows = case rows of
+    JArr row rest ->
+      (case (field "type" row, field "size" row, field "align" row) of
+        (JStr tname, JNum sz, JNum al) | sz >= 0 && al >= 0 && interface-global (home <> "." <> tname) == wanted ->
+          Some (nat-from-int sz, nat-from-int al, layout-json-fields (field "fields" row))
+        other -> layout-find-in-json wanted home rest)
+    other -> None
+
+  layout-find-imported :: String -> List Decl -> Option (Nat, Nat, List (String, Nat))
+  layout-find-imported wanted decls = case decls of
+    [] -> None
+    (DInterface sp home hash doc) : rest ->
+      (case layout-find-in-json wanted home (field "layouts" (field "abi" doc)) of
+        Some found -> Some found
+        None -> layout-find-imported wanted rest)
+    other : rest -> layout-find-imported wanted rest
+
+  layout-lookup-field :: String -> List (String, Nat) -> Option Nat
+  layout-lookup-field fname fs = case fs of
+    [] -> None
+    (n, off) : rest -> if n == fname then Some off else layout-lookup-field fname rest
+
+  layout-is-erased-field :: TypeExpr -> Bool
+  layout-is-erased-field ty = case ty of
+    TEvidenceField _ _ _ -> True
+    other -> False
+
+  layout-record-fields-loop :: Nat -> TypeContext -> List String -> Option Nat -> List (String, TypeExpr) -> Nat -> Nat -> List (String, Nat) -> Result String (Nat, Nat, List (String, Nat))
+  layout-record-fields-loop ptr-bytes kinds seen packed-opt fields offset natural acc = case fields of
+    [] -> Ok (offset, natural, reverse acc)
+    (fname, fty) : rest ->
+      if layout-is-erased-field fty then
+        layout-record-fields-loop ptr-bytes kinds seen packed-opt rest offset natural acc
+      else case convert False kinds [] fty (empty-store "layout-query") of
+        (ut, st1) -> case layout-query-type ptr-bytes kinds seen (normalize st1 ut) of
+          Err msg -> Err msg
+          Ok (fsz, fnat) ->
+            let eff-al = case packed-opt of Some cap -> layout-min-nat fnat cap; None -> fnat in
+            let off = prelim-align-up offset eff-al in
+            layout-record-fields-loop ptr-bytes kinds seen packed-opt rest (off + fsz) (prelim-max-nat natural eff-al) ((fname, off) : acc)
+
+  layout-query-record :: Nat -> TypeContext -> List String -> String -> Result String (Nat, Nat, List (String, Nat))
+  layout-query-record ptr-bytes kinds seen name =
+    let aliases = context-aliases kinds in
+    case layout-find-imported name aliases of
+      Some found -> Ok found
+      None ->
+        if has name seen then Err "recursive explicit layout"
+        else case layout-find-wrapper name aliases of
+          None -> Ok (8, 8, [])
+          Some repr ->
+            if repr == "niche" || repr == "poly-niche" then Ok (8, 8, [])
+            else case layout-find-record-fields name aliases of
+              None -> Ok (8, 8, [])
+              Some fields ->
+                let (packed-opt, align-opt) = layout-parse-repr-items (string-split-on "," repr) None None in
+                case layout-record-fields-loop ptr-bytes kinds (name : seen) packed-opt fields 0 1 [] of
+                  Err msg -> Err msg
+                  Ok (raw-end, natural, offsets) ->
+                    let type-al = case align-opt of
+                          Some raise -> if raise > natural then raise else natural
+                          None -> case packed-opt of
+                            Some cap -> layout-min-nat natural cap
+                            None -> natural in
+                    let total-sz = prelim-align-up raw-end type-al in
+                    Ok (total-sz, type-al, offsets)
+
+  layout-query-type :: Nat -> TypeContext -> List String -> UType -> Result String (Nat, Nat)
+  layout-query-type ptr-bytes kinds seen ty = case refinement-view ty of
+    URefine id nm base pred -> layout-query-type ptr-bytes kinds seen base
+    UApp (UCon name kind) pointee | has name ["RawPtr", "Borrowed", "MaybeNull", "Ptr", "Owned", "Out"] -> Ok (ptr-bytes, ptr-bytes)
+    other -> case fixed-array-parts other of
+      Some (n, elem) -> (case layout-query-type ptr-bytes kinds seen elem of
+        Err msg -> Err msg
+        Ok (esz, eal) -> Ok (n * prelim-align-up esz eal, eal))
+      None -> case other of
+        UCon name KType ->
+          if name == "Unit" || name == "()" then Ok (0, 1)
+          else if has name ["Bool", "I8", "U8"] then Ok (1, 1)
+          else if has name ["I16", "U16"] then Ok (2, 2)
+          else if has name ["I32", "U32", "F32", "Char"] then Ok (4, 4)
+          else if has name ["I64", "U64", "F64", "Int", "Nat", "Bytes", "Sym"] then Ok (8, 8)
+          else if has name ["I128", "U128"] then Ok (16, 16)
+          else if has name ["Usize", "Isize"] then Ok (ptr-bytes, ptr-bytes)
+          else (case layout-query-record ptr-bytes kinds seen name of
+            Err msg -> Err msg
+            Ok (sz, al, _) -> Ok (sz, al))
+        UApp f _ -> layout-query-type ptr-bytes kinds seen f
+        UBound _ _ _ -> Err "`SizeOf`/`AlignOf` requires a concrete type with a statically known layout"
+        URigid _ _ _ _ -> Err "`SizeOf`/`AlignOf` requires a concrete type with a statically known layout"
+        UMeta _ _ -> Err "`SizeOf`/`AlignOf` requires a concrete type with a statically known layout"
+        other2 -> Ok (8, 8)
+
+  layout-head-name :: UType -> Option String
+  layout-head-name ty = case refinement-view ty of
+    URefine _ _ base _ -> layout-head-name base
+    UCon name _ -> Some name
+    UApp f _ -> layout-head-name f
+    other -> None
+
+  convert-layout-index :: Bool -> TypeContext -> List (String, UType) -> Span -> String -> TypeExpr -> Store -> (UType, Store)
+  convert-layout-index external kinds locals sp name args st =
+    if name == "SizeOf" || name == "AlignOf" then
+      case args of
+        TArg _ ty-syntax (TArgsEnd _) ->
+          (case convert external kinds locals ty-syntax st of
+            (ty, st1) -> case layout-query-type 8 kinds [] (normalize st1 ty) of
+              Ok (sz, al) ->
+                let v = if name == "SizeOf" then sz else al in
+                checked-source-index sp (primitive-type "Nat") (IInteger (nat-to-int v)) st1
+              Err msg -> bad sp msg st1)
+        other -> bad sp (string-concat-all ["`", name, "` expects 1 type argument"]) st
+    else
+      case args of
+        TArg _ ty-syntax (TArg _ (TName fsp fname) (TArgsEnd _)) ->
+          (case convert external kinds locals ty-syntax st of
+            (ty, st1) -> case layout-head-name (normalize st1 ty) of
+              None -> bad sp "`OffsetOf` requires a `#[repr(C)]`, `#[repr(value)]`, or `#[repr(transparent)]` record type" st1
+              Some tname -> case layout-query-record 8 kinds [] tname of
+                Err msg -> bad sp msg st1
+                Ok (_, _, fields) -> case layout-lookup-field fname fields of
+                  Some off -> checked-source-index sp (primitive-type "Nat") (IInteger (nat-to-int off)) st1
+                  None -> bad fsp (string-concat-all ["`OffsetOf`: type `", tname, "` has no represented field `", fname, "`"]) st1)
+        other -> bad sp "`OffsetOf` expects 2 arguments (Type and field name)" st
+
   convert-index-application :: Bool -> TypeContext -> List (String, UType) -> Span -> String -> TypeExpr -> Store -> (UType, Store)
   convert-index-application external kinds locals sp name args st =
-    if is-type-family-in name (context-type-families kinds) then
+    if name == "SizeOf" || name == "AlignOf" || name == "OffsetOf" then
+      convert-layout-index external kinds locals sp name args st
+    else if is-type-family-in name (context-type-families kinds) then
       (case convert external kinds locals (TApp sp (TName sp name) args) st of
         (value, checked) -> (normalize checked value, checked))
     else case lookup-promoted-rejection kinds name of
@@ -3059,6 +3239,7 @@ module Cinch.Infer where
       -- kind. Keep the defining labels as separate source provenance.
       DRecord s name ps fields -> collect-kinds rest (context-add-alias d kinds)
         (duplicate-names-with (string-concat "duplicate record field ") s (record-labels fields) [] st)
+      DWrapperLayout s name repr labels -> collect-kinds rest (context-add-alias d kinds) st
       DCodata s name ps observations -> collect-kinds rest (context-add-alias d kinds) st
       DSource s name metadata -> (case field "record_scope" metadata of
         JArr first more -> collect-kinds rest (context-add-alias d kinds) st
@@ -8437,6 +8618,35 @@ module Cinch.Infer where
               (domain, shaped) -> case check classes kinds families bound locals arg domain shaped of
                 (actual, ready) -> case apply-argument-lets classes sp bound local actual ready of
                   (call, done) -> (CLet sp (core-type call) id name scheme rhs call, done)
+  proof-spine1 :: Span -> CoreTerm -> CoreTerm
+  proof-spine1 sp a = CArgument sp a (CArgumentsEnd sp)
+  proof-spine2 :: Span -> CoreTerm -> CoreTerm -> CoreTerm
+  proof-spine2 sp a b = CArgument sp a (CArgument sp b (CArgumentsEnd sp))
+
+  unwind-proof-app :: Expr -> List Expr -> (Expr, List Expr)
+  unwind-proof-app expr acc = case expr of
+    EApp sp f arg -> unwind-proof-app f (arg : acc)
+    other -> (expr, acc)
+
+  erased-equality-type :: Span -> List CheckedBinding -> Expr -> Store -> (UType, UType, CoreTerm, Store)
+  erased-equality-type sp env expr st = case expr of
+    EVar at name -> case lookup-binding name env of
+      Some (MkErasedBinding display predicate id origin None) ->
+        (case normalize st predicate of
+          UCompare rel a b | rel == "Eq" -> (a, b, CProofRef at predicate id name, st)
+          other -> let (a, s1) = fresh-meta (value-kind (UCon "Nat" KType)) st in
+                   let (b, s2) = fresh-meta (value-kind (UCon "Nat" KType)) s1 in
+                   let (c, s3) = erased-argument sp env expr (UCompare "Eq" a b) s2 in
+                   (normalize s3 a, normalize s3 b, c, s3))
+      other -> let (a, s1) = fresh-meta (value-kind (UCon "Nat" KType)) st in
+               let (b, s2) = fresh-meta (value-kind (UCon "Nat" KType)) s1 in
+               let (c, s3) = erased-argument sp env expr (UCompare "Eq" a b) s2 in
+               (normalize s3 a, normalize s3 b, c, s3)
+    other -> let (a, s1) = fresh-meta (value-kind (UCon "Nat" KType)) st in
+             let (b, s2) = fresh-meta (value-kind (UCon "Nat" KType)) s1 in
+             let (c, s3) = erased-argument sp env expr (UCompare "Eq" a b) s2 in
+             (normalize s3 a, normalize s3 b, c, s3)
+
   erased-argument :: Span -> List CheckedBinding -> Expr -> UType -> Store -> (CoreTerm, Store)
   erased-argument sp env syntax expected st = case syntax of
     EVar at name -> if name == "b.refl" then
@@ -8451,19 +8661,96 @@ module Cinch.Infer where
           let predicate = scheme-body sc in
           (CProofRefl at predicate, unify sp predicate expected st)
         other -> term-error sp "erased argument needs a scoped proof reference" st)
-    EApp at (EVar name symbol) argument -> if symbol == "b.Proof.search" then
-      (case lookup-binding symbol env of
-        Some (MkSyntaxBinding owned) -> if owned == symbol then search-proof at env expected argument st
-          else term-error at "unowned proof tactic" st
-        other -> term-error at "unowned proof tactic" st)
-      else term-error sp "erased argument needs a scoped total proof term" st
+    EApp at f arg -> case unwind-proof-app syntax [] of
+      (EVar head-at symbol, args) ->
+        if symbol == "b.Proof.search" then (case args of
+          [argument] -> (case lookup-binding symbol env of
+            Some (MkSyntaxBinding owned) -> if owned == symbol then search-proof at env expected argument st
+              else term-error at "unowned proof tactic" st
+            other -> term-error at "unowned proof tactic" st)
+          other -> term-error at "Proof.search expects one literal tactic plan" st)
+        else if symbol == "b.sym" then (case args of
+          [e] -> (case normalize st expected of
+            UCompare rel a b | rel == "Eq" ->
+              let (c, s1) = erased-argument sp env e (UCompare "Eq" b a) st in
+              (CProofComb sp (normalize s1 expected) "sym" (proof-spine1 sp c), s1)
+            other -> term-error at "`sym` proves an equality `Eq a b`" st)
+          other -> term-error at "`sym` expects one equality proof argument" st)
+        else if symbol == "b.trans" then (case args of
+          [e1, e2] -> (case normalize st expected of
+            UCompare rel a c | rel == "Eq" ->
+              let (b, s1) = fresh-meta (type-kind a) st in
+              let (c1, s2) = erased-argument sp env e1 (UCompare "Eq" a b) s1 in
+              let (c2, s3) = erased-argument sp env e2 (UCompare "Eq" (normalize s2 b) c) s2 in
+              (CProofComb sp (normalize s3 expected) "trans" (proof-spine2 sp c1 c2), s3)
+            other -> term-error at "`trans` proves an equality `Eq a c`" st)
+          other -> term-error at "`trans` expects two equality proof arguments" st)
+        else if symbol == "b.subst" then (case args of
+          [eq-e, p-e] ->
+            let (a, b, c1, s1) = erased-equality-type sp env eq-e st in
+            let p-goal = replace-utype b a (normalize s1 expected) in
+            let (c2, s2) = erased-argument sp env p-e p-goal s1 in
+            (CProofComb sp (normalize s2 expected) "subst" (proof-spine2 sp c1 c2), s2)
+          other -> term-error at "`subst` expects an equality proof and a proposition proof" st)
+        else if symbol == "b.and-intro" then (case args of
+          [e1, e2] -> (case normalize st expected of
+            UPropAnd p q ->
+              let (c1, s1) = erased-argument sp env e1 p st in
+              let (c2, s2) = erased-argument sp env e2 (normalize s1 q) s1 in
+              (CProofComb sp (normalize s2 expected) "and-intro" (proof-spine2 sp c1 c2), s2)
+            other -> term-error at "`and-intro` proves a conjunction `p && q`" st)
+          other -> term-error at "`and-intro` expects two proof arguments" st)
+        else if symbol == "b.and-left" then (case args of
+          [e] ->
+            let (q, s1) = fresh-meta KProp st in
+            let (c, s2) = erased-argument sp env e (UPropAnd (normalize s1 expected) q) s1 in
+            (CProofComb sp (normalize s2 expected) "and-left" (proof-spine1 sp c), s2)
+          other -> term-error at "`and-left` expects one conjunction proof argument" st)
+        else if symbol == "b.and-right" then (case args of
+          [e] ->
+            let (p, s1) = fresh-meta KProp st in
+            let (c, s2) = erased-argument sp env e (UPropAnd p (normalize s1 expected)) s1 in
+            (CProofComb sp (normalize s2 expected) "and-right" (proof-spine1 sp c), s2)
+          other -> term-error at "`and-right` expects one conjunction proof argument" st)
+        else if symbol == "b.or-left" then (case args of
+          [e] -> (case normalize st expected of
+            UPropOr p q ->
+              let (c, s1) = erased-argument sp env e p st in
+              (CProofComb sp (normalize s1 expected) "or-left" (proof-spine1 sp c), s1)
+            other -> term-error at "`or-left` proves a disjunction `p || q`" st)
+          other -> term-error at "`or-left` expects one proof argument" st)
+        else if symbol == "b.or-right" then (case args of
+          [e] -> (case normalize st expected of
+            UPropOr p q ->
+              let (c, s1) = erased-argument sp env e q st in
+              (CProofComb sp (normalize s1 expected) "or-right" (proof-spine1 sp c), s1)
+            other -> term-error at "`or-right` proves a disjunction `p || q`" st)
+          other -> term-error at "`or-right` expects one proof argument" st)
+        else if symbol == "b.absurd" then (case args of
+          [e] ->
+            let (c, s1) = erased-argument sp env e (UPropLit False) st in
+            (CProofComb sp (normalize s1 expected) "absurd" (proof-spine1 sp c), s1)
+          other -> term-error at "`absurd` expects one `False` proof argument" st)
+        else if symbol == "b.contradict" then (case args of
+          [ep, enp] ->
+            let (p, s1) = fresh-meta KProp st in
+            let (c1, s2) = erased-argument sp env ep p s1 in
+            let (c2, s3) = erased-argument sp env enp (UPropNot (normalize s2 p)) s2 in
+            (CProofComb sp (normalize s3 expected) "contradict" (proof-spine2 sp c1 c2), s3)
+          other -> term-error at "`contradict` expects two proof arguments `p` and `Not p`" st)
+        else term-error sp "erased argument needs a scoped total proof term" st
+      other -> term-error sp "erased argument needs a scoped total proof term" st
     other -> term-error sp "erased argument needs a scoped total proof term" st
   -- A proof body in goal position. The proof forms are the ones an erased
   -- argument already accepts (`refl`, a scoped evidence name, a tactic
-  -- search); everything else returns None so the ordinary value checker
-  -- produces its own message for a genuine type error. `case`, `if` and a
-  -- `let` recurse through `check`, which is how a proof former's branches
-  -- each get their own goal.
+  -- search, or a kernel proof combinator); everything else returns None so
+  -- the ordinary value checker produces its own message for a genuine type
+  -- error. `case`, `if` and a `let` recurse through `check`, which is how a
+  -- proof former's branches each get their own goal.
+  proof-combinator-symbol :: String -> Bool
+  proof-combinator-symbol sym =
+    has sym ["b.sym", "b.trans", "b.subst", "b.and-intro", "b.and-left", "b.and-right", "b.or-left", "b.or-right", "b.absurd", "b.contradict"]
+
   proof-goal :: List (String, Kind) -> TypeContext -> ConstructorFamilies -> List CheckedBinding -> List (String, UType) -> Expr -> UType -> Store -> Option (CoreTerm, Store)
   proof-goal classes kinds families env locals expr goal st = case expr of
     EVar at name -> if name == "b.refl" then
@@ -8475,30 +8762,54 @@ module Cinch.Infer where
         Some (MkCheckedBinding symbol sc role) | (role == "closed-proof") ->
           Some (CProofRefl at (scheme-body sc), unify at (scheme-body sc) goal st)
         other -> None)
-    EApp at (EVar name symbol) argument -> if symbol == "b.Proof.search" then
-      (case lookup-binding symbol env of
-        Some (MkSyntaxBinding owned) -> if owned == symbol then Some (search-proof at env goal argument st) else None
-        other -> None)
-      else None
+    EApp at f arg -> case unwind-proof-app expr [] of
+      (EVar head-at symbol, [argument]) | symbol == "b.Proof.search" ->
+        (case lookup-binding symbol env of
+          Some (MkSyntaxBinding owned) -> if owned == symbol then Some (search-proof at env goal argument st) else None
+          other -> None)
+      (EVar head-at symbol, args) | proof-combinator-symbol symbol ->
+        Some (erased-argument at env expr goal st)
+      other -> None
     other -> None
   tactic-steps-valid :: List String -> Bool
   tactic-steps-valid steps = case steps of
     [] -> True
-    step : rest -> has step ["assumption", "linear"] && tactic-steps-valid rest
+    step : rest -> has step ["assumption", "linear", "refl", "decide", "omega", "simp", "grind"] && tactic-steps-valid rest
   try-proof-tactics :: Span -> ProofScope -> List Proposition -> UType -> List String -> Option CoreTerm
   try-proof-tactics at scope facts goal steps = case steps of
     [] -> None
     first : rest ->
-      let assumption = first == "assumption" in
-      case prove-erased-goal scope facts goal assumption of
-        Some evidence -> Some (CProofSearch at goal assumption evidence)
+      let found = (if first == "refl" then
+            (if reflexive-equality goal then Some (CProofRefl at goal) else None)
+          else if first == "decide" then
+            (if reflexive-equality goal then Some (CProofRefl at goal)
+             else
+               let ground-scope = ProofScope (scope.types) (scope.values) [] (scope.bodies) (scope.guarded-bodies) (scope.proof-effects) in
+               case prove-erased-goal ground-scope [] goal False of
+                 Some evidence -> Some (CProofSearch at goal False evidence)
+                 None -> None)
+          else if first == "assumption" then
+            (case prove-erased-goal scope facts goal True of
+              Some evidence -> Some (CProofSearch at goal True evidence)
+              None -> None)
+          else if first == "simp" || first == "grind" then
+            (if reflexive-equality goal then Some (CProofRefl at goal)
+             else case prove-erased-goal scope facts goal False of
+               Some evidence -> Some (CProofSearch at goal False evidence)
+               None -> None)
+          else
+            (case prove-erased-goal scope facts goal False of
+              Some evidence -> Some (CProofSearch at goal False evidence)
+              None -> None)) in
+      case found of
+        Some witness -> Some witness
         None -> try-proof-tactics at scope facts goal rest
   search-proof :: Span -> List CheckedBinding -> UType -> Expr -> Store -> (CoreTerm, Store)
   search-proof at env expected argument st = case argument of
     ELitStr sp plan -> if bytes-len (string-to-bytes plan) > 128 then term-error at "tactic plan exceeds 128 bytes" st else
       let steps = string-words plan in
       if list-length steps == 0 || list-length steps > 8 || not (tactic-steps-valid steps) then
-        term-error at "tactic plan needs 1–8 steps: assumption or linear" st
+        term-error at "tactic plan needs 1–8 steps: assumption, linear, refl, decide, omega, simp, or grind" st
       else let goal = normalize st expected in
         let gamma = proof-context env st in
         case try-proof-tactics at gamma (proof-facts env) goal steps of
@@ -11614,7 +11925,8 @@ module Cinch.Infer where
             case value-carrier (type-kind nt) of
               Some carrier -> (nm, carrier)
               None -> (nm, nt)) locals in
-      (case verify-rewrite-rule-for word-bits rule-name is-jpl verify-mode jword proof-cache replay-only norm-locals res-ty pat-expr rep-expr of
+      let spec-defs = collect-rewrite-spec-defs declarations in
+      (case verify-rewrite-rule-with-defs word-bits spec-defs rule-name is-jpl verify-mode jword proof-cache replay-only norm-locals res-ty pat-expr rep-expr of
         OutcomeVerified receipts -> (None, st)
         OutcomeAssumed receipts -> (None, st)
         OutcomeDisproved detail ->
@@ -11624,6 +11936,22 @@ module Cinch.Infer where
         OutcomeOpen detail ->
           (None, add-error sp (string-concat-all ["rewrite `", rule-name, "` verification failed (unproved): ", detail]) st))
     RewriteTerm expression -> (None, add-error (expr-span expression) "rewrite needs a checked equation proof" st)
+
+  rewrite-simple-pats :: List Pat -> Option (List String)
+  rewrite-simple-pats ps = case ps of
+    [] -> Some []
+    (PVar _ nm) : rest -> (case rewrite-simple-pats rest of Some more -> Some (nm : more); None -> None)
+    (PWild _) : rest -> (case rewrite-simple-pats rest of Some more -> Some ("_" : more); None -> None)
+    other -> None
+
+  collect-rewrite-spec-defs :: List Decl -> List SpecDef
+  collect-rewrite-spec-defs ds = case ds of
+    [] -> []
+    (DFun _ name [(pats, body)]) : rest ->
+      (case rewrite-simple-pats pats of
+        Some pnames -> (MkSpecDef name pnames body) : (collect-rewrite-spec-defs rest)
+        None -> collect-rewrite-spec-defs rest)
+    other : rest -> collect-rewrite-spec-defs rest
 
   check-rewrite-guard :: List (String, Kind) -> TypeContext -> ConstructorFamilies -> List CheckedBinding -> List (String, UType) -> Option Expr -> Store -> (Option CoreTerm, Store)
   check-rewrite-guard classes kinds families env locals guard st = case guard of
@@ -12054,44 +12382,76 @@ module Cinch.Infer where
   refl-failure scope predicate = if disproved-predicate scope predicate then
     "kernel refl requires definitionally equal operands; obligation disproved: " <> obligation-text predicate
     else "kernel refl requires definitionally equal operands"
+  bind-proof-params :: List (String, Kind) -> TypeContext -> ConstructorFamilies -> List CheckedBinding -> List (String, UType) -> List Pat -> UType -> Store -> (List CheckedBinding, UType, Store)
+  bind-proof-params classes kinds families env locals pats expected st = case pats of
+    [] -> (env, normalize st expected, st)
+    p : rest -> case bind-arrow-pattern classes kinds families env locals p expected st of
+      (bound, pattern, row, result, checked) -> bind-proof-params classes kinds families bound locals rest result checked
+
   -- Resolve forward and backward aliases to the same checked, erased witness.
   -- Only a completed proof can supply evidence to another declaration.
-  check-closed-proof :: TypeContext -> List Decl -> HashMap String TypeExpr -> List String -> List CheckedBinding -> String -> Span -> TypeExpr -> Store -> (Option UType, Store)
-  check-closed-proof kinds declarations signatures path env name at syntax st =
-    case (proof-clauses name declarations, convert-predicate False kinds [] syntax st) of
-      ([([], EVar location witness)], (predicate, checked)) ->
+  check-closed-proof :: List (String, Kind) -> TypeContext -> ConstructorFamilies -> List Decl -> HashMap String TypeExpr -> List String -> List CheckedBinding -> String -> Span -> TypeExpr -> Store -> (Option Scheme, Store)
+  check-closed-proof classes kinds families declarations signatures path env name at syntax st =
+    case proof-clauses name declarations of
+      [([], EVar location witness)] ->
+        let (predicate, checked) = convert-predicate False kinds [] syntax st in
         let closed = normalize checked predicate in
         if witness == "b.refl" then
-          (if reflexive-equality closed then (Some closed, checked)
+          (if reflexive-equality closed then (Some (mono closed), checked)
            else (None, add-error location (refl-failure (proof-context env checked) closed) checked))
         else if witness == name || has witness path then
           (None, add-error location "mutually recursive or self-referential proofs must terminate" checked)
-        else (case known-closed-proof kinds declarations signatures (name : path) env witness location checked of
+        else (case known-closed-proof classes kinds families declarations signatures (name : path) env witness location checked of
           (Some actual, ready) ->
-            if reflexive-equality closed && same-type closed actual then (Some closed, ready)
+            if same-type closed (scheme-body actual) then (Some (mono closed), ready)
             else (None, add-error location "proof alias has a different proposition from its witness" ready)
           missing -> missing)
-      (clauses, (predicate, checked)) -> (None, add-error at "a closed proof needs exactly one argument-free proof equation" checked)
-  known-closed-proof :: TypeContext -> List Decl -> HashMap String TypeExpr -> List String -> List CheckedBinding -> String -> Span -> Store -> (Option UType, Store)
-  known-closed-proof kinds declarations signatures path env name at st = case lookup-binding name env of
-    Some (MkCheckedBinding symbol sc role) | (role == "closed-proof") -> (Some (scheme-body sc), st)
+      [([], body)] ->
+        let (predicate, checked) = convert-predicate False kinds [] syntax st in
+        let closed = normalize checked predicate in
+        let before = store-error-count checked in
+        let (witness, done) = erased-argument (expr-span body) env body closed checked in
+        if store-error-count done == before then (Some (mono closed), done)
+        else (None, done)
+      [(pats, body)] ->
+        let level = st.level in
+        let (sc, s0) = make-scheme False classes kinds [] syntax st in
+        let before0 = store-error-count s0 in
+        if before0 > store-error-count st then (None, s0)
+        else case open-qualified True sc (enter-level s0) of
+          (ty, requirements, pairs, ss) ->
+            let locals = opened-locals (scheme-params sc) pairs in
+            let (value-env, value-store) = bind-value-parameters (scheme-params sc) pairs env ss in
+            let (bound, goal, sb) = bind-proof-params classes kinds families value-env locals pats ty value-store in
+            if not (kind-equal (type-kind goal) KProp) then
+              (None, restore-level level (add-error at "a `proof` declaration must conclude with a proposition" sb))
+            else
+              let before = store-error-count sb in
+              let (witness, done) = erased-argument (expr-span body) bound body goal sb in
+              let restored = restore-level level done in
+              if store-error-count done == before then (Some sc, restored)
+              else (None, restored)
+      clauses -> (None, add-error at "a closed proof needs exactly one proof equation" st)
+  known-closed-proof :: List (String, Kind) -> TypeContext -> ConstructorFamilies -> List Decl -> HashMap String TypeExpr -> List String -> List CheckedBinding -> String -> Span -> Store -> (Option Scheme, Store)
+  known-closed-proof classes kinds families declarations signatures path env name at st = case lookup-binding name env of
+    Some (MkCheckedBinding symbol sc role) | (role == "closed-proof") -> (Some sc, st)
     other -> case hash-map-lookup name signatures of
-      Some syntax -> check-closed-proof kinds declarations signatures path env name at syntax st
+      Some syntax -> check-closed-proof classes kinds families declarations signatures path env name at syntax st
       None -> (None, add-error at "a closed proof needs kernel refl or a checked proof declaration" st)
-  register-source-proofs :: TypeContext -> List Decl -> HashMap String TypeExpr -> List Decl -> List CheckedBinding -> Store -> (List CheckedBinding, Store)
-  register-source-proofs kinds declarations signatures remaining env st = case remaining of
+  register-source-proofs :: List (String, Kind) -> TypeContext -> ConstructorFamilies -> List Decl -> HashMap String TypeExpr -> List Decl -> List CheckedBinding -> Store -> (List CheckedBinding, Store)
+  register-source-proofs classes kinds families declarations signatures remaining env st = case remaining of
     [] -> (env, st)
     (DProof sp (DSig at name syntax)) : rest ->
-      case check-closed-proof kinds declarations signatures [] env name at syntax st of
-        (Some closed, checked) -> case add-binding sp name (mono closed) "closed-proof" env checked of
-          (more, ready) -> register-source-proofs kinds declarations signatures rest more ready
-        (None, checked) -> register-source-proofs kinds declarations signatures rest env checked
+      case check-closed-proof classes kinds families declarations signatures [] env name at syntax st of
+        (Some closed, checked) -> case add-binding sp name closed "closed-proof" env checked of
+          (more, ready) -> register-source-proofs classes kinds families declarations signatures rest more ready
+        (None, checked) -> register-source-proofs classes kinds families declarations signatures rest env checked
     (DProof sp (DFun at name clauses)) : rest ->
-      register-source-proofs kinds declarations signatures rest env (case hash-map-lookup name signatures of
+      register-source-proofs classes kinds families declarations signatures rest env (case hash-map-lookup name signatures of
         Some syntax -> st; None -> add-error sp "proof equation has no proof signature" st)
     (DProof sp other) : rest ->
-      register-source-proofs kinds declarations signatures rest env (add-error sp "invalid proof declaration" st)
-    other : rest -> register-source-proofs kinds declarations signatures rest env st
+      register-source-proofs classes kinds families declarations signatures rest env (add-error sp "invalid proof declaration" st)
+    other : rest -> register-source-proofs classes kinds families declarations signatures rest env st
 
   -- The ordinary pass and every total-body retry see the same interface
   -- headers. Only source declarations and their elaborated kinds differ.
@@ -12820,13 +13180,13 @@ module Cinch.Infer where
     let vcfg = (word-bits, is-jpl-mod, tuning.prim-verify, collect-spec-defs (ds <> specs), tuning.proof-cache, tuning.replay-only) in
     let rw-cfg = (word-bits, is-jpl-mod, tuning.prim-verify, tuning.proof-cache, tuning.replay-only) in
     let (values, sv) = register-with-verify vcfg (data-graph ds) rows classes kinds ds (context-body-bindings kinds <> builtins) body-store in
+    let families = add-families (reverse (("Bool", ["True", "False"]) : ("Same", ["Refl"]) : ("b.Dec", ["b.Yes", "b.No"]) : (families-of ds))) (extend-external-families ds external-families) in
     let named-proofs = proof-declarations ds in
-    let (proofs, proof-store) = register-source-proofs kinds named-proofs (proof-signatures named-proofs hash-map-empty) named-proofs values sv in
+    let (proofs, proof-store) = register-source-proofs classes kinds families named-proofs (proof-signatures named-proofs hash-map-empty) named-proofs values sv in
     let (ordinary-env, si) = register-implicit-instances classes kinds ds proofs None proof-store in
     let (uncached-env, registration-store) = register-conditional-instances rows classes kinds ds ordinary-env si in
     let (env, conditional-store) = cache-body-context uncached-env registration-store in
     let se = check-instance-coherence (env-instances env <> conditional-heads env hash-map-empty) conditional-store in
-    let families = add-families (reverse (("Bool", ["True", "False"]) : ("Same", ["Refl"]) : ("b.Dec", ["b.Yes", "b.No"]) : (families-of ds))) (extend-external-families ds external-families) in
     let default-decls = source-default-definitions ds (kinds.source-classes) in
     let law-store = case store-errors se of [] -> check-source-laws classes kinds families env ds se; other -> se in
     let (defaults, default-store) = (case (store-errors law-store, default-decls) of
@@ -14086,7 +14446,7 @@ module Cinch.Infer where
     TInfix s op a b -> has op ["<", "<=", "==", "/=", ">=", ">", "&&", "||"]
     TName s name -> name == "True" || name == "False"
     TApp s (TName at name) (TArg first a (TArg second b (TArgsEnd end))) -> name == "Eq"
-    TApp sp (TName at name) (TArg arg input (TArgsEnd end)) -> has name ["NonZero", "NotNull", "Ascii", "Ordered", "NotNaN", "Finite"]
+    TApp sp (TName at name) (TArg arg input (TArgsEnd end)) -> has name ["Not", "NonZero", "NotNull", "Ascii", "Ordered", "NotNaN", "Finite"]
     other -> False
   kind-result :: Kind -> Kind
   kind-result k = case k of KFun _ b -> kind-result b; other -> k
@@ -14097,6 +14457,7 @@ module Cinch.Infer where
       None -> if is-type-family-in name (context-type-families kinds) then
         (case context-kind name kinds of Some k -> value-carrier (kind-result k); None -> None)
         else None
+    TApp sp (TName at name) arguments | (name == "SizeOf") || name == "AlignOf" || name == "OffsetOf" -> Some (primitive-type "Nat")
     TApp sp (TName at name) arguments | (case builtin-index-measure name of Some measure -> True; None -> False) -> Some (primitive-type "Nat")
     TApp sp (TName at name) arguments -> (case lookup-local name locals of
       Some shadow -> None
@@ -14132,7 +14493,7 @@ module Cinch.Infer where
     None -> primitive-type "Int"
   predicate-arithmetic-input :: TypeContext -> List (String, UType) -> TypeExpr -> Bool
   predicate-arithmetic-input kinds locals syntax = case syntax of
-    TApp sp (TName at name) arguments -> index-observer-name name kinds || string-length-binding name kinds || is-type-family-in name (context-type-families kinds) || is-promoted-length-call kinds locals name arguments || (case lookup-promoted-fn-in kinds name of Some (_, _, True) -> True; other -> False) || (case context-total-observation name kinds of
+    TApp sp (TName at name) arguments -> has name ["SizeOf", "AlignOf", "OffsetOf"] || index-observer-name name kinds || string-length-binding name kinds || is-type-family-in name (context-type-families kinds) || is-promoted-length-call kinds locals name arguments || (case lookup-promoted-fn-in kinds name of Some (_, _, True) -> True; other -> False) || (case context-total-observation name kinds of
       Some binding -> has (total-result (binding-function binding)) ["Nat", "Int"]
       None -> False)
     -- A local fixed-width value can be read as mathematical Int in a type

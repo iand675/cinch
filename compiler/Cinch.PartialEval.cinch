@@ -315,6 +315,7 @@ module Cinch.PartialEval where
   pe-term-max-id term = case term of
     CLocal _ _ id _ _ -> id + 1
     CProofRef _ _ id _ -> id + 1
+    CProofComb _ _ _ args -> pe-term-max-id args
     CLet _ _ id _ _ rhs body -> pe-max-nat (id + 1) (pe-max-nat (pe-term-max-id rhs) (pe-term-max-id body))
     CLambda _ _ p body -> pe-max-nat (pe-pat-max-id p) (pe-term-max-id body)
     CAlternative _ p body rest -> pe-max-nat (pe-pat-max-id p) (pe-max-nat (pe-term-max-id body) (pe-term-max-id rest))

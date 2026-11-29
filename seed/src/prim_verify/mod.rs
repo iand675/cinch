@@ -1030,17 +1030,29 @@ pub fn cli(args: &[String]) -> i32 {
     }
 }
 
-/// CLI entrypoint for `cinch verify-codegen <file.cinch>`:
-/// checks the program, emits LLVM IR, and runs LRAT translation validation
-/// (`SemGraph(Core) ⊑ SemGraph(LLVM)`) across all pure scalar user functions.
+/// CLI entrypoint for `cinch verify-codegen [<file.cinch>] [--module=<Mod>] [--target=<triple>|--word-size=32|64]`:
+/// checks the program (resolving `cinch/stdlib` when `--module` is given), emits LLVM IR,
+/// and runs LRAT translation validation (`SemGraph(Core) ⊑ SemGraph(LLVM)`) across all
+/// pure scalar functions in the target module prefix.
 pub fn cli_verify_codegen(args: &[String]) -> i32 {
     let mut path_str: Option<&str> = None;
+    let mut module_filter: Option<String> = None;
     let mut target_triple: Option<&str> = None;
     let mut word_bits_override: Option<u32> = None;
     let mut i = 0usize;
     while i < args.len() {
         let a = &args[i];
-        if let Some(t) = a.strip_prefix("--target=") {
+        if let Some(m) = a.strip_prefix("--module=") {
+            module_filter = Some(m.to_string());
+        } else if a == "--module" {
+            if let Some(next) = args.get(i + 1) {
+                module_filter = Some(next.clone());
+                i += 1;
+            } else {
+                eprintln!("cinch verify-codegen: --module requires a value");
+                return 2;
+            }
+        } else if let Some(t) = a.strip_prefix("--target=") {
             target_triple = Some(t);
         } else if a == "--target" {
             if let Some(next) = args.get(i + 1) {
@@ -1079,10 +1091,10 @@ pub fn cli_verify_codegen(args: &[String]) -> i32 {
         }
         i += 1;
     }
-    let Some(path_str) = path_str else {
-        eprintln!("usage: cinch verify-codegen <file.cinch> [--target=<triple>|--word-size=32|64]");
+    if path_str.is_none() && module_filter.is_none() {
+        eprintln!("usage: cinch verify-codegen [<file.cinch>] [--module=<Module>] [--target=<triple>|--word-size=32|64]");
         return 2;
-    };
+    }
     let mut profile = match target_triple {
         Some(triple) => {
             let arch = triple.split('-').next().unwrap_or(triple);
@@ -1110,32 +1122,94 @@ pub fn cli_verify_codegen(args: &[String]) -> i32 {
     if let Some(wb) = word_bits_override {
         profile.word_size = wb;
     }
-    let path = std::path::Path::new(path_str);
-    let src = match std::fs::read_to_string(path) {
-        Ok(s) => s,
-        Err(e) => {
-            eprintln!("cinch verify-codegen: cannot read `{}`: {e}", path.display());
-            return 2;
+    let (program, prefix, emit_mod) = if let Some(mod_name) = module_filter {
+        let prefix = if mod_name.ends_with('.') {
+            mod_name.clone()
+        } else {
+            format!("{mod_name}.")
+        };
+        let checked = if let Some(p) = path_str {
+            crate::driver::check_project_for_codegen_verify(std::path::Path::new(p), &profile)
+        } else {
+            let tmp_dir = std::env::temp_dir().join(format!(
+                "cinch-verify-codegen-{}-{}",
+                std::process::id(),
+                mod_name.replace('.', "_")
+            ));
+            let _ = std::fs::create_dir_all(&tmp_dir);
+            let main_file = tmp_dir.join("Main.cinch");
+            let driver_src = format!(
+                "module Main where\n  import {mod_name}\n  main :: Int\n  main = 0\n"
+            );
+            let res = std::fs::write(&main_file, driver_src)
+                .map_err(|e| crate::Error::plain(e.to_string()))
+                .and_then(|_| crate::driver::check_project_for_codegen_verify(&main_file, &profile));
+            let _ = std::fs::remove_dir_all(&tmp_dir);
+            res
+        };
+        match checked {
+            Ok(p) => (p, prefix, Some(mod_name.trim_end_matches('.').to_string())),
+            Err(e) => {
+                eprintln!("cinch verify-codegen: check failed: {e}");
+                return 1;
+            }
+        }
+    } else {
+        let path_str = path_str.unwrap();
+        let path = std::path::Path::new(path_str);
+        let src = match std::fs::read_to_string(path) {
+            Ok(s) => s,
+            Err(e) => {
+                eprintln!("cinch verify-codegen: cannot read `{}`: {e}", path.display());
+                return 2;
+            }
+        };
+        match crate::driver::check_sources_profile(&src, path_str, &profile) {
+            Ok(p) => (p, "Main.".to_string(), None),
+            Err(e) => {
+                eprintln!("cinch verify-codegen: check failed: {e}");
+                return 1;
+            }
         }
     };
-    let program = match crate::driver::check_sources_profile(&src, path_str, &profile) {
-        Ok(p) => p,
-        Err(e) => {
-            eprintln!("cinch verify-codegen: check failed: {e}");
-            return 1;
+    let ir = match emit_mod {
+        Some(ref _m) => {
+            let mut all_mods: std::collections::BTreeSet<String> = std::collections::BTreeSet::new();
+            for f in &program.fns {
+                if let Some((mod_name, _)) = f.id.0.rsplit_once('.') {
+                    if !mod_name.is_empty() && mod_name != "Main" {
+                        all_mods.insert(mod_name.to_string());
+                    }
+                }
+            }
+            for p in &program.prims {
+                if let Some((mod_name, _)) = p.unit.rsplit_once('.') {
+                    if !mod_name.is_empty() && mod_name != "Main" {
+                        all_mods.insert(mod_name.to_string());
+                    }
+                }
+            }
+            let mod_list: Vec<String> = all_mods.into_iter().collect();
+            match crate::codegen::emit_for_modules(&profile, &program, &mod_list) {
+                Ok(ir) => ir,
+                Err(e) => {
+                    eprintln!("cinch verify-codegen: codegen failed: {e}");
+                    return 1;
+                }
+            }
         }
-    };
-    let ir = match crate::codegen::emit_for(&profile, &program) {
-        Ok(ir) => ir,
-        Err(e) => {
-            eprintln!("cinch verify-codegen: codegen failed: {e}");
-            return 1;
-        }
+        None => match crate::codegen::emit_for(&profile, &program) {
+            Ok(ir) => ir,
+            Err(e) => {
+                eprintln!("cinch verify-codegen: codegen failed: {e}");
+                return 1;
+            }
+        },
     };
     let reports = translate_val::validate_program_codegen_for_word_bits(
         &program,
         &ir,
-        "Main.",
+        &prefix,
         profile.word_size as u16,
     );
     let mut verified = 0usize;

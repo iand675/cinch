@@ -448,6 +448,7 @@ module Cinch.Global where
     CProofRef sp predicate id name -> kind-equal (type-kind predicate) KProp && local-reference fams proms locals predicate id []
     CProofRefl sp predicate -> reflexive-equality predicate
     CProofSearch sp predicate assumption evidence -> valid-type predicate && kind-equal (type-kind predicate) KProp
+    CProofComb sp predicate rule args -> valid-type predicate && kind-equal (type-kind predicate) KProp && term-references fams proms globals locals givens args
     CDecision sp ty predicate condition -> term-references fams proms globals locals givens condition
     CApply sp ty f x -> term-references fams proms globals locals givens f && term-references fams proms globals locals givens x
     CApplyEff sp ty row f x -> term-references fams proms globals locals givens f && term-references fams proms globals locals givens x

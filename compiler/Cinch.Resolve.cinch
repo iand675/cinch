@@ -664,8 +664,10 @@ module Cinch.Resolve where
   rename-predicate visible locals syntax = case syntax of
     TName s name -> if name == "NonZero" then syntax else rename-type visible locals syntax
     TApp s (TName at name) (TArg arg input (TArgsEnd end)) ->
-      if has-name name ["NonZero", "NotNull", "Ascii", "Ordered", "NotNaN", "Finite"] then TApp s (TName at name) (TArg arg (rename-type visible locals input) (TArgsEnd end))
+      if has-name name ["NonZero", "NotNull", "Ascii", "Ordered", "NotNaN", "Finite", "SizeOf", "AlignOf"] then TApp s (TName at name) (TArg arg (rename-type visible locals input) (TArgsEnd end))
       else rename-type visible locals syntax
+    TApp s (TName at name) (TArg first ty (TArg second (TName fsp fname) (TArgsEnd end))) | (name == "OffsetOf") ->
+      TApp s (TName at name) (TArg first (rename-type visible locals ty) (TArg second (TName fsp fname) (TArgsEnd end)))
     TInfix s op first second -> TInfix s op (rename-predicate visible locals first) (rename-predicate visible locals second)
     other -> rename-type visible locals syntax
   rename-proof-bounds :: Visible -> List String -> TypeExpr -> TypeExpr
@@ -701,6 +703,10 @@ module Cinch.Resolve where
     TRefined s predicate carrier -> TRefined s (rename-predicate visible locals predicate) (rename-type visible locals carrier)
     TApp s (TName at name) (TArg first a (TArg second b (TArgsEnd end))) | (name == "Eq") ->
       TApp s (TName at name) (TArg first (rename-predicate visible locals a) (TArg second (rename-predicate visible locals b) (TArgsEnd end)))
+    TApp s (TName at name) (TArg arg ty (TArgsEnd end)) | (name == "SizeOf") || name == "AlignOf" ->
+      TApp s (TName at name) (TArg arg (rename-type visible locals ty) (TArgsEnd end))
+    TApp s (TName at name) (TArg first ty (TArg second (TName fsp fname) (TArgsEnd end))) | (name == "OffsetOf") ->
+      TApp s (TName at name) (TArg first (rename-type visible locals ty) (TArg second (TName fsp fname) (TArgsEnd end)))
     -- D29 reserves these spellings in value-index applications. Keep the
     -- operand in its lexical scope, including inside captured annotations.
     TApp s (TName at name) args | (name == "length") || name == "toNat" ->

@@ -2152,28 +2152,28 @@ module Cinch.TemporalMc where
         (Some av1, Some av2) ->
           let k1 = mc-value-key av1 in
           let k2 = mc-value-key av2 in
-          if same k1 k2 then
-            -- Stuttering step: check measure strictly decreases if provided!
-            (case measure-opt of
-              None -> check-refines-edges sp ctx cshort ashort src rest c-states c-parents vmap abs-edges measure-opt sim-acc (stut-acc + 1)
-              Some m-term ->
-                case (hash-map-lookup src c-states, hash-map-lookup dst c-states) of
-                  (Some cv1, Some cv2) -> case (eval-measure-on ctx m-term cv1, eval-measure-on ctx m-term cv2) of
-                    (Ok n1, Ok n2) ->
-                      if n2 < n1 then
-                        check-refines-edges sp ctx cshort ashort src rest c-states c-parents vmap abs-edges measure-opt sim-acc (stut-acc + 1)
-                      else
-                        let trace = reconstruct-trace (ctx-record-fields ctx) src c-states c-parents in
-                        Err (mc-diag sp (cat ["refinement liveness violation (`refines ", cshort, " ", ashort, "`): stuttering step `--[", lbl, "]-->` did not decrease `measure` (", int-to-string n1, " -> ", int-to-string n2, "), allowing infinite silent stuttering:\n", trace]))
-                    (Err msg, _) -> Err (mc-diag sp msg)
-                    (_, Err msg) -> Err (mc-diag sp msg)
-                  other -> Err (mc-diag sp "missing concrete state during measure check"))
-          else
-            let edge-key = cat [k1, "->", k2] in
-            case hash-map-lookup edge-key abs-edges of
-              Some True ->
-                check-refines-edges sp ctx cshort ashort src rest c-states c-parents vmap abs-edges measure-opt (sim-acc + 1) stut-acc
-              other ->
+          let edge-key = cat [k1, "->", k2] in
+          case hash-map-lookup edge-key abs-edges of
+            Some True ->
+              check-refines-edges sp ctx cshort ashort src rest c-states c-parents vmap abs-edges measure-opt (sim-acc + 1) stut-acc
+            other ->
+              if same k1 k2 then
+                -- Stuttering step (not an explicit abstract self-loop): check measure strictly decreases if provided!
+                (case measure-opt of
+                  None -> check-refines-edges sp ctx cshort ashort src rest c-states c-parents vmap abs-edges measure-opt sim-acc (stut-acc + 1)
+                  Some m-term ->
+                    case (hash-map-lookup src c-states, hash-map-lookup dst c-states) of
+                      (Some cv1, Some cv2) -> case (eval-measure-on ctx m-term cv1, eval-measure-on ctx m-term cv2) of
+                        (Ok n1, Ok n2) ->
+                          if n2 < n1 then
+                            check-refines-edges sp ctx cshort ashort src rest c-states c-parents vmap abs-edges measure-opt sim-acc (stut-acc + 1)
+                          else
+                            let trace = reconstruct-trace (ctx-record-fields ctx) src c-states c-parents in
+                            Err (mc-diag sp (cat ["refinement liveness violation (`refines ", cshort, " ", ashort, "`): stuttering step `--[", lbl, "]-->` did not decrease `measure` (", int-to-string n1, " -> ", int-to-string n2, "), allowing infinite silent stuttering:\n", trace]))
+                        (Err msg, _) -> Err (mc-diag sp msg)
+                        (_, Err msg) -> Err (mc-diag sp msg)
+                      other -> Err (mc-diag sp "missing concrete state during measure check"))
+              else
                 let trace = reconstruct-trace (ctx-record-fields ctx) src c-states c-parents in
                 let dst-text = (case hash-map-lookup dst c-states of Some v -> render-mc-value-with (ctx-record-fields ctx) v; None -> "?") in
                 Err (mc-diag sp (cat ["refinement violation (`refines ", cshort, " ", ashort, "`): concrete transition `--[", lbl, "]-->` maps `", render-mc-value av1, "` -> `", render-mc-value av2, "`, which is NOT an allowed transition of `", ashort, "`:\n", trace, "\n  --[", lbl, "]-->\n  Concrete next: ", dst-text]))

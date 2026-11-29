@@ -315,7 +315,7 @@ module Cinch.Nominal where
   global-stage-str-nat :: String
   global-stage-str-nat = "m.$23stage$2dquotation.strNat"
   kernel-type-name :: String -> Bool
-  kernel-type-name name = array-type-name name || cell-type-name name || has name ["Copy", "Kernel", "Boxed", "Int", "Nat", "Fin", "Bool", "Unit", "()", "(->)", "Bytes", "Sym", "Char", "I8", "I16", "I32", "I64", "Isize", "U8", "U16", "U32", "U64", "Usize", "I128", "U128", "F32", "F64", "Ref", "Mut", "Thunk", "Lazy", "Later", "RawPtr", "Borrowed", "MaybeNull", "FixedArray"]
+  kernel-type-name name = array-type-name name || cell-type-name name || has name ["Copy", "Kernel", "Boxed", "Int", "Nat", "Fin", "Bool", "Unit", "()", "(->)", "Bytes", "Sym", "Char", "I8", "I16", "I32", "I64", "Isize", "U8", "U16", "U32", "U64", "Usize", "I128", "U128", "F32", "F64", "Ref", "Mut", "Thunk", "Lazy", "Later", "RawPtr", "Borrowed", "MaybeNull", "FixedArray", "SizeOf", "AlignOf", "OffsetOf"]
   nonempty :: Json -> Bool
   nonempty doc = case doc of JStr value -> string-length value > 0; other -> False
   indexed-name :: String -> HashMap String () -> Bool
@@ -606,8 +606,14 @@ module Cinch.Nominal where
       case (qualify-predicate refs locals a, qualify-predicate refs locals b) of
         ((left, errors), (right, more)) ->
           (TApp s (TName at name) (TArg first left (TArg second right (TArgsEnd end))), errors <> more)
+    TApp s (TName at name) (TArg first ty (TArg second (TName fsp fname) (TArgsEnd end))) | (name == "OffsetOf") ->
+      case qualify refs locals ty of
+        (q-ty, errors) ->
+          (TApp s (TName at name) (TArg first q-ty (TArg second (TName fsp fname) (TArgsEnd end))), errors)
     TApp sp (TName at name) (TArg arg input (TArgsEnd end)) ->
-      if has name ["b.toNat", "b.length", "b.bytesLen"] then (case qualify-predicate refs locals input of
+      if has name ["SizeOf", "AlignOf"] then (case qualify refs locals input of
+        (q-ty, errors) -> (TApp sp (TName at name) (TArg arg q-ty (TArgsEnd end)), errors))
+      else if has name ["b.toNat", "b.length", "b.bytesLen"] then (case qualify-predicate refs locals input of
         (value, errors) -> (TApp sp (TName at (if name == "b.toNat" then "#kernel.toNat" else if name == "b.length" then "#kernel.length" else "#kernel.bytes-length")) (TArg arg value (TArgsEnd end)), errors))
       else if has name ["NonZero", "NotNull", "Ascii", "Ordered", "NotNaN", "Finite"] then (case qualify-predicate refs locals input of
         (value, errors) -> (TApp sp (TName at name) (TArg arg value (TArgsEnd end)), errors))

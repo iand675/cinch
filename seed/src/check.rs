@@ -9817,6 +9817,12 @@ impl Checker {
                         "a universe is not an index value (it classifies types)",
                     ));
                 }
+                if parts == ["SizeOf"] || parts == ["AlignOf"] || parts == ["OffsetOf"] {
+                    if let Some(carrier) = expected {
+                        self.check_numeric_index_carrier(carrier, *cspan)?;
+                    }
+                    return self.eval_layout_index(parts[0], &args, vars, *cspan);
+                }
                 if let Ok(info) = self.lookup_type_path(p) {
                     if self.idx_type_families.contains(&info.identity) {
                         if args.len() != info.arity {

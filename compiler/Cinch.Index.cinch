@@ -100,7 +100,7 @@ module Cinch.Index where
     ICharacter c -> True
     IInteger value -> True
     IBound id name -> has id bound
-    IRigid id name level -> has id rigid || string-starts-with "$sing_" name
+    IRigid id name level -> has id rigid || string-starts-with "$sing_" name || string-starts-with "$gadt_" name
     IGlobal identity -> has-global identity globals
     IMeta id -> False
     ILambda id name body -> index-scoped (id : bound) rigid globals body

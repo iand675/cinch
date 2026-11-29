@@ -229,3 +229,128 @@ fn arithmetic_certificate_checker_refuses_changed_goal_facts_and_empty_certifica
     changed.cert = DiffCert::Cycle(vec![]);
     assert!(!check_linear_proof(&hyps, &changed, &sorts));
 }
+
+#[test]
+fn expanded_tactics_refl_decide_omega_simp_grind_and_proof_combinators() {
+    checks(r#"
+  proof tls-max-bound :: 16384 + 22 <= 16645
+  proof tls-max-bound = Proof.search "decide"
+
+  proof arith-refl :: Eq (2 + 3) 5
+  proof arith-refl = Proof.search "refl"
+
+  proof record-frame-bound :: (n :: Nat) -> (h :: n <= 16384) -> n + 22 <= 16406
+  proof record-frame-bound n h = Proof.search "omega"
+
+  proof eq-sym-trans :: (a :: Nat) -> (b :: Nat) -> (c :: Nat) -> (hab :: Eq a b) -> (hbc :: Eq b c) -> Eq c a
+  proof eq-sym-trans a b c hab hbc = sym (trans hab hbc)
+
+  proof eq-transport :: (a :: Nat) -> (b :: Nat) -> (hab :: Eq a b) -> (ha :: a < 10) -> b < 10
+  proof eq-transport a b hab ha = subst hab ha
+
+  proof prop-conj-disj :: forall (p :: Prop) (q :: Prop). (hp :: p) -> (hq :: q) -> (p && q) && (p || q)
+  proof prop-conj-disj hp hq = and-intro (and-intro hp hq) (or-left hp)
+
+  proof prop-proj :: forall (p :: Prop) (q :: Prop). (h :: p && q) -> q && p
+  proof prop-proj h = and-intro (and-right h) (and-left h)
+
+  proof prop-ex-falso :: forall (p :: Prop) (q :: Prop). (hp :: p) -> (hnp :: Not p) -> q
+  proof prop-ex-falso hp hnp = contradict hp hnp
+
+  proof prop-absurd :: forall (q :: Prop). (hf :: False) -> q
+  proof prop-absurd hf = absurd hf
+
+  simp-user :: (a :: Nat) -> (b :: Nat) -> (n :: Nat) -> Option (Fin n)
+  simp-user a b n = case decide (a == b) of
+    Yes eq -> case decide (b < n) of
+      Yes lt -> Some (Fin a (Proof.search "simp"))
+      No _ -> None
+    No _ -> None
+
+  grind-user :: (i :: Nat) -> (j :: Nat) -> (n :: Nat) -> Option (Fin n)
+  grind-user i j n = if i == j && j + 1 <= n then Some (Fin i (Proof.search "grind")) else None
+"#);
+    // Soundness: stale mutable facts are rejected by omega, simp, and grind too.
+    for plan in ["omega", "simp", "grind"] {
+        refuses(&format!(r#"
+  unsafe :: forall region. Mut region Nat -> Option (Fin 5)
+  unsafe m = case decide (copyOut m < 5) of
+    Yes bound -> let u = refSet m 9 in Some (Fin (copyOut m) (Proof.search "{plan}"))
+    No _ -> None
+"#), "stale evidence");
+    }
+    // Soundness: `decide` refuses non-ground goals even when a hypothesis is in scope.
+    refuses(r#"
+  unsafe :: (i :: Nat) -> (n :: Nat) -> Option (Fin n)
+  unsafe i n = case decide (i < n) of
+    Yes bound -> Some (Fin i (Proof.search "decide"))
+    No _ -> None
+"#, "could not prove");
+}
+
+#[test]
+fn native_sizeof_offsetof_and_function_unfolding_lrat_rewrite() {
+    // Runs on both the Rust seed and the Stage 3 self-hosted compiler:
+    // verifies native `SizeOf`, `AlignOf`, `OffsetOf` layout reduction and
+    // function-unfolding LRAT `rewrite ... justify verify` (plus negative checks).
+    checks(r#"
+  import Data.Machine
+
+  #[repr(C)]
+  record WireHdr where
+    magic :: U16
+    flags :: U8
+    len :: U32
+    seq :: U64
+
+  proof wire-hdr-abi ::
+    SizeOf U8 == 1
+    && SizeOf U32 == 4
+    && SizeOf U64 == 8
+    && SizeOf (FixedArray 16 U8) == 16
+    && SizeOf WireHdr == 16
+    && AlignOf WireHdr == 8
+    && OffsetOf WireHdr magic == 0
+    && OffsetOf WireHdr flags == 2
+    && OffsetOf WireHdr len == 4
+    && OffsetOf WireHdr seq == 8
+  proof wire-hdr-abi = Proof.search "decide"
+
+  align32 :: U32 -> U32
+  align32 n = bit-and-u32 (wrapping-add-u32 n 31) 4294967264
+
+  rewrite align32-idempotent forall (x :: U32). where
+    match align32 (align32 x)
+    replace align32 x
+    justify verify
+
+  rewrite align32-low-bits-zero forall (x :: U32). where
+    match bit-and-u32 (align32 x) 31
+    replace 0
+    justify verify
+"#);
+
+    // Negative: wrong SizeOf must be statically rejected.
+    refuses(r#"
+  #[repr(C)]
+  record WireHdr where
+    magic :: U16
+    seq :: U64
+
+  proof bad-size :: SizeOf WireHdr == 10
+  proof bad-size = Proof.search "decide"
+"#, "");
+
+    // Negative: mutated implementation violating LRAT rewrite must be disproved.
+    refuses(r#"
+  import Data.Machine
+
+  broken-align32 :: U32 -> U32
+  broken-align32 n = bit-and-u32 (wrapping-add-u32 n 31) 4294967265
+
+  rewrite broken-align32-low-bits-zero forall (x :: U32). where
+    match bit-and-u32 (broken-align32 x) 31
+    replace 0
+    justify verify
+"#, "");
+}

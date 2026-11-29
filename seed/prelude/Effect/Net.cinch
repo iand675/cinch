@@ -68,6 +68,9 @@ module Effect.Net where
   export Listener, listener-handle
   export net-connect, net-read, net-write, net-close, net-resolve
   export net-listen, net-accept, net-listener-addr, net-listener-close, net-udp-send
+  export TypedSocket, TypedSocketClosed, TypedSocketListening, TypedSocketConnected
+  export net-typed-connect, net-typed-listen, net-typed-accept
+  export net-typed-read, net-typed-write, net-typed-close, net-typed-listener-close, net-typed-phase
 
 
   -- What went wrong, named. The constructors correspond one for one to
@@ -205,3 +208,61 @@ module Effect.Net where
     Some p -> case raw-net-resolve (string-to-bytes host) p of
       Err c -> Err (net-error-code c)
       Ok b -> Ok b
+
+  -- | Phase-indexed socket handle (`0 = Closed`, `1 = Listening`, `2 = Connected`).
+  -- Rigid-index GADT refinement makes use-after-close and wrong-phase I/O
+  -- (e.g. reading a listener or accepting on a connected stream) compile-time errors.
+  data TypedSocket (phase :: Nat) where
+    TypedSocketClosed :: TypedSocket 0
+    TypedSocketListening :: Listener -> TypedSocket 1
+    TypedSocketConnected :: Socket -> TypedSocket 2
+
+  -- | Connect to `(host, port)`, returning a phase-`2` (`Connected`) typed socket.
+  net-typed-connect :: forall r. using (io :: Io r) => String -> Nat ->{IO r} Result NetError (TypedSocket 2)
+  net-typed-connect host port = case net-connect host port of
+    Err e -> Err e
+    Ok s -> Ok (TypedSocketConnected s)
+
+  -- | Bind a TCP listener on `(host, port)`, returning a phase-`1` (`Listening`) typed socket.
+  net-typed-listen :: forall r. using (io :: Io r) => String -> Nat ->{IO r} Result NetError (TypedSocket 1)
+  net-typed-listen host port = case net-listen host port of
+    Err e -> Err e
+    Ok l -> Ok (TypedSocketListening l)
+
+  -- | Accept one inbound connection exclusively from a phase-`1` (`Listening`) typed socket.
+  net-typed-accept :: forall r. using (io :: Io r) => TypedSocket 1 ->{IO r} Result NetError (TypedSocket 2)
+  net-typed-accept sock = case sock of
+    TypedSocketListening l -> case net-accept l of
+      Err e -> Err e
+      Ok s -> Ok (TypedSocketConnected s)
+
+  -- | Read up to `max` bytes exclusively from a phase-`2` (`Connected`) typed socket.
+  net-typed-read :: forall r. using (io :: Io r) => TypedSocket 2 -> Nat ->{IO r} Result NetError Bytes
+  net-typed-read sock max = case sock of
+    TypedSocketConnected s -> net-read s max
+
+  -- | Write `bs` exclusively to a phase-`2` (`Connected`) typed socket.
+  net-typed-write :: forall r. using (io :: Io r) => TypedSocket 2 -> Bytes ->{IO r} Result NetError Nat
+  net-typed-write sock bs = case sock of
+    TypedSocketConnected s -> net-write s bs
+
+  -- | Close a phase-`2` (`Connected`) typed socket, transitioning to phase `0` (`Closed`).
+  net-typed-close :: forall r. using (io :: Io r) => TypedSocket 2 ->{IO r} Result NetError (TypedSocket 0)
+  net-typed-close sock = case sock of
+    TypedSocketConnected s -> case net-close s of
+      Err e -> Err e
+      Ok _ -> Ok TypedSocketClosed
+
+  -- | Close a phase-`1` (`Listening`) typed socket, transitioning to phase `0` (`Closed`).
+  net-typed-listener-close :: forall r. using (io :: Io r) => TypedSocket 1 ->{IO r} Result NetError (TypedSocket 0)
+  net-typed-listener-close sock = case sock of
+    TypedSocketListening l -> case net-listener-close l of
+      Err e -> Err e
+      Ok _ -> Ok TypedSocketClosed
+
+  -- | Inspect the lifecycle phase tag across any `TypedSocket ph`.
+  net-typed-phase :: forall (ph :: Nat). TypedSocket ph -> Nat
+  net-typed-phase sock = case sock of
+    TypedSocketClosed -> 0
+    TypedSocketListening _ -> 1
+    TypedSocketConnected _ -> 2

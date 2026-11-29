@@ -381,6 +381,23 @@ module Net.Http.V2.Frame where
     fh-pad :: U16
     fh-stream-id :: U32
 
+  -- | Native compile-time ABI verification of the 12-byte `#[repr(C, value)]` HTTP/2 header POD.
+  proof h2-frame-header-abi ::
+    Eq (SizeOf H2FrameHeader) 12
+    && Eq (AlignOf H2FrameHeader) 4
+    && Eq (OffsetOf H2FrameHeader fh-length) 0
+    && Eq (OffsetOf H2FrameHeader fh-type) 4
+    && Eq (OffsetOf H2FrameHeader fh-flags) 5
+    && Eq (OffsetOf H2FrameHeader fh-stream-id) 8
+  proof h2-frame-header-abi = Proof.search "decide"
+
+  -- | Universally proved via LRAT KernelCert: masking with `h2-stream-id-mask`
+  -- clears the RFC 9113 §4.1 reserved R-bit (bit 31) for all 2^32 raw stream IDs.
+  rewrite h2-stream-id-mask-clears-rbit forall (sid :: U32). where
+    match (bit-and-u32 (bit-and-u32 sid h2-stream-id-mask) 2147483648)
+    replace 0
+    justify verify
+
   #[inline(always)]
   #[no-alloc]
   h2-frame-header-empty :: Unit -> H2FrameHeader
@@ -412,6 +429,12 @@ module Net.Http.V2.Frame where
     pb-data-off :: U32
     pb-data-len :: U32
     pb-pad-len :: U32
+
+  proof h2-payload-bounds-abi ::
+    Eq (SizeOf H2PayloadBounds) 16
+    && Eq (AlignOf H2PayloadBounds) 4
+    && Eq (OffsetOf H2PayloadBounds pb-data-len) 8
+  proof h2-payload-bounds-abi = Proof.search "decide"
 
   #[inline(always)]
   #[no-alloc]

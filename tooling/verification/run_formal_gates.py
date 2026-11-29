@@ -10,10 +10,11 @@ Runs:
   5. Optional kernel ABI verification (`verify_kernel_abi.py`) & cache-line isolation audit
      (`cinch verify-prims --audit-cache-line=...`) when `.cinchif` files are supplied.
   6. `--wave-sweep`: discovers all `seed/prelude/{Engine,Net,Store,Stream,Consensus}/**/Spec.cinch`
-     formal models (M1-M12), verifies `capped == false` and 0 violations on every machine,
-     audits 128-byte cache-line isolation on `Engine/Ring/Spsc.cinch`, runs
-     `verify-prims --policy=jpl` on `Prim/SimdExt.cinch`, and runs `--audit-unsafe` on
-     `Prim/Atomic.cinch` and `Prim/Sys/Io/{Linux,Darwin}.cinch`.
+     formal models (M1-M15 + M6b), verifies `capped == false` and 0 violations on every machine,
+     checks all `seed/prelude/{Engine,Net,Store,Stream,Consensus}/**/Proofs.cinch` kernel-checked
+     proof modules, audits 128-byte cache-line isolation on `Engine/Ring/Spsc.cinch`, runs
+     `verify-prims --policy=jpl` on `Prim/SimdExt.cinch`, `Prim/Wide.cinch`, and `Text/Crc64.cinch`,
+     and runs `--audit-unsafe` on `Prim/Atomic.cinch` and `Prim/Sys/Io/{Linux,Darwin}.cinch`.
 """
 
 from __future__ import annotations
@@ -297,6 +298,87 @@ def discover_wave_spec_files(repo_root: Path) -> list[Path]:
     return sorted(found)
 
 
+WAVE_VERIFIED_IMPL_MODULES = (
+    "Engine.Ring.Spsc",
+    "Net.Tls.Ktls",
+    "Net.Tls.Fast",
+    "Net.Aeron.Protocol",
+    "Net.Quic.Varint",
+    "Net.Http.V2.Frame",
+    "Net.Http.WebSocket.Frame",
+    "Effect.Net",
+)
+
+WAVE_VERIFY_CODEGEN_MODULES = (
+    "Net.Aeron.Protocol",
+    "Net.Quic.Varint",
+    "Net.Http.V2.Frame",
+    "Net.Http.WebSocket.Frame",
+    "Net.Tls.Fast",
+)
+
+
+def gate_wave_proof_modules(cinch_bin: str, repo_root: Path) -> dict[str, Any]:
+    prelude = repo_root / "seed" / "prelude"
+    checks: list[dict[str, Any]] = []
+    passed = True
+    with tempfile.TemporaryDirectory(prefix="cinch_proof_sweep_") as td:
+        tdir = Path(td)
+        for idx, mod_name in enumerate(WAVE_VERIFIED_IMPL_MODULES):
+            pf = prelude / Path(*mod_name.split(".")).with_suffix(".cinch")
+            sub = tdir / f"m{idx}"
+            sub.mkdir(parents=True, exist_ok=True)
+            main_file = sub / "Main.cinch"
+            main_file.write_text(
+                f"module Main where\n  import {mod_name}\n  main :: Int\n  main = 0\n",
+                encoding="utf-8",
+            )
+            proc = run_cmd([cinch_bin, "check", str(main_file)], cwd=sub)
+            ok = proc.returncode == 0
+            if not ok:
+                passed = False
+            checks.append(
+                {
+                    "file": str(pf),
+                    "module": mod_name,
+                    "returncode": proc.returncode,
+                    "stdout": proc.stdout.strip(),
+                    "stderr": proc.stderr.strip(),
+                    "passed": ok,
+                }
+            )
+    return {"gate": "wave_proof_modules", "passed": passed, "checks": checks}
+
+
+def gate_wave_verify_codegen(cinch_bin: str, repo_root: Path) -> dict[str, Any]:
+    checks: list[dict[str, Any]] = []
+    passed = True
+    for mod_name in WAVE_VERIFY_CODEGEN_MODULES:
+        proc = run_cmd([cinch_bin, "verify-codegen", f"--module={mod_name}"], cwd=repo_root)
+        m = re.search(
+            r"verify-codegen summary:\s+functions=(\d+)\s+verified=(\d+)\s+disproved=(\d+)",
+            proc.stdout,
+        )
+        functions = int(m.group(1)) if m else 0
+        verified = int(m.group(2)) if m else 0
+        disproved = int(m.group(3)) if m else 1
+        ok = proc.returncode == 0 and m is not None and verified > 0 and disproved == 0
+        if not ok:
+            passed = False
+        checks.append(
+            {
+                "module": mod_name,
+                "functions": functions,
+                "verified": verified,
+                "disproved": disproved,
+                "returncode": proc.returncode,
+                "stderr": proc.stderr.strip(),
+                "passed": ok,
+            }
+        )
+    return {"gate": "wave_verify_codegen", "passed": passed, "checks": checks}
+
+
 def _decode_cpk_module_doc(cpk_path: Path, target_module: str) -> dict[str, Any] | None:
     """Decode a module's canonical `.cinchif` document from a `CINCHPK4` `.cpk` artifact."""
     data = cpk_path.read_bytes()
@@ -445,41 +527,44 @@ def gate_wave_cache_line_audit(cinch_bin: str, repo_root: Path) -> dict[str, Any
 
 
 def gate_wave_prim_verify_jpl(cinch_bin: str, repo_root: Path) -> dict[str, Any]:
-    simd_ext = repo_root / "seed" / "prelude" / "Prim" / "SimdExt.cinch"
-    if not simd_ext.is_file():
-        return {
-            "gate": "wave_prim_verify_jpl",
-            "passed": False,
-            "error": f"missing {simd_ext}",
-            "checks": [],
-        }
-    proc = run_cmd([cinch_bin, "verify-prims", "--policy=jpl", "--json", str(simd_ext)])
-    payload: dict[str, Any] = {}
-    if proc.stdout.strip():
-        try:
-            payload = json.loads(proc.stdout)
-        except json.JSONDecodeError:
-            payload = {"raw": proc.stdout.strip()}
+    targets = [
+        repo_root / "seed" / "prelude" / "Prim" / "SimdExt.cinch",
+        repo_root / "seed" / "prelude" / "Prim" / "Wide.cinch",
+        repo_root / "seed" / "prelude" / "Text" / "Crc64.cinch",
+    ]
+    checks: list[dict[str, Any]] = []
+    passed = True
+    for target in targets:
+        if not target.is_file():
+            passed = False
+            checks.append({"file": str(target), "policy": "jpl", "passed": False, "error": f"missing {target}"})
+            continue
+        proc = run_cmd([cinch_bin, "verify-prims", "--policy=jpl", "--json", str(target)])
+        payload: dict[str, Any] = {}
+        if proc.stdout.strip():
+            try:
+                payload = json.loads(proc.stdout)
+            except json.JSONDecodeError:
+                payload = {"raw": proc.stdout.strip()}
 
-    verified = int(payload.get("verified", 0)) if isinstance(payload, dict) else 0
-    obligations = int(payload.get("obligations_total", 0)) if isinstance(payload, dict) else 0
-    disproved = int(payload.get("disproved", 0)) if isinstance(payload, dict) else 0
-    rejected = int(payload.get("rejected_by_policy", 0)) if isinstance(payload, dict) else 0
-    unverified = int(payload.get("unverified", 0)) if isinstance(payload, dict) else 0
-    ok = (
-        proc.returncode == 0
-        and obligations > 0
-        and verified == obligations
-        and disproved == 0
-        and rejected == 0
-        and unverified == 0
-    )
-    return {
-        "gate": "wave_prim_verify_jpl",
-        "passed": ok,
-        "checks": [
+        verified = int(payload.get("verified", 0)) if isinstance(payload, dict) else 0
+        obligations = int(payload.get("obligations_total", 0)) if isinstance(payload, dict) else 0
+        disproved = int(payload.get("disproved", 0)) if isinstance(payload, dict) else 0
+        rejected = int(payload.get("rejected_by_policy", 0)) if isinstance(payload, dict) else 0
+        unverified = int(payload.get("unverified", 0)) if isinstance(payload, dict) else 0
+        ok = (
+            proc.returncode == 0
+            and obligations > 0
+            and verified == obligations
+            and disproved == 0
+            and rejected == 0
+            and unverified == 0
+        )
+        if not ok:
+            passed = False
+        checks.append(
             {
-                "file": str(simd_ext),
+                "file": str(target),
                 "policy": "jpl",
                 "obligations_total": obligations,
                 "verified": verified,
@@ -490,7 +575,11 @@ def gate_wave_prim_verify_jpl(cinch_bin: str, repo_root: Path) -> dict[str, Any]
                 "stderr": proc.stderr.strip(),
                 "passed": ok,
             }
-        ],
+        )
+    return {
+        "gate": "wave_prim_verify_jpl",
+        "passed": passed,
+        "checks": checks,
     }
 
 
@@ -577,9 +666,27 @@ def print_wave_sweep_table(summary: dict[str, Any]) -> None:
                 print(f"{label:<44} {metric:<38} {chk['violations']:>10d} {st:>10}")
         elif gname == "wave_prim_verify_jpl":
             for chk in g.get("checks", []):
-                label = "prim-jpl: Prim/SimdExt.cinch"
-                metric = f"verified={chk['verified']}/{chk['obligations_total']} (LRAT KernelCert)"
-                viols = chk["disproved"] + chk["rejected_by_policy"] + chk["unverified"]
+                p = Path(chk["file"])
+                rel = str(p).split("seed/prelude/")[-1]
+                label = f"prim-jpl: {rel}"
+                metric = f"verified={chk.get('verified', 0)}/{chk.get('obligations_total', 0)} (LRAT KernelCert)"
+                viols = chk.get("disproved", 0) + chk.get("rejected_by_policy", 0) + chk.get("unverified", 0)
+                st = "PASS" if chk["passed"] else "FAIL"
+                print(f"{label:<44} {metric:<38} {viols:>10d} {st:>10}")
+        elif gname == "wave_proof_modules":
+            for chk in g.get("checks", []):
+                p = Path(chk["file"])
+                rel = str(p).split("seed/prelude/")[-1]
+                label = f"impl-proof: {rel}"
+                metric = "SizeOf/OffsetOf + LRAT rewrites + GADT"
+                viols = 0 if chk["passed"] else 1
+                st = "PASS" if chk["passed"] else "FAIL"
+                print(f"{label:<44} {metric:<38} {viols:>10d} {st:>10}")
+        elif gname == "wave_verify_codegen":
+            for chk in g.get("checks", []):
+                label = f"verify-codegen: {chk['module']}"
+                metric = f"verified={chk.get('verified', 0)}/{chk.get('functions', 0)} (Core->LLVM LRAT)"
+                viols = chk.get("disproved", 1)
                 st = "PASS" if chk["passed"] else "FAIL"
                 print(f"{label:<44} {metric:<38} {viols:>10d} {st:>10}")
         elif gname == "wave_audit_unsafe":
@@ -644,6 +751,8 @@ def main(argv: list[str] | None = None) -> int:
     if args.wave_sweep:
         gates.append(gate_wave_cache_line_audit(cinch_bin, repo_root))
         gates.append(gate_wave_prim_verify_jpl(cinch_bin, repo_root))
+        gates.append(gate_wave_proof_modules(cinch_bin, repo_root))
+        gates.append(gate_wave_verify_codegen(cinch_bin, repo_root))
         gates.append(gate_wave_audit_unsafe(cinch_bin, repo_root))
 
     if args.run_bin or not args.wave_sweep:

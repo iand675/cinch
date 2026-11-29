@@ -555,6 +555,8 @@ module Cinch.Ad where
     CProofRef sp ty id name ->
       let nid = case lookup-nat-map id env of Some m -> m; None -> id in
       (CProofRef sp ty nid name, st)
+    CProofComb sp ty rule args -> case alpha-term env args st of
+      (args1, s1) -> (CProofComb sp ty rule args1, s1)
     CApply sp ty f x -> case alpha-term env f st of
       (f1, s1) -> case alpha-term env x s1 of
         (x1, s2) -> (CApply sp ty f1 x1, s2)

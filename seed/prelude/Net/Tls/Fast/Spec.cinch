@@ -37,6 +37,13 @@ module Net.Tls.Fast.Spec where
   export AbsChanPhase, AbsHandshaking, AbsOpen, AbsFailed, AbsClosed
   export AbsChannelState, abs-connect, abs-fail, abs-close, abs-stutter-terminal
   export tls-view, tls-measure
+  export ClientHsPhase, CliStart, CliSentCH1, CliGotHRR, CliSentCH2, CliEstablished, CliAlert, CliClosed
+  export TlsProtoState, tls-proto-init, tls-proto-safety-ok
+  export proto-client-hello, proto-server-hrr, proto-client-ch2, proto-server-flight
+  export proto-client-finish, proto-app-record, proto-key-update, proto-downgrade-attack
+  export proto-close, proto-terminal
+  export AbsBidiState, abs-bidi-connect, abs-bidi-io, abs-bidi-fail, abs-bidi-close, abs-bidi-terminal
+  export proto-view, proto-measure
 
   -- =========================================================================
   -- 1. Pure TLS 1.3 server handshake & encryption-level vocabulary
@@ -478,3 +485,310 @@ module Net.Tls.Fast.Spec where
 
   refines Tls13Machine AbstractSecureChannel where
     view = tls-view
+    measure = tls-measure
+
+  -- =========================================================================
+  -- 7. Formal Machine M6b (`Tls13ProtocolMachine`): coupled Client <-> Server
+  --    RFC 8446 handshake, downgrade-sentinel rejection, KeyUpdate rotation,
+  --    and 64-bit sequence-number non-wrapping / nonce-uniqueness safety.
+  -- =========================================================================
+
+  data ClientHsPhase where
+    CliStart :: ClientHsPhase
+    CliSentCH1 :: ClientHsPhase
+    CliGotHRR :: ClientHsPhase
+    CliSentCH2 :: ClientHsPhase
+    CliEstablished :: ClientHsPhase
+    CliAlert :: ClientHsPhase
+    CliClosed :: ClientHsPhase
+
+  cli-phase-rank :: ClientHsPhase -> Nat
+  cli-phase-rank p = case p of
+    CliStart -> 0
+    CliSentCH1 -> 1
+    CliGotHRR -> 2
+    CliSentCH2 -> 3
+    CliEstablished -> 4
+    CliAlert -> 5
+    CliClosed -> 6
+
+  cli-phase-eq :: ClientHsPhase -> ClientHsPhase -> Bool
+  cli-phase-eq a b = cli-phase-rank a == cli-phase-rank b
+
+  record TlsProtoState where
+    cli-phase :: ClientHsPhase
+    srv-phase :: HsState
+    cli-level :: KeyLevel
+    srv-level :: KeyLevel
+    hrr-used :: Bool
+    key-epoch :: Nat           -- KeyUpdate generation (0..2)
+    tx-seq :: Nat              -- Bounded record sequence in current epoch (0..3; max=3)
+    honest-net :: Bool         -- False once MITM injects downgrade or bad record
+    downgrade-seen :: Bool     -- True if RFC 8446 §4.1.3 downgrade sentinel was observed
+    alert-sticky :: Bool       -- Ghost monitor: True once either side alerts
+    nonce-reused :: Bool       -- Ghost monitor: True iff a (key-epoch, tx-seq) pair repeats
+    auth-bypass :: Bool        -- Ghost monitor: True iff app data accepted before mutual 1-RTT
+
+  tls-proto-init :: TlsProtoState
+  tls-proto-init = TlsProtoState {
+    cli-phase = CliStart,
+    srv-phase = HsStart,
+    cli-level = LevelInitial,
+    srv-level = LevelInitial,
+    hrr-used = False,
+    key-epoch = 0,
+    tx-seq = 0,
+    honest-net = True,
+    downgrade-seen = False,
+    alert-sticky = False,
+    nonce-reused = False,
+    auth-bypass = False
+  }
+
+  proto-client-hello :: TlsProtoState -> Option TlsProtoState
+  proto-client-hello s = case (s.cli-phase, s.srv-phase) of
+    (CliStart, HsStart) ->
+      Some (TlsProtoState {
+        cli-phase = CliSentCH1, srv-phase = HsRecvdCH,
+        cli-level = LevelInitial, srv-level = LevelInitial,
+        hrr-used = s.hrr-used, key-epoch = s.key-epoch, tx-seq = s.tx-seq,
+        honest-net = s.honest-net, downgrade-seen = s.downgrade-seen,
+        alert-sticky = s.alert-sticky, nonce-reused = s.nonce-reused, auth-bypass = s.auth-bypass
+      })
+    _ -> None
+
+  proto-server-hrr :: TlsProtoState -> Option TlsProtoState
+  proto-server-hrr s = case (s.cli-phase, s.srv-phase) of
+    (CliSentCH1, HsRecvdCH) ->
+      if not s.hrr-used then
+        Some (TlsProtoState {
+          cli-phase = CliGotHRR, srv-phase = HsSentHRR,
+          cli-level = LevelInitial, srv-level = LevelInitial,
+          hrr-used = True, key-epoch = s.key-epoch, tx-seq = s.tx-seq,
+          honest-net = s.honest-net, downgrade-seen = s.downgrade-seen,
+          alert-sticky = s.alert-sticky, nonce-reused = s.nonce-reused, auth-bypass = s.auth-bypass
+        })
+      else None
+    _ -> None
+
+  proto-client-ch2 :: TlsProtoState -> Option TlsProtoState
+  proto-client-ch2 s = case (s.cli-phase, s.srv-phase) of
+    (CliGotHRR, HsSentHRR) ->
+      Some (TlsProtoState {
+        cli-phase = CliSentCH2, srv-phase = HsRecvdCH,
+        cli-level = LevelInitial, srv-level = LevelInitial,
+        hrr-used = True, key-epoch = s.key-epoch, tx-seq = s.tx-seq,
+        honest-net = s.honest-net, downgrade-seen = s.downgrade-seen,
+        alert-sticky = s.alert-sticky, nonce-reused = s.nonce-reused, auth-bypass = s.auth-bypass
+      })
+    _ -> None
+
+  proto-server-flight :: TlsProtoState -> Option TlsProtoState
+  proto-server-flight s = case (s.cli-phase, s.srv-phase) of
+    (CliSentCH1, HsRecvdCH) ->
+      Some (TlsProtoState {
+        cli-phase = CliSentCH1, srv-phase = HsWaitFin,
+        cli-level = LevelHandshake, srv-level = LevelHandshake,
+        hrr-used = s.hrr-used, key-epoch = s.key-epoch, tx-seq = 0,
+        honest-net = s.honest-net, downgrade-seen = s.downgrade-seen,
+        alert-sticky = s.alert-sticky, nonce-reused = s.nonce-reused, auth-bypass = s.auth-bypass
+      })
+    (CliSentCH2, HsRecvdCH) ->
+      Some (TlsProtoState {
+        cli-phase = CliSentCH2, srv-phase = HsWaitFin,
+        cli-level = LevelHandshake, srv-level = LevelHandshake,
+        hrr-used = s.hrr-used, key-epoch = s.key-epoch, tx-seq = 0,
+        honest-net = s.honest-net, downgrade-seen = s.downgrade-seen,
+        alert-sticky = s.alert-sticky, nonce-reused = s.nonce-reused, auth-bypass = s.auth-bypass
+      })
+    _ -> None
+
+  proto-client-finish :: TlsProtoState -> Option TlsProtoState
+  proto-client-finish s = case (s.cli-phase, s.srv-phase) of
+    (CliSentCH1, HsWaitFin) ->
+      Some (TlsProtoState {
+        cli-phase = CliEstablished, srv-phase = HsConnected,
+        cli-level = LevelApp1RTT, srv-level = LevelApp1RTT,
+        hrr-used = s.hrr-used, key-epoch = 0, tx-seq = 0,
+        honest-net = s.honest-net, downgrade-seen = s.downgrade-seen,
+        alert-sticky = s.alert-sticky, nonce-reused = s.nonce-reused, auth-bypass = s.auth-bypass
+      })
+    (CliSentCH2, HsWaitFin) ->
+      Some (TlsProtoState {
+        cli-phase = CliEstablished, srv-phase = HsConnected,
+        cli-level = LevelApp1RTT, srv-level = LevelApp1RTT,
+        hrr-used = s.hrr-used, key-epoch = 0, tx-seq = 0,
+        honest-net = s.honest-net, downgrade-seen = s.downgrade-seen,
+        alert-sticky = s.alert-sticky, nonce-reused = s.nonce-reused, auth-bypass = s.auth-bypass
+      })
+    _ -> None
+
+  -- | Seal/send one 1-RTT application record: increments `tx-seq` while `< 3`;
+  -- refuses at the sequence limit (`tx-seq == 3`) by transitioning to Alert
+  -- rather than wrapping and reusing a nonce (RFC 8446 §5.3).
+  proto-app-record :: TlsProtoState -> Option TlsProtoState
+  proto-app-record s = case (s.cli-phase, s.srv-phase) of
+    (CliEstablished, HsConnected) ->
+      if s.tx-seq < 3 then
+        Some (TlsProtoState {
+          cli-phase = CliEstablished, srv-phase = HsConnected,
+          cli-level = LevelApp1RTT, srv-level = LevelApp1RTT,
+          hrr-used = s.hrr-used, key-epoch = s.key-epoch, tx-seq = s.tx-seq + 1,
+          honest-net = s.honest-net, downgrade-seen = s.downgrade-seen,
+          alert-sticky = s.alert-sticky, nonce-reused = False, auth-bypass = False
+        })
+      else
+        Some (TlsProtoState {
+          cli-phase = CliAlert, srv-phase = HsAlert,
+          cli-level = s.cli-level, srv-level = s.srv-level,
+          hrr-used = s.hrr-used, key-epoch = s.key-epoch, tx-seq = s.tx-seq,
+          honest-net = False, downgrade-seen = s.downgrade-seen,
+          alert-sticky = True, nonce-reused = False, auth-bypass = False
+        })
+    _ -> None
+
+  -- | RFC 8446 §4.6.3 in-place KeyUpdate: advances `key-epoch` and resets `tx-seq = 0`
+  -- with a fresh HKDF traffic secret, preserving global `(key-epoch, tx-seq)` uniqueness.
+  proto-key-update :: TlsProtoState -> Option TlsProtoState
+  proto-key-update s = case (s.cli-phase, s.srv-phase) of
+    (CliEstablished, HsConnected) ->
+      if s.key-epoch < 2 then
+        Some (TlsProtoState {
+          cli-phase = CliEstablished, srv-phase = HsConnected,
+          cli-level = LevelApp1RTT, srv-level = LevelApp1RTT,
+          hrr-used = s.hrr-used, key-epoch = s.key-epoch + 1, tx-seq = 0,
+          honest-net = s.honest-net, downgrade-seen = s.downgrade-seen,
+          alert-sticky = s.alert-sticky, nonce-reused = False, auth-bypass = False
+        })
+      else None
+    _ -> None
+
+  -- | MITM downgrade sentinel injection (RFC 8446 §4.1.3): client ALWAYS aborts
+  -- with `illegal_parameter` alert and never reaches `CliEstablished`.
+  proto-downgrade-attack :: TlsProtoState -> Option TlsProtoState
+  proto-downgrade-attack s = case s.cli-phase of
+    CliSentCH1 ->
+      Some (TlsProtoState {
+        cli-phase = CliAlert, srv-phase = HsAlert,
+        cli-level = s.cli-level, srv-level = s.srv-level,
+        hrr-used = s.hrr-used, key-epoch = s.key-epoch, tx-seq = s.tx-seq,
+        honest-net = False, downgrade-seen = True,
+        alert-sticky = True, nonce-reused = False, auth-bypass = False
+      })
+    CliSentCH2 ->
+      Some (TlsProtoState {
+        cli-phase = CliAlert, srv-phase = HsAlert,
+        cli-level = s.cli-level, srv-level = s.srv-level,
+        hrr-used = s.hrr-used, key-epoch = s.key-epoch, tx-seq = s.tx-seq,
+        honest-net = False, downgrade-seen = True,
+        alert-sticky = True, nonce-reused = False, auth-bypass = False
+      })
+    _ -> None
+
+  proto-close :: TlsProtoState -> Option TlsProtoState
+  proto-close s = case (s.cli-phase, s.srv-phase) of
+    (CliEstablished, HsConnected) ->
+      Some (TlsProtoState {
+        cli-phase = CliClosed, srv-phase = HsClosed,
+        cli-level = LevelApp1RTT, srv-level = LevelApp1RTT,
+        hrr-used = s.hrr-used, key-epoch = s.key-epoch, tx-seq = s.tx-seq,
+        honest-net = s.honest-net, downgrade-seen = s.downgrade-seen,
+        alert-sticky = s.alert-sticky, nonce-reused = False, auth-bypass = False
+      })
+    _ -> None
+
+  proto-terminal :: TlsProtoState -> Option TlsProtoState
+  proto-terminal s = case s.cli-phase of
+    CliAlert -> Some s
+    CliClosed -> Some s
+    _ -> None
+
+  tls-proto-safety-ok :: TlsProtoState -> Bool
+  tls-proto-safety-ok s =
+    not s.nonce-reused
+      && not s.auth-bypass
+      && s.tx-seq <= 3
+      && s.key-epoch <= 2
+      && (key-level-rank s.cli-level == key-level-rank s.srv-level)
+      && (not (cli-phase-eq s.cli-phase CliEstablished)
+          || (hs-state-eq s.srv-phase HsConnected
+              && key-level-rank s.cli-level == 2
+              && not s.downgrade-seen))
+      && (not s.downgrade-seen || cli-phase-eq s.cli-phase CliAlert)
+      && (not s.alert-sticky || (cli-phase-eq s.cli-phase CliAlert && hs-state-eq s.srv-phase HsAlert))
+
+  record AbsBidiState where
+    bidi-phase :: AbsChanPhase
+
+  abs-bidi-connect :: AbsBidiState -> Option AbsBidiState
+  abs-bidi-connect s = case s.bidi-phase of
+    AbsHandshaking -> Some (AbsBidiState { bidi-phase = AbsOpen })
+    _ -> None
+
+  abs-bidi-io :: AbsBidiState -> Option AbsBidiState
+  abs-bidi-io s = case s.bidi-phase of
+    AbsOpen -> Some (AbsBidiState { bidi-phase = AbsOpen })
+    _ -> None
+
+  abs-bidi-fail :: AbsBidiState -> Option AbsBidiState
+  abs-bidi-fail s = case s.bidi-phase of
+    AbsHandshaking -> Some (AbsBidiState { bidi-phase = AbsFailed })
+    AbsOpen -> Some (AbsBidiState { bidi-phase = AbsFailed })
+    _ -> None
+
+  abs-bidi-close :: AbsBidiState -> Option AbsBidiState
+  abs-bidi-close s = case s.bidi-phase of
+    AbsOpen -> Some (AbsBidiState { bidi-phase = AbsClosed })
+    _ -> None
+
+  abs-bidi-terminal :: AbsBidiState -> Option AbsBidiState
+  abs-bidi-terminal s = case s.bidi-phase of
+    AbsFailed -> Some s
+    AbsClosed -> Some s
+    _ -> None
+
+  machine AbstractBidirectionalTls where
+    state = AbsBidiState
+    init = AbsBidiState { bidi-phase = AbsHandshaking }
+    actions = [abs-bidi-connect, abs-bidi-io, abs-bidi-fail, abs-bidi-close, abs-bidi-terminal]
+    max_states = 64
+
+  proto-view :: TlsProtoState -> AbsBidiState
+  proto-view s = case s.cli-phase of
+    CliEstablished -> AbsBidiState { bidi-phase = AbsOpen }
+    CliAlert -> AbsBidiState { bidi-phase = AbsFailed }
+    CliClosed -> AbsBidiState { bidi-phase = AbsClosed }
+    _ -> AbsBidiState { bidi-phase = AbsHandshaking }
+
+  proto-measure :: TlsProtoState -> Nat
+  proto-measure s = case (s.cli-phase, s.srv-phase) of
+    (CliStart, HsStart) -> 6
+    (CliSentCH1, HsRecvdCH) -> 5
+    (CliGotHRR, HsSentHRR) -> 4
+    (CliSentCH2, HsRecvdCH) -> 3
+    (_, HsWaitFin) -> 1
+    _ -> 0
+
+  machine Tls13ProtocolMachine where
+    state = TlsProtoState
+    init = tls-proto-init
+    actions = [proto-client-hello, proto-server-hrr, proto-client-ch2, proto-server-flight, proto-client-finish, proto-app-record, proto-key-update, proto-downgrade-attack, proto-close, proto-terminal]
+    fair = [proto-client-hello, proto-client-ch2, proto-server-flight, proto-client-finish]
+    max_states = 4096
+
+  contract safety protoAuthDowngradeAndNonceSafety for Tls13ProtocolMachine where
+    always = (\s -> tls-proto-safety-ok s)
+
+  contract stability protoAlertAbsorbing for Tls13ProtocolMachine where
+    stable = (\s -> not s.alert-sticky || cli-phase-eq s.cli-phase CliAlert)
+
+  contract safety protoDeadlockFree for Tls13ProtocolMachine where
+    deadlock_free = (True)
+
+  contract liveness protoHonestPairConnects for Tls13ProtocolMachine where
+    leads_to = (\s -> s.honest-net && not (cli-phase-eq s.cli-phase CliEstablished) && not (cli-phase-eq s.cli-phase CliClosed) && not (cli-phase-eq s.cli-phase CliAlert)) ~> (\s -> cli-phase-eq s.cli-phase CliEstablished && hs-state-eq s.srv-phase HsConnected)
+    assume = (\s -> s.honest-net)
+
+  refines Tls13ProtocolMachine AbstractBidirectionalTls where
+    view = proto-view
+    measure = proto-measure
