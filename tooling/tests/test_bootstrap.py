@@ -654,6 +654,36 @@ class BootstrapContract(unittest.TestCase):
                 self.assertFalse(build.call_args.kwargs["publish_interfaces"])
             self.assertFalse((product / "probe" / "checked.json").exists())
 
+    def test_nix_and_workflow_cover_all_compiler_prelude_sources(self):
+        nix_text = (bootstrap.ROOT / "tooling/nix/default.nix").read_text()
+        workflow_text = (bootstrap.ROOT / ".github/workflows/ladder-cache.yml").read_text()
+        self.assertIn("compiler/Cinch.*.cinch", workflow_text)
+        for name in sorted(bootstrap.collect_compiler_sources()):
+            if name.startswith("Cinch.") or name == "Main.cinch" or not name.endswith(".cinch"):
+                continue
+            rel = f"seed/prelude/{name[:-6].replace('.', '/')}.cinch"
+            self.assertTrue((bootstrap.ROOT / rel).is_file(), f"missing prelude file {rel}")
+            self.assertIn(f'/{rel}"', nix_text, f"{rel} missing from tooling/nix/default.nix ladderSources")
+            self.assertIn(f'"{rel}"', workflow_text, f"{rel} missing from .github/workflows/ladder-cache.yml paths")
+
+    def test_prebuilt_compiler_distinguishes_patched_seed_from_provider_at_same_revision(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            rev = "a" * 40
+            seed_sha = "1" * 64
+            prov_sha = "2" * 64
+            for sha in (seed_sha, prov_sha):
+                exe = root / sha / "cinch"
+                exe.parent.mkdir(parents=True)
+                exe.write_text("#!/bin/sh\nexit 0\n")
+                exe.chmod(0o755)
+            with patch.dict(os.environ, {"CINCH_PREBUILT_COMPILERS": str(root)}):
+                self.assertEqual(bootstrap.prebuilt_compiler(rev, seed_sha), root / seed_sha / "cinch")
+                self.assertEqual(bootstrap.prebuilt_compiler(rev, prov_sha), root / prov_sha / "cinch")
+            nix_text = (bootstrap.ROOT / "tooling/nix/default.nix").read_text()
+            self.assertIn("${seedLock.source_sha256}/cinch", nix_text)
+            self.assertIn("${providerLock.source_sha256}/cinch", nix_text)
+
 
 if __name__ == "__main__":
     unittest.main()

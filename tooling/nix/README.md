@@ -116,6 +116,9 @@ variables for that:
 - `CINCH_SOURCE_ARCHIVES`: a directory of `<revision>.tar` files, used
   instead of `git archive`. The extracted tree is still checked against the
   pinned source hash.
-- `CINCH_PREBUILT_COMPILERS`: a directory of `<revision>/cinch` executables,
-  used instead of the cargo build of that revision. Whoever sets it vouches
-  for the binary; unset, the driver builds from the snapshot as before.
+- `CINCH_PREBUILT_COMPILERS`: a directory of `<source_sha256>/cinch` (or
+  legacy `<revision>/cinch`) executables, used instead of the cargo build of
+  that pin. Keying by `source_sha256` keeps a patched stage-0 seed distinct
+  from an unpatched library provider at the same commit. Whoever sets it
+  vouches for the binary; unset, the driver builds from the snapshot as
+  before.

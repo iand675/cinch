@@ -118,14 +118,16 @@ let
         [ -e tooling/tree-sitter-cinch/$f ] && echo tooling/tree-sitter-cinch/$f; done)
   '';
 
-  archives = pkgs.linkFarm "cinch-source-archives" [
-    { name = "${seedLock.revision}.tar"; path = archive seedLock; }
-    { name = "${providerLock.revision}.tar"; path = archive providerLock; }
-  ];
-  prebuilt = pkgs.linkFarm "cinch-prebuilt-compilers" [
-    { name = "${seedLock.revision}/cinch"; path = "${seed-compiler}/bin/cinch"; }
-    { name = "${providerLock.revision}/cinch"; path = "${provider-compiler}/bin/cinch"; }
-  ];
+  archives = pkgs.linkFarm "cinch-source-archives" (
+    [ { name = "${seedLock.revision}.tar"; path = archive seedLock; } ]
+    ++ lib.optional (providerLock.revision != seedLock.revision)
+      { name = "${providerLock.revision}.tar"; path = archive providerLock; }
+  );
+  prebuilt = pkgs.linkFarm "cinch-prebuilt-compilers" (
+    [ { name = "${seedLock.source_sha256}/cinch"; path = "${seed-compiler}/bin/cinch"; } ]
+    ++ lib.optional (providerLock.source_sha256 != seedLock.source_sha256)
+      { name = "${providerLock.source_sha256}/cinch"; path = "${provider-compiler}/bin/cinch"; }
+  );
 
   tools = [
     pkgs.python3 pkgs.cargo pkgs.rustc pkgs.patch pkgs.gnutar
@@ -188,9 +190,11 @@ let
     (src + "/seed/prelude/Text/Parse.cinch")
     (src + "/seed/prelude/Text/Json.cinch")
     (src + "/seed/prelude/Text/Builder.cinch")
+    (src + "/seed/prelude/Text/StringBuilder.cinch")
     (src + "/seed/prelude/Text/Fnv.cinch")
     (src + "/seed/prelude/Data/Array.cinch")
     (src + "/seed/prelude/Data/Bytes/Word.cinch")
+    (src + "/seed/prelude/Effect/Benchmark.cinch")
     (src + "/examples/compiler/fib.cinch")
   ]);
 

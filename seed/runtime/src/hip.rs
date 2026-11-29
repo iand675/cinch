@@ -10,7 +10,7 @@
 //! surfaces `DEV_ERR_NO_DEVICE` at the defined error boundary.
 
 use std::collections::HashMap;
-use std::ffi::{c_void, CStr};
+use std::ffi::{c_char, c_void, CStr};
 use std::ptr::{null, null_mut};
 use std::sync::OnceLock;
 
@@ -32,14 +32,14 @@ const HIP_MEMCPY_DEVICE_TO_HOST: i32 = 2;
 struct HipApi {
     get_device_count: unsafe extern "C" fn(*mut i32) -> HipError,
     set_device: unsafe extern "C" fn(i32) -> HipError,
-    device_get_name: unsafe extern "C" fn(*mut i8, i32, i32) -> HipError,
+    device_get_name: unsafe extern "C" fn(*mut c_char, i32, i32) -> HipError,
     malloc: unsafe extern "C" fn(*mut *mut c_void, usize) -> HipError,
     free: unsafe extern "C" fn(*mut c_void) -> HipError,
     memcpy: unsafe extern "C" fn(*mut c_void, *const c_void, usize, i32) -> HipError,
     device_synchronize: unsafe extern "C" fn() -> HipError,
     module_load_data: unsafe extern "C" fn(*mut HipModule, *const c_void) -> HipError,
     module_unload: unsafe extern "C" fn(HipModule) -> HipError,
-    module_get_function: unsafe extern "C" fn(*mut HipFunction, HipModule, *const i8) -> HipError,
+    module_get_function: unsafe extern "C" fn(*mut HipFunction, HipModule, *const c_char) -> HipError,
     module_launch_kernel: unsafe extern "C" fn(
         HipFunction,
         u32,
@@ -55,18 +55,18 @@ struct HipApi {
     ) -> HipError,
     hiprtc_create_program: unsafe extern "C" fn(
         *mut HiprtcProgram,
-        *const i8,
-        *const i8,
+        *const c_char,
+        *const c_char,
         i32,
-        *const *const i8,
-        *const *const i8,
+        *const *const c_char,
+        *const *const c_char,
     ) -> HiprtcResult,
     hiprtc_compile_program:
-        unsafe extern "C" fn(HiprtcProgram, i32, *const *const i8) -> HiprtcResult,
+        unsafe extern "C" fn(HiprtcProgram, i32, *const *const c_char) -> HiprtcResult,
     hiprtc_get_code_size: unsafe extern "C" fn(HiprtcProgram, *mut usize) -> HiprtcResult,
-    hiprtc_get_code: unsafe extern "C" fn(HiprtcProgram, *mut i8) -> HiprtcResult,
+    hiprtc_get_code: unsafe extern "C" fn(HiprtcProgram, *mut c_char) -> HiprtcResult,
     hiprtc_get_program_log_size: unsafe extern "C" fn(HiprtcProgram, *mut usize) -> HiprtcResult,
-    hiprtc_get_program_log: unsafe extern "C" fn(HiprtcProgram, *mut i8) -> HiprtcResult,
+    hiprtc_get_program_log: unsafe extern "C" fn(HiprtcProgram, *mut c_char) -> HiprtcResult,
     hiprtc_destroy_program: unsafe extern "C" fn(*mut HiprtcProgram) -> HiprtcResult,
 }
 
@@ -558,7 +558,7 @@ impl HipState {
         if rc != HIP_SUCCESS {
             return Err(format!("hipSetDevice(0) failed ({rc})"));
         }
-        let mut name_buf = [0i8; 256];
+        let mut name_buf = [0 as c_char; 256];
         let _ = unsafe { (a.device_get_name)(name_buf.as_mut_ptr(), 256, 0) };
         let device_name = unsafe { CStr::from_ptr(name_buf.as_ptr()) }
             .to_string_lossy()

@@ -333,7 +333,7 @@ def build_provider(driver, directory, inputs, snapshot, lock, roots):
     log = directory / "build.log"
     toolchain = driver.digest(canonical({"producer": lock, "host": driver.HOST}))
     target = driver.BUILD / "library-cargo" / toolchain
-    product = driver.prebuilt_compiler(lock["revision"])
+    product = driver.prebuilt_compiler(lock["revision"], lock["source_sha256"])
     if product is not None:
         log.write_text(f"prebuilt pinned compiler: {product}\n")
     else:

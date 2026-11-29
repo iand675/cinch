@@ -518,23 +518,28 @@ def library_provider_lock() -> dict:
     return lock
 
 
-def prebuilt_compiler(revision: str) -> Path | None:
+def prebuilt_compiler(revision: str, source_sha256: str | None = None) -> Path | None:
     """A pinned Rust compiler somebody else already built, or None.
 
-    CINCH_PREBUILT_COMPILERS names a directory of `<revision>/cinch`
-    executables. It exists for builds where the cargo step is its own cached
-    unit (the Nix derivations in tooling/nix). The binary must come from
-    the pinned sources, with the stage-0 patch applied for the seed. Whoever
-    sets the variable vouches for that build. The source snapshot is still
-    checked against the pin, and the default (unset) builds from it.
+    CINCH_PREBUILT_COMPILERS names a directory of `<source_sha256>/cinch`
+    (or legacy `<revision>/cinch`) executables. Keying by `source_sha256`
+    keeps a patched stage-0 seed distinct from an unpatched library provider
+    when both pins point at the same commit revision. It exists for builds
+    where the cargo step is its own cached unit (the Nix derivations in
+    tooling/nix). Whoever sets the variable vouches for that build. The
+    source snapshot is still checked against the pin, and the default (unset)
+    builds from it.
     """
     supplied = os.environ.get("CINCH_PREBUILT_COMPILERS")
     if not supplied:
         return None
-    product = Path(supplied) / revision / "cinch"
-    if not (product.is_file() and os.access(product, os.X_OK)):
-        raise BootstrapError(f"CINCH_PREBUILT_COMPILERS has no executable for the pinned revision: {product}")
-    return product
+    root = Path(supplied)
+    candidates = [root / source_sha256 / "cinch"] if source_sha256 else []
+    candidates.append(root / revision / "cinch")
+    for product in candidates:
+        if product.is_file() and os.access(product, os.X_OK):
+            return product
+    raise BootstrapError(f"CINCH_PREBUILT_COMPILERS has no executable for the pinned compiler: {candidates[0]}")
 
 
 def build_seed() -> Path:
@@ -563,7 +568,7 @@ def build_seed() -> Path:
     directory.mkdir(parents=True, exist_ok=True)
     target = BUILD / "cargo" / snapshot_id
     log = directory / "build.log"
-    product = prebuilt_compiler(lock["revision"])
+    product = prebuilt_compiler(lock["revision"], lock["source_sha256"])
     if product is not None:
         log.write_text(f"prebuilt pinned compiler: {product}\n")
         code = 0

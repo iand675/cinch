@@ -10,7 +10,7 @@
 //! surfaces `DEV_ERR_NO_DEVICE` at the defined error boundary.
 
 use std::collections::HashMap;
-use std::ffi::{c_void, CStr};
+use std::ffi::{c_char, c_void, CStr};
 use std::ptr::{null, null_mut};
 use std::sync::OnceLock;
 
@@ -33,7 +33,7 @@ const NVRTC_SUCCESS: NvrtcResult = 0;
 struct CudaApi {
     cu_init: unsafe extern "C" fn(u32) -> CuResult,
     cu_device_get: unsafe extern "C" fn(*mut CuDevice, i32) -> CuResult,
-    cu_device_get_name: unsafe extern "C" fn(*mut i8, i32, CuDevice) -> CuResult,
+    cu_device_get_name: unsafe extern "C" fn(*mut c_char, i32, CuDevice) -> CuResult,
     cu_ctx_create: unsafe extern "C" fn(*mut CuContext, u32, CuDevice) -> CuResult,
     cu_ctx_destroy: unsafe extern "C" fn(CuContext) -> CuResult,
     cu_ctx_synchronize: unsafe extern "C" fn() -> CuResult,
@@ -43,7 +43,7 @@ struct CudaApi {
     cu_memcpy_dtoh: unsafe extern "C" fn(*mut c_void, CuDevicePtr, usize) -> CuResult,
     cu_module_load_data: unsafe extern "C" fn(*mut CuModule, *const c_void) -> CuResult,
     cu_module_unload: unsafe extern "C" fn(CuModule) -> CuResult,
-    cu_module_get_function: unsafe extern "C" fn(*mut CuFunction, CuModule, *const i8) -> CuResult,
+    cu_module_get_function: unsafe extern "C" fn(*mut CuFunction, CuModule, *const c_char) -> CuResult,
     cu_launch_kernel: unsafe extern "C" fn(
         CuFunction,
         u32,
@@ -59,17 +59,17 @@ struct CudaApi {
     ) -> CuResult,
     nvrtc_create_program: unsafe extern "C" fn(
         *mut NvrtcProgram,
-        *const i8,
-        *const i8,
+        *const c_char,
+        *const c_char,
         i32,
-        *const *const i8,
-        *const *const i8,
+        *const *const c_char,
+        *const *const c_char,
     ) -> NvrtcResult,
-    nvrtc_compile_program: unsafe extern "C" fn(NvrtcProgram, i32, *const *const i8) -> NvrtcResult,
+    nvrtc_compile_program: unsafe extern "C" fn(NvrtcProgram, i32, *const *const c_char) -> NvrtcResult,
     nvrtc_get_ptx_size: unsafe extern "C" fn(NvrtcProgram, *mut usize) -> NvrtcResult,
-    nvrtc_get_ptx: unsafe extern "C" fn(NvrtcProgram, *mut i8) -> NvrtcResult,
+    nvrtc_get_ptx: unsafe extern "C" fn(NvrtcProgram, *mut c_char) -> NvrtcResult,
     nvrtc_get_program_log_size: unsafe extern "C" fn(NvrtcProgram, *mut usize) -> NvrtcResult,
-    nvrtc_get_program_log: unsafe extern "C" fn(NvrtcProgram, *mut i8) -> NvrtcResult,
+    nvrtc_get_program_log: unsafe extern "C" fn(NvrtcProgram, *mut c_char) -> NvrtcResult,
     nvrtc_destroy_program: unsafe extern "C" fn(*mut NvrtcProgram) -> NvrtcResult,
 }
 
@@ -587,7 +587,7 @@ impl CudaState {
         if rc != CUDA_SUCCESS {
             return Err(format!("cuDeviceGet(0) failed ({rc})"));
         }
-        let mut name_buf = [0i8; 256];
+        let mut name_buf = [0 as c_char; 256];
         let _ = unsafe { (a.cu_device_get_name)(name_buf.as_mut_ptr(), 256, dev) };
         let device_name = unsafe { CStr::from_ptr(name_buf.as_ptr()) }
             .to_string_lossy()

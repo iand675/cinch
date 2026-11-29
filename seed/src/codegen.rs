@@ -13580,11 +13580,18 @@ impl CoreEmitter<'_, '_> {
             }
             Core::Bubble => {
                 self.settle_tokens(0);
-                if let Some(cpr) = &self.cpr {
+                if let Some((sz, al)) = self.val_ret {
+                    match ValueAbi::of_size_align(sz, al) {
+                        ValueAbi::Zero | ValueAbi::SmallWord => self.b.line("ret i64 0"),
+                        ValueAbi::SmallPair => self.b.line("ret { i64, i64 } zeroinitializer"),
+                        ValueAbi::Indirect { .. } => self.b.line("ret void"),
+                    }
+                } else if let Some(cpr) = &self.cpr {
                     let ty = cpr.ty();
                     self.b.line(&format!("ret {ty} zeroinitializer"));
-                } else if self.csr.is_some() {
-                    self.b.line("ret { i64, i64 } zeroinitializer");
+                } else if let Some(csr) = &self.csr {
+                    let ty = csr.ty();
+                    self.b.line(&format!("ret {ty} zeroinitializer"));
                 } else {
                     let ret_ty = self.ret.ty();
                     let zero = if self.ret.is_wide() {

@@ -309,7 +309,7 @@ mod objc {
         if cstr.is_null() {
             return String::new();
         }
-        unsafe { CStr::from_ptr(cstr) }.to_string_lossy().into_owned()
+        unsafe { CStr::from_ptr(cstr.cast()) }.to_string_lossy().into_owned()
     }
 
     pub unsafe fn nserror_to_string(err: *mut c_void) -> String {
@@ -2272,6 +2272,7 @@ pub unsafe extern "C" fn cinch_device_filter_i32_gt(
     if n * 4 > in_buf.bytes {
         return DEV_ERR_INVALID_SHAPE;
     }
+    #[cfg(target_os = "macos")]
     let is_metal = ctx_arc.lock().unwrap_or_else(|e| e.into_inner()).backend == "metal";
     #[cfg(target_os = "macos")]
     if is_metal {
@@ -3560,8 +3561,8 @@ pub unsafe extern "C" fn cinch_device_run_msl_1d(
     if msl_cstr.is_null() || kernel_cstr.is_null() {
         return DEV_ERR_COMPILE_FAILED;
     }
-    let msl = unsafe { CStr::from_ptr(msl_cstr) }.to_string_lossy();
-    let kname = unsafe { CStr::from_ptr(kernel_cstr) }.to_string_lossy();
+    let msl = unsafe { CStr::from_ptr(msl_cstr.cast()) }.to_string_lossy();
+    let kname = unsafe { CStr::from_ptr(kernel_cstr.cast()) }.to_string_lossy();
     let mut bufs = Vec::with_capacity(nbufs);
     for i in 0..nbufs {
         let id = unsafe { *buf_ids.add(i) };
@@ -3644,8 +3645,8 @@ pub unsafe extern "C" fn cinch_device_run_opencl_1d(
     if ocl_cstr.is_null() || kernel_cstr.is_null() {
         return DEV_ERR_COMPILE_FAILED;
     }
-    let src = unsafe { CStr::from_ptr(ocl_cstr) }.to_string_lossy();
-    let kname = unsafe { CStr::from_ptr(kernel_cstr) }.to_string_lossy();
+    let src = unsafe { CStr::from_ptr(ocl_cstr.cast()) }.to_string_lossy();
+    let kname = unsafe { CStr::from_ptr(kernel_cstr.cast()) }.to_string_lossy();
     let mut bufs = Vec::with_capacity(nbufs);
     for i in 0..nbufs {
         let id = unsafe { *buf_ids.add(i) };
