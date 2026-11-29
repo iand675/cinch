@@ -21,6 +21,7 @@ module Store.Wal.Format where
   import Data.Bool
   import Data.Core
   import Data.Machine
+  import Data.Wide
   import Engine.Simd.Crc32c
   import Prim.Atomic
   import Prim.SimdExt
@@ -325,14 +326,35 @@ module Store.Wal.Format where
       let _ = raw-store-u8 dst 0 in
       wal-zero-dma-tail (wrapping-add-i64 dst 1) (wrapping-sub-u32 rem 1)
 
-  -- | Zero-fill `len` bytes at raw DMA address `dst` with zero heap allocation.
+  -- | Zero-fill `len` bytes starting at raw DMA address `dst` using 8-byte stores + byte tail.
+  #[no-alloc]
+  wal-zero-dma-loop8 :: I64 -> U32 ->{MVar} Unit
+  wal-zero-dma-loop8 dst len =
+    if ge-u32 len 8 then
+      let _ = raw-store-u64 dst 0 in
+      wal-zero-dma-loop8 (wrapping-add-i64 dst 8) (wrapping-sub-u32 len 8)
+    else wal-zero-dma-tail dst len
+
+  -- | Zero-fill `len` bytes starting at raw DMA address `dst` using 16-byte SIMD stores + 8-byte tail.
+  #[no-alloc]
+  wal-zero-dma-loop16 :: I64 -> U32 ->{MVar} Unit
+  wal-zero-dma-loop16 dst len =
+    if ge-u32 len 16 then
+      let _ = raw-store-u128 dst 0 in
+      wal-zero-dma-loop16 (wrapping-add-i64 dst 16) (wrapping-sub-u32 len 16)
+    else wal-zero-dma-loop8 dst len
+
+  -- | Zero-fill `len` bytes at raw DMA address `dst` using 64B SIMD stores (`#[no-alloc]`).
   #[no-alloc]
   wal-zero-dma :: I64 -> U32 ->{MVar} Unit
   wal-zero-dma dst len =
-    if ge-u32 len 8 then
-      let _ = raw-store-u64 dst 0 in
-      wal-zero-dma (wrapping-add-i64 dst 8) (wrapping-sub-u32 len 8)
-    else wal-zero-dma-tail dst len
+    if ge-u32 len 64 then
+      let _0 = raw-store-u128 dst 0 in
+      let _1 = raw-store-u128 (wrapping-add-i64 dst 16) 0 in
+      let _2 = raw-store-u128 (wrapping-add-i64 dst 32) 0 in
+      let _3 = raw-store-u128 (wrapping-add-i64 dst 48) 0 in
+      wal-zero-dma (wrapping-add-i64 dst 64) (wrapping-sub-u32 len 64)
+    else wal-zero-dma-loop16 dst len
 
   -- | Byte-copy tail helper for `wal-copy-dma`.
   #[no-alloc]
@@ -344,15 +366,41 @@ module Store.Wal.Format where
       let _ = raw-store-u8 dst b in
       wal-copy-dma-tail (wrapping-add-i64 dst 1) (wrapping-add-i64 src 1) (wrapping-sub-u32 rem 1)
 
-  -- | Copy `len` raw bytes from `src` to `dst` using 8-byte + 1-byte loads/stores (`#[no-alloc]`).
+  -- | 8-byte copy tail helper for `wal-copy-dma`.
   #[no-alloc]
-  wal-copy-dma :: I64 -> I64 -> U32 ->{MVar} Unit
-  wal-copy-dma dst src len =
+  wal-copy-dma-loop8 :: I64 -> I64 -> U32 ->{MVar} Unit
+  wal-copy-dma-loop8 dst src len =
     if ge-u32 len 8 then
       let w = raw-load-u64 src in
       let _ = raw-store-u64 dst w in
-      wal-copy-dma (wrapping-add-i64 dst 8) (wrapping-add-i64 src 8) (wrapping-sub-u32 len 8)
+      wal-copy-dma-loop8 (wrapping-add-i64 dst 8) (wrapping-add-i64 src 8) (wrapping-sub-u32 len 8)
     else wal-copy-dma-tail dst src len
+
+  -- | 16-byte SIMD copy tail helper for `wal-copy-dma`.
+  #[no-alloc]
+  wal-copy-dma-loop16 :: I64 -> I64 -> U32 ->{MVar} Unit
+  wal-copy-dma-loop16 dst src len =
+    if ge-u32 len 16 then
+      let v = raw-load-u128 src in
+      let _ = raw-store-u128 dst v in
+      wal-copy-dma-loop16 (wrapping-add-i64 dst 16) (wrapping-add-i64 src 16) (wrapping-sub-u32 len 16)
+    else wal-copy-dma-loop8 dst src len
+
+  -- | Copy `len` raw bytes from `src` to `dst` using 64B SIMD loads/stores (`#[no-alloc]`).
+  #[no-alloc]
+  wal-copy-dma :: I64 -> I64 -> U32 ->{MVar} Unit
+  wal-copy-dma dst src len =
+    if ge-u32 len 64 then
+      let v0 = raw-load-u128 src in
+      let v1 = raw-load-u128 (wrapping-add-i64 src 16) in
+      let v2 = raw-load-u128 (wrapping-add-i64 src 32) in
+      let v3 = raw-load-u128 (wrapping-add-i64 src 48) in
+      let _0 = raw-store-u128 dst v0 in
+      let _1 = raw-store-u128 (wrapping-add-i64 dst 16) v1 in
+      let _2 = raw-store-u128 (wrapping-add-i64 dst 32) v2 in
+      let _3 = raw-store-u128 (wrapping-add-i64 dst 48) v3 in
+      wal-copy-dma (wrapping-add-i64 dst 64) (wrapping-add-i64 src 64) (wrapping-sub-u32 len 64)
+    else wal-copy-dma-loop16 dst src len
 
   -- | Byte-by-byte zero check tail helper for `wal-is-zero-dma`.
   #[no-alloc]
@@ -362,14 +410,28 @@ module Store.Wal.Format where
     else if ne-u8 (raw-load-u8 addr) 0 then na-false
     else wal-is-zero-dma-tail (wrapping-add-i64 addr 1) (wrapping-sub-u32 rem 1)
 
+  -- | 8-byte zero-check tail helper for `wal-is-zero-dma`.
+  #[no-alloc]
+  wal-is-zero-dma-loop8 :: I64 -> U32 ->{MVar} Bool
+  wal-is-zero-dma-loop8 addr len =
+    if ge-u32 len 8 then
+      if ne-u64 (raw-load-u64 addr) 0 then na-false
+      else wal-is-zero-dma-loop8 (wrapping-add-i64 addr 8) (wrapping-sub-u32 len 8)
+    else wal-is-zero-dma-tail addr len
+
   -- | Return `True` iff all `len` raw DMA bytes starting at `addr` are `0x00`.
   #[no-alloc]
   wal-is-zero-dma :: I64 -> U32 ->{MVar} Bool
   wal-is-zero-dma addr len =
-    if ge-u32 len 8 then
-      if ne-u64 (raw-load-u64 addr) 0 then na-false
-      else wal-is-zero-dma (wrapping-add-i64 addr 8) (wrapping-sub-u32 len 8)
-    else wal-is-zero-dma-tail addr len
+    if ge-u32 len 64 then
+      let v0 = raw-load-u128 addr in
+      let v1 = raw-load-u128 (wrapping-add-i64 addr 16) in
+      let v2 = raw-load-u128 (wrapping-add-i64 addr 32) in
+      let v3 = raw-load-u128 (wrapping-add-i64 addr 48) in
+      let acc = bit-or-u128 (bit-or-u128 v0 v1) (bit-or-u128 v2 v3) in
+      if ne-u128 acc 0 then na-false
+      else wal-is-zero-dma (wrapping-add-i64 addr 64) (wrapping-sub-u32 len 64)
+    else wal-is-zero-dma-loop8 addr len
 
   -- =========================================================================
   -- 4. Hash-Chained LRAT-Verified Castagnoli CRC32C
@@ -496,15 +558,31 @@ module Store.Wal.Format where
   -- `prev-chain-crc`). Caller must ensure `dst-addr` has at least
   -- `wal-record-total-len payload-len` bytes of space.
   #[no-alloc]
+  #[multiversion]
   wal-write-record-raw :: I64 -> U16 -> U64 -> U32 -> U32 -> I64 -> U32 ->{MVar} U32
   wal-write-record-raw dst-addr flags lsn prev-chain-crc epoch payload-addr payload-len =
     let payload-dst = wrapping-add-i64 dst-addr 32 in
-    let _cp = if gt-u32 payload-len 0 then wal-copy-dma payload-dst payload-addr payload-len else () in
     let total = wal-record-total-len payload-len in
     let raw-end = wrapping-add-u32 32 payload-len in
     let pad-len = wrapping-sub-u32 total raw-end in
     let _zp = if gt-u32 pad-len 0 then wal-zero-dma (wrapping-add-i64 dst-addr (u32-to-i64 raw-end)) pad-len else () in
-    let crc = wal-compute-record-crc-raw wal-record-magic flags 0 lsn prev-chain-crc payload-len epoch payload-dst in
+    let c0 = hw-crc32c-u32 crc32c-init wal-record-magic in
+    let c1 = hw-crc32c-u32 c0 (pack-flags-reserved flags 0) in
+    let c2 = hw-crc32c-u64 c1 lsn in
+    let c3 = hw-crc32c-u32 c2 prev-chain-crc in
+    let c4 = hw-crc32c-u32 c3 payload-len in
+    let c5 = hw-crc32c-u32 c4 epoch in
+    let dst-u = wrapping-i64-to-u64 payload-dst in
+    let src-u = wrapping-i64-to-u64 payload-addr in
+    let len-u = u32-to-u64 payload-len in
+    let disjoint = (if eq-u64 dst-u src-u then na-true
+      else na-and (ge-u64 (wrapping-sub-u64 dst-u src-u) len-u) (ge-u64 (wrapping-sub-u64 src-u dst-u) len-u)) in
+    let c6 = (if eq-u32 payload-len 0 then c5
+      else if disjoint then crc32c-copy-update-dma c5 payload-dst payload-addr payload-len
+      else
+        let _cp = wal-copy-dma payload-dst payload-addr payload-len in
+        crc32c-update-dma c5 payload-dst payload-len) in
+    let crc = crc32c-finish c6 in
     let _0 = raw-store-u32 dst-addr wal-record-magic in
     let _1 = raw-store-u32 (wrapping-add-i64 dst-addr 4) (pack-flags-reserved flags 0) in
     let _2 = raw-store-u64 (wrapping-add-i64 dst-addr 8) lsn in
