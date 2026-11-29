@@ -1,9 +1,9 @@
 {
-  "commit": "db8a082cbbb670a25cb6f268c48e9f2f64fceb18",
-  "description": "ABI 10 packed library provider with Wave 8 optimizations, runtime CPU ISA detection, Core clone-then-inline multiversioning (#[multiversion]), and JIT host-ISA specialization.",
-  "revision": "db8a082cbbb670a25cb6f268c48e9f2f64fceb18",
+  "commit": "9aa72aa7b32f64090b621e2a85f89101c0d08824",
+  "description": "ABI 10 packed library provider with aarch64-linux c_char and svc inline-asm fixes, Core::Bubble CSR return-type fix, runtime CPU ISA detection, Core clone-then-inline multiversioning (#[multiversion]), and JIT host-ISA specialization.",
+  "revision": "9aa72aa7b32f64090b621e2a85f89101c0d08824",
   "runtime_abi": 10,
   "schema": 1,
-  "source_hash": "3461c90ebf7f6b79c187426eecc65076d8d634bf7763b24db1a5d95e93c29d62",
-  "source_sha256": "3461c90ebf7f6b79c187426eecc65076d8d634bf7763b24db1a5d95e93c29d62"
+  "source_hash": "6c3a5e5ac77dc894bb69f7ef1766a6aa618c9e1af5bf051e19a375920ca3f577",
+  "source_sha256": "6c3a5e5ac77dc894bb69f7ef1766a6aa618c9e1af5bf051e19a375920ca3f577"
 }

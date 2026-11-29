@@ -1,11 +1,11 @@
 {
-  "commit": "db8a082cbbb670a25cb6f268c48e9f2f64fceb18",
-  "description": "ABI 10 seed with Wave 8 optimizations, runtime CPU ISA detection, Core clone-then-inline multiversioning (#[multiversion]), and JIT host-ISA specialization.",
+  "commit": "9aa72aa7b32f64090b621e2a85f89101c0d08824",
+  "description": "ABI 10 seed with aarch64-linux c_char and svc inline-asm fixes, Core::Bubble CSR return-type fix, runtime CPU ISA detection, Core clone-then-inline multiversioning (#[multiversion]), and JIT host-ISA specialization.",
   "patch": "compiler/seed/stage0.patch",
   "patch_sha256": "e6d92d662b708b720d4b30109f1bda620ec140f45f00928bd67aaa1e6054daf8",
-  "revision": "db8a082cbbb670a25cb6f268c48e9f2f64fceb18",
+  "revision": "9aa72aa7b32f64090b621e2a85f89101c0d08824",
   "runtime_abi": 10,
   "schema": 1,
-  "source_hash": "132a2d77991130f8de723e6e70c8af82eb0ede78e6beff4670b4252046886624",
-  "source_sha256": "132a2d77991130f8de723e6e70c8af82eb0ede78e6beff4670b4252046886624"
+  "source_hash": "9296fb34dfcfe49567cca502a718cd2b284109cac7d582072e6bf3520460a7e1",
+  "source_sha256": "9296fb34dfcfe49567cca502a718cd2b284109cac7d582072e6bf3520460a7e1"
 }
