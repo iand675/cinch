@@ -1,0 +1,180 @@
+-- | Auto-generated Kafka wire protocol module: BrokerRegistrationRequest.
+-- API key: 62 | Valid versions: 0-4 | Flexible versions: 0+
+module Kafka.Protocol.Generated.BrokerRegistrationRequest where
+
+  import Data.Bool
+  import Data.Bytes
+  import Data.BytesBuilder
+  import Data.Core
+  import Data.List
+  import Data.Machine
+  import Data.Option
+  import Data.Result
+  import Data.String
+  import Data.Uuid
+  import Kafka.Protocol.Primitives
+  import Kafka.Protocol.Wire
+  import Kafka.Protocol.Wire.Primitives
+  import Kafka.Protocol.Message
+
+  export BrokerRegistrationRequestListener, default-broker-registration-request-listener, put-broker-registration-request-listener, get-broker-registration-request-listener, BrokerRegistrationRequestFeature, default-broker-registration-request-feature
+  export put-broker-registration-request-feature, get-broker-registration-request-feature, BrokerRegistrationRequest, default-broker-registration-request, put-broker-registration-request, get-broker-registration-request
+  export encode-broker-registration-request, decode-broker-registration-request, broker-registration-request-meta, broker-registration-request-min-version, broker-registration-request-max-version
+
+  record BrokerRegistrationRequestListener where
+    name :: KafkaString
+    host :: KafkaString
+    port :: U16
+    security-protocol :: I16
+
+  default-broker-registration-request-listener :: BrokerRegistrationRequestListener
+  default-broker-registration-request-listener = BrokerRegistrationRequestListener { name = mk-kafka-string "", host = mk-kafka-string "", port = 0, security-protocol = 0 }
+
+  put-broker-registration-request-listener :: I16 -> BytesBuilder %1 -> BrokerRegistrationRequestListener -> BytesBuilder
+  put-broker-registration-request-listener ver bb0 msg =
+    let bb1 = (put-versioned-string ver 0) bb0 msg.name in
+    let bb2 = (put-versioned-string ver 0) bb1 msg.host in
+    let bb3 = put-u16-be bb2 msg.port in
+    let bb4 = put-i16-be bb3 msg.security-protocol in
+    if ge-i16 ver 0 then put-empty-tagged-fields bb4 else bb4
+
+  get-broker-registration-request-listener :: I16 -> Bytes -> I64 -> I64 -> Result WireError (BrokerRegistrationRequestListener, I64)
+  get-broker-registration-request-listener ver buf p0 end =
+    case get-versioned-string ver 0 buf p0 end of
+      Err e -> Err e
+      Ok (v0, p1) ->
+        case get-versioned-string ver 0 buf p1 end of
+          Err e -> Err e
+          Ok (v1, p2) ->
+            case get-u16-be buf p2 end of
+              Err e -> Err e
+              Ok (v2, p3) ->
+                case get-i16-be buf p3 end of
+                  Err e -> Err e
+                  Ok (v3, p4) ->
+                    case (if ge-i16 ver 0 then skip-tagged-fields buf p4 end else Ok p4) of
+                      Err e -> Err e
+                      Ok p-tags ->
+                        Ok (BrokerRegistrationRequestListener { name = v0, host = v1, port = v2, security-protocol = v3 }, p-tags)
+
+  record BrokerRegistrationRequestFeature where
+    name :: KafkaString
+    min-supported-version :: I16
+    max-supported-version :: I16
+
+  default-broker-registration-request-feature :: BrokerRegistrationRequestFeature
+  default-broker-registration-request-feature = BrokerRegistrationRequestFeature { name = mk-kafka-string "", min-supported-version = 0, max-supported-version = 0 }
+
+  put-broker-registration-request-feature :: I16 -> BytesBuilder %1 -> BrokerRegistrationRequestFeature -> BytesBuilder
+  put-broker-registration-request-feature ver bb0 msg =
+    let bb1 = (put-versioned-string ver 0) bb0 msg.name in
+    let bb2 = put-i16-be bb1 msg.min-supported-version in
+    let bb3 = put-i16-be bb2 msg.max-supported-version in
+    if ge-i16 ver 0 then put-empty-tagged-fields bb3 else bb3
+
+  get-broker-registration-request-feature :: I16 -> Bytes -> I64 -> I64 -> Result WireError (BrokerRegistrationRequestFeature, I64)
+  get-broker-registration-request-feature ver buf p0 end =
+    case get-versioned-string ver 0 buf p0 end of
+      Err e -> Err e
+      Ok (v0, p1) ->
+        case get-i16-be buf p1 end of
+          Err e -> Err e
+          Ok (v1, p2) ->
+            case get-i16-be buf p2 end of
+              Err e -> Err e
+              Ok (v2, p3) ->
+                case (if ge-i16 ver 0 then skip-tagged-fields buf p3 end else Ok p3) of
+                  Err e -> Err e
+                  Ok p-tags ->
+                    Ok (BrokerRegistrationRequestFeature { name = v0, min-supported-version = v1, max-supported-version = v2 }, p-tags)
+
+  record BrokerRegistrationRequest where
+    broker-id :: I32
+    cluster-id :: KafkaString
+    incarnation-id :: KafkaUuid
+    listeners :: KafkaArray BrokerRegistrationRequestListener
+    features :: KafkaArray BrokerRegistrationRequestFeature
+    rack :: KafkaString
+    is-migrating-zk-broker :: Bool
+    log-dirs :: KafkaArray KafkaUuid
+    previous-broker-epoch :: I64
+
+  default-broker-registration-request :: BrokerRegistrationRequest
+  default-broker-registration-request = BrokerRegistrationRequest { broker-id = 0, cluster-id = mk-kafka-string "", incarnation-id = null-uuid, listeners = empty-kafka-array, features = empty-kafka-array, rack = null-kafka-string, is-migrating-zk-broker = False, log-dirs = empty-kafka-array, previous-broker-epoch = -1 }
+
+  put-broker-registration-request :: I16 -> BytesBuilder %1 -> BrokerRegistrationRequest -> BytesBuilder
+  put-broker-registration-request ver bb0 msg =
+    let bb1 = put-i32-be bb0 msg.broker-id in
+    let bb2 = (put-versioned-string ver 0) bb1 msg.cluster-id in
+    let bb3 = put-kafka-uuid bb2 msg.incarnation-id in
+    let bb4 = (put-versioned-array ver 0 (put-broker-registration-request-listener ver)) bb3 msg.listeners in
+    let bb5 = (put-versioned-array ver 0 (put-broker-registration-request-feature ver)) bb4 msg.features in
+    let bb6 = (put-versioned-string ver 0) bb5 msg.rack in
+    let bb7 = if ge-i16 ver 1 then put-bool bb6 msg.is-migrating-zk-broker else bb6 in
+    let bb8 = if ge-i16 ver 2 then (put-versioned-array ver 0 put-kafka-uuid) bb7 msg.log-dirs else bb7 in
+    let bb9 = if ge-i16 ver 3 then put-i64-be bb8 msg.previous-broker-epoch else bb8 in
+    if ge-i16 ver 0 then put-empty-tagged-fields bb9 else bb9
+
+  get-broker-registration-request :: I16 -> Bytes -> I64 -> I64 -> Result WireError (BrokerRegistrationRequest, I64)
+  get-broker-registration-request ver buf p0 end =
+    case get-i32-be buf p0 end of
+      Err e -> Err e
+      Ok (v0, p1) ->
+        case get-versioned-string ver 0 buf p1 end of
+          Err e -> Err e
+          Ok (v1, p2) ->
+            case get-kafka-uuid buf p2 end of
+              Err e -> Err e
+              Ok (v2, p3) ->
+                case get-versioned-array ver 0 (get-broker-registration-request-listener ver) buf p3 end of
+                  Err e -> Err e
+                  Ok (v3, p4) ->
+                    case get-versioned-array ver 0 (get-broker-registration-request-feature ver) buf p4 end of
+                      Err e -> Err e
+                      Ok (v4, p5) ->
+                        case get-versioned-string ver 0 buf p5 end of
+                          Err e -> Err e
+                          Ok (v5, p6) ->
+                            case (if ge-i16 ver 1 then get-bool buf p6 end else Ok (False, p6)) of
+                              Err e -> Err e
+                              Ok (v6, p7) ->
+                                case (if ge-i16 ver 2 then get-versioned-array ver 0 get-kafka-uuid buf p7 end else Ok (empty-kafka-array, p7)) of
+                                  Err e -> Err e
+                                  Ok (v7, p8) ->
+                                    case (if ge-i16 ver 3 then get-i64-be buf p8 end else Ok (-1, p8)) of
+                                      Err e -> Err e
+                                      Ok (v8, p9) ->
+                                        case (if ge-i16 ver 0 then skip-tagged-fields buf p9 end else Ok p9) of
+                                          Err e -> Err e
+                                          Ok p-tags ->
+                                            Ok (BrokerRegistrationRequest { broker-id = v0, cluster-id = v1, incarnation-id = v2, listeners = v3, features = v4, rack = v5, is-migrating-zk-broker = v6, log-dirs = v7, previous-broker-epoch = v8 }, p-tags)
+
+  broker-registration-request-min-version :: I16
+  broker-registration-request-min-version = 0
+
+  broker-registration-request-max-version :: I16
+  broker-registration-request-max-version = 4
+
+  broker-registration-request-meta :: MessageMeta
+  broker-registration-request-meta = MessageMeta { api-key = 62, min-version = 0, max-version = 4, flexible-version = Some 0 }
+
+  encode-broker-registration-request :: I16 -> BrokerRegistrationRequest -> Result WireError Bytes
+  encode-broker-registration-request ver msg =
+    if ge-i16 ver 0 && le-i16 ver 4 then
+      Ok (run-wire-put-with (put-broker-registration-request ver) msg)
+    else
+      Err (WireUnsupportedVersion "BrokerRegistrationRequest" ver)
+
+  decode-broker-registration-request :: I16 -> Bytes -> Result WireError BrokerRegistrationRequest
+  decode-broker-registration-request ver buf =
+    if ge-i16 ver 0 && le-i16 ver 4 then
+      run-wire-get (get-broker-registration-request ver) buf
+    else
+      Err (WireUnsupportedVersion "BrokerRegistrationRequest" ver)
+
+  implicit instance KafkaMessage_BrokerRegistrationRequest :: KafkaMessage BrokerRegistrationRequest where
+    message-meta _ = broker-registration-request-meta
+
+  implicit instance WireCodec_BrokerRegistrationRequest :: WireCodec BrokerRegistrationRequest where
+    wire-encode ver msg = encode-broker-registration-request ver msg
+    wire-decode ver buf = decode-broker-registration-request ver buf

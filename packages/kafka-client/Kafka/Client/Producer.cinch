@@ -1,0 +1,403 @@
+-- | High-level Kafka Producer with Murmur2 / round-robin partitioning,
+-- RecordBatch v2 compression, idempotent PID/epoch/sequence tracking,
+-- typed Topic publishing, and per-partition batch accumulation.
+module Kafka.Client.Producer where
+
+  import Data.Bool
+  import Data.Bytes
+  import Data.Core
+  import Data.List
+  import Data.Machine
+  import Data.Mutable.Var
+  import Data.Option
+  import Data.Result
+  import Data.String
+  import Effect.Clock
+  import Kafka.Common
+  import Kafka.Errors
+  import Kafka.Serde
+  import Kafka.Topic
+  import Kafka.Protocol.Primitives
+  import Kafka.Protocol.Wire
+  import Kafka.Protocol.Message
+  import Kafka.Protocol.RecordBatch
+  import Kafka.Protocol.VersionNegotiation
+  import Kafka.Protocol.Generated.MetadataRequest as MReq
+  import Kafka.Protocol.Generated.MetadataResponse as MResp
+  import Kafka.Protocol.Generated.ProduceRequest as PReq
+  import Kafka.Protocol.Generated.ProduceResponse as PResp
+  import Kafka.Protocol.Generated.InitProducerIdRequest as IpiReq
+  import Kafka.Protocol.Generated.InitProducerIdResponse as IpiResp
+  import Kafka.Network.Connection
+  import Kafka.Client.Config
+  import Kafka.Client.Metadata
+  import Kafka.Client.Murmur2
+  import Kafka.Client.BatchAccumulator
+
+  export Producer, producer-new, producer-from-connection
+  export producer-refresh-metadata, producer-metadata
+  export producer-send, producer-send-to-partition, producer-publish
+  export producer-enqueue, producer-flush, producer-close
+  export producer-id-info
+
+  record PartitionSeq where
+    tp :: TopicPartition
+    next-seq :: I32
+
+  record ProducerState where
+    metadata :: ClusterMetadata
+    rr-counter :: I32
+    producer-id :: I64
+    producer-epoch :: I16
+    sequences :: List PartitionSeq
+    accumulator :: BatchAccumulator
+    closed :: Bool
+
+  data Producer (r :: Region) where
+    MkProducer :: ProducerConfig -> BrokerConnection r -> Var r ProducerState -> Producer r
+
+  fetch-cluster-metadata :: forall (r :: Region). using (io :: Io r) => BrokerConnection r -> List String ->{IO r, Mut r} Result KafkaError ClusterMetadata
+  fetch-cluster-metadata conn topic-names =
+    let bav = conn-api-versions conn in
+    let ver = (case negotiate-for-meta bav MReq.metadata-request-meta 9 of
+      Ok v -> v
+      Err _ -> 9) in
+    let req-topics = (case topic-names of
+      Nil -> null-kafka-array
+      _ -> mk-kafka-array (map-meta-req-topics topic-names)) in
+    let req = MReq.MetadataRequest {
+      topics = req-topics,
+      allow-auto-topic-creation = True,
+      include-cluster-authorized-operations = False,
+      include-topic-authorized-operations = False
+    } in
+    case MReq.encode-metadata-request ver req of
+      Err we -> Err (mk-kafka-error NetworkError (wire-error-message we))
+      Ok body ->
+        case conn-send-rpc conn MReq.metadata-request-meta ver body of
+          Err e -> Err e
+          Ok resp-body ->
+            case MResp.decode-metadata-response ver resp-body of
+              Err we -> Err (mk-kafka-error NetworkError (wire-error-message we))
+              Ok resp -> Ok (metadata-from-response resp)
+
+  map-meta-req-topics :: List String -> List MReq.MetadataRequestTopic
+  map-meta-req-topics xs = case xs of
+    Nil -> Nil
+    Cons t rest ->
+      Cons (MReq.MetadataRequestTopic { topic-id = null-uuid, name = mk-kafka-string t }) (map-meta-req-topics rest)
+
+  init-idempotent-pid :: forall (r :: Region). using (io :: Io r) => BrokerConnection r -> Option String -> I32 ->{IO r, Mut r} Result KafkaError (I64, I16)
+  init-idempotent-pid conn txid timeout-ms =
+    let bav = conn-api-versions conn in
+    let ver = (case negotiate-for-meta bav IpiReq.init-producer-id-request-meta 4 of
+      Ok v -> v
+      Err _ -> 4) in
+    let req = IpiReq.InitProducerIdRequest {
+      transactional-id = (case txid of None -> null-kafka-string; Some s -> mk-kafka-string s),
+      transaction-timeout-ms = timeout-ms,
+      producer-id = -1,
+      producer-epoch = -1
+    } in
+    case IpiReq.encode-init-producer-id-request ver req of
+      Err we -> Err (mk-kafka-error NetworkError (wire-error-message we))
+      Ok body ->
+        case conn-send-rpc conn IpiReq.init-producer-id-request-meta ver body of
+          Err e -> Err e
+          Ok resp-body ->
+            case IpiResp.decode-init-producer-id-response ver resp-body of
+              Err we -> Err (mk-kafka-error NetworkError (wire-error-message we))
+              Ok resp ->
+                if ne-i16 resp.error-code 0 then
+                  Err (kafka-error-from-code resp.error-code "InitProducerId")
+                else
+                  Ok (resp.producer-id, resp.producer-epoch)
+
+  -- | Create a Producer from an established `BrokerConnection`.
+  producer-from-connection :: forall (r :: Region). using (io :: Io r) => ProducerConfig -> BrokerConnection r ->{IO r, Mut r} Result KafkaError (Producer r)
+  producer-from-connection cfg conn =
+    case validate-producer-config cfg of
+      Err e -> Err e
+      Ok _ ->
+        case fetch-cluster-metadata conn Nil of
+          Err e -> Err e
+          Ok meta ->
+            let pid-res = (
+              if cfg.idempotent then init-idempotent-pid conn None cfg.request-timeout-ms
+              else Ok (no-producer-id, no-producer-epoch)
+            ) in
+            case pid-res of
+              Err e -> Err e
+              Ok (pid, pepoch) ->
+                let st = ProducerState {
+                  metadata = meta,
+                  rr-counter = 0,
+                  producer-id = pid,
+                  producer-epoch = pepoch,
+                  sequences = Nil,
+                  accumulator = accumulator-new cfg.batch-size,
+                  closed = False
+                } in
+                Ok (MkProducer cfg conn (var-new st))
+
+  -- | Connect to a broker address and initialize a Producer.
+  producer-new :: forall (r :: Region). using (io :: Io r) => BrokerAddress -> ProducerConfig ->{IO r, Mut r} Result KafkaError (Producer r)
+  producer-new addr cfg =
+    case validate-producer-config cfg of
+      Err e -> Err e
+      Ok _ ->
+        case conn-connect addr cfg.connection of
+          Err e -> Err e
+          Ok conn ->
+            case producer-from-connection cfg conn of
+              Err e ->
+                let _ = conn-close conn in
+                Err e
+              Ok p -> Ok p
+
+  producer-metadata :: forall (r :: Region). Producer r ->{Mut r} ClusterMetadata
+  producer-metadata p = case p of
+    MkProducer _ _ st-var ->
+      let st = var-read st-var in
+      st.metadata
+
+  producer-id-info :: forall (r :: Region). Producer r ->{Mut r} (I64, I16)
+  producer-id-info p = case p of
+    MkProducer _ _ st-var ->
+      let st = var-read st-var in
+      (st.producer-id, st.producer-epoch)
+
+  producer-refresh-metadata :: forall (r :: Region). using (io :: Io r) => Producer r -> List String ->{IO r, Mut r} Result KafkaError ClusterMetadata
+  producer-refresh-metadata p topics = case p of
+    MkProducer _ conn st-var ->
+      case fetch-cluster-metadata conn topics of
+        Err e -> Err e
+        Ok meta ->
+          let st = var-read st-var in
+          let _ = var-write st-var (ProducerState {
+            metadata = meta,
+            rr-counter = st.rr-counter,
+            producer-id = st.producer-id,
+            producer-epoch = st.producer-epoch,
+            sequences = st.sequences,
+            accumulator = st.accumulator,
+            closed = st.closed
+          }) in
+          Ok meta
+
+  lookup-seq :: TopicPartition -> List PartitionSeq -> I32
+  lookup-seq target-tp xs = case xs of
+    Nil -> 0
+    Cons ps rest ->
+      if topic-partition-eq ps.tp target-tp then ps.next-seq
+      else lookup-seq target-tp rest
+
+  bump-seq :: TopicPartition -> I32 -> List PartitionSeq -> List PartitionSeq
+  bump-seq target-tp delta xs = case xs of
+    Nil -> [PartitionSeq { tp = target-tp, next-seq = delta }]
+    Cons ps rest ->
+      if topic-partition-eq ps.tp target-tp then
+        Cons (PartitionSeq { tp = ps.tp, next-seq = wrapping-add-i32 ps.next-seq delta }) rest
+      else Cons ps (bump-seq target-tp delta rest)
+
+  now-ms :: forall (r :: Region). using (io :: Io r) => Unit ->{IO r} I64
+  now-ms _ =
+    let ns = clock-wall-ns () in
+    let ms = nat-div ns 1000000 in
+    case checked-nat-to-i64 ms of
+      Some v -> v
+      None -> 0
+
+  pick-partition :: ClusterMetadata -> String -> Option Bytes -> I32 -> (I32, I32)
+  pick-partition meta topic key-opt rr =
+    let pcount = metadata-partition-count meta topic in
+    if le-i32 pcount 0 then (0, rr)
+    else case key-opt of
+      Some kb -> (partition-for-key kb pcount, rr)
+      None ->
+        let u = wrapping-i32-to-u32 (to-positive rr) in
+        let d = wrapping-i32-to-u32 pcount in
+        let p = (case decide (d /= 0) of
+          Yes _ -> wrapping-u32-to-i32 (rem-u32 u d)
+          No _ -> 0) in
+        (p, wrapping-add-i32 rr 1)
+
+  send-batch-wire :: forall (r :: Region). using (io :: Io r) => Producer r -> TopicPartition -> Bool -> List PendingRecord ->{IO r, Mut r} Result KafkaError I64
+  send-batch-wire p tp is-tx prs = case p of
+    MkProducer cfg conn st-var ->
+      let st = var-read st-var in
+      let bseq = if ge-i64 st.producer-id 0 then lookup-seq tp st.sequences else no-sequence in
+      let batch = build-record-batch-from-pending cfg.compression is-tx st.producer-id st.producer-epoch bseq prs in
+      case encode-record-batch batch of
+        Err be -> Err (mk-kafka-error DeliveryFailedError (batch-error-message be))
+        Ok batch-bytes ->
+          let bav = conn-api-versions conn in
+          let ver = (case negotiate-for-meta bav PReq.produce-request-meta 9 of
+            Ok v -> if gt-i16 v 9 then 9 else v
+            Err _ -> 9) in
+          let pdata = PReq.PartitionProduceData { index = tp.partition, records = mk-kafka-bytes batch-bytes } in
+          let tdata = PReq.TopicProduceData {
+            name = mk-kafka-string tp.topic,
+            topic-id = null-uuid,
+            partition-data = mk-kafka-array [pdata]
+          } in
+          let req = PReq.ProduceRequest {
+            transactional-id = null-kafka-string,
+            acks = acks-to-i16 cfg.acks,
+            timeout-ms = cfg.request-timeout-ms,
+            topic-data = mk-kafka-array [tdata]
+          } in
+          case PReq.encode-produce-request ver req of
+            Err we -> Err (mk-kafka-error DeliveryFailedError (wire-error-message we))
+            Ok req-body ->
+              case conn-send-rpc conn PReq.produce-request-meta ver req-body of
+                Err e -> Err e
+                Ok resp-body ->
+                  case PResp.decode-produce-response ver resp-body of
+                    Err we -> Err (mk-kafka-error DeliveryFailedError (wire-error-message we))
+                    Ok resp ->
+                      case extract-produce-offset (kafka-array-items resp.responses) of
+                        Err e -> Err e
+                        Ok base-off ->
+                          let cnt = list-count-i32 prs 0 in
+                          let next-seqs = if ge-i64 st.producer-id 0 then bump-seq tp cnt st.sequences else st.sequences in
+                          let _ = var-write st-var (ProducerState {
+                            metadata = st.metadata,
+                            rr-counter = st.rr-counter,
+                            producer-id = st.producer-id,
+                            producer-epoch = st.producer-epoch,
+                            sequences = next-seqs,
+                            accumulator = st.accumulator,
+                            closed = st.closed
+                          }) in
+                          Ok base-off
+
+  list-count-i32 :: forall a. List a -> I32 -> I32
+  list-count-i32 xs acc = case xs of
+    Nil -> acc
+    Cons _ rest -> list-count-i32 rest (wrapping-add-i32 acc 1)
+
+  extract-produce-offset :: List PResp.TopicProduceResponse -> Result KafkaError I64
+  extract-produce-offset tresps = case tresps of
+    Nil -> Err (mk-kafka-error DeliveryFailedError "empty ProduceResponse")
+    Cons tr _ -> case kafka-array-items tr.partition-responses of
+      Nil -> Err (mk-kafka-error DeliveryFailedError "empty partition response")
+      Cons pr _ ->
+        if ne-i16 pr.error-code 0 then
+          Err (kafka-error-from-code pr.error-code "Produce")
+        else
+          Ok pr.base-offset
+
+  -- | Synchronously send a record to an explicit partition.
+  producer-send-to-partition :: forall (r :: Region). using (io :: Io r) => Producer r -> String -> I32 -> Option Bytes -> Option Bytes -> List RecordHeader ->{IO r, Mut r} Result KafkaError RecordMetadata
+  producer-send-to-partition p topic part key-opt val-opt hdrs =
+    let ts = now-ms () in
+    let pr = PendingRecord { key = key-opt, val = val-opt, headers = hdrs, timestamp = ts } in
+    let tp = TopicPartition { topic = topic, partition = part } in
+    case send-batch-wire p tp False [pr] of
+      Err e -> Err e
+      Ok base-off ->
+        let ksz = case key-opt of None -> (-1 :: I32); Some b -> wrapping-i64-to-i32 (bytes-len-i64 b) in
+        let vsz = case val-opt of None -> (-1 :: I32); Some b -> wrapping-i64-to-i32 (bytes-len-i64 b) in
+        Ok (RecordMetadata {
+          topic = topic,
+          partition = part,
+          offset = base-off,
+          timestamp = ts,
+          serialized-key-size = ksz,
+          serialized-value-size = vsz
+        })
+
+  -- | Synchronously send a record using Murmur2 key partitioning (or round-robin when key is None).
+  producer-send :: forall (r :: Region). using (io :: Io r) => Producer r -> String -> Option Bytes -> Option Bytes -> List RecordHeader ->{IO r, Mut r} Result KafkaError RecordMetadata
+  producer-send p topic key-opt val-opt hdrs = case p of
+    MkProducer _ _ st-var ->
+      let st = var-read st-var in
+      let (part, next-rr) = pick-partition st.metadata topic key-opt st.rr-counter in
+      let _ = var-write st-var (ProducerState {
+        metadata = st.metadata,
+        rr-counter = next-rr,
+        producer-id = st.producer-id,
+        producer-epoch = st.producer-epoch,
+        sequences = st.sequences,
+        accumulator = st.accumulator,
+        closed = st.closed
+      }) in
+      producer-send-to-partition p topic part key-opt val-opt hdrs
+
+  -- | Publish a typed key/value to a `Topic k v`.
+  producer-publish :: forall (r :: Region) k v. using (io :: Io r) => Producer r -> Topic k v -> Option k -> v -> List RecordHeader ->{IO r, Mut r} Result KafkaError RecordMetadata
+  producer-publish p top k-opt v hdrs =
+    let kb = case k-opt of None -> None; Some k -> Some (serde-serialize top.key-serde k) in
+    let vb = Some (serde-serialize top.val-serde v) in
+    producer-send p top.name kb vb hdrs
+
+  -- | Enqueue a record into the per-partition batch accumulator (sent on `producer-flush`).
+  producer-enqueue :: forall (r :: Region). using (io :: Io r) => Producer r -> String -> Option Bytes -> Option Bytes -> List RecordHeader ->{IO r, Mut r} Unit
+  producer-enqueue p topic key-opt val-opt hdrs = case p of
+    MkProducer _ _ st-var ->
+      let ts = now-ms () in
+      let st = var-read st-var in
+      let (part, next-rr) = pick-partition st.metadata topic key-opt st.rr-counter in
+      let tp = TopicPartition { topic = topic, partition = part } in
+      let pr = PendingRecord { key = key-opt, val = val-opt, headers = hdrs, timestamp = ts } in
+      let acc1 = accumulator-append st.accumulator tp pr in
+      var-write st-var (ProducerState {
+        metadata = st.metadata,
+        rr-counter = next-rr,
+        producer-id = st.producer-id,
+        producer-epoch = st.producer-epoch,
+        sequences = st.sequences,
+        accumulator = acc1,
+        closed = st.closed
+      })
+
+  flush-batches :: forall (r :: Region). using (io :: Io r) => Producer r -> List PartitionBatch -> List RecordMetadata ->{IO r, Mut r} Result KafkaError (List RecordMetadata)
+  flush-batches p bs acc = case bs of
+    Nil -> Ok (reverse acc)
+    Cons pb rest ->
+      case send-batch-wire p pb.tp False pb.records of
+        Err e -> Err e
+        Ok base-off ->
+          let md = RecordMetadata {
+            topic = pb.tp.topic,
+            partition = pb.tp.partition,
+            offset = base-off,
+            timestamp = 0,
+            serialized-key-size = -1,
+            serialized-value-size = pb.approx-bytes
+          } in
+          flush-batches p rest (Cons md acc)
+
+  -- | Flush all queued per-partition batches to the broker.
+  producer-flush :: forall (r :: Region). using (io :: Io r) => Producer r ->{IO r, Mut r} Result KafkaError (List RecordMetadata)
+  producer-flush p = case p of
+    MkProducer _ _ st-var ->
+      let st = var-read st-var in
+      let (batches, acc1) = accumulator-drain-all st.accumulator in
+      let _ = var-write st-var (ProducerState {
+        metadata = st.metadata,
+        rr-counter = st.rr-counter,
+        producer-id = st.producer-id,
+        producer-epoch = st.producer-epoch,
+        sequences = st.sequences,
+        accumulator = acc1,
+        closed = st.closed
+      }) in
+      flush-batches p batches Nil
+
+  producer-close :: forall (r :: Region). using (io :: Io r) => Producer r ->{IO r, Mut r} Unit
+  producer-close p = case p of
+    MkProducer _ conn st-var ->
+      let _ = ignore (producer-flush p) in
+      let _ = conn-close conn in
+      let st = var-read st-var in
+      var-write st-var (ProducerState {
+        metadata = st.metadata,
+        rr-counter = st.rr-counter,
+        producer-id = st.producer-id,
+        producer-epoch = st.producer-epoch,
+        sequences = st.sequences,
+        accumulator = st.accumulator,
+        closed = True
+      })

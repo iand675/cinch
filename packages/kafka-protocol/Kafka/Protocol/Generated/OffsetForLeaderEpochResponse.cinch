@@ -1,0 +1,140 @@
+-- | Auto-generated Kafka wire protocol module: OffsetForLeaderEpochResponse.
+-- API key: 23 | Valid versions: 2-4 | Flexible versions: 4+
+module Kafka.Protocol.Generated.OffsetForLeaderEpochResponse where
+
+  import Data.Bool
+  import Data.Bytes
+  import Data.BytesBuilder
+  import Data.Core
+  import Data.List
+  import Data.Machine
+  import Data.Option
+  import Data.Result
+  import Data.String
+  import Data.Uuid
+  import Kafka.Protocol.Primitives
+  import Kafka.Protocol.Wire
+  import Kafka.Protocol.Wire.Primitives
+  import Kafka.Protocol.Message
+
+  export OffsetForLeaderEpochResponseEpochEndOffset, default-offset-for-leader-epoch-response-epoch-end-offset, put-offset-for-leader-epoch-response-epoch-end-offset, get-offset-for-leader-epoch-response-epoch-end-offset, OffsetForLeaderTopicResult, default-offset-for-leader-topic-result
+  export put-offset-for-leader-topic-result, get-offset-for-leader-topic-result, OffsetForLeaderEpochResponse, default-offset-for-leader-epoch-response, put-offset-for-leader-epoch-response, get-offset-for-leader-epoch-response
+  export encode-offset-for-leader-epoch-response, decode-offset-for-leader-epoch-response, offset-for-leader-epoch-response-meta, offset-for-leader-epoch-response-min-version, offset-for-leader-epoch-response-max-version
+
+  record OffsetForLeaderEpochResponseEpochEndOffset where
+    error-code :: I16
+    partition :: I32
+    leader-epoch :: I32
+    end-offset :: I64
+
+  default-offset-for-leader-epoch-response-epoch-end-offset :: OffsetForLeaderEpochResponseEpochEndOffset
+  default-offset-for-leader-epoch-response-epoch-end-offset = OffsetForLeaderEpochResponseEpochEndOffset { error-code = 0, partition = 0, leader-epoch = -1, end-offset = -1 }
+
+  put-offset-for-leader-epoch-response-epoch-end-offset :: I16 -> BytesBuilder %1 -> OffsetForLeaderEpochResponseEpochEndOffset -> BytesBuilder
+  put-offset-for-leader-epoch-response-epoch-end-offset ver bb0 msg =
+    let bb1 = put-i16-be bb0 msg.error-code in
+    let bb2 = put-i32-be bb1 msg.partition in
+    let bb3 = if ge-i16 ver 1 then put-i32-be bb2 msg.leader-epoch else bb2 in
+    let bb4 = put-i64-be bb3 msg.end-offset in
+    if ge-i16 ver 4 then put-empty-tagged-fields bb4 else bb4
+
+  get-offset-for-leader-epoch-response-epoch-end-offset :: I16 -> Bytes -> I64 -> I64 -> Result WireError (OffsetForLeaderEpochResponseEpochEndOffset, I64)
+  get-offset-for-leader-epoch-response-epoch-end-offset ver buf p0 end =
+    case get-i16-be buf p0 end of
+      Err e -> Err e
+      Ok (v0, p1) ->
+        case get-i32-be buf p1 end of
+          Err e -> Err e
+          Ok (v1, p2) ->
+            case (if ge-i16 ver 1 then get-i32-be buf p2 end else Ok (-1, p2)) of
+              Err e -> Err e
+              Ok (v2, p3) ->
+                case get-i64-be buf p3 end of
+                  Err e -> Err e
+                  Ok (v3, p4) ->
+                    case (if ge-i16 ver 4 then skip-tagged-fields buf p4 end else Ok p4) of
+                      Err e -> Err e
+                      Ok p-tags ->
+                        Ok (OffsetForLeaderEpochResponseEpochEndOffset { error-code = v0, partition = v1, leader-epoch = v2, end-offset = v3 }, p-tags)
+
+  record OffsetForLeaderTopicResult where
+    topic :: KafkaString
+    partitions :: KafkaArray OffsetForLeaderEpochResponseEpochEndOffset
+
+  default-offset-for-leader-topic-result :: OffsetForLeaderTopicResult
+  default-offset-for-leader-topic-result = OffsetForLeaderTopicResult { topic = mk-kafka-string "", partitions = empty-kafka-array }
+
+  put-offset-for-leader-topic-result :: I16 -> BytesBuilder %1 -> OffsetForLeaderTopicResult -> BytesBuilder
+  put-offset-for-leader-topic-result ver bb0 msg =
+    let bb1 = (put-versioned-string ver 4) bb0 msg.topic in
+    let bb2 = (put-versioned-array ver 4 (put-offset-for-leader-epoch-response-epoch-end-offset ver)) bb1 msg.partitions in
+    if ge-i16 ver 4 then put-empty-tagged-fields bb2 else bb2
+
+  get-offset-for-leader-topic-result :: I16 -> Bytes -> I64 -> I64 -> Result WireError (OffsetForLeaderTopicResult, I64)
+  get-offset-for-leader-topic-result ver buf p0 end =
+    case get-versioned-string ver 4 buf p0 end of
+      Err e -> Err e
+      Ok (v0, p1) ->
+        case get-versioned-array ver 4 (get-offset-for-leader-epoch-response-epoch-end-offset ver) buf p1 end of
+          Err e -> Err e
+          Ok (v1, p2) ->
+            case (if ge-i16 ver 4 then skip-tagged-fields buf p2 end else Ok p2) of
+              Err e -> Err e
+              Ok p-tags ->
+                Ok (OffsetForLeaderTopicResult { topic = v0, partitions = v1 }, p-tags)
+
+  record OffsetForLeaderEpochResponse where
+    throttle-time-ms :: I32
+    topics :: KafkaArray OffsetForLeaderTopicResult
+
+  default-offset-for-leader-epoch-response :: OffsetForLeaderEpochResponse
+  default-offset-for-leader-epoch-response = OffsetForLeaderEpochResponse { throttle-time-ms = 0, topics = empty-kafka-array }
+
+  put-offset-for-leader-epoch-response :: I16 -> BytesBuilder %1 -> OffsetForLeaderEpochResponse -> BytesBuilder
+  put-offset-for-leader-epoch-response ver bb0 msg =
+    let bb1 = if ge-i16 ver 2 then put-i32-be bb0 msg.throttle-time-ms else bb0 in
+    let bb2 = (put-versioned-array ver 4 (put-offset-for-leader-topic-result ver)) bb1 msg.topics in
+    if ge-i16 ver 4 then put-empty-tagged-fields bb2 else bb2
+
+  get-offset-for-leader-epoch-response :: I16 -> Bytes -> I64 -> I64 -> Result WireError (OffsetForLeaderEpochResponse, I64)
+  get-offset-for-leader-epoch-response ver buf p0 end =
+    case (if ge-i16 ver 2 then get-i32-be buf p0 end else Ok (0, p0)) of
+      Err e -> Err e
+      Ok (v0, p1) ->
+        case get-versioned-array ver 4 (get-offset-for-leader-topic-result ver) buf p1 end of
+          Err e -> Err e
+          Ok (v1, p2) ->
+            case (if ge-i16 ver 4 then skip-tagged-fields buf p2 end else Ok p2) of
+              Err e -> Err e
+              Ok p-tags ->
+                Ok (OffsetForLeaderEpochResponse { throttle-time-ms = v0, topics = v1 }, p-tags)
+
+  offset-for-leader-epoch-response-min-version :: I16
+  offset-for-leader-epoch-response-min-version = 2
+
+  offset-for-leader-epoch-response-max-version :: I16
+  offset-for-leader-epoch-response-max-version = 4
+
+  offset-for-leader-epoch-response-meta :: MessageMeta
+  offset-for-leader-epoch-response-meta = MessageMeta { api-key = 23, min-version = 2, max-version = 4, flexible-version = Some 4 }
+
+  encode-offset-for-leader-epoch-response :: I16 -> OffsetForLeaderEpochResponse -> Result WireError Bytes
+  encode-offset-for-leader-epoch-response ver msg =
+    if ge-i16 ver 2 && le-i16 ver 4 then
+      Ok (run-wire-put-with (put-offset-for-leader-epoch-response ver) msg)
+    else
+      Err (WireUnsupportedVersion "OffsetForLeaderEpochResponse" ver)
+
+  decode-offset-for-leader-epoch-response :: I16 -> Bytes -> Result WireError OffsetForLeaderEpochResponse
+  decode-offset-for-leader-epoch-response ver buf =
+    if ge-i16 ver 2 && le-i16 ver 4 then
+      run-wire-get (get-offset-for-leader-epoch-response ver) buf
+    else
+      Err (WireUnsupportedVersion "OffsetForLeaderEpochResponse" ver)
+
+  implicit instance KafkaMessage_OffsetForLeaderEpochResponse :: KafkaMessage OffsetForLeaderEpochResponse where
+    message-meta _ = offset-for-leader-epoch-response-meta
+
+  implicit instance WireCodec_OffsetForLeaderEpochResponse :: WireCodec OffsetForLeaderEpochResponse where
+    wire-encode ver msg = encode-offset-for-leader-epoch-response ver msg
+    wire-decode ver buf = decode-offset-for-leader-epoch-response ver buf

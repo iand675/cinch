@@ -1,0 +1,111 @@
+module TestProtocol where
+  import Data.Bool
+  import Data.Bytes
+  import Data.Bytes.Build
+  import Data.List
+  import Data.Machine
+  import Data.Nat
+  import Data.Option
+  import Data.Result
+  import Data.String
+  import Kafka.Protocol
+  import Kafka.Protocol.Compression.Snappy
+  import Kafka.Protocol.Compression.Lz4
+  import Kafka.Protocol.Compression.Zstd
+  import Kafka.Protocol.Generated.ProduceRequest as PReq
+  import Kafka.Protocol.Generated.ProduceResponse as PResp
+  import Kafka.Protocol.Generated.RequestHeader as ReqHdr
+  import Kafka.Protocol.Generated.ApiVersionsResponse as AvResp
+
+  check-codec :: CompressionCodec -> Bytes -> Bool
+  check-codec codec input =
+    case compress codec input of
+      Err _ -> False
+      Ok compressed ->
+        case decompress codec compressed of
+          Err _ -> False
+          Ok restored -> eq-i64 (bytes-compare input restored) 0
+
+  check-xerial :: Bytes -> Bool
+  check-xerial sample =
+    case compress-snappy-xerial sample of
+      Err _ -> False
+      Ok x ->
+        case decompress-snappy x of
+          Err _ -> False
+          Ok r -> eq-i64 (bytes-compare sample r) 0
+
+  check-batch :: CompressionCodec -> Bool
+  check-batch codec =
+    let r0 = mk-record 0 0 (Some (string-to-bytes "k0")) (Some (string-to-bytes "hello kafka world hello kafka world hello kafka world!")) [RecordHeader { key = "h1", val = Some (string-to-bytes "v1") }] in
+    let r1 = mk-record 5 1 None (Some (string-to-bytes "second payload repeated repeated repeated")) Nil in
+    let r2 = mk-record 10 2 (Some (string-to-bytes "tombstone")) None [RecordHeader { key = "empty", val = None }] in
+    let attrs = Attributes { compression = codec, timestamp-type = CreateTime, is-transactional = True, is-control = False, has-delete-horizon = False } in
+    let batch = mk-record-batch 100 7 attrs 1700000000000 42 3 0 [r0, r1, r2] in
+    case encode-record-batch batch of
+      Err _ -> False
+      Ok wire ->
+        case decode-record-batch wire of
+          Err _ -> False
+          Ok dec ->
+            eq-i64 dec.base-offset 100
+              && eq-i32 dec.partition-leader-epoch 7
+              && eq-i64 dec.producer-id 42
+              && eq-i16 dec.producer-epoch 3
+              && dec.attributes.is-transactional
+              && (dec.attributes.compression == codec)
+
+  check-hdr :: Bool
+  check-hdr =
+    let hdr = ReqHdr.RequestHeader {
+      request-api-key = api-key-produce,
+      request-api-version = 9,
+      correlation-id = 777,
+      client-id = mk-kafka-string "cinch-kafka",
+      client-instance-id = null-uuid
+    } in
+    case ReqHdr.encode-request-header 2 hdr of
+      Err _ -> False
+      Ok hw ->
+        case ReqHdr.decode-request-header 2 hw of
+          Err _ -> False
+          Ok hd -> eq-i32 hd.correlation-id 777 && (hd.client-id == mk-kafka-string "cinch-kafka")
+
+  check-neg :: Bool
+  check-neg =
+    let av = AvResp.ApiVersionsResponse {
+      error-code = 0,
+      api-keys = mk-kafka-array [AvResp.ApiVersion { api-key = 0, min-version = 0, max-version = 11 }],
+      throttle-time-ms = 0,
+      supported-features = empty-kafka-array,
+      finalized-features-epoch = -1,
+      finalized-features = empty-kafka-array,
+      zk-migration-ready = False
+    } in
+    let bav = broker-api-versions-from-response av in
+    case negotiate-for-meta bav PReq.produce-request-meta 9 of
+      Err _ -> False
+      Ok v -> eq-i16 v 11
+
+  main :: Int
+  main =
+    let sample = bytes-repeat 20 (string-to-bytes "The quick brown fox jumps over the lazy dog! 0123456789 ") in
+    let rle-sample = bytes-repeat 1000 (string-to-bytes "A") in
+    let x32-ok = eq-u32 (xxhash32 (bytes-new 0) 0) 0x02CC5D05 in
+    let x64-ok = eq-u64 (xxhash64 (bytes-new 0) 0) 0xEF46DB3751D8E999 in
+    if not x32-ok then 10
+    else if not x64-ok then 11
+    else if not (check-codec NoCompression sample) then 12
+    else if not (check-codec Gzip sample) then 13
+    else if not (check-codec Snappy sample) then 14
+    else if not (check-xerial sample) then 15
+    else if not (check-codec Lz4 sample) then 16
+    else if not (check-codec Zstd sample && check-codec Zstd rle-sample) then 17
+    else if not (check-batch NoCompression) then 18
+    else if not (check-batch Gzip) then 19
+    else if not (check-batch Snappy) then 20
+    else if not (check-batch Lz4) then 21
+    else if not (check-batch Zstd) then 22
+    else if not check-hdr then 23
+    else if not check-neg then 24
+    else 0

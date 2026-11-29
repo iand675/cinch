@@ -1,0 +1,192 @@
+-- | Auto-generated Kafka wire protocol module: ApiVersionsResponse.
+-- API key: 18 | Valid versions: 0-6 | Flexible versions: 3+
+module Kafka.Protocol.Generated.ApiVersionsResponse where
+
+  import Data.Bool
+  import Data.Bytes
+  import Data.BytesBuilder
+  import Data.Core
+  import Data.List
+  import Data.Machine
+  import Data.Option
+  import Data.Result
+  import Data.String
+  import Data.Uuid
+  import Kafka.Protocol.Primitives
+  import Kafka.Protocol.Wire
+  import Kafka.Protocol.Wire.Primitives
+  import Kafka.Protocol.Message
+
+  export ApiVersion, default-api-version, put-api-version, get-api-version, SupportedFeatureKey, default-supported-feature-key
+  export put-supported-feature-key, get-supported-feature-key, FinalizedFeatureKey, default-finalized-feature-key, put-finalized-feature-key, get-finalized-feature-key
+  export ApiVersionsResponse, default-api-versions-response, put-api-versions-response, get-api-versions-response, encode-api-versions-response, decode-api-versions-response
+  export api-versions-response-meta, api-versions-response-min-version, api-versions-response-max-version
+
+  record ApiVersion where
+    api-key :: I16
+    min-version :: I16
+    max-version :: I16
+
+  default-api-version :: ApiVersion
+  default-api-version = ApiVersion { api-key = 0, min-version = 0, max-version = 0 }
+
+  put-api-version :: I16 -> BytesBuilder %1 -> ApiVersion -> BytesBuilder
+  put-api-version ver bb0 msg =
+    let bb1 = put-i16-be bb0 msg.api-key in
+    let bb2 = put-i16-be bb1 msg.min-version in
+    let bb3 = put-i16-be bb2 msg.max-version in
+    if ge-i16 ver 3 then put-empty-tagged-fields bb3 else bb3
+
+  get-api-version :: I16 -> Bytes -> I64 -> I64 -> Result WireError (ApiVersion, I64)
+  get-api-version ver buf p0 end =
+    case get-i16-be buf p0 end of
+      Err e -> Err e
+      Ok (v0, p1) ->
+        case get-i16-be buf p1 end of
+          Err e -> Err e
+          Ok (v1, p2) ->
+            case get-i16-be buf p2 end of
+              Err e -> Err e
+              Ok (v2, p3) ->
+                case (if ge-i16 ver 3 then skip-tagged-fields buf p3 end else Ok p3) of
+                  Err e -> Err e
+                  Ok p-tags ->
+                    Ok (ApiVersion { api-key = v0, min-version = v1, max-version = v2 }, p-tags)
+
+  record SupportedFeatureKey where
+    name :: KafkaString
+    min-version :: I16
+    max-version :: I16
+
+  default-supported-feature-key :: SupportedFeatureKey
+  default-supported-feature-key = SupportedFeatureKey { name = mk-kafka-string "", min-version = 0, max-version = 0 }
+
+  put-supported-feature-key :: I16 -> BytesBuilder %1 -> SupportedFeatureKey -> BytesBuilder
+  put-supported-feature-key ver bb0 msg =
+    let bb1 = if ge-i16 ver 3 then (put-versioned-string ver 3) bb0 msg.name else bb0 in
+    let bb2 = if ge-i16 ver 3 then put-i16-be bb1 msg.min-version else bb1 in
+    let bb3 = if ge-i16 ver 3 then put-i16-be bb2 msg.max-version else bb2 in
+    if ge-i16 ver 3 then put-empty-tagged-fields bb3 else bb3
+
+  get-supported-feature-key :: I16 -> Bytes -> I64 -> I64 -> Result WireError (SupportedFeatureKey, I64)
+  get-supported-feature-key ver buf p0 end =
+    case (if ge-i16 ver 3 then get-versioned-string ver 3 buf p0 end else Ok (mk-kafka-string "", p0)) of
+      Err e -> Err e
+      Ok (v0, p1) ->
+        case (if ge-i16 ver 3 then get-i16-be buf p1 end else Ok (0, p1)) of
+          Err e -> Err e
+          Ok (v1, p2) ->
+            case (if ge-i16 ver 3 then get-i16-be buf p2 end else Ok (0, p2)) of
+              Err e -> Err e
+              Ok (v2, p3) ->
+                case (if ge-i16 ver 3 then skip-tagged-fields buf p3 end else Ok p3) of
+                  Err e -> Err e
+                  Ok p-tags ->
+                    Ok (SupportedFeatureKey { name = v0, min-version = v1, max-version = v2 }, p-tags)
+
+  record FinalizedFeatureKey where
+    name :: KafkaString
+    max-version-level :: I16
+    min-version-level :: I16
+
+  default-finalized-feature-key :: FinalizedFeatureKey
+  default-finalized-feature-key = FinalizedFeatureKey { name = mk-kafka-string "", max-version-level = 0, min-version-level = 0 }
+
+  put-finalized-feature-key :: I16 -> BytesBuilder %1 -> FinalizedFeatureKey -> BytesBuilder
+  put-finalized-feature-key ver bb0 msg =
+    let bb1 = if ge-i16 ver 3 then (put-versioned-string ver 3) bb0 msg.name else bb0 in
+    let bb2 = if ge-i16 ver 3 then put-i16-be bb1 msg.max-version-level else bb1 in
+    let bb3 = if ge-i16 ver 3 then put-i16-be bb2 msg.min-version-level else bb2 in
+    if ge-i16 ver 3 then put-empty-tagged-fields bb3 else bb3
+
+  get-finalized-feature-key :: I16 -> Bytes -> I64 -> I64 -> Result WireError (FinalizedFeatureKey, I64)
+  get-finalized-feature-key ver buf p0 end =
+    case (if ge-i16 ver 3 then get-versioned-string ver 3 buf p0 end else Ok (mk-kafka-string "", p0)) of
+      Err e -> Err e
+      Ok (v0, p1) ->
+        case (if ge-i16 ver 3 then get-i16-be buf p1 end else Ok (0, p1)) of
+          Err e -> Err e
+          Ok (v1, p2) ->
+            case (if ge-i16 ver 3 then get-i16-be buf p2 end else Ok (0, p2)) of
+              Err e -> Err e
+              Ok (v2, p3) ->
+                case (if ge-i16 ver 3 then skip-tagged-fields buf p3 end else Ok p3) of
+                  Err e -> Err e
+                  Ok p-tags ->
+                    Ok (FinalizedFeatureKey { name = v0, max-version-level = v1, min-version-level = v2 }, p-tags)
+
+  record ApiVersionsResponse where
+    error-code :: I16
+    api-keys :: KafkaArray ApiVersion
+    throttle-time-ms :: I32
+    supported-features :: KafkaArray SupportedFeatureKey
+    finalized-features-epoch :: I64
+    finalized-features :: KafkaArray FinalizedFeatureKey
+    zk-migration-ready :: Bool
+
+  default-api-versions-response :: ApiVersionsResponse
+  default-api-versions-response = ApiVersionsResponse { error-code = 0, api-keys = empty-kafka-array, throttle-time-ms = 0, supported-features = empty-kafka-array, finalized-features-epoch = -1, finalized-features = empty-kafka-array, zk-migration-ready = False }
+
+  put-api-versions-response :: I16 -> BytesBuilder %1 -> ApiVersionsResponse -> BytesBuilder
+  put-api-versions-response ver bb0 msg =
+    let bb1 = put-i16-be bb0 msg.error-code in
+    let bb2 = (put-versioned-array ver 3 (put-api-version ver)) bb1 msg.api-keys in
+    let bb3 = if ge-i16 ver 1 then put-i32-be bb2 msg.throttle-time-ms else bb2 in
+    if ge-i16 ver 3 then
+      let tf0 = empty-tagged-fields in
+      let tf1 = if ge-i16 ver 3 then insert-tagged-field 0 (run-wire-put-with (put-compact-array (put-supported-feature-key ver)) msg.supported-features) tf0 else tf0 in
+      let tf2 = if ge-i16 ver 3 then insert-tagged-field 1 (run-wire-put-with put-i64-be msg.finalized-features-epoch) tf1 else tf1 in
+      let tf3 = if ge-i16 ver 3 then insert-tagged-field 2 (run-wire-put-with (put-compact-array (put-finalized-feature-key ver)) msg.finalized-features) tf2 else tf2 in
+      let tf4 = if ge-i16 ver 3 then insert-tagged-field 3 (run-wire-put-with put-bool msg.zk-migration-ready) tf3 else tf3 in
+      put-tagged-fields bb3 tf4
+    else bb3
+
+  get-api-versions-response :: I16 -> Bytes -> I64 -> I64 -> Result WireError (ApiVersionsResponse, I64)
+  get-api-versions-response ver buf p0 end =
+    case get-i16-be buf p0 end of
+      Err e -> Err e
+      Ok (v0, p1) ->
+        case get-versioned-array ver 3 (get-api-version ver) buf p1 end of
+          Err e -> Err e
+          Ok (v1, p2) ->
+            case (if ge-i16 ver 1 then get-i32-be buf p2 end else Ok (0, p2)) of
+              Err e -> Err e
+              Ok (v2, p3) ->
+                case (if ge-i16 ver 3 then get-tagged-fields buf p3 end else Ok (empty-tagged-fields, p3)) of
+                  Err e -> Err e
+                  Ok (tmap, p-tags) ->
+                    let tv0 = if ge-i16 ver 3 then (case lookup-tagged-field 0 tmap of None -> empty-kafka-array; Some tb -> case run-wire-get (\buf _p end -> get-compact-array (get-supported-feature-key ver) buf 0 end) tb of Ok x -> x; Err _ -> empty-kafka-array) else empty-kafka-array in
+                    let tv1 = if ge-i16 ver 3 then (case lookup-tagged-field 1 tmap of None -> -1; Some tb -> case run-wire-get (\buf _p end -> get-i64-be buf 0 end) tb of Ok x -> x; Err _ -> -1) else -1 in
+                    let tv2 = if ge-i16 ver 3 then (case lookup-tagged-field 2 tmap of None -> empty-kafka-array; Some tb -> case run-wire-get (\buf _p end -> get-compact-array (get-finalized-feature-key ver) buf 0 end) tb of Ok x -> x; Err _ -> empty-kafka-array) else empty-kafka-array in
+                    let tv3 = if ge-i16 ver 3 then (case lookup-tagged-field 3 tmap of None -> False; Some tb -> case run-wire-get (\buf _p end -> get-bool buf 0 end) tb of Ok x -> x; Err _ -> False) else False in
+                    Ok (ApiVersionsResponse { error-code = v0, api-keys = v1, throttle-time-ms = v2, supported-features = tv0, finalized-features-epoch = tv1, finalized-features = tv2, zk-migration-ready = tv3 }, p-tags)
+
+  api-versions-response-min-version :: I16
+  api-versions-response-min-version = 0
+
+  api-versions-response-max-version :: I16
+  api-versions-response-max-version = 6
+
+  api-versions-response-meta :: MessageMeta
+  api-versions-response-meta = MessageMeta { api-key = 18, min-version = 0, max-version = 6, flexible-version = Some 3 }
+
+  encode-api-versions-response :: I16 -> ApiVersionsResponse -> Result WireError Bytes
+  encode-api-versions-response ver msg =
+    if ge-i16 ver 0 && le-i16 ver 6 then
+      Ok (run-wire-put-with (put-api-versions-response ver) msg)
+    else
+      Err (WireUnsupportedVersion "ApiVersionsResponse" ver)
+
+  decode-api-versions-response :: I16 -> Bytes -> Result WireError ApiVersionsResponse
+  decode-api-versions-response ver buf =
+    if ge-i16 ver 0 && le-i16 ver 6 then
+      run-wire-get (get-api-versions-response ver) buf
+    else
+      Err (WireUnsupportedVersion "ApiVersionsResponse" ver)
+
+  implicit instance KafkaMessage_ApiVersionsResponse :: KafkaMessage ApiVersionsResponse where
+    message-meta _ = api-versions-response-meta
+
+  implicit instance WireCodec_ApiVersionsResponse :: WireCodec ApiVersionsResponse where
+    wire-encode ver msg = encode-api-versions-response ver msg
+    wire-decode ver buf = decode-api-versions-response ver buf

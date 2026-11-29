@@ -1,0 +1,160 @@
+-- | Auto-generated Kafka wire protocol module: DescribeTransactionsResponse.
+-- API key: 65 | Valid versions: 0 | Flexible versions: 0+
+module Kafka.Protocol.Generated.DescribeTransactionsResponse where
+
+  import Data.Bool
+  import Data.Bytes
+  import Data.BytesBuilder
+  import Data.Core
+  import Data.List
+  import Data.Machine
+  import Data.Option
+  import Data.Result
+  import Data.String
+  import Data.Uuid
+  import Kafka.Protocol.Primitives
+  import Kafka.Protocol.Wire
+  import Kafka.Protocol.Wire.Primitives
+  import Kafka.Protocol.Message
+
+  export DescribeTransactionsResponseTopicData, default-describe-transactions-response-topic-data, put-describe-transactions-response-topic-data, get-describe-transactions-response-topic-data, DescribeTransactionsResponseTransactionState, default-describe-transactions-response-transaction-state
+  export put-describe-transactions-response-transaction-state, get-describe-transactions-response-transaction-state, DescribeTransactionsResponse, default-describe-transactions-response, put-describe-transactions-response, get-describe-transactions-response
+  export encode-describe-transactions-response, decode-describe-transactions-response, describe-transactions-response-meta, describe-transactions-response-min-version, describe-transactions-response-max-version
+
+  record DescribeTransactionsResponseTopicData where
+    topic :: KafkaString
+    partitions :: KafkaArray I32
+
+  default-describe-transactions-response-topic-data :: DescribeTransactionsResponseTopicData
+  default-describe-transactions-response-topic-data = DescribeTransactionsResponseTopicData { topic = mk-kafka-string "", partitions = empty-kafka-array }
+
+  put-describe-transactions-response-topic-data :: I16 -> BytesBuilder %1 -> DescribeTransactionsResponseTopicData -> BytesBuilder
+  put-describe-transactions-response-topic-data ver bb0 msg =
+    let bb1 = (put-versioned-string ver 0) bb0 msg.topic in
+    let bb2 = (put-versioned-array ver 0 put-i32-be) bb1 msg.partitions in
+    if ge-i16 ver 0 then put-empty-tagged-fields bb2 else bb2
+
+  get-describe-transactions-response-topic-data :: I16 -> Bytes -> I64 -> I64 -> Result WireError (DescribeTransactionsResponseTopicData, I64)
+  get-describe-transactions-response-topic-data ver buf p0 end =
+    case get-versioned-string ver 0 buf p0 end of
+      Err e -> Err e
+      Ok (v0, p1) ->
+        case get-versioned-array ver 0 get-i32-be buf p1 end of
+          Err e -> Err e
+          Ok (v1, p2) ->
+            case (if ge-i16 ver 0 then skip-tagged-fields buf p2 end else Ok p2) of
+              Err e -> Err e
+              Ok p-tags ->
+                Ok (DescribeTransactionsResponseTopicData { topic = v0, partitions = v1 }, p-tags)
+
+  record DescribeTransactionsResponseTransactionState where
+    error-code :: I16
+    transactional-id :: KafkaString
+    transaction-state :: KafkaString
+    transaction-timeout-ms :: I32
+    transaction-start-time-ms :: I64
+    producer-id :: I64
+    producer-epoch :: I16
+    topics :: KafkaArray DescribeTransactionsResponseTopicData
+
+  default-describe-transactions-response-transaction-state :: DescribeTransactionsResponseTransactionState
+  default-describe-transactions-response-transaction-state = DescribeTransactionsResponseTransactionState { error-code = 0, transactional-id = mk-kafka-string "", transaction-state = mk-kafka-string "", transaction-timeout-ms = 0, transaction-start-time-ms = 0, producer-id = 0, producer-epoch = 0, topics = empty-kafka-array }
+
+  put-describe-transactions-response-transaction-state :: I16 -> BytesBuilder %1 -> DescribeTransactionsResponseTransactionState -> BytesBuilder
+  put-describe-transactions-response-transaction-state ver bb0 msg =
+    let bb1 = put-i16-be bb0 msg.error-code in
+    let bb2 = (put-versioned-string ver 0) bb1 msg.transactional-id in
+    let bb3 = (put-versioned-string ver 0) bb2 msg.transaction-state in
+    let bb4 = put-i32-be bb3 msg.transaction-timeout-ms in
+    let bb5 = put-i64-be bb4 msg.transaction-start-time-ms in
+    let bb6 = put-i64-be bb5 msg.producer-id in
+    let bb7 = put-i16-be bb6 msg.producer-epoch in
+    let bb8 = (put-versioned-array ver 0 (put-describe-transactions-response-topic-data ver)) bb7 msg.topics in
+    if ge-i16 ver 0 then put-empty-tagged-fields bb8 else bb8
+
+  get-describe-transactions-response-transaction-state :: I16 -> Bytes -> I64 -> I64 -> Result WireError (DescribeTransactionsResponseTransactionState, I64)
+  get-describe-transactions-response-transaction-state ver buf p0 end =
+    case get-i16-be buf p0 end of
+      Err e -> Err e
+      Ok (v0, p1) ->
+        case get-versioned-string ver 0 buf p1 end of
+          Err e -> Err e
+          Ok (v1, p2) ->
+            case get-versioned-string ver 0 buf p2 end of
+              Err e -> Err e
+              Ok (v2, p3) ->
+                case get-i32-be buf p3 end of
+                  Err e -> Err e
+                  Ok (v3, p4) ->
+                    case get-i64-be buf p4 end of
+                      Err e -> Err e
+                      Ok (v4, p5) ->
+                        case get-i64-be buf p5 end of
+                          Err e -> Err e
+                          Ok (v5, p6) ->
+                            case get-i16-be buf p6 end of
+                              Err e -> Err e
+                              Ok (v6, p7) ->
+                                case get-versioned-array ver 0 (get-describe-transactions-response-topic-data ver) buf p7 end of
+                                  Err e -> Err e
+                                  Ok (v7, p8) ->
+                                    case (if ge-i16 ver 0 then skip-tagged-fields buf p8 end else Ok p8) of
+                                      Err e -> Err e
+                                      Ok p-tags ->
+                                        Ok (DescribeTransactionsResponseTransactionState { error-code = v0, transactional-id = v1, transaction-state = v2, transaction-timeout-ms = v3, transaction-start-time-ms = v4, producer-id = v5, producer-epoch = v6, topics = v7 }, p-tags)
+
+  record DescribeTransactionsResponse where
+    throttle-time-ms :: I32
+    transaction-states :: KafkaArray DescribeTransactionsResponseTransactionState
+
+  default-describe-transactions-response :: DescribeTransactionsResponse
+  default-describe-transactions-response = DescribeTransactionsResponse { throttle-time-ms = 0, transaction-states = empty-kafka-array }
+
+  put-describe-transactions-response :: I16 -> BytesBuilder %1 -> DescribeTransactionsResponse -> BytesBuilder
+  put-describe-transactions-response ver bb0 msg =
+    let bb1 = put-i32-be bb0 msg.throttle-time-ms in
+    let bb2 = (put-versioned-array ver 0 (put-describe-transactions-response-transaction-state ver)) bb1 msg.transaction-states in
+    if ge-i16 ver 0 then put-empty-tagged-fields bb2 else bb2
+
+  get-describe-transactions-response :: I16 -> Bytes -> I64 -> I64 -> Result WireError (DescribeTransactionsResponse, I64)
+  get-describe-transactions-response ver buf p0 end =
+    case get-i32-be buf p0 end of
+      Err e -> Err e
+      Ok (v0, p1) ->
+        case get-versioned-array ver 0 (get-describe-transactions-response-transaction-state ver) buf p1 end of
+          Err e -> Err e
+          Ok (v1, p2) ->
+            case (if ge-i16 ver 0 then skip-tagged-fields buf p2 end else Ok p2) of
+              Err e -> Err e
+              Ok p-tags ->
+                Ok (DescribeTransactionsResponse { throttle-time-ms = v0, transaction-states = v1 }, p-tags)
+
+  describe-transactions-response-min-version :: I16
+  describe-transactions-response-min-version = 0
+
+  describe-transactions-response-max-version :: I16
+  describe-transactions-response-max-version = 0
+
+  describe-transactions-response-meta :: MessageMeta
+  describe-transactions-response-meta = MessageMeta { api-key = 65, min-version = 0, max-version = 0, flexible-version = Some 0 }
+
+  encode-describe-transactions-response :: I16 -> DescribeTransactionsResponse -> Result WireError Bytes
+  encode-describe-transactions-response ver msg =
+    if ge-i16 ver 0 && le-i16 ver 0 then
+      Ok (run-wire-put-with (put-describe-transactions-response ver) msg)
+    else
+      Err (WireUnsupportedVersion "DescribeTransactionsResponse" ver)
+
+  decode-describe-transactions-response :: I16 -> Bytes -> Result WireError DescribeTransactionsResponse
+  decode-describe-transactions-response ver buf =
+    if ge-i16 ver 0 && le-i16 ver 0 then
+      run-wire-get (get-describe-transactions-response ver) buf
+    else
+      Err (WireUnsupportedVersion "DescribeTransactionsResponse" ver)
+
+  implicit instance KafkaMessage_DescribeTransactionsResponse :: KafkaMessage DescribeTransactionsResponse where
+    message-meta _ = describe-transactions-response-meta
+
+  implicit instance WireCodec_DescribeTransactionsResponse :: WireCodec DescribeTransactionsResponse where
+    wire-encode ver msg = encode-describe-transactions-response ver msg
+    wire-decode ver buf = decode-describe-transactions-response ver buf

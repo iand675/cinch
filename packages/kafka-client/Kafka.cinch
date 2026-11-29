@@ -1,0 +1,58 @@
+-- | Top-level facade for the `kafka/client` package: Producer, Consumer,
+-- Consumer Group, AdminClient, Transactions, SASL/TLS networking, Mock Cluster,
+-- and Kafka Streams.
+module Kafka where
+
+  import Kafka.Errors
+  import Kafka.Common
+  import Kafka.Headers
+  import Kafka.Serde
+  import Kafka.Topic
+  import Kafka.Client.Murmur2
+  import Kafka.Client.Config
+  import Kafka.Client.RetryClassifier
+  import Kafka.Client.Metadata
+  import Kafka.Client.Assignor
+  import Kafka.Client.BatchAccumulator
+  import Kafka.Network.FrameParser
+  import Kafka.Network.Auth.Plain
+  import Kafka.Network.Auth.Scram
+  import Kafka.Network.Auth.OAuthBearer
+  import Kafka.Network.Auth.AwsMskIam
+  import Kafka.Network.Auth.Sasl
+  import Kafka.Network.Transport
+  import Kafka.Network.Connection
+  import Kafka.Client.Mock.Cluster
+  import Kafka.Client.Producer
+  import Kafka.Client.Consumer
+  import Kafka.Client.Group
+  import Kafka.Client.Transaction
+  import Kafka.Client.AdminClient
+  import Kafka.Streams
+
+  export module Kafka.Errors
+  export module Kafka.Common
+  export module Kafka.Headers
+  export module Kafka.Serde
+  export module Kafka.Topic
+  export module Kafka.Client.Murmur2
+  export module Kafka.Client.Config
+  export module Kafka.Client.RetryClassifier
+  export module Kafka.Client.Metadata
+  export module Kafka.Client.Assignor
+  export module Kafka.Client.BatchAccumulator
+  export module Kafka.Network.FrameParser
+  export module Kafka.Network.Auth.Plain
+  export module Kafka.Network.Auth.Scram
+  export module Kafka.Network.Auth.OAuthBearer
+  export module Kafka.Network.Auth.AwsMskIam
+  export module Kafka.Network.Auth.Sasl
+  export module Kafka.Network.Transport
+  export module Kafka.Network.Connection
+  export module Kafka.Client.Mock.Cluster
+  export module Kafka.Client.Producer
+  export module Kafka.Client.Consumer
+  export module Kafka.Client.Group
+  export module Kafka.Client.Transaction
+  export module Kafka.Client.AdminClient
+  export module Kafka.Streams

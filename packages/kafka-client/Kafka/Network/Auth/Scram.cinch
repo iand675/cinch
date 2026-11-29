@@ -1,0 +1,222 @@
+-- | Pure-Cinch SASL/SCRAM-SHA-256 and SCRAM-SHA-512 (RFC 5802 / RFC 7677).
+--
+-- Uses Cinch's stdlib `Crypto.Hmac`, `Crypto.Kdf` (PBKDF2), `Text.Digest`,
+-- `Text.Base64`, and `Crypto.ConstantTime` for constant-time server signature
+-- verification.
+module Kafka.Network.Auth.Scram where
+
+  import Crypto.ConstantTime
+  import Crypto.Hmac
+  import Crypto.Kdf
+  import Data.Bool
+  import Data.Bytes
+  import Data.Bytes.Build
+  import Data.Char
+  import Data.Core
+  import Data.List
+  import Data.Machine
+  import Data.Nat
+  import Data.Option
+  import Data.Result
+  import Data.String
+  import Text.Base64
+  import Text.Digest
+
+  export ScramAlgo, ScramSha256, ScramSha512, scram-mechanism-name
+  export ScramSession, ServerFirst, ScramVerifier
+  export scram-hash, scram-hmac, scram-salted-password, scram-xor-bytes
+  export scram-new-session, scram-client-first, scram-parse-server-first
+  export scram-client-final, scram-verify-server-final
+
+  data ScramAlgo where
+    ScramSha256 :: ScramAlgo
+    ScramSha512 :: ScramAlgo
+
+  scram-mechanism-name :: ScramAlgo -> String
+  scram-mechanism-name algo = case algo of
+    ScramSha256 -> "SCRAM-SHA-256"
+    ScramSha512 -> "SCRAM-SHA-512"
+
+  scram-digest-size :: ScramAlgo -> Nat
+  scram-digest-size algo = case algo of
+    ScramSha256 -> 32
+    ScramSha512 -> 64
+
+  scram-hash :: ScramAlgo -> Bytes -> Bytes
+  scram-hash algo bs = case algo of
+    ScramSha256 -> sha256-bytes bs
+    ScramSha512 -> digest-bytes DigestSha512 bs
+
+  scram-hmac :: ScramAlgo -> Bytes -> Bytes -> Bytes
+  scram-hmac algo key msg = case algo of
+    ScramSha256 -> hmac-tag (hmac-key HmacSha256 key) msg
+    ScramSha512 -> hmac-tag (hmac-key HmacSha512 key) msg
+
+  scram-salted-password :: ScramAlgo -> Bytes -> Bytes -> Nat -> Result String Bytes
+  scram-salted-password algo password salt iterations =
+    let w = scram-digest-size algo in
+    case kdf-prf w (scram-hmac algo) of
+      None -> Err "scram: invalid PRF width"
+      Some prf ->
+        case pbkdf2-key prf password salt iterations w of
+          Ok dk -> Ok dk
+          Err _ -> Err "scram: PBKDF2 key derivation failed"
+
+  xor-loop :: Bytes -> Bytes -> Bytes -> I64 -> I64 -> Unit
+  xor-loop out a b idx len =
+    if ge-i64 idx len then ()
+    else
+      let xa = if 0 <= idx && idx < bytes-len-i64 a then bytes-get-u8-at a idx else 0 in
+      let xb = if 0 <= idx && idx < bytes-len-i64 b then bytes-get-u8-at b idx else 0 in
+      let _ = if 0 <= idx && idx < bytes-len-i64 out then bytes-set-u8-at out idx (bit-xor-u8 xa xb) else () in
+      xor-loop out a b (wrapping-add-i64 idx 1) len
+
+  scram-xor-bytes :: Bytes -> Bytes -> Bytes
+  scram-xor-bytes a b =
+    let n = bytes-len a in
+    let out = bytes-new n in
+    let _ = xor-loop out a b 0 (bytes-len-i64 a) in
+    out
+
+  -- | RFC 5802 username escaping: '=' -> "=3D", ',' -> "=2C".
+  escape-chars :: List Char -> List Char
+  escape-chars cs = case cs of
+    Nil -> Nil
+    Cons c rest ->
+      if c == '=' then Cons '=' (Cons '3' (Cons 'D' (escape-chars rest)))
+      else if c == ',' then Cons '=' (Cons '2' (Cons 'C' (escape-chars rest)))
+      else Cons c (escape-chars rest)
+
+  escape-username :: String -> String
+  escape-username s = pack (escape-chars (unpack s))
+
+  record ScramSession where
+    algo :: ScramAlgo
+    username :: String
+    password :: String
+    client-nonce :: String
+
+  record ServerFirst where
+    full-nonce :: String
+    salt :: Bytes
+    iterations :: Nat
+
+  record ScramVerifier where
+    expected-server-sig :: Bytes
+
+  scram-new-session :: ScramAlgo -> String -> String -> String -> ScramSession
+  scram-new-session a u p nonce =
+    ScramSession { algo = a, username = u, password = p, client-nonce = nonce }
+
+  client-first-bare :: ScramSession -> String
+  client-first-bare sess =
+    string-concat (string-concat "n=" (escape-username sess.username))
+      (string-concat ",r=" sess.client-nonce)
+
+  scram-client-first :: ScramSession -> Bytes
+  scram-client-first sess =
+    string-to-bytes (string-concat "n,," (client-first-bare sess))
+
+  -- | Split ASCII string on ',' into parts.
+  split-comma-chars :: List Char -> List Char -> List String -> List String
+  split-comma-chars cs cur acc = case cs of
+    Nil -> reverse (Cons (pack (reverse cur)) acc)
+    Cons c rest ->
+      if c == ',' then split-comma-chars rest Nil (Cons (pack (reverse cur)) acc)
+      else split-comma-chars rest (Cons c cur) acc
+
+  split-comma :: String -> List String
+  split-comma s = split-comma-chars (unpack s) Nil Nil
+
+  starts-with-prefix :: List Char -> List Char -> Option String
+  starts-with-prefix pfx cs = case pfx of
+    Nil -> Some (pack cs)
+    Cons p ps -> case cs of
+      Nil -> None
+      Cons c rest -> if c == p then starts-with-prefix ps rest else None
+
+  strip-prefix :: String -> String -> Option String
+  strip-prefix pfx s = starts-with-prefix (unpack pfx) (unpack s)
+
+  parse-nat-chars :: List Char -> Nat -> Bool -> Option Nat
+  parse-nat-chars cs acc any-digit = case cs of
+    Nil -> if any-digit then Some acc else None
+    Cons c rest ->
+      let code = char-code c in
+      if code >= 48 && code <= 57 then
+        parse-nat-chars rest (acc * 10 + (code - 48)) True
+      else None
+
+  find-attr :: String -> List String -> Option String
+  find-attr pfx parts = case parts of
+    Nil -> None
+    Cons part rest ->
+      case strip-prefix pfx part of
+        Some v -> Some v
+        None -> find-attr pfx rest
+
+  scram-parse-server-first :: String -> Result String ServerFirst
+  scram-parse-server-first msg =
+    let parts = split-comma msg in
+    case find-attr "r=" parts of
+      None -> Err "scram: server-first missing r="
+      Some r-val ->
+        case find-attr "s=" parts of
+          None -> Err "scram: server-first missing s="
+          Some s-b64 ->
+            case find-attr "i=" parts of
+              None -> Err "scram: server-first missing i="
+              Some i-str ->
+                case base64-decode s-b64 of
+                  Err _ -> Err "scram: invalid base64 salt"
+                  Ok salt-bytes ->
+                    case parse-nat-chars (unpack i-str) 0 False of
+                      None -> Err "scram: invalid iteration count"
+                      Some iters ->
+                        if iters == 0 then Err "scram: iteration count must be >= 1"
+                        else Ok (ServerFirst { full-nonce = r-val, salt = salt-bytes, iterations = iters })
+
+  scram-client-final :: ScramSession -> Bytes -> Result String (Bytes, ScramVerifier)
+  scram-client-final sess server-first-bytes =
+    case string-from-bytes server-first-bytes of
+      None -> Err "scram: server-first is not valid UTF-8"
+      Some sf-str ->
+        case scram-parse-server-first sf-str of
+          Err e -> Err e
+          Ok sf ->
+            case strip-prefix sess.client-nonce sf.full-nonce of
+              None -> Err "scram: server nonce does not begin with client nonce"
+              Some _ ->
+                case scram-salted-password sess.algo (string-to-bytes sess.password) sf.salt sf.iterations of
+                  Err e -> Err e
+                  Ok salted ->
+                    let client-key = scram-hmac sess.algo salted (string-to-bytes "Client Key") in
+                    let stored-key = scram-hash sess.algo client-key in
+                    let c-no-proof = string-concat "c=biws,r=" sf.full-nonce in
+                    let auth-msg = (string-concat (client-first-bare sess)
+                      (string-concat "," (string-concat sf-str (string-concat "," c-no-proof)))) in
+                    let auth-bytes = string-to-bytes auth-msg in
+                    let client-sig = scram-hmac sess.algo stored-key auth-bytes in
+                    let client-proof = scram-xor-bytes client-key client-sig in
+                    let server-key = scram-hmac sess.algo salted (string-to-bytes "Server Key") in
+                    let server-sig = scram-hmac sess.algo server-key auth-bytes in
+                    let client-final = string-concat c-no-proof (string-concat ",p=" (base64-encode client-proof)) in
+                    Ok (string-to-bytes client-final, ScramVerifier { expected-server-sig = server-sig })
+
+  scram-verify-server-final :: ScramVerifier -> Bytes -> Result String Unit
+  scram-verify-server-final verifier server-final-bytes =
+    case string-from-bytes server-final-bytes of
+      None -> Err "scram: server-final is not valid UTF-8"
+      Some sf-str ->
+        let parts = split-comma sf-str in
+        case find-attr "e=" parts of
+          Some err-msg -> Err (string-concat "scram server error: " err-msg)
+          None ->
+            case find-attr "v=" parts of
+              None -> Err "scram: server-final missing v="
+              Some v-b64 ->
+                case base64-decode v-b64 of
+                  Err _ -> Err "scram: invalid base64 server signature"
+                  Ok got-sig ->
+                    if constant-bytes-equal got-sig verifier.expected-server-sig then Ok ()
+                    else Err "scram: server signature mismatch"

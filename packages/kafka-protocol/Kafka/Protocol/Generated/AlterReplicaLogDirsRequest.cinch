@@ -1,0 +1,125 @@
+-- | Auto-generated Kafka wire protocol module: AlterReplicaLogDirsRequest.
+-- API key: 34 | Valid versions: 1-2 | Flexible versions: 2+
+module Kafka.Protocol.Generated.AlterReplicaLogDirsRequest where
+
+  import Data.Bool
+  import Data.Bytes
+  import Data.BytesBuilder
+  import Data.Core
+  import Data.List
+  import Data.Machine
+  import Data.Option
+  import Data.Result
+  import Data.String
+  import Data.Uuid
+  import Kafka.Protocol.Primitives
+  import Kafka.Protocol.Wire
+  import Kafka.Protocol.Wire.Primitives
+  import Kafka.Protocol.Message
+
+  export AlterReplicaLogDirTopic, default-alter-replica-log-dir-topic, put-alter-replica-log-dir-topic, get-alter-replica-log-dir-topic, AlterReplicaLogDir, default-alter-replica-log-dir
+  export put-alter-replica-log-dir, get-alter-replica-log-dir, AlterReplicaLogDirsRequest, default-alter-replica-log-dirs-request, put-alter-replica-log-dirs-request, get-alter-replica-log-dirs-request
+  export encode-alter-replica-log-dirs-request, decode-alter-replica-log-dirs-request, alter-replica-log-dirs-request-meta, alter-replica-log-dirs-request-min-version, alter-replica-log-dirs-request-max-version
+
+  record AlterReplicaLogDirTopic where
+    name :: KafkaString
+    partitions :: KafkaArray I32
+
+  default-alter-replica-log-dir-topic :: AlterReplicaLogDirTopic
+  default-alter-replica-log-dir-topic = AlterReplicaLogDirTopic { name = mk-kafka-string "", partitions = empty-kafka-array }
+
+  put-alter-replica-log-dir-topic :: I16 -> BytesBuilder %1 -> AlterReplicaLogDirTopic -> BytesBuilder
+  put-alter-replica-log-dir-topic ver bb0 msg =
+    let bb1 = (put-versioned-string ver 2) bb0 msg.name in
+    let bb2 = (put-versioned-array ver 2 put-i32-be) bb1 msg.partitions in
+    if ge-i16 ver 2 then put-empty-tagged-fields bb2 else bb2
+
+  get-alter-replica-log-dir-topic :: I16 -> Bytes -> I64 -> I64 -> Result WireError (AlterReplicaLogDirTopic, I64)
+  get-alter-replica-log-dir-topic ver buf p0 end =
+    case get-versioned-string ver 2 buf p0 end of
+      Err e -> Err e
+      Ok (v0, p1) ->
+        case get-versioned-array ver 2 get-i32-be buf p1 end of
+          Err e -> Err e
+          Ok (v1, p2) ->
+            case (if ge-i16 ver 2 then skip-tagged-fields buf p2 end else Ok p2) of
+              Err e -> Err e
+              Ok p-tags ->
+                Ok (AlterReplicaLogDirTopic { name = v0, partitions = v1 }, p-tags)
+
+  record AlterReplicaLogDir where
+    path :: KafkaString
+    topics :: KafkaArray AlterReplicaLogDirTopic
+
+  default-alter-replica-log-dir :: AlterReplicaLogDir
+  default-alter-replica-log-dir = AlterReplicaLogDir { path = mk-kafka-string "", topics = empty-kafka-array }
+
+  put-alter-replica-log-dir :: I16 -> BytesBuilder %1 -> AlterReplicaLogDir -> BytesBuilder
+  put-alter-replica-log-dir ver bb0 msg =
+    let bb1 = (put-versioned-string ver 2) bb0 msg.path in
+    let bb2 = (put-versioned-array ver 2 (put-alter-replica-log-dir-topic ver)) bb1 msg.topics in
+    if ge-i16 ver 2 then put-empty-tagged-fields bb2 else bb2
+
+  get-alter-replica-log-dir :: I16 -> Bytes -> I64 -> I64 -> Result WireError (AlterReplicaLogDir, I64)
+  get-alter-replica-log-dir ver buf p0 end =
+    case get-versioned-string ver 2 buf p0 end of
+      Err e -> Err e
+      Ok (v0, p1) ->
+        case get-versioned-array ver 2 (get-alter-replica-log-dir-topic ver) buf p1 end of
+          Err e -> Err e
+          Ok (v1, p2) ->
+            case (if ge-i16 ver 2 then skip-tagged-fields buf p2 end else Ok p2) of
+              Err e -> Err e
+              Ok p-tags ->
+                Ok (AlterReplicaLogDir { path = v0, topics = v1 }, p-tags)
+
+  record AlterReplicaLogDirsRequest where
+    dirs :: KafkaArray AlterReplicaLogDir
+
+  default-alter-replica-log-dirs-request :: AlterReplicaLogDirsRequest
+  default-alter-replica-log-dirs-request = AlterReplicaLogDirsRequest { dirs = empty-kafka-array }
+
+  put-alter-replica-log-dirs-request :: I16 -> BytesBuilder %1 -> AlterReplicaLogDirsRequest -> BytesBuilder
+  put-alter-replica-log-dirs-request ver bb0 msg =
+    let bb1 = (put-versioned-array ver 2 (put-alter-replica-log-dir ver)) bb0 msg.dirs in
+    if ge-i16 ver 2 then put-empty-tagged-fields bb1 else bb1
+
+  get-alter-replica-log-dirs-request :: I16 -> Bytes -> I64 -> I64 -> Result WireError (AlterReplicaLogDirsRequest, I64)
+  get-alter-replica-log-dirs-request ver buf p0 end =
+    case get-versioned-array ver 2 (get-alter-replica-log-dir ver) buf p0 end of
+      Err e -> Err e
+      Ok (v0, p1) ->
+        case (if ge-i16 ver 2 then skip-tagged-fields buf p1 end else Ok p1) of
+          Err e -> Err e
+          Ok p-tags ->
+            Ok (AlterReplicaLogDirsRequest { dirs = v0 }, p-tags)
+
+  alter-replica-log-dirs-request-min-version :: I16
+  alter-replica-log-dirs-request-min-version = 1
+
+  alter-replica-log-dirs-request-max-version :: I16
+  alter-replica-log-dirs-request-max-version = 2
+
+  alter-replica-log-dirs-request-meta :: MessageMeta
+  alter-replica-log-dirs-request-meta = MessageMeta { api-key = 34, min-version = 1, max-version = 2, flexible-version = Some 2 }
+
+  encode-alter-replica-log-dirs-request :: I16 -> AlterReplicaLogDirsRequest -> Result WireError Bytes
+  encode-alter-replica-log-dirs-request ver msg =
+    if ge-i16 ver 1 && le-i16 ver 2 then
+      Ok (run-wire-put-with (put-alter-replica-log-dirs-request ver) msg)
+    else
+      Err (WireUnsupportedVersion "AlterReplicaLogDirsRequest" ver)
+
+  decode-alter-replica-log-dirs-request :: I16 -> Bytes -> Result WireError AlterReplicaLogDirsRequest
+  decode-alter-replica-log-dirs-request ver buf =
+    if ge-i16 ver 1 && le-i16 ver 2 then
+      run-wire-get (get-alter-replica-log-dirs-request ver) buf
+    else
+      Err (WireUnsupportedVersion "AlterReplicaLogDirsRequest" ver)
+
+  implicit instance KafkaMessage_AlterReplicaLogDirsRequest :: KafkaMessage AlterReplicaLogDirsRequest where
+    message-meta _ = alter-replica-log-dirs-request-meta
+
+  implicit instance WireCodec_AlterReplicaLogDirsRequest :: WireCodec AlterReplicaLogDirsRequest where
+    wire-encode ver msg = encode-alter-replica-log-dirs-request ver msg
+    wire-decode ver buf = decode-alter-replica-log-dirs-request ver buf

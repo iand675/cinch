@@ -1,0 +1,37 @@
+-- | Error retry classification and capped exponential backoff.
+module Kafka.Client.RetryClassifier where
+
+  import Data.Bool
+  import Data.Machine
+  import Kafka.Errors
+
+  export RetryDecision, RetryImmediate, RetryWithBackoff, RetryRefreshMetadata, FailFatal
+  export classify-error, compute-backoff-ms
+
+  data RetryDecision where
+    RetryImmediate :: RetryDecision
+    RetryWithBackoff :: I64 -> RetryDecision
+    RetryRefreshMetadata :: I64 -> RetryDecision
+    FailFatal :: RetryDecision
+
+  -- | Compute capped exponential backoff (`base * 2^attempt`, capped at `max-ms`).
+  compute-backoff-ms :: I64 -> I64 -> I32 -> I64
+  compute-backoff-ms base-ms max-ms attempt =
+    let shift = (
+      if lt-i32 attempt 0 then (0 :: U32)
+      else if gt-i32 attempt 16 then 16
+      else wrapping-i32-to-u32 attempt
+    ) in
+    let raw = wrapping-shl-i64 base-ms shift in
+    if gt-i64 raw max-ms || lt-i64 raw 0 then max-ms else raw
+
+  classify-error :: KafkaError -> I64 -> I64 -> I32 -> I32 -> RetryDecision
+  classify-error err base-ms max-ms attempt max-retries =
+    if ge-i32 attempt max-retries || is-fatal err || is-fenced err then
+      FailFatal
+    else if error-code-requires-metadata-refresh err.error-code then
+      RetryRefreshMetadata (compute-backoff-ms base-ms max-ms attempt)
+    else if is-retriable err then
+      RetryWithBackoff (compute-backoff-ms base-ms max-ms attempt)
+    else
+      FailFatal

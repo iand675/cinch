@@ -1,0 +1,111 @@
+-- | Kafka Streams Topology IR, human-readable description, and Graphviz DOT renderer.
+module Kafka.Streams.Topology where
+
+  import Data.Bool
+  import Data.Core
+  import Data.List
+  import Data.Option
+  import Data.String
+  import Kafka.Common
+
+  export NodeKind, SourceNode, ProcessorNode, SinkNode
+  export TopologyNode, StateStoreSpec, Topology
+  export topology-empty, topology-add-source, topology-add-processor, topology-add-sink, topology-add-store
+  export describe-topology, topology-to-dot
+
+  data NodeKind where
+    SourceNode :: String -> NodeKind
+    ProcessorNode :: String -> NodeKind
+    SinkNode :: String -> NodeKind
+
+  record TopologyNode where
+    node-id :: String
+    kind :: NodeKind
+    parents :: List String
+    stores :: List String
+
+  record StateStoreSpec where
+    store-name :: String
+    store-kind :: String
+    changelog-topic :: Option String
+
+  record Topology where
+    nodes :: List TopologyNode
+    stores :: List StateStoreSpec
+
+  topology-empty :: Topology
+  topology-empty = Topology { nodes = Nil, stores = Nil }
+
+  topology-add-source :: String -> String -> Topology -> Topology
+  topology-add-source nid topic topo =
+    let node = TopologyNode { node-id = nid, kind = SourceNode topic, parents = Nil, stores = Nil } in
+    Topology { nodes = list-append topo.nodes [node], stores = topo.stores }
+
+  topology-add-processor :: String -> String -> List String -> List String -> Topology -> Topology
+  topology-add-processor nid op parents stores topo =
+    let node = TopologyNode { node-id = nid, kind = ProcessorNode op, parents = parents, stores = stores } in
+    Topology { nodes = list-append topo.nodes [node], stores = topo.stores }
+
+  topology-add-sink :: String -> String -> List String -> Topology -> Topology
+  topology-add-sink nid topic parents topo =
+    let node = TopologyNode { node-id = nid, kind = SinkNode topic, parents = parents, stores = Nil } in
+    Topology { nodes = list-append topo.nodes [node], stores = topo.stores }
+
+  topology-add-store :: String -> String -> Option String -> Topology -> Topology
+  topology-add-store sname skind changelog topo =
+    let store-spec = StateStoreSpec { store-name = sname, store-kind = skind, changelog-topic = changelog } in
+    Topology { nodes = topo.nodes, stores = list-append topo.stores [store-spec] }
+
+  join-comma :: List String -> String
+  join-comma xs = case xs of
+    Nil -> ""
+    Cons a Nil -> a
+    Cons a rest -> string-concat a (string-concat ", " (join-comma rest))
+
+  describe-node :: TopologyNode -> String
+  describe-node n =
+    let head = (case n.kind of
+      SourceNode t -> string-concat "  Source: " (string-concat n.node-id (string-concat " (topics: [" (string-concat t "])")))
+      ProcessorNode op -> string-concat "  Processor: " (string-concat n.node-id (string-concat " (op: " (string-concat op ")")))
+      SinkNode t -> string-concat "  Sink: " (string-concat n.node-id (string-concat " (topic: " (string-concat t ")")))) in
+    let p-str = (case n.parents of
+      Nil -> ""
+      _ -> string-concat " <-- [" (string-concat (join-comma n.parents) "]")) in
+    let s-str = (case n.stores of
+      Nil -> ""
+      _ -> string-concat " stores=[" (string-concat (join-comma n.stores) "]")) in
+    string-concat head (string-concat p-str (string-concat s-str "\n"))
+
+  describe-nodes :: List TopologyNode -> String
+  describe-nodes xs = case xs of
+    Nil -> ""
+    Cons n rest -> string-concat (describe-node n) (describe-nodes rest)
+
+  describe-topology :: Topology -> String
+  describe-topology topo =
+    string-concat "Topologies:\n  Sub-topology: 0\n" (describe-nodes topo.nodes)
+
+  dot-edges :: String -> List String -> String
+  dot-edges child ps = case ps of
+    Nil -> ""
+    Cons p rest ->
+      let line = string-concat "  \"" (string-concat p (string-concat "\" -> \"" (string-concat child "\";\n"))) in
+      string-concat line (dot-edges child rest)
+
+  dot-node :: TopologyNode -> String
+  dot-node n =
+    let shape = (case n.kind of
+      SourceNode _ -> "box"
+      ProcessorNode _ -> "ellipse"
+      SinkNode _ -> "diamond") in
+    let decl = string-concat "  \"" (string-concat n.node-id (string-concat "\" [shape=" (string-concat shape "];\n"))) in
+    string-concat decl (dot-edges n.node-id n.parents)
+
+  dot-nodes :: List TopologyNode -> String
+  dot-nodes xs = case xs of
+    Nil -> ""
+    Cons n rest -> string-concat (dot-node n) (dot-nodes rest)
+
+  topology-to-dot :: Topology -> String
+  topology-to-dot topo =
+    string-concat "digraph KafkaStreams {\n" (string-concat (dot-nodes topo.nodes) "}\n")

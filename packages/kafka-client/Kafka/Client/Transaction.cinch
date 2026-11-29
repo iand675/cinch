@@ -1,0 +1,266 @@
+-- | Exactly-once Kafka Transaction coordinator (KIP-98 / KIP-447):
+-- InitProducerId, AddPartitionsToTxn, AddOffsetsToTxn, EndTxn (commit / abort)
+-- with explicit state-machine transition validation.
+module Kafka.Client.Transaction where
+
+  import Data.Bool
+  import Data.Bytes
+  import Data.Core
+  import Data.List
+  import Data.Machine
+  import Data.Mutable.Var
+  import Data.Option
+  import Data.Result
+  import Data.String
+  import Kafka.Common
+  import Kafka.Errors
+  import Kafka.Protocol.Primitives
+  import Kafka.Protocol.Wire
+  import Kafka.Protocol.RecordBatch
+  import Kafka.Protocol.VersionNegotiation
+  import Kafka.Protocol.Generated.InitProducerIdRequest as IpiReq
+  import Kafka.Protocol.Generated.InitProducerIdResponse as IpiResp
+  import Kafka.Protocol.Generated.AddPartitionsToTxnRequest as AptReq
+  import Kafka.Protocol.Generated.AddPartitionsToTxnResponse as AptResp
+  import Kafka.Protocol.Generated.AddOffsetsToTxnRequest as AotReq
+  import Kafka.Protocol.Generated.AddOffsetsToTxnResponse as AotResp
+  import Kafka.Protocol.Generated.EndTxnRequest as EtReq
+  import Kafka.Protocol.Generated.EndTxnResponse as EtResp
+  import Kafka.Network.Connection
+  import Kafka.Client.Config
+  import Kafka.Client.Producer
+
+  export TxnPhase, TxnUninitialized, TxnReady, TxnInTransaction, TxnFenced, TxnClosed
+  export TransactionalProducer, txn-producer-from-connection, txn-phase
+  export txn-init, txn-begin, txn-send, txn-send-offsets, txn-commit, txn-abort, txn-close
+
+  data TxnPhase where
+    TxnUninitialized :: TxnPhase
+    TxnReady :: TxnPhase
+    TxnInTransaction :: TxnPhase
+    TxnFenced :: TxnPhase
+    TxnClosed :: TxnPhase
+
+  record TxnState where
+    phase :: TxnPhase
+    producer-id :: I64
+    producer-epoch :: I16
+    added-partitions :: List TopicPartition
+
+  data TransactionalProducer (r :: Region) where
+    MkTxnProducer :: TransactionConfig -> BrokerConnection r -> Producer r -> Var r TxnState -> TransactionalProducer r
+
+  txn-producer-from-connection :: forall (r :: Region). using (io :: Io r) => TransactionConfig -> BrokerConnection r ->{IO r, Mut r} Result KafkaError (TransactionalProducer r)
+  txn-producer-from-connection cfg conn =
+    case producer-from-connection cfg.producer conn of
+      Err e -> Err e
+      Ok prod ->
+        let st = TxnState {
+          phase = TxnUninitialized,
+          producer-id = -1,
+          producer-epoch = -1,
+          added-partitions = Nil
+        } in
+        Ok (MkTxnProducer cfg conn prod (var-new st))
+
+  txn-phase :: forall (r :: Region). TransactionalProducer r ->{Mut r} TxnPhase
+  txn-phase tp = case tp of
+    MkTxnProducer _ _ _ st-var ->
+      let st = var-read st-var in
+      st.phase
+
+  -- | Initialize transactional producer ID and epoch with the coordinator.
+  txn-init :: forall (r :: Region). using (io :: Io r) => TransactionalProducer r ->{IO r, Mut r} Result KafkaError (I64, I16)
+  txn-init tp = case tp of
+    MkTxnProducer cfg conn _ st-var ->
+      let st = var-read st-var in
+      case st.phase of
+        TxnUninitialized ->
+          let ver = (case negotiate-for-meta (conn-api-versions conn) IpiReq.init-producer-id-request-meta 4 of
+            Ok v -> if gt-i16 v 4 then 4 else v
+            Err _ -> 4) in
+          let req = IpiReq.InitProducerIdRequest {
+            transactional-id = mk-kafka-string cfg.transactional-id,
+            transaction-timeout-ms = cfg.transaction-timeout-ms,
+            producer-id = -1,
+            producer-epoch = -1
+          } in
+          case IpiReq.encode-init-producer-id-request ver req of
+            Err we -> Err (mk-kafka-error NetworkError (wire-error-message we))
+            Ok body ->
+              case conn-send-rpc conn IpiReq.init-producer-id-request-meta ver body of
+                Err e -> Err e
+                Ok resp-body ->
+                  case IpiResp.decode-init-producer-id-response ver resp-body of
+                    Err we -> Err (mk-kafka-error NetworkError (wire-error-message we))
+                    Ok resp ->
+                      if ne-i16 resp.error-code 0 then
+                        Err (kafka-error-from-code resp.error-code "InitProducerId")
+                      else
+                        let _ = var-write st-var (TxnState {
+                          phase = TxnReady,
+                          producer-id = resp.producer-id,
+                          producer-epoch = resp.producer-epoch,
+                          added-partitions = Nil
+                        }) in
+                        Ok (resp.producer-id, resp.producer-epoch)
+        _ -> Err (mk-kafka-error UnknownError "txn-init called on already initialized transaction")
+
+  txn-begin :: forall (r :: Region). TransactionalProducer r ->{Mut r} Result KafkaError Unit
+  txn-begin tp = case tp of
+    MkTxnProducer _ _ _ st-var ->
+      let st = var-read st-var in
+      case st.phase of
+        TxnReady ->
+          let _ = var-write st-var (TxnState {
+            phase = TxnInTransaction,
+            producer-id = st.producer-id,
+            producer-epoch = st.producer-epoch,
+            added-partitions = Nil
+          }) in
+          Ok ()
+        TxnFenced -> Err (mk-kafka-error ProducerFencedError "producer is fenced")
+        _ -> Err (mk-kafka-error NotInTransactionError "cannot begin transaction in current phase")
+
+  tp-already-added :: TopicPartition -> List TopicPartition -> Bool
+  tp-already-added x xs = case xs of
+    Nil -> False
+    Cons y rest -> if topic-partition-eq x y then True else tp-already-added x rest
+
+  register-partition-if-needed :: forall (r :: Region). using (io :: Io r) => TransactionalProducer r -> TopicPartition ->{IO r, Mut r} Result KafkaError Unit
+  register-partition-if-needed tp part = case tp of
+    MkTxnProducer cfg conn _ st-var ->
+      let st = var-read st-var in
+      if tp-already-added part st.added-partitions then Ok ()
+      else
+        let topic-entry = AptReq.AddPartitionsToTxnTopic {
+          name = mk-kafka-string part.topic,
+          partitions = mk-kafka-array [part.partition]
+        } in
+        let req = AptReq.AddPartitionsToTxnRequest {
+          transactions = empty-kafka-array,
+          v3-and-below-transactional-id = mk-kafka-string cfg.transactional-id,
+          v3-and-below-producer-id = st.producer-id,
+          v3-and-below-producer-epoch = st.producer-epoch,
+          v3-and-below-topics = mk-kafka-array [topic-entry]
+        } in
+        case AptReq.encode-add-partitions-to-txn-request 3 req of
+          Err we -> Err (mk-kafka-error NetworkError (wire-error-message we))
+          Ok body ->
+            case conn-send-rpc conn AptReq.add-partitions-to-txn-request-meta 3 body of
+              Err e -> Err e
+              Ok resp-body ->
+                case AptResp.decode-add-partitions-to-txn-response 3 resp-body of
+                  Err we -> Err (mk-kafka-error NetworkError (wire-error-message we))
+                  Ok resp ->
+                    if ne-i16 resp.error-code 0 then
+                      Err (kafka-error-from-code resp.error-code "AddPartitionsToTxn")
+                    else
+                      let _ = var-write st-var (TxnState {
+                        phase = st.phase,
+                        producer-id = st.producer-id,
+                        producer-epoch = st.producer-epoch,
+                        added-partitions = Cons part st.added-partitions
+                      }) in
+                      Ok ()
+
+  -- | Send a record inside an active transaction, automatically registering the partition.
+  txn-send :: forall (r :: Region). using (io :: Io r) => TransactionalProducer r -> String -> I32 -> Option Bytes -> Option Bytes -> List RecordHeader ->{IO r, Mut r} Result KafkaError RecordMetadata
+  txn-send tp topic part key-opt val-opt hdrs = case tp of
+    MkTxnProducer _ _ prod st-var ->
+      let st = var-read st-var in
+      case st.phase of
+        TxnInTransaction ->
+          let target-tp = TopicPartition { topic = topic, partition = part } in
+          case register-partition-if-needed tp target-tp of
+            Err e -> Err e
+            Ok _ -> producer-send-to-partition prod topic part key-opt val-opt hdrs
+        _ -> Err (mk-kafka-error NotInTransactionError "txn-send requires an active transaction")
+
+  -- | Register a consumer group's offsets with the active transaction.
+  txn-send-offsets :: forall (r :: Region). using (io :: Io r) => TransactionalProducer r -> String ->{IO r, Mut r} Result KafkaError Unit
+  txn-send-offsets tp group-id = case tp of
+    MkTxnProducer cfg conn _ st-var ->
+      let st = var-read st-var in
+      case st.phase of
+        TxnInTransaction ->
+          let req = AotReq.AddOffsetsToTxnRequest {
+            transactional-id = mk-kafka-string cfg.transactional-id,
+            producer-id = st.producer-id,
+            producer-epoch = st.producer-epoch,
+            group-id = mk-kafka-string group-id
+          } in
+          case AotReq.encode-add-offsets-to-txn-request 3 req of
+            Err we -> Err (mk-kafka-error NetworkError (wire-error-message we))
+            Ok body ->
+              case conn-send-rpc conn AotReq.add-offsets-to-txn-request-meta 3 body of
+                Err e -> Err e
+                Ok resp-body ->
+                  case AotResp.decode-add-offsets-to-txn-response 3 resp-body of
+                    Err we -> Err (mk-kafka-error NetworkError (wire-error-message we))
+                    Ok resp ->
+                      if ne-i16 resp.error-code 0 then
+                        Err (kafka-error-from-code resp.error-code "AddOffsetsToTxn")
+                      else Ok ()
+        _ -> Err (mk-kafka-error NotInTransactionError "txn-send-offsets requires an active transaction")
+
+  finish-txn :: forall (r :: Region). using (io :: Io r) => TransactionalProducer r -> Bool ->{IO r, Mut r} Result KafkaError Unit
+  finish-txn tp committed = case tp of
+    MkTxnProducer cfg conn prod st-var ->
+      let st = var-read st-var in
+      case st.phase of
+        TxnInTransaction ->
+          case producer-flush prod of
+            Err e -> Err e
+            Ok _ ->
+              let req = EtReq.EndTxnRequest {
+                transactional-id = mk-kafka-string cfg.transactional-id,
+                producer-id = st.producer-id,
+                producer-epoch = st.producer-epoch,
+                committed = committed
+              } in
+              case EtReq.encode-end-txn-request 3 req of
+                Err we -> Err (mk-kafka-error NetworkError (wire-error-message we))
+                Ok body ->
+                  case conn-send-rpc conn EtReq.end-txn-request-meta 3 body of
+                    Err e -> Err e
+                    Ok resp-body ->
+                      case EtResp.decode-end-txn-response 3 resp-body of
+                        Err we -> Err (mk-kafka-error NetworkError (wire-error-message we))
+                        Ok resp ->
+                          if ne-i16 resp.error-code 0 then
+                            let next-phase = if eq-i16 resp.error-code 47 || eq-i16 resp.error-code 90 then TxnFenced else TxnReady in
+                            let _ = var-write st-var (TxnState {
+                              phase = next-phase,
+                              producer-id = st.producer-id,
+                              producer-epoch = st.producer-epoch,
+                              added-partitions = Nil
+                            }) in
+                            Err (kafka-error-from-code resp.error-code "EndTxn")
+                          else
+                            let _ = var-write st-var (TxnState {
+                              phase = TxnReady,
+                              producer-id = st.producer-id,
+                              producer-epoch = st.producer-epoch,
+                              added-partitions = Nil
+                            }) in
+                            Ok ()
+        _ -> Err (mk-kafka-error NotInTransactionError "cannot commit/abort outside an active transaction")
+
+  txn-commit :: forall (r :: Region). using (io :: Io r) => TransactionalProducer r ->{IO r, Mut r} Result KafkaError Unit
+  txn-commit tp = finish-txn tp True
+
+  txn-abort :: forall (r :: Region). using (io :: Io r) => TransactionalProducer r ->{IO r, Mut r} Result KafkaError Unit
+  txn-abort tp = finish-txn tp False
+
+  txn-close :: forall (r :: Region). using (io :: Io r) => TransactionalProducer r ->{IO r, Mut r} Unit
+  txn-close tp = case tp of
+    MkTxnProducer _ _ prod st-var ->
+      let _ = producer-close prod in
+      let st = var-read st-var in
+      var-write st-var (TxnState {
+        phase = TxnClosed,
+        producer-id = st.producer-id,
+        producer-epoch = st.producer-epoch,
+        added-partitions = Nil
+      })

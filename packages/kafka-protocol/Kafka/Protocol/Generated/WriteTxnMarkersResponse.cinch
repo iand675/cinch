@@ -1,0 +1,152 @@
+-- | Auto-generated Kafka wire protocol module: WriteTxnMarkersResponse.
+-- API key: 27 | Valid versions: 1 | Flexible versions: 1+
+module Kafka.Protocol.Generated.WriteTxnMarkersResponse where
+
+  import Data.Bool
+  import Data.Bytes
+  import Data.BytesBuilder
+  import Data.Core
+  import Data.List
+  import Data.Machine
+  import Data.Option
+  import Data.Result
+  import Data.String
+  import Data.Uuid
+  import Kafka.Protocol.Primitives
+  import Kafka.Protocol.Wire
+  import Kafka.Protocol.Wire.Primitives
+  import Kafka.Protocol.Message
+
+  export WritableTxnMarkerPartitionResult, default-writable-txn-marker-partition-result, put-writable-txn-marker-partition-result, get-writable-txn-marker-partition-result, WritableTxnMarkerTopicResult, default-writable-txn-marker-topic-result
+  export put-writable-txn-marker-topic-result, get-writable-txn-marker-topic-result, WritableTxnMarkerResult, default-writable-txn-marker-result, put-writable-txn-marker-result, get-writable-txn-marker-result
+  export WriteTxnMarkersResponse, default-write-txn-markers-response, put-write-txn-markers-response, get-write-txn-markers-response, encode-write-txn-markers-response, decode-write-txn-markers-response
+  export write-txn-markers-response-meta, write-txn-markers-response-min-version, write-txn-markers-response-max-version
+
+  record WritableTxnMarkerPartitionResult where
+    partition-index :: I32
+    error-code :: I16
+
+  default-writable-txn-marker-partition-result :: WritableTxnMarkerPartitionResult
+  default-writable-txn-marker-partition-result = WritableTxnMarkerPartitionResult { partition-index = 0, error-code = 0 }
+
+  put-writable-txn-marker-partition-result :: I16 -> BytesBuilder %1 -> WritableTxnMarkerPartitionResult -> BytesBuilder
+  put-writable-txn-marker-partition-result ver bb0 msg =
+    let bb1 = put-i32-be bb0 msg.partition-index in
+    let bb2 = put-i16-be bb1 msg.error-code in
+    if ge-i16 ver 1 then put-empty-tagged-fields bb2 else bb2
+
+  get-writable-txn-marker-partition-result :: I16 -> Bytes -> I64 -> I64 -> Result WireError (WritableTxnMarkerPartitionResult, I64)
+  get-writable-txn-marker-partition-result ver buf p0 end =
+    case get-i32-be buf p0 end of
+      Err e -> Err e
+      Ok (v0, p1) ->
+        case get-i16-be buf p1 end of
+          Err e -> Err e
+          Ok (v1, p2) ->
+            case (if ge-i16 ver 1 then skip-tagged-fields buf p2 end else Ok p2) of
+              Err e -> Err e
+              Ok p-tags ->
+                Ok (WritableTxnMarkerPartitionResult { partition-index = v0, error-code = v1 }, p-tags)
+
+  record WritableTxnMarkerTopicResult where
+    name :: KafkaString
+    partitions :: KafkaArray WritableTxnMarkerPartitionResult
+
+  default-writable-txn-marker-topic-result :: WritableTxnMarkerTopicResult
+  default-writable-txn-marker-topic-result = WritableTxnMarkerTopicResult { name = mk-kafka-string "", partitions = empty-kafka-array }
+
+  put-writable-txn-marker-topic-result :: I16 -> BytesBuilder %1 -> WritableTxnMarkerTopicResult -> BytesBuilder
+  put-writable-txn-marker-topic-result ver bb0 msg =
+    let bb1 = (put-versioned-string ver 1) bb0 msg.name in
+    let bb2 = (put-versioned-array ver 1 (put-writable-txn-marker-partition-result ver)) bb1 msg.partitions in
+    if ge-i16 ver 1 then put-empty-tagged-fields bb2 else bb2
+
+  get-writable-txn-marker-topic-result :: I16 -> Bytes -> I64 -> I64 -> Result WireError (WritableTxnMarkerTopicResult, I64)
+  get-writable-txn-marker-topic-result ver buf p0 end =
+    case get-versioned-string ver 1 buf p0 end of
+      Err e -> Err e
+      Ok (v0, p1) ->
+        case get-versioned-array ver 1 (get-writable-txn-marker-partition-result ver) buf p1 end of
+          Err e -> Err e
+          Ok (v1, p2) ->
+            case (if ge-i16 ver 1 then skip-tagged-fields buf p2 end else Ok p2) of
+              Err e -> Err e
+              Ok p-tags ->
+                Ok (WritableTxnMarkerTopicResult { name = v0, partitions = v1 }, p-tags)
+
+  record WritableTxnMarkerResult where
+    producer-id :: I64
+    topics :: KafkaArray WritableTxnMarkerTopicResult
+
+  default-writable-txn-marker-result :: WritableTxnMarkerResult
+  default-writable-txn-marker-result = WritableTxnMarkerResult { producer-id = 0, topics = empty-kafka-array }
+
+  put-writable-txn-marker-result :: I16 -> BytesBuilder %1 -> WritableTxnMarkerResult -> BytesBuilder
+  put-writable-txn-marker-result ver bb0 msg =
+    let bb1 = put-i64-be bb0 msg.producer-id in
+    let bb2 = (put-versioned-array ver 1 (put-writable-txn-marker-topic-result ver)) bb1 msg.topics in
+    if ge-i16 ver 1 then put-empty-tagged-fields bb2 else bb2
+
+  get-writable-txn-marker-result :: I16 -> Bytes -> I64 -> I64 -> Result WireError (WritableTxnMarkerResult, I64)
+  get-writable-txn-marker-result ver buf p0 end =
+    case get-i64-be buf p0 end of
+      Err e -> Err e
+      Ok (v0, p1) ->
+        case get-versioned-array ver 1 (get-writable-txn-marker-topic-result ver) buf p1 end of
+          Err e -> Err e
+          Ok (v1, p2) ->
+            case (if ge-i16 ver 1 then skip-tagged-fields buf p2 end else Ok p2) of
+              Err e -> Err e
+              Ok p-tags ->
+                Ok (WritableTxnMarkerResult { producer-id = v0, topics = v1 }, p-tags)
+
+  record WriteTxnMarkersResponse where
+    markers :: KafkaArray WritableTxnMarkerResult
+
+  default-write-txn-markers-response :: WriteTxnMarkersResponse
+  default-write-txn-markers-response = WriteTxnMarkersResponse { markers = empty-kafka-array }
+
+  put-write-txn-markers-response :: I16 -> BytesBuilder %1 -> WriteTxnMarkersResponse -> BytesBuilder
+  put-write-txn-markers-response ver bb0 msg =
+    let bb1 = (put-versioned-array ver 1 (put-writable-txn-marker-result ver)) bb0 msg.markers in
+    if ge-i16 ver 1 then put-empty-tagged-fields bb1 else bb1
+
+  get-write-txn-markers-response :: I16 -> Bytes -> I64 -> I64 -> Result WireError (WriteTxnMarkersResponse, I64)
+  get-write-txn-markers-response ver buf p0 end =
+    case get-versioned-array ver 1 (get-writable-txn-marker-result ver) buf p0 end of
+      Err e -> Err e
+      Ok (v0, p1) ->
+        case (if ge-i16 ver 1 then skip-tagged-fields buf p1 end else Ok p1) of
+          Err e -> Err e
+          Ok p-tags ->
+            Ok (WriteTxnMarkersResponse { markers = v0 }, p-tags)
+
+  write-txn-markers-response-min-version :: I16
+  write-txn-markers-response-min-version = 1
+
+  write-txn-markers-response-max-version :: I16
+  write-txn-markers-response-max-version = 1
+
+  write-txn-markers-response-meta :: MessageMeta
+  write-txn-markers-response-meta = MessageMeta { api-key = 27, min-version = 1, max-version = 1, flexible-version = Some 1 }
+
+  encode-write-txn-markers-response :: I16 -> WriteTxnMarkersResponse -> Result WireError Bytes
+  encode-write-txn-markers-response ver msg =
+    if ge-i16 ver 1 && le-i16 ver 1 then
+      Ok (run-wire-put-with (put-write-txn-markers-response ver) msg)
+    else
+      Err (WireUnsupportedVersion "WriteTxnMarkersResponse" ver)
+
+  decode-write-txn-markers-response :: I16 -> Bytes -> Result WireError WriteTxnMarkersResponse
+  decode-write-txn-markers-response ver buf =
+    if ge-i16 ver 1 && le-i16 ver 1 then
+      run-wire-get (get-write-txn-markers-response ver) buf
+    else
+      Err (WireUnsupportedVersion "WriteTxnMarkersResponse" ver)
+
+  implicit instance KafkaMessage_WriteTxnMarkersResponse :: KafkaMessage WriteTxnMarkersResponse where
+    message-meta _ = write-txn-markers-response-meta
+
+  implicit instance WireCodec_WriteTxnMarkersResponse :: WireCodec WriteTxnMarkersResponse where
+    wire-encode ver msg = encode-write-txn-markers-response ver msg
+    wire-decode ver buf = decode-write-txn-markers-response ver buf

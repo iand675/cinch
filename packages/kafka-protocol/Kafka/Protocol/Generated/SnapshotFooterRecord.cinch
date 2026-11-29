@@ -1,0 +1,72 @@
+-- | Auto-generated Kafka wire protocol module: SnapshotFooterRecord.
+-- Valid versions: 0 | Flexible versions: 0+
+module Kafka.Protocol.Generated.SnapshotFooterRecord where
+
+  import Data.Bool
+  import Data.Bytes
+  import Data.BytesBuilder
+  import Data.Core
+  import Data.List
+  import Data.Machine
+  import Data.Option
+  import Data.Result
+  import Data.String
+  import Data.Uuid
+  import Kafka.Protocol.Primitives
+  import Kafka.Protocol.Wire
+  import Kafka.Protocol.Wire.Primitives
+  import Kafka.Protocol.Message
+
+  export SnapshotFooterRecord, default-snapshot-footer-record, put-snapshot-footer-record, get-snapshot-footer-record, encode-snapshot-footer-record, decode-snapshot-footer-record
+  export snapshot-footer-record-meta, snapshot-footer-record-min-version, snapshot-footer-record-max-version
+
+  record SnapshotFooterRecord where
+    version :: I16
+
+  default-snapshot-footer-record :: SnapshotFooterRecord
+  default-snapshot-footer-record = SnapshotFooterRecord { version = 0 }
+
+  put-snapshot-footer-record :: I16 -> BytesBuilder %1 -> SnapshotFooterRecord -> BytesBuilder
+  put-snapshot-footer-record ver bb0 msg =
+    let bb1 = put-i16-be bb0 msg.version in
+    if ge-i16 ver 0 then put-empty-tagged-fields bb1 else bb1
+
+  get-snapshot-footer-record :: I16 -> Bytes -> I64 -> I64 -> Result WireError (SnapshotFooterRecord, I64)
+  get-snapshot-footer-record ver buf p0 end =
+    case get-i16-be buf p0 end of
+      Err e -> Err e
+      Ok (v0, p1) ->
+        case (if ge-i16 ver 0 then skip-tagged-fields buf p1 end else Ok p1) of
+          Err e -> Err e
+          Ok p-tags ->
+            Ok (SnapshotFooterRecord { version = v0 }, p-tags)
+
+  snapshot-footer-record-min-version :: I16
+  snapshot-footer-record-min-version = 0
+
+  snapshot-footer-record-max-version :: I16
+  snapshot-footer-record-max-version = 0
+
+  snapshot-footer-record-meta :: MessageMeta
+  snapshot-footer-record-meta = MessageMeta { api-key = -1, min-version = 0, max-version = 0, flexible-version = Some 0 }
+
+  encode-snapshot-footer-record :: I16 -> SnapshotFooterRecord -> Result WireError Bytes
+  encode-snapshot-footer-record ver msg =
+    if ge-i16 ver 0 && le-i16 ver 0 then
+      Ok (run-wire-put-with (put-snapshot-footer-record ver) msg)
+    else
+      Err (WireUnsupportedVersion "SnapshotFooterRecord" ver)
+
+  decode-snapshot-footer-record :: I16 -> Bytes -> Result WireError SnapshotFooterRecord
+  decode-snapshot-footer-record ver buf =
+    if ge-i16 ver 0 && le-i16 ver 0 then
+      run-wire-get (get-snapshot-footer-record ver) buf
+    else
+      Err (WireUnsupportedVersion "SnapshotFooterRecord" ver)
+
+  implicit instance KafkaMessage_SnapshotFooterRecord :: KafkaMessage SnapshotFooterRecord where
+    message-meta _ = snapshot-footer-record-meta
+
+  implicit instance WireCodec_SnapshotFooterRecord :: WireCodec SnapshotFooterRecord where
+    wire-encode ver msg = encode-snapshot-footer-record ver msg
+    wire-decode ver buf = decode-snapshot-footer-record ver buf

@@ -1,0 +1,69 @@
+-- | Auto-generated Kafka wire protocol module: ControlRecordTypeSchema.
+-- Valid versions: 0 | Flexible versions: none
+module Kafka.Protocol.Generated.ControlRecordTypeSchema where
+
+  import Data.Bool
+  import Data.Bytes
+  import Data.BytesBuilder
+  import Data.Core
+  import Data.List
+  import Data.Machine
+  import Data.Option
+  import Data.Result
+  import Data.String
+  import Data.Uuid
+  import Kafka.Protocol.Primitives
+  import Kafka.Protocol.Wire
+  import Kafka.Protocol.Wire.Primitives
+  import Kafka.Protocol.Message
+
+  export ControlRecordTypeSchema, default-control-record-type-schema, put-control-record-type-schema, get-control-record-type-schema, encode-control-record-type-schema, decode-control-record-type-schema
+  export control-record-type-schema-meta, control-record-type-schema-min-version, control-record-type-schema-max-version
+
+  record ControlRecordTypeSchema where
+    type-val :: I16
+
+  default-control-record-type-schema :: ControlRecordTypeSchema
+  default-control-record-type-schema = ControlRecordTypeSchema { type-val = 0 }
+
+  put-control-record-type-schema :: I16 -> BytesBuilder %1 -> ControlRecordTypeSchema -> BytesBuilder
+  put-control-record-type-schema ver bb0 msg =
+    let bb1 = put-i16-be bb0 msg.type-val in
+    bb1
+
+  get-control-record-type-schema :: I16 -> Bytes -> I64 -> I64 -> Result WireError (ControlRecordTypeSchema, I64)
+  get-control-record-type-schema ver buf p0 end =
+    case get-i16-be buf p0 end of
+      Err e -> Err e
+      Ok (v0, p1) ->
+        Ok (ControlRecordTypeSchema { type-val = v0 }, p1)
+
+  control-record-type-schema-min-version :: I16
+  control-record-type-schema-min-version = 0
+
+  control-record-type-schema-max-version :: I16
+  control-record-type-schema-max-version = 0
+
+  control-record-type-schema-meta :: MessageMeta
+  control-record-type-schema-meta = MessageMeta { api-key = -1, min-version = 0, max-version = 0, flexible-version = None }
+
+  encode-control-record-type-schema :: I16 -> ControlRecordTypeSchema -> Result WireError Bytes
+  encode-control-record-type-schema ver msg =
+    if ge-i16 ver 0 && le-i16 ver 0 then
+      Ok (run-wire-put-with (put-control-record-type-schema ver) msg)
+    else
+      Err (WireUnsupportedVersion "ControlRecordTypeSchema" ver)
+
+  decode-control-record-type-schema :: I16 -> Bytes -> Result WireError ControlRecordTypeSchema
+  decode-control-record-type-schema ver buf =
+    if ge-i16 ver 0 && le-i16 ver 0 then
+      run-wire-get (get-control-record-type-schema ver) buf
+    else
+      Err (WireUnsupportedVersion "ControlRecordTypeSchema" ver)
+
+  implicit instance KafkaMessage_ControlRecordTypeSchema :: KafkaMessage ControlRecordTypeSchema where
+    message-meta _ = control-record-type-schema-meta
+
+  implicit instance WireCodec_ControlRecordTypeSchema :: WireCodec ControlRecordTypeSchema where
+    wire-encode ver msg = encode-control-record-type-schema ver msg
+    wire-decode ver buf = decode-control-record-type-schema ver buf

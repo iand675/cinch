@@ -1,0 +1,368 @@
+-- | Pure-Cinch Snappy compression and decompression for Kafka RecordBatch v2.
+--
+-- Supports both:
+--   * Raw Google Snappy block format (varint uncompressed length + literals &
+--     1/2/4-byte backreference copies).
+--   * Java `xerial/snappy-java` framed format (`\x82SNAPPY\x00` 16-byte header
+--     followed by BE32 chunk-length-prefixed Snappy blocks), used by Apache
+--     Kafka Java clients and brokers.
+module Kafka.Protocol.Compression.Snappy where
+
+  import Data.Bool
+  import Data.Bytes
+  import Data.BytesBuilder
+  import Data.Core
+  import Data.Machine
+  import Data.Nat
+  import Data.Result
+  import Kafka.Protocol.Compression.Types
+
+  export compress-snappy, compress-snappy-xerial, decompress-snappy
+  export compress-snappy-block, decompress-snappy-block
+
+  -- ---------------------------------------------------------------------------
+  -- Safe byte helpers
+  -- ---------------------------------------------------------------------------
+
+  safe-get-u8 :: Bytes -> I64 -> U8
+  safe-get-u8 bs idx =
+    if 0 <= idx && idx < bytes-len-i64 bs then bytes-get-u8-at bs idx else 0
+
+  safe-set-u8 :: Bytes -> I64 -> U8 -> Unit
+  safe-set-u8 bs idx val =
+    if 0 <= idx && idx < bytes-len-i64 bs then bytes-set-u8-at bs idx val else ()
+
+  safe-load-le32 :: Bytes -> I64 -> U32
+  safe-load-le32 bs idx =
+    if 0 <= idx then
+      let ni = nat-from-i64 idx in
+      if ni + 4 <= bytes-len bs then bytes-load-le32 bs ni else 0
+    else 0
+
+  safe-store-le32 :: Bytes -> I64 -> U32 -> Unit
+  safe-store-le32 bs idx val =
+    if 0 <= idx then
+      let ni = nat-from-i64 idx in
+      if ni + 4 <= bytes-len bs then bytes-store-le32 bs ni val else ()
+    else ()
+
+  safe-load-be32 :: Bytes -> I64 -> U32
+  safe-load-be32 bs idx = swap-bytes-u32 (safe-load-le32 bs idx)
+
+  -- ---------------------------------------------------------------------------
+  -- Snappy block encoder (hash-table LZ77)
+  -- ---------------------------------------------------------------------------
+
+  put-snappy-uvarint :: BytesBuilder %1 -> U32 -> BytesBuilder
+  put-snappy-uvarint bb v =
+    if lt-u32 v 128 then bb-push-u8 bb (wrapping-u32-to-u8 v)
+    else
+      let low = bit-or-u8 (wrapping-u32-to-u8 (bit-and-u32 v 127)) 128 in
+      put-snappy-uvarint (bb-push-u8 bb low) (wrapping-shr-u32 v 7)
+
+  emit-literal :: BytesBuilder %1 -> Bytes -> I64 -> I64 -> BytesBuilder
+  emit-literal bb src start len =
+    if le-i64 len 0 then bb
+    else
+      let n = wrapping-sub-i64 len 1 in
+      let bb1 = (
+        if lt-i64 n 60 then
+          bb-push-u8 bb (wrapping-shl-u8 (wrapping-i64-to-u8 n) 2)
+        else if lt-i64 n 256 then
+          let b0 = bb-push-u8 bb (wrapping-shl-u8 60 2) in
+          bb-push-u8 b0 (wrapping-i64-to-u8 n)
+        else if lt-i64 n 65536 then
+          let b0 = bb-push-u8 bb (wrapping-shl-u8 61 2) in
+          bb-push-u16-le b0 (wrapping-i64-to-u16 n)
+        else if lt-i64 n 16777216 then
+          let b0 = bb-push-u8 bb (wrapping-shl-u8 62 2) in
+          let b1 = bb-push-u8 b0 (wrapping-i64-to-u8 n) in
+          let b2 = bb-push-u8 b1 (wrapping-i64-to-u8 (wrapping-shr-i64 n 8)) in
+          bb-push-u8 b2 (wrapping-i64-to-u8 (wrapping-shr-i64 n 16))
+        else
+          let b0 = bb-push-u8 bb (wrapping-shl-u8 63 2) in
+          bb-push-u32-le b0 (wrapping-i64-to-u32 n)
+      ) in
+      bb-push-bytes-slice bb1 src start len
+
+  emit-copy-chunk :: BytesBuilder %1 -> I64 -> I64 -> BytesBuilder
+  emit-copy-chunk bb offset len =
+    if ge-i64 len 4 && le-i64 len 11 && lt-i64 offset 2048 then
+      -- 1-byte offset copy: tag 01 | ((len - 4) << 2) | ((offset >> 8) << 5)
+      let len-bits = wrapping-shl-u8 (wrapping-i64-to-u8 (wrapping-sub-i64 len 4)) 2 in
+      let off-hi = wrapping-shl-u8 (wrapping-i64-to-u8 (wrapping-shr-i64 offset 8)) 5 in
+      let tag = bit-or-u8 1 (bit-or-u8 len-bits off-hi) in
+      let b1 = bb-push-u8 bb tag in
+      bb-push-u8 b1 (wrapping-i64-to-u8 offset)
+    else if lt-i64 offset 65536 then
+      -- 2-byte offset copy: tag 10 | ((len - 1) << 2)
+      let tag = bit-or-u8 2 (wrapping-shl-u8 (wrapping-i64-to-u8 (wrapping-sub-i64 len 1)) 2) in
+      let b1 = bb-push-u8 bb tag in
+      bb-push-u16-le b1 (wrapping-i64-to-u16 offset)
+    else
+      -- 4-byte offset copy: tag 11 | ((len - 1) << 2)
+      let tag = bit-or-u8 3 (wrapping-shl-u8 (wrapping-i64-to-u8 (wrapping-sub-i64 len 1)) 2) in
+      let b1 = bb-push-u8 bb tag in
+      bb-push-u32-le b1 (wrapping-i64-to-u32 offset)
+
+  emit-copy :: BytesBuilder %1 -> I64 -> I64 -> BytesBuilder
+  emit-copy bb offset len =
+    if le-i64 len 0 then bb
+    else if gt-i64 len 64 then
+      let chunk = if ge-i64 (wrapping-sub-i64 len 64) 4 then 64 else wrapping-sub-i64 len 4 in
+      let bb1 = emit-copy-chunk bb offset chunk in
+      emit-copy bb1 offset (wrapping-sub-i64 len chunk)
+    else
+      emit-copy-chunk bb offset len
+
+  snappy-hash :: U32 -> I64
+  snappy-hash v =
+    let h = wrapping-shr-u32 (wrapping-mul-u32 v 0x1e35a7bd) 20 in
+    u32-to-i64 h
+
+  match-len-loop :: Bytes -> I64 -> I64 -> I64 -> I64 -> I64
+  match-len-loop src p1 p2 limit acc =
+    if lt-i64 p2 limit && eq-u8 (safe-get-u8 src p1) (safe-get-u8 src p2) then
+      match-len-loop src (wrapping-add-i64 p1 1) (wrapping-add-i64 p2 1) limit (wrapping-add-i64 acc 1)
+    else acc
+
+  -- Hash table has 4096 entries x 4 bytes = 16384 bytes (stores pos + 1; 0 = empty).
+  compress-loop :: BytesBuilder %1 -> Bytes -> Bytes -> I64 -> I64 -> I64 -> BytesBuilder
+  compress-loop bb src table lit-start pos src-len =
+    let limit = wrapping-sub-i64 src-len 4 in
+    if gt-i64 pos limit then
+      emit-literal bb src lit-start (wrapping-sub-i64 src-len lit-start)
+    else
+      let w = safe-load-le32 src pos in
+      let h = snappy-hash w in
+      let slot = wrapping-shl-i64 h 2 in
+      let cand-plus1 = safe-load-le32 table slot in
+      let _ = safe-store-le32 table slot (wrapping-add-u32 (wrapping-i64-to-u32 pos) 1) in
+      if ne-u32 cand-plus1 0 then
+        let cand = u32-to-i64 (wrapping-sub-u32 cand-plus1 1) in
+        let off = wrapping-sub-i64 pos cand in
+        if gt-i64 off 0 && eq-u32 (safe-load-le32 src cand) w then
+          let mlen = match-len-loop src (wrapping-add-i64 cand 4) (wrapping-add-i64 pos 4) src-len 4 in
+          let bb1 = emit-literal bb src lit-start (wrapping-sub-i64 pos lit-start) in
+          let bb2 = emit-copy bb1 off mlen in
+          let next-pos = wrapping-add-i64 pos mlen in
+          compress-loop bb2 src table next-pos next-pos src-len
+        else
+          compress-loop bb src table lit-start (wrapping-add-i64 pos 1) src-len
+      else
+        compress-loop bb src table lit-start (wrapping-add-i64 pos 1) src-len
+
+  compress-snappy-block :: Bytes -> Bytes
+  compress-snappy-block src =
+    let n = bytes-len-i64 src in
+    let bb0 = bb-with-capacity (wrapping-add-i64 n 32) in
+    let bb1 = put-snappy-uvarint bb0 (wrapping-i64-to-u32 n) in
+    if lt-i64 n 8 then
+      bb-finish (emit-literal bb1 src 0 n)
+    else
+      let table = bytes-new 16384 in
+      bb-finish (compress-loop bb1 src table 0 0 n)
+
+  compress-snappy :: Bytes -> Result CompressionError Bytes
+  compress-snappy src =
+    if bytes-len src == 0 then Ok (bytes-new 0)
+    else Ok (compress-snappy-block src)
+
+  -- | Encode using Java `xerial/snappy-java` framed format (`\x82SNAPPY\x00` header).
+  compress-snappy-xerial :: Bytes -> Result CompressionError Bytes
+  compress-snappy-xerial src =
+    if bytes-len src == 0 then Ok (bytes-new 0)
+    else
+      let block = compress-snappy-block src in
+      let bb0 = bb-with-capacity (wrapping-add-i64 (bytes-len-i64 block) 24) in
+      let bb1 = bb-push-u8 bb0 0x82 in
+      let bb2 = bb-push-u8 bb1 0x53 in
+      let bb3 = bb-push-u8 bb2 0x4E in
+      let bb4 = bb-push-u8 bb3 0x41 in
+      let bb5 = bb-push-u8 bb4 0x50 in
+      let bb6 = bb-push-u8 bb5 0x50 in
+      let bb7 = bb-push-u8 bb6 0x59 in
+      let bb8 = bb-push-u8 bb7 0x00 in
+      let bb9 = bb-push-u32-be bb8 1 in
+      let bb10 = bb-push-u32-be bb9 1 in
+      let bb11 = bb-push-u32-be bb10 (wrapping-i64-to-u32 (bytes-len-i64 block)) in
+      Ok (bb-finish (bb-push-bytes bb11 block))
+
+  -- ---------------------------------------------------------------------------
+  -- Snappy block decoder (with overlapping copy + xerial auto-detection)
+  -- ---------------------------------------------------------------------------
+
+  read-snappy-uvarint :: Bytes -> I64 -> I64 -> U32 -> U32 -> Result CompressionError (U32, I64)
+  read-snappy-uvarint buf pos end shift acc =
+    if lt-i64 pos end then
+      let b = safe-get-u8 buf pos in
+      let next-pos = wrapping-add-i64 pos 1 in
+      if eq-u32 shift 28 && gt-u8 b 15 then
+        Err (CompressionOverflow "snappy length varint overflow")
+      else
+        let next-acc = bit-or-u32 acc (wrapping-shl-u32 (u8-to-u32 (bit-and-u8 b 127)) shift) in
+        if lt-u8 b 128 then Ok (next-acc, next-pos)
+        else if ge-u32 shift 28 then Err (CompressionOverflow "snappy varint too long")
+        else read-snappy-uvarint buf next-pos end (wrapping-add-u32 shift 7) next-acc
+    else
+      Err (CompressionTruncated "snappy length varint")
+
+  copy-overlap :: Bytes -> I64 -> I64 -> I64 -> Unit
+  copy-overlap out dst src rem =
+    if le-i64 rem 0 then ()
+    else
+      let b = safe-get-u8 out src in
+      let _ = safe-set-u8 out dst b in
+      copy-overlap out (wrapping-add-i64 dst 1) (wrapping-add-i64 src 1) (wrapping-sub-i64 rem 1)
+
+  read-le-n :: Bytes -> I64 -> I64 -> I64 -> U32 -> I64 -> Result CompressionError (I64, I64)
+  read-le-n buf pos end count shift acc =
+    if le-i64 count 0 then Ok (acc, pos)
+    else if lt-i64 pos end then
+      let b = u8-to-i64 (safe-get-u8 buf pos) in
+      let next-acc = bit-or-i64 acc (wrapping-shl-i64 b shift) in
+      read-le-n buf (wrapping-add-i64 pos 1) end (wrapping-sub-i64 count 1) (wrapping-add-u32 shift 8) next-acc
+    else
+      Err (CompressionTruncated "snappy multi-byte integer")
+
+  decode-block-loop :: Bytes -> I64 -> I64 -> Bytes -> I64 -> I64 -> Result CompressionError Bytes
+  decode-block-loop src pos end out opos olen =
+    if eq-i64 pos end then
+      if eq-i64 opos olen then Ok out
+      else Err (CompressionCorruptData "snappy decoded length mismatch")
+    else if gt-i64 pos end then
+      Err (CompressionTruncated "snappy past end")
+    else
+      let tag = safe-get-u8 src pos in
+      let p1 = wrapping-add-i64 pos 1 in
+      let tag-type = bit-and-u8 tag 3 in
+      if eq-u8 tag-type 0 then
+        -- Literal
+        let len-tag = u8-to-i64 (wrapping-shr-u8 tag 2) in
+        let lit-res = (
+          if lt-i64 len-tag 60 then Ok (wrapping-add-i64 len-tag 1, p1)
+          else
+            let extra = wrapping-sub-i64 len-tag 59 in
+            case read-le-n src p1 end extra 0 0 of
+              Err e -> Err e
+              Ok (v, p2) -> Ok (wrapping-add-i64 v 1, p2)
+        ) in
+        case lit-res of
+          Err e -> Err e
+          Ok (lit-len, p2) ->
+            if gt-i64 lit-len (wrapping-sub-i64 end p2) then
+              Err (CompressionTruncated "snappy literal exceeds input")
+            else if gt-i64 lit-len (wrapping-sub-i64 olen opos) then
+              Err (CompressionCorruptData "snappy literal exceeds uncompressed length")
+            else
+              let _ = (
+                if 0 <= opos && 0 <= p2 && 0 <= lit-len then
+                  let nd = nat-from-i64 opos in
+                  let ns = nat-from-i64 p2 in
+                  let nl = nat-from-i64 lit-len in
+                  if nd + nl <= bytes-len out && ns + nl <= bytes-len src then
+                    bytes-copy-range out src nd ns nl
+                  else ()
+                else ()
+              ) in
+              decode-block-loop src (wrapping-add-i64 p2 lit-len) end out (wrapping-add-i64 opos lit-len) olen
+      else if eq-u8 tag-type 1 then
+        -- 1-byte offset copy
+        if ge-i64 p1 end then Err (CompressionTruncated "snappy copy-1 offset")
+        else
+          let copy-len = wrapping-add-i64 (u8-to-i64 (bit-and-u8 (wrapping-shr-u8 tag 2) 7)) 4 in
+          let off-hi = wrapping-shl-i64 (u8-to-i64 (bit-and-u8 tag 224)) 3 in
+          let off-lo = u8-to-i64 (safe-get-u8 src p1) in
+          let offset = bit-or-i64 off-hi off-lo in
+          if le-i64 offset 0 || gt-i64 offset opos then
+            Err (CompressionCorruptData "snappy copy-1 invalid offset")
+          else if gt-i64 copy-len (wrapping-sub-i64 olen opos) then
+            Err (CompressionCorruptData "snappy copy-1 exceeds output")
+          else
+            let _ = copy-overlap out opos (wrapping-sub-i64 opos offset) copy-len in
+            decode-block-loop src (wrapping-add-i64 p1 1) end out (wrapping-add-i64 opos copy-len) olen
+      else if eq-u8 tag-type 2 then
+        -- 2-byte offset copy
+        let copy-len = wrapping-add-i64 (u8-to-i64 (wrapping-shr-u8 tag 2)) 1 in
+        case read-le-n src p1 end 2 0 0 of
+          Err e -> Err e
+          Ok (offset, p2) ->
+            if le-i64 offset 0 || gt-i64 offset opos then
+              Err (CompressionCorruptData "snappy copy-2 invalid offset")
+            else if gt-i64 copy-len (wrapping-sub-i64 olen opos) then
+              Err (CompressionCorruptData "snappy copy-2 exceeds output")
+            else
+              let _ = copy-overlap out opos (wrapping-sub-i64 opos offset) copy-len in
+              decode-block-loop src p2 end out (wrapping-add-i64 opos copy-len) olen
+      else
+        -- 4-byte offset copy
+        let copy-len = wrapping-add-i64 (u8-to-i64 (wrapping-shr-u8 tag 2)) 1 in
+        case read-le-n src p1 end 4 0 0 of
+          Err e -> Err e
+          Ok (offset, p2) ->
+            if le-i64 offset 0 || gt-i64 offset opos then
+              Err (CompressionCorruptData "snappy copy-4 invalid offset")
+            else if gt-i64 copy-len (wrapping-sub-i64 olen opos) then
+              Err (CompressionCorruptData "snappy copy-4 exceeds output")
+            else
+              let _ = copy-overlap out opos (wrapping-sub-i64 opos offset) copy-len in
+              decode-block-loop src p2 end out (wrapping-add-i64 opos copy-len) olen
+
+  decompress-snappy-block-range :: Bytes -> I64 -> I64 -> Result CompressionError Bytes
+  decompress-snappy-block-range src start end =
+    case read-snappy-uvarint src start end 0 0 of
+      Err e -> Err e
+      Ok (ulen32, p1) ->
+        let ulen = u32-to-i64 ulen32 in
+        if gt-i64 ulen 268435456 then
+          Err (CompressionOverflow "snappy uncompressed block exceeds 256MB limit")
+        else if 0 <= ulen then
+          let out = bytes-new (nat-from-i64 ulen) in
+          decode-block-loop src p1 end out 0 ulen
+        else
+          Err (CompressionOverflow "snappy negative length")
+
+  decompress-snappy-block :: Bytes -> Result CompressionError Bytes
+  decompress-snappy-block src =
+    if bytes-len src == 0 then Ok (bytes-new 0)
+    else decompress-snappy-block-range src 0 (bytes-len-i64 src)
+
+  is-xerial-header :: Bytes -> Bool
+  is-xerial-header bs =
+    ge-i64 (bytes-len-i64 bs) 16
+      && eq-u8 (safe-get-u8 bs 0) 0x82
+      && eq-u8 (safe-get-u8 bs 1) 0x53
+      && eq-u8 (safe-get-u8 bs 2) 0x4E
+      && eq-u8 (safe-get-u8 bs 3) 0x41
+      && eq-u8 (safe-get-u8 bs 4) 0x50
+      && eq-u8 (safe-get-u8 bs 5) 0x50
+      && eq-u8 (safe-get-u8 bs 6) 0x59
+      && eq-u8 (safe-get-u8 bs 7) 0x00
+
+  decode-xerial-chunks :: Bytes -> I64 -> I64 -> BytesBuilder %1 -> Result CompressionError Bytes
+  decode-xerial-chunks src pos end bb =
+    if eq-i64 pos end then Ok (bb-finish bb)
+    else if lt-i64 (wrapping-sub-i64 end pos) 4 then
+      let _ = bb-finish bb in
+      Err (CompressionTruncated "xerial snappy chunk length")
+    else
+      let clen = u32-to-i64 (safe-load-be32 src pos) in
+      let p1 = wrapping-add-i64 pos 4 in
+      if gt-i64 clen (wrapping-sub-i64 end p1) then
+        let _ = bb-finish bb in
+        Err (CompressionTruncated "xerial snappy chunk body")
+      else
+        case decompress-snappy-block-range src p1 (wrapping-add-i64 p1 clen) of
+          Err e ->
+            let _ = bb-finish bb in
+            Err e
+          Ok chunk ->
+            decode-xerial-chunks src (wrapping-add-i64 p1 clen) end (bb-push-bytes bb chunk)
+
+  decompress-snappy :: Bytes -> Result CompressionError Bytes
+  decompress-snappy src =
+    if bytes-len src == 0 then Ok (bytes-new 0)
+    else if is-xerial-header src then
+      decode-xerial-chunks src 16 (bytes-len-i64 src) (bb-with-capacity (bytes-len-i64 src))
+    else
+      decompress-snappy-block src

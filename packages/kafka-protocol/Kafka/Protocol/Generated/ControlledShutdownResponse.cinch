@@ -1,0 +1,57 @@
+-- | Auto-generated Kafka wire protocol module: ControlledShutdownResponse.
+-- API key: 7 | Valid versions: none | Flexible versions: none
+module Kafka.Protocol.Generated.ControlledShutdownResponse where
+
+  import Data.Bool
+  import Data.Bytes
+  import Data.BytesBuilder
+  import Data.Core
+  import Data.List
+  import Data.Machine
+  import Data.Option
+  import Data.Result
+  import Data.String
+  import Data.Uuid
+  import Kafka.Protocol.Primitives
+  import Kafka.Protocol.Wire
+  import Kafka.Protocol.Wire.Primitives
+  import Kafka.Protocol.Message
+
+  export ControlledShutdownResponse, default-controlled-shutdown-response, put-controlled-shutdown-response, get-controlled-shutdown-response, encode-controlled-shutdown-response, decode-controlled-shutdown-response
+  export controlled-shutdown-response-meta, controlled-shutdown-response-min-version, controlled-shutdown-response-max-version
+
+  data ControlledShutdownResponse where
+    ControlledShutdownResponse :: ControlledShutdownResponse
+
+  default-controlled-shutdown-response :: ControlledShutdownResponse
+  default-controlled-shutdown-response = ControlledShutdownResponse
+
+  put-controlled-shutdown-response :: I16 -> BytesBuilder %1 -> ControlledShutdownResponse -> BytesBuilder
+  put-controlled-shutdown-response ver bb0 msg =
+    bb0
+
+  get-controlled-shutdown-response :: I16 -> Bytes -> I64 -> I64 -> Result WireError (ControlledShutdownResponse, I64)
+  get-controlled-shutdown-response ver buf p0 end =
+    Ok (ControlledShutdownResponse, p0)
+
+  controlled-shutdown-response-min-version :: I16
+  controlled-shutdown-response-min-version = -1
+
+  controlled-shutdown-response-max-version :: I16
+  controlled-shutdown-response-max-version = -1
+
+  controlled-shutdown-response-meta :: MessageMeta
+  controlled-shutdown-response-meta = MessageMeta { api-key = 7, min-version = -1, max-version = -1, flexible-version = None }
+
+  encode-controlled-shutdown-response :: I16 -> ControlledShutdownResponse -> Result WireError Bytes
+  encode-controlled-shutdown-response ver _ = Err (WireUnsupportedVersion "ControlledShutdownResponse" ver)
+
+  decode-controlled-shutdown-response :: I16 -> Bytes -> Result WireError ControlledShutdownResponse
+  decode-controlled-shutdown-response ver _ = Err (WireUnsupportedVersion "ControlledShutdownResponse" ver)
+
+  implicit instance KafkaMessage_ControlledShutdownResponse :: KafkaMessage ControlledShutdownResponse where
+    message-meta _ = controlled-shutdown-response-meta
+
+  implicit instance WireCodec_ControlledShutdownResponse :: WireCodec ControlledShutdownResponse where
+    wire-encode ver msg = encode-controlled-shutdown-response ver msg
+    wire-decode ver buf = decode-controlled-shutdown-response ver buf

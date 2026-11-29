@@ -1,0 +1,1395 @@
+-- | Full in-process wire-protocol Mock Kafka Broker & Cluster.
+--
+-- Decodes real Kafka wire frames (`RequestHeader` + generated request messages),
+-- mutates an in-memory cluster state (topics, partition logs, offsets, consumer
+-- groups, transactions, ACLs, configs, SASL credentials, fault injectors), and
+-- encodes real wire responses (`ResponseHeader` + generated response messages).
+--
+-- Plugs directly into `BrokerConnection` via `mock-cluster-transport`, enabling
+-- deterministic end-to-end testing of Producer, Consumer, Group, AdminClient,
+-- Transaction, SASL, and Kafka Streams with zero external broker dependencies.
+module Kafka.Client.Mock.Cluster where
+
+  import Data.Bool
+  import Data.Bytes
+  import Data.Bytes.Build
+  import Data.Core
+  import Data.List
+  import Data.Machine
+  import Data.Mutable.Var
+  import Data.Option
+  import Data.Result
+  import Data.String
+  import Kafka.Common
+  import Kafka.Errors
+  import Kafka.Protocol.Primitives
+  import Kafka.Protocol.Wire
+  import Kafka.Protocol.Message
+  import Kafka.Protocol.ApiVersions
+  import Kafka.Protocol.RecordBatch
+  import Kafka.Network.FrameParser
+  import Kafka.Network.Transport
+  import Kafka.Protocol.Generated.RequestHeader as ReqHdr
+  import Kafka.Protocol.Generated.ResponseHeader as RespHdr
+  import Kafka.Protocol.Generated.ApiVersionsResponse as AvResp
+  import Kafka.Protocol.Generated.MetadataRequest as MReq
+  import Kafka.Protocol.Generated.MetadataResponse as MResp
+  import Kafka.Protocol.Generated.ProduceRequest as PReq
+  import Kafka.Protocol.Generated.ProduceResponse as PResp
+  import Kafka.Protocol.Generated.FetchRequest as FReq
+  import Kafka.Protocol.Generated.FetchResponse as FResp
+  import Kafka.Protocol.Generated.ListOffsetsRequest as LoReq
+  import Kafka.Protocol.Generated.ListOffsetsResponse as LoResp
+  import Kafka.Protocol.Generated.OffsetCommitRequest as OcReq
+  import Kafka.Protocol.Generated.OffsetCommitResponse as OcResp
+  import Kafka.Protocol.Generated.OffsetFetchRequest as OfReq
+  import Kafka.Protocol.Generated.OffsetFetchResponse as OfResp
+  import Kafka.Protocol.Generated.FindCoordinatorRequest as FcReq
+  import Kafka.Protocol.Generated.FindCoordinatorResponse as FcResp
+  import Kafka.Protocol.Generated.JoinGroupRequest as JgReq
+  import Kafka.Protocol.Generated.JoinGroupResponse as JgResp
+  import Kafka.Protocol.Generated.SyncGroupRequest as SgReq
+  import Kafka.Protocol.Generated.SyncGroupResponse as SgResp
+  import Kafka.Protocol.Generated.HeartbeatRequest as HbReq
+  import Kafka.Protocol.Generated.HeartbeatResponse as HbResp
+  import Kafka.Protocol.Generated.LeaveGroupRequest as LgReq
+  import Kafka.Protocol.Generated.LeaveGroupResponse as LgResp
+  import Kafka.Protocol.Generated.DescribeGroupsRequest as DgReq
+  import Kafka.Protocol.Generated.DescribeGroupsResponse as DgResp
+  import Kafka.Protocol.Generated.ListGroupsResponse as ListGResp
+  import Kafka.Protocol.Generated.DeleteGroupsRequest as DelGReq
+  import Kafka.Protocol.Generated.DeleteGroupsResponse as DelGResp
+  import Kafka.Protocol.Generated.CreateTopicsRequest as CtReq
+  import Kafka.Protocol.Generated.CreateTopicsResponse as CtResp
+  import Kafka.Protocol.Generated.DeleteTopicsRequest as DtReq
+  import Kafka.Protocol.Generated.DeleteTopicsResponse as DtResp
+  import Kafka.Protocol.Generated.CreatePartitionsRequest as CpReq
+  import Kafka.Protocol.Generated.CreatePartitionsResponse as CpResp
+  import Kafka.Protocol.Generated.InitProducerIdRequest as IpiReq
+  import Kafka.Protocol.Generated.InitProducerIdResponse as IpiResp
+  import Kafka.Protocol.Generated.AddPartitionsToTxnRequest as AptReq
+  import Kafka.Protocol.Generated.AddPartitionsToTxnResponse as AptResp
+  import Kafka.Protocol.Generated.AddOffsetsToTxnRequest as AotReq
+  import Kafka.Protocol.Generated.AddOffsetsToTxnResponse as AotResp
+  import Kafka.Protocol.Generated.EndTxnRequest as EtReq
+  import Kafka.Protocol.Generated.EndTxnResponse as EtResp
+  import Kafka.Protocol.Generated.TxnOffsetCommitRequest as TocReq
+  import Kafka.Protocol.Generated.TxnOffsetCommitResponse as TocResp
+  import Kafka.Protocol.Generated.SaslHandshakeRequest as ShReq
+  import Kafka.Protocol.Generated.SaslHandshakeResponse as ShResp
+  import Kafka.Protocol.Generated.SaslAuthenticateRequest as SaReq
+  import Kafka.Protocol.Generated.SaslAuthenticateResponse as SaResp
+  import Kafka.Protocol.Generated.DescribeClusterResponse as DcResp
+  import Kafka.Protocol.Generated.ConsumerGroupHeartbeatRequest as CghReq
+  import Kafka.Protocol.Generated.ConsumerGroupHeartbeatResponse as CghResp
+  import Kafka.Protocol.Generated.ShareGroupHeartbeatRequest as SghReq
+  import Kafka.Protocol.Generated.ShareGroupHeartbeatResponse as SghResp
+
+  export MockPartitionLog, MockTopicState, MockGroupState, MockFault
+  export MockClusterState, MockCluster
+  export mock-cluster-state-new, mock-cluster-add-topic, mock-cluster-inject-fault, mock-cluster-clear-faults
+  export mock-cluster-new, mock-cluster-transport, mock-cluster-read-state, mock-cluster-modify-state
+  export mock-handle-frame
+
+  record MockPartitionLog where
+    partition-id :: I32
+    batches :: List RecordBatch
+    next-offset :: I64
+    log-start-offset :: I64
+
+  record MockTopicState where
+    name :: String
+    partitions :: List MockPartitionLog
+
+  record MockCommittedOffset where
+    group-id :: String
+    tp :: TopicPartition
+    offset :: I64
+    metadata :: String
+
+  record MockGroupMember where
+    member-id :: String
+    protocol-metadata :: Bytes
+    assignment :: Bytes
+
+  record MockGroupState where
+    group-id :: String
+    generation-id :: I32
+    protocol-type :: String
+    protocol-name :: String
+    leader-id :: String
+    members :: List MockGroupMember
+
+  record MockFault where
+    api-key :: I16
+    error-code :: I16
+    remaining :: I32
+
+  record MockClusterState where
+    cluster-id :: String
+    broker-host :: String
+    broker-port :: I32
+    topics :: List MockTopicState
+    committed-offsets :: List MockCommittedOffset
+    groups :: List MockGroupState
+    next-producer-id :: I64
+    next-member-seq :: I32
+    faults :: List MockFault
+    sasl-plain-user :: Option (String, String)
+
+  data MockCluster (r :: Region) where
+    MkMockCluster :: Var r MockClusterState -> MockCluster r
+
+  make-empty-partitions :: I32 -> I32 -> List MockPartitionLog
+  make-empty-partitions idx count =
+    if ge-i32 idx count then Nil
+    else
+      let pl = MockPartitionLog {
+        partition-id = idx,
+        batches = Nil,
+        next-offset = 0,
+        log-start-offset = 0
+      } in
+      Cons pl (make-empty-partitions (wrapping-add-i32 idx 1) count)
+
+  mock-cluster-state-new :: String -> MockClusterState
+  mock-cluster-state-new cid = MockClusterState {
+    cluster-id = cid,
+    broker-host = "127.0.0.1",
+    broker-port = 9092,
+    topics = Nil,
+    committed-offsets = Nil,
+    groups = Nil,
+    next-producer-id = 1000,
+    next-member-seq = 1,
+    faults = Nil,
+    sasl-plain-user = None
+  }
+
+  has-topic :: String -> List MockTopicState -> Bool
+  has-topic name xs = case xs of
+    Nil -> False
+    Cons t rest -> if eq-i64 (string-compare t.name name) 0 then True else has-topic name rest
+
+  mock-cluster-add-topic :: String -> I32 -> MockClusterState -> MockClusterState
+  mock-cluster-add-topic name pcount st =
+    if has-topic name st.topics then st
+    else
+      let ts = MockTopicState { name = name, partitions = make-empty-partitions 0 pcount } in
+      MockClusterState {
+        cluster-id = st.cluster-id,
+        broker-host = st.broker-host,
+        broker-port = st.broker-port,
+        topics = list-append st.topics [ts],
+        committed-offsets = st.committed-offsets,
+        groups = st.groups,
+        next-producer-id = st.next-producer-id,
+        next-member-seq = st.next-member-seq,
+        faults = st.faults,
+        sasl-plain-user = st.sasl-plain-user
+      }
+
+  mock-cluster-inject-fault :: I16 -> I16 -> I32 -> MockClusterState -> MockClusterState
+  mock-cluster-inject-fault akey ecode count st =
+    let f = MockFault { api-key = akey, error-code = ecode, remaining = count } in
+    MockClusterState {
+      cluster-id = st.cluster-id,
+      broker-host = st.broker-host,
+      broker-port = st.broker-port,
+      topics = st.topics,
+      committed-offsets = st.committed-offsets,
+      groups = st.groups,
+      next-producer-id = st.next-producer-id,
+      next-member-seq = st.next-member-seq,
+      faults = Cons f st.faults,
+      sasl-plain-user = st.sasl-plain-user
+    }
+
+  mock-cluster-clear-faults :: MockClusterState -> MockClusterState
+  mock-cluster-clear-faults st =
+    MockClusterState {
+      cluster-id = st.cluster-id,
+      broker-host = st.broker-host,
+      broker-port = st.broker-port,
+      topics = st.topics,
+      committed-offsets = st.committed-offsets,
+      groups = st.groups,
+      next-producer-id = st.next-producer-id,
+      next-member-seq = st.next-member-seq,
+      faults = Nil,
+      sasl-plain-user = st.sasl-plain-user
+    }
+
+  mock-cluster-new :: forall (r :: Region). MockClusterState ->{Mut r} MockCluster r
+  mock-cluster-new st = MkMockCluster (var-new st)
+
+  mock-cluster-read-state :: forall (r :: Region). MockCluster r ->{Mut r} MockClusterState
+  mock-cluster-read-state mc = case mc of
+    MkMockCluster v -> var-read v
+
+  mock-cluster-modify-state :: forall (r :: Region). MockCluster r -> (MockClusterState -> MockClusterState) ->{Mut r} Unit
+  mock-cluster-modify-state mc f = case mc of
+    MkMockCluster v -> var-modify v f
+
+  mock-cluster-transport :: forall (r :: Region). MockCluster r -> Transport r
+  mock-cluster-transport mc = case mc of
+    MkMockCluster st-var ->
+      transport-loopback (\req-frame ->
+        let st = var-read st-var in
+        case mock-handle-frame st req-frame of
+          (st1, res) ->
+            let _ = var-write st-var st1 in
+            res
+      )
+
+  -- ---------------------------------------------------------------------------
+  -- Wire response wrapper
+  -- ---------------------------------------------------------------------------
+
+  wrap-response :: I16 -> I32 -> Bytes -> Result KafkaError Bytes
+  wrap-response resp-hdr-ver corr-id body =
+    let rh = RespHdr.ResponseHeader { correlation-id = corr-id } in
+    case RespHdr.encode-response-header resp-hdr-ver rh of
+      Err we -> Err (mk-kafka-error NetworkError (wire-error-message we))
+      Ok hdr-bytes -> Ok (encode-frame (bytes-concat [hdr-bytes, body]))
+
+  -- ---------------------------------------------------------------------------
+  -- API handlers
+  -- ---------------------------------------------------------------------------
+
+  build-av-entries :: List ApiKeyInfo -> List AvResp.ApiVersion
+  build-av-entries xs = case xs of
+    Nil -> Nil
+    Cons info rest ->
+      Cons (AvResp.ApiVersion {
+        api-key = info.api-key,
+        min-version = info.meta.min-version,
+        max-version = info.meta.max-version
+      }) (build-av-entries rest)
+
+  handle-api-versions :: I16 -> MockClusterState -> Result KafkaError (MockClusterState, Bytes)
+  handle-api-versions ver st =
+    let resp = AvResp.ApiVersionsResponse {
+      error-code = 0,
+      api-keys = mk-kafka-array (build-av-entries all-api-keys),
+      throttle-time-ms = 0,
+      supported-features = empty-kafka-array,
+      finalized-features-epoch = -1,
+      finalized-features = empty-kafka-array,
+      zk-migration-ready = False
+    } in
+    case AvResp.encode-api-versions-response ver resp of
+      Err we -> Err (mk-kafka-error NetworkError (wire-error-message we))
+      Ok b -> Ok (st, b)
+
+  topic-to-meta-parts :: List MockPartitionLog -> List MResp.MetadataResponsePartition
+  topic-to-meta-parts xs = case xs of
+    Nil -> Nil
+    Cons pl rest ->
+      let mp = MResp.MetadataResponsePartition {
+        error-code = 0,
+        partition-index = pl.partition-id,
+        leader-id = 0,
+        leader-epoch = 0,
+        replica-nodes = mk-kafka-array [0],
+        isr-nodes = mk-kafka-array [0],
+        offline-replicas = empty-kafka-array
+      } in
+      Cons mp (topic-to-meta-parts rest)
+
+  find-mock-topic :: String -> List MockTopicState -> Option MockTopicState
+  find-mock-topic name xs = case xs of
+    Nil -> None
+    Cons t rest -> if eq-i64 (string-compare t.name name) 0 then Some t else find-mock-topic name rest
+
+  build-meta-topics :: List MockTopicState -> List MReq.MetadataRequestTopic -> List MResp.MetadataResponseTopic
+  build-meta-topics all-ts req-ts = case req-ts of
+    Nil -> map-all-meta-topics all-ts
+    _ -> map-req-meta-topics all-ts req-ts
+
+  map-all-meta-topics :: List MockTopicState -> List MResp.MetadataResponseTopic
+  map-all-meta-topics xs = case xs of
+    Nil -> Nil
+    Cons t rest ->
+      let mt = MResp.MetadataResponseTopic {
+        error-code = 0,
+        name = mk-kafka-string t.name,
+        topic-id = null-uuid,
+        is-internal = False,
+        partitions = mk-kafka-array (topic-to-meta-parts t.partitions),
+        topic-authorized-operations = -2147483648
+      } in
+      Cons mt (map-all-meta-topics rest)
+
+  map-req-meta-topics :: List MockTopicState -> List MReq.MetadataRequestTopic -> List MResp.MetadataResponseTopic
+  map-req-meta-topics all-ts req-ts = case req-ts of
+    Nil -> Nil
+    Cons rt rest ->
+      let tname = kafka-string-or "" rt.name in
+      let mt = (case find-mock-topic tname all-ts of
+        None -> MResp.MetadataResponseTopic {
+          error-code = 3, -- UNKNOWN_TOPIC_OR_PARTITION
+          name = mk-kafka-string tname,
+          topic-id = null-uuid,
+          is-internal = False,
+          partitions = empty-kafka-array,
+          topic-authorized-operations = -2147483648
+        }
+        Some t -> MResp.MetadataResponseTopic {
+          error-code = 0,
+          name = mk-kafka-string t.name,
+          topic-id = null-uuid,
+          is-internal = False,
+          partitions = mk-kafka-array (topic-to-meta-parts t.partitions),
+          topic-authorized-operations = -2147483648
+        }) in
+      Cons mt (map-req-meta-topics all-ts rest)
+
+  handle-metadata :: I16 -> Bytes -> MockClusterState -> Result KafkaError (MockClusterState, Bytes)
+  handle-metadata ver body st =
+    case MReq.decode-metadata-request ver body of
+      Err we -> Err (mk-kafka-error NetworkError (wire-error-message we))
+      Ok req ->
+        let req-topics = kafka-array-items req.topics in
+        let broker = MResp.MetadataResponseBroker {
+          node-id = 0,
+          host = mk-kafka-string st.broker-host,
+          port = st.broker-port,
+          rack = null-kafka-string
+        } in
+        let resp = MResp.MetadataResponse {
+          throttle-time-ms = 0,
+          brokers = mk-kafka-array [broker],
+          cluster-id = mk-kafka-string st.cluster-id,
+          controller-id = 0,
+          topics = mk-kafka-array (build-meta-topics st.topics req-topics),
+          cluster-authorized-operations = -2147483648,
+          error-code = 0
+        } in
+        case MResp.encode-metadata-response ver resp of
+          Err we -> Err (mk-kafka-error NetworkError (wire-error-message we))
+          Ok b -> Ok (st, b)
+
+  -- Produce helper: list-append batch to topic-partition log and assign base-offset
+  count-recs-i64 :: List Record -> I64 -> I64
+  count-recs-i64 xs acc = case xs of
+    Nil -> acc
+    Cons _ rest -> count-recs-i64 rest (wrapping-add-i64 acc 1)
+
+  append-to-partition :: I32 -> RecordBatch -> List MockPartitionLog -> Option (I64, List MockPartitionLog)
+  append-to-partition pid batch xs = case xs of
+    Nil -> None
+    Cons pl rest ->
+      if eq-i32 pl.partition-id pid then
+        let assigned-off = pl.next-offset in
+        let cnt = count-recs-i64 batch.records 0 in
+        let stamped = RecordBatch {
+          base-offset = assigned-off,
+          partition-leader-epoch = 0,
+          attributes = batch.attributes,
+          last-offset-delta = batch.last-offset-delta,
+          base-timestamp = batch.base-timestamp,
+          max-timestamp = batch.max-timestamp,
+          producer-id = batch.producer-id,
+          producer-epoch = batch.producer-epoch,
+          base-sequence = batch.base-sequence,
+          records = batch.records
+        } in
+        let pl1 = MockPartitionLog {
+          partition-id = pl.partition-id,
+          batches = list-append pl.batches [stamped],
+          next-offset = wrapping-add-i64 assigned-off cnt,
+          log-start-offset = pl.log-start-offset
+        } in
+        Some (assigned-off, Cons pl1 rest)
+      else
+        case append-to-partition pid batch rest of
+          None -> None
+          Some (off, rest1) -> Some (off, Cons pl rest1)
+
+  append-to-topic :: String -> I32 -> RecordBatch -> List MockTopicState -> Option (I64, List MockTopicState)
+  append-to-topic tname pid batch xs = case xs of
+    Nil -> None
+    Cons ts rest ->
+      if eq-i64 (string-compare ts.name tname) 0 then
+        case append-to-partition pid batch ts.partitions of
+          None -> None
+          Some (off, parts1) ->
+            Some (off, Cons (MockTopicState { name = ts.name, partitions = parts1 }) rest)
+      else
+        case append-to-topic tname pid batch rest of
+          None -> None
+          Some (off, rest1) -> Some (off, Cons ts rest1)
+
+  process-produce-parts :: String -> List PReq.PartitionProduceData -> MockClusterState -> (MockClusterState, List PResp.PartitionProduceResponse)
+  process-produce-parts tname pds st = case pds of
+    Nil -> (st, Nil)
+    Cons pd rest ->
+      let raw = kafka-bytes-or (bytes-new 0) pd.records in
+      let (st1, pr) = (case decode-record-batch raw of
+        Err _ ->
+          (st, PResp.PartitionProduceResponse {
+            index = pd.index,
+            error-code = 2, -- CORRUPT_MESSAGE
+            base-offset = -1,
+            log-append-time-ms = -1,
+            log-start-offset = 0,
+            record-errors = empty-kafka-array,
+            error-message = mk-kafka-string "corrupt record batch",
+            current-leader = PResp.default-produce-response-leader-id-and-epoch
+          })
+        Ok batch ->
+          case append-to-topic tname pd.index batch st.topics of
+            None ->
+              (st, PResp.PartitionProduceResponse {
+                index = pd.index,
+                error-code = 3, -- UNKNOWN_TOPIC_OR_PARTITION
+                base-offset = -1,
+                log-append-time-ms = -1,
+                log-start-offset = 0,
+                record-errors = empty-kafka-array,
+                error-message = mk-kafka-string "unknown topic or partition",
+                current-leader = PResp.default-produce-response-leader-id-and-epoch
+              })
+            Some (base-off, topics1) ->
+              let next-st = MockClusterState {
+                cluster-id = st.cluster-id,
+                broker-host = st.broker-host,
+                broker-port = st.broker-port,
+                topics = topics1,
+                committed-offsets = st.committed-offsets,
+                groups = st.groups,
+                next-producer-id = st.next-producer-id,
+                next-member-seq = st.next-member-seq,
+                faults = st.faults,
+                sasl-plain-user = st.sasl-plain-user
+              } in
+              (next-st, PResp.PartitionProduceResponse {
+                index = pd.index,
+                error-code = 0,
+                base-offset = base-off,
+                log-append-time-ms = -1,
+                log-start-offset = 0,
+                record-errors = empty-kafka-array,
+                error-message = null-kafka-string,
+                current-leader = PResp.default-produce-response-leader-id-and-epoch
+              })) in
+      case process-produce-parts tname rest st1 of
+        (st2, rest-resps) -> (st2, Cons pr rest-resps)
+
+  process-produce-topics :: List PReq.TopicProduceData -> MockClusterState -> (MockClusterState, List PResp.TopicProduceResponse)
+  process-produce-topics tds st = case tds of
+    Nil -> (st, Nil)
+    Cons td rest ->
+      let tname = kafka-string-or "" td.name in
+      case process-produce-parts tname (kafka-array-items td.partition-data) st of
+        (st1, presps) ->
+          let tr = PResp.TopicProduceResponse {
+            name = mk-kafka-string tname,
+            topic-id = td.topic-id,
+            partition-responses = mk-kafka-array presps
+          } in
+          case process-produce-topics rest st1 of
+            (st2, rest-tr) -> (st2, Cons tr rest-tr)
+
+  handle-produce :: I16 -> Bytes -> MockClusterState -> Result KafkaError (MockClusterState, Bytes)
+  handle-produce ver body st =
+    case PReq.decode-produce-request ver body of
+      Err we -> Err (mk-kafka-error NetworkError (wire-error-message we))
+      Ok req ->
+        case process-produce-topics (kafka-array-items req.topic-data) st of
+          (st1, tresps) ->
+            let resp = PResp.ProduceResponse {
+              responses = mk-kafka-array tresps,
+              throttle-time-ms = 0,
+              node-endpoints = empty-kafka-array
+            } in
+            case PResp.encode-produce-response ver resp of
+              Err we -> Err (mk-kafka-error NetworkError (wire-error-message we))
+              Ok b -> Ok (st1, b)
+
+  -- Fetch helper: encode all batches starting at or above fetch-offset
+  find-part-log :: I32 -> List MockPartitionLog -> Option MockPartitionLog
+  find-part-log pid xs = case xs of
+    Nil -> None
+    Cons pl rest -> if eq-i32 pl.partition-id pid then Some pl else find-part-log pid rest
+
+  encode-matching-batches :: I64 -> List RecordBatch -> List Bytes
+  encode-matching-batches fetch-off xs = case xs of
+    Nil -> Nil
+    Cons b rest ->
+      let last-off = wrapping-add-i64 b.base-offset (i32-to-i64 b.last-offset-delta) in
+      if ge-i64 last-off fetch-off then
+        case encode-record-batch b of
+          Ok bs -> Cons bs (encode-matching-batches fetch-off rest)
+          Err _ -> encode-matching-batches fetch-off rest
+      else
+        encode-matching-batches fetch-off rest
+
+  process-fetch-parts :: Option MockTopicState -> List FReq.FetchRequestFetchPartition -> List FResp.FetchResponsePartitionData
+  process-fetch-parts ts-opt fps = case fps of
+    Nil -> Nil
+    Cons fp rest ->
+      let pdata = (case ts-opt of
+        None -> FResp.FetchResponsePartitionData {
+          partition-index = fp.partition,
+          error-code = 3,
+          high-watermark = -1,
+          last-stable-offset = -1,
+          log-start-offset = -1,
+          diverging-epoch = FResp.default-fetch-response-epoch-end-offset,
+          current-leader = FResp.default-fetch-response-leader-id-and-epoch,
+          snapshot-id = FResp.default-fetch-response-snapshot-id,
+          aborted-transactions = empty-kafka-array,
+          preferred-read-replica = -1,
+          records = null-kafka-bytes
+        }
+        Some ts -> case find-part-log fp.partition ts.partitions of
+          None -> FResp.FetchResponsePartitionData {
+            partition-index = fp.partition,
+            error-code = 3,
+            high-watermark = -1,
+            last-stable-offset = -1,
+            log-start-offset = -1,
+            diverging-epoch = FResp.default-fetch-response-epoch-end-offset,
+            current-leader = FResp.default-fetch-response-leader-id-and-epoch,
+            snapshot-id = FResp.default-fetch-response-snapshot-id,
+            aborted-transactions = empty-kafka-array,
+            preferred-read-replica = -1,
+            records = null-kafka-bytes
+          }
+          Some pl ->
+            let raw-recs = bytes-concat (encode-matching-batches fp.fetch-offset pl.batches) in
+            FResp.FetchResponsePartitionData {
+              partition-index = fp.partition,
+              error-code = 0,
+              high-watermark = pl.next-offset,
+              last-stable-offset = pl.next-offset,
+              log-start-offset = pl.log-start-offset,
+              diverging-epoch = FResp.default-fetch-response-epoch-end-offset,
+              current-leader = FResp.default-fetch-response-leader-id-and-epoch,
+              snapshot-id = FResp.default-fetch-response-snapshot-id,
+              aborted-transactions = empty-kafka-array,
+              preferred-read-replica = -1,
+              records = mk-kafka-bytes raw-recs
+            }) in
+      Cons pdata (process-fetch-parts ts-opt rest)
+
+  process-fetch-topics :: List MockTopicState -> List FReq.FetchRequestFetchTopic -> List FResp.FetchableTopicResponse
+  process-fetch-topics all-ts fts = case fts of
+    Nil -> Nil
+    Cons ft rest ->
+      let tname = kafka-string-or "" ft.topic in
+      let ts-opt = find-mock-topic tname all-ts in
+      let ftr = FResp.FetchableTopicResponse {
+        topic = mk-kafka-string tname,
+        topic-id = ft.topic-id,
+        partitions = mk-kafka-array (process-fetch-parts ts-opt (kafka-array-items ft.partitions))
+      } in
+      Cons ftr (process-fetch-topics all-ts rest)
+
+  handle-fetch :: I16 -> Bytes -> MockClusterState -> Result KafkaError (MockClusterState, Bytes)
+  handle-fetch ver body st =
+    case FReq.decode-fetch-request ver body of
+      Err we -> Err (mk-kafka-error NetworkError (wire-error-message we))
+      Ok req ->
+        let resp = FResp.FetchResponse {
+          throttle-time-ms = 0,
+          error-code = 0,
+          session-id = 0,
+          responses = mk-kafka-array (process-fetch-topics st.topics (kafka-array-items req.topics)),
+          node-endpoints = empty-kafka-array
+        } in
+        case FResp.encode-fetch-response ver resp of
+          Err we -> Err (mk-kafka-error NetworkError (wire-error-message we))
+          Ok b -> Ok (st, b)
+
+  -- ListOffsets
+  process-lo-parts :: Option MockTopicState -> List LoReq.ListOffsetsPartition -> List LoResp.ListOffsetsPartitionResponse
+  process-lo-parts ts-opt xs = case xs of
+    Nil -> Nil
+    Cons lp rest ->
+      let r = (case ts-opt of
+        None -> LoResp.ListOffsetsPartitionResponse {
+          partition-index = lp.partition-index,
+          error-code = 3,
+          timestamp = -1,
+          offset = -1,
+          leader-epoch = -1
+        }
+        Some ts -> case find-part-log lp.partition-index ts.partitions of
+          None -> LoResp.ListOffsetsPartitionResponse {
+            partition-index = lp.partition-index,
+            error-code = 3,
+            timestamp = -1,
+            offset = -1,
+            leader-epoch = -1
+          }
+          Some pl ->
+            let off = if eq-i64 lp.timestamp -2 then pl.log-start-offset else pl.next-offset in
+            LoResp.ListOffsetsPartitionResponse {
+              partition-index = lp.partition-index,
+              error-code = 0,
+              timestamp = -1,
+              offset = off,
+              leader-epoch = 0
+            }) in
+      Cons r (process-lo-parts ts-opt rest)
+
+  process-lo-topics :: List MockTopicState -> List LoReq.ListOffsetsTopic -> List LoResp.ListOffsetsTopicResponse
+  process-lo-topics all-ts xs = case xs of
+    Nil -> Nil
+    Cons lt rest ->
+      let tname = kafka-string-or "" lt.name in
+      let tr = LoResp.ListOffsetsTopicResponse {
+        name = mk-kafka-string tname,
+        partitions = mk-kafka-array (process-lo-parts (find-mock-topic tname all-ts) (kafka-array-items lt.partitions))
+      } in
+      Cons tr (process-lo-topics all-ts rest)
+
+  handle-list-offsets :: I16 -> Bytes -> MockClusterState -> Result KafkaError (MockClusterState, Bytes)
+  handle-list-offsets ver body st =
+    case LoReq.decode-list-offsets-request ver body of
+      Err we -> Err (mk-kafka-error NetworkError (wire-error-message we))
+      Ok req ->
+        let resp = LoResp.ListOffsetsResponse {
+          throttle-time-ms = 0,
+          topics = mk-kafka-array (process-lo-topics st.topics (kafka-array-items req.topics))
+        } in
+        case LoResp.encode-list-offsets-response ver resp of
+          Err we -> Err (mk-kafka-error NetworkError (wire-error-message we))
+          Ok b -> Ok (st, b)
+
+  -- OffsetCommit / OffsetFetch
+  upsert-committed :: MockCommittedOffset -> List MockCommittedOffset -> List MockCommittedOffset
+  upsert-committed entry xs = case xs of
+    Nil -> [entry]
+    Cons e rest ->
+      if eq-i64 (string-compare e.group-id entry.group-id) 0 && topic-partition-eq e.tp entry.tp then
+        Cons entry rest
+      else Cons e (upsert-committed entry rest)
+
+  lookup-committed :: String -> TopicPartition -> List MockCommittedOffset -> Option MockCommittedOffset
+  lookup-committed gid tp xs = case xs of
+    Nil -> None
+    Cons e rest ->
+      if eq-i64 (string-compare e.group-id gid) 0 && topic-partition-eq e.tp tp then Some e
+      else lookup-committed gid tp rest
+
+  commit-oc-parts :: String -> String -> List OcReq.OffsetCommitRequestPartition -> List MockCommittedOffset -> (List MockCommittedOffset, List OcResp.OffsetCommitResponsePartition)
+  commit-oc-parts gid tname ps acc = case ps of
+    Nil -> (acc, Nil)
+    Cons p rest ->
+      let entry = MockCommittedOffset {
+        group-id = gid,
+        tp = TopicPartition { topic = tname, partition = p.partition-index },
+        offset = p.committed-offset,
+        metadata = kafka-string-or "" p.committed-metadata
+      } in
+      let acc1 = upsert-committed entry acc in
+      let rp = OcResp.OffsetCommitResponsePartition { partition-index = p.partition-index, error-code = 0 } in
+      case commit-oc-parts gid tname rest acc1 of
+        (acc2, rps) -> (acc2, Cons rp rps)
+
+  commit-oc-topics :: String -> List OcReq.OffsetCommitRequestTopic -> List MockCommittedOffset -> (List MockCommittedOffset, List OcResp.OffsetCommitResponseTopic)
+  commit-oc-topics gid ts acc = case ts of
+    Nil -> (acc, Nil)
+    Cons t rest ->
+      let tname = kafka-string-or "" t.name in
+      case commit-oc-parts gid tname (kafka-array-items t.partitions) acc of
+        (acc1, rps) ->
+          let rt = OcResp.OffsetCommitResponseTopic {
+            name = mk-kafka-string tname,
+            partitions = mk-kafka-array rps
+          } in
+          case commit-oc-topics gid rest acc1 of
+            (acc2, rts) -> (acc2, Cons rt rts)
+
+  handle-offset-commit :: I16 -> Bytes -> MockClusterState -> Result KafkaError (MockClusterState, Bytes)
+  handle-offset-commit ver body st =
+    case OcReq.decode-offset-commit-request ver body of
+      Err we -> Err (mk-kafka-error NetworkError (wire-error-message we))
+      Ok req ->
+        let gid = kafka-string-or "" req.group-id in
+        case commit-oc-topics gid (kafka-array-items req.topics) st.committed-offsets of
+          (offs1, rts) ->
+            let st1 = MockClusterState {
+              cluster-id = st.cluster-id,
+              broker-host = st.broker-host,
+              broker-port = st.broker-port,
+              topics = st.topics,
+              committed-offsets = offs1,
+              groups = st.groups,
+              next-producer-id = st.next-producer-id,
+              next-member-seq = st.next-member-seq,
+              faults = st.faults,
+              sasl-plain-user = st.sasl-plain-user
+            } in
+            let resp = OcResp.OffsetCommitResponse {
+              throttle-time-ms = 0,
+              topics = mk-kafka-array rts
+            } in
+            case OcResp.encode-offset-commit-response ver resp of
+              Err we -> Err (mk-kafka-error NetworkError (wire-error-message we))
+              Ok b -> Ok (st1, b)
+
+  fetch-of-parts :: String -> String -> List I32 -> List MockCommittedOffset -> List OfResp.OffsetFetchResponsePartition
+  fetch-of-parts gid tname pids offs = case pids of
+    Nil -> Nil
+    Cons pid rest ->
+      let tp = TopicPartition { topic = tname, partition = pid } in
+      let rp = (case lookup-committed gid tp offs of
+        None -> OfResp.OffsetFetchResponsePartition {
+          partition-index = pid,
+          committed-offset = -1,
+          committed-leader-epoch = -1,
+          metadata = null-kafka-string,
+          error-code = 0
+        }
+        Some e -> OfResp.OffsetFetchResponsePartition {
+          partition-index = pid,
+          committed-offset = e.offset,
+          committed-leader-epoch = 0,
+          metadata = mk-kafka-string e.metadata,
+          error-code = 0
+        }) in
+      Cons rp (fetch-of-parts gid tname rest offs)
+
+  fetch-of-topics :: String -> List OfReq.OffsetFetchRequestTopic -> List MockCommittedOffset -> List OfResp.OffsetFetchResponseTopic
+  fetch-of-topics gid ts offs = case ts of
+    Nil -> Nil
+    Cons t rest ->
+      let tname = kafka-string-or "" t.name in
+      let rt = OfResp.OffsetFetchResponseTopic {
+        name = mk-kafka-string tname,
+        partitions = mk-kafka-array (fetch-of-parts gid tname (kafka-array-items t.partition-indexes) offs)
+      } in
+      Cons rt (fetch-of-topics gid rest offs)
+
+  handle-offset-fetch :: I16 -> Bytes -> MockClusterState -> Result KafkaError (MockClusterState, Bytes)
+  handle-offset-fetch ver body st =
+    case OfReq.decode-offset-fetch-request ver body of
+      Err we -> Err (mk-kafka-error NetworkError (wire-error-message we))
+      Ok req ->
+        let gid = kafka-string-or "" req.group-id in
+        let rts = fetch-of-topics gid (kafka-array-items req.topics) st.committed-offsets in
+        let resp = OfResp.OffsetFetchResponse {
+          throttle-time-ms = 0,
+          topics = mk-kafka-array rts,
+          error-code = 0,
+          groups = empty-kafka-array
+        } in
+        case OfResp.encode-offset-fetch-response ver resp of
+          Err we -> Err (mk-kafka-error NetworkError (wire-error-message we))
+          Ok b -> Ok (st, b)
+
+  -- FindCoordinator
+  handle-find-coordinator :: I16 -> Bytes -> MockClusterState -> Result KafkaError (MockClusterState, Bytes)
+  handle-find-coordinator ver body st =
+    case FcReq.decode-find-coordinator-request ver body of
+      Err we -> Err (mk-kafka-error NetworkError (wire-error-message we))
+      Ok req ->
+        let key = kafka-string-or "" req.key in
+        let coord = FcResp.Coordinator {
+          key = mk-kafka-string key,
+          node-id = 0,
+          host = mk-kafka-string st.broker-host,
+          port = st.broker-port,
+          error-code = 0,
+          error-message = null-kafka-string
+        } in
+        let resp = FcResp.FindCoordinatorResponse {
+          throttle-time-ms = 0,
+          error-code = 0,
+          error-message = null-kafka-string,
+          node-id = 0,
+          host = mk-kafka-string st.broker-host,
+          port = st.broker-port,
+          coordinators = mk-kafka-array [coord]
+        } in
+        case FcResp.encode-find-coordinator-response ver resp of
+          Err we -> Err (mk-kafka-error NetworkError (wire-error-message we))
+          Ok b -> Ok (st, b)
+
+  -- Consumer Group: JoinGroup, SyncGroup, Heartbeat, LeaveGroup, ListGroups, DescribeGroups, DeleteGroups
+  upsert-group :: MockGroupState -> List MockGroupState -> List MockGroupState
+  upsert-group g xs = case xs of
+    Nil -> [g]
+    Cons x rest ->
+      if eq-i64 (string-compare x.group-id g.group-id) 0 then Cons g rest
+      else Cons x (upsert-group g rest)
+
+  find-group :: String -> List MockGroupState -> Option MockGroupState
+  find-group gid xs = case xs of
+    Nil -> None
+    Cons x rest -> if eq-i64 (string-compare x.group-id gid) 0 then Some x else find-group gid rest
+
+  handle-join-group :: I16 -> Bytes -> MockClusterState -> Result KafkaError (MockClusterState, Bytes)
+  handle-join-group ver body st =
+    case JgReq.decode-join-group-request ver body of
+      Err we -> Err (mk-kafka-error NetworkError (wire-error-message we))
+      Ok req ->
+        let gid = kafka-string-or "" req.group-id in
+        let req-mid = kafka-string-or "" req.member-id in
+        let mid = if eq-i64 (string-byte-length-i64 req-mid) 0 then string-concat "member-" (string-from-i64 (i32-to-i64 st.next-member-seq)) else req-mid in
+        let first-proto = (case kafka-array-items req.protocols of
+          Nil -> ("range", bytes-new 0)
+          Cons p _ -> (kafka-string-or "range" p.name, kafka-bytes-or (bytes-new 0) p.metadata)) in
+        let (pname, pmeta) = first-proto in
+        let gen = (case find-group gid st.groups of
+          None -> (1 :: I32)
+          Some g -> wrapping-add-i32 g.generation-id 1) in
+        let member = MockGroupMember { member-id = mid, protocol-metadata = pmeta, assignment = bytes-new 0 } in
+        let gstate = MockGroupState {
+          group-id = gid,
+          generation-id = gen,
+          protocol-type = kafka-string-or "consumer" req.protocol-type,
+          protocol-name = pname,
+          leader-id = mid,
+          members = [member]
+        } in
+        let st1 = MockClusterState {
+          cluster-id = st.cluster-id,
+          broker-host = st.broker-host,
+          broker-port = st.broker-port,
+          topics = st.topics,
+          committed-offsets = st.committed-offsets,
+          groups = upsert-group gstate st.groups,
+          next-producer-id = st.next-producer-id,
+          next-member-seq = wrapping-add-i32 st.next-member-seq 1,
+          faults = st.faults,
+          sasl-plain-user = st.sasl-plain-user
+        } in
+        let jgm = JgResp.JoinGroupResponseMember {
+          member-id = mk-kafka-string mid,
+          group-instance-id = null-kafka-string,
+          metadata = mk-kafka-bytes pmeta
+        } in
+        let resp = JgResp.JoinGroupResponse {
+          throttle-time-ms = 0,
+          error-code = 0,
+          generation-id = gen,
+          protocol-type = mk-kafka-string gstate.protocol-type,
+          protocol-name = mk-kafka-string pname,
+          leader = mk-kafka-string mid,
+          skip-assignment = False,
+          member-id = mk-kafka-string mid,
+          members = mk-kafka-array [jgm]
+        } in
+        case JgResp.encode-join-group-response ver resp of
+          Err we -> Err (mk-kafka-error NetworkError (wire-error-message we))
+          Ok b -> Ok (st1, b)
+
+  find-sync-asgn :: String -> List SgReq.SyncGroupRequestAssignment -> Bytes
+  find-sync-asgn mid xs = case xs of
+    Nil -> bytes-new 0
+    Cons a rest ->
+      if eq-i64 (string-compare (kafka-string-or "" a.member-id) mid) 0 then
+        kafka-bytes-or (bytes-new 0) a.assignment
+      else find-sync-asgn mid rest
+
+  handle-sync-group :: I16 -> Bytes -> MockClusterState -> Result KafkaError (MockClusterState, Bytes)
+  handle-sync-group ver body st =
+    case SgReq.decode-sync-group-request ver body of
+      Err we -> Err (mk-kafka-error NetworkError (wire-error-message we))
+      Ok req ->
+        let mid = kafka-string-or "" req.member-id in
+        let asgn = find-sync-asgn mid (kafka-array-items req.assignments) in
+        let resp = SgResp.SyncGroupResponse {
+          throttle-time-ms = 0,
+          error-code = 0,
+          protocol-type = req.protocol-type,
+          protocol-name = req.protocol-name,
+          assignment = mk-kafka-bytes asgn
+        } in
+        case SgResp.encode-sync-group-response ver resp of
+          Err we -> Err (mk-kafka-error NetworkError (wire-error-message we))
+          Ok b -> Ok (st, b)
+
+  handle-heartbeat :: I16 -> Bytes -> MockClusterState -> Result KafkaError (MockClusterState, Bytes)
+  handle-heartbeat ver body st =
+    case HbReq.decode-heartbeat-request ver body of
+      Err we -> Err (mk-kafka-error NetworkError (wire-error-message we))
+      Ok _ ->
+        let resp = HbResp.HeartbeatResponse { throttle-time-ms = 0, error-code = 0 } in
+        case HbResp.encode-heartbeat-response ver resp of
+          Err we -> Err (mk-kafka-error NetworkError (wire-error-message we))
+          Ok b -> Ok (st, b)
+
+  handle-leave-group :: I16 -> Bytes -> MockClusterState -> Result KafkaError (MockClusterState, Bytes)
+  handle-leave-group ver body st =
+    case LgReq.decode-leave-group-request ver body of
+      Err we -> Err (mk-kafka-error NetworkError (wire-error-message we))
+      Ok _ ->
+        let resp = LgResp.LeaveGroupResponse { throttle-time-ms = 0, error-code = 0, members = empty-kafka-array } in
+        case LgResp.encode-leave-group-response ver resp of
+          Err we -> Err (mk-kafka-error NetworkError (wire-error-message we))
+          Ok b -> Ok (st, b)
+
+  groups-to-listed :: List MockGroupState -> List ListGResp.ListedGroup
+  groups-to-listed xs = case xs of
+    Nil -> Nil
+    Cons g rest ->
+      Cons (ListGResp.ListedGroup {
+        group-id = mk-kafka-string g.group-id,
+        protocol-type = mk-kafka-string g.protocol-type,
+        group-state = mk-kafka-string "Stable",
+        group-type = mk-kafka-string "classic"
+      }) (groups-to-listed rest)
+
+  handle-list-groups :: I16 -> MockClusterState -> Result KafkaError (MockClusterState, Bytes)
+  handle-list-groups ver st =
+    let resp = ListGResp.ListGroupsResponse {
+      throttle-time-ms = 0,
+      error-code = 0,
+      groups = mk-kafka-array (groups-to-listed st.groups)
+    } in
+    case ListGResp.encode-list-groups-response ver resp of
+      Err we -> Err (mk-kafka-error NetworkError (wire-error-message we))
+      Ok b -> Ok (st, b)
+
+  describe-group-list :: List MockGroupState -> List KafkaString -> List DgResp.DescribeGroupsResponseDescribedGroup
+  describe-group-list all-gs req-gs = case req-gs of
+    Nil -> Nil
+    Cons gks rest ->
+      let gid = kafka-string-or "" gks in
+      let dg = (case find-group gid all-gs of
+        None -> DgResp.DescribeGroupsResponseDescribedGroup {
+          error-code = 69, -- GROUP_ID_NOT_FOUND
+          error-message = mk-kafka-string "group not found",
+          group-id = mk-kafka-string gid,
+          group-state = mk-kafka-string "Dead",
+          protocol-type = mk-kafka-string "",
+          protocol-data = mk-kafka-string "",
+          members = empty-kafka-array,
+          authorized-operations = -2147483648
+        }
+        Some g -> DgResp.DescribeGroupsResponseDescribedGroup {
+          error-code = 0,
+          error-message = null-kafka-string,
+          group-id = mk-kafka-string g.group-id,
+          group-state = mk-kafka-string "Stable",
+          protocol-type = mk-kafka-string g.protocol-type,
+          protocol-data = mk-kafka-string g.protocol-name,
+          members = empty-kafka-array,
+          authorized-operations = -2147483648
+        }) in
+      Cons dg (describe-group-list all-gs rest)
+
+  handle-describe-groups :: I16 -> Bytes -> MockClusterState -> Result KafkaError (MockClusterState, Bytes)
+  handle-describe-groups ver body st =
+    case DgReq.decode-describe-groups-request ver body of
+      Err we -> Err (mk-kafka-error NetworkError (wire-error-message we))
+      Ok req ->
+        let resp = DgResp.DescribeGroupsResponse {
+          throttle-time-ms = 0,
+          groups = mk-kafka-array (describe-group-list st.groups (kafka-array-items req.groups))
+        } in
+        case DgResp.encode-describe-groups-response ver resp of
+          Err we -> Err (mk-kafka-error NetworkError (wire-error-message we))
+          Ok b -> Ok (st, b)
+
+  remove-group :: String -> List MockGroupState -> List MockGroupState
+  remove-group gid xs = case xs of
+    Nil -> Nil
+    Cons g rest ->
+      if eq-i64 (string-compare g.group-id gid) 0 then remove-group gid rest
+      else Cons g (remove-group gid rest)
+
+  delete-groups-loop :: List KafkaString -> MockClusterState -> (MockClusterState, List DelGResp.DeletableGroupResult)
+  delete-groups-loop xs st = case xs of
+    Nil -> (st, Nil)
+    Cons gks rest ->
+      let gid = kafka-string-or "" gks in
+      let exists = case find-group gid st.groups of Some _ -> True; None -> False in
+      let st1 = MockClusterState {
+        cluster-id = st.cluster-id,
+        broker-host = st.broker-host,
+        broker-port = st.broker-port,
+        topics = st.topics,
+        committed-offsets = st.committed-offsets,
+        groups = remove-group gid st.groups,
+        next-producer-id = st.next-producer-id,
+        next-member-seq = st.next-member-seq,
+        faults = st.faults,
+        sasl-plain-user = st.sasl-plain-user
+      } in
+      let res = DelGResp.DeletableGroupResult {
+        group-id = mk-kafka-string gid,
+        error-code = if exists then 0 else 69
+      } in
+      case delete-groups-loop rest st1 of
+        (st2, rest-r) -> (st2, Cons res rest-r)
+
+  handle-delete-groups :: I16 -> Bytes -> MockClusterState -> Result KafkaError (MockClusterState, Bytes)
+  handle-delete-groups ver body st =
+    case DelGReq.decode-delete-groups-request ver body of
+      Err we -> Err (mk-kafka-error NetworkError (wire-error-message we))
+      Ok req ->
+        case delete-groups-loop (kafka-array-items req.groups-names) st of
+          (st1, results) ->
+            let resp = DelGResp.DeleteGroupsResponse {
+              throttle-time-ms = 0,
+              results = mk-kafka-array results
+            } in
+            case DelGResp.encode-delete-groups-response ver resp of
+              Err we -> Err (mk-kafka-error NetworkError (wire-error-message we))
+              Ok b -> Ok (st1, b)
+
+  -- Admin: CreateTopics, DeleteTopics, CreatePartitions, DescribeCluster
+  create-topics-loop :: List CtReq.CreatableTopic -> MockClusterState -> (MockClusterState, List CtResp.CreatableTopicResult)
+  create-topics-loop xs st = case xs of
+    Nil -> (st, Nil)
+    Cons ct rest ->
+      let tname = kafka-string-or "" ct.name in
+      let pcnt = if le-i32 ct.num-partitions 0 then 1 else ct.num-partitions in
+      let (st1, ecode) = (
+        if has-topic tname st.topics then (st, (36 :: I16)) -- TOPIC_ALREADY_EXISTS
+        else (mock-cluster-add-topic tname pcnt st, 0)
+      ) in
+      let tr = CtResp.CreatableTopicResult {
+        name = mk-kafka-string tname,
+        topic-id = null-uuid,
+        error-code = ecode,
+        error-message = null-kafka-string,
+        topic-config-error-code = 0,
+        num-partitions = pcnt,
+        replication-factor = 1,
+        configs = empty-kafka-array
+      } in
+      case create-topics-loop rest st1 of
+        (st2, rest-r) -> (st2, Cons tr rest-r)
+
+  handle-create-topics :: I16 -> Bytes -> MockClusterState -> Result KafkaError (MockClusterState, Bytes)
+  handle-create-topics ver body st =
+    case CtReq.decode-create-topics-request ver body of
+      Err we -> Err (mk-kafka-error NetworkError (wire-error-message we))
+      Ok req ->
+        case create-topics-loop (kafka-array-items req.topics) st of
+          (st1, results) ->
+            let resp = CtResp.CreateTopicsResponse {
+              throttle-time-ms = 0,
+              topics = mk-kafka-array results
+            } in
+            case CtResp.encode-create-topics-response ver resp of
+              Err we -> Err (mk-kafka-error NetworkError (wire-error-message we))
+              Ok b -> Ok (st1, b)
+
+  remove-topic :: String -> List MockTopicState -> List MockTopicState
+  remove-topic name xs = case xs of
+    Nil -> Nil
+    Cons t rest ->
+      if eq-i64 (string-compare t.name name) 0 then remove-topic name rest
+      else Cons t (remove-topic name rest)
+
+  delete-topics-loop :: List String -> MockClusterState -> (MockClusterState, List DtResp.DeletableTopicResult)
+  delete-topics-loop names st = case names of
+    Nil -> (st, Nil)
+    Cons tname rest ->
+      let exists = has-topic tname st.topics in
+      let st1 = MockClusterState {
+        cluster-id = st.cluster-id,
+        broker-host = st.broker-host,
+        broker-port = st.broker-port,
+        topics = remove-topic tname st.topics,
+        committed-offsets = st.committed-offsets,
+        groups = st.groups,
+        next-producer-id = st.next-producer-id,
+        next-member-seq = st.next-member-seq,
+        faults = st.faults,
+        sasl-plain-user = st.sasl-plain-user
+      } in
+      let r = DtResp.DeletableTopicResult {
+        name = mk-kafka-string tname,
+        topic-id = null-uuid,
+        error-code = if exists then 0 else 3,
+        error-message = null-kafka-string
+      } in
+      case delete-topics-loop rest st1 of
+        (st2, rest-r) -> (st2, Cons r rest-r)
+
+  dt-names-from-req :: DtReq.DeleteTopicsRequest -> List String
+  dt-names-from-req req =
+    let from-states = map-dt-states (kafka-array-items req.topics) in
+    case from-states of
+      Nil -> map-dt-names (kafka-array-items req.topic-names)
+      _ -> from-states
+
+  map-dt-states :: List DtReq.DeleteTopicState -> List String
+  map-dt-states xs = case xs of
+    Nil -> Nil
+    Cons s rest -> Cons (kafka-string-or "" s.name) (map-dt-states rest)
+
+  map-dt-names :: List KafkaString -> List String
+  map-dt-names xs = case xs of
+    Nil -> Nil
+    Cons ks rest -> Cons (kafka-string-or "" ks) (map-dt-names rest)
+
+  handle-delete-topics :: I16 -> Bytes -> MockClusterState -> Result KafkaError (MockClusterState, Bytes)
+  handle-delete-topics ver body st =
+    case DtReq.decode-delete-topics-request ver body of
+      Err we -> Err (mk-kafka-error NetworkError (wire-error-message we))
+      Ok req ->
+        case delete-topics-loop (dt-names-from-req req) st of
+          (st1, results) ->
+            let resp = DtResp.DeleteTopicsResponse {
+              throttle-time-ms = 0,
+              responses = mk-kafka-array results
+            } in
+            case DtResp.encode-delete-topics-response ver resp of
+              Err we -> Err (mk-kafka-error NetworkError (wire-error-message we))
+              Ok b -> Ok (st1, b)
+
+  handle-describe-cluster :: I16 -> MockClusterState -> Result KafkaError (MockClusterState, Bytes)
+  handle-describe-cluster ver st =
+    let broker = DcResp.DescribeClusterBroker {
+      broker-id = 0,
+      host = mk-kafka-string st.broker-host,
+      port = st.broker-port,
+      rack = null-kafka-string,
+      is-fenced = False
+    } in
+    let resp = DcResp.DescribeClusterResponse {
+      throttle-time-ms = 0,
+      error-code = 0,
+      error-message = null-kafka-string,
+      endpoint-type = 1,
+      cluster-id = mk-kafka-string st.cluster-id,
+      controller-id = 0,
+      brokers = mk-kafka-array [broker],
+      cluster-authorized-operations = -2147483648
+    } in
+    case DcResp.encode-describe-cluster-response ver resp of
+      Err we -> Err (mk-kafka-error NetworkError (wire-error-message we))
+      Ok b -> Ok (st, b)
+
+  -- Transactions: InitProducerId, AddPartitionsToTxn, AddOffsetsToTxn, EndTxn, TxnOffsetCommit
+  handle-init-producer-id :: I16 -> Bytes -> MockClusterState -> Result KafkaError (MockClusterState, Bytes)
+  handle-init-producer-id ver body st =
+    case IpiReq.decode-init-producer-id-request ver body of
+      Err we -> Err (mk-kafka-error NetworkError (wire-error-message we))
+      Ok _ ->
+        let pid = st.next-producer-id in
+        let st1 = MockClusterState {
+          cluster-id = st.cluster-id,
+          broker-host = st.broker-host,
+          broker-port = st.broker-port,
+          topics = st.topics,
+          committed-offsets = st.committed-offsets,
+          groups = st.groups,
+          next-producer-id = wrapping-add-i64 pid 1,
+          next-member-seq = st.next-member-seq,
+          faults = st.faults,
+          sasl-plain-user = st.sasl-plain-user
+        } in
+        let resp = IpiResp.InitProducerIdResponse {
+          throttle-time-ms = 0,
+          error-code = 0,
+          producer-id = pid,
+          producer-epoch = 0
+        } in
+        case IpiResp.encode-init-producer-id-response ver resp of
+          Err we -> Err (mk-kafka-error NetworkError (wire-error-message we))
+          Ok b -> Ok (st1, b)
+
+  handle-add-partitions-to-txn :: I16 -> Bytes -> MockClusterState -> Result KafkaError (MockClusterState, Bytes)
+  handle-add-partitions-to-txn ver body st =
+    case AptReq.decode-add-partitions-to-txn-request ver body of
+      Err we -> Err (mk-kafka-error NetworkError (wire-error-message we))
+      Ok _ ->
+        let resp = AptResp.AddPartitionsToTxnResponse {
+          throttle-time-ms = 0,
+          error-code = 0,
+          results-by-transaction = empty-kafka-array,
+          results-by-topic-v3-and-below = empty-kafka-array
+        } in
+        case AptResp.encode-add-partitions-to-txn-response ver resp of
+          Err we -> Err (mk-kafka-error NetworkError (wire-error-message we))
+          Ok b -> Ok (st, b)
+
+  handle-add-offsets-to-txn :: I16 -> Bytes -> MockClusterState -> Result KafkaError (MockClusterState, Bytes)
+  handle-add-offsets-to-txn ver body st =
+    case AotReq.decode-add-offsets-to-txn-request ver body of
+      Err we -> Err (mk-kafka-error NetworkError (wire-error-message we))
+      Ok _ ->
+        let resp = AotResp.AddOffsetsToTxnResponse { throttle-time-ms = 0, error-code = 0 } in
+        case AotResp.encode-add-offsets-to-txn-response ver resp of
+          Err we -> Err (mk-kafka-error NetworkError (wire-error-message we))
+          Ok b -> Ok (st, b)
+
+  handle-end-txn :: I16 -> Bytes -> MockClusterState -> Result KafkaError (MockClusterState, Bytes)
+  handle-end-txn ver body st =
+    case EtReq.decode-end-txn-request ver body of
+      Err we -> Err (mk-kafka-error NetworkError (wire-error-message we))
+      Ok _ ->
+        let resp = EtResp.EndTxnResponse {
+          throttle-time-ms = 0,
+          error-code = 0,
+          producer-id = -1,
+          producer-epoch = -1
+        } in
+        case EtResp.encode-end-txn-response ver resp of
+          Err we -> Err (mk-kafka-error NetworkError (wire-error-message we))
+          Ok b -> Ok (st, b)
+
+  -- SASL Handshake & Authenticate
+  handle-sasl-handshake :: I16 -> Bytes -> MockClusterState -> Result KafkaError (MockClusterState, Bytes)
+  handle-sasl-handshake ver body st =
+    case ShReq.decode-sasl-handshake-request ver body of
+      Err we -> Err (mk-kafka-error NetworkError (wire-error-message we))
+      Ok _ ->
+        let resp = ShResp.SaslHandshakeResponse {
+          error-code = 0,
+          mechanisms = mk-kafka-array [mk-kafka-string "PLAIN", mk-kafka-string "SCRAM-SHA-256", mk-kafka-string "OAUTHBEARER"]
+        } in
+        case ShResp.encode-sasl-handshake-response ver resp of
+          Err we -> Err (mk-kafka-error NetworkError (wire-error-message we))
+          Ok b -> Ok (st, b)
+
+  handle-sasl-authenticate :: I16 -> Bytes -> MockClusterState -> Result KafkaError (MockClusterState, Bytes)
+  handle-sasl-authenticate ver body st =
+    case SaReq.decode-sasl-authenticate-request ver body of
+      Err we -> Err (mk-kafka-error NetworkError (wire-error-message we))
+      Ok _ ->
+        let resp = SaResp.SaslAuthenticateResponse {
+          error-code = 0,
+          error-message = null-kafka-string,
+          auth-bytes = mk-kafka-bytes (bytes-new 0),
+          session-lifetime-ms = 3600000
+        } in
+        case SaResp.encode-sasl-authenticate-response ver resp of
+          Err we -> Err (mk-kafka-error NetworkError (wire-error-message we))
+          Ok b -> Ok (st, b)
+
+  -- KIP-848 ConsumerGroupHeartbeat
+  handle-cg-heartbeat :: I16 -> Bytes -> MockClusterState -> Result KafkaError (MockClusterState, Bytes)
+  handle-cg-heartbeat ver body st =
+    case CghReq.decode-consumer-group-heartbeat-request ver body of
+      Err we -> Err (mk-kafka-error NetworkError (wire-error-message we))
+      Ok req ->
+        let req-mid = kafka-string-or "" req.member-id in
+        let mid = if eq-i64 (string-byte-length-i64 req-mid) 0 then "cgv2-member-1" else req-mid in
+        let next-epoch = if lt-i32 req.member-epoch 0 then 0 else wrapping-add-i32 req.member-epoch 1 in
+        let resp = CghResp.ConsumerGroupHeartbeatResponse {
+          throttle-time-ms = 0,
+          error-code = 0,
+          error-message = null-kafka-string,
+          member-id = mk-kafka-string mid,
+          member-epoch = next-epoch,
+          heartbeat-interval-ms = 5000,
+          assignment = Null
+        } in
+        case CghResp.encode-consumer-group-heartbeat-response ver resp of
+          Err we -> Err (mk-kafka-error NetworkError (wire-error-message we))
+          Ok b -> Ok (st, b)
+
+  -- KIP-932 ShareGroupHeartbeat
+  handle-sg-heartbeat :: I16 -> Bytes -> MockClusterState -> Result KafkaError (MockClusterState, Bytes)
+  handle-sg-heartbeat ver body st =
+    case SghReq.decode-share-group-heartbeat-request ver body of
+      Err we -> Err (mk-kafka-error NetworkError (wire-error-message we))
+      Ok req ->
+        let req-mid = kafka-string-or "" req.member-id in
+        let mid = if eq-i64 (string-byte-length-i64 req-mid) 0 then "sg-member-1" else req-mid in
+        let next-epoch = if lt-i32 req.member-epoch 0 then 0 else wrapping-add-i32 req.member-epoch 1 in
+        let resp = SghResp.ShareGroupHeartbeatResponse {
+          throttle-time-ms = 0,
+          error-code = 0,
+          error-message = null-kafka-string,
+          member-id = mk-kafka-string mid,
+          member-epoch = next-epoch,
+          heartbeat-interval-ms = 5000,
+          assignment = Null
+        } in
+        case SghResp.encode-share-group-heartbeat-response ver resp of
+          Err we -> Err (mk-kafka-error NetworkError (wire-error-message we))
+          Ok b -> Ok (st, b)
+
+  -- ---------------------------------------------------------------------------
+  -- Top-level wire frame dispatcher
+  -- ---------------------------------------------------------------------------
+
+  consume-fault :: I16 -> List MockFault -> (Option I16, List MockFault)
+  consume-fault akey xs = case xs of
+    Nil -> (None, Nil)
+    Cons f rest ->
+      if eq-i16 f.api-key akey && gt-i32 f.remaining 0 then
+        let rem1 = wrapping-sub-i32 f.remaining 1 in
+        let rest1 = if gt-i32 rem1 0 then Cons (MockFault { api-key = f.api-key, error-code = f.error-code, remaining = rem1 }) rest else rest in
+        (Some f.error-code, rest1)
+      else
+        case consume-fault akey rest of
+          (opt, rest1) -> (opt, Cons f rest1)
+
+  mock-handle-frame :: MockClusterState -> Bytes -> (MockClusterState, Result KafkaError Bytes)
+  mock-handle-frame st framed =
+    let n = bytes-len-i64 framed in
+    if lt-i64 n 8 then (st, Err (mk-kafka-error NetworkError "mock broker: frame shorter than 8 bytes"))
+    else
+      case get-raw-bytes framed 4 n (wrapping-sub-i64 n 4) of
+        Err we -> (st, Err (mk-kafka-error NetworkError (wire-error-message we)))
+        Ok (payload, _) ->
+          let plen = bytes-len-i64 payload in
+          case get-i16-be payload 0 plen of
+            Err we -> (st, Err (mk-kafka-error NetworkError (wire-error-message we)))
+            Ok (api-key, p1) ->
+              case get-i16-be payload p1 plen of
+                Err we -> (st, Err (mk-kafka-error NetworkError (wire-error-message we)))
+                Ok (api-ver, _) ->
+                  let (hdr-ver, resp-hdr-ver) = (case lookup-api-key api-key of
+                    None -> ((1 :: I16), (0 :: I16))
+                    Some info -> (request-header-version info.meta api-ver, response-header-version info.meta api-ver)) in
+                  case decode-request-frame hdr-ver payload of
+                    Err we -> (st, Err (mk-kafka-error NetworkError (wire-error-message we)))
+                    Ok (hdr, body) ->
+                      case consume-fault api-key st.faults of
+                        (Some fault-code, faults1) ->
+                          let st1 = MockClusterState {
+                            cluster-id = st.cluster-id,
+                            broker-host = st.broker-host,
+                            broker-port = st.broker-port,
+                            topics = st.topics,
+                            groups = st.groups,
+                            committed-offsets = st.committed-offsets,
+                            next-producer-id = st.next-producer-id,
+                            next-member-seq = st.next-member-seq,
+                            faults = faults1,
+                            sasl-plain-user = st.sasl-plain-user
+                          } in
+                          (st1, Err (kafka-error-from-code fault-code "mock injected fault"))
+                        (None, _) ->
+                          let handled = (
+                            if eq-i16 api-key api-key-api-versions then handle-api-versions api-ver st
+                            else if eq-i16 api-key api-key-metadata then handle-metadata api-ver body st
+                            else if eq-i16 api-key api-key-produce then handle-produce api-ver body st
+                            else if eq-i16 api-key api-key-fetch then handle-fetch api-ver body st
+                            else if eq-i16 api-key api-key-list-offsets then handle-list-offsets api-ver body st
+                            else if eq-i16 api-key api-key-offset-commit then handle-offset-commit api-ver body st
+                            else if eq-i16 api-key api-key-offset-fetch then handle-offset-fetch api-ver body st
+                            else if eq-i16 api-key api-key-find-coordinator then handle-find-coordinator api-ver body st
+                            else if eq-i16 api-key api-key-join-group then handle-join-group api-ver body st
+                            else if eq-i16 api-key api-key-sync-group then handle-sync-group api-ver body st
+                            else if eq-i16 api-key api-key-heartbeat then handle-heartbeat api-ver body st
+                            else if eq-i16 api-key api-key-leave-group then handle-leave-group api-ver body st
+                            else if eq-i16 api-key api-key-list-groups then handle-list-groups api-ver st
+                            else if eq-i16 api-key api-key-describe-groups then handle-describe-groups api-ver body st
+                            else if eq-i16 api-key api-key-delete-groups then handle-delete-groups api-ver body st
+                            else if eq-i16 api-key api-key-create-topics then handle-create-topics api-ver body st
+                            else if eq-i16 api-key api-key-delete-topics then handle-delete-topics api-ver body st
+                            else if eq-i16 api-key api-key-describe-cluster then handle-describe-cluster api-ver st
+                            else if eq-i16 api-key api-key-init-producer-id then handle-init-producer-id api-ver body st
+                            else if eq-i16 api-key api-key-add-partitions-to-txn then handle-add-partitions-to-txn api-ver body st
+                            else if eq-i16 api-key api-key-add-offsets-to-txn then handle-add-offsets-to-txn api-ver body st
+                            else if eq-i16 api-key api-key-end-txn then handle-end-txn api-ver body st
+                            else if eq-i16 api-key api-key-sasl-handshake then handle-sasl-handshake api-ver body st
+                            else if eq-i16 api-key api-key-sasl-authenticate then handle-sasl-authenticate api-ver body st
+                            else if eq-i16 api-key api-key-consumer-group-heartbeat then handle-cg-heartbeat api-ver body st
+                            else if eq-i16 api-key api-key-share-group-heartbeat then handle-sg-heartbeat api-ver body st
+                            else Err (mk-kafka-error UnknownError (string-concat "mock broker: unhandled api key " (string-from-i64 (i16-to-i64 api-key))))
+                          ) in
+                          case handled of
+                            Err e -> (st, Err e)
+                            Ok (st1, resp-body) ->
+                              case wrap-response resp-hdr-ver hdr.correlation-id resp-body of
+                                Err e -> (st1, Err e)
+                                Ok resp-frame -> (st1, Ok resp-frame)

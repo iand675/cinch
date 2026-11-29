@@ -1,0 +1,129 @@
+-- | Auto-generated Kafka wire protocol module: SyncGroupRequest.
+-- API key: 14 | Valid versions: 0-5 | Flexible versions: 4+
+module Kafka.Protocol.Generated.SyncGroupRequest where
+
+  import Data.Bool
+  import Data.Bytes
+  import Data.BytesBuilder
+  import Data.Core
+  import Data.List
+  import Data.Machine
+  import Data.Option
+  import Data.Result
+  import Data.String
+  import Data.Uuid
+  import Kafka.Protocol.Primitives
+  import Kafka.Protocol.Wire
+  import Kafka.Protocol.Wire.Primitives
+  import Kafka.Protocol.Message
+
+  export SyncGroupRequestAssignment, default-sync-group-request-assignment, put-sync-group-request-assignment, get-sync-group-request-assignment, SyncGroupRequest, default-sync-group-request
+  export put-sync-group-request, get-sync-group-request, encode-sync-group-request, decode-sync-group-request, sync-group-request-meta, sync-group-request-min-version
+  export sync-group-request-max-version
+
+  record SyncGroupRequestAssignment where
+    member-id :: KafkaString
+    assignment :: KafkaBytes
+
+  default-sync-group-request-assignment :: SyncGroupRequestAssignment
+  default-sync-group-request-assignment = SyncGroupRequestAssignment { member-id = mk-kafka-string "", assignment = mk-kafka-bytes (bytes-new 0) }
+
+  put-sync-group-request-assignment :: I16 -> BytesBuilder %1 -> SyncGroupRequestAssignment -> BytesBuilder
+  put-sync-group-request-assignment ver bb0 msg =
+    let bb1 = (put-versioned-string ver 4) bb0 msg.member-id in
+    let bb2 = (put-versioned-bytes ver 4) bb1 msg.assignment in
+    if ge-i16 ver 4 then put-empty-tagged-fields bb2 else bb2
+
+  get-sync-group-request-assignment :: I16 -> Bytes -> I64 -> I64 -> Result WireError (SyncGroupRequestAssignment, I64)
+  get-sync-group-request-assignment ver buf p0 end =
+    case get-versioned-string ver 4 buf p0 end of
+      Err e -> Err e
+      Ok (v0, p1) ->
+        case get-versioned-bytes ver 4 buf p1 end of
+          Err e -> Err e
+          Ok (v1, p2) ->
+            case (if ge-i16 ver 4 then skip-tagged-fields buf p2 end else Ok p2) of
+              Err e -> Err e
+              Ok p-tags ->
+                Ok (SyncGroupRequestAssignment { member-id = v0, assignment = v1 }, p-tags)
+
+  record SyncGroupRequest where
+    group-id :: KafkaString
+    generation-id :: I32
+    member-id :: KafkaString
+    group-instance-id :: KafkaString
+    protocol-type :: KafkaString
+    protocol-name :: KafkaString
+    assignments :: KafkaArray SyncGroupRequestAssignment
+
+  default-sync-group-request :: SyncGroupRequest
+  default-sync-group-request = SyncGroupRequest { group-id = mk-kafka-string "", generation-id = 0, member-id = mk-kafka-string "", group-instance-id = null-kafka-string, protocol-type = null-kafka-string, protocol-name = null-kafka-string, assignments = empty-kafka-array }
+
+  put-sync-group-request :: I16 -> BytesBuilder %1 -> SyncGroupRequest -> BytesBuilder
+  put-sync-group-request ver bb0 msg =
+    let bb1 = (put-versioned-string ver 4) bb0 msg.group-id in
+    let bb2 = put-i32-be bb1 msg.generation-id in
+    let bb3 = (put-versioned-string ver 4) bb2 msg.member-id in
+    let bb4 = if ge-i16 ver 3 then (put-versioned-string ver 4) bb3 msg.group-instance-id else bb3 in
+    let bb5 = if ge-i16 ver 5 then (put-versioned-string ver 4) bb4 msg.protocol-type else bb4 in
+    let bb6 = if ge-i16 ver 5 then (put-versioned-string ver 4) bb5 msg.protocol-name else bb5 in
+    let bb7 = (put-versioned-array ver 4 (put-sync-group-request-assignment ver)) bb6 msg.assignments in
+    if ge-i16 ver 4 then put-empty-tagged-fields bb7 else bb7
+
+  get-sync-group-request :: I16 -> Bytes -> I64 -> I64 -> Result WireError (SyncGroupRequest, I64)
+  get-sync-group-request ver buf p0 end =
+    case get-versioned-string ver 4 buf p0 end of
+      Err e -> Err e
+      Ok (v0, p1) ->
+        case get-i32-be buf p1 end of
+          Err e -> Err e
+          Ok (v1, p2) ->
+            case get-versioned-string ver 4 buf p2 end of
+              Err e -> Err e
+              Ok (v2, p3) ->
+                case (if ge-i16 ver 3 then get-versioned-string ver 4 buf p3 end else Ok (null-kafka-string, p3)) of
+                  Err e -> Err e
+                  Ok (v3, p4) ->
+                    case (if ge-i16 ver 5 then get-versioned-string ver 4 buf p4 end else Ok (null-kafka-string, p4)) of
+                      Err e -> Err e
+                      Ok (v4, p5) ->
+                        case (if ge-i16 ver 5 then get-versioned-string ver 4 buf p5 end else Ok (null-kafka-string, p5)) of
+                          Err e -> Err e
+                          Ok (v5, p6) ->
+                            case get-versioned-array ver 4 (get-sync-group-request-assignment ver) buf p6 end of
+                              Err e -> Err e
+                              Ok (v6, p7) ->
+                                case (if ge-i16 ver 4 then skip-tagged-fields buf p7 end else Ok p7) of
+                                  Err e -> Err e
+                                  Ok p-tags ->
+                                    Ok (SyncGroupRequest { group-id = v0, generation-id = v1, member-id = v2, group-instance-id = v3, protocol-type = v4, protocol-name = v5, assignments = v6 }, p-tags)
+
+  sync-group-request-min-version :: I16
+  sync-group-request-min-version = 0
+
+  sync-group-request-max-version :: I16
+  sync-group-request-max-version = 5
+
+  sync-group-request-meta :: MessageMeta
+  sync-group-request-meta = MessageMeta { api-key = 14, min-version = 0, max-version = 5, flexible-version = Some 4 }
+
+  encode-sync-group-request :: I16 -> SyncGroupRequest -> Result WireError Bytes
+  encode-sync-group-request ver msg =
+    if ge-i16 ver 0 && le-i16 ver 5 then
+      Ok (run-wire-put-with (put-sync-group-request ver) msg)
+    else
+      Err (WireUnsupportedVersion "SyncGroupRequest" ver)
+
+  decode-sync-group-request :: I16 -> Bytes -> Result WireError SyncGroupRequest
+  decode-sync-group-request ver buf =
+    if ge-i16 ver 0 && le-i16 ver 5 then
+      run-wire-get (get-sync-group-request ver) buf
+    else
+      Err (WireUnsupportedVersion "SyncGroupRequest" ver)
+
+  implicit instance KafkaMessage_SyncGroupRequest :: KafkaMessage SyncGroupRequest where
+    message-meta _ = sync-group-request-meta
+
+  implicit instance WireCodec_SyncGroupRequest :: WireCodec SyncGroupRequest where
+    wire-encode ver msg = encode-sync-group-request ver msg
+    wire-decode ver buf = decode-sync-group-request ver buf

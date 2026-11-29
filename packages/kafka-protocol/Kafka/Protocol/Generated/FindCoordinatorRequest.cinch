@@ -1,0 +1,82 @@
+-- | Auto-generated Kafka wire protocol module: FindCoordinatorRequest.
+-- API key: 10 | Valid versions: 0-6 | Flexible versions: 3+
+module Kafka.Protocol.Generated.FindCoordinatorRequest where
+
+  import Data.Bool
+  import Data.Bytes
+  import Data.BytesBuilder
+  import Data.Core
+  import Data.List
+  import Data.Machine
+  import Data.Option
+  import Data.Result
+  import Data.String
+  import Data.Uuid
+  import Kafka.Protocol.Primitives
+  import Kafka.Protocol.Wire
+  import Kafka.Protocol.Wire.Primitives
+  import Kafka.Protocol.Message
+
+  export FindCoordinatorRequest, default-find-coordinator-request, put-find-coordinator-request, get-find-coordinator-request, encode-find-coordinator-request, decode-find-coordinator-request
+  export find-coordinator-request-meta, find-coordinator-request-min-version, find-coordinator-request-max-version
+
+  record FindCoordinatorRequest where
+    key :: KafkaString
+    key-type :: I8
+    coordinator-keys :: KafkaArray KafkaString
+
+  default-find-coordinator-request :: FindCoordinatorRequest
+  default-find-coordinator-request = FindCoordinatorRequest { key = mk-kafka-string "", key-type = 0, coordinator-keys = empty-kafka-array }
+
+  put-find-coordinator-request :: I16 -> BytesBuilder %1 -> FindCoordinatorRequest -> BytesBuilder
+  put-find-coordinator-request ver bb0 msg =
+    let bb1 = if le-i16 ver 3 then (put-versioned-string ver 3) bb0 msg.key else bb0 in
+    let bb2 = if ge-i16 ver 1 then put-i8 bb1 msg.key-type else bb1 in
+    let bb3 = if ge-i16 ver 4 then (put-versioned-array ver 3 (put-versioned-string ver 3)) bb2 msg.coordinator-keys else bb2 in
+    if ge-i16 ver 3 then put-empty-tagged-fields bb3 else bb3
+
+  get-find-coordinator-request :: I16 -> Bytes -> I64 -> I64 -> Result WireError (FindCoordinatorRequest, I64)
+  get-find-coordinator-request ver buf p0 end =
+    case (if le-i16 ver 3 then get-versioned-string ver 3 buf p0 end else Ok (mk-kafka-string "", p0)) of
+      Err e -> Err e
+      Ok (v0, p1) ->
+        case (if ge-i16 ver 1 then get-i8 buf p1 end else Ok (0, p1)) of
+          Err e -> Err e
+          Ok (v1, p2) ->
+            case (if ge-i16 ver 4 then get-versioned-array ver 3 (get-versioned-string ver 3) buf p2 end else Ok (empty-kafka-array, p2)) of
+              Err e -> Err e
+              Ok (v2, p3) ->
+                case (if ge-i16 ver 3 then skip-tagged-fields buf p3 end else Ok p3) of
+                  Err e -> Err e
+                  Ok p-tags ->
+                    Ok (FindCoordinatorRequest { key = v0, key-type = v1, coordinator-keys = v2 }, p-tags)
+
+  find-coordinator-request-min-version :: I16
+  find-coordinator-request-min-version = 0
+
+  find-coordinator-request-max-version :: I16
+  find-coordinator-request-max-version = 6
+
+  find-coordinator-request-meta :: MessageMeta
+  find-coordinator-request-meta = MessageMeta { api-key = 10, min-version = 0, max-version = 6, flexible-version = Some 3 }
+
+  encode-find-coordinator-request :: I16 -> FindCoordinatorRequest -> Result WireError Bytes
+  encode-find-coordinator-request ver msg =
+    if ge-i16 ver 0 && le-i16 ver 6 then
+      Ok (run-wire-put-with (put-find-coordinator-request ver) msg)
+    else
+      Err (WireUnsupportedVersion "FindCoordinatorRequest" ver)
+
+  decode-find-coordinator-request :: I16 -> Bytes -> Result WireError FindCoordinatorRequest
+  decode-find-coordinator-request ver buf =
+    if ge-i16 ver 0 && le-i16 ver 6 then
+      run-wire-get (get-find-coordinator-request ver) buf
+    else
+      Err (WireUnsupportedVersion "FindCoordinatorRequest" ver)
+
+  implicit instance KafkaMessage_FindCoordinatorRequest :: KafkaMessage FindCoordinatorRequest where
+    message-meta _ = find-coordinator-request-meta
+
+  implicit instance WireCodec_FindCoordinatorRequest :: WireCodec FindCoordinatorRequest where
+    wire-encode ver msg = encode-find-coordinator-request ver msg
+    wire-decode ver buf = decode-find-coordinator-request ver buf

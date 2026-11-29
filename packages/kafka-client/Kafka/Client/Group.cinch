@@ -1,0 +1,310 @@
+-- | Consumer Group coordination: Classic protocol (FindCoordinator, JoinGroup,
+-- SyncGroup, Heartbeat, LeaveGroup), KIP-848 ConsumerGroupV2 heartbeat, and
+-- KIP-932 ShareGroup heartbeat.
+module Kafka.Client.Group where
+
+  import Data.Bool
+  import Data.Bytes
+  import Data.Core
+  import Data.List
+  import Data.Machine
+  import Data.Option
+  import Data.Result
+  import Data.String
+  import Kafka.Common
+  import Kafka.Errors
+  import Kafka.Protocol.Primitives
+  import Kafka.Protocol.Wire
+  import Kafka.Protocol.VersionNegotiation
+  import Kafka.Protocol.Generated.FindCoordinatorRequest as FcReq
+  import Kafka.Protocol.Generated.FindCoordinatorResponse as FcResp
+  import Kafka.Protocol.Generated.JoinGroupRequest as JgReq
+  import Kafka.Protocol.Generated.JoinGroupResponse as JgResp
+  import Kafka.Protocol.Generated.SyncGroupRequest as SgReq
+  import Kafka.Protocol.Generated.SyncGroupResponse as SgResp
+  import Kafka.Protocol.Generated.HeartbeatRequest as HbReq
+  import Kafka.Protocol.Generated.HeartbeatResponse as HbResp
+  import Kafka.Protocol.Generated.LeaveGroupRequest as LgReq
+  import Kafka.Protocol.Generated.LeaveGroupResponse as LgResp
+  import Kafka.Protocol.Generated.ConsumerGroupHeartbeatRequest as CghReq
+  import Kafka.Protocol.Generated.ConsumerGroupHeartbeatResponse as CghResp
+  import Kafka.Protocol.Generated.ShareGroupHeartbeatRequest as SghReq
+  import Kafka.Protocol.Generated.ShareGroupHeartbeatResponse as SghResp
+  import Kafka.Network.Connection
+  import Kafka.Client.Assignor
+  import Kafka.Client.Config
+  import Kafka.Client.Consumer
+  import Kafka.Client.Metadata
+
+  export GroupMembership, ConsumerGroupV2State, ShareGroupState
+  export find-group-coordinator, group-join-and-sync, group-heartbeat, group-leave
+  export consumer-group-v2-heartbeat, share-group-heartbeat
+
+  record GroupMembership where
+    group-id :: String
+    member-id :: String
+    generation-id :: I32
+    leader-id :: String
+    protocol-name :: String
+    assigned-partitions :: List TopicPartition
+
+  record ConsumerGroupV2State where
+    group-id :: String
+    member-id :: String
+    member-epoch :: I32
+    heartbeat-interval-ms :: I32
+
+  record ShareGroupState where
+    group-id :: String
+    member-id :: String
+    member-epoch :: I32
+    heartbeat-interval-ms :: I32
+
+  find-group-coordinator :: forall (r :: Region). using (io :: Io r) => BrokerConnection r -> String -> I8 ->{IO r, Mut r} Result KafkaError BrokerAddress
+  find-group-coordinator conn key key-type =
+    let bav = conn-api-versions conn in
+    let ver = (case negotiate-for-meta bav FcReq.find-coordinator-request-meta 3 of
+      Ok v -> if gt-i16 v 3 then 3 else v
+      Err _ -> 3) in
+    let req = FcReq.FindCoordinatorRequest {
+      key = mk-kafka-string key,
+      key-type = key-type,
+      coordinator-keys = mk-kafka-array [mk-kafka-string key]
+    } in
+    case FcReq.encode-find-coordinator-request ver req of
+      Err we -> Err (mk-kafka-error NetworkError (wire-error-message we))
+      Ok body ->
+        case conn-send-rpc conn FcReq.find-coordinator-request-meta ver body of
+          Err e -> Err e
+          Ok resp-body ->
+            case FcResp.decode-find-coordinator-response ver resp-body of
+              Err we -> Err (mk-kafka-error NetworkError (wire-error-message we))
+              Ok resp ->
+                if ne-i16 resp.error-code 0 then
+                  Err (kafka-error-from-code resp.error-code "FindCoordinator")
+                else
+                  Ok (BrokerAddress { host = kafka-string-or "" resp.host, port = resp.port })
+
+  decode-member-subs :: List JgResp.JoinGroupResponseMember -> List MemberSubscription
+  decode-member-subs xs = case xs of
+    Nil -> Nil
+    Cons m rest ->
+      let mid = kafka-string-or "" m.member-id in
+      let raw = kafka-bytes-or (bytes-new 0) m.metadata in
+      let (ts, owned) = (case decode-subscription raw of
+        Ok pair -> pair
+        Err _ -> (Nil, Nil)) in
+      Cons (MemberSubscription { member-id = mid, topics = ts, owned-partitions = owned }) (decode-member-subs rest)
+
+  encode-member-asgns :: List MemberAssignment -> List SgReq.SyncGroupRequestAssignment
+  encode-member-asgns xs = case xs of
+    Nil -> Nil
+    Cons ma rest ->
+      let bs = case encode-assignment ma.partitions of Ok b -> b; Err _ -> bytes-new 0 in
+      Cons (SgReq.SyncGroupRequestAssignment {
+        member-id = mk-kafka-string ma.member-id,
+        assignment = mk-kafka-bytes bs
+      }) (encode-member-asgns rest)
+
+  -- | Execute a classic consumer group JoinGroup + SyncGroup rebalance cycle.
+  group-join-and-sync :: forall (r :: Region). using (io :: Io r) => BrokerConnection r -> GroupConfig -> AssignorStrategy -> List (String, I32) ->{IO r, Mut r} Result KafkaError GroupMembership
+  group-join-and-sync conn gcfg strat topic-counts =
+    case encode-subscription gcfg.topics Nil of
+      Err we -> Err (mk-kafka-error NetworkError (wire-error-message we))
+      Ok sub-bytes ->
+        let proto = JgReq.JoinGroupRequestProtocol {
+          name = mk-kafka-string (assignor-name strat),
+          metadata = mk-kafka-bytes sub-bytes
+        } in
+        let jver = (case negotiate-for-meta (conn-api-versions conn) JgReq.join-group-request-meta 7 of
+          Ok v -> if gt-i16 v 7 then 7 else v
+          Err _ -> 7) in
+        let jreq = JgReq.JoinGroupRequest {
+          group-id = mk-kafka-string gcfg.consumer.group-id,
+          session-timeout-ms = gcfg.consumer.session-timeout-ms,
+          rebalance-timeout-ms = gcfg.consumer.rebalance-timeout-ms,
+          member-id = mk-kafka-string "",
+          group-instance-id = null-kafka-string,
+          protocol-type = mk-kafka-string "consumer",
+          protocols = mk-kafka-array [proto],
+          reason = null-kafka-string
+        } in
+        case JgReq.encode-join-group-request jver jreq of
+          Err we -> Err (mk-kafka-error NetworkError (wire-error-message we))
+          Ok jbody ->
+            case conn-send-rpc conn JgReq.join-group-request-meta jver jbody of
+              Err e -> Err e
+              Ok jresp-body ->
+                case JgResp.decode-join-group-response jver jresp-body of
+                  Err we -> Err (mk-kafka-error NetworkError (wire-error-message we))
+                  Ok jresp ->
+                    if ne-i16 jresp.error-code 0 then
+                      Err (kafka-error-from-code jresp.error-code "JoinGroup")
+                    else
+                      let mid = kafka-string-or "" jresp.member-id in
+                      let leader = kafka-string-or "" jresp.leader in
+                      let is-leader = eq-i64 (string-compare mid leader) 0 in
+                      let sync-asgns = (
+                        if is-leader then
+                          let subs = decode-member-subs (kafka-array-items jresp.members) in
+                          let asgns = assign-partitions strat topic-counts subs in
+                          encode-member-asgns asgns
+                        else Nil
+                      ) in
+                      let sver = (case negotiate-for-meta (conn-api-versions conn) SgReq.sync-group-request-meta 5 of
+                        Ok v -> if gt-i16 v 5 then 5 else v
+                        Err _ -> 5) in
+                      let sreq = SgReq.SyncGroupRequest {
+                        group-id = mk-kafka-string gcfg.consumer.group-id,
+                        generation-id = jresp.generation-id,
+                        member-id = mk-kafka-string mid,
+                        group-instance-id = null-kafka-string,
+                        protocol-type = mk-kafka-string "consumer",
+                        protocol-name = jresp.protocol-name,
+                        assignments = mk-kafka-array sync-asgns
+                      } in
+                      case SgReq.encode-sync-group-request sver sreq of
+                        Err we -> Err (mk-kafka-error NetworkError (wire-error-message we))
+                        Ok sbody ->
+                          case conn-send-rpc conn SgReq.sync-group-request-meta sver sbody of
+                            Err e -> Err e
+                            Ok sresp-body ->
+                              case SgResp.decode-sync-group-response sver sresp-body of
+                                Err we -> Err (mk-kafka-error NetworkError (wire-error-message we))
+                                Ok sresp ->
+                                  if ne-i16 sresp.error-code 0 then
+                                    Err (kafka-error-from-code sresp.error-code "SyncGroup")
+                                  else
+                                    let raw-asgn = kafka-bytes-or (bytes-new 0) sresp.assignment in
+                                    case decode-assignment raw-asgn of
+                                      Err we -> Err (mk-kafka-error NetworkError (wire-error-message we))
+                                      Ok assigned-tps ->
+                                        Ok (GroupMembership {
+                                          group-id = gcfg.consumer.group-id,
+                                          member-id = mid,
+                                          generation-id = jresp.generation-id,
+                                          leader-id = leader,
+                                          protocol-name = kafka-string-or (assignor-name strat) jresp.protocol-name,
+                                          assigned-partitions = assigned-tps
+                                        })
+
+  group-heartbeat :: forall (r :: Region). using (io :: Io r) => BrokerConnection r -> GroupMembership ->{IO r, Mut r} Result KafkaError Unit
+  group-heartbeat conn mem =
+    let ver = (case negotiate-for-meta (conn-api-versions conn) HbReq.heartbeat-request-meta 4 of
+      Ok v -> if gt-i16 v 4 then 4 else v
+      Err _ -> 4) in
+    let req = HbReq.HeartbeatRequest {
+      group-id = mk-kafka-string mem.group-id,
+      generation-id = mem.generation-id,
+      member-id = mk-kafka-string mem.member-id,
+      group-instance-id = null-kafka-string
+    } in
+    case HbReq.encode-heartbeat-request ver req of
+      Err we -> Err (mk-kafka-error NetworkError (wire-error-message we))
+      Ok body ->
+        case conn-send-rpc conn HbReq.heartbeat-request-meta ver body of
+          Err e -> Err e
+          Ok resp-body ->
+            case HbResp.decode-heartbeat-response ver resp-body of
+              Err we -> Err (mk-kafka-error NetworkError (wire-error-message we))
+              Ok resp ->
+                if ne-i16 resp.error-code 0 then Err (kafka-error-from-code resp.error-code "Heartbeat")
+                else Ok ()
+
+  group-leave :: forall (r :: Region). using (io :: Io r) => BrokerConnection r -> GroupMembership ->{IO r, Mut r} Result KafkaError Unit
+  group-leave conn mem =
+    let ver = (case negotiate-for-meta (conn-api-versions conn) LgReq.leave-group-request-meta 4 of
+      Ok v -> if gt-i16 v 4 then 4 else v
+      Err _ -> 4) in
+    let m = LgReq.MemberIdentity {
+      member-id = mk-kafka-string mem.member-id,
+      group-instance-id = null-kafka-string,
+      reason = null-kafka-string
+    } in
+    let req = LgReq.LeaveGroupRequest {
+      group-id = mk-kafka-string mem.group-id,
+      member-id = mk-kafka-string mem.member-id,
+      members = mk-kafka-array [m]
+    } in
+    case LgReq.encode-leave-group-request ver req of
+      Err we -> Err (mk-kafka-error NetworkError (wire-error-message we))
+      Ok body ->
+        case conn-send-rpc conn LgReq.leave-group-request-meta ver body of
+          Err e -> Err e
+          Ok resp-body ->
+            case LgResp.decode-leave-group-response ver resp-body of
+              Err we -> Err (mk-kafka-error NetworkError (wire-error-message we))
+              Ok resp ->
+                if ne-i16 resp.error-code 0 then Err (kafka-error-from-code resp.error-code "LeaveGroup")
+                else Ok ()
+
+  map-kstrs :: List String -> List KafkaString
+  map-kstrs xs = case xs of
+    Nil -> Nil
+    Cons s rest -> Cons (mk-kafka-string s) (map-kstrs rest)
+
+  -- | KIP-848 next-gen ConsumerGroupHeartbeat RPC.
+  consumer-group-v2-heartbeat :: forall (r :: Region). using (io :: Io r) => BrokerConnection r -> String -> String -> I32 -> List String ->{IO r, Mut r} Result KafkaError ConsumerGroupV2State
+  consumer-group-v2-heartbeat conn gid mid epoch topics =
+    let req = CghReq.ConsumerGroupHeartbeatRequest {
+      group-id = mk-kafka-string gid,
+      member-id = mk-kafka-string mid,
+      member-epoch = epoch,
+      instance-id = null-kafka-string,
+      rack-id = null-kafka-string,
+      rebalance-timeout-ms = 60000,
+      subscribed-topic-names = mk-kafka-array (map-kstrs topics),
+      subscribed-topic-regex = null-kafka-string,
+      server-assignor = null-kafka-string,
+      topic-partitions = empty-kafka-array
+    } in
+    case CghReq.encode-consumer-group-heartbeat-request 0 req of
+      Err we -> Err (mk-kafka-error NetworkError (wire-error-message we))
+      Ok body ->
+        case conn-send-rpc conn CghReq.consumer-group-heartbeat-request-meta 0 body of
+          Err e -> Err e
+          Ok resp-body ->
+            case CghResp.decode-consumer-group-heartbeat-response 0 resp-body of
+              Err we -> Err (mk-kafka-error NetworkError (wire-error-message we))
+              Ok resp ->
+                if ne-i16 resp.error-code 0 then
+                  Err (kafka-error-from-code resp.error-code "ConsumerGroupHeartbeat")
+                else
+                  Ok (ConsumerGroupV2State {
+                    group-id = gid,
+                    member-id = kafka-string-or mid resp.member-id,
+                    member-epoch = resp.member-epoch,
+                    heartbeat-interval-ms = resp.heartbeat-interval-ms
+                  })
+
+  -- | KIP-932 ShareGroupHeartbeat RPC.
+  share-group-heartbeat :: forall (r :: Region). using (io :: Io r) => BrokerConnection r -> String -> String -> I32 -> List String ->{IO r, Mut r} Result KafkaError ShareGroupState
+  share-group-heartbeat conn gid mid epoch topics =
+    let ver = (case negotiate-for-meta (conn-api-versions conn) SghReq.share-group-heartbeat-request-meta 0 of
+      Ok v -> v
+      Err _ -> 0) in
+    let req = SghReq.ShareGroupHeartbeatRequest {
+      group-id = mk-kafka-string gid,
+      member-id = mk-kafka-string mid,
+      member-epoch = epoch,
+      rack-id = null-kafka-string,
+      subscribed-topic-names = mk-kafka-array (map-kstrs topics)
+    } in
+    case SghReq.encode-share-group-heartbeat-request ver req of
+      Err we -> Err (mk-kafka-error NetworkError (wire-error-message we))
+      Ok body ->
+        case conn-send-rpc conn SghReq.share-group-heartbeat-request-meta ver body of
+          Err e -> Err e
+          Ok resp-body ->
+            case SghResp.decode-share-group-heartbeat-response ver resp-body of
+              Err we -> Err (mk-kafka-error NetworkError (wire-error-message we))
+              Ok resp ->
+                if ne-i16 resp.error-code 0 then
+                  Err (kafka-error-from-code resp.error-code "ShareGroupHeartbeat")
+                else
+                  Ok (ShareGroupState {
+                    group-id = gid,
+                    member-id = kafka-string-or mid resp.member-id,
+                    member-epoch = resp.member-epoch,
+                    heartbeat-interval-ms = resp.heartbeat-interval-ms
+                  })

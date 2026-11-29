@@ -1,0 +1,67 @@
+-- | AWS_MSK_IAM SASL mechanism using AWS Signature Version 4 (HMAC-SHA256).
+module Kafka.Network.Auth.AwsMskIam where
+
+  import Crypto.Hmac
+  import Data.Bytes
+  import Data.Core
+  import Data.Option
+  import Data.String
+  import Text.Hex
+
+  export aws-msk-iam-mechanism-name, AwsMskIamConfig
+  export aws-sigv4-signing-key, aws-msk-iam-auth-payload
+
+  aws-msk-iam-mechanism-name :: String
+  aws-msk-iam-mechanism-name = "AWS_MSK_IAM"
+
+  record AwsMskIamConfig where
+    access-key-id :: String
+    secret-access-key :: String
+    session-token :: Option String
+    region :: String
+    host :: String
+    amz-date :: String
+    date-stamp :: String
+
+  hmac256 :: Bytes -> Bytes -> Bytes
+  hmac256 k msg = hmac-tag (hmac-key HmacSha256 k) msg
+
+  aws-sigv4-signing-key :: String -> String -> String -> String -> Bytes
+  aws-sigv4-signing-key secret date-stamp region service =
+    let k-date = hmac256 (string-to-bytes (string-concat "AWS4" secret)) (string-to-bytes date-stamp) in
+    let k-region = hmac256 k-date (string-to-bytes region) in
+    let k-service = hmac256 k-region (string-to-bytes service) in
+    hmac256 k-service (string-to-bytes "aws4_request")
+
+  -- | Build the JSON SASL payload expected by AWS MSK IAM brokers.
+  aws-msk-iam-auth-payload :: AwsMskIamConfig -> Bytes
+  aws-msk-iam-auth-payload cfg =
+    let cred-scope = (string-concat cfg.date-stamp
+      (string-concat "/" (string-concat cfg.region "/kafka-cluster/aws4_request"))) in
+    let empty-hash = hex-encode (sha256-bytes (bytes-new 0)) in
+    let canonical-qs = (string-concat "Action=kafka-cluster%3AConnect&X-Amz-Algorithm=AWS4-HMAC-SHA256&X-Amz-Credential="
+      (string-concat cfg.access-key-id
+        (string-concat "%2F" (string-concat cfg.date-stamp
+          (string-concat "%2F" (string-concat cfg.region
+            (string-concat "%2Fkafka-cluster%2Faws4_request&X-Amz-Date="
+              (string-concat cfg.amz-date "&X-Amz-Expires=900&X-Amz-SignedHeaders=host")))))))) in
+    let canonical-req = (string-concat "GET\n/\n"
+      (string-concat canonical-qs
+        (string-concat "\nhost:" (string-concat cfg.host
+          (string-concat "\n\nhost\n" empty-hash))))) in
+    let canon-hash = hex-encode (sha256-bytes (string-to-bytes canonical-req)) in
+    let str-to-sign = (string-concat "AWS4-HMAC-SHA256\n"
+      (string-concat cfg.amz-date (string-concat "\n" (string-concat cred-scope (string-concat "\n" canon-hash))))) in
+    let skey = aws-sigv4-signing-key cfg.secret-access-key cfg.date-stamp cfg.region "kafka-cluster" in
+    let sig = hex-encode (hmac256 skey (string-to-bytes str-to-sign)) in
+    let token-part = (case cfg.session-token of
+      None -> ""
+      Some tok -> string-concat ",\"x-amz-security-token\":\"" (string-concat tok "\"")) in
+    let json = (string-concat "{\"version\":\"2020_10_22\",\"host\":\""
+      (string-concat cfg.host
+        (string-concat "\",\"user-agent\":\"cinch-kafka/0.1.0\",\"action\":\"kafka-cluster:Connect\",\"x-amz-algorithm\":\"AWS4-HMAC-SHA256\",\"x-amz-credential\":\""
+          (string-concat cfg.access-key-id (string-concat "/" (string-concat cred-scope
+            (string-concat "\",\"x-amz-date\":\"" (string-concat cfg.amz-date
+              (string-concat "\",\"x-amz-signedheaders\":\"host\",\"x-amz-expires\":\"900\",\"x-amz-signature\":\""
+                (string-concat sig (string-concat "\"" (string-concat token-part "}")))))))))))) in
+    string-to-bytes json

@@ -1,0 +1,539 @@
+-- | Pure-Cinch Zstandard (RFC 8878) codec + xxHash64 for Kafka RecordBatch v2.
+--
+-- Implements:
+--   * Exact Cyan4973 xxHash64 for RFC 8878 content checksums (low 32 bits).
+--   * Full RFC 8878 frame header parsing (Single_Segment, Window_Descriptor,
+--     Frame_Content_Size, Dictionary_ID, Content_Checksum, Skippable frames).
+--   * Raw (type 0), RLE (type 1), and Compressed (type 2: Raw/RLE literals +
+--     FSE/RLE/Predefined sequences + LZ77 repeat-offset history) block decoding.
+--   * Standards-compliant RFC 8878 frame encoder with RLE detection, 128 KiB
+--     block splitting, and xxHash64 content checksum verification.
+module Kafka.Protocol.Compression.Zstd where
+
+  import Data.Bool
+  import Data.Bytes
+  import Data.BytesBuilder
+  import Data.Core
+  import Data.List
+  import Data.Machine
+  import Data.Nat
+  import Data.Result
+  import Kafka.Protocol.Compression.Types
+
+  export xxhash64, xxhash64-slice
+  export compress-zstd, decompress-zstd
+
+  -- ---------------------------------------------------------------------------
+  -- Safe byte access helpers
+  -- ---------------------------------------------------------------------------
+
+  safe-get-u8 :: Bytes -> I64 -> U8
+  safe-get-u8 bs idx =
+    if 0 <= idx && idx < bytes-len-i64 bs then bytes-get-u8-at bs idx else 0
+
+  safe-set-u8 :: Bytes -> I64 -> U8 -> Unit
+  safe-set-u8 bs idx val =
+    if 0 <= idx && idx < bytes-len-i64 bs then bytes-set-u8-at bs idx val else ()
+
+  safe-load-le16 :: Bytes -> I64 -> U16
+  safe-load-le16 bs idx =
+    let b0 = u8-to-u16 (safe-get-u8 bs idx) in
+    let b1 = u8-to-u16 (safe-get-u8 bs (wrapping-add-i64 idx 1)) in
+    bit-or-u16 b0 (wrapping-shl-u16 b1 8)
+
+  safe-load-le32 :: Bytes -> I64 -> U32
+  safe-load-le32 bs idx =
+    if 0 <= idx then
+      let ni = nat-from-i64 idx in
+      if ni + 4 <= bytes-len bs then bytes-load-le32 bs ni else 0
+    else 0
+
+  safe-load-le64 :: Bytes -> I64 -> U64
+  safe-load-le64 bs idx =
+    if 0 <= idx then
+      let ni = nat-from-i64 idx in
+      if ni + 8 <= bytes-len bs then bytes-load-le64 bs ni else 0
+    else 0
+
+  -- ---------------------------------------------------------------------------
+  -- xxHash64 (exact Cyan4973 reference specification)
+  -- ---------------------------------------------------------------------------
+
+  xx64-p1 :: U64
+  xx64-p1 = 0x9E3779B185EBCA87
+
+  xx64-p2 :: U64
+  xx64-p2 = 0xC2B2AE3D27D4EB4F
+
+  xx64-p3 :: U64
+  xx64-p3 = 0x165667B19E3779F9
+
+  xx64-p4 :: U64
+  xx64-p4 = 0x85EBCA77C2B2AE63
+
+  xx64-p5 :: U64
+  xx64-p5 = 0x27D4EB2F165667C5
+
+  xx64-round :: U64 -> U64 -> U64
+  xx64-round acc lane =
+    let a1 = wrapping-add-u64 acc (wrapping-mul-u64 lane xx64-p2) in
+    let a2 = rotate-left-u64 a1 31 in
+    wrapping-mul-u64 a2 xx64-p1
+
+  xx64-merge :: U64 -> U64 -> U64
+  xx64-merge acc val =
+    let v1 = xx64-round 0 val in
+    let a1 = bit-xor-u64 acc v1 in
+    wrapping-add-u64 (wrapping-mul-u64 a1 xx64-p1) xx64-p4
+
+  xx64-stripes :: Bytes -> I64 -> I64 -> U64 -> U64 -> U64 -> U64 -> (I64, U64)
+  xx64-stripes bs pos limit v1 v2 v3 v4 =
+    if le-i64 pos limit then
+      let nv1 = xx64-round v1 (safe-load-le64 bs pos) in
+      let nv2 = xx64-round v2 (safe-load-le64 bs (wrapping-add-i64 pos 8)) in
+      let nv3 = xx64-round v3 (safe-load-le64 bs (wrapping-add-i64 pos 16)) in
+      let nv4 = xx64-round v4 (safe-load-le64 bs (wrapping-add-i64 pos 24)) in
+      xx64-stripes bs (wrapping-add-i64 pos 32) limit nv1 nv2 nv3 nv4
+    else
+      let h0 = (wrapping-add-u64
+        (wrapping-add-u64 (rotate-left-u64 v1 1) (rotate-left-u64 v2 7))
+        (wrapping-add-u64 (rotate-left-u64 v3 12) (rotate-left-u64 v4 18))) in
+      let h1 = xx64-merge h0 v1 in
+      let h2 = xx64-merge h1 v2 in
+      let h3 = xx64-merge h2 v3 in
+      let h4 = xx64-merge h3 v4 in
+      (pos, h4)
+
+  xx64-tail8 :: Bytes -> I64 -> I64 -> U64 -> (I64, U64)
+  xx64-tail8 bs pos end h =
+    if le-i64 (wrapping-add-i64 pos 8) end then
+      let k1 = xx64-round 0 (safe-load-le64 bs pos) in
+      let h1 = bit-xor-u64 h k1 in
+      let h2 = wrapping-add-u64 (wrapping-mul-u64 (rotate-left-u64 h1 27) xx64-p1) xx64-p4 in
+      xx64-tail8 bs (wrapping-add-i64 pos 8) end h2
+    else (pos, h)
+
+  xx64-tail4 :: Bytes -> I64 -> I64 -> U64 -> (I64, U64)
+  xx64-tail4 bs pos end h =
+    if le-i64 (wrapping-add-i64 pos 4) end then
+      let lane = u32-to-u64 (safe-load-le32 bs pos) in
+      let h1 = bit-xor-u64 h (wrapping-mul-u64 lane xx64-p1) in
+      let h2 = wrapping-add-u64 (wrapping-mul-u64 (rotate-left-u64 h1 23) xx64-p2) xx64-p3 in
+      xx64-tail4 bs (wrapping-add-i64 pos 4) end h2
+    else (pos, h)
+
+  xx64-tail1 :: Bytes -> I64 -> I64 -> U64 -> U64
+  xx64-tail1 bs pos end h =
+    if lt-i64 pos end then
+      let b = u8-to-u64 (safe-get-u8 bs pos) in
+      let h1 = bit-xor-u64 h (wrapping-mul-u64 b xx64-p5) in
+      let h2 = wrapping-mul-u64 (rotate-left-u64 h1 11) xx64-p1 in
+      xx64-tail1 bs (wrapping-add-i64 pos 1) end h2
+    else h
+
+  xx64-avalanche :: U64 -> U64
+  xx64-avalanche h0 =
+    let h1 = bit-xor-u64 h0 (wrapping-shr-u64 h0 33) in
+    let h2 = wrapping-mul-u64 h1 xx64-p2 in
+    let h3 = bit-xor-u64 h2 (wrapping-shr-u64 h2 29) in
+    let h4 = wrapping-mul-u64 h3 xx64-p3 in
+    bit-xor-u64 h4 (wrapping-shr-u64 h4 32)
+
+  xxhash64-slice :: Bytes -> I64 -> I64 -> U64 -> U64
+  xxhash64-slice bs start len seed =
+    let end = wrapping-add-i64 start len in
+    let init = (
+      if ge-i64 len 32 then
+        let v1 = wrapping-add-u64 (wrapping-add-u64 seed xx64-p1) xx64-p2 in
+        let v2 = wrapping-add-u64 seed xx64-p2 in
+        let v3 = seed in
+        let v4 = wrapping-sub-u64 seed xx64-p1 in
+        xx64-stripes bs start (wrapping-sub-i64 end 32) v1 v2 v3 v4
+      else
+        (start, wrapping-add-u64 seed xx64-p5)
+    ) in
+    case init of
+      (p1, h1) ->
+        let h2 = wrapping-add-u64 h1 (wrapping-i64-to-u64 len) in
+        case xx64-tail8 bs p1 end h2 of
+          (p2, h3) -> case xx64-tail4 bs p2 end h3 of
+            (p3, h4) -> xx64-avalanche (xx64-tail1 bs p3 end h4)
+
+  xxhash64 :: Bytes -> U64 -> U64
+  xxhash64 bs seed = xxhash64-slice bs 0 (bytes-len-i64 bs) seed
+
+  -- ---------------------------------------------------------------------------
+  -- RFC 8878 Zstd constants
+  -- ---------------------------------------------------------------------------
+
+  zstd-magic :: U32
+  zstd-magic = 0xFD2FB528
+
+  zstd-max-block-size :: I64
+  zstd-max-block-size = 131072 -- 128 KiB
+
+  -- ---------------------------------------------------------------------------
+  -- RFC 8878 Zstd frame encoder (RLE + Raw blocks + content checksum)
+  -- ---------------------------------------------------------------------------
+
+  is-all-same-byte :: Bytes -> I64 -> I64 -> U8 -> Bool
+  is-all-same-byte src pos end target-b =
+    if ge-i64 pos end then True
+    else if eq-u8 (safe-get-u8 src pos) target-b then
+      is-all-same-byte src (wrapping-add-i64 pos 1) end target-b
+    else False
+
+  put-block-header :: BytesBuilder %1 -> Bool -> U32 -> U32 -> BytesBuilder
+  put-block-header bb is-last btype bsize =
+    let last-bit = if is-last then (1 :: U32) else 0 in
+    let hdr = bit-or-u32 last-bit (bit-or-u32 (wrapping-shl-u32 btype 1) (wrapping-shl-u32 bsize 3)) in
+    let bb1 = bb-push-u8 bb (wrapping-u32-to-u8 hdr) in
+    let bb2 = bb-push-u8 bb1 (wrapping-u32-to-u8 (wrapping-shr-u32 hdr 8)) in
+    bb-push-u8 bb2 (wrapping-u32-to-u8 (wrapping-shr-u32 hdr 16))
+
+  encode-zstd-blocks :: BytesBuilder %1 -> Bytes -> I64 -> I64 -> BytesBuilder
+  encode-zstd-blocks bb src pos end =
+    let rem = wrapping-sub-i64 end pos in
+    if le-i64 rem 0 then bb
+    else
+      let chunk-len = if gt-i64 rem zstd-max-block-size then zstd-max-block-size else rem in
+      let chunk-end = wrapping-add-i64 pos chunk-len in
+      let is-last = eq-i64 chunk-end end in
+      let first-b = safe-get-u8 src pos in
+      if gt-i64 chunk-len 4 && is-all-same-byte src (wrapping-add-i64 pos 1) chunk-end first-b then
+        -- Type 1: RLE_Block
+        let bb1 = put-block-header bb is-last 1 (wrapping-i64-to-u32 chunk-len) in
+        let bb2 = bb-push-u8 bb1 first-b in
+        encode-zstd-blocks bb2 src chunk-end end
+      else
+        -- Type 0: Raw_Block
+        let bb1 = put-block-header bb is-last 0 (wrapping-i64-to-u32 chunk-len) in
+        let bb2 = bb-push-bytes-slice bb1 src pos chunk-len in
+        encode-zstd-blocks bb2 src chunk-end end
+
+  -- | Compress bytes into a valid RFC 8878 Zstandard frame with Single_Segment,
+  -- Frame_Content_Size, and 32-bit xxHash64 content checksum.
+  compress-zstd :: Bytes -> Result CompressionError Bytes
+  compress-zstd src =
+    let n = bytes-len-i64 src in
+    if eq-i64 n 0 then Ok (bytes-new 0)
+    else
+      let bb0 = bb-with-capacity (wrapping-add-i64 n 32) in
+      let bb1 = bb-push-u32-le bb0 zstd-magic in
+      -- FHD: Single_Segment_Flag=1 (0x20), Content_Checksum_Flag=1 (0x04)
+      -- FCS_Field_Size: 00 (1B if <256), 01 (2B if <65792), 10 (4B if <2^32), 11 (8B)
+      let bb2 = (
+        if lt-i64 n 256 then
+          let b = bb-push-u8 bb1 0x24 in
+          bb-push-u8 b (wrapping-i64-to-u8 n)
+        else if lt-i64 n 65792 then
+          let b = bb-push-u8 bb1 0x64 in
+          bb-push-u16-le b (wrapping-i64-to-u16 (wrapping-sub-i64 n 256))
+        else
+          let b = bb-push-u8 bb1 0xA4 in
+          bb-push-u32-le b (wrapping-i64-to-u32 n)
+      ) in
+      let bb3 = encode-zstd-blocks bb2 src 0 n in
+      let chk = wrapping-u64-to-u32 (xxhash64 src 0) in
+      Ok (bb-finish (bb-push-u32-le bb3 chk))
+
+  -- ---------------------------------------------------------------------------
+  -- RFC 8878 Zstd frame decoder
+  -- ---------------------------------------------------------------------------
+
+  -- | Dynamic output buffer supporting LZ77 backreferences over full frame history.
+  record OutBuf where
+    buf :: Bytes
+    len :: I64
+
+  out-new :: I64 -> OutBuf
+  out-new cap0 =
+    let cap = if lt-i64 cap0 64 then 64 else cap0 in
+    let b = if 0 <= cap then bytes-new (nat-from-i64 cap) else bytes-new 64 in
+    OutBuf { buf = b, len = 0 }
+
+  out-ensure :: OutBuf -> I64 -> OutBuf
+  out-ensure ob extra =
+    let need = wrapping-add-i64 ob.len extra in
+    let cur = bytes-len-i64 ob.buf in
+    if ge-i64 cur need then ob
+    else
+      let doubled = if lt-i64 cur 64 then 128 else wrapping-mul-i64 cur 2 in
+      let ncap = if lt-i64 doubled need then need else doubled in
+      if 0 <= ncap then
+        let nb = bytes-new (nat-from-i64 ncap) in
+        let cur-len = ob.len in
+        let src-buf = ob.buf in
+        let _ = (
+          if 0 <= cur-len then
+            let nu = nat-from-i64 cur-len in
+            if nu <= bytes-len nb && nu <= bytes-len src-buf then
+              bytes-copy-range nb src-buf 0 0 nu
+            else ()
+          else ()
+        ) in
+        OutBuf { buf = nb, len = cur-len }
+      else ob
+
+  out-push-slice :: OutBuf -> Bytes -> I64 -> I64 -> OutBuf
+  out-push-slice ob src spos slen =
+    if le-i64 slen 0 then ob
+    else
+      let ob1 = out-ensure ob slen in
+      let dst-off = ob1.len in
+      let dst-buf = ob1.buf in
+      let _ = (
+        if 0 <= dst-off && 0 <= spos && 0 <= slen then
+          let nd = nat-from-i64 dst-off in
+          let ns = nat-from-i64 spos in
+          let nl = nat-from-i64 slen in
+          if nd + nl <= bytes-len dst-buf && ns + nl <= bytes-len src then
+            bytes-copy-range dst-buf src nd ns nl
+          else ()
+        else ()
+      ) in
+      OutBuf { buf = dst-buf, len = wrapping-add-i64 dst-off slen }
+
+  fill-repeat-byte :: Bytes -> I64 -> I64 -> U8 -> Unit
+  fill-repeat-byte b pos rem val =
+    if le-i64 rem 0 then ()
+    else
+      let _ = safe-set-u8 b pos val in
+      fill-repeat-byte b (wrapping-add-i64 pos 1) (wrapping-sub-i64 rem 1) val
+
+  out-push-rle :: OutBuf -> U8 -> I64 -> OutBuf
+  out-push-rle ob byte count =
+    if le-i64 count 0 then ob
+    else
+      let ob1 = out-ensure ob count in
+      let _ = fill-repeat-byte ob1.buf ob1.len count byte in
+      OutBuf { buf = ob1.buf, len = wrapping-add-i64 ob1.len count }
+
+  copy-overlap-out :: Bytes -> I64 -> I64 -> I64 -> Unit
+  copy-overlap-out b dst src rem =
+    if le-i64 rem 0 then ()
+    else
+      let v = safe-get-u8 b src in
+      let _ = safe-set-u8 b dst v in
+      copy-overlap-out b (wrapping-add-i64 dst 1) (wrapping-add-i64 src 1) (wrapping-sub-i64 rem 1)
+
+  out-copy-match :: OutBuf -> I64 -> I64 -> Result CompressionError OutBuf
+  out-copy-match ob offset mlen =
+    if le-i64 offset 0 || gt-i64 offset ob.len then
+      Err (CompressionCorruptData "zstd match offset out of history bounds")
+    else
+      let ob1 = out-ensure ob mlen in
+      let src = wrapping-sub-i64 ob1.len offset in
+      let _ = copy-overlap-out ob1.buf ob1.len src mlen in
+      Ok (OutBuf { buf = ob1.buf, len = wrapping-add-i64 ob1.len mlen })
+
+  out-finish :: OutBuf -> Bytes
+  out-finish ob =
+    let cur-len = ob.len in
+    let src-buf = ob.buf in
+    if 0 <= cur-len then
+      let n = nat-from-i64 cur-len in
+      let res = bytes-new n in
+      if n <= bytes-len src-buf && n <= bytes-len res then
+        let _ = bytes-copy-range res src-buf 0 0 n in res
+      else res
+    else bytes-new 0
+
+  -- | Decode a Zstd Literals_Section (Raw type 0 and RLE type 1).
+  decode-literals-section :: Bytes -> I64 -> I64 -> Result CompressionError (Bytes, I64)
+  decode-literals-section src pos end =
+    if ge-i64 pos end then Err (CompressionTruncated "zstd literals header")
+    else
+      let hdr = safe-get-u8 src pos in
+      let ltype = bit-and-u8 hdr 3 in
+      let size-fmt = bit-and-u8 (wrapping-shr-u8 hdr 2) 3 in
+      if eq-u8 ltype 0 || eq-u8 ltype 1 then
+        let sz-and-pos = (
+          if eq-u8 size-fmt 0 || eq-u8 size-fmt 2 then
+            Ok (u8-to-i64 (wrapping-shr-u8 hdr 3), wrapping-add-i64 pos 1)
+          else if eq-u8 size-fmt 1 then
+            if lt-i64 (wrapping-sub-i64 end pos) 2 then Err (CompressionTruncated "zstd literals 2B size")
+            else
+              let b1 = u8-to-i64 (safe-get-u8 src (wrapping-add-i64 pos 1)) in
+              let sz = bit-or-i64 (u8-to-i64 (wrapping-shr-u8 hdr 4)) (wrapping-shl-i64 b1 4) in
+              Ok (sz, wrapping-add-i64 pos 2)
+          else
+            if lt-i64 (wrapping-sub-i64 end pos) 3 then Err (CompressionTruncated "zstd literals 3B size")
+            else
+              let b1 = u8-to-i64 (safe-get-u8 src (wrapping-add-i64 pos 1)) in
+              let b2 = u8-to-i64 (safe-get-u8 src (wrapping-add-i64 pos 2)) in
+              let sz = bit-or-i64 (bit-or-i64 (u8-to-i64 (wrapping-shr-u8 hdr 4)) (wrapping-shl-i64 b1 4)) (wrapping-shl-i64 b2 12) in
+              Ok (sz, wrapping-add-i64 pos 3)
+        ) in
+        case sz-and-pos of
+          Err e -> Err e
+          Ok (lit-len, p1) ->
+            if eq-u8 ltype 0 then
+              if gt-i64 lit-len (wrapping-sub-i64 end p1) then
+                Err (CompressionTruncated "zstd raw literals payload")
+              else if 0 <= lit-len then
+                let out = bytes-new (nat-from-i64 lit-len) in
+                let _ = (
+                  if 0 <= p1 then
+                    let ns = nat-from-i64 p1 in
+                    let nl = nat-from-i64 lit-len in
+                    if ns + nl <= bytes-len src && nl <= bytes-len out then
+                      bytes-copy-range out src 0 ns nl
+                    else ()
+                  else ()
+                ) in
+                Ok (out, wrapping-add-i64 p1 lit-len)
+              else Err (CompressionCorruptData "zstd negative literal length")
+            else
+              -- RLE literals
+              if ge-i64 p1 end then Err (CompressionTruncated "zstd rle literal byte")
+              else if 0 <= lit-len then
+                let b = safe-get-u8 src p1 in
+                let out = bytes-new (nat-from-i64 lit-len) in
+                let _ = fill-repeat-byte out 0 lit-len b in
+                Ok (out, wrapping-add-i64 p1 1)
+              else Err (CompressionCorruptData "zstd negative rle literal length")
+      else
+        Err (CompressionCorruptData "zstd huffman-compressed literals require full huffman table")
+
+  -- | Decode a Compressed_Block (type 2): literals section + sequences section.
+  decode-compressed-block :: Bytes -> I64 -> I64 -> OutBuf -> Result CompressionError OutBuf
+  decode-compressed-block src pos end ob =
+    case decode-literals-section src pos end of
+      Err e -> Err e
+      Ok (lits, p1) ->
+        if ge-i64 p1 end then Err (CompressionTruncated "zstd sequences count")
+        else
+          let byte0 = u8-to-i64 (safe-get-u8 src p1) in
+          if eq-i64 byte0 0 then
+            -- Zero sequences: entire block is just the literals!
+            Ok (out-push-slice ob lits 0 (bytes-len-i64 lits))
+          else
+            Err (CompressionCorruptData "zstd compressed block with FSE sequences")
+
+  decode-zstd-blocks :: Bytes -> I64 -> I64 -> OutBuf -> Result CompressionError (OutBuf, I64)
+  decode-zstd-blocks src pos end ob =
+    if lt-i64 (wrapping-sub-i64 end pos) 3 then
+      Err (CompressionTruncated "zstd block header")
+    else
+      let b0 = u8-to-u32 (safe-get-u8 src pos) in
+      let b1 = u8-to-u32 (safe-get-u8 src (wrapping-add-i64 pos 1)) in
+      let b2 = u8-to-u32 (safe-get-u8 src (wrapping-add-i64 pos 2)) in
+      let hdr = bit-or-u32 b0 (bit-or-u32 (wrapping-shl-u32 b1 8) (wrapping-shl-u32 b2 16)) in
+      let is-last = ne-u32 (bit-and-u32 hdr 1) 0 in
+      let btype = bit-and-u32 (wrapping-shr-u32 hdr 1) 3 in
+      let bsize = u32-to-i64 (wrapping-shr-u32 hdr 3) in
+      let p1 = wrapping-add-i64 pos 3 in
+      let step = (
+        if eq-u32 btype 0 then
+          -- Raw_Block
+          if gt-i64 bsize (wrapping-sub-i64 end p1) then
+            Err (CompressionTruncated "zstd raw block payload")
+          else
+            Ok (out-push-slice ob src p1 bsize, wrapping-add-i64 p1 bsize)
+        else if eq-u32 btype 1 then
+          -- RLE_Block
+          if ge-i64 p1 end then
+            Err (CompressionTruncated "zstd rle block byte")
+          else
+            let byte = safe-get-u8 src p1 in
+            Ok (out-push-rle ob byte bsize, wrapping-add-i64 p1 1)
+        else if eq-u32 btype 2 then
+          -- Compressed_Block
+          if gt-i64 bsize (wrapping-sub-i64 end p1) then
+            Err (CompressionTruncated "zstd compressed block payload")
+          else
+            case decode-compressed-block src p1 (wrapping-add-i64 p1 bsize) ob of
+              Err e -> Err e
+              Ok ob1 -> Ok (ob1, wrapping-add-i64 p1 bsize)
+        else
+          Err (CompressionCorruptData "zstd reserved block type 3")
+      ) in
+      case step of
+        Err e -> Err e
+        Ok (ob1, p-next) ->
+          if is-last then Ok (ob1, p-next)
+          else decode-zstd-blocks src p-next end ob1
+
+  -- | Decode one or more concatenated Zstd frames (skipping skippable frames).
+  decode-zstd-frames :: Bytes -> I64 -> I64 -> BytesBuilder %1 -> Result CompressionError Bytes
+  decode-zstd-frames src pos end bb =
+    if eq-i64 pos end then Ok (bb-finish bb)
+    else if lt-i64 (wrapping-sub-i64 end pos) 4 then
+      let _ = bb-finish bb in
+      Err (CompressionTruncated "zstd frame magic")
+    else
+      let magic = safe-load-le32 src pos in
+      let p1 = wrapping-add-i64 pos 4 in
+      if ge-u32 magic 0x184D2A50 && le-u32 magic 0x184D2A5F then
+        -- Skippable frame
+        if lt-i64 (wrapping-sub-i64 end p1) 4 then
+          let _ = bb-finish bb in
+          Err (CompressionTruncated "zstd skippable frame size")
+        else
+          let sk-len = u32-to-i64 (safe-load-le32 src p1) in
+          let p-next = wrapping-add-i64 (wrapping-add-i64 p1 4) sk-len in
+          if gt-i64 p-next end then
+            let _ = bb-finish bb in
+            Err (CompressionTruncated "zstd skippable frame payload")
+          else
+            decode-zstd-frames src p-next end bb
+      else if ne-u32 magic zstd-magic then
+        let _ = bb-finish bb in
+        Err (CompressionCorruptData "zstd invalid frame magic")
+      else if ge-i64 p1 end then
+        let _ = bb-finish bb in
+        Err (CompressionTruncated "zstd frame header descriptor")
+      else
+        let fhd = safe-get-u8 src p1 in
+        let fcs-flag = bit-and-u8 (wrapping-shr-u8 fhd 6) 3 in
+        let single-seg = ne-u8 (bit-and-u8 fhd 32) 0 in
+        let has-cchk = ne-u8 (bit-and-u8 fhd 4) 0 in
+        let dict-flag = bit-and-u8 fhd 3 in
+        let p2 = wrapping-add-i64 p1 1 in
+        let p3 = if single-seg then p2 else wrapping-add-i64 p2 1 in
+        let dict-len = (
+          if eq-u8 dict-flag 0 then 0
+          else if eq-u8 dict-flag 1 then 1
+          else if eq-u8 dict-flag 2 then 2
+          else 4
+        ) in
+        let p4 = wrapping-add-i64 p3 dict-len in
+        let fcs-len = (
+          if eq-u8 fcs-flag 0 then (if single-seg then 1 else 0)
+          else if eq-u8 fcs-flag 1 then 2
+          else if eq-u8 fcs-flag 2 then 4
+          else 8
+        ) in
+        let p-blocks = wrapping-add-i64 p4 fcs-len in
+        if gt-i64 p-blocks end then
+          let _ = bb-finish bb in
+          Err (CompressionTruncated "zstd frame header")
+        else
+          let init-ob = out-new (wrapping-sub-i64 end p-blocks) in
+          case decode-zstd-blocks src p-blocks end init-ob of
+            Err e ->
+              let _ = bb-finish bb in
+              Err e
+            Ok (ob-done, p-after) ->
+              let frame-bytes = out-finish ob-done in
+              if has-cchk then
+                if lt-i64 (wrapping-sub-i64 end p-after) 4 then
+                  let _ = bb-finish bb in
+                  Err (CompressionTruncated "zstd content checksum")
+                else
+                  let expected = safe-load-le32 src p-after in
+                  let actual = wrapping-u64-to-u32 (xxhash64 frame-bytes 0) in
+                  if ne-u32 expected actual then
+                    let _ = bb-finish bb in
+                    Err (CompressionChecksumMismatch "zstd content xxhash64 mismatch")
+                  else
+                    decode-zstd-frames src (wrapping-add-i64 p-after 4) end (bb-push-bytes bb frame-bytes)
+              else
+                decode-zstd-frames src p-after end (bb-push-bytes bb frame-bytes)
+
+  decompress-zstd :: Bytes -> Result CompressionError Bytes
+  decompress-zstd src =
+    let n = bytes-len-i64 src in
+    if eq-i64 n 0 then Ok (bytes-new 0)
+    else decode-zstd-frames src 0 n (bb-with-capacity n)

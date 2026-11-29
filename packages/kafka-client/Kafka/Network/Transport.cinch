@@ -1,0 +1,149 @@
+-- | Unified Kafka wire transport over plain TCP (`Effect.Net`), TLS 1.3
+-- (`Effect.Tls`), and deterministic in-process `LoopbackTransport` for mock clusters.
+module Kafka.Network.Transport where
+
+  import Crypto.Tls
+  import Data.Bool
+  import Data.Bytes
+  import Data.Bytes.Build
+  import Data.Core
+  import Data.Machine
+  import Data.Nat
+  import Data.Option
+  import Data.Result
+  import Data.String
+  import Effect.Net
+  import Effect.Tls
+  import Kafka.Common
+  import Kafka.Errors
+  import Kafka.Protocol.Wire
+  import Kafka.Network.FrameParser
+
+  export Transport, TcpTransport, TlsTransport, LoopbackTransport
+  export transport-connect-tcp, transport-connect-tls, transport-loopback
+  export transport-roundtrip-frame, transport-close
+
+  data Transport (r :: Region) where
+    TcpTransport :: Socket -> Transport r
+    TlsTransport :: TlsConn r -> Transport r
+    LoopbackTransport :: (Bytes ->{Mut r} Result KafkaError Bytes) -> Transport r
+
+  transport-connect-tcp :: forall (r :: Region). using (io :: Io r) => BrokerAddress ->{IO r} Result KafkaError (Transport r)
+  transport-connect-tcp addr =
+    let p = i32-to-i64 addr.port in
+    if 0 <= p then
+      case net-connect addr.host (nat-from-i64 p) of
+        Err _ -> Err (mk-kafka-error ConnectError (string-concat "TCP connect failed: " addr.host))
+        Ok sock -> Ok (TcpTransport sock)
+    else Err (mk-kafka-error ConnectError "negative TCP port")
+
+  transport-connect-tls :: forall (r :: Region). using (io :: Io r) => BrokerAddress -> TlsConfig ->{IO r} Result KafkaError (Transport r)
+  transport-connect-tls addr tls-cfg =
+    let p = i32-to-i64 addr.port in
+    if 0 <= p then
+      case tls-dial addr.host (nat-from-i64 p) tls-cfg of
+        Err e -> Err (mk-kafka-error ConnectError (tls-io-error-message e))
+        Ok conn -> Ok (TlsTransport conn)
+    else Err (mk-kafka-error ConnectError "negative TLS port")
+
+  transport-loopback :: forall (r :: Region). (Bytes ->{Mut r} Result KafkaError Bytes) -> Transport r
+  transport-loopback loop-fn = LoopbackTransport loop-fn
+
+  write-all-tcp :: forall (r :: Region). using (io :: Io r) => Socket -> Bytes -> Nat ->{IO r} Result KafkaError Unit
+  write-all-tcp sock buf pos =
+    let total = bytes-len buf in
+    if pos >= total then Ok ()
+    else
+      let rem = total - pos in
+      let chunk = (
+        if pos == 0 then buf
+        else
+          let sub = bytes-new rem in
+          if pos + rem <= bytes-len buf && rem <= bytes-len sub then
+            let _ = bytes-copy-range sub buf 0 pos rem in sub
+          else sub
+      ) in
+      case net-write sock chunk of
+        Err _ -> Err (mk-kafka-error NetworkError "TCP write failed")
+        Ok n ->
+          if n == 0 then Err (mk-kafka-error NetworkError "TCP write returned 0 bytes")
+          else write-all-tcp sock buf (pos + n)
+
+  read-exact-tcp :: forall (r :: Region). using (io :: Io r) => Socket -> Nat -> Bytes ->{IO r} Result KafkaError Bytes
+  read-exact-tcp sock need acc =
+    let have = bytes-len acc in
+    if have >= need then Ok acc
+    else
+      case net-read sock (need - have) of
+        Err _ -> Err (mk-kafka-error NetworkError "TCP read failed")
+        Ok chunk ->
+          if bytes-len chunk == 0 then Err (mk-kafka-error NetworkError "TCP unexpected EOF")
+          else read-exact-tcp sock need (bytes-concat [acc, chunk])
+
+  read-exact-tls :: forall (r :: Region). using (io :: Io r) => TlsConn r -> Nat -> Bytes ->{IO r} Result KafkaError (Bytes, TlsConn r)
+  read-exact-tls conn need acc =
+    let have = bytes-len acc in
+    if have >= need then Ok (acc, conn)
+    else
+      case tls-read conn (need - have) of
+        Err e -> Err (mk-kafka-error NetworkError (tls-io-error-message e))
+        Ok (chunk, next-conn) ->
+          if bytes-len chunk == 0 then Err (mk-kafka-error NetworkError "TLS unexpected EOF")
+          else read-exact-tls next-conn need (bytes-concat [acc, chunk])
+
+  -- | Send a complete length-prefixed Kafka request frame and read back the
+  -- response frame body (without its 4-byte length prefix).
+  transport-roundtrip-frame :: forall (r :: Region). using (io :: Io r) => Transport r -> Bytes ->{IO r, Mut r} Result KafkaError (Bytes, Transport r)
+  transport-roundtrip-frame tr framed-req = case tr of
+    LoopbackTransport loop-fn ->
+      case loop-fn framed-req of
+        Err e -> Err e
+        Ok resp-frame ->
+          let n = bytes-len-i64 resp-frame in
+          if lt-i64 n 4 then Err (mk-kafka-error NetworkError "loopback response shorter than 4 bytes")
+          else
+            case get-raw-bytes resp-frame 4 n (wrapping-sub-i64 n 4) of
+              Err we -> Err (mk-kafka-error NetworkError (wire-error-message we))
+              Ok (payload, _) -> Ok (payload, tr)
+    TcpTransport sock ->
+      case write-all-tcp sock framed-req 0 of
+        Err e -> Err e
+        Ok _ ->
+          case read-exact-tcp sock 4 (bytes-new 0) of
+            Err e -> Err e
+            Ok len-bytes ->
+              case decode-frame-length len-bytes of
+                Err we -> Err (mk-kafka-error NetworkError (wire-error-message we))
+                Ok flen32 ->
+                  let flen = i32-to-i64 flen32 in
+                  if lt-i64 flen 0 || gt-i64 flen 268435456 then
+                    Err (mk-kafka-error NetworkError "invalid TCP response frame length")
+                  else if 0 <= flen then
+                    case read-exact-tcp sock (nat-from-i64 flen) (bytes-new 0) of
+                      Err e -> Err e
+                      Ok payload -> Ok (payload, tr)
+                  else Err (mk-kafka-error NetworkError "negative TCP frame length")
+    TlsTransport conn ->
+      case tls-write conn framed-req of
+        Err e -> Err (mk-kafka-error NetworkError (tls-io-error-message e))
+        Ok (_, conn1) ->
+          case read-exact-tls conn1 4 (bytes-new 0) of
+            Err e -> Err e
+            Ok (len-bytes, conn2) ->
+              case decode-frame-length len-bytes of
+                Err we -> Err (mk-kafka-error NetworkError (wire-error-message we))
+                Ok flen32 ->
+                  let flen = i32-to-i64 flen32 in
+                  if lt-i64 flen 0 || gt-i64 flen 268435456 then
+                    Err (mk-kafka-error NetworkError "invalid TLS response frame length")
+                  else if 0 <= flen then
+                    case read-exact-tls conn2 (nat-from-i64 flen) (bytes-new 0) of
+                      Err e -> Err e
+                      Ok (payload, conn3) -> Ok (payload, TlsTransport conn3)
+                  else Err (mk-kafka-error NetworkError "negative TLS frame length")
+
+  transport-close :: forall (r :: Region). using (io :: Io r) => Transport r ->{IO r} Unit
+  transport-close tr = case tr of
+    TcpTransport sock -> ignore (net-close sock)
+    TlsTransport conn -> ignore (tls-close conn)
+    LoopbackTransport _ -> ()

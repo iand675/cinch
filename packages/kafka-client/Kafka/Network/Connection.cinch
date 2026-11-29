@@ -1,0 +1,269 @@
+-- | Broker connection management: TCP/TLS connect, ApiVersions negotiation,
+-- SASL authentication (PLAIN / SCRAM-SHA-256 / SCRAM-SHA-512 / OAUTHBEARER /
+-- AWS_MSK_IAM), and correlated request/response RPCs.
+module Kafka.Network.Connection where
+
+  import Crypto.Tls
+  import Data.Bool
+  import Data.Bytes
+  import Data.Core
+  import Data.Machine
+  import Data.Mutable.Var
+  import Data.Option
+  import Data.Result
+  import Data.String
+  import Effect.Random
+  import Text.Base64
+  import Kafka.Common
+  import Kafka.Errors
+  import Kafka.Protocol.Primitives
+  import Kafka.Protocol.Wire
+  import Kafka.Protocol.Message
+  import Kafka.Protocol.ApiVersions
+  import Kafka.Protocol.VersionNegotiation
+  import Kafka.Protocol.Generated.ApiVersionsRequest as AvReq
+  import Kafka.Protocol.Generated.ApiVersionsResponse as AvResp
+  import Kafka.Protocol.Generated.SaslHandshakeRequest as ShReq
+  import Kafka.Protocol.Generated.SaslHandshakeResponse as ShResp
+  import Kafka.Protocol.Generated.SaslAuthenticateRequest as SaReq
+  import Kafka.Protocol.Generated.SaslAuthenticateResponse as SaResp
+  import Kafka.Network.FrameParser
+  import Kafka.Network.Auth.Plain
+  import Kafka.Network.Auth.Scram
+  import Kafka.Network.Auth.OAuthBearer
+  import Kafka.Network.Auth.AwsMskIam
+  import Kafka.Network.Auth.Sasl
+  import Kafka.Network.Transport
+
+  export ConnectionConfig, default-connection-config
+  export BrokerConnection, conn-address, conn-api-versions
+  export conn-connect, conn-from-transport, conn-negotiate-api-versions, conn-authenticate-sasl
+  export conn-send-rpc, conn-close
+
+  record ConnectionConfig where
+    client-id :: String
+    tls :: Option TlsConfig
+    sasl :: SaslConfig
+    request-timeout-ms :: I32
+
+  default-connection-config :: ConnectionConfig
+  default-connection-config = ConnectionConfig {
+    client-id = "cinch-kafka",
+    tls = None,
+    sasl = SaslNone,
+    request-timeout-ms = 30000
+  }
+
+  record ConnState (r :: Region) where
+    transport :: Transport r
+    next-corr-id :: I32
+    api-versions :: BrokerApiVersions
+    closed :: Bool
+
+  data BrokerConnection (r :: Region) where
+    MkBrokerConnection :: BrokerAddress -> ConnectionConfig -> Var r (ConnState r) -> BrokerConnection r
+
+  conn-address :: forall (r :: Region). BrokerConnection r -> BrokerAddress
+  conn-address c = case c of
+    MkBrokerConnection addr _ _ -> addr
+
+  conn-api-versions :: forall (r :: Region). BrokerConnection r ->{Mut r} BrokerApiVersions
+  conn-api-versions c = case c of
+    MkBrokerConnection _ _ st-var ->
+      let st = var-read st-var in
+      st.api-versions
+
+  -- | Low-level RPC over a `BrokerConnection`: encodes request frame with exact
+  -- header version, performs transport roundtrip, verifies correlation ID, and
+  -- returns raw response body bytes.
+  conn-send-rpc :: forall (r :: Region). using (io :: Io r) => BrokerConnection r -> MessageMeta -> I16 -> Bytes ->{IO r, Mut r} Result KafkaError Bytes
+  conn-send-rpc conn meta api-ver body = case conn of
+    MkBrokerConnection _ cfg st-var ->
+      let st = var-read st-var in
+      if st.closed then Err (mk-kafka-error NetworkError "connection is closed")
+      else
+        let corr-id = st.next-corr-id in
+        let hdr-ver = request-header-version meta api-ver in
+        let resp-hdr-ver = response-header-version meta api-ver in
+        case encode-request-frame hdr-ver meta.api-key api-ver corr-id (Some cfg.client-id) body of
+          Err we -> Err (mk-kafka-error NetworkError (wire-error-message we))
+          Ok framed ->
+            case transport-roundtrip-frame st.transport framed of
+              Err e -> Err e
+              Ok (resp-payload, next-tr) ->
+                let next-st = ConnState {
+                  transport = next-tr,
+                  next-corr-id = wrapping-add-i32 corr-id 1,
+                  api-versions = st.api-versions,
+                  closed = st.closed
+                } in
+                let _ = var-write st-var next-st in
+                case decode-response-frame resp-hdr-ver resp-payload of
+                  Err we -> Err (mk-kafka-error NetworkError (wire-error-message we))
+                  Ok (resp-corr, resp-body) ->
+                    if ne-i32 resp-corr corr-id then
+                      Err (mk-kafka-error NetworkError "correlation id mismatch")
+                    else
+                      Ok resp-body
+
+  -- | Run the `ApiVersions` handshake (v3 with fallback to v0) and cache broker
+  -- supported API version ranges on the connection.
+  conn-negotiate-api-versions :: forall (r :: Region). using (io :: Io r) => BrokerConnection r ->{IO r, Mut r} Result KafkaError BrokerApiVersions
+  conn-negotiate-api-versions conn =
+    let req = AvReq.ApiVersionsRequest {
+      client-software-name = mk-kafka-string "cinch-kafka",
+      client-software-version = mk-kafka-string "0.1.0",
+      cluster-id = null-kafka-string,
+      node-id = -1
+    } in
+    case AvReq.encode-api-versions-request 3 req of
+      Err we -> Err (mk-kafka-error NetworkError (wire-error-message we))
+      Ok body ->
+        case conn-send-rpc conn AvReq.api-versions-request-meta 3 body of
+          Err e -> Err e
+          Ok resp-body ->
+            case AvResp.decode-api-versions-response 3 resp-body of
+              Err we ->
+                -- Retry decoding as v0 (brokers returning UNSUPPORTED_VERSION respond in v0)
+                case AvResp.decode-api-versions-response 0 resp-body of
+                  Err _ -> Err (mk-kafka-error NetworkError (wire-error-message we))
+                  Ok av0 -> store-api-versions conn av0
+              Ok av ->
+                if eq-i16 av.error-code 35 then
+                  -- Broker does not support ApiVersions v3; fall back to v0
+                  case AvReq.encode-api-versions-request 0 req of
+                    Err we -> Err (mk-kafka-error NetworkError (wire-error-message we))
+                    Ok body0 ->
+                      case conn-send-rpc conn AvReq.api-versions-request-meta 0 body0 of
+                        Err e -> Err e
+                        Ok rb0 -> case AvResp.decode-api-versions-response 0 rb0 of
+                          Err we -> Err (mk-kafka-error NetworkError (wire-error-message we))
+                          Ok av0 -> store-api-versions conn av0
+                else if ne-i16 av.error-code 0 then
+                  Err (kafka-error-from-code av.error-code "ApiVersions")
+                else store-api-versions conn av
+
+  store-api-versions :: forall (r :: Region). BrokerConnection r -> AvResp.ApiVersionsResponse ->{Mut r} Result KafkaError BrokerApiVersions
+  store-api-versions conn av = case conn of
+    MkBrokerConnection _ _ st-var ->
+      let bav = broker-api-versions-from-response av in
+      let st = var-read st-var in
+      let _ = var-write st-var (ConnState {
+        transport = st.transport,
+        next-corr-id = st.next-corr-id,
+        api-versions = bav,
+        closed = st.closed
+      }) in
+      Ok bav
+
+  send-sasl-auth-step :: forall (r :: Region). using (io :: Io r) => BrokerConnection r -> Bytes ->{IO r, Mut r} Result KafkaError Bytes
+  send-sasl-auth-step conn auth-bytes =
+    let req = SaReq.SaslAuthenticateRequest { auth-bytes = mk-kafka-bytes auth-bytes } in
+    case SaReq.encode-sasl-authenticate-request 1 req of
+      Err we -> Err (mk-kafka-error AuthenticationError (wire-error-message we))
+      Ok body ->
+        case conn-send-rpc conn SaReq.sasl-authenticate-request-meta 1 body of
+          Err e -> Err e
+          Ok resp-body ->
+            case SaResp.decode-sasl-authenticate-response 1 resp-body of
+              Err we -> Err (mk-kafka-error AuthenticationError (wire-error-message we))
+              Ok resp ->
+                if ne-i16 resp.error-code 0 then
+                  Err (kafka-error-from-code resp.error-code "SaslAuthenticate")
+                else
+                  Ok (kafka-bytes-or (bytes-new 0) resp.auth-bytes)
+
+  -- | Execute SASL handshake and authentication according to `ConnectionConfig.sasl`.
+  conn-authenticate-sasl :: forall (r :: Region). using (io :: Io r) => BrokerConnection r ->{IO r, Mut r} Result KafkaError Unit
+  conn-authenticate-sasl conn = case conn of
+    MkBrokerConnection _ cfg _ ->
+      case sasl-mechanism-name cfg.sasl of
+        None -> Ok ()
+        Some mech ->
+          let hs-req = ShReq.SaslHandshakeRequest { mechanism = mk-kafka-string mech } in
+          case ShReq.encode-sasl-handshake-request 1 hs-req of
+            Err we -> Err (mk-kafka-error AuthenticationError (wire-error-message we))
+            Ok hs-body ->
+              case conn-send-rpc conn ShReq.sasl-handshake-request-meta 1 hs-body of
+                Err e -> Err e
+                Ok hs-resp-body ->
+                  case ShResp.decode-sasl-handshake-response 1 hs-resp-body of
+                    Err we -> Err (mk-kafka-error AuthenticationError (wire-error-message we))
+                    Ok hs-resp ->
+                      if ne-i16 hs-resp.error-code 0 then
+                        Err (kafka-error-from-code hs-resp.error-code "SaslHandshake")
+                      else
+                        case cfg.sasl of
+                          SaslNone -> Ok ()
+                          SaslPlain user pass ->
+                            case send-sasl-auth-step conn (plain-auth-bytes user pass) of
+                              Err e -> Err e
+                              Ok _ -> Ok ()
+                          SaslOAuthBearer ocfg ->
+                            case send-sasl-auth-step conn (oauthbearer-initial-response ocfg) of
+                              Err e -> Err e
+                              Ok _ -> Ok ()
+                          SaslAwsMskIam acfg ->
+                            case send-sasl-auth-step conn (aws-msk-iam-auth-payload acfg) of
+                              Err e -> Err e
+                              Ok _ -> Ok ()
+                          SaslScram algo user pass ->
+                            let nonce = base64-encode (random-bytes 18) in
+                            let sess = scram-new-session algo user pass nonce in
+                            case send-sasl-auth-step conn (scram-client-first sess) of
+                              Err e -> Err e
+                              Ok sf-bytes ->
+                                case scram-client-final sess sf-bytes of
+                                  Err msg -> Err (mk-kafka-error AuthenticationError msg)
+                                  Ok (cf-bytes, verifier) ->
+                                    case send-sasl-auth-step conn cf-bytes of
+                                      Err e -> Err e
+                                      Ok final-bytes ->
+                                        case scram-verify-server-final verifier final-bytes of
+                                          Err msg -> Err (mk-kafka-error AuthenticationError msg)
+                                          Ok _ -> Ok ()
+
+  -- | Wrap an already-open `Transport r`, run ApiVersions negotiation + SASL auth.
+  conn-from-transport :: forall (r :: Region). using (io :: Io r) => BrokerAddress -> ConnectionConfig -> Transport r ->{IO r, Mut r} Result KafkaError (BrokerConnection r)
+  conn-from-transport addr cfg tr =
+    let st-var = var-new (ConnState {
+      transport = tr,
+      next-corr-id = 1,
+      api-versions = empty-broker-api-versions,
+      closed = False
+    }) in
+    let conn = MkBrokerConnection addr cfg st-var in
+    case conn-negotiate-api-versions conn of
+      Err e ->
+        let _ = conn-close conn in
+        Err e
+      Ok _ ->
+        case conn-authenticate-sasl conn of
+          Err e ->
+            let _ = conn-close conn in
+            Err e
+          Ok _ -> Ok conn
+
+  -- | Open a TCP or TLS 1.3 connection to `addr`, negotiate API versions, and authenticate.
+  conn-connect :: forall (r :: Region). using (io :: Io r) => BrokerAddress -> ConnectionConfig ->{IO r, Mut r} Result KafkaError (BrokerConnection r)
+  conn-connect addr cfg =
+    let tr-res = (case cfg.tls of
+      None -> transport-connect-tcp addr
+      Some tls-cfg -> transport-connect-tls addr tls-cfg) in
+    case tr-res of
+      Err e -> Err e
+      Ok tr -> conn-from-transport addr cfg tr
+
+  conn-close :: forall (r :: Region). using (io :: Io r) => BrokerConnection r ->{IO r, Mut r} Unit
+  conn-close conn = case conn of
+    MkBrokerConnection _ _ st-var ->
+      let st = var-read st-var in
+      if st.closed then ()
+      else
+        let _ = transport-close st.transport in
+        var-write st-var (ConnState {
+          transport = st.transport,
+          next-corr-id = st.next-corr-id,
+          api-versions = st.api-versions,
+          closed = True
+        })
