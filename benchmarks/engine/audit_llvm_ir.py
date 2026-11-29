@@ -369,12 +369,15 @@ def audit_ir_text(ir_text: str) -> dict[str, Any]:
     # Hardware SIMD & CRC32C instruction checks in emitted LLVM IR primitives.
     hw_checks: dict[str, dict[str, Any]] = {}
 
-    crc_body = (
-        funcs.get("Prim.SimdExt.hw-crc32c-u64.llvm", "")
-        + "\n"
-        + funcs.get("Prim.SimdExt.hw-crc32c-u32.llvm", "")
-        + "\n"
-        + funcs.get("Prim.SimdExt.hw-crc32c-u8.llvm", "")
+    crc_body = "\n".join(
+        body
+        for name, body in funcs.items()
+        if any(
+            name == f"Prim.SimdExt.hw-crc32c-{w}.llvm"
+            or name.startswith(f"Prim.SimdExt.hw-crc32c-{w}$isa_")
+            for w in ("u64", "u32", "u8")
+        )
+        and name.endswith(".llvm")
     )
     crc_insts = sorted(
         set(re.findall(r"(?:\\0A|\b)(crc32c[bwhx]?|crc32[blq])\b", crc_body))
