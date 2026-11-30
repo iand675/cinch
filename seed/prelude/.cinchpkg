@@ -1689,6 +1689,10 @@
       "path": "Net/Http/Compat.cinch"
     },
     {
+      "name": "Net.Http.Client.Compat",
+      "path": "Net/Http/Client/Compat.cinch"
+    },
+    {
       "name": "Stream.Log.Partition",
       "path": "Stream/Log/Partition.cinch"
     },
@@ -2018,7 +2022,6 @@
     "Data.Finite",
     "Effect.Test.Hegel",
     "Effect.Tls",
-    "Effect.Http",
     "Effect.Smtp",
     "Text.Flate",
     "Text.Zlib",
@@ -2032,11 +2035,7 @@
     "Text.HtmlTemplate",
     "Text.Http",
     "Effect.Expvar",
-    "Effect.Http.Server",
-    "Effect.Http.Util",
-    "Effect.HttpTest",
     "Text.Rpc",
-    "Effect.Rpc",
     "Text.Strconv",
     "Text.User",
     "Effect.User",
@@ -2130,7 +2129,13 @@
     "Net.Http.Server",
     "Net.Http.Client.Policy",
     "Net.Http.Client",
+    "Effect.Http",
+    "Effect.Http.Server",
+    "Effect.Http.Util",
+    "Effect.HttpTest",
+    "Effect.Rpc",
     "Net.Http.Compat",
+    "Net.Http.Client.Compat",
     "Stream.Log.Partition",
     "Stream.Log.Broker",
     "Consensus.Vsr.Protocol",
