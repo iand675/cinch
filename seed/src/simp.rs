@@ -1,0 +1,1107 @@
+//! Algebraic, boolean, comparison, and terminating oriented-equality simplifier
+//! for the `simp` tactic (`by simp` / `Proof.search "simp"`).
+//!
+//! Termination is guaranteed by:
+//! 1. Strict well-founded term ordering (AST weight, then structural lexicographic)
+//!    plus explicit occurs-check on every oriented rewrite rule `from -> to`.
+//! 2. Bounded fuel on term simplification, equality inter-reduction, and
+//!    propositional subgoal decomposition.
+//!
+//! Soundness & staleness tracking:
+//! Every derived rewrite rule, simplified hypothesis, and contradiction carries
+//! the exact set of `Evidence::items` indices it depended on, so stale mutable
+//! facts are always reported by `note_ev_used` / `check_ev_uses` and unused
+//! facts never pollute a valid proof.
+
+use std::cmp::Ordering;
+use std::collections::VecDeque;
+
+use crate::types::{ITerm, IdxCmp, IdxOp, IndexEvidence, PTerm, PredFn};
+
+const MAX_POLY_TERMS: usize = 32;
+const MAX_RULES: usize = 64;
+const MAX_COMPLETION_STEPS: usize = 128;
+const MAX_SIMP_PASSES: usize = 16;
+const MAX_TERM_FUEL: usize = 32;
+const MAX_SUBGOAL_DEPTH: usize = 12;
+
+#[derive(Clone, Debug)]
+struct RewriteRule {
+    from: ITerm,
+    to: ITerm,
+    deps: Vec<usize>,
+}
+
+#[derive(Clone, Debug)]
+struct Fact {
+    prop: PTerm,
+    deps: Vec<usize>,
+}
+
+fn merge_deps(a: &[usize], b: &[usize]) -> Vec<usize> {
+    let mut out = a.to_vec();
+    for &i in b {
+        if !out.contains(&i) {
+            out.push(i);
+        }
+    }
+    out
+}
+
+fn extend_deps(dst: &mut Vec<usize>, src: &[usize]) {
+    for &i in src {
+        if !dst.contains(&i) {
+            dst.push(i);
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Strict total well-founded ordering on ITerm & PTerm
+// ---------------------------------------------------------------------------
+
+fn term_weight(t: &ITerm) -> usize {
+    match t {
+        ITerm::Num(_) => 1,
+        ITerm::Var(_)
+        | ITerm::LocalValue(_)
+        | ITerm::Evidence(_)
+        | ITerm::Fn(_)
+        | ITerm::MVar(_) => 2,
+        ITerm::Inst(call) => {
+            2usize.saturating_add(call.terms().map(term_weight).fold(0usize, usize::saturating_add))
+        }
+        ITerm::TyFamily(_, args) => 2usize.saturating_add(args.len()),
+        ITerm::Bin(_, a, b) => 1usize
+            .saturating_add(term_weight(a))
+            .saturating_add(term_weight(b)),
+        ITerm::App(f, args) => 1usize
+            .saturating_add(term_weight(f))
+            .saturating_add(args.iter().map(term_weight).fold(0usize, usize::saturating_add)),
+        ITerm::Lam(_, body) => 2usize.saturating_add(term_weight(body)),
+    }
+}
+
+fn term_tag(t: &ITerm) -> u8 {
+    match t {
+        ITerm::Num(_) => 0,
+        ITerm::Var(_) => 1,
+        ITerm::LocalValue(_) => 2,
+        ITerm::Evidence(_) => 3,
+        ITerm::Fn(_) => 4,
+        ITerm::MVar(_) => 5,
+        ITerm::Inst(_) => 6,
+        ITerm::TyFamily(_, _) => 7,
+        ITerm::Bin(_, _, _) => 8,
+        ITerm::App(_, _) => 9,
+        ITerm::Lam(_, _) => 10,
+    }
+}
+
+fn idx_op_tag(op: IdxOp) -> u8 {
+    match op {
+        IdxOp::Add => 0,
+        IdxOp::Sub => 1,
+        IdxOp::Mul => 2,
+    }
+}
+
+fn cmp_evidence(a: &IndexEvidence, b: &IndexEvidence) -> Ordering {
+    match (a, b) {
+        (IndexEvidence::Parameter(x), IndexEvidence::Parameter(y)) => x.cmp(y),
+        (IndexEvidence::Parameter(_), IndexEvidence::Local(_)) => Ordering::Less,
+        (IndexEvidence::Local(_), IndexEvidence::Parameter(_)) => Ordering::Greater,
+        (IndexEvidence::Local(x), IndexEvidence::Local(y)) => x.cmp(y),
+    }
+}
+
+/// Strict total order on index terms: smaller AST weight first, then structural
+/// lexicographic order.
+pub(crate) fn cmp_iterm(a: &ITerm, b: &ITerm) -> Ordering {
+    term_weight(a)
+        .cmp(&term_weight(b))
+        .then_with(|| cmp_iterm_lex(a, b))
+}
+
+fn cmp_iterm_lex(a: &ITerm, b: &ITerm) -> Ordering {
+    let ta = term_tag(a);
+    let tb = term_tag(b);
+    if ta != tb {
+        return ta.cmp(&tb);
+    }
+    match (a, b) {
+        (ITerm::Num(x), ITerm::Num(y)) => match (x.parse::<i128>(), y.parse::<i128>()) {
+            (Ok(nx), Ok(ny)) => nx.cmp(&ny),
+            _ => x.as_str().cmp(y.as_str()),
+        },
+        (ITerm::Var(x), ITerm::Var(y)) => x.as_str().cmp(y.as_str()),
+        (ITerm::LocalValue(x), ITerm::LocalValue(y)) => x.0.cmp(&y.0),
+        (ITerm::Evidence(x), ITerm::Evidence(y)) => cmp_evidence(x, y),
+        (ITerm::Fn(x), ITerm::Fn(y)) => x.as_str().cmp(y.as_str()),
+        (ITerm::MVar(x), ITerm::MVar(y)) => x.cmp(y),
+        (ITerm::Inst(x), ITerm::Inst(y)) => {
+            if x == y {
+                Ordering::Equal
+            } else {
+                format!("{x:?}").cmp(&format!("{y:?}"))
+            }
+        }
+        (ITerm::TyFamily(fx, ax), ITerm::TyFamily(fy, ay)) => fx
+            .as_str()
+            .cmp(fy.as_str())
+            .then_with(|| ax.len().cmp(&ay.len()))
+            .then_with(|| {
+                if ax == ay {
+                    Ordering::Equal
+                } else {
+                    format!("{ax:?}").cmp(&format!("{ay:?}"))
+                }
+            }),
+        (ITerm::Bin(ox, ax, bx), ITerm::Bin(oy, ay, by)) => idx_op_tag(*ox)
+            .cmp(&idx_op_tag(*oy))
+            .then_with(|| cmp_iterm_lex(ax, ay))
+            .then_with(|| cmp_iterm_lex(bx, by)),
+        (ITerm::App(fx, ax), ITerm::App(fy, ay)) => cmp_iterm_lex(fx, fy)
+            .then_with(|| ax.len().cmp(&ay.len()))
+            .then_with(|| {
+                for (x, y) in ax.iter().zip(ay.iter()) {
+                    let c = cmp_iterm_lex(x, y);
+                    if c != Ordering::Equal {
+                        return c;
+                    }
+                }
+                Ordering::Equal
+            }),
+        (ITerm::Lam(nx, bx), ITerm::Lam(ny, by)) => {
+            nx.as_str().cmp(ny.as_str()).then_with(|| cmp_iterm_lex(bx, by))
+        }
+        _ => Ordering::Equal,
+    }
+}
+
+fn contains_iterm(haystack: &ITerm, needle: &ITerm) -> bool {
+    if haystack == needle {
+        return true;
+    }
+    match haystack {
+        ITerm::Bin(_, a, b) => contains_iterm(a, needle) || contains_iterm(b, needle),
+        ITerm::App(f, args) => {
+            contains_iterm(f, needle) || args.iter().any(|a| contains_iterm(a, needle))
+        }
+        ITerm::Lam(_, body) => contains_iterm(body, needle),
+        ITerm::Inst(call) => call.terms().any(|t| contains_iterm(t, needle)),
+        _ => false,
+    }
+}
+
+fn may_unfold(t: &ITerm) -> bool {
+    match t {
+        ITerm::App(_, _) | ITerm::TyFamily(_, _) | ITerm::Inst(_) => true,
+        ITerm::Bin(_, a, b) => may_unfold(a) || may_unfold(b),
+        ITerm::Lam(_, body) => may_unfold(body),
+        _ => false,
+    }
+}
+
+fn cmp_idx_cmp(a: IdxCmp, b: IdxCmp) -> Ordering {
+    let tag = |c: IdxCmp| match c {
+        IdxCmp::Eq => 0u8,
+        IdxCmp::Ne => 1,
+        IdxCmp::Lt => 2,
+        IdxCmp::Le => 3,
+        IdxCmp::Gt => 4,
+        IdxCmp::Ge => 5,
+    };
+    tag(a).cmp(&tag(b))
+}
+
+fn cmp_pred_fn(a: PredFn, b: PredFn) -> Ordering {
+    a.name().cmp(b.name())
+}
+
+fn prop_tag(p: &PTerm) -> u8 {
+    match p {
+        PTerm::Lit(_) => 0,
+        PTerm::Var(_) => 1,
+        PTerm::MVar(_) => 2,
+        PTerm::Pred(_, _) => 3,
+        PTerm::Cmp(_, _, _) => 4,
+        PTerm::Eq(_, _) => 5,
+        PTerm::Not(_) => 6,
+        PTerm::And(_, _) => 7,
+        PTerm::Or(_, _) => 8,
+    }
+}
+
+fn cmp_pterm(a: &PTerm, b: &PTerm) -> Ordering {
+    let ta = prop_tag(a);
+    let tb = prop_tag(b);
+    if ta != tb {
+        return ta.cmp(&tb);
+    }
+    match (a, b) {
+        (PTerm::Lit(x), PTerm::Lit(y)) => x.cmp(y),
+        (PTerm::Var(x), PTerm::Var(y)) => x.cmp(y),
+        (PTerm::MVar(x), PTerm::MVar(y)) => x.cmp(y),
+        (PTerm::Pred(fx, ax), PTerm::Pred(fy, ay)) => {
+            cmp_pred_fn(*fx, *fy).then_with(|| cmp_iterm(ax, ay))
+        }
+        (PTerm::Cmp(ox, ax, bx), PTerm::Cmp(oy, ay, by)) => cmp_idx_cmp(*ox, *oy)
+            .then_with(|| cmp_iterm(ax, ay))
+            .then_with(|| cmp_iterm(bx, by)),
+        (PTerm::Eq(ax, bx), PTerm::Eq(ay, by)) => {
+            cmp_iterm(ax, ay).then_with(|| cmp_iterm(bx, by))
+        }
+        (PTerm::Not(x), PTerm::Not(y)) => cmp_pterm(x, y),
+        (PTerm::And(ax, bx), PTerm::And(ay, by)) | (PTerm::Or(ax, bx), PTerm::Or(ay, by)) => {
+            cmp_pterm(ax, ay).then_with(|| cmp_pterm(bx, by))
+        }
+        _ => Ordering::Equal,
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Bounded canonical multivariate polynomial over atomic ITerm factors
+// ---------------------------------------------------------------------------
+
+type Monomial = Vec<ITerm>;
+
+fn cmp_monomial(a: &Monomial, b: &Monomial) -> Ordering {
+    a.len().cmp(&b.len()).then_with(|| {
+        for (x, y) in a.iter().zip(b.iter()) {
+            let c = cmp_iterm(x, y);
+            if c != Ordering::Equal {
+                return c;
+            }
+        }
+        Ordering::Equal
+    })
+}
+
+fn mul_monomial(a: &Monomial, b: &Monomial) -> Monomial {
+    let mut out = Vec::with_capacity(a.len() + b.len());
+    out.extend(a.iter().cloned());
+    out.extend(b.iter().cloned());
+    out.sort_by(cmp_iterm);
+    out
+}
+
+#[derive(Clone, Debug)]
+struct Poly {
+    constant: i128,
+    terms: Vec<(Monomial, i128)>,
+}
+
+impl Poly {
+    fn from_const(c: i128) -> Self {
+        Self { constant: c, terms: Vec::new() }
+    }
+
+    fn from_atom(atom: ITerm) -> Self {
+        Self { constant: 0, terms: vec![(vec![atom], 1)] }
+    }
+
+    fn total_parts(&self) -> usize {
+        self.terms.len() + usize::from(self.constant != 0)
+    }
+
+    fn add_term(&mut self, mono: Monomial, coeff: i128) -> Option<()> {
+        if coeff == 0 {
+            return Some(());
+        }
+        if mono.is_empty() {
+            self.constant = self.constant.checked_add(coeff)?;
+            return Some(());
+        }
+        match self.terms.binary_search_by(|(m, _)| cmp_monomial(m, &mono)) {
+            Ok(pos) => {
+                let next = self.terms[pos].1.checked_add(coeff)?;
+                if next == 0 {
+                    self.terms.remove(pos);
+                } else {
+                    self.terms[pos].1 = next;
+                }
+            }
+            Err(pos) => {
+                self.terms.insert(pos, (mono, coeff));
+            }
+        }
+        Some(())
+    }
+
+    fn add(&self, other: &Self) -> Option<Self> {
+        let mut out = self.clone();
+        out.constant = out.constant.checked_add(other.constant)?;
+        for (m, c) in &other.terms {
+            out.add_term(m.clone(), *c)?;
+        }
+        if out.terms.len() > MAX_POLY_TERMS {
+            return None;
+        }
+        Some(out)
+    }
+
+    fn neg(&self) -> Option<Self> {
+        let constant = self.constant.checked_neg()?;
+        let mut terms = Vec::with_capacity(self.terms.len());
+        for (m, c) in &self.terms {
+            terms.push((m.clone(), c.checked_neg()?));
+        }
+        Some(Self { constant, terms })
+    }
+
+    fn sub(&self, other: &Self) -> Option<Self> {
+        self.add(&other.neg()?)
+    }
+
+    fn mul(&self, other: &Self) -> Option<Self> {
+        if self.total_parts().saturating_mul(other.total_parts()) > MAX_POLY_TERMS {
+            return None;
+        }
+        let mut out = Poly::from_const(self.constant.checked_mul(other.constant)?);
+        if self.constant != 0 {
+            for (m, c) in &other.terms {
+                out.add_term(m.clone(), self.constant.checked_mul(*c)?)?;
+            }
+        }
+        if other.constant != 0 {
+            for (m, c) in &self.terms {
+                out.add_term(m.clone(), c.checked_mul(other.constant)?)?;
+            }
+        }
+        for (m1, c1) in &self.terms {
+            for (m2, c2) in &other.terms {
+                let coeff = c1.checked_mul(*c2)?;
+                out.add_term(mul_monomial(m1, m2), coeff)?;
+            }
+        }
+        if out.terms.len() > MAX_POLY_TERMS {
+            return None;
+        }
+        Some(out)
+    }
+
+    fn as_const(&self) -> Option<i128> {
+        if self.terms.is_empty() {
+            Some(self.constant)
+        } else {
+            None
+        }
+    }
+
+    fn to_iterm(&self) -> ITerm {
+        if self.terms.is_empty() {
+            return ITerm::num(self.constant);
+        }
+        let mut pos: Vec<ITerm> = Vec::new();
+        let mut neg: Vec<ITerm> = Vec::new();
+        for (mono, coeff) in &self.terms {
+            let base = monomial_to_iterm(mono);
+            if *coeff == 1 {
+                pos.push(base);
+            } else if *coeff == -1 {
+                neg.push(base);
+            } else if *coeff > 0 {
+                pos.push(ITerm::Bin(
+                    IdxOp::Mul,
+                    Box::new(ITerm::num(*coeff)),
+                    Box::new(base),
+                ));
+            } else if let Some(abs_c) = coeff.checked_neg() {
+                neg.push(ITerm::Bin(
+                    IdxOp::Mul,
+                    Box::new(ITerm::num(abs_c)),
+                    Box::new(base),
+                ));
+            } else {
+                pos.push(ITerm::Bin(
+                    IdxOp::Mul,
+                    Box::new(ITerm::num(*coeff)),
+                    Box::new(base),
+                ));
+            }
+        }
+
+        let mut acc: Option<ITerm> = None;
+        for t in pos {
+            acc = Some(match acc {
+                None => t,
+                Some(prev) => ITerm::Bin(IdxOp::Add, Box::new(prev), Box::new(t)),
+            });
+        }
+        if acc.is_none() {
+            if self.constant > 0 {
+                acc = Some(ITerm::num(self.constant));
+                for t in neg {
+                    acc = Some(ITerm::Bin(
+                        IdxOp::Sub,
+                        Box::new(acc.unwrap()),
+                        Box::new(t),
+                    ));
+                }
+                return acc.unwrap();
+            } else if self.constant < 0 {
+                acc = Some(ITerm::num(self.constant));
+                for t in neg {
+                    acc = Some(ITerm::Bin(
+                        IdxOp::Sub,
+                        Box::new(acc.unwrap()),
+                        Box::new(t),
+                    ));
+                }
+                return acc.unwrap();
+            } else {
+                let mut iter = neg.into_iter();
+                let first = iter.next().expect("nonempty terms");
+                let mut cur = ITerm::Bin(IdxOp::Sub, Box::new(ITerm::num(0)), Box::new(first));
+                for t in iter {
+                    cur = ITerm::Bin(IdxOp::Sub, Box::new(cur), Box::new(t));
+                }
+                return cur;
+            }
+        }
+
+        let mut cur = acc.unwrap();
+        for t in neg {
+            cur = ITerm::Bin(IdxOp::Sub, Box::new(cur), Box::new(t));
+        }
+        if self.constant > 0 {
+            cur = ITerm::Bin(IdxOp::Add, Box::new(cur), Box::new(ITerm::num(self.constant)));
+        } else if self.constant < 0 {
+            if let Some(abs_c) = self.constant.checked_neg() {
+                cur = ITerm::Bin(IdxOp::Sub, Box::new(cur), Box::new(ITerm::num(abs_c)));
+            } else {
+                cur = ITerm::Bin(IdxOp::Add, Box::new(cur), Box::new(ITerm::num(self.constant)));
+            }
+        }
+        cur
+    }
+}
+
+fn monomial_to_iterm(mono: &[ITerm]) -> ITerm {
+    let mut iter = mono.iter();
+    let first = iter.next().expect("nonempty monomial").clone();
+    iter.fold(first, |acc, item| {
+        ITerm::Bin(IdxOp::Mul, Box::new(acc), Box::new(item.clone()))
+    })
+}
+
+fn poly_of(term: &ITerm) -> Option<Poly> {
+    match term {
+        ITerm::Num(n) => n.as_str().parse::<i128>().ok().map(Poly::from_const),
+        ITerm::Bin(IdxOp::Add, a, b) => poly_of(a)?.add(&poly_of(b)?),
+        ITerm::Bin(IdxOp::Sub, a, b) => poly_of(a)?.sub(&poly_of(b)?),
+        ITerm::Bin(IdxOp::Mul, a, b) => {
+            let pa = poly_of(a)?;
+            let pb = poly_of(b)?;
+            match pa.mul(&pb) {
+                Some(prod) => Some(prod),
+                None => Some(Poly::from_atom(ITerm::Bin(
+                    IdxOp::Mul,
+                    Box::new(pa.to_iterm()),
+                    Box::new(pb.to_iterm()),
+                ))),
+            }
+        }
+        other => Some(Poly::from_atom(other.clone())),
+    }
+}
+
+fn poly_normalize(term: &ITerm) -> ITerm {
+    match term {
+        ITerm::Num(_) | ITerm::Bin(_, _, _) => match poly_of(term) {
+            Some(p) => p.to_iterm(),
+            None => term.normalize(),
+        },
+        other => other.clone(),
+    }
+}
+
+/// Cancel identical additive monomials with matching sign on both sides of a
+/// comparison, plus non-negative shared constant offsets (`x + 5 < y + 2` -> `x + 3 < y`).
+fn cancel_common_additive(lhs: &ITerm, rhs: &ITerm) -> (ITerm, ITerm) {
+    let (Some(mut pl), Some(mut pr)) = (poly_of(lhs), poly_of(rhs)) else {
+        return (lhs.clone(), rhs.clone());
+    };
+    let mut common: Vec<(Monomial, i128)> = Vec::new();
+    for (ml, cl) in &pl.terms {
+        if let Ok(pos) = pr.terms.binary_search_by(|(mr, _)| cmp_monomial(mr, ml)) {
+            let cr = pr.terms[pos].1;
+            if *cl > 0 && cr > 0 {
+                common.push((ml.clone(), (*cl).min(cr)));
+            } else if *cl < 0 && cr < 0 {
+                common.push((ml.clone(), (*cl).max(cr)));
+            }
+        }
+    }
+    let mut changed = false;
+    for (m, c) in common {
+        if let Some(neg_c) = c.checked_neg() {
+            if pl.add_term(m.clone(), neg_c).is_some() && pr.add_term(m, neg_c).is_some() {
+                changed = true;
+            }
+        }
+    }
+    if pl.constant > 0 && pr.constant > 0 {
+        let delta = pl.constant.min(pr.constant);
+        pl.constant -= delta;
+        pr.constant -= delta;
+        changed = true;
+    } else if pl.constant < 0 && pr.constant < 0 {
+        let delta = pl.constant.max(pr.constant);
+        pl.constant -= delta;
+        pr.constant -= delta;
+        changed = true;
+    }
+    if changed {
+        (pl.to_iterm(), pr.to_iterm())
+    } else {
+        (lhs.clone(), rhs.clone())
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Term and proposition simplification with oriented rules + helper unfolding
+// ---------------------------------------------------------------------------
+
+fn simplify_iterm<F>(
+    term: &ITerm,
+    rules: &[RewriteRule],
+    reduce_idx: &F,
+    used: &mut Vec<usize>,
+    fuel: usize,
+) -> ITerm
+where
+    F: Fn(&ITerm) -> ITerm,
+{
+    if fuel == 0 {
+        return term.clone();
+    }
+
+    // 1. Simplify children bottom-up.
+    let mut cur = match term {
+        ITerm::Bin(op, a, b) => ITerm::Bin(
+            *op,
+            Box::new(simplify_iterm(a, rules, reduce_idx, used, fuel - 1)),
+            Box::new(simplify_iterm(b, rules, reduce_idx, used, fuel - 1)),
+        ),
+        ITerm::App(f, args) => ITerm::App(
+            Box::new(simplify_iterm(f, rules, reduce_idx, used, fuel - 1)),
+            args.iter()
+                .map(|a| simplify_iterm(a, rules, reduce_idx, used, fuel - 1))
+                .collect(),
+        ),
+        ITerm::Lam(x, body) => {
+            // Avoid variable capture: only apply rules that do not mention `x`.
+            let safe_rules: Vec<RewriteRule> = rules
+                .iter()
+                .filter(|r| !r.from.mentions(x.as_str()) && !r.to.mentions(x.as_str()))
+                .cloned()
+                .collect();
+            ITerm::Lam(
+                x.clone(),
+                Box::new(simplify_iterm(body, &safe_rules, reduce_idx, used, fuel - 1)),
+            )
+        }
+        ITerm::Inst(call) => {
+            let mut next = (**call).clone();
+            for d in &mut next.dictionaries {
+                *d = simplify_iterm(d, rules, reduce_idx, used, fuel - 1);
+            }
+            for arg in &mut next.arguments {
+                match arg {
+                    crate::types::IndexArgument::Value { value, .. }
+                    | crate::types::IndexArgument::Evidence(value) => {
+                        *value = simplify_iterm(value, rules, reduce_idx, used, fuel - 1);
+                    }
+                    _ => {}
+                }
+            }
+            ITerm::Inst(Box::new(next))
+        }
+        other => other.clone(),
+    };
+
+    // 2. Apply matching oriented rewrite rule before algebraic expansion.
+    for rule in rules {
+        if cur == rule.from {
+            extend_deps(used, &rule.deps);
+            return simplify_iterm(&rule.to, rules, reduce_idx, used, fuel - 1);
+        }
+    }
+
+    // 3. Beta-reduce lambda applications and normalize algebraically via Poly.
+    if matches!(&cur, ITerm::App(f, args) if matches!(**f, ITerm::Lam(_, _)) && !args.is_empty()) {
+        let beta = cur.normalize();
+        if beta != cur {
+            return simplify_iterm(&beta, rules, reduce_idx, used, fuel - 1);
+        }
+    }
+    let poly_norm = poly_normalize(&cur);
+    if poly_norm != cur {
+        cur = poly_norm;
+        // Re-check rules after algebraic normalization (e.g. `y + x` -> `x + y`).
+        for rule in rules {
+            if cur == rule.from {
+                extend_deps(used, &rule.deps);
+                return simplify_iterm(&rule.to, rules, reduce_idx, used, fuel - 1);
+            }
+        }
+    }
+
+    // 4. Interleave bounded pure helper unfolding.
+    if may_unfold(&cur) {
+        let unfolded = reduce_idx(&cur);
+        if unfolded != cur {
+            return simplify_iterm(&unfolded, rules, reduce_idx, used, fuel - 1);
+        }
+    }
+
+    cur
+}
+
+fn negate_prop(p: PTerm) -> PTerm {
+    match p {
+        PTerm::Lit(b) => PTerm::Lit(!b),
+        PTerm::Not(q) => *q,
+        PTerm::And(a, b) => PTerm::Or(Box::new(negate_prop(*a)), Box::new(negate_prop(*b))),
+        PTerm::Or(a, b) => PTerm::And(Box::new(negate_prop(*a)), Box::new(negate_prop(*b))),
+        PTerm::Eq(a, b) => PTerm::Cmp(IdxCmp::Ne, a, b),
+        PTerm::Cmp(IdxCmp::Eq, a, b) => PTerm::Cmp(IdxCmp::Ne, a, b),
+        PTerm::Cmp(IdxCmp::Ne, a, b) => PTerm::Cmp(IdxCmp::Eq, a, b),
+        PTerm::Cmp(IdxCmp::Lt, a, b) => PTerm::Cmp(IdxCmp::Le, b, a),
+        PTerm::Cmp(IdxCmp::Le, a, b) => PTerm::Cmp(IdxCmp::Lt, b, a),
+        PTerm::Cmp(IdxCmp::Gt, a, b) => PTerm::Cmp(IdxCmp::Le, a, b),
+        PTerm::Cmp(IdxCmp::Ge, a, b) => PTerm::Cmp(IdxCmp::Lt, a, b),
+        PTerm::Pred(PredFn::NonZero, a) => PTerm::Cmp(IdxCmp::Eq, a, Box::new(ITerm::num(0))),
+        other => PTerm::Not(Box::new(other)),
+    }
+}
+
+fn is_complementary(a: &PTerm, b: &PTerm) -> bool {
+    let na = simplify_prop_once(&negate_prop(a.clone()), &[], &|t| t.clone(), &mut Vec::new());
+    na == *b
+}
+
+fn eval_cmp_from_diff(op: IdxCmp, a: &ITerm, b: &ITerm) -> Option<bool> {
+    if a == b {
+        return Some(matches!(op, IdxCmp::Eq | IdxCmp::Le | IdxCmp::Ge));
+    }
+    let pa = poly_of(a)?;
+    let pb = poly_of(b)?;
+    let diff = pa.sub(&pb)?;
+    let c = diff.as_const()?;
+    Some(match op {
+        IdxCmp::Eq => c == 0,
+        IdxCmp::Ne => c != 0,
+        IdxCmp::Lt => c < 0,
+        IdxCmp::Le => c <= 0,
+        IdxCmp::Gt => c > 0,
+        IdxCmp::Ge => c >= 0,
+    })
+}
+
+fn simplify_cmp(op: IdxCmp, a: ITerm, b: ITerm) -> PTerm {
+    // Canonicalize `>` to `<` and `>=` to `<=`.
+    let (op, a, b) = match op {
+        IdxCmp::Gt => (IdxCmp::Lt, b, a),
+        IdxCmp::Ge => (IdxCmp::Le, b, a),
+        other => (other, a, b),
+    };
+    if let Some(val) = eval_cmp_from_diff(op, &a, &b) {
+        return PTerm::Lit(val);
+    }
+    let (a, b) = cancel_common_additive(&a, &b);
+    if let Some(val) = eval_cmp_from_diff(op, &a, &b) {
+        return PTerm::Lit(val);
+    }
+    // Canonicalize symmetric comparison operand order so `a == b` and `b == a`
+    // (and `a /= b` and `b /= a`) share one representation.
+    let (a, b) = match op {
+        IdxCmp::Eq | IdxCmp::Ne => {
+            if cmp_iterm(&a, &b) == Ordering::Greater {
+                (b, a)
+            } else {
+                (a, b)
+            }
+        }
+        _ => (a, b),
+    };
+    PTerm::Cmp(op, Box::new(a), Box::new(b))
+}
+
+fn simplify_prop_once<F>(
+    prop: &PTerm,
+    rules: &[RewriteRule],
+    reduce_idx: &F,
+    used: &mut Vec<usize>,
+) -> PTerm
+where
+    F: Fn(&ITerm) -> ITerm,
+{
+    match prop {
+        PTerm::Lit(b) => PTerm::Lit(*b),
+        PTerm::Var(v) => PTerm::Var(v.clone()),
+        PTerm::MVar(m) => PTerm::MVar(*m),
+        PTerm::Eq(a, b) => {
+            let sa = simplify_iterm(a, rules, reduce_idx, used, MAX_TERM_FUEL);
+            let sb = simplify_iterm(b, rules, reduce_idx, used, MAX_TERM_FUEL);
+            simplify_cmp(IdxCmp::Eq, sa, sb)
+        }
+        PTerm::Cmp(op, a, b) => {
+            let sa = simplify_iterm(a, rules, reduce_idx, used, MAX_TERM_FUEL);
+            let sb = simplify_iterm(b, rules, reduce_idx, used, MAX_TERM_FUEL);
+            simplify_cmp(*op, sa, sb)
+        }
+        PTerm::Pred(PredFn::NonZero, a) => {
+            let sa = simplify_iterm(a, rules, reduce_idx, used, MAX_TERM_FUEL);
+            simplify_cmp(IdxCmp::Ne, sa, ITerm::num(0))
+        }
+        PTerm::Pred(pf, a) => {
+            let sa = simplify_iterm(a, rules, reduce_idx, used, MAX_TERM_FUEL);
+            PTerm::Pred(*pf, Box::new(sa))
+        }
+        PTerm::Not(inner) => {
+            let s = simplify_prop_once(inner, rules, reduce_idx, used);
+            let neg = negate_prop(s);
+            match &neg {
+                PTerm::Not(_) | PTerm::Lit(_) => neg,
+                _ => simplify_prop_once(&neg, rules, reduce_idx, used),
+            }
+        }
+        PTerm::And(a, b) => {
+            let sa = simplify_prop_once(a, rules, reduce_idx, used);
+            if sa == PTerm::Lit(false) {
+                return PTerm::Lit(false);
+            }
+            let sb = simplify_prop_once(b, rules, reduce_idx, used);
+            match (&sa, &sb) {
+                (PTerm::Lit(true), _) => sb,
+                (_, PTerm::Lit(true)) => sa,
+                (_, PTerm::Lit(false)) => PTerm::Lit(false),
+                _ if sa == sb => sa,
+                _ if is_complementary(&sa, &sb) => PTerm::Lit(false),
+                _ => {
+                    if cmp_pterm(&sa, &sb) == Ordering::Greater {
+                        PTerm::And(Box::new(sb), Box::new(sa))
+                    } else {
+                        PTerm::And(Box::new(sa), Box::new(sb))
+                    }
+                }
+            }
+        }
+        PTerm::Or(a, b) => {
+            let sa = simplify_prop_once(a, rules, reduce_idx, used);
+            if sa == PTerm::Lit(true) {
+                return PTerm::Lit(true);
+            }
+            let sb = simplify_prop_once(b, rules, reduce_idx, used);
+            match (&sa, &sb) {
+                (PTerm::Lit(false), _) => sb,
+                (_, PTerm::Lit(false)) => sa,
+                (_, PTerm::Lit(true)) => PTerm::Lit(true),
+                _ if sa == sb => sa,
+                _ if is_complementary(&sa, &sb) => PTerm::Lit(true),
+                _ => {
+                    if cmp_pterm(&sa, &sb) == Ordering::Greater {
+                        PTerm::Or(Box::new(sb), Box::new(sa))
+                    } else {
+                        PTerm::Or(Box::new(sa), Box::new(sb))
+                    }
+                }
+            }
+        }
+    }
+}
+
+fn simplify_prop_fixpoint<F>(
+    prop: &PTerm,
+    rules: &[RewriteRule],
+    reduce_idx: &F,
+    used: &mut Vec<usize>,
+) -> PTerm
+where
+    F: Fn(&ITerm) -> ITerm,
+{
+    let mut cur = prop.clone();
+    for _ in 0..MAX_SIMP_PASSES {
+        let next = simplify_prop_once(&cur, rules, reduce_idx, used);
+        if next == cur {
+            break;
+        }
+        cur = next;
+    }
+    cur
+}
+
+// ---------------------------------------------------------------------------
+// Hypothesis unpacking, equality orientation, and bounded inter-reduction
+// ---------------------------------------------------------------------------
+
+fn unpack_fact(prop: PTerm, deps: Vec<usize>, out: &mut Vec<Fact>) {
+    match prop {
+        PTerm::Lit(true) => {}
+        PTerm::And(a, b) => {
+            unpack_fact(*a, deps.clone(), out);
+            unpack_fact(*b, deps, out);
+        }
+        other => out.push(Fact { prop: other, deps }),
+    }
+}
+
+struct SimpContext {
+    rules: Vec<RewriteRule>,
+    facts: Vec<Fact>,
+    contradiction: Option<Vec<usize>>,
+}
+
+fn build_context<F>(hyps: &[(Option<usize>, PTerm)], reduce_idx: &F) -> SimpContext
+where
+    F: Fn(&ITerm) -> ITerm,
+{
+    // 1. Simplify and unpack raw hypotheses (newest-first so fresher bindings
+    //    take precedence when multiple rules share a LHS).
+    let mut initial_facts: Vec<Fact> = Vec::new();
+    let mut contradiction: Option<Vec<usize>> = None;
+
+    for (id_opt, raw_prop) in hyps.iter().rev() {
+        let deps: Vec<usize> = (*id_opt).into_iter().collect();
+        let mut dummy = Vec::new();
+        let simplified = simplify_prop_fixpoint(raw_prop, &[], reduce_idx, &mut dummy);
+        if simplified == PTerm::Lit(false) && contradiction.is_none() {
+            contradiction = Some(deps.clone());
+        }
+        unpack_fact(simplified, deps, &mut initial_facts);
+    }
+
+    // Also harvest antisymmetric `a <= b && b <= a` equalities from initial facts.
+    let mut eq_queue: VecDeque<(ITerm, ITerm, Vec<usize>)> = VecDeque::new();
+    for f in &initial_facts {
+        if let PTerm::Cmp(IdxCmp::Eq, l, r) | PTerm::Eq(l, r) = &f.prop {
+            eq_queue.push_back(((**l).clone(), (**r).clone(), f.deps.clone()));
+        }
+    }
+    for i in 0..initial_facts.len() {
+        if let PTerm::Cmp(IdxCmp::Le, a, b) = &initial_facts[i].prop {
+            for j in (i + 1)..initial_facts.len() {
+                if let PTerm::Cmp(IdxCmp::Le, c, d) = &initial_facts[j].prop {
+                    if a == d && b == c {
+                        eq_queue.push_back((
+                            (**a).clone(),
+                            (**b).clone(),
+                            merge_deps(&initial_facts[i].deps, &initial_facts[j].deps),
+                        ));
+                    }
+                }
+            }
+        }
+    }
+
+    // 2. Build terminating, inter-reduced oriented rewrite system.
+    let mut rules: Vec<RewriteRule> = Vec::new();
+    let mut steps = 0usize;
+
+    while let Some((raw_l, raw_r, mut deps)) = eq_queue.pop_front() {
+        if steps >= MAX_COMPLETION_STEPS {
+            break;
+        }
+        steps += 1;
+
+        let l = simplify_iterm(&raw_l, &rules, reduce_idx, &mut deps, MAX_TERM_FUEL);
+        let r = simplify_iterm(&raw_r, &rules, reduce_idx, &mut deps, MAX_TERM_FUEL);
+        let (l, r) = cancel_common_additive(&l, &r);
+        if l == r {
+            continue;
+        }
+        if let Some(false) = eval_cmp_from_diff(IdxCmp::Eq, &l, &r) {
+            if contradiction.is_none() {
+                contradiction = Some(deps);
+            }
+            continue;
+        }
+
+        let (from, to) = match cmp_iterm(&l, &r) {
+            Ordering::Greater => (l, r),
+            Ordering::Less => (r, l),
+            Ordering::Equal => continue,
+        };
+        if contains_iterm(&to, &from) {
+            continue;
+        }
+
+        if let Some(existing) = rules.iter_mut().find(|rule| rule.from == from) {
+            let pair_deps = merge_deps(&deps, &existing.deps);
+            if existing.to != to {
+                eq_queue.push_back((existing.to.clone(), to.clone(), pair_deps));
+                if cmp_iterm(&existing.to, &to) == Ordering::Greater {
+                    existing.to = to;
+                    existing.deps = deps;
+                }
+            }
+            continue;
+        }
+
+        if rules.len() >= MAX_RULES {
+            continue;
+        }
+
+        let new_rule = RewriteRule { from: from.clone(), to: to.clone(), deps: deps.clone() };
+        // Inter-reduce existing rules with the newly oriented rule so chains
+        // and congruence pairs (`f b == 5` + `b -> a` => `f a -> 5`) close.
+        let mut kept: Vec<RewriteRule> = Vec::with_capacity(rules.len() + 1);
+        for old in rules.drain(..) {
+            if contains_iterm(&old.from, &from) {
+                eq_queue.push_back((old.from, old.to, old.deps));
+            } else if contains_iterm(&old.to, &from) {
+                let mut new_deps = old.deps;
+                let reduced_to =
+                    simplify_iterm(&old.to, std::slice::from_ref(&new_rule), reduce_idx, &mut new_deps, MAX_TERM_FUEL);
+                if old.from != reduced_to && !contains_iterm(&reduced_to, &old.from) {
+                    kept.push(RewriteRule { from: old.from, to: reduced_to, deps: new_deps });
+                } else {
+                    eq_queue.push_back((old.from, reduced_to, new_deps));
+                }
+            } else {
+                kept.push(old);
+            }
+        }
+        kept.push(new_rule);
+        rules = kept;
+    }
+
+    // 3. Simplify all hypotheses under the completed rewrite rules.
+    let mut simplified_facts: Vec<Fact> = Vec::new();
+    for f in initial_facts {
+        let mut deps = f.deps;
+        let sp = simplify_prop_fixpoint(&f.prop, &rules, reduce_idx, &mut deps);
+        if sp == PTerm::Lit(false) && contradiction.is_none() {
+            contradiction = Some(deps.clone());
+        }
+        unpack_fact(sp, deps, &mut simplified_facts);
+    }
+
+    // 4. Detect pairwise contradictory hypotheses (`p` and `Not p`, `a == b` and `a /= b`, etc.).
+    if contradiction.is_none() {
+        'outer: for i in 0..simplified_facts.len() {
+            let neg_i = simplify_prop_once(
+                &negate_prop(simplified_facts[i].prop.clone()),
+                &[],
+                &|t| t.clone(),
+                &mut Vec::new(),
+            );
+            for j in (i + 1)..simplified_facts.len() {
+                if simplified_facts[j].prop == neg_i {
+                    contradiction = Some(merge_deps(
+                        &simplified_facts[i].deps,
+                        &simplified_facts[j].deps,
+                    ));
+                    break 'outer;
+                }
+            }
+        }
+    }
+
+    SimpContext { rules, facts: simplified_facts, contradiction }
+}
+
+// ---------------------------------------------------------------------------
+// Goal proving
+// ---------------------------------------------------------------------------
+
+fn prove_subgoal<F>(
+    ctx: &SimpContext,
+    goal: &PTerm,
+    reduce_idx: &F,
+    depth: usize,
+) -> Option<Vec<usize>>
+where
+    F: Fn(&ITerm) -> ITerm,
+{
+    let mut used: Vec<usize> = Vec::new();
+    let norm = simplify_prop_fixpoint(goal, &ctx.rules, reduce_idx, &mut used);
+
+    if norm == PTerm::Lit(true) {
+        return Some(used);
+    }
+
+    // Match directly against simplified scoped hypotheses (preferring fewest deps).
+    let mut best: Option<Vec<usize>> = None;
+    for f in &ctx.facts {
+        if f.prop == norm {
+            let candidate = merge_deps(&used, &f.deps);
+            if best.as_ref().is_none_or(|b| candidate.len() < b.len()) {
+                best = Some(candidate);
+                if best.as_ref().is_some_and(Vec::is_empty) {
+                    return best;
+                }
+            }
+        }
+    }
+    if best.is_some() {
+        return best;
+    }
+
+    if depth > 0 {
+        match &norm {
+            PTerm::And(a, b) => {
+                let u1 = prove_subgoal(ctx, a, reduce_idx, depth - 1)?;
+                let u2 = prove_subgoal(ctx, b, reduce_idx, depth - 1)?;
+                return Some(merge_deps(&used, &merge_deps(&u1, &u2)));
+            }
+            PTerm::Or(a, b) => {
+                if let Some(u1) = prove_subgoal(ctx, a, reduce_idx, depth - 1) {
+                    return Some(merge_deps(&used, &u1));
+                }
+                if let Some(u2) = prove_subgoal(ctx, b, reduce_idx, depth - 1) {
+                    return Some(merge_deps(&used, &u2));
+                }
+            }
+            _ => {}
+        }
+    }
+
+    // Ex falso: only after direct proof attempts fail, so unrelated contradictions
+    // never taint a proof that needs zero hypotheses.
+    if let Some(contra_deps) = &ctx.contradiction {
+        return Some(contra_deps.clone());
+    }
+
+    None
+}
+
+/// Public entry point for `simp` tactic discharge.
+pub(crate) fn simp_discharge<F>(
+    hyps: &[(Option<usize>, PTerm)],
+    goal: &PTerm,
+    reduce_idx: &F,
+) -> Option<Vec<usize>>
+where
+    F: Fn(&ITerm) -> ITerm,
+{
+    // Fast path: check if the goal simplifies to True with zero hypotheses,
+    // so we never touch unrelated scoped facts when the goal is self-evident.
+    let mut zero_used = Vec::new();
+    let self_simplified = simplify_prop_fixpoint(goal, &[], reduce_idx, &mut zero_used);
+    if self_simplified == PTerm::Lit(true) {
+        return Some(Vec::new());
+    }
+
+    let ctx = build_context(hyps, reduce_idx);
+    prove_subgoal(&ctx, goal, reduce_idx, MAX_SUBGOAL_DEPTH)
+}
+
+/// Public entry point for rewriting a goal under scoped equalities and algebraic
+/// simplification (also used by `grind` before invoking `omega`).
+pub(crate) fn simp_rewrite_prop<F>(
+    hyps: &[(Option<usize>, PTerm)],
+    goal: &PTerm,
+    reduce_idx: &F,
+) -> (PTerm, Vec<usize>)
+where
+    F: Fn(&ITerm) -> ITerm,
+{
+    let ctx = build_context(hyps, reduce_idx);
+    let mut used = Vec::new();
+    let rewritten = simplify_prop_fixpoint(goal, &ctx.rules, reduce_idx, &mut used);
+    (rewritten, used)
+}

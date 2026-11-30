@@ -51,6 +51,7 @@ pub mod repl;
 #[cfg(not(target_os = "wasi"))]
 pub mod repl_tui;
 pub mod repr;
+pub mod simp;
 pub mod simplify;
 pub mod specialize;
 pub mod spelling;

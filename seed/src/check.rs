@@ -4903,6 +4903,9 @@ struct Checker {
     /// The source that requests the current proof goal. Captured proof
     /// syntax keeps its own origin; goal-directed diagnostics use this site.
     proof_goal_site: Option<ast::Span>,
+    /// Quantified `forall (p :: Prop)` type parameters bound in `env.locals`
+    /// only so `decide p` can resolve `p`; they are never assumed proof witnesses.
+    prop_param_locals: HashSet<LocalId>,
     editor_references: RefCell<Option<Vec<CheckedReference>>>,
     editor_modules: HashSet<String>,
     /// The instance-search buckets the checks so far consulted, as
@@ -5602,6 +5605,7 @@ impl Checker {
             compile_time: false,
             record_quote_bindings: false,
             proof_goal_site: None,
+            prop_param_locals: HashSet::new(),
             editor_references: RefCell::new(None),
             editor_modules: HashSet::new(),
             instance_searches: RefCell::new(Vec::new()),
@@ -6027,6 +6031,9 @@ impl Checker {
                 }
                 continue;
             };
+            if self.prop_param_locals.contains(local) {
+                continue;
+            }
             let q = self.uni.resolve_prop(q);
             let origin = self.proof_value_scopes.get(local);
             let q = origin.map(|source| self.proof_values_in_scope(&q, source, env)).unwrap_or(q);

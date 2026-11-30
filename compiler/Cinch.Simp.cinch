@@ -1,0 +1,819 @@
+-- Algebraic, boolean, comparison, and terminating oriented-equality simplifier
+-- for the `simp` tactic (`by simp` / `Proof.search "simp"`).
+--
+-- Termination is guaranteed by a strict well-founded term ordering (AST weight,
+-- then structural lexicographic order), an explicit occurs-check on every
+-- oriented rewrite rule, and bounded fuel on all loops.
+module Cinch.Simp where
+
+  import Algebra.Semigroup
+  import Cinch.Proof (Arithmetic, AInteger, AVariable, APlus, AMinus, ATimes, ACall, AArgument, AArgumentsEnd, Comparison, Less, AtMost, Equal, Unequal, AtLeast, Greater, Proposition, PTruth, PFalsehood, PCompare, PBoth, PEither, PNegate, comparison-equal)
+  import Data.Int (int-div)
+  import Data.String (string-compare)
+
+  export STerm, SInt, SVar, SAdd, SSub, SMul, SApp, SArg, SArgsEnd, sapp, sargs-from-list, sargs-to-list
+  export SProp, SLit, SCmp, SNot, SAnd, SOr, SPred, SAtom
+  export sterm-from-arith, sprop-from-prop, sterm-to-arith, sterm-list-to-arith-args
+  export simp-prove
+
+  data STerm where
+    SInt :: Int -> STerm
+    SVar :: String -> STerm
+    SAdd :: STerm -> STerm -> STerm
+    SSub :: STerm -> STerm -> STerm
+    SMul :: STerm -> STerm -> STerm
+    SApp :: String -> STerm -> STerm
+    SArg :: STerm -> STerm -> STerm
+    SArgsEnd :: STerm
+
+  data SProp where
+    SLit :: Bool -> SProp
+    SCmp :: Comparison -> STerm -> STerm -> SProp
+    SNot :: SProp -> SProp
+    SAnd :: SProp -> SProp -> SProp
+    SOr :: SProp -> SProp -> SProp
+    SPred :: String -> STerm -> SProp
+    SAtom :: String -> SProp
+
+  record SRule where
+    rule-from :: STerm
+    rule-to :: STerm
+
+  record SPoly where
+    poly-const :: Int
+    poly-terms :: List (List STerm, Int)
+
+  record SContext where
+    ctx-rules :: List SRule
+    ctx-facts :: List SProp
+    ctx-contra :: Bool
+
+  -- Overflow-safe integer arithmetic within +-HALF_MAX (i64::MAX / 2).
+  -- Exceeding these bounds simply skips constant folding rather than wrapping.
+  half-max :: Int
+  half-max = 4611686018427387903
+
+  neg-half-max :: Int
+  neg-half-max = 0 - half-max
+
+  in-half-range :: Int -> Bool
+  in-half-range x = x >= neg-half-max && x <= half-max
+
+  safe-neg :: Int -> Option Int
+  safe-neg x = if in-half-range x then Some (0 - x) else None
+
+  safe-add :: Int -> Int -> Option Int
+  safe-add a b = if in-half-range a && in-half-range b then Some (a + b) else None
+
+  safe-sub :: Int -> Int -> Option Int
+  safe-sub a b = if in-half-range a && in-half-range b then Some (a - b) else None
+
+  safe-mul :: Int -> Int -> Option Int
+  safe-mul a b =
+    if a == 0 || b == 0 then Some 0
+    else if not (in-half-range a && in-half-range b) then None
+    else
+      let aa = if a < 0 then 0 - a else a in
+      let bb = if b < 0 then 0 - b else b in
+      if bb == 0 then None
+      else if aa > int-div half-max bb then None else Some (a * b)
+
+  sargs-from-list :: List STerm -> STerm
+  sargs-from-list xs = case xs of
+    [] -> SArgsEnd
+    first : rest -> SArg first (sargs-from-list rest)
+
+  sargs-to-list :: STerm -> List STerm
+  sargs-to-list args = case args of
+    SArg first rest -> first : (sargs-to-list rest)
+    other -> []
+
+  sapp :: String -> List STerm -> STerm
+  sapp name args = SApp name (sargs-from-list args)
+
+  -- Conversions between Cinch.Proof and STerm/SProp.
+  sterm-from-arith :: Arithmetic -> STerm
+  sterm-from-arith a = case a of
+    AInteger n -> SInt n
+    AVariable name -> SVar name
+    APlus x y -> SAdd (sterm-from-arith x) (sterm-from-arith y)
+    AMinus x y -> SSub (sterm-from-arith x) (sterm-from-arith y)
+    ATimes x y -> SMul (sterm-from-arith x) (sterm-from-arith y)
+    ACall name args -> SApp name (sterm-from-arith args)
+    AArgument x xs -> SArg (sterm-from-arith x) (sterm-from-arith xs)
+    AArgumentsEnd -> SArgsEnd
+
+  sterm-list-to-arith-args :: List STerm -> Option Arithmetic
+  sterm-list-to-arith-args xs = case xs of
+    [] -> Some AArgumentsEnd
+    first : rest -> case sterm-to-arith first of
+      Some a -> case sterm-list-to-arith-args rest of
+        Some more -> Some (AArgument a more)
+        None -> None
+      None -> None
+
+  sterm-to-arith :: STerm -> Option Arithmetic
+  sterm-to-arith t = case t of
+    SInt n -> Some (AInteger n)
+    SVar name -> Some (AVariable name)
+    SAdd a b -> case sterm-to-arith a of
+      Some x -> case sterm-to-arith b of Some y -> Some (APlus x y); None -> None
+      None -> None
+    SSub a b -> case sterm-to-arith a of
+      Some x -> case sterm-to-arith b of Some y -> Some (AMinus x y); None -> None
+      None -> None
+    SMul a b -> case sterm-to-arith a of
+      Some x -> case sterm-to-arith b of Some y -> Some (ATimes x y); None -> None
+      None -> None
+    SApp name args -> case sterm-to-arith args of
+      Some aargs -> Some (ACall name aargs)
+      None -> None
+    SArg x xs -> case sterm-to-arith x of
+      Some a -> case sterm-to-arith xs of Some more -> Some (AArgument a more); None -> None
+      None -> None
+    SArgsEnd -> Some AArgumentsEnd
+
+  sprop-from-prop :: Proposition -> SProp
+  sprop-from-prop p = case p of
+    PTruth -> SLit True
+    PFalsehood -> SLit False
+    PCompare op a b -> SCmp op (sterm-from-arith a) (sterm-from-arith b)
+    PBoth a b -> SAnd (sprop-from-prop a) (sprop-from-prop b)
+    PEither a b -> SOr (sprop-from-prop a) (sprop-from-prop b)
+    PNegate a -> SNot (sprop-from-prop a)
+
+  -- Strict total well-founded ordering on STerm and SProp.
+  cmp-int :: Int -> Int -> Int
+  cmp-int a b = if a < b then -1 else if a > b then 1 else 0
+
+  cmp-nat :: Nat -> Nat -> Int
+  cmp-nat a b = if a < b then -1 else if a > b then 1 else 0
+
+  cmp-str :: String -> String -> Int
+  cmp-str a b = let o = string-compare a b in if o < 0 then -1 else if o > 0 then 1 else 0
+
+  sterm-weight :: STerm -> Nat
+  sterm-weight t = case t of
+    SInt _ -> 1
+    SVar _ -> 2
+    SAdd a b -> 1 + sterm-weight a + sterm-weight b
+    SSub a b -> 1 + sterm-weight a + sterm-weight b
+    SMul a b -> 1 + sterm-weight a + sterm-weight b
+    SApp _ args -> 2 + sterm-weight args
+    SArg x xs -> sterm-weight x + sterm-weight xs
+    SArgsEnd -> 0
+
+  sterm-tag :: STerm -> Int
+  sterm-tag t = case t of
+    SInt _ -> 0
+    SVar _ -> 1
+    SAdd _ _ -> 2
+    SSub _ _ -> 3
+    SMul _ _ -> 4
+    SApp _ _ -> 5
+    SArg _ _ -> 6
+    SArgsEnd -> 7
+
+  sterm-compare-lex :: STerm -> STerm -> Int
+  sterm-compare-lex a b =
+    let ta = sterm-tag a in
+    let tb = sterm-tag b in
+    if ta /= tb then cmp-int ta tb
+    else case (a, b) of
+      (SInt x, SInt y) -> cmp-int x y
+      (SVar x, SVar y) -> cmp-str x y
+      (SAdd x y, SAdd u v) -> let c = sterm-compare-lex x u in if c == 0 then sterm-compare-lex y v else c
+      (SSub x y, SSub u v) -> let c = sterm-compare-lex x u in if c == 0 then sterm-compare-lex y v else c
+      (SMul x y, SMul u v) -> let c = sterm-compare-lex x u in if c == 0 then sterm-compare-lex y v else c
+      (SApp f xs, SApp g ys) ->
+        let c1 = cmp-str f g in
+        if c1 /= 0 then c1 else sterm-compare-lex xs ys
+      (SArg x xs, SArg y ys) ->
+        let c = sterm-compare-lex x y in
+        if c == 0 then sterm-compare-lex xs ys else c
+      (SArgsEnd, SArgsEnd) -> 0
+      other -> 0
+
+  sterm-compare :: STerm -> STerm -> Int
+  sterm-compare a b =
+    let w = cmp-nat (sterm-weight a) (sterm-weight b) in
+    if w /= 0 then w else sterm-compare-lex a b
+
+  sterm-equal :: STerm -> STerm -> Bool
+  sterm-equal a b = sterm-compare a b == 0
+
+  sterm-contains :: STerm -> STerm -> Bool
+  sterm-contains haystack needle =
+    if sterm-equal haystack needle then True
+    else case haystack of
+      SAdd a b -> sterm-contains a needle || sterm-contains b needle
+      SSub a b -> sterm-contains a needle || sterm-contains b needle
+      SMul a b -> sterm-contains a needle || sterm-contains b needle
+      SApp _ args -> sterm-contains args needle
+      SArg x xs -> sterm-contains x needle || sterm-contains xs needle
+      other -> False
+
+  sterm-may-unfold :: STerm -> Bool
+  sterm-may-unfold t = case t of
+    SApp _ _ -> True
+    SAdd a b -> sterm-may-unfold a || sterm-may-unfold b
+    SSub a b -> sterm-may-unfold a || sterm-may-unfold b
+    SMul a b -> sterm-may-unfold a || sterm-may-unfold b
+    SArg x xs -> sterm-may-unfold x || sterm-may-unfold xs
+    other -> False
+
+  cmp-tag :: Comparison -> Int
+  cmp-tag c = case c of
+    Equal -> 0
+    Unequal -> 1
+    Less -> 2
+    AtMost -> 3
+    Greater -> 4
+    AtLeast -> 5
+
+  sprop-tag :: SProp -> Int
+  sprop-tag p = case p of
+    SLit _ -> 0
+    SAtom _ -> 1
+    SPred _ _ -> 2
+    SCmp _ _ _ -> 3
+    SNot _ -> 4
+    SAnd _ _ -> 5
+    SOr _ _ -> 6
+
+  sprop-compare :: SProp -> SProp -> Int
+  sprop-compare a b =
+    let ta = sprop-tag a in
+    let tb = sprop-tag b in
+    if ta /= tb then cmp-int ta tb
+    else case (a, b) of
+      (SLit x, SLit y) -> if x == y then 0 else if not x then -1 else 1
+      (SAtom x, SAtom y) -> cmp-str x y
+      (SPred fx ax, SPred fy ay) -> let c = cmp-str fx fy in if c == 0 then sterm-compare ax ay else c
+      (SCmp ox ax bx, SCmp oy ay by) ->
+        let c1 = cmp-int (cmp-tag ox) (cmp-tag oy) in
+        if c1 /= 0 then c1
+        else let c2 = sterm-compare ax ay in if c2 /= 0 then c2 else sterm-compare bx by
+      (SNot x, SNot y) -> sprop-compare x y
+      (SAnd ax bx, SAnd ay by) -> let c = sprop-compare ax ay in if c == 0 then sprop-compare bx by else c
+      (SOr ax bx, SOr ay by) -> let c = sprop-compare ax ay in if c == 0 then sprop-compare bx by else c
+      other -> 0
+
+  sprop-equal :: SProp -> SProp -> Bool
+  sprop-equal a b = sprop-compare a b == 0
+
+  -- Bounded canonical multivariate polynomial over atomic STerm factors.
+  max-poly-terms :: Nat
+  max-poly-terms = 32
+
+  insert-factor :: STerm -> List STerm -> List STerm
+  insert-factor x xs = case xs of
+    [] -> [x]
+    first : rest -> if sterm-compare x first <= 0 then x : xs else first : (insert-factor x rest)
+
+  mul-monomial :: List STerm -> List STerm -> List STerm
+  mul-monomial xs ys = case xs of
+    [] -> ys
+    first : rest -> mul-monomial rest (insert-factor first ys)
+
+  cmp-monomial-items :: List STerm -> List STerm -> Int
+  cmp-monomial-items xs ys = case (xs, ys) of
+    ([], []) -> 0
+    ([], _ : _) -> -1
+    (_ : _, []) -> 1
+    (x : xr, y : yr) ->
+      let c = sterm-compare x y in
+      if c == 0 then cmp-monomial-items xr yr else c
+
+  cmp-monomial :: List STerm -> List STerm -> Int
+  cmp-monomial xs ys =
+    let c = cmp-nat (list-length xs) (list-length ys) in
+    if c /= 0 then c else cmp-monomial-items xs ys
+
+  poly-add-term-list :: List STerm -> Int -> List (List STerm, Int) -> Option (List (List STerm, Int))
+  poly-add-term-list mono coeff terms =
+    if coeff == 0 then Some terms
+    else case terms of
+      [] -> Some [(mono, coeff)]
+      (m, c) : rest ->
+        let ord = cmp-monomial mono m in
+        if ord < 0 then Some ((mono, coeff) : terms)
+        else if ord == 0 then
+          (case safe-add c coeff of
+            Some next -> if next == 0 then Some rest else Some ((m, next) : rest)
+            None -> None)
+        else case poly-add-term-list mono coeff rest of
+          Some more -> Some ((m, c) : more)
+          None -> None
+
+  poly-add-term :: List STerm -> Int -> SPoly -> Option SPoly
+  poly-add-term mono coeff p = case p of
+    SPoly c terms -> case mono of
+      [] -> case safe-add c coeff of Some nc -> Some (SPoly nc terms); None -> None
+      _ : _ -> case poly-add-term-list mono coeff terms of
+        Some nt -> if list-length nt > max-poly-terms then None else Some (SPoly c nt)
+        None -> None
+
+  poly-add-terms :: List (List STerm, Int) -> SPoly -> Option SPoly
+  poly-add-terms items acc = case items of
+    [] -> Some acc
+    (m, c) : rest -> case poly-add-term m c acc of
+      Some next -> poly-add-terms rest next
+      None -> None
+
+  poly-add :: SPoly -> SPoly -> Option SPoly
+  poly-add a b = case (a, b) of
+    (SPoly ca ta, SPoly cb tb) -> case safe-add ca cb of
+      Some nc -> poly-add-terms tb (SPoly nc ta)
+      None -> None
+
+  neg-terms :: List (List STerm, Int) -> Option (List (List STerm, Int))
+  neg-terms terms = case terms of
+    [] -> Some []
+    (m, c) : rest -> case safe-neg c of
+      Some nc -> case neg-terms rest of
+        Some more -> Some ((m, nc) : more)
+        None -> None
+      None -> None
+
+  poly-neg :: SPoly -> Option SPoly
+  poly-neg p = case p of
+    SPoly c terms -> case safe-neg c of
+      Some nc -> case neg-terms terms of
+        Some nt -> Some (SPoly nc nt)
+        None -> None
+      None -> None
+
+  poly-sub :: SPoly -> SPoly -> Option SPoly
+  poly-sub a b = case poly-neg b of
+    Some nb -> poly-add a nb
+    None -> None
+
+  poly-parts :: SPoly -> Nat
+  poly-parts p = case p of SPoly c terms -> list-length terms + (if c == 0 then 0 else 1)
+
+  poly-scale-into :: Int -> List (List STerm, Int) -> SPoly -> Option SPoly
+  poly-scale-into factor terms acc = case terms of
+    [] -> Some acc
+    (m, c) : rest -> case safe-mul factor c of
+      Some prod -> case poly-add-term m prod acc of
+        Some next -> poly-scale-into factor rest next
+        None -> None
+      None -> None
+
+  poly-mul-one :: List STerm -> Int -> List (List STerm, Int) -> SPoly -> Option SPoly
+  poly-mul-one m1 c1 terms acc = case terms of
+    [] -> Some acc
+    (m2, c2) : rest -> case safe-mul c1 c2 of
+      Some prod -> case poly-add-term (mul-monomial m1 m2) prod acc of
+        Some next -> poly-mul-one m1 c1 rest next
+        None -> None
+      None -> None
+
+  poly-mul-pairs :: List (List STerm, Int) -> List (List STerm, Int) -> SPoly -> Option SPoly
+  poly-mul-pairs xs ys acc = case xs of
+    [] -> Some acc
+    (m1, c1) : rest -> case poly-mul-one m1 c1 ys acc of
+      Some next -> poly-mul-pairs rest ys next
+      None -> None
+
+  poly-mul :: SPoly -> SPoly -> Option SPoly
+  poly-mul a b =
+    if poly-parts a * poly-parts b > max-poly-terms then None
+    else case (a, b) of
+      (SPoly ca ta, SPoly cb tb) -> case safe-mul ca cb of
+        Some c0 ->
+          let start = SPoly c0 [] in
+          case (if ca == 0 then Some start else poly-scale-into ca tb start) of
+            Some s1 -> case (if cb == 0 then Some s1 else poly-scale-into cb ta s1) of
+              Some s2 -> poly-mul-pairs ta tb s2
+              None -> None
+            None -> None
+        None -> None
+
+  poly-as-const :: SPoly -> Option Int
+  poly-as-const p = case p of SPoly c terms -> (case terms of [] -> Some c; other -> None)
+
+  monomial-to-sterm :: List STerm -> STerm
+  monomial-to-sterm xs = case xs of
+    [] -> SInt 1
+    first : rest -> monomial-fold first rest
+
+  monomial-fold :: STerm -> List STerm -> STerm
+  monomial-fold acc xs = case xs of
+    [] -> acc
+    first : rest -> monomial-fold (SMul acc first) rest
+
+  split-signed-terms :: List (List STerm, Int) -> (List STerm, List STerm)
+  split-signed-terms terms = case terms of
+    [] -> ([], [])
+    (m, c) : rest -> case split-signed-terms rest of
+      (pos, neg) ->
+        let base = monomial-to-sterm m in
+        if c == 1 then (base : pos, neg)
+        else if c == -1 then (pos, base : neg)
+        else if c > 0 then ((SMul (SInt c) base) : pos, neg)
+        else case safe-neg c of
+          Some abs-c -> (pos, (SMul (SInt abs-c) base) : neg)
+          None -> ((SMul (SInt c) base) : pos, neg)
+
+  fold-adds :: STerm -> List STerm -> STerm
+  fold-adds acc xs = case xs of
+    [] -> acc
+    first : rest -> fold-adds (SAdd acc first) rest
+
+  fold-subs :: STerm -> List STerm -> STerm
+  fold-subs acc xs = case xs of
+    [] -> acc
+    first : rest -> fold-subs (SSub acc first) rest
+
+  poly-to-sterm :: SPoly -> STerm
+  poly-to-sterm p = case p of
+    SPoly c terms -> case terms of
+      [] -> SInt c
+      _ : _ -> case split-signed-terms terms of
+        (pos, neg) -> case pos of
+          [] ->
+            if c /= 0 then fold-subs (SInt c) neg
+            else case neg of
+              [] -> SInt 0
+              first : rest -> fold-subs (SSub (SInt 0) first) rest
+          pfirst : prest ->
+            let sum-pos = fold-adds pfirst prest in
+            let with-neg = fold-subs sum-pos neg in
+            if c > 0 then SAdd with-neg (SInt c)
+            else if c < 0 then
+              (case safe-neg c of
+                Some abs-c -> SSub with-neg (SInt abs-c)
+                None -> SAdd with-neg (SInt c))
+            else with-neg
+
+  poly-of :: STerm -> Option SPoly
+  poly-of term = case term of
+    SInt n -> Some (SPoly n [])
+    SAdd a b -> case poly-of a of
+      Some pa -> case poly-of b of Some pb -> poly-add pa pb; None -> None
+      None -> None
+    SSub a b -> case poly-of a of
+      Some pa -> case poly-of b of Some pb -> poly-sub pa pb; None -> None
+      None -> None
+    SMul a b -> case poly-of a of
+      Some pa -> case poly-of b of
+        Some pb -> case poly-mul pa pb of
+          Some prod -> Some prod
+          None -> Some (SPoly 0 [([SMul (poly-to-sterm pa) (poly-to-sterm pb)], 1)])
+        None -> None
+      None -> None
+    other -> Some (SPoly 0 [([other], 1)])
+
+  poly-normalize :: STerm -> STerm
+  poly-normalize term = case term of
+    SInt _ -> term
+    SAdd _ _ -> case poly-of term of Some p -> poly-to-sterm p; None -> term
+    SSub _ _ -> case poly-of term of Some p -> poly-to-sterm p; None -> term
+    SMul _ _ -> case poly-of term of Some p -> poly-to-sterm p; None -> term
+    other -> term
+
+  -- Cancel identical additive monomials with matching sign on both sides of a
+  -- comparison, plus shared non-negative / non-positive constant offsets.
+  lookup-mono-coeff :: List STerm -> List (List STerm, Int) -> Option Int
+  lookup-mono-coeff mono terms = case terms of
+    [] -> None
+    (m, c) : rest ->
+      let ord = cmp-monomial mono m in
+      if ord < 0 then None
+      else if ord == 0 then Some c
+      else lookup-mono-coeff mono rest
+
+  shared-monomials :: List (List STerm, Int) -> List (List STerm, Int) -> List (List STerm, Int)
+  shared-monomials left right = case left of
+    [] -> []
+    (m, cl) : rest ->
+      let tail = shared-monomials rest right in
+      case lookup-mono-coeff m right of
+        Some cr ->
+          if cl > 0 && cr > 0 then (m, if cl < cr then cl else cr) : tail
+          else if cl < 0 && cr < 0 then (m, if cl > cr then cl else cr) : tail
+          else tail
+        None -> tail
+
+  subtract-shared :: List (List STerm, Int) -> SPoly -> SPoly -> (SPoly, SPoly, Bool)
+  subtract-shared items pl pr = case items of
+    [] -> (pl, pr, False)
+    (m, c) : rest -> case safe-neg c of
+      Some nc -> case (poly-add-term m nc pl, poly-add-term m nc pr) of
+        (Some npl, Some npr) -> case subtract-shared rest npl npr of
+          (fpl, fpr, _) -> (fpl, fpr, True)
+        other -> subtract-shared rest pl pr
+      None -> subtract-shared rest pl pr
+
+  cancel-common-additive :: STerm -> STerm -> (STerm, STerm)
+  cancel-common-additive lhs rhs = case (poly-of lhs, poly-of rhs) of
+    (Some pl, Some pr) ->
+      let common = shared-monomials (pl.poly-terms) (pr.poly-terms) in
+      case subtract-shared common pl pr of
+        (SPoly cl tl, SPoly cr tr, changed) ->
+          if cl > 0 && cr > 0 then
+            let delta = if cl < cr then cl else cr in
+            (poly-to-sterm (SPoly (cl - delta) tl), poly-to-sterm (SPoly (cr - delta) tr))
+          else if cl < 0 && cr < 0 then
+            let delta = if cl > cr then cl else cr in
+            (poly-to-sterm (SPoly (cl - delta) tl), poly-to-sterm (SPoly (cr - delta) tr))
+          else if changed then (poly-to-sterm (SPoly cl tl), poly-to-sterm (SPoly cr tr))
+          else (lhs, rhs)
+    other -> (lhs, rhs)
+
+  -- Term and proposition simplification with oriented rules + helper unfolding.
+  match-rule :: STerm -> List SRule -> Option STerm
+  match-rule term rules = case rules of
+    [] -> None
+    (SRule lhs rhs) : rest -> if sterm-equal term lhs then Some rhs else match-rule term rest
+
+  simplify-sterm :: (String -> List STerm -> Option STerm) -> List SRule -> Nat -> STerm -> STerm
+  simplify-sterm unfold rules fuel term =
+    if fuel == 0 then term
+    else
+      let next-fuel = fuel - 1 in
+      let cur0 = (case term of
+        SAdd a b -> SAdd (simplify-sterm unfold rules next-fuel a) (simplify-sterm unfold rules next-fuel b)
+        SSub a b -> SSub (simplify-sterm unfold rules next-fuel a) (simplify-sterm unfold rules next-fuel b)
+        SMul a b -> SMul (simplify-sterm unfold rules next-fuel a) (simplify-sterm unfold rules next-fuel b)
+        SApp f args -> SApp f (simplify-sterm unfold rules next-fuel args)
+        SArg x xs -> SArg (simplify-sterm unfold rules next-fuel x) (simplify-sterm unfold rules next-fuel xs)
+        other -> other) in
+      case match-rule cur0 rules of
+        Some dst -> simplify-sterm unfold rules next-fuel dst
+        None ->
+          let cur1 = poly-normalize cur0 in
+          let after-poly = (if sterm-equal cur1 cur0 then None else match-rule cur1 rules) in
+          case after-poly of
+            Some dst -> simplify-sterm unfold rules next-fuel dst
+            None -> case cur1 of
+              SApp f args -> case unfold f (sargs-to-list args) of
+                Some unfolded -> if sterm-equal unfolded cur1 then cur1 else simplify-sterm unfold rules next-fuel unfolded
+                None -> cur1
+              other -> cur1
+
+  negate-sprop :: SProp -> SProp
+  negate-sprop p = case p of
+    SLit b -> SLit (not b)
+    SNot q -> q
+    SAnd a b -> SOr (negate-sprop a) (negate-sprop b)
+    SOr a b -> SAnd (negate-sprop a) (negate-sprop b)
+    SCmp Equal a b -> SCmp Unequal a b
+    SCmp Unequal a b -> SCmp Equal a b
+    SCmp Less a b -> SCmp AtMost b a
+    SCmp AtMost a b -> SCmp Less b a
+    SCmp Greater a b -> SCmp AtMost a b
+    SCmp AtLeast a b -> SCmp Less a b
+    other -> SNot other
+
+  no-unfold :: String -> List STerm -> Option STerm
+  no-unfold name args = None
+
+  is-complementary :: SProp -> SProp -> Bool
+  is-complementary a b = sprop-equal (simplify-sprop-once no-unfold [] (negate-sprop a)) b
+
+  eval-cmp-from-diff :: Comparison -> STerm -> STerm -> Option Bool
+  eval-cmp-from-diff op a b =
+    if sterm-equal a b then
+      Some (comparison-equal op Equal || comparison-equal op AtMost || comparison-equal op AtLeast)
+    else case (poly-of a, poly-of b) of
+      (Some pa, Some pb) -> case poly-sub pa pb of
+        Some diff -> case poly-as-const diff of
+          Some c -> Some (case op of
+            Equal -> c == 0
+            Unequal -> c /= 0
+            Less -> c < 0
+            AtMost -> c <= 0
+            Greater -> c > 0
+            AtLeast -> c >= 0)
+          None -> None
+        None -> None
+      other -> None
+
+  simplify-scmp :: Comparison -> STerm -> STerm -> SProp
+  simplify-scmp op0 a0 b0 =
+    let (op, a1, b1) = (case op0 of
+      Greater -> (Less, b0, a0)
+      AtLeast -> (AtMost, b0, a0)
+      other -> (op0, a0, b0)) in
+    case eval-cmp-from-diff op a1 b1 of
+      Some val -> SLit val
+      None ->
+        let (a2, b2) = cancel-common-additive a1 b1 in
+        case eval-cmp-from-diff op a2 b2 of
+          Some val -> SLit val
+          None ->
+            if (comparison-equal op Equal || comparison-equal op Unequal) && sterm-compare a2 b2 > 0 then
+              SCmp op b2 a2
+            else SCmp op a2 b2
+
+  simplify-sprop-once :: (String -> List STerm -> Option STerm) -> List SRule -> SProp -> SProp
+  simplify-sprop-once unfold rules prop = case prop of
+    SLit b -> SLit b
+    SAtom name -> SAtom name
+    SCmp op a b ->
+      let sa = simplify-sterm unfold rules 32 a in
+      let sb = simplify-sterm unfold rules 32 b in
+      simplify-scmp op sa sb
+    SPred name a ->
+      let sa = simplify-sterm unfold rules 32 a in
+      if name == "NonZero" then simplify-scmp Unequal sa (SInt 0)
+      else SPred name sa
+    SNot inner ->
+      let s = simplify-sprop-once unfold rules inner in
+      let neg = negate-sprop s in
+      (case neg of
+        SNot _ -> neg
+        SLit _ -> neg
+        other -> simplify-sprop-once unfold rules neg)
+    SAnd a b ->
+      let sa = simplify-sprop-once unfold rules a in
+      (case sa of
+        SLit False -> SLit False
+        other ->
+          let sb = simplify-sprop-once unfold rules b in
+          (case (sa, sb) of
+            (SLit True, _) -> sb
+            (_, SLit True) -> sa
+            (_, SLit False) -> SLit False
+            pair ->
+              if sprop-equal sa sb then sa
+              else if is-complementary sa sb then SLit False
+              else if sprop-compare sa sb > 0 then SAnd sb sa
+              else SAnd sa sb))
+    SOr a b ->
+      let sa = simplify-sprop-once unfold rules a in
+      (case sa of
+        SLit True -> SLit True
+        other ->
+          let sb = simplify-sprop-once unfold rules b in
+          (case (sa, sb) of
+            (SLit False, _) -> sb
+            (_, SLit False) -> sa
+            (_, SLit True) -> SLit True
+            pair ->
+              if sprop-equal sa sb then sa
+              else if is-complementary sa sb then SLit True
+              else if sprop-compare sa sb > 0 then SOr sb sa
+              else SOr sa sb))
+
+  simplify-sprop-loop :: (String -> List STerm -> Option STerm) -> List SRule -> Nat -> SProp -> SProp
+  simplify-sprop-loop unfold rules fuel prop =
+    if fuel == 0 then prop
+    else
+      let next = simplify-sprop-once unfold rules prop in
+      if sprop-equal next prop then prop
+      else simplify-sprop-loop unfold rules (fuel - 1) next
+
+  simplify-sprop-fixpoint :: (String -> List STerm -> Option STerm) -> List SRule -> SProp -> SProp
+  simplify-sprop-fixpoint unfold rules prop = simplify-sprop-loop unfold rules 16 prop
+
+  -- Hypothesis unpacking, equality orientation, and bounded inter-reduction.
+  unpack-sprop :: SProp -> List SProp
+  unpack-sprop p = case p of
+    SLit True -> []
+    SAnd a b -> unpack-sprop a <> unpack-sprop b
+    other -> [other]
+
+  simplify-initial-hyps :: (String -> List STerm -> Option STerm) -> List SProp -> (List SProp, Bool)
+  simplify-initial-hyps unfold hyps = case hyps of
+    [] -> ([], False)
+    first : rest ->
+      let sp = simplify-sprop-fixpoint unfold [] first in
+      let is-false = (case sp of SLit False -> True; other -> False) in
+      case simplify-initial-hyps unfold rest of
+        (more, contra) -> (unpack-sprop sp <> more, is-false || contra)
+
+  collect-direct-eqs :: List SProp -> List (STerm, STerm)
+  collect-direct-eqs facts = case facts of
+    [] -> []
+    (SCmp Equal l r) : rest -> (l, r) : (collect-direct-eqs rest)
+    other : rest -> collect-direct-eqs rest
+
+  collect-antisym-pairs :: STerm -> STerm -> List SProp -> List (STerm, STerm)
+  collect-antisym-pairs a b rest = case rest of
+    [] -> []
+    (SCmp AtMost c d) : more ->
+      if sterm-equal a d && sterm-equal b c then (a, b) : (collect-antisym-pairs a b more)
+      else collect-antisym-pairs a b more
+    other : more -> collect-antisym-pairs a b more
+
+  collect-antisym-eqs :: List SProp -> List (STerm, STerm)
+  collect-antisym-eqs facts = case facts of
+    [] -> []
+    (SCmp AtMost a b) : rest -> collect-antisym-pairs a b rest <> collect-antisym-eqs rest
+    other : rest -> collect-antisym-eqs rest
+
+  find-rule-with-lhs :: STerm -> List SRule -> Option STerm
+  find-rule-with-lhs lhs rules = case rules of
+    [] -> None
+    (SRule f t) : rest -> if sterm-equal f lhs then Some t else find-rule-with-lhs lhs rest
+
+  replace-rule-rhs :: STerm -> STerm -> List SRule -> List SRule
+  replace-rule-rhs lhs new-rhs rules = case rules of
+    [] -> []
+    (SRule f t) : rest ->
+      if sterm-equal f lhs then (SRule f new-rhs) : rest
+      else (SRule f t) : (replace-rule-rhs lhs new-rhs rest)
+
+  inter-reduce-rules :: (String -> List STerm -> Option STerm) -> SRule -> List SRule -> (List SRule, List (STerm, STerm))
+  inter-reduce-rules unfold new-rule rules = case new-rule of
+    SRule lhs rhs -> case rules of
+      [] -> ([], [])
+      (SRule olhs orhs) : rest -> case inter-reduce-rules unfold new-rule rest of
+        (kept, requeued) ->
+          if sterm-contains olhs lhs then (kept, (olhs, orhs) : requeued)
+          else if sterm-contains orhs lhs then
+            let reduced-rhs = simplify-sterm unfold [new-rule] 32 orhs in
+            if not (sterm-equal olhs reduced-rhs) && not (sterm-contains reduced-rhs olhs) then
+              ((SRule olhs reduced-rhs) : kept, requeued)
+            else (kept, (olhs, reduced-rhs) : requeued)
+          else ((SRule olhs orhs) : kept, requeued)
+
+  complete-rules :: (String -> List STerm -> Option STerm) -> Nat -> List (STerm, STerm) -> List SRule -> Bool -> (List SRule, Bool)
+  complete-rules unfold fuel queue rules contra =
+    if fuel == 0 then (rules, contra)
+    else case queue of
+      [] -> (rules, contra)
+      (raw-l, raw-r) : rest ->
+        let l0 = simplify-sterm unfold rules 32 raw-l in
+        let r0 = simplify-sterm unfold rules 32 raw-r in
+        let (l, r) = cancel-common-additive l0 r0 in
+        if sterm-equal l r then complete-rules unfold (fuel - 1) rest rules contra
+        else case eval-cmp-from-diff Equal l r of
+          Some False -> complete-rules unfold (fuel - 1) rest rules True
+          other ->
+            let ord = sterm-compare l r in
+            if ord == 0 then complete-rules unfold (fuel - 1) rest rules contra
+            else
+              let (lhs, rhs) = if ord > 0 then (l, r) else (r, l) in
+              if sterm-contains rhs lhs then complete-rules unfold (fuel - 1) rest rules contra
+              else case find-rule-with-lhs lhs rules of
+                Some existing-rhs ->
+                  if sterm-equal existing-rhs rhs then complete-rules unfold (fuel - 1) rest rules contra
+                  else
+                    let next-rules = if sterm-compare existing-rhs rhs > 0 then replace-rule-rhs lhs rhs rules else rules in
+                    complete-rules unfold (fuel - 1) (rest <> [(existing-rhs, rhs)]) next-rules contra
+                None ->
+                  if list-length rules >= 64 then complete-rules unfold (fuel - 1) rest rules contra
+                  else
+                    let nr = SRule lhs rhs in
+                    case inter-reduce-rules unfold nr rules of
+                      (kept, requeued) -> complete-rules unfold (fuel - 1) (rest <> requeued) (kept <> [nr]) contra
+
+  simplify-hyps-with-rules :: (String -> List STerm -> Option STerm) -> List SRule -> List SProp -> (List SProp, Bool)
+  simplify-hyps-with-rules unfold rules facts = case facts of
+    [] -> ([], False)
+    first : rest ->
+      let sp = simplify-sprop-fixpoint unfold rules first in
+      let is-false = (case sp of SLit False -> True; other -> False) in
+      case simplify-hyps-with-rules unfold rules rest of
+        (more, contra) -> (unpack-sprop sp <> more, is-false || contra)
+
+  sprop-member :: SProp -> List SProp -> Bool
+  sprop-member wanted xs = case xs of
+    [] -> False
+    first : rest -> sprop-equal wanted first || sprop-member wanted rest
+
+  has-contradictory-pair :: List SProp -> Bool
+  has-contradictory-pair facts = case facts of
+    [] -> False
+    first : rest ->
+      let neg = simplify-sprop-once no-unfold [] (negate-sprop first) in
+      sprop-member neg rest || has-contradictory-pair rest
+
+  build-simp-context :: (String -> List STerm -> Option STerm) -> List SProp -> SContext
+  build-simp-context unfold raw-hyps =
+    case simplify-initial-hyps unfold raw-hyps of
+      (initial-facts, contra0) ->
+        let eqs = collect-direct-eqs initial-facts <> collect-antisym-eqs initial-facts in
+        case complete-rules unfold 128 eqs [] contra0 of
+          (rules, contra1) ->
+            case simplify-hyps-with-rules unfold rules initial-facts of
+              (simplified-facts, contra2) ->
+                let contra = contra1 || contra2 || has-contradictory-pair simplified-facts in
+                SContext rules simplified-facts contra
+
+  prove-subgoal :: (String -> List STerm -> Option STerm) -> SContext -> Nat -> SProp -> Bool
+  prove-subgoal unfold ctx depth goal =
+    let norm = simplify-sprop-fixpoint unfold (ctx.ctx-rules) goal in
+    case norm of
+      SLit True -> True
+      other ->
+        if sprop-member norm (ctx.ctx-facts) then True
+        else if depth > 0 then
+          (case norm of
+            SAnd a b -> prove-subgoal unfold ctx (depth - 1) a && prove-subgoal unfold ctx (depth - 1) b
+            SOr a b -> prove-subgoal unfold ctx (depth - 1) a || prove-subgoal unfold ctx (depth - 1) b
+            other2 -> ctx.ctx-contra)
+        else ctx.ctx-contra
+
+  simp-prove :: (String -> List STerm -> Option STerm) -> List SProp -> SProp -> Bool
+  simp-prove unfold hyps goal =
+    case simplify-sprop-fixpoint unfold [] goal of
+      SLit True -> True
+      other ->
+        let ctx = build-simp-context unfold hyps in
+        prove-subgoal unfold ctx 12 goal

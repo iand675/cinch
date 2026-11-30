@@ -577,7 +577,7 @@ module Cinch.Typing where
       && (case reduce-in context (core-type f) of
         UProofFun predicate effects result -> let writes = core-mutable-writes f in
           equal-type-in context result ty && equal-type-in context effects row && wf context scope predicate
-          && scoped-erased-witness (proof-after-writes gamma writes) (facts-after-writes gamma facts writes) predicate witness
+          && scoped-erased-witness-in (context.promoted) (proof-after-writes gamma writes) (facts-after-writes gamma facts writes) predicate witness
         UUsageArrow UsageZero arrow -> let writes = core-mutable-writes f in
           let next = proof-after-writes gamma writes in
           let live = facts-after-writes gamma facts writes in

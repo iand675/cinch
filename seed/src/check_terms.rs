@@ -7353,59 +7353,27 @@ impl Checker {
         None
     }
 
-    fn simp_rewrite_goal(&self, evidence: &Evidence, reduced_goal: &PTerm) -> (PTerm, Vec<usize>) {
-        // Collect scoped equalities newest-first; track exact item indices used.
-        let mut eqs: Vec<(usize, ITerm, ITerm)> = Vec::new();
-        for (idx, (_, q, _, _)) in evidence.items.iter().enumerate().rev() {
-            let rq = self.reduce_prop(q);
-            match rq {
-                PTerm::Eq(l, r) | PTerm::Cmp(IdxCmp::Eq, l, r) => {
-                    let nl = l.normalize();
-                    let nr = r.normalize();
-                    if nl != nr {
-                        eqs.push((idx, nl, nr));
-                    }
-                }
-                _ => {}
-            }
+    fn simp_collect_hyps(&self, evidence: &Evidence) -> Vec<(Option<usize>, PTerm)> {
+        let mut hyps = Vec::with_capacity(evidence.items.len() + evidence.refined.len());
+        for p in &evidence.refined {
+            hyps.push((None, self.canonicalize_promoted_prop(p)));
         }
-        let mut cur = reduced_goal.clone();
-        let mut used: Vec<usize> = Vec::new();
-        for _ in 0..8 {
-            let mut changed = false;
-            for (idx, lhs, rhs) in &eqs {
-                let candidate = self.reduce_prop(&Self::replace_idx_in_prop(&cur, lhs, rhs));
-                if candidate != cur {
-                    cur = candidate;
-                    if !used.contains(idx) {
-                        used.push(*idx);
-                    }
-                    changed = true;
-                    break;
-                }
-            }
-            if !changed {
-                break;
-            }
+        for (idx, (_, q, _, _)) in evidence.items.iter().enumerate() {
+            hyps.push((Some(idx), self.canonicalize_promoted_prop(q)));
         }
-        (cur, used)
+        hyps
     }
 
-    fn simp_discharge(&self, evidence: &Evidence, _goal: &PTerm, reduced_goal: &PTerm) -> Option<Vec<usize>> {
-        if let Some(u) = Self::refl_discharge(reduced_goal).or_else(|| Self::decide_discharge(reduced_goal)) {
-            return Some(u);
-        }
-        let (rewritten, mut used) = self.simp_rewrite_goal(evidence, reduced_goal);
-        if Self::refl_discharge(&rewritten).is_some() || Self::decide_discharge(&rewritten).is_some() {
-            return Some(used);
-        }
-        if let Some(i) = evidence.items.iter().rposition(|(_, q, _, _)| self.reduce_prop(q) == rewritten) {
-            if !used.contains(&i) {
-                used.push(i);
-            }
-            return Some(used);
-        }
-        None
+    fn simp_rewrite_goal(&self, evidence: &Evidence, reduced_goal: &PTerm) -> (PTerm, Vec<usize>) {
+        let hyps = self.simp_collect_hyps(evidence);
+        let reduce = |t: &ITerm| self.reduce_idx(&self.canonicalize_promoted_idx(t));
+        crate::simp::simp_rewrite_prop(&hyps, reduced_goal, &reduce)
+    }
+
+    fn simp_discharge(&self, evidence: &Evidence, goal: &PTerm, _reduced_goal: &PTerm) -> Option<Vec<usize>> {
+        let hyps = self.simp_collect_hyps(evidence);
+        let reduce = |t: &ITerm| self.reduce_idx(&self.canonicalize_promoted_idx(t));
+        crate::simp::simp_discharge(&hyps, goal, &reduce)
     }
 
     fn grind_discharge(&self, evidence: &Evidence, goal: &PTerm, depth: usize) -> Option<Vec<usize>> {

@@ -6,9 +6,10 @@ module Cinch.Core where
 
   import Cinch.Index
   import Cinch.Type
-  import Cinch.Promote (PromotedFn, is-promoted-fn-name)
+  import Cinch.Promote (PromotedFn, PVal, PVNat, PVBool, PVStr, PVCon, PVTuple, PVClosure, PVPartial, PVSymAdd, PVSymSub, PVSymMul, PVOpaque, PValList, PVArg, PVEnd, is-promoted-fn-name, strip-promoted-fn-name, eval-promoted-call)
   import Cinch.Nominal (global-data-string-length, global-data-string-string, interface-global, global-data-core-cons, global-data-core-nil, global-data-core-result, global-data-ordering-eq, global-data-ordering-gt, global-data-ordering-lt, global-data-ordering-ordering)
   import Cinch.Proof
+  import Cinch.Simp
   import Cinch.Total
   import Cinch.TotalSemantics (total-numeric-reading, total-bytes-reading, total-boolean-reading, total-numeric-operation, total-numeric-comparison, total-boolean-negation)
   import Cinch.BodyContract
@@ -47,7 +48,7 @@ module Cinch.Core where
   export handler-is-evidence, handler-abort-mask, handler-body-allowed, handler-strip-evidence, handler-closure-classify, scheme-is-uninhabited-op
   export term-aborts-uninhabited, row-has-uninhabited-effect
   export CProofRef, CProofRefl, CProofSearch, CProofComb, CProofTodo, CErasedApply, scope-erased, scoped-proof-reference, reflexive-equality
-  export prove-erased-goal, prove-omega-erased-goal, scoped-erased-witness, replace-utype
+  export prove-erased-goal, prove-omega-erased-goal, scoped-erased-witness, scoped-erased-witness-in, simp-erased-goal, replace-utype
   export scoped-list-index, checked-length-index, exact-refined-length
   export CDecision, decision-type, decision-constructor-scheme, scoped-decision-valid, stable-index-source
   export string-length-function
@@ -4224,8 +4225,202 @@ module Cinch.Core where
     UArg a b -> UArg (replace-utype src dst a) (replace-utype src dst b)
     other -> ty
 
+  -- Bridge from Core UType / ProofScope / PromotedFn into Cinch.Simp.
+  simp-sterm-to-pval :: STerm -> PVal STerm
+  simp-sterm-to-pval t = case t of
+    SInt n -> PVNat n
+    SAdd a b -> PVSymAdd (simp-sterm-to-pval a) (simp-sterm-to-pval b)
+    SSub a b -> PVSymSub (simp-sterm-to-pval a) (simp-sterm-to-pval b)
+    SMul a b -> PVSymMul (simp-sterm-to-pval a) (simp-sterm-to-pval b)
+    other -> PVOpaque other
+
+  simp-sterms-to-pvals :: List STerm -> PValList STerm
+  simp-sterms-to-pvals xs = case xs of
+    [] -> PVEnd
+    first : rest -> PVArg (simp-sterm-to-pval first) (simp-sterms-to-pvals rest)
+
+  simp-pvals-to-sterms :: PValList STerm -> Option (List STerm)
+  simp-pvals-to-sterms xs = case xs of
+    PVEnd -> Some []
+    PVArg v rest -> case simp-pval-to-sterm v of
+      Some t -> case simp-pvals-to-sterms rest of
+        Some more -> Some (t : more)
+        None -> None
+      None -> None
+
+  simp-pval-to-sterm :: PVal STerm -> Option STerm
+  simp-pval-to-sterm v = case v of
+    PVNat n -> Some (SInt n)
+    PVBool True -> Some (SVar "#bool:True")
+    PVBool False -> Some (SVar "#bool:False")
+    PVStr s -> Some (SVar ("#str:" <> s))
+    PVSymAdd l r -> case simp-pval-to-sterm l of
+      Some a -> case simp-pval-to-sterm r of Some b -> Some (SAdd a b); None -> None
+      None -> None
+    PVSymSub l r -> case simp-pval-to-sterm l of
+      Some a -> case simp-pval-to-sterm r of Some b -> Some (SSub a b); None -> None
+      None -> None
+    PVSymMul l r -> case simp-pval-to-sterm l of
+      Some a -> case simp-pval-to-sterm r of Some b -> Some (SMul a b); None -> None
+      None -> None
+    PVOpaque t -> Some t
+    PVCon name fields -> case simp-pvals-to-sterms fields of
+      Some ts -> Some (sapp ("#pcon:" <> name) ts)
+      None -> None
+    PVTuple fields -> case simp-pvals-to-sterms fields of
+      Some ts -> Some (sapp "#ptuple" ts)
+      None -> None
+    PVClosure _ _ _ -> None
+    PVPartial _ _ _ -> None
+
+  simp-unfold-body :: BodyBinding -> List STerm -> Option STerm
+  simp-unfold-body binding args = case sterm-list-to-arith-args args of
+    Some aargs -> case total-numeric-reading (binding-function binding) aargs of
+      Some reading -> Some (sterm-from-arith reading)
+      None -> None
+    None -> None
+
+  simp-unfold :: List PromotedFn -> ProofScope -> String -> List STerm -> Option STerm
+  simp-unfold proms gamma name args =
+    if is-promoted-fn-name name then
+      let fn-id = strip-promoted-fn-name name in
+      case eval-promoted-call proms fn-id (simp-sterms-to-pvals args) of
+        Some res -> simp-pval-to-sterm res
+        None -> case body-binding fn-id (scope-bodies gamma) of
+          Some binding -> simp-unfold-body binding args
+          None -> None
+    else case body-key-binding name (scope-bodies gamma) of
+      Some binding -> simp-unfold-body binding args
+      None -> None
+
+  simp-uargs-to-sterms :: ProofScope -> Nat -> UType -> List STerm
+  simp-uargs-to-sterms gamma fuel args = case args of
+    UArg first rest -> (simp-utype-to-sterm gamma fuel first) : (simp-uargs-to-sterms gamma fuel rest)
+    other -> []
+
+  simp-utype-list-to-sterms :: ProofScope -> Nat -> List UType -> List STerm
+  simp-utype-list-to-sterms gamma fuel xs = case xs of
+    [] -> []
+    first : rest -> (simp-utype-to-sterm gamma fuel first) : (simp-utype-list-to-sterms gamma fuel rest)
+
+  simp-index-to-sterm :: ProofScope -> Nat -> UType -> IndexTerm -> STerm
+  simp-index-to-sterm gamma fuel carrier idx =
+    if fuel == 0 then SVar ("#idx:" <> type-text (UIndex carrier idx))
+    else let next = fuel - 1 in case idx of
+      IInteger n -> SInt n
+      IAdd a b -> SAdd (simp-index-to-sterm gamma next carrier a) (simp-index-to-sterm gamma next carrier b)
+      ISubtract a b -> SSub (simp-index-to-sterm gamma next carrier a) (simp-index-to-sterm gamma next carrier b)
+      IMultiply a b -> SMul (simp-index-to-sterm gamma next carrier a) (simp-index-to-sterm gamma next carrier b)
+      IRigid id name level -> case scope-value id gamma of
+        Some alias -> simp-utype-to-sterm (scope-without-value id gamma) next alias
+        None -> if integer-index-carrier carrier then SVar ("#value:" <> nat-to-string id)
+                else SVar ("#nominal-value:" <> nat-to-string id)
+      ICharacter c -> sapp "#char" [SInt (nat-to-int (char-code c))]
+      other -> SVar ("#idx:" <> type-text (UIndex carrier idx))
+
+  simp-utype-to-sterm :: ProofScope -> Nat -> UType -> STerm
+  simp-utype-to-sterm gamma fuel ty =
+    if fuel == 0 then SVar ("#type:" <> type-text ty)
+    else let next = fuel - 1 in case ty of
+      UIndexMath op left right ->
+        let a = simp-utype-to-sterm gamma next left in
+        let b = simp-utype-to-sterm gamma next right in
+        if op == "+" then SAdd a b else if op == "*" then SMul a b else SSub a b
+      UIndex carrier idx -> simp-index-to-sterm gamma next carrier idx
+      UIndexPromote input -> simp-utype-to-sterm gamma next input
+      UIndexForget input -> case typed-index-arithmetic gamma ty of
+        Some a -> sterm-from-arith a
+        None -> simp-utype-to-sterm gamma next input
+      UIndexBorrowRead input -> case borrow-observation-reading gamma input of
+        Some a -> sterm-from-arith a
+        None -> sapp "#borrow-read" [simp-utype-to-sterm gamma next input]
+      UIndexByteLength input -> case byte-observation-reading gamma input of
+        Some a -> sterm-from-arith a
+        None -> sapp "#bytes-length" [simp-utype-to-sterm gamma next input]
+      UIndexStringLength input -> case string-length-reading gamma input of
+        Some a -> sterm-from-arith a
+        None -> sapp global-data-string-length [simp-utype-to-sterm gamma next input]
+      UIndexMeasure measure input -> case typed-index-arithmetic gamma ty of
+        Some a -> sterm-from-arith a
+        None -> sapp (index-measure-name measure) [simp-utype-to-sterm gamma next input]
+      UIndexCall function args -> case body-function function (scope-bodies gamma) of
+        Some binding -> sapp (body-call-key binding) (simp-uargs-to-sterms gamma next args)
+        None -> sapp ("#call:" <> total-identity function) (simp-uargs-to-sterms gamma next args)
+      UApp f x -> case unwrap-app-spine ty [] of
+        (UCon name k, args) -> sapp name (simp-utype-list-to-sterms gamma next args)
+        (head, args) -> sapp "#uapp" ((simp-utype-to-sterm gamma next head) : (simp-utype-list-to-sterms gamma next args))
+      UIndexConstructor name ctor arg -> sapp ("#ctor:" <> name) (simp-uargs-to-sterms gamma next arg)
+      UIndexList elem spine -> sapp "#list" (simp-uargs-to-sterms gamma next spine)
+      UCon name k ->
+        if name == "ctor:True" then SVar "#bool:True"
+        else if name == "ctor:False" then SVar "#bool:False"
+        else SVar ("#con:" <> name)
+      URigid id name level k -> SVar ("#rigid:" <> nat-to-string id)
+      other -> SVar ("#type:" <> type-text ty)
+
+  simp-utype-to-sprop :: ProofScope -> UType -> Option SProp
+  simp-utype-to-sprop gamma predicate =
+    if not (valid-type predicate && kind-equal (type-kind predicate) KProp) then None
+    else case predicate of
+      UPropLit value -> Some (SLit value)
+      UCompare relation left right -> case (if relation == "Eq" then Some Equal else comparison-name relation) of
+        Some op -> Some (SCmp op (simp-utype-to-sterm gamma 32 left) (simp-utype-to-sterm gamma 32 right))
+        None -> None
+      UPropAnd a b -> case simp-utype-to-sprop gamma a of
+        Some x -> case simp-utype-to-sprop gamma b of Some y -> Some (SAnd x y); None -> None
+        None -> None
+      UPropOr a b -> case simp-utype-to-sprop gamma a of
+        Some x -> case simp-utype-to-sprop gamma b of Some y -> Some (SOr x y); None -> None
+        None -> None
+      UPropNot a -> case simp-utype-to-sprop gamma a of
+        Some p -> Some (SNot p)
+        None -> None
+      UPropNonZero value -> Some (SCmp Unequal (simp-utype-to-sterm gamma 32 value) (SInt 0))
+      UPropNotNull (UIndexList element UEnd) -> Some (SLit False)
+      UPropNotNull (UIndexList element (UArg first rest)) -> Some (SLit True)
+      UPropNotNull value -> case core-predicate gamma predicate of
+        Some p -> Some (sprop-from-prop p)
+        None -> Some (SPred "NotNull" (simp-utype-to-sterm gamma 32 value))
+      UPropAscii value -> case ascii-predicate gamma value of
+        Some p -> Some (sprop-from-prop p)
+        None -> Some (SPred "Ascii" (simp-utype-to-sterm gamma 32 value))
+      UPropOrdered value -> case ordered-predicate gamma value of
+        Some p -> Some (sprop-from-prop p)
+        None -> Some (SPred "Ordered" (simp-utype-to-sterm gamma 32 value))
+      UPropNotNaN value -> Some (SPred "NotNaN" (simp-utype-to-sterm gamma 32 value))
+      UPropFinite value -> Some (SPred "Finite" (simp-utype-to-sterm gamma 32 value))
+      URigid id name level KProp -> Some (SAtom ("#prop:" <> nat-to-string id))
+      other -> None
+
+  simp-props-to-sprops :: List Proposition -> List SProp
+  simp-props-to-sprops ps = case ps of
+    [] -> []
+    first : rest -> (sprop-from-prop first) : (simp-props-to-sprops rest)
+
+  simp-erased-to-sprops :: ProofScope -> List (Nat, UType) -> List SProp
+  simp-erased-to-sprops gamma proofs = case proofs of
+    [] -> []
+    (id, predicate) : rest -> case simp-utype-to-sprop gamma predicate of
+      Some sp -> sp : (simp-erased-to-sprops gamma rest)
+      None -> simp-erased-to-sprops gamma rest
+
+  simp-collect-hyps :: ProofScope -> List Proposition -> List SProp
+  simp-collect-hyps gamma facts =
+    simp-props-to-sprops facts
+      <> simp-erased-to-sprops gamma (gamma.proofs)
+      <> simp-props-to-sprops (refinement-facts gamma (gamma.types))
+
+  simp-erased-goal :: List PromotedFn -> ProofScope -> List Proposition -> UType -> Bool
+  simp-erased-goal proms gamma facts predicate =
+    case simp-utype-to-sprop gamma predicate of
+      Some goal -> simp-prove (simp-unfold proms gamma) (simp-collect-hyps gamma facts) goal
+      None -> False
+
   scoped-erased-witness :: ProofScope -> List Proposition -> UType -> CoreTerm -> Bool
-  scoped-erased-witness gamma facts expected witness = case witness of
+  scoped-erased-witness gamma facts expected witness = scoped-erased-witness-in [] gamma facts expected witness
+
+  scoped-erased-witness-in :: List PromotedFn -> ProofScope -> List Proposition -> UType -> CoreTerm -> Bool
+  scoped-erased-witness-in proms gamma facts expected witness = case witness of
     CProofSearch sp predicate assumption evidence ->
       contract-equal expected predicate && (case core-predicate gamma expected of
         Some goal -> (not assumption || proof-fact-present goal (proof-assumptions gamma facts))
@@ -4240,52 +4435,55 @@ module Cinch.Core where
         None -> False
         Some args ->
           if rule == "sym" then (case (expected, args) of
-              (UCompare rel a b, [e]) -> rel == "Eq" && scoped-erased-witness gamma facts (UCompare "Eq" b a) e
+              (UCompare rel a b, [e]) -> rel == "Eq" && scoped-erased-witness-in proms gamma facts (UCompare "Eq" b a) e
               other -> False)
            else if rule == "trans" then (case (expected, args) of
               (UCompare rel a c, [e1, e2]) -> rel == "Eq" && (case (core-type e1, core-type e2) of
                 (UCompare r1 a1 b1, UCompare r2 b2 c2) ->
                   r1 == "Eq" && r2 == "Eq" && contract-equal a a1 && contract-equal b1 b2 && contract-equal c c2
-                  && scoped-erased-witness gamma facts (core-type e1) e1
-                  && scoped-erased-witness gamma facts (core-type e2) e2
+                  && scoped-erased-witness-in proms gamma facts (core-type e1) e1
+                  && scoped-erased-witness-in proms gamma facts (core-type e2) e2
                 other -> False)
               other -> False)
            else if rule == "subst" then (case args of
               [eq-e, p-e] -> (case core-type eq-e of
                 UCompare rel a b -> rel == "Eq"
-                  && scoped-erased-witness gamma facts (core-type eq-e) eq-e
-                  && scoped-erased-witness gamma facts (core-type p-e) p-e
+                  && scoped-erased-witness-in proms gamma facts (core-type eq-e) eq-e
+                  && scoped-erased-witness-in proms gamma facts (core-type p-e) p-e
                   && contract-equal (replace-utype b a expected) (core-type p-e)
                 other -> False)
               other -> False)
            else if rule == "and-intro" then (case (expected, args) of
-              (UPropAnd p q, [e1, e2]) -> scoped-erased-witness gamma facts p e1 && scoped-erased-witness gamma facts q e2
+              (UPropAnd p q, [e1, e2]) -> scoped-erased-witness-in proms gamma facts p e1 && scoped-erased-witness-in proms gamma facts q e2
               other -> False)
            else if rule == "and-left" then (case args of
               [e] -> (case core-type e of
-                UPropAnd p q -> contract-equal p expected && scoped-erased-witness gamma facts (core-type e) e
+                UPropAnd p q -> contract-equal p expected && scoped-erased-witness-in proms gamma facts (core-type e) e
                 other -> False)
               other -> False)
            else if rule == "and-right" then (case args of
               [e] -> (case core-type e of
-                UPropAnd p q -> contract-equal q expected && scoped-erased-witness gamma facts (core-type e) e
+                UPropAnd p q -> contract-equal q expected && scoped-erased-witness-in proms gamma facts (core-type e) e
                 other -> False)
               other -> False)
            else if rule == "or-left" then (case (expected, args) of
-              (UPropOr p q, [e]) -> scoped-erased-witness gamma facts p e
+              (UPropOr p q, [e]) -> scoped-erased-witness-in proms gamma facts p e
               other -> False)
            else if rule == "or-right" then (case (expected, args) of
-              (UPropOr p q, [e]) -> scoped-erased-witness gamma facts q e
+              (UPropOr p q, [e]) -> scoped-erased-witness-in proms gamma facts q e
               other -> False)
            else if rule == "absurd" then (case args of
-              [e] -> scoped-erased-witness gamma facts (UPropLit False) e
+              [e] -> scoped-erased-witness-in proms gamma facts (UPropLit False) e
               other -> False)
            else if rule == "contradict" then (case args of
               [ep, enp] -> (case core-type enp of
                 UPropNot p -> contract-equal (core-type ep) p
-                  && scoped-erased-witness gamma facts p ep
-                  && scoped-erased-witness gamma facts (core-type enp) enp
+                  && scoped-erased-witness-in proms gamma facts p ep
+                  && scoped-erased-witness-in proms gamma facts (core-type enp) enp
                 other -> False)
+              other -> False)
+           else if rule == "simp" then (case args of
+              [] -> simp-erased-goal proms gamma facts expected
               other -> False)
            else False)
     other -> scoped-proof-reference gamma expected witness

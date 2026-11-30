@@ -8851,6 +8851,7 @@ impl Checker {
         }
         for n in &scheme.prop_params {
             let l = self.fresh_local();
+            self.prop_param_locals.insert(l);
             self.bind_local(
                 &mut env,
                 n,

@@ -1247,6 +1247,20 @@ module Cinch.Infer where
       Some PDKNat -> convert-index external kinds locals (UCon "Nat" KType) ty st
       None -> convert external kinds locals ty st
       Some exp-pdk -> bad (type-expr-span ty) (string-concat "type is not a promoted value of expected kind " (pdk-text exp-pdk)) st
+  is-nonzero-name :: String -> Bool
+  is-nonzero-name name = name == "NonZero" || name == global-algebra-arithmetic-nonzero
+
+  is-nonzero-predicate-arg :: TypeContext -> List (String, UType) -> TypeExpr -> Bool
+  is-nonzero-predicate-arg kinds locals arg = case arg of
+    TIndex _ _ -> True
+    TInfix _ _ _ _ -> True
+    TNegate _ _ -> True
+    TName _ v -> case lookup-local v locals of
+      Some t -> case value-carrier (type-kind t) of Some _ -> True; None -> False
+      None -> False
+    TApp _ _ _ -> predicate-arithmetic-input kinds locals arg
+    other -> False
+
   convert :: Bool -> TypeContext -> List (String, UType) -> TypeExpr -> Store -> (UType, Store)
   convert external kinds locals ty st = case ty of
     TName s raw | (raw == "Code") -> (UCon global-stage-code (KFun KType KType), st)
@@ -1272,8 +1286,8 @@ module Cinch.Infer where
       convert-predicate external kinds locals ty st
     TApp s (TName at name) (TArg first a (TArgsEnd end)) | (name == "Not") ->
       convert-predicate external kinds locals ty st
-    TApp s (TName at name) (TArg first a (TArgsEnd end)) | (name == "NonZero" || name == global-algebra-arithmetic-nonzero) && predicate-arithmetic-input kinds locals a ->
-      convert-predicate external kinds locals (TApp s (TName at "NonZero") (TArg first a (TArgsEnd end))) st
+    TApp s (TName at name) (TArg first a (TArgsEnd end)) | is-nonzero-name name && is-nonzero-predicate-arg kinds locals a ->
+      convert-predicate external kinds locals ty st
     TInfix s op a b | has op ["<", "<=", "==", "/=", ">=", ">", "&&", "||"] ->
       convert-predicate external kinds locals ty st
     TApp s (TName at name) (TArg first arg (TArgsEnd end)) | (name == "Sing") ->
@@ -8942,7 +8956,11 @@ module Cinch.Infer where
               (case prove-erased-goal scope facts goal True of
                 Some evidence -> Some (CProofSearch at goal True evidence)
                 None -> None)
-            else if first == "simp" || first == "grind" then
+            else if first == "simp" then
+              (if reflexive-equality goal then Some (CProofRefl at goal)
+               else if simp-erased-goal (st.promoted) scope facts goal then Some (CProofComb at goal "simp" (CArgumentsEnd at))
+               else None)
+            else if first == "grind" then
               (if reflexive-equality goal then Some (CProofRefl at goal)
                else case prove-erased-goal scope facts goal False of
                  Some evidence -> Some (CProofSearch at goal False evidence)
@@ -12669,7 +12687,7 @@ module Cinch.Infer where
             if same-type closed (scheme-body actual) then (Some (mono closed), todos, ready)
             else (None, [], add-error location "proof alias has a different proposition from its witness" ready)
           missing -> missing)
-      [([], body)] ->
+      [([], body)] | (case syntax of TForall _ _ _ -> False; other -> True) ->
         let (predicate, checked) = convert-predicate False kinds [] syntax st in
         let closed = normalize checked predicate in
         let before = store-error-count checked in
@@ -15023,7 +15041,7 @@ module Cinch.Infer where
       else if name == "Ordered" then convert-structural sp locals input "Ordered" UPropOrdered st
       else if name == "NotNaN" then convert-structural sp locals input "NotNaN" UPropNotNaN st
       else if name == "Finite" then convert-structural sp locals input "Finite" UPropFinite st
-      else if name /= "NonZero" then named-predicate external kinds locals sp name [input] st
+      else if not (is-nonzero-name name) then named-predicate external kinds locals sp name [input] st
       else let carrier = predicate-comparison-carrier kinds locals input input in
         if math-carrier carrier then (case convert-predicate-index external kinds locals carrier input st of
           (value, checked) -> let predicate = UPropNonZero value in
