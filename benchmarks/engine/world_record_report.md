@@ -1,6 +1,6 @@
 # Cinch High-Throughput Engine — Wave 1–7 World-Record Performance & LLVM IR Audit Report
 
-> **Verification Status:** **PASS** — 19/19 Wave 1–6 microbenchmarks (`allocs == 0`, `atomic_rc == 0`, `leaked=0`), 15/15 audited modules / 120/120 hot LLVM IR functions (`0 cinch_alloc`, `0 atomic RC`, `0 cinch_apply`), and all Wave 3–6 end-to-end latency/throughput gates verified.
+> **Verification Status:** **PASS** — Wave 1–6 microbenchmarks (`allocs == 0`, `atomic_rc == 0`, `leaked=0`), pure-Cinch `Engine.Audit` LLVM IR audit (16 active modules / 185 hot functions: `0 cinch_alloc`, `0 atomic RC`, `0 cinch_apply`, `0 .shared` stubs/calls), native `-O3` Mach-O ARM64 binary spill audit (18 hot symbols: `0` vector `Q`/`D` spills, `0` `.shared` stubs), and all Wave 3–6 end-to-end latency/throughput gates verified.
 
 ---
 
@@ -29,8 +29,8 @@ python3 benchmarks/engine/run_suite.py --opt-level 3 --out build/engine-bench-re
 # 3. Verify 0 regressions and 0 invariant violations against baselines.json
 python3 benchmarks/engine/compare_baseline.py build/engine-bench-report.json
 
-# 4. Run automated LLVM IR Hot-Loop Audit across all 15 hot modules (120 functions)
-python3 benchmarks/engine/audit_llvm_ir.py --out build/engine-ir-audit.json
+# 4. Run pure-Cinch LLVM IR + native Mach-O/ELF register-spill audit suite (`Engine.Audit`)
+cargo test --manifest-path seed/Cargo.toml --test engine_codegen_audit -- --nocapture
 ```
 
 ---
@@ -75,28 +75,29 @@ Every single benchmark executes in pure Cinch with `#[no-alloc]` hot loops, hard
 
 ---
 
-## 3. LLVM IR Hot-Loop Audit (`cinch emit-ir` / `audit_llvm_ir.py`)
+## 3. Pure-Cinch LLVM IR & Native Mach-O/ELF Spill Audit (`Engine.Audit` / `engine_codegen_audit`)
 
-Automated static inspection of all **1,398** emitted LLVM IR functions from `cinch emit-ir benchmarks/engine/microbench.cinch` audited **120 hot inner functions** (including compiler-specialized `.sp*` / `.shared*` clones) across **15 modules** (all 8 required primary modules + 7 extended Wave 2–6 hot modules):
+Automated pure-Cinch static inspection via `seed/prelude/Engine/Audit.cinch` (`cargo test --manifest-path seed/Cargo.toml --test engine_codegen_audit`) inspects all **2,016** emitted LLVM IR functions from `benchmarks/engine/microbench.cinch` (**185 hot inner functions** across **16 active modules**, plus optional `Net.Http.Client*` targets) and decodes the compiled `-O3` Mach-O ARM64 binary (**6,862** text symbols, **18** hot symbols audited) directly with `Data.MachO` / `Data.Elf` and zero external tools:
 
-| Module | Tier | Hot IR Fns Audited | `cinch_alloc*` Calls | Atomic RC (`cmpxchg` / `atomicrmw` / `*_mt`) | `cinch_apply` / `__apply` Calls | Status |
-| --- | --- | ---: | ---: | ---: | ---: | :---: |
-| `Engine.Simd.Scan` | Primary | 24 | 0 | 0 | 0 | **PASS** |
-| `Engine.Simd.Crc32c` | Primary | 5 | 0 | 0 | 0 | **PASS** |
-| `Engine.Simd.Mask` | Primary | 6 | 0 | 0 | 0 | **PASS** |
-| `Net.Http.Router` | Primary | 15 | 0 | 0 | 0 | **PASS** |
-| `Net.Http.V1.Parser` | Primary | 12 | 0 | 0 | 0 | **PASS** |
-| `Net.Quic.Varint` | Primary | 1 | 0 | 0 | 0 | **PASS** |
-| `Store.Kv.Resp` | Primary | 12 | 0 | 0 | 0 | **PASS** |
-| `Store.Lsm.Bloom` | Primary | 2 | 0 | 0 | 0 | **PASS** |
-| `Net.Http.Hpack.Codec` | Extended | 12 | 0 | 0 | 0 | **PASS** |
-| `Net.Http.Qpack.Codec` | Extended | 11 | 0 | 0 | 0 | **PASS** |
-| `Net.Tls.Fast` | Extended | 7 | 0 | 0 | 0 | **PASS** |
-| `Net.Quic.Packet` | Extended | 5 | 0 | 0 | 0 | **PASS** |
-| `Net.Http.Proxy.Maglev` | Extended | 3 | 0 | 0 | 0 | **PASS** |
-| `Store.Wal.Format` | Extended | 3 | 0 | 0 | 0 | **PASS** |
-| `Consensus.Vsr.Protocol` | Extended | 2 | 0 | 0 | 0 | **PASS** |
-| **TOTAL** | **15 modules** | **120** | **0** | **0** | **0** | **PASS** |
+| Module | Tier | Hot IR Fns Audited | `cinch_alloc*` Calls | Atomic RC (`cmpxchg` / `atomicrmw` / `*_mt`) | `cinch_apply` / `__apply` Calls | `.shared` Defs / Calls | Status |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | :---: |
+| `Engine.Simd.Scan` | Primary | 16 | 0 | 0 | 0 | 0 / 0 | **PASS** |
+| `Engine.Simd.Crc32c` | Primary | 12 | 0 | 0 | 0 | 0 / 0 | **PASS** |
+| `Engine.Simd.Mask` | Primary | 7 | 0 | 0 | 0 | 0 / 0 | **PASS** |
+| `Net.Http.Router` | Primary | 8 | 0 | 0 | 0 | 0 / 0 | **PASS** |
+| `Net.Http.V1.Parser` | Primary | 18 | 0 | 0 | 0 | 0 / 0 | **PASS** |
+| `Net.Http.V1.Conn` | Primary | 14 | 0 | 0 | 0 | 0 / 0 | **PASS** |
+| `Net.Quic.Varint` | Primary | 1 | 0 | 0 | 0 | 0 / 0 | **PASS** |
+| `Store.Kv.Resp` | Primary | 11 | 0 | 0 | 0 | 0 / 0 | **PASS** |
+| `Store.Lsm.Bloom` | Primary | 2 | 0 | 0 | 0 | 0 / 0 | **PASS** |
+| `Net.Http.Hpack.Codec` | Extended | 12 | 0 | 0 | 0 | 0 / 0 | **PASS** |
+| `Net.Http.Qpack.Codec` | Extended | 5 | 0 | 0 | 0 | 0 / 0 | **PASS** |
+| `Net.Tls.Fast` | Extended | 46 | 0 | 0 | 0 | 0 / 0 | **PASS** |
+| `Net.Quic.Packet` | Extended | 16 | 0 | 0 | 0 | 0 / 0 | **PASS** |
+| `Net.Http.Proxy.Maglev` | Extended | 3 | 0 | 0 | 0 | 0 / 0 | **PASS** |
+| `Store.Wal.Format` | Extended | 6 | 0 | 0 | 0 | 0 / 0 | **PASS** |
+| `Consensus.Vsr.Protocol` | Extended | 8 | 0 | 0 | 0 | 0 / 0 | **PASS** |
+| **TOTAL** | **16 active modules** | **185** | **0** | **0** | **0** | **0 / 0** | **PASS** |
 
 ### Verified Native Hardware & SIMD Instructions in Emitted LLVM IR
 
@@ -104,8 +105,22 @@ Automated static inspection of all **1,398** emitted LLVM IR functions from `cin
 | --- | --- | :---: |
 | **Hardware Castagnoli CRC32C** | `crc32cb`, `crc32cw`, `crc32cx` (`Prim.SimdExt.hw-crc32c-{u8,u32,u64}.llvm`) | **PASS** |
 | **Hardware 16-Byte SIMD LUT Shuffle** | `tbl $0.16b, {$1.16b}, $2.16b` (`Prim.SimdExt.simd-u8x16-shuffle.llvm`, used by RFC 9110 `tchar` scanner) | **PASS** |
-| **Native 128-Bit LLVM Vector Ops** | 16 vector primitives (`<16 x i8>`, `<4 x i32>`, `<2 x i64>`, `shufflevector`, `icmp eq/ult <16 x i8>`, `xor i128`) | **PASS** |
-| **Register-Fit Unboxed POD Returns** | Verified e.g. `Net.Quic.Varint.quic-varint-decode-raw` returns `{ i64, i64 }` directly in two 64-bit registers | **PASS** |
+| **Native 128-Bit LLVM Vector Ops** | 22 vector primitives (`<16 x i8>`, `<4 x i32>`, `<2 x i64>`, `shufflevector`, `icmp eq/ult <16 x i8>`, `xor i128`) | **PASS** |
+| **Hardware AES / CLMUL Capability** | `aese`, `aesmc`, `pmull` active (`Prim.Wide.aes-enc-round*`, `Prim.Wide.clmul-u64*`) | **PASS** |
+
+### Verified Native `-O3` Mach-O ARM64 Register-Spill Audit (`Engine.Audit.audit-native-binary`)
+
+| Audited Hot Kernel (Mach-O `__TEXT,__text`) | Code Bytes | Vector (`Q`/`D`) Spills | GP (`X`/`W`) Spills | FP/LR Frame Pairs | Direct `BL` Calls | Status |
+| --- | ---: | ---: | ---: | ---: | ---: | :---: |
+| `Engine.Simd.Scan.dma-find-crlf.sp193` | 1,940 | **0** | 9 | 9 | 1 | **PASS** |
+| `Engine.Simd.Crc32c.crc32c-update-dma$mv_*` (4 clones) | 184–252 | **0** | 6–14 | 6–7 | 1–2 | **PASS** |
+| `Engine.Simd.Mask.ws-mask-dma-in-place$mv_*` (4 clones) | 212–348 | **0** | 0–14 | 6–7 | 2–3 | **PASS** |
+| `Net.Http.V1.Parser.drain-resp-burst3` (3 clones) | 2,344–2,696 | **0** | 10–45 | 2–15 | **0** | **PASS** |
+| `Net.Http.V1.Parser.parse-resp-headers-fast64` (2 clones) | 860–2,980 | **0** | 16–17 | 2–3 | 3 | **PASS** |
+| `Net.Http.V1.Conn.h1-serialize-request-head-dma.sp213` | 620 | **0** | 9 | 3 | 4 | **PASS** |
+| `Net.Tls.Fast.gcm-seal128-x16-loop-eor3$mv_hw_11` | 3,636 | **0** | **0** | 2 | **0** | **PASS** |
+| `Net.Tls.Fast.gcm-open128-x16-loop-eor3$mv_hw_11` | 3,636 | **0** | **0** | 2 | **0** | **PASS** |
+| `Net.Tls.Fast.ghash-x16-dma-eor3$mv_hw_11` | 1,032 | **0** | **0** | 2 | **0** | **PASS** |
 
 ---
 

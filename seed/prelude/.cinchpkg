@@ -1711,6 +1711,10 @@
     {
       "name": "Consensus.Vsr.Spec",
       "path": "Consensus/Vsr/Spec.cinch"
+    },
+    {
+      "name": "Engine.Audit",
+      "path": "Engine/Audit.cinch"
     }
   ],
   "order": [
@@ -2140,6 +2144,7 @@
     "Stream.Log.Broker",
     "Consensus.Vsr.Protocol",
     "Consensus.Vsr.Replica",
-    "Consensus.Vsr.Spec"
+    "Consensus.Vsr.Spec",
+    "Engine.Audit"
   ]
 }

@@ -1,0 +1,1851 @@
+-- | Pure-Cinch LLVM IR hot-loop, cold-path outlining, and native Mach-O/ELF
+-- machine-code register-spill auditor.
+--
+-- Supersedes external scripting and disassemblers with a single zero-dependency
+-- stdlib module built directly over `Data.Bytes`, `Data.MachO`, `Data.Elf`, and
+-- `Effect.Test`:
+--
+--   1. `audit-llvm-ir`: scans multi-megabyte `.ll` files in place over raw
+--      `Bytes` with unboxed `I64` indices (no `unpack` char-list allocation),
+--      verifying zero heap allocations (`cinch_alloc*`, `cinch_bytes_new`),
+--      zero atomic RC operations (`cmpxchg`, `atomicrmw`, `cinch_dup_mt`,
+--      `cinch_drop_mt`), zero indirect closure calls (`cinch_apply`, `__apply`),
+--      zero `.shared` cold-path outlining stubs/calls on hot targets, and all
+--      four native hardware/SIMD IR checks (Castagnoli CRC32C, 16-byte LUT
+--      shuffle, 128-bit LLVM vector IR, and AES/CLMUL capability).
+--   2. `audit-macho-binary`, `audit-elf-binary`, `audit-native-binary`: parses
+--      Mach-O or ELF binaries, extracts `__TEXT,__text` or `.text` machine code
+--      and symbol ranges using O(N log N) merge sort, and decodes native
+--      ARM64 (AArch64) or x86_64 instructions directly to enforce tight vector
+--      (`Q`/`D` or `XMM`/`YMM`/`ZMM`) spill, GP spill, direct `BL`/`CALL`, and
+--      `.shared` cold-path budgets.
+module Engine.Audit where
+
+  import Data.Bool
+  import Data.Bytes
+  import Data.Elf
+  import Data.Int
+  import Data.List
+  import Data.Machine
+  import Data.MachO
+  import Data.Nat
+  import Data.Option
+  import Data.Result
+  import Data.String
+  import Effect.Test
+  import Relation.Eq
+  import Text.Show
+
+  export IrAuditTarget, ir-target-module, ir-target-tier, ir-target-fns, ir-target-forbid-shared, ir-target-required
+  export IrFnResult, ir-fn-name, ir-fn-base, ir-fn-allocs, ir-fn-atomic-rc, ir-fn-applies, ir-fn-is-shared-def, ir-fn-shared-calls, ir-fn-passed
+  export IrModuleResult, ir-mod-name, ir-mod-tier, ir-mod-hot-fns, ir-mod-allocs, ir-mod-atomic-rc, ir-mod-applies, ir-mod-shared-defs, ir-mod-shared-calls, ir-mod-passed, ir-mod-fns
+  export IrHwChecks, ir-hw-crc32c, ir-hw-shuffle-lut, ir-hw-vector-prim-count, ir-hw-vector-ops-ok, ir-hw-crypto-active
+  export IrAuditReport, ir-report-total-ir-fns, ir-report-audited-modules, ir-report-audited-hot-fns, ir-report-allocs, ir-report-atomic-rc, ir-report-applies, ir-report-shared-defs, ir-report-shared-calls, ir-report-hw-checks, ir-report-modules, ir-report-passed
+  export engine-default-ir-targets, audit-llvm-ir, audit-llvm-ir-default, ir-report-to-checks, render-ir-audit-report
+
+  export BinaryFormat, FormatMachO, FormatElf
+  export BinaryArch, ArchArm64, ArchX8664, ArchOther
+  export CodeSpillStats, spill-vec-ops, spill-gp-ops, spill-frame-ops, spill-bl-calls, spill-code-bytes
+  export BinarySpillBudget, budget-module, budget-fn, budget-max-vec-spills, budget-max-gp-spills, budget-max-bl-calls, budget-forbid-shared
+  export BinaryFnAudit, bin-fn-symbol, bin-fn-budget, bin-fn-stats, bin-fn-is-shared, bin-fn-passed
+  export BinaryAuditError, BinUnknownFormat, BinMachOError, BinElfError, BinMissingTextSection, BinUnsupportedArch, binary-audit-error-message
+  export BinaryAuditReport, bin-report-format, bin-report-arch, bin-report-total-symbols, bin-report-audited-fns, bin-report-total-vec-spills, bin-report-total-gp-spills, bin-report-total-bl-calls, bin-report-fns, bin-report-missing-budgets, bin-report-passed
+  export audit-arm64-code, audit-x86_64-code
+  export audit-macho-binary, audit-elf-binary, audit-native-binary
+  export engine-default-spill-budgets, engine-default-spill-budgets-for
+  export binary-report-to-checks, audit-report-to-checks, render-binary-audit-report
+
+  -- =========================================================================
+  -- 1. Public Data Vocabulary
+  -- =========================================================================
+
+  -- | Target module specification for the LLVM IR hot-loop auditor.
+  data IrAuditTarget where
+    -- | Construct an IrAuditTarget from module name, tier, hot base function names, forbid-shared flag, and required flag.
+    IrAuditTarget :: String -> String -> List String -> Bool -> Bool -> IrAuditTarget
+
+  -- | Audited module name (e.g. "Engine.Simd.Scan").
+  ir-target-module :: IrAuditTarget -> String
+  ir-target-module t = case t of IrAuditTarget m _ _ _ _ -> m
+
+  -- | Audit tier label ("primary" or "extended").
+  ir-target-tier :: IrAuditTarget -> String
+  ir-target-tier t = case t of IrAuditTarget _ tr _ _ _ -> tr
+
+  -- | Base hot function names (before specialization/multiversion suffixes).
+  ir-target-fns :: IrAuditTarget -> List String
+  ir-target-fns t = case t of IrAuditTarget _ _ fs _ _ -> fs
+
+  -- | When True, `.shared` cold-path definitions and calls inside hot functions fail the audit.
+  ir-target-forbid-shared :: IrAuditTarget -> Bool
+  ir-target-forbid-shared t = case t of IrAuditTarget _ _ _ fs _ -> fs
+
+  -- | When True, matching zero functions in the module fails the audit.
+  ir-target-required :: IrAuditTarget -> Bool
+  ir-target-required t = case t of IrAuditTarget _ _ _ _ req -> req
+
+  -- | Audit outcome for a single emitted LLVM IR function definition.
+  data IrFnResult where
+    -- | Construct an IrFnResult from full symbol name, base name, alloc count, atomic RC count, apply count, is-shared-def, shared-call count, and pass flag.
+    IrFnResult :: String -> String -> Nat -> Nat -> Nat -> Bool -> Nat -> Bool -> IrFnResult
+
+  -- | Full LLVM IR function symbol name.
+  ir-fn-name :: IrFnResult -> String
+  ir-fn-name r = case r of IrFnResult n _ _ _ _ _ _ _ -> n
+
+  -- | Base function name with specialization/multiversion suffixes stripped.
+  ir-fn-base :: IrFnResult -> String
+  ir-fn-base r = case r of IrFnResult _ b _ _ _ _ _ _ -> b
+
+  -- | Number of heap allocation calls in the function body.
+  ir-fn-allocs :: IrFnResult -> Nat
+  ir-fn-allocs r = case r of IrFnResult _ _ a _ _ _ _ _ -> a
+
+  -- | Number of atomic RC operations (`cmpxchg`, `atomicrmw`, `cinch_*_mt`) in the body.
+  ir-fn-atomic-rc :: IrFnResult -> Nat
+  ir-fn-atomic-rc r = case r of IrFnResult _ _ _ a _ _ _ _ -> a
+
+  -- | Number of indirect closure calls (`cinch_apply`, `__apply`) in the body.
+  ir-fn-applies :: IrFnResult -> Nat
+  ir-fn-applies r = case r of IrFnResult _ _ _ _ a _ _ _ -> a
+
+  -- | True when this function definition is a `.shared` cold-path outlining stub.
+  ir-fn-is-shared-def :: IrFnResult -> Bool
+  ir-fn-is-shared-def r = case r of IrFnResult _ _ _ _ _ sd _ _ -> sd
+
+  -- | Number of calls to `.shared` outlining stubs inside the body.
+  ir-fn-shared-calls :: IrFnResult -> Nat
+  ir-fn-shared-calls r = case r of IrFnResult _ _ _ _ _ _ sc _ -> sc
+
+  -- | True iff all hot-loop invariants passed for this function.
+  ir-fn-passed :: IrFnResult -> Bool
+  ir-fn-passed r = case r of IrFnResult _ _ _ _ _ _ _ ok -> ok
+
+  -- | Aggregated LLVM IR hot-loop audit result for one module.
+  data IrModuleResult where
+    -- | Construct an IrModuleResult from module name, tier, hot fn count, allocs, atomics, applies, shared defs, shared calls, passed flag, and per-function results.
+    IrModuleResult :: String -> String -> Nat -> Nat -> Nat -> Nat -> Nat -> Nat -> Bool -> List IrFnResult -> IrModuleResult
+
+  -- | Module name.
+  ir-mod-name :: IrModuleResult -> String
+  ir-mod-name m = case m of IrModuleResult n _ _ _ _ _ _ _ _ _ -> n
+
+  -- | Module audit tier.
+  ir-mod-tier :: IrModuleResult -> String
+  ir-mod-tier m = case m of IrModuleResult _ t _ _ _ _ _ _ _ _ -> t
+
+  -- | Number of audited hot functions matched in this module.
+  ir-mod-hot-fns :: IrModuleResult -> Nat
+  ir-mod-hot-fns m = case m of IrModuleResult _ _ c _ _ _ _ _ _ _ -> c
+
+  -- | Total heap allocation calls across matched functions in this module.
+  ir-mod-allocs :: IrModuleResult -> Nat
+  ir-mod-allocs m = case m of IrModuleResult _ _ _ a _ _ _ _ _ _ -> a
+
+  -- | Total atomic RC operations across matched functions in this module.
+  ir-mod-atomic-rc :: IrModuleResult -> Nat
+  ir-mod-atomic-rc m = case m of IrModuleResult _ _ _ _ a _ _ _ _ _ -> a
+
+  -- | Total indirect closure calls across matched functions in this module.
+  ir-mod-applies :: IrModuleResult -> Nat
+  ir-mod-applies m = case m of IrModuleResult _ _ _ _ _ a _ _ _ _ -> a
+
+  -- | Total `.shared` outlining stub definitions matched in this module.
+  ir-mod-shared-defs :: IrModuleResult -> Nat
+  ir-mod-shared-defs m = case m of IrModuleResult _ _ _ _ _ _ sd _ _ _ -> sd
+
+  -- | Total calls to `.shared` outlining stubs across matched functions in this module.
+  ir-mod-shared-calls :: IrModuleResult -> Nat
+  ir-mod-shared-calls m = case m of IrModuleResult _ _ _ _ _ _ _ sc _ _ -> sc
+
+  -- | True iff all hot-loop invariants passed for this module.
+  ir-mod-passed :: IrModuleResult -> Bool
+  ir-mod-passed m = case m of IrModuleResult _ _ _ _ _ _ _ _ ok _ -> ok
+
+  -- | Detailed per-function audit results for this module.
+  ir-mod-fns :: IrModuleResult -> List IrFnResult
+  ir-mod-fns m = case m of IrModuleResult _ _ _ _ _ _ _ _ _ fs -> fs
+
+  -- | Results of the four native hardware/SIMD IR emission checks.
+  data IrHwChecks where
+    -- | Construct IrHwChecks from hw-crc32c, simd-shuffle-lut, vector-prim-count, vector-ops-ok, and crypto-hw-active.
+    IrHwChecks :: Bool -> Bool -> Nat -> Bool -> Bool -> IrHwChecks
+
+  -- | True when hardware Castagnoli CRC32C inline asm (`crc32cb/w/x` or `crc32b/l/q`) was emitted.
+  ir-hw-crc32c :: IrHwChecks -> Bool
+  ir-hw-crc32c h = case h of IrHwChecks c _ _ _ _ -> c
+
+  -- | True when hardware 16-byte LUT shuffle (`tbl` or `pshufb`) was emitted.
+  ir-hw-shuffle-lut :: IrHwChecks -> Bool
+  ir-hw-shuffle-lut h = case h of IrHwChecks _ s _ _ _ -> s
+
+  -- | Count of emitted SIMD primitives containing native LLVM vector IR.
+  ir-hw-vector-prim-count :: IrHwChecks -> Nat
+  ir-hw-vector-prim-count h = case h of IrHwChecks _ _ n _ _ -> n
+
+  -- | True when at least 6 native 128-bit LLVM vector IR primitives were emitted.
+  ir-hw-vector-ops-ok :: IrHwChecks -> Bool
+  ir-hw-vector-ops-ok h = case h of IrHwChecks _ _ _ ok _ -> ok
+
+  -- | True when hardware AES/CLMUL instructions (`aese`/`aesmc`/`pmull` or `aesenc`/`pclmulqdq`) were emitted.
+  ir-hw-crypto-active :: IrHwChecks -> Bool
+  ir-hw-crypto-active h = case h of IrHwChecks _ _ _ _ c -> c
+
+  -- | Complete LLVM IR hot-loop and cold-path audit report.
+  data IrAuditReport where
+    -- | Construct IrAuditReport from total IR fns, audited modules, audited hot fns, total allocs, atomics, applies, shared defs, shared calls, hw checks, module results, and overall pass flag.
+    IrAuditReport :: Nat -> Nat -> Nat -> Nat -> Nat -> Nat -> Nat -> Nat -> IrHwChecks -> List IrModuleResult -> Bool -> IrAuditReport
+
+  -- | Total `define` blocks parsed from the `.ll` input.
+  ir-report-total-ir-fns :: IrAuditReport -> Nat
+  ir-report-total-ir-fns r = case r of IrAuditReport t _ _ _ _ _ _ _ _ _ _ -> t
+
+  -- | Number of modules audited.
+  ir-report-audited-modules :: IrAuditReport -> Nat
+  ir-report-audited-modules r = case r of IrAuditReport _ m _ _ _ _ _ _ _ _ _ -> m
+
+  -- | Total hot functions audited across all modules.
+  ir-report-audited-hot-fns :: IrAuditReport -> Nat
+  ir-report-audited-hot-fns r = case r of IrAuditReport _ _ h _ _ _ _ _ _ _ _ -> h
+
+  -- | Total heap allocation calls across audited hot functions.
+  ir-report-allocs :: IrAuditReport -> Nat
+  ir-report-allocs r = case r of IrAuditReport _ _ _ a _ _ _ _ _ _ _ -> a
+
+  -- | Total atomic RC operations across audited hot functions.
+  ir-report-atomic-rc :: IrAuditReport -> Nat
+  ir-report-atomic-rc r = case r of IrAuditReport _ _ _ _ a _ _ _ _ _ _ -> a
+
+  -- | Total indirect closure calls across audited hot functions.
+  ir-report-applies :: IrAuditReport -> Nat
+  ir-report-applies r = case r of IrAuditReport _ _ _ _ _ a _ _ _ _ _ -> a
+
+  -- | Total `.shared` stub definitions matched across audited hot targets.
+  ir-report-shared-defs :: IrAuditReport -> Nat
+  ir-report-shared-defs r = case r of IrAuditReport _ _ _ _ _ _ sd _ _ _ _ -> sd
+
+  -- | Total `.shared` stub calls inside audited hot functions.
+  ir-report-shared-calls :: IrAuditReport -> Nat
+  ir-report-shared-calls r = case r of IrAuditReport _ _ _ _ _ _ _ sc _ _ _ -> sc
+
+  -- | Hardware/SIMD IR emission check results.
+  ir-report-hw-checks :: IrAuditReport -> IrHwChecks
+  ir-report-hw-checks r = case r of IrAuditReport _ _ _ _ _ _ _ _ hw _ _ -> hw
+
+  -- | Per-module audit summaries.
+  ir-report-modules :: IrAuditReport -> List IrModuleResult
+  ir-report-modules r = case r of IrAuditReport _ _ _ _ _ _ _ _ _ ms _ -> ms
+
+  -- | True iff every audited module and mandatory hardware SIMD check passed.
+  ir-report-passed :: IrAuditReport -> Bool
+  ir-report-passed r = case r of IrAuditReport _ _ _ _ _ _ _ _ _ _ ok -> ok
+
+  -- | Container format of an audited native binary.
+  data BinaryFormat where
+    -- | Mach-O object file or executable.
+    FormatMachO :: BinaryFormat
+    -- | ELF object file or executable.
+    FormatElf :: BinaryFormat
+
+  -- | CPU instruction set architecture of an audited native binary.
+  data BinaryArch where
+    -- | 64-bit ARM (AArch64).
+    ArchArm64 :: BinaryArch
+    -- | 64-bit x86 (x86_64 / AMD64).
+    ArchX8664 :: BinaryArch
+    -- | Any other unsupported CPU architecture.
+    ArchOther :: BinaryArch
+
+  -- | Machine-code register-spill and call statistics for one function body.
+  data CodeSpillStats where
+    -- | Construct CodeSpillStats from vector spill ops, GP spill ops, frame-pointer ops, direct BL/CALL count, and byte length.
+    CodeSpillStats :: Nat -> Nat -> Nat -> Nat -> Nat -> CodeSpillStats
+
+  -- | Vector (`Q`/`D` on ARM64; `XMM`/`YMM`/`ZMM` on x86_64) stack spill and reload instructions.
+  spill-vec-ops :: CodeSpillStats -> Nat
+  spill-vec-ops s = case s of CodeSpillStats v _ _ _ _ -> v
+
+  -- | General-purpose stack spill/reload instructions (excluding `x29, x30` frame-pointer save/restore).
+  spill-gp-ops :: CodeSpillStats -> Nat
+  spill-gp-ops s = case s of CodeSpillStats _ g _ _ _ -> g
+
+  -- | Frame-pointer prologue/epilogue instructions (`stp/ldp x29, x30, [sp, ...]` or `push/pop rbp`).
+  spill-frame-ops :: CodeSpillStats -> Nat
+  spill-frame-ops s = case s of CodeSpillStats _ _ f _ _ -> f
+
+  -- | Direct function call instructions (`BL` on ARM64, `CALL rel32` on x86_64).
+  spill-bl-calls :: CodeSpillStats -> Nat
+  spill-bl-calls s = case s of CodeSpillStats _ _ _ b _ -> b
+
+  -- | Number of machine-code bytes decoded for the function.
+  spill-code-bytes :: CodeSpillStats -> Nat
+  spill-code-bytes s = case s of CodeSpillStats _ _ _ _ n -> n
+
+  -- | Register-spill, call, and cold-path budget for a native binary hot function.
+  data BinarySpillBudget where
+    -- | Construct BinarySpillBudget from module prefix (empty for bare C/asm names), fn base/variant name, max vec spills, max GP spills, max direct calls, and forbid-shared flag.
+    BinarySpillBudget :: String -> String -> Nat -> Nat -> Nat -> Bool -> BinarySpillBudget
+
+  -- | Module prefix (empty string for bare symbols).
+  budget-module :: BinarySpillBudget -> String
+  budget-module b = case b of BinarySpillBudget m _ _ _ _ _ -> m
+
+  -- | Target function base name (or explicit `$mv_*` multiversion name).
+  budget-fn :: BinarySpillBudget -> String
+  budget-fn b = case b of BinarySpillBudget _ f _ _ _ _ -> f
+
+  -- | Maximum allowed vector register stack spills/reloads.
+  budget-max-vec-spills :: BinarySpillBudget -> Nat
+  budget-max-vec-spills b = case b of BinarySpillBudget _ _ v _ _ _ -> v
+
+  -- | Maximum allowed general-purpose stack spills/reloads (excluding FP/LR frame save).
+  budget-max-gp-spills :: BinarySpillBudget -> Nat
+  budget-max-gp-spills b = case b of BinarySpillBudget _ _ _ g _ _ -> g
+
+  -- | Maximum allowed direct `BL` / `CALL` instructions.
+  budget-max-bl-calls :: BinarySpillBudget -> Nat
+  budget-max-bl-calls b = case b of BinarySpillBudget _ _ _ _ c _ -> c
+
+  -- | When True, any `.shared` outlined symbol matching this function fails the audit.
+  budget-forbid-shared :: BinarySpillBudget -> Bool
+  budget-forbid-shared b = case b of BinarySpillBudget _ _ _ _ _ fs -> fs
+
+  -- | Machine-code audit result for one matched binary symbol.
+  data BinaryFnAudit where
+    -- | Construct BinaryFnAudit from symbol name, budget label, spill stats, is-shared flag, and pass flag.
+    BinaryFnAudit :: String -> String -> CodeSpillStats -> Bool -> Bool -> BinaryFnAudit
+
+  -- | Demangled/unprefixed symbol name from the binary's symbol table.
+  bin-fn-symbol :: BinaryFnAudit -> String
+  bin-fn-symbol f = case f of BinaryFnAudit s _ _ _ _ -> s
+
+  -- | Label of the budget that matched this symbol.
+  bin-fn-budget :: BinaryFnAudit -> String
+  bin-fn-budget f = case f of BinaryFnAudit _ b _ _ _ -> b
+
+  -- | Decoded spill and call statistics for this symbol's machine code.
+  bin-fn-stats :: BinaryFnAudit -> CodeSpillStats
+  bin-fn-stats f = case f of BinaryFnAudit _ _ st _ _ -> st
+
+  -- | True when this symbol is a `.shared` cold-path outlining stub.
+  bin-fn-is-shared :: BinaryFnAudit -> Bool
+  bin-fn-is-shared f = case f of BinaryFnAudit _ _ _ sh _ -> sh
+
+  -- | True iff this symbol satisfied every constraint in its budget.
+  bin-fn-passed :: BinaryFnAudit -> Bool
+  bin-fn-passed f = case f of BinaryFnAudit _ _ _ _ ok -> ok
+
+  -- | Named errors reported when parsing or auditing a native Mach-O/ELF binary.
+  data BinaryAuditError where
+    -- | Binary magic does not match Mach-O or ELF.
+    BinUnknownFormat :: BinaryAuditError
+    -- | Underlying Mach-O parser failure.
+    BinMachOError :: MachOError -> BinaryAuditError
+    -- | Underlying ELF parser failure.
+    BinElfError :: ElfError -> BinaryAuditError
+    -- | Binary lacks an executable `__TEXT,__text` or `.text` section.
+    BinMissingTextSection :: BinaryAuditError
+    -- | Binary CPU architecture is neither ARM64 nor x86_64.
+    BinUnsupportedArch :: BinaryAuditError
+
+  -- | Render a human-readable diagnostic for a BinaryAuditError.
+  binary-audit-error-message :: BinaryAuditError -> String
+  binary-audit-error-message err = case err of
+    BinUnknownFormat -> "unrecognized binary format (expected Mach-O or ELF)"
+    BinMachOError e -> string-concat "Mach-O parse error: " (macho-error-message e)
+    BinElfError e -> string-concat "ELF parse error: " (elf-error-message e)
+    BinMissingTextSection -> "missing executable __text/.text section"
+    BinUnsupportedArch -> "unsupported CPU architecture (expected ARM64 or x86_64)"
+
+  -- | Complete native binary machine-code spill and cold-path audit report.
+  data BinaryAuditReport where
+    -- | Construct BinaryAuditReport from format, arch, total text symbols, audited fn count, total vec spills, total GP spills, total BL calls, per-fn audits, missing budget labels, and pass flag.
+    BinaryAuditReport :: BinaryFormat -> BinaryArch -> Nat -> Nat -> Nat -> Nat -> Nat -> List BinaryFnAudit -> List String -> Bool -> BinaryAuditReport
+
+  -- | Binary container format (Mach-O or ELF).
+  bin-report-format :: BinaryAuditReport -> BinaryFormat
+  bin-report-format r = case r of BinaryAuditReport f _ _ _ _ _ _ _ _ _ -> f
+
+  -- | Binary CPU architecture (ARM64 or x86_64).
+  bin-report-arch :: BinaryAuditReport -> BinaryArch
+  bin-report-arch r = case r of BinaryAuditReport _ a _ _ _ _ _ _ _ _ -> a
+
+  -- | Total executable `.text` symbols parsed from the binary.
+  bin-report-total-symbols :: BinaryAuditReport -> Nat
+  bin-report-total-symbols r = case r of BinaryAuditReport _ _ ts _ _ _ _ _ _ _ -> ts
+
+  -- | Number of hot binary symbols audited against budgets.
+  bin-report-audited-fns :: BinaryAuditReport -> Nat
+  bin-report-audited-fns r = case r of BinaryAuditReport _ _ _ af _ _ _ _ _ _ -> af
+
+  -- | Sum of vector spills across audited binary symbols.
+  bin-report-total-vec-spills :: BinaryAuditReport -> Nat
+  bin-report-total-vec-spills r = case r of BinaryAuditReport _ _ _ _ v _ _ _ _ _ -> v
+
+  -- | Sum of GP spills across audited binary symbols.
+  bin-report-total-gp-spills :: BinaryAuditReport -> Nat
+  bin-report-total-gp-spills r = case r of BinaryAuditReport _ _ _ _ _ g _ _ _ _ -> g
+
+  -- | Sum of direct BL/CALL instructions across audited binary symbols.
+  bin-report-total-bl-calls :: BinaryAuditReport -> Nat
+  bin-report-total-bl-calls r = case r of BinaryAuditReport _ _ _ _ _ _ b _ _ _ -> b
+
+  -- | Per-function machine-code audit records.
+  bin-report-fns :: BinaryAuditReport -> List BinaryFnAudit
+  bin-report-fns r = case r of BinaryAuditReport _ _ _ _ _ _ _ fs _ _ -> fs
+
+  -- | Budget targets that matched zero symbols in the binary.
+  bin-report-missing-budgets :: BinaryAuditReport -> List String
+  bin-report-missing-budgets r = case r of BinaryAuditReport _ _ _ _ _ _ _ _ ms _ -> ms
+
+  -- | True iff every budget matched at least one symbol and every matched symbol passed.
+  bin-report-passed :: BinaryAuditReport -> Bool
+  bin-report-passed r = case r of BinaryAuditReport _ _ _ _ _ _ _ _ _ ok -> ok
+
+  -- =========================================================================
+  -- 2. Fast Contiguous Bytes Scanning & String Utilities
+  -- =========================================================================
+
+  -- | Read a single byte at an I64 offset, returning 0 if out of range.
+  byte-at :: Bytes -> I64 -> U8
+  byte-at buf pos =
+    if 0 <= pos && pos < bytes-len-i64 buf then bytes-get-u8-at buf pos
+    else 0
+
+  -- | Report whether a byte is an ASCII identifier character `[A-Za-z0-9_]`.
+  is-ident-byte :: U8 -> Bool
+  is-ident-byte b =
+    (ge-u8 b 97 && le-u8 b 122)
+      || (ge-u8 b 65 && le-u8 b 90)
+      || (ge-u8 b 48 && le-u8 b 57)
+      || eq-u8 b 95
+
+  -- | Report whether a byte is an ASCII decimal digit `'0'..'9'`.
+  is-digit-byte :: U8 -> Bool
+  is-digit-byte b = ge-u8 b 48 && le-u8 b 57
+
+  -- | Check whether `buf[pos .. pos + len(pat))` equals `pat` byte-for-byte.
+  match-bytes-at :: Bytes -> I64 -> I64 -> Bytes -> I64 -> I64 -> Bool
+  match-bytes-at buf pos end pat pi plen =
+    if ge-i64 pi plen then True
+    else if ge-i64 pos end then False
+    else if eq-u8 (byte-at buf pos) (byte-at pat pi) then
+      match-bytes-at buf (wrapping-add-i64 pos 1) end pat (wrapping-add-i64 pi 1) plen
+    else False
+
+  -- | Check whether `buf` at `pos` (bounded by `end`) starts with ASCII literal `pat`.
+  starts-with-bytes :: Bytes -> I64 -> I64 -> Bytes -> Bool
+  starts-with-bytes buf pos end pat =
+    let plen = bytes-len-i64 pat in
+    if lt-i64 (wrapping-sub-i64 end pos) plen then False
+    else match-bytes-at buf pos end pat 0 plen
+
+  -- | Check whether `buf[pos .. end)` contains `pat` anywhere.
+  contains-bytes-range :: Bytes -> I64 -> I64 -> Bytes -> Bool
+  contains-bytes-range buf pos end pat =
+    let plen = bytes-len-i64 pat in
+    if eq-i64 plen 0 then True
+    else if lt-i64 (wrapping-sub-i64 end pos) plen then False
+    else
+      let first = byte-at pat 0 in
+      let lim = wrapping-sub-i64 end plen in
+      contains-bytes-loop buf pos lim end pat plen first
+
+  contains-bytes-loop :: Bytes -> I64 -> I64 -> I64 -> Bytes -> I64 -> U8 -> Bool
+  contains-bytes-loop buf pos lim end pat plen first =
+    if gt-i64 pos lim then False
+    else if eq-u8 (byte-at buf pos) first && match-bytes-at buf pos end pat 0 plen then True
+    else contains-bytes-loop buf (wrapping-add-i64 pos 1) lim end pat plen first
+
+  -- | Check whether a String contains an ASCII substring.
+  str-contains :: String -> String -> Bool
+  str-contains hay needle =
+    let hb = string-to-bytes hay in
+    let nb = string-to-bytes needle in
+    contains-bytes-range hb 0 (bytes-len-i64 hb) nb
+
+  -- | Check whether a String starts with an ASCII prefix.
+  str-starts-with :: String -> String -> Bool
+  str-starts-with hay pref =
+    let hb = string-to-bytes hay in
+    let pb = string-to-bytes pref in
+    starts-with-bytes hb 0 (bytes-len-i64 hb) pb
+
+  -- | Check whether a String ends with an ASCII suffix.
+  str-ends-with :: String -> String -> Bool
+  str-ends-with hay suf =
+    let hb = string-to-bytes hay in
+    let sb = string-to-bytes suf in
+    let hlen = bytes-len-i64 hb in
+    let slen = bytes-len-i64 sb in
+    if lt-i64 hlen slen then False
+    else match-bytes-at hb (wrapping-sub-i64 hlen slen) hlen sb 0 slen
+
+  -- | Extract `buf[start .. end)` as a String (replacing invalid bytes safely).
+  slice-bytes-to-string :: Bytes -> I64 -> I64 -> String
+  slice-bytes-to-string buf start end =
+    if 0 <= start && start < end then
+      let ns = nat-from-i64 start in
+      let ne = nat-from-i64 end in
+      if ns <= ne && ne <= bytes-len buf then
+        let n = ne - ns in
+        let out = bytes-new n in
+        let copied = bytes-copy-range out buf 0 ns n in
+        case string-from-bytes out of
+          Some s -> s
+          None -> empty-string
+      else empty-string
+    else empty-string
+
+  -- | Strip a single leading underscore from Mach-O symbol names.
+  strip-leading-underscore :: String -> String
+  strip-leading-underscore s =
+    let b = string-to-bytes s in
+    let n = bytes-len-i64 b in
+    if gt-i64 n 0 && eq-u8 (byte-at b 0) 95 then
+      slice-bytes-to-string b 1 n
+    else s
+
+  -- | Find the earliest occurrence of specialization/multiversion suffix markers in a symbol name.
+  -- When `strip-mv` is True, strips `$`, `#`, `.sp`, `.shared`; when False, strips only `.sp`, `.shared`.
+  find-suffix-cut :: Bytes -> I64 -> I64 -> Bool -> I64
+  find-suffix-cut b pos n strip-mv =
+    if ge-i64 pos n then n
+    else
+      let c = byte-at b pos in
+      if strip-mv && (eq-u8 c 36 || eq-u8 c 35) then pos
+      else if eq-u8 c 46 then
+        -- '.' followed by "sp" or "shared"
+        if lt-i64 (wrapping-add-i64 pos 2) n
+           && eq-u8 (byte-at b (wrapping-add-i64 pos 1)) 115
+           && eq-u8 (byte-at b (wrapping-add-i64 pos 2)) 112 then pos
+        else if lt-i64 (wrapping-add-i64 pos 6) n
+           && eq-u8 (byte-at b (wrapping-add-i64 pos 1)) 115
+           && eq-u8 (byte-at b (wrapping-add-i64 pos 2)) 104
+           && eq-u8 (byte-at b (wrapping-add-i64 pos 3)) 97
+           && eq-u8 (byte-at b (wrapping-add-i64 pos 4)) 114
+           && eq-u8 (byte-at b (wrapping-add-i64 pos 5)) 101
+           && eq-u8 (byte-at b (wrapping-add-i64 pos 6)) 100 then pos
+        else find-suffix-cut b (wrapping-add-i64 pos 1) n strip-mv
+      else find-suffix-cut b (wrapping-add-i64 pos 1) n strip-mv
+
+  -- | Strip specialization (`$`, `#`, `.sp*`, `.shared*`) suffixes from a symbol name.
+  strip-specialization-suffix :: String -> String
+  strip-specialization-suffix s =
+    let b = string-to-bytes s in
+    let n = bytes-len-i64 b in
+    let cut = find-suffix-cut b 0 n True in
+    if eq-i64 cut n then s
+    else slice-bytes-to-string b 0 cut
+
+  -- | Strip only `.sp*` and `.shared*` suffixes, preserving explicit `$mv_*` multiversion tags.
+  strip-sp-shared-suffix :: String -> String
+  strip-sp-shared-suffix s =
+    let b = string-to-bytes s in
+    let n = bytes-len-i64 b in
+    let cut = find-suffix-cut b 0 n False in
+    if eq-i64 cut n then s
+    else slice-bytes-to-string b 0 cut
+
+  -- | Check whether a String appears in a List String.
+  list-contains-str :: List String -> String -> Bool
+  list-contains-str xs tgt = case xs of
+    Nil -> False
+    Cons y rest ->
+      if y == tgt then True
+      else list-contains-str rest tgt
+
+  -- | Append two lists preserving order.
+  append-list :: forall a. List a -> List a -> List a
+  append-list xs ys = append-rev (reverse xs) ys
+
+  append-rev :: forall a. List a -> List a -> List a
+  append-rev rev-xs ys = case rev-xs of
+    Nil -> ys
+    Cons x rest -> append-rev rest (Cons x ys)
+
+  -- =========================================================================
+  -- 3. Default Engine LLVM IR Audit Targets (Waves 1-7 + HTTP Client)
+  -- =========================================================================
+
+  -- | Default hot-loop LLVM IR audit targets covering all 15 engine/protocol/
+  -- storage/consensus modules plus `Net.Http.V1.Conn` request serialization and
+  -- optional HTTP client hot modules (`Net.Http.Client`, `Net.Http.Client.Policy`).
+  engine-default-ir-targets :: List IrAuditTarget
+  engine-default-ir-targets =
+    Cons (IrAuditTarget "Engine.Simd.Scan" "primary"
+      ["dma-find-crlf", "dma-find-crlf-loop16", "dma-find-crlf-check-mask", "dma-find-crlf-tail",
+       "dma-find-byte", "dma-find-byte-loop16", "dma-find-byte-tail",
+       "dma-scan-http-token", "dma-scan-token-loop16", "dma-scan-token-tail",
+       "dma-scan-field-value", "dma-scan-fv-loop16", "dma-scan-fv-tail"]
+      True True)
+    (Cons (IrAuditTarget "Engine.Simd.Crc32c" "primary"
+      ["crc32c-update-dma", "crc32c-dma-loop32", "crc32c-dma-loop8", "crc32c-dma-tail4", "crc32c-dma-tail1"]
+      True True)
+    (Cons (IrAuditTarget "Engine.Simd.Mask" "primary"
+      ["ws-mask-dma-in-place", "ws-mask-dma-loop16", "ws-mask-dma-tail4", "ws-mask-dma-tail1"]
+      True True)
+    (Cons (IrAuditTarget "Net.Http.Router" "primary"
+      ["router-match-dma", "match-node", "prefix-eq-swar", "prefix-eq-tail",
+       "find-byte-swar", "find-byte-tail", "find-child-linear", "find-child-bsearch", "probe-allow-mask"]
+      True True)
+    (Cons (IrAuditTarget "Net.Http.V1.Parser" "primary"
+      ["h1-parse-request-dma", "parse-headers-loop", "dma-scan-target", "dma-scan-target-tail",
+       "match-method-dma", "parse-content-length", "parse-cl-loop", "parse-te-list",
+       "parse-connection-list", "skip-ows-fwd", "trim-ows-back",
+       "h1-parse-response-dma", "drain-resp-burst3", "parse-resp-headers-fast64",
+       "parse-response-after-status", "scan-resp-chunk64", "scan-resp-chunk32"]
+      True True)
+    (Cons (IrAuditTarget "Net.Http.V1.Conn" "primary"
+      ["h1-serialize-request-dma", "h1-serialize-request-head-dma",
+       "h1-write-request-line-dma", "h1-write-host-header-dma",
+       "h1-validate-method-dma", "h1-validate-target-dma",
+       "validate-target-loop16", "validate-host-loop", "write-extra-headers-loop"]
+      True True)
+    (Cons (IrAuditTarget "Net.Quic.Varint" "primary"
+      ["quic-varint-encode-raw", "quic-varint-decode-raw"]
+      True True)
+    (Cons (IrAuditTarget "Store.Kv.Resp" "primary"
+      ["resp-extract-pipeline-batch", "extract-pipeline-loop", "resp-parse-command",
+       "parse-cmd-bulk-args", "scan-line-strict", "resp-match-cmd-dma", "parse-resp-len",
+       "parse-u64-bounded", "check-bulk-trailer", "write-u64-dec-back", "dma-copy-raw"]
+      True True)
+    (Cons (IrAuditTarget "Store.Lsm.Bloom" "primary"
+      ["bloom-may-contain-hash", "bloom-add-hash", "bloom-may-contain-raw", "wyhash-raw", "wyhash-loop16"]
+      True True)
+    (Cons (IrAuditTarget "Net.Http.Hpack.Codec" "extended"
+      ["hpack-encode-header-with-mode", "hpack-decode-block", "decode-block-loop",
+       "decode-literal-field", "hpack-dyn-get", "hpack-dyn-find",
+       "hpack-encode-int-raw", "hpack-decode-int-raw"]
+      True True)
+    (Cons (IrAuditTarget "Net.Http.Qpack.Codec" "extended"
+      ["qpack-encode-section-zero-hol", "encode-zero-hol-loop",
+       "qpack-decode-section-zero-hol", "decode-zero-hol-loop",
+       "qpack-encode-int", "qpack-decode-int"]
+      True True)
+    (Cons (IrAuditTarget "Net.Tls.Fast" "extended"
+      ["tls-fast-record-seal-in-place", "tls-fast-record-open-in-place",
+       "tls-fast-aead-seal-in-place", "tls-fast-aead-open-in-place",
+       "gcm-seal-aes128-hw", "gcm-open-aes128-hw",
+       "gcm-seal128-x16-run", "gcm-open128-x16-run",
+       "gcm-seal128-x16-loop", "gcm-open128-x16-loop",
+       "gcm-seal128-x16-loop-eor3", "gcm-open128-x16-loop-eor3",
+       "ghash-x16-dma-eor3", "gctr-dma-in-place", "ghash-dma",
+       "gcm-seal-in-place-core", "gcm-open-in-place-core"]
+      True True)
+    (Cons (IrAuditTarget "Net.Quic.Packet" "extended"
+      ["quic-packet-protect-in-place", "quic-packet-unprotect-in-place",
+       "unprotect-short-in-place", "quic-hp-mask-raw", "quic-encode-short-header"]
+      True True)
+    (Cons (IrAuditTarget "Net.Http.Proxy.Maglev" "extended"
+      ["maglev-lookup", "maglev-lookup-healthy", "maglev-rebuild", "find-empty-slot"]
+      True True)
+    (Cons (IrAuditTarget "Store.Wal.Format" "extended"
+      ["wal-write-record-raw", "wal-validate-record-raw", "wal-scan-block-raw", "wal-copy-dma", "wal-zero-dma"]
+      True True)
+    (Cons (IrAuditTarget "Consensus.Vsr.Protocol" "extended"
+      ["vsr-encode-msg-raw", "vsr-validate-msg-raw", "vsr-decode-msg-raw"]
+      True True)
+    (Cons (IrAuditTarget "Net.Http.Client" "extended"
+      ["client-pool-acquire", "client-pool-release", "client-send-h1-dma"]
+      True False)
+    (Cons (IrAuditTarget "Net.Http.Client.Policy" "extended"
+      ["policy-eval-redirect", "policy-eval-retry", "policy-check-ssrf"]
+      True False)
+      Nil)))))))))))))))))
+
+  -- =========================================================================
+  -- 4. Contiguous Bytes LLVM IR Parser & Single-Pass Body Scanner
+  -- =========================================================================
+
+  -- | Internal parsed LLVM IR function definition referencing its body byte range in the input buffer.
+  data IrDefSpan where
+    IrDefSpan :: String -> I64 -> I64 -> IrDefSpan
+
+  -- | Pre-encoded ASCII needles for single-pass LLVM IR scanning.
+  data IrNeedles where
+    IrNeedles :: Bytes -> Bytes -> Bytes -> Bytes -> Bytes -> Bytes -> Bytes -> Bytes -> Bytes -> Bytes -> Bytes -> Bytes -> Bytes -> IrNeedles
+
+  make-ir-needles :: IrNeedles
+  make-ir-needles =
+    IrNeedles
+      (string-to-bytes "define ")
+      (string-to-bytes "cinch_alloc")
+      (string-to-bytes "cinch_alloc_small")
+      (string-to-bytes "cinch_alloc_ctor")
+      (string-to-bytes "cinch_bytes_new")
+      (string-to-bytes "cmpxchg")
+      (string-to-bytes "atomicrmw")
+      (string-to-bytes "cinch_dup_mt")
+      (string-to-bytes "cinch_drop_mt")
+      (string-to-bytes "cinch_apply")
+      (string-to-bytes "__apply")
+      (string-to-bytes ".shared")
+      (string-to-bytes "shufflevector")
+
+  -- | Scan forward to the next newline byte (or `end`).
+  skip-to-eol :: Bytes -> I64 -> I64 -> I64
+  skip-to-eol buf pos end =
+    if ge-i64 pos end then end
+    else if eq-u8 (byte-at buf pos) 10 then pos
+    else skip-to-eol buf (wrapping-add-i64 pos 1) end
+
+  -- | Find byte `needle` in `[pos .. end)`, returning `-1` if absent.
+  find-byte-range :: Bytes -> I64 -> I64 -> U8 -> I64
+  find-byte-range buf pos end needle =
+    if ge-i64 pos end then -1
+    else if eq-u8 (byte-at buf pos) needle then pos
+    else find-byte-range buf (wrapping-add-i64 pos 1) end needle
+
+  -- | Extract the LLVM function name from a `define ... @"name"(...)` or `define ... @name(...)` header line.
+  parse-define-name :: Bytes -> I64 -> I64 -> Option String
+  parse-define-name buf pos line-end =
+    let at-pos = find-byte-range buf pos line-end 64 in
+    if lt-i64 at-pos 0 then None
+    else
+      let after-at = wrapping-add-i64 at-pos 1 in
+      if ge-i64 after-at line-end then None
+      else if eq-u8 (byte-at buf after-at) 34 then
+        let name-start = wrapping-add-i64 after-at 1 in
+        let close-q = find-byte-range buf name-start line-end 34 in
+        if lt-i64 close-q 0 then None
+        else Some (slice-bytes-to-string buf name-start close-q)
+      else
+        let open-p = find-byte-range buf after-at line-end 40 in
+        if lt-i64 open-p 0 then None
+        else Some (slice-bytes-to-string buf after-at open-p)
+
+  -- | Find the closing `}` at column 0 (`\n}`) ending an LLVM IR function definition.
+  find-body-end :: Bytes -> I64 -> I64 -> I64
+  find-body-end buf pos end =
+    if ge-i64 pos end then end
+    else if eq-u8 (byte-at buf pos) 125 then pos
+    else
+      let eol = skip-to-eol buf pos end in
+      if ge-i64 eol end then end
+      else find-body-end buf (wrapping-add-i64 eol 1) end
+
+  -- | Scan an entire `.ll` buffer in one linear pass and collect all `(name, body-start, body-end)` spans.
+  parse-ir-defs-loop :: Bytes -> I64 -> I64 -> Bytes -> List IrDefSpan -> List IrDefSpan
+  parse-ir-defs-loop buf pos end def-pat acc =
+    if ge-i64 pos end then reverse acc
+    else if eq-u8 (byte-at buf pos) 100 && starts-with-bytes buf pos end def-pat then
+      let line-end = skip-to-eol buf pos end in
+      let brace = find-byte-range buf pos line-end 123 in
+      if lt-i64 brace 0 then
+        let next-pos = if lt-i64 line-end end then wrapping-add-i64 line-end 1 else end in
+        parse-ir-defs-loop buf next-pos end def-pat acc
+      else
+        let body-start = if lt-i64 line-end end then wrapping-add-i64 line-end 1 else end in
+        let body-end = find-body-end buf body-start end in
+        let after-close = skip-to-eol buf body-end end in
+        let next-pos = if lt-i64 after-close end then wrapping-add-i64 after-close 1 else end in
+        case parse-define-name buf pos line-end of
+          None -> parse-ir-defs-loop buf next-pos end def-pat acc
+          Some fn-name ->
+            parse-ir-defs-loop buf next-pos end def-pat (Cons (IrDefSpan fn-name body-start body-end) acc)
+    else
+      let eol = skip-to-eol buf pos end in
+      let next-pos = if lt-i64 eol end then wrapping-add-i64 eol 1 else end in
+      parse-ir-defs-loop buf next-pos end def-pat acc
+
+  -- | Check whether `pat` matches at `pos` with a word/quote boundary immediately after it.
+  match-symbol-at :: Bytes -> I64 -> I64 -> Bytes -> Bool
+  match-symbol-at buf pos end pat =
+    let plen = bytes-len-i64 pat in
+    if lt-i64 (wrapping-sub-i64 end pos) plen then False
+    else if match-bytes-at buf pos end pat 0 plen then
+      let after = wrapping-add-i64 pos plen in
+      if ge-i64 after end then True
+      else not (is-ident-byte (byte-at buf after))
+    else False
+
+  -- | Check whether `pat` matches at `pos` as a standalone word (non-ident before and after).
+  match-word-at :: Bytes -> I64 -> I64 -> I64 -> Bytes -> Bool
+  match-word-at buf start pos end pat =
+    let prev-ok = if le-i64 pos start then True else not (is-ident-byte (byte-at buf (wrapping-sub-i64 pos 1))) in
+    if not prev-ok then False
+    else match-symbol-at buf pos end pat
+
+  -- | Counts discovered in a single linear pass over one function's IR body bytes.
+  data BodyCounts where
+    BodyCounts :: Nat -> Nat -> Nat -> Nat -> BodyCounts
+
+  -- | Single-pass unboxed `I64` scanner for allocs, atomic RC ops, indirect applies, and `.shared` calls.
+  scan-hot-body :: Bytes -> I64 -> I64 -> I64 -> IrNeedles -> Nat -> Nat -> Nat -> Nat -> BodyCounts
+  scan-hot-body buf start pos end nd allocs atomics applies shared-calls =
+    if ge-i64 pos end then BodyCounts allocs atomics applies shared-calls
+    else
+      let b = byte-at buf pos in
+      case nd of
+        IrNeedles _ p-alloc p-alloc-sm p-alloc-ct p-bytes-new p-cmpxchg p-atomicrmw p-dup-mt p-drop-mt p-capply p-uapply p-shared _ ->
+          if eq-u8 b 64 then
+            -- '@' symbol reference: check optional '"' then forbidden runtime symbols or `.shared` calls
+            let p1 = wrapping-add-i64 pos 1 in
+            let is-quoted = lt-i64 p1 end && eq-u8 (byte-at buf p1) 34 in
+            let sym-pos = if is-quoted then wrapping-add-i64 p1 1 else p1 in
+            let is-alloc = (
+              match-symbol-at buf sym-pos end p-alloc
+                || match-symbol-at buf sym-pos end p-alloc-sm
+                || match-symbol-at buf sym-pos end p-alloc-ct
+                || match-symbol-at buf sym-pos end p-bytes-new) in
+            let is-mt-rc = (
+              match-symbol-at buf sym-pos end p-dup-mt
+                || match-symbol-at buf sym-pos end p-drop-mt) in
+            let is-apply = (
+              match-symbol-at buf sym-pos end p-capply
+                || match-symbol-at buf sym-pos end p-uapply) in
+            let is-sh = (
+              if is-quoted then
+                let close-q = find-byte-range buf sym-pos end 34 in
+                if lt-i64 close-q 0 then False
+                else contains-bytes-range buf sym-pos close-q p-shared
+              else False) in
+            let a2 = if is-alloc then allocs + 1 else allocs in
+            let r2 = if is-mt-rc then atomics + 1 else atomics in
+            let p2 = if is-apply then applies + 1 else applies in
+            let s2 = if is-sh then shared-calls + 1 else shared-calls in
+            scan-hot-body buf start (wrapping-add-i64 pos 1) end nd a2 r2 p2 s2
+          else if eq-u8 b 99 && match-word-at buf start pos end p-cmpxchg then
+            scan-hot-body buf start (wrapping-add-i64 pos 7) end nd allocs (atomics + 1) applies shared-calls
+          else if eq-u8 b 97 && match-word-at buf start pos end p-atomicrmw then
+            scan-hot-body buf start (wrapping-add-i64 pos 9) end nd allocs (atomics + 1) applies shared-calls
+          else
+            scan-hot-body buf start (wrapping-add-i64 pos 1) end nd allocs atomics applies shared-calls
+
+  -- | Check whether `[start .. end)` contains a native LLVM vector type `<N x iM>` (e.g. `<16 x i8>`).
+  has-llvm-vector-type :: Bytes -> I64 -> I64 -> Bool
+  has-llvm-vector-type buf pos end =
+    if ge-i64 pos end then False
+    else if eq-u8 (byte-at buf pos) 60 then
+      -- '<' followed by digits, " x i", digits, '>'
+      let p1 = skip-digits buf (wrapping-add-i64 pos 1) end in
+      if gt-i64 p1 (wrapping-add-i64 pos 1) then
+        let p2 = skip-spaces buf p1 end in
+        if lt-i64 (wrapping-add-i64 p2 2) end && eq-u8 (byte-at buf p2) 120 then
+          let p3 = skip-spaces buf (wrapping-add-i64 p2 1) end in
+          if lt-i64 p3 end && eq-u8 (byte-at buf p3) 105 then
+            let p4 = skip-digits buf (wrapping-add-i64 p3 1) end in
+            if gt-i64 p4 (wrapping-add-i64 p3 1) && lt-i64 p4 end && eq-u8 (byte-at buf p4) 62 then True
+            else has-llvm-vector-type buf (wrapping-add-i64 pos 1) end
+          else has-llvm-vector-type buf (wrapping-add-i64 pos 1) end
+        else has-llvm-vector-type buf (wrapping-add-i64 pos 1) end
+      else has-llvm-vector-type buf (wrapping-add-i64 pos 1) end
+    else has-llvm-vector-type buf (wrapping-add-i64 pos 1) end
+
+  skip-digits :: Bytes -> I64 -> I64 -> I64
+  skip-digits buf pos end =
+    if lt-i64 pos end && is-digit-byte (byte-at buf pos) then
+      skip-digits buf (wrapping-add-i64 pos 1) end
+    else pos
+
+  skip-spaces :: Bytes -> I64 -> I64 -> I64
+  skip-spaces buf pos end =
+    if lt-i64 pos end && eq-u8 (byte-at buf pos) 32 then
+      skip-spaces buf (wrapping-add-i64 pos 1) end
+    else pos
+
+  -- | Check whether `[start .. end)` contains a word token (optionally preceded by `\0A` inline asm escape).
+  body-has-asm-token :: Bytes -> I64 -> I64 -> Bytes -> Bool
+  body-has-asm-token buf start end pat =
+    let plen = bytes-len-i64 pat in
+    if lt-i64 (wrapping-sub-i64 end start) plen then False
+    else body-has-asm-token-loop buf start start (wrapping-sub-i64 end plen) end pat (byte-at pat 0)
+
+  body-has-asm-token-loop :: Bytes -> I64 -> I64 -> I64 -> I64 -> Bytes -> U8 -> Bool
+  body-has-asm-token-loop buf start pos lim end pat first =
+    if gt-i64 pos lim then False
+    else if eq-u8 (byte-at buf pos) first && match-symbol-at buf pos end pat then
+      let prev-ok = (
+        if le-i64 pos start then True
+        else if not (is-ident-byte (byte-at buf (wrapping-sub-i64 pos 1))) then True
+        else if ge-i64 (wrapping-sub-i64 pos start) 3
+          && eq-u8 (byte-at buf (wrapping-sub-i64 pos 3)) 92
+          && eq-u8 (byte-at buf (wrapping-sub-i64 pos 2)) 48
+          && eq-u8 (byte-at buf (wrapping-sub-i64 pos 1)) 65 then True
+        else False) in
+      if prev-ok then True
+      else body-has-asm-token-loop buf start (wrapping-add-i64 pos 1) lim end pat first
+    else body-has-asm-token-loop buf start (wrapping-add-i64 pos 1) lim end pat first
+
+  -- | Check whether a primitive IR body contains any hardware CRC32C instruction.
+  body-has-hw-crc32c :: Bytes -> I64 -> I64 -> Bool
+  body-has-hw-crc32c buf s e =
+    body-has-asm-token buf s e (string-to-bytes "crc32cx")
+      || body-has-asm-token buf s e (string-to-bytes "crc32cw")
+      || body-has-asm-token buf s e (string-to-bytes "crc32cb")
+      || body-has-asm-token buf s e (string-to-bytes "crc32ch")
+      || body-has-asm-token buf s e (string-to-bytes "crc32q")
+      || body-has-asm-token buf s e (string-to-bytes "crc32l")
+      || body-has-asm-token buf s e (string-to-bytes "crc32b")
+
+  -- | Check whether a primitive IR body contains a hardware 16-byte LUT shuffle (`tbl` or `pshufb`).
+  body-has-hw-shuffle :: Bytes -> I64 -> I64 -> Bool
+  body-has-hw-shuffle buf s e =
+    body-has-asm-token buf s e (string-to-bytes "tbl")
+      || body-has-asm-token buf s e (string-to-bytes "pshufb")
+
+  -- | Check whether a primitive IR body contains native 128-bit LLVM vector ops.
+  body-has-vector-ops :: Bytes -> I64 -> I64 -> Bool
+  body-has-vector-ops buf s e =
+    has-llvm-vector-type buf s e
+      || contains-bytes-range buf s e (string-to-bytes "shufflevector")
+      || contains-bytes-range buf s e (string-to-bytes "xor i128")
+      || contains-bytes-range buf s e (string-to-bytes "or i128")
+
+  -- | Check whether a crypto primitive IR body contains hardware AES or CLMUL instructions.
+  body-has-hw-crypto :: Bytes -> I64 -> I64 -> Bool
+  body-has-hw-crypto buf s e =
+    body-has-asm-token buf s e (string-to-bytes "aese")
+      || body-has-asm-token buf s e (string-to-bytes "aesmc")
+      || body-has-asm-token buf s e (string-to-bytes "aesenc")
+      || body-has-asm-token buf s e (string-to-bytes "pmull")
+      || body-has-asm-token buf s e (string-to-bytes "pclmulqdq")
+
+  -- | Report whether a function name is a `Prim.SimdExt.hw-crc32c-*` `.llvm` primitive.
+  is-crc32c-prim :: String -> Bool
+  is-crc32c-prim name =
+    str-ends-with name ".llvm"
+      && (str-starts-with name "Prim.SimdExt.hw-crc32c-u64"
+          || str-starts-with name "Prim.SimdExt.hw-crc32c-u32"
+          || str-starts-with name "Prim.SimdExt.hw-crc32c-u8")
+
+  -- | Report whether a function name is a SIMD vector `.llvm` primitive.
+  is-simd-vec-prim :: String -> Bool
+  is-simd-vec-prim name =
+    str-ends-with name ".llvm"
+      && (str-starts-with name "Prim.Wide.simd-" || str-starts-with name "Prim.SimdExt.simd-")
+
+  -- | Report whether a function name is an AES or CLMUL `.llvm` primitive.
+  is-crypto-prim :: String -> Bool
+  is-crypto-prim name =
+    str-ends-with name ".llvm"
+      && (str-starts-with name "Prim.Wide.aes-enc-round" || str-starts-with name "Prim.Wide.clmul-u64")
+
+  -- | Inspect all parsed IR defs for the four native hardware/SIMD emission checks.
+  eval-hw-checks :: Bytes -> List IrDefSpan -> Bool -> Bool -> Nat -> Bool -> IrHwChecks
+  eval-hw-checks buf defs has-crc has-shuf vec-cnt has-crypto = case defs of
+    Nil -> IrHwChecks has-crc has-shuf vec-cnt (vec-cnt >= 6) has-crypto
+    Cons d rest -> case d of
+      IrDefSpan name s e ->
+        let crc2 = if has-crc then True else if is-crc32c-prim name then body-has-hw-crc32c buf s e else False in
+        let shuf2 = if has-shuf then True else if name == "Prim.SimdExt.simd-u8x16-shuffle.llvm" then body-has-hw-shuffle buf s e else False in
+        let vec2 = if is-simd-vec-prim name && body-has-vector-ops buf s e then vec-cnt + 1 else vec-cnt in
+        let cry2 = if has-crypto then True else if is-crypto-prim name then body-has-hw-crypto buf s e else False in
+        eval-hw-checks buf rest crc2 shuf2 vec2 cry2
+
+  -- | Audit all matching hot functions for a single target module.
+  audit-ir-module :: Bytes -> List IrDefSpan -> IrNeedles -> IrAuditTarget -> IrModuleResult
+  audit-ir-module buf defs nd tgt =
+    let mod-name = ir-target-module tgt in
+    let prefix = string-concat mod-name "." in
+    let pref-len = bytes-len-i64 (string-to-bytes prefix) in
+    let forbid-sh = ir-target-forbid-shared tgt in
+    let fns = audit-ir-module-loop buf defs nd prefix pref-len (ir-target-fns tgt) forbid-sh Nil in
+    summarize-ir-module tgt fns
+
+  audit-ir-module-loop :: Bytes -> List IrDefSpan -> IrNeedles -> String -> I64 -> List String -> Bool -> List IrFnResult -> List IrFnResult
+  audit-ir-module-loop buf defs nd prefix pref-len target-fns forbid-sh acc = case defs of
+    Nil -> reverse acc
+    Cons d rest -> case d of
+      IrDefSpan name s e ->
+        if str-starts-with name prefix then
+          let nb = string-to-bytes name in
+          let short = slice-bytes-to-string nb pref-len (bytes-len-i64 nb) in
+          let base = strip-specialization-suffix short in
+          if list-contains-str target-fns base then
+            let is-sh-def = str-contains short ".shared" in
+            case scan-hot-body buf s s e nd 0 0 0 0 of
+              BodyCounts allocs atomics applies sh-calls ->
+                let sh-ok = if forbid-sh then (not is-sh-def && sh-calls == 0) else True in
+                let fn-ok = allocs == 0 && atomics == 0 && applies == 0 && sh-ok in
+                let res = IrFnResult name base allocs atomics applies is-sh-def sh-calls fn-ok in
+                audit-ir-module-loop buf rest nd prefix pref-len target-fns forbid-sh (Cons res acc)
+          else audit-ir-module-loop buf rest nd prefix pref-len target-fns forbid-sh acc
+        else audit-ir-module-loop buf rest nd prefix pref-len target-fns forbid-sh acc
+
+  summarize-ir-module :: IrAuditTarget -> List IrFnResult -> IrModuleResult
+  summarize-ir-module tgt fns =
+    summarize-ir-module-loop tgt fns fns 0 0 0 0 0 0 True
+
+  summarize-ir-module-loop :: IrAuditTarget -> List IrFnResult -> List IrFnResult -> Nat -> Nat -> Nat -> Nat -> Nat -> Nat -> Bool -> IrModuleResult
+  summarize-ir-module-loop tgt all-fns rem cnt allocs atomics applies sh-defs sh-calls fns-ok = case rem of
+    Nil ->
+      let count-ok = if ir-target-required tgt then cnt > 0 else True in
+      let ok = count-ok && fns-ok in
+      IrModuleResult (ir-target-module tgt) (ir-target-tier tgt) cnt allocs atomics applies sh-defs sh-calls ok all-fns
+    Cons f rest ->
+      let sd = if ir-fn-is-shared-def f then sh-defs + 1 else sh-defs in
+      summarize-ir-module-loop tgt all-fns rest
+        (cnt + 1)
+        (allocs + ir-fn-allocs f)
+        (atomics + ir-fn-atomic-rc f)
+        (applies + ir-fn-applies f)
+        sd
+        (sh-calls + ir-fn-shared-calls f)
+        (fns-ok && ir-fn-passed f)
+
+  audit-ir-modules :: Bytes -> List IrDefSpan -> IrNeedles -> List IrAuditTarget -> List IrModuleResult -> List IrModuleResult
+  audit-ir-modules buf defs nd targets acc = case targets of
+    Nil -> reverse acc
+    Cons t rest ->
+      let mr = audit-ir-module buf defs nd t in
+      audit-ir-modules buf defs nd rest (Cons mr acc)
+
+  summarize-ir-report :: Nat -> IrHwChecks -> List IrModuleResult -> IrAuditReport
+  summarize-ir-report total-defs hw mods =
+    summarize-ir-report-loop total-defs hw mods mods 0 0 0 0 0 0 0 True
+
+  summarize-ir-report-loop :: Nat -> IrHwChecks -> List IrModuleResult -> List IrModuleResult -> Nat -> Nat -> Nat -> Nat -> Nat -> Nat -> Nat -> Bool -> IrAuditReport
+  summarize-ir-report-loop total-defs hw all-mods rem mod-cnt hot-cnt allocs atomics applies sh-defs sh-calls mods-ok = case rem of
+    Nil ->
+      let hw-ok = ir-hw-crc32c hw && ir-hw-shuffle-lut hw && ir-hw-vector-ops-ok hw in
+      let ok = mods-ok && hw-ok in
+      IrAuditReport total-defs mod-cnt hot-cnt allocs atomics applies sh-defs sh-calls hw all-mods ok
+    Cons m rest ->
+      summarize-ir-report-loop total-defs hw all-mods rest
+        (mod-cnt + 1)
+        (hot-cnt + ir-mod-hot-fns m)
+        (allocs + ir-mod-allocs m)
+        (atomics + ir-mod-atomic-rc m)
+        (applies + ir-mod-applies m)
+        (sh-defs + ir-mod-shared-defs m)
+        (sh-calls + ir-mod-shared-calls m)
+        (mods-ok && ir-mod-passed m)
+
+  -- | Audit raw LLVM IR `.ll` bytes against the provided list of hot-loop module targets.
+  audit-llvm-ir :: Bytes -> List IrAuditTarget -> IrAuditReport
+  audit-llvm-ir ir-bytes targets =
+    let nd = make-ir-needles in
+    let def-pat = case nd of IrNeedles dp _ _ _ _ _ _ _ _ _ _ _ _ -> dp in
+    let defs = parse-ir-defs-loop ir-bytes 0 (bytes-len-i64 ir-bytes) def-pat Nil in
+    let total-defs = list-length defs in
+    let hw = eval-hw-checks ir-bytes defs False False 0 False in
+    let mods = audit-ir-modules ir-bytes defs nd targets Nil in
+    summarize-ir-report total-defs hw mods
+
+  -- | Audit raw LLVM IR `.ll` bytes using `engine-default-ir-targets`.
+  audit-llvm-ir-default :: Bytes -> IrAuditReport
+  audit-llvm-ir-default ir-bytes = audit-llvm-ir ir-bytes engine-default-ir-targets
+
+  -- | Convert an `IrAuditReport` into `Effect.Test.Check` assertions.
+  ir-report-to-checks :: IrAuditReport -> List Check
+  ir-report-to-checks rep =
+    let hw = ir-report-hw-checks rep in
+    let mod-checks = ir-modules-to-checks (ir-report-modules rep) Nil in
+    let hw-checks = (
+      Cons (assert "llvm-ir: hw-crc32c emitted" (ir-hw-crc32c hw))
+      (Cons (assert "llvm-ir: simd-shuffle-lut (tbl/pshufb) emitted" (ir-hw-shuffle-lut hw))
+      (Cons (assert "llvm-ir: native 128-bit vector ops (>= 6 prims)" (ir-hw-vector-ops-ok hw))
+      (Cons (assert "llvm-ir: overall audit passed" (ir-report-passed rep)) Nil)))) in
+    append-list mod-checks hw-checks
+
+  ir-modules-to-checks :: List IrModuleResult -> List Check -> List Check
+  ir-modules-to-checks mods acc = case mods of
+    Nil -> reverse acc
+    Cons m rest ->
+      let label = string-concat "llvm-ir module " (ir-mod-name m) in
+      let chk = (
+        if ir-mod-passed m then Pass label
+        else
+          let detail = string-concat-all (
+            Cons "hot_fns=" (Cons (nat-to-string (ir-mod-hot-fns m)) (
+            Cons " allocs=" (Cons (nat-to-string (ir-mod-allocs m)) (
+            Cons " atomic_rc=" (Cons (nat-to-string (ir-mod-atomic-rc m)) (
+            Cons " applies=" (Cons (nat-to-string (ir-mod-applies m)) (
+            Cons " shared_defs=" (Cons (nat-to-string (ir-mod-shared-defs m)) (
+            Cons " shared_calls=" (Cons (nat-to-string (ir-mod-shared-calls m)) Nil)))))))))))) in
+          Fail label detail) in
+      ir-modules-to-checks rest (Cons chk acc)
+
+  -- | Render a concise human-readable summary of an LLVM IR audit report.
+  render-ir-audit-report :: IrAuditReport -> String
+  render-ir-audit-report rep =
+    let hw = ir-report-hw-checks rep in
+    let hdr = string-concat-all (
+      Cons "Cinch LLVM IR Hot-Loop & Cold-Path Audit (" (
+      Cons (nat-to-string (ir-report-audited-hot-fns rep)) (
+      Cons " hot fns / " (
+      Cons (nat-to-string (ir-report-audited-modules rep)) (
+      Cons " modules / " (
+      Cons (nat-to-string (ir-report-total-ir-fns rep)) (
+      Cons " total IR defs): " (
+      Cons (if ir-report-passed rep then "PASS" else "FAIL") (
+      Cons "\n  totals: allocs=" (
+      Cons (nat-to-string (ir-report-allocs rep)) (
+      Cons " atomic_rc=" (
+      Cons (nat-to-string (ir-report-atomic-rc rep)) (
+      Cons " applies=" (
+      Cons (nat-to-string (ir-report-applies rep)) (
+      Cons " shared_defs=" (
+      Cons (nat-to-string (ir-report-shared-defs rep)) (
+      Cons " shared_calls=" (
+      Cons (nat-to-string (ir-report-shared-calls rep)) (
+      Cons "\n  hw: crc32c=" (
+      Cons (if ir-hw-crc32c hw then "ok" else "FAIL") (
+      Cons " shuffle_lut=" (
+      Cons (if ir-hw-shuffle-lut hw then "ok" else "FAIL") (
+      Cons " vec_prims=" (
+      Cons (nat-to-string (ir-hw-vector-prim-count hw)) (
+      Cons " crypto_hw=" (
+      Cons (if ir-hw-crypto-active hw then "active" else "portable") (
+      Cons "\n" Nil))))))))))))))))))))))))))) in
+    string-concat hdr (render-ir-module-lines (ir-report-modules rep))
+
+  render-ir-module-lines :: List IrModuleResult -> String
+  render-ir-module-lines mods = case mods of
+    Nil -> empty-string
+    Cons m rest ->
+      let line = string-concat-all (
+        Cons "  [" (Cons (if ir-mod-passed m then "PASS" else "FAIL") (
+        Cons "] " (Cons (ir-mod-name m) (
+        Cons " fns=" (Cons (nat-to-string (ir-mod-hot-fns m)) (
+        Cons " alloc=" (Cons (nat-to-string (ir-mod-allocs m)) (
+        Cons " atomic=" (Cons (nat-to-string (ir-mod-atomic-rc m)) (
+        Cons " apply=" (Cons (nat-to-string (ir-mod-applies m)) (
+        Cons " sh_def=" (Cons (nat-to-string (ir-mod-shared-defs m)) (
+        Cons " sh_call=" (Cons (nat-to-string (ir-mod-shared-calls m)) (
+        Cons "\n" Nil))))))))))))))))) in
+      string-concat line (render-ir-module-lines rest)
+
+  -- =========================================================================
+  -- 5. Pure-Cinch ARM64 (AArch64) 32-Bit Instruction Spill & Call Decoder
+  -- =========================================================================
+
+  -- | Read a little-endian 32-bit word from `buf` at `pos`.
+  read-le32-at :: Bytes -> I64 -> U32
+  read-le32-at buf pos =
+    let b0 = u8-to-u32 (byte-at buf pos) in
+    let b1 = u8-to-u32 (byte-at buf (wrapping-add-i64 pos 1)) in
+    let b2 = u8-to-u32 (byte-at buf (wrapping-add-i64 pos 2)) in
+    let b3 = u8-to-u32 (byte-at buf (wrapping-add-i64 pos 3)) in
+    bit-or-u32 b0
+      (bit-or-u32 (wrapping-shl-u32 b1 8)
+        (bit-or-u32 (wrapping-shl-u32 b2 16) (wrapping-shl-u32 b3 24)))
+
+  -- | Report whether an AArch64 32-bit instruction is a Q (128-bit) or D (64-bit) stack spill/reload.
+  is-arm64-vec-spill :: U32 -> Bool
+  is-arm64-vec-spill insn =
+    -- STR/LDR Qt, [SP, #imm12*16]
+    eq-u32 (bit-and-u32 insn 0xFF8003E0) 0x3D8003E0
+      -- STUR/LDUR/pre/post Qt, [SP, #simm9]
+      || (eq-u32 (bit-and-u32 insn 0xFFA003E0) 0x3C8003E0 && ne-u32 (bit-and-u32 insn 0x00000C00) 0x00000800)
+      -- STR/LDR Dt, [SP, #imm12*8]
+      || eq-u32 (bit-and-u32 insn 0xFF8003E0) 0xFD0003E0
+      -- STUR/LDUR/pre/post Dt, [SP, #simm9]
+      || (eq-u32 (bit-and-u32 insn 0xFFA003E0) 0xFC0003E0 && ne-u32 (bit-and-u32 insn 0x00000C00) 0x00000800)
+      -- STP/LDP/STNP/LDNP Qt1, Qt2, [SP, ...]
+      || eq-u32 (bit-and-u32 insn 0xFE0003E0) 0xAC0003E0
+      -- STP/LDP/STNP/LDNP Dt1, Dt2, [SP, ...]
+      || eq-u32 (bit-and-u32 insn 0xFE0003E0) 0x6C0003E0
+
+  -- | Report whether an AArch64 32-bit instruction is `STP/LDP X29, X30, [SP, ...]` (FP/LR frame save/restore).
+  is-arm64-frame-pair :: U32 -> Bool
+  is-arm64-frame-pair insn =
+    eq-u32 (bit-and-u32 insn 0xFE0003E0) 0xA80003E0
+      && eq-u32 (bit-and-u32 insn 0x00007C1F) 0x0000781D
+
+  -- | Report whether an AArch64 32-bit instruction is a GP (X/W) stack spill/reload (excluding X29/X30 frame pairs).
+  is-arm64-gp-spill :: U32 -> Bool
+  is-arm64-gp-spill insn =
+    if is-arm64-frame-pair insn then False
+    else
+      -- STP/LDP Xt1, Xt2, [SP, ...]
+      eq-u32 (bit-and-u32 insn 0xFE0003E0) 0xA80003E0
+        -- STP/LDP Wt1, Wt2, [SP, ...]
+        || eq-u32 (bit-and-u32 insn 0xFE0003E0) 0x280003E0
+        -- STR/LDR Xt, [SP, #imm12*8]
+        || eq-u32 (bit-and-u32 insn 0xFF8003E0) 0xF90003E0
+        -- STUR/LDUR/pre/post Xt, [SP, #simm9]
+        || (eq-u32 (bit-and-u32 insn 0xFFA003E0) 0xF80003E0 && ne-u32 (bit-and-u32 insn 0x00000C00) 0x00000800)
+        -- STR/LDR Wt, [SP, #imm12*4]
+        || eq-u32 (bit-and-u32 insn 0xFF8003E0) 0xB90003E0
+        -- STUR/LDUR/pre/post Wt, [SP, #simm9]
+        || (eq-u32 (bit-and-u32 insn 0xFFA003E0) 0xB80003E0 && ne-u32 (bit-and-u32 insn 0x00000C00) 0x00000800)
+
+  -- | Report whether an AArch64 32-bit instruction is a direct `BL` branch-with-link call.
+  is-arm64-bl :: U32 -> Bool
+  is-arm64-bl insn = eq-u32 (bit-and-u32 insn 0xFC000000) 0x94000000
+
+  -- | Decode a range `[off .. off + len)` of AArch64 machine code and count vector spills, GP spills, frame ops, and BL calls.
+  audit-arm64-code :: Bytes -> Nat -> Nat -> CodeSpillStats
+  audit-arm64-code buf off len =
+    let blen-nat = bytes-len buf in
+    if off >= blen-nat then CodeSpillStats 0 0 0 0 0
+    else
+      let avail = blen-nat - off in
+      let start = nat-to-i64 off in
+      if len <= avail then
+        let end = wrapping-add-i64 start (nat-to-i64 len) in
+        audit-arm64-loop buf start end 0 0 0 0 len
+      else
+        let end = wrapping-add-i64 start (nat-to-i64 avail) in
+        audit-arm64-loop buf start end 0 0 0 0 avail
+
+  audit-arm64-loop :: Bytes -> I64 -> I64 -> Nat -> Nat -> Nat -> Nat -> Nat -> CodeSpillStats
+  audit-arm64-loop buf pos end vec gp fp bl total-len =
+    if gt-i64 (wrapping-add-i64 pos 4) end then CodeSpillStats vec gp fp bl total-len
+    else
+      let insn = read-le32-at buf pos in
+      let next-pos = wrapping-add-i64 pos 4 in
+      if is-arm64-vec-spill insn then
+        audit-arm64-loop buf next-pos end (vec + 1) gp fp bl total-len
+      else if is-arm64-frame-pair insn then
+        audit-arm64-loop buf next-pos end vec gp (fp + 1) bl total-len
+      else if is-arm64-gp-spill insn then
+        audit-arm64-loop buf next-pos end vec (gp + 1) fp bl total-len
+      else if is-arm64-bl insn then
+        audit-arm64-loop buf next-pos end vec gp fp (bl + 1) total-len
+      else
+        audit-arm64-loop buf next-pos end vec gp fp bl total-len
+
+  -- =========================================================================
+  -- 6. Pure-Cinch x86_64 Instruction Spill & Call Decoder
+  -- =========================================================================
+
+  -- | Report whether an x86_64 opcode is a vector load/store (movaps/ups/apd/upd/ss/sd/dqa/dqu).
+  is-x86-vec-move-op :: U8 -> Bool
+  is-x86-vec-move-op op =
+    eq-u8 op 0x28 || eq-u8 op 0x29 || eq-u8 op 0x10 || eq-u8 op 0x11 || eq-u8 op 0x6F || eq-u8 op 0x7F
+
+  -- | Report whether a byte is a legacy x86_64 prefix.
+  is-x86-legacy-prefix :: U8 -> Bool
+  is-x86-legacy-prefix b =
+    eq-u8 b 0x66 || eq-u8 b 0x67 || eq-u8 b 0xF2 || eq-u8 b 0xF3
+      || eq-u8 b 0x2E || eq-u8 b 0x3E || eq-u8 b 0x26 || eq-u8 b 0x36
+      || eq-u8 b 0x64 || eq-u8 b 0x65 || eq-u8 b 0xF0
+
+  -- | Compute byte length of ModRM + optional SIB + displacement starting at `mpos`, and report whether operand is `[rsp + disp]`.
+  data ModRmInfo where
+    ModRmInfo :: I64 -> Bool -> U8 -> ModRmInfo
+
+  decode-x86-modrm :: Bytes -> I64 -> I64 -> Bool -> ModRmInfo
+  decode-x86-modrm buf mpos end rex-b =
+    if ge-i64 mpos end then ModRmInfo 0 False 0
+    else
+      let modrm = byte-at buf mpos in
+      let mod-bits = wrapping-shr-u8 modrm 6 in
+      let reg-bits = bit-and-u8 (wrapping-shr-u8 modrm 3) 7 in
+      let rm = bit-and-u8 modrm 7 in
+      if eq-u8 mod-bits 3 then
+        ModRmInfo 1 False reg-bits
+      else if eq-u8 rm 4 then
+        let sib-pos = wrapping-add-i64 mpos 1 in
+        if ge-i64 sib-pos end then ModRmInfo 1 False reg-bits
+        else
+          let sib = byte-at buf sib-pos in
+          let base = bit-and-u8 sib 7 in
+          let is-rsp = (not rex-b) && eq-u8 sib 0x24 in
+          let disp = (
+            if eq-u8 mod-bits 0 then (if eq-u8 base 5 then (4 :: I64) else 0)
+            else if eq-u8 mod-bits 1 then 1
+            else 4) in
+          ModRmInfo (wrapping-add-i64 2 disp) is-rsp reg-bits
+      else
+        let disp = (
+          if eq-u8 mod-bits 0 then (if eq-u8 rm 5 then (4 :: I64) else 0)
+          else if eq-u8 mod-bits 1 then 1
+          else 4) in
+        ModRmInfo (wrapping-add-i64 1 disp) False reg-bits
+
+  -- | Consume legacy prefixes at `pos`.
+  data X86Prefixes where
+    X86Prefixes :: I64 -> Bool -> Bool -> Bool -> Nat -> X86Prefixes
+
+  consume-x86-prefixes :: Bytes -> I64 -> I64 -> Bool -> Bool -> Bool -> Nat -> X86Prefixes
+  consume-x86-prefixes buf pos end h66 hf2 hf3 cnt =
+    if ge-i64 pos end || cnt >= 8 then X86Prefixes pos h66 hf2 hf3 cnt
+    else
+      let b = byte-at buf pos in
+      if is-x86-legacy-prefix b then
+        consume-x86-prefixes buf (wrapping-add-i64 pos 1) end
+          (h66 || eq-u8 b 0x66)
+          (hf2 || eq-u8 b 0xF2)
+          (hf3 || eq-u8 b 0xF3)
+          (cnt + 1)
+      else X86Prefixes pos h66 hf2 hf3 cnt
+
+  -- | Report whether a 2-byte `0F` / VEX2 opcode takes an extra `imm8`.
+  x86-two-byte-has-imm8 :: U8 -> Bool
+  x86-two-byte-has-imm8 op =
+    (ge-u8 op 0x70 && le-u8 op 0x73)
+      || eq-u8 op 0xA4 || eq-u8 op 0xAC || eq-u8 op 0xBA
+      || eq-u8 op 0xC2 || (ge-u8 op 0xC4 && le-u8 op 0xC6)
+
+  -- | Report whether a 2-byte `0F` opcode has no ModRM byte.
+  x86-two-byte-no-modrm :: U8 -> Bool
+  x86-two-byte-no-modrm op =
+    eq-u8 op 0x05 || eq-u8 op 0x07 || eq-u8 op 0x0B || eq-u8 op 0x31
+      || eq-u8 op 0xA2 || (ge-u8 op 0xC8 && le-u8 op 0xCF)
+
+  -- | Decode a range `[off .. off + len)` of x86_64 machine code and count vector spills, GP spills, frame ops, and direct calls.
+  audit-x86_64-code :: Bytes -> Nat -> Nat -> CodeSpillStats
+  audit-x86_64-code buf off len =
+    let blen-nat = bytes-len buf in
+    if off >= blen-nat then CodeSpillStats 0 0 0 0 0
+    else
+      let avail = blen-nat - off in
+      let start = nat-to-i64 off in
+      if len <= avail then
+        let end = wrapping-add-i64 start (nat-to-i64 len) in
+        audit-x86-loop buf start end 0 0 0 0 len
+      else
+        let end = wrapping-add-i64 start (nat-to-i64 avail) in
+        audit-x86-loop buf start end 0 0 0 0 avail
+
+  audit-x86-loop :: Bytes -> I64 -> I64 -> Nat -> Nat -> Nat -> Nat -> Nat -> CodeSpillStats
+  audit-x86-loop buf pos end vec gp fp bl total-len =
+    if ge-i64 pos end then CodeSpillStats vec gp fp bl total-len
+    else
+      case consume-x86-prefixes buf pos end False False False 0 of
+        X86Prefixes p0 h66 hf2 hf3 pcnt ->
+          if ge-i64 p0 end then CodeSpillStats vec gp fp bl total-len
+          else
+            let b0 = byte-at buf p0 in
+            -- 2-byte VEX: 0xC5 <b1> <op> <modrm...>
+            if pcnt == 0 && eq-u8 b0 0xC5 && le-i64 (wrapping-add-i64 p0 3) end then
+              let op = byte-at buf (wrapping-add-i64 p0 2) in
+              let mpos = wrapping-add-i64 p0 3 in
+              case decode-x86-modrm buf mpos end False of
+                ModRmInfo mlen is-rsp _ ->
+                  let imm = if x86-two-byte-has-imm8 op then (1 :: I64) else 0 in
+                  let v2 = if is-rsp && is-x86-vec-move-op op then vec + 1 else vec in
+                  let next = wrapping-add-i64 mpos (wrapping-add-i64 mlen imm) in
+                  let safe-next = if gt-i64 next pos then next else wrapping-add-i64 pos 1 in
+                  audit-x86-loop buf safe-next end v2 gp fp bl total-len
+            -- 3-byte VEX: 0xC4 <b1> <b2> <op> <modrm...>
+            else if pcnt == 0 && eq-u8 b0 0xC4 && le-i64 (wrapping-add-i64 p0 4) end then
+              let b1 = byte-at buf (wrapping-add-i64 p0 1) in
+              let op = byte-at buf (wrapping-add-i64 p0 3) in
+              let mpos = wrapping-add-i64 p0 4 in
+              let map = bit-and-u8 b1 0x1F in
+              let rex-b = eq-u8 (bit-and-u8 b1 0x20) 0 in
+              case decode-x86-modrm buf mpos end rex-b of
+                ModRmInfo mlen is-rsp _ ->
+                  let imm = if eq-u8 map 3 || (eq-u8 map 1 && x86-two-byte-has-imm8 op) then (1 :: I64) else 0 in
+                  let v2 = if eq-u8 map 1 && is-rsp && is-x86-vec-move-op op then vec + 1 else vec in
+                  let next = wrapping-add-i64 mpos (wrapping-add-i64 mlen imm) in
+                  let safe-next = if gt-i64 next pos then next else wrapping-add-i64 pos 1 in
+                  audit-x86-loop buf safe-next end v2 gp fp bl total-len
+            -- 4-byte EVEX: 0x62 <p0> <p1> <p2> <op> <modrm...>
+            else if pcnt == 0 && eq-u8 b0 0x62 && le-i64 (wrapping-add-i64 p0 5) end then
+              let e0 = byte-at buf (wrapping-add-i64 p0 1) in
+              let op = byte-at buf (wrapping-add-i64 p0 4) in
+              let mpos = wrapping-add-i64 p0 5 in
+              let map = bit-and-u8 e0 0x07 in
+              let rex-b = eq-u8 (bit-and-u8 e0 0x20) 0 in
+              case decode-x86-modrm buf mpos end rex-b of
+                ModRmInfo mlen is-rsp _ ->
+                  let imm = if eq-u8 map 3 || (eq-u8 map 1 && x86-two-byte-has-imm8 op) then (1 :: I64) else 0 in
+                  let v2 = if eq-u8 map 1 && is-rsp && is-x86-vec-move-op op then vec + 1 else vec in
+                  let next = wrapping-add-i64 mpos (wrapping-add-i64 mlen imm) in
+                  let safe-next = if gt-i64 next pos then next else wrapping-add-i64 pos 1 in
+                  audit-x86-loop buf safe-next end v2 gp fp bl total-len
+            else
+              -- Optional REX prefix 0x40..0x4F
+              let has-rex = ge-u8 b0 0x40 && le-u8 b0 0x4F in
+              let rex-w = has-rex && ne-u8 (bit-and-u8 b0 8) 0 in
+              let rex-b = has-rex && ne-u8 (bit-and-u8 b0 1) 0 in
+              let op-pos = if has-rex then wrapping-add-i64 p0 1 else p0 in
+              if ge-i64 op-pos end then CodeSpillStats vec gp fp bl total-len
+              else
+                let op = byte-at buf op-pos in
+                let after-op = wrapping-add-i64 op-pos 1 in
+                if eq-u8 op 0x0F && lt-i64 after-op end then
+                  let op2 = byte-at buf after-op in
+                  let after-op2 = wrapping-add-i64 after-op 1 in
+                  if eq-u8 op2 0x38 && lt-i64 after-op2 end then
+                    let mpos = wrapping-add-i64 after-op2 1 in
+                    case decode-x86-modrm buf mpos end rex-b of
+                      ModRmInfo mlen _ _ ->
+                        audit-x86-loop buf (wrapping-add-i64 mpos mlen) end vec gp fp bl total-len
+                  else if eq-u8 op2 0x3A && lt-i64 after-op2 end then
+                    let mpos = wrapping-add-i64 after-op2 1 in
+                    case decode-x86-modrm buf mpos end rex-b of
+                      ModRmInfo mlen _ _ ->
+                        audit-x86-loop buf (wrapping-add-i64 mpos (wrapping-add-i64 mlen 1)) end vec gp fp bl total-len
+                  else if ge-u8 op2 0x80 && le-u8 op2 0x8F then
+                    audit-x86-loop buf (wrapping-add-i64 after-op2 4) end vec gp fp bl total-len
+                  else if x86-two-byte-no-modrm op2 then
+                    audit-x86-loop buf after-op2 end vec gp fp bl total-len
+                  else
+                    case decode-x86-modrm buf after-op2 end rex-b of
+                      ModRmInfo mlen is-rsp _ ->
+                        let is-sse-vec = (
+                          eq-u8 op2 0x28 || eq-u8 op2 0x29 || eq-u8 op2 0x10 || eq-u8 op2 0x11
+                            || ((eq-u8 op2 0x6F || eq-u8 op2 0x7F) && (h66 || hf3))) in
+                        let v2 = if is-rsp && is-sse-vec then vec + 1 else vec in
+                        let imm = if x86-two-byte-has-imm8 op2 then (1 :: I64) else 0 in
+                        let next = wrapping-add-i64 after-op2 (wrapping-add-i64 mlen imm) in
+                        let safe-next = if gt-i64 next pos then next else wrapping-add-i64 pos 1 in
+                        audit-x86-loop buf safe-next end v2 gp fp bl total-len
+                else if eq-u8 op 0xE8 then
+                  -- Direct CALL rel32
+                  audit-x86-loop buf (wrapping-add-i64 after-op 4) end vec gp fp (bl + 1) total-len
+                else if eq-u8 op 0xE9 then
+                  audit-x86-loop buf (wrapping-add-i64 after-op 4) end vec gp fp bl total-len
+                else if eq-u8 op 0xEB || (ge-u8 op 0x70 && le-u8 op 0x7F) || (ge-u8 op 0xE0 && le-u8 op 0xE3) then
+                  audit-x86-loop buf (wrapping-add-i64 after-op 1) end vec gp fp bl total-len
+                else if (eq-u8 op 0x55 || eq-u8 op 0x5D) && not rex-b then
+                  audit-x86-loop buf after-op end vec gp (fp + 1) bl total-len
+                else if (ge-u8 op 0x50 && le-u8 op 0x5F) || (ge-u8 op 0x90 && le-u8 op 0x9F)
+                     || eq-u8 op 0xC3 || eq-u8 op 0xC9 || eq-u8 op 0xCC || eq-u8 op 0xF4
+                     || eq-u8 op 0xFC || eq-u8 op 0xFD then
+                  audit-x86-loop buf after-op end vec gp fp bl total-len
+                else if ge-u8 op 0xB0 && le-u8 op 0xB7 then
+                  audit-x86-loop buf (wrapping-add-i64 after-op 1) end vec gp fp bl total-len
+                else if ge-u8 op 0xB8 && le-u8 op 0xBF then
+                  let imm = if rex-w then (8 :: I64) else if h66 then 2 else 4 in
+                  audit-x86-loop buf (wrapping-add-i64 after-op imm) end vec gp fp bl total-len
+                else if eq-u8 op 0xC2 then
+                  audit-x86-loop buf (wrapping-add-i64 after-op 2) end vec gp fp bl total-len
+                else if eq-u8 op 0x89 || eq-u8 op 0x8B then
+                  case decode-x86-modrm buf after-op end rex-b of
+                    ModRmInfo mlen is-rsp _ ->
+                      let g2 = if is-rsp then gp + 1 else gp in
+                      let next = wrapping-add-i64 after-op mlen in
+                      let safe-next = if gt-i64 next pos then next else wrapping-add-i64 pos 1 in
+                      audit-x86-loop buf safe-next end vec g2 fp bl total-len
+                else if eq-u8 op 0x80 || eq-u8 op 0x83 || eq-u8 op 0xC0 || eq-u8 op 0xC1 || eq-u8 op 0xC6 || eq-u8 op 0x6B then
+                  case decode-x86-modrm buf after-op end rex-b of
+                    ModRmInfo mlen _ _ ->
+                      audit-x86-loop buf (wrapping-add-i64 after-op (wrapping-add-i64 mlen 1)) end vec gp fp bl total-len
+                else if eq-u8 op 0x81 || eq-u8 op 0xC7 || eq-u8 op 0x69 then
+                  let imm = if h66 && not rex-w then (2 :: I64) else 4 in
+                  case decode-x86-modrm buf after-op end rex-b of
+                    ModRmInfo mlen _ _ ->
+                      audit-x86-loop buf (wrapping-add-i64 after-op (wrapping-add-i64 mlen imm)) end vec gp fp bl total-len
+                else if eq-u8 op 0xF6 || eq-u8 op 0xF7 then
+                  case decode-x86-modrm buf after-op end rex-b of
+                    ModRmInfo mlen _ reg ->
+                      let imm = (
+                        if le-u8 reg 1 then
+                          if eq-u8 op 0xF6 then (1 :: I64) else if h66 && not rex-w then 2 else 4
+                        else 0) in
+                      audit-x86-loop buf (wrapping-add-i64 after-op (wrapping-add-i64 mlen imm)) end vec gp fp bl total-len
+                else if eq-u8 op 0x6A || eq-u8 op 0xA8 then
+                  audit-x86-loop buf (wrapping-add-i64 after-op 1) end vec gp fp bl total-len
+                else if eq-u8 op 0x68 || eq-u8 op 0xA9 then
+                  let imm = if h66 && not rex-w then (2 :: I64) else 4 in
+                  audit-x86-loop buf (wrapping-add-i64 after-op imm) end vec gp fp bl total-len
+                else if (le-u8 op 0x3F && le-u8 (bit-and-u8 op 7) 3)
+                     || eq-u8 op 0x63
+                     || (ge-u8 op 0x84 && le-u8 op 0x8E)
+                     || (ge-u8 op 0xD0 && le-u8 op 0xD3)
+                     || eq-u8 op 0xFE || eq-u8 op 0xFF then
+                  case decode-x86-modrm buf after-op end rex-b of
+                    ModRmInfo mlen _ _ ->
+                      let next = wrapping-add-i64 after-op mlen in
+                      let safe-next = if gt-i64 next pos then next else wrapping-add-i64 pos 1 in
+                      audit-x86-loop buf safe-next end vec gp fp bl total-len
+                else if le-u8 op 0x3F && eq-u8 (bit-and-u8 op 7) 4 then
+                  audit-x86-loop buf (wrapping-add-i64 after-op 1) end vec gp fp bl total-len
+                else if le-u8 op 0x3F && eq-u8 (bit-and-u8 op 7) 5 then
+                  let imm = if h66 && not rex-w then (2 :: I64) else 4 in
+                  audit-x86-loop buf (wrapping-add-i64 after-op imm) end vec gp fp bl total-len
+                else
+                  audit-x86-loop buf after-op end vec gp fp bl total-len
+
+  -- =========================================================================
+  -- 7. Symbol Range Extraction, O(N log N) Merge Sort & Budget Evaluation
+  -- =========================================================================
+
+  -- | Internal executable symbol entry (virtual address, optional explicit size, unprefixed name).
+  data TextSym where
+    TextSym :: U64 -> U64 -> String -> TextSym
+
+  tsym-addr :: TextSym -> U64
+  tsym-addr s = case s of TextSym a _ _ -> a
+
+  tsym-size :: TextSym -> U64
+  tsym-size s = case s of TextSym _ sz _ -> sz
+
+  tsym-name :: TextSym -> String
+  tsym-name s = case s of TextSym _ _ n -> n
+
+  -- | Split a list into two halves for O(N log N) merge sort.
+  split-sym-list :: List TextSym -> List TextSym -> List TextSym -> (List TextSym, List TextSym)
+  split-sym-list xs left right = case xs of
+    Nil -> (left, right)
+    Cons a Nil -> (Cons a left, right)
+    Cons a (Cons b rest) -> split-sym-list rest (Cons a left) (Cons b right)
+
+  -- | Merge two address-sorted symbol lists in ascending order.
+  merge-syms :: List TextSym -> List TextSym -> List TextSym -> List TextSym
+  merge-syms xs ys acc = case xs of
+    Nil -> append-rev acc ys
+    Cons x xr -> case ys of
+      Nil -> append-rev acc xs
+      Cons y yr ->
+        if le-u64 (tsym-addr x) (tsym-addr y) then
+          merge-syms xr ys (Cons x acc)
+        else
+          merge-syms xs yr (Cons y acc)
+
+  -- | O(N log N) merge sort of executable text symbols by ascending virtual address.
+  sort-text-syms :: List TextSym -> List TextSym
+  sort-text-syms xs = case xs of
+    Nil -> Nil
+    Cons _ Nil -> xs
+    _ -> case split-sym-list xs Nil Nil of
+      (l, r) -> merge-syms (sort-text-syms l) (sort-text-syms r) Nil
+
+  -- | Find the next symbol address strictly greater than `addr` (or `text-end`).
+  next-distinct-addr :: U64 -> List TextSym -> U64 -> U64
+  next-distinct-addr addr rest text-end = case rest of
+    Nil -> text-end
+    Cons s more ->
+      if gt-u64 (tsym-addr s) addr then
+        if lt-u64 (tsym-addr s) text-end then tsym-addr s else text-end
+      else next-distinct-addr addr more text-end
+
+  -- | Convert U64 to Nat safely (clamping to 0 if outside signed I64 range).
+  u64-to-nat-safe :: U64 -> Nat
+  u64-to-nat-safe x = case checked-u64-to-i64 x of
+    None -> 0
+    Some v -> case checked-nat-from-i64 v of
+      None -> 0
+      Some n -> n
+
+  -- | Format a budget's canonical label (`Module.fn` or bare `fn`).
+  budget-label :: BinarySpillBudget -> String
+  budget-label b =
+    let m = budget-module b in
+    let f = budget-fn b in
+    if string-byte-length m == 0 then f
+    else string-concat m (string-concat "." f)
+
+  -- | Check whether a symbol name matches a BinarySpillBudget.
+  -- If `budget-fn` contains `$`, matches the exact multiversion tag (ignoring `.sp*`/`.shared*`).
+  -- Otherwise matches any specialization/multiversion of `Module.fn`.
+  symbol-matches-budget :: String -> BinarySpillBudget -> Bool
+  symbol-matches-budget sym b =
+    let tgt = budget-label b in
+    if str-contains (budget-fn b) "$" then
+      strip-sp-shared-suffix sym == tgt
+    else
+      strip-specialization-suffix sym == tgt
+
+  -- | Find the first budget matching `sym`, if any.
+  find-matching-budget :: String -> List BinarySpillBudget -> Option BinarySpillBudget
+  find-matching-budget sym budgets = case budgets of
+    Nil -> None
+    Cons b rest ->
+      if symbol-matches-budget sym b then Some b
+      else find-matching-budget sym rest
+
+  -- | Audit one function's machine-code slice using the binary's architecture decoder.
+  decode-arch-code :: BinaryArch -> Bytes -> Nat -> Nat -> CodeSpillStats
+  decode-arch-code arch text-bytes off len = case arch of
+    ArchArm64 -> audit-arm64-code text-bytes off len
+    ArchX8664 -> audit-x86_64-code text-bytes off len
+    ArchOther -> CodeSpillStats 0 0 0 0 len
+
+  -- | Walk address-sorted symbols, auditing every symbol that matches any budget.
+  audit-sorted-syms :: BinaryArch -> Bytes -> U64 -> U64 -> List TextSym -> List BinarySpillBudget -> List BinaryFnAudit -> List BinaryFnAudit
+  audit-sorted-syms arch text-bytes text-addr text-end syms budgets acc = case syms of
+    Nil -> reverse acc
+    Cons s rest ->
+      let name = tsym-name s in
+      case find-matching-budget name budgets of
+        None -> audit-sorted-syms arch text-bytes text-addr text-end rest budgets acc
+        Some b ->
+          let addr = tsym-addr s in
+          let explicit-sz = tsym-size s in
+          let end-addr = (
+            if gt-u64 explicit-sz 0 && le-u64 (wrapping-add-u64 addr explicit-sz) text-end then
+              wrapping-add-u64 addr explicit-sz
+            else
+              next-distinct-addr addr rest text-end) in
+          let rel-off = u64-to-nat-safe (wrapping-sub-u64 addr text-addr) in
+          let fn-len = if gt-u64 end-addr addr then u64-to-nat-safe (wrapping-sub-u64 end-addr addr) else 0 in
+          let stats = decode-arch-code arch text-bytes rel-off fn-len in
+          let is-sh = str-contains name ".shared" in
+          let sh-ok = if budget-forbid-shared b then not is-sh else True in
+          let fn-ok = (
+            spill-vec-ops stats <= budget-max-vec-spills b
+              && spill-gp-ops stats <= budget-max-gp-spills b
+              && spill-bl-calls stats <= budget-max-bl-calls b
+              && sh-ok) in
+          let rec = BinaryFnAudit name (budget-label b) stats is-sh fn-ok in
+          audit-sorted-syms arch text-bytes text-addr text-end rest budgets (Cons rec acc)
+
+  -- | Check whether any audited function matched the given budget label.
+  budget-was-matched :: String -> List BinaryFnAudit -> Bool
+  budget-was-matched lbl audited = case audited of
+    Nil -> False
+    Cons a rest ->
+      if bin-fn-budget a == lbl then True
+      else budget-was-matched lbl rest
+
+  -- | Collect labels of any budgets that matched zero symbols in the binary.
+  collect-missing-budgets :: List BinarySpillBudget -> List BinaryFnAudit -> List String -> List String
+  collect-missing-budgets budgets audited acc = case budgets of
+    Nil -> reverse acc
+    Cons b rest ->
+      let lbl = budget-label b in
+      if budget-was-matched lbl audited then collect-missing-budgets rest audited acc
+      else collect-missing-budgets rest audited (Cons lbl acc)
+
+  -- | Summarize per-function binary audits into a BinaryAuditReport.
+  summarize-binary-report :: BinaryFormat -> BinaryArch -> Nat -> List BinarySpillBudget -> List BinaryFnAudit -> BinaryAuditReport
+  summarize-binary-report fmt arch total-syms budgets audited =
+    let missing = collect-missing-budgets budgets audited Nil in
+    summarize-binary-loop fmt arch total-syms audited audited missing 0 0 0 0 True
+
+  summarize-binary-loop :: BinaryFormat -> BinaryArch -> Nat -> List BinaryFnAudit -> List BinaryFnAudit -> List String -> Nat -> Nat -> Nat -> Nat -> Bool -> BinaryAuditReport
+  summarize-binary-loop fmt arch total-syms all-fns rem missing cnt vec gp bl all-ok = case rem of
+    Nil ->
+      let no-missing = (case missing of
+        Nil -> True
+        Cons _ _ -> False) in
+      BinaryAuditReport fmt arch total-syms cnt vec gp bl all-fns missing (all-ok && no-missing)
+    Cons f rest ->
+      let st = bin-fn-stats f in
+      summarize-binary-loop fmt arch total-syms all-fns rest missing
+        (cnt + 1)
+        (vec + spill-vec-ops st)
+        (gp + spill-gp-ops st)
+        (bl + spill-bl-calls st)
+        (all-ok && bin-fn-passed f)
+
+  -- =========================================================================
+  -- 8. Mach-O and ELF Binary Auditors
+  -- =========================================================================
+
+  -- | Find the 1-based section index and header of Mach-O `__TEXT,__text`.
+  find-macho-text-section :: List MachOSection -> Nat -> Option (Nat, MachOSection)
+  find-macho-text-section secs idx = case secs of
+    Nil -> None
+    Cons s rest ->
+      if sec-name s == "__text" && sec-seg s == "__TEXT" then Some (idx, s)
+      else find-macho-text-section rest (idx + 1)
+
+  -- | Collect non-STAB symbols located in Mach-O `__text` section.
+  collect-macho-text-syms :: List MachOSymbol -> Nat -> U64 -> U64 -> List TextSym -> List TextSym
+  collect-macho-text-syms syms text-sect-idx text-addr text-end acc = case syms of
+    Nil -> acc
+    Cons s rest ->
+      let typ = msym-type s in
+      let is-stab = ne-u8 (bit-and-u8 typ 0xE0) 0 in
+      let is-sect = eq-u8 (bit-and-u8 typ 0x0E) 0x0E in
+      let sect = u8-to-nat (msym-sect s) in
+      let val = msym-value s in
+      if (not is-stab) && is-sect && sect == text-sect-idx && ge-u64 val text-addr && lt-u64 val text-end then
+        let clean-name = strip-leading-underscore (msym-name s) in
+        if string-byte-length clean-name > 0 then
+          collect-macho-text-syms rest text-sect-idx text-addr text-end (Cons (TextSym val 0 clean-name) acc)
+        else collect-macho-text-syms rest text-sect-idx text-addr text-end acc
+      else collect-macho-text-syms rest text-sect-idx text-addr text-end acc
+
+  -- | Audit a Mach-O binary or object file against register-spill and cold-path budgets.
+  audit-macho-binary :: Bytes -> List BinarySpillBudget -> Result BinaryAuditError BinaryAuditReport
+  audit-macho-binary buf budgets = case macho-parse buf of
+    Err e -> Err (BinMachOError e)
+    Ok mf ->
+      let arch = (case macho-cpu (macho-header mf) of
+        CpuArm64 -> ArchArm64
+        CpuAmd64 -> ArchX8664
+        _ -> ArchOther) in
+      case arch of
+        ArchOther -> Err BinUnsupportedArch
+        _ -> case find-macho-text-section (macho-sections mf) 1 of
+          None -> Err BinMissingTextSection
+          Some pair -> case pair of
+            (text-idx, text-sec) -> case macho-section-data mf text-sec of
+              Err e -> Err (BinMachOError e)
+              Ok text-bytes ->
+                let text-addr = sec-addr text-sec in
+                let text-end = wrapping-add-u64 text-addr (sec-size text-sec) in
+                let raw-syms = collect-macho-text-syms (macho-symbols mf) text-idx text-addr text-end Nil in
+                let sorted = sort-text-syms raw-syms in
+                let audited = audit-sorted-syms arch text-bytes text-addr text-end sorted budgets Nil in
+                Ok (summarize-binary-report FormatMachO arch (list-length sorted) budgets audited)
+
+  -- | Find the 0-based section index and header of ELF `.text`.
+  find-elf-text-section :: List ElfSectionHeader -> Nat -> Option (Nat, ElfSectionHeader)
+  find-elf-text-section secs idx = case secs of
+    Nil -> None
+    Cons s rest ->
+      if elf-section-name s == ".text" then Some (idx, s)
+      else find-elf-text-section rest (idx + 1)
+
+  -- | Report whether an ELF symbol type is a valid executable function/code label.
+  is-elf-code-sym-type :: ElfSymType -> Bool
+  is-elf-code-sym-type t = case t of
+    SttFunc -> True
+    SttNotype -> True
+    _ -> False
+
+  -- | Collect executable symbols located in ELF `.text`.
+  collect-elf-text-syms :: List ElfSymbol -> Nat -> U64 -> U64 -> List TextSym -> List TextSym
+  collect-elf-text-syms syms text-sect-idx text-addr text-end acc = case syms of
+    Nil -> acc
+    Cons s rest ->
+      let sec = u32-to-nat (elf-sym-section s) in
+      let val = elf-sym-value s in
+      let sz = elf-sym-size s in
+      let name = elf-sym-name s in
+      if sec == text-sect-idx
+         && is-elf-code-sym-type (elf-sym-type s)
+         && string-byte-length name > 0
+         && ge-u64 val text-addr && lt-u64 val text-end then
+        collect-elf-text-syms rest text-sect-idx text-addr text-end (Cons (TextSym val sz name) acc)
+      else collect-elf-text-syms rest text-sect-idx text-addr text-end acc
+
+  -- | Audit an ELF binary or object file against register-spill and cold-path budgets.
+  audit-elf-binary :: Bytes -> List BinarySpillBudget -> Result BinaryAuditError BinaryAuditReport
+  audit-elf-binary buf budgets = case elf-parse buf of
+    Err e -> Err (BinElfError e)
+    Ok ef ->
+      let arch = (case elf-machine (elf-file-header ef) of
+        ElfMachineAarch64 -> ArchArm64
+        ElfMachineX8664 -> ArchX8664
+        _ -> ArchOther) in
+      case arch of
+        ArchOther -> Err BinUnsupportedArch
+        _ -> case find-elf-text-section (elf-sections ef) 0 of
+          None -> Err BinMissingTextSection
+          Some pair -> case pair of
+            (text-idx, text-sec) -> case elf-section-data ef text-sec of
+              Err e -> Err (BinElfError e)
+              Ok text-bytes ->
+                let syms-res = (case elf-symbols ef of
+                  Ok ss -> Ok ss
+                  Err _ -> elf-dynamic-symbols ef) in
+                case syms-res of
+                  Err e -> Err (BinElfError e)
+                  Ok syms ->
+                    let text-addr = elf-section-addr text-sec in
+                    let text-end = wrapping-add-u64 text-addr (elf-section-size text-sec) in
+                    let raw-syms = collect-elf-text-syms syms text-idx text-addr text-end Nil in
+                    let sorted = sort-text-syms raw-syms in
+                    let audited = audit-sorted-syms arch text-bytes text-addr text-end sorted budgets Nil in
+                    Ok (summarize-binary-report FormatElf arch (list-length sorted) budgets audited)
+
+  -- | Auto-detect Mach-O vs ELF container magic and audit native machine code against budgets.
+  audit-native-binary :: Bytes -> List BinarySpillBudget -> Result BinaryAuditError BinaryAuditReport
+  audit-native-binary buf budgets =
+    if bytes-len buf < 4 then Err BinUnknownFormat
+    else
+      let b0 = byte-at buf 0 in
+      let b1 = byte-at buf 1 in
+      let b2 = byte-at buf 2 in
+      let b3 = byte-at buf 3 in
+      if eq-u8 b0 0x7F && eq-u8 b1 69 && eq-u8 b2 76 && eq-u8 b3 70 then
+        audit-elf-binary buf budgets
+      else if (eq-u8 b0 0xFE && eq-u8 b1 0xED && eq-u8 b2 0xFA && (eq-u8 b3 0xCE || eq-u8 b3 0xCF))
+           || ((eq-u8 b0 0xCE || eq-u8 b0 0xCF) && eq-u8 b1 0xFA && eq-u8 b2 0xED && eq-u8 b3 0xFE) then
+        audit-macho-binary buf budgets
+      else Err BinUnknownFormat
+
+  -- =========================================================================
+  -- 9. Default Native Binary Spill Budgets & Effect.Test Conversion
+  -- =========================================================================
+
+  -- | Default verified zero-vector-spill budgets for the compiled `-O3` engine binary on the given CPU architecture.
+  engine-default-spill-budgets-for :: BinaryArch -> List BinarySpillBudget
+  engine-default-spill-budgets-for arch =
+    let common = (
+      Cons (BinarySpillBudget "Engine.Simd.Scan" "dma-find-crlf" 0 32 4 True)
+      (Cons (BinarySpillBudget "Engine.Simd.Crc32c" "crc32c-update-dma" 0 32 4 True)
+      (Cons (BinarySpillBudget "Engine.Simd.Mask" "ws-mask-dma-in-place" 0 32 4 True)
+      (Cons (BinarySpillBudget "Net.Http.V1.Parser" "drain-resp-burst3" 0 64 0 True)
+      (Cons (BinarySpillBudget "Net.Http.V1.Parser" "parse-resp-headers-fast64" 0 32 4 True)
+      (Cons (BinarySpillBudget "Net.Http.V1.Conn" "h1-serialize-request-head-dma" 0 32 8 True)
+        Nil)))))) in
+    case arch of
+      ArchArm64 ->
+        append-list common (
+          Cons (BinarySpillBudget "Net.Tls.Fast" "gcm-seal128-x16-loop-eor3$mv_hw_11" 0 0 0 True)
+          (Cons (BinarySpillBudget "Net.Tls.Fast" "gcm-open128-x16-loop-eor3$mv_hw_11" 0 0 0 True)
+          (Cons (BinarySpillBudget "Net.Tls.Fast" "ghash-x16-dma-eor3$mv_hw_11" 0 0 0 True)
+            Nil)))
+      _ -> common
+
+  -- | Default ARM64 verified zero-vector-spill budgets for the compiled `-O3` engine binary.
+  engine-default-spill-budgets :: List BinarySpillBudget
+  engine-default-spill-budgets = engine-default-spill-budgets-for ArchArm64
+
+  -- | Convert a `BinaryAuditReport` into `Effect.Test.Check` assertions.
+  binary-report-to-checks :: BinaryAuditReport -> List Check
+  binary-report-to-checks rep =
+    let fn-chks = bin-fns-to-checks (bin-report-fns rep) Nil in
+    let miss-chks = missing-budgets-to-checks (bin-report-missing-budgets rep) Nil in
+    let overall = Cons (assert "binary-audit: overall spill & cold-path audit passed" (bin-report-passed rep)) Nil in
+    append-list fn-chks (append-list miss-chks overall)
+
+  -- | Alias for `binary-report-to-checks`.
+  audit-report-to-checks :: BinaryAuditReport -> List Check
+  audit-report-to-checks rep = binary-report-to-checks rep
+
+  bin-fns-to-checks :: List BinaryFnAudit -> List Check -> List Check
+  bin-fns-to-checks fns acc = case fns of
+    Nil -> reverse acc
+    Cons f rest ->
+      let lbl = string-concat "binary-audit fn " (bin-fn-symbol f) in
+      let st = bin-fn-stats f in
+      let chk = (
+        if bin-fn-passed f then Pass lbl
+        else
+          let detail = string-concat-all (
+            Cons "vec_spills=" (Cons (nat-to-string (spill-vec-ops st)) (
+            Cons " gp_spills=" (Cons (nat-to-string (spill-gp-ops st)) (
+            Cons " frame_ops=" (Cons (nat-to-string (spill-frame-ops st)) (
+            Cons " bl_calls=" (Cons (nat-to-string (spill-bl-calls st)) (
+            Cons " shared=" (Cons (if bin-fn-is-shared f then "true" else "false") (
+            Cons " bytes=" (Cons (nat-to-string (spill-code-bytes st)) Nil)))))))))))) in
+          Fail lbl detail) in
+      bin-fns-to-checks rest (Cons chk acc)
+
+  missing-budgets-to-checks :: List String -> List Check -> List Check
+  missing-budgets-to-checks missing acc = case missing of
+    Nil -> reverse acc
+    Cons m rest ->
+      missing-budgets-to-checks rest (Cons (Fail (string-concat "binary-audit budget " m) "matched 0 symbols in binary") acc)
+
+  -- | Render a concise human-readable summary of a native binary spill audit report.
+  render-binary-audit-report :: BinaryAuditReport -> String
+  render-binary-audit-report rep =
+    let fmt-s = (case bin-report-format rep of
+      FormatMachO -> "Mach-O"
+      FormatElf -> "ELF") in
+    let arch-s = (case bin-report-arch rep of
+      ArchArm64 -> "arm64"
+      ArchX8664 -> "x86_64"
+      ArchOther -> "other") in
+    let hdr = string-concat-all (
+      Cons "Cinch Native Binary Spill & Cold-Path Audit (" (
+      Cons fmt-s (
+      Cons "/" (
+      Cons arch-s (
+      Cons ", " (
+      Cons (nat-to-string (bin-report-audited-fns rep)) (
+      Cons " audited / " (
+      Cons (nat-to-string (bin-report-total-symbols rep)) (
+      Cons " text symbols): " (
+      Cons (if bin-report-passed rep then "PASS" else "FAIL") (
+      Cons "\n  totals: vec_spills=" (
+      Cons (nat-to-string (bin-report-total-vec-spills rep)) (
+      Cons " gp_spills=" (
+      Cons (nat-to-string (bin-report-total-gp-spills rep)) (
+      Cons " bl_calls=" (
+      Cons (nat-to-string (bin-report-total-bl-calls rep)) (
+      Cons "\n" Nil))))))))))))))))) in
+    string-concat hdr (render-bin-fn-lines (bin-report-fns rep))
+
+  render-bin-fn-lines :: List BinaryFnAudit -> String
+  render-bin-fn-lines fns = case fns of
+    Nil -> empty-string
+    Cons f rest ->
+      let st = bin-fn-stats f in
+      let line = string-concat-all (
+        Cons "  [" (Cons (if bin-fn-passed f then "PASS" else "FAIL") (
+        Cons "] " (Cons (bin-fn-symbol f) (
+        Cons " bytes=" (Cons (nat-to-string (spill-code-bytes st)) (
+        Cons " vec=" (Cons (nat-to-string (spill-vec-ops st)) (
+        Cons " gp=" (Cons (nat-to-string (spill-gp-ops st)) (
+        Cons " fp=" (Cons (nat-to-string (spill-frame-ops st)) (
+        Cons " bl=" (Cons (nat-to-string (spill-bl-calls st)) (
+        Cons "\n" Nil))))))))))))))) in
+      string-concat line (render-bin-fn-lines rest)

@@ -1,6 +1,6 @@
 # Cinch Engine Benchmark, LLVM IR Audit & Formal-Gate Harness (Waves 1–7)
 
-Reproducible Wave 1–6 microbenchmark suite, automated LLVM IR hot-loop audit (`audit_llvm_ir.py`), Linux hardware-counter capture, external HTTP/KV load-generator driver, baseline regression checker, world-record performance report (`world_record_report.md`), and unified formal-verification gate sweep for the Cinch high-performance engine (`Engine.*`, `Net.*`, `Store.*`, `Stream.*`, `Consensus.*`).
+Reproducible Wave 1–6 microbenchmark suite, pure-Cinch LLVM IR & native Mach-O/ELF machine-code register-spill auditor (`Engine.Audit` / `seed/tests/engine_codegen_audit.rs`), Linux hardware-counter capture, external HTTP/KV load-generator driver, baseline regression checker, world-record performance report (`world_record_report.md`), and unified formal-verification gate sweep for the Cinch high-performance engine (`Engine.*`, `Net.*`, `Store.*`, `Stream.*`, `Consensus.*`).
 
 ## 1. Prerequisites
 
@@ -57,15 +57,20 @@ To refresh `baselines.json` after intentional performance improvements (refuses 
 python3 benchmarks/engine/compare_baseline.py build/engine-bench-report.json --update-baseline
 ```
 
-### Automated LLVM IR Hot-Loop Audit
+### Automated Pure-Cinch LLVM IR & Native Binary Register-Spill Audit (`Engine.Audit`)
 
-Verify that `cinch emit-ir` emits **0** `cinch_alloc*` calls, **0** atomic RC ops (`cmpxchg`/`atomicrmw`/`cinch_*_mt`), and **0** indirect `cinch_apply` dispatches across all 120 hot inner functions in 15 engine/protocol/storage/consensus modules, alongside native SIMD (`tbl`/`pshufb`, vector ops) and hardware `crc32c*` instructions:
+`seed/prelude/Engine/Audit.cinch` provides a pure-Cinch, zero-external-tool auditor over `Data.Bytes`, `Data.MachO`, `Data.Elf`, and `Effect.Test` that verifies BOTH:
+
+1. **LLVM IR Hot-Loop & Cold-Path Outlining Audit (`audit-llvm-ir-default`):** **0** `cinch_alloc*`/`cinch_bytes_new` calls, **0** atomic RC ops (`cmpxchg`/`atomicrmw`/`cinch_*_mt`), **0** indirect `cinch_apply`/`__apply` dispatches, and **0** `.shared` cold-path outlining stubs or calls across all 185 hot inner functions in 16 active engine/protocol/storage/consensus/HTTP-client modules (plus optional `Net.Http.Client*` targets), alongside all 4 native hardware/SIMD IR checks (`crc32cb/w/x`, NEON `tbl`/`pshufb`, 128-bit LLVM vector IR, and AES/CLMUL capability).
+2. **Native Mach-O/ELF Machine-Code Spill Audit (`audit-native-binary`):** parses the compiled `-O3` binary directly in Cinch and decodes ARM64 (AArch64) and x86_64 machine instructions to enforce **0** vector (`Q`/`D` or `XMM`/`YMM`/`ZMM`) stack spills and **0** `.shared` stubs across the SIMD, HTTP/1.1 response/request, and TLS 1.3 AES-128-GCM/GHASH hot loops.
+
+Run the full pure-Cinch stdlib audit suite (with `CINCH_RC_DEBUG=1 CINCH_LEAK_CHECK=1`, `leaked=0`):
 
 ```bash
-python3 benchmarks/engine/audit_llvm_ir.py --out build/engine-ir-audit.json
+cargo test --manifest-path seed/Cargo.toml --test engine_codegen_audit -- --nocapture
 ```
 
-See [world_record_report.md](world_record_report.md) for the complete measured Apple M5 Max performance report and IR audit breakdown.
+See [world_record_report.md](world_record_report.md) for the complete measured Apple M5 Max performance report, LLVM IR audit breakdown, and native ARM64 register-spill counts.
 
 ### Linux Hardware Counters (`perf stat`)
 
