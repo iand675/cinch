@@ -885,6 +885,26 @@ fn canonical_form_is_sorted_stable_and_byte_identical() {
     expect_exit("canonical-probe", CANONICAL_PROBE, 0);
 }
 
+#[test]
+fn canonical_strings_escape_every_lane_and_scalar_tail() {
+    let mut values = vec![String::new(), "a".repeat(16), "a".repeat(17), "é😀".repeat(8)];
+    for lane in 0..=17 {
+        for escaped in ('\0'..='\u{1f}').chain(['"', '\\']) {
+            values.push(format!(
+                "{}{escaped}é😀\\\u{7f}{}",
+                "a".repeat(lane),
+                "z".repeat(17 - lane)
+            ));
+        }
+    }
+    let expected = serde_json::to_string(&values).expect("serialize reference strings");
+    let (dir, exe) = build_exe("canonical-escape-lanes", CANONICAL_IO);
+    let (code, actual) = run_exe(&exe, expected.as_bytes());
+    assert_eq!(code, 0, "{actual}");
+    assert_eq!(actual, expected);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// JsonCodec's round-trip law over the D65 covered set, named like
 /// `Text.Codec`'s (`codec_round_trips_the_d65_set`).
 #[test]

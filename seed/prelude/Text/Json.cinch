@@ -1336,14 +1336,38 @@ module Text.Json where
     let raw = string-to-bytes s in
     bb-push-u8 (emit-string-from raw 0 0 (bb-push-u8 b 34)) 34
 
-  -- `start` is the first byte of the pending unescaped run, `i` the scan
-  -- position.
+  -- Classify complete blocks as in Daniel Lemire's JSON escape scan:
+  -- https://lemire.me/blog/2024/05/31/quickly-checking-whether-a-string-needs-escaping/
   emit-string-from :: using (i <= bytes-len raw) => (raw :: Bytes) -> Nat -> (i :: Nat) -> BytesBuilder %1 -> BytesBuilder
   emit-string-from raw start i b =
+    if i + 16 <= bytes-len raw then
+      let chunk = bytes-load-u128 raw i in
+      let low = simd-u8x16-cmplt chunk (simd-u8x16-splat 32) in
+      let quote = simd-u8x16-cmpeq chunk (simd-u8x16-splat 34) in
+      let slash = simd-u8x16-cmpeq chunk (simd-u8x16-splat 92) in
+      let mask = simd-u8x16-movemask (bit-or-u128 low (bit-or-u128 quote slash)) in
+      if eq-u32 mask 0 then emit-string-from raw start (i + 16) b
+      else emit-escape-mask raw start i mask b
+    else emit-string-tail raw start i b
+
+  -- Consume every escape in the block before loading the next one.
+  emit-escape-mask :: using (block + 16 <= bytes-len raw) => (raw :: Bytes) -> Nat -> (block :: Nat) -> U32 -> BytesBuilder %1 -> BytesBuilder
+  emit-escape-mask raw start block mask b =
+    if eq-u32 mask 0 then emit-string-from raw start (block + 16) b
+    else
+      let at = block + u32-to-nat (trailing-zeros-u32 mask) in
+      if at < bytes-len raw then
+        let x = bytes-get raw at in
+        let remaining = bit-and-u32 mask (wrapping-sub-u32 mask 1) in
+        emit-escape-mask raw (at + 1) block remaining (emit-escape-byte x (flush-run raw start at b))
+      else flush-run raw start (bytes-len raw) b
+
+  emit-string-tail :: using (i <= bytes-len raw) => (raw :: Bytes) -> Nat -> (i :: Nat) -> BytesBuilder %1 -> BytesBuilder
+  emit-string-tail raw start i b =
     if i < bytes-len raw then
       let x = bytes-get raw i in
-      if needs-escape x then emit-string-from raw (i + 1) (i + 1) (emit-escape-byte x (flush-run raw start i b))
-      else emit-string-from raw start (i + 1) b
+      if needs-escape x then emit-string-tail raw (i + 1) (i + 1) (emit-escape-byte x (flush-run raw start i b))
+      else emit-string-tail raw start (i + 1) b
     else flush-run raw start i b
 
   -- The unescaped run [start, i), copied directly into the linear buffer.
