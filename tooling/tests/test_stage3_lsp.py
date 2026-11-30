@@ -544,6 +544,249 @@ class Stage3LspIntegrationTests(unittest.TestCase):
         self.assertIn("Eq b a", g2["goal"])
         self.assertTrue(any(h["name"] == "h" for h in g2["hypotheses"]), g2["hypotheses"])
 
+    def test_todo_proof_goals_hover_fin_and_warnings(self):
+        src = (
+            "module Main where\n"
+            "  proof plain-todo :: (n :: Nat) -> (h :: n <= 10) -> n + 1 <= 100\n"
+            "  proof plain-todo n h = by todo\n\n"
+            "  proof reason-todo :: (a :: Nat) -> (b :: Nat) -> a + b == b + a\n"
+            "  proof reason-todo a b = by todo \"handle carry later\"\n\n"
+            "  make-fin :: (i :: Nat) -> (n :: Nat) -> Fin n\n"
+            "  make-fin i n = Fin i (by todo \"caller guarantees i < n\")\n\n"
+            "  direct-todo :: (i :: Nat) -> (n :: Nat) -> Fin n\n"
+            "  direct-todo i n = Fin i (Proof.todo \"direct reason\")\n\n"
+            "  main :: Int\n"
+            "  main = 0\n"
+        )
+        client = self._start()
+        client.initialize()
+        uri = "file:///workspace/Main.cinch"
+        note = client.did_open(uri, src)
+
+        # Warning diagnostics (severity 2) emitted for all 4 surviving by todo obligations,
+        # and zero error diagnostics (severity 1).
+        diags = note["params"]["diagnostics"]
+        self.assertEqual([d for d in diags if d["severity"] == 1], [], diags)
+        warnings = [d for d in diags if d["severity"] == 2]
+        self.assertEqual(len(warnings), 4, diags)
+        self.assertTrue(all("unfinished proof (`by todo`)" in w["message"] for w in warnings), warnings)
+        self.assertTrue(any("handle carry later" in w["message"] for w in warnings), warnings)
+        self.assertTrue(any("caller guarantees i < n" in w["message"] for w in warnings), warnings)
+
+        # Hover & cinch/proofGoal anywhere inside `by todo` (plain)
+        for offset in (0, 2, 4, 6):
+            line, col = find_pos(src, "= by todo", 2 + offset)
+            hover = client.request(
+                "textDocument/hover",
+                {"textDocument": {"uri": uri}, "position": {"line": line, "character": col}},
+            )
+            md = hover["result"]["contents"]["value"]
+            self.assertIn("**Unfinished proof (`by todo`)**", md, f"offset={offset}: {md}")
+            self.assertIn("h : n <= 10", md)
+            self.assertIn("⊢", md)
+
+            goal_resp = client.request(
+                "cinch/proofGoal",
+                {"textDocument": {"uri": uri}, "position": {"line": line, "character": col}},
+            )
+            goals = goal_resp["result"]["goals"]
+            self.assertEqual(len(goals), 1, goals)
+            g = goals[0]
+            self.assertEqual(g["declaration"], "plain-todo")
+            self.assertEqual(g["siteKind"], "proofTodo")
+            self.assertEqual(g["status"], {"kind": "todo", "reason": None})
+            self.assertEqual(g["tactic"], "todo")
+            self.assertTrue(any(h["name"] == "h" and h["status"] == "active" for h in g["hypotheses"]), g)
+
+        # Hover & cinch/proofGoal anywhere inside `by todo "handle carry later"` (including inside string!)
+        for offset in (0, 4, 10, 20, 27):
+            line, col = find_pos(src, 'by todo "handle carry later"', offset)
+            hover = client.request(
+                "textDocument/hover",
+                {"textDocument": {"uri": uri}, "position": {"line": line, "character": col}},
+            )
+            md = hover["result"]["contents"]["value"]
+            self.assertIn("**Unfinished proof (`by todo`)** — handle carry later", md, f"offset={offset}: {md}")
+            self.assertIn("⊢", md)
+
+            goal_resp = client.request(
+                "cinch/proofGoal",
+                {"textDocument": {"uri": uri}, "position": {"line": line, "character": col}},
+            )
+            goals = goal_resp["result"]["goals"]
+            self.assertEqual(len(goals), 1, goals)
+            g = goals[0]
+            self.assertEqual(g["declaration"], "reason-todo")
+            self.assertEqual(g["siteKind"], "proofTodo")
+            self.assertEqual(g["status"], {"kind": "todo", "reason": "handle carry later"})
+            self.assertEqual(g["tactic"], 'todo "handle carry later"')
+
+        # Executable `Fin` bound with `by todo "caller guarantees i < n"`
+        line, col = find_pos(src, 'by todo "caller guarantees i < n"', 12)
+        goal_resp = client.request(
+            "cinch/proofGoal",
+            {"textDocument": {"uri": uri}, "position": {"line": line, "character": col}},
+        )
+        goals = goal_resp["result"]["goals"]
+        self.assertEqual(len(goals), 1, goals)
+        g = goals[0]
+        self.assertEqual(g["declaration"], "make-fin")
+        self.assertEqual(g["siteKind"], "proofTodo")
+        self.assertEqual(g["status"], {"kind": "todo", "reason": "caller guarantees i < n"})
+        self.assertEqual(g["goal"], "i < n")
+
+        # Direct `Proof.todo "direct reason"` inside `Fin`
+        for offset in (0, 7, 15):
+            line, col = find_pos(src, 'Proof.todo "direct reason"', offset)
+            goal_resp = client.request(
+                "cinch/proofGoal",
+                {"textDocument": {"uri": uri}, "position": {"line": line, "character": col}},
+            )
+            goals = goal_resp["result"]["goals"]
+            self.assertEqual(len(goals), 1, f"offset={offset}: {goals}")
+            self.assertEqual(goals[0]["declaration"], "direct-todo")
+            self.assertEqual(goals[0]["siteKind"], "proofTodo")
+            self.assertEqual(goals[0]["status"], {"kind": "todo", "reason": "direct reason"})
+            self.assertEqual(goals[0]["goal"], "i < n")
+
+    def test_mixed_proof_goals_list_in_source_order(self):
+        src = (
+            "module Main where\n"
+            "  proof g1-proved :: 1 + 1 == 2\n"
+            "  proof g1-proved = by decide\n\n"
+            "  proof g2-todo-plain :: (n :: Nat) -> n + 0 == n\n"
+            "  proof g2-todo-plain n = by todo\n\n"
+            "  proof g3-todo-reason :: (n :: Nat) -> n < n + 2\n"
+            "  proof g3-todo-reason n = by todo \"later\"\n\n"
+            "  g4-failed :: (i :: Nat) -> (n :: Nat) -> Fin n\n"
+            "  g4-failed i n = Fin i (by omega)\n\n"
+            "  g5-hole :: (i :: Nat) -> (n :: Nat) -> Fin n\n"
+            "  g5-hole i n = Fin i _\n\n"
+            "  main :: Int\n"
+            "  main = 0\n"
+        )
+        client = self._start()
+        client.initialize()
+        uri = "file:///workspace/Main.cinch"
+        client.did_open(uri, src)
+
+        all_resp = client.request("cinch/proofGoals", {"textDocument": {"uri": uri}})
+        goals = all_resp["result"]["goals"]
+        self.assertEqual(len(goals), 5, goals)
+        self.assertEqual(
+            [(g["declaration"], g["status"]["kind"]) for g in goals],
+            [
+                ("g1-proved", "proved"),
+                ("g2-todo-plain", "todo"),
+                ("g3-todo-reason", "todo"),
+                ("g4-failed", "failed"),
+                ("g5-hole", "hole"),
+            ],
+        )
+        self.assertIsNone(goals[1]["status"]["reason"])
+        self.assertEqual(goals[2]["status"]["reason"], "later")
+
+    def test_or_else_omega_fallback_to_todo(self):
+        src = (
+            "module Main where\n"
+            "  proof ok-fallback :: (n :: Nat) -> (h :: n <= 10) -> n + 1 <= 11\n"
+            "  proof ok-fallback n h = by omega <|> todo \"never reached\"\n\n"
+            "  proof caught-fallback :: (i :: Nat) -> (n :: Nat) -> i < n\n"
+            "  proof caught-fallback i n = by omega <|> todo \"need stronger invariant\"\n\n"
+            "  main :: Int\n"
+            "  main = 0\n"
+        )
+        client = self._start()
+        client.initialize()
+        uri = "file:///workspace/Main.cinch"
+        note = client.did_open(uri, src)
+
+        # Only ONE warning (for caught-fallback); ok-fallback proved via omega emits NO warning!
+        diags = note["params"]["diagnostics"]
+        self.assertEqual([d for d in diags if d["severity"] == 1], [], diags)
+        warnings = [d for d in diags if d["severity"] == 2]
+        self.assertEqual(len(warnings), 1, diags)
+        self.assertIn("need stronger invariant", warnings[0]["message"])
+
+        all_resp = client.request("cinch/proofGoals", {"textDocument": {"uri": uri}})
+        goals = all_resp["result"]["goals"]
+        self.assertEqual(len(goals), 2, goals)
+
+        # 1. `omega` succeeds -> proved, no todo!
+        g0 = goals[0]
+        self.assertEqual(g0["declaration"], "ok-fallback")
+        self.assertEqual(g0["siteKind"], "tactic")
+        self.assertEqual(g0["status"]["kind"], "proved")
+        self.assertEqual(g0["status"]["byTactic"], "omega")
+        self.assertEqual(
+            [(s["tactic"], s["outcome"]) for s in g0["steps"]],
+            [("omega", "succeeded"), ('todo "never reached"', "skipped")],
+        )
+
+        # 2. `omega` fails and `todo` catches -> unified GoalTodo with per-step trace!
+        g1 = goals[1]
+        self.assertEqual(g1["declaration"], "caught-fallback")
+        self.assertEqual(g1["siteKind"], "tactic")
+        self.assertEqual(g1["status"], {"kind": "todo", "reason": "need stronger invariant"})
+        self.assertEqual(
+            [(s["tactic"], s["outcome"]) for s in g1["steps"]],
+            [("omega", "failed"), ("todo", "succeeded")],
+        )
+        self.assertEqual(g1["steps"][1]["detail"], "need stronger invariant")
+
+        # Hover anywhere in `by omega <|> todo "need stronger invariant"` shows badge + trace
+        for offset in (0, 5, 14, 24):
+            line, col = find_pos(src, 'by omega <|> todo "need stronger invariant"', offset)
+            hover = client.request(
+                "textDocument/hover",
+                {"textDocument": {"uri": uri}, "position": {"line": line, "character": col}},
+            )
+            md = hover["result"]["contents"]["value"]
+            self.assertIn("**Unfinished proof (`by todo`)** — need stronger invariant", md, f"offset={offset}: {md}")
+            self.assertIn("Tactic trace", md)
+            self.assertIn("`omega`: ✗ failed", md)
+            self.assertIn("`todo`: ✓ succeeded", md)
+
+    def test_todo_with_stale_hypothesis_and_deny_warnings(self):
+        src = (
+            "module Main where\n"
+            "  stale-todo :: forall region. Mut region Nat -> Option (Fin 5)\n"
+            "  stale-todo m = case decide (copyOut m < 5) of\n"
+            "    Yes bound -> let u = refSet m 9 in Some (Fin (copyOut m) (by todo \"re-prove after mutation\"))\n"
+            "    No _ -> None\n\n"
+            "  main :: Int\n"
+            "  main = 0\n"
+        )
+        client = self._start()
+        client.initialize()
+        uri = "file:///workspace/Main.cinch"
+        client.did_open(uri, src)
+
+        line, col = find_pos(src, 'by todo "re-prove after mutation"', 4)
+        goal_resp = client.request(
+            "cinch/proofGoal",
+            {"textDocument": {"uri": uri}, "position": {"line": line, "character": col}},
+        )
+        g = goal_resp["result"]["goals"][0]
+        self.assertEqual(g["status"], {"kind": "todo", "reason": "re-prove after mutation"})
+        invalidated = [h for h in g["hypotheses"] if h["status"] == "invalidated"]
+        self.assertTrue(len(invalidated) >= 1, g["hypotheses"])
+        self.assertIn("stale evidence", invalidated[0]["invalidationDetail"])
+
+        # Under #[deny-warnings], by todo emits an error (severity 1) and NO duplicate warning (severity 2)
+        denied_src = (
+            "#[deny-warnings]\n"
+            "module Main where\n"
+            "  proof p :: 1 + 1 == 2\n"
+            "  proof p = by todo \"denied\"\n\n"
+            "  main :: Int\n"
+            "  main = 0\n"
+        )
+        note2 = client.did_change(uri, denied_src)
+        diags2 = note2["params"]["diagnostics"]
+        self.assertEqual(len([d for d in diags2 if d["severity"] == 1]), 1, diags2)
+        self.assertEqual(len([d for d in diags2 if d["severity"] == 2]), 0, diags2)
+
 
 if __name__ == "__main__":
     unittest.main()

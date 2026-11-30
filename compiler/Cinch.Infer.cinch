@@ -14,7 +14,7 @@ module Cinch.Infer where
   import Cinch.BodyContract
   import Cinch.Guarded
   import Cinch.Proof (Arithmetic, AInteger, AVariable, APlus, AMinus, ATimes, ACall, AArgument, AArgumentsEnd, Comparison, Less, AtMost, Equal, Unequal, AtLeast, Greater, Proposition, PTruth, PFalsehood, PCompare, PBoth, PEither, PNegate, disproved)
-  import Cinch.ProofGoals (GoalStatus, GoalProved, GoalFailed, GoalHole, HypothesisStatus, HypActive, HypInvalidated, HypothesisKind, HypFact, HypLocal, HypRefined, GoalHypothesis, StepOutcomeKind, StepSucceeded, StepFailed, StepSkipped, TacticStepOutcome, GoalSiteKind, SiteTactic, SiteProofHole, SiteValueHole, SiteProofFailure, ProofGoalSnapshot)
+  import Cinch.ProofGoals (GoalStatus, GoalProved, GoalTodo, GoalFailed, GoalHole, HypothesisStatus, HypActive, HypInvalidated, HypothesisKind, HypFact, HypLocal, HypRefined, GoalHypothesis, StepOutcomeKind, StepSucceeded, StepFailed, StepSkipped, TacticStepOutcome, GoalSiteKind, SiteTactic, SiteProofTodo, SiteProofHole, SiteValueHole, SiteProofFailure, ProofGoalSnapshot)
   import Data.Nat (nat-from-int, nat-to-int, nat-rem, saturating-sub)
   import Text.Show (int-to-string)
   import Text.Scan (string-words, string-starts-with, string-ends-with, string-split-on, string-strip, string-drop, string-take)
@@ -9087,7 +9087,23 @@ module Cinch.Infer where
     EMacroCall _ name _ -> diagnostic-member-name name
     EVar _ name -> diagnostic-member-name name
     EApp _ (EVar _ "b.Proof.search") (ELitStr _ plan) -> plan
+    EApp _ (EVar _ "b.Proof.todo") (ELitStr _ reason) ->
+      if reason == "" then "todo" else string-concat-all ["todo \"", reason, "\""]
+    EApp _ (EApp _ (EVar _ "b.Proof.orElse") a) b ->
+      string-concat-all [goal-expr-label a, " <|> ", goal-expr-label b]
     other -> "proof"
+
+  snapshots-todo-reason :: List ProofGoalSnapshot -> Option (Option String)
+  snapshots-todo-reason snaps = case snaps of
+    [] -> None
+    s : rest -> case s.goal-status of
+      GoalTodo reason-opt -> Some reason-opt
+      other -> snapshots-todo-reason rest
+
+  or-else-success-status :: List ProofGoalSnapshot -> String -> List String -> GoalStatus
+  or-else-success-status added winner used = case snapshots-todo-reason added of
+    Some reason-opt -> GoalTodo reason-opt
+    None -> GoalProved winner used
 
   goals-diff :: Nat -> List ProofGoalSnapshot -> List ProofGoalSnapshot
   goals-diff count gs = if count == 0 then [] else case gs of
@@ -9145,7 +9161,8 @@ module Cinch.Infer where
                 let winner = winning-step-name steps1 (goal-expr-label first) in
                 let (hyps, _) = collect-goal-context env s1 in
                 let s1-clean = store-with-goals base-goals s1 in
-                (c1, snapshot-proof-goal at SiteTactic env predicate (Some (string-concat-all [goal-expr-label first, " <|> ", goal-expr-label second])) steps-all (GoalProved winner (active-fact-names hyps)) s1-clean)
+                let status1 = or-else-success-status added1 winner (active-fact-names hyps) in
+                (c1, snapshot-proof-goal at SiteTactic env predicate (Some (string-concat-all [goal-expr-label first, " <|> ", goal-expr-label second])) steps-all status1 s1-clean)
             else
               let added1 = if store-collect-goals st then reverse (goals-diff (saturating-sub (list-length (store-raw-goals s1)) base-count) (store-raw-goals s1)) else [] in
               let steps1 = if store-collect-goals st then or-else-branch-steps first added1 False else [] in
@@ -9161,7 +9178,8 @@ module Cinch.Infer where
                 if ok2 then
                   let winner = winning-step-name steps2 (goal-expr-label second) in
                   let (hyps, _) = collect-goal-context env s2 in
-                  (c2, snapshot-proof-goal at SiteTactic env predicate plan-str steps-all (GoalProved winner (active-fact-names hyps)) s2-clean)
+                  let status2 = or-else-success-status added2 winner (active-fact-names hyps) in
+                  (c2, snapshot-proof-goal at SiteTactic env predicate plan-str steps-all status2 s2-clean)
                 else
                   let reason = last-failure-reason (reverse added2) (store-errors s2) in
                   (c2, snapshot-proof-goal at SiteTactic env predicate plan-str steps-all (GoalFailed reason) s2-clean)
@@ -9211,7 +9229,7 @@ module Cinch.Infer where
           other -> term-error at "Proof.search expects one literal tactic plan" st)
         else if symbol == "b.Proof.todo" then (case args of
           [argument] -> (case lookup-binding symbol env of
-            Some (MkSyntaxBinding owned) -> if owned == symbol then todo-proof at expected argument st
+            Some (MkSyntaxBinding owned) -> if owned == symbol then todo-proof at env expected argument st
               else term-error at "unowned proof tactic" st
             other -> term-error at "unowned proof tactic" st)
           other -> term-error at "Proof.todo expects one literal reason string" st)
@@ -9328,7 +9346,7 @@ module Cinch.Infer where
           other -> None)
       (EVar head-at symbol, [argument]) | symbol == "b.Proof.todo" ->
         (case lookup-binding symbol env of
-          Some (MkSyntaxBinding owned) -> if owned == symbol then Some (todo-proof at goal argument st) else None
+          Some (MkSyntaxBinding owned) -> if owned == symbol then Some (todo-proof at env goal argument st) else None
           other -> None)
       (EVar head-at symbol, [first, second]) | symbol == "b.Proof.orElse" ->
         (case lookup-binding symbol env of
@@ -9345,7 +9363,8 @@ module Cinch.Infer where
                 let winner = winning-step-name steps1 (goal-expr-label first) in
                 let (hyps, _) = collect-goal-context env s1 in
                 let s1-clean = store-with-goals base-goals s1 in
-                Some (c1, snapshot-proof-goal at SiteTactic env goal (Some (string-concat-all [goal-expr-label first, " <|> ", goal-expr-label second])) steps-all (GoalProved winner (active-fact-names hyps)) s1-clean)
+                let status1 = or-else-success-status added1 winner (active-fact-names hyps) in
+                Some (c1, snapshot-proof-goal at SiteTactic env goal (Some (string-concat-all [goal-expr-label first, " <|> ", goal-expr-label second])) steps-all status1 s1-clean)
             else
               let added1 = if store-collect-goals st then reverse (goals-diff (saturating-sub (list-length (store-raw-goals s1)) base-count) (store-raw-goals s1)) else [] in
               let steps1 = if store-collect-goals st then or-else-branch-steps first added1 False else [] in
@@ -9361,7 +9380,8 @@ module Cinch.Infer where
                 if ok2 then
                   let winner = winning-step-name steps2 (goal-expr-label second) in
                   let (hyps, _) = collect-goal-context env s2 in
-                  Some (c2, snapshot-proof-goal at SiteTactic env goal plan-str steps-all (GoalProved winner (active-fact-names hyps)) s2-clean)
+                  let status2 = or-else-success-status added2 winner (active-fact-names hyps) in
+                  Some (c2, snapshot-proof-goal at SiteTactic env goal plan-str steps-all status2 s2-clean)
                 else
                   let reason = last-failure-reason (reverse added2) (store-errors s2) in
                   Some (c2, snapshot-proof-goal at SiteTactic env goal plan-str steps-all (GoalFailed reason) s2-clean)
@@ -9472,9 +9492,13 @@ module Cinch.Infer where
         let next-cex = case detail of Some d -> Some d; None -> cex in
         try-proof-tactics-traced at env st scope facts goal rest next-cex ((TacticStepOutcome first StepFailed detail) : acc)
 
-  todo-proof :: Span -> UType -> Expr -> Store -> (CoreTerm, Store)
-  todo-proof at expected argument st = case argument of
-    ELitStr sp reason -> (CProofTodo at (normalize st expected) reason, st)
+  todo-proof :: Span -> List CheckedBinding -> UType -> Expr -> Store -> (CoreTerm, Store)
+  todo-proof at env expected argument st = case argument of
+    ELitStr sp reason ->
+      let reason-opt = if reason == "" then None else Some reason in
+      let tactic-str = if reason == "" then "todo" else string-concat-all ["todo \"", reason, "\""] in
+      let s1 = snapshot-proof-goal at SiteProofTodo env expected (Some tactic-str) [TacticStepOutcome "todo" StepSucceeded reason-opt] (GoalTodo reason-opt) st in
+      (CProofTodo at (normalize st expected) reason, s1)
     other -> term-error at "Proof.todo expects one literal reason string" st
 
   search-proof :: Span -> List CheckedBinding -> UType -> Expr -> Store -> (CoreTerm, Store)
