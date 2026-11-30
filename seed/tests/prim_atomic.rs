@@ -155,13 +155,24 @@ module Main where
     )
     .expect("write PrimAtomic.manifest.json");
 
-    let allowlist_script = repo_root.join("tooling/verification/check_tcb_allowlist.py");
-    let tcb_out = Command::new("python3")
-        .arg(&allowlist_script)
+    let allowlist_bin = {
+        let bin = repo_root.join("tools/cinch-gates-bench/target/release/cinch-tcb-allowlist");
+        if !bin.is_file() {
+            let st = Command::new("cargo")
+                .args(["build", "--release", "--offline", "--quiet", "--manifest-path"])
+                .arg(repo_root.join("tools/cinch-gates-bench/Cargo.toml"))
+                .args(["--bin", "cinch-tcb-allowlist"])
+                .status()
+                .expect("build cinch-tcb-allowlist");
+            assert!(st.success(), "failed to build cinch-tcb-allowlist");
+        }
+        bin
+    };
+    let tcb_out = Command::new(&allowlist_bin)
         .arg("--strict-jpl")
         .arg(&filtered_manifest)
         .output()
-        .expect("run check_tcb_allowlist.py");
+        .expect("run cinch-tcb-allowlist");
     assert!(
         tcb_out.status.success(),
         "tcb_allowlist check failed:\nstdout={}\nstderr={}",

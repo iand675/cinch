@@ -502,11 +502,28 @@ module BadV2Contracts where
     assert!(cl_rules.contains(&"cache-line-spacing"), "expected spacing violation: {cl_rules:?}");
 }
 
+fn gates_bench_bin(repo_root: &Path, bin: &str) -> std::path::PathBuf {
+    let release_bin = repo_root
+        .join("tools/cinch-gates-bench/target/release")
+        .join(bin);
+    if release_bin.is_file() {
+        return release_bin;
+    }
+    let status = Command::new("cargo")
+        .args(["build", "--release", "--offline", "--quiet", "--manifest-path"])
+        .arg(repo_root.join("tools/cinch-gates-bench/Cargo.toml"))
+        .args(["--bin", bin])
+        .status()
+        .expect("build cinch-gates-bench binary");
+    assert!(status.success(), "failed to build {bin}");
+    release_bin
+}
+
 #[test]
 fn verification_tooling_allowlist_and_kernel_abi_smoke() {
     let repo_root = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
-    let allowlist_script = repo_root.join("tooling/verification/check_tcb_allowlist.py");
-    let abi_script = repo_root.join("tooling/verification/verify_kernel_abi.py");
+    let allowlist_bin = gates_bench_bin(repo_root, "cinch-tcb-allowlist");
+    let abi_bin = gates_bench_bin(repo_root, "cinch-kernel-abi");
     let tmp = std::env::temp_dir().join(format!("cinch_w0a_tooling_{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&tmp);
     std::fs::create_dir_all(&tmp).unwrap();
@@ -524,12 +541,11 @@ fn verification_tooling_allowlist_and_kernel_abi_smoke() {
         }"#,
     )
     .unwrap();
-    let out_good = Command::new("python3")
-        .arg(&allowlist_script)
+    let out_good = Command::new(&allowlist_bin)
         .arg("--strict-jpl")
         .arg(&good_manifest)
         .output()
-        .expect("run check_tcb_allowlist.py");
+        .expect("run cinch-tcb-allowlist");
     assert!(
         out_good.status.success(),
         "allowlisted manifest must pass: {}",
@@ -547,11 +563,10 @@ fn verification_tooling_allowlist_and_kernel_abi_smoke() {
         }"#,
     )
     .unwrap();
-    let out_bad = Command::new("python3")
-        .arg(&allowlist_script)
+    let out_bad = Command::new(&allowlist_bin)
         .arg(&bad_manifest)
         .output()
-        .expect("run check_tcb_allowlist.py on bad manifest");
+        .expect("run cinch-tcb-allowlist on bad manifest");
     assert_eq!(out_bad.status.code(), Some(1), "unallowlisted Assumed prim MUST fail with code 1");
 
     // 2. Kernel ABI checker: verify `struct timespec` and `struct iovec` against host `clang`.
@@ -588,11 +603,10 @@ fn verification_tooling_allowlist_and_kernel_abi_smoke() {
         }"#,
     )
     .unwrap();
-    let out_abi_ok = Command::new("python3")
-        .arg(&abi_script)
+    let out_abi_ok = Command::new(&abi_bin)
         .arg(&good_cinchif)
         .output()
-        .expect("run verify_kernel_abi.py");
+        .expect("run cinch-kernel-abi");
     assert!(
         out_abi_ok.status.success(),
         "valid host Timespec/Iovec ABI must pass: stdout={} stderr={}",
@@ -623,11 +637,10 @@ fn verification_tooling_allowlist_and_kernel_abi_smoke() {
         }"#,
     )
     .unwrap();
-    let out_abi_bad = Command::new("python3")
-        .arg(&abi_script)
+    let out_abi_bad = Command::new(&abi_bin)
         .arg(&bad_cinchif)
         .output()
-        .expect("run verify_kernel_abi.py on tampered ABI");
+        .expect("run cinch-kernel-abi on tampered ABI");
     assert_eq!(out_abi_bad.status.code(), Some(1), "tampered Timespec offset MUST fail with code 1");
 
     let _ = std::fs::remove_dir_all(&tmp);

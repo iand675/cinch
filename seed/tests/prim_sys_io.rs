@@ -46,6 +46,23 @@ fn repo_root() -> PathBuf {
         .to_path_buf()
 }
 
+fn gates_bench_bin(repo_root: &Path, bin: &str) -> PathBuf {
+    let release_bin = repo_root
+        .join("tools/cinch-gates-bench/target/release")
+        .join(bin);
+    if release_bin.is_file() {
+        return release_bin;
+    }
+    let status = Command::new("cargo")
+        .args(["build", "--release", "--offline", "--quiet", "--manifest-path"])
+        .arg(repo_root.join("tools/cinch-gates-bench/Cargo.toml"))
+        .args(["--bin", bin])
+        .status()
+        .expect("build cinch-gates-bench binary");
+    assert!(status.success(), "failed to build {bin}");
+    release_bin
+}
+
 fn profile_for(triple: &str) -> TargetProfile {
     target_profile(&DriverOptions {
         target: Some(triple.to_string()),
@@ -153,12 +170,12 @@ fn mem_contract_v2_audit_and_tcb_allowlist_pass_with_zero_violations() {
     );
     std::fs::write(&manifest, manifest_json).unwrap();
 
-    let out = Command::new("python3")
-        .arg(root.join("tooling/verification/check_tcb_allowlist.py"))
+    let allowlist_bin = gates_bench_bin(&root, "cinch-tcb-allowlist");
+    let out = Command::new(&allowlist_bin)
         .arg("--strict-jpl")
         .arg(&manifest)
         .output()
-        .expect("run check_tcb_allowlist.py");
+        .expect("run cinch-tcb-allowlist");
     assert!(
         out.status.success(),
         "tcb allowlist check failed: stdout={} stderr={}",
@@ -235,14 +252,14 @@ fn verify_kernel_abi_structs_against_real_headers_and_linux_layouts() {
         )
         .unwrap();
 
-        let out = Command::new("python3")
-            .arg(root.join("tooling/verification/verify_kernel_abi.py"))
+        let abi_bin = gates_bench_bin(&root, "cinch-kernel-abi");
+        let out = Command::new(&abi_bin)
             .arg("--require-all-repr-c")
             .arg("--spec")
             .arg(&spec_path)
             .arg(&cinchif_path)
             .output()
-            .expect("run verify_kernel_abi.py on Prim.Sys.Io.Darwin.cinchif");
+            .expect("run cinch-kernel-abi on Prim.Sys.Io.Darwin.cinchif");
         assert!(
             out.status.success(),
             "Darwin kernel ABI verification failed:\nstdout={}\nstderr={}",

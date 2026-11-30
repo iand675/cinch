@@ -1,0 +1,31 @@
+[package]
+name = "cinch-gates-bench"
+version = "0.1.0"
+edition = "2021"
+description = "Pure-Rust std verification gates, TCB allowlist, kernel ABI, HTTP conformance, and engine benchmark tools for Cinch"
+
+[dependencies]
+
+[[bin]]
+name = "cinch-formal-gates"
+path = "src/bin/cinch-formal-gates.rs"
+
+[[bin]]
+name = "cinch-tcb-allowlist"
+path = "src/bin/cinch-tcb-allowlist.rs"
+
+[[bin]]
+name = "cinch-kernel-abi"
+path = "src/bin/cinch-kernel-abi.rs"
+
+[[bin]]
+name = "cinch-http-conformance"
+path = "src/bin/cinch-http-conformance.rs"
+
+[[bin]]
+name = "cinch-engine-bench"
+path = "src/bin/cinch-engine-bench.rs"
+
+[[bin]]
+name = "cinch-compare-baseline"
+path = "src/bin/cinch-compare-baseline.rs"
