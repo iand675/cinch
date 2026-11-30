@@ -1,11 +1,11 @@
 {
-  "commit": "c8c19c8da69ed44bbac7031da7a87dfe0c80f708",
-  "description": "ABI 10 seed with the bounded SIMD JSON string writer.",
+  "commit": "fc17bac17f9b4ce2dada9a0f851e95e1e39ca67e",
+  "description": "ABI 10 seed with fused JSON classifiers and packed escape writes.",
   "patch": "compiler/seed/stage0.patch",
   "patch_sha256": "e6d92d662b708b720d4b30109f1bda620ec140f45f00928bd67aaa1e6054daf8",
-  "revision": "c8c19c8da69ed44bbac7031da7a87dfe0c80f708",
+  "revision": "fc17bac17f9b4ce2dada9a0f851e95e1e39ca67e",
   "runtime_abi": 10,
   "schema": 1,
-  "source_hash": "5dae57f362417b05842c508a9e9bcce8a1bcc93cce8eda598d5c6bb0dbffb6c2",
-  "source_sha256": "5dae57f362417b05842c508a9e9bcce8a1bcc93cce8eda598d5c6bb0dbffb6c2"
+  "source_hash": "9b52b23e10cd96c16b1c11107cbd8b6002e7595fcbb7df551801243d377248e3",
+  "source_sha256": "9b52b23e10cd96c16b1c11107cbd8b6002e7595fcbb7df551801243d377248e3"
 }
