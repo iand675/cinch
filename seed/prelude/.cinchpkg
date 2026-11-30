@@ -1621,6 +1621,10 @@
       "path": "Net/Http/Proxy/Spec.cinch"
     },
     {
+      "name": "Net.Http.Client.Spec",
+      "path": "Net/Http/Client/Spec.cinch"
+    },
+    {
       "name": "Net.Http.Grpc",
       "path": "Net/Http/Grpc.cinch"
     },
@@ -2106,6 +2110,7 @@
     "Net.Http.Proxy.Pool",
     "Net.Http.Proxy.Forward",
     "Net.Http.Proxy.Spec",
+    "Net.Http.Client.Spec",
     "Net.Http.Grpc",
     "Store.Kv.Engine",
     "Store.Kv.Server",
