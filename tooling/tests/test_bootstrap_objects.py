@@ -143,18 +143,22 @@ class LibraryProviderContract(unittest.TestCase):
             with self.assertRaisesRegex(bootstrap.BootstrapError, "compiler implementation"):
                 bootstrap_objects.admitted_interface_identities(bootstrap, {}, {"modules": [{"name": "Cinch.Check"}]})
 
-    def test_actual_generated_primitive_and_tuple_units_are_library_dependencies(self):
+    def test_generated_units_are_library_dependencies(self):
         with tempfile.TemporaryDirectory() as temp:
             directory = Path(temp)
             doc = {"module": "Data.Core", "imports": []}
             bootstrap.write_json(directory / "library/build/Data.Core.cinchif", doc)
+            generated = ["<builtin>.Fin", "Tuple.2@OT", "cinch.prim.eqChar",
+                         "cinch.runtime.bytesGet", "__cinch.cpu_has_isa_10000"]
             metadata = {"interfaces": [{"module": "Data.Core", "iface_hash": "hash", "interface": doc}],
-                        "units": [{"symbol": name} for name in ["<builtin>.Fin", "Tuple.2@OT", "cinch.prim.eqChar", "cinch.runtime.bytesGet"]]}
-            rows = bootstrap_objects.admitted_interface_identities(bootstrap, metadata, {"modules": [{"name": "Data.Core"}]})
+                        "units": [{"symbol": name} for name in generated]}
+            package = {"modules": [{"name": "Data.Core"}]}
+            rows = bootstrap_objects.admitted_interface_identities(bootstrap, metadata, package)
             self.assertEqual(rows, [("Data.Core", "hash")])
-            metadata["units"].append({"symbol": "Tuple.Compiler.infer"})
-            with self.assertRaises(bootstrap.BootstrapError):
-                bootstrap_objects.admitted_interface_identities(bootstrap, metadata, {"modules": [{"name": "Data.Core"}]})
+            for unknown in ("Tuple.Compiler.infer", "__cinch.other_helper", "__cinch.cpu_has_isa_unchecked"):
+                with self.subTest(unknown=unknown), self.assertRaises(bootstrap.BootstrapError):
+                    units = [*metadata["units"], {"symbol": unknown}]
+                    bootstrap_objects.admitted_interface_identities(bootstrap, {**metadata, "units": units}, package)
 
     def test_source_pin_is_checked_even_for_an_existing_snapshot(self):
         with tempfile.TemporaryDirectory() as temp:

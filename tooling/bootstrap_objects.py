@@ -131,8 +131,10 @@ def admitted_interface_identities(driver, metadata, package):
         raise driver.BootstrapError("library object has no checked base contracts")
     for unit in metadata.get("units", []):
         symbol = unit["symbol"]
+        # The Rust multiversioning pass synthesizes helpers from u64 ISA masks.
         generated = (symbol.startswith(("<builtin>.", "cinch.prim.", "cinch.runtime."))
-                     or re.fullmatch(r"Tuple\.[0-9]+(?:@[ROT]+)?", symbol) is not None)
+                     or re.fullmatch(r"Tuple\.[0-9]+(?:@[ROT]+)?", symbol) is not None
+                     or re.fullmatch(r"__cinch\.cpu_has_isa_[0-9a-f]{1,16}", symbol) is not None)
         if not generated and not any(symbol.startswith(name + ".") for name in closure):
             raise driver.BootstrapError("library object contains a compiler or unknown implementation unit: " + symbol)
     return sorted(rows)
