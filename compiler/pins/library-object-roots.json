@@ -906,6 +906,10 @@
       "symbol": "Data.List.replicate"
     },
     {
+      "classes": "O",
+      "symbol": "Data.List.reverse"
+    },
+    {
       "classes": "T",
       "symbol": "Data.List.reverse"
     },
