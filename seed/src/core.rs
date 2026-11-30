@@ -8204,7 +8204,9 @@ impl<'a> Driver<'a> {
             self.site("unfold", Some("whistle: the callee exceeds the residual measure bound".to_string()));
             return None;
         }
-        if self.stack.iter().any(|s| s == &g.0) {
+        // The caller is already active. Keep its constructor-tail recursion
+        // residual without allocating an initial stack entry for every unit.
+        if self.caller.id.0 == g.0 || self.stack.iter().any(|s| s == &g.0) {
             self.site("unfold", Some("whistle: a repeated configuration folds to a residual call".to_string()));
             return None;
         }
@@ -8913,10 +8915,7 @@ pub fn optimize(program: &Program, profile: &TargetProfile) -> Result<(Program, 
             instances: &program.instances,
             rules: &program.rewrites,
             caller: orig,
-            // The caller is already being driven. Unfolding it into itself on
-            // each round grows recursive constructor contexts and hides their
-            // tail-recursive destination from code generation.
-            stack: vec![orig.id.0.clone()],
+            stack: Vec::new(),
             sites: Vec::new(),
             fused: Vec::new(),
             new_fns: Vec::new(),
