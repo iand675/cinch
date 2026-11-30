@@ -41,6 +41,7 @@ Every compiler-owned attribute accepted today is listed here. Variant arguments 
 | `#[profile("jpl")]` | Module header | Enforces the module-wide JPL safety profile | Yes | Current |
 | `#[byval]` | `foreign import` or `foreign export` | Passes aggregate parameter by value per target C ABI | Yes | Current |
 | `#[sret]` | `foreign import` or `foreign export` | Returns aggregate result by value per target C ABI | Yes | Current |
+| `#[trust-contract]`, `#[trust-contract("...")]` | `foreign import` (with refined return type) | Explicitly trusts a foreign return refinement and records it in `assumptions.declared` (forbidden under `#[profile("jpl")]`) | Yes | Current |
 
 # Syntax and attachment
 
@@ -80,7 +81,7 @@ Attributes may sit on the line immediately above their target; layout separators
 | Position | Placement | Admitted compiler-owned names |
 | --- | --- | --- |
 | Module header | Before `module` | `meta`, `profile`, `deny-warnings` |
-| Declaration | Before signature or declaration | `meta` (any); `repr`, `capability` (`data`/`record`); `inline`, `noinline`, `unroll`, `cold`, safety assertions (functions); `byval`, `sret` (`foreign`) |
+| Declaration | Before signature or declaration | `meta` (any); `repr`, `capability` (`data`/`record`); `inline`, `noinline`, `unroll`, `cold`, safety assertions (functions); `byval`, `sret` (`foreign`); `trust-contract` (`foreign import`) |
 | Constructor | Before a `data` constructor | `meta` |
 | Record field | Before the field name or before its type | `meta`, `unpack`, `nounpack`; `repr(align(N))`, `repr(packed)`, `repr(packed(N))` (on `repr(C)` records only) |
 | Function clause | Between function name and patterns | `meta`, `weight`, `likely`, `unlikely`, `cold` |

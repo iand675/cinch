@@ -16,9 +16,9 @@ module Cinch.Foreign where
   import Text.Scan (string-contains, string-split-on, string-starts-with, string-ends-with, string-strip, string-words, string-unwords)
   import Algebra.Semigroup
 
-  export ForeignPlan, ForeignParameter, foreign-plan, foreign-export-plan, foreign-plan-with-values, foreign-export-plan-with-values
+  export ForeignPlan, ForeignParameter, foreign-plan, foreign-export-plan, foreign-plan-with-values, foreign-export-plan-with-values, foreign-plan-checked
   export foreign-blocking
-  export foreign-pointer, foreign-document, foreign-display-scheme
+  export foreign-pointer, foreign-document, foreign-display-scheme, foreign-trust-contract
   export InlinePrimitive, RuntimePrimVariant, primitive-plan, foreign-inline, foreign-primitive-assumptions
   export primitive-object-callable, foreign-primitive-selection, foreign-primitive-total-op, foreign-primitive-proof, foreign-primitive-cache-entries
   export PrimitiveFragment
@@ -65,8 +65,9 @@ module Cinch.Foreign where
     parameters :: List ForeignParameter
     result :: ForeignParameter
     inline :: Option (InlinePrimitive, Option String, List String, Json, Option PrimProofFact, List TrustReceipt)
+    trust-contract :: Option (Option String)
   foreign-inline :: ForeignPlan -> Option InlinePrimitive
-  foreign-inline plan = case plan of ForeignPlan symbol scheme params result inline -> (case inline of Some (body, identity, trust, selection, proof-fact, receipts) -> Some body; None -> None)
+  foreign-inline plan = case plan of ForeignPlan symbol scheme params result inline tc -> (case inline of Some (body, identity, trust, selection, proof-fact, receipts) -> Some body; None -> None)
   -- A public worker receives ordinary arguments. Immediate-only operands
   -- must still be checked at a direct call with their actual literal values.
   primitive-object-callable :: ForeignPlan -> Bool
@@ -82,15 +83,15 @@ module Cinch.Foreign where
     other -> False
   foreign-primitive-assumptions :: ForeignPlan -> Option (Option String, List String)
   foreign-primitive-assumptions plan = case plan of
-    ForeignPlan symbol scheme params result inline ->
+    ForeignPlan symbol scheme params result inline tc ->
       (case inline of Some (body, identity, trust, selection, proof-fact, receipts) -> Some (identity, trust); None -> None)
   foreign-primitive-selection :: ForeignPlan -> Option Json
   foreign-primitive-selection plan = case plan of
-    ForeignPlan symbol scheme params result (Some (body, identity, trust, selection, proof-fact, receipts)) -> Some selection
+    ForeignPlan symbol scheme params result (Some (body, identity, trust, selection, proof-fact, receipts)) tc -> Some selection
     other -> None
   foreign-primitive-proof :: ForeignPlan -> Option PrimProofFact
   foreign-primitive-proof plan = case plan of
-    ForeignPlan symbol scheme params result (Some (body, identity, trust, selection, proof-fact, receipts)) -> proof-fact
+    ForeignPlan symbol scheme params result (Some (body, identity, trust, selection, proof-fact, receipts)) tc -> proof-fact
     other -> None
   extract-cache-entries :: List TrustReceipt -> List (String, String, String)
   extract-cache-entries rs = case rs of
@@ -101,7 +102,7 @@ module Cinch.Foreign where
       else extract-cache-entries rest
   foreign-primitive-cache-entries :: ForeignPlan -> List (String, String, String)
   foreign-primitive-cache-entries plan = case plan of
-    ForeignPlan symbol scheme params result (Some (body, identity, trust, selection, proof-fact, receipts)) -> extract-cache-entries receipts
+    ForeignPlan symbol scheme params result (Some (body, identity, trust, selection, proof-fact, receipts)) tc -> extract-cache-entries receipts
     other -> []
   nonempty-ir-lines :: List String -> List (List String)
   nonempty-ir-lines lines = case lines of
@@ -219,32 +220,73 @@ module Cinch.Foreign where
       other -> if importing && not (accounted-labels labels) then Some "foreign import needs a function type, closed explicit rows and accounted result effects: a foreign import must declare its effects because an external function is not pure"
         else if closed-row row then None else Some "foreign effect rows must be closed and explicit"
     other -> Some "foreign effect rows must be closed and explicit"
-  parameters-for :: Nat -> List String -> List (String, Nat, Nat) -> UType -> List ForeignParameter -> Result String (List ForeignParameter, ForeignParameter)
-  parameters-for word-bits abstracts aggregates ty backwards = case ty of
-    UFun domain result -> add-parameter-for word-bits abstracts aggregates domain result backwards
-    UFunEff domain row result -> add-parameter-for word-bits abstracts aggregates domain result backwards
-    UPi id name domain row result -> add-parameter-for word-bits abstracts aggregates domain result backwards
-    other -> case parameter-for word-bits abstracts aggregates ty of Err error -> Err error; Ok result -> Ok (reverse backwards, result)
-  add-parameter-for :: Nat -> List String -> List (String, Nat, Nat) -> UType -> UType -> List ForeignParameter -> Result String (List ForeignParameter, ForeignParameter)
-  add-parameter-for word-bits abstracts aggregates domain result backwards = case parameter-for word-bits abstracts aggregates domain of
-    Err error -> Err error
-    Ok argument -> parameters-for word-bits abstracts aggregates result (argument : backwards)
+  unwrap-refinement :: UType -> UType
+  unwrap-refinement ty = case refinement-view ty of
+    URefine id name base pred -> unwrap-refinement base
+    other -> ty
+  is-refined-type :: UType -> Bool
+  is-refined-type ty = case refinement-view ty of
+    URefine id name base pred -> True
+    other -> False
+  unwrap-require :: UType -> (UType, Bool)
+  unwrap-require ty = case ty of
+    URequire preds body -> case unwrap-require body of (inner, _) -> (inner, True)
+    other -> (ty, False)
+  parameters-for :: Bool -> String -> Bool -> Option (Option String) -> Nat -> List String -> List (String, Nat, Nat) -> UType -> List ForeignParameter -> Result String (List ForeignParameter, ForeignParameter)
+  parameters-for importing symbol is-jpl trust word-bits abstracts aggregates ty backwards = case ty of
+    UFun domain result -> add-parameter-for importing symbol is-jpl trust word-bits abstracts aggregates domain result backwards
+    UFunEff domain row result -> add-parameter-for importing symbol is-jpl trust word-bits abstracts aggregates domain result backwards
+    UPi id name domain row result -> add-parameter-for importing symbol is-jpl trust word-bits abstracts aggregates domain result backwards
+    other ->
+      let (after-req, has-req) = unwrap-require ty in
+      if not importing && has-req then
+        Err "a foreign export cannot have a `using` precondition: C callers cannot be statically checked to satisfy Cinch preconditions; validate the arguments in Cinch instead"
+      else
+        let res-refined = is-refined-type after-req in
+        let res-carrier = unwrap-refinement after-req in
+        let has-trust = case trust of Some _ -> True; None -> False in
+        if not importing && has-trust then
+          Err "`#[trust-contract]` attaches to a `foreign import` declaration, not `foreign export`"
+        else if importing && res-refined then
+          (if has-trust then
+            (if is-jpl then
+              Err (string-concat-all ["`#[trust-contract]` on foreign import `", symbol, "` is forbidden under `#[profile(\"jpl\")]`: the JPL profile rejects unchecked foreign postcondition assumptions; return the plain C carrier type and validate it in Cinch instead"])
+             else case parameter-for word-bits abstracts aggregates res-carrier of Err error -> Err error; Ok result -> Ok (reverse backwards, result))
+           else if string-starts-with "cinch_" symbol then
+             (case parameter-for word-bits abstracts aggregates res-carrier of Err error -> Err error; Ok result -> Ok (reverse backwards, result))
+           else
+             Err (string-concat-all ["foreign import `", symbol, "` has a refined return type, but external C return guarantees are not checked automatically; either return the plain C type and validate it in Cinch, or add `#[trust-contract]` (or `#[trust-contract(\"reason\")]`) to explicitly record this assumption in the build manifest"]))
+        else if importing && has-trust then
+          Err (string-concat-all ["`#[trust-contract]` on foreign import `", symbol, "` requires a refined return type; parameter preconditions are checked statically by Cinch without `#[trust-contract]`"])
+        else
+          (case parameter-for word-bits abstracts aggregates res-carrier of Err error -> Err error; Ok result -> Ok (reverse backwards, result))
+  add-parameter-for :: Bool -> String -> Bool -> Option (Option String) -> Nat -> List String -> List (String, Nat, Nat) -> UType -> UType -> List ForeignParameter -> Result String (List ForeignParameter, ForeignParameter)
+  add-parameter-for importing symbol is-jpl trust word-bits abstracts aggregates domain result backwards =
+    if not importing && is-refined-type domain then
+      Err "a foreign export cannot have a refined parameter: C callers cannot be statically checked to satisfy Cinch preconditions; accept the plain C carrier type and validate it in Cinch"
+    else
+      let carrier = if importing then unwrap-refinement domain else domain in
+      case parameter-for word-bits abstracts aggregates carrier of
+        Err error -> Err error
+        Ok argument -> parameters-for importing symbol is-jpl trust word-bits abstracts aggregates result (argument : backwards)
   -- The intrinsic namespaces are reserved: a symbol there without a checked
   -- runtime contract names a retired or unknown intrinsic, never C. Any
   -- other nonempty symbol is a C object name, quoted as an LLVM global.
   reserved-symbol :: String -> Bool
   reserved-symbol name = string-starts-with "cinch.prim." name || string-starts-with "cinch.runtime." name
   foreign-plan :: Nat -> List String -> String -> Scheme -> Result String ForeignPlan
-  foreign-plan word-bits abstracts symbol scheme = checked-foreign-plan-for True word-bits abstracts [] False False symbol scheme
+  foreign-plan word-bits abstracts symbol scheme = checked-foreign-plan-for True word-bits abstracts [] False False False None symbol scheme
   foreign-export-plan :: Nat -> List String -> String -> Scheme -> Result String ForeignPlan
-  foreign-export-plan word-bits abstracts symbol scheme = checked-foreign-plan-for False word-bits abstracts [] False False symbol scheme
+  foreign-export-plan word-bits abstracts symbol scheme = checked-foreign-plan-for False word-bits abstracts [] False False False None symbol scheme
   foreign-plan-with-values :: Nat -> List String -> List (String, Nat, Nat) -> Bool -> Bool -> String -> Scheme -> Result String ForeignPlan
-  foreign-plan-with-values = checked-foreign-plan-for True
+  foreign-plan-with-values word-bits abstracts aggregates has-byval has-sret symbol scheme = checked-foreign-plan-for True word-bits abstracts aggregates has-byval has-sret False None symbol scheme
+  foreign-plan-checked :: Nat -> List String -> List (String, Nat, Nat) -> Bool -> Bool -> Bool -> Option (Option String) -> String -> Scheme -> Result String ForeignPlan
+  foreign-plan-checked = checked-foreign-plan-for True
   foreign-export-plan-with-values :: Nat -> List String -> List (String, Nat, Nat) -> Bool -> Bool -> String -> Scheme -> Result String ForeignPlan
-  foreign-export-plan-with-values = checked-foreign-plan-for False
+  foreign-export-plan-with-values word-bits abstracts aggregates has-byval has-sret symbol scheme = checked-foreign-plan-for False word-bits abstracts aggregates has-byval has-sret False None symbol scheme
 
-  checked-foreign-plan-for :: Bool -> Nat -> List String -> List (String, Nat, Nat) -> Bool -> Bool -> String -> Scheme -> Result String ForeignPlan
-  checked-foreign-plan-for importing word-bits abstracts aggregates has-byval has-sret symbol scheme = if word-bits /= 32 && word-bits /= 64 then Err "foreign boundary target ABI is not supported"
+  checked-foreign-plan-for :: Bool -> Nat -> List String -> List (String, Nat, Nat) -> Bool -> Bool -> Bool -> Option (Option String) -> String -> Scheme -> Result String ForeignPlan
+  checked-foreign-plan-for importing word-bits abstracts aggregates has-byval has-sret is-jpl trust symbol scheme = if word-bits /= 32 && word-bits /= 64 then Err "foreign boundary target ABI is not supported"
     else if reserved-symbol symbol then Err (string-concat-all ["foreign symbol ", symbol, " is not a cinch intrinsic; only cinch.prim.* and cinch.runtime.* intrinsics are supported in the bootstrap slice"])
     else if string-length symbol == 0 then Err "foreign symbol is empty"
     else if not importing && (string-starts-with "llvm." symbol || string-starts-with "cinch." symbol || string-starts-with "cinch_" symbol) then Err "reserved foreign export symbol"
@@ -252,12 +294,12 @@ module Cinch.Foreign where
       Some error -> Err error
       None -> if not (contract-scheme-closed scheme) then Err "foreign scheme has an unbound or unresolved contract"
         else if not (region-quantifiers (scheme-params scheme)) || list-length (scheme-requirements scheme) /= 0 then Err "foreign binding cannot be polymorphic or constrained"
-        else case parameters-for word-bits abstracts aggregates (scheme-body scheme) [] of
+        else case parameters-for importing symbol is-jpl trust word-bits abstracts aggregates (scheme-body scheme) [] of
           Err error -> Err error
           Ok (arguments, result) ->
             if result.class == "aggregate" && not has-sret then
               Err "a foreign result cannot be an aggregate without `#[sret]`"
-            else Ok (ForeignPlan symbol scheme arguments result None)
+            else Ok (ForeignPlan symbol scheme arguments result None (if importing then trust else None))
   primitive-carrier-for :: Nat -> UType -> Result String ForeignParameter
   primitive-carrier-for word-bits ty =
     let pb = ptr-byte-width word-bits in
@@ -987,11 +1029,11 @@ module Cinch.Foreign where
                             let identity = string-concat-all ["prim:", symbol, ":", signature-text, ":spec[", spec-display, "]"] in
                             let proof-fact = MkPrimProofFact (local-symbol-name symbol) spec-display "llvm-sem@21.1" (worst-trust-tier receipts) (receipts-tcb-union receipts) in
                             Ok (ForeignPlan (string-concat-all [symbol, ".", family]) scheme arguments result
-                              (Some (body, None, trust, selection-document-verified body condition identity "verified" spec-id-opt receipts trust bodies, Some proof-fact, receipts))))
+                              (Some (body, None, trust, selection-document-verified body condition identity "verified" spec-id-opt receipts trust bodies, Some proof-fact, receipts)) None))
                       else
                         let identity = primitive-identity symbol (primitive-body-text bodies) in
                         Ok (ForeignPlan (string-concat-all [symbol, ".", family]) scheme arguments result
-                          (Some (body, Some identity, trust, selection-document-verified body condition identity "assumed" spec-id-opt receipts trust bodies, None, receipts)))))
+                          (Some (body, Some identity, trust, selection-document-verified body condition identity "assumed" spec-id-opt receipts trust bodies, None, receipts)) None)))
             else
               (case primitive-laws (check-law arity) bodies True [] of
                 Err message -> Err message
@@ -1001,7 +1043,7 @@ module Cinch.Foreign where
                     Ok identity -> let assumed = if justified then None else Some identity in
                       let declared = if justified then laws <> trust else trust in
                       Ok (ForeignPlan (string-concat-all [symbol, ".", family]) scheme arguments result
-                        (Some (body, assumed, declared, selection-document body condition identity justified trust bodies, None, []))))))
+                        (Some (body, assumed, declared, selection-document body condition identity justified trust bodies, None, [])) None))))
       (Err message, other) -> Err message
       (other, Err message) -> Err message
 
@@ -1091,7 +1133,23 @@ module Cinch.Foreign where
         surround (append (boundary-type-text domain) (string-concat-all [" ->", effects, " "]) (boundary-type-text result))
     other -> export-type ty
   display-body :: ForeignPlan -> Result String String
-  display-body plan = let scheme = plan.scheme in boundary-type-text (substitute-bound (visible-regions (scheme-params scheme)) (scheme-body scheme))
+  display-body plan = let scheme = plan.scheme in
+    case boundary-type-text (substitute-bound (visible-regions (scheme-params scheme)) (scheme-body scheme)) of
+      Ok text -> Ok text
+      Err _ -> export-display-scheme scheme
+  foreign-notes :: ForeignPlan -> String
+  foreign-notes plan = case plan.trust-contract of
+    None -> "foreign import"
+    Some None -> "foreign import (trust-contract)"
+    Some (Some reason) -> string-concat-all ["foreign import (trust-contract: ", reason, ")"]
+  foreign-trust-contract :: ForeignPlan -> Option String
+  foreign-trust-contract plan = case plan.trust-contract of
+    None -> None
+    Some reason-opt ->
+      let sig = case display-body plan of Ok s -> s; Err _ -> "" in
+      case reason-opt of
+        None -> Some (string-concat-all ["foreign-contract:", plan.symbol, ":", sig])
+        Some reason -> Some (string-concat-all ["foreign-contract:", plan.symbol, ":", sig, " (reason: ", reason, ")"])
   region-names :: List Quant -> List String
   region-names qs = case qs of [] -> []; q : rest -> (q.name) : (region-names rest)
   foreign-display-scheme :: ForeignPlan -> Result String String
@@ -1143,7 +1201,7 @@ module Cinch.Foreign where
     case (display-body plan, parameter-documents (plan.parameters), parameter-document (plan.result), effect-text (substitute-bound (visible-regions (scheme-params scheme)) (scheme-body scheme))) of
       (Ok spelling, Ok params, Ok result, Ok effects) -> Ok (JObj "symbol" (JStr local) (JObj "abi" (JStr "ccall")
         (JObj "external" (JStr (plan.symbol)) (JObj "type" (JStr spelling) (JObj "effects" (JStr (strings ", " effects))
-          (JObj "notes" (JStr "foreign import") (JObj "kind" (JStr "import") (JObj "params" params (JObj "result" result (JObj "deallocator" (JStr "") JObjEnd))))))))))
+          (JObj "notes" (JStr (foreign-notes plan)) (JObj "kind" (JStr "import") (JObj "params" params (JObj "result" result (JObj "deallocator" (JStr "") JObjEnd))))))))))
       (Err error, other, more, end) -> Err error
       (other, Err error, more, end) -> Err error
       (other, more, Err error, end) -> Err error

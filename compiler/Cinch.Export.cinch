@@ -18,7 +18,7 @@ module Cinch.Export where
   import Cinch.Total (TotalFunction, total-identity, total-function-document, total-function-equal, total-parameters, total-result, total-source-projection)
   import Cinch.BodyContract (BodyBinding, binding-function, binding-scheme)
   import Cinch.ExportType
-  import Cinch.Foreign (ForeignPlan, foreign-document, foreign-display-scheme, foreign-primitive-assumptions, primitive-object-callable, foreign-primitive-selection, foreign-primitive-total-op, foreign-primitive-proof, foreign-primitive-cache-entries)
+  import Cinch.Foreign (ForeignPlan, foreign-document, foreign-display-scheme, foreign-primitive-assumptions, foreign-trust-contract, primitive-object-callable, foreign-primitive-selection, foreign-primitive-total-op, foreign-primitive-proof, foreign-primitive-cache-entries)
   import Cinch.PrimVerify (PrimProofFact, prim-proof-fact-to-json)
   import Cinch.ExportNominal
   import Cinch.Load (contract-intrinsic, LoadedInterface, loaded-entry, nominal-owner)
@@ -1165,10 +1165,14 @@ module Cinch.Export where
   source-primitive-assumptions context bindings primitives trust = case bindings of
     [] -> (primitives, trust)
     binding : rest -> case checked-foreign-plan binding of
-      Some plan -> (case foreign-primitive-assumptions plan of
-        Some (identity, body-trust) | has-symbol (checked-name binding) (field "declarations" context) ->
-          source-primitive-assumptions context rest (case identity of Some assumed -> insert-string assumed primitives; None -> primitives) (primitive-trust-rows body-trust trust)
-        other -> source-primitive-assumptions context rest primitives trust)
+      Some plan ->
+        let trust-with-contract = case foreign-trust-contract plan of
+              Some entry | has-symbol (checked-name binding) (field "declarations" context) -> insert-string entry trust
+              other -> trust in
+        (case foreign-primitive-assumptions plan of
+          Some (identity, body-trust) | has-symbol (checked-name binding) (field "declarations" context) ->
+            source-primitive-assumptions context rest (case identity of Some assumed -> insert-string assumed primitives; None -> primitives) (primitive-trust-rows body-trust trust-with-contract)
+          other -> source-primitive-assumptions context rest primitives trust-with-contract)
       None -> source-primitive-assumptions context rest primitives trust
   assumptions :: Json -> Json -> Json -> Json
   assumptions primitives rows trust = JObj "primitives" primitives (JObj "foreign" (foreign-assumptions rows) (JObj "declared" trust JObjEnd))

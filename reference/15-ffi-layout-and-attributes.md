@@ -33,6 +33,14 @@ Only types with a defined C ABI representation may cross a `ccall` boundary:
 - **Admitted:** machine scalars (`I8`–`I64`, `U8`–`U64`, `Isize`, `Usize`, `F32`, `F64`), `Unit` (`()`), `Bytes`, `RawPtr t`, `opaque type`, and aggregates annotated with `#[repr(C)]`, `#[repr(packed)]`, or `#[repr(transparent)]`.
 - **Rejected:** arbitrary-precision `Int` and `Nat`, closures, type-class dictionaries, vectors, dependent pairs, erased proofs, unannotated (`uniform-word`) records, and fixed-discriminant `data` types.
 
+## Preconditions and trusted postconditions (`#[trust-contract]`)
+
+`foreign import` signatures accept ordinary Cinch refinements on parameters and erased `using (...) =>` preconditions at **zero trust cost**:
+
+- **Preconditions on `foreign import` parameters:** refined parameters (such as `NonZero I64`, `InRange 1 65535 U32`, or `refined (x > 0) I64`) and `using (...) =>` obligations are proved statically by Cinch at every call site, then unwrapped/erased at the C ABI boundary. Non-C-ABI base types inside a refinement (such as `NonZero Nat`) remain rejected.
+- **Trusted postconditions on `foreign import` results (`#[trust-contract]`):** external C return guarantees cannot be verified automatically, so a refined return type on a non-`cinch_*` `foreign import` is rejected unless annotated with `#[trust-contract]` (or with an audit reason: `#[trust-contract("POSIX read returns -1..=count")]`, `#[trust-contract="..."]`, or `#[trust-contract "..."]`). Every `#[trust-contract]` binding is recorded transitively under `assumptions.declared` in `.cinchif` and `.manifest.json` (`foreign-contract:<symbol>:<signature>`), and is forbidden under `#[profile("jpl")]`.
+- **Symmetric `foreign export` rule:** a `foreign export` may expose a Cinch function with a refined return type (Cinch already proved the postcondition, so unwrapping to its C carrier has zero trust cost), while refined parameters and `using (...) =>` preconditions on `foreign export` are rejected because C callers cannot be statically checked.
+
 ## Linking a foreign import
 
 `cinch build` and `cinch run` automatically link the Cinch runtime archive (`libcinchruntime.a`), so runtime symbols such as `cinch_clock_wall_ns` resolve without extra flags:

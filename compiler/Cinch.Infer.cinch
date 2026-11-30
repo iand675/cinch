@@ -7,7 +7,7 @@ module Cinch.Infer where
   import Cinch.Kinds (symbolic-effect-spelling, KindDeclarations, kind-declarations, add-kind-declaration, kind-at)
   import Cinch.Type
   import Cinch.Promote
-  import Cinch.Foreign (ForeignPlan, foreign-export-plan, foreign-plan, foreign-plan-with-values, foreign-export-plan-with-values, foreign-document, primitive-plan)
+  import Cinch.Foreign (ForeignPlan, foreign-export-plan, foreign-plan, foreign-plan-with-values, foreign-export-plan-with-values, foreign-plan-checked, foreign-document, primitive-plan)
   import Cinch.PrimVerify (SpecDef, MkSpecDef, SpecShape, SSScalar, SSRecord, SSUnit, SpecRecordDef, MkSpecRecordDef, SemType, SBool, SBv, VerifyOutcome, OutcomeVerified, OutcomeAssumed, OutcomeDisproved, OutcomeRejected, OutcomeOpen, verify-rewrite-rule-for, verify-rewrite-rule-with-defs, verify-rewrite-rule-with-defs-and-records, verify-prop-bv, is-verify-justification-word)
   import Cinch.Index
   import Cinch.Total
@@ -5310,7 +5310,7 @@ module Cinch.Infer where
     DRecord s owner ps fields -> (env, st)
     DCodata s owner ps observations -> (env, st)
     DForeign s direction abi symbol name ty | (direction == "export") -> (env, st)
-    DForeign s direction abi symbol name ty -> register-intrinsic word-bits (all.graph-declarations) s direction abi symbol name ty classes kinds env st
+    DForeign s direction abi symbol name ty -> register-intrinsic word-bits is-jpl (all.graph-declarations) s direction abi symbol name ty classes kinds env st
     DPrim s name ty spec-opt bodies -> case make-scheme False classes kinds [] ty st of
       (scheme, checked) ->
         let (use-schemes, checked-uses) = elaborate-prim-body-uses classes kinds bodies checked in
@@ -5390,17 +5390,20 @@ module Cinch.Infer where
         Some other -> (env, add-error sp "source total body cannot replace another declaration" st)
         None -> ((MkBodyBinding binding) : env, st))
     None -> add-binding sp name sc "value" env st
-  register-intrinsic :: Nat -> List Decl -> Span -> String -> String -> String -> String -> TypeExpr -> List (String, Kind) -> TypeContext -> List CheckedBinding -> Store -> (List CheckedBinding, Store)
-  register-intrinsic word-bits decls sp direction abi symbol name syntax classes kinds env st =
+  register-intrinsic :: Nat -> Bool -> List Decl -> Span -> String -> String -> String -> String -> TypeExpr -> List (String, Kind) -> TypeContext -> List CheckedBinding -> Store -> (List CheckedBinding, Store)
+  register-intrinsic word-bits is-jpl decls sp direction abi symbol name syntax classes kinds env st =
     if not (direction == "import" && abi == "ccall") then (env, add-error sp "runtime intrinsic requires foreign import ccall" st)
+    else if (string-starts-with "cinch.prim." symbol || string-starts-with "cinch.runtime." symbol)
+      && (case decl-trust-contract name decls of Some _ -> True; None -> False) then
+      (env, add-error sp "`#[trust-contract]` attaches to an external C `foreign import`, not a compiler intrinsic" st)
     else case mvar-plan symbol of
       Some (operation, expected) -> register-mvar-intrinsic sp name symbol syntax expected classes kinds env st
       None -> case array-or-ad-canonical symbol of
         Some expected -> register-array-intrinsic sp name symbol syntax expected classes kinds env st
-        None -> register-monomorphic-intrinsic word-bits decls sp symbol name syntax classes kinds env st
+        None -> register-monomorphic-intrinsic word-bits is-jpl decls sp symbol name syntax classes kinds env st
   -- | Require a scalar declaration's complete nominal scheme before assigning a canonical operation.
-  register-monomorphic-intrinsic :: Nat -> List Decl -> Span -> String -> String -> TypeExpr -> List (String, Kind) -> TypeContext -> List CheckedBinding -> Store -> (List CheckedBinding, Store)
-  register-monomorphic-intrinsic word-bits decls sp symbol name syntax classes kinds env st = case scalar-intrinsic symbol of
+  register-monomorphic-intrinsic :: Nat -> Bool -> List Decl -> Span -> String -> String -> TypeExpr -> List (String, Kind) -> TypeContext -> List CheckedBinding -> Store -> (List CheckedBinding, Store)
+  register-monomorphic-intrinsic word-bits is-jpl decls sp symbol name syntax classes kinds env st = case scalar-intrinsic symbol of
     Some operation -> case make-scheme False classes kinds [] syntax st of
       (actual, checked) ->
         if list-length (scheme-params actual) /= 0 || list-length (scheme-requirements actual) /= 0 then
@@ -5412,11 +5415,11 @@ module Cinch.Infer where
         else (case lookup-binding name env of
           Some prior -> (env, add-error sp "duplicate scalar intrinsic binding" checked)
           None -> ((MkIntrinsicBinding name actual symbol) : env, checked))
-    None -> register-other-monomorphic-intrinsic word-bits decls sp symbol name syntax classes kinds env st
+    None -> register-other-monomorphic-intrinsic word-bits is-jpl decls sp symbol name syntax classes kinds env st
   -- | Preserve the existing checked contracts for runtime and non-scalar intrinsic declarations.
-  register-other-monomorphic-intrinsic :: Nat -> List Decl -> Span -> String -> String -> TypeExpr -> List (String, Kind) -> TypeContext -> List CheckedBinding -> Store -> (List CheckedBinding, Store)
-  register-other-monomorphic-intrinsic word-bits decls sp symbol name syntax classes kinds env st = case intrinsic-contract symbol of
-      None -> register-foreign word-bits decls sp symbol name syntax classes kinds env st
+  register-other-monomorphic-intrinsic :: Nat -> Bool -> List Decl -> Span -> String -> String -> TypeExpr -> List (String, Kind) -> TypeContext -> List CheckedBinding -> Store -> (List CheckedBinding, Store)
+  register-other-monomorphic-intrinsic word-bits is-jpl decls sp symbol name syntax classes kinds env st = case intrinsic-contract symbol of
+      None -> register-foreign word-bits is-jpl decls sp symbol name syntax classes kinds env st
       Some (text, external) -> case make-scheme False classes kinds [] syntax st of
         (sc, checked) -> case (scheme-params sc, scheme-requirements sc) of
           ([], []) -> case parse-scheme symbol (string-to-bytes text) of
@@ -5542,7 +5545,8 @@ module Cinch.Infer where
         (JStr symbol, JStr abi, JNull, JNull) -> if abi /= "ccall" then (env, add-error sp "imported foreign ABI is unsupported" st) else
           (case make-scheme False classes kinds [] (qualify-foreign-type (context-aliases kinds) syntax) st of
             (scheme, checked) -> let actual = map-scheme-types (normalize checked) scheme in
-              case foreign-plan word-bits (foreign-opaque-names (context-aliases kinds)) symbol actual of
+              let imported-trust = imported-trust-contract row in
+              case foreign-plan-checked word-bits (foreign-opaque-names (context-aliases kinds)) [] False False False imported-trust symbol actual of
                 Err error -> (env, add-error sp error checked)
                 Ok plan -> case (field "symbol" row, foreign-document (case field "symbol" row of JStr local -> local; other -> "") plan) of
                   (JStr local, Ok expected) -> if bytes-compare (canonical-bytes row) (canonical-bytes expected) /= 0 then (env, add-error sp "imported foreign type and ABI contract disagree" checked) else
@@ -5667,6 +5671,27 @@ module Cinch.Infer where
     (DInlineHint sp name (Ok h)) : rest -> (name == wanted && h == hint-name) || decl-has-hint wanted hint-name rest
     other : rest -> decl-has-hint wanted hint-name rest
 
+  decl-trust-contract :: String -> List Decl -> Option (Option String)
+  decl-trust-contract wanted decls = case decls of
+    [] -> None
+    (DInlineHint sp name (Ok h)) : rest ->
+      if name == wanted then
+        if h == "trust-contract" then Some None
+        else if string-starts-with "trust-contract:" h then Some (Some (string-drop 15 h))
+        else decl-trust-contract wanted rest
+      else decl-trust-contract wanted rest
+    other : rest -> decl-trust-contract wanted rest
+
+  imported-trust-contract :: Json -> Option (Option String)
+  imported-trust-contract row = case field "notes" row of
+    JStr notes ->
+      if notes == "foreign import (trust-contract)" then Some None
+      else if string-starts-with "foreign import (trust-contract: " notes && string-ends-with ")" notes then
+        let n = string-length notes in
+        if 33 <= n then Some (Some (string-slice notes 32 (n - 1))) else None
+      else None
+    other -> None
+
   value-aggregates-from-datas :: List CoreData -> List (String, Nat, Nat)
   value-aggregates-from-datas datas = case datas of
     [] -> []
@@ -5764,12 +5789,12 @@ module Cinch.Infer where
         other -> ([], add-error site "a foreign export wraps a defined function" st))
     other : rest -> checked-export-declarations word-bits datas all-decls rest classes kinds core st
 
-  register-foreign :: Nat -> List Decl -> Span -> String -> String -> TypeExpr -> List (String, Kind) -> TypeContext -> List CheckedBinding -> Store -> (List CheckedBinding, Store)
-  register-foreign word-bits decls sp symbol name syntax classes kinds env st = case make-scheme False classes kinds [] syntax st of
+  register-foreign :: Nat -> Bool -> List Decl -> Span -> String -> String -> TypeExpr -> List (String, Kind) -> TypeContext -> List CheckedBinding -> Store -> (List CheckedBinding, Store)
+  register-foreign word-bits is-jpl decls sp symbol name syntax classes kinds env st = case make-scheme False classes kinds [] syntax st of
     (scheme, checked) -> let actual = map-scheme-types (normalize checked) scheme in
       let ptr-bytes = if word-bits == 32 then 4 else 8 in
       let aggs = prelim-value-aggregates ptr-bytes decls kinds decls in
-      case foreign-plan-with-values word-bits (foreign-opaque-names (context-aliases kinds)) aggs (decl-has-hint name "byval" decls) (decl-has-hint name "sret" decls) symbol actual of
+      case foreign-plan-checked word-bits (foreign-opaque-names (context-aliases kinds)) aggs (decl-has-hint name "byval" decls) (decl-has-hint name "sret" decls) is-jpl (decl-trust-contract name decls) symbol actual of
         Err error -> (env, add-error sp error checked)
         Ok plan -> (case lookup-binding name env of
           Some prior -> (env, add-error sp "duplicate foreign binding" checked)

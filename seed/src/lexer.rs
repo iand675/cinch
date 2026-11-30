@@ -937,6 +937,51 @@ impl Lexer {
                 }
                 args = Some(text.trim().to_string());
             }
+            Some(' ' | '\t') => {
+                // Admit a space-separated quoted string argument (e.g.
+                // `#[trust-contract "reason"]`), while continuing to reject
+                // whitespace before `(` or `=` as malformed attribute syntax.
+                let mut look = 0usize;
+                while matches!(self.peek_at(look), Some(' ' | '\t')) {
+                    look += 1;
+                }
+                if self.peek_at(look) == Some('"') {
+                    for _ in 0..look {
+                        self.bump();
+                    }
+                    let mut text = String::new();
+                    text.push('"');
+                    self.bump();
+                    loop {
+                        match self.peek() {
+                            Some('\\') => {
+                                text.push('\\');
+                                self.bump();
+                                if let Some(c) = self.peek() {
+                                    text.push(c);
+                                    self.bump();
+                                }
+                            }
+                            Some('"') => {
+                                text.push('"');
+                                self.bump();
+                                break;
+                            }
+                            Some(c) => {
+                                text.push(c);
+                                self.bump();
+                            }
+                            None => {
+                                return Err(Error::at(
+                                    span,
+                                    "unterminated attribute arguments",
+                                ))
+                            }
+                        }
+                    }
+                    args = Some(text);
+                }
+            }
             _ => {}
         }
         if self.peek() != Some(']') {

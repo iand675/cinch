@@ -4092,7 +4092,13 @@ impl Checker {
                     if let Some(op) = PrimOp::from_symbol(&f.symbol) {
                         // Compiler intrinsics have known signatures
                         // (decision D6).
-                        if set.foreign_abi != ForeignAbi::default() {
+                        if set.foreign_abi.trust_contract.is_some() {
+                            return Err(Error::at(
+                                f.span,
+                                "`#[trust-contract]` attaches to an external C `foreign import`, not a compiler intrinsic",
+                            ));
+                        }
+                        if set.foreign_abi.byval || set.foreign_abi.sret {
                             return Err(Error::at(
                                 f.span,
                                 "`#[byval]` and `#[sret]` spell an aggregate boundary; a compiler intrinsic marshals no aggregate",
@@ -6575,6 +6581,32 @@ impl Checker {
                         ));
                     }
                     *slot = true;
+                }
+                "trust-contract" => {
+                    if site != AttrSite::ForeignDecl {
+                        return Err(Error::at(a.span, site.placement_error("trust-contract")));
+                    }
+                    if out.foreign_abi.trust_contract.is_some() {
+                        return Err(Error::at(
+                            a.span,
+                            "one declaration carries one `#[trust-contract]` attribute (attribute annotations specification section 1.3)",
+                        ));
+                    }
+                    let raw = arg_text(args);
+                    let reason = if raw.is_empty() {
+                        None
+                    } else {
+                        match raw.strip_prefix('"').and_then(|r| r.strip_suffix('"')) {
+                            Some(inner) if !inner.trim().is_empty() => Some(inner.to_string()),
+                            _ => {
+                                return Err(Error::at(
+                                    a.span,
+                                    "`#[trust-contract]` takes no arguments or one non-empty quoted audit reason (e.g. `#[trust-contract(\"POSIX read returns -1..=count\")]`)",
+                                ))
+                            }
+                        }
+                    };
+                    out.foreign_abi.trust_contract = Some(reason);
                 }
                 "profile" => {
                     return Err(Error::at(
@@ -14010,7 +14042,7 @@ impl Checker {
                 // section 2).
                 match self.top_schemes.get(&(module.clone(), f.name.text.clone())) {
                     Some(t) => {
-                        if t.ty != s.ty {
+                        if t.ty != s.ty || t.obligs != s.obligs {
                             return Err(Error::at(
                                 f.span,
                                 crate::diagnostic!(
@@ -14036,27 +14068,52 @@ impl Checker {
             // foreign signature mentions are the module's own and its
             // imports'.
             self.build_scope(&module, true);
-            let (plan, entry) = self.foreign_contract(&module, &f, &s.ty, foreign_abi)?;
+            let (plan, entry) = self.foreign_contract(&module, &f, &s, foreign_abi)?;
             self.module_foreign.push((module, entry));
             self.foreign_plans.push((plan.unit.clone(), plan));
         }
         Ok(())
     }
 
+    fn unwrap_refine_base(&self, ty: &Ty) -> (Ty, bool) {
+        let mut cur = ty.clone();
+        let mut refined = false;
+        while let Some(base) = self.refine_base(&cur) {
+            cur = base;
+            refined = true;
+        }
+        (cur, refined)
+    }
+
     /// One foreign binding's contract (foreign function interface
-    /// specification sections 2-4): every parameter and result is
+    /// specification sections 2-4, 6): every parameter and result is
     /// classified for the C ABI with its width, signedness, offsets,
     /// alignment and ownership role recorded; the declared effects are
-    /// checked for honesty; the marshalling plan and the interface entry
-    /// come back together.
+    /// checked for honesty; preconditions on imports unwrap cleanly with
+    /// zero trust cost, while trusted postconditions on imports require
+    /// `#[trust-contract]` (except Cinch's own `cinch_*` runtime externs);
+    /// the marshalling plan and the interface entry come back together.
     fn foreign_contract(
         &self,
         module: &str,
         f: &ast::ForeignDecl,
-        ty: &Ty,
+        s: &Scheme,
         foreign_abi: ForeignAbi,
     ) -> Result<(crate::core::ForeignPlan, crate::interface::ForeignExport)> {
         use crate::core::{AbiClass, ForeignPlan};
+        let ty = &s.ty;
+        if !f.is_import && foreign_abi.trust_contract.is_some() {
+            return Err(Error::at(
+                f.span,
+                "`#[trust-contract]` attaches to a `foreign import` declaration, not `foreign export`",
+            ));
+        }
+        if !f.is_import && !s.obligs.is_empty() {
+            return Err(Error::at(
+                f.span,
+                "a foreign export cannot have a `using` precondition: C callers cannot be statically checked to satisfy Cinch preconditions; validate the arguments in Cinch instead",
+            ));
+        }
         // Peel the arrow spine: parameters, per-arrow effect rows, result.
         let mut arg_tys: Vec<&Ty> = Vec::new();
         let mut rows: Vec<&EffRow> = Vec::new();
@@ -14107,34 +14164,61 @@ impl Checker {
         }
         let mut params = Vec::new();
         for a in &arg_tys {
-            params.push(self.abi_param(a).map_err(|e| Error::at(f.span, e.message))?);
-        }
-        // A refined result is a promise about what the external function
-        // answers. Only the Cinch runtime's own externs (`cinch_*`, part
-        // of the trusted runtime, their ranges documented and kept at
-        // their definitions in `seed/runtime`) may state one
-        // (`raw-monotonic-ns`'s `InRange 0 9223372036854775807 I64`);
-        // other C code cannot be checked to keep it. The word crosses as
-        // its container.
-        let refined_base;
-        let cur: &Ty = match self.refine_base(cur) {
-            Some(base) if f.is_import && f.symbol.starts_with("cinch_") => {
-                refined_base = base;
-                &refined_base
-            }
-            Some(_) => {
+            let (param_carrier, param_refined) = self.unwrap_refine_base(a);
+            if param_refined && !f.is_import {
                 return Err(Error::at(
                     f.span,
-                    format!(
-                        "a foreign result refinement is a promise the external function {} cannot be checked to keep (only the Cinch runtime's own `cinch_*` externs state their documented result ranges)",
-                        f.symbol
-                    ),
-                ))
+                    "a foreign export cannot have a refined parameter: C callers cannot be statically checked to satisfy Cinch preconditions; accept the plain C carrier type and validate it in Cinch",
+                ));
             }
-            None => cur,
-        };
+            params.push(
+                self.abi_param(&param_carrier)
+                    .map_err(|e| Error::at(f.span, e.message))?,
+            );
+        }
+        // Result refinements:
+        // - For `foreign import`: a refined return type is a promise about
+        //   what external C code returns. Cinch's own runtime externs
+        //   (`cinch_*`) keep their documented ranges; any other C symbol
+        //   requires `#[trust-contract]` (forbidden under `#[profile("jpl")]`)
+        //   so the assumption is recorded honestly in `assumptions.declared`.
+        // - For `foreign export`: Cinch statically proved the return
+        //   refinement of the wrapped function, so unwrapping it to the C
+        //   ABI carrier is 100% sound with zero trust cost.
+        let (result_carrier, result_refined) = self.unwrap_refine_base(cur);
+        if result_refined {
+            if f.is_import {
+                if foreign_abi.trust_contract.is_some() {
+                    if self.jpl_for(module) {
+                        return Err(Error::at(
+                            f.span,
+                            format!(
+                                "`#[trust-contract]` on foreign import `{}` is forbidden under `#[profile(\"jpl\")]`: the JPL profile rejects unchecked foreign postcondition assumptions; return the plain C carrier type and validate it in Cinch instead",
+                                f.symbol
+                            ),
+                        ));
+                    }
+                } else if !f.symbol.starts_with("cinch_") {
+                    return Err(Error::at(
+                        f.span,
+                        format!(
+                            "foreign import `{}` has a refined return type, but external C return guarantees are not checked automatically; either return the plain C type and validate it in Cinch, or add `#[trust-contract]` (or `#[trust-contract(\"reason\")]`) to explicitly record this assumption in the build manifest",
+                            f.symbol
+                        ),
+                    ));
+                }
+            }
+        } else if foreign_abi.trust_contract.is_some() {
+            return Err(Error::at(
+                f.span,
+                format!(
+                    "`#[trust-contract]` on foreign import `{}` requires a refined return type; parameter preconditions are checked statically by Cinch without `#[trust-contract]`",
+                    f.symbol
+                ),
+            ));
+        }
         let mut result = self
-            .abi_param(cur)
+            .abi_param(&result_carrier)
             .map_err(|e| Error::at(f.span, e.message))?;
         // The by-value aggregate ABI spelling (the plan note
         // `design/llvm-contract-attributes.md` item 6): `#[byval]`
@@ -14162,7 +14246,7 @@ impl Checker {
                     f.span,
                     crate::diagnostic!(
                         "a foreign result cannot be an aggregate: `{}` follows the platform's by-value struct ABI, which this slice does not guess (foreign function interface specification section 2: reject unsupported layouts); return through an `Out` cell or an `Owned` pointer, or spell the by-value crossing `#[sret]`",
-                        cur
+                        result_carrier
                     ),
                 ));
             }
@@ -14194,14 +14278,23 @@ impl Checker {
             blocking: f.is_import
                 && rows.iter().any(|r| r.labels.iter().any(|l| l.head == "Blocking")),
         };
+        let notes = if f.is_import {
+            match &foreign_abi.trust_contract {
+                None => "foreign import".to_string(),
+                Some(None) => "foreign import (trust-contract)".to_string(),
+                Some(Some(reason)) => format!("foreign import (trust-contract: {reason})"),
+            }
+        } else {
+            "foreign export".to_string()
+        };
         let entry = crate::interface::ForeignExport {
             symbol: f.name.text.clone(),
             abi: "ccall".to_string(),
             external: f.symbol.clone(),
             ty: render_scheme(&Scheme {
-            evidence_params: Vec::new(),
-            con_params: Vec::new(),
-            obligs: Vec::new(),
+                evidence_params: Vec::new(),
+                con_params: Vec::new(),
+                obligs: s.obligs.clone(),
                 params: Vec::new(),
                 idx_params: Vec::new(),
                 val_params: Vec::new(),
@@ -14212,11 +14305,7 @@ impl Checker {
                 ty: ty.clone(),
             }),
             effects: effects.join(", "),
-            notes: if f.is_import {
-                "foreign import".to_string()
-            } else {
-                "foreign export".to_string()
-            },
+            notes,
             kind: if f.is_import { "import" } else { "export" }.to_string(),
             params: params.iter().map(|p| iface_param(p, false)).collect(),
             result: iface_param(&result, true),
@@ -14694,6 +14783,7 @@ impl AttrSite {
             }
             "safety" => "`#[recursion]`, `#[stack]`, `#[no-alloc]`, `#[alloc]`, `#[fip]`, `#[max-complexity]`, `#[max-lines]`, `#[assert-min]`, `#[checked-params]`, `#[no-macros]`, `#[no-raw-ptr]` and `#[deny-warnings]` attach to a function definition (a signature or a top-level equation; attribute annotations specification section 10)".to_string(),
             "byval" | "sret" => "`#[byval]` and `#[sret]` attach to a `foreign` import or export declaration (the by-value aggregate ABI spelling of design/llvm-contract-attributes.md)".to_string(),
+            "trust-contract" => "`#[trust-contract]` attaches only to a `foreign import` declaration".to_string(),
             "repr" => match self {
                 AttrSite::FnDecl | AttrSite::Decl | AttrSite::Ctor => {
                     "`#[repr(...)]` attaches to a `data` or `record` declaration (attribute annotations specification section 4.1)".to_string()
@@ -14705,16 +14795,17 @@ impl AttrSite {
     }
 }
 
-/// The by-value aggregate ABI spelling one foreign declaration selects
-/// (`#[byval]` and `#[sret]`: design/llvm-contract-attributes.md item 6,
-/// the native spelling of the const-pointer-in/results-out aggregate
-/// ABI).
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+/// The by-value aggregate ABI spelling and trusted contract annotation on
+/// one foreign declaration (`#[byval]`, `#[sret]`, `#[trust-contract]`).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(crate) struct ForeignAbi {
     /// `#[byval]`: the aggregate parameters cross by value.
     pub byval: bool,
     /// `#[sret]`: the aggregate result crosses by value.
     pub sret: bool,
+    /// `#[trust-contract]` / `#[trust-contract("reason")]`: explicit trusted
+    /// postcondition contract on a `foreign import`.
+    pub trust_contract: Option<Option<String>>,
 }
 
 /// What one attachment position's attribute list carries (attribute
@@ -24211,6 +24302,21 @@ impl Checker {
                 // section 11's acceptance manifest; foreign function
                 // interface specification section 1).
                 trusted.push(f.external.clone());
+                if f.notes == "foreign import (trust-contract)" {
+                    iface.assumptions.declared.push(format!(
+                        "foreign-contract:{}:{}",
+                        f.external, f.ty
+                    ));
+                } else if let Some(reason) = f
+                    .notes
+                    .strip_prefix("foreign import (trust-contract: ")
+                    .and_then(|s| s.strip_suffix(')'))
+                {
+                    iface.assumptions.declared.push(format!(
+                        "foreign-contract:{}:{} (reason: {reason})",
+                        f.external, f.ty
+                    ));
+                }
             }
         }
         // `eval` uses are build-visible assumptions in the same table as

@@ -1061,6 +1061,11 @@ module Text.Lex where
       else if eq-char c '"' then skip-char s
       else skip-attr-string (skip-char s)
 
+  skip-attr-spaces :: Scan -> Scan
+  skip-attr-spaces s = case peek-char s of
+    Some c | eq-char c ' ' || eq-char c '\t' -> skip-attr-spaces (skip-char s)
+    _ -> s
+
   -- The `= literal` tail of an attribute: up to the closing `]`.
   scan-attr-to-bracket :: Scan -> Scan
   scan-attr-to-bracket s = case peek-char s of
@@ -1139,6 +1144,17 @@ module Text.Lex where
                 Some t -> Tok1 (skip-char s2) (TAttr t)
             else ErrAt (scan-span s0) RefusedAttr
           else ErrAt (scan-span s0) RefusedAttr
+        else if eq-char c ' ' || eq-char c '\t' then
+          let s1b = skip-attr-spaces s1 in
+          case peek-char s1b of
+            Some q | eq-char q '"' ->
+              let s2 = skip-attr-string (skip-char s1b) in
+              if is-close-bracket s2
+              then case bytes-to-string-at (scan-src s2) start (scan-off s2) of
+                None -> ErrAt (scan-span s0) RefusedAttr
+                Some t -> Tok1 (skip-char s2) (TAttr t)
+              else ErrAt (scan-span s0) RefusedAttr
+            _ -> ErrAt (scan-span s0) RefusedAttr
         else if eq-char c ']' then Tok1 (skip-char s1) (TAttr name)
         else ErrAt (scan-span s0) RefusedAttr
 

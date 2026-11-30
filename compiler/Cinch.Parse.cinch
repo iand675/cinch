@@ -1013,6 +1013,12 @@ module Cinch.Parse where
       Some (family, if open == end then Ok "byval" else Err "`#[byval]` takes no arguments")
     else if family == "sret" then
       Some (family, if open == end then Ok "sret" else Err "`#[sret]` takes no arguments")
+    else if family == "trust-contract" then
+      Some (family, if open == end then Ok "trust-contract" else parsed-trust-contract-attr arg)
+    else if string-starts-with "trust-contract=" (string-strip text) then
+      Some ("trust-contract", parsed-trust-contract-attr (string-strip (string-drop 15 (string-strip text))))
+    else if string-starts-with "trust-contract " (string-strip text) then
+      Some ("trust-contract", parsed-trust-contract-attr (string-strip (string-drop 15 (string-strip text))))
     else if family == "unroll" then Some (family, parsed-unroll arg)
     else if string-strip text == "unroll disable" then Some ("unroll", Ok "0")
     else None
@@ -1060,6 +1066,16 @@ module Cinch.Parse where
           Err reason -> Err ("`" <> inner <> "` is not an allocation bound: " <> reason)
       else Err ("`" <> inner <> "` is not an allocation assertion: `#[alloc]` takes `\"once\"` or `\"bounded(n)\"`")
 
+  parsed-trust-contract-attr :: String -> Result String String
+  parsed-trust-contract-attr raw =
+    let s = string-strip raw in
+    let n = string-length s in
+    if 2 <= n && string-starts-with "\"" s && string-ends-with "\"" s then
+      let inner = string-take (n - 2) (string-drop 1 s) in
+      if string-length (string-strip inner) > 0 then Ok ("trust-contract:" <> inner)
+      else Err "`#[trust-contract]` takes no arguments or one non-empty quoted audit reason (e.g. `#[trust-contract(\"POSIX read returns -1..=count\")]`)"
+    else Err "`#[trust-contract]` takes no arguments or one non-empty quoted audit reason (e.g. `#[trust-contract(\"POSIX read returns -1..=count\")]`)"
+
   hint-family :: String -> String
   hint-family family = if family == "noinline" then "inline" else family
   prior-function-hint :: String -> String -> List Decl -> Bool
@@ -1068,7 +1084,8 @@ module Cinch.Parse where
     (DUnrollHint sp owner hint) : rest -> (name == owner && family == "unroll") || prior-function-hint name family rest
     (DInlineHint sp owner hint) : rest ->
       let category = (case hint of
-        Ok value | (value == "cold" || value == "multiversion" || value == "no-alloc" || value == "fip" || value == "no-raw-ptr" || value == "byval" || value == "sret") -> value
+        Ok value | (value == "cold" || value == "multiversion" || value == "no-alloc" || value == "fip" || value == "no-raw-ptr" || value == "byval" || value == "sret" || value == "trust-contract") -> value
+        Ok value | string-starts-with "trust-contract:" value -> "trust-contract"
         Ok value | string-starts-with "alloc=" value -> "alloc"
         other -> "inline") in
       (name == owner && family == category) || prior-function-hint name family rest
@@ -1077,10 +1094,23 @@ module Cinch.Parse where
   repeated-hint name hints = case hints of
     [] -> None
     (sp, prior, hint) : rest -> if hint-family name == hint-family prior then Some prior else repeated-hint name rest
-  attach-hints :: String -> List (Span, String, Result String String) -> List Decl -> List Decl
-  attach-hints name hints prior = case hints of
+  attach-hints-for-decl :: Decl -> String -> List (Span, String, Result String String) -> List Decl -> List Decl
+  attach-hints-for-decl decl name hints prior = case hints of
     [] -> prior
-    (sp, family, value) : rest -> let category = hint-family family in
+    (sp, family, value) : rest ->
+      if family == "trust-contract" then
+        let checked = case decl of
+              DForeign _ direction _ _ _ _ ->
+                if direction == "import" then
+                  (case repeated-hint family rest of
+                    Some _ -> Err "two `trust-contract` attributes on one construct"
+                    None -> if prior-function-hint name "trust-contract" prior then
+                      Err "two `trust-contract` attributes on one construct"
+                      else value)
+                else Err "`#[trust-contract]` attaches to a `foreign import` declaration, not `foreign export`"
+              other -> Err "`#[trust-contract]` attaches only to a `foreign import` declaration" in
+        (DInlineHint sp name checked) : (attach-hints-for-decl decl name rest prior)
+      else let category = hint-family family in
       let hint = (case repeated-hint family rest of
         Some earlier -> if earlier == family then Err ("two `" <> family <> "` attributes on one construct") else Err "one function carries one inline hint"
         None -> if prior-function-hint name category prior then
@@ -1090,7 +1120,14 @@ module Cinch.Parse where
            else if category == "alloc" || category == "fip" || category == "no-alloc" then Err ("two `" <> category <> "` attributes on one construct")
            else Err "one function carries one inline hint")
           else value) in
-      (if family == "unroll" then DUnrollHint sp name hint else DInlineHint sp name hint) : (attach-hints name rest prior)
+      (if family == "unroll" then DUnrollHint sp name hint else DInlineHint sp name hint) : (attach-hints-for-decl decl name rest prior)
+  attach-bad-target-hints :: List (Span, String, Result String String) -> List Decl -> List Decl
+  attach-bad-target-hints hints prior = case hints of
+    [] -> prior
+    (sp, family, value) : rest ->
+      let msg = if family == "trust-contract" then "`#[trust-contract]` attaches only to a `foreign import` declaration"
+            else "expected a function declaration after a function hint" in
+      (DInlineHint sp "" (Err msg)) : (attach-bad-target-hints rest prior)
 
   -- ------------------------------------------------------------------
   -- Test & Benchmark pragmas:
@@ -1574,8 +1611,8 @@ module Cinch.Parse where
             let with-hints = (case hints of
               [] -> acc
               _ -> case inline-subject d of
-                Some name -> attach-hints name hints acc
-                None -> (DInlineHint (sp-of t) "" (Err "expected a function declaration after a function hint")) : acc) in
+                Some name -> attach-hints-for-decl d name hints acc
+                None -> attach-bad-target-hints hints acc) in
             let with-tests = attach-test-attrs d tests with-hints in
             decls-loop tail src fix (d : with-tests)
           PBad -> PBad))
@@ -3268,7 +3305,7 @@ module Cinch.Parse where
           [] -> POk (PVar (sp-of t) s) rest
       TAttr text -> (case inline-attribute text of
         Some (family, hint) -> (case parse-pat-atomic rest src of
-          POk subject more -> POk (PUnmodeled (sp-of t) ("`" <> family <> "` is a hint on a function declaration")) more
+          POk subject more -> POk (PUnmodeled (sp-of t) (if family == "trust-contract" then "`#[trust-contract]` attaches only to a `foreign import` declaration" else "`" <> family <> "` is a hint on a function declaration")) more
           PBad -> PBad)
         None -> PBad)
       TCon s -> parse-named-pat (sp-of t) s rest src True
