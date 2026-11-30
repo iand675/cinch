@@ -22,6 +22,7 @@ module Kafka where
   import Kafka.Network.Auth.Sasl
   import Kafka.Network.Transport
   import Kafka.Network.Connection
+  import Kafka.Network.Cluster
   import Kafka.Client.Mock.Cluster
   import Kafka.Client.Producer
   import Kafka.Client.Consumer
@@ -49,6 +50,7 @@ module Kafka where
   export module Kafka.Network.Auth.Sasl
   export module Kafka.Network.Transport
   export module Kafka.Network.Connection
+  export module Kafka.Network.Cluster
   export module Kafka.Client.Mock.Cluster
   export module Kafka.Client.Producer
   export module Kafka.Client.Consumer

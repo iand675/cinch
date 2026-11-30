@@ -7,14 +7,16 @@
 --      `Kafka.Client.Group`, `Kafka.Streams.Driver`), AND
 --   2. The exhaustively model-checked `machine` specifications in `Kafka.Client.Spec`.
 --
--- All 4 kernels are universally verified across their full unbounded bit-vector
--- state spaces by machine-checked `by bv_decide` LRAT `KernelCert` proofs (verified
--- by both the Rust seed and the Stage 3 self-hosted compiler), eliminating
--- model-code drift and finite-state truncation gaps.
+-- Scalar bit-vector proofs below cover their stated transition predicates; they
+-- do not prove a remote broker, network, or storage implementation. In particular
+-- broker deduplication is an EXTERNAL environment assumption, exercised by the
+-- native mock, while client sequence/recovery transitions are shipped code.
 module Kafka.Client.Kernel where
 
   import Data.Bool
   import Data.Machine
+  import Data.Nat
+  import Data.Option
 
   -- Result packing helpers (`next-state | (ok << 4)`)
   export kernel-pack, kernel-next, kernel-ok
@@ -23,21 +25,26 @@ module Kafka.Client.Kernel where
   export txn-phase-uninit, txn-phase-ready, txn-phase-in-txn, txn-phase-fenced, txn-phase-closed
   export txn-evt-init, txn-evt-begin, txn-evt-add-part, txn-evt-produce
   export txn-evt-commit, txn-evt-abort, txn-evt-fenced, txn-evt-close
+  export txn-evt-reinit
   export txn-kernel-is-fence-code, txn-kernel-step
+
+  txn-evt-reinit :: U8
+  txn-evt-reinit = 8
 
   -- 2. Cooperative sticky rebalance & partition ownership kernel
   export owner-none, owner-c0, owner-c1, owner-both
   export rebal-kernel-transfer, rebal-kernel-epoch-advances
 
-  -- 3. Idempotent producer sequence & broker deduplication kernel
+  -- 3. Idempotent producer client sequence and external broker contract
   export idem-accept-commit, idem-duplicate-dedup, idem-out-of-order-gap
-  export idem-kernel-broker-check, idem-kernel-advance-seq
+  export idem-kernel-broker-check, idem-kernel-advance-seq, idem-kernel-client-result
 
   -- 4. Kafka Streams task lifecycle & changelog recovery kernel
   export st-phase-created, st-phase-restoring, st-phase-running, st-phase-committing, st-phase-closed
   export st-evt-start-restore, st-evt-restore-done, st-evt-process
   export st-evt-begin-commit, st-evt-finish-commit, st-evt-crash, st-evt-close
   export streams-kernel-step
+  export StreamsRecovery, streams-recovery-empty, streams-recovery-step, st-evt-replay
 
   -- =========================================================================
   -- 0. Packed Kernel Transition Result (`lo4 = next-state`, `bit4 = ok`)
@@ -132,6 +139,9 @@ module Kafka.Client.Kernel where
       kernel-pack txn-phase-fenced 1
     else if eq-u8 evt txn-evt-close then
       kernel-pack txn-phase-closed 1
+    else if eq-u8 evt txn-evt-reinit then
+      if eq-u8 epoch-ok 1 then kernel-pack txn-phase-ready 1
+      else kernel-pack txn-phase-fenced 0
     else if eq-u8 phase txn-phase-uninit then
       if eq-u8 evt txn-evt-init then kernel-pack txn-phase-ready 1
       else kernel-pack txn-phase-uninit 0
@@ -270,6 +280,18 @@ module Kafka.Client.Kernel where
   idem-kernel-advance-seq cur delta =
     bit-and-i32 (wrapping-add-i32 cur delta) 0x7FFFFFFF
 
+  -- | Only a successful (including deduplicated) acknowledgement advances the
+  -- client's sequence. Retries reuse the original encoded batch and sequence.
+  #[inline(always)]
+  idem-kernel-client-result :: I32 -> I32 -> U8 -> I32
+  idem-kernel-client-result cur delta acknowledged =
+    if eq-u8 acknowledged 1 then idem-kernel-advance-seq cur delta else cur
+
+  proof idem-kernel-unacknowledged-preserves-sequence ::
+    (cur :: I32) -> (delta :: I32) ->
+    Eq (idem-kernel-client-result cur delta 0) cur
+  proof idem-kernel-unacknowledged-preserves-sequence cur delta = by bv_decide
+
   -- | LRAT Proof 7: Broker sequence check partitions all 2^64 `(client, broker)` pairs
   -- cleanly — duplicates (`client < broker`) are NEVER accepted as new commits!
   proof idem-kernel-no-duplicate-accept ::
@@ -382,3 +404,50 @@ module Kafka.Client.Kernel where
     Eq (kernel-next (streams-kernel-step st-phase-closed caught-up evt)) st-phase-closed
     && Eq (kernel-ok (streams-kernel-step st-phase-closed caught-up evt)) 0
   proof streams-kernel-closed-absorbing caught-up evt = by bv_decide
+
+  -- | The checkpoint counters actually stored by the shipped Streams driver.
+  -- A finish-commit publishes one atomic checkpoint; its persistence and atomic
+  -- coordination with remote outputs/source offsets belong to the environment.
+  record StreamsRecovery where
+    phase :: U8
+    changelog-end :: Nat
+    store-offset :: Nat
+    processed-src :: Nat
+    committed-src :: Nat
+
+  streams-recovery-empty :: StreamsRecovery
+  streams-recovery-empty = StreamsRecovery {
+    phase = st-phase-created, changelog-end = 0, store-offset = 0,
+    processed-src = 0, committed-src = 0
+  }
+
+  st-evt-replay :: U8
+  st-evt-replay = 7
+
+  streams-recovery-step :: StreamsRecovery -> U8 -> Option StreamsRecovery
+  streams-recovery-step s evt =
+    if eq-u8 evt st-evt-replay then
+      if eq-u8 s.phase st-phase-restoring && s.store-offset < s.changelog-end then
+        Some (StreamsRecovery {
+          phase = s.phase, changelog-end = s.changelog-end,
+          store-offset = s.changelog-end, processed-src = s.processed-src,
+          committed-src = s.committed-src
+        })
+      else None
+    else
+      let caught = if s.store-offset == s.changelog-end then (1 :: U8) else 0 in
+      let step = streams-kernel-step s.phase caught evt in
+      if ne-u8 (kernel-ok step) 1 then None
+      else if eq-u8 evt st-evt-begin-commit && s.processed-src == s.committed-src then None
+      else
+        let finished = eq-u8 evt st-evt-finish-commit in
+        let crashed = eq-u8 evt st-evt-crash in
+        let restored = eq-u8 evt st-evt-restore-done in
+        Some (StreamsRecovery {
+          phase = kernel-next step,
+          changelog-end = if finished then s.processed-src else s.changelog-end,
+          store-offset = if crashed then 0 else if finished then s.processed-src else s.store-offset,
+          processed-src = if crashed || restored then s.committed-src
+            else if eq-u8 evt st-evt-process then s.processed-src + 1 else s.processed-src,
+          committed-src = if finished then s.processed-src else s.committed-src
+        })

@@ -27,6 +27,7 @@ module Kafka.Client.Mock.Cluster where
   import Kafka.Protocol.Message
   import Kafka.Protocol.ApiVersions
   import Kafka.Protocol.RecordBatch
+  import Kafka.Client.Kernel
   import Kafka.Network.FrameParser
   import Kafka.Network.Transport
   import Kafka.Protocol.Generated.RequestHeader as ReqHdr
@@ -90,6 +91,7 @@ module Kafka.Client.Mock.Cluster where
   export mock-cluster-state-new, mock-cluster-add-topic, mock-cluster-inject-fault, mock-cluster-clear-faults
   export mock-cluster-new, mock-cluster-transport, mock-cluster-read-state, mock-cluster-modify-state
   export mock-handle-frame
+  export mock-cluster-drop-produce-acks
 
   record MockPartitionLog where
     partition-id :: I32
@@ -204,6 +206,11 @@ module Kafka.Client.Mock.Cluster where
       faults = Cons f st.faults,
       sasl-plain-user = st.sasl-plain-user
     }
+
+  -- | Commit Produce normally, then lose its response. The next retry exercises
+  -- the external broker deduplication contract rather than a client-only model.
+  mock-cluster-drop-produce-acks :: I32 -> MockClusterState -> MockClusterState
+  mock-cluster-drop-produce-acks count st = mock-cluster-inject-fault 0 -1 count st
 
   mock-cluster-clear-faults :: MockClusterState -> MockClusterState
   mock-cluster-clear-faults st =
@@ -376,50 +383,87 @@ module Kafka.Client.Mock.Cluster where
     Nil -> acc
     Cons _ rest -> count-recs-i64 rest (wrapping-add-i64 acc 1)
 
-  append-to-partition :: I32 -> RecordBatch -> List MockPartitionLog -> Option (I64, List MockPartitionLog)
-  append-to-partition pid batch xs = case xs of
+  same-producer :: RecordBatch -> RecordBatch -> Bool
+  same-producer a b =
+    eq-i64 a.producer-id b.producer-id && eq-i16 a.producer-epoch b.producer-epoch
+
+  duplicate-offset :: RecordBatch -> List RecordBatch -> Option I64
+  duplicate-offset batch xs = case xs of
     Nil -> None
+    Cons old rest ->
+      if same-producer batch old && eq-i32 batch.base-sequence old.base-sequence
+        && eq-i32 batch.last-offset-delta old.last-offset-delta then Some old.base-offset
+      else duplicate-offset batch rest
+
+  expected-sequence :: RecordBatch -> List RecordBatch -> I32 -> I32
+  expected-sequence batch xs next = case xs of
+    Nil -> next
+    Cons old rest ->
+      let n = (if same-producer batch old
+        then idem-kernel-advance-seq old.base-sequence (wrapping-add-i32 old.last-offset-delta 1)
+        else next) in
+      expected-sequence batch rest n
+
+  -- EXTERNAL broker contract implemented by this test environment only. Exact
+  -- duplicate lookup precedes sequence comparison, including modulo-2^31 wrap.
+  check-producer-sequence :: RecordBatch -> List RecordBatch -> Result I16 (Option I64)
+  check-producer-sequence batch batches =
+    if lt-i64 batch.producer-id 0 then Ok None
+    else case duplicate-offset batch batches of
+      Some off -> Ok (Some off)
+      None ->
+        let expected = expected-sequence batch batches 0 in
+        let check = idem-kernel-broker-check (wrapping-i32-to-u32 batch.base-sequence) (wrapping-i32-to-u32 expected) in
+        if eq-u8 check idem-accept-commit then Ok None
+        else Err 45
+
+  append-to-partition :: I32 -> RecordBatch -> List MockPartitionLog -> Result I16 (I64, List MockPartitionLog)
+  append-to-partition pid batch xs = case xs of
+    Nil -> Err 3
     Cons pl rest ->
       if eq-i32 pl.partition-id pid then
-        let assigned-off = pl.next-offset in
-        let cnt = count-recs-i64 batch.records 0 in
-        let stamped = RecordBatch {
-          base-offset = assigned-off,
-          partition-leader-epoch = 0,
-          attributes = batch.attributes,
-          last-offset-delta = batch.last-offset-delta,
-          base-timestamp = batch.base-timestamp,
-          max-timestamp = batch.max-timestamp,
-          producer-id = batch.producer-id,
-          producer-epoch = batch.producer-epoch,
-          base-sequence = batch.base-sequence,
-          records = batch.records
-        } in
-        let pl1 = MockPartitionLog {
-          partition-id = pl.partition-id,
-          batches = list-append pl.batches [stamped],
-          next-offset = wrapping-add-i64 assigned-off cnt,
-          log-start-offset = pl.log-start-offset
-        } in
-        Some (assigned-off, Cons pl1 rest)
+        case check-producer-sequence batch pl.batches of
+          Err code -> Err code
+          Ok (Some off) -> Ok (off, xs)
+          Ok None ->
+            let assigned-off = pl.next-offset in
+            let cnt = count-recs-i64 batch.records 0 in
+            let stamped = RecordBatch {
+              base-offset = assigned-off,
+              partition-leader-epoch = 0,
+              attributes = batch.attributes,
+              last-offset-delta = batch.last-offset-delta,
+              base-timestamp = batch.base-timestamp,
+              max-timestamp = batch.max-timestamp,
+              producer-id = batch.producer-id,
+              producer-epoch = batch.producer-epoch,
+              base-sequence = batch.base-sequence,
+              records = batch.records
+            } in
+            let pl1 = MockPartitionLog {
+              partition-id = pid, batches = list-append pl.batches [stamped],
+              next-offset = wrapping-add-i64 assigned-off cnt,
+              log-start-offset = pl.log-start-offset
+            } in
+            Ok (assigned-off, Cons pl1 rest)
       else
         case append-to-partition pid batch rest of
-          None -> None
-          Some (off, rest1) -> Some (off, Cons pl rest1)
+          Err code -> Err code
+          Ok (off, rest1) -> Ok (off, Cons pl rest1)
 
-  append-to-topic :: String -> I32 -> RecordBatch -> List MockTopicState -> Option (I64, List MockTopicState)
+  append-to-topic :: String -> I32 -> RecordBatch -> List MockTopicState -> Result I16 (I64, List MockTopicState)
   append-to-topic tname pid batch xs = case xs of
-    Nil -> None
+    Nil -> Err 3
     Cons ts rest ->
       if eq-i64 (string-compare ts.name tname) 0 then
         case append-to-partition pid batch ts.partitions of
-          None -> None
-          Some (off, parts1) ->
-            Some (off, Cons (MockTopicState { name = ts.name, partitions = parts1 }) rest)
+          Err code -> Err code
+          Ok (off, parts1) ->
+            Ok (off, Cons (MockTopicState { name = ts.name, partitions = parts1 }) rest)
       else
         case append-to-topic tname pid batch rest of
-          None -> None
-          Some (off, rest1) -> Some (off, Cons ts rest1)
+          Err code -> Err code
+          Ok (off, rest1) -> Ok (off, Cons ts rest1)
 
   process-produce-parts :: String -> List PReq.PartitionProduceData -> MockClusterState -> (MockClusterState, List PResp.PartitionProduceResponse)
   process-produce-parts tname pds st = case pds of
@@ -440,18 +484,18 @@ module Kafka.Client.Mock.Cluster where
           })
         Ok batch ->
           case append-to-topic tname pd.index batch st.topics of
-            None ->
+            Err code ->
               (st, PResp.PartitionProduceResponse {
                 index = pd.index,
-                error-code = 3, -- UNKNOWN_TOPIC_OR_PARTITION
+                error-code = code,
                 base-offset = -1,
                 log-append-time-ms = -1,
                 log-start-offset = 0,
                 record-errors = empty-kafka-array,
-                error-message = mk-kafka-string "unknown topic or partition",
+                error-message = mk-kafka-string "unknown partition or invalid producer sequence",
                 current-leader = PResp.default-produce-response-leader-id-and-epoch
               })
-            Some (base-off, topics1) ->
+            Ok (base-off, topics1) ->
               let next-st = MockClusterState {
                 cluster-id = st.cluster-id,
                 broker-host = st.broker-host,
@@ -1356,7 +1400,11 @@ module Kafka.Client.Mock.Cluster where
                             faults = faults1,
                             sasl-plain-user = st.sasl-plain-user
                           } in
-                          (st1, Err (kafka-error-from-code fault-code "mock injected fault"))
+                          if eq-i16 api-key api-key-produce && eq-i16 fault-code -1 then
+                            case handle-produce api-ver body st1 of
+                              Err e -> (st1, Err e)
+                              Ok (committed, _) -> (committed, Err (kafka-error-from-code 7 "mock lost Produce acknowledgement"))
+                          else (st1, Err (kafka-error-from-code fault-code "mock injected fault"))
                         (None, _) ->
                           let handled = (
                             if eq-i16 api-key api-key-api-versions then handle-api-versions api-ver st

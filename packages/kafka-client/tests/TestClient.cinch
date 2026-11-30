@@ -13,6 +13,7 @@ module TestClient where
   import Data.Result
   import Data.String
   import Kafka
+  import Kafka.Client.Kernel
   import Kafka.Protocol.Compression.Types
   import Kafka.Protocol.RecordBatch
   import Kafka.Protocol.Wire
@@ -169,13 +170,79 @@ module TestClient where
     Nil -> 0
     Cons ma rest -> wrapping-add-i64 (list-len-i64 ma.partitions 0) (total-assigned-parts rest)
 
+  test-producer-buffer-recovery :: forall (r :: Region). using (io :: Io r) => Unit ->{IO r, Mut r, Cancel r} Result String Unit
+  test-producer-buffer-recovery _ =
+    let cluster = mock-cluster-new (mock-cluster-add-topic "buffered" 1 (mock-cluster-state-new "buffered")) in
+    case connect-mock cluster "buffered" of
+      Err e -> Err e
+      Ok conn ->
+        case producer-from-connection default-producer-config conn of
+          Err e -> Err (kafka-error-message e)
+          Ok prod ->
+            let _ = producer-enqueue prod "buffered" None (Some (string-to-bytes "one")) Nil in
+            let _ = producer-enqueue prod "buffered" None (Some (string-to-bytes "two")) Nil in
+            let _ = mock-cluster-modify-state cluster (mock-cluster-inject-fault 0 7 4) in
+            and-then (assert-true "failed buffered flush is reported" (case producer-flush prod of Err _ -> True; Ok _ -> False)) (\_ ->
+            and-then (case producer-flush prod of
+              Err e -> Err (kafka-error-message e)
+              Ok metadata -> assert-eq-i64 "retry flush retains pending batch" (list-len-i64 metadata 0) 1) (\_ ->
+            and-then (case producer-flush prod of
+              Err e -> Err (kafka-error-message e)
+              Ok metadata -> assert-eq-i64 "acknowledged buffer drains once" (list-len-i64 metadata 0) 0) (\_ ->
+            let snapshot = mock-cluster-read-state cluster in
+            let _ = producer-close prod in
+            case topic-batches "buffered" snapshot.topics of
+              Cons batch Nil -> assert-eq-i64 "both buffered records survive failure" (list-len-i64 batch.records 0) 2
+              _ -> Err "buffer recovery appended an unexpected number of batches")))
+
+  member-parts :: String -> List MemberAssignment -> List TopicPartition
+  member-parts mid assignments = case assignments of
+    Nil -> Nil
+    Cons assignment rest ->
+      if eq-i64 (string-compare mid assignment.member-id) 0 then assignment.partitions
+      else member-parts mid rest
+
+  test-cooperative-join :: Unit -> Result String Unit
+  test-cooperative-join _ =
+    let owned = [
+      TopicPartition { topic = "join", partition = 0 }, TopicPartition { topic = "join", partition = 1 },
+      TopicPartition { topic = "join", partition = 2 }, TopicPartition { topic = "join", partition = 3 }
+    ] in
+    let joined = [
+      MemberSubscription { member-id = "old", topics = ["join"], owned-partitions = owned },
+      MemberSubscription { member-id = "new", topics = ["join"], owned-partitions = Nil }
+    ] in
+    let first = assign-partitions CooperativeStickyAssignor [("join", 4)] joined in
+    let released = [
+      MemberSubscription { member-id = "old", topics = ["join"], owned-partitions = member-parts "old" first },
+      MemberSubscription { member-id = "new", topics = ["join"], owned-partitions = Nil }
+    ] in
+    let second = assign-partitions CooperativeStickyAssignor [("join", 4)] released in
+    and-then (assert-eq-i64 "old owner retains balanced half" (list-len-i64 (member-parts "old" first) 0) 2) (\_ ->
+    and-then (assert-eq-i64 "new member waits for revocation" (list-len-i64 (member-parts "new" first) 0) 0) (\_ ->
+    and-then (assert-eq-i64 "new member acquires revoked half" (list-len-i64 (member-parts "new" second) 0) 2) (\_ ->
+    assert-eq-i64 "second round owns all partitions" (total-assigned-parts second) 4)))
+
   test-assignors :: Unit -> Result String Unit
   test-assignors _ =
+    and-then (test-cooperative-join ()) (\_ ->
     let topics = [("orders", 3), ("payments", 2)] in
     let subs = [
       MemberSubscription { member-id = "m1", topics = ["orders", "payments"], owned-partitions = [TopicPartition { topic = "orders", partition = 0 }] },
       MemberSubscription { member-id = "m2", topics = ["orders", "payments"], owned-partitions = Nil }
     ] in
+    let revoking = [
+      MemberSubscription { member-id = "old", topics = Nil, owned-partitions = [TopicPartition { topic = "orders", partition = 0 }] },
+      MemberSubscription { member-id = "new", topics = ["orders"], owned-partitions = Nil }
+    ] in
+    let revoked = [
+      MemberSubscription { member-id = "old", topics = Nil, owned-partitions = Nil },
+      MemberSubscription { member-id = "new", topics = ["orders"], owned-partitions = Nil }
+    ] in
+    and-then (assert-eq-i64 "cooperative waits for old owner to revoke"
+      (total-assigned-parts (assign-partitions CooperativeStickyAssignor [("orders", 1)] revoking)) 0) (\_ ->
+    and-then (assert-eq-i64 "cooperative assigns after revocation"
+      (total-assigned-parts (assign-partitions CooperativeStickyAssignor [("orders", 1)] revoked)) 1) (\_ ->
     and-then (assert-eq-i64 "range total=5" (total-assigned-parts (assign-partitions RangeAssignor topics subs)) 5) (\_ ->
     and-then (assert-eq-i64 "round-robin total=5" (total-assigned-parts (assign-partitions RoundRobinAssignor topics subs)) 5) (\_ ->
     and-then (assert-eq-i64 "sticky total=5" (total-assigned-parts (assign-partitions StickyAssignor topics subs)) 5) (\_ ->
@@ -194,13 +261,13 @@ module TestClient where
       Ok asgn-bytes ->
         case decode-assignment asgn-bytes of
           Err we -> Err (wire-error-message we)
-          Ok dec-tps -> assert-eq-i64 "asgn tps len" (list-len-i64 dec-tps 0) 2)))))
+          Ok dec-tps -> assert-eq-i64 "asgn tps len" (list-len-i64 dec-tps 0) 2))))))))
 
   -- ---------------------------------------------------------------------------
   -- 5. End-to-End Wire Client over MockCluster
   -- ---------------------------------------------------------------------------
 
-  connect-mock :: forall (r :: Region). using (io :: Io r) => MockCluster r -> String ->{IO r, Mut r} Result String (BrokerConnection r)
+  connect-mock :: forall (r :: Region). using (io :: Io r) => MockCluster r -> String ->{IO r, Mut r, Cancel r} Result String (BrokerConnection r)
   connect-mock cluster client-id =
     let tr = mock-cluster-transport cluster in
     let addr = BrokerAddress { host = "127.0.0.1", port = 9092 } in
@@ -214,7 +281,7 @@ module TestClient where
       Err e -> Err (string-concat "conn-from-transport failed: " (kafka-error-message e))
       Ok conn -> Ok conn
 
-  test-produce-codec :: forall (r :: Region). using (io :: Io r) => MockCluster r -> String -> CompressionCodec ->{IO r, Mut r} Result String Unit
+  test-produce-codec :: forall (r :: Region). using (io :: Io r) => MockCluster r -> String -> CompressionCodec ->{IO r, Mut r, Cancel r} Result String Unit
   test-produce-codec cluster label codec =
     case connect-mock cluster (string-concat "prod-" label) of
       Err e -> Err e
@@ -243,7 +310,7 @@ module TestClient where
             let _ = producer-close prod in
             res
 
-  test-e2e-mock-cluster :: forall (r :: Region). using (io :: Io r) => Unit ->{IO r, Mut r} Result String Unit
+  test-e2e-mock-cluster :: forall (r :: Region). using (io :: Io r) => Unit ->{IO r, Mut r, Cancel r} Result String Unit
   test-e2e-mock-cluster _ =
     let st0 = mock-cluster-state-new "mock-cluster-1" in
     let cluster = mock-cluster-new st0 in
@@ -252,9 +319,9 @@ module TestClient where
       Ok admin-conn ->
         let admin = admin-from-connection default-admin-config admin-conn in
         and-then (case admin-create-topics admin [
-            NewTopic { name = "events", num-partitions = 3, replication-factor = 1 },
-            NewTopic { name = "orders", num-partitions = 2, replication-factor = 1 },
-            NewTopic { name = "temp-topic", num-partitions = 1, replication-factor = 1 }
+            NewTopic { name = "events", num-partitions = 3, replication-factor = 1, configs = Nil },
+            NewTopic { name = "orders", num-partitions = 2, replication-factor = 1, configs = Nil },
+            NewTopic { name = "temp-topic", num-partitions = 1, replication-factor = 1, configs = Nil }
           ] of
           Err e -> Err (string-concat "create-topics: " (kafka-error-message e))
           Ok res -> assert-eq-i64 "created 3 topics" (list-len-i64 res 0) 3) (\_ ->
@@ -335,32 +402,38 @@ module TestClient where
         and-then (case connect-mock cluster "group-client-1" of
           Err e -> Err e
           Ok gconn ->
+            let gpool = pool-from-connection default-connection-config gconn in
             let res = (
-              and-then (case find-group-coordinator gconn "group-alpha" 0 of
+              and-then (case find-group-coordinator gpool "group-alpha" 0 of
                 Err e -> Err (string-concat "find-coordinator: " (kafka-error-message e))
                 Ok addr -> assert-eq-i32 "coordinator port 9092" addr.port 9092) (\_ ->
               let gcfg = default-group-config "group-alpha" ["events"] in
-              and-then (case group-join-and-sync gconn gcfg CooperativeStickyAssignor [("events", 3)] of
+              and-then (case group-join-and-sync gpool gcfg CooperativeStickyAssignor [("events", 3)] of
                 Err e -> Err (string-concat "join-and-sync: " (kafka-error-message e))
                 Ok mem ->
                   and-then (assert-eq-str "leader assigned" mem.leader-id mem.member-id) (\_ ->
                   and-then (assert-eq-i64 "assigned 3 partitions" (list-len-i64 mem.assigned-partitions 0) 3) (\_ ->
-                  and-then (case group-heartbeat gconn mem of Err e -> Err (kafka-error-message e); Ok _ -> Ok ()) (\_ ->
+                  and-then (case group-rejoin-and-sync gpool gcfg CooperativeStickyAssignor [("events", 3)] mem mem.assigned-partitions of
+                    Err e -> Err (kafka-error-message e)
+                    Ok next ->
+                      and-then (assert-eq-str "rejoin preserves member ID" next.member-id mem.member-id) (\_ ->
+                      and-then (assert-true "rejoin advances generation" (gt-i32 next.generation-id mem.generation-id)) (\_ ->
+                      case group-heartbeat gpool next of Err e -> Err (kafka-error-message e); Ok _ -> Ok ()))) (\_ ->
                   and-then (case admin-list-groups admin of
                     Err e -> Err (kafka-error-message e)
                     Ok gs -> assert-true "list-groups >= 1" (ge-i64 (list-len-i64 gs 0) 1)) (\_ ->
                   and-then (case admin-describe-groups admin ["group-alpha"] of
                     Err e -> Err (kafka-error-message e)
                     Ok ds -> assert-eq-i64 "describe-groups 1" (list-len-i64 ds 0) 1) (\_ ->
-                  case group-leave gconn mem of Err e -> Err (kafka-error-message e); Ok _ -> Ok ())))))) (\_ ->
-              and-then (case consumer-group-v2-heartbeat gconn "kip848-grp" "" 0 ["events"] of
+                  case group-leave gpool mem of Err e -> Err (kafka-error-message e); Ok _ -> Ok ())))))) (\_ ->
+              and-then (case consumer-group-v2-heartbeat gpool "kip848-grp" "" 0 ["events"] of
                 Err e -> Err (string-concat "kip848: " (kafka-error-message e))
                 Ok st -> assert-eq-i32 "kip848 epoch 1" st.member-epoch 1) (\_ ->
-              case share-group-heartbeat gconn "kip932-share" "" 0 ["events"] of
+              case share-group-heartbeat gpool "kip932-share" "" 0 ["events"] of
                 Err e -> Err (string-concat "kip932: " (kafka-error-message e))
                 Ok st -> assert-eq-i32 "kip932 epoch 1" st.member-epoch 1)))
             ) in
-            let _ = conn-close gconn in
+            let _ = pool-close gpool in
             res) (\_ ->
         -- Transactions
         and-then (case connect-mock cluster "txn-1" of
@@ -369,19 +442,30 @@ module TestClient where
             case txn-producer-from-connection (default-transaction-config "tx-orders-1") tconn of
               Err e -> Err (kafka-error-message e)
               Ok txp ->
+                let identity = txn-init txp in
                 let res = (
-                  and-then (case txn-init txp of
+                  and-then (case identity of
                     Err e -> Err (string-concat "txn-init: " (kafka-error-message e))
                     Ok (pid, _) -> assert-true "txn pid >= 1000" (ge-i64 pid 1000)) (\_ ->
                   and-then (assert-true "txn-send outside txn rejected" (case txn-send txp "orders" 0 None (Some (string-to-bytes "bad")) Nil of Err _ -> True; Ok _ -> False)) (\_ ->
                   and-then (case txn-begin txp of Err e -> Err (kafka-error-message e); Ok _ -> Ok ()) (\_ ->
                   and-then (case txn-send txp "orders" 0 (Some (string-to-bytes "txk")) (Some (string-to-bytes "txv")) Nil of
                     Err e -> Err (string-concat "txn-send: " (kafka-error-message e))
-                    Ok md -> assert-eq-str "txn-send topic" md.topic "orders") (\_ ->
-                  and-then (case txn-send-offsets txp "group-alpha" of
+                    Ok md ->
+                      and-then (assert-eq-str "txn-send topic" md.topic "orders") (\_ ->
+                      case identity of
+                        Err e -> Err (kafka-error-message e)
+                        Ok (pid, epoch) ->
+                          let snapshot = mock-cluster-read-state cluster in
+                          assert-transaction-batch pid epoch (topic-batches "orders" snapshot.topics))) (\_ ->
+                  and-then (case txn-send-offsets txp (TxnGroupMetadata { group-id = "group-alpha", generation-id = -1, member-id = "", group-instance-id = None }) [(TopicPartition { topic = "events", partition = 0 }, 5)] of
                     Err e -> Err (string-concat "txn-send-offsets: " (kafka-error-message e))
                     Ok _ -> Ok ()) (\_ ->
-                  and-then (case txn-commit txp of Err e -> Err (string-concat "txn-commit: " (kafka-error-message e)); Ok _ -> Ok ()) (\_ ->
+                  and-then (
+                    let _ = mock-cluster-modify-state cluster (mock-cluster-inject-fault 26 7 6) in
+                    and-then (assert-true "EndTxn failure reported" (case txn-commit txp of Err _ -> True; Ok _ -> False)) (\_ ->
+                    and-then (assert-true "failed EndTxn preserves active phase" (case txn-phase txp of TxnInTransaction -> True; _ -> False)) (\_ ->
+                    case txn-commit txp of Err e -> Err (string-concat "txn-commit retry: " (kafka-error-message e)); Ok _ -> Ok ()))) (\_ ->
                   and-then (case txn-begin txp of Err e -> Err (kafka-error-message e); Ok _ -> Ok ()) (\_ ->
                   case txn-abort txp of Err e -> Err (string-concat "txn-abort: " (kafka-error-message e)); Ok _ -> Ok ())))))))
                 ) in
@@ -391,7 +475,7 @@ module TestClient where
         and-then (case admin-delete-topics admin ["temp-topic"] of
           Err e -> Err (kafka-error-message e)
           Ok rs -> assert-eq-i64 "deleted 1 topic" (list-len-i64 rs 0) 1) (\_ ->
-        let _ = mock-cluster-modify-state cluster (mock-cluster-inject-fault 60 6 1) in
+        let _ = mock-cluster-modify-state cluster (mock-cluster-inject-fault 60 6 4) in
         let fault-res = (
           and-then (case admin-describe-cluster admin of
             Ok _ -> Err "expected injected fault on DescribeCluster"
@@ -436,6 +520,111 @@ module TestClient where
     let s2 = ss-put-merge k 140 (string-to-bytes "b") (\a b -> bytes-concat [a, b]) s1 in
     let merged = ss-fetch k s2 in
     assert-eq-i64 "session merged into 1" (list-len-i64 merged 0) 1))))))
+
+  idempotent-test-config :: I32 -> ProducerConfig
+  idempotent-test-config retries = ProducerConfig {
+    connection = default-connection-config, acks = AcksAll,
+    compression = NoCompression, batch-size = 16384, linger-ms = 0,
+    max-request-size = 1048576, retries = retries, retry-backoff-ms = 0,
+    request-timeout-ms = 30000, idempotent = True
+  }
+
+  topic-batches :: String -> List MockTopicState -> List RecordBatch
+  topic-batches name topics = case topics of
+    Nil -> Nil
+    Cons t rest ->
+      if eq-i64 (string-compare name t.name) 0 then
+        case t.partitions of Nil -> Nil; Cons p _ -> p.batches
+      else topic-batches name rest
+
+  assert-transaction-batch :: I64 -> I16 -> List RecordBatch -> Result String Unit
+  assert-transaction-batch pid epoch batches = case batches of
+    Nil -> Err "no transactional record batch with coordinator identity"
+    Cons batch rest ->
+      if eq-i64 batch.producer-id pid then
+        and-then (assert-true "transactional batch flag set" batch.attributes.is-transactional) (\_ ->
+        assert-true "transactional batch uses coordinator epoch" (eq-i16 batch.producer-epoch epoch))
+      else assert-transaction-batch pid epoch rest
+
+  test-producer-recovery :: forall (r :: Region). using (io :: Io r) => Unit ->{IO r, Mut r, Cancel r} Result String Unit
+  test-producer-recovery _ =
+    let cluster = mock-cluster-new (mock-cluster-add-topic "recover" 1 (mock-cluster-state-new "recover")) in
+    case connect-mock cluster "recover" of
+      Err e -> Err e
+      Ok conn ->
+        case producer-from-connection (idempotent-test-config 2) conn of
+          Err e -> Err (kafka-error-message e)
+          Ok prod ->
+            let _ = mock-cluster-modify-state cluster (mock-cluster-inject-fault 0 6 1) in
+            let first = producer-send-to-partition prod "recover" 0 None (Some (string-to-bytes "first")) Nil in
+            and-then (case first of Err e -> Err (kafka-error-message e); Ok md -> assert-eq-i64 "request loss retries at offset 0" md.offset 0) (\_ ->
+            let _ = mock-cluster-modify-state cluster (mock-cluster-drop-produce-acks 1) in
+            and-then (case producer-send-to-partition prod "recover" 0 None (Some (string-to-bytes "second")) Nil of
+              Err e -> Err (kafka-error-message e)
+              Ok md -> assert-eq-i64 "lost ACK returns original offset" md.offset 1) (\_ ->
+            and-then (case producer-send-to-partition prod "recover" 0 None (Some (string-to-bytes "third")) Nil of
+              Err e -> Err (kafka-error-message e)
+              Ok md -> assert-eq-i64 "sequence advances once after dedup ACK" md.offset 2) (\_ ->
+            let snapshot = mock-cluster-read-state cluster in
+            let batches = topic-batches "recover" snapshot.topics in
+            let _ = producer-close prod in
+            and-then (assert-eq-i64 "only three batches committed after retries" (list-len-i64 batches 0) 3) (\_ ->
+            case batches of
+              Cons a (Cons bb (Cons c Nil)) ->
+                and-then (assert-eq-i32 "first sequence" a.base-sequence 0) (\_ ->
+                and-then (assert-eq-i32 "second sequence" bb.base-sequence 1) (\_ ->
+                assert-eq-i32 "third sequence" c.base-sequence 2))
+              _ -> Err "unexpected recovery log"))))
+
+  test-producer-uncertain :: forall (r :: Region). using (io :: Io r) => Unit ->{IO r, Mut r, Cancel r} Result String Unit
+  test-producer-uncertain _ =
+    let cluster = mock-cluster-new (mock-cluster-add-topic "uncertain" 1 (mock-cluster-state-new "uncertain")) in
+    case connect-mock cluster "uncertain" of
+      Err e -> Err e
+      Ok conn ->
+        case producer-from-connection (idempotent-test-config 0) conn of
+          Err e -> Err (kafka-error-message e)
+          Ok prod ->
+            let _ = mock-cluster-modify-state cluster (mock-cluster-drop-produce-acks 1) in
+            let failed = producer-send-to-partition prod "uncertain" 0 None (Some (string-to-bytes "accepted-without-ACK")) Nil in
+            and-then (assert-true "exhausted ACK loss reports uncertainty" (case failed of Err _ -> True; Ok _ -> False)) (\_ ->
+            and-then (assert-true "uncertain sequence cannot be reused for different data"
+              (case producer-send-to-partition prod "uncertain" 0 None (Some (string-to-bytes "different")) Nil of Err _ -> True; Ok _ -> False)) (\_ ->
+            let st = mock-cluster-read-state cluster in
+            let _ = producer-close prod in
+            assert-eq-i64 "uncertain send committed only original batch" (list-len-i64 (topic-batches "uncertain" st.topics) 0) 1))
+
+  test-streams-recovery :: forall (r :: Region). Unit ->{Mut r} Result String Unit
+  test-streams-recovery _ =
+    let b = streams-builder-new () in
+    let top = typed-topic "recover-input" string-serde i64-serde in
+    let source = stream-from-topic b top in
+    let _ = kgrouped-count "recover-count" (kstream-group-by-key source) in
+    let drv = test-driver-new b in
+    and-then (driver-pipe-typed drv top (Some "key") 1 10) (\_ ->
+    and-then (driver-checkpoint drv) (\checkpoint ->
+    and-then (driver-pipe-typed drv top (Some "key") 1 20) (\_ ->
+    and-then (driver-crash drv) (\_ ->
+    and-then (assert-true "crashed driver rejects processing"
+      (case driver-pipe-typed drv top (Some "key") 1 30 of Err _ -> True; Ok _ -> False)) (\_ ->
+    and-then (assert-true "crashed store is discarded"
+      (case driver-get-kv-store drv "recover-count" (string-to-bytes "key") of None -> True; Some _ -> False)) (\_ ->
+    and-then (driver-restore drv) (\_ ->
+    and-then (case driver-get-kv-store drv "recover-count" (string-to-bytes "key") of
+      None -> Err "restored count missing"
+      Some value -> case serde-deserialize i64-serde value of
+        Err e -> Err e
+        Ok n -> assert-eq-i64 "restore discards uncommitted count" n 1) (\_ ->
+    and-then (driver-from-checkpoint b checkpoint) (\migrated ->
+    and-then (driver-pipe-typed migrated top (Some "key") 1 40) (\_ ->
+    and-then (driver-checkpoint migrated) (\_ ->
+    let progress = driver-recovery-state migrated in
+    and-then (assert-true "runtime recovery counters committed" (progress.committed-src == 2 && progress.processed-src == 2 && progress.store-offset == 2 && progress.changelog-end == 2)) (\_ ->
+    case driver-get-kv-store migrated "recover-count" (string-to-bytes "key") of
+      None -> Err "migrated count missing"
+      Some value -> case serde-deserialize i64-serde value of
+        Err e -> Err e
+        Ok n -> assert-eq-i64 "migrated driver resumes correct state" n 2))))))))))))
 
   test-streams-dsl :: forall (r :: Region). Unit ->{Mut r} Result String Unit
   test-streams-dsl _ =
@@ -503,7 +692,7 @@ module TestClient where
         None -> Err "ss-join val None"
       Nil -> Err "ss-join empty")))))))))))))))
 
-  test-streams-live-bridge :: forall (r :: Region). using (io :: Io r) => Unit ->{IO r, Mut r} Result String Unit
+  test-streams-live-bridge :: forall (r :: Region). using (io :: Io r) => Unit ->{IO r, Mut r, Cancel r} Result String Unit
   test-streams-live-bridge _ =
     let st0 = mock-cluster-add-topic "stream-out" 1 (mock-cluster-add-topic "stream-in" 1 (mock-cluster-state-new "streams-cluster")) in
     let cluster = mock-cluster-new st0 in
@@ -543,9 +732,17 @@ module TestClient where
                     case producer-from-connection default-producer-config sprod-conn of
                       Err e -> let _ = consumer-close cons in Err (kafka-error-message e)
                       Ok prod ->
-                        let res = (case run-streams-poll-cycle cons prod drv 100 of
-                          Err e -> Err (string-concat "poll-cycle: " (kafka-error-message e))
-                          Ok n -> assert-true "processed 2 live records" (n == 2)) in
+                        let _ = mock-cluster-modify-state cluster (mock-cluster-inject-fault 0 7 4) in
+                        let res = (
+                          and-then (assert-true "failed output delivery is reported"
+                            (case run-streams-poll-cycle cons prod drv 100 of Err _ -> True; Ok _ -> False)) (\_ ->
+                          and-then (assert-eq-i64 "pending outputs retained on failure" (list-len-i64 (driver-read-output drv "stream-out") 0) 2) (\_ ->
+                          and-then (case run-streams-poll-cycle cons prod drv 100 of
+                            Err e -> Err (string-concat "retry commit: " (kafka-error-message e))
+                            Ok n -> assert-true "retry commit precedes new polling" (n == 0)) (\_ ->
+                          let progress = driver-recovery-state drv in
+                          assert-true "live checkpoint committed both inputs" (progress.committed-src == 2 && progress.processed-src == 2))))
+                        ) in
                         let _ = consumer-close cons in
                         let _ = producer-close prod in
                         res) (\_ ->
@@ -580,7 +777,7 @@ module TestClient where
       let _ = println (string-concat "  [FAIL] " (string-concat name (string-concat ": " msg))) in
       Err msg
 
-  run-all :: forall (r :: Region). using (io :: Io r) => Unit ->{IO r, Mut r} Result String Unit
+  run-all :: forall (r :: Region). using (io :: Io r) => Unit ->{IO r, Mut r, Cancel r} Result String Unit
   run-all _ =
     let _ = println "Running kafka/client + Kafka.Streams test suite..." in
     and-then (run-named "murmur2 JVM vectors" (test-murmur2 ())) (\_ ->
@@ -590,9 +787,13 @@ module TestClient where
     and-then (run-named "E2E MockCluster (Admin, Producer x5 codecs, Consumer, Groups, KIP-848/932, Txn, Faults)" (test-e2e-mock-cluster ())) (\_ ->
     and-then (run-named "Streams state stores (VersionedKv, TtlKv, Session)" (test-state-stores ())) (\_ ->
     and-then (run-named "Streams DSL (filter, map, count, window, KTable join, windowed join, DOT)" (test-streams-dsl ())) (\_ ->
-    run-named "Streams live bridge (Consumer -> Topology -> Producer over MockCluster)" (test-streams-live-bridge ()))))))))
+    and-then (run-named "Producer buffered failure recovery" (test-producer-buffer-recovery ())) (\_ ->
+    and-then (run-named "Producer dropped request/ACK recovery" (test-producer-recovery ())) (\_ ->
+    and-then (run-named "Producer exhausted uncertain delivery" (test-producer-uncertain ())) (\_ ->
+    and-then (run-named "Streams runtime checkpoint/crash/restore/migrate" (test-streams-recovery ())) (\_ ->
+    run-named "Streams live bridge (Consumer -> Topology -> Producer over MockCluster)" (test-streams-live-bridge ()))))))))))))
 
-  main :: forall (r :: Region). Unit ->{IO r, Mut r} Int
+  main :: forall (r :: Region). Unit ->{IO r, Mut r, Cancel r} Int
   main _ = with (io = newIO ()) in
     case run-all () of
       Ok _ ->

@@ -19,8 +19,6 @@ module Kafka.Client.Consumer where
   import Kafka.Protocol.Message
   import Kafka.Protocol.RecordBatch
   import Kafka.Protocol.VersionNegotiation
-  import Kafka.Protocol.Generated.MetadataRequest as MReq
-  import Kafka.Protocol.Generated.MetadataResponse as MResp
   import Kafka.Protocol.Generated.FetchRequest as FReq
   import Kafka.Protocol.Generated.FetchResponse as FResp
   import Kafka.Protocol.Generated.ListOffsetsRequest as LoReq
@@ -30,6 +28,7 @@ module Kafka.Client.Consumer where
   import Kafka.Protocol.Generated.OffsetFetchRequest as OfReq
   import Kafka.Protocol.Generated.OffsetFetchResponse as OfResp
   import Kafka.Network.Connection
+  import Kafka.Network.Cluster
   import Kafka.Client.Config
   import Kafka.Client.Metadata
 
@@ -39,6 +38,7 @@ module Kafka.Client.Consumer where
   export consumer-pause, consumer-resume, consumer-paused
   export consumer-poll, consumer-commit-sync, consumer-commit-offsets, consumer-committed
   export consumer-close
+  export consumer-from-pool, consumer-group-id, consumer-positions, consumer-set-isolation
 
   record PartitionPos where
     tp :: TopicPartition
@@ -48,13 +48,22 @@ module Kafka.Client.Consumer where
     assigned :: List TopicPartition
     positions :: List PartitionPos
     paused :: List TopicPartition
+    isolation-level :: IsolationLevel
     closed :: Bool
+    owns-pool :: Bool
 
   data Consumer (r :: Region) where
-    MkConsumer :: ConsumerConfig -> BrokerConnection r -> Var r ConsumerState -> Consumer r
+    MkConsumer :: ConsumerConfig -> BrokerPool r -> Var r ConsumerState -> Consumer r
 
-  consumer-from-connection :: forall (r :: Region). ConsumerConfig -> BrokerConnection r ->{Mut r} Result KafkaError (Consumer r)
+  consumer-from-connection :: forall (r :: Region). using (io :: Io r) => ConsumerConfig -> BrokerConnection r ->{Mut r} Result KafkaError (Consumer r)
   consumer-from-connection cfg conn =
+    consumer-create cfg (pool-from-connection cfg.connection conn) True
+
+  consumer-from-pool :: forall (r :: Region). ConsumerConfig -> BrokerPool r ->{Mut r} Result KafkaError (Consumer r)
+  consumer-from-pool cfg pool = consumer-create cfg pool False
+
+  consumer-create :: forall (r :: Region). ConsumerConfig -> BrokerPool r -> Bool ->{Mut r} Result KafkaError (Consumer r)
+  consumer-create cfg pool owns-pool =
     case validate-consumer-config cfg of
       Err e -> Err e
       Ok _ ->
@@ -62,11 +71,13 @@ module Kafka.Client.Consumer where
           assigned = Nil,
           positions = Nil,
           paused = Nil,
+          isolation-level = cfg.isolation-level,
+          owns-pool = owns-pool,
           closed = False
         } in
-        Ok (MkConsumer cfg conn (var-new st))
+        Ok (MkConsumer cfg pool (var-new st))
 
-  consumer-new :: forall (r :: Region). using (io :: Io r) => BrokerAddress -> ConsumerConfig ->{IO r, Mut r} Result KafkaError (Consumer r)
+  consumer-new :: forall (r :: Region). using (io :: Io r) => BrokerAddress -> ConsumerConfig ->{IO r, Mut r, Cancel r} Result KafkaError (Consumer r)
   consumer-new addr cfg =
     case validate-consumer-config cfg of
       Err e -> Err e
@@ -77,7 +88,23 @@ module Kafka.Client.Consumer where
 
   consumer-connection :: forall (r :: Region). Consumer r -> BrokerConnection r
   consumer-connection c = case c of
-    MkConsumer _ conn _ -> conn
+    MkConsumer _ pool _ -> pool-bootstrap pool
+
+  consumer-group-id :: forall (r :: Region). Consumer r -> String
+  consumer-group-id c = case c of MkConsumer cfg _ _ -> cfg.group-id
+
+  consumer-positions :: forall (r :: Region). Consumer r ->{Mut r} List (TopicPartition, I64)
+  consumer-positions c = case c of
+    MkConsumer _ _ st-var -> let st = var-read st-var in pos-to-pairs st.positions
+
+  consumer-set-isolation :: forall (r :: Region). Consumer r -> IsolationLevel ->{Mut r} Unit
+  consumer-set-isolation c isolation = case c of
+    MkConsumer _ _ st-var ->
+      let st = var-read st-var in
+      var-write st-var (ConsumerState {
+        assigned = st.assigned, positions = st.positions, paused = st.paused,
+        isolation-level = isolation, owns-pool = st.owns-pool, closed = st.closed
+      })
 
   tp-in :: TopicPartition -> List TopicPartition -> Bool
   tp-in x xs = case xs of
@@ -113,6 +140,8 @@ module Kafka.Client.Consumer where
         assigned = tps,
         positions = init-positions tps st.positions,
         paused = st.paused,
+        isolation-level = st.isolation-level,
+        owns-pool = st.owns-pool,
         closed = st.closed
       })
 
@@ -124,41 +153,21 @@ module Kafka.Client.Consumer where
 
   -- | Subscribe directly to all partitions of the named topics by discovering
   -- them via `MetadataRequest` and initializing offsets per `auto-offset-reset`.
-  consumer-subscribe :: forall (r :: Region). using (io :: Io r) => Consumer r -> List String ->{IO r, Mut r} Result KafkaError (List TopicPartition)
+  consumer-subscribe :: forall (r :: Region). using (io :: Io r) => Consumer r -> List String ->{IO r, Mut r, Cancel r} Result KafkaError (List TopicPartition)
   consumer-subscribe c topics = case c of
-    MkConsumer cfg conn _ ->
-      let bav = conn-api-versions conn in
-      let ver = (case negotiate-for-meta bav MReq.metadata-request-meta 9 of Ok v -> v; Err _ -> 9) in
-      let req = MReq.MetadataRequest {
-        topics = mk-kafka-array (map-str-to-mt topics),
-        allow-auto-topic-creation = False,
-        include-cluster-authorized-operations = False,
-        include-topic-authorized-operations = False
-      } in
-      case MReq.encode-metadata-request ver req of
-        Err we -> Err (mk-kafka-error NetworkError (wire-error-message we))
-        Ok body ->
-          case conn-send-rpc conn MReq.metadata-request-meta ver body of
+    MkConsumer cfg pool _ ->
+      case pool-refresh-metadata pool topics of
+        Err e -> Err e
+        Ok meta ->
+          let tps = collect-all-tps meta topics in
+          let _ = consumer-assign c tps in
+          let seek-res = (case cfg.auto-offset-reset of
+            OffsetEarliest -> consumer-seek-to-beginning c tps
+            OffsetLatest -> consumer-seek-to-end c tps
+            OffsetNone -> Ok ()) in
+          case seek-res of
             Err e -> Err e
-            Ok resp-body ->
-              case MResp.decode-metadata-response ver resp-body of
-                Err we -> Err (mk-kafka-error NetworkError (wire-error-message we))
-                Ok resp ->
-                  let meta = metadata-from-response resp in
-                  let tps = collect-all-tps meta topics in
-                  let _ = consumer-assign c tps in
-                  let seek-res = (case cfg.auto-offset-reset of
-                    OffsetEarliest -> consumer-seek-to-beginning c tps
-                    OffsetLatest -> consumer-seek-to-end c tps
-                    OffsetNone -> Ok ()) in
-                  case seek-res of
-                    Err e -> Err e
-                    Ok _ -> Ok tps
-
-  map-str-to-mt :: List String -> List MReq.MetadataRequestTopic
-  map-str-to-mt xs = case xs of
-    Nil -> Nil
-    Cons t rest -> Cons (MReq.MetadataRequestTopic { topic-id = null-uuid, name = mk-kafka-string t }) (map-str-to-mt rest)
+            Ok _ -> Ok tps
 
   collect-all-tps :: ClusterMetadata -> List String -> List TopicPartition
   collect-all-tps meta xs = case xs of
@@ -173,6 +182,8 @@ module Kafka.Client.Consumer where
         assigned = st.assigned,
         positions = upsert-pos tp off st.positions,
         paused = st.paused,
+        isolation-level = st.isolation-level,
+        owns-pool = st.owns-pool,
         closed = st.closed
       })
 
@@ -209,6 +220,8 @@ module Kafka.Client.Consumer where
         assigned = st.assigned,
         positions = st.positions,
         paused = add-unique-tps tps st.paused,
+        isolation-level = st.isolation-level,
+        owns-pool = st.owns-pool,
         closed = st.closed
       })
 
@@ -220,6 +233,8 @@ module Kafka.Client.Consumer where
         assigned = st.assigned,
         positions = st.positions,
         paused = remove-tps-list tps st.paused,
+        isolation-level = st.isolation-level,
+        owns-pool = st.owns-pool,
         closed = st.closed
       })
 
@@ -230,12 +245,13 @@ module Kafka.Client.Consumer where
       st.paused
 
   -- | Seek via ListOffsets RPC (timestamp -2 = earliest, -1 = latest).
-  seek-by-timestamp :: forall (r :: Region). using (io :: Io r) => Consumer r -> List TopicPartition -> I64 ->{IO r, Mut r} Result KafkaError Unit
+  seek-by-timestamp :: forall (r :: Region). using (io :: Io r) => Consumer r -> List TopicPartition -> I64 ->{IO r, Mut r, Cancel r} Result KafkaError Unit
   seek-by-timestamp c tps ts = case tps of
     Nil -> Ok ()
     Cons tp rest -> case c of
-      MkConsumer cfg conn _ ->
-        let bav = conn-api-versions conn in
+      MkConsumer cfg pool st-var ->
+        let st = var-read st-var in
+        let bav = conn-api-versions (pool-bootstrap pool) in
         let ver = (case negotiate-for-meta bav LoReq.list-offsets-request-meta 5 of Ok v -> v; Err _ -> 5) in
         let lp = LoReq.ListOffsetsPartition {
           partition-index = tp.partition,
@@ -245,75 +261,96 @@ module Kafka.Client.Consumer where
         let lt = LoReq.ListOffsetsTopic { name = mk-kafka-string tp.topic, partitions = mk-kafka-array [lp] } in
         let req = LoReq.ListOffsetsRequest {
           replica-id = -1,
-          isolation-level = isolation-to-i8 cfg.isolation-level,
+          isolation-level = isolation-to-i8 st.isolation-level,
           topics = mk-kafka-array [lt],
           timeout-ms = 30000
         } in
-        case LoReq.encode-list-offsets-request ver req of
+        if eq-i8 (isolation-to-i8 st.isolation-level) 1 && lt-i16 ver 2 then Err (kafka-error-from-code 35 "read_committed ListOffsets requires version 2")
+        else case LoReq.encode-list-offsets-request ver req of
           Err we -> Err (mk-kafka-error NetworkError (wire-error-message we))
           Ok body ->
-            case conn-send-rpc conn LoReq.list-offsets-request-meta ver body of
+            case pool-rpc-leader pool tp LoReq.list-offsets-request-meta ver body (\raw ->
+              case LoResp.decode-list-offsets-response ver raw of
+                Err we -> Err (mk-kafka-error NetworkError (wire-error-message we))
+                Ok resp -> extract-lo-offset tp (kafka-array-items resp.topics)) 3 100 of
               Err e -> Err e
-              Ok resp-body ->
-                case LoResp.decode-list-offsets-response ver resp-body of
-                  Err we -> Err (mk-kafka-error NetworkError (wire-error-message we))
-                  Ok resp ->
-                    let off-res = extract-lo-offset (kafka-array-items resp.topics) in
-                    case off-res of
-                      Err e -> Err e
-                      Ok off ->
-                        let _ = consumer-seek c tp off in
-                        seek-by-timestamp c rest ts
+              Ok off ->
+                let _ = consumer-seek c tp off in
+                seek-by-timestamp c rest ts
 
-  extract-lo-offset :: List LoResp.ListOffsetsTopicResponse -> Result KafkaError I64
-  extract-lo-offset xs = case xs of
-    Nil -> Ok 0
-    Cons t _ -> case kafka-array-items t.partitions of
-      Nil -> Ok 0
-      Cons p _ ->
-        if ne-i16 p.error-code 0 then Err (kafka-error-from-code p.error-code "ListOffsets")
-        else Ok p.offset
+  extract-lo-offset :: TopicPartition -> List LoResp.ListOffsetsTopicResponse -> Result KafkaError I64
+  extract-lo-offset tp topics = case topics of
+    Nil -> Err (mk-kafka-error NetworkError "ListOffsets omitted requested topic/partition")
+    Cons topic rest ->
+      if eq-i64 (string-compare tp.topic (kafka-string-or "" topic.name)) 0 then extract-lo-partition tp.partition (kafka-array-items topic.partitions)
+      else extract-lo-offset tp rest
 
-  consumer-seek-to-beginning :: forall (r :: Region). using (io :: Io r) => Consumer r -> List TopicPartition ->{IO r, Mut r} Result KafkaError Unit
+  extract-lo-partition :: I32 -> List LoResp.ListOffsetsPartitionResponse -> Result KafkaError I64
+  extract-lo-partition partition parts = case parts of
+    Nil -> Err (mk-kafka-error NetworkError "ListOffsets omitted requested partition")
+    Cons part rest ->
+      if ne-i32 partition part.partition-index then extract-lo-partition partition rest
+      else if ne-i16 part.error-code 0 then Err (kafka-error-from-code part.error-code "ListOffsets")
+      else if lt-i64 part.offset 0 then Err (mk-kafka-error NetworkError "ListOffsets returned invalid negative offset")
+      else Ok part.offset
+
+  consumer-seek-to-beginning :: forall (r :: Region). using (io :: Io r) => Consumer r -> List TopicPartition ->{IO r, Mut r, Cancel r} Result KafkaError Unit
   consumer-seek-to-beginning c tps = seek-by-timestamp c tps -2
 
-  consumer-seek-to-end :: forall (r :: Region). using (io :: Io r) => Consumer r -> List TopicPartition ->{IO r, Mut r} Result KafkaError Unit
+  consumer-seek-to-end :: forall (r :: Region). using (io :: Io r) => Consumer r -> List TopicPartition ->{IO r, Mut r, Cancel r} Result KafkaError Unit
   consumer-seek-to-end c tps = seek-by-timestamp c tps -1
 
-  -- | Poll all non-paused assigned partitions via `FetchRequest` and advance offsets.
-  batches-to-consumer-records :: String -> I32 -> I64 -> List RecordBatch -> (List ConsumerRecord, I64)
-  batches-to-consumer-records topic pid min-off bs = case bs of
-    Nil -> (Nil, min-off)
-    Cons b rest ->
-      if b.attributes.is-control then
-        let next-off = wrapping-add-i64 (wrapping-add-i64 b.base-offset (i32-to-i64 b.last-offset-delta)) 1 in
-        let hi = if gt-i64 next-off min-off then next-off else min-off in
-        batches-to-consumer-records topic pid hi rest
-      else
-        let (recs, hi1) = records-to-consumer topic pid b.base-offset b.base-timestamp min-off b.records in
-        let (rest-recs, hi2) = batches-to-consumer-records topic pid hi1 rest in
-        (list-append recs rest-recs, hi2)
+  -- The broker supplies aborted transaction starts, not prefiltered data.
+  -- Track each PID until its abort marker; retain later ranges for the same PID.
+  aborted-batch :: RecordBatch -> List FResp.AbortedTransaction -> Bool
+  aborted-batch batch aborted = case aborted of
+    Nil -> False
+    Cons tx rest ->
+      if eq-i64 tx.producer-id batch.producer-id && le-i64 tx.first-offset batch.base-offset then True
+      else aborted-batch batch rest
 
-  records-to-consumer :: String -> I32 -> I64 -> I64 -> I64 -> List Record -> (List ConsumerRecord, I64)
-  records-to-consumer topic pid base-off base-ts min-off rs = case rs of
+  after-control :: RecordBatch -> List FResp.AbortedTransaction -> List FResp.AbortedTransaction
+  after-control batch aborted = case aborted of
+    Nil -> Nil
+    Cons tx rest ->
+      if eq-i64 tx.producer-id batch.producer-id && le-i64 tx.first-offset batch.base-offset then after-control batch rest
+      else Cons tx (after-control batch rest)
+
+  batches-to-consumer-records :: IsolationLevel -> List FResp.AbortedTransaction -> I64 -> String -> I32 -> I64 -> List RecordBatch -> (List ConsumerRecord, I64)
+  batches-to-consumer-records isolation aborted limit topic pid min-off batches = case batches of
     Nil -> (Nil, min-off)
-    Cons r rest ->
-      let off = wrapping-add-i64 base-off (i32-to-i64 r.offset-delta) in
-      let next-min = if ge-i64 off min-off then wrapping-add-i64 off 1 else min-off in
-      if lt-i64 off min-off then
-        records-to-consumer topic pid base-off base-ts next-min rest
+    Cons batch rest ->
+      if ge-i64 batch.base-offset limit then (Nil, min-off)
       else
-        let cr = ConsumerRecord {
-          topic = topic,
-          partition = pid,
-          offset = off,
-          timestamp = wrapping-add-i64 base-ts r.timestamp-delta,
-          key = r.key,
-          val = r.val,
-          headers = r.headers
+        let skip = (case isolation of
+          ReadCommitted -> batch.attributes.is-transactional && aborted-batch batch aborted
+          ReadUncommitted -> False) in
+        if batch.attributes.is-control || skip then
+          let end = wrapping-add-i64 (wrapping-add-i64 batch.base-offset (i32-to-i64 batch.last-offset-delta)) 1 in
+          let bounded = if gt-i64 end limit then limit else end in
+          let hi = if gt-i64 bounded min-off then bounded else min-off in
+          let remaining = if batch.attributes.is-control then after-control batch aborted else aborted in
+          batches-to-consumer-records isolation remaining limit topic pid hi rest
+        else
+          let (records, hi1) = records-to-consumer topic pid batch.base-offset batch.base-timestamp min-off limit batch.records in
+          let (more, hi2) = batches-to-consumer-records isolation aborted limit topic pid hi1 rest in
+          (list-append records more, hi2)
+
+  records-to-consumer :: String -> I32 -> I64 -> I64 -> I64 -> I64 -> List Record -> (List ConsumerRecord, I64)
+  records-to-consumer topic pid base-off base-ts min-off limit records = case records of
+    Nil -> (Nil, min-off)
+    Cons rec rest ->
+      let off = wrapping-add-i64 base-off (i32-to-i64 rec.offset-delta) in
+      if ge-i64 off limit then (Nil, min-off)
+      else if lt-i64 off min-off then records-to-consumer topic pid base-off base-ts min-off limit rest
+      else
+        let current = ConsumerRecord {
+          topic = topic, partition = pid, offset = off,
+          timestamp = wrapping-add-i64 base-ts rec.timestamp-delta,
+          key = rec.key, val = rec.val, headers = rec.headers
         } in
-        let (rest-crs, hi) = records-to-consumer topic pid base-off base-ts next-min rest in
-        (Cons cr rest-crs, hi)
+        let (more, hi) = records-to-consumer topic pid base-off base-ts (wrapping-add-i64 off 1) limit rest in
+        (Cons current more, hi)
 
   build-fetch-topics :: ConsumerConfig -> List TopicPartition -> List PartitionPos -> List TopicPartition -> List FReq.FetchRequestFetchTopic
   build-fetch-topics cfg assigned positions paused = case assigned of
@@ -339,8 +376,8 @@ module Kafka.Client.Consumer where
         } in
         Cons ft (build-fetch-topics cfg rest positions paused)
 
-  extract-fetch-parts :: String -> List FResp.FetchResponsePartitionData -> List PartitionPos -> Result KafkaError (List ConsumerRecord, List PartitionPos)
-  extract-fetch-parts topic pds positions = case pds of
+  extract-fetch-parts :: IsolationLevel -> String -> List FResp.FetchResponsePartitionData -> List PartitionPos -> Result KafkaError (List ConsumerRecord, List PartitionPos)
+  extract-fetch-parts isolation topic pds positions = case pds of
     Nil -> Ok (Nil, positions)
     Cons pd rest ->
       if ne-i16 pd.error-code 0 then
@@ -352,74 +389,71 @@ module Kafka.Client.Consumer where
         case decode-record-batches raw of
           Err be -> Err (mk-kafka-error UnknownError (batch-error-message be))
           Ok batches ->
-            let (crs, next-off) = batches-to-consumer-records topic pd.partition-index cur-off batches in
+            let limit = (case isolation of ReadCommitted -> pd.last-stable-offset; ReadUncommitted -> pd.high-watermark) in
+            let (crs, next-off) = batches-to-consumer-records isolation (kafka-array-items pd.aborted-transactions) limit topic pd.partition-index cur-off batches in
             let pos1 = upsert-pos tp next-off positions in
-            case extract-fetch-parts topic rest pos1 of
+            case extract-fetch-parts isolation topic rest pos1 of
               Err e -> Err e
               Ok (rest-crs, pos2) -> Ok (list-append crs rest-crs, pos2)
 
-  extract-fetch-topics :: List FResp.FetchableTopicResponse -> List PartitionPos -> Result KafkaError (List ConsumerRecord, List PartitionPos)
-  extract-fetch-topics ftrs positions = case ftrs of
-    Nil -> Ok (Nil, positions)
-    Cons ftr rest ->
-      let tname = kafka-string-or "" ftr.topic in
-      case extract-fetch-parts tname (kafka-array-items ftr.partitions) positions of
-        Err e -> Err e
-        Ok (crs, pos1) ->
-          case extract-fetch-topics rest pos1 of
-            Err e -> Err e
-            Ok (rest-crs, pos2) -> Ok (list-append crs rest-crs, pos2)
+  extract-fetch-partition :: IsolationLevel -> TopicPartition -> List FResp.FetchResponsePartitionData -> List PartitionPos -> Result KafkaError (List ConsumerRecord, List PartitionPos)
+  extract-fetch-partition isolation tp parts positions = case parts of
+    Nil -> Err (mk-kafka-error NetworkError "Fetch omitted requested partition")
+    Cons part rest ->
+      if eq-i32 tp.partition part.partition-index then extract-fetch-parts isolation tp.topic [part] positions
+      else extract-fetch-partition isolation tp rest positions
 
-  consumer-poll :: forall (r :: Region). using (io :: Io r) => Consumer r -> I32 ->{IO r, Mut r} Result KafkaError (List ConsumerRecord)
+  extract-fetch-topic :: IsolationLevel -> TopicPartition -> List FResp.FetchableTopicResponse -> List PartitionPos -> Result KafkaError (List ConsumerRecord, List PartitionPos)
+  extract-fetch-topic isolation tp topics positions = case topics of
+    Nil -> Err (mk-kafka-error NetworkError "Fetch omitted requested topic")
+    Cons topic rest ->
+      if eq-i64 (string-compare tp.topic (kafka-string-or "" topic.topic)) 0 then extract-fetch-partition isolation tp (kafka-array-items topic.partitions) positions
+      else extract-fetch-topic isolation tp rest positions
+
+  poll-partitions :: forall (r :: Region). using (io :: Io r) => ConsumerConfig -> BrokerPool r -> IsolationLevel -> List TopicPartition -> List PartitionPos -> List TopicPartition -> I32 ->{IO r, Mut r, Cancel r} Result KafkaError (List ConsumerRecord, List PartitionPos)
+  poll-partitions cfg pool isolation assigned positions paused timeout-ms = case assigned of
+    Nil -> Ok (Nil, positions)
+    Cons tp rest ->
+      if tp-in tp paused then poll-partitions cfg pool isolation rest positions paused timeout-ms
+      else
+        let ver = (case negotiate-for-meta (conn-api-versions (pool-bootstrap pool)) FReq.fetch-request-meta 11 of Ok v -> if gt-i16 v 11 then 11 else v; Err _ -> 11) in
+        let req = FReq.FetchRequest {
+          cluster-id = null-kafka-string, replica-id = -1,
+          replica-state = FReq.default-fetch-request-replica-state,
+          max-wait-ms = timeout-ms, min-bytes = cfg.fetch-min-bytes, max-bytes = cfg.fetch-max-bytes,
+          isolation-level = isolation-to-i8 isolation, session-id = 0, session-epoch = -1,
+          topics = mk-kafka-array (build-fetch-topics cfg [tp] positions Nil),
+          forgotten-topics-data = empty-kafka-array, rack-id = mk-kafka-string ""
+        } in
+        if eq-i8 (isolation-to-i8 isolation) 1 && lt-i16 ver 4 then Err (kafka-error-from-code 35 "read_committed Fetch requires version 4")
+        else case FReq.encode-fetch-request ver req of
+          Err we -> Err (mk-kafka-error NetworkError (wire-error-message we))
+          Ok body ->
+            case pool-rpc-leader pool tp FReq.fetch-request-meta ver body (\raw ->
+              case FResp.decode-fetch-response ver raw of
+                Err we -> Err (mk-kafka-error NetworkError (wire-error-message we))
+                Ok resp ->
+                  if ne-i16 resp.error-code 0 then Err (kafka-error-from-code resp.error-code "Fetch")
+                  else extract-fetch-topic isolation tp (kafka-array-items resp.responses) positions) 3 100 of
+              Err e -> Err e
+              Ok (records, next-positions) ->
+                case poll-partitions cfg pool isolation rest next-positions paused timeout-ms of
+                  Err e -> Err e
+                  Ok (more, final-positions) -> Ok (list-append records more, final-positions)
+
+  consumer-poll :: forall (r :: Region). using (io :: Io r) => Consumer r -> I32 ->{IO r, Mut r, Cancel r} Result KafkaError (List ConsumerRecord)
   consumer-poll c timeout-ms = case c of
-    MkConsumer cfg conn st-var ->
+    MkConsumer cfg pool st-var ->
       let st = var-read st-var in
       if st.closed then Err (mk-kafka-error NetworkError "consumer is closed")
-      else
-        let fts = build-fetch-topics cfg st.assigned st.positions st.paused in
-        case fts of
-          Nil -> Ok Nil
-          _ ->
-            let bav = conn-api-versions conn in
-            let ver = (case negotiate-for-meta bav FReq.fetch-request-meta 11 of
-              Ok v -> if gt-i16 v 11 then 11 else v
-              Err _ -> 11) in
-            let req = FReq.FetchRequest {
-              cluster-id = null-kafka-string,
-              replica-id = -1,
-              replica-state = FReq.default-fetch-request-replica-state,
-              max-wait-ms = timeout-ms,
-              min-bytes = cfg.fetch-min-bytes,
-              max-bytes = cfg.fetch-max-bytes,
-              isolation-level = isolation-to-i8 cfg.isolation-level,
-              session-id = 0,
-              session-epoch = -1,
-              topics = mk-kafka-array fts,
-              forgotten-topics-data = empty-kafka-array,
-              rack-id = mk-kafka-string ""
-            } in
-            case FReq.encode-fetch-request ver req of
-              Err we -> Err (mk-kafka-error NetworkError (wire-error-message we))
-              Ok body ->
-                case conn-send-rpc conn FReq.fetch-request-meta ver body of
-                  Err e -> Err e
-                  Ok resp-body ->
-                    case FResp.decode-fetch-response ver resp-body of
-                      Err we -> Err (mk-kafka-error NetworkError (wire-error-message we))
-                      Ok resp ->
-                        if ne-i16 resp.error-code 0 then
-                          Err (kafka-error-from-code resp.error-code "Fetch")
-                        else
-                          case extract-fetch-topics (kafka-array-items resp.responses) st.positions of
-                            Err e -> Err e
-                            Ok (crs, pos1) ->
-                              let _ = var-write st-var (ConsumerState {
-                                assigned = st.assigned,
-                                positions = pos1,
-                                paused = st.paused,
-                                closed = st.closed
-                              }) in
-                              Ok crs
+      else case poll-partitions cfg pool st.isolation-level st.assigned st.positions st.paused timeout-ms of
+        Err e -> Err e
+        Ok (records, positions) ->
+          let _ = var-write st-var (ConsumerState {
+            assigned = st.assigned, positions = positions, paused = st.paused,
+            isolation-level = st.isolation-level, owns-pool = st.owns-pool, closed = st.closed
+          }) in
+          Ok records
 
   -- | Commit explicit `(TopicPartition, offset)` pairs to the consumer group coordinator.
   build-oc-topics :: List (TopicPartition, I64) -> List OcReq.OffsetCommitRequestTopic
@@ -438,10 +472,46 @@ module Kafka.Client.Consumer where
       } in
       Cons ot (build-oc-topics rest)
 
-  consumer-commit-offsets :: forall (r :: Region). using (io :: Io r) => Consumer r -> List (TopicPartition, I64) ->{IO r, Mut r} Result KafkaError Unit
+  check-commit-parts :: List OcResp.OffsetCommitResponsePartition -> Result KafkaError Unit
+  check-commit-parts parts = case parts of
+    Nil -> Ok ()
+    Cons part rest ->
+      if ne-i16 part.error-code 0 then Err (kafka-error-from-code part.error-code "OffsetCommit")
+      else check-commit-parts rest
+
+  check-commit-topics :: List OcResp.OffsetCommitResponseTopic -> Result KafkaError Unit
+  check-commit-topics topics = case topics of
+    Nil -> Ok ()
+    Cons topic rest -> case check-commit-parts (kafka-array-items topic.partitions) of
+      Err e -> Err e
+      Ok _ -> check-commit-topics rest
+
+  find-commit-part :: I32 -> List OcResp.OffsetCommitResponsePartition -> Result KafkaError Unit
+  find-commit-part partition parts = case parts of
+    Nil -> Err (mk-kafka-error NetworkError "OffsetCommit omitted requested partition")
+    Cons part rest ->
+      if eq-i32 partition part.partition-index then
+        if eq-i16 part.error-code 0 then Ok () else Err (kafka-error-from-code part.error-code "OffsetCommit")
+      else find-commit-part partition rest
+
+  find-commit-topic :: TopicPartition -> List OcResp.OffsetCommitResponseTopic -> Result KafkaError Unit
+  find-commit-topic tp topics = case topics of
+    Nil -> Err (mk-kafka-error NetworkError "OffsetCommit omitted requested topic")
+    Cons topic rest ->
+      if eq-i64 (string-compare tp.topic (kafka-string-or "" topic.name)) 0 then find-commit-part tp.partition (kafka-array-items topic.partitions)
+      else find-commit-topic tp rest
+
+  check-requested-commits :: List (TopicPartition, I64) -> List OcResp.OffsetCommitResponseTopic -> Result KafkaError Unit
+  check-requested-commits offsets topics = case offsets of
+    Nil -> check-commit-topics topics
+    Cons (tp, _) rest -> case find-commit-topic tp topics of
+      Err e -> Err e
+      Ok _ -> check-requested-commits rest topics
+
+  consumer-commit-offsets :: forall (r :: Region). using (io :: Io r) => Consumer r -> List (TopicPartition, I64) ->{IO r, Mut r, Cancel r} Result KafkaError Unit
   consumer-commit-offsets c offs = case c of
-    MkConsumer cfg conn _ ->
-      let bav = conn-api-versions conn in
+    MkConsumer cfg pool _ ->
+      let bav = conn-api-versions (pool-bootstrap pool) in
       let ver = (case negotiate-for-meta bav OcReq.offset-commit-request-meta 8 of
         Ok v -> if gt-i16 v 8 then 8 else v
         Err _ -> 8) in
@@ -456,12 +526,10 @@ module Kafka.Client.Consumer where
       case OcReq.encode-offset-commit-request ver req of
         Err we -> Err (mk-kafka-error NetworkError (wire-error-message we))
         Ok body ->
-          case conn-send-rpc conn OcReq.offset-commit-request-meta ver body of
-            Err e -> Err e
-            Ok resp-body ->
-              case OcResp.decode-offset-commit-response ver resp-body of
-                Err we -> Err (mk-kafka-error NetworkError (wire-error-message we))
-                Ok _ -> Ok ()
+          pool-rpc-coordinator pool cfg.group-id 0 OcReq.offset-commit-request-meta ver body (\raw ->
+            case OcResp.decode-offset-commit-response ver raw of
+              Err we -> Err (mk-kafka-error NetworkError (wire-error-message we))
+              Ok resp -> check-requested-commits offs (kafka-array-items resp.topics)) 3 100
 
   pos-to-pairs :: List PartitionPos -> List (TopicPartition, I64)
   pos-to-pairs xs = case xs of
@@ -469,17 +537,17 @@ module Kafka.Client.Consumer where
     Cons pp rest -> Cons (pp.tp, pp.offset) (pos-to-pairs rest)
 
   -- | Commit current positions for all assigned partitions synchronously.
-  consumer-commit-sync :: forall (r :: Region). using (io :: Io r) => Consumer r ->{IO r, Mut r} Result KafkaError Unit
+  consumer-commit-sync :: forall (r :: Region). using (io :: Io r) => Consumer r ->{IO r, Mut r, Cancel r} Result KafkaError Unit
   consumer-commit-sync c = case c of
     MkConsumer _ _ st-var ->
       let st = var-read st-var in
       consumer-commit-offsets c (pos-to-pairs st.positions)
 
   -- | Fetch the last committed offset for a `TopicPartition` from the coordinator.
-  consumer-committed :: forall (r :: Region). using (io :: Io r) => Consumer r -> TopicPartition ->{IO r, Mut r} Result KafkaError (Option I64)
+  consumer-committed :: forall (r :: Region). using (io :: Io r) => Consumer r -> TopicPartition ->{IO r, Mut r, Cancel r} Result KafkaError (Option I64)
   consumer-committed c tp = case c of
-    MkConsumer cfg conn _ ->
-      let bav = conn-api-versions conn in
+    MkConsumer cfg pool _ ->
+      let bav = conn-api-versions (pool-bootstrap pool) in
       let ver = (case negotiate-for-meta bav OfReq.offset-fetch-request-meta 7 of
         Ok v -> if gt-i16 v 7 then 7 else v
         Err _ -> 7) in
@@ -491,34 +559,46 @@ module Kafka.Client.Consumer where
         group-id = mk-kafka-string cfg.group-id,
         topics = mk-kafka-array [ot],
         groups = empty-kafka-array,
-        require-stable = False
+        require-stable = True
       } in
-      case OfReq.encode-offset-fetch-request ver req of
+      if lt-i16 ver 7 then Err (kafka-error-from-code 35 "stable OffsetFetch requires version 7")
+      else case OfReq.encode-offset-fetch-request ver req of
         Err we -> Err (mk-kafka-error NetworkError (wire-error-message we))
         Ok body ->
-          case conn-send-rpc conn OfReq.offset-fetch-request-meta ver body of
-            Err e -> Err e
-            Ok resp-body ->
-              case OfResp.decode-offset-fetch-response ver resp-body of
-                Err we -> Err (mk-kafka-error NetworkError (wire-error-message we))
-                Ok resp ->
-                  case kafka-array-items resp.topics of
-                    Nil -> Ok None
-                    Cons rt _ -> case kafka-array-items rt.partitions of
-                      Nil -> Ok None
-                      Cons rp _ ->
-                        if ne-i16 rp.error-code 0 then Err (kafka-error-from-code rp.error-code "OffsetFetch")
-                        else if lt-i64 rp.committed-offset 0 then Ok None
-                        else Ok (Some rp.committed-offset)
+          pool-rpc-coordinator pool cfg.group-id 0 OfReq.offset-fetch-request-meta ver body (\raw ->
+            case OfResp.decode-offset-fetch-response ver raw of
+              Err we -> Err (mk-kafka-error NetworkError (wire-error-message we))
+              Ok resp ->
+                if ne-i16 resp.error-code 0 then Err (kafka-error-from-code resp.error-code "OffsetFetch")
+                else extract-committed-offset tp (kafka-array-items resp.topics)) 3 100
 
-  consumer-close :: forall (r :: Region). using (io :: Io r) => Consumer r ->{IO r, Mut r} Unit
+  extract-committed-offset :: TopicPartition -> List OfResp.OffsetFetchResponseTopic -> Result KafkaError (Option I64)
+  extract-committed-offset tp topics = case topics of
+    Nil -> Err (mk-kafka-error NetworkError "OffsetFetch omitted requested topic")
+    Cons topic rest ->
+      if eq-i64 (string-compare tp.topic (kafka-string-or "" topic.name)) 0 then extract-committed-part tp.partition (kafka-array-items topic.partitions)
+      else extract-committed-offset tp rest
+
+  extract-committed-part :: I32 -> List OfResp.OffsetFetchResponsePartition -> Result KafkaError (Option I64)
+  extract-committed-part partition parts = case parts of
+    Nil -> Err (mk-kafka-error NetworkError "OffsetFetch omitted requested partition")
+    Cons part rest ->
+      if ne-i32 part.partition-index partition then extract-committed-part partition rest
+      else if ne-i16 part.error-code 0 then Err (kafka-error-from-code part.error-code "OffsetFetch")
+      else if eq-i64 part.committed-offset -1 then Ok None
+      else if lt-i64 part.committed-offset 0 then Err (mk-kafka-error NetworkError "OffsetFetch returned invalid negative offset")
+      else Ok (Some part.committed-offset)
+
+  consumer-close :: forall (r :: Region). using (io :: Io r) => Consumer r ->{IO r, Mut r, Cancel r} Unit
   consumer-close c = case c of
-    MkConsumer _ conn st-var ->
-      let _ = conn-close conn in
+    MkConsumer _ pool st-var ->
       let st = var-read st-var in
+      let _ = if st.owns-pool then pool-close pool else () in
       var-write st-var (ConsumerState {
         assigned = st.assigned,
         positions = st.positions,
         paused = st.paused,
+        isolation-level = st.isolation-level,
+        owns-pool = st.owns-pool,
         closed = True
       })

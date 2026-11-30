@@ -13,6 +13,7 @@ module Kafka.Client.Assignor where
   import Data.Result
   import Data.String
   import Kafka.Common
+  import Kafka.Client.Kernel
   import Kafka.Protocol.Primitives
   import Kafka.Protocol.Wire
   import Kafka.Protocol.Generated.ConsumerProtocolSubscription as SubProto
@@ -249,6 +250,80 @@ module Kafka.Client.Assignor where
         None -> sticky-fill-remaining rest subs acc
         Some mid -> sticky-fill-remaining rest subs (add-tp-for-member mid tp acc)
 
+  -- Preserving every old assignment without this balancing pass permanently
+  -- starves a joining member. Move only when it decreases the load imbalance;
+  -- the cooperative filter below still withholds moved partitions until revoke.
+  sticky-move-from :: Nat -> List TopicPartition -> List MemberSubscription -> List MemberAssignment -> Option (String, TopicPartition)
+  sticky-move-from load parts subs assignments = case parts of
+    Nil -> None
+    Cons tp rest ->
+      case pick-least-loaded tp.topic subs assignments None of
+        None -> sticky-move-from load rest subs assignments
+        Some recipient ->
+          if member-load recipient assignments + 1 < load then Some (recipient, tp)
+          else sticky-move-from load rest subs assignments
+
+  sticky-find-move :: List MemberAssignment -> List MemberSubscription -> List MemberAssignment -> Option (String, String, TopicPartition)
+  sticky-find-move donors subs assignments = case donors of
+    Nil -> None
+    Cons donor rest ->
+      case sticky-move-from (list-len-nat donor.partitions 0) donor.partitions subs assignments of
+        None -> sticky-find-move rest subs assignments
+        Some (recipient, tp) -> Some (donor.member-id, recipient, tp)
+
+  without-partition :: TopicPartition -> List TopicPartition -> List TopicPartition
+  without-partition tp parts = case parts of
+    Nil -> Nil
+    Cons p rest ->
+      if topic-partition-eq p tp then rest else Cons p (without-partition tp rest)
+
+  remove-member-partition :: String -> TopicPartition -> List MemberAssignment -> List MemberAssignment
+  remove-member-partition mid tp assignments = case assignments of
+    Nil -> Nil
+    Cons assignment rest ->
+      if eq-i64 (string-compare mid assignment.member-id) 0 then
+        Cons (MemberAssignment {
+          member-id = mid, partitions = without-partition tp assignment.partitions
+        }) rest
+      else Cons assignment (remove-member-partition mid tp rest)
+
+  sticky-rebalance :: List MemberSubscription -> List MemberAssignment -> List MemberAssignment
+  sticky-rebalance subs assignments =
+    case sticky-find-move assignments subs assignments of
+      None -> assignments
+      Some (donor, recipient, tp) ->
+        sticky-rebalance subs (add-tp-for-member recipient tp (remove-member-partition donor tp assignments))
+
+  -- A target may retain its own partition, but a cooperative reassignment
+  -- must wait until every previous owner advertises revocation.
+  cooperative-owner :: TopicPartition -> String -> List MemberSubscription -> U8 -> U8
+  cooperative-owner tp member-target subs owner = case subs of
+    Nil -> owner
+    Cons sub rest ->
+      if tp-in-list tp sub.owned-partitions then
+        let claimed = if eq-i64 (string-compare sub.member-id member-target) 0 then owner-c0 else owner-c1 in
+        let next = if eq-u8 owner owner-none || eq-u8 owner claimed then claimed else owner-both in
+        cooperative-owner tp member-target rest next
+      else cooperative-owner tp member-target rest owner
+
+  cooperative-parts :: String -> List TopicPartition -> List MemberSubscription -> List TopicPartition
+  cooperative-parts member-target parts subs = case parts of
+    Nil -> Nil
+    Cons tp rest ->
+      let owner = cooperative-owner tp member-target subs owner-none in
+      let allowed = eq-u8 owner owner-c0 || eq-u8 (kernel-ok (rebal-kernel-transfer owner owner-c0)) 1 in
+      if allowed then Cons tp (cooperative-parts member-target rest subs)
+      else cooperative-parts member-target rest subs
+
+  cooperative-assignments :: List MemberAssignment -> List MemberSubscription -> List MemberAssignment
+  cooperative-assignments assignments subs = case assignments of
+    Nil -> Nil
+    Cons assignment rest ->
+      Cons (MemberAssignment {
+        member-id = assignment.member-id,
+        partitions = cooperative-parts assignment.member-id assignment.partitions subs
+      }) (cooperative-assignments rest subs)
+
   -- | Run the requested partition assignment strategy.
   assign-partitions :: AssignorStrategy -> List (String, I32) -> List MemberSubscription -> List MemberAssignment
   assign-partitions strat topic-counts subs =
@@ -258,10 +333,10 @@ module Kafka.Client.Assignor where
       RoundRobinAssignor -> rr-assign-loop (expand-all-tps topic-counts) subs 0 base
       StickyAssignor ->
         case sticky-preserve subs (expand-all-tps topic-counts) base of
-          (acc1, rem) -> sticky-fill-remaining rem subs acc1
+          (acc1, rem) -> sticky-rebalance subs (sticky-fill-remaining rem subs acc1)
       CooperativeStickyAssignor ->
         case sticky-preserve subs (expand-all-tps topic-counts) base of
-          (acc1, rem) -> sticky-fill-remaining rem subs acc1
+          (acc1, rem) -> cooperative-assignments (sticky-rebalance subs (sticky-fill-remaining rem subs acc1)) subs
 
   -- ---------------------------------------------------------------------------
   -- ConsumerProtocolSubscription & ConsumerProtocolAssignment wire encoding

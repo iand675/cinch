@@ -48,7 +48,7 @@ module Kafka.Client.Config where
 
   validate-producer-config :: ProducerConfig -> Result KafkaError Unit
   validate-producer-config cfg =
-    let errs0 = Nil in
+    let errs0 = if lt-i64 cfg.retry-backoff-ms 0 then Cons "retry-backoff-ms must be >= 0" Nil else Nil in
     let errs1 = if le-i32 cfg.batch-size 0 then Cons "batch-size must be > 0" errs0 else errs0 in
     let errs2 = if lt-i32 cfg.linger-ms 0 then Cons "linger-ms must be >= 0" errs1 else errs1 in
     let errs3 = if le-i32 cfg.max-request-size 0 then Cons "max-request-size must be > 0" errs2 else errs2 in

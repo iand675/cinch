@@ -16,6 +16,7 @@ module Kafka.Client.BatchAccumulator where
   export PendingRecord, PartitionBatch, BatchAccumulator
   export accumulator-new, accumulator-append, accumulator-drain-all, accumulator-is-empty
   export build-record-batch-from-pending, split-records-by-size
+  export accumulator-batches, accumulator-remove-partition
 
   record PendingRecord where
     key :: Option Bytes
@@ -61,6 +62,21 @@ module Kafka.Client.BatchAccumulator where
   accumulator-drain-all :: BatchAccumulator -> (List PartitionBatch, BatchAccumulator)
   accumulator-drain-all acc = case acc of
     MkAccumulator max-b batches -> (batches, MkAccumulator max-b Nil)
+
+  accumulator-batches :: BatchAccumulator -> List PartitionBatch
+  accumulator-batches acc = case acc of
+    MkAccumulator _ batches -> batches
+
+  remove-partition-batch :: TopicPartition -> List PartitionBatch -> List PartitionBatch
+  remove-partition-batch tp batches = case batches of
+    Nil -> Nil
+    Cons batch rest ->
+      if topic-partition-eq tp batch.tp then rest
+      else Cons batch (remove-partition-batch tp rest)
+
+  accumulator-remove-partition :: TopicPartition -> BatchAccumulator -> BatchAccumulator
+  accumulator-remove-partition tp acc = case acc of
+    MkAccumulator max-b batches -> MkAccumulator max-b (remove-partition-batch tp batches)
 
   accumulator-is-empty :: BatchAccumulator -> Bool
   accumulator-is-empty acc = case acc of

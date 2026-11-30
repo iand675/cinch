@@ -4,8 +4,10 @@
 //!    contracts, and 4 checked stuttering refinements (`refines ... with measure`):
 //!      - `KafkaTxnMachine` refines `AbstractAtomicTxn` (KIP-98/447 EOS + epoch fencing)
 //!      - `KafkaRebalanceMachine` refines `AbstractPartitionOwnership` (cooperative sticky sharding, zero split-brain)
-//!      - `KafkaIdempotentRecoveryMachine` refines `AbstractExactlyOnceQueue` (dropped req/ACK + leader failover)
-//!      - `KafkaStreamsRecoveryMachine` refines `AbstractStatefulStream` (changelog restore + crash-safe commits)
+//!      - `KafkaIdempotentRecoveryMachine` refines `AbstractExactlyOnceQueue`
+//!        under an explicit EXTERNAL broker deduplication contract.
+//!      - `KafkaStreamsRecoveryMachine` uses the shipped checkpoint transitions;
+//!        persistent storage and atomic remote commits are EXTERNAL assumptions.
 //! 2. Machine-checked `by bv_decide` LRAT `KernelCert` proofs attached directly to
 //!    `Kafka.Client.RetryClassifier` (`compute-backoff-ms-bounded`, `compute-backoff-ms-monotone`)
 //!    and `Kafka.Client.Murmur2` (`to-positive-nonneg-and-idempotent`).
@@ -76,7 +78,7 @@ fn kafka_client_spec_four_machines_refinements_uncapped_zero_violations() {
         "\"contract\":\"ipExactlyOnceSafety\"",
         "\"contract\":\"ipClosedAbsorbing\"",
         "\"contract\":\"ipDeadlockFree\"",
-        "\"contract\":\"ipInFlightDelivers\"",
+        "\"contract\":\"ipInFlightResolves\"",
         "\"contract\":\"stRecoverySafety\"",
         "\"contract\":\"stClosedAbsorbing\"",
         "\"contract\":\"stDeadlockFree\"",
@@ -266,4 +268,28 @@ fn formal_proofs_are_mutation_sensitive_and_catch_real_bugs() {
         tamper_res.is_err(),
         "tampered Kafka.Client.Kernel must be rejected at compile time"
     );
+}
+
+#[test]
+fn streams_checkpoint_model_checks_the_shipped_counter_update() {
+    let kernel = include_str!("../../packages/kafka-client/Kafka/Client/Kernel.cinch");
+    let tampered = kernel.replace(
+        "changelog-end = if finished then s.processed-src else s.changelog-end,",
+        "changelog-end = s.changelog-end,",
+    );
+    assert_ne!(kernel, tampered, "mutation must hit the shipped checkpoint update");
+    let dir = common::project(
+        "kafka_streams_checkpoint_tamper",
+        &[
+            ("Kafka.Client.Kernel.cinch", &tampered),
+            ("Kafka.Client.Spec.cinch", include_str!("../../packages/kafka-client/Kafka/Client/Spec.cinch")),
+            ("Main.cinch", "module Main where\n  import Data.Int\n  import Kafka.Client.Spec\n  main :: Int\n  main = 0\n"),
+        ],
+    );
+    let result = common::drive_with_profile(
+        Mode::Check, StageMode::Refresh, &dir, "Main.cinch", None, &TargetProfile::native(),
+    );
+    common::cleanup(&dir);
+    let error = result.expect_err("omitting the runtime checkpoint update must violate recovery safety");
+    assert!(error.contains("stRecoverySafety"), "expected the attached recovery contract to fail:\n{error}");
 }
