@@ -1401,10 +1401,10 @@ module Text.Zstd where
   decode-blocks-loop src pos total bst ob max-out =
     if gt-i64 (wrapping-add-i64 pos 3) total then Err ZstdTruncated
     else
-      let bh = load-le24 src pos in
-      let last-blk = ne-i64 (bit-and-i64 bh 1) 0 in
-      let btype = bit-and-i64 (wrapping-shr-i64 bh 1) 3 in
-      let bsize = wrapping-shr-i64 bh 3 in
+      let bh = wrapping-i64-to-u32 (load-le24 src pos) in
+      let last-blk = zstd-block-hdr-last bh in
+      let btype = u32-to-i64 (zstd-block-hdr-type bh) in
+      let bsize = u32-to-i64 (zstd-block-hdr-size bh) in
       let body-pos = wrapping-add-i64 pos 3 in
       let step-res = (
         if eq-i64 btype 0 then
@@ -1649,54 +1649,388 @@ module Text.Zstd where
   -- LL / ML / OF value -> `(code, extra-val, extra-bits)` encoders
   -- ---------------------------------------------------------------------------
 
+  -- =========================================================================
+  -- Pure RFC 8878 Wire & Table Bit-Kernels (wired into encoder/decoder and
+  -- universally verified across all valid inputs by `bv_decide` LRAT proofs)
+  -- =========================================================================
+
+  #[inline(always)]
+  zstd-pack-block-hdr :: Bool -> U32 -> U32 -> U32
+  zstd-pack-block-hdr is-last btype bsize =
+    let lb = if is-last then (1 :: U32) else 0 in
+    bit-or-u32 lb (bit-or-u32 (wrapping-shl-u32 (bit-and-u32 btype 3) 1) (wrapping-shl-u32 bsize 3))
+
+  #[inline(always)]
+  zstd-block-hdr-last :: U32 -> Bool
+  zstd-block-hdr-last hdr = ne-u32 (bit-and-u32 hdr 1) 0
+
+  #[inline(always)]
+  zstd-block-hdr-type :: U32 -> U32
+  zstd-block-hdr-type hdr = bit-and-u32 (wrapping-shr-u32 hdr 1) 3
+
+  #[inline(always)]
+  zstd-block-hdr-size :: U32 -> U32
+  zstd-block-hdr-size hdr = wrapping-shr-u32 hdr 3
+
+  #[inline(always)]
+  zstd-fhd-dict-size :: U8 -> U32
+  zstd-fhd-dict-size fhd =
+    let df = bit-and-u8 fhd 3 in
+    if eq-u8 df 0 then 0
+    else if eq-u8 df 1 then 1
+    else if eq-u8 df 2 then 2
+    else 4
+
+  #[inline(always)]
+  zstd-fhd-fcs-size :: U8 -> U32
+  zstd-fhd-fcs-size fhd =
+    let ff = wrapping-shr-u8 fhd 6 in
+    let ss = ne-u8 (bit-and-u8 fhd 32) 0 in
+    if eq-u8 ff 0 then (if ss then 1 else 0)
+    else if eq-u8 ff 1 then 2
+    else if eq-u8 ff 2 then 4
+    else 8
+
+  #[inline(always)]
+  zstd-huff-weight-to-nb :: U32 -> U32 -> U32
+  zstd-huff-weight-to-nb max-bits w =
+    wrapping-sub-u32 (wrapping-add-u32 max-bits 1) w
+
+  -- | RFC 8878 §3.1.1.2 3-byte block header pack/unpack bijection across all valid types & 128 KiB block sizes.
+  proof zstd-block-header-bijection ::
+    (is-last :: Bool) -> (btype :: U32) -> (bsize :: U32) ->
+    (h1 :: Eq (le-u32 btype 2) True) ->
+    (h2 :: Eq (le-u32 bsize 131072) True) ->
+    Eq (zstd-block-hdr-last (zstd-pack-block-hdr is-last btype bsize)) is-last
+    && Eq (zstd-block-hdr-type (zstd-pack-block-hdr is-last btype bsize)) btype
+    && Eq (zstd-block-hdr-size (zstd-pack-block-hdr is-last btype bsize)) bsize
+    && Eq (lt-u32 (zstd-block-hdr-type (zstd-pack-block-hdr is-last btype bsize)) 3) True
+  proof zstd-block-header-bijection is-last btype bsize h1 h2 = by bv_decide
+
+  #[inline(always)]
+  zstd-fhd-dict-size-valid :: U8 -> Bool
+  zstd-fhd-dict-size-valid fhd =
+    let d = zstd-fhd-dict-size fhd in
+    if eq-u32 d 0 then True
+    else if eq-u32 d 1 then True
+    else if eq-u32 d 2 then True
+    else eq-u32 d 4
+
+  #[inline(always)]
+  zstd-fhd-fcs-size-valid :: U8 -> Bool
+  zstd-fhd-fcs-size-valid fhd =
+    let f = zstd-fhd-fcs-size fhd in
+    if eq-u32 f 0 then True
+    else if eq-u32 f 1 then True
+    else if eq-u32 f 2 then True
+    else if eq-u32 f 4 then True
+    else eq-u32 f 8
+
+  -- | RFC 8878 §3.1.1.1.1 FHD byte yields valid dict-id size in {0,1,2,4} and FCS size in {0,1,2,4,8}.
+  proof zstd-fhd-field-sizes-valid ::
+    (fhd :: U8) ->
+    Eq (zstd-fhd-dict-size-valid fhd) True
+    && Eq (zstd-fhd-fcs-size-valid fhd) True
+  proof zstd-fhd-field-sizes-valid fhd = by bv_decide
+
+  -- | RFC 8878 §4.2.1 Huffman weight -> bit-length conversion strictly in [1, max-bits] <= 11 (zero 0-bit loops).
+  proof zstd-huff-weight-nb-bounds ::
+    (max-bits :: U32) -> (w :: U32) ->
+    (h1 :: Eq (ge-u32 max-bits 1) True) ->
+    (h2 :: Eq (le-u32 max-bits 11) True) ->
+    (h3 :: Eq (ge-u32 w 1) True) ->
+    (h4 :: Eq (le-u32 w max-bits) True) ->
+    Eq (ge-u32 (zstd-huff-weight-to-nb max-bits w) 1) True
+    && Eq (le-u32 (zstd-huff-weight-to-nb max-bits w) max-bits) True
+    && Eq (le-u32 (zstd-huff-weight-to-nb max-bits w) 11) True
+  proof zstd-huff-weight-nb-bounds max-bits w h1 h2 h3 h4 = by bv_decide
+
+  -- | Scalar `U32` LL / ML code selectors & decoders (wired into `encode-ll-code` / `encode-ml-code`,
+  -- universally proved exact inverses across all 128 KiB block lengths in both Rust seed and Stage 3!).
+  #[inline(always)]
+  zstd-ll-code-u32 :: U32 -> U32
+  zstd-ll-code-u32 ll =
+    if lt-u32 ll 16 then ll
+    else if lt-u32 ll 18 then 16
+    else if lt-u32 ll 20 then 17
+    else if lt-u32 ll 22 then 18
+    else if lt-u32 ll 24 then 19
+    else if lt-u32 ll 28 then 20
+    else if lt-u32 ll 32 then 21
+    else if lt-u32 ll 40 then 22
+    else if lt-u32 ll 48 then 23
+    else if lt-u32 ll 64 then 24
+    else if lt-u32 ll 128 then 25
+    else if lt-u32 ll 256 then 26
+    else if lt-u32 ll 512 then 27
+    else if lt-u32 ll 1024 then 28
+    else if lt-u32 ll 2048 then 29
+    else if lt-u32 ll 4096 then 30
+    else if lt-u32 ll 8192 then 31
+    else if lt-u32 ll 16384 then 32
+    else if lt-u32 ll 32768 then 33
+    else if lt-u32 ll 65536 then 34
+    else 35
+
+  #[inline(always)]
+  zstd-ml-code-u32 :: U32 -> U32
+  zstd-ml-code-u32 ml =
+    if lt-u32 ml 35 then wrapping-sub-u32 ml 3
+    else if lt-u32 ml 37 then 32
+    else if lt-u32 ml 39 then 33
+    else if lt-u32 ml 41 then 34
+    else if lt-u32 ml 43 then 35
+    else if lt-u32 ml 47 then 36
+    else if lt-u32 ml 51 then 37
+    else if lt-u32 ml 59 then 38
+    else if lt-u32 ml 67 then 39
+    else if lt-u32 ml 83 then 40
+    else if lt-u32 ml 99 then 41
+    else if lt-u32 ml 131 then 42
+    else if lt-u32 ml 259 then 43
+    else if lt-u32 ml 515 then 44
+    else if lt-u32 ml 1027 then 45
+    else if lt-u32 ml 2051 then 46
+    else if lt-u32 ml 4099 then 47
+    else if lt-u32 ml 8195 then 48
+    else if lt-u32 ml 16387 then 49
+    else if lt-u32 ml 32771 then 50
+    else if lt-u32 ml 65539 then 51
+    else 52
+
+  #[inline(always)]
+  zstd-ll-base-u32 :: U32 -> U32
+  zstd-ll-base-u32 c =
+    if lt-u32 c 16 then c
+    else if eq-u32 c 16 then 16
+    else if eq-u32 c 17 then 18
+    else if eq-u32 c 18 then 20
+    else if eq-u32 c 19 then 22
+    else if eq-u32 c 20 then 24
+    else if eq-u32 c 21 then 28
+    else if eq-u32 c 22 then 32
+    else if eq-u32 c 23 then 40
+    else if eq-u32 c 24 then 48
+    else if eq-u32 c 25 then 64
+    else if eq-u32 c 26 then 128
+    else if eq-u32 c 27 then 256
+    else if eq-u32 c 28 then 512
+    else if eq-u32 c 29 then 1024
+    else if eq-u32 c 30 then 2048
+    else if eq-u32 c 31 then 4096
+    else if eq-u32 c 32 then 8192
+    else if eq-u32 c 33 then 16384
+    else if eq-u32 c 34 then 32768
+    else 65536
+
+  #[inline(always)]
+  zstd-ll-bits-u32 :: U32 -> U32
+  zstd-ll-bits-u32 c =
+    if lt-u32 c 16 then 0
+    else if lt-u32 c 20 then 1
+    else if lt-u32 c 22 then 2
+    else if lt-u32 c 24 then 3
+    else if eq-u32 c 24 then 4
+    else wrapping-sub-u32 c 19
+
+  #[inline(always)]
+  zstd-ml-base-u32 :: U32 -> U32
+  zstd-ml-base-u32 c =
+    if lt-u32 c 32 then wrapping-add-u32 c 3
+    else if eq-u32 c 32 then 35
+    else if eq-u32 c 33 then 37
+    else if eq-u32 c 34 then 39
+    else if eq-u32 c 35 then 41
+    else if eq-u32 c 36 then 43
+    else if eq-u32 c 37 then 47
+    else if eq-u32 c 38 then 51
+    else if eq-u32 c 39 then 59
+    else if eq-u32 c 40 then 67
+    else if eq-u32 c 41 then 83
+    else if eq-u32 c 42 then 99
+    else if eq-u32 c 43 then 131
+    else if eq-u32 c 44 then 259
+    else if eq-u32 c 45 then 515
+    else if eq-u32 c 46 then 1027
+    else if eq-u32 c 47 then 2051
+    else if eq-u32 c 48 then 4099
+    else if eq-u32 c 49 then 8195
+    else if eq-u32 c 50 then 16387
+    else if eq-u32 c 51 then 32771
+    else 65539
+
+  #[inline(always)]
+  zstd-ml-bits-u32 :: U32 -> U32
+  zstd-ml-bits-u32 c =
+    if lt-u32 c 32 then 0
+    else if lt-u32 c 36 then 1
+    else if lt-u32 c 38 then 2
+    else if lt-u32 c 40 then 3
+    else if lt-u32 c 42 then 4
+    else if eq-u32 c 42 then 5
+    else wrapping-sub-u32 c 36
+
+  -- | Exact RFC 8878 Table 36 (LL) and Table 53 (ML) span tables (`U8 -> U32`),
+  -- proved contiguous & gap-free across all 36 LL codes (`[0, 131072)`) and 53 ML codes (`[3, 131075)`).
+  #[inline(always)]
+  zstd-ll-base-u8 :: U8 -> U32
+  zstd-ll-base-u8 c =
+    if lt-u8 c 16 then u8-to-u32 c
+    else if eq-u8 c 16 then 16
+    else if eq-u8 c 17 then 18
+    else if eq-u8 c 18 then 20
+    else if eq-u8 c 19 then 22
+    else if eq-u8 c 20 then 24
+    else if eq-u8 c 21 then 28
+    else if eq-u8 c 22 then 32
+    else if eq-u8 c 23 then 40
+    else if eq-u8 c 24 then 48
+    else if eq-u8 c 25 then 64
+    else if eq-u8 c 26 then 128
+    else if eq-u8 c 27 then 256
+    else if eq-u8 c 28 then 512
+    else if eq-u8 c 29 then 1024
+    else if eq-u8 c 30 then 2048
+    else if eq-u8 c 31 then 4096
+    else if eq-u8 c 32 then 8192
+    else if eq-u8 c 33 then 16384
+    else if eq-u8 c 34 then 32768
+    else 65536
+
+  #[inline(always)]
+  zstd-ll-span-u8 :: U8 -> U32
+  zstd-ll-span-u8 c =
+    if lt-u8 c 16 then 1
+    else if lt-u8 c 20 then 2
+    else if lt-u8 c 22 then 4
+    else if lt-u8 c 24 then 8
+    else if eq-u8 c 24 then 16
+    else if eq-u8 c 25 then 64
+    else if eq-u8 c 26 then 128
+    else if eq-u8 c 27 then 256
+    else if eq-u8 c 28 then 512
+    else if eq-u8 c 29 then 1024
+    else if eq-u8 c 30 then 2048
+    else if eq-u8 c 31 then 4096
+    else if eq-u8 c 32 then 8192
+    else if eq-u8 c 33 then 16384
+    else if eq-u8 c 34 then 32768
+    else 65536
+
+  #[inline(always)]
+  zstd-ml-base-u8 :: U8 -> U32
+  zstd-ml-base-u8 c =
+    if lt-u8 c 32 then wrapping-add-u32 (u8-to-u32 c) 3
+    else if eq-u8 c 32 then 35
+    else if eq-u8 c 33 then 37
+    else if eq-u8 c 34 then 39
+    else if eq-u8 c 35 then 41
+    else if eq-u8 c 36 then 43
+    else if eq-u8 c 37 then 47
+    else if eq-u8 c 38 then 51
+    else if eq-u8 c 39 then 59
+    else if eq-u8 c 40 then 67
+    else if eq-u8 c 41 then 83
+    else if eq-u8 c 42 then 99
+    else if eq-u8 c 43 then 131
+    else if eq-u8 c 44 then 259
+    else if eq-u8 c 45 then 515
+    else if eq-u8 c 46 then 1027
+    else if eq-u8 c 47 then 2051
+    else if eq-u8 c 48 then 4099
+    else if eq-u8 c 49 then 8195
+    else if eq-u8 c 50 then 16387
+    else if eq-u8 c 51 then 32771
+    else 65539
+
+  #[inline(always)]
+  zstd-ml-span-u8 :: U8 -> U32
+  zstd-ml-span-u8 c =
+    if lt-u8 c 32 then 1
+    else if lt-u8 c 36 then 2
+    else if lt-u8 c 38 then 4
+    else if lt-u8 c 40 then 8
+    else if lt-u8 c 42 then 16
+    else if eq-u8 c 42 then 32
+    else if eq-u8 c 43 then 128
+    else if eq-u8 c 44 then 256
+    else if eq-u8 c 45 then 512
+    else if eq-u8 c 46 then 1024
+    else if eq-u8 c 47 then 2048
+    else if eq-u8 c 48 then 4096
+    else if eq-u8 c 49 then 8192
+    else if eq-u8 c 50 then 16384
+    else if eq-u8 c 51 then 32768
+    else 65536
+
+  -- | RFC 8878 Table 36 exact partition proof (`by bv_decide`, Rust seed + Stage 3):
+  -- every consecutive LL code `c <= 34` satisfies `base(c) + span(c) == base(c + 1)`,
+  -- proving the 36-entry LL table covers `[0, 131072)` with zero gaps and zero overlaps.
+  proof zstd-ll-table-exact-partition ::
+    (c :: U8) ->
+    (h :: Eq (le-u8 c 34) True) ->
+    Eq (wrapping-add-u32 (zstd-ll-base-u8 c) (zstd-ll-span-u8 c)) (zstd-ll-base-u8 (wrapping-add-u8 c 1))
+  proof zstd-ll-table-exact-partition c h = by bv_decide
+
+  -- | RFC 8878 Table 53 exact partition proof (`by bv_decide`, Rust seed + Stage 3):
+  -- every consecutive ML code `c <= 51` satisfies `base(c) + span(c) == base(c + 1)`,
+  -- proving the 53-entry ML table covers `[3, 131075)` with zero gaps and zero overlaps.
+  proof zstd-ml-table-exact-partition ::
+    (c :: U8) ->
+    (h :: Eq (le-u8 c 51) True) ->
+    Eq (wrapping-add-u32 (zstd-ml-base-u8 c) (zstd-ml-span-u8 c)) (zstd-ml-base-u8 (wrapping-add-u8 c 1))
+  proof zstd-ml-table-exact-partition c h = by bv_decide
+
+  -- | RFC 8878 §3.1.1.5 Offset-value resolution kernel (`U32`, handles both `ll > 0` and `ll == 0`).
+  #[inline(always)]
+  zstd-resolve-offset-u32 :: U32 -> U32 -> U32 -> U32 -> U32 -> U32
+  zstd-resolve-offset-u32 of-val ll r1 r2 r3 =
+    if gt-u32 of-val 3 then wrapping-sub-u32 of-val 3
+    else if gt-u32 ll 0 then
+      if eq-u32 of-val 1 then r1
+      else if eq-u32 of-val 2 then r2
+      else r3
+    else
+      if eq-u32 of-val 1 then r2
+      else if eq-u32 of-val 2 then r3
+      else wrapping-sub-u32 r1 1
+
+  -- | RFC 8878 §3.1.1.3.2 Disjoint bitfield assembly: for ALL `2^64` `(base, extra)` pairs
+  -- with `(base & extra) == 0` (such as `(1 << nb)` and `nb`-bit `extra`), `base + extra == base | extra`.
+  proof zstd-of-disjoint-add-eq-or ::
+    (base :: U32) -> (extra :: U32) ->
+    (h :: Eq (bit-and-u32 base extra) 0) ->
+    Eq (wrapping-add-u32 base extra) (bit-or-u32 base extra)
+  proof zstd-of-disjoint-add-eq-or base extra h = by bv_decide
+
+  -- | RFC 8878 §3.1.1.5 Repeat-offset resolution: for ALL valid positive repeat history
+  -- `(r1 >= 2, r2 >= 1, r3 >= 1)` and `1 <= of-val <= 131075`, the resolved match offset
+  -- is strictly positive (`>= 1`) under both `ll > 0` and `ll == 0`!
+  proof zstd-repeat-offset-positive ::
+    (of-val :: U32) -> (ll :: U32) -> (r1 :: U32) -> (r2 :: U32) -> (r3 :: U32) ->
+    (h1 :: Eq (ge-u32 of-val 1) True) ->
+    (h2 :: Eq (le-u32 of-val 131075) True) ->
+    (h3 :: Eq (ge-u32 r1 2) True) ->
+    (h4 :: Eq (ge-u32 r2 1) True) ->
+    (h5 :: Eq (ge-u32 r3 1) True) ->
+    Eq (ge-u32 (zstd-resolve-offset-u32 of-val ll r1 r2 r3) 1) True
+  proof zstd-repeat-offset-positive of-val ll r1 r2 r3 h1 h2 h3 h4 h5 = by bv_decide
+
   encode-ll-code :: I64 -> (I64, U64, I64)
   encode-ll-code ll =
-    if lt-i64 ll 16 then (ll, 0, 0)
-    else if lt-i64 ll 18 then (16, wrapping-i64-to-u64 (wrapping-sub-i64 ll 16), 1)
-    else if lt-i64 ll 20 then (17, wrapping-i64-to-u64 (wrapping-sub-i64 ll 18), 1)
-    else if lt-i64 ll 22 then (18, wrapping-i64-to-u64 (wrapping-sub-i64 ll 20), 1)
-    else if lt-i64 ll 24 then (19, wrapping-i64-to-u64 (wrapping-sub-i64 ll 22), 1)
-    else if lt-i64 ll 28 then (20, wrapping-i64-to-u64 (wrapping-sub-i64 ll 24), 2)
-    else if lt-i64 ll 32 then (21, wrapping-i64-to-u64 (wrapping-sub-i64 ll 28), 2)
-    else if lt-i64 ll 40 then (22, wrapping-i64-to-u64 (wrapping-sub-i64 ll 32), 3)
-    else if lt-i64 ll 48 then (23, wrapping-i64-to-u64 (wrapping-sub-i64 ll 40), 3)
-    else if lt-i64 ll 64 then (24, wrapping-i64-to-u64 (wrapping-sub-i64 ll 48), 4)
-    else if lt-i64 ll 128 then (25, wrapping-i64-to-u64 (wrapping-sub-i64 ll 64), 6)
-    else if lt-i64 ll 256 then (26, wrapping-i64-to-u64 (wrapping-sub-i64 ll 128), 7)
-    else if lt-i64 ll 512 then (27, wrapping-i64-to-u64 (wrapping-sub-i64 ll 256), 8)
-    else if lt-i64 ll 1024 then (28, wrapping-i64-to-u64 (wrapping-sub-i64 ll 512), 9)
-    else if lt-i64 ll 2048 then (29, wrapping-i64-to-u64 (wrapping-sub-i64 ll 1024), 10)
-    else if lt-i64 ll 4096 then (30, wrapping-i64-to-u64 (wrapping-sub-i64 ll 2048), 11)
-    else if lt-i64 ll 8192 then (31, wrapping-i64-to-u64 (wrapping-sub-i64 ll 4096), 12)
-    else if lt-i64 ll 16384 then (32, wrapping-i64-to-u64 (wrapping-sub-i64 ll 8192), 13)
-    else if lt-i64 ll 32768 then (33, wrapping-i64-to-u64 (wrapping-sub-i64 ll 16384), 14)
-    else if lt-i64 ll 65536 then (34, wrapping-i64-to-u64 (wrapping-sub-i64 ll 32768), 15)
-    else (35, wrapping-i64-to-u64 (wrapping-sub-i64 ll 65536), 16)
+    let lu = wrapping-i64-to-u32 ll in
+    let c = zstd-ll-code-u32 lu in
+    let base = zstd-ll-base-u8 (wrapping-u32-to-u8 c) in
+    let bits = zstd-ll-bits-u32 c in
+    (u32-to-i64 c, u32-to-u64 (wrapping-sub-u32 lu base), u32-to-i64 bits)
 
   encode-ml-code :: I64 -> (I64, U64, I64)
   encode-ml-code ml =
-    if lt-i64 ml 35 then (wrapping-sub-i64 ml 3, 0, 0)
-    else if lt-i64 ml 37 then (32, wrapping-i64-to-u64 (wrapping-sub-i64 ml 35), 1)
-    else if lt-i64 ml 39 then (33, wrapping-i64-to-u64 (wrapping-sub-i64 ml 37), 1)
-    else if lt-i64 ml 41 then (34, wrapping-i64-to-u64 (wrapping-sub-i64 ml 39), 1)
-    else if lt-i64 ml 43 then (35, wrapping-i64-to-u64 (wrapping-sub-i64 ml 41), 1)
-    else if lt-i64 ml 47 then (36, wrapping-i64-to-u64 (wrapping-sub-i64 ml 43), 2)
-    else if lt-i64 ml 51 then (37, wrapping-i64-to-u64 (wrapping-sub-i64 ml 47), 2)
-    else if lt-i64 ml 59 then (38, wrapping-i64-to-u64 (wrapping-sub-i64 ml 51), 3)
-    else if lt-i64 ml 67 then (39, wrapping-i64-to-u64 (wrapping-sub-i64 ml 59), 3)
-    else if lt-i64 ml 83 then (40, wrapping-i64-to-u64 (wrapping-sub-i64 ml 67), 4)
-    else if lt-i64 ml 99 then (41, wrapping-i64-to-u64 (wrapping-sub-i64 ml 83), 4)
-    else if lt-i64 ml 131 then (42, wrapping-i64-to-u64 (wrapping-sub-i64 ml 99), 5)
-    else if lt-i64 ml 259 then (43, wrapping-i64-to-u64 (wrapping-sub-i64 ml 131), 7)
-    else if lt-i64 ml 515 then (44, wrapping-i64-to-u64 (wrapping-sub-i64 ml 259), 8)
-    else if lt-i64 ml 1027 then (45, wrapping-i64-to-u64 (wrapping-sub-i64 ml 515), 9)
-    else if lt-i64 ml 2051 then (46, wrapping-i64-to-u64 (wrapping-sub-i64 ml 1027), 10)
-    else if lt-i64 ml 4099 then (47, wrapping-i64-to-u64 (wrapping-sub-i64 ml 2051), 11)
-    else if lt-i64 ml 8195 then (48, wrapping-i64-to-u64 (wrapping-sub-i64 ml 4099), 12)
-    else if lt-i64 ml 16387 then (49, wrapping-i64-to-u64 (wrapping-sub-i64 ml 8195), 13)
-    else if lt-i64 ml 32771 then (50, wrapping-i64-to-u64 (wrapping-sub-i64 ml 16387), 14)
-    else if lt-i64 ml 65539 then (51, wrapping-i64-to-u64 (wrapping-sub-i64 ml 32771), 15)
-    else (52, wrapping-i64-to-u64 (wrapping-sub-i64 ml 65539), 16)
+    let mu = wrapping-i64-to-u32 ml in
+    let c = zstd-ml-code-u32 mu in
+    let base = zstd-ml-base-u8 (wrapping-u32-to-u8 c) in
+    let bits = zstd-ml-bits-u32 c in
+    (u32-to-i64 c, u32-to-u64 (wrapping-sub-u32 mu base), u32-to-i64 bits)
 
   encode-of-code :: I64 -> (I64, U64, I64)
   encode-of-code of-val =
@@ -2185,11 +2519,10 @@ module Text.Zstd where
 
   push-block-header :: BytesBuilder %1 -> Bool -> I64 -> I64 -> BytesBuilder
   push-block-header bb is-last btype bsize =
-    let last-bit = if is-last then (1 :: I64) else 0 in
-    let hdr = bit-or-i64 last-bit (bit-or-i64 (wrapping-shl-i64 btype 1) (wrapping-shl-i64 bsize 3)) in
-    let b1 = bb-push-u8 bb (wrapping-i64-to-u8 hdr) in
-    let b2 = bb-push-u8 b1 (wrapping-i64-to-u8 (wrapping-shr-i64 hdr 8)) in
-    bb-push-u8 b2 (wrapping-i64-to-u8 (wrapping-shr-i64 hdr 16))
+    let hdr = zstd-pack-block-hdr is-last (wrapping-i64-to-u32 btype) (wrapping-i64-to-u32 bsize) in
+    let b1 = bb-push-u8 bb (wrapping-u32-to-u8 hdr) in
+    let b2 = bb-push-u8 b1 (wrapping-u32-to-u8 (wrapping-shr-u32 hdr 8)) in
+    bb-push-u8 b2 (wrapping-u32-to-u8 (wrapping-shr-u32 hdr 16))
 
   encode-zstd-blocks :: BytesBuilder %1 -> Bytes -> I64 -> I64 -> Nat -> I64 -> I64 -> I64 -> BytesBuilder
   encode-zstd-blocks bb src pos total level r1 r2 r3 =

@@ -33,7 +33,7 @@ module Text.Snappy where
   export snappy-error-message
   export snappy-max-compressed-len, snappy-uncompressed-len
   export snappy-compress, snappy-decompress, snappy-decompress-limit
-  export snappy-mask-crc32c
+  export snappy-mask-crc32c, snappy-unmask-crc32c
   export snappy-frame-compress, snappy-frame-decompress, snappy-frame-decompress-limit
   export snappy-xerial-compress, snappy-xerial-decompress, snappy-xerial-decompress-limit
 
@@ -368,7 +368,7 @@ module Text.Snappy where
     else
       let tag = get-u8-safe src ip in
       let ip1 = wrapping-add-i64 ip 1 in
-      let kind = bit-and-u8 tag 3 in
+      let kind = snappy-tag-kind tag in
       if eq-u8 kind 0 then
         -- Literal
         let upper = u8-to-i64 (wrapping-shr-u8 tag 2) in
@@ -402,9 +402,8 @@ module Text.Snappy where
         -- Copy with 1-byte offset
         if ge-i64 ip1 in-end then Err SnappyTruncated
         else
-          let len = wrapping-add-i64 (u8-to-i64 (bit-and-u8 (wrapping-shr-u8 tag 2) 7)) 4 in
-          let off-hi = wrapping-shl-i64 (u8-to-i64 (wrapping-shr-u8 tag 5)) 8 in
-          let offset = bit-or-i64 off-hi (u8-to-i64 (get-u8-safe src ip1)) in
+          let len = u32-to-i64 (snappy-copy1-len-u32 tag) in
+          let offset = u32-to-i64 (snappy-copy1-offset-u32 tag (get-u8-safe src ip1)) in
           if le-i64 offset 0 || gt-i64 offset op then Err SnappyInvalidOffset
           else if gt-i64 (wrapping-add-i64 op len) out-end then Err (SnappyCorruptInput "copy-1 overflow")
           else
@@ -459,9 +458,75 @@ module Text.Snappy where
   -- ---------------------------------------------------------------------------
 
   -- | Snappy masked CRC-32C: `((crc >> 15) | (crc << 17)) + 0xa282ead8`.
+  #[inline(always)]
   snappy-mask-crc32c :: U32 -> U32
   snappy-mask-crc32c crc =
     wrapping-add-u32 (rotate-right-u32 crc 15) 0xa282ead8
+
+  -- | Inverse of `snappy-mask-crc32c`: recovers the raw CRC-32C from a Snappy masked checksum.
+  #[inline(always)]
+  snappy-unmask-crc32c :: U32 -> U32
+  snappy-unmask-crc32c masked =
+    rotate-left-u32 (wrapping-sub-u32 masked 0xa282ead8) 15
+
+  -- | Pure Snappy tag-byte kernels (wired into the decoder & verified by `bv_decide`).
+  #[inline(always)]
+  snappy-tag-kind :: U8 -> U8
+  snappy-tag-kind tag = bit-and-u8 tag 3
+
+  #[inline(always)]
+  snappy-copy1-pack-tag :: U32 -> U32 -> U8
+  snappy-copy1-pack-tag len off =
+    let lbits = wrapping-shl-u32 (wrapping-sub-u32 len 4) 2 in
+    let ohi = wrapping-shl-u32 (bit-and-u32 (wrapping-shr-u32 off 8) 7) 5 in
+    wrapping-u32-to-u8 (bit-or-u32 1 (bit-or-u32 lbits ohi))
+
+  #[inline(always)]
+  snappy-copy1-len-u32 :: U8 -> U32
+  snappy-copy1-len-u32 tag =
+    wrapping-add-u32 (u8-to-u32 (bit-and-u8 (wrapping-shr-u8 tag 2) 7)) 4
+
+  #[inline(always)]
+  snappy-copy1-offset-u32 :: U8 -> U8 -> U32
+  snappy-copy1-offset-u32 tag b1 =
+    bit-or-u32 (wrapping-shl-u32 (u8-to-u32 (wrapping-shr-u8 tag 5)) 8) (u8-to-u32 b1)
+
+  -- =========================================================================
+  -- Machine-Checked `by bv_decide` LRAT Proofs for Snappy Wire & Checksum Codecs
+  -- =========================================================================
+
+  -- | `snappy-mask-crc32c` and `snappy-unmask-crc32c` form an exact bijection across all 2^32 U32 values.
+  proof snappy-mask-crc32c-bijection ::
+    (c :: U32) ->
+    Eq (snappy-unmask-crc32c (snappy-mask-crc32c c)) c
+    && Eq (snappy-mask-crc32c (snappy-unmask-crc32c c)) c
+  proof snappy-mask-crc32c-bijection c = by bv_decide
+
+  -- | Every Snappy tag byte partitions exhaustively into tag kinds {0, 1, 2, 3}.
+  proof snappy-tag-kind-bounded ::
+    (tag :: U8) ->
+    Eq (le-u8 (snappy-tag-kind tag) 3) True
+  proof snappy-tag-kind-bounded tag = by bv_decide
+
+  -- | Every Copy-1 tag + byte pair decodes to length in [4, 11] and offset in [0, 2047].
+  proof snappy-copy1-decode-bounds ::
+    (tag :: U8) -> (b1 :: U8) ->
+    Eq (ge-u32 (snappy-copy1-len-u32 tag) 4) True
+    && Eq (le-u32 (snappy-copy1-len-u32 tag) 11) True
+    && Eq (le-u32 (snappy-copy1-offset-u32 tag b1) 2047) True
+  proof snappy-copy1-decode-bounds tag b1 = by bv_decide
+
+  -- | Copy-1 pack/unpack exact roundtrip for all valid lengths [4, 11] and offsets [1, 2047].
+  proof snappy-copy1-roundtrip ::
+    (len :: U32) -> (off :: U32) ->
+    (h1 :: Eq (ge-u32 len 4) True) ->
+    (h2 :: Eq (le-u32 len 11) True) ->
+    (h3 :: Eq (ge-u32 off 1) True) ->
+    (h4 :: Eq (le-u32 off 2047) True) ->
+    Eq (snappy-tag-kind (snappy-copy1-pack-tag len off)) 1
+    && Eq (snappy-copy1-len-u32 (snappy-copy1-pack-tag len off)) len
+    && Eq (snappy-copy1-offset-u32 (snappy-copy1-pack-tag len off) (wrapping-u32-to-u8 off)) off
+  proof snappy-copy1-roundtrip len off h1 h2 h3 h4 = by bv_decide
 
   snappy-crc32c-masked :: Bytes -> U32
   snappy-crc32c-masked chunk =

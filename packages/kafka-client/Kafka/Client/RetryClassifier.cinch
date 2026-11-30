@@ -3,10 +3,11 @@ module Kafka.Client.RetryClassifier where
 
   import Data.Bool
   import Data.Machine
+  import Data.Nat
   import Kafka.Errors
 
   export RetryDecision, RetryImmediate, RetryWithBackoff, RetryRefreshMetadata, FailFatal
-  export classify-error, compute-backoff-ms
+  export classify-error, compute-backoff-ms, compute-backoff-nat, classify-policy-code
 
   data RetryDecision where
     RetryImmediate :: RetryDecision
@@ -14,24 +15,81 @@ module Kafka.Client.RetryClassifier where
     RetryRefreshMetadata :: I64 -> RetryDecision
     FailFatal :: RetryDecision
 
-  -- | Compute capped exponential backoff (`base * 2^attempt`, capped at `max-ms`).
+  -- | Dependent-typed overflow-free capped exponential backoff over `Nat`:
+  -- statically guarantees `base-ms <= result <= max-ms` for ALL `base-ms <= max-ms`!
+  capped-double-nat :: using (cur <= max-ms) => (cur :: Nat) -> (max-ms :: Nat) -> (rem :: Nat) -> refined (cur <= r && r <= max-ms) Nat
+  capped-double-nat cur max-ms rem =
+    if rem == 0 then cur
+    else
+      let doubled = cur + cur in
+      if doubled <= max-ms then capped-double-nat doubled max-ms (rem - 1)
+      else capped-double-nat max-ms max-ms (rem - 1)
+
+  compute-backoff-nat :: using (base-ms <= max-ms) => (base-ms :: Nat) -> (max-ms :: Nat) -> Nat -> refined (base-ms <= r && r <= max-ms) Nat
+  compute-backoff-nat base-ms max-ms attempt =
+    let capped-att = if attempt <= 16 then attempt else 16 in
+    capped-double-nat base-ms max-ms capped-att
+
+  -- | Overflow-free constant-shift doubling kernel for `I64` ms durations.
+  #[inline(always)]
+  capped-shl-step :: I64 -> I64 -> U32 -> I64
+  capped-shl-step x max-ms k =
+    if gt-i64 x (wrapping-shr-i64 max-ms k) then max-ms else wrapping-shl-i64 x k
+
+  -- | Compute overflow-free capped exponential backoff (`min(max-ms, base-ms * 2^clamp(attempt, 0, 16))`).
   compute-backoff-ms :: I64 -> I64 -> I32 -> I64
   compute-backoff-ms base-ms max-ms attempt =
-    let shift = (
-      if lt-i32 attempt 0 then (0 :: U32)
-      else if gt-i32 attempt 16 then 16
-      else wrapping-i32-to-u32 attempt
-    ) in
-    let raw = wrapping-shl-i64 base-ms shift in
-    if gt-i64 raw max-ms || lt-i64 raw 0 then max-ms else raw
+    if le-i64 max-ms 0 then 0
+    else if le-i64 base-ms 0 then 0
+    else if ge-i64 base-ms max-ms then max-ms
+    else if le-i32 attempt 0 then base-ms
+    else if ge-i32 attempt 16 then capped-shl-step base-ms max-ms 16
+    else
+      let x1 = if ne-i32 (bit-and-i32 attempt 1) 0 then capped-shl-step base-ms max-ms 1 else base-ms in
+      let x2 = if ne-i32 (bit-and-i32 attempt 2) 0 then capped-shl-step x1 max-ms 2 else x1 in
+      let x3 = if ne-i32 (bit-and-i32 attempt 4) 0 then capped-shl-step x2 max-ms 4 else x2 in
+      if ne-i32 (bit-and-i32 attempt 8) 0 then capped-shl-step x3 max-ms 8 else x3
+
+  -- | Pure scalar retry policy classifier (`0 = FailFatal`, `1 = RetryWithBackoff`, `2 = RetryRefreshMetadata`),
+  -- verified universally across all `(flags, attempt, max-retries)` by `bv_decide` (Rust seed + Stage 3).
+  #[inline(always)]
+  classify-policy-code :: U8 -> U8 -> U8 -> U8 -> U32 -> U32 -> U8
+  classify-policy-code is-fat is-fnc needs-meta is-ret attempt max-retries =
+    if ge-u32 attempt max-retries || ne-u8 is-fat 0 || ne-u8 is-fnc 0 then 0
+    else if ne-u8 needs-meta 0 then 2
+    else if ne-u8 is-ret 0 then 1
+    else 0
+
+  -- | Universally proved by `bv_decide`: exhausted retries ALWAYS terminate (`FailFatal = 0`).
+  proof classify-exhausted-is-fatal ::
+    (is-fat :: U8) -> (is-fnc :: U8) -> (needs-meta :: U8) -> (is-ret :: U8) ->
+    (attempt :: U32) -> (max-retries :: U32) ->
+    (h :: Eq (ge-u32 attempt max-retries) True) ->
+    Eq (classify-policy-code is-fat is-fnc needs-meta is-ret attempt max-retries) 0
+  proof classify-exhausted-is-fatal is-fat is-fnc needs-meta is-ret attempt max-retries h = by bv_decide
+
+  -- | Universally proved by `bv_decide`: fenced or fatal errors are NEVER retried (`FailFatal = 0`),
+  -- even when retries remain and `needs-meta` / `is-ret` are set!
+  proof classify-fenced-or-fatal-never-retries ::
+    (needs-meta :: U8) -> (is-ret :: U8) -> (attempt :: U32) -> (max-retries :: U32) ->
+    Eq (classify-policy-code 1 0 needs-meta is-ret attempt max-retries) 0
+    && Eq (classify-policy-code 0 1 needs-meta is-ret attempt max-retries) 0
+  proof classify-fenced-or-fatal-never-retries needs-meta is-ret attempt max-retries = by bv_decide
+
+  -- | Universally proved by `bv_decide`: non-fatal, non-fenced metadata-stale errors with
+  -- retries remaining ALWAYS trigger `RetryRefreshMetadata (2)` before retrying.
+  proof classify-stale-meta-refreshes ::
+    (is-ret :: U8) -> (attempt :: U32) -> (max-retries :: U32) ->
+    (h :: Eq (lt-u32 attempt max-retries) True) ->
+    Eq (classify-policy-code 0 0 1 is-ret attempt max-retries) 2
+  proof classify-stale-meta-refreshes is-ret attempt max-retries h = by bv_decide
 
   classify-error :: KafkaError -> I64 -> I64 -> I32 -> I32 -> RetryDecision
   classify-error err base-ms max-ms attempt max-retries =
-    if ge-i32 attempt max-retries || is-fatal err || is-fenced err then
-      FailFatal
-    else if error-code-requires-metadata-refresh err.error-code then
-      RetryRefreshMetadata (compute-backoff-ms base-ms max-ms attempt)
-    else if is-retriable err then
-      RetryWithBackoff (compute-backoff-ms base-ms max-ms attempt)
-    else
-      FailFatal
+    let att-u = if lt-i32 attempt 0 then (0 :: U32) else wrapping-i32-to-u32 attempt in
+    let max-u = if lt-i32 max-retries 0 then (0 :: U32) else wrapping-i32-to-u32 max-retries in
+    let b2u = (\b -> if b then (1 :: U8) else 0) in
+    let pol = classify-policy-code (b2u (is-fatal err)) (b2u (is-fenced err)) (b2u (error-code-requires-metadata-refresh err.error-code)) (b2u (is-retriable err)) att-u max-u in
+    if eq-u8 pol 2 then RetryRefreshMetadata (compute-backoff-ms base-ms max-ms attempt)
+    else if eq-u8 pol 1 then RetryWithBackoff (compute-backoff-ms base-ms max-ms attempt)
+    else FailFatal

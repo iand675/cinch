@@ -500,7 +500,7 @@ module Text.Lz4 where
     else
       let token = get-u8-safe src ip in
       let ip1 = wrapping-add-i64 ip 1 in
-      let lit-init = u8-to-i64 (wrapping-shr-u8 token 4) in
+      let lit-init = u8-to-i64 (lz4-token-lit-nib token) in
       let lit-res = if eq-i64 lit-init 15 then read-extra-len src ip1 in-end 15 else Ok (lit-init, ip1) in
       case lit-res of
         Err e -> Err e
@@ -518,7 +518,7 @@ module Text.Lz4 where
               let ip4 = wrapping-add-i64 ip3 2 in
               if le-i64 offset 0 || gt-i64 offset (wrapping-sub-i64 op1 dict-base) then Err Lz4InvalidOffset
               else
-                let ml-init = u8-to-i64 (bit-and-u8 token 15) in
+                let ml-init = u8-to-i64 (lz4-token-ml-nib token) in
                 let ml-res = if eq-i64 ml-init 15 then read-extra-len src ip4 in-end 19 else Ok (wrapping-add-i64 ml-init 4, ip4) in
                 case ml-res of
                   Err e -> Err e
@@ -554,6 +554,122 @@ module Text.Lz4 where
   -- Complete LZ4 Frame Format v1.6.4 (Magic 0x184D2204, Skippable, Multi-frame)
   -- ---------------------------------------------------------------------------
 
+  -- | Pure LZ4 token, frame descriptor, and block-header bit kernels (verified by `bv_decide`).
+  #[inline(always)]
+  lz4-pack-token :: U8 -> U8 -> U8
+  lz4-pack-token lit-nib ml-nib =
+    bit-or-u8 (wrapping-shl-u8 lit-nib 4) (bit-and-u8 ml-nib 15)
+
+  #[inline(always)]
+  lz4-token-lit-nib :: U8 -> U8
+  lz4-token-lit-nib tok = wrapping-shr-u8 tok 4
+
+  #[inline(always)]
+  lz4-token-ml-nib :: U8 -> U8
+  lz4-token-ml-nib tok = bit-and-u8 tok 15
+
+  #[inline(always)]
+  lz4-pack-flg :: Bool -> Bool -> Bool -> Bool -> U8
+  lz4-pack-flg indep bck csize cck =
+    let f0 = (0x40 :: U8) in
+    let f1 = if indep then bit-or-u8 f0 0x20 else f0 in
+    let f2 = if bck then bit-or-u8 f1 0x10 else f1 in
+    let f3 = if csize then bit-or-u8 f2 0x08 else f2 in
+    if cck then bit-or-u8 f3 0x04 else f3
+
+  #[inline(always)]
+  lz4-flg-version :: U8 -> U8
+  lz4-flg-version flg = wrapping-shr-u8 flg 6
+
+  #[inline(always)]
+  lz4-flg-indep :: U8 -> Bool
+  lz4-flg-indep flg = ne-u8 (bit-and-u8 flg 0x20) 0
+
+  #[inline(always)]
+  lz4-flg-bck :: U8 -> Bool
+  lz4-flg-bck flg = ne-u8 (bit-and-u8 flg 0x10) 0
+
+  #[inline(always)]
+  lz4-flg-csize :: U8 -> Bool
+  lz4-flg-csize flg = ne-u8 (bit-and-u8 flg 0x08) 0
+
+  #[inline(always)]
+  lz4-flg-cck :: U8 -> Bool
+  lz4-flg-cck flg = ne-u8 (bit-and-u8 flg 0x04) 0
+
+  #[inline(always)]
+  lz4-pack-block-hdr :: Bool -> U32 -> U32
+  lz4-pack-block-hdr is-uncomp sz =
+    let masked = bit-and-u32 sz 0x7FFFFFFF in
+    if is-uncomp then bit-or-u32 masked 0x80000000 else masked
+
+  #[inline(always)]
+  lz4-hdr-is-uncomp :: U32 -> Bool
+  lz4-hdr-is-uncomp hdr = ne-u32 (bit-and-u32 hdr 0x80000000) 0
+
+  #[inline(always)]
+  lz4-hdr-size :: U32 -> U32
+  lz4-hdr-size hdr = bit-and-u32 hdr 0x7FFFFFFF
+
+  #[inline(always)]
+  lz4-bd-max-bytes :: U8 -> U32
+  lz4-bd-max-bytes bd =
+    let bid = bit-and-u8 (wrapping-shr-u8 bd 4) 7 in
+    if eq-u8 bid 4 then 65536
+    else if eq-u8 bid 5 then 262144
+    else if eq-u8 bid 6 then 1048576
+    else if eq-u8 bid 7 then 4194304
+    else 0
+
+  -- =========================================================================
+  -- Machine-Checked `by bv_decide` LRAT Proofs for LZ4 Block & Frame Codecs
+  -- =========================================================================
+
+  -- | LZ4 token nibble pack/unpack is an exact bijection across all 16x16 nibble pairs.
+  proof lz4-token-pack-bijection ::
+    (ll :: U8) -> (ml :: U8) ->
+    (h1 :: Eq (le-u8 ll 15) True) ->
+    (h2 :: Eq (le-u8 ml 15) True) ->
+    Eq (lz4-token-lit-nib (lz4-pack-token ll ml)) ll
+    && Eq (lz4-token-ml-nib (lz4-pack-token ll ml)) ml
+  proof lz4-token-pack-bijection ll ml h1 h2 = by bv_decide
+
+  -- | LZ4 Frame v1.6.4 FLG pack/unpack preserves version=01, reserved bits=0, and all 4 flags.
+  proof lz4-flg-pack-bijection ::
+    (indep :: Bool) -> (bck :: Bool) -> (csize :: Bool) -> (cck :: Bool) ->
+    Eq (lz4-flg-version (lz4-pack-flg indep bck csize cck)) 1
+    && Eq (lz4-flg-indep (lz4-pack-flg indep bck csize cck)) indep
+    && Eq (lz4-flg-bck (lz4-pack-flg indep bck csize cck)) bck
+    && Eq (lz4-flg-csize (lz4-pack-flg indep bck csize cck)) csize
+    && Eq (lz4-flg-cck (lz4-pack-flg indep bck csize cck)) cck
+    && Eq (bit-and-u8 (lz4-pack-flg indep bck csize cck) 3) 0
+  proof lz4-flg-pack-bijection indep bck csize cck = by bv_decide
+
+  -- | LZ4 Frame 32-bit block header cleanly separates uncompressed bit 31 from 31-bit size.
+  proof lz4-block-hdr-bijection ::
+    (is-uncomp :: Bool) -> (sz :: U32) ->
+    (h :: Eq (le-u32 sz 0x7FFFFFFF) True) ->
+    Eq (lz4-hdr-is-uncomp (lz4-pack-block-hdr is-uncomp sz)) is-uncomp
+    && Eq (lz4-hdr-size (lz4-pack-block-hdr is-uncomp sz)) sz
+    && Eq (le-u32 (lz4-hdr-size (lz4-pack-block-hdr is-uncomp sz)) 0x7FFFFFFF) True
+  proof lz4-block-hdr-bijection is-uncomp sz h = by bv_decide
+
+  #[inline(always)]
+  lz4-bd-max-bytes-is-valid :: U8 -> Bool
+  lz4-bd-max-bytes-is-valid bd =
+    let sz = lz4-bd-max-bytes bd in
+    if eq-u32 sz 0 then True
+    else if eq-u32 sz 65536 then True
+    else if eq-u32 sz 262144 then True
+    else if eq-u32 sz 1048576 then True
+    else eq-u32 sz 4194304
+
+  -- | LZ4 Frame BD byte maps strictly to {0, 64KiB, 256KiB, 1MiB, 4MiB} across all 256 byte values.
+  proof lz4-bd-max-bytes-valid ::
+    (bd :: U8) ->
+    Eq (lz4-bd-max-bytes-is-valid bd) True
+  proof lz4-bd-max-bytes-valid bd = by bv_decide
+
   lz4-frame-magic :: U32
   lz4-frame-magic = 0x184D2204
 
@@ -587,12 +703,7 @@ module Text.Lz4 where
   lz4-frame-compress-with :: Lz4FrameOptions -> Bytes -> Bytes
   lz4-frame-compress-with opts src =
     let n = bytes-len-i64 src in
-    -- FLG byte: version=01 (0x40), B.Indep (0x20), B.Checksum (0x10), C.Size (0x08), C.Checksum (0x04)
-    let flg0 = (0x40 :: U8) in
-    let flg1 = if opts.block-independent then bit-or-u8 flg0 0x20 else flg0 in
-    let flg2 = if opts.block-checksum then bit-or-u8 flg1 0x10 else flg1 in
-    let flg3 = if opts.write-content-size then bit-or-u8 flg2 0x08 else flg2 in
-    let flg = if opts.content-checksum then bit-or-u8 flg3 0x04 else flg3 in
+    let flg = lz4-pack-flg opts.block-independent opts.block-checksum opts.write-content-size opts.content-checksum in
     let bd = wrapping-shl-u8 (block-size-id opts.block-max-size) 4 in
     -- Build descriptor for header checksum
     let desc = (
@@ -634,8 +745,8 @@ module Text.Lz4 where
       if eq-u32 raw-size 0 then
         Ok (bytes-concat (reverse chunks), pos1)
       else
-        let is-uncomp = ne-u32 (bit-and-u32 raw-size 0x80000000) 0 in
-        let bsize = u32-to-i64 (bit-and-u32 raw-size 0x7FFFFFFF) in
+        let is-uncomp = lz4-hdr-is-uncomp raw-size in
+        let bsize = u32-to-i64 (lz4-hdr-size raw-size) in
         let bend = wrapping-add-i64 pos1 bsize in
         if gt-i64 bend total then Err Lz4Truncated
         else
@@ -680,22 +791,16 @@ module Text.Lz4 where
       else
         let flg = get-u8-safe src (wrapping-add-i64 pos 4) in
         let bd = get-u8-safe src (wrapping-add-i64 pos 5) in
-        let ver = wrapping-shr-u8 flg 6 in
+        let ver = lz4-flg-version flg in
         if ne-u8 ver 1 then Err Lz4UnsupportedVersion
         else
-          let indep = ne-u8 (bit-and-u8 flg 0x20) 0 in
-          let has-bck = ne-u8 (bit-and-u8 flg 0x10) 0 in
-          let has-csize = ne-u8 (bit-and-u8 flg 0x08) 0 in
-          let has-cck = ne-u8 (bit-and-u8 flg 0x04) 0 in
+          let indep = lz4-flg-indep flg in
+          let has-bck = lz4-flg-bck flg in
+          let has-csize = lz4-flg-csize flg in
+          let has-cck = lz4-flg-cck flg in
           let has-dict-id = ne-u8 (bit-and-u8 flg 0x01) 0 in
-          let bd-id = bit-and-u8 (wrapping-shr-u8 bd 4) 7 in
-          let block-max-opt = (
-            if eq-u8 bd-id 4 then Some (65536 :: Nat)
-            else if eq-u8 bd-id 5 then Some 262144
-            else if eq-u8 bd-id 6 then Some 1048576
-            else if eq-u8 bd-id 7 then Some 4194304
-            else None
-          ) in
+          let bd-bytes = lz4-bd-max-bytes bd in
+          let block-max-opt = if eq-u32 bd-bytes 0 then None else Some (u32-to-nat bd-bytes) in
           case block-max-opt of
             None -> Err (Lz4CorruptBlock "invalid BD block max size id")
             Some block-max ->
