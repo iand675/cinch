@@ -1,0 +1,11 @@
+module Main where
+  import Data.Result
+  import Data.String
+  import Effect.Io
+  import Text.Xml.Literal
+
+  main :: Unit ->{IO r} Int
+  main _ = with (io = newIO ()) in
+    case xml-literal-source "<?xml version='1.0'?><literal id='&quot;'>hello<![CDATA[<x>]]></literal>" of
+      Err _ -> 1
+      Ok code -> let written = ioWrite (string-to-bytes code) in 0

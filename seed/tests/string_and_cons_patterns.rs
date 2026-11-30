@@ -93,6 +93,33 @@ fn string_pattern_requires_fallback() {
 }
 
 #[test]
+fn string_pattern_comparisons_do_not_materialize_byte_buffers() {
+    let source = r#"module Main where
+  classify :: String -> Int
+  #[inline(never)]
+  classify value = case value of
+    "" -> 1
+    "a" -> 2
+    "é" -> 3
+    "a\u{0}b" -> 4
+    _ -> 5
+
+  main :: Int
+  main = classify "unknown"
+"#;
+    let llvm = common::source_frontend::emit_ir(source).unwrap();
+    let definitions: Vec<_> = llvm
+        .split("\ndefine ")
+        .filter(|definition| definition.lines().next().is_some_and(|line| line.contains("classify")))
+        .collect();
+    assert!(!definitions.is_empty(), "classify was not emitted");
+    for definition in definitions {
+        let body = definition.split("\n}").next().unwrap();
+        assert!(!body.contains("@cinch_bytes_from_data("), "literal materialized in:\n{body}");
+    }
+}
+
+#[test]
 fn list_cons_and_nil_expressions_and_patterns() {
     let src = r#"module Main where
   import Algebra.Semigroup

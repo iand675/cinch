@@ -31,6 +31,12 @@ module Text.Xml where
   export XmlEncoder, xml-encoder, xml-encoder-indent, xml-encode-token, xml-encoder-close, xml-encode, xml-escape-text, xml-escape-attribute
   export XmlNode, XmlElementNode, XmlTextNode, XmlCommentNode, XmlProcInstNode, XmlDirectiveNode, XmlNodesEnd
   export xml-document, xml-nodes, xml-child-elements, xml-attribute, xml-text, xml-render
+  export XmlQualifiedName, XmlQualified, XmlSaxAttribute, XmlSaxAttr, XmlDeclaration, XmlDecl
+  export XmlSaxEvent, XmlStartDocument, XmlEndDocument, XmlOpen, XmlClose, XmlCharacters, XmlCdata, XmlSaxComment, XmlInstruction
+  export XmlSaxDecoder, xml-sax-decoder, xml-sax-next, xml-parse-sax, xml-fold-sax
+  export xml-sax-next-span
+  export XmlSpanContext, xml-sax-span-context, xml-span-open, xml-span-characters
+  export XmlIncremental, xml-incremental, xml-feed-chunk, xml-feed-end
 
   -- ---------------------------------------------------------------------
   -- Names, attributes, tokens and errors.
@@ -153,10 +159,14 @@ module Text.Xml where
 
   -- | The next raw token: names keep their prefixes and end tags are not matched against start tags.
   xml-next-raw :: XmlDecoder -> Result XmlError (Option (XmlToken, XmlDecoder))
-  xml-next-raw d = case d of
+  xml-next-raw d = raw-next d Nil
+
+  -- | Advance one lexical token with the active general entity declarations.
+  raw-next :: XmlDecoder -> List XmlEntity -> Result XmlError (Option (XmlToken, XmlDecoder))
+  raw-next d entities = case d of
     XmlDecoder s i frames ns owed limit -> case owed of
       Some name -> Ok (Some (XmlEndElement name, XmlDecoder s i frames ns None limit))
-      None -> case raw-token s i of
+      None -> case raw-token s i entities of
         Err error -> Err error
         Ok found -> case found of
           None -> Ok None
@@ -173,11 +183,16 @@ module Text.Xml where
       Err error -> Err error
       Ok step -> case step of
         None -> (case frames of Nil -> Ok None; Cons f rest -> syntax s (bytes-len s) "unexpected EOF")
-        Some (t, next) -> case next of
-          XmlDecoder s2 i2 frames2 ns2 owed2 limit2 -> case t of
-            XmlStartElement name attrs -> start s2 i2 frames ns owed2 limit name attrs
-            XmlEndElement name -> finish-end s2 i2 frames ns owed2 limit name
-            other -> Ok (Some (t, next))
+        Some (t, next) -> resolve-token t next
+
+  -- | Apply element and namespace state to a raw token.
+  #[inline(always)]
+  resolve-token :: XmlToken -> XmlDecoder -> Result XmlError (Option (XmlToken, XmlDecoder))
+  resolve-token token next = case next of
+    XmlDecoder source offset frames bindings owed limit -> case token of
+      XmlStartElement name attrs -> start source offset frames bindings owed limit name attrs
+      XmlEndElement name -> finish-end source offset frames bindings owed limit name
+      _ -> Ok (Some (token, next))
 
   -- | Enter an element: bind its declared prefixes, push it, and translate its names.
   start :: Bytes -> Nat -> List Frame -> List (String, String) -> Option XmlName -> Nat -> XmlName -> List XmlAttr -> Result XmlError (Option (XmlToken, XmlDecoder))
@@ -250,6 +265,387 @@ module Text.Xml where
         Some url -> restore (bind ns margin url) rest
         None -> restore (unbind ns margin) rest
 
+  -- | The local name, source prefix and resolved namespace of a SAX name.
+  data XmlQualifiedName where
+    -- | An unprefixed name and an unbound namespace use None.
+    XmlQualified :: String -> Option String -> Option String -> XmlQualifiedName
+
+  -- | A SAX attribute retaining the source prefix as well as the resolved namespace.
+  data XmlSaxAttribute where
+    -- | Qualified name and decoded value.
+    XmlSaxAttr :: XmlQualifiedName -> String -> XmlSaxAttribute
+
+  -- | The parsed XML declaration.
+  data XmlDeclaration where
+    -- | Version, optional encoding label and optional standalone flag.
+    XmlDecl :: String -> Option String -> Option Bool -> XmlDeclaration
+
+  -- | XML streaming events. Character and CDATA payloads are UTF-8 bytes.
+  data XmlSaxEvent where
+    -- | The beginning of the document and its optional declaration.
+    XmlStartDocument :: Option XmlDeclaration -> XmlSaxEvent
+    -- | A start tag and its attributes in source order.
+    XmlOpen :: XmlQualifiedName -> List XmlSaxAttribute -> XmlSaxEvent
+    -- | An end tag, including the implicit close of a self-closing element.
+    XmlClose :: XmlQualifiedName -> XmlSaxEvent
+    -- | Decoded character data.
+    XmlCharacters :: Bytes -> XmlSaxEvent
+    -- | A CDATA section with its delimiters removed.
+    XmlCdata :: Bytes -> XmlSaxEvent
+    -- | A comment with its delimiters removed.
+    XmlSaxComment :: Bytes -> XmlSaxEvent
+    -- | A processing instruction target and its data.
+    XmlInstruction :: String -> Bytes -> XmlSaxEvent
+    -- | The input ended with all elements closed.
+    XmlEndDocument :: XmlSaxEvent
+    -- | Internal progress through a directive that has no public SAX event.
+    SaxSkipped :: XmlSaxEvent
+
+  -- | Position in the SAX stream over an immutable input.
+  data XmlSaxDecoder where
+    -- | Read the declaration or report its absence.
+    SaxProlog :: XmlDecoder -> XmlSaxDecoder
+    -- | Discard leading whitespace after a declaration, including across chunk boundaries.
+    SaxAfterDeclaration :: XmlDecoder -> XmlSaxDecoder
+    -- | Read the next event, tracking whether the document type can still appear.
+    SaxContent :: XmlDecoder -> List XmlEntity -> Nat -> Bool -> XmlSaxDecoder
+    -- | EndDocument has been emitted.
+    SaxFinished :: XmlSaxDecoder
+
+  -- | Open a SAX cursor over XML bytes.
+  xml-sax-decoder :: Bytes -> XmlSaxDecoder
+  xml-sax-decoder input =
+    let offset = if at input 0 == 239 && at input 1 == 187 && at input 2 == 191 then 3 else 0 in
+    SaxProlog (XmlDecoder input (space input offset) Nil Nil None 0)
+
+  -- | Read an event, preserving CDATA and each source prefix.
+  xml-sax-next :: XmlSaxDecoder -> Result XmlError (Option (XmlSaxEvent, XmlSaxDecoder))
+  xml-sax-next cursor = case sax-next-event cursor True of
+    Ok (Some (SaxSkipped, next)) -> xml-sax-next next
+    outcome -> outcome
+
+  -- | Read an event and its source byte interval. A synthetic close has an empty interval.
+  xml-sax-next-span :: XmlSaxDecoder -> Result XmlError (Option (XmlSaxEvent, Nat, Nat, XmlSaxDecoder))
+  xml-sax-next-span cursor = case sax-next-event cursor True of
+    Err error -> Err error
+    Ok None -> Ok None
+    Ok (Some (SaxSkipped, next)) -> xml-sax-next-span next
+    Ok (Some (event, next)) ->
+      let start = sax-offset cursor in
+      let finish = case next of SaxFinished -> start; _ -> sax-offset next in
+      Ok (Some (event, start, finish, next))
+
+  -- | The source offset at which the next event begins.
+  sax-offset :: XmlSaxDecoder -> Nat
+  sax-offset cursor = case cursor of
+    SaxContent decoder _ _ _ -> xml-decoder-offset decoder
+    SaxProlog decoder -> xml-decoder-offset decoder
+    SaxAfterDeclaration (XmlDecoder input offset _ _ _ _) -> space input offset
+    SaxFinished -> 0
+
+  -- | Entity declarations and the current namespace bindings for materializing source spans.
+  data XmlSpanContext where
+    -- | Lookups retained from a validated source document.
+    SpanContext :: List XmlEntity -> List (String, String) -> XmlSpanContext
+
+  -- | Start materializing at the document root using the stream's declarations.
+  xml-sax-span-context :: XmlSaxDecoder -> XmlSpanContext
+  xml-sax-span-context cursor = case cursor of
+    SaxContent _ entities _ _ -> SpanContext entities Nil
+    _ -> SpanContext Nil Nil
+
+  -- | Decode a source start tag and produce the context for its descendants.
+  xml-span-open :: Bytes -> Nat -> XmlSpanContext -> Result XmlError (XmlQualifiedName, List XmlSaxAttribute, XmlSpanContext)
+  xml-span-open input name-start context = case context of
+    SpanContext entities bindings -> case start-tag input name-start entities of
+      Err error -> Err error
+      Ok (Some (XmlStartElement name attrs, _, _)) ->
+        case declare attrs bindings Nil of
+          (scope, _) -> Ok (sax-name scope name True, sax-attributes scope attrs, SpanContext entities scope)
+      _ -> syntax input name-start "expected an XML start tag"
+
+  -- | Decode character data at a validated span. CDATA starts after its opening delimiter.
+  xml-span-characters :: Bytes -> Nat -> Bool -> XmlSpanContext -> Result XmlError Bytes
+  xml-span-characters input offset cdata context = case context of
+    SpanContext entities _ -> case text input offset 256 cdata Nil None entities of
+      Err error -> Err error
+      Ok (value, _) -> Ok value
+
+  -- | A partial input boundary does not close the document.
+  sax-next-event :: XmlSaxDecoder -> Bool -> Result XmlError (Option (XmlSaxEvent, XmlSaxDecoder))
+  sax-next-event cursor final = case cursor of
+    SaxFinished -> Ok None
+    SaxProlog decoder -> sax-prolog decoder
+    SaxAfterDeclaration decoder -> case decoder of
+      XmlDecoder input offset frames bindings owed limit ->
+        sax-content (XmlDecoder input (space input offset) frames bindings owed limit) Nil 1048576 True final
+    SaxContent decoder entities budget allow-doctype -> sax-content decoder entities budget allow-doctype final
+
+  -- | Emit StartDocument before any content, consuming an initial XML declaration.
+  sax-prolog :: XmlDecoder -> Result XmlError (Option (XmlSaxEvent, XmlSaxDecoder))
+  sax-prolog decoder = case decoder of
+    XmlDecoder input offset frames bindings owed limit ->
+      let marker = string-to-bytes "<?xml" in
+      if matches input marker offset 0 && space input (offset + 5) > offset + 5 then
+        case xml-next-raw decoder of
+          Err error -> Err error
+          Ok (Some (XmlProcInst _ body, next)) ->
+            case sax-declaration body 0 "1.0" None None of
+              Err error -> Err error
+              Ok decl -> case next of
+                XmlDecoder source end _ _ _ _ ->
+                  Ok (Some (XmlStartDocument (Some decl), SaxAfterDeclaration (XmlDecoder source end frames bindings owed limit)))
+          _ -> syntax input offset "invalid XML declaration"
+      else Ok (Some (XmlStartDocument None, SaxContent decoder Nil 1048576 True))
+
+  -- | Read the quoted declaration fields using XML whitespace and name rules.
+  sax-declaration :: Bytes -> Nat -> String -> Option String -> Option Bool -> Result XmlError XmlDeclaration
+  sax-declaration input offset version encoding standalone =
+    let start = space input offset in
+    if start >= bytes-len input then Ok (XmlDecl version encoding standalone)
+    else case name input start of
+      Err error -> Err error
+      Ok None -> syntax input start "expected an XML declaration field"
+      Ok (Some (field, end)) ->
+        let equal = space input end in
+        let open = space input (equal + 1) in
+        let quote = at input open in
+        if not (at input equal == 61 && (quote == 34 || quote == 39)) then
+          syntax input equal "expected a quoted XML declaration value"
+        else case find-byte input quote (open + 1) of
+          None -> syntax input open "unterminated XML declaration value"
+          Some close ->
+            let value = text-of (slice input (open + 1) close) in
+            let next = close + 1 in
+            case field of
+              "version" ->
+                if value == "1.0" then sax-declaration input next value encoding standalone
+                else Err (XmlUnsupportedVersion value)
+              "encoding" ->
+                if is-utf8-label (string-to-bytes value) then sax-declaration input next version (Some value) standalone
+                else Err (XmlUnsupportedEncoding value)
+              "standalone" -> case value of
+                "yes" -> sax-declaration input next version encoding (Some True)
+                "no" -> sax-declaration input next version encoding (Some False)
+                _ -> syntax input open "standalone must be yes or no"
+              _ -> syntax input start "unknown XML declaration field"
+
+  -- | Check expansion costs before allocating decoded token payloads.
+  sax-content :: XmlDecoder -> List XmlEntity -> Nat -> Bool -> Bool -> Result XmlError (Option (XmlSaxEvent, XmlSaxDecoder))
+  sax-content decoder entities budget allow-doctype final = case decoder of
+    XmlDecoder input offset frames bindings owed limit -> case entities of
+      Nil -> sax-token decoder entities budget allow-doctype final
+      _ -> case owed of
+        Some _ -> sax-token decoder entities budget allow-doctype final
+        None -> case token-budget input offset entities budget of
+          Err error -> Err error
+          Ok remaining -> sax-token decoder entities remaining allow-doctype final
+
+  -- | Read a raw token once, then apply namespace, entity, and balancing rules.
+  sax-token :: XmlDecoder -> List XmlEntity -> Nat -> Bool -> Bool -> Result XmlError (Option (XmlSaxEvent, XmlSaxDecoder))
+  sax-token decoder entities budget allow-doctype final = case decoder of
+    XmlDecoder input offset frames bindings owed limit -> case raw-next decoder entities of
+      Err error -> Err error
+      Ok None ->
+        if not final then Ok None else case frames of
+          Nil -> Ok (Some (XmlEndDocument, SaxFinished))
+          _ -> syntax input offset "unexpected EOF"
+      Ok (Some (raw, next)) -> case raw of
+        XmlStartElement name attrs -> sax-open next name attrs entities budget
+        XmlEndElement name -> case resolve-token raw next of
+          Err error -> Err error
+          Ok (Some (_, resolved)) -> Ok (Some (XmlClose (sax-name bindings name True), SaxContent resolved entities budget False))
+          Ok None -> Ok None
+        XmlCharData value ->
+          let event = if at input offset == 60 then XmlCdata value else XmlCharacters value in
+          Ok (Some (event, SaxContent next entities budget allow-doctype))
+        XmlComment value -> Ok (Some (XmlSaxComment value, SaxContent next entities budget allow-doctype))
+        XmlProcInst goal value -> Ok (Some (XmlInstruction goal value, SaxContent next entities budget allow-doctype))
+        XmlDirective value ->
+          if matches value (string-to-bytes "DOCTYPE") 0 0 then
+            if allow-doctype then case read-entities value of
+              Err error -> Err error
+              Ok definitions -> Ok (Some (SaxSkipped, SaxContent next definitions budget False))
+            else syntax input offset "DOCTYPE must appear once before the root element"
+          else Ok (Some (SaxSkipped, SaxContent next entities budget allow-doctype))
+
+  -- | Enter a namespace scope and build the SAX attributes directly from their source names.
+  sax-open :: XmlDecoder -> XmlName -> List XmlAttr -> List XmlEntity -> Nat -> Result XmlError (Option (XmlSaxEvent, XmlSaxDecoder))
+  sax-open cursor name attrs entities budget = case cursor of
+    XmlDecoder input offset frames bindings owed limit -> case declare attrs bindings Nil of
+      (scope, saved) ->
+        let open = XmlOpen (sax-name scope name True) (sax-attributes scope attrs) in
+        let next = XmlDecoder input offset (Cons (Frame name saved) frames) scope owed limit in
+        Ok (Some (open, SaxContent next entities budget False))
+
+  -- | Preserve the source prefix while resolving the namespace in its current scope.
+  sax-name :: List (String, String) -> XmlName -> Bool -> XmlQualifiedName
+  sax-name bindings name element = case name of
+    XmlName prefix local ->
+      let source = if prefix == "" then None else Some prefix in
+      XmlQualified local source (sax-namespace bindings prefix element)
+
+  -- | Resolve a name without applying the default namespace to attributes.
+  sax-namespace :: List (String, String) -> String -> Bool -> Option String
+  sax-namespace bindings prefix element =
+    if prefix == "xml" then Some "http://www.w3.org/XML/1998/namespace"
+    else if prefix == "xmlns" || (prefix == "" && not element) then None
+    else case lookup bindings prefix of Some "" -> None; found -> found
+
+  -- | Namespace declarations are present in source order with the other attributes.
+  sax-attributes :: List (String, String) -> List XmlAttr -> List XmlSaxAttribute
+  sax-attributes bindings attrs = case attrs of
+    Nil -> Nil
+    Cons (XmlAttr name value) tail -> Cons (XmlSaxAttr (sax-name bindings name False) value) (sax-attributes bindings tail)
+
+  -- | Fold SAX events without retaining them all in memory.
+  xml-fold-sax :: forall a. (a -> XmlSaxEvent -> a) -> a -> Bytes -> Result XmlError a
+  xml-fold-sax step initial input = sax-fold-from step initial (xml-sax-decoder input)
+
+  -- | Apply a fold through the remaining events.
+  sax-fold-from :: forall a. (a -> XmlSaxEvent -> a) -> a -> XmlSaxDecoder -> Result XmlError a
+  sax-fold-from step acc cursor = case xml-sax-next cursor of
+    Err error -> Err error
+    Ok None -> Ok acc
+    Ok (Some (event, next)) -> sax-fold-from step (step acc event) next
+
+  -- | Collect SAX events in source order.
+  xml-parse-sax :: Bytes -> Result XmlError (List XmlSaxEvent)
+  xml-parse-sax input = case xml-fold-sax (\acc event -> Cons event acc) Nil input of
+    Err error -> Err error
+    Ok events -> Ok (reverse events)
+
+  -- | A lexical boundary scanner resumes in text, quoted markup, or a delimited section.
+  data XmlBoundary where
+    -- | Text before the next opening angle bracket.
+    BoundaryText :: XmlBoundary
+    -- | Current quote, nested angle-bracket depth and whether this is a directive.
+    BoundaryMarkup :: Nat -> Nat -> Bool -> XmlBoundary
+    -- | Scan for a terminator, then return to text or to the enclosing directive.
+    BoundaryDelimited :: Bytes -> XmlBoundary -> XmlBoundary
+
+  -- | A SAX cursor, unread suffix, scan mode, scan offset and preceding line-feed count.
+  data XmlIncremental where
+    -- | Retains only the pending token and the live parser state.
+    XmlIncremental :: XmlSaxDecoder -> Bytes -> XmlBoundary -> Nat -> Nat -> XmlIncremental
+
+  -- | Start a SAX stream to be fed with byte chunks.
+  xml-incremental :: Unit -> XmlIncremental
+  xml-incremental _ =
+    let empty = bytes-new 0 in
+    XmlIncremental (xml-sax-decoder empty) empty BoundaryText 0 0
+
+  -- | Add bytes and return events that end at a complete markup boundary.
+  xml-feed-chunk :: XmlIncremental -> Bytes -> Result XmlError (List XmlSaxEvent, XmlIncremental)
+  xml-feed-chunk stream chunk = case stream of
+    XmlIncremental cursor pending mode scanned lines ->
+      if bytes-len chunk == 0 then Ok (Nil, stream)
+      else
+        let input = if bytes-len pending == 0 then chunk else bytes-concat [pending, chunk] in
+        case scan-boundaries input scanned mode 0 of
+          (safe, boundary, offset) ->
+            if safe == 0 then Ok (Nil, XmlIncremental cursor input boundary offset lines)
+            else
+              let ready = if safe == bytes-len input then input else slice input 0 safe in
+              let rest = slice input safe (bytes-len input) in
+              case drain-chunk (with-sax-input cursor ready) Nil of
+                Err error -> incremental-error error lines
+                Ok (events, next) ->
+                  let empty = bytes-new 0 in
+                  let previous = line-of ready safe 0 lines in
+                  Ok (events, XmlIncremental (with-sax-input next empty) rest boundary (minus offset safe) previous)
+
+  -- | End the SAX stream and report incomplete tokens or unclosed elements.
+  xml-feed-end :: XmlIncremental -> Result XmlError (List XmlSaxEvent)
+  xml-feed-end stream = case stream of
+    XmlIncremental cursor pending _ _ lines ->
+      case sax-fold-from (\acc event -> Cons event acc) Nil (with-sax-input cursor pending) of
+        Err error -> incremental-error error lines
+        Ok events -> Ok (reverse events)
+
+  -- | Move the cursor to a new window while retaining namespace and element state.
+  with-sax-input :: XmlSaxDecoder -> Bytes -> XmlSaxDecoder
+  with-sax-input cursor source = case cursor of
+    SaxProlog _ -> xml-sax-decoder source
+    SaxAfterDeclaration decoder -> SaxAfterDeclaration (with-xml-input decoder source)
+    SaxContent decoder entities budget allow-doctype -> SaxContent (with-xml-input decoder source) entities budget allow-doctype
+    SaxFinished -> cursor
+
+  -- | Rebase the offset in a SAX input window.
+  with-xml-input :: XmlDecoder -> Bytes -> XmlDecoder
+  with-xml-input cursor source = case cursor of
+    XmlDecoder _ _ frames bindings owed limit -> XmlDecoder source 0 frames bindings owed limit
+
+  -- | Match lexical boundaries before exposing bytes to the SAX decoder.
+  scan-boundaries :: Bytes -> Nat -> XmlBoundary -> Nat -> (Nat, XmlBoundary, Nat)
+  scan-boundaries input offset mode safe =
+    if offset >= bytes-len input then (safe, mode, offset)
+    else case mode of
+      BoundaryText ->
+        let next = find-byte-from input 60 offset in
+        if next >= bytes-len input then (safe, mode, next)
+        else scan-markup-opening input next safe
+      BoundaryMarkup quote depth directive -> scan-markup-byte input offset quote depth directive safe
+      BoundaryDelimited end enclosing ->
+        if at input offset == at end 0 then
+          if offset + bytes-len end > bytes-len input then (safe, mode, offset)
+          else if matches input end offset 0 then
+            let after = offset + bytes-len end in
+            case enclosing of
+              BoundaryText -> scan-boundaries input after enclosing after
+              _ -> scan-boundaries input after enclosing safe
+          else scan-boundaries input (offset + 1) mode safe
+        else scan-boundaries input (offset + 1) mode safe
+
+  -- | Distinguish ordinary tags from comments, CDATA, instructions and directives.
+  scan-markup-opening :: Bytes -> Nat -> Nat -> (Nat, XmlBoundary, Nat)
+  scan-markup-opening input offset safe =
+    let marker = offset + 1 in
+    if marker >= bytes-len input then (safe, BoundaryText, offset)
+    else if at input marker == 63 then
+      scan-boundaries input (marker + 1) (BoundaryDelimited (string-to-bytes "?>") BoundaryText) safe
+    else if at input marker == 33 then
+      if offset + 4 > bytes-len input then (safe, BoundaryText, offset)
+      else if matches input (string-to-bytes "<!--") offset 0 then
+        scan-boundaries input (offset + 4) (BoundaryDelimited (string-to-bytes "-->") BoundaryText) safe
+      else if at input (offset + 2) == 91 then
+        scan-boundaries input (offset + 3) (BoundaryDelimited (string-to-bytes "]]>") BoundaryText) safe
+      else scan-boundaries input (marker + 1) (BoundaryMarkup 0 0 True) safe
+    else scan-boundaries input marker (BoundaryMarkup 0 0 False) safe
+
+  -- | Scan quoted values and nested declarations without treating their > bytes as terminators.
+  scan-markup-byte :: Bytes -> Nat -> Nat -> Nat -> Bool -> Nat -> (Nat, XmlBoundary, Nat)
+  scan-markup-byte input offset quote depth directive safe =
+    let byte = at input offset in
+    let next = offset + 1 in
+    if quote > 0 then
+      scan-boundaries input next (BoundaryMarkup (if byte == quote then 0 else quote) depth directive) safe
+    else if byte == 34 || byte == 39 then scan-boundaries input next (BoundaryMarkup byte depth directive) safe
+    else if byte == 62 then
+      if depth == 0 then scan-boundaries input next BoundaryText next
+      else scan-boundaries input next (BoundaryMarkup 0 (depth - 1) directive) safe
+    else if byte == 60 && directive then
+      let enclosing = BoundaryMarkup 0 depth True in
+      if offset + 4 > bytes-len input then (safe, enclosing, offset)
+      else if matches input (string-to-bytes "<!--") offset 0 then
+        scan-boundaries input (offset + 4) (BoundaryDelimited (string-to-bytes "-->") enclosing) safe
+      else scan-boundaries input next (BoundaryMarkup 0 (depth + 1) True) safe
+    else scan-boundaries input next (BoundaryMarkup 0 depth directive) safe
+
+  -- | Collect the available events without emitting an end-of-document event.
+  drain-chunk :: XmlSaxDecoder -> List XmlSaxEvent -> Result XmlError (List XmlSaxEvent, XmlSaxDecoder)
+  drain-chunk cursor events = case sax-next-event cursor False of
+    Err error -> Err error
+    Ok None -> Ok (reverse events, cursor)
+    Ok (Some (SaxSkipped, next)) -> drain-chunk next events
+    Ok (Some (event, next)) -> drain-chunk next (Cons event events)
+
+  -- | Translate local line numbers back to document line numbers.
+  incremental-error :: forall a. XmlError -> Nat -> Result XmlError a
+  incremental-error error lines = case error of
+    XmlSyntaxError message line -> Err (XmlSyntaxError message (line + lines))
+    _ -> Err error
+
   -- | A syntax error at the line holding the given offset.
   syntax :: forall a. Bytes -> Nat -> String -> Result XmlError a
   syntax s i message = Err (XmlSyntaxError message (line-of s i 0 1))
@@ -263,10 +659,10 @@ module Text.Xml where
   -- ---------------------------------------------------------------------
 
   -- | The raw token at an offset: the token, the offset after it, and whether it was a self-closing start tag.
-  raw-token :: Bytes -> Nat -> Result XmlError (Option (XmlToken, Nat, Bool))
-  raw-token s i =
+  raw-token :: Bytes -> Nat -> List XmlEntity -> Result XmlError (Option (XmlToken, Nat, Bool))
+  raw-token s i entities =
     if i >= bytes-len s then Ok None
-    else if not (at s i == 60) then (case text s i 256 False Nil None of
+    else if not (at s i == 60) then (case text s i 256 False Nil None entities of
       Err error -> Err error
       Ok (data-bytes, next) -> Ok (Some (XmlCharData data-bytes, next, False)))
     else if i + 1 >= bytes-len s then syntax s (bytes-len s) "unexpected EOF"
@@ -275,7 +671,7 @@ module Text.Xml where
       if b == 47 then end-tag s (i + 2)
       else if b == 63 then proc-inst s (i + 2)
       else if b == 33 then bang s (i + 2)
-      else start-tag s (i + 1)
+      else start-tag s (i + 1) entities
 
   -- | An end tag after "</": a name, optional white space and ">".
   end-tag :: Bytes -> Nat -> Result XmlError (Option (XmlToken, Nat, Bool))
@@ -372,48 +768,32 @@ module Text.Xml where
   -- | "CDATA[" after "<![", then raw text through "]]>".
   cdata :: Bytes -> Nat -> Nat -> Result XmlError (Option (XmlToken, Nat, Bool))
   cdata s i k =
-    if k >= 6 then (case text s i 256 True Nil None of
+    if k >= 6 then (case text s i 256 True Nil None Nil of
       Err error -> Err error
       Ok (data-bytes, next) -> Ok (Some (XmlCharData data-bytes, next, False)))
     else if i >= bytes-len s then syntax s i "unexpected EOF"
     else if at s i == at (string-to-bytes "CDATA[") k then cdata s (i + 1) (k + 1)
     else syntax s (i + 1) "invalid <![ sequence"
 
-  -- | Directive bytes (reversed) through the ">" at depth zero outside quotes; inner comments become a space.
+  -- | Scan through the matching directive close. Inner comments become a space.
   directive :: Bytes -> Nat -> List Nat -> Nat -> Nat -> Result XmlError (Option (XmlToken, Nat, Bool))
-  directive s i kept quote depth =
-    if i >= bytes-len s then syntax s i "unexpected EOF"
+  directive source offset kept quote depth =
+    if offset >= bytes-len source then syntax source offset "unexpected EOF"
     else
-      let b = at s i in
-      if quote == 0 && b == 62 && depth == 0 then Ok (Some (XmlDirective (from-list (reverse kept)), i + 1, False))
-      else directive-byte s (i + 1) b kept quote depth
-
-  -- | Account for one directive byte (already read) and continue.
-  directive-byte :: Bytes -> Nat -> Nat -> List Nat -> Nat -> Nat -> Result XmlError (Option (XmlToken, Nat, Bool))
-  directive-byte s next b kept quote depth =
-    let more = Cons b kept in
-    if quote > 0 && b == quote then directive s next more 0 depth
-    else if quote > 0 then directive s next more quote depth
-    else if b == 39 || b == 34 then directive s next more b depth
-    else if b == 62 then directive s next more quote (minus depth 1)
-    else if b == 60 then inner s next more quote depth 0
-    else directive s next more quote depth
-
-  -- | After "<" inside a directive: match "!--" (a comment, replaced by a space) or count a nested bracket.
-  inner :: Bytes -> Nat -> List Nat -> Nat -> Nat -> Nat -> Result XmlError (Option (XmlToken, Nat, Bool))
-  inner s i kept quote depth k =
-    if k >= 3 then (case skip-comment s i 0 0 of
-      None -> syntax s (bytes-len s) "unexpected EOF"
-      Some next -> case kept of Nil -> directive s next (Cons 32 Nil) quote depth; Cons lt rest -> directive s next (Cons 32 rest) quote depth)
-    else if i >= bytes-len s then syntax s i "unexpected EOF"
-    else
-      let c = at s i in
-      if c == at (string-to-bytes "!--") k then inner s (i + 1) kept quote depth (k + 1)
-      else directive-byte s (i + 1) c (prefix-of k kept) quote (depth + 1)
-
-  -- | Push the first k bytes of "!--" back onto the kept bytes.
-  prefix-of :: Nat -> List Nat -> List Nat
-  prefix-of k kept = if k == 0 then kept else if k == 1 then Cons 33 kept else Cons 45 (Cons 33 kept)
+      let byte = at source offset in
+      let next = offset + 1 in
+      if quote > 0 then directive source next (Cons byte kept) (if byte == quote then 0 else quote) depth
+      else if byte == 34 || byte == 39 then directive source next (Cons byte kept) byte depth
+      else if byte == 62 then
+        if depth == 0 then Ok (Some (XmlDirective (from-list (reverse kept)), next, False))
+        else directive source next (Cons byte kept) 0 (minus depth 1)
+      else if byte == 60 then
+        if matches source (string-to-bytes "<!--") offset 0 then
+          case skip-comment source (offset + 4) 0 0 of
+            None -> syntax source (bytes-len source) "unexpected EOF"
+            Some after -> directive source after (Cons 32 kept) 0 depth
+        else directive source next (Cons byte kept) 0 (depth + 1)
+      else directive source next (Cons byte kept) 0 depth
 
   -- | Skip a comment's body through "-->"; the offset after it.
   skip-comment :: Bytes -> Nat -> Nat -> Nat -> Option Nat
@@ -424,16 +804,16 @@ module Text.Xml where
       if b0 == 45 && b1 == 45 && b == 62 then Some (i + 1) else skip-comment s (i + 1) b1 b
 
   -- | A start tag after "<": a name, then attributes until ">" or "/>".
-  start-tag :: Bytes -> Nat -> Result XmlError (Option (XmlToken, Nat, Bool))
-  start-tag s i = case ns-name s i of
+  start-tag :: Bytes -> Nat -> List XmlEntity -> Result XmlError (Option (XmlToken, Nat, Bool))
+  start-tag s i entities = case ns-name s i of
     Err error -> Err error
     Ok found -> case found of
       None -> syntax s (name-stop s i) "expected element name after <"
-      Some (name, next) -> attributes s next name Nil
+      Some (name, next) -> attributes s next name Nil entities
 
   -- | Attributes (reversed so far) until the tag closes.
-  attributes :: Bytes -> Nat -> XmlName -> List XmlAttr -> Result XmlError (Option (XmlToken, Nat, Bool))
-  attributes s i name attrs =
+  attributes :: Bytes -> Nat -> XmlName -> List XmlAttr -> List XmlEntity -> Result XmlError (Option (XmlToken, Nat, Bool))
+  attributes s i name attrs entities =
     let j = space s i in
     if j >= bytes-len s then syntax s j "unexpected EOF"
     else
@@ -457,9 +837,9 @@ module Text.Xml where
               else
                 let q = at s v in
                 if not (q == 34 || q == 39) then syntax s (v + 1) "unquoted or missing attribute value in element"
-                else case text s (v + 1) q False Nil None of
+                else case text s (v + 1) q False Nil None entities of
                   Err error -> Err error
-                  Ok (value, after) -> attributes s after name (Cons (XmlAttr attr (text-of value)) attrs)
+                  Ok (value, after) -> attributes s after name (Cons (XmlAttr attr (text-of value)) attrs) entities
 
   -- | Skip spaces, tabs, carriage returns and line feeds.
   space :: Bytes -> Nat -> Nat
@@ -534,56 +914,60 @@ module Text.Xml where
 
   -- | Character data or an attribute value from i. quote is the closing quote (256 for character data);
   -- cdata reads a CDATA section through "]]>". pieces gather in reverse.
-  text :: Bytes -> Nat -> Nat -> Bool -> List Bytes -> Option Bad -> Result XmlError (Bytes, Nat)
-  text s i quote cdata pieces bad =
+  text :: Bytes -> Nat -> Nat -> Bool -> List Bytes -> Option Bad -> List XmlEntity -> Result XmlError (Bytes, Nat)
+  text s i quote cdata pieces bad entities =
     if i + 16 <= bytes-len s then
       (let extra = if quote < 256 then wrapping-i64-to-u8 (nat-to-i64 quote) else (0 :: U8) in
-      let j = i64-to-nat (text-span-end s (nat-to-i64 i) extra) in
-      if j > i then text s j quote cdata (Cons (slice s i j) pieces) bad
-      else text-byte s i quote cdata pieces bad)
-    else text-byte s i quote cdata pieces bad
+      let j = i64-to-nat (text-span-end s (nat-to-i64 i) extra cdata) in
+      if j > i then text s j quote cdata (Cons (slice s i j) pieces) bad entities
+      else text-byte s i quote cdata pieces bad entities)
+    else text-byte s i quote cdata pieces bad entities
 
   -- | One byte (or sequence) of text that the span scanner stopped at.
-  text-byte :: Bytes -> Nat -> Nat -> Bool -> List Bytes -> Option Bad -> Result XmlError (Bytes, Nat)
-  text-byte s i quote cdata pieces bad =
+  text-byte :: Bytes -> Nat -> Nat -> Bool -> List Bytes -> Option Bad -> List XmlEntity -> Result XmlError (Bytes, Nat)
+  text-byte s i quote cdata pieces bad entities =
     if i >= bytes-len s then (if cdata then syntax s i "unexpected EOF in CDATA section" else done s i pieces bad)
     else
       let b = at s i in
-      if b == 93 && quote == 256 then brackets s i (bracket-run s i) cdata pieces bad
+      if b == 93 && quote == 256 then brackets s i (bracket-end s i) cdata pieces bad entities
       else if b == 60 && not cdata then (if quote < 256 then syntax s (i + 1) "unescaped < inside quoted string" else done s i pieces bad)
       else if quote < 256 && b == quote then done s (i + 1) pieces bad
-      else if b == 38 && not cdata then (case entity s i of
+      else if b == 38 && not cdata then (case entity s i entities (quote < 256) of
         Err error -> Err error
-        Ok (value, code, next) -> text s next quote cdata (Cons value pieces) (note bad (if in-range code then None else Some (BadCode code))))
-      else if b == 13 then text s (if at s (i + 1) == 10 && i + 1 < bytes-len s then i + 2 else i + 1) quote cdata (Cons (bytes-from-u8s [10]) pieces) bad
-      else if b < 128 then text s (i + 1) quote cdata (Cons (slice s i (i + 1)) pieces) (note bad (if b < 32 && not (b == 9 || b == 10) then Some (BadCode b) else None))
+        Ok (value, code, next) -> text s next quote cdata (Cons value pieces) (note bad (if in-range code then None else Some (BadCode code))) entities)
+      else if b == 13 then text s (if at s (i + 1) == 10 && i + 1 < bytes-len s then i + 2 else i + 1) quote cdata (Cons (bytes-from-u8s [10]) pieces) bad entities
+      else if b < 128 then text s (i + 1) quote cdata (Cons (slice s i (i + 1)) pieces) (note bad (if b < 32 && not (b == 9 || b == 10) then Some (BadCode b) else None)) entities
       else
         let n = rune-size s i in
-        if n == 0 then text s (i + 1) quote cdata (Cons (slice s i (i + 1)) pieces) (note bad (Some BadUtf8))
+        if n == 0 then text s (i + 1) quote cdata (Cons (slice s i (i + 1)) pieces) (note bad (Some BadUtf8)) entities
         else
           let c = rune-value s i n in
-          text s (i + n) quote cdata (Cons (slice s i (i + n)) pieces) (note bad (if in-range c then None else Some (BadCode c)))
+          text s (i + n) quote cdata (Cons (slice s i (i + n)) pieces) (note bad (if in-range c then None else Some (BadCode c))) entities
 
   -- | Keep the first problem.
   note :: Option Bad -> Option Bad -> Option Bad
   note old new = case old of Some b -> old; None -> new
 
-  -- | A run of r closing brackets at i: "]]>" ends a CDATA section (dropping two brackets) and is an error elsewhere.
-  brackets :: Bytes -> Nat -> Nat -> Bool -> List Bytes -> Option Bad -> Result XmlError (Bytes, Nat)
-  brackets s i r cdata pieces bad =
-    let j = i + r in
-    if r >= 2 && j < bytes-len s && at s j == 62 then
-      (if cdata then done s (j + 1) (Cons (slice s i (j - 2)) pieces) bad else syntax s (j + 1) "unescaped ]]> not in CDATA section")
-    else text s j 256 cdata (Cons (slice s i j) pieces) bad
+  -- | A run of closing brackets from i to j. The last two may end a CDATA section.
+  brackets :: Bytes -> Nat -> Nat -> Bool -> List Bytes -> Option Bad -> List XmlEntity -> Result XmlError (Bytes, Nat)
+  brackets s i j cdata pieces bad entities =
+    if j >= i + 2 && j < bytes-len s && at s j == 62 then
+      if cdata then
+        let body = if j == i + 2 then pieces else Cons (slice s i (j - 2)) pieces in
+        done s (j + 1) body bad
+      else syntax s (j + 1) "unescaped ]]> not in CDATA section"
+    else text s j 256 cdata (Cons (slice s i j) pieces) bad entities
 
-  -- | The number of consecutive "]" bytes at i.
-  bracket-run :: Bytes -> Nat -> Nat
-  bracket-run s i = if i < bytes-len s && at s i == 93 then 1 + bracket-run s (i + 1) else 0
+  -- | The end of consecutive "]" bytes at i.
+  bracket-end :: Bytes -> Nat -> Nat
+  bracket-end s i = if i < bytes-len s && at s i == 93 then bracket-end s (i + 1) else i
 
   -- | Finish text: report the first problem at the end of the text, or return the bytes and the offset.
   done :: Bytes -> Nat -> List Bytes -> Option Bad -> Result XmlError (Bytes, Nat)
   done s i pieces bad = case bad of
-    None -> Ok (bytes-concat (reverse pieces), i)
+    None -> case pieces of
+      Cons only Nil -> Ok (only, i)
+      _ -> Ok (bytes-concat (reverse pieces), i)
     Some problem -> case problem of
       BadUtf8 -> syntax s i "invalid UTF-8"
       BadCode c -> syntax s i (string-concat "illegal character code U+" (hex4 c))
@@ -605,12 +989,12 @@ module Text.Xml where
   in-range c = c == 9 || c == 10 || c == 13 || (c >= 32 && c <= 55295) || (c >= 57344 && c <= 65533) || (c >= 65536 && c <= 1114111)
 
   -- | A reference at i ("&"): the expansion's UTF-8 bytes, its code point (for validation) and the offset after it.
-  entity :: Bytes -> Nat -> Result XmlError (Bytes, Nat, Nat)
-  entity s i =
+  entity :: Bytes -> Nat -> List XmlEntity -> Bool -> Result XmlError (Bytes, Nat, Nat)
+  entity s i entities attribute =
     let j = i + 1 in
     if j >= bytes-len s then syntax s j "unexpected EOF"
     else if at s j == 35 then numeric s i (j + 1)
-    else named s i j
+    else named s i j entities attribute
 
   -- | A character reference after "&#": decimal digits, or "x" and hexadecimal digits, then ";".
   numeric :: Bytes -> Nat -> Nat -> Result XmlError (Bytes, Nat, Nat)
@@ -649,8 +1033,8 @@ module Text.Xml where
       digits-value s (i + 1) end hexadecimal (acc * (if hexadecimal then 16 else 10) + d)
 
   -- | A named reference after "&": one of lt, gt, amp, apos and quot, then ";".
-  named :: Bytes -> Nat -> Nat -> Result XmlError (Bytes, Nat, Nat)
-  named s i j =
+  named :: Bytes -> Nat -> Nat -> List XmlEntity -> Bool -> Result XmlError (Bytes, Nat, Nat)
+  named s i j entities attribute =
     if at s j < 128 && not (name-byte (at s j)) then
       (if at s j == 59 then syntax s (j + 1) "invalid character entity &;" else syntax s j "invalid character entity & (no semicolon)")
     else
@@ -661,7 +1045,225 @@ module Text.Xml where
         let n = text-of (slice s j e) in
         let code = predefined n in
         if code > 0 then Ok (encode-rune code, code, e + 1)
-        else syntax s (e + 1) (string-concat "invalid character entity " (lossy (slice s i (e + 1))))
+        else case find-entity n entities attribute of
+          Some replacement -> Ok (replacement, 32, e + 1)
+          None -> syntax s (e + 1) (string-concat "invalid character entity " (lossy (slice s i (e + 1))))
+
+  -- | General entity expansions in text and in an attribute literal.
+  data XmlEntity where
+    -- | Name, decoded text, and decoded attribute replacement.
+    Entity :: String -> Bytes -> Bytes -> XmlEntity
+
+  -- | Find a previously expanded entity in the current inclusion context.
+  find-entity :: String -> List XmlEntity -> Bool -> Option Bytes
+  find-entity key entities attribute = case entities of
+    Nil -> None
+    Cons (Entity name text value) rest ->
+      if name == key then Some (if attribute then value else text)
+      else find-entity key rest attribute
+
+  -- | Read the bounded internal text-entity subset. An external subset is never opened.
+  read-entities :: Bytes -> Result XmlError (List XmlEntity)
+  read-entities source =
+    case dtd-boundary source 7 91 of
+      None -> Ok Nil
+      Some open -> case entity-declarations source (open + 1) 0 Nil of
+        Err error -> Err error
+        Ok declarations -> resolve-declarations source declarations Nil 0 (0, 0)
+
+  -- | Search outside quotes for a structural delimiter.
+  dtd-boundary :: Bytes -> Nat -> Nat -> Option Nat
+  dtd-boundary source at-offset delimiter =
+    if at-offset >= bytes-len source then None else
+      let byte = at source at-offset in
+      if byte == delimiter then Some at-offset
+      else if byte == 34 || byte == 39 then
+        case find-byte source byte (at-offset + 1) of
+          None -> None
+          Some close -> dtd-boundary source (close + 1) delimiter
+      else dtd-boundary source (at-offset + 1) delimiter
+
+  -- | Gather declarations, keeping the first declaration of a name.
+  entity-declarations :: Bytes -> Nat -> Nat -> List (String, Bytes) -> Result XmlError (List (String, Bytes))
+  entity-declarations source offset count acc =
+    let start = space source offset in
+    if start >= bytes-len source then syntax source start "unterminated XML internal subset"
+    else if at source start == 93 then Ok acc
+    else if at source start == 37 then syntax source start "parameter entities are unsupported"
+    else if matches source (string-to-bytes "<!ENTITY") start 0 then
+      if count >= 4096 then syntax source start "too many XML entity declarations"
+      else read-entity-declaration source (space source (start + 8)) count acc
+    else if at source start == 60 then
+      case dtd-boundary source (start + 1) 62 of
+        None -> syntax source start "unterminated XML markup declaration"
+        Some close -> entity-declarations source (close + 1) count acc
+    else syntax source start "expected an XML markup declaration"
+
+  -- | Parse a quoted general entity literal and evaluate declaration-time numbers.
+  read-entity-declaration :: Bytes -> Nat -> Nat -> List (String, Bytes) -> Result XmlError (List (String, Bytes))
+  read-entity-declaration source offset count acc =
+    if at source offset == 37 then syntax source offset "parameter entities are unsupported"
+    else case name source offset of
+      Err error -> Err error
+      Ok None -> syntax source offset "expected an XML entity name"
+      Ok (Some (key, after)) ->
+        let open = space source after in
+        let quote = at source open in
+        if not (quote == 34 || quote == 39) then syntax source open "external entities are unsupported"
+        else case find-byte source quote (open + 1) of
+          None -> syntax source open "unterminated XML entity value"
+          Some close ->
+            let end = space source (close + 1) in
+            if at source end == 62 then
+              case cook-entity source (open + 1) close Nil 0 of
+                Err error -> Err error
+                Ok value ->
+                  let next = if has-declaration key acc || predefined key > 0 then acc else Cons (key, value) acc in
+                  entity-declarations source (end + 1) (count + 1) next
+            else syntax source end "unexpected content after XML entity value"
+
+  -- | Test whether a declaration with this name was seen earlier.
+  has-declaration :: String -> List (String, Bytes) -> Bool
+  has-declaration key decls = case decls of
+    Nil -> False
+    Cons (name, _) rest -> key == name || has-declaration key rest
+
+  -- | Canonicalize numeric references and line endings in a declaration literal.
+  cook-entity :: Bytes -> Nat -> Nat -> List Bytes -> Nat -> Result XmlError Bytes
+  cook-entity source offset end parts size =
+    if offset >= end then Ok (bytes-concat (reverse parts))
+    else if size >= 1048576 then syntax source offset "XML entity expansion limit exceeded"
+    else
+      let byte = at source offset in
+      if byte == 37 || byte == 60 then syntax source offset "parameter entities and markup replacements are unsupported"
+      else if byte == 38 && at source (offset + 1) == 35 then
+        case strict-entity-number source offset of
+          Err error -> Err error
+          Ok (piece, code, next) ->
+            if next > end || code == 60 then syntax source offset "invalid XML entity replacement"
+            else cook-entity source next end (Cons piece parts) (size + bytes-len piece)
+      else if byte == 13 then
+        let next = if at source (offset + 1) == 10 then offset + 2 else offset + 1 in
+        cook-entity source next end (Cons (string-to-bytes "\n") parts) (size + 1)
+      else
+        let width = rune-size source offset in
+        if width == 0 || offset + width > end || not (in-range (rune-value source offset width)) then
+          syntax source offset "invalid UTF-8 or character in XML entity value"
+        else cook-entity source (offset + width) end (Cons (slice source offset (offset + width)) parts) (size + width)
+
+  -- | Check scalar validity without the legacy decoder's surrogate replacement.
+  strict-entity-number :: Bytes -> Nat -> Result XmlError (Bytes, Nat, Nat)
+  strict-entity-number source offset =
+    let start = offset + 2 in
+    let hex = at source start == 120 in
+    let from = if hex then start + 1 else start in
+    let end = digits-end source from hex in
+    let code = digits-value source from end hex 0 in
+    if end > from && end < bytes-len source && at source end == 59 && in-range code then
+      Ok (encode-rune code, code, end + 1)
+    else syntax source offset "invalid numeric XML entity reference"
+
+  -- | Resolve one dependency layer per pass, bounding depth and total stored expansion.
+  resolve-declarations :: Bytes -> List (String, Bytes) -> List XmlEntity -> Nat -> (Nat, Nat) -> Result XmlError (List XmlEntity)
+  resolve-declarations source pending resolved depth size = case pending of
+    Nil -> Ok resolved
+    _ ->
+      if depth >= 32 then syntax source 0 "recursive, undefined, or deeply nested XML entities"
+      else case resolve-entity-layer source pending resolved resolved Nil size of
+        Err error -> Err error
+        Ok (next, remaining, total) ->
+          if list-length remaining == list-length pending then
+            syntax source 0 "recursive or undefined XML entity reference"
+          else resolve-declarations source remaining next (depth + 1) total
+
+  -- | Separate the declarations with known dependencies from those still waiting.
+  resolve-entity-layer :: Bytes -> List (String, Bytes) -> List XmlEntity -> List XmlEntity -> List (String, Bytes) -> (Nat, Nat) -> Result XmlError (List XmlEntity, List (String, Bytes), (Nat, Nat))
+  resolve-entity-layer source pending prior ready deferred size = case pending of
+    Nil -> Ok (ready, deferred, size)
+    Cons (key, value) rest -> case expand-entity-literal value 0 prior False Nil 0 of
+      Err error -> Err error
+      Ok None -> resolve-entity-layer source rest prior ready (Cons (key, value) deferred) size
+      Ok (Some text) -> case expand-entity-literal value 0 prior True Nil 0 of
+        Err error -> Err error
+        Ok None -> resolve-entity-layer source rest prior ready (Cons (key, value) deferred) size
+        Ok (Some attribute) ->
+          case size of
+            (text-size, attr-size) ->
+              let next-text = text-size + bytes-len text in
+              let next-attr = attr-size + bytes-len attribute in
+              if next-text > 1048576 || next-attr > 1048576 then syntax source 0 "XML entity table expansion limit exceeded"
+              else resolve-entity-layer source rest prior (Cons (Entity key text attribute) ready) deferred (next-text, next-attr)
+
+  -- | Expand general references without rescanning replacement bytes from nested entities.
+  expand-entity-literal :: Bytes -> Nat -> List XmlEntity -> Bool -> List Bytes -> Nat -> Result XmlError (Option Bytes)
+  expand-entity-literal source offset entities attribute parts size =
+    if size > 1048576 then syntax source offset "XML entity expansion limit exceeded"
+    else if offset >= bytes-len source then Ok (Some (bytes-concat (reverse parts)))
+    else
+      let byte = at source offset in
+      if byte == 38 then
+        case find-byte source 59 (offset + 1) of
+          None -> syntax source offset "unterminated XML entity reference"
+          Some end ->
+            let spelling = text-of (slice source (offset + 1) end) in
+            let code = predefined spelling in
+            if at source (offset + 1) == 35 then case strict-entity-number source offset of
+              Err error -> Err error
+              Ok (piece, _, next) -> expand-entity-literal source next entities attribute (Cons piece parts) (size + bytes-len piece)
+            else if code > 0 then
+              let piece = encode-rune code in
+              expand-entity-literal source (end + 1) entities attribute (Cons piece parts) (size + bytes-len piece)
+            else case find-entity spelling entities attribute of
+              None -> Ok None
+              Some piece -> expand-entity-literal source (end + 1) entities attribute (Cons piece parts) (size + bytes-len piece)
+      else
+        let changed = attribute && (byte == 9 || byte == 10 || byte == 13) in
+        let piece = if changed then string-to-bytes " " else slice source offset (offset + 1) in
+        expand-entity-literal source (offset + 1) entities attribute (Cons piece parts) (size + 1)
+
+  -- | Debit the document budget for referenced general entities before decoding the token.
+  token-budget :: Bytes -> Nat -> List XmlEntity -> Nat -> Result XmlError Nat
+  token-budget source offset entities budget =
+    if at source offset == 60 then
+      let byte = at source (offset + 1) in
+      if byte == 33 || byte == 47 || byte == 63 then Ok budget
+      else attribute-budget source (offset + 1) entities budget
+    else reference-budget source offset (find-byte-from source 60 offset) entities False budget
+
+  -- | Check all quoted values in a start tag against the same document budget.
+  attribute-budget :: Bytes -> Nat -> List XmlEntity -> Nat -> Result XmlError Nat
+  attribute-budget source offset entities budget =
+    if offset >= bytes-len source || at source offset == 62 then Ok budget
+    else
+      let byte = at source offset in
+      if byte == 34 || byte == 39 then
+        case find-byte source byte (offset + 1) of
+          None -> Ok budget
+          Some end -> case reference-budget source (offset + 1) end entities True budget of
+            Err error -> Err error
+            Ok left -> attribute-budget source (end + 1) entities left
+      else attribute-budget source (offset + 1) entities budget
+
+  -- | Accumulate the covered reference costs in a text or attribute span.
+  reference-budget :: Bytes -> Nat -> Nat -> List XmlEntity -> Bool -> Nat -> Result XmlError Nat
+  reference-budget source offset stop entities attribute budget =
+    let open = find-within source offset stop 38 in
+    if open >= stop then Ok budget
+    else
+      let close = find-within source (open + 1) stop 59 in
+      if close >= stop then Ok budget
+      else case find-entity (text-of (slice source (open + 1) close)) entities attribute of
+        None -> reference-budget source (close + 1) stop entities attribute budget
+        Some expansion ->
+          let size = bytes-len expansion in
+          if size > budget then syntax source open "XML document entity expansion limit exceeded"
+          else reference-budget source (close + 1) stop entities attribute (minus budget size)
+
+  -- | Search only within the current token, even when the byte is absent.
+  find-within :: Bytes -> Nat -> Nat -> Nat -> Nat
+  find-within source offset stop byte =
+    if offset >= stop || at source offset == byte then offset
+    else find-within source (offset + 1) stop byte
 
   -- | The code point of a predefined entity, or zero.
   predefined :: String -> Nat
@@ -2109,9 +2711,9 @@ module Text.Xml where
                   c >= 12540 && c <= 12542
 
   -- | Advance past plain XML text bytes sixteen bytes at a time, stopping at controls other than tab
-  -- and line feed, non-ASCII bytes, '<', '&', ']' and one extra byte (an attribute quote, or 0 for none).
-  text-span-end :: Bytes -> I64 -> U8 -> I64
-  text-span-end s i extra =
+  -- and line feed, non-ASCII bytes, ']' and an optional attribute quote. In CDATA, '<' and '&' are literal.
+  text-span-end :: Bytes -> I64 -> U8 -> Bool -> I64
+  text-span-end s i extra cdata =
     let n = bytes-len-i64 s in
     if 16 <= n && 0 <= i && i <= wrapping-sub-i64 n 16 then
       let nn = nat-from-i64 n in
@@ -2129,9 +2731,10 @@ module Text.Xml where
           let is-lt = simd-u8x16-cmpeq v (simd-u8x16-splat 60) in
           let is-amp = simd-u8x16-cmpeq v (simd-u8x16-splat 38) in
           let is-rb = simd-u8x16-cmpeq v (simd-u8x16-splat 93) in
-          let stop = bit-or-u128 (bit-or-u128 (bit-or-u128 is-extra is-ctl) (bit-or-u128 is-hi is-lt)) (bit-or-u128 is-amp is-rb) in
+          let markup = if cdata then is-rb else bit-or-u128 (bit-or-u128 is-lt is-amp) is-rb in
+          let stop = bit-or-u128 (bit-or-u128 is-extra is-ctl) (bit-or-u128 is-hi markup) in
           let mask = simd-u8x16-movemask stop in
-          if eq-u32 mask 0 then text-span-end s (wrapping-add-i64 i 16) extra
+          if eq-u32 mask 0 then text-span-end s (wrapping-add-i64 i 16) extra cdata
           else wrapping-add-i64 i (u32-to-i64 (trailing-zeros-u32 mask))
         else i
       else i

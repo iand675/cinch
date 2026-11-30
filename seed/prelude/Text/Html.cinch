@@ -17,6 +17,8 @@ module Text.Html where
   import Data.Wide
 
   export html-escape, html-unescape, html-escape-bytes, html-unescape-bytes, html-escaped-length
+  export html-token-reference
+  export HtmlReference, Reference, html-token-reference-packed, html-reference-bytes
 
   -- | Convert a complete unsigned machine word to an exact natural number.
   word-natural :: U64 -> Nat
@@ -280,7 +282,7 @@ module Text.Html where
 
   -- | A decoded reference's source end and packed UTF-8 replacement; zero means no reference matched.
   data HtmlReference where
-    -- | Private checked original source end and up to six replacement bytes.
+    -- | Original source end and up to six little-endian UTF-8 bytes with the length in the high byte.
     Reference :: Nat -> U64 -> HtmlReference
 
   -- | Try the longest supported legacy name first, never treating a partial semicolon name as complete.
@@ -292,7 +294,25 @@ module Text.Html where
 
   -- | Resolve an exact named reference or its longest accepted legacy prefix.
   named-reference :: Bytes -> Nat -> HtmlReference
-  named-reference input start =
+  named-reference input start = if start + 4 <= bytes-len input then
+    let prefix = bytes-load-le32 input start in
+    case bit-and-u32 prefix 16777215 of
+      3896428 -> Reference (start + 3) (pack-scalar 60) -- lt;
+      3896423 -> Reference (start + 3) (pack-scalar 62) -- gt;
+      _ -> case prefix of
+        997223777 -> Reference (start + 4) (pack-scalar 38) -- amp;
+        _ -> if start + 4 < bytes-len input && bytes-get input (start + 4) == 59 then
+          case prefix of
+            1953461617 -> Reference (start + 5) (pack-scalar 34) -- quot;
+            1936683105 -> Reference (start + 5) (pack-scalar 39) -- apos;
+            1886610030 -> Reference (start + 5) (pack-scalar 160) -- nbsp;
+            _ -> named-reference-full input start
+          else named-reference-full input start
+    else named-reference-full input start
+
+  -- | Look up a name using the complete HTML5 table and its legacy rules.
+  named-reference-full :: Bytes -> Nat -> HtmlReference
+  named-reference-full input start =
     let end = named-end input start in let n = saturating-sub end start in
     let word = lookup-name input start n in
     if ne-u64 word 0 then Reference end word
@@ -374,6 +394,53 @@ module Text.Html where
       else if bytes-get input (amp + 1) == 35 then Reference (amp + 1) 0
       else named-reference input (amp + 1)
     else Reference (amp + 1) 0
+
+  -- | Decode a tokenizer reference at an ampersand, yielding its end offset and replacement.
+  -- Attribute context suppresses legacy names followed by an ASCII letter, digit or equals sign.
+  html-token-reference :: Bytes -> Nat -> Bool -> Option (Nat, Bytes)
+  html-token-reference input amp attribute = case html-token-reference-packed input amp attribute of
+    Reference end word -> if ne-u64 word 0 then Some (end, html-reference-bytes word) else None
+
+  -- | Decode a tokenizer reference without allocating its replacement buffer.
+  -- A zero replacement indicates that the ampersand remains literal.
+  html-token-reference-packed :: Bytes -> Nat -> Bool -> HtmlReference
+  html-token-reference-packed input amp attribute =
+    if amp + 1 < bytes-len input && bytes-get input amp == 38 then
+      let start = amp + 1 in
+      if bytes-get input start == 35 then
+        let first = start + 1 in
+        if first < bytes-len input && (bytes-get input first == 120 || bytes-get input first == 88) then
+          token-number input (first + 1) (first + 1) True 0
+        else token-number input first first False 0
+      else case named-reference input start of
+        Reference end word ->
+          if attribute && start < end && end < bytes-len input && not (bytes-get input (end - 1) == 59) &&
+            (entity-byte (bytes-get-u8 input end) || bytes-get input end == 61)
+          then Reference amp 0
+          else Reference end word
+    else Reference amp 0
+
+  -- | Accumulate a nonempty numeric reference with saturation above the Unicode range.
+  token-number :: Bytes -> Nat -> Nat -> Bool -> U32 -> HtmlReference
+  token-number input start at hex value =
+    if at < bytes-len input then
+      let byte = bytes-get input at in
+      case numeric-digit hex byte of
+        Some digit ->
+          let next = if gt-u32 value 1114111 then 1114112
+                     else wrapping-add-u32 (wrapping-mul-u32 value (if hex then 16 else 10)) digit in
+          token-number input start (at + 1) hex next
+        None -> if start < at then Reference (if byte == 59 then at + 1 else at) (pack-scalar (numeric-replacement value))
+                else Reference at 0
+    else if start < at then Reference at (pack-scalar (numeric-replacement value)) else Reference at 0
+
+  -- | Materialize the nonempty bytes of a packed reference in source order.
+  html-reference-bytes :: U64 -> Bytes
+  html-reference-bytes word = if eq-u64 word 0 then bytes-new 0 else
+    let count = packed-length word in
+    let replacement = bytes-new count in
+    let written = store-packed replacement 0 word count in
+    replacement
 
   -- | Decode one reference between bulk copies of ordinary source spans.
   unescape-from :: Bytes -> Nat -> Bytes -> Nat -> Nat

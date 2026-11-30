@@ -1,0 +1,685 @@
+-- | Parse and match CSS selectors against the native HTML DOM.
+-- As in Wireform, selector chains are matched from the subject back to
+-- the leftmost compound and only element siblings affect structural tests.
+module Text.Html.Selector where
+
+  import Data.Bytes
+  import Data.Char (char-from-code)
+  import Data.Int (int-rem)
+  import Data.List
+  import Data.Machine
+  import Data.Nat
+  import Data.Option
+  import Data.Result
+  import Data.String
+  import Text.Html.Document
+  import Text.Html.Tokenizer (html-ascii-lower, html-space, html-text-span)
+  import Text.Scan (string-contains, string-starts-with, string-ends-with, string-words, string-strip, string-split-on)
+
+  export HtmlSelector, HtmlSelectorError, InvalidSelector
+  export html-parse-selector, html-query, html-select, html-select-in, html-matches
+  export html-stream-selector, html-match-path
+
+  -- | A CSS syntax error at a byte offset.
+  data HtmlSelectorError where
+    -- | Byte offset of the first unrecognized input.
+    InvalidSelector :: I64 -> HtmlSelectorError
+
+  -- | A CSS selector list, with each chain stored subject-first.
+  data HtmlSelector where
+    Selector :: List (List (Relation, List Test)) -> HtmlSelector
+
+  -- | The relationship to the compound immediately to the left.
+  data Relation where
+    Descendant :: Relation
+    Child :: Relation
+    Adjacent :: Relation
+    Sibling :: Relation
+
+  -- | Simple selectors in a compound.
+  data Test where
+    Universal :: Test
+    TypeName :: String -> Test
+    Identity :: String -> Test
+    ClassName :: String -> Test
+    Attribute :: String -> U8 -> String -> U8 -> Test
+    Pseudo :: String -> String -> Test
+    SelectorTest :: (Position -> Bool) -> Test
+
+  -- | The candidate element and its neighborhood.
+  data Position where
+    Position :: HtmlNode -> List HtmlNode -> HtmlNode -> Position -> Position
+    NoPosition :: Position
+
+  -- | Test a selector list with early exit on the first match.
+  some-item :: forall a. (a -> Bool) -> List a -> Bool
+  some-item predicate items = case items of
+    Nil -> False
+    Cons item rest -> predicate item || some-item predicate rest
+
+  -- | Test all items of a compound or selector chain.
+  every-item :: forall a. (a -> Bool) -> List a -> Bool
+  every-item predicate items = case items of
+    Nil -> True
+    Cons item rest -> predicate item && every-item predicate rest
+
+  -- | Read a source byte with an EOF sentinel.
+  #[inline(always)]
+  byte :: Bytes -> I64 -> U8
+  byte b i = if 0 <= i && i < bytes-len-i64 b then bytes-get-u8-at b i else 0
+
+  -- | Increment a position already within the selector.
+  #[inline(always)]
+  next :: I64 -> I64
+  next i = wrapping-add-i64 i 1
+
+  -- | Skip ASCII selector whitespace.
+  skip :: Bytes -> I64 -> I64
+  skip b i = if html-space (byte b i) then skip b (next i) else i
+
+  -- | Identifier continuation bytes, including UTF-8.
+  ident-byte :: U8 -> Bool
+  ident-byte c =
+    lt-u8 (wrapping-sub-u8 (bit-or-u8 c 32) 97) 26 ||
+    lt-u8 (wrapping-sub-u8 c 48) 10 || eq-u8 c 45 || eq-u8 c 95 || ge-u8 c 128
+
+  -- | Read a nonempty identifier.
+  identifier :: Bytes -> I64 -> Result HtmlSelectorError (String, I64)
+  identifier b i = read-css-text b i i 0 Nil
+
+  -- | Read an identifier or quoted string, materializing runs only at escapes.
+  read-css-text :: Bytes -> I64 -> I64 -> U8 -> List String -> Result HtmlSelectorError (String, I64)
+  read-css-text b start i quote parts =
+    let c = byte b i in
+    if eq-u8 c 92 then
+      case css-escape b (next i) quote of
+        Err e -> Err e
+        Ok (value, end) -> read-css-text b end end quote (Cons value (Cons (html-text-span b start i) parts))
+    else if eq-u8 quote 0 then
+      if ident-byte c then read-css-text b start (next i) quote parts
+      else if start < i || not (is-empty parts) then Ok (css-text b start i parts, i)
+      else Err (InvalidSelector i)
+    else if eq-u8 c quote then Ok (css-text b start i parts, next i)
+    else if i >= bytes-len-i64 b || css-newline c then Err (InvalidSelector i)
+    else read-css-text b start (next i) quote parts
+
+  -- | Finish a CSS token, avoiding concatenation for an unescaped source span.
+  css-text :: Bytes -> I64 -> I64 -> List String -> String
+  css-text b start end parts = case parts of
+    Nil -> html-text-span b start end
+    _ -> string-concat-all (reverse (Cons (html-text-span b start end) parts))
+
+  -- | CSS normalizes carriage return, line feed and form feed as newlines.
+  css-newline :: U8 -> Bool
+  css-newline c = eq-u8 c 10 || eq-u8 c 13 || eq-u8 c 12
+
+  -- | Skip a logical newline without separating CR and LF.
+  css-after-space :: Bytes -> I64 -> I64
+  css-after-space b i =
+    if eq-u8 (byte b i) 13 && eq-u8 (byte b (next i)) 10 then wrapping-add-i64 i 2 else next i
+
+  -- | Decode one escape, including a hexadecimal scalar and optional terminator.
+  css-escape :: Bytes -> I64 -> U8 -> Result HtmlSelectorError (String, I64)
+  css-escape b i quote =
+    let c = byte b i in
+    if i >= bytes-len-i64 b then Err (InvalidSelector i)
+    else if css-newline c then
+      if eq-u8 quote 0 then Err (InvalidSelector i) else Ok ("", css-after-space b i)
+    else if lt-u8 (hex-digit c) 16 then Ok (css-hex b i 0 0)
+    else
+      let end = css-scalar-end b (next i) in
+      Ok (html-text-span b i end, end)
+
+  -- | Find the end of a scalar in the valid UTF-8 selector string.
+  css-scalar-end :: Bytes -> I64 -> I64
+  css-scalar-end b i = if eq-u8 (bit-and-u8 (byte b i) 192) 128 then css-scalar-end b (next i) else i
+
+  -- | Convert an ASCII hexadecimal digit, returning 16 for a non-digit.
+  hex-digit :: U8 -> U8
+  hex-digit c =
+    if ge-u8 c 48 && le-u8 c 57 then wrapping-sub-u8 c 48
+    else
+      let folded = bit-or-u8 c 32 in
+      if ge-u8 folded 97 && le-u8 folded 102 then wrapping-sub-u8 folded 87 else 16
+
+  -- | Consume at most six hexadecimal digits with CSS's scalar replacement rules.
+  css-hex :: Bytes -> I64 -> U8 -> Nat -> (String, I64)
+  css-hex b i digits value =
+    let c = byte b i in
+    let digit = hex-digit c in
+    if lt-u8 digits 6 && lt-u8 digit 16 then
+      css-hex b (next i) (wrapping-add-u8 digits 1) (value * 16 + u8-to-nat digit)
+    else
+      let end = if html-space c then css-after-space b i else i in
+      let decoded = if value == 0 then "�" else case char-from-code value of Some scalar -> pack [scalar]; None -> "�" in
+      (decoded, end)
+
+  -- | Parse a nonempty comma-separated list.
+  html-parse-selector :: String -> Result HtmlSelectorError HtmlSelector
+  html-parse-selector source =
+    let b = string-to-bytes source in parse-groups b (skip b 0) Nil
+
+  -- | Collect selector groups and require the whole input to be consumed.
+  parse-groups :: Bytes -> I64 -> List (List (Relation, List Test)) -> Result HtmlSelectorError HtmlSelector
+  parse-groups b i groups =
+    case parse-chain b i Descendant Nil of
+      Err e -> Err e
+      Ok (chain, end) ->
+        let after = skip b end in
+        if after == bytes-len-i64 b then Ok (Selector (reverse (Cons chain groups)))
+        else if eq-u8 (byte b after) 44 then parse-groups b (skip b (next after)) (Cons chain groups)
+        else Err (InvalidSelector after)
+
+  -- | Parse a compound and its following combinator.
+  parse-chain :: Bytes -> I64 -> Relation -> List (Relation, List Test) -> Result HtmlSelectorError (List (Relation, List Test), I64)
+  parse-chain b i relation reversed =
+    case compound b i of
+      Err e -> Err e
+      Ok (tests, end) ->
+        let chain = Cons (relation, tests) reversed in
+        let after = skip b end in
+        let c = byte b after in
+        if after == bytes-len-i64 b || eq-u8 c 44 then Ok (chain, after)
+        else if eq-u8 c 62 then parse-chain b (skip b (next after)) Child chain
+        else if eq-u8 c 43 then parse-chain b (skip b (next after)) Adjacent chain
+        else if eq-u8 c 126 then parse-chain b (skip b (next after)) Sibling chain
+        else if end < after then parse-chain b after Descendant chain
+        else Err (InvalidSelector after)
+
+  -- | Parse the optional type selector and the compound's remaining tests.
+  compound :: Bytes -> I64 -> Result HtmlSelectorError (List Test, I64)
+  compound b i =
+    let c = byte b i in
+    if eq-u8 c 124 then namespaced-type b (next i)
+    else if eq-u8 c 42 then
+      if eq-u8 (byte b (next i)) 124 then namespaced-type b (wrapping-add-i64 i 2)
+      else subselectors b (next i) (Cons Universal Nil)
+    else if ident-byte c || eq-u8 c 92 then
+      case identifier b i of
+        Err e -> Err e
+        Ok (name, end) ->
+          if eq-u8 (byte b end) 124 then namespaced-type b (next end)
+          else subselectors b end (Cons (TypeName (html-ascii-lower name)) Nil)
+    else subselectors b i Nil
+
+  -- | Like Wireform, accept a type namespace prefix and match the local name.
+  namespaced-type :: Bytes -> I64 -> Result HtmlSelectorError (List Test, I64)
+  namespaced-type b i =
+    if eq-u8 (byte b i) 42 then subselectors b (next i) (Cons Universal Nil)
+    else case identifier b i of
+      Err e -> Err e
+      Ok (name, end) -> subselectors b end (Cons (TypeName (html-ascii-lower name)) Nil)
+
+  -- | Parse ID, class, attribute and pseudo-class suffixes.
+  subselectors :: Bytes -> I64 -> List Test -> Result HtmlSelectorError (List Test, I64)
+  subselectors b i tests =
+    let c = byte b i in
+    if eq-u8 c 35 || eq-u8 c 46 then
+      case identifier b (next i) of
+        Err e -> Err e
+        Ok (name, end) -> subselectors b end (Cons (if eq-u8 c 35 then Identity name else ClassName name) tests)
+    else if eq-u8 c 91 then
+      case attribute-test b (skip b (next i)) of
+        Err e -> Err e
+        Ok (test, end) -> subselectors b end (Cons test tests)
+    else if eq-u8 c 58 then
+      case pseudo-test b (next i) of
+        Err e -> Err e
+        Ok (test, end) -> subselectors b end (Cons test tests)
+    else case tests of
+      Nil -> Err (InvalidSelector i)
+      _ -> Ok (tests, i)
+
+  -- | Parse an attribute existence or comparison selector.
+  attribute-test :: Bytes -> I64 -> Result HtmlSelectorError (Test, I64)
+  attribute-test b i = case attribute-identifier b i of
+    Err e -> Err e
+    Ok (name, end) ->
+      let key = html-ascii-lower name in
+      let at = skip b end in
+      let c = byte b at in
+      if eq-u8 c 93 then Ok (Attribute key 0 "" 0, next at)
+      else if eq-u8 c 61 then attribute-value b (skip b (next at)) key c
+      else if (eq-u8 c 126 || eq-u8 c 124 || eq-u8 c 94 || eq-u8 c 36 || eq-u8 c 42) && eq-u8 (byte b (next at)) 61 then
+        attribute-value b (skip b (wrapping-add-i64 at 2)) key c
+      else Err (InvalidSelector at)
+
+  -- | Parse an attribute name with an optional namespace prefix.
+  attribute-identifier :: Bytes -> I64 -> Result HtmlSelectorError (String, I64)
+  attribute-identifier b i =
+    let c = byte b i in
+    if eq-u8 c 124 then identifier b (next i)
+    else if eq-u8 c 42 && eq-u8 (byte b (next i)) 124 then identifier b (wrapping-add-i64 i 2)
+    else case identifier b i of
+      Err e -> Err e
+      Ok (name, end) ->
+        if eq-u8 (byte b end) 124 && ne-u8 (byte b (next end)) 61 then identifier b (next end)
+        else Ok (name, end)
+
+  -- | Read an attribute value followed by its optional case flag.
+  attribute-value :: Bytes -> I64 -> String -> U8 -> Result HtmlSelectorError (Test, I64)
+  attribute-value b i key op =
+    case selector-value b i of
+      Err e -> Err e
+      Ok (value, end) ->
+        let at = skip b end in
+        let c = bit-or-u8 (byte b at) 32 in
+        let flag = if eq-u8 c 105 || eq-u8 c 115 then c else 0 in
+        let close = if eq-u8 flag 0 then at else skip b (next at) in
+        if eq-u8 (byte b close) 93 then Ok (Attribute key op value flag, next close)
+        else Err (InvalidSelector close)
+
+  -- | Read an identifier or quoted CSS string.
+  selector-value :: Bytes -> I64 -> Result HtmlSelectorError (String, I64)
+  selector-value b i =
+    let quote = byte b i in
+    if eq-u8 quote 34 || eq-u8 quote 39 then read-css-text b (next i) (next i) quote Nil
+    else identifier b i
+
+  -- | Create a pseudo-class predicate with its optional argument.
+  pseudo-test :: Bytes -> I64 -> Result HtmlSelectorError (Test, I64)
+  pseudo-test b i = case identifier b i of
+    Err error -> Err error
+    Ok (name, end) ->
+      let key = html-ascii-lower name in
+      if eq-u8 (byte b end) 40 then
+        let stop = pseudo-end b (next end) 0 0 in
+        if eq-u8 (byte b stop) 41 then
+          functional-pseudo key (string-strip (html-text-span b (next end) stop)) end (next stop)
+        else Err (InvalidSelector stop)
+      else if member key ["first-child", "last-child", "only-child", "first-of-type", "last-of-type", "only-of-type",
+        "empty", "blank", "root", "scope", "defined", "checked", "disabled", "enabled", "required", "optional",
+        "link", "any-link", "read-only", "read-write", "hover", "focus", "active", "visited", "target"] then
+        Ok (Pseudo key "", end)
+      else Err (InvalidSelector i)
+
+  -- | Find the matching close parenthesis, honoring nested and quoted input.
+  pseudo-end :: Bytes -> I64 -> I64 -> U8 -> I64
+  pseudo-end b i depth quote =
+    if i >= bytes-len-i64 b then i else
+      let c = byte b i in
+      if eq-u8 c 92 then pseudo-end b (wrapping-add-i64 i 2) depth quote
+      else if ne-u8 quote 0 then pseudo-end b (next i) depth (if eq-u8 c quote then 0 else quote)
+      else if eq-u8 c 34 || eq-u8 c 39 then pseudo-end b (next i) depth c
+      else if eq-u8 c 40 then pseudo-end b (next i) (wrapping-add-i64 depth 1) 0
+      else if eq-u8 c 41 then if depth == 0 then i else pseudo-end b (next i) (wrapping-sub-i64 depth 1) 0
+      else pseudo-end b (next i) depth 0
+
+  -- | Compile nested selectors once when parsing the outer selector.
+  functional-pseudo :: String -> String -> I64 -> I64 -> Result HtmlSelectorError (Test, I64)
+  functional-pseudo name argument from end =
+    if member name ["nth-child", "nth-last-child", "nth-of-type", "nth-last-of-type", "lang", "dir"] then
+      Ok (Pseudo name argument, end)
+    else if name == "has" then
+      case relative-test argument of
+        Some test -> Ok (SelectorTest test, end)
+        None -> Err (InvalidSelector from)
+    else if member name ["is", "where", "matches", "not"] then
+      case html-parse-selector argument of
+        Ok selector -> Ok (SelectorTest (\position ->
+          if name == "not" then not (matches selector position) else matches selector position), end)
+        Err _ -> if name == "not" then Err (InvalidSelector from)
+                 else Ok (SelectorTest (forgiving-test (string-split-on "," argument)), end)
+    else Err (InvalidSelector from)
+
+  -- | Preserve valid branches of a forgiving selector list.
+  forgiving-test :: List String -> Position -> Bool
+  forgiving-test branches =
+    let parsed = parse-branches branches Nil in
+    \position -> some-item (\selector -> matches selector position) parsed
+
+  -- | Parse the valid branches without keeping failed parses.
+  parse-branches :: List String -> List HtmlSelector -> List HtmlSelector
+  parse-branches branches acc = case branches of
+    Nil -> acc
+    Cons branch rest -> case html-parse-selector branch of
+      Ok selector -> parse-branches rest (Cons selector acc)
+      Err _ -> parse-branches rest acc
+
+  -- | Compile a relative selector. A leading child combinator anchors the chain to the subject.
+  relative-test :: String -> Option (Position -> Bool)
+  relative-test source =
+    if string-starts-with "+" source || string-starts-with "~" source then
+      let adjacent = string-starts-with "+" source in
+      let b = string-to-bytes source in
+      case html-parse-selector (html-text-span b 1 (bytes-len-i64 b)) of
+        Ok selector -> Some (\position -> relative-sibling selector position adjacent)
+        Err _ -> None
+    else
+      let anchor = if string-starts-with ">" source then string-concat ":scope " source else source in
+      case html-parse-selector anchor of
+        Ok selector -> Some (\position -> relative-subtree selector position)
+        Err _ -> None
+
+  -- | Evaluate a relative sibling selector using the following element siblings.
+  relative-sibling :: HtmlSelector -> Position -> Bool -> Bool
+  relative-sibling selector position adjacent = case position of
+    NoPosition -> False
+    Position node previous following parent ->
+      relative-siblings selector following (Cons node previous) parent adjacent
+
+  -- | Skip non-element siblings when testing a relative relation.
+  relative-siblings :: HtmlSelector -> HtmlNode -> List HtmlNode -> Position -> Bool -> Bool
+  relative-siblings selector node previous parent adjacent = case node of
+    HtmlNodesEnd -> False
+    HtmlElement _ _ _ next-node ->
+      matches selector (Position node previous next-node parent) ||
+        (not adjacent && relative-siblings selector next-node (Cons node previous) parent False)
+    _ -> relative-siblings selector (html-next node) previous parent adjacent
+
+  -- | Try a relative selector against the subject's descendants.
+  relative-subtree :: HtmlSelector -> Position -> Bool
+  relative-subtree selector position = case position of
+    Position node _ _ _ -> case node of
+      HtmlElement _ _ children _ ->
+        has-match selector children Nil (Position node Nil HtmlNodesEnd NoPosition)
+      _ -> False
+    NoPosition -> False
+
+  -- | Stop the descendant walk at the first matching element.
+  has-match :: HtmlSelector -> HtmlNode -> List HtmlNode -> Position -> Bool
+  has-match selector node previous parent = case node of
+    HtmlNodesEnd -> False
+    HtmlElement _ _ children next-node ->
+      let here = Position node previous next-node parent in
+      matches selector here || has-match selector children Nil here ||
+        has-match selector next-node (Cons node previous) parent
+    _ -> has-match selector (html-next node) previous parent
+
+  -- | Membership in the CSS vocabulary or a class name list.
+  member :: String -> List String -> Bool
+  member name values = case values of
+    Nil -> False
+    Cons value rest -> value == name || member name rest
+
+  -- | Strip Wireform's namespace prefix when matching a type selector.
+  local-name :: String -> String
+  local-name name = case string-split-on " " name of
+    Cons _ (Cons local Nil) -> html-ascii-lower local
+    _ -> name
+
+  -- | The element tag or the empty sentinel for a non-element.
+  node-tag :: HtmlNode -> String
+  node-tag node = case node of
+    HtmlElement name _ _ _ -> local-name name
+    _ -> ""
+
+  -- | Match a parsed selector against a document's root and descendants.
+  html-query :: HtmlSelector -> HtmlNode -> HtmlNode
+  html-query selector node = scan-nodes selector node Nil NoPosition HtmlNodesEnd
+
+  -- | Parse and match CSS against an already parsed node's descendants.
+  html-select-in :: String -> HtmlNode -> Result HtmlSelectorError HtmlNode
+  html-select-in source node = case html-parse-selector source of
+    Err error -> Err error
+    Ok selector -> case node of
+      HtmlElement _ _ children _ -> Ok (scan-nodes selector children Nil (Position node Nil HtmlNodesEnd NoPosition) HtmlNodesEnd)
+      _ -> Ok HtmlNodesEnd
+
+  -- | Parse HTML and return matches in document order.
+  html-select :: String -> Bytes -> Result HtmlSelectorError HtmlNode
+  html-select selector source = case html-parse-selector selector of
+    Err error -> Err error
+    Ok parsed -> case html-parse source of Document _ node -> Ok (html-query parsed node)
+
+  -- | Match a standalone element in a context with no parent or siblings.
+  html-matches :: HtmlSelector -> HtmlNode -> Bool
+  html-matches selector node = matches selector (Position node Nil HtmlNodesEnd NoPosition)
+
+  -- | Check the streaming-compatible subset (child and descendant combinators and simple tests).
+  html-stream-selector :: HtmlSelector -> Bool
+  html-stream-selector selector = case selector of Selector groups -> every-item stream-chain groups
+
+  -- | Report whether every test needs only the current node and open ancestors.
+  stream-chain :: List (Relation, List Test) -> Bool
+  stream-chain chain = every-item (\pair -> case pair of
+    (relation, tests) -> case relation of
+      Adjacent -> False
+      Sibling -> False
+      _ -> every-item (\test -> case test of Pseudo _ _ -> False; SelectorTest _ -> False; _ -> True) tests) chain
+
+  -- | Match the current element followed by its nearest-first open ancestors.
+  html-match-path :: HtmlSelector -> List HtmlNode -> Bool
+  html-match-path selector path = matches selector (path-position path)
+
+  -- | Build the matcher context from an open-element path without siblings.
+  path-position :: List HtmlNode -> Position
+  path-position path = case path of
+    Nil -> NoPosition
+    Cons node rest -> Position node Nil HtmlNodesEnd (path-position rest)
+
+  -- | Visit siblings and children in document order, preserving their context.
+  scan-nodes :: HtmlSelector -> HtmlNode -> List HtmlNode -> Position -> HtmlNode -> HtmlNode
+  scan-nodes selector nodes preceding parent tail = case nodes of
+    HtmlNodesEnd -> tail
+    HtmlElement name attrs children next-node ->
+      let here = Position nodes preceding next-node parent in
+      let next-results = scan-nodes selector next-node (Cons nodes preceding) parent tail in
+      let results = scan-nodes selector children Nil here next-results in
+      if matches selector here then HtmlElement name attrs children results else results
+    _ -> scan-nodes selector (html-next nodes) preceding parent tail
+
+  -- | Match any complex selector in a group.
+  matches :: HtmlSelector -> Position -> Bool
+  matches selector position = case selector of
+    Selector chains -> some-item (\chain -> match-chain chain position) chains
+
+  -- | Match from the rightmost compound to the leftmost one.
+  match-chain :: List (Relation, List Test) -> Position -> Bool
+  match-chain chain position = case position of
+    NoPosition -> False
+    Position node previous _ parent -> case chain of
+      Nil -> False
+      Cons (relation, tests) rest ->
+        if not (element-node node) || not (every-item (\test -> match-test test position) tests) then False
+        else case rest of
+          Nil -> True
+          Cons _ _ -> case relation of
+            Descendant -> match-ancestor rest parent
+            Child -> match-chain rest parent
+            Adjacent -> match-sibling rest previous node parent True
+            Sibling -> match-sibling rest previous node parent False
+
+  -- | Descendant combinators may try any ancestor.
+  match-ancestor :: List (Relation, List Test) -> Position -> Bool
+  match-ancestor chain position = case position of
+    NoPosition -> False
+    Position _ _ _ parent -> match-chain chain position || match-ancestor chain parent
+
+  -- | Try previous element siblings from nearest to farthest.
+  match-sibling :: List (Relation, List Test) -> List HtmlNode -> HtmlNode -> Position -> Bool -> Bool
+  match-sibling chain previous following parent adjacent = case previous of
+    Nil -> False
+    Cons node rest ->
+      match-chain chain (Position node rest following parent) ||
+      (not adjacent && match-sibling chain rest node parent False)
+
+  -- | Match a selector test against its candidate.
+  match-test :: Test -> Position -> Bool
+  match-test test position = case position of
+    NoPosition -> False
+    Position node _ _ _ -> case test of
+      Universal -> True
+      TypeName name -> case node of HtmlElement tag _ _ _ -> tag == name || local-name tag == name; _ -> False
+      Identity value -> attribute-equals node "id" value
+      ClassName value -> case html-attribute node "class" of
+        Some classes -> member value (string-words classes)
+        None -> False
+      Attribute name op value flag -> case html-attribute node name of
+        None -> False
+        Some actual -> if eq-u8 op 0 then True else compare-attribute name op value actual flag
+      Pseudo name argument -> match-pseudo name argument position
+      SelectorTest test-position -> test-position position
+
+  -- | Structural CSS matching applies only to element nodes.
+  element-node :: HtmlNode -> Bool
+  element-node node = case node of HtmlElement _ _ _ _ -> True; _ -> False
+
+  -- | Check one exact attribute value.
+  attribute-equals :: HtmlNode -> String -> String -> Bool
+  attribute-equals node name value = case html-attribute node name of
+    Some actual -> actual == value
+    None -> False
+
+  -- | Test an attribute's presence.
+  has-attribute :: HtmlNode -> String -> Bool
+  has-attribute node name = case html-attribute node name of Some _ -> True; None -> False
+
+  -- | CSS comparison operators, with HTML's ASCII-insensitive enum attributes.
+  compare-attribute :: String -> U8 -> String -> String -> U8 -> Bool
+  compare-attribute name op value actual flag =
+    let fold = eq-u8 flag 105 || (eq-u8 flag 0 && member name ["type", "rel", "dir", "lang", "method", "enctype", "target", "align",
+      "autocomplete", "crossorigin", "draggable", "contenteditable", "translate", "inputmode", "kind", "scope", "shape", "wrap"]) in
+    let expected = if fold then html-ascii-lower value else value in
+    let observed = if fold then html-ascii-lower actual else actual in
+    if eq-u8 op 61 then observed == expected
+    else if eq-u8 op 124 then observed == expected || string-starts-with (string-concat expected "-") observed
+    else if expected == "" then False
+    else if eq-u8 op 126 then member expected (string-words observed)
+    else if eq-u8 op 94 then string-starts-with expected observed
+    else if eq-u8 op 36 then string-ends-with expected observed
+    else string-contains expected observed
+
+  -- | Check common static structural and state pseudo-classes.
+  match-pseudo :: String -> String -> Position -> Bool
+  match-pseudo name argument position = case position of
+    NoPosition -> False
+    Position node previous following parent ->
+      let tag = node-tag node in
+      case name of
+        "first-child" -> prior-count previous "" 0 == 0
+        "last-child" -> later-count following "" 0 == 0
+        "only-child" -> prior-count previous "" 0 == 0 && later-count following "" 0 == 0
+        "first-of-type" -> prior-count previous tag 0 == 0
+        "last-of-type" -> later-count following tag 0 == 0
+        "only-of-type" -> prior-count previous tag 0 == 0 && later-count following tag 0 == 0
+        "nth-child" -> nth-match argument (prior-count previous "" 1)
+        "nth-last-child" -> nth-match argument (later-count following "" 1)
+        "nth-of-type" -> nth-match argument (prior-count previous tag 1)
+        "nth-last-of-type" -> nth-match argument (later-count following tag 1)
+        "empty" -> empty-node node False
+        "blank" -> empty-node node True
+        "root" -> case parent of NoPosition -> True; _ -> False
+        "scope" -> case parent of NoPosition -> True; _ -> False
+        "defined" -> not (string-contains "-" tag)
+        "checked" -> (tag == "input" && has-attribute node "checked") || (tag == "option" && has-attribute node "selected")
+        "disabled" -> control tag && has-attribute node "disabled"
+        "enabled" -> control tag && not (has-attribute node "disabled")
+        "required" -> required-control tag && has-attribute node "required"
+        "optional" -> required-control tag && not (has-attribute node "required")
+        "read-write" -> editable node tag
+        "read-only" -> not (editable node tag)
+        "link" -> (tag == "a" || tag == "area") && has-attribute node "href"
+        "any-link" -> (tag == "a" || tag == "area") && has-attribute node "href"
+        "lang" -> language-matches argument position
+        "dir" -> direction-matches argument position
+        _ -> False
+
+  -- | Controls supporting a disabled state.
+  control :: String -> Bool
+  control tag = member tag ["input", "button", "select", "textarea", "option", "optgroup", "fieldset"]
+
+  -- | Controls supporting a required state.
+  required-control :: String -> Bool
+  required-control tag = member tag ["input", "select", "textarea"]
+
+  -- | Determine editability for static form controls and contenteditable elements.
+  editable :: HtmlNode -> String -> Bool
+  editable node tag =
+    ((tag == "input" || tag == "textarea") && not (has-attribute node "readonly" || has-attribute node "disabled")) ||
+    (has-attribute node "contenteditable" && not (attribute-equals node "contenteditable" "false"))
+
+  -- | Resolve an inherited language and match a tag or subtag.
+  language-matches :: String -> Position -> Bool
+  language-matches argument position = case position of
+    NoPosition -> False
+    Position node _ _ parent -> case html-attribute node "lang" of
+      None -> language-matches argument parent
+      Some value ->
+        let key = html-ascii-lower argument in
+        let language = html-ascii-lower value in
+        key == "*" || key == language || string-starts-with (string-concat key "-") language
+
+  -- | Resolve inherited explicit direction, with HTML's LTR default.
+  direction-matches :: String -> Position -> Bool
+  direction-matches argument position = case position of
+    NoPosition -> argument == "ltr"
+    Position node _ _ parent -> case html-attribute node "dir" of
+      None -> direction-matches argument parent
+      Some value -> argument == html-ascii-lower value
+
+  -- | Comments do not count toward CSS emptiness.
+  empty-node :: HtmlNode -> Bool -> Bool
+  empty-node node blank = case node of
+    HtmlElement _ _ children _ -> empty-children children blank
+    _ -> False
+
+  -- | Walk the children without counting comments.
+  empty-children :: HtmlNode -> Bool -> Bool
+  empty-children node blank = case node of
+    HtmlNodesEnd -> True
+    HtmlElement _ _ _ _ -> False
+    HtmlText text next-node -> (text == "" || (blank && string-strip text == "")) && empty-children next-node blank
+    _ -> empty-children (html-next node) blank
+
+  -- | Count previous matching element siblings.
+  prior-count :: List HtmlNode -> String -> Nat -> Nat
+  prior-count nodes tag count = case nodes of
+    Nil -> count
+    Cons node rest -> prior-count rest tag (if tag == "" || node-tag node == tag then count + 1 else count)
+
+  -- | Count following element siblings, optionally restricted to one type.
+  later-count :: HtmlNode -> String -> Nat -> Nat
+  later-count node tag count = case node of
+    HtmlNodesEnd -> count
+    HtmlElement name _ _ rest -> later-count rest tag (if tag == "" || local-name name == tag then count + 1 else count)
+    _ -> later-count (html-next node) tag count
+
+  -- | Evaluate the An+B grammar against a one-based position.
+  nth-match :: String -> Nat -> Bool
+  nth-match expression position =
+    let formula = html-ascii-lower (string-concat-all (string-words expression)) in
+    if formula == "odd" then nat-rem position 2 == 1
+    else if formula == "even" then nat-rem position 2 == 0
+    else case string-split-on "n" formula of
+      Cons coefficient (Cons constant Nil) ->
+        let a = if coefficient == "" || coefficient == "+" then Some 1
+                else if coefficient == "-" then Some (-1) else parse-number coefficient in
+        let b = if constant == "" then Some 0 else parse-number constant in
+        case (a, b) of
+          (Some step, Some start) -> follows step start (nat-to-int position)
+          _ -> False
+      Cons number Nil -> case parse-number number of Some n -> n == nat-to-int position; None -> False
+      _ -> False
+
+  -- | Test the nonnegative terms of an arithmetic progression.
+  follows :: Int -> Int -> Int -> Bool
+  follows step start position =
+    if step == 0 then position == start
+    else if step > 0 && position >= start then divides (position - start) step
+    else if step < 0 && position <= start then divides (start - position) (0 - step)
+    else False
+
+  -- | Exact division for nonnegative CSS position differences.
+  divides :: Int -> Int -> Bool
+  divides difference divisor =
+    if divisor == 0 then False else int-rem difference divisor == 0
+
+  -- | Parse a signed decimal CSS position.
+  parse-number :: String -> Option Int
+  parse-number value =
+    let b = string-to-bytes value in
+    let first = byte b 0 in
+    let from = if eq-u8 first 43 || eq-u8 first 45 then 1 else 0 in
+    if from >= bytes-len-i64 b then None
+    else case number-from b from 0 of
+      None -> None
+      Some n -> Some (if eq-u8 first 45 then 0 - n else n)
+
+  -- | Accumulate decimal digits without machine-width overflow.
+  number-from :: Bytes -> I64 -> Int -> Option Int
+  number-from b i n = if i < bytes-len-i64 b then
+    let c = byte b i in
+    if ge-u8 c 48 && le-u8 c 57 then number-from b (next i) (n * 10 + nat-to-int (u8-to-nat (wrapping-sub-u8 c 48)))
+    else None
+    else Some n

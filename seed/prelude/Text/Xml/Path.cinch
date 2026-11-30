@@ -1,0 +1,268 @@
+-- | Wireform's XPath subset and context-preserving XML cursors.
+module Text.Xml.Path where
+
+  import Algebra.Semigroup
+  import Data.Char
+  import Data.List (reverse)
+  import Data.Nat
+  import Data.Result
+  import Data.String
+  import Text.Scan (string-strip, string-unwords, string-words)
+  import Text.Xml
+  import Text.Xml.Value
+
+  export XmlCursor, XmlCursorEnd, xml-cursor, xml-cursor-node, xml-cursor-parent
+  export xml-cursor-children, xml-cursor-descendants, xml-cursor-ancestors
+  export xml-cursor-following, xml-cursor-preceding
+  export XmlPathStep, XmlChild, XmlDescendant, XmlAttributePath, XmlPosition, XmlEquals, XmlSelf, XmlParent
+  export xml-parse-path, xml-query, xml-query-path, xml-query-cursors, xml-normalize-space
+
+  -- | A node, its parent cursor, and sibling context in both directions.
+  data XmlCursor where
+    XmlCursor :: XmlValueNode -> XmlCursor -> List XmlValueNode -> List XmlValueNode -> XmlCursor
+    XmlCursorEnd :: XmlCursor
+
+  -- | Construct a cursor at the root of a query.
+  xml-cursor :: XmlValueNode -> XmlCursor
+  xml-cursor node = XmlCursor node XmlCursorEnd Nil Nil
+
+  -- | Read the selected node.
+  xml-cursor-node :: XmlCursor -> XmlValueNode
+  xml-cursor-node cursor = case cursor of XmlCursor node _ _ _ -> node; _ -> XmlValueEnd
+
+  -- | The cursor of the containing element.
+  xml-cursor-parent :: XmlCursor -> XmlCursor
+  xml-cursor-parent cursor = case cursor of XmlCursor _ ancestor _ _ -> ancestor; _ -> XmlCursorEnd
+
+  -- | Direct children, including non-element nodes.
+  xml-cursor-children :: XmlCursor -> List XmlCursor
+  xml-cursor-children cursor = forward cursor Nil (xml-value-children (xml-cursor-node cursor))
+
+  -- | Make cursors for a document-order suffix.
+  forward :: XmlCursor -> List XmlValueNode -> List XmlValueNode -> List XmlCursor
+  forward ancestor before after = case after of
+    Nil -> Nil
+    Cons node rest -> Cons (XmlCursor node ancestor before rest) (forward ancestor (Cons node before) rest)
+
+  -- | Make cursors for a reverse-order prefix.
+  backward :: XmlCursor -> List XmlValueNode -> List XmlValueNode -> List XmlCursor
+  backward ancestor before after = case before of
+    Nil -> Nil
+    Cons node rest -> Cons (XmlCursor node ancestor rest after) (backward ancestor rest (Cons node after))
+
+  -- | All following siblings in document order.
+  xml-cursor-following :: XmlCursor -> List XmlCursor
+  xml-cursor-following cursor = case cursor of
+    XmlCursor node ancestor before after -> forward ancestor (Cons node before) after
+    _ -> Nil
+
+  -- | All preceding siblings, nearest first.
+  xml-cursor-preceding :: XmlCursor -> List XmlCursor
+  xml-cursor-preceding cursor = case cursor of
+    XmlCursor node ancestor before after -> backward ancestor before (Cons node after)
+    _ -> Nil
+
+  -- | All ancestor cursors, nearest first.
+  xml-cursor-ancestors :: XmlCursor -> List XmlCursor
+  xml-cursor-ancestors cursor = case xml-cursor-parent cursor of
+    XmlCursorEnd -> Nil
+    ancestor -> Cons ancestor (xml-cursor-ancestors ancestor)
+
+  -- | All descendant cursors in preorder.
+  xml-cursor-descendants :: XmlCursor -> List XmlCursor
+  xml-cursor-descendants cursor = descendants-of (xml-cursor-children cursor) Nil
+
+  -- | Traverse child forests in preorder.
+  descendants-of :: List XmlCursor -> List XmlCursor -> List XmlCursor
+  descendants-of cursors tail = case cursors of
+    Nil -> tail
+    Cons cursor rest ->
+      Cons cursor (descendants-of (xml-cursor-children cursor) (descendants-of rest tail))
+
+  -- | A step of Wireform's XPath subset. Positions are one-based.
+  data XmlPathStep where
+    XmlChild :: String -> XmlPathStep
+    XmlDescendant :: String -> XmlPathStep
+    XmlAttributePath :: String -> XmlPathStep
+    XmlPosition :: Nat -> XmlPathStep
+    XmlEquals :: String -> String -> XmlPathStep
+    XmlSelf :: XmlPathStep
+    XmlParent :: XmlPathStep
+
+  -- | Parse slash-separated names, descendant axes and bracket predicates.
+  xml-parse-path :: String -> Result String (List XmlPathStep)
+  xml-parse-path source =
+    if source == "" then Err "empty XML path" else parse-steps (unpack source) False Nil
+
+  parse-steps :: List Char -> Bool -> List XmlPathStep -> Result String (List XmlPathStep)
+  parse-steps chars deep acc = case chars of
+    Nil -> Ok (reverse acc)
+    Cons c tail -> if eq-char c '/' then parse-slash tail acc else parse-step chars deep acc
+
+  parse-slash :: List Char -> List XmlPathStep -> Result String (List XmlPathStep)
+  parse-slash chars acc = case chars of
+    Cons c tail -> if eq-char c '/' then parse-steps tail True acc else parse-steps chars False acc
+    Nil -> Err "trailing slash in XML path"
+
+  parse-step :: List Char -> Bool -> List XmlPathStep -> Result String (List XmlPathStep)
+  parse-step chars deep acc =
+      case read-step chars Nil of
+        (Nil, _) -> Err "expected an XML path step"
+        (letters, rest) ->
+          let step = read-axis (pack (reverse letters)) deep in
+          read-predicates rest (Cons step acc)
+
+  read-step :: List Char -> List Char -> (List Char, List Char)
+  read-step chars acc = case chars of
+    Nil -> (acc, Nil)
+    Cons c rest -> if eq-char c '/' || eq-char c '[' then (acc, chars) else read-step rest (Cons c acc)
+
+  read-axis :: String -> Bool -> XmlPathStep
+  read-axis name deep = case name of
+    "." -> XmlSelf
+    ".." -> XmlParent
+    _ -> case unpack name of
+      Cons c tail -> if eq-char c '@' then XmlAttributePath (pack tail) else named-axis name deep
+      _ -> named-axis name deep
+
+  named-axis :: String -> Bool -> XmlPathStep
+  named-axis name deep = if deep then XmlDescendant name else XmlChild name
+
+  read-predicates :: List Char -> List XmlPathStep -> Result String (List XmlPathStep)
+  read-predicates chars acc = case chars of
+    Cons c rest ->
+      if eq-char c '[' then
+        case read-bracket rest None Nil of
+          Err error -> Err error
+          Ok (content, next) -> case parse-predicate (string-strip (pack (reverse content))) of
+            Err error -> Err error
+            Ok predicate -> read-predicates next (Cons predicate acc)
+      else if eq-char c '/' then parse-steps chars False acc
+      else Err "expected a slash or predicate"
+    Nil -> Ok (reverse acc)
+
+  read-bracket :: List Char -> Option Char -> List Char -> Result String (List Char, List Char)
+  read-bracket chars quote acc = case chars of
+    Nil -> Err "unterminated XML path predicate"
+    Cons c rest -> case quote of
+      Some q -> read-bracket rest (if eq-char c q then None else quote) (Cons c acc)
+      None ->
+        if eq-char c ']' then Ok (acc, rest)
+        else read-bracket rest (if eq-char c '\'' || eq-char c '"' then Some c else None) (Cons c acc)
+
+  parse-predicate :: String -> Result String XmlPathStep
+  parse-predicate value = if value == "" then Err "empty XML path predicate" else case path-number (unpack value) 0 of
+    Some index -> Ok (XmlPosition index)
+    None -> case split-equal (unpack value) Nil of
+      None -> Ok (XmlChild value)
+      Some (key, rhs) ->
+        let name = string-strip (pack (reverse key)) in
+        case unpack (string-strip (pack rhs)) of
+          Cons q rest ->
+            if eq-char q '\'' || eq-char q '"' then read-equality name q rest Nil
+            else Err "expected a quoted XML path comparison"
+          _ -> Err "missing XML path comparison value"
+
+  split-equal :: List Char -> List Char -> Option (List Char, List Char)
+  split-equal chars prefix = case chars of
+    Nil -> None
+    Cons c rest -> if eq-char c '=' then Some (prefix, rest) else split-equal rest (Cons c prefix)
+
+  read-equality :: String -> Char -> List Char -> List Char -> Result String XmlPathStep
+  read-equality name q chars acc = case chars of
+    Nil -> Err "unterminated XML path comparison"
+    Cons c rest ->
+      if eq-char c q then
+        case rest of Nil -> Ok (XmlEquals name (pack (reverse acc))); _ -> Err "trailing text in XML path comparison"
+      else read-equality name q rest (Cons c acc)
+
+  path-number :: List Char -> Nat -> Option Nat
+  path-number chars acc = case chars of
+    Nil -> Some acc
+    Cons c rest ->
+      let d = char-code c in
+      if d >= 48 && d <= 57 then path-number rest (acc * 10 + (d - 48)) else None
+
+  -- | Query from an existing cursor and retain the result contexts.
+  xml-query-cursors :: List XmlPathStep -> XmlCursor -> List XmlCursor
+  xml-query-cursors path cursor = run-path path (Cons cursor Nil)
+
+  -- | Evaluate a path relative to a value.
+  xml-query :: List XmlPathStep -> XmlValueNode -> List XmlValueNode
+  xml-query path node = result-nodes (xml-query-cursors path (xml-cursor node))
+
+  -- | Parse and evaluate a path string.
+  xml-query-path :: String -> XmlValueNode -> Result String (List XmlValueNode)
+  xml-query-path path node = case xml-parse-path path of
+    Err error -> Err error
+    Ok steps -> Ok (xml-query steps node)
+
+  result-nodes :: List XmlCursor -> List XmlValueNode
+  result-nodes cursors = case cursors of
+    Nil -> Nil
+    Cons cursor rest -> Cons (xml-cursor-node cursor) (result-nodes rest)
+
+  run-path :: List XmlPathStep -> List XmlCursor -> List XmlCursor
+  run-path steps cursors = case steps of
+    Nil -> cursors
+    Cons step rest -> run-path rest (case step of XmlPosition n -> select-position n cursors; _ -> apply-step step cursors)
+
+  select-position :: Nat -> List XmlCursor -> List XmlCursor
+  select-position n cursors = case cursors of
+    Nil -> Nil
+    Cons cursor rest -> if n == 1 then [cursor] else if n > 1 then select-position (n - 1) rest else Nil
+
+  apply-step :: XmlPathStep -> List XmlCursor -> List XmlCursor
+  apply-step step cursors = case cursors of
+    Nil -> Nil
+    Cons cursor rest -> apply-one step cursor <> apply-step step rest
+
+  apply-one :: XmlPathStep -> XmlCursor -> List XmlCursor
+  apply-one step cursor = case step of
+    XmlSelf -> [cursor]
+    XmlParent -> case xml-cursor-parent cursor of XmlCursorEnd -> Nil; ancestor -> [ancestor]
+    XmlChild name -> named-cursors name (xml-cursor-children cursor)
+    XmlDescendant name -> named-descendants name (xml-cursor-children cursor)
+    XmlAttributePath name -> attribute-cursors name cursor (xml-value-attributes (xml-cursor-node cursor))
+    XmlEquals key value ->
+      if has-text value (apply-one (read-axis key False) cursor) then [cursor] else Nil
+    XmlPosition _ -> Nil
+
+  named-cursors :: String -> List XmlCursor -> List XmlCursor
+  named-cursors name cursors = case cursors of
+    Nil -> Nil
+    Cons cursor rest ->
+      case xml-value-name (xml-cursor-node cursor) of
+        Some qualified -> if matches-name name qualified then Cons cursor (named-cursors name rest) else named-cursors name rest
+        None -> named-cursors name rest
+
+  named-descendants :: String -> List XmlCursor -> List XmlCursor
+  named-descendants name cursors = named-cursors name cursors <> deeper name cursors
+
+  deeper :: String -> List XmlCursor -> List XmlCursor
+  deeper name cursors = case cursors of
+    Nil -> Nil
+    Cons cursor rest -> named-descendants name (xml-cursor-children cursor) <> deeper name rest
+
+  matches-name :: String -> XmlQualifiedName -> Bool
+  matches-name test name = case name of
+    XmlQualified local prefix _ ->
+      if test == "*" || test == local then True
+      else case prefix of Some p -> test == string-concat-all [p, ":", local]; None -> False
+
+  attribute-cursors :: String -> XmlCursor -> List XmlSaxAttribute -> List XmlCursor
+  attribute-cursors name ancestor attrs = case attrs of
+    Nil -> Nil
+    Cons (XmlSaxAttr key value) rest ->
+      if matches-name name key then
+        Cons (XmlCursor (XmlText (string-to-bytes value)) ancestor Nil Nil) (attribute-cursors name ancestor rest)
+      else attribute-cursors name ancestor rest
+
+  has-text :: String -> List XmlCursor -> Bool
+  has-text value cursors = case cursors of
+    Nil -> False
+    Cons cursor rest -> xml-value-text (xml-cursor-node cursor) == value || has-text value rest
+
+  -- | Collapse whitespace runs and remove leading and trailing whitespace.
+  xml-normalize-space :: String -> String
+  xml-normalize-space value = string-unwords (string-words value)

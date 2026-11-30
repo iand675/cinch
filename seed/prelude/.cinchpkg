@@ -1045,6 +1045,22 @@
       "path": "Text/Html.cinch"
     },
     {
+      "name": "Text.Html.Tokenizer",
+      "path": "Text/Html/Tokenizer.cinch"
+    },
+    {
+      "name": "Text.Html.Document",
+      "path": "Text/Html/Document.cinch"
+    },
+    {
+      "name": "Text.Html.Selector",
+      "path": "Text/Html/Selector.cinch"
+    },
+    {
+      "name": "Text.Html.Rewriter",
+      "path": "Text/Html/Rewriter.cinch"
+    },
+    {
       "name": "Text.Json",
       "path": "Text/Json.cinch"
     },
@@ -1147,6 +1163,54 @@
     {
       "name": "Text.Xml",
       "path": "Text/Xml.cinch"
+    },
+    {
+      "name": "Text.Xml.Value",
+      "path": "Text/Xml/Value.cinch"
+    },
+    {
+      "name": "Text.Xml.Path",
+      "path": "Text/Xml/Path.cinch"
+    },
+    {
+      "name": "Text.Xml.FastDOM",
+      "path": "Text/Xml/FastDOM.cinch"
+    },
+    {
+      "name": "Text.Xml.DSL",
+      "path": "Text/Xml/DSL.cinch"
+    },
+    {
+      "name": "Text.Xml.XSLT",
+      "path": "Text/Xml/XSLT.cinch"
+    },
+    {
+      "name": "Text.Xml.Schema",
+      "path": "Text/Xml/Schema.cinch"
+    },
+    {
+      "name": "Text.Xml.Codec",
+      "path": "Text/Xml/Codec.cinch"
+    },
+    {
+      "name": "Text.Xml.Binary",
+      "path": "Text/Xml/Binary.cinch"
+    },
+    {
+      "name": "Text.Xml.CodeGen",
+      "path": "Text/Xml/CodeGen.cinch"
+    },
+    {
+      "name": "Text.Xml.Derive",
+      "path": "Text/Xml/Derive.cinch"
+    },
+    {
+      "name": "Text.Xml.Literal",
+      "path": "Text/Xml/Literal.cinch"
+    },
+    {
+      "name": "Text.Xml.Stream",
+      "path": "Text/Xml/Stream.cinch"
     },
     {
       "name": "Text.Yaml",
@@ -1978,6 +2042,10 @@
     "Text.Path",
     "Text.FilePath",
     "Text.Html",
+    "Text.Html.Tokenizer",
+    "Text.Html.Document",
+    "Text.Html.Selector",
+    "Text.Html.Rewriter",
     "Text.Json",
     "Text.Json.Binary32",
     "Text.Json.Value",
@@ -2004,6 +2072,18 @@
     "Text.Utf16",
     "Text.Utf8",
     "Text.Xml",
+    "Text.Xml.Value",
+    "Text.Xml.Path",
+    "Text.Xml.FastDOM",
+    "Text.Xml.DSL",
+    "Text.Xml.XSLT",
+    "Text.Xml.Schema",
+    "Text.Xml.Codec",
+    "Text.Xml.Binary",
+    "Text.Xml.CodeGen",
+    "Text.Xml.Derive",
+    "Text.Xml.Literal",
+    "Text.Xml.Stream",
     "Text.Yaml",
     "Crypto.MlDsa",
     "Crypto.Pkix",

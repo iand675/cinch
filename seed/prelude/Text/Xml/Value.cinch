@@ -1,0 +1,343 @@
+-- | Wireform's XML value tree with a preserved declaration, qualified names and CDATA.
+module Text.Xml.Value where
+
+  import Data.Bytes
+  import Data.BytesBuilder
+  import Data.Machine
+  import Data.Nat
+  import Data.Result
+  import Data.String
+  import Data.Wide
+  import Text.Scan (string-downcase-ascii)
+  import Text.Xml
+
+  export XmlValueDocument, XmlValueDoc, XmlValueNode
+  export XmlElement, XmlText, XmlCdataValue, XmlCommentValue, XmlProcessingInstruction, XmlValueChild, XmlValueEnd
+  export xml-value-decode, xml-value-encode, xml-value-encode-node, xml-value-encode-pretty
+  export xml-value-encode-html
+  export xml-value-root, xml-value-children, xml-value-attributes, xml-value-name, xml-value-local
+  export xml-value-attribute, xml-value-text, xml-value-from-children
+
+  -- | A declaration and the document element.
+  data XmlValueDocument where
+    -- | An optional XML declaration and the root.
+    XmlValueDoc :: Option XmlDeclaration -> XmlValueNode -> XmlValueDocument
+
+  -- | Nodes distinguish text, CDATA, comments and processing instructions.
+  data XmlValueNode where
+    -- | A qualified name, ordered attributes and ordered children.
+    XmlElement :: XmlQualifiedName -> List XmlSaxAttribute -> XmlValueNode -> XmlValueNode
+    -- | Decoded UTF-8 character data.
+    XmlText :: Bytes -> XmlValueNode
+    -- | UTF-8 content of a CDATA section.
+    XmlCdataValue :: Bytes -> XmlValueNode
+    -- | Comment content without delimiters.
+    XmlCommentValue :: Bytes -> XmlValueNode
+    -- | Target and processing instruction data.
+    XmlProcessingInstruction :: String -> Bytes -> XmlValueNode
+    -- | A node and the next child in document order.
+    XmlValueChild :: XmlValueNode -> XmlValueNode -> XmlValueNode
+    -- | The end of an element's children.
+    XmlValueEnd :: XmlValueNode
+
+  -- | The document element.
+  xml-value-root :: XmlValueDocument -> XmlValueNode
+  xml-value-root doc = case doc of XmlValueDoc _ root -> root
+
+  -- | Direct children in source order.
+  xml-value-children :: XmlValueNode -> List XmlValueNode
+  xml-value-children node = case node of
+    XmlElement _ _ spine -> children-list spine
+    _ -> Nil
+
+  -- | Project a sibling spine onto a list.
+  children-list :: XmlValueNode -> List XmlValueNode
+  children-list spine = case spine of
+    XmlValueEnd -> Nil
+    XmlValueChild node rest -> Cons node (children-list rest)
+    node -> Cons node Nil
+
+  -- | Build a sibling spine in list order.
+  xml-value-from-children :: List XmlValueNode -> XmlValueNode
+  xml-value-from-children children = case children of
+    Nil -> XmlValueEnd
+    Cons node rest -> XmlValueChild node (xml-value-from-children rest)
+
+  -- | The source attribute list.
+  xml-value-attributes :: XmlValueNode -> List XmlSaxAttribute
+  xml-value-attributes node = case node of XmlElement _ attrs _ -> attrs; _ -> Nil
+
+  -- | An element's qualified name.
+  xml-value-name :: XmlValueNode -> Option XmlQualifiedName
+  xml-value-name node = case node of XmlElement name _ _ -> Some name; _ -> None
+
+  -- | An element's local name, or the empty string for a non-element.
+  xml-value-local :: XmlValueNode -> String
+  xml-value-local node = case node of XmlElement (XmlQualified local _ _) _ _ -> local; _ -> ""
+
+  -- | Find the first attribute with this local name.
+  xml-value-attribute :: String -> XmlValueNode -> Option String
+  xml-value-attribute key node = find-attribute key (xml-value-attributes node)
+
+  -- | Search ordered attributes by local name.
+  find-attribute :: String -> List XmlSaxAttribute -> Option String
+  find-attribute key attrs = case attrs of
+    Nil -> None
+    Cons (XmlSaxAttr (XmlQualified local _ _) value) rest ->
+      if key == local then Some value else find-attribute key rest
+
+  -- | Concatenate descendant text and CDATA in document order.
+  xml-value-text :: XmlValueNode -> String
+  xml-value-text node =
+    case string-from-bytes (bb-finish (collect-text node (bb-new ()))) of
+      Some value -> value
+      None -> ""
+
+  -- | Collect only text-bearing descendants.
+  collect-text :: XmlValueNode -> BytesBuilder %1 -> BytesBuilder
+  collect-text node builder = case node of
+    XmlElement _ _ children -> collect-text children builder
+    XmlText value -> bb-push-bytes builder value
+    XmlCdataValue value -> bb-push-bytes builder value
+    XmlValueChild first rest -> collect-text rest (collect-text first builder)
+    _ -> builder
+
+  -- | Open element and reversed child nodes.
+  data OpenValue where
+    OpenValue :: XmlQualifiedName -> List XmlSaxAttribute -> List XmlValueNode -> OpenValue
+
+  -- | The declaration, completed root and open element stack.
+  data BuildingValue where
+    BuildingValue :: Option XmlDeclaration -> Option XmlValueNode -> List OpenValue -> BuildingValue
+
+  -- | Parse an XML document through SAX without first allocating a list of events.
+  xml-value-decode :: Bytes -> Result XmlError XmlValueDocument
+  xml-value-decode input =
+    case xml-fold-sax build-value (BuildingValue None None Nil) input of
+      Err error -> Err error
+      Ok (BuildingValue decl (Some root) _) -> Ok (XmlValueDoc decl root)
+      Ok _ -> Err (XmlSyntaxError "no XML root element" 1)
+
+  -- | Accumulate a value tree in document order.
+  build-value :: BuildingValue -> XmlSaxEvent -> BuildingValue
+  build-value state event = case state of
+    BuildingValue decl root open -> case event of
+      XmlStartDocument prolog -> BuildingValue prolog root open
+      XmlOpen name attrs -> BuildingValue decl root (Cons (OpenValue name attrs Nil) open)
+      XmlClose _ -> case open of
+        Nil -> state
+        Cons (OpenValue name attrs children) parents ->
+          let closed = XmlElement name attrs (value-spine children XmlValueEnd) in
+          case parents of
+            Nil -> BuildingValue decl (Some closed) Nil
+            _ -> add-child (BuildingValue decl root parents) closed
+      XmlCharacters bytes -> add-child state (XmlText bytes)
+      XmlCdata bytes -> add-child state (XmlCdataValue bytes)
+      XmlSaxComment bytes -> add-child state (XmlCommentValue bytes)
+      XmlInstruction name bytes -> add-child state (XmlProcessingInstruction name bytes)
+      _ -> state
+
+  -- | Present reversed children as an ordered sibling spine.
+  value-spine :: List XmlValueNode -> XmlValueNode -> XmlValueNode
+  value-spine children acc = case children of
+    Nil -> acc
+    Cons node rest -> value-spine rest (XmlValueChild node acc)
+
+  -- | Only nodes inside the document element are children of the value tree.
+  add-child :: BuildingValue -> XmlValueNode -> BuildingValue
+  add-child state child = case state of
+    BuildingValue decl root open -> case open of
+      Nil -> state
+      Cons (OpenValue name attrs children) parents ->
+        BuildingValue decl root (Cons (OpenValue name attrs (Cons child children)) parents)
+
+  -- | Serialize a document with its declaration, if present.
+  xml-value-encode :: XmlValueDocument -> Bytes
+  xml-value-encode doc = case doc of
+    XmlValueDoc decl root ->
+      bb-finish (write-node root (write-declaration decl (bb-new ())))
+
+  -- | Serialize a single node.
+  xml-value-encode-node :: XmlValueNode -> Bytes
+  xml-value-encode-node node = bb-finish (write-node node (bb-new ()))
+
+  -- | Indent each nested level by the supplied number of spaces.
+  xml-value-encode-pretty :: Nat -> XmlValueDocument -> Bytes
+  xml-value-encode-pretty width doc = case doc of
+    XmlValueDoc declaration root ->
+      bb-finish (pretty-node root width 0 (write-declaration declaration (bb-new ())))
+
+  -- | Keep a sole text or CDATA child inline, as in Wireform's pretty encoder.
+  pretty-node :: XmlValueNode -> Nat -> Nat -> BytesBuilder %1 -> BytesBuilder
+  pretty-node node width depth builder = case node of
+    XmlElement name attrs children ->
+      let line = write-string builder (string-repeat (width * depth) " ") in
+      let open = write-attributes attrs (write-name (bb-push-u8 line 60) name) in
+      case children of
+        XmlValueEnd -> write-string open "/>\n"
+        XmlValueChild (XmlText value) XmlValueEnd ->
+          pretty-inline (XmlText value) name open
+        XmlValueChild (XmlCdataValue value) XmlValueEnd ->
+          pretty-inline (XmlCdataValue value) name open
+        _ ->
+          let body = pretty-node children width (depth + 1) (write-string open ">\n") in
+          let close = write-string body (string-repeat (width * depth) " ") in
+          write-string (write-name (write-string close "</") name) ">\n"
+    XmlValueChild first rest -> pretty-node rest width depth (pretty-node first width depth builder)
+    XmlValueEnd -> builder
+    _ -> bb-push-u8 (write-node node (write-string builder (string-repeat (width * depth) " "))) 10
+
+  -- | Finish an inline text or CDATA element and terminate its output line.
+  pretty-inline :: XmlValueNode -> XmlQualifiedName -> BytesBuilder %1 -> BytesBuilder
+  pretty-inline node name builder =
+    let body = write-node node (bb-push-u8 builder 62) in
+    write-string (write-name (write-string body "</") name) ">\n"
+
+  -- | Serialize an XSLT HTML result, using HTML rules for unqualified elements.
+  xml-value-encode-html :: XmlValueNode -> Bytes
+  xml-value-encode-html node = bb-finish (write-html node False (bb-new ()))
+
+  -- | Emit HTML void elements without a close and preserve script and style text.
+  write-html :: XmlValueNode -> Bool -> BytesBuilder %1 -> BytesBuilder
+  write-html node raw builder = case node of
+    XmlElement (XmlQualified local None None) attrs children ->
+      let name = XmlQualified local None None in
+      let start = bb-push-u8 (write-attributes attrs (write-name (bb-push-u8 builder 60) name)) 62 in
+      let lower = string-downcase-ascii local in
+      if html-void lower then start
+      else
+        let body = write-html children (lower == "script" || lower == "style") start in
+        bb-push-u8 (write-name (write-string body "</") name) 62
+    XmlValueChild first rest -> write-html rest raw (write-html first raw builder)
+    XmlText value -> if raw then bb-push-bytes builder value else write-node node builder
+    XmlCdataValue value ->
+      if raw then bb-push-bytes builder value else write-escaped value 0 False builder
+    _ -> write-node node builder
+
+  -- | The HTML elements that never carry an end tag.
+  html-void :: String -> Bool
+  html-void name = case name of
+    "area" -> True
+    "base" -> True
+    "br" -> True
+    "col" -> True
+    "embed" -> True
+    "hr" -> True
+    "img" -> True
+    "input" -> True
+    "link" -> True
+    "meta" -> True
+    "param" -> True
+    "source" -> True
+    "track" -> True
+    "wbr" -> True
+    _ -> False
+
+  -- | Write a builder string as UTF-8.
+  write-string :: BytesBuilder %1 -> String -> BytesBuilder
+  write-string builder text = bb-push-bytes builder (string-to-bytes text)
+
+  -- | Write an optional declaration field using the standard double-quoted spelling.
+  write-field :: BytesBuilder %1 -> String -> Option String -> BytesBuilder
+  write-field builder name value = case value of
+    None -> builder
+    Some text ->
+      bb-push-u8 (write-string (write-string (write-string (bb-push-u8 builder 32) name) "=\"") text) 34
+
+  -- | Serialize a declaration in version, encoding and standalone order.
+  write-declaration :: Option XmlDeclaration -> BytesBuilder %1 -> BytesBuilder
+  write-declaration declaration builder = case declaration of
+    None -> builder
+    Some (XmlDecl version encoding standalone) ->
+      let start = write-field (write-string builder "<?xml") "version" (Some version) in
+      let encoded = write-field start "encoding" encoding in
+      let value = case standalone of None -> None; Some yes -> Some (if yes then "yes" else "no") in
+      write-string (write-field encoded "standalone" value) "?>"
+
+  -- | Write a name with its source prefix, when present.
+  write-name :: BytesBuilder %1 -> XmlQualifiedName -> BytesBuilder
+  write-name builder name = case name of
+    XmlQualified local prefix _ -> case prefix of
+      None -> write-string builder local
+      Some value -> write-string (bb-push-u8 (write-string builder value) 58) local
+
+  -- | Write attributes in document order with XML attribute escaping.
+  write-attributes :: List XmlSaxAttribute -> BytesBuilder %1 -> BytesBuilder
+  write-attributes attrs builder = case attrs of
+    Nil -> builder
+    Cons (XmlSaxAttr name value) rest ->
+      let start = write-string (write-name (bb-push-u8 builder 32) name) "=\"" in
+      let escaped = write-escaped (string-to-bytes value) 0 True start in
+      write-attributes rest (bb-push-u8 escaped 34)
+
+  -- | Write a value, using empty-element syntax when an element has no children.
+  write-node :: XmlValueNode -> BytesBuilder %1 -> BytesBuilder
+  write-node node builder = case node of
+    XmlElement name attrs children ->
+      let open = write-attributes attrs (write-name (bb-push-u8 builder 60) name) in
+      case children of
+        XmlValueEnd -> write-string open "/>"
+        _ ->
+          let body = write-node children (bb-push-u8 open 62) in
+          bb-push-u8 (write-name (write-string body "</") name) 62
+    XmlText value -> write-escaped value 0 False builder
+    XmlCdataValue value -> write-string (bb-push-bytes (write-string builder "<![CDATA[") value) "]]>"
+    XmlCommentValue value -> write-string (bb-push-bytes (write-string builder "<!--") value) "-->"
+    XmlProcessingInstruction goal value ->
+      let open = write-string (write-string builder "<?") goal in
+      let body = if bytes-len value == 0 then open else bb-push-bytes (bb-push-u8 open 32) value in
+      write-string body "?>"
+    XmlValueChild first rest -> write-node rest (write-node first builder)
+    XmlValueEnd -> builder
+
+  -- | Return the next byte that needs XML escaping.
+  escape-stop :: Bytes -> I64 -> Bool -> I64
+  escape-stop value offset attr =
+    let length = bytes-len value in
+    if 0 <= offset then
+      let start = nat-from-i64 offset in
+      if length >= 16 && start <= length - 16 then
+        let bytes = bytes-load-u128 value start in
+        let lt = simd-u8x16-cmpeq bytes (simd-u8x16-splat 60) in
+        let gt = simd-u8x16-cmpeq bytes (simd-u8x16-splat 62) in
+        let amp = simd-u8x16-cmpeq bytes (simd-u8x16-splat 38) in
+        let quotes = if attr then quote-mask bytes else 0 in
+        let mask = simd-u8x16-movemask (bit-or-u128 (bit-or-u128 lt gt) (bit-or-u128 amp quotes)) in
+        if eq-u32 mask 0 then escape-stop value (wrapping-add-i64 offset 16) attr
+        else wrapping-add-i64 offset (u32-to-i64 (trailing-zeros-u32 mask))
+      else escape-tail value offset attr
+    else offset
+
+  -- | Match the two quote bytes when escaping attribute values.
+  quote-mask :: U128 -> U128
+  quote-mask bytes =
+    bit-or-u128 (simd-u8x16-cmpeq bytes (simd-u8x16-splat 34))
+      (simd-u8x16-cmpeq bytes (simd-u8x16-splat 39))
+
+  -- | Scan a short suffix without a wide load.
+  escape-tail :: Bytes -> I64 -> Bool -> I64
+  escape-tail value offset attr =
+    if 0 <= offset && offset < bytes-len-i64 value then
+      let byte = bytes-get-u8-at value offset in
+      if eq-u8 byte 60 || eq-u8 byte 62 || eq-u8 byte 38 || (attr && (eq-u8 byte 34 || eq-u8 byte 39)) then offset
+      else escape-tail value (wrapping-add-i64 offset 1) attr
+    else offset
+
+  -- | Bulk-copy input spans between entity replacements.
+  write-escaped :: Bytes -> I64 -> Bool -> BytesBuilder %1 -> BytesBuilder
+  write-escaped value offset attr builder =
+    let stop = escape-stop value offset attr in
+    let length = bytes-len-i64 value in
+    let prefix = bb-push-bytes-slice builder value offset (wrapping-sub-i64 stop offset) in
+    if 0 <= stop && stop < length then
+      write-escaped value (wrapping-add-i64 stop 1) attr (write-string prefix (escaped-byte (bytes-get-u8-at value stop)))
+    else prefix
+
+  -- | The predefined entity for a byte flagged by the escape scanner.
+  escaped-byte :: U8 -> String
+  escaped-byte byte = case byte of
+    34 -> "&quot;"
+    38 -> "&amp;"
+    39 -> "&apos;"
+    60 -> "&lt;"
+    _ -> "&gt;"

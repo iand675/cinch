@@ -265,7 +265,7 @@ module Cinch.Ownership where
     CScope sp ty region ev cb -> term-uses-id needle cb
     CMemoScope sp ty region body -> term-uses-id needle body
     CSpawn sp ty tok body -> term-uses-id needle tok || term-uses-id needle body
-    CJoin sp ty tok body -> term-uses-id needle tok || term-uses-id needle body
+    CJoin sp ty tok handles -> term-uses-id needle tok || args-chain-uses-id needle handles
     CDecision sp ty pred cond -> term-uses-id needle cond
     CPolyIntro sp ty ids body -> term-uses-id needle body
     CPolyElim sp ty val args -> term-uses-id needle val
