@@ -45,6 +45,7 @@ module Engine.Reactor.Darwin where
   export darwin-iovec-write, darwin-iovec-write-slice
   export darwin-sockaddr-write-dma, darwin-sockaddr-read-port-dma, darwin-sockaddr-read-ip-dma
   export darwin-tcp-listen-reuseport, darwin-tcp-accept-nonblock, darwin-tcp-connect-nonblock
+  export darwin-tcp-listen-reuseport-v6, darwin-tcp-connect-nonblock-v6
   export darwin-udp-bind-reuseport, darwin-close-fd
   export darwin-recv-dma, darwin-send-dma, darwin-writev-dma, darwin-readv-dma
   export darwin-recv-slice, darwin-send-slice
@@ -716,6 +717,34 @@ module Engine.Reactor.Darwin where
     let _4 = bytes-store-le32 b 4 (swap-bytes-u32 ip-host) in
     b
 
+  -- | Build a 28-byte Darwin `struct sockaddr_in6` `Bytes` buffer for `(hi, lo, port)`.
+  -- Layout: `sin6_len=28`, `sin6_family=30 (AF_INET6)`, big-endian `sin6_port`,
+  -- `sin6_flowinfo=0`, 16-byte big-endian `sin6_addr` (`hi || lo`), `sin6_scope_id=0`.
+  make-sockaddr6-bytes :: U64 -> U64 -> U16 -> Bytes
+  make-sockaddr6-bytes hi lo port =
+    let b = bytes-new 28 in
+    let p-hi = wrapping-u16-to-u8 (wrapping-shr-u16 port 8) in
+    let p-lo = wrapping-u16-to-u8 port in
+    let _0 = bytes-set-u8 b 0 28 in
+    let _1 = bytes-set-u8 b 1 30 in
+    let _2 = bytes-set-u8 b 2 p-hi in
+    let _3 = bytes-set-u8 b 3 p-lo in
+    let _4 = bytes-store-le32 b 8 (swap-bytes-u32 (wrapping-u64-to-u32 (wrapping-shr-u64 hi 32))) in
+    let _5 = bytes-store-le32 b 12 (swap-bytes-u32 (wrapping-u64-to-u32 hi)) in
+    let _6 = bytes-store-le32 b 16 (swap-bytes-u32 (wrapping-u64-to-u32 (wrapping-shr-u64 lo 32))) in
+    let _7 = bytes-store-le32 b 20 (swap-bytes-u32 (wrapping-u64-to-u32 lo)) in
+    b
+
+  -- | Query the actual bound host-order port of an IPv6 `fd` via `getsockname(2)`.
+  query-bound-port-v6 :: I32 ->{IO, MVar} Result IoError U16
+  query-bound-port-v6 fd =
+    let bound = bytes-new 28 in
+    let alen = bytes-new 4 in
+    let _w = bytes-store-le32 alen 0 28 in
+    let rc = sys-held bound (sys-held alen (res-i32-io (io-getsockname fd (bytes-data bound) (bytes-data alen)))) in
+    if io-is-err rc then id-res (Err (darwin-errno-to-io-error (io-errno rc)))
+    else id-res (Ok (sys-sockaddr-in-port bound))
+
   -- | Query the actual bound host-order port of `fd` via `getsockname(2)`.
   query-bound-port :: I32 ->{IO, MVar} Result IoError U16
   query-bound-port fd =
@@ -810,6 +839,70 @@ module Engine.Reactor.Darwin where
       else
         let dst = make-sockaddr-bytes ip-host port in
         let rc = sys-held dst (res-i32-io (io-connect fd (bytes-data dst) 16)) in
+        if eq-i64 rc 0 || io-is-in-progress rc then
+          wrap-ok-fd (fd-of fd)
+        else
+          let _cl = io-close fd in
+          wrap-err-fd (darwin-errno-to-io-error (io-errno rc))
+
+  -- | Create a non-blocking IPv6 TCP listener bound to `[::1]:port`
+  -- (`port == 0` selects an ephemeral port), configured with `SO_REUSEADDR`,
+  -- `SO_REUSEPORT`, `TCP_NODELAY`, `SO_NOSIGPIPE`, and `O_NONBLOCK`.
+  -- Returns `Ok (listener-fd, bound-port)`.
+  darwin-tcp-listen-reuseport-v6 :: U16 -> I32 ->{IO, MVar} Result IoError (Fd, U16)
+  darwin-tcp-listen-reuseport-v6 port backlog =
+    let bl = if le-i32 backlog 0 then 128 else backlog in
+    let fd64 = res-i32-io (io-socket (wrapping-i64-to-i32 af-inet6) (wrapping-i64-to-i32 sock-stream) 0) in
+    if io-is-err fd64 then wrap-err-fd-port (darwin-errno-to-io-error (io-errno fd64))
+    else
+      let fd = wrapping-i64-to-i32 fd64 in
+      let r1 = set-sockopt-i32 fd sol-socket so-reuseaddr 1 in
+      let r2 = set-sockopt-i32 fd sol-socket so-reuseport 1 in
+      let r3 = set-sockopt-i32 fd ipproto-tcp tcp-nodelay 1 in
+      let _r4 = set-sockopt-i32 fd sol-socket darwin-so-nosigpipe 1 in
+      let r5 = set-nonblock-io fd in
+      if io-is-err r1 || io-is-err r2 || io-is-err r3 || io-is-err r5 then
+        let _cl = io-close fd in
+        let err-r = if io-is-err r1 then r1 else if io-is-err r2 then r2 else if io-is-err r3 then r3 else r5 in
+        wrap-err-fd-port (darwin-errno-to-io-error (io-errno err-r))
+      else
+        let addr = make-sockaddr6-bytes 0 1 port in
+        let rb = sys-held addr (res-i32-io (io-bind fd (bytes-data addr) 28)) in
+        if io-is-err rb then
+          let _cl = io-close fd in
+          wrap-err-fd-port (darwin-errno-to-io-error (io-errno rb))
+        else
+          let rl = res-i32-io (io-listen fd bl) in
+          if io-is-err rl then
+            let _cl = io-close fd in
+            wrap-err-fd-port (darwin-errno-to-io-error (io-errno rl))
+          else
+            case query-bound-port-v6 fd of
+              Err e ->
+                let _cl = io-close fd in
+                wrap-err-fd-port e
+              Ok bound-port ->
+                wrap-ok-fd-port (fd-of fd) bound-port
+
+  -- | Initiate a non-blocking IPv6 TCP connection to `(hi, lo, port)`
+  -- (`AF_INET6`) with `O_NONBLOCK`, `TCP_NODELAY`, and `SO_NOSIGPIPE`.
+  -- Treats Darwin's `EINPROGRESS` as a successful non-blocking handshake start.
+  darwin-tcp-connect-nonblock-v6 :: U64 -> U64 -> U16 ->{IO, MVar} Result IoError Fd
+  darwin-tcp-connect-nonblock-v6 hi lo port =
+    let fd64 = res-i32-io (io-socket (wrapping-i64-to-i32 af-inet6) (wrapping-i64-to-i32 sock-stream) 0) in
+    if io-is-err fd64 then wrap-err-fd (darwin-errno-to-io-error (io-errno fd64))
+    else
+      let fd = wrapping-i64-to-i32 fd64 in
+      let r1 = set-nonblock-io fd in
+      let r2 = set-sockopt-i32 fd ipproto-tcp tcp-nodelay 1 in
+      let _r3 = set-sockopt-i32 fd sol-socket darwin-so-nosigpipe 1 in
+      if io-is-err r1 || io-is-err r2 then
+        let _cl = io-close fd in
+        let err-r = if io-is-err r1 then r1 else r2 in
+        wrap-err-fd (darwin-errno-to-io-error (io-errno err-r))
+      else
+        let dst = make-sockaddr6-bytes hi lo port in
+        let rc = sys-held dst (res-i32-io (io-connect fd (bytes-data dst) 28)) in
         if eq-i64 rc 0 || io-is-in-progress rc then
           wrap-ok-fd (fd-of fd)
         else

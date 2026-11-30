@@ -37,14 +37,19 @@
 --     machines deterministically inside `Engine.Sim`.
 module Net.Http.Client where
 
+  import Crypto.Tls
   import Data.Bool
   import Data.Bytes
   import Data.Core
+  import Data.List
   import Data.Machine
   import Data.Nat
   import Data.Option
   import Data.Result
   import Data.String
+  import Effect.Clock
+  import Effect.Net
+  import Effect.Random
   import Engine.Mem.DmaPool
   import Engine.Reactor.Darwin
   import Engine.Sim
@@ -52,6 +57,7 @@ module Net.Http.Client where
   import Engine.Types
   import Net.Http.Client.Policy
   import Net.Http.Hpack.Codec
+  import Net.Http.Priority
   import Net.Http.Proxy.Pool
   import Net.Http.Types
   import Net.Http.V1.Conn
@@ -80,6 +86,23 @@ module Net.Http.Client where
   export client-err-redirect-bad-location, client-err-redirect-cross-origin
   export client-err-ws-handshake, client-err-decompress-bounds
   export client-err-unexpected-eof, client-err-buf-overflow
+  export client-err-tls-handshake, client-err-tls-record, client-err-dns-failed
+
+  -- Dual-stack IPv4/IPv6 resolution & SSRF-checked DNS
+  export ClientIpAddr, client-ip-v4, client-ip-v6, client-ip-is-v6, client-ip-eq, client-ip-is-blocked
+  export http-client-parse-resolved-addrs, http-client-resolve-addr, http-client-resolve-ipv4
+
+  -- TLS 1.3 + ALPN + Net.Tls.Fast hardware record offload & pooled HTTPS / URL fetch
+  export ClientTlsStats, client-tls-stats-zero, http-client-tls-stats
+  export ClientTlsConn, http-client-tls-valid, http-client-tls-fd, http-client-tls-fast-conn
+  export http-client-tls-alpn-proto, http-client-tls-alpn-name, http-client-tls-suite, http-client-tls-peer-eof
+  export http-client-tls-connect, http-client-tls-connect-coop
+  export http-client-tls-connect-addr, http-client-tls-connect-addr-coop
+  export http-client-tls-send-record-dma, http-client-tls-recv-record-dma, http-client-tls-close
+  export http-client-tls-wrap-h2, http-client-h2-flush-tx-tls, http-client-h2-poll-tls
+  export http-client-h2-release-stream, http-client-h2-exchange-tls, http-client-h2-exchange-tls-coop
+  export http-client-https-exchange, http-client-https-exchange-coop
+  export http-client-fetch-url, http-client-fetch-url-coop
 
   -- Configuration, Telemetry & Client Handle
   export HttpClientConfig, http-client-config-default
@@ -375,6 +398,12 @@ module Net.Http.Client where
   client-err-unexpected-eof = 18
   #[inline(always)] #[no-alloc] client-err-buf-overflow :: U8
   client-err-buf-overflow = 19
+  #[inline(always)] #[no-alloc] client-err-tls-handshake :: U8
+  client-err-tls-handshake = 20
+  #[inline(always)] #[no-alloc] client-err-tls-record :: U8
+  client-err-tls-record = 21
+  #[inline(always)] #[no-alloc] client-err-dns-failed :: U8
+  client-err-dns-failed = 22
 
   -- | Unified HTTP client configuration composing all security/resilience
   -- policies from `Net.Http.Client.Policy` and pool/protocol limits.
@@ -517,8 +546,8 @@ module Net.Http.Client where
     hc-reactor :: DarwinReactor
     hc-config :: HttpClientConfig
 
-  -- Client DMA slab layout (65536 bytes = 64 KiB, 4 KiB-aligned):
-  --   0..255      : Header + ClientStats (13 x U64 at +32..+135)
+  -- Client DMA slab layout (69632 bytes = 68 KiB, 4 KiB-aligned):
+  --   0..255      : Header + ClientStats (+32..+135) + TLS timeout (+136) + TLS stats (+224..+255)
   --   256..1279   : OriginRegistry[64] (64 x 16B = 1024B)
   --   1280..2815  : AltSvcCache[64]    (64 x 24B = 1536B)
   --   4096..4159  : H1ClientConn scratch (64B)
@@ -531,8 +560,9 @@ module Net.Http.Client where
   --   8192..24575 : H1 TX buffer (16384B)
   --   24576..40959: H1 RX buffer (16384B)
   --   40960..65535: Policy body/staging buffer (24576B)
+  --   65536..68607: TlsPool[32] (32 x 96B = 3072B; dual-stack IPv4/IPv6 + SNI isolated)
   #[inline(always)] #[no-alloc] hc-slab-total :: U64
-  hc-slab-total = 65536
+  hc-slab-total = 69632
 
   #[inline(always)] #[no-alloc] c-off-destroyed :: U64
   c-off-destroyed = 0
@@ -540,6 +570,8 @@ module Net.Http.Client where
   c-off-origin-count = 12
   #[inline(always)] #[no-alloc] c-off-alt-svc-seq :: U64
   c-off-alt-svc-seq = 24
+  #[inline(always)] #[no-alloc] c-off-tls-pool-seq :: U64
+  c-off-tls-pool-seq = 28
 
   -- Stats offsets (13 x U64 at +32..+135)
   #[inline(always)] #[no-alloc] c-off-stat-reqs :: U64
@@ -569,7 +601,9 @@ module Net.Http.Client where
   #[inline(always)] #[no-alloc] c-off-stat-alt-svc :: U64
   c-off-stat-alt-svc = 128
 
-  -- Cached policy & timeout scalar slots inside slab header (+144..+217)
+  -- Cached policy & timeout scalar slots inside slab header (+136..+255)
+  #[inline(always)] #[no-alloc] c-off-tm-tls :: U64
+  c-off-tm-tls = 136
   #[inline(always)] #[no-alloc] c-off-tm-connect :: U64
   c-off-tm-connect = 144
   #[inline(always)] #[no-alloc] c-off-tm-header :: U64
@@ -592,6 +626,28 @@ module Net.Http.Client where
   c-off-ssrf-pol = 208
   #[inline(always)] #[no-alloc] c-off-alt-svc-en :: U64
   c-off-alt-svc-en = 216
+  #[inline(always)] #[no-alloc] c-off-alpn-h2-en :: U64
+  c-off-alpn-h2-en = 217
+  #[inline(always)] #[no-alloc] c-off-proto-mode :: U64
+  c-off-proto-mode = 218
+
+  -- TLS telemetry counters (4 x U64 at +224..+255)
+  #[inline(always)] #[no-alloc] c-off-stat-tls-hs :: U64
+  c-off-stat-tls-hs = 224
+  #[inline(always)] #[no-alloc] c-off-stat-tls-hits :: U64
+  c-off-stat-tls-hits = 232
+  #[inline(always)] #[no-alloc] c-off-stat-tls-h2 :: U64
+  c-off-stat-tls-h2 = 240
+  #[inline(always)] #[no-alloc] c-off-stat-tls-h1 :: U64
+  c-off-stat-tls-h1 = 248
+
+  -- Bounded dual-stack IPv4/IPv6 + SNI TLS connection pool (32 x 96B at +65536)
+  #[inline(always)] #[no-alloc] c-off-tls-pool :: U64
+  c-off-tls-pool = 65536
+  #[inline(always)] #[no-alloc] c-max-tls-pool :: U32
+  c-max-tls-pool = 32
+  #[inline(always)] #[no-alloc] c-tls-slot-stride :: U64
+  c-tls-slot-stride = 96
 
   -- Sub-regions
   #[inline(always)] #[no-alloc] c-off-origins :: U64
@@ -704,11 +760,13 @@ module Net.Http.Client where
             let _z0 = raw-store-u8 (addr-at slab c-off-destroyed) 0 in
             let _z1 = raw-store-u32 (addr-at slab c-off-origin-count) 0 in
             let _z2 = raw-store-u32 (addr-at slab c-off-alt-svc-seq) 0 in
+            let _z3 = raw-store-u32 (addr-at slab c-off-tls-pool-seq) 0 in
             -- Cache policy & timeout POD scalars in DMA slab header for zero-overhead access
             let tm = cfg.hc-cfg-timeouts in
             let rp = cfg.hc-cfg-redirect in
             let rt = cfg.hc-cfg-retry in
             let sp = cfg.hc-cfg-ssrf in
+            let _tt = raw-store-u64 (addr-at slab c-off-tm-tls) tm.ct-tls-ns in
             let _t0 = raw-store-u64 (addr-at slab c-off-tm-connect) tm.ct-connect-ns in
             let _t1 = raw-store-u64 (addr-at slab c-off-tm-header) tm.ct-header-ns in
             let _t2 = raw-store-u64 (addr-at slab c-off-tm-body) tm.ct-body-ns in
@@ -733,6 +791,8 @@ module Net.Http.Client where
             let _sp6 = raw-store-u8 (addr-at slab (wrapping-add-u64 c-off-ssrf-pol 6)) sp.ssrf-block-reserved in
             let _sp7 = raw-store-u8 (addr-at slab (wrapping-add-u64 c-off-ssrf-pol 7)) sp.ssrf-block-metadata-host in
             let _as0 = raw-store-u8 (addr-at slab c-off-alt-svc-en) cfg.hc-cfg-enable-alt-svc-h3 in
+            let _al0 = raw-store-u8 (addr-at slab c-off-alpn-h2-en) cfg.hc-cfg-alpn-h2-enabled in
+            let _pm0 = raw-store-u8 (addr-at slab c-off-proto-mode) cfg.hc-cfg-proto-mode in
             Ok (HttpClient slab hc-slab-total pool rx cfg)
 
   -- Drain & close all idle FDs on backend `bid` during client teardown.
@@ -768,7 +828,7 @@ module Net.Http.Client where
       let _d = drain-backend-idle-fds pool (wrapping-u32-to-u16 i) 128 in
       drain-all-origins pool (wrapping-add-u32 i 1) cnt
 
-  -- | Close all pooled idle FDs, destroy `DarwinReactor` and `UpstreamPool`,
+  -- | Close all pooled idle FDs and TLS sessions, destroy `DarwinReactor` and `UpstreamPool`,
   -- and unmap the client DMA slab cleanly (0 leaks).
   http-client-destroy :: HttpClient ->{IO, MVar} Unit
   http-client-destroy hc =
@@ -776,6 +836,7 @@ module Net.Http.Client where
     else if ne-u8 (raw-load-u8 (addr-at hc.hc-slab c-off-destroyed)) 0 then ()
     else
       let _m = raw-store-u8 (addr-at hc.hc-slab c-off-destroyed) 1 in
+      let _dt = drain-all-tls-pool hc.hc-slab 0 c-max-tls-pool in
       let ocnt = raw-load-u32 (addr-at hc.hc-slab c-off-origin-count) in
       let _dr = drain-all-origins hc.hc-pool 0 ocnt in
       let _fr = darwin-reactor-destroy hc.hc-reactor in
@@ -1865,6 +1926,7 @@ module Net.Http.Client where
               let hcnt = h2-conn-decoded-hdr-count c.ch2-h2 in
               let st = extract-h2-status-loop hdrs-addr text-addr 0 hcnt in
               let _s0 = if gt-u16 st 0 then store-u16-raw (wrapping-add-i64 sp 4) st else () in
+              let _loc = extract-h2-location-loop slab hdrs-addr text-addr 0 hcnt in
               let _s1 = raw-store-u8 (wrapping-add-i64 sp 24) 1 in
               if h2-conn-last-end-stream c.ch2-h2 then
                 let _d = raw-store-u8 (wrapping-add-i64 sp 7) 1 in
@@ -2814,3 +2876,1867 @@ module Net.Http.Client where
             req.creq-auth req.creq-proxy-auth req.creq-cookie
             req.creq-extra-name req.creq-extra-val
             0 0 total-dl sim-server
+
+  -- =========================================================================
+  -- 10. Dual-Stack IPv4/IPv6 DNS + SSRF, TLS 1.3 ALPN -> Net.Tls.Fast Offload,
+  --     Pooled HTTPS (h2 / http/1.1), and Unified `http-client-fetch-url`
+  -- =========================================================================
+
+  -- -------------------------------------------------------------------------
+  -- 10.1. Dual-Stack `ClientIpAddr` & SSRF-Validated DNS Resolution
+  -- -------------------------------------------------------------------------
+
+  -- | Dual-stack IPv4 / IPv6 endpoint address.
+  --   * `cip-is-v6 == 0`: IPv4 host-order `U32` in `cip-v4` (`cip-v6-hi == 0`, `cip-v6-lo == 0`)
+  --   * `cip-is-v6 == 1`: IPv6 big-endian halves `(cip-v6-hi, cip-v6-lo)` (`cip-v4 == 0`)
+  record ClientIpAddr where
+    cip-is-v6 :: U8
+    cip-pad0 :: U8
+    cip-pad1 :: U16
+    cip-v4 :: U32
+    cip-v6-hi :: U64
+    cip-v6-lo :: U64
+
+  #[inline(always)]
+  client-ip-v4 :: U32 -> ClientIpAddr
+  client-ip-v4 ip4 = ClientIpAddr 0 0 0 ip4 0 0
+
+  #[inline(always)]
+  client-ip-v6 :: U64 -> U64 -> ClientIpAddr
+  client-ip-v6 hi lo = ClientIpAddr 1 0 0 0 hi lo
+
+  #[inline(always)] #[no-alloc]
+  client-ip-is-v6 :: ClientIpAddr -> Bool
+  client-ip-is-v6 ip = ne-u8 ip.cip-is-v6 0
+
+  #[inline(always)] #[no-alloc]
+  client-ip-eq :: ClientIpAddr -> ClientIpAddr -> Bool
+  client-ip-eq a b =
+    both (eq-u8 a.cip-is-v6 b.cip-is-v6)
+      (if ne-u8 a.cip-is-v6 0 then
+        both (eq-u64 a.cip-v6-hi b.cip-v6-hi) (eq-u64 a.cip-v6-lo b.cip-v6-lo)
+      else eq-u32 a.cip-v4 b.cip-v4)
+
+  -- | `#[no-alloc]` dual-stack SSRF check (IPv4 CIDR + IPv6 CIDR including
+  -- IPv4-mapped `::ffff:0:0/96` unwrapping).
+  #[inline(always)] #[no-alloc]
+  client-ip-is-blocked :: SsrfPolicy -> ClientIpAddr -> Bool
+  client-ip-is-blocked pol ip =
+    if ne-u8 ip.cip-is-v6 0 then ssrf-ipv6-is-blocked pol ip.cip-v6-hi ip.cip-v6-lo
+    else ssrf-ipv4-is-blocked pol ip.cip-v4
+
+  client-tcp-connect-nonblock :: ClientIpAddr -> U16 ->{IO, MVar} Result IoError Fd
+  client-tcp-connect-nonblock ip port =
+    if ne-u8 ip.cip-is-v6 0 then darwin-tcp-connect-nonblock-v6 ip.cip-v6-hi ip.cip-v6-lo port
+    else darwin-tcp-connect-nonblock ip.cip-v4 port
+
+  -- Pure string helpers for DNS line parsing & header filtering
+  str-slice-i64 :: String -> I64 -> I64 -> String
+  str-slice-i64 s start end =
+    let slen = string-byte-length-i64 s in
+    let s0 = if lt-i64 start 0 then 0 else if gt-i64 start slen then slen else start in
+    let e0 = if lt-i64 end s0 then s0 else if gt-i64 end slen then slen else end in
+    let n-i64 = wrapping-sub-i64 e0 s0 in
+    if 0 < n-i64 then
+      let n = nat-from-i64 n-i64 in
+      let out = bytes-new n in
+      let _ = str-copy-range s out s0 0 n-i64 in
+      case string-from-bytes out of
+        Some r -> r
+        None -> ""
+    else ""
+
+  str-copy-range :: String -> Bytes -> I64 -> I64 -> I64 -> Unit
+  str-copy-range s out src-off dst-off rem =
+    if le-i64 rem 0 then ()
+    else if 0 <= dst-off && dst-off < bytes-len-i64 out then
+      let _ = bytes-set-u8-at out dst-off (string-get-u8-at s src-off) in
+      str-copy-range s out (wrapping-add-i64 src-off 1) (wrapping-add-i64 dst-off 1) (wrapping-sub-i64 rem 1)
+    else ()
+
+  str-find-u8 :: String -> I64 -> I64 -> U8 -> I64
+  str-find-u8 s i end needle =
+    if ge-i64 i end then end
+    else if eq-u8 (string-get-u8-at s i) needle then i
+    else str-find-u8 s (wrapping-add-i64 i 1) end needle
+
+  str-rfind-u8 :: String -> I64 -> I64 -> U8 -> I64
+  str-rfind-u8 s start end needle =
+    if le-i64 end start then (-1)
+    else
+      let idx = wrapping-sub-i64 end 1 in
+      if eq-u8 (string-get-u8-at s idx) needle then idx
+      else str-rfind-u8 s start idx needle
+
+  str-eq-ci-local :: String -> String -> Bool
+  str-eq-ci-local a b =
+    let la = string-byte-length-i64 a in
+    let lb = string-byte-length-i64 b in
+    if ne-i64 la lb then False
+    else str-eq-ci-local-loop a b 0 la
+
+  str-eq-ci-local-loop :: String -> String -> I64 -> I64 -> Bool
+  str-eq-ci-local-loop a b i len =
+    if ge-i64 i len then True
+    else if eq-u8 (ascii-lower (string-get-u8-at a i)) (ascii-lower (string-get-u8-at b i)) then
+      str-eq-ci-local-loop a b (wrapping-add-i64 i 1) len
+    else False
+
+  str-to-lower-local :: String -> String
+  str-to-lower-local s =
+    let len = string-byte-length-i64 s in
+    if 0 < len then
+      let out = bytes-new (nat-from-i64 len) in
+      let _ = str-to-lower-copy s out 0 len in
+      case string-from-bytes out of
+        Some r -> r
+        None -> ""
+    else ""
+
+  str-to-lower-copy :: String -> Bytes -> I64 -> I64 -> Unit
+  str-to-lower-copy s out i len =
+    if ge-i64 i len then ()
+    else if 0 <= i && i < bytes-len-i64 out then
+      let _ = bytes-set-u8-at out i (ascii-lower (string-get-u8-at s i)) in
+      str-to-lower-copy s out (wrapping-add-i64 i 1) len
+    else ()
+
+  -- Format a host string for HTTP `Host:` / `:authority` (bracketing bare IPv6 literals).
+  format-http-host :: String -> String
+  format-http-host host =
+    let len = string-byte-length-i64 host in
+    if le-i64 len 0 then host
+    else if eq-u8 (string-get-u8-at host 0) 91 then host
+    else if lt-i64 (str-find-u8 host 0 len 58) len then
+      string-concat "[" (string-concat host "]")
+    else host
+
+  format-http-authority :: String -> U16 -> U16 -> String
+  format-http-authority host port def-port =
+    let h = format-http-host host in
+    if ne-u16 port 0 && ne-u16 port def-port then
+      string-concat h (string-concat ":" (string-from-u64 (u16-to-u64 port)))
+    else h
+
+  #[inline(never)]
+  wrap-ok-ip :: ClientIpAddr -> Result U8 ClientIpAddr
+  wrap-ok-ip ip = id-res (Ok ip)
+
+  #[inline(never)]
+  wrap-err-ip :: U8 -> Result U8 ClientIpAddr
+  wrap-err-ip e = id-res (Err e)
+
+  #[inline(never)]
+  wrap-ok-u32 :: U32 -> Result U8 U32
+  wrap-ok-u32 v = id-res (Ok v)
+
+  #[inline(never)]
+  wrap-err-u32 :: U8 -> Result U8 U32
+  wrap-err-u32 e = id-res (Err e)
+
+  check-parsed-v6 :: SsrfPolicy -> Ipv6Addr128 -> Result U8 ClientIpAddr
+  check-parsed-v6 pol v6 =
+    let hi = v6.v6-hi in
+    let lo = v6.v6-lo in
+    if ssrf-ipv6-is-blocked pol hi lo then wrap-err-ip client-err-ssrf-blocked
+    else wrap-ok-ip (client-ip-v6 hi lo)
+
+  -- Parse a single resolved line (`<ipv4>:<port>`, `[<ipv6>]:<port>`, or `<ipv6>:<port>`)
+  -- and validate it immediately against `SsrfPolicy`.
+  parse-and-check-resolved-line :: SsrfPolicy -> String -> Result U8 ClientIpAddr
+  parse-and-check-resolved-line pol line =
+    let len = string-byte-length-i64 line in
+    if le-i64 len 0 then wrap-err-ip client-err-dns-failed
+    else if eq-u8 (string-get-u8-at line 0) 91 then
+      -- Bracketed IPv6 `[addr]:port`
+      let close-br = str-find-u8 line 1 len 93 in
+      if ge-i64 close-br len then wrap-err-ip client-err-ssrf-blocked
+      else
+        let inner = str-slice-i64 line 1 close-br in
+        case ssrf-parse-ipv6 inner of
+          None -> wrap-err-ip client-err-ssrf-blocked
+          Some v6 -> check-parsed-v6 pol v6
+    else
+      -- Strip trailing `:<port>` if present
+      let last-col = str-rfind-u8 line 0 len 58 in
+      let host-part = if gt-i64 last-col 0 then str-slice-i64 line 0 last-col else line in
+      case ssrf-parse-ipv4 host-part of
+        Some ip4 ->
+          if ssrf-ipv4-is-blocked pol ip4 then wrap-err-ip client-err-ssrf-blocked
+          else wrap-ok-ip (client-ip-v4 ip4)
+        None ->
+          case ssrf-parse-ipv6 host-part of
+            Some v6 -> check-parsed-v6 pol v6
+            None ->
+              -- Also try whole line in case resolver omitted port on an IPv6 literal
+              case ssrf-parse-ipv6 line of
+                Some v6 -> check-parsed-v6 pol v6
+                None -> wrap-err-ip client-err-ssrf-blocked
+
+  -- Scan ALL newline-separated lines from `net-resolve`, checking EVERY resolved
+  -- IPv4 and IPv6 address against `SsrfPolicy` before returning the chosen address.
+  scan-resolved-lines :: SsrfPolicy -> String -> I64 -> I64 -> Option ClientIpAddr -> Option ClientIpAddr -> Result U8 ClientIpAddr
+  scan-resolved-lines pol s pos len first-v4 first-v6 =
+    if ge-i64 pos len then
+      case first-v4 of
+        Some ip -> wrap-ok-ip ip
+        None -> case first-v6 of
+          Some ip6 -> wrap-ok-ip ip6
+          None -> wrap-err-ip client-err-dns-failed
+    else
+      let nl = str-find-u8 s pos len 10 in
+      let line-end = (
+        if gt-i64 nl pos && eq-u8 (string-get-u8-at s (wrapping-sub-i64 nl 1)) 13 then
+          wrapping-sub-i64 nl 1
+        else nl) in
+      let next-pos = if lt-i64 nl len then wrapping-add-i64 nl 1 else len in
+      if le-i64 line-end pos then
+        scan-resolved-lines pol s next-pos len first-v4 first-v6
+      else
+        let line = str-slice-i64 s pos line-end in
+        case parse-and-check-resolved-line pol line of
+          Err e -> wrap-err-ip e
+          Ok ip ->
+            let fv4 = (
+              if eq-u8 ip.cip-is-v6 0 then
+                case first-v4 of Some _ -> first-v4; None -> Some ip
+              else first-v4) in
+            let fv6 = (
+              if ne-u8 ip.cip-is-v6 0 then
+                case first-v6 of Some _ -> first-v6; None -> Some ip
+              else first-v6) in
+            scan-resolved-lines pol s next-pos len fv4 fv6
+
+  -- | Parse and SSRF-validate ALL resolved IPv4 and IPv6 addresses from a
+  -- `Effect.Net.net-resolve` output buffer (`<ip>:<port>\n` lines).
+  -- Fails closed with `Err client-err-ssrf-blocked` if ANY resolved IPv4 or
+  -- IPv6 address (including `::ffff:0:0/96` IPv4-mapped addresses) violates `pol`.
+  http-client-parse-resolved-addrs :: SsrfPolicy -> Bytes -> Result U8 ClientIpAddr
+  http-client-parse-resolved-addrs pol raw =
+    case string-from-bytes raw of
+      None -> wrap-err-ip client-err-dns-failed
+      Some s -> scan-resolved-lines pol s 0 (string-byte-length-i64 s) None None
+
+  -- | Resolve `host:port` (literal IPv4, literal IPv6, or DNS via `Effect.Net.net-resolve`)
+  -- and enforce `SsrfPolicy` on BOTH the hostname AND EVERY resolved IPv4/IPv6 address
+  -- before any socket connection is attempted.
+  http-client-resolve-addr :: forall r. using (io :: Io r) => SsrfPolicy -> String -> U16 ->{IO r} Result U8 ClientIpAddr
+  http-client-resolve-addr pol host port =
+    if not (ssrf-check-host-ip pol host) then wrap-err-ip client-err-ssrf-blocked
+    else case ssrf-parse-ipv4 host of
+      Some ip4 ->
+        if ssrf-ipv4-is-blocked pol ip4 then wrap-err-ip client-err-ssrf-blocked
+        else wrap-ok-ip (client-ip-v4 ip4)
+      None -> case ssrf-parse-ipv6 host of
+        Some v6 -> check-parsed-v6 pol v6
+        None ->
+          let eff-port = if eq-u16 port 0 then (443 :: U16) else port in
+          case net-resolve host (u16-to-nat eff-port) of
+            Err _ -> wrap-err-ip client-err-dns-failed
+            Ok raw -> http-client-parse-resolved-addrs pol raw
+
+  -- | Resolve `host:port` to an SSRF-validated IPv4 address (`U32`).
+  -- Still validates EVERY resolved IPv4 AND IPv6 record against `SsrfPolicy`.
+  http-client-resolve-ipv4 :: forall r. using (io :: Io r) => SsrfPolicy -> String -> U16 ->{IO r} Result U8 U32
+  http-client-resolve-ipv4 pol host port =
+    case http-client-resolve-addr pol host port of
+      Err e -> wrap-err-u32 e
+      Ok ip ->
+        if eq-u8 ip.cip-is-v6 0 then wrap-ok-u32 ip.cip-v4
+        else wrap-err-u32 client-err-dns-failed
+
+  -- -------------------------------------------------------------------------
+  -- 10.2. `ClientTlsConn` (TLS 1.3 + ALPN -> `Net.Tls.Fast` Hardware Offload)
+  -- -------------------------------------------------------------------------
+
+  -- | 32-byte POD TLS telemetry snapshot (`#[repr(C, value)]`).
+  #[repr(C, value)]
+  record ClientTlsStats where
+    ctls-stat-handshakes :: U64
+    ctls-stat-pool-hits :: U64
+    ctls-stat-h2-conns :: U64
+    ctls-stat-h1-conns :: U64
+
+  #[inline(always)] #[no-alloc]
+  client-tls-stats-zero :: Unit -> ClientTlsStats
+  client-tls-stats-zero _ = ClientTlsStats 0 0 0 0
+
+  -- | Read a zero-alloc snapshot of `hc`'s TLS handshake, pool-hit, and ALPN counters.
+  #[no-alloc]
+  http-client-tls-stats :: HttpClient ->{MVar} ClientTlsStats
+  http-client-tls-stats hc =
+    let b = hc.hc-slab in
+    if eq-u64 b 0 then client-tls-stats-zero ()
+    else
+      ClientTlsStats
+        (raw-load-u64 (addr-at b c-off-stat-tls-hs))
+        (raw-load-u64 (addr-at b c-off-stat-tls-hits))
+        (raw-load-u64 (addr-at b c-off-stat-tls-h2))
+        (raw-load-u64 (addr-at b c-off-stat-tls-h1))
+
+  -- ClientTlsConn DMA slab layout (65536 bytes = 64 KiB, 4 KiB-aligned):
+  --   +0    fd            :: I32
+  --   +4    alpn-proto    :: U8   (`client-proto-h1` or `client-proto-h2`)
+  --   +5    closed        :: U8   (0=open, 1=closed)
+  --   +6    peer-eof      :: U8   (0=open, 1=close_notify or TCP EOF seen)
+  --   +7    alpn-str-len  :: U8   (0..32)
+  --   +8    rx-wire-len   :: U32
+  --   +12   rx-plain-off  :: U32
+  --   +16   rx-plain-len  :: U32
+  --   +20   tx-wire-off   :: U32
+  --   +24   tx-wire-len   :: U32
+  --   +28   suite         :: U8   (`Net.Tls.Fast` suite code)
+  --   +29   hw-aes        :: U8
+  --   +30   hw-clmul      :: U8
+  --   +31   key-pad       :: U8
+  --   +32   tx-key-base   :: U64  (`TlsFastConn.conn-tx-base`)
+  --   +40   rx-key-base   :: U64  (`TlsFastConn.conn-rx-base`)
+  --   +48   key-slab-size :: U32  (`TlsFastConn.conn-slab-size`)
+  --   +64..+95     : negotiated ALPN string bytes (up to 32B)
+  --   +128..+20607 : tx-wire-buf (20480B; holds 5B hdr + <=16384B pt + 1B type + 16B tag)
+  --   +20608..+41087: rx-wire-buf (20480B; holds complete 16645B max TLS 1.3 wire record)
+  --   +41088..+61567: rx-plain-buf (20480B; decrypted application stream)
+  #[inline(always)] #[no-alloc] ctls-slab-total :: U64
+  ctls-slab-total = 65536
+  #[inline(always)] #[no-alloc] ctls-off-alpn-str :: U64
+  ctls-off-alpn-str = 64
+  #[inline(always)] #[no-alloc] ctls-off-tx-wire :: U64
+  ctls-off-tx-wire = 128
+  #[inline(always)] #[no-alloc] ctls-tx-wire-cap :: U32
+  ctls-tx-wire-cap = 20480
+  #[inline(always)] #[no-alloc] ctls-off-rx-wire :: U64
+  ctls-off-rx-wire = 20608
+  #[inline(always)] #[no-alloc] ctls-rx-wire-cap :: U32
+  ctls-rx-wire-cap = 20480
+  #[inline(always)] #[no-alloc] ctls-off-rx-plain :: U64
+  ctls-off-rx-plain = 41088
+  #[inline(always)] #[no-alloc] ctls-rx-plain-cap :: U32
+  ctls-rx-plain-cap = 20480
+
+  -- | Handle to an established TLS 1.3 connection backed by
+  -- `Net.Tls.Fast` hardware AES-GCM / ChaCha20-Poly1305 record offload over
+  -- a live Darwin TCP `Fd`.
+  record ClientTlsConn where
+    ctls-slab :: U64
+    ctls-slab-bytes :: U64
+    ctls-fd :: Fd
+    ctls-alpn :: U8
+    ctls-suite :: U8
+    ctls-pad :: U16
+
+  #[inline(always)]
+  client-tls-conn-empty :: Unit -> ClientTlsConn
+  client-tls-conn-empty _ = ClientTlsConn 0 0 (fd-invalid ()) 0 0 0
+
+  #[inline(always)] #[no-alloc]
+  http-client-tls-valid :: ClientTlsConn -> Bool
+  http-client-tls-valid c =
+    both (ne-u64 c.ctls-slab 0) (both (ge-u64 c.ctls-slab-bytes ctls-slab-total) (fd-is-valid c.ctls-fd))
+
+  #[inline(always)] #[no-alloc]
+  http-client-tls-fd :: ClientTlsConn -> Fd
+  http-client-tls-fd c = c.ctls-fd
+
+  -- | Return the negotiated ALPN protocol code (`client-proto-h2` or `client-proto-h1`).
+  #[inline(always)] #[no-alloc]
+  http-client-tls-alpn-proto :: ClientTlsConn -> U8
+  http-client-tls-alpn-proto c = c.ctls-alpn
+
+  -- | Return the negotiated cipher suite code (`Net.Tls.Fast.tls-suite-code-*`).
+  #[inline(always)] #[no-alloc]
+  http-client-tls-suite :: ClientTlsConn -> U8
+  http-client-tls-suite c = c.ctls-suite
+
+  -- | Return the negotiated ALPN protocol string (e.g. `"h2"`, `"http/1.1"`, or `""`).
+  http-client-tls-alpn-name :: ClientTlsConn ->{MVar} String
+  http-client-tls-alpn-name c =
+    if not (http-client-tls-valid c) then ""
+    else
+      let alen = u8-to-u32 (raw-load-u8 (addr-at c.ctls-slab 7)) in
+      dma-slice-to-string (addr-at c.ctls-slab ctls-off-alpn-str) alen
+
+  -- | Return `True` if the peer has sent `close_notify` or closed the TCP stream.
+  #[inline(always)] #[no-alloc]
+  http-client-tls-peer-eof :: ClientTlsConn ->{MVar} Bool
+  http-client-tls-peer-eof c =
+    if b-not (http-client-tls-valid c) then b-true
+    else ne-u8 (raw-load-u8 (addr-at c.ctls-slab 6)) 0
+
+  -- | Reconstruct the underlying zero-copy `Net.Tls.Fast.TlsFastConn` handle (`#[no-alloc]`).
+  #[inline(always)] #[no-alloc]
+  http-client-tls-fast-conn :: ClientTlsConn ->{MVar} TlsFastConn
+  http-client-tls-fast-conn c =
+    if b-not (http-client-tls-valid c) then tls-fast-conn-empty ()
+    else
+      let b = c.ctls-slab in
+      TlsFastConn
+        (raw-load-u64 (addr-at b 32))
+        (raw-load-u64 (addr-at b 40))
+        (raw-load-u8 (addr-at b 28))
+        (raw-load-u8 (addr-at b 29))
+        (raw-load-u8 (addr-at b 30))
+        (raw-load-u8 (addr-at b 31))
+        (raw-load-u32 (addr-at b 48))
+
+  -- Reconstruct a `ClientTlsConn` from a stored `ctls-slab` address.
+  #[inline(always)]
+  tls-conn-from-slab :: U64 ->{MVar} ClientTlsConn
+  tls-conn-from-slab slab =
+    if eq-u64 slab 0 then client-tls-conn-empty ()
+    else
+      let fd = fd-of (wrapping-u32-to-i32 (raw-load-u32 (addr-at slab 0))) in
+      let alpn = raw-load-u8 (addr-at slab 4) in
+      let suite = raw-load-u8 (addr-at slab 28) in
+      ClientTlsConn slab ctls-slab-total fd alpn suite 0
+
+  #[inline(never)]
+  wrap-ok-tls :: ClientTlsConn -> Result U8 ClientTlsConn
+  wrap-ok-tls c = id-res (Ok c)
+
+  #[inline(never)]
+  wrap-err-tls :: U8 -> Result U8 ClientTlsConn
+  wrap-err-tls e = id-res (Err e)
+
+  noop-peer-tick-pure :: Unit -> Unit
+  noop-peer-tick-pure _ = ()
+
+  wait-connect-ready-r :: forall ef. HttpClient -> Fd -> U64 -> (Unit ->{ef} Unit) -> Bool ->{IO, MVar | ef} Bool
+  wait-connect-ready-r hc fd deadline-ns peer-tick use-coop =
+    let _t = if use-coop then peer-tick () else () in
+    let now-ns = darwin-clock-monotonic-ns () in
+    if ge-u64 now-ns deadline-ns then False
+    else
+      let _arm = darwin-reactor-arm-write hc.hc-reactor fd (IoToken 1) in
+      let wait-ns = if use-coop then 500000 else min-u64 (saturating-sub-u64 deadline-ns now-ns) 5000000 in
+      let nev = darwin-reactor-poll hc.hc-reactor wait-ns (addr-at hc.hc-slab c-off-cqe) 8 in
+      let _dis = darwin-reactor-disarm-write hc.hc-reactor fd in
+      let _fl = darwin-reactor-poll hc.hc-reactor 0 (addr-at hc.hc-slab c-off-cqe) 8 in
+      if gt-i32 nev 0 then True
+      else
+        let _sl = if use-coop then let _ = c-hc-usleep 100 in () else () in
+        wait-connect-ready-r hc fd deadline-ns peer-tick use-coop
+
+  -- Transmit `[addr + off, addr + len)` completely over non-blocking `fd`.
+  send-raw-all-coop :: forall ef. Fd -> I64 -> U32 -> U32 -> U64 -> (Unit ->{ef} Unit) -> Bool ->{IO, MVar | ef} Bool
+  send-raw-all-coop fd addr off len deadline-ns peer-tick use-coop =
+    if ge-u32 off len then True
+    else
+      let _t = if use-coop then peer-tick () else () in
+      let nw = darwin-send-dma fd (wrapping-add-i64 addr (u32-to-i64 off)) (wrapping-sub-u32 len off) in
+      if gt-i32 nw 0 then
+        send-raw-all-coop fd addr (wrapping-add-u32 off (wrapping-i32-to-u32 nw)) len deadline-ns peer-tick use-coop
+      else if eq-i32 nw (-35) || eq-i32 nw (-4) then
+        let now-ns = darwin-clock-monotonic-ns () in
+        if ge-u64 now-ns deadline-ns then False
+        else
+          let _sl = c-hc-usleep (if use-coop then 100 else 500) in
+          send-raw-all-coop fd addr off len deadline-ns peer-tick use-coop
+      else False
+
+  send-bytes-all-coop :: forall ef. Fd -> Bytes -> U64 -> (Unit ->{ef} Unit) -> Bool ->{IO, MVar | ef} Bool
+  send-bytes-all-coop fd bs deadline-ns peer-tick use-coop =
+    let n = wrapping-i64-to-u32 (bytes-len-i64 bs) in
+    if eq-u32 n 0 then True
+    else
+      let ok = send-raw-all-coop fd (bytes-data bs) 0 n deadline-ns peer-tick use-coop in
+      let _keep = bytes-len bs in
+      ok
+
+  -- Populate default SNI, wall clock, and ALPN list on a `TlsConfig`.
+  prepare-client-tls-config :: forall r. using (io :: Io r) => HttpClient -> Option TlsConfig -> String ->{IO r, MVar} TlsConfig
+  prepare-client-tls-config hc cfg-opt host =
+    let c0 = case cfg-opt of Some c -> c; None -> tls-config-default in
+    let c1 = (
+      if eq-i64 (string-byte-length-i64 (tls-config-server-name c0)) 0 then
+        tls-config-with-server-name host c0
+      else c0) in
+    let c2 = (
+      if eq-i64 (tls-config-now c1) 0 then
+        let wall-sec = nat-div (clock-wall-ns ()) 1000000000 in
+        case checked-nat-to-i64 wall-sec of
+          Some s -> tls-config-with-now s c1
+          None -> c1
+      else c1) in
+    case tls-config-alpn c2 of
+      Cons _ _ -> c2
+      Nil ->
+        let pmode = raw-load-u8 (addr-at hc.hc-slab c-off-proto-mode) in
+        let alpn-h2 = raw-load-u8 (addr-at hc.hc-slab c-off-alpn-h2-en) in
+        let protos = (
+          if eq-u8 pmode client-proto-h1 then ["http/1.1"]
+          else if eq-u8 pmode client-proto-h2 then ["h2"]
+          else if ne-u8 alpn-h2 0 then ["h2", "http/1.1"]
+          else ["http/1.1"]) in
+        tls-config-with-alpn protos c2
+
+  join-bytes2 :: Bytes -> Bytes -> Bytes
+  join-bytes2 a b =
+    let la = bytes-len a in
+    let lb = bytes-len b in
+    if la == 0 then b
+    else if lb == 0 then a
+    else
+      let out = bytes-new (la + lb) in
+      let _1 = bytes-copy-range out a 0 0 la in
+      let _2 = bytes-copy-range out b la 0 lb in
+      out
+
+  -- Allocate `ClientTlsConn` slab and hand off real 1-RTT traffic keys from a completed
+  -- `TlsFastClientHandshake` directly into `Net.Tls.Fast.TlsFastConn`.
+  finalize-client-tls-handoff :: HttpClient -> Fd -> TlsFastClientHandshake -> Bytes -> Bool ->{IO, MVar} Result U8 ClientTlsConn
+  finalize-client-tls-handoff hc fd hs early-app peer-eof =
+    let fast = tls-fast-client-handoff hs in
+    if not (tls-fast-conn-is-valid fast) then
+      let _cl = darwin-close-fd fd in
+      wrap-err-tls client-err-tls-handshake
+    else
+      let slab = engine-dma-alloc ctls-slab-total 4096 in
+      if eq-u64 slab 0 then
+        let _df = tls-fast-conn-destroy fast in
+        let _cl = darwin-close-fd fd in
+        wrap-err-tls client-err-buf-overflow
+      else
+        let st = tls-fast-client-state hs in
+        let alpn-str = tls-state-negotiated-protocol st in
+        let alpn-code = if str-eq-ci-local alpn-str "h2" then client-proto-h2 else client-proto-h1 in
+        let alpn-len = copy-string-to-dma alpn-str (addr-at slab ctls-off-alpn-str) 32 in
+        let early-n = min-u32 (wrapping-i64-to-u32 (bytes-len-i64 early-app)) ctls-rx-plain-cap in
+        let _ce = if gt-u32 early-n 0 then copy-bytes-to-dma early-app 0 (addr-at slab ctls-off-rx-plain) (u32-to-nat early-n) else () in
+        let _0 = raw-store-u32 (addr-at slab 0) (wrapping-i32-to-u32 fd.fd-raw) in
+        let _1 = raw-store-u8 (addr-at slab 4) alpn-code in
+        let _2 = raw-store-u8 (addr-at slab 5) 0 in
+        let _3 = raw-store-u8 (addr-at slab 6) (if peer-eof then 1 else 0) in
+        let _4 = raw-store-u8 (addr-at slab 7) (wrapping-u32-to-u8 alpn-len) in
+        let _5 = raw-store-u32 (addr-at slab 8) 0 in
+        let _6 = raw-store-u32 (addr-at slab 12) 0 in
+        let _7 = raw-store-u32 (addr-at slab 16) early-n in
+        let _8 = raw-store-u32 (addr-at slab 20) 0 in
+        let _9 = raw-store-u32 (addr-at slab 24) 0 in
+        let _10 = raw-store-u8 (addr-at slab 28) fast.conn-suite in
+        let _11 = raw-store-u8 (addr-at slab 29) fast.conn-hw-aes in
+        let _12 = raw-store-u8 (addr-at slab 30) fast.conn-hw-clmul in
+        let _13 = raw-store-u8 (addr-at slab 31) fast.conn-pad in
+        let _14 = raw-store-u64 (addr-at slab 32) fast.conn-tx-base in
+        let _15 = raw-store-u64 (addr-at slab 40) fast.conn-rx-base in
+        let _16 = raw-store-u32 (addr-at slab 48) fast.conn-slab-size in
+        let _sh = stat-inc hc.hc-slab c-off-stat-tls-hs in
+        let _sa = if eq-u8 alpn-code client-proto-h2 then stat-inc hc.hc-slab c-off-stat-tls-h2 else stat-inc hc.hc-slab c-off-stat-tls-h1 in
+        wrap-ok-tls (ClientTlsConn slab ctls-slab-total fd alpn-code fast.conn-suite 0)
+
+  -- Drive RFC 8446 TLS 1.3 client handshake over non-blocking `fd`, then hand off to `Net.Tls.Fast`.
+  drive-tls-handshake-coop
+    :: forall ef.
+       HttpClient -> Fd -> TlsFastClientHandshake -> Bytes -> Bool -> I64 -> U64
+    -> (Unit ->{ef} Unit) -> Bool
+    ->{IO, MVar | ef} Result U8 ClientTlsConn
+  drive-tls-handshake-coop hc fd hs pending-app peer-eof rx-tmp deadline-ns peer-tick use-coop =
+    if tls-fast-client-handshake-complete hs then
+      finalize-client-tls-handoff hc fd hs pending-app peer-eof
+    else if peer-eof then
+      let _cl = darwin-close-fd fd in
+      wrap-err-tls client-err-unexpected-eof
+    else
+      let _t = if use-coop then peer-tick () else () in
+      let now-ns = darwin-clock-monotonic-ns () in
+      if ge-u64 now-ns deadline-ns then
+        let _to = stat-inc hc.hc-slab c-off-stat-timeouts in
+        let _cl = darwin-close-fd fd in
+        wrap-err-tls client-err-timeout
+      else
+        let nr = darwin-recv-dma fd rx-tmp 16384 in
+        if gt-i32 nr 0 then
+          let chunk = dma-slice-to-bytes rx-tmp (wrapping-i32-to-u32 nr) in
+          case tls-fast-client-feed hs chunk of
+            Err _ ->
+              let _cl = darwin-close-fd fd in
+              wrap-err-tls client-err-tls-handshake
+            Ok (hs2, wire-out, app-out, eof2) ->
+              let ok-tx = send-bytes-all-coop fd wire-out deadline-ns peer-tick use-coop in
+              if not ok-tx then
+                let _cl = darwin-close-fd fd in
+                wrap-err-tls client-err-send-failed
+              else
+                let app2 = join-bytes2 pending-app app-out in
+                drive-tls-handshake-coop hc fd hs2 app2 (peer-eof || eof2) rx-tmp deadline-ns peer-tick use-coop
+        else if eq-i32 nr 0 then
+          let _cl = darwin-close-fd fd in
+          wrap-err-tls client-err-unexpected-eof
+        else if eq-i32 nr (-35) || eq-i32 nr (-4) then
+          let _wait = (
+            if use-coop then let _ = c-hc-usleep 100 in ()
+            else
+              let _arm = darwin-reactor-arm-read hc.hc-reactor fd (IoToken 3) in
+              let wns = min-u64 (saturating-sub-u64 deadline-ns now-ns) 2000000 in
+              let _ev = darwin-reactor-poll hc.hc-reactor wns (addr-at hc.hc-slab c-off-cqe) 8 in
+              let _dis = darwin-reactor-disarm-read hc.hc-reactor fd in
+              let _fl = darwin-reactor-poll hc.hc-reactor 0 (addr-at hc.hc-slab c-off-cqe) 8 in
+              ()) in
+          drive-tls-handshake-coop hc fd hs pending-app peer-eof rx-tmp deadline-ns peer-tick use-coop
+        else
+          let _cl = darwin-close-fd fd in
+          wrap-err-tls client-err-recv-failed
+
+  -- | Connect over dual-stack IPv4/IPv6 TCP to `(ip, port)`, enforce `SsrfPolicy`,
+  -- complete an RFC 8446 TLS 1.3 handshake with SNI + ALPN (`h2` / `http/1.1`),
+  -- and hand off real 1-RTT traffic keys directly into `Net.Tls.Fast` hardware
+  -- AES-GCM / ChaCha20-Poly1305 record offload.
+  http-client-tls-connect-addr-coop
+    :: forall r ef. using (io :: Io r) =>
+       HttpClient -> Option TlsConfig -> ClientIpAddr -> U16 -> String
+    -> (Unit ->{ef} Unit) -> Bool
+    ->{IO r, IO, MVar | ef} Result U8 ClientTlsConn
+  http-client-tls-connect-addr-coop hc tls-cfg-opt ip port host peer-tick use-coop =
+    if not (http-client-valid hc) then wrap-err-tls client-err-invalid-arg
+    else if client-ip-is-blocked (hc-ssrf-policy hc) ip then
+      let _s = stat-inc hc.hc-slab c-off-stat-ssrf in
+      wrap-err-tls client-err-ssrf-blocked
+    else
+      let start-ns = darwin-clock-monotonic-ns () in
+      let total-dl = saturating-add-u64 start-ns (hc-total-timeout-ns hc) in
+      let conn-dl = client-phase-deadline-ns total-dl start-ns (raw-load-u64 (addr-at hc.hc-slab c-off-tm-connect)) in
+      case client-tcp-connect-nonblock ip port of
+        Err _ -> wrap-err-tls client-err-connect-failed
+        Ok fd ->
+          if not (wait-connect-ready-r hc fd conn-dl peer-tick use-coop) then
+            let _cl = darwin-close-fd fd in
+            wrap-err-tls client-err-timeout
+          else
+            let eff-cfg = prepare-client-tls-config hc tls-cfg-opt host in
+            let entropy = random-bytes 64 in
+            case tls-fast-client-start eff-cfg entropy of
+              Err _ ->
+                let _cl = darwin-close-fd fd in
+                wrap-err-tls client-err-tls-handshake
+              Ok (hs0, ch-wire) ->
+                let after-conn = darwin-clock-monotonic-ns () in
+                let tls-dl = client-phase-deadline-ns total-dl after-conn (raw-load-u64 (addr-at hc.hc-slab c-off-tm-tls)) in
+                if not (send-bytes-all-coop fd ch-wire tls-dl peer-tick use-coop) then
+                  let _cl = darwin-close-fd fd in
+                  wrap-err-tls client-err-send-failed
+                else
+                  let rx-tmp = addr-at hc.hc-slab c-off-h1-rx in
+                  drive-tls-handshake-coop hc fd hs0 (bytes-new 0) False rx-tmp tls-dl peer-tick use-coop
+
+  http-client-tls-connect-addr
+    :: forall r. using (io :: Io r) =>
+       HttpClient -> Option TlsConfig -> ClientIpAddr -> U16 -> String
+    ->{IO r, IO, MVar} Result U8 ClientTlsConn
+  http-client-tls-connect-addr hc tls-cfg-opt ip port host =
+    http-client-tls-connect-addr-coop hc tls-cfg-opt ip port host noop-peer-tick-pure False
+
+  http-client-tls-connect-coop
+    :: forall r ef. using (io :: Io r) =>
+       HttpClient -> Option TlsConfig -> U32 -> U16 -> String
+    -> (Unit ->{ef} Unit) -> Bool
+    ->{IO r, IO, MVar | ef} Result U8 ClientTlsConn
+  http-client-tls-connect-coop hc tls-cfg-opt ipv4 port host peer-tick use-coop =
+    http-client-tls-connect-addr-coop hc tls-cfg-opt (client-ip-v4 ipv4) port host peer-tick use-coop
+
+  http-client-tls-connect
+    :: forall r. using (io :: Io r) =>
+       HttpClient -> Option TlsConfig -> U32 -> U16 -> String
+    ->{IO r, IO, MVar} Result U8 ClientTlsConn
+  http-client-tls-connect hc tls-cfg-opt ipv4 port host =
+    http-client-tls-connect-addr-coop hc tls-cfg-opt (client-ip-v4 ipv4) port host noop-peer-tick-pure False
+
+  -- Flush any buffered encrypted TLS record bytes sitting in `ctls-slab`'s `tx-wire-buf`.
+  tls-flush-tx-wire :: ClientTlsConn ->{IO, MVar} I32
+  tls-flush-tx-wire c =
+    let b = c.ctls-slab in
+    let off = raw-load-u32 (addr-at b 20) in
+    let len = raw-load-u32 (addr-at b 24) in
+    if ge-u32 off len then
+      let _0 = raw-store-u32 (addr-at b 20) 0 in
+      let _1 = raw-store-u32 (addr-at b 24) 0 in
+      0
+    else
+      let tx-wire = addr-at b ctls-off-tx-wire in
+      let rem = wrapping-sub-u32 len off in
+      let nw = darwin-send-dma c.ctls-fd (wrapping-add-i64 tx-wire (u32-to-i64 off)) rem in
+      if gt-i32 nw 0 then
+        let np = wrapping-add-u32 off (wrapping-i32-to-u32 nw) in
+        if ge-u32 np len then
+          let _0 = raw-store-u32 (addr-at b 20) 0 in
+          let _1 = raw-store-u32 (addr-at b 24) 0 in
+          nw
+        else
+          let _0 = raw-store-u32 (addr-at b 20) np in
+          (-35)
+      else nw
+
+  -- | Seal up to 16384 bytes of plaintext at `plain-addr[0..plain-len)` into an
+  -- RFC 8446 TLS 1.3 `application_data` record via `Net.Tls.Fast` hardware AEAD
+  -- (`tls-fast-conn-seal-in-place`) and transmit it over `c.ctls-fd`.
+  -- Returns plaintext bytes sealed & queued (`>= 0`), `-35` (`EAGAIN`) if a prior
+  -- sealed record is still draining, or negative on error.
+  http-client-tls-send-record-dma :: ClientTlsConn -> I64 -> U32 ->{IO, MVar} I32
+  http-client-tls-send-record-dma c plain-addr plain-len =
+    if not (http-client-tls-valid c) then (-22)
+    else if ne-u8 (raw-load-u8 (addr-at c.ctls-slab 5)) 0 then (-9)
+    else
+      let b = c.ctls-slab in
+      -- First drain any pending sealed wire bytes before sealing a new record
+      let pending-len = raw-load-u32 (addr-at b 24) in
+      let fl = if gt-u32 pending-len 0 then tls-flush-tx-wire c else 0 in
+      if lt-i32 fl 0 then fl
+      else if eq-u32 plain-len 0 then 0
+      else if eq-i64 plain-addr 0 then (-22)
+      else
+        let chunk = min-u32 plain-len 16384 in
+        let tx-wire = addr-at b ctls-off-tx-wire in
+        let _cp = dma-copy-raw (wrapping-add-i64 tx-wire 5) plain-addr chunk in
+        let fast = http-client-tls-fast-conn c in
+        let wlen = tls-fast-conn-seal-in-place fast tx-wire chunk 23 in
+        if eq-u32 wlen 0 then (-5)
+        else
+          let _0 = raw-store-u32 (addr-at b 20) 0 in
+          let _1 = raw-store-u32 (addr-at b 24) wlen in
+          let nw = tls-flush-tx-wire c in
+          if gt-i32 nw 0 || eq-i32 nw (-35) || eq-i32 nw (-4) then
+            wrapping-u32-to-i32 chunk
+          else nw
+
+  -- Seal and flush ALL plaintext bytes `[plain-addr, plain-addr + plain-len)` over `c`,
+  -- chunking automatically at 16384B TLS 1.3 record boundaries with cooperative ticking.
+  tls-send-all-coop :: forall ef. ClientTlsConn -> I64 -> U32 -> U32 -> U64 -> (Unit ->{ef} Unit) -> Bool ->{IO, MVar | ef} Bool
+  tls-send-all-coop c plain-addr off len deadline-ns peer-tick use-coop =
+    let _t = if use-coop then peer-tick () else () in
+    if ge-u32 off len then
+      -- Ensure final sealed wire record is completely flushed
+      let pending = raw-load-u32 (addr-at c.ctls-slab 24) in
+      if eq-u32 pending 0 then True
+      else
+        let fl = tls-flush-tx-wire c in
+        if gt-i32 fl 0 && eq-u32 (raw-load-u32 (addr-at c.ctls-slab 24)) 0 then True
+        else if eq-i32 fl (-35) || eq-i32 fl (-4) then
+          if ge-u64 (darwin-clock-monotonic-ns ()) deadline-ns then False
+          else
+            let _sl = c-hc-usleep (if use-coop then 100 else 500) in
+            tls-send-all-coop c plain-addr off len deadline-ns peer-tick use-coop
+        else False
+    else
+      let rem = wrapping-sub-u32 len off in
+      let rc = http-client-tls-send-record-dma c (wrapping-add-i64 plain-addr (u32-to-i64 off)) rem in
+      if gt-i32 rc 0 then
+        tls-send-all-coop c plain-addr (wrapping-add-u32 off (wrapping-i32-to-u32 rc)) len deadline-ns peer-tick use-coop
+      else if eq-i32 rc (-35) || eq-i32 rc (-4) then
+        if ge-u64 (darwin-clock-monotonic-ns ()) deadline-ns then False
+        else
+          let _sl = c-hc-usleep (if use-coop then 100 else 500) in
+          tls-send-all-coop c plain-addr off len deadline-ns peer-tick use-coop
+      else False
+
+  -- Open all complete encrypted TLS 1.3 records currently buffered in `rx-wire-buf`
+  -- in-place via `Net.Tls.Fast.tls-fast-conn-open-in-place` (`#[no-alloc]`).
+  -- Returns `0` on success (0 or more records opened), `-2` on protocol/AEAD error.
+  #[no-alloc]
+  tls-decrypt-buffered-records :: ClientTlsConn ->{MVar} I32
+  tls-decrypt-buffered-records c =
+    let b = c.ctls-slab in
+    let wlen = raw-load-u32 (addr-at b 8) in
+    if lt-u32 wlen 5 then 0
+    else
+      let rx-wire = addr-at b ctls-off-rx-wire in
+      let b0 = raw-load-u8 rx-wire in
+      let b1 = raw-load-u8 (wrapping-add-i64 rx-wire 1) in
+      let b2 = raw-load-u8 (wrapping-add-i64 rx-wire 2) in
+      let b3 = raw-load-u8 (wrapping-add-i64 rx-wire 3) in
+      let b4 = raw-load-u8 (wrapping-add-i64 rx-wire 4) in
+      let rlen = bit-or-u32 (wrapping-shl-u32 (u8-to-u32 b3) 8) (u8-to-u32 b4) in
+      if either (ne-u8 b0 23) (either (ne-u8 b1 3) (either (ne-u8 b2 3) (either (lt-u32 rlen 17) (gt-u32 rlen 16640)))) then
+        (-2)
+      else
+        let total = wrapping-add-u32 rlen 5 in
+        if lt-u32 wlen total then 0
+        else
+          -- Compact rx-plain-buf if empty before checking space
+          let poff = raw-load-u32 (addr-at b 12) in
+          let plen = raw-load-u32 (addr-at b 16) in
+          let plen-eff = (
+            if ge-u32 poff plen then
+              let _0 = raw-store-u32 (addr-at b 12) 0 in
+              let _1 = raw-store-u32 (addr-at b 16) 0 in
+              (0 :: U32)
+            else plen) in
+          let space = saturating-sub-u32 ctls-rx-plain-cap plen-eff in
+          if lt-u32 space rlen then 0
+          else
+            let fast = http-client-tls-fast-conn c in
+            let rec = tls-fast-conn-open-in-place fast rx-wire total in
+            if b-not (tls-fast-record-ok rec) then (-2)
+            else
+              let itype = rec.rec-inner-type in
+              let ok-type = (
+                if eq-u8 itype 23 then
+                  let pay-len = rec.rec-payload-len in
+                  let _cp = (
+                    if gt-u32 pay-len 0 then
+                      let dst = wrapping-add-i64 (addr-at b ctls-off-rx-plain) (u32-to-i64 plen-eff) in
+                      let _ = dma-copy-raw dst rec.rec-addr pay-len in
+                      raw-store-u32 (addr-at b 16) (wrapping-add-u32 plen-eff pay-len)
+                    else ()) in
+                  (0 :: I32)
+                else if eq-u8 itype 21 then
+                  if eq-u32 rec.rec-payload-len 2 then
+                    let desc = raw-load-u8 (wrapping-add-i64 rec.rec-addr 1) in
+                    if eq-u8 desc 0 then
+                      let _eof = raw-store-u8 (addr-at b 6) 1 in
+                      0
+                    else if eq-u8 desc 90 then 0
+                    else (-2)
+                  else (-2)
+                else if eq-u8 itype 22 then
+                  -- Post-handshake handshake message (e.g. RFC 8446 §4.6.1 NewSessionTicket): ignore cleanly
+                  0
+                else (-2)) in
+              let rem = wrapping-sub-u32 wlen total in
+              let _sh = if gt-u32 rem 0 then shift-left-dma rx-wire 0 total rem else () in
+              let _uw = raw-store-u32 (addr-at b 8) rem in
+              if lt-i32 ok-type 0 then ok-type
+              else tls-decrypt-buffered-records c
+
+  -- | Receive decrypted application bytes from `c` into `dst[0..cap)` using
+  -- `Net.Tls.Fast` hardware AEAD record decryption (`tls-fast-conn-open-in-place`).
+  -- Returns `> 0` plaintext bytes written, `0` on clean `close_notify`/EOF,
+  -- `-35` (`EAGAIN`) when no full TLS record is ready yet, or `< 0` on error.
+  http-client-tls-recv-record-dma :: ClientTlsConn -> I64 -> U32 ->{IO, MVar} I32
+  http-client-tls-recv-record-dma c dst cap =
+    if not (http-client-tls-valid c) || eq-i64 dst 0 || eq-u32 cap 0 then (-22)
+    else if ne-u8 (raw-load-u8 (addr-at c.ctls-slab 5)) 0 then (-9)
+    else
+      let b = c.ctls-slab in
+      -- 1. Decrypt any complete wire records already buffered
+      let d0 = tls-decrypt-buffered-records c in
+      if lt-i32 d0 0 then d0
+      else
+        let poff0 = raw-load-u32 (addr-at b 12) in
+        let plen0 = raw-load-u32 (addr-at b 16) in
+        if lt-u32 poff0 plen0 then
+          let avail = wrapping-sub-u32 plen0 poff0 in
+          let take = min-u32 avail cap in
+          let _cp = dma-copy-raw dst (wrapping-add-i64 (addr-at b ctls-off-rx-plain) (u32-to-i64 poff0)) take in
+          let np = wrapping-add-u32 poff0 take in
+          let _u = (
+            if ge-u32 np plen0 then
+              let _0 = raw-store-u32 (addr-at b 12) 0 in
+              raw-store-u32 (addr-at b 16) 0
+            else raw-store-u32 (addr-at b 12) np) in
+          wrapping-u32-to-i32 take
+        else if ne-u8 (raw-load-u8 (addr-at b 6)) 0 then 0
+        else
+          -- 2. Read raw encrypted TLS wire bytes from TCP socket
+          let wlen0 = raw-load-u32 (addr-at b 8) in
+          let wspace = saturating-sub-u32 ctls-rx-wire-cap wlen0 in
+          if eq-u32 wspace 0 then (-2)
+          else
+            let rx-wire = addr-at b ctls-off-rx-wire in
+            let nr = darwin-recv-dma c.ctls-fd (wrapping-add-i64 rx-wire (u32-to-i64 wlen0)) wspace in
+            if gt-i32 nr 0 then
+              let _uw = raw-store-u32 (addr-at b 8) (wrapping-add-u32 wlen0 (wrapping-i32-to-u32 nr)) in
+              let d1 = tls-decrypt-buffered-records c in
+              if lt-i32 d1 0 then d1
+              else
+                let poff1 = raw-load-u32 (addr-at b 12) in
+                let plen1 = raw-load-u32 (addr-at b 16) in
+                if lt-u32 poff1 plen1 then
+                  let avail = wrapping-sub-u32 plen1 poff1 in
+                  let take = min-u32 avail cap in
+                  let _cp = dma-copy-raw dst (wrapping-add-i64 (addr-at b ctls-off-rx-plain) (u32-to-i64 poff1)) take in
+                  let np = wrapping-add-u32 poff1 take in
+                  let _u = (
+                    if ge-u32 np plen1 then
+                      let _0 = raw-store-u32 (addr-at b 12) 0 in
+                      raw-store-u32 (addr-at b 16) 0
+                    else raw-store-u32 (addr-at b 12) np) in
+                  wrapping-u32-to-i32 take
+                else if ne-u8 (raw-load-u8 (addr-at b 6)) 0 then 0
+                else (-35)
+            else if eq-i32 nr 0 then
+              let _eof = raw-store-u8 (addr-at b 6) 1 in
+              0
+            else nr
+
+  -- | Gracefully close `ClientTlsConn`: seals and transmits an encrypted RFC 8446
+  -- `close_notify` alert via `Net.Tls.Fast`, zeroes and frees TX/RX AEAD key slabs,
+  -- closes the TCP `Fd`, and unmaps the TLS DMA slab (0 leaks).
+  http-client-tls-close :: ClientTlsConn ->{IO, MVar} Unit
+  http-client-tls-close c =
+    if eq-u64 c.ctls-slab 0 then ()
+    else
+      let b = c.ctls-slab in
+      if ne-u8 (raw-load-u8 (addr-at b 5)) 0 then ()
+      else
+        let _mc = raw-store-u8 (addr-at b 5) 1 in
+        let fast = http-client-tls-fast-conn c in
+        let _cn = (
+          if tls-fast-conn-is-valid fast && fd-is-valid c.ctls-fd then
+            let tx-wire = addr-at b ctls-off-tx-wire in
+            let _a0 = raw-store-u8 (wrapping-add-i64 tx-wire 5) 1 in -- warning
+            let _a1 = raw-store-u8 (wrapping-add-i64 tx-wire 6) 0 in -- close_notify
+            let wlen = tls-fast-conn-seal-in-place fast tx-wire 2 21 in
+            if gt-u32 wlen 0 then
+              let _sd = darwin-send-dma c.ctls-fd tx-wire wlen in
+              ()
+            else ()
+          else ()) in
+        let _df = if tls-fast-conn-is-valid fast then let _ = tls-fast-conn-destroy fast in () else () in
+        let _cl = if fd-is-valid c.ctls-fd then let _ = darwin-close-fd c.ctls-fd in () else () in
+        let _fs = engine-dma-free b c.ctls-slab-bytes in
+        ()
+
+  -- -------------------------------------------------------------------------
+  -- 10.3. TLS-Backed HTTP/2 Multiplexing (`ClientH2Conn` over `ClientTlsConn`)
+  -- -------------------------------------------------------------------------
+
+  #[inline(always)] #[no-alloc] h2c-off-loc :: U64
+  h2c-off-loc = 2112
+  #[inline(always)] #[no-alloc] h2c-loc-cap :: U32
+  h2c-loc-cap = 512
+
+  -- Extract `location` header from decoded H2 response headers into `ch2-slab + 2112` (`#[no-alloc]`).
+  #[no-alloc]
+  extract-h2-location-loop :: U64 -> I64 -> I64 -> U32 -> U32 ->{MVar} Unit
+  extract-h2-location-loop slab hdrs-addr text-addr i cnt =
+    if ge-u32 i cnt then ()
+    else
+      let h = hpack-header-read-at hdrs-addr i in
+      if both (eq-u8 h.hh-known hdr-location) (gt-u32 h.hh-val-len 0) then
+        let take = min-u32 h.hh-val-len h2c-loc-cap in
+        let src = wrapping-add-i64 text-addr (u32-to-i64 h.hh-val-off) in
+        let _cp = dma-copy-raw (addr-at slab h2c-off-loc) src take in
+        raw-store-u32 (addr-at slab 28) take
+      else extract-h2-location-loop slab hdrs-addr text-addr (wrapping-add-u32 i 1) cnt
+
+  -- | Wrap an established `ClientTlsConn` (ALPN `"h2"`) in a `ClientH2Conn`
+  -- ready to multiplex odd HTTP/2 streams (`1, 3, 5, ...`) over `Net.Tls.Fast`.
+  http-client-tls-wrap-h2 :: HttpClient -> ClientTlsConn ->{IO, MVar} Result U8 ClientH2Conn
+  http-client-tls-wrap-h2 hc ctls =
+    if not (http-client-tls-valid ctls) then wrap-err-h2c client-err-invalid-arg
+    else http-client-h2-wrap-fd hc ctls.ctls-fd
+
+  -- | Reclaim a completed HTTP/2 stream slot in `c` so pooled HTTPS+H2 connections
+  -- can serve unlimited sequential and multiplexed requests (`#[no-alloc]`).
+  #[no-alloc]
+  http-client-h2-release-stream :: ClientH2Conn -> U32 ->{MVar} Unit
+  http-client-h2-release-stream c sid =
+    if b-not (http-client-h2-valid c) then ()
+    else
+      let slot = h2c-find-slot c.ch2-slab 0 sid in
+      if ne-u32 slot 4294967295 then
+        let sp = h2c-slot-addr c.ch2-slab slot in
+        raw-store-u8 (wrapping-add-i64 sp 6) 0
+      else ()
+
+  -- | Flush queued outbound HTTP/2 frames from `c`'s TX DMA buffer through
+  -- `ctls`'s `Net.Tls.Fast` hardware AEAD record layer.
+  http-client-h2-flush-tx-tls :: ClientH2Conn -> ClientTlsConn ->{IO, MVar} I32
+  http-client-h2-flush-tx-tls c ctls =
+    if not (http-client-h2-valid c) || not (http-client-tls-valid ctls) then (-22)
+    else
+      let slab = c.ch2-slab in
+      let tx-pos = raw-load-u32 (addr-at slab 12) in
+      let tx-len = raw-load-u32 (addr-at slab 16) in
+      if ge-u32 tx-pos tx-len then
+        let _0 = raw-store-u32 (addr-at slab 12) 0 in
+        let _1 = raw-store-u32 (addr-at slab 16) 0 in
+        let _fl = if gt-u32 (raw-load-u32 (addr-at ctls.ctls-slab 24)) 0 then tls-flush-tx-wire ctls else 0 in
+        0
+      else
+        let tx-buf = addr-at slab h2c-off-tx in
+        let rem = wrapping-sub-u32 tx-len tx-pos in
+        let nw = http-client-tls-send-record-dma ctls (wrapping-add-i64 tx-buf (u32-to-i64 tx-pos)) rem in
+        if gt-i32 nw 0 then
+          let np = wrapping-add-u32 tx-pos (wrapping-i32-to-u32 nw) in
+          if ge-u32 np tx-len then
+            let _0 = raw-store-u32 (addr-at slab 12) 0 in
+            let _1 = raw-store-u32 (addr-at slab 16) 0 in
+            nw
+          else
+            let _0 = raw-store-u32 (addr-at slab 12) np in
+            nw
+        else nw
+
+  -- | Poll `ctls` for HTTP/2 traffic: flushes pending TX frames through `Net.Tls.Fast`,
+  -- decrypts incoming TLS 1.3 records, drives `http-client-h2-feed-dma` across all
+  -- received H2 frames, compacts RX tail, and flushes generated ACK / WINDOW_UPDATE frames.
+  http-client-h2-poll-tls :: HttpClient -> ClientH2Conn -> ClientTlsConn ->{IO, MVar} I32
+  http-client-h2-poll-tls hc c ctls =
+    if not (http-client-valid hc) || not (http-client-h2-valid c) || not (http-client-tls-valid ctls) then (-22)
+    else
+      let slab = c.ch2-slab in
+      let _fl0 = http-client-h2-flush-tx-tls c ctls in
+      let rx-buf = addr-at slab h2c-off-rx in
+      let rx-len0 = raw-load-u32 (addr-at slab 8) in
+      let space = saturating-sub-u32 h2c-rx-cap rx-len0 in
+      let nr = if gt-u32 space 0 then http-client-tls-recv-record-dma ctls (wrapping-add-i64 rx-buf (u32-to-i64 rx-len0)) space else (-35 :: I32) in
+      let rx-len = if gt-i32 nr 0 then wrapping-add-u32 rx-len0 (wrapping-i32-to-u32 nr) else rx-len0 in
+      let consumed = if gt-u32 rx-len 0 then http-client-h2-feed-dma hc c rx-buf 0 rx-len else 0 in
+      let rem = saturating-sub-u32 rx-len consumed in
+      let _sh = if gt-u32 consumed 0 && gt-u32 rem 0 then shift-left-dma rx-buf 0 consumed rem else () in
+      let _ur = raw-store-u32 (addr-at slab 8) rem in
+      let _fl1 = http-client-h2-flush-tx-tls c ctls in
+      if (eq-i32 nr 0 || (lt-i32 nr 0 && ne-i32 nr (-35) && ne-i32 nr (-4))) && eq-u32 consumed 0 then (-1)
+      else wrapping-u32-to-i32 (raw-load-u32 (addr-at slab 20))
+
+  wait-h2-tls-stream-loop :: forall ef. HttpClient -> ClientH2Conn -> ClientTlsConn -> U32 -> U64 -> (Unit ->{ef} Unit) -> Bool ->{IO, MVar | ef} Unit
+  wait-h2-tls-stream-loop hc c ctls sid deadline-ns peer-tick use-coop =
+    let _t = if use-coop then peer-tick () else () in
+    let pl = http-client-h2-poll-tls hc c ctls in
+    let sr = http-client-h2-stream-result c sid in
+    if ne-u8 sr.h2sr-done 0 then ()
+    else if lt-i32 pl 0 then ()
+    else
+      let now-ns = darwin-clock-monotonic-ns () in
+      if ge-u64 now-ns deadline-ns then ()
+      else
+        let _sl = c-hc-usleep (if use-coop then 100 else 200) in
+        wait-h2-tls-stream-loop hc c ctls sid deadline-ns peer-tick use-coop
+
+  -- | Single-stream HTTP/2 exchange over an open `ClientTlsConn` with cooperative tick.
+  http-client-h2-exchange-tls-coop
+    :: HttpClient -> ClientH2Conn -> ClientTlsConn -> U8
+    -> I64 -> U32 -> I64 -> U32 -> I64 -> U32
+    -> I64 -> U32 -> I64 -> U16
+    -> I64 -> U32
+    -> (Unit ->{IO, MVar} Unit) -> Bool
+    ->{IO, MVar} ClientH2StreamResult
+  http-client-h2-exchange-tls-coop hc c ctls method-code scheme-addr scheme-len auth-addr auth-len path-addr path-len hdr-text-addr hdr-text-len hdr-pairs-addr hdr-pair-count body-addr body-len peer-tick use-coop =
+    let _cloc = raw-store-u32 (addr-at c.ch2-slab 28) 0 in
+    let sid = http-client-h2-send-request hc c method-code scheme-addr scheme-len auth-addr auth-len path-addr path-len hdr-text-addr hdr-text-len hdr-pairs-addr hdr-pair-count body-addr body-len in
+    if eq-u32 sid 0 then ClientH2StreamResult 0 0 0 0 0 0 0 h2-err-refused-stream 0 0 0
+    else
+      let dl = saturating-add-u64 (darwin-clock-monotonic-ns ()) (hc-total-timeout-ns hc) in
+      let _w = wait-h2-tls-stream-loop hc c ctls sid dl peer-tick use-coop in
+      http-client-h2-stream-result c sid
+
+  http-client-h2-exchange-tls
+    :: HttpClient -> ClientH2Conn -> ClientTlsConn -> U8
+    -> I64 -> U32 -> I64 -> U32 -> I64 -> U32
+    -> I64 -> U32 -> I64 -> U16
+    -> I64 -> U32
+    ->{IO, MVar} ClientH2StreamResult
+  http-client-h2-exchange-tls hc c ctls method-code scheme-addr scheme-len auth-addr auth-len path-addr path-len hdr-text-addr hdr-text-len hdr-pairs-addr hdr-pair-count body-addr body-len =
+    let _cloc = raw-store-u32 (addr-at c.ch2-slab 28) 0 in
+    let sid = http-client-h2-send-request hc c method-code scheme-addr scheme-len auth-addr auth-len path-addr path-len hdr-text-addr hdr-text-len hdr-pairs-addr hdr-pair-count body-addr body-len in
+    if eq-u32 sid 0 then ClientH2StreamResult 0 0 0 0 0 0 0 h2-err-refused-stream 0 0 0
+    else
+      let dl = saturating-add-u64 (darwin-clock-monotonic-ns ()) (hc-total-timeout-ns hc) in
+      wait-h2-tls-stream-loop-io hc c ctls sid dl
+
+  wait-h2-tls-stream-loop-io :: HttpClient -> ClientH2Conn -> ClientTlsConn -> U32 -> U64 ->{IO, MVar} ClientH2StreamResult
+  wait-h2-tls-stream-loop-io hc c ctls sid deadline-ns =
+    let pl = http-client-h2-poll-tls hc c ctls in
+    let sr = http-client-h2-stream-result c sid in
+    if ne-u8 sr.h2sr-done 0 then sr
+    else if lt-i32 pl 0 then sr
+    else
+      let now-ns = darwin-clock-monotonic-ns () in
+      if ge-u64 now-ns deadline-ns then sr
+      else
+        let _sl = c-hc-usleep 200 in
+        wait-h2-tls-stream-loop-io hc c ctls sid deadline-ns
+
+  -- -------------------------------------------------------------------------
+  -- 10.4. Bounded Dual-Stack IPv4/IPv6 + SNI TLS Connection Pool
+  -- -------------------------------------------------------------------------
+
+  -- Per-TLS-pool slot (96B) inside `hc.hc-slab` starting at `c-off-tls-pool = 65536`:
+  --   +0  ipv4 (U32)         +4  port (U16)         +6  alpn-proto (U8)   +7  active (U8: 0=empty, 1=idle)
+  --   +8  v6-hi (U64)        +16 v6-lo (U64)
+  --   +24 host-hash (U64)    +32 ctls-slab (U64)    +40 last-used-ns (U64)
+  --   +48 h2c-slab (U64)     +56 h2-slab-addr (U64) +64 h2-slab-bytes (U64) +72 h2-sched-base (U64)
+  --   +80 host-hash2 (U32)   +84 host-len (U16)     +86 ip-is-v6 (U8)     +87 pad (U8)
+  --   +88 seq (U64)
+  #[inline(always)] #[no-alloc]
+  tls-pool-slot-addr :: U64 -> U32 -> I64
+  tls-pool-slot-addr base idx =
+    addr-at base (wrapping-add-u64 c-off-tls-pool (wrapping-mul-u64 (u32-to-u64 idx) c-tls-slot-stride))
+
+  -- Independent 64-bit FNV-1a and 32-bit DJB2 lowercase hashes for strict SNI/origin isolation.
+  fnv1a64-str-lower :: String -> I64 -> I64 -> U64 -> U64
+  fnv1a64-str-lower s i len acc =
+    if ge-i64 i len then acc
+    else
+      let b = u8-to-u64 (ascii-lower (string-get-u8-at s i)) in
+      let next = wrapping-mul-u64 (bit-xor-u64 acc b) 1099511628211 in
+      fnv1a64-str-lower s (wrapping-add-i64 i 1) len next
+
+  djb32-str-lower :: String -> I64 -> I64 -> U32 -> U32
+  djb32-str-lower s i len acc =
+    if ge-i64 i len then acc
+    else
+      let b = u8-to-u32 (ascii-lower (string-get-u8-at s i)) in
+      let next = wrapping-add-u32 (wrapping-mul-u32 acc 33) b in
+      djb32-str-lower s (wrapping-add-i64 i 1) len next
+
+  record TlsOriginKey where
+    tok-ip :: ClientIpAddr
+    tok-port :: U16
+    tok-host-len :: U16
+    tok-hash2 :: U32
+    tok-hash1 :: U64
+
+  make-tls-origin-key :: ClientIpAddr -> U16 -> String -> Option TlsConfig -> TlsOriginKey
+  make-tls-origin-key ip port host tls-cfg-opt =
+    let cfg-sni = case tls-cfg-opt of Some c -> tls-config-server-name c; None -> "" in
+    let eff-sni = if gt-i64 (string-byte-length-i64 cfg-sni) 0 then cfg-sni else host in
+    let combined = string-concat host (string-concat "|" eff-sni) in
+    let clen = string-byte-length-i64 combined in
+    let h1 = fnv1a64-str-lower combined 0 clen 14695981039346656037 in
+    let h2 = djb32-str-lower combined 0 clen 5381 in
+    let hlen16 = wrapping-i64-to-u16 (if gt-i64 clen 65535 then 65535 else clen) in
+    TlsOriginKey ip port hlen16 h2 h1
+
+  tls-pool-slot-matches :: I64 -> TlsOriginKey ->{MVar} Bool
+  tls-pool-slot-matches p k =
+    let active = raw-load-u8 (wrapping-add-i64 p 7) in
+    if eq-u8 active 0 then False
+    else
+      let pt = load-u16-raw (wrapping-add-i64 p 4) in
+      let is-v6 = raw-load-u8 (wrapping-add-i64 p 86) in
+      let h1 = raw-load-u64 (wrapping-add-i64 p 24) in
+      let h2 = raw-load-u32 (wrapping-add-i64 p 80) in
+      let hl = load-u16-raw (wrapping-add-i64 p 84) in
+      if ne-u16 pt k.tok-port || ne-u8 is-v6 k.tok-ip.cip-is-v6 || ne-u64 h1 k.tok-hash1 || ne-u32 h2 k.tok-hash2 || ne-u16 hl k.tok-host-len then
+        False
+      else if ne-u8 is-v6 0 then
+        eq-u64 (raw-load-u64 (wrapping-add-i64 p 8)) k.tok-ip.cip-v6-hi
+          && eq-u64 (raw-load-u64 (wrapping-add-i64 p 16)) k.tok-ip.cip-v6-lo
+      else
+        eq-u32 (raw-load-u32 p) k.tok-ip.cip-v4
+
+  close-tls-pool-slot :: U64 -> U32 ->{IO, MVar} Unit
+  close-tls-pool-slot hc-slab idx =
+    let p = tls-pool-slot-addr hc-slab idx in
+    let active = raw-load-u8 (wrapping-add-i64 p 7) in
+    if eq-u8 active 0 then ()
+    else
+      let _z = raw-store-u8 (wrapping-add-i64 p 7) 0 in
+      let h2c-slab = raw-load-u64 (wrapping-add-i64 p 48) in
+      let _fh2 = (
+        if ne-u64 h2c-slab 0 then
+          let h2-addr = raw-load-u64 (wrapping-add-i64 p 56) in
+          let h2-bytes = raw-load-u64 (wrapping-add-i64 p 64) in
+          let sched-base = raw-load-u64 (wrapping-add-i64 p 72) in
+          let h2c = ClientH2Conn h2c-slab h2c-slab-total (H2Conn h2-addr h2-bytes (PriorityScheduler sched-base)) (fd-invalid ()) in
+          http-client-h2-destroy h2c False
+        else ()) in
+      let ctls-slab = raw-load-u64 (wrapping-add-i64 p 32) in
+      let _ftls = (
+        if ne-u64 ctls-slab 0 then
+          http-client-tls-close (tls-conn-from-slab ctls-slab)
+        else ()) in
+      let _c1 = raw-store-u64 (wrapping-add-i64 p 32) 0 in
+      let _c2 = raw-store-u64 (wrapping-add-i64 p 48) 0 in
+      ()
+
+  drain-all-tls-pool :: U64 -> U32 -> U32 ->{IO, MVar} Unit
+  drain-all-tls-pool hc-slab i cnt =
+    if ge-u32 i cnt then ()
+    else
+      let _cl = close-tls-pool-slot hc-slab i in
+      drain-all-tls-pool hc-slab (wrapping-add-u32 i 1) cnt
+
+  find-tls-pool-slot :: U64 -> U32 -> TlsOriginKey ->{MVar} U32
+  find-tls-pool-slot base i k =
+    if ge-u32 i c-max-tls-pool then 4294967295
+    else if tls-pool-slot-matches (tls-pool-slot-addr base i) k then i
+    else find-tls-pool-slot base (wrapping-add-u32 i 1) k
+
+  pick-tls-pool-evict-slot :: U64 -> U32 -> U32 -> U64 ->{MVar} U32
+  pick-tls-pool-evict-slot base i best-idx best-seq =
+    if ge-u32 i c-max-tls-pool then best-idx
+    else
+      let p = tls-pool-slot-addr base i in
+      if eq-u8 (raw-load-u8 (wrapping-add-i64 p 7)) 0 then i
+      else
+        let seq = raw-load-u64 (wrapping-add-i64 p 88) in
+        if lt-u64 seq best-seq then pick-tls-pool-evict-slot base (wrapping-add-u32 i 1) i seq
+        else pick-tls-pool-evict-slot base (wrapping-add-u32 i 1) best-idx best-seq
+
+  store-tls-pool-slot :: U64 -> U32 -> TlsOriginKey -> ClientTlsConn -> U64 ->{MVar} Unit
+  store-tls-pool-slot base idx k ctls now-ns =
+    let p = tls-pool-slot-addr base idx in
+    let seq32 = wrapping-add-u32 (raw-load-u32 (addr-at base c-off-tls-pool-seq)) 1 in
+    let _us = raw-store-u32 (addr-at base c-off-tls-pool-seq) seq32 in
+    let _0 = raw-store-u32 p k.tok-ip.cip-v4 in
+    let _1 = store-u16-raw (wrapping-add-i64 p 4) k.tok-port in
+    let _2 = raw-store-u8 (wrapping-add-i64 p 6) ctls.ctls-alpn in
+    let _3 = raw-store-u8 (wrapping-add-i64 p 7) 1 in
+    let _4 = raw-store-u64 (wrapping-add-i64 p 8) k.tok-ip.cip-v6-hi in
+    let _5 = raw-store-u64 (wrapping-add-i64 p 16) k.tok-ip.cip-v6-lo in
+    let _6 = raw-store-u64 (wrapping-add-i64 p 24) k.tok-hash1 in
+    let _7 = raw-store-u64 (wrapping-add-i64 p 32) ctls.ctls-slab in
+    let _8 = raw-store-u64 (wrapping-add-i64 p 40) now-ns in
+    let _9 = raw-store-u64 (wrapping-add-i64 p 48) 0 in
+    let _10 = raw-store-u64 (wrapping-add-i64 p 56) 0 in
+    let _11 = raw-store-u64 (wrapping-add-i64 p 64) 0 in
+    let _12 = raw-store-u64 (wrapping-add-i64 p 72) 0 in
+    let _13 = raw-store-u32 (wrapping-add-i64 p 80) k.tok-hash2 in
+    let _14 = store-u16-raw (wrapping-add-i64 p 84) k.tok-host-len in
+    let _15 = raw-store-u8 (wrapping-add-i64 p 86) k.tok-ip.cip-is-v6 in
+    let _16 = raw-store-u8 (wrapping-add-i64 p 87) 0 in
+    raw-store-u64 (wrapping-add-i64 p 88) (u32-to-u64 seq32)
+
+  attach-h2-to-tls-slot :: U64 -> U32 -> ClientH2Conn ->{MVar} Unit
+  attach-h2-to-tls-slot base idx h2c =
+    let p = tls-pool-slot-addr base idx in
+    let _0 = raw-store-u64 (wrapping-add-i64 p 48) h2c.ch2-slab in
+    let _1 = raw-store-u64 (wrapping-add-i64 p 56) h2c.ch2-h2.h2-slab-addr in
+    let _2 = raw-store-u64 (wrapping-add-i64 p 64) h2c.ch2-h2.h2-slab-bytes in
+    raw-store-u64 (wrapping-add-i64 p 72) h2c.ch2-h2.h2-sched.ps-base
+
+  load-h2-from-tls-slot :: U64 -> U32 -> Fd ->{MVar} Option ClientH2Conn
+  load-h2-from-tls-slot base idx fd =
+    let p = tls-pool-slot-addr base idx in
+    let h2c-slab = raw-load-u64 (wrapping-add-i64 p 48) in
+    if eq-u64 h2c-slab 0 then None
+    else
+      let h2-addr = raw-load-u64 (wrapping-add-i64 p 56) in
+      let h2-bytes = raw-load-u64 (wrapping-add-i64 p 64) in
+      let sched-base = raw-load-u64 (wrapping-add-i64 p 72) in
+      Some (ClientH2Conn h2c-slab h2c-slab-total (H2Conn h2-addr h2-bytes (PriorityScheduler sched-base)) fd)
+
+  -- -------------------------------------------------------------------------
+  -- 10.5. Header List Staging & Unified Pooled HTTPS / HTTP Exchange Drivers
+  -- -------------------------------------------------------------------------
+
+  is-h1-managed-hdr :: String -> Bool
+  is-h1-managed-hdr k =
+    str-eq-ci-local k "host" || str-eq-ci-local k "connection" || str-eq-ci-local k "content-length"
+
+  is-h2-forbidden-hdr :: String -> Bool
+  is-h2-forbidden-hdr k =
+    str-eq-ci-local k "host" || str-eq-ci-local k "connection"
+      || str-eq-ci-local k "keep-alive" || str-eq-ci-local k "transfer-encoding"
+      || str-eq-ci-local k "upgrade" || str-eq-ci-local k "proxy-connection"
+
+  is-payload-hdr :: String -> Bool
+  is-payload-hdr k =
+    str-eq-ci-local k "content-length" || str-eq-ci-local k "content-type"
+      || str-eq-ci-local k "content-encoding" || str-eq-ci-local k "transfer-encoding"
+
+  has-sensitive-hdr :: List (String, String) -> Bool
+  has-sensitive-hdr hs = case hs of
+    Nil -> False
+    Cons kv rest -> case kv of
+      (k, v) ->
+        if (str-eq-ci-local k "authorization" || str-eq-ci-local k "proxy-authorization" || str-eq-ci-local k "cookie")
+             && gt-i64 (string-byte-length-i64 v) 0 then True
+        else has-sensitive-hdr rest
+
+  filter-redirect-headers :: RedirectPolicy -> Bool -> Bool -> List (String, String) -> List (String, String)
+  filter-redirect-headers rpol strip-sens drop-body hs = case hs of
+    Nil -> Nil
+    Cons kv rest -> case kv of
+      (k, _) ->
+        let drop-s = strip-sens && client-should-strip-header rpol False k in
+        let drop-b = drop-body && is-payload-hdr k in
+        if drop-s || drop-b then filter-redirect-headers rpol strip-sens drop-body rest
+        else Cons kv (filter-redirect-headers rpol strip-sens drop-body rest)
+
+  parse-method-string :: String -> Option U8
+  parse-method-string m =
+    if str-eq-ci-local m "GET" then Some method-code-get
+    else if str-eq-ci-local m "HEAD" then Some method-code-head
+    else if str-eq-ci-local m "POST" then Some method-code-post
+    else if str-eq-ci-local m "PUT" then Some method-code-put
+    else if str-eq-ci-local m "DELETE" then Some method-code-delete
+    else if str-eq-ci-local m "PATCH" then Some method-code-patch
+    else if str-eq-ci-local m "OPTIONS" then Some method-code-options
+    else if str-eq-ci-local m "CONNECT" then Some method-code-connect
+    else if str-eq-ci-local m "TRACE" then Some method-code-trace
+    else None
+
+  -- Stage up to 16 extra headers from `List (String, String)` into `c-off-extra-hdrs`
+  -- for `h1-serialize-request-head-dma`.
+  -- Layout inside `stg` (2048B):
+  --   +0..+383    : 16 x 24B H1 header descriptors
+  --   +384..+1407 : header name/value text arena (1024B)
+  --   +1408..+1423: method (16B)
+  --   +1424..+1679: host (256B)
+  --   +1680..+2047: target = path + query (368B)
+  stage-h1-hdr-list :: I64 -> I64 -> U32 -> U32 -> U32 -> List (String, String) ->{MVar} U32
+  stage-h1-hdr-list desc-addr text-addr text-pos text-cap cnt hs = case hs of
+    Nil -> cnt
+    Cons kv rest ->
+      if ge-u32 cnt 16 then cnt
+      else case kv of
+        (k, v) ->
+          if is-h1-managed-hdr k then
+            stage-h1-hdr-list desc-addr text-addr text-pos text-cap cnt rest
+          else
+            let rem0 = saturating-sub-u32 text-cap text-pos in
+            let k-addr = wrapping-add-i64 text-addr (u32-to-i64 text-pos) in
+            let k-len = copy-string-to-dma k k-addr rem0 in
+            let p1 = wrapping-add-u32 text-pos k-len in
+            let rem1 = saturating-sub-u32 text-cap p1 in
+            let v-addr = wrapping-add-i64 text-addr (u32-to-i64 p1) in
+            let v-len = copy-string-to-dma v v-addr rem1 in
+            let p2 = wrapping-add-u32 p1 v-len in
+            let _set = h1-req-header-set desc-addr cnt k-addr k-len v-addr v-len in
+            stage-h1-hdr-list desc-addr text-addr p2 text-cap (wrapping-add-u32 cnt 1) rest
+
+  -- Stage up to 16 extra headers from `List (String, String)` into `c-off-extra-hdrs`
+  -- as 20-byte `HeaderPair` entries + lowercase text buffer for `http-client-h2-send-request`.
+  -- Layout inside `stg` (2048B):
+  --   +0..+319    : 16 x 20B HeaderPair entries
+  --   +320..+1343 : header text arena (1024B)
+  --   +1344..+1359: scheme ("https", 16B)
+  --   +1360..+1615: authority (256B)
+  --   +1616..+2047: path + query (432B)
+  #[repr(C, value)]
+  record H2StagedHdrs where
+    sh2-count :: U16
+    sh2-pad :: U16
+    sh2-text-len :: U32
+
+  stage-h2-hdr-list :: I64 -> I64 -> U32 -> U32 -> U16 -> List (String, String) ->{MVar} H2StagedHdrs
+  stage-h2-hdr-list pairs-addr text-addr text-pos text-cap cnt hs = case hs of
+    Nil -> H2StagedHdrs cnt 0 text-pos
+    Cons kv rest ->
+      if ge-u16 cnt 16 then H2StagedHdrs cnt 0 text-pos
+      else case kv of
+        (k, v) ->
+          if is-h2-forbidden-hdr k then
+            stage-h2-hdr-list pairs-addr text-addr text-pos text-cap cnt rest
+          else
+            let kl = str-to-lower-local k in
+            let rem0 = saturating-sub-u32 text-cap text-pos in
+            let k-off = text-pos in
+            let k-len = copy-string-to-dma kl (wrapping-add-i64 text-addr (u32-to-i64 k-off)) rem0 in
+            let p1 = wrapping-add-u32 text-pos k-len in
+            let rem1 = saturating-sub-u32 text-cap p1 in
+            let v-off = p1 in
+            let v-len = copy-string-to-dma v (wrapping-add-i64 text-addr (u32-to-i64 v-off)) rem1 in
+            let p2 = wrapping-add-u32 p1 v-len in
+            let ep = wrapping-add-i64 pairs-addr (wrapping-mul-i64 (u16-to-i64 cnt) 20) in
+            let _0 = raw-store-u32 ep 0 in
+            let _1 = raw-store-u32 (wrapping-add-i64 ep 4) k-off in
+            let _2 = raw-store-u32 (wrapping-add-i64 ep 8) k-len in
+            let _3 = raw-store-u32 (wrapping-add-i64 ep 12) v-off in
+            let _4 = raw-store-u32 (wrapping-add-i64 ep 16) v-len in
+            stage-h2-hdr-list pairs-addr text-addr p2 text-cap (wrapping-add-u16 cnt 1) rest
+
+  record BoxedH1Step where
+    bhs-st :: ClientH1StepState
+
+  -- Receive and parse an HTTP/1.1 response over `ClientTlsConn` until complete, error, or deadline.
+  recv-h1-tls-until-done
+    :: forall ef.
+       HttpClient -> ClientTlsConn -> U32 -> U16
+    -> U64 -> U64 -> U64
+    -> ClientH1StepState -> I64 -> U32
+    -> (Unit ->{ef} Unit) -> Bool
+    ->{IO, MVar | ef} BoxedH1Step
+  recv-h1-tls-until-done hc ctls ipv4-hint port total-dl hdr-dl body-dl st body-out body-cap peer-tick use-coop =
+    if eq-u8 st.st-phase 2 || eq-u8 st.st-phase 3 then BoxedH1Step st
+    else
+      let _t = if use-coop then peer-tick () else () in
+      let now-ns = darwin-clock-monotonic-ns () in
+      let phase-dl = if eq-u16 st.st-status 0 then hdr-dl else body-dl in
+      let eff-dl = min-u64 total-dl phase-dl in
+      if ge-u64 now-ns eff-dl then
+        let _to = stat-inc hc.hc-slab c-off-stat-timeouts in
+        BoxedH1Step (ClientH1StepState 3 client-err-timeout h1-ok 1 st.st-status st.st-header-count
+          st.st-tx-off st.st-tx-len st.st-rx-len st.st-rx-off st.st-body-written st.st-head-len
+          st.st-has-location 0 st.st-alt-svc-port st.st-loc-off st.st-loc-len st.st-retry-after-off st.st-retry-after-len 0)
+      else
+        let rx-buf = addr-at hc.hc-slab c-off-h1-rx in
+        let space = saturating-sub-u32 c-h1-rx-cap st.st-rx-len in
+        let nr = if gt-u32 space 0 then http-client-tls-recv-record-dma ctls (wrapping-add-i64 rx-buf (u32-to-i64 st.st-rx-len)) space else (-35 :: I32) in
+        if gt-i32 nr 0 then
+          let new-rx-len = wrapping-add-u32 st.st-rx-len (wrapping-i32-to-u32 nr) in
+          let st2 = step-h1-rx-loop hc ipv4-hint port now-ns rx-buf st.st-rx-off new-rx-len body-out body-cap
+                      st.st-body-written st.st-status st.st-header-count st.st-head-len
+                      st.st-has-location st.st-alt-svc-port st.st-loc-off st.st-loc-len st.st-retry-after-off st.st-retry-after-len in
+          recv-h1-tls-until-done hc ctls ipv4-hint port total-dl hdr-dl body-dl st2 body-out body-cap peer-tick use-coop
+        else if eq-i32 nr 0 then
+          let conn-addr = addr-at hc.hc-slab c-off-h1-conn in
+          let c1 = h1-client-conn-on-eof (h1-client-conn-load-dma conn-addr) in
+          let _sc = h1-client-conn-store-dma conn-addr c1 in
+          if eq-u8 c1.cc-state h1c-state-complete then
+            BoxedH1Step (ClientH1StepState 2 client-err-ok h1-ok 1 st.st-status st.st-header-count
+              st.st-tx-off st.st-tx-len st.st-rx-len st.st-rx-off st.st-body-written st.st-head-len
+              st.st-has-location 0 st.st-alt-svc-port st.st-loc-off st.st-loc-len st.st-retry-after-off st.st-retry-after-len 0)
+          else
+            BoxedH1Step (ClientH1StepState 3 client-err-unexpected-eof c1.cc-last-err 1 st.st-status st.st-header-count
+              st.st-tx-off st.st-tx-len st.st-rx-len st.st-rx-off st.st-body-written st.st-head-len
+              st.st-has-location 0 st.st-alt-svc-port st.st-loc-off st.st-loc-len st.st-retry-after-off st.st-retry-after-len 0)
+        else if eq-i32 nr (-35) || eq-i32 nr (-4) then
+          let _wait = (
+            if use-coop then let _ = c-hc-usleep 100 in ()
+            else
+              let _arm = darwin-reactor-arm-read hc.hc-reactor ctls.ctls-fd (IoToken 4) in
+              let wns = min-u64 (saturating-sub-u64 eff-dl now-ns) 2000000 in
+              let _ev = darwin-reactor-poll hc.hc-reactor wns (addr-at hc.hc-slab c-off-cqe) 8 in
+              let _dis = darwin-reactor-disarm-read hc.hc-reactor ctls.ctls-fd in
+              let _fl = darwin-reactor-poll hc.hc-reactor 0 (addr-at hc.hc-slab c-off-cqe) 8 in
+              ()) in
+          recv-h1-tls-until-done hc ctls ipv4-hint port total-dl hdr-dl body-dl st body-out body-cap peer-tick use-coop
+        else
+          let cerr = if eq-i32 nr (-2) then client-err-tls-record else client-err-recv-failed in
+          BoxedH1Step (ClientH1StepState 3 cerr h1-ok 1 st.st-status st.st-header-count
+            st.st-tx-off st.st-tx-len st.st-rx-len st.st-rx-off st.st-body-written st.st-head-len
+            st.st-has-location 0 st.st-alt-svc-port st.st-loc-off st.st-loc-len st.st-retry-after-off st.st-retry-after-len 0)
+
+  -- Internal unified exchange outcome (shared across HTTP/1.1, HTTPS+H1, HTTPS+H2).
+  record UnifiedExchangeOut where
+    ux-err :: U8
+    ux-reused :: Bool
+    ux-bytes-sent :: Bool
+    ux-status :: U16
+    ux-body :: Bytes
+    ux-location :: String
+    ux-alt-svc-port :: U16
+
+  ux-err-out :: U8 -> Bool -> Bool -> UnifiedExchangeOut
+  ux-err-out e reused sent = UnifiedExchangeOut e reused sent 0 (bytes-new 0) "" 0
+
+  -- Run one HTTP/1.1 request/response over an established `ClientTlsConn` (pooled slot `slot`).
+  run-https-h1-on-slot
+    :: forall ef.
+       HttpClient -> U32 -> ClientTlsConn -> Bool -> ClientUrl -> ClientIpAddr -> U8
+    -> List (String, String) -> Bytes -> U64
+    -> (Unit ->{ef} Unit) -> Bool
+    ->{IO, MVar | ef} UnifiedExchangeOut
+  run-https-h1-on-slot hc slot ctls reused url ip method headers body total-dl peer-tick use-coop =
+    let base = hc.hc-slab in
+    let stg = addr-at base c-off-extra-hdrs in
+    let desc-addr = stg in
+    let text-addr = wrapping-add-i64 stg 384 in
+    let hdr-cnt = stage-h1-hdr-list desc-addr text-addr 0 1024 0 headers in
+    let m-str = http-method-name (http-method-from-u8 method) in
+    let m-addr = wrapping-add-i64 stg 1408 in
+    let m-len = copy-string-to-dma m-str m-addr 16 in
+    let h-addr = wrapping-add-i64 stg 1424 in
+    let h-len = copy-string-to-dma (format-http-host url.cu-host) h-addr 256 in
+    let target-str = string-concat url.cu-path url.cu-query in
+    let t-addr = wrapping-add-i64 stg 1680 in
+    let t-len = copy-string-to-dma target-str t-addr 368 in
+    let body-in-addr = addr-at base c-off-policy-buf in
+    let body-in-len = min-u32 (wrapping-i64-to-u32 (bytes-len-i64 body)) 8192 in
+    let _cb = if gt-u32 body-in-len 0 then copy-bytes-to-dma body 0 body-in-addr (u32-to-nat body-in-len) else () in
+    let tx-buf = addr-at base c-off-h1-tx in
+    let head-len = h1-serialize-request-head-dma tx-buf 0 c-h1-tx-cap
+                     m-addr m-len t-addr t-len h-addr h-len url.cu-port 443
+                     True False (u32-to-u64 body-in-len) desc-addr hdr-cnt in
+    if gt-u32 head-len c-h1-tx-cap then
+      let _cl = close-tls-pool-slot base slot in
+      ux-err-out client-err-invalid-arg reused False
+    else
+      let c0 = h1-client-conn-init (hc-max-interim hc) (hc-max-body hc) in
+      let c1 = h1-client-conn-begin-request c0 (is-method-head-dma m-addr m-len) in
+      let _sc = h1-client-conn-store-dma (addr-at base c-off-h1-conn) c1 in
+      -- Coalesce head+body into single TLS 1.3 record when <= 16384B
+      let tx-ok = (
+        if le-u32 (wrapping-add-u32 head-len body-in-len) c-h1-tx-cap then
+          let _cb2 = if gt-u32 body-in-len 0 then dma-copy-raw (wrapping-add-i64 tx-buf (u32-to-i64 head-len)) body-in-addr body-in-len else () in
+          tls-send-all-coop ctls tx-buf 0 (wrapping-add-u32 head-len body-in-len) total-dl peer-tick use-coop
+        else
+          let ok1 = tls-send-all-coop ctls tx-buf 0 head-len total-dl peer-tick use-coop in
+          if not ok1 then False
+          else tls-send-all-coop ctls body-in-addr 0 body-in-len total-dl peer-tick use-coop) in
+      if not tx-ok then
+        let _cl = close-tls-pool-slot base slot in
+        ux-err-out client-err-send-failed reused True
+      else
+        let after-tx = darwin-clock-monotonic-ns () in
+        let hdr-dl = client-phase-deadline-ns total-dl after-tx (raw-load-u64 (addr-at base c-off-tm-header)) in
+        let body-dl = client-phase-deadline-ns total-dl after-tx (raw-load-u64 (addr-at base c-off-tm-body)) in
+        let body-out = wrapping-add-i64 body-in-addr 8192 in
+        let init-st = ClientH1StepState 1 client-err-ok h1-ok 1 0 0 head-len head-len 0 0 0 0 0 0 0 0 0 0 0 0 in
+        let ip4-hint = if eq-u8 ip.cip-is-v6 0 then ip.cip-v4 else 0 in
+        let final-box = recv-h1-tls-until-done hc ctls ip4-hint url.cu-port total-dl hdr-dl body-dl init-st body-out 16384 peer-tick use-coop in
+        let final-st = final-box.bhs-st in
+        let done-ns = darwin-clock-monotonic-ns () in
+        let _sr = stat-inc base c-off-stat-reqs in
+        let _sh = stat-inc base c-off-stat-h1 in
+        if eq-u8 final-st.st-phase 2 then
+          let _so = if lt-u16 final-st.st-status 500 then stat-inc base c-off-stat-ok else () in
+          let conn-fin = h1-client-conn-load-dma (addr-at base c-off-h1-conn) in
+          let can-keep = h1-client-conn-can-reuse conn-fin && not (http-client-tls-peer-eof ctls) in
+          let _pool = (
+            if can-keep then
+              let sp = tls-pool-slot-addr base slot in
+              raw-store-u64 (wrapping-add-i64 sp 40) done-ns
+            else close-tls-pool-slot base slot) in
+          let rbody = dma-slice-to-bytes body-out final-st.st-body-written in
+          let loc-str = (
+            if ne-u8 final-st.st-has-location 0 then
+              dma-slice-to-string (wrapping-add-i64 (addr-at base c-off-h1-rx) (u32-to-i64 final-st.st-loc-off)) final-st.st-loc-len
+            else "") in
+          UnifiedExchangeOut client-err-ok reused True final-st.st-status rbody loc-str final-st.st-alt-svc-port
+        else
+          let _cl = close-tls-pool-slot base slot in
+          ux-err-out final-st.st-err reused True
+
+  -- Run one HTTP/2 request/response over an established ALPN `h2` `ClientTlsConn` (pooled slot `slot`).
+  run-https-h2-on-slot
+    :: forall ef.
+       HttpClient -> U32 -> ClientTlsConn -> Bool -> ClientUrl -> U8
+    -> List (String, String) -> Bytes -> U64
+    -> (Unit ->{ef} Unit) -> Bool
+    ->{IO, MVar | ef} UnifiedExchangeOut
+  run-https-h2-on-slot hc slot ctls reused url method headers body total-dl peer-tick use-coop =
+    let base = hc.hc-slab in
+    let h2-res = (
+      case load-h2-from-tls-slot base slot ctls.ctls-fd of
+        Some existing -> wrap-ok-h2c existing
+        None ->
+          case http-client-tls-wrap-h2 hc ctls of
+            Err e -> wrap-err-h2c e
+            Ok fresh ->
+              let _att = attach-h2-to-tls-slot base slot fresh in
+              wrap-ok-h2c fresh) in
+    case h2-res of
+      Err e ->
+        let _cl = close-tls-pool-slot base slot in
+        ux-err-out e reused False
+      Ok h2c ->
+        let stg = addr-at base c-off-extra-hdrs in
+        let pairs-addr = stg in
+        let text-addr = wrapping-add-i64 stg 320 in
+        let staged = stage-h2-hdr-list pairs-addr text-addr 0 1024 0 headers in
+        let sch-addr = wrapping-add-i64 stg 1344 in
+        let sch-len = copy-string-to-dma "https" sch-addr 16 in
+        let auth-str = format-http-authority url.cu-host url.cu-port 443 in
+        let auth-addr = wrapping-add-i64 stg 1360 in
+        let auth-len = copy-string-to-dma auth-str auth-addr 256 in
+        let path-str = string-concat url.cu-path url.cu-query in
+        let path-addr = wrapping-add-i64 stg 1616 in
+        let path-len = copy-string-to-dma path-str path-addr 432 in
+        let body-in-addr = addr-at base c-off-policy-buf in
+        let body-in-len = min-u32 (wrapping-i64-to-u32 (bytes-len-i64 body)) 8192 in
+        let _cb = if gt-u32 body-in-len 0 then copy-bytes-to-dma body 0 body-in-addr (u32-to-nat body-in-len) else () in
+        let _cloc = raw-store-u32 (addr-at h2c.ch2-slab 28) 0 in
+        let sid = http-client-h2-send-request hc h2c method
+                    sch-addr sch-len auth-addr auth-len path-addr path-len
+                    text-addr staged.sh2-text-len pairs-addr staged.sh2-count
+                    body-in-addr body-in-len in
+        if eq-u32 sid 0 then
+          let _cl = close-tls-pool-slot base slot in
+          ux-err-out client-err-protocol reused False
+        else
+          let _w = wait-h2-tls-stream-loop hc h2c ctls sid total-dl peer-tick use-coop in
+          let sr = http-client-h2-stream-result h2c sid in
+          let done-ns = darwin-clock-monotonic-ns () in
+          if ne-u8 sr.h2sr-done 0 && eq-u8 sr.h2sr-reset 0 && gt-u16 sr.h2sr-status 0 then
+            let rbody = dma-slice-to-bytes sr.h2sr-body-addr sr.h2sr-body-len in
+            let loc-len = raw-load-u32 (addr-at h2c.ch2-slab 28) in
+            let loc-str = if gt-u32 loc-len 0 then dma-slice-to-string (addr-at h2c.ch2-slab h2c-off-loc) loc-len else "" in
+            let _rel = http-client-h2-release-stream h2c sid in
+            let goaway = ne-u8 (raw-load-u8 (addr-at h2c.ch2-slab 5)) 0 in
+            let errored = ne-u8 (raw-load-u8 (addr-at h2c.ch2-slab 4)) 0 in
+            let _pool = (
+              if not goaway && not errored && not (http-client-tls-peer-eof ctls) then
+                raw-store-u64 (wrapping-add-i64 (tls-pool-slot-addr base slot) 40) done-ns
+              else close-tls-pool-slot base slot) in
+            UnifiedExchangeOut client-err-ok reused True sr.h2sr-status rbody loc-str 0
+          else
+            let _cl = close-tls-pool-slot base slot in
+            let err-c = if ne-u8 sr.h2sr-reset 0 then client-err-protocol else client-err-timeout in
+            ux-err-out err-c reused True
+
+  -- | Pooled HTTPS exchange over live TCP + TLS 1.3 (`Net.Tls.Fast` hardware offload)
+  -- with strict `(ip-family, ip, port, host, SNI)` pool isolation and automatic ALPN
+  -- dispatch (`"h2"` -> `Net.Http.V2.Conn`, `"http/1.1"` / none -> `Net.Http.V1.Conn`).
+  http-client-https-exchange-coop
+    :: forall r ef. using (io :: Io r) =>
+       HttpClient -> Option TlsConfig -> ClientUrl -> ClientIpAddr -> U8
+    -> List (String, String) -> Bytes -> U64
+    -> (Unit ->{ef} Unit) -> Bool
+    ->{IO r, IO, MVar | ef} UnifiedExchangeOut
+  http-client-https-exchange-coop hc tls-cfg-opt url ip method headers body total-dl peer-tick use-coop =
+    if not (http-client-valid hc) then ux-err-out client-err-invalid-arg False False
+    else if client-ip-is-blocked (hc-ssrf-policy hc) ip then
+      let _s = stat-inc hc.hc-slab c-off-stat-ssrf in
+      ux-err-out client-err-ssrf-blocked False False
+    else
+      let base = hc.hc-slab in
+      let now-ns = darwin-clock-monotonic-ns () in
+      let key = make-tls-origin-key ip url.cu-port url.cu-host tls-cfg-opt in
+      let existing = find-tls-pool-slot base 0 key in
+      let ttl-ns = if eq-u64 hc.hc-config.hc-cfg-idle-ttl-ns 0 then 30000000000 else hc.hc-config.hc-cfg-idle-ttl-ns in
+      -- Validate cached TLS slot (evict if idle-TTL expired or peer EOF)
+      let hit-slot = (
+        if ne-u32 existing 4294967295 then
+          let p = tls-pool-slot-addr base existing in
+          let last-ns = raw-load-u64 (wrapping-add-i64 p 40) in
+          let ctls-slab = raw-load-u64 (wrapping-add-i64 p 32) in
+          let c = tls-conn-from-slab ctls-slab in
+          if ge-u64 (saturating-sub-u64 now-ns last-ns) ttl-ns || not (http-client-tls-valid c) || http-client-tls-peer-eof c then
+            let _ev = close-tls-pool-slot base existing in
+            (4294967295 :: U32)
+          else existing
+        else 4294967295) in
+      if ne-u32 hit-slot 4294967295 then
+        let _h1 = stat-inc base c-off-stat-pool-hits in
+        let _h2 = stat-inc base c-off-stat-tls-hits in
+        let p = tls-pool-slot-addr base hit-slot in
+        let ctls = tls-conn-from-slab (raw-load-u64 (wrapping-add-i64 p 32)) in
+        if eq-u8 ctls.ctls-alpn client-proto-h2 then
+          run-https-h2-on-slot hc hit-slot ctls True url method headers body total-dl peer-tick use-coop
+        else
+          run-https-h1-on-slot hc hit-slot ctls True url ip method headers body total-dl peer-tick use-coop
+      else
+        let _m = stat-inc base c-off-stat-pool-misses in
+        case http-client-tls-connect-addr-coop hc tls-cfg-opt ip url.cu-port url.cu-host peer-tick use-coop of
+          Err e -> ux-err-out e False False
+          Ok ctls ->
+            let slot = pick-tls-pool-evict-slot base 0 0 0xFFFFFFFFFFFFFFFF in
+            let _ev = close-tls-pool-slot base slot in
+            let _st = store-tls-pool-slot base slot key ctls (darwin-clock-monotonic-ns ()) in
+            if eq-u8 ctls.ctls-alpn client-proto-h2 then
+              run-https-h2-on-slot hc slot ctls False url method headers body total-dl peer-tick use-coop
+            else
+              run-https-h1-on-slot hc slot ctls False url ip method headers body total-dl peer-tick use-coop
+
+  http-client-https-exchange
+    :: forall r. using (io :: Io r) =>
+       HttpClient -> Option TlsConfig -> ClientUrl -> ClientIpAddr -> U8
+    -> List (String, String) -> Bytes -> U64
+    ->{IO r, IO, MVar} UnifiedExchangeOut
+  http-client-https-exchange hc tls-cfg-opt url ip method headers body total-dl =
+    http-client-https-exchange-coop hc tls-cfg-opt url ip method headers body total-dl noop-peer-tick-pure False
+
+  -- Plaintext HTTP/1.1 exchange over dual-stack IPv4/IPv6 (supports `http://[::1]:port/` too!).
+  recv-h1-plain-fd-coop
+    :: forall ef.
+       HttpClient -> Fd -> U32 -> U16
+    -> U64 -> U64 -> U64
+    -> ClientH1StepState -> I64 -> U32
+    -> (Unit ->{ef} Unit) -> Bool
+    ->{IO, MVar | ef} BoxedH1Step
+  recv-h1-plain-fd-coop hc fd ip4-hint port total-dl hdr-dl body-dl st body-out body-cap peer-tick use-coop =
+    if eq-u8 st.st-phase 2 || eq-u8 st.st-phase 3 then BoxedH1Step st
+    else
+      let _t = if use-coop then peer-tick () else () in
+      let now-ns = darwin-clock-monotonic-ns () in
+      let phase-dl = if eq-u16 st.st-status 0 then hdr-dl else body-dl in
+      let eff-dl = min-u64 total-dl phase-dl in
+      if ge-u64 now-ns eff-dl then
+        let _to = stat-inc hc.hc-slab c-off-stat-timeouts in
+        BoxedH1Step (ClientH1StepState 3 client-err-timeout h1-ok 1 st.st-status st.st-header-count
+          st.st-tx-off st.st-tx-len st.st-rx-len st.st-rx-off st.st-body-written st.st-head-len
+          st.st-has-location 0 st.st-alt-svc-port st.st-loc-off st.st-loc-len st.st-retry-after-off st.st-retry-after-len 0)
+      else
+        let st2 = http-client-h1-step-fd hc fd ip4-hint port now-ns st body-out body-cap in
+        if eq-u8 st2.st-phase 2 || eq-u8 st2.st-phase 3 then BoxedH1Step st2
+        else if gt-u32 st2.st-rx-len st.st-rx-len then
+          recv-h1-plain-fd-coop hc fd ip4-hint port total-dl hdr-dl body-dl st2 body-out body-cap peer-tick use-coop
+        else
+          let _wait = (
+            if use-coop then let _ = c-hc-usleep 100 in ()
+            else
+              let _arm = darwin-reactor-arm-read hc.hc-reactor fd (IoToken 5) in
+              let wns = min-u64 (saturating-sub-u64 eff-dl now-ns) 2000000 in
+              let _ev = darwin-reactor-poll hc.hc-reactor wns (addr-at hc.hc-slab c-off-cqe) 8 in
+              let _dis = darwin-reactor-disarm-read hc.hc-reactor fd in
+              let _fl = darwin-reactor-poll hc.hc-reactor 0 (addr-at hc.hc-slab c-off-cqe) 8 in
+              ()) in
+          recv-h1-plain-fd-coop hc fd ip4-hint port total-dl hdr-dl body-dl st2 body-out body-cap peer-tick use-coop
+
+  run-plain-http-exchange-coop
+    :: forall ef.
+       HttpClient -> ClientUrl -> ClientIpAddr -> U8
+    -> List (String, String) -> Bytes -> U64
+    -> (Unit ->{ef} Unit) -> Bool
+    ->{IO, MVar | ef} UnifiedExchangeOut
+  run-plain-http-exchange-coop hc url ip method headers body total-dl peer-tick use-coop =
+    let base = hc.hc-slab in
+    let stg = addr-at base c-off-extra-hdrs in
+    let desc-addr = stg in
+    let text-addr = wrapping-add-i64 stg 384 in
+    let hdr-cnt = stage-h1-hdr-list desc-addr text-addr 0 1024 0 headers in
+    let m-str = http-method-name (http-method-from-u8 method) in
+    let m-addr = wrapping-add-i64 stg 1408 in
+    let m-len = copy-string-to-dma m-str m-addr 16 in
+    let h-addr = wrapping-add-i64 stg 1424 in
+    let h-len = copy-string-to-dma (format-http-host url.cu-host) h-addr 256 in
+    let target-str = string-concat url.cu-path url.cu-query in
+    let t-addr = wrapping-add-i64 stg 1680 in
+    let t-len = copy-string-to-dma target-str t-addr 368 in
+    let body-in-addr = addr-at base c-off-policy-buf in
+    let body-in-len = min-u32 (wrapping-i64-to-u32 (bytes-len-i64 body)) 8192 in
+    let _cb = if gt-u32 body-in-len 0 then copy-bytes-to-dma body 0 body-in-addr (u32-to-nat body-in-len) else () in
+    let tx-buf = addr-at base c-off-h1-tx in
+    let head-len = h1-serialize-request-head-dma tx-buf 0 c-h1-tx-cap
+                     m-addr m-len t-addr t-len h-addr h-len url.cu-port 80
+                     True False (u32-to-u64 body-in-len) desc-addr hdr-cnt in
+    if gt-u32 head-len c-h1-tx-cap then ux-err-out client-err-invalid-arg False False
+    else
+      let start-ns = darwin-clock-monotonic-ns () in
+      -- For IPv4, leverage `UpstreamPool` keep-alive; for IPv6, connect cleanly via `AF_INET6`!
+      let ip4-pool-key = if eq-u8 ip.cip-is-v6 0 then ip.cip-v4 else 0 in
+      let use-pool = eq-u8 ip.cip-is-v6 0 in
+      let bid = if use-pool then http-client-origin-find-or-register hc ip.cip-v4 url.cu-port 0 client-proto-h1 else pool-no-backend in
+      let acq = if use-pool && ne-u16 bid pool-no-backend then acquire-slot-loop hc bid start-ns 32 else pool-acquire-result-make pool-acq-need-connect 0 bid 0 (-1) pool-no-slot in
+      if use-pool && eq-u8 acq.par-status pool-acq-circuit-open then ux-err-out client-err-circuit-open False False
+      else if use-pool && (eq-u8 acq.par-status pool-acq-full || eq-u8 acq.par-status pool-acq-invalid) then ux-err-out client-err-pool-full False False
+      else
+        let reused = use-pool && eq-u8 acq.par-status pool-acq-reused in
+        let _ph = if reused then stat-inc base c-off-stat-pool-hits else stat-inc base c-off-stat-pool-misses in
+        let conn-fd = (
+          if reused then fd-of acq.par-fd
+          else
+            case client-tcp-connect-nonblock ip url.cu-port of
+              Err _ -> fd-invalid ()
+              Ok nfd ->
+                let conn-dl = client-phase-deadline-ns total-dl start-ns (raw-load-u64 (addr-at base c-off-tm-connect)) in
+                if wait-connect-ready-r hc nfd conn-dl peer-tick use-coop then nfd
+                else
+                  let _cl = darwin-close-fd nfd in
+                  fd-invalid ()) in
+        if not (fd-is-valid conn-fd) then
+          let now1 = darwin-clock-monotonic-ns () in
+          let _fn = if use-pool && ne-u16 bid pool-no-backend then let _ = http-client-h1-finish-slot-dma hc bid acq.par-slot client-err-connect-failed 0 (saturating-sub-u64 now1 start-ns) now1 in () else () in
+          ux-err-out client-err-connect-failed reused False
+        else
+          let _att = if use-pool && not reused && ne-u16 bid pool-no-backend then pool-attach-fd hc.hc-pool bid acq.par-slot conn-fd pool-proto-h1 else True in
+          let c0 = h1-client-conn-init (hc-max-interim hc) (hc-max-body hc) in
+          let c1 = h1-client-conn-begin-request c0 (is-method-head-dma m-addr m-len) in
+          let _sc = h1-client-conn-store-dma (addr-at base c-off-h1-conn) c1 in
+          let ok-tx1 = send-raw-all-coop conn-fd tx-buf 0 head-len total-dl peer-tick use-coop in
+          let ok-tx = if ok-tx1 && gt-u32 body-in-len 0 then send-raw-all-coop conn-fd body-in-addr 0 body-in-len total-dl peer-tick use-coop else ok-tx1 in
+          if not ok-tx then
+            let now1 = darwin-clock-monotonic-ns () in
+            let _fn = if use-pool && ne-u16 bid pool-no-backend then let _ = http-client-h1-finish-slot-dma hc bid acq.par-slot client-err-send-failed 0 (saturating-sub-u64 now1 start-ns) now1 in () else () in
+            let _cl = darwin-close-fd conn-fd in
+            ux-err-out client-err-send-failed reused True
+          else
+            let after-tx = darwin-clock-monotonic-ns () in
+            let hdr-dl = client-phase-deadline-ns total-dl after-tx (raw-load-u64 (addr-at base c-off-tm-header)) in
+            let body-dl = client-phase-deadline-ns total-dl after-tx (raw-load-u64 (addr-at base c-off-tm-body)) in
+            let body-out = wrapping-add-i64 body-in-addr 8192 in
+            let init-st = ClientH1StepState 1 client-err-ok h1-ok 1 0 0 head-len head-len 0 0 0 0 0 0 0 0 0 0 0 0 in
+            let final-box = recv-h1-plain-fd-coop hc conn-fd ip4-pool-key url.cu-port total-dl hdr-dl body-dl init-st body-out 16384 peer-tick use-coop in
+            let final-st = final-box.bhs-st in
+            let done-ns = darwin-clock-monotonic-ns () in
+            if eq-u8 final-st.st-phase 2 then
+              let kept = (
+                if use-pool && ne-u16 bid pool-no-backend then
+                  http-client-h1-finish-slot-dma hc bid acq.par-slot client-err-ok final-st.st-status (saturating-sub-u64 done-ns start-ns) done-ns
+                else
+                  let _sr = stat-inc base c-off-stat-reqs in
+                  let _sh = stat-inc base c-off-stat-h1 in
+                  let _so = if lt-u16 final-st.st-status 500 then stat-inc base c-off-stat-ok else () in
+                  False) in
+              let _mc = if not kept then let _ = darwin-close-fd conn-fd in () else () in
+              let rbody = dma-slice-to-bytes body-out final-st.st-body-written in
+              let loc-str = (
+                if ne-u8 final-st.st-has-location 0 then
+                  dma-slice-to-string (wrapping-add-i64 (addr-at base c-off-h1-rx) (u32-to-i64 final-st.st-loc-off)) final-st.st-loc-len
+                else "") in
+              UnifiedExchangeOut client-err-ok reused True final-st.st-status rbody loc-str final-st.st-alt-svc-port
+            else
+              let _fn = (
+                if use-pool && ne-u16 bid pool-no-backend then
+                  let _ = http-client-h1-finish-slot-dma hc bid acq.par-slot final-st.st-err final-st.st-status (saturating-sub-u64 done-ns start-ns) done-ns in ()
+                else ()) in
+              let _cl = darwin-close-fd conn-fd in
+              ux-err-out final-st.st-err reused True
+
+  #[inline(never)]
+  wrap-ok-cresp :: ClientResponse -> Result U8 ClientResponse
+  wrap-ok-cresp r = id-res (Ok r)
+
+  #[inline(never)]
+  wrap-err-cresp :: U8 -> Result U8 ClientResponse
+  wrap-err-cresp e = id-res (Err e)
+
+  fetch-url-policy-loop
+    :: forall r ef. using (io :: Io r) =>
+       HttpClient -> Option TlsConfig -> ClientUrl -> U8
+    -> List (String, String) -> Bytes
+    -> U8 -> U8 -> U64
+    -> (Unit ->{ef} Unit) -> Bool
+    ->{IO r, IO, MVar | ef} Result U8 ClientResponse
+  fetch-url-policy-loop hc tls-cfg-opt url method headers body hops retries total-dl peer-tick use-coop =
+    let ssrf-pol = hc-ssrf-policy hc in
+    let redir-pol = hc-redirect-policy hc in
+    let retry-pol = hc-retry-policy hc in
+    let auth-attached = has-sensitive-hdr headers in
+    -- 1. Resolve DNS + enforce SsrfPolicy on host AND EVERY resolved IPv4/IPv6 before connecting!
+    case http-client-resolve-addr ssrf-pol url.cu-host url.cu-port of
+      Err e ->
+        let _ss = if eq-u8 e client-err-ssrf-blocked then stat-inc hc.hc-slab c-off-stat-ssrf else () in
+        wrap-err-cresp e
+      Ok ip ->
+        let is-https = str-eq-ci-local url.cu-scheme "https" in
+        let ux = (
+          if is-https then
+            http-client-https-exchange-coop hc tls-cfg-opt url ip method headers body total-dl peer-tick use-coop
+          else
+            run-plain-http-exchange-coop hc url ip method headers body total-dl peer-tick use-coop) in
+        -- 2. Evaluate redirects (RFC 9110 §15.4 + https->http downgrade guard + cross-origin stripping + SSRF)
+        if eq-u8 ux.ux-err client-err-ok && client-is-redirect-status ux.ux-status && ne-u8 redir-pol.rp-mode redirect-mode-off then
+          let outcome = client-step-redirect redir-pol ssrf-pol url method ux.ux-status ux.ux-location hops in
+          case outcome.ro-decision of
+            RedirectFollow ->
+              case outcome.ro-next-url of
+                None -> wrap-err-cresp client-err-redirect-bad-location
+                Some next-url ->
+                  let next-hdrs = filter-redirect-headers redir-pol outcome.ro-strip-sensitive outcome.ro-drop-body headers in
+                  let next-body = if not outcome.ro-drop-body then body else bytes-new 0 in
+                  let _sr = stat-inc hc.hc-slab c-off-stat-redirects in
+                  fetch-url-policy-loop hc tls-cfg-opt next-url outcome.ro-next-method next-hdrs next-body
+                    (wrapping-add-u8 hops 1) retries total-dl peer-tick use-coop
+            RedirectStop ->
+              wrap-ok-cresp (ClientResponse client-err-ok ux.ux-status ux.ux-body (client-url-to-string url) hops retries ux.ux-reused auth-attached ux.ux-alt-svc-port)
+            dec ->
+              let cerr = redirect-decision-to-client-err dec in
+              let _ss = if eq-u8 cerr client-err-ssrf-blocked then stat-inc hc.hc-slab c-off-stat-ssrf else () in
+              wrap-err-cresp cerr
+        else
+          -- 3. Evaluate safe retry policy (NEVER retries non-idempotent POST after bytes hit wire!)
+          let status-for-retry = if eq-u8 ux.ux-err client-err-ok then ux.ux-status else 0 in
+          let can-retry-err = eq-u8 ux.ux-err client-err-ok || eq-u8 ux.ux-err client-err-connect-failed || eq-u8 ux.ux-err client-err-recv-failed || eq-u8 ux.ux-err client-err-unexpected-eof || eq-u8 ux.ux-err client-err-timeout in
+          if can-retry-err && client-should-retry retry-pol method status-for-retry ux.ux-bytes-sent retries then
+            let now-ns = darwin-clock-monotonic-ns () in
+            let rem-ns = client-remaining-budget-ns total-dl now-ns retry-pol.retry-max-backoff-ns in
+            if eq-u64 rem-ns 0 then wrap-err-cresp client-err-timeout
+            else
+              let backoff = client-retry-backoff-ns retry-pol retries (wrapping-add-u64 now-ns (u8-to-u64 retries)) in
+              let wait-ns = min-u64 backoff rem-ns in
+              let wait-us = wrapping-u64-to-u32 (min-u64 (div-u64 wait-ns 1000) 20000) in
+              let _sl = if gt-u32 wait-us 0 then let _ = c-hc-usleep wait-us in () else () in
+              let _srt = stat-inc hc.hc-slab c-off-stat-retries in
+              fetch-url-policy-loop hc tls-cfg-opt url method headers body hops (wrapping-add-u8 retries 1) total-dl peer-tick use-coop
+          else if eq-u8 ux.ux-err client-err-ok then
+            wrap-ok-cresp (ClientResponse client-err-ok ux.ux-status ux.ux-body (client-url-to-string url) hops retries ux.ux-reused auth-attached ux.ux-alt-svc-port)
+          else
+            wrap-err-cresp ux.ux-err
+
+  -- | Cooperative-tick variant of `http-client-fetch-url` for single-threaded
+  -- loopback testing against in-process TLS 1.3 + HTTP/1.1 / HTTP/2 servers.
+  http-client-fetch-url-coop
+    :: forall r ef. using (io :: Io r) =>
+       HttpClient -> Option TlsConfig -> String -> String -> List (String, String) -> Option Bytes
+    -> (Unit ->{ef} Unit) -> Bool
+    ->{IO r, IO, MVar | ef} Result U8 ClientResponse
+  http-client-fetch-url-coop hc tls-cfg-opt method-str url-str headers body-opt peer-tick use-coop =
+    if not (http-client-valid hc) then wrap-err-cresp client-err-invalid-arg
+    else case parse-method-string method-str of
+      None -> wrap-err-cresp client-err-invalid-arg
+      Some mcode -> case client-parse-url url-str of
+        None -> wrap-err-cresp client-err-invalid-arg
+        Some url ->
+          let body = case body-opt of Some b -> b; None -> bytes-new 0 in
+          let total-dl = saturating-add-u64 (darwin-clock-monotonic-ns ()) (hc-total-timeout-ns hc) in
+          fetch-url-policy-loop hc tls-cfg-opt url mcode headers body 0 0 total-dl peer-tick use-coop
+
+  -- | Unified ergonomic HTTP/HTTPS URL client entry point:
+  -- handles `http://` and `https://` URLs (IPv4, IPv6 `[::1]`, and DNS hostnames),
+  -- enforces `SsrfPolicy` on initial + every redirect target across EVERY resolved
+  -- IPv4 and IPv6 record, performs RFC 8446 TLS 1.3 with SNI + ALPN (`h2` / `http/1.1`)
+  -- handed off to pooled `Net.Tls.Fast` hardware AEAD offload, follows safe redirects
+  -- (stripping `Authorization`/`Cookie` cross-origin and blocking `https -> http`
+  -- downgrades), retries idempotent methods per `RetryPolicy`, and auto-dispatches
+  -- HTTP/2 whenever ALPN negotiates `"h2"`.
+  http-client-fetch-url
+    :: forall r. using (io :: Io r) =>
+       HttpClient -> Option TlsConfig -> String -> String -> List (String, String) -> Option Bytes
+    ->{IO r, IO, MVar} Result U8 ClientResponse
+  http-client-fetch-url hc tls-cfg-opt method-str url-str headers body-opt =
+    http-client-fetch-url-coop hc tls-cfg-opt method-str url-str headers body-opt noop-peer-tick-pure False
