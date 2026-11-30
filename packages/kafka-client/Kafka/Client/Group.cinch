@@ -34,6 +34,7 @@ module Kafka.Client.Group where
   import Kafka.Client.Assignor
   import Kafka.Client.Config
   import Kafka.Client.Consumer
+  import Kafka.Client.Kernel
   import Kafka.Client.Metadata
 
   export GroupMembership, ConsumerGroupV2State, ShareGroupState
@@ -269,6 +270,8 @@ module Kafka.Client.Group where
               Ok resp ->
                 if ne-i16 resp.error-code 0 then
                   Err (kafka-error-from-code resp.error-code "ConsumerGroupHeartbeat")
+                else if not (rebal-kernel-epoch-advances epoch resp.member-epoch) then
+                  Err (mk-kafka-error UnknownError "ConsumerGroupHeartbeat regressed member epoch")
                 else
                   Ok (ConsumerGroupV2State {
                     group-id = gid,
@@ -301,6 +304,8 @@ module Kafka.Client.Group where
               Ok resp ->
                 if ne-i16 resp.error-code 0 then
                   Err (kafka-error-from-code resp.error-code "ShareGroupHeartbeat")
+                else if not (rebal-kernel-epoch-advances epoch resp.member-epoch) then
+                  Err (mk-kafka-error UnknownError "ShareGroupHeartbeat regressed member epoch")
                 else
                   Ok (ShareGroupState {
                     group-id = gid,

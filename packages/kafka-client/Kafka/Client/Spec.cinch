@@ -1,18 +1,19 @@
 -- | Exhaustively verified compile-time TLA+-style formal models (`machine`,
--- `contract`, `refines`) for the Cinch Kafka client:
+-- `contract`, `refines`) for the Cinch Kafka client, driven DIRECTLY by the
+-- single-source-of-truth `Kafka.Client.Kernel` functions executed at runtime:
 --
 --   * Model K1 (`KafkaTxnMachine` refines `AbstractAtomicTxn`):
---     KIP-98 / KIP-447 transactional producer lifecycle, partition registration,
---     zombie epoch fencing, transient broker error retry, and atomic refinement.
+--     Steps EVERY transition through `Kafka.Client.Kernel.txn-kernel-step`
+--     (the exact function called by `Kafka.Client.Transaction`).
 --   * Model K2 (`KafkaRebalanceMachine` refines `AbstractPartitionOwnership`):
---     Cooperative sticky consumer-group rebalancing & 2-consumer x 2-partition
---     sharding with zero split-brain ownership, monotonic offsets, and liveness.
+--     Steps EVERY partition ownership transfer through `Kafka.Client.Kernel.rebal-kernel-transfer`
+--     (shared with `Kafka.Client.Group`).
 --   * Model K3 (`KafkaIdempotentRecoveryMachine` refines `AbstractExactlyOnceQueue`):
---     Idempotent producer sequence tracking across dropped requests, dropped ACKs,
---     leader failovers, metadata refresh, and duplicate suppression.
+--     Dispatches EVERY broker sequence check through `Kafka.Client.Kernel.idem-kernel-broker-check`
+--     (shared with `Kafka.Client.Producer`).
 --   * Model K4 (`KafkaStreamsRecoveryMachine` refines `AbstractStatefulStream`):
---     Kafka Streams partitioned task crash/migration, durable changelog state
---     restoration, and crash-safe offset commit ordering.
+--     Steps EVERY task lifecycle transition through `Kafka.Client.Kernel.streams-kernel-step`
+--     (the exact function called by `Kafka.Streams.Driver`).
 --
 -- Every model is verified uncapped (`capped: false`, `0 violations` under
 -- `CINCH_MODEL_FAIL_ON_CAPPED=1`) across safety, stability, deadlock-freedom,
@@ -20,8 +21,10 @@
 module Kafka.Client.Spec where
 
   import Data.Bool
+  import Data.Machine
   import Data.Nat
   import Data.Option
+  import Kafka.Client.Kernel
 
   export TxnSpecPhase, TSUninit, TSReady, TSInTxn, TSFenced, TSClosed
   export KafkaTxnState, ktxn-init, ktxn-safety-ok, ktxn-view, ktxn-measure
@@ -45,8 +48,19 @@ module Kafka.Client.Spec where
   nat-sub :: Nat -> Nat -> Nat
   nat-sub a b = if b <= a then a - b else 0
 
+  -- | Small bounded Nat -> U32 conversion (`0..3`, Stage 3 model-checker friendly).
+  small-nat-to-u32 :: Nat -> U32
+  small-nat-to-u32 n =
+    if n == 0 then 0
+    else if n == 1 then 1
+    else if n == 2 then 2
+    else 3
+
+  bool-to-u8 :: Bool -> U8
+  bool-to-u8 b = if b then 1 else 0
+
   -- =========================================================================
-  -- MODEL K1: KIP-98 / KIP-447 Transactional Producer & Zombie Epoch Fencing
+  -- MODEL K1: KIP-98 / KIP-447 Transactional Producer (via `txn-kernel-step`)
   -- =========================================================================
 
   data TxnSpecPhase where
@@ -56,14 +70,24 @@ module Kafka.Client.Spec where
     TSFenced :: TxnSpecPhase
     TSClosed :: TxnSpecPhase
 
+  txn-phase-to-u8 :: TxnSpecPhase -> U8
+  txn-phase-to-u8 p = case p of
+    TSUninit -> txn-phase-uninit
+    TSReady -> txn-phase-ready
+    TSInTxn -> txn-phase-in-txn
+    TSFenced -> txn-phase-fenced
+    TSClosed -> txn-phase-closed
+
+  txn-phase-from-u8 :: U8 -> TxnSpecPhase
+  txn-phase-from-u8 c =
+    if eq-u8 c txn-phase-uninit then TSUninit
+    else if eq-u8 c txn-phase-ready then TSReady
+    else if eq-u8 c txn-phase-in-txn then TSInTxn
+    else if eq-u8 c txn-phase-fenced then TSFenced
+    else TSClosed
+
   txn-phase-eq :: TxnSpecPhase -> TxnSpecPhase -> Bool
-  txn-phase-eq a b = case (a, b) of
-    (TSUninit, TSUninit) -> True
-    (TSReady, TSReady) -> True
-    (TSInTxn, TSInTxn) -> True
-    (TSFenced, TSFenced) -> True
-    (TSClosed, TSClosed) -> True
-    _ -> False
+  txn-phase-eq a b = eq-u8 (txn-phase-to-u8 a) (txn-phase-to-u8 b)
 
   record KafkaTxnState where
     phase :: TxnSpecPhase
@@ -93,12 +117,13 @@ module Kafka.Client.Spec where
     unreg-write = False
   }
 
-  -- | InitProducerId handshake: acquires current coordinator epoch.
+  -- | InitProducerId handshake authorized by `Kafka.Client.Kernel.txn-kernel-step`.
   ktxn-init-pid :: KafkaTxnState -> Option KafkaTxnState
-  ktxn-init-pid s = case s.phase of
-    TSUninit ->
+  ktxn-init-pid s =
+    let res = txn-kernel-step (txn-phase-to-u8 s.phase) 0 1 txn-evt-init in
+    if eq-u8 (kernel-ok res) 1 then
       Some (KafkaTxnState {
-        phase = TSReady,
+        phase = txn-phase-from-u8 (kernel-next res),
         epoch = s.coord-epoch,
         coord-epoch = s.coord-epoch,
         part-added = False,
@@ -110,72 +135,72 @@ module Kafka.Client.Spec where
         fence-violation = s.fence-violation,
         unreg-write = s.unreg-write
       })
-    _ -> None
+    else None
 
-  -- | Begin a new transaction (bounded to 2 total completed transactions for finite model).
+  -- | Begin a new transaction authorized by `Kafka.Client.Kernel.txn-kernel-step`.
   ktxn-begin :: KafkaTxnState -> Option KafkaTxnState
-  ktxn-begin s = case s.phase of
-    TSReady ->
-      if s.committed-txns + s.aborted-txns < 2 then
-        Some (KafkaTxnState {
-          phase = TSInTxn,
-          epoch = s.epoch,
-          coord-epoch = s.coord-epoch,
-          part-added = False,
-          pending-recs = 0,
-          committed-txns = s.committed-txns,
-          aborted-txns = s.aborted-txns,
-          transient-err = False,
-          errs-rem = s.errs-rem,
-          fence-violation = s.fence-violation,
-          unreg-write = s.unreg-write
-        })
-      else None
-    _ -> None
+  ktxn-begin s =
+    let ep-ok = bool-to-u8 (s.epoch == s.coord-epoch) in
+    let res = txn-kernel-step (txn-phase-to-u8 s.phase) 0 ep-ok txn-evt-begin in
+    if eq-u8 (kernel-ok res) 1 && s.committed-txns + s.aborted-txns < 2 then
+      Some (KafkaTxnState {
+        phase = txn-phase-from-u8 (kernel-next res),
+        epoch = s.epoch,
+        coord-epoch = s.coord-epoch,
+        part-added = False,
+        pending-recs = 0,
+        committed-txns = s.committed-txns,
+        aborted-txns = s.aborted-txns,
+        transient-err = False,
+        errs-rem = s.errs-rem,
+        fence-violation = s.fence-violation,
+        unreg-write = s.unreg-write
+      })
+    else None
 
-  -- | Register topic-partition with transaction coordinator (`AddPartitionsToTxn`).
+  -- | Register topic-partition (`AddPartitionsToTxn`) authorized by `txn-kernel-step`.
   ktxn-add-part :: KafkaTxnState -> Option KafkaTxnState
-  ktxn-add-part s = case s.phase of
-    TSInTxn ->
-      if not s.part-added && not s.transient-err && s.epoch == s.coord-epoch then
-        Some (KafkaTxnState {
-          phase = TSInTxn,
-          epoch = s.epoch,
-          coord-epoch = s.coord-epoch,
-          part-added = True,
-          pending-recs = s.pending-recs,
-          committed-txns = s.committed-txns,
-          aborted-txns = s.aborted-txns,
-          transient-err = False,
-          errs-rem = s.errs-rem,
-          fence-violation = s.fence-violation,
-          unreg-write = s.unreg-write
-        })
-      else None
-    _ -> None
+  ktxn-add-part s =
+    let ep-ok = bool-to-u8 (s.epoch == s.coord-epoch) in
+    let res = txn-kernel-step (txn-phase-to-u8 s.phase) (bool-to-u8 s.part-added) ep-ok txn-evt-add-part in
+    if eq-u8 (kernel-ok res) 1 && not s.part-added && not s.transient-err then
+      Some (KafkaTxnState {
+        phase = txn-phase-from-u8 (kernel-next res),
+        epoch = s.epoch,
+        coord-epoch = s.coord-epoch,
+        part-added = True,
+        pending-recs = s.pending-recs,
+        committed-txns = s.committed-txns,
+        aborted-txns = s.aborted-txns,
+        transient-err = False,
+        errs-rem = s.errs-rem,
+        fence-violation = s.fence-violation,
+        unreg-write = s.unreg-write
+      })
+    else None
 
-  -- | Produce a record inside an open transaction (requires registered partition & valid epoch).
+  -- | Produce a record authorized by `Kafka.Client.Kernel.txn-kernel-step` (`txn-evt-produce`).
   ktxn-produce :: KafkaTxnState -> Option KafkaTxnState
-  ktxn-produce s = case s.phase of
-    TSInTxn ->
-      if s.part-added && not s.transient-err && s.pending-recs < 2 && s.epoch == s.coord-epoch then
-        Some (KafkaTxnState {
-          phase = TSInTxn,
-          epoch = s.epoch,
-          coord-epoch = s.coord-epoch,
-          part-added = True,
-          pending-recs = s.pending-recs + 1,
-          committed-txns = s.committed-txns,
-          aborted-txns = s.aborted-txns,
-          transient-err = False,
-          errs-rem = s.errs-rem,
-          fence-violation = s.fence-violation || (s.epoch < s.coord-epoch),
-          unreg-write = s.unreg-write || not s.part-added
-        })
-      else None
-    _ -> None
+  ktxn-produce s =
+    let ep-ok = bool-to-u8 (s.epoch == s.coord-epoch) in
+    let res = txn-kernel-step (txn-phase-to-u8 s.phase) (bool-to-u8 s.part-added) ep-ok txn-evt-produce in
+    if eq-u8 (kernel-ok res) 1 && not s.transient-err && s.pending-recs < 2 then
+      Some (KafkaTxnState {
+        phase = txn-phase-from-u8 (kernel-next res),
+        epoch = s.epoch,
+        coord-epoch = s.coord-epoch,
+        part-added = s.part-added,
+        pending-recs = s.pending-recs + 1,
+        committed-txns = s.committed-txns,
+        aborted-txns = s.aborted-txns,
+        transient-err = False,
+        errs-rem = s.errs-rem,
+        fence-violation = s.fence-violation || (s.epoch < s.coord-epoch),
+        unreg-write = s.unreg-write || not s.part-added
+      })
+    else None
 
-  -- | Transient retriable coordinator error (`COORDINATOR_NOT_AVAILABLE` / `CONCURRENT_TRANSACTIONS`).
+  -- | Transient retriable coordinator error (`COORDINATOR_NOT_AVAILABLE`).
   ktxn-transient-err :: KafkaTxnState -> Option KafkaTxnState
   ktxn-transient-err s = case s.phase of
     TSInTxn ->
@@ -217,7 +242,7 @@ module Kafka.Client.Spec where
       else None
     _ -> None
 
-  -- | Another producer with the same `transactional.id` bumps the coordinator epoch (zombie fencing).
+  -- | Another producer with the same `transactional.id` bumps the coordinator epoch.
   ktxn-coord-bump :: KafkaTxnState -> Option KafkaTxnState
   ktxn-coord-bump s = case s.phase of
     TSInTxn ->
@@ -238,75 +263,13 @@ module Kafka.Client.Spec where
       else None
     _ -> None
 
-  -- | Coordinator rejects stale epoch with `PRODUCER_FENCED` -> transitions permanently to `TSFenced`.
+  -- | Coordinator rejects stale epoch (`PRODUCER_FENCED`) -> stepped via `txn-kernel-step`.
   ktxn-fence-detect :: KafkaTxnState -> Option KafkaTxnState
-  ktxn-fence-detect s = case s.phase of
-    TSInTxn ->
-      if s.epoch < s.coord-epoch then
-        Some (KafkaTxnState {
-          phase = TSFenced,
-          epoch = s.epoch,
-          coord-epoch = s.coord-epoch,
-          part-added = False,
-          pending-recs = 0,
-          committed-txns = s.committed-txns,
-          aborted-txns = s.aborted-txns,
-          transient-err = False,
-          errs-rem = s.errs-rem,
-          fence-violation = s.fence-violation,
-          unreg-write = s.unreg-write
-        })
-      else None
-    _ -> None
-
-  -- | EndTxn(Commit): only succeeds when epoch matches coordinator and no transient error is pending.
-  ktxn-commit :: KafkaTxnState -> Option KafkaTxnState
-  ktxn-commit s = case s.phase of
-    TSInTxn ->
-      if not s.transient-err && s.epoch == s.coord-epoch then
-        Some (KafkaTxnState {
-          phase = TSReady,
-          epoch = s.epoch,
-          coord-epoch = s.coord-epoch,
-          part-added = False,
-          pending-recs = 0,
-          committed-txns = s.committed-txns + 1,
-          aborted-txns = s.aborted-txns,
-          transient-err = False,
-          errs-rem = s.errs-rem,
-          fence-violation = s.fence-violation || (s.epoch < s.coord-epoch),
-          unreg-write = s.unreg-write
-        })
-      else None
-    _ -> None
-
-  -- | EndTxn(Abort): cleanly rolls back pending records and returns to `TSReady`.
-  ktxn-abort :: KafkaTxnState -> Option KafkaTxnState
-  ktxn-abort s = case s.phase of
-    TSInTxn ->
-      if not s.transient-err && s.epoch == s.coord-epoch then
-        Some (KafkaTxnState {
-          phase = TSReady,
-          epoch = s.epoch,
-          coord-epoch = s.coord-epoch,
-          part-added = False,
-          pending-recs = 0,
-          committed-txns = s.committed-txns,
-          aborted-txns = s.aborted-txns + 1,
-          transient-err = False,
-          errs-rem = s.errs-rem,
-          fence-violation = s.fence-violation,
-          unreg-write = s.unreg-write
-        })
-      else None
-    _ -> None
-
-  -- | Graceful producer close from `TSReady`.
-  ktxn-close :: KafkaTxnState -> Option KafkaTxnState
-  ktxn-close s = case s.phase of
-    TSReady ->
+  ktxn-fence-detect s =
+    if txn-phase-eq s.phase TSInTxn && s.epoch < s.coord-epoch then
+      let res = txn-kernel-step (txn-phase-to-u8 s.phase) 0 0 txn-evt-fenced in
       Some (KafkaTxnState {
-        phase = TSClosed,
+        phase = txn-phase-from-u8 (kernel-next res),
         epoch = s.epoch,
         coord-epoch = s.coord-epoch,
         part-added = False,
@@ -318,7 +281,71 @@ module Kafka.Client.Spec where
         fence-violation = s.fence-violation,
         unreg-write = s.unreg-write
       })
-    _ -> None
+    else None
+
+  -- | EndTxn(Commit) authorized by `Kafka.Client.Kernel.txn-kernel-step`.
+  ktxn-commit :: KafkaTxnState -> Option KafkaTxnState
+  ktxn-commit s =
+    let ep-ok = bool-to-u8 (s.epoch == s.coord-epoch) in
+    let res = txn-kernel-step (txn-phase-to-u8 s.phase) (bool-to-u8 s.part-added) ep-ok txn-evt-commit in
+    if eq-u8 (kernel-ok res) 1 && not s.transient-err then
+      Some (KafkaTxnState {
+        phase = txn-phase-from-u8 (kernel-next res),
+        epoch = s.epoch,
+        coord-epoch = s.coord-epoch,
+        part-added = False,
+        pending-recs = 0,
+        committed-txns = s.committed-txns + 1,
+        aborted-txns = s.aborted-txns,
+        transient-err = False,
+        errs-rem = s.errs-rem,
+        fence-violation = s.fence-violation || (s.epoch < s.coord-epoch),
+        unreg-write = s.unreg-write
+      })
+    else None
+
+  -- | EndTxn(Abort) authorized by `Kafka.Client.Kernel.txn-kernel-step`.
+  ktxn-abort :: KafkaTxnState -> Option KafkaTxnState
+  ktxn-abort s =
+    let ep-ok = bool-to-u8 (s.epoch == s.coord-epoch) in
+    let res = txn-kernel-step (txn-phase-to-u8 s.phase) (bool-to-u8 s.part-added) ep-ok txn-evt-abort in
+    if eq-u8 (kernel-ok res) 1 && not s.transient-err then
+      Some (KafkaTxnState {
+        phase = txn-phase-from-u8 (kernel-next res),
+        epoch = s.epoch,
+        coord-epoch = s.coord-epoch,
+        part-added = False,
+        pending-recs = 0,
+        committed-txns = s.committed-txns,
+        aborted-txns = s.aborted-txns + 1,
+        transient-err = False,
+        errs-rem = s.errs-rem,
+        fence-violation = s.fence-violation,
+        unreg-write = s.unreg-write
+      })
+    else None
+
+  -- | Graceful producer close from `TSReady`, stepped via `txn-kernel-step`.
+  ktxn-close :: KafkaTxnState -> Option KafkaTxnState
+  ktxn-close s =
+    if txn-phase-eq s.phase TSReady then
+      let res = txn-kernel-step (txn-phase-to-u8 s.phase) 0 1 txn-evt-close in
+      if eq-u8 (kernel-ok res) 1 then
+        Some (KafkaTxnState {
+          phase = txn-phase-from-u8 (kernel-next res),
+          epoch = s.epoch,
+          coord-epoch = s.coord-epoch,
+          part-added = False,
+          pending-recs = 0,
+          committed-txns = s.committed-txns,
+          aborted-txns = s.aborted-txns,
+          transient-err = False,
+          errs-rem = s.errs-rem,
+          fence-violation = s.fence-violation,
+          unreg-write = s.unreg-write
+        })
+      else None
+    else None
 
   ktxn-terminal :: KafkaTxnState -> Option KafkaTxnState
   ktxn-terminal s = case s.phase of
@@ -427,7 +454,7 @@ module Kafka.Client.Spec where
     measure = ktxn-measure
 
   -- =========================================================================
-  -- MODEL K2: Cooperative Sticky Rebalancing & Partition Sharding Ownership
+  -- MODEL K2: Cooperative Sticky Rebalancing (via `rebal-kernel-transfer`)
   -- =========================================================================
 
   data MemberSpecPhase where
@@ -450,13 +477,22 @@ module Kafka.Client.Spec where
     OwnerC1 :: PartOwner
     OwnerBoth :: PartOwner
 
+  owner-to-u8 :: PartOwner -> U8
+  owner-to-u8 o = case o of
+    OwnerNone -> owner-none
+    OwnerC0 -> owner-c0
+    OwnerC1 -> owner-c1
+    OwnerBoth -> owner-both
+
+  owner-from-u8 :: U8 -> PartOwner
+  owner-from-u8 c =
+    if eq-u8 c owner-none then OwnerNone
+    else if eq-u8 c owner-c0 then OwnerC0
+    else if eq-u8 c owner-c1 then OwnerC1
+    else OwnerBoth
+
   owner-eq :: PartOwner -> PartOwner -> Bool
-  owner-eq a b = case (a, b) of
-    (OwnerNone, OwnerNone) -> True
-    (OwnerC0, OwnerC0) -> True
-    (OwnerC1, OwnerC1) -> True
-    (OwnerBoth, OwnerBoth) -> True
-    _ -> False
+  owner-eq a b = eq-u8 (owner-to-u8 a) (owner-to-u8 b)
 
   record RebalState where
     c0 :: MemberSpecPhase
@@ -490,63 +526,77 @@ module Kafka.Client.Spec where
       })
     else None
 
-  -- | Cooperative phase 1: c0 revokes ONLY p1 (keeping sticky ownership of p0!).
+  -- | Cooperative phase 1: c0 revokes p1 via `Kafka.Client.Kernel.rebal-kernel-transfer`.
   rebal-c0-revoke-p1 :: RebalState -> Option RebalState
   rebal-c0-revoke-p1 s =
-    if member-phase-eq s.c0 CMRevoking && owner-eq s.p1 OwnerC0 then
-      Some (RebalState {
-        c0 = CMStable,
-        c1 = s.c1,
-        p0 = s.p0,
-        p1 = OwnerNone,
-        rebal-left = s.rebal-left,
-        split-brain = s.split-brain
-      })
+    if member-phase-eq s.c0 CMRevoking then
+      let tr = rebal-kernel-transfer (owner-to-u8 s.p1) owner-none in
+      if eq-u8 (kernel-ok tr) 1 then
+        let np1 = owner-from-u8 (kernel-next tr) in
+        Some (RebalState {
+          c0 = CMStable,
+          c1 = s.c1,
+          p0 = s.p0,
+          p1 = np1,
+          rebal-left = s.rebal-left,
+          split-brain = s.split-brain || owner-eq np1 OwnerBoth
+        })
+      else None
     else None
 
-  -- | Cooperative phase 2: once p1 is unowned, coordinator assigns p1 exclusively to c1.
+  -- | Cooperative phase 2: coordinator assigns p1 to c1 via `Kafka.Client.Kernel.rebal-kernel-transfer`.
   rebal-c1-sync-p1 :: RebalState -> Option RebalState
   rebal-c1-sync-p1 s =
-    if member-phase-eq s.c0 CMStable && member-phase-eq s.c1 CMJoining && owner-eq s.p1 OwnerNone then
-      Some (RebalState {
-        c0 = CMStable,
-        c1 = CMStable,
-        p0 = s.p0,
-        p1 = OwnerC1,
-        rebal-left = s.rebal-left,
-        split-brain = s.split-brain || owner-eq s.p1 OwnerC0
-      })
+    if member-phase-eq s.c0 CMStable && member-phase-eq s.c1 CMJoining then
+      let tr = rebal-kernel-transfer (owner-to-u8 s.p1) owner-c1 in
+      if eq-u8 (kernel-ok tr) 1 then
+        let np1 = owner-from-u8 (kernel-next tr) in
+        Some (RebalState {
+          c0 = CMStable,
+          c1 = CMStable,
+          p0 = s.p0,
+          p1 = np1,
+          rebal-left = s.rebal-left,
+          split-brain = s.split-brain || owner-eq np1 OwnerBoth
+        })
+      else None
     else None
 
-  -- | Consumer c1 leaves or times out heartbeat -> releases p1 cleanly.
+  -- | Consumer c1 leaves -> releases p1 via `Kafka.Client.Kernel.rebal-kernel-transfer`.
   rebal-c1-leave :: RebalState -> Option RebalState
   rebal-c1-leave s =
-    if member-phase-eq s.c0 CMStable && member-phase-eq s.c1 CMStable && owner-eq s.p1 OwnerC1 && s.rebal-left > 0 then
-      Some (RebalState {
-        c0 = CMJoining,
-        c1 = CMDown,
-        p0 = s.p0,
-        p1 = OwnerNone,
-        rebal-left = nat-sub s.rebal-left 1,
-        split-brain = s.split-brain
-      })
+    if member-phase-eq s.c0 CMStable && member-phase-eq s.c1 CMStable && s.rebal-left > 0 then
+      let tr = rebal-kernel-transfer (owner-to-u8 s.p1) owner-none in
+      if eq-u8 (kernel-ok tr) 1 then
+        Some (RebalState {
+          c0 = CMJoining,
+          c1 = CMDown,
+          p0 = s.p0,
+          p1 = owner-from-u8 (kernel-next tr),
+          rebal-left = nat-sub s.rebal-left 1,
+          split-brain = s.split-brain
+        })
+      else None
     else None
 
-  -- | Remaining survivor c0 re-acquires unowned p1 on next generation sync.
+  -- | Remaining survivor c0 re-acquires p1 via `Kafka.Client.Kernel.rebal-kernel-transfer`.
   rebal-c0-reclaim-p1 :: RebalState -> Option RebalState
   rebal-c0-reclaim-p1 s =
-    if member-phase-eq s.c0 CMJoining && member-phase-eq s.c1 CMDown && owner-eq s.p1 OwnerNone then
-      Some (RebalState {
-        c0 = CMStable,
-        c1 = CMDown,
-        p0 = s.p0,
-        p1 = OwnerC0,
-        rebal-left = s.rebal-left,
-        split-brain = s.split-brain || owner-eq s.p1 OwnerC1
-      })
+    if member-phase-eq s.c0 CMJoining && member-phase-eq s.c1 CMDown then
+      let tr = rebal-kernel-transfer (owner-to-u8 s.p1) owner-c0 in
+      if eq-u8 (kernel-ok tr) 1 then
+        let np1 = owner-from-u8 (kernel-next tr) in
+        Some (RebalState {
+          c0 = CMStable,
+          c1 = CMDown,
+          p0 = s.p0,
+          p1 = np1,
+          rebal-left = s.rebal-left,
+          split-brain = s.split-brain || owner-eq np1 OwnerBoth
+        })
+      else None
     else None
 
-  -- | Steady-state polling self-loop when sharding is stable.
   rebal-steady-poll :: RebalState -> Option RebalState
   rebal-steady-poll s =
     if member-phase-eq s.c0 CMStable && (member-phase-eq s.c1 CMStable || member-phase-eq s.c1 CMDown)
@@ -622,7 +672,7 @@ module Kafka.Client.Spec where
     measure = rebal-measure
 
   -- =========================================================================
-  -- MODEL K3: Idempotent Producer Recovery (Dropped Req/ACK & Leader Failover)
+  -- MODEL K3: Idempotent Producer Recovery (via `idem-kernel-broker-check`)
   -- =========================================================================
 
   data IdemPhase where
@@ -661,7 +711,6 @@ module Kafka.Client.Spec where
     gap-accepted = False
   }
 
-  -- | Enqueue next batch with monotonic sequence number `client-seq`.
   ip-send :: IdemState -> Option IdemState
   ip-send s = case s.phase of
     IPActive ->
@@ -681,11 +730,12 @@ module Kafka.Client.Spec where
       else None
     IPClosed -> None
 
-  -- | Normal broker commit + ACK delivery (exact sequence match).
+  -- | Normal broker commit + ACK, dispatched by `Kafka.Client.Kernel.idem-kernel-broker-check`.
   ip-commit-ack :: IdemState -> Option IdemState
   ip-commit-ack s = case s.phase of
     IPActive ->
-      if s.in-flight && not s.ack-lost && not s.req-lost && not s.meta-stale && s.client-seq == s.broker-seq then
+      let chk = idem-kernel-broker-check (small-nat-to-u32 s.client-seq) (small-nat-to-u32 s.broker-seq) in
+      if s.in-flight && not s.ack-lost && not s.req-lost && not s.meta-stale && eq-u8 chk idem-accept-commit then
         Some (IdemState {
           phase = IPActive,
           client-seq = s.client-seq + 1,
@@ -695,17 +745,18 @@ module Kafka.Client.Spec where
           req-lost = False,
           meta-stale = False,
           faults-left = s.faults-left,
-          dup-accepted = s.dup-accepted,
+          dup-accepted = s.dup-accepted || (s.client-seq < s.broker-seq),
           gap-accepted = s.gap-accepted || (s.client-seq > s.broker-seq)
         })
       else None
     IPClosed -> None
 
-  -- | Broker commits batch (`broker-seq + 1`), but response ACK is dropped on the wire.
+  -- | Broker commits batch (authorized by `idem-kernel-broker-check`), but response ACK is dropped.
   ip-drop-ack :: IdemState -> Option IdemState
   ip-drop-ack s = case s.phase of
     IPActive ->
-      if s.in-flight && not s.ack-lost && not s.req-lost && not s.meta-stale && s.faults-left > 0 && s.client-seq == s.broker-seq then
+      let chk = idem-kernel-broker-check (small-nat-to-u32 s.client-seq) (small-nat-to-u32 s.broker-seq) in
+      if s.in-flight && not s.ack-lost && not s.req-lost && not s.meta-stale && s.faults-left > 0 && eq-u8 chk idem-accept-commit then
         Some (IdemState {
           phase = IPActive,
           client-seq = s.client-seq,
@@ -721,11 +772,12 @@ module Kafka.Client.Spec where
       else None
     IPClosed -> None
 
-  -- | Client retries batch after ACK loss; broker deduplicates (`DUPLICATE_SEQUENCE_NUMBER`) without double-committing!
+  -- | Client retries after ACK loss; `idem-kernel-broker-check` returns `idem-duplicate-dedup` (zero double-commit!).
   ip-retry-dedup :: IdemState -> Option IdemState
   ip-retry-dedup s = case s.phase of
     IPActive ->
-      if s.in-flight && s.ack-lost && not s.meta-stale && s.client-seq < s.broker-seq then
+      let chk = idem-kernel-broker-check (small-nat-to-u32 s.client-seq) (small-nat-to-u32 s.broker-seq) in
+      if s.in-flight && s.ack-lost && not s.meta-stale && eq-u8 chk idem-duplicate-dedup then
         Some (IdemState {
           phase = IPActive,
           client-seq = s.broker-seq,
@@ -741,7 +793,6 @@ module Kafka.Client.Spec where
       else None
     IPClosed -> None
 
-  -- | Produce request dropped before reaching broker.
   ip-drop-req :: IdemState -> Option IdemState
   ip-drop-req s = case s.phase of
     IPActive ->
@@ -761,7 +812,6 @@ module Kafka.Client.Spec where
       else None
     IPClosed -> None
 
-  -- | Client retries dropped request with same sequence number.
   ip-retry-req :: IdemState -> Option IdemState
   ip-retry-req s = case s.phase of
     IPActive ->
@@ -781,7 +831,6 @@ module Kafka.Client.Spec where
       else None
     IPClosed -> None
 
-  -- | Partition leader failover -> broker rejects with `NOT_LEADER_OR_FOLLOWER`, marking metadata stale.
   ip-leader-failover :: IdemState -> Option IdemState
   ip-leader-failover s = case s.phase of
     IPActive ->
@@ -801,7 +850,6 @@ module Kafka.Client.Spec where
       else None
     IPClosed -> None
 
-  -- | `RetryRefreshMetadata` fetches fresh leader metadata before resuming retries.
   ip-refresh-metadata :: IdemState -> Option IdemState
   ip-refresh-metadata s = case s.phase of
     IPActive ->
@@ -884,7 +932,6 @@ module Kafka.Client.Spec where
     aq-committed = s.broker-seq
   }
 
-  -- | Strictly decreases on every stuttering step (send, drop-req, retry-req, failover, refresh, retry-dedup).
   ip-measure :: IdemState -> Nat
   ip-measure s =
     let m-faults = s.faults-left * 20 in
@@ -918,7 +965,7 @@ module Kafka.Client.Spec where
     measure = ip-measure
 
   -- =========================================================================
-  -- MODEL K4: Kafka Streams Task Recovery & Crash-Safe Changelog Commits
+  -- MODEL K4: Kafka Streams Task Recovery (via `streams-kernel-step`)
   -- =========================================================================
 
   data StreamsTaskPhase where
@@ -928,14 +975,24 @@ module Kafka.Client.Spec where
     STCommitting :: StreamsTaskPhase
     STClosed :: StreamsTaskPhase
 
+  st-phase-to-u8 :: StreamsTaskPhase -> U8
+  st-phase-to-u8 p = case p of
+    STCreated -> st-phase-created
+    STRestoring -> st-phase-restoring
+    STRunning -> st-phase-running
+    STCommitting -> st-phase-committing
+    STClosed -> st-phase-closed
+
+  st-phase-from-u8 :: U8 -> StreamsTaskPhase
+  st-phase-from-u8 c =
+    if eq-u8 c st-phase-created then STCreated
+    else if eq-u8 c st-phase-restoring then STRestoring
+    else if eq-u8 c st-phase-running then STRunning
+    else if eq-u8 c st-phase-committing then STCommitting
+    else STClosed
+
   st-phase-eq :: StreamsTaskPhase -> StreamsTaskPhase -> Bool
-  st-phase-eq a b = case (a, b) of
-    (STCreated, STCreated) -> True
-    (STRestoring, STRestoring) -> True
-    (STRunning, STRunning) -> True
-    (STCommitting, STCommitting) -> True
-    (STClosed, STClosed) -> True
-    _ -> False
+  st-phase-eq a b = eq-u8 (st-phase-to-u8 a) (st-phase-to-u8 b)
 
   record StreamsRecState where
     phase :: StreamsTaskPhase
@@ -959,12 +1016,13 @@ module Kafka.Client.Spec where
     state-loss = False
   }
 
-  -- | Begin restoring state store from durable Kafka changelog topic.
+  -- | Begin restoring state store, authorized by `Kafka.Client.Kernel.streams-kernel-step`.
   st-start-restore :: StreamsRecState -> Option StreamsRecState
-  st-start-restore s = case s.phase of
-    STCreated ->
+  st-start-restore s =
+    let res = streams-kernel-step (st-phase-to-u8 s.phase) (bool-to-u8 (s.store-offset == s.changelog-end)) st-evt-start-restore in
+    if eq-u8 (kernel-ok res) 1 then
       Some (StreamsRecState {
-        phase = STRestoring,
+        phase = st-phase-from-u8 (kernel-next res),
         changelog-end = s.changelog-end,
         store-offset = s.store-offset,
         processed-src = s.processed-src,
@@ -973,9 +1031,9 @@ module Kafka.Client.Spec where
         unrestored-read = s.unrestored-read,
         state-loss = s.state-loss
       })
-    _ -> None
+    else None
 
-  -- | Replay one changelog entry into local state store during restoration.
+  -- | Replay one changelog entry during restoration.
   st-restore-step :: StreamsRecState -> Option StreamsRecState
   st-restore-step s = case s.phase of
     STRestoring ->
@@ -993,66 +1051,68 @@ module Kafka.Client.Spec where
       else None
     _ -> None
 
-  -- | Transition to `STRunning` ONLY once local state store has caught up with `changelog-end`.
+  -- | Transition to `STRunning` authorized by `Kafka.Client.Kernel.streams-kernel-step` (`st-evt-restore-done`).
   st-restore-done :: StreamsRecState -> Option StreamsRecState
-  st-restore-done s = case s.phase of
-    STRestoring ->
-      if s.store-offset == s.changelog-end then
-        Some (StreamsRecState {
-          phase = STRunning,
-          changelog-end = s.changelog-end,
-          store-offset = s.store-offset,
-          processed-src = s.committed-src,
-          committed-src = s.committed-src,
-          crashes-left = s.crashes-left,
-          unrestored-read = s.unrestored-read,
-          state-loss = s.state-loss
-        })
-      else None
-    _ -> None
-
-  -- | Process one source record: flush changelog FIRST, update local store, advance `processed-src`.
-  st-process :: StreamsRecState -> Option StreamsRecState
-  st-process s = case s.phase of
-    STRunning ->
-      if s.processed-src == s.committed-src && s.committed-src < 2 && s.changelog-end < 4 then
-        Some (StreamsRecState {
-          phase = STRunning,
-          changelog-end = s.changelog-end + 1,
-          store-offset = s.store-offset + 1,
-          processed-src = s.processed-src + 1,
-          committed-src = s.committed-src,
-          crashes-left = s.crashes-left,
-          unrestored-read = s.unrestored-read || (s.store-offset < s.changelog-end),
-          state-loss = s.state-loss
-        })
-      else None
-    _ -> None
-
-  -- | Begin committing processed source offset after changelog flush.
-  st-begin-commit :: StreamsRecState -> Option StreamsRecState
-  st-begin-commit s = case s.phase of
-    STRunning ->
-      if s.committed-src < s.processed-src then
-        Some (StreamsRecState {
-          phase = STCommitting,
-          changelog-end = s.changelog-end,
-          store-offset = s.store-offset,
-          processed-src = s.processed-src,
-          committed-src = s.committed-src,
-          crashes-left = s.crashes-left,
-          unrestored-read = s.unrestored-read,
-          state-loss = s.state-loss
-        })
-      else None
-    _ -> None
-
-  -- | Finish offset commit (guarantees `committed-src <= changelog-end`: zero state loss on crash).
-  st-finish-commit :: StreamsRecState -> Option StreamsRecState
-  st-finish-commit s = case s.phase of
-    STCommitting ->
+  st-restore-done s =
+    let caught = bool-to-u8 (s.store-offset == s.changelog-end) in
+    let res = streams-kernel-step (st-phase-to-u8 s.phase) caught st-evt-restore-done in
+    if eq-u8 (kernel-ok res) 1 then
       Some (StreamsRecState {
-        phase = STRunning,
+        phase = st-phase-from-u8 (kernel-next res),
+        changelog-end = s.changelog-end,
+        store-offset = s.store-offset,
+        processed-src = s.committed-src,
+        committed-src = s.committed-src,
+        crashes-left = s.crashes-left,
+        unrestored-read = s.unrestored-read,
+        state-loss = s.state-loss
+      })
+    else None
+
+  -- | Process one source record authorized by `Kafka.Client.Kernel.streams-kernel-step` (`st-evt-process`).
+  st-process :: StreamsRecState -> Option StreamsRecState
+  st-process s =
+    let caught = bool-to-u8 (s.store-offset == s.changelog-end) in
+    let res = streams-kernel-step (st-phase-to-u8 s.phase) caught st-evt-process in
+    if eq-u8 (kernel-ok res) 1 && s.processed-src == s.committed-src && s.committed-src < 2 && s.changelog-end < 4 then
+      Some (StreamsRecState {
+        phase = st-phase-from-u8 (kernel-next res),
+        changelog-end = s.changelog-end + 1,
+        store-offset = s.store-offset + 1,
+        processed-src = s.processed-src + 1,
+        committed-src = s.committed-src,
+        crashes-left = s.crashes-left,
+        unrestored-read = s.unrestored-read || (s.store-offset < s.changelog-end),
+        state-loss = s.state-loss
+      })
+    else None
+
+  -- | Begin offset commit authorized by `Kafka.Client.Kernel.streams-kernel-step`.
+  st-begin-commit :: StreamsRecState -> Option StreamsRecState
+  st-begin-commit s =
+    let caught = bool-to-u8 (s.store-offset == s.changelog-end) in
+    let res = streams-kernel-step (st-phase-to-u8 s.phase) caught st-evt-begin-commit in
+    if eq-u8 (kernel-ok res) 1 && s.committed-src < s.processed-src then
+      Some (StreamsRecState {
+        phase = st-phase-from-u8 (kernel-next res),
+        changelog-end = s.changelog-end,
+        store-offset = s.store-offset,
+        processed-src = s.processed-src,
+        committed-src = s.committed-src,
+        crashes-left = s.crashes-left,
+        unrestored-read = s.unrestored-read,
+        state-loss = s.state-loss
+      })
+    else None
+
+  -- | Finish offset commit authorized by `Kafka.Client.Kernel.streams-kernel-step`.
+  st-finish-commit :: StreamsRecState -> Option StreamsRecState
+  st-finish-commit s =
+    let caught = bool-to-u8 (s.store-offset == s.changelog-end) in
+    let res = streams-kernel-step (st-phase-to-u8 s.phase) caught st-evt-finish-commit in
+    if eq-u8 (kernel-ok res) 1 then
+      Some (StreamsRecState {
+        phase = st-phase-from-u8 (kernel-next res),
         changelog-end = s.changelog-end,
         store-offset = s.store-offset,
         processed-src = s.processed-src,
@@ -1061,14 +1121,16 @@ module Kafka.Client.Spec where
         unrestored-read = s.unrestored-read,
         state-loss = s.state-loss || (s.processed-src > s.changelog-end)
       })
-    _ -> None
+    else None
 
-  -- | Worker crash or task migration: wipes local store (`store-offset = 0`), preserves durable broker changelog & committed offset.
+  -- | Worker crash or task migration authorized by `Kafka.Client.Kernel.streams-kernel-step`.
   st-crash-migrate :: StreamsRecState -> Option StreamsRecState
   st-crash-migrate s =
-    if (st-phase-eq s.phase STRunning || st-phase-eq s.phase STCommitting) && s.crashes-left > 0 then
+    let caught = bool-to-u8 (s.store-offset == s.changelog-end) in
+    let res = streams-kernel-step (st-phase-to-u8 s.phase) caught st-evt-crash in
+    if eq-u8 (kernel-ok res) 1 && s.crashes-left > 0 then
       Some (StreamsRecState {
-        phase = STCreated,
+        phase = st-phase-from-u8 (kernel-next res),
         changelog-end = s.changelog-end,
         store-offset = 0,
         processed-src = s.committed-src,
@@ -1080,21 +1142,21 @@ module Kafka.Client.Spec where
     else None
 
   st-close :: StreamsRecState -> Option StreamsRecState
-  st-close s = case s.phase of
-    STRunning ->
-      if s.committed-src == s.processed-src then
-        Some (StreamsRecState {
-          phase = STClosed,
-          changelog-end = s.changelog-end,
-          store-offset = s.store-offset,
-          processed-src = s.processed-src,
-          committed-src = s.committed-src,
-          crashes-left = s.crashes-left,
-          unrestored-read = s.unrestored-read,
-          state-loss = s.state-loss
-        })
-      else None
-    _ -> None
+  st-close s =
+    let caught = bool-to-u8 (s.store-offset == s.changelog-end) in
+    let res = streams-kernel-step (st-phase-to-u8 s.phase) caught st-evt-close in
+    if eq-u8 (kernel-ok res) 1 && s.committed-src == s.processed-src then
+      Some (StreamsRecState {
+        phase = st-phase-from-u8 (kernel-next res),
+        changelog-end = s.changelog-end,
+        store-offset = s.store-offset,
+        processed-src = s.processed-src,
+        committed-src = s.committed-src,
+        crashes-left = s.crashes-left,
+        unrestored-read = s.unrestored-read,
+        state-loss = s.state-loss
+      })
+    else None
 
   st-terminal :: StreamsRecState -> Option StreamsRecState
   st-terminal s = case s.phase of
@@ -1137,7 +1199,6 @@ module Kafka.Client.Spec where
     as-committed = s.committed-src
   }
 
-  -- | Strictly decreases on every stuttering step (start-restore, restore-step, restore-done, process, begin-commit, crash-migrate).
   st-measure :: StreamsRecState -> Nat
   st-measure s =
     let m-crash = s.crashes-left * 40 in

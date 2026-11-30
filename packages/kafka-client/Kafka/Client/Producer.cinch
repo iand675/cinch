@@ -30,6 +30,7 @@ module Kafka.Client.Producer where
   import Kafka.Protocol.Generated.InitProducerIdResponse as IpiResp
   import Kafka.Network.Connection
   import Kafka.Client.Config
+  import Kafka.Client.Kernel
   import Kafka.Client.Metadata
   import Kafka.Client.Murmur2
   import Kafka.Client.BatchAccumulator
@@ -194,10 +195,10 @@ module Kafka.Client.Producer where
 
   bump-seq :: TopicPartition -> I32 -> List PartitionSeq -> List PartitionSeq
   bump-seq target-tp delta xs = case xs of
-    Nil -> [PartitionSeq { tp = target-tp, next-seq = delta }]
+    Nil -> [PartitionSeq { tp = target-tp, next-seq = idem-kernel-advance-seq 0 delta }]
     Cons ps rest ->
       if topic-partition-eq ps.tp target-tp then
-        Cons (PartitionSeq { tp = ps.tp, next-seq = wrapping-add-i32 ps.next-seq delta }) rest
+        Cons (PartitionSeq { tp = ps.tp, next-seq = idem-kernel-advance-seq ps.next-seq delta }) rest
       else Cons ps (bump-seq target-tp delta rest)
 
   now-ms :: forall (r :: Region). using (io :: Io r) => Unit ->{IO r} I64

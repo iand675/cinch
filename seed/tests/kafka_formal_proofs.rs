@@ -30,6 +30,10 @@ fn kafka_client_spec_four_machines_refinements_uncapped_zero_violations() {
         "kafka_client_spec_models",
         &[
             (
+                "Kafka.Client.Kernel.cinch",
+                include_str!("../../packages/kafka-client/Kafka/Client/Kernel.cinch"),
+            ),
+            (
                 "Kafka.Client.Spec.cinch",
                 include_str!("../../packages/kafka-client/Kafka/Client/Spec.cinch"),
             ),
@@ -37,6 +41,7 @@ fn kafka_client_spec_four_machines_refinements_uncapped_zero_violations() {
                 "Main.cinch",
                 r#"module Main where
   import Data.Int
+  import Kafka.Client.Kernel
   import Kafka.Client.Spec
   main :: Int
   main = 0
@@ -220,5 +225,45 @@ fn formal_proofs_are_mutation_sensitive_and_catch_real_bugs() {
     assert!(
         check_sources(buggy_snappy, "buggy-snappy.cinch").is_err(),
         "bv_decide must disprove corrupted Snappy CRC-32C unmask"
+    );
+
+    // 4. Tampering with the real `Kafka.Client.Kernel.txn-kernel-step` (dropping the `part-added == 1`
+    // guard before `txn-evt-produce`) MUST be disproved by `bv_decide` AND caught by `KafkaTxnMachine`!
+    let tampered_kernel = include_str!("../../packages/kafka-client/Kafka/Client/Kernel.cinch")
+        .replace(
+            "if eq-u8 part-added 1 then kernel-pack txn-phase-in-txn 1\n        else kernel-pack txn-phase-in-txn 0",
+            "kernel-pack txn-phase-in-txn 1",
+        );
+    assert_ne!(
+        tampered_kernel,
+        include_str!("../../packages/kafka-client/Kafka/Client/Kernel.cinch"),
+        "tamper replacement must match Kafka.Client.Kernel"
+    );
+    let tamper_dir = common::project(
+        "kafka_kernel_tamper",
+        &[
+            ("Kafka.Client.Kernel.cinch", &tampered_kernel),
+            (
+                "Kafka.Client.Spec.cinch",
+                include_str!("../../packages/kafka-client/Kafka/Client/Spec.cinch"),
+            ),
+            (
+                "Main.cinch",
+                "module Main where\n  import Data.Int\n  import Kafka.Client.Spec\n  main :: Int\n  main = 0\n",
+            ),
+        ],
+    );
+    let tamper_res = common::drive_with_profile(
+        Mode::Check,
+        StageMode::Refresh,
+        &tamper_dir,
+        "Main.cinch",
+        None,
+        &TargetProfile::native(),
+    );
+    common::cleanup(&tamper_dir);
+    assert!(
+        tamper_res.is_err(),
+        "tampered Kafka.Client.Kernel must be rejected at compile time"
     );
 }
