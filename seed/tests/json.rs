@@ -888,6 +888,7 @@ fn canonical_form_is_sorted_stable_and_byte_identical() {
 #[test]
 fn canonical_strings_escape_every_lane_and_scalar_tail() {
     let mut values = vec![String::new(), "a".repeat(16), "a".repeat(17), "é😀".repeat(8)];
+    values.extend(('\0'..='\u{7f}').map(|byte| byte.to_string()));
     for lane in 0..=17 {
         for escaped in ('\0'..='\u{1f}').chain(['"', '\\']) {
             values.push(format!(

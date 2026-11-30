@@ -76,7 +76,8 @@ module Text.Json where
   import Text.Show
   import Data.Bool
   import Data.Bytes
-  import Data.BytesBuilder (BytesBuilder, bb-with-capacity, bb-push-u8, bb-push-bytes, bb-push-bytes-slice, bb-push-i64-dec, bb-finish)
+  import Data.BytesBuilder (BytesBuilder, bb-with-capacity, bb-push-u8, bb-push-u16-be, bb-push-u32-le,
+    bb-push-bytes, bb-push-bytes-slice, bb-push-i64-dec, bb-finish)
   import Data.Bytes.Word (bytes-read-le32, bytes-read-le64)
   import Data.Char
   import Data.Int
@@ -1334,40 +1335,57 @@ module Text.Json where
   emit-string :: String -> BytesBuilder %1 -> BytesBuilder
   emit-string s b =
     let raw = string-to-bytes s in
-    bb-push-u8 (emit-string-from raw 0 0 (bb-push-u8 b 34)) 34
+    let n = bytes-len raw in
+    bb-push-u8 (emit-string-from raw 0 0 n (bb-push-u8 b 34)) 34
 
   -- Classify complete blocks as in Daniel Lemire's JSON escape scan:
   -- https://lemire.me/blog/2024/05/31/quickly-checking-whether-a-string-needs-escaping/
-  emit-string-from :: using (i <= bytes-len raw) => (raw :: Bytes) -> Nat -> (i :: Nat) -> BytesBuilder %1 -> BytesBuilder
-  emit-string-from raw start i b =
-    if i + 16 <= bytes-len raw then
+  emit-string-from :: using (n == bytes-len raw, i <= n) => (raw :: Bytes) -> Nat -> (i :: Nat) -> (n :: Nat) -> BytesBuilder %1 -> BytesBuilder
+  emit-string-from raw start i n b =
+    if i + 16 <= n then
       let chunk = bytes-load-u128 raw i in
-      let low = simd-u8x16-cmplt chunk (simd-u8x16-splat 32) in
-      let quote = simd-u8x16-cmpeq chunk (simd-u8x16-splat 34) in
-      let slash = simd-u8x16-cmpeq chunk (simd-u8x16-splat 92) in
-      let mask = simd-u8x16-movemask (bit-or-u128 low (bit-or-u128 quote slash)) in
-      if eq-u32 mask 0 then emit-string-from raw start (i + 16) b
-      else emit-escape-mask raw start i mask b
-    else emit-string-tail raw start i b
+      let mask = json-escape-mask chunk in
+      if eq-u32 mask 0 then emit-string-from raw start (i + 16) n b
+      else emit-escape-mask raw start i n mask b
+    else emit-string-tail raw start i n b
+
+  -- Fuse the comparisons and movemask so Stage 3 makes one call per block.
+  -- The i128 constants repeat 0x20, 0x22 and 0x5c in every byte lane.
+  -- The mask follows the lane order of simd-u8x16-movemask.
+  prim json-escape-mask :: U128 -> U32 where
+    llvm {
+      %lanes = bitcast i128 %0 to <16 x i8>
+      %limit = bitcast i128 42702100946941297375796029167908167712 to <16 x i8>
+      %double-quote = bitcast i128 45370982256125128461783280990902428194 to <16 x i8>
+      %backslash = bitcast i128 122768540222456229955413583857735982172 to <16 x i8>
+      %ctrl = icmp ult <16 x i8> %lanes, %limit
+      %quote = icmp eq <16 x i8> %lanes, %double-quote
+      %slash = icmp eq <16 x i8> %lanes, %backslash
+      %punctuation = or <16 x i1> %quote, %slash
+      %matched = or <16 x i1> %ctrl, %punctuation
+      %bits = bitcast <16 x i1> %matched to i16
+      %out = zext i16 %bits to i32
+      ret i32 %out
+    } justify verify
 
   -- Consume every escape in the block before loading the next one.
-  emit-escape-mask :: using (block + 16 <= bytes-len raw) => (raw :: Bytes) -> Nat -> (block :: Nat) -> U32 -> BytesBuilder %1 -> BytesBuilder
-  emit-escape-mask raw start block mask b =
-    if eq-u32 mask 0 then emit-string-from raw start (block + 16) b
+  emit-escape-mask :: using (n == bytes-len raw, block + 16 <= n) => (raw :: Bytes) -> Nat -> (block :: Nat) -> (n :: Nat) -> U32 -> BytesBuilder %1 -> BytesBuilder
+  emit-escape-mask raw start block n mask b =
+    if eq-u32 mask 0 then emit-string-from raw start (block + 16) n b
     else
       let at = block + u32-to-nat (trailing-zeros-u32 mask) in
-      if at < bytes-len raw then
-        let x = bytes-get raw at in
+      if at < n then
+        let x = bytes-get-u8 raw at in
         let remaining = bit-and-u32 mask (wrapping-sub-u32 mask 1) in
-        emit-escape-mask raw (at + 1) block remaining (emit-escape-byte x (flush-run raw start at b))
-      else flush-run raw start (bytes-len raw) b
+        emit-escape-mask raw (at + 1) block n remaining (emit-escape-byte x (flush-run raw start at b))
+      else flush-run raw start n b
 
-  emit-string-tail :: using (i <= bytes-len raw) => (raw :: Bytes) -> Nat -> (i :: Nat) -> BytesBuilder %1 -> BytesBuilder
-  emit-string-tail raw start i b =
-    if i < bytes-len raw then
-      let x = bytes-get raw i in
-      if needs-escape x then emit-string-tail raw (i + 1) (i + 1) (emit-escape-byte x (flush-run raw start i b))
-      else emit-string-tail raw start (i + 1) b
+  emit-string-tail :: using (n == bytes-len raw, i <= n) => (raw :: Bytes) -> Nat -> (i :: Nat) -> (n :: Nat) -> BytesBuilder %1 -> BytesBuilder
+  emit-string-tail raw start i n b =
+    if i < n then
+      let x = bytes-get-u8 raw i in
+      if needs-escape x then emit-string-tail raw (i + 1) (i + 1) n (emit-escape-byte x (flush-run raw start i b))
+      else emit-string-tail raw start (i + 1) n b
     else flush-run raw start i b
 
   -- The unescaped run [start, i), copied directly into the linear buffer.
@@ -1377,25 +1395,37 @@ module Text.Json where
     else if start <= i then bb-push-bytes-slice b raw (json-nat-to-i64 start) (json-nat-to-i64 (i - start))
     else b
 
-  needs-escape :: Nat -> Bool
-  needs-escape x = lt-i64 (nat-cmp x 32) 0 || nat-cmp x 34 == 0 || nat-cmp x 92 == 0
+  -- The same classification on the scalar tail, in one call per byte.
+  prim needs-escape :: U8 -> Bool where
+    llvm {
+      %ctrl = icmp ult i8 %0, 32
+      %quote = icmp eq i8 %0, 34
+      %slash = icmp eq i8 %0, 92
+      %punctuation = or i1 %quote, %slash
+      %matched = or i1 %ctrl, %punctuation
+      %result = zext i1 %matched to i8
+      ret i8 %result
+    } justify verify
 
-  hex-u8 :: Nat -> U8
-  hex-u8 d =
-    let di = json-nat-to-i64 d in
-    if lt-i64 di 10 then wrapping-i64-to-u8 (wrapping-add-i64 di 48)
-    else wrapping-i64-to-u8 (wrapping-add-i64 di 87)
+  escape-hex-digit :: U8 -> U16
+  escape-hex-digit digit = u8-to-u16 (wrapping-add-u8 digit (if lt-u8 digit 10 then 48 else 87))
 
-  emit-escape-byte :: Nat -> BytesBuilder %1 -> BytesBuilder
+  emit-escape-byte :: U8 -> BytesBuilder %1 -> BytesBuilder
   emit-escape-byte x b =
-    if nat-cmp x 34 == 0 then bb-push-u8 (bb-push-u8 b 92) 34
-    else if nat-cmp x 92 == 0 then bb-push-u8 (bb-push-u8 b 92) 92
-    else if nat-cmp x 8 == 0 then bb-push-u8 (bb-push-u8 b 92) 98
-    else if nat-cmp x 12 == 0 then bb-push-u8 (bb-push-u8 b 92) 102
-    else if nat-cmp x 10 == 0 then bb-push-u8 (bb-push-u8 b 92) 110
-    else if nat-cmp x 13 == 0 then bb-push-u8 (bb-push-u8 b 92) 114
-    else if nat-cmp x 9 == 0 then bb-push-u8 (bb-push-u8 b 92) 116
-    else bb-push-u8 (bb-push-u8 (bb-push-u8 (bb-push-u8 (bb-push-u8 (bb-push-u8 b 92) 117) 48) 48) (hex-u8 (nat-div x 16))) (hex-u8 (nat-rem x 16))
+    -- The short forms are a backslash followed by the escape character.
+    case x of
+      34 -> bb-push-u16-be b 0x5c22
+      92 -> bb-push-u16-be b 0x5c5c
+      8 -> bb-push-u16-be b 0x5c62
+      12 -> bb-push-u16-be b 0x5c66
+      10 -> bb-push-u16-be b 0x5c6e
+      13 -> bb-push-u16-be b 0x5c72
+      9 -> bb-push-u16-be b 0x5c74
+      _ ->
+        let high = escape-hex-digit (wrapping-shr-u8 x 4) in
+        let low = escape-hex-digit (bit-and-u8 x 15) in
+        -- Little-endian "\u00", then the two ASCII hex digits in order.
+        bb-push-u16-be (bb-push-u32-le b 0x3030755c) (bit-or-u16 (wrapping-shl-u16 high 8) low)
 
 
   -- ---------------------------------------------------------------------------
