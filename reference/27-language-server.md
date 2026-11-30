@@ -43,7 +43,9 @@ Any request not listed below returns JSON-RPC error `-32601` (`method not found`
 | `textDocument/didOpen` | notification | Registers the buffer and publishes diagnostics for all open documents |
 | `textDocument/didChange` | notification | Replaces the buffer with the last entry of `contentChanges` (full sync) and republishes diagnostics for all open documents |
 | `textDocument/didClose` | notification | Drops the buffer from analysis and clears its diagnostics |
-| `textDocument/hover` | request | Returns a Markdown `name :: scheme` code block (or rich state-space/contract summary for `machine` and `contract` symbols, even on failing models), or `null` |
+| `textDocument/hover` | request | Returns a Lean-style Markdown proof goal state when the cursor is anywhere inside a tactic (`by ...`, `Proof.search`, `Proof.orElse`), proof/typed hole (`_`), or failing proof site; otherwise returns a Markdown `name :: scheme` code block (or `machine`/`contract` summary), or `null` |
+| `cinch/proofGoal` | request | Returns `{ "goals": [...] }` for the innermost enclosing proof goal(s) at `{ textDocument, position }` (even when checking fails) |
+| `cinch/proofGoals` | request | Returns `{ "goals": [...] }` for every proof goal in `{ textDocument }` in source order (proved, unsolved, and holes) |
 | `textDocument/definition` | request | Returns a `Location` pointing to the first character of the declaration's signature line (including `machine`, `contract`, `refines`, and action references), or `null` |
 | `textDocument/completion` | request | Returns `{isIncomplete: false, items}` filtered by the identifier prefix at the cursor |
 | `textDocument/semanticTokens/full` | request | Returns the delta-encoded full-document semantic token array |
@@ -117,6 +119,29 @@ Positions that are not a recorded declaration or reference site (such as literal
 ```
 
 Hovering over a `machine` or `contract` name (or a reference to a `machine` in `contract ... for M` or `refines C A`) returns a rich Markdown summary with explored state/edge counts, deadlocks, symmetry/POR statistics, action parameter domains, and per-contract `PASS`/`FAIL` verdicts—including when a contract is currently failing so you can inspect the model while fixing violations. Go-to-definition (`textDocument/definition`) resolves `machine` targets, action names in `actions`/`fair`/`strong_fair`, symmetry types, and `view`/`measure` functions.
+
+## Interactive proof goal inspection (`textDocument/hover`, `cinch/proofGoal`, `cinch/proofGoals`)
+
+The self-hosted Stage 3 compiler (`cinch lsp` / `cinch --interfaces <base.cpk> lsp`) advertises `capabilities.experimental.proofGoalProvider: true` in `initialize` and captures live proof goal snapshots during elaboration—including when a proof fails or contains a hole (`_`).
+
+Hovering **anywhere** inside a `by ...`, `Proof.search "..."`, `Proof.orElse`, failing proof term, or `_` hole span returns a Lean-style Markdown goal block showing:
+
+- Status (`✓ Proved by <tactic>`, `✗ Unsolved goal`, or `Proof hole` / `Typed hole`) and enclosing declaration
+- Scoped local bindings and hypotheses (`name : prop`), clearly flagging any mutable-state fact invalidated by a later write (`-- [invalidated: stale evidence: ...]`)
+- Expected goal (`⊢ <goal>`) and reduced form (`-- reduced: ...`) when reduction simplifies the proposition
+- Per-step tactic trace for multi-step plans (such as `by { refl; assumption; linear }` or `by t1 <|> t2`)
+
+Editor InfoViews and AI agents can also query structured goal JSON directly:
+
+```text
+--> {"jsonrpc": "2.0", "id": 10, "method": "cinch/proofGoal", "params": {"textDocument": {"uri": "file:///path/to/project/Main.cinch"}, "position": {"line": 4, "character": 25}}}
+<-- {"id": 10, "jsonrpc": "2.0", "result": {"goals": [{"declaration": "frame-bound", "goal": "(n + 22) <= 16406", "hypotheses": [{"kind": "local", "name": "n", "status": "active", "type": "Nat"}, {"kind": "fact", "name": "h", "status": "active", "type": "n <= 16384"}], "range": {"end": {"character": 31, "line": 4}, "start": {"character": 23, "line": 4}}, "reducedGoal": null, "refinedVars": [], "siteKind": "tactic", "status": {"byTactic": "omega", "kind": "proved", "usedHypotheses": ["h"]}, "steps": [{"outcome": "succeeded", "tactic": "omega"}], "tactic": "omega"}]}}
+
+--> {"jsonrpc": "2.0", "id": 11, "method": "cinch/proofGoals", "params": {"textDocument": {"uri": "file:///path/to/project/Main.cinch"}}}
+<-- {"id": 11, "jsonrpc": "2.0", "result": {"goals": [...]}}
+```
+
+Each goal object contains `range` (0-based LSP range), `declaration`, `siteKind` (`"tactic" | "proofHole" | "valueHole" | "proofFailure"`), `status` (`{"kind":"proved","byTactic":...,"usedHypotheses":[...]}` | `{"kind":"failed","reason":...}` | `{"kind":"hole"}`), `goal`, `reducedGoal` (`string | null`), `hypotheses` (`[{name, type, kind, status, invalidationDetail?}]`), `refinedVars`, `tactic` (`string | null`), and `steps` (`[{tactic, outcome, detail?}]`).
 
 ## `textDocument/completion`
 

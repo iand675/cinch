@@ -13,7 +13,8 @@ module Cinch.Infer where
   import Cinch.Total
   import Cinch.BodyContract
   import Cinch.Guarded
-  import Cinch.Proof (Proposition, PNegate, PCompare, Equal, disproved)
+  import Cinch.Proof (Arithmetic, AInteger, AVariable, APlus, AMinus, ATimes, ACall, AArgument, AArgumentsEnd, Comparison, Less, AtMost, Equal, Unequal, AtLeast, Greater, Proposition, PTruth, PFalsehood, PCompare, PBoth, PEither, PNegate, disproved)
+  import Cinch.ProofGoals (GoalStatus, GoalProved, GoalFailed, GoalHole, HypothesisStatus, HypActive, HypInvalidated, HypothesisKind, HypFact, HypLocal, HypRefined, GoalHypothesis, StepOutcomeKind, StepSucceeded, StepFailed, StepSkipped, TacticStepOutcome, GoalSiteKind, SiteTactic, SiteProofHole, SiteValueHole, SiteProofFailure, ProofGoalSnapshot)
   import Data.Nat (nat-from-int, nat-to-int, nat-rem, saturating-sub)
   import Text.Show (int-to-string)
   import Text.Scan (string-words, string-starts-with, string-ends-with, string-split-on, string-strip, string-drop, string-take)
@@ -53,10 +54,10 @@ module Cinch.Infer where
   import Cinch.TemporalCheck (Parameter, TemporalStep, TemporalOpaque, TemporalVerdict, temporal-definition-steps, temporal-definition-parameters, temporal-recursive, temporal-descent, temporal-proposition, verify-safety, verify-stability, verify-recurrence, verify-liveness, temporal-scope-sites, verdict-verified, verdict-message)
   import Cinch.TemporalMc (McContext, MkMcContext, McActionReturn, McReturnDirect, McReturnOption, McReturnList, McActionInput, MkMcActionInput, CheckedMachineInput, MkCheckedMachineInput, McFormula, McAlways, McDeadlockFree, McEventually, McLeadsTo, McRecur, McStable, CheckedMachineContract, MkCheckedMachineContract, CheckedRefinesInput, MkCheckedRefinesInput, McVerdictRow, mc-verdict-subject, mc-verdict-name, mc-verdict-kind, mc-verdict-formula, mc-verdict-assumptions, mc-verdict-result, McOutcome, mc-outcome-verdicts, mc-outcome-errors, check-temporal-machines)
 
-  export needs-inference, infer-program, elaborate-program, elaborate-with-interfaces, elaborate-with-admitted-interfaces
+  export needs-inference, infer-program, elaborate-program, elaborate-with-interfaces, elaborate-with-admitted-interfaces, elaborate-for-lsp
   export elaborate-with-interfaces-tuned, elaborate-with-admitted-interfaces-tuned
   export prepare-admitted-elaboration, prepare-admitted-elaboration-tuned, prepare-admitted-elaboration-cached
-  export Elaboration, elaboration-bindings, elaboration-method-scope, elaboration-core, elaboration-law-observations
+  export Elaboration, elaboration-bindings, elaboration-all-bindings, elaboration-proof-goals, elaboration-method-scope, elaboration-core, elaboration-law-observations
   export elaboration-core-contracts-closed, elaboration-rewrite-assumptions, elaboration-proof-todos
   export guarded-members, source-method-symbol, source-conditional-head
   export CheckedBinding, checked-name, checked-scheme, checked-role, checked-body-binding, checked-guarded-binding, checked-method-matches, checked-conditional-target
@@ -456,30 +457,35 @@ module Cinch.Infer where
     temporal :: List TemporalRow
     fams :: FamilyContext
     proof-todos :: List (String, String)
+    proof-goals :: List ProofGoalSnapshot
   elaboration-rewrite-assumptions :: Elaboration -> List (String, String)
   elaboration-rewrite-assumptions e = case e of
-    Elaboration [] bindings contexts core datas effects descriptions instances declarations observations rewrites temporal fams todos -> rewrite-assumptions rewrites
+    Elaboration [] bindings contexts core datas effects descriptions instances declarations observations rewrites temporal fams todos goals -> rewrite-assumptions rewrites
     other -> []
   elaboration-proof-todos :: Elaboration -> List (String, String)
   elaboration-proof-todos e = case e of
-    Elaboration [] bindings contexts core datas effects descriptions instances declarations observations rewrites temporal fams todos -> todos
+    Elaboration [] bindings contexts core datas effects descriptions instances declarations observations rewrites temporal fams todos goals -> todos
     other -> []
   elaboration-law-observations :: Elaboration -> List (String, String, String, String)
-  elaboration-law-observations e = case e of Elaboration [] bindings contexts core datas effects descriptions instances declarations observations rewrites temporal fams todos -> observations; other -> []
+  elaboration-law-observations e = case e of Elaboration [] bindings contexts core datas effects descriptions instances declarations observations rewrites temporal fams todos goals -> observations; other -> []
   elaboration-bindings :: Elaboration -> List CheckedBinding
-  elaboration-bindings e = case e of Elaboration [] bindings contexts core datas effects descriptions instances declarations observations rewrites temporal fams todos -> bindings; other -> []
+  elaboration-bindings e = case e of Elaboration [] bindings contexts core datas effects descriptions instances declarations observations rewrites temporal fams todos goals -> bindings; other -> []
+  elaboration-all-bindings :: Elaboration -> List CheckedBinding
+  elaboration-all-bindings e = e.source-bindings
+  elaboration-proof-goals :: Elaboration -> List ProofGoalSnapshot
+  elaboration-proof-goals e = e.proof-goals
   elaboration-method-scope :: Elaboration -> ProofScope
   elaboration-method-scope result = let env = elaboration-bindings result in
     with-guarded-bindings (env-guarded-bindings env) (with-checked-body-bindings (env-body-context env) (make-proof-scope [] []))
   elaboration-core :: Elaboration -> List CoreDefinition
-  elaboration-core e = case e of Elaboration [] bindings contexts core datas effects descriptions instances declarations observations rewrites temporal fams todos -> core; other -> []
+  elaboration-core e = case e of Elaboration [] bindings contexts core datas effects descriptions instances declarations observations rewrites temporal fams todos goals -> core; other -> []
 
   -- A retained proof may cite actual helper or instance bodies. Recheck
   -- it against the same checked declaration context, not an empty world.
   -- The standalone Core API deliberately keeps its stricter empty context.
   elaboration-core-contracts-closed :: Elaboration -> Bool
   elaboration-core-contracts-closed result = case result of
-    Elaboration [] bindings contexts definitions datas effects descriptions instances declarations observations rewrites temporal fams todos ->
+    Elaboration [] bindings contexts definitions datas effects descriptions instances declarations observations rewrites temporal fams todos goals ->
       closed-elaboration-definitions (env-body-context bindings) (env-guarded-bindings bindings) effects definitions
     other -> False
   closed-elaboration-definitions :: BodyBindings -> List GuardedBinding -> List CoreEffect -> List CoreDefinition -> Bool
@@ -490,30 +496,30 @@ module Cinch.Infer where
   -- Only a successful elaboration exposes its defining declarations.
   -- Interface provenance comes from these resolved, checked definitions.
   elaboration-declarations :: Elaboration -> List Decl
-  elaboration-declarations e = case e of Elaboration [] bindings contexts core datas effects descriptions instances declarations observations rewrites temporal fams todos -> declarations; other -> []
+  elaboration-declarations e = case e of Elaboration [] bindings contexts core datas effects descriptions instances declarations observations rewrites temporal fams todos goals -> declarations; other -> []
 
   elaboration-data :: Elaboration -> List CoreData
-  elaboration-data e = case e of Elaboration [] bindings contexts core datas effects descriptions instances declarations observations rewrites temporal fams todos -> datas; other -> []
+  elaboration-data e = case e of Elaboration [] bindings contexts core datas effects descriptions instances declarations observations rewrites temporal fams todos goals -> datas; other -> []
 
   elaboration-effects :: Elaboration -> List CoreEffect
-  elaboration-effects e = case e of Elaboration [] bindings contexts core datas effects descriptions instances declarations observations rewrites temporal fams todos -> effects; other -> []
+  elaboration-effects e = case e of Elaboration [] bindings contexts core datas effects descriptions instances declarations observations rewrites temporal fams todos goals -> effects; other -> []
 
   elaboration-classes :: Elaboration -> List CoreClass
-  elaboration-classes e = case e of Elaboration [] bindings contexts core datas effects descriptions instances declarations observations rewrites temporal fams todos -> descriptions.classes; other -> []
+  elaboration-classes e = case e of Elaboration [] bindings contexts core datas effects descriptions instances declarations observations rewrites temporal fams todos goals -> descriptions.classes; other -> []
   elaboration-class-context :: Elaboration -> CoreClassContext
-  elaboration-class-context e = case e of Elaboration [] bindings contexts core datas effects descriptions instances declarations observations rewrites temporal fams todos -> descriptions; other -> CoreClassContext [] []
+  elaboration-class-context e = case e of Elaboration [] bindings contexts core datas effects descriptions instances declarations observations rewrites temporal fams todos goals -> descriptions; other -> CoreClassContext [] []
   elaboration-instances :: Elaboration -> List CoreInstance
-  elaboration-instances e = case e of Elaboration [] bindings contexts core datas effects descriptions instances declarations observations rewrites temporal fams todos -> instances; other -> []
+  elaboration-instances e = case e of Elaboration [] bindings contexts core datas effects descriptions instances declarations observations rewrites temporal fams todos goals -> instances; other -> []
   elaboration-type-families :: Elaboration -> List TypeFamilyRuleSet
-  elaboration-type-families e = case e of Elaboration [] bindings contexts core datas effects descriptions instances declarations observations rewrites temporal fams todos -> fams.tfs; other -> []
+  elaboration-type-families e = case e of Elaboration [] bindings contexts core datas effects descriptions instances declarations observations rewrites temporal fams todos goals -> fams.tfs; other -> []
   elaboration-data-families :: Elaboration -> List DataFamilyInfo
-  elaboration-data-families e = case e of Elaboration [] bindings contexts core datas effects descriptions instances declarations observations rewrites temporal fams todos -> fams.dfs; other -> []
+  elaboration-data-families e = case e of Elaboration [] bindings contexts core datas effects descriptions instances declarations observations rewrites temporal fams todos goals -> fams.dfs; other -> []
   elaboration-promoted-ctors :: Elaboration -> List PromotedCtorInfo
-  elaboration-promoted-ctors e = case e of Elaboration [] bindings contexts core datas effects descriptions instances declarations observations rewrites temporal fams todos -> fams.pcs; other -> []
+  elaboration-promoted-ctors e = case e of Elaboration [] bindings contexts core datas effects descriptions instances declarations observations rewrites temporal fams todos goals -> fams.pcs; other -> []
   elaboration-data-param-kinds :: Elaboration -> List (String, List (Option PromotedDataKind))
-  elaboration-data-param-kinds e = case e of Elaboration [] bindings contexts core datas effects descriptions instances declarations observations rewrites temporal fams todos -> fams.pks; other -> []
+  elaboration-data-param-kinds e = case e of Elaboration [] bindings contexts core datas effects descriptions instances declarations observations rewrites temporal fams todos goals -> fams.pks; other -> []
   elaboration-promoted-fns :: Elaboration -> List PromotedFn
-  elaboration-promoted-fns e = case e of Elaboration [] bindings contexts core datas effects descriptions instances declarations observations rewrites temporal fams todos -> fams.pfs; other -> []
+  elaboration-promoted-fns e = case e of Elaboration [] bindings contexts core datas effects descriptions instances declarations observations rewrites temporal fams todos goals -> fams.pfs; other -> []
   -- The verified temporal contracts, in declaration order (core
   -- specification section 10): the interface facts and manifest rows.
 
@@ -7969,6 +7975,10 @@ module Cinch.Infer where
       (term, checked) -> (term, with-let-depth depth checked)
   check-unrefined :: List (String, Kind) -> TypeContext -> ConstructorFamilies -> List CheckedBinding -> List (String, UType) -> Expr -> UType -> Store -> (CoreTerm, Store)
   check-unrefined classes kinds families env locals expr expected st = case expr of
+    EVar s fn-name | (fn-name == "_") ->
+      let goal-str = display-type-text (normalize st expected) in
+      let st1 = record-value-hole s env goal-str st in
+      term-error s "typed holes are not supported in the bootstrap slice" st1
     EVar s fn-name | (fn-name == "sing") -> check-sing-value s classes kinds families env expected st
     EApp s (EApp _ (EVar _ fn-name) v) cont | (fn-name == "with-sing") -> infer-with-sing s classes kinds families env locals v cont (Some expected) st
     EDo sp statements -> check-do classes kinds families env locals sp statements expected st
@@ -8734,6 +8744,202 @@ module Cinch.Infer where
     CError _ -> True
     other -> False
 
+  -- -------------------------------------------------- LSP proof goal capture
+
+  lookup-proof-var-name :: List CheckedBinding -> String -> String -> Option String
+  lookup-proof-var-name env prefix wanted = case env of
+    (MkBodyContext _ _ _ _) : _ -> None
+    [] -> None
+    (MkLocalBinding name _ id _) : rest ->
+      if string-concat prefix (nat-to-string id) == wanted then Some name
+      else lookup-proof-var-name rest prefix wanted
+    (MkValueBinding name _ id _ _) : rest ->
+      if string-concat prefix (nat-to-string id) == wanted then Some name
+      else lookup-proof-var-name rest prefix wanted
+    (MkRefinedLocal name _ _ id _) : rest ->
+      if string-concat prefix (nat-to-string id) == wanted then Some name
+      else lookup-proof-var-name rest prefix wanted
+    _ : rest -> lookup-proof-var-name rest prefix wanted
+
+  render-arith-var :: List CheckedBinding -> String -> String
+  render-arith-var env name =
+    if string-starts-with "#value:" name then
+      case lookup-proof-var-name env "#value:" name of Some n -> n; None -> name
+    else if string-starts-with "#borrow-read:" name then
+      case lookup-proof-var-name env "#borrow-read:" name of Some n -> "copyOut " <> n; None -> name
+    else if string-starts-with "#bytes-length:" name then
+      case lookup-proof-var-name env "#bytes-length:" name of Some n -> "bytes-len " <> n; None -> name
+    else if string-starts-with "#list-length:" name then
+      case lookup-proof-var-name env "#list-length:" name of Some n -> "length " <> n; None -> name
+    else if string-starts-with "#string-length:" name then
+      case lookup-proof-var-name env "#string-length:" name of Some n -> "string-length " <> n; None -> name
+    else if string-starts-with "#nominal-value:" name then
+      case lookup-proof-var-name env "#nominal-value:" name of Some n -> n; None -> name
+    else if string-starts-with "#total-bool:" name then
+      case lookup-proof-var-name env "#total-bool:" name of Some n -> n; None -> name
+    else if string-starts-with "#tf:" name then string-drop 4 name
+    else name
+
+  render-arith-args :: List CheckedBinding -> Arithmetic -> String
+  render-arith-args env args = case args of
+    AArgumentsEnd -> ""
+    AArgument first AArgumentsEnd -> render-arith env first
+    AArgument first rest -> string-concat-all [render-arith env first, " ", render-arith-args env rest]
+    other -> render-arith env other
+
+  render-arith :: List CheckedBinding -> Arithmetic -> String
+  render-arith env a = case a of
+    AInteger n -> int-to-string n
+    AVariable name -> render-arith-var env name
+    APlus x y -> string-concat-all ["(", render-arith env x, " + ", render-arith env y, ")"]
+    AMinus x y -> string-concat-all ["(", render-arith env x, " - ", render-arith env y, ")"]
+    ATimes x y -> string-concat-all ["(", render-arith env x, " * ", render-arith env y, ")"]
+    ACall fn args ->
+      let rendered = render-arith-args env args in
+      if string-length rendered == 0 then diagnostic-member-name fn
+      else string-concat-all ["(", diagnostic-member-name fn, " ", rendered, ")"]
+    other -> "?"
+
+  render-cmp :: Comparison -> String
+  render-cmp cmp = case cmp of
+    Less -> "<"
+    AtMost -> "<="
+    Equal -> "=="
+    Unequal -> "/="
+    AtLeast -> ">="
+    Greater -> ">"
+
+  render-prop :: List CheckedBinding -> Proposition -> String
+  render-prop env p = case p of
+    PTruth -> "True"
+    PFalsehood -> "False"
+    PCompare cmp x y -> string-concat-all [render-arith env x, " ", render-cmp cmp, " ", render-arith env y]
+    PBoth x y -> string-concat-all ["(", render-prop env x, " && ", render-prop env y, ")"]
+    PEither x y -> string-concat-all ["(", render-prop env x, " || ", render-prop env y, ")"]
+    PNegate x -> "Not (" <> render-prop env x <> ")"
+
+  is-synthetic-local-name :: String -> Bool
+  is-synthetic-local-name name =
+    name == "" || name == "_" || string-starts-with "#" name || string-starts-with "$" name
+
+  collect-goal-context-loop :: List CheckedBinding -> List CheckedBinding -> Store -> List String -> List GoalHypothesis -> List String -> Nat -> (List GoalHypothesis, List String)
+  collect-goal-context-loop full env st seen hyps refined fact-idx = case env of
+    (MkBodyContext _ _ _ _) : _ -> (hyps, refined)
+    [] -> (hyps, refined)
+    entry : rest -> case entry of
+      MkErasedBinding name predicate id origin invalidated ->
+        let display = if is-synthetic-local-name name then string-concat "h" (nat-to-string fact-idx) else name in
+        let prop-str = obligation-text (normalize st predicate) in
+        let status = case invalidated of
+              None -> HypActive
+              Some write -> HypInvalidated (stale-evidence-message origin write) (Some origin) (Some write) in
+        let next-hyps = (GoalHypothesis display prop-str HypFact status) : hyps in
+        collect-goal-context-loop full rest st (display : seen) next-hyps refined (fact-idx + 1)
+      MkProofBinding origin invalidated fact ->
+        let display = string-concat "fact_" (nat-to-string fact-idx) in
+        let prop-str = render-prop full fact in
+        let status = case invalidated of
+              None -> HypActive
+              Some write -> HypInvalidated (stale-evidence-message origin write) (Some origin) (Some write) in
+        let next-hyps = (GoalHypothesis display prop-str HypFact status) : hyps in
+        collect-goal-context-loop full rest st seen next-hyps refined (fact-idx + 1)
+      MkRefinedLocal name orig ref id level ->
+        if is-synthetic-local-name name || has name seen then
+          collect-goal-context-loop full rest st seen hyps refined fact-idx
+        else
+          let ty-str = display-type-text (normalize st ref) in
+          let next-hyps = (GoalHypothesis name ty-str HypLocal HypActive) : hyps in
+          let next-ref = case refinement-view (normalize st ref) of
+                URefine _ _ _ pred -> (string-concat-all [name, ": ", obligation-text pred]) : refined
+                other -> refined in
+          collect-goal-context-loop full rest st (name : seen) next-hyps next-ref fact-idx
+      MkLocalBinding name sc id level ->
+        if is-synthetic-local-name name || has name seen then
+          collect-goal-context-loop full rest st seen hyps refined fact-idx
+        else
+          let ty-str = display-type-text (normalize st (scheme-body sc)) in
+          let next-hyps = (GoalHypothesis name ty-str HypLocal HypActive) : hyps in
+          collect-goal-context-loop full rest st (name : seen) next-hyps refined fact-idx
+      MkValueBinding name sc id level value ->
+        if is-synthetic-local-name name || has name seen then
+          collect-goal-context-loop full rest st seen hyps refined fact-idx
+        else
+          let ty-str = display-type-text (normalize st (scheme-body sc)) in
+          let next-hyps = (GoalHypothesis name ty-str HypLocal HypActive) : hyps in
+          collect-goal-context-loop full rest st (name : seen) next-hyps refined fact-idx
+      other -> collect-goal-context-loop full rest st seen hyps refined fact-idx
+
+  collect-goal-context :: List CheckedBinding -> Store -> (List GoalHypothesis, List String)
+  collect-goal-context env st = collect-goal-context-loop env env st [] [] [] 1
+
+  active-fact-names :: List GoalHypothesis -> List String
+  active-fact-names hyps = case hyps of
+    [] -> []
+    h : rest -> case (h.hyp-kind, h.hyp-status) of
+      (HypFact, HypActive) -> (h.hyp-name) : (active-fact-names rest)
+      other -> active-fact-names rest
+
+  snapshot-proof-goal :: Span -> GoalSiteKind -> List CheckedBinding -> UType -> Option String -> List TacticStepOutcome -> GoalStatus -> Store -> Store
+  snapshot-proof-goal sp site-kind env expected tactic-plan steps status st =
+    if not (store-collect-goals st) then st
+    else
+      let norm-goal = normalize st expected in
+      let red-goal = reduce-types (st.type-families) (st.promoted) norm-goal in
+      let goal-str = obligation-text norm-goal in
+      let red-str = obligation-text red-goal in
+      let reduced-opt = if red-str /= goal-str then Some red-str else None in
+      let (hyps, refined) = collect-goal-context env st in
+      let decl = diagnostic-member-name (store-current-decl st) in
+      record-proof-goal (ProofGoalSnapshot sp site-kind decl goal-str reduced-opt hyps refined tactic-plan steps status) st
+
+  record-value-hole :: Span -> List CheckedBinding -> String -> Store -> Store
+  record-value-hole sp env ty-str st =
+    if not (store-collect-goals st) then st
+    else
+      let (hyps, refined) = collect-goal-context env st in
+      let decl = diagnostic-member-name (store-current-decl st) in
+      record-proof-goal (ProofGoalSnapshot sp SiteValueHole decl ty-str None hyps refined None [] GoalHole) st
+
+  goal-expr-label :: Expr -> String
+  goal-expr-label expr = case expr of
+    EMacroCall _ name _ -> diagnostic-member-name name
+    EVar _ name -> diagnostic-member-name name
+    EApp _ (EVar _ "b.Proof.search") (ELitStr _ plan) -> plan
+    other -> "proof"
+
+  goals-diff :: Nat -> List ProofGoalSnapshot -> List ProofGoalSnapshot
+  goals-diff count gs = if count == 0 then [] else case gs of
+    [] -> []
+    first : rest -> first : (goals-diff (count - 1) rest)
+
+  steps-of-snapshots :: List ProofGoalSnapshot -> List TacticStepOutcome
+  steps-of-snapshots snaps = case snaps of
+    [] -> []
+    s : rest -> (s.goal-steps) <> steps-of-snapshots rest
+
+  or-else-branch-steps :: Expr -> List ProofGoalSnapshot -> Bool -> List TacticStepOutcome
+  or-else-branch-steps expr added succeeded =
+    let extracted = steps-of-snapshots added in
+    case extracted of
+      _ : _ -> extracted
+      [] -> [TacticStepOutcome (goal-expr-label expr) (if succeeded then StepSucceeded else StepFailed) None]
+
+  winning-step-name :: List TacticStepOutcome -> String -> String
+  winning-step-name steps fallback = case steps of
+    [] -> fallback
+    s : rest -> case s.step-outcome of
+      StepSucceeded -> s.step-tactic
+      other -> winning-step-name rest fallback
+
+  last-failure-reason :: List ProofGoalSnapshot -> List Diagnostic -> String
+  last-failure-reason snaps errs = case snaps of
+    s : _ -> case s.goal-status of
+      GoalFailed msg -> msg
+      other -> case errs of d : _ -> d.message; [] -> "tactic alternative failed"
+    [] -> case errs of d : _ -> d.message; [] -> "tactic alternative failed"
+
+  -- ---------------------------------------------------- proof elaboration
+
   erased-argument-checked :: List (String, Kind) -> TypeContext -> ConstructorFamilies -> List CheckedBinding -> List (String, UType) -> Span -> Expr -> UType -> Store -> (CoreTerm, Store)
   erased-argument-checked classes kinds families env locals sp arg predicate st = case arg of
     EAnn at body annotation -> (case convert False kinds (value-locals env locals) annotation st of
@@ -8745,27 +8951,74 @@ module Cinch.Infer where
       (EVar head-at symbol, [first, second]) | symbol == "b.Proof.orElse" ->
         (case lookup-binding symbol env of
           Some (MkSyntaxBinding owned) | owned == symbol ->
+            let base-goals = store-raw-goals st in
+            let base-count = list-length base-goals in
             let (c1, s1) = erased-argument-checked classes kinds families env locals at first predicate st in
-            if list-length (store-errors s1) == list-length (store-errors st) && not (is-core-error c1) then (c1, s1)
-            else erased-argument-checked classes kinds families env locals at second predicate st
+            if list-length (store-errors s1) == list-length (store-errors st) && not (is-core-error c1) then
+              if not (store-collect-goals st) then (c1, s1)
+              else
+                let added1 = reverse (goals-diff (saturating-sub (list-length (store-raw-goals s1)) base-count) (store-raw-goals s1)) in
+                let steps1 = or-else-branch-steps first added1 True in
+                let steps-all = steps1 <> [TacticStepOutcome (goal-expr-label second) StepSkipped None] in
+                let winner = winning-step-name steps1 (goal-expr-label first) in
+                let (hyps, _) = collect-goal-context env s1 in
+                let s1-clean = store-with-goals base-goals s1 in
+                (c1, snapshot-proof-goal at SiteTactic env predicate (Some (string-concat-all [goal-expr-label first, " <|> ", goal-expr-label second])) steps-all (GoalProved winner (active-fact-names hyps)) s1-clean)
+            else
+              let added1 = if store-collect-goals st then reverse (goals-diff (saturating-sub (list-length (store-raw-goals s1)) base-count) (store-raw-goals s1)) else [] in
+              let steps1 = if store-collect-goals st then or-else-branch-steps first added1 False else [] in
+              let (c2, s2) = erased-argument-checked classes kinds families env locals at second predicate st in
+              if not (store-collect-goals st) then (c2, s2)
+              else
+                let ok2 = list-length (store-errors s2) == list-length (store-errors st) && not (is-core-error c2) in
+                let added2 = reverse (goals-diff (saturating-sub (list-length (store-raw-goals s2)) base-count) (store-raw-goals s2)) in
+                let steps2 = or-else-branch-steps second added2 ok2 in
+                let steps-all = steps1 <> steps2 in
+                let s2-clean = store-with-goals base-goals s2 in
+                let plan-str = Some (string-concat-all [goal-expr-label first, " <|> ", goal-expr-label second]) in
+                if ok2 then
+                  let winner = winning-step-name steps2 (goal-expr-label second) in
+                  let (hyps, _) = collect-goal-context env s2 in
+                  (c2, snapshot-proof-goal at SiteTactic env predicate plan-str steps-all (GoalProved winner (active-fact-names hyps)) s2-clean)
+                else
+                  let reason = last-failure-reason (reverse added2) (store-errors s2) in
+                  (c2, snapshot-proof-goal at SiteTactic env predicate plan-str steps-all (GoalFailed reason) s2-clean)
           other -> term-error at "unowned proof tactic" st)
       other -> erased-argument sp env arg predicate st
     other -> erased-argument sp env arg predicate st
 
   erased-argument :: Span -> List CheckedBinding -> Expr -> UType -> Store -> (CoreTerm, Store)
   erased-argument sp env syntax expected st = case syntax of
-    EVar at name -> if name == "b.refl" then
+    EVar at name -> if name == "_" then
+      let s1 = snapshot-proof-goal at SiteProofHole env expected None [] GoalHole st in
+      term-error at "an unknown proof hole is not evidence; a deployment profile rejects unresolved obligations" s1
+      else if name == "b.refl" then
       let predicate = normalize st expected in
       if reflexive-equality predicate then (CProofRefl at predicate, st)
-      else term-error at (refl-failure (proof-context env st) predicate) st
+      else
+        let msg = refl-failure (proof-context env st) predicate in
+        let s1 = snapshot-proof-goal at SiteProofFailure env expected (Some "refl") [TacticStepOutcome "refl" StepFailed (Some msg)] (GoalFailed msg) st in
+        term-error at msg s1
       else (case lookup-binding name env of
         Some (MkErasedBinding display predicate id origin invalidated) -> (case invalidated of
-          None -> (CProofRef at predicate id name, unify sp predicate expected st)
-          Some write -> term-error at (stale-evidence-message origin write) st)
+          None ->
+            let before = store-error-count st in
+            let s1 = unify sp predicate expected st in
+            if store-error-count s1 > before then
+              let msg = string-concat-all ["`", display, "` is evidence of `", obligation-text (normalize s1 predicate), "`, not of `", obligation-text (normalize s1 expected), "`"] in
+              (CProofRef at predicate id name, snapshot-proof-goal at SiteProofFailure env expected None [] (GoalFailed msg) s1)
+            else (CProofRef at predicate id name, s1)
+          Some write ->
+            let msg = stale-evidence-message origin write in
+            let s1 = snapshot-proof-goal at SiteProofFailure env expected None [] (GoalFailed msg) st in
+            term-error at msg s1)
         Some (MkCheckedBinding symbol sc role) | (role == "closed-proof") ->
           let predicate = scheme-body sc in
           (CProofRefl at predicate, unify sp predicate expected st)
-        other -> term-error sp "erased argument needs a scoped proof reference" st)
+        other ->
+          let msg = "erased argument needs a scoped proof reference" in
+          let s1 = snapshot-proof-goal sp SiteProofFailure env expected None [] (GoalFailed msg) st in
+          term-error sp msg s1)
     EApp at f arg -> case unwind-proof-app syntax [] of
       (EVar head-at symbol, args) ->
         if symbol == "b.Proof.search" then (case args of
@@ -8864,12 +9117,25 @@ module Cinch.Infer where
 
   proof-goal :: List (String, Kind) -> TypeContext -> ConstructorFamilies -> List CheckedBinding -> List (String, UType) -> Expr -> UType -> Store -> Option (CoreTerm, Store)
   proof-goal classes kinds families env locals expr goal st = case expr of
-    EVar at name -> if name == "b.refl" then
-      (if reflexive-equality (normalize st goal) then Some (CProofRefl at (normalize st goal), st) else None)
+    EVar at name -> if name == "_" then
+      let s1 = snapshot-proof-goal at SiteProofHole env goal None [] GoalHole st in
+      Some (term-error at "an unknown proof hole is not evidence; a deployment profile rejects unresolved obligations" s1)
+      else if name == "b.refl" then
+      (if reflexive-equality (normalize st goal) then Some (CProofRefl at (normalize st goal), st)
+       else None)
       else (case lookup-binding name env of
         Some (MkErasedBinding display predicate id origin invalidated) -> (case invalidated of
-          None -> Some (CProofRef at predicate id name, unify at predicate goal st)
-          Some write -> Some (term-error at (stale-evidence-message origin write) st))
+          None ->
+            let before = store-error-count st in
+            let s1 = unify at predicate goal st in
+            if store-error-count s1 > before then
+              let msg = string-concat-all ["`", display, "` is evidence of `", obligation-text (normalize s1 predicate), "`, not of `", obligation-text (normalize s1 goal), "`"] in
+              Some (CProofRef at predicate id name, snapshot-proof-goal at SiteProofFailure env goal None [] (GoalFailed msg) s1)
+            else Some (CProofRef at predicate id name, s1)
+          Some write ->
+            let msg = stale-evidence-message origin write in
+            let s1 = snapshot-proof-goal at SiteProofFailure env goal None [] (GoalFailed msg) st in
+            Some (term-error at msg s1))
         Some (MkCheckedBinding symbol sc role) | (role == "closed-proof") ->
           Some (CProofRefl at (scheme-body sc), unify at (scheme-body sc) goal st)
         other -> None)
@@ -8885,9 +9151,38 @@ module Cinch.Infer where
       (EVar head-at symbol, [first, second]) | symbol == "b.Proof.orElse" ->
         (case lookup-binding symbol env of
           Some (MkSyntaxBinding owned) | owned == symbol ->
+            let base-goals = store-raw-goals st in
+            let base-count = list-length base-goals in
             let (c1, s1) = check classes kinds families env locals first goal st in
-            if list-length (store-errors s1) == list-length (store-errors st) && not (is-core-error c1) then Some (c1, s1)
-            else Some (check classes kinds families env locals second goal st)
+            if list-length (store-errors s1) == list-length (store-errors st) && not (is-core-error c1) then
+              if not (store-collect-goals st) then Some (c1, s1)
+              else
+                let added1 = reverse (goals-diff (saturating-sub (list-length (store-raw-goals s1)) base-count) (store-raw-goals s1)) in
+                let steps1 = or-else-branch-steps first added1 True in
+                let steps-all = steps1 <> [TacticStepOutcome (goal-expr-label second) StepSkipped None] in
+                let winner = winning-step-name steps1 (goal-expr-label first) in
+                let (hyps, _) = collect-goal-context env s1 in
+                let s1-clean = store-with-goals base-goals s1 in
+                Some (c1, snapshot-proof-goal at SiteTactic env goal (Some (string-concat-all [goal-expr-label first, " <|> ", goal-expr-label second])) steps-all (GoalProved winner (active-fact-names hyps)) s1-clean)
+            else
+              let added1 = if store-collect-goals st then reverse (goals-diff (saturating-sub (list-length (store-raw-goals s1)) base-count) (store-raw-goals s1)) else [] in
+              let steps1 = if store-collect-goals st then or-else-branch-steps first added1 False else [] in
+              let (c2, s2) = check classes kinds families env locals second goal st in
+              if not (store-collect-goals st) then Some (c2, s2)
+              else
+                let ok2 = list-length (store-errors s2) == list-length (store-errors st) && not (is-core-error c2) in
+                let added2 = reverse (goals-diff (saturating-sub (list-length (store-raw-goals s2)) base-count) (store-raw-goals s2)) in
+                let steps2 = or-else-branch-steps second added2 ok2 in
+                let steps-all = steps1 <> steps2 in
+                let s2-clean = store-with-goals base-goals s2 in
+                let plan-str = Some (string-concat-all [goal-expr-label first, " <|> ", goal-expr-label second]) in
+                if ok2 then
+                  let winner = winning-step-name steps2 (goal-expr-label second) in
+                  let (hyps, _) = collect-goal-context env s2 in
+                  Some (c2, snapshot-proof-goal at SiteTactic env goal plan-str steps-all (GoalProved winner (active-fact-names hyps)) s2-clean)
+                else
+                  let reason = last-failure-reason (reverse added2) (store-errors s2) in
+                  Some (c2, snapshot-proof-goal at SiteTactic env goal plan-str steps-all (GoalFailed reason) s2-clean)
           other -> None)
       (EVar head-at symbol, args) | proof-combinator-symbol symbol ->
         Some (erased-argument at env expr goal st)
@@ -8935,48 +9230,66 @@ module Cinch.Infer where
         OutcomeRejected reason -> Err (Some reason)
         other -> Err None
 
+  try-single-tactic :: Span -> List CheckedBinding -> Store -> ProofScope -> List Proposition -> UType -> String -> Result (Option String) CoreTerm
+  try-single-tactic at env st scope facts goal first =
+    if first == "bv_decide" then
+      try-bv-decide at env st goal
+    else
+      let found = (if first == "refl" then
+            (if reflexive-equality goal then Some (CProofRefl at goal) else None)
+          else if first == "decide" then
+            (if reflexive-equality goal then Some (CProofRefl at goal)
+             else
+               let ground-scope = ProofScope (scope.types) (scope.values) [] (scope.bodies) (scope.guarded-bodies) (scope.proof-effects) in
+               case prove-erased-goal ground-scope [] goal False of
+                 Some evidence -> Some (CProofSearch at goal False evidence)
+                 None -> None)
+          else if first == "assumption" then
+            (case prove-erased-goal scope facts goal True of
+              Some evidence -> Some (CProofSearch at goal True evidence)
+              None -> None)
+          else if first == "simp" then
+            (if reflexive-equality goal then Some (CProofRefl at goal)
+             else if simp-erased-goal (st.promoted) scope facts goal then Some (CProofComb at goal "simp" (CArgumentsEnd at))
+             else None)
+          else if first == "grind" then
+            (if reflexive-equality goal then Some (CProofRefl at goal)
+             else if prove-grind-check-with (st.promoted) scope facts goal then Some (CProofComb at goal "grind" (CArgumentsEnd at))
+             else None)
+          else if first == "omega" then
+            (case prove-omega-erased-goal scope facts goal of
+              Some evidence -> Some (CProofSearch at goal False evidence)
+              None -> None)
+          else
+            (case prove-erased-goal scope facts goal False of
+              Some evidence -> Some (CProofSearch at goal False evidence)
+              None -> None)) in
+      case found of
+        Some witness -> Ok witness
+        None -> Err None
+
   try-proof-tactics :: Span -> List CheckedBinding -> Store -> ProofScope -> List Proposition -> UType -> List String -> Option String -> (Option CoreTerm, Option String)
   try-proof-tactics at env st scope facts goal steps cex = case steps of
     [] -> (None, cex)
-    first : rest ->
-      if first == "bv_decide" then
-        (case try-bv-decide at env st goal of
-          Ok witness -> (Some witness, cex)
-          Err (Some detail) -> try-proof-tactics at env st scope facts goal rest (Some detail)
-          Err None -> try-proof-tactics at env st scope facts goal rest cex)
-      else
-        let found = (if first == "refl" then
-              (if reflexive-equality goal then Some (CProofRefl at goal) else None)
-            else if first == "decide" then
-              (if reflexive-equality goal then Some (CProofRefl at goal)
-               else
-                 let ground-scope = ProofScope (scope.types) (scope.values) [] (scope.bodies) (scope.guarded-bodies) (scope.proof-effects) in
-                 case prove-erased-goal ground-scope [] goal False of
-                   Some evidence -> Some (CProofSearch at goal False evidence)
-                   None -> None)
-            else if first == "assumption" then
-              (case prove-erased-goal scope facts goal True of
-                Some evidence -> Some (CProofSearch at goal True evidence)
-                None -> None)
-            else if first == "simp" then
-              (if reflexive-equality goal then Some (CProofRefl at goal)
-               else if simp-erased-goal (st.promoted) scope facts goal then Some (CProofComb at goal "simp" (CArgumentsEnd at))
-               else None)
-            else if first == "grind" then
-              (if reflexive-equality goal then Some (CProofRefl at goal)
-               else if prove-grind-check-with (st.promoted) scope facts goal then Some (CProofComb at goal "grind" (CArgumentsEnd at))
-               else None)
-            else if first == "omega" then
-              (case prove-omega-erased-goal scope facts goal of
-                Some evidence -> Some (CProofSearch at goal False evidence)
-                None -> None)
-            else
-              (case prove-erased-goal scope facts goal False of
-                Some evidence -> Some (CProofSearch at goal False evidence)
-                None -> None)) in
-        case found of
-          Some witness -> (Some witness, cex)
-          None -> try-proof-tactics at env st scope facts goal rest cex
+    first : rest -> case try-single-tactic at env st scope facts goal first of
+      Ok witness -> (Some witness, cex)
+      Err (Some detail) -> try-proof-tactics at env st scope facts goal rest (Some detail)
+      Err None -> try-proof-tactics at env st scope facts goal rest cex
+
+  skipped-tactic-outcomes :: List String -> List TacticStepOutcome
+  skipped-tactic-outcomes steps = case steps of
+    [] -> []
+    s : rest -> (TacticStepOutcome s StepSkipped None) : (skipped-tactic-outcomes rest)
+
+  try-proof-tactics-traced :: Span -> List CheckedBinding -> Store -> ProofScope -> List Proposition -> UType -> List String -> Option String -> List TacticStepOutcome -> (Option (String, CoreTerm), Option String, List TacticStepOutcome)
+  try-proof-tactics-traced at env st scope facts goal steps cex acc = case steps of
+    [] -> (None, cex, reverse acc)
+    first : rest -> case try-single-tactic at env st scope facts goal first of
+      Ok witness -> (Some (first, witness), cex, reverse ((TacticStepOutcome first StepSucceeded None) : acc) <> skipped-tactic-outcomes rest)
+      Err detail ->
+        let next-cex = case detail of Some d -> Some d; None -> cex in
+        try-proof-tactics-traced at env st scope facts goal rest next-cex ((TacticStepOutcome first StepFailed detail) : acc)
+
   todo-proof :: Span -> UType -> Expr -> Store -> (CoreTerm, Store)
   todo-proof at expected argument st = case argument of
     ELitStr sp reason -> (CProofTodo at (normalize st expected) reason, st)
@@ -8987,21 +9300,47 @@ module Cinch.Infer where
     ELitStr sp plan -> if bytes-len (string-to-bytes plan) > 128 then term-error at "tactic plan exceeds 128 bytes" st else
       let steps = string-words plan in
       if list-length steps == 0 || list-length steps > 8 || not (tactic-steps-valid steps) then
-        term-error at "tactic plan needs 1–8 steps: assumption, linear, refl, decide, omega, simp, grind, or bv_decide" st
+        let msg = "tactic plan needs 1–8 steps: assumption, linear, refl, decide, omega, simp, grind, or bv_decide" in
+        let s1 = snapshot-proof-goal at SiteTactic env expected (Some plan) [] (GoalFailed msg) st in
+        term-error at msg s1
       else let goal = normalize st expected in
         let gamma = proof-context env st in
-        case try-proof-tactics at env st gamma (proof-facts env) goal steps None of
-          (Some witness, _) -> (witness, st)
-          (None, Some detail) ->
-            if string-starts-with "disproved:" detail then
-              term-error at (string-concat-all ["tactic `bv_decide` ", detail, " (`", obligation-text goal, "`)"]) st
-            else
-              term-error at (string-concat-all ["tactic `bv_decide` could not prove `", obligation-text goal, "`: ", detail]) st
-          (None, None) -> case stale-proof-message env st (\prior ->
-            case try-proof-tactics at env st gamma prior goal steps None of (Some witness, _) -> True; other -> False) of
-              Some message -> term-error at message st
-              None -> if disproved-predicate gamma goal then term-error at ("obligation disproved: " <> obligation-text goal) st
-                else term-error at (string-concat-all ["tactic plan `", plan, "` could not prove `", obligation-text goal, "`"]) st
+        if not (store-collect-goals st) then
+          case try-proof-tactics at env st gamma (proof-facts env) goal steps None of
+            (Some witness, _) -> (witness, st)
+            (None, Some detail) ->
+              if string-starts-with "disproved:" detail then
+                term-error at (string-concat-all ["tactic `bv_decide` ", detail, " (`", obligation-text goal, "`)"]) st
+              else
+                term-error at (string-concat-all ["tactic `bv_decide` could not prove `", obligation-text goal, "`: ", detail]) st
+            (None, None) -> case stale-proof-message env st (\prior ->
+              case try-proof-tactics at env st gamma prior goal steps None of (Some witness, _) -> True; other -> False) of
+                Some message -> term-error at message st
+                None -> if disproved-predicate gamma goal then term-error at ("obligation disproved: " <> obligation-text goal) st
+                  else term-error at (string-concat-all ["tactic plan `", plan, "` could not prove `", obligation-text goal, "`"]) st
+        else
+          case try-proof-tactics-traced at env st gamma (proof-facts env) goal steps None [] of
+            (Some (winner, witness), _, traced) ->
+              let (hyps, _) = collect-goal-context env st in
+              let s1 = snapshot-proof-goal at SiteTactic env expected (Some plan) traced (GoalProved winner (active-fact-names hyps)) st in
+              (witness, s1)
+            (None, Some detail, traced) ->
+              let msg = (if string-starts-with "disproved:" detail then
+                    string-concat-all ["tactic `bv_decide` ", detail, " (`", obligation-text goal, "`)"]
+                  else
+                    string-concat-all ["tactic `bv_decide` could not prove `", obligation-text goal, "`: ", detail]) in
+              let s1 = snapshot-proof-goal at SiteTactic env expected (Some plan) traced (GoalFailed msg) st in
+              term-error at msg s1
+            (None, None, traced) -> case stale-proof-message env st (\prior ->
+              case try-proof-tactics at env st gamma prior goal steps None of (Some witness, _) -> True; other -> False) of
+                Some message ->
+                  let s1 = snapshot-proof-goal at SiteTactic env expected (Some plan) traced (GoalFailed message) st in
+                  term-error at message s1
+                None ->
+                  let msg = if disproved-predicate gamma goal then "obligation disproved: " <> obligation-text goal
+                        else string-concat-all ["tactic plan `", plan, "` could not prove `", obligation-text goal, "`"] in
+                  let s1 = snapshot-proof-goal at SiteTactic env expected (Some plan) traced (GoalFailed msg) st in
+                  term-error at msg s1
     other -> term-error at "Proof.search expects one literal tactic plan" st
   applied-core :: Span -> UType -> UType -> CoreTerm -> CoreTerm -> CoreTerm
   applied-core sp result row fun arg = case row of URow UEnd -> CApply sp result fun arg; other -> CApplyEff sp result row fun arg
@@ -11180,7 +11519,8 @@ module Cinch.Infer where
     Some (MkIntrinsicBinding source sc symbol) -> (None, add-error sp "runtime intrinsic cannot also have a source definition" st)
     Some b -> if checked-role b == "operation" then (None, add-error sp "effect operation cannot also have a source definition" st) else if checked-role b == "instance" || checked-role b == "implicit-instance" then (None, add-error sp "instance dictionary cannot also have an ordinary source definition" st) else
       let level = st.level in
-      case open-qualified True (checked-scheme b) (enter-level st) of
+      let prev-decl = store-current-decl st in
+      case open-qualified True (checked-scheme b) (enter-level (with-current-decl name st)) of
         (ty, requirements, pairs, ss) ->
           let annotation-locals = open-annotation-locals annotations pairs in
           let locals = annotation-locals <> opened-locals (scheme-params (checked-scheme b)) pairs in
@@ -11195,7 +11535,7 @@ module Cinch.Infer where
                 [] -> add-error sp "a function declaration has no clauses" returned
                 other -> if same-arity then ensure-equation-coverage sp families env (take-types count types) cs (check-overlap cs [] returned)
                   else add-error sp "function clauses disagree with their declared arity" returned in
-          (Some (CoreDefinition sp name (checked-scheme b) pairs givens [] clauses), restore-level level covered)
+          (Some (CoreDefinition sp name (checked-scheme b) pairs givens [] clauses), with-current-decl prev-decl (restore-level level covered))
   take-types :: Nat -> List UType -> List UType
   take-types count types = if count == 0 then [] else case types of [] -> []; ty : rest -> ty : (take-types (count - 1) rest)
   pat-covers :: Pat -> Pat -> Bool
@@ -11284,8 +11624,8 @@ module Cinch.Infer where
     CheckFunctionWork :: Span -> String -> BodyWork
     CheckMissingWork :: Span -> String -> BodyWork
   data BodyOutcome where
-    BodyOk :: Option CoreDefinition -> BodyOutcome
-    BodyErr :: List Diagnostic -> BodyOutcome
+    BodyOk :: Option CoreDefinition -> List ProofGoalSnapshot -> BodyOutcome
+    BodyErr :: List Diagnostic -> List ProofGoalSnapshot -> BodyOutcome
 
   collect-body-work :: HashMap String Nat -> HashMap String (List (List Pat, Expr)) -> List Decl -> List BodyWork -> List BodyWork
   collect-body-work seen clauses ds backwards = case ds of
@@ -11298,36 +11638,43 @@ module Cinch.Infer where
       other -> collect-body-work seen clauses rest backwards
 
   check-body-work-item :: List (String, Kind) -> TypeContext -> ConstructorFamilies -> List CheckedBinding -> HashMap String (List (List Pat, Expr)) -> HashMap String CoreDefinition -> Store -> BodyWork -> BodyOutcome
-  check-body-work-item classes kinds families env clauses cached st item = case item of
-    CheckMissingWork s name ->
-      BodyErr (store-errors (add-error s (string-concat "missing defining equation for " (diagnostic-member-name name)) st))
-    CheckFunctionWork s name -> case hash-map-lookup name cached of
-      Some reused -> BodyOk (Some reused)
-      None -> case check-definition classes kinds families env s name (indexed-clauses name clauses) st of
-        (definition, ss) -> case definition of
-          None -> case store-errors ss of
-            [] -> BodyOk None
-            errors -> BodyErr errors
-          Some core -> case resolve-inventory-definition classes (env-inventory env) core ss of
-            (resolved, checked) -> let completed = default-task-failure-clauses (resolved.clauses) checked in
-              case store-errors completed of
-                [] -> BodyOk (Some (seal-definition-with-effects (env-body-context env) (env-guarded-bindings env) (kinds.effects) completed resolved))
-                errors -> BodyErr errors
+  check-body-work-item classes kinds families env clauses cached st item =
+    let base-st = if store-collect-goals st then store-clear-errors (store-with-goals [] st) else st in
+    case item of
+      CheckMissingWork s name ->
+        BodyErr (store-errors (add-error s (string-concat "missing defining equation for " (diagnostic-member-name name)) base-st)) []
+      CheckFunctionWork s name -> case hash-map-lookup name cached of
+        Some reused -> BodyOk (Some reused) []
+        None -> case check-definition classes kinds families env s name (indexed-clauses name clauses) base-st of
+          (definition, ss) -> case definition of
+            None -> case store-errors ss of
+              [] -> BodyOk None (store-proof-goals ss)
+              errors -> BodyErr errors (store-proof-goals ss)
+            Some core -> case resolve-inventory-definition classes (env-inventory env) core ss of
+              (resolved, checked) -> let completed = default-task-failure-clauses (resolved.clauses) checked in
+                case store-errors completed of
+                  [] -> BodyOk (Some (seal-definition-with-effects (env-body-context env) (env-guarded-bindings env) (kinds.effects) completed resolved)) (store-proof-goals completed)
+                  errors -> BodyErr errors (store-proof-goals completed)
 
   check-body-work-batch :: List (String, Kind) -> TypeContext -> ConstructorFamilies -> List CheckedBinding -> HashMap String (List (List Pat, Expr)) -> HashMap String CoreDefinition -> Store -> List BodyWork -> List BodyOutcome -> List BodyOutcome
   check-body-work-batch classes kinds families env clauses cached st items backwards = case items of
     [] -> reverse backwards
     item : rest -> case check-body-work-item classes kinds families env clauses cached st item of
-      BodyErr errors -> reverse ((BodyErr errors) : backwards)
-      BodyOk definition -> check-body-work-batch classes kinds families env clauses cached st rest ((BodyOk definition) : backwards)
+      BodyErr errors goals ->
+        if store-collect-goals st then check-body-work-batch classes kinds families env clauses cached st rest ((BodyErr errors goals) : backwards)
+        else reverse ((BodyErr errors goals) : backwards)
+      BodyOk definition goals -> check-body-work-batch classes kinds families env clauses cached st rest ((BodyOk definition goals) : backwards)
 
   merge-body-outcomes :: List BodyOutcome -> List CoreDefinition -> Store -> (List CoreDefinition, Store)
   merge-body-outcomes outcomes backwards st = case outcomes of
     [] -> (reverse backwards, st)
     outcome : rest -> case outcome of
-      BodyErr errors -> (reverse backwards, add-diagnostics errors st)
-      BodyOk None -> merge-body-outcomes rest backwards st
-      BodyOk (Some core) -> merge-body-outcomes rest (core : backwards) st
+      BodyErr errors goals ->
+        let st1 = append-proof-goals goals (add-diagnostics errors st) in
+        if store-collect-goals st then merge-body-outcomes rest backwards st1
+        else (reverse backwards, st1)
+      BodyOk None goals -> merge-body-outcomes rest backwards (append-proof-goals goals st)
+      BodyOk (Some core) goals -> merge-body-outcomes rest (core : backwards) (append-proof-goals goals st)
 
   check-bodies :: List (String, Kind) -> TypeContext -> ConstructorFamilies -> List CheckedBinding -> List String -> List Decl -> List Decl -> Store -> (List CoreDefinition, Store)
   check-bodies classes kinds families env seen all ds st = check-bodies-tuned default-tuning hash-map-empty classes kinds families env seen all ds st
@@ -11343,9 +11690,9 @@ module Cinch.Infer where
   -- exact source order, stopping at the first failing definition in source order
   -- so diagnostics are deterministic and identical across every worker count.
   check-body-loop-tuned :: CompileTuning -> HashMap String CoreDefinition -> List (String, Kind) -> TypeContext -> ConstructorFamilies -> List CheckedBinding -> HashMap String Nat -> HashMap String (List (List Pat, Expr)) -> List Decl -> List CoreDefinition -> Store -> (List CoreDefinition, Store)
-  check-body-loop-tuned tuning cached classes kinds families env seen clauses ds backwards st = case store-errors st of
-    error : rest -> (reverse backwards, st)
-    [] ->
+  check-body-loop-tuned tuning cached classes kinds families env seen clauses ds backwards st =
+    if (case store-errors st of [] -> False; other -> True) && not (store-collect-goals st) then (reverse backwards, st)
+    else
       let work = collect-body-work seen clauses ds [] in
       let total = list-length work in
       if total <= 1 then merge-body-outcomes (check-body-work-batch classes kinds families env clauses cached st work []) backwards st
@@ -12673,20 +13020,31 @@ module Cinch.Infer where
   -- Resolve forward and backward aliases to the same checked, erased witness.
   -- Only a completed proof can supply evidence to another declaration.
   check-closed-proof :: List (String, Kind) -> TypeContext -> ConstructorFamilies -> List Decl -> HashMap String TypeExpr -> List String -> List CheckedBinding -> String -> Span -> TypeExpr -> Store -> (Option Scheme, List (String, Span, UType, String), Store)
-  check-closed-proof classes kinds families declarations signatures path env name at syntax st =
-    case proof-clauses name declarations of
+  check-closed-proof classes kinds families declarations signatures path env name at syntax st0 =
+    let prev-decl = store-current-decl st0 in
+    let st = with-current-decl name st0 in
+    let (res, found-todos, done-st) = (case proof-clauses name declarations of
       [([], EVar location witness)] ->
         let (predicate, checked) = convert-predicate False kinds [] syntax st in
         let closed = normalize checked predicate in
-        if witness == "b.refl" then
+        if witness == "_" then
+          let s1 = snapshot-proof-goal location SiteProofHole env closed None [] GoalHole checked in
+          (None, [], add-error location "an unknown proof hole is not evidence; a deployment profile rejects unresolved obligations" s1)
+        else if witness == "b.refl" then
           (if reflexive-equality closed then (Some (mono closed), [], checked)
-           else (None, [], add-error location (refl-failure (proof-context env checked) closed) checked))
+           else
+             let msg = refl-failure (proof-context env checked) closed in
+             let s1 = snapshot-proof-goal location SiteProofFailure env closed (Some "refl") [TacticStepOutcome "refl" StepFailed (Some msg)] (GoalFailed msg) checked in
+             (None, [], add-error location msg s1))
         else if witness == name || has witness path then
           (None, [], add-error location "mutually recursive or self-referential proofs must terminate" checked)
         else (case known-closed-proof classes kinds families declarations signatures (name : path) env witness location checked of
           (Some actual, todos, ready) ->
             if same-type closed (scheme-body actual) then (Some (mono closed), todos, ready)
-            else (None, [], add-error location "proof alias has a different proposition from its witness" ready)
+            else
+              let msg = "proof alias has a different proposition from its witness" in
+              let s1 = snapshot-proof-goal location SiteProofFailure env closed None [] (GoalFailed msg) ready in
+              (None, [], add-error location msg s1)
           missing -> missing)
       [([], body)] | (case syntax of TForall _ _ _ -> False; other -> True) ->
         let (predicate, checked) = convert-predicate False kinds [] syntax st in
@@ -12715,7 +13073,8 @@ module Cinch.Infer where
               if store-error-count done == before then
                 (Some sc, collect-term-proof-todos name (normalize-term-types done witness), restored)
               else (None, [], restored)
-      clauses -> (None, [], add-error at "a closed proof needs exactly one proof equation" st)
+      clauses -> (None, [], add-error at "a closed proof needs exactly one proof equation" st)) in
+    (res, found-todos, with-current-decl prev-decl done-st)
   known-closed-proof :: List (String, Kind) -> TypeContext -> ConstructorFamilies -> List Decl -> HashMap String TypeExpr -> List String -> List CheckedBinding -> String -> Span -> Store -> (Option Scheme, List (String, Span, UType, String), Store)
   known-closed-proof classes kinds families declarations signatures path env name at st = case lookup-binding name env of
     Some (MkCheckedBinding symbol sc role) | (role == "closed-proof") -> (Some sc, [], st)
@@ -12726,10 +13085,21 @@ module Cinch.Infer where
   register-source-proofs classes kinds families declarations signatures remaining env todos st = case remaining of
     [] -> (env, todos, st)
     (DProof sp (DSig at name syntax)) : rest ->
-      case check-closed-proof classes kinds families declarations signatures [] env name at syntax st of
-        (Some closed, found, checked) -> case add-binding sp name closed "closed-proof" env checked of
-          (more, ready) -> register-source-proofs classes kinds families declarations signatures rest more (todos <> found) ready
-        (None, found, checked) -> register-source-proofs classes kinds families declarations signatures rest env todos checked
+      if store-collect-goals st then
+        let isolated = store-clear-errors (store-with-goals [] st) in
+        case check-closed-proof classes kinds families declarations signatures [] env name at syntax isolated of
+          (Some closed, found, checked) ->
+            let merged = append-proof-goals (store-proof-goals checked) (add-diagnostics (store-errors checked) st) in
+            case add-binding sp name closed "closed-proof" env merged of
+              (more, ready) -> register-source-proofs classes kinds families declarations signatures rest more (todos <> found) ready
+          (None, found, checked) ->
+            let merged = append-proof-goals (store-proof-goals checked) (add-diagnostics (store-errors checked) st) in
+            register-source-proofs classes kinds families declarations signatures rest env todos merged
+      else
+        case check-closed-proof classes kinds families declarations signatures [] env name at syntax st of
+          (Some closed, found, checked) -> case add-binding sp name closed "closed-proof" env checked of
+            (more, ready) -> register-source-proofs classes kinds families declarations signatures rest more (todos <> found) ready
+          (None, found, checked) -> register-source-proofs classes kinds families declarations signatures rest env todos checked
     (DProof sp (DFun at name clauses)) : rest ->
       register-source-proofs classes kinds families declarations signatures rest env todos (case hash-map-lookup name signatures of
         Some syntax -> st; None -> add-error sp "proof equation has no proof signature" st)
@@ -12840,6 +13210,10 @@ module Cinch.Infer where
 
   elaborate-module-tuned :: CompileTuning -> HashMap String CoreDefinition -> Bool -> (List Decl -> (Result String InterfaceSet, Option PreparedContracts)) -> String -> Module -> Elaboration
   elaborate-module-tuned tuning cached materialized load label m =
+    elaborate-module-tuned-goals False tuning cached materialized load label m
+
+  elaborate-module-tuned-goals :: Bool -> CompileTuning -> HashMap String CoreDefinition -> Bool -> (List Decl -> (Result String InterfaceSet, Option PreparedContracts)) -> String -> Module -> Elaboration
+  elaborate-module-tuned-goals collect-goals tuning cached materialized load label m =
     let declarations = module-decls m in
     let (interfaces, prepared) = load declarations in
     let (classes, ordered, nominal-rows, read-usage, plans, carrier-kinds, foreign-rows, instance-syntax, total-instances) = (case prepared of
@@ -12853,7 +13227,10 @@ module Cinch.Infer where
     let syntax = prepare-import-syntax materialized declarations instance-syntax in
     let families = imported-families declarations in
     let imports = ElaborationImports interfaces classes (syntax, foreign-rows) ordered families nominal-rows read-usage plans (carrier-kinds, total-instances) in
-    elaborate-module-with-source-bodies-tuned tuning cached imports True label m
+    let prepared-mod = prepare-module-with-goals collect-goals imports label (module-decls m) in
+    let bodies = (case prepared-mod of
+      PreparedModule unkinded ds specs clauses mod-classes mod-kinds mod-st -> source-total-bodies imports label m prepared-mod mod-classes mod-kinds) in
+    finish-module-tuned tuning cached imports True (m.name) prepared-mod bodies
   record PreparedModule where
     field0 :: List Decl
     field1 :: List Decl
@@ -12878,7 +13255,10 @@ module Cinch.Infer where
     finish-module-tuned tuning cached imports retain (m.name) prepared bodies
 
   prepare-module :: ElaborationImports -> String -> List Decl -> PreparedModule
-  prepare-module imports label original =
+  prepare-module imports label original = prepare-module-with-goals False imports label original
+
+  prepare-module-with-goals :: Bool -> ElaborationImports -> String -> List Decl -> PreparedModule
+  prepare-module-with-goals collect-goals imports label original =
     let (interfaces, rows, parsed, foreign-rows, ordered-classes, nominals, plans, headers, total-instances) = (case imports of
       ElaborationImports admitted signatures (syntax, foreign-index) ordered families (nominal-rows, distinct) read-usage planned (seed, instances) ->
         (admitted, signatures, syntax, foreign-index, ordered, nominal-rows, planned, seed, instances)) in
@@ -12886,7 +13266,7 @@ module Cinch.Infer where
     let unmarked = if has-codata then unwrap-corec-declarations original else original in
     let (specs, declarations) = split-specifications (specification-names unmarked) unmarked in
     let unkinded = if record-definitions-present declarations then record-declarations (record-shapes declarations) declarations else declarations in
-    let initial = empty-store label in
+    let initial = with-goal-collection collect-goals (empty-store label) in
     let guarded = if has-codata then check-codata-bodies (codata-headers original) (codata-cycle-index original) original initial else initial in
     let contracts = check-imported-refinements unkinded hash-map-empty guarded in
     -- Every data head registers before any constructor type converts
@@ -13522,12 +13902,12 @@ module Cinch.Infer where
     let (effects, sx) = case store-errors default-store of [] -> checked-effects kinds env ds default-store; other -> ([], default-store) in
     let linked-kinds = context-with-effects effects kinds in
     let (descriptions, instances, sm) = case store-errors sx of [] -> checked-source-instances rows classes linked-kinds families env ds (linked-kinds.source-classes) sx; other -> ([], [], sx) in
-    let (ordinary-core, body-checked) = (case store-errors sm of
-      [] -> (case conditional-declarations ds of
+    let (ordinary-core, body-checked) = (if (case store-errors sm of [] -> True; other -> False) || store-collect-goals sm then
+      (case conditional-declarations ds of
         [] -> check-body-loop-tuned tuning cached classes linked-kinds families env hash-map-empty clauses ds [] sm
         more -> let body-declarations = more <> ds in
           check-bodies-tuned tuning cached classes linked-kinds families env [] body-declarations body-declarations sm)
-      other -> ([], sm)) in
+      else ([], sm)) in
     let core = defaults <> ordinary-core in
     let initialized = case store-errors body-checked of [] -> check-eager-values ordinary-core body-checked; other -> body-checked in
     let (declared-data, declared-store) = case store-errors initialized of [] -> checked-data classes linked-kinds env ds [] initialized; other -> ([], initialized) in
@@ -13548,9 +13928,12 @@ module Cinch.Infer where
       [] -> check-source-rewrites rw-cfg classes linked-kinds families env ds rows ds [] done
       other -> ([], done)) in
     let finished = case store-errors rewritten of [] -> check-data-closed datas (check-global-core-tuned tuning cached linked-kinds env instances datas core usage rewritten); other -> rewritten in
-    let (verified, spec-todos) = case (specs, store-errors finished) of
-          (first : more, []) -> check-logical-declarations classes linked-kinds families env rows instances datas usage core specs finished
-          other -> (finished, []) in
+    let (verified, spec-todos) = case specs of
+          first : more ->
+            if (case store-errors finished of [] -> True; other -> False) || store-collect-goals finished then
+              check-logical-declarations classes linked-kinds families env rows instances datas usage core specs finished
+            else (finished, [])
+          [] -> (finished, []) in
     let raw-todos = named-proof-todos <> collect-defs-proof-todos core <> spec-todos in
     let (proof-todo-rows, todo-store) = case store-errors verified of
           [] -> check-proof-todos tuning home ds raw-todos verified
@@ -13567,9 +13950,9 @@ module Cinch.Infer where
           other -> ([], temporal-store) in
     if retain then
       Elaboration (store-errors export-store) (exports <> finish-bindings export-store env) (contexts ds) core datas effects
-        (CoreClassContext classes retained-classes) instances unkinded law-observations rewrites temporal-rows (linked-kinds.family-context) proof-todo-rows
+        (CoreClassContext classes retained-classes) instances unkinded law-observations rewrites temporal-rows (linked-kinds.family-context) proof-todo-rows (store-proof-goals export-store)
     else Elaboration (store-errors export-store) (total-pass-bindings env) [] core datas []
-      (CoreClassContext [] []) [] [] [] [] [] empty-family-context []
+      (CoreClassContext [] []) [] [] [] [] [] empty-family-context [] []
 
   -- The total pass uses the body bindings, Core, data and refusal status.
   -- Foreign exports and ordinary bindings supply no defining bodies.
@@ -14729,10 +15112,13 @@ module Cinch.Infer where
   elaborate-modules :: Bool -> (List Decl -> (Result String InterfaceSet, Option PreparedContracts)) -> String -> List Module -> Elaboration
   elaborate-modules materialized load label ms = elaborate-modules-tuned default-tuning hash-map-empty materialized load label ms
   elaborate-modules-tuned :: CompileTuning -> HashMap String CoreDefinition -> Bool -> (List Decl -> (Result String InterfaceSet, Option PreparedContracts)) -> String -> List Module -> Elaboration
-  elaborate-modules-tuned tuning cached materialized load label ms = case ms of
-    [] -> Elaboration [] [] [] [] [] [] (CoreClassContext [] []) [] [] [] [] [] mempty []
-    m : rest -> case (elaborate-module-tuned tuning cached materialized load label m, elaborate-modules-tuned tuning cached materialized load label rest) of
-      (Elaboration errors bindings ctx core datas effects descriptions instances declarations observations rewrites temporal fams todos, Elaboration more others scopes other-core other-data other-effects other-classes other-instances other-declarations other-observations other-rewrites other-temporal other-fams other-todos) -> Elaboration (errors <> more) (bindings <> others) (ctx <> scopes) (core <> other-core) (datas <> other-data) (effects <> other-effects) (merge-class-contexts descriptions other-classes) (instances <> other-instances) (declarations <> other-declarations) (observations <> other-observations) (rewrites <> other-rewrites) (temporal <> other-temporal) (fams <> other-fams) (todos <> other-todos)
+  elaborate-modules-tuned tuning cached materialized load label ms =
+    elaborate-modules-tuned-goals False tuning cached materialized load label ms
+  elaborate-modules-tuned-goals :: Bool -> CompileTuning -> HashMap String CoreDefinition -> Bool -> (List Decl -> (Result String InterfaceSet, Option PreparedContracts)) -> String -> List Module -> Elaboration
+  elaborate-modules-tuned-goals collect-goals tuning cached materialized load label ms = case ms of
+    [] -> Elaboration [] [] [] [] [] [] (CoreClassContext [] []) [] [] [] [] [] mempty [] []
+    m : rest -> case (elaborate-module-tuned-goals collect-goals tuning cached materialized load label m, elaborate-modules-tuned-goals collect-goals tuning cached materialized load label rest) of
+      (Elaboration errors bindings ctx core datas effects descriptions instances declarations observations rewrites temporal fams todos goals, Elaboration more others scopes other-core other-data other-effects other-classes other-instances other-declarations other-observations other-rewrites other-temporal other-fams other-todos other-goals) -> Elaboration (errors <> more) (bindings <> others) (ctx <> scopes) (core <> other-core) (datas <> other-data) (effects <> other-effects) (merge-class-contexts descriptions other-classes) (instances <> other-instances) (declarations <> other-declarations) (observations <> other-observations) (rewrites <> other-rewrites) (temporal <> other-temporal) (fams <> other-fams) (todos <> other-todos) (goals <> other-goals)
   elaborate-program :: String -> Program -> Elaboration
   elaborate-program label p = elaborate-with-interfaces [] label p
   elaborate-with-interfaces :: List LoadedInterface -> String -> Program -> Elaboration
@@ -14740,6 +15126,9 @@ module Cinch.Infer where
   elaborate-with-interfaces-tuned :: CompileTuning -> List LoadedInterface -> String -> Program -> Elaboration
   elaborate-with-interfaces-tuned tuning known label p =
     elaborate-modules-tuned tuning hash-map-empty False (\declarations -> (load-body-interfaces-with-known known (total-interface-inputs declarations), None)) label (p.modules)
+  elaborate-for-lsp :: List LoadedInterface -> String -> Program -> Elaboration
+  elaborate-for-lsp known label p =
+    elaborate-modules-tuned-goals True default-tuning hash-map-empty False (\declarations -> (load-body-interfaces-with-known known (total-interface-inputs declarations), None)) label (p.modules)
   elaborate-with-admitted-interfaces :: ValidatedInterfaces -> String -> Program -> Elaboration
   elaborate-with-admitted-interfaces admitted label p = elaborate-with-admitted-interfaces-tuned default-tuning admitted label p
   elaborate-with-admitted-interfaces-tuned :: CompileTuning -> ValidatedInterfaces -> String -> Program -> Elaboration

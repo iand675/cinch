@@ -1,0 +1,269 @@
+-- Cinch.ProofGoals: live proof goal snapshots, Lean-style Markdown
+-- rendering, and structured JSON encoding for `cinch lsp`.
+--
+-- Pure algebraic data (no closures or mutable Bytes) so `ProofGoalSnapshot`
+-- satisfies `Share` and can travel through `Cinch.Type.Store` and
+-- `Cinch.Infer.Elaboration` across parallel checking passes.
+module Cinch.ProofGoals where
+
+  import Algebra.Semigroup
+  import Cinch.Document (Json, JObj, JObjEnd, JArr, JArrEnd, JStr, JNum, JBool, JNull)
+  import Data.Nat (nat-to-int)
+  import Data.Option (Option, Some, None)
+  import Data.String (string-concat, string-concat-all, string-length)
+  import Text.Lex (Span, span-line, span-col)
+  import Text.Show (nat-to-string)
+
+  export GoalStatus, GoalProved, GoalFailed, GoalHole
+  export HypothesisStatus, HypActive, HypInvalidated
+  export HypothesisKind, HypFact, HypLocal, HypRefined
+  export GoalHypothesis
+  export StepOutcomeKind, StepSucceeded, StepFailed, StepSkipped
+  export TacticStepOutcome
+  export GoalSiteKind, SiteTactic, SiteProofHole, SiteValueHole, SiteProofFailure
+  export ProofGoalSnapshot, LocatedGoal
+  export format-goal-markdown, located-goal-json, located-goals-json
+  export json-arr-of, range-json
+
+  data GoalStatus where
+    GoalProved :: String -> List String -> GoalStatus
+    GoalFailed :: String -> GoalStatus
+    GoalHole :: GoalStatus
+
+  data HypothesisStatus where
+    HypActive :: HypothesisStatus
+    -- Human-readable invalidation detail plus optional derivation and write spans.
+    HypInvalidated :: String -> Option Span -> Option Span -> HypothesisStatus
+
+  data HypothesisKind where
+    HypFact :: HypothesisKind
+    HypLocal :: HypothesisKind
+    HypRefined :: HypothesisKind
+
+  record GoalHypothesis where
+    hyp-name :: String
+    hyp-prop :: String
+    hyp-kind :: HypothesisKind
+    hyp-status :: HypothesisStatus
+
+  data StepOutcomeKind where
+    StepSucceeded :: StepOutcomeKind
+    StepFailed :: StepOutcomeKind
+    StepSkipped :: StepOutcomeKind
+
+  record TacticStepOutcome where
+    step-tactic :: String
+    step-outcome :: StepOutcomeKind
+    step-detail :: Option String
+
+  data GoalSiteKind where
+    SiteTactic :: GoalSiteKind
+    SiteProofHole :: GoalSiteKind
+    SiteValueHole :: GoalSiteKind
+    SiteProofFailure :: GoalSiteKind
+
+  record ProofGoalSnapshot where
+    goal-span :: Span
+    goal-site-kind :: GoalSiteKind
+    goal-decl :: String
+    goal-prop :: String
+    goal-reduced :: Option String
+    goal-hyps :: List GoalHypothesis
+    goal-refined :: List String
+    goal-tactic :: Option String
+    goal-steps :: List TacticStepOutcome
+    goal-status :: GoalStatus
+
+  -- A goal snapshot mapped into 1-based workspace file coordinates.
+  record LocatedGoal where
+    loc-file :: String
+    loc-start-line :: Nat
+    loc-start-col :: Nat
+    loc-end-line :: Nat
+    loc-end-col :: Nat
+    loc-snapshot :: ProofGoalSnapshot
+
+  -- ------------------------------------------------------------------ JSON
+
+  json-arr-of :: List Json -> Json
+  json-arr-of items = case items of
+    [] -> JArrEnd
+    first : rest -> JArr first (json-arr-of rest)
+
+  json-str-list :: List String -> Json
+  json-str-list xs = case xs of
+    [] -> JArrEnd
+    first : rest -> JArr (JStr first) (json-str-list rest)
+
+  sat-sub1 :: Nat -> Nat
+  sat-sub1 n = if n > 0 then n - 1 else 0
+
+  -- 1-based analysis coordinates -> 0-based LSP Range JSON.
+  range-json :: Nat -> Nat -> Nat -> Nat -> Json
+  range-json sl sc el ec =
+    let start-pos = JObj "line" (JNum (nat-to-int (sat-sub1 sl)))
+                      (JObj "character" (JNum (nat-to-int (sat-sub1 sc))) JObjEnd) in
+    let end-pos = JObj "line" (JNum (nat-to-int (sat-sub1 el)))
+                    (JObj "character" (JNum (nat-to-int (sat-sub1 ec))) JObjEnd) in
+    JObj "start" start-pos (JObj "end" end-pos JObjEnd)
+
+  site-kind-str :: GoalSiteKind -> String
+  site-kind-str kind = case kind of
+    SiteTactic -> "tactic"
+    SiteProofHole -> "proofHole"
+    SiteValueHole -> "valueHole"
+    SiteProofFailure -> "proofFailure"
+
+  hyp-kind-str :: HypothesisKind -> String
+  hyp-kind-str kind = case kind of
+    HypFact -> "fact"
+    HypLocal -> "local"
+    HypRefined -> "refined"
+
+  step-outcome-str :: StepOutcomeKind -> String
+  step-outcome-str outcome = case outcome of
+    StepSucceeded -> "succeeded"
+    StepFailed -> "failed"
+    StepSkipped -> "skipped"
+
+  goal-status-json :: GoalStatus -> Json
+  goal-status-json status = case status of
+    GoalProved tactic used ->
+      JObj "kind" (JStr "proved")
+        (JObj "byTactic" (JStr tactic)
+          (JObj "usedHypotheses" (json-str-list used) JObjEnd))
+    GoalFailed reason ->
+      JObj "kind" (JStr "failed")
+        (JObj "reason" (JStr reason) JObjEnd)
+    GoalHole ->
+      JObj "kind" (JStr "hole") JObjEnd
+
+  hyp-json :: GoalHypothesis -> Json
+  hyp-json h =
+    let base = case h.hyp-status of
+          HypActive ->
+            JObj "status" (JStr "active") JObjEnd
+          HypInvalidated detail _ _ ->
+            JObj "status" (JStr "invalidated")
+              (JObj "invalidationDetail" (JStr detail) JObjEnd) in
+    JObj "name" (JStr (h.hyp-name))
+      (JObj "type" (JStr (h.hyp-prop))
+        (JObj "kind" (JStr (hyp-kind-str (h.hyp-kind))) base))
+
+  hyps-json :: List GoalHypothesis -> Json
+  hyps-json hs = case hs of
+    [] -> JArrEnd
+    first : rest -> JArr (hyp-json first) (hyps-json rest)
+
+  step-json :: TacticStepOutcome -> Json
+  step-json s =
+    let tail = case s.step-detail of
+          Some msg -> JObj "detail" (JStr msg) JObjEnd
+          None -> JObjEnd in
+    JObj "tactic" (JStr (s.step-tactic))
+      (JObj "outcome" (JStr (step-outcome-str (s.step-outcome))) tail)
+
+  steps-json :: List TacticStepOutcome -> Json
+  steps-json ss = case ss of
+    [] -> JArrEnd
+    first : rest -> JArr (step-json first) (steps-json rest)
+
+  opt-str-json :: Option String -> Json
+  opt-str-json opt = case opt of
+    Some s -> JStr s
+    None -> JNull
+
+  located-goal-json :: LocatedGoal -> Json
+  located-goal-json loc =
+    let snap = loc.loc-snapshot in
+    JObj "range" (range-json (loc.loc-start-line) (loc.loc-start-col) (loc.loc-end-line) (loc.loc-end-col))
+      (JObj "declaration" (JStr (snap.goal-decl))
+        (JObj "siteKind" (JStr (site-kind-str (snap.goal-site-kind)))
+          (JObj "status" (goal-status-json (snap.goal-status))
+            (JObj "goal" (JStr (snap.goal-prop))
+              (JObj "reducedGoal" (opt-str-json (snap.goal-reduced))
+                (JObj "hypotheses" (hyps-json (snap.goal-hyps))
+                  (JObj "refinedVars" (json-str-list (snap.goal-refined))
+                    (JObj "tactic" (opt-str-json (snap.goal-tactic))
+                      (JObj "steps" (steps-json (snap.goal-steps)) JObjEnd)))))))))
+
+  located-goals-json :: List LocatedGoal -> Json
+  located-goals-json locs =
+    JObj "goals" (located-goals-arr locs) JObjEnd
+
+  located-goals-arr :: List LocatedGoal -> Json
+  located-goals-arr locs = case locs of
+    [] -> JArrEnd
+    first : rest -> JArr (located-goal-json first) (located-goals-arr rest)
+
+  -- ---------------------------------------------------------- Markdown hover
+
+  format-hyp-line :: GoalHypothesis -> String
+  format-hyp-line h = case h.hyp-status of
+    HypActive ->
+      string-concat-all [h.hyp-name, " : ", h.hyp-prop, "\n"]
+    HypInvalidated detail _ _ ->
+      string-concat-all [h.hyp-name, " : ", h.hyp-prop, "  -- [invalidated: ", detail, "]\n"]
+
+  format-hyps-block :: List GoalHypothesis -> String
+  format-hyps-block hs = case hs of
+    [] -> ""
+    first : rest -> string-concat (format-hyp-line first) (format-hyps-block rest)
+
+  format-refined-block :: List String -> String
+  format-refined-block rs = case rs of
+    [] -> ""
+    first : rest -> string-concat-all ["-- refined: ", first, "\n", format-refined-block rest]
+
+  format-step-line :: TacticStepOutcome -> String
+  format-step-line s =
+    let badge = case s.step-outcome of
+          StepSucceeded -> "✓ succeeded"
+          StepFailed -> "✗ failed"
+          StepSkipped -> "· skipped" in
+    case s.step-detail of
+      Some msg -> string-concat-all ["- `", s.step-tactic, "`: ", badge, " (", msg, ")\n"]
+      None -> string-concat-all ["- `", s.step-tactic, "`: ", badge, "\n"]
+
+  format-steps-section :: List TacticStepOutcome -> String
+  format-steps-section ss = case ss of
+    [] -> ""
+    [_] -> ""
+    many -> string-concat "\n**Tactic trace:**\n" (format-steps-lines many)
+
+  format-steps-lines :: List TacticStepOutcome -> String
+  format-steps-lines ss = case ss of
+    [] -> ""
+    first : rest -> string-concat (format-step-line first) (format-steps-lines rest)
+
+  format-goal-markdown :: ProofGoalSnapshot -> String
+  format-goal-markdown snap =
+    let header = case snap.goal-status of
+          GoalProved tactic _ ->
+            string-concat-all ["**Proof goal** — ✓ Proved by `", tactic, "`"]
+          GoalFailed _ ->
+            "**Proof goal** — ✗ Unsolved goal"
+          GoalHole -> case snap.goal-site-kind of
+            SiteValueHole -> "**Typed hole**"
+            _ -> "**Proof hole**" in
+    let decl-suffix = if string-length (snap.goal-decl) > 0 then
+          string-concat-all [" (in `", snap.goal-decl, "`)"]
+          else "" in
+    let hyps = format-hyps-block (snap.goal-hyps) in
+    let refined = format-refined-block (snap.goal-refined) in
+    let reduced-line = case snap.goal-reduced of
+          Some r -> string-concat-all ["-- reduced: ", r, "\n"]
+          None -> "" in
+    let body = string-concat-all
+          [ header, decl-suffix, "\n\n```cinch\n"
+          , hyps
+          , refined
+          , "⊢ ", snap.goal-prop, "\n"
+          , reduced-line
+          , "```"
+          ] in
+    let trace = format-steps-section (snap.goal-steps) in
+    let failure = case snap.goal-status of
+          GoalFailed reason -> string-concat-all ["\n\n> ", reason]
+          _ -> "" in
+    string-concat-all [body, trace, failure]

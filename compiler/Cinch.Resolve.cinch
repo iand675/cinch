@@ -843,7 +843,7 @@ module Cinch.Resolve where
       None | has-name name ["Syntax.apply", "Syntax.capture", "Syntax.captureUnder", "Syntax.newBinding", "Syntax.reference", "Syntax.letIn", "Syntax.definition", "Syntax.recordValue", "Syntax.recordDeclaration", "Syntax.lambda", "Syntax.captureType"] ->
         (name, fail sp (cat [name, " is compile-time only"]))
       None -> if constructor && (name == "True" || name == "False" || name == "Refl") then (name, [])
-        else if not constructor && has-name name ["sing", "from-sing", "with-sing", "sing-eq"] then (name, [])
+        else if not constructor && has-name name ["sing", "from-sing", "with-sing", "sing-eq", "_"] then (name, [])
         else let qualifier = name-qualifier name in
           if constructor && string-length qualifier > 0 && visible-qualifier qualifier (visible-order visible) then
             (name, fail sp (scope-diagnostic visible (cat ["unknown constructor ", name, ": not exported into this scope"])))

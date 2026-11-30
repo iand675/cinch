@@ -3,6 +3,7 @@
 module Cinch.Type where
 
   import Cinch.Report (Diagnostic)
+  import Cinch.ProofGoals (ProofGoalSnapshot)
   import Text.Lex (Span)
   import Cinch.Document
   import Data.Nat (nat-from-int, nat-to-int)
@@ -59,6 +60,8 @@ module Cinch.Type where
 
   export IndexMeasure, WordToNat, BufferLength, index-measure-name, Eq_IndexMeasure, Show_IndexMeasure
   export ErrorLog, Semigroup_ErrorLog, Monoid_ErrorLog
+  export with-goal-collection, with-current-decl, store-collect-goals, store-current-decl
+  export record-proof-goal, store-proof-goals, store-raw-goals, store-with-goals, append-proof-goals, store-clear-errors
 
   -- Baked measures do not unfold during conversion, even when another
   -- primitive implements the same runtime operation.
@@ -804,12 +807,15 @@ module Cinch.Type where
   record ErrorLog where
     count :: Nat
     errors :: List StoreError
+    collect-goals :: Bool
+    current-decl :: String
+    goals :: List ProofGoalSnapshot
 
   implicit instance Semigroup_ErrorLog :: Semigroup ErrorLog where
-    (<>) a b = ErrorLog (a.count + b.count) (a.errors <> b.errors)
+    (<>) a b = ErrorLog (a.count + b.count) (a.errors <> b.errors) (a.collect-goals || b.collect-goals) (if a.current-decl /= "" then a.current-decl else b.current-decl) (b.goals <> a.goals)
 
   implicit instance Monoid_ErrorLog :: Monoid ErrorLog where
-    mempty = ErrorLog 0 []
+    mempty = ErrorLog 0 [] False "" []
   record Store where
     label :: String
     next :: Nat
@@ -824,7 +830,7 @@ module Cinch.Type where
     solve-epoch :: Nat
 
   empty-store :: String -> Store
-  empty-store label = Store label 0 0 EmptyCells (ErrorLog 0 []) [] False 0 [] [] 0
+  empty-store label = Store label 0 0 EmptyCells (ErrorLog 0 [] False "" []) [] False 0 [] [] 0
   with-type-families :: List TypeFamilyRuleSet -> Store -> Store
   with-type-families fams st = case st of
     Store label next level cells errors numbers in-law depth old proms epoch -> Store label next level cells errors numbers in-law depth fams proms epoch
@@ -852,11 +858,48 @@ module Cinch.Type where
     [] -> []
     entry : rest -> (render-store-error entry) : (render-store-errors rest)
   store-errors :: Store -> List Diagnostic
-  store-errors st = case st of Store label next level cells (ErrorLog count errors) numbers in-law depth fams proms epoch -> render-store-errors (reverse errors)
+  store-errors st = case st of Store label next level cells (ErrorLog count errors _ _ _) numbers in-law depth fams proms epoch -> render-store-errors (reverse errors)
   store-error-count :: Store -> Nat
-  store-error-count st = case st of Store label next level cells (ErrorLog count errors) numbers in-law depth fams proms epoch -> count
+  store-error-count st = case st of Store label next level cells (ErrorLog count errors _ _ _) numbers in-law depth fams proms epoch -> count
   prepend-error :: StoreError -> ErrorLog -> ErrorLog
-  prepend-error diagnostic log = case log of ErrorLog count errors -> ErrorLog (count + 1) (diagnostic : errors)
+  prepend-error diagnostic log = case log of ErrorLog count errors cg decl gs -> ErrorLog (count + 1) (diagnostic : errors) cg decl gs
+  with-goal-collection :: Bool -> Store -> Store
+  with-goal-collection active st = case st of
+    Store label next level cells (ErrorLog count errors _ decl gs) numbers in-law depth fams proms epoch ->
+      Store label next level cells (ErrorLog count errors active decl gs) numbers in-law depth fams proms epoch
+  with-current-decl :: String -> Store -> Store
+  with-current-decl decl st = case st of
+    Store label next level cells (ErrorLog count errors cg _ gs) numbers in-law depth fams proms epoch ->
+      Store label next level cells (ErrorLog count errors cg decl gs) numbers in-law depth fams proms epoch
+  store-collect-goals :: Store -> Bool
+  store-collect-goals st = case st of
+    Store _ _ _ _ (ErrorLog _ _ cg _ _) _ _ _ _ _ _ -> cg
+  store-current-decl :: Store -> String
+  store-current-decl st = case st of
+    Store _ _ _ _ (ErrorLog _ _ _ decl _) _ _ _ _ _ _ -> decl
+  record-proof-goal :: ProofGoalSnapshot -> Store -> Store
+  record-proof-goal snap st = case st of
+    Store label next level cells (ErrorLog count errors cg decl gs) numbers in-law depth fams proms epoch ->
+      if cg then Store label next level cells (ErrorLog count errors cg decl (snap : gs)) numbers in-law depth fams proms epoch
+      else st
+  store-raw-goals :: Store -> List ProofGoalSnapshot
+  store-raw-goals st = case st of
+    Store _ _ _ _ (ErrorLog _ _ _ _ gs) _ _ _ _ _ _ -> gs
+  store-proof-goals :: Store -> List ProofGoalSnapshot
+  store-proof-goals st = reverse (store-raw-goals st)
+  store-with-goals :: List ProofGoalSnapshot -> Store -> Store
+  store-with-goals gs st = case st of
+    Store label next level cells (ErrorLog count errors cg decl _) numbers in-law depth fams proms epoch ->
+      Store label next level cells (ErrorLog count errors cg decl gs) numbers in-law depth fams proms epoch
+  append-proof-goals :: List ProofGoalSnapshot -> Store -> Store
+  append-proof-goals more st = case st of
+    Store label next level cells (ErrorLog count errors cg decl gs) numbers in-law depth fams proms epoch ->
+      if cg then Store label next level cells (ErrorLog count errors cg decl (reverse more <> gs)) numbers in-law depth fams proms epoch
+      else st
+  store-clear-errors :: Store -> Store
+  store-clear-errors st = case st of
+    Store label next level cells (ErrorLog _ _ cg decl gs) numbers in-law depth fams proms epoch ->
+      Store label next level cells (ErrorLog 0 [] cg decl gs) numbers in-law depth fams proms epoch
   enter-level :: Store -> Store
   enter-level st = case st of Store label next level cells errors numbers in-law depth fams proms epoch -> Store label next (level + 1) cells errors numbers in-law depth fams proms epoch
   restore-level :: Nat -> Store -> Store
