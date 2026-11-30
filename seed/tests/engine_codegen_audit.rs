@@ -559,3 +559,461 @@ module Main where
     );
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+// =========================================================================
+// 3. ARM64 Linux (aarch64-unknown-linux-gnu) ELF64 End-to-End Audit
+// =========================================================================
+
+/// Convert a real little-endian ELF64 relocatable object (`ET_REL`) into a linked
+/// image (`e_type` = `ET_EXEC` (2) or `ET_DYN` (3)) with non-zero virtual
+/// addresses on every `SHF_EXECINSTR` `SHT_PROGBITS` section and matching
+/// relocated `st_value` addresses in `.symtab`.
+fn relocate_elf64_to_linked_image(obj_bytes: &[u8], new_e_type: u16, base_vaddr: u64) -> Vec<u8> {
+    let mut out = obj_bytes.to_vec();
+    assert!(out.len() >= 64 && &out[0..4] == b"\x7fELF" && out[4] == 2 && out[5] == 1);
+
+    out[16..18].copy_from_slice(&new_e_type.to_le_bytes());
+
+    let shoff = u64::from_le_bytes(out[40..48].try_into().unwrap()) as usize;
+    let shentsize = u16::from_le_bytes(out[58..60].try_into().unwrap()) as usize;
+    let shnum = u16::from_le_bytes(out[60..62].try_into().unwrap()) as usize;
+
+    let mut sec_vaddrs = std::collections::HashMap::<u16, u64>::new();
+    let mut symtab_range: Option<(usize, usize, usize)> = None;
+
+    for idx in 0..shnum {
+        let sh = shoff + idx * shentsize;
+        let sh_type = u32::from_le_bytes(out[sh + 4..sh + 8].try_into().unwrap());
+        let sh_flags = u64::from_le_bytes(out[sh + 8..sh + 16].try_into().unwrap());
+        let sh_offset = u64::from_le_bytes(out[sh + 24..sh + 32].try_into().unwrap()) as usize;
+        let sh_size = u64::from_le_bytes(out[sh + 32..sh + 40].try_into().unwrap()) as usize;
+        let sh_entsize = u64::from_le_bytes(out[sh + 56..sh + 64].try_into().unwrap()) as usize;
+
+        // SHT_PROGBITS (1) + SHF_EXECINSTR (4) + non-empty
+        if sh_type == 1 && (sh_flags & 4) != 0 && sh_size > 0 {
+            let vaddr = base_vaddr + (idx as u64) * 0x1000;
+            out[sh + 16..sh + 24].copy_from_slice(&vaddr.to_le_bytes());
+            sec_vaddrs.insert(idx as u16, vaddr);
+        } else if sh_type == 2 {
+            // SHT_SYMTAB (2)
+            symtab_range = Some((sh_offset, sh_size, sh_entsize.max(24)));
+        }
+    }
+
+    if let Some((sym_off, sym_sz, entsz)) = symtab_range {
+        let count = sym_sz / entsz;
+        for i in 1..count {
+            let pos = sym_off + i * entsz;
+            let shndx = u16::from_le_bytes(out[pos + 6..pos + 8].try_into().unwrap());
+            if let Some(&vaddr) = sec_vaddrs.get(&shndx) {
+                let old_val = u64::from_le_bytes(out[pos + 8..pos + 16].try_into().unwrap());
+                let new_val = old_val + vaddr;
+                out[pos + 8..pos + 16].copy_from_slice(&new_val.to_le_bytes());
+            }
+        }
+    }
+
+    out
+}
+
+#[test]
+fn engine_audit_arm64_linux_elf64_end_to_end() {
+    let dir = fresh_dir("arm64-linux-elf64");
+
+    // 1. Real ARM64 Linux ELF64 assembly object with:
+    //    - clean_leaf_arm64_elf (0 vec, 0 gp, 2 fp, 0 bl; non-SP Q/D loads/stores)
+    //    - spilling_arm64_elf (4 vec, 2 gp, 2 fp, 1 bl) + inline .quad constant pool
+    //      triggering $x / $d ARM64 ELF mapping symbols
+    //    - unsized_arm64_elf (no .size directive, contains a local .Lmid label before
+    //      a vector spill to prove .L* filtering prevents zero-size label truncation)
+    //    - MyMod.hot-fn.shared0 (.shared cold-path stub symbol)
+    let arm_elf_s = dir.join("arm64_linux_fixture.s");
+    let arm_elf_o = dir.join("arm64_linux_fixture.o");
+    std::fs::write(
+        &arm_elf_s,
+        r#"
+.text
+.p2align 2
+.globl clean_leaf_arm64_elf
+.type clean_leaf_arm64_elf, @function
+clean_leaf_arm64_elf:
+    stp x29, x30, [sp, #-16]!
+    str q0, [x0, #16]
+    ldr q1, [x1, #32]
+    stp q2, q3, [x2, #32]
+    ldp d4, d5, [x3, #16]
+    add x0, x0, x1
+    ldp x29, x30, [sp], #16
+    ret
+.size clean_leaf_arm64_elf, .-clean_leaf_arm64_elf
+
+.p2align 2
+.globl spilling_arm64_elf
+.type spilling_arm64_elf, @function
+spilling_arm64_elf:
+    stp x29, x30, [sp, #-80]!
+    str q0, [sp, #16]
+    stp q8, q9, [sp, #32]
+    str d8, [sp, #8]
+    ldr q0, [sp, #16]
+    str x19, [sp, #64]
+    ldr x19, [sp, #64]
+    bl helper
+    ldp x29, x30, [sp], #80
+    ret
+.Lconst_pool:
+    .quad 0x1122334455667788
+.size spilling_arm64_elf, .-spilling_arm64_elf
+
+.p2align 2
+.globl unsized_arm64_elf
+unsized_arm64_elf:
+    stp x29, x30, [sp, #-32]!
+    add x0, x0, #1
+.Lmid:
+    str q1, [sp, #16]
+    ldp x29, x30, [sp], #32
+    ret
+
+.p2align 2
+.globl "MyMod.hot-fn.shared0"
+.type "MyMod.hot-fn.shared0", @function
+"MyMod.hot-fn.shared0":
+    ret
+.size "MyMod.hot-fn.shared0", .-"MyMod.hot-fn.shared0"
+"#,
+    )
+    .expect("write arm64_linux_fixture.s");
+
+    let cc_arm_elf = Command::new("clang")
+        .args(["-target", "aarch64-unknown-linux-gnu", "-c"])
+        .arg(&arm_elf_s)
+        .arg("-o")
+        .arg(&arm_elf_o)
+        .output()
+        .expect("assemble ARM64 Linux ELF64 fixture");
+    assert!(
+        cc_arm_elf.status.success(),
+        "clang aarch64-unknown-linux-gnu fixture failed:\n{}",
+        String::from_utf8_lossy(&cc_arm_elf.stderr)
+    );
+
+    // Derive linked ET_EXEC (VMA 0x401000+) and ET_DYN (VMA 0x10000+) images from the real ELF64 .o
+    let rel_bytes = std::fs::read(&arm_elf_o).expect("read arm64_linux_fixture.o");
+    let arm_elf_exec = dir.join("arm64_linux_fixture.exec");
+    let arm_elf_dyn = dir.join("arm64_linux_fixture.dyn");
+    std::fs::write(&arm_elf_exec, relocate_elf64_to_linked_image(&rel_bytes, 2, 0x401000))
+        .expect("write ET_EXEC fixture");
+    std::fs::write(&arm_elf_dyn, relocate_elf64_to_linked_image(&rel_bytes, 3, 0x10000))
+        .expect("write ET_DYN fixture");
+
+    // 2. -ffunction-sections ARM64 Linux ELF64 object (.text.fn_a and .text.fn_b, empty .text)
+    let fn_sec_s = dir.join("arm64_fn_sections.s");
+    let fn_sec_o = dir.join("arm64_fn_sections.o");
+    std::fs::write(
+        &fn_sec_s,
+        r#"
+.section .text.fn_a,"ax",@progbits
+.p2align 2
+.globl fn_a
+.type fn_a, @function
+fn_a:
+    stp x29, x30, [sp, #-16]!
+    add x0, x0, #1
+    ldp x29, x30, [sp], #16
+    ret
+.size fn_a, .-fn_a
+
+.section .text.fn_b,"ax",@progbits
+.p2align 2
+.globl fn_b
+.type fn_b, @function
+fn_b:
+    stp x29, x30, [sp, #-32]!
+    str q0, [sp, #16]
+    bl fn_a
+    ldp x29, x30, [sp], #32
+    ret
+.Lfn_b_pool:
+    .quad 0x0102030405060708
+.size fn_b, .-fn_b
+"#,
+    )
+    .expect("write arm64_fn_sections.s");
+
+    let cc_fn_sec = Command::new("clang")
+        .args(["-target", "aarch64-unknown-linux-gnu", "-ffunction-sections", "-c"])
+        .arg(&fn_sec_s)
+        .arg("-o")
+        .arg(&fn_sec_o)
+        .output()
+        .expect("assemble ARM64 Linux -ffunction-sections fixture");
+    assert!(
+        cc_fn_sec.status.success(),
+        "clang -ffunction-sections failed:\n{}",
+        String::from_utf8_lossy(&cc_fn_sec.stderr)
+    );
+
+    // 3. Real Cinch Cross-Compiled ARM64 Linux ELF64 Audit on microbench.cinch
+    let manifest_dir = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let microbench_src = manifest_dir.join("../benchmarks/engine/microbench.cinch");
+    let staged_src = dir.join("microbench.cinch");
+    std::fs::copy(&microbench_src, &staged_src).expect("stage microbench.cinch");
+
+    let linux_arm64_ll = dir.join("microbench_aarch64_linux.ll");
+    let linux_arm64_o = dir.join("microbench_aarch64_linux.o");
+    let linux_arm64_fnsec_o = dir.join("microbench_aarch64_linux_fnsec.o");
+
+    let linux_arm64_opts = DriverOptions {
+        target: Some("aarch64-unknown-linux-gnu".to_string()),
+        ..DriverOptions::default()
+    };
+    let linux_arm64_profile = cinch::driver::target_profile(&linux_arm64_opts)
+        .expect("derive aarch64-unknown-linux-gnu target profile");
+
+    common::drive_with_profile_opts(
+        Mode::EmitIr,
+        StageMode::Refresh,
+        &dir,
+        "microbench.cinch",
+        Some(linux_arm64_ll.clone()),
+        &linux_arm64_profile,
+        &linux_arm64_opts,
+    )
+    .unwrap_or_else(|e| panic!("emit-ir microbench.cinch for aarch64-unknown-linux-gnu failed:\n{e}"));
+    assert!(linux_arm64_ll.is_file(), "expected emitted ARM64 Linux LLVM IR");
+
+    let cc_mb = Command::new("clang")
+        .args(["-target", "aarch64-unknown-linux-gnu", "-O3", "-c"])
+        .arg(&linux_arm64_ll)
+        .arg("-o")
+        .arg(&linux_arm64_o)
+        .output()
+        .expect("cross-compile microbench.ll to ARM64 Linux ELF64");
+    assert!(
+        cc_mb.status.success(),
+        "clang -target aarch64-unknown-linux-gnu -O3 -c microbench.ll failed:\n{}",
+        String::from_utf8_lossy(&cc_mb.stderr)
+    );
+
+    let cc_mb_fnsec = Command::new("clang")
+        .args(["-target", "aarch64-unknown-linux-gnu", "-O3", "-ffunction-sections", "-c"])
+        .arg(&linux_arm64_ll)
+        .arg("-o")
+        .arg(&linux_arm64_fnsec_o)
+        .output()
+        .expect("cross-compile microbench.ll with -ffunction-sections to ARM64 Linux ELF64");
+    assert!(
+        cc_mb_fnsec.status.success(),
+        "clang -target aarch64-unknown-linux-gnu -O3 -ffunction-sections -c microbench.ll failed:\n{}",
+        String::from_utf8_lossy(&cc_mb_fnsec.stderr)
+    );
+
+    let rel_path = cinch_escape_path(&arm_elf_o);
+    let exec_path = cinch_escape_path(&arm_elf_exec);
+    let dyn_path = cinch_escape_path(&arm_elf_dyn);
+    let fnsec_path = cinch_escape_path(&fn_sec_o);
+    let mb_o_path = cinch_escape_path(&linux_arm64_o);
+    let mb_fnsec_path = cinch_escape_path(&linux_arm64_fnsec_o);
+
+    let auditor_src = format!(
+        r#"
+module Main where
+
+  import Data.Bool
+  import Data.Bytes
+  import Data.Int
+  import Data.List
+  import Data.Nat
+  import Data.Option
+  import Data.Path
+  import Data.Result
+  import Data.String
+  import Effect.Fs
+  import Effect.Test
+  import Engine.Audit
+  import Relation.Eq
+  import Text.Show
+
+  find-fn :: List BinaryFnAudit -> String -> Option BinaryFnAudit
+  find-fn fns sym = case fns of
+    Nil -> None
+    Cons f rest ->
+      if bin-fn-symbol f == sym then Some f
+      else find-fn rest sym
+
+  count-shared :: List BinaryFnAudit -> Nat -> Nat
+  count-shared fns acc = case fns of
+    Nil -> acc
+    Cons f rest ->
+      count-shared rest (if bin-fn-is-shared f then acc + 1 else acc)
+
+  is-elf-arm64 :: BinaryAuditReport -> Bool
+  is-elf-arm64 rep =
+    let f-ok = (case bin-report-format rep of
+      FormatElf -> True
+      FormatMachO -> False) in
+    let a-ok = (case bin-report-arch rep of
+      ArchArm64 -> True
+      _ -> False) in
+    f-ok && a-ok
+
+  concat-checks :: List Check -> List Check -> List Check
+  concat-checks xs ys = concat-rev (reverse xs) ys
+
+  concat-rev :: List Check -> List Check -> List Check
+  concat-rev rev-xs ys = case rev-xs of
+    Nil -> ys
+    Cons x rest -> concat-rev rest (Cons x ys)
+
+  check-fixture-image :: String -> Bytes -> List Check
+  check-fixture-image tag bytes =
+    let budgets = (
+      Cons (BinarySpillBudget "" "clean_leaf_arm64_elf" 0 0 0 True)
+      (Cons (BinarySpillBudget "" "spilling_arm64_elf" 4 2 1 True)
+      (Cons (BinarySpillBudget "" "unsized_arm64_elf" 1 0 0 True) Nil))) in
+    case audit-native-binary bytes budgets of
+      Err e -> Cons (Fail (string-concat tag " parse") (binary-audit-error-message e)) Nil
+      Ok rep ->
+        let base-checks = (
+          Cons (assert (string-concat tag " FormatElf+ArchArm64 auto-detected") (is-elf-arm64 rep))
+          (Cons (assert (string-concat tag " matching budgets pass") (bin-report-passed rep))
+          (Cons (assert-eq (string-concat tag " total text symbols == 4 ($x/$d/.L* filtered)") (4 :: Nat) (bin-report-total-symbols rep))
+          (Cons (assert-eq (string-concat tag " audited fn count == 3") (3 :: Nat) (bin-report-audited-fns rep)) Nil)))) in
+        let clean-checks = (case find-fn (bin-report-fns rep) "clean_leaf_arm64_elf" of
+          None -> Cons (Fail (string-concat tag " clean_leaf_arm64_elf found") "missing") Nil
+          Some f ->
+            let st = bin-fn-stats f in
+            Cons (assert-eq (string-concat tag " clean vec == 0") (0 :: Nat) (spill-vec-ops st))
+            (Cons (assert-eq (string-concat tag " clean gp == 0") (0 :: Nat) (spill-gp-ops st))
+            (Cons (assert-eq (string-concat tag " clean fp == 2") (2 :: Nat) (spill-frame-ops st))
+            (Cons (assert-eq (string-concat tag " clean bl == 0") (0 :: Nat) (spill-bl-calls st)) Nil)))) in
+        let spill-checks = (case find-fn (bin-report-fns rep) "spilling_arm64_elf" of
+          None -> Cons (Fail (string-concat tag " spilling_arm64_elf found") "missing") Nil
+          Some f ->
+            let st = bin-fn-stats f in
+            Cons (assert-eq (string-concat tag " spill vec == 4") (4 :: Nat) (spill-vec-ops st))
+            (Cons (assert-eq (string-concat tag " spill gp == 2") (2 :: Nat) (spill-gp-ops st))
+            (Cons (assert-eq (string-concat tag " spill fp == 2") (2 :: Nat) (spill-frame-ops st))
+            (Cons (assert-eq (string-concat tag " spill bl == 1") (1 :: Nat) (spill-bl-calls st)) Nil)))) in
+        let unsized-checks = (case find-fn (bin-report-fns rep) "unsized_arm64_elf" of
+          None -> Cons (Fail (string-concat tag " unsized_arm64_elf found") "missing") Nil
+          Some f ->
+            let st = bin-fn-stats f in
+            Cons (assert-eq (string-concat tag " unsized vec == 1 (not truncated at .Lmid)") (1 :: Nat) (spill-vec-ops st))
+            (Cons (assert-eq (string-concat tag " unsized gp == 0") (0 :: Nat) (spill-gp-ops st))
+            (Cons (assert-eq (string-concat tag " unsized fp == 2") (2 :: Nat) (spill-frame-ops st))
+            (Cons (assert-eq (string-concat tag " unsized bl == 0") (0 :: Nat) (spill-bl-calls st)) Nil)))) in
+        let neg-vec = (case audit-native-binary bytes (Cons (BinarySpillBudget "" "spilling_arm64_elf" 0 10 10 True) Nil) of
+          Err e -> Cons (Fail (string-concat tag " neg-vec parse") (binary-audit-error-message e)) Nil
+          Ok r2 -> Cons (refute (string-concat tag " spilling_arm64_elf fails max-vec=0") (bin-report-passed r2)) Nil) in
+        let neg-shared = (case audit-native-binary bytes (Cons (BinarySpillBudget "MyMod" "hot-fn" 0 0 0 True) Nil) of
+          Err e -> Cons (Fail (string-concat tag " neg-shared parse") (binary-audit-error-message e)) Nil
+          Ok r3 ->
+            Cons (refute (string-concat tag " .shared stub fails forbid-shared=True") (bin-report-passed r3))
+            (Cons (assert-eq (string-concat tag " matched .shared stub == 1") (1 :: Nat) (bin-report-audited-fns r3)) Nil)) in
+        concat-checks base-checks (concat-checks clean-checks (concat-checks spill-checks (concat-checks unsized-checks (concat-checks neg-vec neg-shared))))
+
+  check-fn-sections :: Bytes -> List Check
+  check-fn-sections bytes =
+    let budgets = (
+      Cons (BinarySpillBudget "" "fn_a" 0 0 0 True)
+      (Cons (BinarySpillBudget "" "fn_b" 1 0 1 True) Nil)) in
+    case audit-native-binary bytes budgets of
+      Err e -> Cons (Fail "fn-sections parse" (binary-audit-error-message e)) Nil
+      Ok rep ->
+        let base-checks = (
+          Cons (assert "fn-sections FormatElf+ArchArm64" (is-elf-arm64 rep))
+          (Cons (assert "fn-sections matching budgets pass" (bin-report-passed rep))
+          (Cons (assert-eq "fn-sections total symbols == 2 ($x filtered)" (2 :: Nat) (bin-report-total-symbols rep))
+          (Cons (assert-eq "fn-sections audited fns == 2" (2 :: Nat) (bin-report-audited-fns rep)) Nil)))) in
+        let fn-a-checks = (case find-fn (bin-report-fns rep) "fn_a" of
+          None -> Cons (Fail "fn_a found" "missing") Nil
+          Some f ->
+            let st = bin-fn-stats f in
+            Cons (assert-eq "fn_a vec == 0" (0 :: Nat) (spill-vec-ops st))
+            (Cons (assert-eq "fn_a fp == 2" (2 :: Nat) (spill-frame-ops st))
+            (Cons (assert-eq "fn_a bl == 0" (0 :: Nat) (spill-bl-calls st)) Nil))) in
+        let fn-b-checks = (case find-fn (bin-report-fns rep) "fn_b" of
+          None -> Cons (Fail "fn_b found" "missing") Nil
+          Some f ->
+            let st = bin-fn-stats f in
+            Cons (assert-eq "fn_b vec == 1" (1 :: Nat) (spill-vec-ops st))
+            (Cons (assert-eq "fn_b fp == 2" (2 :: Nat) (spill-frame-ops st))
+            (Cons (assert-eq "fn_b bl == 1" (1 :: Nat) (spill-bl-calls st)) Nil))) in
+        let neg-b = (case audit-native-binary bytes (Cons (BinarySpillBudget "" "fn_b" 0 10 10 True) Nil) of
+          Err e -> Cons (Fail "fn-sections neg-b parse" (binary-audit-error-message e)) Nil
+          Ok r2 -> Cons (refute "fn_b fails max-vec=0 budget" (bin-report-passed r2)) Nil) in
+        concat-checks base-checks (concat-checks fn-a-checks (concat-checks fn-b-checks neg-b))
+
+  check-microbench-elf :: String -> Bytes -> Result BinaryAuditError (BinaryAuditReport, List Check)
+  check-microbench-elf tag bytes =
+    case audit-native-binary bytes (engine-default-spill-budgets-for ArchArm64) of
+      Err e -> Err e
+      Ok rep ->
+        let shared-cnt = count-shared (bin-report-fns rep) 0 in
+        let checks = (
+          Cons (assert (string-concat tag " FormatElf+ArchArm64") (is-elf-arm64 rep))
+          (Cons (assert (string-concat tag " audited >= 9 engine fns") (bin-report-audited-fns rep >= 9))
+          (Cons (assert-eq (string-concat tag " total vector spills == 0") (0 :: Nat) (bin-report-total-vec-spills rep))
+          (Cons (assert-eq (string-concat tag " total .shared stubs == 0") (0 :: Nat) shared-cnt)
+            (binary-report-to-checks rep))))) in
+        Ok (rep, checks)
+
+  run-all :: forall r. using (io :: Io r) => Unit ->{{IO r}} Int
+  run-all _ =
+    case fs-read (path-from-string "{rel_path}") of
+      Err _ -> 30
+      Ok rel-bytes -> case fs-read (path-from-string "{exec_path}") of
+        Err _ -> 31
+        Ok exec-bytes -> case fs-read (path-from-string "{dyn_path}") of
+          Err _ -> 32
+          Ok dyn-bytes -> case fs-read (path-from-string "{fnsec_path}") of
+            Err _ -> 33
+            Ok fnsec-bytes -> case fs-read (path-from-string "{mb_o_path}") of
+              Err _ -> 34
+              Ok mb-bytes -> case fs-read (path-from-string "{mb_fnsec_path}") of
+                Err _ -> 35
+                Ok mb-fnsec-bytes -> case check-microbench-elf "microbench-elf" mb-bytes of
+                  Err e ->
+                    let _ = ioWrite (string-to-bytes (string-concat "microbench-elf error: " (string-concat (binary-audit-error-message e) "\n"))) in
+                    36
+                  Ok mb-pair -> case mb-pair of
+                    (mb-rep, mb-checks) ->
+                      let _ = ioWrite (string-to-bytes (string-concat "=== ARM64 Linux ELF64 microbench.o ===\n" (render-binary-audit-report mb-rep))) in
+                      case check-microbench-elf "microbench-fnsec" mb-fnsec-bytes of
+                        Err e ->
+                          let _ = ioWrite (string-to-bytes (string-concat "microbench-fnsec error: " (string-concat (binary-audit-error-message e) "\n"))) in
+                          37
+                        Ok fn-pair -> case fn-pair of
+                          (fn-rep, fn-checks) ->
+                            let _ = ioWrite (string-to-bytes (string-concat "=== ARM64 Linux ELF64 -ffunction-sections microbench.o ===\n" (render-binary-audit-report fn-rep))) in
+                            let suite = (
+                              Cons (TestCase "arm64-linux-elf64-rel" (\_ -> check-fixture-image "ET_REL" rel-bytes))
+                              (Cons (TestCase "arm64-linux-elf64-exec" (\_ -> check-fixture-image "ET_EXEC" exec-bytes))
+                              (Cons (TestCase "arm64-linux-elf64-dyn" (\_ -> check-fixture-image "ET_DYN" dyn-bytes))
+                              (Cons (TestCase "arm64-linux-elf64-function-sections" (\_ -> check-fn-sections fnsec-bytes))
+                              (Cons (TestCase "arm64-linux-elf64-microbench-o3" (\_ -> mb-checks))
+                              (Cons (TestCase "arm64-linux-elf64-microbench-o3-fnsec" (\_ -> fn-checks)) Nil)))))) in
+                            let test-rep = run-suite suite in
+                            let _ = ioWrite (string-to-bytes (render-report test-rep)) in
+                            if report-ok test-rep then 0 else 1
+
+  main :: Unit ->{{IO r}} Int
+  main _ = with (io = newIO ()) in run-all ()
+"#
+    );
+
+    let (stdout, _stderr) =
+        build_and_run_leak_checked(&dir, "arm64_linux_elf64_suite", &auditor_src, Some(2), 0);
+    println!("{stdout}");
+    assert!(
+        stdout.contains("6 cases,") && stdout.contains("0 failures"),
+        "expected 6 passing ARM64 Linux ELF64 Effect.Test cases, got:\n{stdout}"
+    );
+    assert!(
+        stdout.contains("ELF/arm64,") && stdout.contains("totals: vec_spills=0"),
+        "expected ELF/arm64 with 0 vector spills in output, got:\n{stdout}"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}

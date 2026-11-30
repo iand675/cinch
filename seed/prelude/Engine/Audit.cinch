@@ -1553,7 +1553,7 @@ module Engine.Audit where
           let addr = tsym-addr s in
           let explicit-sz = tsym-size s in
           let end-addr = (
-            if gt-u64 explicit-sz 0 && le-u64 (wrapping-add-u64 addr explicit-sz) text-end then
+            if gt-u64 explicit-sz 0 && le-u64 explicit-sz (wrapping-sub-u64 text-end addr) then
               wrapping-add-u64 addr explicit-sz
             else
               next-distinct-addr addr rest text-end) in
@@ -1662,13 +1662,51 @@ module Engine.Audit where
                 let audited = audit-sorted-syms arch text-bytes text-addr text-end sorted budgets Nil in
                 Ok (summarize-binary-report FormatMachO arch (list-length sorted) budgets audited)
 
-  -- | Find the 0-based section index and header of ELF `.text`.
-  find-elf-text-section :: List ElfSectionHeader -> Nat -> Option (Nat, ElfSectionHeader)
-  find-elf-text-section secs idx = case secs of
-    Nil -> None
+  -- | Report whether an ELF section is a non-empty executable PROGBITS code section.
+  is-elf-exec-section :: ElfSectionHeader -> Bool
+  is-elf-exec-section s =
+    let is-progbits = (case elf-section-type s of
+      ShtProgbits -> True
+      _ -> False) in
+    let is-exec = ne-u64 (bit-and-u64 (elf-section-flags s) shf-execinstr) 0 in
+    let non-empty = gt-u64 (elf-section-size s) 0 in
+    is-progbits && is-exec && non-empty
+
+  -- | Collect all non-empty executable PROGBITS sections with their 0-based section indices.
+  collect-elf-exec-sections :: List ElfSectionHeader -> Nat -> List (Nat, ElfSectionHeader) -> List (Nat, ElfSectionHeader)
+  collect-elf-exec-sections secs idx acc = case secs of
+    Nil -> reverse acc
     Cons s rest ->
-      if elf-section-name s == ".text" then Some (idx, s)
-      else find-elf-text-section rest (idx + 1)
+      if is-elf-exec-section s then
+        collect-elf-exec-sections rest (idx + 1) (Cons (idx, s) acc)
+      else
+        collect-elf-exec-sections rest (idx + 1) acc
+
+  -- | Compute the address base for symbols inside an ELF executable section.
+  -- In relocatable objects (`ET_REL`), `st_value` is section-relative (`0..sh_size`).
+  -- In linked executables/shared objects (`ET_EXEC`/`ET_DYN`), `st_value` is a virtual address (`sh_addr..sh_addr+sh_size`).
+  elf-exec-section-base :: ElfType -> ElfSectionHeader -> U64
+  elf-exec-section-base etype sec = case etype of
+    ElfTypeRel -> 0
+    _ -> elf-section-addr sec
+
+  -- | Report whether an ELF symbol name is an ARM/AArch64 mapping symbol
+  -- (`$x`, `$d`, `$a`, `$t`, `$x.*`, `$d.*`, `$a.*`, `$t.*`) or a local
+  -- assembler label (`.L*`).
+  is-elf-ignored-symbol :: String -> Bool
+  is-elf-ignored-symbol name =
+    let b = string-to-bytes name in
+    let n = bytes-len-i64 b in
+    if lt-i64 n 2 then False
+    else
+      let b0 = byte-at b 0 in
+      let b1 = byte-at b 1 in
+      if eq-u8 b0 36 then
+        let is-map-tag = eq-u8 b1 120 || eq-u8 b1 100 || eq-u8 b1 97 || eq-u8 b1 116 in
+        is-map-tag && (eq-i64 n 2 || eq-u8 (byte-at b 2) 46)
+      else if eq-u8 b0 46 && eq-u8 b1 76 then
+        True
+      else False
 
   -- | Report whether an ELF symbol type is a valid executable function/code label.
   is-elf-code-sym-type :: ElfSymType -> Bool
@@ -1677,7 +1715,8 @@ module Engine.Audit where
     SttNotype -> True
     _ -> False
 
-  -- | Collect executable symbols located in ELF `.text`.
+  -- | Collect executable code symbols located in a specific ELF executable section,
+  -- filtering ARM/AArch64 mapping symbols and local assembler labels.
   collect-elf-text-syms :: List ElfSymbol -> Nat -> U64 -> U64 -> List TextSym -> List TextSym
   collect-elf-text-syms syms text-sect-idx text-addr text-end acc = case syms of
     Nil -> acc
@@ -1689,39 +1728,68 @@ module Engine.Audit where
       if sec == text-sect-idx
          && is-elf-code-sym-type (elf-sym-type s)
          && string-byte-length name > 0
+         && not (is-elf-ignored-symbol name)
          && ge-u64 val text-addr && lt-u64 val text-end then
         collect-elf-text-syms rest text-sect-idx text-addr text-end (Cons (TextSym val sz name) acc)
       else collect-elf-text-syms rest text-sect-idx text-addr text-end acc
+
+  -- | Report whether any symbol in `syms` matches at least one budget.
+  any-sym-matches-budget :: List TextSym -> List BinarySpillBudget -> Bool
+  any-sym-matches-budget syms budgets = case syms of
+    Nil -> False
+    Cons s rest -> case find-matching-budget (tsym-name s) budgets of
+      Some _ -> True
+      None -> any-sym-matches-budget rest budgets
+
+  -- | Audit every executable ELF section in order, accumulating total text symbol
+  -- count and per-function audit records.
+  audit-elf-exec-sections :: ElfFile -> ElfType -> BinaryArch -> List ElfSymbol -> List (Nat, ElfSectionHeader) -> List BinarySpillBudget -> Nat -> List BinaryFnAudit -> Result BinaryAuditError (Nat, List BinaryFnAudit)
+  audit-elf-exec-sections ef etype arch syms secs budgets total-syms rev-acc = case secs of
+    Nil -> Ok (total-syms, reverse rev-acc)
+    Cons pair rest -> case pair of
+      (sec-idx, sec) ->
+        let sec-base = elf-exec-section-base etype sec in
+        let sec-end = wrapping-add-u64 sec-base (elf-section-size sec) in
+        let raw-syms = collect-elf-text-syms syms sec-idx sec-base sec-end Nil in
+        let sorted = sort-text-syms raw-syms in
+        let next-total = total-syms + list-length sorted in
+        if any-sym-matches-budget sorted budgets then
+          case elf-section-data ef sec of
+            Err e -> Err (BinElfError e)
+            Ok sec-bytes ->
+              let sec-audited = audit-sorted-syms arch sec-bytes sec-base sec-end sorted budgets Nil in
+              audit-elf-exec-sections ef etype arch syms rest budgets next-total (append-rev sec-audited rev-acc)
+        else
+          audit-elf-exec-sections ef etype arch syms rest budgets next-total rev-acc
 
   -- | Audit an ELF binary or object file against register-spill and cold-path budgets.
   audit-elf-binary :: Bytes -> List BinarySpillBudget -> Result BinaryAuditError BinaryAuditReport
   audit-elf-binary buf budgets = case elf-parse buf of
     Err e -> Err (BinElfError e)
     Ok ef ->
-      let arch = (case elf-machine (elf-file-header ef) of
+      let hdr = elf-file-header ef in
+      let arch = (case elf-machine hdr of
         ElfMachineAarch64 -> ArchArm64
         ElfMachineX8664 -> ArchX8664
         _ -> ArchOther) in
       case arch of
         ArchOther -> Err BinUnsupportedArch
-        _ -> case find-elf-text-section (elf-sections ef) 0 of
-          None -> Err BinMissingTextSection
-          Some pair -> case pair of
-            (text-idx, text-sec) -> case elf-section-data ef text-sec of
-              Err e -> Err (BinElfError e)
-              Ok text-bytes ->
-                let syms-res = (case elf-symbols ef of
-                  Ok ss -> Ok ss
-                  Err _ -> elf-dynamic-symbols ef) in
-                case syms-res of
-                  Err e -> Err (BinElfError e)
-                  Ok syms ->
-                    let text-addr = elf-section-addr text-sec in
-                    let text-end = wrapping-add-u64 text-addr (elf-section-size text-sec) in
-                    let raw-syms = collect-elf-text-syms syms text-idx text-addr text-end Nil in
-                    let sorted = sort-text-syms raw-syms in
-                    let audited = audit-sorted-syms arch text-bytes text-addr text-end sorted budgets Nil in
-                    Ok (summarize-binary-report FormatElf arch (list-length sorted) budgets audited)
+        _ ->
+          let exec-secs = collect-elf-exec-sections (elf-sections ef) 0 Nil in
+          case exec-secs of
+            Nil -> Err BinMissingTextSection
+            _ ->
+              let syms-res = (case elf-symbols ef of
+                Ok ss -> Ok ss
+                Err _ -> elf-dynamic-symbols ef) in
+              case syms-res of
+                Err e -> Err (BinElfError e)
+                Ok syms ->
+                  case audit-elf-exec-sections ef (elf-type hdr) arch syms exec-secs budgets 0 Nil of
+                    Err e -> Err e
+                    Ok res -> case res of
+                      (total-syms, audited) ->
+                        Ok (summarize-binary-report FormatElf arch total-syms budgets audited)
 
   -- | Auto-detect Mach-O vs ELF container magic and audit native machine code against budgets.
   audit-native-binary :: Bytes -> List BinarySpillBudget -> Result BinaryAuditError BinaryAuditReport
