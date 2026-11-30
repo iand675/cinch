@@ -36,7 +36,10 @@ module TestRouting where
     retry-body :: Var r (Option Bytes)
     immutable-retry :: Var r Bool
 
-  and-then :: forall a b. Result KafkaError a -> (a -> Result KafkaError b) -> Result KafkaError b
+  println :: forall (r :: Region). using (io :: Io r) => String ->{IO r} Unit
+  println value = let _ = ioWrite (string-to-bytes (string-concat value "\n")) in ()
+
+  and-then :: forall e a b. Result KafkaError a -> (a ->{e} Result KafkaError b) ->{e} Result KafkaError b
   and-then result next = case result of Err e -> Err e; Ok value -> next value
 
   ensure :: Bool -> String -> Result KafkaError Unit
@@ -145,7 +148,7 @@ module TestRouting where
     let _ = var-write fixture.connects (wrapping-add-i32 (var-read fixture.connects) 1) in
     conn-from-transport address default-connection-config (transport-loopback (\frame -> route-frame fixture address frame))
 
-  run-routing :: forall (r :: Region). using (io :: Io r) => RoutingFixture r -> BrokerPool r ->{IO r, Mut r, Cancel r} Result KafkaError Unit
+  run-routing :: forall (r :: Region). using (io :: Io r) => RoutingFixture r -> BrokerPool r ->{Async r, IO r, Mut r, Cancel r, MVar, Diverge} Result KafkaError Unit
   run-routing fixture pool =
     and-then (producer-from-pool default-producer-config pool) (\producer ->
     and-then (producer-send producer "routing" None (Some (string-to-bytes "partition-zero")) Nil) (\first ->
@@ -160,7 +163,8 @@ module TestRouting where
     and-then (producer-send-to-partition producer "routing" 0 None (Some (string-to-bytes "reconnected")) Nil) (\_ ->
     and-then (ensure (eq-i32 (var-read fixture.connects) 3 && var-read fixture.immutable-retry) "network failure must replace only the failed connection") (\_ ->
     and-then (consumer-from-pool (default-consumer-config "routing-group") pool) (\consumer ->
-    and-then (consumer-subscribe consumer ["routing"]) (\_ ->
+    let assigned = [TopicPartition { topic = "routing", partition = 0 }, TopicPartition { topic = "routing", partition = 1 }] in
+    and-then (case consumer-assign consumer assigned of Err error -> Err error; Ok _ -> consumer-seek-to-beginning consumer assigned) (\_ ->
     and-then (consumer-poll consumer 0) (\records ->
     and-then (ensure (eq-i64 (record-count records) 4 && seen 1 9092 (var-read fixture.trace) && seen 1 9093 (var-read fixture.trace) && seen 2 9092 (var-read fixture.trace) && seen 2 9093 (var-read fixture.trace)) "Fetch/ListOffsets must visit both partition leaders exactly once per record") (\_ ->
     and-then (group-join-and-sync pool (default-group-config "routing-group" ["routing"]) CooperativeStickyAssignor [("routing", 2)]) (\membership ->
@@ -176,7 +180,7 @@ module TestRouting where
   record-count :: List ConsumerRecord -> I64
   record-count records = case records of Nil -> 0; Cons _ rest -> wrapping-add-i64 1 (record-count rest)
 
-  main :: forall (r :: Region). Unit ->{IO r, Mut r, Cancel r} Int
+  main :: forall (r :: Region). Unit ->{Async r, IO r, Mut r, Cancel r, MVar, Diverge} Int
   main _ = with (io = newIO ()) in
     let cluster = mock-cluster-new (mock-cluster-add-topic "routing" 2 (mock-cluster-state-new "native-routing")) in
     let fixture = RoutingFixture {
@@ -188,7 +192,7 @@ module TestRouting where
     case connect-endpoint fixture (BrokerAddress { host = "127.0.0.1", port = 9092 }) of
       Err error -> let _ = println (kafka-error-message error) in 1
       Ok initial ->
-        let pool = pool-with-connector initial (\address -> connect-endpoint fixture address) in
+        let pool = pool-with-connector initial (\address _ _ -> connect-endpoint fixture address) in
         let result = run-routing fixture pool in
         let _ = pool-close pool in
         case result of

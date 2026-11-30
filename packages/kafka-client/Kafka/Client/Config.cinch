@@ -17,6 +17,8 @@ module Kafka.Client.Config where
   export ProducerConfig, default-producer-config, validate-producer-config
   export ConsumerConfig, default-consumer-config, validate-consumer-config
   export GroupConfig, default-group-config
+  export CommitMode, CommitSync, CommitAsync, CommitManual
+  export ErrorPolicy, LogAndRaise, SkipRecord, StopLoop
   export AdminConfig, default-admin-config
   export TransactionConfig, default-transaction-config
 
@@ -70,6 +72,7 @@ module Kafka.Client.Config where
     group-id :: String
     auto-offset-reset :: OffsetReset
     enable-auto-commit :: Bool
+    auto-commit-interval-ms :: I32
     isolation-level :: IsolationLevel
     max-poll-records :: I32
     fetch-min-bytes :: I32
@@ -86,6 +89,7 @@ module Kafka.Client.Config where
     group-id = gid,
     auto-offset-reset = OffsetEarliest,
     enable-auto-commit = False,
+    auto-commit-interval-ms = 5000,
     isolation-level = ReadUncommitted,
     max-poll-records = 500,
     fetch-min-bytes = 1,
@@ -99,25 +103,46 @@ module Kafka.Client.Config where
 
   validate-consumer-config :: ConsumerConfig -> Result KafkaError Unit
   validate-consumer-config cfg =
-    let errs0 = Nil in
+    let errs0 = if le-i32 cfg.auto-commit-interval-ms 0 then Cons "auto-commit-interval-ms must be > 0" Nil else Nil in
     let errs1 = if le-i32 cfg.max-poll-records 0 then Cons "max-poll-records must be > 0" errs0 else errs0 in
     let errs2 = if le-i32 cfg.fetch-max-bytes 0 then Cons "fetch-max-bytes must be > 0" errs1 else errs1 in
     let errs3 = if le-i32 cfg.session-timeout-ms 0 then Cons "session-timeout-ms must be > 0" errs2 else errs2 in
     let errs4 = if ge-i32 cfg.heartbeat-interval-ms cfg.session-timeout-ms then Cons "heartbeat-interval-ms must be < session-timeout-ms" errs3 else errs3 in
-    case errs4 of
+    let errs5 = if le-i32 cfg.heartbeat-interval-ms 0 then Cons "heartbeat-interval-ms must be > 0" errs4 else errs4 in
+    case errs5 of
       Nil -> Ok ()
-      _ -> Err (mk-kafka-error (ConfigurationError (reverse errs4)) "invalid consumer configuration")
+      _ -> Err (mk-kafka-error (ConfigurationError (reverse errs5)) "invalid consumer configuration")
+
+  -- Managed loops acknowledge only successful handlers, never fetched positions.
+  -- Manual mode uses that same acknowledgement set when auto-commit is enabled.
+  data CommitMode where
+    CommitSync :: CommitMode
+    CommitAsync :: CommitMode
+    CommitManual :: CommitMode
+
+  data ErrorPolicy where
+    LogAndRaise :: ErrorPolicy
+    SkipRecord :: ErrorPolicy
+    StopLoop :: ErrorPolicy
 
   record GroupConfig where
     consumer :: ConsumerConfig
     topics :: List String
     assignor-name :: String
+    commit-mode :: CommitMode
+    on-error :: ErrorPolicy
+    poll-timeout-ms :: I32
+    close-timeout-ms :: I32
 
   default-group-config :: String -> List String -> GroupConfig
   default-group-config gid ts = GroupConfig {
     consumer = default-consumer-config gid,
     topics = ts,
-    assignor-name = "range"
+    assignor-name = "range",
+    commit-mode = CommitSync,
+    on-error = LogAndRaise,
+    poll-timeout-ms = 1000,
+    close-timeout-ms = 30000
   }
 
   record AdminConfig where

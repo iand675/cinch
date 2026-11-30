@@ -3,27 +3,9 @@
 mod common;
 
 fn run_native(entry: &str, source: &str) {
-    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
-    let mut sources = Vec::<(String, String)>::new();
-    for package in ["kafka-protocol", "kafka-client"] {
-        let dir = root.join("packages").join(package);
-        let manifest: serde_json::Value = serde_json::from_str(
-            &std::fs::read_to_string(dir.join(".cinchpkg")).unwrap(),
-        ).unwrap();
-        for module in manifest["modules"].as_array().unwrap() {
-            let name = module["name"].as_str().unwrap();
-            // Formal checking has its own focused test. The runtime facade
-            // intentionally does not import the compile-time Spec module.
-            if name == "Kafka.Client.Spec" { continue; }
-            sources.push((
-                format!("{name}.cinch"),
-                std::fs::read_to_string(dir.join(module["path"].as_str().unwrap())).unwrap(),
-            ));
-        }
-    }
-    sources.push((format!("{entry}.cinch"), source.into()));
-    let borrowed: Vec<_> = sources.iter().map(|(name, text)| (name.as_str(), text.as_str())).collect();
-    let dir = common::project(&format!("kafka_native_{entry}"), &borrowed);
+    let name = format!("{entry}.cinch");
+    let dir = common::kafka_broker::project(&format!("kafka_native_{entry}"), &[(&name, source)])
+        .expect("assemble canonical manifest sources and digest-bound explicit Mock");
     let result = common::run_executable(&dir, &format!("{entry}.cinch"));
     common::cleanup(&dir);
     assert_eq!(result.unwrap_or_else(|e| panic!("native Kafka {entry} compilation failed:\n{e}")), 0);

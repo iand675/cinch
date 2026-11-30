@@ -6725,11 +6725,17 @@ impl Checker {
         &mut self,
         f: impl FnOnce(&mut Self) -> Result<T>,
     ) -> Result<(T, HashMap<LocalId, UseNode>)> {
+        let first_local = self.next_local;
         let saved = std::mem::take(&mut self.uses);
         self.uses_stack.push(saved);
         let out = f(self);
-        let inner = std::mem::take(&mut self.uses);
+        let mut inner = std::mem::take(&mut self.uses);
         self.uses = self.uses_stack.pop().unwrap_or_default();
+        if out.is_ok() {
+            // Locals born inside an arm have their own lexical obligation.
+            // Only pre-existing locals participate in the enclosing branch join.
+            self.uses.extend(inner.extract_if(|local, _| local.0 >= first_local));
+        }
         out.map(|t| (t, inner))
     }
 

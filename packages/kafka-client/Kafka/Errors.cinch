@@ -6,6 +6,7 @@ module Kafka.Errors where
   import Data.Core
   import Data.List
   import Data.Machine
+  import Data.Option
   import Data.String
   import Relation.Eq
 
@@ -15,6 +16,7 @@ module Kafka.Errors where
   export SerializationError, ProducerFencedError, TransactionAbortedError
   export OffsetOutOfRangeError, NotInTransactionError, UnsupportedVersionError
   export DeliveryFailedError, BrokerProtocolError, UnknownError
+  export CancelledError, ResolutionRequired
   export KafkaError, mk-kafka-error, kafka-error-from-code, kafka-error-message
   export error-code-name, error-code-is-retriable, error-code-requires-metadata-refresh
   export is-retriable, is-fatal, is-fenced
@@ -25,6 +27,8 @@ module Kafka.Errors where
     AuthorizationError :: KafkaErrorKind
     ConfigurationError :: List String -> KafkaErrorKind
     TimeoutError :: KafkaErrorKind
+    CancelledError :: KafkaErrorKind
+    ResolutionRequired :: List (String, I32) -> Option (String, String) -> KafkaErrorKind
     NetworkError :: KafkaErrorKind
     InvalidTopicError :: String -> KafkaErrorKind
     TopicAlreadyExistsError :: String -> KafkaErrorKind
@@ -215,6 +219,8 @@ module Kafka.Errors where
 
   is-retriable :: KafkaError -> Bool
   is-retriable err = case err.kind of
+    CancelledError -> False
+    ResolutionRequired _ _ -> False
     TimeoutError -> True
     NetworkError -> True
     ConnectError -> True

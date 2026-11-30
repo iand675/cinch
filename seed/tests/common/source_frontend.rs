@@ -134,6 +134,65 @@ pub fn run_source_io(source: &str, input: &[u8]) -> Result<(i32, String), String
     }
 }
 
+/// Create an import-resolving project without changing the raw-source helpers.
+fn importing_project_source<T>(
+    source: &str,
+    run: impl FnOnce(&Path, &str) -> Result<T, String>,
+) -> Result<T, String> {
+    let dir = super::project("importing-source", &[("Main.cinch", source)]);
+    let result = run(&dir, "Main.cinch");
+    if result.is_ok() {
+        cleanup(&dir);
+    }
+    result
+}
+
+/// Check a source entry as a project, resolving its imports with the selected frontend.
+pub fn check_project_source(source: &str) -> Result<(), String> {
+    importing_project_source(source, super::check_diagnostics)
+}
+
+/// Emit project IR under an explicit target through the same frontend as its checks.
+pub fn emit_project_source_ir_profile(source: &str, profile: &TargetProfile) -> Result<String, String> {
+    importing_project_source(source, |dir, entry| {
+        let ir = dir.join("program.ll");
+        let code = super::drive_with_profile(
+            Mode::EmitIr, StageMode::Refresh, dir, entry, Some(ir.clone()), profile,
+        )?;
+        if code != 0 {
+            return Err(format!("emitting project IR returned {code}"));
+        }
+        std::fs::read_to_string(&ir).map_err(|error| format!("{}: {error}", ir.display()))
+    })
+}
+
+/// Build an import-resolving project and run its actual executable with bounded teardown.
+/// Explicit frontend selection is honored by the shared project builder, never bypassed.
+pub fn run_project_source_io(source: &str, input: &[u8], environment: &[(&str, &str)]) -> Result<(i32, String), String> {
+    importing_project_source(source, |dir, entry| {
+        let executable = dir.join("program");
+        let code = super::build_executable_with_profile(
+            dir, entry, &executable, &TargetProfile::native(),
+        )?;
+        if code != 0 {
+            return Err(format!("building source project returned {code}"));
+        }
+        let mut command = Command::new(&executable);
+        command.env("CINCH_HEAP_LIMIT", "32M")
+            .env("CINCH_RC_DEBUG", "1").env("CINCH_LEAK_CHECK", "1");
+        command.envs(environment.iter().copied());
+        let mut client = super::kafka_broker::BoundedClient::spawn(command)
+            .map_err(|error| error.to_string())?;
+        client.send(input).map_err(|error| error.to_string())?;
+        client.close_input();
+        let output = client.wait(std::time::Duration::from_secs(10))
+            .map_err(|error| error.to_string())?;
+        let code = output.status.code().ok_or("source project terminated without an exit code")?;
+        let stdout = String::from_utf8(output.stdout).map_err(|error| error.to_string())?;
+        Ok((code, stdout))
+    })
+}
+
 pub fn run_source_objects(source: &str, objects: &[&str]) -> Result<i32, String> {
     match external_frontend::configured()? {
         Some(frontend) => run_linked_source(&frontend, source, &[], objects).map(|(code, _)| code),

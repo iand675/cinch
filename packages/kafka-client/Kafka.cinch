@@ -27,6 +27,7 @@ module Kafka where
   import Kafka.Client.Producer
   import Kafka.Client.Consumer
   import Kafka.Client.Group
+  import Kafka.Client.Group.Runtime
   import Kafka.Client.Transaction
   import Kafka.Client.AdminClient
   import Kafka.Streams
@@ -55,6 +56,7 @@ module Kafka where
   export module Kafka.Client.Producer
   export module Kafka.Client.Consumer
   export module Kafka.Client.Group
+  export module Kafka.Client.Group.Runtime
   export module Kafka.Client.Transaction
   export module Kafka.Client.AdminClient
   export module Kafka.Streams

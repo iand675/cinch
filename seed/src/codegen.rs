@@ -680,13 +680,16 @@ fn emit_module(
         // The networking family (`seed/runtime/src/net.rs`): TCP
         // sockets by handle and platform name resolution.
         "declare i64 @cinch_net_tcp_connect(i64, i64)",
+        "declare i64 @cinch_net_tcp_connect_until(i64, i64, i64, i64)",
         "declare i64 @cinch_net_tcp_listen(i64, i64)",
         "declare i64 @cinch_net_tcp_accept(i64)",
         "declare i64 @cinch_net_listener_addr(i64)",
         "declare i64 @cinch_net_listener_close(i64)",
         "declare i64 @cinch_net_udp_send(i64, i64, i64)",
         "declare i64 @cinch_net_read(i64, i64)",
+        "declare i64 @cinch_net_read_until(i64, i64, i64, i64)",
         "declare i64 @cinch_net_write(i64, i64)",
+        "declare i64 @cinch_net_write_until(i64, i64, i64, i64)",
         "declare i64 @cinch_net_close(i64)",
         "declare i64 @cinch_net_resolve(i64, i64)",
         // This process's own command line (the argv capture of
@@ -5334,6 +5337,11 @@ fn build_unit(
                     ));
                 }
             }
+            if !cx.native
+                && matches!(op, PrimOp::Net(NetOp::TcpConnectUntil | NetOp::ReadUntil | NetOp::WriteUntil))
+            {
+                return err("bounded TCP requires a native target");
+            }
             ret_range = reg.ranges.get(name).copied();
             if let Some((ptys, _)) = prim_sig(*op) {
                 noundef_params = ptys
@@ -9250,6 +9258,31 @@ fn prim_body(b: &mut Builder, cx: &LowerCx, reg: &Registry, name: &str, op: Prim
             // the prelude `Result` through `ret_result`.
             use NetOp::*;
             match k {
+                TcpConnectUntil | ReadUntil | WriteUntil => {
+                    let second = if k == ReadUntil {
+                        rt_call(b, "cinch_nat_to_len", &["i64 %p1".to_string()])
+                    } else {
+                        "%p1".to_string()
+                    };
+                    let r = rt_call(
+                        b,
+                        k.extern_name(),
+                        &[
+                            "i64 %p0".to_string(),
+                            format!("i64 {second}"),
+                            "i64 %p2".to_string(),
+                            "i64 %p3".to_string(),
+                        ],
+                    );
+                    let w = freeze_word(b, &r);
+                    ret_result(b, reg, op, &w, |b| {
+                        if k == WriteUntil {
+                            rt_call(b, "cinch_nat_from_i64", &[format!("i64 {w}")])
+                        } else {
+                            w.clone()
+                        }
+                    });
+                }
                 TcpConnect | TcpListen | Resolve => {
                     let r = rt_call(
                         b,
@@ -16536,6 +16569,54 @@ int main(void) {{
     /// exactly the boundary's own checks, so this pins the lowering
     /// (`ret_result`) and those checks together, with no prelude in the
     /// way.
+    fn check_named_io_error_cases(cases: Vec<(&str, PrimOp, Vec<Core>, i32)>) {
+        for (name, op, args, expected) in cases {
+            let body = Core::Proj(
+                Box::new(app(p(op), args)),
+                crate::core::ProjField::slot(0, Class::Raw),
+            );
+            let code = run(&format!("net_proc_err_{name}"), &main_prog(vec![], body));
+            assert_eq!(code, expected, "{name}: the Err payload became the exit code");
+        }
+    }
+
+    #[test]
+    fn bounded_net_prims_answer_the_named_error_as_result() {
+        let bytes = |s: &str| Core::ConstBytes(s.as_bytes().to_vec());
+        check_named_io_error_cases(vec![
+            (
+                "net-tcp-connect-until",
+                PrimOp::Net(NetOp::TcpConnectUntil),
+                vec![bytes("localhost"), n(80), n(i64::MAX), n(1)],
+                6,
+            ),
+            (
+                "net-tcp-connect-until-expired",
+                PrimOp::Net(NetOp::TcpConnectUntil),
+                vec![bytes("127.0.0.1"), n(80), n(0), n(1)],
+                8,
+            ),
+            (
+                "net-tcp-connect-until-invalid-policy",
+                PrimOp::Net(NetOp::TcpConnectUntil),
+                vec![bytes("127.0.0.1"), n(80), n(i64::MAX), n(2)],
+                6,
+            ),
+            (
+                "net-read-until",
+                PrimOp::Net(NetOp::ReadUntil),
+                vec![n(4242), cnat("16"), n(-1), n(1)],
+                6,
+            ),
+            (
+                "net-write-until",
+                PrimOp::Net(NetOp::WriteUntil),
+                vec![n(4242), bytes("x"), n(-1), n(1)],
+                6,
+            ),
+        ]);
+    }
+
     #[test]
     fn net_and_process_prims_answer_the_named_error_as_result() {
         let bytes = |s: &str| Core::ConstBytes(s.as_bytes().to_vec());
@@ -16669,17 +16750,7 @@ int main(void) {{
                 6,
             ),
         ];
-        for (name, op, args, expected) in cases {
-            let body = Core::Proj(
-                Box::new(app(p(op), args)),
-                crate::core::ProjField::slot(0, Class::Raw),
-            );
-            let code = run(&format!("net_proc_err_{name}"), &main_prog(vec![], body));
-            assert_eq!(
-                code, expected,
-                "{name}: the Err payload became the exit code"
-            );
-        }
+        check_named_io_error_cases(cases);
     }
 
     #[test]

@@ -71,6 +71,8 @@ module Effect.Http.Server where
     NetPermissionDenied -> "http server: network permission denied"
     NetInvalidArgument -> "http server: invalid network argument"
     NetIoError -> "http server: network I/O error"
+    NetTimedOut -> "http server: network deadline expired"
+    NetCancelled -> "http server: network operation cancelled"
 
   -- | Server configuration: max header bytes, max body bytes, keep-alive enabled, max requests per connection (0 = unlimited).
   data HttpServerConfig where

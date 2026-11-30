@@ -94,6 +94,8 @@ module Effect.Resolv where
     NetPermissionDenied -> ResolvPermissionDenied
     NetInvalidArgument -> ResolvInvalidArgument
     NetIoError -> ResolvIoError
+    NetTimedOut -> ResolvIoError
+    NetCancelled -> ResolvIoError
 
   -- Resolve `host` (UTF-8 host text) at `port` (0..=65535) into the
   -- typed answer list, or the named error. Each `<ip>:<port>` line the

@@ -300,7 +300,7 @@ module Kafka.Streams.Driver where
   -- | Live bridge with local checkpoint recovery. Remote outputs and source
   -- offsets are NOT an atomic transaction: use external coordination for EOS.
   -- After driver-crash/restore callers must seek input to their saved offsets.
-  run-streams-poll-cycle :: forall (r :: Region). using (io :: Io r) => Consumer r -> Producer r -> TopologyTestDriver r -> I32 ->{IO r, Mut r, Cancel r} Result KafkaError Nat
+  run-streams-poll-cycle :: forall (r :: Region). using (io :: Io r) => Consumer r -> Producer r -> TopologyTestDriver r -> I32 ->{Async r, IO r, Mut r, Cancel r, MVar, Diverge} Result KafkaError Nat
   run-streams-poll-cycle cons prod drv timeout-ms = case drv of
     MkTestDriver _ _ recovery-var _ ->
       let s = var-read recovery-var in

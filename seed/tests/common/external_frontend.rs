@@ -256,6 +256,9 @@ pub fn options_request(mode: Mode, opts: &DriverOptions) -> Result<Request, Stri
 }
 
 pub fn configured() -> Result<Option<Frontend>, String> {
+    if std::env::var_os("CINCH_TEST_RELEASE_SEED").is_some() {
+        return Err("release seed selection requires the project driver; refusing an in-process or staged fallback".into());
+    }
     match (std::env::var_os("CINCH_TEST_COMPILER"), std::env::var_os("CINCH_TEST_INTERFACES")) {
         (None, None) => Ok(None),
         (Some(compiler), Some(interfaces)) if !compiler.is_empty() && !interfaces.is_empty() =>

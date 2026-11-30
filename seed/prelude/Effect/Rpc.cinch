@@ -59,6 +59,8 @@ module Effect.Rpc where
     NetPermissionDenied -> "rpc: network permission denied"
     NetInvalidArgument -> "rpc: invalid network argument"
     NetIoError -> "rpc: network I/O error"
+    NetTimedOut -> "rpc: network deadline expired"
+    NetCancelled -> "rpc: network operation cancelled"
 
   -- | Render a human-readable diagnostic message for an RpcCallError.
   rpc-call-error-message :: RpcCallError -> String

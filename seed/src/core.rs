@@ -794,12 +794,22 @@ pub enum NetOp {
     /// `netTcpConnect :: Bytes -> I64 -> Result I64 I64`: connect to
     /// UTF-8 host text at a port; the payload is the socket handle.
     TcpConnect,
+    /// Numeric IPv4/IPv6 connect with an absolute monotonic nanosecond
+    /// deadline and explicit cancellation policy:
+    /// `Bytes -> I64 -> I64 -> I64 -> Result I64 I64`.
+    TcpConnectUntil,
     /// `netRead :: I64 -> Nat -> Result I64 Bytes`: up to `max` bytes of
     /// the socket (empty at the end of the stream).
     Read,
+    /// Read with an absolute deadline and cancellation-policy word:
+    /// `I64 -> Nat -> I64 -> I64 -> Result I64 Bytes`.
+    ReadUntil,
     /// `netWrite :: I64 -> Bytes -> Result I64 Nat`: the byte count
     /// written.
     Write,
+    /// Whole-buffer write with an absolute deadline and cancellation policy:
+    /// `I64 -> Bytes -> I64 -> I64 -> Result I64 Nat`.
+    WriteUntil,
     /// `netClose :: I64 -> Result I64 Unit`: close the socket (the
     /// handle is gone afterwards).
     Close,
@@ -826,8 +836,11 @@ impl NetOp {
     fn name(self) -> &'static str {
         match self {
             NetOp::TcpConnect => "TcpConnect",
+            NetOp::TcpConnectUntil => "TcpConnectUntil",
             NetOp::Read => "Read",
+            NetOp::ReadUntil => "ReadUntil",
             NetOp::Write => "Write",
+            NetOp::WriteUntil => "WriteUntil",
             NetOp::Close => "Close",
             NetOp::Resolve => "Resolve",
             NetOp::TcpListen => "TcpListen",
@@ -842,8 +855,11 @@ impl NetOp {
     pub fn extern_name(self) -> &'static str {
         match self {
             NetOp::TcpConnect => "cinch_net_tcp_connect",
+            NetOp::TcpConnectUntil => "cinch_net_tcp_connect_until",
             NetOp::Read => "cinch_net_read",
+            NetOp::ReadUntil => "cinch_net_read_until",
             NetOp::Write => "cinch_net_write",
+            NetOp::WriteUntil => "cinch_net_write_until",
             NetOp::Close => "cinch_net_close",
             NetOp::Resolve => "cinch_net_resolve",
             NetOp::TcpListen => "cinch_net_tcp_listen",
@@ -1611,13 +1627,16 @@ impl PrimOp {
                 "arenaEscapeRun" => Platform(PlatformOp::ArenaEscapeRun),
                 "arenaEscapeAbort" => Platform(PlatformOp::ArenaEscapeAbort),
                 "netTcpConnect" => Net(NetOp::TcpConnect),
+                "netTcpConnectUntil" => Net(NetOp::TcpConnectUntil),
                 "netTcpListen" => Net(NetOp::TcpListen),
                 "netTcpAccept" => Net(NetOp::TcpAccept),
                 "netListenerAddr" => Net(NetOp::ListenerAddr),
                 "netListenerClose" => Net(NetOp::ListenerClose),
                 "netUdpSend" => Net(NetOp::UdpSend),
                 "netRead" => Net(NetOp::Read),
+                "netReadUntil" => Net(NetOp::ReadUntil),
                 "netWrite" => Net(NetOp::Write),
+                "netWriteUntil" => Net(NetOp::WriteUntil),
                 "netClose" => Net(NetOp::Close),
                 "netResolve" => Net(NetOp::Resolve),
                 "processArgCount" => Proc(ProcOp::ArgCount),
@@ -1990,13 +2009,16 @@ impl PrimOp {
                 (vec![i64t, e], a)
             }
             Net(NetOp::TcpConnect) => (vec![Ty::Bytes, i64t.clone()], res(i64t.clone())),
+            Net(NetOp::TcpConnectUntil) => (vec![Ty::Bytes, i64t.clone(), i64t.clone(), i64t.clone()], res(i64t.clone())),
             Net(NetOp::TcpListen) => (vec![Ty::Bytes, i64t.clone()], res(i64t.clone())),
             Net(NetOp::TcpAccept) => (vec![i64t.clone()], res(i64t.clone())),
             Net(NetOp::ListenerAddr) => (vec![i64t.clone()], res(Ty::Bytes)),
             Net(NetOp::ListenerClose) => (vec![i64t.clone()], res(Ty::Unit)),
             Net(NetOp::UdpSend) => (vec![Ty::Bytes, i64t.clone(), Ty::Bytes], res(Ty::Nat)),
             Net(NetOp::Read) => (vec![i64t.clone(), Ty::Nat], res(Ty::Bytes)),
+            Net(NetOp::ReadUntil) => (vec![i64t.clone(), Ty::Nat, i64t.clone(), i64t.clone()], res(Ty::Bytes)),
             Net(NetOp::Write) => (vec![i64t.clone(), Ty::Bytes], res(Ty::Nat)),
+            Net(NetOp::WriteUntil) => (vec![i64t.clone(), Ty::Bytes, i64t.clone(), i64t.clone()], res(Ty::Nat)),
             Net(NetOp::Close) => (vec![i64t.clone()], res(Ty::Unit)),
             Net(NetOp::Resolve) => (vec![Ty::Bytes, i64t.clone()], res(Ty::Bytes)),
             Proc(ProcOp::ArgCount) => (vec![Ty::Unit], Ty::Nat),
@@ -9990,13 +10012,16 @@ mod tests {
             PrimOp::Conv { from: Scalar::I32, to: Scalar::U8, mode: ConvMode::Wrapping },
             PrimOp::Conv { from: Scalar::F32, to: Scalar::F64, mode: ConvMode::Total },
             PrimOp::Net(NetOp::TcpConnect),
+            PrimOp::Net(NetOp::TcpConnectUntil),
             PrimOp::Net(NetOp::TcpListen),
             PrimOp::Net(NetOp::TcpAccept),
             PrimOp::Net(NetOp::ListenerAddr),
             PrimOp::Net(NetOp::ListenerClose),
             PrimOp::Net(NetOp::UdpSend),
             PrimOp::Net(NetOp::Read),
+            PrimOp::Net(NetOp::ReadUntil),
             PrimOp::Net(NetOp::Write),
+            PrimOp::Net(NetOp::WriteUntil),
             PrimOp::Net(NetOp::Close),
             PrimOp::Net(NetOp::Resolve),
             PrimOp::Proc(ProcOp::Spawn),

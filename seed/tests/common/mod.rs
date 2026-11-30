@@ -19,6 +19,8 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 pub mod external_frontend;
 pub mod source_frontend;
+pub mod kafka_broker;
+mod release_seed;
 
 /// Read the ABI recorded by the selected test frontend.
 pub fn object_metadata(path: &Path) -> String {
@@ -259,6 +261,10 @@ pub fn project(tag: &str, files: &[(&str, &str)]) -> PathBuf {
 /// The driver call on a thread with a large stack: the checker recurses
 /// over the elaborated program.
 pub fn drive(mode: Mode, dir: &Path, entry: &str, out: Option<PathBuf>) -> Result<i32, String> {
+    if let Some(compiler) = release_seed::configured()? {
+        return release_seed::drive(&compiler, mode, StageMode::Refresh, dir, entry, out,
+            &TargetProfile::native(), &DriverOptions::default());
+    }
     if let Some(frontend) = external_frontend::configured()? {
         return external_frontend::drive(&frontend, mode, dir, entry, out);
     }
@@ -295,6 +301,9 @@ pub fn drive_with_profile(mode: Mode, stage: StageMode, dir: &Path, entry: &str,
 
 /// Drive the selected frontend with both a checked profile and linker options.
 pub fn drive_with_profile_opts(mode: Mode, stage: StageMode, dir: &Path, entry: &str, out: Option<PathBuf>, profile: &TargetProfile, opts: &DriverOptions) -> Result<i32, String> {
+    if let Some(compiler) = release_seed::configured()? {
+        return release_seed::drive(&compiler, mode, stage, dir, entry, out, profile, opts);
+    }
     if let Some(frontend) = external_frontend::configured()? {
         let request = external_frontend::profile_options_request(mode, stage, profile, opts)?;
         return external_frontend::drive_profile(&frontend, mode, dir, entry, out, &request);
@@ -307,6 +316,10 @@ pub fn drive_with_profile_opts(mode: Mode, stage: StageMode, dir: &Path, entry: 
 /// program words). The selected compiler receives what it supports, or the
 /// selector names the options it lacks.
 pub fn drive_opts(mode: Mode, dir: &Path, entry: &str, out: Option<PathBuf>, opts: &DriverOptions) -> Result<i32, String> {
+    if let Some(compiler) = release_seed::configured()? {
+        let profile = cinch::driver::target_profile(opts).map_err(|error| error.to_string())?;
+        return release_seed::drive(&compiler, mode, StageMode::Refresh, dir, entry, out, &profile, opts);
+    }
     if let Some(frontend) = external_frontend::configured()? {
         let request = external_frontend::options_request(mode, opts)?;
         return external_frontend::drive_profile(&frontend, mode, dir, entry, out, &request);
@@ -330,6 +343,10 @@ pub fn run(dir: &Path, entry: &str) -> i32 {
 
 /// Run a project whose only observed output is the program's exit status.
 pub fn run_executable(dir: &Path, entry: &str) -> Result<i32, String> {
+    if let Some(compiler) = release_seed::configured()? {
+        return release_seed::drive(&compiler, Mode::Run, StageMode::Refresh, dir, entry, None,
+            &TargetProfile::native(), &DriverOptions::default());
+    }
     match external_frontend::configured()? {
         Some(frontend) => {
             let mut request = external_frontend::Request::default();
@@ -347,6 +364,10 @@ pub fn check(dir: &Path, entry: &str) -> Result<(), String> {
 
 /// Check a project whose caller consumes only success or diagnostics.
 pub fn check_diagnostics(dir: &Path, entry: &str) -> Result<(), String> {
+    if let Some(compiler) = release_seed::configured()? {
+        return release_seed::drive(&compiler, Mode::Check, StageMode::Refresh, dir, entry, None,
+            &TargetProfile::native(), &DriverOptions::default()).map(|_| ());
+    }
     match external_frontend::configured()? {
         Some(frontend) => external_frontend::check_diagnostics(&frontend, dir, entry),
         None => drive_native(Mode::Check, dir, entry, None).map(|_| ()),
@@ -421,6 +442,10 @@ pub fn build_executable(dir: &Path, entry: &str, out: &str) -> Result<PathBuf, S
 
 /// Build a runtime fixture under the requested profile without publishing unused interfaces.
 pub fn build_executable_with_profile(dir: &Path, entry: &str, exe: &Path, profile: &TargetProfile) -> Result<i32, String> {
+    if let Some(compiler) = release_seed::configured()? {
+        return release_seed::drive(&compiler, Mode::Build, StageMode::Refresh, dir, entry,
+            Some(exe.to_owned()), profile, &DriverOptions::default());
+    }
     if let Some(frontend) = external_frontend::configured()? {
         let mut request = external_frontend::profile_request(Mode::Build, StageMode::Refresh, profile)?;
         request.discard_interfaces = true;
@@ -431,14 +456,17 @@ pub fn build_executable_with_profile(dir: &Path, entry: &str, exe: &Path, profil
 
 fn build_fixture(dir: &Path, entry: &str, out: &str, executable_only: bool) -> Result<PathBuf, String> {
     let exe = dir.join(out);
-    let code = match external_frontend::configured()? {
+    let code = if let Some(compiler) = release_seed::configured()? {
+        release_seed::drive(&compiler, Mode::Build, StageMode::Refresh, dir, entry,
+            Some(exe.clone()), &TargetProfile::native(), &DriverOptions::default())?
+    } else { match external_frontend::configured()? {
         Some(frontend) => {
             let mut request = external_frontend::Request::default();
             request.discard_interfaces = executable_only;
             external_frontend::drive_profile(&frontend, Mode::Build, dir, entry, Some(exe.clone()), &request)?
         }
         None => drive_native(Mode::Build, dir, entry, Some(exe.clone()))?,
-    };
+    }};
     if code != 0 { return Err(format!("building {entry} returned {code}")); }
     Ok(exe)
 }

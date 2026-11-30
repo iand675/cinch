@@ -70,6 +70,13 @@ mod nr {
     pub(super) const READ: i64 = 0;
     pub(super) const WRITE: i64 = 1;
     pub(super) const CLOSE: i64 = 3;
+    pub(super) const SOCKET: i64 = 41;
+    pub(super) const CONNECT: i64 = 42;
+    pub(super) const SENDTO: i64 = 44;
+    pub(super) const RECVFROM: i64 = 45;
+    pub(super) const SETSOCKOPT: i64 = 54;
+    pub(super) const GETSOCKOPT: i64 = 55;
+    pub(super) const PPOLL: i64 = 271;
     /// Blocking kernel cryptographic entropy (`getrandom`).
     pub(super) const GETRANDOM: i64 = 318;
     pub(super) const MMAP: i64 = 9;
@@ -98,6 +105,13 @@ mod nr {
     pub(super) const KILL: i64 = 129;
     pub(super) const RT_SIGSUSPEND: i64 = 133;
     pub(super) const GETPID: i64 = 172;
+    pub(super) const SOCKET: i64 = 198;
+    pub(super) const CONNECT: i64 = 203;
+    pub(super) const SENDTO: i64 = 206;
+    pub(super) const RECVFROM: i64 = 207;
+    pub(super) const SETSOCKOPT: i64 = 208;
+    pub(super) const GETSOCKOPT: i64 = 209;
+    pub(super) const PPOLL: i64 = 73;
     pub(super) const MUNMAP: i64 = 215;
     pub(super) const MMAP: i64 = 222;
     pub(super) const MPROTECT: i64 = 226;
@@ -123,6 +137,13 @@ mod nr {
     pub(super) const RT_SIGSUSPEND: i64 = 179;
     pub(super) const EXIT_GROUP: i64 = 252;
     pub(super) const OPENAT: i64 = 295;
+    pub(super) const SOCKET: i64 = 359;
+    pub(super) const CONNECT: i64 = 362;
+    pub(super) const SENDTO: i64 = 369;
+    pub(super) const RECVFROM: i64 = 371;
+    pub(super) const SETSOCKOPT: i64 = 366;
+    pub(super) const GETSOCKOPT: i64 = 365;
+    pub(super) const PPOLL: i64 = 309;
 }
 
 #[cfg(not(any(
@@ -264,6 +285,67 @@ pub(crate) fn write(fd: i64, buf: &[u8]) -> (i64, i64) {
 pub(crate) fn read(fd: i64, buf: &mut [u8]) -> (i64, i64) {
     let raw = unsafe { syscall(nr::READ, fd, buf.as_mut_ptr() as i64, buf.len() as i64, 0, 0, 0) };
     split(raw)
+}
+
+pub(super) const EWOULDBLOCK: i64 = 11;
+pub(super) const EINPROGRESS: i64 = 115;
+
+pub(super) fn tcp_socket(ipv6: bool) -> (i64, i64) {
+    // SOCK_STREAM | SOCK_NONBLOCK | SOCK_CLOEXEC, atomically at creation.
+    split(unsafe { syscall(nr::SOCKET, if ipv6 { 10 } else { 2 }, 1 | 0x800 | 0x80000, 0, 0, 0, 0) })
+}
+
+pub(super) fn tcp_connect(fd: i64, addr: &[u8]) -> (i64, i64) {
+    split(unsafe { syscall(nr::CONNECT, fd, addr.as_ptr() as i64, addr.len() as i64, 0, 0, 0) })
+}
+
+pub(super) fn tcp_recv(fd: i64, buf: &mut [u8]) -> (i64, i64) {
+    // MSG_DONTWAIT is per call; O_NONBLOCK on a dup would affect all dups.
+    split(unsafe { syscall(nr::RECVFROM, fd, buf.as_mut_ptr() as i64, buf.len() as i64, 0x40, 0, 0) })
+}
+
+pub(super) fn tcp_prepare_write(_fd: i64) -> (i64, i64) {
+    (0, 0) // MSG_NOSIGNAL is set on every send below.
+}
+
+pub(super) fn tcp_send(fd: i64, buf: &[u8]) -> (i64, i64) {
+    // MSG_DONTWAIT | MSG_NOSIGNAL.
+    split(unsafe { syscall(nr::SENDTO, fd, buf.as_ptr() as i64, buf.len() as i64, 0x40 | 0x4000, 0, 0) })
+}
+
+pub(super) fn tcp_wait(fd: i64, write: bool, timeout_ns: i64) -> (i64, i64) {
+    let mut poll = super::PollFd { fd: fd as i32, events: if write { 4 } else { 1 }, revents: 0 };
+    // ppoll's old timespec uses native longs, including on 32-bit x86.
+    // Calls are cancellation quanta, not multi-year absolute deadlines.
+    let timeout = [(timeout_ns / 1_000_000_000) as isize, (timeout_ns % 1_000_000_000) as isize];
+    let timeout_ptr = if timeout_ns < 0 { 0 } else { timeout.as_ptr() as i64 };
+    let result = split(unsafe {
+        syscall(nr::PPOLL, &mut poll as *mut super::PollFd as i64, 1,
+            timeout_ptr, 0, 0, 0)
+    });
+    if result.0 > 0 && poll.revents & 0x20 != 0 {
+        (-1, 9) // POLLNVAL -> EBADF
+    } else {
+        result
+    }
+}
+
+pub(super) fn tcp_error(fd: i64) -> (i64, i64) {
+    let mut error = 0i32;
+    let mut len = size_of::<i32>() as u32;
+    let result = split(unsafe {
+        syscall(nr::GETSOCKOPT, fd, 1, 4, &mut error as *mut i32 as i64,
+            &mut len as *mut u32 as i64, 0)
+    });
+    if result.0 < 0 { result } else { (i64::from(error), 0) }
+}
+
+#[cfg(test)]
+pub(super) fn tcp_buffer(fd: i64, send: bool, size: i32) -> (i64, i64) {
+    split(unsafe {
+        syscall(nr::SETSOCKOPT, fd, 1, if send { 7 } else { 8 },
+            &size as *const i32 as i64, size_of::<i32>() as i64, 0)
+    })
 }
 
 /// Fill up to `buf.len()` bytes using the initialized kernel generator.
