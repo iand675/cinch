@@ -396,6 +396,10 @@ Even when a type's canonical representation is a boxed `Obj` block (such as `Vec
 4. **Stack-frame allocation (`RC_FRAME`):** Non-escaping heap blocks whose lifetime is statically bounded by the current call frame are placed in stack `alloca` slots (`seed/src/stack.rs`) with `rc = RC_FRAME`, avoiding heap allocator traffic while remaining compatible with runtime release paths.
 5. **Perceus in-place reuse & static uniqueness:** When a `case` arm consumes a dying block and allocates a same-size constructor, Perceus reuses the dying cell in place (including across different constructors of the same size). When static uniqueness analysis proves `rc == 1`, the runtime uniqueness branch is elided completely and the cell is overwritten unconditionally.
 
+Eligible self-recursion beneath a boxed constructor is lowered with destination-passing tail recursion modulo cons (TRMC). Direct list or tree-spine builders and maps fill a pending constructor field and loop instead of retaining a frame per element. Perceus can still reuse unique cells, while shared inputs remain unchanged. The seed's partial evaluator keeps the current recursive unit on its unfolding stack so repeated optimization rounds do not hide this constructor-tail shape.
+
+TRMC does not make arbitrary recursion constant-stack: intervening calls, unsupported representations, and callback stack usage remain separate concerns. It also does not relax the structural requirements of `#[recursion("tail")]` or `#[stack("constant")]`.
+
 <!-- cinch:run exit=0 -->
 ```cinch
 module Main where

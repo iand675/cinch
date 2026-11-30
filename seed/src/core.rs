@@ -8913,7 +8913,10 @@ pub fn optimize(program: &Program, profile: &TargetProfile) -> Result<(Program, 
             instances: &program.instances,
             rules: &program.rewrites,
             caller: orig,
-            stack: Vec::new(),
+            // The caller is already being driven. Unfolding it into itself on
+            // each round grows recursive constructor contexts and hides their
+            // tail-recursive destination from code generation.
+            stack: vec![orig.id.0.clone()],
             sites: Vec::new(),
             fused: Vec::new(),
             new_fns: Vec::new(),

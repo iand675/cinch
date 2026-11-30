@@ -11722,6 +11722,7 @@ fn core_body(b: &mut Builder, reg: &Registry, f: &FnDef, width: usize) -> Result
         unique_releases: reg.unique_releases.get(&f.id.0),
         unique_tokens: HashSet::new(),
         immortal: f.meta.immortal_params.iter().copied().map(LocalId).collect(),
+        trmc: None,
     };
     for i in 0..f.arity() {
         if let Some((sz, al)) = vsig.as_ref().and_then(|s| s.param(i)) {
@@ -11808,6 +11809,25 @@ fn core_body(b: &mut Builder, reg: &Registry, f: &FnDef, width: usize) -> Result
     // header after the entry block's parameter spills and allocas, so a
     // saturated self tail call stores its arguments over the parameter
     // slots and jumps here instead of growing the stack.
+    //
+    // Tail Recursion Modulo Cons (TRMC; Bour, Bas, Scherer POPL 2023;
+    // Leijen & Lorenzen ICFP 2023): when a word-returning function builds
+    // a boxed constructor around a recursive self-call, maintain entry
+    // slots `(root_slot, hole_slot)` so each constructor step links in
+    // place (including Perceus reuse) and jumps back to `loop_label`.
+    if e.cpr.is_none()
+        && e.csr.is_none()
+        && e.val_ret.is_none()
+        && e.ret == Cross::WORD
+        && !e.reg.val_sigs.contains_key(&e.unit)
+        && e.has_trmc_site(&f.body)
+    {
+        let root_slot = e.b.alloca_i64();
+        let hole_slot = e.b.alloca_ty("ptr");
+        e.b.line(&format!("store i64 0, ptr {root_slot}"));
+        e.b.line(&format!("store ptr null, ptr {hole_slot}"));
+        e.trmc = Some((root_slot, hole_slot));
+    }
     let loop_label = e.b.label();
     e.b.line(&format!("br label %{loop_label}"));
     e.b.start(&loop_label);
@@ -12142,6 +12162,9 @@ struct CoreEmitter<'a, 'b> {
     unique_tokens: HashSet<LocalId>,
     /// Locals statically known to hold an immortal nullary-enum static block.
     immortal: HashSet<LocalId>,
+    /// Destination-passing Tail Recursion Modulo Cons (TRMC) state:
+    /// `(root_slot :: alloca i64, hole_slot :: alloca ptr)`.
+    trmc: Option<(String, String)>,
 }
 
 /// A join's code generation site: the block its body starts at, the slot
@@ -12161,6 +12184,17 @@ struct JoinSite {
     /// For `Class::Val` join parameters, the `(size, align)` of the buffer in `slots[i]`.
     val_params: Vec<Option<(u64, u64)>>,
     base: usize,
+}
+
+struct TrmcStep<'a> {
+    reuse: Option<(LocalId, &'a [u32])>,
+    ctor: String,
+    desc: u64,
+    fields: usize,
+    cargs: &'a [Core],
+    hole_idx: usize,
+    next_expr: &'a Core,
+    next_args: &'a [Core],
 }
 
 /// Where a value-position expression delivers its result: the function's
@@ -14095,6 +14129,20 @@ impl CoreEmitter<'_, '_> {
         args: &[Core],
         already_set: &[u32],
     ) -> Result<String> {
+        let mut vals = Vec::with_capacity(args.len());
+        for a in args {
+            vals.push(self.emit_expr(a)?);
+        }
+        self.emit_reuse_vals(token, ctor, &vals, already_set)
+    }
+
+    fn emit_reuse_vals(
+        &mut self,
+        token: LocalId,
+        ctor: &str,
+        vals: &[String],
+        already_set: &[u32],
+    ) -> Result<String> {
         if !self.bound.contains(&token) {
             return err(format!("reuse of unknown local {}", token.0));
         }
@@ -14104,17 +14152,13 @@ impl CoreEmitter<'_, '_> {
             .get(ctor)
             .copied()
             .ok_or_else(|| crate::Error::plain(format!("reuse of unknown constructor {ctor}")))?;
-        if fields != args.len() {
+        if fields != vals.len() {
             return err(format!(
                 "internal error: reuse of {ctor} passes {} fields to {fields}",
-                args.len()
+                vals.len()
             ));
         }
         let desc = self.reg.ctor_desc(ctor)?;
-        let mut vals = Vec::with_capacity(args.len());
-        for a in args {
-            vals.push(self.emit_expr(a)?);
-        }
         let slot = self.slot(token);
         let t = self.b.reg();
         self.b.line(&format!("{t} = load i64, ptr {slot}"));
@@ -14660,6 +14704,11 @@ impl CoreEmitter<'_, '_> {
                 return Ok(());
             }
         }
+        if matches!(dest, Dest::Ret) && self.trmc.is_some() {
+            if let Some(step) = self.match_trmc_step(e) {
+                return self.emit_trmc_step(&step, dest.base());
+            }
+        }
         match e {
             Core::Let(x, c, value, body) => {
                 if !self.bound.contains(x) {
@@ -14853,7 +14902,11 @@ impl CoreEmitter<'_, '_> {
             Core::Reuse { token, ctor, args, already_set } => {
                 let w = self.emit_reuse(*token, &ctor.0, args, already_set)?;
                 self.settle_tokens(dest.base());
-                dest.settle(self.b, &w, self.ret);
+                if matches!(dest, Dest::Ret) {
+                    self.finish_ret_word(&w);
+                } else {
+                    dest.settle(self.b, &w, self.ret);
+                }
                 Ok(())
             }
             Core::Release { block, moved, rest, token, body } => {
@@ -14961,40 +15014,7 @@ impl CoreEmitter<'_, '_> {
                 let direct = self.known_unit(f).filter(|(_, arity)| *arity == args.len());
                 match direct {
                     Some((unit, _)) if unit == self.unit && !self.reg.val_sigs.contains_key(&self.unit) => {
-                        // The self tail call: arguments first (a
-                        // cross-assignment like `sum (acc + n) (n - 1)`
-                        // must not clobber a slot mid-update), then the
-                        // parameter slots, then the jump.
-                        let mut vals = Vec::with_capacity(args.len());
-                        for (i, a) in args.iter().enumerate() {
-                            if self.ptr_slots.contains_key(&LocalId(i)) {
-                                vals.push(self.emit_as_ptr(a)?);
-                            } else {
-                                vals.push(self.emit_expr(a)?);
-                            }
-                        }
-                        for (i, v) in vals.iter().enumerate() {
-                            if let Some(pslot) = self.ptr_slots.get(&LocalId(i)).cloned() {
-                                self.b.line(&format!("store ptr {v}, ptr {pslot}"));
-                            } else {
-                                let ty = self.local_ty(LocalId(i));
-                                let slot = self.slot(LocalId(i));
-                                self.b.line(&format!("store {ty} {v}, ptr {slot}"));
-                            }
-                        }
-                        // The back edge leaves every `Release` in the body
-                        // behind, so a cell the body kept and did not reuse
-                        // is freed before the next iteration overwrites the
-                        // token's slot.
-                        self.settle_tokens(dest.base());
-                        let loop_label = self.loop_label.clone();
-                        // The back edge is where LLVM reads the loop's
-                        // unrolling policy (attribute annotations
-                        // specification section 5), so the hint's metadata
-                        // rides this terminator and no other.
-                        let meta = self.loop_meta.suffix(&self.reg.meta_defs, &self.reg.meta_next);
-                        self.b.line(&format!("br label %{loop_label}{meta}"));
-                        Ok(())
+                        self.emit_self_tail_jump(args, dest.base())
                     }
                     // A product result's own constructor: its fields are
                     // the result, and no block is built.
@@ -15128,6 +15148,7 @@ impl CoreEmitter<'_, '_> {
                     // constant stack, recursive group or not.
                     Some((unit, _))
                         if !self.has_local_alloca
+                            && self.trmc.is_none()
                             && self.reg.tailcc.contains(&self.unit)
                             && self.reg.tailcc.contains(&unit)
                             && !self.reg.cpr.contains_key(&unit)
@@ -15166,6 +15187,7 @@ impl CoreEmitter<'_, '_> {
                     // returns a word, so a narrowed result keeps the
                     // ordinary call.
                     None if self.reg.tail_apply
+                        && self.trmc.is_none()
                         && self.reg.tailcc.contains(&self.unit)
                         && self.ret.is_word()
                         && !args.is_empty()
@@ -15239,6 +15261,7 @@ impl CoreEmitter<'_, '_> {
                     // call boxes beside itself in the arm below.
                     Some((unit, arity))
                         if !self.has_local_alloca
+                            && self.trmc.is_none()
                             && !self.reg.tailcc.contains(&self.unit)
                             && self.reg.elfv1_tail_groups.as_ref().is_none_or(|groups| {
                                 groups.get(&self.unit).is_some_and(|group| groups.get(&unit) == Some(group))
@@ -15304,7 +15327,11 @@ impl CoreEmitter<'_, '_> {
                         // narrowed type on every path.
                         let w = self.ret.narrow(self.b, &v);
                         self.settle_tokens(dest.base());
-                        self.b.line(&format!("ret {} {w}", self.ret.ty()));
+                        if matches!(dest, Dest::Ret) && self.trmc.is_some() {
+                            self.finish_ret_word(&w);
+                        } else {
+                            self.b.line(&format!("ret {} {w}", self.ret.ty()));
+                        }
                         Ok(())
                     }
                 }
@@ -15395,7 +15422,11 @@ impl CoreEmitter<'_, '_> {
                 // was delivered elsewhere) leaves nothing to settle.
                 if !self.b.terminated {
                     self.settle_tokens(dest.base());
-                    dest.settle(self.b, &v, self.ret);
+                    if matches!(dest, Dest::Ret) {
+                        self.finish_ret_word(&v);
+                    } else {
+                        dest.settle(self.b, &v, self.ret);
+                    }
                 }
                 Ok(())
             }
@@ -15432,6 +15463,367 @@ impl CoreEmitter<'_, '_> {
             return err(format!("join j{} is bound twice in one body", id.0));
         }
         Ok(site)
+    }
+
+    fn emit_self_tail_jump(&mut self, args: &[Core], base: usize) -> Result<()> {
+        // The self tail call: arguments first (a
+        // cross-assignment like `sum (acc + n) (n - 1)`
+        // must not clobber a slot mid-update), then the
+        // parameter slots, then the jump.
+        let mut vals = Vec::with_capacity(args.len());
+        for (i, a) in args.iter().enumerate() {
+            if self.ptr_slots.contains_key(&LocalId(i)) {
+                vals.push(self.emit_as_ptr(a)?);
+            } else {
+                vals.push(self.emit_expr(a)?);
+            }
+        }
+        self.store_self_tail_vals(&vals, base)
+    }
+
+    fn store_self_tail_vals(&mut self, vals: &[String], base: usize) -> Result<()> {
+        for (i, v) in vals.iter().enumerate() {
+            if let Some(pslot) = self.ptr_slots.get(&LocalId(i)).cloned() {
+                self.b.line(&format!("store ptr {v}, ptr {pslot}"));
+            } else {
+                let ty = self.local_ty(LocalId(i));
+                let slot = self.slot(LocalId(i));
+                self.b.line(&format!("store {ty} {v}, ptr {slot}"));
+            }
+        }
+        // The back edge leaves every `Release` in the body
+        // behind, so a cell the body kept and did not reuse
+        // is freed before the next iteration overwrites the
+        // token's slot.
+        self.settle_tokens(base);
+        let loop_label = self.loop_label.clone();
+        // The back edge is where LLVM reads the loop's
+        // unrolling policy (attribute annotations
+        // specification section 5), so the hint's metadata
+        // rides this terminator and no other.
+        let meta = self.loop_meta.suffix(&self.reg.meta_defs, &self.reg.meta_next);
+        self.b.line(&format!("br label %{loop_label}{meta}"));
+        Ok(())
+    }
+
+    fn is_trmc_pure_arg(&self, e: &Core) -> bool {
+        match e {
+            Core::Var(_)
+            | Core::Int(_)
+            | Core::Wide(_)
+            | Core::Bool(_)
+            | Core::Unit
+            | Core::Global(..)
+            | Core::ConstSym(_)
+            | Core::ConstString { .. } => true,
+            Core::Ctor(id, _) => self.reg.ctors.get(&id.0).is_some_and(|(_, fields)| *fields == 0),
+            _ => false,
+        }
+    }
+
+    fn trmc_mentions(e: &Core, id: LocalId) -> bool {
+        match e {
+            Core::Var(v) => *v == id,
+            Core::App(f, args) => {
+                Self::trmc_mentions(f, id) || args.iter().any(|a| Self::trmc_mentions(a, id))
+            }
+            Core::Dup(v, _, b) | Core::Drop(v, _, b) => *v == id || Self::trmc_mentions(b, id),
+            Core::Reuse { token, args, .. } => {
+                *token == id || args.iter().any(|a| Self::trmc_mentions(a, id))
+            }
+            Core::Release { token, body, .. } => *token == Some(id) || Self::trmc_mentions(body, id),
+            Core::BoxInit(v, x, _) | Core::LazyInit(v, x) | Core::RefSet(v, x, _) => {
+                *v == id || Self::trmc_mentions(x, id)
+            }
+            _ => crate::core::child_slots_imm(e)
+                .into_iter()
+                .any(|c| Self::trmc_mentions(c, id)),
+        }
+    }
+
+    fn trmc_ctor_ok(&self, ctor: &str, hole_idx: usize, field_count: usize) -> Option<(u64, usize)> {
+        let (_, fields) = self.reg.ctors.get(ctor).copied()?;
+        if fields == 0 || fields != field_count || hole_idx >= fields {
+            return None;
+        }
+        if self.reg.plan_of(ctor).is_some() {
+            return None;
+        }
+        if let Some(classes) = self.reg.unit_params.get(ctor) {
+            if classes.len() == fields
+                && classes.iter().any(|c| *c == Class::Wide || c.is_val())
+            {
+                return None;
+            }
+        }
+        let desc = self.reg.ctor_descs.get(ctor).copied()?;
+        Some((desc, fields))
+    }
+
+    fn is_trmc_self_call<'x>(&self, e: &'x Core) -> Option<&'x [Core]> {
+        // Source lowering shares strict arguments in lets and inserts counted
+        // ownership operations before the residual call. These prefixes must
+        // run once per loop iteration, not turn the call back into recursion.
+        match e {
+            Core::Let(local, class, value, body)
+                if self.bound.contains(local)
+                    && *class != Class::Wide
+                    && class.val_layout().is_none()
+                    && !self.expr_is_ptr(value) =>
+            {
+                return self.is_trmc_self_call(body);
+            }
+            Core::Dup(_, _, body) | Core::Drop(_, _, body) => {
+                return self.is_trmc_self_call(body);
+            }
+            _ => {}
+        }
+        let Core::App(f, next_args) = e else {
+            return None;
+        };
+        let (unit, arity) = self.known_unit(f)?;
+        if unit == self.unit
+            && arity == next_args.len()
+            && arity == self.arity
+            && !self.reg.val_sigs.contains_key(&self.unit)
+        {
+            Some(next_args)
+        } else {
+            None
+        }
+    }
+
+    fn trmc_var_hole_idx(&self, cargs: &[Core], hole_id: LocalId) -> Option<usize> {
+        let mut found_hole = None;
+        for (i, arg) in cargs.iter().enumerate() {
+            if matches!(arg, Core::Var(v) if *v == hole_id) {
+                if found_hole.is_some() {
+                    return None;
+                }
+                found_hole = Some(i);
+            } else if Self::trmc_mentions(arg, hole_id) {
+                return None;
+            }
+        }
+        let hole_idx = found_hole?;
+        if cargs
+            .iter()
+            .enumerate()
+            .all(|(i, a)| i <= hole_idx || self.is_trmc_pure_arg(a))
+        {
+            Some(hole_idx)
+        } else {
+            None
+        }
+    }
+
+    fn trmc_direct_hole<'x>(&self, cargs: &'x [Core]) -> Option<(usize, &'x [Core])> {
+        let mut found: Option<(usize, &'x [Core])> = None;
+        for (i, arg) in cargs.iter().enumerate() {
+            if let Some(next_args) = self.is_trmc_self_call(arg) {
+                if found.is_some() {
+                    return None;
+                }
+                found = Some((i, next_args));
+            }
+        }
+        let (hole_idx, next_args) = found?;
+        if cargs
+            .iter()
+            .enumerate()
+            .all(|(i, a)| i <= hole_idx || self.is_trmc_pure_arg(a))
+        {
+            Some((hole_idx, next_args))
+        } else {
+            None
+        }
+    }
+
+    fn trmc_ctor_target<'x>(&self, e: &'x Core) -> Option<(Option<(LocalId, &'x [u32])>, String, &'x [Core])> {
+        match e {
+            Core::App(cf, cargs) => {
+                let Core::Ctor(cid, _) = &**cf else {
+                    return None;
+                };
+                Some((None, cid.0.clone(), cargs))
+            }
+            Core::Reuse { token, ctor, args: cargs, already_set } => {
+                if !self.bound.contains(token) {
+                    return None;
+                }
+                Some((Some((*token, already_set)), ctor.0.clone(), cargs))
+            }
+            _ => None,
+        }
+    }
+
+    fn match_trmc_step<'x>(&self, e: &'x Core) -> Option<TrmcStep<'x>> {
+        match e {
+            Core::Let(hole_id, cls, value, body)
+                if self.bound.contains(hole_id)
+                    && *cls != Class::Wide
+                    && cls.val_layout().is_none() =>
+            {
+                let next_args = self.is_trmc_self_call(value)?;
+                let (reuse, ctor, cargs) = self.trmc_ctor_target(body)?;
+                let hole_idx = self.trmc_var_hole_idx(cargs, *hole_id)?;
+                // The constructor originally runs after the recursive result.
+                // Only inert fields may move before that recursive computation.
+                if cargs.iter().enumerate().any(|(i, arg)| {
+                    i != hole_idx && !self.is_trmc_pure_arg(arg)
+                }) {
+                    return None;
+                }
+                if let Some((_, already_set)) = reuse {
+                    if already_set.contains(&(hole_idx as u32)) {
+                        return None;
+                    }
+                }
+                let (desc, fields) = self.trmc_ctor_ok(&ctor, hole_idx, cargs.len())?;
+                Some(TrmcStep {
+                    reuse,
+                    ctor,
+                    desc,
+                    fields,
+                    cargs,
+                    hole_idx,
+                    next_expr: value,
+                    next_args,
+                })
+            }
+            _ => {
+                let (reuse, ctor, cargs) = self.trmc_ctor_target(e)?;
+                let (hole_idx, next_args) = self.trmc_direct_hole(cargs)?;
+                if let Some((_, already_set)) = reuse {
+                    if already_set.contains(&(hole_idx as u32)) {
+                        return None;
+                    }
+                }
+                let (desc, fields) = self.trmc_ctor_ok(&ctor, hole_idx, cargs.len())?;
+                Some(TrmcStep {
+                    reuse,
+                    ctor,
+                    desc,
+                    fields,
+                    cargs,
+                    hole_idx,
+                    next_expr: &cargs[hole_idx],
+                    next_args,
+                })
+            }
+        }
+    }
+
+    fn has_trmc_site(&self, e: &Core) -> bool {
+        if self.match_trmc_step(e).is_some() {
+            return true;
+        }
+        match e {
+            Core::Let(_, _, _, b)
+            | Core::Dup(_, _, b)
+            | Core::Drop(_, _, b)
+            | Core::Release { body: b, .. } => self.has_trmc_site(b),
+            Core::If(_, t, f) => self.has_trmc_site(&t.body) || self.has_trmc_site(&f.body),
+            Core::Case { alts, .. } => alts.iter().any(|a| self.has_trmc_site(&a.body)),
+            Core::Join { body, rest, .. } => {
+                self.has_trmc_site(body) || self.has_trmc_site(rest)
+            }
+            _ => false,
+        }
+    }
+    fn emit_trmc_arg_prefix(&mut self, expr: &Core) -> Result<()> {
+        match expr {
+            Core::Let(local, _, value, body) => {
+                let word = self.emit_let(*local, value)?;
+                self.store_local(*local, value, &word)?;
+                self.emit_trmc_arg_prefix(body)
+            }
+            Core::Dup(local, class, body) | Core::Drop(local, class, body) => {
+                self.emit_count(expr, *local, *class)?;
+                self.emit_trmc_arg_prefix(body)
+            }
+            Core::App(_, _) => Ok(()),
+            _ => err("internal error: invalid TRMC argument prefix"),
+        }
+    }
+
+
+    fn emit_trmc_step(&mut self, step: &TrmcStep<'_>, base: usize) -> Result<()> {
+        let Some((root_slot, hole_slot)) = self.trmc.clone() else {
+            return err("internal error: TRMC step emitted without TRMC slots");
+        };
+        let mut field_vals = Vec::with_capacity(step.fields);
+        for (i, a) in step.cargs.iter().enumerate() {
+            if i == step.hole_idx {
+                field_vals.push("0".to_string());
+            } else {
+                field_vals.push(self.emit_expr(a)?);
+            }
+        }
+        self.emit_trmc_arg_prefix(step.next_expr)?;
+        let mut next_vals = Vec::with_capacity(step.next_args.len());
+        for (i, a) in step.next_args.iter().enumerate() {
+            if self.ptr_slots.contains_key(&LocalId(i)) {
+                next_vals.push(self.emit_as_ptr(a)?);
+            } else {
+                next_vals.push(self.emit_expr(a)?);
+            }
+        }
+        let cell_word = match step.reuse {
+            Some((token, already_set)) => {
+                self.emit_reuse_vals(token, &step.ctor, &field_vals, already_set)?
+            }
+            None => {
+                let fresh = self.b.reg();
+                self.b.line(&ctor_alloc_call(&fresh, 8 * step.fields, step.desc));
+                for (i, v) in field_vals.iter().enumerate() {
+                    self.b.store_at(&fresh, 8 * i, v);
+                }
+                let w = self.b.reg();
+                self.b.line(&format!("{w} = ptrtoint ptr {fresh} to i64"));
+                w
+            }
+        };
+        let (lfirst, llink, lnext) = (self.b.label(), self.b.label(), self.b.label());
+        let hole_prev = self.b.reg();
+        self.b.line(&format!("{hole_prev} = load ptr, ptr {hole_slot}"));
+        let has_prev = self.b.reg();
+        self.b.line(&format!("{has_prev} = icmp ne ptr {hole_prev}, null"));
+        self.b.line(&format!("br i1 {has_prev}, label %{llink}, label %{lfirst}"));
+        self.b.start(&lfirst);
+        self.b.line(&format!("store i64 {cell_word}, ptr {root_slot}"));
+        self.b.line(&format!("br label %{lnext}"));
+        self.b.start(&llink);
+        self.b.line(&format!("store i64 {cell_word}, ptr {hole_prev}"));
+        self.b.line(&format!("br label %{lnext}"));
+        self.b.start(&lnext);
+        let cell_ptr = self.b.reg();
+        self.b.line(&format!("{cell_ptr} = inttoptr i64 {cell_word} to ptr"));
+        let next_hole = self.b.gep(&cell_ptr, 8 * step.hole_idx);
+        self.b.line(&format!("store ptr {next_hole}, ptr {hole_slot}"));
+        self.store_self_tail_vals(&next_vals, base)
+    }
+
+    fn finish_ret_word(&mut self, v: &str) {
+        if let Some((root_slot, hole_slot)) = self.trmc.clone() {
+            let hole_cur = self.b.reg();
+            self.b.line(&format!("{hole_cur} = load ptr, ptr {hole_slot}"));
+            let has_hole = self.b.reg();
+            self.b.line(&format!("{has_hole} = icmp ne ptr {hole_cur}, null"));
+            let lfast = self.b.label();
+            let lfill = self.b.label();
+            self.b.line(&format!("br i1 {has_hole}, label %{lfill}, label %{lfast}"));
+            self.b.start(&lfast);
+            self.b.line(&format!("ret i64 {v}"));
+            self.b.start(&lfill);
+            self.b.line(&format!("store i64 {v}, ptr {hole_cur}"));
+            let root = self.b.reg();
+            self.b.line(&format!("{root} = load i64, ptr {root_slot}"));
+            self.b.line(&format!("ret i64 {root}"));
+        } else {
+            let w = self.ret.narrow(self.b, v);
+            self.b.line(&format!("ret {} {w}", self.ret.ty()));
+        }
     }
 
     /// The value a tail position delivers: the function's return.
@@ -17238,6 +17630,269 @@ int main(void) {{
             .expect("T.sum body");
         assert!(!unit.contains("call i64 @\"T.sum\""), "{unit}");
         assert!(unit.contains("br label %"), "{unit}");
+    }
+
+    #[test]
+    fn trmc_list_build_map_filter_run_in_constant_stack() {
+        // 500,000-element `build`, `map_inc`, and `filter_even` run in 8 MiB
+        // constant stack via destination-passing TRMC + Perceus reuse.
+        let mut nil = ctor_fn("T.Nil", &[], 0, 0);
+        nil.repr.data = Some("T.List".into());
+        let mut cons = ctor_fn("T.Cons", &["h", "t"], 1, 2);
+        cons.repr.data = Some("T.List".into());
+        cons.repr.fields = vec![Class::Raw, Class::Obj];
+
+        let mut build = fndef(
+            "T.build",
+            &["n"],
+            Core::If(
+                Box::new(app(p(cmp(CmpOp::Eq)), vec![v(0), n(0)])),
+                CBranch::new(ct("T.Nil")),
+                CBranch::new(app(
+                    ct("T.Cons"),
+                    vec![
+                        v(0),
+                        app(g("T.build"), vec![app(p(arith(ArithOp::Sub)), vec![v(0), n(1)])]),
+                    ],
+                )),
+            ),
+        );
+        build.repr.params = vec![Class::Raw];
+        build.repr.result = Some(Class::Obj);
+
+        let mut map_inc = fndef(
+            "T.map_inc",
+            &["xs"],
+            Core::Case {
+                scrut: Box::new(v(0)),
+                alts: vec![
+                    CAlt::new(CPat::con(0, vec![]), ct("T.Nil")),
+                    CAlt::new(
+                        CPat::Con {
+                            tag: 1,
+                            fields: vec![LocalId(10), LocalId(11)],
+                            classes: vec![Class::Raw, Class::Obj],
+                        },
+                        app(
+                            ct("T.Cons"),
+                            vec![
+                                app(p(arith(ArithOp::Add)), vec![v(10), n(1)]),
+                                app(g("T.map_inc"), vec![v(11)]),
+                            ],
+                        ),
+                    ),
+                ],
+            },
+        );
+        map_inc.repr.params = vec![Class::Obj];
+        map_inc.repr.result = Some(Class::Obj);
+
+        let mut filter_even = fndef(
+            "T.filter_even",
+            &["xs"],
+            Core::Case {
+                scrut: Box::new(v(0)),
+                alts: vec![
+                    CAlt::new(CPat::con(0, vec![]), ct("T.Nil")),
+                    CAlt::new(
+                        CPat::con(1, vec![LocalId(20), LocalId(21)]),
+                        Core::If(
+                            Box::new(app(
+                                p(cmp(CmpOp::Eq)),
+                                vec![
+                                    app(p(PrimOp::Bit { ty: Scalar::I64, op: BitOp::And }), vec![v(20), n(1)]),
+                                    n(0),
+                                ],
+                            )),
+                            CBranch::new(app(
+                                ct("T.Cons"),
+                                vec![v(20), app(g("T.filter_even"), vec![v(21)])],
+                            )),
+                            CBranch::new(app(g("T.filter_even"), vec![v(21)])),
+                        ),
+                    ),
+                ],
+            },
+        );
+        filter_even.repr.params = vec![Class::Obj];
+        filter_even.repr.result = Some(Class::Obj);
+
+        let mut sum_list = fndef(
+            "T.sum_list",
+            &["xs", "acc"],
+            Core::Case {
+                scrut: Box::new(v(0)),
+                alts: vec![
+                    CAlt::new(CPat::con(0, vec![]), v(1)),
+                    CAlt::new(
+                        CPat::con(1, vec![LocalId(30), LocalId(31)]),
+                        app(
+                            g("T.sum_list"),
+                            vec![v(31), app(p(arith(ArithOp::Add)), vec![v(1), v(30)])],
+                        ),
+                    ),
+                ],
+            },
+        );
+        sum_list.repr.params = vec![Class::Obj, Class::Raw];
+        sum_list.repr.result = Some(Class::Raw);
+
+        // build(500_000) = [500_000, ..., 1]
+        // map_inc        = [500_001, ..., 2]
+        // filter_even    = [500_000, 499_998, ..., 2] => sum = 250_000 * 250_001 = 62_500_250_000
+        let expected: i64 = 250_000 * 250_001;
+        let body = Core::Let(
+            LocalId(40),
+            Class::Obj,
+            Box::new(app(g("T.build"), vec![n(500_000)])),
+            Box::new(Core::Let(
+                LocalId(41),
+                Class::Obj,
+                Box::new(app(g("T.map_inc"), vec![v(40)])),
+                Box::new(Core::Let(
+                    LocalId(42),
+                    Class::Obj,
+                    Box::new(app(g("T.filter_even"), vec![v(41)])),
+                    Box::new(Core::If(
+                        Box::new(app(
+                            p(cmp(CmpOp::Eq)),
+                            vec![app(g("T.sum_list"), vec![v(42), n(0)]), n(expected)],
+                        )),
+                        CBranch::new(n(0)),
+                        CBranch::new(n(1)),
+                    )),
+                )),
+            )),
+        );
+        let raw_prog = main_prog(vec![nil, cons, build, map_inc, filter_even, sum_list], body);
+        let rc_prog = crate::rc::insert(raw_prog.clone(), &crate::core::TargetProfile::native())
+            .expect("rc insert");
+        let ir = emit(&rc_prog).expect("emit");
+        for fname in ["T.build", "T.map_inc", "T.filter_even"] {
+            let unit = ir
+                .split(&format!("define i64 @\"{fname}\""))
+                .nth(1)
+                .and_then(|rest| rest.split("\n}\n").next())
+                .unwrap_or_else(|| panic!("missing {fname} in IR"));
+            assert!(!unit.contains(&format!("call i64 @\"{fname}\"")), "{fname} still calls itself:\n{unit}");
+            assert!(unit.contains("br label %"), "{fname} missing loop branch:\n{unit}");
+        }
+        assert_eq!(run("trmc_list_build_map_filter_constant_stack", &raw_prog), 0);
+    }
+
+    #[test]
+    fn trmc_shared_vs_unique_preserves_original_list() {
+        let mut nil = ctor_fn("T.Nil", &[], 0, 0);
+        nil.repr.data = Some("T.List".into());
+        let mut cons = ctor_fn("T.Cons", &["h", "t"], 1, 2);
+        cons.repr.data = Some("T.List".into());
+        cons.repr.fields = vec![Class::Raw, Class::Obj];
+
+        let mut build = fndef(
+            "T.build",
+            &["n"],
+            Core::If(
+                Box::new(app(p(cmp(CmpOp::Eq)), vec![v(0), n(0)])),
+                CBranch::new(ct("T.Nil")),
+                CBranch::new(app(
+                    ct("T.Cons"),
+                    vec![
+                        v(0),
+                        app(g("T.build"), vec![app(p(arith(ArithOp::Sub)), vec![v(0), n(1)])]),
+                    ],
+                )),
+            ),
+        );
+        build.repr.params = vec![Class::Raw];
+        build.repr.result = Some(Class::Obj);
+
+        let mut map_inc = fndef(
+            "T.map_inc",
+            &["xs"],
+            Core::Case {
+                scrut: Box::new(v(0)),
+                alts: vec![
+                    CAlt::new(CPat::con(0, vec![]), ct("T.Nil")),
+                    CAlt::new(
+                        CPat::Con {
+                            tag: 1,
+                            fields: vec![LocalId(10), LocalId(11)],
+                            classes: vec![Class::Raw, Class::Obj],
+                        },
+                        app(
+                            ct("T.Cons"),
+                            vec![
+                                app(p(arith(ArithOp::Add)), vec![v(10), n(1)]),
+                                app(g("T.map_inc"), vec![v(11)]),
+                            ],
+                        ),
+                    ),
+                ],
+            },
+        );
+        map_inc.repr.params = vec![Class::Obj];
+        map_inc.repr.result = Some(Class::Obj);
+
+        let mut sum_list = fndef(
+            "T.sum_list",
+            &["xs", "acc"],
+            Core::Case {
+                scrut: Box::new(v(0)),
+                alts: vec![
+                    CAlt::new(CPat::con(0, vec![]), v(1)),
+                    CAlt::new(
+                        CPat::con(1, vec![LocalId(30), LocalId(31)]),
+                        app(
+                            g("T.sum_list"),
+                            vec![v(31), app(p(arith(ArithOp::Add)), vec![v(1), v(30)])],
+                        ),
+                    ),
+                ],
+            },
+        );
+        sum_list.repr.params = vec![Class::Obj, Class::Raw];
+        sum_list.repr.result = Some(Class::Raw);
+
+        // xs = build 100 (sum 5050), ys = map_inc xs (sum 5150). Both remain valid!
+        let body = Core::Let(
+            LocalId(40),
+            Class::Obj,
+            Box::new(app(g("T.build"), vec![n(100)])),
+            Box::new(Core::Let(
+                LocalId(41),
+                Class::Obj,
+                Box::new(app(g("T.map_inc"), vec![v(40)])),
+                Box::new(Core::Let(
+                    LocalId(42),
+                    Class::Raw,
+                    Box::new(app(g("T.sum_list"), vec![v(40), n(0)])),
+                    Box::new(Core::Let(
+                        LocalId(43),
+                        Class::Raw,
+                        Box::new(app(g("T.sum_list"), vec![v(41), n(0)])),
+                        Box::new(Core::If(
+                            Box::new(app(
+                                p(cmp(CmpOp::Eq)),
+                                vec![
+                                    app(p(arith(ArithOp::Add)), vec![v(42), v(43)]),
+                                    n(5050 + 5150),
+                                ],
+                            )),
+                            CBranch::new(n(0)),
+                            CBranch::new(n(1)),
+                        )),
+                    )),
+                )),
+            )),
+        );
+        let raw_prog = main_prog(vec![nil, cons, build, map_inc, sum_list], body);
+        let rc_prog = crate::rc::insert(raw_prog.clone(), &crate::core::TargetProfile::native())
+            .expect("rc insert");
+        let ir = emit(&rc_prog).expect("emit");
+        if let Err(msg) = crate::prim_verify::translate_val::validate_fn_rc_safety("T.map_inc", &ir) {
+            panic!("T.map_inc failed RC safety validation: {msg}\n{ir}");
+        }
+        assert_eq!(run("trmc_shared_vs_unique_preserves_original_list", &raw_prog), 0);
     }
 
     #[test]

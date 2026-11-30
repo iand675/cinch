@@ -203,3 +203,38 @@ fn saved_partial_arguments_keep_their_original_strict_position() {
         0,
     );
 }
+
+/// Source optimization must retain constructor-tail recursion, including when
+/// a shared input must survive a map and when an owned input can be reused.
+#[test]
+fn trmc_source_build_and_map_preserve_stack_and_shared_inputs() {
+    let source = r#"
+module Main where
+  data Chain where
+    End :: Chain
+    Link :: Nat -> Chain -> Chain
+
+  build :: Nat -> Chain
+  build n = if n == 0 then End else Link n (build (n - 1))
+
+  bump :: Chain -> Chain
+  bump xs = case xs of
+    End -> End
+    Link x rest -> Link (x + 1) (bump rest)
+
+  total :: Chain -> Nat -> Nat
+  total xs acc = case xs of
+    End -> acc
+    Link x rest -> total rest (acc + x)
+
+  main :: Int
+  main =
+    let xs = build 500000 in
+    let ys = bump xs in
+    if total xs 0 == 125000250000
+        && total ys 0 == 125000750000
+        && total (bump (build 500000)) 0 == 125000750000
+    then 0 else 1
+"#;
+    expect_ok("trmc-source-shared-and-owned", source, 0);
+}

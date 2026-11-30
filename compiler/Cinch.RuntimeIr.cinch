@@ -107,6 +107,9 @@ module Cinch.RuntimeIr where
     GlobalTail :: Nat -> Nat -> Option (String, String) -> List Bool -> TailContext
     -- self-name, self-classes, orig-arity, param-idx, ctor-name, field-count, new-width, loop
     UnboxedAccTail :: String -> List Nat -> Nat -> Nat -> String -> Nat -> Nat -> Option (String, String) -> TailContext
+    -- Tail Recursion Modulo Cons (Bour, Bas, Scherer POPL 2023; Leijen & Lorenzen ICFP 2023):
+    -- self-name, self-classes, arity, loop, mask, root-slot, hole-slot, reuse-tok
+    TrmcTail :: String -> List Nat -> Nat -> Option (String, String) -> List Bool -> String -> String -> Option (String, Bool, Nat) -> TailContext
 
   data Demand where
     Demand :: String -> List Nat -> Demand
@@ -10825,9 +10828,16 @@ module Cinch.RuntimeIr where
               -- specialization of a group member uses the typed self-loop
               -- worker when self-tail-recursive, or an ordinary worker otherwise.
               let non-word = definition-has-non-word (scoped.context) d types in
+              let is-trmc-override = (case override-name of None -> True; Some _ -> False) in
+              let trmc-ok = is-trmc-override && not non-word && not uses-ev && offset == 0 && trmc-worker-eligible scoped d classes patterns types (list-length parameters) in
               case (if wide-code classes || val-code classes || non-word || uses-ev then None else hash-map-lookup name ((writer-program scoped).tail-groups)) of
-                Some (group, width) -> global-tail-worker definitions d classes prefix roots scoped group width (list-length parameters)
-                None -> if not non-word && not uses-ev && offset == 0 && list-is-singleton (proof-stage-arities patterns offset) && self-tail-present name classes (list-length parameters) (d.clauses) then
+                Some (group, width) ->
+                  if trmc-ok && list-length parameters == width && tail-group-singleton group (hash-map-to-list ((writer-program scoped).tail-groups)) then
+                    trmc-loop-worker definitions d classes prefix roots types (list-length parameters) True scoped
+                  else global-tail-worker definitions d classes prefix roots scoped group width (list-length parameters)
+                None -> if trmc-ok then
+                    trmc-loop-worker definitions d classes prefix roots types (list-length parameters) False scoped
+                  else if not non-word && not uses-ev && offset == 0 && list-is-singleton (proof-stage-arities patterns offset) && self-tail-present name classes (list-length parameters) (d.clauses) then
                     self-loop-worker definitions classes d prefix roots types (list-length parameters) scoped
                   else proof-worker-stages-named definitions classes base-name d prefix roots offset types (proof-stage-arities patterns offset) 0 scoped
             [] -> refuse scoped sp "runtime definition has no checked equations"
@@ -12289,18 +12299,25 @@ module Cinch.RuntimeIr where
         (ready, value) -> tail-result definitions locals roots context (continue-if ready value failed) failed body)
     CLet sp ty id name sc rhs body -> case fuse-scoped-call definitions w term of
       Some fused -> tail-result definitions locals roots context w failed fused
-      None -> case scheme-params sc of
-        [] -> if scheme-supported (w.context) sc && word-type (w.context) (scheme-body sc) then
-          (case expression definitions locals w rhs of
-            (ready, value) ->
-              let bound = Local id (scheme-body sc) value in
-              tail-binding definitions locals roots context ready failed bound (scheme-body sc) value body)
-          else tail-return definitions locals roots w failed term
-        other -> if local-function-value rhs && (case scheme-requirements sc of [] -> True; other -> False) then
-          tail-result definitions locals roots context w failed (specialize-local id sc rhs body)
-          else (case bundled-let sp id sc rhs body of
-            Some bundled -> tail-result definitions locals roots context w failed bundled
-            None -> tail-return definitions locals roots w failed term)
+      None ->
+        let trmc-matched = (case context of
+              TrmcTail self-name self-classes arity loop mask root-slot hole-slot reuse-tok ->
+                trmc-step-parts w self-name self-classes arity term
+              other -> None) in
+        case trmc-matched of
+          Some step -> emit-tail-trmc-step definitions locals roots context w step
+          None -> (case scheme-params sc of
+            [] -> if scheme-supported (w.context) sc && word-type (w.context) (scheme-body sc) then
+              (case expression definitions locals w rhs of
+                (ready, value) ->
+                  let bound = Local id (scheme-body sc) value in
+                  tail-binding definitions locals roots context ready failed bound (scheme-body sc) value body)
+              else tail-return-ctx definitions locals roots context w failed term
+            other -> if local-function-value rhs && (case scheme-requirements sc of [] -> True; other -> False) then
+              tail-result definitions locals roots context w failed (specialize-local id sc rhs body)
+              else (case bundled-let sp id sc rhs body of
+                Some bundled -> tail-result definitions locals roots context w failed bundled
+                None -> tail-return-ctx definitions locals roots context w failed term))
     CWith sp ty given value body -> case expression definitions locals w value of
       (ready, word) ->
         let bound = GivenLocal (given.symbol) (given.ty) word in
@@ -12311,10 +12328,10 @@ module Cinch.RuntimeIr where
     CRefineProof sp ty witness body -> tail-result definitions locals roots context w failed body
     CDischarge sp ty evidence _ body -> tail-result definitions locals roots context w failed body
     CForget sp ty body -> case parameter-value locals roots term of
-      Some (word, remaining) -> insn2 (drop-locals remaining w) "  ret i64 " word
+      Some (word, remaining) -> tail-finish-ret context (drop-locals remaining w) word
       None -> tail-result definitions locals roots context w failed body
     CCast sp ty body -> case parameter-value locals roots term of
-      Some (word, remaining) -> insn2 (drop-locals remaining w) "  ret i64 " word
+      Some (word, remaining) -> tail-finish-ret context (drop-locals remaining w) word
       None -> tail-result definitions locals roots context w failed body
     other -> case context of
       LocalTail group saved width -> case recursive-call group term of
@@ -12338,10 +12355,536 @@ module Cinch.RuntimeIr where
         (case unboxed-self-call self-name self-classes orig-arity pi cname k w term of
           Some flat-args -> transfer-tail-prefix definitions locals roots [] new-width w (tail-worker-name (specialized-name self-name self-classes)) [] flat-args loop []
           None -> tail-return definitions locals roots w failed term)
+      TrmcTail self-name self-classes arity loop mask root-slot hole-slot reuse-tok ->
+        (case trmc-step-parts w self-name self-classes arity term of
+          Some step -> emit-tail-trmc-step definitions locals roots context w step
+          None -> case self-loop-call-args self-name self-classes arity w term of
+            Some args ->
+              let callee = case loop of Some (sym, _) -> sym; None -> "" in
+              transfer-tail-prefix definitions locals roots [] arity w callee [] args loop mask
+            None -> tail-return-ctx definitions locals roots context w failed term)
 
   tail-return :: List CoreDefinition -> List Local -> List Local -> Writer -> String -> CoreTerm -> Writer
   tail-return definitions locals roots w failed body = case worker-result definitions locals roots w failed body of
     (done, word) -> insn2 done "  ret i64 " word
+
+  tail-return-ctx :: List CoreDefinition -> List Local -> List Local -> TailContext -> Writer -> String -> CoreTerm -> Writer
+  tail-return-ctx definitions locals roots context w failed body = case worker-result definitions locals roots w failed body of
+    (done, word) -> tail-finish-ret context done word
+
+  -- ---------------------------------------------------------------------------
+  -- Tail Recursion Modulo Cons (TRMC; Bour, Bas, Scherer POPL 2023;
+  -- Leijen & Lorenzen ICFP 2023)
+  -- ---------------------------------------------------------------------------
+
+  record TrmcStep where
+    trmc-data :: CoreData
+    trmc-ctor :: CoreConstructor
+    trmc-classes :: List Nat
+    trmc-tag :: Nat
+    trmc-cargs :: List CoreTerm
+    trmc-hole-idx :: Nat
+    trmc-next-args :: List CoreTerm
+
+  tail-group-count :: Nat -> List (String, (Nat, Nat)) -> Nat
+  tail-group-count group rows = case rows of
+    [] -> 0
+    (_, (g, _)) : rest -> (if g == group then 1 else 0) + tail-group-count group rest
+
+  tail-group-singleton :: Nat -> List (String, (Nat, Nat)) -> Bool
+  tail-group-singleton group rows = tail-group-count group rows == 1
+
+  trmc-pure-arg :: Writer -> CoreTerm -> Bool
+  trmc-pure-arg w term = case term of
+    CLocal _ _ _ _ [] -> True
+    CInt _ _ _ -> True
+    CString _ _ _ -> True
+    CSymbol _ _ _ -> True
+    CChar _ _ _ -> True
+    CUnit _ _ -> True
+    CProofRef _ _ _ _ -> True
+    CProofRefl _ _ -> True
+    CProofComb _ _ _ _ -> True
+    CUse _ _ cname "constructor" _ -> case constructor cname (writer-program w) of
+      Some (_, _, c) -> list-null (core-constructor-fields c)
+      None -> False
+    other -> False
+
+  trmc-all-pure-after :: Writer -> Nat -> Nat -> List CoreTerm -> Bool
+  trmc-all-pure-after w idx hole-idx args = case args of
+    [] -> True
+    first : rest ->
+      (if idx <= hole-idx then True else trmc-pure-arg w first)
+        && trmc-all-pure-after w (idx + 1) hole-idx rest
+
+  trmc-ctor-resolve :: Writer -> String -> List UType -> List CoreTerm -> Option (CoreData, CoreConstructor, List Nat, Nat)
+  trmc-ctor-resolve w name actuals args =
+    let dname = display-global-name name in
+    let cname = (if dname == "Data.List.:" && list-is-singleton actuals && list-length args == 2 then
+          (case constructor global-data-core-cons (writer-program w) of
+            Some _ -> global-data-core-cons
+            None -> name)
+          else name) in
+    case constructor cname (writer-program w) of
+      Some (owner, tag, c) -> case data-declaration owner (writer-program w) of
+        Some d ->
+          let uniform = case core-data-layout d of UniformData -> True; other -> False in
+          if not uniform || not (regular-constructor d c) || list-length args == 0 || list-length args /= list-length (core-constructor-fields c) then None
+          else (case source-scheme-classes (w.context) (scheme-params (c.constructor-scheme)) actuals of
+            Some cclasses -> case active-niche-layout d cclasses of
+              Some _ -> None
+              None -> case constructor-call-context d c cclasses w of
+                Some ctx ->
+                  if all-i64-llvms (value-llvms ctx (core-constructor-fields c)) then Some (d, c, cclasses, tag)
+                  else None
+                None -> None
+            None -> None)
+        None -> None
+      None -> None
+
+  trmc-find-call-hole :: String -> List Nat -> Nat -> Writer -> List CoreTerm -> Nat -> Option (Nat, List CoreTerm) -> Option (Nat, List CoreTerm)
+  trmc-find-call-hole self classes arity w args idx found = case args of
+    [] -> found
+    first : rest -> case self-loop-call-args self classes arity w first of
+      Some next-args -> (case found of
+        Some _ -> None
+        None -> trmc-find-call-hole self classes arity w rest (idx + 1) (Some (idx, next-args)))
+      None -> trmc-find-call-hole self classes arity w rest (idx + 1) found
+
+  trmc-find-var-hole :: Nat -> List CoreTerm -> Nat -> Option Nat -> Option Nat
+  trmc-find-var-hole lid args idx found = case args of
+    [] -> found
+    first : rest -> case first of
+      CLocal _ _ id _ [] | id == lid -> (case found of
+        Some _ -> None
+        None -> trmc-find-var-hole lid rest (idx + 1) (Some idx))
+      other -> if term-uses-id lid first then None else trmc-find-var-hole lid rest (idx + 1) found
+
+  trmc-ctor-spine :: CoreTerm -> Option (String, List UType, List CoreTerm)
+  trmc-ctor-spine term = case head term of
+    CUse _ _ cname role actuals | role == "constructor" || (display-global-name cname == "Data.List.:" && list-is-singleton actuals) ->
+      Some (cname, actuals, arguments term [])
+    other -> None
+
+  trmc-step-parts :: Writer -> String -> List Nat -> Nat -> CoreTerm -> Option TrmcStep
+  trmc-step-parts w self classes arity term = case term of
+    CLet _ _ id _ sc rhs body ->
+      if list-null (scheme-params sc) && list-null (scheme-requirements sc) then
+        (case self-loop-call-args self classes arity w rhs of
+          Some next-args -> (case trmc-ctor-spine body of
+            Some (cname, actuals, cargs) -> (case trmc-find-var-hole id cargs 0 None of
+              Some hole-idx | trmc-all-pure-after w 0 hole-idx cargs ->
+                (case trmc-ctor-resolve w cname actuals cargs of
+                  Some (d, c, cclasses, tag) -> Some (TrmcStep d c cclasses tag cargs hole-idx next-args)
+                  None -> None)
+              other -> None)
+            None -> None)
+          None -> None)
+      else None
+    other -> case trmc-ctor-spine term of
+      Some (cname, actuals, cargs) -> (case trmc-find-call-hole self classes arity w cargs 0 None of
+        Some (hole-idx, next-args) | trmc-all-pure-after w 0 hole-idx cargs ->
+          (case trmc-ctor-resolve w cname actuals cargs of
+            Some (d, c, cclasses, tag) -> Some (TrmcStep d c cclasses tag cargs hole-idx next-args)
+            None -> None)
+        other2 -> None)
+      None -> None
+
+  term-has-trmc :: Writer -> String -> List Nat -> Nat -> CoreTerm -> Bool
+  term-has-trmc w self classes arity term = case trmc-step-parts w self classes arity term of
+    Some _ -> True
+    None -> case term of
+      CIf _ _ _ yes no -> term-has-trmc w self classes arity yes || term-has-trmc w self classes arity no
+      CCase _ _ _ alts -> alts-have-trmc w self classes arity alts
+      CGuard _ _ _ body -> term-has-trmc w self classes arity body
+      CLet _ _ _ _ _ _ body -> term-has-trmc w self classes arity body
+      CWith _ _ _ _ body -> term-has-trmc w self classes arity body
+      CRequire _ _ body -> term-has-trmc w self classes arity body
+      CProved _ _ _ body -> term-has-trmc w self classes arity body
+      CRefine _ _ _ body -> term-has-trmc w self classes arity body
+      CRefineProof _ _ _ body -> term-has-trmc w self classes arity body
+      CDischarge _ _ _ _ body -> term-has-trmc w self classes arity body
+      CForget _ _ body -> term-has-trmc w self classes arity body
+      CCast _ _ body -> term-has-trmc w self classes arity body
+      other -> False
+
+  alts-have-trmc :: Writer -> String -> List Nat -> Nat -> CoreTerm -> Bool
+  alts-have-trmc w self classes arity alts = case alts of
+    CAlternative _ _ body rest -> term-has-trmc w self classes arity body || alts-have-trmc w self classes arity rest
+    other -> False
+
+  clauses-have-trmc :: Writer -> String -> List Nat -> Nat -> List CoreClause -> Bool
+  clauses-have-trmc w self classes arity clauses = case clauses of
+    [] -> False
+    (CoreClause _ _ body) : rest -> term-has-trmc w self classes arity body || clauses-have-trmc w self classes arity rest
+
+  trmc-worker-eligible :: Writer -> CoreDefinition -> List Nat -> List CorePattern -> List UType -> Nat -> Bool
+  trmc-worker-eligible scoped d classes patterns types arity =
+    not (wide-code classes)
+      && not (val-code classes)
+      && not (definition-uses-ev d)
+      && list-null (runtime-givens scoped d)
+      && list-null (definition-value-dependencies scoped d)
+      && list-null (d.openings)
+      && list-is-singleton (proof-stage-arities patterns 0)
+      && all-i64-llvms (value-llvms (scoped.context) types)
+      && definition-result-llvm (scoped.context) d == "i64"
+      && clauses-have-trmc scoped (d.name) classes arity (d.clauses)
+
+  trmc-nat-in :: Nat -> List Nat -> Bool
+  trmc-nat-in wanted xs = case xs of
+    [] -> False
+    x : rest -> x == wanted || trmc-nat-in wanted rest
+
+  trmc-term-local-id :: CoreTerm -> Option Nat
+  trmc-term-local-id term = case term of
+    CForget _ _ inner -> trmc-term-local-id inner
+    CCast _ _ inner -> trmc-term-local-id inner
+    CLocal _ _ id _ [] -> Some id
+    other -> None
+
+  trmc-borrow-args-ok :: List Nat -> List CoreTerm -> List Bool -> Bool
+  trmc-borrow-args-ok borrowed-ids args mask = case (args, mask) of
+    ([], []) -> True
+    (arg : arest, True : mrest) ->
+      (case trmc-term-local-id arg of
+        Some id -> trmc-nat-in id borrowed-ids
+        None -> False)
+        && trmc-borrow-args-ok borrowed-ids arest mrest
+    (_ : arest, False : mrest) -> trmc-borrow-args-ok borrowed-ids arest mrest
+    other -> False
+
+  trmc-flat-fields-ids :: CorePattern -> List Nat
+  trmc-flat-fields-ids fields = case fields of
+    CPDone _ -> []
+    CPField _ (CPProof _ _ _ _) rest -> trmc-flat-fields-ids rest
+    CPField _ (CPVar _ _ id _) rest -> id : trmc-flat-fields-ids rest
+    CPField _ (CPWild _ _) rest -> trmc-flat-fields-ids rest
+    CPField _ (CPAs _ _ id _ (CPWild _ _)) rest -> id : trmc-flat-fields-ids rest
+    CPField _ (CPAs _ _ id _ (CPVar _ _ iid _)) rest -> id : (iid : trmc-flat-fields-ids rest)
+    other -> []
+
+  trmc-pattern-borrow-ids :: CorePattern -> List Nat
+  trmc-pattern-borrow-ids pattern = case pattern of
+    CPVar _ _ id _ -> [id]
+    CPAs _ _ id _ inner -> id : trmc-pattern-borrow-ids inner
+    CPConstructor _ _ _ _ _ fields -> trmc-flat-fields-ids fields
+    CPTuple _ _ fields -> trmc-flat-fields-ids fields
+    other -> []
+
+  trmc-param-borrow-ids :: List CorePattern -> List Bool -> List Nat
+  trmc-param-borrow-ids params mask = case (params, mask) of
+    (p : ps, True : ms) -> trmc-pattern-borrow-ids p <> trmc-param-borrow-ids ps ms
+    (_ : ps, False : ms) -> trmc-param-borrow-ids ps ms
+    other -> []
+
+  trmc-borrow-alts-safe :: Writer -> String -> List Nat -> Nat -> List Bool -> List Nat -> Bool -> CoreTerm -> Bool
+  trmc-borrow-alts-safe w self classes arity mask borrowed-ids scrut-borrowed alts = case alts of
+    CAlternative _ pat body rest ->
+      let next-ids = if scrut-borrowed then trmc-pattern-borrow-ids pat <> borrowed-ids else borrowed-ids in
+      trmc-borrow-term-safe w self classes arity mask next-ids body
+        && trmc-borrow-alts-safe w self classes arity mask borrowed-ids scrut-borrowed rest
+    other -> True
+
+  trmc-borrow-term-safe :: Writer -> String -> List Nat -> Nat -> List Bool -> List Nat -> CoreTerm -> Bool
+  trmc-borrow-term-safe w self classes arity mask borrowed-ids term = case trmc-step-parts w self classes arity term of
+    Some step -> trmc-borrow-args-ok borrowed-ids (step.trmc-next-args) mask
+    None -> case self-loop-call-args self classes arity w term of
+      Some args -> trmc-borrow-args-ok borrowed-ids args mask
+      None -> case term of
+        CIf _ _ _ yes no ->
+          trmc-borrow-term-safe w self classes arity mask borrowed-ids yes
+            && trmc-borrow-term-safe w self classes arity mask borrowed-ids no
+        CCase _ _ value alts ->
+          let scrut-borrowed = (case trmc-term-local-id value of
+                Some id -> trmc-nat-in id borrowed-ids
+                None -> False) in
+          trmc-borrow-alts-safe w self classes arity mask borrowed-ids scrut-borrowed alts
+        CGuard _ _ _ body -> trmc-borrow-term-safe w self classes arity mask borrowed-ids body
+        CLet _ _ _ _ _ _ body -> trmc-borrow-term-safe w self classes arity mask borrowed-ids body
+        CWith _ _ _ _ body -> trmc-borrow-term-safe w self classes arity mask borrowed-ids body
+        CRequire _ _ body -> trmc-borrow-term-safe w self classes arity mask borrowed-ids body
+        CProved _ _ _ body -> trmc-borrow-term-safe w self classes arity mask borrowed-ids body
+        CRefine _ _ _ body -> trmc-borrow-term-safe w self classes arity mask borrowed-ids body
+        CRefineProof _ _ _ body -> trmc-borrow-term-safe w self classes arity mask borrowed-ids body
+        CDischarge _ _ _ _ body -> trmc-borrow-term-safe w self classes arity mask borrowed-ids body
+        CForget _ _ body -> trmc-borrow-term-safe w self classes arity mask borrowed-ids body
+        CCast _ _ body -> trmc-borrow-term-safe w self classes arity mask borrowed-ids body
+        other -> True
+
+  trmc-borrow-clauses-safe :: Writer -> String -> List Nat -> Nat -> List Bool -> List CoreClause -> Bool
+  trmc-borrow-clauses-safe w self classes arity mask clauses = case clauses of
+    [] -> True
+    (CoreClause _ patterns body) : rest ->
+      let borrowed-ids = trmc-param-borrow-ids (runtime-parameters patterns) mask in
+      trmc-borrow-term-safe w self classes arity mask borrowed-ids body
+        && trmc-borrow-clauses-safe w self classes arity mask rest
+
+  trmc-borrow-loop-safe :: Writer -> CoreDefinition -> List Nat -> Nat -> List Bool -> Bool
+  trmc-borrow-loop-safe w d classes arity mask =
+    trmc-borrow-clauses-safe w (d.name) classes arity mask (d.clauses)
+
+  trmc-arm-direct-step :: Writer -> String -> List Nat -> Nat -> CoreTerm -> Option TrmcStep
+  trmc-arm-direct-step w self classes arity term = case trmc-step-parts w self classes arity term of
+    Some step -> Some step
+    None -> case term of
+      CRequire _ _ body -> trmc-arm-direct-step w self classes arity body
+      CProved _ _ _ body -> trmc-arm-direct-step w self classes arity body
+      CRefine _ _ _ body -> trmc-arm-direct-step w self classes arity body
+      CRefineProof _ _ _ body -> trmc-arm-direct-step w self classes arity body
+      CDischarge _ _ _ _ body -> trmc-arm-direct-step w self classes arity body
+      CForget _ _ body -> trmc-arm-direct-step w self classes arity body
+      CCast _ _ body -> trmc-arm-direct-step w self classes arity body
+      CLet _ _ _ _ sc _ body ->
+        if list-null (scheme-params sc) && list-null (scheme-requirements sc) && scheme-supported (w.context) sc && word-type (w.context) (scheme-body sc) then
+          trmc-arm-direct-step w self classes arity body
+        else None
+      other -> None
+
+  reset-discards :: List Local -> List Local
+  reset-discards locs = case locs of
+    [] -> []
+    (Local _ ty val) : rest -> (Discard ty val) : reset-discards rest
+    first : rest -> first : reset-discards rest
+
+  trmc-step-non-escaped-desc :: Writer -> TrmcStep -> Option Nat
+  trmc-step-non-escaped-desc w step = case request-data (Span 0 0 1 1) (step.trmc-data) (step.trmc-classes) w of
+    (planned, descriptor) ->
+      let desc = data-descriptor descriptor (step.trmc-tag) in
+      if description-escaped desc then None else Some desc
+
+  try-tail-trmc-reset-reuse :: List CoreDefinition -> List Local -> List Local -> TailContext -> Writer -> UType -> String -> String -> Bool -> CorePattern -> CoreTerm -> String -> Option Writer
+  try-tail-trmc-reset-reuse definitions locals roots context w ty value pointer drop-scrut pattern body missed =
+    if not drop-scrut || not ((writer-program w).reclaim) || row-guarded body || value-live-in-body locals value body then None
+    else case context of
+      TrmcTail self-name self-classes arity loop mask root-slot hole-slot None ->
+        (case (pattern, trmc-arm-direct-step w self-name self-classes arity body) of
+          (CPConstructor sp aty cname actuals sc fields, Some step) ->
+            (case (flat-pattern-fields fields 0, trmc-step-non-escaped-desc w step) of
+              (Some flat, Some _) ->
+                let old-arity = list-length flat in
+                if old-arity == 0 || old-arity /= list-length (step.trmc-cargs) then None
+                else (case constructor cname (writer-program w) of
+                  Some (owner, tag, c) | list-length (core-constructor-fields c) == old-arity ->
+                    (case data-declaration owner (writer-program w) of
+                      Some d -> (case core-data-layout d of
+                        UniformData -> (case source-scheme-classes (w.context) (scheme-params (c.constructor-scheme)) actuals of
+                          Some classes -> (case constructor-context d classes w of
+                            Some ctx ->
+                              if not (all-i64-llvms (value-llvms ctx (core-constructor-fields c))) then None
+                              else (case request-data sp d classes w of
+                                (planned, descriptors) ->
+                                  let old-desc = data-descriptor descriptors tag in
+                                  if description-escaped old-desc then None
+                                  else
+                                    case load-reset-fields planned pointer flat of
+                                      (loaded, fvals) ->
+                                        case reset-partition-fields body fvals of
+                                          (used-locals, unused-fields) ->
+                                            let next-locals = used-locals <> locals in
+                                            let next-roots = reset-discards used-locals <> roots in
+                                            let (w1, uniq) = fresh loaded "%runiq" in
+                                            let (w2, uniq-l) = fresh w1 "resetuniq" in
+                                            let (w3, shared-l) = fresh w2 "resetshared" in
+                                            let (w4, join-l) = fresh w3 "resetjoin" in
+                                            let (w5, tok) = fresh w4 "%rtok" in
+                                            let checked = (line-label (insn6 (insn5 w5 "  " uniq " = call i1 @cinch.typed.rc.unique(ptr " pointer ")") "  br i1 " uniq ", label %" uniq-l ", label %" shared-l) uniq-l) in
+                                            let after-uniq = insn2 (drop-unused-reset-fields unused-fields checked) "  br label %" join-l in
+                                            let shared-start = line-label after-uniq shared-l in
+                                            let after-shared = insn2 (count-op False ty value (dup-used-reset-fields used-locals shared-start)) "  br label %" join-l in
+                                            let joined = (insn-parts (line-label after-shared join-l) ["  ", tok, " = phi i64 [ ", value, ", %", uniq-l, " ], [ 0, %", shared-l, " ]"]) in
+                                            let next-ctx = TrmcTail self-name self-classes arity loop mask root-slot hole-slot (Some (tok, False, old-arity)) in
+                                            Some (tail-result definitions next-locals next-roots next-ctx joined missed body))
+                            None -> None)
+                          None -> None)
+                        other -> None)
+                      None -> None)
+                  other -> None)
+              other -> None)
+          other -> None)
+      other -> None
+
+  trmc-eval-fields :: List CoreDefinition -> List Local -> Writer -> Nat -> Nat -> List CoreTerm -> (Writer, List String)
+  trmc-eval-fields definitions locals w idx hole-idx args = case args of
+    [] -> (w, [])
+    first : rest ->
+      if idx == hole-idx then
+        case trmc-eval-fields definitions locals w (idx + 1) hole-idx rest of
+          (done, more) -> (done, "0" : more)
+      else
+        case expression definitions locals w first of
+          (w1, val) -> case trmc-eval-fields definitions locals w1 (idx + 1) hole-idx rest of
+            (done, more) -> (done, val : more)
+
+  trmc-emit-reuse-or-alloc :: Writer -> CoreData -> List Nat -> Nat -> List (String, String) -> Option (String, Bool, Nat) -> (Writer, String)
+  trmc-emit-reuse-or-alloc w d classes tag words reuse-tok =
+    case request-data (Span 0 0 1 1) d classes w of
+      (planned, descriptor) ->
+        let desc = data-descriptor descriptor tag in
+        case reuse-tok of
+          Some (tok, is-uniq, old-arity) | old-arity == list-length words && not (description-escaped desc) ->
+            let new-hdr = static-header 1 (description-field desc) + 1 in
+            if is-uniq then
+              let (w1, rptr) = fresh planned "%rptr" in
+              let (w2, rhdr) = fresh w1 "%rhdr" in
+              let stamped = (insn5 (insn5 (insn5 w2 "  " rptr " = inttoptr i64 " tok " to ptr") "  " rhdr " = getelementptr inbounds i8, ptr " rptr ", i64 -8") "  store i64 " (nat-to-string new-hdr) ", ptr " rhdr ", align 8") in
+              (store-typed stamped rptr 0 words, tok)
+            else
+              let (w1, can-r) = fresh planned "%canreuse" in
+              let (w2, hit-l) = fresh w1 "reusehit" in
+              let (w3, miss-l) = fresh w2 "reusemiss" in
+              let (w4, done-l) = fresh w3 "reusedone" in
+              let (w5, rptr) = fresh w4 "%rptr" in
+              let (w6, rhdr) = fresh w5 "%rhdr" in
+              let split = (insn5 (insn5 (insn5 (line-label (insn6 (insn5 w6 "  " can-r " = icmp ne i64 " tok ", 0") "  br i1 " can-r ", label %" hit-l ", label %" miss-l) hit-l) "  " rptr " = inttoptr i64 " tok " to ptr") "  " rhdr " = getelementptr inbounds i8, ptr " rptr ", i64 -8") "  store i64 " (nat-to-string new-hdr) ", ptr " rhdr ", align 8") in
+              let filled = insn2 (store-typed split rptr 0 words) "  br label %" done-l in
+              let miss-start = line-label filled miss-l in
+              (case allocate-typed miss-start desc words of
+                (allocated, fresh-val) ->
+                  let merged = (line-label (insn2 allocated "  br label %" done-l) done-l) in
+                  let (done, out-v) = fresh merged "%v" in
+                  (insn-parts done ["  ", out-v, " = phi i64 [ ", tok, ", %", hit-l, " ], [ ", fresh-val, ", %", miss-l, " ]"], out-v))
+          other -> allocate-typed planned desc words
+
+  emit-tail-trmc-step :: List CoreDefinition -> List Local -> List Local -> TailContext -> Writer -> TrmcStep -> Writer
+  emit-tail-trmc-step definitions locals roots context w step = case context of
+    TrmcTail self-name self-classes arity loop mask root-slot hole-slot reuse-tok ->
+      case trmc-eval-fields definitions locals w 0 (step.trmc-hole-idx) (step.trmc-cargs) of
+        (w-fields, field-vals) ->
+          let evaled = if any-borrowed mask then tail-borrow-operands definitions locals roots w-fields (step.trmc-next-args) mask
+                else tail-operands definitions locals roots [] w-fields (step.trmc-next-args) in
+          case evaled of
+            (evaluated, next-vals, remaining) ->
+              let word-pairs = typed-words field-vals in
+              case trmc-emit-reuse-or-alloc evaluated (step.trmc-data) (step.trmc-classes) (step.trmc-tag) word-pairs reuse-tok of
+                (alloced, cell-word) ->
+                  let dropped = drop-locals remaining alloced in
+                  let (w1, hole-prev) = fresh dropped "%trmc.prev" in
+                  let (w2, has-prev) = fresh w1 "%trmc.has" in
+                  let (w3, lfirst) = fresh w2 "trmcfirst" in
+                  let (w4, llink) = fresh w3 "trmclink" in
+                  let (w5, lnext) = fresh w4 "trmcnext" in
+                  let (w6, cell-ptr) = fresh w5 "%trmc.cell" in
+                  let (w7, next-hole) = fresh w6 "%trmc.nhole" in
+                  let checked = insn6 (insn5 (insn4 w7 "  " hole-prev " = load ptr, ptr " hole-slot) "  " has-prev " = icmp ne ptr " hole-prev ", null") "  br i1 " has-prev ", label %" llink ", label %" lfirst in
+                  let first-done = insn2 (insn4 (line-label checked lfirst) "  store i64 " cell-word ", ptr " root-slot) "  br label %" lnext in
+                  let link-done = insn2 (insn4 (line-label first-done llink) "  store i64 " cell-word ", ptr " hole-prev) "  br label %" lnext in
+                  let hole-off = nat-to-string (8 * (step.trmc-hole-idx)) in
+                  let updated = insn4 (insn6 (insn5 (line-label link-done lnext) "  " cell-ptr " = inttoptr i64 " cell-word " to ptr") "  " next-hole " = getelementptr inbounds i8, ptr " cell-ptr ", i64 " hole-off) "  store ptr " next-hole ", ptr " hole-slot in
+                  let stored = store-loop-arguments next-vals 0 updated in
+                  let meta = case loop of Some (_, md) -> md; None -> "" in
+                  let back = if meta == "" then "  br label %self.loop" else "  br label %self.loop, !llvm.loop " <> meta in
+                  line stored back
+    other -> refuse w (Span 0 0 1 1) "TRMC step outside TRMC tail context"
+
+  tail-finish-ret :: TailContext -> Writer -> String -> Writer
+  tail-finish-ret context w word = case context of
+    TrmcTail _ _ _ _ _ root-slot hole-slot _ ->
+      let (w1, hole-cur) = fresh w "%trmc.cur" in
+      let (w2, has-hole) = fresh w1 "%trmc.has" in
+      let (w3, lfast) = fresh w2 "trmcfast" in
+      let (w4, lfill) = fresh w3 "trmcfill" in
+      let (w5, root-val) = fresh w4 "%trmc.rootval" in
+      let branched = insn6 (insn5 (insn4 w5 "  " hole-cur " = load ptr, ptr " hole-slot) "  " has-hole " = icmp ne ptr " hole-cur ", null") "  br i1 " has-hole ", label %" lfill ", label %" lfast in
+      let fast-done = insn2 (line-label branched lfast) "  ret i64 " word in
+      let fill-done = insn2 (insn4 (insn4 (line-label fast-done lfill) "  store i64 " word ", ptr " hole-cur) "  " root-val " = load i64, ptr " root-slot) "  ret i64 " root-val in
+      fill-done
+    other -> insn2 w "  ret i64 " word
+
+  allocate-trmc-slots :: Writer -> Writer
+  allocate-trmc-slots w =
+    let w1 = line w "  %trmc.root = alloca i64" in
+    let w2 = line w1 "  store i64 0, ptr %trmc.root" in
+    let w3 = line w2 "  %trmc.hole = alloca ptr" in
+    line w3 "  store ptr null, ptr %trmc.hole"
+
+  trmc-loop-worker :: List CoreDefinition -> CoreDefinition -> List Nat -> List Local -> List Local -> List UType -> Nat -> Bool -> Writer -> Writer
+  trmc-loop-worker definitions d classes prefix roots types arity in-tail-group w =
+    let name = specialized-name (d.name) classes in
+    let worker-sym = if in-tail-group then tail-worker-name name else cat [name, "#trmc"] in
+    let (prepared, meta) = (case function-hints (writer-program w) (d.name) of
+        FunctionHints inline cold (Some count) mv ->
+          (case loop-metadata count w of (next, md) -> (next, md))
+        other -> (w, "")) in
+    let isa-mask = def-isa-mask (writer-program prepared) definitions d in
+    let params = value-parameters arity 0 in
+    let init-params = map (\word -> word <> ".initial") params in
+    if isa-mask /= 0 then
+      let hw-name = cat [name, "$mv_hw_", nat-to-string isa-mask] in
+      let base-name = cat [name, "$mv_base"] in
+      let ms = nat-to-string isa-mask in
+      let disp-head = line (line prepared (cat ["define ", worker-linkage prepared name, "i64 ", symbol name, "(", join (argument-words params), ")", worker-open prepared])) "entry:" in
+      let checked = emit-lines disp-head [
+        "  %isa.feat = call i64 @cinch_cpu_features()",
+        cat ["  %isa.m = and i64 %isa.feat, ", ms],
+        cat ["  %isa.ok = icmp eq i64 %isa.m, ", ms],
+        "  br i1 %isa.ok, label %isa.hw, label %isa.base",
+        "isa.hw:"
+      ] in
+      case call checked (symbol hw-name) params of
+        (w-hw, res-hw) ->
+          let w-mid = emit-lines w-hw [cat ["  ret i64 ", res-hw], "isa.base:"] in
+          case call w-mid (symbol base-name) params of
+            (w-base, res-base) ->
+              let disp-done = emit-lines w-base [cat ["  ret i64 ", res-base], "}"] in
+              let tw-done = (if in-tail-group then
+                    let tail-wrap = line (line disp-done (cat ["define private i64 ", symbol worker-sym, "(", join (argument-words params), ")", worker-open disp-done])) "entry:" in
+                    (case call tail-wrap (symbol name) params of
+                      (w-tw, res-tw) -> emit-lines w-tw [cat ["  ret i64 ", res-tw], "}"])
+                  else disp-done) in
+              let hw-start = line (line tw-done (cat ["define private i64 ", symbol hw-name, "(", join (argument-words init-params), ") inlinehint", worker-open-isa tw-done isa-mask])) "entry:" in
+              let hw-looped = load-loop-arguments params (line (line (allocate-trmc-slots (allocate-loop-arguments params hw-start)) "  br label %self.loop") "self.loop:") in
+              let hw-done = line (global-tail-clauses definitions ((IsaScope isa-mask True) : (LoopMarker : prefix)) roots 0 (TrmcTail (d.name) classes arity (Some (hw-name, meta)) [] "%trmc.root" "%trmc.hole" None) (d.clauses) hw-looped) "}" in
+              let base-start = line (line hw-done (cat ["define private i64 ", symbol base-name, "(", join (argument-words init-params), ")", llvm-hint hw-done (d.name), worker-open hw-done])) "entry:" in
+              let base-looped = load-loop-arguments params (line (line (allocate-trmc-slots (allocate-loop-arguments params base-start)) "  br label %self.loop") "self.loop:") in
+              line (global-tail-clauses definitions ((IsaScope 0 False) : (LoopMarker : prefix)) roots 0 (TrmcTail (d.name) classes arity (Some (base-name, meta)) [] "%trmc.root" "%trmc.hole" None) (d.clauses) base-looped) "}"
+    else
+      let wrapper = line (line prepared (cat ["define ", worker-linkage prepared name, "i64 ", symbol name, "(", join (argument-words params), ")", llvm-hint prepared (d.name), worker-open prepared])) "entry:" in
+      case call wrapper (symbol worker-sym) params of
+        (called, res) ->
+          let wrapped = line (insn2 called "  ret i64 " res) "}" in
+          let started = line (line wrapped (cat ["define private i64 ", symbol worker-sym, "(", join (argument-words init-params), ")", llvm-hint wrapped (d.name), worker-open wrapped])) "entry:" in
+          let looped = load-loop-arguments params (line (line (allocate-trmc-slots (allocate-loop-arguments params started)) "  br label %self.loop") "self.loop:") in
+          line (global-tail-clauses definitions (LoopMarker : prefix) roots 0 (TrmcTail (d.name) classes arity (Some (worker-sym, meta)) [] "%trmc.root" "%trmc.hole" None) (d.clauses) looped) "}"
+
+  trmc-loop-worker-borrowed :: List CoreDefinition -> CoreDefinition -> List Nat -> List Local -> List Local -> List UType -> Nat -> List Bool -> Writer -> Writer
+  trmc-loop-worker-borrowed definitions d classes prefix roots types arity mask w =
+    let bname = cat [specialized-name (d.name) classes, "#b"] in
+    let (prepared, meta) = (case function-hints (writer-program w) (d.name) of
+        FunctionHints inline cold (Some count) mv ->
+          (case loop-metadata count w of (next, md) -> (next, md))
+        other -> (w, "")) in
+    let isa-mask = def-isa-mask (writer-program prepared) definitions d in
+    let params = value-parameters arity 0 in
+    let init-params = map (\word -> word <> ".initial") params in
+    if isa-mask /= 0 then
+      let hw-name = cat [bname, "$mv_hw_", nat-to-string isa-mask] in
+      let base-name = cat [bname, "$mv_base"] in
+      let ms = nat-to-string isa-mask in
+      let disp-head = line (line prepared (cat ["define private i64 ", symbol bname, "(", join (argument-words params), ")", worker-open prepared])) "entry:" in
+      let checked = emit-lines disp-head [
+        "  %isa.feat = call i64 @cinch_cpu_features()",
+        cat ["  %isa.m = and i64 %isa.feat, ", ms],
+        cat ["  %isa.ok = icmp eq i64 %isa.m, ", ms],
+        "  br i1 %isa.ok, label %isa.hw, label %isa.base",
+        "isa.hw:"
+      ] in
+      case call checked (symbol hw-name) params of
+        (w-hw, res-hw) ->
+          let w-mid = emit-lines w-hw [cat ["  ret i64 ", res-hw], "isa.base:"] in
+          case call w-mid (symbol base-name) params of
+            (w-base, res-base) ->
+              let disp-done = emit-lines w-base [cat ["  ret i64 ", res-base], "}"] in
+              let hw-start = line (line disp-done (cat ["define private i64 ", symbol hw-name, "(", join (argument-words init-params), ") inlinehint", worker-open-isa disp-done isa-mask])) "entry:" in
+              let hw-looped = load-loop-arguments params (line (line (allocate-trmc-slots (allocate-loop-arguments params hw-start)) "  br label %self.loop") "self.loop:") in
+              let hw-done = line (global-tail-clauses definitions ((IsaScope isa-mask True) : (LoopMarker : prefix)) roots 0 (TrmcTail (d.name) classes arity (Some (hw-name, meta)) mask "%trmc.root" "%trmc.hole" None) (d.clauses) hw-looped) "}" in
+              let base-start = line (line hw-done (cat ["define private i64 ", symbol base-name, "(", join (argument-words init-params), ")", llvm-hint hw-done (d.name), worker-open hw-done])) "entry:" in
+              let base-looped = load-loop-arguments params (line (line (allocate-trmc-slots (allocate-loop-arguments params base-start)) "  br label %self.loop") "self.loop:") in
+              line (global-tail-clauses definitions ((IsaScope 0 False) : (LoopMarker : prefix)) roots 0 (TrmcTail (d.name) classes arity (Some (base-name, meta)) mask "%trmc.root" "%trmc.hole" None) (d.clauses) base-looped) "}"
+    else
+      let started = line (line prepared (cat ["define private i64 ", symbol bname, "(", join (argument-words init-params), ")", llvm-hint prepared (d.name), worker-open prepared])) "entry:" in
+      let looped = load-loop-arguments params (line (line (allocate-trmc-slots (allocate-loop-arguments params started)) "  br label %self.loop") "self.loop:") in
+      line (global-tail-clauses definitions (LoopMarker : prefix) roots 0 (TrmcTail (d.name) classes arity (Some (bname, meta)) mask "%trmc.root" "%trmc.hole" None) (d.clauses) looped) "}"
 
   tail-binding :: List CoreDefinition -> List Local -> List Local -> TailContext -> Writer -> String -> Local -> UType -> String -> CoreTerm -> Writer
   tail-binding definitions locals roots context w failed bound ty word body =
@@ -12536,9 +13079,12 @@ module Cinch.RuntimeIr where
       else
         let (pointed, pointer) = fresh entry "%ptr" in
         let cell = insn5 pointed "  " pointer " = inttoptr i64 " value " to ptr" in
-        case match-fields-for (Some body) fields pointer 0 missed cell of
-          (bound, bindings) -> let owned = if drop-scrut then (Discard ty value) : roots else roots in
-            tail-switch-arms definitions locals roots context (tail-result definitions (bindings <> locals) owned context bound missed body) ty value drop-scrut base missed rest (index + 1) False
+        case try-tail-trmc-reset-reuse definitions locals roots context cell ty value pointer drop-scrut pattern body missed of
+          Some reused-w ->
+            tail-switch-arms definitions locals roots context reused-w ty value drop-scrut base missed rest (index + 1) False
+          None -> case match-fields-for (Some body) fields pointer 0 missed cell of
+            (bound, bindings) -> let owned = if drop-scrut then (Discard ty value) : roots else roots in
+              tail-switch-arms definitions locals roots context (tail-result definitions (bindings <> locals) owned context bound missed body) ty value drop-scrut base missed rest (index + 1) False
     other -> line (refuse w (Span 0 0 1 1) "dispatched arm is not a constructor pattern") "  unreachable"
   tail-switch-word :: List CoreDefinition -> List Local -> List Local -> TailContext -> Writer -> UType -> String -> Bool -> String -> String -> CoreTerm -> CoreTerm -> Nat -> Writer
   tail-switch-word definitions locals roots context w ty value drop-scrut base missed body rest index =
@@ -12815,9 +13361,15 @@ module Cinch.RuntimeIr where
                 let types = pattern-types parameters in
                 let prefix = self-binding scoped d classes in
                 let roots = borrowed-parameter-roots parameters 0 mask in
+                let trmc-ok = not (wide-code classes) && trmc-worker-eligible scoped d classes patterns types arity && trmc-borrow-loop-safe scoped d classes arity mask in
                 case (if wide-code classes then None else hash-map-lookup name ((writer-program scoped).tail-groups)) of
-                  Some (group, width) -> global-tail-worker-borrowed definitions d classes prefix roots scoped group width arity mask
-                  None -> if self-tail-present name classes arity (d.clauses) then
+                  Some (group, width) ->
+                    if trmc-ok && arity == width && tail-group-singleton group (hash-map-to-list ((writer-program scoped).tail-groups)) then
+                      trmc-loop-worker-borrowed definitions d classes prefix roots types arity mask scoped
+                    else global-tail-worker-borrowed definitions d classes prefix roots scoped group width arity mask
+                  None -> if trmc-ok then
+                      trmc-loop-worker-borrowed definitions d classes prefix roots types arity mask scoped
+                    else if self-tail-present name classes arity (d.clauses) then
                       self-loop-worker-borrowed definitions classes d prefix roots types arity mask scoped
                     else
                       let bname = cat [specialized-name name classes, "#b"] in
