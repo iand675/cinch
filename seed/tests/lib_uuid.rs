@@ -163,12 +163,100 @@ fn run(source: &str) {
     }
 }
 
+fn quote_ascii_json(text: &str) -> String {
+    let mut out = String::with_capacity(text.len() + 2);
+    out.push('"');
+    for ch in text.chars() {
+        match ch {
+            '"' => out.push_str("\\\""),
+            '\\' => out.push_str("\\\\"),
+            '\x08' => out.push_str("\\b"),
+            '\x0c' => out.push_str("\\f"),
+            '\n' => out.push_str("\\n"),
+            '\r' => out.push_str("\\r"),
+            '\t' => out.push_str("\\t"),
+            c if (c as u32) < 0x20 => out.push_str(&format!("\\u{:04x}", c as u32)),
+            c if c.is_ascii() => out.push(c),
+            c => {
+                let mut buf = [0u16; 2];
+                for unit in c.encode_utf16(&mut buf) {
+                    out.push_str(&format!("\\u{unit:04x}"));
+                }
+            }
+        }
+    }
+    out.push('"');
+    out
+}
+
+fn uuid_bool(v: &serde_json::Value) -> &'static str {
+    if v.as_bool().unwrap() { "True" } else { "False" }
+}
+
+fn render_uuid_cases(fixture: &serde_json::Value, mode: &str, start: usize, count: usize) -> String {
+    let all_rows = fixture[mode].as_array().unwrap();
+    let rows = if mode == "v7" {
+        all_rows.as_slice()
+    } else {
+        let end = (start + count).min(all_rows.len());
+        &all_rows[start..end]
+    };
+    assert!(!rows.is_empty());
+    let mut values = Vec::with_capacity(rows.len());
+    for row in rows {
+        match mode {
+            "parse" => values.push(format!(
+                "ParseCase {} {} {} {} {}",
+                quote_ascii_json(row["input_hex"].as_str().unwrap()),
+                uuid_bool(&row["ok"]),
+                quote_ascii_json(row["canonical"].as_str().unwrap()),
+                quote_ascii_json(row["receiver"].as_str().unwrap()),
+                uuid_bool(&row["must_panic"]),
+            )),
+            "compare" => values.push(format!(
+                "CompareCase {} {} ({})",
+                quote_ascii_json(row["first"].as_str().unwrap()),
+                quote_ascii_json(row["second"].as_str().unwrap()),
+                row["order"],
+            )),
+            "append" => values.push(format!(
+                "AppendCase {} {} {}",
+                quote_ascii_json(row["prefix"].as_str().unwrap()),
+                quote_ascii_json(row["value"].as_str().unwrap()),
+                quote_ascii_json(row["output"].as_str().unwrap()),
+            )),
+            "generated" => values.push(format!(
+                "GeneratedCase {} {} {} {}",
+                quote_ascii_json(row["algorithm"].as_str().unwrap()),
+                quote_ascii_json(row["canonical"].as_str().unwrap()),
+                row["version"],
+                row["variant"],
+            )),
+            "v7" => values.push(format!(
+                "ClockCase {} {} {} {}",
+                row["unix_nanos"],
+                row["repeat"],
+                quote_ascii_json(row["entropy"].as_str().unwrap()),
+                quote_ascii_json(row["canonical"].as_str().unwrap()),
+            )),
+            other => panic!("unknown UUID mode {other}"),
+        }
+    }
+    let template = match mode {
+        "parse" => include_str!("fixtures/uuid-parse.cinch.in"),
+        "compare" => include_str!("fixtures/uuid-compare.cinch.in"),
+        "append" => include_str!("fixtures/uuid-append.cinch.in"),
+        "generated" => include_str!("fixtures/uuid-generated.cinch.in"),
+        "v7" => include_str!("fixtures/uuid-v7.cinch.in"),
+        other => panic!("unknown UUID mode {other}"),
+    };
+    assert_eq!(template.matches("@CASES@").count(), 1);
+    template.replace("@CASES@", &format!("[{}]", values.join(",\n    ")))
+}
+
 /// Render committed public-operation vectors without requiring a reference SDK during CI.
 #[test]
 fn uuid_matches_all_independent_public_observations() {
-    let repository = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-        .parent()
-        .unwrap();
     let fixture: serde_json::Value =
         serde_json::from_str(include_str!("fixtures/uuid-vectors.json")).unwrap();
     for (mode, expected) in [
@@ -181,30 +269,7 @@ fn uuid_matches_all_independent_public_observations() {
         let count = fixture[mode].as_array().unwrap().len();
         assert_eq!(count, expected);
         for start in (0..count).step_by(128) {
-            let directory = QualificationDirectory::new();
-            let path = directory.path().join("Main.cinch");
-            let status = std::process::Command::new("python3")
-                .arg(repository.join("tooling/generate_uuid_cases.py"))
-                .args([
-                    "--mode",
-                    mode,
-                    "--start",
-                    &start.to_string(),
-                    "--count",
-                    "128",
-                    "--output",
-                ])
-                .arg(&path)
-                .output()
-                .unwrap();
-            std::fs::write(directory.path().join("generator.stdout"), &status.stdout).unwrap();
-            std::fs::write(directory.path().join("generator.stderr"), &status.stderr).unwrap();
-            assert!(
-                status.status.success(),
-                "{}",
-                String::from_utf8_lossy(&status.stderr)
-            );
-            run(&std::fs::read_to_string(path).unwrap());
+            run(&render_uuid_cases(&fixture, mode, start, 128));
         }
     }
 }

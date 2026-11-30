@@ -2,25 +2,89 @@
 mod common;
 
 use cinch::driver::Mode;
-use std::path::PathBuf;
+use serde_json::Value;
+
+fn heap_kind_id(kind: &str) -> u32 {
+    match kind {
+        "init" => 0,
+        "push" => 1,
+        "fix" => 2,
+        "remove" => 3,
+        "pop" => 4,
+        "reverse" => 5,
+        "invalid" => 6,
+        other => panic!("unknown heap-view kind: {other}"),
+    }
+}
+
+fn heap_step(value: &Value) -> String {
+    let result = if value["result"].is_null() {
+        "None".to_owned()
+    } else {
+        format!(
+            "(Some (Item {} {}))",
+            value["result"]["priority"], value["result"]["id"]
+        )
+    };
+    let valid = if value["valid"].as_bool().unwrap() {
+        "True"
+    } else {
+        "False"
+    };
+    format!(
+        "Step {} {} {} {} {} {} {} {} {} {}",
+        heap_kind_id(value["kind"].as_str().unwrap()),
+        value["index"],
+        value["priority"],
+        value["id"],
+        value["length"],
+        value["storage"],
+        value["positions"],
+        value["trace"],
+        result,
+        valid
+    )
+}
 
 /// Project one offline reference corpus without requiring the reference SDK during tests.
 fn source(index: usize, mode: &str) -> String {
-    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .parent()
-        .unwrap()
-        .to_path_buf();
-    let output = std::process::Command::new("python3")
-        .arg(root.join("tooling/generate_heap_view_cases.py"))
-        .args(["--case", &index.to_string(), "--mode", mode])
-        .output()
-        .unwrap();
-    assert!(
-        output.status.success(),
-        "{}",
-        String::from_utf8_lossy(&output.stderr)
-    );
-    String::from_utf8(output.stdout).unwrap()
+    let rows: Vec<Value> =
+        serde_json::from_str(include_str!("fixtures/heap-view-vectors.json")).unwrap();
+    let case = &rows[index];
+    let initial_arr = case["initial"].as_array().unwrap();
+    let mut packed_hex = String::with_capacity(initial_arr.len() * 8);
+    for value in initial_arr {
+        let p = value["priority"].as_u64().unwrap() as u16;
+        let id = value["id"].as_u64().unwrap() as u16;
+        for b in p.to_le_bytes().into_iter().chain(id.to_le_bytes()) {
+            packed_hex.push_str(&format!("{b:02x}"));
+        }
+    }
+    let initial = format!("(initial-items \"{packed_hex}\")");
+    let action = match mode {
+        "trace" => {
+            let mut ops = String::from("Nil");
+            for value in case["operations"].as_array().unwrap().iter().rev() {
+                ops = format!("(Cons ({}) {ops})", heap_step(value));
+            }
+            format!("trace-case {initial} {} {ops}", case["slots"])
+        }
+        "owned" => format!(
+            "owned-case {initial} {} {} {} {} {}",
+            initial_arr.len() / 2,
+            case["replace_hash"],
+            case["fix_hash"],
+            case["remove_hash"],
+            case["reverse_hash"]
+        ),
+        _ => "control-case ()".to_owned(),
+    };
+    format!(
+        "{}\n  -- | Return a failing status when any independently recorded observation differs.\n\
+         \x20 main :: Unit ->{{Mut r}} Int\n\
+         \x20 main unit = if {action} then 0 else 1\n",
+        include_str!("fixtures/heap-view-consumer.cinch")
+    )
 }
 
 /// Build the explicit frontend and separate ordinary reclamation from poisoned-free quarantine checks.

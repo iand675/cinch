@@ -1,25 +1,180 @@
 //! Configurable byte Base64: independent wire/error fixtures, alias isolation and stream continuations.
 mod common;
 
-use std::path::PathBuf;
+use serde_json::Value;
+
+fn b64_flag(value: bool) -> &'static str {
+    if value { "True" } else { "False" }
+}
+
+fn b64_numbers(values: &[Value]) -> String {
+    let parts: Vec<String> = values.iter().map(|v| v.to_string()).collect();
+    format!("[{}]", parts.join(","))
+}
+
+fn b64_quoted(value: &str) -> String {
+    serde_json::to_string(value).unwrap()
+}
+
+fn hex_decode_bytes(hex: &str) -> Vec<u8> {
+    assert_eq!(hex.len() % 2, 0);
+    (0..hex.len())
+        .step_by(2)
+        .map(|i| u8::from_str_radix(&hex[i..i + 2], 16).unwrap())
+        .collect()
+}
+
+fn hex_encode_bytes(bytes: &[u8]) -> String {
+    let mut out = String::with_capacity(bytes.len() * 2);
+    for &b in bytes {
+        out.push_str(&format!("{b:02x}"));
+    }
+    out
+}
+
+fn b64_configuration(fixture: &Value) -> String {
+    let mut entries = vec![
+        "base64-standard-encoding".to_owned(),
+        "(base64-strict base64-standard-encoding)".to_owned(),
+        "base64-url-encoding".to_owned(),
+        "base64-raw-standard-encoding".to_owned(),
+        "(base64-strict base64-raw-url-encoding)".to_owned(),
+    ];
+    for scheme in &fixture["schemes"].as_array().unwrap()[5..] {
+        let padding_num = scheme["padding"].as_i64().unwrap();
+        let padding = if padding_num == -1 {
+            "None".to_owned()
+        } else {
+            format!("(Some {padding_num})")
+        };
+        entries.push(format!(
+            "(custom {} {padding} {})",
+            b64_quoted(scheme["alphabet"].as_str().unwrap()),
+            b64_flag(scheme["strict"].as_bool().unwrap())
+        ));
+    }
+    let mut lines = vec![
+        "  -- | Select each independent fixture's exact public encoding configuration.".to_owned(),
+        "  configuration :: Nat -> Base64Encoding".to_owned(),
+        "  configuration n =".to_owned(),
+    ];
+    for (i, entry) in entries[..entries.len() - 1].iter().enumerate() {
+        let kw = if i == 0 { "if" } else { "else if" };
+        lines.push(format!("    {kw} n == {i} then {entry}"));
+    }
+    lines.push(format!("    else {}", entries.last().unwrap()));
+    lines.push(String::new());
+    lines.join("\n")
+}
 
 /// Project a fixed offline fixture group without requiring a reference SDK during tests.
 fn case_source(name: &str) -> String {
-    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .parent()
-        .unwrap()
-        .to_path_buf();
-    let output = std::process::Command::new("python3")
-        .arg(root.join("tooling/validate_base64_encoding.py"))
-        .args(["--emit", name])
-        .output()
-        .unwrap();
-    assert!(
-        output.status.success(),
-        "{}",
-        String::from_utf8_lossy(&output.stderr)
-    );
-    String::from_utf8(output.stdout).unwrap()
+    let fixture: Value =
+        serde_json::from_str(include_str!("fixtures/base64-encoding-vectors.json")).unwrap();
+    let mut checks: Vec<String> = Vec::new();
+    if let Some(rest) = name.strip_prefix("valid-") {
+        let index: u64 = rest.parse().unwrap();
+        for row in fixture["valid"].as_array().unwrap() {
+            if row["config"].as_u64() != Some(index) {
+                continue;
+            }
+            let size = row["size"].as_u64().unwrap();
+            let enc = if size <= 257 {
+                row["encoder_splits"].as_array().unwrap().as_slice()
+            } else {
+                &[]
+            };
+            let dec = if size <= 257 {
+                row["decoder_splits"].as_array().unwrap().as_slice()
+            } else {
+                &[]
+            };
+            checks.push(format!(
+                "valid (configuration {index}) {size} {} {} {} {} {} {}",
+                b64_quoted(row["encoded"].as_str().unwrap()),
+                row["fingerprint"],
+                row["encoded_length"],
+                row["decoded_bound"],
+                b64_numbers(enc),
+                b64_numbers(dec),
+            ));
+        }
+    } else if let Some(rest) = name.strip_prefix("malformed-") {
+        let index: u64 = rest.parse().unwrap();
+        for row in fixture["malformed"].as_array().unwrap() {
+            if row["config"].as_u64() == Some(index) {
+                checks.push(format!(
+                    "malformed (configuration {index}) {} {} {}",
+                    b64_quoted(row["input"].as_str().unwrap()),
+                    b64_quoted(row["decoded"].as_str().unwrap()),
+                    b64_flag(row["error"].as_bool().unwrap()),
+                ));
+            }
+        }
+    } else if name == "strict" {
+        for row in fixture["strict"].as_array().unwrap() {
+            let encoding = if row["raw"].as_bool().unwrap() {
+                "base64-raw-standard-encoding"
+            } else {
+                "base64-standard-encoding"
+            };
+            let input_hex = hex_encode_bytes(row["input"].as_str().unwrap().as_bytes());
+            checks.push(format!(
+                "malformed (base64-strict {encoding}) {} {} {}",
+                b64_quoted(&input_hex),
+                b64_quoted(row["decoded"].as_str().unwrap()),
+                b64_flag(row["error"].as_bool().unwrap()),
+            ));
+        }
+        checks.push("precise-errors ()".into());
+        checks.push("configuration-errors ()".into());
+        checks.push("text-conversion ()".into());
+        for row in fixture["construct"].as_array().unwrap() {
+            let input_str = row["input"].as_str().unwrap();
+            let alphabet = hex_decode_bytes(input_str);
+            let pattern = if alphabet.len() != 64 {
+                format!("Base64AlphabetLength {}", alphabet.len())
+            } else if row["reference_failure"]
+                .as_str()
+                .unwrap()
+                .contains("newline")
+            {
+                let offset = alphabet.iter().position(|&v| v == 10 || v == 13).unwrap();
+                format!("Base64AlphabetNewline {offset}")
+            } else {
+                let offset = alphabet
+                    .iter()
+                    .enumerate()
+                    .position(|(i, v)| alphabet[..i].contains(v))
+                    .unwrap();
+                format!("Base64AlphabetDuplicate {offset}")
+            };
+            checks.push(format!(
+                "(case base64-encoding (hex {}) of Err ({pattern}) -> True; other -> False)",
+                b64_quoted(input_str)
+            ));
+        }
+    } else if name == "buffers" {
+        checks = vec!["buffers ()".into(), "aliases ()".into()];
+    } else if name == "streams" {
+        checks = vec![
+            "writer-case ()".into(),
+            "failed-write ()".into(),
+            "reader-case ()".into(),
+        ];
+    } else if name == "long-stream" {
+        checks = vec!["long-stream ()".into()];
+    } else {
+        panic!("unknown base64 case group: {name}");
+    }
+    let body = checks.join(",\n      ");
+    format!(
+        "{}\n{}\n  -- | Execute one complete independent fixture group under a single runtime identity.\n\
+         \x20 main :: Unit ->{{IO r}} Int\n\
+         \x20 main unit = with (io = newIO ()) in if all [\n      {body}\n    ] then 0 else 1\n",
+        include_str!("fixtures/base64-encoding-consumer.cinch"),
+        b64_configuration(&fixture),
+    )
 }
 
 /// Compile the selected frontend explicitly and verify normal reclamation separately from poison quarantine.

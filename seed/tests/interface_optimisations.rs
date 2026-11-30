@@ -125,6 +125,9 @@ fn artifact_round_trips_and_carries_the_class() {
     assert!(back.bodies.iter().all(|b| b.params.len() == b.arity));
 }
 
+#[path = "common/cpk.rs"]
+mod cpk;
+
 #[test]
 fn a_stale_artifact_is_refused() {
     let dir = tempfile::tempdir().unwrap();
@@ -139,21 +142,13 @@ fn a_stale_artifact_is_refused() {
     let package = build.join("Main.cpk");
     assert!(load_package(&package).unwrap().modules.contains("Data.Bool"));
     assert!(!build.join("Data.Bool.cinchopt").exists());
-    let tooling = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../tooling");
-    let changed = std::process::Command::new("python3")
-        .args(["-c", r#"
-from pathlib import Path
-import sys
-sys.path.insert(0, sys.argv[1])
-from pack_interfaces import PackedInterfaces, pack, publish
-path = Path(sys.argv[2])
-package = PackedInterfaces(path.read_bytes())
-metadata = package.metadata()
-metadata["optimisations"]["Data.Bool"]["iface_hash"] = "0"
-publish(path, pack(package.documents, metadata))
-"#])
-        .arg(tooling).arg(&package).output().unwrap();
-    assert!(changed.status.success(), "{}", String::from_utf8_lossy(&changed.stderr));
+    let bytes = std::fs::read(&package).unwrap();
+    let parsed = cpk::PackedInterfaces::open(&bytes).unwrap();
+    let docs = parsed.documents().unwrap();
+    let mut metadata = parsed.metadata().unwrap();
+    metadata["optimisations"]["Data.Bool"]["iface_hash"] = serde_json::Value::String("0".into());
+    let repacked = cpk::pack(&docs, Some(&metadata)).unwrap();
+    cpk::publish(&package, &repacked).unwrap();
     let error = load_package(&package).err().expect("stale artifact refused");
     assert!(error.to_string().contains("produced against interface"), "{error}");
 

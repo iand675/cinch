@@ -2,25 +2,157 @@
 mod common;
 
 use cinch::driver::{DriverOptions, Mode};
-use std::path::PathBuf;
+use serde_json::Value;
+
+fn format_ring_num(v: &Value) -> String {
+    if let Some(i) = v.as_i64() {
+        if i < 0 {
+            format!("({i})")
+        } else {
+            i.to_string()
+        }
+    } else if let Some(u) = v.as_u64() {
+        u.to_string()
+    } else {
+        panic!("expected integer in ring fixture, got {v}");
+    }
+}
+
+fn kernel_source() -> String {
+    let ring = include_str!("../prelude/Data/Mutable/Ring.cinch");
+    let start = ring
+        .find("  -- | Offset independent previous/next links")
+        .expect("offset-pair doc");
+    let end = start
+        + ring[start..]
+            .find("  -- | Adjust both links")
+            .expect("offset-pair end");
+    let values: [u64; 7] = [
+        0,
+        1,
+        (1u64 << 32) - 1,
+        1u64 << 32,
+        (1u64 << 63) - 1,
+        1u64 << 63,
+        u64::MAX,
+    ];
+    let mut checks = Vec::new();
+    for (left_index, &left) in values.iter().enumerate() {
+        for (right_index, &right) in values.iter().enumerate() {
+            let offset = values[(left_index + 2 * right_index) % values.len()];
+            let low = u128::from(left.wrapping_add(offset));
+            let high = u128::from(right.wrapping_add(offset));
+            let expected = low + (high << 64);
+            checks.push(format!("(eq-u128 (offset-pair {left} {right} {offset}) {expected})"));
+        }
+    }
+    format!(
+        "-- | Verify independent packed lane offsets at every scalar boundary.\n\
+         module Main where\n  import Data.Wide\n{}\n\
+         \x20 -- | Require every independently computed full-width lane result.\n\
+         \x20 main :: Int\n  main = if {} then 0 else 1\n",
+        &ring[start..end],
+        checks.join(" && ")
+    )
+}
+
+fn window_consumer(mut consumer: String) -> String {
+    let replacements = [
+        (
+            "  import Data.Result\n",
+            "  import Data.Result\n  import Data.String (unpack)\n  import Effect.Process (process-args)\n",
+        ),
+        (
+            "  -- | Require every exact result, callback observation and post-action state in the original sequence.",
+            "  -- | Check every replayed result and callback, and complete post-states only in the selected observation window.",
+        ),
+        (
+            "steps-match :: forall r. World r -> List Step ->{Mut r} Bool",
+            "steps-match :: forall r. World r -> Nat -> Nat -> List Step ->{Mut r} Bool",
+        ),
+        (
+            "steps-match world steps = case steps of\n    Nil -> True",
+            "steps-match world exempt remaining steps = if remaining == 0 then True else case steps of\n    Nil -> False",
+        ),
+        (
+            "eq-u64 (state-hash world) expected-state && steps-match world rest",
+            "(if exempt == 0 then eq-u64 (state-hash world) expected-state else True) && steps-match world (if exempt == 0 then 0 else exempt - 1) (remaining - 1) rest",
+        ),
+        (
+            "trace-case :: forall r. Nat -> List Step ->{Mut r} Bool",
+            "trace-case :: forall r. Nat -> List Step -> Nat -> Nat ->{Mut r} Bool",
+        ),
+        (
+            "trace-case count steps =",
+            "trace-case count steps exempt remaining =",
+        ),
+        (
+            "&& steps-match world steps",
+            "&& steps-match world exempt remaining steps",
+        ),
+    ];
+    for (before, after) in replacements {
+        assert_eq!(
+            consumer.matches(before).count(),
+            1,
+            "window projection requires one exact fixture fragment: {before:?}"
+        );
+        consumer = consumer.replace(before, after);
+    }
+    consumer
+}
+
+fn window_main(initial: &Value, count: usize, steps: &str) -> String {
+    format!(
+        "\n  -- | Decode bounded decimal fixture arguments before replaying the independent trace.\n\
+         \x20 window-number :: List Char -> Nat -> Nat\n\
+         \x20 window-number chars value = case chars of Nil -> value; Cons first rest -> case digit-value first of None -> 0; Some digit -> window-number rest (value * 10 + digit)\n\
+         \n  -- | Replay the complete prefix and observe only the requested half-open action window.\n\
+         \x20 main :: Unit ->{{IO r, Mut r}} Int\n\
+         \x20 main unit = with (io = newIO ()) in case process-args () of\n\
+         \x20   Ok (Cons first (Cons last Nil)) ->\n\
+         \x20     let start = window-number (unpack first) 0 in\n\
+         \x20     let end = window-number (unpack last) 0 in\n\
+         \x20     if start < end && end <= {count} then (if trace-case {initial} {steps} start end then 0 else 1) else 2\n\
+         \x20   other -> 2\n"
+    )
+}
 
 /// Render independent offline observations without requiring the reference SDK during tests.
 fn source(index: usize, mode: &str) -> String {
-    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .parent()
-        .unwrap()
-        .to_path_buf();
-    let output = std::process::Command::new("python3")
-        .arg(root.join("tooling/generate_ring_cases.py"))
-        .args(["--case", &index.to_string(), "--mode", mode])
-        .output()
-        .unwrap();
-    assert!(
-        output.status.success(),
-        "{}",
-        String::from_utf8_lossy(&output.stderr)
-    );
-    String::from_utf8(output.stdout).unwrap()
+    if mode == "kernel" {
+        return kernel_source();
+    }
+    if mode == "control" {
+        return include_str!("fixtures/ring-control.cinch").to_owned();
+    }
+    let rows: Vec<Value> = serde_json::from_str(include_str!("fixtures/ring-vectors.json")).unwrap();
+    let row = &rows[index];
+    let mut consumer = include_str!("fixtures/ring-consumer.cinch").to_owned();
+    if mode == "window" {
+        consumer = window_consumer(consumer);
+    }
+    let ops = row["operations"].as_array().unwrap();
+    let fields = [
+        "kind", "source", "other", "result", "distance", "count", "value", "returned", "visit",
+        "state",
+    ];
+    let mut steps = String::from("Nil");
+    for op in ops.iter().rev() {
+        let values: Vec<String> = fields.iter().map(|f| format_ring_num(&op[*f])).collect();
+        steps = format!("(Cons (Step {}) {steps})", values.join(" "));
+    }
+    if mode == "window" {
+        consumer.push_str(&window_main(&row["initial"], ops.len(), &steps));
+        return consumer;
+    }
+    consumer.push_str(&format!(
+        "\n  -- | Verify one complete independently recorded mutation trace.\n\
+         \x20 main :: Unit ->{{Mut r}} Int\n\
+         \x20 main unit = if trace-case {} {steps} then 0 else 1\n",
+        row["initial"]
+    ));
+    consumer
 }
 
 /// Build actual source with generated count checks, then separate reclamation from poisoned quarantine.

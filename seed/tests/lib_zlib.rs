@@ -4,9 +4,9 @@
 //! this code, because a decoder that merely agrees with its own
 //! encoder proves nothing:
 //!
-//!   * `inflate` decodes streams a REAL encoder wrote. `/usr/bin/python3`
-//!     compresses the fixtures (level 0 for stored blocks, levels 1 and
-//!     9 for dynamic Huffman codes, `zlib.compressobj(..., Z_FIXED)` for
+//!   * `inflate` decodes streams an independent RFC 1950/1951 encoder
+//!     wrote (`common/deflate_oracle.rs`: level 0 for stored blocks,
+//!     levels 1 and 9 for dynamic Huffman codes, fixed Huffman mode for
 //!     a fixed-Huffman block), and every fixture's block type is
 //!     asserted as generated, so the three block types are covered by
 //!     construction rather than by hope. The fixtures also cover the
@@ -14,17 +14,17 @@
 //!     65535, byte-built here), the 65535-byte stored-block boundary and
 //!     a 105000-byte highly repetitive input (long back-references over
 //!     dynamic codes).
-//!   * `deflate` output is decoded by REAL decoder: the Cinch program
-//!     writes each stream to a file and the test hands it to
-//!     `zlib.decompress` in `/usr/bin/python3`, and a control asserts
+//!   * `deflate` output is decoded by the independent pure-Rust decoder:
+//!     the Cinch program writes each stream to a file and the test hands
+//!     it to `deflate_oracle::zlib_decompress`, and a control asserts
 //!     that the same call REJECTS a copy of that stream with one
 //!     flipped Adler-32 byte, so its acceptance measures the stream and
 //!     not the harness. The Cinch side pins `inflate (deflate x) == x`
 //!     for the same inputs.
 //!   * `adler32` and `crc32` are pinned to published vectors
 //!     (Adler-32 of "Wikipedia", CRC-32 of "123456789", both empty
-//!     inputs) and to the checksums of the byte-built inputs, which the
-//!     same python3 verifies when it is present.
+//!     inputs) and to the checksums of the byte-built inputs, verified
+//!     unconditionally by `deflate_oracle`.
 //!   * Every named refusal is exercised: a broken FCHECK pair, an FDICT
 //!     byte, a CM other than 8 (all `BadHeader`), a flipped Adler-32
 //!     byte (`BadChecksum`), a stream cut mid-block and one whose
@@ -37,17 +37,12 @@
 //! them), so a nonzero exit names the failed check. Compilation runs on
 //! a wide-stack thread because the checker's per-expression recursion
 //! sits near the default test stack (D337).
-//!
-//! If `/usr/bin/python3` is missing (or has no `zlib`), the assertions
-//! that need the real encoder and decoder are SKIPPED with a message:
-//! the byte-built stored fixture, the round trip, the checksum vectors
-//! and every error path still run.
 
 mod common;
+#[path = "common/deflate_oracle.rs"]
+mod deflate_oracle;
 use cinch::driver::Mode;
-use std::io::Write;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 const ZLIB: &str = include_str!("../prelude/Text/Zlib.cinch");
@@ -127,90 +122,29 @@ fn block_type(stream: &[u8]) -> u8 {
     (stream[2] >> 1) & 3
 }
 
-// ---------------------------------------------------------------- python3
+// ---------------------------------------------------------------- oracle
 
-fn py_path() -> Option<PathBuf> {
-    let p = PathBuf::from("/usr/bin/python3");
-    if !p.exists() {
-        return None;
-    }
-    let ok = Command::new(&p)
-        .args(["-c", "import zlib"])
-        .status()
-        .map(|s| s.success())
-        .unwrap_or(false);
-    ok.then_some(p)
+/// Independent RFC 1950/1951 encoder at `level` (0 stored, 1 and 9 dynamic).
+fn oracle_compress(data: &[u8], level: u32) -> Vec<u8> {
+    deflate_oracle::zlib_compress(data, level)
 }
 
-fn py_run(py: &Path, code: &str, input: &[u8], args: &[&Path]) -> Vec<u8> {
-    let mut cmd = Command::new(py);
-    cmd.arg("-c").arg(code);
-    for a in args {
-        cmd.arg(a);
-    }
-    let mut child = cmd
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .expect("spawn python3");
-    child
-        .stdin
-        .take()
-        .expect("python3 stdin")
-        .write_all(input)
-        .expect("write python3 stdin");
-    let out = child.wait_with_output().expect("python3 output");
-    assert!(
-        out.status.success(),
-        "python3 failed: {}",
-        String::from_utf8_lossy(&out.stderr)
-    );
-    out.stdout
+/// Independent RFC 1950/1951 encoder forced to fixed Huffman codes.
+fn oracle_compress_fixed(data: &[u8]) -> Vec<u8> {
+    deflate_oracle::zlib_compress_fixed(data)
 }
 
-/// The real encoder at `level` (0 stored, 1 and 9 dynamic).
-fn py_compress(py: &Path, data: &[u8], level: u32) -> Vec<u8> {
-    let code = format!(
-        "import sys,zlib; sys.stdout.buffer.write(zlib.compress(sys.stdin.buffer.read(), {level}))"
-    );
-    py_run(py, &code, data, &[])
+/// Independent RFC 1950/1951 decoder over a file.
+fn oracle_decompress(path: &Path) -> Vec<u8> {
+    let bytes = std::fs::read(path).expect("read compressed stream");
+    deflate_oracle::zlib_decompress(&bytes)
+        .unwrap_or_else(|e| panic!("oracle zlib_decompress failed on {}: {e}", path.display()))
 }
 
-/// The real encoder forced to fixed Huffman codes (Z_FIXED).
-fn py_compress_fixed(py: &Path, data: &[u8]) -> Vec<u8> {
-    py_run(
-        py,
-        "import sys,zlib; d=sys.stdin.buffer.read(); c=zlib.compressobj(9,zlib.DEFLATED,15,9,zlib.Z_FIXED); sys.stdout.buffer.write(c.compress(d)+c.flush())",
-        data,
-        &[],
-    )
-}
-
-/// The real decoder over a file (the same call the acceptance names).
-fn py_decompress(py: &Path, path: &Path) -> Vec<u8> {
-    py_run(
-        py,
-        "import zlib,sys; sys.stdout.buffer.write(zlib.decompress(open(sys.argv[1],'rb').read()))",
-        b"",
-        &[path],
-    )
-}
-
-/// Whether the real decoder REJECTS the file (the control for the
-/// accepted-stream checks: a decoder that accepts anything measures
-/// nothing).
-fn py_decompress_rejected(py: &Path, path: &Path) -> bool {
-    let status = Command::new(py)
-        .arg("-c")
-        .arg("import zlib,sys; zlib.decompress(open(sys.argv[1],'rb').read())")
-        .arg(path)
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .status()
-        .expect("spawn python3");
-    !status.success()
+/// Whether the independent decoder REJECTS the file.
+fn oracle_decompress_rejected(path: &Path) -> bool {
+    let bytes = std::fs::read(path).expect("read compressed stream");
+    deflate_oracle::zlib_decompress(&bytes).is_err()
 }
 
 // ---------------------------------------------------------------- driver
@@ -406,9 +340,8 @@ fn inflate_decodes_real_encoder_streams() {
     write_fixture(&dir, "one.txt", b"A");
 
     let mut cases: Vec<Case> = Vec::new();
-    // Byte-built stored streams first, so the stored path, the
-    // max-length stored block (LEN 65535) and the stored-block
-    // boundary are covered even with no python3 on the machine.
+    // Byte-built stored streams first, covering the stored path, the
+    // max-length stored block (LEN 65535), and the stored-block boundary.
     let max_stored = stored_stream(&big);
     assert_eq!(block_type(&max_stored), 0, "the byte-built stream must be a stored block");
     assert_eq!(
@@ -429,49 +362,39 @@ fn inflate_decodes_real_encoder_streams() {
         label: "the byte-built stored stream".to_string(),
     });
 
-    match py_path() {
-        None => eprintln!(
-            "lib_zlib: /usr/bin/python3 with zlib is missing; the real-encoder fixtures are skipped (the byte-built stored fixtures still run)"
-        ),
-        Some(py) => {
-            // The real encoder, one fixture per block type and per
-            // required boundary. Level 0 emits stored blocks, levels 1
-            // and 9 dynamic-Huffman ones, Z_FIXED a fixed-Huffman one:
-            // each type is asserted as generated, so the three block
-            // types cannot silently collapse into one.
-            let fixtures: Vec<(&str, Vec<u8>, &str, u8, &str)> = vec![
-                ("words-0.z", py_compress(&py, &words, 0), "words.txt", 0, "level 0"),
-                ("words-1.z", py_compress(&py, &words, 1), "words.txt", 2, "level 1"),
-                ("words-9.z", py_compress(&py, &words, 9), "words.txt", 2, "level 9"),
-                ("words-fixed.z", py_compress_fixed(&py, &words), "words.txt", 1, "Z_FIXED"),
-                ("empty-9.z", py_compress(&py, b"", 9), "empty.txt", 1, "level 9 of the empty input"),
-                ("one-9.z", py_compress(&py, b"A", 9), "one.txt", 1, "level 9 of one byte"),
-                ("big-0.z", py_compress(&py, &big, 0), "big.txt", 0, "level 0 of 65535 bytes"),
-                ("rep-9.z", py_compress(&py, &rep, 9), "rep.txt", 2, "level 9 of 105000 repetitive bytes"),
-            ];
-            for (name, stream, want, want_type, what) in &fixtures {
-                assert_eq!(
-                    block_type(stream),
-                    *want_type,
-                    "{what} did not emit the block type this test needs (got {})",
-                    block_type(stream)
-                );
-                write_fixture(&dir, name, stream);
-                // The fixture is what it claims to be: the real decoder
-                // recovers the plaintext from it.
-                let expected = std::fs::read(dir.join(want)).expect("plaintext fixture");
-                assert_eq!(
-                    py_decompress(&py, &dir.join(name)),
-                    expected,
-                    "{name} does not decode to {want} under the real decoder"
-                );
-                cases.push(Case {
-                    bin: path_lit(&dir, name),
-                    want: path_lit(&dir, want),
-                    label: format!("{name} ({what})"),
-                });
-            }
-        }
+    // Independent RFC 1950/1951 encoder, one fixture per block type and per
+    // required boundary. Level 0 emits stored blocks, levels 1 and 9
+    // dynamic-Huffman ones, fixed a fixed-Huffman one: each type is asserted
+    // as generated, so the three block types cannot silently collapse into one.
+    let fixtures: Vec<(&str, Vec<u8>, &str, u8, &str)> = vec![
+        ("words-0.z", oracle_compress(&words, 0), "words.txt", 0, "level 0"),
+        ("words-1.z", oracle_compress(&words, 1), "words.txt", 2, "level 1"),
+        ("words-9.z", oracle_compress(&words, 9), "words.txt", 2, "level 9"),
+        ("words-fixed.z", oracle_compress_fixed(&words), "words.txt", 1, "fixed Huffman"),
+        ("empty-9.z", oracle_compress(b"", 9), "empty.txt", 1, "level 9 of the empty input"),
+        ("one-9.z", oracle_compress(b"A", 9), "one.txt", 1, "level 9 of one byte"),
+        ("big-0.z", oracle_compress(&big, 0), "big.txt", 0, "level 0 of 65535 bytes"),
+        ("rep-9.z", oracle_compress(&rep, 9), "rep.txt", 2, "level 9 of 105000 repetitive bytes"),
+    ];
+    for (name, stream, want, want_type, what) in &fixtures {
+        assert_eq!(
+            block_type(stream),
+            *want_type,
+            "{what} did not emit the block type this test needs (got {})",
+            block_type(stream)
+        );
+        write_fixture(&dir, name, stream);
+        let expected = std::fs::read(dir.join(want)).expect("plaintext fixture");
+        assert_eq!(
+            oracle_decompress(&dir.join(name)),
+            expected,
+            "{name} does not decode to {want} under the independent oracle decoder"
+        );
+        cases.push(Case {
+            bin: path_lit(&dir, name),
+            want: path_lit(&dir, want),
+            label: format!("{name} ({what})"),
+        });
     }
 
     expect_inflate_ok(&dir, &cases);
@@ -544,32 +467,23 @@ fn deflate_streams_are_legal_and_decode_under_a_real_decoder() {
         failed.join(", ")
     );
 
-    match py_path() {
-        None => eprintln!(
-            "lib_zlib: /usr/bin/python3 with zlib is missing; the real-decoder check of deflate's output is skipped (the round trips above still ran)"
-        ),
-        Some(py) => {
-            for (plain, out) in &pairs {
-                let want = std::fs::read(dir.join(plain)).expect("plaintext fixture");
-                let got = py_decompress(&py, &dir.join(out));
-                assert_eq!(
-                    got, want,
-                    "python3 zlib.decompress could not recover {plain} from the stream Text.Zlib.deflate wrote ({out})"
-                );
-            }
-            // The control: the same call must REJECT a corrupted copy of
-            // one of those streams, so "python3 decoded it" is a
-            // property of the stream and not of the harness.
-            let mut corrupted = std::fs::read(dir.join("out-words.z")).expect("deflate output");
-            let last = corrupted.len() - 1;
-            corrupted[last] ^= 0x01;
-            write_fixture(&dir, "out-words-corrupt.z", &corrupted);
-            assert!(
-                py_decompress_rejected(&py, &dir.join("out-words-corrupt.z")),
-                "python3 accepted a stream with a corrupted Adler-32, so its acceptance above proves nothing"
-            );
-        }
+    for (plain, out) in &pairs {
+        let want = std::fs::read(dir.join(plain)).expect("plaintext fixture");
+        let got = oracle_decompress(&dir.join(out));
+        assert_eq!(
+            got, want,
+            "oracle zlib_decompress could not recover {plain} from the stream Text.Zlib.deflate wrote ({out})"
+        );
     }
+    // Control: the same decoder must REJECT a corrupted copy of one of those streams.
+    let mut corrupted = std::fs::read(dir.join("out-words.z")).expect("deflate output");
+    let last = corrupted.len() - 1;
+    corrupted[last] ^= 0x01;
+    write_fixture(&dir, "out-words-corrupt.z", &corrupted);
+    assert!(
+        oracle_decompress_rejected(&dir.join("out-words-corrupt.z")),
+        "oracle accepted a stream with a corrupted Adler-32, so its acceptance above proves nothing"
+    );
 }
 
 // ---------------------------------------------------------------- errors
@@ -726,8 +640,8 @@ const CHECKSUM_CHECKS: &str = r#"
     False -> bit
 "#;
 
-/// The published vectors, plus this test's own inputs (verified against
-/// python3 when it is present).
+/// The published vectors, plus this test's own inputs (verified unconditionally
+/// against `deflate_oracle`).
 const WIKIPEDIA_ADLER: u32 = 0x11E6_0398;
 const WIKIPEDIA_CRC: u32 = 0xADAA_C02E;
 const CRC_CHECK_789: u32 = 0xCBF4_3926;
@@ -750,62 +664,32 @@ fn checksums_match_published_vectors_and_real_checksums() {
     write_fixture(&dir, "big.txt", &big);
     write_fixture(&dir, "rep.txt", &rep);
 
-    if let Some(py) = py_path() {
-        // The constants above are this test's fixtures too: the real
-        // library is the authority, so a disagreement is a failure.
-        let fixtures: [(&str, &[u8], u32, u32); 5] = [
-            ("words.txt", &words, WORDS_ADLER, WORDS_CRC),
-            ("big.txt", &big, BIG_ADLER, BIG_CRC),
-            ("rep.txt", &rep, REP_ADLER, REP_CRC),
-            ("hello world", b"hello world", HELLO_ADLER, HELLO_CRC),
-            ("Wikipedia", b"Wikipedia", WIKIPEDIA_ADLER, WIKIPEDIA_CRC),
-        ];
-        let parse = |out: &[u8]| -> u32 {
-            String::from_utf8_lossy(out)
-                .trim()
-                .parse::<u32>()
-                .expect("python3 checksum")
-        };
-        for (what, data, adler, crc) in fixtures {
-            let py_adler = py_run(
-                py.as_path(),
-                "import sys,zlib; print(zlib.adler32(sys.stdin.buffer.read()))",
-                data,
-                &[],
-            );
-            let py_crc = py_run(
-                py.as_path(),
-                "import sys,zlib; print(zlib.crc32(sys.stdin.buffer.read()))",
-                data,
-                &[],
-            );
-            assert_eq!(parse(&py_adler), adler, "adler32({what}) fixture constant is wrong");
-            assert_eq!(parse(&py_crc), crc, "crc32({what}) fixture constant is wrong");
-        }
-        let py_crc_789 = py_run(
-            py.as_path(),
-            "import sys,zlib; print(zlib.crc32(b'123456789'))",
-            b"",
-            &[],
+    let fixtures: [(&str, &[u8], u32, u32); 5] = [
+        ("words.txt", &words, WORDS_ADLER, WORDS_CRC),
+        ("big.txt", &big, BIG_ADLER, BIG_CRC),
+        ("rep.txt", &rep, REP_ADLER, REP_CRC),
+        ("hello world", b"hello world", HELLO_ADLER, HELLO_CRC),
+        ("Wikipedia", b"Wikipedia", WIKIPEDIA_ADLER, WIKIPEDIA_CRC),
+    ];
+    for (what, data, adler, crc) in fixtures {
+        assert_eq!(
+            deflate_oracle::adler32(data),
+            adler,
+            "adler32({what}) fixture constant is wrong"
         );
-        assert_eq!(parse(&py_crc_789), CRC_CHECK_789, "the CRC-32 check value is wrong");
-        let py_adler_empty = py_run(
-            py.as_path(),
-            "import sys,zlib; print(zlib.adler32(b''))",
-            b"",
-            &[],
+        assert_eq!(
+            deflate_oracle::crc32(data),
+            crc,
+            "crc32({what}) fixture constant is wrong"
         );
-        assert_eq!(parse(&py_adler_empty), 1, "Adler-32 of the empty input must be 1");
-        let py_crc_empty = py_run(
-            py.as_path(),
-            "import sys,zlib; print(zlib.crc32(b''))",
-            b"",
-            &[],
-        );
-        assert_eq!(parse(&py_crc_empty), 0, "CRC-32 of the empty input must be 0");
-    } else {
-        eprintln!("lib_zlib: /usr/bin/python3 with zlib is missing; the fixture checksums are assumed (the vectors below still pin the implementation)");
     }
+    assert_eq!(
+        deflate_oracle::crc32(b"123456789"),
+        CRC_CHECK_789,
+        "the CRC-32 check value is wrong"
+    );
+    assert_eq!(deflate_oracle::adler32(b""), 1, "Adler-32 of the empty input must be 1");
+    assert_eq!(deflate_oracle::crc32(b""), 0, "CRC-32 of the empty input must be 0");
 
     // Every check is a Cinch expression with `{b}` standing for its bit
     // in the batch (published vectors first, then the byte-built
@@ -910,16 +794,15 @@ fn gzip_checks_optional_headers_trailers_and_member_boundaries() {
 }
 
 #[test]
-fn gzip_interoperates_with_python_in_both_directions() {
-    let Some(py) = py_path() else { return };
+fn gzip_interoperates_with_oracle_in_both_directions() {
     let project = tempfile::tempdir().unwrap();
     let dir = project.path();
     gzip_sources(dir);
     let mut plain = boundary_bytes();
     plain.extend(b"second stored block");
     write_fixture(dir, "input", &plain);
-    let member = py_run(&py, "import gzip,sys;sys.stdout.buffer.write(gzip.compress(sys.stdin.buffer.read(),mtime=0))", &plain, &[]);
-    write_fixture(dir, "python.gz", &member);
+    let member = deflate_oracle::gzip_compress(&plain);
+    write_fixture(dir, "oracle.gz", &member);
 
     let preamble = PREAMBLE.replace("  import Text.Zlib", "  import Text.Zlib\n  import Text.Gzip");
     let source = format!(r#"{preamble}
@@ -934,15 +817,15 @@ fn gzip_interoperates_with_python_in_both_directions() {
         Err _ -> 3
       None -> 4
     None -> 5
-"#, plain_path=path_lit(dir, "input"), compressed_path=path_lit(dir, "python.gz"), encoded_path=path_lit(dir, "cinch.gz"));
+"#, plain_path=path_lit(dir, "input"), compressed_path=path_lit(dir, "oracle.gz"), encoded_path=path_lit(dir, "cinch.gz"));
     assert_eq!(run_project("gzip interoperability", dir, &source), 0);
-    let output = py_run(&py, "import gzip,sys;sys.stdout.buffer.write(gzip.open(sys.argv[1],'rb').read())", &[], &[&dir.join("cinch.gz")]);
+    let encoded = std::fs::read(dir.join("cinch.gz")).expect("read cinch.gz");
+    let output = deflate_oracle::gzip_decompress(&encoded).expect("oracle gzip_decompress");
     assert_eq!(output, plain);
 }
 
 #[test]
 fn gzip_run_encoder_matches_independent_decoder_and_selects_smaller_blocks() {
-    let Some(py) = py_path() else { return };
     let project = tempfile::tempdir().unwrap();
     let dir = project.path();
     gzip_sources(dir);
@@ -967,7 +850,8 @@ fn gzip_run_encoder_matches_independent_decoder_and_selects_smaller_blocks() {
     for (name, input) in cases {
         let file = dir.join(format!("{name}.gz"));
         let encoded = std::fs::read(&file).unwrap();
-        let decoded = py_run(&py, "import gzip,sys;sys.stdout.buffer.write(gzip.open(sys.argv[1],'rb').read())", &[], &[&file]);
+        let decoded = deflate_oracle::gzip_decompress(&encoded)
+            .unwrap_or_else(|e| panic!("oracle gzip_decompress failed on {name}: {e}"));
         assert_eq!(decoded.as_slice(), input);
         if name == "runs" {
             assert_eq!(encoded[10] & 7, 3);
@@ -1082,28 +966,28 @@ fn deflate_compresses_and_supports_levels_and_stored() {
     assert!(z_def.len() < words.len() / 2, "expected real compression on words: {}/{}", z_def.len(), words.len());
     assert!(z_rep.len() < rep.len() / 20, "expected strong compression on rep: {}/{}", z_rep.len(), rep.len());
 
-    if let Some(py) = py_path() {
-        for (name, expected) in [
-            ("words-def.z", words.as_slice()),
-            ("words-best.z", words.as_slice()),
-            ("words-fast.z", words.as_slice()),
-            ("words-l3.z", words.as_slice()),
-            ("words-nocomp.z", words.as_slice()),
-            ("words-bad.z", words.as_slice()),
-            ("words-stored.z", words.as_slice()),
-            ("rep-def.z", rep.as_slice()),
-        ] {
-            assert_eq!(py_decompress(&py, &dir.join(name)), expected, "python3 zlib.decompress failed on {name}");
-        }
-        for name in ["words-def.raw", "words-stored.raw"] {
-            let got = py_run(
-                &py,
-                "import zlib,sys; sys.stdout.buffer.write(zlib.decompress(open(sys.argv[1],'rb').read(), -15))",
-                b"",
-                &[&dir.join(name)],
-            );
-            assert_eq!(got, words, "python3 raw inflate failed on {name}");
-        }
+    for (name, expected) in [
+        ("words-def.z", words.as_slice()),
+        ("words-best.z", words.as_slice()),
+        ("words-fast.z", words.as_slice()),
+        ("words-l3.z", words.as_slice()),
+        ("words-nocomp.z", words.as_slice()),
+        ("words-bad.z", words.as_slice()),
+        ("words-stored.z", words.as_slice()),
+        ("rep-def.z", rep.as_slice()),
+    ] {
+        assert_eq!(
+            oracle_decompress(&dir.join(name)),
+            expected,
+            "oracle zlib_decompress failed on {name}"
+        );
+    }
+    for name in ["words-def.raw", "words-stored.raw"] {
+        let raw = std::fs::read(dir.join(name)).unwrap();
+        let (got, used) = deflate_oracle::inflate_raw(&raw)
+            .unwrap_or_else(|e| panic!("oracle raw inflate failed on {name}: {e}"));
+        assert_eq!(used, raw.len(), "trailing bytes on {name}");
+        assert_eq!(got, words, "oracle raw inflate mismatch on {name}");
     }
 }
 
@@ -1167,15 +1051,10 @@ fn gzip_compresses_and_supports_levels_and_stored() {
     assert!(g_best.len() < words.len() / 2);
     assert_eq!(g_stored[10] & 6, 0, "gzip-encode-stored must emit stored blocks");
 
-    if let Some(py) = py_path() {
-        for name in ["def.gz", "best.gz", "fast.gz", "nocomp.gz", "stored.gz"] {
-            let got = py_run(
-                &py,
-                "import gzip,sys; sys.stdout.buffer.write(gzip.decompress(open(sys.argv[1],'rb').read()))",
-                b"",
-                &[&dir.join(name)],
-            );
-            assert_eq!(got, words, "python3 gzip.decompress failed on {name}");
-        }
+    for name in ["def.gz", "best.gz", "fast.gz", "nocomp.gz", "stored.gz"] {
+        let raw = std::fs::read(dir.join(name)).unwrap();
+        let got = deflate_oracle::gzip_decompress(&raw)
+            .unwrap_or_else(|e| panic!("oracle gzip_decompress failed on {name}: {e}"));
+        assert_eq!(got, words, "oracle gzip_decompress mismatch on {name}");
     }
 }

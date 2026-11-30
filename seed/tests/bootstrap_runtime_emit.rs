@@ -166,8 +166,8 @@ module Main where
     let metadata = object.with_extension("cpk");
     let interfaces = metadata.to_str().unwrap();
     let digest = |path: &std::path::Path| {
-        let output = Command::new("python3").args(["-c", "import hashlib,sys;print(hashlib.sha256(open(sys.argv[1],'rb').read()).hexdigest())"]).arg(path).output().unwrap();
-        assert!(output.status.success()); String::from_utf8(output.stdout).unwrap().trim().to_string()
+        use sha2::{Digest, Sha256};
+        format!("{:x}", Sha256::digest(std::fs::read(path).unwrap()))
     };
     let configuration = format!("{{\"schema\":1,\"target\":\"{}\",\"object\":\"{}\",\"metadata\":\"{}\",\"object_sha256\":\"{}\",\"metadata_sha256\":\"{}\"}}", cinch::core::TargetProfile::native().triple, object.display(), metadata.display(), digest(&object), digest(&metadata));
     std::fs::write(dir.join("objects.json"), &configuration).unwrap();

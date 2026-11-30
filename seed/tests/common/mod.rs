@@ -17,6 +17,7 @@ use cinch::driver::{driver, DriverOptions, Mode};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
+pub mod cpk;
 pub mod external_frontend;
 pub mod source_frontend;
 
@@ -36,34 +37,38 @@ pub fn interface_package_contract(path: &Path, module: &str) -> String {
 }
 
 fn inspect_package(path: &Path, projection: &str, argument: Option<&std::ffi::OsStr>) -> String {
-    let tooling = Path::new(env!("CARGO_MANIFEST_DIR")).join("../tooling");
-    let output = std::process::Command::new("python3")
-        .args(["-c", r#"
-from pathlib import Path
-import sys
-sys.path.insert(0, sys.argv[1])
-from pack_interfaces import PackedInterfaces, canonical
-package = PackedInterfaces(Path(sys.argv[2]).read_bytes())
-mode = sys.argv[3]
-if mode == "module":
-    [document] = [doc for name, _, doc in package.documents if name == sys.argv[4]]
-else:
-    if mode == "editable":
-        contracts = Path(sys.argv[4])
-        contracts.mkdir(parents=True, exist_ok=True)
-        for name, _, doc in package.documents:
-            (contracts / (name + '.cinchif')).write_bytes(canonical(doc))
-    document = package.full_metadata()
-sys.stdout.buffer.write(canonical(document))
-"#])
-        .arg(tooling)
-        .arg(path)
-        .arg(projection)
-        .args(argument)
-        .output()
-        .expect("inspect packed object");
-    assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
-    String::from_utf8(output.stdout).expect("UTF-8 fixture metadata")
+    let bytes = std::fs::read(path)
+        .unwrap_or_else(|e| panic!("read packed object {}: {e}", path.display()));
+    let package = cpk::PackedInterfaces::open(&bytes)
+        .unwrap_or_else(|e| panic!("open packed object {}: {e}", path.display()));
+    let document = match projection {
+        "module" => {
+            let wanted = argument
+                .expect("module name")
+                .to_str()
+                .expect("UTF-8 module name");
+            let mut matched: Vec<_> = package
+                .documents()
+                .expect("decode packed documents")
+                .into_iter()
+                .filter(|(name, _, _)| name == wanted)
+                .map(|(_, _, doc)| doc)
+                .collect();
+            assert_eq!(matched.len(), 1, "expected exactly one contract for {wanted}");
+            matched.pop().unwrap()
+        }
+        "editable" => {
+            let contracts = Path::new(argument.expect("contracts dir"));
+            std::fs::create_dir_all(contracts).expect("create contracts dir");
+            for (name, _, doc) in package.documents().expect("decode packed documents") {
+                std::fs::write(contracts.join(format!("{name}.cinchif")), cpk::canonical(&doc))
+                    .unwrap_or_else(|e| panic!("write {name}.cinchif: {e}"));
+            }
+            package.full_metadata().expect("decode full metadata")
+        }
+        _ => package.full_metadata().expect("decode full metadata"),
+    };
+    cpk::canonical(&document)
 }
 
 /// The toolkit a bootstrap project ships. Order follows the modules'

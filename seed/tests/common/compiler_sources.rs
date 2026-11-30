@@ -1,27 +1,222 @@
 //! Read the exact sources used by the bootstrap, including generated host and ABI modules.
-use std::collections::BTreeMap;
+use regex::Regex;
+use serde_json::Value;
+use sha2::{Digest, Sha256};
+use std::collections::{BTreeMap, HashSet, VecDeque};
 use std::path::Path;
-use std::process::Command;
+
+const TOOLKIT: &[&str] = &["Lex", "Scan", "Parse", "Json", "Builder", "StringBuilder"];
+const COMPILER_PRELUDE: &[&str] = &["Data.Array", "Data.Bytes.Word", "Text.Fnv"];
+const RUNTIME_ABIS: &[u64] = &[5, 6, 7, 8, 9, 10];
+
+fn runtime_abi_source(abi: u64) -> String {
+    assert!(
+        RUNTIME_ABIS.contains(&abi),
+        "unsupported compiler runtime ABI: {abi}"
+    );
+    format!(
+        "-- One exact ABI per compiler build. The pinned stage builder renders this\n\
+         -- module from the target library lock before hashing the complete sources.\n\
+         module Cinch.RuntimeAbi where\n  export runtime-abi, runtime-abi-int\n  runtime-abi :: Nat\n  runtime-abi = {abi}\n  runtime-abi-int :: Int\n  runtime-abi-int = {abi}\n"
+    )
+}
+
+fn host_source() -> String {
+    let os = match std::env::consts::OS {
+        "macos" => "darwin",
+        "linux" => "linux",
+        "windows" => "windows",
+        "freebsd" => "freebsd",
+        other => panic!("unsupported build host for target profiles: {other:?}"),
+    };
+    let arch = match std::env::consts::ARCH {
+        "aarch64" => "aarch64",
+        "x86_64" | "x86" => "x86_64",
+        other => panic!("unsupported build host architecture: {other:?}"),
+    };
+    let libc = match os {
+        "darwin" => "libSystem",
+        "linux" => "glibc",
+        "windows" => "msvcrt",
+        _ => "none",
+    };
+    let vendor = match os {
+        "darwin" => "apple",
+        "windows" => "pc",
+        _ => "unknown",
+    };
+    let family = match os {
+        "darwin" => "darwin",
+        "linux" => "linux-gnu",
+        "windows" => "windows-msvc",
+        other => other,
+    };
+    format!(
+        "-- The machine this compiler was built on. The staged builder renders\n\
+         -- this module from the build host before hashing the complete sources,\n\
+         -- because `--target` defaults to the host and a compiled program cannot\n\
+         -- ask Rust for its own triple. Nothing derives the target from it.\n\
+         module Cinch.Host where\n  export host-triple, host-os, host-arch, host-libc\n  host-triple :: String\n  host-triple = \"{arch}-{vendor}-{family}\"\n  host-os :: String\n  host-os = \"{os}\"\n  host-arch :: String\n  host-arch = \"{arch}\"\n  host-libc :: String\n  host-libc = \"{libc}\"\n"
+    )
+}
+
+fn source_hash(files: &BTreeMap<String, String>) -> String {
+    let mut h = Sha256::new();
+    for (name, data) in files {
+        h.update(name.as_bytes());
+        h.update(b"\0");
+        h.update(data.len().to_string().as_bytes());
+        h.update(b"\0");
+        h.update(data.as_bytes());
+    }
+    format!("{:x}", h.finalize())
+}
+
+/// Format JSON identically to Python's `json.dumps(value, sort_keys=True)`.
+fn py_json_dumps_sorted(value: &Value) -> String {
+    match value {
+        Value::Null => "null".to_owned(),
+        Value::Bool(b) => if *b { "true" } else { "false" }.to_owned(),
+        Value::Number(n) => n.to_string(),
+        Value::String(s) => serde_json::to_string(s).unwrap(),
+        Value::Array(items) => {
+            let inner: Vec<String> = items.iter().map(py_json_dumps_sorted).collect();
+            format!("[{}]", inner.join(", "))
+        }
+        Value::Object(map) => {
+            let inner: Vec<String> = map
+                .iter()
+                .map(|(k, v)| {
+                    format!(
+                        "{}: {}",
+                        serde_json::to_string(k).unwrap(),
+                        py_json_dumps_sorted(v)
+                    )
+                })
+                .collect();
+            format!("{{{}}}", inner.join(", "))
+        }
+    }
+}
+
+fn resolve_stdlib_closure(root: &Path, mut files: BTreeMap<String, String>) -> BTreeMap<String, String> {
+    let manifest_text = std::fs::read_to_string(root.join("seed/prelude/cinch-base.cinchpkg"))
+        .expect("read cinch-base.cinchpkg");
+    let manifest: Value = serde_json::from_str(&manifest_text).expect("parse cinch-base.cinchpkg");
+    let mut base: HashSet<String> = manifest["modules"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|row| row["name"].as_str().map(str::to_owned))
+        .collect();
+    base.insert("Prelude.Generated".to_owned());
+
+    let import_re =
+        Regex::new(r"^\s*import\s+([A-Z][A-Za-z0-9_]*(?:\.[A-Z][A-Za-z0-9_]*)*)\b").unwrap();
+    let prelude = root.join("seed/prelude");
+    let mut seen: HashSet<String> = files
+        .keys()
+        .filter_map(|name| name.strip_suffix(".cinch").map(str::to_owned))
+        .collect();
+    let mut queue: VecDeque<String> = files.values().cloned().collect();
+
+    while let Some(src) = queue.pop_front() {
+        for line in src.lines() {
+            if line.trim_start().starts_with("--") {
+                continue;
+            }
+            let Some(caps) = import_re.captures(line) else {
+                continue;
+            };
+            let module = &caps[1];
+            if base.contains(module) || seen.contains(module) {
+                continue;
+            }
+            let candidate = prelude.join(format!("{}.cinch", module.replace('.', "/")));
+            if candidate.is_file() {
+                seen.insert(module.to_owned());
+                let data = std::fs::read_to_string(&candidate)
+                    .unwrap_or_else(|e| panic!("read {}: {e}", candidate.display()));
+                files.insert(format!("{module}.cinch"), data.clone());
+                queue.push_back(data);
+            }
+        }
+    }
+    files
+}
 
 pub fn compiler_sources(root: &Path) -> BTreeMap<String, String> {
-    let output = Command::new("python3")
-        .current_dir(root.join("tooling"))
-        .args(["-B", "-c", r#"
-import json
-import bootstrap
+    let lock_text = std::fs::read_to_string(root.join("compiler/pins/library-provider.lock.json"))
+        .expect("read library-provider.lock.json");
+    let lock: Value = serde_json::from_str(&lock_text).expect("parse library-provider.lock.json");
+    let runtime_abi = lock["runtime_abi"]
+        .as_u64()
+        .expect("runtime_abi integer in library-provider.lock.json");
 
-sources = bootstrap.collect_compiler_sources()
-print(json.dumps({name: data.decode("utf-8") for name, data in sources.items()}, ensure_ascii=False))
-"#])
-        .output()
-        .expect("collect bootstrap compiler sources");
-    assert!(output.status.success(), "bootstrap source inventory failed: {}", String::from_utf8_lossy(&output.stderr));
-    let text = String::from_utf8(output.stdout).expect("UTF-8 compiler inventory");
-    let cinch::lsp::Json::Obj(files) = cinch::lsp::parse_json(&text).expect("compiler source inventory") else {
-        panic!("expected compiler source inventory by filename");
-    };
-    files.into_iter().map(|(name, value)| match value {
-        cinch::lsp::Json::Str(source) => (name, source),
-        _ => panic!("expected compiler source text for {name}"),
-    }).collect()
+    let mut files = BTreeMap::new();
+    for entry in std::fs::read_dir(root.join("compiler")).expect("read compiler/") {
+        let path = entry.expect("compiler entry").path();
+        if let Some(name) = path.file_name().and_then(|n| n.to_str()) {
+            if name.starts_with("Cinch.") && name.ends_with(".cinch") {
+                let text = std::fs::read_to_string(&path)
+                    .unwrap_or_else(|e| panic!("read {}: {e}", path.display()));
+                files.insert(name.to_owned(), text);
+            }
+        }
+    }
+    files.insert("Cinch.RuntimeAbi.cinch".into(), runtime_abi_source(runtime_abi));
+    files.insert("Cinch.Host.cinch".into(), host_source());
+    for module in TOOLKIT {
+        let path = root.join(format!("seed/prelude/Text/{module}.cinch"));
+        files.insert(
+            format!("Text.{module}.cinch"),
+            std::fs::read_to_string(&path).unwrap_or_else(|e| panic!("read {}: {e}", path.display())),
+        );
+    }
+    for module in COMPILER_PRELUDE {
+        let path = root.join(format!("seed/prelude/{}.cinch", module.replace('.', "/")));
+        files.insert(
+            format!("{module}.cinch"),
+            std::fs::read_to_string(&path).unwrap_or_else(|e| panic!("read {}: {e}", path.display())),
+        );
+    }
+    files.insert(
+        "Main.cinch".into(),
+        std::fs::read_to_string(root.join("compiler/programs/Run.Pipeline.cinch"))
+            .expect("read Run.Pipeline.cinch"),
+    );
+
+    let mut files = resolve_stdlib_closure(root, files);
+
+    let header = "module Main where\n";
+    let main_src = files.get("Main.cinch").expect("Main.cinch");
+    assert_eq!(
+        main_src.matches(header).count(),
+        1,
+        "the compiler entry must have one Main module header"
+    );
+    let modules: Vec<String> = files
+        .keys()
+        .filter(|name| name.ends_with(".cinch") && name.as_str() != "Main.cinch")
+        .map(|name| name.strip_suffix(".cinch").unwrap().to_owned())
+        .collect();
+    let mut imports = String::new();
+    for (i, name) in modules.iter().enumerate() {
+        imports.push_str(&format!("  import {name} as CompilerSource{i}\n"));
+    }
+    let updated_main = main_src.replacen(header, &format!("{header}{imports}"), 1);
+    files.insert("Main.cinch".into(), updated_main);
+
+    let epoch_input = format!("{}\n{}", source_hash(&files), py_json_dumps_sorted(&lock));
+    let epoch = format!("{:x}", Sha256::digest(epoch_input.as_bytes()));
+    let host = files.get("Cinch.Host.cinch").expect("Cinch.Host.cinch").clone();
+    let host = format!(
+        "{}  compiler-epoch :: String\n  compiler-epoch = \"{epoch}\"\n",
+        host.replace(
+            "  export host-triple, host-os, host-arch, host-libc\n",
+            "  export host-triple, host-os, host-arch, host-libc, compiler-epoch\n",
+        )
+    );
+    files.insert("Cinch.Host.cinch".into(), host);
+    files
 }

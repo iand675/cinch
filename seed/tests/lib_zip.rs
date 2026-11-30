@@ -3,6 +3,8 @@
 //! extended timestamps) and read back; deflated and Zip64 archives are read, inflated and
 //! checksum-verified; deflated writing round-trips; corruption is reported precisely.
 mod common;
+#[path = "common/deflate_oracle.rs"]
+mod deflate_oracle;
 
 use serde_json::Value;
 
@@ -52,11 +54,11 @@ fn zip_matches_reference_archives() {
 }
 
 /// Deflated zip entries compress varied text/JSON with real LZ77 + Huffman DEFLATE
-/// and interoperate with Python's `zipfile.ZipFile`.
+/// and interoperate with an independent PKZIP + DEFLATE decoder.
 #[test]
-fn zip_deflate_compresses_prose_and_interoperates_with_python() {
+fn zip_deflate_compresses_prose_and_interoperates_with_oracle() {
     let prose = "{\"event\":\"commit\",\"module\":\"Text.Zip\",\"codec\":\"deflate\",\"status\":\"ok\"}\n".repeat(120);
-    let mut main_src = String::from(r#"-- | Write a multi-entry zip archive for Python zipfile verification.
+    let mut main_src = String::from(r#"-- | Write a multi-entry zip archive for independent PKZIP verification.
 module Main where
   import Data.Bytes
   import Data.Path
@@ -120,37 +122,27 @@ module Main where
     std::fs::write(dir.join("Main.cinch"), main_src).unwrap();
     assert_eq!(common::run(&dir, "Main.cinch"), 0, "zip deflate compression + round-trip check failed");
 
-    let py = std::path::Path::new("/usr/bin/python3");
-    if py.exists() {
-        let out = std::process::Command::new(py)
-            .args([
-                "-c",
-                r#"
-import sys, zipfile
-want = open(sys.argv[2], 'rb').read()
-with zipfile.ZipFile(sys.argv[1], 'r') as zf:
-    assert zf.testzip() is None, 'CRC check failed'
-    assert zf.comment == b'cinch-flate'
-    for name in ('default.json', 'best.json', 'nocomp.json', 'stored.json'):
-        info = zf.getinfo(name)
-        assert zf.read(name) == want, f'mismatch for {name}'
-        if name in ('default.json', 'best.json'):
-            assert info.compress_type == zipfile.ZIP_DEFLATED
-            assert info.compress_size < len(want) // 10, f'poor compression for {name}: {info.compress_size}/{len(want)}'
-        elif name == 'stored.json':
-            assert info.compress_type == zipfile.ZIP_STORED
-            assert info.compress_size == len(want)
-"#,
-            ])
-            .arg(&archive_path)
-            .arg(&prose_path)
-            .output()
-            .expect("spawn python3");
-        assert!(
-            out.status.success(),
-            "python3 zipfile verification failed: {}",
-            String::from_utf8_lossy(&out.stderr)
-        );
+    let raw = std::fs::read(&archive_path).expect("read written zip archive");
+    let want = prose.as_bytes();
+    let archive = deflate_oracle::ZipArchive::open(&raw).expect("open zip archive with oracle");
+    archive.verify_all().expect("CRC and decompression verification failed");
+    assert_eq!(archive.comment, b"cinch-flate");
+    for name in ["default.json", "best.json", "nocomp.json", "stored.json"] {
+        let info = archive.entry(name).unwrap_or_else(|| panic!("missing entry {name}"));
+        let decoded = archive.read(name).unwrap_or_else(|e| panic!("read {name}: {e}"));
+        assert_eq!(decoded.as_slice(), want, "mismatch for {name}");
+        if name == "default.json" || name == "best.json" {
+            assert_eq!(info.compress_type, 8, "expected DEFLATE for {name}");
+            assert!(
+                (info.compress_size as usize) < want.len() / 10,
+                "poor compression for {name}: {}/{}",
+                info.compress_size,
+                want.len()
+            );
+        } else if name == "stored.json" {
+            assert_eq!(info.compress_type, 0, "expected STORED for {name}");
+            assert_eq!(info.compress_size as usize, want.len());
+        }
     }
     common::cleanup(&dir);
 }
