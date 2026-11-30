@@ -1,0 +1,258 @@
+-- | Incremental streaming JSON decoder and encoder over `Effect.Stream`
+-- (`ByteReader r` and `ByteWriter r`), providing incremental
+-- `NewDecoder` / `NewEncoder` semantics for concatenated JSON values and NDJSON.
+module Effect.Json where
+
+  import Data.Bool
+  import Data.Bytes
+  import Data.List
+  import Data.Machine
+  import Data.Nat
+  import Data.Option
+  import Data.Result
+  import Data.String
+  import Effect.Stream
+  import Text.Json.Value
+
+  export JsonStreamError, JsonStreamIo, JsonStreamSyntax, json-stream-error-message
+  export JsonStreamDecoder, json-stream-decoder, json-stream-decoder-chunk-size
+  export json-stream-offset, json-stream-more, json-stream-next-bytes, json-stream-next
+  export JsonStreamEncoder, json-stream-encoder, json-stream-encoder-indent, json-stream-encoder-escape-html
+  export json-stream-encode-bytes, json-stream-encode-document, json-stream-encoder-writer
+
+  -- | Streaming JSON error: underlying stream I/O failure or JSON syntax failure.
+  data JsonStreamError where
+    -- | Underlying byte reader or writer failed.
+    JsonStreamIo :: StreamError -> JsonStreamError
+    -- | Malformed JSON syntax.
+    JsonStreamSyntax :: JsonError -> JsonStreamError
+
+  -- | Render a streaming JSON error as text.
+  json-stream-error-message :: JsonStreamError -> String
+  json-stream-error-message err = case err of
+    JsonStreamIo _ -> "json stream: I/O error"
+    JsonStreamSyntax je -> json-error-message je
+
+  -- | Incremental JSON decoder state over a `ByteReader r`.
+  data JsonStreamDecoder r where
+    -- | Source reader, unread buffer, cursor inside buffer, total consumed bytes, chunk size, and EOF flag.
+    JsonStreamDecoder :: ByteReader r -> Bytes -> Nat -> Nat -> Nat -> Bool -> JsonStreamDecoder r
+
+  -- | Create a streaming JSON decoder with default 4096-byte read chunks.
+  json-stream-decoder :: forall r. ByteReader r -> JsonStreamDecoder r
+  json-stream-decoder reader = JsonStreamDecoder reader (bytes-new 0) 0 0 4096 False
+
+  -- | Create a streaming JSON decoder with an explicit positive chunk size.
+  json-stream-decoder-chunk-size :: forall r. ByteReader r -> Nat -> JsonStreamDecoder r
+  json-stream-decoder-chunk-size reader chunk =
+    let sz = if chunk == 0 then (4096 :: Nat) else chunk in
+    JsonStreamDecoder reader (bytes-new 0) 0 0 sz False
+
+  -- | Total byte offset consumed from the underlying stream so far.
+  json-stream-offset :: forall r. JsonStreamDecoder r -> Nat
+  json-stream-offset dec = case dec of JsonStreamDecoder _ _ _ off _ _ -> off
+
+  -- | Slice a byte buffer `[start, stop)`.
+  slice-bytes :: Bytes -> Nat -> Nat -> Bytes
+  slice-bytes b start stop =
+    if start < stop && stop <= bytes-len b then
+      let n = stop - start in
+      let out = bytes-new n in
+      let done = bytes-copy-range out b 0 start n in
+      out
+    else bytes-new 0
+
+  -- | Concatenate two byte buffers.
+  concat2 :: Bytes -> Bytes -> Bytes
+  concat2 a b =
+    let la = bytes-len a in
+    let lb = bytes-len b in
+    let out = bytes-new (la + lb) in
+    let c1 = if la > 0 then bytes-copy-range out a 0 0 la else () in
+    let c2 = if lb > 0 then bytes-copy-range out b la 0 lb else () in
+    out
+
+  -- | Whether a byte is RFC 8259 JSON whitespace (` `, `\t`, `\r`, `\n`).
+  is-json-ws :: Nat -> Bool
+  is-json-ws b = b == 32 || b == 9 || b == 10 || b == 13
+
+  -- | Advance past leading JSON whitespace in `buf` starting at `pos`.
+  skip-ws :: Bytes -> Nat -> Nat
+  skip-ws buf pos =
+    if pos < bytes-len buf && is-json-ws (bytes-get buf pos) then skip-ws buf (pos + 1)
+    else pos
+
+  -- | Refill the unread buffer by reading one chunk from the underlying `ByteReader`.
+  refill-decoder :: forall r. using (io :: Io r) => JsonStreamDecoder r ->{IO r} (Result JsonStreamError Bool, JsonStreamDecoder r)
+  refill-decoder dec = case dec of
+    JsonStreamDecoder reader buf pos off chunk eof ->
+      if eof then (Ok False, dec)
+      else case stream-read reader chunk of
+        (Err se, next-r) -> (Err (JsonStreamIo se), JsonStreamDecoder next-r buf pos off chunk eof)
+        (Ok more, next-r) ->
+          let tail = slice-bytes buf pos (bytes-len buf) in
+          if bytes-len more == 0 then (Ok False, JsonStreamDecoder next-r tail 0 off chunk True)
+          else (Ok True, JsonStreamDecoder next-r (concat2 tail more) 0 off chunk False)
+
+  -- | Saturating natural subtraction (`0` when `a < b`).
+  sat-sub :: Nat -> Nat -> Nat
+  sat-sub a b = if a >= b then a - b else 0
+
+  -- | Check whether another non-whitespace byte remains in the stream (top-level stream lookahead).
+  json-stream-more :: forall r. using (io :: Io r) => JsonStreamDecoder r ->{IO r} (Result JsonStreamError Bool, JsonStreamDecoder r)
+  json-stream-more dec = case dec of
+    JsonStreamDecoder reader buf pos off chunk eof ->
+      let p = skip-ws buf pos in
+      let delta = sat-sub p pos in
+      let dec1 = JsonStreamDecoder reader buf p (off + delta) chunk eof in
+      if p < bytes-len buf then (Ok True, dec1)
+      else if eof then (Ok False, dec1)
+      else case refill-decoder dec1 of
+        (Err e, dec2) -> (Err e, dec2)
+        (Ok got-more, dec2) ->
+          if got-more then json-stream-more dec2
+          else (Ok False, dec2)
+
+  -- | Scan status for locating the end of one complete top-level JSON value.
+  data ValueBoundary where
+    -- | Found a complete JSON value ending at this exclusive offset.
+    BoundaryComplete :: Nat -> ValueBoundary
+    -- | Need more bytes from the stream before the value ends.
+    BoundaryNeedMore :: ValueBoundary
+    -- | Invalid syntax encountered at this offset.
+    BoundaryInvalid :: Nat -> ValueBoundary
+
+  -- | Whether a byte can delimit a primitive JSON token (whitespace or structural punctuation).
+  is-delim :: Nat -> Bool
+  is-delim b = is-json-ws b || b == 44 || b == 58 || b == 91 || b == 93 || b == 123 || b == 125 || b == 34
+
+  -- | Find the exclusive end offset of one top-level JSON value starting at `start` (`start < len`).
+  find-value-end :: Bytes -> Nat -> Bool -> ValueBoundary
+  find-value-end buf start eof =
+    if start >= bytes-len buf then BoundaryNeedMore
+    else
+      let b = bytes-get buf start in
+      if b == 123 || b == 91 then scan-container buf (start + 1) 1 False False
+      else if b == 34 then scan-string-val buf (start + 1) False
+      else scan-primitive buf (start + 1) eof
+
+  -- | Scan a JSON object `{...}` or array `[...]` tracking nesting depth and string escapes.
+  scan-container :: Bytes -> Nat -> Nat -> Bool -> Bool -> ValueBoundary
+  scan-container buf i depth in-str esc =
+    if i >= bytes-len buf then BoundaryNeedMore
+    else
+      let b = bytes-get buf i in
+      if in-str then
+        if esc then scan-container buf (i + 1) depth True False
+        else if b == 92 then scan-container buf (i + 1) depth True True
+        else if b == 34 then scan-container buf (i + 1) depth False False
+        else scan-container buf (i + 1) depth True False
+      else if b == 34 then scan-container buf (i + 1) depth True False
+      else if b == 123 || b == 91 then scan-container buf (i + 1) (depth + 1) False False
+      else if b == 125 || b == 93 then
+        if depth <= 1 then BoundaryComplete (i + 1)
+        else scan-container buf (i + 1) (depth - 1) False False
+      else scan-container buf (i + 1) depth False False
+
+  -- | Scan a top-level JSON string literal.
+  scan-string-val :: Bytes -> Nat -> Bool -> ValueBoundary
+  scan-string-val buf i esc =
+    if i >= bytes-len buf then BoundaryNeedMore
+    else
+      let b = bytes-get buf i in
+      if esc then scan-string-val buf (i + 1) False
+      else if b == 92 then scan-string-val buf (i + 1) True
+      else if b == 34 then BoundaryComplete (i + 1)
+      else scan-string-val buf (i + 1) False
+
+  -- | Scan a top-level JSON primitive (`true`, `false`, `null`, or number) until a delimiter or EOF.
+  scan-primitive :: Bytes -> Nat -> Bool -> ValueBoundary
+  scan-primitive buf i eof =
+    if i >= bytes-len buf then
+      if eof then BoundaryComplete i else BoundaryNeedMore
+    else if is-delim (bytes-get buf i) then BoundaryComplete i
+    else scan-primitive buf (i + 1) eof
+
+  -- | Read the raw bytes of the next top-level JSON value from the stream (`None` at clean EOF).
+  json-stream-next-bytes :: forall r. using (io :: Io r) => JsonStreamDecoder r ->{IO r} (Result JsonStreamError (Option Bytes), JsonStreamDecoder r)
+  json-stream-next-bytes dec = case dec of
+    JsonStreamDecoder reader buf pos off chunk eof ->
+      let p = skip-ws buf pos in
+      let dec1 = JsonStreamDecoder reader buf p (off + sat-sub p pos) chunk eof in
+      if p >= bytes-len buf then
+        if eof then (Ok None, dec1)
+        else case refill-decoder dec1 of
+          (Err e, dec2) -> (Err e, dec2)
+          (Ok got-more, dec2) ->
+            if got-more then json-stream-next-bytes dec2
+            else (Ok None, dec2)
+      else case find-value-end buf p eof of
+        BoundaryComplete end ->
+          let raw = slice-bytes buf p end in
+          let dec2 = JsonStreamDecoder reader buf end (off + sat-sub end pos) chunk eof in
+          (Ok (Some raw), dec2)
+        BoundaryNeedMore ->
+          if eof then
+            let raw = slice-bytes buf p (bytes-len buf) in
+            let dec2 = JsonStreamDecoder reader (bytes-new 0) 0 (off + sat-sub (bytes-len buf) pos) chunk True in
+            (Ok (Some raw), dec2)
+          else case refill-decoder dec1 of
+            (Err e, dec2) -> (Err e, dec2)
+            (Ok _, dec2) -> json-stream-next-bytes dec2
+        BoundaryInvalid at ->
+          let raw = slice-bytes buf p (bytes-len buf) in
+          case json-document raw of
+            Err je -> (Err (JsonStreamSyntax je), dec1)
+            Ok _ -> (Ok (Some raw), dec1)
+
+  -- | Decode the next top-level JSON value as a validated `JsonDocument` (`None` at clean EOF).
+  json-stream-next :: forall r. using (io :: Io r) => JsonStreamDecoder r ->{IO r} (Result JsonStreamError (Option JsonDocument), JsonStreamDecoder r)
+  json-stream-next dec = case json-stream-next-bytes dec of
+    (Err e, next-d) -> (Err e, next-d)
+    (Ok None, next-d) -> (Ok None, next-d)
+    (Ok (Some raw), next-d) -> case json-document raw of
+      Err je -> (Err (JsonStreamSyntax je), next-d)
+      Ok doc -> (Ok (Some doc), next-d)
+
+  -- | Streaming JSON encoder writing newline-delimited JSON values to a `ByteWriter r`.
+  data JsonStreamEncoder r where
+    -- | Underlying writer, optional `(prefix, indent)` formatting, and HTML-escape flag.
+    JsonStreamEncoder :: ByteWriter r -> Option (String, String) -> Bool -> JsonStreamEncoder r
+
+  -- | Create a streaming JSON encoder (compact output, HTML-escaping enabled by default).
+  json-stream-encoder :: forall r. ByteWriter r -> JsonStreamEncoder r
+  json-stream-encoder writer = JsonStreamEncoder writer None True
+
+  -- | Configure indentation prefix and indent string on a `JsonStreamEncoder`.
+  json-stream-encoder-indent :: forall r. JsonStreamEncoder r -> String -> String -> JsonStreamEncoder r
+  json-stream-encoder-indent enc prefix indent = case enc of
+    JsonStreamEncoder w _ esc ->
+      let opt = if prefix == "" && indent == "" then None else Some (prefix, indent) in
+      JsonStreamEncoder w opt esc
+
+  -- | Enable or disable HTML escaping (`<`, `>`, `&`) on a `JsonStreamEncoder`.
+  json-stream-encoder-escape-html :: forall r. JsonStreamEncoder r -> Bool -> JsonStreamEncoder r
+  json-stream-encoder-escape-html enc flag = case enc of
+    JsonStreamEncoder w ind _ -> JsonStreamEncoder w ind flag
+
+  -- | Recover the underlying `ByteWriter r` from a `JsonStreamEncoder`.
+  json-stream-encoder-writer :: forall r. JsonStreamEncoder r -> ByteWriter r
+  json-stream-encoder-writer enc = case enc of JsonStreamEncoder w _ _ -> w
+
+  -- | Validate, format (compact or indented, with optional HTML escaping), and write one JSON value plus `\n`.
+  json-stream-encode-bytes :: forall r. using (io :: Io r) => JsonStreamEncoder r -> Bytes ->{IO r} (Result JsonStreamError Unit, JsonStreamEncoder r)
+  json-stream-encode-bytes enc raw = case enc of
+    JsonStreamEncoder w ind esc ->
+      let formatted-res = (case ind of Some (p, i) -> json-indent raw p i; None -> json-compact raw) in
+      case formatted-res of
+        Err je -> (Err (JsonStreamSyntax je), enc)
+        Ok body ->
+          let payload = if esc then json-html-escape body else body in
+          let line = concat2 payload (bytes-from-u8s [10]) in
+          case stream-write-all w line of
+            (Err se, next-w) -> (Err (JsonStreamIo se), JsonStreamEncoder next-w ind esc)
+            (Ok _, next-w) -> (Ok (), JsonStreamEncoder next-w ind esc)
+
+  -- | Encode a `JsonDocument` to the underlying `ByteWriter r` followed by `\n`.
+  json-stream-encode-document :: forall r. using (io :: Io r) => JsonStreamEncoder r -> JsonDocument ->{IO r} (Result JsonStreamError Unit, JsonStreamEncoder r)
+  json-stream-encode-document enc doc = json-stream-encode-bytes enc (json-document-input doc)

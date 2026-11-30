@@ -709,6 +709,44 @@ pub enum PlatformOp {
     /// `fsTempDir :: Unit -> Bytes`: the platform temp directory as a
     /// `Bytes` path.
     FsTempDir,
+    /// `envGet :: Bytes -> Result I64 Bytes`: look up an environment variable.
+    EnvGet,
+    /// `envSet :: Bytes -> Bytes -> Result I64 Unit`: set an environment variable.
+    EnvSet,
+    /// `envUnset :: Bytes -> Result I64 Unit`: unset an environment variable.
+    EnvUnset,
+    /// `envList :: Unit -> Result I64 Bytes`: sorted NUL-separated `KEY=VALUE` entries.
+    EnvList,
+    /// `fsOpen :: Bytes -> I64 -> I64 -> Result I64 I64`: open a streaming file handle.
+    FsOpen,
+    /// `fsFileRead :: I64 -> Nat -> Result I64 Bytes`: read up to `max` bytes from a file handle.
+    FsFileRead,
+    /// `fsFileWrite :: I64 -> Bytes -> Result I64 Nat`: write bytes to a file handle.
+    FsFileWrite,
+    /// `fsFileSeek :: I64 -> I64 -> I64 -> Result I64 I64`: seek a file handle.
+    FsFileSeek,
+    /// `fsFileReadAt :: I64 -> I64 -> Nat -> Result I64 Bytes`: positional read without advancing cursor.
+    FsFileReadAt,
+    /// `fsFileFlush :: I64 -> Result I64 Unit`: sync file handle data to storage.
+    FsFileFlush,
+    /// `fsFileTruncate :: I64 -> I64 -> Result I64 Unit`: truncate/extend an open file handle.
+    FsFileTruncate,
+    /// `fsFileClose :: I64 -> Result I64 Unit`: close a live file handle.
+    FsFileClose,
+    /// `fsStatExt :: Bytes -> Bool -> Result I64 Bytes`: 32-byte LE extended stat/lstat record.
+    FsStatExt,
+    /// `fsSymlink :: Bytes -> Bytes -> Result I64 Unit`: create a symbolic link.
+    FsSymlink,
+    /// `fsReadlink :: Bytes -> Result I64 Bytes`: read a symbolic link target.
+    FsReadlink,
+    /// `fsChmod :: Bytes -> I64 -> Result I64 Unit`: change POSIX permission bits.
+    FsChmod,
+    /// `fsGetwd :: Unit -> Result I64 Bytes`: query current working directory.
+    FsGetwd,
+    /// `fsChdir :: Bytes -> Result I64 Unit`: change current working directory.
+    FsChdir,
+    /// `fsCanonicalize :: Bytes -> Result I64 Bytes`: resolve symlinks to canonical absolute path.
+    FsCanonicalize,
     /// Map a stable package file as an owned read-only byte buffer.
     MapPackageBytes,
     /// Validate text and retain an immutable package string span.
@@ -743,6 +781,25 @@ impl PlatformOp {
             PlatformOp::FsMkdir => "fsMkdir",
             PlatformOp::FsRemove => "fsRemove",
             PlatformOp::FsTempDir => "fsTempDir",
+            PlatformOp::EnvGet => "envGet",
+            PlatformOp::EnvSet => "envSet",
+            PlatformOp::EnvUnset => "envUnset",
+            PlatformOp::EnvList => "envList",
+            PlatformOp::FsOpen => "fsOpen",
+            PlatformOp::FsFileRead => "fsFileRead",
+            PlatformOp::FsFileWrite => "fsFileWrite",
+            PlatformOp::FsFileSeek => "fsFileSeek",
+            PlatformOp::FsFileReadAt => "fsFileReadAt",
+            PlatformOp::FsFileFlush => "fsFileFlush",
+            PlatformOp::FsFileTruncate => "fsFileTruncate",
+            PlatformOp::FsFileClose => "fsFileClose",
+            PlatformOp::FsStatExt => "fsStatExt",
+            PlatformOp::FsSymlink => "fsSymlink",
+            PlatformOp::FsReadlink => "fsReadlink",
+            PlatformOp::FsChmod => "fsChmod",
+            PlatformOp::FsGetwd => "fsGetwd",
+            PlatformOp::FsChdir => "fsChdir",
+            PlatformOp::FsCanonicalize => "fsCanonicalize",
             PlatformOp::MapPackageBytes => "mapPackageBytes",
             PlatformOp::PackageText => "packageText",
             PlatformOp::PackageOffset => "packageOffset",
@@ -763,6 +820,25 @@ impl PlatformOp {
             PlatformOp::FsMkdir => "cinch_fs_mkdir",
             PlatformOp::FsRemove => "cinch_fs_remove",
             PlatformOp::FsTempDir => "cinch_fs_temp_dir",
+            PlatformOp::EnvGet => "cinch_env_get",
+            PlatformOp::EnvSet => "cinch_env_set",
+            PlatformOp::EnvUnset => "cinch_env_unset",
+            PlatformOp::EnvList => "cinch_env_list",
+            PlatformOp::FsOpen => "cinch_fs_open",
+            PlatformOp::FsFileRead => "cinch_fs_file_read",
+            PlatformOp::FsFileWrite => "cinch_fs_file_write",
+            PlatformOp::FsFileSeek => "cinch_fs_file_seek",
+            PlatformOp::FsFileReadAt => "cinch_fs_file_read_at",
+            PlatformOp::FsFileFlush => "cinch_fs_file_flush",
+            PlatformOp::FsFileTruncate => "cinch_fs_file_truncate",
+            PlatformOp::FsFileClose => "cinch_fs_file_close",
+            PlatformOp::FsStatExt => "cinch_fs_stat_ext",
+            PlatformOp::FsSymlink => "cinch_fs_symlink",
+            PlatformOp::FsReadlink => "cinch_fs_readlink",
+            PlatformOp::FsChmod => "cinch_fs_chmod",
+            PlatformOp::FsGetwd => "cinch_fs_getwd",
+            PlatformOp::FsChdir => "cinch_fs_chdir",
+            PlatformOp::FsCanonicalize => "cinch_fs_canonicalize",
             PlatformOp::MapPackageBytes => "cinch_map_package_bytes",
             PlatformOp::PackageText => "cinch_package_text",
             PlatformOp::PackageOffset => "cinch_nat_to_i64",
@@ -794,6 +870,12 @@ pub enum NetOp {
     /// `netTcpConnect :: Bytes -> I64 -> Result I64 I64`: connect to
     /// UTF-8 host text at a port; the payload is the socket handle.
     TcpConnect,
+    /// `netTcpConnectTimeout :: Bytes -> I64 -> I64 -> Result I64 I64`: TCP connect with ms timeout.
+    TcpConnectTimeout,
+    /// `netSetReadTimeout :: I64 -> I64 -> Result I64 Unit`: set socket read timeout in ms (`0` clears).
+    SetReadTimeout,
+    /// `netSetWriteTimeout :: I64 -> I64 -> Result I64 Unit`: set socket write timeout in ms (`0` clears).
+    SetWriteTimeout,
     /// `netRead :: I64 -> Nat -> Result I64 Bytes`: up to `max` bytes of
     /// the socket (empty at the end of the stream).
     Read,
@@ -820,12 +902,31 @@ pub enum NetOp {
     /// `netUdpSend :: Bytes -> I64 -> Bytes -> Result I64 Nat`: send one
     /// UDP datagram to `(host, port)`.
     UdpSend,
+    /// `netUdpBind :: Bytes -> I64 -> Result I64 I64`: bind a UDP socket.
+    UdpBind,
+    /// `netUdpRecvFrom :: I64 -> Nat -> Result I64 Bytes`: receive `<peer>\n<payload>`.
+    UdpRecvFrom,
+    /// `netUdpSendTo :: I64 -> Bytes -> I64 -> Bytes -> Result I64 Nat`: send datagram from bound UDP socket.
+    UdpSendTo,
+    /// `netUdpAddr :: I64 -> Result I64 Bytes`: bound local address of UDP socket.
+    UdpAddr,
+    /// `netUdpClose :: I64 -> Result I64 Unit`: close bound UDP socket.
+    UdpClose,
+    /// `netUnixConnect :: Bytes -> Result I64 I64`: connect to Unix domain stream socket.
+    UnixConnect,
+    /// `netUnixListen :: Bytes -> Result I64 I64`: bind Unix domain stream listener.
+    UnixListen,
+    /// `netUnixDgramSend :: Bytes -> Bytes -> Result I64 Nat`: send Unix domain datagram.
+    UnixDgramSend,
 }
 
 impl NetOp {
     fn name(self) -> &'static str {
         match self {
             NetOp::TcpConnect => "TcpConnect",
+            NetOp::TcpConnectTimeout => "TcpConnectTimeout",
+            NetOp::SetReadTimeout => "SetReadTimeout",
+            NetOp::SetWriteTimeout => "SetWriteTimeout",
             NetOp::Read => "Read",
             NetOp::Write => "Write",
             NetOp::Close => "Close",
@@ -835,6 +936,14 @@ impl NetOp {
             NetOp::ListenerAddr => "ListenerAddr",
             NetOp::ListenerClose => "ListenerClose",
             NetOp::UdpSend => "UdpSend",
+            NetOp::UdpBind => "UdpBind",
+            NetOp::UdpRecvFrom => "UdpRecvFrom",
+            NetOp::UdpSendTo => "UdpSendTo",
+            NetOp::UdpAddr => "UdpAddr",
+            NetOp::UdpClose => "UdpClose",
+            NetOp::UnixConnect => "UnixConnect",
+            NetOp::UnixListen => "UnixListen",
+            NetOp::UnixDgramSend => "UnixDgramSend",
         }
     }
 
@@ -842,6 +951,9 @@ impl NetOp {
     pub fn extern_name(self) -> &'static str {
         match self {
             NetOp::TcpConnect => "cinch_net_tcp_connect",
+            NetOp::TcpConnectTimeout => "cinch_net_tcp_connect_timeout",
+            NetOp::SetReadTimeout => "cinch_net_set_read_timeout",
+            NetOp::SetWriteTimeout => "cinch_net_set_write_timeout",
             NetOp::Read => "cinch_net_read",
             NetOp::Write => "cinch_net_write",
             NetOp::Close => "cinch_net_close",
@@ -851,6 +963,14 @@ impl NetOp {
             NetOp::ListenerAddr => "cinch_net_listener_addr",
             NetOp::ListenerClose => "cinch_net_listener_close",
             NetOp::UdpSend => "cinch_net_udp_send",
+            NetOp::UdpBind => "cinch_net_udp_bind",
+            NetOp::UdpRecvFrom => "cinch_net_udp_recv_from",
+            NetOp::UdpSendTo => "cinch_net_udp_send_to",
+            NetOp::UdpAddr => "cinch_net_udp_addr",
+            NetOp::UdpClose => "cinch_net_udp_close",
+            NetOp::UnixConnect => "cinch_net_unix_connect",
+            NetOp::UnixListen => "cinch_net_unix_listen",
+            NetOp::UnixDgramSend => "cinch_net_unix_dgram_send",
         }
     }
 }
@@ -901,6 +1021,10 @@ pub enum ProcOp {
     /// `processClose :: I64 -> Result I64 Unit`: the handle is gone
     /// afterwards, and a child no wait reaped is killed and reaped.
     Close,
+    /// `processPid :: I64 -> Result I64 I64`: OS process ID of a live child.
+    Pid,
+    /// `processKill :: I64 -> I64 -> Result I64 Unit`: send POSIX signal to live child.
+    Kill,
 }
 
 impl ProcOp {
@@ -914,6 +1038,8 @@ impl ProcOp {
             ProcOp::Read => "Read",
             ProcOp::Wait => "Wait",
             ProcOp::Close => "Close",
+            ProcOp::Pid => "Pid",
+            ProcOp::Kill => "Kill",
         }
     }
 
@@ -932,6 +1058,8 @@ impl ProcOp {
             ProcOp::Read => "cinch_process_read",
             ProcOp::Wait => "cinch_process_wait",
             ProcOp::Close => "cinch_process_close",
+            ProcOp::Pid => "cinch_process_pid",
+            ProcOp::Kill => "cinch_process_kill",
         }
     }
 }
@@ -1600,6 +1728,25 @@ impl PrimOp {
                 "fsMkdir" => Platform(PlatformOp::FsMkdir),
                 "fsRemove" => Platform(PlatformOp::FsRemove),
                 "fsTempDir" => Platform(PlatformOp::FsTempDir),
+                "envGet" => Platform(PlatformOp::EnvGet),
+                "envSet" => Platform(PlatformOp::EnvSet),
+                "envUnset" => Platform(PlatformOp::EnvUnset),
+                "envList" => Platform(PlatformOp::EnvList),
+                "fsOpen" => Platform(PlatformOp::FsOpen),
+                "fsFileRead" => Platform(PlatformOp::FsFileRead),
+                "fsFileWrite" => Platform(PlatformOp::FsFileWrite),
+                "fsFileSeek" => Platform(PlatformOp::FsFileSeek),
+                "fsFileReadAt" => Platform(PlatformOp::FsFileReadAt),
+                "fsFileFlush" => Platform(PlatformOp::FsFileFlush),
+                "fsFileTruncate" => Platform(PlatformOp::FsFileTruncate),
+                "fsFileClose" => Platform(PlatformOp::FsFileClose),
+                "fsStatExt" => Platform(PlatformOp::FsStatExt),
+                "fsSymlink" => Platform(PlatformOp::FsSymlink),
+                "fsReadlink" => Platform(PlatformOp::FsReadlink),
+                "fsChmod" => Platform(PlatformOp::FsChmod),
+                "fsGetwd" => Platform(PlatformOp::FsGetwd),
+                "fsChdir" => Platform(PlatformOp::FsChdir),
+                "fsCanonicalize" => Platform(PlatformOp::FsCanonicalize),
                 "mapPackageBytes" => Platform(PlatformOp::MapPackageBytes),
                 "packageText" => Platform(PlatformOp::PackageText),
                 "packageOffset" => Platform(PlatformOp::PackageOffset),
@@ -1611,11 +1758,22 @@ impl PrimOp {
                 "arenaEscapeRun" => Platform(PlatformOp::ArenaEscapeRun),
                 "arenaEscapeAbort" => Platform(PlatformOp::ArenaEscapeAbort),
                 "netTcpConnect" => Net(NetOp::TcpConnect),
+                "netTcpConnectTimeout" => Net(NetOp::TcpConnectTimeout),
+                "netSetReadTimeout" => Net(NetOp::SetReadTimeout),
+                "netSetWriteTimeout" => Net(NetOp::SetWriteTimeout),
                 "netTcpListen" => Net(NetOp::TcpListen),
                 "netTcpAccept" => Net(NetOp::TcpAccept),
                 "netListenerAddr" => Net(NetOp::ListenerAddr),
                 "netListenerClose" => Net(NetOp::ListenerClose),
                 "netUdpSend" => Net(NetOp::UdpSend),
+                "netUdpBind" => Net(NetOp::UdpBind),
+                "netUdpRecvFrom" => Net(NetOp::UdpRecvFrom),
+                "netUdpSendTo" => Net(NetOp::UdpSendTo),
+                "netUdpAddr" => Net(NetOp::UdpAddr),
+                "netUdpClose" => Net(NetOp::UdpClose),
+                "netUnixConnect" => Net(NetOp::UnixConnect),
+                "netUnixListen" => Net(NetOp::UnixListen),
+                "netUnixDgramSend" => Net(NetOp::UnixDgramSend),
                 "netRead" => Net(NetOp::Read),
                 "netWrite" => Net(NetOp::Write),
                 "netClose" => Net(NetOp::Close),
@@ -1628,6 +1786,8 @@ impl PrimOp {
                 "processRead" => Proc(ProcOp::Read),
                 "processWait" => Proc(ProcOp::Wait),
                 "processClose" => Proc(ProcOp::Close),
+                "processPid" => Proc(ProcOp::Pid),
+                "processKill" => Proc(ProcOp::Kill),
                 "ptyOpen" => Pty(PtyOp::Open),
                 "ptySpawn" => Pty(PtyOp::Spawn),
                 "ptyRead" => Pty(PtyOp::Read),
@@ -1802,16 +1962,8 @@ impl PrimOp {
             | Text(
                 TextOp::Sha256 | TextOp::Sha512 | TextOp::Sha1 | TextOp::Md5
                     | TextOp::F64ToDecimal | TextOp::F64FromDecimal,
-            )
-            | Platform(PlatformOp::RandomBytes | PlatformOp::FsTempDir)
-            | Platform(
-                PlatformOp::ArenaNew
-                    | PlatformOp::ArenaLeave
-                    | PlatformOp::ArenaEnterPhase
-                    | PlatformOp::ArenaExitPhase
-                    | PlatformOp::PackageOffset,
             ) => 1,
-            Net(_) | Proc(_) | Pty(_) | Platform(PlatformOp::PackageText | PlatformOp::ArenaEscapeRun | PlatformOp::ArenaEscapeAbort) => self.sig().0.len(),
+            Net(_) | Proc(_) | Pty(_) | Platform(_) => self.sig().0.len(),
             Bytes(
                 BytesOp::Set
                 | BytesOp::SetU8
@@ -1956,6 +2108,37 @@ impl PrimOp {
                 (vec![Ty::Bytes, Ty::Bool], i64t)
             }
             Platform(PlatformOp::FsTempDir) => (vec![Ty::Unit], Ty::Bytes),
+            Platform(PlatformOp::EnvGet | PlatformOp::FsReadlink | PlatformOp::FsCanonicalize) => {
+                (vec![Ty::Bytes], res(Ty::Bytes))
+            }
+            Platform(PlatformOp::EnvSet | PlatformOp::FsSymlink) => {
+                (vec![Ty::Bytes, Ty::Bytes], res(Ty::Unit))
+            }
+            Platform(PlatformOp::EnvUnset | PlatformOp::FsChdir) => {
+                (vec![Ty::Bytes], res(Ty::Unit))
+            }
+            Platform(PlatformOp::EnvList | PlatformOp::FsGetwd) => {
+                (vec![Ty::Unit], res(Ty::Bytes))
+            }
+            Platform(PlatformOp::FsOpen) => {
+                (vec![Ty::Bytes, i64t.clone(), i64t.clone()], res(i64t.clone()))
+            }
+            Platform(PlatformOp::FsFileRead) => (vec![i64t.clone(), Ty::Nat], res(Ty::Bytes)),
+            Platform(PlatformOp::FsFileWrite) => (vec![i64t.clone(), Ty::Bytes], res(Ty::Nat)),
+            Platform(PlatformOp::FsFileSeek) => {
+                (vec![i64t.clone(), i64t.clone(), i64t.clone()], res(i64t.clone()))
+            }
+            Platform(PlatformOp::FsFileReadAt) => {
+                (vec![i64t.clone(), i64t.clone(), Ty::Nat], res(Ty::Bytes))
+            }
+            Platform(PlatformOp::FsFileFlush | PlatformOp::FsFileClose) => {
+                (vec![i64t.clone()], res(Ty::Unit))
+            }
+            Platform(PlatformOp::FsFileTruncate) => {
+                (vec![i64t.clone(), i64t.clone()], res(Ty::Unit))
+            }
+            Platform(PlatformOp::FsStatExt) => (vec![Ty::Bytes, Ty::Bool], res(Ty::Bytes)),
+            Platform(PlatformOp::FsChmod) => (vec![Ty::Bytes, i64t.clone()], res(Ty::Unit)),
             Platform(PlatformOp::MapPackageBytes) => (vec![i64t.clone(), i64t.clone()], res(Ty::Bytes)),
             Platform(PlatformOp::PackageText) => (
                 vec![Ty::Bytes, i64t.clone(), i64t.clone()],
@@ -1989,15 +2172,29 @@ impl PrimOp {
                 let a = Ty::Param("a".into());
                 (vec![i64t, e], a)
             }
-            Net(NetOp::TcpConnect) => (vec![Ty::Bytes, i64t.clone()], res(i64t.clone())),
-            Net(NetOp::TcpListen) => (vec![Ty::Bytes, i64t.clone()], res(i64t.clone())),
+            Net(NetOp::TcpConnect | NetOp::TcpListen | NetOp::UdpBind) => {
+                (vec![Ty::Bytes, i64t.clone()], res(i64t.clone()))
+            }
+            Net(NetOp::TcpConnectTimeout) => {
+                (vec![Ty::Bytes, i64t.clone(), i64t.clone()], res(i64t.clone()))
+            }
+            Net(NetOp::SetReadTimeout | NetOp::SetWriteTimeout) => {
+                (vec![i64t.clone(), i64t.clone()], res(Ty::Unit))
+            }
             Net(NetOp::TcpAccept) => (vec![i64t.clone()], res(i64t.clone())),
-            Net(NetOp::ListenerAddr) => (vec![i64t.clone()], res(Ty::Bytes)),
-            Net(NetOp::ListenerClose) => (vec![i64t.clone()], res(Ty::Unit)),
+            Net(NetOp::ListenerAddr | NetOp::UdpAddr) => (vec![i64t.clone()], res(Ty::Bytes)),
+            Net(NetOp::ListenerClose | NetOp::Close | NetOp::UdpClose) => {
+                (vec![i64t.clone()], res(Ty::Unit))
+            }
             Net(NetOp::UdpSend) => (vec![Ty::Bytes, i64t.clone(), Ty::Bytes], res(Ty::Nat)),
-            Net(NetOp::Read) => (vec![i64t.clone(), Ty::Nat], res(Ty::Bytes)),
+            Net(NetOp::UdpRecvFrom | NetOp::Read) => (vec![i64t.clone(), Ty::Nat], res(Ty::Bytes)),
+            Net(NetOp::UdpSendTo) => (
+                vec![i64t.clone(), Ty::Bytes, i64t.clone(), Ty::Bytes],
+                res(Ty::Nat),
+            ),
+            Net(NetOp::UnixConnect | NetOp::UnixListen) => (vec![Ty::Bytes], res(i64t.clone())),
+            Net(NetOp::UnixDgramSend) => (vec![Ty::Bytes, Ty::Bytes], res(Ty::Nat)),
             Net(NetOp::Write) => (vec![i64t.clone(), Ty::Bytes], res(Ty::Nat)),
-            Net(NetOp::Close) => (vec![i64t.clone()], res(Ty::Unit)),
             Net(NetOp::Resolve) => (vec![Ty::Bytes, i64t.clone()], res(Ty::Bytes)),
             Proc(ProcOp::ArgCount) => (vec![Ty::Unit], Ty::Nat),
             Proc(ProcOp::Arg) => (vec![Ty::Nat], Ty::Bytes),
@@ -2010,6 +2207,8 @@ impl PrimOp {
             Proc(ProcOp::Read) => (vec![i64t.clone(), i64t.clone(), Ty::Nat], res(Ty::Bytes)),
             Proc(ProcOp::Wait) => (vec![i64t.clone()], res(Ty::Nat)),
             Proc(ProcOp::Close) => (vec![i64t.clone()], res(Ty::Unit)),
+            Proc(ProcOp::Pid) => (vec![i64t.clone()], res(i64t.clone())),
+            Proc(ProcOp::Kill) => (vec![i64t.clone(), i64t.clone()], res(Ty::Unit)),
             // The pseudo-terminal units follow the same boundary
             // convention: `Result` over the raw word. The open takes a
             // `Unit` argument so its declared arity matches the prelude's
@@ -9989,12 +10188,42 @@ mod tests {
             PrimOp::Conv { from: Scalar::F64, to: Scalar::I32, mode: ConvMode::Saturating },
             PrimOp::Conv { from: Scalar::I32, to: Scalar::U8, mode: ConvMode::Wrapping },
             PrimOp::Conv { from: Scalar::F32, to: Scalar::F64, mode: ConvMode::Total },
+            PrimOp::Platform(PlatformOp::EnvGet),
+            PrimOp::Platform(PlatformOp::EnvSet),
+            PrimOp::Platform(PlatformOp::EnvUnset),
+            PrimOp::Platform(PlatformOp::EnvList),
+            PrimOp::Platform(PlatformOp::FsOpen),
+            PrimOp::Platform(PlatformOp::FsFileRead),
+            PrimOp::Platform(PlatformOp::FsFileWrite),
+            PrimOp::Platform(PlatformOp::FsFileSeek),
+            PrimOp::Platform(PlatformOp::FsFileReadAt),
+            PrimOp::Platform(PlatformOp::FsFileFlush),
+            PrimOp::Platform(PlatformOp::FsFileTruncate),
+            PrimOp::Platform(PlatformOp::FsFileClose),
+            PrimOp::Platform(PlatformOp::FsStatExt),
+            PrimOp::Platform(PlatformOp::FsSymlink),
+            PrimOp::Platform(PlatformOp::FsReadlink),
+            PrimOp::Platform(PlatformOp::FsChmod),
+            PrimOp::Platform(PlatformOp::FsGetwd),
+            PrimOp::Platform(PlatformOp::FsChdir),
+            PrimOp::Platform(PlatformOp::FsCanonicalize),
             PrimOp::Net(NetOp::TcpConnect),
+            PrimOp::Net(NetOp::TcpConnectTimeout),
+            PrimOp::Net(NetOp::SetReadTimeout),
+            PrimOp::Net(NetOp::SetWriteTimeout),
             PrimOp::Net(NetOp::TcpListen),
             PrimOp::Net(NetOp::TcpAccept),
             PrimOp::Net(NetOp::ListenerAddr),
             PrimOp::Net(NetOp::ListenerClose),
             PrimOp::Net(NetOp::UdpSend),
+            PrimOp::Net(NetOp::UdpBind),
+            PrimOp::Net(NetOp::UdpRecvFrom),
+            PrimOp::Net(NetOp::UdpSendTo),
+            PrimOp::Net(NetOp::UdpAddr),
+            PrimOp::Net(NetOp::UdpClose),
+            PrimOp::Net(NetOp::UnixConnect),
+            PrimOp::Net(NetOp::UnixListen),
+            PrimOp::Net(NetOp::UnixDgramSend),
             PrimOp::Net(NetOp::Read),
             PrimOp::Net(NetOp::Write),
             PrimOp::Net(NetOp::Close),
@@ -10005,6 +10234,8 @@ mod tests {
             PrimOp::Proc(ProcOp::Read),
             PrimOp::Proc(ProcOp::Wait),
             PrimOp::Proc(ProcOp::Close),
+            PrimOp::Proc(ProcOp::Pid),
+            PrimOp::Proc(ProcOp::Kill),
             PrimOp::Pty(PtyOp::Open),
             PrimOp::Pty(PtyOp::Spawn),
             PrimOp::Pty(PtyOp::Read),

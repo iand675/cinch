@@ -62,20 +62,84 @@
 //! `nm` by the tests below (the standing runtime rule).
 
 use std::collections::BTreeMap;
-use std::io::Write;
+use std::io::{Read, Write};
 use std::net::{TcpListener, TcpStream, ToSocketAddrs, UdpSocket};
-use std::os::fd::AsRawFd;
+use std::os::unix::ffi::{OsStrExt, OsStringExt};
+use std::os::unix::net::{UnixDatagram, UnixListener, UnixStream};
 use std::sync::atomic::{AtomicI64, Ordering};
 use std::sync::{LazyLock, Mutex};
+use std::time::Duration;
 
-use crate::platform::{io_code, io_code_errno, INVALID_ARGUMENT};
+use crate::platform::{io_code, INVALID_ARGUMENT};
+
+/// A live connected stream socket (TCP or Unix domain).
+enum LiveStream {
+    Tcp(TcpStream),
+    Unix(UnixStream),
+}
+
+impl LiveStream {
+    fn try_clone(&self) -> std::io::Result<Self> {
+        match self {
+            LiveStream::Tcp(s) => s.try_clone().map(LiveStream::Tcp),
+            LiveStream::Unix(s) => s.try_clone().map(LiveStream::Unix),
+        }
+    }
+
+    fn read_once(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        match self {
+            LiveStream::Tcp(s) => s.read(buf),
+            LiveStream::Unix(s) => s.read(buf),
+        }
+    }
+
+    fn write_all_bytes(&mut self, data: &[u8]) -> std::io::Result<()> {
+        match self {
+            LiveStream::Tcp(s) => s.write_all(data),
+            LiveStream::Unix(s) => s.write_all(data),
+        }
+    }
+
+    fn set_read_timeout(&self, dur: Option<Duration>) -> std::io::Result<()> {
+        match self {
+            LiveStream::Tcp(s) => s.set_read_timeout(dur),
+            LiveStream::Unix(s) => s.set_read_timeout(dur),
+        }
+    }
+
+    fn set_write_timeout(&self, dur: Option<Duration>) -> std::io::Result<()> {
+        match self {
+            LiveStream::Tcp(s) => s.set_write_timeout(dur),
+            LiveStream::Unix(s) => s.set_write_timeout(dur),
+        }
+    }
+}
+
+/// A live stream listener (TCP or Unix domain).
+enum LiveListener {
+    Tcp(TcpListener),
+    Unix(UnixListener),
+}
+
+impl LiveListener {
+    fn try_clone(&self) -> std::io::Result<Self> {
+        match self {
+            LiveListener::Tcp(l) => l.try_clone().map(LiveListener::Tcp),
+            LiveListener::Unix(l) => l.try_clone().map(LiveListener::Unix),
+        }
+    }
+}
 
 /// The live sockets, by handle word.
-static SOCKETS: LazyLock<Mutex<BTreeMap<i64, TcpStream>>> =
+static SOCKETS: LazyLock<Mutex<BTreeMap<i64, LiveStream>>> =
     LazyLock::new(|| Mutex::new(BTreeMap::new()));
 
-/// The live TCP listeners, by handle word.
-static LISTENERS: LazyLock<Mutex<BTreeMap<i64, TcpListener>>> =
+/// The live stream listeners, by handle word.
+static LISTENERS: LazyLock<Mutex<BTreeMap<i64, LiveListener>>> =
+    LazyLock::new(|| Mutex::new(BTreeMap::new()));
+
+/// The live bound UDP sockets, by handle word.
+static UDP_SOCKETS: LazyLock<Mutex<BTreeMap<i64, UdpSocket>>> =
     LazyLock::new(|| Mutex::new(BTreeMap::new()));
 
 /// The next handle word. Handles are handed out once and never reused,
@@ -84,39 +148,56 @@ static NEXT_HANDLE: AtomicI64 = AtomicI64::new(1);
 
 /// The handle table (a poisoned lock is recovered: the table's
 /// invariant is per-entry, never per-call).
-fn table() -> std::sync::MutexGuard<'static, BTreeMap<i64, TcpStream>> {
+fn table() -> std::sync::MutexGuard<'static, BTreeMap<i64, LiveStream>> {
     SOCKETS.lock().unwrap_or_else(|e| e.into_inner())
 }
 
 /// The listener handle table.
-fn listener_table() -> std::sync::MutexGuard<'static, BTreeMap<i64, TcpListener>> {
+fn listener_table() -> std::sync::MutexGuard<'static, BTreeMap<i64, LiveListener>> {
     LISTENERS.lock().unwrap_or_else(|e| e.into_inner())
 }
 
+/// The bound UDP socket table.
+fn udp_table() -> std::sync::MutexGuard<'static, BTreeMap<i64, UdpSocket>> {
+    UDP_SOCKETS.lock().unwrap_or_else(|e| e.into_inner())
+}
+
 /// Take ownership of a connected stream and answer its handle word.
-fn insert(stream: TcpStream) -> i64 {
+fn insert(stream: LiveStream) -> i64 {
     let h = NEXT_HANDLE.fetch_add(1, Ordering::SeqCst);
     table().insert(h, stream);
     h
 }
 
-/// Take ownership of a bound TCP listener and answer its handle word.
-fn insert_listener(listener: TcpListener) -> i64 {
+/// Take ownership of a bound listener and answer its handle word.
+fn insert_listener(listener: LiveListener) -> i64 {
     let h = NEXT_HANDLE.fetch_add(1, Ordering::SeqCst);
     listener_table().insert(h, listener);
+    h
+}
+
+/// Take ownership of a bound UDP socket and answer its handle word.
+fn insert_udp(sock: UdpSocket) -> i64 {
+    let h = NEXT_HANDLE.fetch_add(1, Ordering::SeqCst);
+    udp_table().insert(h, sock);
     h
 }
 
 /// A dup of a live handle's stream, or `None` when the handle is not
 /// live. The dup is what the caller reads and writes through, so the
 /// table lock is released before any blocking call.
-fn dup(h: i64) -> Option<TcpStream> {
+fn dup(h: i64) -> Option<LiveStream> {
     table().get(&h).and_then(|s| s.try_clone().ok())
 }
 
 /// A dup of a live listener handle so blocking `accept` runs outside the lock.
-fn dup_listener(h: i64) -> Option<TcpListener> {
+fn dup_listener(h: i64) -> Option<LiveListener> {
     listener_table().get(&h).and_then(|l| l.try_clone().ok())
+}
+
+/// A dup of a live UDP socket so blocking `recv_from`/`send_to` runs outside the lock.
+fn dup_udp(h: i64) -> Option<UdpSocket> {
+    udp_table().get(&h).and_then(|u| u.try_clone().ok())
 }
 
 /// A port word: the `u16` range only.
@@ -131,13 +212,29 @@ unsafe fn host_of<'a>(word: i64) -> Option<&'a str> {
     std::str::from_utf8(unsafe { crate::abi::as_bytes(word) }.as_slice()).ok()
 }
 
+/// Raw OS filesystem path from a `Bytes` word.
+unsafe fn path_of(word: i64) -> Option<std::path::PathBuf> {
+    let bytes = unsafe { crate::abi::as_bytes(word) }.as_slice();
+    if bytes.is_empty() || bytes.contains(&0) {
+        return None;
+    }
+    Some(std::path::PathBuf::from(std::ffi::OsString::from_vec(bytes.to_vec())))
+}
+
+/// Decode a millisecond timeout (`0` clears timeout, negative is invalid).
+fn timeout_of(ms: i64) -> Option<Option<Duration>> {
+    if ms < 0 {
+        None
+    } else if ms == 0 {
+        Some(None)
+    } else {
+        Some(Some(Duration::from_millis(ms as u64)))
+    }
+}
+
 /// Connect to `host` (a `Bytes` word of UTF-8 host text) at `port`
 /// (0..=65535) over TCP: a live socket handle, or the negated error
-/// code. The name goes through the platform resolver
-/// (`std::net::TcpStream::connect` over `(host, port)`), so a name that
-/// does not resolve and a connection the peer refuses are both reported
-/// as errors, never a panic and never a hang on a name that cannot
-/// resolve.
+/// code.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn cinch_net_tcp_connect(host: i64, port: i64) -> i64 {
     let Some(name) = (unsafe { host_of(host) }) else {
@@ -147,9 +244,92 @@ pub unsafe extern "C" fn cinch_net_tcp_connect(host: i64, port: i64) -> i64 {
         return -INVALID_ARGUMENT;
     };
     match TcpStream::connect((name, port)) {
-        Ok(s) => insert(s),
+        Ok(s) => insert(LiveStream::Tcp(s)),
         Err(e) => -io_code(&e),
     }
+}
+
+/// Connect to `host` at `port` over TCP with a connect timeout in milliseconds
+/// (`0` disables timeout): a live socket handle, or the negated error code.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn cinch_net_tcp_connect_timeout(host: i64, port: i64, timeout_ms: i64) -> i64 {
+    let Some(name) = (unsafe { host_of(host) }) else {
+        return -INVALID_ARGUMENT;
+    };
+    let Some(port) = port_of(port) else {
+        return -INVALID_ARGUMENT;
+    };
+    let Some(dur_opt) = timeout_of(timeout_ms) else {
+        return -INVALID_ARGUMENT;
+    };
+    let Some(dur) = dur_opt else {
+        return match TcpStream::connect((name, port)) {
+            Ok(s) => insert(LiveStream::Tcp(s)),
+            Err(e) => -io_code(&e),
+        };
+    };
+    let addrs: Vec<std::net::SocketAddr> = match (name, port).to_socket_addrs() {
+        Ok(it) => it.collect(),
+        Err(e) => return -io_code(&e),
+    };
+    if addrs.is_empty() {
+        return -INVALID_ARGUMENT;
+    }
+    let mut last_err = None;
+    for addr in addrs {
+        match TcpStream::connect_timeout(&addr, dur) {
+            Ok(s) => return insert(LiveStream::Tcp(s)),
+            Err(e) => last_err = Some(e),
+        }
+    }
+    match last_err {
+        Some(e) => -io_code(&e),
+        None => -INVALID_ARGUMENT,
+    }
+}
+
+/// Set the read timeout in milliseconds (`0` clears) on a TCP, Unix stream,
+/// or UDP socket handle: 0, or the negated error code.
+#[unsafe(no_mangle)]
+pub extern "C" fn cinch_net_set_read_timeout(h: i64, timeout_ms: i64) -> i64 {
+    let Some(dur) = timeout_of(timeout_ms) else {
+        return -INVALID_ARGUMENT;
+    };
+    if let Some(s) = dup(h) {
+        return match s.set_read_timeout(dur) {
+            Ok(()) => 0,
+            Err(e) => -io_code(&e),
+        };
+    }
+    if let Some(u) = dup_udp(h) {
+        return match u.set_read_timeout(dur) {
+            Ok(()) => 0,
+            Err(e) => -io_code(&e),
+        };
+    }
+    -INVALID_ARGUMENT
+}
+
+/// Set the write timeout in milliseconds (`0` clears) on a TCP, Unix stream,
+/// or UDP socket handle: 0, or the negated error code.
+#[unsafe(no_mangle)]
+pub extern "C" fn cinch_net_set_write_timeout(h: i64, timeout_ms: i64) -> i64 {
+    let Some(dur) = timeout_of(timeout_ms) else {
+        return -INVALID_ARGUMENT;
+    };
+    if let Some(s) = dup(h) {
+        return match s.set_write_timeout(dur) {
+            Ok(()) => 0,
+            Err(e) => -io_code(&e),
+        };
+    }
+    if let Some(u) = dup_udp(h) {
+        return match u.set_write_timeout(dur) {
+            Ok(()) => 0,
+            Err(e) => -io_code(&e),
+        };
+    }
+    -INVALID_ARGUMENT
 }
 
 /// Bind a TCP listener on `host` (UTF-8 host text) and `port` (0..=65535,
@@ -164,40 +344,57 @@ pub unsafe extern "C" fn cinch_net_tcp_listen(host: i64, port: i64) -> i64 {
         return -INVALID_ARGUMENT;
     };
     match TcpListener::bind((name, port)) {
-        Ok(l) => insert_listener(l),
+        Ok(l) => insert_listener(LiveListener::Tcp(l)),
         Err(e) => -io_code(&e),
     }
 }
 
-/// Accept one incoming TCP connection on listener handle `h`: a live
-/// socket handle (in the shared `SOCKETS` table, usable with `cinch_net_read`,
-/// `cinch_net_write`, and `cinch_net_close`), or the negated error code.
+/// Accept one incoming connection on TCP or Unix listener handle `h`: a live
+/// socket handle (usable with `cinch_net_read`, `cinch_net_write`, and
+/// `cinch_net_close`), or the negated error code.
 #[unsafe(no_mangle)]
 pub extern "C" fn cinch_net_tcp_accept(h: i64) -> i64 {
     let Some(l) = dup_listener(h) else {
         return -INVALID_ARGUMENT;
     };
-    match l.accept() {
-        Ok((stream, _peer)) => insert(stream),
-        Err(e) => -io_code(&e),
+    match l {
+        LiveListener::Tcp(tl) => match tl.accept() {
+            Ok((stream, _peer)) => insert(LiveStream::Tcp(stream)),
+            Err(e) => -io_code(&e),
+        },
+        LiveListener::Unix(ul) => match ul.accept() {
+            Ok((stream, _peer)) => insert(LiveStream::Unix(stream)),
+            Err(e) => -io_code(&e),
+        },
     }
 }
 
-/// Return the bound local address (`<ip>:<port>`) of listener handle `h` as
-/// a fresh UTF-8 `Bytes` word, or the negated error code.
+/// Return the bound local address of listener handle `h` (`<ip>:<port>` for
+/// TCP, socket path for Unix) as a fresh `Bytes` word, or the negated error code.
 #[unsafe(no_mangle)]
 pub extern "C" fn cinch_net_listener_addr(h: i64) -> i64 {
     let Some(l) = dup_listener(h) else {
         return -INVALID_ARGUMENT;
     };
-    match l.local_addr() {
-        Ok(addr) => crate::abi::box_bytes(crate::bytes::Bytes::from(addr.to_string().into_bytes())),
-        Err(e) => -io_code(&e),
+    match l {
+        LiveListener::Tcp(tl) => match tl.local_addr() {
+            Ok(addr) => crate::abi::box_bytes(crate::bytes::Bytes::from(addr.to_string().into_bytes())),
+            Err(e) => -io_code(&e),
+        },
+        LiveListener::Unix(ul) => match ul.local_addr() {
+            Ok(addr) => {
+                let bytes = addr
+                    .as_pathname()
+                    .map(|p| p.as_os_str().as_bytes().to_vec())
+                    .unwrap_or_default();
+                crate::abi::box_bytes(crate::bytes::Bytes::from(bytes))
+            }
+            Err(e) => -io_code(&e),
+        },
     }
 }
 
-/// Close a TCP listener handle: 0, or `-INVALID_ARGUMENT` if the handle is
-/// not live.
+/// Close a TCP or Unix listener handle: 0, or `-INVALID_ARGUMENT` if not live.
 #[unsafe(no_mangle)]
 pub extern "C" fn cinch_net_listener_close(h: i64) -> i64 {
     if listener_table().remove(&h).is_some() {
@@ -236,17 +433,150 @@ pub unsafe extern "C" fn cinch_net_udp_send(host: i64, port: i64, data: i64) -> 
     }
 }
 
-/// Read the next bytes of a socket into a fresh `Bytes` word: what one
-/// platform call produced (at most `max` bytes, empty at the end of the
-/// stream), or the negated error code for a handle that is not live or a
-/// stream failure. `max` is the allocation and the read cap, so a `max`
-/// outside `1..=i64::MAX` is `INVALID_ARGUMENT` and the caller's own
-/// buffer size bounds the allocation.
-///
-/// The call is `crate::sys::read` on the handle's descriptor, which is
-/// the one read a connected socket answers; a signal that arrived
-/// before any byte did is retried, so an interrupted read is never
-/// reported as an empty stream.
+/// Bind a UDP socket on `(host, port)` (`port == 0` picks an ephemeral port):
+/// a live UDP handle, or the negated error code.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn cinch_net_udp_bind(host: i64, port: i64) -> i64 {
+    let Some(name) = (unsafe { host_of(host) }) else {
+        return -INVALID_ARGUMENT;
+    };
+    let Some(port) = port_of(port) else {
+        return -INVALID_ARGUMENT;
+    };
+    match UdpSocket::bind((name, port)) {
+        Ok(s) => insert_udp(s),
+        Err(e) => -io_code(&e),
+    }
+}
+
+/// Receive one UDP datagram on handle `h` (up to `max` payload bytes), returning
+/// `<peer_ip>:<peer_port>\n<payload>` as a fresh `Bytes` word, or negated error code.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn cinch_net_udp_recv_from(h: i64, max: i64) -> i64 {
+    let Ok(max) = usize::try_from(max) else {
+        return -INVALID_ARGUMENT;
+    };
+    if max == 0 {
+        return -INVALID_ARGUMENT;
+    }
+    let Some(sock) = dup_udp(h) else {
+        return -INVALID_ARGUMENT;
+    };
+    let mut buf = vec![0u8; max];
+    loop {
+        match sock.recv_from(&mut buf) {
+            Ok((n, peer)) => {
+                let peer_str = peer.to_string();
+                let mut out = Vec::with_capacity(peer_str.len() + 1 + n);
+                out.extend_from_slice(peer_str.as_bytes());
+                out.push(b'\n');
+                out.extend_from_slice(&buf[..n]);
+                return crate::abi::box_bytes(crate::bytes::Bytes::from(out));
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+            Err(e) => return -io_code(&e),
+        }
+    }
+}
+
+/// Send one UDP datagram from bound UDP handle `h` to `(host, port)`: bytes
+/// sent, or the negated error code.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn cinch_net_udp_send_to(h: i64, host: i64, port: i64, data: i64) -> i64 {
+    let Some(name) = (unsafe { host_of(host) }) else {
+        return -INVALID_ARGUMENT;
+    };
+    let Some(port) = port_of(port) else {
+        return -INVALID_ARGUMENT;
+    };
+    let payload = unsafe { crate::abi::as_bytes(data) }.as_slice();
+    let Some(sock) = dup_udp(h) else {
+        return -INVALID_ARGUMENT;
+    };
+    let addr = match (name, port).to_socket_addrs() {
+        Ok(mut addrs) => match addrs.next() {
+            Some(a) => a,
+            None => return -INVALID_ARGUMENT,
+        },
+        Err(e) => return -io_code(&e),
+    };
+    match sock.send_to(payload, addr) {
+        Ok(n) => i64::try_from(n).unwrap_or(i64::MAX),
+        Err(e) => -io_code(&e),
+    }
+}
+
+/// Return the bound local `<ip>:<port>` address of UDP handle `h` as a fresh
+/// `Bytes` word, or the negated error code.
+#[unsafe(no_mangle)]
+pub extern "C" fn cinch_net_udp_addr(h: i64) -> i64 {
+    let Some(sock) = dup_udp(h) else {
+        return -INVALID_ARGUMENT;
+    };
+    match sock.local_addr() {
+        Ok(addr) => crate::abi::box_bytes(crate::bytes::Bytes::from(addr.to_string().into_bytes())),
+        Err(e) => -io_code(&e),
+    }
+}
+
+/// Close bound UDP socket handle `h`: 0, or `-INVALID_ARGUMENT` if not live.
+#[unsafe(no_mangle)]
+pub extern "C" fn cinch_net_udp_close(h: i64) -> i64 {
+    if udp_table().remove(&h).is_some() {
+        0
+    } else {
+        -INVALID_ARGUMENT
+    }
+}
+
+/// Connect to a Unix domain stream socket at `path`: a live socket handle
+/// (in the shared `SOCKETS` table), or the negated error code.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn cinch_net_unix_connect(path: i64) -> i64 {
+    let Some(p) = (unsafe { path_of(path) }) else {
+        return -INVALID_ARGUMENT;
+    };
+    match UnixStream::connect(&p) {
+        Ok(s) => insert(LiveStream::Unix(s)),
+        Err(e) => -io_code(&e),
+    }
+}
+
+/// Bind a Unix domain stream listener at `path`: a live listener handle
+/// (usable with `cinch_net_tcp_accept`, `cinch_net_listener_addr`, and
+/// `cinch_net_listener_close`), or the negated error code.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn cinch_net_unix_listen(path: i64) -> i64 {
+    let Some(p) = (unsafe { path_of(path) }) else {
+        return -INVALID_ARGUMENT;
+    };
+    match UnixListener::bind(&p) {
+        Ok(l) => insert_listener(LiveListener::Unix(l)),
+        Err(e) => -io_code(&e),
+    }
+}
+
+/// Send one Unix domain datagram containing `data` to socket `path` (e.g.
+/// `/dev/log`): bytes sent, or the negated error code.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn cinch_net_unix_dgram_send(path: i64, data: i64) -> i64 {
+    let Some(p) = (unsafe { path_of(path) }) else {
+        return -INVALID_ARGUMENT;
+    };
+    let payload = unsafe { crate::abi::as_bytes(data) }.as_slice();
+    let sock = match UnixDatagram::unbound() {
+        Ok(s) => s,
+        Err(e) => return -io_code(&e),
+    };
+    match sock.send_to(payload, &p) {
+        Ok(n) => i64::try_from(n).unwrap_or(i64::MAX),
+        Err(e) => -io_code(&e),
+    }
+}
+
+/// Read the next bytes of a TCP or Unix stream socket into a fresh `Bytes` word:
+/// what one platform call produced (at most `max` bytes, empty at EOF), or the
+/// negated error code (including `-TIMED_OUT` when a read timeout expires).
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn cinch_net_read(h: i64, max: i64) -> i64 {
     let Ok(max) = usize::try_from(max) else {
@@ -255,34 +585,31 @@ pub unsafe extern "C" fn cinch_net_read(h: i64, max: i64) -> i64 {
     if max == 0 {
         return -INVALID_ARGUMENT;
     }
-    let Some(s) = dup(h) else {
+    let Some(mut s) = dup(h) else {
         return -INVALID_ARGUMENT;
     };
     let mut buf = vec![0u8; max];
     loop {
-        let (n, err) = crate::sys::read(s.as_raw_fd() as i64, &mut buf);
-        if n >= 0 {
-            buf.truncate(n as usize);
-            return crate::abi::box_bytes(crate::bytes::Bytes::from(buf));
+        match s.read_once(&mut buf) {
+            Ok(n) => {
+                buf.truncate(n);
+                return crate::abi::box_bytes(crate::bytes::Bytes::from(buf));
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+            Err(e) => return -io_code(&e),
         }
-        if err == crate::sys::EINTR {
-            continue;
-        }
-        return -io_code_errno(err);
     }
 }
 
-/// Write a `Bytes` word's content to a socket: the byte count (the whole
-/// buffer is written, and the call blocks until it is), or the negated
-/// error code for a handle that is not live or a stream failure. The
-/// peer-closed `SIGPIPE` hazard is the module header's.
+/// Write a `Bytes` word's content to a TCP or Unix stream socket: the byte
+/// count, or the negated error code.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn cinch_net_write(h: i64, data: i64) -> i64 {
     let data = unsafe { crate::abi::as_bytes(data) }.as_slice();
     let Some(mut s) = dup(h) else {
         return -INVALID_ARGUMENT;
     };
-    match s.write_all(data) {
+    match s.write_all_bytes(data) {
         Ok(()) => i64::try_from(data.len()).unwrap_or(i64::MAX),
         Err(e) => -io_code(&e),
     }
@@ -387,11 +714,22 @@ mod tests {
         let candidates = crate::test_artifacts::runtime_archives();
         let syms = [
             "cinch_net_tcp_connect",
+            "cinch_net_tcp_connect_timeout",
+            "cinch_net_set_read_timeout",
+            "cinch_net_set_write_timeout",
             "cinch_net_tcp_listen",
             "cinch_net_tcp_accept",
             "cinch_net_listener_addr",
             "cinch_net_listener_close",
             "cinch_net_udp_send",
+            "cinch_net_udp_bind",
+            "cinch_net_udp_recv_from",
+            "cinch_net_udp_send_to",
+            "cinch_net_udp_addr",
+            "cinch_net_udp_close",
+            "cinch_net_unix_connect",
+            "cinch_net_unix_listen",
+            "cinch_net_unix_dgram_send",
             "cinch_net_read",
             "cinch_net_write",
             "cinch_net_close",
@@ -519,5 +857,69 @@ mod tests {
         let mut rx_buf = [0u8; 32];
         let (n, _) = udp_rx.recv_from(&mut rx_buf).expect("udp recv");
         assert_eq!(&rx_buf[..n], b"syslog!");
+    }
+
+    #[test]
+    fn udp_unix_and_timeout_round_trips() {
+        use crate::platform::TIMED_OUT;
+        let host = bytes_of("127.0.0.1");
+
+        // Bound UDP bind / addr / send_to / recv_from / read_timeout / close
+        let u1 = unsafe { cinch_net_udp_bind(host, 0) };
+        let u2 = unsafe { cinch_net_udp_bind(host, 0) };
+        assert!(u1 > 0 && u2 > 0);
+        let addr1 = text_of(cinch_net_udp_addr(u1));
+        let port1: u16 = addr1.rsplit(':').next().unwrap().parse().unwrap();
+        assert_eq!(unsafe { cinch_net_udp_send_to(u2, host, i64::from(port1), bytes_of("dgram-hi")) }, 8);
+        let got = unsafe { cinch_net_udp_recv_from(u1, 64) };
+        assert!(got > 0);
+        let got_text = text_of(got);
+        let (peer, payload) = got_text.split_once('\n').expect("peer\\npayload");
+        assert!(peer.starts_with("127.0.0.1:"));
+        assert_eq!(payload, "dgram-hi");
+        // Timeout on idle UDP socket returns -TIMED_OUT
+        assert_eq!(cinch_net_set_read_timeout(u1, 30), 0);
+        assert_eq!(unsafe { cinch_net_udp_recv_from(u1, 64) }, -TIMED_OUT);
+        assert_eq!(cinch_net_udp_close(u1), 0);
+        assert_eq!(cinch_net_udp_close(u2), 0);
+
+        // Unix domain stream listener / connect / accept / read / write / timeout
+        let sock_path = std::env::temp_dir().join(format!("cinch_unix_stream_{}.sock", std::process::id()));
+        let _ = std::fs::remove_file(&sock_path);
+        let sock_w = bytes_of(&sock_path.display().to_string());
+        let ul = unsafe { cinch_net_unix_listen(sock_w) };
+        assert!(ul > 0, "unix listen: {ul}");
+        assert_eq!(text_of(cinch_net_listener_addr(ul)), sock_path.display().to_string());
+        let sp_clone = sock_path.clone();
+        let t = std::thread::spawn(move || {
+            let mut c = UnixStream::connect(&sp_clone).expect("unix connect");
+            c.write_all(b"unix-ping").expect("write");
+            let mut buf = [0u8; 9];
+            c.read_exact(&mut buf).expect("read");
+            assert_eq!(&buf, b"unix-pong");
+        });
+        let acc = cinch_net_tcp_accept(ul);
+        assert!(acc > 0, "unix accept: {acc}");
+        let msg = unsafe { cinch_net_read(acc, 64) };
+        assert!(msg > 0);
+        assert_eq!(text_of(msg), "unix-ping");
+        assert_eq!(unsafe { cinch_net_write(acc, bytes_of("unix-pong")) }, 9);
+        assert_eq!(cinch_net_close(acc), 0);
+        t.join().expect("unix client");
+        assert_eq!(cinch_net_listener_close(ul), 0);
+        let _ = std::fs::remove_file(&sock_path);
+
+        // Unix domain datagram send (syslog /dev/log transport)
+        let dgram_path = std::env::temp_dir().join(format!("cinch_unix_dgram_{}.sock", std::process::id()));
+        let _ = std::fs::remove_file(&dgram_path);
+        let rx = UnixDatagram::bind(&dgram_path).expect("bind unix dgram");
+        let sent = unsafe {
+            cinch_net_unix_dgram_send(bytes_of(&dgram_path.display().to_string()), bytes_of("<14>hi"))
+        };
+        assert_eq!(sent, 6);
+        let mut dbuf = [0u8; 32];
+        let dn = rx.recv(&mut dbuf).expect("recv unix dgram");
+        assert_eq!(&dbuf[..dn], b"<14>hi");
+        let _ = std::fs::remove_file(&dgram_path);
     }
 }

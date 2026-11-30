@@ -110,6 +110,7 @@ pub(crate) const NOT_A_DIRECTORY: i64 = 4;
 pub(crate) const IS_A_DIRECTORY: i64 = 5;
 pub(crate) const INVALID_ARGUMENT: i64 = 6;
 pub(crate) const IO_ERROR: i64 = 7;
+pub(crate) const TIMED_OUT: i64 = 8;
 
 /// Map a failed `std::io` operation to the named code.
 pub(crate) fn io_code(e: &std::io::Error) -> i64 {
@@ -121,6 +122,7 @@ pub(crate) fn io_code(e: &std::io::Error) -> i64 {
         NotADirectory => NOT_A_DIRECTORY,
         IsADirectory => IS_A_DIRECTORY,
         InvalidInput => INVALID_ARGUMENT,
+        TimedOut | WouldBlock => TIMED_OUT,
         _ => IO_ERROR,
     }
 }
@@ -128,8 +130,9 @@ pub(crate) fn io_code(e: &std::io::Error) -> i64 {
 /// Map a platform error number (the `errno` half of a [`crate::sys`]
 /// answer) to the named code. The six numbers below are fixed by POSIX
 /// and identical on Linux and Darwin, so this map needs no per-target
-/// table; anything else is `IO_ERROR`, which is what the `std::io` map
-/// above answers for a kind it does not name.
+/// table; timeout errnos vary by OS (`EAGAIN`/`ETIMEDOUT`); anything else
+/// is `IO_ERROR`, which is what the `std::io` map above answers for a kind
+/// it does not name.
 pub(crate) fn io_code_errno(errno: i64) -> i64 {
     match errno {
         2 => NOT_FOUND,
@@ -138,6 +141,10 @@ pub(crate) fn io_code_errno(errno: i64) -> i64 {
         20 => NOT_A_DIRECTORY,
         21 => IS_A_DIRECTORY,
         22 => INVALID_ARGUMENT,
+        #[cfg(target_os = "macos")]
+        35 | 60 => TIMED_OUT,
+        #[cfg(not(target_os = "macos"))]
+        11 | 110 => TIMED_OUT,
         _ => IO_ERROR,
     }
 }
@@ -420,6 +427,422 @@ pub extern "C" fn cinch_fs_temp_dir() -> i64 {
     use std::os::unix::ffi::OsStrExt;
     let bytes = std::env::temp_dir().as_os_str().as_bytes().to_vec();
     crate::abi::box_bytes(crate::bytes::Bytes::from(bytes))
+}
+
+// ---------------------------------------------------------------------------
+// Environment variables
+// ---------------------------------------------------------------------------
+
+/// Serializes process-wide environment reads/writes within the Cinch runtime.
+#[cfg(not(target_os = "unknown"))]
+static ENV_LOCK: LazyLock<std::sync::Mutex<()>> = LazyLock::new(|| std::sync::Mutex::new(()));
+
+/// Validate an environment variable name: non-empty, no `'='` or NUL.
+#[cfg(not(target_os = "unknown"))]
+unsafe fn env_key_os(word: i64) -> Option<std::ffi::OsString> {
+    use std::os::unix::ffi::OsStringExt;
+    let bytes = unsafe { crate::abi::as_bytes(word) }.as_slice();
+    if bytes.is_empty() || bytes.iter().any(|&b| b == 0 || b == b'=') {
+        return None;
+    }
+    Some(std::ffi::OsString::from_vec(bytes.to_vec()))
+}
+
+/// Validate an environment variable value: no embedded NUL.
+#[cfg(not(target_os = "unknown"))]
+unsafe fn env_val_os(word: i64) -> Option<std::ffi::OsString> {
+    use std::os::unix::ffi::OsStringExt;
+    let bytes = unsafe { crate::abi::as_bytes(word) }.as_slice();
+    if bytes.contains(&0) {
+        return None;
+    }
+    Some(std::ffi::OsString::from_vec(bytes.to_vec()))
+}
+
+/// Look up environment variable `key`: its value as a fresh `Bytes` word,
+/// `-NOT_FOUND` when unset, or `-INVALID_ARGUMENT` for an invalid key.
+#[cfg(not(target_os = "unknown"))]
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn cinch_env_get(key: i64) -> i64 {
+    use std::os::unix::ffi::OsStringExt;
+    let Some(k) = (unsafe { env_key_os(key) }) else {
+        return -INVALID_ARGUMENT;
+    };
+    let _g = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    match std::env::var_os(&k) {
+        Some(v) => crate::abi::box_bytes(crate::bytes::Bytes::from(v.into_vec())),
+        None => -NOT_FOUND,
+    }
+}
+
+/// Set environment variable `key` to `val`: 0, or `-INVALID_ARGUMENT`.
+#[cfg(not(target_os = "unknown"))]
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn cinch_env_set(key: i64, val: i64) -> i64 {
+    let (Some(k), Some(v)) = (unsafe { env_key_os(key) }, unsafe { env_val_os(val) }) else {
+        return -INVALID_ARGUMENT;
+    };
+    let _g = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    // SAFETY: Serialized by `ENV_LOCK` across Cinch runtime env calls.
+    unsafe { std::env::set_var(&k, &v) };
+    0
+}
+
+/// Remove environment variable `key`: 0, or `-INVALID_ARGUMENT`.
+#[cfg(not(target_os = "unknown"))]
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn cinch_env_unset(key: i64) -> i64 {
+    let Some(k) = (unsafe { env_key_os(key) }) else {
+        return -INVALID_ARGUMENT;
+    };
+    let _g = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    // SAFETY: Serialized by `ENV_LOCK` across Cinch runtime env calls.
+    unsafe { std::env::remove_var(&k) };
+    0
+}
+
+/// Return all environment variables as NUL-separated `KEY=VALUE` entries sorted
+/// by key bytes in a fresh `Bytes` word.
+#[cfg(not(target_os = "unknown"))]
+#[unsafe(no_mangle)]
+pub extern "C" fn cinch_env_list() -> i64 {
+    use std::os::unix::ffi::OsStringExt;
+    let _g = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let mut pairs: Vec<(Vec<u8>, Vec<u8>)> = std::env::vars_os()
+        .map(|(k, v)| (k.into_vec(), v.into_vec()))
+        .collect();
+    pairs.sort_by(|a, b| a.0.cmp(&b.0));
+    let mut out = Vec::new();
+    for (k, v) in pairs {
+        out.extend_from_slice(&k);
+        out.push(b'=');
+        out.extend_from_slice(&v);
+        out.push(0);
+    }
+    crate::abi::box_bytes(crate::bytes::Bytes::from(out))
+}
+
+// ---------------------------------------------------------------------------
+// Streaming file handles and extended filesystem operations
+// ---------------------------------------------------------------------------
+
+/// Live OS file handles opened via `cinch_fs_open`.
+#[cfg(not(target_os = "unknown"))]
+static FILES: LazyLock<std::sync::Mutex<BTreeMap<i64, std::fs::File>>> =
+    LazyLock::new(|| std::sync::Mutex::new(BTreeMap::new()));
+
+/// Monotonic handle generator for open files (never reused).
+#[cfg(not(target_os = "unknown"))]
+static FILES_NEXT: std::sync::atomic::AtomicI64 = std::sync::atomic::AtomicI64::new(1);
+
+#[cfg(not(target_os = "unknown"))]
+fn files() -> std::sync::MutexGuard<'static, BTreeMap<i64, std::fs::File>> {
+    FILES.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// Clone a live file handle's fd so blocking I/O runs outside the mutex while
+/// sharing the kernel open-file description (and seek offset).
+#[cfg(not(target_os = "unknown"))]
+fn dup_file(h: i64) -> Option<std::fs::File> {
+    files().get(&h).and_then(|f| f.try_clone().ok())
+}
+
+/// Open a file at `path` with bitmask `flags` (`1=R, 2=W, 4=CREAT, 8=TRUNC,
+/// 16=APPEND, 32=EXCL`) and Unix creation `mode` (`0` uses OS default):
+/// a live file handle, or the negated error code.
+#[cfg(not(target_os = "unknown"))]
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn cinch_fs_open(path: i64, flags: i64, mode: i64) -> i64 {
+    let p = unsafe { bytes_path(path) };
+    if p.as_os_str().is_empty() || flags <= 0 || (flags & (1 | 2 | 16)) == 0 {
+        return -INVALID_ARGUMENT;
+    }
+    let mut opts = std::fs::OpenOptions::new();
+    opts.read((flags & 1) != 0);
+    opts.write((flags & 2) != 0);
+    if (flags & 32) != 0 {
+        opts.create_new(true);
+    } else if (flags & 4) != 0 {
+        opts.create(true);
+    }
+    opts.truncate((flags & 8) != 0);
+    opts.append((flags & 16) != 0);
+    #[cfg(unix)]
+    if mode > 0 {
+        use std::os::unix::fs::OpenOptionsExt;
+        opts.mode((mode & 0o7777) as u32);
+    }
+    match opts.open(&p) {
+        Ok(f) => {
+            let h = FILES_NEXT.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            files().insert(h, f);
+            h
+        }
+        Err(e) => -io_code(&e),
+    }
+}
+
+/// Read up to `max` bytes from file handle `h` into a fresh `Bytes` word
+/// (empty at EOF), or the negated error code.
+#[cfg(not(target_os = "unknown"))]
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn cinch_fs_file_read(h: i64, max: i64) -> i64 {
+    use std::io::Read;
+    let Ok(max) = usize::try_from(max) else {
+        return -INVALID_ARGUMENT;
+    };
+    if max == 0 {
+        return -INVALID_ARGUMENT;
+    }
+    let Some(mut f) = dup_file(h) else {
+        return -INVALID_ARGUMENT;
+    };
+    let mut buf = vec![0u8; max];
+    loop {
+        match f.read(&mut buf) {
+            Ok(n) => {
+                buf.truncate(n);
+                return crate::abi::box_bytes(crate::bytes::Bytes::from(buf));
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+            Err(e) => return -io_code(&e),
+        }
+    }
+}
+
+/// Write all of `data` to file handle `h`, returning bytes written or the
+/// negated error code.
+#[cfg(not(target_os = "unknown"))]
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn cinch_fs_file_write(h: i64, data: i64) -> i64 {
+    use std::io::Write;
+    let bytes = unsafe { crate::abi::as_bytes(data) }.as_slice();
+    let Some(mut f) = dup_file(h) else {
+        return -INVALID_ARGUMENT;
+    };
+    match f.write_all(bytes) {
+        Ok(()) => i64::try_from(bytes.len()).unwrap_or(i64::MAX),
+        Err(e) => -io_code(&e),
+    }
+}
+
+/// Seek file handle `h` to `offset` relative to `whence` (`0=Start,
+/// 1=Current, 2=End`), returning the new absolute offset or the negated error
+/// code.
+#[cfg(not(target_os = "unknown"))]
+#[unsafe(no_mangle)]
+pub extern "C" fn cinch_fs_file_seek(h: i64, offset: i64, whence: i64) -> i64 {
+    use std::io::{Seek, SeekFrom};
+    let pos = match whence {
+        0 => match u64::try_from(offset) {
+            Ok(u) => SeekFrom::Start(u),
+            Err(_) => return -INVALID_ARGUMENT,
+        },
+        1 => SeekFrom::Current(offset),
+        2 => SeekFrom::End(offset),
+        _ => return -INVALID_ARGUMENT,
+    };
+    let Some(mut f) = dup_file(h) else {
+        return -INVALID_ARGUMENT;
+    };
+    match f.seek(pos) {
+        Ok(n) => i64::try_from(n).unwrap_or(i64::MAX),
+        Err(e) => -io_code(&e),
+    }
+}
+
+/// Positional read of up to `max` bytes at `offset` without moving the handle
+/// cursor: fresh `Bytes` (empty at/past EOF), or the negated error code.
+#[cfg(not(target_os = "unknown"))]
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn cinch_fs_file_read_at(h: i64, offset: i64, max: i64) -> i64 {
+    use std::os::unix::fs::FileExt;
+    let (Ok(off), Ok(max)) = (u64::try_from(offset), usize::try_from(max)) else {
+        return -INVALID_ARGUMENT;
+    };
+    if max == 0 {
+        return -INVALID_ARGUMENT;
+    }
+    let Some(f) = dup_file(h) else {
+        return -INVALID_ARGUMENT;
+    };
+    let mut buf = vec![0u8; max];
+    loop {
+        match f.read_at(&mut buf, off) {
+            Ok(n) => {
+                buf.truncate(n);
+                return crate::abi::box_bytes(crate::bytes::Bytes::from(buf));
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+            Err(e) => return -io_code(&e),
+        }
+    }
+}
+
+/// Sync buffered data of file handle `h` to storage: 0, or the negated error code.
+#[cfg(not(target_os = "unknown"))]
+#[unsafe(no_mangle)]
+pub extern "C" fn cinch_fs_file_flush(h: i64) -> i64 {
+    let Some(f) = dup_file(h) else {
+        return -INVALID_ARGUMENT;
+    };
+    match f.sync_data() {
+        Ok(()) => 0,
+        Err(e) => -io_code(&e),
+    }
+}
+
+/// Truncate or extend file handle `h` to `size` bytes: 0, or the negated error code.
+#[cfg(not(target_os = "unknown"))]
+#[unsafe(no_mangle)]
+pub extern "C" fn cinch_fs_file_truncate(h: i64, size: i64) -> i64 {
+    let Ok(sz) = u64::try_from(size) else {
+        return -INVALID_ARGUMENT;
+    };
+    let Some(f) = dup_file(h) else {
+        return -INVALID_ARGUMENT;
+    };
+    match f.set_len(sz) {
+        Ok(()) => 0,
+        Err(e) => -io_code(&e),
+    }
+}
+
+/// Close file handle `h`: 0, or `-INVALID_ARGUMENT` if not live.
+#[cfg(not(target_os = "unknown"))]
+#[unsafe(no_mangle)]
+pub extern "C" fn cinch_fs_file_close(h: i64) -> i64 {
+    if files().remove(&h).is_some() {
+        0
+    } else {
+        -INVALID_ARGUMENT
+    }
+}
+
+/// Extended metadata (`stat` when `follow != 0`, `lstat` when `follow == 0`):
+/// a 32-byte little-endian `Bytes` record `[kind: u64 (1=file, 2=dir,
+/// 3=symlink, 4=other), size: u64, mode: u64, mtime_ns: i64]`, or the negated
+/// error code.
+#[cfg(not(target_os = "unknown"))]
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn cinch_fs_stat_ext(path: i64, follow: i64) -> i64 {
+    use std::os::unix::fs::PermissionsExt;
+    let p = unsafe { bytes_path(path) };
+    let meta = if follow != 0 {
+        std::fs::metadata(&p)
+    } else {
+        std::fs::symlink_metadata(&p)
+    };
+    let m = match meta {
+        Ok(m) => m,
+        Err(e) => return -io_code(&e),
+    };
+    let ft = m.file_type();
+    let kind: u64 = if ft.is_symlink() {
+        3
+    } else if ft.is_file() {
+        1
+    } else if ft.is_dir() {
+        2
+    } else {
+        4
+    };
+    let size: u64 = m.len();
+    let mode: u64 = u64::from(m.permissions().mode() & 0o7777);
+    let mtime_ns: i64 = match m.modified() {
+        Ok(t) => match t.duration_since(std::time::UNIX_EPOCH) {
+            Ok(d) => i64::try_from(d.as_nanos()).unwrap_or(i64::MAX),
+            Err(e) => {
+                let back = e.duration().as_nanos();
+                i64::try_from(back).map(|n| -n).unwrap_or(i64::MIN)
+            }
+        },
+        Err(_) => 0,
+    };
+    let mut out = Vec::with_capacity(32);
+    out.extend_from_slice(&kind.to_le_bytes());
+    out.extend_from_slice(&size.to_le_bytes());
+    out.extend_from_slice(&mode.to_le_bytes());
+    out.extend_from_slice(&mtime_ns.to_le_bytes());
+    crate::abi::box_bytes(crate::bytes::Bytes::from(out))
+}
+
+/// Create a symbolic link at `link` pointing to `target`: 0, or negated error code.
+#[cfg(not(target_os = "unknown"))]
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn cinch_fs_symlink(target: i64, link: i64) -> i64 {
+    let t = unsafe { bytes_path(target) };
+    let l = unsafe { bytes_path(link) };
+    match std::os::unix::fs::symlink(&t, &l) {
+        Ok(()) => 0,
+        Err(e) => -io_code(&e),
+    }
+}
+
+/// Read the target of symbolic link `path` as a fresh `Bytes` word, or negated error code.
+#[cfg(not(target_os = "unknown"))]
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn cinch_fs_readlink(path: i64) -> i64 {
+    use std::os::unix::ffi::OsStrExt;
+    let p = unsafe { bytes_path(path) };
+    match std::fs::read_link(&p) {
+        Ok(target) => {
+            let bytes = target.as_os_str().as_bytes().to_vec();
+            crate::abi::box_bytes(crate::bytes::Bytes::from(bytes))
+        }
+        Err(e) => -io_code(&e),
+    }
+}
+
+/// Set POSIX permission bits (`mode & 0o7777`) on `path`: 0, or negated error code.
+#[cfg(not(target_os = "unknown"))]
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn cinch_fs_chmod(path: i64, mode: i64) -> i64 {
+    use std::os::unix::fs::PermissionsExt;
+    if mode < 0 {
+        return -INVALID_ARGUMENT;
+    }
+    let p = unsafe { bytes_path(path) };
+    let perms = std::fs::Permissions::from_mode((mode & 0o7777) as u32);
+    match std::fs::set_permissions(&p, perms) {
+        Ok(()) => 0,
+        Err(e) => -io_code(&e),
+    }
+}
+
+/// Return the current working directory as a fresh `Bytes` word, or negated error code.
+#[cfg(not(target_os = "unknown"))]
+#[unsafe(no_mangle)]
+pub extern "C" fn cinch_fs_getwd() -> i64 {
+    use std::os::unix::ffi::OsStrExt;
+    match std::env::current_dir() {
+        Ok(dir) => crate::abi::box_bytes(crate::bytes::Bytes::from(dir.as_os_str().as_bytes().to_vec())),
+        Err(e) => -io_code(&e),
+    }
+}
+
+/// Change the process current working directory to `path`: 0, or negated error code.
+#[cfg(not(target_os = "unknown"))]
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn cinch_fs_chdir(path: i64) -> i64 {
+    let p = unsafe { bytes_path(path) };
+    match std::env::set_current_dir(&p) {
+        Ok(()) => 0,
+        Err(e) => -io_code(&e),
+    }
+}
+
+/// Resolve all symbolic links and relative segments in `path` to a canonical
+/// absolute path as a fresh `Bytes` word, or negated error code.
+#[cfg(not(target_os = "unknown"))]
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn cinch_fs_canonicalize(path: i64) -> i64 {
+    use std::os::unix::ffi::OsStrExt;
+    let p = unsafe { bytes_path(path) };
+    match std::fs::canonicalize(&p) {
+        Ok(canon) => crate::abi::box_bytes(crate::bytes::Bytes::from(canon.as_os_str().as_bytes().to_vec())),
+        Err(e) => -io_code(&e),
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -1139,6 +1562,45 @@ pub extern "C" fn cinch_process_close(h: i64) -> i64 {
     }
 }
 
+/// Return the OS process ID of live piped child handle `h`, or `-INVALID_ARGUMENT`.
+#[cfg(not(target_os = "unknown"))]
+#[unsafe(no_mangle)]
+pub extern "C" fn cinch_process_pid(h: i64) -> i64 {
+    match pipes().get(&h) {
+        Some(p) => i64::from(p.child.id()),
+        None => -INVALID_ARGUMENT,
+    }
+}
+
+/// Send POSIX signal `sig` to live piped child handle `h`: 0, `-NOT_FOUND` if
+/// already reaped, or the negated error code.
+#[cfg(not(target_os = "unknown"))]
+#[unsafe(no_mangle)]
+pub extern "C" fn cinch_process_kill(h: i64, sig: i64) -> i64 {
+    let Ok(sig) = i32::try_from(sig) else {
+        return -INVALID_ARGUMENT;
+    };
+    if sig < 0 {
+        return -INVALID_ARGUMENT;
+    }
+    let pid = {
+        let table = pipes();
+        let Some(p) = table.get(&h) else {
+            return -INVALID_ARGUMENT;
+        };
+        if p.status.is_some() {
+            return -NOT_FOUND;
+        }
+        i64::from(p.child.id())
+    };
+    let (r, err) = crate::sys::kill(pid, i64::from(sig));
+    if r == 0 {
+        0
+    } else {
+        -io_code_errno(err)
+    }
+}
+
 /// A live piped child's pid, for the crate's own probe of the raw
 /// signal case (the language side signals through `cinch_signal_send`
 /// with a pid it obtained some other way).
@@ -1174,6 +1636,25 @@ mod tests {
             "cinch_fs_mkdir",
             "cinch_fs_remove",
             "cinch_fs_temp_dir",
+            "cinch_env_get",
+            "cinch_env_set",
+            "cinch_env_unset",
+            "cinch_env_list",
+            "cinch_fs_open",
+            "cinch_fs_file_read",
+            "cinch_fs_file_write",
+            "cinch_fs_file_seek",
+            "cinch_fs_file_read_at",
+            "cinch_fs_file_flush",
+            "cinch_fs_file_truncate",
+            "cinch_fs_file_close",
+            "cinch_fs_stat_ext",
+            "cinch_fs_symlink",
+            "cinch_fs_readlink",
+            "cinch_fs_chmod",
+            "cinch_fs_getwd",
+            "cinch_fs_chdir",
+            "cinch_fs_canonicalize",
             "cinch_random_bytes",
             "cinch_signal_send",
             "cinch_argv_init",
@@ -1194,6 +1675,8 @@ mod tests {
             "cinch_process_read",
             "cinch_process_wait",
             "cinch_process_close",
+            "cinch_process_pid",
+            "cinch_process_kill",
         ];
         for archive in &candidates {
             let out = std::process::Command::new("nm")
@@ -1591,5 +2074,90 @@ mod pipe_tests {
         assert_eq!(cinch_signal_send(i64::from(pid), 9), 0);
         assert_eq!(unsafe { cinch_process_wait(h) }, 137);
         assert_eq!(cinch_process_close(h), 0);
+    }
+
+    #[test]
+    fn env_streaming_files_extended_fs_and_process_pid_kill() {
+        // Env set / get / list / unset
+        let key = bytes_of("CINCH_TEST_WAVE_ENV_KEY");
+        let val = bytes_of("wave=123");
+        assert_eq!(unsafe { cinch_env_set(key, val) }, 0);
+        let got = unsafe { cinch_env_get(key) };
+        assert!(got > 0);
+        assert_eq!(text_of(got), "wave=123");
+        let all = cinch_env_list();
+        assert!(all > 0);
+        let all_bytes = unsafe { crate::abi::as_bytes(all) }.as_slice().to_vec();
+        assert!(
+            all_bytes.split(|&b| b == 0).any(|e| e == b"CINCH_TEST_WAVE_ENV_KEY=wave=123"),
+            "env list missing key"
+        );
+        assert_eq!(unsafe { cinch_env_unset(key) }, 0);
+        assert_eq!(unsafe { cinch_env_get(key) }, -NOT_FOUND);
+        assert_eq!(unsafe { cinch_env_get(bytes_of("BAD=KEY")) }, -INVALID_ARGUMENT);
+
+        // Streaming files, seek, read_at, truncate, flush, stat/lstat, symlink, readlink, chmod, canonicalize
+        let dir = std::env::temp_dir().join(format!("cinch_wave_fs_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("scratch dir");
+        let fpath = dir.join("stream.bin");
+        let fpath_w = bytes_of(&fpath.display().to_string());
+        let fh = unsafe { cinch_fs_open(fpath_w, 1 | 2 | 4 | 8, 0o644) };
+        assert!(fh > 0, "open: {fh}");
+        assert_eq!(unsafe { cinch_fs_file_write(fh, bytes_of("abcdefghij")) }, 10);
+        assert_eq!(cinch_fs_file_flush(fh), 0);
+        assert_eq!(cinch_fs_file_seek(fh, 2, 0), 2);
+        let r1 = unsafe { cinch_fs_file_read(fh, 4) };
+        assert!(r1 > 0);
+        assert_eq!(text_of(r1), "cdef");
+        // Positional read_at does not advance cursor (cursor stays at 6).
+        let ra = unsafe { cinch_fs_file_read_at(fh, 0, 3) };
+        assert!(ra > 0);
+        assert_eq!(text_of(ra), "abc");
+        let r2 = unsafe { cinch_fs_file_read(fh, 4) };
+        assert!(r2 > 0);
+        assert_eq!(text_of(r2), "ghij");
+        assert_eq!(cinch_fs_file_truncate(fh, 5), 0);
+        assert_eq!(cinch_fs_file_close(fh), 0);
+        assert_eq!(cinch_fs_file_close(fh), -INVALID_ARGUMENT);
+
+        // chmod + stat + symlink + lstat + readlink + canonicalize
+        assert_eq!(unsafe { cinch_fs_chmod(fpath_w, 0o600) }, 0);
+        let link = dir.join("sym.bin");
+        let link_w = bytes_of(&link.display().to_string());
+        assert_eq!(unsafe { cinch_fs_symlink(fpath_w, link_w) }, 0);
+        let rl = unsafe { cinch_fs_readlink(link_w) };
+        assert!(rl > 0);
+        assert_eq!(text_of(rl), fpath.display().to_string());
+        let st = unsafe { cinch_fs_stat_ext(link_w, 1) };
+        let lst = unsafe { cinch_fs_stat_ext(link_w, 0) };
+        assert!(st > 0 && lst > 0);
+        let st_b = unsafe { crate::abi::as_bytes(st) }.as_slice();
+        let lst_b = unsafe { crate::abi::as_bytes(lst) }.as_slice();
+        assert_eq!(st_b.len(), 32);
+        assert_eq!(u64::from_le_bytes(st_b[0..8].try_into().unwrap()), 1); // regular file
+        assert_eq!(u64::from_le_bytes(st_b[8..16].try_into().unwrap()), 5); // truncated size
+        assert_eq!(u64::from_le_bytes(st_b[16..24].try_into().unwrap()), 0o600);
+        assert_eq!(u64::from_le_bytes(lst_b[0..8].try_into().unwrap()), 3); // symlink
+        let canon = unsafe { cinch_fs_canonicalize(link_w) };
+        assert!(canon > 0);
+        assert_eq!(text_of(canon), std::fs::canonicalize(&fpath).unwrap().display().to_string());
+        let wd = cinch_fs_getwd();
+        assert!(wd > 0);
+        assert!(!text_of(wd).is_empty());
+
+        // Process pid & kill
+        let ch = unsafe {
+            cinch_process_spawn(bytes_of("/bin/cat"), bytes_of(""), bytes_of(""), bytes_of(""))
+        };
+        assert!(ch > 0);
+        let cpid = cinch_process_pid(ch);
+        assert!(cpid > 0);
+        assert_eq!(cinch_process_kill(ch, 9), 0);
+        assert_eq!(unsafe { cinch_process_wait(ch) }, 137);
+        assert_eq!(cinch_process_kill(ch, 9), -NOT_FOUND);
+        assert_eq!(cinch_process_close(ch), 0);
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
