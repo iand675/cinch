@@ -1,0 +1,179 @@
+-- | WizardForm: full Charm Huh (`TerminalUi.Form`) multi-group interactive
+-- project scaffolding wizard showcasing all 6 field types (`Note`, `Input` with
+-- validation, `Text`, `Select`, `MultiSelect`, `Confirm`), live theme cycling
+-- (`Ctrl+T`: Charm, Dracula, Catppuccin, Base16), and a styled summary card.
+module Main where
+
+  import Algebra.Arithmetic
+  import Data.Bool
+  import Data.List
+  import Data.Nat
+  import Data.Option
+  import Data.String
+  import Relation.Eq
+  import Text.Show
+  import TerminalUi
+
+  data Msg where
+    OnEvent :: Event -> Msg
+    Quit :: Msg
+
+  record Model where
+    wf-form :: FormModel
+    wf-theme-idx :: Nat
+
+  theme-at :: Nat -> FormTheme
+  theme-at idx =
+    if idx == 1 then form-theme-dracula
+    else if idx == 2 then form-theme-catppuccin
+    else if idx == 3 then form-theme-base16
+    else form-theme-charm
+
+  theme-label :: Nat -> String
+  theme-label idx =
+    if idx == 1 then "Dracula"
+    else if idx == 2 then "Catppuccin"
+    else if idx == 3 then "Base16"
+    else "Charm"
+
+  validate-name :: String -> Option String
+  validate-name s =
+    if string-length s < 3 then Some "Package name must be at least 3 characters"
+    else None
+
+  build-wizard :: FormModel
+  build-wizard =
+    let g1 = form-group "1. Project Identity"
+          [ field-note "welcome" "Cinch Project Wizard" "Configure a new Cinch package. Use Tab/Enter to advance, Ctrl+T to cycle themes."
+          , field-input "name" "Package Name"
+              |> field-with-description "Lowercase identifier (e.g. acme/nebula-cli)"
+              |> field-with-placeholder "acme/my-app"
+              |> field-with-validator validate-name
+          , field-text "summary" "Short Description"
+              |> field-with-description "One or two lines describing what your package does"
+              |> field-with-placeholder "A fast, verified terminal tool..."
+          ]
+    in
+    let g2 = form-group "2. Architecture & Capabilities"
+          [ field-select "template" "Starter Template"
+              [ form-option "Interactive TUI (Bubble Tea + Lipgloss)" "tui"
+              , form-option "CLI Tool (Styled Output + Logger)" "cli"
+              , form-option "Pure Library Package" "lib"
+              , form-option "Systems Daemon (Structured Concurrency)" "daemon"
+              ]
+              |> field-with-description "Use Up/Down or j/k to select a template"
+          , field-multi-select "features" "Optional Capabilities (Space to toggle, max 3)"
+              [ form-option "SLSA Build Provenance" "slsa"
+              , form-option "Headless teatest Suite" "teatest"
+              , form-option "Glamour Markdown Docs" "markdown"
+              , form-option "Ratatui Braille Canvas Charts" "canvas"
+              , form-option "Structured JSON Logging" "json-log"
+              ]
+              3
+          ]
+    in
+    let g3 = form-group "3. Finalize"
+          [ field-confirm "git_init" "Initialize Git repository and initial commit?" "Yes, initialize" "Skip git" True
+          , field-confirm "confirm" "Generate project files now?" "Create Project" "Cancel" True
+          ]
+    in
+    form-new [g1, g2, g3]
+      |> form-theme form-theme-charm
+      |> form-width 68
+
+  join-commas :: List String -> String
+  join-commas xs = case xs of
+    Nil -> "(none)"
+    Cons x Nil -> x
+    Cons x rest -> string-concat x (string-concat ", " (join-commas rest))
+
+  opt-or :: String -> Option String -> String
+  opt-or def o = case o of
+    None -> def
+    Some s -> if string-length s == 0 then def else s
+
+  opt-bool-str :: Option Bool -> String
+  opt-bool-str o = case o of
+    Some True -> "Yes"
+    Some False -> "No"
+    None -> "No"
+
+  update-model :: Msg -> Model -> (Model, Cmd Msg)
+  update-model msg m = case msg of
+    Quit -> (m, cmd-quit)
+    OnEvent ev -> case ev of
+      EventKey ke ->
+        let k = key-event-to-string ke in
+        if k == "ctrl+c" then (m, cmd-quit)
+        else if form-is-complete m.wf-form || form-is-aborted m.wf-form then
+          if k == "q" || k == "enter" || k == "esc" then (m, cmd-quit)
+          else if k == "r" then (Model (build-wizard |> form-theme (theme-at m.wf-theme-idx)) m.wf-theme-idx, cmd-none)
+          else (m, cmd-none)
+        else if k == "ctrl+t" then
+          let next-idx = if m.wf-theme-idx >= 3 then 0 else m.wf-theme-idx + 1 in
+          (Model (form-theme (theme-at next-idx) m.wf-form) next-idx, cmd-none)
+        else
+          (Model (form-update ev m.wf-form) m.wf-theme-idx, cmd-none)
+      _ ->
+        (Model (form-update ev m.wf-form) m.wf-theme-idx, cmd-none)
+
+  view-summary :: FormModel -> String
+  view-summary f =
+    let name = opt-or "acme/my-app" (form-get-string "name" f) in
+    let summary = opt-or "(no description)" (form-get-string "summary" f) in
+    let tmpl = opt-or "tui" (form-get-string "template" f) in
+    let feats = join-commas (form-get-multi "features" f) in
+    let git = opt-bool-str (form-get-bool "git_init" f) in
+    let tbl = static-table-new
+          ["Setting", "Value"]
+          [ ["Package", name]
+          , ["Description", summary]
+          , ["Template", tmpl]
+          , ["Capabilities", feats]
+          , ["Init Git", git]
+          ]
+          |> static-table-border border-rounded
+          |> static-table-header-style (style-new |> style-bold True |> style-fg (color-hex-or "#A6E3A1"))
+    in
+    style-new
+      |> style-border border-double
+      |> style-border-fg (color-hex-or "#A6E3A1")
+      |> style-border-title "Project Ready!"
+      |> style-padding-xy 2 1
+      |> (\s -> style-render s (join-lines
+        [ static-table-render tbl
+        , ""
+        , style-new |> style-faint True |> (\st -> style-apply-inline st "Press Enter or q to exit  •  r to run wizard again")
+        ]))
+
+  view-model :: Model -> View
+  view-model m =
+    let badge = style-new
+          |> style-bold True
+          |> style-fg (color-hex-or "#1E1E2E")
+          |> style-bg (color-hex-or "#CBA6F7")
+          |> style-padding-xy 1 0
+          |> (\s -> style-apply-inline s (string-concat "Theme: " (theme-label m.wf-theme-idx)))
+    in
+    let body =
+          if form-is-complete m.wf-form then view-summary m.wf-form
+          else if form-is-aborted m.wf-form then
+            style-new |> style-border border-rounded |> style-border-fg (color-hex-or "#F38BA8") |> style-padding-xy 2 1 |> (\s -> style-render s "Wizard cancelled. Press q or Enter to exit, r to restart.")
+          else form-view m.wf-form
+    in
+    let footer = style-new
+          |> style-faint True
+          |> (\s -> style-apply-inline s "Tab / Enter: next  •  Shift+Tab: back  •  Space: toggle  •  Ctrl+T: theme  •  Esc/Ctrl+C: quit")
+    in
+    view-text (join-lines [badge, "", body, "", footer])
+
+  main :: Unit ->{IO r, Diverge} Int
+  main u = with (io = newIO ()) in
+    let app = app-new
+          (Model build-wizard 0, cmd-set-title "Huh Project Wizard")
+          update-model
+          (\ev -> Some (OnEvent ev))
+          view-model
+    in
+    let _final = run-program-with config-fullscreen app in
+    0

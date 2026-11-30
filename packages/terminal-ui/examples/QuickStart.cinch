@@ -1,0 +1,53 @@
+-- | QuickStart: a minimal Bubble Tea + Lipgloss app using `cinch/terminal-ui`.
+-- Press `+`/`-` or Up/Down to change the counter, `q` or `Ctrl+C` to quit.
+module Main where
+
+  import Algebra.Arithmetic
+  import Data.Bool
+  import Data.Nat
+  import Data.Option
+  import Data.String
+  import Relation.Eq
+  import Text.Show
+  import TerminalUi
+
+  data Msg where
+    Inc :: Msg
+    Dec :: Msg
+    Quit :: Msg
+
+  card-style :: Style
+  card-style = style-new
+    |> style-fg (color-hex-or "#FAFAFA")
+    |> style-bg (color-hex-or "#1E1E2E")
+    |> style-border border-rounded
+    |> style-border-fg (color-hex-or "#CBA6F7")
+    |> style-border-title "Cinch Terminal UI"
+    |> style-padding-xy 3 1
+    |> style-width 36
+    |> style-align-h align-center
+
+  quick-app :: App Nat Msg
+  quick-app = app-new
+    (0, cmd-set-title "Cinch QuickStart")
+    (\msg count -> case msg of
+      Inc -> (count + 1, cmd-none)
+      Dec -> (saturating-sub count 1, cmd-none)
+      Quit -> (count, cmd-quit))
+    (\ev -> case ev of
+      EventKey ke ->
+        let k = key-event-to-string ke in
+        if k == "q" || k == "ctrl+c" || k == "esc" then Some Quit
+        else if k == "+" || k == "up" || k == "k" then Some Inc
+        else if k == "-" || k == "down" || k == "j" then Some Dec
+        else None
+      _ -> None)
+    (\count ->
+      let num = style-new |> style-bold True |> style-fg (color-hex-or "#A6E3A1") |> (\s -> style-apply-inline s (nat-to-string count)) in
+      let hint = style-new |> style-fg (color-ansi256 243) |> (\s -> style-apply-inline s "+/- to change • q to quit") in
+      view-text (style-render card-style (join-lines [string-concat "Counter: " num, "", hint])))
+
+  main :: Unit ->{IO r, Diverge} Int
+  main u = with (io = newIO ()) in
+    let final-count = run-program quick-app in
+    0

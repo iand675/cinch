@@ -1,0 +1,170 @@
+-- | FuzzyCatalog: interactive searchable package explorer combining
+-- `ListModel` (live `/` fuzzy search + match highlighting), `PaginatorModel`
+-- (Arabic vs Dots toggle), and a split-pane detail inspector with starring.
+--
+-- Controls:
+--   /         : start live fuzzy search (Enter to apply, Esc to clear)
+--   j/k, ↑/↓  : navigate items
+--   s / Enter : star / unstar selected package
+--   p         : toggle paginator style (Dots vs Arabic)
+--   q / Esc   : quit (when not filtering)
+module Main where
+
+  import Algebra.Arithmetic
+  import Data.Bool
+  import Data.List
+  import Data.Nat
+  import Data.Option
+  import Data.String
+  import Relation.Eq
+  import Text.Show
+  import TerminalUi
+
+  data Msg where
+    OnEvent :: Event -> Msg
+    Quit :: Msg
+
+  record Model where
+    fc-list :: ListModel
+    fc-starred :: List String
+    fc-dots-mode :: Bool
+    fc-width :: Nat
+    fc-height :: Nat
+
+  catalog-items :: List SelectItem
+  catalog-items =
+    [ select-item "TerminalUi.Color" "ColorProfile detection, hex parsing, RGB→256→16 downsampling, gradients"
+    , select-item "TerminalUi.Style" "Lipgloss box model, borders, padding, margins, joins, placement, RichText"
+    , select-item "TerminalUi.Layout" "Ratatui Rect geometry and constraint solver (Fixed/Min/Max/Percentage/Ratio/Fill)"
+    , select-item "TerminalUi.Buffer" "2D Cell/Buffer grid, Lipgloss→Buffer bridge, DEC 2026 minimal ANSI diffing"
+    , select-item "TerminalUi.App" "Bubble Tea Elm Architecture runtime with Cmd ticks, inline & fullscreen modes"
+    , select-item "TerminalUi.Event" "Unified Key/Mouse/Resize/Paste/Focus parser (CSI, SS3, Kitty u, SGR 1006)"
+    , select-item "TerminalUi.Spring" "Charm Harmonica analytical damped harmonic oscillator (under/crit/over)"
+    , select-item "TerminalUi.Canvas" "Ratatui 2×4 Braille sub-pixel lines, rects, circles, line & scatter charts"
+    , select-item "TerminalUi.Markdown" "Glamour Markdown renderer with 5 themes, code highlighting & GFM tables"
+    , select-item "TerminalUi.Form" "Charm Huh multi-group validated forms with 6 field types & 4 themes"
+    , select-item "TerminalUi.Table" "Lipgloss StaticTable + interactive scrollable TableModel"
+    , select-item "TerminalUi.Tree" "Lipgloss nested lists (bullet/roman/alpha) & box/rounded/ASCII trees"
+    , select-item "TerminalUi.List" "Paginated selectable list with live `/` fuzzy search & match highlighting"
+    , select-item "TerminalUi.TextInput" "Single-line input with cursor/word motion, password echo, autocomplete"
+    , select-item "TerminalUi.TextArea" "Multi-line editor with line numbers, row/col cursor, scrolling"
+    , select-item "TerminalUi.Log" "Structured styled terminal logger with Text & JSON output formats"
+    ]
+
+  has-str :: String -> List String -> Bool
+  has-str needle xs = case xs of
+    Nil -> False
+    Cons x rest -> if x == needle then True else has-str needle rest
+
+  remove-str :: String -> List String -> List String
+  remove-str needle xs = case xs of
+    Nil -> Nil
+    Cons x rest -> if x == needle then remove-str needle rest else Cons x (remove-str needle rest)
+
+  toggle-str :: String -> List String -> List String
+  toggle-str needle xs =
+    if has-str needle xs then remove-str needle xs
+    else Cons needle xs
+
+  init-model :: Model
+  init-model =
+    let lst = list-new "Cinch Terminal UI Modules" catalog-items
+          |> list-size 44 16
+          |> list-show-descriptions True
+    in
+    Model lst ["TerminalUi.Style", "TerminalUi.App"] True 94 24
+
+  update-model :: Msg -> Model -> (Model, Cmd Msg)
+  update-model msg m = case msg of
+    Quit -> (m, cmd-quit)
+    OnEvent ev -> case ev of
+      EventResize w h ->
+        let lw = if w > 12 then saturating-sub (w / 2) 3 else 34 in
+        let lh = if h > 8 then saturating-sub h 8 else 12 in
+        (Model (list-size lw lh m.fc-list) m.fc-starred m.fc-dots-mode w h, cmd-none)
+      EventKey ke ->
+        let k = key-event-to-string ke in
+        if k == "ctrl+c" then (m, cmd-quit)
+        else if list-is-filtering m.fc-list then
+          (Model (list-update ev m.fc-list) m.fc-starred m.fc-dots-mode m.fc-width m.fc-height, cmd-none)
+        else if k == "q" || k == "esc" then (m, cmd-quit)
+        else if k == "p" then
+          (Model m.fc-list m.fc-starred (not m.fc-dots-mode) m.fc-width m.fc-height, cmd-none)
+        else if k == "s" || k == "enter" then
+          case list-selected-item m.fc-list of
+            None -> (m, cmd-none)
+            Some it ->
+              (Model m.fc-list (toggle-str (select-item-title it) m.fc-starred) m.fc-dots-mode m.fc-width m.fc-height, cmd-none)
+        else
+          (Model (list-update ev m.fc-list) m.fc-starred m.fc-dots-mode m.fc-width m.fc-height, cmd-none)
+      _ -> (m, cmd-none)
+
+  view-detail :: Nat -> Model -> String
+  view-detail w m =
+    let content = case list-selected-item m.fc-list of
+          None -> "No matching module. Press Esc to clear filter."
+          Some it ->
+            let title = select-item-title it in
+            let starred = has-str title m.fc-starred in
+            let star-badge = if starred
+                  then style-new |> style-bold True |> style-fg (color-hex-or "#1E1E2E") |> style-bg (color-hex-or "#F9E2AF") |> style-padding-xy 1 0 |> (\s -> style-apply-inline s "★ STARRED")
+                  else style-new |> style-fg (color-hex-or "#6C7086") |> (\s -> style-apply-inline s "☆ Not starred (press s)")
+            in
+            let import-snip = string-concat "import " title in
+            join-lines
+              [ style-new |> style-bold True |> style-fg (color-hex-or "#CBA6F7") |> (\s -> style-apply-inline s title)
+              , star-badge
+              , ""
+              , style-new |> style-fg (color-hex-or "#CDD6F4") |> (\s -> style-apply-inline s (ansi-word-wrap (saturating-sub w 6) (select-item-desc it)))
+              , ""
+              , style-new |> style-faint True |> (\s -> style-apply-inline s "Import:")
+              , style-new |> style-fg (color-hex-or "#A6E3A1") |> (\s -> style-apply-inline s (string-concat "  " import-snip))
+              , ""
+              , string-concat "Total starred: " (nat-to-string (list-length m.fc-starred))
+              ]
+    in
+    style-new
+      |> style-border border-rounded
+      |> style-border-fg (color-hex-or "#89B4FA")
+      |> style-border-title "Module Inspector"
+      |> style-padding-xy 2 1
+      |> style-width w
+      |> style-height 16
+      |> (\s -> style-render s content)
+
+  view-model :: Model -> View
+  view-model m =
+    let total = list-length (list-visible-items m.fc-list) in
+    let pg = paginator-new
+          |> paginator-type (if m.fc-dots-mode then PaginatorDots else PaginatorArabic)
+          |> paginator-per-page 6
+          |> paginator-set-total-items total
+          |> paginator-set-page ((list-cursor m.fc-list) / 6)
+    in
+    let half-w = if m.fc-width > 8 then saturating-sub (m.fc-width / 2) 2 else 40 in
+    let left-box = style-new
+          |> style-border border-rounded
+          |> style-border-fg (color-hex-or "#CBA6F7")
+          |> style-border-title (string-concat "Fuzzy Catalog (" (string-concat (nat-to-string total) " shown)"))
+          |> style-padding-xy 1 0
+          |> style-width half-w
+          |> (\s -> style-render s (join-lines [list-view m.fc-list, "", string-concat "Page: " (paginator-view pg)]))
+    in
+    let right-box = view-detail half-w m in
+    let body = join-horizontal align-top [left-box, " ", right-box] in
+    let footer = style-new
+          |> style-faint True
+          |> (\s -> style-apply-inline s "/: fuzzy filter  •  j/k: navigate  •  s/Enter: star  •  p: Dots/Arabic paginator  •  q: quit")
+    in
+    view-text (join-lines [body, footer])
+
+  main :: Unit ->{IO r, Diverge} Int
+  main u = with (io = newIO ()) in
+    let app = app-new
+          (init-model, cmd-set-title "Fuzzy Module Catalog")
+          update-model
+          (\ev -> Some (OnEvent ev))
+          view-model
+    in
+    let _final = run-program-with config-fullscreen app in
+    0

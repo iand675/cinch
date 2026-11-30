@@ -1,0 +1,67 @@
+-- | TerminalUi.Term.Portable: portable / Wasm / headless TTY fallback backend.
+--
+-- Contains zero POSIX/Darwin/Win32 foreign imports so `cinch/terminal-ui`
+-- typechecks and compiles cleanly for `wasm32-unknown-unknown` and any target
+-- without a native TTY backend (all rendering, layout, widgets, Markdown,
+-- Forms, Image encoding, and headless `TestProgram` remain 100% functional).
+module TerminalUi.Term.Portable where
+
+  import Data.Bool
+  import Data.Bytes
+  import Data.Int
+  import Data.List
+  import Data.Machine
+  import Data.Nat
+  import Data.Option
+  import Data.String
+
+  export PortableRawState, PortableRawSaved, PortableRawNotTty
+  export portable-isatty, portable-getenv, portable-winsize
+  export portable-enter-raw, portable-exit-raw
+  export portable-write-bytes, portable-read-stdin
+  export portable-winch-open, portable-winch-drain, portable-winch-close, portable-poll-fds
+  export portable-exec-foreground, portable-suspend-self
+
+  data PortableRawState where
+    PortableRawSaved :: Bytes -> PortableRawState
+    PortableRawNotTty :: PortableRawState
+
+  portable-isatty :: forall r. using (io :: Io r) => I32 ->{IO r} Bool
+  portable-isatty _fd = False
+
+  portable-getenv :: forall r. using (io :: Io r) => String ->{IO r} Option String
+  portable-getenv _name = None
+
+  portable-winsize :: forall r. using (io :: Io r) => Unit ->{IO r} Option (Nat, Nat)
+  portable-winsize _u = None
+
+  portable-enter-raw :: forall r. using (io :: Io r) => Unit ->{IO r} PortableRawState
+  portable-enter-raw _u = PortableRawNotTty
+
+  portable-exit-raw :: forall r. using (io :: Io r) => PortableRawState ->{IO r} Unit
+  portable-exit-raw _st = ()
+
+  portable-write-bytes :: forall r. using (io :: Io r) => Bytes ->{IO r} Unit
+  portable-write-bytes b =
+    let _u = ioWrite b in ()
+
+  portable-read-stdin :: forall r. using (io :: Io r) => Nat ->{IO r} Bytes
+  portable-read-stdin _max = bytes-new 0
+
+  portable-winch-open :: forall r. using (io :: Io r) => Unit ->{IO r} I32
+  portable-winch-open _u = wrapping-i64-to-i32 (-1)
+
+  portable-winch-drain :: forall r. using (io :: Io r) => I32 ->{IO r} Nat
+  portable-winch-drain _fd = 0
+
+  portable-winch-close :: forall r. using (io :: Io r) => I32 ->{IO r} Unit
+  portable-winch-close _fd = ()
+
+  portable-poll-fds :: forall r. using (io :: Io r) => I32 -> Nat ->{IO r} Nat
+  portable-poll-fds _fd _timeout = 0
+
+  portable-exec-foreground :: forall r. using (io :: Io r) => String -> List String ->{IO r} Int
+  portable-exec-foreground _prog _args = (-1)
+
+  portable-suspend-self :: forall r. using (io :: Io r) => Unit ->{IO r} Unit
+  portable-suspend-self _u = ()

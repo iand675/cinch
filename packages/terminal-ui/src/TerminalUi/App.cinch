@@ -1,0 +1,1587 @@
+-- | TerminalUi.App: Bubble Tea Elm Architecture (TEA) runtime unified with
+-- Ratatui cell-buffer diff rendering and Lipgloss inline/fullscreen views.
+--
+-- Production runtime features:
+--   * Declarative string views (`ViewText`) and cell-buffer canvas views (`ViewCanvas`)
+--   * Instant zero-latency `SIGWINCH` resize wakeup (`signalfd4` on Linux, `kqueue` on Darwin)
+--   * Foreground TTY command handoff (`CmdExec` — cleanly suspends raw mode, alt-screen,
+--     mouse, paste, focus, and `SIGWINCH` block for `$EDITOR`/`git`/`less`, then restores)
+--   * Non-blocking background commands (`CmdShell`, `CmdReadFile`, `CmdRequest`) powered by
+--     structured concurrency (`withScope` + `spawn` worker pool + STM `TQueue`) via
+--     `run-program-async`, with synchronous `{IO r, Diverge}` fallback in `run-program-with`
+--   * Production inline mode with DEC 2026 synchronized redraws and permanent scrollback
+--     logging (`CmdPrintln`) above the live UI
+--   * Optional OSC 11 dark/light background detection (`config-detect-bg`) and
+--     Kitty keyboard protocol (`config-kitty-keyboard`)
+module TerminalUi.App where
+
+  import Algebra.Arithmetic
+  import Data.Bool
+  import Data.Bytes
+  import Data.Int
+  import Data.List
+  import Data.Machine
+  import Data.Nat
+  import Data.Option
+  import Data.Path
+  import Data.Result
+  import Data.String
+  import Effect.Clock (clock-monotonic-ns)
+  import Effect.Fs (FsError, NotFound, PermissionDenied, AlreadyExists, NotADirectory, IsADirectory, InvalidName, IoError, fs-read)
+  import Effect.Process (ProcessError, ProcessNotFound, ProcessPermissionDenied, ProcessInvalidArgument, ProcessIoError, command, process-run)
+  import Effect.Stm (atomically, stm-then)
+  import Effect.Stm.TQueue
+  import Relation.Eq
+  import Relation.Ord
+  import TerminalUi.Ansi
+  import TerminalUi.Buffer
+  import TerminalUi.Color
+  import TerminalUi.Event
+  import TerminalUi.Layout
+  import TerminalUi.Style
+  import TerminalUi.Term
+
+  export DisplayMode, ModeInline, ModeFramebuffer, display-mode-eq
+  export CursorSpec, cursor-spec
+  export View, ViewText, ViewCanvas, ViewWithCursor, view-text, view-canvas, view-with-cursor, view-unwrap, view-to-buffer
+  export Cmd, CmdNone, CmdQuit, CmdBatch, CmdSequence, CmdTick, CmdMsg
+  export CmdSetTitle, CmdEnterAltScreen, CmdExitAltScreen, CmdToggleAltScreen, CmdClearScreen, CmdPrintln, CmdPrintLines
+  export CmdCursorHide, CmdCursorShow, CmdCopyClipboard, CmdBell, CmdSuspend
+  export CmdExec, CmdShell, CmdReadFile, CmdRequest
+  export cmd-none, cmd-quit, cmd-batch, cmd-sequence, cmd-tick, cmd-msg
+  export cmd-set-title, cmd-enter-alt-screen, cmd-exit-alt-screen, cmd-toggle-alt-screen, cmd-set-mode
+  export cmd-clear-screen, cmd-println, cmd-print-lines
+  export cmd-copy-clipboard, cmd-bell, cmd-suspend
+  export cmd-exec, cmd-shell, cmd-read-file, cmd-request
+  export ProgramConfig, config-default, config-fullscreen, config-inline, config-hybrid
+  export config-alt-screen, config-mouse-cell, config-mouse-all
+  export config-bracketed-paste, config-focus-reporting, config-fps, config-hide-cursor
+  export config-profile, config-theme, config-auto-theme, config-detect-bg
+  export config-kitty-keyboard, config-kitty-keyboard-events, config-probe-capabilities
+  export config-auto-capabilities, config-from-capabilities, config-clear-on-exit
+  export App, app-new
+  export PendingTick, RuntimeState
+  export line-visual-rows, lines-visual-rows
+  export run-program, run-program-with, run-program-async, run-program-async-with-handler
+
+  -- ------------------------------------------------------------------
+  -- Display mode (scrolling inline vs fullscreen alt-screen framebuffer)
+  -- ------------------------------------------------------------------
+
+  data DisplayMode where
+    ModeInline :: DisplayMode
+    ModeFramebuffer :: DisplayMode
+
+  display-mode-eq :: DisplayMode -> DisplayMode -> Bool
+  display-mode-eq a b = case a of
+    ModeInline -> case b of ModeInline -> True; ModeFramebuffer -> False
+    ModeFramebuffer -> case b of ModeFramebuffer -> True; ModeInline -> False
+
+  implicit instance Eq_DisplayMode :: Eq DisplayMode where
+    (==) a b = display-mode-eq a b
+    (/=) a b = not (display-mode-eq a b)
+
+  -- ------------------------------------------------------------------
+  -- Unified View: Lipgloss string, Ratatui buffer, and hardware cursor
+  -- ------------------------------------------------------------------
+
+  -- | Real terminal hardware cursor placement & DECSCUSR shape (0-based `cs-x`, `cs-y`).
+  -- Enables native IME candidate windows, screen-reader tracking, and blinking cursors.
+  record CursorSpec where
+    cs-x :: Nat
+    cs-y :: Nat
+    cs-shape :: CursorShape
+
+  cursor-spec :: Nat -> Nat -> CursorShape -> CursorSpec
+  cursor-spec x y sh = CursorSpec { cs-x = x, cs-y = y, cs-shape = sh }
+
+  data View where
+    ViewText :: String -> View
+    ViewCanvas :: (Rect -> Buffer -> Buffer) -> View
+    ViewWithCursor :: View -> Option CursorSpec -> View
+
+  view-text :: String -> View
+  view-text s = ViewText s
+
+  view-canvas :: (Rect -> Buffer -> Buffer) -> View
+  view-canvas draw = ViewCanvas draw
+
+  -- | Attach a real hardware cursor at 0-based `(x, y)` with `shape` to any `View`.
+  view-with-cursor :: Nat -> Nat -> CursorShape -> View -> View
+  view-with-cursor x y sh v = ViewWithCursor v (Some (cursor-spec x y sh))
+
+  -- | Unwrap any `ViewWithCursor` layers into `(base-view, maybe-cursor-spec)`.
+  view-unwrap :: View -> (View, Option CursorSpec)
+  view-unwrap v = case v of
+    ViewWithCursor inner c -> case view-unwrap inner of
+      (base, inner-c) -> case c of Some _ -> (base, c); None -> (base, inner-c)
+    _ -> (v, None)
+
+  -- | Render any `View` into a `Buffer` of size `w x h`.
+  view-to-buffer :: Nat -> Nat -> View -> Buffer
+  view-to-buffer w h v =
+    let area = rect-new 0 0 w h in
+    let base = buf-new w h in
+    case view-unwrap v of
+      (base-v, _cur) -> case base-v of
+        ViewText s -> buf-draw-ansi area s base
+        ViewCanvas draw -> draw area base
+        ViewWithCursor _ _ -> base
+
+  -- ------------------------------------------------------------------
+  -- Commands (declarative side effects returned from init/update)
+  -- ------------------------------------------------------------------
+
+  data Cmd msg where
+    CmdNone :: Cmd msg
+    CmdQuit :: Cmd msg
+    CmdBatch :: Cmd msg -> Cmd msg -> Cmd msg
+    CmdSequence :: Cmd msg -> Cmd msg -> Cmd msg
+    CmdTick :: Nat -> (Nat -> msg) -> Cmd msg
+    CmdMsg :: msg -> Cmd msg
+    CmdSetTitle :: String -> Cmd msg
+    CmdEnterAltScreen :: Cmd msg
+    CmdExitAltScreen :: Cmd msg
+    -- | Toggle seamlessly between inline scrolling mode and fullscreen framebuffer mode.
+    CmdToggleAltScreen :: Cmd msg
+    CmdClearScreen :: Cmd msg
+    -- | Commit a line to permanent terminal scrollback above the live inline view
+    -- (queued safely if called while in fullscreen framebuffer mode, then flushed on return).
+    CmdPrintln :: String -> Cmd msg
+    -- | Commit multiple lines atomically to permanent terminal scrollback in one sync frame.
+    CmdPrintLines :: List String -> Cmd msg
+    CmdCursorHide :: Cmd msg
+    CmdCursorShow :: Cmd msg
+    -- | Copy UTF-8 text to the system clipboard via OSC 52 (auto-wrapped in
+    -- tmux/screen DCS passthrough when running inside a multiplexer).
+    CmdCopyClipboard :: String -> Cmd msg
+    -- | Ring the terminal bell (`BEL`, `0x07`).
+    CmdBell :: Cmd msg
+    -- | Cleanly leave raw mode / alt-screen, suspend the process (`SIGSTOP`),
+    -- and restore the full TUI upon resume (`fg` / `SIGCONT`).
+    CmdSuspend :: Cmd msg
+    -- | Suspend the TUI, run `prog args` attached to the live TTY (e.g. `$EDITOR`),
+    -- restore raw mode / alt-screen / mouse, redraw, and dispatch `on-done exit-code`.
+    CmdExec :: String -> List String -> (Int -> msg) -> Cmd msg
+    -- | Run a background subprocess capturing stdout without blocking the UI
+    -- (concurrent in `run-program-async`, synchronous in `run-program-with`).
+    CmdShell :: String -> List String -> (Result String (Int, String) -> msg) -> Cmd msg
+    -- | Read a UTF-8 file in the background without blocking the UI.
+    CmdReadFile :: String -> (Result String String -> msg) -> Cmd msg
+    -- | Structured async request `(tag, payload, on-done)` for custom I/O handlers
+    -- (HTTP, RPC, DB) and deterministic `TestProgram` mocking.
+    CmdRequest :: String -> String -> (Result String String -> msg) -> Cmd msg
+
+  cmd-none :: forall msg. Cmd msg
+  cmd-none = CmdNone
+
+  cmd-quit :: forall msg. Cmd msg
+  cmd-quit = CmdQuit
+
+  cmd-batch :: forall msg. List (Cmd msg) -> Cmd msg
+  cmd-batch cs = case cs of
+    Nil -> CmdNone
+    Cons c Nil -> c
+    Cons c rest -> CmdBatch c (cmd-batch rest)
+
+  cmd-sequence :: forall msg. List (Cmd msg) -> Cmd msg
+  cmd-sequence cs = case cs of
+    Nil -> CmdNone
+    Cons c Nil -> c
+    Cons c rest -> CmdSequence c (cmd-sequence rest)
+
+  cmd-tick :: forall msg. Nat -> (Nat -> msg) -> Cmd msg
+  cmd-tick ms mk = CmdTick ms mk
+
+  cmd-msg :: forall msg. msg -> Cmd msg
+  cmd-msg m = CmdMsg m
+
+  cmd-set-title :: forall msg. String -> Cmd msg
+  cmd-set-title t = CmdSetTitle t
+
+  cmd-enter-alt-screen :: forall msg. Cmd msg
+  cmd-enter-alt-screen = CmdEnterAltScreen
+
+  cmd-exit-alt-screen :: forall msg. Cmd msg
+  cmd-exit-alt-screen = CmdExitAltScreen
+
+  cmd-toggle-alt-screen :: forall msg. Cmd msg
+  cmd-toggle-alt-screen = CmdToggleAltScreen
+
+  cmd-set-mode :: forall msg. DisplayMode -> Cmd msg
+  cmd-set-mode m = case m of
+    ModeInline -> CmdExitAltScreen
+    ModeFramebuffer -> CmdEnterAltScreen
+
+  cmd-clear-screen :: forall msg. Cmd msg
+  cmd-clear-screen = CmdClearScreen
+
+  cmd-println :: forall msg. String -> Cmd msg
+  cmd-println s = CmdPrintln s
+
+  cmd-print-lines :: forall msg. List String -> Cmd msg
+  cmd-print-lines ls = CmdPrintLines ls
+
+  cmd-copy-clipboard :: forall msg. String -> Cmd msg
+  cmd-copy-clipboard text = CmdCopyClipboard text
+
+  cmd-bell :: forall msg. Cmd msg
+  cmd-bell = CmdBell
+
+  cmd-suspend :: forall msg. Cmd msg
+  cmd-suspend = CmdSuspend
+
+  cmd-exec :: forall msg. String -> List String -> (Int -> msg) -> Cmd msg
+  cmd-exec prog args on-done = CmdExec prog args on-done
+
+  cmd-shell :: forall msg. String -> List String -> (Result String (Int, String) -> msg) -> Cmd msg
+  cmd-shell prog args on-done = CmdShell prog args on-done
+
+  cmd-read-file :: forall msg. String -> (Result String String -> msg) -> Cmd msg
+  cmd-read-file path on-done = CmdReadFile path on-done
+
+  cmd-request :: forall msg. String -> String -> (Result String String -> msg) -> Cmd msg
+  cmd-request tag payload on-done = CmdRequest tag payload on-done
+
+  -- ------------------------------------------------------------------
+  -- Program configuration
+  -- ------------------------------------------------------------------
+
+  record ProgramConfig where
+    pc-alt-screen :: Bool
+    pc-mouse-cell :: Bool
+    pc-mouse-all :: Bool
+    pc-bracketed-paste :: Bool
+    pc-focus-reporting :: Bool
+    pc-fps :: Nat
+    pc-hide-cursor :: Bool
+    pc-profile :: Option ColorProfile
+    pc-theme :: ColorTheme
+    pc-auto-theme :: Bool
+    pc-detect-bg :: Bool
+    pc-kitty-keyboard :: Bool
+    pc-kitty-events :: Bool
+    pc-probe-caps :: Bool
+    pc-auto-caps :: Bool
+    pc-clear-on-exit :: Bool
+
+  config-default :: ProgramConfig
+  config-default = ProgramConfig
+    { pc-alt-screen = True
+    , pc-mouse-cell = True
+    , pc-mouse-all = False
+    , pc-bracketed-paste = True
+    , pc-focus-reporting = False
+    , pc-fps = 60
+    , pc-hide-cursor = True
+    , pc-profile = None
+    , pc-theme = theme-dark-bg
+    , pc-auto-theme = True
+    , pc-detect-bg = False
+    , pc-kitty-keyboard = False
+    , pc-kitty-events = False
+    , pc-probe-caps = False
+    , pc-auto-caps = True
+    , pc-clear-on-exit = False
+    }
+
+  config-fullscreen :: ProgramConfig
+  config-fullscreen = config-default
+
+  config-inline :: ProgramConfig
+  config-inline = ProgramConfig
+    { pc-alt-screen = False
+    , pc-mouse-cell = False
+    , pc-mouse-all = False
+    , pc-bracketed-paste = True
+    , pc-focus-reporting = False
+    , pc-fps = 60
+    , pc-hide-cursor = True
+    , pc-profile = None
+    , pc-theme = theme-dark-bg
+    , pc-auto-theme = True
+    , pc-detect-bg = False
+    , pc-kitty-keyboard = False
+    , pc-kitty-events = False
+    , pc-probe-caps = False
+    , pc-auto-caps = True
+    , pc-clear-on-exit = False
+    }
+
+  -- | Hybrid scrolling + fullscreen framebuffer preset: starts inline with native
+  -- terminal scrollback & text selection intact (mouse off while inline), enables
+  -- mouse tracking automatically whenever switched to alt-screen framebuffer via
+  -- `cmd-enter-alt-screen` / `cmd-toggle-alt-screen`, queues `cmd-println` safely
+  -- while in framebuffer mode, and erases transient bottom chrome on clean exit.
+  config-hybrid :: ProgramConfig
+  config-hybrid = ProgramConfig
+    { pc-alt-screen = False
+    , pc-mouse-cell = True
+    , pc-mouse-all = False
+    , pc-bracketed-paste = True
+    , pc-focus-reporting = False
+    , pc-fps = 60
+    , pc-hide-cursor = True
+    , pc-profile = None
+    , pc-theme = theme-dark-bg
+    , pc-auto-theme = True
+    , pc-detect-bg = False
+    , pc-kitty-keyboard = False
+    , pc-kitty-events = False
+    , pc-probe-caps = False
+    , pc-auto-caps = True
+    , pc-clear-on-exit = True
+    }
+
+  config-alt-screen :: Bool -> ProgramConfig -> ProgramConfig
+  config-alt-screen v c = ProgramConfig
+    { pc-alt-screen = v, pc-mouse-cell = c.pc-mouse-cell, pc-mouse-all = c.pc-mouse-all
+    , pc-bracketed-paste = c.pc-bracketed-paste, pc-focus-reporting = c.pc-focus-reporting
+    , pc-fps = c.pc-fps, pc-hide-cursor = c.pc-hide-cursor
+    , pc-profile = c.pc-profile, pc-theme = c.pc-theme
+    , pc-auto-theme = c.pc-auto-theme, pc-detect-bg = c.pc-detect-bg
+    , pc-kitty-keyboard = c.pc-kitty-keyboard, pc-kitty-events = c.pc-kitty-events, pc-probe-caps = c.pc-probe-caps, pc-auto-caps = c.pc-auto-caps, pc-clear-on-exit = c.pc-clear-on-exit
+    }
+
+  config-mouse-cell :: Bool -> ProgramConfig -> ProgramConfig
+  config-mouse-cell v c = ProgramConfig
+    { pc-alt-screen = c.pc-alt-screen, pc-mouse-cell = v, pc-mouse-all = c.pc-mouse-all
+    , pc-bracketed-paste = c.pc-bracketed-paste, pc-focus-reporting = c.pc-focus-reporting
+    , pc-fps = c.pc-fps, pc-hide-cursor = c.pc-hide-cursor
+    , pc-profile = c.pc-profile, pc-theme = c.pc-theme
+    , pc-auto-theme = c.pc-auto-theme, pc-detect-bg = c.pc-detect-bg
+    , pc-kitty-keyboard = c.pc-kitty-keyboard, pc-kitty-events = c.pc-kitty-events, pc-probe-caps = c.pc-probe-caps, pc-auto-caps = c.pc-auto-caps, pc-clear-on-exit = c.pc-clear-on-exit
+    }
+
+  config-mouse-all :: Bool -> ProgramConfig -> ProgramConfig
+  config-mouse-all v c = ProgramConfig
+    { pc-alt-screen = c.pc-alt-screen, pc-mouse-cell = c.pc-mouse-cell, pc-mouse-all = v
+    , pc-bracketed-paste = c.pc-bracketed-paste, pc-focus-reporting = c.pc-focus-reporting
+    , pc-fps = c.pc-fps, pc-hide-cursor = c.pc-hide-cursor
+    , pc-profile = c.pc-profile, pc-theme = c.pc-theme
+    , pc-auto-theme = c.pc-auto-theme, pc-detect-bg = c.pc-detect-bg
+    , pc-kitty-keyboard = c.pc-kitty-keyboard, pc-kitty-events = c.pc-kitty-events, pc-probe-caps = c.pc-probe-caps, pc-auto-caps = c.pc-auto-caps, pc-clear-on-exit = c.pc-clear-on-exit
+    }
+
+  config-bracketed-paste :: Bool -> ProgramConfig -> ProgramConfig
+  config-bracketed-paste v c = ProgramConfig
+    { pc-alt-screen = c.pc-alt-screen, pc-mouse-cell = c.pc-mouse-cell, pc-mouse-all = c.pc-mouse-all
+    , pc-bracketed-paste = v, pc-focus-reporting = c.pc-focus-reporting
+    , pc-fps = c.pc-fps, pc-hide-cursor = c.pc-hide-cursor
+    , pc-profile = c.pc-profile, pc-theme = c.pc-theme
+    , pc-auto-theme = c.pc-auto-theme, pc-detect-bg = c.pc-detect-bg
+    , pc-kitty-keyboard = c.pc-kitty-keyboard, pc-kitty-events = c.pc-kitty-events, pc-probe-caps = c.pc-probe-caps, pc-auto-caps = c.pc-auto-caps, pc-clear-on-exit = c.pc-clear-on-exit
+    }
+
+  config-focus-reporting :: Bool -> ProgramConfig -> ProgramConfig
+  config-focus-reporting v c = ProgramConfig
+    { pc-alt-screen = c.pc-alt-screen, pc-mouse-cell = c.pc-mouse-cell, pc-mouse-all = c.pc-mouse-all
+    , pc-bracketed-paste = c.pc-bracketed-paste, pc-focus-reporting = v
+    , pc-fps = c.pc-fps, pc-hide-cursor = c.pc-hide-cursor
+    , pc-profile = c.pc-profile, pc-theme = c.pc-theme
+    , pc-auto-theme = c.pc-auto-theme, pc-detect-bg = c.pc-detect-bg
+    , pc-kitty-keyboard = c.pc-kitty-keyboard, pc-kitty-events = c.pc-kitty-events, pc-probe-caps = c.pc-probe-caps, pc-auto-caps = c.pc-auto-caps, pc-clear-on-exit = c.pc-clear-on-exit
+    }
+
+  config-fps :: Nat -> ProgramConfig -> ProgramConfig
+  config-fps v c = ProgramConfig
+    { pc-alt-screen = c.pc-alt-screen, pc-mouse-cell = c.pc-mouse-cell, pc-mouse-all = c.pc-mouse-all
+    , pc-bracketed-paste = c.pc-bracketed-paste, pc-focus-reporting = c.pc-focus-reporting
+    , pc-fps = v, pc-hide-cursor = c.pc-hide-cursor
+    , pc-profile = c.pc-profile, pc-theme = c.pc-theme
+    , pc-auto-theme = c.pc-auto-theme, pc-detect-bg = c.pc-detect-bg
+    , pc-kitty-keyboard = c.pc-kitty-keyboard, pc-kitty-events = c.pc-kitty-events, pc-probe-caps = c.pc-probe-caps, pc-auto-caps = c.pc-auto-caps, pc-clear-on-exit = c.pc-clear-on-exit
+    }
+
+  config-hide-cursor :: Bool -> ProgramConfig -> ProgramConfig
+  config-hide-cursor v c = ProgramConfig
+    { pc-alt-screen = c.pc-alt-screen, pc-mouse-cell = c.pc-mouse-cell, pc-mouse-all = c.pc-mouse-all
+    , pc-bracketed-paste = c.pc-bracketed-paste, pc-focus-reporting = c.pc-focus-reporting
+    , pc-fps = c.pc-fps, pc-hide-cursor = v
+    , pc-profile = c.pc-profile, pc-theme = c.pc-theme
+    , pc-auto-theme = c.pc-auto-theme, pc-detect-bg = c.pc-detect-bg
+    , pc-kitty-keyboard = c.pc-kitty-keyboard, pc-kitty-events = c.pc-kitty-events, pc-probe-caps = c.pc-probe-caps, pc-auto-caps = c.pc-auto-caps, pc-clear-on-exit = c.pc-clear-on-exit
+    }
+
+  config-profile :: ColorProfile -> ProgramConfig -> ProgramConfig
+  config-profile p c = ProgramConfig
+    { pc-alt-screen = c.pc-alt-screen, pc-mouse-cell = c.pc-mouse-cell, pc-mouse-all = c.pc-mouse-all
+    , pc-bracketed-paste = c.pc-bracketed-paste, pc-focus-reporting = c.pc-focus-reporting
+    , pc-fps = c.pc-fps, pc-hide-cursor = c.pc-hide-cursor
+    , pc-profile = Some p, pc-theme = c.pc-theme
+    , pc-auto-theme = c.pc-auto-theme, pc-detect-bg = c.pc-detect-bg
+    , pc-kitty-keyboard = c.pc-kitty-keyboard, pc-kitty-events = c.pc-kitty-events, pc-probe-caps = c.pc-probe-caps, pc-auto-caps = c.pc-auto-caps, pc-clear-on-exit = c.pc-clear-on-exit
+    }
+
+  config-theme :: ColorTheme -> ProgramConfig -> ProgramConfig
+  config-theme t c = ProgramConfig
+    { pc-alt-screen = c.pc-alt-screen, pc-mouse-cell = c.pc-mouse-cell, pc-mouse-all = c.pc-mouse-all
+    , pc-bracketed-paste = c.pc-bracketed-paste, pc-focus-reporting = c.pc-focus-reporting
+    , pc-fps = c.pc-fps, pc-hide-cursor = c.pc-hide-cursor
+    , pc-profile = c.pc-profile, pc-theme = t
+    , pc-auto-theme = False, pc-detect-bg = False
+    , pc-kitty-keyboard = c.pc-kitty-keyboard, pc-kitty-events = c.pc-kitty-events, pc-probe-caps = c.pc-probe-caps, pc-auto-caps = c.pc-auto-caps, pc-clear-on-exit = c.pc-clear-on-exit
+    }
+
+  -- | Enable/disable zero-latency `COLORFGBG` dark/light auto-detection.
+  config-auto-theme :: Bool -> ProgramConfig -> ProgramConfig
+  config-auto-theme v c = ProgramConfig
+    { pc-alt-screen = c.pc-alt-screen, pc-mouse-cell = c.pc-mouse-cell, pc-mouse-all = c.pc-mouse-all
+    , pc-bracketed-paste = c.pc-bracketed-paste, pc-focus-reporting = c.pc-focus-reporting
+    , pc-fps = c.pc-fps, pc-hide-cursor = c.pc-hide-cursor
+    , pc-profile = c.pc-profile, pc-theme = c.pc-theme
+    , pc-auto-theme = v, pc-detect-bg = c.pc-detect-bg
+    , pc-kitty-keyboard = c.pc-kitty-keyboard, pc-kitty-events = c.pc-kitty-events, pc-probe-caps = c.pc-probe-caps, pc-auto-caps = c.pc-auto-caps, pc-clear-on-exit = c.pc-clear-on-exit
+    }
+
+  -- | Enable/disable active OSC 11 background RGB probing on startup (60ms max timeout).
+  config-detect-bg :: Bool -> ProgramConfig -> ProgramConfig
+  config-detect-bg v c = ProgramConfig
+    { pc-alt-screen = c.pc-alt-screen, pc-mouse-cell = c.pc-mouse-cell, pc-mouse-all = c.pc-mouse-all
+    , pc-bracketed-paste = c.pc-bracketed-paste, pc-focus-reporting = c.pc-focus-reporting
+    , pc-fps = c.pc-fps, pc-hide-cursor = c.pc-hide-cursor
+    , pc-profile = c.pc-profile, pc-theme = c.pc-theme
+    , pc-auto-theme = c.pc-auto-theme, pc-detect-bg = v
+    , pc-kitty-keyboard = c.pc-kitty-keyboard, pc-kitty-events = c.pc-kitty-events, pc-probe-caps = c.pc-probe-caps, pc-auto-caps = c.pc-auto-caps, pc-clear-on-exit = c.pc-clear-on-exit
+    }
+
+  -- | Enable/disable Kitty keyboard disambiguation (`CSI > 1 u` / `CSI < u`).
+  config-kitty-keyboard :: Bool -> ProgramConfig -> ProgramConfig
+  config-kitty-keyboard v c = ProgramConfig
+    { pc-alt-screen = c.pc-alt-screen, pc-mouse-cell = c.pc-mouse-cell, pc-mouse-all = c.pc-mouse-all
+    , pc-bracketed-paste = c.pc-bracketed-paste, pc-focus-reporting = c.pc-focus-reporting
+    , pc-fps = c.pc-fps, pc-hide-cursor = c.pc-hide-cursor
+    , pc-profile = c.pc-profile, pc-theme = c.pc-theme
+    , pc-auto-theme = c.pc-auto-theme, pc-detect-bg = c.pc-detect-bg
+    , pc-kitty-keyboard = v, pc-kitty-events = c.pc-kitty-events, pc-probe-caps = c.pc-probe-caps, pc-auto-caps = c.pc-auto-caps, pc-clear-on-exit = c.pc-clear-on-exit
+    }
+
+  -- | Enable/disable Kitty keyboard press/repeat/release event reporting (`CSI > 3 u`).
+  config-kitty-keyboard-events :: Bool -> ProgramConfig -> ProgramConfig
+  config-kitty-keyboard-events v c = ProgramConfig
+    { pc-alt-screen = c.pc-alt-screen, pc-mouse-cell = c.pc-mouse-cell, pc-mouse-all = c.pc-mouse-all
+    , pc-bracketed-paste = c.pc-bracketed-paste, pc-focus-reporting = c.pc-focus-reporting
+    , pc-fps = c.pc-fps, pc-hide-cursor = c.pc-hide-cursor
+    , pc-profile = c.pc-profile, pc-theme = c.pc-theme
+    , pc-auto-theme = c.pc-auto-theme, pc-detect-bg = c.pc-detect-bg
+    , pc-kitty-keyboard = v || c.pc-kitty-keyboard, pc-kitty-events = v, pc-probe-caps = c.pc-probe-caps, pc-auto-caps = c.pc-auto-caps, pc-clear-on-exit = c.pc-clear-on-exit
+    }
+
+  -- | Enable/disable active startup terminal capability probing (DA1 / DECRQM / Kitty / OSC 11).
+  config-probe-capabilities :: Bool -> ProgramConfig -> ProgramConfig
+  config-probe-capabilities v c = ProgramConfig
+    { pc-alt-screen = c.pc-alt-screen, pc-mouse-cell = c.pc-mouse-cell, pc-mouse-all = c.pc-mouse-all
+    , pc-bracketed-paste = c.pc-bracketed-paste, pc-focus-reporting = c.pc-focus-reporting
+    , pc-fps = c.pc-fps, pc-hide-cursor = c.pc-hide-cursor
+    , pc-profile = c.pc-profile, pc-theme = c.pc-theme
+    , pc-auto-theme = c.pc-auto-theme, pc-detect-bg = c.pc-detect-bg
+    , pc-kitty-keyboard = c.pc-kitty-keyboard, pc-kitty-events = c.pc-kitty-events, pc-probe-caps = v, pc-auto-caps = c.pc-auto-caps, pc-clear-on-exit = c.pc-clear-on-exit
+    }
+
+  -- | Enable/disable automatic capability-gating of terminal modes on startup (default `True`).
+  config-auto-capabilities :: Bool -> ProgramConfig -> ProgramConfig
+  config-auto-capabilities v c = ProgramConfig
+    { pc-alt-screen = c.pc-alt-screen, pc-mouse-cell = c.pc-mouse-cell, pc-mouse-all = c.pc-mouse-all
+    , pc-bracketed-paste = c.pc-bracketed-paste, pc-focus-reporting = c.pc-focus-reporting
+    , pc-fps = c.pc-fps, pc-hide-cursor = c.pc-hide-cursor
+    , pc-profile = c.pc-profile, pc-theme = c.pc-theme
+    , pc-auto-theme = c.pc-auto-theme, pc-detect-bg = c.pc-detect-bg
+    , pc-kitty-keyboard = c.pc-kitty-keyboard, pc-kitty-events = c.pc-kitty-events, pc-probe-caps = c.pc-probe-caps, pc-auto-caps = v, pc-clear-on-exit = c.pc-clear-on-exit
+    }
+
+  -- | Erase transient inline bottom chrome on program exit while keeping all
+  -- committed scrollback lines intact.
+  config-clear-on-exit :: Bool -> ProgramConfig -> ProgramConfig
+  config-clear-on-exit v c = ProgramConfig
+    { pc-alt-screen = c.pc-alt-screen, pc-mouse-cell = c.pc-mouse-cell, pc-mouse-all = c.pc-mouse-all
+    , pc-bracketed-paste = c.pc-bracketed-paste, pc-focus-reporting = c.pc-focus-reporting
+    , pc-fps = c.pc-fps, pc-hide-cursor = c.pc-hide-cursor
+    , pc-profile = c.pc-profile, pc-theme = c.pc-theme
+    , pc-auto-theme = c.pc-auto-theme, pc-detect-bg = c.pc-detect-bg
+    , pc-kitty-keyboard = c.pc-kitty-keyboard, pc-kitty-events = c.pc-kitty-events, pc-probe-caps = c.pc-probe-caps, pc-auto-caps = c.pc-auto-caps, pc-clear-on-exit = v
+    }
+
+  -- | Adapt `ProgramConfig` to detected `TermCapabilities`:
+  --   * suppresses alt-screen, mouse, bracketed-paste, and focus reporting when unsupported (`dumb`/`vt100`/`linux`)
+  --   * auto-enables Kitty keyboard disambiguation (`CSI > 1 u`) on Kitty/Ghostty/WezTerm/Foot
+  --   * fills `pc-profile` from `caps.tc-profile` when unset
+  config-from-capabilities :: TermCapabilities -> ProgramConfig -> ProgramConfig
+  config-from-capabilities caps c =
+    let interactive-ok = caps.tc-mouse || caps.tc-alt-screen in
+    ProgramConfig
+      { pc-alt-screen = c.pc-alt-screen && caps.tc-alt-screen
+      , pc-mouse-cell = c.pc-mouse-cell && caps.tc-mouse
+      , pc-mouse-all = c.pc-mouse-all && caps.tc-mouse
+      , pc-bracketed-paste = c.pc-bracketed-paste && interactive-ok
+      , pc-focus-reporting = c.pc-focus-reporting && interactive-ok
+      , pc-fps = c.pc-fps
+      , pc-hide-cursor = c.pc-hide-cursor && interactive-ok
+      , pc-profile = case c.pc-profile of Some p -> Some p; None -> Some caps.tc-profile
+      , pc-theme = c.pc-theme
+      , pc-auto-theme = c.pc-auto-theme
+      , pc-detect-bg = c.pc-detect-bg
+      , pc-kitty-keyboard = c.pc-kitty-keyboard || caps.tc-kitty-keyboard
+      , pc-kitty-events = c.pc-kitty-events
+      , pc-probe-caps = c.pc-probe-caps
+      , pc-auto-caps = c.pc-auto-caps
+      , pc-clear-on-exit = c.pc-clear-on-exit
+      }
+
+  -- ------------------------------------------------------------------
+  -- App definition (Elm Architecture)
+  -- ------------------------------------------------------------------
+
+  record App model msg where
+    app-init :: (model, Cmd msg)
+    app-update :: msg -> model -> (model, Cmd msg)
+    app-on-event :: Event -> Option msg
+    app-view :: model -> View
+
+  app-new :: forall model msg.
+    (model, Cmd msg)
+    -> (msg -> model -> (model, Cmd msg))
+    -> (Event -> Option msg)
+    -> (model -> View)
+    -> App model msg
+  app-new init-val upd on-ev vw = App
+    { app-init = init-val
+    , app-update = upd
+    , app-on-event = on-ev
+    , app-view = vw
+    }
+
+  -- ------------------------------------------------------------------
+  -- Runtime execution state & OS command helpers
+  -- ------------------------------------------------------------------
+
+  record PendingTick msg where
+    pt-due-ms :: Nat
+    pt-mk :: Nat -> msg
+
+  record RuntimeState model msg where
+    rs-model :: model
+    rs-quit :: Bool
+    rs-alt-screen :: Bool
+    rs-size :: TermSize
+    rs-profile :: ColorProfile
+    rs-theme :: ColorTheme
+    rs-prev-buf :: Option Buffer
+    rs-inline-lines :: Nat
+    rs-inline-cursor-row :: Nat
+    rs-pending-scroll :: List String
+    rs-ticks :: List (PendingTick msg)
+    rs-queued-msgs :: List msg
+    rs-raw :: RawState
+    rs-winch :: WinchWatcher
+    rs-cfg :: ProgramConfig
+    rs-caps :: TermCapabilities
+    rs-input :: InputParser
+    rs-esc-since :: Option Nat
+    rs-needs-redraw :: Bool
+
+  rt-set-quit :: forall model msg. Bool -> RuntimeState model msg -> RuntimeState model msg
+  rt-set-quit q st = RuntimeState
+    { rs-model = st.rs-model, rs-quit = q, rs-alt-screen = st.rs-alt-screen
+    , rs-size = st.rs-size, rs-profile = st.rs-profile, rs-theme = st.rs-theme
+    , rs-prev-buf = st.rs-prev-buf, rs-inline-lines = st.rs-inline-lines
+    , rs-inline-cursor-row = st.rs-inline-cursor-row, rs-pending-scroll = st.rs-pending-scroll
+    , rs-ticks = st.rs-ticks, rs-queued-msgs = st.rs-queued-msgs
+    , rs-raw = st.rs-raw, rs-winch = st.rs-winch, rs-cfg = st.rs-cfg
+    , rs-caps = st.rs-caps, rs-input = st.rs-input, rs-esc-since = st.rs-esc-since
+    , rs-needs-redraw = st.rs-needs-redraw
+    }
+
+  rt-set-input :: forall model msg. InputParser -> Option Nat -> RuntimeState model msg -> RuntimeState model msg
+  rt-set-input inp esc-t st = RuntimeState
+    { rs-model = st.rs-model, rs-quit = st.rs-quit, rs-alt-screen = st.rs-alt-screen
+    , rs-size = st.rs-size, rs-profile = st.rs-profile, rs-theme = st.rs-theme
+    , rs-prev-buf = st.rs-prev-buf, rs-inline-lines = st.rs-inline-lines
+    , rs-inline-cursor-row = st.rs-inline-cursor-row, rs-pending-scroll = st.rs-pending-scroll
+    , rs-ticks = st.rs-ticks, rs-queued-msgs = st.rs-queued-msgs
+    , rs-raw = st.rs-raw, rs-winch = st.rs-winch, rs-cfg = st.rs-cfg
+    , rs-caps = st.rs-caps, rs-input = inp, rs-esc-since = esc-t
+    , rs-needs-redraw = st.rs-needs-redraw
+    }
+
+  rt-push-msg :: forall model msg. msg -> RuntimeState model msg -> RuntimeState model msg
+  rt-push-msg m st = RuntimeState
+    { rs-model = st.rs-model, rs-quit = st.rs-quit, rs-alt-screen = st.rs-alt-screen
+    , rs-size = st.rs-size, rs-profile = st.rs-profile, rs-theme = st.rs-theme
+    , rs-prev-buf = st.rs-prev-buf, rs-inline-lines = st.rs-inline-lines
+    , rs-inline-cursor-row = st.rs-inline-cursor-row, rs-pending-scroll = st.rs-pending-scroll
+    , rs-ticks = st.rs-ticks, rs-queued-msgs = append-list st.rs-queued-msgs [m]
+    , rs-raw = st.rs-raw, rs-winch = st.rs-winch, rs-cfg = st.rs-cfg
+    , rs-caps = st.rs-caps, rs-input = st.rs-input, rs-esc-since = st.rs-esc-since
+    , rs-needs-redraw = True
+    }
+
+  now-ms :: forall r. using (io :: Io r) => Unit ->{IO r} Nat
+  now-ms _u = (clock-monotonic-ns ()) / 1000000
+
+  append-list :: forall a. List a -> List a -> List a
+  append-list xs ys = case xs of
+    Nil -> ys
+    Cons a rest -> Cons a (append-list rest ys)
+
+  format-proc-err :: ProcessError -> String
+  format-proc-err e = case e of
+    ProcessNotFound -> "process not found"
+    ProcessPermissionDenied -> "permission denied"
+    ProcessInvalidArgument -> "invalid argument"
+    ProcessIoError -> "process I/O error"
+
+  format-fs-err :: FsError -> String
+  format-fs-err e = case e of
+    NotFound -> "file not found"
+    PermissionDenied -> "permission denied"
+    AlreadyExists -> "already exists"
+    NotADirectory -> "not a directory"
+    IsADirectory -> "is a directory"
+    InvalidName -> "invalid path"
+    IoError -> "filesystem I/O error"
+
+  run-shell-io :: forall r. using (io :: Io r) => String -> List String ->{IO r, Diverge} Result String (Int, String)
+  run-shell-io prog args =
+    case process-run (command (path-from-string prog) args) "" of
+      Err e -> Err (format-proc-err e)
+      Ok (code, bs) ->
+        let txt = case string-from-bytes bs of
+              Some s -> s
+              None -> ""
+        in Ok (nat-to-int code, txt)
+
+  run-read-file-io :: forall r. using (io :: Io r) => String ->{IO r} Result String String
+  run-read-file-io path =
+    case fs-read (path-from-string path) of
+      Err e -> Err (format-fs-err e)
+      Ok bs -> case string-from-bytes bs of
+        Some s -> Ok s
+        None -> Err "invalid UTF-8"
+
+  default-request-handler :: forall r. using (io :: Io r) => String -> String ->{IO r, Diverge} Result String String
+  default-request-handler tag payload =
+    if tag == "env" then
+      case term-env payload of
+        Some v -> Ok v
+        None -> Err (string-concat "unset env var: " payload)
+    else if tag == "fs-read" then
+      run-read-file-io payload
+    else if tag == "sh" then
+      case run-shell-io "/bin/sh" ["-c", payload] of
+        Err e -> Err e
+        Ok (_code, out) -> Ok out
+    else Err (string-concat "unhandled request tag: " tag)
+
+  -- Physical terminal rows occupied by one ANSI-styled logical line at terminal `width`.
+  -- Matches VT100/xterm deferred-wrap (`xenl`): width == w fits on 1 row, w + 1 wraps to 2 rows.
+  line-visual-rows :: Nat -> String -> Nat
+  line-visual-rows width line =
+    if width == 0 then 1
+    else
+      let vis = visible-width line in
+      if vis <= width then 1
+      else case checked-div (saturating-sub vis 1) width of
+        Some q -> q + 1
+        None -> 1
+
+  lines-visual-rows-loop :: Nat -> List String -> Nat -> Nat
+  lines-visual-rows-loop width ls acc = case ls of
+    Nil -> acc
+    Cons l rest -> lines-visual-rows-loop width rest (acc + line-visual-rows width l)
+
+  lines-visual-rows :: Nat -> List String -> Nat
+  lines-visual-rows width ls = lines-visual-rows-loop width ls 0
+
+  logical-to-visual-row-loop :: Nat -> List String -> Nat -> Nat -> Nat
+  logical-to-visual-row-loop width ls rem acc =
+    if rem == 0 then acc
+    else case ls of
+      Nil -> acc
+      Cons l rest -> logical-to-visual-row-loop width rest (saturating-sub rem 1) (acc + line-visual-rows width l)
+
+  logical-to-visual-row :: Nat -> List String -> Nat -> Nat
+  logical-to-visual-row width ls idx = logical-to-visual-row-loop width ls idx 0
+
+  -- Rewind from the current inline cursor row back to the top of the inline view and clear below.
+  inline-erase-seq :: forall model msg. RuntimeState model msg -> String
+  inline-erase-seq st =
+    if st.rs-inline-lines == 0 then ""
+    else
+      let rewind = if st.rs-inline-cursor-row > 0 then cursor-up st.rs-inline-cursor-row else "" in
+      string-concat-all [rewind, "\u{d}", clear-screen-below]
+
+  -- Format one or more scrollback lines for raw-mode primary screen emission
+  -- (normalizes embedded newlines to `\r\n` and resets SGR at every line boundary).
+  format-scroll-one :: String -> String
+  format-scroll-one line =
+    let parts = split-lines line in
+    let sep = string-concat sgr-reset "\u{d}\n" in
+    string-concat (string-join parts sep) sep
+
+  format-scroll-loop :: List String -> List String -> String
+  format-scroll-loop ls acc = case ls of
+    Nil -> string-concat-all (reverse acc)
+    Cons l rest -> format-scroll-loop rest (Cons (format-scroll-one l) acc)
+
+  format-scroll-lines :: List String -> String
+  format-scroll-lines ls = case ls of
+    Nil -> ""
+    _ -> format-scroll-loop ls Nil
+
+  mouse-enable-seq :: ProgramConfig -> String
+  mouse-enable-seq cfg =
+    if cfg.pc-mouse-all then mouse-enable-all
+    else if cfg.pc-mouse-cell then mouse-enable-cell
+    else ""
+
+  mouse-disable-seq :: ProgramConfig -> String
+  mouse-disable-seq cfg =
+    if cfg.pc-mouse-all || cfg.pc-mouse-cell then mouse-disable else ""
+
+  -- Terminal mode enter/leave sequences shared by startup, shutdown, CmdExec, and suspend.
+  -- Mouse capture is mode-scoped: active in fullscreen framebuffer mode (`use-alt == True`),
+  -- off in inline scrolling mode so native scrollback wheel & click-drag text selection work.
+  term-enter-seq :: ProgramConfig -> Bool -> String
+  term-enter-seq cfg use-alt = string-concat-all
+    [ if use-alt then alt-screen-enter else ""
+    , if cfg.pc-hide-cursor then cursor-hide else ""
+    , if use-alt then mouse-enable-seq cfg else ""
+    , if cfg.pc-bracketed-paste then bracketed-paste-enable else ""
+    , if cfg.pc-focus-reporting then focus-reporting-enable else ""
+    , if cfg.pc-kitty-events then kitty-keyboard-push 3
+      else if cfg.pc-kitty-keyboard then kitty-keyboard-push 1
+      else ""
+    ]
+
+  term-leave-seq :: ProgramConfig -> Bool -> Bool -> String
+  term-leave-seq cfg use-alt final-newline = string-concat-all
+    [ sgr-reset
+    , if cfg.pc-kitty-keyboard || cfg.pc-kitty-events then kitty-keyboard-pop else ""
+    , if cfg.pc-focus-reporting then focus-reporting-disable else ""
+    , if cfg.pc-bracketed-paste then bracketed-paste-disable else ""
+    , if use-alt then mouse-disable-seq cfg else ""
+    , cursor-shape CursorBlock
+    , cursor-show
+    , if use-alt then alt-screen-exit else if final-newline then "\u{d}\n" else ""
+    ]
+
+  -- Clean final teardown: exits alt-screen if active, flushes any queued scrollback lines,
+  -- and either erases ephemeral inline chrome (`pc-clear-on-exit`) or advances safely below it.
+  term-teardown-final :: forall r model msg. using (io :: Io r) => ProgramConfig -> RuntimeState model msg ->{IO r} Unit
+  term-teardown-final cfg st =
+    if st.rs-alt-screen then
+      let flushed = format-scroll-lines st.rs-pending-scroll in
+      term-write-str (string-concat (term-leave-seq cfg True False) flushed)
+    else if cfg.pc-clear-on-exit then
+      let erase = inline-erase-seq st in
+      let leave = term-leave-seq cfg False False in
+      term-write-str (string-concat erase leave)
+    else
+      let below = if st.rs-inline-lines > 0 then
+                    let last-row = saturating-sub st.rs-inline-lines 1 in
+                    cursor-down (saturating-sub last-row st.rs-inline-cursor-row)
+                  else ""
+      in
+      let leave = term-leave-seq cfg False (st.rs-inline-lines > 0) in
+      term-write-str (string-concat below leave)
+
+  -- Atomically transition from inline scrolling mode into the fullscreen 2D framebuffer.
+  -- Erases inline chrome on the primary screen BEFORE switching buffers, then enters
+  -- alt-screen and enables mode-scoped mouse tracking. Gracefully stays inline if the
+  -- terminal lacks alt-screen support (`not tc-alt-screen`).
+  enter-framebuffer :: forall r model msg. using (io :: Io r) => RuntimeState model msg ->{IO r} RuntimeState model msg
+  enter-framebuffer st =
+    if st.rs-alt-screen then st
+    else if not st.rs-caps.tc-alt-screen then
+      RuntimeState
+        { rs-model = st.rs-model, rs-quit = st.rs-quit, rs-alt-screen = False
+        , rs-size = st.rs-size, rs-profile = st.rs-profile, rs-theme = st.rs-theme
+        , rs-prev-buf = None, rs-inline-lines = st.rs-inline-lines
+        , rs-inline-cursor-row = st.rs-inline-cursor-row, rs-pending-scroll = st.rs-pending-scroll
+        , rs-ticks = st.rs-ticks, rs-queued-msgs = st.rs-queued-msgs
+        , rs-raw = st.rs-raw, rs-winch = st.rs-winch, rs-cfg = st.rs-cfg
+        , rs-caps = st.rs-caps, rs-input = st.rs-input, rs-esc-since = st.rs-esc-since
+        , rs-needs-redraw = True
+        }
+    else
+      let sb = if st.rs-caps.tc-sync-output then sync-output-begin else "" in
+      let se = if st.rs-caps.tc-sync-output then sync-output-end else "" in
+      let erase = inline-erase-seq st in
+      let hide = if st.rs-cfg.pc-hide-cursor then cursor-hide else "" in
+      let seq = string-concat-all
+            [ sb, erase, sgr-reset, alt-screen-enter
+            , mouse-enable-seq st.rs-cfg
+            , cursor-home, clear-screen, hide, se
+            ]
+      in
+      let _u = term-write-str seq in
+      RuntimeState
+        { rs-model = st.rs-model, rs-quit = st.rs-quit, rs-alt-screen = True
+        , rs-size = st.rs-size, rs-profile = st.rs-profile, rs-theme = st.rs-theme
+        , rs-prev-buf = None, rs-inline-lines = 0
+        , rs-inline-cursor-row = 0, rs-pending-scroll = st.rs-pending-scroll
+        , rs-ticks = st.rs-ticks, rs-queued-msgs = st.rs-queued-msgs
+        , rs-raw = st.rs-raw, rs-winch = st.rs-winch, rs-cfg = st.rs-cfg
+        , rs-caps = st.rs-caps, rs-input = st.rs-input, rs-esc-since = st.rs-esc-since
+        , rs-needs-redraw = True
+        }
+
+  -- Atomically transition from the fullscreen 2D framebuffer back to inline scrolling mode.
+  -- Disables mode-scoped mouse capture, restores the primary screen, and flushes any
+  -- scrollback lines queued while in framebuffer mode in exact arrival order.
+  exit-framebuffer :: forall r model msg. using (io :: Io r) => RuntimeState model msg ->{IO r} RuntimeState model msg
+  exit-framebuffer st =
+    if not st.rs-alt-screen then st
+    else
+      let sb = if st.rs-caps.tc-sync-output then sync-output-begin else "" in
+      let se = if st.rs-caps.tc-sync-output then sync-output-end else "" in
+      let cur = if st.rs-cfg.pc-hide-cursor then cursor-hide else cursor-show in
+      let flushed = format-scroll-lines st.rs-pending-scroll in
+      let seq = string-concat-all
+            [ sb, sgr-reset
+            , mouse-disable-seq st.rs-cfg
+            , cursor-shape CursorBlock, cur
+            , alt-screen-exit
+            , flushed, se
+            ]
+      in
+      let _u = term-write-str seq in
+      RuntimeState
+        { rs-model = st.rs-model, rs-quit = st.rs-quit, rs-alt-screen = False
+        , rs-size = st.rs-size, rs-profile = st.rs-profile, rs-theme = st.rs-theme
+        , rs-prev-buf = None, rs-inline-lines = 0
+        , rs-inline-cursor-row = 0, rs-pending-scroll = Nil
+        , rs-ticks = st.rs-ticks, rs-queued-msgs = st.rs-queued-msgs
+        , rs-raw = st.rs-raw, rs-winch = st.rs-winch, rs-cfg = st.rs-cfg
+        , rs-caps = st.rs-caps, rs-input = st.rs-input, rs-esc-since = st.rs-esc-since
+        , rs-needs-redraw = True
+        }
+
+  -- Commit lines to native primary scrollback (erasing inline chrome first in inline mode,
+  -- or buffering in arrival order while in framebuffer mode to flush atomically on exit).
+  commit-scroll-lines :: forall r model msg. using (io :: Io r) => List String -> RuntimeState model msg ->{IO r} RuntimeState model msg
+  commit-scroll-lines ls st = case ls of
+    Nil -> st
+    _ ->
+      if st.rs-alt-screen then
+        RuntimeState
+          { rs-model = st.rs-model, rs-quit = st.rs-quit, rs-alt-screen = st.rs-alt-screen
+          , rs-size = st.rs-size, rs-profile = st.rs-profile, rs-theme = st.rs-theme
+          , rs-prev-buf = st.rs-prev-buf, rs-inline-lines = st.rs-inline-lines
+          , rs-inline-cursor-row = st.rs-inline-cursor-row
+          , rs-pending-scroll = append-list st.rs-pending-scroll ls
+          , rs-ticks = st.rs-ticks, rs-queued-msgs = st.rs-queued-msgs
+          , rs-raw = st.rs-raw, rs-winch = st.rs-winch, rs-cfg = st.rs-cfg
+          , rs-caps = st.rs-caps, rs-input = st.rs-input, rs-esc-since = st.rs-esc-since
+          , rs-needs-redraw = st.rs-needs-redraw
+          }
+      else
+        let sb = if st.rs-caps.tc-sync-output then sync-output-begin else "" in
+        let se = if st.rs-caps.tc-sync-output then sync-output-end else "" in
+        let erase = inline-erase-seq st in
+        let payload = format-scroll-lines ls in
+        let _u = term-write-str (string-concat-all [sb, erase, payload, se]) in
+        RuntimeState
+          { rs-model = st.rs-model, rs-quit = st.rs-quit, rs-alt-screen = st.rs-alt-screen
+          , rs-size = st.rs-size, rs-profile = st.rs-profile, rs-theme = st.rs-theme
+          , rs-prev-buf = st.rs-prev-buf, rs-inline-lines = 0
+          , rs-inline-cursor-row = 0, rs-pending-scroll = st.rs-pending-scroll
+          , rs-ticks = st.rs-ticks, rs-queued-msgs = st.rs-queued-msgs
+          , rs-raw = st.rs-raw, rs-winch = st.rs-winch, rs-cfg = st.rs-cfg
+          , rs-caps = st.rs-caps, rs-input = st.rs-input, rs-esc-since = st.rs-esc-since
+          , rs-needs-redraw = True
+          }
+
+  -- Suspend the TUI, hand the foreground TTY to `prog args`, and restore cleanly.
+  run-exec-foreground :: forall r model msg. using (io :: Io r) => String -> List String -> (Int -> msg) -> RuntimeState model msg ->{IO r} RuntimeState model msg
+  run-exec-foreground prog args on-done st =
+    let pre-erase = if st.rs-alt-screen then "" else inline-erase-seq st in
+    let _leave = term-write-str (string-concat pre-erase (term-leave-seq st.rs-cfg st.rs-alt-screen False)) in
+    let _unraw = term-exit-raw st.rs-raw in
+    -- Release signal watcher before spawning child so vim/less/etc. get normal signals.
+    let _unwatch = term-unwatch-winch st.rs-winch in
+    let code = term-exec-foreground prog args in
+    let new-winch = term-watch-winch () in
+    let new-raw = term-enter-raw () in
+    let _reenter = term-write-str (term-enter-seq st.rs-cfg st.rs-alt-screen) in
+    let new-sz = term-size () in
+    RuntimeState
+      { rs-model = st.rs-model, rs-quit = st.rs-quit, rs-alt-screen = st.rs-alt-screen
+      , rs-size = new-sz, rs-profile = st.rs-profile, rs-theme = st.rs-theme
+      , rs-prev-buf = None, rs-inline-lines = 0
+      , rs-inline-cursor-row = 0, rs-pending-scroll = st.rs-pending-scroll
+      , rs-ticks = st.rs-ticks
+      , rs-queued-msgs = append-list st.rs-queued-msgs [on-done code]
+      , rs-raw = new-raw, rs-winch = new-winch, rs-cfg = st.rs-cfg
+      , rs-caps = st.rs-caps, rs-input = input-parser-new, rs-esc-since = None
+      , rs-needs-redraw = True
+      }
+
+  -- Cleanly leave the TUI, stop the process (`SIGSTOP`), and restore on `SIGCONT` / `fg`.
+  run-suspend-self :: forall r model msg. using (io :: Io r) => App model msg -> RuntimeState model msg ->{IO r} RuntimeState model msg
+  run-suspend-self app st =
+    let pre-erase = if st.rs-alt-screen then "" else inline-erase-seq st in
+    let _leave = term-write-str (string-concat pre-erase (term-leave-seq st.rs-cfg st.rs-alt-screen False)) in
+    let _unraw = term-exit-raw st.rs-raw in
+    let _unwatch = term-unwatch-winch st.rs-winch in
+    let _stop = term-suspend-self () in
+    let new-winch = term-watch-winch () in
+    let new-raw = term-enter-raw () in
+    let _reenter = term-write-str (term-enter-seq st.rs-cfg st.rs-alt-screen) in
+    let new-sz = term-size () in
+    let st1 = RuntimeState
+          { rs-model = st.rs-model, rs-quit = st.rs-quit, rs-alt-screen = st.rs-alt-screen
+          , rs-size = new-sz, rs-profile = st.rs-profile, rs-theme = st.rs-theme
+          , rs-prev-buf = None, rs-inline-lines = 0
+          , rs-inline-cursor-row = 0, rs-pending-scroll = st.rs-pending-scroll
+          , rs-ticks = st.rs-ticks, rs-queued-msgs = st.rs-queued-msgs
+          , rs-raw = new-raw, rs-winch = new-winch, rs-cfg = st.rs-cfg
+          , rs-caps = st.rs-caps, rs-input = input-parser-new, rs-esc-since = None
+          , rs-needs-redraw = True
+          }
+    in dispatch-events app [EventResize new-sz.ts-width new-sz.ts-height] st1
+
+  -- ------------------------------------------------------------------
+  -- Synchronous command executor (`run-program` / `run-program-with`)
+  -- ------------------------------------------------------------------
+
+  exec-cmd :: forall r model msg. using (io :: Io r) => App model msg -> Cmd msg -> Nat -> RuntimeState model msg ->{IO r, Diverge} RuntimeState model msg
+  exec-cmd app cmd cur-ms st = case cmd of
+    CmdNone -> st
+    CmdQuit -> rt-set-quit True st
+    CmdBatch a b -> exec-cmd app b cur-ms (exec-cmd app a cur-ms st)
+    CmdSequence a b -> exec-cmd app b cur-ms (exec-cmd app a cur-ms st)
+    CmdTick delay mk ->
+      let tick = PendingTick { pt-due-ms = cur-ms + delay, pt-mk = mk } in
+      RuntimeState
+        { rs-model = st.rs-model, rs-quit = st.rs-quit, rs-alt-screen = st.rs-alt-screen
+        , rs-size = st.rs-size, rs-profile = st.rs-profile, rs-theme = st.rs-theme
+        , rs-prev-buf = st.rs-prev-buf, rs-inline-lines = st.rs-inline-lines
+        , rs-inline-cursor-row = st.rs-inline-cursor-row, rs-pending-scroll = st.rs-pending-scroll
+        , rs-ticks = Cons tick st.rs-ticks, rs-queued-msgs = st.rs-queued-msgs
+        , rs-raw = st.rs-raw, rs-winch = st.rs-winch, rs-cfg = st.rs-cfg
+        , rs-caps = st.rs-caps, rs-input = st.rs-input, rs-esc-since = st.rs-esc-since
+        , rs-needs-redraw = st.rs-needs-redraw
+        }
+    CmdMsg m -> rt-push-msg m st
+    CmdSetTitle title ->
+      let _u = term-write-str (set-window-title title) in st
+    CmdEnterAltScreen -> enter-framebuffer st
+    CmdExitAltScreen -> exit-framebuffer st
+    CmdToggleAltScreen ->
+      if st.rs-alt-screen then exit-framebuffer st else enter-framebuffer st
+    CmdClearScreen ->
+      let _u = term-write-str (string-concat cursor-home clear-screen) in
+      RuntimeState
+        { rs-model = st.rs-model, rs-quit = st.rs-quit, rs-alt-screen = st.rs-alt-screen
+        , rs-size = st.rs-size, rs-profile = st.rs-profile, rs-theme = st.rs-theme
+        , rs-prev-buf = None, rs-inline-lines = 0
+        , rs-inline-cursor-row = 0, rs-pending-scroll = st.rs-pending-scroll
+        , rs-ticks = st.rs-ticks, rs-queued-msgs = st.rs-queued-msgs
+        , rs-raw = st.rs-raw, rs-winch = st.rs-winch, rs-cfg = st.rs-cfg
+        , rs-caps = st.rs-caps, rs-input = st.rs-input, rs-esc-since = st.rs-esc-since
+        , rs-needs-redraw = True
+        }
+    CmdPrintln line -> commit-scroll-lines [line] st
+    CmdPrintLines ls -> commit-scroll-lines ls st
+    CmdCursorHide ->
+      let _u = term-write-str cursor-hide in st
+    CmdCursorShow ->
+      let _u = term-write-str cursor-show in st
+    CmdCopyClipboard text ->
+      let _u = term-write-str (term-wrap-passthrough st.rs-caps (osc52-copy text)) in st
+    CmdBell ->
+      let _u = term-write-str bell in st
+    CmdSuspend ->
+      run-suspend-self app st
+    CmdExec prog args on-done ->
+      run-exec-foreground prog args on-done st
+    CmdShell prog args on-done ->
+      let res = run-shell-io prog args in
+      rt-push-msg (on-done res) st
+    CmdReadFile path on-done ->
+      let res = run-read-file-io path in
+      rt-push-msg (on-done res) st
+    CmdRequest tag payload on-done ->
+      let res = default-request-handler tag payload in
+      rt-push-msg (on-done res) st
+
+  drain-msgs :: forall r model msg. using (io :: Io r) => Nat -> App model msg -> Nat -> RuntimeState model msg ->{IO r, Diverge} RuntimeState model msg
+  drain-msgs fuel app cur-ms st =
+    if fuel == 0 || st.rs-quit then st
+    else case st.rs-queued-msgs of
+      Nil -> st
+      Cons m rest ->
+        let st0 = RuntimeState
+              { rs-model = st.rs-model, rs-quit = st.rs-quit, rs-alt-screen = st.rs-alt-screen
+              , rs-size = st.rs-size, rs-profile = st.rs-profile, rs-theme = st.rs-theme
+              , rs-prev-buf = st.rs-prev-buf, rs-inline-lines = st.rs-inline-lines
+              , rs-inline-cursor-row = st.rs-inline-cursor-row, rs-pending-scroll = st.rs-pending-scroll
+              , rs-ticks = st.rs-ticks, rs-queued-msgs = rest
+              , rs-raw = st.rs-raw, rs-winch = st.rs-winch, rs-cfg = st.rs-cfg
+              , rs-caps = st.rs-caps, rs-input = st.rs-input, rs-esc-since = st.rs-esc-since
+              , rs-needs-redraw = True
+              }
+        in
+        case app.app-update m st0.rs-model of
+          (next-model, cmd) ->
+            let st1 = RuntimeState
+                  { rs-model = next-model, rs-quit = st0.rs-quit, rs-alt-screen = st0.rs-alt-screen
+                  , rs-size = st0.rs-size, rs-profile = st0.rs-profile, rs-theme = st0.rs-theme
+                  , rs-prev-buf = st0.rs-prev-buf, rs-inline-lines = st0.rs-inline-lines
+                  , rs-inline-cursor-row = st0.rs-inline-cursor-row, rs-pending-scroll = st0.rs-pending-scroll
+                  , rs-ticks = st0.rs-ticks, rs-queued-msgs = st0.rs-queued-msgs
+                  , rs-raw = st0.rs-raw, rs-winch = st0.rs-winch, rs-cfg = st0.rs-cfg
+                  , rs-caps = st0.rs-caps, rs-input = st0.rs-input, rs-esc-since = st0.rs-esc-since
+                  , rs-needs-redraw = st0.rs-needs-redraw
+                  }
+            in
+            let st2 = exec-cmd app cmd cur-ms st1 in
+            drain-msgs (fuel - 1) app cur-ms st2
+
+  -- Partition pending ticks into due vs remaining.
+  split-due-ticks :: forall msg. Nat -> List (PendingTick msg) -> List msg -> List (PendingTick msg) -> (List msg, List (PendingTick msg))
+  split-due-ticks cur-ms ticks fired kept = case ticks of
+    Nil -> (reverse fired, reverse kept)
+    Cons t rest ->
+      if t.pt-due-ms <= cur-ms then
+        split-due-ticks cur-ms rest (Cons (t.pt-mk cur-ms) fired) kept
+      else
+        split-due-ticks cur-ms rest fired (Cons t kept)
+
+  next-poll-ms :: forall msg. Nat -> Nat -> List (PendingTick msg) -> Nat
+  next-poll-ms cur-ms cap ticks = case ticks of
+    Nil -> cap
+    Cons t rest ->
+      let wait = saturating-sub t.pt-due-ms cur-ms in
+      let best = if wait < cap then wait else cap in
+      next-poll-ms cur-ms best rest
+
+  effective-wait-ms :: forall model msg. Nat -> Nat -> RuntimeState model msg -> Nat
+  effective-wait-ms t0 frame-ms st =
+    let base-wait = next-poll-ms t0 frame-ms st.rs-ticks in
+    case st.rs-esc-since of
+      None -> base-wait
+      Some since ->
+        let elapsed = saturating-sub t0 since in
+        let esc-rem = if elapsed >= 30 then 1 else saturating-sub 30 elapsed in
+        if esc-rem < base-wait then esc-rem else base-wait
+
+  dispatch-events :: forall r model msg. using (io :: Io r) => App model msg -> List Event -> RuntimeState model msg ->{IO r} RuntimeState model msg
+  dispatch-events app evs st = case evs of
+    Nil -> st
+    Cons ev rest ->
+      let next-st = case app.app-on-event ev of
+            None -> st
+            Some m -> rt-push-msg m st
+      in dispatch-events app rest next-st
+
+  render-cursor-seq :: Bool -> Option CursorSpec -> String
+  render-cursor-seq hide-when-none cur = case cur of
+    Some cs -> string-concat-all [cursor-to cs.cs-x cs.cs-y, cursor-shape cs.cs-shape, cursor-show]
+    None -> if hide-when-none then cursor-hide else ""
+
+  -- Render one frame to stdout (diffed buffer in alt-screen, in-place rewrite in inline mode),
+  -- placing and shaping the real hardware cursor whenever the `View` carries a `CursorSpec`.
+  render-frame :: forall r model msg. using (io :: Io r) => App model msg -> RuntimeState model msg ->{IO r} RuntimeState model msg
+  render-frame app st =
+    let vw = app.app-view st.rs-model in
+    case view-unwrap vw of
+      (base-vw, cur-opt) ->
+        if st.rs-alt-screen then
+          let buf = view-to-buffer st.rs-size.ts-width st.rs-size.ts-height base-vw in
+          let diff = buf-diff-ansi-caps st.rs-profile st.rs-theme st.rs-caps.tc-sync-output st.rs-caps.tc-hyperlinks st.rs-caps.tc-styled-underline st.rs-prev-buf buf in
+          let cur-seq = render-cursor-seq st.rs-cfg.pc-hide-cursor cur-opt in
+          let _u = term-write-str (string-concat diff cur-seq) in
+          RuntimeState
+            { rs-model = st.rs-model, rs-quit = st.rs-quit, rs-alt-screen = st.rs-alt-screen
+            , rs-size = st.rs-size, rs-profile = st.rs-profile, rs-theme = st.rs-theme
+            , rs-prev-buf = Some buf, rs-inline-lines = st.rs-inline-lines
+            , rs-inline-cursor-row = st.rs-inline-cursor-row, rs-pending-scroll = st.rs-pending-scroll
+            , rs-ticks = st.rs-ticks, rs-queued-msgs = st.rs-queued-msgs
+            , rs-raw = st.rs-raw, rs-winch = st.rs-winch, rs-cfg = st.rs-cfg
+            , rs-caps = st.rs-caps, rs-input = st.rs-input, rs-esc-since = st.rs-esc-since
+            , rs-needs-redraw = False
+            }
+        else
+          let rendered = case base-vw of
+                ViewText s -> s
+                ViewCanvas draw ->
+                  let b = draw (rect-new 0 0 st.rs-size.ts-width st.rs-size.ts-height) (buf-new st.rs-size.ts-width st.rs-size.ts-height) in
+                  buf-to-ansi-with st.rs-profile st.rs-theme b
+                ViewWithCursor _ _ -> ""
+          in
+          let lines = split-lines rendered in
+          let n-lines = list-length lines in
+          let total-rows = lines-visual-rows st.rs-size.ts-width lines in
+          let bottom-row = saturating-sub total-rows 1 in
+          let max-vis = if st.rs-size.ts-height > 0 then saturating-sub st.rs-size.ts-height 1 else bottom-row in
+          let erase = inline-erase-seq st in
+          let body = string-join lines "\u{d}\n" in
+          let sb = if st.rs-caps.tc-sync-output then sync-output-begin else "" in
+          let se = if st.rs-caps.tc-sync-output then sync-output-end else "" in
+          case cur-opt of
+            None ->
+              let hide-seq = if st.rs-cfg.pc-hide-cursor then cursor-hide else "" in
+              let frame = string-concat-all [sb, erase, body, sgr-reset, hide-seq, se] in
+              let _u = term-write-str frame in
+              let cur-row = if bottom-row > max-vis then max-vis else bottom-row in
+              RuntimeState
+                { rs-model = st.rs-model, rs-quit = st.rs-quit, rs-alt-screen = st.rs-alt-screen
+                , rs-size = st.rs-size, rs-profile = st.rs-profile, rs-theme = st.rs-theme
+                , rs-prev-buf = None, rs-inline-lines = total-rows
+                , rs-inline-cursor-row = cur-row, rs-pending-scroll = st.rs-pending-scroll
+                , rs-ticks = st.rs-ticks, rs-queued-msgs = st.rs-queued-msgs
+                , rs-raw = st.rs-raw, rs-winch = st.rs-winch, rs-cfg = st.rs-cfg
+                , rs-caps = st.rs-caps, rs-input = st.rs-input, rs-esc-since = st.rs-esc-since
+                , rs-needs-redraw = False
+                }
+            Some cs ->
+              let last-logical = saturating-sub n-lines 1 in
+              let target-logical = if cs.cs-y > last-logical then last-logical else cs.cs-y in
+              let raw-vrow = logical-to-visual-row st.rs-size.ts-width lines target-logical in
+              let clamped-vrow = if raw-vrow > bottom-row then bottom-row else raw-vrow in
+              let up-n = saturating-sub bottom-row clamped-vrow in
+              let cur-move = string-concat-all [cursor-up up-n, "\u{d}", cursor-forward cs.cs-x, cursor-shape cs.cs-shape, cursor-show] in
+              let frame = string-concat-all [sb, erase, body, sgr-reset, cur-move, se] in
+              let _u = term-write-str frame in
+              let cur-row = if clamped-vrow > max-vis then max-vis else clamped-vrow in
+              RuntimeState
+                { rs-model = st.rs-model, rs-quit = st.rs-quit, rs-alt-screen = st.rs-alt-screen
+                , rs-size = st.rs-size, rs-profile = st.rs-profile, rs-theme = st.rs-theme
+                , rs-prev-buf = None, rs-inline-lines = total-rows
+                , rs-inline-cursor-row = cur-row, rs-pending-scroll = st.rs-pending-scroll
+                , rs-ticks = st.rs-ticks, rs-queued-msgs = st.rs-queued-msgs
+                , rs-raw = st.rs-raw, rs-winch = st.rs-winch, rs-cfg = st.rs-cfg
+                , rs-caps = st.rs-caps, rs-input = st.rs-input, rs-esc-since = st.rs-esc-since
+                , rs-needs-redraw = False
+                }
+
+  resolve-startup-theme :: forall r. using (io :: Io r) => ProgramConfig ->{IO r} ColorTheme
+  resolve-startup-theme cfg =
+    if cfg.pc-detect-bg then term-detect-theme ()
+    else if cfg.pc-auto-theme then
+      case theme-from-colorfgbg (term-env "COLORFGBG") of
+        Some th -> th
+        None -> cfg.pc-theme
+    else cfg.pc-theme
+
+  -- Apply 30ms ESC disambiguation timer on the streaming InputParser.
+  resolve-esc-timeout :: Nat -> Option Nat -> List Event -> InputParser -> (List Event, InputParser, Option Nat)
+  resolve-esc-timeout t1 prev-since raw-evs p1 =
+    if not (input-parser-has-pending p1) then (raw-evs, p1, None)
+    else if not (is-empty raw-evs) then (raw-evs, p1, Some t1)
+    else case prev-since of
+      None -> (raw-evs, p1, Some t1)
+      Some since ->
+        if saturating-sub t1 since >= 30 then
+          case input-parser-flush-esc p1 of
+            (flushed, p2) -> (flushed, p2, None)
+        else (raw-evs, p1, Some since)
+
+  -- Shared streaming input + signal + resize step for both sync and async event loops.
+  -- Returns `(should-continue, now-ms, updated-state)`.
+  poll-stream-step :: forall r model msg. using (io :: Io r) => Nat -> App model msg -> RuntimeState model msg ->{IO r} (Bool, Nat, RuntimeState model msg)
+  poll-stream-step frame-ms app st =
+    let t0 = now-ms () in
+    let wait-ms = effective-wait-ms t0 frame-ms st in
+    case term-wait-stream st.rs-winch st.rs-input wait-ms of
+      (sig, ev-opt, p1) ->
+        let t1 = now-ms () in
+        case sig of
+          SigTerminate -> (False, t1, rt-set-quit True st)
+          SigSuspend ->
+            let st-resumed = run-suspend-self app (rt-set-input p1 st.rs-esc-since st) in
+            (True, now-ms (), st-resumed)
+          _ ->
+            let sig-resized = case sig of SigWinch -> True; SigContinue -> True; _ -> False in
+            case ev-opt of
+              None -> (False, t1, rt-set-quit True (rt-set-input p1 None st))
+              Some raw-evs ->
+                case resolve-esc-timeout t1 st.rs-esc-since raw-evs p1 of
+                  (evs, p2, next-esc) ->
+                    let st-inp = rt-set-input p2 next-esc st in
+                    let cur-sz = term-size () in
+                    let size-changed = not (cur-sz.ts-width == st-inp.rs-size.ts-width && cur-sz.ts-height == st-inp.rs-size.ts-height) in
+                    let resized = sig-resized || size-changed in
+                    let all-evs = if resized then Cons (EventResize cur-sz.ts-width cur-sz.ts-height) evs else evs in
+                    let st-sz =
+                          if resized then
+                            let _erase = if not st-inp.rs-alt-screen && st-inp.rs-inline-lines > 0
+                                         then term-write-str (inline-erase-seq st-inp)
+                                         else ()
+                            in
+                            RuntimeState
+                              { rs-model = st-inp.rs-model, rs-quit = st-inp.rs-quit, rs-alt-screen = st-inp.rs-alt-screen
+                              , rs-size = cur-sz, rs-profile = st-inp.rs-profile, rs-theme = st-inp.rs-theme
+                              , rs-prev-buf = None, rs-inline-lines = 0
+                              , rs-inline-cursor-row = 0, rs-pending-scroll = st-inp.rs-pending-scroll
+                              , rs-ticks = st-inp.rs-ticks, rs-queued-msgs = st-inp.rs-queued-msgs
+                              , rs-raw = st-inp.rs-raw, rs-winch = st-inp.rs-winch, rs-cfg = st-inp.rs-cfg
+                              , rs-caps = st-inp.rs-caps, rs-input = st-inp.rs-input, rs-esc-since = st-inp.rs-esc-since
+                              , rs-needs-redraw = True
+                              }
+                          else st-inp
+                    in
+                    let st-ev = dispatch-events app all-evs st-sz in
+                    (True, t1, st-ev)
+
+  -- Main synchronous event loop with streaming input, 30ms ESC disambiguation, and instant OS signals.
+  event-loop :: forall r model msg. using (io :: Io r) => Nat -> App model msg -> RuntimeState model msg ->{IO r, Diverge} RuntimeState model msg
+  event-loop frame-ms app st =
+    if st.rs-quit then st
+    else
+      case poll-stream-step frame-ms app st of
+        (False, _t1, st-end) -> st-end
+        (True, t1, st-ev) ->
+          case split-due-ticks t1 st-ev.rs-ticks Nil Nil of
+            (due-msgs, rem-ticks) ->
+              let st-tick = RuntimeState
+                    { rs-model = st-ev.rs-model, rs-quit = st-ev.rs-quit, rs-alt-screen = st-ev.rs-alt-screen
+                    , rs-size = st-ev.rs-size, rs-profile = st-ev.rs-profile, rs-theme = st-ev.rs-theme
+                    , rs-prev-buf = st-ev.rs-prev-buf, rs-inline-lines = st-ev.rs-inline-lines
+                    , rs-inline-cursor-row = st-ev.rs-inline-cursor-row, rs-pending-scroll = st-ev.rs-pending-scroll
+                    , rs-ticks = rem-ticks, rs-queued-msgs = append-list st-ev.rs-queued-msgs due-msgs
+                    , rs-raw = st-ev.rs-raw, rs-winch = st-ev.rs-winch, rs-cfg = st-ev.rs-cfg
+                    , rs-caps = st-ev.rs-caps, rs-input = st-ev.rs-input, rs-esc-since = st-ev.rs-esc-since
+                    , rs-needs-redraw = st-ev.rs-needs-redraw || not (is-empty due-msgs)
+                    }
+              in
+              let st-upd = drain-msgs 64 app t1 st-tick in
+              let st-ren = if st-upd.rs-needs-redraw && not st-upd.rs-quit then render-frame app st-upd else st-upd in
+              event-loop frame-ms app st-ren
+
+  -- | Run a Bubble Tea / Ratatui app with custom `ProgramConfig`, returning the final model.
+  run-program-with :: forall r model msg. using (io :: Io r) => ProgramConfig -> App model msg ->{IO r, Diverge} model
+  run-program-with cfg app =
+    let caps = if cfg.pc-probe-caps then term-probe-capabilities () else term-detect-capabilities () in
+    let eff-cfg = if cfg.pc-auto-caps then config-from-capabilities caps cfg else cfg in
+    let theme = if eff-cfg.pc-probe-caps then caps.tc-theme else resolve-startup-theme eff-cfg in
+    let winch = term-watch-winch () in
+    let raw = term-enter-raw () in
+    let prof = case eff-cfg.pc-profile of
+          Some p -> p
+          None -> caps.tc-profile
+    in
+    let sz = term-size () in
+    let _u0 = term-write-str (term-enter-seq eff-cfg eff-cfg.pc-alt-screen) in
+    let t0 = now-ms () in
+    case app.app-init of
+      (init-model, init-cmd) ->
+        let st0 = RuntimeState
+              { rs-model = init-model
+              , rs-quit = False
+              , rs-alt-screen = eff-cfg.pc-alt-screen
+              , rs-size = sz
+              , rs-profile = prof
+              , rs-theme = theme
+              , rs-prev-buf = None
+              , rs-inline-lines = 0
+              , rs-inline-cursor-row = 0
+              , rs-pending-scroll = Nil
+              , rs-ticks = Nil
+              , rs-queued-msgs = Nil
+              , rs-raw = raw
+              , rs-winch = winch
+              , rs-cfg = eff-cfg
+              , rs-caps = caps
+              , rs-input = input-parser-new
+              , rs-esc-since = None
+              , rs-needs-redraw = True
+              }
+        in
+        let st1 = exec-cmd app init-cmd t0 st0 in
+        let st2 = dispatch-events app [EventResize sz.ts-width sz.ts-height] st1 in
+        let st3 = drain-msgs 64 app t0 st2 in
+        let st4 = if st3.rs-quit then st3 else render-frame app st3 in
+        let fps = if eff-cfg.pc-fps == 0 then 60 else eff-cfg.pc-fps in
+        let frame-ms = case checked-div 1000 fps of Some v -> if v == 0 then 1 else v; None -> 16 in
+        let final-st = event-loop frame-ms app st4 in
+        let _u1 = term-teardown-final eff-cfg final-st in
+        let _u2 = term-exit-raw final-st.rs-raw in
+        let _u3 = term-unwatch-winch final-st.rs-winch in
+        final-st.rs-model
+
+  -- | Run a Bubble Tea / Ratatui app with default fullscreen settings.
+  run-program :: forall r model msg. using (io :: Io r) => App model msg ->{IO r, Diverge} model
+  run-program app = run-program-with config-default app
+
+  -- ------------------------------------------------------------------
+  -- Concurrent Async Runtime (Structured Concurrency + STM TQueue pool)
+  -- Pure monomorphic Share-safe jobs cross task boundaries; user `msg`
+  -- callbacks stay exclusively on the UI thread (zero `Share` burden on `msg`).
+  -- ------------------------------------------------------------------
+
+  data BgTask where
+    BgShell :: Nat -> String -> List String -> BgTask
+    BgReadFile :: Nat -> String -> BgTask
+    BgStop :: BgTask
+
+  data BgReqTask where
+    BgRequest :: Nat -> String -> String -> BgReqTask
+    BgReqStop :: BgReqTask
+
+  data BgReply where
+    BgShellDone :: Nat -> Result String (Int, String) -> BgReply
+    BgReadFileDone :: Nat -> Result String String -> BgReply
+    BgReqDone :: Nat -> Result String String -> BgReply
+
+  data PendingCallback msg where
+    CbShell :: Nat -> (Result String (Int, String) -> msg) -> PendingCallback msg
+    CbReadFile :: Nat -> (Result String String -> msg) -> PendingCallback msg
+    CbRequest :: Nat -> (Result String String -> msg) -> PendingCallback msg
+
+  record AsyncRuntimeState model msg where
+    ars-rt :: RuntimeState model msg
+    ars-next-id :: Nat
+    ars-callbacks :: List (PendingCallback msg)
+
+  async-io-worker :: forall r. using (io :: Io r)
+    => TQueue BgTask
+    -> TQueue BgReply
+    ->{IO r, STM, Diverge} Unit
+  async-io-worker io-q reply-q =
+    case atomically (tqueue-read io-q) of
+      BgStop -> ()
+      BgShell jid prog args ->
+        let res = run-shell-io prog args in
+        let _w = atomically (tqueue-write reply-q (BgShellDone jid res)) in
+        async-io-worker io-q reply-q
+      BgReadFile jid path ->
+        let res = run-read-file-io path in
+        let _w = atomically (tqueue-write reply-q (BgReadFileDone jid res)) in
+        async-io-worker io-q reply-q
+
+  async-req-worker :: forall r. using (io :: Io r)
+    => (String -> String ->{IO r, Diverge} Result String String)
+    -> TQueue BgReqTask
+    -> TQueue BgReply
+    ->{IO r, STM, Diverge} Unit
+  async-req-worker req-handler req-q reply-q =
+    case atomically (tqueue-read req-q) of
+      BgReqStop -> ()
+      BgRequest jid tag payload ->
+        let res = req-handler tag payload in
+        let _w = atomically (tqueue-write reply-q (BgReqDone jid res)) in
+        async-req-worker req-handler req-q reply-q
+
+  cb-id :: forall msg. PendingCallback msg -> Nat
+  cb-id cb = case cb of
+    CbShell jid _ -> jid
+    CbReadFile jid _ -> jid
+    CbRequest jid _ -> jid
+
+  take-callback :: forall msg. Nat -> List (PendingCallback msg) -> List (PendingCallback msg) -> (Option (PendingCallback msg), List (PendingCallback msg))
+  take-callback jid cbs acc = case cbs of
+    Nil -> (None, reverse acc)
+    Cons cb rest ->
+      if cb-id cb == jid then (Some cb, append-list (reverse acc) rest)
+      else take-callback jid rest (Cons cb acc)
+
+  resolve-bg-replies :: forall msg. List BgReply -> List (PendingCallback msg) -> List msg -> (List msg, List (PendingCallback msg))
+  resolve-bg-replies replies cbs acc = case replies of
+    Nil -> (reverse acc, cbs)
+    Cons rep rest -> case rep of
+      BgShellDone jid res -> case take-callback jid cbs Nil of
+        (Some (CbShell _ mk), rem-cbs) -> resolve-bg-replies rest rem-cbs (Cons (mk res) acc)
+        (_, rem-cbs) -> resolve-bg-replies rest rem-cbs acc
+      BgReadFileDone jid res -> case take-callback jid cbs Nil of
+        (Some (CbReadFile _ mk), rem-cbs) -> resolve-bg-replies rest rem-cbs (Cons (mk res) acc)
+        (_, rem-cbs) -> resolve-bg-replies rest rem-cbs acc
+      BgReqDone jid res -> case take-callback jid cbs Nil of
+        (Some (CbRequest _ mk), rem-cbs) -> resolve-bg-replies rest rem-cbs (Cons (mk res) acc)
+        (_, rem-cbs) -> resolve-bg-replies rest rem-cbs acc
+
+  exec-cmd-async :: forall r model msg. using (io :: Io r)
+    => App model msg -> TQueue BgTask -> TQueue BgReqTask -> Cmd msg -> Nat -> AsyncRuntimeState model msg ->{IO r, STM, Diverge} AsyncRuntimeState model msg
+  exec-cmd-async app io-q req-q cmd cur-ms ast = case cmd of
+    CmdBatch a b -> exec-cmd-async app io-q req-q b cur-ms (exec-cmd-async app io-q req-q a cur-ms ast)
+    CmdSequence a b -> exec-cmd-async app io-q req-q b cur-ms (exec-cmd-async app io-q req-q a cur-ms ast)
+    CmdShell prog args on-done ->
+      let jid = ast.ars-next-id in
+      let _w = atomically (tqueue-write io-q (BgShell jid prog args)) in
+      AsyncRuntimeState
+        { ars-rt = ast.ars-rt
+        , ars-next-id = jid + 1
+        , ars-callbacks = Cons (CbShell jid on-done) ast.ars-callbacks
+        }
+    CmdReadFile path on-done ->
+      let jid = ast.ars-next-id in
+      let _w = atomically (tqueue-write io-q (BgReadFile jid path)) in
+      AsyncRuntimeState
+        { ars-rt = ast.ars-rt
+        , ars-next-id = jid + 1
+        , ars-callbacks = Cons (CbReadFile jid on-done) ast.ars-callbacks
+        }
+    CmdRequest tag payload on-done ->
+      let jid = ast.ars-next-id in
+      let _w = atomically (tqueue-write req-q (BgRequest jid tag payload)) in
+      AsyncRuntimeState
+        { ars-rt = ast.ars-rt
+        , ars-next-id = jid + 1
+        , ars-callbacks = Cons (CbRequest jid on-done) ast.ars-callbacks
+        }
+    _ ->
+      let rt1 = exec-cmd app cmd cur-ms ast.ars-rt in
+      AsyncRuntimeState { ars-rt = rt1, ars-next-id = ast.ars-next-id, ars-callbacks = ast.ars-callbacks }
+
+  drain-msgs-async :: forall r model msg. using (io :: Io r)
+    => TQueue BgTask -> TQueue BgReqTask -> Nat -> App model msg -> Nat -> AsyncRuntimeState model msg ->{IO r, STM, Diverge} AsyncRuntimeState model msg
+  drain-msgs-async io-q req-q fuel app cur-ms ast =
+    let st = ast.ars-rt in
+    if fuel == 0 || st.rs-quit then ast
+    else case st.rs-queued-msgs of
+      Nil -> ast
+      Cons m rest ->
+        let st0 = RuntimeState
+              { rs-model = st.rs-model, rs-quit = st.rs-quit, rs-alt-screen = st.rs-alt-screen
+              , rs-size = st.rs-size, rs-profile = st.rs-profile, rs-theme = st.rs-theme
+              , rs-prev-buf = st.rs-prev-buf, rs-inline-lines = st.rs-inline-lines
+              , rs-inline-cursor-row = st.rs-inline-cursor-row, rs-pending-scroll = st.rs-pending-scroll
+              , rs-ticks = st.rs-ticks, rs-queued-msgs = rest
+              , rs-raw = st.rs-raw, rs-winch = st.rs-winch, rs-cfg = st.rs-cfg
+              , rs-caps = st.rs-caps, rs-input = st.rs-input, rs-esc-since = st.rs-esc-since
+              , rs-needs-redraw = True
+              }
+        in
+        case app.app-update m st0.rs-model of
+          (next-model, cmd) ->
+            let st1 = RuntimeState
+                  { rs-model = next-model, rs-quit = st0.rs-quit, rs-alt-screen = st0.rs-alt-screen
+                  , rs-size = st0.rs-size, rs-profile = st0.rs-profile, rs-theme = st0.rs-theme
+                  , rs-prev-buf = st0.rs-prev-buf, rs-inline-lines = st0.rs-inline-lines
+                  , rs-inline-cursor-row = st0.rs-inline-cursor-row, rs-pending-scroll = st0.rs-pending-scroll
+                  , rs-ticks = st0.rs-ticks, rs-queued-msgs = st0.rs-queued-msgs
+                  , rs-raw = st0.rs-raw, rs-winch = st0.rs-winch, rs-cfg = st0.rs-cfg
+                  , rs-caps = st0.rs-caps, rs-input = st0.rs-input, rs-esc-since = st0.rs-esc-since
+                  , rs-needs-redraw = st0.rs-needs-redraw
+                  }
+            in
+            let ast1 = AsyncRuntimeState { ars-rt = st1, ars-next-id = ast.ars-next-id, ars-callbacks = ast.ars-callbacks } in
+            let ast2 = exec-cmd-async app io-q req-q cmd cur-ms ast1 in
+            drain-msgs-async io-q req-q (fuel - 1) app cur-ms ast2
+
+  event-loop-async :: forall r model msg. using (io :: Io r)
+    => TQueue BgTask -> TQueue BgReqTask -> TQueue BgReply -> Nat -> App model msg -> AsyncRuntimeState model msg ->{IO r, STM, Diverge} AsyncRuntimeState model msg
+  event-loop-async io-q req-q reply-q frame-ms app ast =
+    let st = ast.ars-rt in
+    if st.rs-quit then ast
+    else
+      case poll-stream-step frame-ms app st of
+        (False, _t1, st-end) ->
+          AsyncRuntimeState { ars-rt = st-end, ars-next-id = ast.ars-next-id, ars-callbacks = ast.ars-callbacks }
+        (True, t1, st-ev) ->
+          let raw-replies = atomically (tqueue-flush reply-q) in
+          case resolve-bg-replies raw-replies ast.ars-callbacks Nil of
+            (bg-msgs, rem-cbs) ->
+              case split-due-ticks t1 st-ev.rs-ticks Nil Nil of
+                (due-msgs, rem-ticks) ->
+                  let incoming = append-list bg-msgs due-msgs in
+                  let st-tick = RuntimeState
+                        { rs-model = st-ev.rs-model, rs-quit = st-ev.rs-quit, rs-alt-screen = st-ev.rs-alt-screen
+                        , rs-size = st-ev.rs-size, rs-profile = st-ev.rs-profile, rs-theme = st-ev.rs-theme
+                        , rs-prev-buf = st-ev.rs-prev-buf, rs-inline-lines = st-ev.rs-inline-lines
+                        , rs-inline-cursor-row = st-ev.rs-inline-cursor-row, rs-pending-scroll = st-ev.rs-pending-scroll
+                        , rs-ticks = rem-ticks, rs-queued-msgs = append-list st-ev.rs-queued-msgs incoming
+                        , rs-raw = st-ev.rs-raw, rs-winch = st-ev.rs-winch, rs-cfg = st-ev.rs-cfg
+                        , rs-caps = st-ev.rs-caps, rs-input = st-ev.rs-input, rs-esc-since = st-ev.rs-esc-since
+                        , rs-needs-redraw = st-ev.rs-needs-redraw || not (is-empty incoming)
+                        }
+                  in
+                  let ast-tick = AsyncRuntimeState { ars-rt = st-tick, ars-next-id = ast.ars-next-id, ars-callbacks = rem-cbs } in
+                  let ast-upd = drain-msgs-async io-q req-q 64 app t1 ast-tick in
+                  let rt-ren = if ast-upd.ars-rt.rs-needs-redraw && not ast-upd.ars-rt.rs-quit then render-frame app ast-upd.ars-rt else ast-upd.ars-rt in
+                  let ast-ren = AsyncRuntimeState { ars-rt = rt-ren, ars-next-id = ast-upd.ars-next-id, ars-callbacks = ast-upd.ars-callbacks } in
+                  event-loop-async io-q req-q reply-q frame-ms app ast-ren
+
+  run-ui-loop-async :: forall r model msg. using (io :: Io r)
+    => TQueue BgTask -> TQueue BgReqTask -> TQueue BgReply -> ProgramConfig -> App model msg ->{IO r, STM, Diverge} model
+  run-ui-loop-async io-q req-q reply-q cfg app =
+    let caps = if cfg.pc-probe-caps then term-probe-capabilities () else term-detect-capabilities () in
+    let eff-cfg = if cfg.pc-auto-caps then config-from-capabilities caps cfg else cfg in
+    let theme = if eff-cfg.pc-probe-caps then caps.tc-theme else resolve-startup-theme eff-cfg in
+    let winch = term-watch-winch () in
+    let raw = term-enter-raw () in
+    let prof = case eff-cfg.pc-profile of
+          Some p -> p
+          None -> caps.tc-profile
+    in
+    let sz = term-size () in
+    let _u0 = term-write-str (term-enter-seq eff-cfg eff-cfg.pc-alt-screen) in
+    let t0 = now-ms () in
+    let final-ast = case app.app-init of
+          (init-model, init-cmd) ->
+            let st0 = RuntimeState
+                  { rs-model = init-model
+                  , rs-quit = False
+                  , rs-alt-screen = eff-cfg.pc-alt-screen
+                  , rs-size = sz
+                  , rs-profile = prof
+                  , rs-theme = theme
+                  , rs-prev-buf = None
+                  , rs-inline-lines = 0
+                  , rs-inline-cursor-row = 0
+                  , rs-pending-scroll = Nil
+                  , rs-ticks = Nil
+                  , rs-queued-msgs = Nil
+                  , rs-raw = raw
+                  , rs-winch = winch
+                  , rs-cfg = eff-cfg
+                  , rs-caps = caps
+                  , rs-input = input-parser-new
+                  , rs-esc-since = None
+                  , rs-needs-redraw = True
+                  }
+            in
+            let ast0 = AsyncRuntimeState { ars-rt = st0, ars-next-id = 1, ars-callbacks = Nil } in
+            let ast1 = exec-cmd-async app io-q req-q init-cmd t0 ast0 in
+            let rt2 = dispatch-events app [EventResize sz.ts-width sz.ts-height] ast1.ars-rt in
+            let ast2 = AsyncRuntimeState { ars-rt = rt2, ars-next-id = ast1.ars-next-id, ars-callbacks = ast1.ars-callbacks } in
+            let ast3 = drain-msgs-async io-q req-q 64 app t0 ast2 in
+            let rt4 = if ast3.ars-rt.rs-quit then ast3.ars-rt else render-frame app ast3.ars-rt in
+            let ast4 = AsyncRuntimeState { ars-rt = rt4, ars-next-id = ast3.ars-next-id, ars-callbacks = ast3.ars-callbacks } in
+            let fps = if eff-cfg.pc-fps == 0 then 60 else eff-cfg.pc-fps in
+            let frame-ms = case checked-div 1000 fps of Some v -> if v == 0 then 1 else v; None -> 16 in
+            event-loop-async io-q req-q reply-q frame-ms app ast4
+    in
+    let final-st = final-ast.ars-rt in
+    let _u1 = term-teardown-final eff-cfg final-st in
+    let _u2 = term-exit-raw final-st.rs-raw in
+    let _u3 = term-unwatch-winch final-st.rs-winch in
+    let _stop = atomically (stm-then (tqueue-write io-q BgStop)
+                  (stm-then (tqueue-write io-q BgStop)
+                    (stm-then (tqueue-write io-q BgStop)
+                      (stm-then (tqueue-write io-q BgStop)
+                        (tqueue-write req-q BgReqStop))))) in
+    final-st.rs-model
+
+  -- | Run a Bubble Tea / Ratatui app with a structured-concurrency background
+  -- worker pool (`CmdShell` and `CmdReadFile` run across 4 parallel workers;
+  -- `CmdRequest` runs on a dedicated concurrent worker owning `req-handler`).
+  run-program-async-with-handler :: forall r model msg. using (io :: Io r)
+    => ProgramConfig
+    -> (String -> String ->{IO r, Diverge} Result String String) %1
+    -> App model msg
+    ->{Async r, Cancel r, IO r, STM, Diverge} model
+  run-program-async-with-handler cfg req-handler app =
+    let io-q = tqueue-new-io () in
+    let req-q = tqueue-new-io () in
+    let reply-q = tqueue-new-io () in
+    let res = withScope $ \s -> do
+          w1 <- spawn s (\() -> (Ok (async-io-worker io-q reply-q) :: Result Unit Unit))
+          w2 <- spawn s (\() -> (Ok (async-io-worker io-q reply-q) :: Result Unit Unit))
+          w3 <- spawn s (\() -> (Ok (async-io-worker io-q reply-q) :: Result Unit Unit))
+          w4 <- spawn s (\() -> (Ok (async-io-worker io-q reply-q) :: Result Unit Unit))
+          wr <- spawn s (\() -> (Ok (async-req-worker req-handler req-q reply-q) :: Result Unit Unit))
+          final-model <- run-ui-loop-async io-q req-q reply-q cfg app
+          case joinAllOrCancel s w1 w2 w3 w4 wr of
+            _ -> (Ok final-model :: Result Unit model)
+    in
+    case res of
+      Ok m -> m
+      Err _ -> case app.app-init of (m0, _) -> m0
+
+  -- | Run a Bubble Tea / Ratatui app with non-blocking concurrent background workers.
+  run-program-async :: forall r model msg. using (io :: Io r)
+    => ProgramConfig -> App model msg ->{Async r, Cancel r, IO r, STM, Diverge} model
+  run-program-async cfg app = run-program-async-with-handler cfg default-request-handler app

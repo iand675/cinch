@@ -329,6 +329,7 @@ module Cinch.Parse where
     "Data.Bool" -> named-fixes ["&&"] (Fix "right" 2) <> named-fixes ["||"] (Fix "right" 1)
     "Data.List" -> named-fixes [":"] (Fix "right" 5)
     "Algebra.Bits" -> named-fixes ["<<", ">>"] (Fix "left" 7) <> named-fixes ["&"] (Fix "left" 6) <> named-fixes ["^"] (Fix "left" 5) <> named-fixes ["|"] (Fix "left" 4)
+    "Function.Combinators" -> named-fixes ["|>"] (Fix "left" 1)
     _ -> []
 
   prelude-fixes :: List (String, Fix)
@@ -336,7 +337,7 @@ module Cinch.Parse where
     <> named-fixes ["<<", ">>"] (Fix "left" 7) <> named-fixes ["&"] (Fix "left" 6)
     <> named-fixes ["^"] (Fix "left" 5) <> named-fixes [":"] (Fix "right" 5) <> named-fixes ["|"] (Fix "left" 4)
     <> named-fixes ["==", "/=", "<", "<=", ">", ">="] (Fix "none" 3)
-    <> named-fixes ["&&"] (Fix "right" 2) <> named-fixes ["||"] (Fix "right" 1)
+    <> named-fixes ["&&"] (Fix "right" 2) <> named-fixes ["||"] (Fix "right" 1) <> named-fixes ["|>"] (Fix "left" 1)
 
   select-fixes :: List (String, Option String) -> List (String, Fix) -> List (String, Fix)
   select-fixes members surface = case members of

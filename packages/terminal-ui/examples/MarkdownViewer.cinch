@@ -1,0 +1,214 @@
+-- | MarkdownViewer: interactive Glamour Markdown documentation pager.
+-- Renders headings, inline emphasis, syntax-highlighted code blocks, quotes,
+-- lists, task checklists, horizontal rules, and GFM tables inside a scrollable
+-- `Viewport` with live theme switching (`1`–`5` or `t`).
+module Main where
+
+  import Algebra.Arithmetic
+  import Data.Bool
+  import Data.List
+  import Data.Nat
+  import Data.Option
+  import Data.String
+  import Relation.Eq
+  import Text.Show
+  import TerminalUi
+
+  data Msg where
+    OnEvent :: Event -> Msg
+    Quit :: Msg
+
+  record Model where
+    mv-width :: Nat
+    mv-height :: Nat
+    mv-theme-idx :: Nat
+    mv-viewport :: ViewportModel
+    mv-help :: HelpModel
+
+  doc-markdown :: String
+  doc-markdown = join-lines
+    [ "# Glamour Markdown in Cinch"
+    , ""
+    , "Welcome to the **interactive Markdown viewer** built on `TerminalUi.Markdown` and `TerminalUi.Viewport`."
+    , ""
+    , "> Press `1`–`5` (or `t`) to switch themes live: **Dark**, **Dracula**, **Pink**, **Light**, **ASCII**."
+    , ""
+    , "## Typography & Inline Elements"
+    , ""
+    , "Supports **bold text**, *italic emphasis*, ~~strikethrough~~, `inline code spans`, and [hyperlinks](https://github.com/iand675/cinch)."
+    , ""
+    , "## Code Blocks"
+    , ""
+    , "```cinch"
+    , "module Main where"
+    , "  import TerminalUi"
+    , ""
+    , "  card :: Style"
+    , "  card = style-new"
+    , "    |> style-border border-rounded"
+    , "    |> style-border-fg (color-hex-or \"#CBA6F7\")"
+    , "    |> style-padding-xy 2 1"
+    , "```"
+    , ""
+    , "## Checklist"
+    , ""
+    , "- [x] ATX headings (`#` through `####`)"
+    , "- [x] Blockquotes with themed accent rails"
+    , "- [x] Ordered, unordered, and task lists"
+    , "- [x] Syntax-highlighted fenced code blocks"
+    , "- [x] GitHub-Flavored Markdown (GFM) tables"
+    , "- [ ] Your next terminal documentation tool!"
+    , ""
+    , "---"
+    , ""
+    , "## Theme Matrix"
+    , ""
+    , "| Key | Theme   | Palette Inspiration       | Best For              |"
+    , "|-----|---------|---------------------------|-----------------------|"
+    , "|  1  | Dark    | Glamour Dark / Catppuccin | Dark terminals        |"
+    , "|  2  | Dracula | Official Dracula          | High-contrast dark    |"
+    , "|  3  | Pink    | Charm signature pink      | Playful CLI docs      |"
+    , "|  4  | Light   | Solarized / Paper light   | Light terminal themes |"
+    , "|  5  | ASCII   | Zero ANSI escape codes    | Pipes & CI logs       |"
+    , ""
+    , "## Navigation"
+    , ""
+    , "1. Use `j`/`k` or `Up`/`Down` to scroll line by line."
+    , "2. Use `d`/`u` or `PgDn`/`PgUp` for half/full page jumps."
+    , "3. Press `g` or `G` to jump to the top or bottom."
+    , "4. Press `?` to expand full key bindings, or `q` to quit."
+    ]
+
+  theme-at :: Nat -> MarkdownTheme
+  theme-at idx =
+    if idx == 1 then md-theme-dracula
+    else if idx == 2 then md-theme-pink
+    else if idx == 3 then md-theme-light
+    else if idx == 4 then md-theme-ascii
+    else md-theme-dark
+
+  theme-name :: Nat -> String
+  theme-name idx =
+    if idx == 1 then "Dracula"
+    else if idx == 2 then "Pink"
+    else if idx == 3 then "Light"
+    else if idx == 4 then "ASCII"
+    else "Dark"
+
+  render-doc :: Nat -> Nat -> String
+  render-doc idx width =
+    let inner-w = if width > 8 then saturating-sub width 6 else 40 in
+    markdown-render-with (theme-at idx) inner-w doc-markdown
+
+  make-viewport :: Nat -> Nat -> Nat -> Nat -> ViewportModel
+  make-viewport w h theme-idx prev-offset =
+    let vp-w = if w > 4 then saturating-sub w 4 else 40 in
+    let vp-h = if h > 7 then saturating-sub h 7 else 12 in
+    viewport-new vp-w vp-h
+      |> viewport-set-content (render-doc theme-idx w)
+      |> viewport-show-scrollbar True
+      |> viewport-set-offset prev-offset
+
+  short-bindings :: List KeyBinding
+  short-bindings =
+    [ key-binding-with-help ["j", "k", "up", "down"] "j/k" "scroll"
+    , key-binding-with-help ["t"] "t / 1-5" "theme"
+    , key-binding-with-help ["?"] "?" "help"
+    , key-binding-with-help ["q"] "q" "quit"
+    ]
+
+  full-bindings :: List (List KeyBinding)
+  full-bindings =
+    [ [ key-binding-with-help ["j", "down"] "j/↓" "line down"
+      , key-binding-with-help ["k", "up"] "k/↑" "line up"
+      , key-binding-with-help ["d", "pgdown"] "d/PgDn" "page down"
+      , key-binding-with-help ["u", "pgup"] "u/PgUp" "page up"
+      ]
+    , [ key-binding-with-help ["g", "home"] "g" "top"
+      , key-binding-with-help ["G", "end"] "G" "bottom"
+      , key-binding-with-help ["t"] "t / 1-5" "switch theme"
+      , key-binding-with-help ["q", "esc"] "q/Esc" "quit"
+      ]
+    ]
+
+  init-model :: Model
+  init-model =
+    Model 92 28 0 (make-viewport 92 28 0 0) (help-new |> help-width 88)
+
+  switch-theme :: Nat -> Model -> Model
+  switch-theme idx m =
+    let off = viewport-offset m.mv-viewport in
+    let vp = make-viewport m.mv-width m.mv-height idx off in
+    Model m.mv-width m.mv-height idx vp m.mv-help
+
+  update-model :: Msg -> Model -> (Model, Cmd Msg)
+  update-model msg m = case msg of
+    Quit -> (m, cmd-quit)
+    OnEvent ev -> case ev of
+      EventResize w h ->
+        let off = viewport-offset m.mv-viewport in
+        let vp = make-viewport w h m.mv-theme-idx off in
+        let hp = help-width (saturating-sub w 4) m.mv-help in
+        (Model w h m.mv-theme-idx vp hp, cmd-none)
+      EventKey ke ->
+        let k = key-event-to-string ke in
+        if k == "q" || k == "ctrl+c" || k == "esc" then (m, cmd-quit)
+        else if k == "1" then (switch-theme 0 m, cmd-none)
+        else if k == "2" then (switch-theme 1 m, cmd-none)
+        else if k == "3" then (switch-theme 2 m, cmd-none)
+        else if k == "4" then (switch-theme 3 m, cmd-none)
+        else if k == "5" then (switch-theme 4 m, cmd-none)
+        else if k == "t" then
+          let next = if m.mv-theme-idx >= 4 then 0 else m.mv-theme-idx + 1 in
+          (switch-theme next m, cmd-none)
+        else if k == "?" then
+          let hp = help-show-all True m.mv-help in
+          (Model m.mv-width m.mv-height m.mv-theme-idx m.mv-viewport hp, cmd-none)
+        else
+          (Model m.mv-width m.mv-height m.mv-theme-idx (viewport-update ev m.mv-viewport) m.mv-help, cmd-none)
+      _ ->
+        (Model m.mv-width m.mv-height m.mv-theme-idx (viewport-update ev m.mv-viewport) m.mv-help, cmd-none)
+
+  view-model :: Model -> View
+  view-model m =
+    let pct = nat-to-string (viewport-scroll-percent m.mv-viewport) in
+    let badge = style-new
+          |> style-bold True
+          |> style-fg (color-hex-or "#1E1E2E")
+          |> style-bg (color-hex-or "#CBA6F7")
+          |> style-padding-xy 1 0
+          |> (\s -> style-apply-inline s (string-concat "Theme: " (theme-name m.mv-theme-idx)))
+    in
+    let pct-badge = style-new
+          |> style-bold True
+          |> style-fg (color-hex-or "#1E1E2E")
+          |> style-bg (color-hex-or "#A6E3A1")
+          |> style-padding-xy 1 0
+          |> (\s -> style-apply-inline s (string-concat pct "%"))
+    in
+    let header = join-horizontal align-center
+          [ style-new |> style-bold True |> style-fg (color-hex-or "#89B4FA") |> (\s -> style-apply-inline s " Glamour Markdown Viewer  ")
+          , badge
+          , "  "
+          , pct-badge
+          ]
+    in
+    let body = style-new
+          |> style-border border-rounded
+          |> style-border-fg (color-hex-or "#6C7086")
+          |> style-padding-xy 1 0
+          |> (\s -> style-render s (viewport-view m.mv-viewport))
+    in
+    let footer = help-view m.mv-help short-bindings full-bindings in
+    view-text (join-lines [header, body, footer])
+
+  main :: Unit ->{IO r, Diverge} Int
+  main u = with (io = newIO ()) in
+    let app = app-new
+          (init-model, cmd-set-title "Glamour Markdown Viewer")
+          update-model
+          (\ev -> Some (OnEvent ev))
+          view-model
+    in
+    let _final = run-program-with (config-fullscreen |> config-mouse-cell True) app in
+    0

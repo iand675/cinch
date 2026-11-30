@@ -1,0 +1,259 @@
+-- | Throughput benchmark suite for `cinch/terminal-ui`.
+-- Measures real wall-clock monotonic performance on core rendering, parsing,
+-- and graphics pipelines using `Effect.Clock.clock-monotonic-ns`.
+module Main where
+
+  import Algebra.Arithmetic
+  import Data.Bool
+  import Data.Bytes
+  import Data.List
+  import Data.Nat
+  import Data.Option
+  import Data.String
+  import Effect.Clock
+  import Relation.Eq
+  import Relation.Ord
+  import Text.Show
+  import TerminalUi
+
+  -- Format nanoseconds as milliseconds with 2 decimal places ("12.34 ms").
+  fmt-ms :: Nat -> String
+  fmt-ms ns =
+    let hundredths = ns / 10000 in
+    let whole = hundredths / 100 in
+    let frac = hundredths % 100 in
+    let frac-s = if frac < 10 then string-concat "0" (nat-to-string frac) else nat-to-string frac in
+    string-concat-all [nat-to-string whole, ".", frac-s, " ms"]
+
+  -- Compute `ops * 1_000_000_000 / ns` safely.
+  rate-per-sec :: Nat -> Nat -> Nat
+  rate-per-sec ops ns =
+    if ns == 0 then 0 else (ops * 1000000000) / ns
+
+  safe-div :: Nat -> Nat -> Nat
+  safe-div a b = if b == 0 then 0 else a / b
+
+  -- Build a realistic 200x60 dashboard buffer with borders, styled labels, and data rows.
+  build-dashboard-buf :: Nat -> Nat -> Buffer
+  build-dashboard-buf w h =
+    let b0 = buf-new w h in
+    let hdr-st = style-new |> style-fg (color-rgb 250 250 250) |> style-bg (color-rgb 45 35 80) |> style-bold True in
+    let row-st = style-new |> style-fg (color-rgb 180 220 255) in
+    let b1 = buf-fill (rect-new 0 0 w 1) " " hdr-st b0 in
+    let b2 = buf-set-stringn 2 0 (saturating-sub w 4) "TerminalUi 200x60 Dashboard Benchmark — Live Metrics & Cluster Status" hdr-st b1 in
+    fill-dash-rows 2 h w row-st b2
+
+  fill-dash-rows :: Nat -> Nat -> Nat -> Style -> Buffer -> Buffer
+  fill-dash-rows y h w st b =
+    if y >= h then b
+    else
+      let line = string-concat-all
+            [ "node-", nat-to-string y
+            , "  cpu=42.8%  mem=61.2%  net=1.4GB/s  req=18,420/s  status=HEALTHY  region=us-west-2"
+            ]
+      in
+      let b1 = buf-set-stringn 1 y (saturating-sub w 2) line st b in
+      fill-dash-rows (y + 1) h w st b1
+
+  -- Mutate 100 cells across the 200x60 buffer to simulate a realistic incremental dashboard frame.
+  mutate-sparse :: Nat -> Nat -> Buffer -> Buffer
+  mutate-sparse k frame b =
+    if k >= 25 then b
+    else
+      let y = 2 + ((k * 2 + frame) % 56) in
+      let x = 20 + ((k * 7 + frame * 3) % 160) in
+      let st = style-new |> style-fg (color-rgb ((frame * 37 + k * 11) % 256) 210 140) in
+      let b1 = buf-set-stringn x y 4 (nat-to-string ((frame + k) % 9999)) st b in
+      mutate-sparse (k + 1) frame b1
+
+  bench-sparse-diff-loop :: Nat -> Nat -> Buffer -> Nat -> Nat
+  bench-sparse-diff-loop i iters prev acc-bytes =
+    if i >= iters then acc-bytes
+    else
+      let next = mutate-sparse 0 i prev in
+      let out = buf-diff-ansi (Some prev) next in
+      bench-sparse-diff-loop (i + 1) iters next (acc-bytes + string-byte-length out)
+
+  bench-full-redraw-loop :: Nat -> Nat -> Buffer -> Nat -> Nat
+  bench-full-redraw-loop i iters buf acc-bytes =
+    if i >= iters then acc-bytes
+    else
+      let out = buf-diff-ansi None buf in
+      bench-full-redraw-loop (i + 1) iters buf (acc-bytes + string-byte-length out)
+
+  build-ansi-payload :: Nat -> List String -> String
+  build-ansi-payload rows acc =
+    if rows == 0 then string-join (reverse acc) "\n"
+    else
+      let st1 = style-new |> style-fg (color-rgb 120 200 255) |> style-bold True in
+      let st2 = style-new |> style-fg (color-rgb 80 240 160) |> style-underline-style UnderlineCurly in
+      let line = string-concat-all
+            [ style-render st1 "INFO "
+            , "worker-"
+            , nat-to-string rows
+            , " processed 4096 events in 1.2ms — "
+            , style-render st2 "status=ok ✓"
+            , "  latency_p99=2.4ms  queue_depth=0"
+            ]
+      in
+      build-ansi-payload (saturating-sub rows 1) (Cons line acc)
+
+  bench-ansi-blit-loop :: Nat -> Nat -> Rect -> String -> Buffer -> Nat -> Nat
+  bench-ansi-blit-loop i iters area payload base acc =
+    if i >= iters then acc
+    else
+      let b1 = buf-draw-ansi area payload base in
+      let c = buf-get 0 (i % 50) b1 in
+      bench-ansi-blit-loop (i + 1) iters area payload base (acc + string-byte-length c.c-symbol)
+
+  build-event-stream :: Nat -> List String -> Bytes
+  build-event-stream reps acc =
+    if reps == 0 then string-to-bytes (string-concat-all (reverse acc))
+    else
+      -- 10 mixed events per rep: ASCII, Kitty press/repeat/release, modifyOtherKeys, arrow, SGR mouse, UTF-8
+      let chunk = "a\u{1b}[97;5u\u{1b}[97;1:2u\u{1b}[97;1:3u\u{1b}[27;2;13~\u{1b}[1;5A\u{1b}[<0;42;12M\u{1b}[<0;42;12m\u{1f680}\u{1b}[200~paste\u{1b}[201~" in
+      build-event-stream (saturating-sub reps 1) (Cons chunk acc)
+
+  bench-input-loop :: Nat -> Nat -> Bytes -> Nat -> Nat
+  bench-input-loop i iters payload acc =
+    if i >= iters then acc
+    else
+      case input-parser-feed payload input-parser-new of
+        (evs, _p) -> bench-input-loop (i + 1) iters payload (acc + list-length evs)
+
+  build-gradient-img :: Nat -> Nat -> PixelImage
+  build-gradient-img w h = fill-grad-rows (image-new w h 0 0 0) w h 0
+
+  fill-grad-rows :: PixelImage -> Nat -> Nat -> Nat -> PixelImage
+  fill-grad-rows img w h y =
+    if y >= h then img
+    else fill-grad-rows (fill-grad-cols img w h 0 y) w h (y + 1)
+
+  fill-grad-cols :: PixelImage -> Nat -> Nat -> Nat -> Nat -> PixelImage
+  fill-grad-cols img w h x y =
+    if x >= w then img
+    else
+      let r = if w == 0 then 0 else (x * 255) / w in
+      let g = if h == 0 then 0 else (y * 255) / h in
+      let b = safe-div ((x + y) * 127) (w + h) in
+      fill-grad-cols (image-set-pixel x y r g b img) w h (x + 1) y
+
+  bench-bilinear-loop :: Nat -> Nat -> PixelImage -> Nat -> Nat
+  bench-bilinear-loop i iters src acc =
+    if i >= iters then acc
+    else
+      let scaled = image-scale-bilinear 64 32 src in
+      let out = image-render-halfblocks 64 16 scaled in
+      bench-bilinear-loop (i + 1) iters src (acc + string-byte-length out)
+
+  bench-sixel-dither-loop :: Nat -> Nat -> PixelImage -> Nat -> Nat
+  bench-sixel-dither-loop i iters src acc =
+    if i >= iters then acc
+    else
+      let out = image-encode-sixel-dithered src in
+      bench-sixel-dither-loop (i + 1) iters src (acc + string-byte-length out)
+
+  write-line :: forall r. using (io :: Io r) => String ->{IO r} Unit
+  write-line s =
+    let _w = ioWrite (string-to-bytes (string-concat s "\n")) in ()
+
+  main :: Unit ->{IO r} Int
+  main u = with (io = newIO ()) in
+    let _h0 = write-line "=== cinch/terminal-ui Throughput Benchmark Suite ===" in
+
+    -- 1. Sparse 200x60 buffer diff (100 cells mutated per frame)
+    let dash = build-dashboard-buf 200 60 in
+    let sparse-iters = 60 in
+    let t0 = clock-monotonic-ns () in
+    let sparse-bytes = bench-sparse-diff-loop 0 sparse-iters dash 0 in
+    let t1 = clock-monotonic-ns () in
+    let sparse-ns = saturating-sub t1 t0 in
+    let sparse-fps = rate-per-sec sparse-iters sparse-ns in
+    let _p1 = write-line (string-concat-all
+          [ "1. 200x60 sparse diff (100 cells/frame): "
+          , fmt-ms (safe-div sparse-ns sparse-iters), "/frame  ("
+          , nat-to-string sparse-fps, " FPS, avg "
+          , nat-to-string (safe-div sparse-bytes sparse-iters), " ANSI bytes/frame)"
+          ])
+    in
+
+    -- 2. Full 200x60 redraw (12,000 cells)
+    let full-iters = 20 in
+    let t2 = clock-monotonic-ns () in
+    let full-bytes = bench-full-redraw-loop 0 full-iters dash 0 in
+    let t3 = clock-monotonic-ns () in
+    let full-ns = saturating-sub t3 t2 in
+    let full-fps = rate-per-sec full-iters full-ns in
+    let _p2 = write-line (string-concat-all
+          [ "2. 200x60 full redraw (12,000 cells):    "
+          , fmt-ms (safe-div full-ns full-iters), "/frame  ("
+          , nat-to-string full-fps, " FPS, avg "
+          , nat-to-string (safe-div full-bytes full-iters), " ANSI bytes/frame)"
+          ])
+    in
+
+    -- 3. ANSI + UTF-8 buf-draw-ansi throughput
+    let payload = build-ansi-payload 60 Nil in
+    let payload-bytes = string-byte-length payload in
+    let blit-iters = 40 in
+    let area = rect-new 0 0 200 60 in
+    let empty-buf = buf-new 200 60 in
+    let t4 = clock-monotonic-ns () in
+    let _blit-sink = bench-ansi-blit-loop 0 blit-iters area payload empty-buf 0 in
+    let t5 = clock-monotonic-ns () in
+    let blit-ns = saturating-sub t5 t4 in
+    let blit-kbps = rate-per-sec (payload-bytes * blit-iters) blit-ns / 1024 in
+    let _p3 = write-line (string-concat-all
+          [ "3. ANSI+UTF-8 buf-draw-ansi (60 lines):  "
+          , fmt-ms (safe-div blit-ns blit-iters), "/frame  ("
+          , nat-to-string blit-kbps, " KiB/s, "
+          , nat-to-string payload-bytes, " B/frame)"
+          ])
+    in
+
+    -- 4. Streaming InputParser throughput (1,000 mixed events/batch x 50 batches)
+    let ev-bytes = build-event-stream 100 Nil in
+    let ev-iters = 50 in
+    let t6 = clock-monotonic-ns () in
+    let ev-total = bench-input-loop 0 ev-iters ev-bytes 0 in
+    let t7 = clock-monotonic-ns () in
+    let ev-ns = saturating-sub t7 t6 in
+    let ev-rate = rate-per-sec ev-total ev-ns in
+    let _p4 = write-line (string-concat-all
+          [ "4. Streaming InputParser (mixed proto):  "
+          , nat-to-string ev-rate, " events/s  ("
+          , nat-to-string ev-total, " events in ", fmt-ms ev-ns, ")"
+          ])
+    in
+
+    -- 5. Image bilinear downscale (128x128 -> 64x32) + half-blocks & dithered Sixel
+    let grad = build-gradient-img 128 128 in
+    let img-iters = 10 in
+    let t8 = clock-monotonic-ns () in
+    let hb-bytes = bench-bilinear-loop 0 img-iters grad 0 in
+    let t9 = clock-monotonic-ns () in
+    let hb-ns = saturating-sub t9 t8 in
+    let hb-fps = rate-per-sec img-iters hb-ns in
+    let _p5 = write-line (string-concat-all
+          [ "5. Bilinear 128x128->64x32 + halfblocks: "
+          , fmt-ms (safe-div hb-ns img-iters), "/frame  ("
+          , nat-to-string hb-fps, " FPS, "
+          , nat-to-string (safe-div hb-bytes img-iters), " B/frame)"
+          ])
+    in
+
+    let small-grad = image-scale-bilinear 64 48 grad in
+    let sx-iters = 100 in
+    let t10 = clock-monotonic-ns () in
+    let sx-bytes = bench-sixel-dither-loop 0 sx-iters small-grad 0 in
+    let t11 = clock-monotonic-ns () in
+    let sx-ns = saturating-sub t11 t10 in
+    let sx-fps = rate-per-sec sx-iters sx-ns in
+    let _p6 = write-line (string-concat-all
+          [ "6. Floyd-Steinberg dithered Sixel 64x48: "
+          , fmt-ms (safe-div sx-ns sx-iters), "/frame  ("
+          , nat-to-string sx-fps, " FPS, "
+          , nat-to-string (safe-div sx-bytes sx-iters), " B/frame)"
+          ])
+    in
+    0

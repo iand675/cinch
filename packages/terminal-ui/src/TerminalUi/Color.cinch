@@ -1,0 +1,491 @@
+-- | TerminalUi.Color: terminal color profiles, color models, hex parsing,
+-- perceptual RGB-to-ANSI256/ANSI16 downsampling, adaptive light/dark colors,
+-- color interpolation/gradients, and curated palettes.
+module TerminalUi.Color where
+
+  import Algebra.Arithmetic
+  import Data.Bool
+  import Data.Char
+  import Data.List
+  import Data.Machine
+  import Data.Nat
+  import Data.Option
+  import Data.String
+  import Relation.Eq
+  import Relation.Ord
+  import Text.Show
+
+  export ColorProfile, ProfileAscii, ProfileAnsi, ProfileAnsi256, ProfileTrueColor
+  export profile-eq, profile-rank, profile-from-env
+  export Color, NoColor, AnsiColor, Ansi256Color, RgbColor, AdaptiveColor, CompleteColor, CompleteAdaptiveColor
+  export color-eq, color-is-none, color-resolve
+  export color-black, color-red, color-green, color-yellow, color-blue, color-magenta, color-cyan, color-white
+  export color-bright-black, color-bright-red, color-bright-green, color-bright-yellow
+  export color-bright-blue, color-bright-magenta, color-bright-cyan, color-bright-white
+  export color-ansi, color-ansi256, color-rgb, color-adaptive, color-complete, color-complete-adaptive
+  export color-hex, color-hex-or
+  export rgb-to-ansi256, rgb-to-ansi16, ansi256-to-rgb, ansi16-to-rgb, ansi256-to-ansi16
+  export color-to-rgb, color-downsample
+  export color-lerp, color-lighten, color-darken, color-gradient
+  export color-sgr-fg, color-sgr-bg, color-sgr-underline
+  export ColorTheme, theme-dark-bg, theme-light-bg
+
+  -- ------------------------------------------------------------------
+  -- Color profiles (termenv / lipgloss)
+  -- ------------------------------------------------------------------
+
+  -- | Supported terminal color capability level.
+  data ColorProfile where
+    ProfileAscii :: ColorProfile
+    ProfileAnsi :: ColorProfile
+    ProfileAnsi256 :: ColorProfile
+    ProfileTrueColor :: ColorProfile
+
+  profile-rank :: ColorProfile -> Nat
+  profile-rank p = case p of
+    ProfileAscii -> 0
+    ProfileAnsi -> 1
+    ProfileAnsi256 -> 2
+    ProfileTrueColor -> 3
+
+  profile-eq :: ColorProfile -> ColorProfile -> Bool
+  profile-eq a b = profile-rank a == profile-rank b
+
+  implicit instance Eq_ColorProfile :: Eq ColorProfile where
+    (==) a b = profile-eq a b
+    (/=) a b = not (profile-eq a b)
+
+  -- | Detect a color profile from environment variable values:
+  -- `is-tty`, `no-color`, `clicolor-force`, `colorterm`, `term`.
+  profile-from-env :: Bool -> Option String -> Option String -> Option String -> Option String -> ColorProfile
+  profile-from-env is-tty no-color force-color colorterm term =
+    let has-no-color = case no-color of
+          Some s -> string-byte-length s > 0
+          None -> False
+    in
+    let has-force = case force-color of
+          Some s -> string-byte-length s > 0 && not (s == "0")
+          None -> False
+    in
+    if has-no-color then ProfileAscii
+    else if not is-tty && not has-force then ProfileAscii
+    else
+      let ct-true = case colorterm of
+            Some ct -> str-contains-ci ct "truecolor" || str-contains-ci ct "24bit"
+            None -> False
+      in
+      if ct-true then ProfileTrueColor
+      else case term of
+        None -> if has-force then ProfileAnsi else ProfileAscii
+        Some t ->
+          if t == "dumb" || string-byte-length t == 0 then ProfileAscii
+          else if str-contains-ci t "truecolor" || str-contains-ci t "24bit" || str-contains-ci t "direct" then ProfileTrueColor
+          else if str-contains-ci t "256color" || str-contains-ci t "kitty" || str-contains-ci t "alacritty" || str-contains-ci t "wezterm" || str-contains-ci t "ghostty" then ProfileAnsi256
+          else ProfileAnsi
+
+  -- ------------------------------------------------------------------
+  -- Terminal background polarity
+  -- ------------------------------------------------------------------
+
+  data ColorTheme where
+    ThemeDark :: ColorTheme
+    ThemeLight :: ColorTheme
+
+  theme-dark-bg :: ColorTheme
+  theme-dark-bg = ThemeDark
+
+  theme-light-bg :: ColorTheme
+  theme-light-bg = ThemeLight
+
+  -- ------------------------------------------------------------------
+  -- Color values (Lipgloss + Ratatui unified)
+  -- ------------------------------------------------------------------
+
+  -- | A terminal color, supporting 16-color ANSI, 256-color indexed,
+  -- 24-bit TrueColor RGB, light/dark adaptive pairs, and profile-complete specs.
+  data Color where
+    NoColor :: Color
+    AnsiColor :: Nat -> Color
+    Ansi256Color :: Nat -> Color
+    RgbColor :: Nat -> Nat -> Nat -> Color
+    AdaptiveColor :: Color -> Color -> Color
+    CompleteColor :: Color -> Color -> Color -> Color
+    CompleteAdaptiveColor :: Color -> Color -> Color
+
+  color-is-none :: Color -> Bool
+  color-is-none c = case c of
+    NoColor -> True
+    _ -> False
+
+  clamp-u8-nat :: Nat -> Nat
+  clamp-u8-nat n = if n > 255 then 255 else n
+
+  clamp-ansi16 :: Nat -> Nat
+  clamp-ansi16 n = if n > 15 then 15 else n
+
+  color-ansi :: Nat -> Color
+  color-ansi n = AnsiColor (clamp-ansi16 n)
+
+  color-ansi256 :: Nat -> Color
+  color-ansi256 n = Ansi256Color (clamp-u8-nat n)
+
+  color-rgb :: Nat -> Nat -> Nat -> Color
+  color-rgb r g b = RgbColor (clamp-u8-nat r) (clamp-u8-nat g) (clamp-u8-nat b)
+
+  -- | Adaptive color selecting `light` on light backgrounds and `dark` on dark backgrounds.
+  color-adaptive :: Color -> Color -> Color
+  color-adaptive light dark = AdaptiveColor light dark
+
+  -- | Complete color specifying explicit ANSI-16, ANSI-256, and TrueColor representations.
+  color-complete :: Color -> Color -> Color -> Color
+  color-complete c16 c256 ctrue = CompleteColor c16 c256 ctrue
+
+  color-complete-adaptive :: Color -> Color -> Color
+  color-complete-adaptive light dark = CompleteAdaptiveColor light dark
+
+  -- Standard 16 ANSI colors
+  color-black :: Color
+  color-black = AnsiColor 0
+  color-red :: Color
+  color-red = AnsiColor 1
+  color-green :: Color
+  color-green = AnsiColor 2
+  color-yellow :: Color
+  color-yellow = AnsiColor 3
+  color-blue :: Color
+  color-blue = AnsiColor 4
+  color-magenta :: Color
+  color-magenta = AnsiColor 5
+  color-cyan :: Color
+  color-cyan = AnsiColor 6
+  color-white :: Color
+  color-white = AnsiColor 7
+
+  color-bright-black :: Color
+  color-bright-black = AnsiColor 8
+  color-bright-red :: Color
+  color-bright-red = AnsiColor 9
+  color-bright-green :: Color
+  color-bright-green = AnsiColor 10
+  color-bright-yellow :: Color
+  color-bright-yellow = AnsiColor 11
+  color-bright-blue :: Color
+  color-bright-blue = AnsiColor 12
+  color-bright-magenta :: Color
+  color-bright-magenta = AnsiColor 13
+  color-bright-cyan :: Color
+  color-bright-cyan = AnsiColor 14
+  color-bright-white :: Color
+  color-bright-white = AnsiColor 15
+
+  color-eq :: Color -> Color -> Bool
+  color-eq a b = case a of
+    NoColor -> case b of NoColor -> True; _ -> False
+    AnsiColor x -> case b of AnsiColor y -> x == y; _ -> False
+    Ansi256Color x -> case b of Ansi256Color y -> x == y; _ -> False
+    RgbColor r1 g1 b1 -> case b of RgbColor r2 g2 b2 -> r1 == r2 && g1 == g2 && b1 == b2; _ -> False
+    AdaptiveColor l1 d1 -> case b of AdaptiveColor l2 d2 -> color-eq l1 l2 && color-eq d1 d2; _ -> False
+    CompleteColor a1 b1 c1 -> case b of CompleteColor a2 b2 c2 -> color-eq a1 a2 && color-eq b1 b2 && color-eq c1 c2; _ -> False
+    CompleteAdaptiveColor l1 d1 -> case b of CompleteAdaptiveColor l2 d2 -> color-eq l1 l2 && color-eq d1 d2; _ -> False
+
+  implicit instance Eq_Color :: Eq Color where
+    (==) a b = color-eq a b
+    (/=) a b = not (color-eq a b)
+
+  -- ------------------------------------------------------------------
+  -- Hex color parser (#RGB or #RRGGBB, with or without leading #)
+  -- ------------------------------------------------------------------
+
+  hex-val-at :: String -> Nat -> Option Nat
+  hex-val-at s idx = case string-char-at s idx of
+    None -> None
+    Some c -> hex-digit-value c
+
+  hex-pair :: String -> Nat -> Option Nat
+  hex-pair s idx = case hex-val-at s idx of
+    None -> None
+    Some hi -> case hex-val-at s (idx + 1) of
+      None -> None
+      Some lo -> Some (hi * 16 + lo)
+
+  -- | Parse a hex color string (`"#ff66aa"`, `"ff66aa"`, `"#f6a"`, `"f6a"`).
+  color-hex :: String -> Option Color
+  color-hex raw =
+    let len = string-length raw in
+    let start = case string-char-at raw 0 of
+          Some ch -> if eq-char ch '#' then 1 else 0
+          None -> 0
+    in
+    let digits = saturating-sub len start in
+    if digits == 6 then
+      case hex-pair raw start of
+        None -> None
+        Some r -> case hex-pair raw (start + 2) of
+          None -> None
+          Some g -> case hex-pair raw (start + 4) of
+            None -> None
+            Some b -> Some (RgbColor r g b)
+    else if digits == 3 then
+      case hex-val-at raw start of
+        None -> None
+        Some r -> case hex-val-at raw (start + 1) of
+          None -> None
+          Some g -> case hex-val-at raw (start + 2) of
+            None -> None
+            Some b -> Some (RgbColor (r * 17) (g * 17) (b * 17))
+    else None
+
+  -- | Parse a hex color string, returning `NoColor` on invalid input.
+  color-hex-or :: String -> Color
+  color-hex-or s = case color-hex s of
+    Some c -> c
+    None -> NoColor
+
+  -- ------------------------------------------------------------------
+  -- Exact ANSI 16 / ANSI 256 / RGB conversions & perceptual downsampling
+  -- ------------------------------------------------------------------
+
+  -- | Canonical RGB values for the 16 standard ANSI palette entries.
+  ansi16-to-rgb :: Nat -> (Nat, Nat, Nat)
+  ansi16-to-rgb idx = case idx of
+    0 -> (0, 0, 0)
+    1 -> (128, 0, 0)
+    2 -> (0, 128, 0)
+    3 -> (128, 128, 0)
+    4 -> (0, 0, 128)
+    5 -> (128, 0, 128)
+    6 -> (0, 128, 128)
+    7 -> (192, 192, 192)
+    8 -> (128, 128, 128)
+    9 -> (255, 0, 0)
+    10 -> (0, 255, 0)
+    11 -> (255, 255, 0)
+    12 -> (0, 0, 255)
+    13 -> (255, 0, 255)
+    14 -> (0, 255, 255)
+    _ -> (255, 255, 255)
+
+  cube-level :: Nat -> Nat
+  cube-level i = if i == 0 then 0 else 55 + i * 40
+
+  -- | Canonical RGB values for any 256-color xterm palette index.
+  ansi256-to-rgb :: Nat -> (Nat, Nat, Nat)
+  ansi256-to-rgb idx =
+    if idx < 16 then ansi16-to-rgb idx
+    else if idx < 232 then
+      let c = idx - 16 in
+      let r = c / 36 in
+      let rem1 = c % 36 in
+      let g = rem1 / 6 in
+      let b = rem1 % 6 in
+      (cube-level r, cube-level g, cube-level b)
+    else
+      let gray = 8 + (idx - 232) * 10 in
+      (gray, gray, gray)
+
+  abs-diff-nat :: Nat -> Nat -> Nat
+  abs-diff-nat a b = if a >= b then a - b else b - a
+
+  -- | Weighted redmean-like squared RGB distance (fast, perceptually accurate).
+  rgb-dist-sq :: Nat -> Nat -> Nat -> Nat -> Nat -> Nat -> Nat
+  rgb-dist-sq r1 g1 b1 r2 g2 b2 =
+    let dr = abs-diff-nat r1 r2 in
+    let dg = abs-diff-nat g1 g2 in
+    let db = abs-diff-nat b1 b2 in
+    dr * dr * 2 + dg * dg * 4 + db * db * 3
+
+  nearest-cube-index :: Nat -> Nat
+  nearest-cube-index v =
+    if v < 48 then 0
+    else if v < 115 then 1
+    else
+      let q = (v - 35) / 40 in
+      if q > 5 then 5 else q
+
+  -- | Map 24-bit RGB to the perceptually closest xterm 256-color index (16..255).
+  rgb-to-ansi256 :: Nat -> Nat -> Nat -> Nat
+  rgb-to-ansi256 r g b =
+    let cr = nearest-cube-index r in
+    let cg = nearest-cube-index g in
+    let cb = nearest-cube-index b in
+    let cube-idx = 16 + 36 * cr + 6 * cg + cb in
+    let cube-r = cube-level cr in
+    let cube-g = cube-level cg in
+    let cube-b = cube-level cb in
+    let cube-d = rgb-dist-sq r g b cube-r cube-g cube-b in
+    let avg = (r + g + b) / 3 in
+    let g-step = if avg < 8 then 0 else if avg > 238 then 23 else (avg - 3) / 10 in
+    let g-idx = 232 + g-step in
+    let g-val = 8 + g-step * 10 in
+    let gray-d = rgb-dist-sq r g b g-val g-val g-val in
+    if gray-d < cube-d then g-idx else cube-idx
+
+  best-ansi16-loop :: Nat -> Nat -> Nat -> Nat -> Nat -> Nat -> Nat
+  best-ansi16-loop r g b idx best-idx best-dist =
+    if idx >= 16 then best-idx
+    else case ansi16-to-rgb idx of
+      (ar, ag, ab) ->
+        let d = rgb-dist-sq r g b ar ag ab in
+        if d < best-dist then best-ansi16-loop r g b (idx + 1) idx d
+        else best-ansi16-loop r g b (idx + 1) best-idx best-dist
+
+  -- | Map 24-bit RGB to the closest standard ANSI-16 color index (0..15).
+  rgb-to-ansi16 :: Nat -> Nat -> Nat -> Nat
+  rgb-to-ansi16 r g b = best-ansi16-loop r g b 0 0 999999999
+
+  -- | Map an ANSI-256 index down to the closest ANSI-16 index.
+  ansi256-to-ansi16 :: Nat -> Nat
+  ansi256-to-ansi16 idx =
+    if idx < 16 then idx
+    else case ansi256-to-rgb idx of
+      (r, g, b) -> rgb-to-ansi16 r g b
+
+  -- | Resolve adaptive/complete colors for a given profile and background theme.
+  color-resolve :: ColorProfile -> ColorTheme -> Color -> Color
+  color-resolve prof theme c = case c of
+    NoColor -> NoColor
+    AdaptiveColor light dark -> case theme of
+      ThemeLight -> color-resolve prof theme light
+      ThemeDark -> color-resolve prof theme dark
+    CompleteAdaptiveColor light dark -> case theme of
+      ThemeLight -> color-resolve prof theme light
+      ThemeDark -> color-resolve prof theme dark
+    CompleteColor c16 c256 ctrue -> case prof of
+      ProfileAscii -> NoColor
+      ProfileAnsi -> color-downsample prof c16
+      ProfileAnsi256 -> color-downsample prof c256
+      ProfileTrueColor -> color-downsample prof ctrue
+    other -> color-downsample prof other
+
+  -- | Downsample a concrete color to fit `prof`.
+  color-downsample :: ColorProfile -> Color -> Color
+  color-downsample prof c = case prof of
+    ProfileAscii -> NoColor
+    ProfileTrueColor -> c
+    ProfileAnsi256 -> case c of
+      RgbColor r g b -> Ansi256Color (rgb-to-ansi256 r g b)
+      other -> other
+    ProfileAnsi -> case c of
+      RgbColor r g b -> AnsiColor (rgb-to-ansi16 r g b)
+      Ansi256Color n -> AnsiColor (ansi256-to-ansi16 n)
+      other -> other
+
+  -- | Extract an RGB triple from any concrete color (if not `NoColor`).
+  color-to-rgb :: Color -> Option (Nat, Nat, Nat)
+  color-to-rgb c = case c of
+    NoColor -> None
+    AnsiColor n -> Some (ansi16-to-rgb n)
+    Ansi256Color n -> Some (ansi256-to-rgb n)
+    RgbColor r g b -> Some (r, g, b)
+    AdaptiveColor _ dark -> color-to-rgb dark
+    CompleteColor _ _ ctrue -> color-to-rgb ctrue
+    CompleteAdaptiveColor _ dark -> color-to-rgb dark
+
+  -- ------------------------------------------------------------------
+  -- Color blending & gradients (percentage 0..1000 permille for precision)
+  -- ------------------------------------------------------------------
+
+  lerp-channel :: Nat -> Nat -> Nat -> Nat
+  lerp-channel a b t =
+    let tc = if t > 1000 then 1000 else t in
+    let inv = saturating-sub 1000 tc in
+    (a * inv + b * tc + 500) / 1000
+
+  -- | Linearly interpolate two colors with `t` in `0..1000` (permille).
+  color-lerp :: Color -> Color -> Nat -> Color
+  color-lerp a b t = case color-to-rgb a of
+    None -> b
+    Some (r1, g1, b1) -> case color-to-rgb b of
+      None -> a
+      Some (r2, g2, b2) ->
+        RgbColor (lerp-channel r1 r2 t) (lerp-channel g1 g2 t) (lerp-channel b1 b2 t)
+
+  -- | Lighten a color toward white by `amount` in `0..1000`.
+  color-lighten :: Color -> Nat -> Color
+  color-lighten c amount = color-lerp c (RgbColor 255 255 255) amount
+
+  -- | Darken a color toward black by `amount` in `0..1000`.
+  color-darken :: Color -> Nat -> Color
+  color-darken c amount = color-lerp c (RgbColor 0 0 0) amount
+
+  gradient-loop :: Color -> Color -> Nat -> Nat -> List Color
+  gradient-loop a b i steps =
+    if i >= steps then Nil
+    else
+      let denom = if steps <= 1 then 1 else steps - 1 in
+      let t = case checked-div (i * 1000) denom of
+            Some v -> v
+            None -> 0
+      in
+      Cons (color-lerp a b t) (gradient-loop a b (i + 1) steps)
+
+  -- | Generate `steps` evenly spaced colors from `a` to `b`.
+  color-gradient :: Color -> Color -> Nat -> List Color
+  color-gradient a b steps = gradient-loop a b 0 steps
+
+  -- ------------------------------------------------------------------
+  -- SGR parameter fragment generation (without ESC[ ... m wrapper)
+  -- ------------------------------------------------------------------
+
+  -- | Render the SGR foreground parameter string (empty string if `NoColor`).
+  color-sgr-fg :: ColorProfile -> ColorTheme -> Color -> String
+  color-sgr-fg prof theme c = case color-resolve prof theme c of
+    NoColor -> ""
+    AnsiColor n ->
+      if n < 8 then nat-to-string (30 + n)
+      else nat-to-string (82 + n)
+    Ansi256Color n -> string-concat "38;5;" (nat-to-string n)
+    RgbColor r g b ->
+      string-concat-all ["38;2;", nat-to-string r, ";", nat-to-string g, ";", nat-to-string b]
+    _ -> ""
+
+  -- | Render the SGR background parameter string (empty string if `NoColor`).
+  color-sgr-bg :: ColorProfile -> ColorTheme -> Color -> String
+  color-sgr-bg prof theme c = case color-resolve prof theme c of
+    NoColor -> ""
+    AnsiColor n ->
+      if n < 8 then nat-to-string (40 + n)
+      else nat-to-string (92 + n)
+    Ansi256Color n -> string-concat "48;5;" (nat-to-string n)
+    RgbColor r g b ->
+      string-concat-all ["48;2;", nat-to-string r, ";", nat-to-string g, ";", nat-to-string b]
+    _ -> ""
+
+  -- | Render the SGR underline color parameter string (`58;5;n` or `58;2;r;g;b`).
+  color-sgr-underline :: ColorProfile -> ColorTheme -> Color -> String
+  color-sgr-underline prof theme c = case color-resolve prof theme c of
+    NoColor -> ""
+    AnsiColor n -> string-concat "58;5;" (nat-to-string n)
+    Ansi256Color n -> string-concat "58;5;" (nat-to-string n)
+    RgbColor r g b ->
+      string-concat-all ["58;2;", nat-to-string r, ";", nat-to-string g, ";", nat-to-string b]
+    _ -> ""
+
+  -- ------------------------------------------------------------------
+  -- Internal ASCII case-insensitive substring match
+  -- ------------------------------------------------------------------
+
+  str-contains-ci :: String -> String -> Bool
+  str-contains-ci hay needle =
+    let hlen = string-length hay in
+    let nlen = string-length needle in
+    if nlen == 0 then True
+    else if nlen > hlen then False
+    else match-ci-at hay needle 0 hlen nlen
+
+  match-ci-at :: String -> String -> Nat -> Nat -> Nat -> Bool
+  match-ci-at hay needle i hlen nlen =
+    if i + nlen > hlen then False
+    else if match-ci-here hay needle i 0 nlen then True
+    else match-ci-at hay needle (i + 1) hlen nlen
+
+  match-ci-here :: String -> String -> Nat -> Nat -> Nat -> Bool
+  match-ci-here hay needle off j nlen =
+    if j >= nlen then True
+    else case string-char-at hay (off + j) of
+      None -> False
+      Some hc -> case string-char-at needle j of
+        None -> False
+        Some nc ->
+          if eq-char (to-lower-ascii hc) (to-lower-ascii nc) then match-ci-here hay needle off (j + 1) nlen
+          else False
