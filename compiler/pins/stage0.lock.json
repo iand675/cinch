@@ -1,11 +1,11 @@
 {
-  "commit": "5bcc9aff11994204482bcfd75104b389a2210e72",
-  "description": "ABI 10 seed with O(1) clz digits10, hoisted 4-digit SWAR decimal formatting, and zero-copy 8-digit SWAR parsing.",
+  "commit": "c8c19c8da69ed44bbac7031da7a87dfe0c80f708",
+  "description": "ABI 10 seed with the bounded SIMD JSON string writer.",
   "patch": "compiler/seed/stage0.patch",
   "patch_sha256": "e6d92d662b708b720d4b30109f1bda620ec140f45f00928bd67aaa1e6054daf8",
-  "revision": "5bcc9aff11994204482bcfd75104b389a2210e72",
+  "revision": "c8c19c8da69ed44bbac7031da7a87dfe0c80f708",
   "runtime_abi": 10,
   "schema": 1,
-  "source_hash": "54aa0ba4b473f4a61ed5e12b62ead58a4d4ab82dd891b0b4d596e13999019a9f",
-  "source_sha256": "54aa0ba4b473f4a61ed5e12b62ead58a4d4ab82dd891b0b4d596e13999019a9f"
+  "source_hash": "5dae57f362417b05842c508a9e9bcce8a1bcc93cce8eda598d5c6bb0dbffb6c2",
+  "source_sha256": "5dae57f362417b05842c508a9e9bcce8a1bcc93cce8eda598d5c6bb0dbffb6c2"
 }
