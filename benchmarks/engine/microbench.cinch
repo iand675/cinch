@@ -35,6 +35,7 @@ module Main where
   import Net.Http.Types
   import Net.Http.Router
   import Net.Http.V1.Parser
+  import Net.Http.V1.Conn
   import Net.Http.Hpack.Codec
   import Net.Http.Qpack.Codec
   import Net.Http.Proxy.Maglev
@@ -352,7 +353,11 @@ module Main where
   simd-crlf-loop dma rem acc =
     if eq-u32 rem 0 then acc
     else
-      let pos = dma-find-crlf dma 0 4096 in
+      -- Data-dependent start offset in {0, 2} (since CRLF sits at 4094, `acc & 3`
+      -- cycles 0, 2, 0, 2...) with zero store-forwarding stall, preventing LLVM LICM
+      -- from hoisting the pure read-only `dma-find-crlf` leaf out of the loop.
+      let start = bit-and-u32 (wrapping-u64-to-u32 acc) 3 in
+      let pos = dma-find-crlf dma start 4096 in
       simd-crlf-loop dma (wrapping-sub-u32 rem 1) (wrapping-add-u64 acc (wrapping-i64-to-u64 (i32-to-i64 pos)))
 
   #[no-alloc]
@@ -360,7 +365,10 @@ module Main where
   simd-crc32c-loop dma rem acc =
     if eq-u32 rem 0 then acc
     else
-      let c = crc32c-finish (crc32c-update-dma crc32c-init dma 4096) in
+      -- Thread a 1-bit dependency from `acc` into the CRC seed so LLVM cannot
+      -- LICM-hoist the pure read-only CRC32C scan on any CPU tier (incl. baseline).
+      let seed = bit-xor-u32 crc32c-init rem in
+      let c = crc32c-finish (crc32c-update-dma seed dma 4096) in
       simd-crc32c-loop dma (wrapping-sub-u32 rem 1) (wrapping-add-u64 acc (u32-to-u64 c))
 
   #[no-alloc]
@@ -379,7 +387,7 @@ module Main where
     else
       let dma = wrapping-u64-to-i64 dma-u64 in
       let _ = fill-simd-page dma 0 in
-      -- Warm up + run simd_scan_crlf (250,000 * 4096 = 1,024,000,000 bytes)
+      -- Warm up + run simd_scan_crlf (125,000 * 4096 + 125,000 * 4094 = 1,023,750,000 bytes)
       let _ = simd-crlf-loop dma 32 0 in
       let t0 = clock-monotonic-ns () in
       let _ = engine-thread-counters-reset () in
@@ -387,7 +395,7 @@ module Main where
       let crlf-allocs = engine-thread-alloc-count () in
       let crlf-rcs = engine-thread-atomic-rc-count () in
       let t1 = clock-monotonic-ns () in
-      let r1 = emit-simd-metric "simd_scan_crlf" 250000 1024000000 (saturating-sub t1 t0) crlf-allocs crlf-rcs crlf-sum in
+      let r1 = emit-simd-metric "simd_scan_crlf" 250000 1023750000 (saturating-sub t1 t0) crlf-allocs crlf-rcs crlf-sum in
 
       -- Warm up + run simd_crc32c_4k (250,000 * 4096 = 1,024,000,000 bytes)
       let _ = simd-crc32c-loop dma 32 0 in
@@ -518,6 +526,100 @@ module Main where
       let _ = engine-dma-free dma-u64 8192 in
       let total-bytes = 500000 * u32-to-nat req-len in
       emit-simd-metric "http1_parse_request" 500000 total-bytes (saturating-sub t1 t0) allocs atomic-rcs sum
+
+  -- =========================================================================
+  -- 10b. http1_parse_response: 500,000 SIMD HTTP/1.1 client response parses
+  -- =========================================================================
+
+  #[no-alloc]
+  http1-resp-bench-loop :: I64 -> U32 -> I64 -> Bool -> U32 -> U64 ->{MVar} U64
+  http1-resp-bench-loop resp-addr resp-len hdrs-out is-head rem acc =
+    if eq-u32 rem 0 then acc
+    else
+      let rv = h1-parse-response-dma resp-addr resp-len hdrs-out 64 is-head in
+      let delta = (if eq-u8 rv.respv-status h1-ok then
+          wrapping-add-u64 (u32-to-u64 rv.respv-consumed) (u16-to-u64 rv.respv-header-count)
+        else 0) in
+      http1-resp-bench-loop resp-addr resp-len hdrs-out is-head (wrapping-sub-u32 rem 1) (wrapping-add-u64 acc delta)
+
+  bench-http1-response-parser :: forall r. using (io :: Io r) => Unit ->{IO r, IO, MVar} Int
+  bench-http1-response-parser _ =
+    let dma-u64 = engine-dma-alloc 8192 4096 in
+    if eq-u64 dma-u64 0 then 34
+    else
+      let dma = wrapping-u64-to-i64 dma-u64 in
+      let resp-str = "HTTP/1.1 200 OK\r\nDate: Mon, 30 Nov 2026 08:00:00 GMT\r\nContent-Type: application/json; charset=utf-8\r\nContent-Length: 1024\r\nConnection: keep-alive\r\nCache-Control: max-age=60\r\nX-Request-Id: 9f86d081884c7d65\r\n\r\n" in
+      let resp-len = copy-str-to-dma resp-str dma in
+      let hdrs-out = wrapping-add-i64 dma 4096 in
+      let _ = http1-resp-bench-loop dma resp-len hdrs-out False 64 0 in
+      let t0 = clock-monotonic-ns () in
+      let _ = engine-thread-counters-reset () in
+      let sum = http1-resp-bench-loop dma resp-len hdrs-out False 500000 0 in
+      let allocs = engine-thread-alloc-count () in
+      let atomic-rcs = engine-thread-atomic-rc-count () in
+      let t1 = clock-monotonic-ns () in
+      let _ = engine-dma-free dma-u64 8192 in
+      let total-bytes = 500000 * u32-to-nat resp-len in
+      emit-simd-metric "http1_parse_response" 500000 total-bytes (saturating-sub t1 t0) allocs atomic-rcs sum
+
+  -- =========================================================================
+  -- 10c. http1_serialize_request: 500,000 injection-safe HTTP/1.1 client serializations
+  -- =========================================================================
+
+  #[no-alloc]
+  http1-ser-req-bench-loop :: I64 -> I64 -> U32 -> I64 -> U32 -> I64 -> U32 -> Bool -> Bool -> I64 -> U32 -> U32 -> U64 ->{MVar} U64
+  http1-ser-req-bench-loop out-buf meth meth-len req-target req-target-len host host-len keep-alive chunked hdrs hdr-cnt rem acc =
+    if eq-u32 rem 0 then acc
+    else
+      let n = h1-serialize-request-head-dma out-buf 0 4096 meth meth-len req-target req-target-len host host-len 443 443 keep-alive chunked 0 hdrs hdr-cnt in
+      let next-acc = if le-u32 n 4096 then wrapping-add-u64 acc (u32-to-u64 n) else acc in
+      http1-ser-req-bench-loop out-buf meth meth-len req-target req-target-len host host-len keep-alive chunked hdrs hdr-cnt (wrapping-sub-u32 rem 1) next-acc
+
+  bench-http1-serialize-request :: forall r. using (io :: Io r) => Unit ->{IO r, IO, MVar} Int
+  bench-http1-serialize-request _ =
+    let dma-u64 = engine-dma-alloc 8192 4096 in
+    if eq-u64 dma-u64 0 then 35
+    else
+      let dma = wrapping-u64-to-i64 dma-u64 in
+      let out-buf = wrapping-add-i64 dma 4096 in
+      let meth = dma in
+      let meth-len = copy-str-to-dma "GET" meth in
+      let req-target = wrapping-add-i64 dma 64 in
+      let req-target-len = copy-str-to-dma "/api/v1/users/4294967/orders?limit=25&offset=0" req-target in
+      let host = wrapping-add-i64 dma 256 in
+      let host-len = copy-str-to-dma "api.cinch.internal" host in
+      let n0 = wrapping-add-i64 dma 512 in
+      let n0-len = copy-str-to-dma "User-Agent" n0 in
+      let v0 = wrapping-add-i64 dma 576 in
+      let v0-len = copy-str-to-dma "cinch-http/1.0" v0 in
+      let n1 = wrapping-add-i64 dma 640 in
+      let n1-len = copy-str-to-dma "Accept" n1 in
+      let v1 = wrapping-add-i64 dma 704 in
+      let v1-len = copy-str-to-dma "application/json" v1 in
+      let n2 = wrapping-add-i64 dma 768 in
+      let n2-len = copy-str-to-dma "Accept-Encoding" n2 in
+      let v2 = wrapping-add-i64 dma 832 in
+      let v2-len = copy-str-to-dma "gzip, br" v2 in
+      let n3 = wrapping-add-i64 dma 896 in
+      let n3-len = copy-str-to-dma "X-Request-Id" n3 in
+      let v3 = wrapping-add-i64 dma 960 in
+      let v3-len = copy-str-to-dma "9f86d081884c7d65" v3 in
+      let hdrs = wrapping-add-i64 dma 2048 in
+      let _h0 = h1-req-header-set hdrs 0 n0 n0-len v0 v0-len in
+      let _h1 = h1-req-header-set hdrs 1 n1 n1-len v1 v1-len in
+      let _h2 = h1-req-header-set hdrs 2 n2 n2-len v2 v2-len in
+      let _h3 = h1-req-header-set hdrs 3 n3 n3-len v3 v3-len in
+      let sample-len = h1-serialize-request-head-dma out-buf 0 4096 meth meth-len req-target req-target-len host host-len 443 443 True False 0 hdrs 4 in
+      let _ = http1-ser-req-bench-loop out-buf meth meth-len req-target req-target-len host host-len True False hdrs 4 64 0 in
+      let t0 = clock-monotonic-ns () in
+      let _ = engine-thread-counters-reset () in
+      let sum = http1-ser-req-bench-loop out-buf meth meth-len req-target req-target-len host host-len True False hdrs 4 500000 0 in
+      let allocs = engine-thread-alloc-count () in
+      let atomic-rcs = engine-thread-atomic-rc-count () in
+      let t1 = clock-monotonic-ns () in
+      let _ = engine-dma-free dma-u64 8192 in
+      let total-bytes = 500000 * u32-to-nat sample-len in
+      emit-simd-metric "http1_serialize_request" 500000 total-bytes (saturating-sub t1 t0) allocs atomic-rcs sum
 
   -- =========================================================================
   -- 11. hpack_encode_decode: 200,000 steady-state 5-header encode+decode cycles
@@ -990,6 +1092,8 @@ module Main where
     let r6 = bench-simd-all () in
     let r7 = bench-http-router () in
     let r8 = bench-http1-parser () in
+    let r8b = bench-http1-response-parser () in
+    let r8c = bench-http1-serialize-request () in
     let r9 = bench-hpack () in
     let r10 = bench-qpack () in
     let r11 = bench-tls-aes128-gcm () in
@@ -999,7 +1103,7 @@ module Main where
     let r15 = bench-maglev () in
     let r16 = bench-wal-frame () in
     let r17 = bench-vsr-codec () in
-    r1 + r2 + r3 + r4 + r5 + r6 + r7 + r8 + r9 + r10 + r11 + r12 + r13 + r14 + r15 + r16 + r17
+    r1 + r2 + r3 + r4 + r5 + r6 + r7 + r8 + r8b + r8c + r9 + r10 + r11 + r12 + r13 + r14 + r15 + r16 + r17
 
   main :: Unit ->{IO r, IO, MVar} Int
   main _ = with (io = newIO ()) in run-all ()
