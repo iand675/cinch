@@ -4802,6 +4802,8 @@ pub struct TargetProfile {
     pub proof_cache: Option<std::path::PathBuf>,
     /// Air-gapped replay-only verification (`--replay-only` or `CINCH_REPLAY_ONLY=1`).
     pub replay_only: bool,
+    /// Hard-reject unfinished `by todo` / `Proof.todo` proof holes (`--deny-todo`).
+    pub deny_todo: bool,
     /// Retain runtime-detectable ISA `prim` variants and run Core clone-then-inline
     /// multi-versioning on native targets. On by default for `native()`; disabled on
     /// Wasm, `--no-runtime-dispatch` / `CINCH_NO_RUNTIME_DISPATCH=1`, or `--target-cpu=native`.
@@ -4893,6 +4895,7 @@ impl TargetProfile {
             prim_verify: crate::prim_verify::PrimVerifyMode::from_env(),
             proof_cache: crate::prim_verify::proof_cache_dir_from_env(),
             replay_only: crate::prim_verify::replay_only_from_env(),
+            deny_todo: false,
             runtime_dispatch: runtime_dispatch_from_env(),
         }
     }
@@ -4954,6 +4957,7 @@ impl TargetProfile {
             prim_verify: crate::prim_verify::PrimVerifyMode::from_env(),
             proof_cache: crate::prim_verify::proof_cache_dir_from_env(),
             replay_only: crate::prim_verify::replay_only_from_env(),
+            deny_todo: false,
             runtime_dispatch: false,
         }
     }

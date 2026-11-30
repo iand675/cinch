@@ -407,6 +407,33 @@ module Main where
   main = 0
 ```
 
+## Gradual verification with `by todo`
+
+While developing code and specifications iteratively, you can defer an individual proof obligation with `by todo` (or `by todo "reason"`, which lowers to `Proof.todo "reason"`). It works in any proposition position (`proof` declarations, `Fin` bounds, refinement constructors, `using` evidence, or as a fallback such as `by omega <|> todo`):
+
+<!-- cinch:check -->
+```cinch
+module Main where
+  safe-index :: (i :: Nat) -> (n :: Nat) -> Fin n
+  safe-index i n = Fin i (by todo "prove caller bound")
+
+  fallback-index :: (i :: Nat) -> (n :: Nat) -> Option (Fin n)
+  fallback-index i n =
+    if i + 1 <= n then Some (Fin i (by omega <|> todo)) else None
+
+  main :: Int
+  main = 0
+```
+
+`by todo` is strictly tracked so unfinished proofs can never slip silently into a release build:
+
+1. **Proposition-only (erased).** `by todo` is rejected outside `Prop` positions (`x :: Int; x = by todo` fails with `Proof.todo needs an expected proposition`), so it can never fabricate a runtime value and has zero runtime cost.
+2. **Compiler warning.** Every surviving `by todo` emits a compiler warning naming the assumed obligation and optional reason. In a fallback like `by omega <|> todo`, if `omega` discharges the goal, no warning or manifest entry is emitted.
+3. **Transitive manifest accounting.** Every surviving `by todo` is recorded under `assumptions.declared` as `proof-todo <Module>.<decl>: <prop>` (plus ` (<reason>)` when given) in both `.cinchif` and `.manifest.json`, and propagates transitively to downstream entry manifests.
+4. **Hard-rejected in strict builds.** `by todo` is a compile error under `#[profile("jpl")]`, `--jpl`, `#[deny-warnings]`, or `--deny-todo`.
+
+`todo` is contextual after `by`: ordinary identifiers named `todo` outside `by ...` continue to work normally.
+
 # Current boundaries
 
 - **Rigid-index elimination.** Pattern matching on an indexed family whose scrutinee index is an unresolved rigid variable does not refine the index per arm; use concrete indices or `decide`.

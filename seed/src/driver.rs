@@ -4909,6 +4909,10 @@ pub struct DriverOptions {
     pub proof_cache: Option<PathBuf>,
     /// `--replay-only`: replay cached proofs through checkers only (zero provers).
     pub replay_only: bool,
+    /// `--jpl`: enforce the JPL strict safety & verification profile.
+    pub jpl: bool,
+    /// `--deny-todo`: hard-reject unfinished `by todo` / `Proof.todo` proof holes.
+    pub deny_todo: bool,
     /// `--model-fail-on-capped` (`CINCH_MODEL_FAIL_ON_CAPPED=1`): fail checking
     /// if any `machine` state-space exploration hits its `max_states` cap.
     pub model_fail_on_capped: bool,
@@ -5620,6 +5624,12 @@ pub fn target_profile(opts: &DriverOptions) -> Result<crate::core::TargetProfile
     }
     if opts.replay_only {
         profile.replay_only = true;
+    }
+    if opts.jpl {
+        profile.jpl = true;
+    }
+    if opts.deny_todo {
+        profile.deny_todo = true;
     }
     if opts.target_cpu_native {
         if profile.artifact == crate::core::ArtifactProfile::Native

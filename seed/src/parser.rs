@@ -3280,6 +3280,7 @@ impl<'a> Parser<'a> {
     fn parse_by_tactic(&mut self) -> Result<Term> {
         enum TacticStep {
             BuiltIn(String, Span),
+            Todo(String, Span),
             Macro { path: VarPath, arg_groups: Vec<Vec<Token>>, span: Span },
         }
 
@@ -3333,7 +3334,22 @@ impl<'a> Parser<'a> {
                 arg_groups.push(self.parse_tactic_arg_tokens()?);
             }
 
-            if path.quals.is_empty()
+            if path.quals.is_empty() && path.name.text == "todo" {
+                if arg_groups.is_empty() {
+                    steps.push(TacticStep::Todo(String::new(), step_span));
+                } else if arg_groups.len() == 1
+                    && arg_groups[0].len() == 1
+                    && matches!(arg_groups[0][0].tok, Tok::StrLit(_))
+                {
+                    let Tok::StrLit(reason) = arg_groups[0][0].tok.clone() else { unreachable!() };
+                    steps.push(TacticStep::Todo(reason, step_span));
+                } else {
+                    return Err(Error::at(
+                        step_span,
+                        "`by todo` takes an optional string reason (e.g. `by todo` or `by todo \"reason\"`)",
+                    ));
+                }
+            } else if path.quals.is_empty()
                 && arg_groups.is_empty()
                 && Self::is_builtin_tactic_name(&path.name.text)
             {
@@ -3371,6 +3387,16 @@ impl<'a> Parser<'a> {
                 sp,
             )
         };
+        let make_todo = |reason: String, sp: Span| -> Term {
+            Term::App(
+                Box::new(Term::Var(VarPath {
+                    quals: vec![Name::new("Proof", sp)],
+                    name: Name::new("todo", sp),
+                })),
+                vec![Term::Str(reason, sp)],
+                sp,
+            )
+        };
         let make_or_else = |a: Term, b: Term, sp: Span| -> Term {
             Term::App(
                 Box::new(Term::Var(VarPath {
@@ -3394,6 +3420,13 @@ impl<'a> Parser<'a> {
                         pending_span = sp;
                     }
                     pending_builtins.push(name);
+                }
+                TacticStep::Todo(reason, sp) => {
+                    if !pending_builtins.is_empty() {
+                        terms.push(make_search(&pending_builtins, pending_span));
+                        pending_builtins.clear();
+                    }
+                    terms.push(make_todo(reason, sp));
                 }
                 TacticStep::Macro { path, arg_groups, span } => {
                     if !pending_builtins.is_empty() {

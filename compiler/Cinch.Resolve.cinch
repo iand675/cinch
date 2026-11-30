@@ -1320,7 +1320,10 @@ module Cinch.Resolve where
             Some expr -> (case rename-expr visible [] expr of (r, errs) -> (Some r, errs)) in
       case rename-prim-bodies visible bodies of
         (renamed, errors) -> ([DPrim s (global-name home name) (rename-type visible [] ty) renamed-spec renamed], spec-errors <> errors)
-    DModuleProfile s profile -> ([DModuleProfile s profile], [])
+    DModuleProfile s profile ->
+      if profile == "jpl" then ([DModuleProfile s "jpl", DModuleProfile s ("mod-jpl:" <> home)], [])
+      else if profile == "deny-warnings" then ([DModuleProfile s ("mod-deny-warnings:" <> home)], [])
+      else ([DModuleProfile s profile], [])
     DImport s path mods alias members hidden args -> ([], [])
     DExport s text items -> ([], [])
     DFixity s assoc prec ops -> ([], [])

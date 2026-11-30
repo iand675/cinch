@@ -685,6 +685,7 @@ module Cinch.Typing where
     -- its carrier is the goal it discharges. `reflexive-equality` is the whole
     -- check: the goal's two sides must be definitionally equal.
     CProofRefl sp predicate -> reflexive-equality predicate
+    CProofTodo sp predicate reason -> wf context scope predicate && kind-equal (type-kind predicate) KProp
     other -> False)
   task-data-closed :: KindIndex -> List CoreData -> Bool
   task-data-closed kinds datas = case datas of

@@ -27,7 +27,7 @@ module Main where
   import Cinch.Pipeline (ServeIr, ServeStream, link-source-with-object-tuned, compile-object-profile-mode-tuned, compile-source-library-object-at-tuned, compile-requested-library-object-tuned, report-target-refusal, test-source-with-object-tuned, test-source-standalone-tuned, bench-source-with-object-tuned, bench-source-standalone-tuned, verify-codegen-source-tuned)
   import Cinch.TestRunner (parse-test-cli-args)
   import Cinch.BenchRunner (parse-bench-cli-args)
-  import Cinch.Target (TargetProfile, configured-profile, configure-platform, host-profile, profile-of-triple, profile-with-prim-verify, profile-with-jpl, profile-with-proof-cache, profile-with-replay-only, valid-prim-verify-mode)
+  import Cinch.Target (TargetProfile, configured-profile, configure-platform, host-profile, profile-of-triple, profile-with-prim-verify, profile-with-jpl, profile-with-proof-cache, profile-with-replay-only, profile-with-deny-todo, valid-prim-verify-mode)
   import Data.List (reverse)
   import Data.Path (Path, path-from-string, path-join)
   import Data.String (string-from-bytes, string-length, string-slice)
@@ -59,6 +59,7 @@ module Main where
     jpl :: Bool
     proof-cache :: Option String
     replay-only :: Bool
+    deny-todo :: Bool
 
   default-cli-options :: CliOptions
   default-cli-options = CliOptions
@@ -80,6 +81,7 @@ module Main where
     , jpl = False
     , proof-cache = None
     , replay-only = False
+    , deny-todo = False
     }
 
   pipeline-specs :: List ArgSpec
@@ -106,6 +108,7 @@ module Main where
     , FlagSpec "lax-prim-verify"
     , FlagSpec "jpl"
     , FlagSpec "replay-only"
+    , FlagSpec "deny-todo"
     , ValueSpec "prim-verify"
     , ValueSpec "proof-cache"
     , ValueSpec "compile-profile"
@@ -122,9 +125,10 @@ module Main where
   -- interface set even when this installation has no backend for the triple.
   apply-verify-profile :: CliOptions -> TargetProfile -> TargetProfile
   apply-verify-profile opts profile =
-    profile-with-replay-only opts.replay-only
-      (profile-with-proof-cache opts.proof-cache
-        (profile-with-jpl opts.jpl (profile-with-prim-verify opts.prim-verify profile)))
+    profile-with-deny-todo opts.deny-todo
+      (profile-with-replay-only opts.replay-only
+        (profile-with-proof-cache opts.proof-cache
+          (profile-with-jpl opts.jpl (profile-with-prim-verify opts.prim-verify profile))))
 
   resolve-platform :: CliOptions -> Result String TargetProfile
   resolve-platform opts = case opts.platform of
@@ -146,7 +150,7 @@ module Main where
     let workers = case opts.workers of
           Some n -> n
           None -> 0 in
-    CompileTuning strategy workers opts.prim-verify opts.jpl [] opts.replay-only 64
+    CompileTuning strategy workers opts.prim-verify opts.jpl [] opts.replay-only opts.deny-todo 64
 
   json-str-field :: String -> Json -> Option String
   json-str-field wanted doc = case doc of
@@ -209,7 +213,7 @@ module Main where
              || (endian /= "little" && endian /= "big") then None
           else
             let bits = if width == "32" then (32 :: Nat) else (64 :: Nat) in
-            let plat = TargetProfile name triple os arch libc bits endian False [] [] "default" False None False in
+            let plat = TargetProfile name triple os arch libc bits endian False [] [] "default" False None False False in
             split-cli more acc (Some plat)
         _ -> None
       "run" -> Some (reverse acc, check-plat, SubLink True rest)
@@ -250,7 +254,7 @@ module Main where
       , object-config = opts.object-config, platform = opts.platform, portable = opts.portable
       , required = opts.required, features = opts.features, strategy = opts.strategy
       , workers = opts.workers, rc-debug = opts.rc-debug, reclaim = opts.reclaim, inlining = opts.inlining
-      , prim-verify = opts.prim-verify, jpl = opts.jpl, proof-cache = opts.proof-cache, replay-only = opts.replay-only })
+      , prim-verify = opts.prim-verify, jpl = opts.jpl, proof-cache = opts.proof-cache, replay-only = opts.replay-only, deny-todo = opts.deny-todo })
 
   set-strategy :: CompileStrategy -> CliOptions -> Option CliOptions
   set-strategy s opts = case opts.strategy of
@@ -259,7 +263,7 @@ module Main where
       , object-config = opts.object-config, platform = opts.platform, portable = opts.portable
       , required = opts.required, features = opts.features, strategy = Some s
       , workers = opts.workers, rc-debug = opts.rc-debug, reclaim = opts.reclaim, inlining = opts.inlining
-      , prim-verify = opts.prim-verify, jpl = opts.jpl, proof-cache = opts.proof-cache, replay-only = opts.replay-only })
+      , prim-verify = opts.prim-verify, jpl = opts.jpl, proof-cache = opts.proof-cache, replay-only = opts.replay-only, deny-todo = opts.deny-todo })
     Some _ -> None
 
   apply-option :: OptVal -> CliOptions -> Option CliOptions
@@ -282,7 +286,7 @@ module Main where
         , object-config = opts.object-config, platform = opts.platform, portable = opts.portable
         , required = opts.required, features = opts.features, strategy = opts.strategy
         , workers = opts.workers, rc-debug = True, reclaim = opts.reclaim, inlining = opts.inlining
-        , prim-verify = opts.prim-verify, jpl = opts.jpl, proof-cache = opts.proof-cache, replay-only = opts.replay-only })
+        , prim-verify = opts.prim-verify, jpl = opts.jpl, proof-cache = opts.proof-cache, replay-only = opts.replay-only, deny-todo = opts.deny-todo })
     "no-reclaim" ->
       if not opts.reclaim then None
       else Some (CliOptions
@@ -290,7 +294,7 @@ module Main where
         , object-config = opts.object-config, platform = opts.platform, portable = opts.portable
         , required = opts.required, features = opts.features, strategy = opts.strategy
         , workers = opts.workers, rc-debug = opts.rc-debug, reclaim = False, inlining = opts.inlining
-        , prim-verify = opts.prim-verify, jpl = opts.jpl, proof-cache = opts.proof-cache, replay-only = opts.replay-only })
+        , prim-verify = opts.prim-verify, jpl = opts.jpl, proof-cache = opts.proof-cache, replay-only = opts.replay-only, deny-todo = opts.deny-todo })
     "inline" ->
       if opts.inlining then None
       else Some (CliOptions
@@ -298,7 +302,7 @@ module Main where
         , object-config = opts.object-config, platform = opts.platform, portable = opts.portable
         , required = opts.required, features = opts.features, strategy = opts.strategy
         , workers = opts.workers, rc-debug = opts.rc-debug, reclaim = opts.reclaim, inlining = True
-        , prim-verify = opts.prim-verify, jpl = opts.jpl, proof-cache = opts.proof-cache, replay-only = opts.replay-only })
+        , prim-verify = opts.prim-verify, jpl = opts.jpl, proof-cache = opts.proof-cache, replay-only = opts.replay-only, deny-todo = opts.deny-todo })
     "latency" -> set-strategy Latency opts
     "throughput" -> set-strategy Throughput opts
     "release" -> set-strategy Release opts
@@ -314,7 +318,7 @@ module Main where
           , object-config = opts.object-config, platform = opts.platform, portable = opts.portable
           , required = opts.required, features = opts.features, strategy = opts.strategy
           , workers = Some count, rc-debug = opts.rc-debug, reclaim = opts.reclaim, inlining = opts.inlining
-          , prim-verify = opts.prim-verify, jpl = opts.jpl, proof-cache = opts.proof-cache, replay-only = opts.replay-only })
+          , prim-verify = opts.prim-verify, jpl = opts.jpl, proof-cache = opts.proof-cache, replay-only = opts.replay-only, deny-todo = opts.deny-todo })
         _ -> None
       _ -> None
     "object-roots" -> case (opts.roots, opt-value opt) of
@@ -323,7 +327,7 @@ module Main where
         , object-config = opts.object-config, platform = opts.platform, portable = opts.portable
         , required = opts.required, features = opts.features, strategy = opts.strategy
         , workers = opts.workers, rc-debug = opts.rc-debug, reclaim = opts.reclaim, inlining = opts.inlining
-      , prim-verify = opts.prim-verify, jpl = opts.jpl, proof-cache = opts.proof-cache, replay-only = opts.replay-only })
+      , prim-verify = opts.prim-verify, jpl = opts.jpl, proof-cache = opts.proof-cache, replay-only = opts.replay-only, deny-todo = opts.deny-todo })
       _ -> None
     "interfaces" -> case (opts.manifest, opt-value opt) of
       (None, Some file) -> Some (CliOptions
@@ -331,7 +335,7 @@ module Main where
         , object-config = opts.object-config, platform = opts.platform, portable = opts.portable
         , required = opts.required, features = opts.features, strategy = opts.strategy
         , workers = opts.workers, rc-debug = opts.rc-debug, reclaim = opts.reclaim, inlining = opts.inlining
-      , prim-verify = opts.prim-verify, jpl = opts.jpl, proof-cache = opts.proof-cache, replay-only = opts.replay-only })
+      , prim-verify = opts.prim-verify, jpl = opts.jpl, proof-cache = opts.proof-cache, replay-only = opts.replay-only, deny-todo = opts.deny-todo })
       _ -> None
     "objects" -> case (opts.object-config, opt-value opt) of
       (None, Some file) -> Some (CliOptions
@@ -339,7 +343,7 @@ module Main where
         , object-config = Some file, platform = opts.platform, portable = opts.portable
         , required = opts.required, features = opts.features, strategy = opts.strategy
         , workers = opts.workers, rc-debug = opts.rc-debug, reclaim = opts.reclaim, inlining = opts.inlining
-      , prim-verify = opts.prim-verify, jpl = opts.jpl, proof-cache = opts.proof-cache, replay-only = opts.replay-only })
+      , prim-verify = opts.prim-verify, jpl = opts.jpl, proof-cache = opts.proof-cache, replay-only = opts.replay-only, deny-todo = opts.deny-todo })
       _ -> None
     "target" -> case (opts.platform, opt-value opt) of
       (CompilerTarget None, Some triple) -> Some (CliOptions
@@ -347,7 +351,7 @@ module Main where
         , object-config = opts.object-config, platform = CompilerTarget (Some triple), portable = opts.portable
         , required = opts.required, features = opts.features, strategy = opts.strategy
         , workers = opts.workers, rc-debug = opts.rc-debug, reclaim = opts.reclaim, inlining = opts.inlining
-      , prim-verify = opts.prim-verify, jpl = opts.jpl, proof-cache = opts.proof-cache, replay-only = opts.replay-only })
+      , prim-verify = opts.prim-verify, jpl = opts.jpl, proof-cache = opts.proof-cache, replay-only = opts.replay-only, deny-todo = opts.deny-todo })
       _ -> None
     "require-capability" -> case opt-value opt of
       Some cap | cap /= "" -> Some (CliOptions
@@ -355,14 +359,14 @@ module Main where
         , object-config = opts.object-config, platform = opts.platform, portable = opts.portable
         , required = cap : opts.required, features = opts.features, strategy = opts.strategy
         , workers = opts.workers, rc-debug = opts.rc-debug, reclaim = opts.reclaim, inlining = opts.inlining
-      , prim-verify = opts.prim-verify, jpl = opts.jpl, proof-cache = opts.proof-cache, replay-only = opts.replay-only })
+      , prim-verify = opts.prim-verify, jpl = opts.jpl, proof-cache = opts.proof-cache, replay-only = opts.replay-only, deny-todo = opts.deny-todo })
       _ -> None
     "clear-features" -> Some (CliOptions
       { roots = opts.roots, mode = opts.mode, mode-selected = opts.mode-selected, manifest = opts.manifest
       , object-config = opts.object-config, platform = opts.platform, portable = opts.portable
       , required = opts.required, features = Some [], strategy = opts.strategy
       , workers = opts.workers, rc-debug = opts.rc-debug, reclaim = opts.reclaim, inlining = opts.inlining
-      , prim-verify = opts.prim-verify, jpl = opts.jpl, proof-cache = opts.proof-cache, replay-only = opts.replay-only })
+      , prim-verify = opts.prim-verify, jpl = opts.jpl, proof-cache = opts.proof-cache, replay-only = opts.replay-only, deny-todo = opts.deny-todo })
     "target-feature" -> case opt-value opt of
       Some feat | feat /= "" ->
         let chosen = case opts.features of None -> [feat]; Some prior -> feat : prior in
@@ -371,7 +375,7 @@ module Main where
           , object-config = opts.object-config, platform = opts.platform, portable = opts.portable
           , required = opts.required, features = Some chosen, strategy = opts.strategy
           , workers = opts.workers, rc-debug = opts.rc-debug, reclaim = opts.reclaim, inlining = opts.inlining
-      , prim-verify = opts.prim-verify, jpl = opts.jpl, proof-cache = opts.proof-cache, replay-only = opts.replay-only })
+      , prim-verify = opts.prim-verify, jpl = opts.jpl, proof-cache = opts.proof-cache, replay-only = opts.replay-only, deny-todo = opts.deny-todo })
       _ -> None
     "portable-isa" ->
       if opts.portable then None
@@ -380,32 +384,38 @@ module Main where
         , object-config = opts.object-config, platform = opts.platform, portable = True
         , required = opts.required, features = opts.features, strategy = opts.strategy
         , workers = opts.workers, rc-debug = opts.rc-debug, reclaim = opts.reclaim, inlining = opts.inlining
-        , prim-verify = opts.prim-verify, jpl = opts.jpl, proof-cache = opts.proof-cache, replay-only = opts.replay-only })
+        , prim-verify = opts.prim-verify, jpl = opts.jpl, proof-cache = opts.proof-cache, replay-only = opts.replay-only, deny-todo = opts.deny-todo })
     "lax-prim-verify" -> Some (CliOptions
       { roots = opts.roots, mode = opts.mode, mode-selected = opts.mode-selected, manifest = opts.manifest
       , object-config = opts.object-config, platform = opts.platform, portable = opts.portable
       , required = opts.required, features = opts.features, strategy = opts.strategy
       , workers = opts.workers, rc-debug = opts.rc-debug, reclaim = opts.reclaim, inlining = opts.inlining
-      , prim-verify = "lax", jpl = opts.jpl, proof-cache = opts.proof-cache, replay-only = opts.replay-only })
+      , prim-verify = "lax", jpl = opts.jpl, proof-cache = opts.proof-cache, replay-only = opts.replay-only, deny-todo = opts.deny-todo })
     "jpl" -> Some (CliOptions
       { roots = opts.roots, mode = opts.mode, mode-selected = opts.mode-selected, manifest = opts.manifest
       , object-config = opts.object-config, platform = opts.platform, portable = opts.portable
       , required = opts.required, features = opts.features, strategy = opts.strategy
       , workers = opts.workers, rc-debug = opts.rc-debug, reclaim = opts.reclaim, inlining = opts.inlining
-      , prim-verify = opts.prim-verify, jpl = True, proof-cache = opts.proof-cache, replay-only = opts.replay-only })
+      , prim-verify = opts.prim-verify, jpl = True, proof-cache = opts.proof-cache, replay-only = opts.replay-only, deny-todo = opts.deny-todo })
     "replay-only" -> Some (CliOptions
       { roots = opts.roots, mode = opts.mode, mode-selected = opts.mode-selected, manifest = opts.manifest
       , object-config = opts.object-config, platform = opts.platform, portable = opts.portable
       , required = opts.required, features = opts.features, strategy = opts.strategy
       , workers = opts.workers, rc-debug = opts.rc-debug, reclaim = opts.reclaim, inlining = opts.inlining
-      , prim-verify = opts.prim-verify, jpl = opts.jpl, proof-cache = opts.proof-cache, replay-only = True })
+      , prim-verify = opts.prim-verify, jpl = opts.jpl, proof-cache = opts.proof-cache, replay-only = True, deny-todo = opts.deny-todo })
+    "deny-todo" -> Some (CliOptions
+      { roots = opts.roots, mode = opts.mode, mode-selected = opts.mode-selected, manifest = opts.manifest
+      , object-config = opts.object-config, platform = opts.platform, portable = opts.portable
+      , required = opts.required, features = opts.features, strategy = opts.strategy
+      , workers = opts.workers, rc-debug = opts.rc-debug, reclaim = opts.reclaim, inlining = opts.inlining
+      , prim-verify = opts.prim-verify, jpl = opts.jpl, proof-cache = opts.proof-cache, replay-only = opts.replay-only, deny-todo = True })
     "proof-cache" -> case opt-value opt of
       Some dir | dir /= "" -> Some (CliOptions
         { roots = opts.roots, mode = opts.mode, mode-selected = opts.mode-selected, manifest = opts.manifest
         , object-config = opts.object-config, platform = opts.platform, portable = opts.portable
         , required = opts.required, features = opts.features, strategy = opts.strategy
         , workers = opts.workers, rc-debug = opts.rc-debug, reclaim = opts.reclaim, inlining = opts.inlining
-        , prim-verify = opts.prim-verify, jpl = opts.jpl, proof-cache = Some dir, replay-only = opts.replay-only })
+        , prim-verify = opts.prim-verify, jpl = opts.jpl, proof-cache = Some dir, replay-only = opts.replay-only, deny-todo = opts.deny-todo })
       _ -> None
     "prim-verify" -> case opt-value opt of
       Some mode-word | valid-prim-verify-mode mode-word -> Some (CliOptions
@@ -413,7 +423,7 @@ module Main where
         , object-config = opts.object-config, platform = opts.platform, portable = opts.portable
         , required = opts.required, features = opts.features, strategy = opts.strategy
         , workers = opts.workers, rc-debug = opts.rc-debug, reclaim = opts.reclaim, inlining = opts.inlining
-        , prim-verify = mode-word, jpl = opts.jpl, proof-cache = opts.proof-cache, replay-only = opts.replay-only })
+        , prim-verify = mode-word, jpl = opts.jpl, proof-cache = opts.proof-cache, replay-only = opts.replay-only, deny-todo = opts.deny-todo })
       _ -> None
     _ -> None
 
@@ -439,7 +449,7 @@ module Main where
                   , object-config = None, platform = CheckPlatform plat, portable = False
                   , required = [], features = None, strategy = None, workers = None
                   , rc-debug = False, reclaim = True, inlining = False
-                  , prim-verify = "default", jpl = False, proof-cache = None, replay-only = False } in
+                  , prim-verify = "default", jpl = False, proof-cache = None, replay-only = False, deny-todo = False } in
           case apply-options (args-options parsed) init of
             None -> pipeline-bad-args
             Some opts ->
@@ -456,14 +466,14 @@ module Main where
                   SubTest rest -> case (opts.roots, opts.mode-selected) of
                     (None, False) ->
                       let test-tuning = case opts.strategy of
-                            None -> CompileTuning Latency tuning.workers tuning.prim-verify tuning.jpl tuning.proof-cache tuning.replay-only tuning.word-size
+                            None -> CompileTuning Latency tuning.workers tuning.prim-verify tuning.jpl tuning.proof-cache tuning.replay-only tuning.deny-todo tuning.word-size
                             Some _ -> tuning in
                       test-words test-tuning opts.inlining opts.rc-debug opts.reclaim wanted opts.manifest opts.object-config rest
                     _ -> pipeline-bad-args
                   SubBench rest -> case (opts.roots, opts.mode-selected) of
                     (None, False) ->
                       let bench-tuning = case opts.strategy of
-                            None -> CompileTuning Throughput tuning.workers tuning.prim-verify tuning.jpl tuning.proof-cache tuning.replay-only tuning.word-size
+                            None -> CompileTuning Throughput tuning.workers tuning.prim-verify tuning.jpl tuning.proof-cache tuning.replay-only tuning.deny-todo tuning.word-size
                             Some _ -> tuning in
                       bench-words bench-tuning True opts.rc-debug opts.reclaim wanted opts.manifest opts.object-config rest
                     _ -> pipeline-bad-args
@@ -545,8 +555,8 @@ module Main where
 
   profile-with-word-size :: Nat -> TargetProfile -> TargetProfile
   profile-with-word-size bits profile = case profile of
-    TargetProfile name triple os arch libc old endian portable required features pv jpl pc ro ->
-      TargetProfile name triple os arch libc bits endian portable required features pv jpl pc ro
+    TargetProfile name triple os arch libc old endian portable required features pv jpl pc ro dt ->
+      TargetProfile name triple os arch libc bits endian portable required features pv jpl pc ro dt
 
   verify-codegen-words :: forall r. using (io :: Io r) => CompileTuning -> Result String TargetProfile -> Option String -> Option String -> List String ->{IO r, Diverge} Int
   verify-codegen-words tuning wanted manifest object-config words =

@@ -6505,14 +6505,21 @@ impl Checker {
                         };
                         let uni_snap = self.uni.clone();
                         let ev_len = self.ev_uses.borrow().len();
+                        let diags_len = self.diags.len();
+                        let todos_len = self.proof_todos.len();
                         let saved_site = self.proof_goal_site;
                         if let Ok(core) = self.check_proof(env, first, prop) {
                             return Ok(core);
                         }
                         self.uni = uni_snap;
                         self.ev_uses.borrow_mut().truncate(ev_len);
+                        self.diags.truncate(diags_len);
+                        self.proof_todos.truncate(todos_len);
                         self.proof_goal_site = saved_site;
                         return self.check_proof(env, second, prop);
+                    }
+                    if v.name == "proof-todo" {
+                        return self.todo_proof(env, args, prop, *span);
                     }
                     return self.search_proof(env, args, prop, *span);
                 }
@@ -6815,6 +6822,60 @@ impl Checker {
         self.proof_pattern_equalities = equalities;
         self.proof_pattern_values = values;
         result
+    }
+
+    /// Gradual verification proof hole (`by todo` / `Proof.todo "reason"`):
+    /// discharges any expected proposition with an erased witness while
+    /// emitting a warning, recording an explicit `assumptions.declared`
+    /// entry in the module interface / build manifest, and hard-failing
+    /// under `#[profile "jpl"]`, `--jpl`, `#[deny-warnings]`, or `--deny-todo`.
+    fn todo_proof(
+        &mut self,
+        env: &Env,
+        args: &[ast::Term],
+        prop: &PTerm,
+        span: ast::Span,
+    ) -> Result<ECore> {
+        let span = self.proof_goal_site.unwrap_or(span);
+        let [ast::Term::Str(reason, _)] = args else {
+            return Err(Error::at(span, "Proof.todo expects one literal reason string"));
+        };
+        let caller = env.locals.iter().map(|(name, id, _)| (name.clone(), *id)).collect();
+        let goal = self.canonicalize_promoted_prop(&self.proof_values_in_scope(prop, &caller, env));
+        let prop_text = format!("{goal}");
+        let suffix = if reason.is_empty() {
+            String::new()
+        } else {
+            format!(" ({reason})")
+        };
+        if self.jpl_for(&self.current_module) {
+            return Err(Error::at(
+                span,
+                format!(
+                    "unfinished proof (`by todo`): `{prop_text}`{suffix} is forbidden under the `jpl` profile"
+                ),
+            ));
+        }
+        if self.deny_todo {
+            return Err(Error::at(
+                span,
+                format!(
+                    "unfinished proof (`by todo`): `{prop_text}`{suffix} is forbidden by `--deny-todo`"
+                ),
+            ));
+        }
+        let warning_msg = format!(
+            "unfinished proof (`by todo`): `{prop_text}`{suffix} is assumed, not proved"
+        );
+        self.report("proof-todo", warning_msg, span, false)?;
+        let owner = if self.cur_def_name.is_empty() {
+            self.current_module.clone()
+        } else {
+            self.cur_def_name.clone()
+        };
+        let entry = format!("proof-todo {owner}: {prop_text}{suffix}");
+        self.proof_todos.push((self.current_module.clone(), entry));
+        Ok(ECore::Unit)
     }
 
     /// Experimental plan executor. It sees the checker's actual goal and
@@ -9322,7 +9383,13 @@ impl Checker {
                 ));
             }
             ValueKind::ProofSearch => {
-                let label = if v.name == "proof-or-else" { "Proof.orElse" } else { "Proof.search" };
+                let label = if v.name == "proof-or-else" {
+                    "Proof.orElse"
+                } else if v.name == "proof-todo" {
+                    "Proof.todo"
+                } else {
+                    "Proof.search"
+                };
                 return Err(Error::at(span, format!("{label} needs an expected proposition; it cannot be inferred or used at runtime")));
             }
             ValueKind::ProofCtor => {

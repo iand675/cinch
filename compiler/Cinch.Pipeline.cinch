@@ -20,12 +20,12 @@ module Cinch.Pipeline where
   import Cinch.Check (CheckedProgram, check-and-retain-with-interfaces, check-and-retain-with-admitted-interfaces, check-and-retain-with-interfaces-tuned, check-and-retain-with-admitted-interfaces-tuned, prepare-admitted-check, prepare-admitted-check-tuned, prepare-admitted-check-cached, with-generated)
   import Cinch.Core (CoreDefinition)
   import Cinch.CoreBody (dense-claims-verified)
-  import Cinch.Infer (elaboration-core)
+  import Cinch.Infer (elaboration-core, elaboration-proof-todos)
   import Cinch.Driver (link-and-report, link-only-and-report)
   import Cinch.Ir (emit-checked-diagnostics, emit-checked-program)
   import Cinch.RuntimeIr (check-runtime-entry, emit-runtime-program, emit-runtime-program-counting, runtime-library-unit-roots, emit-runtime-library-object-with-object)
   import Cinch.RuntimeIr (emit-runtime-program-for-profile, emit-runtime-program-for-profile-tuned, emit-runtime-program-for-profile-cached, emit-runtime-library-artifact-for-profile, emit-runtime-library-artifact-for-profile-tuned, UnitIrCache, empty-unit-ir-cache, discover-tests, emit-runtime-test-harness-for-profile-tuned, discover-benchmarks, emit-runtime-bench-harness-for-profile-tuned)
-  import Cinch.Parallel (CompileStrategy, Latency, Throughput, Release, CompileTuning, default-tuning, tuning-with-strategy, tuning-with-workers, tuning-with-prim-verify, tuning-with-jpl, tuning-with-proof-cache, tuning-with-replay-only, tuning-with-word-size, tuning-is-latency, tuning-is-throughput, tuning-is-release, parse-compile-strategy, parse-nat-word, apply-worker-budget)
+  import Cinch.Parallel (CompileStrategy, Latency, Throughput, Release, CompileTuning, default-tuning, tuning-with-strategy, tuning-with-workers, tuning-with-prim-verify, tuning-with-jpl, tuning-with-proof-cache, tuning-with-replay-only, tuning-with-deny-todo, tuning-with-word-size, tuning-is-latency, tuning-is-throughput, tuning-is-release, parse-compile-strategy, parse-nat-word, apply-worker-budget)
   import Cinch.TestRunner (TestCliConfig, config-list-only, config-no-run, config-leak-check, config-clang, list-tests-output, run-test-suite)
   import Cinch.BenchRunner (BenchCliConfig, bench-cfg-list-only, bench-cfg-no-run, bench-cfg-leak-check, bench-cfg-opt-level, bench-cfg-clang, list-benchmarks-output, run-benchmark-suite)
   import Cinch.Incremental (ProgramIndex, index-body-count, IncrementalPlan, PlanReuseIr, PlanBodyOnly, PlanFullRebuild, IncrementalSession, empty-incremental-session, plan-incremental-build, record-incremental-success, invalidate-incremental-session, render-ready-event, render-plan-event, render-done-event, render-error-event, render-stats-event)
@@ -769,7 +769,7 @@ module Cinch.Pipeline where
   -- checker. It never asks another compiler to manufacture source contracts.
   profile-tuning :: TargetProfile -> CompileTuning -> CompileTuning
   profile-tuning profile tuning =
-    tuning-with-word-size (profile.word-size) (tuning-with-replay-only (profile.replay-only) (tuning-with-jpl (profile.jpl) (tuning-with-prim-verify (profile.prim-verify) tuning)))
+    tuning-with-word-size (profile.word-size) (tuning-with-deny-todo (profile.deny-todo) (tuning-with-replay-only (profile.replay-only) (tuning-with-jpl (profile.jpl) (tuning-with-prim-verify (profile.prim-verify) tuning))))
 
   checked-source :: TargetProfile -> Program -> List LoadedInterface -> Result (List Diagnostic) CheckedProgram
   checked-source profile program interfaces = checked-source-tuned default-tuning profile program interfaces
@@ -1136,12 +1136,19 @@ module Cinch.Pipeline where
         other -> ()
     other -> ()
 
+  emit-proof-todo-warnings :: forall r. using (io :: Io r) => List (String, String) ->{IO r} Unit
+  emit-proof-todo-warnings items = case items of
+    [] -> ()
+    (_, entry) : rest -> case ioWrite (string-to-bytes ("warning: unfinished proof (`by todo`): " <> entry <> " (assumed, not proved)\n")) of
+      _ -> emit-proof-todo-warnings rest
+
   serialize-exported :: forall r. using (io :: Io r) => CheckedProgram -> TargetProfile -> String -> List LoadedInterface -> List (String, Json) -> Result String (List (String, Json)) ->{IO r, Diverge} Unit
   serialize-exported checked profile entry admitted replaced exported =
-    case write-proof-cache-entries profile (checked-proof-cache-entries checked) of
-      _ -> case exported of
-        Err message -> ()
-        Ok rows -> serialize-artifacts (checked.generated) (checked-primitive-rows checked) (checked-temporal-rows checked) profile entry admitted (replaced <> rows)
+    case emit-proof-todo-warnings (elaboration-proof-todos (checked.elaboration)) of
+      _ -> case write-proof-cache-entries profile (checked-proof-cache-entries checked) of
+        _ -> case exported of
+          Err message -> ()
+          Ok rows -> serialize-artifacts (checked.generated) (checked-primitive-rows checked) (checked-temporal-rows checked) profile entry admitted (replaced <> rows)
 
   serialize-artifacts :: forall r. using (io :: Io r) => List (String, List String) -> Json -> Json -> TargetProfile -> String -> List LoadedInterface -> List (String, Json) ->{IO r, Diverge} Unit
   serialize-artifacts generated primitives temporal profile entry admitted rows =

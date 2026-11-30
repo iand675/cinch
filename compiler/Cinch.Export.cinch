@@ -5,7 +5,7 @@ module Cinch.Export where
   import Algebra.Semigroup
   import Cinch.Check (CheckedProgram)
   import Cinch.Ast (Program, Module, Decl, TypeExpr, TypeParam, module-decls, DClass, DInstance, DForeign, DExternal, DRefine, DRecord, DCodata, DEffect, DLaw, DTypeFamily, DCapability, DInlineHint, decls-of, source-clauses-document, source-law-document, portable-law-syntax, qualify-default-clauses, TName, TApp, TArg, TArgsEnd)
-  import Cinch.Infer (guarded-members, source-method-symbol, source-conditional-head, Elaboration, elaboration-bindings, elaboration-core, elaboration-data, elaboration-effects, elaboration-classes, elaboration-instances, elaboration-declarations, elaboration-law-observations, elaboration-rewrite-assumptions, TemporalRow, elaboration-type-families, elaboration-data-families, elaboration-promoted-ctors, elaboration-data-param-kinds, elaboration-promoted-fns, PromotedDataKind, PDKType, PDKNat, PDKString, PDKList, PDKTuple, PDKData, PDKArg, PDKEnd, PromotedCtorInfo, DataFamilyInfo, CheckedBinding, checked-name, checked-scheme, checked-role, checked-method-matches, checked-body-binding, checked-foreign-plan, checked-c-export, checked-intrinsic-symbol, scalar-promise-matches, source-class-default-symbol, source-class-default-clauses, portable-default-export-global)
+  import Cinch.Infer (guarded-members, source-method-symbol, source-conditional-head, Elaboration, elaboration-bindings, elaboration-core, elaboration-data, elaboration-effects, elaboration-classes, elaboration-instances, elaboration-declarations, elaboration-law-observations, elaboration-rewrite-assumptions, elaboration-proof-todos, TemporalRow, elaboration-type-families, elaboration-data-families, elaboration-promoted-ctors, elaboration-data-param-kinds, elaboration-promoted-fns, PromotedDataKind, PDKType, PDKNat, PDKString, PDKList, PDKTuple, PDKData, PDKArg, PDKEnd, PromotedCtorInfo, DataFamilyInfo, CheckedBinding, checked-name, checked-scheme, checked-role, checked-method-matches, checked-body-binding, checked-foreign-plan, checked-c-export, checked-intrinsic-symbol, scalar-promise-matches, source-class-default-symbol, source-class-default-clauses, portable-default-export-global)
   import Cinch.Unpack (unpacked-abi)
   import Cinch.Logical (specification-names)
   import Cinch.Core (CoreEffect, CoreData, DataLayout, UniformData, UnboxedData, TransparentData, UnpackedRecord, ValueData, ValueField, CStructData, NicheData, PolyNicheData, core-data-layout, CoreConstructor, CoreDefinition, core-data-name, core-data-params, core-data-constructors, core-method-total-function, core-definition-closed)
@@ -342,7 +342,7 @@ module Cinch.Export where
   value-row require-worker alias-display typed interfaces references name symbol binding =
     if imported-symbol symbol then imported-value-row interfaces name symbol
     else if checked-role binding == "foreign" then foreign-value-row require-worker name symbol binding
-    else if checked-role binding == "operation" then opaque-value-row name symbol binding
+    else if checked-role binding == "operation" || checked-role binding == "closed-proof" then opaque-value-row name symbol binding
     else if checked-role binding == "function" || checked-role binding == "value" || checked-role binding == "intrinsic" || checked-role binding == "instance" || checked-role binding == "implicit-instance" then
       let scheme = checked-scheme binding in
       let arity = interface-value-arity scheme in
@@ -1157,6 +1157,12 @@ module Cinch.Export where
     (name, identity) : rest ->
       let more = rewrite-assumptions context rest in
       if has-symbol name (field "declarations" context) then insert-string identity more else more
+  proof-todo-assumptions :: Json -> List (String, String) -> Json -> Json
+  proof-todo-assumptions context rows acc = case rows of
+    [] -> acc
+    (mod-name, entry) : rest ->
+      let more = proof-todo-assumptions context rest acc in
+      if mod-name == text (field "module" context) then insert-string entry more else more
   primitive-trust-rows :: List String -> Json -> Json
   primitive-trust-rows trust rows = case trust of
     [] -> rows
@@ -1179,7 +1185,7 @@ module Cinch.Export where
   interface-assumptions :: Json -> Elaboration -> Json -> Json
   interface-assumptions context typed rows = case source-primitive-assumptions context (elaboration-bindings typed)
     (source-primitives context (typed.contexts))
-    (rewrite-assumptions context (elaboration-rewrite-assumptions typed)) of
+    (proof-todo-assumptions context (elaboration-proof-todos typed) (rewrite-assumptions context (elaboration-rewrite-assumptions typed))) of
       (primitives, trust) -> assumptions primitives rows trust
   law-order :: Json -> String
   law-order row = string-concat-all [text (field "instance" row), "\n", text (field "class" row), "\n", text (field "law" row)]

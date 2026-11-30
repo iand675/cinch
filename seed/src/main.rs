@@ -103,6 +103,8 @@ flags:
               `assumed` receipts while still failing on counterexamples;
               `off` skips provers altogether
   --lax-prim-verify  shorthand for `--prim-verify lax`
+  --jpl       enforce the JPL strict safety & verification profile
+  --deny-todo hard-reject unfinished `by todo` / `Proof.todo` proof holes
   --model-fail-on-capped  fail checking whenever any `machine` exploration hits
               `max_states` (`CINCH_MODEL_FAIL_ON_CAPPED=1`)
   --dump-core <stage>  also write build/<entry>.core at that pipeline point:
@@ -408,6 +410,8 @@ fn main() {
                 }
             }
             "--lax-prim-verify" => opts.prim_verify = Some(cinch::prim_verify::PrimVerifyMode::Lax),
+            "--jpl" => opts.jpl = true,
+            "--deny-todo" => opts.deny_todo = true,
             "--model-fail-on-capped" => opts.model_fail_on_capped = true,
             "--replay-only" => opts.replay_only = true,
             "--proof-cache" => {

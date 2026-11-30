@@ -57,7 +57,7 @@ module Cinch.Infer where
   export elaborate-with-interfaces-tuned, elaborate-with-admitted-interfaces-tuned
   export prepare-admitted-elaboration, prepare-admitted-elaboration-tuned, prepare-admitted-elaboration-cached
   export Elaboration, elaboration-bindings, elaboration-method-scope, elaboration-core, elaboration-law-observations
-  export elaboration-core-contracts-closed, elaboration-rewrite-assumptions
+  export elaboration-core-contracts-closed, elaboration-rewrite-assumptions, elaboration-proof-todos
   export guarded-members, source-method-symbol, source-conditional-head
   export CheckedBinding, checked-name, checked-scheme, checked-role, checked-body-binding, checked-guarded-binding, checked-method-matches, checked-conditional-target
   export checked-foreign-plan, checked-c-export, checked-c-exports, checked-intrinsic-symbol
@@ -455,26 +455,31 @@ module Cinch.Infer where
     rewrites :: List CheckedRewrite
     temporal :: List TemporalRow
     fams :: FamilyContext
+    proof-todos :: List (String, String)
   elaboration-rewrite-assumptions :: Elaboration -> List (String, String)
   elaboration-rewrite-assumptions e = case e of
-    Elaboration [] bindings contexts core datas effects descriptions instances declarations observations rewrites temporal fams -> rewrite-assumptions rewrites
+    Elaboration [] bindings contexts core datas effects descriptions instances declarations observations rewrites temporal fams todos -> rewrite-assumptions rewrites
+    other -> []
+  elaboration-proof-todos :: Elaboration -> List (String, String)
+  elaboration-proof-todos e = case e of
+    Elaboration [] bindings contexts core datas effects descriptions instances declarations observations rewrites temporal fams todos -> todos
     other -> []
   elaboration-law-observations :: Elaboration -> List (String, String, String, String)
-  elaboration-law-observations e = case e of Elaboration [] bindings contexts core datas effects descriptions instances declarations observations rewrites temporal fams -> observations; other -> []
+  elaboration-law-observations e = case e of Elaboration [] bindings contexts core datas effects descriptions instances declarations observations rewrites temporal fams todos -> observations; other -> []
   elaboration-bindings :: Elaboration -> List CheckedBinding
-  elaboration-bindings e = case e of Elaboration [] bindings contexts core datas effects descriptions instances declarations observations rewrites temporal fams -> bindings; other -> []
+  elaboration-bindings e = case e of Elaboration [] bindings contexts core datas effects descriptions instances declarations observations rewrites temporal fams todos -> bindings; other -> []
   elaboration-method-scope :: Elaboration -> ProofScope
   elaboration-method-scope result = let env = elaboration-bindings result in
     with-guarded-bindings (env-guarded-bindings env) (with-checked-body-bindings (env-body-context env) (make-proof-scope [] []))
   elaboration-core :: Elaboration -> List CoreDefinition
-  elaboration-core e = case e of Elaboration [] bindings contexts core datas effects descriptions instances declarations observations rewrites temporal fams -> core; other -> []
+  elaboration-core e = case e of Elaboration [] bindings contexts core datas effects descriptions instances declarations observations rewrites temporal fams todos -> core; other -> []
 
   -- A retained proof may cite actual helper or instance bodies. Recheck
   -- it against the same checked declaration context, not an empty world.
   -- The standalone Core API deliberately keeps its stricter empty context.
   elaboration-core-contracts-closed :: Elaboration -> Bool
   elaboration-core-contracts-closed result = case result of
-    Elaboration [] bindings contexts definitions datas effects descriptions instances declarations observations rewrites temporal fams ->
+    Elaboration [] bindings contexts definitions datas effects descriptions instances declarations observations rewrites temporal fams todos ->
       closed-elaboration-definitions (env-body-context bindings) (env-guarded-bindings bindings) effects definitions
     other -> False
   closed-elaboration-definitions :: BodyBindings -> List GuardedBinding -> List CoreEffect -> List CoreDefinition -> Bool
@@ -485,30 +490,30 @@ module Cinch.Infer where
   -- Only a successful elaboration exposes its defining declarations.
   -- Interface provenance comes from these resolved, checked definitions.
   elaboration-declarations :: Elaboration -> List Decl
-  elaboration-declarations e = case e of Elaboration [] bindings contexts core datas effects descriptions instances declarations observations rewrites temporal fams -> declarations; other -> []
+  elaboration-declarations e = case e of Elaboration [] bindings contexts core datas effects descriptions instances declarations observations rewrites temporal fams todos -> declarations; other -> []
 
   elaboration-data :: Elaboration -> List CoreData
-  elaboration-data e = case e of Elaboration [] bindings contexts core datas effects descriptions instances declarations observations rewrites temporal fams -> datas; other -> []
+  elaboration-data e = case e of Elaboration [] bindings contexts core datas effects descriptions instances declarations observations rewrites temporal fams todos -> datas; other -> []
 
   elaboration-effects :: Elaboration -> List CoreEffect
-  elaboration-effects e = case e of Elaboration [] bindings contexts core datas effects descriptions instances declarations observations rewrites temporal fams -> effects; other -> []
+  elaboration-effects e = case e of Elaboration [] bindings contexts core datas effects descriptions instances declarations observations rewrites temporal fams todos -> effects; other -> []
 
   elaboration-classes :: Elaboration -> List CoreClass
-  elaboration-classes e = case e of Elaboration [] bindings contexts core datas effects descriptions instances declarations observations rewrites temporal fams -> descriptions.classes; other -> []
+  elaboration-classes e = case e of Elaboration [] bindings contexts core datas effects descriptions instances declarations observations rewrites temporal fams todos -> descriptions.classes; other -> []
   elaboration-class-context :: Elaboration -> CoreClassContext
-  elaboration-class-context e = case e of Elaboration [] bindings contexts core datas effects descriptions instances declarations observations rewrites temporal fams -> descriptions; other -> CoreClassContext [] []
+  elaboration-class-context e = case e of Elaboration [] bindings contexts core datas effects descriptions instances declarations observations rewrites temporal fams todos -> descriptions; other -> CoreClassContext [] []
   elaboration-instances :: Elaboration -> List CoreInstance
-  elaboration-instances e = case e of Elaboration [] bindings contexts core datas effects descriptions instances declarations observations rewrites temporal fams -> instances; other -> []
+  elaboration-instances e = case e of Elaboration [] bindings contexts core datas effects descriptions instances declarations observations rewrites temporal fams todos -> instances; other -> []
   elaboration-type-families :: Elaboration -> List TypeFamilyRuleSet
-  elaboration-type-families e = case e of Elaboration [] bindings contexts core datas effects descriptions instances declarations observations rewrites temporal fams -> fams.tfs; other -> []
+  elaboration-type-families e = case e of Elaboration [] bindings contexts core datas effects descriptions instances declarations observations rewrites temporal fams todos -> fams.tfs; other -> []
   elaboration-data-families :: Elaboration -> List DataFamilyInfo
-  elaboration-data-families e = case e of Elaboration [] bindings contexts core datas effects descriptions instances declarations observations rewrites temporal fams -> fams.dfs; other -> []
+  elaboration-data-families e = case e of Elaboration [] bindings contexts core datas effects descriptions instances declarations observations rewrites temporal fams todos -> fams.dfs; other -> []
   elaboration-promoted-ctors :: Elaboration -> List PromotedCtorInfo
-  elaboration-promoted-ctors e = case e of Elaboration [] bindings contexts core datas effects descriptions instances declarations observations rewrites temporal fams -> fams.pcs; other -> []
+  elaboration-promoted-ctors e = case e of Elaboration [] bindings contexts core datas effects descriptions instances declarations observations rewrites temporal fams todos -> fams.pcs; other -> []
   elaboration-data-param-kinds :: Elaboration -> List (String, List (Option PromotedDataKind))
-  elaboration-data-param-kinds e = case e of Elaboration [] bindings contexts core datas effects descriptions instances declarations observations rewrites temporal fams -> fams.pks; other -> []
+  elaboration-data-param-kinds e = case e of Elaboration [] bindings contexts core datas effects descriptions instances declarations observations rewrites temporal fams todos -> fams.pks; other -> []
   elaboration-promoted-fns :: Elaboration -> List PromotedFn
-  elaboration-promoted-fns e = case e of Elaboration [] bindings contexts core datas effects descriptions instances declarations observations rewrites temporal fams -> fams.pfs; other -> []
+  elaboration-promoted-fns e = case e of Elaboration [] bindings contexts core datas effects descriptions instances declarations observations rewrites temporal fams todos -> fams.pfs; other -> []
   -- The verified temporal contracts, in declaration order (core
   -- specification section 10): the interface facts and manifest rows.
 
@@ -5881,7 +5886,7 @@ module Cinch.Infer where
       else (env, add-error sp "decision constructor disagrees with the kernel proof/erasure contract" st)
     other -> (env, add-error sp "unknown kernel decision constructor" st)
   register-decision-syntax :: Span -> String -> Json -> List CheckedBinding -> Store -> (List CheckedBinding, Store)
-  register-decision-syntax sp name metadata env st = if has name ["b.unrefine", "b.copyOut", "b.borrow", "b.mutBorrow", "b.refSet", "b.delay", "b.force", "b.demand", "b.laterPure", "b.laterAp", "b.laterFix", "b.forceClock", "b.Proof.search", "b.Proof.orElse", "b.withLocal", "b.refAsPtr", "b.mutAsPtr", "b.fixedArrayRepeat", "b.fixedArrayGet", "b.fixedArraySet", "b.fixedArrayRef", "b.fixedArrayMut", "b.fixedArrayLen"] then register-ownership-syntax sp name metadata env st else if task-syntax-name name then register-task-syntax sp name metadata env st else if par-syntax-name name then register-par-syntax sp name metadata env st
+  register-decision-syntax sp name metadata env st = if has name ["b.unrefine", "b.copyOut", "b.borrow", "b.mutBorrow", "b.refSet", "b.delay", "b.force", "b.demand", "b.laterPure", "b.laterAp", "b.laterFix", "b.forceClock", "b.Proof.search", "b.Proof.orElse", "b.Proof.todo", "b.withLocal", "b.refAsPtr", "b.mutAsPtr", "b.fixedArrayRepeat", "b.fixedArrayGet", "b.fixedArraySet", "b.fixedArrayRef", "b.fixedArrayMut", "b.fixedArrayLen"] then register-ownership-syntax sp name metadata env st else if task-syntax-name name then register-task-syntax sp name metadata env st else if par-syntax-name name then register-par-syntax sp name metadata env st
     else if name /= "b.decide" then (env, add-error sp "unknown kernel predicate syntax" st) else
     case builtin-syntax-metadata name of
       Some trusted -> if same-kernel-fields ["name", "operation", "runtime_abi", "first_class", "predicate_kind", "scheme"] metadata trusted then
@@ -6596,6 +6601,7 @@ module Cinch.Infer where
             term-error sp "spawn must be applied directly to check the task callback" ss
             else if symbol == "b.Proof.search" then term-error sp "Proof.search needs an expected proposition" ss
             else if symbol == "b.Proof.orElse" then term-error sp "Proof.orElse needs an expected proposition" ss
+            else if symbol == "b.Proof.todo" then term-error sp "Proof.todo needs an expected proposition" ss
             else if symbol == "b.parWorkers" then term-error sp "parWorkers must be applied directly to its participant count" ss
             else if par-syntax-name symbol then
               term-error sp (string-concat (par-spelling symbol) " must be applied directly to check its parallel callback (design/parallel-evaluation.md section 4.1)") ss
@@ -8746,6 +8752,12 @@ module Cinch.Infer where
               else term-error at "unowned proof tactic" st
             other -> term-error at "unowned proof tactic" st)
           other -> term-error at "Proof.search expects one literal tactic plan" st)
+        else if symbol == "b.Proof.todo" then (case args of
+          [argument] -> (case lookup-binding symbol env of
+            Some (MkSyntaxBinding owned) -> if owned == symbol then todo-proof at expected argument st
+              else term-error at "unowned proof tactic" st
+            other -> term-error at "unowned proof tactic" st)
+          other -> term-error at "Proof.todo expects one literal reason string" st)
         else if symbol == "b.sym" then (case args of
           [e] -> (case normalize st expected of
             UCompare rel a b | rel == "Eq" ->
@@ -8844,6 +8856,10 @@ module Cinch.Infer where
         (case lookup-binding symbol env of
           Some (MkSyntaxBinding owned) -> if owned == symbol then Some (search-proof at env goal argument st) else None
           other -> None)
+      (EVar head-at symbol, [argument]) | symbol == "b.Proof.todo" ->
+        (case lookup-binding symbol env of
+          Some (MkSyntaxBinding owned) -> if owned == symbol then Some (todo-proof at goal argument st) else None
+          other -> None)
       (EVar head-at symbol, [first, second]) | symbol == "b.Proof.orElse" ->
         (case lookup-binding symbol env of
           Some (MkSyntaxBinding owned) | owned == symbol ->
@@ -8932,6 +8948,11 @@ module Cinch.Infer where
         case found of
           Some witness -> (Some witness, cex)
           None -> try-proof-tactics at env st scope facts goal rest cex
+  todo-proof :: Span -> UType -> Expr -> Store -> (CoreTerm, Store)
+  todo-proof at expected argument st = case argument of
+    ELitStr sp reason -> (CProofTodo at (normalize st expected) reason, st)
+    other -> term-error at "Proof.todo expects one literal reason string" st
+
   search-proof :: Span -> List CheckedBinding -> UType -> Expr -> Store -> (CoreTerm, Store)
   search-proof at env expected argument st = case argument of
     ELitStr sp plan -> if bytes-len (string-to-bytes plan) > 128 then term-error at "tactic plan exceeds 128 bytes" st else
@@ -12602,70 +12623,90 @@ module Cinch.Infer where
     p : rest -> case bind-arrow-pattern classes kinds families env locals p expected st of
       (bound, pattern, row, result, checked) -> bind-proof-params classes kinds families bound locals rest result checked
 
+  collect-term-proof-todos :: String -> CoreTerm -> List (String, Span, UType, String)
+  collect-term-proof-todos owner term = case term of
+    CProofTodo sp pred reason -> [(owner, sp, pred, reason)]
+    other -> collect-terms-proof-todos owner (term-children term)
+  collect-terms-proof-todos :: String -> List CoreTerm -> List (String, Span, UType, String)
+  collect-terms-proof-todos owner terms = case terms of
+    [] -> []
+    first : rest -> collect-term-proof-todos owner first <> collect-terms-proof-todos owner rest
+  collect-clauses-proof-todos :: String -> List CoreClause -> List (String, Span, UType, String)
+  collect-clauses-proof-todos owner clauses = case clauses of
+    [] -> []
+    (CoreClause sp pats body) : rest -> collect-term-proof-todos owner body <> collect-clauses-proof-todos owner rest
+  collect-defs-proof-todos :: List CoreDefinition -> List (String, Span, UType, String)
+  collect-defs-proof-todos defs = case defs of
+    [] -> []
+    (CoreDefinition sp name sc openings givens private clauses) : rest ->
+      collect-clauses-proof-todos name clauses <> collect-defs-proof-todos rest
+
   -- Resolve forward and backward aliases to the same checked, erased witness.
   -- Only a completed proof can supply evidence to another declaration.
-  check-closed-proof :: List (String, Kind) -> TypeContext -> ConstructorFamilies -> List Decl -> HashMap String TypeExpr -> List String -> List CheckedBinding -> String -> Span -> TypeExpr -> Store -> (Option Scheme, Store)
+  check-closed-proof :: List (String, Kind) -> TypeContext -> ConstructorFamilies -> List Decl -> HashMap String TypeExpr -> List String -> List CheckedBinding -> String -> Span -> TypeExpr -> Store -> (Option Scheme, List (String, Span, UType, String), Store)
   check-closed-proof classes kinds families declarations signatures path env name at syntax st =
     case proof-clauses name declarations of
       [([], EVar location witness)] ->
         let (predicate, checked) = convert-predicate False kinds [] syntax st in
         let closed = normalize checked predicate in
         if witness == "b.refl" then
-          (if reflexive-equality closed then (Some (mono closed), checked)
-           else (None, add-error location (refl-failure (proof-context env checked) closed) checked))
+          (if reflexive-equality closed then (Some (mono closed), [], checked)
+           else (None, [], add-error location (refl-failure (proof-context env checked) closed) checked))
         else if witness == name || has witness path then
-          (None, add-error location "mutually recursive or self-referential proofs must terminate" checked)
+          (None, [], add-error location "mutually recursive or self-referential proofs must terminate" checked)
         else (case known-closed-proof classes kinds families declarations signatures (name : path) env witness location checked of
-          (Some actual, ready) ->
-            if same-type closed (scheme-body actual) then (Some (mono closed), ready)
-            else (None, add-error location "proof alias has a different proposition from its witness" ready)
+          (Some actual, todos, ready) ->
+            if same-type closed (scheme-body actual) then (Some (mono closed), todos, ready)
+            else (None, [], add-error location "proof alias has a different proposition from its witness" ready)
           missing -> missing)
       [([], body)] ->
         let (predicate, checked) = convert-predicate False kinds [] syntax st in
         let closed = normalize checked predicate in
         let before = store-error-count checked in
         let (witness, done) = erased-argument-checked classes kinds families env [] (expr-span body) body closed checked in
-        if store-error-count done == before then (Some (mono closed), done)
-        else (None, done)
+        if store-error-count done == before then
+          (Some (mono closed), collect-term-proof-todos name (normalize-term-types done witness), done)
+        else (None, [], done)
       [(pats, body)] ->
         let level = st.level in
         let (sc, s0) = make-scheme False classes kinds [] syntax st in
         let before0 = store-error-count s0 in
-        if before0 > store-error-count st then (None, s0)
+        if before0 > store-error-count st then (None, [], s0)
         else case open-qualified True sc (enter-level s0) of
           (ty, requirements, pairs, ss) ->
             let locals = opened-locals (scheme-params sc) pairs in
             let (value-env, value-store) = bind-value-parameters (scheme-params sc) pairs env ss in
             let (bound, goal, sb) = bind-proof-params classes kinds families value-env locals pats ty value-store in
             if not (kind-equal (type-kind goal) KProp) then
-              (None, restore-level level (add-error at "a `proof` declaration must conclude with a proposition" sb))
+              (None, [], restore-level level (add-error at "a `proof` declaration must conclude with a proposition" sb))
             else
               let before = store-error-count sb in
               let (witness, done) = erased-argument-checked classes kinds families bound locals (expr-span body) body goal sb in
               let restored = restore-level level done in
-              if store-error-count done == before then (Some sc, restored)
-              else (None, restored)
-      clauses -> (None, add-error at "a closed proof needs exactly one proof equation" st)
-  known-closed-proof :: List (String, Kind) -> TypeContext -> ConstructorFamilies -> List Decl -> HashMap String TypeExpr -> List String -> List CheckedBinding -> String -> Span -> Store -> (Option Scheme, Store)
+              if store-error-count done == before then
+                (Some sc, collect-term-proof-todos name (normalize-term-types done witness), restored)
+              else (None, [], restored)
+      clauses -> (None, [], add-error at "a closed proof needs exactly one proof equation" st)
+  known-closed-proof :: List (String, Kind) -> TypeContext -> ConstructorFamilies -> List Decl -> HashMap String TypeExpr -> List String -> List CheckedBinding -> String -> Span -> Store -> (Option Scheme, List (String, Span, UType, String), Store)
   known-closed-proof classes kinds families declarations signatures path env name at st = case lookup-binding name env of
-    Some (MkCheckedBinding symbol sc role) | (role == "closed-proof") -> (Some sc, st)
+    Some (MkCheckedBinding symbol sc role) | (role == "closed-proof") -> (Some sc, [], st)
     other -> case hash-map-lookup name signatures of
       Some syntax -> check-closed-proof classes kinds families declarations signatures path env name at syntax st
-      None -> (None, add-error at "a closed proof needs kernel refl or a checked proof declaration" st)
-  register-source-proofs :: List (String, Kind) -> TypeContext -> ConstructorFamilies -> List Decl -> HashMap String TypeExpr -> List Decl -> List CheckedBinding -> Store -> (List CheckedBinding, Store)
-  register-source-proofs classes kinds families declarations signatures remaining env st = case remaining of
-    [] -> (env, st)
+      None -> (None, [], add-error at "a closed proof needs kernel refl or a checked proof declaration" st)
+  register-source-proofs :: List (String, Kind) -> TypeContext -> ConstructorFamilies -> List Decl -> HashMap String TypeExpr -> List Decl -> List CheckedBinding -> List (String, Span, UType, String) -> Store -> (List CheckedBinding, List (String, Span, UType, String), Store)
+  register-source-proofs classes kinds families declarations signatures remaining env todos st = case remaining of
+    [] -> (env, todos, st)
     (DProof sp (DSig at name syntax)) : rest ->
       case check-closed-proof classes kinds families declarations signatures [] env name at syntax st of
-        (Some closed, checked) -> case add-binding sp name closed "closed-proof" env checked of
-          (more, ready) -> register-source-proofs classes kinds families declarations signatures rest more ready
-        (None, checked) -> register-source-proofs classes kinds families declarations signatures rest env checked
+        (Some closed, found, checked) -> case add-binding sp name closed "closed-proof" env checked of
+          (more, ready) -> register-source-proofs classes kinds families declarations signatures rest more (todos <> found) ready
+        (None, found, checked) -> register-source-proofs classes kinds families declarations signatures rest env todos checked
     (DProof sp (DFun at name clauses)) : rest ->
-      register-source-proofs classes kinds families declarations signatures rest env (case hash-map-lookup name signatures of
+      register-source-proofs classes kinds families declarations signatures rest env todos (case hash-map-lookup name signatures of
         Some syntax -> st; None -> add-error sp "proof equation has no proof signature" st)
     (DProof sp other) : rest ->
-      register-source-proofs classes kinds families declarations signatures rest env (add-error sp "invalid proof declaration" st)
-    other : rest -> register-source-proofs classes kinds families declarations signatures rest env st
+      register-source-proofs classes kinds families declarations signatures rest env todos (add-error sp "invalid proof declaration" st)
+    other : rest -> register-source-proofs classes kinds families declarations signatures rest env todos st
 
   -- The ordinary pass and every total-body retry see the same interface
   -- headers. Only source declarations and their elaborated kinds differ.
@@ -12854,6 +12895,45 @@ module Cinch.Infer where
     [] -> False
     (DModuleProfile sp prof) : rest -> prof == "jpl" || module-has-jpl-profile rest
     other : rest -> module-has-jpl-profile rest
+
+  module-has-profile-tag :: String -> List Decl -> Bool
+  module-has-profile-tag tag ds = case ds of
+    [] -> False
+    (DModuleProfile sp prof) : rest -> prof == tag || module-has-profile-tag tag rest
+    other : rest -> module-has-profile-tag tag rest
+
+  symbol-module-loop :: List Char -> String -> String -> String
+  symbol-module-loop chars prefix seg = case chars of
+    [] -> prefix
+    first : rest -> if char-code first == 46 then
+      symbol-module-loop rest (if prefix == "" then seg else string-concat-all [prefix, ".", seg]) ""
+      else symbol-module-loop rest prefix (string-concat seg (pack [first]))
+
+  symbol-module :: String -> String
+  symbol-module name = symbol-module-loop (unpack name) "" ""
+
+  check-proof-todos :: CompileTuning -> String -> List Decl -> List (String, Span, UType, String) -> Store -> (List (String, String), Store)
+  check-proof-todos tuning home ds items st = case items of
+    [] -> ([], st)
+    (decl-name, sp, pred, reason) : rest ->
+      let display-name = canonical-identity decl-name in
+      let decl-mod = symbol-module display-name in
+      let owner-mod = if decl-mod == "" then home else decl-mod in
+      let prop-text = obligation-text pred in
+      let suffix = if reason == "" then "" else string-concat-all [" (", reason, ")"] in
+      let is-jpl = tuning.jpl || module-has-profile-tag ("mod-jpl:" <> owner-mod) ds in
+      let is-deny-warn = module-has-profile-tag ("mod-deny-warnings:" <> owner-mod) ds || decl-has-hint decl-name "deny-warnings" ds in
+      let st1 =
+            if is-jpl then
+              add-error sp (string-concat-all ["unfinished proof (`by todo`): `", prop-text, "`", suffix, " is forbidden under the `jpl` profile"]) st
+            else if tuning.deny-todo then
+              add-error sp (string-concat-all ["unfinished proof (`by todo`): `", prop-text, "`", suffix, " is forbidden by `--deny-todo`"]) st
+            else if is-deny-warn then
+              add-error sp (string-concat-all ["unfinished proof (`by todo`): `", prop-text, "`", suffix, " is assumed, not proved (denied by `#[deny-warnings]`/`warn # error`: a warning in scope is a compile error)"]) st
+            else st in
+      let entry = (owner-mod, string-concat-all ["proof-todo ", display-name, ": ", prop-text, suffix]) in
+      case check-proof-todos tuning home ds rest st1 of
+        (more, done) -> (entry : more, done)
 
   spec-pat-names :: List Pat -> List String
   spec-pat-names ps = case ps of
@@ -13399,7 +13479,7 @@ module Cinch.Infer where
     let (values, sv) = register-with-verify vcfg (data-graph ds) rows classes kinds ds (context-body-bindings kinds <> builtins) body-store in
     let families = add-families (reverse (("Bool", ["True", "False"]) : ("Same", ["Refl"]) : ("b.Dec", ["b.Yes", "b.No"]) : (families-of ds))) (extend-external-families ds external-families) in
     let named-proofs = proof-declarations ds in
-    let (proofs, proof-store) = register-source-proofs classes kinds families named-proofs (proof-signatures named-proofs hash-map-empty) named-proofs (bv-ctx : values) sv in
+    let (proofs, named-proof-todos, proof-store) = register-source-proofs classes kinds families named-proofs (proof-signatures named-proofs hash-map-empty) named-proofs (bv-ctx : values) [] sv in
     let (ordinary-env, si) = register-implicit-instances classes kinds ds proofs None proof-store in
     let (uncached-env, registration-store) = register-conditional-instances rows classes kinds ds ordinary-env si in
     let (cached-env, conditional-store) = cache-body-context uncached-env registration-store in
@@ -13439,14 +13519,18 @@ module Cinch.Infer where
       [] -> check-source-rewrites rw-cfg classes linked-kinds families env ds rows ds [] done
       other -> ([], done)) in
     let finished = case store-errors rewritten of [] -> check-data-closed datas (check-global-core-tuned tuning cached linked-kinds env instances datas core usage rewritten); other -> rewritten in
-    let verified = case (specs, store-errors finished) of
+    let (verified, spec-todos) = case (specs, store-errors finished) of
           (first : more, []) -> check-logical-declarations classes linked-kinds families env rows instances datas usage core specs finished
-          other -> finished in
-    let retained-classes = (case (retain, store-error-count verified) of
+          other -> (finished, []) in
+    let raw-todos = named-proof-todos <> collect-defs-proof-todos core <> spec-todos in
+    let (proof-todo-rows, todo-store) = case store-errors verified of
+          [] -> check-proof-todos tuning home ds raw-todos verified
+          other -> ([], verified) in
+    let retained-classes = (case (retain, store-error-count todo-store) of
       (True, 0) -> checked-imported-classes ordered-classes rows classes linked-kinds descriptions (reference-index (map (\r -> (r :: CoreClass).name) descriptions))
       (True, other) -> descriptions
       other -> []) in
-    let (temporal-rows, temporal-store) = check-temporal-contracts home classes linked-kinds families env ds core datas instances verified in
+    let (temporal-rows, temporal-store) = check-temporal-contracts home classes linked-kinds families env ds core datas instances todo-store in
     -- Checked Core retains contextual phantom regions. Source provenance retains
     -- the defining header, so a later value signature cannot rewrite an export.
     let (exports, export-store) = case store-errors temporal-store of
@@ -13454,9 +13538,9 @@ module Cinch.Infer where
           other -> ([], temporal-store) in
     if retain then
       Elaboration (store-errors export-store) (exports <> finish-bindings export-store env) (contexts ds) core datas effects
-        (CoreClassContext classes retained-classes) instances unkinded law-observations rewrites temporal-rows (linked-kinds.family-context)
+        (CoreClassContext classes retained-classes) instances unkinded law-observations rewrites temporal-rows (linked-kinds.family-context) proof-todo-rows
     else Elaboration (store-errors export-store) (total-pass-bindings env) [] core datas []
-      (CoreClassContext [] []) [] [] [] [] [] empty-family-context
+      (CoreClassContext [] []) [] [] [] [] [] empty-family-context []
 
   -- The total pass uses the body bindings, Core, data and refusal status.
   -- Foreign exports and ordinary bindings supply no defining bodies.
@@ -13469,13 +13553,14 @@ module Cinch.Infer where
 
   -- The ordinary checker has no specification bindings. Only the logical
   -- pass can resolve them, and its definitions never become executable Core.
-  check-logical-declarations :: List (String, Kind) -> TypeContext -> ConstructorFamilies -> List CheckedBinding -> ImportedClasses -> List CoreInstance -> List CoreData -> List UsageShape -> List CoreDefinition -> List Decl -> Store -> Store
+  check-logical-declarations :: List (String, Kind) -> TypeContext -> ConstructorFamilies -> List CheckedBinding -> ImportedClasses -> List CoreInstance -> List CoreData -> List UsageShape -> List CoreDefinition -> List Decl -> Store -> (Store, List (String, Span, UType, String))
   check-logical-declarations classes kinds families env rows instances datas usage ordinary specs st =
     let (logical, registered) = register (data-graph specs) rows classes kinds specs env st in
     let (definitions, checked) = check-bodies classes kinds families logical [] specs specs registered in
     let graph = codata-cycle-index specs in
     let total = check-logical-definitions graph definitions checked in
-    case store-errors total of [] -> check-global-core kinds logical instances datas (ordinary <> definitions) usage total; other -> total
+    let done = case store-errors total of [] -> check-global-core kinds logical instances datas (ordinary <> definitions) usage total; other -> total in
+    (done, collect-defs-proof-todos definitions)
   check-logical-definitions :: HashMap String (Nat, Bool) -> List CoreDefinition -> Store -> Store
   check-logical-definitions graph definitions st = case definitions of
     [] -> st
@@ -14616,9 +14701,9 @@ module Cinch.Infer where
   elaborate-modules materialized load label ms = elaborate-modules-tuned default-tuning hash-map-empty materialized load label ms
   elaborate-modules-tuned :: CompileTuning -> HashMap String CoreDefinition -> Bool -> (List Decl -> (Result String InterfaceSet, Option PreparedContracts)) -> String -> List Module -> Elaboration
   elaborate-modules-tuned tuning cached materialized load label ms = case ms of
-    [] -> Elaboration [] [] [] [] [] [] (CoreClassContext [] []) [] [] [] [] [] mempty
+    [] -> Elaboration [] [] [] [] [] [] (CoreClassContext [] []) [] [] [] [] [] mempty []
     m : rest -> case (elaborate-module-tuned tuning cached materialized load label m, elaborate-modules-tuned tuning cached materialized load label rest) of
-      (Elaboration errors bindings ctx core datas effects descriptions instances declarations observations rewrites temporal fams, Elaboration more others scopes other-core other-data other-effects other-classes other-instances other-declarations other-observations other-rewrites other-temporal other-fams) -> Elaboration (errors <> more) (bindings <> others) (ctx <> scopes) (core <> other-core) (datas <> other-data) (effects <> other-effects) (merge-class-contexts descriptions other-classes) (instances <> other-instances) (declarations <> other-declarations) (observations <> other-observations) (rewrites <> other-rewrites) (temporal <> other-temporal) (fams <> other-fams)
+      (Elaboration errors bindings ctx core datas effects descriptions instances declarations observations rewrites temporal fams todos, Elaboration more others scopes other-core other-data other-effects other-classes other-instances other-declarations other-observations other-rewrites other-temporal other-fams other-todos) -> Elaboration (errors <> more) (bindings <> others) (ctx <> scopes) (core <> other-core) (datas <> other-data) (effects <> other-effects) (merge-class-contexts descriptions other-classes) (instances <> other-instances) (declarations <> other-declarations) (observations <> other-observations) (rewrites <> other-rewrites) (temporal <> other-temporal) (fams <> other-fams) (todos <> other-todos)
   elaborate-program :: String -> Program -> Elaboration
   elaborate-program label p = elaborate-with-interfaces [] label p
   elaborate-with-interfaces :: List LoadedInterface -> String -> Program -> Elaboration

@@ -3033,6 +3033,14 @@ impl Checker {
         };
         self.qualified.insert((or_else.module.clone(), or_else.name.clone()), or_else.clone());
         self.qualified.insert(("Proof".into(), "orElse".into()), or_else);
+        let todo = ValueInfo {
+            module: "<builtin>".into(),
+            name: "proof-todo".into(),
+            scheme: Scheme::mono(Ty::Unit),
+            kind: ValueKind::ProofSearch,
+        };
+        self.qualified.insert((todo.module.clone(), todo.name.clone()), todo.clone());
+        self.qualified.insert(("Proof".into(), "todo".into()), todo);
     }
 
     fn add_value(&mut self, v: ValueInfo, span: ast::Span) -> Result<()> {
@@ -8765,6 +8773,7 @@ impl Checker {
             .get(&id.0)
             .map(|s| s.deny_warnings.is_some())
             .unwrap_or(false);
+        self.cur_def_name = id.0.clone();
         let mut env = Env::default();
         let mut param_ids = Vec::new();
         // Optimizer metadata (supercompilation and JIT specification
@@ -24326,6 +24335,11 @@ impl Checker {
             trusted.push(format!("eval at {site}"));
         }
         iface.assumptions.foreign = trusted;
+        for (todo_mod, entry) in &self.proof_todos {
+            if todo_mod == module && !iface.assumptions.declared.contains(entry) {
+                iface.assumptions.declared.push(entry.clone());
+            }
+        }
         iface.upgrades.extend(members.upgrades.get(module).into_iter().flatten().map(|&row| row.clone()));
         // Parameter identity is part of the contract projection (module
         // parameters as module arguments): a parameterized module records
@@ -24613,7 +24627,7 @@ pub(crate) fn check_program_with_interface_hashes(
     profile: &crate::core::TargetProfile,
     module_preludes: &HashMap<String, String>,
 ) -> Result<(Program, Vec<crate::interface::Iface>, Vec<String>, StageReport)> {
-    let (program, checked, report, _, _) = check_program_multi_full_impl(
+    let (program, checked, report, diags, _) = check_program_multi_full_impl(
         prelude,
         modules,
         source_hashes,
@@ -24624,6 +24638,11 @@ pub(crate) fn check_program_with_interface_hashes(
         None,
         module_preludes,
     )?;
+    for d in &diags {
+        if d.code == "proof-todo" {
+            eprintln!("warning: {}", d.message);
+        }
+    }
     Ok((program, checked.interfaces, checked.hashes, report))
 }
 
@@ -25003,6 +25022,7 @@ fn check_program_multi_full_prepared_impl(
         // mandatory for the user's program (decision D114); the prelude
         // family is the standard library, not flight code.
         c.jpl_target = profile.jpl;
+        c.deny_todo = profile.deny_todo;
         c.jpl_user_modules = modules.iter().map(|m| m.name.text.clone()).collect();
         c.install_wit_api(wit, &prelude_name)?;
         c.stage_mode = scx.mode;

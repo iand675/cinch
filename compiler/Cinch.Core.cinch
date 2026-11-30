@@ -46,7 +46,7 @@ module Cinch.Core where
   export handler-kind, handler-type, handler-parts, handler-residual, handler-operation-scheme, handler-clause-type, handler-resumption-safe, handler-resumption-count, handler-body-direct, handler-performs
   export handler-is-evidence, handler-abort-mask, handler-body-allowed, handler-strip-evidence, handler-closure-classify, scheme-is-uninhabited-op
   export term-aborts-uninhabited, row-has-uninhabited-effect
-  export CProofRef, CProofRefl, CProofSearch, CProofComb, CErasedApply, scope-erased, scoped-proof-reference, reflexive-equality
+  export CProofRef, CProofRefl, CProofSearch, CProofComb, CProofTodo, CErasedApply, scope-erased, scoped-proof-reference, reflexive-equality
   export prove-erased-goal, scoped-erased-witness, replace-utype
   export scoped-list-index, checked-length-index, exact-refined-length
   export CDecision, decision-type, decision-constructor-scheme, scoped-decision-valid, stable-index-source
@@ -371,6 +371,7 @@ module Cinch.Core where
     CProofRefl :: Span -> UType -> CoreTerm
     CProofSearch :: Span -> UType -> Bool -> Proof -> CoreTerm
     CProofComb :: Span -> UType -> String -> CoreTerm -> CoreTerm
+    CProofTodo :: Span -> UType -> String -> CoreTerm
     CQualifiedUse :: Span -> UType -> String -> String -> List UType -> List CoreEvidence -> CoreTerm
     CMethod :: Span -> UType -> String -> String -> Nat -> List UType -> List CoreEvidence -> CoreTerm
     CInt :: Span -> UType -> String -> CoreTerm
@@ -1139,6 +1140,7 @@ module Cinch.Core where
     CProofRefl s predicate -> predicate
     CProofSearch s predicate assumption evidence -> predicate
     CProofComb s predicate rule args -> predicate
+    CProofTodo s predicate reason -> predicate
     CQualifiedUse s ty name role actuals evidence -> ty
     CMethod s ty name owner slot actuals evidence -> ty
     CInt s ty text -> ty
@@ -1534,6 +1536,7 @@ module Cinch.Core where
     CProofRefl s predicate -> CProofRefl s (f predicate)
     CProofSearch s predicate assumption evidence -> CProofSearch s (f predicate) assumption evidence
     CProofComb s predicate rule args -> CProofComb s (f predicate) rule (map-term-types f args)
+    CProofTodo s predicate reason -> CProofTodo s (f predicate) reason
     CDecision s ty predicate condition -> CDecision s (f ty) (f predicate) (map-term-types f condition)
     CQualifiedUse s ty name role actuals evidence -> CQualifiedUse s (f ty) name role (map-types f actuals) (map-evidences f evidence)
     CMethod s ty name owner slot actuals evidence -> CMethod s (f ty) name owner slot (map-types f actuals) (map-evidences f evidence)
@@ -1634,6 +1637,7 @@ module Cinch.Core where
     CProofRefl s predicate -> CProofRefl s (normalize st predicate)
     CProofSearch s predicate assumption evidence -> CProofSearch s (normalize st predicate) assumption evidence
     CProofComb s predicate rule args -> CProofComb s (normalize st predicate) rule (normalize-term-types st args)
+    CProofTodo s predicate reason -> CProofTodo s (normalize st predicate) reason
     CDecision s ty predicate condition -> CDecision s (normalize st ty) (normalize st predicate) (normalize-term-types st condition)
     CQualifiedUse s ty name role actuals evidence -> CQualifiedUse s (normalize st ty) name role (normalize-types st actuals) (normalize-evidences st evidence)
     CMethod s ty name owner slot actuals evidence -> CMethod s (normalize st ty) name owner slot (normalize-types st actuals) (normalize-evidences st evidence)
@@ -1849,6 +1853,7 @@ module Cinch.Core where
     CProofRefl s predicate -> type-metas st predicate
     CProofSearch s predicate assumption evidence -> type-metas st predicate
     CProofComb s predicate rule args -> type-metas st predicate <> term-metas st args
+    CProofTodo s predicate reason -> type-metas st predicate
     CQualifiedUse s ty name role actuals evidence -> type-metas st ty <> types-metas st actuals <> evidences-metas st evidence
     CMethod s ty name owner slot actuals evidence -> type-metas st ty <> types-metas st actuals <> evidences-metas st evidence
     CInt s ty text -> type-metas st ty
@@ -2058,6 +2063,7 @@ module Cinch.Core where
     CProofRefl s predicate -> reflexive-equality predicate
     CProofSearch s predicate assumption evidence -> closed-type predicate && kind-equal (type-kind predicate) KProp
     CProofComb s predicate rule args -> closed-type predicate && valid-type predicate && kind-equal (type-kind predicate) KProp && valid-proof-spine args
+    CProofTodo s predicate reason -> closed-type predicate && valid-type predicate && kind-equal (type-kind predicate) KProp
     other -> False
   valid-term :: CoreTerm -> Bool
   valid-term term = case term of
@@ -2072,6 +2078,7 @@ module Cinch.Core where
     CProofRefl s predicate -> reflexive-equality predicate
     CProofSearch s predicate assumption evidence -> False
     CProofComb s predicate rule args -> False
+    CProofTodo s predicate reason -> closed-type predicate && valid-type predicate && kind-equal (type-kind predicate) KProp
     CDecision s ty predicate condition -> closed-runtime-type ty && closed-type predicate && valid-type predicate && kind-equal (type-kind predicate) KProp && valid-term condition
     CQualifiedUse s ty name role actuals evidence -> closed-runtime-type ty && closed-types actuals && evidences-closed evidence
     CMethod s ty name owner slot actuals evidence -> closed-runtime-type ty && closed-types actuals && evidences-closed evidence && (case evidence of first : rest -> True; [] -> False)
@@ -3648,6 +3655,7 @@ module Cinch.Core where
     CProofRefl s predicate -> reflexive-equality predicate
     CProofSearch s predicate assumption evidence -> False
     CProofComb s predicate rule args -> False
+    CProofTodo s predicate reason -> valid-type predicate && kind-equal (type-kind predicate) KProp
     CRefine s ty evidence body -> certified-refinement gamma facts ty evidence body
     CRefineProof s ty witness body -> scoped-refinement-proof gamma facts ty witness body
     CForget s ty body -> forgotten gamma facts ty body
@@ -4206,6 +4214,8 @@ module Cinch.Core where
         Some goal -> (not assumption || proof-fact-present goal (proof-assumptions gamma facts))
           && check-proof (goal-assumptions gamma facts [goal]) goal evidence
         None -> False)
+    CProofTodo sp predicate reason ->
+      valid-type expected && kind-equal (type-kind expected) KProp && contract-equal expected predicate
     CProofComb sp predicate rule spine ->
       valid-type expected && kind-equal (type-kind expected) KProp && contract-equal expected predicate &&
       (case proof-spine-list spine of

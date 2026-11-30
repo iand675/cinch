@@ -344,6 +344,9 @@ module Cinch.CoreBody where
       let (doc, t1) = dense-type-doc dense ty table in
       let (docs, t2) = dense-term dense args t1 in
       (dense-node "proof-comb" [doc, JStr rule, docs], t2)
+    CProofTodo s ty reason ->
+      let (doc, t1) = dense-type-doc dense ty table in
+      (dense-node "proof-todo" [doc, JStr reason], t1)
     CQualifiedUse s ty name role actuals evidence ->
       let (doc, t1) = dense-type-doc dense ty table in
       let (types, t2) = dense-type-docs dense actuals t1 in
@@ -1000,6 +1003,12 @@ module Cinch.CoreBody where
       JArr typeDoc (JArr ruleDoc (JArr argsDoc JArrEnd)) ->
         (case (dense-type-of types typeDoc, dense-text ruleDoc, dense-term-of types argsDoc) of
           (Some ty, Some rule, Some args) -> Some (CProofComb dense-zero ty rule args)
+          other -> None)
+      other -> None)
+    else if dense-same tag "proof-todo" then (case rest of
+      JArr typeDoc (JArr reasonDoc JArrEnd) ->
+        (case (dense-type-of types typeDoc, dense-text reasonDoc) of
+          (Some ty, Some reason) -> Some (CProofTodo dense-zero ty reason)
           other -> None)
       other -> None)
     else if dense-same tag "qualified-use" then (case rest of

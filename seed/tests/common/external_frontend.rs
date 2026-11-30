@@ -66,7 +66,7 @@ pub fn profile_request(mode: Mode, stage: StageMode, profile: &TargetProfile) ->
     let TargetProfile {
         name, triple, os, arch, libc, os_version, word_size, endian, vector_shape, features,
         fuel: _, measure: _, allow_eval, artifact, required, jpl, rc_debug, reclaim, no_cpr: _,
-        prim_verify, proof_cache, replay_only, runtime_dispatch: _,
+        prim_verify, proof_cache, replay_only, deny_todo, runtime_dispatch: _,
     } = profile;
     // Fuel and measure are upper bounds on driving. The selected compiler
     // performs no driving, so it meets every bound. Product results
@@ -154,6 +154,9 @@ pub fn profile_request(mode: Mode, stage: StageMode, profile: &TargetProfile) ->
     if *replay_only {
         flags.push("--replay-only".to_owned());
     }
+    if *deny_todo {
+        flags.push("--deny-todo".to_owned());
+    }
     let link = (foreign_triple && matches!(mode, Mode::Build | Mode::Run)).then(|| DriverOptions {
         target: Some(host.triple.clone()), ..Default::default()
     });
@@ -172,6 +175,9 @@ pub fn profile_options_request(mode: Mode, stage: StageMode, profile: &TargetPro
     }
     if opts.no_reclaim && profile.reclaim {
         request.flags.push("--no-reclaim".into());
+    }
+    if opts.deny_todo && !profile.deny_todo {
+        request.flags.push("--deny-todo".into());
     }
     if let Some(pv) = opts.prim_verify {
         if pv != profile.prim_verify {
@@ -249,6 +255,7 @@ pub fn options_request(mode: Mode, opts: &DriverOptions) -> Result<Request, Stri
     let link = (matches!(mode, Mode::Build | Mode::Run)
         && (!target_flags.is_empty() || runtime_archive.is_some() || opt_level.is_some())).then(|| opts.clone());
     if opts.no_reclaim { target_flags.push("--no-reclaim".into()); }
+    if opts.deny_todo { target_flags.push("--deny-todo".into()); }
     if let Some(pv) = opts.prim_verify {
         target_flags.push(format!("--prim-verify={}", pv.as_str()));
     }

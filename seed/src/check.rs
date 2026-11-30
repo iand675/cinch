@@ -5027,8 +5027,15 @@ struct Checker {
     cur_runtime_decides: Vec<ast::Span>,
     /// P20: `#[deny-warnings]` on the definition being checked.
     cur_def_deny: bool,
+    /// Qualified name of the definition currently being checked (`Module.name`),
+    /// used to attribute manifest-tracked `by todo` proof holes.
+    cur_def_name: String,
     /// P20: the `jpl` target profile in force (decision D114).
     jpl_target: bool,
+    /// Hard-reject `by todo` / `Proof.todo` proof holes (`--deny-todo`).
+    deny_todo: bool,
+    /// Manifest-tracked unfinished `by todo` proof holes: `(module, assumption_entry)`.
+    proof_todos: Vec<(String, String)>,
     /// P20: the user modules (the profiled program; the prelude family
     /// is not flight code).
     jpl_user_modules: HashSet<String>,
@@ -5653,7 +5660,10 @@ impl Checker {
             cur_temporal: None,
             cur_runtime_decides: Vec::new(),
             cur_def_deny: false,
+            cur_def_name: String::new(),
             jpl_target: false,
+            deny_todo: false,
+            proof_todos: Vec::new(),
             jpl_user_modules: HashSet::new(),
             pending_rewrites: Vec::new(),
             pending_prims: Vec::new(),

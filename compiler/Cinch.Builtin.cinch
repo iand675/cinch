@@ -322,7 +322,7 @@ module Cinch.Builtin where
     , ("and-intro", "b.and-intro"), ("and-left", "b.and-left"), ("and-right", "b.and-right")
     , ("or-left", "b.or-left"), ("or-right", "b.or-right")
     , ("absurd", "b.absurd"), ("contradict", "b.contradict")
-    , ("Fin", "b.Fin"), ("Vec", "b.Vec"), ("Proof.search", "b.Proof.search"), ("Proof.orElse", "b.Proof.orElse")
+    , ("Fin", "b.Fin"), ("Vec", "b.Vec"), ("Proof.search", "b.Proof.search"), ("Proof.orElse", "b.Proof.orElse"), ("Proof.todo", "b.Proof.todo")
     , ("Box", "b.Box"), ("unbox", "b.unbox")
     ]
 
@@ -525,6 +525,7 @@ module Cinch.Builtin where
     , decision-rule
     , task-rule "Proof.search" "ProofSearch" 1 False
     , task-rule "Proof.orElse" "ProofOrElse" 2 False
+    , task-rule "Proof.todo" "ProofTodo" 1 False
     , decision-constructor "Yes" 0 "forall (p :: Prop). (h :: p) -> Dec p"
     , decision-constructor "No" 1 "forall (p :: Prop). (h :: Not p) -> Dec p"
     ]
