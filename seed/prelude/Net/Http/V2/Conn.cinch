@@ -59,6 +59,7 @@ module Net.Http.V2.Conn where
   export h2-conn-peer-initial-window, h2-conn-peer-max-frame-size
   export h2-conn-peer-max-concurrent, h2-conn-peer-connect-enabled
   export h2-conn-cont-stream-id, h2-conn-last-peer-sid, h2-conn-goaway-error
+  export h2-conn-last-local-sid, h2-conn-peer-goaway-sid, h2-conn-last-end-stream
   export h2-conn-rst-count, h2-conn-ctrl-count
   export h2-conn-set-flood-limits, h2-conn-refill-budgets
   export h2-conn-decoded-hdrs-addr, h2-conn-decoded-text-addr
@@ -67,6 +68,10 @@ module Net.Http.V2.Conn where
 
   -- Outbound framing & incremental RX dispatcher (`#[no-alloc]`)
   export h2-conn-write-initial-settings
+  export h2-conn-write-client-preface
+  export h2-conn-next-client-stream-id
+  export h2-conn-send-request
+  export h2-conn-send-request-data
   export h2-conn-feed
   export h2-conn-send-response
   export h2-conn-queue-body
@@ -430,6 +435,31 @@ module Net.Http.V2.Conn where
   c-off-max-cont :: I64
   c-off-max-cont = 188
 
+  #[inline(always)]
+  #[no-alloc]
+  c-off-next-local-sid :: I64
+  c-off-next-local-sid = 192
+
+  #[inline(always)]
+  #[no-alloc]
+  c-off-last-local-sid :: I64
+  c-off-last-local-sid = 196
+
+  #[inline(always)]
+  #[no-alloc]
+  c-off-peer-goaway-sid :: I64
+  c-off-peer-goaway-sid = 200
+
+  #[inline(always)]
+  #[no-alloc]
+  c-off-peer-goaway-seen :: I64
+  c-off-peer-goaway-seen = 204
+
+  #[inline(always)]
+  #[no-alloc]
+  c-off-last-end-stream :: I64
+  c-off-last-end-stream = 205
+
   #[no-alloc]
   dma-copy :: I64 -> I64 -> U32 ->{MVar} Unit
   dma-copy dst src rem =
@@ -576,6 +606,12 @@ module Net.Http.V2.Conn where
                   let _ = raw-store-u64 (wrapping-add-i64 base c-off-dec-bytes) dec.dec-dyn-bytes in
                   let _ = raw-store-u32 (wrapping-add-i64 base c-off-cont-count) 0 in
                   let _ = raw-store-u32 (wrapping-add-i64 base c-off-max-cont) h2-default-max-continuations in
+                  let init-next-sid = if eq-u8 role h2-role-client then 1 else 2 in
+                  let _ = raw-store-u32 (wrapping-add-i64 base c-off-next-local-sid) init-next-sid in
+                  let _ = raw-store-u32 (wrapping-add-i64 base c-off-last-local-sid) 0 in
+                  let _ = raw-store-u32 (wrapping-add-i64 base c-off-peer-goaway-sid) h2-stream-id-mask in
+                  let _ = raw-store-u8 (wrapping-add-i64 base c-off-peer-goaway-seen) 0 in
+                  let _ = raw-store-u8 (wrapping-add-i64 base c-off-last-end-stream) 0 in
                   H2Conn slab-u64 conn-slab-size ps
 
   -- | Destroy and unmap all DMA resources owned by `conn`.
@@ -707,6 +743,26 @@ module Net.Http.V2.Conn where
   h2-conn-goaway-error :: H2Conn ->{MVar} U32
   h2-conn-goaway-error conn =
     if h2-conn-valid conn then raw-load-u32 (wrapping-add-i64 (wrapping-u64-to-i64 conn.h2-slab-addr) c-off-goaway-err) else 0
+
+  #[inline(always)]
+  #[no-alloc]
+  h2-conn-last-local-sid :: H2Conn ->{MVar} U32
+  h2-conn-last-local-sid conn =
+    if h2-conn-valid conn then raw-load-u32 (wrapping-add-i64 (wrapping-u64-to-i64 conn.h2-slab-addr) c-off-last-local-sid) else 0
+
+  #[inline(always)]
+  #[no-alloc]
+  h2-conn-peer-goaway-sid :: H2Conn ->{MVar} U32
+  h2-conn-peer-goaway-sid conn =
+    if h2-conn-valid conn then raw-load-u32 (wrapping-add-i64 (wrapping-u64-to-i64 conn.h2-slab-addr) c-off-peer-goaway-sid) else 0
+
+  #[inline(always)]
+  #[no-alloc]
+  h2-conn-last-end-stream :: H2Conn ->{MVar} Bool
+  h2-conn-last-end-stream conn =
+    if h2-conn-valid conn then
+      ne-u8 (raw-load-u8 (wrapping-add-i64 (wrapping-u64-to-i64 conn.h2-slab-addr) c-off-last-end-stream)) 0
+    else b-false
 
   #[inline(always)]
   #[no-alloc]
@@ -921,6 +977,7 @@ module Net.Http.V2.Conn where
         let old-fl = h2-stream-slot-flags st slot in
         let new-fl = bit-or-u8 (bit-or-u8 old-fl h2-sflag-headers-recv) (if ne-u8 end-stream 0 then h2-sflag-end-stream-recv else 0) in
         let _ = h2-stream-slot-set-flags st slot new-fl in
+        let _ = raw-store-u8 (wrapping-add-i64 base c-off-last-end-stream) (if ne-u8 end-stream 0 then 1 else 0) in
         let _ = (if eq-u8 next-st h2-st-closed then let _ = h2-stream-close st sid in () else ()) in
         H2FeedResult h2-feed-headers-ready consumed tx-pos sid h2-err-no-error dr.hd-header-count
 
@@ -949,6 +1006,26 @@ module Net.Http.V2.Conn where
   -- =========================================================================
   -- 6. Incremental Frame Parser & Dispatcher (`h2-conn-feed`, `#[no-alloc]`)
   -- =========================================================================
+
+  -- Check whether `sid` refers to an idle or invalid stream for `role`.
+  -- For `h2-role-server`: client streams are odd and bounded by `last-peer-sid`.
+  -- For `h2-role-client`: client-initiated odd streams are bounded by `last-local-sid`,
+  -- while server-initiated even streams are bounded by `last-peer-sid`.
+  #[inline(always)]
+  #[no-alloc]
+  is-idle-stream-sid :: I64 -> U8 -> U32 ->{MVar} Bool
+  is-idle-stream-sid base role sid =
+    let is-odd = eq-u32 (bit-and-u32 sid 1) 1 in
+    if eq-u8 role h2-role-server then
+      let last-peer = raw-load-u32 (wrapping-add-i64 base c-off-last-peer-sid) in
+      either (eq-u32 sid 0) (either (if is-odd then b-false else b-true) (gt-u32 sid last-peer))
+    else if eq-u32 sid 0 then b-true
+    else if is-odd then
+      let last-local = raw-load-u32 (wrapping-add-i64 base c-off-last-local-sid) in
+      gt-u32 sid last-local
+    else
+      let last-peer = raw-load-u32 (wrapping-add-i64 base c-off-last-peer-sid) in
+      gt-u32 sid last-peer
 
   -- Dispatch one validated complete frame (`rx-addr + frame-off`, payload at `payload-off`, length `fh-length`).
   #[no-alloc]
@@ -1034,10 +1111,8 @@ module Net.Http.V2.Conn where
             let _ = raw-store-i64 (wrapping-add-i64 base c-off-send-win) next in
             H2FeedResult h2-feed-ok consumed tx-pos 0 h2-err-no-error inc
         else
-          let last-sid = raw-load-u32 (wrapping-add-i64 base c-off-last-peer-sid) in
           let role = raw-load-u8 (wrapping-add-i64 base c-off-role) in
-          let idle-even = both (eq-u8 role h2-role-server) (eq-u32 (bit-and-u32 sid 1) 0) in
-          if either (gt-u32 sid last-sid) idle-even then
+          if is-idle-stream-sid base role sid then
             emit-goaway base tx-addr tx-pos tx-cap h2-err-protocol-error consumed
           else
             let st = h2-conn-streams conn in
@@ -1053,10 +1128,8 @@ module Net.Http.V2.Conn where
                 H2FeedResult h2-feed-ok consumed tx-pos sid h2-err-no-error inc
     -- 6. RST_STREAM (0x3) + CVE-2023-44487 Rapid-Reset Defense
     else if eq-u8 ftype h2-frame-rst-stream then
-      let last-sid = raw-load-u32 (wrapping-add-i64 base c-off-last-peer-sid) in
       let role = raw-load-u8 (wrapping-add-i64 base c-off-role) in
-      let idle-even = both (eq-u8 role h2-role-server) (eq-u32 (bit-and-u32 sid 1) 0) in
-      if either (gt-u32 sid last-sid) idle-even then
+      if is-idle-stream-sid base role sid then
         emit-goaway base tx-addr tx-pos tx-cap h2-err-protocol-error consumed
       else
         let rst-err = h2-read-be32 (wrapping-add-i64 rx-addr (u32-to-i64 payload-off)) in
@@ -1084,6 +1157,8 @@ module Net.Http.V2.Conn where
       let gerr = h2-read-be32 (wrapping-add-i64 p 4) in
       let _ = raw-store-u8 (wrapping-add-i64 base c-off-state) h2-conn-goaway in
       let _ = raw-store-u32 (wrapping-add-i64 base c-off-goaway-err) gerr in
+      let _ = raw-store-u32 (wrapping-add-i64 base c-off-peer-goaway-sid) last-sid in
+      let _ = raw-store-u8 (wrapping-add-i64 base c-off-peer-goaway-seen) 1 in
       H2FeedResult h2-feed-goaway consumed tx-pos last-sid gerr 0
     -- 8. PRIORITY (0x2) + CVE-2019-9513 Flood Guard
     else if eq-u8 ftype h2-frame-priority then
@@ -1121,9 +1196,9 @@ module Net.Http.V2.Conn where
     -- 11. HEADERS (0x1)
     else if eq-u8 ftype h2-frame-headers then
       let role = raw-load-u8 (wrapping-add-i64 base c-off-role) in
-      let parity-ok = (
-        if eq-u8 role h2-role-server then eq-u32 (bit-and-u32 sid 1) 1
-        else eq-u32 (bit-and-u32 sid 1) 0) in
+      let is-client = eq-u8 role h2-role-client in
+      -- On server, peer opens odd streams. On client, server responds on client's odd streams!
+      let parity-ok = eq-u32 (bit-and-u32 sid 1) 1 in
       if parity-ok then
         let pb = h2-frame-strip-padding-dma rx-addr payload-off plen flags in
         if ne-u32 pb.pb-err h2-err-no-error then
@@ -1152,8 +1227,13 @@ module Net.Http.V2.Conn where
                 let existing = h2-stream-lookup st sid in
                 let es-flag = if ne-u8 (bit-and-u8 flags h2-flag-end-stream) 0 then 1 else 0 in
                 if eq-u32 existing h2-slot-none then
+                  if is-client then
+                    -- On client, server cannot open odd streams: `sid <= last-local-sid` is STREAM_CLOSED, else PROTOCOL_ERROR.
+                    let last-local = raw-load-u32 (wrapping-add-i64 base c-off-last-local-sid) in
+                    let cerr = if le-u32 sid last-local then h2-err-stream-closed else h2-err-protocol-error in
+                    emit-goaway base tx-addr tx-pos tx-cap cerr consumed
                   -- Attempting to reopen a closed stream (`sid <= last-peer-sid`) -> STREAM_CLOSED!
-                  if le-u32 sid last-sid then
+                  else if le-u32 sid last-sid then
                     emit-goaway base tx-addr tx-pos tx-cap h2-err-stream-closed consumed
                   else
                     let send-init = u32-to-i64 (raw-load-u32 (wrapping-add-i64 base c-off-peer-init-win)) in
@@ -1178,9 +1258,18 @@ module Net.Http.V2.Conn where
                         let _ = raw-store-u8 (wrapping-add-i64 base c-off-cont-es) es-flag in
                         H2FeedResult h2-feed-ok consumed tx-pos sid h2-err-no-error 0
                 else
-                  -- Existing active stream: only valid as trailers (must carry END_STREAM and not already HalfClosedRemote).
+                  -- Existing active stream:
+                  --   * On client: accepts `1xx` interim response headers, final response headers
+                  --     (with or without `END_STREAM`), and trailers (`END_STREAM`) whenever stream
+                  --     is `Open` or `HalfClosedLocal`.
+                  --   * On server: only valid as trailers (must carry `END_STREAM` and be `Open`).
                   let cur-st = h2-stream-slot-state st existing in
-                  if both (eq-u8 cur-st h2-st-open) (ne-u8 es-flag 0) then
+                  let allowed = (
+                    if is-client then
+                      either (eq-u8 cur-st h2-st-open) (eq-u8 cur-st h2-st-half-closed-local)
+                    else
+                      both (eq-u8 cur-st h2-st-open) (ne-u8 es-flag 0)) in
+                  if allowed then
                     let dst = wrapping-add-i64 base conn-off-hblock in
                     let src = wrapping-add-i64 rx-addr (u32-to-i64 frag-off) in
                     let _ = if gt-u32 frag-len 0 then dma-copy dst src frag-len else () in
@@ -1198,10 +1287,8 @@ module Net.Http.V2.Conn where
         emit-goaway base tx-addr tx-pos tx-cap h2-err-protocol-error consumed
     -- 12. DATA (0x0)
     else if eq-u8 ftype h2-frame-data then
-      let last-sid = raw-load-u32 (wrapping-add-i64 base c-off-last-peer-sid) in
       let role = raw-load-u8 (wrapping-add-i64 base c-off-role) in
-      let idle-even = both (eq-u8 role h2-role-server) (eq-u32 (bit-and-u32 sid 1) 0) in
-      if either (gt-u32 sid last-sid) idle-even then
+      if is-idle-stream-sid base role sid then
         emit-goaway base tx-addr tx-pos tx-cap h2-err-protocol-error consumed
       else
         let st = h2-conn-streams conn in
@@ -1268,6 +1355,7 @@ module Net.Http.V2.Conn where
                         else tx1) in
                     let _ = raw-store-u32 (wrapping-add-i64 base c-off-last-data-off) pb.pb-data-off in
                     let _ = raw-store-u32 (wrapping-add-i64 base c-off-last-data-len) pb.pb-data-len in
+                    let _ = raw-store-u8 (wrapping-add-i64 base c-off-last-end-stream) (if es then 1 else 0) in
                     let _ = h2-stream-slot-set-body-span st slot pb.pb-data-off pb.pb-data-len in
                     let _ = (
                       if es then
@@ -1552,3 +1640,369 @@ module Net.Http.V2.Conn where
               else ()) in
             framed
     else dma-slice-empty ()
+
+  -- =========================================================================
+  -- 8. Zero-Alloc HTTP/2 Client Framing (Preface, Stream IDs, Request & DATA)
+  -- =========================================================================
+
+  -- | Emit the exact 24-byte RFC 9113 client connection preface
+  -- (`PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n`) followed by the initial client
+  -- `SETTINGS` frame (`ENABLE_PUSH = 0`, `MAX_CONCURRENT_STREAMS`,
+  -- `INITIAL_WINDOW_SIZE`, `MAX_FRAME_SIZE`; 57 bytes total) and transition
+  -- `conn` into `h2-conn-open`. 100% `#[no-alloc]`.
+  #[no-alloc]
+  h2-conn-write-client-preface :: H2Conn -> I64 -> U32 -> U32 ->{MVar} H2WriteResult
+  h2-conn-write-client-preface conn tx-addr tx-pos tx-cap =
+    if h2-conn-valid conn then
+      let base = wrapping-u64-to-i64 conn.h2-slab-addr in
+      let role = raw-load-u8 (wrapping-add-i64 base c-off-role) in
+      if ne-u8 role h2-role-client then
+        H2WriteResult h2-err-protocol-error tx-pos 0 0
+      else if lt-u32 (saturating-sub-u32 tx-cap tx-pos) 57 then
+        H2WriteResult h2-err-internal-error tx-pos 0 0
+      else
+        let p0 = h2-preface-write-dma tx-addr tx-pos tx-cap in
+        if eq-u32 p0 0 then H2WriteResult h2-err-internal-error tx-pos 0 0
+        else
+          let max-conc = raw-load-u32 (wrapping-add-i64 base c-off-local-max-conc) in
+          let init-win = raw-load-u32 (wrapping-add-i64 base c-off-local-init-win) in
+          let max-fr = raw-load-u32 (wrapping-add-i64 base c-off-local-max-frame) in
+          let p1 = h2-frame-write-header-dma tx-addr p0 tx-cap (H2FrameHeader 24 h2-frame-settings h2-flag-none 0 0) in
+          let p2 = h2-write-settings-entry-dma tx-addr p1 tx-cap h2-setting-enable-push 0 in
+          let p3 = h2-write-settings-entry-dma tx-addr p2 tx-cap h2-setting-max-concurrent-streams max-conc in
+          let p4 = h2-write-settings-entry-dma tx-addr p3 tx-cap h2-setting-initial-window-size init-win in
+          let p5 = h2-write-settings-entry-dma tx-addr p4 tx-cap h2-setting-max-frame-size max-fr in
+          let _ = raw-store-u8 (wrapping-add-i64 base c-off-state) h2-conn-open in
+          H2WriteResult h2-err-no-error p5 0 (wrapping-sub-u32 p5 tx-pos)
+    else H2WriteResult h2-err-internal-error tx-pos 0 0
+
+  -- | Allocate the next monotonic odd client stream ID (`1, 3, 5, ...`),
+  -- strictly respecting peer `MAX_CONCURRENT_STREAMS`, local stream-table
+  -- capacity, 31-bit stream ID exhaustion, and peer `GOAWAY` (returns `0`
+  -- once the peer has sent `GOAWAY` or concurrency limits are reached).
+  -- 100% `#[no-alloc]`.
+  #[no-alloc]
+  h2-conn-next-client-stream-id :: H2Conn ->{MVar} U32
+  h2-conn-next-client-stream-id conn =
+    if h2-conn-valid conn then
+      let base = wrapping-u64-to-i64 conn.h2-slab-addr in
+      let role = raw-load-u8 (wrapping-add-i64 base c-off-role) in
+      let st-code = raw-load-u8 (wrapping-add-i64 base c-off-state) in
+      let goaway-seen = raw-load-u8 (wrapping-add-i64 base c-off-peer-goaway-seen) in
+      if either (ne-u8 role h2-role-client) (either (ge-u8 st-code h2-conn-goaway) (ne-u8 goaway-seen 0)) then 0
+      else
+        let next-sid = raw-load-u32 (wrapping-add-i64 base c-off-next-local-sid) in
+        if either (eq-u32 next-sid 0) (gt-u32 next-sid h2-stream-id-mask) then 0
+        else
+          let active = h2-stream-table-active-count (h2-conn-streams conn) in
+          let peer-max = raw-load-u32 (wrapping-add-i64 base c-off-peer-max-conc) in
+          let local-max = raw-load-u32 (wrapping-add-i64 base c-off-local-max-conc) in
+          if either (ge-u32 active peer-max) (ge-u32 active local-max) then 0
+          else
+            let after-sid = if ge-u32 next-sid 2147483647 then 0 else wrapping-add-u32 next-sid 2 in
+            let _ = raw-store-u32 (wrapping-add-i64 base c-off-next-local-sid) after-sid in
+            let _ = raw-store-u32 (wrapping-add-i64 base c-off-last-local-sid) next-sid in
+            next-sid
+    else 0
+
+  -- Encode `:method` pseudo-header (1-byte static index for GET/POST, compact
+  -- literal without indexing using static name index 2 for all other methods).
+  #[no-alloc]
+  encode-method-header :: I64 -> U32 -> U32 -> U8 ->{MVar} HpackWriteResult
+  encode-method-header dst pos cap mcode =
+    if eq-u8 mcode method-code-get then hpack-encode-indexed dst pos cap 2
+    else if eq-u8 mcode method-code-post then hpack-encode-indexed dst pos cap 3
+    else
+      let avail = saturating-sub-u32 cap pos in
+      let p = wrapping-add-i64 dst (u32-to-i64 pos) in
+      if eq-u8 mcode method-code-head then
+        if lt-u32 avail 6 then HpackWriteResult hpack-err-buf-overflow pos
+        else
+          let _ = raw-store-u8 p 2 in
+          let _ = raw-store-u8 (wrapping-add-i64 p 1) 4 in
+          let _ = raw-store-u32 (wrapping-add-i64 p 2) 0x44414548 in -- "HEAD"
+          HpackWriteResult hpack-ok (wrapping-add-u32 pos 6)
+      else if eq-u8 mcode method-code-put then
+        if lt-u32 avail 5 then HpackWriteResult hpack-err-buf-overflow pos
+        else
+          let _ = raw-store-u8 p 2 in
+          let _ = raw-store-u8 (wrapping-add-i64 p 1) 3 in
+          let _ = raw-store-u8 (wrapping-add-i64 p 2) 80 in -- 'P'
+          let _ = raw-store-u8 (wrapping-add-i64 p 3) 85 in -- 'U'
+          let _ = raw-store-u8 (wrapping-add-i64 p 4) 84 in -- 'T'
+          HpackWriteResult hpack-ok (wrapping-add-u32 pos 5)
+      else if eq-u8 mcode method-code-delete then
+        if lt-u32 avail 8 then HpackWriteResult hpack-err-buf-overflow pos
+        else
+          let _ = raw-store-u8 p 2 in
+          let _ = raw-store-u8 (wrapping-add-i64 p 1) 6 in
+          let _ = raw-store-u32 (wrapping-add-i64 p 2) 0x454C4544 in -- "DELE"
+          let _ = raw-store-u8 (wrapping-add-i64 p 6) 84 in          -- 'T'
+          let _ = raw-store-u8 (wrapping-add-i64 p 7) 69 in          -- 'E'
+          HpackWriteResult hpack-ok (wrapping-add-u32 pos 8)
+      else if eq-u8 mcode method-code-patch then
+        if lt-u32 avail 7 then HpackWriteResult hpack-err-buf-overflow pos
+        else
+          let _ = raw-store-u8 p 2 in
+          let _ = raw-store-u8 (wrapping-add-i64 p 1) 5 in
+          let _ = raw-store-u32 (wrapping-add-i64 p 2) 0x43544150 in -- "PATC"
+          let _ = raw-store-u8 (wrapping-add-i64 p 6) 72 in          -- 'H'
+          HpackWriteResult hpack-ok (wrapping-add-u32 pos 7)
+      else if eq-u8 mcode method-code-options then
+        if lt-u32 avail 9 then HpackWriteResult hpack-err-buf-overflow pos
+        else
+          let _ = raw-store-u8 p 2 in
+          let _ = raw-store-u8 (wrapping-add-i64 p 1) 7 in
+          let _ = raw-store-u32 (wrapping-add-i64 p 2) 0x4954504F in -- "OPTI"
+          let _ = raw-store-u8 (wrapping-add-i64 p 6) 79 in          -- 'O'
+          let _ = raw-store-u8 (wrapping-add-i64 p 7) 78 in          -- 'N'
+          let _ = raw-store-u8 (wrapping-add-i64 p 8) 83 in          -- 'S'
+          HpackWriteResult hpack-ok (wrapping-add-u32 pos 9)
+      else if eq-u8 mcode method-code-connect then
+        if lt-u32 avail 9 then HpackWriteResult hpack-err-buf-overflow pos
+        else
+          let _ = raw-store-u8 p 2 in
+          let _ = raw-store-u8 (wrapping-add-i64 p 1) 7 in
+          let _ = raw-store-u32 (wrapping-add-i64 p 2) 0x4E4E4F43 in -- "CONN"
+          let _ = raw-store-u8 (wrapping-add-i64 p 6) 69 in          -- 'E'
+          let _ = raw-store-u8 (wrapping-add-i64 p 7) 67 in          -- 'C'
+          let _ = raw-store-u8 (wrapping-add-i64 p 8) 84 in          -- 'T'
+          HpackWriteResult hpack-ok (wrapping-add-u32 pos 9)
+      else if eq-u8 mcode method-code-trace then
+        if lt-u32 avail 7 then HpackWriteResult hpack-err-buf-overflow pos
+        else
+          let _ = raw-store-u8 p 2 in
+          let _ = raw-store-u8 (wrapping-add-i64 p 1) 5 in
+          let _ = raw-store-u32 (wrapping-add-i64 p 2) 0x43415254 in -- "TRAC"
+          let _ = raw-store-u8 (wrapping-add-i64 p 6) 69 in          -- 'E'
+          HpackWriteResult hpack-ok (wrapping-add-u32 pos 7)
+      else HpackWriteResult hpack-err-invalid-state pos
+
+  -- Encode `:scheme` pseudo-header (`https` -> static 7, `http` -> static 6, else literal).
+  #[no-alloc]
+  encode-scheme-header :: HpackEncoder -> I64 -> I64 -> U32 -> I64 -> U32 -> U32 ->{MVar} HpackWriteResult
+  encode-scheme-header enc scratch scheme-addr scheme-len dst pos cap =
+    if both (eq-u32 scheme-len 5)
+            (both (eq-u32 (raw-load-u32 scheme-addr) 0x70747468)
+                  (eq-u8 (raw-load-u8 (wrapping-add-i64 scheme-addr 4)) 115)) then
+      hpack-encode-indexed dst pos cap 7
+    else if both (eq-u32 scheme-len 4)
+                 (eq-u32 (raw-load-u32 scheme-addr) 0x70747468) then
+      hpack-encode-indexed dst pos cap 6
+    else
+      let _ = raw-store-u32 scratch 0x6863733A in                  -- ":sch"
+      let _ = raw-store-u8 (wrapping-add-i64 scratch 4) 101 in     -- 'e'
+      let _ = raw-store-u8 (wrapping-add-i64 scratch 5) 109 in     -- 'm'
+      let _ = raw-store-u8 (wrapping-add-i64 scratch 6) 101 in     -- 'e'
+      hpack-encode-header-with-mode enc hpack-mode-without-indexing scratch 7 scheme-addr scheme-len dst pos cap
+
+  -- Encode `:path` pseudo-header (`/` -> static 4, else HPACK encoder).
+  #[no-alloc]
+  encode-path-header :: HpackEncoder -> I64 -> I64 -> U32 -> I64 -> U32 -> U32 ->{MVar} HpackWriteResult
+  encode-path-header enc scratch path-addr path-len dst pos cap =
+    if both (eq-u32 path-len 1) (eq-u8 (raw-load-u8 path-addr) 47) then
+      hpack-encode-indexed dst pos cap 4
+    else
+      let _ = raw-store-u32 scratch 0x7461703A in                  -- ":pat"
+      let _ = raw-store-u8 (wrapping-add-i64 scratch 4) 104 in     -- 'h'
+      hpack-encode-header enc scratch 5 path-addr path-len dst pos cap
+
+  -- Encode `:authority` pseudo-header when non-empty.
+  #[no-alloc]
+  encode-authority-header :: HpackEncoder -> I64 -> I64 -> U32 -> I64 -> U32 -> U32 ->{MVar} HpackWriteResult
+  encode-authority-header enc scratch auth-addr auth-len dst pos cap =
+    if eq-u32 auth-len 0 then HpackWriteResult hpack-ok pos
+    else
+      let _ = raw-store-u64 scratch 0x69726F687475613A in          -- ":authori"
+      let _ = raw-store-u8 (wrapping-add-i64 scratch 8) 116 in     -- 't'
+      let _ = raw-store-u8 (wrapping-add-i64 scratch 9) 121 in     -- 'y'
+      hpack-encode-header enc scratch 10 auth-addr auth-len dst pos cap
+
+  -- Encode contiguous 20-byte `HeaderPair` array `[hdr-pairs-addr, +count*20)`
+  -- referencing names & values inside `[hdr-text-addr, +hdr-text-len)`.
+  #[no-alloc]
+  encode-extra-headers-loop
+    :: HpackEncoder -> I64 -> U32 -> I64 -> U32 -> U32
+    -> I64 -> U32 -> U32
+    ->{MVar} HpackWriteResult
+  encode-extra-headers-loop enc text-addr text-len pairs-addr idx count dst pos cap =
+    if ge-u32 idx count then HpackWriteResult hpack-ok pos
+    else
+      let p = wrapping-add-i64 pairs-addr (wrapping-mul-i64 (u32-to-i64 idx) 20) in
+      let noff = raw-load-u32 (wrapping-add-i64 p 4) in
+      let nlen = raw-load-u32 (wrapping-add-i64 p 8) in
+      let voff = raw-load-u32 (wrapping-add-i64 p 12) in
+      let vlen = raw-load-u32 (wrapping-add-i64 p 16) in
+      let n-bad = either (gt-u32 noff text-len) (gt-u32 nlen (wrapping-sub-u32 text-len noff)) in
+      let v-bad = either (gt-u32 voff text-len) (gt-u32 vlen (wrapping-sub-u32 text-len voff)) in
+      if either n-bad v-bad then HpackWriteResult hpack-err-invalid-state pos
+      else
+        let nptr = wrapping-add-i64 text-addr (u32-to-i64 noff) in
+        let vptr = wrapping-add-i64 text-addr (u32-to-i64 voff) in
+        let r = hpack-encode-header enc nptr nlen vptr vlen dst pos cap in
+        if ne-u32 r.hw-status hpack-ok then r
+        else encode-extra-headers-loop enc text-addr text-len pairs-addr (wrapping-add-u32 idx 1) count dst r.hw-next-pos cap
+
+  -- | Zero-alloc HTTP/2 client request `HEADERS` encoder & stream opener (`#[no-alloc]`).
+  -- HPACK-encodes `:method`, `:scheme`, `:authority`, `:path`, and `hdr-pair-count`
+  -- extra 20-byte `HeaderPair` entries (referencing `[hdr-text-addr, +hdr-text-len)`)
+  -- into a `HEADERS` frame (with `END_HEADERS` and optional `END_STREAM`) directly in
+  -- TX DMA `[tx-addr + tx-pos, tx-addr + tx-cap)`, opening odd stream `sid` in `H2StreamTable`.
+  #[no-alloc]
+  h2-conn-send-request
+    :: H2Conn -> U32 -> U8
+    -> I64 -> U32
+    -> I64 -> U32
+    -> I64 -> U32
+    -> I64 -> U32
+    -> I64 -> U16
+    -> Bool
+    -> I64 -> U32 -> U32
+    ->{MVar} H2WriteResult
+  h2-conn-send-request conn sid method-code scheme-addr scheme-len auth-addr auth-len path-addr path-len hdr-text-addr hdr-text-len hdr-pairs-addr hdr-pair-count end-stream tx-addr tx-pos tx-cap =
+    if h2-conn-valid conn then
+      let base = wrapping-u64-to-i64 conn.h2-slab-addr in
+      let role = raw-load-u8 (wrapping-add-i64 base c-off-role) in
+      let st-code = raw-load-u8 (wrapping-add-i64 base c-off-state) in
+      let goaway-seen = raw-load-u8 (wrapping-add-i64 base c-off-peer-goaway-seen) in
+      if ne-u8 role h2-role-client then
+        H2WriteResult h2-err-protocol-error tx-pos sid 0
+      else if either (ne-u8 st-code h2-conn-open) (ne-u8 goaway-seen 0) then
+        H2WriteResult h2-err-refused-stream tx-pos sid 0
+      else if either (eq-u32 sid 0) (ne-u32 (bit-and-u32 sid 1) 1) then
+        H2WriteResult h2-err-protocol-error tx-pos sid 0
+      else if lt-u32 (saturating-sub-u32 tx-cap tx-pos) 10 then
+        H2WriteResult h2-err-internal-error tx-pos sid 0
+      else
+        let st = h2-conn-streams conn in
+        if ne-u32 (h2-stream-lookup st sid) h2-slot-none then
+          H2WriteResult h2-err-protocol-error tx-pos sid 0
+        else
+          let send-init = u32-to-i64 (raw-load-u32 (wrapping-add-i64 base c-off-peer-init-win)) in
+          let recv-init = u32-to-i64 (raw-load-u32 (wrapping-add-i64 base c-off-local-init-win)) in
+          let slot = h2-stream-open st sid send-init recv-init in
+          if eq-u32 slot h2-slot-none then
+            H2WriteResult h2-err-refused-stream tx-pos sid 0
+          else
+            let hdr-payload-pos = wrapping-add-u32 tx-pos h2-frame-header-len in
+            let enc = h2-conn-hpack-encoder conn in
+            let scratch = wrapping-add-i64 base conn-off-tx-scratch in
+            let r0 = hpack-encoder-flush-size-updates enc tx-addr hdr-payload-pos tx-cap in
+            if ne-u32 r0.hw-status hpack-ok then
+              let _ = h2-stream-close st sid in
+              H2WriteResult h2-err-internal-error tx-pos sid 0
+            else
+              let r1 = encode-method-header tx-addr r0.hw-next-pos tx-cap method-code in
+              if ne-u32 r1.hw-status hpack-ok then
+                let _ = h2-stream-close st sid in
+                H2WriteResult h2-err-internal-error tx-pos sid 0
+              else
+                let r2 = encode-scheme-header enc scratch scheme-addr scheme-len tx-addr r1.hw-next-pos tx-cap in
+                if ne-u32 r2.hw-status hpack-ok then
+                  let _ = h2-stream-close st sid in
+                  H2WriteResult h2-err-internal-error tx-pos sid 0
+                else
+                  let r3 = encode-authority-header enc scratch auth-addr auth-len tx-addr r2.hw-next-pos tx-cap in
+                  if ne-u32 r3.hw-status hpack-ok then
+                    let _ = h2-stream-close st sid in
+                    H2WriteResult h2-err-internal-error tx-pos sid 0
+                  else
+                    let r4 = encode-path-header enc scratch path-addr path-len tx-addr r3.hw-next-pos tx-cap in
+                    if ne-u32 r4.hw-status hpack-ok then
+                      let _ = h2-stream-close st sid in
+                      H2WriteResult h2-err-internal-error tx-pos sid 0
+                    else
+                      let r5 = encode-extra-headers-loop enc hdr-text-addr hdr-text-len hdr-pairs-addr 0 (u16-to-u32 hdr-pair-count) tx-addr r4.hw-next-pos tx-cap in
+                      if ne-u32 r5.hw-status hpack-ok then
+                        let _ = h2-stream-close st sid in
+                        H2WriteResult h2-err-internal-error tx-pos sid 0
+                      else
+                        let hblock-len = wrapping-sub-u32 r5.hw-next-pos hdr-payload-pos in
+                        let peer-mfs = raw-load-u32 (wrapping-add-i64 base c-off-peer-max-frame) in
+                        if gt-u32 hblock-len peer-mfs then
+                          let _ = h2-stream-close st sid in
+                          H2WriteResult h2-err-frame-size-error tx-pos sid 0
+                        else
+                          let hflags = if end-stream then bit-or-u8 h2-flag-end-headers h2-flag-end-stream else h2-flag-end-headers in
+                          let _ = h2-frame-write-headroom-raw (wrapping-add-i64 tx-addr (u32-to-i64 hdr-payload-pos)) h2-frame-headers hflags sid hblock-len in
+                          let cur-last = raw-load-u32 (wrapping-add-i64 base c-off-last-local-sid) in
+                          let _ = if gt-u32 sid cur-last then raw-store-u32 (wrapping-add-i64 base c-off-last-local-sid) sid else () in
+                          let _ = (
+                            if end-stream then
+                              let _ = h2-stream-slot-set-state st slot h2-st-half-closed-local in
+                              let old-fl = h2-stream-slot-flags st slot in
+                              h2-stream-slot-set-flags st slot (bit-or-u8 old-fl h2-sflag-end-stream-sent)
+                            else ()) in
+                          H2WriteResult h2-err-no-error r5.hw-next-pos sid hblock-len
+    else H2WriteResult h2-err-internal-error tx-pos sid 0
+
+  -- | Zero-alloc HTTP/2 client outbound request body `DATA` framer (`#[no-alloc]`).
+  -- Respects connection & stream send flow-control windows and peer `MAX_FRAME_SIZE`.
+  -- Sets `END_STREAM` only when `end-stream == True` AND the entire `body-len` fits
+  -- in the emitted frame; otherwise returns `wr-bytes-sent < body-len` so the caller
+  -- can transmit the remaining slice on subsequent calls or after `WINDOW_UPDATE`.
+  #[no-alloc]
+  h2-conn-send-request-data
+    :: H2Conn -> U32 -> I64 -> U32 -> Bool -> I64 -> U32 -> U32
+    ->{MVar} H2WriteResult
+  h2-conn-send-request-data conn sid body-addr body-len end-stream tx-addr tx-pos tx-cap =
+    if h2-conn-valid conn then
+      let base = wrapping-u64-to-i64 conn.h2-slab-addr in
+      let st = h2-conn-streams conn in
+      let slot = h2-stream-lookup st sid in
+      if eq-u32 slot h2-slot-none then H2WriteResult h2-err-stream-closed tx-pos sid 0
+      else
+        let cur-st = h2-stream-slot-state st slot in
+        if both (ne-u8 cur-st h2-st-open) (ne-u8 cur-st h2-st-half-closed-remote) then
+          H2WriteResult h2-err-stream-closed tx-pos sid 0
+        else if eq-u32 body-len 0 then
+          if end-stream then
+            if lt-u32 (saturating-sub-u32 tx-cap tx-pos) h2-frame-header-len then
+              H2WriteResult h2-err-internal-error tx-pos sid 0
+            else
+              let next-tx = h2-frame-write-header-dma tx-addr tx-pos tx-cap (H2FrameHeader 0 h2-frame-data h2-flag-end-stream 0 sid) in
+              let nxt-st = h2-stream-transition cur-st h2-sev-send-end-stream in
+              let _ = h2-stream-slot-set-state st slot nxt-st in
+              let old-fl = h2-stream-slot-flags st slot in
+              let _ = h2-stream-slot-set-flags st slot (bit-or-u8 old-fl h2-sflag-end-stream-sent) in
+              let _ = (if eq-u8 nxt-st h2-st-closed then let _ = h2-stream-close st sid in () else ()) in
+              H2WriteResult h2-err-no-error next-tx sid 0
+          else H2WriteResult h2-err-no-error tx-pos sid 0
+        else
+          let cwin = raw-load-i64 (wrapping-add-i64 base c-off-send-win) in
+          let swin = h2-stream-slot-send-window st slot in
+          if either (le-i64 cwin 0) (le-i64 swin 0) then
+            H2WriteResult h2-err-no-error tx-pos sid 0
+          else
+            let avail-tx = saturating-sub-u32 tx-cap tx-pos in
+            if le-u32 avail-tx h2-frame-header-len then
+              H2WriteResult h2-err-internal-error tx-pos sid 0
+            else
+              let peer-mfs = raw-load-u32 (wrapping-add-i64 base c-off-peer-max-frame) in
+              let cap-body = wrapping-sub-u32 avail-tx h2-frame-header-len in
+              let w0 = if lt-i64 cwin swin then wrapping-i64-to-u32 cwin else wrapping-i64-to-u32 swin in
+              let w1 = if lt-u32 w0 peer-mfs then w0 else peer-mfs in
+              let w2 = if lt-u32 w1 cap-body then w1 else cap-body in
+              let chunk = if lt-u32 w2 body-len then w2 else body-len in
+              let is-final = both end-stream (eq-u32 chunk body-len) in
+              let flags = if is-final then h2-flag-end-stream else h2-flag-none in
+              let payload-pos = wrapping-add-u32 tx-pos h2-frame-header-len in
+              let payload-addr = wrapping-add-i64 tx-addr (u32-to-i64 payload-pos) in
+              let _ = if gt-u32 chunk 0 then dma-copy payload-addr body-addr chunk else () in
+              let _ = h2-frame-write-headroom-raw payload-addr h2-frame-data flags sid chunk in
+              let _ = raw-store-i64 (wrapping-add-i64 base c-off-send-win) (wrapping-sub-i64 cwin (u32-to-i64 chunk)) in
+              let _ = h2-stream-consume-send-window st slot chunk in
+              let next-tx = wrapping-add-u32 payload-pos chunk in
+              let _ = (
+                if is-final then
+                  let nxt-st = h2-stream-transition cur-st h2-sev-send-end-stream in
+                  let _ = h2-stream-slot-set-state st slot nxt-st in
+                  let old-fl = h2-stream-slot-flags st slot in
+                  let _ = h2-stream-slot-set-flags st slot (bit-or-u8 old-fl h2-sflag-end-stream-sent) in
+                  if eq-u8 nxt-st h2-st-closed then
+                    let _ = h2-stream-close st sid in
+                    ()
+                  else ()
+                else ()) in
+              H2WriteResult h2-err-no-error next-tx sid chunk
+    else H2WriteResult h2-err-internal-error tx-pos sid 0

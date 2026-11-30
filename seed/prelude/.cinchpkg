@@ -1673,6 +1673,10 @@
       "path": "Net/Http/Server.cinch"
     },
     {
+      "name": "Net.Http.Client.Policy",
+      "path": "Net/Http/Client/Policy.cinch"
+    },
+    {
       "name": "Net.Http.Compat",
       "path": "Net/Http/Compat.cinch"
     },
@@ -2115,6 +2119,7 @@
     "Net.Aeron.Transport",
     "Net.Aeron.Spec",
     "Net.Http.Server",
+    "Net.Http.Client.Policy",
     "Net.Http.Compat",
     "Stream.Log.Partition",
     "Stream.Log.Broker",
