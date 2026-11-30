@@ -703,11 +703,39 @@
     },
     {
       "classes": "R",
+      "symbol": "Effect.Stm.atomically-or-cancel"
+    },
+    {
+      "classes": "R",
+      "symbol": "Effect.Stm.stm-pure"
+    },
+    {
+      "classes": "R",
+      "symbol": "Effect.Stm.tvar-new-io"
+    },
+    {
+      "classes": "R",
+      "symbol": "Effect.Stm.tvar-read"
+    },
+    {
+      "classes": "R",
+      "symbol": "Effect.Stm.tvar-write"
+    },
+    {
+      "classes": "R",
       "symbol": "Function.Combinators.identity"
     },
     {
       "classes": "RO",
       "symbol": "Effect.Stm.stm-then"
+    },
+    {
+      "classes": "RR",
+      "symbol": "Effect.Stm.stm-bind"
+    },
+    {
+      "classes": "RR",
+      "symbol": "Effect.Stm.stm-map"
     },
     {
       "classes": "RR",

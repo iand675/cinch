@@ -1,0 +1,28 @@
+module Main where
+  import Data.Result
+  import Data.String
+  import Effect.Stm
+  import Text.Xml
+  import Text.Xml.Stream
+
+  count-events :: Nat -> XmlSaxEvent -> Nat
+  count-events count _ = count + 1
+
+  count-events-io :: forall r. using (io :: Io r) => Nat -> XmlSaxEvent ->{IO r, Cancel r} Nat
+  count-events-io count _ = do
+    _ <- ioSleep 0
+    count + 1
+
+  main :: Unit ->{Async r, Cancel r, IO r, STM, Diverge} Int
+  main _ = with (io = newIO ()) in
+    case xml-stream-fold-concurrent 1 count-events 0 (string-to-bytes "<r>text<x/></r>") of
+      Ok count ->
+        if count == 7 then
+          case xml-stream-fold-concurrent 1 count-events 0 (string-to-bytes "<r></mismatch>") of
+            Err (XmlSyntaxError _ _) ->
+              case xml-stream-fold-concurrent-io 1 count-events-io 0 (string-to-bytes "<x/>") of
+                Ok 4 -> 0
+                _ -> 4
+            _ -> 2
+        else 1
+      Err _ -> 3

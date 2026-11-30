@@ -106,6 +106,47 @@ fn html_inline_descriptor_accepts_checked_byte_bindings() {
     }
 }
 
+/// Exercise the native parser, contextual serializer, selectors and incremental rewriter.
+#[test]
+fn html_native_document_pipeline() {
+    let directory = tempfile::tempdir().unwrap();
+    let prelude = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("prelude");
+    for (name, path) in [
+        ("Text.Html", "Text/Html.cinch"),
+        ("Text.Html.Tokenizer", "Text/Html/Tokenizer.cinch"),
+        ("Text.Html.Document", "Text/Html/Document.cinch"),
+        ("Text.Html.Selector", "Text/Html/Selector.cinch"),
+        ("Text.Html.Rewriter", "Text/Html/Rewriter.cinch"),
+        ("Text.Scan", "Text/Scan.cinch"),
+        ("Data.Bytes.Utf8", "Data/Bytes/Utf8.cinch"),
+        ("Data.Bytes.Build", "Data/Bytes/Build.cinch"),
+    ] {
+        std::fs::copy(
+            prelude.join(path),
+            directory.path().join(format!("{name}.cinch")),
+        )
+        .unwrap();
+    }
+    std::fs::write(
+        directory.path().join("Main.cinch"),
+        include_str!("fixtures/html-native.cinch"),
+    )
+    .unwrap();
+    let exe = common::build_executable(directory.path(), "Main.cinch", "html-native").unwrap();
+    let output = std::process::Command::new(exe)
+        .env("CINCH_LEAK_CHECK", "1")
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{:?}: {}\n{}",
+        output.status,
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert!(String::from_utf8_lossy(&output.stderr).contains("leaked=0"));
+}
+
 /// Every module-owned declaration has canonical documentation without borrowed language comparisons.
 #[test]
 fn html_declarations_have_canonical_documentation() {

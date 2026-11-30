@@ -10565,7 +10565,7 @@ impl Checker {
                     && sargs.is_empty()
                     && rows.iter().any(|r| matches!(r.pats[0], ast::Pat::Str(..))) =>
             {
-                let mut literals: Vec<(String, ECore, Vec<Row<'_>>)> = Vec::new();
+                let mut literals: Vec<(String, Vec<Row<'_>>)> = Vec::new();
                 let mut literal_index = HashMap::new();
                 let mut defaults = Vec::new();
                 for mut r in rows.into_iter() {
@@ -10596,15 +10596,14 @@ impl Checker {
                                 Some(&position) => position,
                                 None => {
                                     let position = literals.len();
-                                    let node = ECore::ConstBytes(v.as_bytes().to_vec());
-                                    literals.push((v.clone(), node, Vec::new()));
+                                    literals.push((v.clone(), Vec::new()));
                                     literal_index.insert(v.clone(), position);
                                     position
                                 }
                             };
                             self.mark_consumed(&mut r, &col0);
                             r.pats.remove(0);
-                            literals[position].2.push(r);
+                            literals[position].1.push(r);
                         }
                         other => {
                             return Err(Error::at(
@@ -10617,7 +10616,7 @@ impl Checker {
                 let rest_cols = cols[1..].to_vec();
                 let rest_tys = types[1..].to_vec();
                 let mut branch_weights = Vec::with_capacity(literals.len() + 1);
-                for (_, _, rows) in &mut literals {
+                for (_, rows) in &mut literals {
                     if !defaults.is_empty() {
                         let mut branch = defaults.clone();
                         branch.append(rows);
@@ -10633,7 +10632,7 @@ impl Checker {
                 let default_space = if literals.is_empty() {
                     uncovered.to_string()
                 } else {
-                    let lits: Vec<String> = literals.iter().map(|(v, _, _)| format!("{v:?}")).collect();
+                    let lits: Vec<String> = literals.iter().map(|(v, _)| format!("{v:?}")).collect();
                     format!("a string other than {}", lits.join(", "))
                 };
                 let (mut chain, m) = self.isolate(|s| {
@@ -10652,8 +10651,9 @@ impl Checker {
                 let scrut_bytes = self.fresh_local();
                 self.note_local_ty(scrut_bytes, &Ty::Bytes);
                 let wide_string_match = literals.len() >= 16;
+                let string_ctor = self.string_ctor_id();
                 let mut strings = Vec::new();
-                for (i, (v, node, branch)) in literals.into_iter().enumerate().rev() {
+                for (i, (v, branch)) in literals.into_iter().enumerate().rev() {
                     let (body, m) = self.isolate(|s| {
                         s.compile_rows(
                             branch,
@@ -10669,7 +10669,7 @@ impl Checker {
                         strings.push(SymbolBranch { name: v, body, weight: lit_sums[i] });
                         continue;
                     }
-                    let cmp = string_bytes_eq_cond(ECore::Var(scrut_bytes), node);
+                    let cmp = string_bytes_eq_cond(ECore::Var(scrut_bytes), string_pattern_bytes(&string_ctor, &v));
                     let (tw, fw) = pair_weights(lit_sums[i], rest_w);
                     chain = ECore::If(
                         Box::new(cmp),
@@ -10685,7 +10685,7 @@ impl Checker {
                 let dispatch = if wide_string_match {
                     let selected = self.fresh_local();
                     self.note_local_ty(selected, &Ty::Prim(Scalar::I64));
-                    compile_string_dispatch(ECore::Var(scrut_bytes), selected, strings, chain, default_weight)
+                    compile_string_dispatch(ECore::Var(scrut_bytes), selected, strings, chain, default_weight, &string_ctor)
                 } else {
                     chain
                 };
@@ -15404,6 +15404,17 @@ fn compile_symbol_dispatch(
     )
 }
 
+/// Read the shared backing of an immutable pattern literal. These bytes are
+/// used only by the generated comparison, so no mutable alias is exposed.
+fn string_pattern_bytes(ctor: &crate::core::GlobalId, spelling: &str) -> ECore {
+    ECore::Proj(
+        Box::new(ECore::ConstString { ctor: ctor.clone(), bytes: spelling.as_bytes().to_vec() }),
+        crate::core::ProjField::slot(0, crate::core::Class::Obj),
+        Ty::Bytes,
+        Vec::new(),
+    )
+}
+
 fn string_bytes_eq_cond(col_bytes: ECore, lit_bytes: ECore) -> ECore {
     let cmp = app_spine(
         ECore::Prim(PrimOp::Bytes(BytesOp::Compare)),
@@ -15423,6 +15434,7 @@ fn compile_string_dispatch(
     mut branches: Vec<SymbolBranch>,
     fallback: ECore,
     fallback_weight: Option<u32>,
+    string_ctor: &crate::core::GlobalId,
 ) -> ECore {
     fn less(left: ECore, right: i64) -> ECore {
         app_spine(
@@ -15431,9 +15443,9 @@ fn compile_string_dispatch(
         )
     }
 
-    fn search(value_bytes: &ECore, branches: &[SymbolBranch], base: i64) -> ECore {
+    fn search(value_bytes: &ECore, branches: &[SymbolBranch], base: i64, ctor: &crate::core::GlobalId) -> ECore {
         let middle = branches.len() / 2;
-        let literal = ECore::ConstBytes(branches[middle].name.as_bytes().to_vec());
+        let literal = string_pattern_bytes(ctor, &branches[middle].name);
         if branches.len() == 1 {
             let equal = string_bytes_eq_cond(value_bytes.clone(), literal);
             return ECore::If(
@@ -15449,8 +15461,8 @@ fn compile_string_dispatch(
         let (left, right) = branches.split_at(middle);
         ECore::If(
             Box::new(less(order, 0)),
-            CBranch::new(search(value_bytes, left, base)),
-            CBranch::new(search(value_bytes, right, base + middle as i64)),
+            CBranch::new(search(value_bytes, left, base, ctor)),
+            CBranch::new(search(value_bytes, right, base + middle as i64, ctor)),
         )
     }
 
@@ -15481,7 +15493,7 @@ fn compile_string_dispatch(
     }
 
     branches.sort_unstable_by(|left, right| left.name.as_bytes().cmp(right.name.as_bytes()));
-    let ordinal = search(&value_bytes, &branches, 0);
+    let ordinal = search(&value_bytes, &branches, 0, string_ctor);
     let (body, body_weight) = select(selected, 0, branches.len(), &mut branches.into_iter());
     let (fallback_weight, body_weight) = pair_weights(fallback_weight, body_weight);
     ECore::Let(

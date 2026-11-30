@@ -1,0 +1,2139 @@
+-- | Native HTML5 document and fragment parsing and serialization.
+-- The parser fuses Wireform's byte tokenizer and insertion-mode dispatcher.
+module Text.Html.Document where
+
+  import Algebra.Semigroup
+  import Data.Bytes
+  import Data.BytesBuilder
+  import Data.List
+  import Data.Machine
+  import Data.Nat
+  import Data.Option
+  import Data.String
+  import Data.Wide
+  import Text.Html.Tokenizer
+  import Text.Scan (string-starts-with)
+
+  export HtmlDocument, Document, HtmlDoctype, Doctype
+  export HtmlNode, HtmlElement, HtmlText, HtmlComment, HtmlDoctypeNode, HtmlNodesEnd
+  export html-parse, html-parse-nodes, html-parse-fragment
+  export html-serialize, html-serialize-node, html-serialize-nodes, html-next, html-attribute, html-text-content
+  export html-element-mode, html-void-element, html-escape-attribute-bytes
+
+  -- | A doctype and the document element.
+  data HtmlDocument where
+    -- | Optional doctype and root element.
+    Document :: Option HtmlDoctype -> HtmlNode -> HtmlDocument
+
+  -- | The optional name, public identifier and system identifier.
+  data HtmlDoctype where
+    -- | Construct a doctype from its three fields.
+    Doctype :: Option String -> Option String -> Option String -> HtmlDoctype
+
+  -- | HTML nodes linked in document order.
+  data HtmlNode where
+    -- | Element name, ordered attributes, children and next sibling.
+    HtmlElement :: String -> List (String, String) -> HtmlNode -> HtmlNode -> HtmlNode
+    -- | Character data and next sibling.
+    HtmlText :: String -> HtmlNode -> HtmlNode
+    -- | Comment contents and next sibling.
+    HtmlComment :: String -> HtmlNode -> HtmlNode
+    -- | Doctype name, public identifier, system identifier and next sibling.
+    HtmlDoctypeNode :: String -> Option String -> Option String -> HtmlNode -> HtmlNode
+    -- | End of a sibling list.
+    HtmlNodesEnd :: HtmlNode
+
+  -- | Insertion modes outside the body's stack-derived table modes.
+  data Insertion where
+    Initial :: Insertion
+    BeforeHtml :: Insertion
+    BeforeHead :: Insertion
+    InHead :: Insertion
+    AfterHead :: Insertion
+    LateHead :: Insertion
+    InBody :: Insertion
+    AfterBody :: Insertion
+    AfterHtml :: Insertion
+    InFrameset :: Insertion
+    AfterFrameset :: Insertion
+    AfterFramesetHtml :: Insertion
+
+  -- | An open element. Children and fostered siblings are stored in reverse order.
+  -- The optional namespace uses the Wireform "svg" and "math" labels.
+  data Frame where
+    Open :: String -> List (String, String) -> String -> HtmlMode -> Children -> Children -> U16 -> Frame
+
+  -- | Reverse children where adjacent text chunks are joined only when freezing the element.
+  data Children where
+    NoChildren :: Children
+    ChildNode :: HtmlNode -> Children -> Children
+    ChildElement :: String -> List (String, String) -> HtmlNode -> Children -> Children
+    TextRun :: String -> List String -> Children -> Children
+
+  -- | Detached formatting entries, isolated by cell, caption and template markers.
+  data Formatting where
+    NoFormatting :: Formatting
+    PendingFormatting :: List (String, List (String, String)) -> Formatting -> Formatting
+    FormattingMarker :: Formatting -> Formatting
+
+  -- | The insertion mode, open stack, top-level nodes, formatting to reconstruct, and parser flags.
+  data Tree where
+    Building :: Insertion -> List Frame -> Children -> Formatting -> U8 -> Tree
+
+  -- | Add a standalone node to a sibling spine.
+  link :: HtmlNode -> HtmlNode -> HtmlNode
+  link node tail = case node of
+    HtmlElement name attrs kids _ -> HtmlElement name attrs kids tail
+    HtmlText value _ -> HtmlText value tail
+    HtmlComment value _ -> HtmlComment value tail
+    HtmlDoctypeNode name public system _ -> HtmlDoctypeNode name public system tail
+    HtmlNodesEnd -> tail
+
+  -- | Freeze a reverse child list into document order.
+  freeze :: Children -> HtmlNode -> HtmlNode
+  freeze children tail = case children of
+    NoChildren -> tail
+    ChildNode node rest -> freeze rest (link node tail)
+    ChildElement name attrs kids rest -> freeze rest (HtmlElement name attrs kids tail)
+    TextRun latest parts rest ->
+      let text = case parts of Nil -> latest; _ -> string-concat-all (reverse (Cons latest parts)) in
+      freeze rest (HtmlText text tail)
+
+  -- | Append a reversed list of children, such as a table’s fostered siblings.
+  append-children :: Children -> Children -> Children
+  append-children first rest = case first of
+    NoChildren -> rest
+    ChildNode node tail -> ChildNode node (append-children tail rest)
+    ChildElement name attrs kids tail -> ChildElement name attrs kids (append-children tail rest)
+    TextRun latest parts tail -> TextRun latest parts (append-children tail rest)
+
+  -- | The next sibling in the tree.
+  html-next :: HtmlNode -> HtmlNode
+  html-next node = case node of
+    HtmlElement _ _ _ rest -> rest
+    HtmlText _ rest -> rest
+    HtmlComment _ rest -> rest
+    HtmlDoctypeNode _ _ _ rest -> rest
+    HtmlNodesEnd -> HtmlNodesEnd
+
+  -- | Find a named attribute on an element.
+  html-attribute :: HtmlNode -> String -> Option String
+  html-attribute node key = case node of
+    HtmlElement _ attrs _ _ -> find-attribute attrs key
+    _ -> None
+
+  -- | The first attribute with this name.
+  find-attribute :: List (String, String) -> String -> Option String
+  find-attribute attrs key = case attrs of
+    Nil -> None
+    Cons (name, value) rest -> if key == name then Some value else find-attribute rest key
+
+  -- | Choose a tokenizer mode for an open element.
+  text-mode :: String -> String -> HtmlMode
+  text-mode name ns =
+    if ns == "svg" then
+      if name == "foreignobject" || name == "desc" || name == "title" then HtmlData else HtmlForeign
+    else if ns == "math" then
+      if member name ["mi", "mo", "mn", "ms", "mtext"] then HtmlData else HtmlForeign
+    else case string-byte-length name of
+      3 -> if name == "xmp" then HtmlRawText name else HtmlData
+      5 -> if name == "title" then HtmlRcdata name
+           else if name == "style" then HtmlRawText name else HtmlData
+      6 -> if name == "script" || name == "iframe" then HtmlRawText name else HtmlData
+      7 -> if name == "noembed" then HtmlRawText name else HtmlData
+      8 -> if name == "textarea" then HtmlRcdata name
+           else if name == "noframes" || name == "noscript" then HtmlRawText name else HtmlData
+      9 -> if name == "plaintext" then HtmlPlaintext else HtmlData
+      _ -> HtmlData
+
+  -- | The tokenizer state selected by an open HTML element.
+  html-element-mode :: String -> HtmlMode
+  html-element-mode name = text-mode name ""
+
+  -- | Membership in one of the insertion-mode tag sets.
+  member :: String -> List String -> Bool
+  member key values = case values of
+    Nil -> False
+    Cons value rest -> key == value || member key rest
+
+  -- | Whether a list has at least one matching item.
+  some-item :: forall a. (a -> Bool) -> List a -> Bool
+  some-item predicate items = case items of
+    Nil -> False
+    Cons item rest -> predicate item || some-item predicate rest
+
+  -- | The frame at the top of the open stack.
+  #[inline(always)]
+  top-name :: List Frame -> String
+  top-name stack = case stack of
+    Cons (Open name _ _ _ _ _ _) _ -> name
+    Nil -> ""
+
+  -- | The namespace of the adjusted current node.
+  #[inline(always)]
+  top-namespace :: List Frame -> String
+  top-namespace stack = case stack of
+    Cons (Open _ _ ns _ _ _ _) _ -> ns
+    Nil -> ""
+
+  -- | Namespace-scoped flags for open elements with frequent insertion checks.
+  -- The upper bits record open list items, definition items, anchors and nobr elements.
+  #[inline(always)]
+  stack-context :: List Frame -> U16
+  stack-context stack = case stack of
+    Cons (Open _ _ _ _ _ _ flags) _ -> flags
+    Nil -> 0
+
+  -- | Extend the open-element flags when entering an HTML element.
+  push-context :: List Frame -> String -> String -> U16
+  push-context stack name ns =
+    let flags = stack-context stack in
+    if not (ns == "") then flags
+    else case name of
+      "select" -> bit-or-u16 flags 1
+      "template" -> bit-or-u16 (bit-and-u16 flags (bit-not-u16 112)) 2
+      "p" -> bit-or-u16 flags 4
+      "table" -> bit-or-u16 flags 8
+      "li" -> bit-or-u16 flags 256
+      "dt" -> bit-or-u16 flags 512
+      "dd" -> bit-or-u16 flags 512
+      "a" -> bit-or-u16 flags 1024
+      "nobr" -> bit-or-u16 flags 2048
+      _ -> flags
+
+  -- | Test a cached insertion-context bit.
+  #[inline(always)]
+  context-open :: List Frame -> U16 -> Bool
+  context-open stack mask = ne-u16 (bit-and-u16 (stack-context stack) mask) 0
+
+  -- | The template insertion mode persists on the innermost template's frame.
+  template-mode :: List Frame -> U8
+  template-mode stack = wrapping-u16-to-u8 (bit-and-u16 (stack-context stack) 112)
+
+  -- | Change the active template mode and preserve outer template stack entries.
+  set-template-mode :: List Frame -> U8 -> List Frame
+  set-template-mode stack mode = case stack of
+    Nil -> Nil
+    Cons (Open name attrs ns text children before flags) rest ->
+      let current = bit-or-u16 (bit-and-u16 flags (bit-not-u16 112)) (u8-to-u16 mode) in
+      Cons (Open name attrs ns text children before current) (if name == "template" then rest else set-template-mode rest mode)
+
+  -- | Drive the tokenizer with the current node's mode.
+  top-mode :: Tree -> HtmlMode
+  top-mode tree = case tree of
+    Building _ stack _ _ _ -> case stack of
+      Cons (Open _ _ _ mode _ _ _) _ -> mode
+      Nil -> HtmlData
+
+  -- | Whether the open element is handling text instead of data.
+  raw-mode :: List Frame -> Bool
+  raw-mode stack = case stack of
+    Cons (Open _ _ _ mode _ _ _) _ -> case mode of
+      HtmlRawText _ -> True
+      HtmlRcdata _ -> True
+      HtmlPlaintext -> True
+      _ -> False
+    Nil -> False
+
+  -- | Move the tree builder to an explicit document insertion mode.
+  with-mode :: Tree -> Insertion -> Tree
+  with-mode tree new = case tree of
+    Building _ stack nodes formatting skip -> Building new stack nodes formatting skip
+
+  -- | Replace the open-element stack.
+  with-stack :: Tree -> List Frame -> Tree
+  with-stack tree stack = case tree of
+    Building mode _ nodes formatting skip -> Building mode stack nodes formatting skip
+
+  -- | Change the formatting entries awaiting reconstruction.
+  with-formatting :: Tree -> Formatting -> Tree
+  with-formatting tree formatting = case tree of
+    Building mode stack nodes _ skip -> Building mode stack nodes formatting skip
+
+  -- | Preserve the formatting that fell off the stack in the current formatting scope.
+  defer-formatting :: Tree -> List (String, List (String, String)) -> Tree
+  defer-formatting tree entries = case entries of
+    Nil -> tree
+    _ -> case tree of
+      Building _ _ _ formatting _ -> case formatting of
+        PendingFormatting pending outer -> with-formatting tree (PendingFormatting (entries <> pending) outer)
+        _ -> with-formatting tree (PendingFormatting entries formatting)
+
+  -- | The elements that isolate their active formatting from surrounding content.
+  formatting-boundary :: String -> Bool
+  formatting-boundary name = case string-byte-length name of
+    2 -> name == "td" || name == "th"
+    6 -> name == "applet" || name == "object"
+    7 -> name == "caption" || name == "marquee"
+    8 -> name == "template"
+    _ -> False
+
+  -- | Clear all deferred formatting through the nearest formatting marker.
+  drop-formatting-marker :: Formatting -> Formatting
+  drop-formatting-marker formatting = case formatting of
+    NoFormatting -> formatting
+    PendingFormatting _ outer -> drop-formatting-marker outer
+    FormattingMarker outer -> outer
+
+  -- | A formatting boundary discards its own pending entries when it closes.
+  after-formatting-boundary :: Formatting -> String -> String -> Formatting
+  after-formatting-boundary active name ns = case active of
+    NoFormatting -> active
+    _ -> if ns == "" && formatting-boundary name then drop-formatting-marker active else active
+
+  -- | Set the preformatted leading-line-feed flag.
+  with-leading-lf :: Tree -> Bool -> Tree
+  with-leading-lf tree skip = case tree of
+    Building mode stack nodes formatting flags ->
+      Building mode stack nodes formatting (if skip then bit-or-u8 flags 1 else bit-and-u8 flags 254)
+
+  -- | The doctype controls table placement in the quirks insertion rules.
+  set-standards :: Tree -> Bool -> Tree
+  set-standards tree standards = case tree of
+    Building mode stack nodes formatting flags ->
+      Building mode stack nodes formatting (if standards then bit-or-u8 flags 2 else bit-and-u8 flags 253)
+
+  -- | Whether the current document uses full quirks mode.
+  quirks-mode :: Tree -> Bool
+  quirks-mode tree = case tree of
+    Building _ _ _ _ flags -> eq-u8 (bit-and-u8 flags 2) 0
+
+  -- | A form pointer can outlive its open element, including forms started in a table.
+  form-active :: Tree -> Bool
+  form-active tree = case tree of
+    Building _ _ _ _ flags -> ne-u8 (bit-and-u8 flags 4) 0
+
+  -- | Record or clear the document's form pointer.
+  with-form :: Tree -> Bool -> Tree
+  with-form tree active = case tree of
+    Building mode stack nodes formatting flags ->
+      Building mode stack nodes formatting (if active then bit-or-u8 flags 4 else bit-and-u8 flags 251)
+
+  -- | Push a frame on the open-element stack.
+  push :: Tree -> String -> List (String, String) -> String -> Tree
+  push tree name attrs ns =
+    let opened = push-with-mode tree name attrs ns (text-mode name ns) in
+    if ns == "" && formatting-boundary name then case opened of
+      Building _ _ _ formatting _ -> with-formatting opened (FormattingMarker formatting)
+    else opened
+
+  -- | Push with a tokenizer mode already determined by the caller.
+  push-with-mode :: Tree -> String -> List (String, String) -> String -> HtmlMode -> Tree
+  push-with-mode tree name attrs ns text = case tree of
+    Building mode stack nodes formatting skip ->
+      Building mode (Cons (Open name attrs ns text NoChildren NoChildren (push-context stack name ns)) stack) nodes formatting skip
+
+  -- | Wireform's foreign DOM names carry a namespace prefix.
+  qualified-name :: String -> String -> String
+  qualified-name name ns =
+    if name == "form\u{0}" then "form"
+    else if name == "a\u{0}" then "a"
+    else if ns == "" then name
+    else string-concat-all [ns, " ", if ns == "svg" then svg-name name else name]
+
+  -- | Construct a detached element including foreign name adjustments.
+  element :: String -> List (String, String) -> String -> HtmlNode -> HtmlNode
+  element name attrs ns children =
+    HtmlElement (qualified-name name ns) (if ns == "" then attrs else map (adjust-attribute ns) attrs) children HtmlNodesEnd
+
+  -- | Append a completed child to the adjusted current node.
+  append-node :: Tree -> HtmlNode -> Tree
+  append-node tree node = case tree of
+    Building mode stack nodes formatting skip -> case stack of
+      Nil -> Building mode Nil (ChildNode node nodes) formatting skip
+      Cons (Open name attrs ns text children fostered flags) rest ->
+        if context-open stack 10 && ns == "" && foster-parent name node then
+          Building mode (foster-node stack node) nodes formatting skip
+        else Building mode (Cons (Open name attrs ns text (ChildNode node children) fostered flags) rest) nodes formatting skip
+
+  -- | Append a top-level node even after the document element is closed.
+  append-document :: Tree -> HtmlNode -> Tree
+  append-document tree node = case tree of
+    Building mode stack nodes formatting skip -> Building mode stack (ChildNode node nodes) formatting skip
+
+  -- | Build character data, coalescing it with the preceding text node.
+  extend-text :: Children -> String -> Children
+  extend-text nodes text =
+    if text == "" then nodes
+    else case nodes of
+      TextRun latest parts tail -> TextRun text (Cons latest parts) tail
+      _ -> TextRun text Nil nodes
+
+  -- | Append characters in the current insertion location.
+  append-characters :: Tree -> String -> Tree
+  append-characters tree value = case tree of
+    Building mode stack nodes formatting skip -> case stack of
+      Nil -> Building mode Nil (extend-text nodes value) formatting skip
+      Cons (Open name attrs ns text children fostered flags) rest ->
+        Building mode (Cons (Open name attrs ns text (extend-text children value) fostered flags) rest) nodes formatting skip
+
+  -- | Close the top frame, adding it and any fostered siblings to its parent.
+  close-top :: Tree -> Tree
+  close-top tree = case tree of
+    Building mode stack nodes active skip -> case stack of
+      Nil -> tree
+      Cons (Open name attrs ns _ children fostered _) rest ->
+        let formatting = after-formatting-boundary active name ns in
+        let tag = qualified-name name ns in
+        let adjusted = if ns == "" then attrs else map (adjust-attribute ns) attrs in
+        let kids = freeze children HtmlNodesEnd in
+        case rest of
+          Nil -> Building mode Nil (attach-frame tag adjusted kids fostered nodes) formatting skip
+          Cons (Open parent attributes parent-ns text siblings before flags) ancestors ->
+            if context-open rest 10 && parent-ns == "" && foster-element parent tag adjusted then
+              Building mode (foster-node rest (HtmlElement tag adjusted kids HtmlNodesEnd)) nodes formatting skip
+            else
+              let next = attach-frame tag adjusted kids fostered siblings in
+              let closed = Building mode (Cons (Open parent attributes parent-ns text next before flags) ancestors) nodes formatting skip in
+              if ne-u8 (bit-and-u8 skip 32) 0 && parent == "a\u{0}" then close-top closed else closed
+
+  -- | Attach a node and its fostered siblings or trailing document comments.
+  #[inline(always)]
+  attach-frame :: String -> List (String, String) -> HtmlNode -> Children -> Children -> Children
+  attach-frame name attrs kids nearby siblings = case nearby of
+    NoChildren -> ChildElement name attrs kids siblings
+    _ -> if name == "html" || name == "body" || name == "tr" || row-group name then
+           append-children nearby (ChildElement name attrs kids siblings)
+         else ChildElement name attrs kids (append-children nearby siblings)
+
+  -- | Insert late metadata through the previous head without moving its following siblings.
+  close-late-head :: Tree -> Tree
+  close-late-head tree = case tree of
+    Building LateHead (Cons (Open "head" _ _ _ children _ _) (Cons (Open name attrs ns text siblings before flags) rest)) nodes formatting skip ->
+      let next = add-head-children siblings (freeze children HtmlNodesEnd) in
+      Building AfterHead (Cons (Open name attrs ns text next before flags) rest) nodes formatting skip
+    _ -> tree
+
+  -- | Locate the completed head among its parent's reversed children.
+  add-head-children :: Children -> HtmlNode -> Children
+  add-head-children siblings late = case siblings of
+    NoChildren -> NoChildren
+    ChildElement "head" attrs children rest -> ChildElement "head" attrs (join-siblings children late) rest
+    ChildElement name attrs kids rest -> ChildElement name attrs kids (add-head-children rest late)
+    ChildNode node rest -> ChildNode node (add-head-children rest late)
+    TextRun latest parts rest -> TextRun latest parts (add-head-children rest late)
+
+  -- | Join a finite sibling list to a second list in document order.
+  join-siblings :: HtmlNode -> HtmlNode -> HtmlNode
+  join-siblings first tail = case first of
+    HtmlNodesEnd -> tail
+    _ -> link first (join-siblings (html-next first) tail)
+
+  -- | Restore after-head mode once a late metadata element has closed.
+  restore-head :: Tree -> Tree
+  restore-head tree = case tree of
+    Building LateHead (Cons (Open "head" _ _ _ _ _ _) _) _ _ _ -> close-late-head tree
+    _ -> tree
+
+  -- | Search the open stack for an element.
+  on-stack :: List Frame -> String -> Bool
+  on-stack stack name = case stack of
+    Nil -> False
+    Cons (Open key _ _ _ _ _ _) rest -> name == key || on-stack rest name
+
+  -- | Close through the named frame, including it.
+  pop-through :: Tree -> String -> Tree
+  pop-through tree name = case tree of
+    Building _ stack _ _ _ -> case stack of
+      Nil -> tree
+      Cons (Open key _ _ _ _ _ _) _ ->
+        let after = close-top tree in
+        if name == key then after else pop-through after name
+
+  -- | Close an HTML container even when a foreign node has the same local name.
+  pop-through-html :: Tree -> String -> Tree
+  pop-through-html tree name = case tree-stack tree of
+    Nil -> tree
+    Cons (Open key _ ns _ _ _ _) _ ->
+      let after = close-top tree in
+      if name == key && ns == "" then after else pop-through-html after name
+
+  -- | Leave the named frame open and close any intervening frames.
+  pop-back :: Tree -> List String -> Tree
+  pop-back tree names = case tree of
+    Building _ stack _ _ _ -> case stack of
+      Nil -> tree
+      Cons (Open key _ _ _ _ _ _) _ ->
+        if member key names then tree else pop-back (close-top tree) names
+
+  -- | Find a element-ns before a scope boundary.
+  in-scope :: List Frame -> String -> List String -> Bool
+  in-scope stack name stop = case stack of
+    Nil -> False
+    Cons (Open key _ ns _ _ _ _) rest ->
+      (name == key && ns == "" && not (fragment-top rest)) ||
+      (not ((ns == "" && member key stop) || foreign-scope ns key) && in-scope rest name stop)
+
+  -- | Table scope skips foreign frames and stops at a containing table or template.
+  in-table-scope :: List Frame -> String -> Bool
+  in-table-scope stack name = case stack of
+    Nil -> False
+    Cons (Open key _ ns _ _ _ _) rest ->
+      if ns == "" && key == name then not (fragment-top rest)
+      else if ns == "" && member key ["html", "table", "template"] then False
+      else in-table-scope rest name
+
+  -- | The foreign integration points are boundaries for HTML scopes.
+  foreign-scope :: String -> String -> Bool
+  foreign-scope ns name =
+    if ns == "math" then member name ["mi", "mo", "mn", "ms", "mtext", "annotation-xml"]
+    else if ns == "svg" then member name ["foreignobject", "desc", "title"] else False
+
+  -- | The synthetic context lies immediately above the fragment sentinel.
+  fragment-top :: List Frame -> Bool
+  fragment-top rest = case rest of
+    Cons (Open "#fragment" _ _ _ _ _ _) Nil -> True
+    _ -> False
+
+  -- | A real open element is above the fragment boundary, if any.
+  real-top :: List Frame -> Bool
+  real-top stack = case stack of
+    Cons (Open name _ _ _ _ _ _) rest -> not (name == "#fragment" || fragment-top rest)
+    Nil -> False
+
+  -- | Scope boundaries shared by the normal and list-item insertion modes.
+  scope-boundaries :: List String
+  scope-boundaries = ["html", "table", "td", "th", "caption", "applet", "marquee", "object", "template"]
+
+  -- | Close an element in the given scope.
+  close-in-scope :: Tree -> String -> List String -> Tree
+  close-in-scope tree name barriers = case tree of
+    Building _ stack _ _ _ -> if in-scope stack name barriers then pop-through tree name else tree
+
+  -- | Void tags recognized by the Wireform serializer.
+  void-tag :: String -> Bool
+  void-tag name = case string-byte-length name of
+    2 -> name == "br" || name == "hr"
+    3 -> name == "col" || name == "img" || name == "wbr"
+    4 -> name == "area" || name == "base" || name == "link" || name == "meta"
+    5 -> name == "embed" || name == "input" || name == "track"
+    6 -> name == "source"
+    _ -> False
+
+  -- | Obsolete void elements recognized during tree construction.
+  parser-void :: String -> Bool
+  parser-void tag = case tag of
+    "basefont" -> True
+    "bgsound" -> True
+    "frame" -> True
+    "keygen" -> True
+    "param" -> True
+    _ -> void-tag tag
+
+  -- | Whether a parser element has an implicit close.
+  html-void-element :: String -> Bool
+  html-void-element name = parser-void name
+
+  -- | Elements which populate the head without opening a body.
+  head-tag :: String -> Bool
+  head-tag name = case name of
+    "base" -> True
+    "basefont" -> True
+    "bgsound" -> True
+    "link" -> True
+    "meta" -> True
+    "title" -> True
+    "noscript" -> True
+    "noframes" -> True
+    "style" -> True
+    "script" -> True
+    "template" -> True
+    _ -> False
+
+  -- | Close a paragraph before inserting an HTML block.
+  block-tag :: String -> Bool
+  block-tag name = case name of
+    "p" -> True
+    "ul" -> True
+    "ol" -> True
+    "li" -> True
+    "dl" -> True
+    "dt" -> True
+    "dd" -> True
+    "h1" -> True
+    "h2" -> True
+    "h3" -> True
+    "h4" -> True
+    "h5" -> True
+    "h6" -> True
+    "hr" -> True
+    "div" -> True
+    "dir" -> True
+    "nav" -> True
+    "pre" -> True
+    "xmp" -> True
+    "main" -> True
+    "menu" -> True
+    "form" -> True
+    "aside" -> True
+    "table" -> True
+    "center" -> True
+    "dialog" -> True
+    "figure" -> True
+    "footer" -> True
+    "header" -> True
+    "hgroup" -> True
+    "search" -> True
+    "address" -> True
+    "article" -> True
+    "details" -> True
+    "listing" -> True
+    "section" -> True
+    "summary" -> True
+    "fieldset" -> True
+    "plaintext" -> True
+    "blockquote" -> True
+    "figcaption" -> True
+    _ -> False
+
+  -- | Tags handled by the active-formatting rules.
+  formatting-tag :: String -> Bool
+  formatting-tag name = case name of
+    "a" -> True
+    "b" -> True
+    "big" -> True
+    "code" -> True
+    "em" -> True
+    "font" -> True
+    "i" -> True
+    "nobr" -> True
+    "s" -> True
+    "small" -> True
+    "strike" -> True
+    "strong" -> True
+    "tt" -> True
+    "u" -> True
+    _ -> False
+
+  -- | Recover the formatting changes needed when a tag closes through inline frames.
+  formatting-above :: List Frame -> String -> List (String, List (String, String)) -> List (String, List (String, String))
+  formatting-above stack stop acc = case stack of
+    Nil -> acc
+    Cons (Open name attrs ns _ _ _ _) rest ->
+      if name == stop && ns == "" then acc
+      else formatting-above rest stop
+        (if ns == "" && formatting-boundary name then Nil
+         else if ns == "" && formatting-tag name && not (three-identical name attrs acc 0)
+         then Cons (name, attrs) acc else acc)
+
+  -- | No more than three equivalent active entries are reconstructed.
+  three-identical :: String -> List (String, String) -> List (String, List (String, String)) -> U8 -> Bool
+  three-identical name attrs entries count =
+    if eq-u8 count 3 then True else case entries of
+      Nil -> False
+      Cons (key, values) rest ->
+        let equal = name == key && same-attributes attrs values && same-attributes values attrs in
+        three-identical name attrs rest (if equal then wrapping-add-u8 count 1 else count)
+
+  -- | Compare attributes independently of their source ordering.
+  same-attributes :: List (String, String) -> List (String, String) -> Bool
+  same-attributes attrs values = case attrs of
+    Nil -> True
+    Cons (key, value) rest -> case find-attribute values key of
+      Some matched -> value == matched && same-attributes rest values
+      None -> False
+
+  -- | Close a container while preserving active formatting for following siblings.
+  close-with-formatting :: Tree -> String -> Tree
+  close-with-formatting tree name = case tree of
+    Building _ stack _ _ _ ->
+      let closed = pop-through-html tree name in
+      if formatting-boundary name then closed
+      else defer-formatting closed (formatting-above stack name Nil)
+
+  -- | Close in scope and retain any active formatting that came off the stack.
+  close-formatting-in-scope :: Tree -> String -> List String -> Tree
+  close-formatting-in-scope tree name stop =
+    if in-scope (tree-stack tree) name stop then close-with-formatting tree name else tree
+
+  -- | Close a paragraph and retain formatting for reconstruction.
+  close-paragraph :: Tree -> Tree
+  close-paragraph tree = case tree of
+    Building _ stack _ _ _ ->
+      if context-open stack 4 && in-scope stack "p" (Cons "button" scope-boundaries) then
+        close-with-formatting tree "p"
+      else tree
+
+  -- | Close a formatting tag, deferring recreation of intervening formatting.
+  close-formatting :: Tree -> String -> Tree
+  close-formatting tree name = adopt-formatting tree name 0
+
+  -- | Follow Wireform's bounded adoption agency loop, including a detached last entry.
+  adopt-formatting :: Tree -> String -> U8 -> Tree
+  adopt-formatting tree name round =
+    if eq-u8 round 8 then tree
+    else case detach-formatting tree name of
+      Some detached -> detached
+      None -> case tree of
+        Building _ stack _ _ _ ->
+          if formatting-present stack name && in-scope stack name scope-boundaries then
+            case formatting-location stack name Nil of
+              Some (above, original, below) -> case original of
+                Open _ attrs _ _ _ _ _ ->
+                  case furthest-block above Nil of
+                    Some (between, Cons block descendants) ->
+                      let adopted = adopt-block tree name attrs between block descendants original below in
+                      adopt-formatting adopted name (wrapping-add-u8 round 1)
+                    _ -> defer-formatting (pop-through-html tree name) (formatting-above stack name Nil)
+              None -> tree
+          else tree
+
+  -- | Remove a deferred entry ahead of an open entry of the same tag.
+  detach-formatting :: Tree -> String -> Option Tree
+  detach-formatting tree name = case tree of
+    Building _ _ _ formatting _ -> case formatting of
+      PendingFormatting pending outer -> case remove-formatting pending name of
+        None -> None
+        Some Nil -> Some (with-formatting tree outer)
+        Some remaining -> Some (with-formatting tree (PendingFormatting remaining outer))
+      _ -> None
+
+  -- | Remove the innermost matching detached entry from the active formatting scope.
+  remove-formatting :: List (String, List (String, String)) -> String -> Option (List (String, List (String, String)))
+  remove-formatting entries name = case entries of
+    Nil -> None
+    Cons entry rest -> case remove-formatting rest name of
+      Some remaining -> Some (Cons entry remaining)
+      None -> case entry of (tag, _) -> if tag == name then Some rest else None
+
+  -- | Cache the two active-formatting checks also needed on start tags.
+  formatting-present :: List Frame -> String -> Bool
+  formatting-present stack name = case name of
+    "a" -> context-open stack 1024
+    "nobr" -> context-open stack 2048
+    _ -> True
+
+  -- | Split the open stack at the matching active formatting element.
+  formatting-location :: List Frame -> String -> List Frame -> Option (List Frame, Frame, List Frame)
+  formatting-location stack name above = case stack of
+    Nil -> None
+    Cons frame rest -> case frame of
+      Open key _ ns _ _ _ _ ->
+        if key == name && ns == "" then Some (above, frame, rest)
+        else formatting-location rest name (Cons frame above)
+
+  -- | Find the first special element after the formatting element.
+  furthest-block :: List Frame -> List Frame -> Option (List Frame, List Frame)
+  furthest-block stack reversed = case stack of
+    Nil -> None
+    Cons frame rest -> case frame of
+      Open name _ ns _ _ _ _ ->
+        if ns == "" && special-tag name then Some (reversed, stack)
+        else furthest-block rest (Cons frame reversed)
+
+  -- | Move the furthest block, then place its existing children under a new formatting frame.
+  adopt-block :: Tree -> String -> List (String, String) -> List Frame -> Frame -> List Frame -> Frame -> List Frame -> Tree
+  adopt-block tree name attrs between block descendants original below =
+    let closed = pop-through (with-stack tree (between <> Cons original below)) name in
+    let context = reopen closed (formatting-above (nearest-three between) "" Nil) in
+    case block of
+      Open tag block-attrs ns mode children fostered _ ->
+        let parents = tree-stack context in
+        let relocated = Cons (Open tag block-attrs ns mode NoChildren fostered (push-context parents tag ns)) parents in
+        let formatted = Cons (Open name attrs "" HtmlData children NoChildren (push-context relocated name "")) relocated in
+        with-stack context (restore-open descendants formatted)
+
+  -- | The adoption agency only clones formatting within three frames of the block.
+  nearest-three :: List Frame -> List Frame
+  nearest-three frames = case frames of
+    Cons first (Cons second (Cons third _)) -> [first, second, third]
+    _ -> frames
+
+  -- | Take the current stack without transforming it.
+  tree-stack :: Tree -> List Frame
+  tree-stack tree = case tree of Building _ stack _ _ _ -> stack
+
+  -- | Reattach open descendants in order and refresh their cached scope flags.
+  restore-open :: List Frame -> List Frame -> List Frame
+  restore-open blocks parents = case blocks of
+    Nil -> parents
+    Cons frame rest -> case frame of
+      Open name attrs ns mode children fostered _ ->
+        restore-open rest (Cons (Open name attrs ns mode children fostered (push-context parents name ns)) parents)
+
+  -- | Reopen the formatting elements needed by the next character or inline element.
+  reconstruct :: Tree -> Tree
+  reconstruct tree = case tree of
+    Building _ _ _ formatting _ -> case formatting of
+      PendingFormatting pending outer -> reopen (with-formatting tree outer) pending
+      _ -> tree
+
+  -- | Reopen formatting in outermost-first order.
+  reopen :: Tree -> List (String, List (String, String)) -> Tree
+  reopen tree entries = case entries of
+    Nil -> tree
+    Cons (name, attrs) rest -> reopen (push tree name attrs "") rest
+
+  -- | Add only missing attributes to an existing root or body.
+  merge-attributes :: List (String, String) -> List (String, String) -> List (String, String)
+  merge-attributes existing added =
+    existing <> keep (\entry -> case entry of
+      (key, _) -> case find-attribute existing key of None -> True; Some _ -> False) added
+
+  -- | Keep only entries passing the predicate, in their original order.
+  keep :: forall a. (a -> Bool) -> List a -> List a
+  keep predicate entries = case entries of
+    Nil -> Nil
+    Cons item rest -> if predicate item then Cons item (keep predicate rest) else keep predicate rest
+
+  -- | Merge attributes on the named frame.
+  merge-frame :: List Frame -> String -> List (String, String) -> List Frame
+  merge-frame stack name attrs = case stack of
+    Nil -> Nil
+    Cons frame rest -> case frame of
+      Open key previous ns mode children fostered flags ->
+        if key == name then Cons (Open key (merge-attributes previous attrs) ns mode children fostered flags) rest
+        else Cons frame (merge-frame rest name attrs)
+
+  -- | Close a list or description item before its next sibling.
+  close-list-item :: Tree -> String -> Tree
+  close-list-item tree name = case tree of
+    Building _ stack _ _ _ ->
+      if name == "li" && context-open stack 256 then
+        close-formatting-in-scope tree "li" (Cons "ul" (Cons "ol" scope-boundaries))
+      else if (name == "dt" || name == "dd") && context-open stack 512 then
+        let stop = Cons "dl" scope-boundaries in
+        close-formatting-in-scope (close-formatting-in-scope tree "dd" stop) "dt" stop
+      else tree
+
+  -- | Implied closures for list, paragraph, option and ruby annotation elements.
+  implied-end-tags :: Tree -> String -> Tree
+  implied-end-tags tree except = case tree of
+    Building _ stack _ _ _ ->
+      let name = top-name stack in
+      if real-top stack && not (name == except) && member name ["dd", "dt", "li", "option", "optgroup", "p", "rb", "rp", "rt", "rtc"]
+      then implied-end-tags (close-top tree) except
+      else tree
+
+  -- | Headings close the current heading before inserting a new one.
+  heading :: String -> Bool
+  heading name = case name of
+    "h1" -> True
+    "h2" -> True
+    "h3" -> True
+    "h4" -> True
+    "h5" -> True
+    "h6" -> True
+    _ -> False
+
+  -- | Find the innermost relevant table insertion mode.
+  table-context :: List Frame -> String
+  table-context stack = case stack of
+    Nil -> ""
+    Cons (Open name _ ns _ _ _ _) rest ->
+      if ns == "" && member name ["table", "tbody", "tfoot", "thead", "tr", "td", "th", "caption", "colgroup"] then name
+      else if name == "template" || name == "html" then "" else table-context rest
+
+  -- | A table body insertion mode.
+  row-group :: String -> Bool
+  row-group tag = tag == "tbody" || tag == "thead" || tag == "tfoot"
+
+  -- | A table cell insertion mode.
+  cell-tag :: String -> Bool
+  cell-tag tag = tag == "td" || tag == "th"
+
+  -- | Tags whose normal insertion into a table requires implied structure.
+  table-tag :: String -> Bool
+  table-tag tag = tag == "table" || tag == "tr" || cell-tag tag || row-group tag || tag == "caption" || tag == "col" || tag == "colgroup"
+
+  -- | Close the current cell, row, and section, if present.
+  table-close-section :: Tree -> Tree
+  table-close-section tree = case tree of
+    Building _ stack _ _ _ -> case table-context stack of
+      "td" -> table-close-section (pop-through tree "td")
+      "th" -> table-close-section (pop-through tree "th")
+      "tr" -> table-close-section (pop-through tree "tr")
+      "tbody" -> pop-through tree "tbody"
+      "thead" -> pop-through tree "thead"
+      "tfoot" -> pop-through tree "tfoot"
+      "caption" -> pop-through tree "caption"
+      "colgroup" -> pop-through tree "colgroup"
+      _ -> tree
+
+  -- | Clear intervening frames without losing active formatting outside a cell.
+  reset-table-context :: Tree -> List Frame -> String -> Tree
+  reset-table-context tree stack context =
+    let base = pop-back tree [context] in
+    if context == "table" || context == "tr" || row-group context then
+      defer-formatting base (formatting-above stack context Nil)
+    else base
+
+  -- | Apply the table, table-body, row and cell start-tag transitions.
+  table-start :: Tree -> String -> List (String, String) -> Bool -> String -> Tree
+  table-start tree tag attrs self context = case tree of
+    Building _ stack _ _ _ ->
+      let active = in-table-scope stack context in
+      let base = reset-table-context tree stack context in
+      if cell-tag context || context == "caption" then
+        if table-tag tag && not (tag == "table") then
+          if active then body-start (pop-through tree context) tag attrs self else tree
+        else open-body-tag tree tag attrs self
+      else if context == "colgroup" && not (tag == "col") && not (tag == "template") then
+        if active then body-start (pop-through tree context) tag attrs self else tree
+      else if tag == "tr" || cell-tag tag then
+        let row = if context == "table" then push base "tbody" Nil "" else base in
+        if tag == "tr" then
+          if context == "tr" then if active then push (pop-through row "tr") tag attrs "" else tree
+          else push row tag attrs ""
+        else push (if context == "tr" then row else push row "tr" Nil "") tag attrs ""
+      else if row-group tag || tag == "caption" || tag == "colgroup" then
+        if active || context == "table" then push (table-close-section base) tag attrs "" else tree
+      else if tag == "col" then
+        if context == "colgroup" || active || context == "table" then
+          append-node (if context == "colgroup" then base else push (table-close-section base) "colgroup" Nil "")
+            (element "col" attrs "" HtmlNodesEnd)
+        else tree
+      else if tag == "table" then
+        if in-table-scope stack "table" then body-start (pop-through (table-close-section base) "table") tag attrs self else tree
+      else open-body-tag tree tag attrs self
+
+  -- | Attach misnested table text immediately before its table.
+  foster-text :: List Frame -> String -> List Frame
+  foster-text stack value = case stack of
+    Nil -> Nil
+    Cons frame rest -> case frame of
+      Open name attrs ns mode kids fostered flags ->
+        if ns == "" && name == "template" then Cons (Open name attrs ns mode (extend-text kids value) fostered flags) rest
+        else if ns == "" && foster-sibling name rest then Cons (Open name attrs ns mode kids (extend-text fostered value) flags) rest
+        else Cons frame (foster-text rest value)
+
+  -- | When a template supplies the table context, fostered siblings follow its open row or section.
+  foster-sibling :: String -> List Frame -> Bool
+  foster-sibling name rest =
+    name == "table" || ((name == "tr" || row-group name) && top-name rest == "template" && top-namespace rest == "")
+
+  -- | A table's non-table element children move in front of the table.
+  foster-parent :: String -> HtmlNode -> Bool
+  foster-parent parent node = case node of
+    HtmlElement name attrs _ _ -> foster-element parent name attrs
+    _ -> False
+
+  -- | Classify a completed element without building a detached DOM node.
+  foster-element :: String -> String -> List (String, String) -> Bool
+  foster-element parent name attrs =
+    if parent == "table" || row-group parent || parent == "tr" then
+      if name == "input" then
+        case find-attribute attrs "type" of Some value -> not (html-ascii-lower value == "hidden"); None -> True
+      else not (table-tag name || member name ["template", "script", "style", "form"])
+    else False
+
+  -- | Store a fostered element on the nearest open table.
+  foster-node :: List Frame -> HtmlNode -> List Frame
+  foster-node stack node = case stack of
+    Nil -> Nil
+    Cons frame rest -> case frame of
+      Open name attrs ns mode children before flags ->
+        if ns == "" && name == "template" then Cons (Open name attrs ns mode (ChildNode node children) before flags) rest
+        else if ns == "" && foster-sibling name rest then Cons (Open name attrs ns mode children (ChildNode node before) flags) rest
+        else Cons frame (foster-node rest node)
+
+  -- | An HTML integration point changes the namespace of its children.
+  foreign-integration :: List Frame -> String -> Bool
+  foreign-integration stack tag = case stack of
+    Cons (Open name attrs ns _ _ _ _) _ ->
+      if ns == "svg" then member name ["foreignobject", "desc", "title"]
+      else if ns == "math" then
+        let html-encoding = case find-attribute attrs "encoding" of
+              Some value -> member (html-ascii-lower value) ["text/html", "application/xhtml+xml"]
+              None -> False in
+        (member name ["mi", "mo", "mn", "ms", "mtext"] && not (tag == "mglyph" || tag == "malignmark")) ||
+        (name == "annotation-xml" && (tag == "svg" || html-encoding))
+      else True
+    Nil -> True
+
+  -- | HTML elements which terminate foreign-content insertion.
+  foreign-breakout :: String -> List (String, String) -> Bool
+  foreign-breakout tag attrs =
+    member tag ["b", "big", "blockquote", "body", "br", "center", "code", "dd", "div", "dl", "dt", "em", "embed",
+      "h1", "h2", "h3", "h4", "h5", "h6", "head", "hr", "i", "img", "li", "listing", "menu", "meta", "nobr", "ol",
+      "p", "pre", "ruby", "s", "small", "span", "strong", "strike", "sub", "sup", "table", "tt", "u", "ul", "var"] ||
+    (tag == "font" && some-item (\entry -> case entry of (key, _) -> member key ["color", "face", "size"]) attrs)
+
+  -- | Pop back to HTML or a foreign integration point.
+  leave-foreign :: Tree -> String -> Tree
+  leave-foreign tree tag = case tree of
+    Building _ stack _ _ _ ->
+      if top-namespace stack == "" || foreign-integration stack tag || not (real-top stack) then tree
+      else leave-foreign (close-top tree) tag
+
+  -- | Insert an ordinary HTML or foreign element.
+  open-body-tag :: Tree -> String -> List (String, String) -> Bool -> Tree
+  open-body-tag tree name attrs self = case tree of
+    Building mode stack nodes formatting flags ->
+      let current = top-namespace stack in
+      let ns = if current == "" || foreign-integration stack name then "" else current in
+      let element-ns = if ns == "" && name == "svg" then "svg" else if ns == "" && name == "math" then "math" else ns in
+      if (element-ns == "" && parser-void name) || (not (element-ns == "") && self)
+      then append-node tree (element name attrs element-ns HtmlNodesEnd)
+      else
+        let state = if name == "select" && element-ns == "" then Building mode stack nodes formatting (bit-or-u8 flags 8) else tree in
+        push state name attrs element-ns
+
+  -- | Dispatch an HTML start tag in the body or template contents.
+  body-start :: Tree -> String -> List (String, String) -> Bool -> Tree
+  body-start tree tag attrs self = case tree of
+    Building _ stack _ _ _ ->
+      let ns = top-namespace stack in
+      if not (ns == "") && not (foreign-integration stack tag) then
+        if foreign-breakout tag attrs then
+          let html = leave-foreign tree tag in
+          case html of
+            Building _ after _ _ _ ->
+              if not (real-top after) && not (top-namespace after == "") then
+                if tag == "html" || tag == "body" then html
+                else if parser-void tag then append-node html (element tag attrs "" HtmlNodesEnd)
+                else push html tag attrs ""
+              else body-start html tag attrs self
+        else open-body-tag tree tag attrs self
+      else if tag == "html" || tag == "body" then
+        if context-open stack 2 then tree
+        else
+          let updated = merge-frame stack tag attrs in
+          with-stack tree (if tag == "body" then mark-explicit-body updated else updated)
+      else if tag == "frameset" then start-frameset tree stack attrs
+      else if tag == "head" || tag == "frame" then tree
+      else if context-open stack 1 && not (member tag ["script", "template", "selectedcontent"]) then
+        select-start tree tag attrs self
+      else if tag == "form" then form-start tree stack attrs
+      else
+        let is-table-tag = table-tag tag in
+        let in-template = context-open stack 2 in
+        let context = if is-table-tag || in-template || top-name stack == "colgroup" then table-context stack else "" in
+        if context == "" && in-template then template-start tree stack tag attrs self (template-mode stack)
+        else if not (context == "") && (is-table-tag || context == "colgroup") then table-start tree tag attrs self context
+        else if is-table-tag && not (tag == "table") then tree
+        else ordinary-start tree stack tag attrs self
+
+  -- | In table insertion mode the form stays attached but leaves the open-element stack.
+  form-start :: Tree -> List Frame -> List (String, String) -> Tree
+  form-start tree stack attrs =
+    let context = table-context stack in
+    let in-template = context-open stack 2 in
+    if context == "colgroup" then
+      if in-table-scope stack "colgroup" then
+        let closed = pop-through-html tree "colgroup" in
+        form-start closed (tree-stack closed) attrs
+      else tree
+    else if context == "table" || row-group context || context == "tr" then
+      if in-template || form-active tree then tree
+      else with-form (append-node tree (element "form" attrs "" HtmlNodesEnd)) True
+    else if in-template then
+      let mode = template-mode stack in
+      if context == "" && (eq-u8 mode 16 || eq-u8 mode 32 || eq-u8 mode 48 || eq-u8 mode 64) then tree
+      else
+        let ready = if context == "" && eq-u8 mode 0 then with-stack tree (set-template-mode stack 80) else tree in
+        push (close-paragraph ready) "form" attrs ""
+    else if form-active tree then tree
+    else with-form (push (close-paragraph tree) "form" attrs "") True
+
+  -- | Insert an ordinary body tag after applying scope and formatting rules.
+  ordinary-start :: Tree -> List Frame -> String -> List (String, String) -> Bool -> Tree
+  ordinary-start tree stack tag attrs self =
+    let block = block-tag tag in
+    let prepared = prepare-body-tag tree stack tag block in
+    let ready = if tag == "a" then reconstruct (close-anchor prepared)
+                else if tag == "nobr" then reconstruct (close-formatting prepared tag)
+                else if block then prepared else reconstruct-for-start prepared tag in
+    let state = open-body-tag ready (if tag == "image" then "img" else tag) attrs self in
+    case tag of
+      "pre" -> with-leading-lf state True
+      "listing" -> with-leading-lf state True
+      "textarea" -> with-leading-lf state True
+      _ -> state
+
+  -- | Delegating to the head insertion mode leaves detached formatting alone.
+  reconstruct-for-start :: Tree -> String -> Tree
+  reconstruct-for-start tree tag = case tree of
+    Building _ _ _ formatting _ -> case formatting of
+      PendingFormatting _ _ -> if head-tag tag && not (tag == "noscript") then tree else reconstruct tree
+      _ -> tree
+
+  -- | A nested anchor retires an active predecessor even across a table scope boundary.
+  close-anchor :: Tree -> Tree
+  close-anchor tree =
+    let stack = tree-stack tree in
+    if context-open stack 1024 && not (in-scope stack "a" scope-boundaries) then
+      case close-formatting tree "a" of
+        Building mode _ nodes formatting flags ->
+          Building mode (retire-anchor stack) nodes formatting (bit-or-u8 flags 32)
+    else close-formatting tree "a"
+
+  -- | Keep the retired anchor's already attached DOM children while its descendants are open.
+  retire-anchor :: List Frame -> List Frame
+  retire-anchor stack = case stack of
+    Nil -> Nil
+    Cons frame rest -> case frame of
+      Open name attrs ns mode children fostered flags ->
+        if ns == "" && formatting-boundary name then stack
+        else if ns == "" && name == "a" then Cons (Open "a\u{0}" attrs ns mode children fostered flags) rest
+        else Cons frame (retire-anchor rest)
+
+  -- | Dispatch template contents using the persistent insertion-mode stack.
+  template-start :: Tree -> List Frame -> String -> List (String, String) -> Bool -> U8 -> Tree
+  template-start tree stack tag attrs self mode =
+    if head-tag tag then open-body-tag tree tag attrs self
+    else if eq-u8 mode 0 then
+      let selected = template-tag-mode tag in
+      let updated = set-template-mode stack selected in
+      template-start (with-stack tree updated) updated tag attrs self selected
+    else if eq-u8 mode 16 then
+      if row-group tag || tag == "caption" || tag == "colgroup" then push tree tag attrs ""
+      else if tag == "tr" || cell-tag tag then table-start (push tree "tbody" Nil "") tag attrs self "tbody"
+      else if tag == "col" then table-start (push tree "colgroup" Nil "") tag attrs self "colgroup"
+      else if tag == "table" then tree
+      else ordinary-start tree stack tag attrs self
+    else if eq-u8 mode 32 then
+      if tag == "col" then append-node tree (element tag attrs "" HtmlNodesEnd) else tree
+    else if eq-u8 mode 48 then
+      if tag == "tr" then push tree tag attrs ""
+      else if cell-tag tag then push (push tree "tr" Nil "") tag attrs ""
+      else if table-tag tag then tree else ordinary-start tree stack tag attrs self
+    else if eq-u8 mode 64 then
+      if cell-tag tag then push tree tag attrs ""
+      else if table-tag tag then tree else ordinary-start tree stack tag attrs self
+    else if table-tag tag && not (tag == "table") then tree else ordinary-start tree stack tag attrs self
+
+  -- | Select in-table, in-column-group, in-table-body, in-row or in-body for a new template.
+  template-tag-mode :: String -> U8
+  template-tag-mode tag =
+    if row-group tag || tag == "caption" || tag == "colgroup" then 16
+    else if tag == "col" then 32
+    else if tag == "tr" then 48
+    else if cell-tag tag then 64 else 80
+
+  -- | Record an explicit body across its open descendants.
+  mark-explicit-body :: List Frame -> List Frame
+  mark-explicit-body stack = case stack of
+    Nil -> Nil
+    Cons (Open name attrs ns text children before flags) rest ->
+      if name == "html" || name == "#fragment" then stack
+      else Cons (Open name attrs ns text children before (bit-or-u16 flags 128))
+             (if name == "body" then rest else mark-explicit-body rest)
+
+  -- | Replace an eligible implicit body with a frameset.
+  start-frameset :: Tree -> List Frame -> List (String, String) -> Tree
+  start-frameset tree stack attrs =
+    if not (context-open stack 128 || context-open stack 2 || on-stack stack "#fragment" || foreign-text-disallows-frameset tree)
+       && frameset-stack stack then
+      let parent = with-stack tree (frameset-parent stack) in
+      with-mode (push (with-formatting parent NoFormatting) "frameset" attrs "") InFrameset
+    else tree
+
+  -- | Find the document frame without attaching the discarded body.
+  frameset-parent :: List Frame -> List Frame
+  frameset-parent stack = case stack of
+    Cons (Open "html" _ _ _ _ _ _) _ -> stack
+    Cons _ rest -> frameset-parent rest
+    Nil -> Nil
+
+  -- | Check the still-open implicit body and its contents.
+  frameset-stack :: List Frame -> Bool
+  frameset-stack stack = case stack of
+    Cons (Open "html" _ _ _ _ _ _) _ -> True
+    Cons (Open name attrs ns _ children _ _) rest ->
+      frameset-name name attrs ns && frameset-children children && frameset-stack rest
+    Nil -> False
+
+  -- | Test the body elements which leave the frameset eligibility flag set.
+  frameset-name :: String -> List (String, String) -> String -> Bool
+  frameset-name name attrs ns =
+    if not (ns == "") || formatting-tag name then True
+    else if name == "input" then
+      case find-attribute attrs "type" of Some value -> html-ascii-lower value == "hidden"; None -> False
+    else if block-tag name then not (member name ["table", "pre", "listing", "li", "dd", "dt", "hr", "xmp", "plaintext"])
+    else member name ["body", "param", "source", "track", "option", "optgroup", "script", "style", "noembed", "noframes", "rb", "rtc", "rp", "rt"]
+
+  -- | Compare completed siblings against the original frameset flag conditions.
+  frameset-children :: Children -> Bool
+  frameset-children children = case children of
+    NoChildren -> True
+    ChildNode node rest -> frameset-node node && frameset-children rest
+    ChildElement name attrs kids rest -> frameset-element name attrs kids && frameset-children rest
+    TextRun latest parts rest ->
+      text-space latest && not (some-item (\part -> not (text-space part)) parts) && frameset-children rest
+
+  -- | Check a completed element and its children before accepting a frameset.
+  frameset-element :: String -> List (String, String) -> HtmlNode -> Bool
+  frameset-element name attrs kids =
+    let ns = if string-byte-length name >= 4 && member (string-slice name 0 4) ["svg ", "math"] then "foreign" else "" in
+    frameset-name name attrs ns && (if ns == "" then frameset-node kids else frameset-foreign-children kids)
+
+  -- | The foreign text flag already accounts for character data in these children.
+  frameset-foreign-children :: HtmlNode -> Bool
+  frameset-foreign-children node = case node of
+    HtmlElement name attrs children rest -> frameset-element name attrs children && frameset-foreign-children rest
+    HtmlNodesEnd -> True
+    _ -> frameset-foreign-children (html-next node)
+
+  -- | Check a completed node stored in the pending body.
+  frameset-node :: HtmlNode -> Bool
+  frameset-node node = case node of
+    HtmlElement name attrs children next -> frameset-element name attrs children && frameset-node next
+    HtmlText text next -> text-space text && frameset-node next
+    HtmlNodesEnd -> True
+    _ -> frameset-node (html-next node)
+
+  -- | Apply pre-insertion paragraph, heading, form-control and ruby scope rules.
+  prepare-body-tag :: Tree -> List Frame -> String -> Bool -> Tree
+  prepare-body-tag tree stack tag block =
+    let blocks = if block && not (tag == "table" && quirks-mode tree)
+                 then close-list-item (close-paragraph tree) tag else tree in
+    if heading tag && heading (top-name stack) then close-top blocks
+    else if (tag == "rb" || tag == "rtc" || tag == "rp" || tag == "rt") && in-scope stack "ruby" scope-boundaries then
+      implied-end-tags tree (if tag == "rp" || tag == "rt" then "rtc" else "")
+    else if tag == "button" then close-in-scope blocks "button" scope-boundaries
+    else if (tag == "option" || tag == "optgroup") && top-name stack == "option" && real-top stack then close-top tree
+    else blocks
+
+  -- | Select insertion closes optional option and optgroup tags.
+  select-start :: Tree -> String -> List (String, String) -> Bool -> Tree
+  select-start tree tag attrs self = case tree of
+    Building _ stack _ _ _ ->
+      if tag == "option" then
+        open-body-tag (reconstruct (if top-name stack == "option" then close-top tree else tree)) tag attrs self
+      else if tag == "optgroup" then
+        let closed = if top-name stack == "option" then close-top tree else tree in
+        open-body-tag (reconstruct (close-in-scope closed "optgroup" ["select"])) tag attrs self
+      else if tag == "select" || tag == "input" || tag == "textarea" || table-tag tag then
+        if in-scope stack "select" ["html", "template"] then
+          let closed = close-with-formatting tree "select" in
+          if tag == "select" then closed else body-start closed tag attrs self
+        else if tag == "input" || tag == "textarea" then open-body-tag (pop-back tree ["select"]) tag attrs self
+        else tree
+      else if tag == "hr" then open-body-tag (close-in-scope (close-in-scope tree "option" ["select"]) "optgroup" ["select"]) tag attrs self
+      else if self && not (tag == "svg" || tag == "math") then append-node tree (element tag attrs "" HtmlNodesEnd)
+      else open-body-tag (reconstruct tree) tag attrs self
+
+  -- | Implied end tags close intervening elements within their scope.
+  body-end :: Tree -> String -> Tree
+  body-end tree tag = case tree of
+    Building _ stack _ _ _ ->
+      if tag == top-name stack then close-current-element tree stack tag
+      else if not (top-namespace stack == "") && foreign-end-match stack tag then pop-through tree tag
+      else if tag == "body" || tag == "html" then
+        if in-scope stack "body" scope-boundaries then
+          with-mode tree (if tag == "body" then AfterBody else AfterHtml)
+        else tree
+      else if tag == "form" && top-namespace stack == "" && not (context-open stack 1) then
+        close-form tree stack
+      else if tag == "template" && top-namespace stack == "" && on-html-stack stack tag then
+        pop-through-html tree tag
+      else if tag == "li" then close-formatting-in-scope tree tag (Cons "ul" (Cons "ol" scope-boundaries))
+      else if tag == "dd" || tag == "dt" then close-formatting-in-scope tree tag (Cons "dl" scope-boundaries)
+      else if not (top-namespace stack == "") && not (foreign-integration stack tag) && (tag == "p" || tag == "br") then
+        let html = leave-foreign tree tag in
+        if real-top (tree-stack html) then body-end html tag
+        else close-top (push html tag Nil "")
+      else if tag == "p" then
+        if in-scope stack "p" (Cons "button" scope-boundaries) then close-paragraph tree
+        else if top-namespace stack == "" then close-top (push tree "p" Nil "") else tree
+      else if tag == "br" then body-start tree "br" Nil False
+      else if formatting-tag tag then
+        if context-open stack 1 && formatting-below-select stack tag then tree else close-formatting tree tag
+      else if heading tag then
+        case first-heading stack of Some name -> close-with-formatting tree name; None -> tree
+      else if tag == "table" || tag == "tr" || row-group tag || cell-tag tag || tag == "caption" then
+        if in-table-scope stack tag then close-with-formatting tree tag else tree
+      else if tag == "template" then close-in-scope tree tag ["html"]
+      else if context-open stack 1 then
+        if tag == "select" then close-formatting-in-scope tree tag ["select"]
+        else if member tag ["option", "optgroup", "p", "div", "span", "button", "datalist", "selectedcontent"] then
+          close-formatting-in-scope tree tag ["select"]
+        else tree
+      else if member tag ["applet", "marquee", "object"] then close-in-scope tree tag scope-boundaries
+      else if block-tag tag || tag == "button" || tag == "ruby" then close-formatting-in-scope tree tag scope-boundaries
+      else if end-in-scope stack tag then close-with-formatting tree tag else tree
+
+  -- | A matching current tag can usually be closed without a stack search.
+  close-current-element :: Tree -> List Frame -> String -> Tree
+  close-current-element tree stack tag =
+    if not (real-top stack) then tree
+    else if string-byte-length tag == 4 then
+      case tag of
+        "body" -> if top-namespace stack == "" then with-mode tree AfterBody else close-top tree
+        "html" -> if top-namespace stack == "" then tree else close-top tree
+        "form" -> if top-namespace stack == "" && not (context-open stack 1) then close-form tree stack else close-top tree
+        _ -> close-current-formatting tree tag
+    else close-current-formatting tree tag
+
+  -- | A detached formatting entry can take precedence over the current element.
+  close-current-formatting :: Tree -> String -> Tree
+  close-current-formatting tree name = case tree of
+    Building _ stack _ formatting _ -> case formatting of
+      PendingFormatting _ _ ->
+        if top-namespace stack == "" && formatting-tag name then
+          case detach-formatting tree name of Some detached -> detached; None -> close-top tree
+        else close-top tree
+      _ -> close-top tree
+
+  -- | Clear the form pointer on its end tag even if its element has already left the stack.
+  close-form :: Tree -> List Frame -> Tree
+  close-form tree stack =
+    if context-open stack 2 then close-in-scope tree "form" scope-boundaries
+    else if form-active tree then
+      let cleared = with-form (implied-end-tags tree "") False in
+      if top-name (tree-stack cleared) == "form" then close-top cleared
+      else with-stack cleared (deactivate-form (tree-stack cleared))
+    else tree
+
+  -- | End tags for foreign elements stop scanning when the stack returns to HTML.
+  foreign-end-match :: List Frame -> String -> Bool
+  foreign-end-match stack tag = case stack of
+    Nil -> False
+    Cons (Open name _ ns _ _ _ _) rest ->
+      if ns == "" then False
+      else if name == tag then not (fragment-top rest)
+      else foreign-end-match rest tag
+
+  -- | Skip foreign frames and synthetic fragment contexts when locating a template.
+  on-html-stack :: List Frame -> String -> Bool
+  on-html-stack stack tag = case stack of
+    Nil -> False
+    Cons (Open name _ ns _ _ _ _) rest ->
+      if tag == name && ns == "" then not (fragment-top rest) else on-html-stack rest tag
+
+  -- | The select insertion mode cannot close formatting below the current select.
+  formatting-below-select :: List Frame -> String -> Bool
+  formatting-below-select stack tag = case stack of
+    Nil -> False
+    Cons (Open name _ ns _ _ _ _) rest ->
+      if name == tag && ns == "" then False
+      else if name == "select" && ns == "" then on-html-stack rest tag
+      else formatting-below-select rest tag
+
+  -- | Forget the form pointer while retaining its attached descendants.
+  deactivate-form :: List Frame -> List Frame
+  deactivate-form stack = case stack of
+    Nil -> Nil
+    Cons frame rest -> case frame of
+      Open name attrs ns mode children fostered flags ->
+        if name == "form" && ns == "" then Cons (Open "form\u{0}" attrs "" mode children fostered flags) rest
+        else Cons frame (deactivate-form rest)
+
+  -- | Heading end tags close the nearest heading in scope.
+  first-heading :: List Frame -> Option String
+  first-heading stack = case stack of
+    Nil -> None
+    Cons (Open name _ ns _ _ _ _) rest ->
+      if ns == "" && heading name && not (fragment-top rest) then Some name
+      else if member name scope-boundaries || not (ns == "") then None else first-heading rest
+
+  -- | An ordinary end tag cannot cross a special HTML element.
+  end-in-scope :: List Frame -> String -> Bool
+  end-in-scope stack tag = case stack of
+    Nil -> False
+    Cons (Open name _ ns _ _ _ _) rest ->
+      if name == tag && not (fragment-top rest) then True
+      else if ns == "" && special-tag name then False else end-in-scope rest tag
+
+  -- | Advance over the whitespace prefix of a byte span.
+  leading-space :: Bytes -> I64 -> I64 -> I64
+  leading-space b i end =
+    if 0 <= i && i < end && i < bytes-len-i64 b && html-space (bytes-get-u8-at b i)
+    then leading-space b (wrapping-add-i64 i 1) end else i
+
+  -- | Advance to the next whitespace byte in a frameset text interval.
+  leading-nonspace :: Bytes -> I64 -> I64 -> I64
+  leading-nonspace b i end =
+    if 0 <= i && i < end && i < bytes-len-i64 b && not (html-space (bytes-get-u8-at b i))
+    then leading-nonspace b (wrapping-add-i64 i 1) end else i
+
+  -- | Preserve every whitespace run while ignoring other frameset text.
+  frameset-text :: Bytes -> I64 -> I64 -> Tree -> Tree
+  frameset-text b i end tree =
+    if i >= end then tree else
+      let start = leading-nonspace b i end in
+      let stop = leading-space b start end in
+      if stop <= start then tree
+      else frameset-text b stop end (append-characters tree (html-text-span b start stop))
+
+  -- | Classify a synthesized character token for the insertion dispatcher.
+  text-space :: String -> Bool
+  text-space text =
+    let raw = string-to-bytes text in
+    leading-space raw 0 (bytes-len-i64 raw) == bytes-len-i64 raw
+
+  -- | A NUL replacement is allowed in an implicit foreign body. Ordinary non-whitespace is not.
+  foreign-text-disallows-frameset :: Tree -> Bool
+  foreign-text-disallows-frameset tree = case tree of
+    Building _ _ _ _ flags -> ne-u8 (bit-and-u8 flags 16) 0
+
+  -- | Record non-whitespace foreign character data before adjacent text runs are joined.
+  append-foreign-characters :: Tree -> String -> Bool -> Tree
+  append-foreign-characters tree text white = case tree of
+    Building mode stack nodes formatting flags ->
+      let marked = if white then tree else Building mode stack nodes formatting (bit-or-u8 flags 16) in
+      let ready = if foreign-integration stack "" then reconstruct marked else marked in
+      append-characters ready text
+
+  -- | Route text around tables and coalesce ordinary character tokens.
+  body-text :: Tree -> String -> Bool -> Tree
+  body-text tree text white = case tree of
+    Building _ stack _ _ _ ->
+      let current = top-name stack in
+      if current == "colgroup" || eq-u8 (template-mode stack) 32 then
+        if white then append-characters tree text
+        else if current == "colgroup" && real-top stack then body-text (close-top tree) text False else tree
+      else if (current == "table" || row-group current || current == "tr") && context-open stack 10 && top-namespace stack == "" then
+        if white then append-characters tree text
+        else
+          let expanded = reconstruct tree in
+          let frames = tree-stack expanded in
+          if top-name frames == current then with-stack expanded (foster-text frames text)
+          else append-characters expanded text
+      else append-characters (reconstruct tree) text
+
+  -- | Plaintext remains a tokenizer state when active formatting is reconstructed inside it.
+  append-raw-characters :: Tree -> String -> Tree
+  append-raw-characters tree value = case tree of
+    Building _ _ _ formatting _ -> case formatting of
+      PendingFormatting _ _ -> case top-mode tree of
+        HtmlPlaintext -> append-characters (set-current-mode (reconstruct tree) HtmlPlaintext) value
+        _ -> append-characters tree value
+      _ -> append-characters tree value
+
+  -- | Process a character run in the current insertion mode.
+  characters :: Tree -> String -> Bool -> Tree
+  characters tree value white = case tree of
+    Building mode stack _ _ _ ->
+      if raw-mode stack then append-raw-characters tree value
+      else if not (top-namespace stack == "") then append-foreign-characters tree value white
+      else case mode of
+        Initial -> if white then tree else characters (with-mode tree BeforeHtml) value white
+        BeforeHtml -> if white then tree else characters (with-mode (push tree "html" Nil "") BeforeHead) value white
+        BeforeHead -> if white then tree else characters (with-mode (push tree "head" Nil "") InHead) value white
+        InHead -> if context-open stack 2 then body-text tree value white
+                  else if white then append-characters tree value
+                  else characters (with-mode (close-top tree) AfterHead) value white
+        AfterHead -> if white then append-characters tree value
+                     else characters (with-mode (push tree "body" Nil "") InBody) value white
+        LateHead -> body-text tree value white
+        AfterBody -> if white then body-text tree value True else body-text (with-mode tree InBody) value False
+        AfterHtml -> if white then body-text tree value True else body-text (with-mode tree InBody) value False
+        InFrameset -> if white then append-characters tree value else tree
+        AfterFrameset -> if white then append-characters tree value else tree
+        AfterFramesetHtml -> if white then append-characters tree value else tree
+        InBody -> body-text tree value white
+
+  -- | Materialize a text interval after handling leading whitespace as required by document modes.
+  source-characters :: Bytes -> I64 -> I64 -> Tree -> Tree
+  source-characters b start end tree = case tree of
+    Building mode stack _ _ flags ->
+      let skip = ne-u8 (bit-and-u8 flags 1) 0 in
+      let from = if skip && 0 <= start && start < bytes-len-i64 b && eq-u8 (bytes-get-u8-at b start) 10
+                 then wrapping-add-i64 start 1 else start in
+      let prepared = if skip then with-leading-lf tree False else tree in
+      if from >= end then prepared
+      else if raw-mode stack then append-raw-characters prepared (html-text-span b from end)
+      else if not (top-namespace stack == "") then
+        append-foreign-characters prepared (html-text-span b from end) (leading-space b from end == end)
+      else case mode of
+        InBody ->
+          let context = top-name stack in
+          if not (context-open stack 10) && not (context == "colgroup") then
+            append-characters (reconstruct prepared) (html-text-span b from end)
+          else if context == "colgroup" || eq-u8 (template-mode stack) 32 then
+            let split = leading-space b from end in
+            let prefix = if from < split then body-text prepared (html-text-span b from split) True else prepared in
+            if split < end then body-text prefix (html-text-span b split end) False else prefix
+          else
+            let table = context == "table" || row-group context || context == "tr" in
+            body-text prepared (html-text-span b from end) (table && leading-space b from end == end)
+        InFrameset -> frameset-text b from end prepared
+        AfterFrameset -> frameset-text b from end prepared
+        AfterFramesetHtml -> frameset-text b from end prepared
+        _ ->
+          let split = leading-space b from end in
+          let prefix = if from < split then characters prepared (html-text-span b from split) True else prepared in
+          if split < end then characters prefix (html-text-span b split end) False else prefix
+
+  -- | Accept a comment at the correct document insertion location.
+  insert-comment :: Tree -> String -> Tree
+  insert-comment tree text = case tree of
+    Building mode stack _ _ _ ->
+      let node = HtmlComment text HtmlNodesEnd in
+      case mode of
+        AfterHtml -> with-stack tree (trailing-comment stack "html" node)
+        AfterFramesetHtml -> with-stack tree (trailing-comment stack "html" node)
+        AfterBody -> with-stack tree (trailing-comment stack "body" node)
+        _ -> append-node tree node
+
+  -- | Remember a comment after the document or body without closing its open descendants.
+  trailing-comment :: List Frame -> String -> HtmlNode -> List Frame
+  trailing-comment stack parent node = case stack of
+    Nil -> Nil
+    Cons (Open name attrs ns mode kids nearby flags) rest ->
+      if name == parent && ns == "" then Cons (Open name attrs ns mode kids (ChildNode node nearby) flags) rest
+      else Cons (Open name attrs ns mode kids nearby flags) (trailing-comment rest parent node)
+
+  -- | Dispatch a start tag through the document insertion modes.
+  start :: Tree -> String -> List (String, String) -> Bool -> Tree
+  start tree tag attrs self = case tree of
+    Building mode stack _ _ _ -> case mode of
+      Initial -> start (with-mode tree BeforeHtml) tag attrs self
+      BeforeHtml ->
+        if tag == "html" then with-mode (push tree tag attrs "") BeforeHead
+        else start (with-mode (push tree "html" Nil "") BeforeHead) tag attrs self
+      BeforeHead ->
+        if tag == "head" then with-mode (push tree tag attrs "") InHead
+        else if tag == "html" then body-start tree tag attrs self
+        else start (with-mode (push tree "head" Nil "") InHead) tag attrs self
+      InHead ->
+        if tag == "html" then body-start tree tag attrs self
+        else if tag == "head" then tree
+        else if head-tag tag then open-body-tag tree tag attrs self
+        else if context-open stack 2 then body-start tree tag attrs self
+        else start (with-mode (close-top tree) AfterHead) tag attrs self
+      AfterHead ->
+        if tag == "body" then
+          let body = push tree tag attrs "" in
+          with-mode (with-stack body (mark-explicit-body (tree-stack body))) InBody
+        else if tag == "frameset" then with-mode (push tree tag attrs "") InFrameset
+        else if tag == "html" then body-start tree tag attrs self
+        else if tag == "head" then tree
+        else if head-tag tag then restore-head (open-body-tag (with-mode (push tree "head" Nil "") LateHead) tag attrs self)
+        else start (with-mode (push tree "body" Nil "") InBody) tag attrs self
+      LateHead -> body-start tree tag attrs self
+      InFrameset ->
+        if tag == "html" then body-start tree tag attrs self
+        else if member tag ["frameset", "frame", "noframes"] then open-body-tag tree tag attrs self else tree
+      AfterFrameset -> after-frameset-start tree tag attrs self
+      AfterFramesetHtml -> after-frameset-start tree tag attrs self
+      InBody ->
+        if not (context-open stack 11) && top-namespace stack == "" && not (top-name stack == "colgroup")
+        then simple-body-start tree stack tag attrs self
+        else body-start tree tag attrs self
+      _ -> body-start (with-mode tree InBody) tag attrs self
+
+  -- | Dispatch common tags directly in normal body content.
+  simple-body-start :: Tree -> List Frame -> String -> List (String, String) -> Bool -> Tree
+  simple-body-start tree stack tag attrs self = case tag of
+    "div" -> push-with-mode (close-paragraph tree) tag attrs "" HtmlData
+    "p" -> push-with-mode (close-paragraph tree) tag attrs "" HtmlData
+    "span" -> push-with-mode (reconstruct tree) tag attrs "" HtmlData
+    "em" -> push-with-mode (reconstruct tree) tag attrs "" HtmlData
+    "b" -> push-with-mode (reconstruct tree) tag attrs "" HtmlData
+    "i" -> push-with-mode (reconstruct tree) tag attrs "" HtmlData
+    "strong" -> push-with-mode (reconstruct tree) tag attrs "" HtmlData
+    "head" -> tree
+    "frame" -> tree
+    "html" -> body-start tree tag attrs self
+    "body" -> body-start tree tag attrs self
+    "frameset" -> body-start tree tag attrs self
+    "form" -> body-start tree tag attrs self
+    _ -> if table-tag tag then body-start tree tag attrs self else ordinary-start tree stack tag attrs self
+
+  -- | Only root attributes and a noframes element are accepted after a frameset.
+  after-frameset-start :: Tree -> String -> List (String, String) -> Bool -> Tree
+  after-frameset-start tree tag attrs self =
+    if tag == "html" then body-start tree tag attrs self
+    else if tag == "noframes" then open-body-tag tree tag attrs self else tree
+
+  -- | Dispatch an end tag through the document insertion modes.
+  end-tag :: Tree -> String -> Tree
+  end-tag tree tag = case tree of
+    Building mode stack _ _ _ ->
+      if raw-mode stack then if real-top stack then restore-head (close-top tree) else set-current-mode tree HtmlData
+      else case mode of
+        Initial -> end-tag (with-mode tree BeforeHtml) tag
+        BeforeHtml ->
+          if member tag ["head", "body", "html", "br"] then end-tag (with-mode (push tree "html" Nil "") BeforeHead) tag
+          else tree
+        BeforeHead ->
+          if member tag ["head", "body", "html", "br"] then end-tag (with-mode (push tree "head" Nil "") InHead) tag
+          else tree
+        InHead ->
+          if tag == "head" && top-name stack == "head" then with-mode (close-top tree) AfterHead
+          else if context-open stack 2 then body-end tree tag
+          else if member tag ["body", "html", "br"] then end-tag (with-mode (close-top tree) AfterHead) tag
+          else tree
+        AfterHead ->
+          if member tag ["body", "html", "br"] then end-tag (with-mode (push tree "body" Nil "") InBody) tag
+          else tree
+        LateHead -> restore-head (body-end tree tag)
+        InFrameset ->
+          if tag == "frameset" && real-top stack && top-name stack == "frameset" then
+            let closed = close-top tree in
+            if top-name (tree-stack closed) == "frameset" then closed else with-mode closed AfterFrameset
+          else tree
+        AfterFrameset -> if tag == "html" then with-mode tree AfterFramesetHtml else tree
+        AfterFramesetHtml -> tree
+        AfterBody -> if tag == "html" then with-mode tree AfterHtml else body-end (with-mode tree InBody) tag
+        _ -> body-end tree tag
+
+  -- | A fragment's synthetic element can leave RCDATA without being inserted into its output.
+  set-current-mode :: Tree -> HtmlMode -> Tree
+  set-current-mode tree mode = case tree of
+    Building _ stack _ _ _ -> case stack of
+      Cons (Open name attrs ns _ children fostered flags) rest -> with-stack tree (Cons (Open name attrs ns mode children fostered flags) rest)
+      Nil -> tree
+
+  -- | Consume a non-EOF token from the tokenizer.
+  insert-token :: Bytes -> Tree -> HtmlToken -> Tree
+  insert-token b tree token = case tree of
+    Building mode stack _ _ flags ->
+      let skip = ne-u8 (bit-and-u8 flags 1) 0 in
+      let cleared = if skip then with-leading-lf tree False else tree in
+      case token of
+        HtmlSourceText lo hi -> source-characters b lo hi tree
+        HtmlCharacters value ->
+          if skip && value == "\n" then cleared
+          else characters cleared value (text-space value)
+        HtmlNull -> if foreign-integration stack "" then cleared else append-characters cleared "�"
+        HtmlCommentToken text -> insert-comment cleared text
+        HtmlDocumentType name public system force -> case mode of
+          Initial ->
+            let value = case name of None -> ""; Some tag -> tag in
+            let standards = not force && value == "html" && not (quirks-public public || quirks-system system) in
+            append-document (with-mode (set-standards tree standards) BeforeHtml)
+              (HtmlDoctypeNode value public system HtmlNodesEnd)
+          _ -> tree
+        HtmlStartTag name attrs self -> start cleared name attrs self
+        HtmlEndTag name -> end-tag cleared name
+        HtmlIgnored -> tree
+        HtmlEnd -> tree
+
+  -- | Tokenize and insert in one pass without allocating a token list.
+  parse-from :: Bytes -> I64 -> Tree -> Tree
+  parse-from b at tree = case html-token b at (top-mode tree) of
+    (HtmlEnd, _) -> tree
+    (token, after) -> if at < after then parse-from b after (insert-token b tree token) else tree
+
+  -- | Insert missing document elements at EOF.
+  complete-document :: Tree -> Tree
+  complete-document tree = case tree of
+    Building mode stack _ _ _ -> case mode of
+      Initial -> complete-document (with-mode tree BeforeHtml)
+      BeforeHtml -> complete-document (with-mode (push tree "html" Nil "") BeforeHead)
+      BeforeHead -> complete-document (with-mode (push tree "head" Nil "") InHead)
+      InHead ->
+        if top-name stack == "head" then complete-document (with-mode (close-top tree) AfterHead)
+        else complete-document (close-top tree)
+      AfterHead -> with-mode (push tree "body" Nil "") InBody
+      LateHead -> complete-document (restore-head (close-top tree))
+      _ -> tree
+
+  -- | Close all open frames and return the resulting top-level spine.
+  finish :: Tree -> HtmlNode
+  finish tree = case tree of
+    Building _ stack nodes _ _ -> case stack of
+      Nil -> freeze nodes HtmlNodesEnd
+      Cons _ _ -> finish (close-top tree)
+
+  -- | Build the open stack and top-level nodes through EOF.
+  parse-document-tree :: Bytes -> Tree
+  parse-document-tree source =
+    complete-document (parse-from source 0 (Building Initial Nil NoChildren NoFormatting 0))
+
+  -- | Parse top-level nodes, including document comments and any populated selected content.
+  html-parse-nodes :: Bytes -> HtmlNode
+  html-parse-nodes source =
+    let tree = parse-document-tree source in
+    let nodes = finish tree in
+    case tree of
+      Building _ _ _ _ flags ->
+        if ne-u8 (bit-and-u8 flags 8) 0 then populate-selected nodes else nodes
+
+  -- | Find a select's first explicitly selected option or its first option in tree order.
+  find-option :: HtmlNode -> Bool -> Option HtmlNode
+  find-option nodes explicit = case nodes of
+    HtmlNodesEnd -> None
+    HtmlElement "option" attrs children rest ->
+      if not explicit then Some children
+      else case find-attribute attrs "selected" of
+        Some _ -> Some children
+        None -> find-option rest True
+    HtmlElement _ _ children rest -> case find-option children explicit of
+      None -> find-option rest explicit
+      found -> found
+    _ -> find-option (html-next nodes) explicit
+
+  -- | Test for a selectedcontent descendant before copying select children.
+  contains-selected-content :: HtmlNode -> Bool
+  contains-selected-content nodes = case nodes of
+    HtmlElement name _ children rest ->
+      name == "selectedcontent" || contains-selected-content children || contains-selected-content rest
+    HtmlNodesEnd -> False
+    _ -> contains-selected-content (html-next nodes)
+
+  -- | Replace each selectedcontent subtree with the chosen option's children.
+  fill-selected-content :: HtmlNode -> HtmlNode -> HtmlNode
+  fill-selected-content nodes selected = case nodes of
+    HtmlNodesEnd -> nodes
+    HtmlElement name attrs children rest ->
+      let kids = if name == "selectedcontent" then selected else fill-selected-content children selected in
+      HtmlElement name attrs kids (fill-selected-content rest selected)
+    _ -> link nodes (fill-selected-content (html-next nodes) selected)
+
+  -- | Populate nested selects before visiting a select's own selectedcontent elements.
+  populate-selected :: HtmlNode -> HtmlNode
+  populate-selected nodes = case nodes of
+    HtmlNodesEnd -> nodes
+    HtmlElement name attrs children rest ->
+      let populated = populate-selected children in
+      let kids = if name == "select" && contains-selected-content populated then
+                   let option = case find-option populated True of
+                         Some explicit -> explicit
+                         None -> case find-option populated False of
+                           Some first -> first
+                           None -> HtmlNodesEnd
+                   in fill-selected-content populated option
+                 else populated in
+      HtmlElement name attrs kids (populate-selected rest)
+    _ -> link nodes (populate-selected (html-next nodes))
+
+  -- | Select the optional doctype from the document's top-level nodes.
+  find-doctype :: HtmlNode -> Option HtmlDoctype
+  find-doctype node = case node of
+    HtmlDoctypeNode name public system _ -> Some (Doctype (Some name) public system)
+    HtmlNodesEnd -> None
+    _ -> find-doctype (html-next node)
+
+  -- | Select and detach the first HTML element.
+  find-root :: HtmlNode -> HtmlNode
+  find-root nodes = case nodes of
+    HtmlElement "html" attrs children _ -> HtmlElement "html" attrs children HtmlNodesEnd
+    HtmlNodesEnd -> HtmlElement "html" Nil HtmlNodesEnd HtmlNodesEnd
+    _ -> find-root (html-next nodes)
+
+  -- | Parse an HTML document and obtain its doctype and root.
+  html-parse :: Bytes -> HtmlDocument
+  html-parse source =
+    let nodes = finish (parse-document-tree source) in Document (find-doctype nodes) (find-root nodes)
+
+  -- | The synthetic fragment root is excluded from the result.
+  fragment-result :: Tree -> HtmlNode
+  fragment-result tree = case tree of
+    Building _ stack _ _ _ -> case stack of
+      Cons (Open name _ _ _ kids before _) rest -> case rest of
+        Nil -> freeze before (freeze kids HtmlNodesEnd)
+        Cons (Open "#fragment" _ _ _ _ _ _) Nil ->
+          if name == "html" then freeze (append-children before kids) HtmlNodesEnd
+          else freeze before (freeze kids HtmlNodesEnd)
+        _ -> fragment-result (close-top tree)
+      Nil -> HtmlNodesEnd
+
+  -- | Parse HTML in an element context, optionally in the SVG or MathML namespace.
+  html-parse-fragment :: String -> Option String -> Bytes -> HtmlNode
+  html-parse-fragment tag namespace source =
+    let name = html-ascii-lower tag in
+    let ns = case namespace of Some domain -> domain; None -> "" in
+    let mode = if name == "html" && ns == "" then BeforeHead
+               else if name == "frameset" && ns == "" then InFrameset else InBody in
+    let fragment = push (push (Building mode Nil NoChildren NoFormatting 2) "#fragment" Nil "") name Nil ns in
+    let ready = if ns == "" && member name ["script", "style", "xmp", "iframe", "noembed", "noframes", "noscript"]
+                then set-current-mode fragment HtmlPlaintext else fragment in
+    let parsed = parse-from source 0 ready in
+    fragment-result (if name == "html" && ns == "" then complete-document parsed else parsed)
+
+  -- | Collect character data from a node and its descendants.
+  html-text-content :: HtmlNode -> String
+  html-text-content node =
+    sb-finish (collect-text node (sb-new ()))
+
+  -- | Append only this node's character data.
+  collect-text :: HtmlNode -> StringBuilder %1 -> StringBuilder
+  collect-text node builder = case node of
+    HtmlElement _ _ children _ -> collect-children children builder
+    HtmlText text _ -> sb-push-str builder text
+    _ -> builder
+
+  -- | Collect a child spine in document order.
+  collect-children :: HtmlNode -> StringBuilder %1 -> StringBuilder
+  collect-children node builder = case node of
+    HtmlNodesEnd -> builder
+    _ -> collect-children (html-next node) (collect-text node builder)
+
+  -- | Emit a string using the byte builder.
+  append-string :: BytesBuilder %1 -> String -> BytesBuilder
+  append-string builder value = bb-push-bytes builder (string-to-bytes value)
+
+  -- | Append the contextual replacement directly as little-endian bytes.
+  write-entity :: BytesBuilder %1 -> U8 -> BytesBuilder
+  write-entity builder c =
+    if eq-u8 c 60 then bb-push-u32-le builder 0x3b746c26 -- &lt;
+    else if eq-u8 c 62 then bb-push-u32-le builder 0x3b746726 -- &gt;
+    else if eq-u8 c 38 then bb-push-u8 (bb-push-u32-le builder 0x706d6126) 59 -- &amp;
+    else bb-push-u16-le (bb-push-u32-le builder 0x6f757126) 0x3b74 -- &quot;
+
+  -- | Search for the first escapable byte in a checked source interval.
+  escape-tail :: Bytes -> I64 -> Bool -> I64
+  escape-tail b i attribute =
+    if 0 <= i && i < bytes-len-i64 b then
+      let c = bytes-get-u8-at b i in
+      if eq-u8 c 60 || eq-u8 c 62 || eq-u8 c 38 || (attribute && eq-u8 c 34)
+      then i else escape-tail b (wrapping-add-i64 i 1) attribute
+    else i
+
+  -- | The serializer's SIMD scan for characters requiring entity escaping.
+  escape-scan :: Bytes -> I64 -> Bool -> I64
+  escape-scan b i attribute =
+    let len = bytes-len-i64 b in
+    if 16 <= len && 0 <= i && i <= wrapping-sub-i64 len 16 then
+      let n = nat-from-i64 len in
+      let at = nat-from-i64 i in
+      if 16 <= n && at <= n - 16 then
+        let v = bytes-load-u128 b at in
+        let lt = simd-u8x16-cmpeq v (simd-u8x16-splat 60) in
+        let gt = simd-u8x16-cmpeq v (simd-u8x16-splat 62) in
+        let amp = simd-u8x16-cmpeq v (simd-u8x16-splat 38) in
+        let quote = if attribute then simd-u8x16-cmpeq v (simd-u8x16-splat 34) else 0 in
+        let bits = simd-u8x16-movemask (bit-or-u128 (bit-or-u128 lt gt) (bit-or-u128 amp quote)) in
+        if eq-u32 bits 0 then escape-scan b (wrapping-add-i64 i 16) attribute
+        else wrapping-add-i64 i (u32-to-i64 (trailing-zeros-u32 bits))
+      else escape-tail b i attribute
+    else escape-tail b i attribute
+
+  -- | Bulk-copy clean bytes and emit entities for the intervening bytes.
+  write-escaped :: Bytes -> I64 -> Bool -> BytesBuilder %1 -> BytesBuilder
+  write-escaped b i attribute builder =
+    let stop = escape-scan b i attribute in
+    let len = bytes-len-i64 b in
+    if 0 <= stop && stop < len then
+      let clean = bb-push-bytes-slice builder b i (wrapping-sub-i64 stop i) in
+      write-escaped b (wrapping-add-i64 stop 1) attribute (write-entity clean (bytes-get-u8-at b stop))
+    else if i == 0 then bb-push-bytes builder b
+    else bb-push-bytes-slice builder b i (wrapping-sub-i64 len i)
+
+  -- | Escape text for a double-quoted HTML attribute.
+  html-escape-attribute-bytes :: String -> Bytes
+  html-escape-attribute-bytes value =
+    let raw = string-to-bytes value in
+    bb-finish (write-escaped raw 0 True (bb-with-capacity (bytes-len-i64 raw)))
+
+  -- | Boolean attributes serialize without an empty quoted value.
+  boolean-attribute :: String -> Bool
+  boolean-attribute name = member name ["checked", "disabled", "readonly", "selected", "autofocus", "autoplay", "controls", "defer",
+    "formnovalidate", "hidden", "ismap", "loop", "multiple", "muted", "nomodule", "novalidate", "open", "required",
+    "reversed", "allowfullscreen", "async", "default", "inert", "itemscope"]
+
+  -- | Emit ordered HTML attributes.
+  write-attributes :: List (String, String) -> BytesBuilder %1 -> BytesBuilder
+  write-attributes attrs builder = case attrs of
+    Nil -> builder
+    Cons (name, value) rest ->
+      let named = append-string (bb-push-u8 builder 32) name in
+      if value == "" && boolean-attribute name then write-attributes rest named
+      else
+        -- Emit '=' and the opening double quote in one little-endian write.
+        let quoted = write-escaped (string-to-bytes value) 0 True (bb-push-u16-le named 8765) in
+        write-attributes rest (bb-push-u8 quoted 34)
+
+  -- | Emit one node and its children with Wireform's HTML serializer rules.
+  write-node :: HtmlNode -> BytesBuilder %1 -> BytesBuilder
+  write-node node builder = case node of
+    HtmlNodesEnd -> builder
+    HtmlText text _ -> write-escaped (string-to-bytes text) 0 False builder
+    HtmlComment text _ -> append-string (append-string (append-string builder "<!--") text) "-->"
+    HtmlDoctypeNode name _ _ _ -> bb-push-u8 (append-string (append-string builder "<!DOCTYPE ") name) 62
+    HtmlElement name attrs children _ -> write-element name attrs children builder
+
+  -- | Encode a general element name and apply the void-element rules.
+  write-element :: String -> List (String, String) -> HtmlNode -> BytesBuilder %1 -> BytesBuilder
+  write-element name attrs children builder =
+    let raw = string-to-bytes name in
+    let open = bb-push-u8 (write-attributes attrs (bb-push-bytes (bb-push-u8 builder 60) raw)) 62 in
+    if void-tag name then open
+    else
+      let body = write-children children open in
+      -- Emit '</' in one little-endian write.
+      bb-push-u8 (bb-push-bytes (bb-push-u16-le body 12092) raw) 62
+
+  -- | Emit all elements in a child spine.
+  write-children :: HtmlNode -> BytesBuilder %1 -> BytesBuilder
+  write-children nodes builder = case nodes of
+    HtmlNodesEnd -> builder
+    HtmlElement name attrs children rest -> write-children rest (write-element name attrs children builder)
+    HtmlText value rest -> write-children rest (write-escaped (string-to-bytes value) 0 False builder)
+    _ -> write-children (html-next nodes) (write-node nodes builder)
+
+  -- | Serialize one node and its descendants to UTF-8 HTML bytes.
+  html-serialize-node :: HtmlNode -> Bytes
+  html-serialize-node node = bb-finish (write-node node (bb-new ()))
+
+  -- | Serialize a sibling spine, such as the result of fragment parsing.
+  html-serialize-nodes :: HtmlNode -> Bytes
+  html-serialize-nodes nodes = bb-finish (write-children nodes (bb-new ()))
+
+  -- | Serialize the document doctype and root to UTF-8 HTML bytes.
+  html-serialize :: HtmlDocument -> Bytes
+  html-serialize doc = case doc of
+    Document doctype root -> case doctype of
+      None -> html-serialize-node root
+      Some (Doctype name _ _) ->
+        let tag = case name of None -> "html"; Some value -> value in
+        let buffer = write-node (HtmlDoctypeNode tag None None HtmlNodesEnd) (bb-new ()) in
+        bb-finish (write-node root (bb-push-u8 buffer 10))
+
+  -- | Restore the SVG element-name capitalization used in the DOM.
+  svg-name :: String -> String
+  svg-name name = case name of
+    "altglyph" -> "altGlyph"
+    "altglyphdef" -> "altGlyphDef"
+    "altglyphitem" -> "altGlyphItem"
+    "animatecolor" -> "animateColor"
+    "animatemotion" -> "animateMotion"
+    "animatetransform" -> "animateTransform"
+    "clippath" -> "clipPath"
+    "feblend" -> "feBlend"
+    "fecolormatrix" -> "feColorMatrix"
+    "fecomponenttransfer" -> "feComponentTransfer"
+    "fecomposite" -> "feComposite"
+    "feconvolvematrix" -> "feConvolveMatrix"
+    "fediffuselighting" -> "feDiffuseLighting"
+    "fedisplacementmap" -> "feDisplacementMap"
+    "fedistantlight" -> "feDistantLight"
+    "feflood" -> "feFlood"
+    "fefunca" -> "feFuncA"
+    "fefuncb" -> "feFuncB"
+    "fefuncg" -> "feFuncG"
+    "fefuncr" -> "feFuncR"
+    "fegaussianblur" -> "feGaussianBlur"
+    "feimage" -> "feImage"
+    "femerge" -> "feMerge"
+    "femergenode" -> "feMergeNode"
+    "femorphology" -> "feMorphology"
+    "feoffset" -> "feOffset"
+    "fepointlight" -> "fePointLight"
+    "fespecularlighting" -> "feSpecularLighting"
+    "fespotlight" -> "feSpotLight"
+    "fetile" -> "feTile"
+    "feturbulence" -> "feTurbulence"
+    "foreignobject" -> "foreignObject"
+    "glyphref" -> "glyphRef"
+    "lineargradient" -> "linearGradient"
+    "radialgradient" -> "radialGradient"
+    "textpath" -> "textPath"
+    _ -> name
+
+  -- | Restore SVG attribute capitalization.
+  svg-attribute :: String -> String
+  svg-attribute name = case name of
+    "attributename" -> "attributeName"
+    "attributetype" -> "attributeType"
+    "basefrequency" -> "baseFrequency"
+    "baseprofile" -> "baseProfile"
+    "calcmode" -> "calcMode"
+    "clippathunits" -> "clipPathUnits"
+    "diffuseconstant" -> "diffuseConstant"
+    "edgemode" -> "edgeMode"
+    "filterunits" -> "filterUnits"
+    "glyphref" -> "glyphRef"
+    "gradienttransform" -> "gradientTransform"
+    "gradientunits" -> "gradientUnits"
+    "kernelmatrix" -> "kernelMatrix"
+    "kernelunitlength" -> "kernelUnitLength"
+    "keypoints" -> "keyPoints"
+    "keysplines" -> "keySplines"
+    "keytimes" -> "keyTimes"
+    "lengthadjust" -> "lengthAdjust"
+    "limitingconeangle" -> "limitingConeAngle"
+    "markerheight" -> "markerHeight"
+    "markerunits" -> "markerUnits"
+    "markerwidth" -> "markerWidth"
+    "maskcontentunits" -> "maskContentUnits"
+    "maskunits" -> "maskUnits"
+    "numoctaves" -> "numOctaves"
+    "pathlength" -> "pathLength"
+    "patterncontentunits" -> "patternContentUnits"
+    "patterntransform" -> "patternTransform"
+    "patternunits" -> "patternUnits"
+    "pointsatx" -> "pointsAtX"
+    "pointsaty" -> "pointsAtY"
+    "pointsatz" -> "pointsAtZ"
+    "preservealpha" -> "preserveAlpha"
+    "preserveaspectratio" -> "preserveAspectRatio"
+    "primitiveunits" -> "primitiveUnits"
+    "refx" -> "refX"
+    "refy" -> "refY"
+    "repeatcount" -> "repeatCount"
+    "repeatdur" -> "repeatDur"
+    "requiredextensions" -> "requiredExtensions"
+    "requiredfeatures" -> "requiredFeatures"
+    "specularconstant" -> "specularConstant"
+    "specularexponent" -> "specularExponent"
+    "spreadmethod" -> "spreadMethod"
+    "startoffset" -> "startOffset"
+    "stddeviation" -> "stdDeviation"
+    "stitchtiles" -> "stitchTiles"
+    "surfacescale" -> "surfaceScale"
+    "systemlanguage" -> "systemLanguage"
+    "tablevalues" -> "tableValues"
+    "targetx" -> "targetX"
+    "targety" -> "targetY"
+    "textlength" -> "textLength"
+    "viewbox" -> "viewBox"
+    "viewtarget" -> "viewTarget"
+    "xchannelselector" -> "xChannelSelector"
+    "ychannelselector" -> "yChannelSelector"
+    "zoomandpan" -> "zoomAndPan"
+    _ -> name
+
+  -- | Adjust foreign attributes using the SVG and MathML tables.
+  adjust-attribute :: String -> (String, String) -> (String, String)
+  adjust-attribute ns attr = case attr of
+    (name, value) ->
+      (if ns == "svg" then svg-attribute name
+       else if ns == "math" && name == "definitionurl" then "definitionURL" else name, value)
+
+  -- | The HTML special-element category from Wireform’s TagId table.
+  special-tag :: String -> Bool
+  special-tag name = case name of
+    "address" -> True
+    "applet" -> True
+    "area" -> True
+    "article" -> True
+    "aside" -> True
+    "base" -> True
+    "basefont" -> True
+    "bgsound" -> True
+    "blockquote" -> True
+    "body" -> True
+    "br" -> True
+    "button" -> True
+    "caption" -> True
+    "center" -> True
+    "col" -> True
+    "colgroup" -> True
+    "dd" -> True
+    "details" -> True
+    "dialog" -> True
+    "dir" -> True
+    "div" -> True
+    "dl" -> True
+    "dt" -> True
+    "embed" -> True
+    "fieldset" -> True
+    "figcaption" -> True
+    "figure" -> True
+    "footer" -> True
+    "form" -> True
+    "frame" -> True
+    "frameset" -> True
+    "h1" -> True
+    "h2" -> True
+    "h3" -> True
+    "h4" -> True
+    "h5" -> True
+    "h6" -> True
+    "head" -> True
+    "header" -> True
+    "hgroup" -> True
+    "hr" -> True
+    "html" -> True
+    "iframe" -> True
+    "img" -> True
+    "input" -> True
+    "keygen" -> True
+    "li" -> True
+    "link" -> True
+    "listing" -> True
+    "main" -> True
+    "marquee" -> True
+    "menu" -> True
+    "menuitem" -> True
+    "meta" -> True
+    "nav" -> True
+    "noembed" -> True
+    "noframes" -> True
+    "noscript" -> True
+    "object" -> True
+    "ol" -> True
+    "p" -> True
+    "param" -> True
+    "plaintext" -> True
+    "pre" -> True
+    "script" -> True
+    "search" -> True
+    "section" -> True
+    "select" -> True
+    "source" -> True
+    "style" -> True
+    "summary" -> True
+    "table" -> True
+    "tbody" -> True
+    "td" -> True
+    "template" -> True
+    "textarea" -> True
+    "tfoot" -> True
+    "th" -> True
+    "thead" -> True
+    "title" -> True
+    "tr" -> True
+    "track" -> True
+    "ul" -> True
+    "wbr" -> True
+    _ -> False
+
+  -- | Wireform's public identifier rules for full quirks mode.
+  quirks-public :: Option String -> Bool
+  quirks-public public = case public of
+    None -> False
+    Some identifier ->
+      let name = html-ascii-lower identifier in
+      member name ["-//w3o//dtd w3 html strict 3.0//en//", "-/w3c/dtd html 4.0 transitional/en", "html"] ||
+        some-item (\prefix -> string-starts-with prefix name) quirks-prefixes
+
+  -- | The legacy system identifier which triggers full quirks mode.
+  quirks-system :: Option String -> Bool
+  quirks-system system = case system of
+    None -> False
+    Some identifier -> html-ascii-lower identifier == "http://www.ibm.com/data/dtd/v11/ibmxhtml1-transitional.dtd"
+
+  -- | Legacy public identifier prefixes in the HTML5 quirks table.
+  quirks-prefixes :: List String
+  quirks-prefixes = [
+    "-//advasoft ltd//dtd html 3.0 aswedit + extensions//",
+    "-//as//dtd html 3.0 aswedit + extensions//",
+    "-//ietf//dtd html 2.0 level 1//",
+    "-//ietf//dtd html 2.0 level 2//",
+    "-//ietf//dtd html 2.0 strict level 1//",
+    "-//ietf//dtd html 2.0 strict level 2//",
+    "-//ietf//dtd html 2.0 strict//",
+    "-//ietf//dtd html 2.0//",
+    "-//ietf//dtd html 2.1e//",
+    "-//ietf//dtd html 3.0//",
+    "-//ietf//dtd html 3.2 final//",
+    "-//ietf//dtd html 3.2//",
+    "-//ietf//dtd html 3//",
+    "-//ietf//dtd html level 0//",
+    "-//ietf//dtd html level 1//",
+    "-//ietf//dtd html level 2//",
+    "-//ietf//dtd html level 3//",
+    "-//ietf//dtd html strict level 0//",
+    "-//ietf//dtd html strict level 1//",
+    "-//ietf//dtd html strict level 2//",
+    "-//ietf//dtd html strict level 3//",
+    "-//ietf//dtd html strict//",
+    "-//ietf//dtd html//",
+    "-//metrius//dtd metrius presentational//",
+    "-//microsoft//dtd internet explorer 2.0 html strict//",
+    "-//microsoft//dtd internet explorer 2.0 html//",
+    "-//microsoft//dtd internet explorer 2.0 tables//",
+    "-//microsoft//dtd internet explorer 3.0 html strict//",
+    "-//microsoft//dtd internet explorer 3.0 html//",
+    "-//microsoft//dtd internet explorer 3.0 tables//",
+    "-//netscape comm. corp.//dtd html//",
+    "-//netscape comm. corp.//dtd strict html//",
+    "-//o'reilly and associates//dtd html 2.0//",
+    "-//o'reilly and associates//dtd html extended 1.0//",
+    "-//o'reilly and associates//dtd html extended relaxed 1.0//",
+    "-//softquad software//dtd hotmetal pro 6.0::19990601::extensions to html 4.0//",
+    "-//softquad//dtd hotmetal pro 4.0::19971010::extensions to html 4.0//",
+    "-//spyglass//dtd html 2.0 extended//",
+    "-//sq//dtd html 2.0 hotmetal + extensions//",
+    "-//sun microsystems corp.//dtd hotjava html//",
+    "-//sun microsystems corp.//dtd hotjava strict html//",
+    "-//w3c//dtd html 3 1995-03-24//",
+    "-//w3c//dtd html 3.2 draft//",
+    "-//w3c//dtd html 3.2 final//",
+    "-//w3c//dtd html 3.2//",
+    "-//w3c//dtd html 3.2s draft//",
+    "-//w3c//dtd html 4.0 frameset//",
+    "-//w3c//dtd html 4.0 transitional//",
+    "-//w3c//dtd html experimental 19960712//",
+    "-//w3c//dtd html experimental 970421//",
+    "-//w3c//dtd w3 html//",
+    "-//w3o//dtd w3 html 3.0//",
+    "-//webtechs//dtd mozilla html 2.0//",
+    "-//webtechs//dtd mozilla html//"]

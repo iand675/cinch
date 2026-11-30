@@ -72,6 +72,57 @@ fn xml_encodes_reference_bytes_escapes_and_builds_trees() {
     }
 }
 
+fn wireform_xml_project(entry: &str) -> std::path::PathBuf {
+    let dir = common::project("wireform-xml", &[("Main.cinch", entry)]);
+    let prelude = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("prelude");
+    for module in [
+        "Data.Bytes.Build", "Data.Bytes.Utf8", "Text.Scan",
+        "Text.Xml", "Text.Xml.Value",
+        "Text.Xml.Path", "Text.Xml.FastDOM", "Text.Xml.DSL", "Text.Xml.XSLT", "Text.Xml.Schema",
+        "Text.Xml.Codec", "Text.Xml.CodeGen", "Text.Xml.Derive", "Text.Xml.Literal", "Text.Xml.Stream",
+    ] {
+        std::fs::copy(
+            prelude.join(format!("{}.cinch", module.replace('.', "/"))),
+            dir.join(format!("{module}.cinch")),
+        ).unwrap();
+    }
+    dir
+}
+
+/// Exercise the native parser, cursor, and transformation.
+#[test]
+fn xml_wireform_value_and_streams() {
+    let dir = wireform_xml_project(include_str!("fixtures/xml-wireform.cinch"));
+    assert_eq!(common::run(&dir, "Main.cinch"), 0);
+    common::cleanup(&dir);
+}
+
+/// Verify backpressure with one queue slot and propagation of producer errors.
+#[test]
+fn xml_wireform_concurrent_stream() {
+    let dir = wireform_xml_project(include_str!("fixtures/xml-concurrent.cinch"));
+    assert_eq!(common::run(&dir, "Main.cinch"), 0);
+    common::cleanup(&dir);
+}
+
+/// Compile the declarations emitted for a schema, then execute the generated codecs.
+#[test]
+fn xml_wireform_codegen_compiles_and_round_trips() {
+    let dir = wireform_xml_project(include_str!("fixtures/xml-xsd-generate.cinch"));
+    let generator = common::build_executable(&dir, "Main.cinch", "generate-xsd").unwrap();
+    let output = std::process::Command::new(generator).output().unwrap();
+    assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+    std::fs::write(dir.join("Generated.Xsd.cinch"), output.stdout).unwrap();
+    std::fs::write(dir.join("Main.cinch"), include_str!("fixtures/xml-literal-generate.cinch")).unwrap();
+    let generator = common::build_executable(&dir, "Main.cinch", "generate-literal").unwrap();
+    let output = std::process::Command::new(generator).output().unwrap();
+    assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+    std::fs::write(dir.join("Generated.XmlLiteral.cinch"), output.stdout).unwrap();
+    std::fs::write(dir.join("Main.cinch"), include_str!("fixtures/xml-xsd-consumer.cinch")).unwrap();
+    assert_eq!(common::run(&dir, "Main.cinch"), 0);
+    common::cleanup(&dir);
+}
+
 /// The span scanners lower for 64-bit ARM, WebAssembly and a big-endian target.
 #[test]
 fn xml_kernels_compile_for_arm_wasm_and_big_endian_targets() {

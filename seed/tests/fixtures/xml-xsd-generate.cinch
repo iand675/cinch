@@ -1,0 +1,14 @@
+module Main where
+  import Data.Result
+  import Data.String
+  import Effect.Io
+  import Text.Xml.Literal
+
+  schema :: String
+  schema = "<xs:schema xmlns:xs='http://www.w3.org/2001/XMLSchema'><xs:simpleType name='state'><xs:restriction base='xs:string'><xs:enumeration value='open'/><xs:enumeration value='closed'/></xs:restriction></xs:simpleType><xs:complexType name='entry'><xs:sequence><xs:element name='title' type='xs:string'/><xs:element name='state' type='state' minOccurs='0'/><xs:element name='score' type='xs:int' minOccurs='0' maxOccurs='unbounded'/></xs:sequence><xs:attribute name='id' type='xs:int' use='required'/></xs:complexType><xs:complexType name='selection'><xs:choice><xs:element name='entry' type='entry'/><xs:element name='index' type='xs:int'/></xs:choice></xs:complexType></xs:schema>"
+
+  main :: Unit ->{IO r} Int
+  main _ = with (io = newIO ()) in
+    case xsd-literal schema of
+      Err error -> let written = ioWrite (string-to-bytes error) in 1
+      Ok code -> let written = ioWrite (string-to-bytes code) in 0
