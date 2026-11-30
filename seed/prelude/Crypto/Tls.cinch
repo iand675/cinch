@@ -39,23 +39,30 @@ module Crypto.Tls where
   import Text.Sha256
   import Text.Sha512
 
-  export TlsVersion, Tls13, tls-version-id, tls-version-name, tls-version-equal
+  export TlsVersion, Tls12, Tls13, tls-version-id, tls-version-from-id, tls-version-name, tls-version-equal
   export TlsCipherSuite, TlsAes128GcmSha256, TlsAes256GcmSha384, TlsChacha20Poly1305Sha256
+  export TlsEcdheEcdsaWithAes128GcmSha256, TlsEcdheRsaWithAes128GcmSha256, TlsEcdheEcdsaWithAes256GcmSha384, TlsEcdheRsaWithAes256GcmSha384, TlsEcdheEcdsaWithChacha20Poly1305Sha256, TlsEcdheRsaWithChacha20Poly1305Sha256
   export tls-cipher-suite-id, tls-cipher-suite-from-id, tls-cipher-suite-name, tls-cipher-suite-equal
+  export tls-cipher-suite-version, tls-cipher-suite-is-aead, tls-cipher-suite-uses-rsa-auth, tls-cipher-suite-key-bits
   export TlsCurve, CurveX25519, CurveP256, tls-curve-id, tls-curve-from-id, tls-curve-equal
-  export TlsSignatureScheme, SigRsaPssRsaeSha256, SigRsaPssRsaeSha384, SigRsaPssRsaeSha512, SigEcdsaSecp256r1Sha256, SigEd25519
+  export TlsSignatureScheme, SigRsaPssRsaeSha256, SigRsaPssRsaeSha384, SigRsaPssRsaeSha512, SigEcdsaSecp256r1Sha256, SigEd25519, SigRsaPkcs1Sha256, SigRsaPkcs1Sha384, SigRsaPkcs1Sha512
   export tls-signature-scheme-id, tls-signature-scheme-from-id, tls-signature-scheme-equal
-  export TlsAlert, AlertCloseNotify, AlertUnexpectedMessage, AlertBadRecordMac, AlertRecordOverflow, AlertHandshakeFailure, AlertBadCertificate, AlertUnsupportedCertificate, AlertCertificateExpired, AlertCertificateUnknown, AlertIllegalParameter, AlertUnknownCa, AlertDecodeError, AlertDecryptError, AlertProtocolVersion, AlertInsufficientSecurity, AlertInternalError, AlertUserCanceled, AlertMissingExtension, AlertUnsupportedExtension, AlertUnrecognizedName, AlertCertificateRequired, AlertNoApplicationProtocol, AlertOther
+  export TlsAlert, AlertCloseNotify, AlertUnexpectedMessage, AlertBadRecordMac, AlertRecordOverflow, AlertHandshakeFailure, AlertBadCertificate, AlertUnsupportedCertificate, AlertCertificateExpired, AlertCertificateUnknown, AlertIllegalParameter, AlertUnknownCa, AlertDecodeError, AlertDecryptError, AlertProtocolVersion, AlertInsufficientSecurity, AlertInternalError, AlertUserCanceled, AlertNoRenegotiation, AlertMissingExtension, AlertUnsupportedExtension, AlertUnrecognizedName, AlertCertificateRequired, AlertNoApplicationProtocol, AlertOther
   export tls-alert-code, tls-alert-from-code, tls-alert-message
-  export TlsError, TlsProtocolError, TlsAlertReceived, TlsBadRecordMac, TlsRecordOverflow, TlsSeqOverflow, TlsUnsupportedVersion, TlsNoCommonCipherSuite, TlsNoCommonCurve, TlsNoCommonSignatureScheme, TlsBadSignature, TlsVerifyDataMismatch, TlsCertVerifyFailed, TlsInvalidConfig, TlsInvalidEntropy, TlsHandshakeNotComplete, TlsConnectionClosed, TlsKeyExchangeFailed
+  export TlsError, TlsProtocolError, TlsAlertReceived, TlsBadRecordMac, TlsRecordOverflow, TlsSeqOverflow, TlsUnsupportedVersion, TlsDowngradeDetected, TlsNoCommonCipherSuite, TlsNoCommonCurve, TlsNoCommonSignatureScheme, TlsBadSignature, TlsVerifyDataMismatch, TlsCertVerifyFailed, TlsInvalidConfig, TlsInvalidEntropy, TlsHandshakeNotComplete, TlsConnectionClosed, TlsKeyExchangeFailed
   export tls-error-message, tls-error-alert
   export tls-record-max-plaintext, tls-record-max-ciphertext, tls-max-record-seq
   export TlsCertificate, tls-certificate, tls-certificate-chain, tls-certificate-key, tls-load-x509-key-pair
-  export TlsConfig, tls-config-default, tls-config-with-server-name, tls-config-with-roots, tls-config-with-insecure-skip-verify, tls-config-with-certificate, tls-config-with-cipher-suites, tls-config-with-curves, tls-config-with-alpn, tls-config-with-now
-  export tls-config-server-name, tls-config-roots, tls-config-insecure-skip-verify, tls-config-certificate, tls-config-cipher-suites, tls-config-curves, tls-config-alpn, tls-config-now
+  export TlsFeaturePolicy, tls-feature-policy-default, tls-feature-policy-strict
+  export TlsFeature, FeatureKeyUpdate, FeatureSessionTickets, FeatureRsa, FeatureTls12, FeatureAes128, FeatureChacha20
+  export TlsConfig, tls-config-default, tls-config-client-default, tls-config-server-default, tls-config-strict
+  export tls-config-with-server-name, tls-config-with-roots, tls-config-with-insecure-skip-verify, tls-config-with-certificate, tls-config-with-versions, tls-config-with-cipher-suites, tls-config-with-curves, tls-config-with-signature-schemes, tls-config-with-alpn, tls-config-with-now, tls-config-with-feature-policy
+  export tls-config-disable-version, tls-config-disable-cipher-suite, tls-config-disable-curve, tls-config-disable-signature-scheme, tls-config-disable-rsa, tls-config-disable-aes128, tls-config-disable-chacha20, tls-config-disable-feature, tls-config-validate
+  export tls-config-server-name, tls-config-roots, tls-config-insecure-skip-verify, tls-config-certificate, tls-config-versions, tls-config-cipher-suites, tls-config-curves, tls-config-signature-schemes, tls-config-alpn, tls-config-now, tls-config-feature-policy
   export TlsConnectionState, tls-state-version, tls-state-cipher-suite, tls-state-server-name, tls-state-negotiated-protocol, tls-state-peer-certificates, tls-state-handshake-complete, tls-state-peer-closed
-  export TlsTrafficKeyMaterial, tls-tkm-suite, tls-tkm-tx-secret, tls-tkm-tx-key, tls-tkm-tx-iv, tls-tkm-tx-seq, tls-tkm-rx-secret, tls-tkm-rx-key, tls-tkm-rx-iv, tls-tkm-rx-seq
+  export TlsTrafficKeyMaterial, tls-tkm-version, tls-tkm-suite, tls-tkm-tx-secret, tls-tkm-tx-key, tls-tkm-tx-iv, tls-tkm-tx-seq, tls-tkm-rx-secret, tls-tkm-rx-key, tls-tkm-rx-iv, tls-tkm-rx-seq
   export tls-hkdf-extract, tls-hkdf-expand-label, tls-derive-secret, tls-traffic-keys, tls-finished-verify-data, tls-record-nonce, tls-record-seal, tls-record-open, tls-update-traffic-secret, tls-export-keying-material
+  export tls12-prf-sha256, tls12-prf-sha384, tls12-record-seal, tls12-record-open
   export TlsOutput, tls-out-state, tls-out-wire, tls-out-data, tls-out-eof
   export TlsClient, tls-client-start, tls-client-feed, tls-client-send, tls-client-key-update, tls-client-close, tls-client-state, tls-client-handshake-complete, tls-client-export-keying-material, tls-client-traffic-keys
   export TlsServer, tls-server-new, tls-server-feed, tls-server-send, tls-server-key-update, tls-server-close, tls-server-state, tls-server-handshake-complete, tls-server-export-keying-material, tls-server-traffic-keys
@@ -66,31 +73,54 @@ module Crypto.Tls where
 
   -- | Supported TLS protocol versions.
   data TlsVersion where
+    -- | Safe-subset TLS 1.2 (RFC 5246 / RFC 5288 / RFC 7905 / RFC 7627, wire code `0x0303`).
+    Tls12 :: TlsVersion
     -- | TLS 1.3 (RFC 8446, wire code `0x0304`).
     Tls13 :: TlsVersion
 
   -- | Return the 16-bit wire identifier of a `TlsVersion`.
   tls-version-id :: TlsVersion -> Nat
   tls-version-id v = case v of
+    Tls12 -> 771
     Tls13 -> 772
+
+  -- | Decode a 16-bit wire identifier into a supported `TlsVersion`.
+  tls-version-from-id :: Nat -> Option TlsVersion
+  tls-version-from-id code =
+    if code == 771 then Some Tls12
+    else if code == 772 then Some Tls13
+    else None
 
   -- | Return the standard display name of a `TlsVersion`.
   tls-version-name :: TlsVersion -> String
   tls-version-name v = case v of
+    Tls12 -> "TLS 1.2"
     Tls13 -> "TLS 1.3"
 
   -- | Return `True` when two `TlsVersion` values are equal.
   tls-version-equal :: TlsVersion -> TlsVersion -> Bool
   tls-version-equal a b = tls-version-id a == tls-version-id b
 
-  -- | TLS 1.3 AEAD and hash cipher suites (RFC 8446 section B.4).
+  -- | Supported modern AEAD cipher suites across TLS 1.3 (RFC 8446) and safe-subset TLS 1.2 (ECDHE + AEAD only).
   data TlsCipherSuite where
-    -- | `TLS_AES_128_GCM_SHA256` (`0x1301`).
+    -- | `TLS_AES_128_GCM_SHA256` (`0x1301`, TLS 1.3).
     TlsAes128GcmSha256 :: TlsCipherSuite
-    -- | `TLS_AES_256_GCM_SHA384` (`0x1302`).
+    -- | `TLS_AES_256_GCM_SHA384` (`0x1302`, TLS 1.3).
     TlsAes256GcmSha384 :: TlsCipherSuite
-    -- | `TLS_CHACHA20_POLY1305_SHA256` (`0x1303`).
+    -- | `TLS_CHACHA20_POLY1305_SHA256` (`0x1303`, TLS 1.3).
     TlsChacha20Poly1305Sha256 :: TlsCipherSuite
+    -- | `TLS_ECDHE_ECDSA_WITH_AES_128_GCM_SHA256` (`0xC02B`, TLS 1.2).
+    TlsEcdheEcdsaWithAes128GcmSha256 :: TlsCipherSuite
+    -- | `TLS_ECDHE_RSA_WITH_AES_128_GCM_SHA256` (`0xC02F`, TLS 1.2).
+    TlsEcdheRsaWithAes128GcmSha256 :: TlsCipherSuite
+    -- | `TLS_ECDHE_ECDSA_WITH_AES_256_GCM_SHA384` (`0xC02C`, TLS 1.2).
+    TlsEcdheEcdsaWithAes256GcmSha384 :: TlsCipherSuite
+    -- | `TLS_ECDHE_RSA_WITH_AES_256_GCM_SHA384` (`0xC030`, TLS 1.2).
+    TlsEcdheRsaWithAes256GcmSha384 :: TlsCipherSuite
+    -- | `TLS_ECDHE_ECDSA_WITH_CHACHA20_POLY1305_SHA256` (`0xCCA9`, TLS 1.2).
+    TlsEcdheEcdsaWithChacha20Poly1305Sha256 :: TlsCipherSuite
+    -- | `TLS_ECDHE_RSA_WITH_CHACHA20_POLY1305_SHA256` (`0xCCA8`, TLS 1.2).
+    TlsEcdheRsaWithChacha20Poly1305Sha256 :: TlsCipherSuite
 
   -- | Return the 16-bit wire identifier of a `TlsCipherSuite`.
   tls-cipher-suite-id :: TlsCipherSuite -> Nat
@@ -98,6 +128,12 @@ module Crypto.Tls where
     TlsAes128GcmSha256 -> 4865
     TlsAes256GcmSha384 -> 4866
     TlsChacha20Poly1305Sha256 -> 4867
+    TlsEcdheEcdsaWithAes128GcmSha256 -> 49195
+    TlsEcdheRsaWithAes128GcmSha256 -> 49199
+    TlsEcdheEcdsaWithAes256GcmSha384 -> 49196
+    TlsEcdheRsaWithAes256GcmSha384 -> 49200
+    TlsEcdheEcdsaWithChacha20Poly1305Sha256 -> 52393
+    TlsEcdheRsaWithChacha20Poly1305Sha256 -> 52392
 
   -- | Decode a 16-bit wire identifier into a supported `TlsCipherSuite`.
   tls-cipher-suite-from-id :: Nat -> Option TlsCipherSuite
@@ -105,6 +141,12 @@ module Crypto.Tls where
     if code == 4865 then Some TlsAes128GcmSha256
     else if code == 4866 then Some TlsAes256GcmSha384
     else if code == 4867 then Some TlsChacha20Poly1305Sha256
+    else if code == 49195 then Some TlsEcdheEcdsaWithAes128GcmSha256
+    else if code == 49199 then Some TlsEcdheRsaWithAes128GcmSha256
+    else if code == 49196 then Some TlsEcdheEcdsaWithAes256GcmSha384
+    else if code == 49200 then Some TlsEcdheRsaWithAes256GcmSha384
+    else if code == 52393 then Some TlsEcdheEcdsaWithChacha20Poly1305Sha256
+    else if code == 52392 then Some TlsEcdheRsaWithChacha20Poly1305Sha256
     else None
 
   -- | Return the IANA standard name of a `TlsCipherSuite`.
@@ -113,10 +155,45 @@ module Crypto.Tls where
     TlsAes128GcmSha256 -> "TLS_AES_128_GCM_SHA256"
     TlsAes256GcmSha384 -> "TLS_AES_256_GCM_SHA384"
     TlsChacha20Poly1305Sha256 -> "TLS_CHACHA20_POLY1305_SHA256"
+    TlsEcdheEcdsaWithAes128GcmSha256 -> "TLS_ECDHE_ECDSA_WITH_AES_128_GCM_SHA256"
+    TlsEcdheRsaWithAes128GcmSha256 -> "TLS_ECDHE_RSA_WITH_AES_128_GCM_SHA256"
+    TlsEcdheEcdsaWithAes256GcmSha384 -> "TLS_ECDHE_ECDSA_WITH_AES_256_GCM_SHA384"
+    TlsEcdheRsaWithAes256GcmSha384 -> "TLS_ECDHE_RSA_WITH_AES_256_GCM_SHA384"
+    TlsEcdheEcdsaWithChacha20Poly1305Sha256 -> "TLS_ECDHE_ECDSA_WITH_CHACHA20_POLY1305_SHA256"
+    TlsEcdheRsaWithChacha20Poly1305Sha256 -> "TLS_ECDHE_RSA_WITH_CHACHA20_POLY1305_SHA256"
 
   -- | Return `True` when two `TlsCipherSuite` values are equal.
   tls-cipher-suite-equal :: TlsCipherSuite -> TlsCipherSuite -> Bool
   tls-cipher-suite-equal a b = tls-cipher-suite-id a == tls-cipher-suite-id b
+
+  -- | Return the `TlsVersion` to which a `TlsCipherSuite` belongs.
+  tls-cipher-suite-version :: TlsCipherSuite -> TlsVersion
+  tls-cipher-suite-version suite = case suite of
+    TlsAes128GcmSha256 -> Tls13
+    TlsAes256GcmSha384 -> Tls13
+    TlsChacha20Poly1305Sha256 -> Tls13
+    _ -> Tls12
+
+  -- | Return `True` for every AEAD cipher suite (always `True` for every supported suite).
+  tls-cipher-suite-is-aead :: TlsCipherSuite -> Bool
+  tls-cipher-suite-is-aead suite = case suite of
+    _ -> True
+
+  -- | Return `True` when a TLS 1.2 cipher suite uses RSA authentication.
+  tls-cipher-suite-uses-rsa-auth :: TlsCipherSuite -> Bool
+  tls-cipher-suite-uses-rsa-auth suite = case suite of
+    TlsEcdheRsaWithAes128GcmSha256 -> True
+    TlsEcdheRsaWithAes256GcmSha384 -> True
+    TlsEcdheRsaWithChacha20Poly1305Sha256 -> True
+    _ -> False
+
+  -- | Return the symmetric AEAD key bit-width (`128` or `256`) of a `TlsCipherSuite`.
+  tls-cipher-suite-key-bits :: TlsCipherSuite -> Nat
+  tls-cipher-suite-key-bits suite = case suite of
+    TlsAes128GcmSha256 -> 128
+    TlsEcdheEcdsaWithAes128GcmSha256 -> 128
+    TlsEcdheRsaWithAes128GcmSha256 -> 128
+    _ -> 256
 
   -- | Named elliptic curves supported for TLS 1.3 ECDHE key exchange.
   data TlsCurve where
@@ -142,7 +219,7 @@ module Crypto.Tls where
   tls-curve-equal :: TlsCurve -> TlsCurve -> Bool
   tls-curve-equal a b = tls-curve-id a == tls-curve-id b
 
-  -- | TLS 1.3 `SignatureScheme` values supported for `CertificateVerify`.
+  -- | TLS `SignatureScheme` values supported for TLS 1.3 `CertificateVerify` and TLS 1.2 `ServerKeyExchange`.
   data TlsSignatureScheme where
     -- | RSASSA-PSS with SHA-256 and `rsaEncryption` key (`0x0804`).
     SigRsaPssRsaeSha256 :: TlsSignatureScheme
@@ -154,6 +231,12 @@ module Crypto.Tls where
     SigEcdsaSecp256r1Sha256 :: TlsSignatureScheme
     -- | PureEd25519 (`0x0807`).
     SigEd25519 :: TlsSignatureScheme
+    -- | RSASSA-PKCS1-v1_5 with SHA-256 (`0x0401`, TLS 1.2 only).
+    SigRsaPkcs1Sha256 :: TlsSignatureScheme
+    -- | RSASSA-PKCS1-v1_5 with SHA-384 (`0x0501`, TLS 1.2 only).
+    SigRsaPkcs1Sha384 :: TlsSignatureScheme
+    -- | RSASSA-PKCS1-v1_5 with SHA-512 (`0x0601`, TLS 1.2 only).
+    SigRsaPkcs1Sha512 :: TlsSignatureScheme
 
   -- | Return the 16-bit wire identifier of a `TlsSignatureScheme`.
   tls-signature-scheme-id :: TlsSignatureScheme -> Nat
@@ -163,6 +246,9 @@ module Crypto.Tls where
     SigRsaPssRsaeSha512 -> 2054
     SigEcdsaSecp256r1Sha256 -> 1027
     SigEd25519 -> 2055
+    SigRsaPkcs1Sha256 -> 1025
+    SigRsaPkcs1Sha384 -> 1281
+    SigRsaPkcs1Sha512 -> 1537
 
   -- | Decode a 16-bit wire identifier into a supported `TlsSignatureScheme`.
   tls-signature-scheme-from-id :: Nat -> Option TlsSignatureScheme
@@ -172,6 +258,9 @@ module Crypto.Tls where
     else if code == 2054 then Some SigRsaPssRsaeSha512
     else if code == 1027 then Some SigEcdsaSecp256r1Sha256
     else if code == 2055 then Some SigEd25519
+    else if code == 1025 then Some SigRsaPkcs1Sha256
+    else if code == 1281 then Some SigRsaPkcs1Sha384
+    else if code == 1537 then Some SigRsaPkcs1Sha512
     else None
 
   -- | Return `True` when two `TlsSignatureScheme` values are equal.
@@ -218,7 +307,9 @@ module Crypto.Tls where
     AlertInternalError :: TlsAlert
     -- | Handshake canceled by peer (`90`).
     AlertUserCanceled :: TlsAlert
-    -- | Required TLS 1.3 extension was absent (`109`).
+    -- | Renegotiation was requested and refused (`100`).
+    AlertNoRenegotiation :: TlsAlert
+    -- | Required TLS extension was absent (`109`).
     AlertMissingExtension :: TlsAlert
     -- | Unsolicited or unsupported extension was present (`110`).
     AlertUnsupportedExtension :: TlsAlert
@@ -251,6 +342,7 @@ module Crypto.Tls where
     AlertInsufficientSecurity -> 71
     AlertInternalError -> 80
     AlertUserCanceled -> 90
+    AlertNoRenegotiation -> 100
     AlertMissingExtension -> 109
     AlertUnsupportedExtension -> 110
     AlertUnrecognizedName -> 112
@@ -278,6 +370,7 @@ module Crypto.Tls where
     else if code == 71 then AlertInsufficientSecurity
     else if code == 80 then AlertInternalError
     else if code == 90 then AlertUserCanceled
+    else if code == 100 then AlertNoRenegotiation
     else if code == 109 then AlertMissingExtension
     else if code == 110 then AlertUnsupportedExtension
     else if code == 112 then AlertUnrecognizedName
@@ -305,6 +398,7 @@ module Crypto.Tls where
     AlertInsufficientSecurity -> "insufficient security"
     AlertInternalError -> "internal error"
     AlertUserCanceled -> "user canceled"
+    AlertNoRenegotiation -> "no renegotiation"
     AlertMissingExtension -> "missing extension"
     AlertUnsupportedExtension -> "unsupported extension"
     AlertUnrecognizedName -> "unrecognized name"
@@ -324,9 +418,11 @@ module Crypto.Tls where
     TlsRecordOverflow :: Nat -> TlsError
     -- | Record sequence number reached the RFC 8446 section 5.3 64-bit limit (must rekey).
     TlsSeqOverflow :: TlsError
-    -- | Peer did not negotiate TLS 1.3.
+    -- | Peer did not negotiate an enabled TLS version.
     TlsUnsupportedVersion :: TlsError
-    -- | Client and server share no supported TLS 1.3 cipher suite.
+    -- | RFC 8446 §4.1.3 downgrade attack sentinel detected in `ServerHello.random`.
+    TlsDowngradeDetected :: TlsError
+    -- | Client and server share no supported cipher suite.
     TlsNoCommonCipherSuite :: TlsError
     -- | Client and server share no supported ECDHE named group.
     TlsNoCommonCurve :: TlsError
@@ -357,8 +453,9 @@ module Crypto.Tls where
     TlsBadRecordMac -> "tls: bad record MAC"
     TlsRecordOverflow n -> string-concat "tls: record overflow (" (string-concat (nat-to-string n) " bytes)")
     TlsSeqOverflow -> "tls: record sequence number limit reached"
-    TlsUnsupportedVersion -> "tls: peer does not support TLS 1.3"
-    TlsNoCommonCipherSuite -> "tls: no common TLS 1.3 cipher suite"
+    TlsUnsupportedVersion -> "tls: peer does not support an enabled TLS version"
+    TlsDowngradeDetected -> "tls: RFC 8446 downgrade sentinel detected in ServerHello"
+    TlsNoCommonCipherSuite -> "tls: no common cipher suite"
     TlsNoCommonCurve -> "tls: no common ECDHE key exchange group"
     TlsNoCommonSignatureScheme -> "tls: no common signature scheme"
     TlsBadSignature -> "tls: invalid CertificateVerify signature"
@@ -379,6 +476,7 @@ module Crypto.Tls where
     TlsRecordOverflow _ -> AlertRecordOverflow
     TlsSeqOverflow -> AlertInternalError
     TlsUnsupportedVersion -> AlertProtocolVersion
+    TlsDowngradeDetected -> AlertIllegalParameter
     TlsNoCommonCipherSuite -> AlertHandshakeFailure
     TlsNoCommonCurve -> AlertHandshakeFailure
     TlsNoCommonSignatureScheme -> AlertHandshakeFailure
@@ -457,12 +555,84 @@ module Crypto.Tls where
       else if bytes-len rest > 0 then decode-private-key-pem rest
       else Err (TlsInvalidConfig (string-concat "unsupported private key PEM block: " btype))
 
-  -- | Configuration for TLS 1.3 client and server handshakes.
-  data TlsConfig where
-    -- | Server name (SNI/hostname), root CA pool, insecure-skip-verify flag, optional identity certificate, cipher suites, curves, ALPN protocols, and current Unix timestamp.
-    MkTlsConfig :: String -> CertPool -> Bool -> Option TlsCertificate -> List TlsCipherSuite -> List TlsCurve -> List String -> I64 -> TlsConfig
+  -- | Futureproof feature and cryptographic hardening policy for TLS connections.
+  record TlsFeaturePolicy where
+    -- | Require RFC 7627 Extended Master Secret on TLS 1.2 connections (default `True`).
+    fp-require-ems :: Bool
+    -- | Require RFC 5746 `renegotiation_info` on TLS 1.2; renegotiation is always forbidden (default `True`).
+    fp-require-reneg-info :: Bool
+    -- | Enforce RFC 8446 section 4.1.3 downgrade canary checks on `ServerHello.random` (default `True`).
+    fp-enforce-downgrade-canary :: Bool
+    -- | Permit TLS 1.3 post-handshake `KeyUpdate` messages (default `True`).
+    fp-allow-key-update :: Bool
+    -- | Permit TLS 1.3 session ticket retention/issuance (default `False`).
+    fp-allow-session-tickets :: Bool
+    -- | Fail closed when ALPN protocols are configured locally and peer selects none (default `False`).
+    fp-require-alpn :: Bool
+    -- | Minimum RSA public key modulus size in bits (default `2048`).
+    fp-min-rsa-bits :: Nat
 
-  -- | Default TLS 1.3 configuration with all three RFC 8446 cipher suites, X25519 and P-256, and strict certificate verification.
+  -- | Default hardened TLS feature policy (EMS, `renegotiation_info`, downgrade canary, >=2048-bit RSA).
+  tls-feature-policy-default :: TlsFeaturePolicy
+  tls-feature-policy-default =
+    TlsFeaturePolicy {
+      fp-require-ems = True,
+      fp-require-reneg-info = True,
+      fp-enforce-downgrade-canary = True,
+      fp-allow-key-update = True,
+      fp-allow-session-tickets = False,
+      fp-require-alpn = False,
+      fp-min-rsa-bits = 2048
+    }
+
+  -- | Strict TLS feature policy (all default protections plus 3072-bit minimum RSA key size).
+  tls-feature-policy-strict :: TlsFeaturePolicy
+  tls-feature-policy-strict =
+    TlsFeaturePolicy {
+      fp-require-ems = True,
+      fp-require-reneg-info = True,
+      fp-enforce-downgrade-canary = True,
+      fp-allow-key-update = True,
+      fp-allow-session-tickets = False,
+      fp-require-alpn = False,
+      fp-min-rsa-bits = 3072
+    }
+
+  -- | Coarse-grained TLS protocol and algorithm features that can be disabled via `tls-config-disable-feature`.
+  data TlsFeature where
+    -- | TLS 1.3 post-handshake `KeyUpdate`.
+    FeatureKeyUpdate :: TlsFeature
+    -- | TLS 1.3 session ticket issuance/acceptance.
+    FeatureSessionTickets :: TlsFeature
+    -- | All RSA cipher suites and RSA signature schemes.
+    FeatureRsa :: TlsFeature
+    -- | TLS 1.2 protocol version.
+    FeatureTls12 :: TlsFeature
+    -- | All 128-bit AES-GCM cipher suites.
+    FeatureAes128 :: TlsFeature
+    -- | All ChaCha20-Poly1305 cipher suites.
+    FeatureChacha20 :: TlsFeature
+
+  -- | Full ordered list of all safe AEAD cipher suites (TLS 1.3 + safe-subset TLS 1.2 ECDHE-AEAD).
+  default-safe-cipher-suites :: List TlsCipherSuite
+  default-safe-cipher-suites =
+    [ TlsAes128GcmSha256
+    , TlsAes256GcmSha384
+    , TlsChacha20Poly1305Sha256
+    , TlsEcdheEcdsaWithAes128GcmSha256
+    , TlsEcdheRsaWithAes128GcmSha256
+    , TlsEcdheEcdsaWithAes256GcmSha384
+    , TlsEcdheRsaWithAes256GcmSha384
+    , TlsEcdheEcdsaWithChacha20Poly1305Sha256
+    , TlsEcdheRsaWithChacha20Poly1305Sha256
+    ]
+
+  -- | Configuration for TLS 1.3 and safe-subset TLS 1.2 client and server handshakes.
+  data TlsConfig where
+    -- | Server name (SNI/hostname), root CA pool, insecure-skip-verify flag, optional identity certificate, enabled versions, cipher suites, curves, signature schemes, ALPN protocols, current Unix timestamp, and feature policy.
+    MkTlsConfig :: String -> CertPool -> Bool -> Option TlsCertificate -> List TlsVersion -> List TlsCipherSuite -> List TlsCurve -> List TlsSignatureScheme -> List String -> I64 -> TlsFeaturePolicy -> TlsConfig
+
+  -- | Backwards-compatible default TLS configuration (TLS 1.3 only, all safe suites, X25519 + P-256, strict verification).
   tls-config-default :: TlsConfig
   tls-config-default =
     MkTlsConfig
@@ -470,90 +640,282 @@ module Crypto.Tls where
       cert-pool-new
       False
       None
-      [TlsAes128GcmSha256, TlsAes256GcmSha384, TlsChacha20Poly1305Sha256]
+      [Tls13]
+      default-safe-cipher-suites
       [CurveX25519, CurveP256]
+      default-signature-schemes
       Nil
       0
+      tls-feature-policy-default
+
+  -- | Default TLS client configuration: prefers TLS 1.3 with safe-subset TLS 1.2 fallback (`[Tls13, Tls12]`).
+  tls-config-client-default :: TlsConfig
+  tls-config-client-default =
+    tls-config-with-versions [Tls13, Tls12] tls-config-default
+
+  -- | Default TLS server configuration: TLS 1.3 only (`[Tls13]`); TLS 1.2 is off unless explicitly opted in.
+  tls-config-server-default :: TlsConfig
+  tls-config-server-default = tls-config-default
+
+  -- | Strict TLS configuration: TLS 1.3 only with 3072-bit minimum RSA key size and strict hardening policy.
+  tls-config-strict :: TlsConfig
+  tls-config-strict =
+    tls-config-with-feature-policy tls-feature-policy-strict tls-config-default
 
   -- | Set the expected server hostname (used for SNI when non-IP and X.509 hostname verification).
   tls-config-with-server-name :: String -> TlsConfig -> TlsConfig
   tls-config-with-server-name name cfg = case cfg of
-    MkTlsConfig _ roots skip cert suites curves alpn now ->
-      MkTlsConfig name roots skip cert suites curves alpn now
+    MkTlsConfig _ roots skip cert vers suites curves sigs alpn now fp ->
+      MkTlsConfig name roots skip cert vers suites curves sigs alpn now fp
 
   -- | Set the trusted root CA `CertPool` used to verify peer certificates.
   tls-config-with-roots :: CertPool -> TlsConfig -> TlsConfig
   tls-config-with-roots roots cfg = case cfg of
-    MkTlsConfig name _ skip cert suites curves alpn now ->
-      MkTlsConfig name roots skip cert suites curves alpn now
+    MkTlsConfig name _ skip cert vers suites curves sigs alpn now fp ->
+      MkTlsConfig name roots skip cert vers suites curves sigs alpn now fp
 
   -- | Enable or disable certificate chain and hostname verification (testing only).
   tls-config-with-insecure-skip-verify :: Bool -> TlsConfig -> TlsConfig
   tls-config-with-insecure-skip-verify skip cfg = case cfg of
-    MkTlsConfig name roots _ cert suites curves alpn now ->
-      MkTlsConfig name roots skip cert suites curves alpn now
+    MkTlsConfig name roots _ cert vers suites curves sigs alpn now fp ->
+      MkTlsConfig name roots skip cert vers suites curves sigs alpn now fp
 
   -- | Attach a local certificate chain and private key (required for servers, optional for mTLS clients).
   tls-config-with-certificate :: TlsCertificate -> TlsConfig -> TlsConfig
   tls-config-with-certificate cert cfg = case cfg of
-    MkTlsConfig name roots skip _ suites curves alpn now ->
-      MkTlsConfig name roots skip (Some cert) suites curves alpn now
+    MkTlsConfig name roots skip _ vers suites curves sigs alpn now fp ->
+      MkTlsConfig name roots skip (Some cert) vers suites curves sigs alpn now fp
 
-  -- | Override the ordered list of allowed TLS 1.3 cipher suites.
+  -- | Override the ordered list of allowed TLS protocol versions.
+  tls-config-with-versions :: List TlsVersion -> TlsConfig -> TlsConfig
+  tls-config-with-versions vers cfg = case cfg of
+    MkTlsConfig name roots skip cert _ suites curves sigs alpn now fp ->
+      MkTlsConfig name roots skip cert vers suites curves sigs alpn now fp
+
+  -- | Override the ordered list of allowed AEAD cipher suites.
   tls-config-with-cipher-suites :: List TlsCipherSuite -> TlsConfig -> TlsConfig
   tls-config-with-cipher-suites suites cfg = case cfg of
-    MkTlsConfig name roots skip cert _ curves alpn now ->
-      MkTlsConfig name roots skip cert suites curves alpn now
+    MkTlsConfig name roots skip cert vers _ curves sigs alpn now fp ->
+      MkTlsConfig name roots skip cert vers suites curves sigs alpn now fp
 
   -- | Override the ordered list of allowed ECDHE curves.
   tls-config-with-curves :: List TlsCurve -> TlsConfig -> TlsConfig
   tls-config-with-curves curves cfg = case cfg of
-    MkTlsConfig name roots skip cert suites _ alpn now ->
-      MkTlsConfig name roots skip cert suites curves alpn now
+    MkTlsConfig name roots skip cert vers suites _ sigs alpn now fp ->
+      MkTlsConfig name roots skip cert vers suites curves sigs alpn now fp
+
+  -- | Override the ordered list of allowed signature schemes.
+  tls-config-with-signature-schemes :: List TlsSignatureScheme -> TlsConfig -> TlsConfig
+  tls-config-with-signature-schemes sigs cfg = case cfg of
+    MkTlsConfig name roots skip cert vers suites curves _ alpn now fp ->
+      MkTlsConfig name roots skip cert vers suites curves sigs alpn now fp
 
   -- | Set the ordered list of supported ALPN application protocols (e.g. `["h2", "http/1.1"]`).
   tls-config-with-alpn :: List String -> TlsConfig -> TlsConfig
   tls-config-with-alpn alpn cfg = case cfg of
-    MkTlsConfig name roots skip cert suites curves _ now ->
-      MkTlsConfig name roots skip cert suites curves alpn now
+    MkTlsConfig name roots skip cert vers suites curves sigs _ now fp ->
+      MkTlsConfig name roots skip cert vers suites curves sigs alpn now fp
 
   -- | Set the verification wall-clock timestamp in Unix seconds.
   tls-config-with-now :: I64 -> TlsConfig -> TlsConfig
   tls-config-with-now now cfg = case cfg of
-    MkTlsConfig name roots skip cert suites curves alpn _ ->
-      MkTlsConfig name roots skip cert suites curves alpn now
+    MkTlsConfig name roots skip cert vers suites curves sigs alpn _ fp ->
+      MkTlsConfig name roots skip cert vers suites curves sigs alpn now fp
+
+  -- | Override the `TlsFeaturePolicy` hardening flags.
+  tls-config-with-feature-policy :: TlsFeaturePolicy -> TlsConfig -> TlsConfig
+  tls-config-with-feature-policy fp cfg = case cfg of
+    MkTlsConfig name roots skip cert vers suites curves sigs alpn now _ ->
+      MkTlsConfig name roots skip cert vers suites curves sigs alpn now fp
 
   -- | Return the configured server name.
   tls-config-server-name :: TlsConfig -> String
-  tls-config-server-name cfg = case cfg of MkTlsConfig name _ _ _ _ _ _ _ -> name
+  tls-config-server-name cfg = case cfg of MkTlsConfig name _ _ _ _ _ _ _ _ _ _ -> name
 
   -- | Return the configured root CA pool.
   tls-config-roots :: TlsConfig -> CertPool
-  tls-config-roots cfg = case cfg of MkTlsConfig _ roots _ _ _ _ _ _ -> roots
+  tls-config-roots cfg = case cfg of MkTlsConfig _ roots _ _ _ _ _ _ _ _ _ -> roots
 
   -- | Return whether certificate verification is skipped.
   tls-config-insecure-skip-verify :: TlsConfig -> Bool
-  tls-config-insecure-skip-verify cfg = case cfg of MkTlsConfig _ _ skip _ _ _ _ _ -> skip
+  tls-config-insecure-skip-verify cfg = case cfg of MkTlsConfig _ _ skip _ _ _ _ _ _ _ _ -> skip
 
   -- | Return the configured local certificate chain and key, if any.
   tls-config-certificate :: TlsConfig -> Option TlsCertificate
-  tls-config-certificate cfg = case cfg of MkTlsConfig _ _ _ cert _ _ _ _ -> cert
+  tls-config-certificate cfg = case cfg of MkTlsConfig _ _ _ cert _ _ _ _ _ _ _ -> cert
+
+  -- | Return the configured ordered list of allowed TLS versions.
+  tls-config-versions :: TlsConfig -> List TlsVersion
+  tls-config-versions cfg = case cfg of MkTlsConfig _ _ _ _ vers _ _ _ _ _ _ -> vers
 
   -- | Return the configured list of cipher suites.
   tls-config-cipher-suites :: TlsConfig -> List TlsCipherSuite
-  tls-config-cipher-suites cfg = case cfg of MkTlsConfig _ _ _ _ suites _ _ _ -> suites
+  tls-config-cipher-suites cfg = case cfg of MkTlsConfig _ _ _ _ _ suites _ _ _ _ _ -> suites
 
   -- | Return the configured list of ECDHE curves.
   tls-config-curves :: TlsConfig -> List TlsCurve
-  tls-config-curves cfg = case cfg of MkTlsConfig _ _ _ _ _ curves _ _ -> curves
+  tls-config-curves cfg = case cfg of MkTlsConfig _ _ _ _ _ _ curves _ _ _ _ -> curves
+
+  -- | Return the configured list of allowed signature schemes.
+  tls-config-signature-schemes :: TlsConfig -> List TlsSignatureScheme
+  tls-config-signature-schemes cfg = case cfg of MkTlsConfig _ _ _ _ _ _ _ sigs _ _ _ -> sigs
 
   -- | Return the configured list of ALPN protocols.
   tls-config-alpn :: TlsConfig -> List String
-  tls-config-alpn cfg = case cfg of MkTlsConfig _ _ _ _ _ _ alpn _ -> alpn
+  tls-config-alpn cfg = case cfg of MkTlsConfig _ _ _ _ _ _ _ _ alpn _ _ -> alpn
 
   -- | Return the configured Unix timestamp in seconds.
   tls-config-now :: TlsConfig -> I64
-  tls-config-now cfg = case cfg of MkTlsConfig _ _ _ _ _ _ _ now -> now
+  tls-config-now cfg = case cfg of MkTlsConfig _ _ _ _ _ _ _ _ _ now _ -> now
+
+  -- | Return the configured `TlsFeaturePolicy`.
+  tls-config-feature-policy :: TlsConfig -> TlsFeaturePolicy
+  tls-config-feature-policy cfg = case cfg of MkTlsConfig _ _ _ _ _ _ _ _ _ _ fp -> fp
+
+  -- | Filter a list by a predicate, preserving order.
+  filter-list :: forall a. (a -> Bool) -> List a -> List a -> List a
+  filter-list pred xs acc = case xs of
+    Nil -> rev-list acc
+    Cons h t ->
+      if pred h then filter-list pred t (Cons h acc)
+      else filter-list pred t acc
+
+  -- | Subtractive kill-switch: remove `ver` from the configured TLS versions.
+  tls-config-disable-version :: TlsVersion -> TlsConfig -> TlsConfig
+  tls-config-disable-version ver cfg =
+    let next-vers = filter-list (\v -> not (tls-version-equal v ver)) (tls-config-versions cfg) Nil in
+    tls-config-with-versions next-vers cfg
+
+  -- | Subtractive kill-switch: remove `suite` from the configured cipher suites.
+  tls-config-disable-cipher-suite :: TlsCipherSuite -> TlsConfig -> TlsConfig
+  tls-config-disable-cipher-suite suite cfg =
+    let next-suites = filter-list (\s -> not (tls-cipher-suite-equal s suite)) (tls-config-cipher-suites cfg) Nil in
+    tls-config-with-cipher-suites next-suites cfg
+
+  -- | Subtractive kill-switch: remove `curve` from the configured ECDHE curves.
+  tls-config-disable-curve :: TlsCurve -> TlsConfig -> TlsConfig
+  tls-config-disable-curve curve cfg =
+    let next-curves = filter-list (\c -> not (tls-curve-equal c curve)) (tls-config-curves cfg) Nil in
+    tls-config-with-curves next-curves cfg
+
+  -- | Subtractive kill-switch: remove `scheme` from the configured signature schemes.
+  tls-config-disable-signature-scheme :: TlsSignatureScheme -> TlsConfig -> TlsConfig
+  tls-config-disable-signature-scheme scheme cfg =
+    let next-sigs = filter-list (\s -> not (tls-signature-scheme-equal s scheme)) (tls-config-signature-schemes cfg) Nil in
+    tls-config-with-signature-schemes next-sigs cfg
+
+  -- | Return `True` when a signature scheme uses RSA (PSS or PKCS#1 v1.5).
+  scheme-is-rsa :: TlsSignatureScheme -> Bool
+  scheme-is-rsa scheme = case scheme of
+    SigRsaPssRsaeSha256 -> True
+    SigRsaPssRsaeSha384 -> True
+    SigRsaPssRsaeSha512 -> True
+    SigRsaPkcs1Sha256 -> True
+    SigRsaPkcs1Sha384 -> True
+    SigRsaPkcs1Sha512 -> True
+    _ -> False
+
+  -- | Return `True` when a signature scheme is permitted in TLS 1.3 `CertificateVerify` (RFC 8446 section 4.2.3 forbids PKCS#1 v1.5).
+  scheme-allowed-in-tls13 :: TlsSignatureScheme -> Bool
+  scheme-allowed-in-tls13 scheme = case scheme of
+    SigRsaPkcs1Sha256 -> False
+    SigRsaPkcs1Sha384 -> False
+    SigRsaPkcs1Sha512 -> False
+    _ -> True
+
+  -- | Subtractive kill-switch: disable ALL RSA cipher suites and ALL RSA signature schemes in one call.
+  tls-config-disable-rsa :: TlsConfig -> TlsConfig
+  tls-config-disable-rsa cfg =
+    let next-suites = filter-list (\s -> not (tls-cipher-suite-uses-rsa-auth s)) (tls-config-cipher-suites cfg) Nil in
+    let next-sigs = filter-list (\s -> not (scheme-is-rsa s)) (tls-config-signature-schemes cfg) Nil in
+    tls-config-with-signature-schemes next-sigs (tls-config-with-cipher-suites next-suites cfg)
+
+  -- | Subtractive kill-switch: disable all 128-bit cipher suites in one call.
+  tls-config-disable-aes128 :: TlsConfig -> TlsConfig
+  tls-config-disable-aes128 cfg =
+    let next-suites = filter-list (\s -> tls-cipher-suite-key-bits s /= 128) (tls-config-cipher-suites cfg) Nil in
+    tls-config-with-cipher-suites next-suites cfg
+
+  -- | Subtractive kill-switch: disable all ChaCha20-Poly1305 cipher suites in one call.
+  tls-config-disable-chacha20 :: TlsConfig -> TlsConfig
+  tls-config-disable-chacha20 cfg =
+    let next-suites = filter-list (\s -> not (suite-is-chacha20 s)) (tls-config-cipher-suites cfg) Nil in
+    tls-config-with-cipher-suites next-suites cfg
+
+  -- | Subtractive kill-switch: disable a coarse-grained `TlsFeature` on `cfg`.
+  tls-config-disable-feature :: TlsFeature -> TlsConfig -> TlsConfig
+  tls-config-disable-feature feat cfg =
+    let fp = tls-config-feature-policy cfg in
+    case feat of
+      FeatureKeyUpdate ->
+        tls-config-with-feature-policy (TlsFeaturePolicy {
+          fp-require-ems = fp.fp-require-ems,
+          fp-require-reneg-info = fp.fp-require-reneg-info,
+          fp-enforce-downgrade-canary = fp.fp-enforce-downgrade-canary,
+          fp-allow-key-update = False,
+          fp-allow-session-tickets = fp.fp-allow-session-tickets,
+          fp-require-alpn = fp.fp-require-alpn,
+          fp-min-rsa-bits = fp.fp-min-rsa-bits
+        }) cfg
+      FeatureSessionTickets ->
+        tls-config-with-feature-policy (TlsFeaturePolicy {
+          fp-require-ems = fp.fp-require-ems,
+          fp-require-reneg-info = fp.fp-require-reneg-info,
+          fp-enforce-downgrade-canary = fp.fp-enforce-downgrade-canary,
+          fp-allow-key-update = fp.fp-allow-key-update,
+          fp-allow-session-tickets = False,
+          fp-require-alpn = fp.fp-require-alpn,
+          fp-min-rsa-bits = fp.fp-min-rsa-bits
+        }) cfg
+      FeatureRsa -> tls-config-disable-rsa cfg
+      FeatureTls12 -> tls-config-disable-version Tls12 cfg
+      FeatureAes128 -> tls-config-disable-aes128 cfg
+      FeatureChacha20 -> tls-config-disable-chacha20 cfg
+
+  -- | Check whether `suites` contains at least one cipher suite for protocol version `ver`.
+  has-suite-for-version :: TlsVersion -> List TlsCipherSuite -> Bool
+  has-suite-for-version ver suites = case suites of
+    Nil -> False
+    Cons s rest ->
+      if tls-version-equal (tls-cipher-suite-version s) ver then True
+      else has-suite-for-version ver rest
+
+  -- | Check that every enabled version in `vers` has at least one matching cipher suite.
+  all-versions-have-suites :: List TlsVersion -> List TlsCipherSuite -> Bool
+  all-versions-have-suites vers suites = case vers of
+    Nil -> True
+    Cons v rest ->
+      if has-suite-for-version v suites then all-versions-have-suites rest suites
+      else False
+
+  -- | Check whether `sigs` contains at least one TLS 1.3-compatible signature scheme.
+  has-tls13-sig-scheme :: List TlsSignatureScheme -> Bool
+  has-tls13-sig-scheme sigs = case sigs of
+    Nil -> False
+    Cons s rest -> if scheme-allowed-in-tls13 s then True else has-tls13-sig-scheme rest
+
+  -- | Fail-closed startup validator for `TlsConfig`.
+  -- Rejects empty versions, curves, or signature schemes, or any enabled version with zero matching cipher suites.
+  tls-config-validate :: TlsConfig -> Result TlsError Unit
+  tls-config-validate cfg =
+    let vers = tls-config-versions cfg in
+    let suites = tls-config-cipher-suites cfg in
+    let curves = tls-config-curves cfg in
+    let sigs = tls-config-signature-schemes cfg in
+    case vers of
+      Nil -> Err (TlsInvalidConfig "versions list cannot be empty")
+      Cons _ _ -> case suites of
+        Nil -> Err (TlsInvalidConfig "cipher suites list cannot be empty")
+        Cons _ _ -> case curves of
+          Nil -> Err (TlsInvalidConfig "curves list cannot be empty")
+          Cons _ _ -> case sigs of
+            Nil -> Err (TlsInvalidConfig "signature schemes list cannot be empty")
+            Cons _ _ ->
+              if not (all-versions-have-suites vers suites) then
+                Err (TlsInvalidConfig "enabled TLS version has no matching cipher suites")
+              else if version-in-list Tls13 vers && not (has-tls13-sig-scheme sigs) then
+                Err (TlsInvalidConfig "TLS 1.3 enabled with no TLS 1.3-compatible signature schemes")
+              else Ok ()
 
   -- | Snapshot of negotiated parameters for a TLS 1.3 connection.
   data TlsConnectionState where
@@ -609,47 +971,51 @@ module Crypto.Tls where
   tls-out-eof :: forall a. TlsOutput a -> Bool
   tls-out-eof o = case o of MkTlsOutput _ _ _ eof -> eof
 
-  -- | Negotiated 1-RTT traffic key material exported from an established TLS 1.3 connection
+  -- | Negotiated traffic key material exported from an established TLS 1.3 or TLS 1.2 connection
   -- for zero-copy userspace (`Net.Tls.Fast`) or Linux kernel (`Net.Tls.Ktls`) offload.
   data TlsTrafficKeyMaterial where
-    -- | Cipher suite, TX secret/key/IV/seq, and RX secret/key/IV/seq.
-    MkTlsTrafficKeyMaterial :: TlsCipherSuite -> Bytes -> Bytes -> Bytes -> Nat -> Bytes -> Bytes -> Bytes -> Nat -> TlsTrafficKeyMaterial
+    -- | Negotiated version, cipher suite, TX secret/key/IV/seq, and RX secret/key/IV/seq.
+    MkTlsTrafficKeyMaterial :: TlsVersion -> TlsCipherSuite -> Bytes -> Bytes -> Bytes -> Nat -> Bytes -> Bytes -> Bytes -> Nat -> TlsTrafficKeyMaterial
+
+  -- | Return the negotiated `TlsVersion` of exported traffic key material.
+  tls-tkm-version :: TlsTrafficKeyMaterial -> TlsVersion
+  tls-tkm-version m = case m of MkTlsTrafficKeyMaterial v _ _ _ _ _ _ _ _ _ -> v
 
   -- | Return the negotiated cipher suite of exported traffic key material.
   tls-tkm-suite :: TlsTrafficKeyMaterial -> TlsCipherSuite
-  tls-tkm-suite m = case m of MkTlsTrafficKeyMaterial s _ _ _ _ _ _ _ _ -> s
+  tls-tkm-suite m = case m of MkTlsTrafficKeyMaterial _ s _ _ _ _ _ _ _ _ -> s
 
   -- | Return the active transmit traffic secret of exported traffic key material.
   tls-tkm-tx-secret :: TlsTrafficKeyMaterial -> Bytes
-  tls-tkm-tx-secret m = case m of MkTlsTrafficKeyMaterial _ s _ _ _ _ _ _ _ -> s
+  tls-tkm-tx-secret m = case m of MkTlsTrafficKeyMaterial _ _ s _ _ _ _ _ _ _ -> s
 
   -- | Return the active transmit AEAD key bytes of exported traffic key material.
   tls-tkm-tx-key :: TlsTrafficKeyMaterial -> Bytes
-  tls-tkm-tx-key m = case m of MkTlsTrafficKeyMaterial _ _ k _ _ _ _ _ _ -> k
+  tls-tkm-tx-key m = case m of MkTlsTrafficKeyMaterial _ _ _ k _ _ _ _ _ _ -> k
 
-  -- | Return the active transmit 12-byte static IV of exported traffic key material.
+  -- | Return the active transmit static IV (12 bytes for TLS 1.3 / TLS 1.2 ChaCha20, 4-byte fixed IV for TLS 1.2 AES-GCM).
   tls-tkm-tx-iv :: TlsTrafficKeyMaterial -> Bytes
-  tls-tkm-tx-iv m = case m of MkTlsTrafficKeyMaterial _ _ _ iv _ _ _ _ _ -> iv
+  tls-tkm-tx-iv m = case m of MkTlsTrafficKeyMaterial _ _ _ _ iv _ _ _ _ _ -> iv
 
   -- | Return the next transmit record sequence number of exported traffic key material.
   tls-tkm-tx-seq :: TlsTrafficKeyMaterial -> Nat
-  tls-tkm-tx-seq m = case m of MkTlsTrafficKeyMaterial _ _ _ _ seq _ _ _ _ -> seq
+  tls-tkm-tx-seq m = case m of MkTlsTrafficKeyMaterial _ _ _ _ _ seq _ _ _ _ -> seq
 
   -- | Return the active receive traffic secret of exported traffic key material.
   tls-tkm-rx-secret :: TlsTrafficKeyMaterial -> Bytes
-  tls-tkm-rx-secret m = case m of MkTlsTrafficKeyMaterial _ _ _ _ _ s _ _ _ -> s
+  tls-tkm-rx-secret m = case m of MkTlsTrafficKeyMaterial _ _ _ _ _ _ s _ _ _ -> s
 
   -- | Return the active receive AEAD key bytes of exported traffic key material.
   tls-tkm-rx-key :: TlsTrafficKeyMaterial -> Bytes
-  tls-tkm-rx-key m = case m of MkTlsTrafficKeyMaterial _ _ _ _ _ _ k _ _ -> k
+  tls-tkm-rx-key m = case m of MkTlsTrafficKeyMaterial _ _ _ _ _ _ _ k _ _ -> k
 
-  -- | Return the active receive 12-byte static IV of exported traffic key material.
+  -- | Return the active receive static IV (12 bytes for TLS 1.3 / TLS 1.2 ChaCha20, 4-byte fixed IV for TLS 1.2 AES-GCM).
   tls-tkm-rx-iv :: TlsTrafficKeyMaterial -> Bytes
-  tls-tkm-rx-iv m = case m of MkTlsTrafficKeyMaterial _ _ _ _ _ _ _ iv _ -> iv
+  tls-tkm-rx-iv m = case m of MkTlsTrafficKeyMaterial _ _ _ _ _ _ _ _ iv _ -> iv
 
   -- | Return the next receive record sequence number of exported traffic key material.
   tls-tkm-rx-seq :: TlsTrafficKeyMaterial -> Nat
-  tls-tkm-rx-seq m = case m of MkTlsTrafficKeyMaterial _ _ _ _ _ _ _ _ seq -> seq
+  tls-tkm-rx-seq m = case m of MkTlsTrafficKeyMaterial _ _ _ _ _ _ _ _ _ seq -> seq
 
   -- ---------------------------------------------------------------------
   -- Byte, integer, and list helpers.
@@ -744,6 +1110,24 @@ module Crypto.Tls where
     Nil -> False
     Cons h t -> if h == x then True else str-in-list x t
 
+  -- | Decode a 64-bit big-endian unsigned integer at offset `pos`.
+  read-u64-be :: Bytes -> Nat -> U64
+  read-u64-be buf pos = read-u64-be-loop buf pos 0 0
+
+  -- | Tail-recursive 64-bit big-endian decoder.
+  read-u64-be-loop :: Bytes -> Nat -> Nat -> U64 -> U64
+  read-u64-be-loop buf pos i acc =
+    if i >= 8 then acc
+    else
+      let b = u8-to-u64 (nat-u8 (at buf (pos + i))) in
+      read-u64-be-loop buf pos (i + 1) (bit-or-u64 (wrapping-shl-u64 acc 8) b)
+
+  -- | Check whether a `TlsVersion` appears in a list.
+  version-in-list :: TlsVersion -> List TlsVersion -> Bool
+  version-in-list x xs = case xs of
+    Nil -> False
+    Cons h t -> if tls-version-equal h x then True else version-in-list x t
+
   -- | Check whether a `TlsCipherSuite` appears in a list.
   suite-in-list :: TlsCipherSuite -> List TlsCipherSuite -> Bool
   suite-in-list x xs = case xs of
@@ -793,6 +1177,16 @@ module Crypto.Tls where
   suite-is-sha384 :: TlsCipherSuite -> Bool
   suite-is-sha384 suite = case suite of
     TlsAes256GcmSha384 -> True
+    TlsEcdheEcdsaWithAes256GcmSha384 -> True
+    TlsEcdheRsaWithAes256GcmSha384 -> True
+    _ -> False
+
+  -- | Return `True` if the cipher suite uses ChaCha20-Poly1305 rather than AES-GCM.
+  suite-is-chacha20 :: TlsCipherSuite -> Bool
+  suite-is-chacha20 suite = case suite of
+    TlsChacha20Poly1305Sha256 -> True
+    TlsEcdheEcdsaWithChacha20Poly1305Sha256 -> True
+    TlsEcdheRsaWithChacha20Poly1305Sha256 -> True
     _ -> False
 
   -- | Return the digest length in bytes (32 for SHA-256, 48 for SHA-384).
@@ -801,10 +1195,11 @@ module Crypto.Tls where
 
   -- | Return the AEAD symmetric key length in bytes (16 for AES-128-GCM, 32 otherwise).
   suite-key-len :: TlsCipherSuite -> Nat
-  suite-key-len suite = case suite of
-    TlsAes128GcmSha256 -> 16
-    TlsAes256GcmSha384 -> 32
-    TlsChacha20Poly1305Sha256 -> 32
+  suite-key-len suite = if tls-cipher-suite-key-bits suite == 128 then 16 else 32
+
+  -- | Return the TLS 1.2 AEAD fixed IV length in bytes (4 for AES-GCM, 12 for ChaCha20-Poly1305).
+  suite-tls12-iv-len :: TlsCipherSuite -> Nat
+  suite-tls12-iv-len suite = if suite-is-chacha20 suite then 12 else 4
 
   -- | Compute the transcript hash using the cipher suite's hash function.
   suite-hash :: TlsCipherSuite -> Bytes -> Bytes
@@ -939,6 +1334,75 @@ module Crypto.Tls where
               Ok exp-master -> Ok (master, c-ap, s-ap, exp-master)
 
   -- ---------------------------------------------------------------------
+  -- RFC 5246 section 5 TLS 1.2 PRF & Key Schedule (SHA-256 and SHA-384).
+  -- ---------------------------------------------------------------------
+
+  -- | Tail-recursive `P_hash(secret, seed)` expansion for RFC 5246 section 5 TLS 1.2 PRF.
+  p-hash-loop :: Bool -> Bytes -> Bytes -> Bytes -> Nat -> Nat -> List Bytes -> Bytes
+  p-hash-loop use-sha384 secret seed prev-a produced out-len acc =
+    if produced >= out-len then slice (bytes-concat (rev-list acc)) 0 out-len
+    else
+      let next-a = if use-sha384 then hmac-sha384 secret prev-a else hmac-tag (hmac-key HmacSha256 secret) prev-a in
+      let block = if use-sha384 then hmac-sha384 secret (join2 next-a seed) else hmac-tag (hmac-key HmacSha256 secret) (join2 next-a seed) in
+      p-hash-loop use-sha384 secret seed next-a (produced + bytes-len block) out-len (Cons block acc)
+
+  -- | RFC 5246 section 5 TLS 1.2 PRF with HMAC-SHA-256 (`P_SHA256(secret, label || seed)`).
+  tls12-prf-sha256 :: Bytes -> String -> Bytes -> Nat -> Bytes
+  tls12-prf-sha256 secret label seed out-len =
+    if out-len == 0 then bytes-new 0
+    else
+      let full-seed = join2 (string-to-bytes label) seed in
+      p-hash-loop False secret full-seed full-seed 0 out-len Nil
+
+  -- | RFC 5246 section 5 TLS 1.2 PRF with HMAC-SHA-384 (`P_SHA384(secret, label || seed)`).
+  tls12-prf-sha384 :: Bytes -> String -> Bytes -> Nat -> Bytes
+  tls12-prf-sha384 secret label seed out-len =
+    if out-len == 0 then bytes-new 0
+    else
+      let full-seed = join2 (string-to-bytes label) seed in
+      p-hash-loop True secret full-seed full-seed 0 out-len Nil
+
+  -- | Dispatch the RFC 5246 TLS 1.2 PRF matching the cipher suite's hash function.
+  tls12-prf :: TlsCipherSuite -> Bytes -> String -> Bytes -> Nat -> Bytes
+  tls12-prf suite secret label seed out-len =
+    if suite-is-sha384 suite then tls12-prf-sha384 secret label seed out-len
+    else tls12-prf-sha256 secret label seed out-len
+
+  -- | Derive the 48-byte TLS 1.2 `master_secret` using RFC 7627 Extended Master Secret (when `use-ems`) or RFC 5246 standard derivation.
+  tls12-derive-master-secret :: TlsCipherSuite -> Bytes -> Bool -> Bytes -> Bytes -> Bytes -> Bytes
+  tls12-derive-master-secret suite pms use-ems ch-rand sh-rand transcript-hash =
+    if use-ems then
+      tls12-prf suite pms "extended master secret" transcript-hash 48
+    else
+      tls12-prf suite pms "master secret" (join2 ch-rand sh-rand) 48
+
+  -- | Expand TLS 1.2 AEAD traffic keys `(client_key, server_key, client_iv, server_iv)` from `master_secret`.
+  tls12-derive-keys :: TlsCipherSuite -> Bytes -> Bytes -> Bytes -> (Bytes, Bytes, Bytes, Bytes)
+  tls12-derive-keys suite master ch-rand sh-rand =
+    let klen = suite-key-len suite in
+    let ivlen = suite-tls12-iv-len suite in
+    let total = klen + klen + ivlen + ivlen in
+    let kb = tls12-prf suite master "key expansion" (join2 sh-rand ch-rand) total in
+    let c-key = slice kb 0 klen in
+    let s-key = slice kb klen (klen + klen) in
+    let c-iv = slice kb (klen + klen) (klen + klen + ivlen) in
+    let s-iv = slice kb (klen + klen + ivlen) total in
+    (c-key, s-key, c-iv, s-iv)
+
+  -- | Compute the 12-byte RFC 5246 section 7.4.9 TLS 1.2 `Finished` verify_data.
+  tls12-finished-verify-data :: TlsCipherSuite -> Bytes -> Bool -> Bytes -> Bytes
+  tls12-finished-verify-data suite master is-server transcript-hash =
+    let label = if is-server then "server finished" else "client finished" in
+    tls12-prf suite master label transcript-hash 12
+
+  -- | Compute RFC 5705 TLS 1.2 exporter keying material.
+  tls12-export-keying-material :: TlsCipherSuite -> Bytes -> Bytes -> Bytes -> String -> Bytes -> Nat -> Bytes
+  tls12-export-keying-material suite master ch-rand sh-rand label context out-len =
+    let base-seed = join2 ch-rand sh-rand in
+    let seed = if bytes-len context == 0 then base-seed else bytes-concat [base-seed, u16-be (bytes-len context), context] in
+    tls12-prf suite master label seed out-len
+
+  -- ---------------------------------------------------------------------
   -- RFC 8446 section 5.2 & 5.3 Record AEAD protection.
   -- ---------------------------------------------------------------------
 
@@ -979,26 +1443,45 @@ module Crypto.Tls where
     TrafficPlain :: TlsTrafficCipher
     -- | Active TLS 1.3 AEAD state: suite, traffic secret, key, cached GCM (if AES), IV, and 64-bit sequence number.
     TrafficAead :: TlsCipherSuite -> Bytes -> Bytes -> Option Gcm -> Bytes -> Nat -> TlsTrafficCipher
+    -- | Active TLS 1.2 AEAD state: suite, key, cached GCM (if AES), fixed IV (4B AES-GCM or 12B ChaCha20), and 64-bit sequence number.
+    TrafficAead12 :: TlsCipherSuite -> Bytes -> Option Gcm -> Bytes -> Nat -> TlsTrafficCipher
 
-  -- | Construct an active `TlsTrafficCipher` from a cipher suite and traffic secret.
+  -- | Construct an active TLS 1.3 `TlsTrafficCipher` from a cipher suite and traffic secret.
   make-traffic-cipher :: TlsCipherSuite -> Bytes -> Result TlsError TlsTrafficCipher
   make-traffic-cipher suite secret = case tls-traffic-keys suite secret of
     Err e -> Err e
-    Ok (key, iv) -> case suite of
-      TlsChacha20Poly1305Sha256 -> Ok (TrafficAead suite secret key None iv 0)
-      _ -> case aes-key key of
+    Ok (key, iv) ->
+      if suite-is-chacha20 suite then Ok (TrafficAead suite secret key None iv 0)
+      else case aes-key key of
         Err _ -> Err (TlsProtocolError AlertInternalError "invalid AES traffic key length")
         Ok ak -> Ok (TrafficAead suite secret key (Some (gcm (aes-cipher ak))) iv 0)
 
-  -- | Advance a `TlsTrafficCipher` via RFC 8446 section 7.2 key update, resetting sequence number to 0.
+  -- | Construct an active TLS 1.2 `TlsTrafficCipher` from a cipher suite, key, fixed IV, and starting sequence number.
+  make-traffic-cipher-tls12 :: TlsCipherSuite -> Bytes -> Bytes -> Nat -> Result TlsError TlsTrafficCipher
+  make-traffic-cipher-tls12 suite key fixed-iv seq =
+    if bytes-len key /= suite-key-len suite || bytes-len fixed-iv /= suite-tls12-iv-len suite then
+      Err (TlsInvalidConfig "invalid TLS 1.2 traffic key or IV length")
+    else if suite-is-chacha20 suite then
+      Ok (TrafficAead12 suite key None fixed-iv seq)
+    else case aes-key key of
+      Err _ -> Err (TlsProtocolError AlertInternalError "invalid AES traffic key length")
+      Ok ak -> Ok (TrafficAead12 suite key (Some (gcm (aes-cipher ak))) fixed-iv seq)
+
+  -- | Advance a TLS 1.3 `TlsTrafficCipher` via RFC 8446 section 7.2 key update, resetting sequence number to 0.
   update-traffic-cipher :: TlsTrafficCipher -> Result TlsError TlsTrafficCipher
   update-traffic-cipher tc = case tc of
     TrafficPlain -> Err (TlsProtocolError AlertInternalError "cannot update plaintext traffic state")
+    TrafficAead12 _ _ _ _ _ -> Err (TlsProtocolError AlertInternalError "KeyUpdate is not supported in TLS 1.2")
     TrafficAead suite secret _ _ _ _ -> case tls-update-traffic-secret suite secret of
       Err e -> Err e
       Ok next-secret -> make-traffic-cipher suite next-secret
 
-  -- | Seal an inner plaintext with a cached `TlsTrafficCipher`, returning the updated cipher and wire record.
+  -- | Build the 13-byte TLS 1.2 AEAD additional data: `seq (8B BE) || type (1B) || 0x03 0x03 || plaintext_len (2B BE)`.
+  tls12-aead-aad :: Nat -> Nat -> Nat -> Bytes
+  tls12-aead-aad seq ctype pt-len =
+    bytes-concat [u64-be seq, bytes-from-u8s [nat-u8 ctype, 3, 3], u16-be pt-len]
+
+  -- | Seal a plaintext record with a cached `TlsTrafficCipher`, returning the updated cipher and wire record.
   seal-with-cipher :: TlsTrafficCipher -> Nat -> Bytes -> Result TlsError (TlsTrafficCipher, Bytes)
   seal-with-cipher tc inner-type plaintext = case tc of
     TrafficPlain -> Err (TlsProtocolError AlertInternalError "encrypt requested in plaintext state")
@@ -1017,8 +1500,34 @@ module Crypto.Tls where
           Ok ct ->
             let next-tc = TrafficAead suite secret key maybe-gcm iv (seq + 1) in
             Ok (next-tc, bytes-concat [aad, ct])
+    TrafficAead12 suite key maybe-gcm fixed-iv seq ->
+      if seq >= tls-max-record-seq then Err TlsSeqOverflow
+      else if inner-type == 0 || inner-type > 255 then
+        Err (TlsProtocolError AlertInternalError "invalid record content type")
+      else if bytes-len plaintext > tls-record-max-plaintext then Err (TlsRecordOverflow (bytes-len plaintext))
+      else
+        let pt-len = bytes-len plaintext in
+        let aad = tls12-aead-aad seq inner-type pt-len in
+        if suite-is-chacha20 suite then
+          let nonce = tls-record-nonce fixed-iv seq in
+          case aead-seal-cached suite key maybe-gcm nonce plaintext aad of
+            Err e -> Err e
+            Ok ct ->
+              let hdr = bytes-concat [bytes-from-u8s [nat-u8 inner-type, 3, 3], u16-be (bytes-len ct)] in
+              let next-tc = TrafficAead12 suite key maybe-gcm fixed-iv (seq + 1) in
+              Ok (next-tc, bytes-concat [hdr, ct])
+        else
+          let explicit-nonce = u64-be seq in
+          let nonce = join2 fixed-iv explicit-nonce in
+          case aead-seal-cached suite key maybe-gcm nonce plaintext aad of
+            Err e -> Err e
+            Ok ct ->
+              let wire-body = join2 explicit-nonce ct in
+              let hdr = bytes-concat [bytes-from-u8s [nat-u8 inner-type, 3, 3], u16-be (bytes-len wire-body)] in
+              let next-tc = TrafficAead12 suite key maybe-gcm fixed-iv (seq + 1) in
+              Ok (next-tc, bytes-concat [hdr, wire-body])
 
-  -- | Open a single encrypted TLS record body (5-byte header `aad` + ciphertext) using a cached `TlsTrafficCipher`.
+  -- | Open a single encrypted TLS 1.3 or TLS 1.2 record body (`5B hdr` + body) using a cached `TlsTrafficCipher`.
   open-with-cipher :: TlsTrafficCipher -> Bytes -> Bytes -> Result TlsError (TlsTrafficCipher, Nat, Bytes)
   open-with-cipher tc aad ct = case tc of
     TrafficPlain -> Err (TlsProtocolError AlertInternalError "decrypt requested in plaintext state")
@@ -1039,14 +1548,47 @@ module Crypto.Tls where
                 else
                   let next-tc = TrafficAead suite secret key maybe-gcm iv (seq + 1) in
                   Ok (next-tc, inner-type, content)
+    TrafficAead12 suite key maybe-gcm fixed-iv seq ->
+      if seq >= tls-max-record-seq then Err TlsSeqOverflow
+      else
+        let ctype = at aad 0 in
+        if suite-is-chacha20 suite then
+          if bytes-len ct < 16 then Err TlsBadRecordMac
+          else
+            let pt-len = sub-sat (bytes-len ct) 16 in
+            if pt-len > tls-record-max-plaintext then Err (TlsRecordOverflow pt-len)
+            else
+              let aad13 = tls12-aead-aad seq ctype pt-len in
+              let nonce = tls-record-nonce fixed-iv seq in
+              case aead-open-cached suite key maybe-gcm nonce ct aad13 of
+                Err e -> Err e
+                Ok pt ->
+                  let next-tc = TrafficAead12 suite key maybe-gcm fixed-iv (seq + 1) in
+                  Ok (next-tc, ctype, pt)
+        else
+          if bytes-len ct < 24 then Err TlsBadRecordMac
+          else
+            let pt-len = sub-sat (bytes-len ct) 24 in
+            if pt-len > tls-record-max-plaintext then Err (TlsRecordOverflow pt-len)
+            else
+              let explicit-nonce = slice ct 0 8 in
+              let enc-and-tag = slice ct 8 (bytes-len ct) in
+              let aad13 = tls12-aead-aad seq ctype pt-len in
+              let nonce = join2 fixed-iv explicit-nonce in
+              case aead-open-cached suite key maybe-gcm nonce enc-and-tag aad13 of
+                Err e -> Err e
+                Ok pt ->
+                  let next-tc = TrafficAead12 suite key maybe-gcm fixed-iv (seq + 1) in
+                  Ok (next-tc, ctype, pt)
 
   -- | Encrypt plaintext under the cached AEAD primitive.
   aead-seal-cached :: TlsCipherSuite -> Bytes -> Option Gcm -> Bytes -> Bytes -> Bytes -> Result TlsError Bytes
-  aead-seal-cached suite key maybe-gcm nonce pt aad = case suite of
-    TlsChacha20Poly1305Sha256 -> case chacha20poly1305-seal key nonce pt aad of
-      Ok ct -> Ok ct
-      Err _ -> Err (TlsProtocolError AlertInternalError "ChaCha20-Poly1305 seal failed")
-    _ -> case maybe-gcm of
+  aead-seal-cached suite key maybe-gcm nonce pt aad =
+    if suite-is-chacha20 suite then
+      case chacha20poly1305-seal key nonce pt aad of
+        Ok ct -> Ok ct
+        Err _ -> Err (TlsProtocolError AlertInternalError "ChaCha20-Poly1305 seal failed")
+    else case maybe-gcm of
       Some g -> case gcm-seal g nonce pt aad of
         Ok ct -> Ok ct
         Err _ -> Err (TlsProtocolError AlertInternalError "AES-GCM seal failed")
@@ -1054,11 +1596,12 @@ module Crypto.Tls where
 
   -- | Decrypt ciphertext under the cached AEAD primitive.
   aead-open-cached :: TlsCipherSuite -> Bytes -> Option Gcm -> Bytes -> Bytes -> Bytes -> Result TlsError Bytes
-  aead-open-cached suite key maybe-gcm nonce ct aad = case suite of
-    TlsChacha20Poly1305Sha256 -> case chacha20poly1305-open key nonce ct aad of
-      Ok pt -> Ok pt
-      Err _ -> Err TlsBadRecordMac
-    _ -> case maybe-gcm of
+  aead-open-cached suite key maybe-gcm nonce ct aad =
+    if suite-is-chacha20 suite then
+      case chacha20poly1305-open key nonce ct aad of
+        Ok pt -> Ok pt
+        Err _ -> Err TlsBadRecordMac
+    else case maybe-gcm of
       Some g -> case gcm-open g nonce ct aad of
         Ok pt -> Ok pt
         Err _ -> Err TlsBadRecordMac
@@ -1104,16 +1647,40 @@ module Crypto.Tls where
           Err e -> Err e
           Ok (_, inner-type, content) -> Ok (inner-type, content)
 
-  -- | Build a one-shot `TlsTrafficCipher` for standalone `tls-record-seal` / `tls-record-open`.
+  -- | Build a one-shot TLS 1.3 `TlsTrafficCipher` for standalone `tls-record-seal` / `tls-record-open`.
   build-one-shot-cipher :: TlsCipherSuite -> Bytes -> Bytes -> Nat -> Result TlsError TlsTrafficCipher
   build-one-shot-cipher suite key iv seq =
     if bytes-len key /= suite-key-len suite || bytes-len iv /= 12 then
       Err (TlsInvalidConfig "invalid traffic key or IV length")
-    else case suite of
-      TlsChacha20Poly1305Sha256 -> Ok (TrafficAead suite (bytes-new 0) key None iv seq)
-      _ -> case aes-key key of
-        Err _ -> Err (TlsInvalidConfig "invalid AES key")
-        Ok ak -> Ok (TrafficAead suite (bytes-new 0) key (Some (gcm (aes-cipher ak))) iv seq)
+    else if suite-is-chacha20 suite then
+      Ok (TrafficAead suite (bytes-new 0) key None iv seq)
+    else case aes-key key of
+      Err _ -> Err (TlsInvalidConfig "invalid AES key")
+      Ok ak -> Ok (TrafficAead suite (bytes-new 0) key (Some (gcm (aes-cipher ak))) iv seq)
+
+  -- | Seal a single TLS 1.2 AEAD record (RFC 5288 AES-GCM with 8B explicit nonce, or RFC 7905 ChaCha20-Poly1305).
+  tls12-record-seal :: TlsCipherSuite -> Bytes -> Bytes -> Nat -> Nat -> Bytes -> Result TlsError Bytes
+  tls12-record-seal suite key fixed-iv seq content-type plaintext =
+    case make-traffic-cipher-tls12 suite key fixed-iv seq of
+      Err e -> Err e
+      Ok tc -> case seal-with-cipher tc content-type plaintext of
+        Err e -> Err e
+        Ok (_, wire) -> Ok wire
+
+  -- | Open a single TLS 1.2 AEAD record (5-byte header + optional 8B explicit nonce + ciphertext + 16B tag).
+  tls12-record-open :: TlsCipherSuite -> Bytes -> Bytes -> Nat -> Bytes -> Result TlsError (Nat, Bytes)
+  tls12-record-open suite key fixed-iv seq wire =
+    if bytes-len wire < 21 then Err (TlsProtocolError AlertDecodeError "encrypted TLS 1.2 record too short")
+    else if at wire 1 /= 3 || at wire 2 /= 3 then Err (TlsProtocolError AlertIllegalParameter "invalid TLS 1.2 record version")
+    else
+      let declared = read-u16-be wire 3 in
+      let body-len = sub-sat (bytes-len wire) 5 in
+      if declared /= body-len then Err (TlsProtocolError AlertDecodeError "TLS 1.2 record length mismatch")
+      else case make-traffic-cipher-tls12 suite key fixed-iv seq of
+        Err e -> Err e
+        Ok tc -> case open-with-cipher tc (slice wire 0 5) (slice wire 5 (bytes-len wire)) of
+          Err e -> Err e
+          Ok (_, ctype, content) -> Ok (ctype, content)
 
   -- | Seal an arbitrary-length payload into one or more `<= 16384`-byte encrypted TLS records.
   seal-chunked :: TlsTrafficCipher -> Nat -> Bytes -> Result TlsError (TlsTrafficCipher, Bytes)
@@ -1222,10 +1789,18 @@ module Crypto.Tls where
   -- CertificateVerify signing & verification (RFC 8446 section 4.4.3).
   -- ---------------------------------------------------------------------
 
-  -- | Default ordered list of supported signature schemes advertised in `signature_algorithms`.
+  -- | Default ordered list of supported signature schemes advertised in `signature_algorithms` (SHA-256/384/512 and Ed25519 only; zero SHA-1/MD5).
   default-signature-schemes :: List TlsSignatureScheme
   default-signature-schemes =
-    [SigEd25519, SigEcdsaSecp256r1Sha256, SigRsaPssRsaeSha256, SigRsaPssRsaeSha384, SigRsaPssRsaeSha512]
+    [ SigEd25519
+    , SigEcdsaSecp256r1Sha256
+    , SigRsaPssRsaeSha256
+    , SigRsaPssRsaeSha384
+    , SigRsaPssRsaeSha512
+    , SigRsaPkcs1Sha256
+    , SigRsaPkcs1Sha384
+    , SigRsaPkcs1Sha512
+    ]
 
   -- | Build the RFC 8446 section 4.4.3 signed content: 64 spaces || context || 0x00 || transcript_hash.
   cert-verify-content :: Bool -> Bytes -> Bytes
@@ -1234,7 +1809,7 @@ module Crypto.Tls where
     let ctx = string-to-bytes (if is-server then "TLS 1.3, server CertificateVerify" else "TLS 1.3, client CertificateVerify") in
     bytes-concat [spaces, ctx, bytes-from-u8s [0], transcript-hash]
 
-  -- | Return the preferred signature schemes compatible with a `PrivateKey`.
+  -- | Return the preferred TLS 1.3 signature schemes compatible with a `PrivateKey`.
   schemes-for-private-key :: PrivateKey -> List TlsSignatureScheme
   schemes-for-private-key priv = case priv of
     PrivEd25519 _ -> [SigEd25519]
@@ -1242,10 +1817,90 @@ module Crypto.Tls where
     PrivRsa _ -> [SigRsaPssRsaeSha256, SigRsaPssRsaeSha384, SigRsaPssRsaeSha512]
     PrivX25519 _ -> Nil
 
+  -- | Return the preferred TLS 1.2 signature schemes compatible with a `PrivateKey` (PSS and SHA-256/384/512 PKCS#1 v1.5; zero SHA-1).
+  schemes-for-private-key-tls12 :: PrivateKey -> List TlsSignatureScheme
+  schemes-for-private-key-tls12 priv = case priv of
+    PrivEd25519 _ -> [SigEd25519]
+    PrivP256 _ -> [SigEcdsaSecp256r1Sha256]
+    PrivRsa _ -> [SigRsaPssRsaeSha256, SigRsaPssRsaeSha384, SigRsaPssRsaeSha512, SigRsaPkcs1Sha256, SigRsaPkcs1Sha384, SigRsaPkcs1Sha512]
+    PrivX25519 _ -> Nil
+
   -- | Select the first signature scheme compatible with `priv` that also appears in `peer-offered`.
   choose-signature-scheme :: PrivateKey -> List TlsSignatureScheme -> Option TlsSignatureScheme
   choose-signature-scheme priv peer-offered =
     first-matching-scheme (schemes-for-private-key priv) peer-offered
+
+  -- | Select the first signature scheme compatible with `priv`, allowed by local `policy-schemes`, and offered by `peer-offered`.
+  choose-signature-scheme-policy :: Bool -> PrivateKey -> List TlsSignatureScheme -> List TlsSignatureScheme -> Option TlsSignatureScheme
+  choose-signature-scheme-policy is-tls12 priv policy-schemes peer-offered =
+    let key-schemes = if is-tls12 then schemes-for-private-key-tls12 priv else schemes-for-private-key priv in
+    let allowed = filter-list (\s -> scheme-in-list s policy-schemes && (is-tls12 || scheme-allowed-in-tls13 s)) key-schemes Nil in
+    first-matching-scheme allowed peer-offered
+
+  -- | Sign raw TLS 1.2 `ServerKeyExchange` parameters (`client_random || server_random || ecdh_params`) with `priv` under `scheme`.
+  sign-tls12-ske :: PrivateKey -> TlsSignatureScheme -> Bytes -> Bytes -> Result TlsError Bytes
+  sign-tls12-ske priv scheme signed-data salt-seed = case (priv, scheme) of
+    (PrivEd25519 k, SigEd25519) -> Ok (ed25519-sign k signed-data)
+    (PrivP256 k, SigEcdsaSecp256r1Sha256) ->
+      case ecdsa-sign-der-hedged k (sha256-sum signed-data) (slice salt-seed 0 32) of
+        Ok sig -> Ok sig
+        Err _ -> Err (TlsProtocolError AlertInternalError "TLS 1.2 ECDSA signing failed")
+    (PrivRsa k, SigRsaPssRsaeSha256) ->
+      case rsa-sign-pss k RsaSha256 (sha256-sum signed-data) PssSaltEqualsHash (slice salt-seed 0 32) of
+        Ok sig -> Ok sig
+        Err _ -> Err (TlsProtocolError AlertInternalError "TLS 1.2 RSA-PSS-SHA256 signing failed")
+    (PrivRsa k, SigRsaPssRsaeSha384) ->
+      case rsa-sign-pss k RsaSha384 (sha384-sum signed-data) PssSaltEqualsHash (slice salt-seed 0 48) of
+        Ok sig -> Ok sig
+        Err _ -> Err (TlsProtocolError AlertInternalError "TLS 1.2 RSA-PSS-SHA384 signing failed")
+    (PrivRsa k, SigRsaPssRsaeSha512) ->
+      case rsa-sign-pss k RsaSha512 (sha512-sum signed-data) PssSaltEqualsHash (slice salt-seed 0 64) of
+        Ok sig -> Ok sig
+        Err _ -> Err (TlsProtocolError AlertInternalError "TLS 1.2 RSA-PSS-SHA512 signing failed")
+    (PrivRsa k, SigRsaPkcs1Sha256) ->
+      case rsa-sign-pkcs1v15 k RsaSha256 (sha256-sum signed-data) of
+        Ok sig -> Ok sig
+        Err _ -> Err (TlsProtocolError AlertInternalError "TLS 1.2 RSA-PKCS1-SHA256 signing failed")
+    (PrivRsa k, SigRsaPkcs1Sha384) ->
+      case rsa-sign-pkcs1v15 k RsaSha384 (sha384-sum signed-data) of
+        Ok sig -> Ok sig
+        Err _ -> Err (TlsProtocolError AlertInternalError "TLS 1.2 RSA-PKCS1-SHA384 signing failed")
+    (PrivRsa k, SigRsaPkcs1Sha512) ->
+      case rsa-sign-pkcs1v15 k RsaSha512 (sha512-sum signed-data) of
+        Ok sig -> Ok sig
+        Err _ -> Err (TlsProtocolError AlertInternalError "TLS 1.2 RSA-PKCS1-SHA512 signing failed")
+    _ -> Err TlsNoCommonSignatureScheme
+
+  -- | Verify a TLS 1.2 `ServerKeyExchange` signature against the server leaf certificate public key.
+  verify-tls12-ske :: PublicKey -> TlsSignatureScheme -> Bytes -> Bytes -> Bool
+  verify-tls12-ske pub scheme signed-data sig = case (pub, scheme) of
+    (PubEd25519 k, SigEd25519) -> ed25519-verify (ed25519-public-key-bytes k) signed-data sig
+    (PubP256 k, SigEcdsaSecp256r1Sha256) -> ecdsa-verify-der k (sha256-sum signed-data) sig
+    (PubRsa k, SigRsaPssRsaeSha256) ->
+      case rsa-verify-pss k RsaSha256 (sha256-sum signed-data) sig PssSaltEqualsHash of
+        Ok _ -> True
+        Err _ -> False
+    (PubRsa k, SigRsaPssRsaeSha384) ->
+      case rsa-verify-pss k RsaSha384 (sha384-sum signed-data) sig PssSaltEqualsHash of
+        Ok _ -> True
+        Err _ -> False
+    (PubRsa k, SigRsaPssRsaeSha512) ->
+      case rsa-verify-pss k RsaSha512 (sha512-sum signed-data) sig PssSaltEqualsHash of
+        Ok _ -> True
+        Err _ -> False
+    (PubRsa k, SigRsaPkcs1Sha256) ->
+      case rsa-verify-pkcs1v15 k RsaSha256 (sha256-sum signed-data) sig of
+        Ok _ -> True
+        Err _ -> False
+    (PubRsa k, SigRsaPkcs1Sha384) ->
+      case rsa-verify-pkcs1v15 k RsaSha384 (sha384-sum signed-data) sig of
+        Ok _ -> True
+        Err _ -> False
+    (PubRsa k, SigRsaPkcs1Sha512) ->
+      case rsa-verify-pkcs1v15 k RsaSha512 (sha512-sum signed-data) sig of
+        Ok _ -> True
+        Err _ -> False
+    _ -> False
 
   -- | Find the first scheme in `mine` also in `offered`.
   first-matching-scheme :: List TlsSignatureScheme -> List TlsSignatureScheme -> Option TlsSignatureScheme
@@ -1376,9 +2031,32 @@ module Crypto.Tls where
     Nil -> rev-list acc
     Cons s rest -> map-suite-ids rest (Cons (tls-cipher-suite-id s) acc)
 
-  -- | Encode ClientHello `supported_versions` extension (`0x002b`) advertising TLS 1.3 only.
-  encode-ch-supported-versions-ext :: Bytes
-  encode-ch-supported-versions-ext = make-ext 43 (bytes-from-u8s [2, 3, 4])
+  -- | Map versions to their 16-bit wire identifiers.
+  map-version-ids :: List TlsVersion -> List Bytes -> Bytes
+  map-version-ids vs acc = case vs of
+    Nil -> vec-u8 (bytes-concat (rev-list acc))
+    Cons v rest -> map-version-ids rest (Cons (u16-be (tls-version-id v)) acc)
+
+  -- | Encode ClientHello `supported_versions` extension (`0x002b`) advertising all configured `versions` in preference order.
+  encode-ch-supported-versions-ext :: List TlsVersion -> Bytes
+  encode-ch-supported-versions-ext vers = make-ext 43 (map-version-ids vers Nil)
+
+  -- | Encode `ec_point_formats` extension (`0x000b`) advertising uncompressed points (RFC 4492).
+  encode-ec-point-formats-ext :: Bytes
+  encode-ec-point-formats-ext = make-ext 11 (bytes-from-u8s [1, 0])
+
+  -- | Encode RFC 7627 `extended_master_secret` extension (`0x0017`, empty payload).
+  encode-ems-ext :: Bytes
+  encode-ems-ext = make-ext 23 empty-bytes
+
+  -- | Encode RFC 5746 `renegotiation_info` extension (`0xff01`, empty renegotiated_connection).
+  encode-reneg-info-ext :: Bytes
+  encode-reneg-info-ext = make-ext 65281 (bytes-from-u8s [0])
+
+  -- | Filter cipher suites to those belonging to any version in `vers`.
+  suites-for-versions :: List TlsVersion -> List TlsCipherSuite -> List TlsCipherSuite
+  suites-for-versions vers suites =
+    filter-list (\s -> version-in-list (tls-cipher-suite-version s) vers) suites Nil
 
   -- | Encode ServerHello `supported_versions` extension (`0x002b`) selecting TLS 1.3.
   encode-sh-supported-versions-ext :: Bytes
@@ -1405,21 +2083,28 @@ module Crypto.Tls where
   encode-hrr-key-share-ext :: TlsCurve -> Bytes
   encode-hrr-key-share-ext curve = make-ext 51 (u16-be (tls-curve-id curve))
 
-  -- | Build a TLS 1.3 `ClientHello` handshake message.
+  -- | Build a TLS 1.3 / safe-subset TLS 1.2 `ClientHello` handshake message according to `cfg`.
   build-client-hello :: TlsConfig -> Bytes -> Bytes -> List TlsKeyPair -> Bytes
   build-client-hello cfg ch-random session-id kps =
     let sni = tls-config-server-name cfg in
-    let suites = tls-config-cipher-suites cfg in
+    let vers = tls-config-versions cfg in
+    let has13 = version-in-list Tls13 vers in
+    let has12 = version-in-list Tls12 vers in
+    let suites = suites-for-versions vers (tls-config-cipher-suites cfg) in
     let curves = tls-config-curves cfg in
+    let sigs = if has12 then tls-config-signature-schemes cfg else filter-list scheme-allowed-in-tls13 (tls-config-signature-schemes cfg) Nil in
     let alpn = tls-config-alpn cfg in
     let sni-ext = if bytes-len (string-to-bytes sni) > 0 && not (is-ip-literal sni) then [encode-sni-ext sni] else Nil in
+    let ks-ext = if has13 then [encode-ch-key-share-ext kps] else Nil in
+    let tls12-exts = if has12 then [encode-ec-point-formats-ext, encode-ems-ext, encode-reneg-info-ext] else Nil in
     let alpn-ext = case alpn of Nil -> Nil; Cons _ _ -> [encode-alpn-ext alpn] in
     let exts = bytes-concat [
       bytes-concat sni-ext,
-      encode-ch-supported-versions-ext,
+      encode-ch-supported-versions-ext vers,
       encode-supported-groups-ext curves,
-      encode-sig-algs-ext default-signature-schemes,
-      encode-ch-key-share-ext kps,
+      encode-sig-algs-ext sigs,
+      bytes-concat ks-ext,
+      bytes-concat tls12-exts,
       bytes-concat alpn-ext
     ] in
     let body = bytes-concat [
@@ -1478,6 +2163,88 @@ module Crypto.Tls where
   build-key-update-msg :: Bool -> Bytes
   build-key-update-msg request-update =
     make-handshake-msg 24 (bytes-from-u8s [if request-update then 1 else 0])
+
+  -- | Encode individual TLS 1.2 DER certificate entries (`u24-be len || der`).
+  encode-tls12-cert-entries :: List Certificate -> List Bytes -> Bytes
+  encode-tls12-cert-entries certs acc = case certs of
+    Nil -> bytes-concat (rev-list acc)
+    Cons c rest -> encode-tls12-cert-entries rest (Cons (vec-u24 (cert-raw c)) acc)
+
+  -- | Build a TLS 1.2 `Certificate` handshake message (RFC 5246 section 7.4.2).
+  build-tls12-certificate-msg :: List Certificate -> Bytes
+  build-tls12-certificate-msg certs =
+    make-handshake-msg 11 (vec-u24 (encode-tls12-cert-entries certs Nil))
+
+  -- | Build RFC 8422 `ServerECDHParams` (`named_curve(3) || curve_id(2) || pubkey(u8-vec)`).
+  build-tls12-ecdh-params :: TlsKeyPair -> Bytes
+  build-tls12-ecdh-params kp =
+    bytes-concat [bytes-from-u8s [3], u16-be (tls-curve-id (keypair-curve kp)), vec-u8 (keypair-public-bytes kp)]
+
+  -- | Build a TLS 1.2 `ServerKeyExchange` handshake message (type `12`).
+  build-tls12-ske-msg :: Bytes -> TlsSignatureScheme -> Bytes -> Bytes
+  build-tls12-ske-msg ecdh-params scheme sig =
+    make-handshake-msg 12 (bytes-concat [ecdh-params, u16-be (tls-signature-scheme-id scheme), vec-u16 sig])
+
+  -- | Build a TLS 1.2 `ServerHelloDone` handshake message (type `14`, empty body).
+  build-tls12-shd-msg :: Bytes
+  build-tls12-shd-msg = make-handshake-msg 14 empty-bytes
+
+  -- | Build a TLS 1.2 `ClientKeyExchange` handshake message (type `16`, ECDHE public point).
+  build-tls12-cke-msg :: TlsKeyPair -> Bytes
+  build-tls12-cke-msg kp = make-handshake-msg 16 (vec-u8 (keypair-public-bytes kp))
+
+  -- | Parse a TLS 1.2 `Certificate` message body into a list of parsed `Certificate` values.
+  parse-tls12-certificate-msg :: Bytes -> Result TlsError (List Certificate)
+  parse-tls12-certificate-msg body =
+    if bytes-len body < 3 then Err (TlsProtocolError AlertDecodeError "truncated TLS 1.2 Certificate message")
+    else
+      let list-len = read-u24-be body 0 in
+      if 3 + list-len /= bytes-len body then Err (TlsProtocolError AlertDecodeError "malformed TLS 1.2 Certificate list length")
+      else parse-tls12-cert-entries body 3 (3 + list-len) Nil
+
+  -- | Tail-recursive TLS 1.2 DER certificate entry parser.
+  parse-tls12-cert-entries :: Bytes -> Nat -> Nat -> List Certificate -> Result TlsError (List Certificate)
+  parse-tls12-cert-entries body pos end acc =
+    if pos == end then Ok (rev-list acc)
+    else if pos + 3 > end then Err (TlsProtocolError AlertDecodeError "truncated TLS 1.2 Certificate entry")
+    else
+      let clen = read-u24-be body pos in
+      let next = pos + 3 + clen in
+      if clen == 0 || next > end then Err (TlsProtocolError AlertDecodeError "invalid TLS 1.2 Certificate entry length")
+      else case parse-certificate (slice body (pos + 3) next) of
+        Err xe -> Err (TlsCertVerifyFailed xe)
+        Ok cert -> parse-tls12-cert-entries body next end (Cons cert acc)
+
+  -- | Parse a TLS 1.2 ECDHE `ServerKeyExchange` body into `(ecdh_params_raw, curve, peer_pub, scheme, signature)`.
+  parse-tls12-ske-msg :: Bytes -> Result TlsError (Bytes, TlsCurve, Bytes, TlsSignatureScheme, Bytes)
+  parse-tls12-ske-msg body =
+    let n = bytes-len body in
+    if n < 8 then Err (TlsProtocolError AlertDecodeError "truncated TLS 1.2 ServerKeyExchange")
+    else if at body 0 /= 3 then Err (TlsProtocolError AlertIllegalParameter "ServerKeyExchange must use named_curve")
+    else
+      let gid = read-u16-be body 1 in
+      let plen = at body 3 in
+      let sig-pos = 4 + plen in
+      if plen == 0 || sig-pos + 4 > n then Err (TlsProtocolError AlertDecodeError "malformed ServerKeyExchange ECDH public key")
+      else
+        let scheme-id = read-u16-be body sig-pos in
+        let slen = read-u16-be body (sig-pos + 2) in
+        if sig-pos + 4 + slen /= n || slen == 0 then Err (TlsProtocolError AlertDecodeError "malformed ServerKeyExchange signature")
+        else case tls-curve-from-id gid of
+          None -> Err TlsNoCommonCurve
+          Some curve -> case tls-signature-scheme-from-id scheme-id of
+            None -> Err TlsNoCommonSignatureScheme
+            Some scheme ->
+              Ok (slice body 0 sig-pos, curve, slice body 4 sig-pos, scheme, slice body (sig-pos + 4) n)
+
+  -- | Parse a TLS 1.2 ECDHE `ClientKeyExchange` body into the client's raw ephemeral public key bytes.
+  parse-tls12-cke-msg :: Bytes -> Result TlsError Bytes
+  parse-tls12-cke-msg body =
+    if bytes-len body < 2 then Err (TlsProtocolError AlertDecodeError "truncated ClientKeyExchange")
+    else
+      let plen = at body 0 in
+      if plen == 0 || 1 + plen /= bytes-len body then Err (TlsProtocolError AlertDecodeError "malformed ClientKeyExchange length")
+      else Ok (slice body 1 (1 + plen))
 
   -- ---------------------------------------------------------------------
   -- Wire parsing helpers for extensions and handshake messages.
@@ -1574,15 +2341,21 @@ module Crypto.Tls where
         None -> Err (TlsProtocolError AlertIllegalParameter "non-UTF-8 ALPN protocol")
         Some s -> parse-alpn-entries buf next end (Cons s acc)
 
-  -- | Parse a ClientHello `supported_versions` extension (`0x002b`) and check whether `0x0304` is offered.
-  parse-ch-supported-versions :: Bytes -> Result TlsError Bool
-  parse-ch-supported-versions buf =
+  -- | Parse a ClientHello `supported_versions` extension (`0x002b`) into its offered 16-bit version list.
+  parse-ch-supported-versions-list :: Bytes -> Result TlsError (List Nat)
+  parse-ch-supported-versions-list buf =
     if bytes-len buf < 3 then Err (TlsProtocolError AlertDecodeError "truncated supported_versions")
     else
       let vlen = at buf 0 in
       if vlen + 1 /= bytes-len buf || nat-rem vlen 2 /= 0 || vlen == 0 then
         Err (TlsProtocolError AlertDecodeError "malformed supported_versions")
-      else Ok (has-u16-in-slice buf 1 (1 + vlen) 772)
+      else parse-u16-items buf 1 (1 + vlen) Nil
+
+  -- | Parse a ClientHello `supported_versions` extension (`0x002b`) and check whether `0x0304` is offered.
+  parse-ch-supported-versions :: Bytes -> Result TlsError Bool
+  parse-ch-supported-versions buf = case parse-ch-supported-versions-list buf of
+    Err e -> Err e
+    Ok vers -> Ok (nat-in-list 772 vers)
 
   -- | Check whether a 16-bit value appears in a byte slice of u16s.
   has-u16-in-slice :: Bytes -> Nat -> Nat -> Nat -> Bool
@@ -1716,40 +2489,65 @@ module Crypto.Tls where
     Nil -> pool
     Cons c rest -> pool-add-all (cert-pool-add pool c) rest
 
-  -- | Verify a server certificate chain according to `TlsConfig`.
+  -- | Verify that every RSA certificate in `certs` meets `min-bits`.
+  check-cert-rsa-bits :: Nat -> List Certificate -> Result TlsError Unit
+  check-cert-rsa-bits min-bits certs = case certs of
+    Nil -> Ok ()
+    Cons c rest -> case cert-public-key c of
+      PubRsa rsa-pub ->
+        if rsa-key-bits rsa-pub < min-bits then
+          Err (TlsProtocolError AlertInsufficientSecurity "RSA certificate key size below policy minimum")
+        else check-cert-rsa-bits min-bits rest
+      _ -> check-cert-rsa-bits min-bits rest
+
+  -- | Verify a server certificate chain according to `TlsConfig` and `TlsFeaturePolicy`.
   verify-server-cert-chain :: TlsConfig -> List Certificate -> Result TlsError Unit
   verify-server-cert-chain cfg certs =
-    if tls-config-insecure-skip-verify cfg then Ok ()
-    else case certs of
-      Nil -> Err (TlsProtocolError AlertBadCertificate "empty server certificate chain")
-      Cons leaf intermediates ->
-        let base-opts = verify-options-new (tls-config-roots cfg) (tls-config-now cfg) in
-        let with-inters = verify-with-intermediates base-opts (pool-add-all cert-pool-new intermediates) in
-        let with-eku = verify-with-key-usages with-inters [ExtKeyUsageServerAuth] in
-        let sni = tls-config-server-name cfg in
-        let opts = if bytes-len (string-to-bytes sni) > 0 then verify-with-dns-name with-eku sni else with-eku in
-        case verify-certificate opts leaf of
-          Ok _ -> Ok ()
-          Err xe -> Err (TlsCertVerifyFailed xe)
+    let min-rsa = (tls-config-feature-policy cfg).fp-min-rsa-bits in
+    case check-cert-rsa-bits min-rsa certs of
+      Err e -> Err e
+      Ok _ ->
+        if tls-config-insecure-skip-verify cfg then Ok ()
+        else case certs of
+          Nil -> Err (TlsProtocolError AlertBadCertificate "empty server certificate chain")
+          Cons leaf intermediates ->
+            let base-opts = verify-options-new (tls-config-roots cfg) (tls-config-now cfg) in
+            let with-inters = verify-with-intermediates base-opts (pool-add-all cert-pool-new intermediates) in
+            let with-eku = verify-with-key-usages with-inters [ExtKeyUsageServerAuth] in
+            let sni = tls-config-server-name cfg in
+            let opts = if bytes-len (string-to-bytes sni) > 0 then verify-with-dns-name with-eku sni else with-eku in
+            case verify-certificate opts leaf of
+              Ok _ -> Ok ()
+              Err xe -> Err (TlsCertVerifyFailed xe)
 
   -- ---------------------------------------------------------------------
-  -- Sans-I/O TLS 1.3 Client State Machine.
+  -- Sans-I/O TLS 1.3 & Safe-Subset TLS 1.2 Client State Machine.
   -- ---------------------------------------------------------------------
 
-  -- | Handshake phase of a TLS 1.3 client.
+  -- | Handshake phase of a TLS client (covering both TLS 1.3 and safe-subset TLS 1.2).
   data ClientPhase where
-    -- | Waiting for `ServerHello` (or `HelloRetryRequest`).
+    -- | Waiting for `ServerHello` (or TLS 1.3 `HelloRetryRequest`).
     ClientWaitServerHello :: ClientPhase
-    -- | Waiting for encrypted `EncryptedExtensions`.
+    -- | TLS 1.3: waiting for encrypted `EncryptedExtensions`.
     ClientWaitEncryptedExtensions :: ClientPhase
-    -- | Waiting for `CertificateRequest` or `Certificate`.
+    -- | TLS 1.3: waiting for `CertificateRequest` or `Certificate`.
     ClientWaitCertOrRequest :: ClientPhase
-    -- | Waiting for `Certificate` (after receiving `CertificateRequest`).
+    -- | TLS 1.3: waiting for `Certificate` (after receiving `CertificateRequest`).
     ClientWaitCert :: ClientPhase
-    -- | Waiting for `CertificateVerify`.
+    -- | TLS 1.3: waiting for `CertificateVerify`.
     ClientWaitCertVerify :: ClientPhase
-    -- | Waiting for server `Finished`.
+    -- | TLS 1.3: waiting for server `Finished`.
     ClientWaitFinished :: ClientPhase
+    -- | TLS 1.2: waiting for server `Certificate`.
+    Client12WaitCert :: ClientPhase
+    -- | TLS 1.2: waiting for server ECDHE `ServerKeyExchange`.
+    Client12WaitServerKeyExchange :: ClientPhase
+    -- | TLS 1.2: waiting for `ServerHelloDone`.
+    Client12WaitServerHelloDone :: ClientPhase
+    -- | TLS 1.2: waiting for server `ChangeCipherSpec`.
+    Client12WaitCcs :: ClientPhase
+    -- | TLS 1.2: waiting for encrypted server `Finished`.
+    Client12WaitFinished :: ClientPhase
     -- | Handshake completed; exchanging application data.
     ClientEstablished :: ClientPhase
     -- | Local side sent `close_notify`.
@@ -1757,15 +2555,15 @@ module Crypto.Tls where
 
   -- | Handshake cryptographic context carried by a `TlsClient`.
   data ClientCrypto where
-    -- | Entropy seed, CH random, session ID, offered key pairs, HRR done flag, negotiated suite, HS secret, client HS traffic secret, server HS traffic secret, exporter master secret, optional client cert request context and offered schemes.
-    MkClientCrypto :: Bytes -> Bytes -> Bytes -> List TlsKeyPair -> Bool -> TlsCipherSuite -> Bytes -> Bytes -> Bytes -> Bytes -> Option (Bytes, List TlsSignatureScheme) -> ClientCrypto
+    -- | Entropy seed, CH random, session ID, offered key pairs, HRR done flag, negotiated version, negotiated suite, HS secret, client HS traffic secret, server HS traffic secret, exporter master secret, optional client cert request, TLS 1.2 SH random, TLS 1.2 EMS flag, TLS 1.2 master secret, TLS 1.2 server curve, TLS 1.2 server ECDHE pubkey, TLS 1.2 pending read cipher.
+    MkClientCrypto :: Bytes -> Bytes -> Bytes -> List TlsKeyPair -> Bool -> TlsVersion -> TlsCipherSuite -> Bytes -> Bytes -> Bytes -> Bytes -> Option (Bytes, List TlsSignatureScheme) -> Bytes -> Bool -> Bytes -> Option TlsCurve -> Bytes -> TlsTrafficCipher -> ClientCrypto
 
-  -- | Immutable sans-I/O TLS 1.3 client state machine.
+  -- | Immutable sans-I/O TLS 1.3 / safe-subset TLS 1.2 client state machine.
   data TlsClient where
     -- | Config, phase, crypto context, read cipher, write cipher, raw RX buffer, handshake reassembly buffer, transcript bytes, negotiated ALPN, peer certificates, peer-closed flag.
     MkTlsClient :: TlsConfig -> ClientPhase -> ClientCrypto -> TlsTrafficCipher -> TlsTrafficCipher -> Bytes -> Bytes -> Bytes -> String -> List Certificate -> Bool -> TlsClient
 
-  -- | Return `True` if a `TlsClient` has completed the TLS 1.3 handshake.
+  -- | Return `True` if a `TlsClient` has completed the TLS handshake.
   tls-client-handshake-complete :: TlsClient -> Bool
   tls-client-handshake-complete cli = case cli of
     MkTlsClient _ phase _ _ _ _ _ _ _ _ _ -> case phase of
@@ -1776,50 +2574,65 @@ module Crypto.Tls where
   -- | Inspect the negotiated `TlsConnectionState` of a `TlsClient`.
   tls-client-state :: TlsClient -> TlsConnectionState
   tls-client-state cli = case cli of
-    MkTlsClient cfg phase crypto _ _ _ _ _ alpn peer-certs eof ->
+    MkTlsClient cfg _ crypto _ _ _ _ _ alpn peer-certs eof ->
       case crypto of
-        MkClientCrypto _ _ _ _ _ suite _ _ _ _ _ ->
-          MkTlsConnectionState Tls13 suite (tls-config-server-name cfg) alpn peer-certs (tls-client-handshake-complete cli) eof
+        MkClientCrypto _ _ _ _ _ ver suite _ _ _ _ _ _ _ _ _ _ _ ->
+          MkTlsConnectionState ver suite (tls-config-server-name cfg) alpn peer-certs (tls-client-handshake-complete cli) eof
 
-  -- | Export RFC 8446 section 7.5 keying material from an established `TlsClient`.
+  -- | Export keying material from an established `TlsClient` (RFC 8446 section 7.5 for TLS 1.3; RFC 5705 for TLS 1.2).
   tls-client-export-keying-material :: TlsClient -> String -> Bytes -> Nat -> Result TlsError Bytes
   tls-client-export-keying-material cli label context out-len =
     if not (tls-client-handshake-complete cli) then Err TlsHandshakeNotComplete
     else case cli of
-      MkTlsClient _ _ (MkClientCrypto _ _ _ _ _ suite _ _ _ exp-secret _) _ _ _ _ _ _ _ _ ->
-        tls-export-keying-material suite exp-secret label context out-len
+      MkTlsClient _ _ (MkClientCrypto _ ch-rand _ _ _ ver suite _ _ _ exp-secret _ sh-rand _ master12 _ _ _) _ _ _ _ _ _ _ _ ->
+        case ver of
+          Tls13 -> tls-export-keying-material suite exp-secret label context out-len
+          Tls12 -> Ok (tls12-export-keying-material suite master12 ch-rand sh-rand label context out-len)
 
-  -- | Extract active 1-RTT TX and RX traffic keys, static IVs, and sequence numbers from an established `TlsClient`.
+  -- | Extract active traffic keys, static/fixed IVs, negotiated version, and sequence numbers from an established `TlsClient`.
   tls-client-traffic-keys :: TlsClient -> Result TlsError TlsTrafficKeyMaterial
   tls-client-traffic-keys cli = case cli of
-    MkTlsClient _ phase _ rd wr _ _ _ _ _ _ -> case phase of
+    MkTlsClient _ phase crypto rd wr _ _ _ _ _ _ -> case phase of
       ClientEstablished -> case (wr, rd) of
         (TrafficAead suite tx-sec tx-key _ tx-iv tx-seq, TrafficAead _ rx-sec rx-key _ rx-iv rx-seq) ->
-          Ok (MkTlsTrafficKeyMaterial suite tx-sec tx-key tx-iv tx-seq rx-sec rx-key rx-iv rx-seq)
-        _ -> Err (TlsProtocolError AlertInternalError "missing 1-RTT traffic cipher state")
+          Ok (MkTlsTrafficKeyMaterial Tls13 suite tx-sec tx-key tx-iv tx-seq rx-sec rx-key rx-iv rx-seq)
+        (TrafficAead12 suite tx-key _ tx-iv tx-seq, TrafficAead12 _ rx-key _ rx-iv rx-seq) ->
+          let master = (case crypto of MkClientCrypto _ _ _ _ _ _ _ _ _ _ _ _ _ _ m _ _ _ -> m) in
+          Ok (MkTlsTrafficKeyMaterial Tls12 suite master tx-key tx-iv tx-seq master rx-key rx-iv rx-seq)
+        _ -> Err (TlsProtocolError AlertInternalError "missing traffic cipher state")
       ClientClosed -> Err TlsConnectionClosed
       _ -> Err TlsHandshakeNotComplete
 
-  -- | Start a new TLS 1.3 client handshake using `cfg` and at least 32 bytes of `entropy`, returning `(client, client_hello_wire_bytes)`.
+  -- | Start a new TLS client handshake using `cfg` and at least 32 bytes of `entropy`, returning `(client, client_hello_wire_bytes)`.
   tls-client-start :: TlsConfig -> Bytes -> Result TlsError (TlsClient, Bytes)
   tls-client-start cfg entropy =
-    case tls-config-cipher-suites cfg of
-      Nil -> Err (TlsInvalidConfig "cipher suites list cannot be empty")
-      Cons default-suite _ -> case tls-config-curves cfg of
-        Nil -> Err (TlsInvalidConfig "curves list cannot be empty")
-        Cons first-curve _ -> case derive-entropy entropy "ch-random" 32 of
-          Err e -> Err e
-          Ok ch-rand -> case derive-entropy entropy "ch-session" 32 of
-            Err e -> Err e
-            Ok sess-id -> case generate-keypairs [first-curve] entropy "cli-kp-" Nil of
+    case tls-config-validate cfg of
+      Err e -> Err e
+      Ok _ ->
+        let vers = tls-config-versions cfg in
+        let has13 = version-in-list Tls13 vers in
+        let init-ver = (case vers of Cons v _ -> v; Nil -> Tls13) in
+        let matching-suites = suites-for-versions vers (tls-config-cipher-suites cfg) in
+        case matching-suites of
+          Nil -> Err (TlsInvalidConfig "no cipher suites match enabled TLS versions")
+          Cons default-suite _ -> case tls-config-curves cfg of
+            Nil -> Err (TlsInvalidConfig "curves list cannot be empty")
+            Cons first-curve _ -> case derive-entropy entropy "ch-random" 32 of
               Err e -> Err e
-              Ok kps ->
-                let ch = build-client-hello cfg ch-rand sess-id kps in
-                let rec = make-plain-record 22 1 ch in
-                let empty = bytes-new 0 in
-                let crypto = MkClientCrypto entropy ch-rand sess-id kps False default-suite empty empty empty empty None in
-                let cli = MkTlsClient cfg ClientWaitServerHello crypto TrafficPlain TrafficPlain empty empty ch "" Nil False in
-                Ok (cli, rec)
+              Ok ch-rand -> case derive-entropy entropy "ch-session" 32 of
+                Err e -> Err e
+                Ok sess-raw ->
+                  let sess-id = if has13 then sess-raw else empty-bytes in
+                  let kps-res = if has13 then generate-keypairs [first-curve] entropy "cli-kp-" Nil else Ok Nil in
+                  case kps-res of
+                    Err e -> Err e
+                    Ok kps ->
+                      let ch = build-client-hello cfg ch-rand sess-id kps in
+                      let rec = make-plain-record 22 1 ch in
+                      let empty = bytes-new 0 in
+                      let crypto = MkClientCrypto entropy ch-rand sess-id kps False init-ver default-suite empty empty empty empty None empty False empty None empty TrafficPlain in
+                      let cli = MkTlsClient cfg ClientWaitServerHello crypto TrafficPlain TrafficPlain empty empty ch "" Nil False in
+                      Ok (cli, rec)
 
   -- | Encrypt application data for transmission by an established `TlsClient`.
   tls-client-send :: TlsClient -> Bytes -> Result TlsError (TlsClient, Bytes)
@@ -1836,12 +2649,19 @@ module Crypto.Tls where
   tls-client-key-update cli request-update = case cli of
     MkTlsClient cfg phase crypto rd wr rx hs tr alpn certs eof -> case phase of
       ClientEstablished ->
-        let ku = build-key-update-msg request-update in
-        case seal-with-cipher wr 22 ku of
-          Err e -> Err e
-          Ok (wr1, wire) -> case update-traffic-cipher wr1 of
-            Err e -> Err e
-            Ok wr2 -> Ok (MkTlsClient cfg phase crypto rd wr2 rx hs tr alpn certs eof, wire)
+        let ver = (case crypto of MkClientCrypto _ _ _ _ _ v _ _ _ _ _ _ _ _ _ _ _ _ -> v) in
+        case ver of
+          Tls12 -> Err (TlsProtocolError AlertInternalError "KeyUpdate is not supported in TLS 1.2")
+          Tls13 ->
+            if not (tls-config-feature-policy cfg).fp-allow-key-update then
+              Err (TlsProtocolError AlertUnexpectedMessage "KeyUpdate disabled by feature policy")
+            else
+              let ku = build-key-update-msg request-update in
+              case seal-with-cipher wr 22 ku of
+                Err e -> Err e
+                Ok (wr1, wire) -> case update-traffic-cipher wr1 of
+                  Err e -> Err e
+                  Ok wr2 -> Ok (MkTlsClient cfg phase crypto rd wr2 rx hs tr alpn certs eof, wire)
       ClientClosed -> Err TlsConnectionClosed
       _ -> Err TlsHandshakeNotComplete
 
@@ -1893,17 +2713,38 @@ module Crypto.Tls where
               let a-acc2 = if bytes-len a-out > 0 then Cons a-out app-acc else app-acc in
               client-record-loop cli2 w-acc2 a-acc2
 
+  -- | Return `True` when `phase` is a TLS 1.2 handshake phase.
+  client-phase-is-tls12 :: ClientPhase -> Bool
+  client-phase-is-tls12 p = case p of
+    Client12WaitCert -> True
+    Client12WaitServerKeyExchange -> True
+    Client12WaitServerHelloDone -> True
+    Client12WaitCcs -> True
+    Client12WaitFinished -> True
+    _ -> False
+
   -- | Handle one complete TLS record on the client.
   client-handle-record :: TlsClient -> Nat -> Bytes -> Bytes -> Result TlsError (TlsClient, Bytes, Bytes)
   client-handle-record cli rtype hdr body = case cli of
     MkTlsClient cfg phase crypto rd wr rx hs tr alpn certs eof ->
       if rtype == 20 then
-        -- Middlebox compatibility ChangeCipherSpec (RFC 8446 section 5)
-        if tls-client-handshake-complete cli then
-          Err (TlsProtocolError AlertUnexpectedMessage "ChangeCipherSpec after handshake")
-        else if bytes-len body == 1 && at body 0 == 1 then
-          Ok (cli, bytes-new 0, bytes-new 0)
-        else Err (TlsProtocolError AlertUnexpectedMessage "malformed ChangeCipherSpec")
+        if bytes-len body /= 1 || at body 0 /= 1 then
+          Err (TlsProtocolError AlertUnexpectedMessage "malformed ChangeCipherSpec")
+        else case phase of
+          Client12WaitCcs ->
+            if bytes-len hs /= 0 then Err (TlsProtocolError AlertUnexpectedMessage "trailing plaintext handshake bytes before ChangeCipherSpec")
+            else case crypto of
+              MkClientCrypto seed ch-rand sess-id kps hrr ver suite hs-sec c-hs s-hs exp-sec cert-req sh-rand ems master12 sc sp pending-rd ->
+                let crypto2 = MkClientCrypto seed ch-rand sess-id kps hrr ver suite hs-sec c-hs s-hs exp-sec cert-req sh-rand ems master12 sc sp TrafficPlain in
+                Ok (MkTlsClient cfg Client12WaitFinished crypto2 pending-rd wr rx hs tr alpn certs eof, bytes-new 0, bytes-new 0)
+          ClientEstablished -> Err (TlsProtocolError AlertUnexpectedMessage "ChangeCipherSpec after handshake")
+          ClientClosed -> Err (TlsProtocolError AlertUnexpectedMessage "ChangeCipherSpec after close")
+          _ ->
+            if client-phase-is-tls12 phase then
+              Err (TlsProtocolError AlertUnexpectedMessage "unexpected ChangeCipherSpec during TLS 1.2 handshake")
+            else
+              -- Middlebox compatibility ChangeCipherSpec (RFC 8446 section 5)
+              Ok (cli, bytes-new 0, bytes-new 0)
       else case rd of
         TrafficPlain ->
           if bytes-len body > 16384 then Err (TlsRecordOverflow (bytes-len body))
@@ -1929,6 +2770,22 @@ module Crypto.Tls where
                   Ok (cli2, bytes-new 0, content)
                 else Err (TlsProtocolError AlertUnexpectedMessage "application data before handshake complete")
               else Err (TlsProtocolError AlertUnexpectedMessage "unknown inner record content type")
+        TrafficAead12 _ _ _ _ _ ->
+          if at hdr 1 /= 3 || at hdr 2 /= 3 then
+            Err (TlsProtocolError AlertProtocolVersion "invalid TLS 1.2 encrypted record version")
+          else if rtype /= 21 && rtype /= 22 && rtype /= 23 then
+            Err (TlsProtocolError AlertUnexpectedMessage "unexpected TLS 1.2 encrypted record type")
+          else case open-with-cipher rd hdr body of
+            Err e -> Err e
+            Ok (rd2, ctype, content) ->
+              let cli2 = MkTlsClient cfg phase crypto rd2 wr rx hs tr alpn certs eof in
+              if ctype == 21 then client-handle-alert cli2 content
+              else if ctype == 22 then client-feed-handshake cli2 content
+              else if ctype == 23 then
+                if tls-client-handshake-complete cli2 then
+                  Ok (cli2, bytes-new 0, content)
+                else Err (TlsProtocolError AlertUnexpectedMessage "application data before TLS 1.2 handshake complete")
+              else Err (TlsProtocolError AlertUnexpectedMessage "unknown TLS 1.2 record content type")
 
   -- | Process a 2-byte TLS alert payload on the client.
   client-handle-alert :: TlsClient -> Bytes -> Result TlsError (TlsClient, Bytes, Bytes)
@@ -1974,7 +2831,7 @@ module Crypto.Tls where
               let w-acc2 = if bytes-len w-out > 0 then Cons w-out wire-acc else wire-acc in
               client-hs-loop cli2 w-acc2
 
-  -- | Map internal `ClientPhase` to the canonical `Crypto.Tls.Kernel` phase code.
+  -- | Map internal `ClientPhase` to the canonical `Crypto.Tls.Kernel` TLS 1.3 phase code.
   client-phase-code :: ClientPhase -> U8
   client-phase-code p = case p of
     ClientWaitServerHello -> tls-cli-wait-sh
@@ -1985,8 +2842,9 @@ module Crypto.Tls where
     ClientWaitFinished -> tls-cli-wait-fin
     ClientEstablished -> tls-cli-established
     ClientClosed -> tls-cli-closed
+    _ -> tls-cli-alert
 
-  -- | Convert an RFC 8446 handshake message type `Nat` to a saturating `U8` for kernel checks.
+  -- | Convert a handshake message type `Nat` to a saturating `U8` for kernel checks.
   nat-to-mtype-u8 :: Nat -> U8
   nat-to-mtype-u8 n =
     if n > 255 then 255
@@ -1994,45 +2852,77 @@ module Crypto.Tls where
       Some v -> wrapping-i64-to-u8 v
       None -> 255
 
-  -- | Dispatch one complete TLS 1.3 handshake message on the client.
-  -- Every transition is authorized by the LRAT-verified `Crypto.Tls.Kernel.tls-kernel-step-client-hs`.
+  -- | Dispatch one complete TLS 1.3 or TLS 1.2 handshake message on the client.
+  -- Every TLS 1.3 transition is authorized by the LRAT-verified `Crypto.Tls.Kernel.tls-kernel-step-client-hs`.
   client-handle-hs-msg :: TlsClient -> Nat -> Bytes -> Bytes -> Result TlsError (TlsClient, Bytes)
   client-handle-hs-msg cli mtype raw-msg body = case cli of
-    MkTlsClient cfg phase crypto rd wr rx hs tr alpn certs eof ->
-      if eq-u8 (tls-kernel-step-client-hs (client-phase-code phase) (nat-to-mtype-u8 mtype)) tls-cli-alert then
-        Err (TlsProtocolError AlertUnexpectedMessage "unexpected client handshake message for current phase")
-      else case phase of
-      ClientWaitServerHello ->
-        if mtype /= 2 then Err (TlsProtocolError AlertUnexpectedMessage "expected ServerHello")
-        else if bytes-len hs /= 0 then Err (TlsProtocolError AlertUnexpectedMessage "trailing handshake data after ServerHello")
-        else client-on-server-hello cli raw-msg body
-      ClientWaitEncryptedExtensions ->
-        if mtype /= 8 then Err (TlsProtocolError AlertUnexpectedMessage "expected EncryptedExtensions")
-        else client-on-encrypted-extensions cli raw-msg body
-      ClientWaitCertOrRequest ->
-        if mtype == 13 then client-on-cert-request cli raw-msg body
-        else if mtype == 11 then client-on-certificate cli raw-msg body
-        else Err (TlsProtocolError AlertUnexpectedMessage "expected Certificate or CertificateRequest")
-      ClientWaitCert ->
-        if mtype /= 11 then Err (TlsProtocolError AlertUnexpectedMessage "expected Certificate")
-        else client-on-certificate cli raw-msg body
-      ClientWaitCertVerify ->
-        if mtype /= 15 then Err (TlsProtocolError AlertUnexpectedMessage "expected CertificateVerify")
-        else client-on-cert-verify cli raw-msg body
-      ClientWaitFinished ->
-        if mtype /= 20 then Err (TlsProtocolError AlertUnexpectedMessage "expected server Finished")
-        else if bytes-len hs /= 0 then Err (TlsProtocolError AlertUnexpectedMessage "trailing handshake data after Finished")
-        else client-on-finished cli raw-msg body
-      ClientEstablished ->
-        if mtype == 4 then
-          case validate-new-session-ticket body of
-            Err e -> Err e
-            Ok _ -> Ok (cli, bytes-new 0)
-        else if mtype == 24 then client-on-key-update cli body
-        else Err (TlsProtocolError AlertUnexpectedMessage "unexpected post-handshake message")
-      ClientClosed ->
-        if mtype == 4 then Ok (cli, bytes-new 0)
-        else Err (TlsProtocolError AlertUnexpectedMessage "handshake message after close")
+    MkTlsClient cfg phase crypto _ _ _ hs _ _ _ _ ->
+      let ver = (case crypto of MkClientCrypto _ _ _ _ _ v _ _ _ _ _ _ _ _ _ _ _ _ -> v) in
+      case phase of
+        Client12WaitCert ->
+          if mtype /= 11 then Err (TlsProtocolError AlertUnexpectedMessage "expected TLS 1.2 Certificate")
+          else client-on-tls12-certificate cli raw-msg body
+        Client12WaitServerKeyExchange ->
+          if mtype /= 12 then Err (TlsProtocolError AlertUnexpectedMessage "expected TLS 1.2 ServerKeyExchange")
+          else client-on-tls12-ske cli raw-msg body
+        Client12WaitServerHelloDone ->
+          if mtype /= 14 then Err (TlsProtocolError AlertUnexpectedMessage "expected TLS 1.2 ServerHelloDone")
+          else if bytes-len hs /= 0 then Err (TlsProtocolError AlertUnexpectedMessage "trailing handshake data after ServerHelloDone")
+          else client-on-tls12-shd cli raw-msg body
+        Client12WaitCcs ->
+          Err (TlsProtocolError AlertUnexpectedMessage "expected ChangeCipherSpec before TLS 1.2 server Finished")
+        Client12WaitFinished ->
+          if mtype /= 20 then Err (TlsProtocolError AlertUnexpectedMessage "expected TLS 1.2 server Finished")
+          else if bytes-len hs /= 0 then Err (TlsProtocolError AlertUnexpectedMessage "trailing handshake data after TLS 1.2 Finished")
+          else client-on-tls12-finished cli raw-msg body
+        ClientEstablished -> case ver of
+          Tls12 ->
+            if mtype == 0 then Err (TlsProtocolError AlertNoRenegotiation "TLS 1.2 HelloRequest renegotiation is forbidden")
+            else Err (TlsProtocolError AlertNoRenegotiation "unexpected post-handshake message in TLS 1.2")
+          Tls13 ->
+            if eq-u8 (tls-kernel-step-client-hs (client-phase-code phase) (nat-to-mtype-u8 mtype)) tls-cli-alert then
+              Err (TlsProtocolError AlertUnexpectedMessage "unexpected client handshake message for current phase")
+            else if mtype == 4 then
+              case validate-new-session-ticket body of
+                Err e -> Err e
+                Ok _ -> Ok (cli, bytes-new 0)
+            else if mtype == 24 then
+              if not (tls-config-feature-policy cfg).fp-allow-key-update then
+                Err (TlsProtocolError AlertUnexpectedMessage "KeyUpdate disabled by feature policy")
+              else client-on-key-update cli body
+            else Err (TlsProtocolError AlertUnexpectedMessage "unexpected post-handshake message")
+        ClientClosed -> case ver of
+          Tls12 -> Err (TlsProtocolError AlertUnexpectedMessage "handshake message after close")
+          Tls13 ->
+            if eq-u8 (tls-kernel-step-client-hs (client-phase-code phase) (nat-to-mtype-u8 mtype)) tls-cli-alert then
+              Err (TlsProtocolError AlertUnexpectedMessage "handshake message after close")
+            else if mtype == 4 then Ok (cli, bytes-new 0)
+            else Err (TlsProtocolError AlertUnexpectedMessage "handshake message after close")
+        _ ->
+          if eq-u8 (tls-kernel-step-client-hs (client-phase-code phase) (nat-to-mtype-u8 mtype)) tls-cli-alert then
+            Err (TlsProtocolError AlertUnexpectedMessage "unexpected client handshake message for current phase")
+          else case phase of
+            ClientWaitServerHello ->
+              if mtype /= 2 then Err (TlsProtocolError AlertUnexpectedMessage "expected ServerHello")
+              else client-on-server-hello cli raw-msg body
+            ClientWaitEncryptedExtensions ->
+              if mtype /= 8 then Err (TlsProtocolError AlertUnexpectedMessage "expected EncryptedExtensions")
+              else client-on-encrypted-extensions cli raw-msg body
+            ClientWaitCertOrRequest ->
+              if mtype == 13 then client-on-cert-request cli raw-msg body
+              else if mtype == 11 then client-on-certificate cli raw-msg body
+              else Err (TlsProtocolError AlertUnexpectedMessage "expected Certificate or CertificateRequest")
+            ClientWaitCert ->
+              if mtype /= 11 then Err (TlsProtocolError AlertUnexpectedMessage "expected Certificate")
+              else client-on-certificate cli raw-msg body
+            ClientWaitCertVerify ->
+              if mtype /= 15 then Err (TlsProtocolError AlertUnexpectedMessage "expected CertificateVerify")
+              else client-on-cert-verify cli raw-msg body
+            ClientWaitFinished ->
+              if mtype /= 20 then Err (TlsProtocolError AlertUnexpectedMessage "expected server Finished")
+              else if bytes-len hs /= 0 then Err (TlsProtocolError AlertUnexpectedMessage "trailing handshake data after Finished")
+              else client-on-finished cli raw-msg body
+            _ -> Err (TlsProtocolError AlertUnexpectedMessage "unexpected client handshake phase")
 
   -- | RFC 8446 section 4.1.3 TLS 1.2 downgrade protection sentinel (`"DOWNGRD\x01"`).
   downgrade-tls12-sentinel :: Bytes
@@ -2042,13 +2932,14 @@ module Crypto.Tls where
   downgrade-tls11-sentinel :: Bytes
   downgrade-tls11-sentinel = bytes-from-u8s [0x44, 0x4f, 0x57, 0x4e, 0x47, 0x52, 0x44, 0x00]
 
-  -- | Return `True` when a 32-byte `ServerHello.random` carries an RFC 8446 section 4.1.3 downgrade sentinel.
+  -- | Return `True` when a 32-byte `ServerHello.random` carries an RFC 8446 section 4.1.3 downgrade sentinel,
+  -- checked directly by the LRAT-verified `Crypto.Tls.Kernel.tls-check-downgrade-canary`.
   has-downgrade-sentinel :: Bytes -> Bool
   has-downgrade-sentinel sh-rand =
-    let tail8 = slice sh-rand 24 32 in
-    bytes-eq tail8 downgrade-tls12-sentinel || bytes-eq tail8 downgrade-tls11-sentinel
+    if bytes-len sh-rand < 32 then False
+    else tls-check-downgrade-canary (read-u64-be sh-rand 24)
 
-  -- | Validate that every extension in `ServerHello` (or `HelloRetryRequest`) is allowed by RFC 8446 section 4.2.
+  -- | Validate that every extension in a TLS 1.3 `ServerHello` (or `HelloRetryRequest`) is allowed by RFC 8446 section 4.2.
   validate-sh-extensions :: Bool -> List RawExt -> Result TlsError Unit
   validate-sh-extensions is-hrr exts = case exts of
     Nil -> Ok ()
@@ -2057,11 +2948,43 @@ module Crypto.Tls where
         validate-sh-extensions is-hrr rest
       else Err (TlsProtocolError AlertUnsupportedExtension "unsolicited extension in ServerHello")
 
-  -- | Handle `ServerHello` or `HelloRetryRequest` on the client.
+  -- | Validate TLS 1.2 `ServerHello` extensions and extract `(has_ems, has_reneg_info, negotiated_alpn)`.
+  validate-tls12-sh-extensions :: TlsConfig -> List RawExt -> Bool -> Bool -> String -> Result TlsError (Bool, Bool, String)
+  validate-tls12-sh-extensions cfg exts has-ems has-reneg alpn = case exts of
+    Nil -> Ok (has-ems, has-reneg, alpn)
+    Cons (MkRawExt etype edata) rest ->
+      if etype == 23 then
+        if bytes-len edata /= 0 then Err (TlsProtocolError AlertDecodeError "non-empty extended_master_secret in ServerHello")
+        else validate-tls12-sh-extensions cfg rest True has-reneg alpn
+      else if etype == 65281 then
+        if bytes-len edata /= 1 || at edata 0 /= 0 then Err (TlsProtocolError AlertIllegalParameter "non-empty renegotiation_info in ServerHello")
+        else validate-tls12-sh-extensions cfg rest has-ems True alpn
+      else if etype == 11 then
+        validate-tls12-sh-extensions cfg rest has-ems has-reneg alpn
+      else if etype == 0 then
+        if bytes-len edata /= 0 then Err (TlsProtocolError AlertIllegalParameter "non-empty server_name in TLS 1.2 ServerHello")
+        else validate-tls12-sh-extensions cfg rest has-ems has-reneg alpn
+      else if etype == 16 then
+        case parse-alpn-ext edata of
+          Err e -> Err e
+          Ok protos -> case protos of
+            Cons chosen Nil ->
+              if str-in-list chosen (tls-config-alpn cfg) then validate-tls12-sh-extensions cfg rest has-ems has-reneg chosen
+              else Err (TlsProtocolError AlertIllegalParameter "server selected unoffered ALPN protocol")
+            _ -> Err (TlsProtocolError AlertIllegalParameter "server ALPN must contain exactly one protocol")
+      else Err (TlsProtocolError AlertUnsupportedExtension "unsolicited extension in TLS 1.2 ServerHello")
+
+  -- | Return `True` when a list of strings is non-empty.
+  str-list-non-empty :: List String -> Bool
+  str-list-non-empty xs = case xs of
+    Nil -> False
+    Cons _ _ -> True
+
+  -- | Handle `ServerHello` or `HelloRetryRequest` on the client for both TLS 1.3 and safe-subset TLS 1.2.
   client-on-server-hello :: TlsClient -> Bytes -> Bytes -> Result TlsError (TlsClient, Bytes)
   client-on-server-hello cli raw-msg body = case cli of
     MkTlsClient cfg _ crypto _ _ rx hs tr alpn certs eof -> case crypto of
-      MkClientCrypto seed ch-rand sess-id kps hrr-done _ _ _ _ _ _ ->
+      MkClientCrypto seed ch-rand sess-id kps hrr-done _ _ _ _ _ _ _ _ _ _ _ _ _ ->
         let n = bytes-len body in
         if n < 38 then Err (TlsProtocolError AlertDecodeError "truncated ServerHello")
         else if at body 0 /= 3 || at body 1 /= 3 then Err (TlsProtocolError AlertProtocolVersion "invalid ServerHello legacy_version")
@@ -2069,65 +2992,100 @@ module Crypto.Tls where
           let sh-rand = slice body 2 34 in
           let sid-len = at body 34 in
           let cs-pos = 35 + sid-len in
-          if cs-pos + 5 > n then Err (TlsProtocolError AlertDecodeError "truncated ServerHello fields")
+          if cs-pos + 3 > n then Err (TlsProtocolError AlertDecodeError "truncated ServerHello fields")
           else
             let sh-sid = slice body 35 cs-pos in
             let cs-id = read-u16-be body cs-pos in
             let comp = at body (cs-pos + 2) in
-            let ext-len = read-u16-be body (cs-pos + 3) in
-            if cs-pos + 5 + ext-len /= n then Err (TlsProtocolError AlertDecodeError "malformed ServerHello extensions")
-            else if not (bytes-eq sh-sid sess-id) then Err (TlsProtocolError AlertIllegalParameter "ServerHello session ID mismatch")
-            else if comp /= 0 then Err (TlsProtocolError AlertIllegalParameter "non-zero compression method")
-            else if not (bytes-eq sh-rand hrr-magic) && has-downgrade-sentinel sh-rand then
-              Err (TlsProtocolError AlertIllegalParameter "ServerHello carries TLS downgrade sentinel")
-            else case tls-cipher-suite-from-id cs-id of
-              None -> Err TlsNoCommonCipherSuite
-              Some suite ->
-                if not (suite-in-list suite (tls-config-cipher-suites cfg)) then Err TlsNoCommonCipherSuite
-                else case parse-extensions (slice body (cs-pos + 5) n) of
-                  Err e -> Err e
-                  Ok exts ->
-                    let is-hrr = bytes-eq sh-rand hrr-magic in
-                    case validate-sh-extensions is-hrr exts of
-                      Err e -> Err e
-                      Ok _ -> case find-ext 43 exts of
-                        None -> Err TlsUnsupportedVersion
-                        Some sv ->
-                          if bytes-len sv /= 2 || at sv 0 /= 3 || at sv 1 /= 4 then Err TlsUnsupportedVersion
-                          else if is-hrr then
-                            client-on-hrr cfg crypto rx hs tr alpn certs eof raw-msg suite exts
-                          else case find-ext 51 exts of
-                            None -> Err (TlsProtocolError AlertMissingExtension "ServerHello missing key_share")
-                            Some ks-buf ->
-                              if bytes-len ks-buf < 4 then Err (TlsProtocolError AlertDecodeError "truncated ServerHello key_share")
-                              else
-                                let gid = read-u16-be ks-buf 0 in
-                                let klen = read-u16-be ks-buf 2 in
-                                if 4 + klen /= bytes-len ks-buf then Err (TlsProtocolError AlertDecodeError "malformed ServerHello key_share")
-                                else case tls-curve-from-id gid of
-                                  None -> Err TlsNoCommonCurve
-                                  Some curve -> case find-keypair curve kps of
-                                    None -> Err (TlsProtocolError AlertIllegalParameter "server chose unoffered key_share group")
-                                    Some my-kp -> case keypair-ecdh my-kp (slice ks-buf 4 (4 + klen)) of
-                                      Err e -> Err e
-                                      Ok shared ->
-                                        let tr2 = join2 tr raw-msg in
-                                        let h-ch-sh = suite-hash suite tr2 in
-                                        case derive-handshake-secrets suite shared h-ch-sh of
-                                          Err e -> Err e
-                                          Ok (hs-sec, c-hs, s-hs) -> case make-traffic-cipher suite s-hs of
-                                            Err e -> Err e
-                                            Ok rd-hs -> case make-traffic-cipher suite c-hs of
+            let exts-res = (if cs-pos + 3 == n then Ok Nil
+              else if cs-pos + 5 > n then Err (TlsProtocolError AlertDecodeError "truncated ServerHello extensions length")
+              else
+                let ext-len = read-u16-be body (cs-pos + 3) in
+                if cs-pos + 5 + ext-len /= n then Err (TlsProtocolError AlertDecodeError "malformed ServerHello extensions")
+                else parse-extensions (slice body (cs-pos + 5) n)) in
+            if comp /= 0 then Err (TlsProtocolError AlertIllegalParameter "non-zero compression method")
+            else case exts-res of
+              Err e -> Err e
+              Ok exts ->
+                let is-hrr = bytes-eq sh-rand hrr-magic in
+                let fp = tls-config-feature-policy cfg in
+                let offered13 = version-in-list Tls13 (tls-config-versions cfg) in
+                if not is-hrr && fp.fp-enforce-downgrade-canary && offered13 && has-downgrade-sentinel sh-rand then
+                  Err TlsDowngradeDetected
+                else
+                  let ver-res = (case find-ext 43 exts of
+                    None -> Ok Tls12
+                    Some sv ->
+                      if bytes-len sv == 2 && at sv 0 == 3 && at sv 1 == 4 then Ok Tls13
+                      else Err TlsUnsupportedVersion) in
+                  case ver-res of
+                    Err e -> Err e
+                    Ok neg-ver ->
+                      if not (version-in-list neg-ver (tls-config-versions cfg)) then Err TlsUnsupportedVersion
+                      else case tls-cipher-suite-from-id cs-id of
+                        None -> Err TlsNoCommonCipherSuite
+                        Some suite ->
+                          if not (suite-in-list suite (tls-config-cipher-suites cfg)) || not (tls-version-equal (tls-cipher-suite-version suite) neg-ver) then
+                            Err TlsNoCommonCipherSuite
+                          else case neg-ver of
+                            Tls13 ->
+                              if bytes-len hs /= 0 then Err (TlsProtocolError AlertUnexpectedMessage "trailing handshake data after ServerHello")
+                              else if not (bytes-eq sh-sid sess-id) then Err (TlsProtocolError AlertIllegalParameter "ServerHello session ID mismatch")
+                              else case validate-sh-extensions is-hrr exts of
+                                Err e -> Err e
+                                Ok _ ->
+                                  if is-hrr then
+                                    client-on-hrr cfg crypto rx hs tr alpn certs eof raw-msg suite exts
+                                  else case find-ext 51 exts of
+                                    None -> Err (TlsProtocolError AlertMissingExtension "ServerHello missing key_share")
+                                    Some ks-buf ->
+                                      if bytes-len ks-buf < 4 then Err (TlsProtocolError AlertDecodeError "truncated ServerHello key_share")
+                                      else
+                                        let gid = read-u16-be ks-buf 0 in
+                                        let klen = read-u16-be ks-buf 2 in
+                                        if 4 + klen /= bytes-len ks-buf then Err (TlsProtocolError AlertDecodeError "malformed ServerHello key_share")
+                                        else case tls-curve-from-id gid of
+                                          None -> Err TlsNoCommonCurve
+                                          Some curve -> case find-keypair curve kps of
+                                            None -> Err (TlsProtocolError AlertIllegalParameter "server chose unoffered key_share group")
+                                            Some my-kp -> case keypair-ecdh my-kp (slice ks-buf 4 (4 + klen)) of
                                               Err e -> Err e
-                                              Ok wr-hs ->
-                                                let crypto2 = MkClientCrypto seed ch-rand sess-id kps hrr-done suite hs-sec c-hs s-hs (bytes-new 0) None in
-                                                let cli2 = MkTlsClient cfg ClientWaitEncryptedExtensions crypto2 rd-hs wr-hs rx hs tr2 alpn certs eof in
-                                                Ok (cli2, bytes-new 0)
+                                              Ok shared ->
+                                                let tr2 = join2 tr raw-msg in
+                                                let h-ch-sh = suite-hash suite tr2 in
+                                                case derive-handshake-secrets suite shared h-ch-sh of
+                                                  Err e -> Err e
+                                                  Ok (hs-sec, c-hs, s-hs) -> case make-traffic-cipher suite s-hs of
+                                                    Err e -> Err e
+                                                    Ok rd-hs -> case make-traffic-cipher suite c-hs of
+                                                      Err e -> Err e
+                                                      Ok wr-hs ->
+                                                        let empty = bytes-new 0 in
+                                                        let crypto2 = MkClientCrypto seed ch-rand sess-id kps hrr-done Tls13 suite hs-sec c-hs s-hs empty None empty False empty None empty TrafficPlain in
+                                                        let cli2 = MkTlsClient cfg ClientWaitEncryptedExtensions crypto2 rd-hs wr-hs rx hs tr2 alpn certs eof in
+                                                        Ok (cli2, bytes-new 0)
+                            Tls12 ->
+                              if is-hrr then Err (TlsProtocolError AlertIllegalParameter "HelloRetryRequest not valid in TLS 1.2")
+                              else case validate-tls12-sh-extensions cfg exts False False "" of
+                                Err e -> Err e
+                                Ok (has-ems, has-reneg, negotiated-alpn) ->
+                                  if fp.fp-require-ems && not has-ems then
+                                    Err (TlsProtocolError AlertHandshakeFailure "TLS 1.2 server did not negotiate extended_master_secret")
+                                  else if fp.fp-require-reneg-info && not has-reneg then
+                                    Err (TlsProtocolError AlertHandshakeFailure "TLS 1.2 server did not negotiate renegotiation_info")
+                                  else if fp.fp-require-alpn && str-list-non-empty (tls-config-alpn cfg) && bytes-len (string-to-bytes negotiated-alpn) == 0 then
+                                    Err (TlsProtocolError AlertNoApplicationProtocol "server did not negotiate required ALPN protocol")
+                                  else
+                                    let empty = bytes-new 0 in
+                                    let tr2 = join2 tr raw-msg in
+                                    let crypto2 = MkClientCrypto seed ch-rand sess-id kps False Tls12 suite empty empty empty empty None sh-rand has-ems empty None empty TrafficPlain in
+                                    let cli2 = MkTlsClient cfg Client12WaitCert crypto2 TrafficPlain TrafficPlain rx hs tr2 negotiated-alpn certs eof in
+                                    Ok (cli2, bytes-new 0)
 
   -- | Handle a `HelloRetryRequest` on the client: replace transcript with synthetic `message_hash` and send `ClientHello2`.
   client-on-hrr :: TlsConfig -> ClientCrypto -> Bytes -> Bytes -> Bytes -> String -> List Certificate -> Bool -> Bytes -> TlsCipherSuite -> List RawExt -> Result TlsError (TlsClient, Bytes)
   client-on-hrr cfg crypto rx hs tr alpn certs eof raw-hrr suite exts = case crypto of
-    MkClientCrypto seed ch-rand sess-id _ hrr-done _ _ _ _ _ _ ->
+    MkClientCrypto seed ch-rand sess-id _ hrr-done _ _ _ _ _ _ _ _ _ _ _ _ _ ->
       if eq-u8 (tls-kernel-step-client-hrr tls-cli-wait-sh (if hrr-done then 1 else 0)) tls-cli-alert then
         Err (TlsProtocolError AlertUnexpectedMessage "second HelloRetryRequest received")
       else case find-ext 51 exts of
@@ -2148,7 +3106,8 @@ module Crypto.Tls where
                     let ch2 = build-client-hello cfg ch-rand sess-id [kp] in
                     let tr2 = bytes-concat [synth, raw-hrr, ch2] in
                     let wire = bytes-concat [if bytes-len sess-id > 0 then dummy-ccs-record else empty-bytes, make-plain-record 22 3 ch2] in
-                    let crypto2 = MkClientCrypto seed ch-rand sess-id [kp] True suite (bytes-new 0) (bytes-new 0) (bytes-new 0) (bytes-new 0) None in
+                    let empty = bytes-new 0 in
+                    let crypto2 = MkClientCrypto seed ch-rand sess-id [kp] True Tls13 suite empty empty empty empty None empty False empty None empty TrafficPlain in
                     let cli2 = MkTlsClient cfg ClientWaitServerHello crypto2 TrafficPlain TrafficPlain rx hs tr2 alpn certs eof in
                     Ok (cli2, wire)
 
@@ -2165,8 +3124,12 @@ module Crypto.Tls where
           Ok exts -> case validate-ee-extensions cfg exts "" of
             Err e -> Err e
             Ok negotiated-alpn ->
-              let cli2 = MkTlsClient cfg ClientWaitCertOrRequest crypto rd wr rx hs (join2 tr raw-msg) negotiated-alpn certs eof in
-              Ok (cli2, bytes-new 0)
+              let fp = tls-config-feature-policy cfg in
+              if fp.fp-require-alpn && str-list-non-empty (tls-config-alpn cfg) && bytes-len (string-to-bytes negotiated-alpn) == 0 then
+                Err (TlsProtocolError AlertNoApplicationProtocol "server did not negotiate required ALPN protocol")
+              else
+                let cli2 = MkTlsClient cfg ClientWaitCertOrRequest crypto rd wr rx hs (join2 tr raw-msg) negotiated-alpn certs eof in
+                Ok (cli2, bytes-new 0)
 
   -- | Validate `EncryptedExtensions` entries and extract any negotiated ALPN protocol.
   validate-ee-extensions :: TlsConfig -> List RawExt -> String -> Result TlsError String
@@ -2193,15 +3156,15 @@ module Crypto.Tls where
   client-on-cert-request :: TlsClient -> Bytes -> Bytes -> Result TlsError (TlsClient, Bytes)
   client-on-cert-request cli raw-msg body = case cli of
     MkTlsClient cfg _ crypto rd wr rx hs tr alpn certs eof -> case crypto of
-      MkClientCrypto seed ch-rand sess-id kps hrr suite hs-sec c-hs s-hs exp-sec _ ->
+      MkClientCrypto seed ch-rand sess-id kps hrr ver suite hs-sec c-hs s-hs exp-sec _ sh-rand ems m12 sc sp prd ->
         case parse-cert-request-msg body of
           Err e -> Err e
           Ok (req-ctx, req-schemes) ->
-            let crypto2 = MkClientCrypto seed ch-rand sess-id kps hrr suite hs-sec c-hs s-hs exp-sec (Some (req-ctx, req-schemes)) in
+            let crypto2 = MkClientCrypto seed ch-rand sess-id kps hrr ver suite hs-sec c-hs s-hs exp-sec (Some (req-ctx, req-schemes)) sh-rand ems m12 sc sp prd in
             let cli2 = MkTlsClient cfg ClientWaitCert crypto2 rd wr rx hs (join2 tr raw-msg) alpn certs eof in
             Ok (cli2, bytes-new 0)
 
-  -- | Handle server `Certificate` message on the client.
+  -- | Handle server `Certificate` message on the client (TLS 1.3).
   client-on-certificate :: TlsClient -> Bytes -> Bytes -> Result TlsError (TlsClient, Bytes)
   client-on-certificate cli raw-msg body = case cli of
     MkTlsClient cfg _ crypto rd wr rx hs tr alpn _ eof ->
@@ -2217,26 +3180,29 @@ module Crypto.Tls where
                 let cli2 = MkTlsClient cfg ClientWaitCertVerify crypto rd wr rx hs (join2 tr raw-msg) alpn peer-certs eof in
                 Ok (cli2, bytes-new 0)
 
-  -- | Handle server `CertificateVerify` message on the client.
+  -- | Handle server `CertificateVerify` message on the client (TLS 1.3).
   client-on-cert-verify :: TlsClient -> Bytes -> Bytes -> Result TlsError (TlsClient, Bytes)
   client-on-cert-verify cli raw-msg body = case cli of
     MkTlsClient cfg _ crypto rd wr rx hs tr alpn peer-certs eof -> case crypto of
-      MkClientCrypto _ _ _ _ _ suite _ _ _ _ _ -> case peer-certs of
+      MkClientCrypto _ _ _ _ _ _ suite _ _ _ _ _ _ _ _ _ _ _ -> case peer-certs of
         Nil -> Err (TlsProtocolError AlertInternalError "missing leaf certificate")
         Cons leaf _ -> case parse-cert-verify-msg body of
           Err e -> Err e
           Ok (scheme, sig) ->
-            let th = suite-hash suite tr in
-            if not (verify-cert-verify (cert-public-key leaf) scheme True th sig) then Err TlsBadSignature
+            if not (scheme-allowed-in-tls13 scheme) || not (scheme-in-list scheme (tls-config-signature-schemes cfg)) then
+              Err TlsNoCommonSignatureScheme
             else
-              let cli2 = MkTlsClient cfg ClientWaitFinished crypto rd wr rx hs (join2 tr raw-msg) alpn peer-certs eof in
-              Ok (cli2, bytes-new 0)
+              let th = suite-hash suite tr in
+              if not (verify-cert-verify (cert-public-key leaf) scheme True th sig) then Err TlsBadSignature
+              else
+                let cli2 = MkTlsClient cfg ClientWaitFinished crypto rd wr rx hs (join2 tr raw-msg) alpn peer-certs eof in
+                Ok (cli2, bytes-new 0)
 
-  -- | Handle server `Finished` message on the client, emit client Finished flight, and switch to application traffic keys.
+  -- | Handle server `Finished` message on the client (TLS 1.3), emit client Finished flight, and switch to application traffic keys.
   client-on-finished :: TlsClient -> Bytes -> Bytes -> Result TlsError (TlsClient, Bytes)
   client-on-finished cli raw-msg body = case cli of
     MkTlsClient cfg _ crypto _ wr-hs rx hs tr alpn peer-certs eof -> case crypto of
-      MkClientCrypto seed ch-rand sess-id kps hrr suite hs-sec c-hs s-hs _ cert-req ->
+      MkClientCrypto seed ch-rand sess-id kps hrr ver suite hs-sec c-hs s-hs _ cert-req sh-rand ems m12 sc sp prd ->
         let th-before-sf = suite-hash suite tr in
         case tls-finished-verify-data suite s-hs th-before-sf of
           Err e -> Err e
@@ -2267,9 +3233,102 @@ module Crypto.Tls where
                                 Ok wr-ap ->
                                   let ccs = if bytes-len sess-id > 0 && not hrr then dummy-ccs-record else empty-bytes in
                                   let out-wire = join2 ccs enc-flight in
-                                  let crypto2 = MkClientCrypto seed ch-rand sess-id kps hrr suite hs-sec c-hs s-hs exp-master None in
+                                  let crypto2 = MkClientCrypto seed ch-rand sess-id kps hrr ver suite hs-sec c-hs s-hs exp-master None sh-rand ems m12 sc sp prd in
                                   let cli2 = MkTlsClient cfg ClientEstablished crypto2 rd-ap wr-ap rx hs tr-final alpn peer-certs eof in
                                   Ok (cli2, out-wire)
+
+  -- | Handle TLS 1.2 server `Certificate` message on the client.
+  client-on-tls12-certificate :: TlsClient -> Bytes -> Bytes -> Result TlsError (TlsClient, Bytes)
+  client-on-tls12-certificate cli raw-msg body = case cli of
+    MkTlsClient cfg _ crypto rd wr rx hs tr alpn _ eof ->
+      case parse-tls12-certificate-msg body of
+        Err e -> Err e
+        Ok peer-certs -> case peer-certs of
+          Nil -> Err (TlsProtocolError AlertDecodeError "empty TLS 1.2 server certificate list")
+          Cons _ _ -> case verify-server-cert-chain cfg peer-certs of
+            Err e -> Err e
+            Ok _ ->
+              let cli2 = MkTlsClient cfg Client12WaitServerKeyExchange crypto rd wr rx hs (join2 tr raw-msg) alpn peer-certs eof in
+              Ok (cli2, bytes-new 0)
+
+  -- | Verify that a TLS 1.2 `ServerKeyExchange` signature scheme matches the negotiated cipher suite's auth family.
+  tls12-scheme-matches-suite :: TlsCipherSuite -> TlsSignatureScheme -> Bool
+  tls12-scheme-matches-suite suite scheme =
+    if tls-cipher-suite-uses-rsa-auth suite then scheme-is-rsa scheme
+    else not (scheme-is-rsa scheme)
+
+  -- | Handle TLS 1.2 `ServerKeyExchange` on the client: validate curve, signature scheme, and signature over `ch_rand || sh_rand || ecdh_params`.
+  client-on-tls12-ske :: TlsClient -> Bytes -> Bytes -> Result TlsError (TlsClient, Bytes)
+  client-on-tls12-ske cli raw-msg body = case cli of
+    MkTlsClient cfg _ crypto rd wr rx hs tr alpn peer-certs eof -> case crypto of
+      MkClientCrypto seed ch-rand sess-id kps hrr ver suite hs-sec c-hs s-hs exp-sec cert-req sh-rand ems m12 _ _ prd ->
+        case peer-certs of
+          Nil -> Err (TlsProtocolError AlertInternalError "missing leaf certificate for TLS 1.2 ServerKeyExchange")
+          Cons leaf _ -> case parse-tls12-ske-msg body of
+            Err e -> Err e
+            Ok (ecdh-params, curve, peer-pub, scheme, sig) ->
+              if not (curve-in-list curve (tls-config-curves cfg)) then Err TlsNoCommonCurve
+              else if not (scheme-in-list scheme (tls-config-signature-schemes cfg)) || not (tls12-scheme-matches-suite suite scheme) then
+                Err TlsNoCommonSignatureScheme
+              else
+                let signed-data = bytes-concat [ch-rand, sh-rand, ecdh-params] in
+                if not (verify-tls12-ske (cert-public-key leaf) scheme signed-data sig) then Err TlsBadSignature
+                else
+                  let crypto2 = MkClientCrypto seed ch-rand sess-id kps hrr ver suite hs-sec c-hs s-hs exp-sec cert-req sh-rand ems m12 (Some curve) peer-pub prd in
+                  let cli2 = MkTlsClient cfg Client12WaitServerHelloDone crypto2 rd wr rx hs (join2 tr raw-msg) alpn peer-certs eof in
+                  Ok (cli2, bytes-new 0)
+
+  -- | Handle TLS 1.2 `ServerHelloDone` on the client: emit `ClientKeyExchange` + `ChangeCipherSpec` + encrypted `Finished`.
+  client-on-tls12-shd :: TlsClient -> Bytes -> Bytes -> Result TlsError (TlsClient, Bytes)
+  client-on-tls12-shd cli raw-msg body = case cli of
+    MkTlsClient cfg _ crypto rd _ rx hs tr alpn peer-certs eof ->
+      if bytes-len body /= 0 then Err (TlsProtocolError AlertDecodeError "non-empty ServerHelloDone")
+      else case crypto of
+        MkClientCrypto seed ch-rand sess-id kps hrr ver suite hs-sec c-hs s-hs exp-sec cert-req sh-rand ems _ maybe-curve srv-pub _ ->
+          case maybe-curve of
+            None -> Err (TlsProtocolError AlertInternalError "missing ServerKeyExchange curve")
+            Some curve -> case derive-entropy seed (string-concat "cli12-kp-" (nat-to-string (tls-curve-id curve))) 32 of
+              Err e -> Err e
+              Ok raw32 -> case generate-keypair curve raw32 of
+                Err e -> Err e
+                Ok cli-kp -> case keypair-ecdh cli-kp srv-pub of
+                  Err e -> Err e
+                  Ok pms ->
+                    let tr-shd = join2 tr raw-msg in
+                    let cke-msg = build-tls12-cke-msg cli-kp in
+                    let tr-cke = join2 tr-shd cke-msg in
+                    let session-hash = suite-hash suite tr-cke in
+                    let master = tls12-derive-master-secret suite pms ems ch-rand sh-rand session-hash in
+                    case tls12-derive-keys suite master ch-rand sh-rand of
+                      (c-key, s-key, c-iv, s-iv) ->
+                        case make-traffic-cipher-tls12 suite c-key c-iv 0 of
+                          Err e -> Err e
+                          Ok wr0 -> case make-traffic-cipher-tls12 suite s-key s-iv 0 of
+                            Err e -> Err e
+                            Ok rd0 ->
+                              let cli-vd = tls12-finished-verify-data suite master False session-hash in
+                              let cf-msg = build-finished-msg cli-vd in
+                              let tr-cf = join2 tr-cke cf-msg in
+                              case seal-with-cipher wr0 22 cf-msg of
+                                Err e -> Err e
+                                Ok (wr1, enc-cf) ->
+                                  let wire = bytes-concat [make-plain-record 22 3 cke-msg, dummy-ccs-record, enc-cf] in
+                                  let crypto2 = MkClientCrypto seed ch-rand sess-id kps hrr ver suite hs-sec c-hs s-hs exp-sec cert-req sh-rand ems master (Some curve) srv-pub rd0 in
+                                  let cli2 = MkTlsClient cfg Client12WaitCcs crypto2 rd wr1 rx hs tr-cf alpn peer-certs eof in
+                                  Ok (cli2, wire)
+
+  -- | Handle encrypted TLS 1.2 server `Finished` on the client and enter `ClientEstablished`.
+  client-on-tls12-finished :: TlsClient -> Bytes -> Bytes -> Result TlsError (TlsClient, Bytes)
+  client-on-tls12-finished cli raw-msg body = case cli of
+    MkTlsClient cfg _ crypto rd wr rx hs tr alpn peer-certs eof -> case crypto of
+      MkClientCrypto _ _ _ _ _ _ suite _ _ _ _ _ _ _ master _ _ _ ->
+        if bytes-len body /= 12 then Err (TlsProtocolError AlertDecodeError "TLS 1.2 Finished verify_data must be 12 bytes")
+        else
+          let expected = tls12-finished-verify-data suite master True (suite-hash suite tr) in
+          if not (constant-bytes-equal expected body) then Err TlsVerifyDataMismatch
+          else
+            let cli2 = MkTlsClient cfg ClientEstablished crypto rd wr rx hs (join2 tr raw-msg) alpn peer-certs eof in
+            Ok (cli2, bytes-new 0)
 
   -- | Build optional client `Certificate` + `CertificateVerify` messages if the server sent `CertificateRequest`.
   build-client-auth-flight :: TlsConfig -> Bytes -> Option (Bytes, List TlsSignatureScheme) -> TlsCipherSuite -> Bytes -> Result TlsError (Bytes, Bytes)
@@ -2319,17 +3378,23 @@ module Crypto.Tls where
                   Ok wr2 -> Ok (MkTlsClient cfg phase crypto rd2 wr2 rx hs tr alpn certs eof, wire)
 
   -- ---------------------------------------------------------------------
-  -- Sans-I/O TLS 1.3 Server State Machine.
+  -- Sans-I/O TLS 1.3 & Safe-Subset TLS 1.2 Server State Machine.
   -- ---------------------------------------------------------------------
 
-  -- | Handshake phase of a TLS 1.3 server.
+  -- | Handshake phase of a TLS server (covering both TLS 1.3 and safe-subset TLS 1.2).
   data ServerPhase where
     -- | Waiting for initial `ClientHello`.
     ServerWaitClientHello :: ServerPhase
-    -- | Waiting for second `ClientHello` after sending `HelloRetryRequest`.
+    -- | TLS 1.3: waiting for second `ClientHello` after sending `HelloRetryRequest`.
     ServerWaitClientHello2 :: ServerPhase
-    -- | Waiting for encrypted client `Finished`.
+    -- | TLS 1.3: waiting for encrypted client `Finished`.
     ServerWaitClientFinished :: ServerPhase
+    -- | TLS 1.2: waiting for client ECDHE `ClientKeyExchange`.
+    Server12WaitClientKeyExchange :: ServerPhase
+    -- | TLS 1.2: waiting for client `ChangeCipherSpec`.
+    Server12WaitCcs :: ServerPhase
+    -- | TLS 1.2: waiting for encrypted client `Finished`.
+    Server12WaitFinished :: ServerPhase
     -- | Handshake completed; exchanging application data.
     ServerEstablished :: ServerPhase
     -- | Local side sent `close_notify`.
@@ -2337,15 +3402,15 @@ module Crypto.Tls where
 
   -- | Handshake cryptographic context carried by a `TlsServer`.
   data ServerCrypto where
-    -- | Entropy seed, HRR selected curve (if any), negotiated cipher suite, client HS traffic secret, client AP traffic secret, exporter master secret, echoed session ID.
-    MkServerCrypto :: Bytes -> Option TlsCurve -> TlsCipherSuite -> Bytes -> Bytes -> Bytes -> Bytes -> ServerCrypto
+    -- | Entropy seed, HRR selected curve, negotiated version, negotiated cipher suite, client HS secret, client AP secret, exporter master secret, echoed session ID, TLS 1.2 CH random, TLS 1.2 SH random, TLS 1.2 EMS flag, TLS 1.2 server keypair, TLS 1.2 master secret, TLS 1.2 pending read cipher, TLS 1.2 pending write cipher.
+    MkServerCrypto :: Bytes -> Option TlsCurve -> TlsVersion -> TlsCipherSuite -> Bytes -> Bytes -> Bytes -> Bytes -> Bytes -> Bytes -> Bool -> Option TlsKeyPair -> Bytes -> TlsTrafficCipher -> TlsTrafficCipher -> ServerCrypto
 
-  -- | Immutable sans-I/O TLS 1.3 server state machine.
+  -- | Immutable sans-I/O TLS 1.3 / safe-subset TLS 1.2 server state machine.
   data TlsServer where
     -- | Config, phase, crypto context, read cipher, write cipher, raw RX buffer, handshake reassembly buffer, transcript bytes, client SNI, negotiated ALPN, peer-closed flag.
     MkTlsServer :: TlsConfig -> ServerPhase -> ServerCrypto -> TlsTrafficCipher -> TlsTrafficCipher -> Bytes -> Bytes -> Bytes -> String -> String -> Bool -> TlsServer
 
-  -- | Return `True` if a `TlsServer` has completed the TLS 1.3 handshake.
+  -- | Return `True` if a `TlsServer` has completed the TLS handshake.
   tls-server-handshake-complete :: TlsServer -> Bool
   tls-server-handshake-complete srv = case srv of
     MkTlsServer _ phase _ _ _ _ _ _ _ _ _ -> case phase of
@@ -2357,44 +3422,52 @@ module Crypto.Tls where
   tls-server-state :: TlsServer -> TlsConnectionState
   tls-server-state srv = case srv of
     MkTlsServer _ _ crypto _ _ _ _ _ sni alpn eof -> case crypto of
-      MkServerCrypto _ _ suite _ _ _ _ ->
-        MkTlsConnectionState Tls13 suite sni alpn Nil (tls-server-handshake-complete srv) eof
+      MkServerCrypto _ _ ver suite _ _ _ _ _ _ _ _ _ _ _ ->
+        MkTlsConnectionState ver suite sni alpn Nil (tls-server-handshake-complete srv) eof
 
-  -- | Export RFC 8446 section 7.5 keying material from an established `TlsServer`.
+  -- | Export keying material from an established `TlsServer` (RFC 8446 section 7.5 for TLS 1.3; RFC 5705 for TLS 1.2).
   tls-server-export-keying-material :: TlsServer -> String -> Bytes -> Nat -> Result TlsError Bytes
   tls-server-export-keying-material srv label context out-len =
     if not (tls-server-handshake-complete srv) then Err TlsHandshakeNotComplete
     else case srv of
-      MkTlsServer _ _ (MkServerCrypto _ _ suite _ _ exp-secret _) _ _ _ _ _ _ _ _ ->
-        tls-export-keying-material suite exp-secret label context out-len
+      MkTlsServer _ _ (MkServerCrypto _ _ ver suite _ _ exp-secret _ ch-rand sh-rand _ _ master12 _ _) _ _ _ _ _ _ _ _ ->
+        case ver of
+          Tls13 -> tls-export-keying-material suite exp-secret label context out-len
+          Tls12 -> Ok (tls12-export-keying-material suite master12 ch-rand sh-rand label context out-len)
 
-  -- | Extract active 1-RTT TX and RX traffic keys, static IVs, and sequence numbers from an established `TlsServer`.
+  -- | Extract active traffic keys, static/fixed IVs, negotiated version, and sequence numbers from an established `TlsServer`.
   tls-server-traffic-keys :: TlsServer -> Result TlsError TlsTrafficKeyMaterial
   tls-server-traffic-keys srv = case srv of
-    MkTlsServer _ phase _ rd wr _ _ _ _ _ _ -> case phase of
+    MkTlsServer _ phase crypto rd wr _ _ _ _ _ _ -> case phase of
       ServerEstablished -> case (wr, rd) of
         (TrafficAead suite tx-sec tx-key _ tx-iv tx-seq, TrafficAead _ rx-sec rx-key _ rx-iv rx-seq) ->
-          Ok (MkTlsTrafficKeyMaterial suite tx-sec tx-key tx-iv tx-seq rx-sec rx-key rx-iv rx-seq)
-        _ -> Err (TlsProtocolError AlertInternalError "missing 1-RTT traffic cipher state")
+          Ok (MkTlsTrafficKeyMaterial Tls13 suite tx-sec tx-key tx-iv tx-seq rx-sec rx-key rx-iv rx-seq)
+        (TrafficAead12 suite tx-key _ tx-iv tx-seq, TrafficAead12 _ rx-key _ rx-iv rx-seq) ->
+          let master = (case crypto of MkServerCrypto _ _ _ _ _ _ _ _ _ _ _ _ m _ _ -> m) in
+          Ok (MkTlsTrafficKeyMaterial Tls12 suite master tx-key tx-iv tx-seq master rx-key rx-iv rx-seq)
+        _ -> Err (TlsProtocolError AlertInternalError "missing traffic cipher state")
       ServerClosed -> Err TlsConnectionClosed
       _ -> Err TlsHandshakeNotComplete
 
-  -- | Create a new sans-I/O TLS 1.3 server ready to accept a `ClientHello`.
+  -- | Create a new sans-I/O TLS server ready to accept a `ClientHello`.
   tls-server-new :: TlsConfig -> Bytes -> Result TlsError TlsServer
   tls-server-new cfg entropy =
     if bytes-len entropy < 32 then Err (TlsInvalidEntropy (bytes-len entropy))
-    else case tls-config-certificate cfg of
-      None -> Err (TlsInvalidConfig "TLS server requires a certificate and private key")
-      Some tc -> case tls-certificate-chain tc of
-        Nil -> Err (TlsInvalidConfig "TLS server certificate chain cannot be empty")
-        Cons _ _ -> case tls-config-cipher-suites cfg of
-          Nil -> Err (TlsInvalidConfig "cipher suites list cannot be empty")
-          Cons default-suite _ -> case tls-config-curves cfg of
-            Nil -> Err (TlsInvalidConfig "curves list cannot be empty")
-            Cons _ _ ->
-              let empty = bytes-new 0 in
-              let crypto = MkServerCrypto entropy None default-suite empty empty empty empty in
-              Ok (MkTlsServer cfg ServerWaitClientHello crypto TrafficPlain TrafficPlain empty empty empty "" "" False)
+    else case tls-config-validate cfg of
+      Err e -> Err e
+      Ok _ -> case tls-config-certificate cfg of
+        None -> Err (TlsInvalidConfig "TLS server requires a certificate and private key")
+        Some tc -> case tls-certificate-chain tc of
+          Nil -> Err (TlsInvalidConfig "TLS server certificate chain cannot be empty")
+          Cons _ _ ->
+            let vers = tls-config-versions cfg in
+            let init-ver = (case vers of Cons v _ -> v; Nil -> Tls13) in
+            case tls-config-cipher-suites cfg of
+              Nil -> Err (TlsInvalidConfig "cipher suites list cannot be empty")
+              Cons default-suite _ ->
+                let empty = bytes-new 0 in
+                let crypto = MkServerCrypto entropy None init-ver default-suite empty empty empty empty empty empty False None empty TrafficPlain TrafficPlain in
+                Ok (MkTlsServer cfg ServerWaitClientHello crypto TrafficPlain TrafficPlain empty empty empty "" "" False)
 
   -- | Encrypt application data for transmission by an established `TlsServer`.
   tls-server-send :: TlsServer -> Bytes -> Result TlsError (TlsServer, Bytes)
@@ -2411,12 +3484,19 @@ module Crypto.Tls where
   tls-server-key-update srv request-update = case srv of
     MkTlsServer cfg phase crypto rd wr rx hs tr sni alpn eof -> case phase of
       ServerEstablished ->
-        let ku = build-key-update-msg request-update in
-        case seal-with-cipher wr 22 ku of
-          Err e -> Err e
-          Ok (wr1, wire) -> case update-traffic-cipher wr1 of
-            Err e -> Err e
-            Ok wr2 -> Ok (MkTlsServer cfg phase crypto rd wr2 rx hs tr sni alpn eof, wire)
+        let ver = (case crypto of MkServerCrypto _ _ v _ _ _ _ _ _ _ _ _ _ _ _ -> v) in
+        case ver of
+          Tls12 -> Err (TlsProtocolError AlertInternalError "KeyUpdate is not supported in TLS 1.2")
+          Tls13 ->
+            if not (tls-config-feature-policy cfg).fp-allow-key-update then
+              Err (TlsProtocolError AlertUnexpectedMessage "KeyUpdate disabled by feature policy")
+            else
+              let ku = build-key-update-msg request-update in
+              case seal-with-cipher wr 22 ku of
+                Err e -> Err e
+                Ok (wr1, wire) -> case update-traffic-cipher wr1 of
+                  Err e -> Err e
+                  Ok wr2 -> Ok (MkTlsServer cfg phase crypto rd wr2 rx hs tr sni alpn eof, wire)
       ServerClosed -> Err TlsConnectionClosed
       _ -> Err TlsHandshakeNotComplete
 
@@ -2468,16 +3548,34 @@ module Crypto.Tls where
               let a-acc2 = if bytes-len a-out > 0 then Cons a-out app-acc else app-acc in
               server-record-loop srv2 w-acc2 a-acc2
 
+  -- | Return `True` when `phase` is a TLS 1.2 server handshake phase.
+  server-phase-is-tls12 :: ServerPhase -> Bool
+  server-phase-is-tls12 p = case p of
+    Server12WaitClientKeyExchange -> True
+    Server12WaitCcs -> True
+    Server12WaitFinished -> True
+    _ -> False
+
   -- | Handle one complete TLS record on the server.
   server-handle-record :: TlsServer -> Nat -> Bytes -> Bytes -> Result TlsError (TlsServer, Bytes, Bytes)
   server-handle-record srv rtype hdr body = case srv of
     MkTlsServer cfg phase crypto rd wr rx hs tr sni alpn eof ->
       if rtype == 20 then
-        if tls-server-handshake-complete srv then
-          Err (TlsProtocolError AlertUnexpectedMessage "ChangeCipherSpec after handshake")
-        else if bytes-len body == 1 && at body 0 == 1 then
-          Ok (srv, bytes-new 0, bytes-new 0)
-        else Err (TlsProtocolError AlertUnexpectedMessage "malformed ChangeCipherSpec")
+        if bytes-len body /= 1 || at body 0 /= 1 then
+          Err (TlsProtocolError AlertUnexpectedMessage "malformed ChangeCipherSpec")
+        else case phase of
+          Server12WaitCcs ->
+            if bytes-len hs /= 0 then Err (TlsProtocolError AlertUnexpectedMessage "trailing plaintext handshake bytes before ChangeCipherSpec")
+            else case crypto of
+              MkServerCrypto seed hrr ver suite c-hs c-ap exp-sec sid ch-rand sh-rand ems kp master12 pending-rd pending-wr ->
+                let crypto2 = MkServerCrypto seed hrr ver suite c-hs c-ap exp-sec sid ch-rand sh-rand ems kp master12 TrafficPlain pending-wr in
+                Ok (MkTlsServer cfg Server12WaitFinished crypto2 pending-rd wr rx hs tr sni alpn eof, bytes-new 0, bytes-new 0)
+          ServerEstablished -> Err (TlsProtocolError AlertUnexpectedMessage "ChangeCipherSpec after handshake")
+          ServerClosed -> Err (TlsProtocolError AlertUnexpectedMessage "ChangeCipherSpec after close")
+          _ ->
+            if server-phase-is-tls12 phase then
+              Err (TlsProtocolError AlertUnexpectedMessage "unexpected ChangeCipherSpec during TLS 1.2 handshake")
+            else Ok (srv, bytes-new 0, bytes-new 0)
       else case rd of
         TrafficPlain ->
           if bytes-len body > 16384 then Err (TlsRecordOverflow (bytes-len body))
@@ -2502,6 +3600,22 @@ module Crypto.Tls where
                   Ok (srv2, bytes-new 0, content)
                 else Err (TlsProtocolError AlertUnexpectedMessage "application data before handshake complete")
               else Err (TlsProtocolError AlertUnexpectedMessage "unknown inner record content type")
+        TrafficAead12 _ _ _ _ _ ->
+          if at hdr 1 /= 3 || at hdr 2 /= 3 then
+            Err (TlsProtocolError AlertProtocolVersion "invalid TLS 1.2 encrypted record version")
+          else if rtype /= 21 && rtype /= 22 && rtype /= 23 then
+            Err (TlsProtocolError AlertUnexpectedMessage "unexpected TLS 1.2 encrypted record type")
+          else case open-with-cipher rd hdr body of
+            Err e -> Err e
+            Ok (rd2, ctype, content) ->
+              let srv2 = MkTlsServer cfg phase crypto rd2 wr rx hs tr sni alpn eof in
+              if ctype == 21 then server-handle-alert srv2 content
+              else if ctype == 22 then server-feed-handshake srv2 content
+              else if ctype == 23 then
+                if tls-server-handshake-complete srv2 then
+                  Ok (srv2, bytes-new 0, content)
+                else Err (TlsProtocolError AlertUnexpectedMessage "application data before TLS 1.2 handshake complete")
+              else Err (TlsProtocolError AlertUnexpectedMessage "unknown TLS 1.2 record content type")
 
   -- | Process a 2-byte TLS alert payload on the server.
   server-handle-alert :: TlsServer -> Bytes -> Result TlsError (TlsServer, Bytes, Bytes)
@@ -2547,7 +3661,7 @@ module Crypto.Tls where
               let w-acc2 = if bytes-len w-out > 0 then Cons w-out wire-acc else wire-acc in
               server-hs-loop srv2 w-acc2
 
-  -- | Map internal `ServerPhase` to the canonical `Crypto.Tls.Kernel` phase code.
+  -- | Map internal `ServerPhase` to the canonical `Crypto.Tls.Kernel` TLS 1.3 phase code.
   server-phase-code :: ServerPhase -> U8
   server-phase-code p = case p of
     ServerWaitClientHello -> tls-srv-wait-ch-one
@@ -2555,44 +3669,67 @@ module Crypto.Tls where
     ServerWaitClientFinished -> tls-srv-wait-fin
     ServerEstablished -> tls-srv-established
     ServerClosed -> tls-srv-closed
+    _ -> tls-srv-alert
 
-  -- | Dispatch one complete TLS 1.3 handshake message on the server.
-  -- Every transition is authorized by the LRAT-verified `Crypto.Tls.Kernel.tls-kernel-step-server-hs`.
+  -- | Dispatch one complete TLS 1.3 or TLS 1.2 handshake message on the server.
+  -- Every TLS 1.3 transition is authorized by the LRAT-verified `Crypto.Tls.Kernel.tls-kernel-step-server-hs`.
   server-handle-hs-msg :: TlsServer -> Nat -> Bytes -> Bytes -> Result TlsError (TlsServer, Bytes)
   server-handle-hs-msg srv mtype raw-msg body = case srv of
-    MkTlsServer _ phase _ _ _ _ hs _ _ _ _ ->
-      if eq-u8 (tls-kernel-step-server-hs (server-phase-code phase) (nat-to-mtype-u8 mtype) 0) tls-srv-alert then
-        Err (TlsProtocolError AlertUnexpectedMessage "unexpected server handshake message for current phase")
-      else case phase of
-      ServerWaitClientHello ->
-        if mtype /= 1 then Err (TlsProtocolError AlertUnexpectedMessage "expected ClientHello")
-        else if bytes-len hs /= 0 then Err (TlsProtocolError AlertUnexpectedMessage "trailing handshake data after ClientHello")
-        else server-on-client-hello srv raw-msg body False
-      ServerWaitClientHello2 ->
-        if mtype /= 1 then Err (TlsProtocolError AlertUnexpectedMessage "expected second ClientHello after HelloRetryRequest")
-        else if bytes-len hs /= 0 then Err (TlsProtocolError AlertUnexpectedMessage "trailing handshake data after ClientHello2")
-        else server-on-client-hello srv raw-msg body True
-      ServerWaitClientFinished ->
-        if mtype /= 20 then Err (TlsProtocolError AlertUnexpectedMessage "expected client Finished")
-        else if bytes-len hs /= 0 then Err (TlsProtocolError AlertUnexpectedMessage "trailing handshake data after client Finished")
-        else server-on-client-finished srv raw-msg body
-      ServerEstablished ->
-        if mtype == 24 then server-on-key-update srv body
-        else Err (TlsProtocolError AlertUnexpectedMessage "unexpected post-handshake message on server")
-      ServerClosed -> Err (TlsProtocolError AlertUnexpectedMessage "handshake message after server close")
+    MkTlsServer cfg phase crypto _ _ _ hs _ _ _ _ ->
+      let ver = (case crypto of MkServerCrypto _ _ v _ _ _ _ _ _ _ _ _ _ _ _ -> v) in
+      case phase of
+        Server12WaitClientKeyExchange ->
+          if mtype /= 16 then Err (TlsProtocolError AlertUnexpectedMessage "expected TLS 1.2 ClientKeyExchange")
+          else if bytes-len hs /= 0 then Err (TlsProtocolError AlertUnexpectedMessage "trailing handshake data after ClientKeyExchange")
+          else server-on-tls12-cke srv raw-msg body
+        Server12WaitCcs ->
+          Err (TlsProtocolError AlertUnexpectedMessage "expected ChangeCipherSpec before client Finished")
+        Server12WaitFinished ->
+          if mtype /= 20 then Err (TlsProtocolError AlertUnexpectedMessage "expected TLS 1.2 client Finished")
+          else if bytes-len hs /= 0 then Err (TlsProtocolError AlertUnexpectedMessage "trailing handshake data after TLS 1.2 client Finished")
+          else server-on-tls12-finished srv raw-msg body
+        ServerEstablished -> case ver of
+          Tls12 -> Err (TlsProtocolError AlertNoRenegotiation "TLS 1.2 renegotiation is forbidden")
+          Tls13 ->
+            if eq-u8 (tls-kernel-step-server-hs (server-phase-code phase) (nat-to-mtype-u8 mtype) 0) tls-srv-alert then
+              Err (TlsProtocolError AlertUnexpectedMessage "unexpected post-handshake message on server")
+            else if mtype == 24 then
+              if not (tls-config-feature-policy cfg).fp-allow-key-update then
+                Err (TlsProtocolError AlertUnexpectedMessage "KeyUpdate disabled by feature policy")
+              else server-on-key-update srv body
+            else Err (TlsProtocolError AlertUnexpectedMessage "unexpected post-handshake message on server")
+        ServerClosed -> Err (TlsProtocolError AlertUnexpectedMessage "handshake message after server close")
+        _ ->
+          if eq-u8 (tls-kernel-step-server-hs (server-phase-code phase) (nat-to-mtype-u8 mtype) 0) tls-srv-alert then
+            Err (TlsProtocolError AlertUnexpectedMessage "unexpected server handshake message for current phase")
+          else case phase of
+            ServerWaitClientHello ->
+              if mtype /= 1 then Err (TlsProtocolError AlertUnexpectedMessage "expected ClientHello")
+              else if bytes-len hs /= 0 then Err (TlsProtocolError AlertUnexpectedMessage "trailing handshake data after ClientHello")
+              else server-on-client-hello srv raw-msg body False
+            ServerWaitClientHello2 ->
+              if mtype /= 1 then Err (TlsProtocolError AlertUnexpectedMessage "expected second ClientHello after HelloRetryRequest")
+              else if bytes-len hs /= 0 then Err (TlsProtocolError AlertUnexpectedMessage "trailing handshake data after ClientHello2")
+              else server-on-client-hello srv raw-msg body True
+            ServerWaitClientFinished ->
+              if mtype /= 20 then Err (TlsProtocolError AlertUnexpectedMessage "expected client Finished")
+              else if bytes-len hs /= 0 then Err (TlsProtocolError AlertUnexpectedMessage "trailing handshake data after client Finished")
+              else server-on-client-finished srv raw-msg body
+            _ -> Err (TlsProtocolError AlertUnexpectedMessage "unexpected server handshake phase")
 
-  -- | Parsed fields of a TLS 1.3 `ClientHello` needed for server parameter selection.
+  -- | Parsed fields of a TLS 1.3 or TLS 1.2 `ClientHello` needed for server parameter selection.
   data ParsedClientHello where
-    -- | Session ID, offered cipher suite IDs, SNI, ALPN protocols, supported group IDs, signature schemes, key shares.
-    MkParsedCh :: Bytes -> List Nat -> String -> List String -> List Nat -> List TlsSignatureScheme -> List RawKeyShare -> ParsedClientHello
+    -- | Client random, session ID, offered cipher suite IDs, offered TLS 1.3 flag, offered TLS 1.2 flag, SNI, ALPN protocols, supported group IDs, signature schemes, key shares, EMS flag, renegotiation_info flag, ec_point_formats flag.
+    MkParsedCh :: Bytes -> Bytes -> List Nat -> Bool -> Bool -> String -> List String -> List Nat -> List TlsSignatureScheme -> List RawKeyShare -> Bool -> Bool -> Bool -> ParsedClientHello
 
-  -- | Parse a TLS 1.3 `ClientHello` body.
+  -- | Parse a TLS 1.3 / TLS 1.2 `ClientHello` body.
   parse-client-hello :: Bytes -> Result TlsError ParsedClientHello
   parse-client-hello body =
     let n = bytes-len body in
     if n < 39 then Err (TlsProtocolError AlertDecodeError "truncated ClientHello")
     else if at body 0 /= 3 || at body 1 /= 3 then Err (TlsProtocolError AlertProtocolVersion "invalid ClientHello legacy_version")
     else
+      let ch-rand = slice body 2 34 in
       let sid-len = at body 34 in
       let cs-pos = 35 + sid-len in
       if sid-len > 32 || cs-pos + 2 > n then Err (TlsProtocolError AlertDecodeError "malformed ClientHello session_id")
@@ -2605,19 +3742,22 @@ module Crypto.Tls where
         else
           let comp-len = at body comp-pos in
           let ext-pos = comp-pos + 1 + comp-len in
-          if comp-len == 0 || ext-pos + 2 > n then
+          if comp-len == 0 || ext-pos > n then
             Err (TlsProtocolError AlertDecodeError "malformed ClientHello compression_methods")
           else if not (has-byte-in-slice body (comp-pos + 1) ext-pos 0) then
             Err (TlsProtocolError AlertIllegalParameter "ClientHello missing null compression")
-          else
-            let ext-len = read-u16-be body ext-pos in
-            if ext-pos + 2 + ext-len /= n then
-              Err (TlsProtocolError AlertDecodeError "malformed ClientHello extensions length")
-            else case parse-u16-items body (cs-pos + 2) comp-pos Nil of
-              Err e -> Err e
-              Ok cs-ids -> case parse-extensions (slice body (ext-pos + 2) n) of
+          else case parse-u16-items body (cs-pos + 2) comp-pos Nil of
+            Err e -> Err e
+            Ok cs-ids ->
+              let exts-res = (if ext-pos == n then Ok Nil
+                else if ext-pos + 2 > n then Err (TlsProtocolError AlertDecodeError "truncated ClientHello extensions length")
+                else
+                  let ext-len = read-u16-be body ext-pos in
+                  if ext-pos + 2 + ext-len /= n then Err (TlsProtocolError AlertDecodeError "malformed ClientHello extensions length")
+                  else parse-extensions (slice body (ext-pos + 2) n)) in
+              case exts-res of
                 Err e -> Err e
-                Ok exts -> extract-ch-extensions sess-id cs-ids exts
+                Ok exts -> extract-ch-extensions ch-rand sess-id cs-ids exts
 
   -- | Check whether a byte value appears in `buf[pos..end)`.
   has-byte-in-slice :: Bytes -> Nat -> Nat -> Nat -> Bool
@@ -2626,48 +3766,87 @@ module Crypto.Tls where
     else if at buf pos == needle then True
     else has-byte-in-slice buf (pos + 1) end needle
 
-  -- | Validate and extract TLS 1.3 extensions from a parsed `ClientHello`.
-  extract-ch-extensions :: Bytes -> List Nat -> List RawExt -> Result TlsError ParsedClientHello
-  extract-ch-extensions sess-id cs-ids exts =
-    case find-ext 43 exts of
-      None -> Err TlsUnsupportedVersion
-      Some sv-buf -> case parse-ch-supported-versions sv-buf of
+  -- | Validate and extract TLS 1.3 and TLS 1.2 extensions from a parsed `ClientHello`.
+  extract-ch-extensions :: Bytes -> Bytes -> List Nat -> List RawExt -> Result TlsError ParsedClientHello
+  extract-ch-extensions ch-rand sess-id cs-ids exts =
+    let vers-res = (case find-ext 43 exts of
+      None -> Ok (False, True)
+      Some sv-buf -> case parse-ch-supported-versions-list sv-buf of
         Err e -> Err e
-        Ok has13 ->
-          if not has13 then Err TlsUnsupportedVersion
-          else case find-ext 10 exts of
-            None -> Err (TlsProtocolError AlertMissingExtension "ClientHello missing supported_groups")
-            Some sg-buf -> case parse-u16-vec sg-buf of
+        Ok ver-ids -> Ok (nat-in-list 772 ver-ids, nat-in-list 771 ver-ids)) in
+    case vers-res of
+      Err e -> Err e
+      Ok (offers13, offers12) ->
+        let groups-res = (case find-ext 10 exts of
+          None -> Ok Nil
+          Some sg-buf -> parse-u16-vec sg-buf) in
+        case groups-res of
+          Err e -> Err e
+          Ok group-ids ->
+            let sigs-res = (case find-ext 13 exts of
+              None -> Ok Nil
+              Some sa-buf -> case parse-u16-vec sa-buf of
+                Err e -> Err e
+                Ok sig-ids -> Ok (decode-schemes sig-ids Nil)) in
+            case sigs-res of
               Err e -> Err e
-              Ok group-ids -> case find-ext 13 exts of
-                None -> Err (TlsProtocolError AlertMissingExtension "ClientHello missing signature_algorithms")
-                Some sa-buf -> case parse-u16-vec sa-buf of
+              Ok sigs ->
+                let ks-res = (case find-ext 51 exts of
+                  None -> Ok Nil
+                  Some ks-buf -> parse-ch-key-shares ks-buf) in
+                case ks-res of
                   Err e -> Err e
-                  Ok sig-ids -> case find-ext 51 exts of
-                    None -> Err (TlsProtocolError AlertMissingExtension "ClientHello missing key_share")
-                    Some ks-buf -> case parse-ch-key-shares ks-buf of
+                  Ok kshares ->
+                    let sni-res = (case find-ext 0 exts of
+                      None -> Ok ""
+                      Some b -> parse-sni-ext b) in
+                    case sni-res of
                       Err e -> Err e
-                      Ok kshares ->
-                        let sni-res = (case find-ext 0 exts of
-                          None -> Ok ""
-                          Some b -> parse-sni-ext b) in
-                        case sni-res of
+                      Ok sni ->
+                        let alpn-res = (case find-ext 16 exts of
+                          None -> Ok Nil
+                          Some b -> parse-alpn-ext b) in
+                        case alpn-res of
                           Err e -> Err e
-                          Ok sni ->
-                            let alpn-res = (case find-ext 16 exts of
-                              None -> Ok Nil
-                              Some b -> parse-alpn-ext b) in
-                            case alpn-res of
+                          Ok alpn ->
+                            let ems-res = (case find-ext 23 exts of
+                              None -> Ok False
+                              Some b -> if bytes-len b == 0 then Ok True else Err (TlsProtocolError AlertDecodeError "non-empty extended_master_secret")) in
+                            case ems-res of
                               Err e -> Err e
-                              Ok alpn -> Ok (MkParsedCh sess-id cs-ids sni alpn group-ids (decode-schemes sig-ids Nil) kshares)
+                              Ok has-ems ->
+                                let reneg-res = (case find-ext 65281 exts of
+                                  None -> Ok (nat-in-list 255 cs-ids)
+                                  Some b -> if bytes-len b == 1 && at b 0 == 0 then Ok True else Err (TlsProtocolError AlertHandshakeFailure "non-empty renegotiation_info in initial ClientHello")) in
+                                case reneg-res of
+                                  Err e -> Err e
+                                  Ok has-reneg ->
+                                    let has-ecpf = (case find-ext 11 exts of Some _ -> True; None -> False) in
+                                    Ok (MkParsedCh ch-rand sess-id cs-ids offers13 offers12 sni alpn group-ids sigs kshares has-ems has-reneg has-ecpf)
 
-  -- | Select the first cipher suite in server preference order offered by the client.
+  -- | Select the highest-priority version in `srv-vers` offered by the client.
+  select-server-version :: List TlsVersion -> Bool -> Bool -> Option TlsVersion
+  select-server-version srv-vers offers13 offers12 = case srv-vers of
+    Nil -> None
+    Cons v rest -> case v of
+      Tls13 -> if offers13 then Some Tls13 else select-server-version rest offers13 offers12
+      Tls12 -> if offers12 then Some Tls12 else select-server-version rest offers13 offers12
+
+  -- | Select the first cipher suite in server preference order matching `ver`, optional TLS 1.2 key auth type, and client `offered-ids`.
   select-cipher-suite :: List TlsCipherSuite -> List Nat -> Option TlsCipherSuite
   select-cipher-suite mine offered-ids = case mine of
     Nil -> None
     Cons s rest ->
       if nat-in-list (tls-cipher-suite-id s) offered-ids then Some s
       else select-cipher-suite rest offered-ids
+
+  -- | Return `True` when a TLS 1.2 cipher suite's auth family matches the server's private key.
+  tls12-suite-matches-key :: TlsCipherSuite -> PrivateKey -> Bool
+  tls12-suite-matches-key suite priv = case priv of
+    PrivRsa _ -> tls-cipher-suite-uses-rsa-auth suite
+    PrivP256 _ -> not (tls-cipher-suite-uses-rsa-auth suite)
+    PrivEd25519 _ -> not (tls-cipher-suite-uses-rsa-auth suite)
+    PrivX25519 _ -> False
 
   -- | Select the first mutually supported ALPN protocol in server preference order, or `""` if none.
   select-alpn :: List String -> List String -> String
@@ -2699,45 +3878,168 @@ module Crypto.Tls where
       if nat-in-list (tls-curve-id c) group-ids then Some c
       else select-supported-curve rest group-ids
 
-  -- | Process `ClientHello` (initial or post-HRR) on the server and emit either `HelloRetryRequest` or the full server flight.
+  -- | Process `ClientHello` (initial or post-HRR) on the server for both TLS 1.3 and safe-subset TLS 1.2.
   server-on-client-hello :: TlsServer -> Bytes -> Bytes -> Bool -> Result TlsError (TlsServer, Bytes)
   server-on-client-hello srv raw-ch body is-second = case srv of
     MkTlsServer cfg _ crypto _ _ rx hs tr _ _ eof -> case crypto of
-      MkServerCrypto seed hrr-curve prev-suite _ _ _ prev-sid ->
+      MkServerCrypto seed hrr-curve _ prev-suite _ _ _ prev-sid _ _ _ _ _ _ _ ->
         case tls-config-certificate cfg of
           None -> Err (TlsInvalidConfig "missing server certificate")
           Some tc -> case parse-client-hello body of
             Err e -> Err e
-            Ok (MkParsedCh sess-id cs-ids sni client-alpn group-ids sig-schemes kshares) ->
-              case select-cipher-suite (tls-config-cipher-suites cfg) cs-ids of
-                None -> Err TlsNoCommonCipherSuite
-                Some suite ->
-                  if is-second && (not (tls-cipher-suite-equal suite prev-suite) || not (bytes-eq sess-id prev-sid)) then
-                    Err (TlsProtocolError AlertIllegalParameter "ClientHello2 parameters inconsistent with HelloRetryRequest")
-                  else case choose-signature-scheme (tls-certificate-key tc) sig-schemes of
-                    None -> Err TlsNoCommonSignatureScheme
-                    Some sig-scheme ->
-                      let negotiated-alpn = select-alpn (tls-config-alpn cfg) client-alpn in
-                      let share-choice = (case hrr-curve of
-                        Some wanted -> select-key-share [wanted] kshares
-                        None -> select-key-share (tls-config-curves cfg) kshares) in
-                      case share-choice of
-                        Some (curve, peer-pub) ->
-                          server-complete-flight cfg seed rx hs (join2 tr raw-ch) eof tc suite curve peer-pub sig-scheme sess-id sni negotiated-alpn is-second
-                        None ->
-                          if is-second then Err TlsNoCommonCurve
-                          else case select-supported-curve (tls-config-curves cfg) group-ids of
-                            None -> Err TlsNoCommonCurve
-                            Some wanted ->
-                              let hrr-exts = bytes-concat [encode-sh-supported-versions-ext, encode-hrr-key-share-ext wanted] in
-                              let hrr-msg = build-server-hello hrr-magic sess-id suite hrr-exts in
-                              let synth = make-handshake-msg 254 (suite-hash suite raw-ch) in
-                              let tr-hrr = join2 synth hrr-msg in
-                              let ccs = if bytes-len sess-id > 0 then dummy-ccs-record else empty-bytes in
-                              let wire = join2 (make-plain-record 22 3 hrr-msg) ccs in
-                              let crypto2 = MkServerCrypto seed (Some wanted) suite (bytes-new 0) (bytes-new 0) (bytes-new 0) sess-id in
-                              let srv2 = MkTlsServer cfg ServerWaitClientHello2 crypto2 TrafficPlain TrafficPlain rx hs tr-hrr sni negotiated-alpn eof in
-                              Ok (srv2, wire)
+            Ok (MkParsedCh ch-rand sess-id cs-ids offers13 offers12 sni client-alpn group-ids sig-schemes kshares has-ems has-reneg has-ecpf) ->
+              let ver-choice = if is-second then (if offers13 then Some Tls13 else None) else select-server-version (tls-config-versions cfg) offers13 offers12 in
+              case ver-choice of
+                None -> Err TlsUnsupportedVersion
+                Some neg-ver ->
+                  let fp = tls-config-feature-policy cfg in
+                  let negotiated-alpn = select-alpn (tls-config-alpn cfg) client-alpn in
+                  if fp.fp-require-alpn && str-list-non-empty (tls-config-alpn cfg) && bytes-len (string-to-bytes negotiated-alpn) == 0 then
+                    Err (TlsProtocolError AlertNoApplicationProtocol "no common ALPN protocol")
+                  else case neg-ver of
+                    Tls13 ->
+                      let tls13-suites = suites-for-versions [Tls13] (tls-config-cipher-suites cfg) in
+                      case select-cipher-suite tls13-suites cs-ids of
+                        None -> Err TlsNoCommonCipherSuite
+                        Some suite ->
+                          if is-second && (not (tls-cipher-suite-equal suite prev-suite) || not (bytes-eq sess-id prev-sid)) then
+                            Err (TlsProtocolError AlertIllegalParameter "ClientHello2 parameters inconsistent with HelloRetryRequest")
+                          else case choose-signature-scheme-policy False (tls-certificate-key tc) (tls-config-signature-schemes cfg) sig-schemes of
+                            None -> Err TlsNoCommonSignatureScheme
+                            Some sig-scheme ->
+                              let share-choice = (case hrr-curve of
+                                Some wanted -> select-key-share [wanted] kshares
+                                None -> select-key-share (tls-config-curves cfg) kshares) in
+                              case share-choice of
+                                Some (curve, peer-pub) ->
+                                  server-complete-flight cfg seed rx hs (join2 tr raw-ch) eof tc suite curve peer-pub sig-scheme sess-id sni negotiated-alpn is-second
+                                None ->
+                                  if is-second then Err TlsNoCommonCurve
+                                  else case select-supported-curve (tls-config-curves cfg) group-ids of
+                                    None -> Err TlsNoCommonCurve
+                                    Some wanted ->
+                                      let hrr-exts = bytes-concat [encode-sh-supported-versions-ext, encode-hrr-key-share-ext wanted] in
+                                      let hrr-msg = build-server-hello hrr-magic sess-id suite hrr-exts in
+                                      let synth = make-handshake-msg 254 (suite-hash suite raw-ch) in
+                                      let tr-hrr = join2 synth hrr-msg in
+                                      let ccs = if bytes-len sess-id > 0 then dummy-ccs-record else empty-bytes in
+                                      let wire = join2 (make-plain-record 22 3 hrr-msg) ccs in
+                                      let empty = bytes-new 0 in
+                                      let crypto2 = MkServerCrypto seed (Some wanted) Tls13 suite empty empty empty sess-id empty empty False None empty TrafficPlain TrafficPlain in
+                                      let srv2 = MkTlsServer cfg ServerWaitClientHello2 crypto2 TrafficPlain TrafficPlain rx hs tr-hrr sni negotiated-alpn eof in
+                                      Ok (srv2, wire)
+                    Tls12 ->
+                      if fp.fp-require-ems && not has-ems then
+                        Err (TlsProtocolError AlertHandshakeFailure "TLS 1.2 client did not offer extended_master_secret")
+                      else if fp.fp-require-reneg-info && not has-reneg then
+                        Err (TlsProtocolError AlertHandshakeFailure "TLS 1.2 client did not offer renegotiation_info")
+                      else
+                        let priv = tls-certificate-key tc in
+                        let tls12-suites = filter-list (\s -> tls-version-equal (tls-cipher-suite-version s) Tls12 && tls12-suite-matches-key s priv) (tls-config-cipher-suites cfg) Nil in
+                        case select-cipher-suite tls12-suites cs-ids of
+                          None -> Err TlsNoCommonCipherSuite
+                          Some suite ->
+                            case select-supported-curve (tls-config-curves cfg) group-ids of
+                              None -> Err TlsNoCommonCurve
+                              Some curve ->
+                                case choose-signature-scheme-policy True priv (tls-config-signature-schemes cfg) sig-schemes of
+                                  None -> Err TlsNoCommonSignatureScheme
+                                  Some sig-scheme ->
+                                    server-complete-tls12-flight cfg seed rx hs (join2 tr raw-ch) eof tc suite curve sig-scheme ch-rand sni negotiated-alpn has-ems has-reneg has-ecpf
+
+  -- | Build and transmit the server's safe-subset TLS 1.2 flight (`ServerHello`, `Certificate`, `ServerKeyExchange`, `ServerHelloDone`).
+  -- Sets the RFC 8446 section 4.1.3 `"DOWNGRD\x01"` canary in `ServerHello.random[24..32]` whenever the server also supports TLS 1.3.
+  server-complete-tls12-flight :: TlsConfig -> Bytes -> Bytes -> Bytes -> Bytes -> Bool -> TlsCertificate -> TlsCipherSuite -> TlsCurve -> TlsSignatureScheme -> Bytes -> String -> String -> Bool -> Bool -> Bool -> Result TlsError (TlsServer, Bytes)
+  server-complete-tls12-flight cfg seed rx hs tr-ch eof tc suite curve sig-scheme ch-rand sni alpn use-ems use-reneg use-ecpf =
+    case derive-entropy seed "srv12-sh-random" 32 of
+      Err e -> Err e
+      Ok sh-rand-raw ->
+        let supports13 = version-in-list Tls13 (tls-config-versions cfg) in
+        let sh-rand = (if supports13 then
+            join2 (slice sh-rand-raw 0 24) downgrade-tls12-sentinel
+          else if has-downgrade-sentinel sh-rand-raw then
+            join2 (slice sh-rand-raw 0 31) (bytes-from-u8s [2])
+          else sh-rand-raw) in
+        case derive-entropy seed (string-concat "srv12-kp-" (nat-to-string (tls-curve-id curve))) 32 of
+          Err e -> Err e
+          Ok kp-raw -> case generate-keypair curve kp-raw of
+            Err e -> Err e
+            Ok srv-kp ->
+              let reneg-ext = if use-reneg then [encode-reneg-info-ext] else Nil in
+              let ems-ext = if use-ems then [encode-ems-ext] else Nil in
+              let ecpf-ext = if use-ecpf then [encode-ec-point-formats-ext] else Nil in
+              let alpn-ext = if bytes-len (string-to-bytes alpn) > 0 then [encode-alpn-ext [alpn]] else Nil in
+              let sh-exts = bytes-concat [bytes-concat reneg-ext, bytes-concat ems-ext, bytes-concat ecpf-ext, bytes-concat alpn-ext] in
+              let sh-msg = build-server-hello sh-rand empty-bytes suite sh-exts in
+              let cert-msg = build-tls12-certificate-msg (tls-certificate-chain tc) in
+              let ecdh-params = build-tls12-ecdh-params srv-kp in
+              let signed-data = bytes-concat [ch-rand, sh-rand, ecdh-params] in
+              case derive-entropy seed "srv12-ske-salt" 64 of
+                Err e -> Err e
+                Ok salt -> case sign-tls12-ske (tls-certificate-key tc) sig-scheme signed-data salt of
+                  Err e -> Err e
+                  Ok sig ->
+                    let ske-msg = build-tls12-ske-msg ecdh-params sig-scheme sig in
+                    let shd-msg = build-tls12-shd-msg in
+                    let flight = bytes-concat [sh-msg, cert-msg, ske-msg, shd-msg] in
+                    let tr-shd = join2 tr-ch flight in
+                    let wire = bytes-concat [
+                      make-plain-record 22 3 sh-msg,
+                      make-plain-record 22 3 cert-msg,
+                      make-plain-record 22 3 ske-msg,
+                      make-plain-record 22 3 shd-msg
+                    ] in
+                    let empty = bytes-new 0 in
+                    let crypto2 = MkServerCrypto seed None Tls12 suite empty empty empty empty ch-rand sh-rand use-ems (Some srv-kp) empty TrafficPlain TrafficPlain in
+                    let srv2 = MkTlsServer cfg Server12WaitClientKeyExchange crypto2 TrafficPlain TrafficPlain rx hs tr-shd sni alpn eof in
+                    Ok (srv2, wire)
+
+  -- | Handle TLS 1.2 `ClientKeyExchange` on the server: derive `master_secret` and pending AEAD traffic ciphers.
+  server-on-tls12-cke :: TlsServer -> Bytes -> Bytes -> Result TlsError (TlsServer, Bytes)
+  server-on-tls12-cke srv raw-msg body = case srv of
+    MkTlsServer cfg _ crypto rd wr rx hs tr sni alpn eof -> case crypto of
+      MkServerCrypto seed hrr ver suite c-hs c-ap exp-sec sid ch-rand sh-rand ems maybe-kp _ _ _ ->
+        case maybe-kp of
+          None -> Err (TlsProtocolError AlertInternalError "missing TLS 1.2 server ephemeral keypair")
+          Some srv-kp -> case parse-tls12-cke-msg body of
+            Err e -> Err e
+            Ok cli-pub -> case keypair-ecdh srv-kp cli-pub of
+              Err e -> Err e
+              Ok pms ->
+                let tr-cke = join2 tr raw-msg in
+                let session-hash = suite-hash suite tr-cke in
+                let master = tls12-derive-master-secret suite pms ems ch-rand sh-rand session-hash in
+                case tls12-derive-keys suite master ch-rand sh-rand of
+                  (c-key, s-key, c-iv, s-iv) ->
+                    case make-traffic-cipher-tls12 suite c-key c-iv 0 of
+                      Err e -> Err e
+                      Ok rd0 -> case make-traffic-cipher-tls12 suite s-key s-iv 0 of
+                        Err e -> Err e
+                        Ok wr0 ->
+                          let crypto2 = MkServerCrypto seed hrr ver suite c-hs c-ap exp-sec sid ch-rand sh-rand ems None master rd0 wr0 in
+                          let srv2 = MkTlsServer cfg Server12WaitCcs crypto2 rd wr rx hs tr-cke sni alpn eof in
+                          Ok (srv2, bytes-new 0)
+
+  -- | Handle encrypted TLS 1.2 client `Finished` on the server, emit server `ChangeCipherSpec` + encrypted `Finished`, and enter `ServerEstablished`.
+  server-on-tls12-finished :: TlsServer -> Bytes -> Bytes -> Result TlsError (TlsServer, Bytes)
+  server-on-tls12-finished srv raw-msg body = case srv of
+    MkTlsServer cfg _ crypto rd _ rx hs tr sni alpn eof -> case crypto of
+      MkServerCrypto seed hrr ver suite c-hs c-ap exp-sec sid ch-rand sh-rand ems kp master _ pending-wr ->
+        if bytes-len body /= 12 then Err (TlsProtocolError AlertDecodeError "TLS 1.2 client Finished verify_data must be 12 bytes")
+        else
+          let expected = tls12-finished-verify-data suite master False (suite-hash suite tr) in
+          if not (constant-bytes-equal expected body) then Err TlsVerifyDataMismatch
+          else
+            let tr-cf = join2 tr raw-msg in
+            let srv-vd = tls12-finished-verify-data suite master True (suite-hash suite tr-cf) in
+            let sf-msg = build-finished-msg srv-vd in
+            case seal-with-cipher pending-wr 22 sf-msg of
+              Err e -> Err e
+              Ok (wr1, enc-sf) ->
+                let wire = join2 dummy-ccs-record enc-sf in
+                let crypto2 = MkServerCrypto seed hrr ver suite c-hs c-ap exp-sec sid ch-rand sh-rand ems kp master TrafficPlain TrafficPlain in
+                let srv2 = MkTlsServer cfg ServerEstablished crypto2 rd wr1 rx hs (join2 tr-cf sf-msg) sni alpn eof in
+                Ok (srv2, wire)
 
   -- | Build and encrypt the server's TLS 1.3 handshake flight (`SH`, `EE`, `Cert`, `CV`, `Finished`).
   server-complete-flight :: TlsConfig -> Bytes -> Bytes -> Bytes -> Bytes -> Bool -> TlsCertificate -> TlsCipherSuite -> TlsCurve -> Bytes -> TlsSignatureScheme -> Bytes -> String -> String -> Bool -> Result TlsError (TlsServer, Bytes)
@@ -2787,15 +4089,16 @@ module Crypto.Tls where
                                         Ok wr-ap ->
                                           let ccs = if bytes-len sess-id > 0 && not after-hrr then dummy-ccs-record else empty-bytes in
                                           let wire = bytes-concat [make-plain-record 22 3 sh-msg, ccs, enc-flight] in
-                                          let crypto2 = MkServerCrypto seed None suite c-hs c-ap exp-master sess-id in
+                                          let empty = bytes-new 0 in
+                                          let crypto2 = MkServerCrypto seed None Tls13 suite c-hs c-ap exp-master sess-id empty empty False None empty TrafficPlain TrafficPlain in
                                           let srv2 = MkTlsServer cfg ServerWaitClientFinished crypto2 rd-hs wr-ap rx hs tr-sf sni alpn eof in
                                           Ok (srv2, wire)
 
-  -- | Verify client `Finished` on the server and install client application read keys.
+  -- | Verify client `Finished` on the server (TLS 1.3) and install client application read keys.
   server-on-client-finished :: TlsServer -> Bytes -> Bytes -> Result TlsError (TlsServer, Bytes)
   server-on-client-finished srv raw-msg body = case srv of
     MkTlsServer cfg _ crypto _ wr-ap rx hs tr sni alpn eof -> case crypto of
-      MkServerCrypto seed hrr suite c-hs c-ap exp-master sess-id ->
+      MkServerCrypto seed hrr ver suite c-hs c-ap exp-master sess-id ch-r sh-r ems kp m12 prd pwr ->
         case tls-finished-verify-data suite c-hs (suite-hash suite tr) of
           Err e -> Err e
           Ok expected-vd ->
@@ -2803,7 +4106,7 @@ module Crypto.Tls where
             else case make-traffic-cipher suite c-ap of
               Err e -> Err e
               Ok rd-ap ->
-                let crypto2 = MkServerCrypto seed hrr suite c-hs c-ap exp-master sess-id in
+                let crypto2 = MkServerCrypto seed hrr ver suite c-hs c-ap exp-master sess-id ch-r sh-r ems kp m12 prd pwr in
                 let srv2 = MkTlsServer cfg ServerEstablished crypto2 rd-ap wr-ap rx hs (join2 tr raw-msg) sni alpn eof in
                 Ok (srv2, bytes-new 0)
 

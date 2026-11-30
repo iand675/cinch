@@ -29,6 +29,7 @@ module Crypto.Tls.Kernel where
   export tls-kernel-record-next-tx-seq, tls-kernel-record-next-rx-seq
   export tls-kernel-step-record, tls-nonce-lex-gt
   export tls-record-header-pack-u64, tls-record-header-decode-inner-len
+  export tls-downgrade-canary-tls12, tls-downgrade-canary-tls11, tls-check-downgrade-canary
 
   -- =========================================================================
   -- 1. Canonical TLS 1.3 Client, Server, and Record-Layer Phase Codes
@@ -558,3 +559,44 @@ module Crypto.Tls.Kernel where
     (h :: Eq (le-u32 plen 16384) True) ->
     Eq (tls-record-header-decode-inner-len (tls-record-header-pack-u64 plen) (wrapping-add-u32 plen 22)) (wrapping-add-u32 plen 1)
   proof tls-record-header-roundtrip plen h = by bv_decide
+
+  -- =========================================================================
+  -- 5. RFC 8446 §4.1.3 Downgrade Canary Kernel & LRAT Proofs
+  -- =========================================================================
+
+  -- | RFC 8446 §4.1.3 TLS 1.2 downgrade canary (`"DOWNGRD\x01"` = `0x444F574E47524401`).
+  #[inline(always)]
+  #[no-alloc]
+  tls-downgrade-canary-tls12 :: U64
+  tls-downgrade-canary-tls12 = 0x444F574E47524401
+
+  -- | RFC 8446 §4.1.3 TLS 1.1/1.0 downgrade canary (`"DOWNGRD\x00"` = `0x444F574E47524400`).
+  #[inline(always)]
+  #[no-alloc]
+  tls-downgrade-canary-tls11 :: U64
+  tls-downgrade-canary-tls11 = 0x444F574E47524400
+
+  -- | Pure RFC 8446 §4.1.3 downgrade canary detector over the big-endian last 8 bytes
+  -- of `ServerHello.random`. Returns `True` iff `tail64` equals `"DOWNGRD\x01"` or `"DOWNGRD\x00"`.
+  #[inline(always)]
+  #[no-alloc]
+  tls-check-downgrade-canary :: U64 -> Bool
+  tls-check-downgrade-canary tail64 =
+    if eq-u64 tail64 tls-downgrade-canary-tls12 then eq-u32 0 0
+    else eq-u64 tail64 tls-downgrade-canary-tls11
+
+  -- | RFC 8446 §4.1.3 downgrade canary completeness (zero false negatives):
+  -- both `DOWNGRD\x01` and `DOWNGRD\x00` are ALWAYS detected.
+  proof tls-downgrade-canary-complete ::
+    Eq (tls-check-downgrade-canary tls-downgrade-canary-tls12) True
+    && Eq (tls-check-downgrade-canary tls-downgrade-canary-tls11) True
+  proof tls-downgrade-canary-complete = by bv_decide
+
+  -- | RFC 8446 §4.1.3 downgrade canary soundness (zero false positives over all 2^64 values):
+  -- any 64-bit random tail distinct from both sentinels is NEVER flagged as a downgrade.
+  proof tls-downgrade-canary-sound ::
+    (tail64 :: U64) ->
+    (h1 :: Eq (ne-u64 tail64 tls-downgrade-canary-tls12) True) ->
+    (h2 :: Eq (ne-u64 tail64 tls-downgrade-canary-tls11) True) ->
+    Eq (tls-check-downgrade-canary tail64) False
+  proof tls-downgrade-canary-sound tail64 h1 h2 = by bv_decide

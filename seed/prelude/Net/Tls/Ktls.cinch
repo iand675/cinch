@@ -313,6 +313,12 @@ module Net.Tls.Ktls where
     TlsAes128GcmSha256 -> ktls-pack-aes128-gcm key iv seq
     TlsAes256GcmSha384 -> ktls-pack-aes256-gcm key iv seq
     TlsChacha20Poly1305Sha256 -> ktls-pack-chacha20-poly1305 key iv seq
+    TlsEcdheEcdsaWithAes128GcmSha256 -> ktls-pack-aes128-gcm key iv seq
+    TlsEcdheRsaWithAes128GcmSha256 -> ktls-pack-aes128-gcm key iv seq
+    TlsEcdheEcdsaWithAes256GcmSha384 -> ktls-pack-aes256-gcm key iv seq
+    TlsEcdheRsaWithAes256GcmSha384 -> ktls-pack-aes256-gcm key iv seq
+    TlsEcdheEcdsaWithChacha20Poly1305Sha256 -> ktls-pack-chacha20-poly1305 key iv seq
+    TlsEcdheRsaWithChacha20Poly1305Sha256 -> ktls-pack-chacha20-poly1305 key iv seq
 
   #[inline(never)]
   ktls-enable-suite-raw :: forall r. using (io :: Io r) => I32 -> I64 -> TlsCipherSuite -> Bytes -> Bytes -> U64 ->{IO r} Result IoError Unit

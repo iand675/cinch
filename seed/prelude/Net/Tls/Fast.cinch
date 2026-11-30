@@ -51,14 +51,16 @@ module Net.Tls.Fast where
   export tls-fast-chacha20-poly1305-seal-in-place, tls-fast-chacha20-poly1305-open-in-place
   export tls-fast-aead-seal-in-place, tls-fast-aead-open-in-place
 
-  -- Zero-copy TLS 1.3 record framing
+  -- Zero-copy TLS 1.3 & safe-subset TLS 1.2 record framing
   export TlsFastRecord, tls-fast-record-ok, tls-fast-record-addr, tls-fast-record-len, tls-fast-record-type
   export tls-fast-record-seal-in-place, tls-fast-record-open-in-place
+  export tls-fast-tls12-header-len, tls-fast-record-seal-in-place-tls12, tls-fast-record-open-in-place-tls12
 
   -- Zero-copy connection & Crypto.Tls client/server handshake handoff
   export TlsFastConn, tls-fast-conn-empty, tls-fast-conn-from-keys, tls-fast-conn-from-tkm, tls-fast-conn-destroy, tls-fast-conn-is-valid
-  export tls-fast-conn-tx-key, tls-fast-conn-rx-key
+  export tls-fast-conn-tx-key, tls-fast-conn-rx-key, tls-fast-conn-tls-version
   export tls-fast-conn-seal-in-place, tls-fast-conn-open-in-place
+  export tls-fast-conn-seal-in-place-tls12, tls-fast-conn-open-in-place-tls12
   export tls-fast-conn-update-tx-key, tls-fast-conn-update-rx-key
   export TlsFastHandshake, tls-fast-server-new, tls-fast-server-feed
   export tls-fast-server-handshake-complete, tls-fast-server-state
@@ -275,6 +277,16 @@ module Net.Tls.Fast where
   #[no-alloc]
   off-kernel-epoch :: I64
   off-kernel-epoch = 964
+
+  #[inline(always)]
+  #[no-alloc]
+  off-tls-version :: I64
+  off-tls-version = 968
+
+  #[inline(always)]
+  #[no-alloc]
+  off-tls12-aad :: I64
+  off-tls12-aad = 976
 
   #[inline(always)]
   #[no-alloc]
@@ -4330,6 +4342,120 @@ module Net.Tls.Fast where
         else tls-fast-record-err ()
 
   -- =========================================================================
+  -- 8b. Zero-Copy Safe-Subset TLS 1.2 AEAD Record Framing (RFC 5288 / RFC 7905)
+  -- =========================================================================
+
+  -- | Return the byte headroom before plaintext in a TLS 1.2 wire record:
+  -- `13` bytes for AES-GCM (`5B record header + 8B explicit nonce`, RFC 5288),
+  -- or `5` bytes for ChaCha20-Poly1305 (`5B record header`, RFC 7905).
+  #[inline(always)]
+  #[no-alloc]
+  tls-fast-tls12-header-len :: TlsAeadKey -> U32
+  tls-fast-tls12-header-len key =
+    if eq-u8 key.aead-suite tls-suite-code-chacha20 then 5 else 13
+
+  -- | Write the 13-byte TLS 1.2 AEAD AAD (`seq_be(8B) || content_type(1B) || 0x03 0x03 || pt_len_be(2B)`)
+  -- into the key slab's 16-byte aligned scratch slot (`base + off-tls12-aad`).
+  #[inline(always)]
+  #[no-alloc]
+  write-tls12-aad-scratch :: I64 -> U64 -> U8 -> U32 ->{MVar} I64
+  write-tls12-aad-scratch base seq ctype pt-len =
+    let aad-addr = wrapping-add-i64 base off-tls12-aad in
+    let _0 = raw-store-u64 aad-addr (swap-bytes-u64 seq) in
+    let _1 = raw-store-u8 (wrapping-add-i64 aad-addr 8) ctype in
+    let _2 = raw-store-u8 (wrapping-add-i64 aad-addr 9) 3 in
+    let _3 = raw-store-u8 (wrapping-add-i64 aad-addr 10) 3 in
+    let _4 = raw-store-u8 (wrapping-add-i64 aad-addr 11) (wrapping-u32-to-u8 (wrapping-shr-u32 pt-len 8)) in
+    let _5 = raw-store-u8 (wrapping-add-i64 aad-addr 12) (wrapping-u32-to-u8 pt-len) in
+    aad-addr
+
+  -- | Seal a TLS 1.2 plaintext in-place into a complete RFC 5288 AES-GCM or RFC 7905
+  -- ChaCha20-Poly1305 wire record with zero heap allocations (`#[no-alloc]`):
+  --   * For AES-128-GCM / AES-256-GCM: plaintext sits at `rec-addr + 13` (5B hdr + 8B
+  --     explicit nonce headroom, 16B tag tailroom); writes `BE64(seq)` as explicit nonce
+  --     and returns total wire length `plaintext-len + 29` (or `0` on error).
+  --   * For ChaCha20-Poly1305: plaintext sits at `rec-addr + 5` (5B hdr headroom,
+  --     16B tag tailroom); returns total wire length `plaintext-len + 21` (or `0` on error).
+  #[no-alloc]
+  tls-fast-record-seal-in-place-tls12 :: TlsAeadKey -> U64 -> I64 -> U32 -> U8 ->{MVar} U32
+  tls-fast-record-seal-in-place-tls12 key seq rec-addr plaintext-len content-type =
+    if gt-u32 plaintext-len 16384 then 0
+    else if eq-u8 content-type 0 then 0
+    else if eq-u64 seq tls-fast-max-seq then 0
+    else if eq-u64 key.aead-dma-base 0 then 0
+    else
+      let base = wrapping-u64-to-i64 key.aead-dma-base in
+      let aad-addr = write-tls12-aad-scratch base seq content-type plaintext-len in
+      if eq-u8 key.aead-suite tls-suite-code-chacha20 then
+        let body-len = wrapping-add-u32 plaintext-len 16 in
+        let _0 = raw-store-u8 rec-addr content-type in
+        let _1 = raw-store-u8 (wrapping-add-i64 rec-addr 1) 3 in
+        let _2 = raw-store-u8 (wrapping-add-i64 rec-addr 2) 3 in
+        let _3 = raw-store-u8 (wrapping-add-i64 rec-addr 3) (wrapping-u32-to-u8 (wrapping-shr-u32 body-len 8)) in
+        let _4 = raw-store-u8 (wrapping-add-i64 rec-addr 4) (wrapping-u32-to-u8 body-len) in
+        let body-addr = wrapping-add-i64 rec-addr 5 in
+        if tls-fast-aead-seal-in-place key seq body-addr plaintext-len aad-addr 13 then
+          wrapping-add-u32 body-len 5
+        else 0
+      else
+        let body-len = wrapping-add-u32 plaintext-len 24 in
+        let _0 = raw-store-u8 rec-addr content-type in
+        let _1 = raw-store-u8 (wrapping-add-i64 rec-addr 1) 3 in
+        let _2 = raw-store-u8 (wrapping-add-i64 rec-addr 2) 3 in
+        let _3 = raw-store-u8 (wrapping-add-i64 rec-addr 3) (wrapping-u32-to-u8 (wrapping-shr-u32 body-len 8)) in
+        let _4 = raw-store-u8 (wrapping-add-i64 rec-addr 4) (wrapping-u32-to-u8 body-len) in
+        let _5 = raw-store-u64 (wrapping-add-i64 rec-addr 5) (swap-bytes-u64 seq) in
+        let pt-addr = wrapping-add-i64 rec-addr 13 in
+        if tls-fast-aead-seal-in-place key seq pt-addr plaintext-len aad-addr 13 then
+          wrapping-add-u32 body-len 5
+        else 0
+
+  -- | Verify and decrypt a wire TLS 1.2 AEAD record sitting at `[rec-addr .. rec-addr + wire-len)`
+  -- in-place (`#[no-alloc]`), reusing the exact hardware-accelerated AES-128-GCM, AES-256-GCM,
+  -- and ChaCha20-Poly1305 engines. Returns `TlsFastRecord` pointing directly at decrypted
+  -- plaintext (`rec-addr + 13` for AES-GCM, `rec-addr + 5` for ChaCha20), or `rec-ok == 0` on error.
+  #[no-alloc]
+  tls-fast-record-open-in-place-tls12 :: TlsAeadKey -> U64 -> I64 -> U32 ->{MVar} TlsFastRecord
+  tls-fast-record-open-in-place-tls12 key seq rec-addr wire-len =
+    if eq-u64 key.aead-dma-base 0 then tls-fast-record-err ()
+    else if eq-u64 seq tls-fast-max-seq then tls-fast-record-err ()
+    else if lt-u32 wire-len 21 then tls-fast-record-err ()
+    else
+      let ctype = raw-load-u8 rec-addr in
+      let v0 = raw-load-u8 (wrapping-add-i64 rec-addr 1) in
+      let v1 = raw-load-u8 (wrapping-add-i64 rec-addr 2) in
+      let hi = u8-to-u32 (raw-load-u8 (wrapping-add-i64 rec-addr 3)) in
+      let lo = u8-to-u32 (raw-load-u8 (wrapping-add-i64 rec-addr 4)) in
+      let declared = bit-or-u32 (wrapping-shl-u32 hi 8) lo in
+      let body-len = wrapping-sub-u32 wire-len 5 in
+      if na-and (eq-u8 v0 3) (na-and (eq-u8 v1 3) (eq-u32 declared body-len)) then
+        let base = wrapping-u64-to-i64 key.aead-dma-base in
+        if eq-u8 key.aead-suite tls-suite-code-chacha20 then
+          if lt-u32 body-len 16 then tls-fast-record-err ()
+          else
+            let pt-len = wrapping-sub-u32 body-len 16 in
+            if gt-u32 pt-len 16384 then tls-fast-record-err ()
+            else
+              let aad-addr = write-tls12-aad-scratch base seq ctype pt-len in
+              let body-addr = wrapping-add-i64 rec-addr 5 in
+              if tls-fast-aead-open-in-place key seq body-addr pt-len aad-addr 13 then
+                TlsFastRecord body-addr pt-len ctype 1 0
+              else tls-fast-record-err ()
+        else
+          if lt-u32 body-len 24 then tls-fast-record-err ()
+          else
+            let pt-len = wrapping-sub-u32 body-len 24 in
+            if gt-u32 pt-len 16384 then tls-fast-record-err ()
+            else
+              let aad-addr = write-tls12-aad-scratch base seq ctype pt-len in
+              let exp-nonce = swap-bytes-u64 (raw-load-u64 (wrapping-add-i64 rec-addr 5)) in
+              let ct-addr = wrapping-add-i64 rec-addr 13 in
+              if tls-fast-aead-open-in-place key exp-nonce ct-addr pt-len aad-addr 13 then
+                TlsFastRecord ct-addr pt-len ctype 1 0
+              else tls-fast-record-err ()
+      else tls-fast-record-err ()
+
+  -- =========================================================================
   -- 9. Key setup, teardown, and bidirectional `TlsFastConn`
   -- =========================================================================
 
@@ -4347,6 +4473,12 @@ module Net.Tls.Fast where
     TlsAes128GcmSha256 -> tls-suite-code-aes128-gcm
     TlsAes256GcmSha384 -> tls-suite-code-aes256-gcm
     TlsChacha20Poly1305Sha256 -> tls-suite-code-chacha20
+    TlsEcdheEcdsaWithAes128GcmSha256 -> tls-suite-code-aes128-gcm
+    TlsEcdheRsaWithAes128GcmSha256 -> tls-suite-code-aes128-gcm
+    TlsEcdheEcdsaWithAes256GcmSha384 -> tls-suite-code-aes256-gcm
+    TlsEcdheRsaWithAes256GcmSha384 -> tls-suite-code-aes256-gcm
+    TlsEcdheEcdsaWithChacha20Poly1305Sha256 -> tls-suite-code-chacha20
+    TlsEcdheRsaWithChacha20Poly1305Sha256 -> tls-suite-code-chacha20
 
   #[inline(never)]
   suite-expected-key-len :: U8 -> Nat
@@ -4364,13 +4496,14 @@ module Net.Tls.Fast where
   #[inline(never)]
   key-lengths-valid :: U8 -> Bytes -> Bytes -> Bool
   key-lengths-valid code key iv =
-    bytes-len key == suite-expected-key-len code && bytes-len iv == 12
+    let iv-ok = (if eq-u8 code tls-suite-code-chacha20 then bytes-len iv == 12 else bytes-len iv == 12 || bytes-len iv == 4) in
+    bytes-len key == suite-expected-key-len code && iv-ok
 
   #[inline(never)]
   init-aead-dma-slab :: U8 -> U8 -> I64 -> Bytes -> Bytes ->{MVar} Unit
   init-aead-dma-slab code hw-aes base key iv =
-    let _ = copy-bytes-to-dma iv 0 (wrapping-add-i64 base off-static-iv) 12 in
-    let _ = raw-store-u32 (wrapping-add-i64 base (wrapping-add-i64 off-static-iv 12)) 0 in
+    let _z = raw-store-u128 (wrapping-add-i64 base off-static-iv) 0 in
+    let _ = copy-bytes-to-dma iv 0 (wrapping-add-i64 base off-static-iv) (bytes-len iv) in
     let _ = raw-store-u64 (wrapping-add-i64 base off-seq) 0 in
     if eq-u8 code tls-suite-code-chacha20 then
       copy-bytes-to-dma key 0 (wrapping-add-i64 base off-chacha-k0) 32
@@ -4471,6 +4604,44 @@ module Net.Tls.Fast where
         res
       else res
 
+  -- | Read the negotiated TLS version flag stored in `conn` (`0` = TLS 1.3, `1` = TLS 1.2).
+  #[inline(always)]
+  #[no-alloc]
+  tls-fast-conn-tls-version :: TlsFastConn ->{MVar} U8
+  tls-fast-conn-tls-version conn =
+    if eq-u64 conn.conn-tx-base 0 then 0
+    else raw-load-u8 (wrapping-add-i64 (wrapping-u64-to-i64 conn.conn-tx-base) off-tls-version)
+
+  -- | Seal an outbound TLS 1.2 record in-place on `conn`, advancing the verified sequence counter.
+  #[no-alloc]
+  tls-fast-conn-seal-in-place-tls12 :: TlsFastConn -> I64 -> U32 -> U8 ->{MVar} U32
+  tls-fast-conn-seal-in-place-tls12 conn rec-addr plaintext-len content-type =
+    let tx = tls-fast-conn-tx-key conn in
+    let st = tls-fast-conn-load-kernel-state conn in
+    let next = tls-kernel-step-record st tls-evt-seal in
+    if eq-u8 next.rs-last-ok 0 then 0
+    else
+      let wire-len = tls-fast-record-seal-in-place-tls12 tx st.rs-tx-seq rec-addr plaintext-len content-type in
+      if gt-u32 wire-len 0 then
+        let _ = tls-fast-conn-store-kernel-state conn next in
+        wire-len
+      else 0
+
+  -- | Open an inbound TLS 1.2 record in-place on `conn`, advancing the verified sequence counter.
+  #[no-alloc]
+  tls-fast-conn-open-in-place-tls12 :: TlsFastConn -> I64 -> U32 ->{MVar} TlsFastRecord
+  tls-fast-conn-open-in-place-tls12 conn rec-addr wire-len =
+    let rx = tls-fast-conn-rx-key conn in
+    let st = tls-fast-conn-load-kernel-state conn in
+    let next = tls-kernel-step-record st tls-evt-open in
+    if eq-u8 next.rs-last-ok 0 then tls-fast-record-err ()
+    else
+      let res = tls-fast-record-open-in-place-tls12 rx st.rs-rx-seq rec-addr wire-len in
+      if ne-u8 res.rec-ok 0 then
+        let _ = tls-fast-conn-store-kernel-state conn next in
+        res
+      else res
+
   -- | Re-key an existing DMA `TlsAeadKey` slab in place (zero new DMA allocations):
   -- zeroes previous round keys, expands `(new-key, new-iv)`, and resets sequence to `0`.
   rekey-aead-slab-in-place :: TlsAeadKey -> Bytes -> Bytes ->{MVar} Bool
@@ -4531,6 +4702,9 @@ module Net.Tls.Fast where
               (tls-tkm-rx-key tkm)
               (tls-tkm-rx-iv tkm) in
         if tls-fast-conn-is-valid conn then
+          let ver-flag = (case tls-tkm-version tkm of Tls12 -> (1 :: U8); Tls13 -> (0 :: U8)) in
+          let _vtx = raw-store-u8 (wrapping-add-i64 (wrapping-u64-to-i64 conn.conn-tx-base) off-tls-version) ver-flag in
+          let _vrx = raw-store-u8 (wrapping-add-i64 (wrapping-u64-to-i64 conn.conn-rx-base) off-tls-version) ver-flag in
           let _ = tls-aead-key-set-seq (tls-fast-conn-tx-key conn) tx-seq in
           let _ = tls-aead-key-set-seq (tls-fast-conn-rx-key conn) rx-seq in
           conn
@@ -4598,7 +4772,7 @@ module Net.Tls.Fast where
       if not (tls-server-handshake-complete srv) then tls-fast-conn-empty ()
       else
         let suite = tls-state-cipher-suite (tls-server-state srv) in
-        let klen = (case suite of TlsAes128GcmSha256 -> 16; _ -> 32) in
+        let klen = if tls-cipher-suite-key-bits suite == 128 then 16 else 32 in
         case tls-server-export-keying-material srv "EXPORTER-cinch-fast-s2c" context klen of
           Err _ -> tls-fast-conn-empty ()
           Ok tx-key -> case tls-server-export-keying-material srv "EXPORTER-cinch-fast-s2c-iv" context 12 of
