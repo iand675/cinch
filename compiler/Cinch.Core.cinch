@@ -6580,46 +6580,934 @@ module Cinch.Core where
     Some (GNCtor _) -> True
     other -> False
 
-  grind-probe-inner :: Int -> GrindGraph -> List Proposition -> List Int -> Int -> List Int -> List (Int, Int) -> (Int, List (Int, Int))
-  grind-probe-inner probes gg hyps interesting r1 others acc =
-    if probes <= 0 then (0, acc)
-    else case others of
-      [] -> (probes, acc)
-      r2 : rest ->
-        if grind-find gg r1 == grind-find gg r2 then grind-probe-inner probes gg hyps interesting r1 rest acc
-        else if grind-is-const-or-ctor gg r1 && grind-is-const-or-ctor gg r2 then grind-probe-inner probes gg hyps interesting r1 rest acc
-        else if not (grind-int-has r1 interesting || grind-int-has r2 interesting) then grind-probe-inner probes gg hyps interesting r1 rest acc
+  -- === Exact-Rational Arithmetic, Zero-Weight SCCs & Simplex MBTC ===
+
+  grind-iabs :: Int -> Int
+  grind-iabs x = if x < 0 then 0 - x else x
+
+  grind-gcd-pos :: Int -> Int -> Int
+  grind-gcd-pos a b = if b == 0 then a else grind-gcd-pos b (int-rem a b)
+
+  grind-gcd :: Int -> Int -> Int
+  grind-gcd a b = grind-gcd-pos (grind-iabs a) (grind-iabs b)
+
+  grind-safe-add :: Int -> Int -> Option Int
+  grind-safe-add a b =
+    if grind-iabs a <= 4000000000000000000 && grind-iabs b <= 4000000000000000000 then Some (a + b)
+    else None
+
+  grind-safe-sub :: Int -> Int -> Option Int
+  grind-safe-sub a b = grind-safe-add a (0 - b)
+
+  grind-safe-mul :: Int -> Int -> Option Int
+  grind-safe-mul a b =
+    if a == 0 || b == 0 then Some 0
+    else if grind-iabs a <= 2000000000 && grind-iabs b <= 2000000000 then Some (a * b)
+    else None
+
+  grind-floor-div :: Int -> Int -> Option Int
+  grind-floor-div a b =
+    if b <= 0 then None
+    else
+      let q = int-div a b in
+      let r = int-rem a b in
+      if r < 0 then Some (q - 1) else Some q
+
+  record GRat where
+    gr-num :: Int
+    gr-den :: Int
+
+  grind-rat-int :: Int -> GRat
+  grind-rat-int n = GRat n 1
+
+  grind-rat-zero :: GRat
+  grind-rat-zero = GRat 0 1
+
+  grind-rat-new :: Int -> Int -> Option GRat
+  grind-rat-new n d =
+    if d == 0 then None
+    else
+      let n1 = if d < 0 then 0 - n else n in
+      let d1 = if d < 0 then 0 - d else d in
+      if n1 == 0 then Some grind-rat-zero
+      else
+        let g = grind-gcd n1 d1 in
+        if g <= 1 then Some (GRat n1 d1)
+        else Some (GRat (int-div n1 g) (int-div d1 g))
+
+  grind-rat-neg :: GRat -> GRat
+  grind-rat-neg r = GRat (0 - r.gr-num) (r.gr-den)
+
+  grind-rat-add :: GRat -> GRat -> Option GRat
+  grind-rat-add a b =
+    let g = grind-gcd (a.gr-den) (b.gr-den) in
+    if g <= 0 then None
+    else
+      let da = int-div (a.gr-den) g in
+      let db = int-div (b.gr-den) g in
+      case grind-safe-mul (a.gr-num) db of
+        None -> None
+        Some x -> case grind-safe-mul (b.gr-num) da of
+          None -> None
+          Some y -> case grind-safe-add x y of
+            None -> None
+            Some num -> case grind-safe-mul da (b.gr-den) of
+              None -> None
+              Some den -> grind-rat-new num den
+
+  grind-rat-sub :: GRat -> GRat -> Option GRat
+  grind-rat-sub a b = grind-rat-add a (grind-rat-neg b)
+
+  grind-rat-mul :: GRat -> GRat -> Option GRat
+  grind-rat-mul a b =
+    if a.gr-num == 0 || b.gr-num == 0 then Some grind-rat-zero
+    else
+      let g1 = grind-gcd (a.gr-num) (b.gr-den) in
+      let g2 = grind-gcd (b.gr-num) (a.gr-den) in
+      if g1 <= 0 || g2 <= 0 then None
+      else
+        let n1 = int-div (a.gr-num) g1 in
+        let n2 = int-div (b.gr-num) g2 in
+        let d1 = int-div (a.gr-den) g2 in
+        let d2 = int-div (b.gr-den) g1 in
+        case grind-safe-mul n1 n2 of
+          None -> None
+          Some num -> case grind-safe-mul d1 d2 of
+            None -> None
+            Some den -> grind-rat-new num den
+
+  grind-rat-div :: GRat -> GRat -> Option GRat
+  grind-rat-div a b =
+    if b.gr-num == 0 then None
+    else case grind-rat-new (b.gr-den) (b.gr-num) of
+      Some inv -> grind-rat-mul a inv
+      None -> None
+
+  grind-rat-cmp :: GRat -> GRat -> Int
+  grind-rat-cmp a b =
+    if a.gr-den == b.gr-den then
+      if a.gr-num < b.gr-num then -1 else if a.gr-num > b.gr-num then 1 else 0
+    else case (grind-safe-mul (a.gr-num) (b.gr-den), grind-safe-mul (b.gr-num) (a.gr-den)) of
+      (Some x, Some y) -> if x < y then -1 else if x > y then 1 else 0
+      other ->
+        case (grind-floor-div (a.gr-num) (a.gr-den), grind-floor-div (b.gr-num) (b.gr-den)) of
+          (Some q1, Some q2) -> if q1 < q2 then -1 else if q1 > q2 then 1 else 0
+          other -> 0
+
+  grind-rat-lt :: GRat -> GRat -> Bool
+  grind-rat-lt a b = grind-rat-cmp a b < 0
+
+  grind-rat-gt :: GRat -> GRat -> Bool
+  grind-rat-gt a b = grind-rat-cmp a b > 0
+
+  grind-rat-eq :: GRat -> GRat -> Bool
+  grind-rat-eq a b = a.gr-num == b.gr-num && a.gr-den == b.gr-den
+
+  grind-rat-min :: GRat -> GRat -> GRat
+  grind-rat-min a b = if grind-rat-cmp a b <= 0 then a else b
+
+  grind-rat-max :: GRat -> GRat -> GRat
+  grind-rat-max a b = if grind-rat-cmp a b >= 0 then a else b
+
+  grind-rat-diff-lt-one :: GRat -> GRat -> Bool
+  grind-rat-diff-lt-one lhs rhs = case grind-rat-sub rhs lhs of
+    Some d -> grind-iabs (d.gr-num) < d.gr-den
+    None -> True
+
+  record GLinConstraint where
+    glc-terms :: List (Arithmetic, Int)
+    glc-rhs :: Int
+    glc-eq :: Bool
+
+  grind-push-le :: Arithmetic -> Arithmetic -> Int -> Bool -> List GLinConstraint -> List GLinConstraint
+  grind-push-le l r delta is-eq acc =
+    let diff = grind-aff-add (grind-affine l) (grind-aff-scale (-1) (grind-affine r)) in
+    case grind-safe-add (0 - diff.ga-const) delta of
+      Some rhs -> (GLinConstraint (diff.ga-terms) rhs is-eq) : acc
+      None -> acc
+
+  grind-collect-lin :: Proposition -> List GLinConstraint -> List GLinConstraint
+  grind-collect-lin p acc = case p of
+    PBoth a b -> grind-collect-lin b (grind-collect-lin a acc)
+    PCompare op a b -> case op of
+      AtMost -> grind-push-le a b 0 False acc
+      Less -> grind-push-le a b (-1) False acc
+      AtLeast -> grind-push-le b a 0 False acc
+      Greater -> grind-push-le b a (-1) False acc
+      Equal -> grind-push-le a b 0 True acc
+      Unequal -> acc
+    other -> acc
+
+  grind-collect-lin-list :: List Proposition -> List GLinConstraint -> List GLinConstraint
+  grind-collect-lin-list hs acc = case hs of
+    [] -> acc
+    h : rest -> grind-collect-lin-list rest (grind-collect-lin h acc)
+
+  -- Stage A: Zero-Weight SCC Tight-Equality Extraction over difference constraints.
+
+  data GDiffEq where
+    GDEqVar :: Arithmetic -> Arithmetic -> GDiffEq
+    GDEqConst :: Arithmetic -> Int -> GDiffEq
+
+  data GDiffOutcome where
+    GDUnsat :: GDiffOutcome
+    GDEqs :: List GDiffEq -> GDiffOutcome
+
+  grind-var-lookup :: Arithmetic -> List (Int, Arithmetic) -> Option Int
+  grind-var-lookup t vars = case vars of
+    [] -> None
+    (id, a) : rest -> if arithmetic-equal t a then Some id else grind-var-lookup t rest
+
+  grind-var-intern :: Arithmetic -> Int -> List (Int, Arithmetic) -> (Int, Int, List (Int, Arithmetic))
+  grind-var-intern t next vars = case grind-var-lookup t vars of
+    Some id -> (id, next, vars)
+    None -> (next, next + 1, (next, t) : vars)
+
+  grind-diff-add-le :: List (Arithmetic, Int) -> Int -> Int -> List (Int, Arithmetic) -> List (Int, Int, Int) -> (Int, List (Int, Arithmetic), List (Int, Int, Int))
+  grind-diff-add-le terms rhs next vars edges = case terms of
+    [] -> if rhs < 0 then (next, vars, (0, 0, rhs) : edges) else (next, vars, edges)
+    [(t, c)] ->
+      if c == 0 then (next, vars, edges)
+      else
+        let (v, n1, vs1) = grind-var-intern t next vars in
+        if c > 0 then
+          (case grind-floor-div rhs c of
+            Some ub -> (n1, vs1, (0, v, ub) : edges)
+            None -> (n1, vs1, edges))
         else
-          let next-acc = (case (grind-term-of gg r1, grind-term-of gg r2) of
-            (Some t1, Some t2) ->
-              if grind-la-proves hyps (PCompare Equal t1 t2) then (r1, r2) : acc else acc
-            other -> acc) in
-          grind-probe-inner (probes - 1) gg hyps interesting r1 rest next-acc
+          (case grind-floor-div (0 - rhs) (0 - c) of
+            Some lb -> (n1, vs1, (v, 0, 0 - lb) : edges)
+            None -> (n1, vs1, edges))
+    [(t1, c1), (t2, c2)] ->
+      if c1 == 0 || c1 /= 0 - c2 then (next, vars, edges)
+      else
+        let (v1, n1, vs1) = grind-var-intern t1 next vars in
+        let (v2, n2, vs2) = grind-var-intern t2 n1 vs1 in
+        if c1 > 0 then
+          (case grind-floor-div rhs c1 of
+            Some w -> (n2, vs2, (v2, v1, w) : edges)
+            None -> (n2, vs2, edges))
+        else
+          (case grind-floor-div rhs (0 - c1) of
+            Some w -> (n2, vs2, (v1, v2, w) : edges)
+            None -> (n2, vs2, edges))
+    other -> (next, vars, edges)
 
-  grind-probe-outer :: Int -> GrindGraph -> List Proposition -> List Int -> List Int -> List (Int, Int) -> List (Int, Int)
-  grind-probe-outer probes gg hyps interesting reps acc =
-    if probes <= 0 then acc
+  grind-neg-aff-terms :: List (Arithmetic, Int) -> List (Arithmetic, Int)
+  grind-neg-aff-terms ts = case ts of
+    [] -> []
+    (t, c) : rest -> (t, 0 - c) : (grind-neg-aff-terms rest)
+
+  grind-diff-build :: List GLinConstraint -> Int -> List (Int, Arithmetic) -> List (Int, Int, Int) -> (Int, List (Int, Arithmetic), List (Int, Int, Int))
+  grind-diff-build cs next vars edges = case cs of
+    [] -> (next, vars, edges)
+    (GLinConstraint terms rhs is-eq) : rest ->
+      let (n1, vs1, es1) = grind-diff-add-le terms rhs next vars edges in
+      let (n2, vs2, es2) = if is-eq then grind-diff-add-le (grind-neg-aff-terms terms) (0 - rhs) n1 vs1 es1 else (n1, vs1, es1) in
+      grind-diff-build rest n2 vs2 es2
+
+  grind-dist-get :: Int -> List (Int, Int) -> Int
+  grind-dist-get v dist = case grind-lookup-int v dist of Some d -> d; None -> 0
+
+  grind-bf-relax :: List (Int, Int, Int) -> Bool -> List (Int, Int) -> (Bool, List (Int, Int))
+  grind-bf-relax edges changed dist = case edges of
+    [] -> (changed, dist)
+    (src, dst, w) : rest ->
+      let ds = grind-dist-get src dist in
+      let dd = grind-dist-get dst dist in
+      case grind-safe-add ds w of
+        Some cand | cand < dd -> grind-bf-relax rest True (grind-set-int dst cand dist)
+        other -> grind-bf-relax rest changed dist
+
+  grind-bf-loop :: Int -> List (Int, Int, Int) -> List (Int, Int) -> Option (List (Int, Int))
+  grind-bf-loop rounds edges dist =
+    let (changed, d1) = grind-bf-relax edges False dist in
+    if not changed then Some d1
+    else if rounds <= 0 then None
+    else grind-bf-loop (rounds - 1) edges d1
+
+  grind-tight-edges :: List (Int, Int) -> List (Int, Int, Int) -> List (Int, Int)
+  grind-tight-edges dist edges = case edges of
+    [] -> []
+    (src, dst, w) : rest ->
+      let more = grind-tight-edges dist rest in
+      case grind-safe-add (grind-dist-get src dist) w of
+        Some s | s == grind-dist-get dst dist -> (src, dst) : more
+        other -> more
+
+  grind-rev-edges :: List (Int, Int) -> List (Int, Int)
+  grind-rev-edges es = case es of
+    [] -> []
+    (u, v) : rest -> (v, u) : (grind-rev-edges rest)
+
+  grind-neighbors :: Int -> List (Int, Int) -> List Int
+  grind-neighbors u es = case es of
+    [] -> []
+    (src, dst) : rest -> if src == u then dst : (grind-neighbors u rest) else grind-neighbors u rest
+
+  grind-dfs-neighbors :: Int -> List Int -> List (Int, Int) -> List Int -> List Int -> (List Int, List Int)
+  grind-dfs-neighbors fuel ns es visited order = case ns of
+    [] -> (visited, order)
+    w : rest ->
+      let (v1, o1) = grind-dfs-visit fuel w es visited order in
+      grind-dfs-neighbors fuel rest es v1 o1
+
+  grind-dfs-visit :: Int -> Int -> List (Int, Int) -> List Int -> List Int -> (List Int, List Int)
+  grind-dfs-visit fuel u es visited order =
+    if fuel <= 0 || grind-int-has u visited then (visited, order)
+    else
+      let (v1, o1) = grind-dfs-neighbors (fuel - 1) (grind-neighbors u es) es (u : visited) order in
+      (v1, u : o1)
+
+  grind-kosaraju-pass1 :: Int -> Int -> List (Int, Int) -> List Int -> List Int -> List Int
+  grind-kosaraju-pass1 v n es visited order =
+    if v >= n then order
+    else
+      let (v1, o1) = grind-dfs-visit 256 v es visited order in
+      grind-kosaraju-pass1 (v + 1) n es v1 o1
+
+  grind-kosaraju-pass2 :: List Int -> List (Int, Int) -> List Int -> List (List Int) -> List (List Int)
+  grind-kosaraju-pass2 order rev-es visited acc = case order of
+    [] -> acc
+    u : rest ->
+      if grind-int-has u visited then grind-kosaraju-pass2 rest rev-es visited acc
+      else
+        let (v1, comp) = grind-dfs-visit 256 u rev-es visited [] in
+        let next = case comp of
+              _ : (_ : _) -> comp : acc
+              other -> acc in
+        grind-kosaraju-pass2 rest rev-es v1 next
+
+  grind-scc-const-eqs :: List Int -> Int -> List (Int, Int) -> List (Int, Arithmetic) -> List GDiffEq -> List GDiffEq
+  grind-scc-const-eqs comp d0 dist vars acc = case comp of
+    [] -> acc
+    v : rest ->
+      let next = if v == 0 then acc else case grind-lookup-int v vars of
+            Some t -> (case grind-safe-sub (grind-dist-get v dist) d0 of
+              Some c -> (GDEqConst t c) : acc
+              None -> acc)
+            None -> acc in
+      grind-scc-const-eqs rest d0 dist vars next
+
+  grind-scc-group-eqs :: List Int -> List (Int, Int) -> List (Int, Arithmetic) -> List (Int, Arithmetic) -> List GDiffEq -> List GDiffEq
+  grind-scc-group-eqs comp dist vars seen acc = case comp of
+    [] -> acc
+    v : rest ->
+      if v == 0 then grind-scc-group-eqs rest dist vars seen acc
+      else case grind-lookup-int v vars of
+        None -> grind-scc-group-eqs rest dist vars seen acc
+        Some t ->
+          let d = grind-dist-get v dist in
+          case grind-lookup-int d seen of
+            Some base -> grind-scc-group-eqs rest dist vars seen ((GDEqVar base t) : acc)
+            None -> grind-scc-group-eqs rest dist vars ((d, t) : seen) acc
+
+  grind-sccs-to-eqs :: List (List Int) -> List (Int, Int) -> List (Int, Arithmetic) -> List GDiffEq -> List GDiffEq
+  grind-sccs-to-eqs sccs dist vars acc = case sccs of
+    [] -> acc
+    comp : rest ->
+      let a1 = if grind-int-has 0 comp then grind-scc-const-eqs comp (grind-dist-get 0 dist) dist vars acc else acc in
+      let a2 = grind-scc-group-eqs comp dist vars [] a1 in
+      grind-sccs-to-eqs rest dist vars a2
+
+  grind-diff-scc :: List GLinConstraint -> GDiffOutcome
+  grind-diff-scc cs =
+    let (n, vars, edges) = grind-diff-build cs 1 [] [] in
+    if n <= 1 then GDEqs []
+    else case grind-bf-loop n edges [] of
+      None -> GDUnsat
+      Some dist ->
+        let tight = grind-tight-edges dist edges in
+        let order = grind-kosaraju-pass1 0 n tight [] [] in
+        let sccs = grind-kosaraju-pass2 order (grind-rev-edges tight) [] [] in
+        GDEqs (grind-sccs-to-eqs sccs dist vars [])
+
+  -- Stage B: Exact-Rational Dutertre-de Moura Simplex MBTC.
+
+  record GSimplexModel where
+    gsm-vars :: List (Int, Arithmetic)
+    gsm-vals :: List (Int, GRat)
+    gsm-tight :: List Int
+
+  data GSimplexOutcome where
+    GSSat :: GSimplexModel -> GSimplexOutcome
+    GSUnsat :: GSimplexOutcome
+    GSOverflow :: GSimplexOutcome
+
+  grind-tighten-lo :: Int -> GRat -> List (Int, GRat) -> List (Int, GRat)
+  grind-tighten-lo v bound los = case grind-lookup-int v los of
+    Some old -> grind-set-int v (grind-rat-max old bound) los
+    None -> (v, bound) : los
+
+  grind-tighten-hi :: Int -> GRat -> List (Int, GRat) -> List (Int, GRat)
+  grind-tighten-hi v bound his = case grind-lookup-int v his of
+    Some old -> grind-set-int v (grind-rat-min old bound) his
+    None -> (v, bound) : his
+
+  grind-sx-collect-terms :: List (Arithmetic, Int) -> Int -> List (Int, Arithmetic) -> (Int, List (Int, Arithmetic))
+  grind-sx-collect-terms ts next vars = case ts of
+    [] -> (next, vars)
+    (t, c) : rest ->
+      if c == 0 then grind-sx-collect-terms rest next vars
+      else let (_, n1, vs1) = grind-var-intern t next vars in grind-sx-collect-terms rest n1 vs1
+
+  grind-sx-collect-vars :: List GLinConstraint -> Int -> List (Int, Arithmetic) -> (Int, List (Int, Arithmetic))
+  grind-sx-collect-vars cs next vars = case cs of
+    [] -> (next, vars)
+    (GLinConstraint ts _ _) : rest ->
+      let (n1, vs1) = grind-sx-collect-terms ts next vars in
+      grind-sx-collect-vars rest n1 vs1
+
+  grind-sx-row-terms :: List (Arithmetic, Int) -> List (Int, Arithmetic) -> List (Int, GRat)
+  grind-sx-row-terms ts vars = case ts of
+    [] -> []
+    (t, c) : rest ->
+      let more = grind-sx-row-terms rest vars in
+      if c == 0 then more
+      else case grind-var-lookup t vars of
+        Some v -> (v, grind-rat-int c) : more
+        None -> more
+
+  data GSxBuild where
+    GSxOk :: Int -> List (Int, GRat) -> List (Int, GRat) -> List (Int, List (Int, GRat)) -> GSxBuild
+    GSxUnsat :: GSxBuild
+    GSxOverflow :: GSxBuild
+
+  grind-sx-build :: List GLinConstraint -> List (Int, Arithmetic) -> Int -> List (Int, GRat) -> List (Int, GRat) -> List (Int, List (Int, GRat)) -> GSxBuild
+  grind-sx-build cs vars next-slack los his rows = case cs of
+    [] -> GSxOk next-slack los his rows
+    (GLinConstraint terms rhs is-eq) : rest -> case terms of
+      [] -> if rhs < 0 || (is-eq && rhs /= 0) then GSxUnsat else grind-sx-build rest vars next-slack los his rows
+      [(t, c)] ->
+        if c == 0 then
+          (if rhs < 0 || (is-eq && rhs /= 0) then GSxUnsat else grind-sx-build rest vars next-slack los his rows)
+        else case grind-var-lookup t vars of
+          None -> grind-sx-build rest vars next-slack los his rows
+          Some v ->
+            if is-eq then
+              (case grind-rat-new rhs c of
+                None -> GSxOverflow
+                Some r -> grind-sx-build rest vars next-slack (grind-tighten-lo v r los) (grind-tighten-hi v r his) rows)
+            else if c > 0 then
+              (case grind-floor-div rhs c of
+                None -> GSxOverflow
+                Some ub -> grind-sx-build rest vars next-slack los (grind-tighten-hi v (grind-rat-int ub) his) rows)
+            else
+              let pos-c = 0 - c in
+              (case grind-safe-add (0 - rhs) (pos-c - 1) of
+                None -> GSxOverflow
+                Some num -> case grind-floor-div num pos-c of
+                  None -> GSxOverflow
+                  Some lb -> grind-sx-build rest vars next-slack (grind-tighten-lo v (grind-rat-int lb) los) his rows)
+      other ->
+        let rterms = grind-sx-row-terms terms vars in
+        let r = grind-rat-int rhs in
+        let los1 = if is-eq then grind-tighten-lo next-slack r los else los in
+        let his1 = grind-tighten-hi next-slack r his in
+        grind-sx-build rest vars (next-slack + 1) los1 his1 ((next-slack, rterms) : rows)
+
+  grind-sx-bounds-ok :: Int -> Int -> List (Int, GRat) -> List (Int, GRat) -> Bool
+  grind-sx-bounds-ok v total los his =
+    if v >= total then True
+    else case (grind-lookup-int v los, grind-lookup-int v his) of
+      (Some l, Some h) -> not (grind-rat-gt l h) && grind-sx-bounds-ok (v + 1) total los his
+      other -> grind-sx-bounds-ok (v + 1) total los his
+
+  grind-sx-seed-one :: Int -> Int -> List (Int, GRat) -> List (Int, GRat) -> Option GRat
+  grind-sx-seed-one i num-orig los his =
+    let seed = grind-rat-int (1009 * (i + 1) + 17) in
+    case (grind-lookup-int i los, grind-lookup-int i his) of
+      (None, None) -> Some seed
+      (Some l, None) -> grind-rat-add l seed
+      (None, Some h) -> grind-rat-sub h seed
+      (Some l, Some h) ->
+        if grind-rat-eq l h then Some l
+        else case grind-rat-sub h l of
+          None -> None
+          Some span -> case grind-rat-new (i + 1) (num-orig + 2) of
+            None -> None
+            Some frac -> case grind-rat-mul span frac of
+              None -> None
+              Some off -> grind-rat-add l off
+
+  grind-sx-seed-orig :: Int -> Int -> List (Int, GRat) -> List (Int, GRat) -> List (Int, GRat) -> Option (List (Int, GRat))
+  grind-sx-seed-orig i num-orig los his acc =
+    if i >= num-orig then Some acc
+    else case grind-sx-seed-one i num-orig los his of
+      None -> None
+      Some v -> grind-sx-seed-orig (i + 1) num-orig los his ((i, v) : acc)
+
+  grind-val-get :: Int -> List (Int, GRat) -> GRat
+  grind-val-get v vals = case grind-lookup-int v vals of Some r -> r; None -> grind-rat-zero
+
+  grind-sx-eval-row :: List (Int, GRat) -> List (Int, GRat) -> GRat -> Option GRat
+  grind-sx-eval-row rterms vals acc = case rterms of
+    [] -> Some acc
+    (nb, c) : rest -> case grind-rat-mul c (grind-val-get nb vals) of
+      None -> None
+      Some prod -> case grind-rat-add acc prod of
+        None -> None
+        Some next -> grind-sx-eval-row rest vals next
+
+  grind-sx-init-slacks :: List (Int, List (Int, GRat)) -> List (Int, GRat) -> Option (List (Int, GRat))
+  grind-sx-init-slacks rows vals = case rows of
+    [] -> Some vals
+    (b, rterms) : rest -> case grind-sx-eval-row rterms vals grind-rat-zero of
+      None -> None
+      Some v -> grind-sx-init-slacks rest (grind-set-int b v vals)
+
+  grind-sx-find-violated :: List (Int, List (Int, GRat)) -> List (Int, GRat) -> List (Int, GRat) -> List (Int, GRat) -> Option (Int, Bool) -> Option (Int, Bool)
+  grind-sx-find-violated rows los his vals best = case rows of
+    [] -> best
+    (b, _) : rest ->
+      let vb = grind-val-get b vals in
+      let below = case grind-lookup-int b los of Some l -> grind-rat-lt vb l; None -> False in
+      let above = case grind-lookup-int b his of Some h -> grind-rat-gt vb h; None -> False in
+      let next-best = if below || above then
+            (case best of
+              None -> Some (b, below)
+              Some (old-b, _) -> if b < old-b then Some (b, below) else best)
+            else best in
+      grind-sx-find-violated rest los his vals next-best
+
+  grind-sx-find-entering :: Bool -> List (Int, GRat) -> List (Int, GRat) -> List (Int, GRat) -> List (Int, GRat) -> Option (Int, GRat) -> Option (Int, GRat)
+  grind-sx-find-entering below-lo rterms los his vals best = case rterms of
+    [] -> best
+    (nb, a) : rest ->
+      let vnb = grind-val-get nb vals in
+      let pos = a.gr-num > 0 in
+      let neg = a.gr-num < 0 in
+      let can-inc = case grind-lookup-int nb his of Some h -> grind-rat-lt vnb h; None -> True in
+      let can-dec = case grind-lookup-int nb los of Some l -> grind-rat-gt vnb l; None -> True in
+      let ok = if below-lo then (pos && can-inc) || (neg && can-dec) else (pos && can-dec) || (neg && can-inc) in
+      let next-best = if ok then
+            (case best of
+              None -> Some (nb, a)
+              Some (old-nb, _) -> if nb < old-nb then Some (nb, a) else best)
+            else best in
+      grind-sx-find-entering below-lo rest los his vals next-best
+
+  grind-sx-update-vals :: Int -> Int -> GRat -> List (Int, List (Int, GRat)) -> List (Int, GRat) -> Option (List (Int, GRat))
+  grind-sx-update-vals skip-b nb delta rows vals = case rows of
+    [] -> Some vals
+    (ob, oterms) : rest ->
+      if ob == skip-b then grind-sx-update-vals skip-b nb delta rest vals
+      else case grind-lookup-int nb oterms of
+        None -> grind-sx-update-vals skip-b nb delta rest vals
+        Some coeff -> case grind-rat-mul coeff delta of
+          None -> None
+          Some inc -> case grind-rat-add (grind-val-get ob vals) inc of
+            None -> None
+            Some nv -> grind-sx-update-vals skip-b nb delta rest (grind-set-int ob nv vals)
+
+  grind-sx-build-pivot-row :: Int -> GRat -> List (Int, GRat) -> List (Int, GRat) -> Option (List (Int, GRat))
+  grind-sx-build-pivot-row nb a-bn rterms acc = case rterms of
+    [] -> Some acc
+    (v, c) : rest ->
+      if v == nb then grind-sx-build-pivot-row nb a-bn rest acc
+      else case grind-rat-div (grind-rat-neg c) a-bn of
+        None -> None
+        Some nc ->
+          let next = if nc.gr-num == 0 then acc else (v, nc) : acc in
+          grind-sx-build-pivot-row nb a-bn rest next
+
+  grind-sx-add-row-term :: Int -> GRat -> List (Int, GRat) -> Option (List (Int, GRat))
+  grind-sx-add-row-term pv add-c rterms =
+    if add-c.gr-num == 0 then Some rterms
+    else case rterms of
+      [] -> Some [(pv, add-c)]
+      (v, c) : rest ->
+        if v == pv then
+          (case grind-rat-add c add-c of
+            None -> None
+            Some s -> if s.gr-num == 0 then Some rest else Some ((v, s) : rest))
+        else case grind-sx-add-row-term pv add-c rest of
+          None -> None
+          Some more -> Some ((v, c) : more)
+
+  grind-sx-subst-terms :: GRat -> List (Int, GRat) -> List (Int, GRat) -> Option (List (Int, GRat))
+  grind-sx-subst-terms factor pivot-row rterms = case pivot-row of
+    [] -> Some rterms
+    (pv, pc) : rest -> case grind-rat-mul factor pc of
+      None -> None
+      Some add-c -> case grind-sx-add-row-term pv add-c rterms of
+        None -> None
+        Some next -> grind-sx-subst-terms factor rest next
+
+  grind-sx-subst-rows :: Int -> Int -> List (Int, GRat) -> List (Int, List (Int, GRat)) -> Option (List (Int, List (Int, GRat)))
+  grind-sx-subst-rows old-b nb pivot-row rows = case rows of
+    [] -> Some []
+    (ob, oterms) : rest ->
+      if ob == old-b then
+        (case grind-sx-subst-rows old-b nb pivot-row rest of
+          None -> None
+          Some more -> Some ((nb, pivot-row) : more))
+      else case grind-lookup-int nb oterms of
+        None ->
+          (case grind-sx-subst-rows old-b nb pivot-row rest of
+            None -> None
+            Some more -> Some ((ob, oterms) : more))
+        Some factor ->
+          let without-nb = grind-del-int nb oterms in
+          (case grind-sx-subst-terms factor pivot-row without-nb of
+            None -> None
+            Some next-terms -> case grind-sx-subst-rows old-b nb pivot-row rest of
+              None -> None
+              Some more -> Some ((ob, next-terms) : more))
+
+  grind-sx-is-basic :: Int -> List (Int, List (Int, GRat)) -> Bool
+  grind-sx-is-basic v rows = case rows of
+    [] -> False
+    (b, _) : rest -> b == v || grind-sx-is-basic v rest
+
+  grind-opt-rat-min :: Option GRat -> GRat -> Option GRat
+  grind-opt-rat-min cur cand = case cur of
+    None -> Some cand
+    Some old -> Some (grind-rat-min old cand)
+
+  grind-sx-row-slack :: Bool -> Int -> List (Int, List (Int, GRat)) -> List (Int, GRat) -> List (Int, GRat) -> List (Int, GRat) -> Option GRat -> Option (Option GRat)
+  grind-sx-row-slack dir-up nb rows los his vals best = case rows of
+    [] -> Some best
+    (bv, rterms) : rest -> case grind-lookup-int nb rterms of
+      None -> grind-sx-row-slack dir-up nb rest los his vals best
+      Some a ->
+        let eff-up = if dir-up then a.gr-num > 0 else a.gr-num < 0 in
+        let abs-a = if a.gr-num > 0 then a else grind-rat-neg a in
+        let vb = grind-val-get bv vals in
+        if eff-up then
+          (case grind-lookup-int bv his of
+            None -> grind-sx-row-slack dir-up nb rest los his vals best
+            Some hb -> case grind-rat-sub hb vb of
+              None -> None
+              Some gap -> case grind-rat-div gap abs-a of
+                None -> None
+                Some s -> grind-sx-row-slack dir-up nb rest los his vals (grind-opt-rat-min best s))
+        else
+          (case grind-lookup-int bv los of
+            None -> grind-sx-row-slack dir-up nb rest los his vals best
+            Some lb -> case grind-rat-sub vb lb of
+              None -> None
+              Some gap -> case grind-rat-div gap abs-a of
+                None -> None
+                Some s -> grind-sx-row-slack dir-up nb rest los his vals (grind-opt-rat-min best s))
+
+  grind-sx-slack :: Bool -> Int -> List (Int, List (Int, GRat)) -> List (Int, GRat) -> List (Int, GRat) -> List (Int, GRat) -> Option (Option GRat)
+  grind-sx-slack dir-up nb rows los his vals =
+    let vnb = grind-val-get nb vals in
+    let init =
+          if dir-up then
+            (case grind-lookup-int nb his of
+              None -> Some None
+              Some h -> (case grind-rat-sub h vnb of Some d -> Some (Some d); None -> None))
+          else
+            (case grind-lookup-int nb los of
+              None -> Some None
+              Some l -> (case grind-rat-sub vnb l of Some d -> Some (Some d); None -> None)) in
+    case init of
+      None -> None
+      Some b0 -> grind-sx-row-slack dir-up nb rows los his vals b0
+
+  grind-sx-collides :: Int -> Int -> Int -> GRat -> List (Int, GRat) -> Bool
+  grind-sx-collides j num-orig nb vnb vals =
+    if j >= num-orig then False
+    else if j == nb then grind-sx-collides (j + 1) num-orig nb vnb vals
+    else
+      let vj = grind-val-get j vals in
+      let lo-v = grind-rat-min vnb vj in
+      let hi-v = grind-rat-max vnb vj in
+      grind-rat-diff-lt-one lo-v hi-v || grind-sx-collides (j + 1) num-orig nb vnb vals
+
+  grind-sx-nudge-loop :: Int -> Int -> List (Int, List (Int, GRat)) -> List (Int, GRat) -> List (Int, GRat) -> List (Int, GRat) -> List Int -> (List (Int, GRat), List Int)
+  grind-sx-nudge-loop nb num-orig rows los his vals tight =
+    if nb >= num-orig then (vals, tight)
+    else if grind-sx-is-basic nb rows then grind-sx-nudge-loop (nb + 1) num-orig rows los his vals tight
+    else
+      case (grind-sx-slack True nb rows los his vals, grind-sx-slack False nb rows los his vals) of
+        (Some up-s, Some dn-s) ->
+          let can-up = case up-s of None -> True; Some s -> s.gr-num > 0 in
+          let can-dn = case dn-s of None -> True; Some s -> s.gr-num > 0 in
+          if not can-up && not can-dn then
+            grind-sx-nudge-loop (nb + 1) num-orig rows los his vals (nb : tight)
+          else if not (grind-sx-collides 0 num-orig nb (grind-val-get nb vals) vals) then
+            grind-sx-nudge-loop (nb + 1) num-orig rows los his vals tight
+          else
+            let cap = grind-rat-int (3 + nb) in
+            let one = grind-rat-int 1 in
+            let two = grind-rat-int 2 in
+            let step-opt =
+                  if can-up then
+                    (case up-s of
+                      None -> Some cap
+                      Some s -> if grind-rat-cmp s one >= 0 then Some (grind-rat-min s cap) else grind-rat-div s two)
+                  else
+                    (case dn-s of
+                      None -> Some (grind-rat-neg cap)
+                      Some s ->
+                        let mag = if grind-rat-cmp s one >= 0 then Some (grind-rat-min s cap) else grind-rat-div s two in
+                        (case mag of Some m -> Some (grind-rat-neg m); None -> None)) in
+            (case step-opt of
+              Some delta ->
+                if delta.gr-num == 0 then grind-sx-nudge-loop (nb + 1) num-orig rows los his vals tight
+                else (case grind-rat-add (grind-val-get nb vals) delta of
+                  Some nv ->
+                    (case grind-sx-update-vals (-1) nb delta rows (grind-set-int nb nv vals) of
+                      Some vals1 -> grind-sx-nudge-loop (nb + 1) num-orig rows los his vals1 tight
+                      None -> grind-sx-nudge-loop (nb + 1) num-orig rows los his vals tight)
+                  None -> grind-sx-nudge-loop (nb + 1) num-orig rows los his vals tight)
+              None -> grind-sx-nudge-loop (nb + 1) num-orig rows los his vals tight)
+        other -> grind-sx-nudge-loop (nb + 1) num-orig rows los his vals tight
+
+  grind-sx-all-tight-nb :: Int -> List (Int, GRat) -> List Int -> Bool
+  grind-sx-all-tight-nb num-orig rterms tight = case rterms of
+    [] -> True
+    (nb, _) : rest -> nb < num-orig && grind-int-has nb tight && grind-sx-all-tight-nb num-orig rest tight
+
+  grind-sx-basic-tight :: Int -> List (Int, List (Int, GRat)) -> List (Int, GRat) -> List (Int, GRat) -> List Int -> List Int
+  grind-sx-basic-tight num-orig rows los his tight = case rows of
+    [] -> tight
+    (bv, rterms) : rest ->
+      let next =
+            if bv < num-orig then
+              let eq-b = case (grind-lookup-int bv los, grind-lookup-int bv his) of
+                    (Some l, Some h) -> grind-rat-eq l h
+                    other -> False in
+              if eq-b || grind-sx-all-tight-nb num-orig rterms tight then grind-int-add bv tight else tight
+            else tight in
+      grind-sx-basic-tight num-orig rest los his next
+
+  grind-sx-pivot-loop :: Int -> Int -> List (Int, Arithmetic) -> List (Int, GRat) -> List (Int, GRat) -> List (Int, List (Int, GRat)) -> List (Int, GRat) -> GSimplexOutcome
+  grind-sx-pivot-loop pivots num-orig vars los his rows vals =
+    case grind-sx-find-violated rows los his vals None of
+      None ->
+        let (vals1, tight1) = grind-sx-nudge-loop 0 num-orig rows los his vals [] in
+        let tight2 = grind-sx-basic-tight num-orig rows los his tight1 in
+        GSSat (GSimplexModel vars vals1 tight2)
+      Some (b, below-lo) ->
+        if pivots <= 0 then GSOverflow
+        else case grind-lookup-int b rows of
+          None -> GSOverflow
+          Some rterms -> case grind-sx-find-entering below-lo rterms los his vals None of
+            None -> GSUnsat
+            Some (nb, a-bn) ->
+              let goal-b = if below-lo then grind-lookup-int b los else grind-lookup-int b his in
+              (case goal-b of
+                None -> GSOverflow
+                Some tb -> case grind-rat-sub tb (grind-val-get b vals) of
+                  None -> GSOverflow
+                  Some diff-b -> case grind-rat-div diff-b a-bn of
+                    None -> GSOverflow
+                    Some delta-nb -> case grind-rat-add (grind-val-get nb vals) delta-nb of
+                      None -> GSOverflow
+                      Some new-nb-val ->
+                        let vals1 = grind-set-int nb new-nb-val (grind-set-int b tb vals) in
+                        (case grind-sx-update-vals b nb delta-nb rows vals1 of
+                          None -> GSOverflow
+                          Some vals2 -> case grind-rat-div (grind-rat-int 1) a-bn of
+                            None -> GSOverflow
+                            Some inv-a -> case grind-sx-build-pivot-row nb a-bn rterms [(b, inv-a)] of
+                              None -> GSOverflow
+                              Some pivot-row -> case grind-sx-subst-rows b nb pivot-row rows of
+                                None -> GSOverflow
+                                Some rows1 -> grind-sx-pivot-loop (pivots - 1) num-orig vars los his rows1 vals2))
+
+  grind-simplex-mbtc :: List GLinConstraint -> GSimplexOutcome
+  grind-simplex-mbtc cs =
+    let (num-orig, vars) = grind-sx-collect-vars cs 0 [] in
+    if num-orig == 0 then GSSat (GSimplexModel [] [] [])
+    else case grind-sx-build cs vars num-orig [] [] [] of
+      GSxUnsat -> GSUnsat
+      GSxOverflow -> GSOverflow
+      GSxOk total los his rows ->
+        if not (grind-sx-bounds-ok 0 total los his) then GSUnsat
+        else case grind-sx-seed-orig 0 num-orig los his [] of
+          None -> GSOverflow
+          Some vals0 -> case grind-sx-init-slacks rows vals0 of
+            None -> GSOverflow
+            Some vals1 -> grind-sx-pivot-loop 256 num-orig vars los his rows vals1
+
+  grind-model-eval :: GSimplexModel -> Arithmetic -> Option GRat
+  grind-model-eval model term = case term of
+    AInteger n -> Some (grind-rat-int n)
+    other -> case grind-var-lookup term (model.gsm-vars) of
+      Some idx -> grind-lookup-int idx (model.gsm-vals)
+      None -> case term of
+        APlus a b -> (case (grind-model-eval model a, grind-model-eval model b) of (Some x, Some y) -> grind-rat-add x y; other -> None)
+        AMinus a b -> (case (grind-model-eval model a, grind-model-eval model b) of (Some x, Some y) -> grind-rat-sub x y; other -> None)
+        ATimes a b -> (case (grind-model-eval model a, grind-model-eval model b) of (Some x, Some y) -> grind-rat-mul x y; other -> None)
+        other -> None
+
+  grind-model-is-tight :: GSimplexModel -> Arithmetic -> Bool
+  grind-model-is-tight model term = case grind-var-lookup term (model.gsm-vars) of
+    Some idx -> grind-int-has idx (model.gsm-tight)
+    None -> False
+
+  grind-insert-valued :: (GRat, Int) -> List (GRat, Int) -> List (GRat, Int)
+  grind-insert-valued item xs = case xs of
+    [] -> [item]
+    head : rest ->
+      let (v1, id1) = item in
+      let (v2, id2) = head in
+      let ord = grind-rat-cmp v1 v2 in
+      if ord < 0 || (ord == 0 && id1 <= id2) then item : (head : rest)
+      else head : (grind-insert-valued item rest)
+
+  grind-collect-valued :: GrindGraph -> GSimplexModel -> List Int -> List Int -> List (GRat, Int) -> List (GRat, Int)
+  grind-collect-valued gg model reps seen acc = case reps of
+    [] -> acc
+    r : rest ->
+      let fr = grind-find gg r in
+      if grind-int-has fr seen then grind-collect-valued gg model rest seen acc
+      else case grind-term-of gg fr of
+        Some t -> (case grind-model-eval model t of
+          Some v -> grind-collect-valued gg model rest (fr : seen) (grind-insert-valued (v, fr) acc)
+          None -> grind-collect-valued gg model rest (fr : seen) acc)
+        None -> grind-collect-valued gg model rest (fr : seen) acc
+
+  grind-certify-merge :: List Proposition -> Int -> Int -> Int -> Bool -> GrindGraph -> (Int, Bool, GrindGraph)
+  grind-certify-merge hyps r1 r2 probes merged gg =
+    let f1 = grind-find gg r1 in
+    let f2 = grind-find gg r2 in
+    if f1 == f2 || probes <= 0 then (probes, merged, gg)
+    else if grind-is-const-or-ctor gg f1 && grind-is-const-or-ctor gg f2 then (probes, merged, gg)
+    else case (grind-term-of gg f1, grind-term-of gg f2) of
+      (Some t1, Some t2) ->
+        if grind-la-proves hyps (PCompare Equal t1 t2) then
+          let (did, g1) = grind-merge f1 f2 (GJLinear []) gg in
+          (probes - 1, merged || did, g1)
+        else (probes - 1, merged, gg)
+      other -> (probes, merged, gg)
+
+  grind-certify-const :: List Proposition -> Int -> Int -> Int -> Bool -> GrindGraph -> (Int, Bool, GrindGraph)
+  grind-certify-const hyps f1 c probes merged gg =
+    if probes <= 0 || gg.gg-count >= 256 then (probes, merged, gg)
+    else case grind-class-const gg f1 of
+      Some _ -> (probes, merged, gg)
+      None -> case grind-term-of gg f1 of
+        Some t1 ->
+          if grind-la-proves hyps (PCompare Equal t1 (AInteger c)) then
+            let (nc, g1) = grind-intern-const c gg in
+            let (did, g2) = grind-merge f1 nc (GJLinear []) g1 in
+            (probes - 1, merged || did, g2)
+          else (probes - 1, merged, gg)
+        None -> (probes, merged, gg)
+
+  grind-apply-diff-eqs :: List Proposition -> List Int -> List GDiffEq -> Int -> Bool -> GrindGraph -> (Int, Bool, GrindGraph)
+  grind-apply-diff-eqs hyps interesting eqs probes merged gg = case eqs of
+    [] -> (probes, merged, gg)
+    deq : rest ->
+      if probes <= 0 then (0, merged, gg)
+      else case deq of
+        GDEqVar t1 t2 ->
+          (case (grind-lookup-term gg t1, grind-lookup-term gg t2) of
+            (Some i1, Some i2) ->
+              let f1 = grind-find gg i1 in
+              let f2 = grind-find gg i2 in
+              if grind-int-has f1 interesting || grind-int-has f2 interesting then
+                let (p1, m1, g1) = grind-certify-merge hyps f1 f2 probes merged gg in
+                grind-apply-diff-eqs hyps interesting rest p1 m1 g1
+              else grind-apply-diff-eqs hyps interesting rest probes merged gg
+            other -> grind-apply-diff-eqs hyps interesting rest probes merged gg)
+        GDEqConst t c ->
+          (case grind-lookup-term gg t of
+            Some i1 ->
+              let f1 = grind-find gg i1 in
+              if grind-int-has f1 interesting then
+                let (p1, m1, g1) = grind-certify-const hyps f1 c probes merged gg in
+                grind-apply-diff-eqs hyps interesting rest p1 m1 g1
+              else grind-apply-diff-eqs hyps interesting rest probes merged gg
+            None -> grind-apply-diff-eqs hyps interesting rest probes merged gg)
+
+  grind-check-tight-consts :: List Proposition -> GSimplexModel -> List Int -> List Int -> Int -> Bool -> GrindGraph -> (Int, Bool, GrindGraph)
+  grind-check-tight-consts hyps model interesting reps probes merged gg = case reps of
+    [] -> (probes, merged, gg)
+    r : rest ->
+      if probes <= 0 then (0, merged, gg)
+      else
+        let fr = grind-find gg r in
+        if not (grind-int-has fr interesting) then grind-check-tight-consts hyps model interesting rest probes merged gg
+        else case grind-term-of gg fr of
+          Some t ->
+            if not (grind-model-is-tight model t) then grind-check-tight-consts hyps model interesting rest probes merged gg
+            else (case grind-model-eval model t of
+              Some (GRat num 1) ->
+                let (p1, m1, g1) = grind-certify-const hyps fr num probes merged gg in
+                grind-check-tight-consts hyps model interesting rest p1 m1 g1
+              other -> grind-check-tight-consts hyps model interesting rest probes merged gg)
+          None -> grind-check-tight-consts hyps model interesting rest probes merged gg
+
+  grind-window-inner :: List Proposition -> List Int -> GRat -> Int -> List (GRat, Int) -> Int -> Bool -> GrindGraph -> (Int, Bool, GrindGraph)
+  grind-window-inner hyps interesting v1 r1 rest probes merged gg =
+    if probes <= 0 then (0, merged, gg)
+    else case rest of
+      [] -> (probes, merged, gg)
+      (v2, r2) : more ->
+        if not (grind-rat-diff-lt-one v1 v2) then (probes, merged, gg)
+        else
+          let f1 = grind-find gg r1 in
+          let f2 = grind-find gg r2 in
+          if f1 == f2 || not (grind-int-has f1 interesting || grind-int-has f2 interesting) then
+            grind-window-inner hyps interesting v1 r1 more probes merged gg
+          else
+            let (p1, m1, g1) = grind-certify-merge hyps f1 f2 probes merged gg in
+            grind-window-inner hyps interesting v1 r1 more p1 m1 g1
+
+  grind-window-outer :: List Proposition -> List Int -> List (GRat, Int) -> Int -> Bool -> GrindGraph -> (Int, Bool, GrindGraph)
+  grind-window-outer hyps interesting valued probes merged gg =
+    if probes <= 0 then (0, merged, gg)
+    else case valued of
+      [] -> (probes, merged, gg)
+      (v1, r1) : rest ->
+        let (p1, m1, g1) = grind-window-inner hyps interesting v1 r1 rest probes merged gg in
+        grind-window-outer hyps interesting rest p1 m1 g1
+
+  grind-fallback-inner :: List Proposition -> List Int -> Int -> List Int -> Int -> Bool -> GrindGraph -> (Int, Bool, GrindGraph)
+  grind-fallback-inner hyps interesting r1 rest probes merged gg =
+    if probes <= 0 then (0, merged, gg)
+    else case rest of
+      [] -> (probes, merged, gg)
+      r2 : more ->
+        let f1 = grind-find gg r1 in
+        let f2 = grind-find gg r2 in
+        if f1 == f2 || not (grind-int-has f1 interesting || grind-int-has f2 interesting) then
+          grind-fallback-inner hyps interesting r1 more probes merged gg
+        else
+          let (p1, m1, g1) = grind-certify-merge hyps f1 f2 probes merged gg in
+          grind-fallback-inner hyps interesting r1 more p1 m1 g1
+
+  grind-fallback-outer :: List Proposition -> List Int -> List Int -> Int -> Bool -> GrindGraph -> (Int, Bool, GrindGraph)
+  grind-fallback-outer hyps interesting reps probes merged gg =
+    if probes <= 0 then (0, merged, gg)
     else case reps of
-      [] -> acc
+      [] -> (probes, merged, gg)
       r1 : rest ->
-        let (rem, next-acc) = grind-probe-inner probes gg hyps interesting r1 rest acc in
-        grind-probe-outer rem gg hyps interesting rest next-acc
-
-  grind-merge-la-pairs :: List (Int, Int) -> Bool -> GrindGraph -> (Bool, GrindGraph)
-  grind-merge-la-pairs pairs merged gg = case pairs of
-    [] -> (merged, gg)
-    (r1, r2) : rest ->
-      let (did, g1) = grind-merge r1 r2 (GJLinear []) gg in
-      grind-merge-la-pairs rest (merged || did) g1
+        let (p1, m1, g1) = grind-fallback-inner hyps interesting r1 rest probes merged gg in
+        grind-fallback-outer hyps interesting rest p1 m1 g1
 
   grind-propagate-la :: List PromotedFn -> GrindGraph -> List Proposition -> (Bool, GrindGraph)
   grind-propagate-la proms gg la-hyps =
-    let reps1 = grind-collect-hyps-reps gg la-hyps [] in
-    let reps = grind-collect-const-reps gg (gg.gg-nodes) reps1 in
-    let interesting = grind-collect-interesting gg (gg.gg-nodes) [] in
-    let found = grind-probe-outer 36 gg la-hyps interesting reps [] in
-    let (merged, g1) = grind-merge-la-pairs found False gg in
-    if merged then (True, grind-propagate proms 32 g1) else (False, gg)
+    let cs = grind-collect-lin-list la-hyps [] in
+    case cs of
+      [] -> (False, gg)
+      _ : _ ->
+        let reps1 = grind-collect-hyps-reps gg la-hyps [] in
+        let reps = grind-collect-const-reps gg (gg.gg-nodes) reps1 in
+        let interesting = grind-collect-interesting gg (gg.gg-nodes) [] in
+        case grind-diff-scc cs of
+          GDUnsat -> (False, gg)
+          GDEqs diff-eqs ->
+            let (p1, m1, g1) = grind-apply-diff-eqs la-hyps interesting diff-eqs 512 False gg in
+            let (m2, g2) = (case grind-simplex-mbtc cs of
+              GSUnsat -> (m1, g1)
+              GSSat model ->
+                let (p2, mt, gt) = grind-check-tight-consts la-hyps model interesting reps p1 m1 g1 in
+                let valued = grind-collect-valued gt model reps [] [] in
+                let (_, mw, gw) = grind-window-outer la-hyps interesting valued p2 mt gt in
+                (mw, gw)
+              GSOverflow ->
+                let fb-limit = if p1 < 256 then p1 else 256 in
+                let (_, mf, gf) = grind-fallback-outer la-hyps interesting reps fb-limit m1 g1 in
+                (mf, gf)) in
+            if m2 then (True, grind-propagate proms 32 g2) else (False, g2)
 
   grind-no-loop :: List PromotedFn -> Int -> GrindGraph -> List GrindFact -> Proposition -> Bool
   grind-no-loop proms rounds gg facts goal =
@@ -6683,7 +7571,7 @@ module Cinch.Core where
       other ->
         let g0 = grind-intern-prop goal (grind-intern-facts facts grind-empty-graph) in
         let g1 = grind-propagate proms 32 (grind-assert-facts facts g0) in
-        if grind-no-loop proms 4 g1 facts goal then (True, budget)
+        if grind-no-loop proms 64 g1 facts goal then (True, budget)
         else
           let (split-ok, b1) = (if depth > 0 && budget > 0 then
             (case grind-pick-split facts of

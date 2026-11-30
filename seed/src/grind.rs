@@ -22,8 +22,12 @@ const SENTINEL_HYP: HypId = usize::MAX;
 /// Hard caps to guarantee fast, deterministic termination.
 const MAX_NODES: usize = 1024;
 const MAX_CC_ROUNDS: usize = 64;
-const MAX_NO_ROUNDS: usize = 4;
-const MAX_LA_EQ_PROBES: usize = 48;
+/// Generous convergence safety cap for the fixed-point Nelson-Oppen loop
+/// (each continuing round strictly reduces the number of e-classes).
+const MAX_NO_ROUNDS: usize = 64;
+const MAX_SIMPLEX_PIVOTS: usize = 512;
+const MAX_BUCKET_PROBES: usize = 512;
+const MAX_FALLBACK_PROBES: usize = 256;
 const MAX_SPLIT_DEPTH: usize = 4;
 const MAX_SPLIT_BRANCHES: usize = 32;
 
@@ -1405,8 +1409,897 @@ fn collect_prop_terms(p: &PTerm, out: &mut Vec<ITerm>) {
     }
 }
 
+// ============================================================================
+// Exact-Rational Arithmetic, Zero-Weight SCC Extraction, and Simplex MBTC
+// ============================================================================
+
+fn gcd_u128(mut a: u128, mut b: u128) -> u128 {
+    while b != 0 {
+        let r = a % b;
+        a = b;
+        b = r;
+    }
+    a
+}
+
+fn floor_div_i128(a: i128, b: i128) -> Option<i128> {
+    if b <= 0 {
+        return None;
+    }
+    let q = a.checked_div(b)?;
+    let r = a.checked_rem(b)?;
+    if r < 0 {
+        q.checked_sub(1)
+    } else {
+        Some(q)
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Rat {
+    num: i128,
+    den: i128,
+}
+
+impl Rat {
+    fn new(mut num: i128, mut den: i128) -> Option<Self> {
+        if den == 0 {
+            return None;
+        }
+        if den < 0 {
+            num = num.checked_neg()?;
+            den = den.checked_neg()?;
+        }
+        if num == 0 {
+            return Some(Self { num: 0, den: 1 });
+        }
+        let g = gcd_u128(num.unsigned_abs(), den.unsigned_abs()) as i128;
+        Some(Self { num: num / g, den: den / g })
+    }
+
+    fn from_int(n: i128) -> Self {
+        Self { num: n, den: 1 }
+    }
+
+    fn zero() -> Self {
+        Self { num: 0, den: 1 }
+    }
+
+    fn is_zero(self) -> bool {
+        self.num == 0
+    }
+
+    fn is_pos(self) -> bool {
+        self.num > 0
+    }
+
+    fn is_neg(self) -> bool {
+        self.num < 0
+    }
+
+    fn neg(self) -> Option<Self> {
+        Some(Self { num: self.num.checked_neg()?, den: self.den })
+    }
+
+    fn checked_add(self, rhs: Self) -> Option<Self> {
+        let g = gcd_u128(self.den.unsigned_abs(), rhs.den.unsigned_abs()) as i128;
+        let a = self.num.checked_mul(rhs.den / g)?;
+        let b = rhs.num.checked_mul(self.den / g)?;
+        let num = a.checked_add(b)?;
+        let den = (self.den / g).checked_mul(rhs.den)?;
+        Self::new(num, den)
+    }
+
+    fn checked_sub(self, rhs: Self) -> Option<Self> {
+        self.checked_add(rhs.neg()?)
+    }
+
+    fn checked_mul(self, rhs: Self) -> Option<Self> {
+        if self.num == 0 || rhs.num == 0 {
+            return Some(Self::zero());
+        }
+        let g1 = gcd_u128(self.num.unsigned_abs(), rhs.den.unsigned_abs()) as i128;
+        let g2 = gcd_u128(rhs.num.unsigned_abs(), self.den.unsigned_abs()) as i128;
+        let num = (self.num / g1).checked_mul(rhs.num / g2)?;
+        let den = (self.den / g2).checked_mul(rhs.den / g1)?;
+        Self::new(num, den)
+    }
+
+    fn checked_div(self, rhs: Self) -> Option<Self> {
+        if rhs.num == 0 {
+            return None;
+        }
+        self.checked_mul(Self::new(rhs.den, rhs.num)?)
+    }
+
+    fn cmp_exact(self, rhs: Self) -> std::cmp::Ordering {
+        if self.den == rhs.den {
+            return self.num.cmp(&rhs.num);
+        }
+        if let (Some(lhs), Some(r)) = (self.num.checked_mul(rhs.den), rhs.num.checked_mul(self.den))
+        {
+            return lhs.cmp(&r);
+        }
+        // Fallback via floor integer part + positive remainder comparison.
+        let q1 = floor_div_i128(self.num, self.den).unwrap_or(0);
+        let q2 = floor_div_i128(rhs.num, rhs.den).unwrap_or(0);
+        match q1.cmp(&q2) {
+            std::cmp::Ordering::Equal => {
+                let r1 = (self.num - q1 * self.den) as f64 / self.den as f64;
+                let r2 = (rhs.num - q2 * rhs.den) as f64 / rhs.den as f64;
+                r1.total_cmp(&r2)
+            }
+            ord => ord,
+        }
+    }
+
+    /// Returns true iff `|rhs - self| < 1` (assuming `rhs >= self`, checks `rhs - self < 1`).
+    fn diff_lt_one(self, rhs: Self) -> bool {
+        match rhs.checked_sub(self) {
+            Some(d) => d.num.unsigned_abs() < d.den.unsigned_abs(),
+            // On overflow, conservatively return true so we never unsoundly prune.
+            None => true,
+        }
+    }
+
+    fn as_int(self) -> Option<i128> {
+        (self.den == 1).then_some(self.num)
+    }
+}
+
+impl Ord for Rat {
+    fn cmp(&self, other: &Self) -> std::cmp::Ordering {
+        self.cmp_exact(*other)
+    }
+}
+
+impl PartialOrd for Rat {
+    fn partial_cmp(&self, other: &Self) -> Option<std::cmp::Ordering> {
+        Some(self.cmp(other))
+    }
+}
+
+/// Linear constraint `sum(coeff_i * term_i) <= rhs` (with `is_eq` for `==`).
+#[derive(Clone, Debug)]
+struct LinConstraint {
+    terms: Vec<(ITerm, i128)>,
+    rhs: i128,
+    is_eq: bool,
+}
+
+fn collect_lin_constraints(p: &PTerm, out: &mut Vec<LinConstraint>) {
+    match p {
+        PTerm::And(a, b) => {
+            collect_lin_constraints(a, out);
+            collect_lin_constraints(b, out);
+        }
+        PTerm::Eq(a, b) => {
+            let diff = Affine::of_term(a).add(&Affine::of_term(b).scale(-1));
+            if let Some(rhs) = diff.constant.checked_neg() {
+                out.push(LinConstraint { terms: diff.terms, rhs, is_eq: true });
+            }
+        }
+        PTerm::Cmp(op, a, b) => {
+            let push_le = |l: &ITerm, r: &ITerm, delta: i128, is_eq: bool, out: &mut Vec<LinConstraint>| {
+                let diff = Affine::of_term(l).add(&Affine::of_term(r).scale(-1));
+                if let Some(rhs) = diff.constant.checked_neg().and_then(|v| v.checked_add(delta)) {
+                    out.push(LinConstraint { terms: diff.terms, rhs, is_eq });
+                }
+            };
+            match op {
+                IdxCmp::Le => push_le(a, b, 0, false, out),
+                IdxCmp::Lt => push_le(a, b, -1, false, out),
+                IdxCmp::Ge => push_le(b, a, 0, false, out),
+                IdxCmp::Gt => push_le(b, a, -1, false, out),
+                IdxCmp::Eq => push_le(a, b, 0, true, out),
+                IdxCmp::Ne => {}
+            }
+        }
+        _ => {}
+    }
+}
+
+enum DiffEq {
+    VarVar(ITerm, ITerm),
+    VarConst(ITerm, i128),
+}
+
+enum DiffSccOutcome {
+    Unsat,
+    Eqs(Vec<DiffEq>),
+}
+
+/// Fast path O(V*E + V+E): extract 2-variable difference inequalities and
+/// constant bounds, compute Bellman-Ford shortest-path potentials, and extract
+/// all tight equalities from zero-weight strongly connected components.
+fn extract_diff_scc_equalities(
+    constraints: &[LinConstraint],
+    sorts: &Sorts,
+) -> DiffSccOutcome {
+    let mut vars: Vec<ITerm> = Vec::new();
+    let get_var = |t: &ITerm, vars: &mut Vec<ITerm>| -> usize {
+        if let Some(pos) = vars.iter().position(|v| v == t) {
+            pos + 1
+        } else {
+            vars.push(t.clone());
+            vars.len()
+        }
+    };
+
+    // Directed edge `(src, dst, weight)` represents `dst - src <= weight`.
+    let mut edges: Vec<(usize, usize, i128)> = Vec::new();
+    let add_le_terms = |terms: &[(ITerm, i128)], rhs: i128, vars: &mut Vec<ITerm>, edges: &mut Vec<(usize, usize, i128)>| {
+        match terms {
+            [] => {
+                if rhs < 0 {
+                    edges.push((0, 0, rhs));
+                }
+            }
+            [(t, c)] if *c != 0 => {
+                let v = get_var(t, vars);
+                if *c > 0 {
+                    if let Some(ub) = floor_div_i128(rhs, *c) {
+                        edges.push((0, v, ub));
+                    }
+                } else if let Some(neg_rhs) = rhs.checked_neg() {
+                    if let Some(lb) = floor_div_i128(neg_rhs, -*c) {
+                        if let Some(w) = lb.checked_neg() {
+                            edges.push((v, 0, w));
+                        }
+                    }
+                }
+            }
+            [(t1, c1), (t2, c2)] if *c1 != 0 && *c1 == -*c2 => {
+                let v1 = get_var(t1, vars);
+                let v2 = get_var(t2, vars);
+                if *c1 > 0 {
+                    if let Some(w) = floor_div_i128(rhs, *c1) {
+                        edges.push((v2, v1, w));
+                    }
+                } else if let Some(w) = floor_div_i128(rhs, -*c1) {
+                    edges.push((v1, v2, w));
+                }
+            }
+            _ => {}
+        }
+    };
+
+    for c in constraints {
+        add_le_terms(&c.terms, c.rhs, &mut vars, &mut edges);
+        if c.is_eq {
+            if let Some(neg_rhs) = c.rhs.checked_neg() {
+                let neg_terms: Option<Vec<(ITerm, i128)>> = c
+                    .terms
+                    .iter()
+                    .map(|(t, k)| Some((t.clone(), k.checked_neg()?)))
+                    .collect();
+                if let Some(nt) = neg_terms {
+                    add_le_terms(&nt, neg_rhs, &mut vars, &mut edges);
+                }
+            }
+        }
+    }
+
+    if vars.is_empty() {
+        return DiffSccOutcome::Eqs(Vec::new());
+    }
+
+    // Add sort-domain bounds for every variable present in the difference graph.
+    for (idx, t) in vars.iter().enumerate() {
+        let v = idx + 1;
+        match sorts.term(t) {
+            Some(IntSort::Nat | IntSort::WideUnsigned) => {
+                // v >= 0 <=> 0 - v <= 0 <=> edge v -> 0 of weight 0
+                edges.push((v, 0, 0));
+            }
+            Some(IntSort::Bounded(lo, hi)) => {
+                if let Some(w) = lo.checked_neg() {
+                    edges.push((v, 0, w));
+                }
+                edges.push((0, v, hi));
+            }
+            _ => {}
+        }
+    }
+
+    let n = vars.len() + 1;
+    let mut dist = vec![0i128; n];
+    for round in 0..=n {
+        let mut updated = false;
+        for &(src, dst, w) in &edges {
+            if let Some(cand) = dist[src].checked_add(w) {
+                if cand < dist[dst] {
+                    dist[dst] = cand;
+                    updated = true;
+                }
+            }
+        }
+        if !updated {
+            break;
+        }
+        if round == n {
+            return DiffSccOutcome::Unsat;
+        }
+    }
+
+    // Build zero-reduced-weight tight subgraph G_0.
+    let mut adj: Vec<Vec<usize>> = vec![Vec::new(); n];
+    for &(src, dst, w) in &edges {
+        if dist[src].checked_add(w) == Some(dist[dst]) {
+            adj[src].push(dst);
+        }
+    }
+
+    // Tarjan's SCC in O(V + E).
+    struct Tarjan<'a> {
+        adj: &'a [Vec<usize>],
+        index: usize,
+        indices: Vec<usize>,
+        lowlink: Vec<usize>,
+        on_stack: Vec<bool>,
+        stack: Vec<usize>,
+        sccs: Vec<Vec<usize>>,
+    }
+    impl<'a> Tarjan<'a> {
+        fn dfs(&mut self, v: usize) {
+            self.indices[v] = self.index;
+            self.lowlink[v] = self.index;
+            self.index += 1;
+            self.stack.push(v);
+            self.on_stack[v] = true;
+
+            for &w in &self.adj[v] {
+                if self.indices[w] == usize::MAX {
+                    self.dfs(w);
+                    if self.lowlink[w] < self.lowlink[v] {
+                        self.lowlink[v] = self.lowlink[w];
+                    }
+                } else if self.on_stack[w] && self.indices[w] < self.lowlink[v] {
+                    self.lowlink[v] = self.indices[w];
+                }
+            }
+
+            if self.lowlink[v] == self.indices[v] {
+                let mut comp = Vec::new();
+                while let Some(w) = self.stack.pop() {
+                    self.on_stack[w] = false;
+                    comp.push(w);
+                    if w == v {
+                        break;
+                    }
+                }
+                if comp.len() >= 2 {
+                    self.sccs.push(comp);
+                }
+            }
+        }
+    }
+
+    let mut tarjan = Tarjan {
+        adj: &adj,
+        index: 0,
+        indices: vec![usize::MAX; n],
+        lowlink: vec![0; n],
+        on_stack: vec![false; n],
+        stack: Vec::new(),
+        sccs: Vec::new(),
+    };
+    for v in 0..n {
+        if tarjan.indices[v] == usize::MAX {
+            tarjan.dfs(v);
+        }
+    }
+
+    let mut eqs: Vec<DiffEq> = Vec::new();
+    for comp in tarjan.sccs {
+        if comp.contains(&0) {
+            let d0 = dist[0];
+            for &v in &comp {
+                if v != 0 {
+                    if let Some(c) = dist[v].checked_sub(d0) {
+                        eqs.push(DiffEq::VarConst(vars[v - 1].clone(), c));
+                    }
+                }
+            }
+        }
+        // Group variable nodes in this SCC by equal potential `dist[v]`.
+        let mut by_dist: HashMap<i128, Vec<usize>> = HashMap::new();
+        for &v in &comp {
+            if v != 0 {
+                by_dist.entry(dist[v]).or_default().push(v);
+            }
+        }
+        for group in by_dist.values() {
+            if group.len() >= 2 {
+                let base = &vars[group[0] - 1];
+                for &v in &group[1..] {
+                    eqs.push(DiffEq::VarVar(base.clone(), vars[v - 1].clone()));
+                }
+            }
+        }
+    }
+    DiffSccOutcome::Eqs(eqs)
+}
+
+struct SimplexModel {
+    vars: Vec<ITerm>,
+    values: Vec<Rat>,
+    tight: Vec<bool>,
+}
+
+impl SimplexModel {
+    fn eval_term(&self, t: &ITerm) -> Option<Rat> {
+        let norm = t.normalize();
+        if let ITerm::Num(s) = &norm {
+            return s.as_str().parse::<i128>().ok().map(Rat::from_int);
+        }
+        if let Some(pos) = self.vars.iter().position(|v| v == &norm) {
+            return Some(self.values[pos]);
+        }
+        match &norm {
+            ITerm::Bin(op, a, b) => {
+                let va = self.eval_term(a)?;
+                let vb = self.eval_term(b)?;
+                match op {
+                    IdxOp::Add => va.checked_add(vb),
+                    IdxOp::Sub => va.checked_sub(vb),
+                    IdxOp::Mul => va.checked_mul(vb),
+                }
+            }
+            _ => None,
+        }
+    }
+
+    fn is_tight(&self, t: &ITerm) -> bool {
+        let norm = t.normalize();
+        self.vars
+            .iter()
+            .position(|v| v == &norm)
+            .is_some_and(|pos| self.tight[pos])
+    }
+}
+
+enum SimplexOutcome {
+    Sat(SimplexModel),
+    Unsat,
+    Overflow,
+}
+
+/// Compact exact-rational Dutertre-de Moura Simplex feasibility solver for
+/// Model-Based Theory Combination (MBTC), with anti-collision interior seeding
+/// and post-SAT slack nudging.
+fn simplex_mbtc_model(constraints: &[LinConstraint], sorts: &Sorts) -> SimplexOutcome {
+    let mut vars: Vec<ITerm> = Vec::new();
+    let get_var = |t: &ITerm, vars: &mut Vec<ITerm>| -> usize {
+        if let Some(pos) = vars.iter().position(|v| v == t) {
+            pos
+        } else {
+            let idx = vars.len();
+            vars.push(t.clone());
+            idx
+        }
+    };
+
+    // Collect all original variables mentioned in linear constraints.
+    for c in constraints {
+        for (t, coeff) in &c.terms {
+            if *coeff != 0 {
+                get_var(t, &mut vars);
+            }
+        }
+    }
+    let num_orig = vars.len();
+    if num_orig == 0 {
+        return SimplexOutcome::Sat(SimplexModel {
+            vars,
+            values: Vec::new(),
+            tight: Vec::new(),
+        });
+    }
+
+    let mut lo: Vec<Option<Rat>> = vec![None; num_orig];
+    let mut hi: Vec<Option<Rat>> = vec![None; num_orig];
+    let tighten_lo = |lo: &mut [Option<Rat>], v: usize, bound: Rat| {
+        lo[v] = Some(match lo[v] {
+            Some(old) => old.max(bound),
+            None => bound,
+        });
+    };
+    let tighten_hi = |hi: &mut [Option<Rat>], v: usize, bound: Rat| {
+        hi[v] = Some(match hi[v] {
+            Some(old) => old.min(bound),
+            None => bound,
+        });
+    };
+
+    // Sort-domain bounds on original variables.
+    for (i, t) in vars.iter().enumerate() {
+        match sorts.term(t) {
+            Some(IntSort::Nat | IntSort::WideUnsigned) => tighten_lo(&mut lo, i, Rat::zero()),
+            Some(IntSort::Bounded(l, h)) => {
+                tighten_lo(&mut lo, i, Rat::from_int(l));
+                tighten_hi(&mut hi, i, Rat::from_int(h));
+            }
+            _ => {}
+        }
+    }
+
+    // Build tableau rows: each row is `(basic_var, Vec<(nonbasic_var, Rat)>)`
+    // representing `basic_var = sum(coeff * nonbasic_var)`.
+    let mut rows: Vec<(usize, Vec<(usize, Rat)>)> = Vec::new();
+    for c in constraints {
+        match c.terms.as_slice() {
+            [] => {
+                if c.rhs < 0 || (c.is_eq && c.rhs != 0) {
+                    return SimplexOutcome::Unsat;
+                }
+            }
+            [(t, coeff)] if *coeff != 0 => {
+                let v = get_var(t, &mut vars);
+                if c.is_eq {
+                    let Some(r) = Rat::new(c.rhs, *coeff) else {
+                        return SimplexOutcome::Overflow;
+                    };
+                    tighten_lo(&mut lo, v, r);
+                    tighten_hi(&mut hi, v, r);
+                } else if *coeff > 0 {
+                    // Integer-tightened upper bound: coeff * v <= rhs => v <= floor(rhs / coeff)
+                    let Some(ub) = floor_div_i128(c.rhs, *coeff) else {
+                        return SimplexOutcome::Overflow;
+                    };
+                    tighten_hi(&mut hi, v, Rat::from_int(ub));
+                } else {
+                    // coeff < 0: (-coeff) * v >= -rhs => v >= ceil(-rhs / -coeff) = -floor(rhs / -coeff)
+                    let Some(neg_rhs) = c.rhs.checked_neg() else {
+                        return SimplexOutcome::Overflow;
+                    };
+                    let Some(lb) = floor_div_i128(neg_rhs, -*coeff) else {
+                        return SimplexOutcome::Overflow;
+                    };
+                    // Wait: if -coeff * v >= -rhs, exact ceil(-rhs / -coeff):
+                    // For example -2*v <= -1 => 2*v >= 1 => v >= 1 (ceil(1/2) = 1).
+                    // `ceil(a / b) = floor((a + b - 1) / b)` for b > 0.
+                    let pos_c = -*coeff;
+                    let ceil_lb = neg_rhs
+                        .checked_add(pos_c - 1)
+                        .and_then(|num| floor_div_i128(num, pos_c))
+                        .unwrap_or(lb);
+                    tighten_lo(&mut lo, v, Rat::from_int(ceil_lb));
+                }
+            }
+            terms => {
+                let slack = lo.len();
+                lo.push(if c.is_eq { Some(Rat::from_int(c.rhs)) } else { None });
+                hi.push(Some(Rat::from_int(c.rhs)));
+                let mut row_terms: Vec<(usize, Rat)> = Vec::with_capacity(terms.len());
+                for (t, coeff) in terms {
+                    if *coeff != 0 {
+                        let v = get_var(t, &mut vars);
+                        row_terms.push((v, Rat::from_int(*coeff)));
+                    }
+                }
+                row_terms.sort_by_key(|(v, _)| *v);
+                rows.push((slack, row_terms));
+            }
+        }
+    }
+
+    let total_vars = lo.len();
+    for v in 0..total_vars {
+        if let (Some(l), Some(h)) = (lo[v], hi[v]) {
+            if l > h {
+                return SimplexOutcome::Unsat;
+            }
+        }
+    }
+
+    // Anti-collision distinct seeding for original (non-basic) variables.
+    let mut val: Vec<Rat> = vec![Rat::zero(); total_vars];
+    for i in 0..num_orig {
+        let seed = 1009i128 * (i as i128 + 1) + 17;
+        let seed_rat = Rat::from_int(seed);
+        val[i] = match (lo[i], hi[i]) {
+            (None, None) => seed_rat,
+            (Some(l), None) => match l.checked_add(seed_rat) {
+                Some(v) => v,
+                None => return SimplexOutcome::Overflow,
+            },
+            (None, Some(h)) => match h.checked_sub(seed_rat) {
+                Some(v) => v,
+                None => return SimplexOutcome::Overflow,
+            },
+            (Some(l), Some(h)) => {
+                if l == h {
+                    l
+                } else {
+                    let Some(span) = h.checked_sub(l) else {
+                        return SimplexOutcome::Overflow;
+                    };
+                    let Some(frac) = Rat::new(i as i128 + 1, num_orig as i128 + 2) else {
+                        return SimplexOutcome::Overflow;
+                    };
+                    let Some(offset) = span.checked_mul(frac) else {
+                        return SimplexOutcome::Overflow;
+                    };
+                    match l.checked_add(offset) {
+                        Some(v) => v,
+                        None => return SimplexOutcome::Overflow,
+                    }
+                }
+            }
+        };
+    }
+
+    // Compute initial basic slack variable values.
+    for (b, row_terms) in &rows {
+        let mut sum = Rat::zero();
+        for &(nb, coeff) in row_terms {
+            let Some(prod) = coeff.checked_mul(val[nb]) else {
+                return SimplexOutcome::Overflow;
+            };
+            let Some(next) = sum.checked_add(prod) else {
+                return SimplexOutcome::Overflow;
+            };
+            sum = next;
+        }
+        val[*b] = sum;
+    }
+
+    // Bland's rule pivot loop.
+    for _ in 0..MAX_SIMPLEX_PIVOTS {
+        // Pick lowest-index basic variable violating its bounds.
+        let mut violated: Option<(usize, usize, bool)> = None; // (row_idx, basic_var, below_lo)
+        for (row_idx, &(b, _)) in rows.iter().enumerate() {
+            let below = lo[b].is_some_and(|l| val[b] < l);
+            let above = hi[b].is_some_and(|h| val[b] > h);
+            if below || above {
+                match violated {
+                    None => violated = Some((row_idx, b, below)),
+                    Some((_, best_b, _)) if b < best_b => violated = Some((row_idx, b, below)),
+                    _ => {}
+                }
+            }
+        }
+        let Some((row_idx, b, below_lo)) = violated else {
+            // SAT! Run one post-SAT slack nudge pass to separate any accidental
+            // equalities created by pivoting onto a shared bound.
+            let mut is_basic = vec![false; total_vars];
+            for &(bv, _) in &rows {
+                is_basic[bv] = true;
+            }
+            let mut tight = vec![false; num_orig];
+            for nb in 0..num_orig {
+                if is_basic[nb] {
+                    continue;
+                }
+                let compute_slack = |dir_up: bool, val: &[Rat]| -> Option<Option<Rat>> {
+                    let mut best: Option<Rat> = None;
+                    let mut upd = |bound: Rat| {
+                        best = Some(match best {
+                            Some(old) => old.min(bound),
+                            None => bound,
+                        });
+                    };
+                    if dir_up {
+                        if let Some(h) = hi[nb] {
+                            upd(h.checked_sub(val[nb])?);
+                        }
+                    } else if let Some(l) = lo[nb] {
+                        upd(val[nb].checked_sub(l)?);
+                    }
+                    for &(bv, ref row_terms) in &rows {
+                        let Some(&(_, a)) = row_terms.iter().find(|&&(v, _)| v == nb) else {
+                            continue;
+                        };
+                        let eff_up = if dir_up { a.is_pos() } else { a.is_neg() };
+                        let abs_a = if a.is_pos() { a } else { a.neg()? };
+                        if eff_up {
+                            if let Some(hb) = hi[bv] {
+                                let gap = hb.checked_sub(val[bv])?;
+                                upd(gap.checked_div(abs_a)?);
+                            }
+                        } else if let Some(lb) = lo[bv] {
+                            let gap = val[bv].checked_sub(lb)?;
+                            upd(gap.checked_div(abs_a)?);
+                        }
+                    }
+                    Some(best)
+                };
+
+                let up_slack = match compute_slack(true, &val) {
+                    Some(s) => s,
+                    None => continue,
+                };
+                let down_slack = match compute_slack(false, &val) {
+                    Some(s) => s,
+                    None => continue,
+                };
+                let can_up = up_slack.map_or(true, |s| s.is_pos());
+                let can_down = down_slack.map_or(true, |s| s.is_pos());
+                if !can_up && !can_down {
+                    tight[nb] = true;
+                    continue;
+                }
+                // Check if `val[nb]` is within `< 1` of another original variable.
+                let collides = (0..num_orig)
+                    .any(|other| other != nb && val[nb].min(val[other]).diff_lt_one(val[nb].max(val[other])));
+                if !collides {
+                    continue;
+                }
+                let step_opt = if can_up {
+                    let cap = Rat::from_int(3 + (nb as i128));
+                    match up_slack {
+                        None => Some(cap),
+                        Some(s) if s >= Rat::from_int(1) => Some(s.min(cap)),
+                        Some(s) => s.checked_div(Rat::from_int(2)),
+                    }
+                } else {
+                    let cap = Rat::from_int(3 + (nb as i128));
+                    let mag = match down_slack {
+                        None => Some(cap),
+                        Some(s) if s >= Rat::from_int(1) => Some(s.min(cap)),
+                        Some(s) => s.checked_div(Rat::from_int(2)),
+                    };
+                    mag.and_then(|m| m.neg())
+                };
+                if let Some(delta) = step_opt {
+                    if !delta.is_zero() {
+                        let mut ok = true;
+                        let mut next_val = val.clone();
+                        match next_val[nb].checked_add(delta) {
+                            Some(v) => next_val[nb] = v,
+                            None => ok = false,
+                        }
+                        if ok {
+                            for &(bv, ref row_terms) in &rows {
+                                if let Some(&(_, a)) = row_terms.iter().find(|&&(v, _)| v == nb) {
+                                    match a.checked_mul(delta).and_then(|d| next_val[bv].checked_add(d)) {
+                                        Some(v) => next_val[bv] = v,
+                                        None => {
+                                            ok = false;
+                                            break;
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        if ok {
+                            val = next_val;
+                        }
+                    }
+                }
+            }
+            // Basic original variables whose row only mentions tight non-basics (or lo==hi) are also tight.
+            for &(bv, ref row_terms) in &rows {
+                if bv < num_orig {
+                    let pinned = (lo[bv].is_some() && lo[bv] == hi[bv])
+                        || row_terms.iter().all(|&(nb, _)| nb < num_orig && tight[nb]);
+                    tight[bv] = pinned;
+                }
+            }
+            return SimplexOutcome::Sat(SimplexModel {
+                vars,
+                values: val[..num_orig].to_vec(),
+                tight,
+            });
+        };
+
+        // Find lowest-index non-basic variable `nb` in row `b` able to move `b`.
+        let mut entering: Option<(usize, Rat)> = None;
+        for &(nb, a) in &rows[row_idx].1 {
+            let can_move = if below_lo {
+                (a.is_pos() && hi[nb].map_or(true, |h| val[nb] < h))
+                    || (a.is_neg() && lo[nb].map_or(true, |l| val[nb] > l))
+            } else {
+                (a.is_pos() && lo[nb].map_or(true, |l| val[nb] > l))
+                    || (a.is_neg() && hi[nb].map_or(true, |h| val[nb] < h))
+            };
+            if can_move {
+                match entering {
+                    None => entering = Some((nb, a)),
+                    Some((best_nb, _)) if nb < best_nb => entering = Some((nb, a)),
+                    _ => {}
+                }
+            }
+        }
+        let Some((nb, a_bn)) = entering else {
+            return SimplexOutcome::Unsat;
+        };
+
+        // Update values before pivoting.
+        let target = if below_lo { lo[b].unwrap() } else { hi[b].unwrap() };
+        let Some(diff_b) = target.checked_sub(val[b]) else {
+            return SimplexOutcome::Overflow;
+        };
+        let Some(delta_nb) = diff_b.checked_div(a_bn) else {
+            return SimplexOutcome::Overflow;
+        };
+        val[b] = target;
+        let Some(new_nb_val) = val[nb].checked_add(delta_nb) else {
+            return SimplexOutcome::Overflow;
+        };
+        val[nb] = new_nb_val;
+        for (other_idx, &(other_b, ref other_terms)) in rows.iter().enumerate() {
+            if other_idx == row_idx {
+                continue;
+            }
+            if let Some(&(_, coeff)) = other_terms.iter().find(|&&(v, _)| v == nb) {
+                let Some(inc) = coeff.checked_mul(delta_nb) else {
+                    return SimplexOutcome::Overflow;
+                };
+                let Some(nv) = val[other_b].checked_add(inc) else {
+                    return SimplexOutcome::Overflow;
+                };
+                val[other_b] = nv;
+            }
+        }
+
+        // Pivot row `row_idx`: solve `b = a_bn * nb + sum(c_j * x_j)` for `nb`:
+        // `nb = (1 / a_bn) * b + sum((-c_j / a_bn) * x_j)`.
+        let Some(inv_a) = Rat::from_int(1).checked_div(a_bn) else {
+            return SimplexOutcome::Overflow;
+        };
+        let mut new_pivot_row: Vec<(usize, Rat)> = Vec::with_capacity(rows[row_idx].1.len());
+        new_pivot_row.push((b, inv_a));
+        for &(v, c) in &rows[row_idx].1 {
+            if v == nb {
+                continue;
+            }
+            let Some(neg_c) = c.neg() else {
+                return SimplexOutcome::Overflow;
+            };
+            let Some(nc) = neg_c.checked_div(a_bn) else {
+                return SimplexOutcome::Overflow;
+            };
+            if !nc.is_zero() {
+                new_pivot_row.push((v, nc));
+            }
+        }
+        new_pivot_row.sort_by_key(|(v, _)| *v);
+        rows[row_idx] = (nb, new_pivot_row.clone());
+
+        // Substitute `nb` out of all other rows.
+        for (other_idx, (_, other_terms)) in rows.iter_mut().enumerate() {
+            if other_idx == row_idx {
+                continue;
+            }
+            let Some(pos) = other_terms.iter().position(|&(v, _)| v == nb) else {
+                continue;
+            };
+            let (_, factor) = other_terms.remove(pos);
+            for &(pv, pc) in &new_pivot_row {
+                let Some(add_c) = factor.checked_mul(pc) else {
+                    return SimplexOutcome::Overflow;
+                };
+                if add_c.is_zero() {
+                    continue;
+                }
+                if let Some(ep) = other_terms.iter().position(|&(v, _)| v == pv) {
+                    let Some(sum) = other_terms[ep].1.checked_add(add_c) else {
+                        return SimplexOutcome::Overflow;
+                    };
+                    if sum.is_zero() {
+                        other_terms.remove(ep);
+                    } else {
+                        other_terms[ep].1 = sum;
+                    }
+                } else {
+                    other_terms.push((pv, add_c));
+                }
+            }
+            other_terms.sort_by_key(|(v, _)| *v);
+        }
+    }
+
+    SimplexOutcome::Overflow
+}
+
 /// Discover new equalities implied by linear arithmetic over e-graph
-/// representatives (Nelson-Oppen Linear -> CC direction) and merge them into `eg`.
+/// representatives (Nelson-Oppen Linear -> CC direction) using:
+/// 1. Zero-weight SCC tight-equality extraction over difference constraints (fast path),
+/// 2. Exact-rational Simplex Model-Based Theory Combination (MBTC) with `< 1`
+///    sliding-window model bucketing (pruning every pair with `|M(r1) - M(r2)| >= 1`),
+/// certifying every merged equality through `run_la` for exact minimal provenance.
 fn propagate_la_equalities(
     eg: &mut EGraph,
     la_hyps: &[PTerm],
@@ -1414,7 +2307,7 @@ fn propagate_la_equalities(
     sorts: &Sorts,
     eval_app: &dyn Fn(&ITerm) -> Option<ITerm>,
 ) -> bool {
-    // 1. Collect representatives that appear in LA constraints.
+    // 1. Collect representatives that appear in LA constraints plus E-graph constants.
     let mut la_terms: Vec<ITerm> = Vec::new();
     for h in la_hyps {
         collect_prop_terms(h, &mut la_terms);
@@ -1428,8 +2321,6 @@ fn propagate_la_equalities(
             }
         }
     }
-    // Also include small constant nodes present in the E-graph so `x <= 0` on
-    // a `Nat` (or `x >= 3 && x <= 3`) merges `x` with `0` or `3`.
     for (id, node) in eg.nodes.iter().enumerate() {
         if matches!(node, ENode::Const(_)) {
             let r = eg.find(id);
@@ -1458,48 +2349,189 @@ fn propagate_la_equalities(
         }
     }
 
-    let mut discovered: Vec<(NodeId, NodeId, Vec<HypId>)> = Vec::new();
-    let mut probes = 0usize;
-    for i in 0..la_reps.len() {
-        for j in (i + 1)..la_reps.len() {
-            if probes >= MAX_LA_EQ_PROBES {
-                break;
-            }
-            let r1 = la_reps[i];
-            let r2 = la_reps[j];
-            if eg.find(r1) == eg.find(r2) {
-                continue;
-            }
-            // Skip pairs of distinct constants (would already be caught by UNSAT check).
-            if matches!(eg.nodes[r1], ENode::Const(_) | ENode::Ctor(_))
-                && matches!(eg.nodes[r2], ENode::Const(_) | ENode::Ctor(_))
-            {
-                continue;
-            }
-            if !interesting.contains(&r1) && !interesting.contains(&r2) {
-                continue;
-            }
-            probes += 1;
-            let eq_goal = PTerm::Cmp(
-                IdxCmp::Eq,
-                Box::new(eg.node_terms[r1].clone()),
-                Box::new(eg.node_terms[r2].clone()),
-            );
-            if let Some(used) = run_la(la_hyps, la_deps, &eq_goal, &[], sorts) {
-                discovered.push((r1, r2, used));
-            }
-        }
-        if probes >= MAX_LA_EQ_PROBES {
-            break;
-        }
+    let mut constraints: Vec<LinConstraint> = Vec::new();
+    for h in la_hyps {
+        collect_lin_constraints(h, &mut constraints);
+    }
+    if constraints.is_empty() {
+        return false;
     }
 
     let mut merged_any = false;
-    for (r1, r2, used) in discovered {
-        if eg.merge(r1, r2, Just::Linear(used)) {
-            merged_any = true;
+    let mut probes = 0usize;
+
+    let try_certify_merge = |eg: &mut EGraph,
+                             r1: NodeId,
+                             r2: NodeId,
+                             probes: &mut usize,
+                             merged_any: &mut bool| {
+        let f1 = eg.find(r1);
+        let f2 = eg.find(r2);
+        if f1 == f2 || *probes >= MAX_BUCKET_PROBES {
+            return;
+        }
+        if matches!(eg.nodes[f1], ENode::Const(_) | ENode::Ctor(_))
+            && matches!(eg.nodes[f2], ENode::Const(_) | ENode::Ctor(_))
+        {
+            return;
+        }
+        *probes += 1;
+        let eq_goal = PTerm::Cmp(
+            IdxCmp::Eq,
+            Box::new(eg.node_terms[f1].clone()),
+            Box::new(eg.node_terms[f2].clone()),
+        );
+        if let Some(used) = run_la(la_hyps, la_deps, &eq_goal, &[], sorts) {
+            if eg.merge(f1, f2, Just::Linear(used)) {
+                *merged_any = true;
+            }
+        }
+    };
+
+    // Stage A: Fast-path zero-weight SCC tight-equality extraction (O(V*E + V+E)).
+    match extract_diff_scc_equalities(&constraints, sorts) {
+        DiffSccOutcome::Unsat => {
+            // Contradiction already checked or will be caught; no need to probe pairs.
+            return false;
+        }
+        DiffSccOutcome::Eqs(diff_eqs) => {
+            for deq in diff_eqs {
+                match deq {
+                    DiffEq::VarVar(t1, t2) => {
+                        if let (Some(i1), Some(i2)) = (eg.lookup(&t1), eg.lookup(&t2)) {
+                            let f1 = eg.find(i1);
+                            let f2 = eg.find(i2);
+                            if interesting.contains(&f1) || interesting.contains(&f2) {
+                                try_certify_merge(eg, f1, f2, &mut probes, &mut merged_any);
+                            }
+                        }
+                    }
+                    DiffEq::VarConst(t, c) => {
+                        if let Some(i1) = eg.lookup(&t) {
+                            let f1 = eg.find(i1);
+                            if interesting.contains(&f1)
+                                && eg.class_const(f1).is_none()
+                                && eg.nodes.len() < MAX_NODES
+                            {
+                                let eq_goal = PTerm::Cmp(
+                                    IdxCmp::Eq,
+                                    Box::new(eg.node_terms[f1].clone()),
+                                    Box::new(ITerm::Num(c.to_string().into())),
+                                );
+                                if probes < MAX_BUCKET_PROBES {
+                                    probes += 1;
+                                    if let Some(used) = run_la(la_hyps, la_deps, &eq_goal, &[], sorts)
+                                    {
+                                        let nc = eg.intern_const(c);
+                                        if eg.merge(f1, nc, Just::Linear(used)) {
+                                            merged_any = true;
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
         }
     }
+
+    // Stage B: Exact-rational Simplex Model-Based Theory Combination (MBTC).
+    // Prunes every pair with |M(r1) - M(r2)| >= 1 (sound for integer Farkas LA).
+    match simplex_mbtc_model(&constraints, sorts) {
+        SimplexOutcome::Unsat => {
+            // Linear system is infeasible; stop probing and let LA contradiction handle it.
+        }
+        SimplexOutcome::Sat(model) => {
+            // 1. Check tightly pinned interesting variables equal to an integer constant.
+            for &r in &la_reps {
+                let fr = eg.find(r);
+                if !interesting.contains(&fr) || eg.class_const(fr).is_some() {
+                    continue;
+                }
+                if model.is_tight(&eg.node_terms[fr]) {
+                    if let Some(c) = model.eval_term(&eg.node_terms[fr]).and_then(|v| v.as_int()) {
+                        if probes < MAX_BUCKET_PROBES && eg.nodes.len() < MAX_NODES {
+                            probes += 1;
+                            let eq_goal = PTerm::Cmp(
+                                IdxCmp::Eq,
+                                Box::new(eg.node_terms[fr].clone()),
+                                Box::new(ITerm::Num(c.to_string().into())),
+                            );
+                            if let Some(used) = run_la(la_hyps, la_deps, &eq_goal, &[], sorts) {
+                                let nc = eg.intern_const(c);
+                                if eg.merge(fr, nc, Just::Linear(used)) {
+                                    merged_any = true;
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            // 2. Bucket terms by model value and slide a `< 1` window over sorted values.
+            let mut valued: Vec<(Rat, NodeId)> = Vec::new();
+            for &r in &la_reps {
+                let fr = eg.find(r);
+                if valued.iter().any(|(_, existing)| *existing == fr) {
+                    continue;
+                }
+                if let Some(v) = model.eval_term(&eg.node_terms[fr]) {
+                    valued.push((v, fr));
+                }
+            }
+            valued.sort_by(|(v1, id1), (v2, id2)| v1.cmp(v2).then_with(|| id1.cmp(id2)));
+
+            for i in 0..valued.len() {
+                if probes >= MAX_BUCKET_PROBES {
+                    break;
+                }
+                let (v1, r1) = valued[i];
+                for &(v2, r2) in &valued[i + 1..] {
+                    if !v1.diff_lt_one(v2) {
+                        break;
+                    }
+                    let f1 = eg.find(r1);
+                    let f2 = eg.find(r2);
+                    if f1 == f2 {
+                        continue;
+                    }
+                    if !interesting.contains(&f1) && !interesting.contains(&f2) {
+                        continue;
+                    }
+                    try_certify_merge(eg, f1, f2, &mut probes, &mut merged_any);
+                    if probes >= MAX_BUCKET_PROBES {
+                        break;
+                    }
+                }
+            }
+        }
+        SimplexOutcome::Overflow => {
+            // Graceful bounded fallback if extreme coefficients overflow i128.
+            let mut fb_probes = 0usize;
+            for i in 0..la_reps.len() {
+                for j in (i + 1)..la_reps.len() {
+                    if fb_probes >= MAX_FALLBACK_PROBES {
+                        break;
+                    }
+                    let f1 = eg.find(la_reps[i]);
+                    let f2 = eg.find(la_reps[j]);
+                    if f1 == f2 || (!interesting.contains(&f1) && !interesting.contains(&f2)) {
+                        continue;
+                    }
+                    let before = probes;
+                    try_certify_merge(eg, f1, f2, &mut probes, &mut merged_any);
+                    if probes > before {
+                        fb_probes += 1;
+                    }
+                }
+                if fb_probes >= MAX_FALLBACK_PROBES {
+                    break;
+                }
+            }
+        }
+    }
+
     if merged_any {
         eg.propagate(eval_app);
     }
@@ -1866,5 +2898,82 @@ mod tests {
         let used = grind_solve(&hyps, hyps.len(), &eq(app("f", vec![var("a")]), num(10)), &sorts)
             .expect("case split should prove f a == 10");
         assert_eq!(used, vec![0, 1, 2]);
+    }
+
+    #[test]
+    fn deep_nelson_oppen_ping_pong_beyond_four_rounds() {
+        // 7-hop alternating LA -> CC -> LA -> CC -> ... chain.
+        let mut names = vec!["x0".to_string(), "y0".to_string()];
+        let mut hyps = vec![le(var("x0"), var("y0")), le(var("y0"), var("x0"))];
+        let mut prev_l = app("f", vec![var("x0")]);
+        let mut prev_r = app("f", vec![var("y0")]);
+        for k in 1..=6 {
+            let xk = format!("x{k}");
+            let yk = format!("y{k}");
+            names.push(xk.clone());
+            names.push(yk.clone());
+            // Squeezes xk == prev_l (via prev_l == prev_r from CC) and yk == prev_r.
+            hyps.push(le(var(&xk), prev_l.clone()));
+            hyps.push(le(prev_r.clone(), var(&xk)));
+            hyps.push(le(var(&yk), prev_r.clone()));
+            hyps.push(le(prev_l.clone(), var(&yk)));
+            prev_l = app("f", vec![var(&xk)]);
+            prev_r = app("f", vec![var(&yk)]);
+        }
+        let sorts = Sorts {
+            vars: names.into_iter().map(|s| (s, IntSort::Nat)).collect(),
+            fns: vec![],
+            values: vec![],
+        };
+        let goal = eq(prev_l, prev_r);
+        let used = grind_solve(&hyps, hyps.len(), &goal, &sorts)
+            .expect("7-hop alternating LA <-> CC chain should converge to fixed point");
+        assert!(!used.is_empty());
+    }
+
+    #[test]
+    fn wide_context_mbtc_prunes_unrelated_variables() {
+        // 24 unrelated linear variables u_0..u_23 (would yield >276 pairwise
+        // combinations, far above the old 48-probe blind cutoff) plus one
+        // 3-variable entailed equality at the end.
+        let mut names: Vec<String> = (0..24).map(|i| format!("u{i}")).collect();
+        names.push("a".to_string());
+        names.push("b".to_string());
+        names.push("c".to_string());
+        let mut hyps: Vec<PTerm> = Vec::new();
+        for i in 0..24 {
+            let ui = format!("u{i}");
+            // Mention f(u_i) so every u_i is an "interesting" App argument!
+            hyps.push(le(var(&ui), num(100 + i as i128)));
+            hyps.push(le(app("f", vec![var(&ui)]), num(500)));
+        }
+        // 3-variable general linear equality at the end: a + b <= 10, a >= 5, b >= 5 => a == 5, b == 5.
+        let h_sum = hyps.len();
+        hyps.push(le(add(var("a"), var("b")), num(10)));
+        let h_a = hyps.len();
+        hyps.push(le(num(5), var("a")));
+        let h_b = hyps.len();
+        hyps.push(le(num(5), var("b")));
+        let sorts = Sorts {
+            vars: names.into_iter().map(|s| (s, IntSort::Nat)).collect(),
+            fns: vec![],
+            values: vec![],
+        };
+        let goal = eq(app("f", vec![var("a")]), app("f", vec![num(5)]));
+        let used = grind_solve(&hyps, hyps.len(), &goal, &sorts)
+            .expect("MBTC should prune unrelated variables and solve 3-var equality");
+        assert_eq!(used, vec![h_sum, h_a, h_b]);
+    }
+
+    #[test]
+    fn fractional_simplex_model_still_catches_integer_equality() {
+        // 0 <= 2 * x <= 1 has rational model x = 1/4, but over integers forces x == 0.
+        let sorts = nat_sorts(&["x"]);
+        let two_x = ITerm::Bin(IdxOp::Mul, Box::new(num(2)), Box::new(var("x")));
+        let hyps = vec![le(two_x, num(1))];
+        let goal = eq(app("f", vec![var("x")]), app("f", vec![num(0)]));
+        let used = grind_solve(&hyps, hyps.len(), &goal, &sorts)
+            .expect("integer-tightened MBTC should prove f x == f 0 from 2*x <= 1");
+        assert_eq!(used, vec![0]);
     }
 }

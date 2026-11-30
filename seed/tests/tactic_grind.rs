@@ -108,6 +108,49 @@ fn cc_and_linear_arithmetic_theory_combination() {
   proof nelson-oppen-two-rounds :: (a :: Nat) -> (b :: Nat) -> (x :: Nat) -> (h1 :: a == b) -> (h2 :: f b <= x) -> (h3 :: x <= f a) -> g x == g (f a)
   proof nelson-oppen-two-rounds a b x h1 h2 h3 = by grind
 
+  -- Deep 7-hop alternating LA <-> CC ping-pong chain (exceeds the old 4-round cap).
+  proof nelson-oppen-deep-ping-pong
+    :: (x0 :: Nat) -> (y0 :: Nat)
+    -> (x1 :: Nat) -> (y1 :: Nat)
+    -> (x2 :: Nat) -> (y2 :: Nat)
+    -> (x3 :: Nat) -> (y3 :: Nat)
+    -> (x4 :: Nat) -> (y4 :: Nat)
+    -> (x5 :: Nat) -> (y5 :: Nat)
+    -> (x6 :: Nat) -> (y6 :: Nat)
+    -> (h0 :: x0 <= y0 && y0 <= x0)
+    -> (h1 :: x1 <= f x0 && f y0 <= x1 && y1 <= f y0 && f x0 <= y1)
+    -> (h2 :: x2 <= f x1 && f y1 <= x2 && y2 <= f y1 && f x1 <= y2)
+    -> (h3 :: x3 <= f x2 && f y2 <= x3 && y3 <= f y2 && f x2 <= y3)
+    -> (h4 :: x4 <= f x3 && f y3 <= x4 && y4 <= f y3 && f x3 <= y4)
+    -> (h5 :: x5 <= f x4 && f y4 <= x5 && y5 <= f y4 && f x4 <= y5)
+    -> (h6 :: x6 <= f x5 && f y5 <= x6 && y6 <= f y5 && f x5 <= y6)
+    -> f x6 == f y6
+  proof nelson-oppen-deep-ping-pong x0 y0 x1 y1 x2 y2 x3 y3 x4 y4 x5 y5 x6 y6 h0 h1 h2 h3 h4 h5 h6 = by grind
+
+  -- Wide context with many unrelated linear variables plus a 3-variable general
+  -- linear equality at the end: difference-constraint SCCs alone cannot find it
+  -- and blind pairwise probing would exceed the old 48-probe cap, so MBTC
+  -- (Simplex model bucketing) must prune the unrelated variables and find it.
+  proof nelson-oppen-wide-mbtc
+    :: (u0 :: Nat) -> (u1 :: Nat) -> (u2 :: Nat) -> (u3 :: Nat)
+    -> (u4 :: Nat) -> (u5 :: Nat) -> (u6 :: Nat) -> (u7 :: Nat)
+    -> (u8 :: Nat) -> (u9 :: Nat) -> (u10 :: Nat) -> (u11 :: Nat)
+    -> (u12 :: Nat) -> (u13 :: Nat) -> (u14 :: Nat) -> (u15 :: Nat)
+    -> (a :: Nat) -> (b :: Nat) -> (c :: Nat)
+    -> (hu0 :: f u0 <= u0 + 100 && f u1 <= u1 + 101 && f u2 <= u2 + 102 && f u3 <= u3 + 103)
+    -> (hu1 :: f u4 <= u4 + 104 && f u5 <= u5 + 105 && f u6 <= u6 + 106 && f u7 <= u7 + 107)
+    -> (hu2 :: f u8 <= u8 + 108 && f u9 <= u9 + 109 && f u10 <= u10 + 110 && f u11 <= u11 + 111)
+    -> (hu3 :: f u12 <= u12 + 112 && f u13 <= u13 + 113 && f u14 <= u14 + 114 && f u15 <= u15 + 115)
+    -> (hsum :: a + b <= 2 * c)
+    -> (ha :: c <= a)
+    -> (hb :: c <= b)
+    -> f a == f b && g a == g c
+  proof nelson-oppen-wide-mbtc u0 u1 u2 u3 u4 u5 u6 u7 u8 u9 u10 u11 u12 u13 u14 u15 a b c hu0 hu1 hu2 hu3 hsum ha hb = by grind
+
+  -- Integer-tight equality from scaled inequality (fractional rational Simplex model).
+  proof mbtc-fractional-integer-tight :: (x :: Nat) -> (h :: 2 * x <= 1) -> f x == f 0
+  proof mbtc-fractional-integer-tight x h = by grind
+
   -- Runtime Fin witness using CC + LA (independently re-checked by Core typing!).
   safe-fin :: (a :: String) -> (b :: String) -> (i :: Nat) -> (heq :: Eq a b) -> Option (Fin (string-length a))
   safe-fin a b i heq = if i + 1 <= string-length b then Some (Fin i (by grind)) else None
@@ -212,6 +255,24 @@ fn soundness_negative_cases_and_stale_mutable_evidence() {
             r#"{HELPERS}
   proof bad-one-sided :: (a :: Nat) -> (b :: Nat) -> (h :: a <= b) -> f a == f b
   proof bad-one-sided a b h = by grind
+"#
+        ),
+        "could not prove",
+    );
+
+    // 4b. Wide context with slack of 1 must NOT spuriously equate variables.
+    refuses(
+        &format!(
+            r#"{HELPERS}
+  proof bad-wide-slack
+    :: (u0 :: Nat) -> (u1 :: Nat) -> (u2 :: Nat) -> (u3 :: Nat)
+    -> (a :: Nat) -> (b :: Nat) -> (c :: Nat)
+    -> (hu :: f u0 <= u0 + 10 && f u1 <= u1 + 11 && f u2 <= u2 + 12 && f u3 <= u3 + 13)
+    -> (hsum :: a + b <= 2 * c + 1)
+    -> (ha :: c <= a)
+    -> (hb :: c <= b)
+    -> f a == f b
+  proof bad-wide-slack u0 u1 u2 u3 a b c hu hsum ha hb = by grind
 "#
         ),
         "could not prove",
