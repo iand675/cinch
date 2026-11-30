@@ -21,10 +21,10 @@ module Cinch.Proof where
   export ACall, AArgument, AArgumentsEnd
   export Comparison, Less, AtMost, Equal, Unequal, AtLeast, Greater, Eq_Comparison, Show_Comparison
   export Proposition, PTruth, PFalsehood, PCompare, PBoth, PEither, PNegate, Eq_Proposition
-  export Citation, Hypothesis, NegatedGoal, Alternative
-  export Certificate, Farkas, Split
+  export Citation, Hypothesis, NegatedGoal, Alternative, Derived
+  export Certificate, Farkas, Split, GcdCut, IntSplit
   export Proof, Refutation, Conjunction, Trivial
-  export prove, check-proof, arithmetic-equal, comparison-equal, proposition-equal, disproved
+  export prove, prove-omega, check-proof, arithmetic-equal, comparison-equal, proposition-equal, disproved
 
   data Arithmetic where
     AInteger :: Int -> Arithmetic
@@ -59,10 +59,20 @@ module Cinch.Proof where
     -- assumption invented by the certificate. The second index selects
     -- a conjunct of that alternative.
     Alternative :: Nat -> Nat -> Citation
+    -- Root-relative index of a derived linear row introduced by an enclosing
+    -- GcdCut or IntSplit. Sibling branches never share derived indices.
+    Derived :: Nat -> Citation
 
   data Certificate where
     Farkas :: List (Int, Citation) -> Certificate
     Split :: Citation -> Certificate -> Certificate -> Certificate
+    -- Chvatal-Gomory / GCD cut: positive combination `weights` whose variable
+    -- coefficients are all divisible by `divisor > 1`; pushes the floor-tightened
+    -- row onto `derived` and refutes the rest with `continuation`.
+    GcdCut :: List (Int, Citation) -> Int -> Certificate -> Certificate
+    -- Sound integer case split over valid linear `Arithmetic` expression and
+    -- integer bound `k`: left pushes `expr <= k`, right pushes `expr >= k + 1`.
+    IntSplit :: Arithmetic -> Int -> Certificate -> Certificate -> Certificate
 
   data Proof where
     Refutation :: Certificate -> Proof
@@ -171,6 +181,7 @@ module Cinch.Proof where
     (Hypothesis h c, Hypothesis k d) -> h == k && c == d
     (NegatedGoal c, NegatedGoal d) -> c == d
     (Alternative depth c, Alternative other d) -> depth == other && c == d
+    (Derived a, Derived b) -> a == b
     other -> False
   cited :: List Proposition -> Proposition -> List Proposition -> Citation -> Option Proposition
   cited hypotheses goal alternatives reference = case reference of
@@ -181,6 +192,7 @@ module Cinch.Proof where
     Alternative depth conjunct -> case at depth alternatives of
       Some p -> at conjunct (conjuncts (normal True p))
       None -> None
+    Derived id -> None
 
   -- Affine expressions and rows are private. Certificate data contains
   -- citations and positive multipliers only; the checker reconstructs rows.
@@ -236,30 +248,65 @@ module Cinch.Proof where
 
   -- Trusted certificate check. In particular, no search-produced row,
   -- branch premise or stored result is accepted as a source assumption.
-  sum-citations :: List Proposition -> Proposition -> List Proposition -> List (Int, Citation) -> Option Row
-  sum-citations hypotheses goal alternatives weights = case weights of
+  floor-div :: Int -> Int -> Int
+  floor-div c g = if g <= 0 then 0 else
+    let q = int-div c g in
+    let r = int-rem c g in
+    if r < 0 then q - 1 else q
+  terms-divisible :: Int -> List (Arithmetic, Int) -> Bool
+  terms-divisible g terms = if g <= 1 then False else case terms of
+    [] -> True
+    (key, amount) : rest -> int-rem amount g == 0 && terms-divisible g rest
+  lookup-derived :: Nat -> Nat -> List Row -> Option Row
+  lookup-derived id len derived =
+    if id < len then at (len - 1 - id) derived else None
+  cited-row :: List Proposition -> Proposition -> List Proposition -> List Row -> Nat -> Citation -> Option Row
+  cited-row hypotheses goal alternatives derived derived-len reference = case reference of
+    Derived id -> lookup-derived id derived-len derived
+    other -> case cited hypotheses goal alternatives reference of
+      Some p -> atom-row p
+      None -> None
+  sum-citations :: List Proposition -> Proposition -> List Proposition -> List Row -> Nat -> List (Int, Citation) -> Option Row
+  sum-citations hypotheses goal alternatives derived derived-len weights = case weights of
     [] -> Some (Row [] 0)
-    (by, reference) : rest -> if by <= 0 then None else case cited hypotheses goal alternatives reference of
-      Some p -> case atom-row p of
-        Some row -> case sum-citations hypotheses goal alternatives rest of
-          Some total -> Some (row-plus (row-scale by row) total)
-          None -> None
+    (by, reference) : rest -> if by <= 0 then None else case cited-row hypotheses goal alternatives derived derived-len reference of
+      Some row -> case sum-citations hypotheses goal alternatives derived derived-len rest of
+        Some total -> Some (row-plus (row-scale by row) total)
         None -> None
       None -> None
-  check-refutation :: List Proposition -> Proposition -> List Proposition -> Certificate -> Bool
-  check-refutation hypotheses goal alternatives certificate = case certificate of
+  check-refutation :: List Proposition -> Proposition -> List Proposition -> List Row -> Nat -> Certificate -> Bool
+  check-refutation hypotheses goal alternatives derived derived-len certificate = case certificate of
     Farkas [] -> False
-    Farkas weights -> case sum-citations hypotheses goal alternatives weights of Some total -> contradiction total; None -> False
+    Farkas weights -> case sum-citations hypotheses goal alternatives derived derived-len weights of Some total -> contradiction total; None -> False
     Split reference left right -> case cited hypotheses goal alternatives reference of
-      Some (PEither a b) -> check-refutation hypotheses goal (a : alternatives) left && check-refutation hypotheses goal (b : alternatives) right
+      Some (PEither a b) ->
+        check-refutation hypotheses goal (a : alternatives) derived derived-len left
+        && check-refutation hypotheses goal (b : alternatives) derived derived-len right
       other -> False
+    GcdCut [] divisor cont -> False
+    GcdCut weights divisor cont -> if divisor <= 1 then False else
+      case sum-citations hypotheses goal alternatives derived derived-len weights of
+        Some (Row terms constant) ->
+          if terms-divisible divisor terms then
+            let cut-row = Row (div-terms divisor terms) (floor-div constant divisor) in
+            check-refutation hypotheses goal alternatives (cut-row : derived) (derived-len + 1) cont
+          else False
+        None -> False
+    IntSplit expr bound left right ->
+      if not (valid-arithmetic expr) then False else
+        case affine expr of
+          Affine terms constant ->
+            let le-row = Row terms (bound - constant) in
+            let ge-row = Row (scale-terms (-1) terms) (constant - bound - 1) in
+            check-refutation hypotheses goal alternatives (le-row : derived) (derived-len + 1) left
+            && check-refutation hypotheses goal alternatives (ge-row : derived) (derived-len + 1) right
   check-normal-proof :: List Proposition -> Proposition -> Proof -> Bool
   check-normal-proof hypotheses goal evidence = case evidence of
     Trivial -> case normal True goal of PTruth -> True; other -> False
     Conjunction left right -> case normal True goal of
       PBoth a b -> check-normal-proof hypotheses a left && check-normal-proof hypotheses b right
       other -> False
-    Refutation certificate -> check-refutation hypotheses goal [] certificate
+    Refutation certificate -> check-refutation hypotheses goal [] [] 0 certificate
   check-proof :: List Proposition -> Proposition -> Proof -> Bool
   check-proof hypotheses goal evidence = valid-hypotheses hypotheses && valid-proposition goal && check-normal-proof hypotheses goal evidence
 
@@ -587,6 +634,7 @@ module Cinch.Proof where
     Hypothesis h c -> Hypothesis h (c + 1)
     NegatedGoal c -> NegatedGoal (c + 1)
     Alternative depth c -> Alternative depth (c + 1)
+    Derived id -> Derived (id + 1)
   hypothesis-references :: Nat -> List Proposition -> List (Citation, Proposition)
   hypothesis-references index hs = case hs of
     [] -> []
@@ -649,6 +697,315 @@ module Cinch.Proof where
       None -> case refute 8 hypotheses goal [] [] of Some certificate -> Some (Refutation certificate); None -> None
   prove :: List Proposition -> Proposition -> Option Proof
   prove hypotheses goal = if not (valid-hypotheses hypotheses && valid-proposition goal) then None else case search hypotheses goal of
+    Some evidence -> if check-proof hypotheses goal evidence then Some evidence else None
+    None -> None
+
+  -- Integer Presburger Arithmetic (`omega`) search: extends Fourier-Motzkin
+  -- with Chvatal-Gomory / GCD cuts (`GcdCut`) and bounded integer case
+  -- splitting (`IntSplit`). Every candidate proof is independently re-checked
+  -- by `check-proof` before returning.
+  record OmegaCut where
+    cut-weights :: List (Int, Citation)
+    cut-divisor :: Int
+    cut-row :: Row
+  record DirBound where
+    bound-dir :: List (Arithmetic, Int)
+    bound-lo :: Option Int
+    bound-hi :: Option Int
+  data OmegaFmResult where
+    OmegaRefuted :: Certificate -> OmegaFmResult
+    OmegaCuts :: List OmegaCut -> OmegaFmResult
+    OmegaFeasible :: Option (List (Arithmetic, Int), Int, Int) -> OmegaFmResult
+  data OmegaElimResult where
+    OmegaElimFound :: Certificate -> OmegaElimResult
+    OmegaElimOverflow :: List DirBound -> List OmegaCut -> OmegaElimResult
+    OmegaElimDone :: Nat -> List PrunedRow -> List DirBound -> List OmegaCut -> Nat -> List (List (Arithmetic, Int), Bool, Int) -> OmegaElimResult
+  data TightenResult where
+    TightenContradiction :: Certificate -> List (List (Int, Citation), Int) -> TightenResult
+    TightenDone :: Nat -> List SearchRow -> List SearchRow -> List (List (Int, Citation), Int) -> TightenResult
+
+  int-max :: Int -> Int -> Int
+  int-max a b = if a >= b then a else b
+  int-min :: Int -> Int -> Int
+  int-min a b = if a <= b then a else b
+  dir-term-count :: List (Arithmetic, Int) -> Nat
+  dir-term-count terms = case terms of [] -> 0; _ : rest -> 1 + dir-term-count rest
+
+  record-bound :: List (Arithmetic, Int) -> Bool -> Int -> Int -> List DirBound -> List DirBound
+  record-bound dir neg g c bounds = if g <= 0 then bounds else
+    let floored = floor-div c g in
+    record-bound-walk dir neg floored bounds
+  record-bound-walk :: List (Arithmetic, Int) -> Bool -> Int -> List DirBound -> List DirBound
+  record-bound-walk dir neg floored bounds = case bounds of
+    [] -> if neg then [DirBound dir (Some (0 - floored)) None] else [DirBound dir None (Some floored)]
+    (DirBound d lo hi) : rest ->
+      if terms-equal dir d then
+        if neg then
+          let next-lo = case lo of Some old -> Some (int-max old (0 - floored)); None -> Some (0 - floored) in
+          (DirBound d next-lo hi) : rest
+        else
+          let next-hi = case hi of Some old -> Some (int-min old floored); None -> Some floored in
+          (DirBound d lo next-hi) : rest
+      else (DirBound d lo hi) : (record-bound-walk dir neg floored rest)
+
+  init-dir-bounds :: List PrunedRow -> List DirBound -> List DirBound
+  init-dir-bounds entries bounds = case entries of
+    [] -> bounds
+    (PrunedRow dir neg g (SearchRow (Row _ c) _)) : rest ->
+      init-dir-bounds rest (record-bound dir neg g c bounds)
+
+  row-subsumed-by-pruned :: List (Arithmetic, Int) -> Bool -> Int -> List PrunedRow -> Bool
+  row-subsumed-by-pruned dir neg cut-c entries = case entries of
+    [] -> False
+    (PrunedRow dir2 neg2 g2 (SearchRow (Row _ c2) _)) : rest ->
+      (neg == neg2 && terms-equal dir dir2 && c2 <= cut-c * g2)
+      || row-subsumed-by-pruned dir neg cut-c rest
+
+  cut-already-found :: List (Arithmetic, Int) -> Bool -> Int -> List (List (Arithmetic, Int), Bool, Int) -> Bool
+  cut-already-found dir neg cut-c seen = case seen of
+    [] -> False
+    (d, n, c) : rest -> (neg == n && terms-equal dir d && c <= cut-c) || cut-already-found dir neg cut-c rest
+
+  var-is-pinned :: Arithmetic -> List DirBound -> Bool
+  var-is-pinned key bounds = case bounds of
+    [] -> False
+    (DirBound d lo hi) : rest -> case d of
+      [(k, a)] -> if a == 1 && arithmetic-equal k key then
+          (case (lo, hi) of (Some l, Some h) -> l == h; other -> False)
+        else var-is-pinned key rest
+      other -> var-is-pinned key rest
+
+  var-coeff-max :: Arithmetic -> List SearchRow -> Int -> Int -> (Int, Int)
+  var-coeff-max key rows max-p max-n = case rows of
+    [] -> (max-p, max-n)
+    row : rest -> let a = row-coefficient key row in
+      if a > 0 then var-coeff-max key rest (int-max max-p a) max-n
+      else if a < 0 then var-coeff-max key rest max-p (int-max max-n (0 - a))
+      else var-coeff-max key rest max-p max-n
+
+  omega-var-tier :: Arithmetic -> List SearchRow -> List DirBound -> Nat
+  omega-var-tier key rows bounds =
+    if var-is-pinned key bounds then 0
+    else case var-coeff-max key rows 0 0 of
+      (mp, mn) -> if mp == 1 || mn == 1 then 1 else 2
+
+  omega-cheapest-variable :: List Arithmetic -> List SearchRow -> List DirBound -> Arithmetic -> Nat -> Nat -> Arithmetic
+  omega-cheapest-variable variables rows bounds best best-tier best-cost = case variables of
+    [] -> best
+    key : rest ->
+      let tier = omega-var-tier key rows bounds in
+      let cost = elimination-cost key rows 0 0 0 in
+      if tier < best-tier || (tier == best-tier && cost < best-cost) then
+        omega-cheapest-variable rest rows bounds key tier cost
+      else omega-cheapest-variable rest rows bounds best best-tier best-cost
+
+  omega-first-variable :: List SearchRow -> List DirBound -> Option Arithmetic
+  omega-first-variable rows bounds = case search-variables rows [] of
+    [] -> None
+    first : rest -> Some (omega-cheapest-variable rest rows bounds first (omega-var-tier first rows bounds) (elimination-cost first rows 0 0 0))
+
+  omega-eliminate-one :: Arithmetic -> Nat -> List PrunedRow -> SearchRow -> List SearchRow -> Nat -> List PrunedRow -> List DirBound -> List OmegaCut -> Nat -> List (List (Arithmetic, Int), Bool, Int) -> OmegaElimResult
+  omega-eliminate-one key limit init-entries positive negative count acc bounds cuts cut-count cut-keys = case negative of
+    [] -> OmegaElimDone count acc bounds cuts cut-count cut-keys
+    row : rest ->
+      let combined = combine-pair key positive row in
+      let (next-bounds, next-cuts, next-cut-count, next-cut-keys) = (case combined of
+        SearchRow (Row terms constant) weights -> case terms of
+          [] -> (bounds, cuts, cut-count, cut-keys)
+          (_, first-amount) : _ ->
+            let g = terms-gcd terms in
+            let neg = first-amount < 0 in
+            let dir = scale-dir g neg terms in
+            let b1 = record-bound dir neg g constant bounds in
+            if g > 1 && cut-count < 4 && int-rem constant g /= 0 then
+              let cut-c = floor-div constant g in
+              if row-subsumed-by-pruned dir neg cut-c init-entries || cut-already-found dir neg cut-c cut-keys then
+                (b1, cuts, cut-count, cut-keys)
+              else
+                let ci = OmegaCut (normalize-weights weights) g (Row (div-terms g terms) cut-c) in
+                (b1, ci : cuts, cut-count + 1, (dir, neg, cut-c) : cut-keys)
+            else (b1, cuts, cut-count, cut-keys)) in
+      case insert-pruned limit count acc combined of
+        InsertFound cert -> OmegaElimFound cert
+        InsertOverflow -> OmegaElimOverflow next-bounds next-cuts
+        InsertDone next-count next-acc ->
+          omega-eliminate-one key limit init-entries positive rest next-count next-acc next-bounds next-cuts next-cut-count next-cut-keys
+
+  omega-eliminate-pairs :: Arithmetic -> Nat -> List PrunedRow -> List SearchRow -> List SearchRow -> Nat -> List PrunedRow -> List DirBound -> List OmegaCut -> Nat -> List (List (Arithmetic, Int), Bool, Int) -> OmegaElimResult
+  omega-eliminate-pairs key limit init-entries positive negative count acc bounds cuts cut-count cut-keys = case positive of
+    [] -> OmegaElimDone count acc bounds cuts cut-count cut-keys
+    row : rest -> case omega-eliminate-one key limit init-entries row negative count acc bounds cuts cut-count cut-keys of
+      OmegaElimFound cert -> OmegaElimFound cert
+      OmegaElimOverflow b1 c1 -> OmegaElimOverflow b1 c1
+      OmegaElimDone next-count next-acc next-bounds next-cuts next-cut-count next-cut-keys ->
+        omega-eliminate-pairs key limit init-entries rest negative next-count next-acc next-bounds next-cuts next-cut-count next-cut-keys
+
+  best-split-bound :: List DirBound -> Option (Int, Nat, List (Arithmetic, Int), Int, Int) -> Option (List (Arithmetic, Int), Int, Int)
+  best-split-bound bounds best = case bounds of
+    [] -> case best of Some (_, _, dir, lo, hi) -> Some (dir, lo, hi); None -> None
+    (DirBound dir lo-opt hi-opt) : rest -> case (lo-opt, hi-opt) of
+      (Some lo, Some hi) -> if lo < hi then
+          let span = hi - lo in
+          let len = dir-term-count dir in
+          let next-best = (case best of
+            None -> Some (span, len, dir, lo, hi)
+            Some (bspan, blen, bdir, blo, bhi) ->
+              if span < bspan || (span == bspan && len < blen) then Some (span, len, dir, lo, hi) else best) in
+          best-split-bound rest next-best
+        else best-split-bound rest best
+      other -> best-split-bound rest best
+
+  omega-fm-finish :: List DirBound -> List OmegaCut -> OmegaFmResult
+  omega-fm-finish bounds cuts = case cuts of
+    _ : _ -> OmegaCuts (reverse cuts)
+    [] -> OmegaFeasible (best-split-bound bounds None)
+
+  omega-fm-loop :: Nat -> Nat -> List PrunedRow -> Nat -> List PrunedRow -> List DirBound -> List OmegaCut -> Nat -> List (List (Arithmetic, Int), Bool, Int) -> OmegaFmResult
+  omega-fm-loop fuel limit init-entries count entries bounds cuts cut-count cut-keys = case entries of
+    [] -> omega-fm-finish bounds cuts
+    _ : _ -> if fuel == 0 then omega-fm-finish bounds cuts else
+      let rows = unprune-rows entries in
+      case omega-first-variable rows bounds of
+        None -> omega-fm-finish bounds cuts
+        Some key -> case partition-pruned key entries of
+          (positive, negative, zero, zero-count) ->
+            case omega-eliminate-pairs key limit init-entries positive negative zero-count zero bounds cuts cut-count cut-keys of
+              OmegaElimFound cert -> OmegaRefuted cert
+              OmegaElimOverflow b1 c1 -> omega-fm-finish b1 c1
+              OmegaElimDone next-count next-acc next-bounds next-cuts next-cut-count next-cut-keys ->
+                case eliminate-pure-pruned fuel next-count next-acc of
+                  (cleaned-count, cleaned-entries) ->
+                    omega-fm-loop (fuel - 1) limit init-entries cleaned-count cleaned-entries next-bounds next-cuts next-cut-count next-cut-keys
+
+  omega-fm :: Nat -> Nat -> List SearchRow -> OmegaFmResult
+  omega-fm fuel limit rows = case find-contradiction rows of
+    Some cert -> OmegaRefuted cert
+    None ->
+      let trimmed = eliminate-pure-rows fuel rows in
+      case prune-rows-acc limit 0 [] trimmed of
+        InsertFound cert -> OmegaRefuted cert
+        InsertOverflow -> OmegaFeasible None
+        InsertDone count entries ->
+          let bounds = init-dir-bounds entries [] in
+          omega-fm-loop fuel limit entries count entries bounds [] 0 []
+
+  term-to-arithmetic :: Arithmetic -> Int -> Arithmetic
+  term-to-arithmetic key coeff =
+    if coeff == 1 then key
+    else if coeff == -1 then AMinus (AInteger 0) key
+    else ATimes (AInteger coeff) key
+  dir-to-arithmetic :: List (Arithmetic, Int) -> Arithmetic
+  dir-to-arithmetic terms = case terms of
+    [] -> AInteger 0
+    [(k, a)] -> term-to-arithmetic k a
+    (k, a) : rest -> APlus (term-to-arithmetic k a) (dir-to-arithmetic rest)
+
+  wrap-cuts :: List (List (Int, Citation), Int) -> Certificate -> Certificate
+  wrap-cuts cuts cert = case cuts of
+    [] -> cert
+    (ws, d) : rest -> wrap-cuts rest (GcdCut ws d cert)
+
+  tighten-rows-acc :: Nat -> List SearchRow -> List SearchRow -> List SearchRow -> List (List (Int, Citation), Int) -> TightenResult
+  tighten-rows-acc next-id remaining kept-rows derived-acc pending = case remaining of
+    [] -> TightenDone next-id (reverse kept-rows) derived-acc pending
+    row : rest -> case canonicalize-search-row row of
+      SearchRow (Row terms constant) weights -> case terms of
+        [] -> if constant < 0 then TightenContradiction (Farkas (normalize-weights weights)) pending
+          else tighten-rows-acc next-id rest kept-rows derived-acc pending
+        _ : _ ->
+          let g = terms-gcd terms in
+          if g > 1 && int-rem constant g /= 0 then
+            let cut-r = Row (div-terms g terms) (floor-div constant g) in
+            let cut-sr = SearchRow cut-r [(1, Derived next-id)] in
+            tighten-rows-acc (next-id + 1) rest (cut-sr : kept-rows) (cut-sr : derived-acc) ((normalize-weights weights, g) : pending)
+          else tighten-rows-acc next-id rest ((SearchRow (Row terms constant) weights) : kept-rows) derived-acc pending
+
+  commit-fm-cuts :: Nat -> List OmegaCut -> List SearchRow -> List SearchRow -> List (List (Int, Citation), Int) -> (Nat, List SearchRow, List SearchRow, List (List (Int, Citation), Int))
+  commit-fm-cuts next-id cuts rows derived-rows pending = case cuts of
+    [] -> (next-id, rows, derived-rows, pending)
+    (OmegaCut ws d r) : rest ->
+      let sr = SearchRow r [(1, Derived next-id)] in
+      commit-fm-cuts (next-id + 1) rest (sr : rows) (sr : derived-rows) ((ws, d) : pending)
+
+  find-goal-split :: List (Citation, Proposition) -> List Proposition -> Option (Citation, Proposition, Proposition)
+  find-goal-split references seen = case references of
+    [] -> None
+    (NegatedGoal c, PEither a b) : rest ->
+      if already-split (PEither a b) seen then find-goal-split rest seen else Some (NegatedGoal c, a, b)
+    _ : rest -> find-goal-split rest seen
+
+  omega-find-split :: List (Citation, Proposition) -> List Proposition -> Option (Citation, Proposition, Proposition)
+  omega-find-split references seen = case find-goal-split references seen of
+    Some found -> Some found
+    None -> find-split references seen
+
+  omega-cut-loop :: Nat -> Nat -> Nat -> List Proposition -> Proposition -> List Proposition -> List Proposition -> List (Citation, Proposition) -> List SearchRow -> List SearchRow -> Nat -> List (List (Int, Citation), Int) -> Option Certificate
+  omega-cut-loop cut-fuel prop-fuel int-fuel hypotheses goal alternatives seen references cur-rows derived-rows derived-len pending =
+    case tighten-rows-acc derived-len cur-rows [] derived-rows pending of
+      TightenContradiction cert p1 -> Some (wrap-cuts p1 cert)
+      TightenDone d1 rows1 derived1 p1 ->
+        case omega-fm 64 256 rows1 of
+          OmegaRefuted cert -> Some (wrap-cuts p1 cert)
+          OmegaCuts cuts ->
+            if cut-fuel == 0 then
+              omega-branch prop-fuel int-fuel hypotheses goal alternatives seen references rows1 derived1 d1 p1 None
+            else case commit-fm-cuts d1 cuts rows1 derived1 p1 of
+              (d2, rows2, derived2, p2) ->
+                omega-cut-loop (cut-fuel - 1) prop-fuel int-fuel hypotheses goal alternatives seen references rows2 derived2 d2 p2
+          OmegaFeasible best-split ->
+            omega-branch prop-fuel int-fuel hypotheses goal alternatives seen references rows1 derived1 d1 p1 best-split
+
+  omega-branch :: Nat -> Nat -> List Proposition -> Proposition -> List Proposition -> List Proposition -> List (Citation, Proposition) -> List SearchRow -> List SearchRow -> Nat -> List (List (Int, Citation), Int) -> Option (List (Arithmetic, Int), Int, Int) -> Option Certificate
+  omega-branch prop-fuel int-fuel hypotheses goal alternatives seen references cur-rows derived-rows derived-len pending best-split =
+    if prop-fuel > 0 then
+      (case omega-find-split references seen of
+        Some (reference, a, b) ->
+          let selected = (PEither a b) : seen in
+          (case omega-refute (prop-fuel - 1) int-fuel hypotheses goal (a : alternatives) selected derived-rows derived-len of
+            Some left ->
+              (case omega-refute (prop-fuel - 1) int-fuel hypotheses goal (b : alternatives) selected derived-rows derived-len of
+                Some right -> Some (wrap-cuts pending (Split reference left right))
+                None -> None)
+            None -> None)
+        None -> omega-int-branch prop-fuel int-fuel hypotheses goal alternatives seen references cur-rows derived-rows derived-len pending best-split)
+    else omega-int-branch prop-fuel int-fuel hypotheses goal alternatives seen references cur-rows derived-rows derived-len pending best-split
+
+  omega-int-branch :: Nat -> Nat -> List Proposition -> Proposition -> List Proposition -> List Proposition -> List (Citation, Proposition) -> List SearchRow -> List SearchRow -> Nat -> List (List (Int, Citation), Int) -> Option (List (Arithmetic, Int), Int, Int) -> Option Certificate
+  omega-int-branch prop-fuel int-fuel hypotheses goal alternatives seen references cur-rows derived-rows derived-len pending best-split =
+    if int-fuel == 0 then None else case best-split of
+      None -> None
+      Some (dir, lo, hi) ->
+        let mid = lo + floor-div (hi - lo) 2 in
+        let expr = dir-to-arithmetic dir in
+        let le-sr = SearchRow (Row dir mid) [(1, Derived derived-len)] in
+        let ge-sr = SearchRow (Row (scale-terms (-1) dir) (0 - mid - 1)) [(1, Derived derived-len)] in
+        case omega-cut-loop 12 prop-fuel (int-fuel - 1) hypotheses goal alternatives seen references (le-sr : cur-rows) (le-sr : derived-rows) (derived-len + 1) [] of
+          Some left ->
+            case omega-cut-loop 12 prop-fuel (int-fuel - 1) hypotheses goal alternatives seen references (ge-sr : cur-rows) (ge-sr : derived-rows) (derived-len + 1) [] of
+              Some right -> Some (wrap-cuts pending (IntSplit expr mid left right))
+              None -> None
+          None -> None
+
+  omega-refute :: Nat -> Nat -> List Proposition -> Proposition -> List Proposition -> List Proposition -> List SearchRow -> Nat -> Option Certificate
+  omega-refute prop-fuel int-fuel hypotheses goal alternatives seen derived-rows derived-len =
+    let references = all-references hypotheses goal alternatives in
+    let base-rows = rows-from references <> derived-rows in
+    omega-cut-loop 12 prop-fuel int-fuel hypotheses goal alternatives seen references base-rows derived-rows derived-len []
+
+  search-omega :: List Proposition -> Proposition -> Option Proof
+  search-omega hypotheses goal = case normal True goal of
+    PTruth -> Some Trivial
+    PBoth a b -> case search-omega hypotheses a of
+      Some left -> case search-omega hypotheses b of Some right -> Some (Conjunction left right); None -> None
+      None -> None
+    other -> case assumed-refutation (hypothesis-references 0 hypotheses) goal of
+      Some certificate -> Some (Refutation certificate)
+      None -> case omega-refute 6 6 hypotheses goal [] [] [] 0 of
+        Some certificate -> Some (Refutation certificate)
+        None -> None
+
+  prove-omega :: List Proposition -> Proposition -> Option Proof
+  prove-omega hypotheses goal = if not (valid-hypotheses hypotheses && valid-proposition goal) then None else case search-omega hypotheses goal of
     Some evidence -> if check-proof hypotheses goal evidence then Some evidence else None
     None -> None
   -- A closed proposition (numerals only, no variable or call) whose

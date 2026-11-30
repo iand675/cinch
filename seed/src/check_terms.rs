@@ -6380,8 +6380,17 @@ impl Checker {
             && self.evidence_in(env).items.iter().any(|(_, premise, _, _)| {
                 self.reduce_prop(premise).eq(&self.reduce_prop(prop))
             });
+        let is_proof_search = matches!(
+            term,
+            ast::Term::App(f, _, _)
+                if matches!(
+                    &**f,
+                    ast::Term::Var(p)
+                        if self.resolve_var(p, p.span()).is_ok_and(|v| matches!(v.kind, ValueKind::ProofSearch))
+                )
+        );
         match status {
-            ObligStatus::Disproved if !supplied => {
+            ObligStatus::Disproved if !supplied && !is_proof_search => {
                 return Err(Error::at(
                     term.span(),
                     format!(
@@ -6969,6 +6978,14 @@ impl Checker {
                 ));
             }
         }
+        if matches!(self.static_obligation(prop), Ok(ObligStatus::Disproved)) {
+            return Err(Error::at(
+                span,
+                format!(
+                    "obligation disproved: `{prop}` is false, so no evidence for it can exist here (a failed check must not produce evidence)"
+                ),
+            ));
+        }
         // The scoped facts are a variable-length list, so they are one
         // `Spell` argument rather than a string built ahead of the
         // message: a name ambiguous across a fact and the goal is
@@ -7307,27 +7324,33 @@ impl Checker {
         if let Some(used) = self.linear_discharge(evidence, goal) {
             return Some(used);
         }
-        if reduced_goal != goal {
+        let (hyps, sorts) = self.linear_context(evidence, goal);
+        if let Some(proof) = crate::omega::omega_entails(&hyps, goal, &sorts) {
+            return Some(
+                proof
+                    .hyps_used()
+                    .into_iter()
+                    .filter(|&i| i < evidence.items.len())
+                    .collect(),
+            );
+        }
+        let reduced_hyps: Vec<PTerm> = hyps.iter().map(|h| self.reduce_prop(h)).collect();
+        if reduced_goal != goal || reduced_hyps != hyps {
             if let Some(used) = self.linear_discharge(evidence, reduced_goal) {
                 return Some(used);
             }
-        }
-        match reduced_goal {
-            PTerm::And(a, b) => {
-                let mut u1 = self.omega_discharge(evidence, a, a)?;
-                let u2 = self.omega_discharge(evidence, b, b)?;
-                for i in u2 {
-                    if !u1.contains(&i) {
-                        u1.push(i);
-                    }
-                }
-                Some(u1)
+            let (_, reduced_sorts) = self.linear_context(evidence, reduced_goal);
+            if let Some(proof) = crate::omega::omega_entails(&reduced_hyps, reduced_goal, &reduced_sorts) {
+                return Some(
+                    proof
+                        .hyps_used()
+                        .into_iter()
+                        .filter(|&i| i < evidence.items.len())
+                        .collect(),
+                );
             }
-            PTerm::Or(a, b) => self
-                .omega_discharge(evidence, a, a)
-                .or_else(|| self.omega_discharge(evidence, b, b)),
-            _ => None,
         }
+        None
     }
 
     fn simp_rewrite_goal(&self, evidence: &Evidence, reduced_goal: &PTerm) -> (PTerm, Vec<usize>) {

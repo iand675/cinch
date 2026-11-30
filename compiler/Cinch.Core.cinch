@@ -47,7 +47,7 @@ module Cinch.Core where
   export handler-is-evidence, handler-abort-mask, handler-body-allowed, handler-strip-evidence, handler-closure-classify, scheme-is-uninhabited-op
   export term-aborts-uninhabited, row-has-uninhabited-effect
   export CProofRef, CProofRefl, CProofSearch, CProofComb, CProofTodo, CErasedApply, scope-erased, scoped-proof-reference, reflexive-equality
-  export prove-erased-goal, scoped-erased-witness, replace-utype
+  export prove-erased-goal, prove-omega-erased-goal, scoped-erased-witness, replace-utype
   export scoped-list-index, checked-length-index, exact-refined-length
   export CDecision, decision-type, decision-constructor-scheme, scoped-decision-valid, stable-index-source
   export string-length-function
@@ -3963,7 +3963,9 @@ module Cinch.Core where
     CProofSearch s predicate assumption evidence ->
       if scoped-erased-witness gamma facts predicate term then term else case prove-erased-goal gamma facts predicate assumption of
         Some fresh -> CProofSearch s predicate assumption fresh
-        None -> CError s
+        None -> if assumption then CError s else case prove-omega-erased-goal gamma facts predicate of
+          Some fresh -> CProofSearch s predicate False fresh
+          None -> CError s
     CProofComb s predicate rule args -> CProofComb s predicate rule (refresh-certificates gamma facts args)
     CDecision s ty predicate condition -> CDecision s ty predicate (refresh-certificates gamma facts condition)
     CScope s ty region evidence callback -> CScope s ty region evidence (refresh-certificates gamma facts callback)
@@ -4176,6 +4178,21 @@ module Cinch.Core where
         None -> None
     None -> None
 
+  prove-omega-erased-goal :: ProofScope -> List Proposition -> UType -> Option Proof
+  prove-omega-erased-goal gamma facts predicate = case core-predicate gamma predicate of
+    Some goal ->
+      let hypotheses = goal-assumptions gamma facts [goal] in
+      case prove-omega hypotheses goal of
+        Some evidence -> if check-proof hypotheses goal evidence then Some evidence else None
+        None -> None
+    None ->
+      if valid-type predicate && kind-equal (type-kind predicate) KProp then
+        let hypotheses = goal-assumptions gamma facts [] in
+        case prove-omega hypotheses PFalsehood of
+          Some evidence -> if check-proof hypotheses PFalsehood evidence then Some evidence else None
+          None -> None
+      else None
+
   proof-spine-list :: CoreTerm -> Option (List CoreTerm)
   proof-spine-list spine = case spine of
     CArgumentsEnd s -> Some []
@@ -4213,7 +4230,8 @@ module Cinch.Core where
       contract-equal expected predicate && (case core-predicate gamma expected of
         Some goal -> (not assumption || proof-fact-present goal (proof-assumptions gamma facts))
           && check-proof (goal-assumptions gamma facts [goal]) goal evidence
-        None -> False)
+        None -> not assumption && valid-type expected && kind-equal (type-kind expected) KProp
+          && check-proof (goal-assumptions gamma facts []) PFalsehood evidence)
     CProofTodo sp predicate reason ->
       valid-type expected && kind-equal (type-kind expected) KProp && contract-equal expected predicate
     CProofComb sp predicate rule spine ->

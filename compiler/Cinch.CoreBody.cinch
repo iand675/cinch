@@ -222,10 +222,23 @@ module Cinch.CoreBody where
     Conjunction first second -> dense-node "proof-conjunction" [dense-proof first, dense-proof second]
     Refutation certificate -> dense-node "proof-refutation" [dense-certificate certificate]
 
+  dense-arithmetic :: Arithmetic -> Json
+  dense-arithmetic expr = case expr of
+    AInteger n -> dense-node "arith-int" [JNum n]
+    AVariable name -> dense-node "arith-var" [JStr name]
+    APlus a b -> dense-node "arith-plus" [dense-arithmetic a, dense-arithmetic b]
+    AMinus a b -> dense-node "arith-minus" [dense-arithmetic a, dense-arithmetic b]
+    ATimes a b -> dense-node "arith-times" [dense-arithmetic a, dense-arithmetic b]
+    ACall name args -> dense-node "arith-call" [JStr name, dense-arithmetic args]
+    AArgument a rest -> dense-node "arith-arg" [dense-arithmetic a, dense-arithmetic rest]
+    AArgumentsEnd -> dense-node "arith-args-end" []
+
   dense-certificate :: Certificate -> Json
   dense-certificate certificate = case certificate of
     Farkas rows -> dense-node "certificate-farkas" [dense-citations rows]
     Split citation first second -> dense-node "certificate-split" [dense-citation citation, dense-certificate first, dense-certificate second]
+    GcdCut rows divisor cont -> dense-node "certificate-gcd-cut" [dense-citations rows, JNum divisor, dense-certificate cont]
+    IntSplit expr bound left right -> dense-node "certificate-int-split" [dense-arithmetic expr, JNum bound, dense-certificate left, dense-certificate right]
 
   dense-citations :: List (Int, Citation) -> Json
   dense-citations rows = case rows of
@@ -237,6 +250,7 @@ module Cinch.CoreBody where
     Hypothesis goal assumption -> dense-node "citation-hypothesis" [JNum (nat-to-int goal), JNum (nat-to-int assumption)]
     NegatedGoal assumption -> dense-node "citation-negated-goal" [JNum (nat-to-int assumption)]
     Alternative depth conjunct -> dense-node "citation-alternative" [JNum (nat-to-int depth), JNum (nat-to-int conjunct)]
+    Derived id -> dense-node "citation-derived" [JNum (nat-to-int id)]
 
   dense-given :: Bool -> CoreGiven -> List (Nat, UType) -> (Json, List (Nat, UType))
   dense-given dense given table = case given of
@@ -745,6 +759,34 @@ module Cinch.CoreBody where
       else None
     other -> None
 
+  dense-arithmetic-of :: Json -> Option Arithmetic
+  dense-arithmetic-of doc = case doc of
+    JArr (JStr tag) rest ->
+      if dense-same tag "arith-int" then (case rest of
+        JArr nDoc JArrEnd -> (case dense-number nDoc of Some n -> Some (AInteger n); None -> None)
+        other -> None)
+      else if dense-same tag "arith-var" then (case rest of
+        JArr nameDoc JArrEnd -> (case dense-text nameDoc of Some s -> Some (AVariable s); None -> None)
+        other -> None)
+      else if dense-same tag "arith-plus" then (case rest of
+        JArr a (JArr b JArrEnd) -> (case (dense-arithmetic-of a, dense-arithmetic-of b) of (Some x, Some y) -> Some (APlus x y); other -> None)
+        other -> None)
+      else if dense-same tag "arith-minus" then (case rest of
+        JArr a (JArr b JArrEnd) -> (case (dense-arithmetic-of a, dense-arithmetic-of b) of (Some x, Some y) -> Some (AMinus x y); other -> None)
+        other -> None)
+      else if dense-same tag "arith-times" then (case rest of
+        JArr a (JArr b JArrEnd) -> (case (dense-arithmetic-of a, dense-arithmetic-of b) of (Some x, Some y) -> Some (ATimes x y); other -> None)
+        other -> None)
+      else if dense-same tag "arith-call" then (case rest of
+        JArr nameDoc (JArr argsDoc JArrEnd) -> (case (dense-text nameDoc, dense-arithmetic-of argsDoc) of (Some s, Some xs) -> Some (ACall s xs); other -> None)
+        other -> None)
+      else if dense-same tag "arith-arg" then (case rest of
+        JArr a (JArr b JArrEnd) -> (case (dense-arithmetic-of a, dense-arithmetic-of b) of (Some x, Some y) -> Some (AArgument x y); other -> None)
+        other -> None)
+      else if dense-same tag "arith-args-end" then (case rest of JArrEnd -> Some AArgumentsEnd; other -> None)
+      else None
+    other -> None
+
   dense-certificate-of :: Json -> Option Certificate
   dense-certificate-of doc = case doc of
     JArr (JStr tag) rest ->
@@ -755,6 +797,18 @@ module Cinch.CoreBody where
         JArr citation (JArr first (JArr second JArrEnd)) ->
           (case (dense-citation-of citation, dense-certificate-of first, dense-certificate-of second) of
             (Some c, Some a, Some b) -> Some (Split c a b)
+            other -> None)
+        other -> None)
+      else if dense-same tag "certificate-gcd-cut" then (case rest of
+        JArr rows (JArr divisorDoc (JArr contDoc JArrEnd)) ->
+          (case (dense-citations-of rows, dense-number divisorDoc, dense-certificate-of contDoc) of
+            (Some ws, Some d, Some c) -> Some (GcdCut ws d c)
+            other -> None)
+        other -> None)
+      else if dense-same tag "certificate-int-split" then (case rest of
+        JArr exprDoc (JArr boundDoc (JArr leftDoc (JArr rightDoc JArrEnd))) ->
+          (case (dense-arithmetic-of exprDoc, dense-number boundDoc, dense-certificate-of leftDoc, dense-certificate-of rightDoc) of
+            (Some e, Some b, Some l, Some r) -> Some (IntSplit e b l r)
             other -> None)
         other -> None)
       else None
@@ -793,6 +847,9 @@ module Cinch.CoreBody where
           (case (dense-natural depth, dense-natural conjunct) of
             (Some a, Some b) -> Some (Alternative a b)
             other -> None)
+        other -> None)
+      else if dense-same tag "citation-derived" then (case rest of
+        JArr idDoc JArrEnd -> (case dense-natural idDoc of Some a -> Some (Derived a); None -> None)
         other -> None)
       else None
     other -> None

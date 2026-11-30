@@ -37,7 +37,7 @@ module Cinch.Infer where
   import Cinch.RuntimeAbi (runtime-abi-int)
   import Cinch.Dictionary (InstanceInventory, resolve-inventory-definition, resolve-inventory-term, check-instance-coherence, check-law-term-evidence, law-context-resolves)
   import Cinch.Parse (parse-scheme)
-  import Cinch.Nominal (kernel-type-name, interface-global, encode-identity, resolved-entry-valid, resolved-text, resolved-nominals, qualify-resolved, qualify-refinement-predicate, resolved-measures, global-data-core-cons, global-data-core-list, global-data-core-nil, global-data-core-option, global-data-core-some, global-data-core-none, global-data-core-result, global-data-fromlist-fromlist, global-data-fromlist-fromlist-from-list, global-data-string-string, global-data-string-length, global-stage-code, global-stage-str-nat)
+  import Cinch.Nominal (kernel-type-name, interface-global, encode-identity, resolved-entry-valid, resolved-text, resolved-nominals, qualify-resolved, qualify-refinement-predicate, resolved-measures, global-data-core-cons, global-data-core-list, global-data-core-nil, global-data-core-option, global-data-core-some, global-data-core-none, global-data-core-result, global-data-fromlist-fromlist, global-data-fromlist-fromlist-from-list, global-data-string-string, global-data-string-length, global-stage-code, global-stage-str-nat, global-algebra-arithmetic-nonzero)
   import Cinch.Report (Diagnostic)
   import Cinch.Document
   import Data.List (sort-by)
@@ -1272,6 +1272,8 @@ module Cinch.Infer where
       convert-predicate external kinds locals ty st
     TApp s (TName at name) (TArg first a (TArgsEnd end)) | (name == "Not") ->
       convert-predicate external kinds locals ty st
+    TApp s (TName at name) (TArg first a (TArgsEnd end)) | (name == "NonZero" || name == global-algebra-arithmetic-nonzero) && predicate-arithmetic-input kinds locals a ->
+      convert-predicate external kinds locals (TApp s (TName at "NonZero") (TArg first a (TArgsEnd end))) st
     TInfix s op a b | has op ["<", "<=", "==", "/=", ">=", ">", "&&", "||"] ->
       convert-predicate external kinds locals ty st
     TApp s (TName at name) (TArg first arg (TArgsEnd end)) | (name == "Sing") ->
@@ -2301,10 +2303,14 @@ module Cinch.Infer where
       (field-type, checked) -> if record-proposition-type field-type then (field-type, checked)
         else bad sp (string-concat-all ["an `erased` field is evidence: ", name, " needs a proposition"]) checked)
     other -> if proof-domain locals syntax then convert-predicate external kinds locals syntax st else convert external kinds locals syntax st
+  convert-codomain :: Bool -> TypeContext -> List (String, UType) -> TypeExpr -> Store -> (UType, Store)
+  convert-codomain external kinds locals syntax st = case syntax of
+    TName sp name | (name == "True") || name == "False" -> (UPropLit (name == "True"), st)
+    other -> convert external kinds locals syntax st
   convert-proof-arrow :: Bool -> TypeContext -> List (String, UType) -> Span -> UType -> Option TypeExpr -> TypeExpr -> Store -> (UType, Store)
   convert-proof-arrow external kinds locals sp predicate row result st =
     case (case row of None -> (URow UEnd, st); Some effects -> convert-row kinds locals effects st) of
-      (effects, sr) -> case convert external kinds locals result sr of
+      (effects, sr) -> case convert-codomain external kinds locals result sr of
         (out, done) -> let ty = UProofFun predicate effects out in
           (ty, if valid-type ty then done else add-error sp "ill-formed source erased arrow" done)
   check-usage-arrow :: Span -> String -> (UType, Store) -> (UType, Store)
@@ -2321,7 +2327,7 @@ module Cinch.Infer where
         (case fresh-for-types (domain : (local-types locals)) (expect-type s domain checked) of
           (id, fresh) -> let bound = (name, UBound id name (value-kind domain)) : locals in
             case (case row of None -> (URow UEnd, fresh); Some effects -> convert-row kinds bound effects fresh) of
-              (effects, sr) -> case convert external kinds bound result sr of
+              (effects, sr) -> case convert-codomain external kinds bound result sr of
                 (out, done) -> let ty = UPi id name domain effects out in
                   (ty, if valid-type ty then done else add-error sp "ill-formed source dependent function" done))
     other -> case convert-domain external kinds locals argument st of
@@ -8941,6 +8947,10 @@ module Cinch.Infer where
                else case prove-erased-goal scope facts goal False of
                  Some evidence -> Some (CProofSearch at goal False evidence)
                  None -> None)
+            else if first == "omega" then
+              (case prove-omega-erased-goal scope facts goal of
+                Some evidence -> Some (CProofSearch at goal False evidence)
+                None -> None)
             else
               (case prove-erased-goal scope facts goal False of
                 Some evidence -> Some (CProofSearch at goal False evidence)

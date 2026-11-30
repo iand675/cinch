@@ -6081,10 +6081,9 @@ impl Checker {
         self.int_view(&ty).map(|(s, _)| s)
     }
 
-    /// Every fact in scope together, by the linear procedure (`types.rs`,
-    /// "linear facts over variables"): the evidence items its checked
-    /// proof cites, when it proves the obligation.
-    fn linear_discharge(&self, ev: &Evidence, obl: &PTerm) -> Option<Vec<usize>> {
+    /// Gather hypotheses (scoped items, local refinements, callee result facts)
+    /// and integer sorts for linear / Presburger arithmetic discharge.
+    fn linear_context(&self, ev: &Evidence, obl: &PTerm) -> (Vec<PTerm>, Sorts) {
         let mut hyps: Vec<PTerm> = ev.items.iter().map(|(_, q, _, _)| q.clone()).collect();
         hyps.extend(ev.refined.iter().cloned());
         // Every application the facts and the goal mention holds its
@@ -6110,6 +6109,14 @@ impl Checker {
             .filter_map(|(h, k)| self.fn_int_sort(&h, k).map(|s| (h, k, s)))
             .collect();
         let sorts = Sorts { vars: ev.sorts.clone(), values: ev.value_sorts.clone(), fns };
+        (hyps, sorts)
+    }
+
+    /// Every fact in scope together, by the linear procedure (`types.rs`,
+    /// "linear facts over variables"): the evidence items its checked
+    /// proof cites, when it proves the obligation.
+    fn linear_discharge(&self, ev: &Evidence, obl: &PTerm) -> Option<Vec<usize>> {
+        let (hyps, sorts) = self.linear_context(ev, obl);
         let proofs = linear_entails(&hyps, obl, &sorts)?;
         let mut used = Vec::new();
         for i in proofs.iter().flat_map(|p| p.hyps_used()) {
