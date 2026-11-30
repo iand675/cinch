@@ -17,7 +17,7 @@ module Effect.Syslog where
   import Data.String
   import Effect.Clock (clock-wall-ns)
   import Effect.Log (LogLevel, Debug, Info, Warn, Error, log-record)
-  import Effect.Net (NetError, NetNotFound, NetPermissionDenied, NetInvalidArgument, NetIoError, NetTimedOut, NetCancelled, Socket, net-connect, net-write, net-close, net-udp-send)
+  import Effect.Net (NetError, NetNotFound, NetPermissionDenied, NetInvalidArgument, NetIoError, NetTimedOut, NetCancelled, Socket, net-connect, net-write, net-close, net-udp-send, net-unix-connect, net-unix-dgram-send)
   import Relation.Eq (Eq, (==), (/=))
   import Text.Builder (Builder, builder-new, builder-add-string, builder-add-bytes, builder-run)
   import Text.Json (canonical-json)
@@ -34,7 +34,7 @@ module Effect.Syslog where
   export SyslogError, SyslogNetError, SyslogClosed, SyslogInvalidPriority, syslog-error-message
   export syslog-sanitize, syslog-timestamp-rfc3164, syslog-timestamp-rfc5424
   export syslog-format-rfc3164, syslog-format-rfc5424
-  export SyslogWriter, syslog-dial-udp, syslog-dial-tcp, syslog-with-sink
+  export SyslogWriter, syslog-dial-udp, syslog-dial-tcp, syslog-dial-unix, syslog-dial-unix-stream, syslog-with-sink
   export syslog-with-format, syslog-with-hostname, syslog-with-pid, syslog-with-msgid
   export syslog-write, syslog-close
   export syslog-emerg, syslog-alert, syslog-crit, syslog-err, syslog-warning, syslog-notice, syslog-info, syslog-debug
@@ -441,8 +441,10 @@ module Effect.Syslog where
   data SyslogTransport (r :: Region) where
     -- | Stateless UDP datagram delivery to a destination host and port.
     TransportUdp :: String -> Nat -> SyslogTransport r
-    -- | Newline-framed TCP stream delivery over a connected Effect.Net socket.
+    -- | Newline-framed stream delivery over a connected TCP or Unix domain socket.
     TransportTcp :: Socket -> SyslogTransport r
+    -- | Unix domain datagram delivery to a local syslog socket (e.g. `/dev/log`).
+    TransportUnixDgram :: String -> SyslogTransport r
     -- | Custom effectful sink callback receiving each formatted syslog line.
     TransportSink :: (String ->{IO r} Result SyslogError Unit) -> SyslogTransport r
     -- | Explicitly closed transport that rejects all further writes.
@@ -467,6 +469,23 @@ module Effect.Syslog where
     if host == "" || port == 0 || port > 65535 then
       Err (SyslogNetError NetInvalidArgument)
     else case net-connect host port of
+      Err ne -> Err (SyslogNetError ne)
+      Ok sock -> Ok (MkSyslogWriter fac SyslogRfc3164 "localhost" tag 0 "-" (TransportTcp sock))
+
+  -- | Create a Unix domain datagram syslog writer targeting `socket-path` (e.g. `"/dev/log"`).
+  syslog-dial-unix :: forall (r :: Region). using (io :: Io r) => String -> SyslogFacility -> String ->{IO r} Result SyslogError (SyslogWriter r)
+  syslog-dial-unix socket-path fac tag =
+    if socket-path == "" then
+      Err (SyslogNetError NetInvalidArgument)
+    else
+      Ok (MkSyslogWriter fac SyslogRfc3164 "localhost" tag 0 "-" (TransportUnixDgram socket-path))
+
+  -- | Open a Unix domain stream connection to `socket-path` and return a newline-framed syslog writer.
+  syslog-dial-unix-stream :: forall (r :: Region). using (io :: Io r) => String -> SyslogFacility -> String ->{IO r} Result SyslogError (SyslogWriter r)
+  syslog-dial-unix-stream socket-path fac tag =
+    if socket-path == "" then
+      Err (SyslogNetError NetInvalidArgument)
+    else case net-unix-connect socket-path of
       Err ne -> Err (SyslogNetError ne)
       Ok sock -> Ok (MkSyslogWriter fac SyslogRfc3164 "localhost" tag 0 "-" (TransportTcp sock))
 
@@ -516,6 +535,9 @@ module Effect.Syslog where
         TransportUdp host port -> (case net-udp-send host port (string-to-bytes line) of
           Err ne -> Err (SyslogNetError ne)
           Ok _ -> Ok ())
+        TransportUnixDgram sock-path -> (case net-unix-dgram-send sock-path (string-to-bytes line) of
+          Err ne -> Err (SyslogNetError ne)
+          Ok _ -> Ok ())
         TransportTcp sock ->
           let wire = string-to-bytes (string-concat line "\n") in
           (case net-write sock wire of
@@ -524,12 +546,13 @@ module Effect.Syslog where
             Ok _ -> Ok ())
         TransportSink sink -> sink line
 
-  -- | Close the underlying transport of a syslog writer (closing the TCP socket when applicable).
+  -- | Close the underlying transport of a syslog writer (closing the TCP/Unix stream socket when applicable).
   syslog-close :: forall (r :: Region). using (io :: Io r) => SyslogWriter r ->{IO r} Result SyslogError Unit
   syslog-close w = case w of
     MkSyslogWriter _ _ _ _ _ _ tr -> case tr of
       TransportClosed -> Err SyslogClosed
       TransportUdp _ _ -> Ok ()
+      TransportUnixDgram _ -> Ok ()
       TransportSink _ -> Ok ()
       TransportTcp sock -> (case net-close sock of
         Err NetInvalidArgument -> Err SyslogClosed

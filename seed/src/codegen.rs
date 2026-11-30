@@ -717,6 +717,25 @@ fn emit_module(
         "declare i64 @cinch_fs_temp_dir()",
         crate::runtime_abi::source_manifest::RuntimeCAbiOperation::MapPackageBytes.descriptor().llvm_declaration,
         "declare i64 @cinch_package_text(i64, i64, i64)",
+        "declare i64 @cinch_env_get(i64)",
+        "declare i64 @cinch_env_set(i64, i64)",
+        "declare i64 @cinch_env_unset(i64)",
+        "declare i64 @cinch_env_list()",
+        "declare i64 @cinch_fs_open(i64, i64, i64)",
+        "declare i64 @cinch_fs_file_read(i64, i64)",
+        "declare i64 @cinch_fs_file_write(i64, i64)",
+        "declare i64 @cinch_fs_file_seek(i64, i64, i64)",
+        "declare i64 @cinch_fs_file_read_at(i64, i64, i64)",
+        "declare i64 @cinch_fs_file_flush(i64)",
+        "declare i64 @cinch_fs_file_truncate(i64, i64)",
+        "declare i64 @cinch_fs_file_close(i64)",
+        "declare i64 @cinch_fs_stat_ext(i64, i64)",
+        "declare i64 @cinch_fs_symlink(i64, i64)",
+        "declare i64 @cinch_fs_readlink(i64)",
+        "declare i64 @cinch_fs_chmod(i64, i64)",
+        "declare i64 @cinch_fs_getwd()",
+        "declare i64 @cinch_fs_chdir(i64)",
+        "declare i64 @cinch_fs_canonicalize(i64)",
         "declare i64 @cinch_signal_send(i64, i64)",
         // The bump arena (`seed/runtime/src/arena.rs`): a scope enters
         // one, allocates its constructor cells from it uncounted, and
@@ -747,15 +766,26 @@ fn emit_module(
         "declare i64 @cinch_ev_yield_rehandle(i64, i64, i64, i64, i64)",
         "declare i64 @cinch_ev_take_yield_cont(i64, i64, i64, i64, i64)",
         "declare i64 @cinch_ev_id_closure()",
-        // The networking family (`seed/runtime/src/net.rs`): TCP
-        // sockets by handle and platform name resolution.
+        // The networking family (`seed/runtime/src/net.rs`): TCP/UDP/Unix
+        // sockets by handle, timeouts, and platform name resolution.
         "declare i64 @cinch_net_tcp_connect(i64, i64)",
         "declare i64 @cinch_net_tcp_connect_until(i64, i64, i64, i64)",
+        "declare i64 @cinch_net_tcp_connect_timeout(i64, i64, i64)",
+        "declare i64 @cinch_net_set_read_timeout(i64, i64)",
+        "declare i64 @cinch_net_set_write_timeout(i64, i64)",
         "declare i64 @cinch_net_tcp_listen(i64, i64)",
         "declare i64 @cinch_net_tcp_accept(i64)",
         "declare i64 @cinch_net_listener_addr(i64)",
         "declare i64 @cinch_net_listener_close(i64)",
         "declare i64 @cinch_net_udp_send(i64, i64, i64)",
+        "declare i64 @cinch_net_udp_bind(i64, i64)",
+        "declare i64 @cinch_net_udp_recv_from(i64, i64)",
+        "declare i64 @cinch_net_udp_send_to(i64, i64, i64, i64)",
+        "declare i64 @cinch_net_udp_addr(i64)",
+        "declare i64 @cinch_net_udp_close(i64)",
+        "declare i64 @cinch_net_unix_connect(i64)",
+        "declare i64 @cinch_net_unix_listen(i64)",
+        "declare i64 @cinch_net_unix_dgram_send(i64, i64)",
         "declare i64 @cinch_net_read(i64, i64)",
         "declare i64 @cinch_net_read_until(i64, i64, i64, i64)",
         "declare i64 @cinch_net_write(i64, i64)",
@@ -802,6 +832,8 @@ fn emit_module(
         "declare i64 @cinch_process_read(i64, i64, i64)",
         "declare i64 @cinch_process_wait(i64)",
         "declare i64 @cinch_process_close(i64)",
+        "declare i64 @cinch_process_pid(i64)",
+        "declare i64 @cinch_process_kill(i64, i64)",
         // The pseudo-terminal family (`seed/runtime/src/pty.rs`): a
         // child on a POSIX pseudo-terminal pair, read and written through the
         // master, with the window size controllable.
@@ -10080,6 +10112,87 @@ fn prim_body(b: &mut Builder, cx: &LowerCx, reg: &Registry, name: &str, op: Prim
                     let r = rt_call(b, k.extern_name(), &[]);
                     ret(b, &r);
                 }
+                EnvList | FsGetwd => {
+                    let r = rt_call(b, k.extern_name(), &[]);
+                    let w = freeze_word(b, &r);
+                    ret_result(b, reg, op, &w, |_| w.clone());
+                }
+                EnvGet | FsReadlink | FsCanonicalize => {
+                    let r = rt_call(b, k.extern_name(), &["i64 %p0".to_string()]);
+                    let w = freeze_word(b, &r);
+                    ret_result(b, reg, op, &w, |_| w.clone());
+                }
+                FsStatExt => {
+                    let r = rt_call(
+                        b,
+                        k.extern_name(),
+                        &["i64 %p0".to_string(), "i64 %p1".to_string()],
+                    );
+                    let w = freeze_word(b, &r);
+                    ret_result(b, reg, op, &w, |_| w.clone());
+                }
+                FsOpen | FsFileSeek => {
+                    let r = rt_call(
+                        b,
+                        k.extern_name(),
+                        &[
+                            "i64 %p0".to_string(),
+                            "i64 %p1".to_string(),
+                            "i64 %p2".to_string(),
+                        ],
+                    );
+                    let w = freeze_word(b, &r);
+                    ret_result(b, reg, op, &w, |_| w.clone());
+                }
+                FsFileRead => {
+                    let max = rt_call(b, "cinch_nat_to_len", &["i64 %p1".to_string()]);
+                    let r = rt_call(
+                        b,
+                        k.extern_name(),
+                        &["i64 %p0".to_string(), format!("i64 {max}")],
+                    );
+                    let w = freeze_word(b, &r);
+                    ret_result(b, reg, op, &w, |_| w.clone());
+                }
+                FsFileReadAt => {
+                    let max = rt_call(b, "cinch_nat_to_len", &["i64 %p2".to_string()]);
+                    let r = rt_call(
+                        b,
+                        k.extern_name(),
+                        &[
+                            "i64 %p0".to_string(),
+                            "i64 %p1".to_string(),
+                            format!("i64 {max}"),
+                        ],
+                    );
+                    let w = freeze_word(b, &r);
+                    ret_result(b, reg, op, &w, |_| w.clone());
+                }
+                FsFileWrite => {
+                    let r = rt_call(
+                        b,
+                        k.extern_name(),
+                        &["i64 %p0".to_string(), "i64 %p1".to_string()],
+                    );
+                    let w = freeze_word(b, &r);
+                    ret_result(b, reg, op, &w, |b| {
+                        rt_call(b, "cinch_nat_from_i64", &[format!("i64 {w}")])
+                    });
+                }
+                EnvUnset | FsFileFlush | FsFileClose | FsChdir => {
+                    let r = rt_call(b, k.extern_name(), &["i64 %p0".to_string()]);
+                    let w = freeze_word(b, &r);
+                    ret_result(b, reg, op, &w, |_| "0".to_string());
+                }
+                EnvSet | FsFileTruncate | FsSymlink | FsChmod => {
+                    let r = rt_call(
+                        b,
+                        k.extern_name(),
+                        &["i64 %p0".to_string(), "i64 %p1".to_string()],
+                    );
+                    let w = freeze_word(b, &r);
+                    ret_result(b, reg, op, &w, |_| "0".to_string());
+                }
             }
         }
         Net(k) => {
@@ -10114,7 +10227,7 @@ fn prim_body(b: &mut Builder, cx: &LowerCx, reg: &Registry, name: &str, op: Prim
                         }
                     });
                 }
-                TcpConnect | TcpListen | Resolve => {
+                TcpConnect | TcpListen | Resolve | UdpBind => {
                     let r = rt_call(
                         b,
                         k.extern_name(),
@@ -10123,13 +10236,26 @@ fn prim_body(b: &mut Builder, cx: &LowerCx, reg: &Registry, name: &str, op: Prim
                     let w = freeze_word(b, &r);
                     ret_result(b, reg, op, &w, |_| w.clone());
                 }
-                TcpAccept | ListenerAddr => {
+                TcpConnectTimeout => {
+                    let r = rt_call(
+                        b,
+                        k.extern_name(),
+                        &[
+                            "i64 %p0".to_string(),
+                            "i64 %p1".to_string(),
+                            "i64 %p2".to_string(),
+                        ],
+                    );
+                    let w = freeze_word(b, &r);
+                    ret_result(b, reg, op, &w, |_| w.clone());
+                }
+                TcpAccept | ListenerAddr | UdpAddr | UnixConnect | UnixListen => {
                     let r = rt_call(b, k.extern_name(), &["i64 %p0".to_string()]);
                     let w = freeze_word(b, &r);
                     ret_result(b, reg, op, &w, |_| w.clone());
                 }
-                Write => {
-                    // `(handle, data)`: the byte count is a `Nat`.
+                Write | UnixDgramSend => {
+                    // `(handle/path, data)`: the byte count is a `Nat`.
                     let r = rt_call(
                         b,
                         k.extern_name(),
@@ -10156,7 +10282,24 @@ fn prim_body(b: &mut Builder, cx: &LowerCx, reg: &Registry, name: &str, op: Prim
                         rt_call(b, "cinch_nat_from_i64", &[format!("i64 {w}")])
                     });
                 }
-                Read => {
+                UdpSendTo => {
+                    // `(handle, host, port, data)`: the byte count is a `Nat`.
+                    let r = rt_call(
+                        b,
+                        k.extern_name(),
+                        &[
+                            "i64 %p0".to_string(),
+                            "i64 %p1".to_string(),
+                            "i64 %p2".to_string(),
+                            "i64 %p3".to_string(),
+                        ],
+                    );
+                    let w = freeze_word(b, &r);
+                    ret_result(b, reg, op, &w, |b| {
+                        rt_call(b, "cinch_nat_from_i64", &[format!("i64 {w}")])
+                    });
+                }
+                Read | UdpRecvFrom => {
                     // `(handle, max)`: the `Nat` cap crosses as an `i64`
                     // (like the `Bytes` counts, clamped by
                     // `cinch_nat_to_len`).
@@ -10169,10 +10312,19 @@ fn prim_body(b: &mut Builder, cx: &LowerCx, reg: &Registry, name: &str, op: Prim
                     let w = freeze_word(b, &r);
                     ret_result(b, reg, op, &w, |_| w.clone());
                 }
-                Close | ListenerClose => {
+                Close | ListenerClose | UdpClose => {
                     let r = rt_call(b, k.extern_name(), &["i64 %p0".to_string()]);
                     let w = freeze_word(b, &r);
                     // `Ok` over the Unit word.
+                    ret_result(b, reg, op, &w, |_| "0".to_string());
+                }
+                SetReadTimeout | SetWriteTimeout => {
+                    let r = rt_call(
+                        b,
+                        k.extern_name(),
+                        &["i64 %p0".to_string(), "i64 %p1".to_string()],
+                    );
+                    let w = freeze_word(b, &r);
                     ret_result(b, reg, op, &w, |_| "0".to_string());
                 }
             }
@@ -10211,6 +10363,11 @@ fn prim_body(b: &mut Builder, cx: &LowerCx, reg: &Registry, name: &str, op: Prim
                     let w = freeze_word(b, &r);
                     ret_result(b, reg, op, &w, |_| w.clone());
                 }
+                Pid => {
+                    let r = rt_call(b, k.extern_name(), &raw_args(1));
+                    let w = freeze_word(b, &r);
+                    ret_result(b, reg, op, &w, |_| w.clone());
+                }
                 WriteStdin => {
                     let r = rt_call(b, k.extern_name(), &raw_args(2));
                     let w = freeze_word(b, &r);
@@ -10243,6 +10400,11 @@ fn prim_body(b: &mut Builder, cx: &LowerCx, reg: &Registry, name: &str, op: Prim
                 }
                 CloseStdin | Close => {
                     let r = rt_call(b, k.extern_name(), &raw_args(1));
+                    let w = freeze_word(b, &r);
+                    ret_result(b, reg, op, &w, |_| "0".to_string());
+                }
+                Kill => {
+                    let r = rt_call(b, k.extern_name(), &raw_args(2));
                     let w = freeze_word(b, &r);
                     ret_result(b, reg, op, &w, |_| "0".to_string());
                 }

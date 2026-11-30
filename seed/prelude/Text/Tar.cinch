@@ -28,6 +28,7 @@ module Text.Tar where
   export tar-regular, tar-hardlink, tar-symlink, tar-char, tar-block, tar-directory, tar-fifo, tar-contiguous, tar-pax-global
   export tar-format-v7, tar-format-ustar, tar-format-pax, tar-format-gnu
   export TarError, TarBadHeader, TarBadChecksum, TarTruncated, TarFieldTooLong, TarBadPax, tar-error-message
+  export tar-is-zero-block, tar-parse-header-block, tar-parse-pax-records, tar-apply-pax, tar-apply-long, tar-entry-has-data, tar-encode-header-blocks
   export tar-read, tar-write
 
   -- | Regular file, type byte '0'.
@@ -634,6 +635,56 @@ module Text.Tar where
           let pax-header = block 120 (pax-name name) (bytes-new 0) 0 0 0 (bytes-len body) 0 (bytes-new 0) (bytes-new 0) 0 0 (bytes-new 0) True in
           let main = block k (ascii-only name) (ascii-only link) mode (fit uid 8) (fit gid 8) (fit size 12) (fit-time mtime) (ascii-only uname) (ascii-only gname) major minor (bytes-new 0) False in
           Ok (bytes-concat [pax-header, payload-blocks body (bytes-len body), main, payload-blocks contents size])
+
+  -- | Whether a 512-byte block consists entirely of zero bytes.
+  tar-is-zero-block :: Bytes -> Bool
+  tar-is-zero-block blk = bytes-len blk >= 512 && zero-block blk 0
+
+  -- | Parse and verify one 512-byte tar header block (reporting errors at `report-offset`).
+  tar-parse-header-block :: Bytes -> Nat -> Result TarError TarHeader
+  tar-parse-header-block blk report-offset =
+    if bytes-len blk < 512 then Err (TarTruncated report-offset)
+    else case parse-header blk 0 of
+      Err (TarBadHeader _) -> Err (TarBadHeader report-offset)
+      Err (TarBadChecksum _) -> Err (TarBadChecksum report-offset)
+      Err other -> Err other
+      Ok h -> Ok h
+
+  -- | Parse a PAX extended header payload into `(key, value)` pairs.
+  tar-parse-pax-records :: Bytes -> Option (List (Bytes, Bytes))
+  tar-parse-pax-records body = pax-records body 0 Nil
+
+  -- | Apply PAX records to a parsed `TarHeader`.
+  tar-apply-pax :: TarHeader -> List (Bytes, Bytes) -> TarHeader
+  tar-apply-pax h records = apply-pax h records
+
+  -- | Apply GNU long-name / long-link overrides to a parsed `TarHeader`.
+  tar-apply-long :: TarHeader -> List Bytes -> List Bytes -> TarHeader
+  tar-apply-long h names links = apply-long h names links
+
+  -- | Whether entries of the given tar type byte carry body data.
+  tar-entry-has-data :: Nat -> Bool
+  tar-entry-has-data kind = has-data kind
+
+  -- | Encode only the header blocks (optional PAX extended header plus 512-byte USTAR block) for a streaming entry of `explicit-size` bytes.
+  tar-encode-header-blocks :: TarHeader -> Nat -> Result TarError Bytes
+  tar-encode-header-blocks header explicit-size = case header of
+    Header kind name link mode uid gid _ mtime uname gname major minor records format ->
+      let k = if kind == 0 then (if ends-with-slash name then tar-directory else tar-regular) else kind in
+      let size = if has-data k then explicit-size else 0 in
+      let split = split-name name in
+      let long-name = bytes-len name > 100 && is-none split in
+      let pax = pax-fields name long-name link uid gid size mtime uname gname in
+      if mode >= octal-limit 8 || major >= octal-limit 8 || minor >= octal-limit 8 then Err (TarFieldTooLong name)
+      else if is-empty pax && is-empty records then
+        let fields = (case split of Some (p, n) -> (n, p); None -> (name, bytes-new 0)) in
+        case fields of (main, lead) -> Ok (block k main link mode uid gid size mtime uname gname major minor lead False)
+      else
+        let all-records = sort-records (concat-pairs pax records) in
+        let body = bytes-concat (map-records all-records) in
+        let pax-header = block 120 (pax-name name) (bytes-new 0) 0 0 0 (bytes-len body) 0 (bytes-new 0) (bytes-new 0) 0 0 (bytes-new 0) True in
+        let main = block k (ascii-only name) (ascii-only link) mode (fit uid 8) (fit gid 8) (fit size 12) (fit-time mtime) (ascii-only uname) (ascii-only gname) major minor (bytes-new 0) False in
+        Ok (bytes-concat [pax-header, payload-blocks body (bytes-len body), main])
 
   -- | Whether an option is empty.
   is-none :: Option (Bytes, Bytes) -> Bool
