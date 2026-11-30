@@ -7872,23 +7872,23 @@ impl<'a> Driver<'a> {
     fn push_cases(&mut self, e: &mut Core) {
         if let Core::Case { scrut, alts } = e {
             if let Core::If(c, t, fe) = &**scrut {
-                let mk = |branch: &Core| -> Core {
-                    Core::Case {
-                        scrut: Box::new(branch.clone()),
-                        alts: alts
-                            .iter()
-                            .map(|a| CAlt {
-                                pat: a.pat.clone(),
-                                weight: a.weight,
-                                body: a.body.clone(),
-                            })
-                            .collect(),
-                    }
+                let then_case = Core::Case {
+                    scrut: Box::new((*t.body).clone()),
+                    alts: alts.clone(),
                 };
+                let else_raw = Core::Case {
+                    scrut: Box::new((*fe.body).clone()),
+                    alts: alts.clone(),
+                };
+                let empty_holes = std::collections::HashSet::new();
+                let empty_binds = HashMap::new();
+                let mut next = self.fresh;
+                let else_case = instantiate(&else_raw, &empty_holes, &empty_binds, &mut next, &[]);
+                self.fresh = next;
                 let new = Core::If(
                     c.clone(),
-                    CBranch { weight: t.weight, body: Box::new(mk(&t.body)) },
-                    CBranch { weight: fe.weight, body: Box::new(mk(&fe.body)) },
+                    CBranch { weight: t.weight, body: Box::new(then_case) },
+                    CBranch { weight: fe.weight, body: Box::new(else_case) },
                 );
                 *e = new;
                 self.changed = true;

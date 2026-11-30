@@ -12194,9 +12194,15 @@ impl Checker {
                                 vec![word_cmp(CmpOp::Eq, false, scrut_var, *sentinel)]
                             }
                         };
-                        acc = checks.into_iter().rev().fold(bound, |then_e, cond| {
-                            mk_if(cond, then_e, acc.clone())
-                        });
+                        acc = if let Some(cond) = checks
+                            .into_iter()
+                            .rev()
+                            .reduce(|rhs, lhs| mk_if(lhs, rhs, ECore::Bool(false)))
+                        {
+                            mk_if(cond, bound, acc)
+                        } else {
+                            bound
+                        };
                     }
                     while let Some((sentinel, body)) = nullary_arms.pop() {
                         acc = mk_if(word_cmp(CmpOp::Eq, false, scrut_var, sentinel), body, acc);

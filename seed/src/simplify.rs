@@ -3109,13 +3109,12 @@ fn case_of_case(
                 }
                 None if k == 0 => copies.push(a.clone()),
                 None => {
-                    // A copy: fresh binders, and the body renamed to them.
+                    // A copy: fresh pattern and body binders, and the body renamed to them.
                     let mut alt = a.clone();
-                    let mut renames: Vec<(LocalId, LocalId)> = Vec::new();
-                    rename_pat(&mut alt.pat, fresh, &mut renames);
-                    for (from, to) in renames {
-                        subst(&mut alt.body, from, &Core::Var(to));
-                    }
+                    let mut pat_renames: Vec<(LocalId, LocalId)> = Vec::new();
+                    rename_pat(&mut alt.pat, fresh, &mut pat_renames);
+                    let mut renames: HashMap<LocalId, LocalId> = pat_renames.into_iter().collect();
+                    rename_binders(&mut alt.body, &mut renames, fresh);
                     t.duplicated += nodes(&a.body);
                     copies.push(alt);
                 }
@@ -4053,6 +4052,7 @@ fn specialise_arguments(program: &mut Program, tables: &mut Tables, fresh: &mut 
                 fresh.local = fresh.local.max(n + shape.free.len());
                 let mut body = def.body.clone();
                 let mut renames: HashMap<LocalId, LocalId> = HashMap::new();
+                CURRENT.with(|c| c.borrow_mut().clone_from(&callee));
                 rename_binders(&mut body, &mut renames, fresh);
                 let frees: Vec<Core> = (0..shape.free.len()).map(|j| Core::Var(LocalId(n + j))).collect();
                 redirect_self_calls(&mut body, &callee, n, i, LocalId(i), &copy_id, &frees);
@@ -4848,6 +4848,7 @@ fn spec_walk(
 fn spec_clone(src: &FnDef, name: String, i: usize, value: Core, fresh: &mut Fresh) -> FnDef {
     let mut body = src.body.clone();
     let mut renames: HashMap<LocalId, LocalId> = HashMap::new();
+    CURRENT.with(|c| c.borrow_mut().clone_from(&src.id.0));
     rename_binders(&mut body, &mut renames, fresh);
     let bound = fresh.local();
     subst(&mut body, LocalId(i), &Core::Var(bound));

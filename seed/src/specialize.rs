@@ -645,9 +645,14 @@ fn rewrite_poly_niche(
             if check_nonnull {
                 checks.push(word_cmp(CmpOp::Ne, Core::Var(scrut_var), 0));
             }
-            acc = checks.into_iter().rev().fold(bound, |then_e, cond| {
-                Core::If(Box::new(cond), CBranch::new(then_e), CBranch::new(acc.clone()))
-            });
+            let cond = checks
+                .into_iter()
+                .rev()
+                .reduce(|rhs, lhs| {
+                    Core::If(Box::new(lhs), CBranch::new(rhs), CBranch::new(Core::Bool(false)))
+                })
+                .expect("ptr_arms always has at least one check");
+            acc = Core::If(Box::new(cond), CBranch::new(bound), CBranch::new(acc));
         }
         while let Some((sentinel, body)) = nullary_arms.pop() {
             acc = Core::If(
