@@ -19,7 +19,8 @@ module Cinch.Core where
   import Data.HashMap (HashMap, hash-map-empty, hash-map-insert, hash-map-lookup)
   import Data.Bytes (bytes-len, bytes-get)
   import Data.Nat (nat-to-int)
-  import Data.String (string-compare, string-byte-length, string-utf8-first, string-to-bytes)
+  import Data.Int (int-div, int-rem)
+  import Data.String (string-compare, string-byte-length, string-slice, string-utf8-first, string-to-bytes)
   import Prim.Machine (ge-i64, lt-i64)
   import Text.Lex (Span)
   import Algebra.Semigroup
@@ -48,7 +49,7 @@ module Cinch.Core where
   export handler-is-evidence, handler-abort-mask, handler-body-allowed, handler-strip-evidence, handler-closure-classify, scheme-is-uninhabited-op
   export term-aborts-uninhabited, row-has-uninhabited-effect
   export CProofRef, CProofRefl, CProofSearch, CProofComb, CProofTodo, CErasedApply, scope-erased, scoped-proof-reference, reflexive-equality
-  export prove-erased-goal, prove-omega-erased-goal, scoped-erased-witness, scoped-erased-witness-in, simp-erased-goal, replace-utype
+  export prove-erased-goal, prove-omega-erased-goal, prove-grind-check, prove-grind-check-with, scoped-erased-witness, scoped-erased-witness-in, scoped-erased-witness-with, simp-erased-goal, replace-utype
   export scoped-list-index, checked-length-index, exact-refined-length
   export CDecision, decision-type, decision-constructor-scheme, scoped-decision-valid, stable-index-source
   export string-length-function
@@ -4077,7 +4078,10 @@ module Cinch.Core where
         None -> None
       None -> None
     UApp f x -> case typed-index-carrier value of
-      Some carrier | integer-index-carrier carrier -> Some (AVariable (string-concat "#tf:" (type-text value)))
+      Some carrier | integer-index-carrier carrier -> case grind-uapp-spine value [] of
+        (UCon name kind, args) | string-length name > 0 ->
+          Some (ACall (string-concat "#tf:" name) (grind-uapp-args gamma args))
+        other -> Some (AVariable (string-concat "#tf:" (type-text value)))
       other -> None
     other -> None
   ascii-predicate :: ProofScope -> UType -> Option Proposition
@@ -4419,6 +4423,9 @@ module Cinch.Core where
   scoped-erased-witness :: ProofScope -> List Proposition -> UType -> CoreTerm -> Bool
   scoped-erased-witness gamma facts expected witness = scoped-erased-witness-in [] gamma facts expected witness
 
+  scoped-erased-witness-with :: List PromotedFn -> ProofScope -> List Proposition -> UType -> CoreTerm -> Bool
+  scoped-erased-witness-with proms gamma facts expected witness = scoped-erased-witness-in proms gamma facts expected witness
+
   scoped-erased-witness-in :: List PromotedFn -> ProofScope -> List Proposition -> UType -> CoreTerm -> Bool
   scoped-erased-witness-in proms gamma facts expected witness = case witness of
     CProofSearch sp predicate assumption evidence ->
@@ -4484,6 +4491,9 @@ module Cinch.Core where
               other -> False)
            else if rule == "simp" then (case args of
               [] -> simp-erased-goal proms gamma facts expected
+              other -> False)
+           else if rule == "grind" then (case args of
+              [] -> prove-grind-check-with proms gamma facts expected
               other -> False)
            else False)
     other -> scoped-proof-reference gamma expected witness
@@ -5571,3 +5581,1144 @@ module Cinch.Core where
   core-total-function-uses-native function decoded = case decoded of
     Ok native -> total-core-has native (core-total-function-names function)
     Err error -> False
+
+  -- === Congruence Closure & Grind Solver ===
+
+  grind-uapp-spine :: UType -> List UType -> (UType, List UType)
+  grind-uapp-spine ty acc = case ty of
+    UApp f x -> grind-uapp-spine f (x : acc)
+    other -> (other, acc)
+
+  grind-uarg-list :: UType -> List UType
+  grind-uarg-list arg = case arg of
+    UEnd -> []
+    UArg first rest -> first : (grind-uarg-list rest)
+    other -> [other]
+
+  grind-nonint-index :: ProofScope -> UType -> Option Arithmetic
+  grind-nonint-index gamma value = case value of
+    UCon name KType ->
+      if name == "ctor:True" || name == "ctor:Bool.True" then Some (AVariable "#ctor:Bool.True")
+      else if name == "ctor:False" || name == "ctor:Bool.False" then Some (AVariable "#ctor:Bool.False")
+      else if string-length name > 0 then Some (AVariable (string-concat "#ctor:" name))
+      else None
+    UIndex carrier (IRigid id name level) -> case proof-local id gamma of
+      Some declared -> if not (contract-equal carrier declared) then None else
+        (case scope-value id gamma of
+          Some alias -> grind-any-index (scope-without-value id gamma) alias
+          None -> Some (AVariable (string-concat "#nominal-value:" (nat-to-string id))))
+      None -> None
+    UIndexForget inner -> grind-any-index gamma inner
+    UIndexConstructor name ty UEnd ->
+      if string-length name > 0 then Some (AVariable (string-concat "#ctor:" name))
+      else None
+    UIndexConstructor name ty arg ->
+      if string-length name > 0 then Some (ACall (string-concat "#ctor:" name) (grind-uapp-args gamma (grind-uarg-list arg)))
+      else None
+    UApp f x -> case grind-uapp-spine value [] of
+      (UCon name kind, args) | string-length name > 0 ->
+        Some (ACall (string-concat "#tf:" name) (grind-uapp-args gamma args))
+      other -> None
+    other -> None
+
+  grind-any-index :: ProofScope -> UType -> Option Arithmetic
+  grind-any-index gamma value = case typed-index-arithmetic gamma value of
+    Some a -> Some a
+    None -> grind-nonint-index gamma value
+
+  grind-uapp-args :: ProofScope -> List UType -> Arithmetic
+  grind-uapp-args gamma args = case args of
+    [] -> AArgumentsEnd
+    first : rest ->
+      let item = (case grind-any-index gamma first of
+            Some a -> a
+            None -> AVariable (string-concat "#tf-arg:" (type-text first)))
+      in AArgument item (grind-uapp-args gamma rest)
+
+  grind-predicate :: ProofScope -> UType -> Option Proposition
+  grind-predicate gamma predicate =
+    if not (valid-type predicate && kind-equal (type-kind predicate) KProp) then None
+    else case core-predicate gamma predicate of
+      Some p -> Some p
+      None -> case predicate of
+        URigid id name level KProp ->
+          Some (PCompare Equal (AVariable (string-concat "#prop-var:" (nat-to-string id))) (AInteger 1))
+        UPropAnd a b -> case grind-predicate gamma a of
+          Some x -> (case grind-predicate gamma b of Some y -> Some (PBoth x y); None -> None)
+          None -> None
+        UPropOr a b -> case grind-predicate gamma a of
+          Some x -> (case grind-predicate gamma b of Some y -> Some (PEither x y); None -> None)
+          None -> None
+        UPropNot a -> case grind-predicate gamma a of
+          Some x -> Some (PNegate x)
+          None -> None
+        UCompare relation left right ->
+          if relation == "Eq" || relation == "==" || relation == "/=" then
+            (let op = if relation == "/=" then Unequal else Equal in
+             case grind-any-index gamma left of
+               Some x -> (case grind-any-index gamma right of Some y -> Some (PCompare op x y); None -> None)
+               None -> None)
+          else None
+        other -> None
+
+  grind-erased-predicates :: ProofScope -> List (Nat, UType) -> List Proposition
+  grind-erased-predicates gamma proofs = case proofs of
+    [] -> []
+    (id, predicate) : rest ->
+      let more = grind-erased-predicates gamma rest in
+      case core-predicate gamma predicate of
+        Some p -> more
+        None -> (case grind-predicate gamma predicate of
+          Some p -> p : more
+          None -> more)
+
+  data GrindNode where
+    GNConst :: Int -> GrindNode
+    GNCtor :: String -> GrindNode
+    GNAtom :: String -> GrindNode
+    GNBin :: String -> Int -> Int -> GrindNode
+    GNApp :: String -> List Int -> GrindNode
+
+  data GrindJust where
+    GJAxiom :: GrindJust
+    GJHyp :: Int -> GrindJust
+    GJLinear :: List Int -> GrindJust
+    GJCongr :: Int -> Int -> GrindJust
+    GJEval :: List (Int, Int) -> GrindJust
+
+  record GrindGraph where
+    gg-count :: Int
+    gg-nodes :: List (Int, GrindNode)
+    gg-terms :: List (Int, Arithmetic)
+    gg-uf :: List (Int, Int)
+    gg-proof :: List (Int, (Int, GrindJust))
+
+  record GrindFact where
+    gf-hyp :: Int
+    gf-prop :: Proposition
+
+  record GrindAffine where
+    ga-terms :: List (Arithmetic, Int)
+    ga-const :: Int
+
+  grind-empty-graph :: GrindGraph
+  grind-empty-graph = GrindGraph 0 [] [] [] []
+
+  grind-int-has :: Int -> List Int -> Bool
+  grind-int-has x xs = case xs of
+    [] -> False
+    y : rest -> x == y || grind-int-has x rest
+
+  grind-int-add :: Int -> List Int -> List Int
+  grind-int-add x xs = if x < 0 || grind-int-has x xs then xs else x : xs
+
+  grind-int-union :: List Int -> List Int -> List Int
+  grind-int-union xs ys = case xs of
+    [] -> ys
+    x : rest -> grind-int-union rest (grind-int-add x ys)
+
+  grind-int-list-eq :: List Int -> List Int -> Bool
+  grind-int-list-eq xs ys = case (xs, ys) of
+    ([], []) -> True
+    (a : r1, b : r2) -> a == b && grind-int-list-eq r1 r2
+    other -> False
+
+  grind-pair-has :: Int -> Int -> List (Int, Int) -> Bool
+  grind-pair-has a b ps = case ps of
+    [] -> False
+    (x, y) : rest -> (a == x && b == y) || grind-pair-has a b rest
+
+  grind-node-eq :: GrindNode -> GrindNode -> Bool
+  grind-node-eq a b = case (a, b) of
+    (GNConst x, GNConst y) -> x == y
+    (GNCtor x, GNCtor y) -> x == y
+    (GNAtom x, GNAtom y) -> x == y
+    (GNBin o1 a1 b1, GNBin o2 a2 b2) -> o1 == o2 && a1 == a2 && b1 == b2
+    (GNApp f1 xs1, GNApp f2 xs2) -> f1 == f2 && grind-int-list-eq xs1 xs2
+    other -> False
+
+  grind-node-rank :: GrindNode -> Int
+  grind-node-rank node = case node of
+    GNConst _ -> 0
+    GNCtor _ -> 1
+    GNAtom _ -> 2
+    GNApp _ _ -> 3
+    GNBin _ _ _ -> 4
+
+  grind-is-ctor-name :: String -> Bool
+  grind-is-ctor-name s = ge-i64 (string-compare s "#ctor:") 0 && lt-i64 (string-compare s "#ctor;") 0
+
+  grind-lookup-int :: forall a. Int -> List (Int, a) -> Option a
+  grind-lookup-int key xs = case xs of
+    [] -> None
+    (k, v) : rest -> if k == key then Some v else grind-lookup-int key rest
+
+  grind-set-int :: forall a. Int -> a -> List (Int, a) -> List (Int, a)
+  grind-set-int key val xs = case xs of
+    [] -> [(key, val)]
+    (k, v) : rest -> if k == key then (key, val) : rest else (k, v) : (grind-set-int key val rest)
+
+  grind-del-int :: forall a. Int -> List (Int, a) -> List (Int, a)
+  grind-del-int key xs = case xs of
+    [] -> []
+    (k, v) : rest -> if k == key then rest else (k, v) : (grind-del-int key rest)
+
+  grind-find-node-id :: GrindNode -> List (Int, GrindNode) -> Option Int
+  grind-find-node-id wanted nodes = case nodes of
+    [] -> None
+    (id, node) : rest -> if grind-node-eq wanted node then Some id else grind-find-node-id wanted rest
+
+  grind-node-of :: GrindGraph -> Int -> Option GrindNode
+  grind-node-of gg id = grind-lookup-int id (gg.gg-nodes)
+
+  grind-term-of :: GrindGraph -> Int -> Option Arithmetic
+  grind-term-of gg id = grind-lookup-int id (gg.gg-terms)
+
+  grind-find-fuel :: Int -> List (Int, Int) -> Int -> Int
+  grind-find-fuel fuel uf x = if fuel <= 0 then x else case grind-lookup-int x uf of
+    None -> x
+    Some p -> if p == x then x else grind-find-fuel (fuel - 1) uf p
+
+  grind-find :: GrindGraph -> Int -> Int
+  grind-find gg x = grind-find-fuel 256 (gg.gg-uf) x
+
+  grind-rank-of :: GrindGraph -> Int -> Int
+  grind-rank-of gg id = case grind-node-of gg id of
+    Some node -> grind-node-rank node
+    None -> 5
+
+  grind-reroot-walk :: Int -> Int -> List (Int, (Int, GrindJust)) -> List (Int, Int, GrindJust)
+  grind-reroot-walk fuel cur edges = if fuel <= 0 then [] else case grind-lookup-int cur edges of
+    None -> []
+    Some (parent, just) -> (cur, parent, just) : (grind-reroot-walk (fuel - 1) parent edges)
+
+  grind-reroot-apply :: List (Int, Int, GrindJust) -> List (Int, (Int, GrindJust)) -> List (Int, (Int, GrindJust))
+  grind-reroot-apply chain edges = case chain of
+    [] -> edges
+    (child, parent, just) : rest -> grind-reroot-apply rest (grind-set-int parent (child, just) edges)
+
+  grind-reroot :: Int -> List (Int, (Int, GrindJust)) -> List (Int, (Int, GrindJust))
+  grind-reroot u edges =
+    let chain = grind-reroot-walk 256 u edges in
+    grind-reroot-apply chain (grind-del-int u edges)
+
+  grind-merge :: Int -> Int -> GrindJust -> GrindGraph -> (Bool, GrindGraph)
+  grind-merge u v just gg =
+    let ru = grind-find gg u in
+    let rv = grind-find gg v in
+    if ru == rv then (False, gg)
+    else
+      let proof1 = grind-set-int u (v, just) (grind-reroot u (gg.gg-proof)) in
+      let rank-u = grind-rank-of gg ru in
+      let rank-v = grind-rank-of gg rv in
+      let keep-u = rank-u < rank-v || (rank-u == rank-v && ru <= rv) in
+      let uf1 = if keep-u then grind-set-int rv ru (gg.gg-uf) else grind-set-int ru rv (gg.gg-uf) in
+      (True, GrindGraph (gg.gg-count) (gg.gg-nodes) (gg.gg-terms) uf1 proof1)
+
+  grind-alloc :: GrindNode -> Arithmetic -> GrindGraph -> (Int, GrindGraph)
+  grind-alloc node term gg = case grind-find-node-id node (gg.gg-nodes) of
+    Some id -> (id, gg)
+    None ->
+      let id = gg.gg-count in
+      (id, GrindGraph (id + 1) ((id, node) : (gg.gg-nodes)) ((id, term) : (gg.gg-terms)) (gg.gg-uf) (gg.gg-proof))
+
+  grind-intern-const :: Int -> GrindGraph -> (Int, GrindGraph)
+  grind-intern-const n gg = grind-alloc (GNConst n) (AInteger n) gg
+
+  grind-intern-args :: Arithmetic -> GrindGraph -> (List Int, Arithmetic, GrindGraph)
+  grind-intern-args args gg = case args of
+    AArgumentsEnd -> ([], AArgumentsEnd, gg)
+    AArgument first rest ->
+      let (id, g1) = grind-intern first gg in
+      let (ids, rest-term, g2) = grind-intern-args rest g1 in
+      let t = case grind-term-of g2 id of Some actual -> actual; None -> first in
+      (id : ids, AArgument t rest-term, g2)
+    other -> ([], AArgumentsEnd, gg)
+
+  grind-apply-bin-axioms :: Int -> String -> Int -> Int -> GrindGraph -> GrindGraph
+  grind-apply-bin-axioms id op ia ib gg =
+    let ca = case grind-node-of gg ia of Some (GNConst x) -> Some x; other -> None in
+    let cb = case grind-node-of gg ib of Some (GNConst y) -> Some y; other -> None in
+    case (ca, cb) of
+      (Some x, Some y) ->
+        let z = if op == "+" then x + y else if op == "-" then x - y else x * y in
+        let (nz, g1) = grind-intern-const z gg in
+        let (_, g2) = grind-merge id nz GJAxiom g1 in g2
+      other ->
+        if op == "+" then
+          (case cb of
+            Some 0 -> let (_, g1) = grind-merge id ia GJAxiom gg in g1
+            other -> case ca of
+              Some 0 -> let (_, g1) = grind-merge id ib GJAxiom gg in g1
+              other -> gg)
+        else if op == "-" then
+          (case cb of
+            Some 0 -> let (_, g1) = grind-merge id ia GJAxiom gg in g1
+            other -> if ia == ib then
+              let (z, g1) = grind-intern-const 0 gg in
+              let (_, g2) = grind-merge id z GJAxiom g1 in g2
+              else gg)
+        else
+          (case cb of
+            Some 1 -> let (_, g1) = grind-merge id ia GJAxiom gg in g1
+            Some 0 -> let (z, g1) = grind-intern-const 0 gg in let (_, g2) = grind-merge id z GJAxiom g1 in g2
+            other -> case ca of
+              Some 1 -> let (_, g1) = grind-merge id ib GJAxiom gg in g1
+              Some 0 -> let (z, g1) = grind-intern-const 0 gg in let (_, g2) = grind-merge id z GJAxiom g1 in g2
+              other -> gg)
+
+  grind-intern :: Arithmetic -> GrindGraph -> (Int, GrindGraph)
+  grind-intern term gg =
+    if gg.gg-count >= 256 then grind-alloc (GNAtom "#overflow") term gg
+    else case term of
+      AInteger n -> grind-intern-const n gg
+      AVariable name ->
+        if grind-is-ctor-name name then grind-alloc (GNCtor name) term gg
+        else grind-alloc (GNAtom name) term gg
+      APlus a b ->
+        let (ia, g1) = grind-intern a gg in
+        let (ib, g2) = grind-intern b g1 in
+        let (id, g3) = grind-alloc (GNBin "+" ia ib) term g2 in
+        (id, grind-apply-bin-axioms id "+" ia ib g3)
+      AMinus a b ->
+        let (ia, g1) = grind-intern a gg in
+        let (ib, g2) = grind-intern b g1 in
+        let (id, g3) = grind-alloc (GNBin "-" ia ib) term g2 in
+        (id, grind-apply-bin-axioms id "-" ia ib g3)
+      ATimes a b ->
+        let (ia, g1) = grind-intern a gg in
+        let (ib, g2) = grind-intern b g1 in
+        let (id, g3) = grind-alloc (GNBin "*" ia ib) term g2 in
+        (id, grind-apply-bin-axioms id "*" ia ib g3)
+      ACall name args ->
+        let (ids, canonical-args, g1) = grind-intern-args args gg in
+        grind-alloc (GNApp name ids) (ACall name canonical-args) g1
+      other -> grind-alloc (GNAtom "#other") term gg
+
+  grind-lookup-args :: GrindGraph -> Arithmetic -> Option (List Int)
+  grind-lookup-args gg args = case args of
+    AArgumentsEnd -> Some []
+    AArgument first rest -> case grind-lookup-term gg first of
+      Some id -> (case grind-lookup-args gg rest of Some more -> Some (id : more); None -> None)
+      None -> None
+    other -> None
+
+  grind-lookup-term :: GrindGraph -> Arithmetic -> Option Int
+  grind-lookup-term gg term = case term of
+    AInteger n -> grind-find-node-id (GNConst n) (gg.gg-nodes)
+    AVariable name ->
+      if grind-is-ctor-name name then grind-find-node-id (GNCtor name) (gg.gg-nodes)
+      else grind-find-node-id (GNAtom name) (gg.gg-nodes)
+    APlus a b -> case grind-lookup-term gg a of
+      Some ia -> (case grind-lookup-term gg b of Some ib -> grind-find-node-id (GNBin "+" ia ib) (gg.gg-nodes); None -> None)
+      None -> None
+    AMinus a b -> case grind-lookup-term gg a of
+      Some ia -> (case grind-lookup-term gg b of Some ib -> grind-find-node-id (GNBin "-" ia ib) (gg.gg-nodes); None -> None)
+      None -> None
+    ATimes a b -> case grind-lookup-term gg a of
+      Some ia -> (case grind-lookup-term gg b of Some ib -> grind-find-node-id (GNBin "*" ia ib) (gg.gg-nodes); None -> None)
+      None -> None
+    ACall name args -> case grind-lookup-args gg args of
+      Some ids -> grind-find-node-id (GNApp name ids) (gg.gg-nodes)
+      None -> None
+    other -> None
+
+  grind-ancestors :: Int -> Int -> List (Int, (Int, GrindJust)) -> List Int
+  grind-ancestors fuel cur edges = if fuel <= 0 then [cur] else case grind-lookup-int cur edges of
+    None -> [cur]
+    Some (parent, _) -> cur : (grind-ancestors (fuel - 1) parent edges)
+
+  grind-walk-to-lca :: Int -> Int -> List Int -> List (Int, (Int, GrindJust)) -> List GrindJust -> (Int, List GrindJust)
+  grind-walk-to-lca fuel cur ancs edges acc =
+    if fuel <= 0 || grind-int-has cur ancs then (cur, acc)
+    else case grind-lookup-int cur edges of
+      None -> (cur, acc)
+      Some (parent, just) -> grind-walk-to-lca (fuel - 1) parent ancs edges (just : acc)
+
+  grind-walk-until :: Int -> Int -> Int -> List (Int, (Int, GrindJust)) -> List GrindJust -> List GrindJust
+  grind-walk-until fuel cur stop edges acc =
+    if fuel <= 0 || cur == stop then acc
+    else case grind-lookup-int cur edges of
+      None -> acc
+      Some (parent, just) -> grind-walk-until (fuel - 1) parent stop edges (just : acc)
+
+  grind-zip-ints :: List Int -> List Int -> List (Int, Int)
+  grind-zip-ints xs ys = case (xs, ys) of
+    (a : r1, b : r2) -> (a, b) : (grind-zip-ints r1 r2)
+    other -> []
+
+  grind-apply-justs :: GrindGraph -> List GrindJust -> List (Int, Int) -> List Int -> (List (Int, Int), List Int)
+  grind-apply-justs gg justs queue out = case justs of
+    [] -> (queue, out)
+    just : rest -> case just of
+      GJAxiom -> grind-apply-justs gg rest queue out
+      GJHyp h -> grind-apply-justs gg rest queue (grind-int-add h out)
+      GJLinear hs -> grind-apply-justs gg rest queue (grind-int-union hs out)
+      GJCongr p q ->
+        let next-q = case (grind-node-of gg p, grind-node-of gg q) of
+              (Some (GNBin _ a1 b1), Some (GNBin _ a2 b2)) -> (a1, a2) : ((b1, b2) : queue)
+              (Some (GNApp _ xs1), Some (GNApp _ xs2)) -> grind-zip-ints xs1 xs2 <> queue
+              other -> queue
+        in grind-apply-justs gg rest next-q out
+      GJEval pairs -> grind-apply-justs gg rest (pairs <> queue) out
+
+  grind-explain-loop :: Int -> GrindGraph -> List (Int, Int) -> List (Int, Int) -> List Int -> List Int
+  grind-explain-loop fuel gg queue visited out = if fuel <= 0 then out else case queue of
+    [] -> out
+    (x, y) : rest ->
+      if x == y then grind-explain-loop (fuel - 1) gg rest visited out
+      else
+        let a = if x < y then x else y in
+        let b = if x < y then y else x in
+        if grind-pair-has a b visited then grind-explain-loop (fuel - 1) gg rest visited out
+        else
+          let ancs = grind-ancestors 256 x (gg.gg-proof) in
+          let (lca, e1) = grind-walk-to-lca 256 y ancs (gg.gg-proof) [] in
+          let e2 = grind-walk-until 256 x lca (gg.gg-proof) e1 in
+          let (next-q, next-out) = grind-apply-justs gg e2 rest out in
+          grind-explain-loop (fuel - 1) gg next-q ((a, b) : visited) next-out
+
+  grind-explain :: GrindGraph -> Int -> Int -> List Int -> List Int
+  grind-explain gg u v out = grind-explain-loop 512 gg [(u, v)] [] out
+
+  grind-class-const-scan :: GrindGraph -> Int -> List (Int, GrindNode) -> Option (Int, Int)
+  grind-class-const-scan gg root nodes = case nodes of
+    [] -> None
+    (id, GNConst c) : rest -> if grind-find gg id == root then Some (c, id) else grind-class-const-scan gg root rest
+    other : rest -> grind-class-const-scan gg root rest
+
+  grind-class-const :: GrindGraph -> Int -> Option (Int, Int)
+  grind-class-const gg root = grind-class-const-scan gg root (gg.gg-nodes)
+
+  grind-find-list :: GrindGraph -> List Int -> List Int
+  grind-find-list gg ids = case ids of
+    [] -> []
+    x : rest -> (grind-find gg x) : (grind-find-list gg rest)
+
+  grind-app-sig-lookup :: String -> List Int -> List (String, List Int, Int) -> Option Int
+  grind-app-sig-lookup name args sigs = case sigs of
+    [] -> None
+    (n, xs, id) : rest -> if n == name && grind-int-list-eq xs args then Some id else grind-app-sig-lookup name args rest
+
+  grind-bin-sig-lookup :: String -> Int -> Int -> List (String, Int, Int, Int) -> Option Int
+  grind-bin-sig-lookup op fa fb sigs = case sigs of
+    [] -> None
+    (o, x, y, id) : rest -> if o == op && x == fa && y == fb then Some id else grind-bin-sig-lookup op fa fb rest
+
+  grind-prop-apps :: List (Int, GrindNode) -> List (String, List Int, Int) -> Bool -> GrindGraph -> (Bool, GrindGraph)
+  grind-prop-apps nodes sigs changed gg = case nodes of
+    [] -> (changed, gg)
+    (id, GNApp name args) : rest ->
+      let fargs = grind-find-list gg args in
+      (case grind-app-sig-lookup name fargs sigs of
+        Some prev ->
+          let (did, g1) = grind-merge id prev (GJCongr id prev) gg in
+          grind-prop-apps rest sigs (changed || did) g1
+        None -> grind-prop-apps rest ((name, fargs, id) : sigs) changed gg)
+    other : rest -> grind-prop-apps rest sigs changed gg
+
+  grind-prop-bins :: List (Int, GrindNode) -> List (String, Int, Int, Int) -> List (String, Int, Int, Int) -> Bool -> GrindGraph -> (Bool, GrindGraph)
+  grind-prop-bins nodes sigs comm-sigs changed gg = case nodes of
+    [] -> (changed, gg)
+    (id, GNBin op a b) : rest ->
+      let fa = grind-find gg a in
+      let fb = grind-find gg b in
+      let (c1, sigs1, g1) = (case grind-bin-sig-lookup op fa fb sigs of
+        Some prev ->
+          let (did, gn) = grind-merge id prev (GJCongr id prev) gg in
+          (changed || did, sigs, gn)
+        None -> (changed, (op, fa, fb, id) : sigs, gg)) in
+      if op == "+" || op == "*" then
+        let lo = if fa <= fb then fa else fb in
+        let hi = if fa <= fb then fb else fa in
+        (case grind-bin-sig-lookup op lo hi comm-sigs of
+          Some prev ->
+            let just = (case grind-node-of g1 prev of
+              Some (GNBin _ c d) ->
+                if grind-find g1 a == grind-find g1 c && grind-find g1 b == grind-find g1 d then GJCongr id prev
+                else GJEval [(a, d), (b, c)]
+              other -> GJCongr id prev) in
+            let (did2, g2) = grind-merge id prev just g1 in
+            grind-prop-bins rest sigs1 comm-sigs (c1 || did2) g2
+          None -> grind-prop-bins rest sigs1 ((op, lo, hi, id) : comm-sigs) c1 g1)
+      else grind-prop-bins rest sigs1 comm-sigs c1 g1
+    other : rest -> grind-prop-bins rest sigs comm-sigs changed gg
+
+  grind-prop-eval :: List (Int, GrindNode) -> Bool -> GrindGraph -> (Bool, GrindGraph)
+  grind-prop-eval nodes changed gg = case nodes of
+    [] -> (changed, gg)
+    (id, GNBin op a b) : rest ->
+      let fa = grind-find gg a in
+      let fb = grind-find gg b in
+      let ca = grind-class-const gg fa in
+      let cb = grind-class-const gg fb in
+      (case (ca, cb) of
+        (Some (x, na), Some (y, nb)) ->
+          let z = if op == "+" then x + y else if op == "-" then x - y else x * y in
+          let already = case grind-class-const gg (grind-find gg id) of Some (c, _) -> c == z; None -> False in
+          if already || gg.gg-count >= 256 then grind-prop-eval rest changed gg
+          else
+            let (nz, g1) = grind-intern-const z gg in
+            let (did, g2) = grind-merge id nz (GJEval [(a, na), (b, nb)]) g1 in
+            grind-prop-eval rest (changed || did) g2
+        other ->
+          if op == "+" then
+            (case cb of
+              Some (0, nb) ->
+                let (did, g1) = grind-merge id a (GJEval [(b, nb)]) gg in
+                grind-prop-eval rest (changed || did) g1
+              other -> case ca of
+                Some (0, na) ->
+                  let (did, g1) = grind-merge id b (GJEval [(a, na)]) gg in
+                  grind-prop-eval rest (changed || did) g1
+                other -> grind-prop-eval rest changed gg)
+          else if op == "-" then
+            (case cb of
+              Some (0, nb) ->
+                let (did, g1) = grind-merge id a (GJEval [(b, nb)]) gg in
+                grind-prop-eval rest (changed || did) g1
+              other -> if fa == fb then
+                let already = case grind-class-const gg (grind-find gg id) of Some (0, _) -> True; other -> False in
+                if already || gg.gg-count >= 256 then grind-prop-eval rest changed gg
+                else
+                  let (nz, g1) = grind-intern-const 0 gg in
+                  let (did, g2) = grind-merge id nz (GJEval [(a, b)]) g1 in
+                  grind-prop-eval rest (changed || did) g2
+                else grind-prop-eval rest changed gg)
+          else
+            (case cb of
+              Some (1, nb) ->
+                let (did, g1) = grind-merge id a (GJEval [(b, nb)]) gg in
+                grind-prop-eval rest (changed || did) g1
+              Some (0, nb) ->
+                let already = case grind-class-const gg (grind-find gg id) of Some (0, _) -> True; other -> False in
+                if already || gg.gg-count >= 256 then grind-prop-eval rest changed gg
+                else
+                  let (nz, g1) = grind-intern-const 0 gg in
+                  let (did, g2) = grind-merge id nz (GJEval [(b, nb)]) g1 in
+                  grind-prop-eval rest (changed || did) g2
+              other -> case ca of
+                Some (1, na) ->
+                  let (did, g1) = grind-merge id b (GJEval [(a, na)]) gg in
+                  grind-prop-eval rest (changed || did) g1
+                Some (0, na) ->
+                  let already = case grind-class-const gg (grind-find gg id) of Some (0, _) -> True; other -> False in
+                  if already || gg.gg-count >= 256 then grind-prop-eval rest changed gg
+                  else
+                    let (nz, g1) = grind-intern-const 0 gg in
+                    let (did, g2) = grind-merge id nz (GJEval [(a, na)]) g1 in
+                    grind-prop-eval rest (changed || did) g2
+                other -> grind-prop-eval rest changed gg))
+    other : rest -> grind-prop-eval rest changed gg
+
+  grind-const-args :: GrindGraph -> List Int -> Option (PValList UType, List (Int, Int))
+  grind-const-args gg args = case args of
+    [] -> Some (PVEnd, [])
+    a : rest -> case grind-class-const gg (grind-find gg a) of
+      Some (c, nc) -> (case grind-const-args gg rest of
+        Some (pvals, pairs) -> Some (PVArg (PVNat c) pvals, (a, nc) : pairs)
+        None -> None)
+      None -> None
+
+  grind-eval-promoted :: List PromotedFn -> String -> PValList UType -> Option Arithmetic
+  grind-eval-promoted proms name pvals = case proms of
+    [] -> None
+    _ : _ ->
+      if ge-i64 (string-compare name "#tf:fn:") 0 && lt-i64 (string-compare name "#tf:fn;") 0 then
+        let fn-id = string-slice name 7 (string-byte-length name) in
+        case eval-promoted-call proms fn-id pvals of
+          Some (PVNat z) -> Some (AInteger z)
+          Some (PVBool True) -> Some (AVariable "#ctor:Bool.True")
+          Some (PVBool False) -> Some (AVariable "#ctor:Bool.False")
+          other -> None
+      else None
+
+  grind-prop-eval-apps :: List PromotedFn -> List (Int, GrindNode) -> Bool -> GrindGraph -> (Bool, GrindGraph)
+  grind-prop-eval-apps proms nodes changed gg = case proms of
+    [] -> (changed, gg)
+    _ : _ -> case nodes of
+      [] -> (changed, gg)
+      (id, GNApp name args) : rest ->
+        (case args of
+          [] -> grind-prop-eval-apps proms rest changed gg
+          _ : _ -> if gg.gg-count >= 256 then grind-prop-eval-apps proms rest changed gg
+            else case grind-const-args gg args of
+              Some (pvals, pairs) -> (case grind-eval-promoted proms name pvals of
+                Some res ->
+                  let already = case grind-lookup-term gg res of
+                        Some rid -> grind-find gg rid == grind-find gg id
+                        None -> False in
+                  if already then grind-prop-eval-apps proms rest changed gg
+                  else
+                    let (rid, g1) = grind-intern res gg in
+                    let (did, g2) = grind-merge id rid (GJEval pairs) g1 in
+                    grind-prop-eval-apps proms rest (changed || did) g2
+                None -> grind-prop-eval-apps proms rest changed gg)
+              None -> grind-prop-eval-apps proms rest changed gg)
+      other : rest -> grind-prop-eval-apps proms rest changed gg
+
+  grind-propagate :: List PromotedFn -> Int -> GrindGraph -> GrindGraph
+  grind-propagate proms rounds gg = if rounds <= 0 then gg else
+    let snap = gg.gg-nodes in
+    let (c1, g1) = grind-prop-apps snap [] False gg in
+    let (c2, g2) = grind-prop-bins snap [] [] c1 g1 in
+    let (c3, g3) = grind-prop-eval (g2.gg-nodes) c2 g2 in
+    let (c4, g4) = grind-prop-eval-apps proms (g3.gg-nodes) c3 g3 in
+    if c4 then grind-propagate proms (rounds - 1) g4 else g4
+
+  grind-const-contra-scan :: GrindGraph -> List (Int, GrindNode) -> List (Int, (Int, Int)) -> List (Int, (String, Int)) -> Option (List Int)
+  grind-const-contra-scan gg nodes seen-const seen-ctor = case nodes of
+    [] -> None
+    (id, GNConst c) : rest ->
+      let root = grind-find gg id in
+      (case grind-lookup-int root seen-const of
+        Some (c0, n0) -> if c0 /= c then Some (grind-explain gg n0 id []) else grind-const-contra-scan gg rest seen-const seen-ctor
+        None -> grind-const-contra-scan gg rest ((root, (c, id)) : seen-const) seen-ctor)
+    (id, GNCtor s) : rest ->
+      let root = grind-find gg id in
+      (case grind-lookup-int root seen-ctor of
+        Some (s0, n0) -> if s0 /= s then Some (grind-explain gg n0 id []) else grind-const-contra-scan gg rest seen-const seen-ctor
+        None -> grind-const-contra-scan gg rest seen-const ((root, (s, id)) : seen-ctor))
+    other : rest -> grind-const-contra-scan gg rest seen-const seen-ctor
+
+  grind-const-contradiction :: GrindGraph -> Option (List Int)
+  grind-const-contradiction gg = grind-const-contra-scan gg (gg.gg-nodes) [] []
+
+  grind-neg-cmp :: Comparison -> Comparison
+  grind-neg-cmp op = case op of
+    Less -> AtLeast
+    AtMost -> Greater
+    Greater -> AtMost
+    AtLeast -> Less
+    Equal -> Unequal
+    Unequal -> Equal
+
+  grind-flip-cmp :: Comparison -> Comparison
+  grind-flip-cmp op = case op of
+    Less -> Greater
+    AtMost -> AtLeast
+    Greater -> Less
+    AtLeast -> AtMost
+    Equal -> Equal
+    Unequal -> Unequal
+
+  grind-norm-prop :: Proposition -> Proposition
+  grind-norm-prop p = case p of
+    PNegate inner -> case inner of
+      PTruth -> PFalsehood
+      PFalsehood -> PTruth
+      PNegate x -> grind-norm-prop x
+      PCompare op a b -> PCompare (grind-neg-cmp op) a b
+      PBoth a b -> PEither (grind-norm-prop (PNegate a)) (grind-norm-prop (PNegate b))
+      PEither a b -> PBoth (grind-norm-prop (PNegate a)) (grind-norm-prop (PNegate b))
+      other -> PNegate (grind-norm-prop other)
+    PBoth a b -> PBoth (grind-norm-prop a) (grind-norm-prop b)
+    PEither a b -> PEither (grind-norm-prop a) (grind-norm-prop b)
+    other -> p
+
+  grind-flatten-fact :: Int -> Proposition -> List GrindFact -> List GrindFact
+  grind-flatten-fact hyp prop acc =
+    let norm = grind-norm-prop prop in
+    case norm of
+      PTruth -> acc
+      PBoth a b -> grind-flatten-fact hyp a (grind-flatten-fact hyp b acc)
+      other -> (GrindFact hyp norm) : acc
+
+  grind-flatten-hyps :: Int -> List Proposition -> List GrindFact
+  grind-flatten-hyps idx hs = case hs of
+    [] -> []
+    h : rest -> grind-flatten-fact idx h (grind-flatten-hyps (idx + 1) rest)
+
+  grind-intern-prop :: Proposition -> GrindGraph -> GrindGraph
+  grind-intern-prop p gg = case p of
+    PCompare _ a b ->
+      let (_, g1) = grind-intern a gg in
+      let (_, g2) = grind-intern b g1 in g2
+    PBoth a b -> grind-intern-prop b (grind-intern-prop a gg)
+    PEither a b -> grind-intern-prop b (grind-intern-prop a gg)
+    PNegate a -> grind-intern-prop a gg
+    other -> gg
+
+  grind-intern-facts :: List GrindFact -> GrindGraph -> GrindGraph
+  grind-intern-facts facts gg = case facts of
+    [] -> gg
+    (GrindFact _ p) : rest -> grind-intern-facts rest (grind-intern-prop p gg)
+
+  grind-aff-add-term :: Arithmetic -> Int -> List (Arithmetic, Int) -> List (Arithmetic, Int)
+  grind-aff-add-term key c terms = if c == 0 then terms else case terms of
+    [] -> [(key, c)]
+    (k, v) : rest -> if arithmetic-equal key k then
+      (if v + c == 0 then rest else (k, v + c) : rest)
+      else (k, v) : (grind-aff-add-term key c rest)
+
+  grind-aff-add-terms :: List (Arithmetic, Int) -> List (Arithmetic, Int) -> List (Arithmetic, Int)
+  grind-aff-add-terms xs ys = case xs of
+    [] -> ys
+    (k, c) : rest -> grind-aff-add-terms rest (grind-aff-add-term k c ys)
+
+  grind-aff-scale-terms :: Int -> List (Arithmetic, Int) -> List (Arithmetic, Int)
+  grind-aff-scale-terms s terms = if s == 0 then [] else case terms of
+    [] -> []
+    (k, c) : rest -> (k, s * c) : (grind-aff-scale-terms s rest)
+
+  grind-aff-add :: GrindAffine -> GrindAffine -> GrindAffine
+  grind-aff-add a b = GrindAffine (grind-aff-add-terms (a.ga-terms) (b.ga-terms)) (a.ga-const + b.ga-const)
+
+  grind-aff-scale :: Int -> GrindAffine -> GrindAffine
+  grind-aff-scale s a = GrindAffine (grind-aff-scale-terms s (a.ga-terms)) (s * a.ga-const)
+
+  grind-affine :: Arithmetic -> GrindAffine
+  grind-affine expr = case expr of
+    AInteger n -> GrindAffine [] n
+    APlus a b -> grind-aff-add (grind-affine a) (grind-affine b)
+    AMinus a b -> grind-aff-add (grind-affine a) (grind-aff-scale (-1) (grind-affine b))
+    ATimes a b ->
+      let fa = grind-affine a in
+      let fb = grind-affine b in
+      (case fa.ga-terms of
+        [] -> grind-aff-scale (fa.ga-const) fb
+        other -> case fb.ga-terms of
+          [] -> grind-aff-scale (fb.ga-const) fa
+          other -> GrindAffine [(expr, 1)] 0)
+    other -> GrindAffine [(expr, 1)] 0
+
+  grind-assert-eq :: Int -> Arithmetic -> Arithmetic -> GrindGraph -> GrindGraph
+  grind-assert-eq hyp a b gg =
+    let (ia, g1) = grind-intern a gg in
+    let (ib, g2) = grind-intern b g1 in
+    let (_, g3) = grind-merge ia ib (GJHyp hyp) g2 in
+    let diff = grind-aff-add (grind-affine a) (grind-aff-scale (-1) (grind-affine b)) in
+    let c0 = diff.ga-const in
+    case diff.ga-terms of
+      [] -> if c0 /= 0 then
+        let (n0, g4) = grind-intern-const 0 g3 in
+        let (nc, g5) = grind-intern-const c0 g4 in
+        let (_, g6) = grind-merge n0 nc (GJHyp hyp) g5 in g6
+        else g3
+      [(t, c)] -> if c /= 0 then
+        (if int-rem (0 - c0) c == 0 then
+          let val = int-div (0 - c0) c in
+          let (it, g4) = grind-intern t g3 in
+          let (iv, g5) = grind-intern-const val g4 in
+          let (_, g6) = grind-merge it iv (GJHyp hyp) g5 in g6
+         else g3)
+        else g3
+      [(t1, c1), (t2, c2)] -> if c0 == 0 && c1 /= 0 && c1 == 0 - c2 then
+        let (i1, g4) = grind-intern t1 g3 in
+        let (i2, g5) = grind-intern t2 g4 in
+        let (_, g6) = grind-merge i1 i2 (GJHyp hyp) g5 in g6
+        else g3
+      other -> g3
+
+  grind-assert-facts :: List GrindFact -> GrindGraph -> GrindGraph
+  grind-assert-facts facts gg = case facts of
+    [] -> gg
+    (GrindFact hyp (PCompare Equal a b)) : rest -> grind-assert-facts rest (grind-assert-eq hyp a b gg)
+    other : rest -> grind-assert-facts rest gg
+
+  grind-terms-equiv :: GrindGraph -> Arithmetic -> Arithmetic -> Option (List Int)
+  grind-terms-equiv gg a b =
+    if arithmetic-equal a b then Some []
+    else case (grind-lookup-term gg a, grind-lookup-term gg b) of
+      (Some ia, Some ib) -> if grind-find gg ia == grind-find gg ib then Some (grind-explain gg ia ib []) else None
+      other -> None
+
+  grind-pair-equiv :: GrindGraph -> Arithmetic -> Arithmetic -> Arithmetic -> Arithmetic -> Option (List Int)
+  grind-pair-equiv gg l1 r1 l2 r2 = case grind-terms-equiv gg l1 l2 of
+    Some u1 -> (case grind-terms-equiv gg r1 r2 of
+      Some u2 -> Some (grind-int-union u1 u2)
+      None -> None)
+    None -> None
+
+  grind-pair-equiv-sym :: GrindGraph -> Arithmetic -> Arithmetic -> Arithmetic -> Arithmetic -> Option (List Int)
+  grind-pair-equiv-sym gg l1 r1 l2 r2 = case grind-pair-equiv gg l1 r1 l2 r2 of
+    Some u -> Some u
+    None -> grind-pair-equiv gg l1 r1 r2 l2
+
+  grind-props-congruent :: GrindGraph -> Proposition -> Proposition -> Option (List Int)
+  grind-props-congruent gg a b =
+    if proposition-equal a b then Some []
+    else case (a, b) of
+      (PCompare Equal l1 r1, PCompare Equal l2 r2) -> grind-pair-equiv-sym gg l1 r1 l2 r2
+      (PCompare Unequal l1 r1, PCompare Unequal l2 r2) -> grind-pair-equiv-sym gg l1 r1 l2 r2
+      (PCompare op1 l1 r1, PCompare op2 l2 r2) ->
+        if comparison-equal op1 op2 then grind-pair-equiv gg l1 r1 l2 r2
+        else if comparison-equal (grind-flip-cmp op1) op2 then grind-pair-equiv gg l1 r1 r2 l2
+        else None
+      (PNegate x, PNegate y) -> grind-props-congruent gg x y
+      (PBoth a1 b1, PBoth a2 b2) -> case grind-props-congruent gg a1 a2 of
+        Some u1 -> (case grind-props-congruent gg b1 b2 of Some u2 -> Some (grind-int-union u1 u2); None -> None)
+        None -> None
+      (PEither a1 b1, PEither a2 b2) -> case grind-props-congruent gg a1 a2 of
+        Some u1 -> (case grind-props-congruent gg b1 b2 of Some u2 -> Some (grind-int-union u1 u2); None -> None)
+        None -> None
+      other -> None
+
+  grind-check-false-fact :: List GrindFact -> Option (List Int)
+  grind-check-false-fact facts = case facts of
+    [] -> None
+    (GrindFact hyp PFalsehood) : rest -> Some (grind-int-add hyp [])
+    other : rest -> grind-check-false-fact rest
+
+  grind-eval-cmp :: Comparison -> Int -> Int -> Bool
+  grind-eval-cmp op a b = case op of
+    Less -> a < b
+    AtMost -> a <= b
+    Greater -> a > b
+    AtLeast -> a >= b
+    Equal -> a == b
+    Unequal -> a /= b
+
+  grind-check-diseq-contra :: GrindGraph -> List GrindFact -> Option (List Int)
+  grind-check-diseq-contra gg facts = case facts of
+    [] -> None
+    (GrindFact hyp (PCompare op a b)) : rest ->
+      (case (grind-lookup-term gg a, grind-lookup-term gg b) of
+        (Some ia, Some ib) ->
+          let ra = grind-find gg ia in
+          let rb = grind-find gg ib in
+          if comparison-equal op Unequal && ra == rb then
+            Some (grind-int-add hyp (grind-explain gg ia ib []))
+          else case (grind-class-const gg ra, grind-class-const gg rb) of
+            (Some (ca, na), Some (cb, nb)) | not (grind-eval-cmp op ca cb) ->
+              Some (grind-int-add hyp (grind-explain gg ib nb (grind-explain gg ia na [])))
+            other -> grind-check-diseq-contra gg rest
+        other -> grind-check-diseq-contra gg rest)
+    other : rest -> grind-check-diseq-contra gg rest
+
+  grind-check-comp-inner :: GrindGraph -> Int -> Proposition -> List GrindFact -> Option (List Int)
+  grind-check-comp-inner gg hyp inner facts = case facts of
+    [] -> None
+    (GrindFact h2 p2) : rest -> case grind-props-congruent gg inner p2 of
+      Some u -> Some (grind-int-add hyp (grind-int-add h2 u))
+      None -> grind-check-comp-inner gg hyp inner rest
+
+  grind-check-comp-contra :: GrindGraph -> List GrindFact -> List GrindFact -> Option (List Int)
+  grind-check-comp-contra gg cur all-facts = case cur of
+    [] -> None
+    (GrindFact hyp (PNegate inner)) : rest ->
+      (case grind-check-comp-inner gg hyp inner all-facts of
+        Some u -> Some u
+        None -> grind-check-comp-contra gg rest all-facts)
+    other : rest -> grind-check-comp-contra gg rest all-facts
+
+  grind-cc-contradiction :: GrindGraph -> List GrindFact -> Option (List Int)
+  grind-cc-contradiction gg facts = case grind-check-false-fact facts of
+    Some u -> Some u
+    None -> case grind-const-contradiction gg of
+      Some u -> Some u
+      None -> case grind-check-diseq-contra gg facts of
+        Some u -> Some u
+        None -> grind-check-comp-contra gg facts facts
+
+  grind-match-fact :: GrindGraph -> List GrindFact -> Proposition -> Option (List Int)
+  grind-match-fact gg facts goal = case facts of
+    [] -> None
+    (GrindFact hyp p) : rest -> case grind-props-congruent gg p goal of
+      Some u -> Some (grind-int-add hyp u)
+      None -> grind-match-fact gg rest goal
+
+  grind-cc-goal :: List PromotedFn -> GrindGraph -> List GrindFact -> Proposition -> Option (List Int)
+  grind-cc-goal proms gg facts goal = case goal of
+    PTruth -> Some []
+    PCompare Equal a b ->
+      (case grind-terms-equiv gg a b of
+        Some u -> Some u
+        None -> grind-match-fact gg facts goal)
+    PCompare Unequal a b ->
+      (case (grind-lookup-term gg a, grind-lookup-term gg b) of
+        (Some ia, Some ib) ->
+          let ra = grind-find gg ia in
+          let rb = grind-find gg ib in
+          (case (grind-class-const gg ra, grind-class-const gg rb) of
+            (Some (ca, na), Some (cb, nb)) | ca /= cb ->
+              Some (grind-explain gg ib nb (grind-explain gg ia na []))
+            other ->
+              if ra /= rb then
+                let (_, g1) = grind-merge ia ib (GJHyp (-1)) gg in
+                let g2 = grind-propagate proms 32 g1 in
+                (case grind-cc-contradiction g2 facts of
+                  Some u -> Some u
+                  None -> grind-match-fact gg facts goal)
+              else grind-match-fact gg facts goal)
+        other -> grind-match-fact gg facts goal)
+    PCompare op a b ->
+      (case (grind-lookup-term gg a, grind-lookup-term gg b) of
+        (Some ia, Some ib) ->
+          let ra = grind-find gg ia in
+          let rb = grind-find gg ib in
+          (case (grind-class-const gg ra, grind-class-const gg rb) of
+            (Some (ca, na), Some (cb, nb)) | grind-eval-cmp op ca cb ->
+              Some (grind-explain gg ib nb (grind-explain gg ia na []))
+            other ->
+              if (comparison-equal op AtMost || comparison-equal op AtLeast) && ra == rb then
+                Some (grind-explain gg ia ib [])
+              else grind-match-fact gg facts goal)
+        other -> grind-match-fact gg facts goal)
+    other -> grind-match-fact gg facts goal
+
+  grind-rewrite-opaque :: GrindGraph -> Arithmetic -> Arithmetic
+  grind-rewrite-opaque gg term = case grind-lookup-term gg term of
+    None -> term
+    Some id -> case grind-term-of gg (grind-find gg id) of
+      Some rep -> rep
+      None -> term
+
+  grind-has-const :: GrindGraph -> Arithmetic -> Bool
+  grind-has-const gg term = case grind-lookup-term gg term of
+    None -> False
+    Some id -> case grind-class-const gg (grind-find gg id) of Some _ -> True; None -> False
+
+  grind-rewrite-arith :: GrindGraph -> Arithmetic -> Arithmetic
+  grind-rewrite-arith gg term = case term of
+    APlus a b -> APlus (grind-rewrite-arith gg a) (grind-rewrite-arith gg b)
+    AMinus a b -> AMinus (grind-rewrite-arith gg a) (grind-rewrite-arith gg b)
+    ATimes a b ->
+      if grind-has-const gg a || grind-has-const gg b then
+        ATimes (grind-rewrite-arith gg a) (grind-rewrite-arith gg b)
+      else grind-rewrite-opaque gg term
+    other -> grind-rewrite-opaque gg term
+
+  grind-rewrite-prop :: GrindGraph -> Proposition -> Proposition
+  grind-rewrite-prop gg p = case p of
+    PCompare op a b -> PCompare op (grind-rewrite-arith gg a) (grind-rewrite-arith gg b)
+    PBoth a b -> PBoth (grind-rewrite-prop gg a) (grind-rewrite-prop gg b)
+    PEither a b -> PEither (grind-rewrite-prop gg a) (grind-rewrite-prop gg b)
+    PNegate a -> PNegate (grind-rewrite-prop gg a)
+    other -> p
+
+  grind-prop-has :: Proposition -> List Proposition -> Bool
+  grind-prop-has p ps = case ps of
+    [] -> False
+    q : rest -> proposition-equal p q || grind-prop-has p rest
+
+  grind-la-hyps-facts :: GrindGraph -> List GrindFact -> List Proposition -> List Proposition
+  grind-la-hyps-facts gg facts acc = case facts of
+    [] -> acc
+    (GrindFact _ p) : rest ->
+      let rp = grind-rewrite-prop gg p in
+      let next = if grind-prop-has rp acc then acc else rp : acc in
+      grind-la-hyps-facts gg rest next
+
+  grind-la-bin-bridges :: GrindGraph -> List (Int, GrindNode) -> List Proposition -> List Proposition
+  grind-la-bin-bridges gg nodes acc = case nodes of
+    [] -> acc
+    (id, GNBin _ _ _) : rest ->
+      let rep = grind-find gg id in
+      if rep == id then grind-la-bin-bridges gg rest acc
+      else case grind-node-of gg rep of
+        Some (GNBin _ _ _) -> grind-la-bin-bridges gg rest acc
+        Some _ ->
+          (case (grind-term-of gg id, grind-term-of gg rep) of
+            (Some tid, Some trep) ->
+              let lhs = grind-rewrite-arith gg tid in
+              if arithmetic-equal lhs trep then grind-la-bin-bridges gg rest acc
+              else
+                let eq = PCompare Equal lhs trep in
+                let next = if grind-prop-has eq acc then acc else eq : acc in
+                grind-la-bin-bridges gg rest next
+            other -> grind-la-bin-bridges gg rest acc)
+        None -> grind-la-bin-bridges gg rest acc
+    other : rest -> grind-la-bin-bridges gg rest acc
+
+  grind-la-hyps :: GrindGraph -> List GrindFact -> List Proposition
+  grind-la-hyps gg facts =
+    let h1 = grind-la-hyps-facts gg facts [] in
+    grind-la-bin-bridges gg (gg.gg-nodes) h1
+
+  grind-la-proves :: List Proposition -> Proposition -> Bool
+  grind-la-proves hyps goal = case prove hyps goal of
+    Some evidence -> check-proof hyps goal evidence
+    None -> False
+
+  grind-collect-arith-reps :: GrindGraph -> Arithmetic -> List Int -> List Int
+  grind-collect-arith-reps gg term acc =
+    let a1 = case grind-lookup-term gg term of
+          Some id -> grind-int-add (grind-find gg id) acc
+          None -> acc in
+    case term of
+      APlus x y -> grind-collect-arith-reps gg y (grind-collect-arith-reps gg x a1)
+      AMinus x y -> grind-collect-arith-reps gg y (grind-collect-arith-reps gg x a1)
+      ATimes x y -> grind-collect-arith-reps gg y (grind-collect-arith-reps gg x a1)
+      ACall _ args -> grind-collect-args-reps gg args a1
+      other -> a1
+
+  grind-collect-args-reps :: GrindGraph -> Arithmetic -> List Int -> List Int
+  grind-collect-args-reps gg args acc = case args of
+    AArgument x rest -> grind-collect-args-reps gg rest (grind-collect-arith-reps gg x acc)
+    other -> acc
+
+  grind-collect-prop-reps :: GrindGraph -> Proposition -> List Int -> List Int
+  grind-collect-prop-reps gg p acc = case p of
+    PCompare _ a b -> grind-collect-arith-reps gg b (grind-collect-arith-reps gg a acc)
+    PBoth a b -> grind-collect-prop-reps gg b (grind-collect-prop-reps gg a acc)
+    PEither a b -> grind-collect-prop-reps gg b (grind-collect-prop-reps gg a acc)
+    PNegate a -> grind-collect-prop-reps gg a acc
+    other -> acc
+
+  grind-collect-hyps-reps :: GrindGraph -> List Proposition -> List Int -> List Int
+  grind-collect-hyps-reps gg hs acc = case hs of
+    [] -> acc
+    h : rest -> grind-collect-hyps-reps gg rest (grind-collect-prop-reps gg h acc)
+
+  grind-collect-const-reps :: GrindGraph -> List (Int, GrindNode) -> List Int -> List Int
+  grind-collect-const-reps gg nodes acc = case nodes of
+    [] -> acc
+    (id, GNConst _) : rest -> grind-collect-const-reps gg rest (grind-int-add (grind-find gg id) acc)
+    other : rest -> grind-collect-const-reps gg rest acc
+
+  grind-collect-interesting :: GrindGraph -> List (Int, GrindNode) -> List Int -> List Int
+  grind-collect-interesting gg nodes acc = case nodes of
+    [] -> acc
+    (_, GNApp _ args) : rest -> grind-collect-interesting gg rest (grind-int-union (grind-find-list gg args) acc)
+    (_, GNBin _ a b) : rest -> grind-collect-interesting gg rest (grind-int-add (grind-find gg a) (grind-int-add (grind-find gg b) acc))
+    other : rest -> grind-collect-interesting gg rest acc
+
+  grind-is-const-or-ctor :: GrindGraph -> Int -> Bool
+  grind-is-const-or-ctor gg id = case grind-node-of gg id of
+    Some (GNConst _) -> True
+    Some (GNCtor _) -> True
+    other -> False
+
+  grind-probe-inner :: Int -> GrindGraph -> List Proposition -> List Int -> Int -> List Int -> List (Int, Int) -> (Int, List (Int, Int))
+  grind-probe-inner probes gg hyps interesting r1 others acc =
+    if probes <= 0 then (0, acc)
+    else case others of
+      [] -> (probes, acc)
+      r2 : rest ->
+        if grind-find gg r1 == grind-find gg r2 then grind-probe-inner probes gg hyps interesting r1 rest acc
+        else if grind-is-const-or-ctor gg r1 && grind-is-const-or-ctor gg r2 then grind-probe-inner probes gg hyps interesting r1 rest acc
+        else if not (grind-int-has r1 interesting || grind-int-has r2 interesting) then grind-probe-inner probes gg hyps interesting r1 rest acc
+        else
+          let next-acc = (case (grind-term-of gg r1, grind-term-of gg r2) of
+            (Some t1, Some t2) ->
+              if grind-la-proves hyps (PCompare Equal t1 t2) then (r1, r2) : acc else acc
+            other -> acc) in
+          grind-probe-inner (probes - 1) gg hyps interesting r1 rest next-acc
+
+  grind-probe-outer :: Int -> GrindGraph -> List Proposition -> List Int -> List Int -> List (Int, Int) -> List (Int, Int)
+  grind-probe-outer probes gg hyps interesting reps acc =
+    if probes <= 0 then acc
+    else case reps of
+      [] -> acc
+      r1 : rest ->
+        let (rem, next-acc) = grind-probe-inner probes gg hyps interesting r1 rest acc in
+        grind-probe-outer rem gg hyps interesting rest next-acc
+
+  grind-merge-la-pairs :: List (Int, Int) -> Bool -> GrindGraph -> (Bool, GrindGraph)
+  grind-merge-la-pairs pairs merged gg = case pairs of
+    [] -> (merged, gg)
+    (r1, r2) : rest ->
+      let (did, g1) = grind-merge r1 r2 (GJLinear []) gg in
+      grind-merge-la-pairs rest (merged || did) g1
+
+  grind-propagate-la :: List PromotedFn -> GrindGraph -> List Proposition -> (Bool, GrindGraph)
+  grind-propagate-la proms gg la-hyps =
+    let reps1 = grind-collect-hyps-reps gg la-hyps [] in
+    let reps = grind-collect-const-reps gg (gg.gg-nodes) reps1 in
+    let interesting = grind-collect-interesting gg (gg.gg-nodes) [] in
+    let found = grind-probe-outer 36 gg la-hyps interesting reps [] in
+    let (merged, g1) = grind-merge-la-pairs found False gg in
+    if merged then (True, grind-propagate proms 32 g1) else (False, gg)
+
+  grind-no-loop :: List PromotedFn -> Int -> GrindGraph -> List GrindFact -> Proposition -> Bool
+  grind-no-loop proms rounds gg facts goal =
+    case grind-cc-contradiction gg facts of
+      Some _ -> True
+      None -> case grind-cc-goal proms gg facts goal of
+        Some _ -> True
+        None ->
+          let direct-or = (case goal of
+            PEither a b -> (case grind-cc-goal proms gg facts a of Some _ -> True; None -> case grind-cc-goal proms gg facts b of Some _ -> True; None -> False)
+            other -> False) in
+          if direct-or then True
+          else
+            let la-hyps = grind-la-hyps gg facts in
+            let rgoal = grind-rewrite-prop gg goal in
+            if grind-la-proves la-hyps rgoal || grind-la-proves la-hyps PFalsehood then True
+            else
+              let or-la = (case goal of
+                PEither a b -> grind-la-proves la-hyps (grind-rewrite-prop gg a) || grind-la-proves la-hyps (grind-rewrite-prop gg b)
+                other -> False) in
+              if or-la then True
+              else if rounds <= 1 then False
+              else
+                let (merged, g1) = grind-propagate-la proms gg la-hyps in
+                if merged then grind-no-loop proms (rounds - 1) g1 facts goal else False
+
+  grind-is-ctor-arith :: Arithmetic -> Bool
+  grind-is-ctor-arith a = case a of
+    AVariable s -> grind-is-ctor-name s
+    other -> False
+
+  grind-pick-or :: List GrindFact -> List GrindFact -> Option (Int, Proposition, Proposition, List GrindFact)
+  grind-pick-or facts prefix = case facts of
+    [] -> None
+    (GrindFact hyp (PEither a b)) : rest -> Some (hyp, a, b, reverse prefix <> rest)
+    f : rest -> grind-pick-or rest (f : prefix)
+
+  grind-pick-ne :: List GrindFact -> List GrindFact -> Option (Int, Proposition, Proposition, List GrindFact)
+  grind-pick-ne facts prefix = case facts of
+    [] -> None
+    (GrindFact hyp (PCompare Unequal a b)) : rest ->
+      if not (grind-is-ctor-arith a || grind-is-ctor-arith b) then
+        Some (hyp, PCompare Less a b, PCompare Less b a, reverse prefix <> rest)
+      else grind-pick-ne rest ((GrindFact hyp (PCompare Unequal a b)) : prefix)
+    f : rest -> grind-pick-ne rest (f : prefix)
+
+  grind-pick-split :: List GrindFact -> Option (Int, Proposition, Proposition, List GrindFact)
+  grind-pick-split facts = case grind-pick-or facts [] of
+    Some found -> Some found
+    None -> grind-pick-ne facts []
+
+  grind-solve-branch :: List PromotedFn -> Int -> Int -> List GrindFact -> Proposition -> (Bool, Int)
+  grind-solve-branch proms depth budget facts raw-goal =
+    let goal = grind-norm-prop raw-goal in
+    case goal of
+      PTruth -> (True, budget)
+      PBoth a b ->
+        let (ok1, b1) = grind-solve-branch proms depth budget facts a in
+        if not ok1 then (False, b1)
+        else grind-solve-branch proms depth b1 facts b
+      other ->
+        let g0 = grind-intern-prop goal (grind-intern-facts facts grind-empty-graph) in
+        let g1 = grind-propagate proms 32 (grind-assert-facts facts g0) in
+        if grind-no-loop proms 4 g1 facts goal then (True, budget)
+        else
+          let (split-ok, b1) = (if depth > 0 && budget > 0 then
+            (case grind-pick-split facts of
+              None -> (False, budget)
+              Some (hyp, left, right, base) ->
+                let (ok1, b-left) = grind-solve-branch proms (depth - 1) (budget - 1) (grind-flatten-fact hyp left base) goal in
+                if not ok1 then (False, b-left)
+                else grind-solve-branch proms (depth - 1) b-left (grind-flatten-fact hyp right base) goal)
+            else (False, budget)) in
+          if split-ok then (True, b1)
+          else
+            let (neg-ok, b2) = (case goal of
+              PNegate inner | b1 > 0 ->
+                let d = if depth < 2 then depth else 2 in
+                grind-solve-branch proms d (b1 - 1) (grind-flatten-fact (-1) inner facts) PFalsehood
+              other -> (False, b1)) in
+            if neg-ok then (True, b2)
+            else case goal of
+              PEither a b ->
+                let (ok-a, b3) = grind-solve-branch proms 0 b2 facts a in
+                if ok-a then (True, b3) else grind-solve-branch proms 0 b3 facts b
+              other -> (False, b2)
+
+  grind-solve :: List PromotedFn -> List Proposition -> Proposition -> Bool
+  grind-solve proms hypotheses goal =
+    let facts = grind-flatten-hyps 0 hypotheses in
+    let (ok, _) = grind-solve-branch proms 4 32 facts goal in ok
+
+  prove-grind-check :: ProofScope -> List Proposition -> UType -> Bool
+  prove-grind-check gamma facts expected = prove-grind-check-with [] gamma facts expected
+
+  prove-grind-check-with :: List PromotedFn -> ProofScope -> List Proposition -> UType -> Bool
+  prove-grind-check-with proms gamma facts expected = case grind-predicate gamma expected of
+    Some goal ->
+      let base = goal-assumptions gamma facts [goal] in
+      let extra = grind-erased-predicates gamma (gamma.proofs) in
+      grind-solve proms (extra <> base) goal
+    None -> False

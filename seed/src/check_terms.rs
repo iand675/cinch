@@ -7376,50 +7376,82 @@ impl Checker {
         crate::simp::simp_discharge(&hyps, goal, &reduce)
     }
 
-    fn grind_discharge(&self, evidence: &Evidence, goal: &PTerm, depth: usize) -> Option<Vec<usize>> {
-        if depth == 0 {
-            return None;
-        }
-        let reduced = self.reduce_prop(goal);
-        if let PTerm::And(a, b) = &reduced {
-            let mut u1 = self.grind_discharge(evidence, a, depth - 1)?;
-            let u2 = self.grind_discharge(evidence, b, depth - 1)?;
-            for i in u2 {
-                if !u1.contains(&i) {
-                    u1.push(i);
+    fn grind_discharge(&self, evidence: &Evidence, goal: &PTerm, _depth: usize) -> Option<Vec<usize>> {
+        let run_grind = |hyps: &[PTerm], g: &PTerm| -> Option<Vec<usize>> {
+            let mut full_hyps = hyps.to_vec();
+            let mut facts = Vec::new();
+            for p in full_hyps.iter().chain(std::iter::once(g)) {
+                self.app_result_facts(p, &mut facts);
+            }
+            for f in facts {
+                let cf = self.canonicalize_promoted_prop(&f);
+                if !full_hyps.contains(&cf) {
+                    full_hyps.push(cf);
                 }
             }
-            return Some(u1);
-        }
-        if let Some(u) = Self::refl_discharge(&reduced)
-            .or_else(|| Self::decide_discharge(&reduced))
-            .or_else(|| {
-                evidence
-                    .items
-                    .iter()
-                    .rposition(|(_, q, _, _)| self.reduce_prop(q) == reduced)
-                    .map(|i| vec![i])
-            })
-            .or_else(|| self.omega_discharge(evidence, goal, &reduced))
-            .or_else(|| self.simp_discharge(evidence, goal, &reduced))
-        {
-            return Some(u);
-        }
-        let (rewritten, mut used) = self.simp_rewrite_goal(evidence, &reduced);
-        if rewritten != reduced {
-            if let Some(more) = self.omega_discharge(evidence, &rewritten, &rewritten) {
-                for i in more {
-                    if !used.contains(&i) {
-                        used.push(i);
+            let mut heads: Vec<(String, usize)> = Vec::new();
+            for p in full_hyps.iter().chain(std::iter::once(g)) {
+                index_heads(p, &mut heads);
+            }
+            let fns = heads
+                .into_iter()
+                .filter_map(|(h, k)| self.fn_int_sort(&h, k).map(|s| (h, k, s)))
+                .collect();
+            let sorts = Sorts {
+                vars: evidence.sorts.clone(),
+                values: evidence.value_sorts.clone(),
+                fns,
+            };
+            crate::grind::grind_solve_with_eval(
+                &full_hyps,
+                evidence.items.len(),
+                g,
+                &sorts,
+                &|t| {
+                    let r = self.reduce_idx(t);
+                    if r != *t {
+                        return Some(self.canonicalize_promoted_idx(&r));
                     }
-                }
+                    if let ITerm::App(f, args) = t {
+                        if let ITerm::Fn(name) = f.as_ref() {
+                            let fam_name = format!("fn:{name}");
+                            let ty_args: Vec<Ty> =
+                                args.iter().map(|a| Ty::Idx(Box::new(a.clone()))).collect();
+                            let raw = ITerm::TyFamily(fam_name.into(), ty_args);
+                            let resolved = self.uni.resolve_idx(&raw);
+                            if resolved != raw {
+                                return Some(self.canonicalize_promoted_idx(&resolved));
+                            }
+                        }
+                    }
+                    None
+                },
+            )
+        };
+
+        let canon_goal = self.canonicalize_promoted_prop(goal);
+        let mut canon_hyps: Vec<PTerm> = evidence
+            .items
+            .iter()
+            .map(|(_, q, _, _)| self.canonicalize_promoted_prop(q))
+            .collect();
+        canon_hyps.extend(
+            evidence
+                .refined
+                .iter()
+                .map(|r| self.canonicalize_promoted_prop(r)),
+        );
+        if let Some(used) = run_grind(&canon_hyps, &canon_goal) {
+            return Some(used);
+        }
+
+        // Fall back to delta/iota-reduced forms (e.g. SizeOf, concrete helper unfolding).
+        let reduced_goal = self.reduce_prop(&canon_goal);
+        let reduced_hyps: Vec<PTerm> = canon_hyps.iter().map(|h| self.reduce_prop(h)).collect();
+        if reduced_goal != canon_goal || reduced_hyps != canon_hyps {
+            if let Some(used) = run_grind(&reduced_hyps, &reduced_goal) {
                 return Some(used);
             }
-        }
-        if let PTerm::Or(a, b) = &reduced {
-            return self
-                .grind_discharge(evidence, a, depth - 1)
-                .or_else(|| self.grind_discharge(evidence, b, depth - 1));
         }
         None
     }

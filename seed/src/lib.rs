@@ -19,6 +19,7 @@ pub mod codegen;
 pub mod coretext;
 pub mod doc_html;
 pub mod doc_search;
+pub mod grind;
 pub mod highlight;
 pub mod core;
 pub mod driver;

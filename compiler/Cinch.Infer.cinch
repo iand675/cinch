@@ -1965,7 +1965,8 @@ module Cinch.Infer where
 
   source-constructor-arrow :: TypeContext -> String -> Option UType
   source-constructor-arrow kinds name =
-    if starts-with-i-dot name then
+    if name == "True" || name == "False" then Some (primitive-type "Bool")
+    else if starts-with-i-dot name then
       (case export-global name of
         Ok identity -> imported-constructor-arrow kinds (nominal-owner identity) identity (context-aliases kinds)
         Err message -> None)
@@ -1973,6 +1974,7 @@ module Cinch.Infer where
 
   constructor-operand-carrier :: TypeContext -> List (String, UType) -> TypeExpr -> Option UType
   constructor-operand-carrier kinds locals syntax = case syntax of
+    TName at name | name == "True" || name == "False" -> Some (primitive-type "Bool")
     TApp sp (TName at name) (TArg arg input (TArgsEnd end)) -> (case lookup-local name locals of
       None -> (case source-constructor-arrow kinds name of
         Some (UFun field result) -> Some result
@@ -8962,9 +8964,8 @@ module Cinch.Infer where
                else None)
             else if first == "grind" then
               (if reflexive-equality goal then Some (CProofRefl at goal)
-               else case prove-erased-goal scope facts goal False of
-                 Some evidence -> Some (CProofSearch at goal False evidence)
-                 None -> None)
+               else if prove-grind-check-with (st.promoted) scope facts goal then Some (CProofComb at goal "grind" (CArgumentsEnd at))
+               else None)
             else if first == "omega" then
               (case prove-omega-erased-goal scope facts goal of
                 Some evidence -> Some (CProofSearch at goal False evidence)
