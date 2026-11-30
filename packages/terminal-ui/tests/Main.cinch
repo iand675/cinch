@@ -1,0 +1,1441 @@
+-- | Comprehensive runtime test suite for `cinch/terminal-ui` covering all 30 modules
+-- and Prelude's pipeline operator `(|>)`.
+module Main where
+
+  import Algebra.Arithmetic
+  import Data.Bool
+  import Data.Bytes
+  import Data.Char
+  import Data.Int
+  import Data.List
+  import Data.Machine
+  import Data.Nat
+  import Data.Option
+  import Data.Result
+  import Data.String
+  import Effect.Test
+  import Image.Gif (gif, gif-frame, gif-encode, gif-encode-all, GifLoopForever, GifDisposalNone, GifDisposalBackground)
+  import Image.Jpeg (jpeg-encode)
+  import Image.Png (png-encode)
+  import Image.Raster (PixelFormat, Rgb8, Indexed, raster)
+  import Relation.Eq
+  import Relation.Ord
+  import Text.Show
+  import TerminalUi
+
+  str-contains :: String -> String -> Bool
+  str-contains hay needle =
+    let hlen = string-length hay in
+    let nlen = string-length needle in
+    if nlen == 0 then True
+    else if nlen > hlen then False
+    else contains-loop hay needle 0 hlen nlen
+
+  contains-loop :: String -> String -> Nat -> Nat -> Nat -> Bool
+  contains-loop hay needle i hlen nlen =
+    if i + nlen > hlen then False
+    else if string-slice hay i (i + nlen) == needle then True
+    else contains-loop hay needle (i + 1) hlen nlen
+
+  -- ------------------------------------------------------------------
+  -- 1. Prelude pipeline operator (|>)
+  -- ------------------------------------------------------------------
+
+  test-pipeline :: Unit -> List Check
+  test-pipeline u =
+    let r = (10 :: Nat) |> (\x -> x + 5) |> (\x -> x * 2) in
+    [ assert-eq "pipeline-chain" (30 :: Nat) r
+    , assert-eq "pipeline-style" (True) (style-new |> style-bold True |> (\s -> s.s-bold))
+    ]
+
+  -- ------------------------------------------------------------------
+  -- 2. Color profiles, hex, downsampling, gradients, adaptive colors
+  -- ------------------------------------------------------------------
+
+  test-color :: Unit -> List Check
+  test-color u =
+    let parsed6 = color-hex "#FF8000" in
+    let parsed3 = color-hex "#f0a" in
+    let bad = color-hex "zzzzzz" in
+    let p-no = profile-from-env True (Some "1") None (Some "truecolor") (Some "xterm-256color") in
+    let p-tc = profile-from-env True None None (Some "truecolor") (Some "xterm-256color") in
+    let p256 = profile-from-env True None None None (Some "xterm-256color") in
+    let p-notty = profile-from-env False None None (Some "truecolor") (Some "xterm-256color") in
+    let p-force = profile-from-env False None (Some "1") (Some "truecolor") (Some "xterm-256color") in
+    let adap = color-adaptive color-black color-white in
+    let grad = color-gradient (color-rgb 0 0 0) (color-rgb 100 200 50) 5 in
+    let mid = color-lerp (color-rgb 0 0 0) (color-rgb 100 200 50) 500 in
+    [ assert "hex-6" (case parsed6 of Some (RgbColor 255 128 0) -> True; _ -> False)
+    , assert "hex-3" (case parsed3 of Some (RgbColor 255 0 170) -> True; _ -> False)
+    , assert "hex-bad" (case bad of None -> True; _ -> False)
+    , assert "prof-no-color" (profile-eq p-no ProfileAscii)
+    , assert "prof-truecolor" (profile-eq p-tc ProfileTrueColor)
+    , assert "prof-256" (profile-eq p256 ProfileAnsi256)
+    , assert "prof-notty" (profile-eq p-notty ProfileAscii)
+    , assert "prof-force" (profile-eq p-force ProfileTrueColor)
+    , assert "adaptive-light" (color-eq (color-resolve ProfileTrueColor theme-light-bg adap) color-black)
+    , assert "adaptive-dark" (color-eq (color-resolve ProfileTrueColor theme-dark-bg adap) color-white)
+    , assert "downsample-256" (rgb-to-ansi256 255 0 0 == 196)
+    , assert "downsample-16" (rgb-to-ansi16 255 0 0 == 9)
+    , assert "lerp-mid" (case mid of RgbColor 50 100 25 -> True; _ -> False)
+    , assert-eq "gradient-len" (5 :: Nat) (list-length grad)
+    , assert-eq "sgr-fg-true" "38;2;10;20;30" (color-sgr-fg ProfileTrueColor theme-dark-bg (color-rgb 10 20 30))
+    , assert-eq "sgr-fg-ascii" "" (color-sgr-fg ProfileAscii theme-dark-bg (color-rgb 10 20 30))
+    ]
+
+  -- ------------------------------------------------------------------
+  -- 3. Unicode width & ANSI stripping/truncation/wrapping
+  -- ------------------------------------------------------------------
+
+  test-width-and-ansi :: Unit -> List Check
+  test-width-and-ansi u =
+    let styled = style-apply-inline (style-new |> style-fg color-red |> style-bold True) "Hello世界!" in
+    let plain = strip-ansi styled in
+    let trunc = ansi-truncate 7 "…" styled in
+    let wrapped = ansi-word-wrap 10 "alpha beta gamma delta" in
+    let link = hyperlink "https://cinch.systems" "Cinch" in
+    [ assert-eq "ascii-width" (5 :: Nat) (string-width "hello")
+    , assert-eq "cjk-width" (4 :: Nat) (string-width "世界")
+    , assert-eq "strip-ansi" "Hello世界!" plain
+    , assert-eq "visible-width-ansi" (10 :: Nat) (visible-width styled)
+    , assert-eq "trunc-width" (6 :: Nat) (visible-width trunc)
+    , assert-eq "trunc-plain" "Hello…" (strip-ansi trunc)
+    , assert "trunc-resets" (str-contains trunc sgr-reset)
+    , assert-eq "wrap-lines" (3 :: Nat) (list-length (split-lines wrapped))
+    , assert-eq "pad-center" (8 :: Nat) (visible-width (ansi-pad-center 8 "hi"))
+    , assert-eq "hyperlink-plain" "Cinch" (strip-ansi link)
+    ]
+
+  -- ------------------------------------------------------------------
+  -- 4. Harmonica Spring physics
+  -- ------------------------------------------------------------------
+
+  step-spring :: Spring -> Nat -> F64 -> F64 -> F64 -> (F64, F64)
+  step-spring sp n pos vel goal =
+    if n == 0 then (pos, vel)
+    else case spring-update sp pos vel goal of
+      (p1, v1) -> step-spring sp (saturating-sub n 1) p1 v1 goal
+
+  test-spring :: Unit -> List Check
+  test-spring u =
+    let sp-crit = spring-new (fps-delta 60) (i64-to-f64 10) (i64-to-f64 1) in
+    let sp-under = spring-new (fps-delta 60) (i64-to-f64 12) (div-f64 (i64-to-f64 1) (i64-to-f64 2)) in
+    let sp-over = spring-new (fps-delta 60) (i64-to-f64 10) (i64-to-f64 2) in
+    let goal = i64-to-f64 100 in
+    let eps = div-f64 (i64-to-f64 1) (i64-to-f64 10) in
+    let (p1, v1) = step-spring sp-crit 180 (i64-to-f64 0) (i64-to-f64 0) goal in
+    let (p2, v2) = step-spring sp-under 240 (i64-to-f64 0) (i64-to-f64 0) goal in
+    let (p3, v3) = step-spring sp-over 360 (i64-to-f64 0) (i64-to-f64 0) goal in
+    [ assert "spring-crit-settled" (spring-is-settled p1 v1 goal eps)
+    , assert "spring-under-settled" (spring-is-settled p2 v2 goal eps)
+    , assert "spring-over-settled" (spring-is-settled p3 v3 goal eps)
+    ]
+
+  -- ------------------------------------------------------------------
+  -- 5. Ratatui Layout & Constraint Solver
+  -- ------------------------------------------------------------------
+
+  test-layout :: Unit -> List Check
+  test-layout u =
+    let area = rect-new 0 0 100 30 in
+    let (top, mid, bot) = layout-split3 Vertical (Fixed 3) (Fill 1) (Fixed 2) area in
+    let hsplit = layout-horizontal [Percentage 25, Fill 1, Fill 2] |> layout-spacing 1 in
+    let cols = layout-split hsplit (rect-new 0 0 100 10) in
+    let w0 = case nth 0 cols of Some r -> r.width; None -> 0 in
+    let w1 = case nth 1 cols of Some r -> r.width; None -> 0 in
+    let w2 = case nth 2 cols of Some r -> r.width; None -> 0 in
+    let centered = rect-centered 20 10 area in
+    [ assert-eq "top-h" (3 :: Nat) top.height
+    , assert-eq "mid-h" (25 :: Nat) mid.height
+    , assert-eq "bot-y" (28 :: Nat) bot.y
+    , assert-eq "bot-h" (2 :: Nat) bot.height
+    , assert-eq "hsplit-sum" (98 :: Nat) (w0 + w1 + w2)
+    , assert "hsplit-fill-ratio" (w2 >= saturating-sub (w1 * 2) 1)
+    , assert-eq "centered-x" (40 :: Nat) centered.x
+    , assert-eq "centered-y" (10 :: Nat) centered.y
+    ]
+
+  -- ------------------------------------------------------------------
+  -- 6. Lipgloss Style, Borders, Join, Place & Ratatui Buffer Diff
+  -- ------------------------------------------------------------------
+
+  test-style-and-buffer :: Unit -> List Check
+  test-style-and-buffer u =
+    let card = style-new
+          |> style-border border-rounded
+          |> style-border-title "Cinch"
+          |> style-padding-xy 1 0
+          |> style-width 14
+          |> style-align-h align-center
+          |> style-fg (color-hex-or "#50FA7B")
+    in
+    let rendered = style-render card "Hello" in
+    let plain = strip-ansi rendered in
+    let side = join-horizontal align-top ["AA\nBB", "  ", "11\n22\n33"] in
+    let placed = place 10 3 align-center align-middle "OK" in
+    let b1 = buf-new 20 5 |> buf-draw-ansi (rect-new 0 0 20 5) rendered in
+    let b2 = buf-set-string 1 1 "World" (style-new |> style-bold True) b1 in
+    let same-diff = buf-diff-ansi (Some b1) b1 in
+    let delta-diff = buf-diff-ansi (Some b1) b2 in
+    [ assert "card-rounded" (str-contains plain "╭" && str-contains plain "╯")
+    , assert "card-title" (str-contains plain "Cinch")
+    , assert "card-body" (str-contains plain "Hello")
+    , assert-eq "join-horiz-lines" (3 :: Nat) (list-length (split-lines side))
+    , assert-eq "place-lines" (3 :: Nat) (list-length (split-lines placed))
+    , assert-eq "place-width" (10 :: Nat) (max-line-width placed)
+    , assert "buf-plain-has-hello" (str-contains (buf-to-plain b1) "Hello")
+    , assert-eq "diff-unchanged-minimal" (string-concat sync-output-begin sync-output-end) same-diff
+    , assert "diff-changed-has-world" (str-contains (strip-ansi delta-diff) "World")
+    ]
+
+  -- ------------------------------------------------------------------
+  -- 7. Event Byte-Stream Parser
+  -- ------------------------------------------------------------------
+
+  test-events :: Unit -> List Check
+  test-events u =
+    let raw = string-to-bytes "a\u{3}\u{1b}[A\u{1b}[1;5C\u{1b}[<0;10;5M\u{1b}[200~hi there\u{1b}[201~\u{1b}[I\u{1b}[97;5u" in
+    let evs = parse-events raw in
+    let is-char-a = case nth 0 evs of Some (EventKey ke) -> key-event-to-string ke == "a"; _ -> False in
+    let is-ctrl-c = case nth 1 evs of Some (EventKey ke) -> key-event-to-string ke == "ctrl+c"; _ -> False in
+    let is-up = case nth 2 evs of Some (EventKey ke) -> key-event-to-string ke == "up"; _ -> False in
+    let is-ctrl-right = case nth 3 evs of Some (EventKey ke) -> key-event-to-string ke == "ctrl+right"; _ -> False in
+    let is-mouse = case nth 4 evs of
+          Some (EventMouse me) -> me.me-x == 9 && me.me-y == 4
+          _ -> False
+    in
+    let is-paste = case nth 5 evs of Some (EventPaste s) -> s == "hi there"; _ -> False in
+    let is-focus = case nth 6 evs of Some (EventFocus True) -> True; _ -> False in
+    let is-kitty = case nth 7 evs of Some (EventKey ke) -> key-event-to-string ke == "ctrl+a"; _ -> False in
+    [ assert-eq "event-count" (8 :: Nat) (list-length evs)
+    , assert "ev-a" is-char-a
+    , assert "ev-ctrl-c" is-ctrl-c
+    , assert "ev-up" is-up
+    , assert "ev-ctrl-right" is-ctrl-right
+    , assert "ev-sgr-mouse" is-mouse
+    , assert "ev-paste" is-paste
+    , assert "ev-focus" is-focus
+    , assert "ev-kitty-u" is-kitty
+    ]
+
+  -- ------------------------------------------------------------------
+  -- 8. Bubble Tea App + Headless teatest Harness
+  -- ------------------------------------------------------------------
+
+  data CounterMsg where
+    Inc :: CounterMsg
+    Ticked :: Nat -> CounterMsg
+    SetW :: Nat -> CounterMsg
+    QuitApp :: CounterMsg
+
+  record CounterModel where
+    cm-count :: Nat
+    cm-ticks :: Nat
+    cm-width :: Nat
+
+  counter-app :: App CounterModel CounterMsg
+  counter-app = app-new
+    ( CounterModel { cm-count = 0, cm-ticks = 0, cm-width = 0 }
+    , cmd-batch [cmd-set-title "Counter", cmd-println "boot", cmd-tick 100 Ticked]
+    )
+    (\msg m -> case msg of
+      Inc -> (CounterModel { cm-count = m.cm-count + 1, cm-ticks = m.cm-ticks, cm-width = m.cm-width }, cmd-none)
+      Ticked _ -> (CounterModel { cm-count = m.cm-count, cm-ticks = m.cm-ticks + 1, cm-width = m.cm-width }, cmd-tick 100 Ticked)
+      SetW w -> (CounterModel { cm-count = m.cm-count, cm-ticks = m.cm-ticks, cm-width = w }, cmd-none)
+      QuitApp -> (m, cmd-quit))
+    (\ev -> case ev of
+      EventKey ke ->
+        if key-event-to-string ke == "+" then Some Inc
+        else if key-event-to-string ke == "q" then Some QuitApp
+        else None
+      EventResize w _ -> Some (SetW w)
+      _ -> None)
+    (\m -> view-text (string-concat "Count=" (nat-to-string m.cm-count)))
+
+  test-bubbletea :: Unit -> List Check
+  test-bubbletea u =
+    let tp = test-program-new 80 24 counter-app
+          |> test-send-char '+'
+          |> test-send-char '+'
+          |> test-advance-ms 100
+          |> test-advance-ms 100
+          |> test-resize 120 40
+    in
+    let m = test-model tp in
+    let tp-done = test-send-char 'q' tp in
+    [ assert-eq "tea-count" (2 :: Nat) m.cm-count
+    , assert-eq "tea-ticks" (2 :: Nat) m.cm-ticks
+    , assert-eq "tea-width" (120 :: Nat) m.cm-width
+    , assert-eq "tea-title" "Counter" (test-title tp)
+    , assert-eq "tea-printed" (1 :: Nat) (list-length (test-printed-lines tp))
+    , assert "tea-view" (test-view-contains "Count=2" tp)
+    , assert "tea-not-quit" (not (test-is-quit tp))
+    , assert "tea-quit" (test-is-quit tp-done)
+    ]
+
+  -- ------------------------------------------------------------------
+  -- 9. Bubbles: Key/Help, Tree/List, Table, Spinner, Paginator, Timer, Progress
+  -- ------------------------------------------------------------------
+
+  test-bubbles-core :: Unit -> List Check
+  test-bubbles-core u =
+    let kb-quit = key-binding-with-help ["q", "ctrl+c"] "q" "quit" in
+    let kb-up = key-binding-with-help ["up", "k"] "↑/k" "move up" in
+    let help-s = strip-ansi (help-short-view help-new [kb-up, kb-quit]) in
+    let bl = list-view-new [list-text "One", list-sub "Two" [list-text "Sub"]]
+          |> list-view-enumerator enum-roman
+          |> list-view-render
+          |> strip-ansi
+    in
+    let tr = tree-root "root" [tree-leaf "a", tree-root "b" [tree-leaf "c"]]
+          |> tree-render-with tree-enum-rounded
+          |> strip-ansi
+    in
+    let stbl = static-table-new ["Name", "Role"] [["Alice", "Admin"], ["Bob", "Dev"]]
+          |> static-table-render
+          |> strip-ansi
+    in
+    let itbl = table-new [table-col "ID" 4, table-col "Item" 10] [["1", "Apple"], ["2", "Banana"], ["3", "Cherry"]]
+          |> table-height 2
+          |> table-update (EventKey (key-event KeyDown mods-none))
+          |> table-update (EventKey (key-event KeyDown mods-none))
+    in
+    let sp = spinner-new spinner-mini-dot |> spinner-tick |> spinner-tick in
+    let pg = paginator-new |> paginator-per-page 3 |> paginator-set-total-items 10 |> paginator-next in
+    let sw = stopwatch-new 100 |> stopwatch-start |> stopwatch-tick 1250 in
+    let tm = timer-new 500 100 |> timer-tick 300 |> timer-tick 300 in
+    let pr = progress-new |> progress-width 30 |> progress-set-percent 500 in
+    [ assert "key-match-q" (key-matches (key-char 'q') kb-quit)
+    , assert "key-match-ctrl-c" (key-matches (key-ctrl 'c') kb-quit)
+    , assert "help-has-quit" (str-contains help-s "quit")
+    , assert "list-roman" (str-contains bl "II. Two")
+    , assert "tree-rounded" (str-contains tr "╰── b" && str-contains tr "╰── c")
+    , assert "static-table" (str-contains stbl "Alice" && str-contains stbl "Bob")
+    , assert-eq "interactive-table-cursor" (2 :: Nat) (table-cursor itbl)
+    , assert-eq "spinner-frame-2" "⠹" (spinner-frame sp)
+    , assert-eq "paginator-view" "2/4" (paginator-view pg)
+    , assert-eq "stopwatch-view" "1.2s" (stopwatch-view sw)
+    , assert "timer-timed-out" (timer-timed-out tm)
+    , assert-eq "progress-pct" (50 :: Nat) (progress-percent pr)
+    , assert "progress-view-50" (str-contains (strip-ansi (progress-view pr)) "50%")
+    ]
+
+  -- ------------------------------------------------------------------
+  -- 10. Bubbles Interactive: Viewport, TextInput, TextArea, List, FilePicker
+  -- ------------------------------------------------------------------
+
+  test-bubbles-interactive :: Unit -> List Check
+  test-bubbles-interactive u =
+    let vp = viewport-new 20 3
+          |> viewport-set-content "L1\nL2\nL3\nL4\nL5\nL6"
+          |> viewport-line-down 2
+    in
+    let ti = textinput-new
+          |> textinput-suggestions ["cinch-lang", "cinch-ui"]
+          |> textinput-update (EventKey (key-char 'c'))
+          |> textinput-update (EventKey (key-char 'i'))
+          |> textinput-update (EventKey (key-event KeyTab mods-none))
+    in
+    let ta = textarea-new
+          |> textarea-update (EventKey (key-char 'h'))
+          |> textarea-update (EventKey (key-char 'i'))
+          |> textarea-update (EventKey (key-event KeyEnter mods-none))
+          |> textarea-update (EventKey (key-char '!'))
+    in
+    let lm = list-new "Fruits" [select-item "Apple" "Red", select-item "Apricot" "Orange", select-item "Banana" "Yellow"]
+          |> list-update (EventKey (key-char '/'))
+          |> list-update (EventKey (key-char 'b'))
+          |> list-update (EventKey (key-char 'n'))
+          |> list-update (EventKey (key-event KeyEnter mods-none))
+    in
+    let fp = filepicker-new "/tmp"
+          |> filepicker-allowed-exts [".cinch"]
+          |> filepicker-with-entries [file-entry ".hidden.cinch" False 10, file-entry "README.md" False 200, file-entry "App.cinch" False 2048]
+          |> filepicker-update (EventKey (key-event KeyEnter mods-none))
+    in
+    [ assert-eq "vp-offset" (2 :: Nat) (viewport-offset vp)
+    , assert "vp-view-has-L3" (str-contains (strip-ansi (viewport-view vp)) "L3")
+    , assert-eq "ti-autocomplete" "cinch-lang" (textinput-value ti)
+    , assert-eq "ta-lines" (2 :: Nat) (textarea-line-count ta)
+    , assert-eq "ta-value" "hi\n!" (textarea-value ta)
+    , assert-eq "list-filtered-count" (1 :: Nat) (list-length (list-visible-items lm))
+    , assert "list-filtered-banana" (case list-selected-item lm of Some it -> it.si-title == "Banana"; None -> False)
+    , assert "fp-picked-cinch" (case filepicker-picked-path fp of Some p -> p == "/tmp/App.cinch"; None -> False)
+    , assert-eq "fp-size-fmt" "2.0 KB" (format-file-size 2048)
+    ]
+
+  -- ------------------------------------------------------------------
+  -- 11. Ratatui Widgets, Braille Canvas, Glamour Markdown, Huh Form, Log
+  -- ------------------------------------------------------------------
+
+  test-ratatui-and-highlevel :: Unit -> List Check
+  test-ratatui-and-highlevel u =
+    let cv = canvas-new 10 5
+          |> canvas-line 0 0 19 19 color-green
+          |> canvas-circle 10 10 6 color-cyan
+    in
+    let cv-plain = strip-ansi (canvas-render cv) in
+    let spk = strip-ansi (sparkline-view (sparkline-new [0, 2, 4, 8])) in
+    let bc = strip-ansi (barchart-view 5 (barchart-new [bar-item "A" 10 color-red, bar-item "B" 20 color-blue])) in
+    let tbs = tabs-new ["Home", "Logs", "Help"] |> tabs-next in
+    let modal-buf = buf-new 30 10 |> modal-draw 20 5 "Alert" "Saved!" (style-new |> style-fg color-green) in
+    let md = markdown-render "# Title\n\nHello **world** and `code`!\n\n- [x] Done\n\n| A | B |\n|---|---|\n| 1 | 2 |" in
+    let md-plain = strip-ansi md in
+    let form0 = form-new
+          [ form-group "Setup"
+              [ field-input "name" "Your name"
+              , field-select "lang" "Language" [form-option "Cinch" "cinch", form-option "Rust" "rust"]
+              , field-confirm "ok" "Proceed?" "Yes" "No" True
+              ]
+          ]
+    in
+    let form1 = form0
+          |> form-update (EventKey (key-char 'I'))
+          |> form-update (EventKey (key-char 'a'))
+          |> form-update (EventKey (key-char 'n'))
+          |> form-update (EventKey (key-event KeyEnter mods-none))
+          |> form-update (EventKey (key-event KeyEnter mods-none))
+          |> form-update (EventKey (key-event KeyEnter mods-none))
+    in
+    let lg-txt = logger-new |> logger-prefix "ui" |> logger-level LogInfo |> logger-profile ProfileAscii in
+    let lg-json = logger-new |> logger-format LogFormatJson |> logger-timestamp (Some "2026-11-29T12:00:00Z") in
+    let filtered = log-format lg-txt LogDebug "hidden" Nil in
+    let info-line = log-format lg-txt LogInfo "ready" [("port", "8080")] in
+    let json-line = log-format lg-json LogWarn "slow" [("ms", "42")] in
+    [ assert "canvas-nonempty" (string-length cv-plain > 10)
+    , assert-eq "sparkline-glyphs" " ▂▄█" spk
+    , assert "barchart-labels" (str-contains bc "A" && str-contains bc "20")
+    , assert-eq "tabs-next" (1 :: Nat) (tabs-selected tbs)
+    , assert "modal-renders" (str-contains (buf-to-plain modal-buf) "Alert" && str-contains (buf-to-plain modal-buf) "Saved!")
+    , assert "md-content" (str-contains md-plain "Title" && str-contains md-plain "world" && str-contains md-plain "☑ Done")
+    , assert "form-complete" (form-is-complete form1)
+    , assert "form-name" (case form-get-string "name" form1 of Some s -> s == "Ian"; _ -> False)
+    , assert "form-select" (case form-get-string "lang" form1 of Some s -> s == "cinch"; _ -> False)
+    , assert "form-confirm" (case form-get-bool "ok" form1 of Some True -> True; _ -> False)
+    , assert "log-filtered" (case filtered of None -> True; _ -> False)
+    , assert "log-text" (case info-line of Some s -> str-contains s "INFO ui: ready port=8080"; _ -> False)
+    , assert "log-json" (case json-line of Some s -> str-contains s "\"level\":\"warn\"" && str-contains s "\"ms\":\"42\""; _ -> False)
+    ]
+
+  -- ------------------------------------------------------------------
+  -- 12. UAX #29 Extended Grapheme Clusters (Emoji ZWJ, flags, keycaps, VS16)
+  -- ------------------------------------------------------------------
+
+  test-graphemes :: Unit -> List Check
+  test-graphemes _u =
+    let family = "\u{1f468}\u{200d}\u{1f469}\u{200d}\u{1f467}\u{200d}\u{1f466}" in -- 👨‍👩‍👧‍👦
+    let flag = "\u{1f1fa}\u{1f1f8}" in -- 🇺🇸
+    let wave-skin = "\u{1f44b}\u{1f3fd}" in -- 👋🏽
+    let keycap = "1\u{fe0f}\u{20e3}" in -- 1️⃣
+    let accent = "e\u{0301}" in -- é (decomposed)
+    let styled-fam = style-apply-inline (style-new |> style-fg color-cyan) (string-concat "Hi " family) in
+    let b = buf-new 10 2 |> buf-set-string 0 0 (string-concat family "!") style-new in
+    let c0 = buf-get 0 0 b in
+    let c1 = buf-get 1 0 b in
+    let c2 = buf-get 2 0 b in
+    [ assert-eq "grapheme-zwj-count" (1 :: Nat) (grapheme-count family)
+    , assert-eq "grapheme-zwj-width" (2 :: Nat) (string-width family)
+    , assert-eq "grapheme-flag-count" (1 :: Nat) (grapheme-count flag)
+    , assert-eq "grapheme-flag-width" (2 :: Nat) (string-width flag)
+    , assert-eq "grapheme-skin-count" (1 :: Nat) (grapheme-count wave-skin)
+    , assert-eq "grapheme-skin-width" (2 :: Nat) (string-width wave-skin)
+    , assert-eq "grapheme-keycap-count" (1 :: Nat) (grapheme-count keycap)
+    , assert-eq "grapheme-keycap-width" (2 :: Nat) (string-width keycap)
+    , assert-eq "grapheme-combining-count" (1 :: Nat) (grapheme-count accent)
+    , assert-eq "grapheme-combining-width" (1 :: Nat) (string-width accent)
+    , assert-eq "ansi-visible-width-zwj" (5 :: Nat) (visible-width styled-fam)
+    , assert-eq "ansi-trunc-zwj" (string-concat "Hi " family) (strip-ansi (ansi-truncate 5 "" styled-fam))
+    , assert-eq "buf-zwj-glyph" family c0.c-symbol
+    , assert "buf-zwj-continuation" c1.c-skip
+    , assert-eq "buf-zwj-after" "!" c2.c-symbol
+    ]
+
+  -- ------------------------------------------------------------------
+  -- 13. Cross-OS TermCapabilities & OSC 11 Dark/Light Auto-Detection
+  -- ------------------------------------------------------------------
+
+  test-capabilities-and-osc11 :: Unit -> List Check
+  test-capabilities-and-osc11 _u =
+    let dark-rgb = parse-osc11-rgb "\u{1b}]11;rgb:1e1e/1e1e/2e2e\u{7}" in
+    let light-rgb = parse-osc11-rgb "\u{1b}]11;rgb:ffff/fafa/f0f0\u{1b}\\" in
+    let th-dark = theme-from-colorfgbg (Some "15;0") in
+    let th-light = theme-from-colorfgbg (Some "0;15") in
+    let kitty-caps = capabilities-from-env True None None None (Some "xterm-kitty") (Some "kitty") (Some "1") None None (Some "en_US.UTF-8") (Some "15;0") in
+    let wt-caps = capabilities-from-env True None None None None None None None (Some "guid-123") (Some "en_US.UTF-8") None in
+    let dumb-caps = capabilities-from-env True None None None (Some "dumb") None None None None (Some "C") None in
+    [ assert "osc11-parse-dark" (case dark-rgb of Some (r, g, b) -> r == 30 && g == 30 && b == 46 && is-dark-rgb r g b; None -> False)
+    , assert "osc11-parse-light" (case light-rgb of Some (r, g, b) -> r == 255 && g == 250 && b == 240 && not (is-dark-rgb r g b); None -> False)
+    , assert "colorfgbg-dark" (case th-dark of Some th -> color-eq (color-resolve ProfileTrueColor th (color-adaptive color-black color-white)) color-white; None -> False)
+    , assert "colorfgbg-light" (case th-light of Some th -> color-eq (color-resolve ProfileTrueColor th (color-adaptive color-black color-white)) color-black; None -> False)
+    , assert "caps-kitty-graphics" (kitty-caps.tc-kitty-graphics && kitty-caps.tc-kitty-keyboard && kitty-caps.tc-osc52)
+    , assert "caps-wt-sixel" (wt-caps.tc-sixel && wt-caps.tc-osc52 && not wt-caps.tc-kitty-graphics)
+    , assert "caps-dumb-minimal" (not dumb-caps.tc-sync-output && not dumb-caps.tc-mouse && not dumb-caps.tc-unicode)
+    ]
+
+  -- ------------------------------------------------------------------
+  -- 14. BubbleZone Mouse Hit-Testing (Rects & Inline Lipgloss Markers)
+  -- ------------------------------------------------------------------
+
+  test-zones :: Unit -> List Check
+  test-zones _u =
+    let zm0 = zone-new
+          |> zone-register "bg" (rect-new 0 0 40 10)
+          |> zone-register "ok" (rect-new 5 2 8 3)
+    in
+    let view-marked = join-lines
+          [ "Header"
+          , string-concat-all ["  ", zone-mark "btn-a" "[Alpha]", "  ", zone-mark "btn-b" "[Beta]"]
+          ]
+    in
+    case zone-scan view-marked of
+      (clean, zm-inline) ->
+        let click-a = mouse-event 4 1 MouseLeft MousePress mods-none in
+        let click-b = mouse-event 12 1 MouseLeft MousePress mods-none in
+        let click-miss = mouse-event 0 0 MouseLeft MousePress mods-none in
+        [ assert "zone-zorder-hit-ok" (case zone-hit 6 3 zm0 of Some z -> z == "ok"; None -> False)
+        , assert "zone-hit-bg" (case zone-hit 1 1 zm0 of Some z -> z == "bg"; None -> False)
+        , assert "zone-miss-outside" (case zone-hit 50 50 zm0 of None -> True; Some _ -> False)
+        , assert "zone-scan-strips-osc" (not (str-contains clean "8888"))
+        , assert "zone-scan-preserves-text" (str-contains clean "[Alpha]  [Beta]")
+        , assert "zone-inline-hit-a" (zone-hit-id "btn-a" click-a zm-inline)
+        , assert "zone-inline-hit-b" (zone-hit-id "btn-b" click-b zm-inline)
+        , assert "zone-inline-miss" (case zone-hit-mouse click-miss zm-inline of None -> True; Some _ -> False)
+        ]
+
+  -- ------------------------------------------------------------------
+  -- 15. Terminal Graphics (PixelImage: Half-blocks, Kitty APC, Sixel DCS)
+  -- ------------------------------------------------------------------
+
+  test-images :: Unit -> List Check
+  test-images _u =
+    let img0 = image-new 4 4 10 20 30 in
+    let img1 = image-set-pixel 1 2 255 128 64 img0 in
+    let grad = image-gradient 12 8 255 0 0 0 0 255 |> image-circle 6 4 3 0 255 0 in
+    let half = image-render-halfblocks 6 4 grad in
+    let kitty-small = image-encode-kitty img1 in
+    let big-img = image-new 50 40 120 180 240 in -- 6000 RGB bytes -> 8000 B64 chars -> 2 chunks!
+    let kitty-big = image-encode-kitty big-img in
+    let sixel = image-encode-sixel grad in
+    let kitty-caps = capabilities-from-env True None None None (Some "xterm-kitty") None (Some "1") None None None None in
+    let sixel-caps = capabilities-from-env True None None None (Some "foot") None None None None None None in
+    let basic-caps = capabilities-default in
+    [ assert "img-immutable-orig" (case image-get-pixel img0 1 2 of (r, g, b) -> r == 10 && g == 20 && b == 30)
+    , assert "img-set-pixel" (case image-get-pixel img1 1 2 of (r, g, b) -> r == 255 && g == 128 && b == 64)
+    , assert "img-halfblocks-glyph" (str-contains half "\u{2580}")
+    , assert "img-kitty-header" (str-contains kitty-small "\u{1b}_Ga=T,f=24,s=4,v=4;")
+    , assert "img-kitty-chunked" (str-contains kitty-big ",m=1;" && str-contains kitty-big "\u{1b}_Gm=0;")
+    , assert "img-sixel-header" (str-contains sixel "\u{1b}Pq#0;2;0;0;0" && str-contains sixel "\u{1b}\\")
+    , assert "img-auto-kitty" (str-contains (image-render-auto kitty-caps 6 4 grad) "\u{1b}_Ga=T,f=24")
+    , assert "img-auto-sixel" (str-contains (image-render-auto sixel-caps 6 4 grad) "\u{1b}Pq")
+    , assert "img-auto-halfblock" (str-contains (image-render-auto basic-caps 6 4 grad) "\u{2580}")
+    ]
+
+  -- ------------------------------------------------------------------
+  -- 16. Deeper Glamour Markdown & Conditional / Accessible Huh Forms
+  -- ------------------------------------------------------------------
+
+  test-glamour-and-huh-v2 :: Unit -> List Check
+  test-glamour-and-huh-v2 _u =
+    let doc = join-lines
+          [ "#### Deep Section"
+          , ""
+          , "See [Cinch Docs][docs] for details."
+          , ""
+          , ">> Nested quote"
+          , ""
+          , "1. First step"
+          , "2. Second step"
+          , ""
+          , "```rust"
+          , "pub fn main() { let x = 42; }"
+          , "```"
+          , ""
+          , "[docs]: https://cinch.dev"
+          ]
+    in
+    let md-out = markdown-render doc in
+    let md-plain = strip-ansi md-out in
+    let f-cond = form-new
+          [ form-group "Start"
+              [ field-confirm "advanced" "Enable advanced?" "Yes" "No" False ]
+          , form-group "Advanced"
+              [ field-input "token" "API Token" ]
+            |> form-group-when (\ans -> case form-answer-get "advanced" ans of Some v -> v == "Yes"; None -> False)
+          , form-group "Finish"
+              [ field-note "done" "Summary" "All set!"
+                |> field-with-title-from (\ans ->
+                    case form-answer-get "advanced" ans of
+                      Some v -> string-concat "Mode: " v
+                      None -> "Summary")
+              ]
+          ]
+          |> form-accessible True
+    in
+    -- Press Enter on group 0 (advanced = No): should skip group 1 ("Advanced") and land on group 2 ("Finish")!
+    let f-skipped = form-update (EventKey (key-event KeyEnter mods-none)) f-cond in
+    let f-view = form-view f-skipped in
+    let f-done = form-update (EventKey (key-event KeyEnter mods-none)) f-skipped in
+    [ assert "md-h4" (str-contains md-plain "#### Deep Section")
+    , assert "md-ref-link" (str-contains md-plain "Cinch Docs (https://cinch.dev)")
+    , assert "md-nested-quote" (str-contains md-plain "│ │ Nested quote")
+    , assert "md-ordered-list" (str-contains md-plain "1. First step" && str-contains md-plain "2. Second step")
+    , assert "md-rust-fence-tag" (str-contains md-plain "// rust" && str-contains md-plain "pub fn main()")
+    , assert "form-cond-skips-group" (str-contains f-view "Finish" && str-contains f-view "Mode: No")
+    , assert "form-accessible-no-ansi" (f-view == strip-ansi f-view)
+    , assert "form-cond-completes" (form-is-complete f-done)
+    ]
+
+  -- ------------------------------------------------------------------
+  -- 17. Production Commands (CmdExec/CmdShell/CmdReadFile/CmdRequest) & Click
+  -- ------------------------------------------------------------------
+
+  record CmdTestModel where
+    ctm-exec :: String
+    ctm-shell :: String
+    ctm-file :: String
+    ctm-req :: String
+    ctm-clicks :: Nat
+
+  data CmdTestMsg where
+    CtmRunAll :: CmdTestMsg
+    CtmExecDone :: Int -> CmdTestMsg
+    CtmShellDone :: Result String (Int, String) -> CmdTestMsg
+    CtmReadDone :: Result String String -> CmdTestMsg
+    CtmReqDone :: Result String String -> CmdTestMsg
+    CtmClicked :: Nat -> Nat -> CmdTestMsg
+
+  cmd-test-app :: App CmdTestModel CmdTestMsg
+  cmd-test-app = app-new
+    ( CmdTestModel { ctm-exec = "", ctm-shell = "", ctm-file = "", ctm-req = "", ctm-clicks = 0 }
+    , cmd-none
+    )
+    (\msg m -> case msg of
+      CtmRunAll ->
+        ( m
+        , cmd-batch
+            [ cmd-exec "vim" ["notes.md"] CtmExecDone
+            , cmd-shell "git" ["status"] CtmShellDone
+            , cmd-read-file "/etc/hosts" CtmReadDone
+            , cmd-request "http" "https://api.example.com" CtmReqDone
+            ]
+        )
+      CtmExecDone code ->
+        (CmdTestModel { ctm-exec = int-to-string code, ctm-shell = m.ctm-shell, ctm-file = m.ctm-file, ctm-req = m.ctm-req, ctm-clicks = m.ctm-clicks }, cmd-none)
+      CtmShellDone res ->
+        let s = case res of Ok (_, out) -> out; Err e -> e in
+        (CmdTestModel { ctm-exec = m.ctm-exec, ctm-shell = s, ctm-file = m.ctm-file, ctm-req = m.ctm-req, ctm-clicks = m.ctm-clicks }, cmd-none)
+      CtmReadDone res ->
+        let s = case res of Ok txt -> txt; Err e -> e in
+        (CmdTestModel { ctm-exec = m.ctm-exec, ctm-shell = m.ctm-shell, ctm-file = s, ctm-req = m.ctm-req, ctm-clicks = m.ctm-clicks }, cmd-none)
+      CtmReqDone res ->
+        let s = case res of Ok body -> body; Err e -> e in
+        (CmdTestModel { ctm-exec = m.ctm-exec, ctm-shell = m.ctm-shell, ctm-file = m.ctm-file, ctm-req = s, ctm-clicks = m.ctm-clicks }, cmd-none)
+      CtmClicked _x _y ->
+        (CmdTestModel { ctm-exec = m.ctm-exec, ctm-shell = m.ctm-shell, ctm-file = m.ctm-file, ctm-req = m.ctm-req, ctm-clicks = m.ctm-clicks + 1 }, cmd-none))
+    (\ev -> case ev of
+      EventKey ke -> case ke.ke-code of
+        KeyChar c -> if eq-char c 'r' then Some CtmRunAll else None
+        _ -> None
+      EventMouse me -> Some (CtmClicked me.me-x me.me-y)
+      _ -> None)
+    (\m -> view-text (string-concat-all [m.ctm-exec, "|", m.ctm-shell, "|", m.ctm-file, "|", m.ctm-req]))
+
+  test-prod-cmds :: Unit -> List Check
+  test-prod-cmds _u =
+    let tp1 = test-program-new 80 24 cmd-test-app
+          |> test-send-char 'r'
+          |> test-click 10 5
+    in
+    let tp2 = tp1
+          |> test-resolve-exec 0
+          |> test-resolve-shell (Ok (0, "clean"))
+          |> test-resolve-read (Ok "127.0.0.1")
+          |> test-resolve-request (Ok "200 OK")
+    in
+    let m = test-model tp2 in
+    [ assert-eq "cmd-pending-exec" (1 :: Nat) (list-length (test-pending-execs tp1))
+    , assert-eq "cmd-pending-shell" (1 :: Nat) (list-length (test-pending-shells tp1))
+    , assert-eq "cmd-pending-read" (1 :: Nat) (list-length (test-pending-reads tp1))
+    , assert-eq "cmd-pending-req" (1 :: Nat) (list-length (test-pending-requests tp1))
+    , assert-eq "cmd-exec-resolved" "0" m.ctm-exec
+    , assert-eq "cmd-shell-resolved" "clean" m.ctm-shell
+    , assert-eq "cmd-read-resolved" "127.0.0.1" m.ctm-file
+    , assert-eq "cmd-req-resolved" "200 OK" m.ctm-req
+    , assert-eq "cmd-test-click" (1 :: Nat) m.ctm-clicks
+    ]
+
+  -- ------------------------------------------------------------------
+  -- 18. Stateful Streaming InputParser (split UTF-8, CSI, ESC, big paste)
+  -- ------------------------------------------------------------------
+
+  bytes-from-nats :: List Nat -> Bytes
+  bytes-from-nats ns = fill-nat-bytes (bytes-new (list-length ns)) 0 ns
+
+  fill-nat-bytes :: Bytes -> Nat -> List Nat -> Bytes
+  fill-nat-bytes bs i ns = case ns of
+    Nil -> bs
+    Cons v rest ->
+      let _u = if i < bytes-len bs && v <= 255 then bytes-set bs i v else () in
+      fill-nat-bytes bs (i + 1) rest
+
+  test-streaming-input-parser :: Unit -> List Check
+  test-streaming-input-parser _u =
+    -- 1. Split 4-byte UTF-8 emoji '🚀' (F0 9F 9A 80) across two chunks
+    let p0 = input-parser-new in
+    let r1 = input-parser-feed (bytes-from-nats [0xF0, 0x9F]) p0 in
+    let (evs1, p1) = r1 in
+    let r2 = input-parser-feed (bytes-from-nats [0x9A, 0x80]) p1 in
+    let (evs2, p2) = r2 in
+    let got-rocket = case evs2 of
+          Cons (EventKey ke) Nil -> case ke.ke-code of KeyChar c -> eq-char c '\u{1f680}'; _ -> False
+          _ -> False
+    in
+    -- 2. Split CSI Up arrow (`\x1b` then `[A`) across two chunks
+    let r3 = input-parser-feed (string-to-bytes "\u{1b}") p2 in
+    let (evs3, p3) = r3 in
+    let pend-esc = input-parser-has-pending p3 in
+    let r4 = input-parser-feed (string-to-bytes "[A") p3 in
+    let (evs4, p4) = r4 in
+    let got-up = case evs4 of
+          Cons (EventKey ke) Nil -> case ke.ke-code of KeyUp -> True; _ -> False
+          _ -> False
+    in
+    -- 3. Lone ESC flushed on 30ms timeout
+    let r5 = input-parser-feed (string-to-bytes "\u{1b}") p4 in
+    let (_evs5, p5) = r5 in
+    let r6 = input-parser-flush-esc p5 in
+    let (evs6, p6) = r6 in
+    let got-esc = case evs6 of
+          Cons (EventKey ke) Nil -> case ke.ke-code of KeyEsc -> True; _ -> False
+          _ -> False
+    in
+    -- 4. Multi-chunk bracketed paste with `ESC[201~` split across chunks
+    let r7 = input-parser-feed (string-to-bytes "\u{1b}[200~hello ") p6 in
+    let (evs7, p7) = r7 in
+    let r8 = input-parser-feed (string-to-bytes "world\u{1b}[20") p7 in
+    let (evs8, p8) = r8 in
+    let r9 = input-parser-feed (string-to-bytes "1~z") p8 in
+    let (evs9, p9) = r9 in
+    let got-paste-and-z = case evs9 of
+          Cons (EventPaste txt) (Cons (EventKey ke) Nil) ->
+            txt == "hello world" && (case ke.ke-code of KeyChar c -> eq-char c 'z'; _ -> False)
+          _ -> False
+    in
+    [ assert "stream-utf8-split-chunk1-empty" (is-empty evs1)
+    , assert "stream-utf8-split-chunk2-rocket" got-rocket
+    , assert "stream-csi-esc-buffered" (is-empty evs3 && pend-esc)
+    , assert "stream-csi-split-up" (got-up && not (input-parser-has-pending p4))
+    , assert "stream-esc-flush-timeout" (got-esc && not (input-parser-has-pending p6))
+    , assert "stream-paste-buffers-chunks" (is-empty evs7 && is-empty evs8)
+    , assert "stream-paste-split-terminator" (got-paste-and-z && not (input-parser-has-pending p9))
+    ]
+
+  -- ------------------------------------------------------------------
+  -- 19. Curly/Colored Underlines & Per-Cell OSC 8 Hyperlinks
+  -- ------------------------------------------------------------------
+
+  test-underlines-and-hyperlinks :: Unit -> List Check
+  test-underlines-and-hyperlinks _u =
+    let curly-st = style-new
+          |> style-underline-style UnderlineCurly
+          |> style-underline-color (color-rgb 255 80 0)
+    in
+    let curly-out = style-render curly-st "warn" in
+    let link-st = style-new
+          |> style-fg (color-rgb 100 180 255)
+          |> style-hyperlink "https://cinch.dev"
+    in
+    let link-out = style-render link-st "Cinch" in
+    let buf0 = buf-new 30 2
+          |> buf-draw-ansi (rect-new 0 0 30 1) link-out
+          |> buf-draw-ansi (rect-new 0 1 30 1) curly-out
+    in
+    let cell0 = buf-get 0 0 buf0 in
+    let cell-curly = buf-get 0 1 buf0 in
+    let diff-out = buf-diff-ansi None buf0 in
+    [ assert "sgr-curly-underline" (str-contains curly-out "4:3")
+    , assert "sgr-underline-rgb" (str-contains curly-out "58;2;255;80;0")
+    , assert "sgr-double-underline" (underline-style-sgr UnderlineDouble == "4:2")
+    , assert "sgr-dotted-underline" (underline-style-sgr UnderlineDotted == "4:4")
+    , assert "sgr-dashed-underline" (underline-style-sgr UnderlineDashed == "4:5")
+    , assert "osc8-style-render"
+        (str-contains link-out "\u{1b}]8;;https://cinch.dev\u{1b}\\"
+          && str-contains link-out "Cinch"
+          && str-contains link-out "\u{1b}]8;;\u{1b}\\")
+    , assert-eq "buf-preserves-cell-hyperlink" "https://cinch.dev" cell0.c-style.s-hyperlink
+    , assert "buf-preserves-curly-underline" (underline-style-eq cell-curly.c-style.s-underline-style UnderlineCurly)
+    , assert "buf-diff-emits-osc8-open-and-close"
+        (str-contains diff-out "\u{1b}]8;;https://cinch.dev\u{1b}\\" && str-contains diff-out "\u{1b}]8;;\u{1b}\\")
+    , assert "buf-diff-emits-curly-and-58" (str-contains diff-out "4:3" && str-contains diff-out "58;2;255;80;0")
+    ]
+
+  -- ------------------------------------------------------------------
+  -- 20. OSC 52 Clipboard & tmux / GNU screen DCS Passthrough
+  -- ------------------------------------------------------------------
+
+  test-osc52-and-passthrough :: Unit -> List Check
+  test-osc52-and-passthrough _u =
+    let clip = osc52-copy "hello" in
+    let tmux-wrapped = tmux-passthrough clip in
+    let screen-wrapped = screen-passthrough clip in
+    let tmux-caps = capabilities-from-env True None None None (Some "tmux-256color") None (Some "1") None None None None in
+    let screen-caps = capabilities-from-env True None None None (Some "screen-256color") None None None None None None in
+    let plain-caps = capabilities-default in
+    let img = image-new 2 2 200 100 50 in
+    let kitty-tmux = image-render-auto-passthrough tmux-caps 2 1 img in
+    let half-plain = image-render-auto-passthrough plain-caps 2 1 img in
+    [ assert-eq "osc52-hello" "\u{1b}]52;c;aGVsbG8=\u{7}" clip
+    , assert-eq "tmux-dcs-doubles-esc" "\u{1b}Ptmux;\u{1b}\u{1b}]52;c;aGVsbG8=\u{7}\u{1b}\\" tmux-wrapped
+    , assert-eq "screen-dcs-wraps" "\u{1b}P\u{1b}]52;c;aGVsbG8=\u{7}\u{1b}\\" screen-wrapped
+    , assert "caps-detects-tmux" (tmux-caps.tc-in-tmux && not tmux-caps.tc-in-screen)
+    , assert "caps-detects-screen" (screen-caps.tc-in-screen && not screen-caps.tc-in-tmux)
+    , assert-eq "term-wrap-tmux" tmux-wrapped (term-wrap-passthrough tmux-caps clip)
+    , assert-eq "term-wrap-screen" screen-wrapped (term-wrap-passthrough screen-caps clip)
+    , assert-eq "term-wrap-plain-noop" clip (term-wrap-passthrough plain-caps clip)
+    , assert "img-auto-passthrough-wraps-kitty-in-tmux" (str-contains kitty-tmux "\u{1b}Ptmux;\u{1b}\u{1b}_Ga=T,f=24")
+    , assert "img-auto-passthrough-leaves-halfblock-plain" (str-contains half-plain "\u{2580}" && not (str-contains half-plain "\u{1b}Ptmux;"))
+    ]
+
+  -- ------------------------------------------------------------------
+  -- 21. Native Prelude PNG / JPEG / GIF Image Loaders
+  -- ------------------------------------------------------------------
+
+  test-image-codecs :: Unit -> List Check
+  test-image-codecs _u =
+    -- 2x2 RGB8 raster: (255,0,0), (0,255,0), (0,0,255), (255,255,0)
+    let rgb-px = bytes-from-nats [255, 0, 0, 0, 255, 0, 0, 0, 255, 255, 255, 0] in
+    let png-ok = case raster Rgb8 2 2 rgb-px (bytes-new 0) of
+          None -> False
+          Some r ->
+            let png-bs = png-encode r in
+            case image-from-png png-bs of
+              Err _ -> False
+              Ok img ->
+                image-width img == 2 && image-height img == 2
+                && (case image-get-pixel img 0 0 of (r0, g0, b0) -> r0 == 255 && g0 == 0 && b0 == 0)
+                && (case image-get-pixel img 1 0 of (r1, g1, b1) -> r1 == 0 && g1 == 255 && b1 == 0)
+    in
+    let jpeg-ok = case raster Rgb8 2 2 rgb-px (bytes-new 0) of
+          None -> False
+          Some r -> case jpeg-encode 95 r of
+            Err _ -> False
+            Ok jpg-bs -> case image-from-jpeg jpg-bs of
+              Err _ -> False
+              Ok img -> image-width img == 2 && image-height img == 2
+    in
+    -- 2x2 Indexed raster for GIF: palette entry 0 = (20, 40, 200, 255), entry 1 = (240, 200, 10, 255)
+    let pal = bytes-from-nats [20, 40, 200, 255, 240, 200, 10, 255] in
+    let idx = bytes-from-nats [0, 1, 1, 0] in
+    let gif-ok = case raster Indexed 2 2 idx pal of
+          None -> False
+          Some r -> case gif-encode r of
+            Err _ -> False
+            Ok gif-bs -> case image-from-gif gif-bs of
+              Err _ -> False
+              Ok img ->
+                image-width img == 2 && image-height img == 2
+                && (case image-get-pixel img 0 0 of (r0, g0, b0) -> r0 == 20 && g0 == 40 && b0 == 200)
+                && (case image-get-pixel img 1 0 of (r1, g1, b1) -> r1 == 240 && g1 == 200 && b1 == 10)
+    in
+    let bad = string-to-bytes "not an image" in
+    let png-err = case image-from-png bad of Err _ -> True; Ok _ -> False in
+    let jpg-err = case image-from-jpeg bad of Err _ -> True; Ok _ -> False in
+    let gif-err = case image-from-gif bad of Err _ -> True; Ok _ -> False in
+    [ assert "codec-png-roundtrip" png-ok
+    , assert "codec-jpeg-roundtrip" jpeg-ok
+    , assert "codec-gif-roundtrip" gif-ok
+    , assert "codec-invalid-rejects" (png-err && jpg-err && gif-err)
+    ]
+
+  -- ------------------------------------------------------------------
+  -- 22. UAX #29 Grapheme-Atomic Editing in TextInput & TextArea
+  -- ------------------------------------------------------------------
+
+  test-grapheme-editing :: Unit -> List Check
+  test-grapheme-editing _u =
+    -- ZWJ family + regional flag + ASCII: 4 grapheme clusters ("a", "👨‍👩‍👧‍👦", "🇺🇸", "b")
+    let ti0 = textinput-new |> textinput-set-value "a\u{1f468}\u{200d}\u{1f469}\u{200d}\u{1f467}\u{200d}\u{1f466}\u{1f1fa}\u{1f1f8}b" in
+    let cur0 = textinput-cursor ti0 in
+    let ti1 = ti0
+          |> textinput-update (EventKey (key-event KeyLeft mods-none))
+          |> textinput-update (EventKey (key-event KeyBackspace mods-none)) -- deletes 🇺🇸 atomically!
+    in
+    let ti2 = ti1
+          |> textinput-update (EventKey (key-event KeyLeft mods-none))
+          |> textinput-update (EventKey (key-event KeyDelete mods-none))    -- deletes 👨‍👩‍👧‍👦 atomically!
+    in
+    -- Combining acute accent: "e\u{0301}x" -> 2 graphemes
+    let ti-comb = textinput-new
+          |> textinput-set-value "e\u{0301}x"
+          |> textinput-update (EventKey (key-event KeyLeft mods-none))
+          |> textinput-update (EventKey (key-event KeyBackspace mods-none))
+    in
+    -- Display column with wide emoji: prompt "> " (2 cols) + "a" (1 col) + "🇺🇸" (2 cols) = 5
+    let ti-col = textinput-new |> textinput-set-value "a\u{1f1fa}\u{1f1f8}" |> textinput-cursor-display-col in
+    -- TextArea grapheme-atomic backspace on flag
+    let ta0 = textarea-new |> textarea-set-value "hi\u{1f44b}\u{1f3fd}\n\u{1f1fa}\u{1f1f8}ok" in
+    let ta1 = ta0
+          |> textarea-update (EventKey (key-event KeyLeft mods-none))
+          |> textarea-update (EventKey (key-event KeyLeft mods-none))
+          |> textarea-update (EventKey (key-event KeyBackspace mods-none))
+    in
+    [ assert-eq "ti-grapheme-initial-cursor" (4 :: Nat) cur0
+    , assert-eq "ti-atomic-backspace-flag" "a\u{1f468}\u{200d}\u{1f469}\u{200d}\u{1f467}\u{200d}\u{1f466}b" (textinput-value ti1)
+    , assert-eq "ti-atomic-delete-zwj" "ab" (textinput-value ti2)
+    , assert-eq "ti-atomic-backspace-combining" "x" (textinput-value ti-comb)
+    , assert-eq "ti-cursor-display-col-wide" (5 :: Nat) ti-col
+    , assert-eq "ta-atomic-backspace-flag" "hi\u{1f44b}\u{1f3fd}\nok" (textarea-value ta1)
+    , assert-eq "ta-col-after-atomic-backspace" (0 :: Nat) (textarea-col ta1)
+    ]
+
+  -- ------------------------------------------------------------------
+  -- 23. Hardware Cursor Positioning, Clipboard, Bell, Suspend Commands
+  -- ------------------------------------------------------------------
+
+  data UxMsg where
+    UxCopy :: UxMsg
+    UxBell :: UxMsg
+    UxSuspend :: UxMsg
+    UxMove :: UxMsg
+
+  ux-app :: App Nat UxMsg
+  ux-app = app-new
+    (3, cmd-none)
+    (\msg x -> case msg of
+      UxCopy -> (x, cmd-copy-clipboard "secret-token")
+      UxBell -> (x, cmd-bell)
+      UxSuspend -> (x, cmd-suspend)
+      UxMove -> (x + 2, cmd-none))
+    (\ev -> case ev of
+      EventKey ke -> case ke.ke-code of
+        KeyChar c ->
+          if eq-char c 'y' then Some UxCopy
+          else if eq-char c 'b' then Some UxBell
+          else if eq-char c 'z' then Some UxSuspend
+          else if eq-char c 'm' then Some UxMove
+          else None
+        _ -> None
+      _ -> None)
+    (\x -> view-text "Prompt: hello" |> view-with-cursor x 0 CursorBar)
+
+  test-hardware-cursor-and-extra-cmds :: Unit -> List Check
+  test-hardware-cursor-and-extra-cmds _u =
+    let tp0 = test-program-new 40 5 ux-app in
+    let tp1 = tp0
+          |> test-send-char 'y'
+          |> test-send-char 'b'
+          |> test-send-char 'b'
+          |> test-send-char 'z'
+          |> test-send-char 'm'
+    in
+    let cur-ok = case test-cursor tp1 of
+          Some cs -> cs.cs-x == 5 && cs.cs-y == 0
+          None -> False
+    in
+    let clip-ok = case test-clipboard tp1 of Some s -> s == "secret-token"; None -> False in
+    [ assert "cursor-spec-tracked-and-moved" cur-ok
+    , assert "view-with-cursor-plain-unwraps" (test-render-plain tp1 == "Prompt: hello")
+    , assert "cmd-copy-clipboard-captured" clip-ok
+    , assert-eq "cmd-bell-count" (2 :: Nat) (test-bells tp1)
+    , assert-eq "cmd-suspend-count" (1 :: Nat) (test-suspends tp1)
+    ]
+
+  -- ------------------------------------------------------------------
+  -- 24. Active Terminal Capability Probe Parsers (DA1 / DECRQM / Kitty)
+  -- ------------------------------------------------------------------
+
+  test-active-capability-probes :: Unit -> List Check
+  test-active-capability-probes _u =
+    let reply = "\u{1b}_Gi=31;OK\u{1b}\\\u{1b}[?1u\u{1b}[?2026;2$y\u{1b}]11;rgb:1a1a/1b1b/2626\u{7}\u{1b}[?62;4;22c" in
+    let no-sixel-da1 = "\u{1b}[?62;22c" in
+    let base-caps = capabilities-from-env True None None None (Some "xterm") None None None None None None in
+    let merged = merge-probed-capabilities base-caps reply in
+    let decrqm-sync = case parse-decrqm-supported 2026 reply of Some v -> v; None -> False in
+    let decrqm-unsup = case parse-decrqm-supported 2026 "\u{1b}[?2026;0$y" of Some v -> not v; None -> False in
+    let cfg = config-default |> config-kitty-keyboard-events True |> config-probe-capabilities True in
+    let dark-ok = color-eq (color-resolve ProfileTrueColor merged.tc-theme (color-adaptive color-black color-white)) color-white in
+    [ assert "probe-da1-sixel-true" (parse-da1-has-sixel reply)
+    , assert "probe-da1-sixel-false" (not (parse-da1-has-sixel no-sixel-da1))
+    , assert "probe-decrqm-2026-supported" decrqm-sync
+    , assert "probe-decrqm-2026-unsupported" decrqm-unsup
+    , assert "probe-kitty-kbd-reply" (parse-kitty-kbd-reply reply)
+    , assert "probe-kitty-gfx-reply" (parse-kitty-gfx-reply reply)
+    , assert "probe-merge-upgrades-all"
+        (merged.tc-sixel && merged.tc-sync-output && merged.tc-kitty-keyboard
+          && merged.tc-kitty-graphics && dark-ok)
+    , assert "config-kitty-events-and-probe-caps" (cfg.pc-kitty-events && cfg.pc-probe-caps)
+    ]
+
+  -- ------------------------------------------------------------------
+  -- 25. Modern Keyboard Protocol (KeyEventKind + Kitty sub-params + modifyOtherKeys)
+  -- ------------------------------------------------------------------
+
+  test-modern-keyboard-protocol :: Unit -> List Check
+  test-modern-keyboard-protocol _u =
+    -- Kitty Press, Repeat, Release + shifted alternate codepoint (`97:65;2:3u`)
+    let evs-kitty = parse-events (string-to-bytes "\u{1b}[97;1:1u\u{1b}[97;1:2u\u{1b}[97:65;2:3u\u{1b}[1;5:2A") in
+    let kitty-ok = case evs-kitty of
+          Cons (EventKey k1) (Cons (EventKey k2) (Cons (EventKey k3) (Cons (EventKey k4) Nil))) ->
+            key-is-press k1 && key-code-eq k1.ke-code (KeyChar 'a')
+            && key-is-repeat k2 && key-code-eq k2.ke-code (KeyChar 'a')
+            && key-is-release k3 && k3.ke-mods.mod-shift && key-code-eq k3.ke-code (KeyChar 'a')
+            && key-is-repeat k4 && k4.ke-mods.mod-ctrl && key-code-eq k4.ke-code KeyUp
+          _ -> False
+    in
+    -- xterm modifyOtherKeys: CSI 27;2;13~ (Shift+Enter) and CSI 27;5;59~ (Ctrl+;)
+    let evs-mok = parse-events (string-to-bytes "\u{1b}[27;2;13~\u{1b}[27;5;59~") in
+    let mok-ok = case evs-mok of
+          Cons (EventKey m1) (Cons (EventKey m2) Nil) ->
+            key-is-press m1 && m1.ke-mods.mod-shift && key-code-eq m1.ke-code KeyEnter
+            && key-is-press m2 && m2.ke-mods.mod-ctrl && key-code-eq m2.ke-code (KeyChar ';')
+          _ -> False
+    in
+    [ assert "kitty-press-repeat-release-and-arrow" kitty-ok
+    , assert "xterm-modify-other-keys" mok-ok
+    ]
+
+  -- ------------------------------------------------------------------
+  -- 26. Full-Featured Editing in TextInput & TextArea
+  -- ------------------------------------------------------------------
+
+  test-rich-text-editing :: Unit -> List Check
+  test-rich-text-editing _u =
+    -- TextInput: word motion (Alt+b/Alt+f), word kill forward (Alt+d), undo/redo (Ctrl+Z/Ctrl+Y), KeyRelease ignored
+    let ti0 = textinput-new |> textinput-set-value "hello world cinch" in
+    let ti-rel = textinput-update (EventKey (key-event-with-kind (KeyChar 'X') mods-none KeyRelease)) ti0 in
+    let ti-word = ti0
+          |> textinput-update (EventKey (key-event KeyHome mods-none))
+          |> textinput-update (EventKey (key-alt 'f'))
+          |> textinput-update (EventKey (key-alt 'd'))
+    in
+    let ti-undone = textinput-update (EventKey (key-ctrl 'z')) ti-word in
+    let ti-redone = textinput-update (EventKey (key-ctrl 'y')) ti-undone in
+    -- TextArea: Shift+Arrow selection, selected text, replace-on-type, undo/redo, soft-wrap, horizontal scroll, KeyRelease ignored
+    let ta0 = textarea-new
+          |> textarea-size 12 4
+          |> textarea-set-value "alpha beta\ngamma delta"
+    in
+    let ta-rel = textarea-update (EventKey (key-event-with-kind (KeyChar 'Z') mods-none KeyRelease)) ta0 in
+    -- Cursor starts at end of line 1 ("gamma delta", col 11). Shift+Left 5 times selects "delta"
+    let sh-left = EventKey (key-event KeyLeft mods-shift) in
+    let ta-sel = ta0
+          |> textarea-update sh-left
+          |> textarea-update sh-left
+          |> textarea-update sh-left
+          |> textarea-update sh-left
+          |> textarea-update sh-left
+    in
+    let sel-txt = textarea-selected-text ta-sel in
+    -- Typing '!' replaces selected "delta" with "!"
+    let ta-rep = textarea-update (EventKey (key-char '!')) ta-sel in
+    let ta-undone = textarea-update (EventKey (key-ctrl 'z')) ta-rep in
+    let ta-redone = textarea-update (EventKey (key-ctrl 'y')) ta-undone in
+    -- Soft wrap breaks a 20-char line into 3 wrapped visual rows inside inner width 8 ("01234567", "89abcdef", "ghij")
+    let ta-wrap = textarea-new
+          |> textarea-size 10 4
+          |> textarea-show-line-numbers False
+          |> textarea-soft-wrap True
+          |> textarea-set-value "0123456789abcdefghij"
+    in
+    let wrap-plain = strip-ansi (textarea-view ta-wrap) in
+    let ta-hscroll = textarea-new
+          |> textarea-size 10 2
+          |> textarea-show-line-numbers False
+          |> textarea-soft-wrap False
+          |> textarea-set-value "0123456789abcdefghij"
+    in
+    let hscroll-plain = strip-ansi (textarea-view ta-hscroll) in
+    [ assert-eq "ti-ignores-key-release" "hello world cinch" (textinput-value ti-rel)
+    , assert-eq "ti-alt-f-and-alt-d" "hello cinch" (textinput-value ti-word)
+    , assert-eq "ti-undo-restores" "hello world cinch" (textinput-value ti-undone)
+    , assert-eq "ti-redo-reapplies" "hello cinch" (textinput-value ti-redone)
+    , assert-eq "ta-ignores-key-release" "alpha beta\ngamma delta" (textarea-value ta-rel)
+    , assert-eq "ta-shift-selection-text" "delta" sel-txt
+    , assert-eq "ta-replace-selection" "alpha beta\ngamma !" (textarea-value ta-rep)
+    , assert-eq "ta-undo-selection-replace" "alpha beta\ngamma delta" (textarea-value ta-undone)
+    , assert-eq "ta-redo-selection-replace" "alpha beta\ngamma !" (textarea-value ta-redone)
+    , assert "ta-soft-wrap-splits-chunks"
+        (str-contains wrap-plain "01234567" && str-contains wrap-plain "89abcdef" && str-contains wrap-plain "ghij")
+    , assert "ta-hscroll-follows-cursor"
+        (str-contains hscroll-plain "ghij" && not (str-contains hscroll-plain "0123"))
+    ]
+
+  -- ------------------------------------------------------------------
+  -- 27. Animated Multi-Frame GIF, Bilinear Downscale, Floyd-Steinberg Dithering
+  -- ------------------------------------------------------------------
+
+  test-animated-gif-bilinear-dither :: Unit -> List Check
+  test-animated-gif-bilinear-dither _u =
+    -- Build a 2-frame 4x4 animated GIF (frame 0 red, frame 1 green, delays 10cs and 20cs)
+    let pal = bytes-from-nats [220, 30, 30, 255, 30, 210, 40, 255] in
+    let px0 = bytes-from-nats [0,0,0,0, 0,0,0,0, 0,0,0,0, 0,0,0,0] in
+    let px1 = bytes-from-nats [1,1,1,1, 1,1,1,1, 1,1,1,1, 1,1,1,1] in
+    let anim-ok = case raster Indexed 4 4 px0 pal of
+          None -> False
+          Some r0 -> case raster Indexed 4 4 px1 pal of
+            None -> False
+            Some r1 ->
+              let g = gif 4 4
+                    [ gif-frame r0 0 0 10 GifDisposalNone
+                    , gif-frame r1 0 0 20 GifDisposalBackground
+                    ]
+                    GifLoopForever 0 pal
+              in
+              case gif-encode-all g of
+                Err _ -> False
+                Ok bs -> case image-from-gif-all bs of
+                  Err _ -> False
+                  Ok anim ->
+                    animated-frame-count anim == 2
+                    && (case animated-frame-at 0 anim of
+                          None -> False
+                          Some f0 ->
+                            f0.if-delay-ms == 100
+                            && (case image-get-pixel f0.if-image 0 0 of (r, _, _) -> r == 220))
+                    && (case animated-frame-at 1 anim of
+                          None -> False
+                          Some f1 ->
+                            f1.if-delay-ms == 200
+                            && (case image-get-pixel f1.if-image 0 0 of (_, gr, _) -> gr == 210))
+    in
+    -- Bilinear interpolation: 2x2 black-to-white horizontal gradient scaled to 3x2 should have midpoint ~127
+    let src2 = image-new 2 2 0 0 0
+          |> image-set-pixel 1 0 255 255 255
+          |> image-set-pixel 1 1 255 255 255
+    in
+    let scaled = image-scale-bilinear 3 2 src2 in
+    let mid-ok = case image-get-pixel scaled 1 0 of
+          (r, g, b) -> r >= 120 && r <= 135 && g >= 120 && b >= 120
+    in
+    -- Floyd-Steinberg dither on mid-gray (128,128,128) spreads error across levels 85 and 170!
+    let gray8 = image-new 8 6 128 128 128 in
+    let dith = image-dither-sixel gray8 in
+    let sixel-d = image-encode-sixel-dithered gray8 in
+    let has-spread =
+          let (r0, _, _) = image-get-pixel dith 0 0 in
+          let (r1, _, _) = image-get-pixel dith 1 0 in
+          let (r2, _, _) = image-get-pixel dith 2 0 in
+          (r0 /= r1 || r1 /= r2) && (r0 == 85 || r0 == 170)
+    in
+    [ assert "gif-multiframe-roundtrip" anim-ok
+    , assert "bilinear-midpoint-smooth" (image-width scaled == 3 && image-height scaled == 2 && mid-ok)
+    , assert "floyd-steinberg-diffuses-error" has-spread
+    , assert "sixel-dithered-emits-dcs" (str-contains sixel-d "\u{1b}Pq" && str-contains sixel-d "\u{1b}\\")
+    ]
+
+  -- ------------------------------------------------------------------
+  -- 28. Modern TUI App Kit (FocusRing, Command Palette, Toasts, Diff Viewer)
+  -- ------------------------------------------------------------------
+
+  test-modern-app-kit :: Unit -> List Check
+  test-modern-app-kit _u =
+    -- 1. FocusRing
+    let fr0 = focus-ring-new ["sidebar", "editor", "logs"] in
+    let fr1 = fr0 |> focus-ring-update (EventKey (key-event KeyTab mods-none)) in
+    let fr2 = fr1 |> focus-ring-update (EventKey (key-event KeyBackTab mods-none)) in
+    let fr3 = fr2 |> focus-ring-prev in
+    -- 2. Command Palette (Ctrl+K open, fuzzy filter "sav", Enter triggers action)
+    let pm0 = palette-new "Commands"
+          [ palette-action "open" "Open File" "File" "Ctrl+O"
+          , palette-action "save" "Save Document" "File" "Ctrl+S"
+          , palette-action "quit" "Quit App" "App" "Ctrl+Q"
+          ]
+    in
+    let (pm1, _) = palette-update (EventKey (key-ctrl 'k')) pm0 in
+    let (pm2, _) = palette-update (EventKey (key-char 's')) pm1 in
+    let (pm3, _) = palette-update (EventKey (key-char 'd')) pm2 in
+    let pal-buf = palette-draw (rect-new 0 0 80 24) pm3 (buf-new 80 24) in
+    let pal-plain = buf-to-plain pal-buf in
+    let (pm4, chosen) = palette-update (EventKey (key-event KeyEnter mods-none)) pm3 in
+    let chosen-ok = case chosen of Some act -> act.pa-id == "save"; None -> False in
+    -- 3. Toasts (push, tick slide-in, expire)
+    let tm0 = toast-manager-new
+          |> toast-push ToastSuccess "Saved!" 1000
+          |> toast-push ToastError "Disk full" 500
+    in
+    let tm1 = toast-tick 600 tm0 in
+    let toast-plain = buf-to-plain (toast-draw (rect-new 0 0 80 24) tm1 (buf-new 80 24)) in
+    let tm2 = toast-tick 500 tm1 in
+    -- 4. DiffViewModel (LCS diff + unified & side-by-side rendering)
+    let dlines = diff-compute "a\nb\nc" "a\nx\nc\nd" in
+    let dv0 = diff-view-new "patch.cinch" "a\nb\nc" "a\nx\nc\nd" in
+    let uni-plain = diff-view-render 50 10 dv0 in
+    let sbs-plain = diff-view-render 50 10 (diff-view-side-by-side True dv0) in
+    [ assert "focus-ring-tab-cycle" (focus-ring-is "editor" fr1 && focus-ring-is "sidebar" fr2 && focus-ring-is "logs" fr3)
+    , assert "palette-opens-and-fuzzy-filters" (palette-is-open pm3 && list-length (palette-filtered pm3) == 1 && str-contains pal-plain "Save Document")
+    , assert "palette-enter-invokes-and-closes" (chosen-ok && not (palette-is-open pm4))
+    , assert "toast-push-tick-expire" (toast-active-count tm0 == 2 && toast-active-count tm1 == 1 && str-contains toast-plain "Saved!" && toast-active-count tm2 == 0)
+    , assert-eq "diff-lcs-line-count" (5 :: Nat) (list-length dlines)
+    , assert "diff-unified-renders-markers" (str-contains uni-plain "[unified]" && str-contains uni-plain "- b" && str-contains uni-plain "+ x")
+    , assert "diff-sbs-renders-panes" (str-contains sbs-plain "[side-by-side]" && str-contains sbs-plain "│")
+    ]
+
+  -- ------------------------------------------------------------------
+  -- 29. Compiled Terminfo Binary Parser & Capability-Gated Startup/Diff
+  -- ------------------------------------------------------------------
+
+  -- Helper: build a synthetic compiled terminfo binary (magic 0x011A or 0x021E)
+  test-terminfo-and-capability-gating :: Unit -> List Check
+  test-terminfo-and-capability-gating _u =
+    -- 1. Minimal legacy 16-bit terminfo (0x011A): name="vt100\0", 0 bools, 14 nums (all -1 => no colors), 0 strs
+    let vt-bytes = bytes-from-nats
+          [ 0x1A, 0x01  -- magic 0x011A (16-bit)
+          , 6, 0        -- name_sz = 6 ("vt100\0")
+          , 0, 0        -- bool_cnt = 0
+          , 14, 0       -- num_cnt = 14 (idx 13 = max_colors)
+          , 0, 0        -- str_cnt = 0
+          , 0, 0        -- str_tbl_sz = 0
+          , 118, 116, 49, 48, 48, 0  -- "vt100\0" (offset 18, even)
+          , 255,255, 255,255, 255,255, 255,255, 255,255, 255,255, 255,255
+          , 255,255, 255,255, 255,255, 255,255, 255,255, 255,255, 255,255
+          ]
+    in
+    let vt-ok = case terminfo-parse vt-bytes of
+          None -> False
+          Some ti ->
+            ti.ti-names == "vt100"
+            && (case ti.ti-max-colors of None -> True; Some _ -> False)
+            && not ti.ti-has-alt-screen
+            && not ti.ti-has-mouse
+            && not ti.ti-has-truecolor
+    in
+    -- 2. Extended 32-bit terminfo (0x021E) with colors=256 + extended user_caps: Tc=True, Ms="osc52", Smulx="4:%p1%dm"
+    -- Standard section:
+    --   header (12B) + names "myterm\0" (7B) + 0 bools + 1 pad byte = 20B
+    --   14 * 4B nums (idx 13 = 256 -> 0x00,0x01,0x00,0x00; others -1) = 56B (offset 76)
+    --   41 * 2B str_offs (idx 10=0 "cup", idx 28=4 "sm", idx 40=7 "rm"; others -1) = 82B (offset 158)
+    --   str_tbl = "cup\0sm\0rm\0" (10B, offset 168, even!)
+    -- Extended section (offset 168):
+    --   ext_hdr: eb=1, en=0, es=2, eso=5, est=25
+    --   bvals: [1] (1B) + 1 pad = 2B
+    --   svals_off: [0, 6] ("osc52\0" at 0, "4:3\0" at 6 => name_base = 10)
+    --   name_offs (3 entries): [0, 3, 6] ("Tc\0" at 10+0, "Ms\0" at 10+3, "Smulx\0" at 10+6)
+    --   etbl (22B): "osc52\04:3\0Tc\0Ms\0Smulx\0"
+    let ext-ti-bytes = bytes-from-nats
+          [ 0x1E, 0x02  -- magic 0x021E (32-bit)
+          , 7, 0        -- name_sz = 7 ("myterm\0")
+          , 0, 0        -- bool_cnt = 0
+          , 14, 0       -- num_cnt = 14
+          , 41, 0       -- str_cnt = 41 (covers 10=cup, 28=smcup, 40=rmcup)
+          , 10, 0       -- str_tbl_sz = 10
+          -- names (7B) + pad (1B)
+          , 109, 121, 116, 101, 114, 109, 0, 0
+          -- nums 0..12 (-1) + num 13 (256)
+          , 255,255,255,255, 255,255,255,255, 255,255,255,255, 255,255,255,255
+          , 255,255,255,255, 255,255,255,255, 255,255,255,255, 255,255,255,255
+          , 255,255,255,255, 255,255,255,255, 255,255,255,255, 255,255,255,255
+          , 255,255,255,255
+          , 0, 1, 0, 0
+          -- str_offs 0..9 (-1), 10 (=0), 11..27 (-1), 28 (=4), 29..39 (-1), 40 (=7)
+          , 255,255, 255,255, 255,255, 255,255, 255,255
+          , 255,255, 255,255, 255,255, 255,255, 255,255
+          , 0,0
+          , 255,255, 255,255, 255,255, 255,255, 255,255
+          , 255,255, 255,255, 255,255, 255,255, 255,255
+          , 255,255, 255,255, 255,255, 255,255, 255,255
+          , 255,255, 255,255
+          , 4,0
+          , 255,255, 255,255, 255,255, 255,255, 255,255
+          , 255,255, 255,255, 255,255, 255,255, 255,255
+          , 255,255
+          , 7,0
+          -- str_tbl: "cup\0sm\0rm\0" (10B)
+          , 99, 117, 112, 0, 115, 109, 0, 114, 109, 0
+          -- ext header: eb=1, en=0, es=2, eso=5, est=22
+          , 1,0, 0,0, 2,0, 5,0, 22,0
+          -- ext bools: [1] + pad [0]
+          , 1, 0
+          -- ext str value offsets: [0, 6]
+          , 0,0, 6,0
+          -- ext name offsets: [0, 3, 6]
+          , 0,0, 3,0, 6,0
+          -- ext str table (22B): "osc52\0" (6) + "4:3\0" (4) + "Tc\0" (3) + "Ms\0" (3) + "Smulx\0" (6)
+          , 111,115,99,53,50,0
+          , 52,58,51,0
+          , 84,99,0
+          , 77,115,0
+          , 83,109,117,108,120,0
+          ]
+    in
+    let ext-ti-opt = terminfo-parse ext-ti-bytes in
+    let ext-ok = case ext-ti-opt of
+          None -> False
+          Some ti ->
+            ti.ti-names == "myterm"
+            && (case ti.ti-max-colors of Some n -> n == 256; None -> False)
+            && ti.ti-has-cup && ti.ti-has-alt-screen
+            && ti.ti-has-truecolor && ti.ti-has-osc52 && ti.ti-has-styled-underline
+            && (case terminfo-ext-str "Ms" ti of Some s -> s == "osc52"; None -> False)
+    in
+    -- 3. Merge terminfo into plain xterm env caps -> upgrades to TrueColor + OSC52 + styled underline
+    let plain-xterm = capabilities-from-env True None None None (Some "xterm") None None None None (Some "en_US.UTF-8") None in
+    let merged-ext = case ext-ti-opt of
+          Some ti -> merge-terminfo-capabilities plain-xterm ti
+          None -> plain-xterm
+    in
+    -- 4. Search paths include both Linux char dir and macOS hex dir; reject path traversal
+    let paths = terminfo-search-paths "xterm-256color" (Some "/custom/ti") (Some "/home/u") (Some "/a:/b") in
+    let joined-paths = string-join paths "|" in
+    let bad-paths = terminfo-search-paths "../etc/passwd" None None None in
+    -- 5. Capability-gated ProgramConfig: dumb suppresses alt-screen/mouse/paste; kitty auto-enables kitty-keyboard
+    let dumb-caps = capabilities-from-env True None None None (Some "dumb") None None None None (Some "C") None in
+    let dumb-cfg = config-from-capabilities dumb-caps config-fullscreen in
+    let kitty-caps = capabilities-from-env True None None None (Some "xterm-kitty") (Some "kitty") (Some "1") None None (Some "en_US.UTF-8") None in
+    let kitty-cfg = config-from-capabilities kitty-caps config-fullscreen in
+    -- 6. Capability-gated buf-diff-ansi-caps strips DEC 2026, OSC 8, and degrades curly underline to plain SGR 4
+    let fancy-st = style-new |> style-underline-style UnderlineCurly |> style-underline-color (color-rgb 255 0 0) |> style-hyperlink "https://cinch.dev" in
+    let b-fancy = buf-new 10 1 |> buf-set-stringn 0 0 4 "link" fancy-st in
+    let degraded = buf-diff-ansi-caps ProfileAnsi theme-dark-bg False False False None b-fancy in
+    -- 7. Unicode -> ASCII border fallback
+    let b-dumb = border-for-capabilities dumb-caps border-rounded in
+    let b-kitty = border-for-capabilities kitty-caps border-rounded in
+    [ assert "terminfo-parse-16bit-vt100" vt-ok
+    , assert "terminfo-parse-32bit-extended-caps" ext-ok
+    , assert "terminfo-merge-upgrades-tc-osc52-ul"
+        (profile-eq merged-ext.tc-profile ProfileTrueColor && merged-ext.tc-osc52 && merged-ext.tc-styled-underline)
+    , assert "terminfo-search-linux-and-macos-hex"
+        (str-contains joined-paths "/custom/ti/x/xterm-256color"
+          && str-contains joined-paths "/custom/ti/78/xterm-256color"
+          && str-contains joined-paths "/home/u/.terminfo/x/xterm-256color"
+          && str-contains joined-paths "/usr/share/terminfo/x/xterm-256color")
+    , assert "terminfo-rejects-path-traversal" (is-empty bad-paths)
+    , assert "config-from-caps-dumb-suppresses-modes"
+        (not dumb-cfg.pc-alt-screen && not dumb-cfg.pc-mouse-cell && not dumb-cfg.pc-bracketed-paste && not dumb-cfg.pc-hide-cursor)
+    , assert "config-from-caps-kitty-enables-kbd"
+        (kitty-cfg.pc-alt-screen && kitty-cfg.pc-kitty-keyboard)
+    , assert "buf-diff-caps-strips-sync-osc8-and-curly"
+        (not (str-contains degraded "\u{1b}[?2026h")
+          && not (str-contains degraded "\u{1b}]8;;")
+          && not (str-contains degraded "4:3")
+          && not (str-contains degraded "58;2;")
+          && str-contains degraded "\u{1b}[4m")
+    , assert "border-for-caps-degrades-ascii"
+        (b-dumb.b-top-left == "+" && b-kitty.b-top-left == "╭")
+    ]
+
+  -- ------------------------------------------------------------------
+  -- 30. Hybrid Scrolling <-> Framebuffer Transitions & Queued Scrollback
+  -- ------------------------------------------------------------------
+
+  data HybridMsg where
+    HybToggle :: HybridMsg
+    HybSetFb :: HybridMsg
+    HybSetInline :: HybridMsg
+    HybLog :: String -> HybridMsg
+    HybBatch :: List String -> HybridMsg
+    HybQuit :: HybridMsg
+
+  hybrid-test-app :: App DisplayMode HybridMsg
+  hybrid-test-app = app-new
+    (ModeInline, cmd-println "boot")
+    (\msg mode -> case msg of
+      HybToggle ->
+        let next = case mode of ModeInline -> ModeFramebuffer; ModeFramebuffer -> ModeInline in
+        (next, cmd-toggle-alt-screen)
+      HybSetFb -> (ModeFramebuffer, cmd-set-mode ModeFramebuffer)
+      HybSetInline -> (ModeInline, cmd-set-mode ModeInline)
+      HybLog s -> (mode, cmd-println s)
+      HybBatch ls -> (mode, cmd-print-lines ls)
+      HybQuit -> (mode, cmd-quit))
+    (\ev -> case ev of
+      EventKey ke ->
+        if key-event-to-string ke == "f" then Some HybToggle
+        else if key-event-to-string ke == "q" then Some HybQuit
+        else None
+      _ -> None)
+    (\mode -> case mode of
+      ModeInline -> view-text "INLINE-BAR"
+      ModeFramebuffer -> view-text "FRAMEBUFFER-VIEW")
+
+  test-hybrid-mode :: Unit -> List Check
+  test-hybrid-mode _u =
+    -- 1. config-hybrid preset invariants
+    let hyb = config-hybrid in
+    -- 2. Physical wrapped-row math (VT100 deferred-wrap + ANSI exclusion)
+    let styled-ten = string-concat-all ["\u{1b}[32m", "0123456789", "\u{1b}[0m"] in
+    let styled-eleven = string-concat-all ["\u{1b}[32m", "0123456789X", "\u{1b}[0m"] in
+    let vr-exact = line-visual-rows 10 styled-ten in
+    let vr-wrap = line-visual-rows 10 styled-eleven in
+    let vr-total = lines-visual-rows 10 ["short", styled-ten, styled-eleven] in
+    -- 3. Headless round-trip: inline -> framebuffer (queue logs) -> inline (flush) -> fb -> quit (flush)
+    let tp0 = test-program-new-with config-hybrid 80 24 hybrid-test-app in
+    let tp1 = tp0 |> test-send-char 'f' in
+    let tp2 = tp1
+          |> test-send-msg (HybLog "bg-1")
+          |> test-send-msg (HybBatch ["bg-2", "bg-3"])
+    in
+    let tp3 = tp2 |> test-send-char 'f' in
+    let tp4 = tp3
+          |> test-send-msg HybSetFb
+          |> test-send-msg (HybLog "final-bg")
+          |> test-send-char 'q'
+    in
+    let joined-tp3 = string-join (test-printed-lines tp3) "," in
+    let joined-tp4 = string-join (test-printed-lines tp4) "," in
+    [ assert "hybrid-cfg-flags"
+        (not hyb.pc-alt-screen && hyb.pc-mouse-cell && hyb.pc-clear-on-exit && hyb.pc-bracketed-paste && hyb.pc-auto-caps)
+    , assert-eq "visual-rows-exact-width" (1 :: Nat) vr-exact
+    , assert-eq "visual-rows-wrapped" (2 :: Nat) vr-wrap
+    , assert-eq "visual-rows-multi-line" (4 :: Nat) vr-total
+    , assert "hybrid-starts-inline"
+        (not (test-is-alt-screen tp0) && display-mode-eq (test-display-mode tp0) ModeInline)
+    , assert-eq "hybrid-init-printed" (1 :: Nat) (list-length (test-printed-lines tp0))
+    , assert "hybrid-toggled-to-framebuffer"
+        (test-is-alt-screen tp1 && display-mode-eq (test-display-mode tp1) ModeFramebuffer && test-view-contains "FRAMEBUFFER-VIEW" tp1)
+    , assert-eq "hybrid-buffers-scrollback-in-fb" (3 :: Nat) (list-length (test-pending-scroll tp2))
+    , assert-eq "hybrid-does-not-emit-prematurely-in-fb" (1 :: Nat) (list-length (test-printed-lines tp2))
+    , assert "hybrid-returns-to-inline-and-flushes"
+        (not (test-is-alt-screen tp3)
+          && is-empty (test-pending-scroll tp3)
+          && joined-tp3 == "boot,bg-1,bg-2,bg-3"
+          && test-view-contains "INLINE-BAR" tp3)
+    , assert "hybrid-flushes-pending-on-quit"
+        (test-is-quit tp4
+          && is-empty (test-pending-scroll tp4)
+          && joined-tp4 == "boot,bg-1,bg-2,bg-3,final-bg")
+    ]
+
+  -- ------------------------------------------------------------------
+  -- Suite entry point
+  -- ------------------------------------------------------------------
+
+  suite :: List TestCase
+  suite =
+    [ TestCase "prelude-pipeline" test-pipeline
+    , TestCase "color-profiles-and-downsampling" test-color
+    , TestCase "width-and-ansi" test-width-and-ansi
+    , TestCase "harmonica-spring" test-spring
+    , TestCase "ratatui-layout" test-layout
+    , TestCase "lipgloss-style-and-buffer-diff" test-style-and-buffer
+    , TestCase "event-byte-stream-parser" test-events
+    , TestCase "bubbletea-and-teatest" test-bubbletea
+    , TestCase "bubbles-core-components" test-bubbles-core
+    , TestCase "bubbles-interactive-components" test-bubbles-interactive
+    , TestCase "ratatui-widgets-canvas-markdown-form-log" test-ratatui-and-highlevel
+    , TestCase "uax29-extended-grapheme-clusters" test-graphemes
+    , TestCase "capabilities-and-osc11-theme" test-capabilities-and-osc11
+    , TestCase "bubblezone-mouse-hit-testing" test-zones
+    , TestCase "terminal-pixel-graphics" test-images
+    , TestCase "glamour-v2-and-huh-conditional-accessible" test-glamour-and-huh-v2
+    , TestCase "production-cmds-and-teatest-mocking" test-prod-cmds
+    , TestCase "streaming-input-parser-and-esc-timeout" test-streaming-input-parser
+    , TestCase "curly-colored-underlines-and-osc8-hyperlinks" test-underlines-and-hyperlinks
+    , TestCase "osc52-clipboard-and-tmux-screen-passthrough" test-osc52-and-passthrough
+    , TestCase "native-png-jpeg-gif-image-loaders" test-image-codecs
+    , TestCase "grapheme-atomic-textinput-and-textarea" test-grapheme-editing
+    , TestCase "hardware-cursor-and-clipboard-bell-suspend" test-hardware-cursor-and-extra-cmds
+    , TestCase "active-capability-probe-parsers" test-active-capability-probes
+    , TestCase "modern-keyboard-protocol-and-modify-other-keys" test-modern-keyboard-protocol
+    , TestCase "rich-editing-word-motion-selection-undo-softwrap" test-rich-text-editing
+    , TestCase "animated-gif-bilinear-and-floyd-steinberg-dither" test-animated-gif-bilinear-dither
+    , TestCase "modern-tui-app-kit-focus-palette-toast-diff" test-modern-app-kit
+    , TestCase "terminfo-binary-parser-and-capability-gating" test-terminfo-and-capability-gating
+    , TestCase "hybrid-scrolling-and-framebuffer-transitions" test-hybrid-mode
+    ]
+
+  main :: Unit ->{IO r} Int
+  main u = with (io = newIO ()) in
+    let report = run-suite suite in
+    let summary = render-report report in
+    let w = ioWrite (string-to-bytes summary) in
+    if report-ok report then 0 else 1

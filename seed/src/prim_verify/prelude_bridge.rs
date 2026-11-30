@@ -47,6 +47,7 @@ pub(crate) fn default_fixities() -> FixityTable {
     let _ = f.insert("*", Assoc::Left, 7);
     let _ = f.insert("<>", Assoc::Right, 5);
     let _ = f.insert(":", Assoc::Right, 5);
+    let _ = f.insert("|>", Assoc::Left, 1);
     let _ = f.insert("$", Assoc::Right, 0);
     f
 }

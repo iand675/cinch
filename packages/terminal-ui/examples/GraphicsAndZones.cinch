@@ -1,0 +1,183 @@
+-- | Example: GraphicsAndZones — Mouse clickable `Zone` buttons + `PixelImage`
+-- procedural graphics rendered with universal Unicode half-blocks (`▀`), plus
+-- Kitty Graphics & Sixel protocol encoder telemetry.
+module Main where
+
+  import Algebra.Arithmetic
+  import Data.Bool
+  import Data.Char
+  import Data.List
+  import Data.Nat
+  import Data.Option
+  import Data.String
+  import Relation.Eq
+  import Relation.Ord
+  import Text.Show
+  import TerminalUi
+
+  record Model where
+    m-scene :: Nat
+    m-clicks :: Nat
+    m-last-zone :: String
+    m-width :: Nat
+    m-height :: Nat
+    m-zones :: ZoneManager
+
+  data Msg where
+    MsgSelectScene :: Nat -> Msg
+    MsgClick :: MouseEvent -> Msg
+    MsgResize :: Nat -> Nat -> Msg
+    MsgQuit :: Msg
+
+  build-scene-image :: Nat -> PixelImage
+  build-scene-image scene =
+    if scene == 0 then
+      image-gradient 36 20 125 86 244 80 250 123
+      |> image-circle 18 10 6 255 121 198
+      |> image-circle 18 10 3 255 248 220
+    else if scene == 1 then
+      image-gradient 36 20 20 24 64 255 110 74
+      |> image-circle 26 6 4 255 210 80
+      |> image-fill-rect 0 14 36 6 24 38 66
+    else
+      image-gradient 36 20 15 32 39 44 83 100
+      |> image-fill-rect 4 4 12 12 255 85 85
+      |> image-fill-rect 20 4 12 12 139 233 253
+      |> image-circle 18 10 4 241 250 140
+
+  scene-name :: Nat -> String
+  scene-name s =
+    if s == 0 then "Nebula Orb"
+    else if s == 1 then "Sunset Horizon"
+    else "Bauhaus Grid"
+
+  render-view-and-zones :: Model -> (String, ZoneManager)
+  render-view-and-zones m =
+    let img = build-scene-image m.m-scene in
+    let kitty-len = string-byte-length (image-encode-kitty img) in
+    let sixel-len = string-byte-length (image-encode-sixel img) in
+    let half-str = image-render-halfblocks 36 10 img in
+    let btn-active = style-new |> style-bold True |> style-fg (color-hex-or "#1E1E2E") |> style-bg (color-hex-or "#CBA6F7") |> style-padding-xy 1 0 in
+    let btn-idle = style-new |> style-fg (color-hex-or "#CDD6F4") |> style-bg (color-hex-or "#313244") |> style-padding-xy 1 0 in
+    let mk-btn = \zid idx lbl ->
+          let st = if m.m-scene == idx then btn-active else btn-idle in
+          zone-mark zid (style-render st lbl)
+    in
+    let btn-row = string-join
+          [ mk-btn "scene-0" 0 "1: Nebula"
+          , mk-btn "scene-1" 1 "2: Sunset"
+          , mk-btn "scene-2" 2 "3: Bauhaus"
+          , zone-mark "btn-quit" (style-render (style-new |> style-fg (color-hex-or "#F38BA8") |> style-bg (color-hex-or "#313244") |> style-padding-xy 1 0) "Quit")
+          ] "  "
+    in
+    let hdr = style-apply-inline (style-new |> style-bold True |> style-fg (color-hex-or "#8BE9FD"))
+                "TerminalUi Graphics & Clickable Zones" in
+    let stats = string-concat-all
+          [ "Scene: ", scene-name m.m-scene
+          , "  •  Half-block: 36x10 cells (36x20 px)"
+          , "  •  Kitty APC: ", nat-to-string kitty-len, " B"
+          , "  •  Sixel DCS: ", nat-to-string sixel-len, " B"
+          ]
+    in
+    let hit-line = string-concat-all
+          [ "Clicks: ", nat-to-string m.m-clicks
+          , "  •  Last zone hit: ", m.m-last-zone
+          , "  •  (Click buttons or press 1/2/3, q to quit)"
+          ]
+    in
+    let frame = join-lines
+          [ hdr
+          , ""
+          , btn-row
+          , ""
+          , half-str
+          , ""
+          , style-apply-inline (style-new |> style-fg (color-ansi256 248)) stats
+          , style-apply-inline (style-new |> style-fg (color-hex-or "#50FA7B")) hit-line
+          ]
+    in zone-scan frame
+
+  init-model :: Model
+  init-model =
+    let m0 = Model
+          { m-scene = 0, m-clicks = 0, m-last-zone = "none"
+          , m-width = 80, m-height = 24, m-zones = zone-new
+          }
+    in
+    case render-view-and-zones m0 of
+      (_, zm) -> Model
+        { m-scene = m0.m-scene, m-clicks = m0.m-clicks, m-last-zone = m0.m-last-zone
+        , m-width = m0.m-width, m-height = m0.m-height, m-zones = zm
+        }
+
+  refresh-zones :: Model -> Model
+  refresh-zones m =
+    case render-view-and-zones m of
+      (_, zm) -> Model
+        { m-scene = m.m-scene, m-clicks = m.m-clicks, m-last-zone = m.m-last-zone
+        , m-width = m.m-width, m-height = m.m-height, m-zones = zm
+        }
+
+  update :: Msg -> Model -> (Model, Cmd Msg)
+  update msg m = case msg of
+    MsgQuit -> (m, cmd-quit)
+    MsgResize w h ->
+      (refresh-zones (Model
+        { m-scene = m.m-scene, m-clicks = m.m-clicks, m-last-zone = m.m-last-zone
+        , m-width = w, m-height = h, m-zones = m.m-zones
+        }), cmd-none)
+    MsgSelectScene idx ->
+      (refresh-zones (Model
+        { m-scene = idx, m-clicks = m.m-clicks, m-last-zone = string-concat "key-" (nat-to-string idx)
+        , m-width = m.m-width, m-height = m.m-height, m-zones = m.m-zones
+        }), cmd-none)
+    MsgClick me ->
+      case me.me-kind of
+        MousePress ->
+          case zone-hit-mouse me m.m-zones of
+            None ->
+              (Model
+                { m-scene = m.m-scene, m-clicks = m.m-clicks + 1, m-last-zone = "(miss)"
+                , m-width = m.m-width, m-height = m.m-height, m-zones = m.m-zones
+                }, cmd-none)
+            Some zid ->
+              if zid == "btn-quit" then (m, cmd-quit)
+              else
+                let next-scene =
+                      if zid == "scene-0" then 0
+                      else if zid == "scene-1" then 1
+                      else if zid == "scene-2" then 2
+                      else m.m-scene
+                in
+                (refresh-zones (Model
+                  { m-scene = next-scene, m-clicks = m.m-clicks + 1, m-last-zone = zid
+                  , m-width = m.m-width, m-height = m.m-height, m-zones = m.m-zones
+                  }), cmd-none)
+        _ -> (m, cmd-none)
+
+  on-event :: Event -> Option Msg
+  on-event ev = case ev of
+    EventResize w h -> Some (MsgResize w h)
+    EventMouse me -> Some (MsgClick me)
+    EventKey ke ->
+      if ke.ke-mods.mod-ctrl && (case ke.ke-code of KeyChar c -> eq-char c 'c'; _ -> False) then Some MsgQuit
+      else case ke.ke-code of
+        KeyEsc -> Some MsgQuit
+        KeyChar c ->
+          if eq-char c 'q' then Some MsgQuit
+          else if eq-char c '1' then Some (MsgSelectScene 0)
+          else if eq-char c '2' then Some (MsgSelectScene 1)
+          else if eq-char c '3' then Some (MsgSelectScene 2)
+          else None
+        _ -> None
+    _ -> None
+
+  view :: Model -> View
+  view m = case render-view-and-zones m of
+    (clean-str, _) -> view-text clean-str
+
+  main :: forall r. Unit ->{IO r, Diverge} Int
+  main _u = with (io = newIO ()) in
+    let app = app-new (init-model, cmd-set-title "Graphics & Zones") update on-event view in
+    let _final = run-program-with (config-fullscreen |> config-mouse-cell True) app in
+    0

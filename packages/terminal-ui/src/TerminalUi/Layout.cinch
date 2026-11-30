@@ -1,0 +1,430 @@
+-- | TerminalUi.Layout: Ratatui-style Rect geometry, Padding/Margin, Alignment,
+-- Direction, Flex, and declarative Constraint layout solver.
+module TerminalUi.Layout where
+
+  import Algebra.Arithmetic
+  import Data.Bool
+  import Data.List
+  import Data.Nat
+  import Data.Option
+  import Relation.Eq
+  import Relation.Ord
+
+  export Alignment, AlignStart, AlignCenter, AlignEnd
+  export align-left, align-center, align-right, align-top, align-middle, align-bottom
+  export Rect, rect-new, rect-zero, rect-area, rect-is-empty, rect-right, rect-bottom
+  export rect-inner, rect-pad, rect-intersect, rect-union, rect-contains, rect-centered, rect-clamp
+  export Margin, margin-zero, margin-all, margin-xy, margin-trbl
+  export Direction, Horizontal, Vertical
+  export Flex, FlexStart, FlexCenter, FlexEnd, FlexSpaceBetween, FlexSpaceAround
+  export Constraint, Fixed, Min, Max, Percentage, Ratio, Fill
+  export Layout, layout-new, layout-horizontal, layout-vertical
+  export layout-constraints, layout-margin, layout-spacing, layout-flex
+  export layout-split, layout-split2, layout-split3
+
+  -- ------------------------------------------------------------------
+  -- Alignment / Position (shared by Lipgloss & Ratatui)
+  -- ------------------------------------------------------------------
+
+  data Alignment where
+    AlignStart :: Alignment
+    AlignCenter :: Alignment
+    AlignEnd :: Alignment
+
+  align-left :: Alignment
+  align-left = AlignStart
+
+  align-center :: Alignment
+  align-center = AlignCenter
+
+  align-right :: Alignment
+  align-right = AlignEnd
+
+  align-top :: Alignment
+  align-top = AlignStart
+
+  align-middle :: Alignment
+  align-middle = AlignCenter
+
+  align-bottom :: Alignment
+  align-bottom = AlignEnd
+
+  -- ------------------------------------------------------------------
+  -- Margin / Padding
+  -- ------------------------------------------------------------------
+
+  record Margin where
+    m-top :: Nat
+    m-right :: Nat
+    m-bottom :: Nat
+    m-left :: Nat
+
+  margin-zero :: Margin
+  margin-zero = Margin { m-top = 0, m-right = 0, m-bottom = 0, m-left = 0 }
+
+  margin-all :: Nat -> Margin
+  margin-all n = Margin { m-top = n, m-right = n, m-bottom = n, m-left = n }
+
+  margin-xy :: Nat -> Nat -> Margin
+  margin-xy horiz vert = Margin { m-top = vert, m-right = horiz, m-bottom = vert, m-left = horiz }
+
+  margin-trbl :: Nat -> Nat -> Nat -> Nat -> Margin
+  margin-trbl t r b l = Margin { m-top = t, m-right = r, m-bottom = b, m-left = l }
+
+  -- ------------------------------------------------------------------
+  -- Rect geometry
+  -- ------------------------------------------------------------------
+
+  record Rect where
+    x :: Nat
+    y :: Nat
+    width :: Nat
+    height :: Nat
+
+  rect-new :: Nat -> Nat -> Nat -> Nat -> Rect
+  rect-new rx ry rw rh = Rect { x = rx, y = ry, width = rw, height = rh }
+
+  rect-zero :: Rect
+  rect-zero = Rect { x = 0, y = 0, width = 0, height = 0 }
+
+  rect-area :: Rect -> Nat
+  rect-area r = r.width * r.height
+
+  rect-is-empty :: Rect -> Bool
+  rect-is-empty r = r.width == 0 || r.height == 0
+
+  rect-right :: Rect -> Nat
+  rect-right r = r.x + r.width
+
+  rect-bottom :: Rect -> Nat
+  rect-bottom r = r.y + r.height
+
+  -- | Inset `r` uniformly by `h` horizontally and `v` vertically.
+  rect-inner :: Nat -> Nat -> Rect -> Rect
+  rect-inner h v r =
+    let dbl-h = h * 2 in
+    let dbl-v = v * 2 in
+    if r.width <= dbl-h || r.height <= dbl-v then
+      Rect { x = r.x + h, y = r.y + v, width = 0, height = 0 }
+    else
+      Rect { x = r.x + h, y = r.y + v, width = saturating-sub r.width dbl-h, height = saturating-sub r.height dbl-v }
+
+  -- | Inset `r` by an asymmetric `Margin`.
+  rect-pad :: Margin -> Rect -> Rect
+  rect-pad m r =
+    let h = m.m-left + m.m-right in
+    let v = m.m-top + m.m-bottom in
+    if r.width <= h || r.height <= v then
+      Rect { x = r.x + m.m-left, y = r.y + m.m-top, width = 0, height = 0 }
+    else
+      Rect { x = r.x + m.m-left, y = r.y + m.m-top, width = saturating-sub r.width h, height = saturating-sub r.height v }
+
+  max-nat :: Nat -> Nat -> Nat
+  max-nat a b = if a >= b then a else b
+
+  min-nat :: Nat -> Nat -> Nat
+  min-nat a b = if a <= b then a else b
+
+  rect-intersect :: Rect -> Rect -> Rect
+  rect-intersect a b =
+    let x1 = max-nat a.x b.x in
+    let y1 = max-nat a.y b.y in
+    let x2 = min-nat (rect-right a) (rect-right b) in
+    let y2 = min-nat (rect-bottom a) (rect-bottom b) in
+    if x2 <= x1 || y2 <= y1 then rect-zero
+    else Rect { x = x1, y = y1, width = x2 - x1, height = y2 - y1 }
+
+  rect-union :: Rect -> Rect -> Rect
+  rect-union a b =
+    if rect-is-empty a then b
+    else if rect-is-empty b then a
+    else
+      let x1 = min-nat a.x b.x in
+      let y1 = min-nat a.y b.y in
+      let x2 = max-nat (rect-right a) (rect-right b) in
+      let y2 = max-nat (rect-bottom a) (rect-bottom b) in
+      Rect { x = x1, y = y1, width = saturating-sub x2 x1, height = saturating-sub y2 y1 }
+
+  rect-contains :: Rect -> Nat -> Nat -> Bool
+  rect-contains r px py =
+    px >= r.x && px < rect-right r && py >= r.y && py < rect-bottom r
+
+  -- | Return a `w x h` rectangle centered inside `outer` (clamped to `outer`).
+  rect-centered :: Nat -> Nat -> Rect -> Rect
+  rect-centered w h outer =
+    let cw = min-nat w outer.width in
+    let ch = min-nat h outer.height in
+    let cx = outer.x + (saturating-sub outer.width cw) / 2 in
+    let cy = outer.y + (saturating-sub outer.height ch) / 2 in
+    Rect { x = cx, y = cy, width = cw, height = ch }
+
+  rect-clamp :: Rect -> Rect -> Rect
+  rect-clamp bounds r = rect-intersect bounds r
+
+  -- ------------------------------------------------------------------
+  -- Constraint Layout Solver (Ratatui)
+  -- ------------------------------------------------------------------
+
+  data Direction where
+    Horizontal :: Direction
+    Vertical :: Direction
+
+  data Flex where
+    FlexStart :: Flex
+    FlexCenter :: Flex
+    FlexEnd :: Flex
+    FlexSpaceBetween :: Flex
+    FlexSpaceAround :: Flex
+
+  data Constraint where
+    Fixed :: Nat -> Constraint
+    Min :: Nat -> Constraint
+    Max :: Nat -> Constraint
+    Percentage :: Nat -> Constraint
+    Ratio :: Nat -> Nat -> Constraint
+    Fill :: Nat -> Constraint
+
+  record Layout where
+    l-direction :: Direction
+    l-constraints :: List Constraint
+    l-margin :: Margin
+    l-spacing :: Nat
+    l-flex :: Flex
+
+  layout-new :: Direction -> List Constraint -> Layout
+  layout-new dir cs = Layout
+    { l-direction = dir
+    , l-constraints = cs
+    , l-margin = margin-zero
+    , l-spacing = 0
+    , l-flex = FlexStart
+    }
+
+  layout-horizontal :: List Constraint -> Layout
+  layout-horizontal cs = layout-new Horizontal cs
+
+  layout-vertical :: List Constraint -> Layout
+  layout-vertical cs = layout-new Vertical cs
+
+  layout-constraints :: List Constraint -> Layout -> Layout
+  layout-constraints cs l = Layout
+    { l-direction = l.l-direction
+    , l-constraints = cs
+    , l-margin = l.l-margin
+    , l-spacing = l.l-spacing
+    , l-flex = l.l-flex
+    }
+
+  layout-margin :: Margin -> Layout -> Layout
+  layout-margin m l = Layout
+    { l-direction = l.l-direction
+    , l-constraints = l.l-constraints
+    , l-margin = m
+    , l-spacing = l.l-spacing
+    , l-flex = l.l-flex
+    }
+
+  layout-spacing :: Nat -> Layout -> Layout
+  layout-spacing s l = Layout
+    { l-direction = l.l-direction
+    , l-constraints = l.l-constraints
+    , l-margin = l.l-margin
+    , l-spacing = s
+    , l-flex = l.l-flex
+    }
+
+  layout-flex :: Flex -> Layout -> Layout
+  layout-flex f l = Layout
+    { l-direction = l.l-direction
+    , l-constraints = l.l-constraints
+    , l-margin = l.l-margin
+    , l-spacing = l.l-spacing
+    , l-flex = f
+    }
+
+  -- Compute the base requested size of each constraint (before Fill distribution).
+  base-size :: Nat -> Constraint -> Nat
+  base-size avail c = case c of
+    Fixed n -> n
+    Min n -> n
+    Max n -> min-nat n avail
+    Percentage p ->
+      let pc = if p > 100 then 100 else p in
+      (avail * pc) / 100
+    Ratio num den ->
+      if den == 0 then 0
+      else case checked-div (avail * num) den of
+        Some v -> min-nat v avail
+        None -> 0
+    Fill _ -> 0
+
+  fill-weight :: Constraint -> Nat
+  fill-weight c = case c of
+    Fill w -> if w == 0 then 1 else w
+    Min _ -> 0
+    _ -> 0
+
+  is-fill :: Constraint -> Bool
+  is-fill c = case c of
+    Fill _ -> True
+    _ -> False
+
+  is-min :: Constraint -> Bool
+  is-min c = case c of
+    Min _ -> True
+    _ -> False
+
+  sum-nats :: List Nat -> Nat
+  sum-nats xs = case xs of
+    Nil -> 0
+    Cons n rest -> n + sum-nats rest
+
+  count-where :: forall a. (a -> Bool) -> List a -> Nat
+  count-where p xs = case xs of
+    Nil -> 0
+    Cons x rest -> (if p x then 1 else 0) + count-where p rest
+
+  -- Shrink sizes proportionally / greedily from the end if base requests exceed available space.
+  clamp-sizes :: Nat -> List Nat -> List Nat
+  clamp-sizes avail sizes = clamp-sizes-loop avail sizes Nil
+
+  clamp-sizes-loop :: Nat -> List Nat -> List Nat -> List Nat
+  clamp-sizes-loop rem-space sizes acc = case sizes of
+    Nil -> reverse acc
+    Cons s rest ->
+      let take-s = min-nat s rem-space in
+      clamp-sizes-loop (saturating-sub rem-space take-s) rest (Cons take-s acc)
+
+  -- Distribute leftover space across Fill constraints (weighted), or across Min constraints if no Fill.
+  distribute-extra :: Nat -> List Constraint -> List Nat -> List Nat
+  distribute-extra extra cs sizes =
+    if extra == 0 then sizes
+    else
+      let total-fill = sum-nats (map fill-weight cs) in
+      if total-fill > 0 then
+        apply-weighted extra total-fill cs sizes
+      else
+        let min-count = count-where is-min cs in
+        if min-count > 0 then
+          apply-min-extra extra min-count cs sizes
+        else sizes
+
+  apply-weighted :: Nat -> Nat -> List Constraint -> List Nat -> List Nat
+  apply-weighted extra total-w cs sizes =
+    apply-weighted-loop extra total-w 0 cs sizes Nil
+
+  apply-weighted-loop :: Nat -> Nat -> Nat -> List Constraint -> List Nat -> List Nat -> List Nat
+  apply-weighted-loop rem-extra rem-w idx cs sizes acc = case cs of
+    Nil -> reverse acc
+    Cons c crest -> case sizes of
+      Nil -> reverse acc
+      Cons s srest ->
+        let w = fill-weight c in
+        if w > 0 && rem-w > 0 then
+          let share =
+                if w >= rem-w then rem-extra
+                else case checked-div (rem-extra * w) rem-w of
+                  Some v -> v
+                  None -> 0
+          in
+          apply-weighted-loop (saturating-sub rem-extra share) (saturating-sub rem-w w) (idx + 1) crest srest (Cons (s + share) acc)
+        else
+          apply-weighted-loop rem-extra rem-w (idx + 1) crest srest (Cons s acc)
+
+  apply-min-extra :: Nat -> Nat -> List Constraint -> List Nat -> List Nat
+  apply-min-extra extra count cs sizes = apply-min-loop extra count cs sizes Nil
+
+  apply-min-loop :: Nat -> Nat -> List Constraint -> List Nat -> List Nat -> List Nat
+  apply-min-loop rem-extra rem-cnt cs sizes acc = case cs of
+    Nil -> reverse acc
+    Cons c crest -> case sizes of
+      Nil -> reverse acc
+      Cons s srest ->
+        if is-min c && rem-cnt > 0 then
+          let share =
+                if rem-cnt <= 1 then rem-extra
+                else case checked-div rem-extra rem-cnt of
+                  Some v -> v
+                  None -> 0
+          in
+          apply-min-loop (saturating-sub rem-extra share) (saturating-sub rem-cnt 1) crest srest (Cons (s + share) acc)
+        else
+          apply-min-loop rem-extra rem-cnt crest srest (Cons s acc)
+
+  -- Convert solved sizes + spacing + flex into Rects along `dir`.
+  place-rects :: Direction -> Flex -> Rect -> Nat -> List Nat -> List Rect
+  place-rects dir flex area spacing sizes =
+    let n = list-length sizes in
+    if n == 0 then Nil
+    else
+      let total-axis = case dir of Horizontal -> area.width; Vertical -> area.height in
+      let gaps = if n > 1 then (n - 1) * spacing else 0 in
+      let used = sum-nats sizes + gaps in
+      let slack = saturating-sub total-axis used in
+      let start-off = case flex of
+            FlexStart -> 0
+            FlexCenter -> slack / 2
+            FlexEnd -> slack
+            FlexSpaceBetween -> 0
+            FlexSpaceAround ->
+              case checked-div slack (n + 1) of
+                Some v -> v
+                None -> 0
+      in
+      let extra-gap = case flex of
+            FlexSpaceBetween ->
+              if n > 1 then
+                case checked-div slack (n - 1) of Some v -> v; None -> 0
+              else 0
+            FlexSpaceAround ->
+              case checked-div slack (n + 1) of Some v -> v; None -> 0
+            _ -> 0
+      in
+      let step-gap = spacing + extra-gap in
+      emit-rects dir area start-off step-gap sizes Nil
+
+  emit-rects :: Direction -> Rect -> Nat -> Nat -> List Nat -> List Rect -> List Rect
+  emit-rects dir area pos gap sizes acc = case sizes of
+    Nil -> reverse acc
+    Cons s rest ->
+      let r = case dir of
+            Horizontal -> Rect { x = area.x + pos, y = area.y, width = s, height = area.height }
+            Vertical -> Rect { x = area.x, y = area.y + pos, width = area.width, height = s }
+      in
+      emit-rects dir area (pos + s + gap) gap rest (Cons r acc)
+
+  -- | Split `area` according to `layout`, returning one `Rect` per constraint.
+  layout-split :: Layout -> Rect -> List Rect
+  layout-split layout raw-area =
+    let area = rect-pad layout.l-margin raw-area in
+    let cs = layout.l-constraints in
+    let n = list-length cs in
+    if n == 0 then Nil
+    else
+      let total-axis = case layout.l-direction of
+            Horizontal -> area.width
+            Vertical -> area.height
+      in
+      let total-gaps = if n > 1 then (n - 1) * layout.l-spacing else 0 in
+      let avail = saturating-sub total-axis total-gaps in
+      let base = map (base-size avail) cs in
+      let base-sum = sum-nats base in
+      let solved =
+            if base-sum > avail then clamp-sizes avail base
+            else distribute-extra (avail - base-sum) cs base
+      in
+      place-rects layout.l-direction layout.l-flex area layout.l-spacing solved
+
+  -- | Convenience: split `area` into 2 rects.
+  layout-split2 :: Direction -> Constraint -> Constraint -> Rect -> (Rect, Rect)
+  layout-split2 dir c1 c2 area =
+    case layout-split (layout-new dir [c1, c2]) area of
+      Cons a (Cons b _) -> (a, b)
+      _ -> (rect-zero, rect-zero)
+
+  -- | Convenience: split `area` into 3 rects.
+  layout-split3 :: Direction -> Constraint -> Constraint -> Constraint -> Rect -> (Rect, Rect, Rect)
+  layout-split3 dir c1 c2 c3 area =
+    case layout-split (layout-new dir [c1, c2, c3]) area of
+      Cons a (Cons b (Cons c _)) -> (a, b, c)
+      _ -> (rect-zero, rect-zero, rect-zero)

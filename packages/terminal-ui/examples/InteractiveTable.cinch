@@ -1,0 +1,169 @@
+-- | InteractiveTable: scrollable Ratatui/Bubbles service deployment table
+-- rendered via `ViewCanvas` + `Buffer` with status filter tabs (`All`,
+-- `Healthy`, `Degraded`) and a `modal-draw` detail inspector popup on Enter.
+--
+-- Controls:
+--   j/k or ↑/↓ : move row cursor
+--   g / G      : jump to top / bottom
+--   1/2/3/Tab  : filter by status (All / Healthy / Degraded)
+--   Enter      : open/close row detail modal
+--   q / Esc    : close modal or quit
+module Main where
+
+  import Algebra.Arithmetic
+  import Data.Bool
+  import Data.List
+  import Data.Nat
+  import Data.Option
+  import Data.String
+  import Relation.Eq
+  import Text.Show
+  import TerminalUi
+
+  data Msg where
+    OnEvent :: Event -> Msg
+    Quit :: Msg
+
+  record Model where
+    it-tabs :: TabsModel
+    it-table :: TableModel
+    it-modal :: Bool
+
+  all-rows :: List (List String)
+  all-rows =
+    [ ["api-gateway", "us-east-1", "v2.14.0", "12/12", "18 ms", "Healthy"]
+    , ["auth-service", "us-east-1", "v1.9.3", "6/6", "9 ms", "Healthy"]
+    , ["billing-worker", "eu-west-1", "v3.2.1", "4/6", "142 ms", "Degraded"]
+    , ["event-store", "us-east-1", "v4.0.2", "9/9", "4 ms", "Healthy"]
+    , ["search-indexer", "ap-south-1", "v1.4.8", "2/4", "310 ms", "Degraded"]
+    , ["workflow-engine", "us-west-2", "v0.9.5", "8/8", "11 ms", "Healthy"]
+    , ["metrics-ingest", "eu-west-1", "v2.0.1", "5/5", "22 ms", "Healthy"]
+    , ["webhook-relay", "us-west-2", "v1.6.0", "1/3", "490 ms", "Degraded"]
+    , ["console-web", "global", "v2.14.0", "10/10", "14 ms", "Healthy"]
+    , ["artifact-cdn", "global", "v5.1.0", "16/16", "6 ms", "Healthy"]
+    ]
+
+  table-cols :: List TableColumn
+  table-cols =
+    [ table-col "SERVICE" 18
+    , table-col "REGION" 12
+    , table-col "VERSION" 10
+    , table-col "REPLICAS" 10
+    , table-col "P95" 8
+    , table-col "STATUS" 10
+    ]
+
+  row-status :: List String -> String
+  row-status cols = case drop 5 cols of
+    Cons s _ -> s
+    Nil -> ""
+
+  keep-rows :: (List String -> Bool) -> List (List String) -> List (List String)
+  keep-rows pred xs = case xs of
+    Nil -> Nil
+    Cons r rest -> if pred r then Cons r (keep-rows pred rest) else keep-rows pred rest
+
+  rows-for-tab :: Nat -> List (List String)
+  rows-for-tab idx =
+    if idx == 1 then keep-rows (\r -> row-status r == "Healthy") all-rows
+    else if idx == 2 then keep-rows (\r -> row-status r == "Degraded") all-rows
+    else all-rows
+
+  init-model :: Model
+  init-model =
+    let tabs = tabs-new ["1. All (10)", "2. Healthy (7)", "3. Degraded (3)"]
+          |> tabs-divider " │ "
+          |> tabs-style (style-new |> style-fg (color-hex-or "#A6ADC8"))
+          |> tabs-highlight-style (style-new |> style-bold True |> style-fg (color-hex-or "#1E1E2E") |> style-bg (color-hex-or "#89B4FA"))
+    in
+    let tbl = table-new table-cols all-rows |> table-height 14 |> table-focused True in
+    Model tabs tbl False
+
+  apply-tab :: Nat -> Model -> Model
+  apply-tab idx m =
+    let tabs2 = tabs-select idx m.it-tabs in
+    let tbl2 = m.it-table |> table-rows (rows-for-tab idx) |> table-goto-top in
+    Model tabs2 tbl2 False
+
+  nth-or :: Nat -> String -> List String -> String
+  nth-or n def xs = case drop n xs of
+    Cons x _ -> x
+    Nil -> def
+
+  format-row-detail :: Option (List String) -> (String, String)
+  format-row-detail opt = case opt of
+    None -> ("No Selection", "No rows match the current filter.")
+    Some r ->
+      let svc = nth-or 0 "?" r in
+      let body = join-lines
+            [ string-concat "Service  : " svc
+            , string-concat "Region   : " (nth-or 1 "?" r)
+            , string-concat "Version  : " (nth-or 2 "?" r)
+            , string-concat "Replicas : " (nth-or 3 "?" r)
+            , string-concat "P95 Lat  : " (nth-or 4 "?" r)
+            , string-concat "Status   : " (nth-or 5 "?" r)
+            , ""
+            , "Press Enter or Esc to close this inspector."
+            ]
+      in
+      (string-concat " Deployment: " (string-concat svc " "), body)
+
+  draw-view :: Model -> Rect -> Buffer -> Buffer
+  draw-view m area buf =
+    let rows = layout-split (layout-vertical [Fixed 3, Fill 1, Fixed 1]) area in
+    case rows of
+      Cons r-tabs (Cons r-tbl (Cons r-foot _)) ->
+        let tab-blk = block-new
+              |> block-title " Cluster Deployments — Status Filter "
+              |> block-border border-rounded
+              |> block-border-style (style-new |> style-fg (color-hex-or "#89B4FA"))
+        in
+        let b1 = buf |> block-draw r-tabs tab-blk |> tabs-draw (block-inner tab-blk r-tabs) m.it-tabs in
+        let tbl-blk = block-new
+              |> block-title " Services (Enter to inspect) "
+              |> block-border border-rounded
+              |> block-border-style (style-new |> style-fg (color-hex-or "#CBA6F7"))
+        in
+        let b2 = b1 |> block-draw r-tbl tbl-blk |> table-draw (block-inner tbl-blk r-tbl) m.it-table in
+        let b3 = buf-set-string r-foot.x r-foot.y " j/k: select  •  g/G: top/bottom  •  1-3/Tab: filter  •  Enter: detail modal  •  q: quit" (style-new |> style-faint True) b2 in
+        if m.it-modal then
+          case format-row-detail (table-selected-row m.it-table) of
+            (mtitle, mbody) ->
+              modal-draw 52 12 mtitle mbody (style-new |> style-fg (color-hex-or "#F5C2E7")) b3
+        else b3
+      _ -> buf
+
+  update-model :: Msg -> Model -> (Model, Cmd Msg)
+  update-model msg m = case msg of
+    Quit -> (m, cmd-quit)
+    OnEvent ev -> case ev of
+      EventKey ke ->
+        let k = key-event-to-string ke in
+        if k == "ctrl+c" then (m, cmd-quit)
+        else if m.it-modal then
+          if k == "esc" || k == "enter" || k == "q" then
+            (Model m.it-tabs m.it-table False, cmd-none)
+          else (m, cmd-none)
+        else if k == "q" || k == "esc" then (m, cmd-quit)
+        else if k == "enter" then (Model m.it-tabs m.it-table True, cmd-none)
+        else if k == "1" then (apply-tab 0 m, cmd-none)
+        else if k == "2" then (apply-tab 1 m, cmd-none)
+        else if k == "3" then (apply-tab 2 m, cmd-none)
+        else if k == "tab" then
+          let next-t = if tabs-selected m.it-tabs >= 2 then 0 else tabs-selected m.it-tabs + 1 in
+          (apply-tab next-t m, cmd-none)
+        else if k == "g" then (Model m.it-tabs (table-goto-top m.it-table) False, cmd-none)
+        else if k == "G" then (Model m.it-tabs (table-goto-bottom m.it-table) False, cmd-none)
+        else (Model m.it-tabs (table-update ev m.it-table) False, cmd-none)
+      _ -> (m, cmd-none)
+
+  main :: Unit ->{IO r, Diverge} Int
+  main u = with (io = newIO ()) in
+    let app = app-new
+          (init-model, cmd-set-title "Interactive Deployments Table")
+          update-model
+          (\ev -> Some (OnEvent ev))
+          (\m -> view-canvas (draw-view m))
+    in
+    let _final = run-program-with config-fullscreen app in
+    0

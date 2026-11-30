@@ -11,9 +11,11 @@ module Function.Combinators where
   import Relation.Eq
   import Algebra.Arithmetic
 
-  export identity, const, compose, flip, on, apply-to, apply-n-times, both
+  export identity, const, compose, flip, on, apply-to, apply-n-times, both, (|>)
   export fst, snd, swap, curry, uncurry
 
+
+  infixl 1 |>
 
   identity :: forall a. a -> a
   identity x = x
@@ -41,11 +43,13 @@ module Function.Combinators where
   on g k x y = g (k x) (k y)
 
   -- Reverse application: `apply-to x f` is `f x` (the `Data.Function.(&)`
-  -- pipe). The name is `apply-to`, not an operator: `&` is bitwise AND
-  -- (Algebra.Bits) and `|>` is not in the base fixity table, so an
-  -- operator spelling would either collide or need a new table entry.
+  -- pipe), also exported as the left-associative pipeline operator `(|>)`.
   apply-to :: forall a b. a -> (a -> b) -> b
   apply-to x f = f x
+
+  -- | Forward pipeline operator: `x |> f` applies `f` to `x`.
+  (|>) :: forall a b. a -> (a -> b) -> b
+  (|>) x f = f x
 
   -- `apply-n-times n f x` applies `f` to `x` `n` times: `f (f x)` at
   -- `n` = 2 and `x` at `n` = 0. The count is a `Nat`, so the base case

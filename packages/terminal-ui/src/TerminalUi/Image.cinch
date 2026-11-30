@@ -1,0 +1,858 @@
+-- | TerminalUi.Image: cross-terminal pixel graphics renderer.
+--
+-- Supports three progressive rendering protocols over one `PixelImage` RGB24 buffer:
+--   1. **Universal Unicode Half-Blocks (`▀`)** — 2 vertical pixels per cell via fg/bg
+--      colors, rendering into either a Ratatui `Buffer` (`image-draw-halfblocks`) or
+--      a Lipgloss ANSI `String` (`image-render-halfblocks`). Works on every terminal.
+--   2. **Kitty Graphics Protocol** (`image-encode-kitty`, `image-encode-kitty-at`) —
+--      chunked 4096-byte SIMD Base64 `APC G a=T,f=24` transmission for Kitty, Ghostty,
+--      and WezTerm.
+--   3. **DEC Sixel Graphics** (`image-encode-sixel`) — 64-color quantized RGB palette
+--      with run-length encoding (`!<count><ch>`) for foot, WezTerm, iTerm2, Windows
+--      Terminal, and mlterm.
+--   4. **Capability-aware auto-selection** (`image-render-auto`) driven by
+--      `TermCapabilities`.
+module TerminalUi.Image where
+
+  import Algebra.Arithmetic
+  import Data.Array
+  import Data.Bool
+  import Data.Bytes
+  import Data.Char
+  import Data.Int
+  import Data.List
+  import Data.Machine
+  import Data.Nat
+  import Data.Option
+  import Data.Result
+  import Data.String
+  import Image.Gif (Gif, GifFrame, GifLoop, GifLoopForever, GifPlayOnce, GifLoopTimes, GifDisposal, GifDisposalUnspecified, GifDisposalNone, GifDisposalBackground, GifDisposalPrevious, GifDisposalReserved, gif-decode, gif-decode-all, gif-width, gif-height, gif-frames, gif-loop, gif-frame-raster, gif-frame-left, gif-frame-top, gif-frame-delay, gif-frame-disposal, gif-error-message)
+  import Image.Jpeg (jpeg-decode, jpeg-to-raster, jpeg-error-message)
+  import Image.Png (png-decode, png-error-message)
+  import Image.Raster (Raster, raster-width, raster-height, raster-pixels, raster-to-rgba8)
+  import Relation.Eq
+  import Relation.Ord
+  import Text.Base64 (base64-encode)
+  import TerminalUi.Ansi
+  import TerminalUi.Buffer
+  import TerminalUi.Color
+  import TerminalUi.Layout
+  import TerminalUi.Style
+  import TerminalUi.Term
+
+  export PixelImage, ImageFrame, AnimatedImage
+  export image-new, image-from-rgb-bytes, image-from-raster
+  export image-from-png, image-from-jpeg, image-from-gif, image-from-gif-all
+  export animated-frame-count, animated-frame-at
+  export image-width, image-height, image-bytes
+  export image-get-pixel, image-set-pixel, image-fill-rect, image-gradient, image-circle
+  export image-scale-bilinear, image-dither-sixel
+  export image-draw-halfblocks, image-render-halfblocks
+  export image-encode-kitty, image-encode-kitty-at, image-encode-sixel, image-encode-sixel-dithered
+  export image-render-auto, image-render-auto-passthrough
+
+  record PixelImage where
+    img-width :: Nat
+    img-height :: Nat
+    img-pixels :: Bytes
+
+  clamp-u8 :: Nat -> InRange 0 255 Nat
+  clamp-u8 v = if v > 255 then 255 else v
+
+  copy-bytes :: Bytes -> Bytes
+  copy-bytes src =
+    let n = bytes-len src in
+    let dst = bytes-new n in
+    let _c = bytes-copy-range dst src 0 0 n in
+    dst
+
+  fill-rgb-loop :: Bytes -> Nat -> Nat -> InRange 0 255 Nat -> InRange 0 255 Nat -> InRange 0 255 Nat -> Bytes
+  fill-rgb-loop bs i total r g b =
+    if i + 2 >= total || i + 2 >= bytes-len bs then bs
+    else
+      let _s0 = bytes-set bs i r in
+      let _s1 = bytes-set bs (i + 1) g in
+      let _s2 = bytes-set bs (i + 2) b in
+      fill-rgb-loop bs (i + 3) total r g b
+
+  -- | Create a `w x h` RGB24 image filled with `(r, g, b)`.
+  image-new :: Nat -> Nat -> Nat -> Nat -> Nat -> PixelImage
+  image-new w h r g b =
+    let total = w * h * 3 in
+    let bs = fill-rgb-loop (bytes-new total) 0 total (clamp-u8 r) (clamp-u8 g) (clamp-u8 b) in
+    PixelImage { img-width = w, img-height = h, img-pixels = bs }
+
+  -- | Construct a `PixelImage` from raw packed RGB24 bytes (`w * h * 3` bytes).
+  image-from-rgb-bytes :: Nat -> Nat -> Bytes -> PixelImage
+  image-from-rgb-bytes w h src =
+    let need = w * h * 3 in
+    let have = bytes-len src in
+    if have == need then
+      PixelImage { img-width = w, img-height = h, img-pixels = src }
+    else
+      let dst = bytes-new need in
+      let copy-n = if have < need then have else need in
+      let _c = if copy-n > 0 && copy-n <= bytes-len dst && copy-n <= bytes-len src then bytes-copy-range dst src 0 0 copy-n else () in
+      PixelImage { img-width = w, img-height = h, img-pixels = dst }
+
+  rgba8-to-rgb24-loop :: Bytes -> Bytes -> Nat -> Nat -> Nat -> Bytes
+  rgba8-to-rgb24-loop src dst si di count =
+    if count == 0 then dst
+    else if si + 3 < bytes-len src && di + 2 < bytes-len dst then
+      let r = bytes-get src si in
+      let g = bytes-get src (si + 1) in
+      let b = bytes-get src (si + 2) in
+      let a = bytes-get src (si + 3) in
+      let pr = if a == 255 then r else clamp-u8 ((r * a) / 255) in
+      let pg = if a == 255 then g else clamp-u8 ((g * a) / 255) in
+      let pb = if a == 255 then b else clamp-u8 ((b * a) / 255) in
+      let _s0 = bytes-set dst di pr in
+      let _s1 = bytes-set dst (di + 1) pg in
+      let _s2 = bytes-set dst (di + 2) pb in
+      rgba8-to-rgb24-loop src dst (si + 4) (di + 3) (count - 1)
+    else dst
+
+  -- | Convert any Cinch prelude `Image.Raster.Raster` (Gray/RGB/RGBA/Indexed, 8-bit or 16-bit)
+  -- into a `PixelImage` (alpha-composited over black).
+  image-from-raster :: Raster -> PixelImage
+  image-from-raster r =
+    let rgba = raster-to-rgba8 r in
+    let w = raster-width rgba in
+    let h = raster-height rgba in
+    let n = w * h in
+    let src = raster-pixels rgba in
+    let dst = rgba8-to-rgb24-loop src (bytes-new (n * 3)) 0 0 n in
+    PixelImage { img-width = w, img-height = h, img-pixels = dst }
+
+  -- | Decode a PNG image (all color types, bit depths, and Adam7 interlacing) into a `PixelImage`.
+  image-from-png :: Bytes -> Result String PixelImage
+  image-from-png bs = case png-decode bs of
+    Err e -> Err (png-error-message e)
+    Ok r -> Ok (image-from-raster r)
+
+  -- | Decode a JPEG image (baseline, extended sequential, or progressive) into a `PixelImage`.
+  image-from-jpeg :: Bytes -> Result String PixelImage
+  image-from-jpeg bs = case jpeg-decode bs of
+    Err e -> Err (jpeg-error-message e)
+    Ok j -> Ok (image-from-raster (jpeg-to-raster j))
+
+  -- | Decode the first frame of a GIF87a/GIF89a image into a `PixelImage`.
+  image-from-gif :: Bytes -> Result String PixelImage
+  image-from-gif bs = case gif-decode bs of
+    Err e -> Err (gif-error-message e)
+    Ok r -> Ok (image-from-raster r)
+
+  image-width :: PixelImage -> Nat
+  image-width img = img.img-width
+
+  image-height :: PixelImage -> Nat
+  image-height img = img.img-height
+
+  image-bytes :: PixelImage -> Bytes
+  image-bytes img = img.img-pixels
+
+  -- | Read pixel `(x, y)` as `(r, g, b)`. Out-of-bounds returns `(0, 0, 0)`.
+  image-get-pixel :: PixelImage -> Nat -> Nat -> (Nat, Nat, Nat)
+  image-get-pixel img x y =
+    if x >= img.img-width || y >= img.img-height then (0, 0, 0)
+    else
+      let idx = (y * img.img-width + x) * 3 in
+      let bs = img.img-pixels in
+      if idx + 2 < bytes-len bs then
+        (bytes-get bs idx, bytes-get bs (idx + 1), bytes-get bs (idx + 2))
+      else (0, 0, 0)
+
+  -- | Return a new `PixelImage` with pixel `(x, y)` set to `(r, g, b)`.
+  image-set-pixel :: Nat -> Nat -> Nat -> Nat -> Nat -> PixelImage -> PixelImage
+  image-set-pixel x y r g b img =
+    if x >= img.img-width || y >= img.img-height then img
+    else
+      let idx = (y * img.img-width + x) * 3 in
+      let dst = copy-bytes img.img-pixels in
+      if idx + 2 < bytes-len dst then
+        let _s0 = bytes-set dst idx (clamp-u8 r) in
+        let _s1 = bytes-set dst (idx + 1) (clamp-u8 g) in
+        let _s2 = bytes-set dst (idx + 2) (clamp-u8 b) in
+        PixelImage { img-width = img.img-width, img-height = img.img-height, img-pixels = dst }
+      else img
+
+  fill-rect-row :: Bytes -> Nat -> Nat -> Nat -> Nat -> InRange 0 255 Nat -> InRange 0 255 Nat -> InRange 0 255 Nat -> Bytes
+  fill-rect-row bs w x x-end y r g b =
+    if x >= x-end then bs
+    else
+      let idx = (y * w + x) * 3 in
+      if idx + 2 < bytes-len bs then
+        let _s0 = bytes-set bs idx r in
+        let _s1 = bytes-set bs (idx + 1) g in
+        let _s2 = bytes-set bs (idx + 2) b in
+        fill-rect-row bs w (x + 1) x-end y r g b
+      else bs
+
+  fill-rect-rows :: Bytes -> Nat -> Nat -> Nat -> Nat -> Nat -> InRange 0 255 Nat -> InRange 0 255 Nat -> InRange 0 255 Nat -> Bytes
+  fill-rect-rows bs w x0 x-end y y-end r g b =
+    if y >= y-end then bs
+    else
+      let bs1 = fill-rect-row bs w x0 x-end y r g b in
+      fill-rect-rows bs1 w x0 x-end (y + 1) y-end r g b
+
+  -- | Fill a rectangle `(rx, ry, rw, rh)` with `(r, g, b)`.
+  image-fill-rect :: Nat -> Nat -> Nat -> Nat -> Nat -> Nat -> Nat -> PixelImage -> PixelImage
+  image-fill-rect rx ry rw rh r g b img =
+    let x-end = if rx + rw < img.img-width then rx + rw else img.img-width in
+    let y-end = if ry + rh < img.img-height then ry + rh else img.img-height in
+    if rx >= x-end || ry >= y-end then img
+    else
+      let dst = copy-bytes img.img-pixels in
+      let bs1 = fill-rect-rows dst img.img-width rx x-end ry y-end (clamp-u8 r) (clamp-u8 g) (clamp-u8 b) in
+      PixelImage { img-width = img.img-width, img-height = img.img-height, img-pixels = bs1 }
+
+  lerp-chan :: Nat -> Nat -> Nat -> Nat -> Nat
+  lerp-chan a b step denom =
+    if denom == 0 then a
+    else
+      let num = a * saturating-sub denom step + b * step in
+      num / denom
+
+  grad-row :: Bytes -> Nat -> Nat -> Nat -> Nat -> Nat -> Nat -> Nat -> Nat -> Nat -> Nat -> Bytes
+  grad-row bs w x y denom r1 g1 b1 r2 g2 b2 =
+    if x >= w then bs
+    else
+      let r = clamp-u8 (lerp-chan r1 r2 (x + y) denom) in
+      let g = clamp-u8 (lerp-chan g1 g2 (x + y) denom) in
+      let b = clamp-u8 (lerp-chan b1 b2 (x + y) denom) in
+      let idx = (y * w + x) * 3 in
+      if idx + 2 < bytes-len bs then
+        let _s0 = bytes-set bs idx r in
+        let _s1 = bytes-set bs (idx + 1) g in
+        let _s2 = bytes-set bs (idx + 2) b in
+        grad-row bs w (x + 1) y denom r1 g1 b1 r2 g2 b2
+      else bs
+
+  grad-rows :: Bytes -> Nat -> Nat -> Nat -> Nat -> Nat -> Nat -> Nat -> Nat -> Nat -> Nat -> Bytes
+  grad-rows bs w h y denom r1 g1 b1 r2 g2 b2 =
+    if y >= h then bs
+    else
+      let bs1 = grad-row bs w 0 y denom r1 g1 b1 r2 g2 b2 in
+      grad-rows bs1 w h (y + 1) denom r1 g1 b1 r2 g2 b2
+
+  -- | Generate a smooth diagonal RGB gradient image from `(r1,g1,b1)` to `(r2,g2,b2)`.
+  image-gradient :: Nat -> Nat -> Nat -> Nat -> Nat -> Nat -> Nat -> Nat -> PixelImage
+  image-gradient w h r1 g1 b1 r2 g2 b2 =
+    let total = w * h * 3 in
+    let denom = saturating-sub (w + h) 2 in
+    let bs = grad-rows (bytes-new total) w h 0 denom r1 g1 b1 r2 g2 b2 in
+    PixelImage { img-width = w, img-height = h, img-pixels = bs }
+
+  abs-diff :: Nat -> Nat -> Nat
+  abs-diff a b = if a >= b then a - b else b - a
+
+  circle-row :: Bytes -> Nat -> Nat -> Nat -> Nat -> Nat -> Nat -> InRange 0 255 Nat -> InRange 0 255 Nat -> InRange 0 255 Nat -> Bytes
+  circle-row bs w x y cx cy r2 r g b =
+    if x >= w then bs
+    else
+      let dx = abs-diff x cx in
+      let dy = abs-diff y cy in
+      let bs1 =
+            if dx * dx + dy * dy <= r2 then
+              let idx = (y * w + x) * 3 in
+              if idx + 2 < bytes-len bs then
+                let _s0 = bytes-set bs idx r in
+                let _s1 = bytes-set bs (idx + 1) g in
+                let _s2 = bytes-set bs (idx + 2) b in
+                bs
+              else bs
+            else bs
+      in circle-row bs1 w (x + 1) y cx cy r2 r g b
+
+  circle-rows :: Bytes -> Nat -> Nat -> Nat -> Nat -> Nat -> Nat -> InRange 0 255 Nat -> InRange 0 255 Nat -> InRange 0 255 Nat -> Bytes
+  circle-rows bs w h y cx cy r2 r g b =
+    if y >= h then bs
+    else
+      let bs1 = circle-row bs w 0 y cx cy r2 r g b in
+      circle-rows bs1 w h (y + 1) cx cy r2 r g b
+
+  -- | Draw a filled circle centered at `(cx, cy)` with radius `rad` and color `(r, g, b)`.
+  image-circle :: Nat -> Nat -> Nat -> Nat -> Nat -> Nat -> PixelImage -> PixelImage
+  image-circle cx cy rad r g b img =
+    let dst = copy-bytes img.img-pixels in
+    let bs1 = circle-rows dst img.img-width img.img-height 0 cx cy (rad * rad) (clamp-u8 r) (clamp-u8 g) (clamp-u8 b) in
+    PixelImage { img-width = img.img-width, img-height = img.img-height, img-pixels = bs1 }
+
+  -- ------------------------------------------------------------------
+  -- Animated GIF Decoding & Canvas Compositing
+  -- ------------------------------------------------------------------
+
+  record ImageFrame where
+    if-image :: PixelImage
+    if-delay-ms :: Nat
+
+  record AnimatedImage where
+    ai-width :: Nat
+    ai-height :: Nat
+    ai-frames :: List ImageFrame
+    ai-loop :: Bool
+
+  animated-frame-count :: AnimatedImage -> Nat
+  animated-frame-count ai = list-length ai.ai-frames
+
+  animated-frame-at :: Nat -> AnimatedImage -> Option ImageFrame
+  animated-frame-at idx ai = nth idx ai.ai-frames
+
+  composite-frame-row :: Bytes -> Nat -> Nat -> Bytes -> Nat -> Nat -> Nat -> Nat -> Nat -> Bytes
+  composite-frame-row canvas cw ch src fw left top fx fy =
+    if fx >= fw then canvas
+    else
+      let cx = left + fx in
+      let cy = top + fy in
+      let next-c =
+            if cx < cw && cy < ch then
+              let si = (fy * fw + fx) * 4 in
+              let di = (cy * cw + cx) * 3 in
+              if si + 3 < bytes-len src && di + 2 < bytes-len canvas then
+                let a = bytes-get src (si + 3) in
+                if a == 0 then canvas
+                else
+                  let r = bytes-get src si in
+                  let g = bytes-get src (si + 1) in
+                  let b = bytes-get src (si + 2) in
+                  if a == 255 then
+                    let _s0 = bytes-set canvas di r in
+                    let _s1 = bytes-set canvas (di + 1) g in
+                    let _s2 = bytes-set canvas (di + 2) b in
+                    canvas
+                  else
+                    let br = bytes-get canvas di in
+                    let bg = bytes-get canvas (di + 1) in
+                    let bb = bytes-get canvas (di + 2) in
+                    let inv = saturating-sub 255 a in
+                    let _s0 = bytes-set canvas di (clamp-u8 ((r * a + br * inv) / 255)) in
+                    let _s1 = bytes-set canvas (di + 1) (clamp-u8 ((g * a + bg * inv) / 255)) in
+                    let _s2 = bytes-set canvas (di + 2) (clamp-u8 ((b * a + bb * inv) / 255)) in
+                    canvas
+              else canvas
+            else canvas
+      in composite-frame-row next-c cw ch src fw left top (fx + 1) fy
+
+  composite-frame-rows :: Bytes -> Nat -> Nat -> Bytes -> Nat -> Nat -> Nat -> Nat -> Nat -> Bytes
+  composite-frame-rows canvas cw ch src fw fh left top fy =
+    if fy >= fh then canvas
+    else
+      let c1 = composite-frame-row canvas cw ch src fw left top 0 fy in
+      composite-frame-rows c1 cw ch src fw fh left top (fy + 1)
+
+  clear-canvas-rect :: Bytes -> Nat -> Nat -> Nat -> Nat -> Nat -> Nat -> Bytes
+  clear-canvas-rect canvas cw ch rx ry rw rh =
+    let x-end = if rx + rw < cw then rx + rw else cw in
+    let y-end = if ry + rh < ch then ry + rh else ch in
+    if rx >= x-end || ry >= y-end then canvas
+    else fill-rect-rows canvas cw rx x-end ry y-end 0 0 0
+
+  decode-gif-frames-loop :: Bytes -> Nat -> Nat -> List GifFrame -> List ImageFrame -> List ImageFrame
+  decode-gif-frames-loop canvas cw ch fs acc = case fs of
+    Nil -> reverse acc
+    Cons gf rest ->
+      let prev-backup = copy-bytes canvas in
+      let rgba = raster-to-rgba8 (gif-frame-raster gf) in
+      let fw = raster-width rgba in
+      let fh = raster-height rgba in
+      let left = gif-frame-left gf in
+      let top = gif-frame-top gf in
+      let drawn = composite-frame-rows (copy-bytes canvas) cw ch (raster-pixels rgba) fw fh left top 0 in
+      let snap = PixelImage { img-width = cw, img-height = ch, img-pixels = copy-bytes drawn } in
+      let raw-delay = gif-frame-delay gf in
+      let delay-ms = if raw-delay == 0 then 100 else raw-delay * 10 in
+      let frame = ImageFrame { if-image = snap, if-delay-ms = delay-ms } in
+      let next-canvas = case gif-frame-disposal gf of
+            GifDisposalBackground -> clear-canvas-rect drawn cw ch left top fw fh
+            GifDisposalPrevious -> prev-backup
+            _ -> drawn
+      in
+      decode-gif-frames-loop next-canvas cw ch rest (Cons frame acc)
+
+  -- | Decode every frame of a GIF87a/GIF89a animation, compositing offsets,
+  -- transparency, per-frame delays, and disposal methods onto the logical screen.
+  image-from-gif-all :: Bytes -> Result String AnimatedImage
+  image-from-gif-all bs = case gif-decode-all bs of
+    Err e -> Err (gif-error-message e)
+    Ok g ->
+      let w = gif-width g in
+      let h = gif-height g in
+      let blank = bytes-new (w * h * 3) in
+      let frames = decode-gif-frames-loop blank w h (gif-frames g) Nil in
+      let loops = case gif-loop g of GifPlayOnce -> False; _ -> True in
+      Ok (AnimatedImage { ai-width = w, ai-height = h, ai-frames = frames, ai-loop = loops })
+
+  -- ------------------------------------------------------------------
+  -- Bilinear Resampling & Floyd-Steinberg Dithering
+  -- ------------------------------------------------------------------
+
+  bilerp-chan :: Nat -> Nat -> Nat -> Nat -> Nat -> Nat -> InRange 0 255 Nat
+  bilerp-chan c00 c10 c01 c11 fx fy =
+    let ifx = saturating-sub 256 fx in
+    let ify = saturating-sub 256 fy in
+    let top = (c00 * ifx + c10 * fx) / 256 in
+    let bot = (c01 * ifx + c11 * fx) / 256 in
+    clamp-u8 ((top * ify + bot * fy) / 256)
+
+  scale-bilinear-row :: PixelImage -> Bytes -> Nat -> Nat -> Nat -> Nat -> Bytes
+  scale-bilinear-row src dst dw dh dx dy =
+    if dx >= dw then dst
+    else
+      let sw = src.img-width in
+      let sh = src.img-height in
+      let dwm = saturating-sub dw 1 in
+      let dhm = saturating-sub dh 1 in
+      let sx-fp = if dwm > 0 && sw > 1 then (dx * saturating-sub sw 1 * 256) / dwm else 0 in
+      let sy-fp = if dhm > 0 && sh > 1 then (dy * saturating-sub sh 1 * 256) / dhm else 0 in
+      let x0 = sx-fp / 256 in
+      let y0 = sy-fp / 256 in
+      let fx = sx-fp % 256 in
+      let fy = sy-fp % 256 in
+      let x1 = if x0 + 1 < sw then x0 + 1 else x0 in
+      let y1 = if y0 + 1 < sh then y0 + 1 else y0 in
+      let (r00, g00, b00) = image-get-pixel src x0 y0 in
+      let (r10, g10, b10) = image-get-pixel src x1 y0 in
+      let (r01, g01, b01) = image-get-pixel src x0 y1 in
+      let (r11, g11, b11) = image-get-pixel src x1 y1 in
+      let r = bilerp-chan r00 r10 r01 r11 fx fy in
+      let g = bilerp-chan g00 g10 g01 g11 fx fy in
+      let b = bilerp-chan b00 b10 b01 b11 fx fy in
+      let di = (dy * dw + dx) * 3 in
+      if di + 2 < bytes-len dst then
+        let _s0 = bytes-set dst di r in
+        let _s1 = bytes-set dst (di + 1) g in
+        let _s2 = bytes-set dst (di + 2) b in
+        scale-bilinear-row src dst dw dh (dx + 1) dy
+      else dst
+
+  scale-bilinear-rows :: PixelImage -> Bytes -> Nat -> Nat -> Nat -> Bytes
+  scale-bilinear-rows src dst dw dh dy =
+    if dy >= dh then dst
+    else
+      let dst1 = scale-bilinear-row src dst dw dh 0 dy in
+      scale-bilinear-rows src dst1 dw dh (dy + 1)
+
+  -- | Smooth 2D bilinear resampling to `target-w x target-h` pixels.
+  image-scale-bilinear :: Nat -> Nat -> PixelImage -> PixelImage
+  image-scale-bilinear dst-w dst-h img =
+    if dst-w == 0 || dst-h == 0 || img.img-width == 0 || img.img-height == 0 then
+      image-new dst-w dst-h 0 0 0
+    else if dst-w == img.img-width && dst-h == img.img-height then img
+    else
+      let dst = scale-bilinear-rows img (bytes-new (dst-w * dst-h * 3)) dst-w dst-h 0 in
+      PixelImage { img-width = dst-w, img-height = dst-h, img-pixels = dst }
+
+  -- Fast unboxed I64 helpers for flat RGB Bytes & signed I64 error rows.
+  -- Exact 4-level Sixel cube quantization for v in [0..255]: ((v * 3 + 127) * 257) >> 16 == (v * 3 + 127) / 255.
+  sixel-q-i64 :: I64 -> I64
+  sixel-q-i64 v =
+    wrapping-shr-i64 (wrapping-mul-i64 (wrapping-add-i64 (wrapping-mul-i64 v 3) 127) 257) 16
+
+  clamp-i64-byte :: I64 -> I64
+  clamp-i64-byte v =
+    if lt-i64 v 0 then 0
+    else if gt-i64 v 255 then 255
+    else v
+
+  px-get-i64 :: Bytes -> I64 -> I64
+  px-get-i64 b i =
+    if 0 <= i && i < bytes-len-i64 b then u8-to-i64 (bytes-get-u8-at b i)
+    else 0
+
+  px-set-i64 :: Bytes -> I64 -> I64 -> Unit
+  px-set-i64 b i v =
+    if 0 <= i && i < bytes-len-i64 b then bytes-set-u8-at b i (wrapping-i64-to-u8 v)
+    else ()
+
+  err-get-i64 :: Bytes -> I64 -> I64
+  err-get-i64 b slot =
+    let off = wrapping-shl-i64 slot 1 in
+    let lo = px-get-i64 b off in
+    let hi = px-get-i64 b (wrapping-add-i64 off 1) in
+    let u = bit-or-i64 lo (wrapping-shl-i64 hi 8) in
+    if ge-i64 u 32768 then wrapping-sub-i64 u 65536 else u
+
+  err-add-i64 :: Bytes -> I64 -> I64 -> Unit
+  err-add-i64 b slot delta =
+    if eq-i64 delta 0 then ()
+    else
+      let off = wrapping-shl-i64 slot 1 in
+      let lo = px-get-i64 b off in
+      let hi = px-get-i64 b (wrapping-add-i64 off 1) in
+      let u = bit-or-i64 lo (wrapping-shl-i64 hi 8) in
+      let cur = if ge-i64 u 32768 then wrapping-sub-i64 u 65536 else u in
+      let nv = wrapping-add-i64 cur delta in
+      let _s0 = px-set-i64 b off (bit-and-i64 nv 255) in
+      px-set-i64 b (wrapping-add-i64 off 1) (bit-and-i64 (wrapping-shr-i64 nv 8) 255)
+
+  -- Diffuse one channel's quantization error into cur-err (right 7/16) and next-err (bl 3/16, b 5/16, br 1/16).
+  dither-diffuse-ch :: Bytes -> Bytes -> I64 -> I64 -> I64 -> I64 -> Unit
+  dither-diffuse-ch cur-err next-err w x ch err =
+    if eq-i64 err 0 then ()
+    else
+      let base = wrapping-add-i64 (wrapping-mul-i64 x 3) ch in
+      let _r =
+            if lt-i64 (wrapping-add-i64 x 1) w then
+              let _a = err-add-i64 cur-err (wrapping-add-i64 base 3) (wrapping-shr-i64 (wrapping-mul-i64 err 7) 4) in
+              err-add-i64 next-err (wrapping-add-i64 base 3) (wrapping-shr-i64 err 4)
+            else ()
+      in
+      let _bl =
+            if gt-i64 x 0 then
+              err-add-i64 next-err (wrapping-sub-i64 base 3) (wrapping-shr-i64 (wrapping-mul-i64 err 3) 4)
+            else ()
+      in
+      err-add-i64 next-err base (wrapping-shr-i64 (wrapping-mul-i64 err 5) 4)
+
+  dither-fs-row-fast :: Bytes -> Bytes -> I64 -> I64 -> I64 -> Bytes -> Bytes -> Unit
+  dither-fs-row-fast src dst w x row-off cur-err next-err =
+    if ge-i64 x w then ()
+    else
+      let base = wrapping-mul-i64 x 3 in
+      let di = wrapping-add-i64 row-off base in
+      let r-in = clamp-i64-byte (wrapping-add-i64 (px-get-i64 src di) (err-get-i64 cur-err base)) in
+      let g-in = clamp-i64-byte (wrapping-add-i64 (px-get-i64 src (wrapping-add-i64 di 1)) (err-get-i64 cur-err (wrapping-add-i64 base 1))) in
+      let b-in = clamp-i64-byte (wrapping-add-i64 (px-get-i64 src (wrapping-add-i64 di 2)) (err-get-i64 cur-err (wrapping-add-i64 base 2))) in
+      let rq = wrapping-mul-i64 (sixel-q-i64 r-in) 85 in
+      let gq = wrapping-mul-i64 (sixel-q-i64 g-in) 85 in
+      let bq = wrapping-mul-i64 (sixel-q-i64 b-in) 85 in
+      let _s0 = px-set-i64 dst di rq in
+      let _s1 = px-set-i64 dst (wrapping-add-i64 di 1) gq in
+      let _s2 = px-set-i64 dst (wrapping-add-i64 di 2) bq in
+      let _dr = dither-diffuse-ch cur-err next-err w x 0 (wrapping-sub-i64 r-in rq) in
+      let _dg = dither-diffuse-ch cur-err next-err w x 1 (wrapping-sub-i64 g-in gq) in
+      let _db = dither-diffuse-ch cur-err next-err w x 2 (wrapping-sub-i64 b-in bq) in
+      dither-fs-row-fast src dst w (wrapping-add-i64 x 1) row-off cur-err next-err
+
+  dither-fs-rows-fast :: Bytes -> Bytes -> I64 -> I64 -> I64 -> I64 -> Bytes -> Bytes -> Bytes -> Nat -> Unit
+  dither-fs-rows-fast src dst w h y row-off cur-err next-err zero-row row-err-bytes =
+    if ge-i64 y h then ()
+    else
+      let _r = dither-fs-row-fast src dst w 0 row-off cur-err next-err in
+      let _z =
+            if row-err-bytes <= bytes-len cur-err && row-err-bytes <= bytes-len zero-row then
+              bytes-copy-range cur-err zero-row 0 0 row-err-bytes
+            else ()
+      in
+      dither-fs-rows-fast src dst w h (wrapping-add-i64 y 1) (wrapping-add-i64 row-off (wrapping-mul-i64 w 3)) next-err cur-err zero-row row-err-bytes
+
+  -- | Apply Floyd-Steinberg error-diffusion dithering targeting the 4x4x4 (64-color)
+  -- Sixel RGB palette for smooth gradients and photographic detail.
+  image-dither-sixel :: PixelImage -> PixelImage
+  image-dither-sixel img =
+    let w = img.img-width in
+    let h = img.img-height in
+    if w == 0 || h == 0 then img
+    else
+      let dst = bytes-new (w * h * 3) in
+      let row-err-bytes = w * 3 * 2 in
+      let cur-err = bytes-new row-err-bytes in
+      let next-err = bytes-new row-err-bytes in
+      let zero-row = bytes-new row-err-bytes in
+      let wi = case checked-nat-to-i64 w of Some v -> v; None -> 0 in
+      let hi = case checked-nat-to-i64 h of Some v -> v; None -> 0 in
+      let _run = dither-fs-rows-fast img.img-pixels dst wi hi 0 0 cur-err next-err zero-row row-err-bytes in
+      PixelImage { img-width = w, img-height = h, img-pixels = dst }
+
+  -- ------------------------------------------------------------------
+  -- 1. Universal Unicode Half-Block renderer (`▀`: fg=top, bg=bottom)
+  -- ------------------------------------------------------------------
+
+  halfblock-cell-row :: PixelImage -> Rect -> Nat -> Nat -> Buffer -> Buffer
+  halfblock-cell-row img area col row buf =
+    let aw = area.width in
+    if col >= aw then buf
+    else
+      let top-c = case image-get-pixel img col (row * 2) of (r, g, b) -> color-rgb r g b in
+      let bot-c = case image-get-pixel img col (row * 2 + 1) of (r, g, b) -> color-rgb r g b in
+      let st = style-new |> style-fg top-c |> style-bg bot-c in
+      let buf1 = buf-set-cell (area.x + col) (area.y + row) (cell-new "\u{2580}" st) buf in
+      halfblock-cell-row img area (col + 1) row buf1
+
+  halfblock-cell-rows :: PixelImage -> Rect -> Nat -> Buffer -> Buffer
+  halfblock-cell-rows img area row buf =
+    if row >= area.height then buf
+    else
+      let buf1 = halfblock-cell-row img area 0 row buf in
+      halfblock-cell-rows img area (row + 1) buf1
+
+  -- | Render `PixelImage` into a Ratatui `Buffer` inside `area` using Unicode
+  -- upper half-blocks (`▀`), automatically applying bilinear resampling to
+  -- `area.width x (area.height * 2)` pixels for crisp scaling on every terminal.
+  image-draw-halfblocks :: Rect -> PixelImage -> Buffer -> Buffer
+  image-draw-halfblocks area img buf =
+    if area.width == 0 || area.height == 0 || img.img-width == 0 || img.img-height == 0 then buf
+    else
+      let scaled = image-scale-bilinear area.width (area.height * 2) img in
+      halfblock-cell-rows scaled area 0 buf
+
+  -- | Render `PixelImage` as a Lipgloss-compatible multi-line ANSI string of
+  -- dimensions `cols x rows` (`rows * 2` vertical pixels).
+  image-render-halfblocks :: Nat -> Nat -> PixelImage -> String
+  image-render-halfblocks cols rows img =
+    if cols == 0 || rows == 0 || img.img-width == 0 || img.img-height == 0 then ""
+    else
+      let area = rect-new 0 0 cols rows in
+      let b = image-draw-halfblocks area img (buf-new cols rows) in
+      buf-to-ansi-lines b
+
+  -- Convert a Buffer into newline-joined ANSI lines (without cursor positioning) for Lipgloss Views.
+  buf-to-ansi-lines :: Buffer -> String
+  buf-to-ansi-lines buf =
+    string-join (buf-ansi-rows buf 0 Nil) "\n"
+
+  buf-ansi-rows :: Buffer -> Nat -> List String -> List String
+  buf-ansi-rows buf row acc =
+    if row >= buf.b-area.height then reverse acc
+    else
+      let line = buf-ansi-row buf 0 row Nil in
+      buf-ansi-rows buf (row + 1) (Cons line acc)
+
+  buf-ansi-row :: Buffer -> Nat -> Nat -> List String -> String
+  buf-ansi-row buf col row acc =
+    if col >= buf.b-area.width then
+      string-concat (string-concat-all (reverse acc)) sgr-reset
+    else
+      let c = buf-get col row buf in
+      let sgr = style-sgr-open-default c.c-style in
+      buf-ansi-row buf (col + 1) row (Cons (string-concat sgr c.c-symbol) acc)
+
+  -- ------------------------------------------------------------------
+  -- 2. Kitty Graphics Protocol (`APC G a=T,f=24`, 4096-byte SIMD Base64 chunks)
+  -- ------------------------------------------------------------------
+
+  kitty-chunk-loop :: String -> Nat -> Nat -> String -> List String -> String
+  kitty-chunk-loop b64 pos total header acc =
+    if pos >= total then string-concat-all (reverse acc)
+    else
+      let end = if pos + 4096 < total then pos + 4096 else total in
+      let chunk = string-slice b64 pos end in
+      let more = end < total in
+      let frame =
+            if pos == 0 then
+              if more then
+                string-concat-all ["\u{1b}_G", header, ",m=1;", chunk, "\u{1b}\\"]
+              else
+                string-concat-all ["\u{1b}_G", header, ";", chunk, "\u{1b}\\"]
+            else if more then
+              string-concat-all ["\u{1b}_Gm=1;", chunk, "\u{1b}\\"]
+            else
+              string-concat-all ["\u{1b}_Gm=0;", chunk, "\u{1b}\\"]
+      in
+      kitty-chunk-loop b64 end total header (Cons frame acc)
+
+  -- | Encode `PixelImage` using the Kitty Graphics Protocol (`a=T,f=24`, chunked
+  -- at 4096 base64 bytes per APC frame).
+  image-encode-kitty :: PixelImage -> String
+  image-encode-kitty img =
+    if img.img-width == 0 || img.img-height == 0 then ""
+    else
+      let b64 = base64-encode img.img-pixels in
+      let header = string-concat-all
+            [ "a=T,f=24,s=", nat-to-string img.img-width
+            , ",v=", nat-to-string img.img-height
+            ]
+      in
+      kitty-chunk-loop b64 0 (string-length b64) header Nil
+
+  -- | Encode `PixelImage` using the Kitty Graphics Protocol scaled to `cols x rows` cells.
+  image-encode-kitty-at :: Nat -> Nat -> PixelImage -> String
+  image-encode-kitty-at cols rows img =
+    if img.img-width == 0 || img.img-height == 0 then ""
+    else
+      let b64 = base64-encode img.img-pixels in
+      let header = string-concat-all
+            [ "a=T,f=24,s=", nat-to-string img.img-width
+            , ",v=", nat-to-string img.img-height
+            , ",c=", nat-to-string cols
+            , ",r=", nat-to-string rows
+            ]
+      in
+      kitty-chunk-loop b64 0 (string-length b64) header Nil
+
+  -- ------------------------------------------------------------------
+  -- 3. DEC Sixel Graphics Protocol (`DCS q`, 64-color 4x4x4 RGB cube + RLE)
+  --    Single-pass band mask accumulation & direct flat-Bytes emission.
+  -- ------------------------------------------------------------------
+
+  sixel-put-byte :: Bytes -> I64 -> I64 -> I64
+  sixel-put-byte out pos b =
+    let _w = px-set-i64 out pos b in
+    wrapping-add-i64 pos 1
+
+  -- Write non-negative decimal integer (`0 <= n < 2^31`) directly into `out`.
+  sixel-put-uint :: Bytes -> I64 -> I64 -> I64
+  sixel-put-uint out pos n =
+    if lt-i64 n 10 then
+      sixel-put-byte out pos (wrapping-add-i64 48 n)
+    else
+      let q = wrapping-shr-i64 (wrapping-mul-i64 n 3435973837) 35 in
+      let rem = wrapping-sub-i64 n (wrapping-mul-i64 q 10) in
+      let pos1 = sixel-put-uint out pos q in
+      sixel-put-byte out pos1 (wrapping-add-i64 48 rem)
+
+  sixel-level-pct :: I64 -> I64
+  sixel-level-pct q =
+    if eq-i64 q 0 then 0
+    else if eq-i64 q 1 then 33
+    else if eq-i64 q 2 then 66
+    else 100
+
+  -- Emit the 64-entry Sixel RGB palette header (`#i;2;R%;G%;B%`) directly into `out`.
+  sixel-write-palette :: Bytes -> I64 -> I64 -> I64
+  sixel-write-palette out pos idx =
+    if ge-i64 idx 64 then pos
+    else
+      let qr = wrapping-shr-i64 idx 4 in
+      let qg = bit-and-i64 (wrapping-shr-i64 idx 2) 3 in
+      let qb = bit-and-i64 idx 3 in
+      let p1 = sixel-put-byte out pos 35 in
+      let p2 = sixel-put-uint out p1 idx in
+      let p3 = sixel-put-byte out p2 59 in
+      let p4 = sixel-put-byte out p3 50 in
+      let p5 = sixel-put-byte out p4 59 in
+      let p6 = sixel-put-uint out p5 (sixel-level-pct qr) in
+      let p7 = sixel-put-byte out p6 59 in
+      let p8 = sixel-put-uint out p7 (sixel-level-pct qg) in
+      let p9 = sixel-put-byte out p8 59 in
+      let p10 = sixel-put-uint out p9 (sixel-level-pct qb) in
+      sixel-write-palette out p10 (wrapping-add-i64 idx 1)
+
+  -- Accumulate one pixel row of a 6-row band into `masks[pal * w + x]` and `used[pal]`.
+  sixel-accum-row :: Bytes -> Bytes -> Bytes -> I64 -> I64 -> I64 -> I64 -> Unit
+  sixel-accum-row px masks used w x row-off bit-val =
+    if ge-i64 x w then ()
+    else
+      let pi = wrapping-add-i64 row-off (wrapping-mul-i64 x 3) in
+      let qr = sixel-q-i64 (px-get-i64 px pi) in
+      let qg = sixel-q-i64 (px-get-i64 px (wrapping-add-i64 pi 1)) in
+      let qb = sixel-q-i64 (px-get-i64 px (wrapping-add-i64 pi 2)) in
+      let pal = wrapping-add-i64 (wrapping-add-i64 (wrapping-shl-i64 qr 4) (wrapping-shl-i64 qg 2)) qb in
+      let _u = px-set-i64 used pal 1 in
+      let mi = wrapping-add-i64 (wrapping-mul-i64 pal w) x in
+      let cur = px-get-i64 masks mi in
+      let _m = px-set-i64 masks mi (bit-or-i64 cur bit-val) in
+      sixel-accum-row px masks used w (wrapping-add-i64 x 1) row-off bit-val
+
+  sixel-accum-band :: Bytes -> Bytes -> Bytes -> I64 -> I64 -> I64 -> I64 -> I64 -> Unit
+  sixel-accum-band px masks used w h by r bit-val =
+    let y = wrapping-add-i64 by r in
+    if ge-i64 r 6 || ge-i64 y h then ()
+    else
+      let row-off = wrapping-mul-i64 (wrapping-mul-i64 y w) 3 in
+      let _row = sixel-accum-row px masks used w 0 row-off bit-val in
+      sixel-accum-band px masks used w h by (wrapping-add-i64 r 1) (wrapping-shl-i64 bit-val 1)
+
+  sixel-emit-rle :: Bytes -> I64 -> I64 -> I64 -> I64
+  sixel-emit-rle out pos run bits =
+    let ch = wrapping-add-i64 63 bits in
+    if le-i64 run 0 then pos
+    else if eq-i64 run 1 then sixel-put-byte out pos ch
+    else if eq-i64 run 2 then
+      let p1 = sixel-put-byte out pos ch in
+      sixel-put-byte out p1 ch
+    else if eq-i64 run 3 then
+      let p1 = sixel-put-byte out pos ch in
+      let p2 = sixel-put-byte out p1 ch in
+      sixel-put-byte out p2 ch
+    else
+      let p1 = sixel-put-byte out pos 33 in
+      let p2 = sixel-put-uint out p1 run in
+      sixel-put-byte out p2 ch
+
+  -- RLE-encode `masks[pal-base .. pal-base + w - 1]` into `out`, clearing each
+  -- consumed mask byte back to 0 in place so the next band needs no memset.
+  sixel-emit-cols :: Bytes -> Bytes -> I64 -> I64 -> I64 -> I64 -> I64 -> I64 -> I64
+  sixel-emit-cols masks out w pal-base x prev run pos =
+    if ge-i64 x w then
+      if gt-i64 run 0 && gt-i64 prev 0 then sixel-emit-rle out pos run prev
+      else pos
+    else
+      let mi = wrapping-add-i64 pal-base x in
+      let bits = px-get-i64 masks mi in
+      let _clr = if ne-i64 bits 0 then px-set-i64 masks mi 0 else () in
+      if eq-i64 x 0 then
+        sixel-emit-cols masks out w pal-base 1 bits 1 pos
+      else if eq-i64 bits prev then
+        sixel-emit-cols masks out w pal-base (wrapping-add-i64 x 1) prev (wrapping-add-i64 run 1) pos
+      else
+        let pos1 = sixel-emit-rle out pos run prev in
+        sixel-emit-cols masks out w pal-base (wrapping-add-i64 x 1) bits 1 pos1
+
+  sixel-emit-band-colors :: Bytes -> Bytes -> Bytes -> I64 -> I64 -> I64 -> Bool -> I64
+  sixel-emit-band-colors masks used out w pal pos first =
+    if ge-i64 pal 64 then pos
+    else if eq-i64 (px-get-i64 used pal) 0 then
+      sixel-emit-band-colors masks used out w (wrapping-add-i64 pal 1) pos first
+    else
+      let _cu = px-set-i64 used pal 0 in
+      let p0 = if first then pos else sixel-put-byte out pos 36 in
+      let p1 = sixel-put-byte out p0 35 in
+      let p2 = sixel-put-uint out p1 pal in
+      let p3 = sixel-emit-cols masks out w (wrapping-mul-i64 pal w) 0 0 0 p2 in
+      sixel-emit-band-colors masks used out w (wrapping-add-i64 pal 1) p3 False
+
+  sixel-bands-fast :: Bytes -> Bytes -> Bytes -> Bytes -> I64 -> I64 -> I64 -> I64 -> I64
+  sixel-bands-fast px masks used out w h by pos =
+    if ge-i64 by h then pos
+    else
+      let p0 = if gt-i64 by 0 then sixel-put-byte out pos 45 else pos in
+      let _acc = sixel-accum-band px masks used w h by 0 1 in
+      let p1 = sixel-emit-band-colors masks used out w 0 p0 True in
+      sixel-bands-fast px masks used out w h (wrapping-add-i64 by 6) p1
+
+  -- | Encode `PixelImage` as a DEC Sixel graphics escape sequence (`DCS q ... ST`).
+  image-encode-sixel :: PixelImage -> String
+  image-encode-sixel img =
+    let w = img.img-width in
+    let h = img.img-height in
+    if w == 0 || h == 0 then ""
+    else
+      let bands = (h + 5) / 6 in
+      -- Proven safe upper bound: DCS + 64-entry palette (<1200 B) + each band <= 64*(w+4)+1 + ST
+      let cap = 1280 + bands * (64 * (w + 4) + 2) in
+      let out = bytes-new cap in
+      let masks = bytes-new (64 * w) in
+      let used = bytes-new 64 in
+      let wi = case checked-nat-to-i64 w of Some v -> v; None -> 0 in
+      let hi = case checked-nat-to-i64 h of Some v -> v; None -> 0 in
+      let p0 = sixel-put-byte out 0 27 in
+      let p1 = sixel-put-byte out p0 80 in
+      let p2 = sixel-put-byte out p1 113 in
+      let p3 = sixel-write-palette out p2 0 in
+      let p4 = sixel-bands-fast img.img-pixels masks used out wi hi 0 p3 in
+      let p5 = sixel-put-byte out p4 27 in
+      let p6 = sixel-put-byte out p5 92 in
+      let out-len = case checked-nat-from-i64 p6 of Some n -> n; None -> 0 in
+      if out-len <= bytes-len out then
+        let exact = bytes-new out-len in
+        let _cp = bytes-copy-range exact out 0 0 out-len in
+        case string-from-bytes exact of
+          Some s -> s
+          None -> ""
+      else ""
+
+  -- | Apply Floyd-Steinberg error-diffusion dithering and encode as DEC Sixel.
+  image-encode-sixel-dithered :: PixelImage -> String
+  image-encode-sixel-dithered img = image-encode-sixel (image-dither-sixel img)
+
+  -- ------------------------------------------------------------------
+  -- 4. Capability-aware automatic renderer
+  -- ------------------------------------------------------------------
+
+  -- | Automatically pick the highest-fidelity graphics protocol supported by `caps`:
+  -- Kitty Graphics > Sixel > Universal Unicode Half-Blocks (`▀`).
+  image-render-auto :: TermCapabilities -> Nat -> Nat -> PixelImage -> String
+  image-render-auto caps cols rows img =
+    if caps.tc-kitty-graphics then image-encode-kitty-at cols rows img
+    else if caps.tc-sixel then image-encode-sixel img
+    else image-render-halfblocks cols rows img
+
+  -- | Like `image-render-auto`, automatically wrapping Kitty Graphics / Sixel
+  -- output in `tmux` or GNU `screen` DCS passthrough when running inside a
+  -- multiplexer (leaving Unicode half-blocks unwrapped).
+  image-render-auto-passthrough :: TermCapabilities -> Nat -> Nat -> PixelImage -> String
+  image-render-auto-passthrough caps cols rows img =
+    if caps.tc-kitty-graphics then term-wrap-passthrough caps (image-encode-kitty-at cols rows img)
+    else if caps.tc-sixel then term-wrap-passthrough caps (image-encode-sixel img)
+    else image-render-halfblocks cols rows img

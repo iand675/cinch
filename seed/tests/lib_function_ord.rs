@@ -105,6 +105,29 @@ fn apply_to_is_reverse_application() {
 }
 
 #[test]
+fn pipeline_operator_chains_left_associatively() {
+    expect_ok(
+        "pipeline-op",
+        r#"module Main where
+  double :: Int -> Int
+  double x = x * 2
+
+  inc :: Int -> Int
+  inc x = x + 1
+
+  main :: Int
+  main =
+    let c1 = if ((5 :: Int) |> inc) == 6 then 0 else 1 in
+    let c2 = if ((3 :: Int) |> inc |> double) == 8 then 0 else 2 in
+    let c3 = if ((3 :: Int) |> double |> inc) == 7 then 0 else 4 in
+    let c4 = if (True |> not) == False then 0 else 8 in
+    let c5 = if (1 + 2 |> double) == 6 then 0 else 16 in
+    c1 + c2 + c3 + c4 + c5
+"#,
+    );
+}
+
+#[test]
 fn apply_n_times_at_zero_and_at_n() {
     expect_ok(
         "apply-n-times",

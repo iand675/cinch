@@ -1,0 +1,294 @@
+-- | Showcase: full interactive kitchen-sink TUI demonstrating the unified
+-- Charm (Bubble Tea, Lipgloss, Bubbles, Harmonica, Glamour, Huh, Log) and
+-- Ratatui (Constraint Layout, 2D Cell Buffer, Sparkline, BarChart, Braille
+-- Canvas, Tabs, Block, Paragraph, Modal) ecosystem in `cinch/terminal-ui`.
+module Main where
+
+  import Algebra.Arithmetic
+  import Data.Bool
+  import Data.List
+  import Data.Nat
+  import Data.Option
+  import Data.String
+  import Relation.Eq
+  import Relation.Ord
+  import Text.Show
+  import TerminalUi
+
+  data Msg where
+    OnEvent :: Event -> Msg
+    OnTick :: Nat -> Msg
+    Quit :: Msg
+
+  record Model where
+    m-width :: Nat
+    m-height :: Nat
+    m-tabs :: TabsModel
+    m-spinner :: SpinnerModel
+    m-progress :: ProgressModel
+    m-list :: ListModel
+    m-table :: TableModel
+    m-form :: FormModel
+    m-viewport :: ViewportModel
+    m-show-modal :: Bool
+    m-ticks :: Nat
+
+  sample-markdown :: String
+  sample-markdown = join-lines
+    [ "# Cinch Terminal UI"
+    , ""
+    , "A **cohesive** terminal UI package combining **Charm** and **Ratatui** ergonomics."
+    , ""
+    , "## Highlights"
+    , "- [x] **Lipgloss** declarative box styles, borders, joins, trees & tables"
+    , "- [x] **Bubble Tea** Elm Architecture with `CmdTick` & headless `teatest`"
+    , "- [x] **Ratatui** constraint `Layout`, 2D `Buffer` diffing & Braille `Canvas`"
+    , "- [x] **Bubbles**, **Huh** forms, **Glamour** markdown, **Harmonica** springs & **Log**"
+    , ""
+    , "```cinch"
+    , "card = style-new"
+    , "  |> style-border border-rounded"
+    , "  |> style-fg (color-hex-or \"#50FA7B\")"
+    , "```"
+    , ""
+    , "| Component | Inspiration | Mode |"
+    , "|-----------|-------------|------|"
+    , "| Style     | Lipgloss    | ANSI |"
+    , "| Buffer    | Ratatui     | Diff |"
+    , "| App       | Bubble Tea  | TEA  |"
+    ]
+
+  init-model :: Model
+  init-model =
+    let items =
+          [ select-item "Lipgloss Style" "Borders, padding, margins, gradients, joins & placement"
+          , select-item "Ratatui Buffer" "2D cell grid with DEC 2026 minimal ANSI diffing"
+          , select-item "Bubble Tea App" "Elm Architecture with commands, ticks & teatest"
+          , select-item "Harmonica Spring" "Analytical damped harmonic oscillator animations"
+          , select-item "Glamour Markdown" "Themed CommonMark + GFM tables + syntax highlighting"
+          , select-item "Huh Forms" "Interactive validated multi-group terminal forms"
+          ]
+    in
+    let tbl = table-new
+          [ table-col "Package" 18
+          , table-col "Role" 28
+          , table-col "Status" 10
+          ]
+          [ ["TerminalUi.Style", "Lipgloss CSS-like styling", "Ready"]
+          , ["TerminalUi.Buffer", "Ratatui 2D diff engine", "Ready"]
+          , ["TerminalUi.App", "Bubble Tea TEA runtime", "Ready"]
+          , ["TerminalUi.Canvas", "Braille 2x4 vector plots", "Ready"]
+          , ["TerminalUi.Markdown", "Glamour renderer", "Ready"]
+          , ["TerminalUi.Form", "Huh interactive forms", "Ready"]
+          ]
+    in
+    let frm = form-new
+          [ form-group "Project Preferences"
+              [ field-input "project" "Project name" |> field-with-placeholder "my-tui-app"
+              , field-select "theme" "Color theme"
+                  [ form-option "Charm" "charm"
+                  , form-option "Dracula" "dracula"
+                  , form-option "Catppuccin" "catppuccin"
+                  ]
+              , field-confirm "alt" "Use alternate screen?" "Yes" "No" True
+              ]
+          ]
+    in
+    let vp = viewport-new 74 14 |> viewport-set-content (markdown-render sample-markdown) in
+    Model
+      { m-width = 80
+      , m-height = 24
+      , m-tabs = tabs-new ["Dashboard", "Catalog", "Docs", "Form"]
+      , m-spinner = spinner-new spinner-mini-dot
+      , m-progress = progress-new |> progress-width 34 |> progress-set-target 720
+      , m-list = list-new "Ecosystem Modules" items
+      , m-table = tbl |> table-height 6
+      , m-form = frm
+      , m-viewport = vp
+      , m-show-modal = False
+      , m-ticks = 0
+      }
+
+  update-model :: Msg -> Model -> (Model, Cmd Msg)
+  update-model msg m = case msg of
+    Quit -> (m, cmd-quit)
+    OnTick _ ->
+      let next-ticks = m.m-ticks + 1 in
+      let next-goal = if (next-ticks % 40) < 20 then 850 else 350 in
+      let prog1 = m.m-progress |> progress-set-target next-goal |> progress-tick in
+      ( Model
+          { m-width = m.m-width, m-height = m.m-height, m-tabs = m.m-tabs
+          , m-spinner = spinner-tick m.m-spinner, m-progress = prog1
+          , m-list = m.m-list, m-table = m.m-table, m-form = m.m-form
+          , m-viewport = m.m-viewport, m-show-modal = m.m-show-modal
+          , m-ticks = next-ticks
+          }
+      , cmd-tick 80 OnTick
+      )
+    OnEvent ev -> case ev of
+      EventResize w h ->
+        ( Model
+            { m-width = w, m-height = h, m-tabs = m.m-tabs
+            , m-spinner = m.m-spinner, m-progress = m.m-progress
+            , m-list = list-size (saturating-sub w 4) (saturating-sub h 8) m.m-list
+            , m-table = m.m-table, m-form = m.m-form
+            , m-viewport = viewport-set-size (saturating-sub w 4) (saturating-sub h 8) m.m-viewport
+            , m-show-modal = m.m-show-modal, m-ticks = m.m-ticks
+            }
+        , cmd-none
+        )
+      EventKey ke ->
+        let k = key-event-to-string ke in
+        if k == "ctrl+c" then (m, cmd-quit)
+        else if m.m-show-modal then
+          ( Model
+              { m-width = m.m-width, m-height = m.m-height, m-tabs = m.m-tabs
+              , m-spinner = m.m-spinner, m-progress = m.m-progress
+              , m-list = m.m-list, m-table = m.m-table, m-form = m.m-form
+              , m-viewport = m.m-viewport, m-show-modal = False, m-ticks = m.m-ticks
+              }
+          , cmd-none
+          )
+        else
+          let cur-tab = tabs-selected m.m-tabs in
+          if cur-tab == 3 then
+            if k == "f2" then
+              ( Model
+                  { m-width = m.m-width, m-height = m.m-height, m-tabs = tabs-next m.m-tabs
+                  , m-spinner = m.m-spinner, m-progress = m.m-progress
+                  , m-list = m.m-list, m-table = m.m-table, m-form = m.m-form
+                  , m-viewport = m.m-viewport, m-show-modal = m.m-show-modal, m-ticks = m.m-ticks
+                  }
+              , cmd-none
+              )
+            else
+              ( Model
+                  { m-width = m.m-width, m-height = m.m-height, m-tabs = m.m-tabs
+                  , m-spinner = m.m-spinner, m-progress = m.m-progress
+                  , m-list = m.m-list, m-table = m.m-table, m-form = form-update ev m.m-form
+                  , m-viewport = m.m-viewport, m-show-modal = m.m-show-modal, m-ticks = m.m-ticks
+                  }
+              , cmd-none
+              )
+          else if k == "q" && not (list-is-filtering m.m-list) then (m, cmd-quit)
+          else if k == "?" && not (list-is-filtering m.m-list) then
+            ( Model
+                { m-width = m.m-width, m-height = m.m-height, m-tabs = m.m-tabs
+                , m-spinner = m.m-spinner, m-progress = m.m-progress
+                , m-list = m.m-list, m-table = m.m-table, m-form = m.m-form
+                , m-viewport = m.m-viewport, m-show-modal = True, m-ticks = m.m-ticks
+                }
+            , cmd-none
+            )
+          else if k == "tab" && not (list-is-filtering m.m-list) then
+            ( Model
+                { m-width = m.m-width, m-height = m.m-height, m-tabs = tabs-next m.m-tabs
+                , m-spinner = m.m-spinner, m-progress = m.m-progress
+                , m-list = m.m-list, m-table = m.m-table, m-form = m.m-form
+                , m-viewport = m.m-viewport, m-show-modal = m.m-show-modal, m-ticks = m.m-ticks
+                }
+            , cmd-none
+            )
+          else if k == "shift+tab" && not (list-is-filtering m.m-list) then
+            ( Model
+                { m-width = m.m-width, m-height = m.m-height, m-tabs = tabs-prev m.m-tabs
+                , m-spinner = m.m-spinner, m-progress = m.m-progress
+                , m-list = m.m-list, m-table = m.m-table, m-form = m.m-form
+                , m-viewport = m.m-viewport, m-show-modal = m.m-show-modal, m-ticks = m.m-ticks
+                }
+            , cmd-none
+            )
+          else if cur-tab == 1 then
+            ( Model
+                { m-width = m.m-width, m-height = m.m-height, m-tabs = m.m-tabs
+                , m-spinner = m.m-spinner, m-progress = m.m-progress
+                , m-list = list-update ev m.m-list, m-table = m.m-table, m-form = m.m-form
+                , m-viewport = m.m-viewport, m-show-modal = m.m-show-modal, m-ticks = m.m-ticks
+                }
+            , cmd-none
+            )
+          else if cur-tab == 2 then
+            ( Model
+                { m-width = m.m-width, m-height = m.m-height, m-tabs = m.m-tabs
+                , m-spinner = m.m-spinner, m-progress = m.m-progress
+                , m-list = m.m-list, m-table = m.m-table, m-form = m.m-form
+                , m-viewport = viewport-update ev m.m-viewport, m-show-modal = m.m-show-modal, m-ticks = m.m-ticks
+                }
+            , cmd-none
+            )
+          else
+            ( Model
+                { m-width = m.m-width, m-height = m.m-height, m-tabs = m.m-tabs
+                , m-spinner = m.m-spinner, m-progress = m.m-progress
+                , m-list = m.m-list, m-table = table-update ev m.m-table, m-form = m.m-form
+                , m-viewport = m.m-viewport, m-show-modal = m.m-show-modal, m-ticks = m.m-ticks
+                }
+            , cmd-none
+            )
+      _ -> (m, cmd-none)
+
+  draw-dashboard :: Model -> Rect -> Buffer -> Buffer
+  draw-dashboard m area b =
+    let (top-row, bot-row) = layout-split2 Vertical (Percentage 50) (Fill 1) area in
+    let (left-top, right-top) = layout-split2 Horizontal (Percentage 50) (Fill 1) top-row in
+    let blk-status = block-new |> block-title "Live Status (Harmonica + Bubbles)" |> block-border-style (style-new |> style-fg (color-hex-or "#7D56F4")) in
+    let blk-chart = block-new |> block-title "Braille Canvas + Sparkline" |> block-border-style (style-new |> style-fg (color-hex-or "#8BE9FD")) in
+    let blk-table = block-new |> block-title "Modules Table (j/k to scroll)" |> block-border-style (style-new |> style-fg (color-hex-or "#50FA7B")) in
+    let b1 = block-draw left-top blk-status b in
+    let in-left = block-inner blk-status left-top in
+    let status-txt = join-lines
+          [ string-concat-all [spinner-view m.m-spinner, " Engine running • frame ", nat-to-string m.m-ticks]
+          , ""
+          , progress-view m.m-progress
+          , ""
+          , sparkline-view (sparkline-new [2, 5, 3, 8, 6, 9, 4, 7, 10, 6, 8, 5, 9, 10])
+          ]
+    in
+    let b2 = buf-draw-ansi in-left status-txt b1 in
+    let b3 = block-draw right-top blk-chart b2 in
+    let in-right = block-inner blk-chart right-top in
+    let cv = canvas-new in-right.width in-right.height
+          |> canvas-plot-line 10 10 [(0, 2), (2, 7), (4, 4), (6, 9), (8, 6), (10, 10)] (color-hex-or "#50FA7B")
+          |> canvas-circle 12 8 5 (color-hex-or "#FF79C6")
+    in
+    let b4 = canvas-draw in-right cv b3 in
+    let b5 = block-draw bot-row blk-table b4 in
+    table-draw (block-inner blk-table bot-row) m.m-table b5
+
+  view-model :: Model -> View
+  view-model m = view-canvas (\area b ->
+    let (hdr, body, ftr) = layout-split3 Vertical (Fixed 3) (Fill 1) (Fixed 1) area in
+    let hdr-blk = block-new |> block-title "cinch/terminal-ui Showcase" |> block-border-style (style-new |> style-fg (color-hex-or "#BD93F9")) in
+    let b1 = block-draw hdr hdr-blk b in
+    let b2 = tabs-draw (block-inner hdr-blk hdr) m.m-tabs b1 in
+    let tab = tabs-selected m.m-tabs in
+    let b3 =
+          if tab == 0 then draw-dashboard m body b2
+          else if tab == 1 then list-draw body m.m-list b2
+          else if tab == 2 then viewport-draw body m.m-viewport b2
+          else buf-draw-ansi body (form-view m.m-form) b2
+    in
+    let help-keys =
+          [ key-binding-with-help ["tab"] "tab" "switch tab"
+          , key-binding-with-help ["up", "down"] "↑/↓" "navigate"
+          , key-binding-with-help ["?"] "?" "about"
+          , key-binding-with-help ["q"] "q" "quit"
+          ]
+    in
+    let help-line = help-short-view (help-width ftr.width help-new) help-keys in
+    let b4 = buf-draw-ansi ftr help-line b3 in
+    if m.m-show-modal then
+      modal-draw 46 7 "About cinch/terminal-ui" "Unified Charm + Ratatui TUI toolkit for Cinch.\nPress any key to close this modal." (style-new |> style-fg (color-hex-or "#FF79C6")) b4
+    else b4)
+
+  showcase-app :: App Model Msg
+  showcase-app = app-new
+    (init-model, cmd-batch [cmd-set-title "cinch/terminal-ui Showcase", cmd-tick 80 OnTick])
+    update-model
+    (\ev -> Some (OnEvent ev))
+    view-model
+
+  main :: Unit ->{IO r, Diverge} Int
+  main u = with (io = newIO ()) in
+    let _final = run-program showcase-app in
+    0
