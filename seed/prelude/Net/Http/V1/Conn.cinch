@@ -16,11 +16,14 @@ module Net.Http.V1.Conn where
   import Data.Bool
   import Data.Core
   import Data.Machine
+  import Data.Wide
+  import Engine.Simd.Scan
   import Engine.Timer
   import Engine.Types
   import Net.Http.Types
   import Net.Http.V1.Parser
   import Prim.Atomic
+  import Prim.SimdExt
 
   -- Connection state codes & auto-niched enum
   export h1-state-reading-head, h1-state-reading-fixed-body
@@ -61,6 +64,39 @@ module Net.Http.V1.Conn where
   export h1-write-chunk-frame-dma, h1-write-chunk-eof-dma
   export h1-serialize-response-dma, h1-serialize-response-head-dma
   export h1-iovec-set, h1-build-response-iovec
+
+  -- Injection-safe zero-alloc DMA request validators, serializer & iovec builder
+  export h1-validate-method-dma, h1-validate-target-dma, h1-validate-host-dma
+  export h1-validate-header-name-dma, h1-validate-header-value-dma
+  export h1-req-header-stride, h1-req-header-set
+  export h1-write-request-line-dma, h1-write-host-header-dma, h1-write-header-safe-dma
+  export h1-serialize-request-head-dma, h1-serialize-request-dma, h1-build-request-iovec
+
+  -- Client HTTP/1.1 keep-alive connection state machine (#[no-alloc])
+  export h1c-state-idle, h1c-state-reading-head, h1c-state-reading-fixed-body
+  export h1c-state-reading-chunk-size, h1c-state-reading-chunk-data
+  export h1c-state-reading-chunk-crlf, h1c-state-reading-trailers
+  export h1c-state-reading-eof-body, h1c-state-complete, h1c-state-upgraded
+  export h1c-state-closing, h1c-state-protocol-error
+  export H1ClientState, ClientIdle, ClientReadingHead, ClientReadingFixedBody
+  export ClientReadingChunkSize, ClientReadingChunkData, ClientReadingChunkCrlf
+  export ClientReadingTrailers, ClientReadingEofBody, ClientComplete
+  export ClientUpgraded, ClientClosing, ClientProtocolError
+  export h1c-state-to-u8, h1c-state-from-u8, h1c-state-eq
+  export h1c-ev-need-more, h1c-ev-interim-head, h1c-ev-response-head
+  export h1c-ev-body-chunk, h1c-ev-response-complete, h1c-ev-upgraded
+  export h1c-ev-closed, h1c-ev-error
+  export h1c-ev-flag-keep-alive, h1c-ev-flag-complete
+  export h1c-ev-flag-upgraded, h1c-ev-flag-eof-body
+  export h1c-err-too-many-interim, h1c-err-body-too-large
+  export h1c-err-unexpected-eof, h1c-err-invalid-state
+  export h1c-conn-slot-stride, h1-resp-view-slot-stride
+  export H1ClientConn, H1ClientStepEvent
+  export h1-client-conn-init, h1-client-conn-state-of, h1-client-conn-begin-request
+  export h1-client-conn-on-eof, h1-client-conn-can-reuse, h1-client-conn-reset-for-reuse
+  export h1-client-conn-store-dma, h1-client-conn-load-dma, h1-client-conn-slot-init
+  export h1-store-response-view-dma, h1-load-response-view-dma
+  export h1-client-conn-step-dma
 
   -- =========================================================================
   -- 0. Internal #[no-alloc] boolean & DMA byte helpers
@@ -1105,3 +1141,823 @@ module Net.Http.V1.Conn where
       let _ = h1-iovec-set iov-base idx1 body-addr (u32-to-u64 body-len) in
       wrapping-add-u32 idx1 1
     else idx1
+
+  -- =========================================================================
+  -- 5. Injection-Safe #[no-alloc] Request Validators & Zero-Alloc Serializer
+  -- =========================================================================
+
+  #[inline(always)]
+  #[no-alloc]
+  is-vchar-u8 :: U8 -> Bool
+  is-vchar-u8 b = both (ge-u8 b 33) (le-u8 b 126)
+
+  #[inline(always)]
+  #[no-alloc]
+  is-host-byte :: U8 -> Bool
+  is-host-byte ch =
+    if ge-u8 ch 128 then b-false
+    else if lt-u8 ch 64 then
+      ne-u64 (bit-and-u64 (wrapping-shr-u64 0x2FFF7FF200000000 (u8-to-u32 ch)) 1) 0
+    else
+      ne-u64 (bit-and-u64 (wrapping-shr-u64 0x47FFFFFEAFFFFFFE (u8-to-u32 (wrapping-sub-u8 ch 64))) 1) 0
+
+  #[no-alloc]
+  validate-target-tail :: I64 -> U32 -> U32 ->{MVar} Bool
+  validate-target-tail addr pos len =
+    if ge-u32 pos len then b-true
+    else if is-vchar-u8 (raw-load-u8 (wrapping-add-i64 addr (u32-to-i64 pos))) then
+      validate-target-tail addr (wrapping-add-u32 pos 1) len
+    else b-false
+
+  #[no-alloc]
+  validate-target-loop16 :: I64 -> U32 -> U32 ->{MVar} Bool
+  validate-target-loop16 addr pos len =
+    let rem = wrapping-sub-u32 len pos in
+    if ge-u32 rem 16 then
+      let chunk = raw-load-u128 (wrapping-add-i64 addr (u32-to-i64 pos)) in
+      let bad = simd-u8x16-cmpgt (simd-u8x16-sub chunk (simd-u8x16-splat 33)) (simd-u8x16-splat 93) in
+      if eq-u128 bad 0 then validate-target-loop16 addr (wrapping-add-u32 pos 16) len
+      else b-false
+    else validate-target-tail addr pos len
+
+  #[no-alloc]
+  validate-host-loop :: I64 -> U32 -> U32 ->{MVar} Bool
+  validate-host-loop addr pos len =
+    if ge-u32 pos len then b-true
+    else if is-host-byte (raw-load-u8 (wrapping-add-i64 addr (u32-to-i64 pos))) then
+      validate-host-loop addr (wrapping-add-u32 pos 1) len
+    else b-false
+
+  -- | Validate an HTTP method token in DMA `[addr, addr + len)`.
+  -- Rejects empty, > `h1-max-method-len`, whitespace, `\r`, `\n`, `\0`, CTLs, and non-`tchar`.
+  #[no-alloc]
+  h1-validate-method-dma :: I64 -> U32 ->{MVar} Bool
+  h1-validate-method-dma addr len =
+    if either (eq-u32 len 0) (either (gt-u32 len h1-max-method-len) (eq-i64 addr 0)) then b-false
+    else eq-u32 (dma-scan-http-token addr 0 len) len
+
+  -- | Validate an HTTP request-target in DMA `[addr, addr + len)`.
+  -- Rejects empty, > `h1-max-target-len`, whitespace, `\r`, `\n`, `\0`, CTLs, DEL, and non-ASCII.
+  #[no-alloc]
+  h1-validate-target-dma :: I64 -> U32 ->{MVar} Bool
+  h1-validate-target-dma addr len =
+    if either (eq-u32 len 0) (either (gt-u32 len h1-max-target-len) (eq-i64 addr 0)) then b-false
+    else validate-target-loop16 addr 0 len
+
+  -- | Validate an HTTP `Host` authority value in DMA `[addr, addr + len)`.
+  -- Rejects empty, whitespace, `\r`, `\n`, `\0`, CTLs, path/query/userinfo delimiters, and non-ASCII.
+  #[no-alloc]
+  h1-validate-host-dma :: I64 -> U32 ->{MVar} Bool
+  h1-validate-host-dma addr len =
+    if either (eq-u32 len 0) (eq-i64 addr 0) then b-false
+    else validate-host-loop addr 0 len
+
+  -- | Validate an HTTP header field-name in DMA `[addr, addr + len)`.
+  -- Rejects empty, whitespace, `:`, `\r`, `\n`, `\0`, CTLs, and any non-`tchar`.
+  #[no-alloc]
+  h1-validate-header-name-dma :: I64 -> U32 ->{MVar} Bool
+  h1-validate-header-name-dma addr len =
+    if either (eq-u32 len 0) (eq-i64 addr 0) then b-false
+    else eq-u32 (dma-scan-http-token addr 0 len) len
+
+  -- | Validate an HTTP header field-value in DMA `[addr, addr + len)`.
+  -- Rejects `\r`, `\n`, `\0`, all forbidden CTLs (`0x00..0x08`, `0x0A..0x1F`), and DEL (`0x7F`).
+  #[no-alloc]
+  h1-validate-header-value-dma :: I64 -> U32 ->{MVar} Bool
+  h1-validate-header-value-dma addr len =
+    if eq-u32 len 0 then b-true
+    else if eq-i64 addr 0 then b-false
+    else eq-i32 (dma-scan-field-value addr 0 len) -1
+
+  -- | Stride (24 bytes) of one caller-owned DMA extra-header descriptor:
+  --   +0: name-addr (I64), +8: val-addr (I64), +16: name-len (U32), +20: val-len (U32).
+  #[no-alloc]
+  h1-req-header-stride :: U32
+  h1-req-header-stride = 24
+
+  -- | Populate slot `idx` of a DMA extra-header descriptor array at `arr-addr`.
+  #[inline(always)]
+  #[no-alloc]
+  h1-req-header-set :: I64 -> U32 -> I64 -> U32 -> I64 -> U32 ->{MVar} Unit
+  h1-req-header-set arr-addr idx name-addr name-len val-addr val-len =
+    let p = wrapping-add-i64 arr-addr (u32-to-i64 (wrapping-mul-u32 idx h1-req-header-stride)) in
+    let _0 = raw-store-i64 p name-addr in
+    let _1 = raw-store-i64 (wrapping-add-i64 p 8) val-addr in
+    let _2 = raw-store-u32 (wrapping-add-i64 p 16) name-len in
+    raw-store-u32 (wrapping-add-i64 p 20) val-len
+
+  -- | Write an injection-validated `"<METHOD> <target> HTTP/1.1\r\n"` into DMA buffer
+  -- `[base + pos, base + cap)`. Returns updated `pos`, or `cap + 1` on injection/overflow.
+  #[no-alloc]
+  h1-write-request-line-dma :: I64 -> U32 -> U32 -> I64 -> U32 -> I64 -> U32 ->{MVar} U32
+  h1-write-request-line-dma base pos cap method-addr method-len target-addr target-len =
+    if both (h1-validate-method-dma method-addr method-len) (h1-validate-target-dma target-addr target-len) then
+      -- "<METHOD> <target> HTTP/1.1\r\n" = method-len + 1 + target-len + 11
+      let rem = saturating-sub-u32 cap pos in
+      if gt-u32 12 rem then wrapping-add-u32 cap 1
+      else
+        let rem1 = wrapping-sub-u32 rem 12 in
+        if gt-u32 method-len rem1 then wrapping-add-u32 cap 1
+        else if gt-u32 target-len (wrapping-sub-u32 rem1 method-len) then wrapping-add-u32 cap 1
+        else
+          let _cm = dma-copy-raw (wrapping-add-i64 base (u32-to-i64 pos)) method-addr method-len in
+          let p1 = put1 base (wrapping-add-u32 pos method-len) 32 in
+          let _ct = dma-copy-raw (wrapping-add-i64 base (u32-to-i64 p1)) target-addr target-len in
+          let p2 = wrapping-add-u32 p1 target-len in
+          let p3 = put8 base p2 32 72 84 84 80 47 49 46 in -- " HTTP/1."
+          put3 base p3 49 13 10                             -- "1\r\n"
+    else wrapping-add-u32 cap 1
+
+  -- | Write an injection-validated `"Host: <host>[:<port>]\r\n"` header into DMA buffer,
+  -- appending `:<port>` when `port /= 0 && port /= default-port`. Returns `cap + 1` on error.
+  #[no-alloc]
+  h1-write-host-header-dma :: I64 -> U32 -> U32 -> I64 -> U32 -> U16 -> U16 ->{MVar} U32
+  h1-write-host-header-dma base pos cap host-addr host-len port default-port =
+    if h1-validate-host-dma host-addr host-len then
+      let add-port = both (ne-u16 port 0) (ne-u16 port default-port) in
+      let port-digits = if add-port then u64-dec-digits (u16-to-u64 port) else 0 in
+      let port-extra = if add-port then wrapping-add-u32 1 port-digits else 0 in
+      let overhead = wrapping-add-u32 8 port-extra in -- "Host: " (6) + [:port] + "\r\n" (2)
+      let rem = saturating-sub-u32 cap pos in
+      if gt-u32 overhead rem then wrapping-add-u32 cap 1
+      else if gt-u32 host-len (wrapping-sub-u32 rem overhead) then wrapping-add-u32 cap 1
+      else
+        let p1 = put4 base pos 72 111 115 116 in -- "Host"
+        let p2 = put2 base p1 58 32 in           -- ": "
+        let _ch = dma-copy-raw (wrapping-add-i64 base (u32-to-i64 p2)) host-addr host-len in
+        let p3 = wrapping-add-u32 p2 host-len in
+        if add-port then
+          let p4 = put1 base p3 58 in
+          let end-p = wrapping-add-u32 p4 port-digits in
+          let _dp = write-u64-dec-back base end-p (u16-to-u64 port) port-digits in
+          put2 base end-p 13 10
+        else
+          put2 base p3 13 10
+    else wrapping-add-u32 cap 1
+
+  -- | Write an injection-validated `"<name>: <val>\r\n"` header into DMA buffer.
+  -- Rejects CRLF/NUL/CTL/whitespace injection in `name` or CRLF/NUL/CTL in `val`,
+  -- returning `cap + 1` on any injection attempt or buffer overflow.
+  #[no-alloc]
+  h1-write-header-safe-dma :: I64 -> U32 -> U32 -> I64 -> U32 -> I64 -> U32 ->{MVar} U32
+  h1-write-header-safe-dma base pos cap name-addr name-len val-addr val-len =
+    if both (h1-validate-header-name-dma name-addr name-len) (h1-validate-header-value-dma val-addr val-len) then
+      h1-write-header-raw-dma base pos cap name-addr name-len val-addr val-len
+    else wrapping-add-u32 cap 1
+
+  #[no-alloc]
+  method-expects-cl :: I64 -> U32 ->{MVar} Bool
+  method-expects-cl addr len =
+    if eq-u32 len 4 then
+      eq-u32 (raw-load-u32 addr) (pack-le4 80 79 83 84) -- "POST"
+    else if eq-u32 len 3 then
+      both (eq-u8 (raw-load-u8 addr) 80)
+        (both (eq-u8 (raw-load-u8 (wrapping-add-i64 addr 1)) 85) (eq-u8 (raw-load-u8 (wrapping-add-i64 addr 2)) 84)) -- "PUT"
+    else if eq-u32 len 5 then
+      both (eq-u32 (raw-load-u32 addr) (pack-le4 80 65 84 67)) (eq-u8 (raw-load-u8 (wrapping-add-i64 addr 4)) 72) -- "PATCH"
+    else b-false
+
+  #[no-alloc]
+  write-extra-headers-loop :: I64 -> U32 -> U32 -> I64 -> U32 -> U32 ->{MVar} U32
+  write-extra-headers-loop base pos cap arr-addr i cnt =
+    if ge-u32 i cnt then pos
+    else if gt-u32 pos cap then wrapping-add-u32 cap 1
+    else
+      let p = wrapping-add-i64 arr-addr (u32-to-i64 (wrapping-mul-u32 i h1-req-header-stride)) in
+      let n-addr = raw-load-i64 p in
+      let v-addr = raw-load-i64 (wrapping-add-i64 p 8) in
+      let n-len = raw-load-u32 (wrapping-add-i64 p 16) in
+      let v-len = raw-load-u32 (wrapping-add-i64 p 20) in
+      let next-pos = h1-write-header-safe-dma base pos cap n-addr n-len v-addr v-len in
+      if gt-u32 next-pos cap then wrapping-add-u32 cap 1
+      else write-extra-headers-loop base next-pos cap arr-addr (wrapping-add-u32 i 1) cnt
+
+  -- | Zero-alloc, injection-safe HTTP/1.1 request head serializer:
+  -- writes `METHOD target HTTP/1.1\r\nHost: ...\r\nConnection: keep-alive|close\r\n`
+  -- plus `[Content-Length: N\r\n | Transfer-Encoding: chunked\r\n]` plus validated
+  -- `[extra headers]` plus terminating `\r\n`. Returns updated `pos`, or `cap + 1`
+  -- on any injection attempt or buffer overflow.
+  #[no-alloc]
+  h1-serialize-request-head-dma
+    :: I64 -> U32 -> U32 -> I64 -> U32 -> I64 -> U32 -> I64 -> U32 -> U16 -> U16 -> Bool -> Bool -> U64 -> I64 -> U32 ->{MVar} U32
+  h1-serialize-request-head-dma base pos cap method-addr method-len target-addr target-len host-addr host-len port default-port keep-alive chunked body-len extra-hdrs-addr extra-hdr-count =
+    let p1 = h1-write-request-line-dma base pos cap method-addr method-len target-addr target-len in
+    if gt-u32 p1 cap then wrapping-add-u32 cap 1
+    else
+      let p2 = h1-write-host-header-dma base p1 cap host-addr host-len port default-port in
+      if gt-u32 p2 cap then wrapping-add-u32 cap 1
+      else
+        let p3 = h1-write-connection-header-dma base p2 cap keep-alive in
+        if gt-u32 p3 cap then wrapping-add-u32 cap 1
+        else
+          let p4 = (
+            if chunked then h1-write-chunked-header-dma base p3 cap
+            else if either (gt-u64 body-len 0) (method-expects-cl method-addr method-len) then
+              h1-write-content-length-dma base p3 cap body-len
+            else p3) in
+          if gt-u32 p4 cap then wrapping-add-u32 cap 1
+          else
+            let p5 = (
+              if eq-u32 extra-hdr-count 0 then p4
+              else if eq-i64 extra-hdrs-addr 0 then wrapping-add-u32 cap 1
+              else write-extra-headers-loop base p4 cap extra-hdrs-addr 0 extra-hdr-count) in
+            if gt-u32 p5 cap then wrapping-add-u32 cap 1
+            else h1-write-crlf-dma base p5 cap
+
+  -- | Zero-alloc, injection-safe complete HTTP/1.1 request serializer (head + optional body).
+  -- Returns updated `pos`, or `cap + 1` on any injection attempt or buffer overflow.
+  #[no-alloc]
+  h1-serialize-request-dma
+    :: I64 -> U32 -> U32 -> I64 -> U32 -> I64 -> U32 -> I64 -> U32 -> U16 -> U16 -> Bool -> I64 -> U32 -> I64 -> U32 ->{MVar} U32
+  h1-serialize-request-dma base pos cap method-addr method-len target-addr target-len host-addr host-len port default-port keep-alive extra-hdrs-addr extra-hdr-count body-addr body-len =
+    let p-head = h1-serialize-request-head-dma base pos cap method-addr method-len target-addr target-len host-addr host-len port default-port keep-alive b-false (u32-to-u64 body-len) extra-hdrs-addr extra-hdr-count in
+    if gt-u32 p-head cap then wrapping-add-u32 cap 1
+    else if eq-u32 body-len 0 then p-head
+    else if eq-i64 body-addr 0 then wrapping-add-u32 cap 1
+    else h1-write-bytes-dma base p-head cap body-addr body-len
+
+  -- | Populate 1 or 2 `struct iovec` entries starting at `start-idx` for a
+  -- zero-copy `[head, body]` scatter-gather `writev(2)` request, returning next `iov` count.
+  #[inline(always)]
+  #[no-alloc]
+  h1-build-request-iovec :: I64 -> U32 -> I64 -> U32 -> I64 -> U32 ->{MVar} U32
+  h1-build-request-iovec iov-base start-idx head-addr head-len body-addr body-len =
+    h1-build-response-iovec iov-base start-idx head-addr head-len body-addr body-len
+
+  -- =========================================================================
+  -- 6. Client HTTP/1.1 Keep-Alive Connection State Machine (#[no-alloc])
+  -- =========================================================================
+
+  #[no-alloc]
+  h1c-state-idle :: U8
+  h1c-state-idle = 0
+
+  #[no-alloc]
+  h1c-state-reading-head :: U8
+  h1c-state-reading-head = 1
+
+  #[no-alloc]
+  h1c-state-reading-fixed-body :: U8
+  h1c-state-reading-fixed-body = 2
+
+  #[no-alloc]
+  h1c-state-reading-chunk-size :: U8
+  h1c-state-reading-chunk-size = 3
+
+  #[no-alloc]
+  h1c-state-reading-chunk-data :: U8
+  h1c-state-reading-chunk-data = 4
+
+  #[no-alloc]
+  h1c-state-reading-chunk-crlf :: U8
+  h1c-state-reading-chunk-crlf = 5
+
+  #[no-alloc]
+  h1c-state-reading-trailers :: U8
+  h1c-state-reading-trailers = 6
+
+  #[no-alloc]
+  h1c-state-reading-eof-body :: U8
+  h1c-state-reading-eof-body = 7
+
+  #[no-alloc]
+  h1c-state-complete :: U8
+  h1c-state-complete = 8
+
+  #[no-alloc]
+  h1c-state-upgraded :: U8
+  h1c-state-upgraded = 9
+
+  #[no-alloc]
+  h1c-state-closing :: U8
+  h1c-state-closing = 10
+
+  #[no-alloc]
+  h1c-state-protocol-error :: U8
+  h1c-state-protocol-error = 11
+
+  -- | Client HTTP/1.1 connection phases (auto-niched single-word enum).
+  data H1ClientState where
+    ClientIdle :: H1ClientState
+    ClientReadingHead :: H1ClientState
+    ClientReadingFixedBody :: H1ClientState
+    ClientReadingChunkSize :: H1ClientState
+    ClientReadingChunkData :: H1ClientState
+    ClientReadingChunkCrlf :: H1ClientState
+    ClientReadingTrailers :: H1ClientState
+    ClientReadingEofBody :: H1ClientState
+    ClientComplete :: H1ClientState
+    ClientUpgraded :: H1ClientState
+    ClientClosing :: H1ClientState
+    ClientProtocolError :: H1ClientState
+
+  #[no-alloc]
+  h1c-state-to-u8 :: H1ClientState -> U8
+  h1c-state-to-u8 st = case st of
+    ClientIdle -> h1c-state-idle
+    ClientReadingHead -> h1c-state-reading-head
+    ClientReadingFixedBody -> h1c-state-reading-fixed-body
+    ClientReadingChunkSize -> h1c-state-reading-chunk-size
+    ClientReadingChunkData -> h1c-state-reading-chunk-data
+    ClientReadingChunkCrlf -> h1c-state-reading-chunk-crlf
+    ClientReadingTrailers -> h1c-state-reading-trailers
+    ClientReadingEofBody -> h1c-state-reading-eof-body
+    ClientComplete -> h1c-state-complete
+    ClientUpgraded -> h1c-state-upgraded
+    ClientClosing -> h1c-state-closing
+    ClientProtocolError -> h1c-state-protocol-error
+
+  h1c-state-from-u8 :: U8 -> H1ClientState
+  h1c-state-from-u8 c =
+    if eq-u8 c 0 then ClientIdle
+    else if eq-u8 c 1 then ClientReadingHead
+    else if eq-u8 c 2 then ClientReadingFixedBody
+    else if eq-u8 c 3 then ClientReadingChunkSize
+    else if eq-u8 c 4 then ClientReadingChunkData
+    else if eq-u8 c 5 then ClientReadingChunkCrlf
+    else if eq-u8 c 6 then ClientReadingTrailers
+    else if eq-u8 c 7 then ClientReadingEofBody
+    else if eq-u8 c 8 then ClientComplete
+    else if eq-u8 c 9 then ClientUpgraded
+    else if eq-u8 c 10 then ClientClosing
+    else ClientProtocolError
+
+  #[inline(always)]
+  #[no-alloc]
+  h1c-state-eq :: H1ClientState -> H1ClientState -> Bool
+  h1c-state-eq a b = eq-u8 (h1c-state-to-u8 a) (h1c-state-to-u8 b)
+
+  -- Client step event kinds
+  #[no-alloc]
+  h1c-ev-need-more :: U8
+  h1c-ev-need-more = 0
+
+  #[no-alloc]
+  h1c-ev-interim-head :: U8
+  h1c-ev-interim-head = 1
+
+  #[no-alloc]
+  h1c-ev-response-head :: U8
+  h1c-ev-response-head = 2
+
+  #[no-alloc]
+  h1c-ev-body-chunk :: U8
+  h1c-ev-body-chunk = 3
+
+  #[no-alloc]
+  h1c-ev-response-complete :: U8
+  h1c-ev-response-complete = 4
+
+  #[no-alloc]
+  h1c-ev-upgraded :: U8
+  h1c-ev-upgraded = 5
+
+  #[no-alloc]
+  h1c-ev-closed :: U8
+  h1c-ev-closed = 6
+
+  #[no-alloc]
+  h1c-ev-error :: U8
+  h1c-ev-error = 7
+
+  -- Client step event flags
+  #[no-alloc]
+  h1c-ev-flag-keep-alive :: U8
+  h1c-ev-flag-keep-alive = 1
+
+  #[no-alloc]
+  h1c-ev-flag-complete :: U8
+  h1c-ev-flag-complete = 2
+
+  #[no-alloc]
+  h1c-ev-flag-upgraded :: U8
+  h1c-ev-flag-upgraded = 4
+
+  #[no-alloc]
+  h1c-ev-flag-eof-body :: U8
+  h1c-ev-flag-eof-body = 8
+
+  -- Client-specific protocol error codes (disjoint from parser codes 0..22)
+  #[no-alloc]
+  h1c-err-too-many-interim :: U8
+  h1c-err-too-many-interim = 240
+
+  #[no-alloc]
+  h1c-err-body-too-large :: U8
+  h1c-err-body-too-large = 241
+
+  #[no-alloc]
+  h1c-err-unexpected-eof :: U8
+  h1c-err-unexpected-eof = 242
+
+  #[no-alloc]
+  h1c-err-invalid-state :: U8
+  h1c-err-invalid-state = 243
+
+  #[no-alloc]
+  h1c-conn-slot-stride :: U32
+  h1c-conn-slot-stride = 64
+
+  #[no-alloc]
+  h1-resp-view-slot-stride :: U32
+  h1-resp-view-slot-stride = 64
+
+  -- | 40-byte `#[repr(C, value)]` POD HTTP/1.1 client connection state.
+  #[repr(C, value)]
+  record H1ClientConn where
+    cc-state :: U8
+    cc-last-err :: U8
+    cc-keep-alive :: U8
+    cc-eof-body :: U8
+    cc-is-head-req :: U8
+    cc-interim-count :: U8
+    cc-max-interim :: U8
+    cc-pad0 :: U8
+    cc-last-status :: U16
+    cc-pad1 :: U16
+    cc-requests-completed :: U32
+    cc-body-remaining :: U64
+    cc-total-body-read :: U64
+    cc-max-body-bytes :: U64
+
+  -- | 24-byte `#[repr(C, value)]` POD event returned by `h1-client-conn-step-dma`.
+  #[repr(C, value)]
+  record H1ClientStepEvent where
+    cev-kind :: U8
+    cev-error :: U8
+    cev-next-state :: U8
+    cev-flags :: U8
+    cev-status-code :: U16
+    cev-pad0 :: U16
+    cev-consumed :: U32
+    cev-data-off :: U32
+    cev-data-len :: U32
+    cev-pad1 :: U32
+
+  -- | Initialize a fresh HTTP/1.1 client connection in `ClientIdle`.
+  -- `max-1xx` defaults to `8` when `0`; `max-body-bytes == 0` disables the body cap.
+  #[inline(always)]
+  #[no-alloc]
+  h1-client-conn-init :: U8 -> U64 -> H1ClientConn
+  h1-client-conn-init max-interim max-body-bytes =
+    let cap1xx = if eq-u8 max-interim 0 then 8 else max-interim in
+    H1ClientConn h1c-state-idle h1-ok 1 0 0 0 cap1xx 0 0 0 0 0 0 max-body-bytes
+
+  h1-client-conn-state-of :: H1ClientConn -> H1ClientState
+  h1-client-conn-state-of c = h1c-state-from-u8 c.cc-state
+
+  #[inline(always)]
+  #[no-alloc]
+  client-enter-error :: H1ClientConn -> U8 -> H1ClientConn
+  client-enter-error c err =
+    H1ClientConn h1c-state-protocol-error err 0 c.cc-eof-body c.cc-is-head-req c.cc-interim-count c.cc-max-interim 0
+      c.cc-last-status 0 c.cc-requests-completed 0 c.cc-total-body-read c.cc-max-body-bytes
+
+  -- | Transition a client connection from `ClientIdle` into `ClientReadingHead`
+  -- after sending a request (`is-head-req` marks `HEAD` requests for RFC 9112 §6.3).
+  -- Calling from any non-`Idle` state transitions to `ClientProtocolError`.
+  #[inline(always)]
+  #[no-alloc]
+  h1-client-conn-begin-request :: H1ClientConn -> Bool -> H1ClientConn
+  h1-client-conn-begin-request c is-head-req =
+    if eq-u8 c.cc-state h1c-state-idle then
+      let head-flag = if is-head-req then (1 :: U8) else 0 in
+      H1ClientConn h1c-state-reading-head h1-ok 1 0 head-flag 0 c.cc-max-interim 0
+        0 0 c.cc-requests-completed 0 0 c.cc-max-body-bytes
+    else if eq-u8 c.cc-state h1c-state-protocol-error then c
+    else client-enter-error c h1c-err-invalid-state
+
+  -- | Strict keep-alive reuse predicate: returns `True` ONLY when the response
+  -- completed cleanly (`Complete`), keep-alive was negotiated, body was NOT
+  -- EOF-delimited, zero unread body bytes remain, and no error occurred.
+  #[inline(always)]
+  #[no-alloc]
+  h1-client-conn-can-reuse :: H1ClientConn -> Bool
+  h1-client-conn-can-reuse c =
+    both (eq-u8 c.cc-state h1c-state-complete)
+      (both (ne-u8 c.cc-keep-alive 0)
+        (both (eq-u8 c.cc-eof-body 0)
+          (both (eq-u64 c.cc-body-remaining 0) (eq-u8 c.cc-last-err h1-ok))))
+
+  -- | Reset a reusable completed connection back to `ClientIdle` for the next
+  -- request. If `h1-client-conn-can-reuse c` is `False`, poisons the connection
+  -- into `ClientClosing` (or preserves `ClientProtocolError`) so it can never be reused.
+  #[inline(always)]
+  #[no-alloc]
+  h1-client-conn-reset-for-reuse :: H1ClientConn -> H1ClientConn
+  h1-client-conn-reset-for-reuse c =
+    if h1-client-conn-can-reuse c then
+      H1ClientConn h1c-state-idle h1-ok 1 0 0 0 c.cc-max-interim 0
+        0 0 c.cc-requests-completed 0 0 c.cc-max-body-bytes
+    else if eq-u8 c.cc-state h1c-state-protocol-error then c
+    else
+      H1ClientConn h1c-state-closing c.cc-last-err 0 c.cc-eof-body 0 0 c.cc-max-interim 0
+        c.cc-last-status 0 c.cc-requests-completed 0 c.cc-total-body-read c.cc-max-body-bytes
+
+  -- | Handle peer TCP EOF:
+  --   * In `ClientReadingEofBody`: cleanly completes the close-delimited response
+  --     (`ClientComplete`, `keep-alive = 0`, `eof-body = 1` -> NOT reusable).
+  --   * In `ClientIdle` / `ClientComplete` / `ClientClosing`: transitions to `ClientClosing`.
+  --   * In `ClientUpgraded` / `ClientProtocolError`: preserved.
+  --   * In mid-head / mid-fixed-body / mid-chunked states: `ClientProtocolError` (`h1c-err-unexpected-eof`).
+  #[inline(always)]
+  #[no-alloc]
+  h1-client-conn-on-eof :: H1ClientConn -> H1ClientConn
+  h1-client-conn-on-eof c =
+    if eq-u8 c.cc-state h1c-state-protocol-error then c
+    else if eq-u8 c.cc-state h1c-state-upgraded then c
+    else if eq-u8 c.cc-state h1c-state-reading-eof-body then
+      H1ClientConn h1c-state-complete h1-ok 0 1 c.cc-is-head-req c.cc-interim-count c.cc-max-interim 0
+        c.cc-last-status 0 (wrapping-add-u32 c.cc-requests-completed 1) 0 c.cc-total-body-read c.cc-max-body-bytes
+    else if either (eq-u8 c.cc-state h1c-state-idle)
+              (either (eq-u8 c.cc-state h1c-state-complete) (eq-u8 c.cc-state h1c-state-closing)) then
+      H1ClientConn h1c-state-closing c.cc-last-err 0 c.cc-eof-body c.cc-is-head-req c.cc-interim-count c.cc-max-interim 0
+        c.cc-last-status 0 c.cc-requests-completed 0 c.cc-total-body-read c.cc-max-body-bytes
+    else
+      client-enter-error c h1c-err-unexpected-eof
+
+  -- | Store `H1ClientConn` into a 64-byte DMA slot at `p`.
+  #[inline(always)]
+  #[no-alloc]
+  h1-client-conn-store-dma :: I64 -> H1ClientConn ->{MVar} Unit
+  h1-client-conn-store-dma p c =
+    let w0 = pack-le4 c.cc-state c.cc-last-err c.cc-keep-alive c.cc-eof-body in
+    let w1 = pack-le4 c.cc-is-head-req c.cc-interim-count c.cc-max-interim 0 in
+    let _0 = raw-store-u32 p w0 in
+    let _1 = raw-store-u32 (wrapping-add-i64 p 4) w1 in
+    let _2 = raw-store-u32 (wrapping-add-i64 p 8) (u16-to-u32 c.cc-last-status) in
+    let _3 = raw-store-u32 (wrapping-add-i64 p 12) c.cc-requests-completed in
+    let _4 = raw-store-u64 (wrapping-add-i64 p 16) c.cc-body-remaining in
+    let _5 = raw-store-u64 (wrapping-add-i64 p 24) c.cc-total-body-read in
+    raw-store-u64 (wrapping-add-i64 p 32) c.cc-max-body-bytes
+
+  -- | Load `H1ClientConn` from a 64-byte DMA slot at `p`.
+  #[inline(always)]
+  #[no-alloc]
+  h1-client-conn-load-dma :: I64 ->{MVar} H1ClientConn
+  h1-client-conn-load-dma p =
+    let w0 = raw-load-u32 p in
+    let w1 = raw-load-u32 (wrapping-add-i64 p 4) in
+    let st = wrapping-u32-to-u8 w0 in
+    let err = wrapping-u32-to-u8 (wrapping-shr-u32 w0 8) in
+    let ka = wrapping-u32-to-u8 (wrapping-shr-u32 w0 16) in
+    let eofb = wrapping-u32-to-u8 (wrapping-shr-u32 w0 24) in
+    let hreq = wrapping-u32-to-u8 w1 in
+    let icnt = wrapping-u32-to-u8 (wrapping-shr-u32 w1 8) in
+    let m1xx = wrapping-u32-to-u8 (wrapping-shr-u32 w1 16) in
+    let lstat = wrapping-u32-to-u16 (raw-load-u32 (wrapping-add-i64 p 8)) in
+    let rcomp = raw-load-u32 (wrapping-add-i64 p 12) in
+    let brem = raw-load-u64 (wrapping-add-i64 p 16) in
+    let btot = raw-load-u64 (wrapping-add-i64 p 24) in
+    let maxb = raw-load-u64 (wrapping-add-i64 p 32) in
+    H1ClientConn st err ka eofb hreq icnt m1xx 0 lstat 0 rcomp brem btot maxb
+
+  #[inline(always)]
+  #[no-alloc]
+  h1-client-conn-slot-init :: I64 -> U8 -> U64 ->{MVar} Unit
+  h1-client-conn-slot-init conn-addr max-interim max-body-bytes =
+    h1-client-conn-store-dma conn-addr (h1-client-conn-init max-interim max-body-bytes)
+
+  -- | Store a `ResponseView` into a 64-byte DMA slot at `p`.
+  #[inline(always)]
+  #[no-alloc]
+  h1-store-response-view-dma :: I64 -> ResponseView ->{MVar} Unit
+  h1-store-response-view-dma p rv =
+    let w0 = pack-le4 rv.respv-status rv.respv-version rv.respv-body-kind 0 in
+    let w1 = bit-or-u32 (u16-to-u32 rv.respv-status-code) (wrapping-shl-u32 (u16-to-u32 rv.respv-header-count) 16) in
+    let _0 = raw-store-u32 p w0 in
+    let _1 = raw-store-u32 (wrapping-add-i64 p 4) w1 in
+    let _2 = raw-store-u32 (wrapping-add-i64 p 8) (u16-to-u32 rv.respv-flags) in
+    let _3 = raw-store-u32 (wrapping-add-i64 p 12) rv.respv-reason-off in
+    let _4 = raw-store-u32 (wrapping-add-i64 p 16) rv.respv-reason-len in
+    let _5 = raw-store-u32 (wrapping-add-i64 p 20) rv.respv-consumed in
+    let _6 = raw-store-u32 (wrapping-add-i64 p 24) rv.respv-buf-id in
+    let _7 = raw-store-u64 (wrapping-add-i64 p 32) rv.respv-known-mask in
+    let _8 = raw-store-u64 (wrapping-add-i64 p 40) rv.respv-content-length in
+    raw-store-i64 (wrapping-add-i64 p 48) rv.respv-headers-addr
+
+  -- | Load a `ResponseView` from a 64-byte DMA slot at `p`.
+  #[inline(always)]
+  #[no-alloc]
+  h1-load-response-view-dma :: I64 ->{MVar} ResponseView
+  h1-load-response-view-dma p =
+    let w0 = raw-load-u32 p in
+    let w1 = raw-load-u32 (wrapping-add-i64 p 4) in
+    let st = wrapping-u32-to-u8 w0 in
+    let ver = wrapping-u32-to-u8 (wrapping-shr-u32 w0 8) in
+    let bk = wrapping-u32-to-u8 (wrapping-shr-u32 w0 16) in
+    let sc = wrapping-u32-to-u16 w1 in
+    let hc = wrapping-u32-to-u16 (wrapping-shr-u32 w1 16) in
+    let fl = wrapping-u32-to-u16 (raw-load-u32 (wrapping-add-i64 p 8)) in
+    let roff = raw-load-u32 (wrapping-add-i64 p 12) in
+    let rlen = raw-load-u32 (wrapping-add-i64 p 16) in
+    let cons = raw-load-u32 (wrapping-add-i64 p 20) in
+    let bid = raw-load-u32 (wrapping-add-i64 p 24) in
+    let km = raw-load-u64 (wrapping-add-i64 p 32) in
+    let cl = raw-load-u64 (wrapping-add-i64 p 40) in
+    let ha = raw-load-i64 (wrapping-add-i64 p 48) in
+    ResponseView st ver bk 0 sc hc fl 0 roff rlen cons bid 0 km cl ha
+
+  #[inline(always)]
+  #[no-alloc]
+  client-event-flags :: H1ClientConn -> Bool -> U8
+  client-event-flags c done =
+    let f0 = if ne-u8 c.cc-keep-alive 0 then h1c-ev-flag-keep-alive else 0 in
+    let f1 = if done then bit-or-u8 f0 h1c-ev-flag-complete else f0 in
+    let f2 = if eq-u8 c.cc-state h1c-state-upgraded then bit-or-u8 f1 h1c-ev-flag-upgraded else f1 in
+    if ne-u8 c.cc-eof-body 0 then bit-or-u8 f2 h1c-ev-flag-eof-body else f2
+
+  #[inline(always)]
+  #[no-alloc]
+  body-exceeds-cap :: U64 -> U64 -> U64 -> Bool
+  body-exceeds-cap max-cap current add =
+    if eq-u64 max-cap 0 then b-false
+    else if gt-u64 add max-cap then b-true
+    else gt-u64 current (wrapping-sub-u64 max-cap add)
+
+  -- | Drive one zero-allocation step of the client HTTP/1.1 connection state
+  -- machine stored at `conn-addr` against DMA receive slice
+  -- `[rx-base + rx-off, rx-base + rx-end)`.
+  --
+  -- Caller advances `rx-off := rx-off + ev.cev-consumed` on every step.
+  -- Handles bounded `1xx` interim chains (`100 Continue`, `103 Early Hints`),
+  -- `101 Switching Protocols`, `204`/`304`/`HEAD` bodyless responses, fixed-length,
+  -- chunked + trailers, close-delimited EOF bodies, and `max-body-bytes` DoS caps.
+  #[no-alloc]
+  h1-client-conn-step-dma :: I64 -> I64 -> U32 -> U32 -> I64 -> U16 -> I64 ->{MVar} H1ClientStepEvent
+  h1-client-conn-step-dma conn-addr rx-base rx-off rx-end hdrs-out max-headers resp-out =
+    let c = h1-client-conn-load-dma conn-addr in
+    if eq-u8 c.cc-state h1c-state-protocol-error then
+      H1ClientStepEvent h1c-ev-error c.cc-last-err h1c-state-protocol-error 0 c.cc-last-status 0 0 0 0 0
+    else if eq-u8 c.cc-state h1c-state-closing then
+      H1ClientStepEvent h1c-ev-closed h1-ok h1c-state-closing 0 c.cc-last-status 0 0 0 0 0
+    else if eq-u8 c.cc-state h1c-state-upgraded then
+      H1ClientStepEvent h1c-ev-upgraded h1-ok h1c-state-upgraded h1c-ev-flag-upgraded c.cc-last-status 0 0 0 0 0
+    else if eq-u8 c.cc-state h1c-state-complete then
+      H1ClientStepEvent h1c-ev-response-complete h1-ok h1c-state-complete (client-event-flags c b-true) c.cc-last-status 0 0 0 0 0
+    else if eq-u8 c.cc-state h1c-state-idle then
+      H1ClientStepEvent h1c-ev-need-more h1-ok h1c-state-idle (client-event-flags c b-false) 0 0 0 0 0 0
+    else if eq-u8 c.cc-state h1c-state-reading-head then
+      let avail = saturating-sub-u32 rx-end rx-off in
+      if eq-u32 avail 0 then
+        H1ClientStepEvent h1c-ev-need-more h1-ok h1c-state-reading-head (client-event-flags c b-false) 0 0 0 0 0 0
+      else
+        let slice-ptr = wrapping-add-i64 rx-base (u32-to-i64 rx-off) in
+        let rv = h1-parse-response-dma slice-ptr avail hdrs-out max-headers (ne-u8 c.cc-is-head-req 0) in
+        if eq-u8 rv.respv-status h1-need-more then
+          H1ClientStepEvent h1c-ev-need-more h1-ok h1c-state-reading-head (client-event-flags c b-false) 0 0 0 0 0 0
+        else if ne-u8 rv.respv-status h1-ok then
+          let c2 = client-enter-error c rv.respv-status in
+          let _s = h1-client-conn-store-dma conn-addr c2 in
+          H1ClientStepEvent h1c-ev-error rv.respv-status h1c-state-protocol-error 0 0 0 0 0 0 0
+        else
+          let _r = if ne-i64 resp-out 0 then h1-store-response-view-dma resp-out rv else () in
+          let sc = rv.respv-status-code in
+          if eq-u16 sc 101 then
+            let c2 = H1ClientConn h1c-state-upgraded h1-ok 0 0 c.cc-is-head-req c.cc-interim-count c.cc-max-interim 0
+                       sc 0 c.cc-requests-completed 0 0 c.cc-max-body-bytes in
+            let _s = h1-client-conn-store-dma conn-addr c2 in
+            H1ClientStepEvent h1c-ev-upgraded h1-ok h1c-state-upgraded h1c-ev-flag-upgraded sc 0 rv.respv-consumed 0 0 0
+          else if both (ge-u16 sc 100) (le-u16 sc 199) then
+            if ge-u8 c.cc-interim-count c.cc-max-interim then
+              let c2 = client-enter-error c h1c-err-too-many-interim in
+              let _s = h1-client-conn-store-dma conn-addr c2 in
+              H1ClientStepEvent h1c-ev-error h1c-err-too-many-interim h1c-state-protocol-error 0 sc 0 0 0 0 0
+            else
+              let c2 = H1ClientConn h1c-state-reading-head h1-ok c.cc-keep-alive 0 c.cc-is-head-req
+                         (wrapping-add-u8 c.cc-interim-count 1) c.cc-max-interim 0 sc 0 c.cc-requests-completed 0 0 c.cc-max-body-bytes in
+              let _s = h1-client-conn-store-dma conn-addr c2 in
+              H1ClientStepEvent h1c-ev-interim-head h1-ok h1c-state-reading-head (client-event-flags c2 b-false) sc 0 rv.respv-consumed 0 0 0
+          else
+            let ka = if response-view-has-flag rv resp-flag-keep-alive then (1 :: U8) else 0 in
+            let bk = rv.respv-body-kind in
+            if eq-u8 bk resp-body-kind-none then
+              let c2 = H1ClientConn h1c-state-complete h1-ok ka 0 c.cc-is-head-req c.cc-interim-count c.cc-max-interim 0
+                         sc 0 (wrapping-add-u32 c.cc-requests-completed 1) 0 0 c.cc-max-body-bytes in
+              let _s = h1-client-conn-store-dma conn-addr c2 in
+              H1ClientStepEvent h1c-ev-response-head h1-ok h1c-state-complete (client-event-flags c2 b-true) sc 0 rv.respv-consumed 0 0 0
+            else if eq-u8 bk resp-body-kind-fixed then
+              let cl = rv.respv-content-length in
+              if body-exceeds-cap c.cc-max-body-bytes 0 cl then
+                let c2 = client-enter-error c h1c-err-body-too-large in
+                let _s = h1-client-conn-store-dma conn-addr c2 in
+                H1ClientStepEvent h1c-ev-error h1c-err-body-too-large h1c-state-protocol-error 0 sc 0 0 0 0 0
+              else if eq-u64 cl 0 then
+                let c2 = H1ClientConn h1c-state-complete h1-ok ka 0 c.cc-is-head-req c.cc-interim-count c.cc-max-interim 0
+                           sc 0 (wrapping-add-u32 c.cc-requests-completed 1) 0 0 c.cc-max-body-bytes in
+                let _s = h1-client-conn-store-dma conn-addr c2 in
+                H1ClientStepEvent h1c-ev-response-head h1-ok h1c-state-complete (client-event-flags c2 b-true) sc 0 rv.respv-consumed 0 0 0
+              else
+                let c2 = H1ClientConn h1c-state-reading-fixed-body h1-ok ka 0 c.cc-is-head-req c.cc-interim-count c.cc-max-interim 0
+                           sc 0 c.cc-requests-completed cl 0 c.cc-max-body-bytes in
+                let _s = h1-client-conn-store-dma conn-addr c2 in
+                H1ClientStepEvent h1c-ev-response-head h1-ok h1c-state-reading-fixed-body (client-event-flags c2 b-false) sc 0 rv.respv-consumed 0 0 0
+            else if eq-u8 bk resp-body-kind-chunked then
+              let c2 = H1ClientConn h1c-state-reading-chunk-size h1-ok ka 0 c.cc-is-head-req c.cc-interim-count c.cc-max-interim 0
+                         sc 0 c.cc-requests-completed 0 0 c.cc-max-body-bytes in
+              let _s = h1-client-conn-store-dma conn-addr c2 in
+              H1ClientStepEvent h1c-ev-response-head h1-ok h1c-state-reading-chunk-size (client-event-flags c2 b-false) sc 0 rv.respv-consumed 0 0 0
+            else
+              -- `resp-body-kind-eof`: close-delimited body (never reusable!)
+              let c2 = H1ClientConn h1c-state-reading-eof-body h1-ok 0 1 c.cc-is-head-req c.cc-interim-count c.cc-max-interim 0
+                         sc 0 c.cc-requests-completed 0 0 c.cc-max-body-bytes in
+              let _s = h1-client-conn-store-dma conn-addr c2 in
+              H1ClientStepEvent h1c-ev-response-head h1-ok h1c-state-reading-eof-body (client-event-flags c2 b-false) sc 0 rv.respv-consumed 0 0 0
+    else if eq-u8 c.cc-state h1c-state-reading-fixed-body then
+      let avail = saturating-sub-u32 rx-end rx-off in
+      if eq-u32 avail 0 then
+        H1ClientStepEvent h1c-ev-need-more h1-ok h1c-state-reading-fixed-body (client-event-flags c b-false) c.cc-last-status 0 0 0 0 0
+      else
+        let take = clamp-u32-to-u64 avail c.cc-body-remaining in
+        let take64 = u32-to-u64 take in
+        let rem = wrapping-sub-u64 c.cc-body-remaining take64 in
+        let tot = wrapping-add-u64 c.cc-total-body-read take64 in
+        if eq-u64 rem 0 then
+          let c2 = H1ClientConn h1c-state-complete h1-ok c.cc-keep-alive 0 c.cc-is-head-req c.cc-interim-count c.cc-max-interim 0
+                     c.cc-last-status 0 (wrapping-add-u32 c.cc-requests-completed 1) 0 tot c.cc-max-body-bytes in
+          let _s = h1-client-conn-store-dma conn-addr c2 in
+          H1ClientStepEvent h1c-ev-body-chunk h1-ok h1c-state-complete (client-event-flags c2 b-true) c.cc-last-status 0 take rx-off take 0
+        else
+          let c2 = H1ClientConn h1c-state-reading-fixed-body h1-ok c.cc-keep-alive 0 c.cc-is-head-req c.cc-interim-count c.cc-max-interim 0
+                     c.cc-last-status 0 c.cc-requests-completed rem tot c.cc-max-body-bytes in
+          let _s = h1-client-conn-store-dma conn-addr c2 in
+          H1ClientStepEvent h1c-ev-body-chunk h1-ok h1c-state-reading-fixed-body (client-event-flags c2 b-false) c.cc-last-status 0 take rx-off take 0
+    else if eq-u8 c.cc-state h1c-state-reading-chunk-size then
+      let cs = h1-parse-chunk-size rx-base rx-off rx-end in
+      if eq-u8 cs.cs-status h1-need-more then
+        H1ClientStepEvent h1c-ev-need-more h1-ok h1c-state-reading-chunk-size (client-event-flags c b-false) c.cc-last-status 0 0 0 0 0
+      else if ne-u8 cs.cs-status h1-ok then
+        let c2 = client-enter-error c cs.cs-status in
+        let _s = h1-client-conn-store-dma conn-addr c2 in
+        H1ClientStepEvent h1c-ev-error cs.cs-status h1c-state-protocol-error 0 c.cc-last-status 0 0 0 0 0
+      else if eq-u64 cs.cs-size 0 then
+        let c2 = H1ClientConn h1c-state-reading-trailers h1-ok c.cc-keep-alive 0 c.cc-is-head-req c.cc-interim-count c.cc-max-interim 0
+                   c.cc-last-status 0 c.cc-requests-completed 0 c.cc-total-body-read c.cc-max-body-bytes in
+        let _s = h1-client-conn-store-dma conn-addr c2 in
+        H1ClientStepEvent h1c-ev-body-chunk h1-ok h1c-state-reading-trailers (client-event-flags c2 b-false) c.cc-last-status 0 cs.cs-consumed rx-off 0 0
+      else if body-exceeds-cap c.cc-max-body-bytes c.cc-total-body-read cs.cs-size then
+        let c2 = client-enter-error c h1c-err-body-too-large in
+        let _s = h1-client-conn-store-dma conn-addr c2 in
+        H1ClientStepEvent h1c-ev-error h1c-err-body-too-large h1c-state-protocol-error 0 c.cc-last-status 0 0 0 0 0
+      else
+        let c2 = H1ClientConn h1c-state-reading-chunk-data h1-ok c.cc-keep-alive 0 c.cc-is-head-req c.cc-interim-count c.cc-max-interim 0
+                   c.cc-last-status 0 c.cc-requests-completed cs.cs-size c.cc-total-body-read c.cc-max-body-bytes in
+        let _s = h1-client-conn-store-dma conn-addr c2 in
+        H1ClientStepEvent h1c-ev-body-chunk h1-ok h1c-state-reading-chunk-data (client-event-flags c2 b-false) c.cc-last-status 0 cs.cs-consumed rx-off 0 0
+    else if eq-u8 c.cc-state h1c-state-reading-chunk-data then
+      let avail = saturating-sub-u32 rx-end rx-off in
+      if eq-u32 avail 0 then
+        H1ClientStepEvent h1c-ev-need-more h1-ok h1c-state-reading-chunk-data (client-event-flags c b-false) c.cc-last-status 0 0 0 0 0
+      else
+        let take = clamp-u32-to-u64 avail c.cc-body-remaining in
+        let take64 = u32-to-u64 take in
+        let rem = wrapping-sub-u64 c.cc-body-remaining take64 in
+        let tot = wrapping-add-u64 c.cc-total-body-read take64 in
+        let next-st = if eq-u64 rem 0 then h1c-state-reading-chunk-crlf else h1c-state-reading-chunk-data in
+        let c2 = H1ClientConn next-st h1-ok c.cc-keep-alive 0 c.cc-is-head-req c.cc-interim-count c.cc-max-interim 0
+                   c.cc-last-status 0 c.cc-requests-completed rem tot c.cc-max-body-bytes in
+        let _s = h1-client-conn-store-dma conn-addr c2 in
+        H1ClientStepEvent h1c-ev-body-chunk h1-ok next-st (client-event-flags c2 b-false) c.cc-last-status 0 take rx-off take 0
+    else if eq-u8 c.cc-state h1c-state-reading-chunk-crlf then
+      let st = h1-parse-chunk-crlf rx-base rx-off rx-end in
+      if eq-u8 st h1-need-more then
+        H1ClientStepEvent h1c-ev-need-more h1-ok h1c-state-reading-chunk-crlf (client-event-flags c b-false) c.cc-last-status 0 0 0 0 0
+      else if ne-u8 st h1-ok then
+        let c2 = client-enter-error c st in
+        let _s = h1-client-conn-store-dma conn-addr c2 in
+        H1ClientStepEvent h1c-ev-error st h1c-state-protocol-error 0 c.cc-last-status 0 0 0 0 0
+      else
+        let c2 = H1ClientConn h1c-state-reading-chunk-size h1-ok c.cc-keep-alive 0 c.cc-is-head-req c.cc-interim-count c.cc-max-interim 0
+                   c.cc-last-status 0 c.cc-requests-completed 0 c.cc-total-body-read c.cc-max-body-bytes in
+        let _s = h1-client-conn-store-dma conn-addr c2 in
+        H1ClientStepEvent h1c-ev-body-chunk h1-ok h1c-state-reading-chunk-size (client-event-flags c2 b-false) c.cc-last-status 0 2 rx-off 0 0
+    else if eq-u8 c.cc-state h1c-state-reading-trailers then
+      let tr = h1-parse-trailers rx-base rx-off rx-end 32 in
+      if eq-u8 tr.tr-status h1-need-more then
+        H1ClientStepEvent h1c-ev-need-more h1-ok h1c-state-reading-trailers (client-event-flags c b-false) c.cc-last-status 0 0 0 0 0
+      else if ne-u8 tr.tr-status h1-ok then
+        let c2 = client-enter-error c tr.tr-status in
+        let _s = h1-client-conn-store-dma conn-addr c2 in
+        H1ClientStepEvent h1c-ev-error tr.tr-status h1c-state-protocol-error 0 c.cc-last-status 0 0 0 0 0
+      else
+        let c2 = H1ClientConn h1c-state-complete h1-ok c.cc-keep-alive 0 c.cc-is-head-req c.cc-interim-count c.cc-max-interim 0
+                   c.cc-last-status 0 (wrapping-add-u32 c.cc-requests-completed 1) 0 c.cc-total-body-read c.cc-max-body-bytes in
+        let _s = h1-client-conn-store-dma conn-addr c2 in
+        H1ClientStepEvent h1c-ev-response-complete h1-ok h1c-state-complete (client-event-flags c2 b-true) c.cc-last-status 0 tr.tr-consumed 0 0 0
+    else
+      -- `h1c-state-reading-eof-body`
+      let avail = saturating-sub-u32 rx-end rx-off in
+      if eq-u32 avail 0 then
+        H1ClientStepEvent h1c-ev-need-more h1-ok h1c-state-reading-eof-body (client-event-flags c b-false) c.cc-last-status 0 0 0 0 0
+      else
+        let avail64 = u32-to-u64 avail in
+        if body-exceeds-cap c.cc-max-body-bytes c.cc-total-body-read avail64 then
+          let c2 = client-enter-error c h1c-err-body-too-large in
+          let _s = h1-client-conn-store-dma conn-addr c2 in
+          H1ClientStepEvent h1c-ev-error h1c-err-body-too-large h1c-state-protocol-error 0 c.cc-last-status 0 0 0 0 0
+        else
+          let tot = wrapping-add-u64 c.cc-total-body-read avail64 in
+          let c2 = H1ClientConn h1c-state-reading-eof-body h1-ok 0 1 c.cc-is-head-req c.cc-interim-count c.cc-max-interim 0
+                     c.cc-last-status 0 c.cc-requests-completed 0 tot c.cc-max-body-bytes in
+          let _s = h1-client-conn-store-dma conn-addr c2 in
+          H1ClientStepEvent h1c-ev-body-chunk h1-ok h1c-state-reading-eof-body (client-event-flags c2 b-false) c.cc-last-status 0 avail rx-off avail 0

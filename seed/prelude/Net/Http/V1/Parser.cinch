@@ -48,6 +48,7 @@ module Net.Http.V1.Parser where
   export h1-err-too-many-headers, h1-err-smuggling-te-cl, h1-err-duplicate-cl
   export h1-err-bad-cl, h1-err-bad-te, h1-err-missing-host, h1-err-duplicate-host
   export h1-err-bad-chunk-size, h1-err-bad-chunk-crlf, h1-err-bad-trailer
+  export h1-err-bad-status-code, h1-err-bad-reason
 
   -- Auto-niched parse status enum & helpers
   export H1ParseStatus, H1Ok, H1NeedMore
@@ -56,20 +57,31 @@ module Net.Http.V1.Parser where
   export ErrTooManyHeaders, ErrSmugglingTeCl, ErrDuplicateCl, ErrBadCl
   export ErrBadTe, ErrMissingHost, ErrDuplicateHost
   export ErrBadChunkSize, ErrBadChunkCrlf, ErrBadTrailer
+  export ErrBadStatusCode, ErrBadReason
   export h1-status-to-u8, h1-status-from-u8, h1-status-eq
   export h1-status-is-ok, h1-status-is-need-more, h1-status-is-error
 
-  -- Zero-copy POD RequestView, ChunkSizeResult, TrailersResult & DMA header storage
+  -- Zero-copy POD RequestView, ResponseView, ChunkSizeResult, TrailersResult & DMA header storage
   export RequestView, request-view-empty, request-view-err, request-view-to-head
   export request-view-has-header, request-view-has-flag
   export request-view-method-span, request-view-path-span, request-view-query-span
   export request-view-header-at, request-view-header-name-span, request-view-header-value-span
+  export resp-flag-keep-alive, resp-flag-close, resp-flag-chunked, resp-flag-has-cl
+  export resp-flag-upgrade, resp-flag-bodyless, resp-flag-eof-body
+  export resp-flag-has-location, resp-flag-has-alt-svc, resp-flag-has-retry-after
+  export resp-flag-has-content-encoding, resp-flag-has-set-cookie
+  export resp-body-kind-none, resp-body-kind-fixed, resp-body-kind-chunked, resp-body-kind-eof
+  export ResponseView, response-view-empty, response-view-err
+  export response-view-has-header, response-view-has-flag
+  export response-view-header-at, response-view-header-name-span, response-view-header-value-span
+  export response-view-reason-span, h1-response-is-bodyless-status
   export h1-store-header-pair, h1-load-header-pair
   export ChunkSizeResult, chunk-size-result-err
   export TrailersResult, trailers-result-err
 
   -- Core #[no-alloc] DMA incremental SIMD parsers + Bytes convenience entry point
   export h1-parse-request-dma, h1-parse-request-bytes
+  export h1-parse-response-dma, h1-parse-response-bytes
   export h1-parse-chunk-size, h1-parse-chunk-crlf, h1-parse-trailers
 
   -- =========================================================================
@@ -238,6 +250,14 @@ module Net.Http.V1.Parser where
   h1-err-bad-trailer :: U8
   h1-err-bad-trailer = 20
 
+  #[no-alloc]
+  h1-err-bad-status-code :: U8
+  h1-err-bad-status-code = 21
+
+  #[no-alloc]
+  h1-err-bad-reason :: U8
+  h1-err-bad-reason = 22
+
   -- | Canonical HTTP/1.1 parse outcome and RFC 9112 error vocabulary
   -- (auto-niched single-word enum).
   data H1ParseStatus where
@@ -262,6 +282,8 @@ module Net.Http.V1.Parser where
     ErrBadChunkSize :: H1ParseStatus
     ErrBadChunkCrlf :: H1ParseStatus
     ErrBadTrailer :: H1ParseStatus
+    ErrBadStatusCode :: H1ParseStatus
+    ErrBadReason :: H1ParseStatus
 
   #[no-alloc]
   h1-status-to-u8 :: H1ParseStatus -> U8
@@ -287,6 +309,8 @@ module Net.Http.V1.Parser where
     ErrBadChunkSize -> h1-err-bad-chunk-size
     ErrBadChunkCrlf -> h1-err-bad-chunk-crlf
     ErrBadTrailer -> h1-err-bad-trailer
+    ErrBadStatusCode -> h1-err-bad-status-code
+    ErrBadReason -> h1-err-bad-reason
 
   h1-status-from-u8 :: U8 -> H1ParseStatus
   h1-status-from-u8 c =
@@ -310,7 +334,9 @@ module Net.Http.V1.Parser where
     else if eq-u8 c 17 then ErrDuplicateHost
     else if eq-u8 c 18 then ErrBadChunkSize
     else if eq-u8 c 19 then ErrBadChunkCrlf
-    else ErrBadTrailer
+    else if eq-u8 c 20 then ErrBadTrailer
+    else if eq-u8 c 21 then ErrBadStatusCode
+    else ErrBadReason
 
   #[inline(always)]
   #[no-alloc]
@@ -470,6 +496,158 @@ module Net.Http.V1.Parser where
   request-view-header-value-span :: RequestView -> HeaderPair -> ByteSpan
   request-view-header-value-span rv hp =
     byte-span-make rv.rv-buf-id hp.hp-val-off hp.hp-val-len 0
+
+  -- | Response flags bitmask constants (`U16`) for `ResponseView.respv-flags`.
+  #[no-alloc]
+  resp-flag-keep-alive :: U16
+  resp-flag-keep-alive = 1
+
+  #[no-alloc]
+  resp-flag-close :: U16
+  resp-flag-close = 2
+
+  #[no-alloc]
+  resp-flag-chunked :: U16
+  resp-flag-chunked = 4
+
+  #[no-alloc]
+  resp-flag-has-cl :: U16
+  resp-flag-has-cl = 8
+
+  #[no-alloc]
+  resp-flag-upgrade :: U16
+  resp-flag-upgrade = 16
+
+  #[no-alloc]
+  resp-flag-bodyless :: U16
+  resp-flag-bodyless = 32
+
+  #[no-alloc]
+  resp-flag-eof-body :: U16
+  resp-flag-eof-body = 64
+
+  #[no-alloc]
+  resp-flag-has-location :: U16
+  resp-flag-has-location = 128
+
+  #[no-alloc]
+  resp-flag-has-alt-svc :: U16
+  resp-flag-has-alt-svc = 256
+
+  #[no-alloc]
+  resp-flag-has-retry-after :: U16
+  resp-flag-has-retry-after = 512
+
+  #[no-alloc]
+  resp-flag-has-content-encoding :: U16
+  resp-flag-has-content-encoding = 1024
+
+  #[no-alloc]
+  resp-flag-has-set-cookie :: U16
+  resp-flag-has-set-cookie = 2048
+
+  -- | RFC 9112 §6.3 response body framing kinds (`ResponseView.respv-body-kind`).
+  #[no-alloc]
+  resp-body-kind-none :: U8
+  resp-body-kind-none = 0
+
+  #[no-alloc]
+  resp-body-kind-fixed :: U8
+  resp-body-kind-fixed = 1
+
+  #[no-alloc]
+  resp-body-kind-chunked :: U8
+  resp-body-kind-chunked = 2
+
+  #[no-alloc]
+  resp-body-kind-eof :: U8
+  resp-body-kind-eof = 3
+
+  -- | Zero-copy 56-byte `#[repr(C, value)]` POD view of a parsed HTTP/1.1
+  -- response head referencing offsets directly inside the caller's DMA buffer.
+  #[repr(C, value)]
+  record ResponseView where
+    respv-status :: U8
+    respv-version :: U8
+    respv-body-kind :: U8
+    respv-pad0 :: U8
+    respv-status-code :: U16
+    respv-header-count :: U16
+    respv-flags :: U16
+    respv-pad1 :: U16
+    respv-reason-off :: U32
+    respv-reason-len :: U32
+    respv-consumed :: U32
+    respv-buf-id :: U32
+    respv-pad2 :: U32
+    respv-known-mask :: U64
+    respv-content-length :: U64
+    respv-headers-addr :: I64
+
+  #[inline(always)]
+  #[no-alloc]
+  response-view-empty :: Unit -> ResponseView
+  response-view-empty _ = ResponseView h1-need-more 1 0 0 0 0 0 0 0 0 0 0 0 0 0 0
+
+  #[inline(always)]
+  #[no-alloc]
+  response-view-err :: U8 -> ResponseView
+  response-view-err code = ResponseView code 1 0 0 0 0 0 0 0 0 0 0 0 0 0 0
+
+  -- | True iff HTTP status code is inherently bodyless per RFC 9112 §6.3
+  -- (`1xx`, `204 No Content`, or `304 Not Modified`).
+  #[inline(always)]
+  #[no-alloc]
+  h1-response-is-bodyless-status :: U16 -> Bool
+  h1-response-is-bodyless-status code =
+    either
+      (both (ge-u16 code 100) (le-u16 code 199))
+      (either (eq-u16 code 204) (eq-u16 code 304))
+
+  -- | O(1) 1-instruction `KnownHeader` presence test on `ResponseView`.
+  #[inline(always)]
+  #[no-alloc]
+  response-view-has-header :: ResponseView -> U8 -> Bool
+  response-view-has-header rv hdr =
+    ne-u64 (bit-and-u64 rv.respv-known-mask (known-header-bit hdr)) 0
+
+  -- | O(1) 1-instruction response flag test (`resp-flag-*`) on `ResponseView`.
+  #[inline(always)]
+  #[no-alloc]
+  response-view-has-flag :: ResponseView -> U16 -> Bool
+  response-view-has-flag rv fl =
+    ne-u16 (bit-and-u16 rv.respv-flags fl) 0
+
+  -- | Read header `idx` from `rv`'s DMA header array, or `header-pair-empty ()` if out of bounds.
+  #[inline(always)]
+  #[no-alloc]
+  response-view-header-at :: ResponseView -> U16 ->{MVar} HeaderPair
+  response-view-header-at rv idx =
+    if either (eq-i64 rv.respv-headers-addr 0) (ge-u16 idx rv.respv-header-count) then
+      header-pair-empty ()
+    else
+      h1-load-header-pair rv.respv-headers-addr (u16-to-u32 idx)
+
+  -- | Zero-copy `ByteSpan` for a header's name slice inside `rv`'s DMA buffer.
+  #[inline(always)]
+  #[no-alloc]
+  response-view-header-name-span :: ResponseView -> HeaderPair -> ByteSpan
+  response-view-header-name-span rv hp =
+    byte-span-make rv.respv-buf-id hp.hp-name-off hp.hp-name-len 0
+
+  -- | Zero-copy `ByteSpan` for a header's value slice inside `rv`'s DMA buffer.
+  #[inline(always)]
+  #[no-alloc]
+  response-view-header-value-span :: ResponseView -> HeaderPair -> ByteSpan
+  response-view-header-value-span rv hp =
+    byte-span-make rv.respv-buf-id hp.hp-val-off hp.hp-val-len 0
+
+  -- | Zero-copy `ByteSpan` for the parsed status reason-phrase slice.
+  #[inline(always)]
+  #[no-alloc]
+  response-view-reason-span :: ResponseView -> ByteSpan
+  response-view-reason-span rv =
+    byte-span-make rv.respv-buf-id rv.respv-reason-off rv.respv-reason-len 0
 
   -- | Result of parsing an HTTP/1.1 chunked transfer-coding size line (16-byte register-fit POD).
   #[repr(C, value)]
@@ -2350,3 +2528,923 @@ module Net.Http.V1.Parser where
   h1-parse-trailers base start end max-trailers =
     if ge-u32 start end then trailers-result-err h1-need-more
     else parse-trailers-loop base start start end max-trailers 0
+
+  -- =========================================================================
+  -- 8. Zero-Allocation SIMD HTTP/1.1 Response Head Parser (#[no-alloc])
+  -- =========================================================================
+
+  -- Bitmask of the 4 headers requiring semantic action in HTTP/1.1 responses:
+  -- Connection(15), Content-Length(19), Transfer-Encoding(54), Upgrade(55).
+  #[inline(always)]
+  #[no-alloc]
+  resp-semantic-hdr-mask :: U64
+  resp-semantic-hdr-mask = 0x00C0000000088000
+
+  -- | Pure-leaf inline decimal parser for 1..5 digit `Content-Length` values
+  -- (`0..99999`), returning `-1` on any non-digit byte. Zero loops, zero calls.
+  #[inline(always)]
+  #[no-alloc]
+  parse-cl-short :: I64 -> U32 -> U32 ->{MVar} I64
+  parse-cl-short base off len =
+    let d0 = wrapping-sub-u8 (load-u8-at base off) 48 in
+    if gt-u8 d0 9 then -1
+    else if eq-u32 len 1 then u32-to-i64 (u8-to-u32 d0)
+    else
+      let d1 = wrapping-sub-u8 (load-u8-at base (wrapping-add-u32 off 1)) 48 in
+      if gt-u8 d1 9 then -1
+      else
+        let v1 = wrapping-add-u32 (wrapping-mul-u32 (u8-to-u32 d0) 10) (u8-to-u32 d1) in
+        if eq-u32 len 2 then u32-to-i64 v1
+        else
+          let d2 = wrapping-sub-u8 (load-u8-at base (wrapping-add-u32 off 2)) 48 in
+          if gt-u8 d2 9 then -1
+          else
+            let v2 = wrapping-add-u32 (wrapping-mul-u32 v1 10) (u8-to-u32 d2) in
+            if eq-u32 len 3 then u32-to-i64 v2
+            else
+              let d3 = wrapping-sub-u8 (load-u8-at base (wrapping-add-u32 off 3)) 48 in
+              if gt-u8 d3 9 then -1
+              else
+                let v3 = wrapping-add-u32 (wrapping-mul-u32 v2 10) (u8-to-u32 d3) in
+                if eq-u32 len 4 then u32-to-i64 v3
+                else
+                  let d4 = wrapping-sub-u8 (load-u8-at base (wrapping-add-u32 off 4)) 48 in
+                  if gt-u8 d4 9 then -1
+                  else u32-to-i64 (wrapping-add-u32 (wrapping-mul-u32 v3 10) (u8-to-u32 d4))
+
+  #[inline(always)]
+  #[no-alloc]
+  hsa-from-resp-fast :: U8 -> U32 -> U64 -> U64 -> U64 -> HeaderScanAcc
+  hsa-from-resp-fast status end-pos meta cl-val known-mask =
+    HeaderScanAcc
+      status
+      (wrapping-u64-to-u8 meta)
+      (wrapping-u64-to-u8 (wrapping-shr-u64 meta 8))
+      (wrapping-u64-to-u8 (wrapping-shr-u64 meta 16))
+      0
+      (u8-to-u16 (wrapping-u64-to-u8 (wrapping-shr-u64 meta 24)))
+      end-pos
+      0
+      cl-val
+      known-mask
+
+  -- | Pure-leaf 64B parallel NEON structural scanner (`#[inline(never)]` so
+  -- scalar header drainers never spill `d8..d15` across iterations).
+  #[inline(never)]
+  #[no-alloc]
+  scan-resp-chunk64 :: I64 -> U32 -> U32 ->{MVar} U64
+  scan-resp-chunk64 base chunk-base has-extra =
+    scan-chunk64-cr base chunk-base has-extra
+
+  -- | Pure-leaf 32B parallel NEON structural scanner (`#[inline(never)]`).
+  #[inline(never)]
+  #[no-alloc]
+  scan-resp-chunk32 :: I64 -> U32 -> U32 ->{MVar} U64
+  scan-resp-chunk32 base chunk-base has-extra =
+    scan-chunk32-cr base chunk-base has-extra
+
+  -- | Pure-scalar 64B+32B response header drainer backed by zero-spill NEON
+  -- structural scanners (`scan-resp-chunk64` / `scan-resp-chunk32`).
+  -- Carries full 64-bit `cl-val` in a register, uses zero NEON registers in
+  -- its own frame (zero `Q`/`D` vector spills!), and yields `254` to the exact
+  -- RFC 9112 slow loop (`parse-resp-headers-loop`) on rare headers or edge cases.
+  #[inline(never)]
+  #[no-alloc]
+  parse-resp-headers-fast64 :: I64 -> U64 -> U64 -> I64 -> U32 -> U64 -> U64 -> U64 ->{MVar} HeaderScanAcc
+  parse-resp-headers-fast64 base scan-end cr-m hdrs-ptr line-abs meta cl-val known-mask =
+    let chunk-base = wrapping-u64-to-u32 scan-end in
+    let end = wrapping-u64-to-u32 (wrapping-shr-u64 scan-end 32) in
+    if eq-u64 cr-m 0 then
+      let step = wrapping-u64-to-u32 (wrapping-shr-u64 meta 48) in
+      let next-scan0 = wrapping-add-u32 chunk-base step in
+      let scan-pos = if gt-u32 line-abs next-scan0 then line-abs else next-scan0 in
+      let meta-ns = bit-and-u64 meta 0xFFFFFFFF in
+      -- Hoist header-count cap check once per chunk (<= 32 headers fit in 64B).
+      if ge-u8 (wrapping-u64-to-u8 (wrapping-shr-u64 meta-ns 24)) 32 then
+        hsa-from-resp-fast 254 line-abs meta-ns cl-val known-mask
+      else if ge-u32 scan-pos end then
+        if eq-u32 scan-pos line-abs then hsa-from-resp-fast h1-need-more line-abs meta-ns cl-val known-mask
+        else hsa-from-resp-fast 254 line-abs meta-ns cl-val known-mask
+      else
+        let rem = wrapping-sub-u32 end scan-pos in
+        if both (eq-u32 scan-pos line-abs) (eq-u8 (load-u8-at base scan-pos) 13) then
+          let next = wrapping-add-u32 scan-pos 1 in
+          if ge-u32 next end then hsa-from-resp-fast h1-need-more line-abs meta-ns cl-val known-mask
+          else if eq-u8 (load-u8-at base next) 10 then
+            hsa-from-resp-fast h1-ok (wrapping-add-u32 scan-pos 2) meta-ns cl-val known-mask
+          else hsa-from-resp-fast h1-err-bare-cr line-abs meta-ns cl-val known-mask
+        else if ge-u32 rem 65 then
+          let m = scan-resp-chunk64 base scan-pos 1 in
+          if le-u64 (wrapping-add-u64 m 1) 1 then
+            hsa-from-resp-fast 254 line-abs meta-ns cl-val known-mask
+          else
+            let nb = bit-or-u64 (wrapping-shl-u64 (u32-to-u64 end) 32) (u32-to-u64 scan-pos) in
+            let nm = bit-or-u64 meta-ns 0x0040000000000000 in
+            parse-resp-headers-fast64 base nb m hdrs-ptr line-abs nm cl-val known-mask
+        else if ge-u32 rem 33 then
+          let m = scan-resp-chunk32 base scan-pos 1 in
+          if le-u64 (wrapping-add-u64 m 1) 1 then
+            hsa-from-resp-fast 254 line-abs meta-ns cl-val known-mask
+          else
+            let nb = bit-or-u64 (wrapping-shl-u64 (u32-to-u64 end) 32) (u32-to-u64 scan-pos) in
+            let nm = bit-or-u64 meta-ns 0x0020000000000000 in
+            parse-resp-headers-fast64 base nb m hdrs-ptr line-abs nm cl-val known-mask
+        else if ge-u32 end 32 then
+          let new-cb = wrapping-sub-u32 end 32 in
+          let skip = wrapping-sub-u32 scan-pos new-cb in
+          let m0 = scan-resp-chunk32 base new-cb 0 in
+          if eq-u64 m0 0xFFFFFFFFFFFFFFFF then
+            hsa-from-resp-fast 254 line-abs meta-ns cl-val known-mask
+          else
+            let m = bit-and-u64 m0 (wrapping-shl-u64 0xFFFFFFFF skip) in
+            if eq-u64 m 0 then hsa-from-resp-fast 254 line-abs meta-ns cl-val known-mask
+            else
+              let nb = bit-or-u64 (wrapping-shl-u64 (u32-to-u64 end) 32) (u32-to-u64 new-cb) in
+              let nm = bit-or-u64 meta-ns 0x0020000000000000 in
+              parse-resp-headers-fast64 base nb m hdrs-ptr line-abs nm cl-val known-mask
+        else
+          hsa-from-resp-fast 254 line-abs meta-ns cl-val known-mask
+    else
+      let cr-off = trailing-zeros-u64 cr-m in
+      let next-cr-m = bit-and-u64 cr-m (wrapping-sub-u64 cr-m 1) in
+      let cr-abs = wrapping-add-u32 chunk-base cr-off in
+      if eq-u32 cr-abs line-abs then
+        hsa-from-resp-fast h1-ok (wrapping-add-u32 line-abs 2) meta cl-val known-mask
+      else
+        let last = load-u8-at base (wrapping-sub-u32 cr-abs 1) in
+        if le-u8 last 32 then hsa-from-resp-fast 254 line-abs meta cl-val known-mask
+        else if lt-u32 (wrapping-sub-u32 end line-abs) 16 then
+          hsa-from-resp-fast 254 line-abs meta cl-val known-mask
+        else
+          let line-len = wrapping-sub-u32 cr-abs line-abs in
+          let next-line = wrapping-add-u32 cr-abs 2 in
+          let next-ptr = wrapping-add-i64 hdrs-ptr 20 in
+          let meta1 = wrapping-add-u64 meta 0x1000000 in
+          let p = wrapping-add-i64 base (u32-to-i64 line-abs) in
+          let w0 = raw-load-u64 p in
+          let w1 = raw-load-u64 (wrapping-add-i64 p 8) in
+          let w0u = bit-and-u64 w0 0xDFDFDFDFDFDFDFDF in
+          let w1u = bit-and-u64 w1 0xDFDFDFDFDFDFDFDF in
+          let c0 = wrapping-u64-to-u8 w0u in
+          if eq-u8 c0 0x43 then
+            if eq-u64 w0u 0x0D544E45544E4F43 then
+              if both (eq-u64 (bit-and-u64 w1u 0x0000FFFFFFFFFFFF) 0x0000001A45505954)
+                      (both (ge-u32 line-len 15) (gt-u8 (wrapping-u64-to-u8 (wrapping-shr-u64 w1 48)) 32)) then
+                let _st = h1-store-pair-ptr hdrs-ptr hdr-content-type line-abs 12 (wrapping-add-u32 line-abs 14) (wrapping-sub-u32 line-len 14) in
+                parse-resp-headers-fast64 base scan-end next-cr-m next-ptr next-line meta1 cl-val (bit-or-u64 known-mask 0x400000)
+              else if both (eq-u64 w1u 0x001A4854474E454C) (both (ge-u32 line-len 17) (le-u32 line-len 21)) then
+                if ne-u64 (bit-and-u64 meta 0xFF) 0 then hsa-from-resp-fast h1-err-smuggling-te-cl line-abs meta cl-val known-mask
+                else if ne-u64 (bit-and-u64 meta 0x10000) 0 then hsa-from-resp-fast h1-err-duplicate-cl line-abs meta cl-val known-mask
+                else
+                  let val-start = wrapping-add-u32 line-abs 16 in
+                  let val-len = wrapping-sub-u32 line-len 16 in
+                  let parsed-cl = parse-cl-short base val-start val-len in
+                  if lt-i64 parsed-cl 0 then hsa-from-resp-fast h1-err-bad-cl line-abs meta cl-val known-mask
+                  else
+                    let _st = h1-store-pair-ptr hdrs-ptr hdr-content-length line-abs 14 val-start val-len in
+                    parse-resp-headers-fast64 base scan-end next-cr-m next-ptr next-line (bit-or-u64 meta1 0x10000) (wrapping-i64-to-u64 parsed-cl) (bit-or-u64 known-mask 0x80000)
+              else if both (eq-u64 w1u 0x474E49444F434E45) (ge-u32 line-len 19) then
+                let cw = raw-load-u32 (wrapping-add-i64 p 16) in
+                if both (eq-u32 (bit-and-u32 cw 0xFFFF) 0x203A) (gt-u32 (bit-and-u32 (wrapping-shr-u32 cw 16) 255) 32) then
+                  let _st = h1-store-pair-ptr hdrs-ptr hdr-content-encoding line-abs 16 (wrapping-add-u32 line-abs 18) (wrapping-sub-u32 line-len 18) in
+                  parse-resp-headers-fast64 base scan-end next-cr-m next-ptr next-line meta1 cl-val (bit-or-u64 known-mask 0x20000)
+                else hsa-from-resp-fast 254 line-abs meta cl-val known-mask
+              else hsa-from-resp-fast 254 line-abs meta cl-val known-mask
+            else if both (eq-u64 w0u 0x495443454E4E4F43)
+                         (both (eq-u32 (wrapping-u64-to-u32 w1u) 0x001A4E4F) (ge-u32 line-len 17)) then
+              let val4u = wrapping-u64-to-u32 (wrapping-shr-u64 w1u 32) in
+              let cur-cf = wrapping-u64-to-u8 (wrapping-shr-u64 meta 8) in
+              let new-cf = (
+                if both (eq-u32 line-len 22) (both (eq-u32 val4u 0x5045454B) (eq-u64 (bit-and-u64 (raw-load-u64 (wrapping-add-i64 p 14)) 0xDFDFDFDFDFDFDFDF) 0x4556494C410D5045)) then
+                  bit-or-u8 cur-cf 2
+                else if both (eq-u32 line-len 17) (both (eq-u32 val4u 0x534F4C43) (eq-u8 (bit-and-u8 (raw-load-u8 (wrapping-add-i64 p 16)) 0xDF) 0x45)) then
+                  bit-or-u8 cur-cf 1
+                else if both (eq-u32 line-len 19) (both (eq-u32 val4u 0x52475055) (eq-u32 (bit-and-u32 (raw-load-u32 (wrapping-add-i64 p 15)) 0xDFDFDFDF) 0x45444152)) then
+                  bit-or-u8 cur-cf 4
+                else 255) in
+              if eq-u8 new-cf 255 then hsa-from-resp-fast 254 line-abs meta cl-val known-mask
+              else
+                let _st = h1-store-pair-ptr hdrs-ptr hdr-connection line-abs 10 (wrapping-add-u32 line-abs 12) (wrapping-sub-u32 line-len 12) in
+                let meta2 = bit-or-u64 (bit-and-u64 meta1 0xFFFFFFFFFFFF00FF) (wrapping-shl-u64 (u8-to-u64 new-cf) 8) in
+                parse-resp-headers-fast64 base scan-end next-cr-m next-ptr next-line meta2 cl-val (bit-or-u64 known-mask 0x8000)
+            else if both (eq-u64 w0u 0x4F430D4548434143)
+                         (both (eq-u64 (bit-and-u64 w1u 0x00FFFFFFFFFFFFFF) 0x00001A4C4F52544E)
+                               (both (ge-u32 line-len 16) (gt-u8 (wrapping-u64-to-u8 (wrapping-shr-u64 w1 56)) 32))) then
+              let _st = h1-store-pair-ptr hdrs-ptr hdr-cache-control line-abs 13 (wrapping-add-u32 line-abs 15) (wrapping-sub-u32 line-len 15) in
+              parse-resp-headers-fast64 base scan-end next-cr-m next-ptr next-line meta1 cl-val (bit-or-u64 known-mask 0x4000)
+            else hsa-from-resp-fast 254 line-abs meta cl-val known-mask
+          else if eq-u8 c0 0x44 then
+            if both (eq-u64 (bit-and-u64 w0u 0x0000FFFFFFFFFFFF) 0x0000001A45544144)
+                    (both (ge-u32 line-len 7) (gt-u8 (wrapping-u64-to-u8 (wrapping-shr-u64 w0 48)) 32)) then
+              let _st = h1-store-pair-ptr hdrs-ptr hdr-date line-abs 4 (wrapping-add-u32 line-abs 6) (wrapping-sub-u32 line-len 6) in
+              parse-resp-headers-fast64 base scan-end next-cr-m next-ptr next-line meta1 cl-val (bit-or-u64 known-mask 0x1000000)
+            else hsa-from-resp-fast 254 line-abs meta cl-val known-mask
+          else if eq-u8 c0 0x53 then
+            if both (eq-u64 w0u 0x001A524556524553)
+                    (both (ge-u32 line-len 9) (gt-u8 (wrapping-u64-to-u8 w1) 32)) then
+              let _st = h1-store-pair-ptr hdrs-ptr hdr-server line-abs 6 (wrapping-add-u32 line-abs 8) (wrapping-sub-u32 line-len 8) in
+              parse-resp-headers-fast64 base scan-end next-cr-m next-ptr next-line meta1 cl-val (bit-or-u64 known-mask 0x0004000000000000)
+            else if both (eq-u64 w0u 0x4B4F4F430D544553)
+                         (both (eq-u32 (wrapping-u64-to-u32 w1u) 0x001A4549)
+                               (both (ge-u32 line-len 13) (gt-u8 (wrapping-u64-to-u8 (wrapping-shr-u64 w1 32)) 32))) then
+              let _st = h1-store-pair-ptr hdrs-ptr hdr-set-cookie line-abs 10 (wrapping-add-u32 line-abs 12) (wrapping-sub-u32 line-len 12) in
+              parse-resp-headers-fast64 base scan-end next-cr-m next-ptr next-line meta1 cl-val (bit-or-u64 known-mask 0x0008000000000000)
+            else hsa-from-resp-fast 254 line-abs meta cl-val known-mask
+          else if eq-u8 c0 0x45 then
+            if both (eq-u64 (bit-and-u64 w0u 0x0000FFFFFFFFFFFF) 0x0000001A47415445)
+                    (both (ge-u32 line-len 7) (gt-u8 (wrapping-u64-to-u8 (wrapping-shr-u64 w0 48)) 32)) then
+              let _st = h1-store-pair-ptr hdrs-ptr hdr-etag line-abs 4 (wrapping-add-u32 line-abs 6) (wrapping-sub-u32 line-len 6) in
+              parse-resp-headers-fast64 base scan-end next-cr-m next-ptr next-line meta1 cl-val (bit-or-u64 known-mask 0x2000000)
+            else hsa-from-resp-fast 254 line-abs meta cl-val known-mask
+          else if eq-u8 c0 0x4C then
+            if both (eq-u64 w0u 0x4E4F495441434F4C)
+                    (both (eq-u32 (bit-and-u32 (wrapping-u64-to-u32 w1u) 0xFFFF) 0x001A)
+                          (both (ge-u32 line-len 11) (gt-u8 (wrapping-u64-to-u8 (wrapping-shr-u64 w1 16)) 32))) then
+              let _st = h1-store-pair-ptr hdrs-ptr hdr-location line-abs 8 (wrapping-add-u32 line-abs 10) (wrapping-sub-u32 line-len 10) in
+              parse-resp-headers-fast64 base scan-end next-cr-m next-ptr next-line meta1 cl-val (bit-or-u64 known-mask 0x2000000000)
+            else hsa-from-resp-fast 254 line-abs meta cl-val known-mask
+          else if eq-u8 c0 0x56 then
+            if both (eq-u64 (bit-and-u64 w0u 0x0000FFFFFFFFFFFF) 0x0000001A59524156)
+                    (both (ge-u32 line-len 7) (gt-u8 (wrapping-u64-to-u8 (wrapping-shr-u64 w0 48)) 32)) then
+              let _st = h1-store-pair-ptr hdrs-ptr hdr-vary line-abs 4 (wrapping-add-u32 line-abs 6) (wrapping-sub-u32 line-len 6) in
+              parse-resp-headers-fast64 base scan-end next-cr-m next-ptr next-line meta1 cl-val (bit-or-u64 known-mask 0x0200000000000000)
+            else hsa-from-resp-fast 254 line-abs meta cl-val known-mask
+          else if eq-u8 c0 0x54 then
+            if both (eq-u32 line-len 26)
+                    (both (eq-u64 w0u 0x524546534E415254) (eq-u64 w1u 0x4E49444F434E450D)) then
+              let tail4u = bit-and-u32 (raw-load-u32 (wrapping-add-i64 p 16)) 0xDFDFDFDF in
+              let chku = bit-and-u64 (raw-load-u64 (wrapping-add-i64 p 19)) 0x00DFDFDFDFDFDFDF in
+              if both (eq-u32 tail4u 0x43001A47) (eq-u64 chku 0x0044454B4E554843) then
+                if ne-u64 (bit-and-u64 meta 0x10000) 0 then hsa-from-resp-fast h1-err-smuggling-te-cl line-abs meta cl-val known-mask
+                else if ne-u64 (bit-and-u64 meta 0xFF) 0 then hsa-from-resp-fast h1-err-bad-te line-abs meta cl-val known-mask
+                else
+                  let _st = h1-store-pair-ptr hdrs-ptr hdr-transfer-encoding line-abs 17 (wrapping-add-u32 line-abs 19) 7 in
+                  parse-resp-headers-fast64 base scan-end next-cr-m next-ptr next-line (bit-or-u64 meta1 2) cl-val (bit-or-u64 known-mask 0x0040000000000000)
+              else hsa-from-resp-fast 254 line-abs meta cl-val known-mask
+            else hsa-from-resp-fast 254 line-abs meta cl-val known-mask
+          else if eq-u8 c0 0x58 then
+            -- Pure 64-bit SWAR header-name scan for X-* (0 NEON registers!).
+            let sm0 = swar-mask-hname-stop w0 in
+            let name-len = (
+              if ne-u64 sm0 0 then wrapping-shr-u32 (trailing-zeros-u64 sm0) 3
+              else
+                let sm1 = swar-mask-hname-stop w1 in
+                if ne-u64 sm1 0 then wrapping-add-u32 8 (wrapping-shr-u32 (trailing-zeros-u64 sm1) 3)
+                else 0) in
+            if eq-u32 name-len 0 then hsa-from-resp-fast 254 line-abs meta cl-val known-mask
+            else
+              let col-abs = wrapping-add-u32 line-abs name-len in
+              if lt-u32 (wrapping-add-u32 name-len 2) line-len then
+                let cw = raw-load-u32 (wrapping-add-i64 base (u32-to-i64 col-abs)) in
+                if both (eq-u32 (bit-and-u32 cw 0xFFFF) 0x203A) (gt-u32 (bit-and-u32 (wrapping-shr-u32 cw 16) 255) 32) then
+                  let val-start = wrapping-add-u32 col-abs 2 in
+                  let _st = h1-store-pair-ptr hdrs-ptr hdr-unknown line-abs name-len val-start (wrapping-sub-u32 cr-abs val-start) in
+                  parse-resp-headers-fast64 base scan-end next-cr-m next-ptr next-line meta1 cl-val known-mask
+                else hsa-from-resp-fast 254 line-abs meta cl-val known-mask
+              else hsa-from-resp-fast 254 line-abs meta cl-val known-mask
+          else
+            hsa-from-resp-fast 254 line-abs meta cl-val known-mask
+
+  -- | Exact RFC 9112 response header-block slow loop with caller-specified `max-hdrs`
+  -- enforcement, strict anti-smuggling (`TE+CL`, duplicate `CL`, malformed/overflow `CL`,
+  -- bad `TE`), `obs-fold`, space-before-colon, non-`tchar`, forbidden CTL, bare CR/LF.
+  #[inline(never)]
+  #[no-alloc]
+  parse-resp-headers-loop :: I64 -> U32 -> U32 -> I64 -> U32 -> U64 -> U64 -> U64 ->{MVar} HeaderScanAcc
+  parse-resp-headers-loop base spos end hdrs-out max-hdrs sstate scl smask =
+    if ge-u32 spos end then hsa-err h1-need-more
+    else
+      let c0 = load-u8-at base spos in
+      if le-u8 c0 32 then
+        if eq-u8 c0 13 then
+          let next = wrapping-add-u32 spos 1 in
+          if ge-u32 next end then hsa-err h1-need-more
+          else if eq-u8 (load-u8-at base next) 10 then
+            HeaderScanAcc
+              h1-ok
+              (wrapping-u64-to-u8 sstate)
+              (wrapping-u64-to-u8 (wrapping-shr-u64 sstate 8))
+              (wrapping-u64-to-u8 (wrapping-shr-u64 sstate 16))
+              0
+              (wrapping-u64-to-u16 (wrapping-shr-u64 sstate 32))
+              (wrapping-add-u32 spos 2)
+              0
+              scl
+              smask
+          else hsa-err h1-err-bare-cr
+        else if eq-u8 c0 10 then hsa-err h1-err-bare-lf
+        else if is-ows c0 then hsa-err h1-err-obs-fold
+        else hsa-err h1-err-bad-header-name
+      else
+        let n-end-i32 = scan-hname-slow base spos spos end in
+        if lt-i32 n-end-i32 0 then
+          hsa-err (wrapping-i32-to-u8 (wrapping-sub-i32 0 n-end-i32))
+        else
+          let n-end = wrapping-i32-to-u32 n-end-i32 in
+          let name-len = wrapping-sub-u32 n-end spos in
+          let after-colon = wrapping-add-u32 n-end 1 in
+          if ge-u32 after-colon end then hsa-err h1-need-more
+          else
+            let val-start = skip-ows-fwd base after-colon end in
+            if ge-u32 val-start end then hsa-err h1-need-more
+            else
+              let fv-res = scan-fv-fast base val-start end in
+              if lt-i32 fv-res 0 then
+                if eq-i32 fv-res -1 then hsa-err h1-need-more
+                else if eq-i32 fv-res -3 then hsa-err h1-err-bare-lf
+                else hsa-err h1-err-bad-header-value
+              else
+                let cr-pos = wrapping-i32-to-u32 fv-res in
+                let lf-pos = wrapping-add-u32 cr-pos 1 in
+                if ge-u32 lf-pos end then hsa-err h1-need-more
+                else if ne-u8 (load-u8-at base lf-pos) 10 then hsa-err h1-err-bare-cr
+                else
+                  let cur-cnt = wrapping-u64-to-u32 (wrapping-shr-u64 sstate 32) in
+                  if ge-u32 cur-cnt max-hdrs then hsa-err h1-err-too-many-headers
+                  else
+                    let val-end = trim-ows-back base val-start cr-pos in
+                    let val-len = wrapping-sub-u32 val-end val-start in
+                    let known = match-known-fallback (wrapping-add-i64 base (u32-to-i64 spos)) name-len in
+                    let _st = (
+                      if ne-i64 hdrs-out 0 then
+                        h1-store-header-pair hdrs-out cur-cnt (header-pair-make known spos name-len val-start val-len)
+                      else ()) in
+                    let kbit = known-header-bit known in
+                    let next-mask = bit-or-u64 smask kbit in
+                    let next-pos = wrapping-add-u32 cr-pos 2 in
+                    let st1 = wrapping-add-u64 sstate 0x100000000 in
+                    if eq-u64 (bit-and-u64 kbit resp-semantic-hdr-mask) 0 then
+                      parse-resp-headers-loop base next-pos end hdrs-out max-hdrs st1 scl next-mask
+                    else if eq-u8 known hdr-connection then
+                      let cur-cf = wrapping-u64-to-u8 (wrapping-shr-u64 st1 8) in
+                      let cf = parse-connection-list base val-start val-end cur-cf in
+                      let st2 = bit-or-u64 (bit-and-u64 st1 0xFFFFFFFFFFFF00FF) (wrapping-shl-u64 (u8-to-u64 cf) 8) in
+                      parse-resp-headers-loop base next-pos end hdrs-out max-hdrs st2 scl next-mask
+                    else if eq-u8 known hdr-content-length then
+                      if ne-u64 (bit-and-u64 st1 0xFF) 0 then hsa-err h1-err-smuggling-te-cl
+                      else if ne-u64 (bit-and-u64 st1 0x10000) 0 then hsa-err h1-err-duplicate-cl
+                      else
+                        let cl = parse-content-length base val-start val-end in
+                        if eq-u8 cl.clp-ok 0 then hsa-err h1-err-bad-cl
+                        else
+                          parse-resp-headers-loop base next-pos end hdrs-out max-hdrs (bit-or-u64 st1 0x10000) cl.clp-val next-mask
+                    else
+                      let st2 = handle-semantic-cold base val-start val-end known st1 in
+                      let err = wrapping-u64-to-u8 (wrapping-shr-u64 st2 56) in
+                      if ne-u8 err 0 then hsa-err err
+                      else parse-resp-headers-loop base next-pos end hdrs-out max-hdrs st2 scl next-mask
+
+  -- | Finalize a `ResponseView` from a completed `HeaderScanAcc`, enforcing
+  -- RFC 9112 §6.3 anti-smuggling, body-framing, and keep-alive semantics.
+  #[inline(always)]
+  #[no-alloc]
+  finalize-response-view
+    :: HeaderScanAcc -> U8 -> U16 -> U32 -> U32 -> I64 -> Bool -> ResponseView
+  finalize-response-view hres ver-code status-code reason-off reason-len hdrs-out is-head-req =
+    if ne-u8 hres.hsa-status h1-ok then
+      response-view-err hres.hsa-status
+    else
+      let has-cl = ne-u8 (bit-and-u8 hres.hsa-extra-flags 1) 0 in
+      let has-te = ne-u8 hres.hsa-te-state 0 in
+      if both has-cl has-te then response-view-err h1-err-smuggling-te-cl
+      else if both has-te (eq-u8 ver-code version-code-http10) then response-view-err h1-err-bad-te
+      else if both has-te (ne-u8 hres.hsa-te-state 2) then response-view-err h1-err-bad-te
+      else
+        let is-bodyless = either is-head-req (h1-response-is-bodyless-status status-code) in
+        let body-kind = (
+          if is-bodyless then resp-body-kind-none
+          else if has-te then resp-body-kind-chunked
+          else if has-cl then resp-body-kind-fixed
+          else resp-body-kind-eof) in
+        let is-eof-body = eq-u8 body-kind resp-body-kind-eof in
+        let conn-close = ne-u8 (bit-and-u8 hres.hsa-conn-flags 1) 0 in
+        let conn-ka = ne-u8 (bit-and-u8 hres.hsa-conn-flags 2) 0 in
+        let conn-upg = ne-u8 (bit-and-u8 hres.hsa-conn-flags 4) 0 in
+        let has-upg-hdr = ne-u8 (bit-and-u8 hres.hsa-extra-flags 4) 0 in
+        let keep-alive = (
+          if is-eof-body then b-false
+          else if conn-close then b-false
+          else if eq-u8 ver-code version-code-http11 then b-true
+          else conn-ka) in
+        let km = hres.hsa-known-mask in
+        let f0 = if keep-alive then resp-flag-keep-alive else 0 in
+        let f1 = if conn-close then bit-or-u16 f0 resp-flag-close else f0 in
+        let f2 = if has-te then bit-or-u16 f1 resp-flag-chunked else f1 in
+        let f3 = if has-cl then bit-or-u16 f2 resp-flag-has-cl else f2 in
+        let f4 = if either (eq-u16 status-code 101) (both conn-upg has-upg-hdr) then bit-or-u16 f3 resp-flag-upgrade else f3 in
+        let f5 = if is-bodyless then bit-or-u16 f4 resp-flag-bodyless else f4 in
+        let f6 = if is-eof-body then bit-or-u16 f5 resp-flag-eof-body else f5 in
+        let f7 = if ne-u64 (bit-and-u64 km 0x2000000000) 0 then bit-or-u16 f6 resp-flag-has-location else f6 in
+        let f8 = if ne-u64 (bit-and-u64 km 0x1000000000000000) 0 then bit-or-u16 f7 resp-flag-has-alt-svc else f7 in
+        let f9 = if ne-u64 (bit-and-u64 km 0x400000000000) 0 then bit-or-u16 f8 resp-flag-has-retry-after else f8 in
+        let f10 = if ne-u64 (bit-and-u64 km 0x20000) 0 then bit-or-u16 f9 resp-flag-has-content-encoding else f9 in
+        let f11 = if ne-u64 (bit-and-u64 km 0x0008000000000000) 0 then bit-or-u16 f10 resp-flag-has-set-cookie else f10 in
+        let cl-val = if has-cl then hres.hsa-cl-val else 0 in
+        ResponseView
+          h1-ok
+          ver-code
+          body-kind
+          0
+          status-code
+          hres.hsa-hdr-count
+          f11
+          0
+          reason-off
+          reason-len
+          hres.hsa-end-pos
+          0
+          0
+          km
+          cl-val
+          hdrs-out
+
+  -- | Cold continuation after `parse-resp-headers-fast64` yields `254` (or when
+  -- `hdrs-out == 0` / custom `max-hdrs < 64`).
+  #[inline(never)]
+  #[no-alloc]
+  finish-response-slow
+    :: I64 -> U32 -> I64 -> U32 -> U8 -> U16 -> U32 -> U32 -> Bool -> U32 -> U64 -> U64 -> U64 ->{MVar} ResponseView
+  finish-response-slow base len hdrs-out max-hdrs ver-code status-code reason-off reason-len is-head-req resume-pos sstate scl smask =
+    let hres = parse-resp-headers-loop base resume-pos len hdrs-out max-hdrs sstate scl smask in
+    finalize-response-view hres ver-code status-code reason-off reason-len hdrs-out is-head-req
+
+  -- | Internal POD result for general status-line parsing (`HTTP/1.[01] NNN[ reason]\r\n`).
+  #[repr(C, value)]
+  record StatusLineRes where
+    sl-status :: U8
+    sl-version :: U8
+    sl-code :: U16
+    sl-reason-off :: U32
+    sl-reason-len :: U32
+    sl-hdr-start :: U32
+
+  #[inline(always)]
+  #[no-alloc]
+  status-line-err :: U8 -> StatusLineRes
+  status-line-err code = StatusLineRes code 1 0 0 0 0
+
+  -- | Validate byte-by-byte prefix of `"HTTP/1.[01] "` (indices 0..8) for short
+  -- or malformed status lines so errors fail immediately without waiting.
+  #[inline(never)]
+  #[no-alloc]
+  check-resp-version-prefix :: I64 -> U32 -> U32 ->{MVar} U8
+  check-resp-version-prefix base len idx =
+    if ge-u32 idx len then h1-need-more
+    else
+      let ch = load-u8-at base idx in
+      if eq-u32 idx 0 then
+        if eq-u8 ch 72 then check-resp-version-prefix base len 1
+        else if eq-u8 ch 10 then h1-err-bare-lf
+        else h1-err-bad-version
+      else if eq-u32 idx 1 then
+        if eq-u8 ch 84 then check-resp-version-prefix base len 2 else h1-err-bad-version
+      else if eq-u32 idx 2 then
+        if eq-u8 ch 84 then check-resp-version-prefix base len 3 else h1-err-bad-version
+      else if eq-u32 idx 3 then
+        if eq-u8 ch 80 then check-resp-version-prefix base len 4 else h1-err-bad-version
+      else if eq-u32 idx 4 then
+        if eq-u8 ch 47 then check-resp-version-prefix base len 5 else h1-err-bad-version
+      else if eq-u32 idx 5 then
+        if eq-u8 ch 49 then check-resp-version-prefix base len 6 else h1-err-bad-version
+      else if eq-u32 idx 6 then
+        if eq-u8 ch 46 then check-resp-version-prefix base len 7 else h1-err-bad-version
+      else if eq-u32 idx 7 then
+        if either (eq-u8 ch 49) (eq-u8 ch 48) then check-resp-version-prefix base len 8
+        else h1-err-bad-version
+      else
+        if eq-u8 ch 32 then h1-ok
+        else if eq-u8 ch 10 then h1-err-bare-lf
+        else if eq-u8 ch 13 then
+          if lt-u32 9 len then
+            if ne-u8 (load-u8-at base 9) 10 then h1-err-bare-cr else h1-err-bad-version
+          else h1-need-more
+        else h1-err-bad-version
+
+  -- | General RFC 9112 §4 status-line parser for all HTTP/1.1 & HTTP/1.0 responses
+  -- outside the `"HTTP/1.1 200 OK\r\n"` fast path.
+  #[inline(never)]
+  #[no-alloc]
+  parse-status-line-slow :: I64 -> U32 ->{MVar} StatusLineRes
+  parse-status-line-slow base len =
+    if lt-u32 len 9 then
+      status-line-err (check-resp-version-prefix base len 0)
+    else
+      let w0 = raw-load-u64 base in
+      let ver-code = (
+        if eq-u64 w0 0x312E312F50545448 then version-code-http11
+        else if eq-u64 w0 0x302E312F50545448 then version-code-http10
+        else 255) in
+      if eq-u8 ver-code 255 then
+        status-line-err (check-resp-version-prefix base len 0)
+      else
+        let b8 = load-u8-at base 8 in
+        if ne-u8 b8 32 then
+          if eq-u8 b8 10 then status-line-err h1-err-bare-lf
+          else if eq-u8 b8 13 then
+            if lt-u32 9 len then
+              if ne-u8 (load-u8-at base 9) 10 then status-line-err h1-err-bare-cr
+              else status-line-err h1-err-bad-version
+            else status-line-err h1-need-more
+          else status-line-err h1-err-bad-version
+        else if lt-u32 len 10 then status-line-err h1-need-more
+        else
+          let c0 = load-u8-at base 9 in
+          let d0 = wrapping-sub-u8 c0 48 in
+          if gt-u8 d0 9 then
+            if eq-u8 c0 10 then status-line-err h1-err-bare-lf
+            else status-line-err h1-err-bad-status-code
+          else if lt-u32 len 11 then status-line-err h1-need-more
+          else
+            let c1 = load-u8-at base 10 in
+            let d1 = wrapping-sub-u8 c1 48 in
+            if gt-u8 d1 9 then
+              if eq-u8 c1 10 then status-line-err h1-err-bare-lf
+              else status-line-err h1-err-bad-status-code
+            else if lt-u32 len 12 then status-line-err h1-need-more
+            else
+              let c2 = load-u8-at base 11 in
+              let d2 = wrapping-sub-u8 c2 48 in
+              if gt-u8 d2 9 then
+                if eq-u8 c2 10 then status-line-err h1-err-bare-lf
+                else status-line-err h1-err-bad-status-code
+              else
+                let code = wrapping-add-u16 (wrapping-add-u16 (wrapping-mul-u16 (u8-to-u16 d0) 100) (wrapping-mul-u16 (u8-to-u16 d1) 10)) (u8-to-u16 d2) in
+                if either (lt-u16 code 100) (gt-u16 code 599) then
+                  status-line-err h1-err-bad-status-code
+                else if lt-u32 len 13 then status-line-err h1-need-more
+                else
+                  let b12 = load-u8-at base 12 in
+                  if eq-u8 b12 13 then
+                    if lt-u32 len 14 then status-line-err h1-need-more
+                    else if eq-u8 (load-u8-at base 13) 10 then
+                      StatusLineRes h1-ok ver-code code 12 0 14
+                    else status-line-err h1-err-bare-cr
+                  else if eq-u8 b12 10 then status-line-err h1-err-bare-lf
+                  else if ne-u8 b12 32 then status-line-err h1-err-bad-status-code
+                  else
+                    let fv = scan-fv-fast base 13 len in
+                    if lt-i32 fv 0 then
+                      if eq-i32 fv -1 then status-line-err h1-need-more
+                      else if eq-i32 fv -3 then status-line-err h1-err-bare-lf
+                      else status-line-err h1-err-bad-reason
+                    else
+                      let cr-pos = wrapping-i32-to-u32 fv in
+                      let lf-pos = wrapping-add-u32 cr-pos 1 in
+                      if ge-u32 lf-pos len then status-line-err h1-need-more
+                      else if ne-u8 (load-u8-at base lf-pos) 10 then status-line-err h1-err-bare-cr
+                      else
+                        StatusLineRes h1-ok ver-code code 13 (wrapping-sub-u32 cr-pos 13) (wrapping-add-u32 cr-pos 2)
+
+  -- | Pure-scalar, zero-call, zero-NEON-spill 3-chunk burst response header drainer.
+  -- Handles responses with header blocks in `65..192B` (total responses `82..209B`)
+  -- with 8 register arguments (`x0..x7`), zero `bl` calls, and zero `Q`/`D` spills.
+  --   `pos-pack`: `(safe-end << 32) | (chunk-base << 16) | line-abs` (`safe-end = end - 16`)
+  --   `cl-meta`:  `(cl-val << 32) | meta` (`meta`: `[hdr-cnt:8][extra:8][conn:8][te:8]`)
+  #[inline(never)]
+  #[no-alloc]
+  drain-resp-burst3 :: I64 -> I64 -> U64 -> U64 -> U64 -> U64 -> U64 -> U64 ->{MVar} HeaderScanAcc
+  drain-resp-burst3 base hdrs-ptr pos-pack cr-m m1-next m2-next cl-meta known-mask =
+    let line-abs = wrapping-u64-to-u32 (bit-and-u64 pos-pack 0xFFFF) in
+    let chunk-base = wrapping-u64-to-u32 (bit-and-u64 (wrapping-shr-u64 pos-pack 16) 0xFFFF) in
+    let safe-end = wrapping-u64-to-u32 (wrapping-shr-u64 pos-pack 32) in
+    let meta = bit-and-u64 cl-meta 0xFFFFFFFF in
+    let cl-val = wrapping-shr-u64 cl-meta 32 in
+    if eq-u64 cr-m 0 then
+      if ne-u64 m1-next 0 then
+        drain-resp-burst3 base hdrs-ptr (wrapping-add-u64 pos-pack 0x400000) m1-next 0 m2-next cl-meta known-mask
+      else if ne-u64 m2-next 0 then
+        let ncb = wrapping-sub-u32 safe-end 48 in
+        let npp = bit-or-u64 (bit-and-u64 pos-pack 0xFFFFFFFF0000FFFF) (wrapping-shl-u64 (u32-to-u64 ncb) 16) in
+        drain-resp-burst3 base hdrs-ptr npp m2-next 0 0 cl-meta known-mask
+      else
+        hsa-from-resp-fast 254 line-abs meta cl-val known-mask
+    else
+      let cr-off = trailing-zeros-u64 cr-m in
+      let next-cr-m = bit-and-u64 cr-m (wrapping-sub-u64 cr-m 1) in
+      let cr-abs = wrapping-add-u32 chunk-base cr-off in
+      if eq-u32 cr-abs line-abs then
+        hsa-from-resp-fast h1-ok (wrapping-add-u32 line-abs 2) meta cl-val known-mask
+      else
+        let last = load-u8-at base (wrapping-sub-u32 cr-abs 1) in
+        if le-u8 last 32 then hsa-from-resp-fast 254 line-abs meta cl-val known-mask
+        else if gt-u32 line-abs safe-end then
+          hsa-from-resp-fast 254 line-abs meta cl-val known-mask
+        else
+          let line-len = wrapping-sub-u32 cr-abs line-abs in
+          let next-line = wrapping-add-u32 cr-abs 2 in
+          let next-pp = bit-or-u64 (bit-and-u64 pos-pack 0xFFFFFFFFFFFF0000) (u32-to-u64 next-line) in
+          let next-ptr = wrapping-add-i64 hdrs-ptr 20 in
+          let cm1 = wrapping-add-u64 cl-meta 0x1000000 in
+          let p = wrapping-add-i64 base (u32-to-i64 line-abs) in
+          let w0 = raw-load-u64 p in
+          let w1 = raw-load-u64 (wrapping-add-i64 p 8) in
+          let w0u = bit-and-u64 w0 0xDFDFDFDFDFDFDFDF in
+          let w1u = bit-and-u64 w1 0xDFDFDFDFDFDFDFDF in
+          let c0 = wrapping-u64-to-u8 w0u in
+          if eq-u8 c0 0x43 then
+            if eq-u64 w0u 0x0D544E45544E4F43 then
+              if both (eq-u64 (bit-and-u64 w1u 0x0000FFFFFFFFFFFF) 0x0000001A45505954)
+                      (both (ge-u32 line-len 15) (gt-u8 (wrapping-u64-to-u8 (wrapping-shr-u64 w1 48)) 32)) then
+                let _st = h1-store-pair-ptr hdrs-ptr hdr-content-type line-abs 12 (wrapping-add-u32 line-abs 14) (wrapping-sub-u32 line-len 14) in
+                drain-resp-burst3 base next-ptr next-pp next-cr-m m1-next m2-next cm1 (bit-or-u64 known-mask 0x400000)
+              else if both (eq-u64 w1u 0x001A4854474E454C) (both (ge-u32 line-len 17) (le-u32 line-len 21)) then
+                if ne-u64 (bit-and-u64 meta 0xFF) 0 then hsa-from-resp-fast h1-err-smuggling-te-cl line-abs meta cl-val known-mask
+                else if ne-u64 (bit-and-u64 meta 0x10000) 0 then hsa-from-resp-fast h1-err-duplicate-cl line-abs meta cl-val known-mask
+                else
+                  let val-start = wrapping-add-u32 line-abs 16 in
+                  let val-len = wrapping-sub-u32 line-len 16 in
+                  let parsed-cl = parse-cl-short base val-start val-len in
+                  if lt-i64 parsed-cl 0 then hsa-from-resp-fast h1-err-bad-cl line-abs meta cl-val known-mask
+                  else
+                    let _st = h1-store-pair-ptr hdrs-ptr hdr-content-length line-abs 14 val-start val-len in
+                    let cm2 = bit-or-u64 (bit-or-u64 (bit-and-u64 cm1 0xFFFFFFFF) 0x10000) (wrapping-shl-u64 (wrapping-i64-to-u64 parsed-cl) 32) in
+                    drain-resp-burst3 base next-ptr next-pp next-cr-m m1-next m2-next cm2 (bit-or-u64 known-mask 0x80000)
+              else if both (eq-u64 w1u 0x474E49444F434E45) (ge-u32 line-len 19) then
+                let cw = raw-load-u32 (wrapping-add-i64 p 16) in
+                if both (eq-u32 (bit-and-u32 cw 0xFFFF) 0x203A) (gt-u32 (bit-and-u32 (wrapping-shr-u32 cw 16) 255) 32) then
+                  let _st = h1-store-pair-ptr hdrs-ptr hdr-content-encoding line-abs 16 (wrapping-add-u32 line-abs 18) (wrapping-sub-u32 line-len 18) in
+                  drain-resp-burst3 base next-ptr next-pp next-cr-m m1-next m2-next cm1 (bit-or-u64 known-mask 0x20000)
+                else hsa-from-resp-fast 254 line-abs meta cl-val known-mask
+              else hsa-from-resp-fast 254 line-abs meta cl-val known-mask
+            else if both (eq-u64 w0u 0x495443454E4E4F43)
+                         (both (eq-u32 (wrapping-u64-to-u32 w1u) 0x001A4E4F) (ge-u32 line-len 17)) then
+              let val4u = wrapping-u64-to-u32 (wrapping-shr-u64 w1u 32) in
+              let cur-cf = wrapping-u64-to-u8 (wrapping-shr-u64 meta 8) in
+              let new-cf = (
+                if both (eq-u32 line-len 22) (both (eq-u32 val4u 0x5045454B) (eq-u64 (bit-and-u64 (raw-load-u64 (wrapping-add-i64 p 14)) 0xDFDFDFDFDFDFDFDF) 0x4556494C410D5045)) then
+                  bit-or-u8 cur-cf 2
+                else if both (eq-u32 line-len 17) (both (eq-u32 val4u 0x534F4C43) (eq-u8 (bit-and-u8 (raw-load-u8 (wrapping-add-i64 p 16)) 0xDF) 0x45)) then
+                  bit-or-u8 cur-cf 1
+                else if both (eq-u32 line-len 19) (both (eq-u32 val4u 0x52475055) (eq-u32 (bit-and-u32 (raw-load-u32 (wrapping-add-i64 p 15)) 0xDFDFDFDF) 0x45444152)) then
+                  bit-or-u8 cur-cf 4
+                else 255) in
+              if eq-u8 new-cf 255 then hsa-from-resp-fast 254 line-abs meta cl-val known-mask
+              else
+                let _st = h1-store-pair-ptr hdrs-ptr hdr-connection line-abs 10 (wrapping-add-u32 line-abs 12) (wrapping-sub-u32 line-len 12) in
+                let cm2 = bit-or-u64 (bit-and-u64 cm1 0xFFFFFFFFFFFF00FF) (wrapping-shl-u64 (u8-to-u64 new-cf) 8) in
+                drain-resp-burst3 base next-ptr next-pp next-cr-m m1-next m2-next cm2 (bit-or-u64 known-mask 0x8000)
+            else if both (eq-u64 w0u 0x4F430D4548434143)
+                         (both (eq-u64 (bit-and-u64 w1u 0x00FFFFFFFFFFFFFF) 0x00001A4C4F52544E)
+                               (both (ge-u32 line-len 16) (gt-u8 (wrapping-u64-to-u8 (wrapping-shr-u64 w1 56)) 32))) then
+              let _st = h1-store-pair-ptr hdrs-ptr hdr-cache-control line-abs 13 (wrapping-add-u32 line-abs 15) (wrapping-sub-u32 line-len 15) in
+              drain-resp-burst3 base next-ptr next-pp next-cr-m m1-next m2-next cm1 (bit-or-u64 known-mask 0x4000)
+            else hsa-from-resp-fast 254 line-abs meta cl-val known-mask
+          else if eq-u8 c0 0x44 then
+            if both (eq-u64 (bit-and-u64 w0u 0x0000FFFFFFFFFFFF) 0x0000001A45544144)
+                    (both (ge-u32 line-len 7) (gt-u8 (wrapping-u64-to-u8 (wrapping-shr-u64 w0 48)) 32)) then
+              let _st = h1-store-pair-ptr hdrs-ptr hdr-date line-abs 4 (wrapping-add-u32 line-abs 6) (wrapping-sub-u32 line-len 6) in
+              drain-resp-burst3 base next-ptr next-pp next-cr-m m1-next m2-next cm1 (bit-or-u64 known-mask 0x1000000)
+            else hsa-from-resp-fast 254 line-abs meta cl-val known-mask
+          else if eq-u8 c0 0x53 then
+            if both (eq-u64 w0u 0x001A524556524553)
+                    (both (ge-u32 line-len 9) (gt-u8 (wrapping-u64-to-u8 w1) 32)) then
+              let _st = h1-store-pair-ptr hdrs-ptr hdr-server line-abs 6 (wrapping-add-u32 line-abs 8) (wrapping-sub-u32 line-len 8) in
+              drain-resp-burst3 base next-ptr next-pp next-cr-m m1-next m2-next cm1 (bit-or-u64 known-mask 0x0004000000000000)
+            else if both (eq-u64 w0u 0x4B4F4F430D544553)
+                         (both (eq-u32 (wrapping-u64-to-u32 w1u) 0x001A4549)
+                               (both (ge-u32 line-len 13) (gt-u8 (wrapping-u64-to-u8 (wrapping-shr-u64 w1 32)) 32))) then
+              let _st = h1-store-pair-ptr hdrs-ptr hdr-set-cookie line-abs 10 (wrapping-add-u32 line-abs 12) (wrapping-sub-u32 line-len 12) in
+              drain-resp-burst3 base next-ptr next-pp next-cr-m m1-next m2-next cm1 (bit-or-u64 known-mask 0x0008000000000000)
+            else hsa-from-resp-fast 254 line-abs meta cl-val known-mask
+          else if eq-u8 c0 0x45 then
+            if both (eq-u64 (bit-and-u64 w0u 0x0000FFFFFFFFFFFF) 0x0000001A47415445)
+                    (both (ge-u32 line-len 7) (gt-u8 (wrapping-u64-to-u8 (wrapping-shr-u64 w0 48)) 32)) then
+              let _st = h1-store-pair-ptr hdrs-ptr hdr-etag line-abs 4 (wrapping-add-u32 line-abs 6) (wrapping-sub-u32 line-len 6) in
+              drain-resp-burst3 base next-ptr next-pp next-cr-m m1-next m2-next cm1 (bit-or-u64 known-mask 0x2000000)
+            else hsa-from-resp-fast 254 line-abs meta cl-val known-mask
+          else if eq-u8 c0 0x4C then
+            if both (eq-u64 w0u 0x4E4F495441434F4C)
+                    (both (eq-u32 (bit-and-u32 (wrapping-u64-to-u32 w1u) 0xFFFF) 0x001A)
+                          (both (ge-u32 line-len 11) (gt-u8 (wrapping-u64-to-u8 (wrapping-shr-u64 w1 16)) 32))) then
+              let _st = h1-store-pair-ptr hdrs-ptr hdr-location line-abs 8 (wrapping-add-u32 line-abs 10) (wrapping-sub-u32 line-len 10) in
+              drain-resp-burst3 base next-ptr next-pp next-cr-m m1-next m2-next cm1 (bit-or-u64 known-mask 0x2000000000)
+            else hsa-from-resp-fast 254 line-abs meta cl-val known-mask
+          else if eq-u8 c0 0x56 then
+            if both (eq-u64 (bit-and-u64 w0u 0x0000FFFFFFFFFFFF) 0x0000001A59524156)
+                    (both (ge-u32 line-len 7) (gt-u8 (wrapping-u64-to-u8 (wrapping-shr-u64 w0 48)) 32)) then
+              let _st = h1-store-pair-ptr hdrs-ptr hdr-vary line-abs 4 (wrapping-add-u32 line-abs 6) (wrapping-sub-u32 line-len 6) in
+              drain-resp-burst3 base next-ptr next-pp next-cr-m m1-next m2-next cm1 (bit-or-u64 known-mask 0x0200000000000000)
+            else hsa-from-resp-fast 254 line-abs meta cl-val known-mask
+          else if eq-u8 c0 0x54 then
+            if both (eq-u32 line-len 26)
+                    (both (eq-u64 w0u 0x524546534E415254) (eq-u64 w1u 0x4E49444F434E450D)) then
+              let tail4u = bit-and-u32 (raw-load-u32 (wrapping-add-i64 p 16)) 0xDFDFDFDF in
+              let chku = bit-and-u64 (raw-load-u64 (wrapping-add-i64 p 19)) 0x00DFDFDFDFDFDFDF in
+              if both (eq-u32 tail4u 0x43001A47) (eq-u64 chku 0x0044454B4E554843) then
+                if ne-u64 (bit-and-u64 meta 0x10000) 0 then hsa-from-resp-fast h1-err-smuggling-te-cl line-abs meta cl-val known-mask
+                else if ne-u64 (bit-and-u64 meta 0xFF) 0 then hsa-from-resp-fast h1-err-bad-te line-abs meta cl-val known-mask
+                else
+                  let _st = h1-store-pair-ptr hdrs-ptr hdr-transfer-encoding line-abs 17 (wrapping-add-u32 line-abs 19) 7 in
+                  drain-resp-burst3 base next-ptr next-pp next-cr-m m1-next m2-next (bit-or-u64 cm1 2) (bit-or-u64 known-mask 0x0040000000000000)
+              else hsa-from-resp-fast 254 line-abs meta cl-val known-mask
+            else hsa-from-resp-fast 254 line-abs meta cl-val known-mask
+          else if eq-u8 c0 0x58 then
+            let sm0 = swar-mask-hname-stop w0 in
+            let name-len = (
+              if ne-u64 sm0 0 then wrapping-shr-u32 (trailing-zeros-u64 sm0) 3
+              else
+                let sm1 = swar-mask-hname-stop w1 in
+                if ne-u64 sm1 0 then wrapping-add-u32 8 (wrapping-shr-u32 (trailing-zeros-u64 sm1) 3)
+                else 0) in
+            if eq-u32 name-len 0 then hsa-from-resp-fast 254 line-abs meta cl-val known-mask
+            else
+              let col-abs = wrapping-add-u32 line-abs name-len in
+              if lt-u32 (wrapping-add-u32 name-len 2) line-len then
+                let cw = raw-load-u32 (wrapping-add-i64 base (u32-to-i64 col-abs)) in
+                if both (eq-u32 (bit-and-u32 cw 0xFFFF) 0x203A) (gt-u32 (bit-and-u32 (wrapping-shr-u32 cw 16) 255) 32) then
+                  let val-start = wrapping-add-u32 col-abs 2 in
+                  let _st = h1-store-pair-ptr hdrs-ptr hdr-unknown line-abs name-len val-start (wrapping-sub-u32 cr-abs val-start) in
+                  drain-resp-burst3 base next-ptr next-pp next-cr-m m1-next m2-next cm1 known-mask
+                else hsa-from-resp-fast 254 line-abs meta cl-val known-mask
+              else hsa-from-resp-fast 254 line-abs meta cl-val known-mask
+          else
+            hsa-from-resp-fast 254 line-abs meta cl-val known-mask
+
+  -- | Parallel one-shot NEON burst entry point for response headers (`65..192B`,
+  -- covering 82..209B responses with ONE combined `umaxv` check, zero spills,
+  -- and zero calls in `drain-resp-burst3`). Larger or smaller header blocks
+  -- tail-call `parse-resp-headers-fast64`.
+  #[inline(always)]
+  #[no-alloc]
+  parse-resp-headers-entry :: I64 -> U32 -> U32 -> I64 ->{MVar} HeaderScanAcc
+  parse-resp-headers-entry base hdr-start end hdrs-out =
+    let rem = wrapping-sub-u32 end hdr-start in
+    if both (ge-u32 rem 129) (both (le-u32 rem 192) (lt-u32 end 65536)) then
+      let s13 = simd-u8x16-splat 13 in
+      let s10 = simd-u8x16-splat 10 in
+      let se0 = simd-u8x16-splat 224 in
+      let s5e = simd-u8x16-splat 94 in
+      let p0 = wrapping-add-i64 base (u32-to-i64 hdr-start) in
+      let v0 = raw-load-u128 p0 in
+      let v1 = raw-load-u128 (wrapping-add-i64 p0 16) in
+      let v2 = raw-load-u128 (wrapping-add-i64 p0 32) in
+      let v3 = raw-load-u128 (wrapping-add-i64 p0 48) in
+      let n0 = raw-load-u128 (wrapping-add-i64 p0 1) in
+      let n1 = raw-load-u128 (wrapping-add-i64 p0 17) in
+      let n2 = raw-load-u128 (wrapping-add-i64 p0 33) in
+      let n3 = raw-load-u128 (wrapping-add-i64 p0 49) in
+      let cr0 = simd-u8x16-cmpeq v0 s13 in
+      let cr1 = simd-u8x16-cmpeq v1 s13 in
+      let cr2 = simd-u8x16-cmpeq v2 s13 in
+      let cr3 = simd-u8x16-cmpeq v3 s13 in
+      let b0 = simd-u8x16-or (bit-and-u128 (simd-u8x16-cmpgt (simd-u8x16-add v0 se0) s5e) (simd-u8x16-not (simd-u8x16-or cr0 (simd-u8x16-cmpeq v0 s10)))) (simd-u8x16-xor cr0 (simd-u8x16-cmpeq n0 s10)) in
+      let b1 = simd-u8x16-or (bit-and-u128 (simd-u8x16-cmpgt (simd-u8x16-add v1 se0) s5e) (simd-u8x16-not (simd-u8x16-or cr1 (simd-u8x16-cmpeq v1 s10)))) (simd-u8x16-xor cr1 (simd-u8x16-cmpeq n1 s10)) in
+      let b2 = simd-u8x16-or (bit-and-u128 (simd-u8x16-cmpgt (simd-u8x16-add v2 se0) s5e) (simd-u8x16-not (simd-u8x16-or cr2 (simd-u8x16-cmpeq v2 s10)))) (simd-u8x16-xor cr2 (simd-u8x16-cmpeq n2 s10)) in
+      let b3 = simd-u8x16-or (bit-and-u128 (simd-u8x16-cmpgt (simd-u8x16-add v3 se0) s5e) (simd-u8x16-not (simd-u8x16-or cr3 (simd-u8x16-cmpeq v3 s10)))) (simd-u8x16-xor cr3 (simd-u8x16-cmpeq n3 s10)) in
+      let bad0 = simd-u8x16-or (simd-u8x16-or b0 b1) (simd-u8x16-or b2 b3) in
+      let m0 = movemask64 cr0 cr1 cr2 cr3 in
+      let p1 = wrapping-add-i64 p0 64 in
+      let v4 = raw-load-u128 p1 in
+      let v5 = raw-load-u128 (wrapping-add-i64 p1 16) in
+      let v6 = raw-load-u128 (wrapping-add-i64 p1 32) in
+      let v7 = raw-load-u128 (wrapping-add-i64 p1 48) in
+      let n4 = raw-load-u128 (wrapping-add-i64 p1 1) in
+      let n5 = raw-load-u128 (wrapping-add-i64 p1 17) in
+      let n6 = raw-load-u128 (wrapping-add-i64 p1 33) in
+      let n7 = raw-load-u128 (wrapping-add-i64 p1 49) in
+      let cr4 = simd-u8x16-cmpeq v4 s13 in
+      let cr5 = simd-u8x16-cmpeq v5 s13 in
+      let cr6 = simd-u8x16-cmpeq v6 s13 in
+      let cr7 = simd-u8x16-cmpeq v7 s13 in
+      let b4 = simd-u8x16-or (bit-and-u128 (simd-u8x16-cmpgt (simd-u8x16-add v4 se0) s5e) (simd-u8x16-not (simd-u8x16-or cr4 (simd-u8x16-cmpeq v4 s10)))) (simd-u8x16-xor cr4 (simd-u8x16-cmpeq n4 s10)) in
+      let b5 = simd-u8x16-or (bit-and-u128 (simd-u8x16-cmpgt (simd-u8x16-add v5 se0) s5e) (simd-u8x16-not (simd-u8x16-or cr5 (simd-u8x16-cmpeq v5 s10)))) (simd-u8x16-xor cr5 (simd-u8x16-cmpeq n5 s10)) in
+      let b6 = simd-u8x16-or (bit-and-u128 (simd-u8x16-cmpgt (simd-u8x16-add v6 se0) s5e) (simd-u8x16-not (simd-u8x16-or cr6 (simd-u8x16-cmpeq v6 s10)))) (simd-u8x16-xor cr6 (simd-u8x16-cmpeq n6 s10)) in
+      let b7 = simd-u8x16-or (bit-and-u128 (simd-u8x16-cmpgt (simd-u8x16-add v7 se0) s5e) (simd-u8x16-not (simd-u8x16-or cr7 (simd-u8x16-cmpeq v7 s10)))) (simd-u8x16-xor cr7 (simd-u8x16-cmpeq n7 s10)) in
+      let bad1 = simd-u8x16-or (simd-u8x16-or b4 b5) (simd-u8x16-or b6 b7) in
+      let m1 = movemask64 cr4 cr5 cr6 cr7 in
+      let cb2 = wrapping-sub-u32 end 64 in
+      let p2 = wrapping-add-i64 base (u32-to-i64 cb2) in
+      let v8 = raw-load-u128 p2 in
+      let v9 = raw-load-u128 (wrapping-add-i64 p2 16) in
+      let v10 = raw-load-u128 (wrapping-add-i64 p2 32) in
+      let v11 = raw-load-u128 (wrapping-add-i64 p2 48) in
+      let n8 = raw-load-u128 (wrapping-add-i64 p2 1) in
+      let n9 = raw-load-u128 (wrapping-add-i64 p2 17) in
+      let n10 = raw-load-u128 (wrapping-add-i64 p2 33) in
+      let n11 = simd-u8x16-shuffle v11 tbl-shift1 in
+      let cr8 = simd-u8x16-cmpeq v8 s13 in
+      let cr9 = simd-u8x16-cmpeq v9 s13 in
+      let cr10 = simd-u8x16-cmpeq v10 s13 in
+      let cr11 = simd-u8x16-cmpeq v11 s13 in
+      let b8 = simd-u8x16-or (bit-and-u128 (simd-u8x16-cmpgt (simd-u8x16-add v8 se0) s5e) (simd-u8x16-not (simd-u8x16-or cr8 (simd-u8x16-cmpeq v8 s10)))) (simd-u8x16-xor cr8 (simd-u8x16-cmpeq n8 s10)) in
+      let b9 = simd-u8x16-or (bit-and-u128 (simd-u8x16-cmpgt (simd-u8x16-add v9 se0) s5e) (simd-u8x16-not (simd-u8x16-or cr9 (simd-u8x16-cmpeq v9 s10)))) (simd-u8x16-xor cr9 (simd-u8x16-cmpeq n9 s10)) in
+      let b10 = simd-u8x16-or (bit-and-u128 (simd-u8x16-cmpgt (simd-u8x16-add v10 se0) s5e) (simd-u8x16-not (simd-u8x16-or cr10 (simd-u8x16-cmpeq v10 s10)))) (simd-u8x16-xor cr10 (simd-u8x16-cmpeq n10 s10)) in
+      let b11 = simd-u8x16-or (bit-and-u128 (simd-u8x16-cmpgt (simd-u8x16-add v11 se0) s5e) (simd-u8x16-not (simd-u8x16-or cr11 (simd-u8x16-cmpeq v11 s10)))) (simd-u8x16-xor cr11 (simd-u8x16-cmpeq n11 s10)) in
+      let bad2 = simd-u8x16-or (simd-u8x16-or b8 b9) (simd-u8x16-or b10 b11) in
+      let bad-all = simd-u8x16-or (simd-u8x16-or bad0 bad1) bad2 in
+      if ne-u128 bad-all 0 then hsa-from-resp-fast 254 hdr-start 0 0 0
+      else
+        let m2-raw = movemask64 cr8 cr9 cr10 cr11 in
+        let skip = wrapping-sub-u32 (wrapping-add-u32 hdr-start 128) cb2 in
+        let m2 = bit-and-u64 m2-raw (wrapping-shl-u64 0xFFFFFFFFFFFFFFFF skip) in
+        let safe-end = wrapping-sub-u32 end 16 in
+        let pp0 = bit-or-u64 (wrapping-shl-u64 (u32-to-u64 safe-end) 32) (bit-or-u64 (wrapping-shl-u64 (u32-to-u64 hdr-start) 16) (u32-to-u64 hdr-start)) in
+        drain-resp-burst3 base hdrs-out pp0 m0 m1 m2 0 0
+    else if both (ge-u32 rem 65) (both (le-u32 rem 128) (lt-u32 end 65536)) then
+      let s13 = simd-u8x16-splat 13 in
+      let s10 = simd-u8x16-splat 10 in
+      let se0 = simd-u8x16-splat 224 in
+      let s5e = simd-u8x16-splat 94 in
+      let p0 = wrapping-add-i64 base (u32-to-i64 hdr-start) in
+      let v0 = raw-load-u128 p0 in
+      let v1 = raw-load-u128 (wrapping-add-i64 p0 16) in
+      let v2 = raw-load-u128 (wrapping-add-i64 p0 32) in
+      let v3 = raw-load-u128 (wrapping-add-i64 p0 48) in
+      let n0 = raw-load-u128 (wrapping-add-i64 p0 1) in
+      let n1 = raw-load-u128 (wrapping-add-i64 p0 17) in
+      let n2 = raw-load-u128 (wrapping-add-i64 p0 33) in
+      let n3 = raw-load-u128 (wrapping-add-i64 p0 49) in
+      let cr0 = simd-u8x16-cmpeq v0 s13 in
+      let cr1 = simd-u8x16-cmpeq v1 s13 in
+      let cr2 = simd-u8x16-cmpeq v2 s13 in
+      let cr3 = simd-u8x16-cmpeq v3 s13 in
+      let b0 = simd-u8x16-or (bit-and-u128 (simd-u8x16-cmpgt (simd-u8x16-add v0 se0) s5e) (simd-u8x16-not (simd-u8x16-or cr0 (simd-u8x16-cmpeq v0 s10)))) (simd-u8x16-xor cr0 (simd-u8x16-cmpeq n0 s10)) in
+      let b1 = simd-u8x16-or (bit-and-u128 (simd-u8x16-cmpgt (simd-u8x16-add v1 se0) s5e) (simd-u8x16-not (simd-u8x16-or cr1 (simd-u8x16-cmpeq v1 s10)))) (simd-u8x16-xor cr1 (simd-u8x16-cmpeq n1 s10)) in
+      let b2 = simd-u8x16-or (bit-and-u128 (simd-u8x16-cmpgt (simd-u8x16-add v2 se0) s5e) (simd-u8x16-not (simd-u8x16-or cr2 (simd-u8x16-cmpeq v2 s10)))) (simd-u8x16-xor cr2 (simd-u8x16-cmpeq n2 s10)) in
+      let b3 = simd-u8x16-or (bit-and-u128 (simd-u8x16-cmpgt (simd-u8x16-add v3 se0) s5e) (simd-u8x16-not (simd-u8x16-or cr3 (simd-u8x16-cmpeq v3 s10)))) (simd-u8x16-xor cr3 (simd-u8x16-cmpeq n3 s10)) in
+      let bad0 = simd-u8x16-or (simd-u8x16-or b0 b1) (simd-u8x16-or b2 b3) in
+      let m0 = movemask64 cr0 cr1 cr2 cr3 in
+      let cb2 = wrapping-sub-u32 end 64 in
+      let p2 = wrapping-add-i64 base (u32-to-i64 cb2) in
+      let v8 = raw-load-u128 p2 in
+      let v9 = raw-load-u128 (wrapping-add-i64 p2 16) in
+      let v10 = raw-load-u128 (wrapping-add-i64 p2 32) in
+      let v11 = raw-load-u128 (wrapping-add-i64 p2 48) in
+      let n8 = raw-load-u128 (wrapping-add-i64 p2 1) in
+      let n9 = raw-load-u128 (wrapping-add-i64 p2 17) in
+      let n10 = raw-load-u128 (wrapping-add-i64 p2 33) in
+      let n11 = simd-u8x16-shuffle v11 tbl-shift1 in
+      let cr8 = simd-u8x16-cmpeq v8 s13 in
+      let cr9 = simd-u8x16-cmpeq v9 s13 in
+      let cr10 = simd-u8x16-cmpeq v10 s13 in
+      let cr11 = simd-u8x16-cmpeq v11 s13 in
+      let b8 = simd-u8x16-or (bit-and-u128 (simd-u8x16-cmpgt (simd-u8x16-add v8 se0) s5e) (simd-u8x16-not (simd-u8x16-or cr8 (simd-u8x16-cmpeq v8 s10)))) (simd-u8x16-xor cr8 (simd-u8x16-cmpeq n8 s10)) in
+      let b9 = simd-u8x16-or (bit-and-u128 (simd-u8x16-cmpgt (simd-u8x16-add v9 se0) s5e) (simd-u8x16-not (simd-u8x16-or cr9 (simd-u8x16-cmpeq v9 s10)))) (simd-u8x16-xor cr9 (simd-u8x16-cmpeq n9 s10)) in
+      let b10 = simd-u8x16-or (bit-and-u128 (simd-u8x16-cmpgt (simd-u8x16-add v10 se0) s5e) (simd-u8x16-not (simd-u8x16-or cr10 (simd-u8x16-cmpeq v10 s10)))) (simd-u8x16-xor cr10 (simd-u8x16-cmpeq n10 s10)) in
+      let b11 = simd-u8x16-or (bit-and-u128 (simd-u8x16-cmpgt (simd-u8x16-add v11 se0) s5e) (simd-u8x16-not (simd-u8x16-or cr11 (simd-u8x16-cmpeq v11 s10)))) (simd-u8x16-xor cr11 (simd-u8x16-cmpeq n11 s10)) in
+      let bad2 = simd-u8x16-or (simd-u8x16-or b8 b9) (simd-u8x16-or b10 b11) in
+      if ne-u128 (simd-u8x16-or bad0 bad2) 0 then hsa-from-resp-fast 254 hdr-start 0 0 0
+      else
+        let m2-raw = movemask64 cr8 cr9 cr10 cr11 in
+        let skip = wrapping-sub-u32 (wrapping-add-u32 hdr-start 64) cb2 in
+        let m2 = bit-and-u64 m2-raw (wrapping-shl-u64 0xFFFFFFFFFFFFFFFF skip) in
+        let safe-end = wrapping-sub-u32 end 16 in
+        let pp0 = bit-or-u64 (wrapping-shl-u64 (u32-to-u64 safe-end) 32) (bit-or-u64 (wrapping-shl-u64 (u32-to-u64 hdr-start) 16) (u32-to-u64 hdr-start)) in
+        drain-resp-burst3 base hdrs-out pp0 m0 0 m2 0 0
+    else
+      let scan-end0 = bit-or-u64 (wrapping-shl-u64 (u32-to-u64 end) 32) (u32-to-u64 hdr-start) in
+      parse-resp-headers-fast64 base scan-end0 0 hdrs-out hdr-start 0 0 0
+
+  -- | Helper driving fast/slow response headers after a validated status line.
+  #[inline(always)]
+  #[no-alloc]
+  parse-response-after-status
+    :: I64 -> U32 -> I64 -> U32 -> U8 -> U16 -> U32 -> U32 -> U32 -> Bool ->{MVar} ResponseView
+  parse-response-after-status base len hdrs-out eff-max ver-code status-code reason-off reason-len hdr-start is-head-req =
+    if both (ne-i64 hdrs-out 0) (eq-u32 eff-max h1-max-headers) then
+      let hres = parse-resp-headers-entry base hdr-start len hdrs-out in
+      if eq-u8 hres.hsa-status 254 then
+        let te-bits = u8-to-u64 hres.hsa-te-state in
+        let cf-bits = wrapping-shl-u64 (u8-to-u64 hres.hsa-conn-flags) 8 in
+        let ex-bits = wrapping-shl-u64 (u8-to-u64 hres.hsa-extra-flags) 16 in
+        let cnt-bits = wrapping-shl-u64 (u16-to-u64 hres.hsa-hdr-count) 32 in
+        let sstate = bit-or-u64 (bit-or-u64 te-bits cf-bits) (bit-or-u64 ex-bits cnt-bits) in
+        finish-response-slow base len hdrs-out eff-max ver-code status-code reason-off reason-len is-head-req hres.hsa-end-pos sstate hres.hsa-cl-val hres.hsa-known-mask
+      else
+        finalize-response-view hres ver-code status-code reason-off reason-len hdrs-out is-head-req
+    else
+      finish-response-slow base len hdrs-out eff-max ver-code status-code reason-off reason-len is-head-req hdr-start 0 0 0
+
+  -- | Parse one HTTP/1.1 or HTTP/1.0 response head from DMA region
+  -- `[base, base + len)` with zero heap allocations and SIMD header scanning.
+  --
+  -- Stores up to `min(max-headers, h1-max-headers)` `HeaderPair` records into
+  -- `hdrs-out` when `hdrs-out /= 0`. `is-head-request` enforces RFC 9112 §6.3
+  -- bodyless framing for responses to `HEAD` requests (even when `Content-Length`
+  -- or `Transfer-Encoding` is present).
+  #[no-alloc]
+  h1-parse-response-dma :: I64 -> U32 -> I64 -> U16 -> Bool ->{MVar} ResponseView
+  h1-parse-response-dma base len hdrs-out max-headers is-head-request =
+    if eq-u32 len 0 then response-view-err h1-need-more
+    else
+      let eff-max = if gt-u32 (u16-to-u32 max-headers) h1-max-headers then h1-max-headers else u16-to-u32 max-headers in
+      -- Fast 2-word SWAR path for "HTTP/1.1 200 OK\r\n" (17 bytes).
+      if both (ge-u32 len 17)
+              (both (eq-u64 (raw-load-u64 base) 0x312E312F50545448)
+                    (both (eq-u64 (raw-load-u64 (wrapping-add-i64 base 8)) 0x0D4B4F2030303220)
+                          (eq-u8 (raw-load-u8 (wrapping-add-i64 base 16)) 10))) then
+        parse-response-after-status base len hdrs-out eff-max version-code-http11 200 13 2 17 is-head-request
+      else
+        let sl = parse-status-line-slow base len in
+        if ne-u8 sl.sl-status h1-ok then response-view-err sl.sl-status
+        else
+          parse-response-after-status base len hdrs-out eff-max sl.sl-version sl.sl-code sl.sl-reason-off sl.sl-reason-len sl.sl-hdr-start is-head-request
+
+  -- | Convenience wrapper parsing a `Bytes` buffer via the exact same zero-alloc
+  -- SIMD DMA response parser (`hdrs-out` may be `0`).
+  h1-parse-response-bytes :: Bytes -> I64 -> U16 -> Bool ->{MVar} ResponseView
+  h1-parse-response-bytes b hdrs-out max-headers is-head-request =
+    let n = wrapping-i64-to-u32 (bytes-len-i64 b) in
+    let rv = h1-parse-response-dma (bytes-data b) n hdrs-out max-headers is-head-request in
+    let _keep = bytes-len-i64 b in
+    rv
