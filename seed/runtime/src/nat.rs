@@ -83,7 +83,9 @@ impl Nat {
 
     /// `self % other`, faulting on division by zero.
     pub fn rem(&self, other: &Nat) -> Result<Nat> {
-        Ok(self.div_rem(other)?.1)
+        Ok(Nat {
+            limbs: rem_mag(&self.limbs, &other.limbs)?,
+        })
     }
 
     /// Three-way comparison.
@@ -182,6 +184,14 @@ pub(crate) fn div_rem_mag(a: &[u32], b: &[u32]) -> Result<(Vec<u32>, Vec<u32>)> 
         return Err(Error::DivByZero);
     }
     Ok(limbs::div_rem_limbs(a, b))
+}
+
+/// `a % b` on magnitudes, faulting on division by zero.
+pub(crate) fn rem_mag(a: &[u32], b: &[u32]) -> Result<Vec<u32>> {
+    if limbs::is_zero(b) {
+        return Err(Error::DivByZero);
+    }
+    Ok(limbs::rem_limbs(a, b))
 }
 
 /// Powers of 10 for O(1) decimal digit counting (`POW10_U64[0] == 0` so `v = 0`
