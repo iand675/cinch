@@ -303,7 +303,9 @@ module Cinch.ExportType where
     UIndexStringLength value -> if display then join [Ok "(Data.String.string-length ", type-in-style display scope value, Ok ")"] else Err nonportable-string-length
     UIndexBorrowRead value -> Err "local borrow observation cannot appear in a published contract"
     UIndexConstructor name scheme UEnd -> export-global name
-    UIndexConstructor name arrow input -> join [Ok "(", export-global name, Ok " ", type-in-style display scope input, Ok ")"]
+    UIndexConstructor name arrow input -> case input of
+      UArg _ _ -> join [Ok "(", export-global name, Ok " ", separated-style display scope " " input, Ok ")"]
+      other -> join [Ok "(", export-global name, Ok " ", type-in-style display scope input, Ok ")"]
     UIndexCall function args -> if total-source-projection function && not display then Err "source nominal projection requires a local proof context"
       else join [Ok "(", export-global (total-identity function), Ok " ", separated-style display scope " " args, Ok ")"]
     UIndexMath op a b -> if display || (portable-arithmetic-operand a && portable-arithmetic-operand b) then

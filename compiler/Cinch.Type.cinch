@@ -22,7 +22,7 @@ module Cinch.Type where
   export Kind, KType, KProp, KRegion, KEffect, KRow, KFun, KValue, kind-equal, kind-text, Eq_Kind, Show_Kind
   export same-shape, carrier-tree, read-carrier-tree, kind-tree, read-kind-tree
   export valid-kind, map-kind-types, value-kind, value-carrier
-  export arrow-constructor-kind, type-application, refinement-view, refinement-formals
+  export arrow-constructor-kind, ctor-arrow-result, type-application, refinement-view, refinement-formals
   export ArrowUsage, UsageZero, UsageOne, UsageAffine, UsageMany, parse-arrow-usage, arrow-usage-text, Eq_ArrowUsage, Show_ArrowUsage, UUsageArrow, arrow-shape, erased-value-arrow, computational-arrow
   export UType, Show_UType, UPropLit, UCompare, UPropAnd, UPropOr, UPropNot, UPropNonZero, UPropNonZeroPending, UPropNotNull, UPropAscii, UPropOrdered, UPropNotNaN, UPropFinite, URequire, URefine, URefineFormer, UCon, UBound, URigid, UMeta, UIndex, UIndexForget, UIndexPromote, UIndexByteLength, UIndexMeasure, UIndexStringLength, UIndexBorrowRead, UIndexCall, UIndexConstructor, UIndexList, UIndexMath, UPi, UApp, UFun, UFunEff, UProofFun, URow, URowJoin, UTuple, USigma, UForall, UQual, UArg, UEnd, UError
   export copy-marker-carrier, kernel-marker-carrier, boxed-marker-carrier
@@ -1550,7 +1550,7 @@ module Cinch.Type where
     UIndexBorrowRead value -> (case borrow-index-parts value of
       Some (mutable, region, carrier) -> value-kind carrier
       None -> KType)
-    UIndexConstructor name arrow input -> (case arrow of UFun domain result -> value-kind result; UCon owner KType -> value-kind arrow; other -> KType)
+    UIndexConstructor name arrow input -> case ctor-arrow-result arrow of Some result -> value-kind result; None -> KType
     UIndexList element fields -> value-kind (core-list-type element)
     UIndexCall function args -> value-kind (UCon (total-result function) KType)
     UIndexPromote value -> value-kind (UCon "Int" KType)
@@ -1662,12 +1662,7 @@ module Cinch.Type where
     UIndexBorrowRead value -> valid-type value && (case borrow-index-parts value of
       Some (mutable, region, carrier) -> integer-carrier carrier
       None -> False)
-    UIndexConstructor name (UCon owner KType) UEnd -> string-length name > 0 && string-length owner > 0
-    UIndexConstructor name arrow input -> (case arrow of
-      UFun domain (UCon owner KType) -> case typed-index-carrier input of
-        Some actual -> string-length name > 0 && valid-type arrow && typed-index-admissible input && same-shape domain actual
-        None -> False
-      other -> False)
+    UIndexConstructor name arrow input -> valid-ctor-index name arrow input
     UIndexList element fields -> carrier-type element && list-index-fields element fields
     UIndexCall function args -> total-call-arguments (total-parameters function) args
     UIndexPromote value -> valid-type value && (case typed-index-carrier value of Some carrier -> index-promotable-carrier carrier; None -> False)
@@ -1715,6 +1710,37 @@ module Cinch.Type where
       KType -> case actual-kind of KValue _ -> True; other -> False
       KValue _ -> is-promoted-value-type actual
       other -> False)
+
+  ctor-arrow-result :: UType -> Option UType
+  ctor-arrow-result arrow = case arrow of
+    UFun _ result -> ctor-arrow-result result
+    other -> if kind-equal (type-kind arrow) KType then Some arrow else None
+
+  valid-ctor-index-spine :: UType -> UType -> Bool
+  valid-ctor-index-spine arrow input = case arrow of
+    UFun domain result -> (case input of
+      UArg head rest -> (case typed-index-carrier head of
+        Some actual -> typed-index-admissible head && same-shape domain actual && valid-ctor-index-spine result rest
+        None -> False)
+      other -> case result of
+        UFun _ _ -> False
+        other -> case typed-index-carrier input of
+          Some actual -> typed-index-admissible input && same-shape domain actual && kind-equal (type-kind result) KType
+          None -> False)
+    other -> case input of
+      UEnd -> kind-equal (type-kind arrow) KType
+      other -> False
+
+  valid-ctor-index :: String -> UType -> UType -> Bool
+  valid-ctor-index name arrow input =
+    string-length name > 0 && valid-type arrow && valid-ctor-index-spine arrow input
+
+  ctor-args-text :: UType -> String
+  ctor-args-text args = case args of
+    UEnd -> ""
+    UArg x UEnd -> type-text x
+    UArg x rest -> string-concat-all [type-text x, " ", ctor-args-text rest]
+    other -> type-text args
 
   distinct-former-ids :: List Nat -> Bool
   distinct-former-ids ids = case ids of [] -> True; id : rest -> not (contains-id id rest) && distinct-former-ids rest
@@ -1775,8 +1801,10 @@ module Cinch.Type where
     UIndexMeasure measure value -> string-concat-all [index-measure-name measure, "-index ", type-text value]
     UIndexStringLength value -> string-concat "string-length-index " (type-text value)
     UIndexBorrowRead value -> string-concat "copyOut " (type-text value)
-    UIndexConstructor name scheme UEnd -> name
-    UIndexConstructor name arrow input -> string-concat-all ["(", name, " ", type-text input, ")"]
+    UIndexConstructor name arrow input -> (case input of
+      UEnd -> name
+      UArg _ _ -> string-concat-all ["(", name, " ", ctor-args-text input, ")"]
+      other -> string-concat-all ["(", name, " ", type-text input, ")"])
     UIndexList element fields -> case fields of
       UEnd -> "Nil"
       UArg first rest -> string-concat-all ["(Cons ", type-text first, " ", type-text rest, ")"]
@@ -3067,7 +3095,7 @@ module Cinch.Type where
     UIndexBorrowRead value -> case borrow-index-parts value of
       Some (mutable, region, carrier) -> Some carrier
       None -> None
-    UIndexConstructor name arrow input -> (case arrow of UFun domain result -> Some result; UCon owner KType -> Some arrow; other -> None)
+    UIndexConstructor name arrow input -> ctor-arrow-result arrow
     UIndexList element fields -> Some (core-list-type element)
     UIndexCall function args -> Some (UCon (total-result function) KType)
     UIndexPromote value -> Some (UCon "Int" KType)

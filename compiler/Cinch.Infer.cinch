@@ -1876,6 +1876,10 @@ module Cinch.Infer where
 
   convert-index-application :: Bool -> TypeContext -> List (String, UType) -> Span -> String -> TypeExpr -> Store -> (UType, Store)
   convert-index-application external kinds locals sp name args st =
+    convert-index-application-expected external kinds locals None sp name args st
+
+  convert-index-application-expected :: Bool -> TypeContext -> List (String, UType) -> Option UType -> Span -> String -> TypeExpr -> Store -> (UType, Store)
+  convert-index-application-expected external kinds locals expected sp name args st =
     if name == "SizeOf" || name == "AlignOf" || name == "OffsetOf" then
       convert-layout-index external kinds locals sp name args st
     else if is-type-family-in name (context-type-families kinds) then
@@ -1898,7 +1902,7 @@ module Cinch.Infer where
               other -> bad sp "builtin index measure needs exactly one operand" st)
             None -> (case args of
               TArg arg input (TArgsEnd end) | byte-length-binding name kinds -> convert-byte-length external kinds locals sp name input st
-              other -> convert-total-call external kinds locals sp name args st)))
+              other -> convert-total-call-expected external kinds locals expected sp name args st)))
   convert-total-arguments :: Bool -> TypeContext -> List (String, UType) -> List String -> TypeExpr -> Store -> (UType, Store)
   convert-total-arguments external kinds locals parameters arguments st = case parameters of
     [] -> (case arguments of TArgsEnd sp -> (UEnd, st); other -> bad (type-expr-span arguments) "defining total call arity mismatch" st)
@@ -1978,6 +1982,132 @@ module Cinch.Infer where
         Err message -> None)
     else local-constructor-arrow kinds name (context-aliases kinds)
 
+  pure-constructor-field :: UType -> Bool
+  pure-constructor-field ty = case refinement-view ty of
+    URefine _ _ _ _ -> False
+    other -> valid-type ty && kind-equal (type-kind ty) KType
+
+  pure-constructor-arrow :: UType -> Bool
+  pure-constructor-arrow ty = case ty of
+    UFun domain result -> pure-constructor-field domain && pure-constructor-arrow result
+    UCon owner KType -> string-length owner > 0
+    UApp f x -> valid-type ty && kind-equal (type-kind ty) KType
+    other -> False
+
+  has-ctor-named :: String -> List (String, TypeExpr) -> Bool
+  has-ctor-named wanted cs = case cs of
+    [] -> False
+    (symbol, _) : rest -> symbol == wanted || has-ctor-named wanted rest
+
+  local-ctor-arrow-from-list :: TypeContext -> String -> List Quant -> List (String, TypeExpr) -> Store -> (Option UType, Store)
+  local-ctor-arrow-from-list kinds name qs cs st = case cs of
+    [] -> (None, st)
+    (symbol, syntax) : rest ->
+      if symbol /= name then local-ctor-arrow-from-list kinds name qs rest st
+      else if ctor-has-type-universe-field syntax then (None, st)
+      else
+        let eff-qs = filter-quants-not-in-forall syntax qs in
+        case make-scheme False [] kinds eff-qs syntax st of
+          (raw, s1) ->
+            if store-error-count s1 > store-error-count st then (None, st)
+            else
+              let sc = constructor-scheme eff-qs raw in
+              case open-scheme False sc s1 of
+                (arrow, _, s2) ->
+                  let clean = normalize s2 arrow in
+                  if pure-constructor-arrow clean then (Some clean, s2) else (None, st)
+
+  local-constructor-arrow-with-store :: TypeContext -> String -> List Decl -> Store -> (Option UType, Store)
+  local-constructor-arrow-with-store kinds name declarations st = case declarations of
+    [] -> (None, st)
+    (DData sp owner ps cs) : rest ->
+      if has-ctor-named name cs then
+        (case parameters False kinds [] (inferred-data-parameters kinds ps cs) 0 [] st of
+          (qs, s1) ->
+            if store-error-count s1 > store-error-count st then local-constructor-arrow-with-store kinds name rest st
+            else case local-ctor-arrow-from-list kinds name qs cs s1 of
+              (Some arrow, s2) -> (Some arrow, s2)
+              (None, _) -> local-constructor-arrow-with-store kinds name rest st)
+      else local-constructor-arrow-with-store kinds name rest st
+    other : rest -> local-constructor-arrow-with-store kinds name rest st
+
+  imported-ctor-arrow-from-rows :: TypeContext -> String -> Json -> Store -> (Option UType, Store)
+  imported-ctor-arrow-from-rows kinds identity rows st = case rows of
+    JArr ctor rest -> (case field "symbol" ctor of
+      JStr name | (identity == name) ->
+        (case imported-scheme zero [] kinds (TUnmodeled zero "missing constructor index scheme") ctor st of
+          (sc, s1) ->
+            if store-error-count s1 > store-error-count st then (None, st)
+            else case open-scheme False sc s1 of
+              (arrow, _, s2) ->
+                let clean = normalize s2 arrow in
+                if pure-constructor-arrow clean then (Some clean, s2) else (None, st))
+      other -> imported-ctor-arrow-from-rows kinds identity rest st)
+    other -> (None, st)
+
+  imported-ctor-arrow-from-types :: TypeContext -> String -> Json -> Store -> (Option UType, Store)
+  imported-ctor-arrow-from-types kinds identity types st = case types of
+    JArr row more -> case (field "identity" row, field "ctors" row) of
+      (JStr owner, JArr ctor rest) ->
+        let rows = field "ctors" row in
+        if runtime-constructors-complete (interface-global owner) rows then
+          (case imported-ctor-arrow-from-rows kinds identity rows st of
+            (Some arrow, s1) -> (Some arrow, s1)
+            (None, _) -> imported-ctor-arrow-from-types kinds identity more st)
+        else imported-ctor-arrow-from-types kinds identity more st
+      other -> imported-ctor-arrow-from-types kinds identity more st
+    other -> (None, st)
+
+  imported-constructor-arrow-with-store :: TypeContext -> String -> String -> List Decl -> Store -> (Option UType, Store)
+  imported-constructor-arrow-with-store kinds home identity declarations st = case declarations of
+    (DInterface sp owner hash metadata) : rest | (owner == home) ->
+      imported-ctor-arrow-from-types kinds identity (field "types" (field "exports" metadata)) st
+    other : rest -> imported-constructor-arrow-with-store kinds home identity rest st
+    [] -> (None, st)
+
+  source-constructor-arrow-with-store :: TypeContext -> String -> Store -> (Option UType, Store)
+  source-constructor-arrow-with-store kinds name st =
+    if name == "True" || name == "False" then (Some (primitive-type "Bool"), st)
+    else if starts-with-i-dot name then
+      (case export-global name of
+        Ok identity -> imported-constructor-arrow-with-store kinds (nominal-owner identity) identity (context-aliases kinds) st
+        Err message -> (None, st))
+    else local-constructor-arrow-with-store kinds name (context-aliases kinds) st
+
+  match-ctor-carrier-args :: TypeContext -> List (String, UType) -> Span -> UType -> TypeExpr -> Store -> (Bool, Store)
+  match-ctor-carrier-args kinds locals sp arrow args st = case (arrow, args) of
+    (UFun domain rest, TArg _ input more) ->
+      let s1 = case constructor-operand-carrier-with-store kinds locals input st of
+            (Some actual, sa) ->
+              let tried = unify sp (normalize sa domain) actual sa in
+              if store-error-count tried == store-error-count sa then tried else sa
+            (None, sa) -> sa in
+      match-ctor-carrier-args kinds locals sp rest more s1
+    (UFun _ _, TArgsEnd _) -> (False, st)
+    (other, TArgsEnd _) -> (True, st)
+    (other, TArg _ _ _) -> (False, st)
+    other -> (False, st)
+
+  constructor-operand-carrier-with-store :: TypeContext -> List (String, UType) -> TypeExpr -> Store -> (Option UType, Store)
+  constructor-operand-carrier-with-store kinds locals syntax st = case predicate-carrier kinds locals syntax of
+    Some known -> (Some known, st)
+    None -> case syntax of
+      TName sp name -> (case lookup-local name locals of
+        Some _ -> (None, st)
+        None -> case source-constructor-arrow-with-store kinds name st of
+          (Some arrow, s1) -> (case ctor-arrow-result arrow of
+            Some result | same-shape arrow result -> (Some result, s1)
+            other -> (None, st))
+          (None, _) -> (None, st))
+      TApp sp (TName at name) args -> (case lookup-local name locals of
+        Some _ -> (None, st)
+        None -> case source-constructor-arrow-with-store kinds name st of
+          (Some arrow, s1) -> (case match-ctor-carrier-args kinds locals sp arrow args s1 of
+            (True, s2) -> (ctor-arrow-result (normalize s2 arrow), s2)
+            (False, _) -> (None, st))
+          (None, _) -> (None, st))
+      other -> (None, st)
+
   constructor-operand-carrier :: TypeContext -> List (String, UType) -> TypeExpr -> Option UType
   constructor-operand-carrier kinds locals syntax = case syntax of
     TName at name | name == "True" || name == "False" -> Some (primitive-type "Bool")
@@ -1987,8 +2117,39 @@ module Cinch.Infer where
         other -> predicate-carrier kinds locals syntax)
       other -> predicate-carrier kinds locals syntax)
     other -> predicate-carrier kinds locals syntax
+
+  convert-ctor-index-args :: Bool -> TypeContext -> List (String, UType) -> Span -> UType -> TypeExpr -> Store -> (Bool, UType, Store)
+  convert-ctor-index-args external kinds locals sp arrow args st = case (arrow, args) of
+    (UFun domain rest, TArg _ input more) ->
+      let dom0 = normalize st domain in
+      let s1 = case dom0 of
+            UMeta _ _ -> case constructor-operand-carrier-with-store kinds locals input st of
+              (Some actual, sa) ->
+                let tried = unify sp (normalize sa domain) actual sa in
+                if store-error-count tried == store-error-count sa then tried else sa
+              (None, sa) -> sa
+            other -> st in
+      let expected = normalize s1 domain in
+      (case convert-predicate-index external kinds locals expected input s1 of
+        (val, s2) -> case more of
+          TArgsEnd _ -> (case rest of
+            UFun _ _ -> (False, UError, add-error sp "constructor index has too few arguments" s2)
+            other -> (True, val, s2))
+          TArg _ _ _ -> (case rest of
+            UFun _ _ -> (case convert-ctor-index-args external kinds locals sp rest more s2 of
+              (True, tail-val, s3) -> (True, UArg val tail-val, s3)
+              (False, err-v, s3) -> (False, err-v, s3))
+            other -> (False, UError, add-error sp "constructor index has too many arguments" s2))
+          other -> (False, UError, add-error sp "malformed constructor index argument list" s2))
+    (other, TArgsEnd _) -> (True, UEnd, st)
+    other -> (False, UError, add-error sp "constructor index arity mismatch" st)
+
   convert-total-call :: Bool -> TypeContext -> List (String, UType) -> Span -> String -> TypeExpr -> Store -> (UType, Store)
-  convert-total-call external kinds locals sp name arguments st = case context-total-observation name kinds of
+  convert-total-call external kinds locals sp name arguments st =
+    convert-total-call-expected external kinds locals None sp name arguments st
+
+  convert-total-call-expected :: Bool -> TypeContext -> List (String, UType) -> Option UType -> Span -> String -> TypeExpr -> Store -> (UType, Store)
+  convert-total-call-expected external kinds locals expected sp name arguments st = case context-total-observation name kinds of
     Some binding -> (case convert-total-arguments external kinds locals (total-parameters (binding-function binding)) arguments st of
       (values, checked) -> checked-typed-source-index sp (UIndexCall (binding-function binding) values) checked)
     None | string-length-binding name kinds -> (case lookup-local name locals of
@@ -1998,13 +2159,18 @@ module Cinch.Infer where
         other -> bad sp "string-length index needs its defining unary binding" st)
       Some _ -> bad sp "string-length index needs its defining unary binding" st)
     None -> (case lookup-local name locals of
-      None -> (case source-constructor-arrow kinds name of
-        Some (UFun domain result) -> (case arguments of
-          TArg arg input (TArgsEnd end) -> (case convert-index external kinds locals domain input st of
-            (value, checked) -> checked-typed-source-index sp (UIndexConstructor name (UFun domain result) value) checked)
-          other -> bad sp "index application has no actual defining total body declaration" st)
-        other -> bad sp "index application has no actual defining total body declaration" st)
+      None -> (case source-constructor-arrow-with-store kinds name st of
+        (Some arrow, s1) ->
+          let s2 = case (expected, ctor-arrow-result arrow) of
+                (Some exp, Some res) -> unify sp (normalize s1 exp) res s1
+                other -> s1 in
+          if store-error-count s2 > store-error-count s1 then (UError, s2)
+          else case convert-ctor-index-args external kinds locals sp (normalize s2 arrow) arguments s2 of
+            (True, values, s3) -> checked-typed-source-index sp (UIndexConstructor name (normalize s3 arrow) values) s3
+            (False, _, s3) -> (UError, s3)
+        (None, _) -> bad sp "index application has no actual defining total body declaration" st)
       Some _ -> bad sp "index application has no actual defining total body declaration" st)
+
   -- A value name is an index only when its defining checked total body
   -- takes no arguments. Locally bound indices take precedence at each use.
   constant-index :: TypeContext -> String -> Option UType
@@ -2014,6 +2180,16 @@ module Cinch.Infer where
     None -> (case source-constructor-arrow kinds name of
       Some (UCon owner KType) -> Some (UIndexConstructor name (UCon owner KType) UEnd)
       other -> None)
+
+  constant-index-with-store :: TypeContext -> String -> Store -> (Option UType, Store)
+  constant-index-with-store kinds name st = case context-total-observation name kinds of
+    Some binding -> let function = binding-function binding in
+      (case total-parameters function of [] -> (Some (UIndexCall function UEnd), st); other -> (None, st))
+    None -> (case source-constructor-arrow-with-store kinds name st of
+      (Some arrow, s1) -> (case ctor-arrow-result arrow of
+        Some result | same-shape arrow result -> (Some (UIndexConstructor name arrow UEnd), s1)
+        other -> (None, st))
+      (None, _) -> (None, st))
   convert-index :: Bool -> TypeContext -> List (String, UType) -> UType -> TypeExpr -> Store -> (UType, Store)
   convert-index external kinds locals carrier syntax st = case syntax of
     TUnmodeled at message | message /= "" -> bad at message st
@@ -2024,7 +2200,7 @@ module Cinch.Infer where
           (value, checked) -> let reduced = normalize checked value in
             if is-promoted-value-utype reduced then (reduced, checked)
             else (reduced, unify-kind sp (type-kind reduced) (value-kind carrier) checked))
-      else (case convert-index-application external kinds locals sp name arguments st of
+      else (case convert-index-application-expected external kinds locals (Some carrier) sp name arguments st of
         (value, checked) ->
           if is-promoted-value-utype value then (value, checked)
           else (value, unify-kind sp (type-kind value) (value-kind carrier) checked))
@@ -2043,9 +2219,9 @@ module Cinch.Infer where
           (case convert external kinds locals syntax st of
             (value, checked) -> let reduced = normalize checked value in
               (reduced, unify-kind sp (type-kind reduced) (value-kind carrier) checked))
-        else (case constant-index kinds name of
-          Some value -> checked-typed-source-index sp value (unify-kind sp (type-kind value) (value-kind carrier) st)
-          None -> bad sp "source index has no checked local binding" st)
+        else (case constant-index-with-store kinds name st of
+          (Some value, s1) -> checked-typed-source-index sp value (unify-kind sp (type-kind value) (value-kind carrier) s1)
+          (None, _) -> bad sp "source index has no checked local binding" st)
     TNegate sp input -> case convert-index external kinds locals carrier input st of
       (value, checked) -> case index-of-type value of
         Some term -> checked-source-index sp carrier (ISubtract (IInteger 0) term) checked
@@ -2092,14 +2268,23 @@ module Cinch.Infer where
   reify-argument sp env term st = case store-errors st of
     error : rest -> (UError, st)
     [] -> reify-checked-argument sp env term st
+  reify-ctor-arguments :: Span -> List CheckedBinding -> List CoreTerm -> Store -> (UType, Store)
+  reify-ctor-arguments sp env args st = case args of
+    [] -> (UEnd, st)
+    first : rest -> case reify-argument sp env first st of
+      (v, s1) -> case reify-ctor-arguments sp env rest s1 of
+        (vs, s2) -> (UArg v vs, s2)
+
   reify-checked-argument :: Span -> List CheckedBinding -> CoreTerm -> Store -> (UType, Store)
   reify-checked-argument sp env term st =
     let gamma = proof-context env st in
     let facts = proof-facts env in
     let checked = normalize-term-types st term in
-    case constructor-index-parts checked of
-      Some (name, function, child) -> (case reify-argument sp env child st of
+    case constructor-app-parts checked of
+      Some (name, function, [child]) -> (case reify-argument sp env child st of
         (input, prepared) -> checked-typed-source-index sp (UIndexConstructor name function input) prepared)
+      Some (name, function, args) -> (case reify-ctor-arguments sp env args st of
+        (inputs, prepared) -> checked-typed-source-index sp (UIndexConstructor name function inputs) prepared)
       None -> (case nullary-constructor-index checked of
       Some value -> checked-typed-source-index sp value st
       None -> reify-observed-argument sp env gamma facts checked term st)
@@ -3288,10 +3473,7 @@ module Cinch.Infer where
         (qs, sq) -> case add-kind s name (source-effect-kind qs) kinds (declaration-kind-errors s qs sq) of (ks, sk) -> collect-kinds rest ks sk
       DData s name ps cs -> case parameters False kinds [] (inferred-data-parameters kinds ps cs) 0 [] st of
         (qs, sq) -> case add-kind s name (kind-arrow qs) kinds (declaration-kind-errors s qs sq) of
-          (ks, sk) -> collect-kinds rest (case (qs, cs) of
-            ([], [(symbol, TFun site (TName arg field) (TName end result))]) | (name == result) -> context-add-alias d ks
-            ([], _) | has-nullary-constructor name cs -> context-add-alias d ks
-            other -> ks) sk
+          (ks, sk) -> collect-kinds rest (context-add-alias d ks) sk
       -- The generated single-constructor data has already checked the
       -- kind. Keep the defining labels as separate source provenance.
       DRecord s name ps fields ->
@@ -15324,7 +15506,7 @@ module Cinch.Infer where
             || string-length-binding name kinds
             || (case context-total-observation name kinds of Some _ -> True; None -> False) in
       if use-legacy then
-        (case convert-index-application external kinds locals sp name arguments st of
+        (case convert-index-application-expected external kinds locals (Some carrier) sp name arguments st of
           (value, checked) -> predicate-index-value sp carrier value checked)
       else
         let arg-list = type-args-of arguments in
@@ -15335,16 +15517,16 @@ module Cinch.Infer where
                 let head = UCon ("fn:" <> canonical-identity name) (bv-fn-kind (list-length ptys) ret) in
                 predicate-index-value sp carrier (apply-app-spine head arg-vals) checked)
           other ->
-            (case convert-index-application external kinds locals sp name arguments st of
+            (case convert-index-application-expected external kinds locals (Some carrier) sp name arguments st of
               (value, checked) -> predicate-index-value sp carrier value checked))
     TName sp name -> case lookup-local name locals of
       Some value -> predicate-index-value sp carrier value st
       None ->
         if name == "True" || name == "False" then
           predicate-index-value sp carrier (UIndexConstructor name (primitive-type "Bool") UEnd) st
-        else case constant-index kinds name of
-          Some value -> predicate-index-value sp carrier value st
-          None -> case lookup-bv-index-sig kinds name of
+        else case constant-index-with-store kinds name st of
+          (Some value, s1) -> predicate-index-value sp carrier value s1
+          (None, _) -> case lookup-bv-index-sig kinds name of
             Some ([], ret) -> predicate-index-value sp carrier (UCon ("fn:" <> canonical-identity name) (value-kind ret)) st
             other -> bad sp (string-concat-all ["source index has no checked local binding: `", name, "` does not resolve to ", if math-carrier carrier then "a numeric index" else "an index", " in this scope"]) st
     TInfix sp op first second -> if not (predicate-arithmetic-input kinds locals syntax) then bad sp "machine arithmetic cannot enter mathematical index conversion" st
@@ -15401,9 +15583,9 @@ module Cinch.Infer where
     [] -> (case (arguments, binder.kind) of
       ([subject], Some syntax) -> (case convert False kinds bound syntax st of
         (carrier, ready) ->
-          let matched = (case constructor-operand-carrier kinds locals subject of
-            Some actual -> unify sp carrier actual ready
-            None -> ready) in
+          let (matched, sr) = (case constructor-operand-carrier-with-store kinds locals subject ready of
+            (Some actual, s1) -> (unify sp carrier actual s1, s1)
+            (None, s1) -> (s1, s1)) in
           case convert-predicate-index external kinds locals (normalize matched carrier) subject matched of
             (value, checked) -> convert-predicate False kinds ((binder.name, value) : bound) predicate checked)
       other -> bad sp "a refinement predicate takes its index arguments and one value" st)
@@ -15452,13 +15634,35 @@ module Cinch.Infer where
       -- indexed family is a well-formed goal. The `<`/`<=`/`>`/`>=`/`==`/
       -- `/=` forms below do compare numbers and keep that requirement.
       else if op == "Eq" then
-        (case merge-predicate-carriers (constructor-operand-carrier kinds locals a) (constructor-operand-carrier kinds locals b) of
-          Some carrier -> (case convert-predicate-index external kinds locals carrier a st of
-            (left, sa) -> case convert-predicate-index external kinds locals carrier b sa of
-              (right, sb) -> let out = UCompare "Eq" left right in (out, if valid-type out then sb else add-error s "ill-sorted proof predicate" sb))
-          None -> (case convert-predicate-index external kinds locals (primitive-type "Int") a st of
-            (left, sa) -> case convert-predicate-index external kinds locals (primitive-type "Int") b sa of
-              (right, sb) -> let out = UCompare "Eq" left right in (out, if valid-type out then sb else add-error s "ill-sorted proof predicate" sb)))
+        (case constructor-operand-carrier-with-store kinds locals a st of
+          (ma, s1) -> case constructor-operand-carrier-with-store kinds locals b s1 of
+            (mb, s2) -> case (ma, mb) of
+              (Some ca, Some cb) ->
+                if predicate-math-carrier ca && predicate-math-carrier cb then
+                  let carrier = if same-type (predicate-base-carrier ca) (primitive-type "Nat") && same-type (predicate-base-carrier cb) (primitive-type "Nat") then primitive-type "Nat" else primitive-type "Int" in
+                  (case convert-predicate-index external kinds locals carrier a s2 of
+                    (left, sa) -> case convert-predicate-index external kinds locals carrier b sa of
+                      (right, sb) -> let out = UCompare "Eq" (normalize sb left) (normalize sb right) in (out, if valid-type out then sb else add-error s "ill-sorted proof predicate" sb))
+                else
+                  let s3 = if predicate-math-carrier ca || predicate-math-carrier cb then s2 else unify s ca cb s2 in
+                  let raw-carrier = if predicate-math-carrier ca then cb else ca in
+                  let carrier = normalize s3 raw-carrier in
+                  (case convert-predicate-index external kinds locals carrier a s3 of
+                    (left, sa) -> case convert-predicate-index external kinds locals (normalize sa carrier) b sa of
+                      (right, sb) -> let out = UCompare "Eq" (normalize sb left) (normalize sb right) in (out, if valid-type out then sb else add-error s "ill-sorted proof predicate" sb))
+              (Some ca, None) ->
+                let carrier = if predicate-math-carrier ca then (if same-type (predicate-base-carrier ca) (primitive-type "Nat") then primitive-type "Nat" else primitive-type "Int") else ca in
+                (case convert-predicate-index external kinds locals carrier a s2 of
+                  (left, sa) -> case convert-predicate-index external kinds locals (normalize sa carrier) b sa of
+                    (right, sb) -> let out = UCompare "Eq" (normalize sb left) (normalize sb right) in (out, if valid-type out then sb else add-error s "ill-sorted proof predicate" sb))
+              (None, Some cb) ->
+                let carrier = if predicate-math-carrier cb then (if same-type (predicate-base-carrier cb) (primitive-type "Nat") then primitive-type "Nat" else primitive-type "Int") else cb in
+                (case convert-predicate-index external kinds locals carrier a s2 of
+                  (left, sa) -> case convert-predicate-index external kinds locals (normalize sa carrier) b sa of
+                    (right, sb) -> let out = UCompare "Eq" (normalize sb left) (normalize sb right) in (out, if valid-type out then sb else add-error s "ill-sorted proof predicate" sb))
+              (None, None) -> (case convert-predicate-index external kinds locals (primitive-type "Int") a s2 of
+                (left, sa) -> case convert-predicate-index external kinds locals (primitive-type "Int") b sa of
+                  (right, sb) -> let out = UCompare "Eq" (normalize sb left) (normalize sb right) in (out, if valid-type out then sb else add-error s "ill-sorted proof predicate" sb)))
       else if has op ["<", "<=", "==", "/=", ">=", ">"] then
         (let carrier = predicate-comparison-carrier kinds locals a b in
          if math-carrier carrier then (case convert-predicate-index external kinds locals carrier a st of

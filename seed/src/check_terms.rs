@@ -7402,7 +7402,7 @@ impl Checker {
                 values: evidence.value_sorts.clone(),
                 fns,
             };
-            crate::grind::grind_solve_with_eval(
+            crate::grind::grind_solve_with_eval_and_ctors(
                 &full_hyps,
                 evidence.items.len(),
                 g,
@@ -7426,6 +7426,7 @@ impl Checker {
                     }
                     None
                 },
+                &|head| self.grind_ctor_info(head),
             )
         };
 
@@ -7627,6 +7628,34 @@ impl Checker {
             }
         }
         true
+    }
+
+    fn grind_ctor_info(&self, head: &str) -> Option<crate::grind::CtorInfo> {
+        let clean = head.strip_prefix("ctor:").unwrap_or(head);
+        let (module, name) = clean.rsplit_once('.')?;
+        let value = self.qualified.get(&(module.to_string(), name.to_string()))?;
+        let ValueKind::Ctor {
+            runtime_arity,
+            field_erased,
+            refine: None,
+            ..
+        } = &value.kind
+        else {
+            return None;
+        };
+        if field_erased.iter().any(|&e| e) {
+            return None;
+        }
+        let mut ty = &value.scheme.ty;
+        loop {
+            match ty {
+                Ty::Fun(_, _, _, ret) => ty = ret,
+                Ty::Pi { cod, .. } => ty = cod,
+                Ty::Adt(owner, _) => return Some((owner.to_string(), *runtime_arity)),
+                Ty::Bool => return Some(("Bool".to_string(), *runtime_arity)),
+                _ => return None,
+            }
+        }
     }
 
     /// The constructor form of an index value: its code generation unit

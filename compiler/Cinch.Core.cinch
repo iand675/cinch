@@ -7,7 +7,7 @@ module Cinch.Core where
   import Cinch.Index
   import Cinch.Type
   import Cinch.Promote (PromotedFn, PVal, PVNat, PVBool, PVStr, PVCon, PVTuple, PVClosure, PVPartial, PVSymAdd, PVSymSub, PVSymMul, PVOpaque, PValList, PVArg, PVEnd, is-promoted-fn-name, strip-promoted-fn-name, eval-promoted-call)
-  import Cinch.Nominal (global-data-string-length, global-data-string-string, interface-global, global-data-core-cons, global-data-core-nil, global-data-core-result, global-data-ordering-eq, global-data-ordering-gt, global-data-ordering-lt, global-data-ordering-ordering)
+  import Cinch.Nominal (global-data-string-length, global-data-string-string, interface-global, global-data-core-cons, global-data-core-list, global-data-core-nil, global-data-core-result, global-data-ordering-eq, global-data-ordering-gt, global-data-ordering-lt, global-data-ordering-ordering)
   import Cinch.Proof
   import Cinch.Simp
   import Cinch.Total
@@ -63,7 +63,7 @@ module Cinch.Core where
   export scoped-core-equation-facts, extend-equation-prefix, pattern-value
   export PriorClause, PriorCovering, PriorGuarded, normalize-prior-clauses, extend-equation-prefix-with, scoped-prior-equation-facts
   export PriorCaseGuard, MkPriorCaseGuard, normalize-case-guards, extend-case-guards, prior-guard-case-facts
-  export nullary-constructor-index, constructor-index-parts, scoped-total-call-index, scope-bodies, with-body-bindings, core-definition-bodies-closed, seal-definition-with-bodies
+  export nullary-constructor-index, constructor-index-parts, constructor-app-parts, scoped-total-call-index, scope-bodies, with-body-bindings, core-definition-bodies-closed, seal-definition-with-bodies
   export CoreClause, CoreDefinition
   export valid-integer-literal, term-children, runtime-term-children
   export core-total-function, TotalCoreIndex, total-core-index, indexed-source-body
@@ -4535,22 +4535,68 @@ module Cinch.Core where
       Some value -> Some value
       None -> case scoped-constructor-index gamma facts term of Some value -> Some value; None -> ordinary-index gamma facts term
 
+  pure-ctor-result-type :: UType -> Bool
+  pure-ctor-result-type ty = case ty of
+    UCon owner KType -> string-length owner > 0
+    UApp f x -> valid-type ty && kind-equal (type-kind ty) KType
+    other -> False
+
+  ctor-args-spine :: CoreTerm -> List CoreTerm -> Option (String, UType, List CoreTerm)
+  ctor-args-spine term acc = case term of
+    CApply sp result fn child -> ctor-args-spine fn (child : acc)
+    CUse at ctor-ty name role actuals | (role == "constructor") ->
+      if name == global-data-core-nil || name == global-data-core-cons then None
+      else Some (name, ctor-ty, acc)
+    other -> None
+
+  ctor-arrow-matches :: UType -> List CoreTerm -> UType -> Bool
+  ctor-arrow-matches ctor-ty args result-ty = case (ctor-ty, args) of
+    (UFun domain rest, first : more) -> contract-equal domain (core-type first) && ctor-arrow-matches rest more result-ty
+    (other, []) -> contract-equal ctor-ty result-ty && pure-ctor-result-type ctor-ty
+    other -> False
+
   nullary-constructor-index :: CoreTerm -> Option UType
-  nullary-constructor-index term = case term of
-    CUse sp (UCon owner KType) name role [] | (role == "constructor") ->
-      Some (UIndexConstructor name (UCon owner KType) UEnd)
+  nullary-constructor-index term = case ctor-args-spine term [] of
+    Some (name, ctor-ty, []) ->
+      if ctor-arrow-matches ctor-ty [] (core-type term) then Some (UIndexConstructor name ctor-ty UEnd)
+      else None
     other -> None
+
+  constructor-app-parts :: CoreTerm -> Option (String, UType, List CoreTerm)
+  constructor-app-parts term = case ctor-args-spine term [] of
+    Some (name, ctor-ty, args) -> case args of
+      [] -> None
+      _ : _ -> if ctor-arrow-matches ctor-ty args (core-type term) then Some (name, ctor-ty, args) else None
+    other -> None
+
   constructor-index-parts :: CoreTerm -> Option (String, UType, CoreTerm)
-  constructor-index-parts term = case term of
-    CApply sp result (CUse at (UFun domain (UCon owner KType)) name role []) child ->
-      if role == "constructor" && contract-equal result (UCon owner KType) && contract-equal domain (core-type child)
-        then Some (name, UFun domain result, child) else None
+  constructor-index-parts term = case constructor-app-parts term of
+    Some (name, ctor-ty, [child]) -> Some (name, ctor-ty, child)
     other -> None
+
+  scoped-ctor-args :: ProofScope -> List Proposition -> List CoreTerm -> Option (List UType)
+  scoped-ctor-args gamma facts args = case args of
+    [] -> Some []
+    first : rest -> case actual-index gamma facts first of
+      Some v -> (case scoped-ctor-args gamma facts rest of Some vs -> Some (v : vs); None -> None)
+      None -> None
+
+  pack-ctor-arg-spine :: List UType -> UType
+  pack-ctor-arg-spine values = case values of
+    [] -> UEnd
+    [single] -> single
+    first : rest -> pack-uargs values
+
+  pack-uargs :: List UType -> UType
+  pack-uargs values = case values of
+    [] -> UEnd
+    first : rest -> UArg first (pack-uargs rest)
+
   scoped-constructor-index :: ProofScope -> List Proposition -> CoreTerm -> Option UType
-  scoped-constructor-index gamma facts term = case constructor-index-parts term of
-    Some (name, function, child) -> if proof-term gamma facts term then
-      (case actual-index gamma facts child of
-        Some input -> let index = UIndexConstructor name function input in
+  scoped-constructor-index gamma facts term = case constructor-app-parts term of
+    Some (name, function, args) -> if proof-term gamma facts term then
+      (case scoped-ctor-args gamma facts args of
+        Some values -> let index = UIndexConstructor name function (pack-ctor-arg-spine values) in
           if typed-index-admissible index then Some index else None
         None -> None)
       else None
@@ -5595,11 +5641,51 @@ module Cinch.Core where
     UArg first rest -> first : (grind-uarg-list rest)
     other -> [other]
 
+  grind-rfind-byte-at :: Bytes -> Nat -> Nat -> Option Nat
+  grind-rfind-byte-at bs needle idx =
+    if idx < bytes-len bs then
+      if bytes-get bs idx == needle then Some idx
+      else if idx == 0 then None
+      else grind-rfind-byte-at bs needle (idx - 1)
+    else None
+
+  grind-rfind-byte :: String -> Nat -> Option Nat
+  grind-rfind-byte s needle =
+    let bs = string-to-bytes s in
+    let n = bytes-len bs in
+    if n == 0 then None else grind-rfind-byte-at bs needle (n - 1)
+
+  grind-short-ctor-name :: String -> String
+  grind-short-ctor-name s = case grind-rfind-byte s 46 of
+    Some idx -> string-slice s (idx + 1) (string-byte-length s)
+    None -> s
+
+  grind-type-owner-key :: UType -> String
+  grind-type-owner-key ty = case ctor-arrow-result ty of
+    Some res -> (case unwrap-app-spine res [] of
+      (UCon owner _, _) -> owner
+      other -> "")
+    None -> ""
+
+  grind-kind-owner-key :: Kind -> String
+  grind-kind-owner-key k = case k of
+    KFun _ rest -> grind-kind-owner-key rest
+    KValue ty -> grind-type-owner-key ty
+    other -> ""
+
+  grind-encode-ctor-key :: UType -> String -> String
+  grind-encode-ctor-key arrow name =
+    let short = grind-short-ctor-name name in
+    let raw-owner = grind-type-owner-key arrow in
+    let owner = if raw-owner == "Bool" || raw-owner == "Core.Bool.Bool" || short == "True" || short == "False" then "Bool" else raw-owner in
+    if string-length owner > 0 then string-concat-all ["#ctor:", owner, "|", short]
+    else string-concat "#ctor:" short
+
   grind-nonint-index :: ProofScope -> UType -> Option Arithmetic
   grind-nonint-index gamma value = case value of
     UCon name KType ->
-      if name == "ctor:True" || name == "ctor:Bool.True" then Some (AVariable "#ctor:Bool.True")
-      else if name == "ctor:False" || name == "ctor:Bool.False" then Some (AVariable "#ctor:Bool.False")
+      if name == "ctor:True" || name == "ctor:Bool.True" then Some (AVariable "#ctor:Bool|True")
+      else if name == "ctor:False" || name == "ctor:Bool.False" then Some (AVariable "#ctor:Bool|False")
       else if string-length name > 0 then Some (AVariable (string-concat "#ctor:" name))
       else None
     UIndex carrier (IRigid id name level) -> case proof-local id gamma of
@@ -5610,14 +5696,25 @@ module Cinch.Core where
       None -> None
     UIndexForget inner -> grind-any-index gamma inner
     UIndexConstructor name ty UEnd ->
-      if string-length name > 0 then Some (AVariable (string-concat "#ctor:" name))
+      if string-length name > 0 then Some (AVariable (grind-encode-ctor-key ty name))
       else None
     UIndexConstructor name ty arg ->
-      if string-length name > 0 then Some (ACall (string-concat "#ctor:" name) (grind-uapp-args gamma (grind-uarg-list arg)))
+      if string-length name > 0 then Some (ACall (grind-encode-ctor-key ty name) (grind-uapp-args gamma (grind-uarg-list arg)))
       else None
+    UIndexList elem spine -> case spine of
+      UEnd -> Some (AVariable (string-concat-all ["#ctor:", global-data-core-list, "|Nil"]))
+      UArg head tail -> Some (ACall (string-concat-all ["#ctor:", global-data-core-list, "|Cons"]) (grind-uapp-args gamma [head, tail]))
+      other -> None
     UApp f x -> case grind-uapp-spine value [] of
       (UCon name kind, args) | string-length name > 0 ->
-        Some (ACall (string-concat "#tf:" name) (grind-uapp-args gamma args))
+        if promoted-ctor-name name then
+          let raw-ctor = string-slice name 5 (string-byte-length name) in
+          let owner = grind-kind-owner-key kind in
+          let key = if string-length owner > 0 then string-concat-all ["#ctor:", owner, "|", grind-short-ctor-name raw-ctor] else string-concat "#ctor:" (grind-short-ctor-name raw-ctor) in
+          (case args of
+            [] -> Some (AVariable key)
+            _ : _ -> Some (ACall key (grind-uapp-args gamma args)))
+        else Some (ACall (string-concat "#tf:" name) (grind-uapp-args gamma args))
       other -> None
     other -> None
 
@@ -5674,7 +5771,7 @@ module Cinch.Core where
 
   data GrindNode where
     GNConst :: Int -> GrindNode
-    GNCtor :: String -> GrindNode
+    GNCtor :: String -> String -> List Int -> GrindNode
     GNAtom :: String -> GrindNode
     GNBin :: String -> Int -> Int -> GrindNode
     GNApp :: String -> List Int -> GrindNode
@@ -5684,6 +5781,7 @@ module Cinch.Core where
     GJHyp :: Int -> GrindJust
     GJLinear :: List Int -> GrindJust
     GJCongr :: Int -> Int -> GrindJust
+    GJInj :: Int -> Int -> GrindJust
     GJEval :: List (Int, Int) -> GrindJust
 
   record GrindGraph where
@@ -5731,7 +5829,7 @@ module Cinch.Core where
   grind-node-eq :: GrindNode -> GrindNode -> Bool
   grind-node-eq a b = case (a, b) of
     (GNConst x, GNConst y) -> x == y
-    (GNCtor x, GNCtor y) -> x == y
+    (GNCtor o1 c1 xs1, GNCtor o2 c2 xs2) -> o1 == o2 && c1 == c2 && grind-int-list-eq xs1 xs2
     (GNAtom x, GNAtom y) -> x == y
     (GNBin o1 a1 b1, GNBin o2 a2 b2) -> o1 == o2 && a1 == a2 && b1 == b2
     (GNApp f1 xs1, GNApp f2 xs2) -> f1 == f2 && grind-int-list-eq xs1 xs2
@@ -5740,13 +5838,18 @@ module Cinch.Core where
   grind-node-rank :: GrindNode -> Int
   grind-node-rank node = case node of
     GNConst _ -> 0
-    GNCtor _ -> 1
+    GNCtor _ _ _ -> 1
     GNAtom _ -> 2
     GNApp _ _ -> 3
     GNBin _ _ _ -> 4
 
   grind-is-ctor-name :: String -> Bool
   grind-is-ctor-name s = ge-i64 (string-compare s "#ctor:") 0 && lt-i64 (string-compare s "#ctor;") 0
+
+  grind-parse-ctor-key :: String -> (String, String)
+  grind-parse-ctor-key s = case grind-rfind-byte s 124 of
+    Some sep | sep >= 6 -> (string-slice s 6 sep, string-slice s (sep + 1) (string-byte-length s))
+    other -> ("", string-slice s 6 (string-byte-length s))
 
   grind-lookup-int :: forall a. Int -> List (Int, a) -> Option a
   grind-lookup-int key xs = case xs of
@@ -5873,7 +5976,9 @@ module Cinch.Core where
     else case term of
       AInteger n -> grind-intern-const n gg
       AVariable name ->
-        if grind-is-ctor-name name then grind-alloc (GNCtor name) term gg
+        if grind-is-ctor-name name then
+          let (owner, ctor) = grind-parse-ctor-key name in
+          grind-alloc (GNCtor owner ctor []) term gg
         else grind-alloc (GNAtom name) term gg
       APlus a b ->
         let (ia, g1) = grind-intern a gg in
@@ -5892,7 +5997,10 @@ module Cinch.Core where
         (id, grind-apply-bin-axioms id "*" ia ib g3)
       ACall name args ->
         let (ids, canonical-args, g1) = grind-intern-args args gg in
-        grind-alloc (GNApp name ids) (ACall name canonical-args) g1
+        if grind-is-ctor-name name then
+          let (owner, ctor) = grind-parse-ctor-key name in
+          grind-alloc (GNCtor owner ctor ids) (ACall name canonical-args) g1
+        else grind-alloc (GNApp name ids) (ACall name canonical-args) g1
       other -> grind-alloc (GNAtom "#other") term gg
 
   grind-lookup-args :: GrindGraph -> Arithmetic -> Option (List Int)
@@ -5907,7 +6015,9 @@ module Cinch.Core where
   grind-lookup-term gg term = case term of
     AInteger n -> grind-find-node-id (GNConst n) (gg.gg-nodes)
     AVariable name ->
-      if grind-is-ctor-name name then grind-find-node-id (GNCtor name) (gg.gg-nodes)
+      if grind-is-ctor-name name then
+        let (owner, ctor) = grind-parse-ctor-key name in
+        grind-find-node-id (GNCtor owner ctor []) (gg.gg-nodes)
       else grind-find-node-id (GNAtom name) (gg.gg-nodes)
     APlus a b -> case grind-lookup-term gg a of
       Some ia -> (case grind-lookup-term gg b of Some ib -> grind-find-node-id (GNBin "+" ia ib) (gg.gg-nodes); None -> None)
@@ -5919,7 +6029,11 @@ module Cinch.Core where
       Some ia -> (case grind-lookup-term gg b of Some ib -> grind-find-node-id (GNBin "*" ia ib) (gg.gg-nodes); None -> None)
       None -> None
     ACall name args -> case grind-lookup-args gg args of
-      Some ids -> grind-find-node-id (GNApp name ids) (gg.gg-nodes)
+      Some ids ->
+        if grind-is-ctor-name name then
+          let (owner, ctor) = grind-parse-ctor-key name in
+          grind-find-node-id (GNCtor owner ctor ids) (gg.gg-nodes)
+        else grind-find-node-id (GNApp name ids) (gg.gg-nodes)
       None -> None
     other -> None
 
@@ -5958,8 +6072,10 @@ module Cinch.Core where
         let next-q = case (grind-node-of gg p, grind-node-of gg q) of
               (Some (GNBin _ a1 b1), Some (GNBin _ a2 b2)) -> (a1, a2) : ((b1, b2) : queue)
               (Some (GNApp _ xs1), Some (GNApp _ xs2)) -> grind-zip-ints xs1 xs2 <> queue
+              (Some (GNCtor _ _ xs1), Some (GNCtor _ _ xs2)) -> grind-zip-ints xs1 xs2 <> queue
               other -> queue
         in grind-apply-justs gg rest next-q out
+      GJInj p q -> grind-apply-justs gg rest ((p, q) : queue) out
       GJEval pairs -> grind-apply-justs gg rest (pairs <> queue) out
 
   grind-explain-loop :: Int -> GrindGraph -> List (Int, Int) -> List (Int, Int) -> List Int -> List Int
@@ -6004,6 +6120,40 @@ module Cinch.Core where
   grind-bin-sig-lookup op fa fb sigs = case sigs of
     [] -> None
     (o, x, y, id) : rest -> if o == op && x == fa && y == fb then Some id else grind-bin-sig-lookup op fa fb rest
+
+  grind-ctor-sig-lookup :: String -> String -> List Int -> List (String, String, List Int, Int) -> Option Int
+  grind-ctor-sig-lookup owner ctor fargs sigs = case sigs of
+    [] -> None
+    (o, c, xs, id) : rest ->
+      if o == owner && c == ctor && grind-int-list-eq xs fargs then Some id
+      else grind-ctor-sig-lookup owner ctor fargs rest
+
+  grind-merge-inj-pairs :: Int -> Int -> List Int -> List Int -> Bool -> GrindGraph -> (Bool, GrindGraph)
+  grind-merge-inj-pairs p q xs ys changed gg = case (xs, ys) of
+    (a : r1, b : r2) ->
+      let (did, g1) = grind-merge a b (GJInj p q) gg in
+      grind-merge-inj-pairs p q r1 r2 (changed || did) g1
+    other -> (changed, gg)
+
+  grind-prop-ctors :: List (Int, GrindNode) -> List (String, String, List Int, Int) -> List (Int, (String, String, List Int, Int)) -> Bool -> GrindGraph -> (Bool, GrindGraph)
+  grind-prop-ctors nodes sigs reps changed gg = case nodes of
+    [] -> (changed, gg)
+    (id, GNCtor owner ctor args) : rest ->
+      let fargs = grind-find-list gg args in
+      let (c1, sigs1, g1) = (case grind-ctor-sig-lookup owner ctor fargs sigs of
+        Some prev ->
+          let (did, gn) = grind-merge id prev (GJCongr id prev) gg in
+          (changed || did, sigs, gn)
+        None -> (changed, (owner, ctor, fargs, id) : sigs, gg)) in
+      let root = grind-find g1 id in
+      (case grind-lookup-int root reps of
+        None -> grind-prop-ctors rest sigs1 ((root, (owner, ctor, args, id)) : reps) c1 g1
+        Some (o0, c0, args0, id0) ->
+          if o0 == owner && c0 == ctor then
+            let (c2, g2) = grind-merge-inj-pairs id0 id args0 args c1 g1 in
+            grind-prop-ctors rest sigs1 reps c2 g2
+          else grind-prop-ctors rest sigs1 reps c1 g1)
+    other : rest -> grind-prop-ctors rest sigs reps changed gg
 
   grind-prop-apps :: List (Int, GrindNode) -> List (String, List Int, Int) -> Bool -> GrindGraph -> (Bool, GrindGraph)
   grind-prop-apps nodes sigs changed gg = case nodes of
@@ -6128,8 +6278,8 @@ module Cinch.Core where
         let fn-id = string-slice name 7 (string-byte-length name) in
         case eval-promoted-call proms fn-id pvals of
           Some (PVNat z) -> Some (AInteger z)
-          Some (PVBool True) -> Some (AVariable "#ctor:Bool.True")
-          Some (PVBool False) -> Some (AVariable "#ctor:Bool.False")
+          Some (PVBool True) -> Some (AVariable "#ctor:Bool|True")
+          Some (PVBool False) -> Some (AVariable "#ctor:Bool|False")
           other -> None
       else None
 
@@ -6160,13 +6310,14 @@ module Cinch.Core where
   grind-propagate :: List PromotedFn -> Int -> GrindGraph -> GrindGraph
   grind-propagate proms rounds gg = if rounds <= 0 then gg else
     let snap = gg.gg-nodes in
-    let (c1, g1) = grind-prop-apps snap [] False gg in
+    let (c0, g0) = grind-prop-ctors snap [] [] False gg in
+    let (c1, g1) = grind-prop-apps snap [] c0 g0 in
     let (c2, g2) = grind-prop-bins snap [] [] c1 g1 in
     let (c3, g3) = grind-prop-eval (g2.gg-nodes) c2 g2 in
     let (c4, g4) = grind-prop-eval-apps proms (g3.gg-nodes) c3 g3 in
     if c4 then grind-propagate proms (rounds - 1) g4 else g4
 
-  grind-const-contra-scan :: GrindGraph -> List (Int, GrindNode) -> List (Int, (Int, Int)) -> List (Int, (String, Int)) -> Option (List Int)
+  grind-const-contra-scan :: GrindGraph -> List (Int, GrindNode) -> List (Int, (Int, Int)) -> List (Int, (String, String, Int)) -> Option (List Int)
   grind-const-contra-scan gg nodes seen-const seen-ctor = case nodes of
     [] -> None
     (id, GNConst c) : rest ->
@@ -6174,15 +6325,87 @@ module Cinch.Core where
       (case grind-lookup-int root seen-const of
         Some (c0, n0) -> if c0 /= c then Some (grind-explain gg n0 id []) else grind-const-contra-scan gg rest seen-const seen-ctor
         None -> grind-const-contra-scan gg rest ((root, (c, id)) : seen-const) seen-ctor)
-    (id, GNCtor s) : rest ->
+    (id, GNCtor owner ctor _) : rest ->
       let root = grind-find gg id in
       (case grind-lookup-int root seen-ctor of
-        Some (s0, n0) -> if s0 /= s then Some (grind-explain gg n0 id []) else grind-const-contra-scan gg rest seen-const seen-ctor
-        None -> grind-const-contra-scan gg rest seen-const ((root, (s, id)) : seen-ctor))
+        Some (o0, c0, n0) ->
+          if o0 /= "" && owner /= "" && o0 == owner && c0 /= ctor then Some (grind-explain gg n0 id [])
+          else grind-const-contra-scan gg rest seen-const seen-ctor
+        None -> grind-const-contra-scan gg rest seen-const ((root, (owner, ctor, id)) : seen-ctor))
     other : rest -> grind-const-contra-scan gg rest seen-const seen-ctor
 
+  grind-ctor-edges-for-args :: GrindGraph -> Int -> Int -> List Int -> List (Int, (Int, Int, Int)) -> List (Int, (Int, Int, Int))
+  grind-ctor-edges-for-args gg src ctor-id args acc = case args of
+    [] -> acc
+    child : rest -> grind-ctor-edges-for-args gg src ctor-id rest ((src, (ctor-id, child, grind-find gg child)) : acc)
+
+  grind-collect-ctor-edges :: GrindGraph -> List (Int, GrindNode) -> List (Int, (Int, Int, Int)) -> List Int -> (List (Int, (Int, Int, Int)), List Int)
+  grind-collect-ctor-edges gg nodes edges roots = case nodes of
+    [] -> (edges, roots)
+    (id, GNCtor _ _ (_ : _)) : rest ->
+      let src = grind-find gg id in
+      let next-edges = case grind-node-of gg id of
+            Some (GNCtor _ _ args) -> grind-ctor-edges-for-args gg src id args edges
+            other -> edges in
+      grind-collect-ctor-edges gg rest next-edges (grind-int-add src roots)
+    other : rest -> grind-collect-ctor-edges gg rest edges roots
+
+  grind-first-ctor-on-stack :: Int -> List (Int, Int, Int) -> Option Int
+  grind-first-ctor-on-stack wanted stack = case stack of
+    [] -> None
+    (sr, sc, _) : rest -> if sr == wanted then Some sc else grind-first-ctor-on-stack wanted rest
+
+  grind-unwind-cycle-stack :: GrindGraph -> Int -> Int -> List (Int, Int, Int) -> List Int -> List Int
+  grind-unwind-cycle-stack gg dst prev-ctor stack acc = case stack of
+    [] -> acc
+    (sr, sc, sch) : rest ->
+      let next-acc = grind-explain gg sch prev-ctor acc in
+      if sr == dst then next-acc
+      else grind-unwind-cycle-stack gg dst sc rest next-acc
+
+  grind-cycle-dfs-edges :: GrindGraph -> Int -> List (Int, (Int, Int, Int)) -> List (Int, (Int, Int, Int)) -> List (Int, Int, Int) -> List (Int, Int) -> (Option (List Int), List (Int, Int))
+  grind-cycle-dfs-edges gg u scan all-edges stack marks = case scan of
+    [] -> (None, marks)
+    (src, (ctor-id, child-id, dst)) : rest ->
+      if src /= u then grind-cycle-dfs-edges gg u rest all-edges stack marks
+      else case grind-lookup-int dst marks of
+        Some 1 ->
+          let first-ctor = if dst == u then ctor-id else case grind-first-ctor-on-stack dst stack of Some c -> c; None -> ctor-id in
+          let acc0 = grind-explain gg child-id first-ctor [] in
+          let hyps = if dst == u then acc0 else grind-unwind-cycle-stack gg dst ctor-id stack acc0 in
+          (Some hyps, marks)
+        Some 2 -> grind-cycle-dfs-edges gg u rest all-edges stack marks
+        other -> case grind-cycle-dfs-node gg dst all-edges ((u, ctor-id, child-id) : stack) marks of
+          (Some hyps, m1) -> (Some hyps, m1)
+          (None, m1) -> grind-cycle-dfs-edges gg u rest all-edges stack m1
+
+  grind-cycle-dfs-node :: GrindGraph -> Int -> List (Int, (Int, Int, Int)) -> List (Int, Int, Int) -> List (Int, Int) -> (Option (List Int), List (Int, Int))
+  grind-cycle-dfs-node gg u all-edges stack marks = case grind-lookup-int u marks of
+    Some _ -> (None, marks)
+    None ->
+      let m1 = (u, 1) : marks in
+      case grind-cycle-dfs-edges gg u all-edges all-edges stack m1 of
+        (Some hyps, m2) -> (Some hyps, m2)
+        (None, m2) -> (None, (u, 2) : m2)
+
+  grind-cycle-roots :: GrindGraph -> List Int -> List (Int, (Int, Int, Int)) -> List (Int, Int) -> Option (List Int)
+  grind-cycle-roots gg roots all-edges marks = case roots of
+    [] -> None
+    r : rest -> case grind-lookup-int r marks of
+      Some _ -> grind-cycle-roots gg rest all-edges marks
+      None -> case grind-cycle-dfs-node gg r all-edges [] marks of
+        (Some hyps, _) -> Some hyps
+        (None, m1) -> grind-cycle-roots gg rest all-edges m1
+
+  grind-ctor-cycle :: GrindGraph -> Option (List Int)
+  grind-ctor-cycle gg =
+    let (edges, roots) = grind-collect-ctor-edges gg (gg.gg-nodes) [] [] in
+    grind-cycle-roots gg roots edges []
+
   grind-const-contradiction :: GrindGraph -> Option (List Int)
-  grind-const-contradiction gg = grind-const-contra-scan gg (gg.gg-nodes) [] []
+  grind-const-contradiction gg = case grind-const-contra-scan gg (gg.gg-nodes) [] [] of
+    Some hyps -> Some hyps
+    None -> grind-ctor-cycle gg
 
   grind-neg-cmp :: Comparison -> Comparison
   grind-neg-cmp op = case op of
@@ -6506,19 +6729,16 @@ module Cinch.Core where
     (id, GNBin _ _ _) : rest ->
       let rep = grind-find gg id in
       if rep == id then grind-la-bin-bridges gg rest acc
-      else case grind-node-of gg rep of
-        Some (GNBin _ _ _) -> grind-la-bin-bridges gg rest acc
-        Some _ ->
-          (case (grind-term-of gg id, grind-term-of gg rep) of
-            (Some tid, Some trep) ->
-              let lhs = grind-rewrite-arith gg tid in
-              if arithmetic-equal lhs trep then grind-la-bin-bridges gg rest acc
-              else
-                let eq = PCompare Equal lhs trep in
-                let next = if grind-prop-has eq acc then acc else eq : acc in
-                grind-la-bin-bridges gg rest next
-            other -> grind-la-bin-bridges gg rest acc)
-        None -> grind-la-bin-bridges gg rest acc
+      else case (grind-term-of gg id, grind-term-of gg rep) of
+        (Some tid, Some trep) ->
+          let lhs = grind-rewrite-arith gg tid in
+          let rhs = grind-rewrite-arith gg trep in
+          if arithmetic-equal lhs rhs then grind-la-bin-bridges gg rest acc
+          else
+            let eq = PCompare Equal lhs rhs in
+            let next = if grind-prop-has eq acc then acc else eq : acc in
+            grind-la-bin-bridges gg rest next
+        other -> grind-la-bin-bridges gg rest acc
     other : rest -> grind-la-bin-bridges gg rest acc
 
   grind-la-hyps :: GrindGraph -> List GrindFact -> List Proposition
@@ -6571,13 +6791,14 @@ module Cinch.Core where
   grind-collect-interesting gg nodes acc = case nodes of
     [] -> acc
     (_, GNApp _ args) : rest -> grind-collect-interesting gg rest (grind-int-union (grind-find-list gg args) acc)
+    (_, GNCtor _ _ args) : rest -> grind-collect-interesting gg rest (grind-int-union (grind-find-list gg args) acc)
     (_, GNBin _ a b) : rest -> grind-collect-interesting gg rest (grind-int-add (grind-find gg a) (grind-int-add (grind-find gg b) acc))
     other : rest -> grind-collect-interesting gg rest acc
 
   grind-is-const-or-ctor :: GrindGraph -> Int -> Bool
   grind-is-const-or-ctor gg id = case grind-node-of gg id of
     Some (GNConst _) -> True
-    Some (GNCtor _) -> True
+    Some (GNCtor _ _ _) -> True
     other -> False
 
   -- === Exact-Rational Arithmetic, Zero-Weight SCCs & Simplex MBTC ===
@@ -7537,6 +7758,7 @@ module Cinch.Core where
   grind-is-ctor-arith :: Arithmetic -> Bool
   grind-is-ctor-arith a = case a of
     AVariable s -> grind-is-ctor-name s
+    ACall s _ -> grind-is-ctor-name s
     other -> False
 
   grind-pick-or :: List GrindFact -> List GrindFact -> Option (Int, Proposition, Proposition, List GrindFact)
