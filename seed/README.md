@@ -3,7 +3,7 @@
 `seed/` is the Rust implementation of the Cinch compiler. It serves two roles:
 
 1. **Stage 0 bootstrap seed** for the self-hosted Cinch compiler in [`compiler/`](../compiler/README.md).
-2. **Host runtime, standard library, and interactive CLI**, owning `cinchruntime` (`seed/runtime/`), the standard library sources (`seed/prelude/`, 331 modules including the 70-module embedded `cinch-base` family), and the `cinch` CLI (`check`, `build`, `run`, `core`, `repl`, `lsp`, `doc`, `pkg`, `jit`, `cxx`).
+2. **Host runtime, standard library, and interactive CLI**, owning `cinchruntime` (`seed/runtime/`), the standard library sources (`seed/prelude/`, 444 registered modules including the 74-module embedded `cinch-base` family), and the `cinch` CLI (`check`, `build`, `run`, `core`, `verify-prims`, `verify-codegen`, `model`, `repl`, `lsp`, `doc`, `pkg`, `jit`, `cxx`).
 
 Both `seed/` and `compiler/` speak **interface schema 10** and **runtime ABI 10**.
 
@@ -107,19 +107,18 @@ Emitting LLVM IR text and invoking `clang` keeps LLVM out of the default Rust de
 
 ## Implemented features
 
-- **Syntax & modules:** indentation layout, multi-file `import`/`export` with re-exports, `.cinchif`/`.cpk` interfaces, fixity resolution, `data`, `record`, `signature`, `instance` / `implicit instance`, `upgrade`, `stage`, `rewrite`, `prim`, `foreign import`/`export ccall`, and `letrec`.
-- **Types & dependent core:** stratified universes (`Type 0 : ...`, `Prop`), bidirectional checking with HM local generalization, Rank-N polymorphism, dependent functions and `Sigma` pairs, indexed inductive families with SCC positivity and index-aware coverage, `spec`/`proof` totality and erasure, `refl`/`congr`/`decide`, and refinement types with difference-logic and Farkas linear solvers.
-- **Primitives & arrays:** arbitrary-precision `Int`/`Nat` (tagged immediates + bignums), machine scalars (`I8`..`I128`, `U8`..`U128`, `F32`, `F64`, `Char`, `Usize`, `Isize`), `String`, `Bytes`, interned `Sym`, `Array a`, `Tensor a`, `Columnar row`, shape-indexed views (`View1`/`View2`/`View3`), and Metal GPU execution.
-- **Effects, laziness & concurrency:** row-typed effects, one-shot `handle`/`resume`, `do` sequencing modules, lexical capabilities (`using (io :: Io r)`), affine `Thunk`, region memo bindings (`~ x = e`), guarded `codata`/`corec`/`Later`, green-thread fibers (`sched.rs`), linear `Task` handles, native `MVar`, and TL2 `Effect.Stm`.
-- **Ownership & layout:** `%0`/`%1`/`%aff`/`%many` multiplicities, structural `Copy`/`Share`, `Ref r a`/`Mut r a` borrows, Perceus RC with reuse and frame allocation, ABI 10 self-describing blocks, `#[repr(...)]`, `#[unpack]`, `#[byval]`/`#[sret]`, and safety assertions (`#[no-alloc]`, `#[profile "jpl"]`).
+- **Syntax & modules:** indentation layout, multi-file `import`/`export` with re-exports, `.cinchif`/`.cpk` interfaces, fixity resolution, `data`, `record`, `signature`, `instance` / `implicit instance`, `upgrade`, `machine`, `contract`, `refines`, `stage`, `macro`, `rewrite`, `prim`, `foreign import`/`export ccall`, and `letrec`.
+- **Types, tactics, & verification:** stratified universes (`Type 0 : ...`, `Prop`), bidirectional checking with HM local generalization, Rank-N polymorphism, type/data families, `DataKinds` & singletons, dependent functions and `Sigma` pairs, indexed inductive families with SCC positivity and rigid-index GADT refinement, `spec`/`proof` totality and erasure, `SizeOf`/`AlignOf`/`OffsetOf`, first-class tactics (`by decide`, `by omega`, `by simp`, `by grind`, `by bv_decide`, `by todo`, pluggable macro tactics) with LSP proof goal inspection, refinement types, TLA+-style `machine` model checking, `verify-prims` (LRAT `KernelCert` & `cvc5` Alethe SMT), and `verify-codegen` LLVM translation validation.
+- **Primitives, SIMD, & arrays:** arbitrary-precision `Int`/`Nat` (tagged immediates + bignums), machine scalars (`I8`..`I128`, `U8`..`U128`, `F32`, `F64`, `Char`, `Usize`, `Isize`), `String`, `Bytes`, interned `Sym`, `Array a`, `FixedArray n a`, `Tensor a`, `Columnar row`, shape-indexed views (`View1`/`View2`/`View3`), forward/reverse AD (`jvp`/`vjp`), multi-backend GPU execution (Metal, OpenCL, CUDA, HIP, WebGPU/WGSL, ISPC, multicore CPU), and 23-bit runtime CPU ISA detection + Core Clone-Then-Inline multi-tier multiversioning (`#[multiversion]`).
+- **Effects, laziness & concurrency:** row-typed effects, generalized `#[capability]`, one-shot and cross-call tail-resumptive/abortive handlers (`Effect.Throw`), `do` sequencing modules, lexical capabilities (`using (io :: Io r)`, `Effect.Reader`), affine `Thunk`, region memo bindings (`~ x = e`), guarded `codata`/`corec`/`Later k`, green-thread fibers (`sched.rs`), linear `Task` handles, fair `MVar`, and TL2 `Effect.Stm`.
+- **Ownership & layout:** `%0`/`%1`/`%aff`/`%many` multiplicities, structural `Copy`/`Share`, `Ref r a`/`Mut r a` borrows, Perceus RC with reuse, worklist borrow inference, cross-object lent borrow ABI, and frame allocation, region-delimited arenas (`Effect.Arena`), ABI 10 self-describing blocks, Tiers 1–4 niche optimization, `#[repr(C|value|niche|packed|align|transparent|uN)]`, `#[unpack]`, `#[byval]`/`#[sret]`, `#[trust-contract]`, and safety assertions (`#[no-alloc]`, `#[profile("jpl")]`).
 
 ### Known deliberate boundaries
 
-- Matching constructors directly on rigid family indices is rejected (dispatch via `decide` or computed indices).
 - `~` is reserved for memo bindings (`~ x = e`), not irrefutable argument patterns.
 - Polymorphic or `using`-constrained helpers must be top-level declarations (no local `forall`/`using` signatures).
 - Functions list required class constraints explicitly (no superclass entailment bundles).
-- Cross-function specialization of concrete effect handler vtables is not yet implemented.
+- Non-tail-resumptive cross-call handlers and multi-shot effect resumptions remain deferred.
 
 ## Repository layout
 
@@ -128,26 +127,29 @@ seed/
   Cargo.toml
   prelude/
     Prelude.cinch             default prelude facade and re-exports
-    cinch-base.cinchpkg       embedded base package manifest (70 modules)
+    cinch-base.cinchpkg       embedded base package manifest (74 modules)
     Data/Core.cinch           core inductive types re-exported by home modules
-    ...                       331 stdlib modules across Algebra..Text
-  runtime/                    cinchruntime staticlib + cdylib (small-object heap, RC, fibers, STM, MVar, Metal)
+    ...                       444 registered stdlib modules across Algebra..Text
+  runtime/                    cinchruntime staticlib + cdylib (small-object heap, RC, CPU ISA probe, fibers, STM, MVar, Metal/OpenCL/CUDA/HIP/WebGPU)
   src/
     lexer.rs, layout.rs       lexical analysis and indentation layout
     parser.rs, ast.rs         surface grammar, fixity pass, AST
-    check.rs, check_terms.rs  bidirectional checker, elaboration, pattern matching
+    check.rs, check_terms.rs  bidirectional checker, elaboration, pattern matching, tactics
     check_decls.rs, check_dictionary.rs  declarations, repr layouts, dictionary resolution
+    check_temporal_mc.rs, model_cli.rs   built-in TLA+-style state-machine model checker
+    prim_verify/              formal LLVM prim verifier (AIG/CDCL/LRAT, cvc5 Alethe, verify-codegen)
     core.rs, coretext.rs      Core IR and textual Core printer/verifier
-    specialize.rs, simplify.rs  representation specialization, contification, inlining
-    array_ir.rs, arrays_codegen.rs  Typed Array IR fusion and CPU/Metal lowering
+    isa.rs, multiversion.rs   23-bit CPU ISA registry and Clone-Then-Inline multiversioning
+    specialize.rs, simplify.rs  representation specialization, contification, Flambda-2 benefit inlining
+    array_ir.rs, arrays_codegen.rs  Typed Array IR fusion and CPU/GPU lowering
     wide.rs, rc.rs, stack.rs  wide boxing edges, Perceus RC, frame allocation
     codegen.rs, cabi.rs       LLVM IR emission and C ABI lowering
     interface.rs, store.rs, incremental.rs, query.rs  schema 10 interfaces and caching
     driver.rs, main.rs        pipeline driver and CLI dispatch
     repl.rs, repl_tui.rs      interactive REPL (line loop and TUI)
-    lsp.rs, analysis.rs       stdio LSP server and shared analysis layer
+    lsp.rs, analysis.rs       stdio LSP server (with interactive proof goals) and shared analysis layer
     pkg.rs, cinchdoc.rs       package manager and documentation generator
-    jit.rs, native_jit.rs     optional LLVM ORC JIT and native-stage runner
+    jit.rs, jit_specialize.rs, native_jit.rs  optional LLVM ORC JIT, host-ISA specialization, atomic slot patching
     cxx/                      C++ binding generator and Godot GDExtension builder
   tests/                      integration, runtime, FFI, LSP, REPL, and bootstrap suites
 ```

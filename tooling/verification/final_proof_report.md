@@ -26,9 +26,9 @@ All verification is **directly attached to real implementations** — zero detac
 # 0. Build the release compiler binary
 cargo build --release --manifest-path seed/Cargo.toml --bin cinch
 
-# 1. Full formal verification sweep (M1-M15+M6b, 128B cache-line, 139/139 JPL LRAT prims,
+# 1. Full formal verification sweep (M1-M16+M6b, 128B cache-line, JPL LRAT prims,
 #    8 implementation-attached proof modules, 5 real-module verify-codegen suites, unsafe audits)
-python3 tooling/verification/run_formal_gates.py \
+./tooling/verification/run-formal-gates.sh \
   --wave-sweep \
   --cinch seed/target/release/cinch
 

@@ -6,8 +6,8 @@ Architecture and design documents for the Cinch language, compilers (`seed/` and
 
 | Directory | Role |
 | --- | --- |
-| [`learn/`](../learn/00-tutorial.md) | 22-chapter language tutorial (published at `/learn/`) |
-| [`reference/`](../reference/00-guide.md) | 29-chapter compiler user's guide & support matrix (published at `/reference/`) |
+| [`learn/`](../learn/00-tutorial.md) | 24-chapter language tutorial (published at `/learn/`) |
+| [`reference/`](../reference/00-guide.md) | 31-chapter compiler user's guide & support matrix (published at `/reference/`) |
 | [`library/`](../library/00-index.md) | Generated API reference for the standard library (published at `/packages/stdlib/`) |
 | [`specifications/`](../specifications/) | Normative language, grammar, FFI, concurrency, and runtime specifications |
 | `design/` (this directory) | Architecture decisions, compiler internals, runtime designs, and roadmap |
@@ -17,7 +17,7 @@ Architecture and design documents for the Cinch language, compilers (`seed/` and
 ### Language & type system
 - [**Type system & dependent core**](type-system.md) — Stratified universes, dependent functions/pairs, indexed families, mutual data groups and SCC positivity, refinement types and implication/linear solvers, IEEE float refinements, Rank-N polymorphism, codata/guardedness, and proof automation.
 - [**Ownership, reclamation & allocators**](ownership-and-reclamation.md) — Usage multiplicities (`%0`/`%1`/`%aff`/`%many`), regions and borrows (`Ref`/`Mut`), Perceus precise reference counting, self-describing block headers (ABI 10), stack allocation of non-escaping blocks, arenas, and proven allocation budgets.
-- [**Effects, concurrency & parallelism**](effects-and-concurrency.md) — Row-typed effects, handlers, lexical capabilities, sequencing modules, `Comp {e} a`, draft effect policies, green-thread fiber scheduler, native `MVar`, TL2 STM, pure parallelism, and data-parallel arrays / Metal GPU execution.
+- [**Effects, concurrency & parallelism**](effects-and-concurrency.md) — Row-typed effects, handlers, lexical capabilities, sequencing modules, `Comp {e} a`, draft effect policies, green-thread fiber scheduler, native `MVar`, TL2 STM, pure parallelism, and data-parallel arrays / multi-backend GPU execution (Metal, OpenCL, CUDA, HIP, WebGPU, ISPC, multicore CPU).
 - [**Surface syntax & attributes**](surface-and-attributes.md) — AST attribute annotations (`#[...]`) and surface ergonomics (`letrec`, tail calls, identifiers).
 
 ### Compiler, IR & code generation
