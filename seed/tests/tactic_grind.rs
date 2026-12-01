@@ -359,6 +359,9 @@ fn algebraic_constructor_injectivity_noconfusion_and_acyclicity() {
 
   proof cycle-mutual :: (x :: Flip) -> (y :: Flip) -> (h1 :: Eq x (FlipA y)) -> (h2 :: Eq y (FlipB x)) -> 1 == 2
   proof cycle-mutual x y h1 h2 = by grind
+
+  bounded-pair :: (a :: Nat) -> (b :: Nat) -> (h :: Eq (MkPair a (b + 1)) (MkPair 15 (a + 7))) -> Fin 22
+  bounded-pair a b h = Fin b (by grind)
 "#,
     );
 }

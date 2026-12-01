@@ -201,26 +201,37 @@ module Cinch.Typing where
   close-typing-context-with-definitions :: List (String, Kind) -> List CoreGlobal -> List CoreEffect -> List CoreData -> List CoreDefinition -> Option TypingContext
   close-typing-context-with-definitions kinds declarations effects datas definitions = close-typing-context-with-usage kinds declarations effects datas definitions []
   -- | Preserve validated usage-only fields through the final independent Core, task and provenance checks.
+  pure-ctor-index-field :: UType -> Bool
+  pure-ctor-index-field ty = case refinement-view ty of
+    URefine _ _ _ _ -> False
+    other -> valid-type ty && kind-equal (type-kind ty) KType
+
+  pure-ctor-index-arrow :: String -> UType -> Bool
+  pure-ctor-index-arrow owner ty = case ty of
+    UFun domain result -> pure-ctor-index-field domain && pure-ctor-index-arrow owner result
+    UCon name KType -> name == owner
+    UApp _ _ -> (case unwrap-app-spine ty [] of
+      (UCon name _, _) -> name == owner && valid-type ty && kind-equal (type-kind ty) KType
+      other -> False)
+    other -> False
+
+  data-constructor-index-kinds :: String -> List CoreConstructor -> List (String, Kind) -> List (String, Kind)
+  data-constructor-index-kinds owner constructors kinds = case constructors of
+    [] -> kinds
+    ctor : rest -> let more = data-constructor-index-kinds owner rest kinds in
+      let sc = ctor.constructor-scheme in
+      case (scheme-requirements sc, pure-ctor-index-arrow owner (scheme-body sc)) of
+        ([], True) ->
+          let encoded = case scheme-params sc of
+                [] -> scheme-body sc
+                qs -> UForall (quants-of qs) (scheme-body sc) in
+          (constructor-index-key (ctor.constructor-name), KValue encoded) : more
+        other -> more
+
   constructor-index-kinds :: List CoreData -> List (String, Kind)
   constructor-index-kinds datas = case datas of
     [] -> []
-    d : rest -> let more = constructor-index-kinds rest in
-      (case (core-data-kind d, core-data-params d, core-data-constructors d) of
-        (KType, [], [constructor]) -> let sc = constructor.constructor-scheme in
-          (case (scheme-params sc, scheme-requirements sc, scheme-body sc) of
-            ([], [], UFun domain (UCon owner KType)) -> if owner == core-data-name d
-              then (constructor-index-key (constructor.constructor-name), KValue (scheme-body sc)) : more else more
-            other -> nullary-index-kinds (core-data-name d) [constructor] more)
-        (KType, [], constructors) -> nullary-index-kinds (core-data-name d) constructors more
-        other -> more)
-  nullary-index-kinds :: String -> List CoreConstructor -> List (String, Kind) -> List (String, Kind)
-  nullary-index-kinds owner constructors kinds = case constructors of
-    [] -> kinds
-    ctor : rest -> let more = nullary-index-kinds owner rest kinds in
-      let sc = ctor.constructor-scheme in
-      (case (scheme-params sc, scheme-requirements sc, scheme-body sc) of
-        ([], [], UCon result KType) | (owner == result) -> (constructor-index-key (ctor.constructor-name), KValue (scheme-body sc)) : more
-        other -> more)
+    d : rest -> data-constructor-index-kinds (core-data-name d) (core-data-constructors d) (constructor-index-kinds rest)
   close-typing-context-with-usage :: List (String, Kind) -> List CoreGlobal -> List CoreEffect -> List CoreData -> List CoreDefinition -> List UsageShape -> Option TypingContext
   close-typing-context-with-usage kinds declarations effects datas definitions usage =
     close-typing-context-using (kind-declarations (kernel-effect-kinds <> kinds)) declarations effects datas definitions usage

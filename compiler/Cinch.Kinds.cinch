@@ -225,6 +225,35 @@ module Cinch.Kinds where
   -- supplied nominal data table can contribute a constructor signature.
   nominal-name :: String -> Bool
   nominal-name name = let bytes = string-to-bytes name in bytes-len bytes > 0 && bytes-get bytes 0 /= 64
+  find-quant-kind :: Nat -> List Quant -> Option Kind
+  find-quant-kind wanted qs = case qs of
+    [] -> None
+    q : rest -> if q.id == wanted then Some (q.kind) else find-quant-kind wanted rest
+
+  lookup-ctor-subst :: Nat -> List (Nat, UType) -> Option UType
+  lookup-ctor-subst key subs = case subs of
+    [] -> None
+    (id, val) : rest -> if id == key then Some val else lookup-ctor-subst key rest
+
+  ctor-instance-matches :: List Quant -> UType -> UType -> List (Nat, UType) -> Option (List (Nat, UType))
+  ctor-instance-matches qs pattern actual subs = case pattern of
+    UBound id _ _ -> case find-quant-kind id qs of
+      Some k -> (case lookup-ctor-subst id subs of
+        Some bound -> if same-shape bound actual then Some subs else None
+        None -> if kind-equal k (type-kind actual) then Some ((id, actual) : subs) else None)
+      None -> if same-shape pattern actual then Some subs else None
+    UFun d1 r1 -> (case actual of
+      UFun d2 r2 -> (case ctor-instance-matches qs d1 d2 subs of
+        Some s1 -> ctor-instance-matches qs r1 r2 s1
+        None -> None)
+      other -> None)
+    UApp f1 x1 -> (case actual of
+      UApp f2 x2 -> (case ctor-instance-matches qs f1 f2 subs of
+        Some s1 -> ctor-instance-matches qs x1 x2 s1
+        None -> None)
+      other -> None)
+    other -> if same-shape pattern actual then Some subs else None
+
   constructor-index-key :: String -> String
   constructor-index-key name = string-concat "@constructor:" name
 
@@ -263,6 +292,10 @@ module Cinch.Kinds where
     UIndexStringLength value -> type-authorized kinds scope value
     UIndexBorrowRead value -> type-authorized kinds scope value
     UIndexConstructor name arrow input -> (case kind-at (constructor-index-key name) kinds of
+      Some (KValue (UForall qs declared)) ->
+        (case ctor-instance-matches (quants-list qs) declared arrow [] of
+          Some _ -> type-authorized kinds scope arrow && type-authorized kinds scope input
+          None -> False)
       Some (KValue declared) -> same-shape arrow declared && type-authorized kinds scope arrow && type-authorized kinds scope input
       other -> False)
     UIndexList element fields -> type-authorized kinds scope element && type-authorized kinds scope fields
