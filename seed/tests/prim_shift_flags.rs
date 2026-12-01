@@ -128,8 +128,11 @@ fn selected_frontend_keeps_shift_poison_local_to_its_vector_lane() {
 module Main where
   prim check-lane :: U8 -> U8 where
     llvm {{
-      %values = insertelement <2 x i8> <i8 {bad}, i8 0>, i8 {good}, i32 1
-      %r = {op} <2 x i8> %values, <i8 1, i8 1>
+      %first = insertelement <2 x i8> zeroinitializer, i8 {bad}, i32 0
+      %values = insertelement <2 x i8> %first, i8 {good}, i32 1
+      %count = insertelement <2 x i8> zeroinitializer, i8 1, i32 0
+      %counts = insertelement <2 x i8> %count, i8 1, i32 1
+      %r = {op} <2 x i8> %values, %counts
       %selected = extractelement <2 x i8> %r, i32 {lane}
       ret i8 %selected
     }} justify verify
