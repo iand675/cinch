@@ -846,7 +846,22 @@ fn lower_scalar_int_binop(
             let lt = g.bv_ult(b, w_const);
             let oob = g.not(lt);
             poison = g.or(poison, oob);
-            g.bv_shl(a, b)
+            let r = g.bv_shl(a, b);
+            // Reverse the shift to detect discarded bits, using the extension
+            // implied by each flag. See https://llvm.org/docs/LangRef.html#shl-instruction.
+            if flags.nuw {
+                let back = g.bv_lshr(r, b);
+                let eq = g.bv_eq(back, a);
+                let overflow = g.not(eq);
+                poison = g.or(poison, overflow);
+            }
+            if flags.nsw {
+                let back = g.bv_ashr(r, b);
+                let eq = g.bv_eq(back, a);
+                let overflow = g.not(eq);
+                poison = g.or(poison, overflow);
+            }
+            r
         }
         "lshr" => {
             let w_const = g.bv_const(w, w as u128);

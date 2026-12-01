@@ -1104,6 +1104,31 @@ module Cinch.PrimVerify where
       else (p1, g1)
     else (p1, g1)
 
+  -- Reversing the shift detects discarded bits according to each flag's
+  -- extension rule. The same check applies separately to every vector lane.
+  -- https://llvm.org/docs/LangRef.html#shl-instruction
+  -- https://llvm.org/docs/LangRef.html#lshr-instruction
+  shift-result :: String -> Nat -> Bool -> Bool -> Bool -> Nat -> Nat -> Nat -> SemGraph -> (Nat, Nat, SemGraph)
+  shift-result op w nsw nuw exact a b base-p g =
+    let (res, g1) = g-bv-bin op w a b g in
+    let (w-const, g2) = g-bv w (nat-u64 w) g1 in
+    let (oob, g3) = g-bv-cmp "uge" w b w-const g2 in
+    let (p0, g4) = g-or base-p oob g3 in
+    if same op "shl" then
+      let (p1, g5) = if nuw then shift-round-trip-poison "lshr" w res b a p0 g4 else (p0, g4) in
+      let (p2, g6) = if nsw then shift-round-trip-poison "ashr" w res b a p1 g5 else (p1, g5) in
+      (res, p2, g6)
+    else if exact then
+      let (p1, g5) = shift-round-trip-poison "shl" w res b a p0 g4 in
+      (res, p1, g5)
+    else (res, p0, g4)
+
+  shift-round-trip-poison :: String -> Nat -> Nat -> Nat -> Nat -> Nat -> SemGraph -> (Nat, SemGraph)
+  shift-round-trip-poison reverse-op w res b a poison g =
+    let (back, g1) = g-bv-bin reverse-op w res b g in
+    let (lost, g2) = g-bv-cmp "ne" w back a g1 in
+    g-or poison lost g2
+
   lower-binop :: String -> String -> List String -> LlvmEnv -> Result String LlvmEnv
   lower-binop lhs op args env =
     let (nsw, nuw, exact, rest) = strip-ir-flags args in
@@ -1132,11 +1157,8 @@ module Cinch.PrimVerify where
                               let (res, g4) = g-bv-bin op w (sv-val va) (sv-val vb) g3 in
                               Ok (MkLlvmEnv (Cons (lhs, MkSemVal res base-p ty) binds) ub g4 ret)
                             else if has-str op ["shl", "lshr", "ashr"] then
-                              let (res, g4) = g-bv-bin op w (sv-val va) (sv-val vb) g3 in
-                              let (w-const, g5) = g-bv w (nat-u64 w) g4 in
-                              let (oob, g6) = g-bv-cmp "uge" w (sv-val vb) w-const g5 in
-                              let (p, g7) = g-or base-p oob g6 in
-                              Ok (MkLlvmEnv (Cons (lhs, MkSemVal res p ty) binds) ub g7 ret)
+                              let (res, p, g4) = shift-result op w nsw nuw exact (sv-val va) (sv-val vb) base-p g3 in
+                              Ok (MkLlvmEnv (Cons (lhs, MkSemVal res p ty) binds) ub g4 ret)
                             else if has-str op ["udiv", "urem"] then
                               let (zero, g4) = g-bv w 0 g3 in
                               let (div0, g5) = g-bv-cmp "eq" w (sv-val vb) zero g4 in
@@ -1161,7 +1183,7 @@ module Cinch.PrimVerify where
                           SVec count ew ->
                             case (va, vb) of
                               (MkSemVec la ewa, MkSemVec lb ewb) ->
-                                (case lower-vec-binop-lanes op ew nsw nuw la lb g2 of
+                                (case lower-vec-binop-lanes op ew nsw nuw exact la lb g2 of
                                   Err e -> Err e
                                   Ok (out-lanes, g3) ->
                                     Ok (MkLlvmEnv (Cons (lhs, MkSemVec out-lanes ew) binds) ub g3 ret))
@@ -1182,8 +1204,8 @@ module Cinch.PrimVerify where
                             Ok (MkLlvmEnv (Cons (lhs, MkSemVal res base-p ty) binds) ub g4 ret))
       other -> Err (string-concat "malformed LLVM binop " op)
 
-  lower-vec-binop-lanes :: String -> Nat -> Bool -> Bool -> List (Nat, Nat) -> List (Nat, Nat) -> SemGraph -> Result String (List (Nat, Nat), SemGraph)
-  lower-vec-binop-lanes op ew nsw nuw la lb g = case (la, lb) of
+  lower-vec-binop-lanes :: String -> Nat -> Bool -> Bool -> Bool -> List (Nat, Nat) -> List (Nat, Nat) -> SemGraph -> Result String (List (Nat, Nat), SemGraph)
+  lower-vec-binop-lanes op ew nsw nuw exact la lb g = case (la, lb) of
     (Nil, Nil) -> Ok (Nil, g)
     (Cons (va, pa) ra, Cons (vb, pb) rb) ->
       let (base-p, g1) = g-or pa pb g in
@@ -1191,22 +1213,19 @@ module Cinch.PrimVerify where
         let (res, g2) = g-bv-bin op ew va vb g1 in
         let (ov-p, g3) = arith-overflow-poison op ew nsw nuw va vb res g2 in
         let (p, g4) = g-or base-p ov-p g3 in
-        (case lower-vec-binop-lanes op ew nsw nuw ra rb g4 of
+        (case lower-vec-binop-lanes op ew nsw nuw exact ra rb g4 of
           Err e -> Err e
           Ok (rest, g5) -> Ok (Cons (res, p) rest, g5))
       else if has-str op ["and", "or", "xor"] then
         let (res, g2) = g-bv-bin op ew va vb g1 in
-        (case lower-vec-binop-lanes op ew nsw nuw ra rb g2 of
+        (case lower-vec-binop-lanes op ew nsw nuw exact ra rb g2 of
           Err e -> Err e
           Ok (rest, g3) -> Ok (Cons (res, base-p) rest, g3))
       else if has-str op ["shl", "lshr", "ashr"] then
-        let (res, g2) = g-bv-bin op ew va vb g1 in
-        let (w-const, g3) = g-bv ew (nat-u64 ew) g2 in
-        let (oob, g4) = g-bv-cmp "uge" ew vb w-const g3 in
-        let (p, g5) = g-or base-p oob g4 in
-        (case lower-vec-binop-lanes op ew nsw nuw ra rb g5 of
+        let (res, p, g2) = shift-result op ew nsw nuw exact va vb base-p g1 in
+        (case lower-vec-binop-lanes op ew nsw nuw exact ra rb g2 of
           Err e -> Err e
-          Ok (rest, g6) -> Ok (Cons (res, p) rest, g6))
+          Ok (rest, g3) -> Ok (Cons (res, p) rest, g3))
       else Err (string-concat "unsupported vector binop " op)
     other -> Err "mismatched vector lane counts in binop"
 
