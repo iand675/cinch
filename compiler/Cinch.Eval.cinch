@@ -701,6 +701,8 @@ module Cinch.Eval where
     DContract s keyword name subject clauses -> []
     DMachine s name syntax -> []
     DRefines s concrete syntax -> []
+    DUpgrade s syntax -> []
+    DHotpatch s hspec -> []
     -- A target-selected declaration is whatever it wraps: pruning already
     -- dropped the ones the active profile does not select.
     DConditional s clauses inner -> decl-unmodeleds inner

@@ -1,0 +1,74 @@
+-- Watchman-class file watching demo in pure Cinch (`Effect.Watch`).
+--
+-- Demonstrates:
+--   1. Opening a native kernel watcher (`inotify` on Linux, `kqueue` on macOS)
+--   2. Reading monotonic logical clocks (`c:<instance>:<tick>`)
+--   3. Watchman cookie synchronization barriers (`watch-sync`)
+--   4. Structured suffix/glob delta queries (`watch-query-since`)
+--   5. `watch-state-enter` / `watch-state-leave` VCS deferral
+--   6. Live stats introspection (`watch-stats-json`)
+module Main where
+
+  import Algebra.Semigroup
+  import Data.Bytes
+  import Data.Int
+  import Data.Option
+  import Data.Path
+  import Data.Result
+  import Data.String
+  import Effect.Fs
+  import Effect.Watch
+
+  foreign import ccall "write" raw-c-write :: I32 -> I64 -> I64 ->{Global, IO} I64
+
+  #[inline(never)]
+  hold-bytes :: forall a. Bytes -> a -> a
+  hold-bytes b res =
+    let _ = bytes-len b in
+    res
+
+  println :: String ->{Global, IO} Unit
+  println s =
+    let bs = string-to-bytes (s <> "\n") in
+    let _ = hold-bytes bs (raw-c-write 1 (bytes-data bs) (bytes-len-i64 bs)) in
+    ()
+
+  main :: Unit ->{Global, IO, IO r} Int
+  main u =
+    let cfg = WatchConfig
+          { settle-ms = 20
+          , max-settle-ms = 200
+          , ignore-unchanged-content = True
+          , use-default-ignores = True
+          , load-project-config = True
+          } in
+    case watch-open "." cfg of
+      Err e ->
+        let _ = println ("failed to open watcher: " <> watch-error-message e) in
+        1
+      Ok w ->
+        let _ = case watch-stats-json w of
+              Ok st -> println ("[stats] " <> st)
+              Err _ -> () in
+        case watch-clock w of
+          Err e ->
+            let _ = watch-close w in
+            2
+          Ok c0 ->
+            let _ = println ("[clock0] " <> watch-clock-text c0) in
+            -- Enter a Watchman deferral state while writing a file.
+            let _ = ignore (watch-state-enter w "demo.batch") in
+            let _ = (with (io = newIO ()) in
+              ignore (fs-write (path-from-string ".demo_scratch.cinch") (string-to-bytes "module DemoScratch where\n  v = 1\n"))) in
+            let _ = ignore (watch-state-leave w "demo.batch") in
+            case watch-sync w 2000 of
+              Err e ->
+                let _ = watch-close w in
+                3
+              Ok c1 ->
+                let _ = println ("[clock1 after cookie sync] " <> watch-clock-text c1) in
+                let _ = case watch-query-since w c0 (watch-filter-suffix "cinch") of
+                      Ok batch -> println ("[delta since clock0] " <> watch-batch-json batch)
+                      Err e -> println ("query error: " <> watch-error-message e) in
+                let _ = watch-close w in
+                0

@@ -604,6 +604,12 @@ module Cinch.Contracts where
       <> (case obs of Some e -> expr-references e; None -> [])
     DRefines s concrete (MkRefinesSyntax abstract view-expr measure-opt) ->
       expr-references view-expr <> (case measure-opt of Some e -> expr-references e; None -> [])
+    DUpgrade s (MkUpgradeSyntax old-n new-n mig-opt rb-opt rel-opt strat-opt) ->
+      [old-n, new-n]
+      <> (case mig-opt of Some e -> expr-references e; None -> [])
+      <> (case rb-opt of Some e -> expr-references e; None -> [])
+      <> (case rel-opt of Some e -> expr-references e; None -> [])
+    DHotpatch s hspec -> []
     other -> []
 
   type-family-eq-references :: List TypeFamilyEq -> List String

@@ -7,22 +7,58 @@ This chapter covers two verification-backed mechanisms whose evidence is recorde
 
 Both mechanisms refuse claims they cannot establish rather than accepting them unchecked.
 
-# Upgrade declarations
+# Upgrade declarations and `#[hotpatch]` registration
 
 ```text
-upgrade OldState to NewState where
-  migrate = migration
-  related = OldState
-```
-
-An `upgrade` block accepts two reserved component bindings—`migrate` and `related`—each at most once. Any other binding name is rejected (`'x' is not an upgrade component; expected 'migrate' or 'related'`).
-
-<!-- cinch:run exit=0 -->
-```cinch
-module Main where
+#[hotpatch(strategy = "drain", version = 2)]
+module Counter where
+  #[hotpatch(state = 1)]
   record StateV1 where
     value :: Nat
 
+  #[hotpatch(state = 2)]
+  record StateV2 where
+    base :: Nat
+    delta :: Nat
+
+  upgrade StateV1 to StateV2 where
+    migrate = migrate-state
+    rollback = rollback-state
+    strategy = "drain"
+
+  #[hotpatch(slot = "counter_step")]
+  step :: StateV2 -> Nat
+  step s = s.base + s.delta
+```
+
+## Registering hotpatch support in code (`#[hotpatch]`)
+
+The `#[hotpatch]` attribute registers explicit hotpatch contracts on three declaration kinds and records them in `.cinchif` (hashed into `iface_hash` so callers detect contract drift):
+
+| Placement | Supported options | Effect |
+| --- | --- | --- |
+| Module header (`#[hotpatch(...)] module M where`) | `strategy = "drain" \| "coexist" \| "checkpoint"`, `version = N`, `slot = "..."` | Sets the module's default activation strategy and revision number. |
+| Record declaration (`#[hotpatch(state = N)] record S where`) | `state = N`, `slot = "..."`, `version = N` | Registers a versioned state schema representation ID (`state_repr = N`) tracked across live migrations. |
+| Function signature / equation (`#[hotpatch(slot = "...")]`) | `slot = "..."` (or shorthand `#[hotpatch("...")]`), `strategy = "..."`, `version = N` | Marks a hotpatchable entry point and **automatically enforces `#[inline(never)]`** so callers cannot silently inline a stale revision body. |
+
+## `upgrade` clauses
+
+An `upgrade OldState to NewState where { ... }` block accepts four reserved component bindings—`migrate`, `rollback`, `related`, and `strategy`—each at most once:
+
+- **`migrate = fn`** — checked linear forward migration with exact type `OldState %1 -> NewState`. Consumes the old state once and produces the new state.
+- **`rollback = fn`** — optional checked linear reverse transition with exact type `NewState %1 -> OldState`. Authorizes live rollback across a state representation change (runtime evolution specification §10).
+- **`related = OldState`** — migration-free record view admitted only for compatible additive changes (no retyped or removed fields).
+- **`strategy = "drain" | "coexist" | "checkpoint"`** — declares the activation policy for this upgrade (`drain` requires zero live frames before swapping state representation; `coexist` retains old code while live frames drain; `checkpoint` pairs with checkpointed state transfer).
+
+<!-- cinch:run exit=0 -->
+```cinch
+#[hotpatch(strategy = "drain", version = 2)]
+module Main where
+  #[hotpatch(state = 1)]
+  record StateV1 where
+    value :: Nat
+
+  #[hotpatch(state = 2)]
   record StateV2 where
     base :: Nat
     delta :: Nat
@@ -30,9 +66,15 @@ module Main where
   migrate :: StateV1 %1 -> StateV2
   migrate s = StateV2 { base = s.value, delta = 0 }
 
+  rollback-v2 :: StateV2 %1 -> StateV1
+  rollback-v2 s = StateV1 { value = s.base + s.delta }
+
   upgrade StateV1 to StateV2 where
     migrate = migrate
+    rollback = rollback-v2
+    strategy = "drain"
 
+  #[hotpatch(slot = "view_v2")]
   viewV2 :: StateV2 -> Nat
   viewV2 s = s.base + s.delta
 
@@ -65,7 +107,8 @@ module Main where
   main = 0
 ```
 
-- **Incompatible changes require a migration.** Retyping or structurally altering a field cannot be bridged with `related` alone:
+- **Linear rollback type.** When `rollback` is supplied, it must have exact type `NewState %1 -> OldState`; mismatches are rejected with `the rollback must have type ...`.
+- **Incompatible changes require a migration.** Retyping OR removing a field cannot be bridged with `related` alone:
 
 <!-- cinch:reject contains="incompatible field change" -->
 ```cinch
@@ -88,21 +131,54 @@ module Main where
 
 ## Recorded interface evidence
 
-Checking writes the evolution summary into `build/<Module>.cinchif`, recording added fields, incompatibly retyped fields, and whether a checked migration was supplied:
+Checking writes both `upgrades` and `hotpatch` metadata into `build/<Module>.cinchif`:
 
 ```json
 {
-  "added": [ { "name": "base", "type": "Nat" }, { "name": "delta", "type": "Nat" } ],
-  "migrated": true,
-  "new": "StateV2",
-  "old": "StateV1",
-  "retyped": []
+  "hotpatch": [
+    { "kind": "fn", "name": "viewV2", "slot": "view_v2" },
+    { "kind": "module", "name": "Main", "slot": "Main", "strategy": "drain", "version": 2 },
+    { "kind": "state", "name": "StateV1", "slot": "StateV1", "state_repr": 1 },
+    { "kind": "state", "name": "StateV2", "slot": "StateV2", "state_repr": 2 }
+  ],
+  "upgrades": [
+    {
+      "added": [ { "name": "base", "type": "Nat" }, { "name": "delta", "type": "Nat" } ],
+      "migrate_symbol": "migrate",
+      "migrated": true,
+      "new": "StateV2",
+      "old": "StateV1",
+      "removed": [ "value" ],
+      "retyped": [],
+      "rollback": true,
+      "rollback_symbol": "rollback-v2",
+      "strategy": "drain"
+    }
+  ]
 }
 ```
 
-# Runtime version activation (`cinch_evo_*`)
+# CLI workflow (`cinch hotpatch` / `cinch upgrade`)
 
-The runtime library exports low-level module-evolution entry points (`cinch_evo_*`) for registering code versions, assembling atomic update sets, tracking active call frames, validating target capabilities, and checking linear-consumption safety during deoptimization. Programs bind these via `foreign import ccall` under `{Global, IO}`:
+The compiler CLI provides an end-to-end workflow for inspecting, verifying, bundling, watching, and rolling back live-patchable modules:
+
+| Command | Purpose |
+| --- | --- |
+| `cinch hotpatch inspect <file.cinch> [--json]` | Typecheck `<file.cinch>` and print registered `#[hotpatch]` slots, state schemas, verified `upgrade`/`rollback` declarations, foreign C exports, and ABI layouts. |
+| `cinch hotpatch verify <old.cinch> <new.cinch> [--json]` | Check cross-revision compatibility: slot preservation, `state_repr` transitions, required linear migrations, rollback authorization, and `iface_hash` dependent staleness. |
+| `cinch hotpatch bundle <file.cinch> --out-dir <dir> [options]` | Compile a content-addressed native shared library (`.so`/`.dylib`) and atomically publish `<dir>/<Module>.hotpatch.json` (plus append to `<dir>/<Module>.hotpatch.history.json`). Supports `--from <old.cinch>`, `--from-repr <N>`, `--state-repr <N>`, `--migrate-symbol <sym>`, `--rollback-symbol <sym>`, `--strategy <mode>`. |
+| `cinch hotpatch watch <file.cinch> --out-dir <dir> [--interval-ms <N>]` | Watch `<file.cinch>` and re-bundle + atomically swap the manifest on save; failed compiles keep the previous active epoch untouched. |
+| `cinch hotpatch rollback <manifest.hotpatch.json> [--json]` | Atomically publish the prior authorized revision from `<Module>.hotpatch.history.json` into the active manifest. |
+
+# Standard library (`Effect.Evolution`) and runtime (`cinch_evo_*`)
+
+The standard library module `Effect.Evolution` wraps the runtime's `cinch_evo_*` C ABI behind typed handles (`EvoModule`, `EvoVersion`, `EvoUpdate`, `EvoFrame`, `EvoStrategy`, `EvoError`):
+
+- **Live bundle loading & manifest watching:** `evo-bundle-load` loads a shared library with `RTLD_NOW | RTLD_LOCAL` so coexisting revisions never collide globally; `evo-watch-poll m path` polls an atomically updated `.hotpatch.json` manifest and activates new epochs (running compiled migration callbacks atomically when `state_repr` changes).
+- **Frame-guarded dispatch:** `evo-call0..4` and `evo-call-state` enter a tracked frame on the active epoch, resolve and invoke the C-exported slot, and exit the frame cleanly so retired shared libraries are only `dlclose`d once `live == 0`.
+- **Authorized rollback:** `evo-rollback m` restores the previous epoch and runs the authorized `rollback_symbol` callback whenever rolling back across a state representation change; unauthorized rollbacks return `Err EvoOldOverNewState` (`-4`).
+
+The low-level `cinch_evo_*` C ABI remains directly callable via `foreign import ccall` under `{Global, IO}`:
 
 <!-- cinch:run exit=0 -->
 ```cinch
@@ -133,12 +209,22 @@ module Main where
 
 In this example, `v1` is marked complete and activated, whereas `u2` is incomplete: `cinch_evo_activate` returns `-2` and leaves `v1` active. Key runtime error codes across the `cinch_evo_*` surface include:
 
-| Code | Meaning |
-| --- | --- |
-| `-2` | Incomplete update set rejected before activation. |
-| `-3` | Target instruction/capability requirement failed compatibility check. |
-| `-4` | Attempt to resume an old code frame (`cinch_evo_frame_resume`) over already-migrated state. |
-| `-7` | Consumption-unsafe deoptimization (unbalanced linear transfer). |
+| Code | `EvoError` | Meaning |
+| --- | --- | --- |
+| `-1` | `EvoNoHandle` | Unknown module, version, update, or frame handle. |
+| `-2` | `EvoIncompleteUpdateSet` | Incomplete update set rejected before activation. |
+| `-3` | `EvoTargetUnavailable` | Target instruction/capability requirement failed compatibility check. |
+| `-4` | `EvoOldOverNewState` | Attempt to resume old code or roll back over migrated state without an authorized reverse transition. |
+| `-5` | `EvoInvalidUpdate` | Invalid update set or live `state_repr` mismatch. |
+| `-6` | `EvoRetainedCode` | Cannot drop a code version while live frames still execute it. |
+| `-7` | `EvoUnsafeDeopt` | Deoptimization cannot transfer linear (`%1`) obligations safely. |
+| `-8` | `EvoBundleLoadFailed` | Shared library `dlopen` or symbol `dlsym` lookup failed. |
+| `-9` | `EvoManifestInvalid` | Unreadable or malformed `.hotpatch.json` manifest. |
+| `-10` | `EvoMigrationFailed` | Missing or incompatible live state migration callback. |
+| `-11` | `EvoNoRollback` | No previous revision is available on the rollback stack. |
+| `-12` | `EvoQuiescenceRequired` | `drain` strategy activation refused while live frames remain active. |
+
+See [`examples/hotpatch/`](../examples/hotpatch/README.md) for four runnable live-migration examples and [`examples/game-playground/`](../examples/game-playground/README.md) for a live-hotpatchable OpenGL arena game.
 
 Active frames retain their code version (`cinch_evo_frame_enter`, `cinch_evo_version_retired`) until all in-flight calls drain.
 

@@ -514,23 +514,30 @@ module Cinch.Pipeline where
             None ->
               case ioWrite (string-to-bytes (render-error-event (session.revision) pipeline-bad-args ("invalid worker count: " <> arg))) of
                 _ -> serve-stream-loop newline cr source ir env inlining tuning previous session
-        else if cmd == "" || cmd == "rebuild" then
+        else if cmd == "" || cmd == "rebuild" || string-starts-with "changed " cmd then
           let next-rev = session.revision + 1 in
-          case fs-read source of
-            Err error ->
-              let msg = "bootstrap.object: cannot read source" in
-              case write-failure ir msg pipeline-read-failed of
-                status -> case ioWrite (string-to-bytes (render-error-event next-rev status msg)) of
-                  _ -> serve-stream-loop newline cr source ir env inlining tuning None (invalidate-incremental-session session)
-            Ok src -> case run-incremental-request-env True tuning env src session of
-              StepSuccess output next-session kind rechecked reused-bodies emitted-units reused-units ->
-                case write-resident-output ir previous output of
-                  status -> case ioWrite (string-to-bytes (render-done-event next-rev status kind rechecked reused-bodies emitted-units reused-units)) of
-                    _ -> serve-stream-loop newline cr source ir env inlining tuning (Some (src, output)) next-session
-              StepFailure output next-session message err-status ->
-                case write-resident-output ir previous output of
-                  status -> case ioWrite (string-to-bytes (render-error-event next-rev err-status message)) of
-                    _ -> serve-stream-loop newline cr source ir env inlining tuning (Some (src, output)) next-session
+          let watch-notice = (if string-starts-with "changed " cmd then "{\"event\":\"watch\",\"revision\":" <> nat-to-string next-rev <> ",\"trigger\":\"" <> string-drop 8 cmd <> "\"}\n" else "") in
+          case (if watch-notice == "" then () else case ioWrite (string-to-bytes watch-notice) of _ -> ()) of
+            _ -> case fs-read source of
+              Err error ->
+                let msg = "bootstrap.object: cannot read source" in
+                case write-failure ir msg pipeline-read-failed of
+                  status -> case ioWrite (string-to-bytes (render-error-event next-rev status msg)) of
+                    _ -> serve-stream-loop newline cr source ir env inlining tuning None (invalidate-incremental-session session)
+              Ok src -> case previous of
+                Some (old-src, old-out) | bytes-compare old-src src == 0 ->
+                  case write-resident-output ir previous old-out of
+                    status -> case ioWrite (string-to-bytes (render-done-event next-rev status "noop" 0 0 0 0)) of
+                      _ -> serve-stream-loop newline cr source ir env inlining tuning (Some (src, old-out)) session
+                other -> case run-incremental-request-env True tuning env src session of
+                  StepSuccess output next-session kind rechecked reused-bodies emitted-units reused-units ->
+                    case write-resident-output ir previous output of
+                      status -> case ioWrite (string-to-bytes (render-done-event next-rev status kind rechecked reused-bodies emitted-units reused-units)) of
+                        _ -> serve-stream-loop newline cr source ir env inlining tuning (Some (src, output)) next-session
+                  StepFailure output next-session message err-status ->
+                    case write-resident-output ir previous output of
+                      status -> case ioWrite (string-to-bytes (render-error-event next-rev err-status message)) of
+                        _ -> serve-stream-loop newline cr source ir env inlining tuning (Some (src, output)) next-session
         else
           case ioWrite (string-to-bytes (render-error-event (session.revision) pipeline-bad-args ("unknown stream command: " <> cmd))) of
             _ -> serve-stream-loop newline cr source ir env inlining tuning previous session

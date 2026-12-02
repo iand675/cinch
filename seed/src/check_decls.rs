@@ -3128,6 +3128,9 @@ impl Checker {
             &set.safety,
             &format!("{}.{}", module, name.text),
         )?;
+        if let Some(hp) = set.hotpatch {
+            self.record_hotpatch_entry(&module, "fn", &name.text, hp);
+        }
         let logical = match modifier.as_ref().map(|m| m.text.as_str()) {
             None => None,
             Some("spec") => Some("spec"),
@@ -3659,8 +3662,11 @@ impl Checker {
         // Module header safety state (attribute annotations
         // specification section 10): `#[profile "jpl"]` and
         // `#[deny-warnings]` scope the whole module.
-        let safety = validate_module_attrs(&m.attrs)?;
+        let (safety, mod_hotpatch) = validate_module_attrs(&m.attrs)?;
         self.module_safety.entry(module.clone()).or_insert(safety);
+        if let Some(hp) = mod_hotpatch {
+            self.record_hotpatch_entry(&module, "module", &module, hp);
+        }
         // A parameter block (`module M (x :: T, ...) where`, module
         // parameters as module arguments): the module's values are reached
         // only through instantiation units. The parameter types convert
@@ -4024,6 +4030,9 @@ impl Checker {
                         &set.safety,
                         &format!("{}.{}", module, eq.name.text),
                     )?;
+                    if let Some(hp) = set.hotpatch {
+                        self.record_hotpatch_entry(&module, "fn", &eq.name.text, hp);
+                    }
                     match modifier.as_ref().map(|m| m.text.as_str()) {
                         None | Some("spec") | Some("proof") | Some("corec") | Some("stage")
                         | Some("macro") => {}
@@ -5389,6 +5398,9 @@ impl Checker {
                 }
                 ast::Decl::Record(rec) => {
                     let set = self.validate_attr_site(decl_attrs, AttrSite::TypeDecl)?;
+                    if let Some(hp) = set.hotpatch {
+                        self.record_hotpatch_entry(&module, "state", &rec.name.text, hp);
+                    }
                     if matches!(rec.name.text.as_str(), "Array" | "FixedArray" | "Tensor" | "Columnar" | "TVar" | "MVarCell" | "AtomicCell" | "RwLockCell") {
                         return Err(Error::at(rec.name.span, format!("{} is a builtin primitive type and cannot be redefined", rec.name.text)));
                     }
@@ -6550,6 +6562,27 @@ impl Checker {
                         return Err(Error::at(a.span, "`#[capability]` takes no arguments"));
                     }
                     out.capability = true;
+                }
+                "hotpatch" => {
+                    if !matches!(site, AttrSite::FnDecl | AttrSite::TypeDecl) {
+                        return Err(Error::at(
+                            a.span,
+                            "`#[hotpatch]` attaches to a module header, record declaration, or function declaration",
+                        ));
+                    }
+                    if out.hotpatch.is_some() {
+                        return Err(Error::at(
+                            a.span,
+                            "one declaration carries at most one `#[hotpatch]` attribute",
+                        ));
+                    }
+                    let spec = parse_hotpatch_args(a)?;
+                    if site == AttrSite::FnDecl && out.inline.is_none() {
+                        // A hotpatchable entry point must remain a stable dispatch
+                        // boundary so callers never stale-inline its body (spec §8).
+                        out.inline = Some(InlineHint::Never);
+                    }
+                    out.hotpatch = Some(spec);
                 }
                 // P20: the safety assertion vocabulary (attribute
                 // annotations specification section 10). Every
@@ -12483,6 +12516,7 @@ impl Checker {
         // equations must remain valid or be replaced).
         let mut retyped: Vec<String> = Vec::new();
         let mut added: Vec<(String, Ty)> = Vec::new();
+        let mut removed: Vec<String> = Vec::new();
         for (i, nf) in new_fields.iter().enumerate() {
             match old_fields.iter().position(|of| of == nf) {
                 Some(j) => {
@@ -12493,6 +12527,40 @@ impl Checker {
                 None => added.push((nf.clone(), new_tys[i].clone())),
             }
         }
+        for of in &old_fields {
+            if !new_fields.iter().any(|nf| nf == of) {
+                removed.push(of.clone());
+            }
+        }
+
+        let old_adt = Ty::Adt(self.lookup_type_path(&u.old)?.identity.into(), old_res);
+        let new_adt = Ty::Adt(self.lookup_type_path(&u.new)?.identity.into(), new_res);
+
+        let term_symbol_name = |t: &ast::Term| -> Option<String> {
+            match t {
+                ast::Term::Var(vp) => Some(vp.name.text.clone()),
+                _ => None,
+            }
+        };
+
+        // Check optional linear rollback `New %1 -> Old` (spec §10).
+        let mut has_rollback = false;
+        let mut rollback_symbol = None;
+        if let Some(rb) = &u.rollback {
+            let expected_rb = Ty::fun_mult(new_adt.clone(), Mult::One, EffRow::pure(), old_adt.clone());
+            let actual_rb = self.component_ty(rb, u.span, "rollback")?;
+            if actual_rb != expected_rb {
+                return Err(Error::at(
+                    u.span,
+                    crate::diagnostic!(
+                        "the rollback must have type `{}`, but it is declared `{}` (runtime evolution specification section 10)",
+                        expected_rb, actual_rb
+                    ),
+                ));
+            }
+            has_rollback = true;
+            rollback_symbol = term_symbol_name(rb);
+        }
 
         match &u.migrate {
             Some(mig) => {
@@ -12500,12 +12568,7 @@ impl Checker {
                 // it establishes the state relation and the checked field
                 // mapping, covering kept, added, removed and retyped
                 // fields alike.
-                let expected = Ty::fun_mult(
-                    Ty::Adt(self.lookup_type_path(&u.old)?.identity.into(), old_res),
-                    Mult::One,
-                    EffRow::pure(),
-                    Ty::Adt(self.lookup_type_path(&u.new)?.identity.into(), new_res),
-                );
+                let expected = Ty::fun_mult(old_adt, Mult::One, EffRow::pure(), new_adt);
                 let actual = self.component_ty(mig, u.span, "migrate")?;
                 if actual != expected {
                     return Err(Error::at(
@@ -12516,12 +12579,24 @@ impl Checker {
                         ),
                     ));
                 }
-                self.record_upgrade_evidence(&old_name, &new_name, true, &added, &retyped);
+                let migrate_symbol = term_symbol_name(mig);
+                self.record_upgrade_evidence(
+                    &old_name,
+                    &new_name,
+                    true,
+                    &added,
+                    &retyped,
+                    &removed,
+                    has_rollback,
+                    u.strategy.clone(),
+                    migrate_symbol,
+                    rollback_symbol,
+                );
             }
             None => {
                 // A record view: a compatible (additive) evolution
-                // admitted without a migration. A retyped field is an
-                // incompatible change and needs a migration.
+                // admitted without a migration. Retyped or removed fields
+                // are incompatible changes and need a migration.
                 if let Some(f) = retyped.first() {
                     return Err(Error::at(
                         u.span,
@@ -12530,17 +12605,34 @@ impl Checker {
                         ),
                     ));
                 }
-                self.record_upgrade_evidence(&old_name, &new_name, false, &added, &retyped);
+                if let Some(f) = removed.first() {
+                    return Err(Error::at(
+                        u.span,
+                        format!(
+                            "incompatible field removal `{f}` in the evolution of {old_name} to {new_name} needs a migration (runtime evolution specification section 2)"
+                        ),
+                    ));
+                }
+                self.record_upgrade_evidence(
+                    &old_name,
+                    &new_name,
+                    false,
+                    &added,
+                    &retyped,
+                    &removed,
+                    has_rollback,
+                    u.strategy.clone(),
+                    None,
+                    rollback_symbol,
+                );
             }
         }
         Ok(())
     }
 
     /// Record the schema compatibility evidence of one upgrade in the
-    /// module's interface (runtime evolution specification section 11;
-    /// the `.cinchif` "checked against" chain extends to versioned
-    /// identities). `added` optional fields stay distinguishable from
-    /// missing fields under the view (core rule).
+    /// module's interface (runtime evolution specification section 11).
+    #[allow(clippy::too_many_arguments)]
     fn record_upgrade_evidence(
         &mut self,
         old: &str,
@@ -12548,17 +12640,79 @@ impl Checker {
         migrated: bool,
         added: &[(String, Ty)],
         retyped: &[String],
+        removed: &[String],
+        rollback: bool,
+        strategy: Option<String>,
+        migrate_symbol: Option<String>,
+        rollback_symbol: Option<String>,
     ) {
+        fn short_ty(t: &Ty) -> String {
+            match t {
+                Ty::Adt(id, args) => {
+                    let s = id.as_str();
+                    let head = s.rsplit('.').next().unwrap_or(s);
+                    if args.is_empty() {
+                        head.to_string()
+                    } else {
+                        let rendered: Vec<String> = args
+                            .iter()
+                            .map(|a| {
+                                let s = short_ty(a);
+                                if s.contains(' ') && !s.starts_with('(') {
+                                    format!("({s})")
+                                } else {
+                                    s
+                                }
+                            })
+                            .collect();
+                        format!("{head} {}", rendered.join(" "))
+                    }
+                }
+                other => other.to_string(),
+            }
+        }
         self.upgrade_evidence.push((
             self.current_module.clone(),
             crate::interface::UpgradeEvidence {
                 old: old.to_string(),
                 new: new.to_string(),
                 migrated,
-                added: added.iter().map(|(n, t)| (n.clone(), t.to_string())).collect(),
+                added: added.iter().map(|(n, t)| (n.clone(), short_ty(t))).collect(),
                 retyped: retyped.to_vec(),
+                removed: removed.to_vec(),
+                rollback,
+                strategy,
+                migrate_symbol,
+                rollback_symbol,
             },
         ));
+    }
+
+    fn record_hotpatch_entry(
+        &mut self,
+        module: &str,
+        kind: &str,
+        name: &str,
+        spec: HotpatchAttr,
+    ) {
+        let slot = spec.slot.unwrap_or_else(|| name.to_string());
+        let entry = crate::interface::HotpatchEntry {
+            kind: kind.to_string(),
+            name: name.to_string(),
+            slot,
+            strategy: spec.strategy,
+            state_repr: spec.state_repr,
+            version: spec.version,
+        };
+        if let Some((_, existing)) = self
+            .hotpatch_entries
+            .iter_mut()
+            .find(|(m, e)| m == module && e.kind == entry.kind && e.name == entry.name)
+        {
+            *existing = entry;
+        } else {
+            self.hotpatch_entries.push((module.to_string(), entry));
+        }
     }
 
     /// Check one rewrite declaration. The justification mechanism
@@ -14818,6 +14972,104 @@ pub(crate) struct ForeignAbi {
     pub trust_contract: Option<Option<String>>,
 }
 
+/// Parsed payload of `#[hotpatch]` / `#[hotpatch("slot")]` /
+/// `#[hotpatch(slot = "...", strategy = "drain"|"coexist"|"checkpoint", state = N, version = N)]`.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(crate) struct HotpatchAttr {
+    pub slot: Option<String>,
+    pub strategy: Option<String>,
+    pub state_repr: Option<u64>,
+    pub version: Option<u64>,
+}
+
+fn parse_hotpatch_args(a: &crate::ast::Attribute) -> Result<HotpatchAttr> {
+    let mut out = HotpatchAttr::default();
+    let raw = arg_text(a.args.as_deref().unwrap_or(""));
+    if raw.is_empty() {
+        return Ok(out);
+    }
+    // Single quoted slot shorthand: `#[hotpatch("game_tick")]` or `#[hotpatch="game_tick"]`.
+    if let Some(inner) = raw.strip_prefix('"').and_then(|r| r.strip_suffix('"')) {
+        if !inner.contains('"') {
+            if inner.trim().is_empty() {
+                return Err(Error::at(a.span, "`#[hotpatch]` slot name must not be empty"));
+            }
+            out.slot = Some(inner.to_string());
+            return Ok(out);
+        }
+    }
+    // Comma-separated `key = value` pairs.
+    for part in raw.split(',') {
+        let item = part.trim();
+        if item.is_empty() {
+            continue;
+        }
+        let Some((k, v)) = item.split_once('=') else {
+            return Err(Error::at(
+                a.span,
+                format!(
+                    "malformed `#[hotpatch]` argument `{item}`: expected `slot = \"...\"`, `strategy = \"drain\"|\"coexist\"|\"checkpoint\"`, `state = N`, or `version = N`"
+                ),
+            ));
+        };
+        let key = k.trim();
+        let val = v.trim();
+        match key {
+            "slot" => {
+                let s = val
+                    .strip_prefix('"')
+                    .and_then(|r| r.strip_suffix('"'))
+                    .filter(|s| !s.trim().is_empty())
+                    .ok_or_else(|| {
+                        Error::at(a.span, "`#[hotpatch(slot = ...)]` expects a non-empty quoted string")
+                    })?;
+                out.slot = Some(s.to_string());
+            }
+            "strategy" => {
+                let s = val
+                    .strip_prefix('"')
+                    .and_then(|r| r.strip_suffix('"'))
+                    .ok_or_else(|| {
+                        Error::at(
+                            a.span,
+                            "`#[hotpatch(strategy = ...)]` expects `\"drain\"`, `\"coexist\"`, or `\"checkpoint\"`",
+                        )
+                    })?;
+                if !matches!(s, "drain" | "coexist" | "checkpoint") {
+                    return Err(Error::at(
+                        a.span,
+                        format!(
+                            "unknown hotpatch strategy `{s}`; expected `drain`, `coexist`, or `checkpoint`"
+                        ),
+                    ));
+                }
+                out.strategy = Some(s.to_string());
+            }
+            "state" => {
+                let n = val.parse::<u64>().map_err(|_| {
+                    Error::at(a.span, "`#[hotpatch(state = N)]` expects a non-negative integer")
+                })?;
+                out.state_repr = Some(n);
+            }
+            "version" => {
+                let n = val.parse::<u64>().map_err(|_| {
+                    Error::at(a.span, "`#[hotpatch(version = N)]` expects a non-negative integer")
+                })?;
+                out.version = Some(n);
+            }
+            other => {
+                return Err(Error::at(
+                    a.span,
+                    format!(
+                        "unknown `#[hotpatch]` option `{other}`; expected `slot`, `strategy`, `state`, or `version`"
+                    ),
+                ));
+            }
+        }
+    }
+    Ok(out)
+}
+
 /// What one attachment position's attribute list carries (attribute
 /// annotations specification sections 2, 3, 4, 5 and 10).
 #[derive(Clone, Debug, Default)]
@@ -14835,6 +15087,7 @@ pub(crate) struct AttrSet {
     pub multiversion: bool,
     pub repr: Option<ReprSpec>,
     pub capability: bool,
+    pub hotpatch: Option<HotpatchAttr>,
     pub unpack: Option<bool>,
     /// The P20 safety assertions (attribute annotations specification
     /// section 10), verified at the definition.
@@ -15568,11 +15821,23 @@ fn no_arg(a: &crate::ast::Attribute) -> Result<()> {
 /// Validate a module header's safety attributes (attribute annotations
 /// specification section 10): `#[profile "jpl"]` and `#[deny-warnings]`
 /// (the `warn # error` pragma's module scope).
-fn validate_module_attrs(attrs: &[crate::ast::Attribute]) -> Result<ModuleSafety> {
+fn validate_module_attrs(
+    attrs: &[crate::ast::Attribute],
+) -> Result<(ModuleSafety, Option<HotpatchAttr>)> {
     let mut out = ModuleSafety::default();
+    let mut hotpatch: Option<HotpatchAttr> = None;
     for a in attrs {
         match a.name().as_str() {
             "meta" => {}
+            "hotpatch" => {
+                if hotpatch.is_some() {
+                    return Err(Error::at(
+                        a.span,
+                        "one module carries at most one `#[hotpatch]` attribute",
+                    ));
+                }
+                hotpatch = Some(parse_hotpatch_args(a)?);
+            }
             "profile" => {
                 if quoted_arg(a)? != "jpl" {
                     return Err(Error::at(
@@ -15602,13 +15867,13 @@ fn validate_module_attrs(attrs: &[crate::ast::Attribute]) -> Result<ModuleSafety
                 return Err(Error::at(
                     a.span,
                     format!(
-                        "unknown module attribute `{other}`: a module header carries `#[profile \"jpl\"]`, `#[deny-warnings]` and `#[meta(...)]` (attribute annotations specification section 10)"
+                        "unknown module attribute `{other}`: a module header carries `#[profile \"jpl\"]`, `#[deny-warnings]`, `#[hotpatch(...)]`, and `#[meta(...)]` (attribute annotations specification section 10)"
                     ),
                 ))
             }
         }
     }
-    Ok(out)
+    Ok((out, hotpatch))
 }
 
 // ------------------------------ the body facts walker ------------------------------
@@ -23797,6 +24062,7 @@ struct InterfaceMembers<'a> {
     foreign: HashMap<&'a str, Vec<&'a crate::interface::ForeignExport>>,
     evaluations: HashMap<&'a str, Vec<&'a String>>,
     upgrades: HashMap<&'a str, Vec<&'a crate::interface::UpgradeEvidence>>,
+    hotpatch: HashMap<&'a str, Vec<&'a crate::interface::HotpatchEntry>>,
     units: HashMap<&'a str, Vec<&'a UnitRec>>,
     laws: HashMap<&'a str, Vec<&'a crate::core::LawRow>>,
 }
@@ -23846,6 +24112,7 @@ impl<'a> InterfaceMembers<'a> {
         let foreign = group_interface_rows(checker.module_foreign.iter().map(|(home, row)| (home.as_str(), row)));
         let evaluations = group_interface_rows(checker.eval_sites.iter().map(|(home, row)| (home.as_str(), row)));
         let upgrades = group_interface_rows(checker.upgrade_evidence.iter().map(|(home, row)| (home.as_str(), row)));
+        let hotpatch = group_interface_rows(checker.hotpatch_entries.iter().map(|(home, row)| (home.as_str(), row)));
         let units = group_interface_rows(checker.units.iter().map(|unit| (unit.owner.as_str(), unit)));
         // Law instances can have qualified names. An interface previously
         // selected every law with its module as a dot-delimited prefix.
@@ -23853,7 +24120,7 @@ impl<'a> InterfaceMembers<'a> {
             law.instance.match_indices('.').map(move |(end, _)| (&law.instance[..end], law))
         }));
         Self { declared_names, instances, definitions, functions, signatures, fixities,
-            primitives, foreign, evaluations, upgrades, units, laws }
+            primitives, foreign, evaluations, upgrades, hotpatch, units, laws }
     }
 }
 
@@ -24342,6 +24609,7 @@ impl Checker {
             }
         }
         iface.upgrades.extend(members.upgrades.get(module).into_iter().flatten().map(|&row| row.clone()));
+        iface.hotpatch.extend(members.hotpatch.get(module).into_iter().flatten().map(|&row| row.clone()));
         // Parameter identity is part of the contract projection (module
         // parameters as module arguments): a parameterized module records
         // its parameter signatures, and instantiation is representation,

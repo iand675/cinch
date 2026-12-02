@@ -1090,10 +1090,9 @@ impl<'a> Parser<'a> {
         self.parse_term()
     }
 
-    /// `upgrade Old to New where { migrate = e; [related = e] }` and its
-    /// migration-free record-view form (runtime evolution specification
-    /// sections 2-3). The assignment block maps the reserved component
-    /// names `migrate` and `related` to their terms.
+    /// `upgrade Old to New where { migrate = e; [rollback = e]; [related = e]; [strategy = "..."] }`
+    /// and its migration-free record-view form (runtime evolution specification
+    /// sections 2-5, 10).
     fn parse_upgrade(&mut self) -> Result<Decl> {
         let span = self.expect(&Tok::Upgrade, "`upgrade`")?.span;
         let old = self.parse_con_path()?;
@@ -1101,7 +1100,9 @@ impl<'a> Parser<'a> {
         let new = self.parse_con_path()?;
         self.expect(&Tok::Where, "`where` opening the upgrade's components")?;
         let mut migrate: Option<Term> = None;
+        let mut rollback: Option<Term> = None;
         let mut related: Option<Term> = None;
+        let mut strategy: Option<String> = None;
         let items = self.parse_block_items("the upgrade's components", |p| {
             let name_span = p.peek().span;
             let name = match p.peek_tok().clone() {
@@ -1111,7 +1112,7 @@ impl<'a> Parser<'a> {
                 }
                 t => {
                     return Err(p.err(format!(
-                        "expected an upgrade component (`migrate` or `related`), found {}",
+                        "expected an upgrade component (`migrate`, `rollback`, `related`, or `strategy`), found {}",
                         describe(&t)
                     )))
                 }
@@ -1128,17 +1129,47 @@ impl<'a> Parser<'a> {
                     }
                     migrate = Some(tm);
                 }
+                "rollback" => {
+                    if rollback.is_some() {
+                        return Err(Error::at(name_span, "duplicate `rollback` component in an upgrade"));
+                    }
+                    rollback = Some(tm);
+                }
                 "related" => {
                     if related.is_some() {
                         return Err(Error::at(name_span, "duplicate `related` component in an upgrade"));
                     }
                     related = Some(tm);
                 }
+                "strategy" => {
+                    if strategy.is_some() {
+                        return Err(Error::at(name_span, "duplicate `strategy` component in an upgrade"));
+                    }
+                    match tm {
+                        Term::Str(s, _) => {
+                            if !matches!(s.as_str(), "drain" | "coexist" | "checkpoint") {
+                                return Err(Error::at(
+                                    name_span,
+                                    format!(
+                                        "unknown upgrade strategy `{s}`; expected `drain`, `coexist`, or `checkpoint`"
+                                    ),
+                                ));
+                            }
+                            strategy = Some(s);
+                        }
+                        _ => {
+                            return Err(Error::at(
+                                name_span,
+                                "upgrade `strategy` must be a string literal (`\"drain\"`, `\"coexist\"`, or `\"checkpoint\"`)",
+                            ));
+                        }
+                    }
+                }
                 other => {
                     return Err(Error::at(
                         name_span,
                         format!(
-                            "`{other}` is not an upgrade component; expected `migrate` or `related`"
+                            "`{other}` is not an upgrade component; expected `migrate`, `rollback`, `related`, or `strategy`"
                         ),
                     ))
                 }
@@ -1148,7 +1179,9 @@ impl<'a> Parser<'a> {
             old,
             new,
             migrate,
+            rollback,
             related,
+            strategy,
             span,
         }))
     }
@@ -4890,6 +4923,9 @@ fn resolve_module_decl(d: &mut Decl, fix: &FixityTable) -> Result<()> {
         Decl::Upgrade(u) => {
             if let Some(m) = &mut u.migrate {
                 resolve_term(m, fix)?;
+            }
+            if let Some(rb) = &mut u.rollback {
+                resolve_term(rb, fix)?;
             }
             if let Some(r) = &mut u.related {
                 resolve_term(r, fix)?;

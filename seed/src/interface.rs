@@ -848,6 +848,33 @@ pub struct UpgradeEvidence {
     pub added: Vec<(String, String)>,
     /// Incompatible (retyped) fields the migration covers.
     pub retyped: Vec<String>,
+    /// Removed fields covered by the migration.
+    pub removed: Vec<String>,
+    /// Whether an authorized linear rollback (`New %1 -> Old`) was verified.
+    pub rollback: bool,
+    /// Optional activation strategy (`"drain"`, `"coexist"`, `"checkpoint"`).
+    pub strategy: Option<String>,
+    /// Local or qualified symbol name of the migration function, when named.
+    pub migrate_symbol: Option<String>,
+    /// Local or qualified symbol name of the rollback function, when named.
+    pub rollback_symbol: Option<String>,
+}
+
+/// One registered `#[hotpatch]` declaration in a module's interface contract.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub struct HotpatchEntry {
+    /// `"module"`, `"fn"`, or `"state"`.
+    pub kind: String,
+    /// Local name (or module name for `"module"`).
+    pub name: String,
+    /// Logical hotpatch slot or C export symbol name.
+    pub slot: String,
+    /// Optional activation strategy (`"drain"`, `"coexist"`, `"checkpoint"`).
+    pub strategy: Option<String>,
+    /// Optional schema representation id (`state = N`).
+    pub state_repr: Option<u64>,
+    /// Optional explicit revision number (`version = N`).
+    pub version: Option<u64>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -892,6 +919,8 @@ pub struct Iface {
     /// Schema compatibility evidence from the module's checked `upgrade`
     /// declarations (runtime evolution specification section 11).
     pub upgrades: Vec<UpgradeEvidence>,
+    /// Registered `#[hotpatch]` declarations (module, entry points, state schemas).
+    pub hotpatch: Vec<HotpatchEntry>,
     /// The module's instantiation units (representation; excluded from
     /// the contract hash).
     pub units: Vec<UnitExport>,
@@ -922,6 +951,7 @@ impl Iface {
             laws: Vec::new(),
             prim_proofs: Vec::new(),
             upgrades: Vec::new(),
+            hotpatch: Vec::new(),
             units: Vec::new(),
         }
     }
@@ -1195,7 +1225,7 @@ impl Iface {
                 JsonValue::arr(&ups, |u| {
                     let mut added = u.added.clone();
                     added.sort();
-                    JsonValue::obj([
+                    let mut fields: Vec<(&str, JsonValue)> = vec![
                         ("old", (&u.old).into()),
                         ("new", (&u.new).into()),
                         ("migrated", u.migrated.into()),
@@ -1206,7 +1236,28 @@ impl Iface {
                             }),
                         ),
                         ("retyped", sorted(&u.retyped).into()),
-                    ])
+                    ];
+                    if !u.removed.is_empty() {
+                        fields.push(("removed", sorted(&u.removed).into()));
+                    }
+                    if u.rollback {
+                        fields.push(("rollback", true.into()));
+                    }
+                    if let Some(strat) = &u.strategy {
+                        fields.push(("strategy", strat.into()));
+                    }
+                    if let Some(sym) = &u.migrate_symbol {
+                        fields.push(("migrate_symbol", sym.into()));
+                    }
+                    if let Some(sym) = &u.rollback_symbol {
+                        fields.push(("rollback_symbol", sym.into()));
+                    }
+                    JsonValue::Obj(
+                        fields
+                            .into_iter()
+                            .map(|(k, v)| (k.to_string(), v))
+                            .collect(),
+                    )
                 }),
             ),
             // The module's instantiation units (module parameters as
@@ -1280,6 +1331,34 @@ impl Iface {
                         ("tier", (&p.tier).into()),
                         ("tcb", sorted(&p.tcb).into()),
                     ])
+                }),
+            ));
+        }
+        let hotpatch = ordered(&self.hotpatch);
+        if !hotpatch.is_empty() {
+            doc_fields.push((
+                "hotpatch",
+                JsonValue::arr(&hotpatch, |h| {
+                    let mut fields: Vec<(&str, JsonValue)> = vec![
+                        ("kind", (&h.kind).into()),
+                        ("name", (&h.name).into()),
+                        ("slot", (&h.slot).into()),
+                    ];
+                    if let Some(s) = &h.strategy {
+                        fields.push(("strategy", s.into()));
+                    }
+                    if let Some(r) = h.state_repr {
+                        fields.push(("state_repr", r.into()));
+                    }
+                    if let Some(v) = h.version {
+                        fields.push(("version", v.into()));
+                    }
+                    JsonValue::Obj(
+                        fields
+                            .into_iter()
+                            .map(|(k, v)| (k.to_string(), v))
+                            .collect(),
+                    )
                 }),
             ));
         }
@@ -1668,13 +1747,64 @@ impl Iface {
                 let field = entry.as_object().map_err(|_| ParseError("upgrade added".into()))?;
                 added.push((field_str(field, "name")?, field_str(field, "type")?));
             }
+            let removed = match o.get("removed") {
+                Some(_) => field_list(o, "removed")?,
+                None => Vec::new(),
+            };
+            let rollback = match o.get("rollback") {
+                Some(v) => v.as_bool()?,
+                None => false,
+            };
+            let strategy = match o.get("strategy") {
+                Some(v) => Some(v.as_str()?.to_string()),
+                None => None,
+            };
+            let migrate_symbol = match o.get("migrate_symbol") {
+                Some(v) => Some(v.as_str()?.to_string()),
+                None => None,
+            };
+            let rollback_symbol = match o.get("rollback_symbol") {
+                Some(v) => Some(v.as_str()?.to_string()),
+                None => None,
+            };
             upgrades.push(UpgradeEvidence {
                 old: field_str(o, "old")?,
                 new: field_str(o, "new")?,
                 migrated: field_bool(o, "migrated")?,
                 added,
                 retyped: field_list(o, "retyped")?,
+                removed,
+                rollback,
+                strategy,
+                migrate_symbol,
+                rollback_symbol,
             });
+        }
+        let mut hotpatch = Vec::new();
+        if let Some(hp_val) = obj.get("hotpatch") {
+            for item in hp_val.as_array()? {
+                let o = item.as_object().map_err(|_| ParseError("hotpatch entry".into()))?;
+                let strategy = match o.get("strategy") {
+                    Some(v) => Some(v.as_str()?.to_string()),
+                    None => None,
+                };
+                let state_repr = match o.get("state_repr") {
+                    Some(v) => Some(v.as_num()?),
+                    None => None,
+                };
+                let version = match o.get("version") {
+                    Some(v) => Some(v.as_num()?),
+                    None => None,
+                };
+                hotpatch.push(HotpatchEntry {
+                    kind: field_str(o, "kind")?,
+                    name: field_str(o, "name")?,
+                    slot: field_str(o, "slot")?,
+                    strategy,
+                    state_repr,
+                    version,
+                });
+            }
         }
         let mut units = Vec::new();
         for item in get("units")?.as_array()? {
@@ -1756,6 +1886,7 @@ impl Iface {
             laws,
             prim_proofs,
             upgrades,
+            hotpatch,
             units,
         })
     }
@@ -2951,8 +3082,16 @@ mod tests {
     fn rejects_incomplete_current_schema_contracts() {
         let mut iface = sample();
         iface.upgrades.push(UpgradeEvidence {
-            old: "A".into(), new: "B".into(), migrated: false,
-            added: Vec::new(), retyped: Vec::new(),
+            old: "A".into(),
+            new: "B".into(),
+            migrated: false,
+            added: Vec::new(),
+            retyped: Vec::new(),
+            removed: Vec::new(),
+            rollback: false,
+            strategy: None,
+            migrate_symbol: None,
+            rollback_symbol: None,
         });
         let text = iface.to_json();
         let mut parser = JsonParser { b: text.as_bytes(), i: 0 };

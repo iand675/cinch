@@ -1,0 +1,16 @@
+-- Intentionally invalid V3 schema: drops `tax-bps` without providing a linear
+-- `migrate :: PricingConfigV2 %1 -> PricingConfigV3` function.
+-- `cinch check` and `cinch hotpatch verify` MUST reject this file!
+#[hotpatch(strategy = "drain", version = 3)]
+module Pricing where
+  #[hotpatch(state = 2)]
+  record PricingConfigV2 where
+    tax-bps :: I64
+    loyalty-bps :: I64
+
+  #[hotpatch(state = 3)]
+  record PricingConfigV3 where
+    loyalty-bps :: I64
+
+  upgrade PricingConfigV2 to PricingConfigV3 where
+    related = PricingConfigV2

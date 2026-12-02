@@ -1033,6 +1033,8 @@ module Cinch.Check where
     DContract s keyword name subject clauses -> fail s "a temporal contract needs the checked write log of the definition it names"
     DMachine s name syntax -> fail s "a state machine declaration requires full temporal elaboration"
     DRefines s concrete syntax -> fail s "a refinement declaration requires full temporal elaboration"
+    DUpgrade s syntax -> fail s "an upgrade declaration requires full typed elaboration"
+    DHotpatch s hspec -> (case hspec of Ok value -> []; Err message -> fail s message)
     -- A target-selected declaration is checked as the declaration it wraps.
     -- Pruning against the active profile happens before this rung sees it,
     -- so a clause that survived here is one the build satisfies.

@@ -190,3 +190,15 @@ D-numbers) that amend or interpret this chapter's normative text.
 - **Cinch naming (D278-D281), 2026-10-28.** The language is Cinch:
   sources `.cinch`, interfaces `.cinchif`, runtime externs `cinch_*`;
   artifact names in this chapter read with those names.
+- **Live hotpatching registration, rollback, `Effect.Evolution`, and `cinch hotpatch` CLI, 2026-12-02.**
+  `#[hotpatch]` registers module-level activation strategy/version, state
+  representation IDs (`#[hotpatch(state = N)]`), and non-inlined entry slots
+  (`#[hotpatch(slot = "...")]`, automatically enforcing `#[inline(never)]`) in
+  `.cinchif` and `iface_hash`. `upgrade Old to New` additionally checks
+  optional linear `rollback :: New %1 -> Old` (§10), `strategy = "drain" | "coexist" | "checkpoint"`,
+  and field removals (refusing removal without migration). The runtime
+  (`cinch_evo_*`) and stdlib (`Effect.Evolution`) load versioned shared
+  libraries via `RTLD_NOW | RTLD_LOCAL`, execute compiled migration and
+  rollback callbacks atomically on activation/rollback, enforce `drain`
+  quiescence, retain retired libraries until `live == 0`, and poll atomic
+  `.hotpatch.json` manifests produced by `cinch hotpatch inspect|verify|bundle|watch|rollback`.

@@ -597,6 +597,8 @@ module Cinch.Infer where
       DContract s keyword name subject clauses -> True
       DMachine s name syntax -> True
       DRefines s concrete syntax -> True
+      DUpgrade s syntax -> True
+      DHotpatch s hspec -> True
       DExternal s name kind (Some ty) metadata -> needs-type ty || (case resolved-text metadata of Some text -> True; other -> False)
       DFun s name clauses -> clauses-need clauses
       other -> False) || needs-decls rest
@@ -5378,10 +5380,12 @@ module Cinch.Infer where
     DUnrollHint s name hint -> (env, case hint of Ok value -> st; Err message -> add-error s message st)
     DTestAttr s name tspec -> (env, case tspec of Ok value -> st; Err message -> add-error s message st)
     DBenchAttr s name bspec -> (env, case bspec of Ok value -> st; Err message -> add-error s message st)
-    -- Temporal contracts, machines, and refinements bind no value and run after bodies check.
+    -- Temporal contracts, machines, refinements, upgrades, and hotpatch markers bind no value and run after bodies check.
     DContract s keyword name subject clauses -> (env, st)
     DMachine s name syntax -> (env, st)
     DRefines s concrete syntax -> (env, st)
+    DUpgrade s syntax -> (env, st)
+    DHotpatch s hspec -> (env, case hspec of Ok value -> st; Err message -> add-error s message st)
     other -> (env, add-error (decl-span d) (unsupported-decl d) st)
   elaborate-prim-uses :: List (String, Kind) -> TypeContext -> List (String, TypeExpr) -> Store -> (List (String, Scheme), Store)
   elaborate-prim-uses classes kinds entries st = case entries of
@@ -13943,11 +13947,14 @@ module Cinch.Infer where
       (True, other) -> descriptions
       other -> []) in
     let (temporal-rows, temporal-store) = check-temporal-contracts home classes linked-kinds families env ds core datas instances todo-store in
+    let upgrade-store = case store-errors temporal-store of
+          [] -> check-upgrade-declarations linked-kinds env ds temporal-store
+          other -> temporal-store in
     -- Checked Core retains contextual phantom regions. Source provenance retains
     -- the defining header, so a later value signature cannot rewrite an export.
-    let (exports, export-store) = case store-errors temporal-store of
-          [] -> checked-export-declarations word-bits datas ds ds classes linked-kinds core temporal-store
-          other -> ([], temporal-store) in
+    let (exports, export-store) = case store-errors upgrade-store of
+          [] -> checked-export-declarations word-bits datas ds ds classes linked-kinds core upgrade-store
+          other -> ([], upgrade-store) in
     if retain then
       Elaboration (store-errors export-store) (exports <> finish-bindings export-store env) (contexts ds) core datas effects
         (CoreClassContext classes retained-classes) instances unkinded law-observations rewrites temporal-rows (linked-kinds.family-context) proof-todo-rows (store-proof-goals export-store)
@@ -16426,3 +16433,88 @@ module Cinch.Infer where
     if verdict-verified verdict then
       (Some (TemporalRow (definition.name) name (contract-kind-keyword kind) formula assumptions (verdict-message verdict)), st)
     else (None, add-error s (verdict-message verdict) st)
+
+  -- Check `upgrade Old to New where { ... }` declarations (runtime evolution
+  -- specification sections 2-3, 10).
+  check-upgrade-declarations :: TypeContext -> List CheckedBinding -> List Decl -> Store -> Store
+  check-upgrade-declarations kinds env decls st = case decls of
+    [] -> st
+    (DUpgrade sp syn) : rest ->
+      check-upgrade-declarations kinds env rest (check-one-upgrade kinds env sp syn st)
+    other : rest -> check-upgrade-declarations kinds env rest st
+
+  upgrade-record-info :: TypeContext -> List CheckedBinding -> Store -> String -> Option (List (String, UType), UType)
+  upgrade-record-info kinds env st sym = case hash-map-lookup sym (context-records kinds) of
+    None -> None
+    Some (RecordShape name fields observations) ->
+      case lookup-binding (record-storage-name (has-observations observations) sym) env of
+        None -> None
+        Some ctor-binding ->
+          let ctor-ty = normalize st (scheme-body (checked-scheme ctor-binding)) in
+          case record-typed-fields fields (domains ctor-ty) of
+            Some typed -> Some (typed, result-type ctor-ty)
+            None -> None
+
+  upgrade-component-ty :: List CheckedBinding -> Store -> Span -> String -> Expr -> Result String UType
+  upgrade-component-ty env st sp what expr = case expr of
+    EVar _ name -> case lookup-binding name env of
+      Some binding -> Ok (normalize st (scheme-body (checked-scheme binding)))
+      None -> Err (string-concat-all ["unknown ", what, " function ", diagnostic-member-name name])
+    other -> Err (string-concat-all ["the ", what, " component must name a function"])
+
+  upgrade-is-linear-arrow :: UType -> UType -> UType -> Bool
+  upgrade-is-linear-arrow dom cod actual = case actual of
+    UUsageArrow UsageOne (UFun d c) -> same-shape dom d && same-shape cod c
+    UUsageArrow UsageOne (UFunEff d (URow UEnd) c) -> same-shape dom d && same-shape cod c
+    other -> False
+
+  upgrade-retyped-fields :: List (String, UType) -> List (String, UType) -> List String
+  upgrade-retyped-fields old-fields new-fields = case new-fields of
+    [] -> []
+    (name, new-ty) : rest ->
+      let more = upgrade-retyped-fields old-fields rest in
+      case lookup-typed-field name old-fields of
+        Some old-ty -> if same-shape old-ty new-ty then more else name : more
+        None -> more
+
+  upgrade-removed-fields :: List (String, UType) -> List (String, UType) -> List String
+  upgrade-removed-fields old-fields new-fields = case old-fields of
+    [] -> []
+    (name, old-ty) : rest ->
+      let more = upgrade-removed-fields rest new-fields in
+      case lookup-typed-field name new-fields of
+        Some _ -> more
+        None -> name : more
+
+  check-one-upgrade :: TypeContext -> List CheckedBinding -> Span -> UpgradeSyntax -> Store -> Store
+  check-one-upgrade kinds env sp syn st = case syn of
+    MkUpgradeSyntax old-sym new-sym mig-opt rb-opt rel-opt strat-opt ->
+      let old-short = diagnostic-member-name old-sym in
+      let new-short = diagnostic-member-name new-sym in
+      case (upgrade-record-info kinds env st old-sym, upgrade-record-info kinds env st new-sym) of
+        (Some (old-fields, old-res), Some (new-fields, new-res)) ->
+          let retyped = upgrade-retyped-fields old-fields new-fields in
+          let removed = upgrade-removed-fields old-fields new-fields in
+          let st1 = (case rb-opt of
+            None -> st
+            Some rb-expr -> case upgrade-component-ty env st sp "rollback" rb-expr of
+              Err msg -> add-error sp msg st
+              Ok actual-rb ->
+                if upgrade-is-linear-arrow new-res old-res actual-rb then st
+                else
+                  let expected-rb = UUsageArrow UsageOne (UFun new-res old-res) in
+                  add-error sp (string-concat-all ["the rollback must have type `", display-type-text expected-rb, "`, but it is declared `", display-type-text actual-rb, "` (runtime evolution specification section 10)"]) st) in
+          (case mig-opt of
+            Some mig-expr -> case upgrade-component-ty env st1 sp "migrate" mig-expr of
+              Err msg -> add-error sp msg st1
+              Ok actual-mig ->
+                if upgrade-is-linear-arrow old-res new-res actual-mig then st1
+                else
+                  let expected-mig = UUsageArrow UsageOne (UFun old-res new-res) in
+                  add-error sp (string-concat-all ["the migration must have type `", display-type-text expected-mig, "`, but it is declared `", display-type-text actual-mig, "` (runtime evolution specification section 3)"]) st1
+            None -> case retyped of
+              f : _ -> add-error sp (string-concat-all ["incompatible field change `", f, "` in the evolution of ", old-short, " to ", new-short, " needs a migration (runtime evolution specification section 2)"]) st1
+              [] -> case removed of
+                f : _ -> add-error sp (string-concat-all ["incompatible field removal `", f, "` in the evolution of ", old-short, " to ", new-short, " needs a migration (runtime evolution specification section 2)"]) st1
+                [] -> st1)
+        other -> add-error sp (string-concat-all ["upgrade requires record types: `", old-short, "` and `", new-short, "`"]) st

@@ -112,6 +112,18 @@ mod c {
         pub(super) fn atexit(f: extern "C" fn()) -> i32;
         pub(super) fn dlopen(path: *const u8, mode: i32) -> *mut c_void;
         pub(super) fn dlsym(handle: *mut c_void, symbol: *const u8) -> *mut c_void;
+        pub(super) fn dlclose(handle: *mut c_void) -> i32;
+        pub(super) fn kqueue() -> i32;
+        pub(super) fn kevent(
+            kq: i32,
+            changelist: *const super::Kevent,
+            nchanges: i32,
+            eventlist: *mut super::Kevent,
+            nevents: i32,
+            timeout: *const super::Timespec,
+        ) -> i32;
+        pub(super) fn pipe(fds: *mut i32) -> i32;
+        pub(super) fn fcntl(fd: i32, cmd: i32, ...) -> i32;
         pub(super) fn sysctlbyname(
             name: *const u8,
             oldp: *mut c_void,
@@ -367,13 +379,26 @@ pub(crate) fn ioctl(fd: i64, request: u64, arg: *const u8) -> (i64, i64) {
 
 /// `RTLD_LAZY | RTLD_GLOBAL` on Darwin (`0x1 | 0x8`).
 const RTLD_LAZY_GLOBAL: i32 = 0x1 | 0x8;
+/// `RTLD_NOW | RTLD_LOCAL` on Darwin (`0x2 | 0x4`).
+const RTLD_NOW_LOCAL: i32 = 0x2 | 0x4;
 
 pub(crate) fn dlopen(path_nul: &[u8]) -> *mut c_void {
     unsafe { c::dlopen(path_nul.as_ptr(), RTLD_LAZY_GLOBAL) }
 }
 
+pub(crate) fn dlopen_local(path_nul: &[u8]) -> *mut c_void {
+    unsafe { c::dlopen(path_nul.as_ptr(), RTLD_NOW_LOCAL) }
+}
+
 pub(crate) fn dlsym(handle: *mut c_void, sym_nul: &[u8]) -> *mut c_void {
     unsafe { c::dlsym(handle, sym_nul.as_ptr()) }
+}
+
+pub(crate) fn dlclose(handle: *mut c_void) -> i32 {
+    if handle.is_null() {
+        return 0;
+    }
+    unsafe { c::dlclose(handle) }
 }
 
 /// Query a boolean `sysctlbyname` flag (`i32 != 0`) using a NUL-terminated name.
@@ -391,3 +416,97 @@ pub(crate) fn sysctl_flag_nul(name_nul: &[u8]) -> bool {
     };
     rc == 0 && val != 0
 }
+
+// ---------------------------------------------------------------------------
+// File watching (kqueue EVFILT_VNODE + non-blocking wakeup pipe)
+// ---------------------------------------------------------------------------
+
+/// `O_EVTONLY` on Darwin: open a vnode solely for event notifications so
+/// watching a directory does not block unmount or consume extra locks.
+const O_EVTONLY: i32 = 0x8000;
+const F_SETFD: i32 = 2;
+const FD_CLOEXEC: i32 = 1;
+const F_GETFL: i32 = 3;
+const F_SETFL: i32 = 4;
+const O_NONBLOCK: i32 = 0x0004;
+
+/// Darwin `struct kevent`.
+#[repr(C)]
+#[derive(Copy, Clone, Default)]
+pub(crate) struct Kevent {
+    pub ident: usize,
+    pub filter: i16,
+    pub flags: u16,
+    pub fflags: u32,
+    pub data: isize,
+    pub udata: *mut c_void,
+}
+
+/// Darwin `struct timespec`.
+#[repr(C)]
+#[derive(Copy, Clone)]
+pub(crate) struct Timespec {
+    pub tv_sec: isize,
+    pub tv_nsec: isize,
+}
+
+pub(crate) fn kqueue_create() -> (i64, i64) {
+    let (fd, err) = pair(i64::from(unsafe { c::kqueue() }));
+    if fd >= 0 {
+        unsafe {
+            c::fcntl(fd as i32, F_SETFD, FD_CLOEXEC);
+        }
+    }
+    (fd, err)
+}
+
+pub(crate) fn kevent_wait(
+    kq: i64,
+    changes: &[Kevent],
+    events: &mut [Kevent],
+    timeout_ms: Option<u64>,
+) -> (i64, i64) {
+    let ts = timeout_ms.map(|ms| Timespec {
+        tv_sec: (ms / 1000) as isize,
+        tv_nsec: ((ms % 1000) * 1_000_000) as isize,
+    });
+    let ts_ptr = match &ts {
+        Some(t) => t as *const Timespec,
+        None => std::ptr::null(),
+    };
+    pair(i64::from(unsafe {
+        c::kevent(
+            kq as i32,
+            changes.as_ptr(),
+            changes.len() as i32,
+            events.as_mut_ptr(),
+            events.len() as i32,
+            ts_ptr,
+        )
+    }))
+}
+
+pub(crate) fn open_evtonly(path_nul: &[u8]) -> (i64, i64) {
+    pair(i64::from(unsafe {
+        c::open(path_nul.as_ptr(), O_EVTONLY | O_CLOEXEC, 0i32)
+    }))
+}
+
+pub(crate) fn pipe_nonblock() -> Result<(i64, i64), i64> {
+    let mut fds = [0i32; 2];
+    let (r, e) = pair(i64::from(unsafe { c::pipe(fds.as_mut_ptr()) }));
+    if r < 0 {
+        return Err(e);
+    }
+    for &fd in &fds {
+        unsafe {
+            c::fcntl(fd, F_SETFD, FD_CLOEXEC);
+            let fl = c::fcntl(fd, F_GETFL);
+            if fl >= 0 {
+                c::fcntl(fd, F_SETFL, fl | O_NONBLOCK);
+            }
+        }
+    }
+    Ok((i64::from(fds[0]), i64::from(fds[1])))
+}
+

@@ -94,9 +94,60 @@ $ python3 -c 'import json; print(json.load(open("build/Main.cinchif"))["upgrades
 
 `added` lists the fields the migration produces, `retyped` lists the incompatible changes it covers, and `migrated` says a checked function did the mapping rather than a view. A representation-level change, such as a new `#[repr]` on a record, changes the layout that is part of the interface contract, so dependents checked against the old identity are stale and must be replaced.
 
-That is the whole of the migration story in this compiler. Retaining live frames, gating activation on a complete update set, and deoptimization exist in the Rust implementation and are exercised by tests, but the CLI exposes no service supervisor or update-package activation command.
+# Registering hotpatch support and shipping live updates
 
-<span class="support-tag support-tag--planned">Coming soon</span> **the user-facing update workflow.** The intended deployment shape, with complete update sets and activation, is described in [upgrades and temporal contracts](../reference/17-upgrades-and-temporal-contracts.md). Today you can check a migration, run it, and read its recorded evidence.
+A running host loads revised code and migrates live state in three steps:
+
+1. **Register hotpatch slots and state schemas in code** with `#[hotpatch]`, and declare checked `migrate :: Old %1 -> New` and optional `rollback :: New %1 -> Old` transitions in `upgrade`:
+
+```cinch
+#[hotpatch(strategy = "drain", version = 2)]
+module Counter where
+  #[hotpatch(state = 1)]
+  record StateV1 where
+    value :: I64
+
+  #[hotpatch(state = 2)]
+  record StateV2 where
+    base :: I64
+    delta :: I64
+
+  migrate-state :: StateV1 %1 -> StateV2
+  migrate-state s = StateV2 { base = s.value, delta = 0 }
+
+  rollback-state :: StateV2 %1 -> StateV1
+  rollback-state s = StateV1 { value = wrapping-add-i64 s.base s.delta }
+
+  upgrade StateV1 to StateV2 where
+    migrate = migrate-state
+    rollback = rollback-state
+    strategy = "drain"
+
+  #[hotpatch(slot = "counter_step")]
+  step :: I64 -> I64 -> I64
+  step packed inc = ...
+```
+
+2. **Inspect, verify, bundle, watch, and roll back via `cinch hotpatch`:**
+
+```sh
+cinch hotpatch inspect rev2/Counter.cinch
+cinch hotpatch verify rev1/Counter.cinch rev2/Counter.cinch
+cinch hotpatch bundle rev2/Counter.cinch --out-dir build/live \
+  --from rev1/Counter.cinch --from-repr 1 --state-repr 2 \
+  --migrate-symbol counter_migrate --rollback-symbol counter_rollback
+# Or continuously rebuild on save:
+cinch hotpatch watch Counter.cinch --out-dir build/live
+# And roll back atomically to the prior authorized revision:
+cinch hotpatch rollback build/live/Counter.hotpatch.json
+```
+
+3. **Poll and dispatch inside the host with `Effect.Evolution`:**
+
+`evo-watch-poll` reads the atomically swapped `.hotpatch.json`, loads the content-addressed shared library via `dlopen(..., RTLD_LOCAL)`, verifies target features and quiescence (`drain`), executes the compiled migration callback when `state_repr` changes, and publishes the new epoch. `evo-call-state` and `evo-call0..4` run inside frame guards so retired shared libraries stay mapped until every in-flight call finishes, and `evo-rollback` reverses to the previous authorized revision on demand.
+
+For complete runnable walkthroughs, see [`examples/hotpatch/`](../examples/hotpatch/README.md) (counter migration, pricing rules engine, protocol state machine, zero-click audio DSP) and [`examples/game-playground/`](../examples/game-playground/README.md) (live-hotpatchable OpenGL arena).
+
 
 # Temporal contracts
 

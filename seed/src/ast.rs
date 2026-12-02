@@ -1484,8 +1484,12 @@ pub struct UpgradeDecl {
     pub new: ConPath,
     /// The migration function `Old %1 -> New`, when this is a migration.
     pub migrate: Option<Term>,
+    /// Optional reverse migration function `New %1 -> Old` authorizing rollback.
+    pub rollback: Option<Term>,
     /// The state relation evidence, when supplied.
     pub related: Option<Term>,
+    /// Optional activation strategy (`"drain"`, `"coexist"`, or `"checkpoint"`).
+    pub strategy: Option<String>,
     pub span: Span,
 }
 
@@ -2080,6 +2084,9 @@ pub fn collect_decl_refs(d: &Decl, out: &mut Vec<RefSite>) {
             out.push(ref_of_path(RefKind::Type, &u.new.segments, u.new.span()));
             if let Some(m) = &u.migrate {
                 collect_term_refs(m, out);
+            }
+            if let Some(rb) = &u.rollback {
+                collect_term_refs(rb, out);
             }
             if let Some(r) = &u.related {
                 collect_term_refs(r, out);
@@ -3430,6 +3437,9 @@ fn hyg_decl_scoped(d: &Decl, cx: &mut HygCx, sc: &mut HygScope) -> Result<Decl> 
             if let Some(m) = &u.migrate {
                 u.migrate = Some(hyg_term(m, cx, sc)?);
             }
+            if let Some(rb) = &u.rollback {
+                u.rollback = Some(hyg_term(rb, cx, sc)?);
+            }
             if let Some(r) = &u.related {
                 u.related = Some(hyg_term(r, cx, sc)?);
             }
@@ -3930,6 +3940,7 @@ pub fn subst_holes_decl(d: &Decl, vals: &[Term]) -> Decl {
         Decl::Upgrade(u) => {
             let mut u = u.clone();
             u.migrate = u.migrate.as_ref().map(|t| subst_holes(t, vals));
+            u.rollback = u.rollback.as_ref().map(|t| subst_holes(t, vals));
             u.related = u.related.as_ref().map(|t| subst_holes(t, vals));
             Decl::Upgrade(u)
         }
@@ -4215,6 +4226,9 @@ fn collect_decl_holes(d: &mut Decl, holes: &mut Vec<HoleExpr>) {
         Decl::Upgrade(u) => {
             if let Some(m) = &mut u.migrate {
                 collect_template_holes_with_macros(m, holes, false);
+            }
+            if let Some(rb) = &mut u.rollback {
+                collect_template_holes_with_macros(rb, holes, false);
             }
             if let Some(r) = &mut u.related {
                 collect_template_holes_with_macros(r, holes, false);

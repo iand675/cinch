@@ -236,7 +236,7 @@ Every compile writes `build/` beside the entry file:
 
 Each compile also populates a per-user package store (`CINCH_STORE`, defaulting to `~/Library/Caches/cinch/store` on macOS or `$XDG_CACHE_HOME/cinch/store` / `~/.cache/cinch/store` on Linux). Writes stage into a temporary directory and swap atomically. Corrupt or incomplete entries are silently rebuilt on the next compile; `--rebuild` forces a rewrite.
 
-Batch CLI invocations currently recheck from source on each run; there is no `--watch` daemon. In-process incremental rechecking is used by `cinch repl` and `cinch lsp` (see [Chapter 18](18-artifacts-and-incremental.md)).
+For continuous reload-on-save workflows, use `cinch watch check|build|run|serve|query` (see [Chapter 32](32-file-watching.md)), which runs a Watchman-class kernel watcher (`inotify`/`kqueue`) and can directly drive the self-hosted compiler's resident incremental `--serve-stream` server. In-process incremental rechecking is also used by `cinch repl` and `cinch lsp` (see [Chapter 18](18-artifacts-and-incremental.md)).
 
 # Environment variables
 
@@ -255,8 +255,18 @@ Batch CLI invocations currently recheck from source on each run; there is no `--
 
 Runtime tuning variables (`CINCH_HEAP_LIMIT`, `CINCH_STACK_SIZE`, `CINCH_ALLOC_STATS`, `CINCH_LEAK_CHECK`, `CINCH_RC_DEBUG`) are read by compiled executables and forwarded unchanged by `cinch run`; see [Chapter 25](25-allocators.md#environment-variables).
 
+# Hotpatching and live migrations (`cinch hotpatch`)
+
+`cinch hotpatch` (alias `cinch upgrade`) inspects, verifies, bundles, watches, and rolls back modules registered with `#[hotpatch]` and `upgrade` (see [Chapter 17](17-upgrades-and-temporal-contracts.md)):
+
+- `cinch hotpatch inspect <file.cinch> [--json]` — report `#[hotpatch]` slots, state schemas, `upgrade`/`rollback` evidence, foreign C exports, and ABI layouts.
+- `cinch hotpatch verify <old.cinch> <new.cinch> [--json]` — verify slot compatibility, required linear migrations, rollback authorization, and dependent staleness.
+- `cinch hotpatch bundle <file.cinch> --out-dir <dir> [--from <old.cinch>] [--from-repr <N>] [--state-repr <N>] [--migrate-symbol <sym>] [--rollback-symbol <sym>] [--strategy drain|coexist|checkpoint]` — compile a content-addressed `.so`/`.dylib` and atomically publish `<dir>/<Module>.hotpatch.json`.
+- `cinch hotpatch watch <file.cinch> --out-dir <dir> [--interval-ms <N>]` — watch `<file.cinch>` on save and atomically swap the live manifest without breaking the active epoch on compile error.
+- `cinch hotpatch rollback <manifest.hotpatch.json> [--json]` — atomically restore the previous authorized revision from `<Module>.hotpatch.history.json`.
+
 # Current boundaries
 
 - **JIT**: Not compiled into the default binary; build with `cargo build --manifest-path seed/Cargo.toml --features jit`.
 - **Cross-target bundles**: <span class="support-tag support-tag--partial">Partial</span> `check`, `emit-ir`, and `emit-object` work for all five triples on any host; native cross `build` needs a target `--runtime-archive` and cross `CINCH_CLANG`, while `wasm32-unknown-unknown` builds its own runtime archive and runs under Node.
-- **Watch mode and bundle distribution**: <span class="support-tag support-tag--planned">Coming soon</span> No `--watch` CLI or distributable cross-target bundle packaging yet.
+- **Live hotpatch watch & native bundles**: Supported on native targets via `cinch hotpatch bundle|watch|rollback` and `Effect.Evolution`. Cross-target distributable bundles remain <span class="support-tag support-tag--planned">Coming soon</span>.

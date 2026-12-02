@@ -194,6 +194,8 @@ module Cinch.Incremental where
     DContract sp kind name def clauses -> True
     DMachine sp name syntax -> True
     DRefines sp concrete syntax -> True
+    DUpgrade sp syntax -> True
+    DHotpatch sp hspec -> True
     DStage sp inner -> True
     DGenerate sp inner -> True
     DStageLet sp e -> True
