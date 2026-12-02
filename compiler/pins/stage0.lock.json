@@ -1,11 +1,11 @@
 {
-  "commit": "fea4770c032f3f3a73a72190b596bd9f0ad41ad7",
-  "description": "ABI 10 seed with Effect.Allocator, global-allocator hooks, startup pools, and #[alloc(\"in-place\")].",
+  "commit": "3e3859b016b1e2c4871a809ff83440a9cd77ff5f",
+  "description": "ABI 10 seed with Effect.Allocator, Represent, Text.Scan, global-allocator hooks, startup pools, and #[alloc(\"in-place\")].",
   "patch": "compiler/seed/stage0.patch",
   "patch_sha256": "e6d92d662b708b720d4b30109f1bda620ec140f45f00928bd67aaa1e6054daf8",
-  "revision": "fea4770c032f3f3a73a72190b596bd9f0ad41ad7",
+  "revision": "3e3859b016b1e2c4871a809ff83440a9cd77ff5f",
   "runtime_abi": 10,
   "schema": 1,
-  "source_hash": "1fd7e9811de0bd3195c7802554a4041abe1c11e7fa2565d1b6aecf90cbd3f797",
-  "source_sha256": "1fd7e9811de0bd3195c7802554a4041abe1c11e7fa2565d1b6aecf90cbd3f797"
+  "source_hash": "97ff453fb6e3b62f95538f7526f15f7dfac2ac39440758d09ca227f3a89df131",
+  "source_sha256": "97ff453fb6e3b62f95538f7526f15f7dfac2ac39440758d09ca227f3a89df131"
 }

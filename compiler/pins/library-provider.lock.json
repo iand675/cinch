@@ -1,9 +1,9 @@
 {
-  "commit": "5eb26aa47b558f33e70cc56b0c6a50ff60384283",
-  "description": "ABI 10 packed provider with Effect.Allocator, global-allocator hooks, startup pools, and #[alloc(\"in-place\")].",
-  "revision": "5eb26aa47b558f33e70cc56b0c6a50ff60384283",
+  "commit": "3e3859b016b1e2c4871a809ff83440a9cd77ff5f",
+  "description": "ABI 10 packed provider with Effect.Allocator, Represent, Text.Scan, global-allocator hooks, startup pools, and #[alloc(\"in-place\")].",
+  "revision": "3e3859b016b1e2c4871a809ff83440a9cd77ff5f",
   "runtime_abi": 10,
   "schema": 1,
-  "source_hash": "912b5ddca9c03b7b730640c45d755dffa9ac9ccb88d68c064cdd117dd3842e8d",
-  "source_sha256": "912b5ddca9c03b7b730640c45d755dffa9ac9ccb88d68c064cdd117dd3842e8d"
+  "source_hash": "7f08643d414b4f5dcd4c19ed9df47142b7eb918d49321bbe03e2d0789cb1304a",
+  "source_sha256": "7f08643d414b4f5dcd4c19ed9df47142b7eb918d49321bbe03e2d0789cb1304a"
 }
