@@ -1,0 +1,589 @@
+/* Cinch WebGL2 + Web Audio WebAssembly Playground.
+   Inherits shell rules from base.css, platform.css, and platform-theme.css.
+   Reading surfaces adapt to light/dark themes; the instrument casing,
+   recessed WebGL2 bay, oscilloscope strip, and code well stay dark olive/ink. */
+
+.cinch-platform[data-section='playground'] .platform-header {
+  border-bottom: 0;
+}
+
+.playground-banner {
+  padding-bottom: 2.8rem;
+}
+
+.playground-banner h1 {
+  font-size: clamp(2.35rem, 6.2vw, 6.2rem);
+  line-height: 1.02;
+  max-width: 15ch;
+}
+
+.playground-banner > p {
+  max-width: 62ch;
+}
+
+.playground-content {
+  padding-top: 2.5rem;
+}
+
+/* Sketch selector rail: console keycaps, never browser tabs. */
+.playground-selector {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 0.85rem;
+  margin-bottom: 1.8rem;
+}
+
+.playground-key {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 0.35rem;
+  width: 100%;
+  padding: 1rem 1.15rem;
+  text-align: left;
+  border: 1px solid var(--platform-rule);
+  border-radius: 4px 26px 4px 4px;
+  background: var(--platform-control);
+  color: var(--platform-ink);
+  cursor: pointer;
+  transition: border-color 140ms ease, transform 120ms ease;
+}
+
+.playground-key:hover {
+  background: var(--platform-hover);
+  border-color: var(--platform-accent);
+}
+
+.playground-key:focus-visible {
+  outline: 2px solid var(--platform-accent);
+  outline-offset: 4px;
+}
+
+.playground-key[aria-pressed='true'] {
+  background: #272f21;
+  border-color: #f28c4c;
+  color: #eee6d5;
+}
+
+.playground-key-index {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  width: 100%;
+  color: var(--platform-accent);
+  font-size: var(--label);
+}
+
+.playground-key[aria-pressed='true'] .playground-key-index {
+  color: #ff9c5e;
+}
+
+.playground-key-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  border: 1px solid currentColor;
+}
+
+.playground-key[aria-pressed='true'] .playground-key-dot {
+  background: #ff8546;
+  border-color: #ff8546;
+}
+
+.playground-key strong {
+  font-family: var(--font-display);
+  font-weight: 400;
+  font-synthesis: none;
+  font-size: 1.2rem;
+  line-height: 1.15;
+}
+
+.playground-key small {
+  font-size: 0.78rem;
+  line-height: 1.45;
+  color: var(--platform-muted);
+}
+
+.playground-key[aria-pressed='true'] small {
+  color: #c2c6a6;
+}
+
+/* Main moulded instrument chassis. */
+.playground-deck {
+  display: grid;
+  grid-template-columns: minmax(0, 1.18fr) minmax(0, 0.82fr);
+  gap: 1.6rem;
+  align-items: start;
+}
+
+.playground-stage-bay {
+  background: #1d231a;
+  color: #eee6d5;
+  border: 1px solid #636b4e;
+  border-radius: 6px 40px 6px 6px;
+  padding: 1.35rem 1.45rem 1.45rem;
+  min-width: 0;
+  color-scheme: dark;
+}
+
+.playground-readout-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.65rem 1.2rem;
+  padding-bottom: 0.9rem;
+  margin-bottom: 1rem;
+  border-bottom: 1px solid #6e77564d;
+  color: #b7bc9c;
+  font-size: var(--label);
+}
+
+.playground-readout-group {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.9rem;
+}
+
+.playground-meter-wrap {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.5rem;
+}
+
+.playground-meter {
+  width: 68px;
+  height: 7px;
+  border-radius: 99px;
+  background: #131812;
+  border: 1px solid #565f44;
+  overflow: hidden;
+}
+
+.playground-meter-fill {
+  display: block;
+  height: 100%;
+  width: 4%;
+  background: #ff8546;
+  transition: width 70ms linear;
+}
+
+/* Recessed WebGL2 display well. */
+.playground-screen-frame {
+  position: relative;
+  border: 1px solid #5a6347;
+  border-radius: 4px 22px 4px 4px;
+  overflow: hidden;
+  background: #141913;
+}
+
+.playground-canvas {
+  display: block;
+  width: 100%;
+  aspect-ratio: 16 / 10;
+  background: #141913;
+  cursor: crosshair;
+  touch-action: none;
+}
+
+.playground-screen-caption {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  gap: 0.5rem 1rem;
+  padding: 0.6rem 0.95rem;
+  border-top: 1px solid #565f4466;
+  background: #171d15;
+  color: #adb392;
+  font-size: 0.74rem;
+}
+
+/* Live oscilloscope strip below the WebGL2 well. */
+.playground-scope-strip {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  align-items: center;
+  gap: 0.9rem;
+  margin-top: 0.95rem;
+  padding: 0.65rem 0.95rem;
+  border: 1px solid #50583f;
+  border-radius: 4px;
+  background: #151b13;
+}
+
+.playground-scope-label {
+  color: #a9b18e;
+  font-size: var(--label);
+  line-height: 1.5;
+  white-space: nowrap;
+}
+
+.playground-scope-label strong {
+  display: block;
+  color: #efad78;
+  font-weight: 500;
+}
+
+.playground-scope-canvas {
+  display: block;
+  width: 100%;
+  height: 52px;
+}
+
+/* Transport keycaps & audio controls. */
+.playground-transport {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.85rem;
+  margin-top: 1.15rem;
+  padding-top: 1rem;
+  border-top: 1px solid #6e77564d;
+}
+
+.playground-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.55rem;
+}
+
+.playground-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.45rem;
+  padding: 0.62rem 1.05rem;
+  border: 1px solid #747d5a;
+  border-radius: 4px 18px 4px 4px;
+  background: #283022;
+  color: #eee6d5;
+  font-family: var(--font-mono);
+  font-size: 0.74rem;
+  letter-spacing: 0.03em;
+  cursor: pointer;
+}
+
+.playground-btn:hover {
+  border-color: #f28c4c;
+  background: #313b29;
+}
+
+.playground-btn:focus-visible {
+  outline: 2px solid #f28c4c;
+  outline-offset: 3px;
+}
+
+.playground-btn--primary {
+  background: #f28c4c;
+  border-color: #f28c4c;
+  color: #1f1a13;
+  font-weight: 500;
+}
+
+.playground-btn--primary:hover {
+  background: #ffa064;
+  border-color: #ffa064;
+}
+
+.playground-btn--primary[aria-pressed='true'] {
+  background: #475436;
+  border-color: #c0c995;
+  color: #f2ead8;
+}
+
+.playground-volume {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.65rem;
+  color: #b7bc9c;
+  font-size: var(--label);
+}
+
+.playground-volume input[type='range'] {
+  width: 96px;
+  accent-color: #f28c4c;
+}
+
+/* Sketch parameter sliders. */
+.playground-params {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 0.9rem;
+  margin-top: 1rem;
+  padding-top: 1rem;
+  border-top: 1px solid #6e77564d;
+}
+
+.playground-param {
+  display: grid;
+  gap: 0.45rem;
+  padding: 0.75rem 0.85rem;
+  border: 1px solid #4d553d;
+  border-radius: 4px;
+  background: #171d15;
+}
+
+.playground-param-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: baseline;
+  gap: 0.5rem;
+  font-size: var(--label);
+}
+
+.playground-param-head label {
+  color: #c6c8ae;
+}
+
+.playground-param-head output {
+  color: #f2a46b;
+  font-family: var(--font-mono);
+}
+
+.playground-param input[type='range'] {
+  width: 100%;
+  accent-color: #f28c4c;
+  cursor: pointer;
+}
+
+.playground-status-line {
+  margin: 0.95rem 0 0;
+  color: #aeb592;
+  font-size: 0.78rem;
+  line-height: 1.55;
+}
+
+/* Right column: Cinch source & Wasm ABI inspector. */
+.playground-inspector {
+  display: grid;
+  gap: 1.15rem;
+  min-width: 0;
+}
+
+.playground-meta-plate {
+  padding: 1.25rem 1.35rem;
+  border: 1px solid var(--platform-rule);
+  border-radius: 4px 28px 4px 4px;
+  background: var(--platform-panel);
+}
+
+.playground-meta-plate h2 {
+  font-size: clamp(1.65rem, 2.5vw, 2.25rem);
+  line-height: 1.12;
+  margin: 0.45rem 0 0.65rem;
+}
+
+.playground-meta-plate p {
+  margin: 0;
+  color: var(--platform-secondary);
+  font-size: 0.92rem;
+  line-height: 1.72;
+}
+
+.playground-pipeline-tag {
+  display: inline-block;
+  margin-top: 0.85rem;
+  padding: 0.25rem 0.65rem;
+  border: 1px solid var(--platform-rule);
+  border-radius: 20px;
+  color: var(--platform-olive);
+  font-size: var(--label);
+}
+
+.playground-code-well {
+  background: #1b2218;
+  color: #e6deca;
+  border: 1px solid #636b4e;
+  border-radius: 4px 30px 4px 4px;
+  overflow: hidden;
+  color-scheme: dark;
+}
+
+.playground-code-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 1rem;
+  padding: 0.8rem 1.15rem;
+  border-bottom: 1px solid #6c75554d;
+  color: #b7bc9c;
+  font-size: var(--label);
+}
+
+.playground-code-well pre {
+  margin: 0;
+  padding: 1.05rem 1.15rem;
+  max-height: 410px;
+  overflow: auto;
+  font: 0.74rem/1.85 var(--font-mono);
+  tab-size: 2;
+}
+
+.playground-code-well .excerpt-type { color: #f1b580; }
+.playground-code-well .excerpt-keyword { color: #e89b64; }
+.playground-code-well .excerpt-comment { color: #9fa984; }
+.playground-code-well .excerpt-string,
+.playground-code-well .excerpt-number { color: #dae5ab; }
+
+.playground-abi-box {
+  padding: 1.05rem 1.2rem;
+  border: 1px solid var(--platform-rule);
+  border-radius: 4px 22px 4px 4px;
+  background: var(--platform-control);
+}
+
+.playground-abi-box h3 {
+  font-size: 1.15rem;
+  margin: 0.35rem 0 0.75rem;
+}
+
+.playground-abi-lists {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+  gap: 0.9rem;
+}
+
+.playground-abi-col > span {
+  display: block;
+  color: var(--platform-muted);
+  font-size: var(--label);
+  margin-bottom: 0.45rem;
+}
+
+.playground-abi-col ul {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.35rem;
+}
+
+.playground-abi-col li {
+  padding: 0.18rem 0.45rem;
+  border: 1px solid var(--platform-rule);
+  border-radius: 3px;
+  background: var(--platform-paper);
+  color: var(--platform-ink);
+  font-family: var(--font-mono);
+  font-size: 0.68rem;
+  overflow-wrap: anywhere;
+}
+
+/* Architecture notes section below the instrument. */
+.playground-architecture {
+  margin-top: 3.5rem;
+  padding-top: 2rem;
+  border-top: 3px double var(--platform-rule);
+}
+
+.playground-architecture > h2 {
+  font-size: clamp(2rem, 3.4vw, 3.1rem);
+  margin: 0.65rem 0 1.6rem;
+}
+
+.playground-spec-rows {
+  border-top: 1px solid var(--platform-rule);
+}
+
+.playground-spec-row {
+  display: grid;
+  grid-template-columns: 72px minmax(180px, 260px) minmax(0, 1fr);
+  gap: 1.4rem;
+  padding: 1.45rem 0;
+  border-bottom: 1px solid var(--platform-rule);
+  align-items: start;
+}
+
+.playground-spec-num {
+  display: grid;
+  place-items: center;
+  width: 36px;
+  height: 36px;
+  border: 1px solid var(--platform-rule);
+  border-radius: 50%;
+  color: var(--platform-accent);
+  font-size: var(--label);
+}
+
+.playground-spec-row h3 {
+  font-size: 1.35rem;
+  margin: 0;
+}
+
+.playground-spec-row p {
+  margin: 0;
+  color: var(--platform-secondary);
+  font-size: 0.94rem;
+  line-height: 1.8;
+  max-width: 68ch;
+}
+
+.playground-spec-row code {
+  font-family: var(--font-mono);
+  font-size: 0.84em;
+  color: var(--platform-accent);
+}
+
+.playground-build-box {
+  margin-top: 2rem;
+  padding: 1.3rem 1.45rem;
+  background: #232a1e;
+  color: #dfd0ae;
+  border: 1px solid #6b7355;
+  border-radius: 4px 28px 4px 4px;
+  overflow-x: auto;
+  color-scheme: dark;
+}
+
+.playground-build-box code {
+  font: 0.78rem/1.95 var(--font-mono);
+}
+
+@media (max-width: 1080px) {
+  .playground-selector {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .playground-deck {
+    grid-template-columns: 1fr;
+  }
+}
+
+@media (max-width: 760px) {
+  .cinch-platform .playground-banner h1 {
+    font-size: clamp(2.15rem, 9.2vw, 3.1rem);
+  }
+  .playground-selector {
+    grid-template-columns: 1fr;
+    gap: 0.6rem;
+  }
+  .playground-stage-bay {
+    padding: 1rem;
+    border-top-right-radius: 26px;
+  }
+  .playground-params {
+    grid-template-columns: 1fr;
+  }
+  .playground-abi-lists {
+    grid-template-columns: 1fr;
+  }
+  .playground-spec-row {
+    grid-template-columns: 1fr;
+    gap: 0.65rem;
+  }
+  .playground-scope-strip {
+    grid-template-columns: 1fr;
+    gap: 0.4rem;
+  }
+  .playground-code-well pre {
+    max-height: 300px;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .playground-key,
+  .playground-meter-fill {
+    transition: none;
+  }
+}

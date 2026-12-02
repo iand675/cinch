@@ -1,0 +1,8 @@
+[package]
+name = "cinch/webgl"
+version = "0.1.0"
+edition = "2026"
+description = "Type-safe WebGL2 bindings and JS host bridge for Cinch WebAssembly targets"
+
+[targets.wasm32]
+bridge = "js/cinch-webgl-bridge.mjs"

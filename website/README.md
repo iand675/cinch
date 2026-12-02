@@ -60,6 +60,18 @@ cd website && npm run verify:life
 
 Requires Clang 20+, `wasm-ld`, and Rust's `wasm32-wasip1` and `wasm32-unknown-unknown` targets (`CINCH_CLANG` and `CINCH_WASM_LD` can override tool paths).
 
+## Graphics & Sound Wasm Playground (`/playground/`)
+
+`/playground/` runs four compiled Cinch modules (`src/data/playground/*.cinch` → `public/playground/*.wasm`) driving browser WebGL2 shaders/VBOs (`cinch/webgl`) and sample-accurate AudioWorklet DSP + polyphonic Web Audio node graphs (`cinch/webaudio`).
+
+Rebuild and verify the checked-in `.wasm` sketches after changing any sketch or the `packages/webgl` / `packages/webaudio` libraries:
+
+```sh
+cd website
+npm run playground:build
+npm run verify:playground
+```
+
 ## Packages catalogue and nightly downloads
 
 - **`/packages/`:** statically generated at build time from `CINCH_CATALOGUE_REGISTRY` (default `http://127.0.0.1:8787`; pass `CINCH_CATALOGUE_OFFLINE=1` for an explicit offline build). Falls back to `src/data/catalogue-snapshot.json` when the registry is unreachable (refresh with `npm run catalogue:snapshot` after a live build; test end-to-end with `node scripts/verify-catalogue.mjs`). `.github/workflows/catalogue-refresh.yml` triggers the Vercel deploy hook daily.

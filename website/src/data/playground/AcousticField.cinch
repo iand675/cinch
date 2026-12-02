@@ -1,0 +1,96 @@
+-- 02 / ACOUSTIC FIELD — Chladni Standing-Wave Plate & Subtractive Synth
+-- Renders 2D standing-wave nodal lines in WebGL2 modulated by a live 64-bin
+-- audio scope uniform read back from the Web Audio analyser, driven by a
+-- dual-detuned sawtooth + harmonic drone synthesized in Cinch Wasm.
+module AcousticField where
+
+  import Prim.Machine
+  import Data.Machine
+  import Data.Float
+  import Data.Bytes
+  import WebGL
+  import WebAudio
+
+  quad-vert :: String
+  quad-vert =
+    "attribute vec2 a_pos; varying vec2 v_uv; void main() { v_uv = a_pos * 0.5 + 0.5; gl_Position = vec4(a_pos, 0.0, 1.0); }"
+
+  chladni-frag :: String
+  chladni-frag =
+    "precision highp float; varying vec2 v_uv; uniform vec2 u_res; uniform float u_time; uniform float u_p0; uniform float u_p1; uniform float u_p2; uniform float u_energy; uniform vec2 u_ptr; uniform float u_scope[64]; float chladni(vec2 p, float n, float m) { const float PI = 3.14159265; return cos(n * PI * p.x) * cos(m * PI * p.y) - cos(m * PI * p.x) * cos(n * PI * p.y); } void main() { vec2 p = (v_uv - 0.5) * 2.0; p.x *= u_res.x / max(u_res.y, 1.0); float r = length(p); float n = 2.0 + floor(u_p0 * 5.0 + 0.5) + 0.25 * sin(u_time * 0.45); float m = 3.0 + floor(u_p2 * 6.0 + 0.5) + 0.25 * cos(u_time * 0.37); vec2 pm = (u_ptr - 0.5) * 2.0; pm.x *= u_res.x / max(u_res.y, 1.0); vec2 q = p + 0.12 * (pm - p) * exp(-length(p - pm) * 2.5); float w1 = chladni(q * 0.65, n, m); float w2 = chladni(q * 0.65 + vec2(0.08 * sin(u_time * 0.6), 0.08 * cos(u_time * 0.5)), m, n + 1.0); float field = mix(w1, w2, 0.35 + 0.25 * u_p1); int idx = int(clamp(v_uv.x * 63.0, 0.0, 63.0)); float wave = 0.0; for (int i = 0; i < 64; i++) { if (i == idx) wave = u_scope[i]; } float nodal = exp(-abs(field) * (7.5 + u_p1 * 6.0)); float contour = smoothstep(0.84, 0.96, abs(sin(field * 6.0 + u_time * 0.8))); float plate = smoothstep(0.95, 0.91, r); vec3 charcoal = vec3(0.095, 0.112, 0.088); vec3 olive = vec3(0.24, 0.30, 0.20); vec3 moss = vec3(0.68, 0.74, 0.53); vec3 ivory = vec3(0.93, 0.90, 0.82); vec3 orange = vec3(0.98, 0.52, 0.26); vec3 col = mix(charcoal, olive, plate * 0.55); col += moss * contour * plate * 0.22; col = mix(col, mix(orange, ivory, 0.45 + u_energy * 0.8), nodal * plate); float scopeY = 0.14 + wave * 0.18; float scopeLine = exp(-abs(v_uv.y - scopeY) * 90.0); col = mix(col, ivory, scopeLine * 0.85); float rim = exp(-abs(r - 0.92) * 55.0); col += vec3(0.75, 0.72, 0.60) * rim * 0.45; gl_FragColor = vec4(col, 1.0); }"
+
+  -- Dual-detuned sawtooth + resonant lowpass approximation in Cinch Wasm.
+  fill-drone-pcm :: Bytes -> Nat -> Nat -> F64 -> F64 -> F64 -> F64 -> F64 -> F64 ->{Diverge} Unit
+  fill-drone-pcm buf i frames t0 dt base-hz cutoff detune lp-prev =
+    if i < frames then
+      let fi = nat-to-f64 i in
+      let t = add-f64 t0 (mul-f64 fi dt) in
+      let f1 = base-hz in
+      let f2 = mul-f64 base-hz (add-f64 1.0 detune) in
+      let f3 = mul-f64 base-hz 1.498307 in
+      let s1 = osc-saw (mul-f64 f1 t) in
+      let s2 = osc-saw (mul-f64 f2 t) in
+      let s3 = mul-f64 0.55 (osc-tri (mul-f64 f3 t)) in
+      let sub = mul-f64 0.5 (osc-sine (mul-f64 (mul-f64 base-hz 0.5) t)) in
+      let raw = mul-f64 0.28 (add-f64 (add-f64 s1 s2) (add-f64 s3 sub)) in
+      let alpha = clamp-f64 0.02 0.72 cutoff in
+      let filtered = add-f64 lp-prev (mul-f64 alpha (sub-f64 raw lp-prev)) in
+      let out = mul-f64 0.42 (soft-clip filtered) in
+      let _ = audio-write-f32 buf i (f64-to-f32 out) in
+      fill-drone-pcm buf (i + 1) frames t0 dt base-hz cutoff detune filtered
+    else ()
+
+  sketch-init :: Unit ->{Foreign, IO} U32
+  sketch-init _ =
+    let _p = gl-compile-program quad-vert chladni-frag in
+    1
+
+  sketch-render :: F32 -> F32 -> F32 -> F32 -> F32 -> F32 -> F32 -> I32 ->{Foreign, IO} Unit
+  sketch-render time _dt p0 p1 p2 ptr-x ptr-y _ptr-down =
+    let w = gl-viewport-width () in
+    let h = gl-viewport-height () in
+    let _ = gl-set-viewport (gl-viewport-rect 0 0 w h) in
+    let _ = gl-clear-frame (gl-rgba 0.095 0.112 0.088 1.0) in
+    let scope = bytes-new (64 * 4) in
+    let _ = audio-read-scope-bytes scope 64 in
+    let energy = audio-rms-energy () in
+    let prog = mk-webgl-program 1 in
+    let _ = gl-bind-program prog in
+    let _ = gl-set-uniform-vec2 (gl-uniform-loc prog "u_res") (gl-vec2 (i64-to-f32 (i32-to-i64 w)) (i64-to-f32 (i32-to-i64 h))) in
+    let _ = gl-set-uniform-f32 (gl-uniform-loc prog "u_time") time in
+    let _ = gl-set-uniform-f32 (gl-uniform-loc prog "u_p0") p0 in
+    let _ = gl-set-uniform-f32 (gl-uniform-loc prog "u_p1") p1 in
+    let _ = gl-set-uniform-f32 (gl-uniform-loc prog "u_p2") p2 in
+    let _ = gl-set-uniform-f32 (gl-uniform-loc prog "u_energy") energy in
+    let _ = gl-set-uniform-vec2 (gl-uniform-loc prog "u_ptr") (gl-vec2 ptr-x ptr-y) in
+    let _ = gl-set-uniform-f32-array (gl-uniform-loc prog "u_scope") scope 64 in
+    gl-draw-quad ()
+
+  sketch-audio :: U32 -> F32 -> U32 -> F32 -> F32 -> F32 ->{Foreign, IO, Diverge} Unit
+  sketch-audio frames sr start-sample p0 p1 p2 =
+    let count = u32-to-nat frames in
+    let buf = bytes-new (count * 4) in
+    let sr64 = f32-to-f64 sr in
+    let dt = div-f64 1.0 sr64 in
+    let t0 = div-f64 (i64-to-f64 (u32-to-i64 start-sample)) sr64 in
+    let base-hz = add-f64 65.4 (mul-f64 (f32-to-f64 p0) 155.0) in
+    let cutoff = add-f64 0.04 (mul-f64 (f32-to-f64 p1) 0.56) in
+    let detune = add-f64 0.002 (mul-f64 (f32-to-f64 p2) 0.028) in
+    let _ = fill-drone-pcm buf 0 count t0 dt base-hz cutoff detune 0.0 in
+    audio-submit-pcm-bytes buf frames
+
+  sketch-pulse :: F32 -> F32 -> F32 -> F32 -> F32 ->{Foreign, IO} Unit
+  sketch-pulse x y p0 p1 _p2 =
+    let base = add-f64 130.8 (mul-f64 (f32-to-f64 p0) 220.0) in
+    let harmonic = add-f64 1.0 (mul-f64 (floor-f64 (mul-f64 (f32-to-f64 x) 5.0)) 0.5) in
+    let cutoff = add-f64 500.0 (mul-f64 (add-f64 (f32-to-f64 p1) (f32-to-f64 y)) 2200.0) in
+    audio-trigger-note WaveSawtooth (f64-to-f32 (mul-f64 base harmonic)) 0.18 0.015 0.7 (f64-to-f32 cutoff)
+
+  sketch-reset :: Unit ->{Foreign, IO} Unit
+  sketch-reset _ = ()
+
+  foreign export ccall "sketch_init" sketch-init :: Unit ->{Foreign, IO} U32
+  foreign export ccall "sketch_render" sketch-render :: F32 -> F32 -> F32 -> F32 -> F32 -> F32 -> F32 -> I32 ->{Foreign, IO} Unit
+  foreign export ccall "sketch_audio" sketch-audio :: U32 -> F32 -> U32 -> F32 -> F32 -> F32 ->{Foreign, IO, Diverge} Unit
+  foreign export ccall "sketch_pulse" sketch-pulse :: F32 -> F32 -> F32 -> F32 -> F32 ->{Foreign, IO} Unit
+  foreign export ccall "sketch_reset" sketch-reset :: Unit ->{Foreign, IO} Unit

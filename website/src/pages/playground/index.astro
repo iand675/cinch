@@ -1,0 +1,631 @@
+---
+import PlatformLayout from '../../layouts/PlatformLayout.astro';
+import { playgroundSketches } from '../../lib/playground-sketches';
+import '../../styles/playground.css';
+
+const initial = playgroundSketches[0];
+---
+<PlatformLayout
+  title="Graphics & Sound Playground"
+  description="Interactive WebGL2 and Web Audio sketches compiled directly from Cinch to WebAssembly (wasm32-unknown-unknown)."
+  section="playground"
+  sample={false}
+>
+  <section class="platform-banner playground-banner">
+    <div class="platform-eyebrow mono">
+      <span>01 / WEBASSEMBLY INSTRUMENT</span>
+      <span>WEBGL2 · WEB AUDIO · WASM32</span>
+    </div>
+    <h1>Graphics and sound, compiled to WebAssembly.</h1>
+    <p>
+      Four Cinch modules compiled to freestanding <code>wasm32-unknown-unknown</code>. Each module drives WebGL2 shaders and dynamic vertex buffers alongside sample-accurate Cinch DSP and polyphonic Web Audio voices through thin JavaScript host bridges.
+    </p>
+  </section>
+
+  <section class="platform-content playground-content" data-playground>
+    <div class="playground-selector" role="group" aria-label="Select WebAssembly sketch">
+      {playgroundSketches.map((sketch, i) => (
+        <button
+          type="button"
+          class="playground-key"
+          data-sketch-btn={sketch.id}
+          aria-pressed={i === 0 ? 'true' : 'false'}
+        >
+          <span class="playground-key-index mono">
+            <span>{sketch.index} / {sketch.moduleName}</span>
+            <span class="playground-key-dot" aria-hidden="true"></span>
+          </span>
+          <strong>{sketch.title}</strong>
+          <small>{sketch.subtitle}</small>
+        </button>
+      ))}
+    </div>
+
+    <div class="playground-deck">
+      <div class="playground-stage-bay">
+        <div class="playground-readout-bar mono">
+          <div class="playground-readout-group">
+            <span data-pg-binary>{initial.wasmUrl.split('/').pop()}</span>
+            <span data-pg-size>LOADING…</span>
+            <span data-pg-gl>WEBGL</span>
+          </div>
+          <div class="playground-readout-group">
+            <span data-pg-fps>-- FPS</span>
+            <span class="playground-meter-wrap">
+              <span>RMS</span>
+              <span class="playground-meter" aria-hidden="true">
+                <span class="playground-meter-fill" data-pg-meter></span>
+              </span>
+            </span>
+          </div>
+        </div>
+
+        <div class="playground-screen-frame">
+          <canvas
+            class="playground-canvas"
+            data-pg-canvas
+            role="img"
+            aria-label={`${initial.title}: interactive WebGL2 viewport. Click or drag to interact.`}
+          ></canvas>
+          <div class="playground-screen-caption mono">
+            <span data-pg-hint>{initial.interactionHint}</span>
+            <span data-pg-audio-state>AUDIO MUTED</span>
+          </div>
+        </div>
+
+        <div class="playground-scope-strip">
+          <div class="playground-scope-label mono">
+            <span>SIGNAL SCOPE</span>
+            <strong data-pg-rate>48 kHz · PCM</strong>
+          </div>
+          <canvas
+            class="playground-scope-canvas"
+            data-pg-scope
+            aria-label="Live audio oscilloscope trace"
+          ></canvas>
+        </div>
+
+        <div class="playground-transport">
+          <div class="playground-actions">
+            <button
+              type="button"
+              class="playground-btn playground-btn--primary"
+              data-pg-audio
+              aria-pressed="false"
+            >
+              Enable Audio
+            </button>
+            <button type="button" class="playground-btn" data-pg-run aria-pressed="true">
+              Pause
+            </button>
+            <button type="button" class="playground-btn" data-pg-pulse>
+              Trigger Pulse
+            </button>
+            <button type="button" class="playground-btn" data-pg-reset>
+              Reset
+            </button>
+          </div>
+          <label class="playground-volume mono">
+            <span>GAIN</span>
+            <input
+              type="range"
+              min="0"
+              max="1"
+              step="0.01"
+              value="0.65"
+              data-pg-volume
+              aria-label="Master audio gain"
+            />
+          </label>
+        </div>
+
+        <div class="playground-params">
+          {initial.params.map((param, idx) => (
+            <div class="playground-param">
+              <div class="playground-param-head mono">
+                <label for={`pg-param-${idx}`} data-pg-param-label={idx}>{param.label}</label>
+                <output for={`pg-param-${idx}`} data-pg-param-val={idx}></output>
+              </div>
+              <input
+                id={`pg-param-${idx}`}
+                type="range"
+                min="0"
+                max="1"
+                step="0.005"
+                value={param.defaultValue}
+                data-pg-param={idx}
+              />
+            </div>
+          ))}
+        </div>
+
+        <p class="playground-status-line mono" data-pg-status role="status" aria-live="polite">
+          Loading compiled Cinch WebAssembly module…
+        </p>
+      </div>
+
+      <aside class="playground-inspector">
+        <div class="playground-meta-plate">
+          <span class="mono" data-pg-index>{initial.index} / {initial.moduleName}</span>
+          <h2 data-pg-title>{initial.title}</h2>
+          <p data-pg-desc>{initial.description}</p>
+          <span class="playground-pipeline-tag mono" data-pg-pipeline>{initial.pipeline}</span>
+        </div>
+
+        <div class="playground-code-well">
+          <div class="playground-code-head mono">
+            <span data-pg-code-label>{initial.moduleName}</span>
+            <span>CINCH → WASM32</span>
+          </div>
+          <pre><code data-pg-source>{initial.source}</code></pre>
+        </div>
+
+        <div class="playground-abi-box">
+          <span class="mono">INSPECTED WEBASSEMBLY INTERFACE</span>
+          <h3>Live module boundary</h3>
+          <div class="playground-abi-lists">
+            <div class="playground-abi-col">
+              <span class="mono">EXPORTED BY CINCH</span>
+              <ul data-pg-exports></ul>
+            </div>
+            <div class="playground-abi-col">
+              <span class="mono">HOST IMPORTS (env.*)</span>
+              <ul data-pg-imports></ul>
+            </div>
+          </div>
+        </div>
+      </aside>
+    </div>
+
+    <section class="playground-architecture">
+      <div class="section-rule mono">02 / HOW IT WORKS</div>
+      <h2>Two thin bridges. Zero browser runtime magic.</h2>
+      <div class="playground-spec-rows">
+        <div class="playground-spec-row">
+          <span class="playground-spec-num mono">01</span>
+          <h3><code>cinch/webgl</code></h3>
+          <p>
+            Declares region-indexed phantom handles (<code>WebGlProgram r</code>, <code>WebGlBuffer r ArrayBuffer</code>, <code>WebGlUniform ty</code>) and compiles vertex/fragment shaders or streams checked <code>Bytes</code> float buffers directly from Wasm linear memory into WebGL2 via <code>cinch-webgl-bridge.mjs</code>.
+          </p>
+        </div>
+        <div class="playground-spec-row">
+          <span class="playground-spec-num mono">02</span>
+          <h3><code>cinch/webaudio</code></h3>
+          <p>
+            Combines sample-accurate DSP written in pure Cinch (<code>osc-sine</code>, <code>osc-saw</code>, <code>soft-clip</code>, streamed to an inline <code>AudioWorkletNode</code> ring sink) with polyphonic Web Audio node graph triggers (<code>audio-trigger-note</code>, <code>audio-trigger-perc</code>) and live <code>AnalyserNode</code> scope feedback.
+          </p>
+        </div>
+        <div class="playground-spec-row">
+          <span class="playground-spec-num mono">03</span>
+          <h3>Reproducible build</h3>
+          <p>
+            Every sketch above is compiled from its exact displayed <code>.cinch</code> source through <code>cinch emit-ir --target wasm32-unknown-unknown</code>, optimized by <code>clang-20 -O2</code>, and linked against Cinch’s freestanding <code>libcinchruntime.a</code> with <code>wasm-ld-20</code>.
+          </p>
+        </div>
+      </div>
+
+      <pre class="playground-build-box"><code>{`# Compile all four Cinch WebGL2 + Web Audio sketches to website/public/playground/*.wasm
+./website/scripts/build-playground-wasm.sh`}</code></pre>
+    </section>
+
+    <noscript>
+      <p>Enable JavaScript to run the WebGL2 and Web Audio WebAssembly sketches.</p>
+    </noscript>
+  </section>
+</PlatformLayout>
+
+<script>
+  import { tokenize } from '../../lib/highlight';
+  import { CinchWebGLHost } from '../../lib/webgl-bridge';
+  import { CinchWebAudioHost } from '../../lib/webaudio-bridge';
+  import { playgroundSketches, type PlaygroundSketch } from '../../lib/playground-sketches';
+
+  interface SketchExports extends WebAssembly.Exports {
+    memory: WebAssembly.Memory;
+    sketch_init: () => number;
+    sketch_render: (
+      time: number,
+      dt: number,
+      p0: number,
+      p1: number,
+      p2: number,
+      ptrX: number,
+      ptrY: number,
+      ptrDown: number,
+    ) => void;
+    sketch_audio: (
+      frames: number,
+      sampleRate: number,
+      startSample: number,
+      p0: number,
+      p1: number,
+      p2: number,
+    ) => void;
+    sketch_pulse: (x: number, y: number, p0: number, p1: number, p2: number) => void;
+    sketch_reset: () => void;
+  }
+
+  const root = document.querySelector<HTMLElement>('[data-playground]');
+  if (root) {
+    const canvas = root.querySelector<HTMLCanvasElement>('[data-pg-canvas]')!;
+    const scopeCanvas = root.querySelector<HTMLCanvasElement>('[data-pg-scope]')!;
+    const scopeCtx = scopeCanvas.getContext('2d')!;
+    const statusEl = root.querySelector<HTMLElement>('[data-pg-status]')!;
+    const binaryEl = root.querySelector<HTMLElement>('[data-pg-binary]')!;
+    const sizeEl = root.querySelector<HTMLElement>('[data-pg-size]')!;
+    const glEl = root.querySelector<HTMLElement>('[data-pg-gl]')!;
+    const fpsEl = root.querySelector<HTMLElement>('[data-pg-fps]')!;
+    const meterEl = root.querySelector<HTMLElement>('[data-pg-meter]')!;
+    const hintEl = root.querySelector<HTMLElement>('[data-pg-hint]')!;
+    const audioStateEl = root.querySelector<HTMLElement>('[data-pg-audio-state]')!;
+    const rateEl = root.querySelector<HTMLElement>('[data-pg-rate]')!;
+    const indexEl = root.querySelector<HTMLElement>('[data-pg-index]')!;
+    const titleEl = root.querySelector<HTMLElement>('[data-pg-title]')!;
+    const descEl = root.querySelector<HTMLElement>('[data-pg-desc]')!;
+    const pipelineEl = root.querySelector<HTMLElement>('[data-pg-pipeline]')!;
+    const codeLabelEl = root.querySelector<HTMLElement>('[data-pg-code-label]')!;
+    const sourceEl = root.querySelector<HTMLElement>('[data-pg-source]')!;
+    const exportsEl = root.querySelector<HTMLElement>('[data-pg-exports]')!;
+    const importsEl = root.querySelector<HTMLElement>('[data-pg-imports]')!;
+
+    const audioBtn = root.querySelector<HTMLButtonElement>('[data-pg-audio]')!;
+    const runBtn = root.querySelector<HTMLButtonElement>('[data-pg-run]')!;
+    const pulseBtn = root.querySelector<HTMLButtonElement>('[data-pg-pulse]')!;
+    const resetBtn = root.querySelector<HTMLButtonElement>('[data-pg-reset]')!;
+    const volumeInput = root.querySelector<HTMLInputElement>('[data-pg-volume]')!;
+    const sketchBtns = Array.from(root.querySelectorAll<HTMLButtonElement>('[data-sketch-btn]'));
+    const paramInputs = [0, 1, 2].map((i) => root.querySelector<HTMLInputElement>(`[data-pg-param="${i}"]`)!);
+    const paramLabels = [0, 1, 2].map((i) => root.querySelector<HTMLElement>(`[data-pg-param-label="${i}"]`)!);
+    const paramOutputs = [0, 1, 2].map((i) => root.querySelector<HTMLOutputElement>(`[data-pg-param-val="${i}"]`)!);
+
+    let glHost: CinchWebGLHost | null = null;
+    try {
+      glHost = new CinchWebGLHost(canvas);
+      glEl.textContent = glHost.isWebGL2 ? 'WEBGL2' : 'WEBGL1';
+    } catch (err) {
+      statusEl.textContent = err instanceof Error ? err.message : 'WebGL initialization failed.';
+    }
+
+    const audioHost = new CinchWebAudioHost();
+    const stateSlots = new Float32Array(2048);
+
+    let currentSketch: PlaygroundSketch = playgroundSketches[0];
+    let currentExports: SketchExports | null = null;
+    let loadSeq = 0;
+    let running = !window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+    let simTime = 0;
+    let lastRaf = 0;
+    let sampleCursor = 0;
+    let audioTimer = 0;
+    let rafId = 0;
+    let frameCounter = 0;
+    let fpsStamp = performance.now();
+    let ptrX = 0.5;
+    let ptrY = 0.5;
+    let ptrDown = 0;
+    const params: [number, number, number] = [
+      currentSketch.params[0].defaultValue,
+      currentSketch.params[1].defaultValue,
+      currentSketch.params[2].defaultValue,
+    ];
+
+    function formatParam(sketch: PlaygroundSketch, idx: 0 | 1 | 2, norm: number): string {
+      const spec = sketch.params[idx];
+      if (spec.unit === 'mode') return norm > 0.5 ? 'Lydian' : 'Pentatonic';
+      const v = spec.minDisplay + norm * (spec.maxDisplay - spec.minDisplay);
+      return `${v.toFixed(spec.decimals)} ${spec.unit}`;
+    }
+
+    function syncParamUI(sketch: PlaygroundSketch, resetValues: boolean): void {
+      ([0, 1, 2] as const).forEach((idx) => {
+        if (resetValues) {
+          params[idx] = sketch.params[idx].defaultValue;
+          paramInputs[idx].value = String(params[idx]);
+        }
+        paramLabels[idx].textContent = sketch.params[idx].label;
+        paramOutputs[idx].textContent = formatParam(sketch, idx, params[idx]);
+      });
+    }
+
+    function highlightSource(code: string): void {
+      sourceEl.replaceChildren(
+        ...tokenize(code).map(({ text, kind }) => {
+          const span = document.createElement('span');
+          if (kind) span.className = `excerpt-${kind}`;
+          span.textContent = text;
+          return span;
+        }),
+      );
+    }
+
+    function resizeCanvases(): void {
+      const dpr = Math.min(window.devicePixelRatio || 1, 2);
+      const box = canvas.getBoundingClientRect();
+      if (box.width > 0 && box.height > 0) {
+        const w = Math.max(2, Math.round(box.width * dpr));
+        const h = Math.max(2, Math.round(box.height * dpr));
+        if (canvas.width !== w || canvas.height !== h) {
+          canvas.width = w;
+          canvas.height = h;
+        }
+      }
+      const sbox = scopeCanvas.getBoundingClientRect();
+      if (sbox.width > 0 && sbox.height > 0) {
+        const sw = Math.max(2, Math.round(sbox.width * dpr));
+        const sh = Math.max(2, Math.round(sbox.height * dpr));
+        if (scopeCanvas.width !== sw || scopeCanvas.height !== sh) {
+          scopeCanvas.width = sw;
+          scopeCanvas.height = sh;
+        }
+      }
+    }
+
+    function drawScope(): void {
+      const samples = audioHost.getScopeSamples();
+      const w = scopeCanvas.width;
+      const h = scopeCanvas.height;
+      if (!w || !h) return;
+
+      scopeCtx.fillStyle = '#151b13';
+      scopeCtx.fillRect(0, 0, w, h);
+
+      // Centerline graticule.
+      scopeCtx.strokeStyle = 'rgba(143, 156, 111, 0.25)';
+      scopeCtx.lineWidth = 1;
+      scopeCtx.beginPath();
+      scopeCtx.moveTo(0, h / 2);
+      scopeCtx.lineTo(w, h / 2);
+      scopeCtx.stroke();
+
+      // Live audio waveform from Cinch Wasm / Web Audio AnalyserNode.
+      scopeCtx.strokeStyle = audioHost.enabled ? '#ff8e4d' : '#c0c995';
+      scopeCtx.lineWidth = Math.max(1.5, w / 380);
+      scopeCtx.beginPath();
+      for (let i = 0; i < samples.length; i++) {
+        const x = (i / (samples.length - 1)) * w;
+        const y = h * 0.5 - samples[i] * h * 0.42;
+        if (i === 0) scopeCtx.moveTo(x, y);
+        else scopeCtx.lineTo(x, y);
+      }
+      scopeCtx.stroke();
+
+      const rmsPct = Math.min(100, Math.max(3, Math.round(audioHost.lastEnergy * 280)));
+      meterEl.style.width = `${rmsPct}%`;
+    }
+
+    function pumpAudioBlock(): void {
+      if (!currentExports || !running) return;
+      const frames = 1024;
+      const sr = audioHost.sampleRate || 48000;
+      try {
+        currentExports.sketch_audio(frames, sr, sampleCursor >>> 0, params[0], params[1], params[2]);
+        sampleCursor = (sampleCursor + frames) >>> 0;
+      } catch (err) {
+        statusEl.textContent = `Audio DSP error: ${err instanceof Error ? err.message : String(err)}`;
+      }
+    }
+
+    function renderFrame(now: number): void {
+      rafId = window.requestAnimationFrame(renderFrame);
+      if (!currentExports || !glHost) return;
+      resizeCanvases();
+
+      const rawDt = lastRaf ? Math.min(0.05, Math.max(0.001, (now - lastRaf) / 1000)) : 1 / 60;
+      lastRaf = now;
+      if (running) {
+        simTime += rawDt;
+      }
+
+      try {
+        currentExports.sketch_render(
+          simTime,
+          running ? rawDt : 0,
+          params[0],
+          params[1],
+          params[2],
+          ptrX,
+          ptrY,
+          ptrDown,
+        );
+      } catch (err) {
+        running = false;
+        runBtn.setAttribute('aria-pressed', 'false');
+        runBtn.textContent = 'Run';
+        statusEl.textContent = `Render error: ${err instanceof Error ? err.message : String(err)}`;
+      }
+
+      drawScope();
+      frameCounter++;
+      if (now - fpsStamp >= 500) {
+        const fps = Math.round((frameCounter * 1000) / (now - fpsStamp));
+        fpsEl.textContent = running ? `${fps} FPS` : 'PAUSED';
+        frameCounter = 0;
+        fpsStamp = now;
+      }
+    }
+
+    async function loadSketch(sketch: PlaygroundSketch): Promise<void> {
+      const token = ++loadSeq;
+      currentSketch = sketch;
+      currentExports = null;
+      stateSlots.fill(0);
+      simTime = 0;
+      sampleCursor = 0;
+      lastRaf = 0;
+
+      sketchBtns.forEach((btn) => {
+        btn.setAttribute('aria-pressed', btn.dataset.sketchBtn === sketch.id ? 'true' : 'false');
+      });
+
+      binaryEl.textContent = sketch.wasmUrl.split('/').pop() ?? sketch.id;
+      sizeEl.textContent = 'LOADING…';
+      hintEl.textContent = sketch.interactionHint;
+      indexEl.textContent = `${sketch.index} / ${sketch.moduleName}`;
+      titleEl.textContent = sketch.title;
+      descEl.textContent = sketch.description;
+      pipelineEl.textContent = sketch.pipeline;
+      codeLabelEl.textContent = sketch.moduleName;
+      canvas.setAttribute('aria-label', `${sketch.title}: interactive WebGL2 viewport. Click or drag to interact.`);
+      syncParamUI(sketch, true);
+      highlightSource(sketch.source);
+      statusEl.textContent = `Fetching ${sketch.wasmUrl}…`;
+
+      if (!glHost) return;
+
+      try {
+        const res = await fetch(sketch.wasmUrl);
+        if (!res.ok) throw new Error(`HTTP ${res.status} fetching ${sketch.wasmUrl}`);
+        const bytes = await res.arrayBuffer();
+        if (token !== loadSeq) return;
+
+        sizeEl.textContent = `${(bytes.byteLength / 1024).toFixed(1)} KiB`;
+        const mod = await WebAssembly.compile(bytes);
+        if (token !== loadSeq) return;
+
+        const modExports = WebAssembly.Module.exports(mod).map((e) => e.name);
+        const modImports = WebAssembly.Module.imports(mod).map((i) => i.name);
+        exportsEl.replaceChildren(
+          ...modExports.map((name) => {
+            const li = document.createElement('li');
+            li.textContent = name;
+            return li;
+          }),
+        );
+        importsEl.replaceChildren(
+          ...modImports.map((name) => {
+            const li = document.createElement('li');
+            li.textContent = name;
+            return li;
+          }),
+        );
+
+        glHost.resetResources();
+        audioHost.resetNodes();
+
+        let wasmMem: WebAssembly.Memory;
+        const instance = await WebAssembly.instantiate(mod, {
+          env: {
+            ...glHost.getImports(() => wasmMem),
+            ...audioHost.getImports(() => wasmMem),
+            cinch_slot_get: (slot: number) => stateSlots[slot & 2047] ?? 0,
+            cinch_slot_set: (slot: number, val: number) => {
+              stateSlots[slot & 2047] = val;
+            },
+          },
+        });
+        if (token !== loadSeq) return;
+
+        const exp = instance.exports as SketchExports;
+        wasmMem = exp.memory;
+        resizeCanvases();
+        exp.sketch_init();
+        currentExports = exp;
+        // Generate an initial PCM block and initial WebGL2 frame immediately.
+        exp.sketch_audio(1024, audioHost.sampleRate || 48000, 0, params[0], params[1], params[2]);
+        sampleCursor = 1024;
+        exp.sketch_render(0.016, 0.016, params[0], params[1], params[2], ptrX, ptrY, 0);
+        drawScope();
+        statusEl.textContent = `${sketch.title} running (${(bytes.byteLength / 1024).toFixed(1)} KiB Wasm · ${modImports.length} host imports).`;
+      } catch (err) {
+        statusEl.textContent = `Could not instantiate ${sketch.moduleName}: ${err instanceof Error ? err.message : String(err)}`;
+      }
+    }
+
+    function updateAudioUI(): void {
+      audioBtn.setAttribute('aria-pressed', String(audioHost.enabled));
+      audioBtn.textContent = audioHost.enabled ? 'Mute Audio' : 'Enable Audio';
+      audioStateEl.textContent = audioHost.enabled ? 'AUDIO LIVE' : 'AUDIO MUTED';
+      const khz = (audioHost.sampleRate / 1000).toFixed(1);
+      rateEl.textContent = audioHost.enabled ? `${khz} kHz · LIVE` : `${khz} kHz · PCM`;
+    }
+
+    async function toggleAudio(): Promise<void> {
+      try {
+        if (audioHost.enabled) {
+          await audioHost.disable();
+        } else {
+          await audioHost.enable();
+          audioHost.setVolume(Number(volumeInput.value));
+          pumpAudioBlock();
+          currentExports?.sketch_pulse(ptrX, ptrY, params[0], params[1], params[2]);
+        }
+        updateAudioUI();
+      } catch (err) {
+        statusEl.textContent = err instanceof Error ? err.message : 'Could not start Web Audio.';
+      }
+    }
+
+    sketchBtns.forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const next = playgroundSketches.find((s) => s.id === btn.dataset.sketchBtn);
+        if (next && next.id !== currentSketch.id) void loadSketch(next);
+      });
+    });
+
+    audioBtn.addEventListener('click', () => void toggleAudio());
+
+    runBtn.addEventListener('click', () => {
+      running = !running;
+      runBtn.setAttribute('aria-pressed', String(running));
+      runBtn.textContent = running ? 'Pause' : 'Run';
+      lastRaf = 0;
+    });
+
+    pulseBtn.addEventListener('click', () => {
+      currentExports?.sketch_pulse(ptrX, ptrY, params[0], params[1], params[2]);
+      drawScope();
+    });
+
+    resetBtn.addEventListener('click', () => {
+      simTime = 0;
+      sampleCursor = 0;
+      stateSlots.fill(0);
+      currentExports?.sketch_reset();
+      currentExports?.sketch_render(0.016, 0.016, params[0], params[1], params[2], 0.5, 0.5, 0);
+      drawScope();
+    });
+
+    volumeInput.addEventListener('input', () => {
+      audioHost.setVolume(Number(volumeInput.value));
+    });
+
+    ([0, 1, 2] as const).forEach((idx) => {
+      paramInputs[idx].addEventListener('input', () => {
+        params[idx] = Number(paramInputs[idx].value);
+        paramOutputs[idx].textContent = formatParam(currentSketch, idx, params[idx]);
+      });
+    });
+
+    function updatePointer(event: PointerEvent): void {
+      const box = canvas.getBoundingClientRect();
+      if (!box.width || !box.height) return;
+      ptrX = Math.max(0, Math.min(1, (event.clientX - box.left) / box.width));
+      ptrY = Math.max(0, Math.min(1, 1 - (event.clientY - box.top) / box.height));
+    }
+
+    canvas.addEventListener('pointerdown', (event) => {
+      ptrDown = 1;
+      updatePointer(event);
+      currentExports?.sketch_pulse(ptrX, ptrY, params[0], params[1], params[2]);
+    });
+    canvas.addEventListener('pointermove', (event) => updatePointer(event));
+    window.addEventListener('pointerup', () => {
+      ptrDown = 0;
+    });
+
+    new ResizeObserver(() => resizeCanvases()).observe(canvas);
+    audioTimer = window.setInterval(pumpAudioBlock, 21);
+    runBtn.setAttribute('aria-pressed', String(running));
+    runBtn.textContent = running ? 'Pause' : 'Run';
+    updateAudioUI();
+    void loadSketch(currentSketch);
+    rafId = window.requestAnimationFrame(renderFrame);
+
+    window.addEventListener('pagehide', () => {
+      window.clearInterval(audioTimer);
+      window.cancelAnimationFrame(rafId);
+      glHost?.dispose();
+      void audioHost.dispose();
+    });
+  }
+</script>
