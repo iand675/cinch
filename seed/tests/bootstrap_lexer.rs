@@ -49,6 +49,15 @@ const RUN: &str = include_str!("../../compiler/programs/Run.Lex.cinch");
 /// text the compiler's own `Attr` token reconstructs exactly.
 const ATTRS: &str = "module M where\n  #[inline]\n  f :: Nat -> Nat\n  #[weight(3)]\n  g :: Nat -> Nat\n  #[repr(C)]\n  h :: Nat -> Nat\n  #[flag=true]\n  i :: Nat -> Nat\n  #[trim=on ]\n  j :: Nat -> Nat\n  f = 1\n  g = 2\n  h = 3\n  i = 4\n  j = 5\n";
 
+/// Quoted delimiters cannot terminate the outer attribute or swallow the declaration.
+const QUOTED_ATTRS: &str = r#"module M where
+  #[tag="déjà ] vu"]
+  #[ignore="quote: \" then ] and slash: \\" ]
+  #[test(tag="still inside ) ]")]
+  sample :: Unit -> Int
+  sample _ = 0
+"#;
+
 /// A synthetic source exercising the tick lexeme's name forms beside the
 /// `Char` literal form.
 const TICKS: &str = "module M where\n  f :: Nat -> Nat\n  f n = n\n  'a'\n  'name\n  ''Nat\n  'b\n  g :: Nat -> Nat\n  g n = n\n";
@@ -342,6 +351,59 @@ fn lexer_reads_the_corpus_and_agrees_with_the_compiler() {
     assert!(corpus.len() >= 7, "the bounded corpus must hold at least 7 sources, found {}", corpus.len());
     let compared = lex_and_compare("lexer", &corpus, corpus.len());
     assert!(compared >= corpus.len(), "compared only {compared}");
+}
+
+#[test]
+fn quoted_attribute_delimiters_agree_with_the_seed() {
+    let source = [("quoted-attributes.cinch".to_string(), QUOTED_ATTRS.to_string())];
+    assert_eq!(lex_and_compare("lexer-quoted-attrs", &source, 1), 1);
+}
+
+#[test]
+fn unterminated_assignment_attributes_return_a_lexical_error() {
+    use std::process::{Command, Stdio};
+    use std::time::{Duration, Instant};
+
+    let dir = common::project("lexer-attribute-eof", &[("Main.cinch", RUN)]);
+    let exe = common::build_executable(&dir, "Main.cinch", "program")
+        .unwrap_or_else(|e| panic!("build Run.Lex: {e}"));
+    let cases = [
+        ("open-string.cinch", r#"#[tag="foo]"#),
+        ("closed-string.cinch", r#"#[tag="foo]""#),
+        ("unquoted.cinch", "#[timeout=100"),
+    ];
+    let mut listing = String::new();
+    for (name, source) in cases {
+        assert!(cinch::lexer::lex(source).is_err(), "{name}: seed accepted malformed input");
+        std::fs::write(dir.join(name), source).unwrap();
+        listing.push_str(name);
+        listing.push('\n');
+    }
+    std::fs::write(dir.join("corpus.txt"), listing).unwrap();
+
+    let mut child = Command::new(exe)
+        .current_dir(&dir)
+        .stdin(Stdio::null())
+        .spawn()
+        .unwrap();
+    let deadline = Instant::now() + Duration::from_secs(10);
+    let status = loop {
+        if let Some(status) = child.try_wait().unwrap() {
+            break status;
+        }
+        if Instant::now() >= deadline {
+            child.kill().unwrap();
+            child.wait().unwrap();
+            panic!("Text.Lex stalled at the end of an attribute");
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    };
+    assert_eq!(status.code(), Some(cases.len() as i32));
+    for (name, _) in cases {
+        let diag = std::fs::read_to_string(dir.join(format!("{name}.lex"))).unwrap();
+        assert_eq!(diag.trim(), "FAIL refused: malformed attribute annotation");
+    }
+    common::cleanup(&dir);
 }
 
 /// The whole-prelude sweep the ladder's contract asks for: every prelude

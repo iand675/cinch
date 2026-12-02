@@ -1066,11 +1066,16 @@ module Text.Lex where
     Some c | eq-char c ' ' || eq-char c '\t' -> skip-attr-spaces (skip-char s)
     _ -> s
 
-  -- The `= literal` tail of an attribute: up to the closing `]`.
+  -- The `= literal` tail ends only at an unquoted bracket. Keep quoted
+  -- delimiters opaque just as in a parenthesized attribute argument.
+  -- https://doc.rust-lang.org/reference/tokens.html#string-literals
   scan-attr-to-bracket :: Scan -> Scan
   scan-attr-to-bracket s = case peek-char s of
-    Some c | eq-char c ']' -> s
-    _ -> scan-attr-to-bracket (skip-char s)
+    None -> s
+    Some c ->
+      if eq-char c ']' then s
+      else if eq-char c '"' then scan-attr-to-bracket (skip-attr-string (skip-char s))
+      else scan-attr-to-bracket (skip-char s)
 
   is-close-bracket :: Scan -> Bool
   is-close-bracket s = case peek-char s of
