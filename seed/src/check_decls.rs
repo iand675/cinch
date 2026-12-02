@@ -8743,9 +8743,23 @@ impl Checker {
         // lookup recorded here has to invalidate when a matching instance
         // is added later.
         let saved_declaration = self.enter_declaration(&id.0);
+        let saved_proof_value_scopes = std::mem::take(&mut self.proof_value_scopes);
+        let saved_value_aliases = std::mem::take(&mut self.value_aliases);
+        let saved_comparison_facts = std::mem::take(&mut self.comparison_facts);
+        let saved_runtime_index_readings = std::mem::take(&mut self.runtime_index_readings);
+        let saved_gen_locals = std::mem::take(&mut self.gen_locals);
+        let saved_gen_defs = std::mem::take(&mut self.gen_defs);
+        let saved_quantified_value_locals = std::mem::take(&mut self.quantified_value_locals);
         self.checking_definitions.push(id.clone());
         let result = self.check_equations_inner(name, id, scheme, eqs, extra_dicts, annotation_aliases);
         self.checking_definitions.pop();
+        self.proof_value_scopes = saved_proof_value_scopes;
+        self.value_aliases = saved_value_aliases;
+        self.comparison_facts = saved_comparison_facts;
+        self.runtime_index_readings = saved_runtime_index_readings;
+        self.gen_locals = saved_gen_locals;
+        self.gen_defs = saved_gen_defs;
+        self.quantified_value_locals = saved_quantified_value_locals;
         self.current_declaration = saved_declaration;
         self.caller_regions.truncate(saved_regions);
         self.body_tparams = saved_tparams;

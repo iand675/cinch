@@ -13512,7 +13512,7 @@ module Cinch.RuntimeIr where
   rt-round-page n =
     let base = if n < 4096 then 4096 else n in
     let rem = base % 4096 in
-    if rem == 0 then base else base + (4096 - rem)
+    if rem == 0 then base else if rem <= 4096 then base + (4096 - rem) else base
 
   rt-all-decls :: List Module -> List Decl
   rt-all-decls ms = case ms of
@@ -13537,7 +13537,8 @@ module Cinch.RuntimeIr where
   rt-find-def-name :: String -> List CoreDefinition -> Option String
   rt-find-def-name wanted defs = case defs of
     [] -> None
-    (CoreDefinition _ name _ _ _ _ _) : rest ->
+    d : rest ->
+      let name = d.name in
       if name == wanted || string-ends-with ("." <> wanted) name || string-ends-with ("." <> name) wanted then Some name
       else rt-find-def-name wanted rest
 

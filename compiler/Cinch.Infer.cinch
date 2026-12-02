@@ -10391,37 +10391,44 @@ module Cinch.Infer where
   null-bound-in ty = case type-free-bound ty of [] -> True; other -> False
   contains-nat-id :: Nat -> List Nat -> Bool
   contains-nat-id wanted ids = case ids of [] -> False; x : rest -> x == wanted || contains-nat-id wanted rest
+  gadt-is-meta :: UType -> Bool
+  gadt-is-meta t = case t of
+    UMeta _ _ -> True
+    UIndex _ term -> (case term of IMeta _ -> True; other -> False)
+    other -> False
+  gadt-rigid-index-id :: UType -> Option Nat
+  gadt-rigid-index-id t = case t of
+    UIndex _ term -> (case term of IRigid id _ _ -> Some id; other -> None)
+    other -> None
   gadt-refine-match :: Span -> List Nat -> UType -> UType -> List (Nat, UType) -> Store -> (List (Nat, UType), Store)
   gadt-refine-match sp local-ids raw-a raw-b refs st =
     let a = normalize st raw-a in
     let b = normalize st raw-b in
-    case a of
-      UMeta id k -> (refs, unify sp a b st)
-      UIndex c (IMeta id) -> (refs, unify sp a b st)
-      other-a -> case b of
-        UMeta id k -> (refs, unify sp a b st)
-        UIndex c (IMeta id) -> (refs, unify sp a b st)
-        URigid id name lvl k -> if same-shape a b then (refs, st) else ((id, a) : refs, st)
-        UIndex c (IRigid id name lvl) ->
+    if gadt-is-meta a || gadt-is-meta b then (refs, unify sp a b st)
+    else case b of
+      URigid id name lvl k -> if same-shape a b then (refs, st) else ((id, a) : refs, st)
+      other-b -> case gadt-rigid-index-id b of
+        Some id ->
           if same-shape a b then (refs, st)
-          else case a of
-            UIndex c2 (IRigid id2 _ _) | contains-nat-id id2 local-ids -> ((id2, b) : refs, st)
-            other2 -> ((id, a) : refs, st)
-        other-b -> case a of
-          UIndex c (IRigid id name lvl) -> if same-shape a b then (refs, st) else ((id, b) : refs, st)
-          URigid id name lvl k -> if same-shape a b then (refs, st) else ((id, b) : refs, st)
-          UApp f1 x1 -> (case b of
-            UApp f2 x2 -> case gadt-refine-match sp local-ids f1 f2 refs st of (r1, s1) -> gadt-refine-match sp local-ids x1 x2 r1 s1
-            other -> (refs, unify sp a b st))
-          UTuple xs -> (case b of UTuple ys -> gadt-refine-match sp local-ids xs ys refs st; other -> (refs, unify sp a b st))
-          UArg a1 r1 -> (case b of
-            UArg a2 r2 -> case gadt-refine-match sp local-ids a1 a2 refs st of (refs1, s1) -> gadt-refine-match sp local-ids r1 r2 refs1 s1
-            other -> (refs, unify sp a b st))
-          UEnd -> (case b of UEnd -> (refs, st); other -> (refs, unify sp a b st))
-          UFun a1 b1 -> (case b of
-            UFun a2 b2 -> case gadt-refine-match sp local-ids a1 a2 refs st of (r1, s1) -> gadt-refine-match sp local-ids b1 b2 r1 s1
-            other -> (refs, unify sp a b st))
-          other -> (refs, unify sp a b st)
+          else (case gadt-rigid-index-id a of
+            Some id2 | contains-nat-id id2 local-ids -> ((id2, b) : refs, st)
+            other2 -> ((id, a) : refs, st))
+        None -> case gadt-rigid-index-id a of
+          Some id -> if same-shape a b then (refs, st) else ((id, b) : refs, st)
+          None -> case a of
+            URigid id name lvl k -> if same-shape a b then (refs, st) else ((id, b) : refs, st)
+            UApp f1 x1 -> (case b of
+              UApp f2 x2 -> case gadt-refine-match sp local-ids f1 f2 refs st of (r1, s1) -> gadt-refine-match sp local-ids x1 x2 r1 s1
+              other -> (refs, unify sp a b st))
+            UTuple xs -> (case b of UTuple ys -> gadt-refine-match sp local-ids xs ys refs st; other -> (refs, unify sp a b st))
+            UArg a1 r1 -> (case b of
+              UArg a2 r2 -> case gadt-refine-match sp local-ids a1 a2 refs st of (refs1, s1) -> gadt-refine-match sp local-ids r1 r2 refs1 s1
+              other -> (refs, unify sp a b st))
+            UEnd -> (case b of UEnd -> (refs, st); other -> (refs, unify sp a b st))
+            UFun a1 b1 -> (case b of
+              UFun a2 b2 -> case gadt-refine-match sp local-ids a1 a2 refs st of (r1, s1) -> gadt-refine-match sp local-ids b1 b2 r1 s1
+              other -> (refs, unify sp a b st))
+            other -> (refs, unify sp a b st)
   types-coverage-apart :: Store -> UType -> UType -> Bool
   types-coverage-apart st a b = coverage-index-apart a b || types-apart (st.type-families) a b
   pattern-local-id :: CorePattern -> List Nat
