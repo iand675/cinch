@@ -4,51 +4,38 @@ import '../styles/subtractive-synth.css';
 
 interface SynthPreset {
   id: string;
-  index: string;
   name: string;
-  note: string;
   params: Record<number, number>;
 }
 
 const presets: SynthPreset[] = [
   {
     id: 'warm-brass',
-    index: '01',
-    name: 'Warm Brass',
-    note: 'Detuned saw · smooth 24 dB sweep',
+    name: 'Brass',
     params: { 0: 0, 1: 0.30, 2: 0.35, 3: 0.42, 4: 0.38, 5: 0.56, 6: 0.14, 7: 0.36, 8: 0.68, 9: 0.34, 10: 0.22, 11: 0.12, 13: 0.28 },
   },
   {
     id: 'olive-acid',
-    index: '02',
-    name: 'Olive Acid',
-    note: 'Resonant ladder squelch · high drive',
+    name: 'Acid',
     params: { 0: 0, 1: 0.10, 2: 0.22, 3: 0.20, 4: 0.86, 5: 0.84, 6: 0.02, 7: 0.28, 8: 0.18, 9: 0.18, 10: 0.35, 11: 0.20, 13: 0.68 },
   },
   {
     id: 'glass-pluck',
-    index: '03',
-    name: 'Glass Pluck',
-    note: 'Dual osc · snappy filter decay',
+    name: 'Pluck',
     params: { 0: 2, 1: 0.20, 2: 0.14, 3: 0.34, 4: 0.54, 5: 0.82, 6: 0.0, 7: 0.24, 8: 0.06, 9: 0.26, 10: 0.28, 11: 0.08, 13: 0.22 },
   },
   {
     id: 'sub-bass',
-    index: '04',
-    name: 'Sub Bass',
-    note: 'Pulse + heavy -1 oct sub · tight',
+    name: 'Sub',
     params: { 0: 1, 1: 0.08, 2: 0.92, 3: 0.26, 4: 0.44, 5: 0.52, 6: 0.02, 7: 0.30, 8: 0.56, 9: 0.22, 10: 0.15, 11: 0.06, 13: 0.46 },
   },
   {
     id: 'space-pad',
-    index: '05',
-    name: 'Space Pad',
-    note: 'Wide detune · slow LFO filter drift',
+    name: 'Pad',
     params: { 0: 2, 1: 0.58, 2: 0.38, 3: 0.38, 4: 0.48, 5: 0.42, 6: 0.58, 7: 0.52, 8: 0.78, 9: 0.70, 10: 0.18, 11: 0.52, 13: 0.18 },
   },
 ];
 
-// 11 white keys (C to F, 1.5 octaves) + 7 black keys positioned over gaps.
 const whiteKeys = [
   { offset: 0, label: 'C', key: 'A' },
   { offset: 2, label: 'D', key: 'S' },
@@ -75,246 +62,253 @@ const blackKeys = [
 
 const cleanSource = synthSource.trimEnd();
 ---
-<section class="synth-section" id="subtractive-synth" data-synth>
-  <div class="synth-header">
-    <div>
-      <div class="section-rule mono">02 / SUBTRACTIVE SYNTHESIZER · WASM32 DSP</div>
-      <h2>Playable subtractive synth.</h2>
-    </div>
-    <p>
-      Four-voice polyphonic PolyBLEP oscillators, soft-clip drive, 4-pole resonant lowpass ladder filter, ADSR envelope, and filter LFO—computed sample-by-sample in compiled Cinch WebAssembly and visualized live in WebGL2.
-    </p>
-  </div>
-
-  <div class="synth-presets" role="group" aria-label="Select synthesizer patch preset">
-    {presets.map((preset, i) => (
-      <button
-        type="button"
-        class="synth-preset-key"
-        data-synth-preset={preset.id}
-        aria-pressed={i === 0 ? 'true' : 'false'}
-      >
-        <span class="synth-preset-num mono">
-          <span>PATCH {preset.index}</span>
-          <span class="playground-key-dot" aria-hidden="true"></span>
-        </span>
-        <strong>{preset.name}</strong>
-        <small>{preset.note}</small>
-      </button>
-    ))}
-  </div>
-
-  <div class="synth-chassis">
-    <div class="synth-topbar">
-      <div class="synth-telemetry mono">
-        <span>subtractive-synth.wasm</span>
-        <span data-synth-size>LOADING…</span>
-        <span>VOICES <strong data-synth-voices>0/4</strong></span>
-        <span data-synth-audio-state>AUDIO MUTED</span>
+<section class="playground-band playground-band--ink" id="subtractive-synth" data-synth>
+  <div class="playground-band-inner">
+    <div class="synth-intro">
+      <div>
+        <span class="synth-intro-eyebrow mono">02 / SUBTRACTIVE SYNTHESIZER</span>
+        <h2>A four-voice synth in 100 KB of WebAssembly.</h2>
       </div>
-      <div class="synth-transport">
-        <button type="button" class="playground-btn playground-btn--primary" data-synth-enable aria-pressed="false">
-          Enable Synth
-        </button>
-        <button type="button" class="playground-btn" data-synth-riff aria-pressed="false">
-          Play Riff
-        </button>
-        <div class="synth-octave mono" role="group" aria-label="Keyboard octave">
-          <button type="button" data-synth-oct-down aria-label="Octave down">−</button>
-          <span data-synth-oct-label>C3</span>
-          <button type="button" data-synth-oct-up aria-label="Octave up">+</button>
-        </div>
-        <button type="button" class="playground-btn" data-synth-panic>
-          All Off
-        </button>
-      </div>
+      <p>
+        Dual PolyBLEP oscillators, a sub oscillator, soft-clip drive, and a 4-pole resonant ladder filter—rendered register-resident in compiled Cinch and streamed to an AudioWorklet alongside a live WebGL2 filter response scope.
+      </p>
     </div>
 
-    <div class="synth-screen-frame">
-      <canvas
-        class="synth-analyzer-canvas"
-        data-synth-canvas
-        role="img"
-        aria-label="Live 4-pole lowpass filter frequency response curve and synthesized audio waveform"
-      ></canvas>
-      <div class="synth-screen-legend mono">
-        <span>24 dB/OCT LADDER RESPONSE (75 Hz – 11.5 kHz) · LIVE PCM WAVEFORM</span>
-        <span data-synth-status>Loading subtractive-synth.wasm…</span>
-      </div>
-    </div>
+    <div class="synth-unit">
+      <div class="hw-screws" aria-hidden="true"><i></i><i></i><i></i><i></i></div>
 
-    <div class="synth-modules">
-      <div class="synth-module">
-        <div class="synth-module-head mono">
-          <span>01 / OSCILLATOR</span>
-          <span>POLYBLEP</span>
-        </div>
-        <div class="synth-wave-group" role="group" aria-label="Oscillator waveform">
-          <button type="button" class="synth-wave-btn" data-synth-wave="0" aria-pressed="true">Saw</button>
-          <button type="button" class="synth-wave-btn" data-synth-wave="1" aria-pressed="false">Pulse</button>
-          <button type="button" class="synth-wave-btn" data-synth-wave="2" aria-pressed="false">Dual</button>
-        </div>
-        <div class="synth-knob-row">
-          <div class="synth-knob-meta mono">
-            <label for="synth-p-1">Detune</label>
-            <output for="synth-p-1" data-synth-out="1">10 ¢</output>
+      <div class="synth-face-top">
+        <div class="synth-brand-group">
+          <span class="synth-emboss" aria-hidden="true"><i></i></span>
+          <div class="synth-model-stamp mono">
+            MODEL CS-4<br />
+            POLYBLEP · 24 dB LADDER
           </div>
-          <input id="synth-p-1" type="range" min="0" max="1" step="0.005" value="0.30" data-synth-param="1" />
         </div>
-        <div class="synth-knob-row">
-          <div class="synth-knob-meta mono">
-            <label for="synth-p-2">Sub −1 Oct</label>
-            <output for="synth-p-2" data-synth-out="2">35 %</output>
-          </div>
-          <input id="synth-p-2" type="range" min="0" max="1" step="0.005" value="0.35" data-synth-param="2" />
-        </div>
-        <div class="synth-knob-row">
-          <div class="synth-knob-meta mono">
-            <label for="synth-p-13">Drive</label>
-            <output for="synth-p-13" data-synth-out="13">28 %</output>
-          </div>
-          <input id="synth-p-13" type="range" min="0" max="1" step="0.005" value="0.28" data-synth-param="13" />
-        </div>
-      </div>
 
-      <div class="synth-module">
-        <div class="synth-module-head mono">
-          <span>02 / LADDER FILTER</span>
-          <span>24 dB/OCT</span>
+        <div class="synth-patch-strip" role="group" aria-label="Synthesizer patches">
+          {presets.map((preset, i) => (
+            <button
+              type="button"
+              class="synth-patch-btn"
+              data-synth-preset={preset.id}
+              aria-pressed={i === 0 ? 'true' : 'false'}
+            >
+              {preset.name}
+            </button>
+          ))}
         </div>
-        <div class="synth-knob-row">
-          <div class="synth-knob-meta mono">
-            <label for="synth-p-3">Cutoff</label>
-            <output for="synth-p-3" data-synth-out="3">620 Hz</output>
-          </div>
-          <input id="synth-p-3" type="range" min="0" max="1" step="0.005" value="0.42" data-synth-param="3" />
-        </div>
-        <div class="synth-knob-row">
-          <div class="synth-knob-meta mono">
-            <label for="synth-p-4">Resonance</label>
-            <output for="synth-p-4" data-synth-out="4">38 %</output>
-          </div>
-          <input id="synth-p-4" type="range" min="0" max="1" step="0.005" value="0.38" data-synth-param="4" />
-        </div>
-        <div class="synth-knob-row">
-          <div class="synth-knob-meta mono">
-            <label for="synth-p-5">Env Depth</label>
-            <output for="synth-p-5" data-synth-out="5">56 %</output>
-          </div>
-          <input id="synth-p-5" type="range" min="0" max="1" step="0.005" value="0.56" data-synth-param="5" />
-        </div>
-      </div>
 
-      <div class="synth-module">
-        <div class="synth-module-head mono">
-          <span>03 / ENVELOPE</span>
-          <span>ADSR</span>
-        </div>
-        <div class="synth-knob-row">
-          <div class="synth-knob-meta mono">
-            <label for="synth-p-6">Attack</label>
-            <output for="synth-p-6" data-synth-out="6">27 ms</output>
-          </div>
-          <input id="synth-p-6" type="range" min="0" max="1" step="0.005" value="0.14" data-synth-param="6" />
-        </div>
-        <div class="synth-knob-row">
-          <div class="synth-knob-meta mono">
-            <label for="synth-p-7">Decay</label>
-            <output for="synth-p-7" data-synth-out="7">257 ms</output>
-          </div>
-          <input id="synth-p-7" type="range" min="0" max="1" step="0.005" value="0.36" data-synth-param="7" />
-        </div>
-        <div class="synth-knob-row">
-          <div class="synth-knob-meta mono">
-            <label for="synth-p-8">Sustain</label>
-            <output for="synth-p-8" data-synth-out="8">68 %</output>
-          </div>
-          <input id="synth-p-8" type="range" min="0" max="1" step="0.005" value="0.68" data-synth-param="8" />
-        </div>
-        <div class="synth-knob-row">
-          <div class="synth-knob-meta mono">
-            <label for="synth-p-9">Release</label>
-            <output for="synth-p-9" data-synth-out="9">289 ms</output>
-          </div>
-          <input id="synth-p-9" type="range" min="0" max="1" step="0.005" value="0.34" data-synth-param="9" />
-        </div>
-      </div>
-
-      <div class="synth-module">
-        <div class="synth-module-head mono">
-          <span>04 / MODULATION</span>
-          <span>LFO → VCF</span>
-        </div>
-        <div class="synth-knob-row">
-          <div class="synth-knob-meta mono">
-            <label for="synth-p-10">LFO Rate</label>
-            <output for="synth-p-10" data-synth-out="10">0.77 Hz</output>
-          </div>
-          <input id="synth-p-10" type="range" min="0" max="1" step="0.005" value="0.22" data-synth-param="10" />
-        </div>
-        <div class="synth-knob-row">
-          <div class="synth-knob-meta mono">
-            <label for="synth-p-11">LFO Depth</label>
-            <output for="synth-p-11" data-synth-out="11">12 %</output>
-          </div>
-          <input id="synth-p-11" type="range" min="0" max="1" step="0.005" value="0.12" data-synth-param="11" />
-        </div>
-        <div class="synth-knob-row">
-          <div class="synth-knob-meta mono">
-            <label for="synth-gain">Output Gain</label>
-            <output for="synth-gain" data-synth-gain-out>70 %</output>
-          </div>
-          <input id="synth-gain" type="range" min="0" max="1" step="0.01" value="0.70" data-synth-gain />
-        </div>
-      </div>
-    </div>
-
-    <div class="synth-keybed-wrap">
-      <div class="synth-keybed-head mono">
-        <span>CLICK, DRAG, OR PLAY KEYS: A W S E D F T G Y H U J K O L P ; &apos;</span>
-        <span>4-VOICE POLYPHONIC</span>
-      </div>
-      <div class="synth-keyboard" data-synth-keyboard role="group" aria-label="Playable synthesizer keyboard">
-        {whiteKeys.map((wk) => (
-          <button
-            type="button"
-            class="synth-white-key"
-            data-synth-offset={wk.offset}
-            data-synth-key={wk.key.toLowerCase()}
-            aria-label={`Play note ${wk.label}`}
-          >
-            <span class="synth-key-note">{wk.label}</span>
-            <span class="synth-key-hint">{wk.key}</span>
+        <div class="synth-transport-strip">
+          <button type="button" class="hw-key hw-key--accent" data-synth-enable aria-pressed="false">
+            Audio On
           </button>
-        ))}
-        {blackKeys.map((bk) => (
-          <button
-            type="button"
-            class="synth-black-key"
-            style={`left: calc(${(bk.afterWhite / whiteKeys.length) * 100}% - 3.1%);`}
-            data-synth-offset={bk.offset}
-            data-synth-key={bk.key.toLowerCase()}
-            aria-label={`Play note ${bk.label}`}
-          >
-            <span class="synth-key-hint">{bk.key}</span>
+          <button type="button" class="hw-key" data-synth-riff aria-pressed="false">
+            Play Riff
           </button>
-        ))}
+          <div class="synth-oct-stepper mono" role="group" aria-label="Keyboard octave">
+            <button type="button" data-synth-oct-down aria-label="Octave down">−</button>
+            <span data-synth-oct-label>C3</span>
+            <button type="button" data-synth-oct-up aria-label="Octave up">+</button>
+          </div>
+          <button type="button" class="hw-key" data-synth-panic>
+            All Off
+          </button>
+          <span class="hw-vents" aria-hidden="true"></span>
+        </div>
+      </div>
+
+      <div class="synth-bezel">
+        <div class="synth-screen">
+          <canvas
+            class="synth-analyzer-canvas"
+            data-synth-canvas
+            role="img"
+            aria-label="Live 4-pole lowpass filter frequency response curve and synthesized audio waveform"
+          ></canvas>
+          <div class="synth-screen-bar mono">
+            <span>
+              subtractive-synth.wasm · <span data-synth-size>LOADING…</span> · VOICES <strong data-synth-voices>0/4</strong>
+            </span>
+            <span>
+              <span data-synth-status>Press any key or Play Riff.</span> · <strong data-synth-audio-state>AUDIO MUTED</strong>
+            </span>
+          </div>
+        </div>
+      </div>
+
+      <div class="synth-panel">
+        <!-- 01 / VCO -->
+        <div class="synth-bay">
+          <div class="synth-bay-title mono"><span>VCO</span><span>POLYBLEP</span></div>
+          <div class="synth-wave-keys" role="group" aria-label="Oscillator waveform">
+            <button type="button" class="synth-wave-key" data-synth-wave="0" aria-pressed="true">Saw</button>
+            <button type="button" class="synth-wave-key" data-synth-wave="1" aria-pressed="false">Pulse</button>
+            <button type="button" class="synth-wave-key" data-synth-wave="2" aria-pressed="false">Dual</button>
+          </div>
+          <div class="synth-dial-grid">
+            <div class="cinch-dial-unit">
+              <div class="cinch-dial-ring" role="slider" tabindex="0" aria-label="Oscillator detune" aria-valuemin="0" aria-valuemax="1" data-synth-dial="1">
+                <div class="cinch-dial-cap"></div>
+              </div>
+              <span class="cinch-dial-label mono">Detune</span>
+              <output class="cinch-dial-val" data-synth-out="1">10 ¢</output>
+            </div>
+            <div class="cinch-dial-unit">
+              <div class="cinch-dial-ring" role="slider" tabindex="0" aria-label="Sub oscillator level" aria-valuemin="0" aria-valuemax="1" data-synth-dial="2">
+                <div class="cinch-dial-cap"></div>
+              </div>
+              <span class="cinch-dial-label mono">Sub −1</span>
+              <output class="cinch-dial-val" data-synth-out="2">35 %</output>
+            </div>
+            <div class="cinch-dial-unit">
+              <div class="cinch-dial-ring" role="slider" tabindex="0" aria-label="Filter saturation drive" aria-valuemin="0" aria-valuemax="1" data-synth-dial="13">
+                <div class="cinch-dial-cap"></div>
+              </div>
+              <span class="cinch-dial-label mono">Drive</span>
+              <output class="cinch-dial-val" data-synth-out="13">28 %</output>
+            </div>
+          </div>
+        </div>
+
+        <!-- 02 / VCF -->
+        <div class="synth-bay">
+          <div class="synth-bay-title mono"><span>VCF</span><span>24 dB LADDER</span></div>
+          <div class="synth-dial-grid">
+            <div class="cinch-dial-unit">
+              <div class="cinch-dial-ring cinch-dial-ring--lg" role="slider" tabindex="0" aria-label="Filter cutoff frequency" aria-valuemin="0" aria-valuemax="1" data-synth-dial="3">
+                <div class="cinch-dial-cap"></div>
+              </div>
+              <span class="cinch-dial-label mono">Cutoff</span>
+              <output class="cinch-dial-val" data-synth-out="3">620 Hz</output>
+            </div>
+            <div class="cinch-dial-unit">
+              <div class="cinch-dial-ring" role="slider" tabindex="0" aria-label="Filter resonance" aria-valuemin="0" aria-valuemax="1" data-synth-dial="4">
+                <div class="cinch-dial-cap"></div>
+              </div>
+              <span class="cinch-dial-label mono">Resonance</span>
+              <output class="cinch-dial-val" data-synth-out="4">38 %</output>
+            </div>
+            <div class="cinch-dial-unit">
+              <div class="cinch-dial-ring" role="slider" tabindex="0" aria-label="Filter envelope depth" aria-valuemin="0" aria-valuemax="1" data-synth-dial="5">
+                <div class="cinch-dial-cap"></div>
+              </div>
+              <span class="cinch-dial-label mono">Env</span>
+              <output class="cinch-dial-val" data-synth-out="5">56 %</output>
+            </div>
+          </div>
+        </div>
+
+        <!-- 03 / ADSR vertical machined faders -->
+        <div class="synth-bay">
+          <div class="synth-bay-title mono"><span>ADSR</span><span>ENVELOPE</span></div>
+          <div class="synth-adsr-bank">
+            <div class="synth-vfader-col">
+              <div class="synth-vfader-slot">
+                <input class="synth-vfader-input" type="range" min="0" max="1" step="0.005" value="0.14" aria-label="Attack time" data-synth-fader="6" />
+              </div>
+              <span class="synth-vfader-label mono">A</span>
+              <output class="synth-vfader-val" data-synth-out="6">27 ms</output>
+            </div>
+            <div class="synth-vfader-col">
+              <div class="synth-vfader-slot">
+                <input class="synth-vfader-input" type="range" min="0" max="1" step="0.005" value="0.36" aria-label="Decay time" data-synth-fader="7" />
+              </div>
+              <span class="synth-vfader-label mono">D</span>
+              <output class="synth-vfader-val" data-synth-out="7">257 ms</output>
+            </div>
+            <div class="synth-vfader-col">
+              <div class="synth-vfader-slot">
+                <input class="synth-vfader-input" type="range" min="0" max="1" step="0.005" value="0.68" aria-label="Sustain level" data-synth-fader="8" />
+              </div>
+              <span class="synth-vfader-label mono">S</span>
+              <output class="synth-vfader-val" data-synth-out="8">68 %</output>
+            </div>
+            <div class="synth-vfader-col">
+              <div class="synth-vfader-slot">
+                <input class="synth-vfader-input" type="range" min="0" max="1" step="0.005" value="0.34" aria-label="Release time" data-synth-fader="9" />
+              </div>
+              <span class="synth-vfader-label mono">R</span>
+              <output class="synth-vfader-val" data-synth-out="9">289 ms</output>
+            </div>
+          </div>
+        </div>
+
+        <!-- 04 / LFO & OUTPUT -->
+        <div class="synth-bay">
+          <div class="synth-bay-title mono"><span>LFO</span><span>VCF MOD</span></div>
+          <div class="synth-dial-grid">
+            <div class="cinch-dial-unit">
+              <div class="cinch-dial-ring" role="slider" tabindex="0" aria-label="LFO rate" aria-valuemin="0" aria-valuemax="1" data-synth-dial="10">
+                <div class="cinch-dial-cap"></div>
+              </div>
+              <span class="cinch-dial-label mono">Rate</span>
+              <output class="cinch-dial-val" data-synth-out="10">0.77 Hz</output>
+            </div>
+            <div class="cinch-dial-unit">
+              <div class="cinch-dial-ring" role="slider" tabindex="0" aria-label="LFO depth" aria-valuemin="0" aria-valuemax="1" data-synth-dial="11">
+                <div class="cinch-dial-cap"></div>
+              </div>
+              <span class="cinch-dial-label mono">Depth</span>
+              <output class="cinch-dial-val" data-synth-out="11">12 %</output>
+            </div>
+          </div>
+          <label class="hw-fader-inline mono" style="justify-content: space-between; margin-top: auto;">
+            <span>GAIN</span>
+            <input class="hw-fader-h" type="range" min="0" max="1" step="0.01" value="0.70" data-synth-gain aria-label="Synth output gain" />
+          </label>
+        </div>
+      </div>
+
+      <div class="synth-keybed-tray">
+        <div class="synth-keyboard" data-synth-keyboard role="group" aria-label="Playable synthesizer keyboard">
+          {whiteKeys.map((wk) => (
+            <button
+              type="button"
+              class="synth-white-key"
+              data-synth-offset={wk.offset}
+              data-synth-key={wk.key.toLowerCase()}
+              aria-label={`Play note ${wk.label}`}
+            >
+              <span class="synth-key-note">{wk.label}</span>
+              <span class="synth-key-hint">{wk.key}</span>
+            </button>
+          ))}
+          {blackKeys.map((bk) => (
+            <button
+              type="button"
+              class="synth-black-key"
+              style={`left: calc(${(bk.afterWhite / whiteKeys.length) * 100}% - 3.1%);`}
+              data-synth-offset={bk.offset}
+              data-synth-key={bk.key.toLowerCase()}
+              aria-label={`Play note ${bk.label}`}
+            >
+              <span class="synth-key-hint">{bk.key}</span>
+            </button>
+          ))}
+        </div>
+      </div>
+
+      <div class="synth-keybed-caption mono">
+        <span>DRAG KNOBS VERTICALLY · PLAY WITH MOUSE, TOUCH, OR KEYS A–&apos;</span>
+        <span>CINCH · WASM32 DSP</span>
       </div>
     </div>
-  </div>
 
-  <details class="synth-source-drawer">
-    <summary class="mono">
-      <span>VIEW COMPILED SOURCE — SubtractiveSynth.cinch</span>
-      <span>POLYBLEP · 4-POLE LADDER · ADSR ▾</span>
-    </summary>
-    <pre><code data-synth-source>{cleanSource}</code></pre>
-  </details>
-  <script type="application/json" id="synth-presets-data" set:html={JSON.stringify(presets)} />
+    <details class="synth-source-drawer">
+      <summary class="mono">
+        <span>Read SubtractiveSynth.cinch</span>
+        <span>388 LINES · POLYBLEP + 4-POLE LADDER ▾</span>
+      </summary>
+      <pre><code data-synth-source>{cleanSource}</code></pre>
+    </details>
+    <script type="application/json" id="synth-presets-data" set:html={JSON.stringify(presets)} />
+  </div>
 </section>
 
 <script>
   import { tokenize } from '../lib/highlight';
+  import { bindRotaryDial, type RotaryDialHandle } from '../lib/rotary-dial';
   import { CinchWebGLHost } from '../lib/webgl-bridge';
   import { CinchWebAudioHost } from '../lib/webaudio-bridge';
 
@@ -353,15 +347,14 @@ const cleanSource = synthSource.trimEnd();
     const octUpBtn = root.querySelector<HTMLButtonElement>('[data-synth-oct-up]')!;
     const octLabel = root.querySelector<HTMLElement>('[data-synth-oct-label]')!;
     const gainInput = root.querySelector<HTMLInputElement>('[data-synth-gain]')!;
-    const gainOut = root.querySelector<HTMLOutputElement>('[data-synth-gain-out]')!;
     const sourceEl = root.querySelector<HTMLElement>('[data-synth-source]')!;
 
     const presetBtns = Array.from(root.querySelectorAll<HTMLButtonElement>('[data-synth-preset]'));
     const waveBtns = Array.from(root.querySelectorAll<HTMLButtonElement>('[data-synth-wave]'));
-    const paramInputs = Array.from(root.querySelectorAll<HTMLInputElement>('[data-synth-param]'));
+    const faderInputs = Array.from(root.querySelectorAll<HTMLInputElement>('[data-synth-fader]'));
+    const dialEls = Array.from(root.querySelectorAll<HTMLElement>('[data-synth-dial]'));
     const keyBtns = Array.from(root.querySelectorAll<HTMLButtonElement>('[data-synth-offset]'));
 
-    // Highlight SubtractiveSynth.cinch source.
     const rawCode = sourceEl.textContent ?? '';
     sourceEl.replaceChildren(
       ...tokenize(rawCode).map(({ text, kind }) => {
@@ -384,7 +377,7 @@ const cleanSource = synthSource.trimEnd();
     const slots = new Float32Array(256);
 
     let synth: SynthExports | null = null;
-    let baseMidi = 48; // C3
+    let baseMidi = 48;
     let pointerHeldOffset: number | null = null;
     const heldKeyToMidi = new Map<string, number>();
     let riffTimer = 0;
@@ -395,13 +388,12 @@ const cleanSource = synthSource.trimEnd();
     let rafId = 0;
     const startMs = performance.now();
 
-    // Musical 16-step C-minor / Dorian synth bassline + upper accent riff.
     const riffPattern = [0, -1, 0, 7, 10, -1, 7, 3, 5, -1, 5, 12, 10, 7, 3, -1];
 
     function formatParam(id: number, v: number): string {
       if (id === 1) return `${Math.round(v * 34)} ¢`;
       if (id === 3) {
-        const hz = 75 * Math.exp(v * 5.032);
+        const hz = 75 + 11400 * v * v * v;
         return hz >= 1000 ? `${(hz / 1000).toFixed(2)} kHz` : `${Math.round(hz)} Hz`;
       }
       if (id === 6) return `${Math.round((0.004 + v * v * 1.15) * 1000)} ms`;
@@ -411,7 +403,9 @@ const cleanSource = synthSource.trimEnd();
       return `${Math.round(v * 100)} %`;
     }
 
-    function setParam(id: number, value: number, updateInput = false): void {
+    const dialHandles = new Map<number, RotaryDialHandle>();
+
+    function setParam(id: number, value: number, syncControls = false): void {
       synth?.synth_set_param(id, value);
       if (id === 0) {
         waveBtns.forEach((btn) => {
@@ -419,13 +413,28 @@ const cleanSource = synthSource.trimEnd();
         });
         return;
       }
-      if (updateInput) {
-        const inp = root?.querySelector<HTMLInputElement>(`[data-synth-param="${id}"]`);
-        if (inp) inp.value = String(value);
+      if (syncControls) {
+        dialHandles.get(id)?.setValue(value, true);
+        const fader = root?.querySelector<HTMLInputElement>(`[data-synth-fader="${id}"]`);
+        if (fader) fader.value = String(value);
       }
       const out = root?.querySelector<HTMLOutputElement>(`[data-synth-out="${id}"]`);
       if (out) out.textContent = formatParam(id, value);
     }
+
+    // Bind rotary knobs.
+    const defaultParams = presets[0]?.params ?? {};
+    dialEls.forEach((el) => {
+      const id = Number(el.dataset.synthDial);
+      const initVal = defaultParams[String(id)] ?? 0.5;
+      const handle = bindRotaryDial(el, {
+        initial: initVal,
+        defaultValue: initVal,
+        formatValue: (v) => formatParam(id, v),
+        onChange: (v) => setParam(id, v, false),
+      });
+      dialHandles.set(id, handle);
+    });
 
     function applyPreset(preset: PresetData): void {
       presetBtns.forEach((btn) => {
@@ -434,12 +443,12 @@ const cleanSource = synthSource.trimEnd();
       for (const [k, v] of Object.entries(preset.params)) {
         setParam(Number(k), v, true);
       }
-      statusEl.textContent = `Patch loaded: ${preset.name}`;
+      statusEl.textContent = `Patch: ${preset.name}`;
     }
 
     function updateAudioUI(): void {
       enableBtn.setAttribute('aria-pressed', String(audioHost.enabled));
-      enableBtn.textContent = audioHost.enabled ? 'Mute Synth' : 'Enable Synth';
+      enableBtn.textContent = audioHost.enabled ? 'Mute' : 'Audio On';
       audioStateEl.textContent = audioHost.enabled ? 'AUDIO LIVE' : 'AUDIO MUTED';
     }
 
@@ -475,8 +484,7 @@ const cleanSource = synthSource.trimEnd();
       riffTimer = 0;
       if (riffLastMidi !== null) {
         synth?.synth_note_off(riffLastMidi);
-        const off = riffLastMidi - baseMidi;
-        setKeyVisual(off, false);
+        setKeyVisual(riffLastMidi - baseMidi, false);
         riffLastMidi = null;
       }
       riffBtn.setAttribute('aria-pressed', 'false');
@@ -538,7 +546,6 @@ const cleanSource = synthSource.trimEnd();
       synth.synth_render((now - startMs) / 1000);
     }
 
-    // Bind presets, waveforms, sliders, and transport buttons.
     presetBtns.forEach((btn) => {
       btn.addEventListener('click', () => {
         const found = presets.find((p) => p.id === btn.dataset.synthPreset);
@@ -550,15 +557,13 @@ const cleanSource = synthSource.trimEnd();
       btn.addEventListener('click', () => setParam(0, Number(btn.dataset.synthWave), false));
     });
 
-    paramInputs.forEach((inp) => {
-      const id = Number(inp.dataset.synthParam);
+    faderInputs.forEach((inp) => {
+      const id = Number(inp.dataset.synthFader);
       inp.addEventListener('input', () => setParam(id, Number(inp.value), false));
     });
 
     gainInput.addEventListener('input', () => {
-      const g = Number(gainInput.value);
-      audioHost.setVolume(g);
-      gainOut.textContent = `${Math.round(g * 100)} %`;
+      audioHost.setVolume(Number(gainInput.value));
     });
 
     enableBtn.addEventListener('click', async () => {
@@ -584,14 +589,11 @@ const cleanSource = synthSource.trimEnd();
 
     function updateOctave(delta: number): void {
       baseMidi = Math.max(36, Math.min(72, baseMidi + delta * 12));
-      const octNum = Math.floor(baseMidi / 12) - 1;
-      octLabel.textContent = `C${octNum}`;
+      octLabel.textContent = `C${Math.floor(baseMidi / 12) - 1}`;
     }
-
     octDownBtn.addEventListener('click', () => updateOctave(-1));
     octUpBtn.addEventListener('click', () => updateOctave(1));
 
-    // Tactile mouse/touch keyboard with smooth glissando drag.
     keyBtns.forEach((btn) => {
       const offset = Number(btn.dataset.synthOffset);
       btn.addEventListener('pointerdown', (e) => {
@@ -618,7 +620,6 @@ const cleanSource = synthSource.trimEnd();
       }
     });
 
-    // QWERTY keyboard playing.
     const keyToOffset = new Map<string, number>(
       keyBtns.map((b) => [b.dataset.synthKey ?? '', Number(b.dataset.synthOffset)]),
     );
@@ -630,8 +631,7 @@ const cleanSource = synthSource.trimEnd();
       const k = e.key.toLowerCase();
       const offset = keyToOffset.get(k);
       if (offset !== undefined && !heldKeyToMidi.has(k)) {
-        const midi = noteOnOffset(offset, 0.88);
-        heldKeyToMidi.set(k, midi);
+        heldKeyToMidi.set(k, noteOnOffset(offset, 0.88));
       }
     });
 
@@ -645,7 +645,6 @@ const cleanSource = synthSource.trimEnd();
       }
     });
 
-    // Load compiled Cinch subtractive-synth.wasm module.
     async function bootSynth(): Promise<void> {
       try {
         const res = await fetch('/playground/subtractive-synth.wasm');

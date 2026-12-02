@@ -8,179 +8,159 @@ const initial = playgroundSketches[0];
 ---
 <PlatformLayout
   title="Graphics & Sound Playground"
-  description="Interactive WebGL2 and Web Audio sketches compiled directly from Cinch to WebAssembly (wasm32-unknown-unknown)."
+  description="Interactive WebGL2 and Web Audio sketches and a playable 4-voice subtractive synthesizer compiled directly from Cinch to WebAssembly."
   section="playground"
   sample={false}
 >
   <section class="platform-banner playground-banner">
     <div class="platform-eyebrow mono">
       <span>01 / WEBASSEMBLY INSTRUMENT</span>
-      <span>WEBGL2 · WEB AUDIO · WASM32</span>
+      <span>WEBGL2 · WEB AUDIO</span>
     </div>
-    <h1>Graphics and sound, compiled to WebAssembly.</h1>
+    <h1>Graphics and sound, compiled from Cinch.</h1>
     <p>
-      Four Cinch modules compiled to freestanding <code>wasm32-unknown-unknown</code>. Each module drives WebGL2 shaders and dynamic vertex buffers alongside sample-accurate Cinch DSP and polyphonic Web Audio voices through thin JavaScript host bridges.
+      Real Cinch modules compiled to freestanding <code>wasm32-unknown-unknown</code>, driving WebGL2 shaders, dynamic vertex buffers, and sample-accurate Web Audio synthesis directly in your browser.
     </p>
   </section>
 
-  <section class="platform-content playground-content" data-playground>
-    <div class="playground-selector" role="group" aria-label="Select WebAssembly sketch">
-      {playgroundSketches.map((sketch, i) => (
-        <button
-          type="button"
-          class="playground-key"
-          data-sketch-btn={sketch.id}
-          aria-pressed={i === 0 ? 'true' : 'false'}
-        >
-          <span class="playground-key-index mono">
-            <span>{sketch.index} / {sketch.moduleName}</span>
-            <span class="playground-key-dot" aria-hidden="true"></span>
-          </span>
-          <strong>{sketch.title}</strong>
-          <small>{sketch.subtitle}</small>
-        </button>
-      ))}
-    </div>
-
-    <div class="playground-deck">
-      <div class="playground-stage-bay">
-        <div class="playground-readout-bar mono">
-          <div class="playground-readout-group">
-            <span data-pg-binary>{initial.wasmUrl.split('/').pop()}</span>
-            <span data-pg-size>LOADING…</span>
-            <span data-pg-gl>WEBGL</span>
-          </div>
-          <div class="playground-readout-group">
-            <span data-pg-fps>-- FPS</span>
-            <span class="playground-meter-wrap">
-              <span>RMS</span>
-              <span class="playground-meter" aria-hidden="true">
-                <span class="playground-meter-fill" data-pg-meter></span>
-              </span>
-            </span>
-          </div>
-        </div>
-
-        <div class="playground-screen-frame">
-          <canvas
-            class="playground-canvas"
-            data-pg-canvas
-            role="img"
-            aria-label={`${initial.title}: interactive WebGL2 viewport. Click or drag to interact.`}
-          ></canvas>
-          <div class="playground-screen-caption mono">
-            <span data-pg-hint>{initial.interactionHint}</span>
-            <span data-pg-audio-state>AUDIO MUTED</span>
-          </div>
-        </div>
-
-        <div class="playground-scope-strip">
-          <div class="playground-scope-label mono">
-            <span>SIGNAL SCOPE</span>
-            <strong data-pg-rate>48 kHz · PCM</strong>
-          </div>
-          <canvas
-            class="playground-scope-canvas"
-            data-pg-scope
-            aria-label="Live audio oscilloscope trace"
-          ></canvas>
-        </div>
-
-        <div class="playground-transport">
-          <div class="playground-actions">
-            <button
-              type="button"
-              class="playground-btn playground-btn--primary"
-              data-pg-audio
-              aria-pressed="false"
-            >
-              Enable Audio
-            </button>
-            <button type="button" class="playground-btn" data-pg-run aria-pressed="true">
-              Pause
-            </button>
-            <button type="button" class="playground-btn" data-pg-pulse>
-              Trigger Pulse
-            </button>
-            <button type="button" class="playground-btn" data-pg-reset>
-              Reset
-            </button>
-          </div>
-          <label class="playground-volume mono">
-            <span>GAIN</span>
-            <input
-              type="range"
-              min="0"
-              max="1"
-              step="0.01"
-              value="0.65"
-              data-pg-volume
-              aria-label="Master audio gain"
-            />
-          </label>
-        </div>
-
-        <div class="playground-params">
-          {initial.params.map((param, idx) => (
-            <div class="playground-param">
-              <div class="playground-param-head mono">
-                <label for={`pg-param-${idx}`} data-pg-param-label={idx}>{param.label}</label>
-                <output for={`pg-param-${idx}`} data-pg-param-val={idx}></output>
-              </div>
-              <input
-                id={`pg-param-${idx}`}
-                type="range"
-                min="0"
-                max="1"
-                step="0.005"
-                value={param.defaultValue}
-                data-pg-param={idx}
-              />
-            </div>
-          ))}
-        </div>
-
-        <p class="playground-status-line mono" data-pg-status role="status" aria-live="polite">
-          Loading compiled Cinch WebAssembly module…
-        </p>
+  <!-- Band 01: Open paper editorial spread + moulded putty hardware monitor -->
+  <section class="playground-band" data-playground>
+    <div class="playground-band-inner">
+      <div class="sketch-index" role="group" aria-label="Select WebAssembly sketch">
+        {playgroundSketches.map((sketch, i) => (
+          <button
+            type="button"
+            class="sketch-index-item"
+            data-sketch-btn={sketch.id}
+            aria-pressed={i === 0 ? 'true' : 'false'}
+          >
+            <span class="sketch-index-num mono">{sketch.index} / {sketch.moduleName}</span>
+            <strong>{sketch.title}</strong>
+            <small>{sketch.subtitle}</small>
+          </button>
+        ))}
       </div>
 
-      <aside class="playground-inspector">
-        <div class="playground-meta-plate">
-          <span class="mono" data-pg-index>{initial.index} / {initial.moduleName}</span>
+      <div class="monitor-spread">
+        <div class="hardware-monitor">
+          <div class="hw-screws" aria-hidden="true"><i></i><i></i><i></i><i></i></div>
+          <div class="hw-head">
+            <div class="hw-model mono">
+              <span class="hw-lamp" data-pg-lamp data-live="false" aria-hidden="true"></span>
+              <span data-pg-binary>{initial.wasmUrl.split('/').pop()}</span>
+              <span data-pg-size>LOADING…</span>
+            </div>
+            <span class="hw-vents" aria-hidden="true"></span>
+          </div>
+
+          <div class="hw-bezel">
+            <div class="hw-screen">
+              <canvas
+                class="playground-canvas"
+                data-pg-canvas
+                role="img"
+                aria-label={`${initial.title}: interactive WebGL2 viewport. Click or drag to interact.`}
+              ></canvas>
+            </div>
+          </div>
+
+          <div class="hw-scope-row">
+            <canvas
+              class="playground-scope-canvas"
+              data-pg-scope
+              aria-label="Live audio oscilloscope trace"
+            ></canvas>
+            <div class="hw-scope-readout mono">
+              <strong data-pg-audio-state>AUDIO MUTED</strong>
+              <span data-pg-fps>-- FPS</span> · <span data-pg-gl>WEBGL2</span>
+            </div>
+          </div>
+
+          <div class="hw-deck">
+            <div class="hw-dials">
+              {initial.params.map((param, idx) => (
+                <div class="cinch-dial-unit">
+                  <div
+                    class="cinch-dial-ring"
+                    role="slider"
+                    tabindex="0"
+                    aria-label={param.label}
+                    aria-valuemin="0"
+                    aria-valuemax="1"
+                    data-pg-dial={idx}
+                  >
+                    <div class="cinch-dial-cap"></div>
+                  </div>
+                  <span class="cinch-dial-label mono" data-pg-param-label={idx}>{param.label}</span>
+                  <output class="cinch-dial-val" data-pg-param-val={idx}></output>
+                </div>
+              ))}
+            </div>
+
+            <div class="hw-key-bank">
+              <div class="hw-keys">
+                <button type="button" class="hw-key hw-key--accent" data-pg-audio aria-pressed="false">
+                  Audio On
+                </button>
+                <button type="button" class="hw-key" data-pg-run aria-pressed="true">
+                  Pause
+                </button>
+                <button type="button" class="hw-key" data-pg-pulse>
+                  Pulse
+                </button>
+                <button type="button" class="hw-key" data-pg-reset>
+                  Reset
+                </button>
+              </div>
+              <label class="hw-fader-inline mono">
+                <span>GAIN</span>
+                <input
+                  class="hw-fader-h"
+                  type="range"
+                  min="0"
+                  max="1"
+                  step="0.01"
+                  value="0.65"
+                  data-pg-volume
+                  aria-label="Master audio gain"
+                />
+              </label>
+            </div>
+          </div>
+
+          <div class="hw-foot mono">
+            <span data-pg-hint>{initial.interactionHint}</span>
+            <span data-pg-status role="status" aria-live="polite">Loading Wasm…</span>
+          </div>
+        </div>
+
+        <aside class="monitor-editorial">
+          <span class="monitor-editorial-eyebrow mono" data-pg-index>{initial.index} / {initial.moduleName}</span>
           <h2 data-pg-title>{initial.title}</h2>
           <p data-pg-desc>{initial.description}</p>
-          <span class="playground-pipeline-tag mono" data-pg-pipeline>{initial.pipeline}</span>
-        </div>
 
-        <div class="playground-code-well">
-          <div class="playground-code-head mono">
-            <span data-pg-code-label>{initial.moduleName}</span>
-            <span>CINCH → WASM32</span>
-          </div>
-          <pre><code data-pg-source>{initial.source}</code></pre>
-        </div>
-
-        <div class="playground-abi-box">
-          <span class="mono">INSPECTED WEBASSEMBLY INTERFACE</span>
-          <h3>Live module boundary</h3>
-          <div class="playground-abi-lists">
-            <div class="playground-abi-col">
-              <span class="mono">EXPORTED BY CINCH</span>
-              <ul data-pg-exports></ul>
+          <div class="monitor-code-well">
+            <div class="monitor-code-head mono">
+              <span data-pg-code-label>{initial.moduleName}</span>
+              <span data-pg-pipeline>{initial.pipeline}</span>
             </div>
-            <div class="playground-abi-col">
-              <span class="mono">HOST IMPORTS (env.*)</span>
-              <ul data-pg-imports></ul>
+            <pre><code data-pg-source>{initial.source}</code></pre>
+            <div class="monitor-code-foot mono">
+              <span data-pg-abi-summary>Inspecting module boundary…</span>
+              <span>CINCH → WASM32</span>
             </div>
           </div>
-        </div>
-      </aside>
+        </aside>
+      </div>
     </div>
+  </section>
 
-    <SubtractiveSynth />
+  <!-- Band 02: Deep charcoal ink band housing the moulded orange Cinch subtractive synth -->
+  <SubtractiveSynth />
 
-    <section class="playground-architecture">
+  <!-- Band 03: Open paper manual architecture notes -->
+  <section class="playground-band">
+    <div class="playground-band-inner playground-architecture">
       <div class="section-rule mono">03 / HOW IT WORKS</div>
       <h2>Two thin bridges. Zero browser runtime magic.</h2>
       <div class="playground-spec-rows">
@@ -188,37 +168,38 @@ const initial = playgroundSketches[0];
           <span class="playground-spec-num mono">01</span>
           <h3><code>cinch/webgl</code></h3>
           <p>
-            Declares region-indexed phantom handles (<code>WebGlProgram r</code>, <code>WebGlBuffer r ArrayBuffer</code>, <code>WebGlUniform ty</code>) and compiles vertex/fragment shaders or streams checked <code>Bytes</code> float buffers directly from Wasm linear memory into WebGL2 via <code>cinch-webgl-bridge.mjs</code>.
+            Declares region-indexed phantom handles (<code>WebGlProgram r</code>, <code>WebGlBuffer r ArrayBuffer</code>, <code>WebGlUniform ty</code>) and compiles shaders or streams bounds-checked <code>Bytes</code> float buffers directly from Wasm linear memory into WebGL2 via <code>cinch-webgl-bridge.mjs</code>.
           </p>
         </div>
         <div class="playground-spec-row">
           <span class="playground-spec-num mono">02</span>
           <h3><code>cinch/webaudio</code></h3>
           <p>
-            Combines sample-accurate DSP written in pure Cinch (<code>osc-sine</code>, <code>osc-saw</code>, <code>soft-clip</code>, streamed to an inline <code>AudioWorkletNode</code> ring sink) with polyphonic Web Audio node graph triggers (<code>audio-trigger-note</code>, <code>audio-trigger-perc</code>) and live <code>AnalyserNode</code> scope feedback.
+            Combines sample-accurate DSP written in pure Cinch (streamed to an inline <code>AudioWorkletNode</code> ring sink) with polyphonic Web Audio voice triggers and live <code>AnalyserNode</code> scope feedback.
           </p>
         </div>
         <div class="playground-spec-row">
           <span class="playground-spec-num mono">03</span>
           <h3>Reproducible build</h3>
           <p>
-            Every sketch above is compiled from its exact displayed <code>.cinch</code> source through <code>cinch emit-ir --target wasm32-unknown-unknown</code>, optimized by <code>clang-20 -O2</code>, and linked against Cinch’s freestanding <code>libcinchruntime.a</code> with <code>wasm-ld-20</code>.
+            Every binary on this page compiles directly from its displayed <code>.cinch</code> source through <code>cinch emit-ir --target wasm32-unknown-unknown</code>, <code>clang-20 -O2</code>, and <code>wasm-ld-20</code> against freestanding <code>libcinchruntime.a</code>.
           </p>
         </div>
       </div>
 
-      <pre class="playground-build-box"><code>{`# Compile all four Cinch WebGL2 + Web Audio sketches to website/public/playground/*.wasm
-./website/scripts/build-playground-wasm.sh`}</code></pre>
-    </section>
+      <pre class="playground-build-box"><code>{`./website/scripts/build-playground-wasm.sh
+cd website && npm run verify:playground`}</code></pre>
+    </div>
 
     <noscript>
-      <p>Enable JavaScript to run the WebGL2 and Web Audio WebAssembly sketches.</p>
+      <p>Enable JavaScript to run the WebGL2 and Web Audio WebAssembly instruments.</p>
     </noscript>
   </section>
 </PlatformLayout>
 
 <script>
   import { tokenize } from '../../lib/highlight';
+  import { bindRotaryDial, type RotaryDialHandle } from '../../lib/rotary-dial';
   import { CinchWebGLHost } from '../../lib/webgl-bridge';
   import { CinchWebAudioHost } from '../../lib/webaudio-bridge';
   import { playgroundSketches, type PlaygroundSketch } from '../../lib/playground-sketches';
@@ -258,18 +239,16 @@ const initial = playgroundSketches[0];
     const sizeEl = root.querySelector<HTMLElement>('[data-pg-size]')!;
     const glEl = root.querySelector<HTMLElement>('[data-pg-gl]')!;
     const fpsEl = root.querySelector<HTMLElement>('[data-pg-fps]')!;
-    const meterEl = root.querySelector<HTMLElement>('[data-pg-meter]')!;
+    const lampEl = root.querySelector<HTMLElement>('[data-pg-lamp]')!;
     const hintEl = root.querySelector<HTMLElement>('[data-pg-hint]')!;
     const audioStateEl = root.querySelector<HTMLElement>('[data-pg-audio-state]')!;
-    const rateEl = root.querySelector<HTMLElement>('[data-pg-rate]')!;
     const indexEl = root.querySelector<HTMLElement>('[data-pg-index]')!;
     const titleEl = root.querySelector<HTMLElement>('[data-pg-title]')!;
     const descEl = root.querySelector<HTMLElement>('[data-pg-desc]')!;
     const pipelineEl = root.querySelector<HTMLElement>('[data-pg-pipeline]')!;
     const codeLabelEl = root.querySelector<HTMLElement>('[data-pg-code-label]')!;
     const sourceEl = root.querySelector<HTMLElement>('[data-pg-source]')!;
-    const exportsEl = root.querySelector<HTMLElement>('[data-pg-exports]')!;
-    const importsEl = root.querySelector<HTMLElement>('[data-pg-imports]')!;
+    const abiSummaryEl = root.querySelector<HTMLElement>('[data-pg-abi-summary]')!;
 
     const audioBtn = root.querySelector<HTMLButtonElement>('[data-pg-audio]')!;
     const runBtn = root.querySelector<HTMLButtonElement>('[data-pg-run]')!;
@@ -277,7 +256,7 @@ const initial = playgroundSketches[0];
     const resetBtn = root.querySelector<HTMLButtonElement>('[data-pg-reset]')!;
     const volumeInput = root.querySelector<HTMLInputElement>('[data-pg-volume]')!;
     const sketchBtns = Array.from(root.querySelectorAll<HTMLButtonElement>('[data-sketch-btn]'));
-    const paramInputs = [0, 1, 2].map((i) => root.querySelector<HTMLInputElement>(`[data-pg-param="${i}"]`)!);
+    const dialEls = [0, 1, 2].map((i) => root.querySelector<HTMLElement>(`[data-pg-dial="${i}"]`)!);
     const paramLabels = [0, 1, 2].map((i) => root.querySelector<HTMLElement>(`[data-pg-param-label="${i}"]`)!);
     const paramOutputs = [0, 1, 2].map((i) => root.querySelector<HTMLOutputElement>(`[data-pg-param-val="${i}"]`)!);
 
@@ -319,12 +298,25 @@ const initial = playgroundSketches[0];
       return `${v.toFixed(spec.decimals)} ${spec.unit}`;
     }
 
+    const dialHandles: RotaryDialHandle[] = ([0, 1, 2] as const).map((idx) =>
+      bindRotaryDial(dialEls[idx], {
+        initial: params[idx],
+        defaultValue: params[idx],
+        formatValue: (v) => formatParam(currentSketch, idx, v),
+        onChange: (v) => {
+          params[idx] = v;
+          paramOutputs[idx].textContent = formatParam(currentSketch, idx, v);
+        },
+      }),
+    );
+
     function syncParamUI(sketch: PlaygroundSketch, resetValues: boolean): void {
       ([0, 1, 2] as const).forEach((idx) => {
         if (resetValues) {
           params[idx] = sketch.params[idx].defaultValue;
-          paramInputs[idx].value = String(params[idx]);
+          dialHandles[idx].setValue(params[idx], true);
         }
+        dialEls[idx].setAttribute('aria-label', sketch.params[idx].label);
         paramLabels[idx].textContent = sketch.params[idx].label;
         paramOutputs[idx].textContent = formatParam(sketch, idx, params[idx]);
       });
@@ -369,10 +361,9 @@ const initial = playgroundSketches[0];
       const h = scopeCanvas.height;
       if (!w || !h) return;
 
-      scopeCtx.fillStyle = '#151b13';
+      scopeCtx.fillStyle = '#1a2117';
       scopeCtx.fillRect(0, 0, w, h);
 
-      // Centerline graticule.
       scopeCtx.strokeStyle = 'rgba(143, 156, 111, 0.25)';
       scopeCtx.lineWidth = 1;
       scopeCtx.beginPath();
@@ -380,9 +371,8 @@ const initial = playgroundSketches[0];
       scopeCtx.lineTo(w, h / 2);
       scopeCtx.stroke();
 
-      // Live audio waveform from Cinch Wasm / Web Audio AnalyserNode.
       scopeCtx.strokeStyle = audioHost.enabled ? '#ff8e4d' : '#c0c995';
-      scopeCtx.lineWidth = Math.max(1.5, w / 380);
+      scopeCtx.lineWidth = Math.max(1.5, w / 360);
       scopeCtx.beginPath();
       for (let i = 0; i < samples.length; i++) {
         const x = (i / (samples.length - 1)) * w;
@@ -391,9 +381,6 @@ const initial = playgroundSketches[0];
         else scopeCtx.lineTo(x, y);
       }
       scopeCtx.stroke();
-
-      const rmsPct = Math.min(100, Math.max(3, Math.round(audioHost.lastEnergy * 280)));
-      meterEl.style.width = `${rmsPct}%`;
     }
 
     function pumpAudioBlock(): void {
@@ -415,9 +402,7 @@ const initial = playgroundSketches[0];
 
       const rawDt = lastRaf ? Math.min(0.05, Math.max(0.001, (now - lastRaf) / 1000)) : 1 / 60;
       lastRaf = now;
-      if (running) {
-        simTime += rawDt;
-      }
+      if (running) simTime += rawDt;
 
       try {
         currentExports.sketch_render(
@@ -477,30 +462,18 @@ const initial = playgroundSketches[0];
 
       try {
         const res = await fetch(sketch.wasmUrl);
-        if (!res.ok) throw new Error(`HTTP ${res.status} fetching ${sketch.wasmUrl}`);
+        if (!res.ok) throw new Error(`HTTP ${res.status}`);
         const bytes = await res.arrayBuffer();
         if (token !== loadSeq) return;
 
-        sizeEl.textContent = `${(bytes.byteLength / 1024).toFixed(1)} KiB`;
+        const kb = (bytes.byteLength / 1024).toFixed(1);
+        sizeEl.textContent = `${kb} KiB`;
         const mod = await WebAssembly.compile(bytes);
         if (token !== loadSeq) return;
 
-        const modExports = WebAssembly.Module.exports(mod).map((e) => e.name);
-        const modImports = WebAssembly.Module.imports(mod).map((i) => i.name);
-        exportsEl.replaceChildren(
-          ...modExports.map((name) => {
-            const li = document.createElement('li');
-            li.textContent = name;
-            return li;
-          }),
-        );
-        importsEl.replaceChildren(
-          ...modImports.map((name) => {
-            const li = document.createElement('li');
-            li.textContent = name;
-            return li;
-          }),
-        );
+        const modExports = WebAssembly.Module.exports(mod);
+        const modImports = WebAssembly.Module.imports(mod);
+        abiSummaryEl.textContent = `${kb} KiB · ${modImports.length} env imports · ${modExports.length} exports`;
 
         glHost.resetResources();
         audioHost.resetNodes();
@@ -523,12 +496,11 @@ const initial = playgroundSketches[0];
         resizeCanvases();
         exp.sketch_init();
         currentExports = exp;
-        // Generate an initial PCM block and initial WebGL2 frame immediately.
         exp.sketch_audio(1024, audioHost.sampleRate || 48000, 0, params[0], params[1], params[2]);
         sampleCursor = 1024;
         exp.sketch_render(0.016, 0.016, params[0], params[1], params[2], ptrX, ptrY, 0);
         drawScope();
-        statusEl.textContent = `${sketch.title} running (${(bytes.byteLength / 1024).toFixed(1)} KiB Wasm · ${modImports.length} host imports).`;
+        statusEl.textContent = `${sketch.title} running (${kb} KiB Wasm).`;
       } catch (err) {
         statusEl.textContent = `Could not instantiate ${sketch.moduleName}: ${err instanceof Error ? err.message : String(err)}`;
       }
@@ -536,10 +508,9 @@ const initial = playgroundSketches[0];
 
     function updateAudioUI(): void {
       audioBtn.setAttribute('aria-pressed', String(audioHost.enabled));
-      audioBtn.textContent = audioHost.enabled ? 'Mute Audio' : 'Enable Audio';
+      audioBtn.textContent = audioHost.enabled ? 'Mute' : 'Audio On';
       audioStateEl.textContent = audioHost.enabled ? 'AUDIO LIVE' : 'AUDIO MUTED';
-      const khz = (audioHost.sampleRate / 1000).toFixed(1);
-      rateEl.textContent = audioHost.enabled ? `${khz} kHz · LIVE` : `${khz} kHz · PCM`;
+      lampEl.dataset.live = String(audioHost.enabled);
     }
 
     async function toggleAudio(): Promise<void> {
@@ -590,13 +561,6 @@ const initial = playgroundSketches[0];
 
     volumeInput.addEventListener('input', () => {
       audioHost.setVolume(Number(volumeInput.value));
-    });
-
-    ([0, 1, 2] as const).forEach((idx) => {
-      paramInputs[idx].addEventListener('input', () => {
-        params[idx] = Number(paramInputs[idx].value);
-        paramOutputs[idx].textContent = formatParam(currentSketch, idx, params[idx]);
-      });
     });
 
     function updatePointer(event: PointerEvent): void {
