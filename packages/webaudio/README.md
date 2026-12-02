@@ -7,7 +7,7 @@ Type-safe Web Audio API graph bindings, sample-accurate Wasm DSP streaming (`Aud
 - `WebAudio` — top-level facade re-exporting all submodules.
 - `WebAudio.Types` — algebraic types for `Waveform`, `FilterKind`, and `AudioNodeId`.
 - `WebAudio.Raw` — `foreign import ccall "cinch_audio_*"` Wasm host imports.
-- `WebAudio.Synth` — Web Audio node graph builders, polyphonic note/percussion triggers, zero-copy PCM block submission (`audio-submit-pcm-bytes`), analyser scope readout (`audio-read-scope-bytes`), and pure Cinch DSP primitives (`midi-to-hz`, `osc-sine`, `osc-saw`, `osc-tri`, `soft-clip`).
+- `WebAudio.Synth` — Web Audio node graph builders, polyphonic note/percussion triggers, bounds-checked `Bytes` float32 helpers (`audio-read-f32`, `audio-write-f32`), zero-copy PCM block submission (`audio-submit-pcm-bytes`), analyser scope readout (`audio-read-scope-bytes`), and pure Cinch DSP primitives (`midi-to-hz`, `osc-sine`, `osc-saw`, `osc-tri`, `soft-clip`).
 
 ## JavaScript host bridge
 

@@ -83,3 +83,75 @@ for (const slug of sketches) {
     `[ok] ${slug}.wasm (${(bytes.length / 1024).toFixed(1)} KiB): programs=${programsCompiled} draws=${drawCalls} pcm=${pcmFrames} rms=${pcmRms.toFixed(4)} notes=${noteTriggers}`,
   );
 }
+
+// Verify the 4-voice polyphonic subtractive synth Wasm module.
+{
+  const file = path.join(dir, 'subtractive-synth.wasm');
+  const bytes = fs.readFileSync(file);
+  const mod = new WebAssembly.Module(bytes);
+  const imports = WebAssembly.Module.imports(mod).map((i) => i.name);
+  const exports = WebAssembly.Module.exports(mod).map((e) => e.name);
+  for (const required of [
+    'memory',
+    'synth_init',
+    'synth_set_param',
+    'synth_note_on',
+    'synth_note_off',
+    'synth_all_notes_off',
+    'synth_audio',
+    'synth_render',
+    'synth_active_voices',
+  ]) {
+    if (!exports.includes(required)) {
+      throw new Error(`subtractive-synth.wasm missing export ${required}`);
+    }
+  }
+
+  let mem;
+  let programsCompiled = 0;
+  let drawCalls = 0;
+  let lastRms = 0;
+  const slots = new Float32Array(256);
+  const env = Object.fromEntries(imports.map((name) => [name, () => 0]));
+  env.cinch_webgl_canvas_width = () => 900;
+  env.cinch_webgl_canvas_height = () => 260;
+  env.cinch_webgl_create_program = () => ++programsCompiled;
+  env.cinch_webgl_get_uniform_location = () => 1;
+  env.cinch_webgl_draw_fullscreen_quad = () => { drawCalls++; };
+  env.cinch_audio_energy = () => lastRms;
+  env.cinch_audio_submit_pcm = (ptr, count) => {
+    const view = new Float32Array(mem.buffer, ptr >>> 0, count >>> 0);
+    let sum = 0;
+    for (let i = 0; i < view.length; i++) sum += view[i] * view[i];
+    lastRms = Math.sqrt(sum / Math.max(1, view.length));
+  };
+  env.cinch_slot_get = (idx) => slots[idx & 255];
+  env.cinch_slot_set = (idx, val) => { slots[idx & 255] = val; };
+
+  const inst = new WebAssembly.Instance(mod, { env });
+  mem = inst.exports.memory;
+  inst.exports.synth_init();
+  // Trigger a warm C minor triad (C4, Eb4, G4) and render 4 blocks.
+  inst.exports.synth_note_on(60, 0.9);
+  inst.exports.synth_note_on(63, 0.85);
+  inst.exports.synth_note_on(67, 0.85);
+  for (let i = 0; i < 4; i++) inst.exports.synth_audio(1024, 48000);
+  const activeVoices = inst.exports.synth_active_voices();
+  const heldRms = lastRms;
+  inst.exports.synth_render(0.25);
+
+  if (activeVoices !== 3) throw new Error(`Expected 3 active synth voices, got ${activeVoices}`);
+  if (!(heldRms > 0.04)) throw new Error(`Expected audible subtractive synth PCM, got rms=${heldRms}`);
+  if (programsCompiled < 1 || drawCalls < 1) throw new Error('Synth WebGL analyzer did not render');
+
+  // Fast release & verify voices decay cleanly back to 0.
+  inst.exports.synth_set_param(9, 0.0);
+  inst.exports.synth_all_notes_off();
+  for (let i = 0; i < 6; i++) inst.exports.synth_audio(1024, 48000);
+  const afterVoices = inst.exports.synth_active_voices();
+  if (afterVoices !== 0) throw new Error(`Expected synth voices to finish release, got ${afterVoices}`);
+
+  console.log(
+    `[ok] subtractive-synth.wasm (${(bytes.length / 1024).toFixed(1)} KiB): voices=${activeVoices}->${afterVoices} rms=${heldRms.toFixed(4)} draws=${drawCalls}`,
+  );
+}

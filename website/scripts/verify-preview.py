@@ -30,7 +30,7 @@ def resolve(path):
 pages = sorted((root / 'packages').rglob('*.html')) + [root/'downloads/index.html', root/'playground/index.html']
 assert (root/'packages/index.html').exists(), 'the package catalogue page must be built'
 assert (root/'playground/index.html').exists(), 'the WebGL + Web Audio playground page must be built'
-for wasm_name in ('harmonic-scope.wasm', 'acoustic-field.wasm', 'orbital-clock.wasm', 'resonant-swarm.wasm'):
+for wasm_name in ('harmonic-scope.wasm', 'acoustic-field.wasm', 'orbital-clock.wasm', 'resonant-swarm.wasm', 'subtractive-synth.wasm'):
     assert (root/'playground'/wasm_name).exists(), f'missing compiled playground wasm: {wasm_name}'
 links = 0
 for file in pages:

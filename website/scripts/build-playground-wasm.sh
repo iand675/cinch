@@ -70,4 +70,30 @@ for entry in "${sketches[@]}"; do
     -o "$out_dir/$slug.wasm"
   ls -lh "$out_dir/$slug.wasm"
 done
-echo "[playground] all sketches built cleanly."
+
+echo "[playground] compiling SubtractiveSynth.cinch -> subtractive-synth.wasm"
+cp "$src_dir/SubtractiveSynth.cinch" "$scratch/SubtractiveSynth.cinch"
+"$cinch" emit-ir --target wasm32-unknown-unknown "$scratch/SubtractiveSynth.cinch" -o "$scratch/subtractive-synth.ll"
+"$clang" --target=wasm32-unknown-unknown -O2 -c "$scratch/subtractive-synth.ll" -o "$scratch/subtractive-synth.o"
+synth_exports=(
+  synth_init
+  synth_set_param
+  synth_note_on
+  synth_note_off
+  synth_all_notes_off
+  synth_audio
+  synth_render
+  synth_active_voices
+  cinch_alloc
+)
+synth_export_args=()
+for sym in "${synth_exports[@]}"; do
+  synth_export_args+=("--export=$sym")
+done
+"$linker" --no-entry --export-memory --allow-undefined --strip-all \
+  "${synth_export_args[@]}" \
+  "$scratch/subtractive-synth.o" "$runtime_lib" \
+  -o "$out_dir/subtractive-synth.wasm"
+chmod 644 "$out_dir"/*.wasm
+ls -lh "$out_dir/subtractive-synth.wasm"
+echo "[playground] all sketches and subtractive synth built cleanly."

@@ -62,7 +62,7 @@ Requires Clang 20+, `wasm-ld`, and Rust's `wasm32-wasip1` and `wasm32-unknown-un
 
 ## Graphics & Sound Wasm Playground (`/playground/`)
 
-`/playground/` runs four compiled Cinch modules (`src/data/playground/*.cinch` → `public/playground/*.wasm`) driving browser WebGL2 shaders/VBOs (`cinch/webgl`) and sample-accurate AudioWorklet DSP + polyphonic Web Audio node graphs (`cinch/webaudio`).
+`/playground/` runs five compiled Cinch modules (`src/data/playground/*.cinch` → `public/playground/*.wasm`): four audiovisual WebGL2 + Web Audio sketches plus a playable 4-voice polyphonic subtractive synthesizer (`SubtractiveSynth.cinch`, PolyBLEP oscillators + 4-pole resonant ladder filter + ADSR + LFO + WebGL2 filter-response analyzer) built on `cinch/webgl` and `cinch/webaudio`.
 
 Rebuild and verify the checked-in `.wasm` sketches after changing any sketch or the `packages/webgl` / `packages/webaudio` libraries:
 

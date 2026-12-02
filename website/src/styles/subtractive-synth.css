@@ -1,0 +1,465 @@
+/* Playable Cinch Wasm Subtractive Synthesizer instrument bay.
+   Extends the playground's warm charcoal/olive/ivory/orange hardware language. */
+
+.synth-section {
+  margin-top: 3.5rem;
+  padding-top: 2.2rem;
+  border-top: 3px double var(--platform-rule);
+}
+
+.synth-header {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+  gap: 1.5rem 3rem;
+  align-items: end;
+  margin-bottom: 1.6rem;
+}
+
+.synth-header h2 {
+  font-size: clamp(2rem, 3.6vw, 3.3rem);
+  line-height: 1.06;
+  margin: 0.55rem 0 0;
+}
+
+.synth-header p {
+  margin: 0;
+  color: var(--platform-secondary);
+  font-size: 0.95rem;
+  line-height: 1.75;
+  max-width: 58ch;
+}
+
+/* Preset keycap strip. */
+.synth-presets {
+  display: grid;
+  grid-template-columns: repeat(5, minmax(0, 1fr));
+  gap: 0.65rem;
+  margin-bottom: 1.35rem;
+}
+
+.synth-preset-key {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 0.2rem;
+  padding: 0.72rem 0.9rem;
+  border: 1px solid var(--platform-rule);
+  border-radius: 4px 20px 4px 4px;
+  background: var(--platform-control);
+  color: var(--platform-ink);
+  text-align: left;
+  cursor: pointer;
+}
+
+.synth-preset-key:hover {
+  border-color: var(--platform-accent);
+  background: var(--platform-hover);
+}
+
+.synth-preset-key:focus-visible {
+  outline: 2px solid var(--platform-accent);
+  outline-offset: 3px;
+}
+
+.synth-preset-key[aria-pressed='true'] {
+  background: #272f21;
+  border-color: #f28c4c;
+  color: #eee6d5;
+}
+
+.synth-preset-num {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  width: 100%;
+  font-size: 0.68rem;
+  color: var(--platform-accent);
+}
+
+.synth-preset-key[aria-pressed='true'] .synth-preset-num {
+  color: #ff9c5e;
+}
+
+.synth-preset-key strong {
+  font-family: var(--font-display);
+  font-weight: 400;
+  font-synthesis: none;
+  font-size: 1.05rem;
+  line-height: 1.15;
+}
+
+.synth-preset-key small {
+  font-size: 0.72rem;
+  color: var(--platform-muted);
+}
+
+.synth-preset-key[aria-pressed='true'] small {
+  color: #bcc1a1;
+}
+
+/* Main dark olive-charcoal synthesizer chassis. */
+.synth-chassis {
+  background: #1c2219;
+  color: #eee6d5;
+  border: 1px solid #636b4e;
+  border-radius: 6px 42px 8px 8px;
+  padding: 1.4rem 1.5rem 1.5rem;
+  color-scheme: dark;
+}
+
+.synth-topbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.85rem 1.25rem;
+  padding-bottom: 1rem;
+  margin-bottom: 1rem;
+  border-bottom: 1px solid #6c75554d;
+}
+
+.synth-telemetry {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.85rem 1.2rem;
+  color: #b7bc9c;
+  font-size: var(--label);
+}
+
+.synth-telemetry strong {
+  color: #ff9c5e;
+  font-weight: 500;
+}
+
+.synth-transport {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.55rem;
+}
+
+.synth-octave {
+  display: inline-flex;
+  align-items: center;
+  border: 1px solid #687052;
+  border-radius: 4px;
+  overflow: hidden;
+  background: #151b13;
+}
+
+.synth-octave button {
+  padding: 0.52rem 0.72rem;
+  border: 0;
+  background: transparent;
+  color: #eee6d5;
+  font-family: var(--font-mono);
+  font-size: 0.78rem;
+  cursor: pointer;
+}
+
+.synth-octave button:hover {
+  background: #2b3324;
+  color: #ff9c5e;
+}
+
+.synth-octave span {
+  padding: 0 0.65rem;
+  color: #f2a46b;
+  font-size: 0.74rem;
+}
+
+/* Recessed WebGL2 filter-response & waveform display. */
+.synth-screen-frame {
+  border: 1px solid #586145;
+  border-radius: 4px 22px 4px 4px;
+  overflow: hidden;
+  background: #141913;
+}
+
+.synth-analyzer-canvas {
+  display: block;
+  width: 100%;
+  height: 190px;
+  background: #141913;
+}
+
+.synth-screen-legend {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  gap: 0.5rem 1rem;
+  padding: 0.5rem 0.9rem;
+  border-top: 1px solid #565f4466;
+  background: #161c14;
+  color: #adb392;
+  font-size: 0.7rem;
+}
+
+/* Four modular control bays: OSC, FILTER, ADSR, LFO. */
+.synth-modules {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 0.9rem;
+  margin-top: 1.1rem;
+}
+
+.synth-module {
+  padding: 0.9rem 0.95rem;
+  border: 1px solid #4e563e;
+  border-radius: 4px 16px 4px 4px;
+  background: #161c14;
+  display: flex;
+  flex-direction: column;
+  gap: 0.7rem;
+}
+
+.synth-module-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  padding-bottom: 0.45rem;
+  border-bottom: 1px solid #58614555;
+  color: #c5cbab;
+  font-size: 0.7rem;
+  letter-spacing: 0.05em;
+}
+
+.synth-module-head span:last-child {
+  color: #9ba380;
+}
+
+.synth-wave-group {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 0.35rem;
+}
+
+.synth-wave-btn {
+  padding: 0.42rem 0.35rem;
+  border: 1px solid #5c6548;
+  border-radius: 3px;
+  background: #20271c;
+  color: #cbcda9;
+  font-family: var(--font-mono);
+  font-size: 0.68rem;
+  cursor: pointer;
+}
+
+.synth-wave-btn[aria-pressed='true'] {
+  background: #f28c4c;
+  border-color: #f28c4c;
+  color: #1f1a13;
+  font-weight: 500;
+}
+
+.synth-knob-row {
+  display: grid;
+  gap: 0.28rem;
+}
+
+.synth-knob-meta {
+  display: flex;
+  justify-content: space-between;
+  align-items: baseline;
+  gap: 0.4rem;
+  font-size: 0.7rem;
+}
+
+.synth-knob-meta label {
+  color: #c6c8ae;
+}
+
+.synth-knob-meta output {
+  color: #f2a46b;
+  font-family: var(--font-mono);
+}
+
+.synth-knob-row input[type='range'] {
+  width: 100%;
+  accent-color: #f28c4c;
+  cursor: pointer;
+}
+
+/* Tactile 18-key warm ivory & charcoal keyboard. */
+.synth-keybed-wrap {
+  margin-top: 1.2rem;
+  padding: 0.9rem 0.9rem 0.8rem;
+  border: 1px solid #4e563e;
+  border-radius: 4px 18px 6px 6px;
+  background: #141912;
+  overflow-x: auto;
+}
+
+.synth-keybed-head {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  gap: 0.4rem 1rem;
+  margin-bottom: 0.65rem;
+  color: #a9b18e;
+  font-size: 0.7rem;
+}
+
+.synth-keyboard {
+  position: relative;
+  display: flex;
+  height: 152px;
+  min-width: 520px;
+  user-select: none;
+  touch-action: none;
+}
+
+.synth-white-key {
+  position: relative;
+  flex: 1 1 0;
+  height: 100%;
+  padding: 0 0 0.6rem;
+  border: 1px solid #8a8370;
+  border-top-width: 2px;
+  border-radius: 0 0 6px 6px;
+  background: linear-gradient(180deg, #e7dec9 0%, #f3ecdc 78%, #ddd2b8 100%);
+  color: #4b4739;
+  display: flex;
+  flex-direction: column;
+  justify-content: flex-end;
+  align-items: center;
+  gap: 0.12rem;
+  cursor: pointer;
+}
+
+.synth-white-key:hover {
+  background: linear-gradient(180deg, #efe7d5 0%, #f8f2e4 82%, #e6dcc3 100%);
+}
+
+.synth-white-key[data-active='true'] {
+  background: linear-gradient(180deg, #f28c4c 0%, #ff9d5f 80%, #df7738 100%);
+  border-color: #c46125;
+  color: #1f1a13;
+  transform: translateY(2px);
+}
+
+.synth-key-note {
+  font-family: var(--font-mono);
+  font-size: 0.66rem;
+  font-weight: 500;
+}
+
+.synth-key-hint {
+  font-family: var(--font-mono);
+  font-size: 0.62rem;
+  opacity: 0.72;
+}
+
+.synth-black-key {
+  position: absolute;
+  top: 0;
+  z-index: 3;
+  width: 6.2%;
+  height: 60%;
+  padding: 0 0 0.45rem;
+  border: 1px solid #0e110d;
+  border-radius: 0 0 5px 5px;
+  background: linear-gradient(180deg, #2a3124 0%, #1b2017 75%, #121610 100%);
+  color: #c8cbb0;
+  display: flex;
+  flex-direction: column;
+  justify-content: flex-end;
+  align-items: center;
+  cursor: pointer;
+  box-shadow: 0 4px 8px rgba(0, 0, 0, 0.35);
+}
+
+.synth-black-key:hover {
+  background: linear-gradient(180deg, #353f2d 0%, #232a1e 80%, #181d15 100%);
+}
+
+.synth-black-key[data-active='true'] {
+  background: linear-gradient(180deg, #ff8f4a 0%, #e47533 85%, #be5b21 100%);
+  border-color: #ffad78;
+  color: #1c1710;
+  transform: translateY(2px);
+}
+
+.synth-source-drawer {
+  margin-top: 1.1rem;
+  border: 1px solid var(--platform-rule);
+  border-radius: 4px 22px 4px 4px;
+  background: var(--platform-panel);
+  overflow: hidden;
+}
+
+.synth-source-drawer > summary {
+  padding: 0.85rem 1.15rem;
+  cursor: pointer;
+  color: var(--platform-ink);
+  font-size: var(--label);
+  list-style: none;
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+}
+
+.synth-source-drawer > summary::-webkit-details-marker {
+  display: none;
+}
+
+.synth-source-drawer[open] > summary {
+  border-bottom: 1px solid var(--platform-rule);
+}
+
+.synth-source-drawer pre {
+  margin: 0;
+  padding: 1.1rem 1.2rem;
+  max-height: 360px;
+  overflow: auto;
+  background: #1b2218;
+  color: #e6deca;
+  font: 0.74rem/1.85 var(--font-mono);
+  color-scheme: dark;
+}
+
+.synth-source-drawer .excerpt-type { color: #f1b580; }
+.synth-source-drawer .excerpt-keyword { color: #e89b64; }
+.synth-source-drawer .excerpt-comment { color: #9fa984; }
+.synth-source-drawer .excerpt-string,
+.synth-source-drawer .excerpt-number { color: #dae5ab; }
+
+@media (max-width: 1120px) {
+  .synth-header {
+    grid-template-columns: 1fr;
+    gap: 0.9rem;
+  }
+  .synth-presets {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
+  .synth-modules {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
+@media (max-width: 760px) {
+  .synth-presets {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .synth-chassis {
+    padding: 1rem;
+    border-top-right-radius: 26px;
+  }
+  .synth-modules {
+    grid-template-columns: 1fr;
+  }
+  .synth-analyzer-canvas {
+    height: 150px;
+  }
+  .synth-keyboard {
+    height: 132px;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .synth-white-key[data-active='true'],
+  .synth-black-key[data-active='true'] {
+    transform: none;
+  }
+}

@@ -1,5 +1,6 @@
 ---
 import PlatformLayout from '../../layouts/PlatformLayout.astro';
+import SubtractiveSynth from '../../components/SubtractiveSynth.astro';
 import { playgroundSketches } from '../../lib/playground-sketches';
 import '../../styles/playground.css';
 
@@ -177,8 +178,10 @@ const initial = playgroundSketches[0];
       </aside>
     </div>
 
+    <SubtractiveSynth />
+
     <section class="playground-architecture">
-      <div class="section-rule mono">02 / HOW IT WORKS</div>
+      <div class="section-rule mono">03 / HOW IT WORKS</div>
       <h2>Two thin bridges. Zero browser runtime magic.</h2>
       <div class="playground-spec-rows">
         <div class="playground-spec-row">

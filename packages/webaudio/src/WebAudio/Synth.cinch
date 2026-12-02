@@ -12,7 +12,7 @@ module WebAudio.Synth where
   export audio-osc, audio-gain, audio-filter, audio-delay, audio-connect, audio-to-master
   export audio-freq, audio-level, audio-tune-filter
   export audio-trigger-note, audio-trigger-perc
-  export audio-submit-pcm-bytes, audio-read-scope-bytes, audio-rms-energy, audio-write-f32
+  export audio-submit-pcm-bytes, audio-read-scope-bytes, audio-rms-energy, audio-write-f32, audio-read-f32
   export tau, midi-to-hz, osc-sine, osc-saw, osc-tri, soft-clip, clamp-f64
   export nat-to-i64, nat-to-f64, safe-rem-i64
 
@@ -121,6 +121,13 @@ module WebAudio.Synth where
     if off + 4 <= bytes-len buf then
       bytes-store-le32 buf off (f32-bits val)
     else ()
+
+  audio-read-f32 :: Bytes -> Nat -> F32
+  audio-read-f32 buf idx =
+    let off = idx * 4 in
+    if off + 4 <= bytes-len buf then
+      f32-from-bits (bytes-load-le32 buf off)
+    else 0.0
 
   nat-to-i64 :: Nat -> I64
   nat-to-i64 n = case checked-int-to-i64 (nat-to-int n) of
