@@ -178,6 +178,7 @@ module Cinch.Core where
     USigma id name domain body -> effect-binder qs id name domain body
     UForall inner body -> effect-type-scope (qs <> quants-list inner) body
     UQual rs body -> effect-requirements qs (uquals-list rs) && effect-type-scope qs body
+    UVia inner _ -> effect-type-scope qs inner
     UArg a rest -> effect-type-scope qs a && effect-type-scope qs rest
     UCompare relation a b -> effect-type-scope qs a && effect-type-scope qs b
     UPropAnd a b -> effect-type-scope qs a && effect-type-scope qs b
@@ -1745,6 +1746,7 @@ module Cinch.Core where
     USigma id name domain body -> USigma id name (freeze domain) (freeze body)
     UForall qs body -> UForall (quants-of (map-quant-kinds freeze (quants-list qs))) (freeze body)
     UQual qs body -> UQual (map-uquals freeze qs) (freeze body)
+    UVia inner inst -> UVia (freeze inner) inst
     UArg x rest -> UArg (freeze x) (freeze rest)
     other -> ty
 
@@ -1799,6 +1801,7 @@ module Cinch.Core where
     USigma id name domain body -> collect-type-metas st domain (collect-type-metas st body tail)
     UForall qs body -> collect-type-metas st body tail
     UQual qs body -> collect-uqual-metas st qs (collect-type-metas st body tail)
+    UVia inner _ -> collect-type-metas st inner tail
     UArg x rest -> collect-type-metas st x (collect-type-metas st rest tail)
     other -> tail
   collect-uqual-metas :: Store -> UQuals -> List (Nat, Kind) -> List (Nat, Kind)
@@ -1981,6 +1984,7 @@ module Cinch.Core where
     USigma id name domain body -> closed-type domain && closed-type body
     UForall qs body -> valid-type ty && closed-type body
     UQual qs body -> valid-type ty && requirements-closed (uquals-list qs) && closed-type body
+    UVia inner _ -> closed-type inner
     UArg x rest -> closed-type x && closed-type rest
     other -> True
   closed-kind :: Kind -> Bool
@@ -2215,6 +2219,7 @@ module Cinch.Core where
     USigma id name domain body -> type-index-scope bound rigid domain && type-index-scope (id : bound) rigid body
     UForall qs body -> type-index-scope bound rigid body
     UQual qs body -> requirements-index-scope bound rigid (uquals-list qs) && type-index-scope bound rigid body
+    UVia inner _ -> type-index-scope bound rigid inner
     UArg a rest -> type-index-scope bound rigid a && type-index-scope bound rigid rest
     UEnd -> True
     UError -> False
@@ -2609,6 +2614,7 @@ module Cinch.Core where
     USigma id name domain body -> borrow-index-regions domain <> borrow-index-regions body
     UForall qs body -> borrow-index-regions body
     UQual qs body -> uquals-borrow-index-regions qs <> borrow-index-regions body
+    UVia inner _ -> borrow-index-regions inner
     other -> []
   uquals-borrow-index-regions :: UQuals -> List UType
   uquals-borrow-index-regions qs = case qs of
@@ -4035,13 +4041,13 @@ module Cinch.Core where
   -- Preconditions are proof metadata. Calls retain their obligation until a
   -- CDischarge checks it; CRequire is permitted only at a declared boundary.
   contract-equal :: UType -> UType -> Bool
-  contract-equal a b = case store-errors (unify (Span 0 0 1 1) (without-index-levels a) (without-index-levels b) (empty-store "Core contract")) of [] -> True; other -> False
+  contract-equal a b = case store-errors (unify (Span 0 0 1 1) (without-index-levels (strip-via a)) (without-index-levels (strip-via b)) (empty-store "Core contract")) of [] -> True; other -> False
   contract-equal-in :: List TypeFamilyRuleSet -> List PromotedFn -> UType -> UType -> Bool
   contract-equal-in fams proms a b = case fams of
     [] -> case proms of
       [] -> contract-equal a b
-      other -> case store-errors (unify (Span 0 0 1 1) (without-index-levels a) (without-index-levels b) (with-families-and-promoted fams proms (empty-store "Core contract"))) of [] -> True; other -> False
-    other -> case store-errors (unify (Span 0 0 1 1) (without-index-levels a) (without-index-levels b) (with-families-and-promoted fams proms (empty-store "Core contract"))) of [] -> True; other -> False
+      other -> case store-errors (unify (Span 0 0 1 1) (without-index-levels (strip-via a)) (without-index-levels (strip-via b)) (with-families-and-promoted fams proms (empty-store "Core contract"))) of [] -> True; other -> False
+    other -> case store-errors (unify (Span 0 0 1 1) (without-index-levels (strip-via a)) (without-index-levels (strip-via b)) (with-families-and-promoted fams proms (empty-store "Core contract"))) of [] -> True; other -> False
   index-arithmetic :: ProofScope -> UType -> IndexTerm -> Option Arithmetic
   index-arithmetic gamma carrier value = if not (same-number-sort carrier carrier && index-runtime-admissible carrier value) then None else case value of
     IInteger n -> Some (AInteger n)

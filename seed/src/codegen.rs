@@ -1208,7 +1208,10 @@ fn emit_module(
                         | PrimOp::Atomic { .. }
                 )
             });
-        out.push_str(&rc_helpers(frame, concurrent, &out));
+        out.push_str(&rc_helpers(frame, concurrent, reg.has_view_proxies, &out));
+    }
+    if reg.has_view_proxies && out.contains(&format!("@{VIEW_FORCE}(")) {
+        out.push_str(&view_force_helper(profile.reclaim, &out));
     }
     // The C-callable entries (foreign function interface specification
     // section 2).
@@ -1379,6 +1382,10 @@ struct Registry {
     /// module emitted without its neighbours), where a constructor's block
     /// may not be defined at all.
     partial_module: bool,
+    /// Whether this module contains any lazy 1-step `Represent` view proxies
+    /// (`PrimOp::ViewProxyNew`). When false, `case` and `cinch.rc.unique` emit
+    /// zero proxy-tag checks.
+    has_view_proxies: bool,
     /// The program's constructor layout ids and layout table.
     /// The escaped descriptors this module emits.
     descs: RefCell<Descs>,
@@ -2038,7 +2045,7 @@ impl Registry {
         }
         // Only the primitives the program mentions get synthesized units.
         for f in &p.fns {
-            collect_prims(&f.body, &mut reg.prims);
+            collect_prims(&f.body, &mut reg.prims, &mut reg.has_view_proxies);
             if let Some(spec) = f.ctor {
                 reg.ctors.insert(f.id.0.clone(), spec);
             }
@@ -2249,6 +2256,7 @@ impl Registry {
             if f.prim.is_some()
                 || f.ctor.is_some()
                 || f.meta.prim_body
+                || f.id.0.contains("$proxy_step")
                 || widened.contains(&f.id.0)
                 || p.main.as_ref() == Some(&f.id)
                 || wide_units.contains(f.id.0.as_str())
@@ -2558,6 +2566,9 @@ pub(crate) fn prim_result_class(op: PrimOp) -> Option<Class> {
             crate::core::EvOp::TakeYieldArg => class,
             _ => Class::Raw,
         }),
+        PrimOp::ViewProxyNew { .. } => Some(Class::Obj),
+        PrimOp::ViewProxyIs => Some(Class::Raw),
+        PrimOp::ViewProxyCarrier { carrier_class } => Some(carrier_class),
         PrimOp::Bytes(BytesOp::Get) => Some(Class::Raw),
         PrimOp::WordOp { op: crate::core::WordOp::TagOr } => Some(Class::TObj),
         PrimOp::WordOp { op: crate::core::WordOp::Untag } => Some(Class::Obj),
@@ -2649,6 +2660,9 @@ pub(crate) fn prim_param_classes(op: PrimOp) -> Vec<Class> {
             crate::core::EvOp::Abort => vec![Class::Raw, Class::Raw, class],
             _ => vec![Class::Raw; op.arity()],
         },
+        PrimOp::ViewProxyNew { carrier_class } => vec![carrier_class, Class::Raw],
+        PrimOp::ViewProxyIs => vec![Class::Obj, Class::Raw],
+        PrimOp::ViewProxyCarrier { .. } => vec![Class::Obj],
         PrimOp::Conc(WithScope | Spawn | IoWrite) => vec![Class::Raw, Class::Obj],
         PrimOp::Conc(IoRead | IoSleep) => vec![Class::Raw, Class::TObj],
         PrimOp::Conc(PollCancel | JoinN(_)) => vec![Class::Raw; op.arity()],
@@ -2682,6 +2696,7 @@ pub(crate) fn prim_consumes(op: PrimOp, i: usize) -> bool {
         PrimOp::Slots { op, .. } => op.consumes(i),
         PrimOp::Conc(ConcOp::WithScope | ConcOp::Spawn) => i == 1,
         PrimOp::Ev { op: crate::core::EvOp::Abort, .. } => i == 2,
+        PrimOp::ViewProxyNew { .. } => i == 0,
         PrimOp::WordOp { op: crate::core::WordOp::TagOr | crate::core::WordOp::Untag } => true,
         _ => false,
     }
@@ -8545,7 +8560,7 @@ fn rc_helper_name(drop: bool, class: Class) -> &'static str {
 /// (`cinch_frame_release`) instead of counting. A module that neither
 /// holds nor receives a frame block keeps the exact helper it always had,
 /// which is what leaves `--no-stack-alloc` byte-identical.
-fn rc_helpers(frame: bool, concurrent: bool, units: &str) -> String {
+fn rc_helpers(frame: bool, concurrent: bool, has_view_proxies: bool, units: &str) -> String {
     let mut out = String::new();
     for class in [Class::Obj, Class::TObj] {
         for drop in [false, true] {
@@ -8563,7 +8578,7 @@ fn rc_helpers(frame: bool, concurrent: bool, units: &str) -> String {
         }
     }
     // A drop specialisation's test (`Core::Release`): a nonzero word whose
-    // block's thread-local count is exactly one.
+    // block's thread-local count is exactly one (and not a lazy view proxy).
     if !units.contains(&format!("@{RC_UNIQUE}(")) {
         return out;
     }
@@ -8576,11 +8591,100 @@ fn rc_helpers(frame: bool, concurrent: bool, units: &str) -> String {
     b.line("%hp = getelementptr inbounds i8, ptr %p, i64 -8");
     let h = header_load_mt(&mut b, "%hp", concurrent);
     b.line(&format!("%top = shl i64 {h}, {RC_TOP_SHIFT}"));
-    b.line(&format!("%u = icmp eq i64 %top, {}", 1i64 << RC_TOP_SHIFT));
-    b.line("ret i1 %u");
+    if has_view_proxies {
+        b.line(&format!("%rc1 = icmp eq i64 %top, {}", 1i64 << RC_TOP_SHIFT));
+        b.line(&format!("%l = lshr i64 {h}, {}", block::LAYOUT_SHIFT));
+        b.line(&format!("%t = and i64 %l, {}", block::SHAPE_TAG_MASK));
+        b.line(&format!("%notvp = icmp ne i64 %t, {VIEW_PROXY_TAG}"));
+        b.line("%u = and i1 %rc1, %notvp");
+        b.line("ret i1 %u");
+    } else {
+        b.line(&format!("%u = icmp eq i64 %top, {}", 1i64 << RC_TOP_SHIFT));
+        b.line("ret i1 %u");
+    }
     b.start(&lno);
     b.line("ret i1 false");
     out.push_str(&format!("define internal i1 @{RC_UNIQUE}(i64 %w) {{\n{}}}\n", b.code));
+    out
+}
+
+/// Reserved inline constructor tag (`< SHAPE_ESCAPED = 255`) for lazy 1-step
+/// `Represent` view proxy blocks: payload `[carrier, cached_ctor, step_fn]`.
+const VIEW_PROXY_TAG: u64 = 254;
+/// Helper forcing a lazy view proxy block to its cached 1-step `KIND_CTOR`.
+const VIEW_FORCE: &str = "cinch.view.force";
+
+/// Emit `@cinch.view.force(i64 %w) -> i64`: atomically forces and caches a
+/// lazy 1-step `Represent` view proxy block, retaining `carrier` if counted
+/// and marking the realized constructor shared if the proxy is shared.
+fn view_force_helper(reclaim: bool, units: &str) -> String {
+    let mut out = String::new();
+    if reclaim && !units.contains("declare void @cinch_mark_mt(") {
+        out.push_str("declare void @cinch_mark_mt(i64)\n");
+    }
+    let mut b = Builder::new();
+    let (lmiss, lret_c, lcall, lmark, lpub, lwon, llost, ldone) = (
+        b.label(),
+        b.label(),
+        b.label(),
+        b.label(),
+        b.label(),
+        b.label(),
+        b.label(),
+        b.label(),
+    );
+    b.line("%p = inttoptr i64 %w to ptr");
+    b.line("%cptr = getelementptr inbounds i8, ptr %p, i64 8");
+    b.line("%cached = load atomic i64, ptr %cptr acquire, align 8");
+    b.line("%hit = icmp ne i64 %cached, 0");
+    b.line(&format!("br i1 %hit, label %{ldone}, label %{lmiss}"));
+    b.start(&lmiss);
+    b.line("%hp = getelementptr inbounds i8, ptr %p, i64 -8");
+    b.line("%h = load atomic i64, ptr %hp monotonic, align 8");
+    b.line("%carrier = load i64, ptr %p, align 8");
+    if reclaim {
+        let mask_shift = block::LAYOUT_SHIFT + block::SHAPE_TAG_BITS;
+        b.line(&format!("%mask = lshr i64 %h, {mask_shift}"));
+        b.line("%cnt = and i64 %mask, 1");
+        b.line("%iscnt = icmp ne i64 %cnt, 0");
+        b.line(&format!("br i1 %iscnt, label %{lret_c}, label %{lcall}"));
+        b.start(&lret_c);
+        b.line("call void @cinch_dup(i64 %carrier)");
+        b.line(&format!("br label %{lcall}"));
+    } else {
+        b.line(&format!("br label %{lcall}"));
+    }
+    b.start(&lcall);
+    b.line("%sptr = getelementptr inbounds i8, ptr %p, i64 16");
+    b.line("%sraw = load i64, ptr %sptr, align 8");
+    b.line("%sfn = inttoptr i64 %sraw to ptr");
+    b.line("%val = call i64 %sfn(i64 %carrier)");
+    if reclaim {
+        b.line("%h2 = load atomic i64, ptr %hp monotonic, align 8");
+        b.line(&format!("%rctop = shl i64 %h2, {RC_TOP_SHIFT}"));
+        b.line("%shared = icmp slt i64 %rctop, 0");
+        b.line(&format!("br i1 %shared, label %{lmark}, label %{lpub}"));
+        b.start(&lmark);
+        b.line("call void @cinch_mark_mt(i64 %val)");
+        b.line(&format!("br label %{lpub}"));
+    } else {
+        b.line(&format!("br label %{lpub}"));
+    }
+    b.start(&lpub);
+    b.line("%res = cmpxchg ptr %cptr, i64 0, i64 %val acq_rel acquire");
+    b.line("%old = extractvalue { i64, i1 } %res, 0");
+    b.line("%ok = extractvalue { i64, i1 } %res, 1");
+    b.line(&format!("br i1 %ok, label %{lwon}, label %{llost}"));
+    b.start(&lwon);
+    b.line("ret i64 %val");
+    b.start(&llost);
+    if reclaim {
+        b.line("call void @cinch_drop(i64 %val)");
+    }
+    b.line("ret i64 %old");
+    b.start(&ldone);
+    b.line("ret i64 %cached");
+    out.push_str(&format!("define internal i64 @{VIEW_FORCE}(i64 %w) {{\n{}}}\n", b.code));
     out
 }
 
@@ -8936,6 +9040,9 @@ fn prim_body(b: &mut Builder, cx: &LowerCx, reg: &Registry, name: &str, op: Prim
             // section 7); the fault path is the runtime's defined one.
             let r = rt_call(b, "cinch_eval", &["i64 %p0".to_string()]);
             ret(b, &r);
+        }
+        ViewProxyNew { .. } | ViewProxyIs | ViewProxyCarrier { .. } => {
+            unreachable!("view proxy primitives are emitted inline");
         }
         Utf8(k) => {
             // The UTF-8 runtime (`seed/runtime/src/string.rs`) takes
@@ -11871,7 +11978,7 @@ fn locals_of_class(f: &FnDef, wanted: Class) -> HashSet<LocalId> {
 }
 
 /// The primitive operations mentioned in a body.
-fn collect_prims(e: &Core, out: &mut BTreeSet<PrimOp>) {
+fn collect_prims(e: &Core, out: &mut BTreeSet<PrimOp>, has_view_proxies: &mut bool) {
     match e {
         Core::Int(_)
         | Core::Wide(_)
@@ -11901,58 +12008,60 @@ fn collect_prims(e: &Core, out: &mut BTreeSet<PrimOp>) {
         // section 7).
         Core::Quote { holes, body, .. } => {
             for h in holes {
-                collect_prims(h, out);
+                collect_prims(h, out, has_view_proxies);
             }
             if let Some(b) = body {
-                collect_prims(b, out);
+                collect_prims(b, out, has_view_proxies);
             }
         }
         Core::Prim(op) => {
-            if !matches!(op, PrimOp::Value(_)) {
+            if matches!(op, PrimOp::ViewProxyNew { .. }) {
+                *has_view_proxies = true;
+            } else if !matches!(op, PrimOp::Value(_) | PrimOp::ViewProxyIs | PrimOp::ViewProxyCarrier { .. }) {
                 out.insert(*op);
             }
         }
-        Core::DictProj(d, ..) | Core::Proj(d, _) | Core::Demand(d, _) => collect_prims(d, out),
-        Core::Dup(_, _, body) | Core::Drop(_, _, body) | Core::Release { body, .. } => collect_prims(body, out),
+        Core::DictProj(d, ..) | Core::Proj(d, _) | Core::Demand(d, _) => collect_prims(d, out, has_view_proxies),
+        Core::Dup(_, _, body) | Core::Drop(_, _, body) | Core::Release { body, .. } => collect_prims(body, out, has_view_proxies),
         Core::Reuse { args, .. } => {
             for a in args {
-                collect_prims(a, out);
+                collect_prims(a, out, has_view_proxies);
             }
         }
         Core::InstDict(_, args, _) | Core::App(_, args) | Core::Lam { env: args, .. } => {
             if let Core::App(f, _) = e {
-                collect_prims(f, out);
+                collect_prims(f, out, has_view_proxies);
             }
             for a in args {
-                collect_prims(a, out);
+                collect_prims(a, out, has_view_proxies);
             }
         }
         Core::Let(_, _, v, body) => {
-            collect_prims(v, out);
-            collect_prims(body, out);
+            collect_prims(v, out, has_view_proxies);
+            collect_prims(body, out, has_view_proxies);
         }
         Core::Join { body, rest, .. } => {
-            collect_prims(body, out);
-            collect_prims(rest, out);
+            collect_prims(body, out, has_view_proxies);
+            collect_prims(rest, out, has_view_proxies);
         }
         Core::Jump { args, .. } => {
             for a in args {
-                collect_prims(a, out);
+                collect_prims(a, out, has_view_proxies);
             }
         }
         Core::If(c, t, f) => {
-            collect_prims(c, out);
-            collect_prims(&t.body, out);
-            collect_prims(&f.body, out);
+            collect_prims(c, out, has_view_proxies);
+            collect_prims(&t.body, out, has_view_proxies);
+            collect_prims(&f.body, out, has_view_proxies);
         }
-        Core::LazyInit(_, t) => collect_prims(t, out),
-        Core::BoxInit(_, v, _) => collect_prims(v, out),
-        Core::RefSet(_, v, _) => collect_prims(v, out),
-        Core::BoxGet(v, _) | Core::BoxClear(v, _) => collect_prims(v, out),
+        Core::LazyInit(_, t) => collect_prims(t, out, has_view_proxies),
+        Core::BoxInit(_, v, _) => collect_prims(v, out, has_view_proxies),
+        Core::RefSet(_, v, _) => collect_prims(v, out, has_view_proxies),
+        Core::BoxGet(v, _) | Core::BoxClear(v, _) => collect_prims(v, out, has_view_proxies),
         Core::Case { scrut, alts } => {
-            collect_prims(scrut, out);
+            collect_prims(scrut, out, has_view_proxies);
             for a in alts {
-                collect_prims(&a.body, out);
+                collect_prims(&a.body, out, has_view_proxies);
             }
         }
     }
@@ -13304,6 +13413,11 @@ impl CoreEmitter<'_, '_> {
             Core::Global(id, _) | Core::Ctor(id, _) => {
                 self.reg.arity.get(&id.0).map(|a| (id.0.clone(), *a))
             }
+            Core::Prim(
+                PrimOp::ViewProxyNew { .. }
+                | PrimOp::ViewProxyIs
+                | PrimOp::ViewProxyCarrier { .. },
+            ) => None,
             Core::Prim(op) => Some((op.symbol(), op.arity())),
             Core::Foreign(n) => self.reg.foreigns.get(n).map(|p| (n.clone(), p.arity())),
             _ => None,
@@ -14039,7 +14153,8 @@ impl CoreEmitter<'_, '_> {
             return Ok(None);
         }
         let is_param = block.0 < self.arity;
-        let statically_unique = !(is_param && self.reg.frame_receivers.contains(&self.unit))
+        let statically_unique = !self.reg.has_view_proxies
+            && !(is_param && self.reg.frame_receivers.contains(&self.unit))
             && self.unique_releases.is_some_and(|s| s.contains(&block.0));
         if statically_unique {
             for (r, c) in rest {
@@ -14364,9 +14479,98 @@ impl CoreEmitter<'_, '_> {
     /// Emit an application: a saturated call of a known unit is a direct
     /// `call`; anything else (a dynamic head, a partial application, an
     /// over-application) goes through the `__apply` stub.
+    fn emit_view_proxy_op(&mut self, op: PrimOp, args: &[Core]) -> Result<String> {
+        match op {
+            PrimOp::ViewProxyNew { carrier_class } => {
+                if args.len() != 2 {
+                    return err("internal error: ViewProxyNew expects 2 arguments");
+                }
+                let carrier_w = self.emit_expr(&args[0])?;
+                let Core::Global(step_id, _) = &args[1] else {
+                    return err("internal error: ViewProxyNew step argument must be a global function");
+                };
+                let step_w = self.b.reg();
+                self.b.line(&format!(
+                    "{step_w} = ptrtoint ptr @{} to i64",
+                    quote(&step_id.0)
+                ));
+                let desc = self.reg.shape_desc(&[carrier_class, Class::Obj, Class::Raw], VIEW_PROXY_TAG);
+                Ok(ctor_block_word(self.b, desc, &[carrier_w, "0".to_string(), step_w]))
+            }
+            PrimOp::ViewProxyIs => {
+                if args.len() != 2 {
+                    return err("internal error: ViewProxyIs expects 2 arguments");
+                }
+                let sv = self.emit_expr(&args[0])?;
+                let Core::Global(step_id, _) = &args[1] else {
+                    return err("internal error: ViewProxyIs step argument must be a global function");
+                };
+                let (lptr, ltag, lfalse, ljoin) = (self.b.label(), self.b.label(), self.b.label(), self.b.label());
+                let nz = self.b.reg();
+                self.b.line(&format!("{nz} = icmp ne i64 {sv}, 0"));
+                let low = self.b.reg();
+                self.b.line(&format!("{low} = and i64 {sv}, 1"));
+                let even = self.b.reg();
+                self.b.line(&format!("{even} = icmp eq i64 {low}, 0"));
+                let is_blk = self.b.reg();
+                self.b.line(&format!("{is_blk} = and i1 {nz}, {even}"));
+                self.b.line(&format!("br i1 {is_blk}, label %{lptr}, label %{lfalse}"));
+                self.b.start(&lptr);
+                let sp = self.b.reg();
+                self.b.line(&format!("{sp} = inttoptr i64 {sv} to ptr"));
+                let hp = self.b.gep_dyn(&sp, "-8");
+                let h = header_load(self.b, &hp);
+                let l = self.b.reg();
+                self.b.line(&format!("{l} = lshr i64 {h}, {}", block::LAYOUT_SHIFT));
+                let t = self.b.reg();
+                self.b.line(&format!("{t} = and i64 {l}, {}", block::SHAPE_TAG_MASK));
+                let is_vp = self.b.reg();
+                self.b.line(&format!("{is_vp} = icmp eq i64 {t}, {VIEW_PROXY_TAG}"));
+                self.b.line(&format!("br i1 {is_vp}, label %{ltag}, label %{lfalse}"));
+                self.b.start(&ltag);
+                let sptr = self.b.gep(&sp, 16);
+                let sraw = self.b.reg();
+                self.b.line(&format!("{sraw} = load i64, ptr {sptr}, align 8"));
+                let exp = self.b.reg();
+                self.b.line(&format!("{exp} = ptrtoint ptr @{} to i64", quote(&step_id.0)));
+                let matched = self.b.reg();
+                self.b.line(&format!("{matched} = icmp eq i64 {sraw}, {exp}"));
+                let res_i64 = self.b.reg();
+                self.b.line(&format!("{res_i64} = zext i1 {matched} to i64"));
+                self.b.line(&format!("br label %{ljoin}"));
+                self.b.start(&lfalse);
+                self.b.line(&format!("br label %{ljoin}"));
+                self.b.start(&ljoin);
+                let out = self.b.reg();
+                self.b.line(&format!(
+                    "{out} = phi i64 [ 0, %{lfalse} ], [ {res_i64}, %{ltag} ]"
+                ));
+                Ok(out)
+            }
+            PrimOp::ViewProxyCarrier { carrier_class } => {
+                if args.len() != 1 {
+                    return err("internal error: ViewProxyCarrier expects 1 argument");
+                }
+                let sv = self.emit_expr(&args[0])?;
+                let sp = self.b.reg();
+                self.b.line(&format!("{sp} = inttoptr i64 {sv} to ptr"));
+                let c = self.b.reg();
+                self.b.line(&format!("{c} = load i64, ptr {sp}, align 8"));
+                if matches!(carrier_class, Class::Obj | Class::TObj) {
+                    rc_op(self.b, self.reg.rc_debug, false, &c, carrier_class);
+                }
+                Ok(c)
+            }
+            _ => unreachable!(),
+        }
+    }
+
     fn emit_app(&mut self, f: &Core, args: &[Core]) -> Result<String> {
         if let Core::Prim(PrimOp::Value(op)) = f {
             return self.emit_val_op(*op, args);
+        }
+        if let Core::Prim(op @ (PrimOp::ViewProxyNew { .. } | PrimOp::ViewProxyIs | PrimOp::ViewProxyCarrier { .. })) = f {
+            return self.emit_view_proxy_op(*op, args);
         }
         // A saturated zero-field constructor application is the block, not a
         // call to the constructor's unit. The saturation test is exact: a
@@ -15703,12 +15907,45 @@ impl CoreEmitter<'_, '_> {
             // immediate, which has no header to read a tag from.
             self.b.line(&format!("br label %{ldefault}"));
         }
-        let tagv = if cons.is_empty() {
-            String::new()
+        let (sp, tagv) = if cons.is_empty() {
+            (sp, String::new())
         } else if scrut_raw {
-            sv.clone()
+            (sp, sv.clone())
+        } else if self.reg.has_view_proxies {
+            let tag0 = ctor_tag(&mut self.b, &sp, self.reg.escapes());
+            let is_vp = self.b.reg();
+            self.b.line(&format!("{is_vp} = icmp eq i64 {tag0}, {VIEW_PROXY_TAG}"));
+            let (lforce, lforced_end, lreal, lresolved) = (
+                self.b.label(),
+                self.b.label(),
+                self.b.label(),
+                self.b.label(),
+            );
+            self.b.line(&format!("br i1 {is_vp}, label %{lforce}, label %{lreal}"));
+            self.b.start(&lforce);
+            let forced_w = self.b.reg();
+            self.b.line(&format!("{forced_w} = call i64 @{VIEW_FORCE}(i64 {sv})"));
+            let sp_forced = self.b.reg();
+            self.b.line(&format!("{sp_forced} = inttoptr i64 {forced_w} to ptr"));
+            let tag_forced = ctor_tag(&mut self.b, &sp_forced, self.reg.escapes());
+            self.b.line(&format!("br label %{lforced_end}"));
+            self.b.start(&lforced_end);
+            self.b.line(&format!("br label %{lresolved}"));
+            self.b.start(&lreal);
+            self.b.line(&format!("br label %{lresolved}"));
+            self.b.start(&lresolved);
+            let sp_phi = self.b.reg();
+            self.b.line(&format!(
+                "{sp_phi} = phi ptr [ {sp_forced}, %{lforced_end} ], [ {sp}, %{lreal} ]"
+            ));
+            let tag_phi = self.b.reg();
+            self.b.line(&format!(
+                "{tag_phi} = phi i64 [ {tag_forced}, %{lforced_end} ], [ {tag0}, %{lreal} ]"
+            ));
+            (sp_phi, tag_phi)
         } else {
-            ctor_tag(&mut self.b, &sp, self.reg.escapes())
+            let tag = ctor_tag(&mut self.b, &sp, self.reg.escapes());
+            (sp, tag)
         };
         let mut alt_labels = Vec::with_capacity(cons.len());
         let mut sw = format!("switch i64 {tagv}, label %{ldefault} [");

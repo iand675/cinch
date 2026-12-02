@@ -11,7 +11,7 @@ module Cinch.Builtin where
   import Text.Parse (ParseOutcome, Parsed, Failed)
   import Text.Scan (string-starts-with, string-drop)
 
-  export builtin-bindings, builtin-declarations, builtin-syntax-metadata, finite-index-declaration, vector-declaration, box-declaration, unbox-declarations, intrinsic-contract, array-plan, ad-plan, array-type-name, nat-arithmetic-extern, u32-wrapping-operation, fast-bytes-intrinsic, platform-intrinsic, total-primitive
+  export builtin-bindings, builtin-declarations, builtin-syntax-metadata, finite-index-declaration, vector-declaration, box-declaration, unbox-declarations, represent-class-declaration, intrinsic-contract, array-plan, ad-plan, array-type-name, nat-arithmetic-extern, u32-wrapping-operation, fast-bytes-intrinsic, platform-intrinsic, total-primitive
   export mvar-plan, mvar-type-name, cell-type-name, cell-effect-name, mvar-arity, mvar-consumes, mvar-optional
   export par-lowering-name
   export ScalarShape, ScalarOperation
@@ -324,6 +324,7 @@ module Cinch.Builtin where
     , ("absurd", "b.absurd"), ("contradict", "b.contradict")
     , ("Fin", "b.Fin"), ("Vec", "b.Vec"), ("Proof.search", "b.Proof.search"), ("Proof.orElse", "b.Proof.orElse"), ("Proof.todo", "b.Proof.todo")
     , ("Box", "b.Box"), ("unbox", "b.unbox")
+    , ("Represent", "b.Represent"), ("represent-to", "b.represent-to"), ("represent-from", "b.represent-from")
     ]
 
   entry :: String -> String -> String -> Bool -> Decl
@@ -486,6 +487,18 @@ module Cinch.Builtin where
     [ DSig sp "b.unbox" (TForall sp (forall-param-spine sp [TypeParam sp "a" None False]) (TFun sp boxed a))
     , DFun sp "b.unbox" [([PCon sp "b.Box" (PArg sp (PVar sp "x") (PArgsEnd sp))], EVar sp "x")]
     ]
+
+  represent-class-declaration :: Decl
+  represent-class-declaration =
+    let sp = Span 0 0 1 1 in
+    let t = TName sp "t" in
+    let c = TName sp "c" in
+    DClass sp "b.Represent"
+      [TypeParam sp "t" None False, TypeParam sp "c" None False]
+      (decl-spine sp
+        [ DMethod sp "represent-to" "b.represent-to" (TFun sp t c)
+        , DMethod sp "represent-from" "b.represent-from" (TFun sp c t)
+        ])
 
   builtin-declarations :: List Decl
   builtin-declarations =

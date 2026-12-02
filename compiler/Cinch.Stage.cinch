@@ -729,6 +729,7 @@ module Cinch.Stage where
     EHandle s body h -> walk-two visit (\x y -> EHandle s x y) body h state
     EHandlerClause s name pats continuation body rest -> walk-two visit (\x y -> EHandlerClause s name pats continuation x y) body rest state
     EWith s bs body -> walk-two visit (\x y -> EWith s x y) bs body state
+    EWithRepr s ty inst body -> walk-one visit (\b -> EWithRepr s ty inst b) body state
     EArg s x rest -> walk-two visit (\x y -> EArg s x y) x rest state
     EBinding s name rhs rest -> walk-two visit (\x y -> EBinding s name x y) rhs rest state
     EAlt s p body rest -> walk-two visit (\x y -> EAlt s p x y) body rest state
