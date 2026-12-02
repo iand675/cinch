@@ -86,6 +86,10 @@ impl Checker {
         }
         let value = self.qualified.values().find(|value| value_names_head(value, name)
             || matches!(&value.kind, ValueKind::PrimDecl { unit, .. } if unit == name))?;
+        if value.module == "Data.String" && matches!(value.name.as_str(),
+            "string-length" | "string-byte-length" | "string-byte-length-i64") {
+            return Some(false);
+        }
         match &value.kind {
             ValueKind::Prim(operation) => Some(Self::native_primitive_observes_bytes(*operation)),
             ValueKind::PrimDecl { unit, arity, .. } => self.prims.iter()

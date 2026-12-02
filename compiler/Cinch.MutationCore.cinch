@@ -193,32 +193,48 @@ module Cinch.MutationCore where
       else lookup-registered-global types identity ty rest origins
   decode :: MutationSymbols -> List UType -> List CoreTerm -> List CoreTerm -> Span -> McValue -> Result String CoreTerm
   decode instances types handles globals sp value = case value of
-    McNominal name fields -> (case mc-fields-to-list fields of
-      [ty, McInt id] | tag name "CLocal" && id >= 0 -> (case decode-type types ty of Err e -> Err e; Ok t -> lookup-local types (nat-from-int id) t handles)
-      [ty, McNominal sym sf] | tag name "CGlobal" && tag sym "MkCoreSymbol" -> (case (decode-type types ty, mc-fields-to-list sf) of
-        (Ok t, [McString identity]) -> lookup-global instances types identity t globals
-        (Err e, _) -> Err e
-        other -> Err "malformed checked CoreSymbol")
-      [ty, McInt n] | tag name "CInt" -> (case decode-type types ty of
-        Ok t -> if integer-literal-valid t n then Ok (CInt sp t (int-to-string n)) else Err "mutator integer violates its checked carrier/refinement"
-        Err e -> Err e)
-      [McBool b] | tag name "CBool" -> Ok (CUse sp (UCon "Bool" KType) (if b then "True" else "False") "constructor" [])
-      [ty, fn, arguments] | tag name "CCall" -> (case (decode-type types ty, unpack-list-val arguments) of
-        (Ok result, Ok args) -> (case decode instances types handles globals sp fn of
-          Err e -> Err e
-          Ok f -> (case decode-many instances types handles globals sp args of
+    McNominal name fields ->
+      let items = mc-fields-to-list fields in
+      let bad = Err "mutator returned malformed or unsupported typed CoreExpr" in
+      if tag name "CLocal" then (case items of
+        [ty, McInt id] | id >= 0 -> (case decode-type types ty of Err e -> Err e; Ok t -> lookup-local types (nat-from-int id) t handles)
+        other -> bad)
+      else if tag name "CGlobal" then (case items of
+        [ty, McNominal sym sf] | tag sym "MkCoreSymbol" -> (case (decode-type types ty, mc-fields-to-list sf) of
+          (Ok t, [McString identity]) -> lookup-global instances types identity t globals
+          (Err e, _) -> Err e
+          other -> Err "malformed checked CoreSymbol")
+        other -> bad)
+      else if tag name "CInt" then (case items of
+        [ty, McInt n] -> (case decode-type types ty of
+          Ok t -> if integer-literal-valid t n then Ok (CInt sp t (int-to-string n)) else Err "mutator integer violates its checked carrier/refinement"
+          Err e -> Err e)
+        other -> bad)
+      else if tag name "CBool" then (case items of
+        [McBool b] -> Ok (CUse sp (UCon "Bool" KType) (if b then "True" else "False") "constructor" [])
+        other -> bad)
+      else if tag name "CCall" then (case items of
+        [ty, fn, arguments] -> (case (decode-type types ty, unpack-list-val arguments) of
+          (Ok result, Ok args) -> (case decode instances types handles globals sp fn of
             Err e -> Err e
-            Ok xs -> checked-apply types sp result f xs))
-        (Err e, _) -> Err e
-        (_, Err e) -> Err e)
-      [ty, c, yes, no] | tag name "CIf" -> (case (decode-type types ty, decode-many instances types handles globals sp [c, yes, no]) of
-        (Ok result, Ok [condition, a, b]) -> if bool-type (core-type condition) && exact-type types result (core-type a) && exact-type types result (core-type b)
-          then Ok (CIf sp result condition a b) else Err "mutator returned ill-typed conditional"
-        (Err e, _) -> Err e
-        (_, Err e) -> Err e
-        other -> Err "malformed conditional")
-      [ty, McInt id] | tag name "COpaque" && id >= 0 -> decode-opaque instances types handles ty id
-      other -> Err "mutator returned malformed or unsupported typed CoreExpr")
+            Ok f -> (case decode-many instances types handles globals sp args of
+              Err e -> Err e
+              Ok xs -> checked-apply types sp result f xs))
+          (Err e, _) -> Err e
+          (_, Err e) -> Err e)
+        other -> bad)
+      else if tag name "CIf" then (case items of
+        [ty, c, yes, no] -> (case (decode-type types ty, decode-many instances types handles globals sp [c, yes, no]) of
+          (Ok result, Ok [condition, a, b]) -> if bool-type (core-type condition) && exact-type types result (core-type a) && exact-type types result (core-type b)
+            then Ok (CIf sp result condition a b) else Err "mutator returned ill-typed conditional"
+          (Err e, _) -> Err e
+          (_, Err e) -> Err e
+          other -> Err "malformed conditional")
+        other -> bad)
+      else if tag name "COpaque" then (case items of
+        [ty, McInt id] | id >= 0 -> decode-opaque instances types handles ty id
+        other -> bad)
+      else bad
     other -> Err "mutator returned a non-CoreExpr value"
   decode-many :: MutationSymbols -> List UType -> List CoreTerm -> List CoreTerm -> Span -> List McValue -> Result String (List CoreTerm)
   decode-many instances types handles globals sp values = case values of
@@ -304,11 +320,13 @@ module Cinch.MutationCore where
   preserves-effects :: CoreTerm -> CoreTerm -> Bool
   preserves-effects original candidate = case (core-effects original, core-effects candidate) of
     (URow UEnd, URow UEnd) -> True
-    other -> case (original, candidate) of
-      (CIf sp ty before yes no, CIf candidate-sp candidate-ty after candidate-yes candidate-no) ->
-        (case (core-effects before, core-effects after) of
-          (URow UEnd, URow UEnd) -> rewrite-term-equal [] yes candidate-yes && rewrite-term-equal [] no candidate-no
-          other -> False)
+    other -> case original of
+      CIf sp ty before yes no -> (case candidate of
+        CIf candidate-sp candidate-ty after candidate-yes candidate-no ->
+          (case (core-effects before, core-effects after) of
+            (URow UEnd, URow UEnd) -> rewrite-term-equal [] yes candidate-yes && rewrite-term-equal [] no candidate-no
+            other -> False)
+        other -> rewrite-term-equal [] original candidate)
       other -> rewrite-term-equal [] original candidate
 
   -- After a law's using-bound names have been elaborated, resolve those
@@ -857,31 +875,46 @@ module Cinch.MutationCore where
     Err message -> quotation-projection symbols site value term message
   lower-value-raw :: MutationSymbols -> Span -> (String -> Result String String) -> Expr -> McValue -> CoreTerm -> Result String Expr
   lower-value-raw symbols site spelling source value term = case value of
-    McNominal name fields -> (case (mc-fields-to-list fields, term) of
-      ([ty, McNominal sym fs], _) | tag name "CGlobal" && tag sym "MkCoreSymbol" ->
-        (case mc-fields-to-list fs of
-          [McString identity] -> lower-global spelling term identity
-          other -> Err "malformed checked symbol during projection")
-      (_, CLocal sp ty id local args) | tag name "CLocal" -> Ok (EVar sp local)
-      (_, CInt sp ty text) | tag name "CInt" -> (case total-decimal-value text of Some n -> Ok (if n < 0 then ENeg sp (ELitInt sp (int-to-string (0 - n))) else ELitInt sp text); None -> Err "invalid checked integer")
-      ([McBool b], _) | tag name "CBool" -> Ok (ECon (core-span term) (if b then "True" else "False") (EArgsEnd (core-span term)))
-      ([ty, fn, args], _) | tag name "CCall" -> (case (unpack-list-val args, application term []) of
-        (Ok values, (head, inputs)) -> case lower-value symbols site spelling source fn head of
-          Err e -> Err e
-          Ok function -> lower-arguments symbols site spelling source (core-span term) function values inputs
-        (Err e, _) -> Err e)
-      ([ty, c, a, b], CIf sp result condition yes no) | tag name "CIf" ->
-        (case (lower-value symbols site spelling source c condition, lower-value symbols site spelling source a yes, lower-value symbols site spelling source b no) of
-          (Ok test, Ok left, Ok right) -> Ok (EIf sp test left right)
-          (Err e, _, _) -> Err e
-          (_, Err e, _) -> Err e
-          (_, _, Err e) -> Err e)
-      ([ty, McInt opaque-id], _) | tag name "COpaque" && int-rem opaque-id 2 == 1 -> quotation-projection symbols site value term "closed quotation lost its retained source occurrence"
-      (_, _) | tag name "COpaque" -> (case term of
-        CMethod sp ty method owner slot actuals evidence -> lower-global spelling term (defining-identity method)
-        CQualifiedUse sp ty method role actuals evidence -> lower-global spelling term (defining-identity method)
-        other -> case source-at (core-span term) source of Some original -> Ok original; None -> Err "opaque checked term has no exact retained source span")
-      other -> Err "typed mutation projection does not match its validated Core")
+    McNominal name fields ->
+      let items = mc-fields-to-list fields in
+      let bad = Err "typed mutation projection does not match its validated Core" in
+      if tag name "CGlobal" then (case items of
+        [ty, McNominal sym fs] | tag sym "MkCoreSymbol" ->
+          (case mc-fields-to-list fs of
+            [McString identity] -> lower-global spelling term identity
+            other -> Err "malformed checked symbol during projection")
+        other -> bad)
+      else if tag name "CLocal" then (case term of
+        CLocal sp ty id local args -> Ok (EVar sp local)
+        other -> bad)
+      else if tag name "CInt" then (case term of
+        CInt sp ty text -> (case total-decimal-value text of Some n -> Ok (if n < 0 then ENeg sp (ELitInt sp (int-to-string (0 - n))) else ELitInt sp text); None -> Err "invalid checked integer")
+        other -> bad)
+      else if tag name "CBool" then (case items of
+        [McBool b] -> Ok (ECon (core-span term) (if b then "True" else "False") (EArgsEnd (core-span term)))
+        other -> bad)
+      else if tag name "CCall" then (case items of
+        [ty, fn, args] -> (case (unpack-list-val args, application term []) of
+          (Ok values, (head, inputs)) -> case lower-value symbols site spelling source fn head of
+            Err e -> Err e
+            Ok function -> lower-arguments symbols site spelling source (core-span term) function values inputs
+          (Err e, _) -> Err e)
+        other -> bad)
+      else if tag name "CIf" then (case (items, term) of
+        ([ty, c, a, b], CIf sp result condition yes no) ->
+          (case (lower-value symbols site spelling source c condition, lower-value symbols site spelling source a yes, lower-value symbols site spelling source b no) of
+            (Ok test, Ok left, Ok right) -> Ok (EIf sp test left right)
+            (Err e, _, _) -> Err e
+            (_, Err e, _) -> Err e
+            (_, _, Err e) -> Err e)
+        other -> bad)
+      else if tag name "COpaque" then (case items of
+        [ty, McInt opaque-id] | int-rem opaque-id 2 == 1 -> quotation-projection symbols site value term "closed quotation lost its retained source occurrence"
+        _ -> (case term of
+          CMethod sp ty method owner slot actuals evidence -> lower-global spelling term (defining-identity method)
+          CQualifiedUse sp ty method role actuals evidence -> lower-global spelling term (defining-identity method)
+          other -> case source-at (core-span term) source of Some original -> Ok original; None -> Err "opaque checked term has no exact retained source span"))
+      else bad
     other -> Err "non-CoreExpr projection"
   lower-global :: (String -> Result String String) -> CoreTerm -> String -> Result String Expr
   lower-global spelling term identity =

@@ -7,6 +7,7 @@ module Cinch.Instance where
   import Cinch.Document (canonical-bytes)
   import Data.Bytes (bytes-compare)
   import Cinch.Core
+  import Cinch.Promote (PromotedFn)
   import Cinch.Guarded (GuardedBinding)
   import Cinch.BodyContract (BodyBindings, empty-body-bindings, body-binding, binding-function, binding-matches, binding-name, selected-method-body, method-selection-matches)
   import Cinch.Builtin (u32-wrapping-operation)
@@ -25,6 +26,7 @@ module Cinch.Instance where
   export class-method-name, class-method-slot, class-method-scheme, class-method-equation, class-closed
   export CoreInstance, CoreDictionaryField
   export field-at, find-instance, instance-closed, instance-contracts-closed
+  export instance-typed-contracts-representable
   export find-class, class-target, specialize-method, implementation-scheme, default-annotation-bindings
   export dictionary-method-symbol, scheme-equivalent
   export FiniteLawResult, FiniteLawSamples, FiniteLawCounterexample, FiniteLawUnavailable, sample-finite-law
@@ -298,6 +300,30 @@ module Cinch.Instance where
     class-context-closed context && signature-requirements (context.class-kinds) (scheme-requirements factory) && string-length (node.name) > 0 && contract-scheme-closed factory && (case target-owner (scheme-body factory) of
       Some owner -> (case find-class owner (context.classes) of
         Some description -> class-closed description && class-target description (scheme-body factory) && fields-closed bodies guards description factory (node.name) (description.methods) (node.fields)
+        None -> False)
+      None -> False)
+
+  -- Dictionary representation retains typed assumptions; it is not the
+  -- strict instance/body seal above and supplies no verified law authority.
+  typed-fields-representable :: List TypeFamilyRuleSet -> List PromotedFn -> BodyBindings -> List GuardedBinding -> List CoreEffect -> TotalCoreSources -> CoreClass -> Scheme -> String -> List CoreClassMethod -> List CoreDictionaryField -> Bool
+  typed-fields-representable families promoted bodies guards effects sources description factory symbol members fields = case (members, fields) of
+    ([], []) -> True
+    (member : rest, field : more) -> case specialize-method description factory member of
+      Some expected -> let definition = field.field-definition in
+        field.field-slot == class-method-slot member
+          && definition.name == dictionary-method-symbol symbol (class-method-slot member)
+          && scheme-equivalent (implementation-scheme factory expected) (definition.scheme)
+          && core-definition-typed-contracts-closed families promoted bodies guards effects (Some sources) definition
+          && core-definition-result-types-with-sources families bodies sources definition
+          && typed-fields-representable families promoted bodies guards effects sources description factory symbol rest more
+      None -> False
+    other -> False
+  instance-typed-contracts-representable :: List TypeFamilyRuleSet -> List PromotedFn -> BodyBindings -> List GuardedBinding -> List CoreEffect -> TotalCoreSources -> CoreClassContext -> CoreInstance -> Bool
+  instance-typed-contracts-representable families promoted bodies guards effects sources context node = let factory = node.scheme in
+    class-context-closed context && signature-requirements (context.class-kinds) (scheme-requirements factory) && string-length (node.name) > 0 && contract-scheme-closed factory && (case target-owner (scheme-body factory) of
+      Some owner -> (case find-class owner (context.classes) of
+        Some description -> class-closed description && class-target description (scheme-body factory)
+          && typed-fields-representable families promoted bodies guards effects sources description factory (node.name) (description.methods) (node.fields)
         None -> False)
       None -> False)
 

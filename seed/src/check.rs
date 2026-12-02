@@ -6603,7 +6603,9 @@ impl Checker {
             .find(|value| value_names_head(value, name)));
         let immutable_measure = name == Some(BYTE_LENGTH_INDEX)
             || value.is_some_and(|value| matches!(value.kind,
-                ValueKind::Prim(PrimOp::Bytes(BytesOp::Len | BytesOp::LenI64 | BytesOp::Data))));
+                ValueKind::Prim(PrimOp::Bytes(BytesOp::Len | BytesOp::LenI64 | BytesOp::Data)))
+                || (value.module == "Data.String" && matches!(value.name.as_str(),
+                    "string-length" | "string-byte-length" | "string-byte-length-i64")));
         if immutable_measure { return false; }
         let takes_bytes = value.is_some_and(|value| {
             let mut ty = &value.scheme.ty;

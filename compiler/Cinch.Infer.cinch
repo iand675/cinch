@@ -4,7 +4,7 @@
 module Cinch.Infer where
 
   import Cinch.Ast
-  import Cinch.Kinds (symbolic-effect-spelling, KindDeclarations, kind-declarations, add-kind-declaration, kind-at)
+  import Cinch.Kinds (symbolic-effect-spelling, KindDeclarations, KindIndex, kind-declarations, add-kind-declaration, kind-at, kind-well-formed-in, empty-type-scope)
   import Cinch.Type
   import Cinch.Promote
   import Cinch.Foreign (ForeignPlan, foreign-export-plan, foreign-plan, foreign-plan-with-values, foreign-export-plan-with-values, foreign-plan-checked, foreign-document, foreign-inline, primitive-plan)
@@ -3655,7 +3655,7 @@ module Cinch.Infer where
     Some _ -> case context-kind name kinds of
       Some prior -> if kind-equal prior kind then (kinds, st)
         else (kinds, add-error sp "native data kind conflicts with its admitted nominal contract" st)
-      None -> (kinds, add-error sp "native data has no admitted nominal kind" st)
+      None -> (kinds, add-error sp ("native data has no admitted nominal kind: " <> name) st)
   collect-kinds-in :: HashMap String Json -> List Decl -> TypeContext -> Store -> (TypeContext, Store)
   collect-kinds-in contracts ds kinds st = case ds of
     [] -> (kinds, st)
@@ -13141,9 +13141,11 @@ module Cinch.Infer where
   source-check-groups :: CompileTuning -> ElaborationImports -> (Option TargetProfile, Nat, Bool, String, List SpecDef, List (String, String), Bool) -> DataGraph -> ImportedClasses -> List (String, Kind) -> ConstructorFamilies -> List Decl -> HashMap String (List (List Pat, Expr)) -> SourceDeclarationPlan -> List (List String) -> SourceBodyRun -> SourceBodyRun
   source-check-groups tuning imports vcfg graph rows classes families all clauses plan groups run = case groups of
     [] -> run
-    names : rest -> if store-error-count (run.run-store) /= 0 then run else
+    names : rest -> if store-error-count (run.run-store) /= 0 && not (store-collect-goals (run.run-store)) then run else
+      let prior-errors = if store-collect-goals (run.run-store) then store-errors (run.run-store) else [] in
+      let group-store = if store-collect-goals (run.run-store) then store-clear-errors (run.run-store) else run.run-store in
       let (headers, runtime, proofs) = source-unit-declarations plan names in
-      let (kinds, prepared) = prepare-source-header-metadata imports classes headers (run.run-kinds) (run.run-store) in
+      let (kinds, prepared) = prepare-source-header-metadata imports classes headers (run.run-kinds) group-store in
       let (registered, header-store) = register-with-verify vcfg graph rows classes kinds headers (run.run-bindings) prepared in
       let validated = source-header-contracts classes kinds registered all (headers <> runtime) header-store in
       let (new-effects, effects-store) = checked-effects kinds registered headers validated in
@@ -13159,19 +13161,27 @@ module Cinch.Infer where
             check-body-work-batch classes linked families bindings work-clauses data-store (collect-body-work hash-map-empty work-clauses work-declarations []) []
             else [] in
       let (_, checked) = merge-body-outcomes outcomes [] data-store in
-      let (descriptions, instances, instance-store) = if store-error-count checked == 0 then
-            checked-source-instances-with rows classes linked families bindings all runtime (source-header-descriptions headers (linked.source-classes) (run.run-descriptions)) checked
-            else (run.run-descriptions, [], checked) in
       let all-data = datas <> run.run-data in
-      let (retained-sources, source-store) = case (env-proof-core-scope bindings).core-sources of
-            Some actual -> (actual, instance-store)
-            None -> (run.run-sources, add-error zero "checked Source group has no retained actual source context" instance-store) in
+      let (retained-sources, context-store) = case (env-proof-core-scope bindings).core-sources of
+            Some actual -> (actual, checked)
+            None -> (run.run-sources, add-error zero "checked Source group has no retained actual source context" checked) in
       let data-sources = case datas of [] -> retained-sources; first : rest -> with-core-source-declarations all-data retained-sources in
       let sources = extend-core-source-primitives (source-header-primitives headers bindings) data-sources in
+      let (descriptions, instances, source-store) = if store-error-count context-store == 0 && source-group-instances runtime then
+            (case extend-total-core-sources (source-dictionary-instance-definitions (run.run-instances) (source-group-definitions outcomes)) sources of
+              Some current -> checked-source-instances-with rows classes linked families current bindings all runtime (source-header-descriptions headers (linked.source-classes) (run.run-descriptions)) context-store
+              None -> (run.run-descriptions, [], add-error zero "checked source instance context conflicts with actual defining bodies" context-store))
+            else (if store-error-count context-store == 0 then source-header-descriptions headers (linked.source-classes) (run.run-descriptions) else run.run-descriptions, [], context-store) in
       let accumulated = SourceBodyRun linked bindings (reverse outcomes <> run.run-outcomes) sources all-data (run.run-todos <> todos) source-store (reverse instances <> run.run-instances) descriptions (reverse new-effects <> run.run-effects) (reverse defaults <> run.run-defaults) (run.run-refinements) in
-      if source-group-failed outcomes || store-error-count source-store /= 0 then accumulated else
-        let published = source-publish-group (source-group-definitions outcomes) accumulated in
-        source-check-groups tuning imports vcfg graph rows classes families all clauses plan rest published
+      let failed = source-group-failed outcomes || store-error-count source-store /= 0 in
+      let completed = if failed then accumulated else source-publish-group (source-group-definitions outcomes) accumulated in
+      let retained = case prior-errors of
+            [] -> completed
+            first : more ->
+              let fresh = store-clear-errors (completed.run-store) in
+              source-run-store (add-diagnostics (store-errors (completed.run-store)) (add-diagnostics prior-errors fresh)) completed in
+      if failed && not (store-collect-goals source-store) then retained else
+        source-check-groups tuning imports vcfg graph rows classes families all clauses plan rest retained
   source-body-definition-order :: List BodyWork -> TotalCoreSources -> List CoreDefinition
   source-body-definition-order work sources = case work of
     [] -> []
@@ -13228,10 +13238,15 @@ module Cinch.Infer where
   source-retain-bindings retired bindings = case bindings of
     [] -> []
     binding : rest -> if referenced (checked-name binding) retired then source-retain-bindings retired rest else binding : source-retain-bindings retired rest
-  source-retain-kinds :: HashMap String Bool -> List (String, Kind) -> List (String, Kind)
-  source-retain-kinds retired declarations = case declarations of
+  source-replayed-data-kinds :: List Decl -> HashMap String Bool -> HashMap String Bool
+  source-replayed-data-kinds declarations names = case declarations of
+    [] -> names
+    DData sp name parameters constructors : rest -> source-replayed-data-kinds rest (hash-map-insert name True names)
+    other : rest -> source-replayed-data-kinds rest names
+  source-retain-kinds :: HashMap String Bool -> HashMap String Bool -> List (String, Kind) -> List (String, Kind)
+  source-retain-kinds retired replayed declarations = case declarations of
     [] -> []
-    (name, kind) : rest -> if referenced name retired then source-retain-kinds retired rest else (name, kind) : source-retain-kinds retired rest
+    (name, kind) : rest -> if referenced name retired && not (referenced name replayed) then source-retain-kinds retired replayed rest else (name, kind) : source-retain-kinds retired replayed rest
   source-retain-data :: HashMap String Bool -> List CoreData -> List CoreData
   source-retain-data retired datas = case datas of
     [] -> []
@@ -13370,14 +13385,18 @@ module Cinch.Infer where
               TypeContext handling declarations aliases active observations effects source-classes payloads fams ->
                 TypeContext handling declarations aliases active (source-native-retained-observations names observations) effects source-classes payloads fams) in
         SourceBodyRun kinds (source-native-retained-bindings names (run.run-bindings)) (run.run-outcomes) (run.run-sources) (run.run-data) (run.run-todos) checked (run.run-instances) (run.run-descriptions) (run.run-effects) (run.run-defaults) (run.run-refinements)
-  source-retire-native-headers :: List Decl -> SourceBodyRun -> SourceBodyRun
-  source-retire-native-headers retired run =
+  source-retire-native-headers :: List Decl -> List Decl -> SourceBodyRun -> SourceBodyRun
+  source-retire-native-headers retired added run =
     let bindings = source-retain-bindings (source-retired-names False retired hash-map-empty) (run.run-bindings) in
     let names = source-retired-names True retired hash-map-empty in
     let retires-types = source-has-retired-type retired in
+    -- A replay does not retire the existing nominal identity. The actual
+    -- DData still needs its full admitted native claim and equal checked kind
+    -- in collect-kinds; an unmarked duplicate remains an error.
+    let replayed = if retires-types then source-replayed-data-kinds added hash-map-empty else hash-map-empty in
     let kinds = if not retires-types then run.run-kinds else case run.run-kinds of
           TypeContext handling declarations aliases active observers effects classes payloads families ->
-            TypeContext handling (kind-declarations (source-retain-kinds names (declarations.kinds))) aliases active observers effects classes payloads families in
+            TypeContext handling (kind-declarations (source-retain-kinds names replayed (declarations.kinds))) aliases active observers effects classes payloads families in
     let datas = if retires-types then source-retain-data names (run.run-data) else run.run-data in
     let sources = if retires-types then with-core-source-declarations datas (run.run-sources) else run.run-sources in
     SourceBodyRun kinds bindings (run.run-outcomes) sources datas (run.run-todos) (run.run-store) (run.run-instances) (run.run-descriptions) (run.run-effects) (run.run-defaults) (run.run-refinements)
@@ -13420,7 +13439,7 @@ module Cinch.Infer where
           else
             let (transitions, transition-store) = source-native-transition-contracts materialized admitted in
             let replaced = source-retire-native-transitions imports (current.module-classes) transitions declarations added retired (source-run-store transition-store run) in
-            let retired-run = source-retire-native-headers retired replaced in
+            let retired-run = source-retire-native-headers retired added replaced in
             let expanded = if codata-present added then unwrap-corec-declarations added else added in
             let unmarked = attach-proof-equations (proof-signatures (proof-declarations expanded) hash-map-empty) expanded in
             let (new-specs, raw) = split-specifications (specification-names unmarked) unmarked in
@@ -14063,12 +14082,18 @@ module Cinch.Infer where
               (Some definition, checked) -> case resolve-inventory-definition classes (env-inventory env) definition checked of
                 (resolved, final) -> case source-instance-fields instance-span classes kinds families env defaults imported description symbol factory declarations rest final of
                   (more, done) -> ((CoreDictionaryField zero (class-method-slot member) (seal-definition-with-effects (env-body-context env) (env-guarded-bindings env) (kinds.effects) ((env-proof-core-scope env).core-sources) done resolved)) : more, done))
-  checked-source-instances :: ImportedClasses -> List (String, Kind) -> TypeContext -> ConstructorFamilies -> List CheckedBinding -> List Decl -> List CoreClass -> Store -> (List CoreClass, List CoreInstance, Store)
-  checked-source-instances rows classes kinds families env ds descriptions st = checked-source-instances-with rows classes kinds families env ds ds descriptions st
-  checked-source-instances-with :: ImportedClasses -> List (String, Kind) -> TypeContext -> ConstructorFamilies -> List CheckedBinding -> List Decl -> List Decl -> List CoreClass -> Store -> (List CoreClass, List CoreInstance, Store)
-  checked-source-instances-with rows classes kinds families env all ds descriptions st = case ds of
+  source-dictionary-field-definitions :: List CoreDictionaryField -> List CoreDefinition -> List CoreDefinition
+  source-dictionary-field-definitions fields tail = case fields of
+    [] -> tail
+    field : rest -> field.field-definition : source-dictionary-field-definitions rest tail
+  source-dictionary-instance-definitions :: List CoreInstance -> List CoreDefinition -> List CoreDefinition
+  source-dictionary-instance-definitions instances tail = case instances of
+    [] -> tail
+    node : rest -> source-dictionary-field-definitions (node.fields) (source-dictionary-instance-definitions rest tail)
+  checked-source-instances-with :: ImportedClasses -> List (String, Kind) -> TypeContext -> ConstructorFamilies -> TotalCoreSources -> List CheckedBinding -> List Decl -> List Decl -> List CoreClass -> Store -> (List CoreClass, List CoreInstance, Store)
+  checked-source-instances-with rows classes kinds families sources env all ds descriptions st = case ds of
     [] -> (descriptions, [], st)
-    (DInstance sp flag name ps head-type members) : rest | guarded-members (decls-of members) -> checked-source-instances-with rows classes kinds families env all rest descriptions st
+    (DInstance sp flag name ps head-type members) : rest | guarded-members (decls-of members) -> checked-source-instances-with rows classes kinds families sources env all rest descriptions st
     (DInstance sp flag name ps head-type members) : rest -> case lookup-binding name env of
       Some binding -> let factory = checked-scheme binding in
         (case root-name (scheme-body factory) of
@@ -14078,13 +14103,18 @@ module Cinch.Infer where
               (case source-instance-fields sp classes kinds families env all (imported-class-row (description.name) rows) description name factory members-list (description.methods) prepared of
                 (fields, done) -> let constructor = CoreInstance sp name flag factory fields in
                   let retained = case find-class owner descriptions of Some prior -> descriptions; None -> description : descriptions in
-                  let verified = if instance-contracts-closed (env-body-context env) (env-guarded-bindings env) (CoreClassContext classes retained) constructor then done else add-error sp "source dictionary constructor disagrees with its defining class or method contracts" done in
-                  (case checked-source-instances-with rows classes kinds families env all rest retained verified of
-                    (more, others, final) -> (more, constructor : others, final)))
-            (None, failed) -> checked-source-instances-with rows classes kinds families env all rest descriptions failed)
-          None -> checked-source-instances-with rows classes kinds families env all rest descriptions (add-error sp "instance target has no defining signature identity" st))
-      None -> checked-source-instances-with rows classes kinds families env all rest descriptions (add-error sp "source instance has no registered dictionary head" st)
-    other : rest -> checked-source-instances-with rows classes kinds families env all rest descriptions st
+                  (case extend-total-core-sources (source-dictionary-field-definitions fields []) sources of
+                    Some current ->
+                      let represented = if instance-typed-contracts-representable (context-type-families kinds) (context-promoted-fns kinds)
+                            (env-body-context env) (env-guarded-bindings env) (kinds.effects) current (CoreClassContext classes retained) constructor
+                            then done else add-error sp "source dictionary constructor disagrees with its defining class or method contracts" done in
+                      (case checked-source-instances-with rows classes kinds families current env all rest retained represented of
+                        (more, others, final) -> (more, constructor : others, final))
+                    None -> (retained, [], add-error sp "source dictionary field identities conflict with actual checked sources" done)))
+            (None, failed) -> checked-source-instances-with rows classes kinds families sources env all rest descriptions failed)
+          None -> checked-source-instances-with rows classes kinds families sources env all rest descriptions (add-error sp "instance target has no defining signature identity" st))
+      None -> checked-source-instances-with rows classes kinds families sources env all rest descriptions (add-error sp "source instance has no registered dictionary head" st)
+    other : rest -> checked-source-instances-with rows classes kinds families sources env all rest descriptions st
   -- Use the same quantified openings and dependent argument patterns as
   -- ordinary checked functions. The terminal Unit is only a binder-spine
   -- sentinel. The equation's carrier comes from the checked terms.
@@ -14894,14 +14924,15 @@ module Cinch.Infer where
     [] -> []
     (CoreDefinition sp name sc openings givens private clauses) : rest ->
       collect-clauses-proof-todos name clauses <> collect-defs-proof-todos rest
-  collect-fields-proof-todos :: List CoreDictionaryField -> List (String, Span, UType, String)
-  collect-fields-proof-todos fields = case fields of
+  collect-fields-proof-todos :: String -> List CoreDictionaryField -> List (String, Span, UType, String)
+  collect-fields-proof-todos owner fields = case fields of
     [] -> []
-    first : rest -> collect-defs-proof-todos [first.field-definition] <> collect-fields-proof-todos rest
+    first : rest -> let definition = first.field-definition in
+      collect-clauses-proof-todos owner (definition.clauses) <> collect-fields-proof-todos owner rest
   collect-instances-proof-todos :: List CoreInstance -> List (String, Span, UType, String)
   collect-instances-proof-todos instances = case instances of
     [] -> []
-    first : rest -> collect-fields-proof-todos (first.fields) <> collect-instances-proof-todos rest
+    first : rest -> collect-fields-proof-todos (first.name) (first.fields) <> collect-instances-proof-todos rest
 
   -- Preserve the actual checked theorem definitions, not merely their types.
   -- The final global checker rechecks every retained body and recursion edge.
@@ -15324,6 +15355,26 @@ module Cinch.Infer where
       case hash-map-lookup name functions of
         Some references -> references <> source-native-proof-reference-closure (references <> rest) functions visited
         None -> source-native-proof-reference-closure rest functions visited
+  -- Proof dependency materialization restarts ordinary module preparation.
+  -- Carry only its actual replayed data heads from the successful prior
+  -- context, not local declarations or a reconstructed/default kind.
+  source-native-proof-data-kinds :: List Decl -> TypeContext -> KindIndex -> TypeContext -> TypeContext
+  source-native-proof-data-kinds declarations checked index carried = case declarations of
+    [] -> carried
+    DData sp name params constructors : rest ->
+      let next = (case (context-kind name checked, context-kind name carried) of
+            (Some kind, None) -> if kind-well-formed-in index empty-type-scope kind then context-add-kind name kind carried else carried
+            other -> carried) in
+      source-native-proof-data-kinds rest checked index next
+    other : rest -> source-native-proof-data-kinds rest checked index carried
+  source-native-proof-kind-imports :: ElaborationImports -> List Decl -> List Decl -> TypeContext -> ElaborationImports
+  source-native-proof-kind-imports imports materialized added checked = case imports of
+    ElaborationImports admitted signatures syntax ordered families nominals reader planned (seed, instances) ->
+      let base = (case seed of Some ready -> ready; None -> imported-carrier-kinds materialized primitive-kinds) in
+      let carried = (case checked of
+            TypeContext handling declarations aliases active observations effects classes payloads fams ->
+              source-native-proof-data-kinds added checked (declarations.kind-index) base) in
+      ElaborationImports admitted signatures syntax ordered families nominals reader planned (Some carried, instances)
   prepare-native-proof-module :: Bool -> ElaborationImports -> String -> PreparedModule -> PreparedModule
   prepare-native-proof-module collect-goals imports label current = case current of
     PreparedModule unkinded declarations specifications clauses classes kinds st refinements ->
@@ -15341,7 +15392,7 @@ module Cinch.Infer where
             (materialized, added, retired, False, errors) -> PreparedModule unkinded declarations specifications clauses classes kinds (add-diagnostics errors st) refinements
             (materialized, added, retired, True, errors) -> case errors of
               first : rest -> PreparedModule unkinded declarations specifications clauses classes kinds (add-diagnostics errors st) refinements
-              [] -> prepare-module-with-goals collect-goals imports label (materialized <> specifications)
+              [] -> prepare-module-with-goals collect-goals (source-native-proof-kind-imports imports materialized added kinds) label (materialized <> specifications)
 
   prepare-module-with-goals :: Bool -> ElaborationImports -> String -> List Decl -> PreparedModule
   prepare-module-with-goals collect-goals imports label original =
@@ -16998,9 +17049,12 @@ module Cinch.Infer where
         if name == "True" || name == "False" then Some (primitive-type "Bool")
         else if is-type-family-in name (context-type-families kinds) then
           (case context-kind name kinds of Some k -> value-carrier (kind-result k); None -> None)
-        else case lookup-bv-index-sig kinds name of
-          Some ([], ret) -> Some ret
-          other -> None
+        -- Use the actual checked constant/constructor carrier and nominal owner.
+        else case constant-index kinds name of
+          Some value -> value-carrier (type-kind value)
+          None -> case lookup-bv-index-sig kinds name of
+            Some ([], ret) -> Some ret
+            other -> None
     TApp sp (TName at name) arguments | (name == "SizeOf") || name == "AlignOf" || name == "OffsetOf" -> Some (primitive-type "Nat")
     TApp sp (TName at name) arguments | (case builtin-index-measure name of Some measure -> True; None -> False) -> Some (primitive-type "Nat")
     TApp sp (TName at name) arguments -> (case lookup-local name locals of

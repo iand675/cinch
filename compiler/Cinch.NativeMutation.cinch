@@ -8,7 +8,7 @@ module Cinch.NativeMutation where
   import Cinch.Document
   import Cinch.ExportType (export-global)
   import Cinch.MutationWire (native-source-closure, native-source-bindings, native-source-unsupported, native-declaration-document)
-  import Cinch.Nominal (interface-global)
+  import Cinch.Nominal (interface-global, resolved-entry-valid)
   import Cinch.Report (Diagnostic)
   import Data.HashMap (HashMap, hash-map-empty, hash-map-insert, hash-map-lookup)
   import Data.Nat (nat-to-int)
@@ -430,13 +430,29 @@ module Cinch.NativeMutation where
   externally-complete-data :: String -> List (String, TypeExpr) -> List Decl -> Bool
   externally-complete-data name constructors declarations = case declarations of
     [] -> False
-    DExternal sp symbol "type" syntax metadata : rest -> if name == symbol then complete-constructor-names constructors (field "ctors" metadata) else externally-complete-data name constructors rest
+    DExternal sp symbol "type" syntax metadata : rest -> if name == symbol then
+        complete-constructor-names constructors (field "ctors" metadata) && complete-constructor-bindings constructors declarations
+      else externally-complete-data name constructors rest
     other : rest -> externally-complete-data name constructors rest
   complete-constructor-names :: List (String, TypeExpr) -> Json -> Bool
   complete-constructor-names constructors rows = case (constructors, rows) of
     ([], JArrEnd) -> True
     ((name, ty) : rest, JArr row more) -> (case field "symbol" row of JStr actual -> canonical name == actual; other -> False) && complete-constructor-names rest more
     other -> False
+  -- Complete nominal metadata does not install every constructor term. Replay
+  -- the same admitted family if a body needs a constructor omitted from the
+  -- actual value-header inventory; user-facing resolution remains unchanged.
+  complete-constructor-bindings :: List (String, TypeExpr) -> List Decl -> Bool
+  complete-constructor-bindings constructors declarations = case constructors of
+    [] -> True
+    (name, ty) : rest -> constructor-value-header name declarations && complete-constructor-bindings rest declarations
+  constructor-value-header :: String -> List Decl -> Bool
+  constructor-value-header name declarations = case declarations of
+    [] -> False
+    DExternal sp actual "constructor" syntax metadata : rest ->
+      (actual == name && (case field "symbol" metadata of JStr identity -> identity == canonical name; other -> False)
+        && resolved-entry-valid metadata) || constructor-value-header name rest
+    other : rest -> constructor-value-header name rest
   reflection-roots :: List Decl -> List String
   reflection-roots declarations = map (\name -> source-defining-symbol ("Effect.Test.Mutate." <> name) declarations)
     ["MkCoreSymbol", "CTBool", "CTNominal", "CTFunction", "CTTuple", "CTOpaque", "CTVariable", "CGlobal", "CInt", "CBool", "CCall", "CIf", "COpaque"]
