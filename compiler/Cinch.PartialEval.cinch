@@ -259,12 +259,19 @@ module Cinch.PartialEval where
           (case hash-map-lookup cname ctors of
             Some arity -> list-length args <= arity && pe-all-discardable ctors args
             None -> False)
-        (CUse _ _ gname role [], args) | (role == "value" || role == "intrinsic") && pe-is-pure-gvn-global False gname && not (pe-is-keepalive-op (pe-canon-gvn-global gname)) ->
+        (CUse _ _ gname role [], args) | pe-is-callable-pure-role role gname && pe-is-pure-gvn-global False gname && not (pe-is-keepalive-op (pe-canon-gvn-global gname)) ->
           pe-all-discardable ctors args
         (head, args) ->
           (case pe-method-op head of
             Some (op, tag) | not (op == "-" && tag == "Nat") -> pe-all-discardable ctors args
             other -> False)
+      CCast _ _ inner -> pe-discardable ctors inner
+      CForget _ _ inner -> pe-discardable ctors inner
+      CProved _ _ _ inner -> pe-discardable ctors inner
+      CRefine _ _ _ inner -> pe-discardable ctors inner
+      CRefineProof _ _ _ inner -> pe-discardable ctors inner
+      CRequire _ _ inner -> pe-discardable ctors inner
+      CDischarge _ _ _ _ inner -> pe-discardable ctors inner
       other -> False
 
   pe-all-discardable :: HashMap String Nat -> List CoreTerm -> Bool
@@ -582,6 +589,33 @@ module Cinch.PartialEval where
                   None -> None)
               None -> None))
       other -> None
+
+  pe-is-pure-machine-or-scalar-extern :: String -> Bool
+  pe-is-pure-machine-or-scalar-extern gname =
+    case pe-parse-machine-global gname of
+      Some _ -> True
+      None ->
+        let dec = pe-raw-global-name gname in
+        dec == "Data.Bytes.bytes-len-i64" || dec == "cinch.runtime.bytesLenI64"
+          || dec == "Data.Nat.nat-to-i64" || dec == "cinch.runtime.natToI64"
+          || dec == "Data.Bytes.bytes-get-u8" || dec == "Data.Bytes.bytes-get-u8-at"
+          || dec == "Data.Char.char-to-u32"
+
+  pe-is-callable-pure-role :: String -> String -> Bool
+  pe-is-callable-pure-role role gname =
+    role == "value" || role == "intrinsic"
+      || ((role == "foreign" || role == "external") && pe-is-pure-machine-or-scalar-extern gname)
+
+  pe-unwrap-identity-term :: CoreTerm -> CoreTerm
+  pe-unwrap-identity-term term = case term of
+    CCast _ _ inner -> pe-unwrap-identity-term inner
+    CForget _ _ inner -> pe-unwrap-identity-term inner
+    CProved _ _ _ inner -> pe-unwrap-identity-term inner
+    CRefine _ _ _ inner -> pe-unwrap-identity-term inner
+    CRefineProof _ _ _ inner -> pe-unwrap-identity-term inner
+    CRequire _ _ inner -> pe-unwrap-identity-term inner
+    CDischarge _ _ _ _ inner -> pe-unwrap-identity-term inner
+    other -> term
 
   pe-int-to-u64-word :: Int -> Option U64
   pe-int-to-u64-word n =
@@ -1486,7 +1520,7 @@ module Cinch.PartialEval where
 
   pe-gvn-atom :: List (Nat, CoreTerm) -> CoreTerm -> Option String
   pe-gvn-atom env term =
-    let resolved = pe-env-resolve 8 env term in
+    let resolved = pe-unwrap-identity-term (pe-env-resolve 8 env (pe-unwrap-identity-term term)) in
     case resolved of
       CLocal _ _ id _ [] -> Some ("v:" <> nat-to-string id)
       CInt _ ty text -> Some ("i:" <> pe-type-tag ty <> ":" <> text)
@@ -1631,7 +1665,7 @@ module Cinch.PartialEval where
     CPrimitive _ _ op _ -> pe-is-keepalive-op op
     CApply _ _ _ _ -> case pe-spine term [] of
       (CUse _ _ gname role [], _) ->
-        (role == "value" || role == "intrinsic") && pe-is-keepalive-op (pe-canon-gvn-global gname)
+        pe-is-callable-pure-role role gname && pe-is-keepalive-op (pe-canon-gvn-global gname)
       other -> False
     other -> False
 
@@ -1759,7 +1793,7 @@ module Cinch.PartialEval where
           None -> None
       else None
     CApply _ _ _ _ -> case pe-spine term [] of
-      (CUse _ _ gname role [], args) | (role == "value" || role == "intrinsic") && pe-is-pure-gvn-global allow-let-only gname ->
+      (CUse _ _ gname role [], args) | pe-is-callable-pure-role role gname && pe-is-pure-gvn-global allow-let-only gname ->
         let canon = pe-canon-gvn-global gname in
         (case pe-gvn-atoms env args of
           Some atoms -> Some (pe-build-gvn-key canon canon atoms)
@@ -1836,7 +1870,7 @@ module Cinch.PartialEval where
   pe-branch-gvn-call sp env head args y0 n0 = case args of
     [lhs, rhs] -> case head of
       CUse _ _ gname role [] ->
-        if role == "value" || role == "intrinsic" then
+        if pe-is-callable-pure-role role gname then
           (case pe-invert-cmp-op gname of
             Some _ -> pe-branch-gvn-cmp sp env gname (pe-type-tag (core-type lhs)) lhs rhs y0 n0
             None -> (y0, n0))
@@ -1888,7 +1922,7 @@ module Cinch.PartialEval where
   pe-branch-facts-call env head args = case args of
     [lhs, rhs] -> case head of
       CUse _ _ gname role [] ->
-        if role == "value" || role == "intrinsic" then pe-branch-cmp-facts env gname lhs rhs
+        if pe-is-callable-pure-role role gname then pe-branch-cmp-facts env gname lhs rhs
         else ([], [])
       other -> case pe-method-op head of
         Some (op, _) -> pe-branch-cmp-facts env op lhs rhs
@@ -2090,7 +2124,12 @@ module Cinch.PartialEval where
     "cinch.prim.ltI64" -> Some (pe-bool-term sp False)
     "cinch.prim.gtI64" -> Some (pe-bool-term sp False)
     "cinch.prim.neBool" -> Some (pe-bool-term sp False)
-    other -> None
+    other -> case pe-parse-machine-global op of
+      Some ("wrapping-sub", _, _) -> Some (pe-zero-for-ty sp ty)
+      Some ("bit-xor", _, _) -> Some (pe-zero-for-ty sp ty)
+      Some (mop, _, _) | mop == "eq" || mop == "le" || mop == "ge" -> Some (pe-bool-term sp True)
+      Some (mop, _, _) | mop == "ne" || mop == "lt" || mop == "gt" -> Some (pe-bool-term sp False)
+      other2 -> None
 
   pe-gvn-self-fold-bin :: Span -> UType -> List (Nat, CoreTerm) -> String -> List CoreTerm -> Option CoreTerm
   pe-gvn-self-fold-bin sp ty vals op args = case args of
@@ -2110,7 +2149,7 @@ module Cinch.PartialEval where
     CApply sp _ _ _ -> case pe-spine term [] of
       (head, args) -> case head of
         CUse _ _ gname role [] ->
-          if role == "value" || role == "intrinsic" then pe-gvn-self-fold-bin sp ty vals (pe-canon-gvn-global gname) args
+          if pe-is-callable-pure-role role gname then pe-gvn-self-fold-bin sp ty vals (pe-canon-gvn-global gname) args
           else None
         other -> case pe-method-op head of
           Some (op, _) -> pe-gvn-self-fold-bin sp ty vals op args
@@ -2155,7 +2194,7 @@ module Cinch.PartialEval where
   pe-eval-domain vals doms depth term =
     if depth == 0 then None
     else
-      let resolved = pe-env-resolve 8 vals term in
+      let resolved = pe-unwrap-identity-term (pe-env-resolve 8 vals (pe-unwrap-identity-term term)) in
       case resolved of
         CInt _ ty text ->
           (case pe-parse-int text of
@@ -2192,7 +2231,7 @@ module Cinch.PartialEval where
             None -> None
         CApply _ ty _ _ ->
           (case pe-spine resolved [] of
-            (CUse _ _ gname role [], args) | role == "value" || role == "intrinsic" ->
+            (CUse _ _ gname role [], args) | pe-is-callable-pure-role role gname ->
               let dec = pe-raw-global-name gname in
               if dec == "Data.Bytes.bytes-len-i64" || dec == "cinch.runtime.bytesLenI64"
                 || dec == "Data.Nat.nat-to-i64" || dec == "cinch.runtime.natToI64" then
@@ -2276,7 +2315,7 @@ module Cinch.PartialEval where
         other -> None
       other -> None
     CApply _ _ _ _ -> case pe-spine term [] of
-      (CUse _ _ gname role [], [lhs, rhs]) | role == "value" || role == "intrinsic" ->
+      (CUse _ _ gname role [], [lhs, rhs]) | pe-is-callable-pure-role role gname ->
         (case pe-prim-scalar-op (pe-raw-global-name gname) of
           Some (mop, sc, _) | mop == "eq" || mop == "ne" || mop == "lt" || mop == "le" || mop == "gt" || mop == "ge" ->
             Some (mop, sc, lhs, rhs)
@@ -2292,11 +2331,11 @@ module Cinch.PartialEval where
     other -> None
 
   pe-split-bit-and-const :: CoreTerm -> String -> Option (Nat, U64)
-  pe-split-bit-and-const term expected-sc = case pe-spine term [] of
-    (CUse _ _ gname role [], [lhs, rhs]) | role == "value" || role == "intrinsic" ->
+  pe-split-bit-and-const term expected-sc = case pe-spine (pe-unwrap-identity-term term) [] of
+    (CUse _ _ gname role [], [lhs, rhs]) | pe-is-callable-pure-role role gname ->
       (case pe-parse-machine-global gname of
         Some ("bit-and", sc, _) | sc == expected-sc ->
-          (case (lhs, rhs) of
+          (case (pe-unwrap-identity-term lhs, pe-unwrap-identity-term rhs) of
             (CLocal _ _ id _ [], CInt _ _ s) ->
               (case pe-parse-int s of
                 Some n -> (case pe-int-to-u64-word n of Some m -> Some (id, m); None -> None)
@@ -2319,7 +2358,7 @@ module Cinch.PartialEval where
       let db = case pe-eval-domain vals doms 8 rhs of
             Some d -> d
             None -> case pe-dom-for-scalar sc of Some d -> d; None -> pe-dom-top in
-      let (y1, n1) = case pe-env-resolve 8 vals lhs of
+      let (y1, n1) = case pe-unwrap-identity-term (pe-env-resolve 8 vals (pe-unwrap-identity-term lhs)) of
             CLocal _ lty id _ [] | not (pe-has-usage-arrow lty) ->
               let yt = case pe-dom-refine-cmp op sc da db of Some d -> [(id, d)]; None -> [] in
               let nt = case pe-invert-domain-cmp op of
@@ -2327,7 +2366,7 @@ module Cinch.PartialEval where
                     None -> [] in
               (yt, nt)
             other -> ([], []) in
-      let (y2, n2) = case pe-env-resolve 8 vals rhs of
+      let (y2, n2) = case pe-unwrap-identity-term (pe-env-resolve 8 vals (pe-unwrap-identity-term rhs)) of
             CLocal _ rty id _ [] | not (pe-has-usage-arrow rty) ->
               let yt = case pe-swap-domain-cmp op of
                     Some sop -> (case pe-dom-refine-cmp sop sc db da of Some d -> (id, d) : y1; None -> y1)
@@ -2341,7 +2380,7 @@ module Cinch.PartialEval where
             other -> (y1, n1) in
       if op == "==" || op == "/=" || op == "eq" || op == "ne" then
         let is-eq = op == "==" || op == "eq" in
-        let bit-pair = case (pe-env-resolve 8 vals lhs, pe-env-resolve 8 vals rhs) of
+        let bit-pair = case (pe-unwrap-identity-term (pe-env-resolve 8 vals (pe-unwrap-identity-term lhs)), pe-unwrap-identity-term (pe-env-resolve 8 vals (pe-unwrap-identity-term rhs))) of
               (e, CInt _ _ s) -> Some (e, s)
               (CInt _ _ s, e) -> Some (e, s)
               other -> None in
@@ -2395,10 +2434,10 @@ module Cinch.PartialEval where
             None -> None
         else None
       None -> case pe-spine term [] of
-        (CUse _ _ gname role [], args) | role == "value" || role == "intrinsic" ->
+        (CUse _ _ gname role [], args) | pe-is-callable-pure-role role gname ->
           (case (pe-parse-machine-global gname, args) of
             (Some ("bit-and", sc, _), [a, b]) ->
-              (case (pe-scalar-bits-by-name sc, case (a, b) of (x, CInt _ _ s) -> Some (x, s); (CInt _ _ s, x) -> Some (x, s); other -> None) of
+              (case (pe-scalar-bits-by-name sc, case (pe-unwrap-identity-term a, pe-unwrap-identity-term b) of (x, CInt _ _ s) -> Some (x, s); (CInt _ _ s, x) -> Some (x, s); other -> None) of
                 (Some (bits, signed), Some (x, s)) ->
                   (case (pe-parse-int s, pe-eval-domain vals doms 8 x) of
                     (Some mn, Some dx0) ->
@@ -2416,7 +2455,7 @@ module Cinch.PartialEval where
                     other -> None)
                 other -> None)
             (Some ("bit-or", sc, _), [a, b]) ->
-              (case (pe-scalar-bits-by-name sc, case (a, b) of (x, CInt _ _ s) -> Some (x, s); (CInt _ _ s, x) -> Some (x, s); other -> None) of
+              (case (pe-scalar-bits-by-name sc, case (pe-unwrap-identity-term a, pe-unwrap-identity-term b) of (x, CInt _ _ s) -> Some (x, s); (CInt _ _ s, x) -> Some (x, s); other -> None) of
                 (Some (bits, _), Some (x, s)) ->
                   (case (pe-parse-int s, pe-eval-domain vals doms 8 x) of
                     (Some mn, Some dx0) ->
