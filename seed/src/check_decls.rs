@@ -664,6 +664,9 @@ fn for_each_subterm(t: &ast::Term, f: &mut dyn FnMut(&ast::Term)) {
             for_each_subterm(value, f);
             for_each_subterm(body, f);
         }
+        ast::Term::WithRepr { body, .. } => {
+            for_each_subterm(body, f);
+        }
         ast::Term::CapApply { head, supplies, .. } => {
             for_each_subterm(head, f);
             for (_, x) in supplies {
@@ -916,6 +919,62 @@ impl Checker {
             meta: crate::core::FnMeta::default(),
             repr: crate::core::UnitRepr { tparams: 0, params: vec![Class::Raw], fields: Vec::new(), ..Default::default() },
         });
+        // Builtin `Represent t c` signature (ADT representation instances):
+        // connects a source ADT `t` to a packed carrier `c`.
+        {
+            let repr_class_app = ClassApp {
+                class: "Represent".into(),
+                args: vec![Ty::Param("t".into()), Ty::Param("c".into())],
+            };
+            let mk_repr_method = |mname: &str, mty: Ty, idx: usize| -> (String, Scheme, ValueInfo) {
+                let mscheme = Scheme {
+                    params: vec!["t".into(), "c".into()],
+                    con_params: Vec::new(),
+                    idx_params: Vec::new(),
+                    val_params: Vec::new(),
+                    prop_params: Vec::new(),
+                    row_params: Vec::new(),
+                    region_params: Vec::new(),
+                    evidence_params: Vec::new(),
+                    ctx: vec![("r".into(), repr_class_app.clone())],
+                    obligs: Vec::new(),
+                    ty: mty,
+                };
+                let vinfo = ValueInfo {
+                    module: "<builtin>".into(),
+                    name: mname.into(),
+                    scheme: mscheme.clone(),
+                    kind: ValueKind::Method { idx },
+                };
+                (mname.into(), mscheme, vinfo)
+            };
+            let (to_name, to_scheme, to_val) = mk_repr_method(
+                "represent-to",
+                Ty::fun(Ty::Param("t".into()), Ty::Param("c".into())),
+                0,
+            );
+            let (from_name, from_scheme, from_val) = mk_repr_method(
+                "represent-from",
+                Ty::fun(Ty::Param("c".into()), Ty::Param("t".into())),
+                1,
+            );
+            let sig_info = SigInfo {
+                module: "<builtin>".into(),
+                name: "Represent".into(),
+                params: vec!["t".into(), "c".into()],
+                param_kinds: vec![ParamKind::Type, ParamKind::Type],
+                methods: vec![(to_name.clone(), to_scheme), (from_name.clone(), from_scheme)],
+                defaults: Vec::new(),
+                laws: Vec::new(),
+            };
+            self.sigs.entry("Represent".into()).or_default().push(sig_info.clone());
+            self.class_sigs.entry("Represent".into()).or_default().push(sig_info.clone());
+            self.qualified_sigs.insert(("<builtin>".into(), "Represent".into()), sig_info);
+            for v in [to_val, from_val] {
+                self.values.entry(v.name.clone()).or_default().push(v.clone());
+                self.qualified.insert(("<builtin>".into(), v.name.clone()), v);
+            }
+        }
         self.install_index_families();
         self.install_staging_api();
         self.install_concurrency_api();
@@ -3656,6 +3715,15 @@ impl Checker {
         let module = m.name.text.clone();
         self.current_module = module.clone();
         self.module_names.insert(module.clone());
+        for d in &m.decls {
+            let mut cur = d;
+            while let ast::Decl::Attributed { inner, .. } = cur {
+                cur = inner;
+            }
+            if let ast::Decl::Instance(inst) = cur {
+                self.known_inst_names.insert((module.clone(), inst.name.text.clone()));
+            }
+        }
         // Module header safety state (attribute annotations
         // specification section 10): `#[profile "jpl"]` and
         // `#[deny-warnings]` scope the whole module.
@@ -5965,6 +6033,7 @@ impl Checker {
                         // Deduplication belongs to this member's binder scope.
                         self.kind_constraints.borrow_mut().clear();
                         let mut rest = lty;
+                        let mut law_using: Vec<ast::Oblig> = Vec::new();
                         loop {
                             match rest {
                                 ast::Type::Forall(binders, body, _) => {
@@ -5974,11 +6043,9 @@ impl Checker {
                                     }
                                     rest = body;
                                 }
-                                ast::Type::Using(_, _, uspan) => {
-                                    return Err(Error::at(
-                                        *uspan,
-                                        "a class law states its equation over the class's methods; `using` constraints are not supported on laws in the bootstrap slice",
-                                    ))
+                                ast::Type::Using(obligs, body, _) => {
+                                    law_using.extend(obligs.iter().cloned());
+                                    rest = body;
                                 }
                                 _ => break,
                             }
@@ -5987,7 +6054,15 @@ impl Checker {
                         vars.extend(extra.iter().cloned());
                         let law_context = methods.first().and_then(|(_, scheme)| scheme.ctx.first()).map(|(_, class)| class.clone())
                             .unwrap_or_else(|| ClassApp { class: sig.name.text.clone(), args: params.iter().map(|p| Ty::Param(p.as_str().into())).collect() });
-                        self.index_header_context.borrow_mut().push(vec![("#class".into(), law_context.clone())]);
+                        let mut using_ctx: Vec<(String, ClassApp)> = Vec::new();
+                        for o in &law_using {
+                            if let ConvOblig::Class(n, app) = self.conv_oblig(o, &vars)? {
+                                using_ctx.push((n, app));
+                            }
+                        }
+                        let mut hdr_ctx = vec![("#class".into(), law_context.clone())];
+                        hdr_ctx.extend(using_ctx.iter().cloned());
+                        self.index_header_context.borrow_mut().push(hdr_ctx);
                         let previous_law_context = self.law_index_context.replace(Some(Vec::new()));
                         let ty = self.conv_type(rest, &vars);
                         let extra_context = self.law_index_context.replace(previous_law_context).unwrap_or_default();
@@ -6014,7 +6089,10 @@ impl Checker {
                         }
                         let notes = self.kind_constraints.borrow().clone();
                         class_kind_uses.extend(notes.iter().filter(|(name, _)| params.contains(name)).cloned());
-                        let context = std::iter::once(("#class".into(), law_context)).chain(extra_context).collect();
+                        let context = std::iter::once(("#class".into(), law_context))
+                            .chain(using_ctx)
+                            .chain(extra_context)
+                            .collect();
                         let scheme = self.quantified_member_scheme(&sig.params, &own_binders, ty, context, &notes)?;
                         let info = ValueInfo {
                             module: module.clone(),
@@ -6887,6 +6965,24 @@ impl Checker {
         self.cur_mod_params.clear();
         self.process_units(module)?;
 
+        // Check `Represent` instances before ordinary function bodies so their
+        // `Inst$View`, builders, views, proxy/inject helpers, and `specialize`
+        // fast paths are ready before any function in this module lowers.
+        let repr_pending: Vec<ast::InstDecl> = self
+            .instance_defs_pending
+            .get(module)
+            .cloned()
+            .unwrap_or_default()
+            .into_iter()
+            .filter(|inst| {
+                self.represent_instances
+                    .contains_key(&format!("{module}.{}", inst.name.text))
+            })
+            .collect();
+        for inst in repr_pending {
+            self.check_instance(module, &inst)?;
+        }
+
         // Groups are appended in the order of their first equation.
         let group_count = self.top_eqs_by_module.get(module)
             .map_or(0, |equations| equations.groups.len());
@@ -6927,11 +7023,18 @@ impl Checker {
         // Constructors as code generation units: the block stores the
         // non-erased fields only (core specification section 3). The
         // type order is fixed so the emitted units are reproducible.
+        // Raw ADT constructor units always construct the underlying ADT layout,
+        // never a `Represent` carrier.
+        let saved_in_repr_for_ctors = self.in_repr_impl.replace("*".into());
         for t in &headers.types {
             if self.open_data_families.contains(&t.identity) {
                 continue;
             }
             for (cname, tag) in &t.ctors {
+                let ctor_gid = fn_id(module, cname);
+                if self.fns.iter().any(|f| f.id == ctor_gid) {
+                    continue;
+                }
                 let v = self
                     .qualified
                     .get(&(module.to_string(), cname.clone()))
@@ -7109,6 +7212,7 @@ impl Checker {
                 });
             }
         }
+        self.in_repr_impl = saved_in_repr_for_ctors;
         if let Some(di_ctors) = self.data_instance_ctors.get(module).cloned() {
             for (family_identity, cname, tag) in di_ctors {
                 let Some(v) = self.qualified.get(&(module.to_string(), cname.clone())).cloned() else {
@@ -7177,6 +7281,9 @@ impl Checker {
         // Instances of this module.
         let pending = self.instance_defs_pending.get(module).cloned().unwrap_or_default();
         for inst in pending {
+            if self.represent_instances.contains_key(&format!("{module}.{}", inst.name.text)) {
+                continue;
+            }
             match self.check_instance(module, &inst) {
                 Ok(()) => {}
                 Err(e) => {
@@ -7233,6 +7340,9 @@ impl Checker {
     fn check_instance_inner(&mut self, module: &str, inst: &ast::InstDecl, declaration: &GlobalId) -> Result<()> {
         let params: Vec<String> = inst.params.iter().map(|p| p.text.clone()).collect();
         let (class, args) = self.class_app_of(&inst.target, &params)?;
+        if class == "Represent" {
+            return self.check_represent_instance(module, inst, declaration);
+        }
         let sig = self
             .class_sigs
             .get(&class)
@@ -8624,6 +8734,9 @@ impl Checker {
                 self.walk_guard(value, pos, group, mode, bound)?;
                 self.walk_guard(body, pos, group, mode, bound)?;
             }
+            ast::Term::WithRepr { body, .. } => {
+                self.walk_guard(body, pos, group, mode, bound)?;
+            }
             ast::Term::CapApply { head, supplies, .. } => {
                 self.walk_guard(head, pos, group, mode, bound)?;
                 for (_, x) in supplies {
@@ -9212,7 +9325,10 @@ impl Checker {
             Some(suffix) => (erased_parameter_stages(suffix, body), None),
             None => (body, self.total_sort(&self.uni.zonk(&rest), &mut Vec::new())),
         };
-        self.finish_fn(id.clone(), param_ids.clone(), body, None, None, false, meta, total_result)?;
+        let saved_res_ty = self.cur_fn_result_ty.replace(self.uni.zonk(&rest));
+        let finish_res = self.finish_fn(id.clone(), param_ids.clone(), body, None, None, false, meta, total_result);
+        self.cur_fn_result_ty = saved_res_ty;
+        finish_res?;
         let result = if erased_suffix.is_some() {
             Class::Obj
         } else {
@@ -9459,6 +9575,11 @@ impl Checker {
             }
             self.fold_pass(&mut body, &id.0.clone(), true);
         }
+        if !erased && prim.is_none() && ctor.is_none() && !meta.prim_body {
+            let tparams_snap = self.cur_tparams.clone();
+            self.maybe_save_poly_repr_template(&id, &tparams_snap, &param_ids, &body, &meta);
+            self.lower_represent_in_fn(&id, &mut body, &mut recs)?;
+        }
         if !erased && prim.is_none() && ctor.is_none() && meta.pure && !meta.prim_body {
             if let Some(result) = total_result { self.remember_total_body(&id, &param_ids, result, &body); }
         }
@@ -9695,7 +9816,9 @@ impl Checker {
             ECore::Perform { args, .. } => {
                 for a in args { self.specialize_ev_poly_ecore(a)?; }
             }
-            ECore::EffCheck(inner, _) | ECore::LitFold { body: inner, .. } => {
+            ECore::EffCheck(inner, _)
+            | ECore::LitFold { body: inner, .. }
+            | ECore::WithRepr { body: inner, .. } => {
                 self.specialize_ev_poly_ecore(inner)?;
             }
             ECore::DictProj(d, ..) | ECore::Proj(d, ..) | ECore::Demand(d, _)
@@ -13254,6 +13377,8 @@ impl Checker {
         program.prims = self.prims;
         program.laws = self.law_rows;
         program.value_layouts = self.value_layouts;
+        program.repr_assumptions = self.repr_assumptions;
+        program.repr_sites = self.repr_sites;
         for ((m, n), plan) in self.poly_niche_plans {
             program.poly_niche.insert(format!("{m}.{n}"), plan);
         }
@@ -16349,6 +16474,9 @@ impl<'a> FactWalk<'a> {
                 self.tail = saved;
                 self.frames.truncate(depth);
             }
+            ast::Term::WithRepr { body, .. } => {
+                self.walk_term(body);
+            }
             ast::Term::CapApply { head, supplies, .. } => {
                 for (_, v) in supplies {
                     self.walk_child(v);
@@ -17097,6 +17225,7 @@ impl<'a> AllocWalk<'a> {
                 self.scopes.truncate(depth);
                 AllocExpr::Seq(vec![v, b])
             }
+            ast::Term::WithRepr { body, .. } => self.walk_term(body),
             ast::Term::CapApply { head, supplies, .. } => {
                 let mut seq: Vec<AllocExpr> = supplies.iter().map(|(_, v)| self.walk_term(v)).collect();
                 seq.push(self.walk_term(head));
@@ -17334,6 +17463,7 @@ fn term_uses_var(t: &ast::Term, name: &str) -> bool {
         ast::Term::With { name: wn, value, body, .. } => {
             term_uses_var(value, name) || (wn.text != name && term_uses_var(body, name))
         }
+        ast::Term::WithRepr { body, .. } => term_uses_var(body, name),
         ast::Term::CapApply { head, supplies, .. } => {
             term_uses_var(head, name) || supplies.iter().any(|(_, v)| term_uses_var(v, name))
         }
@@ -17496,6 +17626,7 @@ fn collect_var_uses(t: &ast::Term, out: &mut HashSet<String>) {
             collect_var_uses(a, out);
             collect_var_uses(b, out);
         }
+        ast::Term::WithRepr { body, .. } => collect_var_uses(body, out),
         ast::Term::Handler(h) => {
             collect_var_uses(&h.ret_body, out);
             for c in &h.clauses {
@@ -17918,6 +18049,7 @@ impl<'a> FipWalk<'a> {
                 self.scopes.truncate(depth);
                 FipNode::Seq(vec![v, b])
             }
+            ast::Term::WithRepr { body, .. } => self.walk_term(body),
             ast::Term::CapApply { head, supplies, .. } => {
                 let mut seq: Vec<FipNode> = supplies.iter().map(|(_, v)| self.walk_term(v)).collect();
                 seq.push(self.walk_term(head));
@@ -19743,6 +19875,9 @@ impl Checker {
                 flag = self.recur_walk(value, flag, calls, establishes, contract_name, formula, display)?;
                 flag = self.recur_walk(body, flag, calls, establishes, contract_name, formula, display)?;
             }
+            ast::Term::WithRepr { body, .. } => {
+                flag = self.recur_walk(body, flag, calls, establishes, contract_name, formula, display)?;
+            }
             ast::Term::CapApply { head, supplies, .. } => {
                 flag = self.recur_walk(head, flag, calls, establishes, contract_name, formula, display)?;
                 for (_, e) in supplies {
@@ -19932,6 +20067,9 @@ impl Checker {
             }
             ast::Term::With { value, body, .. } => {
                 self.for_each_span(value, f);
+                self.for_each_span(body, f);
+            }
+            ast::Term::WithRepr { body, .. } => {
                 self.for_each_span(body, f);
             }
             ast::Term::CapApply { head, supplies, .. } => {
@@ -23586,6 +23724,9 @@ impl Checker {
                     mty, &s, &[]);
                 method_contracts.push((midx, mname.text.clone(), s));
             }
+            if class == "Represent" {
+                self.register_represent_head(&module, &inst, &args)?;
+            }
             let base_id = fn_id(&module, &inst.name.text);
             let info = InstanceInfo {
                 module: module.clone(),
@@ -23604,6 +23745,22 @@ impl Checker {
             };
             self.remember_interface_instance(&inst, &info, &head_notes);
             self.register_instance(info);
+        }
+        let via_checks = std::mem::take(&mut *self.pending_via_checks.borrow_mut());
+        for (span, inner_ty, inst_id) in via_checks {
+            let info = self.represent_instances.get(&inst_id).ok_or_else(|| {
+                Error::at(span, format!("unknown `Represent` instance `{inst_id}`"))
+            })?;
+            let inner_key = crate::types::repr_type_key(&self.uni.zonk(&inner_ty));
+            if inner_key != info.target_key {
+                return Err(Error::at(
+                    span,
+                    format!(
+                        "`Represent` instance `{}` represents `{}`, not `{}`",
+                        info.name, info.target_ty, inner_ty
+                    ),
+                ));
+            }
         }
         Ok(())
     }
@@ -25911,7 +26068,7 @@ impl Checker {
     fn resolve_top(&self, module: &str, r: &ast::RefSite) -> Option<(String, String)> {
         let defined = |owner: &str, name: &str| match r.kind {
             ast::RefKind::Value => self.syntax_value_declared(owner, name),
-            ast::RefKind::Type => (owner == "<builtin>" && (builtin_type_name(name) || matches!(name, "Copy" | "Share" | "Kernel" | "Boxed")))
+            ast::RefKind::Type => (owner == "<builtin>" && (builtin_type_name(name) || matches!(name, "Copy" | "Share" | "Kernel" | "Boxed" | "Represent")))
                 || self.types.get(name).is_some_and(|ts| ts.iter().any(|t| t.module == owner && t.name == name)),
             ast::RefKind::Effect => self.effect_bindings.contains_key(&(owner.to_string(), name.to_string())),
         };
@@ -25966,7 +26123,7 @@ impl Checker {
 
     fn syntax_global_scope(&self, module: &str) -> std::sync::Arc<ast::GlobalScope> {
         let mut scope = ast::GlobalScope::new(module);
-        for name in ["Copy", "Share", "Kernel", "Boxed", "Io", "True", "False"] {
+        for name in ["Copy", "Share", "Kernel", "Boxed", "Io", "Represent", "True", "False"] {
             scope.insert(ast::RefKind::Type, vec![name.into()], "<builtin>", name);
         }
         let defined = |kind, owner: &str, name: &str| match kind {
@@ -27139,6 +27296,9 @@ impl Checker {
                 self.expand_macros_in_term(cx, module, value)?;
                 self.expand_macros_in_term(cx, module, body)
             }
+            ast::Term::WithRepr { body, .. } => {
+                self.expand_macros_in_term(cx, module, body)
+            }
             ast::Term::CapApply { head, supplies, .. } => {
                 self.expand_macros_in_term(cx, module, head)?;
                 for (_, e) in supplies {
@@ -27587,6 +27747,9 @@ fn term_has_macro_call(t: &ast::Term) -> bool {
                 walk(value, found);
                 walk(body, found);
             }
+            ast::Term::WithRepr { body, .. } => {
+                walk(body, found);
+            }
             ast::Term::CapApply { head, supplies, .. } => {
                 walk(head, found);
                 for (_, e) in supplies {
@@ -27837,6 +28000,10 @@ fn stamp_term_spans(t: &mut ast::Term, site: &crate::lexer::ExpSite) {
         ast::Term::With { span, value, body, .. } => {
             stamp(span);
             stamp_term_spans(value, site);
+            stamp_term_spans(body, site);
+        }
+        ast::Term::WithRepr { span, body, .. } => {
+            stamp(span);
             stamp_term_spans(body, site);
         }
         ast::Term::CapApply { span, head, supplies, .. } => {

@@ -73,6 +73,8 @@ enum ECore {
     /// `Checker::literal_folds`, whose record the fold pass fills. A
     /// site that does not fold lowers to its class call.
     LitFold { idx: usize, body: Box<ECore> },
+    /// A lexically scoped representation selection (`with (T via Inst) in body`).
+    WithRepr { target_key: String, inst: String, body: Box<ECore>, result_ty: Ty },
     /// A deferred integer literal ([`Checker::literal_pends`]): its
     /// constant form is fixed once the literal's type is determined, then
     /// it lowers to `Int` or `ConstBig`.
@@ -363,7 +365,7 @@ impl Checker {
 
 fn free_locals(e: &ECore, bound: &mut Vec<LocalId>, out: &mut Vec<LocalId>) {
     match e {
-        ECore::LitFold { body, .. } => free_locals(body, bound, out),
+        ECore::LitFold { body, .. } | ECore::WithRepr { body, .. } => free_locals(body, bound, out),
         ECore::Var(l) => {
             if !bound.contains(l) && !out.contains(l) {
                 out.push(*l);
@@ -508,7 +510,7 @@ fn hoist_lambdas(e: &mut ECore, hint: &str, counter: &mut usize, fns: &mut Vec<H
 /// vector (design/rank-n-polymorphism.md section 4).
 fn hoist_lambdas_in(e: &mut ECore, hint: &str, counter: &mut usize, fns: &mut Vec<HoistedFn>, tparams: &[String], scope: &mut Vec<String>) {
     match e {
-        ECore::LitFold { body, .. } => hoist_lambdas_in(body, hint, counter, fns, tparams, scope),
+        ECore::LitFold { body, .. } | ECore::WithRepr { body, .. } => hoist_lambdas_in(body, hint, counter, fns, tparams, scope),
         ECore::Int(_) | ECore::Wide(_)
         | ECore::ConstBig { .. } | ECore::ConstBytes(_) | ECore::ConstString { .. } | ECore::ConstSym(_)
         | ECore::Lit(_)
@@ -669,7 +671,7 @@ fn note_local(l: LocalId, map: &mut HashMap<LocalId, LocalId>, next: &mut usize)
 
 fn assign_locals(e: &ECore, map: &mut HashMap<LocalId, LocalId>, next: &mut usize) {
     match e {
-        ECore::LitFold { body, .. } => assign_locals(body, map, next),
+        ECore::LitFold { body, .. } | ECore::WithRepr { body, .. } => assign_locals(body, map, next),
         ECore::Var(l) => note_local(*l, map, next),
         ECore::Int(_) | ECore::Wide(_) | ECore::ConstBig { .. } | ECore::ConstBytes(_) | ECore::ConstString { .. } | ECore::ConstSym(_) | ECore::Lit(_) | ECore::Bool(_) | ECore::Unit | ECore::Global(..)
         | ECore::Ctor(..) | ECore::Prim(_) | ECore::Foreign(_) | ECore::Hole(_) | ECore::QuoteHole(_) | ECore::IdxPending(_) | ECore::Fault
@@ -862,6 +864,12 @@ fn remap_ecore(e: &ECore, r: &Remap) -> ECore {
             idx: *idx,
             body: Box::new(remap_ecore(body, r)),
         },
+        ECore::WithRepr { target_key, inst, body, result_ty } => ECore::WithRepr {
+            target_key: target_key.clone(),
+            inst: inst.clone(),
+            body: Box::new(remap_ecore(body, r)),
+            result_ty: result_ty.clone(),
+        },
         ECore::Var(l) => ECore::Var(m(l)),
         ECore::Int(v) => ECore::Int(*v),
         ECore::Wide(v) => ECore::Wide(*v),
@@ -1043,7 +1051,7 @@ fn def_parts(e: &ECore, parts: &mut CopyParts) {
         ECore::Hole(want) => { parts.wants.insert(*want); }
         ECore::IdxPending(index) => { parts.indices.insert(*index); }
         ECore::Global(g, _) => parts.units.push(g.clone()),
-        ECore::LitFold { body, .. } => def_parts(body, parts),
+        ECore::LitFold { body, .. } | ECore::WithRepr { body, .. } => def_parts(body, parts),
         ECore::Quote { holes, body, .. } => {
             for h in holes {
                 def_parts(h, parts);
@@ -1116,7 +1124,7 @@ fn def_parts(e: &ECore, parts: &mut CopyParts) {
 /// Replace deferred literal nodes by their resolved constants.
 fn resolve_lit_words(e: &mut ECore, lits: &[ECore]) {
     match e {
-        ECore::LitFold { body, .. } => resolve_lit_words(body, lits),
+        ECore::LitFold { body, .. } | ECore::WithRepr { body, .. } => resolve_lit_words(body, lits),
         ECore::Lit(i) => *e = lits[*i].clone(),
         ECore::Int(_) | ECore::Wide(_) | ECore::ConstBig { .. } | ECore::ConstBytes(_) | ECore::ConstString { .. } | ECore::ConstSym(_) | ECore::Bool(_) | ECore::Unit | ECore::Var(_)
         | ECore::Global(..)
@@ -1184,7 +1192,7 @@ fn resolve_lit_words(e: &mut ECore, lits: &[ECore]) {
 /// [`resolve_lit_words`]).
 fn resolve_idx_words(e: &mut ECore, vals: &[ECore]) {
     match e {
-        ECore::LitFold { body, .. } => resolve_idx_words(body, vals),
+        ECore::LitFold { body, .. } | ECore::WithRepr { body, .. } => resolve_idx_words(body, vals),
         ECore::IdxPending(i) => *e = vals[*i].clone(),
         ECore::Int(_) | ECore::Wide(_)
         | ECore::ConstBig { .. } | ECore::ConstBytes(_) | ECore::ConstString { .. } | ECore::ConstSym(_)
@@ -1340,7 +1348,7 @@ fn fold_blocked(e: &ECore) -> bool {
         | ECore::HandleEvidence { .. }
         | ECore::Perform { .. }
         | ECore::EffCheck(..) => true,
-        ECore::LitFold { body, .. } => fold_blocked(body),
+        ECore::LitFold { body, .. } | ECore::WithRepr { body, .. } => fold_blocked(body),
         ECore::DictProj(d, ..) | ECore::Proj(d, ..) => fold_blocked(d),
         ECore::InstDict(_, args, _, _) | ECore::MkClos { env: args, .. } => {
             args.iter().any(fold_blocked)
@@ -1524,7 +1532,7 @@ impl<'a> LowerCx<'a> {
                 ECore::Var(y) if y == x => Some(self.let_class(*x, v)),
                 _ => self.expr_class(b),
             },
-            ECore::LitFold { body, .. } => self.expr_class(body),
+            ECore::LitFold { body, .. } | ECore::WithRepr { body, .. } => self.expr_class(body),
             ECore::App(f, _) if matches!(&**f, ECore::Prim(PrimOp::Value(_))) => {
                 let agg_cls = |lid: u32| -> Class {
                     if let Some(vl) = self.ck.value_layouts.get(lid as usize) {
@@ -1667,7 +1675,7 @@ pub(crate) fn row_can_yield(row: &EffRow) -> bool {
 fn ecore_has_ev(e: &ECore) -> bool {
     match e {
         ECore::HandleEvidence { .. } | ECore::Perform { .. } | ECore::EffCheck(..) => true,
-        ECore::LitFold { body, .. } => ecore_has_ev(body),
+        ECore::LitFold { body, .. } | ECore::WithRepr { body, .. } => ecore_has_ev(body),
         ECore::DictProj(d, ..) | ECore::Proj(d, ..) | ECore::Demand(d, _)
         | ECore::BoxGet(d, _) | ECore::BoxClear(d, _) => ecore_has_ev(d),
         ECore::LazyInit(_, v) | ECore::BoxInit(_, v, _) | ECore::RefSet(_, v, _) => ecore_has_ev(v),
@@ -1700,7 +1708,9 @@ fn ecore_uses_poly_ev(e: &ECore, tparams: &[String], poly_defs: &HashMap<GlobalI
             poly_defs.contains_key(g)
                 && tys.iter().any(|t| tparams.iter().any(|p| t.mentions_param(p)))
         }
-        ECore::EffCheck(inner, _) | ECore::LitFold { body: inner, .. } => {
+        ECore::EffCheck(inner, _)
+        | ECore::LitFold { body: inner, .. }
+        | ECore::WithRepr { body: inner, .. } => {
             ecore_uses_poly_ev(inner, tparams, poly_defs)
         }
         ECore::DictProj(d, ..) | ECore::Proj(d, ..) | ECore::Demand(d, _)
@@ -1828,6 +1838,12 @@ fn subst_ev_ecore(
         },
         ECore::EffCheck(inner, ty) => ECore::EffCheck(Box::new(go(inner)), st(ty)),
         ECore::LitFold { idx, body } => ECore::LitFold { idx: *idx, body: Box::new(go(body)) },
+        ECore::WithRepr { target_key, inst, body, result_ty } => ECore::WithRepr {
+            target_key: target_key.clone(),
+            inst: inst.clone(),
+            body: Box::new(go(body)),
+            result_ty: st(result_ty),
+        },
         ECore::DictProj(d, i, site, ty) => ECore::DictProj(
             Box::new(go(d)),
             *i,
@@ -1905,7 +1921,8 @@ fn max_local_in_ecore(e: &ECore, acc: &mut usize) {
         }
         ECore::DictProj(d, ..) | ECore::Proj(d, ..) | ECore::Demand(d, _)
         | ECore::BoxGet(d, _) | ECore::BoxClear(d, _) | ECore::EffCheck(d, _)
-        | ECore::LitFold { body: d, .. } => max_local_in_ecore(d, acc),
+        | ECore::LitFold { body: d, .. }
+        | ECore::WithRepr { body: d, .. } => max_local_in_ecore(d, acc),
         ECore::InstDict(_, args, _, _) | ECore::MkClos { env: args, .. } | ECore::Perform { args, .. } => {
             for a in args { max_local_in_ecore(a, acc); }
         }
@@ -2015,6 +2032,16 @@ pub(crate) struct NichePlan {
 impl crate::repr::TypeReprs for Checker {
     fn ptr_bits(&self) -> u32 {
         self.usize_bits
+    }
+
+    fn represent_carrier(&self, ty: &Ty) -> Option<Ty> {
+        let z = self.uni.zonk(ty);
+        if let Some(in_key) = self.in_repr_impl.as_deref() {
+            if in_key == "*" || crate::types::repr_type_key(&z) == in_key {
+                return None;
+            }
+        }
+        self.active_repr_for(&z).map(|r| r.carrier_ty.clone())
     }
 
     fn adt(&self, name: &str, args: &[Ty]) -> crate::repr::AdtRepr {
@@ -2689,7 +2716,7 @@ fn lower_ev(
             Box::new(lower_ev(f, cx, next_id, bubble)),
             args.iter().map(|a| lower_ev(a, cx, next_id, bubble)).collect(),
         ),
-        ECore::LitFold { body, .. } => lower_ev(body, cx, next_id, bubble),
+        ECore::LitFold { body, .. } | ECore::WithRepr { body, .. } => lower_ev(body, cx, next_id, bubble),
         ECore::DictProj(d, i, site, ty) => C::DictProj(
             Box::new(lower_ev(d, cx, next_id, bubble)),
             *i,
@@ -2747,7 +2774,7 @@ fn lower_plain(e: &ECore, cx: &LowerCx) -> crate::core::Core {
             bytes: bytes.clone(),
         },
         ECore::ConstSym(s) => C::ConstSym(s.clone()),
-        ECore::LitFold { body, .. } => low(body),
+        ECore::LitFold { body, .. } | ECore::WithRepr { body, .. } => low(body),
         ECore::Lit(_) => {
             unreachable!("deferred literals are resolved before lowering")
         }
@@ -5006,6 +5033,28 @@ struct Checker {
     /// Closed multi-constructor source `data` declarations eligible for default auto-niche.
     auto_niche_candidates: Vec<(String, String, ast::Span)>,
     layout_recipes: HashMap<(String, String), LayoutRecipe>,
+    /// Registered `Represent t c` instances keyed by canonical id (`Module.Inst`).
+    represent_instances: HashMap<String, RepresentInfo>,
+    /// Coherent `implicit instance ... :: Represent T C` map (`target_key -> inst_id`).
+    implicit_reprs: HashMap<String, String>,
+    /// Lexical `with (T via Inst) in body` override stack.
+    repr_scope_stack: Vec<(String, String)>,
+    /// Target key currently being implemented inside a `Represent` instance (or `"*"` during raw ADT ctor emission).
+    in_repr_impl: Option<String>,
+    /// Saved polymorphic function templates for Tier 2 demand-driven `Represent` specialization.
+    poly_repr_templates: HashMap<GlobalId, PolyReprTemplate>,
+    /// Memoized specialized functions `(orig_fn, inst_key) -> spec_fn`.
+    repr_poly_specs: HashMap<(GlobalId, String), GlobalId>,
+    /// Law assumptions cited by `Represent` `justify` clauses.
+    repr_assumptions: Vec<String>,
+    /// Fast-path specialization sites fired by `Represent` `specialize` clauses.
+    repr_sites: Vec<crate::core::OptSite>,
+    /// Current function's result type while in `finish_fn`.
+    cur_fn_result_ty: Option<Ty>,
+    /// Pre-scanned instance names `(module, name)` for forward `T via Inst` resolution during declaration collection.
+    known_inst_names: HashSet<(String, String)>,
+    /// Deferred `T via Inst` target validations checked after `convert_instance_heads`.
+    pending_via_checks: RefCell<Vec<(ast::Span, Ty, String)>>,
     /// Computed ABI layout facts per type, keyed `(module, name)`.
     type_layouts: HashMap<(String, String), crate::interface::AbiLayout>,
     /// Interned POD unboxed value layouts (`#[repr(value)]`, `FixedArray`,
@@ -5648,6 +5697,17 @@ impl Checker {
             poly_niche_ctors: HashMap::new(),
             auto_niche_candidates: Vec::new(),
             layout_recipes: HashMap::new(),
+            represent_instances: HashMap::new(),
+            implicit_reprs: HashMap::new(),
+            repr_scope_stack: Vec::new(),
+            in_repr_impl: None,
+            poly_repr_templates: HashMap::new(),
+            repr_poly_specs: HashMap::new(),
+            repr_assumptions: Vec::new(),
+            repr_sites: Vec::new(),
+            cur_fn_result_ty: None,
+            known_inst_names: HashSet::new(),
+            pending_via_checks: RefCell::new(Vec::new()),
             type_layouts: HashMap::new(),
             value_layouts: Vec::new(),
             value_layout_intern: HashMap::new(),
@@ -7138,7 +7198,7 @@ impl Checker {
             | Ty::Meta(_) | Ty::Param(_) | Ty::App(..) | Ty::Former(_) => true,
             // A polymorphic or qualified value is a closure/dictionary block.
             Ty::Forall(_) | Ty::Qual(_, _) => true,
-            Ty::Ref(_, inner) | Ty::Mut(_, inner) => self.value_may_hide_scope(inner, seen, fuel - 1),
+            Ty::Ref(_, inner) | Ty::Mut(_, inner) | Ty::Via(inner, _) => self.value_may_hide_scope(inner, seen, fuel - 1),
             Ty::Tuple(items) => items.iter().any(|item| self.value_may_hide_scope(item, seen, fuel - 1)),
             Ty::Sigma { dom, cod, .. } => self.value_may_hide_scope(dom, seen, fuel - 1)
                 || self.value_may_hide_scope(cod, seen, fuel - 1),
@@ -7191,6 +7251,7 @@ impl Checker {
     ) -> bool {
         let transferring = usage == StructuralUsage::Transfer;
         match ty {
+            Ty::Via(inner, _) => self.structural_usage(inner, scope, seen, usage),
             Ty::Int | Ty::Nat | Ty::Bool | Ty::Unit | Ty::Prim(_) => true,
             Ty::Ref(_, inner) => match usage {
                 StructuralUsage::Copy => true,
@@ -7714,6 +7775,9 @@ impl Checker {
                         self.literal_folds[idx].unit = unit.to_string();
                     }
                 }
+            }
+            ECore::WithRepr { body, .. } => {
+                self.fold_pass(body, unit, fold);
             }
             ECore::Int(_) | ECore::Wide(_)
             | ECore::ConstBig { .. }
@@ -8958,7 +9022,7 @@ impl Checker {
                 // section 3). It is not user-extensible. `Io` is the
                 // runtime capability head (decision D21): its instances
                 // are runtime objects supplied lexically, never declared.
-                if matches!(*name, "Copy" | "Share" | "Kernel" | "Boxed" | "Io") {
+                if matches!(*name, "Copy" | "Share" | "Kernel" | "Boxed" | "Io" | "Represent") {
                     return Ok(self.signature_at("<builtin>", name).unwrap());
                 }
                 self.sigs
@@ -12536,6 +12600,64 @@ impl Checker {
                 "internal error: unresolved infix chain in a type",
             )),
             ast::Type::Unit(_) => Ok(Ty::Unit),
+            ast::Type::Via(inner, inst, span) => {
+                let inner_ty = self.conv_kind(inner, vars, expect)?;
+                let inst_id = match self.resolve_represent_instance_path(inst, *span) {
+                    Ok(id) => {
+                        if let Some(info) = self.represent_instances.get(&id) {
+                            let inner_z = self.uni.zonk(&inner_ty);
+                            if !inner_z.has_meta()
+                                && crate::types::repr_type_key(&inner_z) != info.target_key
+                            {
+                                return Err(Error::at(
+                                    *span,
+                                    format!(
+                                        "`Represent` instance `{}` represents `{}`, not `{}`",
+                                        info.name, info.target_ty, inner_z
+                                    ),
+                                ));
+                            }
+                        }
+                        id
+                    }
+                    Err(err) if self.collecting_declarations => {
+                        let parts = inst.parts();
+                        let resolved = if parts.len() >= 2 {
+                            let full = parts.join(".");
+                            let mod_part = parts[..parts.len() - 1].join(".");
+                            let name_part = parts[parts.len() - 1].to_string();
+                            if self.known_inst_names.contains(&(mod_part, name_part)) {
+                                Some(full)
+                            } else {
+                                None
+                            }
+                        } else {
+                            let bare = parts[0].to_string();
+                            if self
+                                .known_inst_names
+                                .contains(&(self.current_module.clone(), bare.clone()))
+                            {
+                                Some(format!("{}.{bare}", self.current_module))
+                            } else {
+                                self.visible.iter().find_map(|m| {
+                                    if self.known_inst_names.contains(&(m.clone(), bare.clone())) {
+                                        Some(format!("{m}.{bare}"))
+                                    } else {
+                                        None
+                                    }
+                                })
+                            }
+                        };
+                        let id = resolved.ok_or(err)?;
+                        self.pending_via_checks
+                            .borrow_mut()
+                            .push((*span, inner_ty.clone(), id.clone()));
+                        id
+                    }
+                    Err(err) => return Err(err),
+                };
+                Ok(Ty::Via(Box::new(inner_ty), inst_id.into()))
+            }
             ast::Type::Tuple(items, span) => {
                 if items.len() < 2 {
                     return Err(Error::at(*span, "a tuple type needs at least two components"));
@@ -13942,6 +14064,10 @@ impl Checker {
                     .map(|a| Checker::subst_namespaces(a, types, rows, regions, evidence))
                     .collect(),
             ),
+            Ty::Via(inner, inst) => Ty::Via(
+                Box::new(Checker::subst_namespaces(inner, types, rows, regions, evidence)),
+                inst.clone(),
+            ),
             Ty::Fun(a, m, e, b) => Ty::fun_mult(
                 Checker::subst_namespaces(a, types, rows, regions, evidence),
                 *m,
@@ -15139,6 +15265,7 @@ impl Checker {
                     *node = dict_expr_ecore(solution);
                 }
                 ECore::LitFold { body, .. }
+                | ECore::WithRepr { body, .. }
                 | ECore::Lam { body, .. }
                 | ECore::PolyIntro { body, .. }
                 | ECore::DictProj(body, ..)
@@ -15329,6 +15456,7 @@ fn shifted_meta(meta: &crate::core::FnMeta, k: usize) -> crate::core::FnMeta {
 // lives in `check_terms.rs`; declaration collection and program assembly in
 // `check_decls.rs`. Both are included at module scope.
 include!("check_unpack.rs");
+include!("check_represent.rs");
 include!("check_terms.rs");
 include!("check_code.rs");
 include!("check_dictionary.rs");

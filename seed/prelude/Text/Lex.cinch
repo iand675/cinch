@@ -1571,6 +1571,11 @@ module Text.Lex where
   is-equals-tok :: Token -> Bool
   is-equals-tok k = is-tok-punct k ("=")
 
+  is-via-tok :: Token -> Bool
+  is-via-tok k = case k of
+    TVar s -> is-spelled s "via"
+    _ -> False
+
   is-opener :: Token -> Bool
   is-opener k =
     is-tok-word k ("where")
@@ -1674,7 +1679,7 @@ module Text.Lex where
   mark-tok :: Lay -> Token -> Lay
   mark-tok lay kind =
     if is-with-tok kind then set-with lay True
-    else if is-equals-tok kind then mark-supply-bind lay
+    else if is-equals-tok kind || is-via-tok kind then mark-supply-bind lay
     else lay
 
   frame-delim :: Frame -> DelimKind

@@ -2369,6 +2369,46 @@ impl Checker {
                 self.check_cap_escape(&region, &bty, *span)?;
                 Ok((wrap_lets(vec![(l, bind)], bcore), bty))
             }
+            ast::Term::WithRepr { ty, inst, body, span } => {
+                let target_ty = self.conv_type_in_env(env, ty, &self.cur_tparams)?;
+                let inst_id = self.resolve_represent_instance_path(inst, *span)?;
+                let info = self.represent_instances.get(&inst_id).cloned().ok_or_else(|| {
+                    Error::at(*span, format!("unknown `Represent` instance `{inst_id}`"))
+                })?;
+                let target_key = crate::types::repr_type_key(&self.uni.zonk(&target_ty));
+                if target_key != info.target_key {
+                    return Err(Error::at(
+                        *span,
+                        format!(
+                            "`Represent` instance `{}` represents `{}`, not `{}`",
+                            info.name, info.target_ty, target_ty
+                        ),
+                    ));
+                }
+                self.repr_scope_stack.push((target_key.clone(), inst_id.clone()));
+                self.sync_uni_active_reprs();
+                let res = self.infer(env, body);
+                self.repr_scope_stack.pop();
+                self.sync_uni_active_reprs();
+                let (bcore, bty) = res?;
+                let bty_z = self.uni.zonk(&bty);
+                let out_ty = if !matches!(bty_z, Ty::Via(..))
+                    && crate::types::repr_type_key(&bty_z) == target_key
+                {
+                    Ty::Via(Box::new(bty_z), inst_id.as_str().into())
+                } else {
+                    bty_z
+                };
+                Ok((
+                    ECore::WithRepr {
+                        target_key,
+                        inst: inst_id,
+                        body: Box::new(bcore),
+                        result_ty: out_ty.clone(),
+                    },
+                    out_ty,
+                ))
+            }
             ast::Term::CapApply { head, supplies, span } => {
                 self.cap_apply(env, head, supplies, *span)
             }
@@ -10954,6 +10994,7 @@ impl Checker {
                 _ => (None, other.clone()),
             },
         };
+        let inner_ty = inner_ty.strip_via().clone();
         let observed = if matches!(ty0, Ty::Mut(..)) {
             Self::read_mutable_cell(col0.clone(), &inner_ty)
         } else {
@@ -10967,6 +11008,7 @@ impl Checker {
             }
         };
         match &inner_ty {
+            Ty::Via(..) => unreachable!("strip_via removes outer Ty::Via"),
             Ty::Unit => {
                 for r in rows.iter_mut() {
                     let p0 = r.pats[0].clone();
@@ -13555,6 +13597,9 @@ impl Checker {
                     walk(chk, value, found);
                     walk(chk, body, found);
                 }
+                ast::Term::WithRepr { body, .. } => {
+                    walk(chk, body, found);
+                }
                 ast::Term::CapApply { head, supplies, .. } => {
                     walk(chk, head, found);
                     for (_, x) in supplies {
@@ -13682,6 +13727,35 @@ impl Checker {
                     },
                     move |this, env, k| this.cps(env, &val, k),
                 )
+            }
+            ast::Term::WithRepr { ty, inst, body, span } => {
+                let target_ty = self.conv_type_in_env(env, ty, &self.cur_tparams)?;
+                let inst_id = self.resolve_represent_instance_path(inst, *span)?;
+                let info = self.represent_instances.get(&inst_id).cloned().ok_or_else(|| {
+                    Error::at(*span, format!("unknown `Represent` instance `{inst_id}`"))
+                })?;
+                let target_key = crate::types::repr_type_key(&self.uni.zonk(&target_ty));
+                if target_key != info.target_key {
+                    return Err(Error::at(
+                        *span,
+                        format!(
+                            "`Represent` instance `{}` represents `{}`, not `{}`",
+                            info.name, info.target_ty, target_ty
+                        ),
+                    ));
+                }
+                self.repr_scope_stack.push((target_key.clone(), inst_id.clone()));
+                self.sync_uni_active_reprs();
+                let res = self.cps(env, body, kv);
+                self.repr_scope_stack.pop();
+                self.sync_uni_active_reprs();
+                let bcore = res?;
+                Ok(ECore::WithRepr {
+                    target_key,
+                    inst: inst_id,
+                    body: Box::new(bcore),
+                    result_ty: self.uni.zonk(&kv.ty),
+                })
             }
             ast::Term::Handler(h) => {
                 // Handler construction evaluates no computation (the
@@ -16393,7 +16467,7 @@ fn rec_initializer_stable(core: &ECore, partial: &impl Fn(LocalId, usize) -> boo
         | ECore::Bool(_) | ECore::Unit | ECore::Var(_)
         | ECore::Ctor(..) | ECore::Prim(_) | ECore::Lam { .. }
         | ECore::LazyAlloc | ECore::BoxAlloc => true,
-        ECore::LitFold { body, .. } => stable(body),
+        ECore::LitFold { body, .. } | ECore::WithRepr { body, .. } => stable(body),
         ECore::Proj(value, field, ..) => !field.mutable && stable(value),
         ECore::App(head, args) => {
             let known_stable = match &**head {
@@ -16546,7 +16620,7 @@ impl KnotFlow<'_> {
     fn value(&mut self, node: &ECore) -> Result<Option<usize>> {
         Ok(match node {
             ECore::Var(local) => self.locals.get(local).copied(),
-            ECore::LitFold { body, .. } => self.value(body)?,
+            ECore::LitFold { body, .. } | ECore::WithRepr { body, .. } => self.value(body)?,
             ECore::Let(local, value, body) => {
                 let captured = self.value(value)?;
                 self.bind(*local, captured);
@@ -16855,7 +16929,7 @@ fn rec_walk(
         }
     };
     match e {
-        ECore::LitFold { body, .. } => rec_walk(body, guard, owner, by_local, edges),
+        ECore::LitFold { body, .. } | ECore::WithRepr { body, .. } => rec_walk(body, guard, owner, by_local, edges),
         ECore::Var(l) => record(l, None),
         ECore::Int(_) | ECore::Wide(_)
         | ECore::ConstBig { .. } | ECore::ConstBytes(_) | ECore::ConstString { .. } | ECore::ConstSym(_)
@@ -16945,7 +17019,7 @@ fn rec_walk(
 /// The group members referenced from one member's core, by index.
 fn rec_collect_refs(e: &ECore, by_local: &HashMap<LocalId, usize>, out: &mut Vec<usize>) {
     match e {
-        ECore::LitFold { body, .. } => rec_collect_refs(body, by_local, out),
+        ECore::LitFold { body, .. } | ECore::WithRepr { body, .. } => rec_collect_refs(body, by_local, out),
         ECore::Var(l) => {
             if let Some(&r) = by_local.get(l) {
                 out.push(r);
@@ -17033,7 +17107,7 @@ fn rec_collect_refs(e: &ECore, by_local: &HashMap<LocalId, usize>, out: &mut Vec
 /// recorded binding's index into the checker's `top_binds`.
 fn top_rec_walk(e: &ECore, guard: i32, owner: usize, edges: &mut Vec<(usize, GlobalId, bool)>) {
     match e {
-        ECore::LitFold { body, .. } => top_rec_walk(body, guard, owner, edges),
+        ECore::LitFold { body, .. } | ECore::WithRepr { body, .. } => top_rec_walk(body, guard, owner, edges),
         ECore::Global(g, _) => edges.push((owner, g.clone(), guard >= 1)),
         ECore::Var(_)
         | ECore::Int(_) | ECore::Wide(_)
@@ -17133,7 +17207,7 @@ fn subst_rec_refs(e: &mut ECore, subs: &HashMap<LocalId, RecSub>) {
         }
     }
     match e {
-        ECore::LitFold { body, .. } => subst_rec_refs(body, subs),
+        ECore::LitFold { body, .. } | ECore::WithRepr { body, .. } => subst_rec_refs(body, subs),
         ECore::Var(l) => match subs.get(l) {
             Some(RecSub::Fun(id, cap)) => {
                 let (id, cap) = (id.clone(), cap.clone());
@@ -17234,6 +17308,7 @@ fn ecore_mentions_local(e: &ECore, target: LocalId) -> bool {
     match e {
         ECore::Var(l) => *l == target,
         ECore::LitFold { body, .. }
+        | ECore::WithRepr { body, .. }
         | ECore::DictProj(body, ..)
         | ECore::Proj(body, ..)
         | ECore::Demand(body, _)
@@ -17326,7 +17401,9 @@ fn ecore_is_tail_resumptive(e: &ECore, k: LocalId) -> bool {
                 && !alts.is_empty()
                 && alts.iter().all(|a| ecore_is_tail_resumptive(&a.body, k))
         }
-        ECore::LitFold { body, .. } | ECore::EffCheck(body, _) => ecore_is_tail_resumptive(body, k),
+        ECore::LitFold { body, .. }
+        | ECore::WithRepr { body, .. }
+        | ECore::EffCheck(body, _) => ecore_is_tail_resumptive(body, k),
         ECore::Fault => true,
         _ => false,
     }
@@ -17362,6 +17439,12 @@ fn strip_tail_resumption(e: &ECore, k: LocalId) -> ECore {
         ECore::LitFold { idx, body } => ECore::LitFold {
             idx: *idx,
             body: Box::new(strip_tail_resumption(body, k)),
+        },
+        ECore::WithRepr { target_key, inst, body, result_ty } => ECore::WithRepr {
+            target_key: target_key.clone(),
+            inst: inst.clone(),
+            body: Box::new(strip_tail_resumption(body, k)),
+            result_ty: result_ty.clone(),
         },
         ECore::EffCheck(body, ty) => {
             ECore::EffCheck(Box::new(strip_tail_resumption(body, k)), ty.clone())

@@ -120,6 +120,7 @@ module Cinch.CoreBody where
     USigma id name domain body -> dense-mix 175 (string-length name) (dense-mix 177 (dense-type-digest domain) (dense-type-digest body))
     UForall qs body -> dense-mix 181 (quants-length qs) (dense-type-digest body)
     UQual qs body -> dense-mix 183 (uquals-length qs) (dense-type-digest body)
+    UVia inner inst -> dense-mix 185 (string-length inst) (dense-type-digest inner)
     UArg first rest -> dense-mix 179 (dense-type-digest first) (dense-type-digest rest)
     UEnd -> 181
     UError -> 191

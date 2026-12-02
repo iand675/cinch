@@ -2549,10 +2549,95 @@ impl<'a> Parser<'a> {
             other => (Vec::new(), other),
         };
         self.expect(&Tok::Where, "`where`")?;
-        // A block item is a method equation, or a method signature
-        // restating the class method at this instance with obligations
-        // over its arguments (`(-) :: using (y <= x) => ...`).
+        let is_represent = matches!(
+            &target,
+            Type::App(f, _, _)
+                if matches!(
+                    f.as_ref(),
+                    Type::App(g, _, _)
+                        if matches!(g.as_ref(), Type::Con(p, _) if p.parts().last() == Some(&"Represent"))
+                )
+        );
+        enum InstItem {
+            Method(Equation),
+            Sig((Name, Type)),
+            Builder(ReprBuilder),
+            Justify(ReprJustify),
+            Specialize(ReprSpecialize),
+        }
+        // A block item is a method equation, a method signature restating the
+        // class method at this instance with obligations over its arguments,
+        // or (for `Represent`) a constructor builder, `justify`, or `specialize` clause.
         let items = self.parse_block_items("the instance block", |p| {
+            if is_represent && p.at(&Tok::Justify) {
+                let jspan = p.bump().span;
+                let target = if matches!(p.peek_tok(), Tok::VarId(s) if s == "view") {
+                    p.bump();
+                    ReprJustifyTarget::View
+                } else {
+                    ReprJustifyTarget::Ctor(p.parse_ctor_name("a constructor name or `view`")?)
+                };
+                let mut pats = Vec::new();
+                while p.starts_atomic_pattern() {
+                    pats.push(p.parse_atomic_pattern()?);
+                }
+                p.expect(&Tok::Equals, "`=`")?;
+                let proof = p.parse_term()?;
+                return Ok(InstItem::Justify(ReprJustify { target, pats, proof, span: jspan }));
+            }
+            if is_represent && matches!(p.peek_tok(), Tok::VarId(s) if s == "specialize") {
+                let sspan = p.bump().span;
+                let target = if matches!(p.peek_tok(), Tok::ConId(_)) {
+                    let mut quals = Vec::new();
+                    loop {
+                        if let Tok::ConId(c) = p.peek_tok().clone() {
+                            let csp = p.bump().span;
+                            quals.push(Name::new(c, csp));
+                            p.expect(&Tok::Dot, "`.` in qualified function name")?;
+                            if !matches!(p.peek_tok(), Tok::ConId(_)) {
+                                break;
+                            }
+                        } else {
+                            break;
+                        }
+                    }
+                    let name = p.parse_value_name()?;
+                    VarPath { quals, name }
+                } else {
+                    let name = p.parse_value_name()?;
+                    VarPath { quals: Vec::new(), name }
+                };
+                let mut pats = Vec::new();
+                while p.starts_atomic_pattern() {
+                    pats.push(p.parse_atomic_pattern()?);
+                }
+                p.expect(&Tok::Equals, "`=`")?;
+                let rhs = p.parse_term()?;
+                let justify = if p.at(&Tok::Justify) {
+                    p.bump();
+                    Some(p.parse_term()?)
+                } else {
+                    None
+                };
+                return Ok(InstItem::Specialize(ReprSpecialize {
+                    target,
+                    pats,
+                    rhs,
+                    justify,
+                    span: sspan,
+                }));
+            }
+            if is_represent && matches!(p.peek_tok(), Tok::ConId(_)) {
+                let ctor = p.parse_ctor_name("a constructor name")?;
+                let bspan = ctor.span;
+                let mut pats = Vec::new();
+                while p.starts_atomic_pattern() {
+                    pats.push(p.parse_atomic_pattern()?);
+                }
+                p.expect(&Tok::Equals, "`=`")?;
+                let body = p.parse_term()?;
+                return Ok(InstItem::Builder(ReprBuilder { ctor, pats, body, span: bspan }));
+            }
             if p.parse_modifier()?.is_some() {
                 return Err(p.err(
                     "modifiers on instance methods are not supported in the bootstrap slice",
@@ -2562,19 +2647,37 @@ impl<'a> Parser<'a> {
             if p.at(&Tok::ColonColon) {
                 p.bump();
                 let ty = p.parse_type()?;
-                return Ok(Err((name, ty)));
+                return Ok(InstItem::Sig((name, ty)));
             }
-            p.parse_equation_rest(name, true).map(Ok)
+            p.parse_equation_rest(name, true).map(InstItem::Method)
         })?;
         let mut methods = Vec::new();
         let mut method_sigs = Vec::new();
+        let mut repr_builders = Vec::new();
+        let mut repr_justifies = Vec::new();
+        let mut repr_specializes = Vec::new();
         for it in items {
             match it {
-                Ok(eq) => methods.push(eq),
-                Err(sig) => method_sigs.push(sig),
+                InstItem::Method(eq) => methods.push(eq),
+                InstItem::Sig(sig) => method_sigs.push(sig),
+                InstItem::Builder(b) => repr_builders.push(b),
+                InstItem::Justify(j) => repr_justifies.push(j),
+                InstItem::Specialize(s) => repr_specializes.push(s),
             }
         }
-        Ok(InstDecl { implicit, name, params, ctx, target, methods, method_sigs, span: start })
+        Ok(InstDecl {
+            implicit,
+            name,
+            params,
+            ctx,
+            target,
+            methods,
+            method_sigs,
+            repr_builders,
+            repr_justifies,
+            repr_specializes,
+            span: start,
+        })
     }
 
     fn parse_data(&mut self) -> Result<DataDecl> {
@@ -4068,23 +4171,38 @@ impl<'a> Parser<'a> {
         Ok(Term::Handle(Box::new(handled), Box::new(handler), span))
     }
 
-    /// `with (x = e) in body`: a lexical capability supply (the `in` is
-    /// routed to the supply by the layout pass, layout.rs).
+    /// `with (x = e) in body` (lexical capability supply) or
+    /// `with (T via Inst) in body` (lexical representation selection).
     fn parse_with(&mut self) -> Result<Term> {
         let span = self.expect(&Tok::With, "`with`")?.span;
-        self.expect(&Tok::LParen, "`(` opening the capability supply")?;
-        let name = self.parse_value_name()?;
-        if !self.at(&Tok::Equals) {
-            return Err(self.err(
-                "expected a capability supply binding (`name = expression`); a parenthesized `with` operand is ambiguous at the layout layer, so bind it first",
-            ));
+        self.expect(&Tok::LParen, "`(` opening the capability supply or representation scope")?;
+        let is_cap_supply = matches!(self.peek_tok(), Tok::VarId(_))
+            && matches!(self.peek_tok_at(1), Some(Tok::Equals));
+        if is_cap_supply {
+            let name = self.parse_value_name()?;
+            self.bump(); // `=`
+            let value = self.parse_term()?;
+            self.expect(&Tok::RParen, "`)` closing the capability supply")?;
+            self.expect(&Tok::In, "`in` after the capability supply")?;
+            let body = self.parse_term()?;
+            return Ok(Term::With { name, value: Box::new(value), body: Box::new(body), span });
         }
-        self.bump();
-        let value = self.parse_term()?;
-        self.expect(&Tok::RParen, "`)` closing the capability supply")?;
-        self.expect(&Tok::In, "`in` after the capability supply")?;
-        let body = self.parse_term()?;
-        Ok(Term::With { name, value: Box::new(value), body: Box::new(body), span })
+        // Check for `with (T via Inst) in body` (starts with a type constructor
+        // or type followed by `via`).
+        let saved = self.pos;
+        if let Ok(Type::Via(inner, inst, _)) = self.parse_type() {
+            if self.at(&Tok::RParen) {
+                self.bump();
+                self.expect(&Tok::In, "`in` after the representation scope")?;
+                let body = self.parse_term()?;
+                return Ok(Term::WithRepr { ty: *inner, inst, body: Box::new(body), span });
+            }
+        }
+        self.pos = saved;
+        let _ = self.parse_value_name()?;
+        Err(self.err(
+            "expected a capability supply binding (`name = expression`) or representation scope (`Type via Instance`); a parenthesized `with` operand is ambiguous at the layout layer, so bind it first",
+        ))
     }
 
     /// `handler L [r | T] where { return p -> e; op pats [resume k] -> e }`.
@@ -4395,13 +4513,19 @@ impl<'a> Parser<'a> {
                 break;
             }
         }
+        if matches!(self.peek_tok(), Tok::VarId(s) if s == "via") {
+            let span = ty.span();
+            self.bump();
+            let inst = self.parse_con_path()?;
+            ty = Type::Via(Box::new(ty), inst, span);
+        }
         Ok(ty)
     }
 
     fn starts_type_atom(&self) -> bool {
-        // `from` in `forget p from e` is the contextual form's
-        // separator, never a juxtaposed type atom.
-        !matches!(self.peek_tok(), Tok::VarId(s) if s == "from")
+        // `from` in `forget p from e` and `via` in `T via Inst` are contextual
+        // separators, never juxtaposed type atoms.
+        !matches!(self.peek_tok(), Tok::VarId(s) if s == "from" || s == "via")
             && matches!(
                 self.peek_tok(),
                 Tok::VarId(_)
@@ -4797,6 +4921,18 @@ fn resolve_module_decl(d: &mut Decl, fix: &FixityTable) -> Result<()> {
             for eq in &mut inst.methods {
                 resolve_equation(eq, fix)?;
             }
+            for b in &mut inst.repr_builders {
+                resolve_term(&mut b.body, fix)?;
+            }
+            for j in &mut inst.repr_justifies {
+                resolve_term(&mut j.proof, fix)?;
+            }
+            for s in &mut inst.repr_specializes {
+                resolve_term(&mut s.rhs, fix)?;
+                if let Some(j) = &mut s.justify {
+                    resolve_term(j, fix)?;
+                }
+            }
         }
         Decl::ValueSig { ty, .. } => resolve_type(ty, fix)?,
         Decl::Prim(p) => {
@@ -5173,6 +5309,10 @@ fn resolve_term(t: &mut Term, fix: &FixityTable) -> Result<()> {
             resolve_term(value, fix)?;
             resolve_term(body, fix)?;
         }
+        Term::WithRepr { ty, body, .. } => {
+            resolve_type(ty, fix)?;
+            resolve_term(body, fix)?;
+        }
         Term::CapApply { head, supplies, .. } => {
             resolve_term(head, fix)?;
             for (_, x) in supplies {
@@ -5444,7 +5584,7 @@ fn resolve_type(t: &mut Type, fix: &FixityTable) -> Result<()> {
             resolve_type(f, fix)?;
             resolve_type(a, fix)?;
         }
-        Type::AppRow(f, _, _) => resolve_type(f, fix)?,
+        Type::AppRow(f, _, _) | Type::Via(f, _, _) => resolve_type(f, fix)?,
         Type::Fun { arg, res, .. } => {
             resolve_type(arg, fix)?;
             resolve_type(res, fix)?;

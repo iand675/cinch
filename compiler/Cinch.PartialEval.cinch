@@ -147,6 +147,7 @@ module Cinch.PartialEval where
     UArg a rest -> pe-has-usage-arrow a || pe-has-usage-arrow rest
     UForall _ b -> pe-has-usage-arrow b
     UQual _ b -> pe-has-usage-arrow b
+    UVia inner _ -> pe-has-usage-arrow inner
     URefine _ _ c _ -> pe-has-usage-arrow c
     other -> False
 

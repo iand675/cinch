@@ -348,6 +348,7 @@ module Cinch.Check where
     TQuantifiersEnd s -> (TyHole, fail s "unsupported type: quantifier end")
     TNoKind s -> (TyHole, fail s "unsupported type: missing kind annotation")
     TUsing s bounds body -> (TyHole, fail s "unsupported type: implicit using")
+    TVia s base inst -> (TyHole, fail s "unsupported type: via representation")
     TArg s x rest -> (TyHole, fail s "unsupported type: type spine cell")
     TArgsEnd s -> (TyHole, fail s "unsupported type: type spine end")
     TBound s name ty rest -> (TyHole, fail s "unsupported type: implicit bound")
@@ -462,6 +463,7 @@ module Cinch.Check where
     EHandlerEnd s -> (TyHole, fail s "unsupported expression: handler clause end")
     ESupplied s bs body -> (TyHole, fail s "unsupported expression: capability supply")
     EWith s bs body -> (TyHole, fail s "unsupported expression: with")
+    EWithRepr s ty inst body -> (TyHole, fail s "unsupported expression: with representation")
     ETuple s xs -> case spine-ok-exprs xs of
       False -> (TyHole, fail s "malformed tuple expression spine")
       True -> case infer-tuple-fields env (exprs-of xs) of
@@ -1046,6 +1048,9 @@ module Cinch.Check where
     DUnrollHint s name hint -> (case hint of Ok value -> []; Err message -> fail s message)
     DTestAttr s name tspec -> (case tspec of Ok value -> []; Err message -> fail s message)
     DBenchAttr s name bspec -> (case bspec of Ok value -> []; Err message -> fail s message)
+    DReprBuilder s ctor pats rhs -> fail s "representational instance clauses require typed elaboration"
+    DReprJustify s tgt pats pf -> fail s "representational instance clauses require typed elaboration"
+    DReprSpecialize s tgt pats rhs jopt -> fail s "representational instance clauses require typed elaboration"
     DUnmodeled s text -> fail s (string-concat "unmodeled declaration: " text)
 
   check-decls :: HashMap String Ty -> Environment -> List Decl -> List Diagnostic

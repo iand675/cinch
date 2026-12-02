@@ -458,6 +458,7 @@ module Cinch.Nominal where
     else if name == "Task" then (TName sp "b.Task", [])
     else if name == "Fin" then (TName sp "b.Fin", [])
     else if name == "Vec" then (TName sp "b.Vec", [])
+    else if name == "Represent" then (TName sp "b.Represent", [])
     else if has name locals || kernel-type-name name then (TName sp name, [])
     else if contains-identity name refs then (TName sp (interface-global name), [])
     else if name == "Box" then (TName sp "b.Box", [])
@@ -481,7 +482,7 @@ module Cinch.Nominal where
     TQuantifiersEnd s -> (qs, [])
     other -> fail (type-expr-span qs) "invalid resolved quantifier kinds or scope"
   signature-reference :: String -> Json -> Bool
-  signature-reference name refs = name == "Io" || name == "Copy" || name == "Kernel" || name == "Boxed" || signature-in-rows name refs
+  signature-reference name refs = name == "Io" || name == "Copy" || name == "Kernel" || name == "Boxed" || name == "Represent" || signature-in-rows name refs
   signature-in-rows :: String -> Json -> Bool
   signature-in-rows name refs = case refs of
     JArr row rest -> (name == text (field "identity" row) && (text (field "kind" row) == "signature" || text (field "kind" row) == "data")) || signature-in-rows name rest
@@ -540,6 +541,8 @@ module Cinch.Nominal where
       ((binders, errors), (out, others)) -> (TForall s binders out, errors <> others)
     TUsing s bounds body -> case (qualify-bounds refs (contract-argument-names body <> locals) [] bounds, qualify refs locals body) of
       ((context, errors), (out, more)) -> (TUsing s context out, errors <> more)
+    TVia s base inst -> case qualify refs locals base of
+      (inner, errors) -> (TVia s inner (interface-global inst), errors)
     other -> fail (type-expr-span ty) "resolved scheme needs dictionary, effect or dependent elaboration"
   -- Predicate application heads are contracts, never implicit binders.
   -- The predicate qualifier separately checks the admitted vocabulary.
