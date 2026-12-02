@@ -101,15 +101,17 @@ module SubtractiveSynth where
     wave :: F64
     det-ratio :: F64
     sub-mix :: F64
-    base-cut :: F64
-    res-k :: F64
+    cut-start :: F64
+    cut-step :: F64
+    res-start :: F64
+    res-step :: F64
     env-amt :: F64
     atk-inc :: F64
     dec-inc :: F64
     sus :: F64
     rel-inc :: F64
-    lfo-mod :: F64
-    drive :: F64
+    drive-start :: F64
+    drive-step :: F64
 
   -- Fast cubic mapping of normalized [0, 1] cutoff across ~75 Hz .. 11.5 kHz (zero exp-f64 per sample).
   fast-filter-g :: F64 -> F64 -> F64
@@ -118,11 +120,11 @@ module SubtractiveSynth where
     let c2 = mul-f64 c c in
     let fc = add-f64 75.0 (mul-f64 11400.0 (mul-f64 c2 c)) in
     let w = mul-f64 tau fc in
-    clamp-f64 0.008 0.82 (div-f64 w (add-f64 sr w))
+    clamp-f64 0.008 0.78 (div-f64 w (add-f64 sr w))
 
-  -- Register-resident 1024-sample voice loop: zero Wasm<->JS host crossings per sample!
-  run-voice-block :: Bytes -> Nat -> Nat -> U32 -> SynthParams -> F64 -> F64 -> F64 -> F64 -> F64 -> F64 -> F64 -> F64 -> F64 -> F64 -> F64 -> F64 -> F64 ->{Foreign, IO, Diverge} Unit
-  run-voice-block buf i frames b sp dp1 dp2 dp-sub vel env-st env p1 p2 ps s1 s2 s3 s4 =
+  -- Register-resident sample loop with per-sample parameter smoothing: zero Wasm<->JS crossings and zero block-edge steps.
+  run-voice-block :: Bytes -> Nat -> Nat -> U32 -> SynthParams -> F64 -> F64 -> F64 -> F64 -> F64 -> F64 -> F64 -> F64 -> F64 -> F64 -> F64 -> F64 -> F64 -> F64 -> F64 -> F64 ->{Foreign, IO, Diverge} Unit
+  run-voice-block buf i frames b sp dp1 dp2 dp-sub vel cur-cut cur-res cur-drive env-st env p1 p2 ps s1 s2 s3 s4 =
     if i < frames then
       let next-env = step-adsr-env env-st env sp.atk-inc sp.dec-inc sp.sus sp.rel-inc sp.dt in
       let next-st = step-adsr-env-st env-st next-env sp.sus in
@@ -133,10 +135,10 @@ module SubtractiveSynth where
       let o2 = osc-sample sp.wave np2 dp2 in
       let osub = blep-pulse nps dp-sub 0.5 in
       let raw = add-f64 (mul-f64 0.52 (add-f64 o1 o2)) (mul-f64 (mul-f64 0.55 sp.sub-mix) osub) in
-      let driven = soft-clip (mul-f64 raw (add-f64 1.0 (mul-f64 sp.drive 2.4))) in
-      let eff-norm = add-f64 (add-f64 sp.base-cut (mul-f64 (mul-f64 sp.env-amt 0.72) next-env)) sp.lfo-mod in
+      let driven = soft-clip (mul-f64 raw (add-f64 1.0 (mul-f64 cur-drive 2.4))) in
+      let eff-norm = add-f64 cur-cut (mul-f64 (mul-f64 sp.env-amt 0.72) next-env) in
       let g = fast-filter-g eff-norm sp.sr in
-      let fb = soft-clip (sub-f64 driven (mul-f64 sp.res-k s4)) in
+      let fb = soft-clip (sub-f64 driven (mul-f64 cur-res s4)) in
       let n1 = add-f64 s1 (mul-f64 g (sub-f64 fb s1)) in
       let n2 = add-f64 s2 (mul-f64 g (sub-f64 n1 s2)) in
       let n3 = add-f64 s3 (mul-f64 g (sub-f64 n2 s3)) in
@@ -144,7 +146,7 @@ module SubtractiveSynth where
       let sample = mul-f64 (mul-f64 n4 next-env) (mul-f64 vel 0.42) in
       let prev = f32-to-f64 (audio-read-f32 buf i) in
       let _ = audio-write-f32 buf i (f64-to-f32 (add-f64 prev sample)) in
-      run-voice-block buf (i + 1) frames b sp dp1 dp2 dp-sub vel next-st next-env np1 np2 nps n1 n2 n3 n4
+      run-voice-block buf (i + 1) frames b sp dp1 dp2 dp-sub vel (add-f64 cur-cut sp.cut-step) (add-f64 cur-res sp.res-step) (add-f64 cur-drive sp.drive-step) next-st next-env np1 np2 nps n1 n2 n3 n4
     else
       let _ = set-slot (wrapping-add-u32 b 2) env in
       let _ = set-slot (wrapping-add-u32 b 3) env-st in
@@ -176,7 +178,7 @@ module SubtractiveSynth where
       let s3 = get-slot (wrapping-add-u32 b 9) in
       let s4 = get-slot (wrapping-add-u32 b 10) in
       let vel = get-slot (wrapping-add-u32 b 11) in
-      run-voice-block buf 0 frames b sp dp1 dp2 dp-sub vel env-st env p1 p2 ps s1 s2 s3 s4
+      run-voice-block buf 0 frames b sp dp1 dp2 dp-sub vel sp.cut-start sp.res-start sp.drive-start env-st env p1 p2 ps s1 s2 s3 s4
 
   render-all-voices :: Bytes -> Nat -> Nat -> SynthParams ->{Foreign, IO, Diverge} Unit
   render-all-voices buf frames v sp =
@@ -292,16 +294,27 @@ module SubtractiveSynth where
     let _ = set-slot 75 0.14 in
     let _ = set-slot 76 0.0 in
     let _ = set-slot 77 0.25 in
+    let _ = set-slot 84 0.0 in
     1
 
   synth-set-param :: U32 -> F32 ->{Foreign, IO} Unit
   synth-set-param id val = slot-set (wrapping-add-u32 64 id) val
+
+  reset-idle-filter :: U32 ->{Foreign, IO} Unit
+  reset-idle-filter b =
+    let _ = set-slot (wrapping-add-u32 b 2) 0.0 in
+    let _ = set-slot (wrapping-add-u32 b 7) 0.0 in
+    let _ = set-slot (wrapping-add-u32 b 8) 0.0 in
+    let _ = set-slot (wrapping-add-u32 b 9) 0.0 in
+    set-slot (wrapping-add-u32 b 10) 0.0
 
   synth-note-on :: I32 -> F32 ->{Foreign, IO, Diverge} Unit
   synth-note-on midi-i32 vel =
     let midi = i64-to-f64 (i32-to-i64 midi-i32) in
     let v = find-voice-for-note 0 midi 0 99.0 in
     let b = voice-base v in
+    let cur-st = get-slot (wrapping-add-u32 b 3) in
+    let _ = if flt-f64 cur-st 0.5 then reset-idle-filter b else () in
     let _ = set-slot b midi in
     let _ = set-slot (wrapping-add-u32 b 1) 1.0 in
     let _ = set-slot (wrapping-add-u32 b 3) 1.0 in
@@ -318,6 +331,8 @@ module SubtractiveSynth where
   synth-audio :: U32 -> F32 ->{Foreign, IO, Diverge} Unit
   synth-audio frames sr-f32 =
     let count = u32-to-nat frames in
+    let count-f = if count > 0 then nat-to-f64 count else 1.0 in
+    let inv-count = div-f64 1.0 count-f in
     let buf = bytes-new (count * 4) in
     let sr = f32-to-f64 sr-f32 in
     let dt = div-f64 1.0 sr in
@@ -325,28 +340,42 @@ module SubtractiveSynth where
     let det-cents = mul-f64 (param-get 1) 34.0 in
     let det-ratio = exp-f64 (mul-f64 (div-f64 det-cents 1200.0) 0.6931471805599453) in
     let sub-mix = param-get 2 in
-    let base-cut = param-get 3 in
-    let res-k = mul-f64 (clamp-f64 0.0 1.0 (param-get 4)) 3.55 in
+    let target-cut = param-get 3 in
+    let target-res = mul-f64 (clamp-f64 0.0 1.0 (param-get 4)) 3.45 in
     let env-amt = param-get 5 in
-    let atk-sec = add-f64 0.004 (mul-f64 (mul-f64 (param-get 6) (param-get 6)) 1.15) in
+    let atk-sec = add-f64 0.005 (mul-f64 (mul-f64 (param-get 6) (param-get 6)) 1.15) in
     let dec-sec = add-f64 0.03 (mul-f64 (mul-f64 (param-get 7) (param-get 7)) 1.75) in
     let sus = clamp-f64 0.0 1.0 (param-get 8) in
     let rel-sec = add-f64 0.04 (mul-f64 (mul-f64 (param-get 9) (param-get 9)) 2.15) in
     let lfo-hz = add-f64 0.2 (mul-f64 (mul-f64 (param-get 10) (param-get 10)) 11.8) in
     let lfo-depth = param-get 11 in
     let lfo-phase = param-get 12 in
-    let drive = param-get 13 in
+    let target-drive = param-get 13 in
     let atk-inc = div-f64 1.0 atk-sec in
     let dec-inc = div-f64 (sub-f64 1.0 sus) dec-sec in
     let rel-inc = div-f64 1.0 rel-sec in
-    let lfo-mod = mul-f64 (mul-f64 lfo-depth 0.24) (sin-f64 (mul-f64 tau lfo-phase)) in
-    let sp = SynthParams { sr = sr, dt = dt, wave = wave, det-ratio = det-ratio, sub-mix = sub-mix, base-cut = base-cut, res-k = res-k, env-amt = env-amt, atk-inc = atk-inc, dec-inc = dec-inc, sus = sus, rel-inc = rel-inc, lfo-mod = lfo-mod, drive = drive } in
+    let next-lfo-phase = wrap-phase (add-f64 lfo-phase (mul-f64 (div-f64 lfo-hz sr) count-f)) in
+    let lfo-end = mul-f64 (mul-f64 lfo-depth 0.24) (sin-f64 (mul-f64 tau next-lfo-phase)) in
+    let smooth-ready = fgt-f64 (get-slot 84) 0.5 in
+    let lfo-start = if smooth-ready then get-slot 82 else mul-f64 (mul-f64 lfo-depth 0.24) (sin-f64 (mul-f64 tau lfo-phase)) in
+    let cut-start = add-f64 (if smooth-ready then get-slot 80 else target-cut) lfo-start in
+    let cut-end = add-f64 target-cut lfo-end in
+    let res-start = if smooth-ready then get-slot 81 else target-res in
+    let drive-start = if smooth-ready then get-slot 83 else target-drive in
+    let cut-step = mul-f64 (sub-f64 cut-end cut-start) inv-count in
+    let res-step = mul-f64 (sub-f64 target-res res-start) inv-count in
+    let drive-step = mul-f64 (sub-f64 target-drive drive-start) inv-count in
+    let sp = SynthParams { sr = sr, dt = dt, wave = wave, det-ratio = det-ratio, sub-mix = sub-mix, cut-start = cut-start, cut-step = cut-step, res-start = res-start, res-step = res-step, env-amt = env-amt, atk-inc = atk-inc, dec-inc = dec-inc, sus = sus, rel-inc = rel-inc, drive-start = drive-start, drive-step = drive-step } in
     let _ = render-all-voices buf count 0 sp in
     let _ = soft-limit-block buf 0 count in
-    let next-lfo = wrap-phase (add-f64 lfo-phase (mul-f64 (div-f64 lfo-hz sr) (nat-to-f64 count))) in
-    let _ = set-slot 76 next-lfo in
+    let _ = set-slot 76 next-lfo-phase in
+    let _ = set-slot 80 target-cut in
+    let _ = set-slot 81 target-res in
+    let _ = set-slot 82 lfo-end in
+    let _ = set-slot 83 target-drive in
+    let _ = set-slot 84 1.0 in
     let peak-env = max-voice-env 0 0.0 in
-    let eff-cut = clamp-f64 0.02 0.98 (add-f64 (add-f64 base-cut (mul-f64 (mul-f64 env-amt 0.72) peak-env)) lfo-mod) in
+    let eff-cut = clamp-f64 0.02 0.98 (add-f64 (add-f64 target-cut (mul-f64 (mul-f64 env-amt 0.72) peak-env)) lfo-end) in
     let _ = set-slot 78 eff-cut in
     let _ = set-slot 79 (count-active-voices 0 0.0) in
     audio-submit-pcm-bytes buf frames

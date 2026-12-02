@@ -118,17 +118,21 @@ module ResonantSwarm where
       step-particles vbo-bytes (i + 1) total dt grav damp chime-prob px py ptr-down next-chimes
     else ()
 
-  -- Subtle harmonic shimmer bed in Cinch Wasm beneath the collision chimes.
-  fill-bed-pcm :: Bytes -> Nat -> Nat -> F64 -> F64 -> F64 ->{Diverge} Unit
-  fill-bed-pcm buf i frames t0 dt grav =
+  wrap-phase :: F64 -> F64
+  wrap-phase p = if fgt-f64 p 1.0 then sub-f64 p (floor-f64 p) else p
+
+  -- Subtle harmonic shimmer bed with continuous phase accumulators beneath the collision chimes.
+  fill-bed-pcm :: Bytes -> Nat -> Nat -> F64 -> F64 -> F64 -> F64 -> F64 ->{Foreign, IO, Diverge} Unit
+  fill-bed-pcm buf i frames dt hz hz-step p1 p2 =
     if i < frames then
-      let fi = nat-to-f64 i in
-      let t = add-f64 t0 (mul-f64 fi dt) in
-      let hz = add-f64 146.83 (mul-f64 grav 24.0) in
-      let s = mul-f64 0.11 (add-f64 (osc-sine (mul-f64 hz t)) (mul-f64 0.35 (osc-sine (mul-f64 (mul-f64 hz 1.5) t)))) in
+      let np1 = wrap-phase (add-f64 p1 (mul-f64 hz dt)) in
+      let np2 = wrap-phase (add-f64 p2 (mul-f64 (mul-f64 hz 1.5) dt)) in
+      let s = mul-f64 0.11 (add-f64 (osc-sine np1) (mul-f64 0.35 (osc-sine np2))) in
       let _ = audio-write-f32 buf i (f64-to-f32 s) in
-      fill-bed-pcm buf (i + 1) frames t0 dt grav
-    else ()
+      fill-bed-pcm buf (i + 1) frames dt (add-f64 hz hz-step) hz-step np1 np2
+    else
+      let _ = slot-set 1000 (f64-to-f32 p1) in
+      slot-set 1001 (f64-to-f32 p2)
 
   sketch-init :: Unit ->{Foreign, IO, Diverge} U32
   sketch-init _ =
@@ -136,6 +140,7 @@ module ResonantSwarm where
     let _p2 = gl-compile-program pt-vert pt-frag in
     let _vb = gl-new-array-buffer () in
     let _ = seed-particles 0 96 in
+    let _ = slot-set 1003 0.0 in
     1
 
   sketch-render :: F32 -> F32 -> F32 -> F32 -> F32 -> F32 -> F32 -> I32 ->{Foreign, IO, Diverge} Unit
@@ -173,13 +178,21 @@ module ResonantSwarm where
     ()
 
   sketch-audio :: U32 -> F32 -> U32 -> F32 -> F32 -> F32 ->{Foreign, IO, Diverge} Unit
-  sketch-audio frames sr start-sample p0 _p1 _p2 =
+  sketch-audio frames sr _start-sample p0 _p1 _p2 =
     let count = u32-to-nat frames in
+    let inv-count = div-f64 1.0 (if count > 0 then nat-to-f64 count else 1.0) in
     let buf = bytes-new (count * 4) in
     let sr64 = f32-to-f64 sr in
     let dt = div-f64 1.0 sr64 in
-    let t0 = div-f64 (i64-to-f64 (u32-to-i64 start-sample)) sr64 in
-    let _ = fill-bed-pcm buf 0 count t0 dt (f32-to-f64 p0) in
+    let target-hz = add-f64 146.83 (mul-f64 (f32-to-f64 p0) 24.0) in
+    let ready = fgt-f64 (f32-to-f64 (slot-get 1003)) 0.5 in
+    let cur-hz = if ready then f32-to-f64 (slot-get 1002) else target-hz in
+    let hz-step = mul-f64 (sub-f64 target-hz cur-hz) inv-count in
+    let p1 = f32-to-f64 (slot-get 1000) in
+    let p2 = f32-to-f64 (slot-get 1001) in
+    let _ = fill-bed-pcm buf 0 count dt cur-hz hz-step p1 p2 in
+    let _ = slot-set 1002 (f64-to-f32 target-hz) in
+    let _ = slot-set 1003 1.0 in
     audio-submit-pcm-bytes buf frames
 
   impulse-particles :: Nat -> Nat -> F64 -> F64 ->{Foreign, IO, Diverge} Unit

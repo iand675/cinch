@@ -383,10 +383,8 @@ cd website && npm run verify:playground`}</code></pre>
       scopeCtx.stroke();
     }
 
-    function pumpAudioBlock(): void {
+    function pullAudioFrames(frames: number, sr: number): void {
       if (!currentExports || !running) return;
-      const frames = 1024;
-      const sr = audioHost.sampleRate || 48000;
       try {
         currentExports.sketch_audio(frames, sr, sampleCursor >>> 0, params[0], params[1], params[2]);
         sampleCursor = (sampleCursor + frames) >>> 0;
@@ -394,6 +392,8 @@ cd website && npm run verify:playground`}</code></pre>
         statusEl.textContent = `Audio DSP error: ${err instanceof Error ? err.message : String(err)}`;
       }
     }
+
+    audioHost.setPcmPuller(pullAudioFrames);
 
     function renderFrame(now: number): void {
       rafId = window.requestAnimationFrame(renderFrame);
@@ -496,8 +496,12 @@ cd website && npm run verify:playground`}</code></pre>
         resizeCanvases();
         exp.sketch_init();
         currentExports = exp;
-        exp.sketch_audio(1024, audioHost.sampleRate || 48000, 0, params[0], params[1], params[2]);
-        sampleCursor = 1024;
+        if (audioHost.enabled) {
+          audioHost.primeStream();
+        } else {
+          exp.sketch_audio(512, audioHost.sampleRate || 48000, 0, params[0], params[1], params[2]);
+          sampleCursor = 512;
+        }
         exp.sketch_render(0.016, 0.016, params[0], params[1], params[2], ptrX, ptrY, 0);
         drawScope();
         statusEl.textContent = `${sketch.title} running (${kb} KiB Wasm).`;
@@ -518,9 +522,8 @@ cd website && npm run verify:playground`}</code></pre>
         if (audioHost.enabled) {
           await audioHost.disable();
         } else {
+          audioHost.volume = Number(volumeInput.value);
           await audioHost.enable();
-          audioHost.setVolume(Number(volumeInput.value));
-          pumpAudioBlock();
           currentExports?.sketch_pulse(ptrX, ptrY, params[0], params[1], params[2]);
         }
         updateAudioUI();
@@ -543,6 +546,9 @@ cd website && npm run verify:playground`}</code></pre>
       runBtn.setAttribute('aria-pressed', String(running));
       runBtn.textContent = running ? 'Pause' : 'Run';
       lastRaf = 0;
+      if (running && audioHost.enabled) {
+        audioHost.primeStream();
+      }
     });
 
     pulseBtn.addEventListener('click', () => {
@@ -555,6 +561,7 @@ cd website && npm run verify:playground`}</code></pre>
       sampleCursor = 0;
       stateSlots.fill(0);
       currentExports?.sketch_reset();
+      if (audioHost.enabled) audioHost.primeStream();
       currentExports?.sketch_render(0.016, 0.016, params[0], params[1], params[2], 0.5, 0.5, 0);
       drawScope();
     });
@@ -581,7 +588,12 @@ cd website && npm run verify:playground`}</code></pre>
     });
 
     new ResizeObserver(() => resizeCanvases()).observe(canvas);
-    audioTimer = window.setInterval(pumpAudioBlock, 21);
+    // Low-rate scope preview only while muted; live audio is pulled strictly by the AudioWorklet clock.
+    audioTimer = window.setInterval(() => {
+      if (!audioHost.enabled && running && currentExports) {
+        pullAudioFrames(512, audioHost.sampleRate || 48000);
+      }
+    }, 80);
     runBtn.setAttribute('aria-pressed', String(running));
     runBtn.textContent = running ? 'Pause' : 'Run';
     updateAudioUI();

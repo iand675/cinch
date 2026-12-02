@@ -1,61 +1,122 @@
-// Typed browser Web Audio API + AudioWorklet PCM host bridge for `cinch/webaudio`.
+// Typed browser Web Audio API + clock-locked AudioWorklet PCM host bridge for `cinch/webaudio`.
 // Mirrors `packages/webaudio/js/cinch-webaudio-bridge.mjs` for Astro/Vite bundling.
 
 const WAVEFORMS: OscillatorType[] = ['sine', 'triangle', 'sawtooth', 'square'];
 const FILTER_TYPES: BiquadFilterType[] = ['lowpass', 'highpass', 'bandpass', 'notch'];
 
+export type PcmPuller = (frames: number, sampleRate: number) => void;
+
 const WORKLET_CODE = `
 class CinchPcmSinkProcessor extends AudioWorkletProcessor {
   constructor() {
     super();
-    this.cap = 16384;
+    this.cap = 32768;
+    this.mask = this.cap - 1;
     this.ring = new Float32Array(this.cap);
     this.readPos = 0;
     this.writePos = 0;
     this.avail = 0;
+    this.pending = 0;
+    this.chunkSize = 512;
+    this.primeFill = 1024;
+    this.targetFill = 2048;
+    this.priming = true;
+    this.fadeLen = 64;
+    this.fadePos = 0;
+    this.fadeFrom = 0;
     this.last = 0;
+    this.underruns = 0;
     this.port.onmessage = (event) => {
       const data = event.data;
       if (data === 'clear') {
         this.readPos = 0;
         this.writePos = 0;
         this.avail = 0;
-        this.last = 0;
+        this.pending = 0;
+        this.priming = true;
+        this.fadePos = 0;
+        this.fadeFrom = this.last;
+        return;
+      }
+      if (data && typeof data === 'object' && data.type === 'config') {
+        if (typeof data.chunkSize === 'number' && data.chunkSize >= 128) this.chunkSize = data.chunkSize | 0;
+        if (typeof data.primeFill === 'number' && data.primeFill >= 256) this.primeFill = data.primeFill | 0;
+        if (typeof data.targetFill === 'number' && data.targetFill >= this.primeFill) this.targetFill = data.targetFill | 0;
         return;
       }
       if (data instanceof Float32Array) {
-        const cap = this.cap;
-        for (let i = 0; i < data.length; i++) {
-          if (this.avail >= cap - 1) {
-            this.readPos = (this.readPos + 1) % cap;
+        const len = data.length;
+        this.pending = Math.max(0, this.pending - len);
+        const mask = this.mask;
+        const maxAvail = this.cap - 1;
+        for (let i = 0; i < len; i++) {
+          if (this.avail >= maxAvail) {
+            // Ring should never fill under demand-pull; drop oldest safely if abused.
+            this.readPos = (this.readPos + 1) & mask;
             this.avail--;
           }
           this.ring[this.writePos] = data[i];
-          this.writePos = (this.writePos + 1) % cap;
+          this.writePos = (this.writePos + 1) & mask;
           this.avail++;
+        }
+        if (this.priming && this.avail >= this.primeFill) {
+          this.priming = false;
+          this.fadePos = 0;
+          this.fadeFrom = this.last;
         }
       }
     };
+  }
+  requestMore() {
+    let deficit = this.targetFill - (this.avail + this.pending);
+    while (deficit >= this.chunkSize) {
+      this.pending += this.chunkSize;
+      deficit -= this.chunkSize;
+      this.port.postMessage({ type: 'need', frames: this.chunkSize });
+    }
   }
   process(_inputs, outputs) {
     const outL = outputs[0]?.[0];
     const outR = outputs[0]?.[1];
     if (!outL) return true;
-    const cap = this.cap;
-    for (let i = 0; i < outL.length; i++) {
+    const mask = this.mask;
+    const n = outL.length;
+
+    if (this.priming) {
+      for (let i = 0; i < n; i++) {
+        this.last *= 0.985;
+        outL[i] = this.last;
+        if (outR) outR[i] = this.last;
+      }
+      this.requestMore();
+      return true;
+    }
+
+    for (let i = 0; i < n; i++) {
       let sample;
       if (this.avail > 0) {
         sample = this.ring[this.readPos];
-        this.readPos = (this.readPos + 1) % cap;
+        this.readPos = (this.readPos + 1) & mask;
         this.avail--;
+        if (this.fadePos < this.fadeLen) {
+          const t = (this.fadePos + 1) / this.fadeLen;
+          sample = this.fadeFrom + (sample - this.fadeFrom) * t;
+          this.fadePos++;
+        }
         this.last = sample;
       } else {
-        this.last *= 0.96;
+        this.underruns++;
+        this.last *= 0.992;
         sample = this.last;
+        this.priming = true;
+        this.fadePos = 0;
+        this.fadeFrom = this.last;
       }
       outL[i] = sample;
       if (outR) outR[i] = sample;
     }
+
+    this.requestMore();
     return true;
   }
 }
@@ -78,6 +139,10 @@ export class CinchWebAudioHost {
   private workletReady = false;
   private readonly nodes = new Map<number, ManagedNode>();
   private nextNodeId = 1;
+  private pcmPuller: PcmPuller | null = null;
+  private readonly chunkSize = 512;
+  private readonly primeFill = 1024;
+  private readonly targetFill = 2048;
 
   enabled = false;
   volume = 0.65;
@@ -85,6 +150,22 @@ export class CinchWebAudioHost {
   readonly scopeBuffer = new Float32Array(256);
   readonly lastPcmBlock = new Float32Array(256);
   lastEnergy = 0;
+
+  setPcmPuller(puller: PcmPuller | null): void {
+    this.pcmPuller = puller;
+    if (puller && this.enabled && this.workletReady && this.ctx?.state === 'running') {
+      this.primeStream();
+    }
+  }
+
+  primeStream(): void {
+    if (!this.enabled || !this.worklet || !this.workletReady || !this.pcmPuller) return;
+    this.worklet.port.postMessage('clear');
+    const blocks = Math.max(2, Math.ceil(this.targetFill / this.chunkSize));
+    for (let i = 0; i < blocks; i++) {
+      this.pcmPuller(this.chunkSize, this.sampleRate);
+    }
+  }
 
   async enable(): Promise<AudioContextState> {
     const AudioCtx =
@@ -110,7 +191,8 @@ export class CinchWebAudioHost {
       this.analyser.smoothingTimeConstant = 0.72;
 
       this.master = this.ctx.createGain();
-      this.master.gain.value = this.volume;
+      // Start silent and ramp cleanly on enable so initial audio never pops.
+      this.master.gain.value = 0;
 
       this.delaySend = this.ctx.createGain();
       this.delaySend.gain.value = 0.22;
@@ -147,6 +229,19 @@ export class CinchWebAudioHost {
             numberOfOutputs: 1,
             outputChannelCount: [2],
           });
+          this.worklet.port.onmessage = (event) => {
+            const msg = event.data as { type?: string; frames?: number } | null;
+            if (msg?.type === 'need' && this.enabled && this.pcmPuller) {
+              const frames = typeof msg.frames === 'number' && msg.frames > 0 ? msg.frames : this.chunkSize;
+              this.pcmPuller(frames, this.sampleRate);
+            }
+          };
+          this.worklet.port.postMessage({
+            type: 'config',
+            chunkSize: this.chunkSize,
+            primeFill: this.primeFill,
+            targetFill: this.targetFill,
+          });
           this.worklet.connect(this.master);
           this.workletReady = true;
         } catch {
@@ -159,7 +254,13 @@ export class CinchWebAudioHost {
       await this.ctx.resume();
     }
     this.enabled = true;
-    this.setVolume(this.volume);
+    this.primeStream();
+    if (this.master && this.ctx) {
+      const now = this.ctx.currentTime;
+      this.master.gain.cancelScheduledValues(now);
+      this.master.gain.setValueAtTime(this.master.gain.value, now);
+      this.master.gain.setTargetAtTime(this.volume, now, 0.015);
+    }
     return this.ctx.state;
   }
 
@@ -168,10 +269,13 @@ export class CinchWebAudioHost {
     if (this.master && this.ctx) {
       const now = this.ctx.currentTime;
       this.master.gain.cancelScheduledValues(now);
-      this.master.gain.setTargetAtTime(0, now, 0.02);
+      this.master.gain.setValueAtTime(this.master.gain.value, now);
+      this.master.gain.setTargetAtTime(0, now, 0.012);
+      // Wait for the fade-out ramp to finish before suspending so output never clicks.
+      await new Promise((resolve) => window.setTimeout(resolve, 45));
     }
     if (this.worklet) this.worklet.port.postMessage('clear');
-    if (this.ctx && this.ctx.state === 'running') {
+    if (this.ctx && this.ctx.state === 'running' && !this.enabled) {
       await this.ctx.suspend();
     }
   }
@@ -181,6 +285,7 @@ export class CinchWebAudioHost {
     if (this.master && this.ctx && this.enabled) {
       const now = this.ctx.currentTime;
       this.master.gain.cancelScheduledValues(now);
+      this.master.gain.setValueAtTime(this.master.gain.value, now);
       this.master.gain.setTargetAtTime(this.volume, now, 0.015);
     }
   }
@@ -313,7 +418,7 @@ export class CinchWebAudioHost {
           return;
         }
         const now = this.ctx.currentTime;
-        const atk = Math.max(0.003, Math.min(0.5, attack));
+        const atk = Math.max(0.005, Math.min(0.5, attack));
         const dec = Math.max(0.03, Math.min(3.0, decay));
 
         const osc = this.ctx.createOscillator();
@@ -331,6 +436,7 @@ export class CinchWebAudioHost {
         env.gain.setValueAtTime(0.0001, now);
         env.gain.linearRampToValueAtTime(safeGain, now + atk);
         env.gain.exponentialRampToValueAtTime(0.0001, now + atk + dec);
+        env.gain.linearRampToValueAtTime(0, now + atk + dec + 0.012);
 
         osc.connect(filt);
         filt.connect(env);
@@ -338,7 +444,7 @@ export class CinchWebAudioHost {
         if (this.delaySend) env.connect(this.delaySend);
 
         osc.start(now);
-        osc.stop(now + atk + dec + 0.04);
+        osc.stop(now + atk + dec + 0.025);
         osc.onended = () => {
           osc.disconnect();
           filt.disconnect();
@@ -355,6 +461,7 @@ export class CinchWebAudioHost {
         const now = this.ctx.currentTime;
         const dec = Math.max(0.02, Math.min(1.0, decay));
         const safeGain = Math.max(0.001, Math.min(0.5, gain));
+        const microAtk = 0.0025;
 
         const osc = this.ctx.createOscillator();
         osc.type = 'sine';
@@ -362,13 +469,15 @@ export class CinchWebAudioHost {
         osc.frequency.exponentialRampToValueAtTime(Math.max(32, pitchHz * 0.45), now + dec);
 
         const env = this.ctx.createGain();
-        env.gain.setValueAtTime(safeGain, now);
-        env.gain.exponentialRampToValueAtTime(0.0001, now + dec);
+        env.gain.setValueAtTime(0.0001, now);
+        env.gain.linearRampToValueAtTime(safeGain, now + microAtk);
+        env.gain.exponentialRampToValueAtTime(0.0001, now + microAtk + dec);
+        env.gain.linearRampToValueAtTime(0, now + microAtk + dec + 0.008);
 
         osc.connect(env);
         env.connect(this.master);
         osc.start(now);
-        osc.stop(now + dec + 0.02);
+        osc.stop(now + microAtk + dec + 0.015);
         osc.onended = () => {
           osc.disconnect();
           env.disconnect();
@@ -382,13 +491,15 @@ export class CinchWebAudioHost {
           bp.frequency.value = Math.max(300, pitchHz * 3.5);
           bp.Q.value = 1.4;
           const nEnv = this.ctx.createGain();
-          nEnv.gain.setValueAtTime(safeGain * Math.min(1, noiseMix), now);
-          nEnv.gain.exponentialRampToValueAtTime(0.0001, now + dec * 0.65);
+          nEnv.gain.setValueAtTime(0.0001, now);
+          nEnv.gain.linearRampToValueAtTime(safeGain * Math.min(1, noiseMix), now + microAtk);
+          nEnv.gain.exponentialRampToValueAtTime(0.0001, now + microAtk + dec * 0.65);
+          nEnv.gain.linearRampToValueAtTime(0, now + microAtk + dec * 0.65 + 0.008);
           src.connect(bp);
           bp.connect(nEnv);
           nEnv.connect(this.master);
           src.start(now);
-          src.stop(now + dec * 0.7);
+          src.stop(now + microAtk + dec * 0.65 + 0.015);
           src.onended = () => {
             src.disconnect();
             bp.disconnect();
@@ -459,6 +570,7 @@ export class CinchWebAudioHost {
   }
 
   async dispose(): Promise<void> {
+    this.pcmPuller = null;
     this.resetNodes();
     if (this.ctx) {
       await this.ctx.close();

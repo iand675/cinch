@@ -298,7 +298,7 @@ const cleanSource = synthSource.trimEnd();
     <details class="synth-source-drawer">
       <summary class="mono">
         <span>Read SubtractiveSynth.cinch</span>
-        <span>388 LINES · POLYBLEP + 4-POLE LADDER ▾</span>
+        <span>{cleanSource.split('\n').length} LINES · POLYBLEP + 4-POLE LADDER ▾</span>
       </summary>
       <pre><code data-synth-source>{cleanSource}</code></pre>
     </details>
@@ -384,7 +384,6 @@ const cleanSource = synthSource.trimEnd();
     let riffRunning = false;
     let riffStep = 0;
     let riffLastMidi: number | null = null;
-    let audioTimer = 0;
     let rafId = 0;
     const startMs = performance.now();
 
@@ -396,7 +395,7 @@ const cleanSource = synthSource.trimEnd();
         const hz = 75 + 11400 * v * v * v;
         return hz >= 1000 ? `${(hz / 1000).toFixed(2)} kHz` : `${Math.round(hz)} Hz`;
       }
-      if (id === 6) return `${Math.round((0.004 + v * v * 1.15) * 1000)} ms`;
+      if (id === 6) return `${Math.round((0.005 + v * v * 1.15) * 1000)} ms`;
       if (id === 7) return `${Math.round((0.03 + v * v * 1.75) * 1000)} ms`;
       if (id === 9) return `${Math.round((0.04 + v * v * 2.15) * 1000)} ms`;
       if (id === 10) return `${(0.2 + v * v * 11.8).toFixed(2)} Hz`;
@@ -454,8 +453,8 @@ const cleanSource = synthSource.trimEnd();
 
     async function ensureAudio(): Promise<void> {
       if (!audioHost.enabled) {
+        audioHost.volume = Number(gainInput.value);
         await audioHost.enable();
-        audioHost.setVolume(Number(gainInput.value));
         updateAudioUI();
       }
     }
@@ -533,11 +532,13 @@ const cleanSource = synthSource.trimEnd();
       }
     }
 
-    function pumpAudio(): void {
+    function pullSynthAudio(frames: number, sr: number): void {
       if (!synth) return;
-      synth.synth_audio(1024, audioHost.sampleRate || 48000);
+      synth.synth_audio(frames, sr);
       voicesEl.textContent = `${synth.synth_active_voices()}/4`;
     }
+
+    audioHost.setPcmPuller(pullSynthAudio);
 
     function renderLoop(now: number): void {
       rafId = window.requestAnimationFrame(renderLoop);
@@ -571,8 +572,8 @@ const cleanSource = synthSource.trimEnd();
         stopRiff();
         await audioHost.disable();
       } else {
+        audioHost.volume = Number(gainInput.value);
         await audioHost.enable();
-        audioHost.setVolume(Number(gainInput.value));
       }
       updateAudioUI();
     });
@@ -669,7 +670,11 @@ const cleanSource = synthSource.trimEnd();
         exp.synth_init();
         synth = exp;
         if (presets[0]) applyPreset(presets[0]);
-        exp.synth_audio(1024, audioHost.sampleRate || 48000);
+        if (audioHost.enabled) {
+          audioHost.primeStream();
+        } else {
+          exp.synth_audio(512, audioHost.sampleRate || 48000);
+        }
         exp.synth_render(0);
         statusEl.textContent = 'Ready — press any key or Play Riff.';
       } catch (err) {
@@ -678,14 +683,12 @@ const cleanSource = synthSource.trimEnd();
     }
 
     new ResizeObserver(() => resizeAnalyzer()).observe(canvas);
-    audioTimer = window.setInterval(pumpAudio, 21);
     updateAudioUI();
     void bootSynth();
     rafId = window.requestAnimationFrame(renderLoop);
 
     window.addEventListener('pagehide', () => {
       stopRiff();
-      window.clearInterval(audioTimer);
       window.cancelAnimationFrame(rafId);
       glHost?.dispose();
       void audioHost.dispose();

@@ -11,6 +11,9 @@ module HarmonicScope where
   import WebGL
   import WebAudio
 
+  foreign import ccall "cinch_slot_get" slot-get :: U32 ->{Foreign, IO} F32
+  foreign import ccall "cinch_slot_set" slot-set :: U32 -> F32 ->{Foreign, IO} Unit
+
   -- Graticule background shader: warm olive-charcoal instrument reticle.
   grid-vert :: String
   grid-vert =
@@ -28,6 +31,9 @@ module HarmonicScope where
   trace-frag :: String
   trace-frag =
     "precision highp float; varying vec2 v_data; uniform float u_energy; void main() { vec3 orange = vec3(1.0, 0.54, 0.27); vec3 ivory = vec3(0.95, 0.91, 0.82); vec3 olive = vec3(0.76, 0.82, 0.58); vec3 c = mix(olive, orange, smoothstep(0.0, 0.7, v_data.x)); c = mix(c, ivory, smoothstep(0.55, 1.0, v_data.y + u_energy * 0.6)); gl_FragColor = vec4(c, 0.92); }"
+
+  wrap-phase :: F64 -> F64
+  wrap-phase p = if fgt-f64 p 1.0 then sub-f64 p (floor-f64 p) else p
 
   -- Write 256 interleaved (x, y, phase, heat) vertices into a checked Bytes buffer.
   fill-lissajous :: Bytes -> Nat -> Nat -> F64 -> F64 -> F64 -> F64 -> F64 ->{Diverge} Unit
@@ -48,27 +54,33 @@ module HarmonicScope where
       fill-lissajous buf (i + 1) total time ratio mod-idx energy px
     else ()
 
-  -- Pure Cinch FM synthesizer block renderer: writes `frames` float32 samples.
-  fill-fm-pcm :: Bytes -> Nat -> Nat -> F64 -> F64 -> F64 -> F64 -> F64 ->{Diverge} Unit
-  fill-fm-pcm buf i frames t0 dt carrier ratio mod-idx =
+  -- Pure Cinch FM synthesizer block renderer with continuous phase accumulators and smooth parameter ramps.
+  fill-fm-pcm :: Bytes -> Nat -> Nat -> F64 -> F64 -> F64 -> F64 -> F64 -> F64 -> F64 -> F64 -> F64 -> F64 -> F64 ->{Foreign, IO, Diverge} Unit
+  fill-fm-pcm buf i frames dt carrier c-step ratio r-step mod-idx m-step p-car p-mod p-sub p-vib =
     if i < frames then
-      let fi = nat-to-f64 i in
-      let t = add-f64 t0 (mul-f64 fi dt) in
-      let mod-hz = mul-f64 carrier ratio in
-      let vibrato = mul-f64 0.004 (sin-f64 (mul-f64 tau (mul-f64 2.4 t))) in
-      let mod-wave = sin-f64 (mul-f64 tau (mul-f64 mod-hz t)) in
-      let phase = add-f64 (mul-f64 tau (mul-f64 (mul-f64 carrier (add-f64 1.0 vibrato)) t)) (mul-f64 mod-idx mod-wave) in
-      let sub = mul-f64 0.25 (sin-f64 (mul-f64 tau (mul-f64 (mul-f64 carrier 0.5) t))) in
+      let np-vib = wrap-phase (add-f64 p-vib (mul-f64 2.4 dt)) in
+      let vibrato = mul-f64 0.004 (sin-f64 (mul-f64 tau np-vib)) in
+      let np-car = wrap-phase (add-f64 p-car (mul-f64 (mul-f64 carrier (add-f64 1.0 vibrato)) dt)) in
+      let np-mod = wrap-phase (add-f64 p-mod (mul-f64 (mul-f64 carrier ratio) dt)) in
+      let np-sub = wrap-phase (add-f64 p-sub (mul-f64 (mul-f64 carrier 0.5) dt)) in
+      let mod-wave = sin-f64 (mul-f64 tau np-mod) in
+      let phase = add-f64 (mul-f64 tau np-car) (mul-f64 mod-idx mod-wave) in
+      let sub = mul-f64 0.25 (sin-f64 (mul-f64 tau np-sub)) in
       let sample = mul-f64 0.28 (soft-clip (add-f64 (sin-f64 phase) sub)) in
       let _ = audio-write-f32 buf i (f64-to-f32 sample) in
-      fill-fm-pcm buf (i + 1) frames t0 dt carrier ratio mod-idx
-    else ()
+      fill-fm-pcm buf (i + 1) frames dt (add-f64 carrier c-step) c-step (add-f64 ratio r-step) r-step (add-f64 mod-idx m-step) m-step np-car np-mod np-sub np-vib
+    else
+      let _ = slot-set 0 (f64-to-f32 p-car) in
+      let _ = slot-set 1 (f64-to-f32 p-mod) in
+      let _ = slot-set 2 (f64-to-f32 p-sub) in
+      slot-set 3 (f64-to-f32 p-vib)
 
   sketch-init :: Unit ->{Foreign, IO} U32
   sketch-init _ =
     let _p1 = gl-compile-program grid-vert grid-frag in
     let _p2 = gl-compile-program trace-vert trace-frag in
     let _vb = gl-new-array-buffer () in
+    let _ = slot-set 7 0.0 in
     1
 
   sketch-render :: F32 -> F32 -> F32 -> F32 -> F32 -> F32 -> F32 -> I32 ->{Foreign, IO, Diverge} Unit
@@ -104,16 +116,31 @@ module HarmonicScope where
     ()
 
   sketch-audio :: U32 -> F32 -> U32 -> F32 -> F32 -> F32 ->{Foreign, IO, Diverge} Unit
-  sketch-audio frames sr start-sample p0 p1 p2 =
+  sketch-audio frames sr _start-sample p0 p1 p2 =
     let count = u32-to-nat frames in
+    let inv-count = div-f64 1.0 (if count > 0 then nat-to-f64 count else 1.0) in
     let buf = bytes-new (count * 4) in
     let sr64 = f32-to-f64 sr in
     let dt = div-f64 1.0 sr64 in
-    let t0 = div-f64 (i64-to-f64 (u32-to-i64 start-sample)) sr64 in
-    let carrier = add-f64 110.0 (mul-f64 (f32-to-f64 p0) 330.0) in
-    let ratio = add-f64 1.0 (mul-f64 (f32-to-f64 p1) 5.0) in
-    let mod-idx = add-f64 0.15 (mul-f64 (f32-to-f64 p2) 3.85) in
-    let _ = fill-fm-pcm buf 0 count t0 dt carrier ratio mod-idx in
+    let target-car = add-f64 110.0 (mul-f64 (f32-to-f64 p0) 330.0) in
+    let target-rat = add-f64 1.0 (mul-f64 (f32-to-f64 p1) 5.0) in
+    let target-mod = add-f64 0.15 (mul-f64 (f32-to-f64 p2) 3.85) in
+    let ready = fgt-f64 (f32-to-f64 (slot-get 7)) 0.5 in
+    let cur-car = if ready then f32-to-f64 (slot-get 4) else target-car in
+    let cur-rat = if ready then f32-to-f64 (slot-get 5) else target-rat in
+    let cur-mod = if ready then f32-to-f64 (slot-get 6) else target-mod in
+    let c-step = mul-f64 (sub-f64 target-car cur-car) inv-count in
+    let r-step = mul-f64 (sub-f64 target-rat cur-rat) inv-count in
+    let m-step = mul-f64 (sub-f64 target-mod cur-mod) inv-count in
+    let p-car = f32-to-f64 (slot-get 0) in
+    let p-mod = f32-to-f64 (slot-get 1) in
+    let p-sub = f32-to-f64 (slot-get 2) in
+    let p-vib = f32-to-f64 (slot-get 3) in
+    let _ = fill-fm-pcm buf 0 count dt cur-car c-step cur-rat r-step cur-mod m-step p-car p-mod p-sub p-vib in
+    let _ = slot-set 4 (f64-to-f32 target-car) in
+    let _ = slot-set 5 (f64-to-f32 target-rat) in
+    let _ = slot-set 6 (f64-to-f32 target-mod) in
+    let _ = slot-set 7 1.0 in
     audio-submit-pcm-bytes buf frames
 
   sketch-pulse :: F32 -> F32 -> F32 -> F32 -> F32 ->{Foreign, IO} Unit
@@ -125,7 +152,7 @@ module HarmonicScope where
     audio-trigger-note WaveTriangle (f64-to-f32 pitch) 0.24 0.01 0.55 (f64-to-f32 cutoff)
 
   sketch-reset :: Unit ->{Foreign, IO} Unit
-  sketch-reset _ = ()
+  sketch-reset _ = slot-set 7 0.0
 
   foreign export ccall "sketch_init" sketch-init :: Unit ->{Foreign, IO} U32
   foreign export ccall "sketch_render" sketch-render :: F32 -> F32 -> F32 -> F32 -> F32 -> F32 -> F32 -> I32 ->{Foreign, IO, Diverge} Unit

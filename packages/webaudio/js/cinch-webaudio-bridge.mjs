@@ -8,11 +8,20 @@ const WORKLET_CODE = `
 class CinchPcmSinkProcessor extends AudioWorkletProcessor {
   constructor() {
     super();
-    this.cap = 16384;
+    this.cap = 32768;
+    this.mask = this.cap - 1;
     this.ring = new Float32Array(this.cap);
     this.readPos = 0;
     this.writePos = 0;
     this.avail = 0;
+    this.pending = 0;
+    this.chunkSize = 512;
+    this.primeFill = 1024;
+    this.targetFill = 2048;
+    this.priming = true;
+    this.fadeLen = 64;
+    this.fadePos = 0;
+    this.fadeFrom = 0;
     this.last = 0;
     this.port.onmessage = (event) => {
       const data = event.data;
@@ -20,42 +29,89 @@ class CinchPcmSinkProcessor extends AudioWorkletProcessor {
         this.readPos = 0;
         this.writePos = 0;
         this.avail = 0;
-        this.last = 0;
+        this.pending = 0;
+        this.priming = true;
+        this.fadePos = 0;
+        this.fadeFrom = this.last;
+        return;
+      }
+      if (data && typeof data === 'object' && data.type === 'config') {
+        if (typeof data.chunkSize === 'number' && data.chunkSize >= 128) this.chunkSize = data.chunkSize | 0;
+        if (typeof data.primeFill === 'number' && data.primeFill >= 256) this.primeFill = data.primeFill | 0;
+        if (typeof data.targetFill === 'number' && data.targetFill >= this.primeFill) this.targetFill = data.targetFill | 0;
         return;
       }
       if (data instanceof Float32Array) {
-        const cap = this.cap;
-        for (let i = 0; i < data.length; i++) {
-          if (this.avail >= cap - 1) {
-            this.readPos = (this.readPos + 1) % cap;
+        const len = data.length;
+        this.pending = Math.max(0, this.pending - len);
+        const mask = this.mask;
+        const maxAvail = this.cap - 1;
+        for (let i = 0; i < len; i++) {
+          if (this.avail >= maxAvail) {
+            this.readPos = (this.readPos + 1) & mask;
             this.avail--;
           }
           this.ring[this.writePos] = data[i];
-          this.writePos = (this.writePos + 1) % cap;
+          this.writePos = (this.writePos + 1) & mask;
           this.avail++;
+        }
+        if (this.priming && this.avail >= this.primeFill) {
+          this.priming = false;
+          this.fadePos = 0;
+          this.fadeFrom = this.last;
         }
       }
     };
+  }
+  requestMore() {
+    let deficit = this.targetFill - (this.avail + this.pending);
+    while (deficit >= this.chunkSize) {
+      this.pending += this.chunkSize;
+      deficit -= this.chunkSize;
+      this.port.postMessage({ type: 'need', frames: this.chunkSize });
+    }
   }
   process(_inputs, outputs) {
     const outL = outputs[0]?.[0];
     const outR = outputs[0]?.[1];
     if (!outL) return true;
-    const cap = this.cap;
-    for (let i = 0; i < outL.length; i++) {
+    const mask = this.mask;
+    const n = outL.length;
+
+    if (this.priming) {
+      for (let i = 0; i < n; i++) {
+        this.last *= 0.985;
+        outL[i] = this.last;
+        if (outR) outR[i] = this.last;
+      }
+      this.requestMore();
+      return true;
+    }
+
+    for (let i = 0; i < n; i++) {
       let sample;
       if (this.avail > 0) {
         sample = this.ring[this.readPos];
-        this.readPos = (this.readPos + 1) % cap;
+        this.readPos = (this.readPos + 1) & mask;
         this.avail--;
+        if (this.fadePos < this.fadeLen) {
+          const t = (this.fadePos + 1) / this.fadeLen;
+          sample = this.fadeFrom + (sample - this.fadeFrom) * t;
+          this.fadePos++;
+        }
         this.last = sample;
       } else {
-        this.last *= 0.96;
+        this.last *= 0.992;
         sample = this.last;
+        this.priming = true;
+        this.fadePos = 0;
+        this.fadeFrom = this.last;
       }
       outL[i] = sample;
       if (outR) outR[i] = sample;
     }
+
+    this.requestMore();
     return true;
   }
 }
@@ -83,9 +139,31 @@ export class CinchWebAudioHost {
     /** @type {Map<number, { kind: string, node: AudioNode, extra?: any }>} */
     this.nodes = new Map();
     this.nextNodeId = 1;
+    /** @type {((frames: number, sampleRate: number) => void) | null} */
+    this.pcmPuller = null;
+    this.chunkSize = 512;
+    this.primeFill = 1024;
+    this.targetFill = 2048;
     this.scopeBuffer = new Float32Array(256);
     this.lastPcmBlock = new Float32Array(256);
     this.lastEnergy = 0;
+  }
+
+  /** @param {((frames: number, sampleRate: number) => void) | null} puller */
+  setPcmPuller(puller) {
+    this.pcmPuller = puller;
+    if (puller && this.enabled && this.workletReady && this.ctx?.state === 'running') {
+      this.primeStream();
+    }
+  }
+
+  primeStream() {
+    if (!this.enabled || !this.worklet || !this.workletReady || !this.pcmPuller) return;
+    this.worklet.port.postMessage('clear');
+    const blocks = Math.max(2, Math.ceil(this.targetFill / this.chunkSize));
+    for (let i = 0; i < blocks; i++) {
+      this.pcmPuller(this.chunkSize, this.sampleRate);
+    }
   }
 
   async enable() {
@@ -109,7 +187,7 @@ export class CinchWebAudioHost {
       this.analyser.smoothingTimeConstant = 0.72;
 
       this.master = this.ctx.createGain();
-      this.master.gain.value = this.volume;
+      this.master.gain.value = 0;
 
       // Subtle warm stereo-like tape delay send for note triggers.
       this.delaySend = this.ctx.createGain();
@@ -151,6 +229,19 @@ export class CinchWebAudioHost {
             numberOfOutputs: 1,
             outputChannelCount: [2],
           });
+          this.worklet.port.onmessage = (event) => {
+            const msg = event.data;
+            if (msg && msg.type === 'need' && this.enabled && this.pcmPuller) {
+              const frames = typeof msg.frames === 'number' && msg.frames > 0 ? msg.frames : this.chunkSize;
+              this.pcmPuller(frames, this.sampleRate);
+            }
+          };
+          this.worklet.port.postMessage({
+            type: 'config',
+            chunkSize: this.chunkSize,
+            primeFill: this.primeFill,
+            targetFill: this.targetFill,
+          });
           this.worklet.connect(this.master);
           this.workletReady = true;
         } catch {
@@ -163,7 +254,13 @@ export class CinchWebAudioHost {
       await this.ctx.resume();
     }
     this.enabled = true;
-    this.setVolume(this.volume);
+    this.primeStream();
+    if (this.master && this.ctx) {
+      const now = this.ctx.currentTime;
+      this.master.gain.cancelScheduledValues(now);
+      this.master.gain.setValueAtTime(this.master.gain.value, now);
+      this.master.gain.setTargetAtTime(this.volume, now, 0.015);
+    }
     return this.ctx.state;
   }
 
@@ -172,12 +269,14 @@ export class CinchWebAudioHost {
     if (this.master && this.ctx) {
       const now = this.ctx.currentTime;
       this.master.gain.cancelScheduledValues(now);
-      this.master.gain.setTargetAtTime(0, now, 0.02);
+      this.master.gain.setValueAtTime(this.master.gain.value, now);
+      this.master.gain.setTargetAtTime(0, now, 0.012);
+      await new Promise((resolve) => setTimeout(resolve, 45));
     }
     if (this.worklet) {
       this.worklet.port.postMessage('clear');
     }
-    if (this.ctx && this.ctx.state === 'running') {
+    if (this.ctx && this.ctx.state === 'running' && !this.enabled) {
       await this.ctx.suspend();
     }
   }
@@ -187,6 +286,7 @@ export class CinchWebAudioHost {
     if (this.master && this.ctx && this.enabled) {
       const now = this.ctx.currentTime;
       this.master.gain.cancelScheduledValues(now);
+      this.master.gain.setValueAtTime(this.master.gain.value, now);
       this.master.gain.setTargetAtTime(this.volume, now, 0.015);
     }
   }
