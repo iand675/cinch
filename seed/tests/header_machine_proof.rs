@@ -282,3 +282,191 @@ fn actual_universal_aes_mix_linearity_and_affine_mutant_use_checked_lrat() {
     assert!(error.contains("Disproved"), "the actual affine mutant must be refuted, not merely unsupported: {error}");
     eprintln!("Actual AES affine-mutant rejection: {error}");
 }
+
+#[test]
+fn numeric_if_joins_common_ranges_without_cross_buffer_equalities() {
+    let source = r#"
+module Main where
+  import Data.Bytes
+  import Data.Machine
+  import Data.Nat
+  import Data.String
+
+  minimum :: Bytes -> Bytes -> Nat
+  minimum a b =
+    let la = bytes-len-i64 a in
+    let lb = bytes-len-i64 b in
+    let lim = if lt-i64 la lb then la else lb in
+    nat-from-i64 lim
+
+  reverse-minimum :: Bytes -> Bytes -> Nat
+  reverse-minimum a b =
+    let la = bytes-len-i64 a in
+    let lb = bytes-len-i64 b in
+    let lim = if lt-i64 lb la then lb else la in
+    nat-from-i64 lim
+
+  with-literal :: Bool -> Bytes -> I64
+  with-literal pick a =
+    let la = bytes-len-i64 a in
+    let value = if pick then la else 0 in
+    wrapping-add-i64 value 1
+
+  with-literal-first :: Bool -> Bytes -> I64
+  with-literal-first pick a =
+    let la = bytes-len-i64 a in
+    let value = if pick then 0 else la in
+    wrapping-add-i64 value 1
+
+  main :: Int
+  main =
+    let a = string-to-bytes "abc" in
+    let b = string-to-bytes "12345" in
+    if nat-to-int (minimum a b) == 3 && nat-to-int (minimum b a) == 3
+      && nat-to-int (reverse-minimum a b) == 3 && nat-to-int (reverse-minimum b a) == 3
+      && eq-i64 (with-literal True a) 4 && eq-i64 (with-literal False a) 1
+      && eq-i64 (with-literal-first True a) 1 && eq-i64 (with-literal-first False a) 4
+    then 0 else 1
+"#;
+    let project = common::project("numeric-if-common-range", &[("Main.cinch", source)]);
+    let result = common::drive(Mode::Run, &project, "Main.cinch", None);
+    common::cleanup(&project);
+    assert_eq!(result, Ok(0), "both actual length identities and literal carriers: {result:?}");
+
+    let controls = [
+        ("numeric-if-different-carrier", r#"
+module Main where
+  import Data.Bytes
+  import Data.Machine
+  bad :: Bool -> Bytes -> I64
+  bad pick a =
+    let la = bytes-len-i64 a in
+    let value = if pick then la else (0 :: U64) in
+    value
+  main :: Int
+  main = 0
+"#),
+        ("numeric-if-structural-bound", r#"
+module Main where
+  import Data.Bytes
+  keep :: (n :: Nat) -> Bool -> refined (n <= bytes-len bytes) Bytes -> refined (n + 1 <= bytes-len out) Bytes
+  keep n pick bytes =
+    let out = if pick then bytes else bytes in
+    out
+  main :: Int
+  main = 0
+"#),
+        ("numeric-if-later-write", r#"
+module Main where
+  accept :: forall r. using (j < m) => (m :: Mut r Nat) -> (j :: Nat) -> Unit -> Nat
+  accept m j u = j
+  use :: forall r. (m :: Mut r Nat) -> Bool -> (Unit ->{IO r} refined (p < m) Nat) -> (Unit ->{IO r} Unit) -> Unit ->{IO r} Nat
+  use m pick provider writer u =
+    let captured = if pick then provider u else provider u in
+    accept m captured (writer u)
+  main :: Int
+  main = 0
+"#),
+    ];
+    for (tag, control) in controls {
+        let project = common::project(tag, &[("Main.cinch", control)]);
+        let result = common::drive(Mode::Check, &project, "Main.cinch", None);
+        common::cleanup(&project);
+        let error = result.expect_err("the join must not change carriers, structural bounds, or write ordering");
+        assert!(!error.contains("parse error"), "{tag} must reach its actual type/evidence check: {error}");
+        if tag == "numeric-if-later-write" {
+            assert!(error.contains("stale evidence"), "actual same-region write must invalidate the saved predicate: {error}");
+        }
+        eprintln!("{tag}: {error}");
+    }
+
+    let fresh = controls[2].1.replace("(writer u)", "()");
+    let project = common::project("numeric-if-fresh-effect-result", &[("Main.cinch", &fresh)]);
+    let result = common::drive(Mode::Check, &project, "Main.cinch", None);
+    common::cleanup(&project);
+    assert_eq!(result, Ok(0), "an actually fresh saved conditional result remains usable: {result:?}");
+
+    let immutable = controls[2].1.replace("(m :: Mut r Nat)", "(m :: Nat)");
+    let project = common::project("numeric-if-immutable-subject", &[("Main.cinch", &immutable)]);
+    let result = common::drive(Mode::Check, &project, "Main.cinch", None);
+    common::cleanup(&project);
+    assert_eq!(result, Ok(0), "unrelated IO cannot invalidate an immutable Nat subject: {result:?}");
+
+    let original_inline = controls[2].1.replace(
+        "let captured = if pick then provider u else provider u in\n    accept m captured (writer u)",
+        "accept m (provider u) (writer u)",
+    );
+    let plain_saved = controls[2].1.replace(
+        "if pick then provider u else provider u", "provider u",
+    );
+    let forwarded_after_write = controls[2].1.replace(
+        "accept m captured (writer u)",
+        "let written = writer u in\n    let forwarded = captured in\n    accept m forwarded ()",
+    );
+    let future_entry_write = controls[2].1.replace(
+        "accept m captured (writer u)",
+        "let entered = accept m captured () in\n    accept m captured ()",
+    );
+    for (tag, source) in [
+        ("numeric-if-original-inline-write", original_inline),
+        ("numeric-if-plain-saved-write", plain_saved),
+        ("numeric-if-forwarded-after-write", forwarded_after_write),
+        ("numeric-if-future-entry-write", future_entry_write),
+    ] {
+        let project = common::project(tag, &[("Main.cinch", &source)]);
+        let result = common::drive(Mode::Check, &project, "Main.cinch", None);
+        common::cleanup(&project);
+        let error = result.expect_err("saving or forwarding must not refresh a mutable observation");
+        assert!(error.contains("stale evidence"), "{tag} must reach actual same-region invalidation: {error}");
+        eprintln!("{tag}: {error}");
+    }
+}
+
+#[test]
+fn numeric_if_branch_locals_keep_actual_parent_scope() {
+    let source = r#"
+module Main where
+  import Data.Bytes
+  import Data.Nat
+  import Data.String
+
+  local-length :: Bool -> Nat
+  local-length pick =
+    let buffer = string-to-bytes "outer" in
+    let result = if pick then (let buffer = string-to-bytes "x" in bytes-len-i64 buffer) else (let buffer = string-to-bytes "abc" in bytes-len-i64 buffer) in
+    nat-from-i64 result
+
+  main :: Int
+  main = if nat-to-int (local-length True) == 1 && nat-to-int (local-length False) == 3 then 0 else 1
+"#;
+    let project = common::project("numeric-if-private-parent-scope", &[("Main.cinch", source)]);
+    let result = common::drive(Mode::Run, &project, "Main.cinch", None);
+    common::cleanup(&project);
+    assert_eq!(result, Ok(0), "branch-local buffers keep actual identities and a common nonnegative range: {result:?}");
+
+    let negative = r#"
+module Main where
+  import Data.Bytes
+  import Data.Machine
+  import Data.String
+
+  require-same :: using (actual == expected) => (actual :: I64) -> (expected :: I64) -> I64
+  require-same actual expected = actual
+
+  cannot-alias :: Bool -> I64
+  cannot-alias pick =
+    let buffer = string-to-bytes "12" in
+    let expected = bytes-len-i64 buffer in
+    let result = if pick then (let buffer = string-to-bytes "x" in bytes-len-i64 buffer) else (let buffer = string-to-bytes "abc" in bytes-len-i64 buffer) in
+    require-same result expected
+
+  main :: Int
+  main = 0
+"#;
+    let project = common::project("numeric-if-private-not-parent", &[("Main.cinch", negative)]);
+    let result = common::drive(Mode::Check, &project, "Main.cinch", None);
+    common::cleanup(&project);
+    let error = result.expect_err("same spelling must not turn either private buffer into the parent buffer");
+    assert!(error.contains("obligation") || error.contains("evidence"), "the actual unproved parent equality must refuse: {error}");
+    eprintln!("private branch identity rejection: {error}");
+}

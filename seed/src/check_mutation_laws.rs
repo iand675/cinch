@@ -34,8 +34,9 @@ impl Checker {
                 });
             }
         }
+        let assumed = self.mutation_proof_todo_owners()?;
         for obligation in &obligations {
-            self.with_law_scope(&obligation.module, |checker| checker.check_mutation_law(obligation))?;
+            self.with_law_scope(&obligation.module, |checker| checker.check_mutation_law(obligation, &assumed))?;
         }
         self.mutation_laws_ready = true;
         Ok(())
@@ -116,7 +117,110 @@ impl Checker {
         Ok(Some((frame, methods)))
     }
 
-    fn check_mutation_law(&mut self, ob: &LawObligation) -> Result<()> {
+    fn mutation_proof_todo_owners(&self) -> Result<HashSet<String>> {
+        let mut owners = HashSet::new();
+        for (_, entry) in &self.proof_todos {
+            let Some(declaration) = entry.strip_prefix("proof-todo ") else { continue };
+            let Some((owner, predicate)) = declaration.split_once(": ") else {
+                return Err(Error::plain("malformed official proof-todo assumption"));
+            };
+            if owner.is_empty() || predicate.is_empty() {
+                return Err(Error::plain("malformed canonical proof-todo assumption"));
+            }
+            owners.insert(owner.to_owned());
+        }
+        Ok(owners)
+    }
+
+    fn mutation_law_proof_status<'a>(&'a self, ob: &'a LawObligation, operator: &'a GlobalId, assumed: &HashSet<String>) -> Result<bool> {
+        use std::borrow::Cow;
+        let mut pending = Vec::with_capacity(ob.method_units.len() + 1);
+        pending.extend(ob.method_units.iter().map(Cow::Borrowed));
+        pending.push(Cow::Borrowed(operator));
+        let mut seen = HashSet::new();
+        while let Some(id) = pending.pop() {
+            if seen.contains(&id) { continue; }
+            let actual = id.as_ref();
+            if assumed.contains(&actual.0) { return Ok(false); }
+            // These are actual successful checker edges, including witnesses
+            // erased from constructor runtime arguments before body retention.
+            let mut owners = self.logical_refs.iter().filter(|((module, name), _)| {
+                actual.0.strip_prefix(module.as_str()).and_then(|tail| tail.strip_prefix('.')) == Some(name.as_str())
+            });
+            if let Some((_, references)) = owners.next() {
+                pending.extend(references.iter().map(|(module, name)| Cow::Owned(fn_id(module, name))));
+                if owners.next().is_some() {
+                    return Err(Error::plain("mutation law proof dependency has ambiguous checked caller identity"));
+                }
+            }
+            if let Some((_, body)) = self.erasure_bodies.get(actual) {
+                self.mutation_law_proof_dependencies(body, &mut pending)?;
+            } else if let Some(instance) = self.instance_defs.iter().find(|instance| instance.id == *actual) {
+                pending.extend(instance.methods.iter().map(Cow::Borrowed));
+            } else if !self.fns.iter().any(|definition| definition.id == *actual && (definition.prim.is_some() || definition.ctor.is_some())) {
+                return Err(Error::plain(format!("mutation law proof dependency requires an admitted checked pre-erasure body: {}", actual.0)));
+            }
+            seen.insert(id);
+        }
+        Ok(true)
+    }
+
+    // Checked pre-erasure bodies provide the runtime dependency cone; the
+    // existing checked reference graph supplies erased proof dependencies.
+    fn mutation_law_proof_dependencies<'a>(&'a self, term: &'a ECore, pending: &mut Vec<std::borrow::Cow<'a, GlobalId>>) -> Result<()> {
+        match term {
+            ECore::Global(id, _) => pending.push(std::borrow::Cow::Borrowed(id)),
+            ECore::InstDict(id, arguments, _, _) => {
+                pending.push(std::borrow::Cow::Borrowed(id));
+                for argument in arguments { self.mutation_law_proof_dependencies(argument, pending)?; }
+            }
+            ECore::MkClos { fn_id, env } => {
+                pending.push(std::borrow::Cow::Borrowed(fn_id));
+                for value in env { self.mutation_law_proof_dependencies(value, pending)?; }
+            }
+            ECore::App(function, arguments) => {
+                self.mutation_law_proof_dependencies(function, pending)?;
+                for argument in arguments { self.mutation_law_proof_dependencies(argument, pending)?; }
+            }
+            ECore::Let(_, value, body) | ECore::Join { body: value, rest: body, .. }
+            | ECore::HandleEvidence { handler: value, body, .. } => {
+                self.mutation_law_proof_dependencies(value, pending)?;
+                self.mutation_law_proof_dependencies(body, pending)?;
+            }
+            ECore::If(condition, yes, no) => {
+                self.mutation_law_proof_dependencies(condition, pending)?;
+                self.mutation_law_proof_dependencies(&yes.body, pending)?;
+                self.mutation_law_proof_dependencies(&no.body, pending)?;
+            }
+            ECore::Case { scrut, alts } => {
+                self.mutation_law_proof_dependencies(scrut, pending)?;
+                for alternative in alts { self.mutation_law_proof_dependencies(&alternative.body, pending)?; }
+            }
+            ECore::Quote { holes, body, .. } => {
+                for hole in holes { self.mutation_law_proof_dependencies(hole, pending)?; }
+                self.mutation_law_proof_dependencies(body, pending)?;
+            }
+            ECore::DeclsQuote { holes, .. } | ECore::Perform { args: holes, .. } | ECore::Jump { args: holes, .. } => {
+                for hole in holes { self.mutation_law_proof_dependencies(hole, pending)?; }
+            }
+            ECore::LitFold { body, .. } | ECore::Lam { body, .. } | ECore::PolyIntro { body, .. }
+            | ECore::DictProj(body, ..) | ECore::Proj(body, ..) | ECore::Demand(body, _)
+            | ECore::LazyInit(_, body) | ECore::BoxInit(_, body, _) | ECore::BoxGet(body, _)
+            | ECore::BoxClear(body, _) | ECore::RefSet(_, body, _) | ECore::EffCheck(body, _) => {
+                self.mutation_law_proof_dependencies(body, pending)?;
+            }
+            ECore::Hole(_) | ECore::QuoteHole(_) | ECore::IdxPending(_) => {
+                return Err(Error::plain("mutation law proof dependency contains an unresolved checked handle"));
+            }
+            ECore::Int(_) | ECore::Wide(_) | ECore::ConstBig { .. } | ECore::ConstBytes(_)
+            | ECore::ConstString { .. } | ECore::ConstSym(_) | ECore::Lit(_) | ECore::Bool(_)
+            | ECore::Unit | ECore::Var(_) | ECore::Ctor(..) | ECore::Prim(_) | ECore::Foreign(_)
+            | ECore::LazyAlloc | ECore::BoxAlloc | ECore::Fault | ECore::SyntaxLit(..) | ECore::StrLit(_) => {}
+        }
+        Ok(())
+    }
+
+    fn check_mutation_law(&mut self, ob: &LawObligation, assumed: &HashSet<String>) -> Result<()> {
         let identity = format!("{}.{}", ob.class, ob.law);
         let arity = match identity.as_str() {
             "Algebra.Commutative.Commutative.comm" => 2,
@@ -148,6 +252,7 @@ impl Checker {
         let Some(operation) = operations.first().cloned() else { return Ok(()) };
         let Value::Clos { fn_id: operator, .. } = &operation else { return Ok(()) };
         let operator = operator.clone();
+        if !self.mutation_law_proof_status(ob, &operator, assumed)? { return Ok(()); }
         // Both the declared equation and the exact transformation represented
         // by the capability must hold. A same-named, trivial law cannot grant
         // a stronger capability merely by occupying a canonical module name.

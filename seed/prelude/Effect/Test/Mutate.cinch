@@ -209,9 +209,9 @@ module Effect.Test.Mutate where
   flip-boolean-branch :: MutateCtx -> CoreExpr -> List Mutant
   flip-boolean-branch _ expression = case expression of
     CIf ty condition yes no -> [
-      mutant "force branch true" yes,
-      mutant "force branch false" no,
-      mutant "invert branch condition" (CIf ty condition no yes)
+      mutant "force branch true" (CIf ty (CBool True) yes no),
+      mutant "force branch false" (CIf ty (CBool False) yes no),
+      mutant "invert branch condition" (CIf ty (CIf CTBool condition (CBool False) (CBool True)) yes no)
     ]
     _ -> []
 

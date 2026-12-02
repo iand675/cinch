@@ -1481,11 +1481,13 @@ impl Checker {
                         }
                     }
                 }
+                let defer_entry_writes = self.checked_runtime_entry(&core, &ty, args.len());
+                let mut entry_writes = Vec::new();
                 // A callee that writes memory at an unknown target (a
                 // foreign call, `eval`, a mutating `Bytes` primitive) is an
                 // opaque write that invalidates all mutable-location
                 // evidence (evidence invalidation over mutable state).
-                self.record_ev_callee_use(&core, *span);
+                let callee_evidence = self.ev_callee_carrier(&core);
                 self.note_opaque_write_from(&core, *span);
                 let byte_epoch_barrier = self.call_needs_byte_epoch(&core);
                 let mut call_args: Vec<(Option<ITerm>, Ty, ast::Span)> = Vec::new();
@@ -1520,10 +1522,17 @@ impl Checker {
                                 (if logical { None } else { Some(c) }, reading)
                             };
                             call_args.push((reading, self.uni.zonk(&dom), a.span()));
+                            if let Some(local) = callee_evidence {
+                                self.record_ev_carrier_use(local, *span);
+                            }
                             // An erased parameter does not give the callee a
                             // runtime borrow. The callee's row still applies.
                             let write_domain = if apply_erased { &Ty::Unit } else { &dom };
+                            let writes_start = self.ev_writes.len();
                             self.note_call_arg_writes(env, args, write_domain, &eff, *span, write_core.as_ref().unwrap_or(&core));
+                            if defer_entry_writes {
+                                entry_writes.extend(self.ev_writes.drain(writes_start..));
+                            }
                             if !apply_erased {
                                 self.check_handle_param(&dom, m, a.span())?;
                             }
@@ -1546,8 +1555,15 @@ impl Checker {
                                 } else { c };
                                 (if logical { None } else { Some(c) }, reading)
                             };
+                            if let Some(local) = callee_evidence {
+                                self.record_ev_carrier_use(local, *span);
+                            }
                             let write_domain = if apply_erased { &Ty::Unit } else { &dom };
+                            let writes_start = self.ev_writes.len();
                             self.note_call_arg_writes(env, args, write_domain, &eff, *span, write_core.as_ref().unwrap_or(&core));
+                            if defer_entry_writes {
+                                entry_writes.extend(self.ev_writes.drain(writes_start..));
+                            }
                             let subst = reading.ok_or_else(|| Error::at(
                                 a.span(), "this argument has no index reading (this function's result type mentions its argument)",
                             ))?;
@@ -1791,6 +1807,10 @@ impl Checker {
                         }
                     }
                 }
+                // Argument computations have already recorded their actual
+                // writes. This checked entry starts only after its using
+                // preconditions, and its own writes invalidate future uses.
+                self.ev_writes.extend(entry_writes);
                 // A returned function or data wrapper can retain arguments
                 // in a closure even when its visible type omits them. Apply
                 // the same borrowed-environment rule as an explicit lambda:
@@ -1854,6 +1874,7 @@ impl Checker {
                 if let Some(g) = &group {
                     s.discharge_group(g, &bty, *span)?;
                 }
+                let bty = s.numeric_contract_in_value_scope(bty, &env2, env);
                 Ok((wrap_lets(binds, bcore), bty))
             }),
             ast::Term::Letrec(decls, body, span) => self.in_let(*span, |s| {
@@ -1887,10 +1908,15 @@ impl Checker {
                         for conjunct in pred_conjuncts(&view.pred) {
                             let mut names = Vec::new();
                             let mut locals = Vec::new();
+                            let mut index_metas = Vec::new();
+                            let mut type_metas = Vec::new();
                             conjunct.free_vars(&mut names);
                             conjunct.local_values(&mut locals);
+                            conjunct.free_mvars(&mut index_metas);
+                            conjunct.visit_types(&mut |ty| ty.free_metas(&mut type_metas));
                             let visible = names.iter().all(|name| name == &view.binder || env.lookup(name).is_some())
-                                && self.values_in_scope(env, &locals);
+                                && self.values_in_scope(env, &locals)
+                                && index_metas.is_empty() && type_metas.is_empty();
                             if visible {
                                 kept = Some(match kept {
                                     None => conjunct.clone(),
@@ -1907,11 +1933,62 @@ impl Checker {
                         }
                     }
                 }
-                let (ecore, em) = self.isolate(|s| {
+                // In inference position, the first arm's range is not an
+                // expectation for the second arm. Join actual numeric results
+                // at their common parent-visible predicates instead.
+                let numeric_view = self.refine_view(&tty)
+                    .filter(|view| self.is_range_refinement(view));
+                let ((ecore, joined), em) = self.isolate(|s| {
                     s.in_branch(env, &reading, &BranchKey::Bool(false), cspan, |s, env| {
-                        s.check(env, els, &tty)
+                        let Some(first) = &numeric_view else {
+                            return Ok((s.check(env, els, &tty)?, tty.clone()));
+                        };
+                        let (core, actual) = s.infer(env, els)?;
+                        let actual = s.uni.zonk(&actual);
+                        let base = first.base.as_ref().expect("numeric range carrier");
+                        let joined = match s.refine_view(&actual) {
+                            Some(second) if s.is_range_refinement(&second) => {
+                                s.uni.unify(base, second.base.as_ref().expect("numeric range carrier"))
+                                    .map_err(|message| Error::at(els.span(), message))?;
+                                let predicate = second.pred.subst(
+                                    &second.binder, &ITerm::Var(first.binder.clone().into()),
+                                );
+                                let mut common = None;
+                                for conjunct in pred_conjuncts(&first.pred) {
+                                    if pred_entails_for_base(&predicate, &conjunct, false) {
+                                        common = Some(match common {
+                                            None => conjunct,
+                                            Some(previous) => PTerm::And(
+                                                Box::new(previous), Box::new(conjunct),
+                                            ),
+                                        });
+                                    }
+                                }
+                                match common {
+                                    Some(predicate) => Ty::Adt("refined".into(), vec![
+                                        Ty::Prp(Box::new(predicate)), base.clone(),
+                                    ]),
+                                    None => base.clone(),
+                                }
+                            }
+                            None if matches!(actual, Ty::Meta(_))
+                                || s.int_view(&actual).is_some_and(|(_, inner)| inner.is_none()) =>
+                            {
+                                // An unresolved literal retains its actual
+                                // pending literal and takes this carrier.
+                                base.clone()
+                            }
+                            _ => tty.clone(),
+                        };
+                        s.check_subsume(env, els, &actual, &joined)?;
+                        Ok((core, joined))
                     })
                 })?;
+                if numeric_view.is_some() {
+                    self.in_branch(env, &reading, &BranchKey::Bool(true), cspan, |s, env|
+                        s.check_subsume(env, then, &tty, &joined))?;
+                }
+                tty = joined;
                 self.merge_branches(vec![tm, em]);
                 Ok((
                     ECore::If(
@@ -2945,7 +3022,7 @@ impl Checker {
             ast::Term::Let(decls, body, span) => self.in_let(*span, |s| {
                 let mut env2 = env.clone();
                 let (binds, group) = s.elab_locals(&mut env2, decls, LocalForm::Plain)?;
-                let scoped = s.numeric_contract_in_value_scope(expected, env, &env2);
+                let scoped = s.numeric_contract_in_value_scope(expected.clone(), env, &env2);
                 let bcore = s.check(&mut env2, body, &scoped)?;
                 if let Some(g) = &group {
                     s.discharge_group(g, expected, *span)?;
@@ -2955,7 +3032,7 @@ impl Checker {
             ast::Term::Letrec(decls, body, span) => self.in_let(*span, |s| {
                 let mut env2 = env.clone();
                 let recursive = s.elab_letrec(&mut env2, decls)?;
-                let scoped = s.numeric_contract_in_value_scope(expected, env, &env2);
+                let scoped = s.numeric_contract_in_value_scope(expected.clone(), env, &env2);
                 let bcore = s.check(&mut env2, body, &scoped)?;
                 s.finish_recursive_bindings(recursive, bcore, expected, *span)
             }),
@@ -6961,6 +7038,12 @@ impl Checker {
         let mut captures = Vec::new();
         if matches!(function, ECore::Global(..))
             || self.collect_spawned_closure_captures(function, &mut captures, false) {
+            if let Some(source) = self.ev_callee_carrier(core) {
+                let derivation = self.ev_derivs[&source];
+                self.ev_derivs.entry(local).and_modify(|current| {
+                    if derivation.0 < current.0 { *current = derivation; }
+                }).or_insert(derivation);
+            }
             self.local_closure_captures.insert(local, captures);
         }
     }
@@ -13482,7 +13565,7 @@ impl Checker {
         }
         let body_type = if row.guard_locals.is_empty() { expected.clone() } else {
             let expected = self.row_result(&row.env, expected);
-            self.numeric_contract_in_value_scope(&expected, &row.env, &scope)
+            self.numeric_contract_in_value_scope(expected, &row.env, &scope)
         };
         let (body, passed) = self.isolate(|checker| {
             let facts = Self::branch_facts(&reading, &BranchKey::Bool(true));
@@ -20307,9 +20390,9 @@ impl Checker {
     // Numeric result contracts are scoped before a let introduces names.
     // Rebase their free value names to surviving aliases or internal local
     // identities; a replacement source spelling is never the old value.
-    fn numeric_contract_in_value_scope(&self, ty: &Ty, source: &Env, current: &Env) -> Ty {
-        if !self.int_view(&self.uni.zonk(ty)).is_some_and(|(_, refinement)| refinement.is_some()) { return ty.clone() }
-        let mut out = ty.clone(); let mut names = std::collections::BTreeSet::new(); let mut replacements = HashMap::new();
+    fn numeric_contract_in_value_scope(&self, ty: Ty, source: &Env, current: &Env) -> Ty {
+        if !self.int_view(&self.uni.zonk(&ty)).is_some_and(|(_, refinement)| refinement.is_some()) { return ty }
+        let mut out = ty; let mut names = std::collections::BTreeSet::new(); let mut replacements = HashMap::new();
         for (name, id, _) in source.locals.iter().rev() {
             if !names.insert(name.clone()) || current.lookup(name).map(|(active, _)| active) == Some(*id) { continue }
             let original = self.value_aliases.get(id).copied().unwrap_or(*id);

@@ -8272,7 +8272,7 @@ impl Checker {
         }
         // Index just the checked bodies. A reference to a declaration whose
         // body is still pending adds no path until that body is checked.
-        let names: Vec<_> = self.logical_refs.keys().collect();
+        let names: Vec<_> = self.logical_refs.keys().filter(|name| self.logical.contains(*name)).collect();
         let index: HashMap<_, _> = names.iter().enumerate().map(|(i, name)| (*name, i)).collect();
         let edges: Vec<Vec<_>> = names.iter().map(|name| {
             self.logical_refs[*name].iter().filter_map(|reference| index.get(reference).copied()).collect()
@@ -9413,7 +9413,16 @@ impl Checker {
             }
             return self.finish_fn(id.clone(), param_ids, body, None, None, true, meta, None);
         }
-        self.pending_refs.clear();
+        // Instance/default source spellings are not their checked unit ids.
+        // The tuple is storage for the exact id, not a lexical module lookup.
+        let (owner, member) = id.0.rsplit_once('.').ok_or_else(|| {
+            Error::plain("checked proof dependency caller has no defining global identity")
+        })?;
+        self.logical_refs.insert(
+            (owner.to_owned(), member.to_owned()),
+            std::mem::take(&mut self.pending_refs),
+        );
+        self.logical_refs_dirty = true;
         self.current_logical = None;
         if record_top {
             self.collect_top_bind(
@@ -26051,7 +26060,7 @@ fn check_program_multi_full_prepared_impl(
             }
             IN_ISOLATED_CHECK.with(|flag| flag.set(true));
             let _guard = IsolatedCheckGuard;
-            let res = check_program_multi_full_prepared_impl(
+            let res = check_program_multi_full_impl(
                 prelude,
                 &case_mods,
                 source_hashes,
@@ -26061,7 +26070,6 @@ fn check_program_multi_full_prepared_impl(
                 None,
                 None,
                 module_preludes,
-                false,
             )
             .map(|_| ());
             drop(_guard);
@@ -26081,7 +26089,7 @@ fn check_program_multi_full_prepared_impl(
             for m in &mutants {
                 IN_ISOLATED_CHECK.with(|flag| flag.set(true));
                 let _guard = IsolatedCheckGuard;
-                let res = check_program_multi_full_prepared_impl(
+                let res = check_program_multi_full_impl(
                     prelude,
                     &m.mutated_modules,
                     source_hashes,
@@ -26091,7 +26099,6 @@ fn check_program_multi_full_prepared_impl(
                     None,
                     None,
                     module_preludes,
-                    false,
                 );
                 drop(_guard);
                 if let Err(error) = &res {
@@ -26113,7 +26120,7 @@ fn check_program_multi_full_prepared_impl(
                     ) {
                         IN_ISOLATED_CHECK.with(|flag| flag.set(true));
                         let _eq_guard = IsolatedCheckGuard;
-                        if check_program_multi_full_prepared_impl(
+                        if check_program_multi_full_impl(
                             prelude,
                             &eq_mods,
                             source_hashes,
@@ -26123,7 +26130,6 @@ fn check_program_multi_full_prepared_impl(
                             None,
                             None,
                             module_preludes,
-                            false,
                         )
                         .is_ok()
                         {

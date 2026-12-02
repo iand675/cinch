@@ -119,6 +119,28 @@ and full scheme as well as the entire selected primitive plan and LLVM ABI.
 The bit-blaster cancels parity only through its actual XOR gate definitions;
 opaque atoms retain ordinary CNF. Both LRAT checkers reconstruct the versioned
 encoding, and evidence cache keys include that same encoding version.
+Inferred numeric conditionals join the predicates of their actual branch results,
+not the first branch's observation identity. Both branches still undergo the
+existing carrier/refinement checks; structural predicates and expected types
+keep their original checking path.
+Inferred numeric let results rebase private values through their actual local
+identities before joining; unresolved predicate metavariables are not retained
+as parent-visible facts.
+Saved refinements with an actual mutable-region footprint keep their original
+evidence epoch and use the same write invalidation as propositions. Predicates
+over immutable values remain ordinary persistent facts.
+A known checked runtime entry checks its preconditions before its own may-writes.
+Only exact, unambiguous emitted arity with pure preceding stages permits this
+ordering; nested argument writes and computed/effectful prefixes keep their
+actual earlier execution order.
+Copies of checked definitions retain captured evidence births and remap only
+their owned local identities. Byte-proof closures check those observations
+after strict argument evaluation, before each stage's own may-writes.
+Conditional byte carriers conservatively retain the oldest global byte epoch;
+this is not a way to combine independent mutable-region proofs.
+A computed prefix without an established returned-capture identity remains
+conservatively byte-dependent, even when its erased proof is not a runtime
+free variable; this is not a complete closure call-stage parity receipt.
 The native regression is not a self-hosted parity receipt: the same test must
 also run with a matched staged compiler and library/provider.
 

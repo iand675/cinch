@@ -304,7 +304,12 @@ module Cinch.MutationCore where
   preserves-effects :: CoreTerm -> CoreTerm -> Bool
   preserves-effects original candidate = case (core-effects original, core-effects candidate) of
     (URow UEnd, URow UEnd) -> True
-    other -> rewrite-term-equal [] original candidate
+    other -> case (original, candidate) of
+      (CIf sp ty before yes no, CIf candidate-sp candidate-ty after candidate-yes candidate-no) ->
+        (case (core-effects before, core-effects after) of
+          (URow UEnd, URow UEnd) -> rewrite-term-equal [] yes candidate-yes && rewrite-term-equal [] no candidate-no
+          other -> False)
+      other -> rewrite-term-equal [] original candidate
 
   -- After a law's using-bound names have been elaborated, resolve those
   -- dictionaries normally at the concrete carrier. Only the instance's

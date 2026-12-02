@@ -269,7 +269,9 @@ impl Checker {
     fn mutation_lift(&self, site: &MutationSite, sites: &[MutationSite], arena: &mut MutationArena, depth: usize) -> Result<ECore> {
         if depth > 256 { return Err(Error::at(site.source.span(), "typed mutation expression exceeds its depth budget")); }
         let ty = self.mutation_type(&site.ty, arena);
-        if !self.mutation_pure(&site.core, sites, 0) { return self.mutation_opaque(site, arena); }
+        if !self.mutation_pure(&site.core, sites, 0)
+            && !matches!(identity_let_value(&site.core), ECore::If(condition, _, _) if self.mutation_pure(condition, sites, 0))
+        { return self.mutation_opaque(site, arena); }
         if let Some(id) = site.global.clone().or_else(|| self.mutation_selected_global(&site.core)) {
             arena.globals.push((id.clone(), site.ty.clone(), site.source.clone()));
             return Ok(mutation_ctor("CGlobal", vec![ty, mutation_ctor("MkCoreSymbol", vec![self.string_const(&id.0)])]));
@@ -328,13 +330,59 @@ impl Checker {
                 let mut children = Vec::new();
                 for core in [&**condition, &yes.body, &no.body] {
                     let Some(child) = sites.iter().rev().find(|candidate| self.mutation_same_core(&candidate.core, core)) else { return self.mutation_opaque(site, arena) };
-                    children.push(self.mutation_lift(child, sites, arena, depth + 1)?);
+                    children.push(if self.mutation_pure(core, sites, 0) {
+                        self.mutation_lift(child, sites, arena, depth + 1)?
+                    } else { self.mutation_opaque(child, arena)? });
                 }
                 let mut fields = vec![ty]; fields.extend(children);
                 Ok(mutation_ctor("CIf", fields))
             }
             _ => self.mutation_opaque(site, arena),
         }
+    }
+
+    // Only the condition of an effectful conditional is replaceable. Branch
+    // values below are the original site-owned checked handles, not new bodies.
+    fn mutation_preserves_effects(&self, site: &MutationSite, original: &Value, candidate: &Value, sites: &[MutationSite]) -> bool {
+        if self.mutation_pure(&site.core, sites, 0) || matches!(law_value_eq(original, candidate), LawCmp::Equal) { return true; }
+        let (Ok(before), Ok(after)) = (mutation_fields(original, "CIf", 4), mutation_fields(candidate, "CIf", 4)) else { return false };
+        matches!(law_value_eq(&before[2], &after[2]), LawCmp::Equal)
+            && matches!(law_value_eq(&before[3], &after[3]), LawCmp::Equal)
+            && self.mutation_condition_pure(&before[1], sites, 0)
+            && self.mutation_condition_pure(&after[1], sites, 0)
+    }
+
+    // Called after decoding, which checks every constructor, type and call row.
+    // Opaque handles still need their actual retained evaluation checked here.
+    fn mutation_condition_pure(&self, expression: &Value, sites: &[MutationSite], depth: usize) -> bool {
+        if depth > 256 { return false; }
+        if let Ok(fields) = mutation_fields(expression, "COpaque", 2) {
+            let Ok(index) = mutation_index(&fields[1]) else { return false };
+            let handles = self.mutation_opaque_handles.borrow();
+            let Some((retained, _)) = handles.get(index) else { return false };
+            return self.mutation_pure(&retained.core, sites, depth + 1);
+        }
+        if let Ok(fields) = mutation_fields(expression, "CIf", 4) {
+            return fields[1..].iter().all(|child| self.mutation_condition_pure(child, sites, depth + 1));
+        }
+        if let Ok(fields) = mutation_fields(expression, "CCall", 3) {
+            if !self.mutation_condition_pure(&fields[1], sites, depth + 1) { return false; }
+            let mut arguments = &fields[2];
+            loop {
+                match arguments {
+                    Value::Adt { ctor, fields, .. } if ctor == "Data.Core.Nil" && fields.is_empty() => return true,
+                    Value::Adt { ctor, fields, .. } if ctor == "Data.Core.Cons" && fields.len() == 2 => {
+                        if !self.mutation_condition_pure(&fields[0], sites, depth + 1) { return false; }
+                        arguments = &fields[1];
+                    }
+                    _ => return false,
+                }
+            }
+        }
+        mutation_fields(expression, "CLocal", 2).is_ok()
+            || mutation_fields(expression, "CGlobal", 2).is_ok()
+            || mutation_fields(expression, "CInt", 2).is_ok()
+            || mutation_fields(expression, "CBool", 1).is_ok()
     }
 
     fn mutation_pure(&self, core: &ECore, sites: &[MutationSite], depth: usize) -> bool {
@@ -604,10 +652,10 @@ impl Checker {
                 for candidate in mutation_values(&candidates)? {
                     let fields = mutation_fields(candidate, "MkMutant", 2)?;
                     let label = mutation_string(&fields[0])?;
-                    if !self.mutation_pure(&site.core, &sites, 0) && !matches!(law_value_eq(&fields[1], &expression), LawCmp::Equal) {
+                    let (replacement, ty) = self.mutation_decode(&fields[1], site, &arena, 0)?;
+                    if !self.mutation_preserves_effects(site, &expression, &fields[1], &sites) {
                         return Err(Error::at(site.source.span(), "plugin cannot change evaluation of an effectful or opaque checked site"));
                     }
-                    let (replacement, ty) = self.mutation_decode(&fields[1], site, &arena, 0)?;
                     if ty != site.ty { return Err(Error::at(site.source.span(), "plugin candidate changes the selected site's checked type")); }
                     let mut candidate_modules = modules.to_vec();
                     let mut replaced = false;

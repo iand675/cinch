@@ -22,6 +22,13 @@ module Main where
   proof relay :: (left :: Bytes) -> (right :: Bytes) -> Eq (bytes-compare left right) 0 -> Eq (bytes-compare left right) 0
   proof relay left right h = h
 
+  write-first :: Bytes -> Unit
+  write-first buffer =
+    if 0 < bytes-len buffer then bytes-set-u8 buffer 0 7 else ()
+
+  keep-claim :: (Unit -> ByteClaim) -> (Unit -> ByteClaim)
+  keep-claim callback = callback
+
   main :: Int
   main = 0
 "#;
@@ -66,10 +73,32 @@ fn actual_unchanged_observers_and_historical_scalars_remain_valid() {
     let readAgain = bytes-compare left right in
     ByteClaim left right (by simp [h])
 
+  freshCaptured :: (left :: Bytes) -> (right :: Bytes) -> Eq (bytes-compare left right) 0 -> ByteClaim
+  freshCaptured left right h =
+    let later = \unit -> ByteClaim left right (by simp [h]) in
+    later ()
+
+  historicalCaptured :: (saved :: I64) -> Eq saved 0 -> Bytes -> ScalarClaim
+  historicalCaptured saved h buffer =
+    let later = \unit -> ScalarClaim saved (by simp [h]) in
+    let written = write-first buffer in
+    later ()
+
+  finishPrefix :: forall r. Unit ->{IO r} Int
+  finishPrefix unit = 0
+
+  proofPrefix :: forall r. (left :: Bytes) -> (right :: Bytes) -> Eq (bytes-compare left right) 0 -> Unit ->{IO r} (Unit ->{IO r} Int)
+  proofPrefix left right h unit =
+    let claim = ByteClaim left right (by simp [h]) in
+    finishPrefix
+
+  knownPrefix :: forall r. (left :: Bytes) -> (right :: Bytes) -> Eq (bytes-compare left right) 0 -> Unit ->{IO r} Int
+  knownPrefix left right h unit = proofPrefix left right h unit (write-first left)
+
   beforeWrite :: (left :: Bytes) -> (right :: Bytes) -> Eq (bytes-compare left right) 0 -> I64
   beforeWrite left right h =
     let claim = ByteClaim left right (by simp [h]) in
-    let written = bytes-set-u8 left 0 7 in
+    let written = write-first left in
     0
 
   savedScalar :: Bytes -> Bytes -> Option ScalarClaim
@@ -78,30 +107,30 @@ fn actual_unchanged_observers_and_historical_scalars_remain_valid() {
     case decide (saved == 0) of
       Yes h ->
         let alias = left in
-        let written = bytes-set-u8 alias 0 7 in
+        let written = write-first alias in
         Some (ScalarClaim saved (by simp [h]))
       No _ -> None
 
   identity :: (left :: Bytes) -> (right :: Bytes) -> Eq left right -> IdentityClaim
   identity left right h =
-    let written = bytes-set-u8 left 0 7 in
+    let written = write-first left in
     IdentityClaim left right (by simp [h])
 
   freshObservation :: Bytes -> Bytes -> Option ByteClaim
   freshObservation left right =
-    let written = bytes-set-u8 left 0 7 in
+    let written = write-first left in
     case decide (bytes-compare left right == 0) of
       Yes h -> Some (ByteClaim left right (by simp [h]))
       No _ -> None
 
   freshDelayed :: Bytes -> Bytes -> Option ByteClaim
   freshDelayed left right =
-    let later :: Unit -> Option ByteClaim; later () =
-      case decide (bytes-compare left right == 0) of
-        Yes h -> Some (ByteClaim left right (by simp [h]))
-        No _ -> None
+    let later = \unit ->
+          case decide (bytes-compare left right == 0) of
+            Yes h -> Some (ByteClaim left right (by simp [h]))
+            No _ -> None
     in
-    let written = bytes-set-u8 left 0 7 in
+    let written = write-first left in
     later ()
 "#);
         check_sources(&program, "Main.cinch").unwrap_or_else(|error|
@@ -114,13 +143,18 @@ fn actual_source_proofs_cannot_cross_byte_write_epochs() {
     on_compiler_stack(|| {
         let signature = "  stale :: (left :: Bytes) -> (right :: Bytes) -> Eq (bytes-compare left right) 0 -> ByteClaim\n";
         let cases = [
-            ("mutation", "  stale left right h =\n    let written = bytes-set-u8 left 0 7 in\n    ByteClaim left right (by simp [h])\n"),
-            ("possible-alias", "  stale left right h =\n    let alias = right in\n    let written = bytes-set-u8 alias 0 7 in\n    ByteClaim left right (by simp [h])\n"),
-            ("proof-let-before-write", "  stale left right h =\n    let copied = h in\n    let written = bytes-set-u8 left 0 7 in\n    ByteClaim left right (by simp [copied])\n"),
-            ("proof-let-after-write", "  stale left right h =\n    let written = bytes-set-u8 left 0 7 in\n    let copied = h in\n    ByteClaim left right (by simp [copied])\n"),
-            ("callee", "  stale left right h =\n    let written = bytes-set-u8 left 0 7 in\n    ByteClaim left right (relay left right h)\n"),
-            ("returned-proof", "  stale left right h =\n    let captured = ByteClaim left right h in\n    let written = bytes-set-u8 left 0 7 in\n    case captured of\n      ByteClaim oldLeft oldRight oldProof -> ByteClaim oldLeft oldRight (by simp [oldProof])\n"),
-            ("delayed-callee", "  stale left right h =\n    let later :: Unit -> ByteClaim; later () = ByteClaim left right (by simp [h]) in\n    let written = bytes-set-u8 left 0 7 in\n    later ()\n"),
+            ("mutation", "  stale left right h =\n    let written = write-first left in\n    ByteClaim left right (by simp [h])\n"),
+            ("possible-alias", "  stale left right h =\n    let alias = right in\n    let written = write-first alias in\n    ByteClaim left right (by simp [h])\n"),
+            ("proof-let-before-write", "  stale left right h =\n    let copied = h in\n    let written = write-first left in\n    ByteClaim left right (by simp [copied])\n"),
+            ("proof-let-after-write", "  stale left right h =\n    let written = write-first left in\n    let copied = h in\n    ByteClaim left right (by simp [copied])\n"),
+            ("callee", "  stale left right h =\n    let written = write-first left in\n    ByteClaim left right (relay left right h)\n"),
+            ("returned-proof", "  stale left right h =\n    let captured = ByteClaim left right h in\n    let written = write-first left in\n    case captured of\n      ByteClaim oldLeft oldRight oldProof -> ByteClaim oldLeft oldRight (by simp [oldProof])\n"),
+            ("delayed-callee", "  stale left right h =\n    let later = \\unit -> ByteClaim left right (by simp [h]) in\n    let written = write-first left in\n    later ()\n"),
+            ("monomorphic-delayed-callee", "  stale left right h =\n    let later :: Unit -> ByteClaim; later unit = ByteClaim left right (by simp [h]) in\n    let written = write-first left in\n    later ()\n"),
+            ("delayed-callee-alias", "  stale left right h =\n    let later = \\unit -> ByteClaim left right (by simp [h]) in\n    let alias = later in\n    let written = write-first left in\n    alias ()\n"),
+            ("conditional-delayed-callee", "  stale left right h =\n    let later = if True then (\\unit -> ByteClaim left right (by simp [h])) else (\\unit -> ByteClaim left right (by simp [h])) in\n    let written = write-first left in\n    later ()\n"),
+            ("returned-delayed-callee", "  stale left right h =\n    let later = \\unit -> ByteClaim left right (by simp [h]) in\n    let returned = keep-claim later in\n    let written = write-first left in\n    returned ()\n"),
+            ("argument-writes-captured-callee", "  stale left right h =\n    let later = \\unit -> ByteClaim left right (by simp [h]) in\n    later (write-first left)\n"),
         ];
         for (name, body) in cases {
             let program = source(&format!("{signature}{body}"));
@@ -146,7 +180,7 @@ fn actual_checked_branch_observation_is_not_a_postwrite_axiom() {
   staleBranch :: Bytes -> Bytes -> Option ByteClaim
   staleBranch left right = case decide (bytes-compare left right == 0) of
     Yes h ->
-      let written = bytes-set-u8 left 0 7 in
+      let written = write-first left in
       Some (ByteClaim left right (by simp [h]))
     No _ -> None
 "#);
@@ -208,7 +242,7 @@ fn source_refined_content_return_keeps_its_capture_epoch() {
   staleRefinement :: (reference :: Bytes) -> (value :: refined (bytes-compare out reference == 0) Bytes) -> refined (bytes-compare out reference == 0) Bytes
   staleRefinement reference value =
     let alias = unrefine value in
-    let written = bytes-set-u8 alias 0 7 in
+    let written = write-first alias in
     value
 "#);
         let error = check_sources(&program, "Main.cinch")

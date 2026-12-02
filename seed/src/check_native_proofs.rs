@@ -228,18 +228,8 @@ impl Checker {
         }
     }
 
-    fn record_ev_callee_use(&self, core: &ECore, span: ast::Span) {
-        match core {
-            ECore::Var(local) => {
-                let local = self.value_aliases.get(local).copied().unwrap_or(*local);
-                self.record_ev_carrier_use(local, span);
-            }
-            ECore::Let(local, _, body) => {
-                if self.ev_derivs.contains_key(local) { self.record_ev_carrier_use(*local, span); }
-                else { self.record_ev_callee_use(body, span); }
-            }
-            _ => {}
-        }
+    fn ev_callee_carrier(&self, core: &ECore) -> Option<LocalId> {
+        self.ev_carrier_local(core, true)
     }
 
     /// Only actual uses of an outer observation are captured. A proof first

@@ -6481,13 +6481,12 @@ impl Checker {
         if !self.obligations.contains_key(&l) {
             self.register_obligation(l, name, mult, scheme.ty.clone(), span);
         }
-        // Evidence invalidation over mutable state: a `Prop`-typed binder
-        // is an evidence item. Record where it was derived (the write-log
-        // length right now) so a later write to a location it reads can
-        // name this derivation site when the item goes stale.
+        // A proposition or returned refinement that observes mutable state
+        // keeps its actual derivation epoch. Re-reading a saved scalar's type
+        // must not turn a region-dependent predicate into a fresh fact.
         let binding_ty = self.uni.zonk(&scheme.ty);
         let live_refinement = self.refine_view(&binding_ty)
-            .is_some_and(|view| self.ev_prop_observes_bytes(&view.pred, env));
+            .is_some_and(|view| !self.ev_footprint(&view.pred, env).0.is_empty());
         let function = matches!(binding_ty, Ty::Fun(..) | Ty::Pi { .. });
         let original = self.value_aliases.get(&l).unwrap_or(&l);
         let known_closure = self.local_closure_captures.contains_key(original);
@@ -6512,19 +6511,37 @@ impl Checker {
         }
     }
 
-    fn ev_carrier_derivation(&self, core: &ECore) -> Option<(usize, ast::Span)> {
+    fn ev_carrier_local(&self, core: &ECore, byte_branches: bool) -> Option<LocalId> {
+        let oldest = |left: Option<LocalId>, right: Option<LocalId>| match (left, right) {
+            (Some(left), Some(right)) =>
+                Some(if self.ev_derivs[&left].0 <= self.ev_derivs[&right].0 { left } else { right }),
+            (left, right) => left.or(right),
+        };
         match core {
             ECore::Var(local) => {
-                let local = self.value_aliases.get(local).unwrap_or(local);
-                self.ev_derivs.get(local).copied()
+                let local = self.value_aliases.get(local).copied().unwrap_or(*local);
+                self.ev_derivs.contains_key(&local).then_some(local)
             }
-            ECore::Let(local, _, body) => self.ev_derivs.get(local).copied()
-                .or_else(|| self.ev_carrier_derivation(body)),
+            ECore::Let(local, _, body) => self.ev_derivs.contains_key(local).then_some(*local)
+                .or_else(|| self.ev_carrier_local(body, byte_branches)),
             ECore::App(head, arguments) => std::iter::once(&**head).chain(arguments)
-                .filter_map(|argument| self.ev_carrier_derivation(argument))
-                .min_by_key(|(epoch, _)| *epoch),
+                .filter_map(|argument| self.ev_carrier_local(argument, byte_branches))
+                .fold(None, |left, right| oldest(left, Some(right))),
+            // Only the global byte epoch can conservatively merge branch
+            // carriers this way; independent region evidence keeps its
+            // existing derivation path.
+            ECore::If(condition, yes, no) if byte_branches =>
+                oldest(self.ev_carrier_local(condition, true),
+                    oldest(self.ev_carrier_local(&yes.body, true), self.ev_carrier_local(&no.body, true))),
+            ECore::Case { scrut, alts } if byte_branches => alts.iter()
+                .filter_map(|alt| self.ev_carrier_local(&alt.body, true))
+                .fold(self.ev_carrier_local(scrut, true), |left, right| oldest(left, Some(right))),
             _ => None,
         }
+    }
+
+    fn ev_carrier_derivation(&self, core: &ECore) -> Option<(usize, ast::Span)> {
+        self.ev_carrier_local(core, false).map(|local| self.ev_derivs[&local])
     }
 
     /// No metadata is allocated for ordinary data or immutable scalar lets.
@@ -6855,7 +6872,7 @@ impl Checker {
                         let fact = rv.pred.subst(&rv.binder, &ITerm::Var(name.clone().into()));
                         let fact = fact.subst_local_values(&out.visible_values);
                         let (footprint, _) = self.ev_footprint(&fact, env);
-                        if footprint.iter().any(|location| Self::native_live_byte_location(location)) {
+                        if !footprint.is_empty() {
                             out.items.push((format!("%refinement:{name}"), fact, *local, footprint));
                         } else {
                             out.refined.push(fact);
@@ -7293,6 +7310,39 @@ impl Checker {
             }
         }
         Ok(())
+    }
+
+    /// Only an already checked, exactly saturated runtime entry can move its
+    /// own may-writes past entry preconditions. A type's arrow count alone is
+    /// not an execution-stage authority, especially for computed prefixes.
+    fn checked_runtime_entry(&self, callee: &ECore, ty: &Ty, supplied: usize) -> bool {
+        let ECore::Global(id, _) = callee else { return false };
+        if supplied == 0 { return false; }
+        let mut cursor = ty;
+        let mut may_write = false;
+        for position in 0..supplied {
+            let (dom, mult, eff, cod) = match cursor {
+                Ty::Fun(dom, mult, eff, cod) => (&**dom, mult, eff, &**cod),
+                Ty::Pi { dom, mult, eff, cod, .. } => (&**dom, mult, eff, &**cod),
+                _ => return false,
+            };
+            if *mult == Mult::Zero
+                || matches!(dom, Ty::Prp(_) | Ty::Sort(_) | Ty::Meta(_) | Ty::Forall(_) | Ty::Qual(..)) {
+                return false;
+            }
+            may_write |= matches!(dom, Ty::Mut(..));
+            let effects = self.uni.resolve_row(eff);
+            if position + 1 < supplied {
+                if !effects.is_pure() { return false; }
+            } else {
+                may_write |= !effects.is_pure();
+            }
+            cursor = cod;
+        }
+        if !may_write { return false; }
+        let Some(unit) = self.fns.iter().find(|unit| unit.id == *id) else { return false };
+        unit.arity() == supplied
+            && unit.prim.is_none() && unit.ctor.is_none() && !unit.meta.prim_body
     }
 
     /// Record the writes a call can perform (evidence invalidation over
@@ -15240,6 +15290,18 @@ impl Checker {
             if let Some(class) = self.local_cls.get(&old).copied() { self.local_cls.insert(new, class); }
             if let Some(origin) = self.local_origin.get(&old).copied() { self.local_origin.insert(new, origin); }
             locals.insert(old, new);
+        }
+        // Fresh code binders keep the observation they actually captured;
+        // copying a checked definition is not a new proof derivation.
+        for (old, new) in &locals {
+            if let Some(derivation) = self.ev_derivs.get(old).copied() {
+                self.ev_derivs.insert(*new, derivation);
+            }
+            if let Some(values) = self.proof_value_scopes.get(old) {
+                let values = values.iter().map(|(name, local)|
+                    (name.clone(), locals.get(local).copied().unwrap_or(*local))).collect();
+                self.proof_value_scopes.insert(*new, values);
+            }
         }
         let originals: Vec<_> = self.wants.iter().filter(|want| parts.wants.contains(&want.id)).cloned().collect();
         let mut deferred = CopyDeferred::default();

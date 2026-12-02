@@ -216,6 +216,43 @@ module LawTarget where
     assert_eq!(count(&report(&bad), "survived"), 1, "Choice's evidence must not certify Other's left projection");
 }
 
+fn carrier_law_assumption_fixture(tag: &str, witness: &str, declarations: &str) -> Fixture {
+    let original = "    (<>) a b = case a of Low -> b; High -> High";
+    assert_eq!(CARRIER_DECLARATIONS.matches(original).count(), 1);
+    let body = format!("    (<>) a b = case MkLawMark ({witness}) of\n      MkLawMark _ -> case a of Low -> b; High -> High");
+    let source = format!("{}\n  data LawMark where\n    MkLawMark :: Eq Low High -> LawMark\n{declarations}\nmodule LawTarget where\n  main :: Unit -> Int\n  main _ = 0\n", CARRIER_DECLARATIONS.replace(original, &body));
+    Fixture::new(tag, &source)
+}
+
+#[test]
+fn selected_proof_todo_is_not_finite_carrier_law_evidence() {
+    let fixture = carrier_law_assumption_fixture("typed-law-selected-todo", "by todo \"not a universal law proof\"", "");
+    let output = fixture.mutate(&["--fn", "CarrierLaws.certified", "--mutators", "CarrierLaws.law-sensitive-swap"]);
+    assert!(!output.status.success(), "{}", output_text(&output));
+    let report = report(&output);
+    assert_eq!(count(&report, "total"), 1, "assumed evidence must not remove the checked swap");
+    assert_eq!(count(&report, "survived"), 1);
+}
+
+#[test]
+fn named_proof_todo_is_not_finite_carrier_law_evidence() {
+    let fixture = carrier_law_assumption_fixture("typed-law-named-todo", "pending-proof", "  proof pending-proof :: Eq Low High\n  proof pending-proof = by todo \"explicitly assumed, not verified\"");
+    let output = fixture.mutate(&["--fn", "CarrierLaws.certified", "--mutators", "CarrierLaws.law-sensitive-swap"]);
+    assert!(!output.status.success(), "{}", output_text(&output));
+    let report = report(&output);
+    assert_eq!(count(&report, "total"), 1, "resolved erased proof dependencies retain their assumed status");
+    assert_eq!(count(&report, "survived"), 1);
+}
+
+#[test]
+fn unrelated_proof_todo_does_not_suppress_finite_carrier_law() {
+    let source = format!("{CARRIER_DECLARATIONS}\n  proof unrelated :: Eq Low High\n  proof unrelated = by todo \"not used by the selected dictionary\"\nmodule LawTarget where\n  main :: Unit -> Int\n  main _ = 0\n");
+    let fixture = Fixture::new("typed-law-unrelated-todo", &source);
+    let output = fixture.mutate(&["--fn", "CarrierLaws.certified", "--mutators", "CarrierLaws.law-sensitive-swap"]);
+    assert!(output.status.success(), "{}", output_text(&output));
+    assert_eq!(count(&report(&output), "total"), 0, "an unrelated assumed proof is not a blanket law ban");
+}
+
 #[test]
 fn bounded_samples_of_an_unbounded_carrier_never_become_equivalence_evidence() {
     let fixture = Fixture::new("typed-law-unbounded", r#"
@@ -344,6 +381,83 @@ module InvalidCandidate where
         let text = output_text(&result);
         assert!(!text.contains("\"killed\":1"), "invalid candidate was fabricated as killed: {text}");
         assert!(text.to_lowercase().contains(expected), "{tag}: {text}");
+    }
+}
+
+#[test]
+fn effectful_conditional_branch_and_condition_replacements_are_not_counted_killed() {
+    for (tag, replacement) in [
+        ("branch-swap", "CIf ty condition no yes"),
+        ("effectful-condition", "CIf ty no yes no"),
+    ] {
+        let source = format!(r#"
+module UnsafeConditional where
+  import Data.Bool
+  import Data.List
+  import Effect.Test.Mutate
+  #[mutator]
+  unsafe :: MutateCtx -> CoreExpr -> List Mutant
+  unsafe _ expression = case expression of
+    CIf ty condition yes no -> [mutant "must retain the actual checked effect branches" ({replacement})]
+    _ -> []
+module ConditionalTarget where
+  import Data.Bool
+  import UnsafeConditional
+  loop :: Bool ->{{Diverge}} Bool
+  loop condition = if condition then True else loop True
+  main :: Unit -> Int
+  main _ = 0
+"#);
+        let fixture = Fixture::new(&format!("typed-effectful-{tag}"), &source);
+        let result = fixture.mutate(&["--fn", "ConditionalTarget.loop", "--mutators", "UnsafeConditional.unsafe"]);
+        let text = output_text(&result);
+        assert!(!result.status.success(), "{text}");
+        assert!(text.contains("plugin cannot change evaluation of an effectful or opaque checked site")
+            || text.contains("mutator changes strict effect evaluation"), "{text}");
+        assert!(!text.contains("\"killed\":"), "unsupported effects must not produce a mutation score: {text}");
+    }
+}
+
+#[test]
+fn effectful_global_and_local_condition_calls_are_not_counted_killed() {
+    for (tag, head) in [("global", "core-value probe"), ("local", "callback")] {
+        let source = format!(r#"
+module UnsafeConditionalCall where
+  import Data.Bool
+  import Data.List
+  import Data.Machine
+  import Effect.Test.Mutate
+  export unsafe, probe, keep
+  foreign import ccall "getpid" get-pid :: Unit ->{{IO}} I32
+  probe :: Bool ->{{IO}} Bool
+  probe flag = let pid = get-pid () in flag
+  keep :: (Bool ->{{IO}} Bool) -> Bool
+  keep _ = True
+  #[mutator]
+  unsafe :: MutateCtx -> CoreExpr -> List Mutant
+  unsafe _ expression = case expression of
+    CIf ty (CCall _ _ [callback]) yes no ->
+      [mutant "condition must not invoke an effectful function value"
+        (CIf ty (CCall CTBool ({head}) [CBool True]) yes no)]
+    _ -> []
+module ConditionalCallTarget where
+  import Data.Bool
+  import UnsafeConditionalCall
+  subject :: (Bool ->{{IO}} Bool) ->{{IO}} Bool
+  subject callback = if keep callback then probe True else False
+  main :: Unit -> Int
+  main _ = 0
+"#);
+        let fixture = Fixture::new(&format!("typed-effectful-condition-call-{tag}"), &source);
+        fixture.check().unwrap_or_else(|error| panic!("{tag} baseline must typecheck: {error}"));
+        let result = fixture.mutate(&["--fn", "ConditionalCallTarget.subject", "--mutators", "UnsafeConditionalCall.unsafe"]);
+        let text = output_text(&result);
+        assert!(!result.status.success(), "{tag}: {text}");
+        assert!(text.contains("plugin candidate introduces an effectful call into a pure checked site")
+            || text.contains("plugin cannot change evaluation of an effectful or opaque checked site")
+            || text.contains("mutator changes strict effect evaluation"), "{tag}: {text}");
+        assert!(!text.contains("\"killed\":") && !text.contains("\"total\":"),
+            "unsupported {tag} call must not produce a mutation score: {text}");
     }
 }
 

@@ -349,6 +349,7 @@ fn check_mutations_and_language_level_mutator_plugins_verify_and_catch_gaps() {
 module TightKernel where
   import Data.Bool
   import Data.Machine
+  import Effect.Test.Mutate (flip-comparison, flip-boolean-branch)
 
   #[check_mutations(mutators = [flip-comparison, flip-boolean-branch])]
   is-valid-code :: U8 -> U8
@@ -376,6 +377,7 @@ module TightKernel where
 module WeakKernel where
   import Data.Bool
   import Data.Machine
+  import Effect.Test.Mutate (flip-boolean-branch)
 
   #[check_mutations(mutators = [flip-boolean-branch])]
   is-valid-code :: U8 -> U8
@@ -496,6 +498,7 @@ fn cinch_mutate_cli_verify_and_tests_schemata_work_end_to_end() {
 module VerifyTarget where
   import Data.Bool
   import Data.Machine
+  import Effect.Test.Mutate (flip-comparison, flip-boolean-branch)
 
   #[check_mutations(mutators = [flip-comparison, flip-boolean-branch])]
   gate :: U8 -> U8
@@ -536,6 +539,7 @@ module VerifyTarget where
 module RuntimeSchemataTarget where
   import Data.Bool
   import Data.Machine
+  import Effect.Test.Mutate (flip-comparison, flip-boolean-branch)
 
   clamp-flag :: U8 -> U8
   clamp-flag x = if eq-u8 x 1 then 1 else 0
@@ -608,8 +612,10 @@ module DomainPlugins where
   #[mutator]
   flip-colour :: MutateCtx -> CoreExpr -> List Mutant
   flip-colour = mutate-values decode-colour encode-colour
+  colour-reflexive :: Colour -> Bool
+  colour-reflexive colour = colour == colour
   colour-law :: Unit -> Bool
-  colour-law _ = case prop-check-perturbed (\colour -> colour == colour) of Ok _ -> True; Err _ -> False
+  colour-law _ = case prop-check-perturbed colour-reflexive of Ok _ -> True; Err _ -> False
 module PluginTarget where
   import Data.Bool
   import DomainPlugins (Colour, Red, Blue)
@@ -641,6 +647,7 @@ module PluginTarget where
 module TimeoutTarget where
   import Data.Bool
   import Data.Machine
+  import Effect.Test.Mutate (flip-boolean-branch)
   countdown :: U8 ->{Diverge} U8
   countdown n = if eq-u8 n 0 then 0 else countdown (wrapping-sub-u8 n 1)
   main :: Unit ->{Diverge} Int
