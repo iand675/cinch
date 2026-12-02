@@ -90,6 +90,11 @@
       "embedded": true
     },
     {
+      "name": "Prim.Wide",
+      "path": "Prim/Wide.cinch",
+      "embedded": true
+    },
+    {
       "name": "Data.Bytes",
       "path": "Data/Bytes.cinch",
       "embedded": true
@@ -102,11 +107,6 @@
     {
       "name": "Data.Map",
       "path": "Data/Map.cinch",
-      "embedded": true
-    },
-    {
-      "name": "Prim.Wide",
-      "path": "Prim/Wide.cinch",
       "embedded": true
     },
     {
@@ -395,10 +395,10 @@
     "Data.Char",
     "Data.Bool",
     "Data.Machine",
+    "Prim.Wide",
     "Data.Bytes",
     "Data.BytesBuilder",
     "Data.Map",
-    "Prim.Wide",
     "Data.String",
     "Data.Json",
     "Data.Producer",

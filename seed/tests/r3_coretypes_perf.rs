@@ -189,6 +189,7 @@ fn r3_bytes_wyhash_and_linear_builders() {
 fn r3_text_scan_simd_and_linear_transforms() {
     let main = r#"module Main where
   import Data.Bool
+  import Data.Bytes
   import Data.Char
   import Data.List
   import Data.Nat
@@ -268,6 +269,36 @@ fn r3_text_scan_simd_and_linear_transforms() {
     && same-str (string-take 4 chunk) "caf\u{e9}"
     && same-str (string-drop 5 chunk) "\u{03b1}\u{03b2}\u{03b3} \u{1f600} "
 
+  -- Exercise scalar offsets at every alignment around SIMD and scalar fringes.
+  check-search-offsets :: Nat -> Bool
+  check-search-offsets n =
+    if n > 80 then True
+    else
+      let prefix = string-concat (string-repeat n "a") "\u{e9}\u{20ac}\u{1f600}" in
+      let hay = string-concat prefix "::\u{1f642}::\u{1f642}\u{0}" in
+      opt-is (string-index-of "::\u{1f642}" hay) (n + 3)
+      && opt-is (string-char-index-of '\u{1f642}' hay) (n + 5)
+      && opt-is (string-char-index-of '\u{0}' hay) (n + 9)
+      && string-contains "\u{20ac}\u{1f600}::" hay
+      && not (string-contains "\u{20ac}\u{1f642}" hay)
+      && string-starts-with prefix hay
+      && string-ends-with "\u{1f642}\u{0}" hay
+      && check-search-offsets (n + 1)
+
+  check-search-backing :: Bool
+  check-search-backing =
+    let raw = string-to-bytes "abcabc" in
+    if 0 < bytes-len raw then
+      let changed = bytes-set-u8 raw 0 120 in
+      case string-from-bytes raw of
+        None -> False
+        Some independent ->
+          string-starts-with "xbc" independent
+          && string-starts-with "abc" "abcabc"
+          && opt-is (string-index-of "abc" "abcabc") 0
+          && opt-is (string-index-of "abc" independent) 3
+    else False
+
   -- Direct byte slicing: split-on, lines, words, strip, chomp, chop
   check-slicing :: Bool
   check-slicing =
@@ -312,7 +343,9 @@ fn r3_text_scan_simd_and_linear_transforms() {
     let c2 = if check-utf8-indices then 0 else 2 in
     let c3 = if check-slicing then 0 else 4 in
     let c4 = if check-linear-transforms then 0 else 8 in
-    c1 + c2 + c3 + c4
+    let c5 = if check-search-offsets 0 then 0 else 16 in
+    let c6 = if check-search-backing then 0 else 32 in
+    c1 + c2 + c3 + c4 + c5 + c6
 "#;
     build_and_run_leak_checked("r3_text_scan", &[("Main.cinch", main)], "8M");
 }
