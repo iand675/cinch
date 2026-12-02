@@ -14,7 +14,7 @@ module Cinch.NativeMutation where
   import Data.Nat (nat-to-int)
   import Text.Lex (Span)
 
-  export native-expansion, native-expansion-partition, native-root-requested, native-declaration-names
+  export native-expansion, native-expansion-partition, native-proof-expansion-partition, native-root-requested, native-declaration-names
   export native-mutation-targets, native-definition-roots
   export native-core-demands
   export native-materialized-type-contracts
@@ -40,7 +40,7 @@ module Cinch.NativeMutation where
     other -> []
   referenced-primitives :: (String -> Bool) -> Json -> List String
   referenced-primitives used rows = case rows of
-    JArr (JArr (JStr "DPrim") (JArr (JStr name) syntax)) rest ->
+    JArr (JArr (JStr "DPrim") (JArr (JStr name) (JArr ty (JArr JNull (JArr bodies JArrEnd))))) rest ->
       (if used name then [name] else []) <> referenced-primitives used rest
     JArr other rest -> referenced-primitives used rest
     other -> []
@@ -94,12 +94,13 @@ module Cinch.NativeMutation where
   declaration-index :: List Decl -> HashMap String (List Decl) -> HashMap String (List Decl)
   declaration-index declarations index = case declarations of
     [] -> index
-    declaration : rest -> declaration-index rest (index-names (native-declaration-names declaration) declaration index)
-  index-names :: List String -> Decl -> HashMap String (List Decl) -> HashMap String (List Decl)
-  index-names names declaration index = case names of
+    declaration : rest -> declaration-index rest (index-names (native-declaration-names declaration) declaration hash-map-empty index)
+  index-names :: List String -> Decl -> HashMap String Bool -> HashMap String (List Decl) -> HashMap String (List Decl)
+  index-names names declaration seen index = case names of
     [] -> index
-    name : rest -> let previous = case hash-map-lookup name index of Some rows -> rows; None -> [] in
-      index-names rest declaration (hash-map-insert name (previous <> [declaration]) index)
+    name : rest -> if present name seen then index-names rest declaration seen index else
+      let previous = case hash-map-lookup name index of Some rows -> rows; None -> [] in
+      index-names rest declaration (hash-map-insert name True seen) (hash-map-insert name (previous <> [declaration]) index)
   bool-index :: List String -> HashMap String Bool -> HashMap String Bool
   bool-index names index = case names of [] -> index; name : rest -> bool-index rest (hash-map-insert name True index)
   present :: forall a. String -> HashMap String a -> Bool
@@ -117,12 +118,19 @@ module Cinch.NativeMutation where
   native-concat-map function values = case values of [] -> []; value : rest -> function value <> native-concat-map function rest
   native-pool :: List Decl -> Result (List Diagnostic) NativePool
   native-pool declarations = native-pool-from declarations [] hash-map-empty hash-map-empty hash-map-empty hash-map-empty
+  portable-native-declarations :: List Decl -> List Decl
+  portable-native-declarations declarations = case declarations of
+    [] -> []
+    DPrim sp name syntax (Some specification) bodies : rest -> portable-native-declarations rest
+    declaration : rest -> declaration : portable-native-declarations rest
   native-pool-from :: List Decl -> List Decl -> HashMap String Json -> HashMap String Bool -> HashMap String Json -> HashMap String Json -> Result (List Diagnostic) NativePool
   native-pool-from declarations bodies contracts unsupported types headers = case declarations of
     [] -> Ok (NativePool bodies contracts unsupported types headers)
     DInterface sp name hash doc : rest -> case native-source-closure sp doc of
       Err message -> Err [Diagnostic "bootstrap.mutate" sp message]
-      Ok source -> native-pool-from rest (bodies <> source)
+      Ok raw-source ->
+        let source = portable-native-declarations raw-source in
+        native-pool-from rest (bodies <> source)
         (instance-contracts source (field "instances" (field "exports" doc)) (primitive-contracts name source (field "values" (field "exports" doc)) (binding-contracts (native-source-bindings doc) contracts)))
         (bool-index (native-source-unsupported doc) unsupported) (native-type-authority source (field "types" (field "exports" doc)) types)
         (native-header-contracts name source (field "exports" doc) headers)
@@ -321,6 +329,22 @@ module Cinch.NativeMutation where
     [] -> False
     DExternal sp symbol category syntax metadata : rest -> (name == symbol && category /= "type" && category /= "native-contract") || competing-value-header name rest
     other : rest -> competing-value-header name rest
+  -- A complete defining class/signature in an admitted interface is class
+  -- header metadata, not an absent portable runtime body. A competing value
+  -- header still demands its own implementation.
+  admitted-signature-header :: String -> List Decl -> Bool
+  admitted-signature-header name declarations =
+    if competing-value-header name declarations then False
+    else defining-signature-header (canonical name) declarations
+  defining-signature-header :: String -> List Decl -> Bool
+  defining-signature-header identity declarations = case declarations of
+    [] -> False
+    DInterface sp home hash doc : rest -> (case nominal-contract identity (field "signatures" (field "exports" doc)) of
+      Some declared -> (case field "name" declared of
+          JStr local -> home <> "." <> local == identity
+          other -> False)
+      None -> False) || defining-signature-header identity rest
+    other : rest -> defining-signature-header identity rest
   refinement-external-header :: String -> List Decl -> List Decl -> Bool
   refinement-external-header name pending declarations = case pending of
     [] -> False
@@ -570,6 +594,35 @@ module Cinch.NativeMutation where
               case contract-declarations pool added of
                 Err errors -> Err errors
                 Ok contracts -> Ok (added <> contracts <> native-type-claims pool added <> native-value-claims pool added <> [requested], retained, retired, roots <> dependencies, case added of [] -> False; other -> True)
+  native-proof-roots-supported :: (Decl -> List String) -> List Decl -> List Decl -> NativePool -> HashMap String (List Decl) -> HashMap String (List Decl) -> List String -> List String
+  native-proof-roots-supported references original retained pool source portable candidates = case candidates of
+    [] -> []
+    root : rest -> case demand-native references original retained pool source portable [root] hash-map-empty [] [] of
+      Ok (added, dependencies) -> case contract-declarations pool added of
+        Ok _ -> root : native-proof-roots-supported references original retained pool source portable rest
+        Err _ -> native-proof-roots-supported references original retained pool source portable rest
+      Err _ -> native-proof-roots-supported references original retained pool source portable rest
+  native-proof-expansion-partition :: (Decl -> Decl) -> (String -> Bool) -> (Decl -> List String) -> List Decl -> List String -> Result (List Diagnostic) (List Decl, List Decl, List Decl, List String, Bool)
+  native-proof-expansion-partition source-view used references declarations explicit =
+    let viewed = map source-view declarations in
+    case explicit of
+      [] -> Ok ([], declarations, [], [], False)
+      other -> case native-pool viewed of
+        Err errors -> Err errors
+        Ok pool -> let source = declaration-index viewed hash-map-empty in
+          let portable = declaration-index (pool.declarations) hash-map-empty in
+          let roots = native-proof-roots-supported references viewed declarations pool source portable explicit in
+          case roots of
+            [] -> Ok ([], declarations, [], [], False)
+            selected -> case demand-native references viewed declarations pool source portable selected hash-map-empty [] [] of
+              Err errors -> Err errors
+              Ok (added, dependencies) ->
+                let owned = bool-index (native-concat-map native-declaration-names added) hash-map-empty in
+                let (retained, retired) = native-retention owned declarations in
+                let requested = DSource (Span 0 0 1 1) "#mutation-plugin-roots" (JObj "symbols" (strings-document selected) JObjEnd) in
+                case contract-declarations pool added of
+                  Err errors -> Err errors
+                  Ok contracts -> Ok (added <> contracts <> native-type-claims pool added <> native-value-claims pool added <> [requested], retained, retired, selected <> dependencies, case added of [] -> False; other -> True)
   keep-external :: HashMap String Bool -> Decl -> Bool
   keep-external owned declaration = case declaration of
     DExternal sp name category ty metadata -> category == "native-contract" || not (present name owned)
@@ -606,7 +659,7 @@ module Cinch.NativeMutation where
               other -> Err [Diagnostic "bootstrap.mutate" (Span 0 0 1 1) "invalid demanded foreign value header"]
             Ok None -> case late-refinement-header name original of
               Some header -> demand-native references original retained pool source portable next visited (added <> [header]) (name : dependencies)
-              None -> if present name (pool.unsupported) && not (foreign-identity name original) && not (admitted-refinement-header name original) then
+              None -> if present name (pool.unsupported) && not (foreign-identity name original) && not (admitted-refinement-header name original) && not (admitted-signature-header name original) then
                 Err [Diagnostic "bootstrap.mutate" (Span 0 0 1 1) ("native checked execution requires unsupported portable body: " <> canonical name <> " (selected headers: " <> native-demand-headers name original <> ")")]
                 else demand-native references original retained pool source portable next visited added dependencies
 

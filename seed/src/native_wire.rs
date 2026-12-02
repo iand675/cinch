@@ -255,10 +255,29 @@ impl Encoder<'_> {
                 _ => None,
             };
             if let Some(operator) = operator {
+                if operator == "-" && arguments.len() == 1 {
+                    return Ok(node("TNegate", [self.predicate_type(arguments[0])?]));
+                }
                 let [left, right] = arguments.as_slice() else { return Err(err("kernel predicate operator arity mismatch")); };
                 return Ok(node("TInfix", [operator.into(), self.predicate_type(left)?, self.predicate_type(right)?]));
             }
-            return Ok(node("TApp", [self.ty(head)?, spine("TArg", "TArgsEnd",
+            let head_doc = match head {
+                Type::Var(n, _) => {
+                    let path = ast::ConPath { segments: vec![n.clone()] };
+                    match self.global(RefKind::Value, &path) {
+                        Ok(identity) => node("TName", [identity.into()]),
+                        Err(_) => self.ty(head)?,
+                    }
+                }
+                Type::Con(p, _) => {
+                    match self.global(RefKind::Type, p).or_else(|_| self.global(RefKind::Value, p)) {
+                        Ok(identity) => node("TName", [identity.into()]),
+                        Err(e) => return Err(e),
+                    }
+                }
+                _ => self.ty(head)?,
+            };
+            return Ok(node("TApp", [head_doc, spine("TArg", "TArgsEnd",
                 arguments.into_iter().map(|argument| self.predicate_type(argument)).collect::<R<Vec<_>>>()?)]));
         }
         self.ty(ty)
@@ -282,7 +301,7 @@ impl Encoder<'_> {
                     let head = node("TName", [self.global(RefKind::Type, &c.class)?.into()]);
                     (c.name.text.as_str(), if c.args.is_empty() { head } else { node("TApp", [head, spine("TArg", "TArgsEnd", c.args.iter().map(|t| self.ty(t)).collect::<R<Vec<_>>>()?)]) })
                 },
-                ast::Oblig::Pred(ty) => ("", self.ty(ty)?),
+                ast::Oblig::Pred(ty) => ("", self.predicate_type(ty)?),
                 _ => return Err(err("unsupported obligation")),
             };
             rest = node("TBound", [label.into(), ty, rest]);
@@ -643,6 +662,9 @@ fn predicate_type_syntax(value: &J) -> R<()> {
             predicate_type_syntax(left)?;
             predicate_type_syntax(right)?;
         },
+        ("TNegate", [body]) => {
+            predicate_type_syntax(body)?;
+        },
         ("TApp", [head, args]) => {
             type_syntax(head)?;
             let args = unspine(args, "TArg", "TArgsEnd")?;
@@ -890,7 +912,8 @@ fn type_bounds(value: &J) -> R<()> {
             ("TBound", [label, ty, rest]) => {
                 let label = text(label)?;
                 if !label.is_empty() && !seen.insert(local(label)?) { return Err(err("duplicate context binder")); }
-                type_syntax(ty)?; cursor = rest;
+                if label.is_empty() { predicate_type_syntax(ty)?; } else { type_syntax(ty)?; }
+                cursor = rest;
             },
             _ => return Err(err("invalid context spine")),
         }

@@ -4238,10 +4238,23 @@ module Cinch.PrimVerify where
             Some (na, w1, sg1, g1) ->
               (case lower-index-utype env b g1 of
                 Some (nb, w2, sg2, g2) ->
-                  let w = if w1 > 0 then w1 else if w2 > 0 then w2 else 64 in
-                  let sg = if w1 > 0 then sg1 else if w2 > 0 then sg2 else (sg1 || sg2) in
-                  let (na2, g3) = if w1 == 0 then (case extract-const-u128 na g2 of (lo, hi) -> g-bv-pair w lo hi g2) else (na, g2) in
-                  let (nb2, g4) = if w2 == 0 then (case extract-const-u128 nb g3 of (lo, hi) -> g-bv-pair w lo hi g3) else (nb, g3) in
+                  let same-exact = w1 > 0 && w2 > 0 && w1 == w2 && sg1 == sg2 in
+                  let max-w = if w1 >= w2 then w1 else w2 in
+                  let w = if same-exact then w1
+                        else if w1 == 0 && w2 == 0 then 128
+                        else if max-w >= 128 then 128
+                        else if w1 == 0 || w2 == 0 then (if max-w >= 64 then max-w + 1 else 65)
+                        else max-w + 1 in
+                  let sg = if same-exact then sg1
+                        else if w == 128 && w1 == 128 && w2 == 0 then sg1
+                        else if w == 128 && w2 == 128 && w1 == 0 then sg2
+                        else True in
+                  let (na2, g3) = if w1 == 0 then (case extract-const-u128 na g2 of (lo, hi) -> g-bv-pair w lo hi g2)
+                        else if w1 < w then g-bv-cast (if sg1 then "sext" else "zext") w1 w na g2
+                        else (na, g2) in
+                  let (nb2, g4) = if w2 == 0 then (case extract-const-u128 nb g3 of (lo, hi) -> g-bv-pair w lo hi g3)
+                        else if w2 < w then g-bv-cast (if sg2 then "sext" else "zext") w2 w nb g3
+                        else (nb, g3) in
                   let cmp-op =
                         if same rel "==" then "eq"
                         else if same rel "/=" then "ne"

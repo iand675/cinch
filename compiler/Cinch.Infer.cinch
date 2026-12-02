@@ -29,7 +29,7 @@ module Cinch.Infer where
   import Cinch.Instance
   import Cinch.Global
   import Cinch.Eager (check-eager-values)
-  import Cinch.Contracts (declaration-references, expr-references, overload-candidates, sequencing-providers, ImportedClasses, imported-classes, imported-class-row, reference-index, referenced, materialize-native-instance-extension, restore-external)
+  import Cinch.Contracts (declaration-references, expr-references, overload-candidates, sequencing-providers, ImportedClasses, imported-classes, imported-class-row, reference-index, referenced, materialize-native-instance-extension, materialize-native-proof-extension, restore-external)
   import Cinch.Contracts (prepare-imported-class-methods, imported-class-methods)
   import Cinch.Load (LoadedInterface, InterfaceSet, load-body-interfaces-with-known, load-body-interfaces-with-admission, prepare-body-interface-load, ValidatedInterfaces, interface-set-body, interface-set-has-body, admitted-packed-function, contract-usage-nominals, nominal-owner)
   import Cinch.Usage (UsageShape, usage-equal, read-usage-shape, prepare-usage-shape)
@@ -6048,21 +6048,39 @@ module Cinch.Infer where
       Some (text, external) -> case make-scheme False classes kinds [] syntax st of
         (sc, checked) -> case (scheme-params sc, scheme-requirements sc) of
           ([], []) -> case parse-scheme symbol (string-to-bytes text) of
-            Parsed expected [] -> case convert False kinds [] (kernel-canonical-type expected) checked of
-              (ty, prepared) -> case lookup-binding name env of
-                Some prior -> (env, add-error sp "duplicate intrinsic binding" prepared)
-                None -> ((MkIntrinsicBinding name sc symbol) : env, if symbol == "cinch.runtime.bytesNew" && byte-allocation-contract (normalize prepared (scheme-body sc)) then prepared
-                  else if symbol == "cinch.runtime.bytesGet" then
-                    (if byte-read-contract (normalize prepared (scheme-body sc)) then prepared else add-error sp "runtime byte read refinement is not proved by its checked kernel bounds" prepared)
-                  else if exact-runtime-intrinsic symbol then
-                    if body-types-equal (scheme-body sc) ty then prepared
-                      else add-error sp "type mismatch: runtime intrinsic requires its complete canonical guard and result contract" prepared
-                  else case runtime-builtin-operation symbol of
-                    Some operation -> if checked-runtime-builtin-scheme sp operation sc then prepared
-                      else add-error sp "runtime intrinsic has a noncanonical signature or an unproved result refinement" prepared
-                    None -> unify sp (scheme-body sc) ty prepared)
+            Parsed expected [] ->
+              let canonical-kinds = context-add-byte-observation (interface-global "Data.Bytes.bytes-len") None kinds in
+              case make-scheme False classes canonical-kinds [] (kernel-canonical-type expected) checked of
+                (expected-sc, prepared) ->
+                  let ty = scheme-body expected-sc in
+                  case lookup-binding name env of
+                    Some prior -> (env, add-error sp "duplicate intrinsic binding" prepared)
+                    None -> ((MkIntrinsicBinding name sc symbol) : env, if symbol == "cinch.runtime.bytesNew" && byte-allocation-contract (normalize prepared (scheme-body sc)) then prepared
+                      else if symbol == "cinch.runtime.bytesGet" then
+                        (if byte-read-contract (normalize prepared (scheme-body sc)) then prepared else add-error sp "runtime byte read refinement is not proved by its checked kernel bounds" prepared)
+                      else if exact-runtime-intrinsic symbol then
+                        if body-types-equal (scheme-body sc) ty then prepared
+                          else add-error sp "type mismatch: runtime intrinsic requires its complete canonical guard and result contract" prepared
+                      else case runtime-builtin-operation symbol of
+                        Some operation -> if checked-runtime-builtin-scheme sp operation sc then prepared
+                          else add-error sp "runtime intrinsic has a noncanonical signature or an unproved result refinement" prepared
+                        None -> unify sp (erase-intrinsic-param-guards (scheme-body sc)) ty prepared)
             other -> (env, add-error sp "invalid kernel intrinsic contract" checked)
           other -> (env, add-error sp "runtime intrinsic cannot be polymorphic or constrained" checked)
+  erase-intrinsic-param-refinement :: UType -> UType
+  erase-intrinsic-param-refinement ty = case refinement-view ty of
+    URefine _ _ carrier _ -> erase-intrinsic-param-refinement carrier
+    URequire _ body -> erase-intrinsic-param-refinement body
+    other -> other
+  erase-intrinsic-param-guards :: UType -> UType
+  erase-intrinsic-param-guards ty = case refinement-view ty of
+    URequire _ body -> erase-intrinsic-param-guards body
+    UFun domain result -> UFun (erase-intrinsic-param-refinement domain) (erase-intrinsic-param-guards result)
+    UFunEff domain (URow UEnd) result -> UFun (erase-intrinsic-param-refinement domain) (erase-intrinsic-param-guards result)
+    UFunEff domain eff result -> UFunEff (erase-intrinsic-param-refinement domain) eff (erase-intrinsic-param-guards result)
+    UPi id name domain (URow UEnd) result -> UFun (erase-intrinsic-param-refinement domain) (erase-intrinsic-param-guards result)
+    UPi id name domain eff result -> UFunEff (erase-intrinsic-param-refinement domain) eff (erase-intrinsic-param-guards result)
+    other -> other
   foreign-opaque-names :: List Decl -> List String
   foreign-opaque-names declarations = case declarations of
     [] -> []
@@ -6503,10 +6521,15 @@ module Cinch.Infer where
           None -> ((MkForeignBinding name actual plan) : env, checked))
   kernel-canonical-type :: TypeExpr -> TypeExpr
   kernel-canonical-type syntax = case syntax of
-    TName sp name -> if name == "List" || name == "Option" || name == "Result" then TName sp (interface-global (string-concat "Data.Core." name)) else syntax
+    TName sp name -> if name == "List" || name == "Option" || name == "Result" then TName sp (interface-global (string-concat "Data.Core." name))
+      else if name == "bytes-len" then TName sp (interface-global "Data.Bytes.bytes-len")
+      else syntax
     TForall sp qs body -> TForall sp qs (kernel-canonical-type body)
     TUsing sp bounds body -> TUsing sp (kernel-canonical-type bounds) (kernel-canonical-type body)
     TBound sp name ty rest -> TBound sp name (kernel-canonical-type ty) (kernel-canonical-type rest)
+    TInfix sp op a b -> TInfix sp op (kernel-canonical-type a) (kernel-canonical-type b)
+    TRefined sp predicate carrier -> TRefined sp (kernel-canonical-type predicate) (kernel-canonical-type carrier)
+    TNegate sp value -> TNegate sp (kernel-canonical-type value)
     TFun sp domain result -> TFun sp (kernel-canonical-type domain) (kernel-canonical-type result)
     TFunEff sp domain row result -> TFunEff sp (kernel-canonical-type domain) (kernel-cell-row row) (kernel-canonical-type result)
     TApp sp head args -> TApp sp (kernel-canonical-type head) (kernel-canonical-arguments args)
@@ -13178,6 +13201,7 @@ module Cinch.Infer where
   source-contract-names :: List Decl -> HashMap String Bool -> HashMap String Bool
   source-contract-names declarations names = case declarations of
     [] -> names
+    DExternal _ _ _ _ _ : rest -> source-contract-names rest names
     declaration : rest -> source-contract-names rest (case decl-name declaration of Some name -> hash-map-insert name True names; None -> names)
   source-contract-rows :: HashMap String Bool -> List Decl -> List Decl
   source-contract-rows names declarations = case declarations of
@@ -15335,6 +15359,27 @@ module Cinch.Infer where
     DPrim sp name syntax specification bodies : rest -> source-native-proof-signatures kinds rest (hash-map-insert name (source-native-proof-type kinds syntax) index)
     DExternal sp name category (Some syntax) metadata : rest -> source-native-proof-signatures kinds rest (hash-map-insert name (source-native-proof-type kinds syntax) index)
     other : rest -> source-native-proof-signatures kinds rest index
+  source-native-proof-param-type :: TypeContext -> TypeExpr -> Bool
+  source-native-proof-param-type kinds syntax = case syntax of
+    TBound sp name ty rest -> source-native-proof-type kinds ty || source-native-proof-param-type kinds rest
+    TBoundsEnd sp -> False
+    other -> source-native-proof-type kinds other
+  source-native-proof-call-type :: TypeContext -> TypeExpr -> Bool
+  source-native-proof-call-type kinds syntax = case syntax of
+    TForall sp qs body -> source-native-proof-call-type kinds body
+    TUsing sp bounds body -> source-native-proof-bounds kinds bounds || source-native-proof-call-type kinds body
+    TFun sp domain result -> source-native-proof-param-type kinds domain || source-native-proof-call-type kinds result
+    TFunEff sp domain row result -> source-native-proof-param-type kinds domain || source-native-proof-call-type kinds result
+    TUsageArrow sp usage arrow -> source-native-proof-call-type kinds arrow
+    other -> False
+  source-native-proof-call-signatures :: TypeContext -> List Decl -> HashMap String Bool -> HashMap String Bool
+  source-native-proof-call-signatures kinds declarations index = case declarations of
+    [] -> index
+    DSig sp name syntax : rest -> source-native-proof-call-signatures kinds rest (hash-map-insert name (source-native-proof-call-type kinds syntax) index)
+    DProof sp declaration : rest -> source-native-proof-call-signatures kinds (declaration : rest) index
+    DPrim sp name syntax specification bodies : rest -> source-native-proof-call-signatures kinds rest (hash-map-insert name (source-native-proof-call-type kinds syntax) index)
+    DExternal sp name category (Some syntax) metadata : rest -> source-native-proof-call-signatures kinds rest (hash-map-insert name (source-native-proof-call-type kinds syntax) index)
+    other : rest -> source-native-proof-call-signatures kinds rest index
   source-native-proof-head :: HashMap String Bool -> Expr -> Bool
   source-native-proof-head signatures expression = case expression of
     EApp sp function argument -> source-native-proof-head signatures function
@@ -15348,9 +15393,21 @@ module Cinch.Infer where
       let (more-needed, more) = source-native-proof-expressions kinds signatures rest in (needed || more-needed, references <> more)
   source-native-proof-expression :: TypeContext -> HashMap String Bool -> Expr -> (Bool, List String)
   source-native-proof-expression kinds signatures expression = if source-native-proof-head signatures expression then (True, expr-references expression) else case expression of
-    EIf sp condition yes no -> let (_, references) = source-native-proof-expressions kinds signatures [yes, no] in (True, expr-references condition <> references)
-    ECase sp scrutinee alternatives -> let (_, references) = source-native-proof-expression kinds signatures alternatives in (True, expr-references scrutinee <> references)
-    EGuarded sp condition body -> let (_, references) = source-native-proof-expression kinds signatures body in (True, expr-references condition <> references)
+    EIf sp condition yes no ->
+      let (branch-needed, branch-references) = source-native-proof-expressions kinds signatures [yes, no] in
+      if branch-needed then (True, expr-references condition <> branch-references) else
+        let (cond-needed, cond-references) = source-native-proof-expression kinds signatures condition in
+        (cond-needed, cond-references <> branch-references)
+    ECase sp scrutinee alternatives ->
+      let (alt-needed, alt-references) = source-native-proof-expression kinds signatures alternatives in
+      if alt-needed then (True, expr-references scrutinee <> alt-references) else
+        let (scrut-needed, scrut-references) = source-native-proof-expression kinds signatures scrutinee in
+        (scrut-needed, scrut-references <> alt-references)
+    EGuarded sp condition body ->
+      let (body-needed, body-references) = source-native-proof-expression kinds signatures body in
+      if body-needed then (True, expr-references condition <> body-references) else
+        let (cond-needed, cond-references) = source-native-proof-expression kinds signatures condition in
+        (cond-needed, cond-references <> body-references)
     ELet sp bindings body -> source-native-proof-binding-expression kinds signatures bindings body
     ELetRec sp bindings body -> source-native-proof-binding-expression kinds signatures bindings body
     ELocalGroup sp bindings body -> source-native-proof-binding-expression kinds signatures bindings body
@@ -15367,15 +15424,15 @@ module Cinch.Infer where
     let (body-needed, body-references) = source-native-proof-expression kinds signatures body in
     if body-needed then (True, expr-references value <> body-references) else
       let (value-needed, value-references) = source-native-proof-expression kinds signatures value in (value-needed, value-references <> body-references)
-  source-native-proof-declarations :: TypeContext -> HashMap String Bool -> List Decl -> List String
-  source-native-proof-declarations kinds signatures declarations = case declarations of
+  source-native-proof-declarations :: TypeContext -> HashMap String Bool -> HashMap String Bool -> List Decl -> List String
+  source-native-proof-declarations kinds def-signatures call-signatures declarations = case declarations of
     [] -> []
-    (DFun sp name clauses) : rest -> let more = source-native-proof-declarations kinds signatures rest in
-      if (case hash-map-lookup name signatures of Some needed -> needed; None -> False) then declaration-references [DFun sp name clauses] <> more else
-        let (_, references) = source-native-proof-expressions kinds signatures (map (\clause -> case clause of (patterns, body) -> body) clauses) in references <> more
-    DExternal sp name category syntax metadata : rest -> source-native-proof-declarations kinds signatures rest
-    DInterface sp name hash metadata : rest -> source-native-proof-declarations kinds signatures rest
-    declaration : rest -> declaration-references [declaration] <> source-native-proof-declarations kinds signatures rest
+    (DFun sp name clauses) : rest -> let more = source-native-proof-declarations kinds def-signatures call-signatures rest in
+      if (case hash-map-lookup name def-signatures of Some needed -> needed; None -> False) then declaration-references [DFun sp name clauses] <> more else
+        let (_, references) = source-native-proof-expressions kinds call-signatures (map (\clause -> case clause of (patterns, body) -> body) clauses) in references <> more
+    DExternal sp name category syntax metadata : rest -> source-native-proof-declarations kinds def-signatures call-signatures rest
+    DInterface sp name hash metadata : rest -> source-native-proof-declarations kinds def-signatures call-signatures rest
+    declaration : rest -> declaration-references [declaration] <> source-native-proof-declarations kinds def-signatures call-signatures rest
   source-native-proof-refinements :: TypeContext -> List String -> HashMap String Bool -> List String
   source-native-proof-refinements kinds pending seen = case pending of
     [] -> []
@@ -15415,31 +15472,41 @@ module Cinch.Infer where
         Some references -> references <> source-native-proof-reference-closure (references <> rest) functions visited
         None -> source-native-proof-reference-closure rest functions visited
   -- Proof dependency materialization restarts ordinary module preparation.
-  -- Carry only its actual replayed data heads from the successful prior
-  -- context, not local declarations or a reconstructed/default kind.
-  source-native-proof-data-kinds :: List Decl -> TypeContext -> KindIndex -> TypeContext -> TypeContext
-  source-native-proof-data-kinds declarations checked index carried = case declarations of
+  -- Carry only its actual replayed data heads with admitted native type claims
+  -- from the successful prior context; unclaimed private native data types are
+  -- registered fresh by collect-kinds without a prior seed.
+  source-native-proof-claimed-types :: List Decl -> HashMap String Bool -> HashMap String Bool
+  source-native-proof-claimed-types declarations claimed = case declarations of
+    [] -> claimed
+    DSource sp "#mutation-native-type" metadata : rest -> case field "identity" metadata of
+      JStr name -> source-native-proof-claimed-types rest (hash-map-insert name True claimed)
+      other -> source-native-proof-claimed-types rest claimed
+    other : rest -> source-native-proof-claimed-types rest claimed
+  source-native-proof-data-kinds :: HashMap String Bool -> List Decl -> TypeContext -> KindIndex -> TypeContext -> TypeContext
+  source-native-proof-data-kinds claimed declarations checked index carried = case declarations of
     [] -> carried
     DData sp name params constructors : rest ->
-      let next = (case (context-kind name checked, context-kind name carried) of
+      let next = if not (referenced name claimed) then carried else (case (context-kind name checked, context-kind name carried) of
             (Some kind, None) -> if kind-well-formed-in index empty-type-scope kind then context-add-kind name kind carried else carried
             other -> carried) in
-      source-native-proof-data-kinds rest checked index next
-    other : rest -> source-native-proof-data-kinds rest checked index carried
+      source-native-proof-data-kinds claimed rest checked index next
+    other : rest -> source-native-proof-data-kinds claimed rest checked index carried
   source-native-proof-kind-imports :: ElaborationImports -> List Decl -> List Decl -> TypeContext -> ElaborationImports
   source-native-proof-kind-imports imports materialized added checked = case imports of
     ElaborationImports admitted signatures syntax ordered families nominals reader planned (seed, instances) ->
       let base = (case seed of Some ready -> ready; None -> imported-carrier-kinds materialized primitive-kinds) in
+      let claimed = source-native-proof-claimed-types added hash-map-empty in
       let carried = (case checked of
             TypeContext handling declarations aliases active observations effects classes payloads fams ->
-              source-native-proof-data-kinds added checked (declarations.kind-index) base) in
+              source-native-proof-data-kinds claimed added checked (declarations.kind-index) base) in
       ElaborationImports admitted signatures syntax ordered families nominals reader planned (Some carried, instances)
   prepare-native-proof-module :: Bool -> ElaborationImports -> String -> PreparedModule -> PreparedModule
   prepare-native-proof-module collect-goals imports label current = case current of
     PreparedModule unkinded declarations specifications clauses classes kinds st refinements ->
       if store-error-count st /= 0 then current else
         let signatures = source-native-proof-signatures kinds specifications (source-native-proof-signatures kinds declarations hash-map-empty) in
-        let direct = source-native-proof-declarations kinds signatures declarations <> source-native-proof-declarations kinds signatures specifications in
+        let call-signatures = source-native-proof-call-signatures kinds specifications (source-native-proof-call-signatures kinds declarations hash-map-empty) in
+        let direct = source-native-proof-declarations kinds signatures call-signatures declarations <> source-native-proof-declarations kinds signatures call-signatures specifications in
         let functions = source-native-proof-functions (declarations <> specifications) hash-map-empty in
         let reached = direct <> source-native-proof-reference-closure direct functions hash-map-empty in
         let references = reference-index (reached <> source-native-proof-refinements kinds reached hash-map-empty) in
@@ -15447,7 +15514,7 @@ module Cinch.Infer where
         let roots = native-referenced-roots (\name -> referenced name references && not (referenced name types)) declarations in
         case roots of
           [] -> current
-          other -> case materialize-native-instance-extension roots declarations of
+          other -> case materialize-native-proof-extension roots declarations of
             (materialized, added, retired, False, errors) -> PreparedModule unkinded declarations specifications clauses classes kinds (add-diagnostics errors st) refinements
             (materialized, added, retired, True, errors) -> case errors of
               first : rest -> PreparedModule unkinded declarations specifications clauses classes kinds (add-diagnostics errors st) refinements
@@ -16557,6 +16624,13 @@ module Cinch.Infer where
   record-declarations :: HashMap String RecordShape -> List Decl -> List Decl
   record-declarations all ds = case ds of
     [] -> []
+    (DData sp name params [(constructor, constructor-type)]) : metadata : rest ->
+      let lowered = case metadata of
+            DRecord at actual _ _ -> name == actual && constructor == name && same-quotation-span sp at && span-line sp == span-line at && span-col sp == span-col at
+            DCodata at actual _ _ -> name == actual && constructor == record-storage-name True name && same-quotation-span sp at && span-line sp == span-line at && span-col sp == span-col at
+            other -> False in
+      if lowered then (DData sp name params [(constructor, constructor-type)]) : metadata : (record-declarations all rest)
+      else (DData sp name params [(constructor, constructor-type)]) : (record-declarations all (metadata : rest))
     declaration : rest -> let more = record-declarations all rest in
       case declaration of
         DRecord sp name params fields ->

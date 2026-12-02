@@ -1,9 +1,9 @@
 {
-  "commit": "b9bff1bc70fbbb5747a344e8d0d7611f2cc2e849",
-  "description": "ABI 10 packed provider matching clean Stage 3 seed and runtime.",
-  "revision": "b9bff1bc70fbbb5747a344e8d0d7611f2cc2e849",
+  "commit": "09da133b176acb6049561381a76ca1ebcfb4d5f6",
+  "description": "ABI 10 packed provider for Wave 0 recovery (0A+0D+0B+0C unified baseline).",
+  "revision": "09da133b176acb6049561381a76ca1ebcfb4d5f6",
   "runtime_abi": 10,
   "schema": 1,
-  "source_hash": "b234307191b73fffdb42d560eab4115df97c1dbf0b3c17101d6ebb7ff25e9fbf",
-  "source_sha256": "b234307191b73fffdb42d560eab4115df97c1dbf0b3c17101d6ebb7ff25e9fbf"
+  "source_hash": "fb35a8637e08ed34a7703fe8f92d06ebe2309dea6c5682b6ef3ab879fb391d29",
+  "source_sha256": "fb35a8637e08ed34a7703fe8f92d06ebe2309dea6c5682b6ef3ab879fb391d29"
 }

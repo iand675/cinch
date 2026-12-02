@@ -1709,6 +1709,16 @@ module Cinch.Ast where
       other -> None
     other -> None
 
+  default-predicate-op :: String -> Bool
+  default-predicate-op op =
+    op == "==" || op == "/=" || op == "<" || op == "<=" || op == ">" || op == ">="
+      || op == "&&" || op == "||" || op == "+" || op == "-" || op == "*" || op == "/" || op == "%" || op == "^"
+  default-type-app :: Span -> TypeExpr -> TypeExpr -> TypeExpr
+  default-type-app sp head args = case (head, args) of
+    (TName _ op, TArg _ a (TArg _ b (TArgsEnd _))) | default-predicate-op op -> TInfix sp op a b
+    (TName _ "-", TArg _ a (TArgsEnd _)) -> TNegate sp a
+    other -> TApp sp head args
+
   default-type :: Span -> (String -> Option String) -> Json -> Option TypeExpr
   default-type sp globals syntax = case syntax of
     JArr (JStr tag) JArrEnd ->
@@ -1742,7 +1752,7 @@ module Cinch.Ast where
         other -> None)
     JArr (JStr tag) (JArr left (JArr right JArrEnd)) -> case (default-type sp globals left, default-type sp globals right) of
       (Some first, Some second) -> if tag == "TFun" then Some (TFun sp first second)
-        else if tag == "TApp" then Some (TApp sp first second)
+        else if tag == "TApp" then Some (default-type-app sp first second)
         else if tag == "TArg" then Some (TArg sp first second)
         else if tag == "TForall" then Some (TForall sp first second)
         else if tag == "TUsing" then Some (TUsing sp first second)

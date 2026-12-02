@@ -4,6 +4,7 @@ module Cinch.SourceDeclarationPlan where
   import Cinch.Contracts (declaration-references)
   import Cinch.SourceBodyOrder (source-body-order)
   import Data.HashMap (HashMap, hash-map-empty, hash-map-insert, hash-map-lookup)
+  import Text.Lex (Span, span-start, span-end, span-line, span-col)
   import Algebra.Semigroup
 
   export SourceDeclarationPlan, SourceBodyUnit, source-declaration-plan
@@ -85,6 +86,12 @@ module Cinch.SourceDeclarationPlan where
       DSig sp name ty -> plan-add rest name declaration 0 units names owners [name]
       DFun sp name clauses -> plan-add rest name declaration 1 units names owners [name]
       DInstance sp flag name params head members -> plan-add rest name declaration 4 units names owners [name]
+      DData sp name params [(constructor, constructor-type)] -> case rest of
+        metadata : more -> if plan-lowered-record sp name params constructor constructor-type metadata then
+          plan-add-headers more name [declaration, metadata] declaration 0 units names owners
+            (name : constructor : plan-header-members metadata)
+          else plan-add rest name declaration 0 units names owners [name, constructor]
+        [] -> plan-add rest name declaration 0 units names owners [name, constructor]
       other -> case plan-header-name declaration of
         None -> plan-collect rest units names owners
         Some name -> plan-add rest name declaration 0 units names owners (name : plan-header-members declaration)
@@ -106,8 +113,8 @@ module Cinch.SourceDeclarationPlan where
   plan-header-members declaration = case declaration of
     DData sp name params constructors -> map (\(name, ty) -> name) constructors
     DClass sp name params members -> plan-member-names (decls-of members)
-    DRecord sp name params fields -> map (\(name, ty) -> name) fields
-    DCodata sp name params fields -> map (\(name, ty) -> name) fields
+    DRecord sp name params fields -> []
+    DCodata sp name params fields -> ["#codata:" <> name]
     DEffect sp name params fields -> map (\(name, ty) -> name) fields
     other -> []
 
@@ -117,17 +124,122 @@ module Cinch.SourceDeclarationPlan where
     declaration : rest -> case decl-name declaration of
       None -> plan-member-names rest
       Some name -> name : plan-member-names rest
+  -- record-declarations retains the original metadata immediately after its
+  -- generated data header. Coalesce only that exact lowering, not two source
+  -- declarations sharing a name. Both headers keep their scheduling edges.
+  plan-lowered-record :: Span -> String -> List TypeParam -> String -> TypeExpr -> Decl -> Bool
+  plan-lowered-record sp name params constructor constructor-type metadata = case metadata of
+    DRecord at actual original fields ->
+      name == actual && constructor == name && plan-same-span sp at
+        && plan-record-params params original
+        && plan-record-fields sp name original fields (plan-record-evidence fields) False constructor-type
+    DCodata at actual original fields ->
+      name == actual && constructor == ("#codata:" <> name) && plan-same-span sp at
+        && plan-record-params params original
+        && plan-record-fields sp name original fields False True constructor-type
+    other -> False
+  plan-same-span :: Span -> Span -> Bool
+  plan-same-span first second = span-start first == span-start second && span-end first == span-end second
+    && span-line first == span-line second && span-col first == span-col second
+  plan-record-params :: List TypeParam -> List TypeParam -> Bool
+  plan-record-params actual original = case (actual, original) of
+    ([], []) -> True
+    (first : rest, second : more) ->
+      first.name == second.name && first.is-implicit == second.is-implicit
+        && plan-same-span (first.span) (second.span)
+        && (case (first.kind, second.kind) of
+          (None, None) -> True
+          (Some a, Some b) -> plan-same-type a b
+          -- The existing phantom-kind pass refines only unannotated Region
+          -- positions on DData, leaving original record metadata untouched.
+          (Some (TName at "Region"), None) -> plan-same-span at (second.span)
+          other -> False)
+        && plan-record-params rest more
+    other -> False
+  plan-record-evidence :: List (String, TypeExpr) -> Bool
+  plan-record-evidence fields = case fields of
+    [] -> False
+    (name, TEvidenceField sp label ty) : rest -> True
+    first : rest -> plan-record-evidence rest
+  plan-record-fields :: Span -> String -> List TypeParam -> List (String, TypeExpr) -> Bool -> Bool -> TypeExpr -> Bool
+  plan-record-fields sp owner params fields dependent observed constructor-type = case fields of
+    [] -> plan-record-result sp owner params constructor-type
+    (name, ty) : rest -> case constructor-type of
+      TFun at domain result ->
+        (if dependent then plan-same-span at (type-expr-span ty) && (case domain of
+          TBound bound label actual (TBoundsEnd end) ->
+            label == name && plan-same-span bound at && plan-same-span end at && plan-same-type actual ty
+          other -> False)
+         else plan-same-span sp at && (if observed then (case domain of
+           TFun arrow (TName unit "Unit") actual ->
+             plan-same-span sp arrow && plan-same-span sp unit && plan-same-type actual ty
+           other -> False) else plan-same-type domain ty))
+        && plan-record-fields sp owner params rest dependent observed result
+      other -> False
+  plan-record-result :: Span -> String -> List TypeParam -> TypeExpr -> Bool
+  plan-record-result sp owner params result = case (params, result) of
+    ([], TName at name) -> owner == name && plan-same-span sp at
+    (first : rest, TApp at (TName head name) arguments) ->
+      owner == name && plan-same-span sp at && plan-same-span sp head && plan-record-arguments sp params arguments
+    other -> False
+  plan-record-arguments :: Span -> List TypeParam -> TypeExpr -> Bool
+  plan-record-arguments sp params arguments = case (params, arguments) of
+    ([], TArgsEnd at) -> plan-same-span sp at
+    (parameter : rest, TArg at (TName part name) more) ->
+      parameter.name == name && plan-same-span sp at && plan-same-span (parameter.span) part
+        && plan-record-arguments sp rest more
+    other -> False
+  -- Compare the retained surface nodes directly: serializing both signatures
+  -- would allocate an unnecessary JSON tree on every planning pass.
+  plan-same-type :: TypeExpr -> TypeExpr -> Bool
+  plan-same-type first second = plan-same-span (type-expr-span first) (type-expr-span second) && (case (first, second) of
+    (TName sp name, TName at actual) -> name == actual
+    (TIndex sp name, TIndex at actual) -> name == actual
+    (TNegate sp value, TNegate at actual) -> plan-same-type value actual
+    (TIndexLambda sp name body, TIndexLambda at label actual) -> name == label && plan-same-type body actual
+    (TInfix sp op a b, TInfix at actual x y) -> op == actual && plan-same-type a x && plan-same-type b y
+    (TRefined sp a b, TRefined at x y) -> plan-same-type a x && plan-same-type b y
+    (TApp sp a b, TApp at x y) -> plan-same-type a x && plan-same-type b y
+    (TFun sp a b, TFun at x y) -> plan-same-type a x && plan-same-type b y
+    (TFunEff sp a row b, TFunEff at x effects y) -> plan-same-type a x && plan-same-type row effects && plan-same-type b y
+    (TUsageArrow sp usage body, TUsageArrow at actual value) -> usage == actual && plan-same-type body value
+    (TRow sp labels tail, TRow at actual more) -> plan-same-type labels actual && (case (tail, more) of
+      (None, None) -> True
+      (Some a, Some b) -> a == b
+      other -> False)
+    (TTuple sp fields, TTuple at actual) -> plan-same-type fields actual
+    (TList sp fields, TList at actual) -> plan-same-type fields actual
+    (TStrLit sp value, TStrLit at actual) -> value == actual
+    (TSigma sp name a b, TSigma at label x y) -> name == label && plan-same-type a x && plan-same-type b y
+    (TForall sp a b, TForall at x y) -> plan-same-type a x && plan-same-type b y
+    (TQuantifier sp name only kind rest, TQuantifier at label actual-only actual more) ->
+      name == label && only == actual-only && plan-same-type kind actual && plan-same-type rest more
+    (TQuantifiersEnd sp, TQuantifiersEnd at) -> True
+    (TNoKind sp, TNoKind at) -> True
+    (TUsing sp a b, TUsing at x y) -> plan-same-type a x && plan-same-type b y
+    (TArg sp a b, TArg at x y) -> plan-same-type a x && plan-same-type b y
+    (TArgsEnd sp, TArgsEnd at) -> True
+    (TBound sp name a b, TBound at label x y) -> name == label && plan-same-type a x && plan-same-type b y
+    (TBoundsEnd sp, TBoundsEnd at) -> True
+    (TEvidenceField sp name body, TEvidenceField at label actual) -> name == label && plan-same-type body actual
+    (TUnpackField sp flag body, TUnpackField at actual value) -> flag == actual && plan-same-type body value
+    (TUnmodeled sp text, TUnmodeled at actual) -> text == actual
+    other -> False)
+
 
   plan-add :: List Decl -> String -> Decl -> Nat -> HashMap String SourceBodyUnit -> List String -> HashMap String String -> List String -> Result String (HashMap String SourceBodyUnit, List String, HashMap String String)
   plan-add rest name declaration kind units names owners bindings =
+    plan-add-headers rest name (if kind == 0 || kind == 4 then [declaration] else []) declaration kind units names owners bindings
+  plan-add-headers :: List Decl -> String -> List Decl -> Decl -> Nat -> HashMap String SourceBodyUnit -> List String -> HashMap String String -> List String -> Result String (HashMap String SourceBodyUnit, List String, HashMap String String)
+  plan-add-headers rest name headers declaration kind units names owners bindings =
     let prior = hash-map-lookup name units in
     let unit = case prior of None -> SourceBodyUnit name [] [] []; Some existing -> existing in
     let duplicate = if kind == 0 || kind == 4 then not (plan-empty unit.headers) else if kind == 1 then False else plan-proof-duplicate kind unit.proofs in
     if duplicate then Err ("duplicate Source declaration unit: " <> name) else
     let runtime = case declaration of DSig sp value ty -> declaration : unit.runtime; other -> unit.runtime in
-    let next = if kind == 0 then SourceBodyUnit name [declaration] runtime unit.proofs
+    let next = if kind == 0 then SourceBodyUnit name headers runtime unit.proofs
                else if kind == 1 then SourceBodyUnit name unit.headers (unit.runtime <> [declaration]) unit.proofs
-               else if kind == 4 then SourceBodyUnit name [declaration] [declaration] []
+               else if kind == 4 then SourceBodyUnit name headers [declaration] []
                else SourceBodyUnit name unit.headers unit.runtime (unit.proofs <> [declaration]) in
     case plan-own bindings name owners of
       Err message -> Err message

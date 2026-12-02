@@ -1,11 +1,11 @@
 {
-  "commit": "b9bff1bc70fbbb5747a344e8d0d7611f2cc2e849",
-  "description": "ABI 10 seed with bitops rem, shift poison, grind ctor, KnownBits+interval PE, TRMC, and LSP todo goals.",
+  "commit": "09da133b176acb6049561381a76ca1ebcfb4d5f6",
+  "description": "ABI 10 seed for Wave 0 recovery (0A+0D+0B+0C unified baseline).",
   "patch": "compiler/seed/stage0.patch",
   "patch_sha256": "e6d92d662b708b720d4b30109f1bda620ec140f45f00928bd67aaa1e6054daf8",
-  "revision": "b9bff1bc70fbbb5747a344e8d0d7611f2cc2e849",
+  "revision": "09da133b176acb6049561381a76ca1ebcfb4d5f6",
   "runtime_abi": 10,
   "schema": 1,
-  "source_hash": "2bd107563d0d0d8c2a9601d834db1f9902732ef4695d955b7b6716e0002dc169",
-  "source_sha256": "2bd107563d0d0d8c2a9601d834db1f9902732ef4695d955b7b6716e0002dc169"
+  "source_hash": "251b490b91e4268972c60c475a062a9477cd5afbe38b5c77d809f0d4cef9a063",
+  "source_sha256": "251b490b91e4268972c60c475a062a9477cd5afbe38b5c77d809f0d4cef9a063"
 }

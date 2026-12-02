@@ -242,7 +242,7 @@ module Cinch.Builtin where
   -- Nat count for 3, as a fresh counted value for 4, or Unit for 5).
   platform-intrinsic :: String -> Option (String, String, List Nat, Nat)
   platform-intrinsic symbol =
-    if symbol == "cinch.runtime.bytesCopy" then Some ("using (di + n <= bytes-len dst && si + n <= bytes-len src) => (dst :: Bytes) -> (src :: Bytes) -> (di :: Nat) -> (si :: Nat) -> (n :: Nat) -> Unit", "cinch_bytes_copy", [1, 1, 2, 2, 2], 0)
+    if symbol == "cinch.runtime.bytesCopy" then Some ("using (di + n <= bytes-len dst, si + n <= bytes-len src) => (dst :: Bytes) -> (src :: Bytes) -> (di :: Nat) -> (si :: Nat) -> (n :: Nat) -> Unit", "cinch_bytes_copy", [1, 1, 2, 2, 2], 0)
     else if symbol == "cinch.runtime.bytesCompare" then Some ("Bytes -> Bytes -> I64", "cinch_bytes_compare", [1, 1], 0)
     else if symbol == "cinch.runtime.intNeg" then Some ("Int -> Int", "cinch_int_neg", [4], 0)
     else if symbol == "cinch.runtime.textSha256" then Some ("Bytes -> Bytes", "cinch_text_sha256", [1], 0)
