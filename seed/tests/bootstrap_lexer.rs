@@ -398,7 +398,8 @@ fn unterminated_assignment_attributes_return_a_lexical_error() {
         }
         std::thread::sleep(Duration::from_millis(10));
     };
-    assert_eq!(status.code(), Some(cases.len() as i32));
+    // Run.Lex reports whether it wrote the output. The file carries the lexical verdict.
+    assert!(status.success(), "Run.Lex could not write its diagnostic files: {status}");
     for (name, _) in cases {
         let diag = std::fs::read_to_string(dir.join(format!("{name}.lex"))).unwrap();
         assert_eq!(diag.trim(), "FAIL refused: malformed attribute annotation");
