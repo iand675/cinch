@@ -6,6 +6,7 @@
 -- Inspired by:
 --   - Chris Fallin, "Acyclic E-graphs (aegraphs) in Cranelift" (cfallin.org)
 --   - Andy Wingo, "Revisiting Common Subexpression Elimination in Guile" (wingolog.org)
+--   - John Regehr, "Transfer Functions" & "Known Bits" (blog.regehr.org)
 --
 -- Features:
 --   1. Online static environment propagation (scalar constants, constructors,
@@ -16,7 +17,11 @@
 --   2. Scoped aegraph GVN/CSE over pure primitives and total runtime calls
 --      with commutative operand canonicalization, plus dominator-scoped
 --      branch truthiness (`CIf`) and scrutinee-constructor (`CCase`) facts.
---   3. Memoized polyvariant specialization of eligible definitions on static
+--   3. Reduced-product `KnownBits` + signed/unsigned `IntInterval` abstract
+--      interpretation (`PeDomain`) across `Prim.Machine.*` operations,
+--      conversions, byte reads/lengths, and path-sensitive `CIf` guards
+--      (inequalities and bitmask tests).
+--   4. Memoized polyvariant specialization of eligible definitions on static
 --      shapes (`Func`, `Ctor`, `Tuple`, `Bool`, `Int`) bounded by shape depth,
 --      free-variable cap, per-callee and total clone caps, an interesting-param
 --      gate, unchanged self-call knot-tying, and an anti-unrolling guard.
@@ -24,16 +29,18 @@ module Cinch.PartialEval where
 
   import Cinch.Core
   import Cinch.Type
+  import Cinch.Nominal (raw-interface-global)
   import Cinch.Ownership (term-uses-id, terms-use-id)
   import Data.HashMap (HashMap, hash-map-empty, hash-map-insert, hash-map-lookup)
   import Data.List (list-length, reverse)
   import Data.Nat (nat-to-int, nat-from-int)
-  import Data.Int (int-neg)
+  import Data.Int (int-neg, int-from-i64, checked-int-to-i64)
   import Data.Char (char-code)
   import Data.String (string-to-bytes, string-utf8-first, string-length)
   import Data.Bytes (bytes-len, bytes-get)
+  import Prim.Machine (bit-and-u64, bit-or-u64, bit-xor-u64, bit-not-u64, wrapping-shl-u64, wrapping-shr-u64, wrapping-add-u64, wrapping-sub-u64, wrapping-mul-u64, leading-zeros-u64, trailing-zeros-u64, count-ones-u64, eq-u64, ne-u64, lt-u64, le-u64, gt-u64, ge-u64, wrapping-i64-to-u64, wrapping-u64-to-i64, wrapping-add-i64, wrapping-sub-i64, wrapping-mul-i64, wrapping-shl-i64, wrapping-shr-i64, eq-i64, ne-i64, lt-i64, le-i64, gt-i64, ge-i64, wrapping-u64-to-u32, u32-to-u64, wrapping-add-u32, wrapping-sub-u32, eq-u32, lt-u32, gt-u32)
   import Text.Show (nat-to-string, int-to-string)
-  import Text.Scan (string-starts-with, string-split-on)
+  import Text.Scan (string-starts-with, string-ends-with, string-split-on)
   import Text.Lex (Span)
   import Algebra.Semigroup
 
@@ -430,8 +437,807 @@ module Cinch.PartialEval where
     CString _ _ "" -> True
     other -> False
 
+  -- ---------------------------------------------------------------------------
+  -- Fixed-width word utilities & Prim.Machine decoding
+  -- ---------------------------------------------------------------------------
+
+  pe-u64-max :: U64
+  pe-u64-max = bit-not-u64 0
+
+  pe-sign-bit :: U64
+  pe-sign-bit = wrapping-shl-u64 1 63
+
+  pe-i64-min :: I64
+  pe-i64-min = wrapping-u64-to-i64 pe-sign-bit
+
+  pe-i64-max :: I64
+  pe-i64-max = wrapping-u64-to-i64 (bit-not-u64 pe-sign-bit)
+
+  pe-i64-max-u64 :: U64
+  pe-i64-max-u64 = bit-not-u64 pe-sign-bit
+
+  pe-min-i64 :: I64 -> I64 -> I64
+  pe-min-i64 a b = if lt-i64 a b then a else b
+
+  pe-max-i64 :: I64 -> I64 -> I64
+  pe-max-i64 a b = if gt-i64 a b then a else b
+
+  pe-min-u64 :: U64 -> U64 -> U64
+  pe-min-u64 a b = if lt-u64 a b then a else b
+
+  pe-max-u64 :: U64 -> U64 -> U64
+  pe-max-u64 a b = if gt-u64 a b then a else b
+
+  pe-min-u32 :: U32 -> U32 -> U32
+  pe-min-u32 a b = if lt-u32 a b then a else b
+
+  pe-raw-global-name :: String -> String
+  pe-raw-global-name gname =
+    if string-starts-with "i." gname then
+      case raw-interface-global gname of
+        Some dec -> dec
+        None -> gname
+    else gname
+
+  pe-scalar-bits-by-name :: String -> Option (U32, Bool)
+  pe-scalar-bits-by-name name = case name of
+    "I8" -> Some (8, True)
+    "I16" -> Some (16, True)
+    "I32" -> Some (32, True)
+    "I64" -> Some (64, True)
+    "U8" -> Some (8, False)
+    "U16" -> Some (16, False)
+    "U32" -> Some (32, False)
+    "U64" -> Some (64, False)
+    "Char" -> Some (32, False)
+    "i8" -> Some (8, True)
+    "i16" -> Some (16, True)
+    "i32" -> Some (32, True)
+    "i64" -> Some (64, True)
+    "u8" -> Some (8, False)
+    "u16" -> Some (16, False)
+    "u32" -> Some (32, False)
+    "u64" -> Some (64, False)
+    other -> None
+
+  pe-ty-scalar-bits :: UType -> Option (U32, Bool)
+  pe-ty-scalar-bits ty = case pe-base ty of
+    UCon name _ -> pe-scalar-bits-by-name name
+    other -> None
+
+  pe-is-fixed-word-ty :: UType -> Bool
+  pe-is-fixed-word-ty ty = case pe-base ty of
+    UCon name _ -> case name of
+      "I8" -> True
+      "I16" -> True
+      "I32" -> True
+      "I64" -> True
+      "U8" -> True
+      "U16" -> True
+      "U32" -> True
+      "U64" -> True
+      other -> False
+    other -> False
+
+  pe-scalar-canon-name :: String -> String
+  pe-scalar-canon-name s = case s of
+    "i8" -> "I8"
+    "i16" -> "I16"
+    "i32" -> "I32"
+    "i64" -> "I64"
+    "u8" -> "U8"
+    "u16" -> "U16"
+    "u32" -> "U32"
+    "u64" -> "U64"
+    other -> s
+
+  pe-join-dashes :: List String -> String
+  pe-join-dashes xs = case xs of
+    [] -> ""
+    [x] -> x
+    first : rest -> first <> "-" <> pe-join-dashes rest
+
+  pe-split-last-dash :: List String -> List String -> Option (String, String)
+  pe-split-last-dash acc xs = case xs of
+    [] -> None
+    [last] -> case acc of
+      [] -> None
+      other -> Some (pe-join-dashes (reverse acc), last)
+    first : rest -> pe-split-last-dash (first : acc) rest
+
+  -- Decode `Prim.Machine.<op>-<scalar>` and `Prim.Machine.[wrapping-]<src>-to-<dst>`
+  -- into `(canonical-op, arg-scalar, res-scalar)`. Trapping (`raw-*`, `ov-*`,
+  -- `checked-*`) and floating-point ops are deliberately excluded.
+  pe-parse-machine-global :: String -> Option (String, String, String)
+  pe-parse-machine-global raw-name =
+    let dec = pe-raw-global-name raw-name in
+    case string-split-on "." dec of
+      ["Prim", "Machine", rest] ->
+        (case string-split-on "-to-" rest of
+          [from-part, to-s] ->
+            let (is-wrap, clean-from) =
+                  if string-starts-with "wrapping-" from-part then
+                    case string-split-on "wrapping-" from-part of
+                      ["", f] -> (True, f)
+                      other -> (False, from-part)
+                  else (False, from-part) in
+            (case (pe-scalar-bits-by-name clean-from, pe-scalar-bits-by-name to-s) of
+              (Some _, Some _) | is-wrap || clean-from == from-part ->
+                Some ("conv", pe-scalar-canon-name clean-from, pe-scalar-canon-name to-s)
+              other -> None)
+          other ->
+            (case pe-split-last-dash [] (string-split-on "-" rest) of
+              Some (op-name, ty-s) ->
+                (case pe-scalar-bits-by-name ty-s of
+                  Some _ ->
+                    let sc = pe-scalar-canon-name ty-s in
+                    if op-name == "wrapping-add" || op-name == "wrapping-sub" || op-name == "wrapping-mul"
+                      || op-name == "wrapping-neg" || op-name == "bit-and" || op-name == "bit-or"
+                      || op-name == "bit-xor" || op-name == "bit-not" || op-name == "wrapping-shl"
+                      || op-name == "wrapping-shr" || op-name == "count-ones" || op-name == "leading-zeros"
+                      || op-name == "trailing-zeros" || op-name == "eq" || op-name == "ne"
+                      || op-name == "lt" || op-name == "le" || op-name == "gt" || op-name == "ge" then
+                      Some (op-name, sc, sc)
+                    else None
+                  None -> None)
+              None -> None))
+      other -> None
+
+  pe-int-to-u64-word :: Int -> Option U64
+  pe-int-to-u64-word n =
+    if n >= 0 then
+      if n <= 9223372036854775807 then
+        (case checked-int-to-i64 n of
+          Some v -> Some (wrapping-i64-to-u64 v)
+          None -> None)
+      else if n <= 18446744073709551615 then
+        (case checked-int-to-i64 (n - 9223372036854775808) of
+          Some v -> Some (bit-or-u64 pe-sign-bit (wrapping-i64-to-u64 v))
+          None -> None)
+      else None
+    else
+      (case checked-int-to-i64 n of
+        Some v -> Some (wrapping-i64-to-u64 v)
+        None -> None)
+
+  pe-u64-to-int :: U64 -> Int
+  pe-u64-to-int v =
+    if ge-u64 v pe-sign-bit then
+      int-from-i64 (wrapping-u64-to-i64 (bit-and-u64 v (bit-not-u64 pe-sign-bit))) + 9223372036854775808
+    else int-from-i64 (wrapping-u64-to-i64 v)
+
+  pe-format-word :: Bool -> U64 -> String
+  pe-format-word signed v =
+    if signed then int-to-string (int-from-i64 (wrapping-u64-to-i64 v))
+    else int-to-string (pe-u64-to-int v)
+
+  pe-trunc-u64 :: U32 -> Bool -> U64 -> U64
+  pe-trunc-u64 bits signed v =
+    if eq-u32 bits 64 then v
+    else
+      let mask = wrapping-sub-u64 (wrapping-shl-u64 1 bits) 1 in
+      let t = bit-and-u64 v mask in
+      let sign-b = wrapping-shl-u64 1 (wrapping-sub-u32 bits 1) in
+      if signed && ne-u64 (bit-and-u64 t sign-b) 0 then bit-or-u64 t (bit-not-u64 mask)
+      else t
+
+  pe-u64-to-u32-mod :: U64 -> U32 -> U32
+  pe-u64-to-u32-mod v bits =
+    let bw = u32-to-u64 bits in
+    let low-mask = wrapping-sub-u64 bw 1 in
+    -- `bits` is always 8, 16, 32, or 64 (power of two).
+    wrapping-u64-to-u32 (bit-and-u64 v low-mask)
+
+  -- ---------------------------------------------------------------------------
+  -- Reduced-product KnownBits + Signed/Unsigned IntInterval (PeDomain)
+  -- ---------------------------------------------------------------------------
+
+  record PeDomain where
+    dom-zeros :: U64
+    dom-ones :: U64
+    dom-smin :: I64
+    dom-smax :: I64
+    dom-umin :: U64
+    dom-umax :: U64
+
+  pe-dom-top :: PeDomain
+  pe-dom-top = PeDomain 0 0 pe-i64-min pe-i64-max 0 pe-u64-max
+
+  pe-dom-from-const :: U64 -> PeDomain
+  pe-dom-from-const v =
+    let sv = wrapping-u64-to-i64 v in
+    PeDomain (bit-not-u64 v) v sv sv v v
+
+  pe-dom-nonneg-i64 :: PeDomain
+  pe-dom-nonneg-i64 = PeDomain pe-sign-bit 0 0 pe-i64-max 0 pe-i64-max-u64
+
+  pe-dom-truncate-kb :: U32 -> Bool -> U64 -> U64 -> (U64, U64)
+  pe-dom-truncate-kb bits signed z o =
+    if eq-u32 bits 64 then (z, o)
+    else
+      let mask = wrapping-sub-u64 (wrapping-shl-u64 1 bits) 1 in
+      let sign-b = wrapping-shl-u64 1 (wrapping-sub-u32 bits 1) in
+      let lz = bit-and-u64 z mask in
+      let lo = bit-and-u64 o mask in
+      if not signed then (bit-or-u64 lz (bit-not-u64 mask), lo)
+      else if ne-u64 (bit-and-u64 lz sign-b) 0 then (bit-or-u64 lz (bit-not-u64 mask), lo)
+      else if ne-u64 (bit-and-u64 lo sign-b) 0 then (lz, bit-or-u64 lo (bit-not-u64 mask))
+      else (lz, lo)
+
+  pe-dom-width-bounds :: U32 -> Bool -> (I64, I64, U64, U64)
+  pe-dom-width-bounds bits signed =
+    if eq-u32 bits 64 then (pe-i64-min, pe-i64-max, 0, pe-u64-max)
+    else if signed then
+      let half = wrapping-shl-u64 1 (wrapping-sub-u32 bits 1) in
+      let smin = wrapping-u64-to-i64 (wrapping-sub-u64 0 half) in
+      let smax = wrapping-u64-to-i64 (wrapping-sub-u64 half 1) in
+      (smin, smax, 0, pe-u64-max)
+    else
+      let umax = wrapping-sub-u64 (wrapping-shl-u64 1 bits) 1 in
+      (0, wrapping-u64-to-i64 umax, 0, umax)
+
+  pe-dom-norm-step :: PeDomain -> Option PeDomain
+  pe-dom-norm-step d =
+    let z0 = d.dom-zeros in
+    let o0 = d.dom-ones in
+    if ne-u64 (bit-and-u64 z0 o0) 0 || gt-i64 (d.dom-smin) (d.dom-smax) || gt-u64 (d.dom-umin) (d.dom-umax) then None
+    else
+      -- 1. Signed <-> Unsigned consistency.
+      let (z1, o1, umin1, umax1) =
+            if ge-i64 (d.dom-smin) 0 then
+              (bit-or-u64 z0 pe-sign-bit, o0, pe-max-u64 (d.dom-umin) (wrapping-i64-to-u64 (d.dom-smin)), pe-min-u64 (d.dom-umax) (wrapping-i64-to-u64 (d.dom-smax)))
+            else if lt-i64 (d.dom-smax) 0 then
+              (z0, bit-or-u64 o0 pe-sign-bit, pe-max-u64 (d.dom-umin) (wrapping-i64-to-u64 (d.dom-smin)), pe-min-u64 (d.dom-umax) (wrapping-i64-to-u64 (d.dom-smax)))
+            else (z0, o0, d.dom-umin, d.dom-umax) in
+      let (smin1, smax1) =
+            if le-u64 umax1 pe-i64-max-u64 || ge-u64 umin1 pe-sign-bit then
+              (pe-max-i64 (d.dom-smin) (wrapping-u64-to-i64 umin1), pe-min-i64 (d.dom-smax) (wrapping-u64-to-i64 umax1))
+            else (d.dom-smin, d.dom-smax) in
+      if ne-u64 (bit-and-u64 z1 o1) 0 || gt-i64 smin1 smax1 || gt-u64 umin1 umax1 then None
+      else
+        -- 2. KnownBits -> Bounds.
+        let umin2 = pe-max-u64 umin1 o1 in
+        let umax2 = pe-min-u64 umax1 (bit-not-u64 z1) in
+        let s-low = wrapping-u64-to-i64 (if ne-u64 (bit-and-u64 z1 pe-sign-bit) 0 then o1 else bit-or-u64 o1 pe-sign-bit) in
+        let s-high = wrapping-u64-to-i64 (if ne-u64 (bit-and-u64 o1 pe-sign-bit) 0 then bit-not-u64 z1 else bit-and-u64 (bit-not-u64 z1) (bit-not-u64 pe-sign-bit)) in
+        let smin2 = pe-max-i64 smin1 s-low in
+        let smax2 = pe-min-i64 smax1 s-high in
+        if gt-i64 smin2 smax2 || gt-u64 umin2 umax2 then None
+        else
+          -- 3. Bounds -> KnownBits (common high-bit prefix).
+          let udiff = bit-xor-u64 umin2 umax2 in
+          let (z2, o2) =
+                if eq-u64 udiff 0 then (bit-or-u64 z1 (bit-not-u64 umin2), bit-or-u64 o1 umin2)
+                else
+                  let lz = leading-zeros-u64 udiff in
+                  if gt-u32 lz 0 then
+                    let top-m = wrapping-shl-u64 pe-u64-max (wrapping-sub-u32 64 lz) in
+                    (bit-or-u64 z1 (bit-and-u64 (bit-not-u64 umin2) top-m), bit-or-u64 o1 (bit-and-u64 umin2 top-m))
+                  else (z1, o1) in
+          let same-sign = (lt-i64 smin2 0) == (lt-i64 smax2 0) in
+          let (z3, o3) =
+                if not same-sign then (z2, o2)
+                else
+                  let su = wrapping-i64-to-u64 smin2 in
+                  let sv = wrapping-i64-to-u64 smax2 in
+                  let sdiff = bit-xor-u64 su sv in
+                  if eq-u64 sdiff 0 then (bit-or-u64 z2 (bit-not-u64 su), bit-or-u64 o2 su)
+                  else
+                    let lz = leading-zeros-u64 sdiff in
+                    if gt-u32 lz 0 then
+                      let top-m = wrapping-shl-u64 pe-u64-max (wrapping-sub-u32 64 lz) in
+                      (bit-or-u64 z2 (bit-and-u64 (bit-not-u64 su) top-m), bit-or-u64 o2 (bit-and-u64 su top-m))
+                    else (z2, o2) in
+          if ne-u64 (bit-and-u64 z3 o3) 0 then None
+          else Some (PeDomain z3 o3 smin2 smax2 umin2 umax2)
+
+  pe-dom-normalize :: PeDomain -> Option PeDomain
+  pe-dom-normalize d = case pe-dom-norm-step d of
+    Some d1 -> pe-dom-norm-step d1
+    None -> None
+
+  pe-dom-for-scalar :: String -> Option PeDomain
+  pe-dom-for-scalar name = case pe-scalar-bits-by-name name of
+    Some (bits, signed) ->
+      let (smin, smax, umin, umax) = pe-dom-width-bounds bits signed in
+      let (z, o) = pe-dom-truncate-kb bits signed 0 0 in
+      pe-dom-normalize (PeDomain z o smin smax umin umax)
+    None -> None
+
+  pe-dom-meet :: PeDomain -> PeDomain -> Option PeDomain
+  pe-dom-meet a b =
+    pe-dom-normalize (PeDomain
+      (bit-or-u64 (a.dom-zeros) (b.dom-zeros))
+      (bit-or-u64 (a.dom-ones) (b.dom-ones))
+      (pe-max-i64 (a.dom-smin) (b.dom-smin))
+      (pe-min-i64 (a.dom-smax) (b.dom-smax))
+      (pe-max-u64 (a.dom-umin) (b.dom-umin))
+      (pe-min-u64 (a.dom-umax) (b.dom-umax)))
+
+  pe-dom-join :: PeDomain -> PeDomain -> PeDomain
+  pe-dom-join a b =
+    case pe-dom-normalize (PeDomain
+      (bit-and-u64 (a.dom-zeros) (b.dom-zeros))
+      (bit-and-u64 (a.dom-ones) (b.dom-ones))
+      (pe-min-i64 (a.dom-smin) (b.dom-smin))
+      (pe-max-i64 (a.dom-smax) (b.dom-smax))
+      (pe-min-u64 (a.dom-umin) (b.dom-umin))
+      (pe-max-u64 (a.dom-umax) (b.dom-umax))) of
+      Some d -> d
+      None -> pe-dom-top
+
+  pe-dom-clamp :: String -> PeDomain -> PeDomain
+  pe-dom-clamp sc d = case pe-dom-for-scalar sc of
+    Some bound -> (case pe-dom-meet d bound of Some m -> m; None -> bound)
+    None -> d
+
+  pe-dom-const :: PeDomain -> Option U64
+  pe-dom-const d =
+    if eq-i64 (d.dom-smin) (d.dom-smax) then Some (wrapping-i64-to-u64 (d.dom-smin))
+    else if eq-u64 (d.dom-umin) (d.dom-umax) then Some (d.dom-umin)
+    else if eq-u64 (bit-or-u64 (d.dom-zeros) (d.dom-ones)) pe-u64-max then Some (d.dom-ones)
+    else None
+
+  pe-dom-is-top :: PeDomain -> Bool
+  pe-dom-is-top d =
+    eq-u64 (d.dom-zeros) 0 && eq-u64 (d.dom-ones) 0
+      && eq-i64 (d.dom-smin) pe-i64-min && eq-i64 (d.dom-smax) pe-i64-max
+      && eq-u64 (d.dom-umin) 0 && eq-u64 (d.dom-umax) pe-u64-max
+
+  pe-kb-add :: U32 -> Bool -> U64 -> U64 -> U64 -> U64 -> (U64, U64)
+  pe-kb-add bits signed az ao bz bo =
+    let unk-a = bit-not-u64 (bit-or-u64 az ao) in
+    let unk-b = bit-not-u64 (bit-or-u64 bz bo) in
+    let max-a = bit-not-u64 az in
+    let max-b = bit-not-u64 bz in
+    let min-sum = wrapping-add-u64 ao bo in
+    let max-sum = wrapping-add-u64 max-a max-b in
+    let def-c = bit-xor-u64 min-sum (bit-xor-u64 ao bo) in
+    let pos-c = bit-xor-u64 max-sum (bit-xor-u64 max-a max-b) in
+    let uncert = bit-or-u64 (bit-or-u64 unk-a unk-b) (bit-xor-u64 pos-c def-c) in
+    pe-dom-truncate-kb bits signed (bit-and-u64 (bit-not-u64 min-sum) (bit-not-u64 uncert)) (bit-and-u64 min-sum (bit-not-u64 uncert))
+
+  pe-kb-sub :: U32 -> Bool -> U64 -> U64 -> U64 -> U64 -> (U64, U64)
+  pe-kb-sub bits signed az ao bz bo =
+    let unk-a = bit-not-u64 (bit-or-u64 az ao) in
+    let unk-b = bit-not-u64 (bit-or-u64 bz bo) in
+    let max-a = bit-not-u64 az in
+    let neg-b-min = bz in
+    let neg-b-max = bit-not-u64 bo in
+    let min-diff = wrapping-add-u64 (wrapping-add-u64 ao neg-b-min) 1 in
+    let max-diff = wrapping-add-u64 (wrapping-add-u64 max-a neg-b-max) 1 in
+    let def-c = bit-xor-u64 min-diff (bit-xor-u64 ao neg-b-min) in
+    let pos-c = bit-xor-u64 max-diff (bit-xor-u64 max-a neg-b-max) in
+    let uncert = bit-or-u64 (bit-or-u64 unk-a unk-b) (bit-xor-u64 pos-c def-c) in
+    pe-dom-truncate-kb bits signed (bit-and-u64 (bit-not-u64 min-diff) (bit-not-u64 uncert)) (bit-and-u64 min-diff (bit-not-u64 uncert))
+
+  pe-dom-binop :: String -> String -> PeDomain -> PeDomain -> Option PeDomain
+  pe-dom-binop op sc a0 b0 = case pe-scalar-bits-by-name sc of
+    None -> None
+    Some (bits, signed) ->
+      case pe-dom-for-scalar sc of
+        None -> None
+        Some fallback ->
+          let a = pe-dom-clamp sc a0 in
+          let b = pe-dom-clamp sc b0 in
+          if op == "bit-and" || op == "bit-or" || op == "bit-xor" then
+            let (z, o) =
+                  if op == "bit-and" then pe-dom-truncate-kb bits signed (bit-or-u64 (a.dom-zeros) (b.dom-zeros)) (bit-and-u64 (a.dom-ones) (b.dom-ones))
+                  else if op == "bit-or" then pe-dom-truncate-kb bits signed (bit-and-u64 (a.dom-zeros) (b.dom-zeros)) (bit-or-u64 (a.dom-ones) (b.dom-ones))
+                  else pe-dom-truncate-kb bits signed (bit-or-u64 (bit-and-u64 (a.dom-zeros) (b.dom-zeros)) (bit-and-u64 (a.dom-ones) (b.dom-ones))) (bit-or-u64 (bit-and-u64 (a.dom-zeros) (b.dom-ones)) (bit-and-u64 (a.dom-ones) (b.dom-zeros))) in
+            let umin = if op == "bit-or" then pe-max-u64 (fallback.dom-umin) (pe-max-u64 (a.dom-umin) (b.dom-umin)) else fallback.dom-umin in
+            let umax = if op == "bit-and" then pe-min-u64 (fallback.dom-umax) (pe-min-u64 (a.dom-umax) (b.dom-umax)) else fallback.dom-umax in
+            pe-dom-normalize (PeDomain z o (fallback.dom-smin) (fallback.dom-smax) umin umax)
+          else if op == "wrapping-add" || op == "+" || op == "cinch.prim.wrappingAddI64" then
+            let (z, o) = pe-kb-add bits signed (a.dom-zeros) (a.dom-ones) (b.dom-zeros) (b.dom-ones) in
+            let slo = int-from-i64 (a.dom-smin) + int-from-i64 (b.dom-smin) in
+            let shi = int-from-i64 (a.dom-smax) + int-from-i64 (b.dom-smax) in
+            let (smin, smax) =
+                  if slo >= int-from-i64 (fallback.dom-smin) && shi <= int-from-i64 (fallback.dom-smax) then
+                    case (checked-int-to-i64 slo, checked-int-to-i64 shi) of
+                      (Some lo, Some hi) -> (lo, hi)
+                      other -> (fallback.dom-smin, fallback.dom-smax)
+                  else (fallback.dom-smin, fallback.dom-smax) in
+            let uhi = pe-u64-to-int (a.dom-umax) + pe-u64-to-int (b.dom-umax) in
+            let (umin, umax) =
+                  if uhi <= pe-u64-to-int (fallback.dom-umax) then
+                    (wrapping-add-u64 (a.dom-umin) (b.dom-umin), wrapping-add-u64 (a.dom-umax) (b.dom-umax))
+                  else (fallback.dom-umin, fallback.dom-umax) in
+            pe-dom-normalize (PeDomain z o smin smax umin umax)
+          else if op == "wrapping-sub" || op == "-" || op == "cinch.prim.wrappingSubI64" then
+            let (z, o) = pe-kb-sub bits signed (a.dom-zeros) (a.dom-ones) (b.dom-zeros) (b.dom-ones) in
+            let slo = int-from-i64 (a.dom-smin) - int-from-i64 (b.dom-smax) in
+            let shi = int-from-i64 (a.dom-smax) - int-from-i64 (b.dom-smin) in
+            let (smin, smax) =
+                  if slo >= int-from-i64 (fallback.dom-smin) && shi <= int-from-i64 (fallback.dom-smax) then
+                    case (checked-int-to-i64 slo, checked-int-to-i64 shi) of
+                      (Some lo, Some hi) -> (lo, hi)
+                      other -> (fallback.dom-smin, fallback.dom-smax)
+                  else (fallback.dom-smin, fallback.dom-smax) in
+            let (umin, umax) =
+                  if ge-u64 (a.dom-umin) (b.dom-umax) then
+                    (wrapping-sub-u64 (a.dom-umin) (b.dom-umax), wrapping-sub-u64 (a.dom-umax) (b.dom-umin))
+                  else (fallback.dom-umin, fallback.dom-umax) in
+            pe-dom-normalize (PeDomain z o smin smax umin umax)
+          else if op == "wrapping-mul" || op == "*" || op == "cinch.prim.wrappingMulI64" then
+            let tza = trailing-zeros-u64 (bit-not-u64 (a.dom-zeros)) in
+            let tzb = trailing-zeros-u64 (bit-not-u64 (b.dom-zeros)) in
+            let tz = pe-min-u32 (wrapping-add-u32 tza tzb) 64 in
+            let (z, o) =
+                  if gt-u32 tz 0 then
+                    let mask = if eq-u32 tz 64 then pe-u64-max else wrapping-sub-u64 (wrapping-shl-u64 1 tz) 1 in
+                    pe-dom-truncate-kb bits signed mask 0
+                  else (fallback.dom-zeros, fallback.dom-ones) in
+            let p1 = int-from-i64 (a.dom-smin) * int-from-i64 (b.dom-smin) in
+            let p2 = int-from-i64 (a.dom-smin) * int-from-i64 (b.dom-smax) in
+            let p3 = int-from-i64 (a.dom-smax) * int-from-i64 (b.dom-smin) in
+            let p4 = int-from-i64 (a.dom-smax) * int-from-i64 (b.dom-smax) in
+            let slo = pe-min-int p1 (pe-min-int p2 (pe-min-int p3 p4)) in
+            let shi = pe-max-int p1 (pe-max-int p2 (pe-max-int p3 p4)) in
+            let (smin, smax) =
+                  if slo >= int-from-i64 (fallback.dom-smin) && shi <= int-from-i64 (fallback.dom-smax) then
+                    case (checked-int-to-i64 slo, checked-int-to-i64 shi) of
+                      (Some lo, Some hi) -> (lo, hi)
+                      other -> (fallback.dom-smin, fallback.dom-smax)
+                  else (fallback.dom-smin, fallback.dom-smax) in
+            let uhi = pe-u64-to-int (a.dom-umax) * pe-u64-to-int (b.dom-umax) in
+            let (umin, umax) =
+                  if uhi <= pe-u64-to-int (fallback.dom-umax) then
+                    (wrapping-mul-u64 (a.dom-umin) (b.dom-umin), wrapping-mul-u64 (a.dom-umax) (b.dom-umax))
+                  else (fallback.dom-umin, fallback.dom-umax) in
+            pe-dom-normalize (PeDomain z o smin smax umin umax)
+          else if op == "wrapping-shl" then
+            (case pe-dom-const b of
+              Some sh ->
+                let s = pe-u64-to-u32-mod sh bits in
+                if eq-u32 s 0 then Some a
+                else
+                  let low-mask = wrapping-sub-u64 (wrapping-shl-u64 1 s) 1 in
+                  let (z, o) = pe-dom-truncate-kb bits signed (bit-or-u64 (wrapping-shl-u64 (a.dom-zeros) s) low-mask) (wrapping-shl-u64 (a.dom-ones) s) in
+                  let scale = wrapping-shl-u64 1 s in
+                  let scale-i = pe-u64-to-int scale in
+                  let slo = int-from-i64 (a.dom-smin) * scale-i in
+                  let shi = int-from-i64 (a.dom-smax) * scale-i in
+                  let (smin, smax) =
+                        if slo >= int-from-i64 (fallback.dom-smin) && shi <= int-from-i64 (fallback.dom-smax) then
+                          case (checked-int-to-i64 slo, checked-int-to-i64 shi) of
+                            (Some lo, Some hi) -> (lo, hi)
+                            other -> (fallback.dom-smin, fallback.dom-smax)
+                        else (fallback.dom-smin, fallback.dom-smax) in
+                  let uhi = pe-u64-to-int (a.dom-umax) * scale-i in
+                  let (umin, umax) =
+                        if uhi <= pe-u64-to-int (fallback.dom-umax) then
+                          (wrapping-shl-u64 (a.dom-umin) s, wrapping-shl-u64 (a.dom-umax) s)
+                        else (fallback.dom-umin, fallback.dom-umax) in
+                  pe-dom-normalize (PeDomain z o smin smax umin umax)
+              None -> Some fallback)
+          else if op == "wrapping-shr" then
+            (case pe-dom-const b of
+              Some sh ->
+                let s = pe-u64-to-u32-mod sh bits in
+                if eq-u32 s 0 then Some a
+                else if signed then
+                  let sz = wrapping-i64-to-u64 (wrapping-shr-i64 (wrapping-u64-to-i64 (a.dom-zeros)) s) in
+                  let so = wrapping-i64-to-u64 (wrapping-shr-i64 (wrapping-u64-to-i64 (a.dom-ones)) s) in
+                  let (z, o) = pe-dom-truncate-kb bits True sz so in
+                  pe-dom-normalize (PeDomain z o (wrapping-shr-i64 (a.dom-smin) s) (wrapping-shr-i64 (a.dom-smax) s) (fallback.dom-umin) (fallback.dom-umax))
+                else
+                  let hi-mask = wrapping-shl-u64 pe-u64-max (wrapping-sub-u32 64 s) in
+                  let (z, o) = pe-dom-truncate-kb bits False (bit-or-u64 (wrapping-shr-u64 (a.dom-zeros) s) hi-mask) (wrapping-shr-u64 (a.dom-ones) s) in
+                  pe-dom-normalize (PeDomain z o (fallback.dom-smin) (fallback.dom-smax) (wrapping-shr-u64 (a.dom-umin) s) (wrapping-shr-u64 (a.dom-umax) s))
+              None -> Some fallback)
+          else Some fallback
+
+  pe-min-int :: Int -> Int -> Int
+  pe-min-int a b = if a < b then a else b
+
+  pe-max-int :: Int -> Int -> Int
+  pe-max-int a b = if a > b then a else b
+
+  pe-dom-unop :: String -> String -> PeDomain -> Option PeDomain
+  pe-dom-unop op sc a0 = case pe-scalar-bits-by-name sc of
+    None -> None
+    Some (bits, signed) ->
+      case pe-dom-for-scalar sc of
+        None -> None
+        Some fallback ->
+          let a = pe-dom-clamp sc a0 in
+          if op == "bit-not" then
+            let (z, o) = pe-dom-truncate-kb bits signed (a.dom-ones) (a.dom-zeros) in
+            pe-dom-normalize (PeDomain z o (pe-max-i64 (wrapping-u64-to-i64 (bit-not-u64 (wrapping-i64-to-u64 (a.dom-smax)))) (fallback.dom-smin)) (pe-min-i64 (wrapping-u64-to-i64 (bit-not-u64 (wrapping-i64-to-u64 (a.dom-smin)))) (fallback.dom-smax)) (pe-max-u64 (bit-not-u64 (a.dom-umax)) (fallback.dom-umin)) (pe-min-u64 (bit-not-u64 (a.dom-umin)) (fallback.dom-umax)))
+          else if op == "wrapping-neg" then
+            let (z, o) = pe-kb-sub bits signed pe-u64-max 0 (a.dom-zeros) (a.dom-ones) in
+            let slo = 0 - int-from-i64 (a.dom-smax) in
+            let shi = 0 - int-from-i64 (a.dom-smin) in
+            let (smin, smax) =
+                  if slo >= int-from-i64 (fallback.dom-smin) && shi <= int-from-i64 (fallback.dom-smax) then
+                    case (checked-int-to-i64 slo, checked-int-to-i64 shi) of
+                      (Some lo, Some hi) -> (lo, hi)
+                      other -> (fallback.dom-smin, fallback.dom-smax)
+                  else (fallback.dom-smin, fallback.dom-smax) in
+            pe-dom-normalize (PeDomain z o smin smax (fallback.dom-umin) (fallback.dom-umax))
+          else if op == "count-ones" then
+            let wmask = if eq-u32 bits 64 then pe-u64-max else wrapping-sub-u64 (wrapping-shl-u64 1 bits) 1 in
+            let lo = u32-to-u64 (count-ones-u64 (bit-and-u64 (a.dom-ones) wmask)) in
+            let hi = u32-to-u64 (wrapping-sub-u32 bits (count-ones-u64 (bit-and-u64 (a.dom-zeros) wmask))) in
+            let (z, o) = pe-dom-truncate-kb bits signed 0 0 in
+            pe-dom-normalize (PeDomain z o (wrapping-u64-to-i64 lo) (wrapping-u64-to-i64 hi) lo hi)
+          else if op == "leading-zeros" then
+            let wmask = if eq-u32 bits 64 then pe-u64-max else wrapping-sub-u64 (wrapping-shl-u64 1 bits) 1 in
+            let pad = wrapping-sub-u32 64 bits in
+            let lz-max-bits = leading-zeros-u64 (bit-and-u64 (bit-not-u64 (a.dom-zeros)) wmask) in
+            let lz-min-bits = leading-zeros-u64 (bit-and-u64 (a.dom-ones) wmask) in
+            let lo = u32-to-u64 (if gt-u32 lz-max-bits pad then wrapping-sub-u32 lz-max-bits pad else 0) in
+            let hi = u32-to-u64 (pe-min-u32 (if gt-u32 lz-min-bits pad then wrapping-sub-u32 lz-min-bits pad else 0) bits) in
+            let (z, o) = pe-dom-truncate-kb bits signed 0 0 in
+            pe-dom-normalize (PeDomain z o (wrapping-u64-to-i64 lo) (wrapping-u64-to-i64 hi) lo hi)
+          else if op == "trailing-zeros" then
+            let wmask = if eq-u32 bits 64 then pe-u64-max else wrapping-sub-u64 (wrapping-shl-u64 1 bits) 1 in
+            let lo = u32-to-u64 (pe-min-u32 (trailing-zeros-u64 (bit-not-u64 (bit-and-u64 (a.dom-zeros) wmask))) bits) in
+            let hi = u32-to-u64 (if ne-u64 (bit-and-u64 (a.dom-ones) wmask) 0 then pe-min-u32 (trailing-zeros-u64 (bit-and-u64 (a.dom-ones) wmask)) bits else bits) in
+            let (z, o) = pe-dom-truncate-kb bits signed 0 0 in
+            pe-dom-normalize (PeDomain z o (wrapping-u64-to-i64 lo) (wrapping-u64-to-i64 hi) lo hi)
+          else Some fallback
+
+  pe-dom-conv :: String -> String -> PeDomain -> Option PeDomain
+  pe-dom-conv from-sc to-sc src0 =
+    case (pe-scalar-bits-by-name from-sc, pe-scalar-bits-by-name to-sc, pe-dom-for-scalar to-sc) of
+      (Some (fbits, fsigned), Some (tbits, tsigned), Some fallback-to) ->
+        let src = pe-dom-clamp from-sc src0 in
+        if ge-u32 tbits fbits && not fsigned && not tsigned then pe-dom-normalize src
+        else if ge-u32 tbits fbits && fsigned && tsigned then pe-dom-normalize src
+        else if gt-u32 tbits fbits && not fsigned && tsigned then pe-dom-normalize src
+        else
+          let (z, o) = pe-dom-truncate-kb tbits tsigned (src.dom-zeros) (src.dom-ones) in
+          if tsigned then
+            let fits = ge-i64 (src.dom-smin) (fallback-to.dom-smin) && le-i64 (src.dom-smax) (fallback-to.dom-smax)
+                  && (fsigned || le-u64 (src.dom-umax) (wrapping-i64-to-u64 (fallback-to.dom-smax))) in
+            let (smin, smax) = if fits then (src.dom-smin, src.dom-smax) else (fallback-to.dom-smin, fallback-to.dom-smax) in
+            pe-dom-normalize (PeDomain z o smin smax (fallback-to.dom-umin) (fallback-to.dom-umax))
+          else
+            let fits = (not fsigned && le-u64 (src.dom-umax) (fallback-to.dom-umax))
+                  || (fsigned && ge-i64 (src.dom-smin) 0 && le-u64 (wrapping-i64-to-u64 (src.dom-smax)) (fallback-to.dom-umax)) in
+            let (umin, umax) =
+                  if fits then
+                    if fsigned then (wrapping-i64-to-u64 (src.dom-smin), wrapping-i64-to-u64 (src.dom-smax))
+                    else (src.dom-umin, src.dom-umax)
+                  else (fallback-to.dom-umin, fallback-to.dom-umax) in
+            pe-dom-normalize (PeDomain z o (fallback-to.dom-smin) (fallback-to.dom-smax) umin umax)
+      other -> None
+
+  pe-dom-eval-cmp :: String -> String -> PeDomain -> PeDomain -> Option Bool
+  pe-dom-eval-cmp op sc a0 b0 = case pe-scalar-bits-by-name sc of
+    None -> None
+    Some (_, signed) ->
+      let a = pe-dom-clamp sc a0 in
+      let b = pe-dom-clamp sc b0 in
+      case (pe-dom-const a, pe-dom-const b) of
+        (Some va, Some vb) ->
+          if signed then
+            let (ia, ib) = (wrapping-u64-to-i64 va, wrapping-u64-to-i64 vb) in
+            if op == "==" || op == "eq" then Some (eq-i64 ia ib)
+            else if op == "/=" || op == "ne" then Some (ne-i64 ia ib)
+            else if op == "<" || op == "lt" then Some (lt-i64 ia ib)
+            else if op == "<=" || op == "le" then Some (le-i64 ia ib)
+            else if op == ">" || op == "gt" then Some (gt-i64 ia ib)
+            else if op == ">=" || op == "ge" then Some (ge-i64 ia ib)
+            else None
+          else
+            if op == "==" || op == "eq" then Some (eq-u64 va vb)
+            else if op == "/=" || op == "ne" then Some (ne-u64 va vb)
+            else if op == "<" || op == "lt" then Some (lt-u64 va vb)
+            else if op == "<=" || op == "le" then Some (le-u64 va vb)
+            else if op == ">" || op == "gt" then Some (gt-u64 va vb)
+            else if op == ">=" || op == "ge" then Some (ge-u64 va vb)
+            else None
+        other ->
+          if ne-u64 (bit-and-u64 (a.dom-ones) (b.dom-zeros)) 0 || ne-u64 (bit-and-u64 (a.dom-zeros) (b.dom-ones)) 0 then
+            if op == "==" || op == "eq" then Some False
+            else if op == "/=" || op == "ne" then Some True
+            else pe-dom-eval-interval-cmp op signed a b
+          else pe-dom-eval-interval-cmp op signed a b
+
+  pe-dom-eval-interval-cmp :: String -> Bool -> PeDomain -> PeDomain -> Option Bool
+  pe-dom-eval-interval-cmp op signed a b =
+    if signed then
+      if lt-i64 (a.dom-smax) (b.dom-smin) then
+        if op == "<" || op == "lt" || op == "<=" || op == "le" || op == "/=" || op == "ne" then Some True
+        else if op == ">" || op == "gt" || op == ">=" || op == "ge" || op == "==" || op == "eq" then Some False
+        else None
+      else if gt-i64 (a.dom-smin) (b.dom-smax) then
+        if op == ">" || op == "gt" || op == ">=" || op == "ge" || op == "/=" || op == "ne" then Some True
+        else if op == "<" || op == "lt" || op == "<=" || op == "le" || op == "==" || op == "eq" then Some False
+        else None
+      else if eq-i64 (a.dom-smax) (b.dom-smin) then
+        if op == "<=" || op == "le" then Some True else if op == ">" || op == "gt" then Some False else None
+      else if eq-i64 (a.dom-smin) (b.dom-smax) then
+        if op == ">=" || op == "ge" then Some True else if op == "<" || op == "lt" then Some False else None
+      else None
+    else
+      if lt-u64 (a.dom-umax) (b.dom-umin) then
+        if op == "<" || op == "lt" || op == "<=" || op == "le" || op == "/=" || op == "ne" then Some True
+        else if op == ">" || op == "gt" || op == ">=" || op == "ge" || op == "==" || op == "eq" then Some False
+        else None
+      else if gt-u64 (a.dom-umin) (b.dom-umax) then
+        if op == ">" || op == "gt" || op == ">=" || op == "ge" || op == "/=" || op == "ne" then Some True
+        else if op == "<" || op == "lt" || op == "<=" || op == "le" || op == "==" || op == "eq" then Some False
+        else None
+      else if eq-u64 (a.dom-umax) (b.dom-umin) then
+        if op == "<=" || op == "le" then Some True else if op == ">" || op == "gt" then Some False else None
+      else if eq-u64 (a.dom-umin) (b.dom-umax) then
+        if op == ">=" || op == "ge" then Some True else if op == "<" || op == "lt" then Some False else None
+      else None
+
+  pe-dom-refine-cmp :: String -> String -> PeDomain -> PeDomain -> Option PeDomain
+  pe-dom-refine-cmp op sc d0 rhs0 = case pe-scalar-bits-by-name sc of
+    None -> None
+    Some (_, signed) ->
+      let d = pe-dom-clamp sc d0 in
+      let r = pe-dom-clamp sc rhs0 in
+      if op == "==" || op == "eq" then pe-dom-meet d r
+      else if op == "/=" || op == "ne" then
+        (case pe-dom-const r of
+          Some c ->
+            if signed then
+              let ic = wrapping-u64-to-i64 c in
+              let smin1 = if eq-i64 (d.dom-smin) ic && lt-i64 ic pe-i64-max then wrapping-add-i64 ic 1 else d.dom-smin in
+              let smax1 = if eq-i64 (d.dom-smax) ic && gt-i64 ic pe-i64-min then wrapping-sub-i64 ic 1 else d.dom-smax in
+              pe-dom-normalize (PeDomain (d.dom-zeros) (d.dom-ones) smin1 smax1 (d.dom-umin) (d.dom-umax))
+            else
+              let umin1 = if eq-u64 (d.dom-umin) c && lt-u64 c pe-u64-max then wrapping-add-u64 c 1 else d.dom-umin in
+              let umax1 = if eq-u64 (d.dom-umax) c && gt-u64 c 0 then wrapping-sub-u64 c 1 else d.dom-umax in
+              pe-dom-normalize (PeDomain (d.dom-zeros) (d.dom-ones) (d.dom-smin) (d.dom-smax) umin1 umax1)
+          None -> Some d)
+      else if op == "<" || op == "lt" then
+        if signed then
+          if eq-i64 (r.dom-smax) pe-i64-min then None
+          else pe-dom-normalize (PeDomain (d.dom-zeros) (d.dom-ones) (d.dom-smin) (pe-min-i64 (d.dom-smax) (wrapping-sub-i64 (r.dom-smax) 1)) (d.dom-umin) (d.dom-umax))
+        else
+          if eq-u64 (r.dom-umax) 0 then None
+          else pe-dom-normalize (PeDomain (d.dom-zeros) (d.dom-ones) (d.dom-smin) (d.dom-smax) (d.dom-umin) (pe-min-u64 (d.dom-umax) (wrapping-sub-u64 (r.dom-umax) 1)))
+      else if op == "<=" || op == "le" then
+        if signed then pe-dom-normalize (PeDomain (d.dom-zeros) (d.dom-ones) (d.dom-smin) (pe-min-i64 (d.dom-smax) (r.dom-smax)) (d.dom-umin) (d.dom-umax))
+        else pe-dom-normalize (PeDomain (d.dom-zeros) (d.dom-ones) (d.dom-smin) (d.dom-smax) (d.dom-umin) (pe-min-u64 (d.dom-umax) (r.dom-umax)))
+      else if op == ">" || op == "gt" then
+        if signed then
+          if eq-i64 (r.dom-smin) pe-i64-max then None
+          else pe-dom-normalize (PeDomain (d.dom-zeros) (d.dom-ones) (pe-max-i64 (d.dom-smin) (wrapping-add-i64 (r.dom-smin) 1)) (d.dom-smax) (d.dom-umin) (d.dom-umax))
+        else
+          if eq-u64 (r.dom-umin) pe-u64-max then None
+          else pe-dom-normalize (PeDomain (d.dom-zeros) (d.dom-ones) (d.dom-smin) (d.dom-smax) (pe-max-u64 (d.dom-umin) (wrapping-add-u64 (r.dom-umin) 1)) (d.dom-umax))
+      else if op == ">=" || op == "ge" then
+        if signed then pe-dom-normalize (PeDomain (d.dom-zeros) (d.dom-ones) (pe-max-i64 (d.dom-smin) (r.dom-smin)) (d.dom-smax) (d.dom-umin) (d.dom-umax))
+        else pe-dom-normalize (PeDomain (d.dom-zeros) (d.dom-ones) (d.dom-smin) (d.dom-smax) (pe-max-u64 (d.dom-umin) (r.dom-umin)) (d.dom-umax))
+      else Some d
+
+  pe-dom-refine-bitmask :: U64 -> U64 -> Bool -> PeDomain -> Option PeDomain
+  pe-dom-refine-bitmask mask expected equal d =
+    if equal then
+      if ne-u64 (bit-and-u64 expected (bit-not-u64 mask)) 0 then None
+      else
+        pe-dom-normalize (PeDomain
+          (bit-or-u64 (d.dom-zeros) (bit-and-u64 (bit-not-u64 expected) mask))
+          (bit-or-u64 (d.dom-ones) (bit-and-u64 expected mask))
+          (d.dom-smin) (d.dom-smax) (d.dom-umin) (d.dom-umax))
+    else
+      let is-pow2 = ne-u64 mask 0 && eq-u64 (bit-and-u64 mask (wrapping-sub-u64 mask 1)) 0 in
+      if eq-u64 expected 0 && is-pow2 then
+        pe-dom-normalize (PeDomain (d.dom-zeros) (bit-or-u64 (d.dom-ones) mask) (d.dom-smin) (d.dom-smax) (d.dom-umin) (d.dom-umax))
+      else Some d
+
+  pe-fold-machine-op :: HashMap String Nat -> Span -> UType -> String -> String -> String -> List CoreTerm -> Option CoreTerm
+  pe-fold-machine-op ctors sp ty op arg-sc res-sc args =
+    case (pe-scalar-bits-by-name arg-sc, pe-scalar-bits-by-name res-sc, args) of
+      (Some (abits, asigned), Some (rbits, rsigned), [a]) ->
+        (case a of
+          CInt _ _ sa ->
+            (case pe-parse-int sa of
+              Some na ->
+                (case pe-int-to-u64-word na of
+                  Some ua ->
+                    let va = pe-trunc-u64 abits asigned ua in
+                    if op == "conv" then
+                      Some (CInt sp ty (pe-format-word rsigned (pe-trunc-u64 rbits rsigned va)))
+                    else if op == "bit-not" then
+                      Some (CInt sp ty (pe-format-word rsigned (pe-trunc-u64 rbits rsigned (bit-not-u64 va))))
+                    else if op == "wrapping-neg" then
+                      Some (CInt sp ty (pe-format-word rsigned (pe-trunc-u64 rbits rsigned (wrapping-sub-u64 0 va))))
+                    else if op == "count-ones" then
+                      let wmask = if eq-u32 abits 64 then pe-u64-max else wrapping-sub-u64 (wrapping-shl-u64 1 abits) 1 in
+                      Some (CInt sp ty (pe-format-word rsigned (u32-to-u64 (count-ones-u64 (bit-and-u64 va wmask)))))
+                    else if op == "leading-zeros" then
+                      let wmask = if eq-u32 abits 64 then pe-u64-max else wrapping-sub-u64 (wrapping-shl-u64 1 abits) 1 in
+                      let pad = wrapping-sub-u32 64 abits in
+                      let lz = wrapping-sub-u32 (leading-zeros-u64 (bit-and-u64 va wmask)) pad in
+                      Some (CInt sp ty (pe-format-word rsigned (u32-to-u64 lz)))
+                    else if op == "trailing-zeros" then
+                      let wmask = if eq-u32 abits 64 then pe-u64-max else wrapping-sub-u64 (wrapping-shl-u64 1 abits) 1 in
+                      let tz = pe-min-u32 (trailing-zeros-u64 (bit-and-u64 va wmask)) abits in
+                      Some (CInt sp ty (pe-format-word rsigned (u32-to-u64 tz)))
+                    else None
+                  None -> None)
+              None -> None)
+          other -> None)
+      (Some (bits, signed), _, [a, b]) ->
+        (case (a, b) of
+          (CInt _ _ sa, CInt _ _ sb) ->
+            (case (pe-parse-int sa, pe-parse-int sb) of
+              (Some na, Some nb) ->
+                (case (pe-int-to-u64-word na, pe-int-to-u64-word nb) of
+                  (Some ua0, Some ub0) ->
+                    let ua = pe-trunc-u64 bits signed ua0 in
+                    let ub = pe-trunc-u64 bits signed ub0 in
+                    let ia = wrapping-u64-to-i64 ua in
+                    let ib = wrapping-u64-to-i64 ub in
+                    if op == "eq" then Some (pe-bool-term sp (eq-u64 ua ub))
+                    else if op == "ne" then Some (pe-bool-term sp (ne-u64 ua ub))
+                    else if op == "lt" then Some (pe-bool-term sp (if signed then lt-i64 ia ib else lt-u64 ua ub))
+                    else if op == "le" then Some (pe-bool-term sp (if signed then le-i64 ia ib else le-u64 ua ub))
+                    else if op == "gt" then Some (pe-bool-term sp (if signed then gt-i64 ia ib else gt-u64 ua ub))
+                    else if op == "ge" then Some (pe-bool-term sp (if signed then ge-i64 ia ib else ge-u64 ua ub))
+                    else if op == "wrapping-add" then Some (CInt sp ty (pe-format-word signed (pe-trunc-u64 bits signed (wrapping-add-u64 ua ub))))
+                    else if op == "wrapping-sub" then Some (CInt sp ty (pe-format-word signed (pe-trunc-u64 bits signed (wrapping-sub-u64 ua ub))))
+                    else if op == "wrapping-mul" then Some (CInt sp ty (pe-format-word signed (pe-trunc-u64 bits signed (wrapping-mul-u64 ua ub))))
+                    else if op == "bit-and" then Some (CInt sp ty (pe-format-word signed (pe-trunc-u64 bits signed (bit-and-u64 ua ub))))
+                    else if op == "bit-or" then Some (CInt sp ty (pe-format-word signed (pe-trunc-u64 bits signed (bit-or-u64 ua ub))))
+                    else if op == "bit-xor" then Some (CInt sp ty (pe-format-word signed (pe-trunc-u64 bits signed (bit-xor-u64 ua ub))))
+                    else if op == "wrapping-shl" then
+                      let s = pe-u64-to-u32-mod ub0 bits in
+                      Some (CInt sp ty (pe-format-word signed (pe-trunc-u64 bits signed (wrapping-shl-u64 ua s))))
+                    else if op == "wrapping-shr" then
+                      let s = pe-u64-to-u32-mod ub0 bits in
+                      let shifted = if signed then wrapping-i64-to-u64 (wrapping-shr-i64 ia s) else wrapping-shr-u64 ua s in
+                      Some (CInt sp ty (pe-format-word signed (pe-trunc-u64 bits signed shifted)))
+                    else None
+                  other -> None)
+              other -> None)
+          other ->
+            let all-ones = pe-trunc-u64 bits signed pe-u64-max in
+            let is-all-ones = (\t -> case t of CInt _ _ s -> (case pe-parse-int s of Some n -> (case pe-int-to-u64-word n of Some u -> eq-u64 (pe-trunc-u64 bits signed u) all-ones; None -> False); None -> False); other2 -> False) in
+            if op == "wrapping-add" then
+              if pe-is-zero-lit b then Some a else if pe-is-zero-lit a then Some b else None
+            else if op == "wrapping-sub" then
+              if pe-is-zero-lit b then Some a else if pe-same-local-or-lit a b && pe-discardable ctors a then Some (pe-zero-for-ty sp ty) else None
+            else if op == "wrapping-mul" then
+              if pe-is-one-lit b then Some a else if pe-is-one-lit a then Some b
+              else if pe-is-zero-lit b && pe-discardable ctors a then Some (pe-zero-for-ty sp ty)
+              else if pe-is-zero-lit a && pe-discardable ctors b then Some (pe-zero-for-ty sp ty)
+              else None
+            else if op == "bit-and" then
+              if (pe-is-zero-lit b && pe-discardable ctors a) || (pe-is-zero-lit a && pe-discardable ctors b) then Some (pe-zero-for-ty sp ty)
+              else if is-all-ones b then Some a
+              else if is-all-ones a then Some b
+              else if pe-same-local-or-lit a b && pe-discardable ctors a then Some a
+              else None
+            else if op == "bit-or" then
+              if pe-is-zero-lit b then Some a
+              else if pe-is-zero-lit a then Some b
+              else if is-all-ones b && pe-discardable ctors a then Some b
+              else if is-all-ones a && pe-discardable ctors b then Some a
+              else if pe-same-local-or-lit a b && pe-discardable ctors a then Some a
+              else None
+            else if op == "bit-xor" then
+              if pe-is-zero-lit b then Some a
+              else if pe-is-zero-lit a then Some b
+              else if pe-same-local-or-lit a b && pe-discardable ctors a then Some (pe-zero-for-ty sp ty)
+              else None
+            else if op == "wrapping-shl" || op == "wrapping-shr" then
+              if pe-is-zero-lit b then Some a
+              else if pe-is-zero-lit a && pe-discardable ctors b then Some (pe-zero-for-ty sp ty)
+              else None
+            else if (op == "eq" || op == "le" || op == "ge") && pe-same-local-or-lit a b && pe-discardable ctors a then Some (pe-bool-term sp True)
+            else if (op == "ne" || op == "lt" || op == "gt") && pe-same-local-or-lit a b && pe-discardable ctors a then Some (pe-bool-term sp False)
+            else None)
+      other -> None
+
   pe-fold-prim :: HashMap String Nat -> Span -> UType -> String -> List CoreTerm -> Option CoreTerm
-  pe-fold-prim ctors sp ty op args = case args of
+  pe-fold-prim ctors sp ty op args =
+    case pe-parse-machine-global op of
+      Some (mop, arg-sc, res-sc) -> pe-fold-machine-op ctors sp ty mop arg-sc res-sc args
+      None -> pe-fold-prim-core ctors sp ty op args
+
+  pe-fold-prim-core :: HashMap String Nat -> Span -> UType -> String -> List CoreTerm -> Option CoreTerm
+  pe-fold-prim-core ctors sp ty op args = case args of
     [a] ->
       if pe-is-not-op op then
         if pe-is-true a then Some (pe-bool-term sp False)
@@ -651,9 +1457,10 @@ module Cinch.PartialEval where
   record PeEnv where
     vals :: List (Nat, CoreTerm)
     gvn :: HashMap String CoreTerm
+    domains :: List (Nat, PeDomain)
 
   pe-empty-env :: PeEnv
-  pe-empty-env = PeEnv [] hash-map-empty
+  pe-empty-env = PeEnv [] hash-map-empty []
 
   pe-wild-marker :: UType -> CoreTerm
   pe-wild-marker ty = CPrimitive pe-span ty "#pe-wild" (CArgumentsEnd pe-span)
@@ -749,14 +1556,29 @@ module Cinch.PartialEval where
         "i.Data$2eString$2eSemigroup_String" -> if slot == 0 then Some ("str<>", "String") else None
         "i.Data$2eMachine$2eEq_I64" -> pe-tag-opt "I64" (pe-eq-slot-op slot)
         "i.Data$2eMachine$2eOrd_I64" -> pe-tag-opt "I64" (pe-ord-slot-op slot)
+        "i.Data$2eMachine$2eAdd_I64" -> if slot == 0 then Some ("wrapping-add", "I64") else None
+        "i.Data$2eMachine$2eSub_I64" -> if slot == 0 then Some ("wrapping-sub", "I64") else None
+        "i.Data$2eMachine$2eMul_I64" -> if slot == 0 then Some ("wrapping-mul", "I64") else None
         "i.Data$2eMachine$2eEq_U64" -> pe-tag-opt "U64" (pe-eq-slot-op slot)
         "i.Data$2eMachine$2eOrd_U64" -> pe-tag-opt "U64" (pe-ord-slot-op slot)
+        "i.Data$2eMachine$2eAdd_U64" -> if slot == 0 then Some ("wrapping-add", "U64") else None
+        "i.Data$2eMachine$2eSub_U64" -> if slot == 0 then Some ("wrapping-sub", "U64") else None
+        "i.Data$2eMachine$2eMul_U64" -> if slot == 0 then Some ("wrapping-mul", "U64") else None
         "i.Data$2eMachine$2eEq_I32" -> pe-tag-opt "I32" (pe-eq-slot-op slot)
         "i.Data$2eMachine$2eOrd_I32" -> pe-tag-opt "I32" (pe-ord-slot-op slot)
+        "i.Data$2eMachine$2eAdd_I32" -> if slot == 0 then Some ("wrapping-add", "I32") else None
+        "i.Data$2eMachine$2eSub_I32" -> if slot == 0 then Some ("wrapping-sub", "I32") else None
+        "i.Data$2eMachine$2eMul_I32" -> if slot == 0 then Some ("wrapping-mul", "I32") else None
         "i.Data$2eMachine$2eEq_U32" -> pe-tag-opt "U32" (pe-eq-slot-op slot)
         "i.Data$2eMachine$2eOrd_U32" -> pe-tag-opt "U32" (pe-ord-slot-op slot)
+        "i.Data$2eMachine$2eAdd_U32" -> if slot == 0 then Some ("wrapping-add", "U32") else None
+        "i.Data$2eMachine$2eSub_U32" -> if slot == 0 then Some ("wrapping-sub", "U32") else None
+        "i.Data$2eMachine$2eMul_U32" -> if slot == 0 then Some ("wrapping-mul", "U32") else None
         "i.Data$2eMachine$2eEq_U8" -> pe-tag-opt "U8" (pe-eq-slot-op slot)
         "i.Data$2eMachine$2eOrd_U8" -> pe-tag-opt "U8" (pe-ord-slot-op slot)
+        "i.Data$2eMachine$2eAdd_U8" -> if slot == 0 then Some ("wrapping-add", "U8") else None
+        "i.Data$2eMachine$2eSub_U8" -> if slot == 0 then Some ("wrapping-sub", "U8") else None
+        "i.Data$2eMachine$2eMul_U8" -> if slot == 0 then Some ("wrapping-mul", "U8") else None
         other -> None
     CMethod _ _ _ _ 0 _ [CEInstance _ _ "i.Data$2eList$2eSemigroup_List" [_] (CEArgumentsEnd _)] ->
       Some ("list<>", "List")
@@ -789,7 +1611,9 @@ module Cinch.PartialEval where
     "i.Data$2eInt$2eint$2dneg" -> "cinch.runtime.intNeg"
     "i.Data$2eNat$2enat$2dto$2dint" -> "cinch.runtime.intFromNat"
     "i.Data$2eString$2estring$2dconcat" -> "str<>"
-    other -> gname
+    other ->
+      let dec = pe-raw-global-name gname in
+      if string-starts-with "Prim.Machine." dec then dec else gname
 
   -- Heap-buffer length queries are used as Perceus FFI keep-alive barriers
   -- (`sys-held b x = case bytes-len b of _ -> x` in `Prim.Sys.Darwin`), so
@@ -864,7 +1688,9 @@ module Cinch.PartialEval where
       if string-starts-with "cinch.prim.div" canon then False
       else if string-starts-with "cinch.prim.rem" canon then False
       else not (string-starts-with "cinch.prim.checked" canon)
-    else False
+    else case pe-parse-machine-global canon of
+      Some _ -> True
+      None -> False
 
   pe-is-commutative-gvn-op :: String -> Bool
   pe-is-commutative-gvn-op op = case op of
@@ -872,6 +1698,13 @@ module Cinch.PartialEval where
     "*" -> True
     "==" -> True
     "/=" -> True
+    "wrapping-add" -> True
+    "wrapping-mul" -> True
+    "bit-and" -> True
+    "bit-or" -> True
+    "bit-xor" -> True
+    "eq" -> True
+    "ne" -> True
     "cinch.prim.eqBool" -> True
     "cinch.prim.neBool" -> True
     "cinch.prim.andBool" -> True
@@ -891,7 +1724,12 @@ module Cinch.PartialEval where
       else if string-starts-with "cinch.prim.bitOr" op then True
       else if string-starts-with "cinch.prim.bitXor" op then True
       else if string-starts-with "cinch.prim.eq" op then True
-      else string-starts-with "cinch.prim.ne" op
+      else if string-starts-with "cinch.prim.ne" op then True
+      else case pe-parse-machine-global op of
+        Some (mop, _, _) ->
+          mop == "wrapping-add" || mop == "wrapping-mul" || mop == "bit-and"
+            || mop == "bit-or" || mop == "bit-xor" || mop == "eq" || mop == "ne"
+        None -> False
 
   pe-join-gvn-args :: List String -> String
   pe-join-gvn-args xs = case xs of
@@ -1295,13 +2133,331 @@ module Cinch.PartialEval where
             else if pe-is-scalar-gvn-ty ty || pe-is-true hit || pe-is-false hit then Some hit
             else None
 
+  pe-lookup-domain :: Nat -> List (Nat, PeDomain) -> Option PeDomain
+  pe-lookup-domain id doms = case doms of
+    [] -> None
+    (key, d) : rest -> if key == id then Some d else pe-lookup-domain id rest
+
+  pe-prim-scalar-op :: String -> Option (String, String, String)
+  pe-prim-scalar-op op = case op of
+    "cinch.prim.eqI64" -> Some ("eq", "I64", "Bool")
+    "cinch.prim.neI64" -> Some ("ne", "I64", "Bool")
+    "cinch.prim.ltI64" -> Some ("lt", "I64", "Bool")
+    "cinch.prim.leI64" -> Some ("le", "I64", "Bool")
+    "cinch.prim.gtI64" -> Some ("gt", "I64", "Bool")
+    "cinch.prim.geI64" -> Some ("ge", "I64", "Bool")
+    "cinch.prim.wrappingAddI64" -> Some ("wrapping-add", "I64", "I64")
+    "cinch.prim.wrappingSubI64" -> Some ("wrapping-sub", "I64", "I64")
+    "cinch.prim.wrappingMulI64" -> Some ("wrapping-mul", "I64", "I64")
+    other -> pe-parse-machine-global op
+
+  pe-eval-domain :: List (Nat, CoreTerm) -> List (Nat, PeDomain) -> Nat -> CoreTerm -> Option PeDomain
+  pe-eval-domain vals doms depth term =
+    if depth == 0 then None
+    else
+      let resolved = pe-env-resolve 8 vals term in
+      case resolved of
+        CInt _ ty text ->
+          (case pe-parse-int text of
+            Some n ->
+              (case pe-int-to-u64-word n of
+                Some u ->
+                  (case pe-ty-scalar-bits ty of
+                    Some (bits, signed) -> Some (pe-dom-from-const (pe-trunc-u64 bits signed u))
+                    None -> None)
+                None -> None)
+            None -> None)
+        CChar _ _ text ->
+          (case string-utf8-first text of
+            Some (ch, _) ->
+              (case checked-int-to-i64 (nat-to-int (char-code ch)) of
+                Some ic -> Some (pe-dom-from-const (wrapping-i64-to-u64 ic))
+                None -> None)
+            None -> None)
+        CLocal _ ty id _ [] ->
+          (case pe-lookup-domain id doms of
+            Some d -> Some d
+            None -> case pe-base ty of
+              UCon tname _ -> pe-dom-for-scalar tname
+              other -> None)
+        CIf _ _ _ yes no ->
+          (case (pe-eval-domain vals doms (depth - 1) yes, pe-eval-domain vals doms (depth - 1) no) of
+            (Some yd, Some nd) -> Some (pe-dom-join yd nd)
+            other -> None)
+        CPrimitive _ ty op args ->
+          let dec = pe-raw-global-name op in
+          if dec == "cinch.runtime.bytesLenI64" || dec == "cinch.runtime.natToI64" then Some pe-dom-nonneg-i64
+          else case pe-arg-list args of
+            Some xs -> pe-eval-op-domain vals doms (depth - 1) dec ty xs
+            None -> None
+        CApply _ ty _ _ ->
+          (case pe-spine resolved [] of
+            (CUse _ _ gname role [], args) | role == "value" || role == "intrinsic" ->
+              let dec = pe-raw-global-name gname in
+              if dec == "Data.Bytes.bytes-len-i64" || dec == "cinch.runtime.bytesLenI64"
+                || dec == "Data.Nat.nat-to-i64" || dec == "cinch.runtime.natToI64" then
+                Some pe-dom-nonneg-i64
+              else if dec == "Data.Bytes.bytes-get-u8" || dec == "Data.Bytes.bytes-get-u8-at" then
+                pe-dom-for-scalar "U8"
+              else if dec == "Data.Char.char-to-u32" then
+                pe-dom-for-scalar "Char"
+              else pe-eval-op-domain vals doms (depth - 1) dec ty args
+            (head, args) ->
+              (case pe-method-op head of
+                Some (mop, tag) -> pe-eval-call-domain vals doms (depth - 1) mop tag tag args
+                None -> None))
+        other -> None
+
+  pe-eval-op-domain :: List (Nat, CoreTerm) -> List (Nat, PeDomain) -> Nat -> String -> UType -> List CoreTerm -> Option PeDomain
+  pe-eval-op-domain vals doms depth op ty args = case pe-prim-scalar-op op of
+    Some (mop, arg-sc, res-sc) -> pe-eval-call-domain vals doms depth mop arg-sc res-sc args
+    None -> case pe-ty-scalar-bits ty of
+      Some _ -> case pe-base ty of
+        UCon tname _ -> pe-dom-for-scalar tname
+        other -> None
+      None -> None
+
+  pe-eval-call-domain :: List (Nat, CoreTerm) -> List (Nat, PeDomain) -> Nat -> String -> String -> String -> List CoreTerm -> Option PeDomain
+  pe-eval-call-domain vals doms depth mop arg-sc res-sc args = case args of
+    [a] ->
+      let da = case pe-eval-domain vals doms depth a of
+            Some d -> d
+            None -> case pe-dom-for-scalar arg-sc of Some d -> d; None -> pe-dom-top in
+      if mop == "conv" then pe-dom-conv arg-sc res-sc da
+      else if mop == "negate" then pe-dom-unop "wrapping-neg" arg-sc da
+      else pe-dom-unop mop arg-sc da
+    [a, b] ->
+      let da = case pe-eval-domain vals doms depth a of
+            Some d -> d
+            None -> case pe-dom-for-scalar arg-sc of Some d -> d; None -> pe-dom-top in
+      let db = case pe-eval-domain vals doms depth b of
+            Some d -> d
+            None -> case pe-dom-for-scalar arg-sc of Some d -> d; None -> pe-dom-top in
+      pe-dom-binop mop arg-sc da db
+    other -> None
+
+  pe-invert-domain-cmp :: String -> Option String
+  pe-invert-domain-cmp op = case op of
+    "==" -> Some "/="
+    "/=" -> Some "=="
+    "<" -> Some ">="
+    "<=" -> Some ">"
+    ">" -> Some "<="
+    ">=" -> Some "<"
+    "eq" -> Some "ne"
+    "ne" -> Some "eq"
+    "lt" -> Some "ge"
+    "le" -> Some "gt"
+    "gt" -> Some "le"
+    "ge" -> Some "lt"
+    other -> None
+
+  pe-swap-domain-cmp :: String -> Option String
+  pe-swap-domain-cmp op = case op of
+    "==" -> Some "=="
+    "/=" -> Some "/="
+    "<" -> Some ">"
+    "<=" -> Some ">="
+    ">" -> Some "<"
+    ">=" -> Some "<="
+    "eq" -> Some "eq"
+    "ne" -> Some "ne"
+    "lt" -> Some "gt"
+    "le" -> Some "ge"
+    "gt" -> Some "lt"
+    "ge" -> Some "le"
+    other -> None
+
+  pe-extract-cmp-parts :: CoreTerm -> Option (String, String, CoreTerm, CoreTerm)
+  pe-extract-cmp-parts term = case term of
+    CPrimitive _ _ op args -> case pe-arg-list args of
+      Some [lhs, rhs] -> case pe-prim-scalar-op op of
+        Some (mop, sc, "Bool") -> Some (mop, sc, lhs, rhs)
+        other -> None
+      other -> None
+    CApply _ _ _ _ -> case pe-spine term [] of
+      (CUse _ _ gname role [], [lhs, rhs]) | role == "value" || role == "intrinsic" ->
+        (case pe-prim-scalar-op (pe-raw-global-name gname) of
+          Some (mop, sc, _) | mop == "eq" || mop == "ne" || mop == "lt" || mop == "le" || mop == "gt" || mop == "ge" ->
+            Some (mop, sc, lhs, rhs)
+          other -> None)
+      (head, [lhs, rhs]) ->
+        (case pe-method-op head of
+          Some (mop, tag) | (mop == "==" || mop == "/=" || mop == "<" || mop == "<=" || mop == ">" || mop == ">=") ->
+            (case pe-scalar-bits-by-name tag of
+              Some _ -> Some (mop, tag, lhs, rhs)
+              None -> None)
+          other -> None)
+      other -> None
+    other -> None
+
+  pe-split-bit-and-const :: CoreTerm -> String -> Option (Nat, U64)
+  pe-split-bit-and-const term expected-sc = case pe-spine term [] of
+    (CUse _ _ gname role [], [lhs, rhs]) | role == "value" || role == "intrinsic" ->
+      (case pe-parse-machine-global gname of
+        Some ("bit-and", sc, _) | sc == expected-sc ->
+          (case (lhs, rhs) of
+            (CLocal _ _ id _ [], CInt _ _ s) ->
+              (case pe-parse-int s of
+                Some n -> (case pe-int-to-u64-word n of Some m -> Some (id, m); None -> None)
+                None -> None)
+            (CInt _ _ s, CLocal _ _ id _ []) ->
+              (case pe-parse-int s of
+                Some n -> (case pe-int-to-u64-word n of Some m -> Some (id, m); None -> None)
+                None -> None)
+            other -> None)
+        other -> None)
+    other -> None
+
+  pe-branch-domains-one :: List (Nat, CoreTerm) -> List (Nat, PeDomain) -> CoreTerm -> (List (Nat, PeDomain), List (Nat, PeDomain))
+  pe-branch-domains-one vals doms cond = case pe-extract-cmp-parts cond of
+    None -> ([], [])
+    Some (op, sc, lhs, rhs) ->
+      let da = case pe-eval-domain vals doms 8 lhs of
+            Some d -> d
+            None -> case pe-dom-for-scalar sc of Some d -> d; None -> pe-dom-top in
+      let db = case pe-eval-domain vals doms 8 rhs of
+            Some d -> d
+            None -> case pe-dom-for-scalar sc of Some d -> d; None -> pe-dom-top in
+      let (y1, n1) = case pe-env-resolve 8 vals lhs of
+            CLocal _ lty id _ [] | not (pe-has-usage-arrow lty) ->
+              let yt = case pe-dom-refine-cmp op sc da db of Some d -> [(id, d)]; None -> [] in
+              let nt = case pe-invert-domain-cmp op of
+                    Some iop -> (case pe-dom-refine-cmp iop sc da db of Some d -> [(id, d)]; None -> [])
+                    None -> [] in
+              (yt, nt)
+            other -> ([], []) in
+      let (y2, n2) = case pe-env-resolve 8 vals rhs of
+            CLocal _ rty id _ [] | not (pe-has-usage-arrow rty) ->
+              let yt = case pe-swap-domain-cmp op of
+                    Some sop -> (case pe-dom-refine-cmp sop sc db da of Some d -> (id, d) : y1; None -> y1)
+                    None -> y1 in
+              let nt = case pe-invert-domain-cmp op of
+                    Some iop -> (case pe-swap-domain-cmp iop of
+                      Some siop -> (case pe-dom-refine-cmp siop sc db da of Some d -> (id, d) : n1; None -> n1)
+                      None -> n1)
+                    None -> n1 in
+              (yt, nt)
+            other -> (y1, n1) in
+      if op == "==" || op == "/=" || op == "eq" || op == "ne" then
+        let is-eq = op == "==" || op == "eq" in
+        let bit-pair = case (pe-env-resolve 8 vals lhs, pe-env-resolve 8 vals rhs) of
+              (e, CInt _ _ s) -> Some (e, s)
+              (CInt _ _ s, e) -> Some (e, s)
+              other -> None in
+        case bit-pair of
+          Some (bit-e, s) ->
+            (case (pe-split-bit-and-const bit-e sc, pe-parse-int s, pe-scalar-bits-by-name sc) of
+              (Some (vid, mask0), Some cn, Some (bits, _)) ->
+                (case pe-int-to-u64-word cn of
+                  Some exp0 ->
+                    let wmask = if eq-u32 bits 64 then pe-u64-max else wrapping-sub-u64 (wrapping-shl-u64 1 bits) 1 in
+                    let mask = bit-and-u64 mask0 wmask in
+                    let exp = bit-and-u64 exp0 wmask in
+                    let base = case pe-lookup-domain vid doms of
+                          Some d -> pe-dom-clamp sc d
+                          None -> case pe-dom-for-scalar sc of Some d -> d; None -> pe-dom-top in
+                    let y3 = case pe-dom-refine-bitmask mask exp is-eq base of Some d -> (vid, d) : y2; None -> y2 in
+                    let n3 = case pe-dom-refine-bitmask mask exp (not is-eq) base of Some d -> (vid, d) : n2; None -> n2 in
+                    (y3, n3)
+                  None -> (y2, n2))
+              other -> (y2, n2))
+          None -> (y2, n2)
+      else (y2, n2)
+
+  pe-branch-domains :: List (Nat, CoreTerm) -> List (Nat, PeDomain) -> CoreTerm -> (List (Nat, PeDomain), List (Nat, PeDomain))
+  pe-branch-domains vals doms cond = case cond of
+    CIf _ _ c1 c2 c3 ->
+      if pe-is-false c3 then
+        let (y1, _) = pe-branch-domains-one vals doms c1 in
+        let (y2, _) = pe-branch-domains-one vals (y1 <> doms) c2 in
+        (y2 <> y1, [])
+      else if pe-is-true c2 then
+        let (_, n1) = pe-branch-domains-one vals doms c1 in
+        let (_, n2) = pe-branch-domains-one vals (n1 <> doms) c3 in
+        ([], n2 <> n1)
+      else pe-branch-domains-one vals doms cond
+    other -> pe-branch-domains-one vals doms cond
+
+  pe-simplify-domain :: HashMap String Nat -> List (Nat, CoreTerm) -> List (Nat, PeDomain) -> Span -> UType -> CoreTerm -> Option CoreTerm
+  pe-simplify-domain ctors vals doms sp ty term =
+    case pe-extract-cmp-parts term of
+      Some (op, sc, lhs, rhs) ->
+        if pe-discardable ctors lhs && pe-discardable ctors rhs then
+          let da = case pe-eval-domain vals doms 8 lhs of
+                Some d -> d
+                None -> case pe-dom-for-scalar sc of Some d -> d; None -> pe-dom-top in
+          let db = case pe-eval-domain vals doms 8 rhs of
+                Some d -> d
+                None -> case pe-dom-for-scalar sc of Some d -> d; None -> pe-dom-top in
+          case pe-dom-eval-cmp op sc da db of
+            Some res -> Some (pe-bool-term sp res)
+            None -> None
+        else None
+      None -> case pe-spine term [] of
+        (CUse _ _ gname role [], args) | role == "value" || role == "intrinsic" ->
+          (case (pe-parse-machine-global gname, args) of
+            (Some ("bit-and", sc, _), [a, b]) ->
+              (case (pe-scalar-bits-by-name sc, case (a, b) of (x, CInt _ _ s) -> Some (x, s); (CInt _ _ s, x) -> Some (x, s); other -> None) of
+                (Some (bits, signed), Some (x, s)) ->
+                  (case (pe-parse-int s, pe-eval-domain vals doms 8 x) of
+                    (Some mn, Some dx0) ->
+                      (case pe-int-to-u64-word mn of
+                        Some m0 ->
+                          let wmask = if eq-u32 bits 64 then pe-u64-max else wrapping-sub-u64 (wrapping-shl-u64 1 bits) 1 in
+                          let m = bit-and-u64 m0 wmask in
+                          let dx = pe-dom-clamp sc dx0 in
+                          let cleared = bit-and-u64 wmask (bit-not-u64 m) in
+                          if eq-u64 (bit-and-u64 (dx.dom-zeros) cleared) cleared then Some x
+                          else if eq-u64 (bit-and-u64 (bit-or-u64 (dx.dom-zeros) (dx.dom-ones)) m) m && pe-discardable ctors x then
+                            Some (CInt sp ty (pe-format-word signed (pe-trunc-u64 bits signed (bit-and-u64 (dx.dom-ones) m))))
+                          else None
+                        None -> None)
+                    other -> None)
+                other -> None)
+            (Some ("bit-or", sc, _), [a, b]) ->
+              (case (pe-scalar-bits-by-name sc, case (a, b) of (x, CInt _ _ s) -> Some (x, s); (CInt _ _ s, x) -> Some (x, s); other -> None) of
+                (Some (bits, _), Some (x, s)) ->
+                  (case (pe-parse-int s, pe-eval-domain vals doms 8 x) of
+                    (Some mn, Some dx0) ->
+                      (case pe-int-to-u64-word mn of
+                        Some m0 ->
+                          let wmask = if eq-u32 bits 64 then pe-u64-max else wrapping-sub-u64 (wrapping-shl-u64 1 bits) 1 in
+                          let m = bit-and-u64 m0 wmask in
+                          let dx = pe-dom-clamp sc dx0 in
+                          if eq-u64 (bit-and-u64 (dx.dom-ones) m) m then Some x else None
+                        None -> None)
+                    other -> None)
+                other -> None)
+            other -> pe-simplify-domain-const ctors vals doms sp ty term args)
+        (head, args) -> pe-simplify-domain-const ctors vals doms sp ty term args
+
+  pe-simplify-domain-const :: HashMap String Nat -> List (Nat, CoreTerm) -> List (Nat, PeDomain) -> Span -> UType -> CoreTerm -> List CoreTerm -> Option CoreTerm
+  pe-simplify-domain-const ctors vals doms sp ty term args =
+    if pe-is-fixed-word-ty ty && pe-all-discardable ctors args && pe-discardable ctors term then
+      case (pe-ty-scalar-bits ty, pe-eval-domain vals doms 8 term) of
+        (Some (bits, signed), Some d) ->
+          (case pe-dom-const (pe-dom-clamp (pe-type-tag ty) d) of
+            Some c -> Some (CInt sp ty (pe-format-word signed (pe-trunc-u64 bits signed c)))
+            None -> None)
+        other -> None
+    else None
+
   pe-term :: PeTables -> PeEnv -> Nat -> CoreTerm -> CoreTerm
   pe-term tables env fuel term =
     if fuel == 0 then term
     else case term of
       CLocal sp ty id name [] ->
         let resolved = pe-env-resolve 8 (env.vals) term in
-        if pe-is-scalar-const resolved || pe-is-known-func (tables.arities) resolved || pe-is-closed-method resolved then resolved else term
+        if pe-is-scalar-const resolved || pe-is-known-func (tables.arities) resolved || pe-is-closed-method resolved then resolved
+        else if pe-is-fixed-word-ty ty then
+          (case (pe-ty-scalar-bits ty, pe-lookup-domain id (env.domains)) of
+            (Some (bits, signed), Some d) ->
+              (case pe-dom-const d of
+                Some c -> CInt sp ty (pe-format-word signed (pe-trunc-u64 bits signed c))
+                None -> term)
+            other -> term)
+        else term
       CIf sp ty cond yes no ->
         let c = pe-term tables env (fuel - 1) cond in
         (case c of
@@ -1316,8 +2472,9 @@ module Cinch.PartialEval where
               None ->
                 let (yes-facts, no-facts) = pe-branch-facts (env.vals) c in
                 let (yes-gvn, no-gvn) = pe-branch-gvn-extend sp (env.vals) c (env.gvn) in
-                let yes-env = PeEnv (yes-facts <> (env.vals)) yes-gvn in
-                let no-env = PeEnv (no-facts <> (env.vals)) no-gvn in
+                let (yes-doms, no-doms) = pe-branch-domains (env.vals) (env.domains) c in
+                let yes-env = PeEnv (yes-facts <> (env.vals)) yes-gvn (yes-doms <> (env.domains)) in
+                let no-env = PeEnv (no-facts <> (env.vals)) no-gvn (no-doms <> (env.domains)) in
                 let y2 = pe-term tables yes-env (fuel - 1) yes in
                 let n2 = pe-term tables no-env (fuel - 1) no in
                 if pe-same-local-or-lit y2 n2 && pe-discardable (tables.ctors) c then y2
@@ -1354,7 +2511,12 @@ module Cinch.PartialEval where
                 Some key -> hash-map-insert key (CLocal sp rty id name []) (env.gvn)
                 None -> env.gvn)
               else env.gvn) in
-        let env2 = PeEnv vals2 gvn2 in
+        let doms2 = (if is-mono && pe-is-fixed-word-ty rty then
+              (case pe-eval-domain (env.vals) (env.domains) 8 r of
+                Some d | not (pe-dom-is-top d) -> (id, d) : (env.domains)
+                other -> env.domains)
+              else env.domains) in
+        let env2 = PeEnv vals2 gvn2 doms2 in
         let b = pe-term tables env2 (fuel - 1) body in
         if is-mono && not (term-uses-id id b) && pe-discardable (tables.ctors) r then b
         else CLet sp ty id name sc r b
@@ -1374,9 +2536,12 @@ module Cinch.PartialEval where
                 Some folded -> folded
                 None -> CPrimitive sp ty op a
               None -> CPrimitive sp ty op a in
-        (case pe-gvn-lookup (env.gvn) (env.vals) True ty rebuilt of
+        let dom-folded = case pe-simplify-domain (tables.ctors) (env.vals) (env.domains) sp ty rebuilt of
+              Some dhit -> dhit
+              None -> rebuilt in
+        (case pe-gvn-lookup (env.gvn) (env.vals) True ty dom-folded of
           Some hit -> hit
-          None -> rebuilt)
+          None -> dom-folded)
       CWith sp ty given val body ->
         CWith sp ty given (pe-term tables env (fuel - 1) val) (pe-term tables env (fuel - 1) body)
       CRecursiveFunctions sp ty ms body ->
@@ -1440,18 +2605,22 @@ module Cinch.PartialEval where
             (case pe-fold-prim (tables.ctors) sp ty uname args of
               Some folded -> folded
               None ->
-                -- 3. Scoped aegraph GVN hit for pure scalar/predicate calls.
-                case (row-opt, pe-gvn-lookup (env.gvn) (env.vals) True ty rebuilt) of
-                  (None, Some hit) -> hit
-                  other2 ->
-                    -- 4. Unfold saturated point-free partial-application wrappers.
-                    case (urole, uactuals, hash-map-lookup uname (tables.wrappers)) of
-                      ("value", [], Some (PeWrapper callee tactuals saved tarity)) | list-length saved + list-length args >= tarity ->
-                        let callee-head = CUse usp (pe-wrapper-target-ty saved uty) callee "value" tactuals in
-                        (case pe-rebuild-spine sp callee-head (saved <> args) of
-                          Some saturated -> saturated
-                          None -> rebuilt)
-                      other3 -> rebuilt)
+                -- 2d. Domain-based simplification (`KnownBits` + `IntInterval`).
+                case (row-opt, pe-simplify-domain (tables.ctors) (env.vals) (env.domains) sp ty rebuilt) of
+                  (None, Some dhit) -> dhit
+                  other1 ->
+                    -- 3. Scoped aegraph GVN hit for pure scalar/predicate calls.
+                    case (row-opt, pe-gvn-lookup (env.gvn) (env.vals) True ty rebuilt) of
+                      (None, Some hit) -> hit
+                      other2 ->
+                        -- 4. Unfold saturated point-free partial-application wrappers.
+                        case (urole, uactuals, hash-map-lookup uname (tables.wrappers)) of
+                          ("value", [], Some (PeWrapper callee tactuals saved tarity)) | list-length saved + list-length args >= tarity ->
+                            let callee-head = CUse usp (pe-wrapper-target-ty saved uty) callee "value" tactuals in
+                            (case pe-rebuild-spine sp callee-head (saved <> args) of
+                              Some saturated -> saturated
+                              None -> rebuilt)
+                          other3 -> rebuilt)
           (head, args) ->
             -- 2a-list. `FromList_List.from-list xs = xs` is the identity on
             -- `List`; eliminating it removes list-literal wrapper calls and
@@ -1467,9 +2636,12 @@ module Cinch.PartialEval where
                 (case pe-fold-prim (tables.ctors) sp ty op args of
                   Some folded -> folded
                   None ->
-                    case (row-opt, pe-gvn-lookup (env.gvn) (env.vals) True ty rebuilt) of
-                      (None, Some hit) -> hit
-                      other2 -> rebuilt)
+                    case (row-opt, pe-simplify-domain (tables.ctors) (env.vals) (env.domains) sp ty rebuilt) of
+                      (None, Some dhit) -> dhit
+                      other1 ->
+                        case (row-opt, pe-gvn-lookup (env.gvn) (env.vals) True ty rebuilt) of
+                          (None, Some hit) -> hit
+                          other2 -> rebuilt)
               None -> rebuilt)
 
   pe-wrapper-target-ty :: List CoreTerm -> UType -> UType
@@ -1487,7 +2659,7 @@ module Cinch.PartialEval where
     CAlternative sp pat body rest ->
       let arm-env = case scrut-id of
             Some sid -> case pe-arm-pat-value pat of
-              Some pval -> PeEnv ((sid, pval) : (env.vals)) (env.gvn)
+              Some pval -> PeEnv ((sid, pval) : (env.vals)) (env.gvn) (env.domains)
               None -> env
             None -> env in
       CAlternative sp pat (pe-term tables arm-env fuel body) (pe-alts tables env fuel scrut-id rest)
