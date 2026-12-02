@@ -162,6 +162,25 @@ fn check_law_syntax(syntax: &Json) -> Result<(), String> {
             }
             check_law_syntax(&items[1])?;
         }
+        ("LawUsing", 2) => {
+            let bounds = require_list(Some(&items[0]))?;
+            if bounds.is_empty() {
+                return Err("empty law bounds".into());
+            }
+            let mut names = BTreeSet::new();
+            for bound in bounds {
+                let b = require_list(Some(bound))?;
+                if b.len() != 2 {
+                    return Err("invalid law bound".into());
+                }
+                let name = b[0].as_str().ok_or("invalid law bound")?;
+                if !name.is_empty() && !names.insert(name.to_string()) {
+                    return Err("duplicate law bound".into());
+                }
+                require_list(Some(&b[1]))?;
+            }
+            check_law_syntax(&items[1])?;
+        }
         ("LawArrow", 3) => {
             if !items[0].is_null() {
                 require_text(Some(&items[0]))?;

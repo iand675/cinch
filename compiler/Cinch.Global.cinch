@@ -563,7 +563,7 @@ module Cinch.Global where
       && declared-givens fams proms (map-requirements (substitute-bound (definition.openings)) (scheme-requirements (definition.scheme))) (definition.givens) []
       && structural-core-definition-authorized bodies definition
       && actual-definition-compatible bodies sources definition
-      && (case sources of Some actual -> core-definition-result-types-with-sources fams bodies actual definition; None -> False)
+      && (case sources of Some actual -> core-definition-result-types-with-sources fams bodies guarded actual definition; None -> False)
       && changed-bodies-match dependents (bodies.bindings-members) definition sources datas
       && clause-references-with fams proms globals (value-local-schemes (opening-value-types (definition.openings))) (definition.givens) (definition.clauses)
     other -> False)

@@ -38,7 +38,7 @@ module Cinch.RuntimeIr where
   import Data.Array
   import Cinch.Parallel (CompileTuning, default-tuning, tuning-chunk-size, chunk-list, flatten-lists)
   import Cinch.Borrow (ImportedBorrows, empty-imported-borrows, compute-borrow-modes, same-borrow-modes, any-borrowed)
-  import Cinch.Ownership (term-uses-id, terms-use-id, term-use-count, arm-has-reuse-alloc, compute-consumed-params, same-bool-maps, frame-let-mode, compute-arena-phases, same-arena-phases, program-uses-concurrency, is-immortal-enum-data, compute-returns-unique, term-is-unique-alloc)
+  import Cinch.Ownership (term-uses-id, terms-use-id, term-use-count, arm-has-reuse-alloc, compute-frame-borrows, compute-consumed-params, same-bool-maps, frame-let-mode, compute-arena-phases, same-arena-phases, program-uses-concurrency, is-immortal-enum-data, compute-returns-unique, term-is-unique-alloc)
   import Cinch.Document
   import Cinch.Target (TargetProfile, host-profile, selection-arch, target-ir-header, isa-llvm-features)
   import Data.List (split-at)
@@ -175,16 +175,17 @@ module Cinch.RuntimeIr where
     field2 :: List UType
     field3 :: HashMap String Nat
   -- Static ownership plan computed once per program:
-  --   borrows, consumed-params (for RC_FRAME escape analysis),
+  --   borrows, frame-borrows, consumed-params (for RC_FRAME escape analysis),
   --   bounded region-arena phases, and whether concurrency primitives are used.
   record OwnershipPlan where
     borrows :: HashMap String (List Bool)
+    frame-borrows :: HashMap String (List Bool)
     consumed :: HashMap String (List Bool)
     arenas :: HashMap String Bool
     concurrent :: Bool
     returns-unique :: HashMap String Bool
   empty-ownership-plan :: OwnershipPlan
-  empty-ownership-plan = OwnershipPlan hash-map-empty hash-map-empty hash-map-empty True hash-map-empty
+  empty-ownership-plan = OwnershipPlan hash-map-empty hash-map-empty hash-map-empty hash-map-empty True hash-map-empty
   record BindingIndex where
     field0 :: CallableBindings
     field1 :: ForeignBindings
@@ -499,29 +500,33 @@ module Cinch.RuntimeIr where
       ProgramInfo datas descriptions instances (BindingIndex callable foreigns hints definitions plan) versions provider exposed effects tail-groups reclaim wasm32 families promoted source-request
   program-borrow-modes :: ProgramInfo -> HashMap String (List Bool)
   program-borrow-modes info = case program-ownership info of
-    OwnershipPlan borrows consumed arenas concurrent ret-uniq -> borrows
+    OwnershipPlan borrows frame-borrows consumed arenas concurrent ret-uniq -> borrows
+  program-frame-borrows :: ProgramInfo -> HashMap String (List Bool)
+  program-frame-borrows info = case program-ownership info of
+    OwnershipPlan borrows frame-borrows consumed arenas concurrent ret-uniq -> frame-borrows
   program-consumed-params :: ProgramInfo -> HashMap String (List Bool)
   program-consumed-params info = case program-ownership info of
-    OwnershipPlan borrows consumed arenas concurrent ret-uniq -> consumed
+    OwnershipPlan borrows frame-borrows consumed arenas concurrent ret-uniq -> consumed
   program-arena-phases :: ProgramInfo -> HashMap String Bool
   program-arena-phases info = case program-ownership info of
-    OwnershipPlan borrows consumed arenas concurrent ret-uniq -> arenas
+    OwnershipPlan borrows frame-borrows consumed arenas concurrent ret-uniq -> arenas
   program-concurrent :: ProgramInfo -> Bool
   program-concurrent info = case program-ownership info of
-    OwnershipPlan borrows consumed arenas concurrent ret-uniq -> concurrent
+    OwnershipPlan borrows frame-borrows consumed arenas concurrent ret-uniq -> concurrent
   program-returns-unique :: ProgramInfo -> HashMap String Bool
   program-returns-unique info = case program-ownership info of
-    OwnershipPlan borrows consumed arenas concurrent ret-uniq -> ret-uniq
+    OwnershipPlan borrows frame-borrows consumed arenas concurrent ret-uniq -> ret-uniq
   program-imported-borrows :: ProgramInfo -> ImportedBorrows
   program-imported-borrows info = case info.object of
     Some provider -> ImportedBorrows (object-lent-fns provider) (object-lent-methods provider)
     None -> empty-imported-borrows
   same-ownership-plan :: List CoreDefinition -> OwnershipPlan -> OwnershipPlan -> Bool
   same-ownership-plan definitions left right = case left of
-    OwnershipPlan b1 c1 a1 m1 u1 -> case right of
-      OwnershipPlan b2 c2 a2 m2 u2 ->
+    OwnershipPlan b1 fb1 c1 a1 m1 u1 -> case right of
+      OwnershipPlan b2 fb2 c2 a2 m2 u2 ->
         (if m1 then m2 else not m2)
         && same-borrow-modes definitions b1 b2
+        && same-bool-maps definitions fb1 fb2
         && same-bool-maps definitions c1 c2
         && same-arena-phases definitions a1 a2
         && same-arena-phases definitions u1 u2
@@ -2466,7 +2471,7 @@ module Cinch.RuntimeIr where
     else case word-class (w.context) ty of
       Some 1 ->
         let info = writer-program w in
-        let mode = frame-let-mode id body (program-borrow-modes info) (program-consumed-params info) (program-imported-borrows info) False in
+        let mode = frame-let-mode id body (program-frame-borrows info) (program-consumed-params info) empty-imported-borrows False in
         if mode == 0 then None
         else (case frame-rhs-shape w rhs of
           None -> None
@@ -4412,7 +4417,7 @@ module Cinch.RuntimeIr where
     other -> refuse w (Span 0 0 1 1) "MVar worker needs an available canonical operation and one checked payload class"
 
   builtin-known :: String -> Bool
-  builtin-known name = machine-integer-builtin name || fast-bytes-builtin name || nat-arithmetic-builtin name || name == "b.newIO" || name == "b.ioWrite" || name == "b.ioRead" || name == "b.ioSleep" || name == "b.pollCancel" || name == "cinch.runtime.bytesNew" || name == "cinch.runtime.bytesLen" || name == "cinch.runtime.bytesGet" || name == "cinch.runtime.utf8Validate" || name == "cinch.runtime.utf8CountChars" || name == "cinch.runtime.textF64FromDecimal" || name == "cinch.runtime.textF64ToDecimal" || name == "cinch.runtime.slotsFoldNat" || (case platform-intrinsic name of Some plan -> True; None -> False)
+  builtin-known name = machine-integer-builtin name || fast-bytes-builtin name || nat-arithmetic-builtin name || name == "b.newIO" || name == "b.ioWrite" || name == "b.ioRead" || name == "b.ioSleep" || name == "b.pollCancel" || name == "cinch.runtime.bytesNew" || name == "cinch.runtime.bytesLen" || name == "cinch.runtime.bytesGet" || name == "cinch.runtime.utf8Validate" || name == "cinch.runtime.utf8CountChars" || name == "cinch.runtime.textF64FromDecimal" || name == "cinch.runtime.textF64ToDecimal" || name == "cinch.runtime.slotsFoldNat" || name == "cinch.runtime.natFromI64" || name == "cinch.runtime.natToI64" || (case platform-intrinsic name of Some plan -> True; None -> False)
   -- | Recognize only the closed scalar registry.
   machine-integer-builtin :: String -> Bool
   machine-integer-builtin name = (case scalar-intrinsic name of Some operation -> True; None -> False)
@@ -4482,6 +4487,7 @@ module Cinch.RuntimeIr where
             else if name == "cinch.runtime.bytesGet" then [1, 2]
             else if name == "cinch.runtime.bytesNew" then [2]
             else if name == "cinch.runtime.natFromI64" then [0]
+            else if name == "cinch.runtime.natToI64" then [2]
             else if name == "cinch.runtime.textF64ToDecimal" then [0]
             else case platform-intrinsic name of
               Some (scheme, external, arguments, result) -> platform-classes arguments
@@ -4744,6 +4750,7 @@ module Cinch.RuntimeIr where
       else if name == "cinch.runtime.utf8CountChars" then utf8-count-chars-worker-ex started False
       else if name == "cinch.runtime.bytesCopy" then (case platform-worker-ex started "cinch_bytes_copy" [1, 1, 2, 2, 2] 0 False of
         (copied, result) -> (platform-drops copied [0, 0, 2, 2, 2] 0, result))
+      else if name == "cinch.runtime.natToI64" then call started "@cinch_nat_to_i64" ["%arg0"]
       else case platform-intrinsic name of
         Some (scheme, external, arguments, result) -> platform-worker-ex started external arguments result False
         None -> case nat-arithmetic-extern name of
@@ -4780,6 +4787,7 @@ module Cinch.RuntimeIr where
       else if name == "cinch.runtime.bytesNew" then (case call started "@cinch_nat_to_len" ["%arg0"] of
         (converted, length) -> case call converted "@cinch_bytes_new" [length] of (done, result) -> (count-line False "%arg0" done, result))
       else if name == "cinch.runtime.natFromI64" then call started "@cinch_nat_from_i64" ["%arg0"]
+      else if name == "cinch.runtime.natToI64" then (case call started "@cinch_nat_to_i64" ["%arg0"] of (done, result) -> (count-op False (UCon "Nat" KType) "%arg0" done, result))
       else if name == "cinch.runtime.bytesLen" then bytes-access-worker started "len"
       else if name == "cinch.runtime.bytesGet" then bytes-access-worker started "get"
       else if name == "cinch.runtime.utf8Validate" then utf8-validate-worker-ex started True
@@ -14218,17 +14226,41 @@ module Cinch.RuntimeIr where
   settled-workers-with-plan-tuned tuning plan definitions roots info =
     case settled-workers-with-plan-cached tuning plan definitions roots info empty-unit-ir-cache hash-map-empty of
       (emitted, cache, emitted-n, reused-n) -> emitted
+  def-frame-borrow-unsafe :: Writer -> CoreDefinition -> Bool
+  def-frame-borrow-unsafe w0 d =
+    list-non-empty (scheme-params (d.scheme))
+    || definition-uses-ev d
+    || list-non-empty (runtime-givens w0 d)
+    || list-non-empty (definition-value-dependencies w0 d)
+    || list-non-empty (opening-value-types (d.openings))
+    || (case definition-context d [] w0 of
+          None -> True
+          Some ctx -> definition-has-non-word ctx d (pattern-types (definition-parameters d)))
+    || (case cpr-plan w0 d [] of Some _ -> True; None -> False)
+    || (case csr-plan w0 d [] of Some _ -> True; None -> False)
+    || (case ww-plan w0 d [] of Some _ -> True; None -> False)
+
+  collect-frame-unsafe-defs :: List CoreDefinition -> Writer -> HashMap String Bool -> HashMap String Bool
+  collect-frame-unsafe-defs defs w0 acc = case defs of
+    [] -> acc
+    d : rest ->
+      let next = if def-frame-borrow-unsafe w0 d then hash-map-insert (d.name) True acc else acc in
+      collect-frame-unsafe-defs rest w0 next
+
   settled-workers-with-plan-cached :: CompileTuning -> InlinePlan -> List CoreDefinition -> List (String, List Nat) -> ProgramInfo -> UnitIrCache -> HashMap String Nat -> (Writer, UnitIrCache, Nat, Nat)
   settled-workers-with-plan-cached tuning plan definitions roots info cache dirty-names =
     let planned-tails = plan-tail-groups definitions info in
     let new-tails = planned-tails.tail-groups in
     let imported-borrows = program-imported-borrows planned-tails in
     let new-borrows = compute-borrow-modes definitions new-tails imported-borrows in
-    let new-consumed = compute-consumed-params definitions new-borrows imported-borrows in
+    let w0 = empty-writer-with-plan planned-tails NoInline in
+    let frame-unsafe = collect-frame-unsafe-defs definitions w0 hash-map-empty in
+    let new-frame-borrows = compute-frame-borrows definitions new-borrows frame-unsafe in
+    let new-consumed = compute-consumed-params definitions new-frame-borrows empty-imported-borrows in
     let new-arenas = compute-arena-phases definitions new-tails in
     let new-concurrent = program-uses-concurrency definitions in
     let new-ret-uniq = compute-returns-unique definitions in
-    let new-ownership = OwnershipPlan new-borrows new-consumed new-arenas new-concurrent new-ret-uniq in
+    let new-ownership = OwnershipPlan new-borrows new-frame-borrows new-consumed new-arenas new-concurrent new-ret-uniq in
     let planned = with-ownership-plan new-ownership planned-tails in
     let usable = case (plan, cache) of
           (NoInline, UnitIrCache old-units old-tails old-ownership old-versions old-count) ->
@@ -14743,6 +14775,17 @@ module Cinch.RuntimeIr where
     case emit-runtime-program-for-caps-cached-with-source None tuning header caps inlining debug reclaim checked provider cache dirty-names of
       Err errors -> Err errors
       Ok (ir, next-cache, emitted, reused, emission) -> Ok (ir, next-cache, emitted, reused)
+  finish-runtime-program-with-source :: String -> Bool -> Bool -> ProgramInfo -> List CoreDefinition -> List (String, ForeignPlan) -> Writer -> UnitIrCache -> Nat -> Nat -> String -> Result (List Diagnostic) (String, UnitIrCache, Nat, Nat, Option SourceEmission)
+  finish-runtime-program-with-source header debug concurrent info definitions exports writer next-cache emitted-n reused-n suffix =
+    let wasm32 = (info.caps).caps-arch == "wasm32" in
+    case workers definitions (foreign-export-bridges exports writer) of
+      Writer next globals code [] layouts context blk ->
+        let ir = assemble-ir-module header (declarations-counting-mt wasm32 debug (info.reclaim) concurrent) (par-preamble info definitions) (render-globals globals) (apply-entry-with-linkage wasm32 "") code suffix in
+        let emission = case (info.source-emission, globals.source-trace) of
+              (Some request, Some trace) -> Some (source-emission-finish request trace ir)
+              other -> None in
+        Ok (ir, next-cache, emitted-n, reused-n, emission)
+      Writer next globals code errors layouts context blk -> Err errors
   emit-runtime-program-for-caps-cached-with-source :: Option SourceEmissionRequest -> CompileTuning -> String -> TargetCaps -> Bool -> Bool -> Bool -> CheckedProgram -> Option RuntimeObject -> UnitIrCache -> HashMap String Nat -> Result (List Diagnostic) (String, UnitIrCache, Nat, Nat, Option SourceEmission)
   emit-runtime-program-for-caps-cached-with-source source-request tuning header caps inlining debug reclaim checked provider cache dirty-names =
     let wasm32 = caps.caps-arch == "wasm32" in
@@ -14757,27 +14800,19 @@ module Cinch.RuntimeIr where
     let roots = foreign-export-roots exports in
     let plan = inline-plan inlining definitions info in
     let concurrent = program-uses-concurrency definitions in
-    let finish = \writer next-cache emitted-n reused-n suffix -> case workers definitions (foreign-export-bridges exports writer) of
-          Writer next globals code [] layouts context blk ->
-            let ir = assemble-ir-module header (declarations-counting-mt wasm32 debug reclaim concurrent) (par-preamble info definitions) (render-globals globals) (apply-entry-with-linkage wasm32 "") code suffix in
-            let emission = case (final-source, globals.source-trace) of
-                  (Some request, Some trace) -> Some (source-emission-finish request trace ir)
-                  other -> None in
-            Ok (ir, next-cache, emitted-n, reused-n, emission)
-          Writer next globals code errors layouts context blk -> Err errors in
     case runtime-entry (elaboration-core typed) None of
       Err errors -> Err errors
       Ok None -> (case exports of
         [] -> Err [Diagnostic "bootstrap.runtime-ir" (Span 0 0 1 1) "runtime entry has no main definition"]
         other -> case settled-workers-with-plan-cached tuning plan definitions roots info cache dirty-names of
-          (settled, next-cache, emitted-n, reused-n) -> finish settled next-cache emitted-n reused-n "")
+          (settled, next-cache, emitted-n, reused-n) -> finish-runtime-program-with-source header debug concurrent info definitions exports settled next-cache emitted-n reused-n "")
       Ok (Some d) -> case entry-mode d of
         None -> Err [Diagnostic "bootstrap.runtime-ir" (Span 0 0 1 1) "runtime entry must be main :: Int or Unit -> Int, optionally effectful, without external evidence"]
         Some mode -> let name = d.name in
           case settled-workers-with-plan-cached tuning plan definitions ((name, []) : roots) info cache dirty-names of
             (settled, next-cache, emitted-n, reused-n) ->
               let ready = case constructor name info of Some found -> workers definitions (demand-worker name [] settled); None -> settled in
-              finish (runtime-source-entry d mode ready) next-cache emitted-n reused-n (entry wasm32 name mode reclaim)
+              finish-runtime-program-with-source header debug concurrent info definitions exports (runtime-source-entry d mode ready) next-cache emitted-n reused-n (entry wasm32 name mode reclaim)
 
   -- ------------------------------------------------------------------
   -- Test pragmas: boundary enforcement, discovery, and single-binary

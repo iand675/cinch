@@ -116,11 +116,16 @@ module Cinch.Typing where
         (with-checked-body-bindings (context-body-context context) (make-proof-scope [] []))))
       (reduce-types (context.type-families) (context.promoted) ty)
     else UError
+  reduce-in-scope :: TypingContext -> ProofScope -> UType -> UType
+  reduce-in-scope context gamma ty = if checked-body-type-authorized (context-body-context context) ty then
+    normalize-core-type gamma (reduce-types (context.type-families) (context.promoted) ty)
+    else UError
   equal-type-scoped :: TypingContext -> ProofScope -> UType -> UType -> Bool
   equal-type-scoped context gamma first second =
     checked-body-type-authorized (context-body-context context) first
       && checked-body-type-authorized (context-body-context context) second
-      && equal-type-in context (normalize-core-type gamma first) (normalize-core-type gamma second)
+      && valid-type first && valid-type second
+      && body-types-equal (reduce-in-scope context gamma first) (reduce-in-scope context gamma second)
   typing-type-head :: UType -> UType
   typing-type-head ty = case ty of UApp f _ -> typing-type-head f; other -> ty
   same-data-head :: UType -> UType -> Bool
@@ -503,9 +508,10 @@ module Cinch.Typing where
       && (case core-type f of UUsageArrow UsageMany arrow -> task-shareable context [] 64 (core-type x); other -> True)
       && checked-term context scope gamma facts f
       && checked-term context scope (proof-after-writes gamma before-argument) (facts-after-writes gamma facts before-argument) x
-      && (case application-result context scope (proof-after-writes gamma before-call) (facts-after-writes gamma facts before-call) (reduce-in context (core-type f)) x of
-        Some (result, effects) -> equal-type-in context result ty && equal-type-in context effects row
-        None -> False)
+      && (let call-gamma = proof-after-writes gamma before-call in
+        case application-result context scope call-gamma (facts-after-writes gamma facts before-call) (reduce-in-scope context call-gamma (core-type f)) x of
+          Some (result, effects) -> equal-type-scoped context call-gamma result ty && equal-type-in context effects row
+          None -> False)
   tuple-terms :: TypingContext -> TypeScope -> ProofScope -> List Proposition -> UType -> CoreTerm -> Bool
   tuple-terms context scope gamma facts types terms = case (types, terms) of
     (UEnd, CArgumentsEnd sp) -> True
@@ -685,7 +691,7 @@ module Cinch.Typing where
           let live = facts-after-writes gamma facts writes in
           checked-recursive-values context bound proofs live members && checked-term context bound proofs live body
         None -> False)
-    CIf sp ty condition yes no -> type-is "Bool" (core-type condition) && equal-type-in context ty (core-type yes) && equal-type-in context ty (core-type no)
+    CIf sp ty condition yes no -> type-is "Bool" (core-type condition) && equal-type-scoped context gamma ty (core-type yes) && equal-type-scoped context gamma ty (core-type no)
       && checked-term context scope gamma facts condition
       && checked-term context scope (proof-after-writes gamma (scoped-branch-writes condition True)) (scoped-branch-facts gamma facts condition True) yes
       && checked-term context scope (proof-after-writes gamma (scoped-branch-writes condition False)) (scoped-branch-facts gamma facts condition False) no
@@ -744,12 +750,12 @@ module Cinch.Typing where
     CRefine sp ty certificate body -> (case refinement-view ty of URefine id name carrier predicate -> equal-type-in context carrier (core-type body) && checked-term context scope gamma facts body; other -> False)
     CRefineProof sp ty witness body -> wf context scope (core-type witness) && checked-term context scope gamma facts body && scoped-refinement-proof gamma facts ty witness body
     CForget sp ty body -> (case (refinement-view (core-type body), ty) of
-      (URefine id name carrier predicate, requested) -> equal-type-in context carrier requested
+      (URefine id name carrier predicate, requested) -> equal-type-scoped context gamma carrier requested
       (UTuple fields, UTuple requested) -> forgotten-tuple-fields fields requested
       other -> False) && checked-term context scope gamma facts body
     CCast sp ty body -> checked-term context scope gamma facts body
     CRequire sp ty body -> (case ty of URequire predicates result -> equal-type-in context result (core-type body) && (case scoped-core-predicates gamma predicates of Some introduced -> checked-term context scope gamma (introduced <> facts) body; None -> False); other -> False)
-    CDischarge sp ty certificates _ body -> equal-type-in context ty (required-body (core-type body)) && checked-term context scope gamma facts body
+    CDischarge sp ty certificates _ body -> equal-type-scoped context gamma ty (required-body (core-type body)) && checked-term context scope gamma facts body
     CGuard sp ty condition body -> type-is "Bool" (core-type condition) && equal-type-in context ty (core-type body) && checked-term context scope gamma facts condition && checked-term context scope (proof-after-writes gamma (scoped-branch-writes condition True)) (scoped-branch-facts gamma facts condition True) body
     -- Reflexive evidence is the one proof term an ordinary body may be, and
     -- its carrier is the goal it discharges. `reflexive-equality` is the whole
@@ -2366,7 +2372,7 @@ module Cinch.Typing where
     let lscope = case sing-type-parts (scheme-body sc) of Some _ -> add-type-rigids (scheme-body sc) scope; None -> scope in
     body-scheme-authorized (context-bodies context) sc && scheme-well-formed-in (context.kinds) lscope sc
     && not (volatile-borrow-index (scheme-body sc)) && (case scheme-requirements sc of [] -> True; other -> False)
-    && equal-type-in context (scheme-body sc) (core-type rhs) && equal-type-in context ty (core-type body)
+    && equal-type-scoped context gamma (scheme-body sc) (core-type rhs) && equal-type-scoped context gamma ty (core-type body)
     && (case scheme-type-scope-in (context.kinds) lscope (scheme-params sc) of Some universal -> checked-term context universal gamma facts rhs; None -> False)
     && (case add-local-scheme id sc lscope of
       Some bound -> let writes = core-mutable-writes rhs in

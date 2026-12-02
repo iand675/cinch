@@ -97,7 +97,7 @@ module Cinch.Guarded where
         None -> None)
       other -> None
   guarded-matches :: String -> String -> Scheme -> GuardedBinding -> Bool
-  guarded-matches name role sc binding = role == "external" && name == binding.name
+  guarded-matches name role sc binding = (role == "external" || role == "value") && name == binding.name
     && (case (scheme-params sc, scheme-requirements sc) of ([], []) -> equal-type (scheme-body sc) (scheme-body (binding.scheme)); other -> False)
   expression-equal :: GuardedExpr -> GuardedExpr -> Bool
   expression-equal a b = case (a, b) of (GuardedArgument x, GuardedArgument y) -> x == y; (GuardedSubtract x y, GuardedSubtract p q) -> expression-equal x p && expression-equal y q; other -> False

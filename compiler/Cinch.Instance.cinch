@@ -314,7 +314,7 @@ module Cinch.Instance where
           && definition.name == dictionary-method-symbol symbol (class-method-slot member)
           && scheme-equivalent (implementation-scheme factory expected) (definition.scheme)
           && core-definition-typed-contracts-closed families promoted bodies guards effects (Some sources) definition
-          && core-definition-result-types-with-sources families bodies sources definition
+          && core-definition-result-types-with-sources families bodies guards sources definition
           && typed-fields-representable families promoted bodies guards effects sources description factory symbol rest more
       None -> False
     other -> False

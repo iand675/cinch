@@ -1,6 +1,10 @@
 {
   "dictionaries": [
     {
+      "classes": "",
+      "symbol": "Data.List.Foldable_List"
+    },
+    {
       "classes": "O",
       "symbol": "Data.List.FromList_List"
     },
@@ -307,6 +311,10 @@
     },
     {
       "classes": "O",
+      "symbol": "Data.List.reverse"
+    },
+    {
+      "classes": "O",
       "symbol": "Data.List.sort-by"
     },
     {
@@ -387,6 +395,10 @@
     },
     {
       "classes": "OO",
+      "symbol": "Data.HashMap.hash-map-is-empty"
+    },
+    {
+      "classes": "OO",
       "symbol": "Data.HashMap.hash-map-lookup"
     },
     {
@@ -459,11 +471,19 @@
     },
     {
       "classes": "OR",
+      "symbol": "Data.HashMap.hash-map-is-empty"
+    },
+    {
+      "classes": "OR",
       "symbol": "Data.HashMap.hash-map-lookup"
     },
     {
       "classes": "OR",
       "symbol": "Data.List.foldr"
+    },
+    {
+      "classes": "ORR",
+      "symbol": "Data.HashMap.hash-map-fold"
     },
     {
       "classes": "OT",
@@ -731,6 +751,10 @@
     },
     {
       "classes": "RR",
+      "symbol": "Data.List.foldr"
+    },
+    {
+      "classes": "RR",
       "symbol": "Effect.Stm.stm-bind"
     },
     {
@@ -887,10 +911,6 @@
     },
     {
       "classes": "T",
-      "symbol": "Data.List.nth"
-    },
-    {
-      "classes": "T",
       "symbol": "Data.List.nub"
     },
     {
@@ -900,14 +920,6 @@
     {
       "classes": "T",
       "symbol": "Data.List.replicate"
-    },
-    {
-      "classes": "T",
-      "symbol": "Data.List.replicate"
-    },
-    {
-      "classes": "O",
-      "symbol": "Data.List.reverse"
     },
     {
       "classes": "T",

@@ -239,6 +239,21 @@ pub fn project(tag: &str, files: &[(&str, &str)]) -> PathBuf {
         }
         let source = if module == "Cinch.Host" {
             host_module(&dir)
+        } else if module == "Cinch.RuntimeAbi" {
+            let repo_root = Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
+            let lock_text = std::fs::read_to_string(repo_root.join("compiler/pins/library-provider.lock.json"))
+                .expect("read library-provider.lock.json");
+            let lock: serde_json::Value = serde_json::from_str(&lock_text).expect("parse library-provider.lock.json");
+            let runtime_abi = lock["runtime_abi"]
+                .as_i64()
+                .expect("runtime_abi integer in library-provider.lock.json");
+            let mut src = String::from_utf8(
+                cinch_bootstrap::bootstrap::runtime_abi_source_for_root(&repo_root, runtime_abi)
+                    .expect("generate Cinch.RuntimeAbi from actual runtime source"),
+            )
+            .expect("RuntimeABI UTF-8");
+            src.push_str(&cinch_bootstrap::bootstrap::runtime_abi_manifest::cinch_selected_runtime_declarations(None, None));
+            src
         } else if module.starts_with("Cinch.") {
             match std::fs::read_to_string(bootstrap_dir.join(&name)) {
                 Ok(source) => source,

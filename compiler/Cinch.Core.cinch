@@ -2698,7 +2698,7 @@ module Cinch.Core where
     -- operands; the arithmetic reading still decides whether it has an
     -- index, so an arbitrary method supplies nothing here.
     CApply sp ty (CApply partial function method first) second -> stable-index-source first && stable-index-source second
-    CApply sp ty (CUse at function symbol role []) input -> (byte-length-function ty function symbol role || string-length-function ty function symbol role) && stable-index-source input
+    CApply sp ty (CUse at function symbol role []) input -> (byte-length-function ty function symbol role || string-length-function ty function symbol role || (is-refinement ty && (case core-mutable-writes term of [] -> True; other -> False))) && stable-index-source input
     other -> False
   scoped-recursive-functions :: List Nat -> List Nat -> List Nat -> CoreTerm -> Bool
   scoped-recursive-functions universals values scope members = case members of
@@ -3157,15 +3157,47 @@ module Cinch.Core where
         None -> None
       None -> None)
     other -> None
+  refinement-self-binder :: Nat -> UType -> Bool
+  refinement-self-binder id value = case value of
+    UBound bid _ _ -> bid == id
+    UIndex _ (IBound bid _) -> bid == id
+    UIndexPromote inner -> refinement-self-binder id inner
+    UIndexForget inner -> refinement-self-binder id inner
+    other -> False
+  refinement-equality-arithmetic :: ProofScope -> Nat -> UType -> Option Arithmetic
+  refinement-equality-arithmetic gamma id predicate = case predicate of
+    UPropAnd first second -> (case refinement-equality-arithmetic gamma id first of
+      Some value -> Some value
+      None -> refinement-equality-arithmetic gamma id second)
+    UCompare relation first second | (relation == "==") || relation == "Eq" ->
+      if refinement-self-binder id first then typed-index-arithmetic gamma second
+      else if refinement-self-binder id second then typed-index-arithmetic gamma first
+      else None
+    other -> None
+  refinement-equality-reading :: ProofScope -> UType -> Option Arithmetic
+  refinement-equality-reading gamma ty = case refinement-view ty of
+    URefine id name carrier predicate ->
+      if integer-carrier carrier then refinement-equality-arithmetic gamma id predicate else None
+    other -> None
+  pure-refined-call-reading :: ProofScope -> List Proposition -> UType -> CoreTerm -> Option Arithmetic
+  pure-refined-call-reading gamma facts ty term =
+    if is-refinement ty
+      && contract-equal (core-effects term) (URow UEnd)
+      && (case core-mutable-writes term of [] -> True; other -> False)
+      && proof-refined-term gamma facts term
+    then refinement-equality-reading gamma ty else None
   ordinary-arithmetic :: ProofScope -> List Proposition -> CoreTerm -> Option Arithmetic
   ordinary-arithmetic gamma facts term = case term of
-    CDischarge sp ty certificates _ body -> scoped-guarded-call-reading gamma facts term
+    CDischarge sp ty certificates _ body -> case scoped-guarded-call-reading gamma facts term of
+      Some value -> Some value
+      None -> if contract-equal (core-effects term) (URow UEnd) && discharged gamma facts ty certificates body
+        then refinement-equality-reading gamma ty else None
     CApply s ty (CUse at function symbol role []) input ->
       if byte-length-function ty function symbol role then
         (case actual-index gamma facts input of Some value -> byte-observation-reading gamma value; None -> None)
       else if string-length-function ty function symbol role then
         (case actual-index gamma facts input of Some value -> string-length-reading gamma value; None -> None)
-      else None
+      else pure-refined-call-reading gamma facts ty term
     CRefine s ty evidence body -> if certified-refinement gamma facts ty evidence body then core-arithmetic gamma facts body else None
     CRefineProof s ty witness body -> if scoped-refinement-proof gamma facts ty witness body then core-arithmetic gamma facts body else None
     CForget s ty body -> if forgotten gamma facts ty body then (case body of
@@ -3198,12 +3230,13 @@ module Cinch.Core where
           Some b -> Some (if op == "+" then APlus a b else if op == "*" then ATimes a b else AMinus a b)
           None -> None
         None -> None
-      None -> None
+      None -> pure-refined-call-reading gamma facts ty term
     CProved s ty evidence body -> if certified-operation gamma facts ty evidence body then
       (case body of
         CPrimitive at out op (CArgument a first (CArgument b second (CArgumentsEnd end))) | (op == "-") ->
           (case core-arithmetic gamma facts first of Some x -> (case core-arithmetic gamma facts second of Some y -> Some (AMinus x y); None -> None); None -> None)
         other -> None) else None
+    CApply s ty f x -> pure-refined-call-reading gamma facts ty term
     other -> None
   comparison-name :: String -> Option Comparison
   comparison-name op = if op == "<" then Some Less else if op == "<=" then Some AtMost
@@ -3963,14 +3996,17 @@ module Cinch.Core where
           else if not (contract-equal (scheme-body sc) (core-type rhs)) then None else
           case core-bytes-comparison-reading gamma facts rhs of
             Some reading -> Some (PCompare Equal (proof-variable id) reading)
-            None -> case scoped-opaque-call-reading gamma facts rhs of
-              Some reading -> Some (PCompare Equal (proof-variable id) reading)
-              None -> if not (stable-index-source rhs) then None else
-                let carrier = numeric-carrier-view (scheme-body sc) in
-                if same-number-sort carrier carrier || (integer-carrier carrier && scalar-copy rhs) then
-                  (let value = if is-refinement (core-type rhs) then CForget (Span 0 0 1 1) carrier rhs else rhs in
-                   case core-arithmetic gamma facts value of Some reading -> Some (PCompare Equal (proof-variable id) reading); None -> None)
-                else None
+            None ->
+              (let carrier = numeric-carrier-view (scheme-body sc) in
+               let value = if is-refinement (core-type rhs) then CForget (Span 0 0 1 1) carrier rhs else rhs in
+               let arithmetic = if stable-index-source rhs && (same-number-sort carrier carrier || (integer-carrier carrier && scalar-copy rhs))
+                     then core-arithmetic gamma facts value
+                     else None in
+               case arithmetic of
+                 Some reading -> Some (PCompare Equal (proof-variable id) reading)
+                 None -> (case scoped-opaque-call-reading gamma facts rhs of
+                   Some reading -> Some (PCompare Equal (proof-variable id) reading)
+                   None -> None))
       other -> None
     other -> None
   proof-pattern :: CorePattern -> ProofScope -> ProofScope
@@ -5153,7 +5189,7 @@ module Cinch.Core where
             Some pg ->
               let phs = sprop-hyps-to-props hyps in
               let all-hs = phs <> goal-assumptions gamma facts (pg : phs) in
-              grind-solve proms all-hs pg
+              grind-solve gamma proms all-hs pg
             None -> False
       else if step == "simp" then
         (case orig-opt of Some u | reflexive-equality u -> True; other -> simp-prove-with (simp-unfold proms gamma) auto-lemmas sorts hyps goal)
@@ -5478,9 +5514,9 @@ module Cinch.Core where
             if valid-type index && typed-index-admissible index then Some index else None
           None -> None
         None -> None
-    other -> case checked-total-index gamma facts term of
+    other -> case scoped-structural-call-index gamma facts term of
       Some value -> Some value
-      None -> case scoped-structural-call-index gamma facts term of
+      None -> case checked-total-index gamma facts term of
         Some value -> Some value
         None -> case scoped-list-index gamma facts term of
           Some value -> Some value
@@ -5662,7 +5698,7 @@ module Cinch.Core where
     other -> False
   application-type :: ProofScope -> List Proposition -> UType -> UType -> CoreTerm -> CoreTerm -> Bool
   application-type gamma facts result row fun argument = case arrow-result gamma facts (core-type fun) argument of
-    Some (out, effects) -> body-types-equal out result && contract-equal row effects && application-chain gamma facts fun
+    Some (out, effects) -> (body-types-equal out result || contract-equal (normalize-core-type gamma out) (normalize-core-type gamma result)) && contract-equal row effects && application-chain gamma facts fun
     None -> False
   application-chain :: ProofScope -> List Proposition -> CoreTerm -> Bool
   application-chain gamma facts term = case term of
@@ -5767,10 +5803,10 @@ module Cinch.Core where
       && definition-clause-types-in fams proms (substitute-bound pairs (scheme-body sc)) (definition.clauses)
   -- Declaration equality uses the same retained source authority as proof
   -- replay. Only type indices are reduced; strict runtime RHS terms stay put.
-  core-definition-result-types-with-sources :: List TypeFamilyRuleSet -> BodyBindings -> TotalCoreSources -> CoreDefinition -> Bool
-  core-definition-result-types-with-sources fams bodies sources definition =
+  core-definition-result-types-with-sources :: List TypeFamilyRuleSet -> BodyBindings -> List GuardedBinding -> TotalCoreSources -> CoreDefinition -> Bool
+  core-definition-result-types-with-sources fams bodies guards sources definition =
     let scheme = definition.scheme in
-    let scope = with-proof-core-sources sources (with-checked-body-bindings bodies (make-proof-scope (opening-value-types (definition.openings)) [])) in
+    let scope = with-proof-core-sources sources (with-guarded-bindings guards (with-checked-body-bindings bodies (make-proof-scope (opening-value-types (definition.openings)) []))) in
     (case definition.clauses of [] -> False; first : rest -> True)
       && definition-given-types-in fams [] (map-requirements (substitute-bound (definition.openings)) (scheme-requirements scheme)) (definition.givens)
       && definition-source-clause-types fams scope (substitute-bound (definition.openings) (scheme-body scheme)) (definition.clauses)
@@ -6456,7 +6492,7 @@ module Cinch.Core where
   guarded-call-spine gamma term arguments = case term of
     CApply sp ty function argument -> guarded-call-spine gamma function (argument : arguments)
     CApplyEff sp ty (URow UEnd) function argument -> guarded-call-spine gamma function (argument : arguments)
-    CUse sp ty name role [] -> if role /= "external" then None else (case guarded-binding name (gamma.guarded-bodies) of
+    CUse sp ty name role [] -> if role /= "external" && role /= "value" then None else (case guarded-binding name (gamma.guarded-bodies) of
       Some binding -> if guarded-matches name role (mono ty) binding && list-length arguments == binding.arity then Some (binding, arguments) else None
       None -> None)
     other -> None
@@ -7432,7 +7468,7 @@ module Cinch.Core where
   core-strict-functional-head fuel gamma visiting function name role = case gamma.core-sources of
     Some sources -> if role == "value" || role == "external" then (case core-reduction-definition gamma name of
       Some definition -> body-schemes-equal (mono function) (definition.scheme) && core-strict-functional-definition fuel gamma visiting definition
-      None -> if role /= "external" then False else case guarded-binding name (gamma.guarded-bodies) of
+      None -> if role /= "external" && role /= "value" then False else case guarded-binding name (gamma.guarded-bodies) of
         Some binding -> guarded-matches name role (mono function) binding && (case core-strict-functional-symbols function 0 of
           Some arguments -> list-length arguments == binding.arity && (case guarded-reading binding arguments of Some reading -> True; None -> False)
           None -> False)
@@ -7505,7 +7541,7 @@ module Cinch.Core where
         [] -> None
         other -> case structural-core-opaque-arguments gamma facts inputs of
           Some arguments -> case export-global name of
-            Ok identity -> Some (ACall ("fn:" <> identity) arguments)
+            Ok identity -> Some (ACall ("#tf:fn:" <> identity) arguments)
             Err error -> None
           None -> None
       other -> None
@@ -8204,53 +8240,94 @@ module Cinch.Core where
         None -> None)
       None -> None
 
-  grind-eval-promoted :: List PromotedFn -> String -> PValList UType -> Option Arithmetic
-  grind-eval-promoted proms name pvals = case proms of
-    [] -> None
-    _ : _ ->
-      if ge-i64 (string-compare name "#tf:fn:") 0 && lt-i64 (string-compare name "#tf:fn;") 0 then
-        let fn-id = string-slice name 7 (string-byte-length name) in
-        case eval-promoted-call proms fn-id pvals of
-          Some (PVNat z) -> Some (AInteger z)
-          Some (PVBool True) -> Some (AVariable "#ctor:Bool|True")
-          Some (PVBool False) -> Some (AVariable "#ctor:Bool|False")
-          other -> None
-      else None
+  grind-core-reduction-args :: UType -> PValList UType -> Option (List UType)
+  grind-core-reduction-args ty pvals = case pvals of
+    PVEnd -> Some []
+    PVArg (PVNat c) rest -> case arrow-shape ty of
+      UFun domain out | integer-literal-valid domain c ->
+        (case grind-core-reduction-args out rest of
+          Some more -> Some ((UIndex domain (IInteger c)) : more)
+          None -> None)
+      UFunEff domain (URow UEnd) out | integer-literal-valid domain c ->
+        (case grind-core-reduction-args out rest of
+          Some more -> Some ((UIndex domain (IInteger c)) : more)
+          None -> None)
+      UPi id name domain (URow UEnd) out | integer-literal-valid domain c ->
+        let arg = UIndex domain (IInteger c) in
+        (case grind-core-reduction-args (substitute-bound [(id, arg)] out) rest of
+          Some more -> Some (arg : more)
+          None -> None)
+      other -> None
+    other -> None
 
-  grind-prop-eval-apps :: List PromotedFn -> List (Int, GrindNode) -> Bool -> GrindGraph -> (Bool, GrindGraph)
-  grind-prop-eval-apps proms nodes changed gg = case proms of
-    [] -> (changed, gg)
-    _ : _ -> case nodes of
+  grind-eval-core :: ProofScope -> String -> PValList UType -> Option Arithmetic
+  grind-eval-core gamma fn-id pvals = case gamma.core-sources of
+    None -> None
+    Some sources -> case core-reduction-native sources fn-id of
+      None -> None
+      Some definition ->
+        case grind-core-reduction-args (scheme-body (definition.scheme)) pvals of
+          None -> None
+          Some arg-utypes ->
+            case core-reduction-call 256 gamma sources definition arg-utypes of
+              Some (UIndex carrier (IInteger z)) | integer-index-carrier carrier -> Some (AInteger z)
+              other -> None
+
+  grind-can-eval-apps :: ProofScope -> List PromotedFn -> Bool
+  grind-can-eval-apps gamma proms = case proms of
+    _ : _ -> True
+    [] -> case gamma.core-sources of Some _ -> True; None -> False
+
+  grind-eval-promoted :: ProofScope -> List PromotedFn -> String -> PValList UType -> Option Arithmetic
+  grind-eval-promoted gamma proms name pvals =
+    if ge-i64 (string-compare name "#tf:fn:") 0 && lt-i64 (string-compare name "#tf:fn;") 0 then
+      let fn-id = string-slice name 7 (string-byte-length name) in
+      let from-proms = case proms of
+            [] -> None
+            _ : _ -> case eval-promoted-call proms fn-id pvals of
+              Some (PVNat z) -> Some (AInteger z)
+              Some (PVBool True) -> Some (AVariable "#ctor:Bool|True")
+              Some (PVBool False) -> Some (AVariable "#ctor:Bool|False")
+              other -> None in
+      case from-proms of
+        Some res -> Some res
+        None -> grind-eval-core gamma fn-id pvals
+    else None
+
+  grind-prop-eval-apps :: ProofScope -> List PromotedFn -> List (Int, GrindNode) -> Bool -> GrindGraph -> (Bool, GrindGraph)
+  grind-prop-eval-apps gamma proms nodes changed gg =
+    if not (grind-can-eval-apps gamma proms) then (changed, gg)
+    else case nodes of
       [] -> (changed, gg)
       (id, GNApp name args) : rest ->
         (case args of
-          [] -> grind-prop-eval-apps proms rest changed gg
-          _ : _ -> if gg.gg-count >= 256 then grind-prop-eval-apps proms rest changed gg
+          [] -> grind-prop-eval-apps gamma proms rest changed gg
+          _ : _ -> if gg.gg-count >= 256 then grind-prop-eval-apps gamma proms rest changed gg
             else case grind-const-args gg args of
-              Some (pvals, pairs) -> (case grind-eval-promoted proms name pvals of
+              Some (pvals, pairs) -> (case grind-eval-promoted gamma proms name pvals of
                 Some res ->
                   let already = case grind-lookup-term gg res of
                         Some rid -> grind-find gg rid == grind-find gg id
                         None -> False in
-                  if already then grind-prop-eval-apps proms rest changed gg
+                  if already then grind-prop-eval-apps gamma proms rest changed gg
                   else
                     let (rid, g1) = grind-intern res gg in
                     let (did, g2) = grind-merge id rid (GJEval pairs) g1 in
-                    grind-prop-eval-apps proms rest (changed || did) g2
-                None -> grind-prop-eval-apps proms rest changed gg)
-              None -> grind-prop-eval-apps proms rest changed gg)
-      other : rest -> grind-prop-eval-apps proms rest changed gg
+                    grind-prop-eval-apps gamma proms rest (changed || did) g2
+                None -> grind-prop-eval-apps gamma proms rest changed gg)
+              None -> grind-prop-eval-apps gamma proms rest changed gg)
+      other : rest -> grind-prop-eval-apps gamma proms rest changed gg
 
   -- Every continuing pass performs a merge in the bounded graph.
-  grind-propagate :: List PromotedFn -> GrindGraph -> GrindGraph
-  grind-propagate proms gg =
+  grind-propagate :: ProofScope -> List PromotedFn -> GrindGraph -> GrindGraph
+  grind-propagate gamma proms gg =
     let snap = gg.gg-nodes in
     let (c0, g0) = grind-prop-ctors snap [] [] False gg in
     let (c1, g1) = grind-prop-apps snap [] c0 g0 in
     let (c2, g2) = grind-prop-bins snap [] [] c1 g1 in
     let (c3, g3) = grind-prop-eval (g2.gg-nodes) c2 g2 in
-    let (c4, g4) = grind-prop-eval-apps proms (g3.gg-nodes) c3 g3 in
-    if c4 then grind-propagate proms g4 else g4
+    let (c4, g4) = grind-prop-eval-apps gamma proms (g3.gg-nodes) c3 g3 in
+    if c4 then grind-propagate gamma proms g4 else g4
 
   grind-const-contra-scan :: GrindGraph -> List (Int, GrindNode) -> List (Int, (Int, Int)) -> List (Int, (String, String, Int)) -> Option (List Int)
   grind-const-contra-scan gg nodes seen-const seen-ctor = case nodes of
@@ -8576,8 +8653,8 @@ module Cinch.Core where
       Some u -> Some (grind-int-add hyp u)
       None -> grind-match-fact gg rest goal
 
-  grind-cc-goal :: List PromotedFn -> GrindGraph -> List GrindFact -> Proposition -> Option (List Int)
-  grind-cc-goal proms gg facts goal = case goal of
+  grind-cc-goal :: ProofScope -> List PromotedFn -> GrindGraph -> List GrindFact -> Proposition -> Option (List Int)
+  grind-cc-goal gamma proms gg facts goal = case goal of
     PTruth -> Some []
     PCompare Equal a b ->
       (case grind-terms-equiv gg a b of
@@ -8594,7 +8671,7 @@ module Cinch.Core where
             other ->
               if ra /= rb then
                 let (_, g1) = grind-merge ia ib (GJHyp (-1)) gg in
-                let g2 = grind-propagate proms g1 in
+                let g2 = grind-propagate gamma proms g1 in
                 (case grind-cc-contradiction g2 facts of
                   Some u -> Some u
                   None -> grind-match-fact gg facts goal)
@@ -9656,8 +9733,8 @@ module Cinch.Core where
         let (p1, ob1, m1, g1) = grind-fallback-inner hyps interesting r1 rest probes ob merged gg in
         grind-fallback-outer hyps interesting rest p1 ob1 m1 g1
 
-  grind-propagate-la :: List PromotedFn -> GrindGraph -> List Proposition -> (Bool, GrindGraph)
-  grind-propagate-la proms gg la-hyps =
+  grind-propagate-la :: ProofScope -> List PromotedFn -> GrindGraph -> List Proposition -> (Bool, GrindGraph)
+  grind-propagate-la gamma proms gg la-hyps =
     let cs = grind-collect-lin-list la-hyps [] in
     case cs of
       [] -> (False, gg)
@@ -9680,17 +9757,17 @@ module Cinch.Core where
                 let fb-limit = if p1 < 256 then p1 else 256 in
                 let (_, _, mf, gf) = grind-fallback-outer la-hyps interesting reps fb-limit ob1 m1 g1 in
                 (mf, gf)) in
-            if m2 then (True, grind-propagate proms g2) else (False, g2)
+            if m2 then (True, grind-propagate gamma proms g2) else (False, g2)
 
-  grind-no-loop :: List PromotedFn -> GrindGraph -> List GrindFact -> Proposition -> Bool
-  grind-no-loop proms gg facts goal =
+  grind-no-loop :: ProofScope -> List PromotedFn -> GrindGraph -> List GrindFact -> Proposition -> Bool
+  grind-no-loop gamma proms gg facts goal =
     case grind-cc-contradiction gg facts of
       Some _ -> True
-      None -> case grind-cc-goal proms gg facts goal of
+      None -> case grind-cc-goal gamma proms gg facts goal of
         Some _ -> True
         None ->
           let direct-or = (case goal of
-            PEither a b -> (case grind-cc-goal proms gg facts a of Some _ -> True; None -> case grind-cc-goal proms gg facts b of Some _ -> True; None -> False)
+            PEither a b -> (case grind-cc-goal gamma proms gg facts a of Some _ -> True; None -> case grind-cc-goal gamma proms gg facts b of Some _ -> True; None -> False)
             other -> False) in
           if direct-or then True
           else
@@ -9706,8 +9783,8 @@ module Cinch.Core where
                 other -> False) in
               if grind-la-proves-omega la-hyps rgoal || (not (proposition-equal rgoal PFalsehood) && grind-la-proves-omega la-hyps PFalsehood) || omega-or then True
               else
-                let (merged, g1) = grind-propagate-la proms gg la-hyps in
-                if merged then grind-no-loop proms g1 facts goal else False
+                let (merged, g1) = grind-propagate-la gamma proms gg la-hyps in
+                if merged then grind-no-loop gamma proms g1 facts goal else False
 
   grind-is-ctor-arith :: Arithmetic -> Bool
   grind-is-ctor-arith a = case a of
@@ -9735,46 +9812,46 @@ module Cinch.Core where
     Some found -> Some found
     None -> grind-pick-ne facts []
 
-  grind-solve-branch :: List PromotedFn -> Int -> Int -> List GrindFact -> Proposition -> (Bool, Int)
-  grind-solve-branch proms depth budget facts raw-goal =
+  grind-solve-branch :: ProofScope -> List PromotedFn -> Int -> Int -> List GrindFact -> Proposition -> (Bool, Int)
+  grind-solve-branch gamma proms depth budget facts raw-goal =
     let goal = grind-norm-prop raw-goal in
     case goal of
       PTruth -> (True, budget)
       PBoth a b ->
-        let (ok1, b1) = grind-solve-branch proms depth budget facts a in
+        let (ok1, b1) = grind-solve-branch gamma proms depth budget facts a in
         if not ok1 then (False, b1)
-        else grind-solve-branch proms depth b1 facts b
+        else grind-solve-branch gamma proms depth b1 facts b
       other ->
         let g0 = grind-intern-prop goal (grind-intern-facts facts grind-empty-graph) in
-        let g1 = grind-propagate proms (grind-assert-facts facts g0) in
-        if grind-no-loop proms g1 facts goal then (True, budget)
+        let g1 = grind-propagate gamma proms (grind-assert-facts facts g0) in
+        if grind-no-loop gamma proms g1 facts goal then (True, budget)
         else
           let (split-ok, b1) = (if depth > 0 && budget > 0 then
             (case grind-pick-split facts of
               None -> (False, budget)
               Some (hyp, left, right, base) ->
-                let (ok1, b-left) = grind-solve-branch proms (depth - 1) (budget - 1) (grind-flatten-fact hyp left base) goal in
+                let (ok1, b-left) = grind-solve-branch gamma proms (depth - 1) (budget - 1) (grind-flatten-fact hyp left base) goal in
                 if not ok1 then (False, b-left)
-                else grind-solve-branch proms (depth - 1) b-left (grind-flatten-fact hyp right base) goal)
+                else grind-solve-branch gamma proms (depth - 1) b-left (grind-flatten-fact hyp right base) goal)
             else (False, budget)) in
           if split-ok then (True, b1)
           else
             let (neg-ok, b2) = (case goal of
               PNegate inner | b1 > 0 ->
                 let d = if depth < 2 then depth else 2 in
-                grind-solve-branch proms d (b1 - 1) (grind-flatten-fact (-1) inner facts) PFalsehood
+                grind-solve-branch gamma proms d (b1 - 1) (grind-flatten-fact (-1) inner facts) PFalsehood
               other -> (False, b1)) in
             if neg-ok then (True, b2)
             else case goal of
               PEither a b ->
-                let (ok-a, b3) = grind-solve-branch proms 0 b2 facts a in
-                if ok-a then (True, b3) else grind-solve-branch proms 0 b3 facts b
+                let (ok-a, b3) = grind-solve-branch gamma proms 0 b2 facts a in
+                if ok-a then (True, b3) else grind-solve-branch gamma proms 0 b3 facts b
               other -> (False, b2)
 
-  grind-solve :: List PromotedFn -> List Proposition -> Proposition -> Bool
-  grind-solve proms hypotheses goal =
+  grind-solve :: ProofScope -> List PromotedFn -> List Proposition -> Proposition -> Bool
+  grind-solve gamma proms hypotheses goal =
     let facts = grind-flatten-hyps 0 hypotheses in
-    let (ok, _) = grind-solve-branch proms 4 32 facts goal in ok
+    let (ok, _) = grind-solve-branch gamma proms 4 32 facts goal in ok
 
   prove-grind-check :: ProofScope -> List Proposition -> UType -> Bool
   prove-grind-check gamma facts expected = prove-grind-check-with [] gamma facts expected
@@ -9813,12 +9890,12 @@ module Cinch.Core where
     Some goal ->
       let base = grind-index-facts gamma expected <> grind-proof-index-facts gamma (gamma.proofs) <> goal-assumptions gamma facts [goal] in
       let extra = grind-erased-predicates gamma (gamma.proofs) in
-      grind-solve proms (extra <> base) goal
+      grind-solve gamma proms (extra <> base) goal
     None ->
       if valid-type expected && kind-equal (type-kind expected) KProp then
         let base = grind-proof-index-facts gamma (gamma.proofs) <> goal-assumptions gamma facts [] in
         let extra = grind-erased-predicates gamma (gamma.proofs) in
-        grind-solve proms (extra <> base) PFalsehood
+        grind-solve gamma proms (extra <> base) PFalsehood
       else False
 
   closed-declaration-type :: UType -> Bool
@@ -10507,7 +10584,7 @@ module Cinch.Core where
         if not (core-proof-observation-free-type first) then core-proof-universal-predicates gamma rest facts else
           case core-predicate (core-proof-universal-query-scope gamma) first of
             Some fact -> core-proof-universal-predicates gamma rest (fact : facts)
-            None -> None
+            None -> core-proof-universal-predicates gamma rest facts
     other -> None
   core-proof-universal-fallthrough :: ProofScope -> CoreTerm -> Bool
   core-proof-universal-fallthrough gamma body = case body of
@@ -10570,7 +10647,14 @@ module Cinch.Core where
     let query = core-proof-universal-query-scope gamma in
     if core-proof-universal-scalar query condition then scoped-branch-facts query facts condition positive else facts
   core-proof-term-total :: ProofScope -> List Proposition -> String -> Nat -> List (Nat, (Nat, Nat)) -> CoreTerm -> Bool
-  core-proof-term-total gamma facts self arity origins term =
+  core-proof-term-total gamma facts self arity origins term = case term of
+    CArgumentsEnd sp -> True
+    CArgument sp first rest ->
+      core-proof-term-total gamma facts self arity origins first &&
+      core-proof-term-total gamma facts self arity origins rest
+    other -> core-proof-term-total-expr gamma facts self arity origins term
+  core-proof-term-total-expr :: ProofScope -> List Proposition -> String -> Nat -> List (Nat, (Nat, Nat)) -> CoreTerm -> Bool
+  core-proof-term-total-expr gamma facts self arity origins term =
     if kind-equal (type-kind (core-type term)) KType && not (scheme-concludes-prop (mono (core-type term))) then
       core-proof-universal-runtime-total gamma facts term
     else case term of
@@ -10649,7 +10733,7 @@ module Cinch.Core where
       let gamma = proof-patterns patterns scope in
       let facts = scoped-prior-equation-facts (core-proof-universal-query-scope gamma) earlier patterns in
       (case patterns-result-in [] [] expected patterns of
-        Some result -> body-types-equal result (core-type body) &&
+        Some result -> scoped-contract-equal-in gamma facts result (core-type body) &&
           core-proof-term-total gamma facts name (core-proof-runtime-arity patterns) (core-proof-pattern-origins 0 patterns) body
         None -> False) &&
       core-proof-clauses-total scope expected name (if core-alternative-covers body || core-proof-universal-fallthrough gamma body then extend-equation-prefix-with (core-proof-universal-query-scope gamma) facts patterns body earlier else earlier) rest

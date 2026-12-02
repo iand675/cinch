@@ -9,11 +9,13 @@ module Cinch.MutationWire where
   import Algebra.Semigroup
   import Data.List (sort-by)
   import Data.Ordering (Ordering, LT, EQ, GT)
+  import Data.HashMap (HashMap, hash-map-empty, hash-map-insert, hash-map-lookup)
 
   export native-declaration-document, native-source-closure, native-module-valid
   export native-source-dependencies, native-source-unsupported, native-source-bindings
   export native-defining-identity
   export native-sort-declarations
+  export native-group-declarations
 
   present :: String -> Json -> Bool
   present key doc = case doc of JObj name value rest -> key == name || present key rest; other -> False
@@ -116,6 +118,29 @@ module Cinch.MutationWire where
   native-unkey :: List (String, Json) -> Json
   native-unkey rows = case rows of [] -> JArrEnd; (key, row) : rest -> JArr row (native-unkey rest)
 
+  append-clauses :: List (List Pat, Expr) -> List (List Pat, Expr) -> List (List Pat, Expr)
+  append-clauses first second = case first of [] -> second; clause : rest -> clause : (append-clauses rest second)
+  collect-fun-clauses :: List Decl -> HashMap String (List (List Pat, Expr))
+  collect-fun-clauses declarations = case declarations of
+    [] -> hash-map-empty
+    (DFun sp name clauses) : rest ->
+      let more = collect-fun-clauses rest in
+      let existing = case hash-map-lookup name more of Some cs -> cs; None -> [] in
+      hash-map-insert name (append-clauses clauses existing) more
+    other : rest -> collect-fun-clauses rest
+  merge-fun-declarations :: List Decl -> HashMap String (List (List Pat, Expr)) -> HashMap String () -> List Decl
+  merge-fun-declarations declarations grouped seen = case declarations of
+    [] -> []
+    (DFun sp name clauses) : rest -> case hash-map-lookup name seen of
+      Some unit -> merge-fun-declarations rest grouped seen
+      None ->
+        let all = case hash-map-lookup name grouped of Some cs -> cs; None -> clauses in
+        (DFun sp name all) : (merge-fun-declarations rest grouped (hash-map-insert name () seen))
+    other : rest -> other : (merge-fun-declarations rest grouped seen)
+  native-group-declarations :: List Decl -> List Decl
+  native-group-declarations declarations =
+    merge-fun-declarations declarations (collect-fun-clauses declarations) hash-map-empty
+
   qualify-name :: (String -> Option String) -> String -> String
   qualify-name globals name = case globals name of Some identity -> identity; None -> name
   qualify-fields :: (String -> Option String) -> Json -> Json
@@ -156,10 +181,10 @@ module Cinch.MutationWire where
     DData sp name params ctors -> Some (array [JStr "DData", JStr name, params-document params, fields-document ctors])
     DRecord sp name params fields -> Some (array [JStr "DRecord", JStr name, params-document params, fields-document fields])
     DCodata sp name params fields -> Some (array [JStr "DCodata", JStr name, params-document params, fields-document fields])
-    DClass sp name params members -> (case declarations-document (decls-of members) of
+    DClass sp name params members -> (case declarations-document (native-group-declarations (decls-of members)) of
       Some body -> Some (array [JStr "DClass", JStr name, params-document params, body])
       None -> None)
-    DInstance sp flag name params subject members -> (case declarations-document (decls-of members) of
+    DInstance sp flag name params subject members -> (case declarations-document (native-group-declarations (decls-of members)) of
       Some body -> Some (array [JStr "DInstance", JBool flag, JStr name, params-document params, source-identity-type subject, body])
       None -> None)
     DLaw sp name equation -> Some (array [JStr "DLaw", JStr name, source-law-document equation])

@@ -27,7 +27,7 @@ module Cinch.Export where
   import Cinch.Interface (fnv-source-hash, iface-schema-version)
   import Cinch.RuntimeAbi (runtime-abi-int)
   import Cinch.Document
-  import Cinch.MutationWire (native-declaration-document, native-sort-declarations)
+  import Cinch.MutationWire (native-declaration-document, native-sort-declarations, native-group-declarations)
   import Data.Nat (nat-from-int, nat-to-int)
   import Text.Lex (bytes-slice, Span)
   import Data.Array
@@ -1623,10 +1623,21 @@ module Cinch.Export where
     [] -> False
     (DMutateAttr sp symbol (Ok (MkMutateAttrSpec MutatePluginKind []))) : rest -> symbol == name || source-mutator name rest
     other : rest -> source-mutator name rest
+  home-native-declarations :: String -> List Decl -> List Decl
+  home-native-declarations home declarations = case declarations of
+    [] -> []
+    declaration : rest ->
+      let keep = case native-declaration-name declaration of
+            None -> False
+            Some symbol -> case export-global symbol of
+              Err error -> False
+              Ok identity -> nominal-owner identity == home in
+      if keep then declaration : (home-native-declarations home rest)
+      else home-native-declarations home rest
   native-module-table :: Elaboration -> List LoadedInterface -> DeclarationReferences -> String -> String -> Result String Json
   native-module-table typed interfaces references home hash =
     let globals = portable-default-export-global (elaboration-bindings typed) (elaboration-classes typed) in
-    case native-declaration-rows typed interfaces references globals home (elaboration-declarations typed) of
+    case native-declaration-rows typed interfaces references globals home (native-group-declarations (home-native-declarations home (elaboration-declarations typed))) of
       Err error -> Err error
       Ok (declarations, bindings, unsupported) -> case declarations of
         JArrEnd -> Ok JNull
