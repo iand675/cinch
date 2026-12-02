@@ -451,6 +451,15 @@ fn borrow_modes(
     if let Some(main) = &program.main {
         excluded.insert(main.0.clone());
     }
+    if let crate::core::GlobalAllocatorPlan::Custom { alloc_fn, free_fn, realloc_fn } =
+        &program.global_allocator
+    {
+        excluded.insert(alloc_fn.clone());
+        excluded.insert(free_fn.clone());
+        if let Some(rf) = realloc_fn {
+            excluded.insert(rf.clone());
+        }
+    }
     for plan in program.foreigns.values() {
         if plan.export {
             excluded.insert(plan.unit.clone());

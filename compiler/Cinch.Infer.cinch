@@ -13529,7 +13529,7 @@ module Cinch.Infer where
     [] -> None
     (DInlineHint sp name (Ok h)) : rest ->
       if name == wanted || ends-with-text wanted ("." <> name) then
-        if h == "no-alloc" || h == "fip" then Some 0
+        if h == "no-alloc" || h == "alloc=in-place" then Some 0
         else if h == "alloc=once" then Some 1
         else case parse-alloc-bounded-hint h of
           Some k -> Some k
@@ -13537,13 +13537,13 @@ module Cinch.Infer where
       else decl-callee-alloc-bound wanted rest
     other : rest -> decl-callee-alloc-bound wanted rest
 
-  decl-is-fip-or-no-alloc :: String -> List Decl -> Bool
-  decl-is-fip-or-no-alloc wanted decls = case decls of
+  decl-is-in-place-or-no-alloc :: String -> List Decl -> Bool
+  decl-is-in-place-or-no-alloc wanted decls = case decls of
     [] -> False
     (DInlineHint sp name (Ok h)) : rest ->
-      ((name == wanted || ends-with-text wanted ("." <> name)) && (h == "no-alloc" || h == "fip"))
-        || decl-is-fip-or-no-alloc wanted rest
-    other : rest -> decl-is-fip-or-no-alloc wanted rest
+      ((name == wanted || ends-with-text wanted ("." <> name)) && (h == "no-alloc" || h == "alloc=in-place"))
+        || decl-is-in-place-or-no-alloc wanted rest
+    other : rest -> decl-is-in-place-or-no-alloc wanted rest
 
   is-elided-ctor-in-datas :: List CoreData -> String -> Bool
   is-elided-ctor-in-datas datas cname = case datas of
@@ -13568,9 +13568,10 @@ module Cinch.Infer where
   core-zero-alloc-callee name =
     name == "+" || name == "-" || name == "*" || name == "/" || name == "%"
       || name == "==" || name == "/=" || name == "<" || name == "<=" || name == ">" || name == ">="
-      || name == "&&" || name == "||" || name == "not" || name == "negate"
+      || name == "&&" || name == "||" || name == "not" || name == "negate" || name == "compare"
       || name == "decide" || name == "ignore" || name == "id"
       || ends-with-text name ".+" || ends-with-text name ".-" || ends-with-text name ".*"
+      || ends-with-text name "./" || ends-with-text name ".%" || ends-with-text name ".negate" || ends-with-text name ".compare"
       || ends-with-text name ".==" || ends-with-text name "./=" || ends-with-text name ".<"
       || ends-with-text name ".<=" || ends-with-text name ".>" || ends-with-text name ".>="
       || ends-with-text name ".&&" || ends-with-text name ".||" || ends-with-text name ".not"
@@ -13700,7 +13701,7 @@ module Cinch.Infer where
         if core-zero-alloc-callee mname then (na, s1)
         else case decl-callee-alloc-bound mname ds of
           Some k -> (na + k, s1)
-          None -> (na, s1)
+          None -> (na, add-error hsp ("`#[alloc \"bounded(" <> int-to-string (nat-to-int cap) <> ")\"]` on " <> def-name <> " asserts bounded allocation: method `" <> mname <> "` has no verified allocation bound") s1)
       CLocal hsp hty id lname actuals ->
         (na, add-error hsp ("`#[alloc \"bounded(" <> int-to-string (nat-to-int cap) <> ")\"]` on " <> def-name <> " asserts bounded allocation: indirect call to `" <> lname <> "` has no static allocation bound") s1)
       other ->
@@ -13715,7 +13716,7 @@ module Cinch.Infer where
       let (n2, s2) = eval-bounded-clauses def-name cap ds datas rest s1 in
       (core-max-nat n1 n2, s2)
 
-  -- `#[fip]` (fully in-place) credit-accounting checker over CoreTerm.
+  -- `#[alloc("in-place")]` credit-accounting checker over CoreTerm.
   count-cp-fields :: CorePattern -> Nat
   count-cp-fields p = case p of
     CPField sp first rest -> 1 + count-cp-fields rest
@@ -13747,110 +13748,110 @@ module Cinch.Infer where
     [] -> acc
     p : rest -> collect-clause-pat-credits datas rest body (collect-cp-credits datas p body acc)
 
-  consume-fip-credit :: Nat -> List Nat -> Option (List Nat)
-  consume-fip-credit arity credits = case credits of
+  consume-in-place-credit :: Nat -> List Nat -> Option (List Nat)
+  consume-in-place-credit arity credits = case credits of
     [] -> None
     c : rest ->
       if c == arity then Some rest
-      else case consume-fip-credit arity rest of
+      else case consume-in-place-credit arity rest of
         Some remaining -> Some (c : remaining)
         None -> None
 
-  check-fip-terms :: String -> List Decl -> List CoreData -> List CoreTerm -> List Nat -> Store -> (List Nat, Store)
-  check-fip-terms def-name ds datas terms credits st = case terms of
+  check-in-place-terms :: String -> List Decl -> List CoreData -> List CoreTerm -> List Nat -> Store -> (List Nat, Store)
+  check-in-place-terms def-name ds datas terms credits st = case terms of
     [] -> (credits, st)
     first : rest ->
-      let (c1, s1) = check-fip-term def-name ds datas first credits st in
-      check-fip-terms def-name ds datas rest c1 s1
+      let (c1, s1) = check-in-place-term def-name ds datas first credits st in
+      check-in-place-terms def-name ds datas rest c1 s1
 
-  check-fip-alts :: String -> List Decl -> List CoreData -> Option Nat -> CoreTerm -> List Nat -> Store -> Store
-  check-fip-alts def-name ds datas scrut-id alts credits st = case alts of
+  check-in-place-alts :: String -> List Decl -> List CoreData -> Option Nat -> CoreTerm -> List Nat -> Store -> Store
+  check-in-place-alts def-name ds datas scrut-id alts credits st = case alts of
     CAlternative sp pat body rest ->
       let earned = (case scrut-id of
         Some sid -> if recursive-member-use sid body then [] else collect-cp-credits datas pat body []
         None -> []) in
-      let (_, s1) = check-fip-term def-name ds datas body (earned <> credits) st in
-      check-fip-alts def-name ds datas scrut-id rest credits s1
+      let (_, s1) = check-in-place-term def-name ds datas body (earned <> credits) st in
+      check-in-place-alts def-name ds datas scrut-id rest credits s1
     other -> st
 
-  check-fip-term :: String -> List Decl -> List CoreData -> CoreTerm -> List Nat -> Store -> (List Nat, Store)
-  check-fip-term def-name ds datas term credits st = case term of
-    CApply sp ty fn arg -> check-fip-app sp def-name ds datas term credits st
-    CApplyEff sp ty row fn arg -> check-fip-app sp def-name ds datas term credits st
+  check-in-place-term :: String -> List Decl -> List CoreData -> CoreTerm -> List Nat -> Store -> (List Nat, Store)
+  check-in-place-term def-name ds datas term credits st = case term of
+    CApply sp ty fn arg -> check-in-place-app sp def-name ds datas term credits st
+    CApplyEff sp ty row fn arg -> check-in-place-app sp def-name ds datas term credits st
     CIf sp ty cond t1 t2 ->
-      let (c1, s1) = check-fip-term def-name ds datas cond credits st in
-      let (_, s2) = check-fip-term def-name ds datas t1 c1 s1 in
-      let (_, s3) = check-fip-term def-name ds datas t2 c1 s2 in
+      let (c1, s1) = check-in-place-term def-name ds datas cond credits st in
+      let (_, s2) = check-in-place-term def-name ds datas t1 c1 s1 in
+      let (_, s3) = check-in-place-term def-name ds datas t2 c1 s2 in
       ([], s3)
     CCase sp ty scrut alts ->
       let (scrut-id, c1, s1) = (case scrut of
         CLocal lsp lty sid sname sact -> (Some sid, credits, st)
-        other -> let (cs, ss) = check-fip-term def-name ds datas scrut credits st in (None, cs, ss)) in
-      ([], check-fip-alts def-name ds datas scrut-id alts c1 s1)
+        other -> let (cs, ss) = check-in-place-term def-name ds datas scrut credits st in (None, cs, ss)) in
+      ([], check-in-place-alts def-name ds datas scrut-id alts c1 s1)
     CLet sp ty id name sc rhs body ->
-      let (c1, s1) = check-fip-term def-name ds datas rhs credits st in
-      check-fip-term def-name ds datas body c1 s1
+      let (c1, s1) = check-in-place-term def-name ds datas rhs credits st in
+      check-in-place-term def-name ds datas body c1 s1
     CGuard sp ty g body ->
-      let (c1, s1) = check-fip-term def-name ds datas g credits st in
-      check-fip-term def-name ds datas body c1 s1
+      let (c1, s1) = check-in-place-term def-name ds datas g credits st in
+      check-in-place-term def-name ds datas body c1 s1
     CTuple sp ty fields ->
       let items = core-args-list fields in
       let arity = list-length items in
-      let (c1, s1) = check-fip-terms def-name ds datas items credits st in
+      let (c1, s1) = check-in-place-terms def-name ds datas items credits st in
       if arity == 0 then (c1, s1)
-      else case consume-fip-credit arity c1 of
+      else case consume-in-place-credit arity c1 of
         Some c2 -> (c2, s1)
-        None -> (c1, add-error sp ("`#[fip]` on " <> def-name <> " asserts fully in-place execution: tuple construction requires a matching in-place reuse credit") s1)
+        None -> (c1, add-error sp ("`#[alloc(\"in-place\")]` on " <> def-name <> " asserts in-place execution: tuple construction requires a matching in-place reuse credit") s1)
     CLambda sp ty pat body ->
-      (credits, add-error sp ("`#[fip]` on " <> def-name <> " asserts fully in-place execution: closure allocation is forbidden") st)
+      (credits, add-error sp ("`#[alloc(\"in-place\")]` on " <> def-name <> " asserts in-place execution: closure allocation is forbidden") st)
     CPrimitive sp ty op args ->
       let items = core-args-list args in
-      let (c1, s1) = check-fip-terms def-name ds datas items credits st in
+      let (c1, s1) = check-in-place-terms def-name ds datas items credits st in
       if core-allocating-prim op then
-        (c1, add-error sp ("`#[fip]` on " <> def-name <> " asserts fully in-place execution: allocating primitive `" <> op <> "` is forbidden") s1)
+        (c1, add-error sp ("`#[alloc(\"in-place\")]` on " <> def-name <> " asserts in-place execution: allocating primitive `" <> op <> "` is forbidden") s1)
       else (c1, s1)
     CRecursiveValues sp ty reg binds body ->
-      (credits, add-error sp ("`#[fip]` on " <> def-name <> " asserts fully in-place execution: recursive value box allocation is forbidden") st)
+      (credits, add-error sp ("`#[alloc(\"in-place\")]` on " <> def-name <> " asserts in-place execution: recursive value box allocation is forbidden") st)
     CRecursiveFunctions sp ty binds body ->
-      (credits, add-error sp ("`#[fip]` on " <> def-name <> " asserts fully in-place execution: local recursive closure allocation is forbidden") st)
-    other -> check-fip-terms def-name ds datas (term-children other) credits st
+      (credits, add-error sp ("`#[alloc(\"in-place\")]` on " <> def-name <> " asserts in-place execution: local recursive closure allocation is forbidden") st)
+    other -> check-in-place-terms def-name ds datas (term-children other) credits st
 
-  check-fip-app :: Span -> String -> List Decl -> List CoreData -> CoreTerm -> List Nat -> Store -> (List Nat, Store)
-  check-fip-app sp def-name ds datas term credits st =
+  check-in-place-app :: Span -> String -> List Decl -> List CoreData -> CoreTerm -> List Nat -> Store -> (List Nat, Store)
+  check-in-place-app sp def-name ds datas term credits st =
     let (head, args) = unwrap-core-app term [] in
-    let (c1, s1) = check-fip-terms def-name ds datas args credits st in
+    let (c1, s1) = check-in-place-terms def-name ds datas args credits st in
     let arity = list-length args in
     case head of
       CUse hsp hty cname "constructor" actuals ->
         if arity == 0 || is-elided-ctor-in-datas datas cname then (c1, s1)
-        else case consume-fip-credit arity c1 of
+        else case consume-in-place-credit arity c1 of
           Some c2 -> (c2, s1)
-          None -> (c1, add-error hsp ("`#[fip]` on " <> def-name <> " asserts fully in-place execution: constructor `" <> cname <> "` requires a matching in-place reuse credit") s1)
+          None -> (c1, add-error hsp ("`#[alloc(\"in-place\")]` on " <> def-name <> " asserts in-place execution: constructor `" <> cname <> "` requires a matching in-place reuse credit") s1)
       CQualifiedUse hsp hty cname "constructor" actuals evs ->
         if arity == 0 || is-elided-ctor-in-datas datas cname then (c1, s1)
-        else case consume-fip-credit arity c1 of
+        else case consume-in-place-credit arity c1 of
           Some c2 -> (c2, s1)
-          None -> (c1, add-error hsp ("`#[fip]` on " <> def-name <> " asserts fully in-place execution: constructor `" <> cname <> "` requires a matching in-place reuse credit") s1)
+          None -> (c1, add-error hsp ("`#[alloc(\"in-place\")]` on " <> def-name <> " asserts in-place execution: constructor `" <> cname <> "` requires a matching in-place reuse credit") s1)
       CUse hsp hty callee role actuals ->
-        if callee == def-name || core-zero-alloc-callee callee || decl-is-fip-or-no-alloc callee ds then (c1, s1)
-        else (c1, add-error hsp ("`#[fip]` on " <> def-name <> " asserts fully in-place execution: callee `" <> callee <> "` is not verified `#[no-alloc]` or `#[fip]`") s1)
+        if callee == def-name || core-zero-alloc-callee callee || decl-is-in-place-or-no-alloc callee ds then (c1, s1)
+        else (c1, add-error hsp ("`#[alloc(\"in-place\")]` on " <> def-name <> " asserts in-place execution: callee `" <> callee <> "` is not verified `#[no-alloc]` or `#[alloc(\"in-place\")]`") s1)
       CQualifiedUse hsp hty callee role actuals evs ->
-        if callee == def-name || core-zero-alloc-callee callee || decl-is-fip-or-no-alloc callee ds then (c1, s1)
-        else (c1, add-error hsp ("`#[fip]` on " <> def-name <> " asserts fully in-place execution: callee `" <> callee <> "` is not verified `#[no-alloc]` or `#[fip]`") s1)
+        if callee == def-name || core-zero-alloc-callee callee || decl-is-in-place-or-no-alloc callee ds then (c1, s1)
+        else (c1, add-error hsp ("`#[alloc(\"in-place\")]` on " <> def-name <> " asserts in-place execution: callee `" <> callee <> "` is not verified `#[no-alloc]` or `#[alloc(\"in-place\")]`") s1)
       CMethod hsp hty mname owner slot actuals evs ->
-        if core-zero-alloc-callee mname || decl-is-fip-or-no-alloc mname ds then (c1, s1)
-        else (c1, s1)
+        if core-zero-alloc-callee mname || decl-is-in-place-or-no-alloc mname ds then (c1, s1)
+        else (c1, add-error hsp ("`#[alloc(\"in-place\")]` on " <> def-name <> " asserts in-place execution: method `" <> mname <> "` is not verified `#[no-alloc]` or `#[alloc(\"in-place\")]`") s1)
       CLocal hsp hty id lname actuals ->
-        (c1, add-error hsp ("`#[fip]` on " <> def-name <> " asserts fully in-place execution: indirect call to `" <> lname <> "` is not verified `#[no-alloc]` or `#[fip]`") s1)
-      other -> check-fip-term def-name ds datas head c1 s1
+        (c1, add-error hsp ("`#[alloc(\"in-place\")]` on " <> def-name <> " asserts in-place execution: indirect call to `" <> lname <> "` is not verified `#[no-alloc]` or `#[alloc(\"in-place\")]`") s1)
+      other -> check-in-place-term def-name ds datas head c1 s1
 
-  check-fip-clauses :: String -> List Decl -> List CoreData -> List CoreClause -> Store -> Store
-  check-fip-clauses def-name ds datas clauses st = case clauses of
+  check-in-place-clauses :: String -> List Decl -> List CoreData -> List CoreClause -> Store -> Store
+  check-in-place-clauses def-name ds datas clauses st = case clauses of
     [] -> st
     (CoreClause sp ps body) : rest ->
       let earned = collect-clause-pat-credits datas ps body [] in
-      let (_, s1) = check-fip-term def-name ds datas body earned st in
-      check-fip-clauses def-name ds datas rest s1
+      let (_, s1) = check-in-place-term def-name ds datas body earned st in
+      check-in-place-clauses def-name ds datas rest s1
 
   check-value-defs :: Nat -> List Decl -> List CoreData -> List CoreDefinition -> Store -> Store
   check-value-defs word-bits ds datas defs st = case defs of
@@ -13866,12 +13867,99 @@ module Cinch.Infer where
             add-error sp ("`#[alloc \"bounded(" <> int-to-string (nat-to-int cap) <> ")\"]` on " <> name <> " asserts bounded allocation: worst-case path allocates " <> int-to-string (nat-to-int measured) <> " site(s), above the bound of " <> int-to-string (nat-to-int cap)) sb
           else sb
         None -> s1) in
-      let s3 = if decl-has-hint name "fip" ds then check-fip-clauses name ds datas clauses s2 else s2 in
+      let s3 = if decl-has-hint name "alloc=in-place" ds then check-in-place-clauses name ds datas clauses s2 else s2 in
       check-value-defs word-bits ds datas rest s3
+
+  decl-is-foreign-import :: String -> List Decl -> Bool
+  decl-is-foreign-import wanted ds = case ds of
+    [] -> False
+    (DForeign _ dir _ _ name _) : rest ->
+      (dir == "import" && (name == wanted || ends-with-text wanted ("." <> name) || ends-with-text name ("." <> wanted))) || decl-is-foreign-import wanted rest
+    other : rest -> decl-is-foreign-import wanted rest
+
+  collect-mod-global-alloc :: List Decl -> Option (Span, String) -> Store -> (Option (Span, String), Store)
+  collect-mod-global-alloc ds acc st = case ds of
+    [] -> (acc, st)
+    (DModuleProfile sp prof) : rest ->
+      if string-starts-with "global-allocator-err:" prof then
+        collect-mod-global-alloc rest acc (add-error sp (string-drop 21 prof) st)
+      else if string-starts-with "global-allocator=" prof then
+        case acc of
+          None -> collect-mod-global-alloc rest (Some (sp, prof)) st
+          Some (_, prev) ->
+            if prev == prof then collect-mod-global-alloc rest acc st
+            else collect-mod-global-alloc rest acc (add-error sp "conflicting `#[global-allocator]` policies across modules" st)
+      else collect-mod-global-alloc rest acc st
+    other : rest -> collect-mod-global-alloc rest acc st
+
+  collect-hook-global-alloc :: List Decl -> List Decl -> Option (Span, String) -> Option (Span, String) -> Option (Span, String) -> Store -> (Option (Span, String), Option (Span, String), Option (Span, String), Store)
+  collect-hook-global-alloc all-ds ds ha hf hr st = case ds of
+    [] -> (ha, hf, hr, st)
+    (DInlineHint sp name (Ok h)) : rest ->
+      if h == "global-allocator=alloc" || h == "global-allocator=free" || h == "global-allocator=realloc" then
+        let s1 =
+              if not (decl-is-foreign-import name all-ds) && not (decl-has-hint name "no-alloc" all-ds) && not (module-has-jpl-profile all-ds) then
+                add-error sp ("`#[" <> h <> "]` on " <> name <> " requires `#[no-alloc]` on Cinch-defined allocator hooks to prevent recursive re-entrancy") st
+              else st in
+        if h == "global-allocator=alloc" then
+          case ha of
+            Some _ -> collect-hook-global-alloc all-ds rest ha hf hr (add-error sp ("duplicate `#[global-allocator(\"alloc\")]` hook on " <> name) s1)
+            None -> collect-hook-global-alloc all-ds rest (Some (sp, name)) hf hr s1
+        else if h == "global-allocator=free" then
+          case hf of
+            Some _ -> collect-hook-global-alloc all-ds rest ha hf hr (add-error sp ("duplicate `#[global-allocator(\"free\")]` hook on " <> name) s1)
+            None -> collect-hook-global-alloc all-ds rest ha (Some (sp, name)) hr s1
+        else
+          case hr of
+            Some _ -> collect-hook-global-alloc all-ds rest ha hf hr (add-error sp ("duplicate `#[global-allocator(\"realloc\")]` hook on " <> name) s1)
+            None -> collect-hook-global-alloc all-ds rest ha hf (Some (sp, name)) s1
+      else collect-hook-global-alloc all-ds rest ha hf hr st
+    other : rest -> collect-hook-global-alloc all-ds rest ha hf hr st
+
+  find-main-def :: List CoreDefinition -> Option (Span, String)
+  find-main-def defs = case defs of
+    [] -> None
+    (CoreDefinition sp name _ _ _ _ _) : rest ->
+      if name == "main" || ends-with-text name ".main" then Some (sp, name)
+      else find-main-def rest
+
+  check-global-allocator-rules :: List Decl -> List CoreDefinition -> Store -> Store
+  check-global-allocator-rules ds defs st =
+    let (mod-pol, s1) = collect-mod-global-alloc ds None st in
+    let (ha, hf, hr, s2) = collect-hook-global-alloc ds ds None None None s1 in
+    let has-hooks = (case (ha, hf, hr) of (None, None, None) -> False; other -> True) in
+    let s3 =
+          if has-hooks then
+            let s-pol = (case mod-pol of
+              Some (msp, mp) ->
+                if mp /= "global-allocator=default" then
+                  add-error msp "module `#[global-allocator]` preset conflicts with custom `#[global-allocator(\"alloc\"|\"free\"|\"realloc\")]` hooks" s2
+                else s2
+              None -> s2) in
+            let s-a = (case ha of
+              None -> let sp = (case hf of Some (fsp, _) -> fsp; None -> (case hr of Some (rsp, _) -> rsp; None -> Span 0 0 0 0)) in
+                add-error sp "custom global allocator is missing a `#[global-allocator(\"alloc\")]` hook (both `alloc` and `free` are required)" s-pol
+              Some _ -> s-pol) in
+            (case hf of
+              None -> let sp = (case ha of Some (asp, _) -> asp; None -> Span 0 0 0 0) in
+                add-error sp "custom global allocator is missing a `#[global-allocator(\"free\")]` hook (both `alloc` and `free` are required)" s-a
+              Some _ -> s-a)
+          else s2 in
+    case mod-pol of
+      Some (msp, "global-allocator=pool") ->
+        (case find-main-def defs of
+          None -> s3
+          Some (main-sp, main-name) ->
+            case decl-callee-alloc-bound main-name ds of
+              Some _ -> s3
+              None ->
+                if module-has-jpl-profile ds then s3
+                else add-error main-sp ("`#[global-allocator(\"pool\")]` requires `" <> main-name <> "` to carry a verified allocation bound (`#[no-alloc]`, `#[alloc(\"in-place\")]`, `#[alloc(\"once\")]`, or `#[alloc(\"bounded(n)\")]`), or specify an explicit capacity with `#[global-allocator(\"pool(N)\")]`") s3)
+      other -> s3
 
   check-value-rules :: Nat -> List Decl -> List CoreData -> List CoreDefinition -> Store -> Store
   check-value-rules word-bits ds datas core st =
-    check-value-defs word-bits ds datas core st
+    check-global-allocator-rules ds core (check-value-defs word-bits ds datas core st)
 
   finish-module-tuned :: CompileTuning -> HashMap String CoreDefinition -> ElaborationImports -> Bool -> String -> PreparedModule -> List BodyBinding -> Elaboration
   finish-module-tuned tuning cached imports retain home (PreparedModule unkinded ds specs clauses classes method-kinds method-store) bodies =

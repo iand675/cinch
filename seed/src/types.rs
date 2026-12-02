@@ -4178,6 +4178,30 @@ impl Ty {
         }
     }
 
+    /// Whether a rigid type or region skolem of this name occurs free.
+    pub fn mentions_skolem(&self, name: &str) -> bool {
+        match self {
+            Ty::Param(p) => p.as_str() == name,
+            Ty::Region(r) => r.as_str() == name,
+            Ty::Ref(r, inner) | Ty::Mut(r, inner) => r.as_str() == name || inner.mentions_skolem(name),
+            Ty::Lazy { region, inner, .. } => region.as_str() == name || inner.mentions_skolem(name),
+            Ty::Later { clock, inner } => {
+                clock.as_ref().is_some_and(|c| c.as_str() == name) || inner.mentions_skolem(name)
+            }
+            Ty::Forall(scheme)
+                if scheme.params.iter().any(|p| p == name)
+                    || scheme.region_params.iter().any(|r| r == name) =>
+            {
+                false
+            }
+            _ => {
+                let mut found = false;
+                self.visit_shallow(&mut |t| found |= t.mentions_skolem(name));
+                found
+            }
+        }
+    }
+
     /// Visit the immediate component types (not index or proposition
     /// terms, which carry no polytypes and no rigid type parameters that
     /// a polytype could bind).
@@ -6582,7 +6606,7 @@ impl Unifier {
         }
         let z = self.zonk(t);
         let outer = self.skolem_scopes.iter().filter(|(watermark, _)| level < *watermark);
-        if let Some(skolem) = outer.flat_map(|(_, names)| names).find(|k| z.mentions_param(k)) {
+        if let Some(skolem) = outer.flat_map(|(_, names)| names).find(|k| z.mentions_skolem(k)) {
             return Err(crate::diagnostic!(
                 "the polymorphic type variable `{}` would escape its `forall` (through {})",
                 skolem_spelling(skolem),

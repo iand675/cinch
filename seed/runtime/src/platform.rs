@@ -591,7 +591,14 @@ pub extern "C" fn cinch_run_main(entry: extern "C" fn() -> i64) -> i64 {
         .stack_size(size)
         .spawn(move || {
             crate::small::claim_sole();
-            crate::stack::guarded(|| crate::sched::program_thread(|| entry()))
+            crate::stack::guarded(|| {
+                crate::sched::program_thread(|| {
+                    crate::pool::activate_startup_pool();
+                    let res = entry();
+                    crate::pool::deactivate_startup_pool();
+                    res
+                })
+            })
         });
     match spawned {
         // Every runtime extern is `extern "C"`, so a Rust panic aborts in
@@ -613,7 +620,10 @@ pub extern "C" fn cinch_run_main(entry: extern "C" fn() -> i64) -> i64 {
 #[cfg(target_os = "unknown")]
 #[unsafe(no_mangle)]
 pub extern "C" fn cinch_run_main(entry: extern "C" fn() -> i64) -> i64 {
-    entry()
+    crate::pool::activate_startup_pool();
+    let res = entry();
+    crate::pool::deactivate_startup_pool();
+    res
 }
 
 // ---------------------------------------------------------------------------

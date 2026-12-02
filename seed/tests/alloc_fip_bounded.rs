@@ -1,6 +1,6 @@
 //! Compile-time safety assertion tests for `#[alloc("bounded(n)")]` and
-//! `#[fip]` (fully in-place): positive execution/check cases, negative
-//! compile-fail diagnostics, `.cinchif` interface contract facts, and
+//! `#[alloc("in-place")]` (functional in-place): positive execution/check cases,
+//! negative compile-fail diagnostics, `.cinchif` interface contract facts, and
 //! `build/<Entry>.manifest.json` safety summaries.
 
 mod common;
@@ -230,11 +230,11 @@ module Main where
 }
 
 // =========================================================================
-// `#[fip]` (fully in-place)
+// `#[alloc("in-place")]`
 // =========================================================================
 
 #[test]
-fn fip_accepts_in_place_list_tree_pair_value_niche_and_fip_no_alloc_callees() {
+fn alloc_in_place_accepts_list_tree_pair_value_niche_and_in_place_no_alloc_callees() {
     let src = r#"
 module Main where
   data Pair where
@@ -258,37 +258,37 @@ module Main where
   inc :: Int -> Int
   inc x = x + 1
 
-  #[fip]
+  #[alloc("in-place")]
   swapPair :: Pair -> Pair
   swapPair (MkPair a b) = MkPair b a
 
-  #[fip]
+  #[alloc("in-place")]
   incList :: List Int -> List Int
   incList xs = case xs of
     Nil -> Nil
     Cons x rest -> Cons (inc x) (incList rest)
 
-  #[fip]
+  #[alloc("in-place")]
   revAcc :: List Int -> List Int -> List Int
   revAcc xs acc = case xs of
     Nil -> acc
     Cons x rest -> revAcc rest (Cons x acc)
 
-  #[fip]
+  #[alloc("in-place")]
   mirror :: Tree -> Tree
   mirror t = case t of
     Leaf x -> Leaf (inc x)
     Node l x r -> Node (mirror r) x (mirror l)
 
-  #[fip]
+  #[alloc("in-place")]
   addPoints :: Point -> Point -> Point
   addPoints a b = Point { px = wrapping-add-i64 a.px b.px, py = wrapping-add-i64 a.py b.py }
 
-  #[fip]
+  #[alloc("in-place")]
   wrapSmall :: U8 -> SmallOpt
   wrapSmall x = SSome x
 
-  #[fip]
+  #[alloc("in-place")]
   doubleIncList :: List Int -> List Int
   doubleIncList xs = incList (incList xs)
 
@@ -314,32 +314,32 @@ module Main where
     if pOk && sumList xs == 12 && treeSum t == 15 && pt.px == 8 && pt.py == 10 && optOk then 0
     else 1
 "#;
-    expect_ok("fip-valid-suite", src, 0);
+    expect_ok("in-place-valid-suite", src, 0);
 }
 
 #[test]
-fn fip_rejects_fresh_alloc_excess_alloc_arity_mismatch_aliasing_closures_and_allocating_callees() {
+fn alloc_in_place_rejects_fresh_alloc_excess_alloc_arity_mismatch_aliasing_closures_and_allocating_callees() {
     // 1. Fresh constructor allocation without any destructured input.
     expect_err(
-        "fip-fresh-alloc",
+        "in-place-fresh-alloc",
         r#"
 module Main where
-  #[fip]
+  #[alloc("in-place")]
   freshCons :: Int -> List Int -> List Int
   freshCons x xs = Cons x xs
 
   main :: Int
   main = 0
 "#,
-        &["#[fip]", "Cons"],
+        &["in-place", "Cons"],
     );
 
     // 2. Net positive allocation: 2 `Cons` allocations vs 1 reuse credit.
     expect_err(
-        "fip-net-positive",
+        "in-place-net-positive",
         r#"
 module Main where
-  #[fip]
+  #[alloc("in-place")]
   dupHead :: List Int -> List Int
   dupHead xs = case xs of
     Nil -> Nil
@@ -348,12 +348,12 @@ module Main where
   main :: Int
   main = 0
 "#,
-        &["#[fip]", "Cons"],
+        &["in-place", "Cons"],
     );
 
     // 3. Arity mismatch: 1-field credit cannot satisfy 2-field constructor.
     expect_err(
-        "fip-arity-mismatch",
+        "in-place-arity-mismatch",
         r#"
 module Main where
   data Box1 where
@@ -361,7 +361,7 @@ module Main where
   data Box2 where
     B2 :: Int -> Int -> Box2
 
-  #[fip]
+  #[alloc("in-place")]
   grow :: Box1 -> Box2
   grow b = case b of
     B1 x -> B2 x x
@@ -369,15 +369,15 @@ module Main where
   main :: Int
   main = 0
 "#,
-        &["#[fip]", "B2"],
+        &["in-place", "B2"],
     );
 
     // 4. Aliased/still-live scrutinee cannot grant a unique reuse credit.
     expect_err(
-        "fip-aliased-scrutinee",
+        "in-place-aliased-scrutinee",
         r#"
 module Main where
-  #[fip]
+  #[alloc("in-place")]
   keepAndCons :: List Int -> List Int
   keepAndCons xs = case xs of
     Nil -> Nil
@@ -386,41 +386,41 @@ module Main where
   main :: Int
   main = 0
 "#,
-        &["#[fip]", "Cons"],
+        &["in-place", "Cons"],
     );
 
-    // 5. Closure allocation is forbidden inside `#[fip]`.
+    // 5. Closure allocation is forbidden inside `#[alloc("in-place")]`.
     expect_err(
-        "fip-closure",
+        "in-place-closure",
         r#"
 module Main where
-  #[fip]
+  #[alloc("in-place")]
   mkLam :: Int -> Int
   mkLam x = let f = \y -> y + 1 in f x
 
   main :: Int
   main = 0
 "#,
-        &["#[fip]"],
+        &["in-place"],
     );
 
-    // 6. Calling an allocating callee (`#[alloc("once")]`) is forbidden inside `#[fip]`.
+    // 6. Calling an allocating callee (`#[alloc("once")]`) is forbidden inside `#[alloc("in-place")]`.
     expect_err(
-        "fip-allocating-callee",
+        "in-place-allocating-callee",
         r#"
 module Main where
   #[alloc("once")]
   wrap :: Int -> List Int -> List Int
   wrap x xs = Cons x xs
 
-  #[fip]
+  #[alloc("in-place")]
   badCall :: Int -> List Int
   badCall x = wrap x Nil
 
   main :: Int
   main = 0
 "#,
-        &["#[fip]", "wrap"],
+        &["in-place", "wrap"],
     );
 }
 
@@ -429,7 +429,7 @@ module Main where
 // =========================================================================
 
 #[test]
-fn alloc_bounded_and_fip_record_interface_and_manifest_facts() {
+fn alloc_bounded_and_in_place_record_interface_and_manifest_facts() {
     let src = r#"
 module Main where
   export makeTwo, incList
@@ -440,7 +440,7 @@ module Main where
     if flag then Cons x (Cons (x + 1) Nil)
     else Cons x Nil
 
-  #[fip]
+  #[alloc("in-place")]
   incList :: List Int -> List Int
   incList xs = case xs of
     Nil -> Nil
@@ -467,15 +467,15 @@ module Main where
         bounded_fact.facts
     );
 
-    let fip_fact = main_iface
+    let in_place_fact = main_iface
         .assertions
         .iter()
         .find(|a| a.name == "incList")
         .expect("incList assertion in .cinchif");
     assert!(
-        fip_fact.facts.iter().any(|f| f == "fip"),
-        "expected fip in .cinchif assertions, got {:?}",
-        fip_fact.facts
+        in_place_fact.facts.iter().any(|f| f == "alloc=in-place"),
+        "expected alloc=in-place in .cinchif assertions, got {:?}",
+        in_place_fact.facts
     );
 
     // Check manifest emission via `drive_with_profile`.
@@ -496,8 +496,8 @@ module Main where
         "manifest missing alloc=bounded(2): {manifest}"
     );
     assert!(
-        manifest.contains("\"attribute\":\"fip\""),
-        "manifest missing fip: {manifest}"
+        manifest.contains("\"attribute\":\"alloc=in-place\""),
+        "manifest missing alloc=in-place: {manifest}"
     );
     let _ = std::fs::remove_dir_all(&dir);
 }

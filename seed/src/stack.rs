@@ -955,6 +955,15 @@ fn primitive_requires_heap_argument(op: PrimOp, position: usize) -> bool {
             crate::core::ParOp::Tabulate => position == 1,
             crate::core::ParOp::MapArray => position == 0,
         },
+        PrimOp::Alloc { op, .. } => match op {
+            crate::core::AllocOp::WithGlobal | crate::core::AllocOp::WithBump => position < 2,
+            crate::core::AllocOp::WithFixedBuffer
+            | crate::core::AllocOp::WithPool
+            | crate::core::AllocOp::WithBudget => (1..=4).contains(&position),
+            crate::core::AllocOp::WithCustom => position < 4,
+            crate::core::AllocOp::CapIn | crate::core::AllocOp::CapEvacuate => position == 1,
+            _ => false,
+        },
         _ => false,
     }
 }

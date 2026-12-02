@@ -7344,6 +7344,15 @@ pub fn prune_excluding(program: &mut Program, keep: &[String], excluded: &HashSe
     if let Some(main) = &program.main {
         root(&main.0, &mut live, &mut work);
     }
+    if let crate::core::GlobalAllocatorPlan::Custom { alloc_fn, free_fn, realloc_fn } =
+        &program.global_allocator
+    {
+        root(alloc_fn, &mut live, &mut work);
+        root(free_fn, &mut live, &mut work);
+        if let Some(rf) = realloc_fn {
+            root(rf, &mut live, &mut work);
+        }
+    }
     for name in program.plans.keys() {
         if !in_excluded(name) {
             root(name, &mut live, &mut work);

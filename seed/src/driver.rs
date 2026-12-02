@@ -210,6 +210,10 @@ pub const EMBEDDED_SOURCES: &[(&str, &str)] = &[
         include_str!("../prelude/Effect/Arena.cinch"),
     ),
     (
+        "Effect/Allocator.cinch",
+        include_str!("../prelude/Effect/Allocator.cinch"),
+    ),
+    (
         "Effect/Throw.cinch",
         include_str!("../prelude/Effect/Throw.cinch"),
     ),

@@ -114,7 +114,7 @@ pub struct EscapeFrame {
 }
 
 impl EscapeFrame {
-    fn zeroed() -> Self {
+    pub(crate) fn zeroed() -> Self {
         // SAFETY: all fields are integers or raw pointers where 0 is valid.
         unsafe { core::mem::zeroed() }
     }

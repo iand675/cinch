@@ -777,6 +777,147 @@ impl PlatformOp {
     }
 }
 
+/// Scoped explicit allocator capability intrinsics (`Effect.Allocator`;
+/// `cinch.runtime.alloc*` over `seed/runtime/src/allocator.rs`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum AllocOp {
+    WithGlobal,
+    WithBump,
+    WithFixedBuffer,
+    WithPool,
+    WithBudget,
+    WithCustom,
+    CapBytes,
+    CapRaw,
+    CapFreeRaw,
+    CapUsed,
+    CapPeak,
+    CapCount,
+    CapReset,
+    CapIn,
+    CapEvacuate,
+}
+
+impl AllocOp {
+    pub const ALL: [Self; 15] = [
+        Self::WithGlobal,
+        Self::WithBump,
+        Self::WithFixedBuffer,
+        Self::WithPool,
+        Self::WithBudget,
+        Self::WithCustom,
+        Self::CapBytes,
+        Self::CapRaw,
+        Self::CapFreeRaw,
+        Self::CapUsed,
+        Self::CapPeak,
+        Self::CapCount,
+        Self::CapReset,
+        Self::CapIn,
+        Self::CapEvacuate,
+    ];
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::WithGlobal => "allocWithGlobal",
+            Self::WithBump => "allocWithBump",
+            Self::WithFixedBuffer => "allocWithFixedBuffer",
+            Self::WithPool => "allocWithPool",
+            Self::WithBudget => "allocWithBudget",
+            Self::WithCustom => "allocWithCustom",
+            Self::CapBytes => "allocCapBytes",
+            Self::CapRaw => "allocCapRaw",
+            Self::CapFreeRaw => "allocCapFreeRaw",
+            Self::CapUsed => "allocCapUsed",
+            Self::CapPeak => "allocCapPeak",
+            Self::CapCount => "allocCapCount",
+            Self::CapReset => "allocCapReset",
+            Self::CapIn => "allocCapIn",
+            Self::CapEvacuate => "allocCapEvacuate",
+        }
+    }
+
+    pub fn extern_name(self) -> &'static str {
+        match self {
+            Self::WithGlobal => "cinch_alloc_with_global",
+            Self::WithBump => "cinch_alloc_with_bump",
+            Self::WithFixedBuffer => "cinch_alloc_with_fixed_buffer",
+            Self::WithPool => "cinch_alloc_with_pool",
+            Self::WithBudget => "cinch_alloc_with_budget",
+            Self::WithCustom => "cinch_alloc_with_custom",
+            Self::CapBytes => "cinch_alloc_cap_bytes",
+            Self::CapRaw => "cinch_alloc_cap_raw",
+            Self::CapFreeRaw => "cinch_alloc_cap_free_raw",
+            Self::CapUsed => "cinch_alloc_cap_used",
+            Self::CapPeak => "cinch_alloc_cap_peak",
+            Self::CapCount => "cinch_alloc_cap_count",
+            Self::CapReset => "cinch_alloc_cap_reset",
+            Self::CapIn => "cinch_alloc_cap_in",
+            Self::CapEvacuate => "cinch_alloc_cap_evacuate",
+        }
+    }
+
+    pub fn params(self) -> Vec<String> {
+        match self {
+            Self::WithGlobal | Self::WithBump | Self::WithCustom => {
+                vec!["a".into(), "c".into()]
+            }
+            Self::CapIn | Self::CapEvacuate => vec!["a".into()],
+            Self::WithFixedBuffer | Self::WithPool | Self::WithBudget => {
+                vec!["a".into(), "r".into(), "c".into()]
+            }
+            Self::CapBytes
+            | Self::CapRaw
+            | Self::CapFreeRaw
+            | Self::CapUsed
+            | Self::CapPeak
+            | Self::CapCount
+            | Self::CapReset => vec![],
+        }
+    }
+
+    pub fn sig(self) -> (Vec<Ty>, Ty) {
+        let i64t = Ty::Prim(Scalar::I64);
+        let u64t = Ty::Prim(Scalar::U64);
+        let ta = Ty::Param("a".into());
+        let tr = Ty::Param("r".into());
+        let tc = Ty::Param("c".into());
+        let pure_fn = |a: Ty, b: Ty| Ty::fun(a, b);
+        match self {
+            Self::WithGlobal | Self::WithBump => (
+                vec![pure_fn(i64t, tc.clone()), pure_fn(tc, ta.clone())],
+                ta,
+            ),
+            Self::WithFixedBuffer | Self::WithPool | Self::WithBudget => (
+                vec![
+                    i64t.clone(),
+                    pure_fn(i64t, tc.clone()),
+                    pure_fn(tc, ta.clone()),
+                    pure_fn(ta, tr.clone()),
+                    pure_fn(Ty::Unit, tr.clone()),
+                ],
+                tr,
+            ),
+            Self::WithCustom => (
+                vec![
+                    pure_fn(u64t.clone(), pure_fn(u64t.clone(), u64t.clone())),
+                    pure_fn(u64t.clone(), pure_fn(u64t.clone(), pure_fn(u64t, Ty::Unit))),
+                    pure_fn(i64t, tc.clone()),
+                    pure_fn(tc, ta.clone()),
+                ],
+                ta,
+            ),
+            Self::CapBytes => (vec![i64t, Ty::Nat], Ty::Bytes),
+            Self::CapRaw => (vec![i64t, u64t.clone(), u64t.clone()], u64t),
+            Self::CapFreeRaw => (vec![i64t, u64t.clone(), u64t.clone(), u64t], Ty::Unit),
+            Self::CapUsed | Self::CapPeak | Self::CapCount => (vec![i64t], u64t),
+            Self::CapReset => (vec![i64t], Ty::Unit),
+            Self::CapIn => (vec![i64t, pure_fn(Ty::Unit, ta.clone())], ta),
+            Self::CapEvacuate => (vec![i64t, ta.clone()], ta),
+        }
+    }
+}
+
 /// The networking externs (`cinch.runtime.net*`; runtime ABI,
 /// `cinch_net_*` over `seed/runtime/src/net.rs`): TCP sockets and
 /// name resolution, the `Socket`/`Resolv` round of the standard
@@ -1260,6 +1401,8 @@ pub enum PrimOp {
     /// `cinch_slots_*`), specialized by the element's representation
     /// (`crate::slots`).
     Slots { op: crate::slots::SlotOp, classes: [Class; 2] },
+    /// Scoped explicit allocator capability intrinsics (`Effect.Allocator`).
+    Alloc { op: AllocOp, classes: [Class; 2] },
     /// Mathematical `Nat` operations on opaque runtime words
     /// (`cinch.runtime.nat*`; runtime ABI, `cinch_nat_*`).
     Nat(NatOp),
@@ -1531,6 +1674,11 @@ impl PrimOp {
                     return Some(Self::Slots { op, classes: [Class::Param(0), Class::Param(1)] });
                 }
             }
+            for op in AllocOp::ALL {
+                if name == op.name() {
+                    return Some(Self::Alloc { op, classes: [Class::Param(0), Class::Param(1)] });
+                }
+            }
         }
         if let Some(name) = sym.strip_prefix("cinch.runtime.") {
             return Some(match name {
@@ -1675,6 +1823,7 @@ impl PrimOp {
             Atomic(op) => return format!("cinch.runtime.{}", op.name()),
             RwLock { op, .. } => return format!("cinch.runtime.{}", op.name()),
             Slots { op, .. } => return format!("cinch.runtime.{}", op.name()),
+            Alloc { op, .. } => return format!("cinch.runtime.{}", op.name()),
             Nat(op) => return format!("cinch.runtime.nat{}", op.name()),
             Int(op) => return format!("cinch.runtime.int{}", op.name()),
             Bytes(op) => return format!("cinch.runtime.bytes{}", op.name()),
@@ -1794,6 +1943,7 @@ impl PrimOp {
             Atomic(op) => op.sig().0.len(),
             RwLock { op, .. } => op.sig().0.len(),
             Slots { op, .. } => op.sig().0.len(),
+            Alloc { op, .. } => op.sig().0.len(),
             Bound { .. } => 0,
             Nat(NatOp::FromI64 | NatOp::ToI64 | NatOp::FromU128 | NatOp::ToU128)
             | Int(IntOp::FromI64 | IntOp::ToI64 | IntOp::Neg | IntOp::FromNat | IntOp::ToNat | IntOp::FromI128 | IntOp::ToI128)
@@ -1888,6 +2038,7 @@ impl PrimOp {
             Atomic(op) => op.sig(),
             RwLock { op, .. } => op.sig(),
             Slots { op, .. } => op.sig(),
+            Alloc { op, .. } => op.sig(),
             Value(_) => (Vec::new(), Ty::Unit),
             Nat(NatOp::Add | NatOp::Sub | NatOp::Mul | NatOp::Div | NatOp::Rem) => {
                 (vec![Ty::Nat, Ty::Nat], Ty::Nat)
@@ -3954,6 +4105,34 @@ pub struct Program {
     pub poly_niche: std::collections::HashMap<String, PolyNichePlan>,
     /// Constructor unit name -> `(data_identity, PolyNicheCtor)`.
     pub poly_niche_ctors: std::collections::HashMap<String, (String, PolyNicheCtor)>,
+    /// Resolved process-wide global allocator configuration (`#[global-allocator]`).
+    pub global_allocator: GlobalAllocatorPlan,
+}
+
+/// Resolved process-wide global allocator configuration.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub enum GlobalAllocatorPlan {
+    /// Default runtime allocator (small-class slab + OS fallback).
+    #[default]
+    Default,
+    /// Bypass the small-class slab and delegate directly to the system allocator.
+    System,
+    /// Pre-claim a fixed-capacity pool at startup before `main` runs, locking
+    /// out OS allocation for the duration of `main`.
+    StartupPool {
+        bytes: u64,
+        /// Human-readable provenance for manifest reporting (e.g. `"pool(64K)"` or `"bounded(4)"`).
+        provenance: String,
+    },
+    /// Custom global allocator hooks installed at process startup.
+    Custom {
+        /// Qualified unit name of the `alloc :: U64 -> U64 -> U64` hook.
+        alloc_fn: String,
+        /// Qualified unit name of the `free :: U64 -> U64 -> U64 -> Unit` hook.
+        free_fn: String,
+        /// Optional qualified unit name of `realloc :: U64 -> U64 -> U64 -> U64 -> U64`.
+        realloc_fn: Option<String>,
+    },
 }
 
 /// Where a unit with lent parameters takes them ([`Program::lent_entries`]).
@@ -3993,6 +4172,7 @@ impl Program {
             unique_releases: Default::default(),
             poly_niche: Default::default(),
             poly_niche_ctors: Default::default(),
+            global_allocator: GlobalAllocatorPlan::Default,
         }
     }
 
@@ -4036,6 +4216,7 @@ impl Program {
             unique_releases: self.unique_releases.clone(),
             poly_niche: self.poly_niche.clone(),
             poly_niche_ctors: self.poly_niche_ctors.clone(),
+            global_allocator: self.global_allocator.clone(),
         }
     }
 }
@@ -7001,7 +7182,7 @@ fn prim_is_pure(op: PrimOp) -> bool {
     // A zero-word application runs a closure with its own effect row.
     // The platform ops mutate the filesystem, consume entropy and
     // deliver signals, so they are effects too.
-    !matches!(op, PrimOp::Bytes(_) | PrimOp::Eval | PrimOp::ApplyErased | PrimOp::Platform(_) | PrimOp::MVar { .. } | PrimOp::Atomic(_) | PrimOp::RwLock { .. } | PrimOp::Ev { .. })
+    !matches!(op, PrimOp::Bytes(_) | PrimOp::Eval | PrimOp::ApplyErased | PrimOp::Platform(_) | PrimOp::Alloc { .. } | PrimOp::MVar { .. } | PrimOp::Atomic(_) | PrimOp::RwLock { .. } | PrimOp::Ev { .. })
 }
 
 /// A term's allocation and demand structure (supercompilation section 3:
@@ -9871,6 +10052,7 @@ mod tests {
             poly_niche_ctors: Default::default(),
             inline: Default::default(),
             value_layouts: Vec::new(),
+            global_allocator: GlobalAllocatorPlan::Default,
         };
         for reverse in [false, true] {
             if reverse { program.fns.reverse(); }
@@ -9933,6 +10115,7 @@ mod tests {
             poly_niche_ctors: Default::default(),
             inline: Default::default(),
             value_layouts: Vec::new(),
+            global_allocator: GlobalAllocatorPlan::Default,
         };
         share_repeated_subterms(&mut program);
         assert_eq!(program.fns.len(), 2);

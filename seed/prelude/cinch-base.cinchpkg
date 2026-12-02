@@ -210,6 +210,11 @@
       "embedded": true
     },
     {
+      "name": "Effect.Allocator",
+      "path": "Effect/Allocator.cinch",
+      "embedded": true
+    },
+    {
       "name": "Effect.Throw",
       "path": "Effect/Throw.cinch",
       "embedded": true
@@ -418,6 +423,7 @@
     "Effect.Io",
     "Effect.Reader",
     "Effect.Arena",
+    "Effect.Allocator",
     "Effect.Throw",
     "Data.FromList",
     "Data.FromMap",

@@ -43,7 +43,7 @@ module Cinch.Inputs where
     "Data.Identity", "Data.Const", "Data.Compose", "Data.NonEmpty",
     "Data.Sorted", "Data.NonZero", "Data.Ascii", "Data.Set",
     "Data.Hash", "Text.Codec", "Data.HashMap",
-    "Effect.Reader", "Effect.Arena", "Effect.Throw"]
+    "Effect.Reader", "Effect.Arena", "Effect.Allocator", "Effect.Throw"]
 
   field :: String -> Json -> Json
   field name doc = case doc of
