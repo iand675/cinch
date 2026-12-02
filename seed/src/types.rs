@@ -3329,6 +3329,10 @@ pub enum Ty {
     /// an ordinary closure taking the supplied dictionary/capability
     /// arguments and returning `T` (class `Obj`).
     Qual(Vec<(String, ClassApp)>, Box<Ty>),
+    /// Explicit representation selection (`List Bool via Main.Dense`):
+    /// semantically the inner type, carried at runtime in the named
+    /// `Represent` instance's carrier.
+    Via(Box<Ty>, Interned),
 }
 
 /// A bare type constructor former spellable in prefix position.
@@ -3392,7 +3396,7 @@ impl Ty {
                 }
             }
             Ty::Thunk { inner, .. } | Ty::Lazy { inner, .. } | Ty::Later { inner, .. }
-                | Ty::Ref(_, inner) | Ty::Mut(_, inner) => inner.free_index_vars(out),
+                | Ty::Ref(_, inner) | Ty::Mut(_, inner) | Ty::Via(inner, _) => inner.free_index_vars(out),
             Ty::Forall(scheme) => scheme.ty.free_index_vars(out),
             Ty::Qual(ctx, body) => {
                 for (_, c) in ctx {
@@ -3404,6 +3408,30 @@ impl Ty {
             Ty::Handler { input, output, .. } => { input.free_index_vars(out); output.free_index_vars(out); }
             _ => {}
         }
+    }
+
+    /// Strip any outer `Ty::Via` representation annotations.
+    pub fn strip_via(&self) -> &Ty {
+        let mut cur = self;
+        while let Ty::Via(inner, _) = cur {
+            cur = inner;
+        }
+        cur
+    }
+
+    /// If this type carries an explicit `via Inst` representation annotation, return `Inst`.
+    pub fn via_inst(&self) -> Option<&str> {
+        match self {
+            Ty::Via(_, inst) => Some(inst.as_str()),
+            _ => None,
+        }
+    }
+
+    /// Whether this type contains any unresolved unification variable.
+    pub fn has_meta(&self) -> bool {
+        let mut metas = Vec::new();
+        self.free_metas(&mut metas);
+        !metas.is_empty()
     }
 
     /// The value range `[lo, hi)` of canonical `i64` words this type's
@@ -3662,6 +3690,9 @@ impl Ty {
             Ty::Mut(region, inner) => {
                 Ty::Mut(region.clone(), Box::new(inner.substitute_index(substitution)))
             }
+            Ty::Via(inner, inst) => {
+                Ty::Via(Box::new(inner.substitute_index(substitution)), inst.clone())
+            }
             Ty::Handler { label, input, output, eff, resumption } => Ty::Handler {
                 label: label.clone(),
                 input: Box::new(input.substitute_index(substitution)),
@@ -3702,7 +3733,7 @@ impl Ty {
             }
             Ty::Thunk { inner, .. } | Ty::Later { inner, .. } => inner.free_idx_metas(out),
             Ty::Lazy { inner, .. } => inner.free_idx_metas(out),
-            Ty::Ref(_, inner) | Ty::Mut(_, inner) => inner.free_idx_metas(out),
+            Ty::Ref(_, inner) | Ty::Mut(_, inner) | Ty::Via(inner, _) => inner.free_idx_metas(out),
             Ty::Ptr { pointee, .. } => pointee.free_idx_metas(out),
             Ty::Handler { input, output, .. } => {
                 input.free_idx_metas(out);
@@ -3759,7 +3790,7 @@ impl Ty {
                 eff.free_metas(out);
                 inner.free_metas(out);
             }
-            Ty::Ref(_, inner) | Ty::Mut(_, inner) => inner.free_metas(out),
+            Ty::Ref(_, inner) | Ty::Mut(_, inner) | Ty::Via(inner, _) => inner.free_metas(out),
             Ty::Ptr { pointee, .. } => pointee.free_metas(out),
             Ty::Handler { label, input, output, eff, .. } => {
                 label.free_metas(out);
@@ -3817,7 +3848,7 @@ pub fn mentions_task(ty: &Ty) -> bool {
         Ty::Thunk { inner, .. } | Ty::Later { inner, .. } | Ty::Lazy { inner, .. } => {
             mentions_task(inner)
         }
-        Ty::Ref(_, i) | Ty::Mut(_, i) => mentions_task(i),
+        Ty::Ref(_, i) | Ty::Mut(_, i) | Ty::Via(i, _) => mentions_task(i),
         Ty::Ptr { pointee, .. } => mentions_task(pointee),
         Ty::Handler { input, output, .. } => {
             mentions_task(input) || mentions_task(output)
@@ -3841,7 +3872,7 @@ pub fn mentions_memo(ty: &Ty) -> bool {
         Ty::Forall(scheme) => mentions_memo(&scheme.ty),
         Ty::Qual(ctx, body) => ctx.iter().any(|(_, c)| c.args.iter().any(mentions_memo)) || mentions_memo(body),
         Ty::Thunk { inner, .. } | Ty::Later { inner, .. } => mentions_memo(inner),
-        Ty::Ref(_, i) | Ty::Mut(_, i) => mentions_memo(i),
+        Ty::Ref(_, i) | Ty::Mut(_, i) | Ty::Via(i, _) => mentions_memo(i),
         Ty::Ptr { pointee, .. } => mentions_memo(pointee),
         Ty::Handler { input, output, .. } => {
             mentions_memo(input) || mentions_memo(output)
@@ -4107,6 +4138,7 @@ impl Spell for Ty {
                 }
                 write!(f, ") => {})", s.of(body))
             }
+            Ty::Via(inner, inst) => write!(f, "({} via {inst})", s.of(inner)),
         }
     }
 }
@@ -4217,7 +4249,7 @@ impl Ty {
             Ty::Fun(a, _, eff, b) | Ty::Pi { dom: a, eff, cod: b, .. } => { f(a); visit_row(eff, f); f(b); }
             Ty::Sigma { dom: a, cod: b, .. } => { f(a); f(b); }
             Ty::Thunk { eff, inner } | Ty::Lazy { eff, inner, .. } => { visit_row(eff, f); f(inner); }
-            Ty::Later { inner, .. } | Ty::Ref(_, inner) | Ty::Mut(_, inner) => f(inner),
+            Ty::Later { inner, .. } | Ty::Ref(_, inner) | Ty::Mut(_, inner) | Ty::Via(inner, _) => f(inner),
             Ty::Ptr { pointee, .. } => f(pointee),
             Ty::Handler { label, input, output, eff, .. } => {
                 if let Some(t) = &label.ty_arg { f(t); }
@@ -4256,6 +4288,7 @@ impl Ty {
             Ty::Lazy { eff, region, inner } => Ty::Lazy { eff: r.row(eff), region: r.region(region), inner: Box::new(go(inner)) },
             Ty::Ref(x, inner) => Ty::Ref(r.region(x), Box::new(go(inner))),
             Ty::Mut(x, inner) => Ty::Mut(r.region(x), Box::new(go(inner))),
+            Ty::Via(inner, inst) => Ty::Via(Box::new(go(inner)), inst.clone()),
             Ty::Ptr { role, pointee } => Ty::Ptr { role: role.clone(), pointee: Box::new(go(pointee)) },
             Ty::Handler { label, input, output, eff, resumption } => Ty::Handler {
                 label: EffLabel {
@@ -4512,6 +4545,7 @@ pub fn regionize(t: &Ty, regions: &[String]) -> Ty {
             ctx.iter().map(|(n, c)| (n.clone(), regionize_class(c, regions))).collect(),
             Box::new(regionize(body, regions)),
         ),
+        Ty::Via(inner, inst) => Ty::Via(Box::new(regionize(inner, regions)), inst.clone()),
         other => other.clone(),
     }
 }
@@ -4574,6 +4608,7 @@ pub fn collect_row_names(t: &Ty, rows: &mut Vec<String>, regions: &mut Vec<Strin
             }
             collect_row_names(inner, rows, regions);
         }
+        Ty::Via(inner, _) => collect_row_names(inner, rows, regions),
         Ty::Ptr { pointee, .. } => {
             collect_row_names(pointee, rows, regions);
         }
@@ -4687,6 +4722,9 @@ pub struct Unifier {
     /// `Type`-returning and `Nat`/index-returning). Shared by `Arc` so
     /// cloning a `Unifier` is O(1).
     type_families: std::sync::Arc<HashMap<String, TypeFamilyRuleSet>>,
+    /// Active `Represent` instance per canonical target type key (populated from
+    /// implicit `Represent` instances in scope and lexical `with (T via Inst)`).
+    pub active_reprs: HashMap<String, String>,
     /// Native compile-time evaluator for promoted pure functions.
     promoted: crate::promote::PromotedEnv,
 }
@@ -5663,7 +5701,7 @@ impl Unifier {
             Ty::Fun(dom, _, _, cod) | Ty::Pi { dom, cod, .. } | Ty::Sigma { dom, cod, .. } => self.prop_occurs_type(id, &dom) || self.prop_occurs_type(id, &cod),
             Ty::Forall(scheme) => self.prop_occurs_type(id, &scheme.ty),
             Ty::Qual(ctx, body) => ctx.iter().any(|(_, c)| c.args.iter().any(|a| self.prop_occurs_type(id, a))) || self.prop_occurs_type(id, body),
-            Ty::Thunk { inner, .. } | Ty::Lazy { inner, .. } | Ty::Later { inner, .. } | Ty::Ref(_, inner) | Ty::Mut(_, inner) => self.prop_occurs_type(id, &inner),
+            Ty::Thunk { inner, .. } | Ty::Lazy { inner, .. } | Ty::Later { inner, .. } | Ty::Ref(_, inner) | Ty::Mut(_, inner) | Ty::Via(inner, _) => self.prop_occurs_type(id, &inner),
             Ty::Ptr { pointee, .. } => self.prop_occurs_type(id, &pointee),
             Ty::Handler { input, output, .. } => self.prop_occurs_type(id, &input) || self.prop_occurs_type(id, &output),
             _ => false,
@@ -5917,7 +5955,7 @@ impl Unifier {
             Ty::Fun(dom, _, _, cod) | Ty::Pi { dom, cod, .. } | Ty::Sigma { dom, cod, .. } => self.owns_value_metas_in_type(dom) && self.owns_value_metas_in_type(cod),
             Ty::Forall(scheme) => self.owns_value_metas_in_type(&scheme.ty),
             Ty::Qual(ctx, body) => ctx.iter().all(|(_, c)| c.args.iter().all(|a| self.owns_value_metas_in_type(a))) && self.owns_value_metas_in_type(body),
-            Ty::Thunk { inner, .. } | Ty::Lazy { inner, .. } | Ty::Later { inner, .. } | Ty::Ref(_, inner) | Ty::Mut(_, inner) => self.owns_value_metas_in_type(inner),
+            Ty::Thunk { inner, .. } | Ty::Lazy { inner, .. } | Ty::Later { inner, .. } | Ty::Ref(_, inner) | Ty::Mut(_, inner) | Ty::Via(inner, _) => self.owns_value_metas_in_type(inner),
             Ty::Ptr { pointee, .. } => self.owns_value_metas_in_type(pointee),
             Ty::Handler { input, output, .. } => self.owns_value_metas_in_type(input) && self.owns_value_metas_in_type(output),
             _ => true,
@@ -6051,6 +6089,7 @@ impl Unifier {
             },
             Ty::Ref(region, inner) => Ty::Ref(self.resolve_region(*region), Box::new(z(&inner))),
             Ty::Mut(region, inner) => Ty::Mut(self.resolve_region(*region), Box::new(z(&inner))),
+            Ty::Via(inner, inst) => Ty::Via(Box::new(z(&inner)), inst.clone()),
             Ty::Ptr { role, pointee } => Ty::Ptr { role: role.clone(), pointee: Box::new(z(&pointee)) },
             Ty::Region(r) => Ty::Region(self.resolve_region(*r)),
             Ty::Handler { label, input, output, eff, resumption } => Ty::Handler {
@@ -6191,6 +6230,9 @@ impl Unifier {
             Ty::Mut(region, inner) => {
                 Ty::Mut(region.clone(), Box::new(self.gen_ty(&inner, names)))
             }
+            Ty::Via(inner, inst) => {
+                Ty::Via(Box::new(self.gen_ty(&inner, names)), inst.clone())
+            }
             Ty::Ptr { role, pointee } => Ty::Ptr {
                 role: role.clone(),
                 pointee: Box::new(self.gen_ty(&pointee, names)),
@@ -6241,7 +6283,7 @@ impl Unifier {
             Ty::Qual(ctx, body) => ctx.iter().any(|(_, c)| c.args.iter().any(|a| self.occurs(id, a))) || self.occurs(id, body),
             Ty::Thunk { inner, .. } | Ty::Later { inner, .. } => self.occurs(id, &inner),
             Ty::Lazy { inner, .. } => self.occurs(id, &inner),
-            Ty::Ref(_, inner) | Ty::Mut(_, inner) => self.occurs(id, &inner),
+            Ty::Ref(_, inner) | Ty::Mut(_, inner) | Ty::Via(inner, _) => self.occurs(id, &inner),
             Ty::Ptr { pointee, .. } => self.occurs(id, &pointee),
             Ty::Handler { input, output, .. } => {
                 self.occurs(id, &input) || self.occurs(id, &output)
@@ -6783,6 +6825,39 @@ impl Unifier {
                 self.unify_regions(r1, r2)?;
                 self.unify(i1, i2)
             }
+            (Ty::Via(t1, r1), Ty::Via(t2, r2)) => {
+                self.unify(t1, t2)?;
+                if r1 != r2 {
+                    return Err(crate::diagnostic!(
+                        "representation mismatch: {} via {} vs {} via {} (convert explicitly across representations)",
+                        self.zonk(t1),
+                        r1,
+                        self.zonk(t2),
+                        r2
+                    ));
+                }
+                Ok(())
+            }
+            (Ty::Via(inner, r), other) | (other, Ty::Via(inner, r)) => {
+                let other_z = self.zonk(other);
+                if other_z.has_meta() {
+                    self.unify(inner, &other_z)
+                } else {
+                    let key = repr_type_key(&other_z);
+                    if self.active_reprs.get(&key).map(|s| s.as_str()) == Some(r.as_str()) {
+                        self.unify(inner, &other_z)
+                    } else {
+                        Err(crate::diagnostic!(
+                            "representation mismatch: expected {}, got {} via {} (use `with ({} via {}) in ...` or convert explicitly)",
+                            other_z,
+                            self.zonk(inner),
+                            r,
+                            self.zonk(inner),
+                            r
+                        ))
+                    }
+                }
+            }
             // Boundary pointers unify only under the same ownership role;
             // `Owned` identities name the allocator, so an allocation from
             // one allocator never unifies with another's (foreign function
@@ -7118,11 +7193,41 @@ pub fn ty_eq(a: &Ty, b: &Ty) -> bool {
         (Ty::Ref(r1, i1), Ty::Ref(r2, i2)) | (Ty::Mut(r1, i1), Ty::Mut(r2, i2)) => {
             r1 == r2 && ty_eq(i1, i2)
         }
+        (Ty::Via(i1, r1), Ty::Via(i2, r2)) => r1 == r2 && ty_eq(i1, i2),
         (
             Ty::Handler { label: l1, input: i1, output: o1, eff: e1, resumption: r1 },
             Ty::Handler { label: l2, input: i2, output: o2, eff: e2, resumption: r2 },
         ) => l1 == l2 && r1 == r2 && e1 == e2 && ty_eq(i1, i2) && ty_eq(o1, o2),
         _ => a == b,
+    }
+}
+
+/// Canonical nominal key of a concrete type for `Represent` instance lookup
+/// (strips any outer `Ty::Via` wrapper so `List Bool` and `List Bool via Dense`
+/// share the same target-type key).
+pub fn repr_type_key(ty: &Ty) -> String {
+    match ty.strip_via() {
+        Ty::Int => "Int".into(),
+        Ty::Nat => "Nat".into(),
+        Ty::Bool => "Bool".into(),
+        Ty::Unit => "Unit".into(),
+        Ty::Bytes => "Bytes".into(),
+        Ty::Sym => "Sym".into(),
+        Ty::Prim(s) => s.name().into(),
+        Ty::Param(p) => format!("#{p}"),
+        Ty::Adt(name, args) => {
+            if args.is_empty() {
+                name.to_string()
+            } else {
+                let parts: Vec<String> = args.iter().map(repr_type_key).collect();
+                format!("({name} {})", parts.join(" "))
+            }
+        }
+        Ty::Tuple(args) => {
+            let parts: Vec<String> = args.iter().map(repr_type_key).collect();
+            format!("({})", parts.join(", "))
+        }
+        other => format!("{other}"),
     }
 }
 

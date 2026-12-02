@@ -189,6 +189,7 @@ module Cinch.Ast where
     TBoundsEnd :: Span -> TypeExpr
     TEvidenceField :: Span -> String -> TypeExpr -> TypeExpr
     TUnpackField :: Span -> Bool -> TypeExpr -> TypeExpr
+    TVia :: Span -> TypeExpr -> String -> TypeExpr
     TUnmodeled :: Span -> String -> TypeExpr
 
   type-arg-spine :: Span -> List TypeExpr -> TypeExpr
@@ -228,7 +229,7 @@ module Cinch.Ast where
     TUsageArrow s usage arrow -> s
     TRow s labels tail -> s
     TTuple s xs -> s
-    TList s xs -> s
+    TList s x -> s
     TStrLit s text -> s
     TSigma s name dom body -> s
     TForall s vs body -> s
@@ -242,6 +243,7 @@ module Cinch.Ast where
     TBoundsEnd s -> s
     TEvidenceField s name ty -> s
     TUnpackField s unpacked ty -> s
+    TVia s base inst -> s
     TUnmodeled s text -> s
 
   -- Declaration binders retain their kinds and implicitness. Throwing
@@ -395,6 +397,7 @@ module Cinch.Ast where
     EHandlerEnd :: Span -> Expr
     ESupplied :: Span -> Expr -> Expr -> Expr
     EWith :: Span -> Expr -> Expr -> Expr
+    EWithRepr :: Span -> TypeExpr -> String -> Expr -> Expr
     EArg :: Span -> Expr -> Expr -> Expr
     EArgsEnd :: Span -> Expr
     EBinding :: Span -> String -> Expr -> Expr -> Expr
@@ -466,7 +469,7 @@ module Cinch.Ast where
     EVar s n -> s
     ECon s n args -> s
     EFamilyCon s fallback candidate args -> s
-    ERecord s n fields -> s
+    ERecord s name fields -> s
     ERecordField s name value rest -> s
     EProject s value name -> s
     ELitInt s text -> s
@@ -507,6 +510,7 @@ module Cinch.Ast where
     EHandlerEnd s -> s
     ESupplied s bs body -> s
     EWith s bs body -> s
+    EWithRepr s ty inst body -> s
     EArg s x rest -> s
     EArgsEnd s -> s
     EBinding s name rhs rest -> s
@@ -537,6 +541,7 @@ module Cinch.Ast where
   -- Keeping them distinct from its binder types preserves both scopes.
   data LawSyntax where
     LawForall :: List TypeParam -> LawSyntax -> LawSyntax
+    LawUsing :: TypeExpr -> LawSyntax -> LawSyntax
     LawArrow :: TypeExpr -> LawSyntax -> LawSyntax
     LawEquation :: Expr -> Expr -> LawSyntax
     LawProposition :: TypeExpr -> LawSyntax
@@ -567,6 +572,9 @@ module Cinch.Ast where
   method-equation-syntax ty = case ty of
     TForall sp params body -> case method-equation-syntax body of
       Some equation -> Some (LawForall (forall-params-of params) equation)
+      None -> None
+    TUsing sp bounds body -> case method-equation-syntax body of
+      Some equation -> Some (LawUsing bounds equation)
       None -> None
     TFun sp domain body -> case method-equation-syntax body of
       Some equation -> Some (LawArrow domain equation)
@@ -734,6 +742,9 @@ module Cinch.Ast where
     DUnrollHint :: Span -> String -> Result String String -> Decl
     DTestAttr :: Span -> String -> Result String TestSpec -> Decl
     DBenchAttr :: Span -> String -> Result String BenchSpec -> Decl
+    DReprBuilder :: Span -> String -> List Pat -> Expr -> Decl
+    DReprJustify :: Span -> String -> List Pat -> Expr -> Decl
+    DReprSpecialize :: Span -> String -> List Pat -> Expr -> Option Expr -> Decl
     DConditional :: Span -> List Expr -> Decl -> Decl
     DDecl :: Span -> Decl -> Decl -> Decl
     DDeclsEnd :: Span -> Decl
@@ -886,6 +897,9 @@ module Cinch.Ast where
     DUnrollHint s name hint -> s
     DTestAttr s name tspec -> s
     DBenchAttr s name bspec -> s
+    DReprBuilder s ctor pats rhs -> s
+    DReprJustify s tgt pats pf -> s
+    DReprSpecialize s tgt pats rhs jopt -> s
     DUnmodeled s text -> s
 
   -- A declaration's name, where it has one a consumer registers.
@@ -926,6 +940,9 @@ module Cinch.Ast where
     DUnrollHint s name hint -> None
     DTestAttr s name tspec -> None
     DBenchAttr s name bspec -> None
+    DReprBuilder s ctor pats rhs -> None
+    DReprJustify s tgt pats pf -> None
+    DReprSpecialize s tgt pats rhs jopt -> None
     DUnmodeled s text -> None
     DProof s body -> decl-name body
     DSpec s body -> decl-name body
@@ -1090,6 +1107,7 @@ module Cinch.Ast where
     TUnmodeled s text -> 1
     TEvidenceField s name ty -> type-unmodeled-count ty
     TUnpackField s unpacked ty -> type-unmodeled-count ty
+    TVia s base inst -> type-unmodeled-count base
 
   type-unmodeleds :: List TypeExpr -> Nat
   type-unmodeleds ts = case ts of
@@ -1177,6 +1195,7 @@ module Cinch.Ast where
     EHandlerEnd s -> 0
     ESupplied s bs body -> expr-unmodeled-count bs + expr-unmodeled-count body
     EWith s bs body -> bindings-unmodeled (bindings-of bs) + expr-unmodeled-count body
+    EWithRepr s ty inst body -> type-unmodeled-count ty + expr-unmodeled-count body
     EArg s x rest -> expr-unmodeled-count x + expr-unmodeled-count rest
     EArgsEnd s -> 0
     EBinding s name rhs rest -> expr-unmodeled-count rhs + expr-unmodeled-count rest
@@ -1278,6 +1297,9 @@ module Cinch.Ast where
     DUnrollHint s name hint -> 0
     DTestAttr s name tspec -> 0
     DBenchAttr s name bspec -> 0
+    DReprBuilder s ctor pats rhs -> pats-unmodeled pats + expr-unmodeled-count rhs
+    DReprJustify s tgt pats pf -> pats-unmodeled pats + expr-unmodeled-count pf
+    DReprSpecialize s tgt pats rhs jopt -> pats-unmodeled pats + expr-unmodeled-count rhs + (case jopt of Some pf -> expr-unmodeled-count pf; None -> 0)
     DUnmodeled s text -> 1
     DProof s body -> decl-unmodeled-count body
     DSpec s body -> decl-unmodeled-count body
@@ -1333,6 +1355,7 @@ module Cinch.Ast where
   law-unmodeled-count :: LawSyntax -> Nat
   law-unmodeled-count syntax = case syntax of
     LawForall parameters rest -> params-unmodeled parameters + law-unmodeled-count rest
+    LawUsing bounds rest -> bounds-unmodeled (type-bounds-of bounds) + law-unmodeled-count rest
     LawArrow domain rest -> type-unmodeled-count domain + law-unmodeled-count rest
     LawEquation left right -> expr-unmodeled-count left + expr-unmodeled-count right
     LawProposition ty -> type-unmodeled-count ty
@@ -1387,6 +1410,7 @@ module Cinch.Ast where
     TUnmodeled part0 part1 -> JArr (JStr "TUnmodeled") (JArr (JStr part1) (JArrEnd))
     TEvidenceField s name ty -> JArr (JStr "TEvidenceField") (JArr (JStr name) (JArr (source-identity-type ty) JArrEnd))
     TUnpackField s unpacked ty -> JArr (JStr "TUnpackField") (JArr (JBool unpacked) (JArr (source-identity-type ty) JArrEnd))
+    TVia s base inst -> JArr (JStr "TVia") (JArr (source-identity-type base) (JArr (JStr inst) JArrEnd))
 
   source-identity-pat :: Pat -> Json
   source-identity-pat value = case value of
@@ -1455,6 +1479,7 @@ module Cinch.Ast where
     EHandlerEnd part0 -> JArr (JStr "EHandlerEnd") (JArrEnd)
     ESupplied part0 part1 part2 -> JArr (JStr "ESupplied") (JArr (source-identity-expr part1) (JArr (source-identity-expr part2) (JArrEnd)))
     EWith part0 part1 part2 -> JArr (JStr "EWith") (JArr (source-identity-expr part1) (JArr (source-identity-expr part2) (JArrEnd)))
+    EWithRepr part0 part1 part2 part3 -> JArr (JStr "EWithRepr") (JArr (source-identity-type part1) (JArr (JStr part2) (JArr (source-identity-expr part3) JArrEnd)))
     EArg part0 part1 part2 -> JArr (JStr "EArg") (JArr (source-identity-expr part1) (JArr (source-identity-expr part2) (JArrEnd)))
     EArgsEnd part0 -> JArr (JStr "EArgsEnd") (JArrEnd)
     EBinding part0 part1 part2 part3 -> JArr (JStr "EBinding") (JArr (JStr part1) (JArr (source-identity-expr part2) (JArr (source-identity-expr part3) (JArrEnd))))
@@ -1514,6 +1539,8 @@ module Cinch.Ast where
   source-law-document declaration = case declaration of
     LawForall parameters body ->
       JArr (JStr "LawForall") (JArr (source-law-parameters parameters) (JArr (source-law-document body) JArrEnd))
+    LawUsing bounds body ->
+      JArr (JStr "LawUsing") (JArr (source-identity-type bounds) (JArr (source-law-document body) JArrEnd))
     LawArrow domain body -> (case domain of
       TBound sp name ty tail -> source-law-arrow (JStr name) ty body
       other -> source-law-arrow JNull domain body)

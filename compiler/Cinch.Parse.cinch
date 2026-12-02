@@ -2516,10 +2516,20 @@ module Cinch.Parse where
   law-syntax :: List LToken -> Bytes -> List (String, Fix) -> Ps LawSyntax
   law-syntax toks src fix = case toks of
     t : rest -> if is-word-t (lt-token t) "forall" then law-forall rest src fix
+      else if is-word-t (lt-token t) "using" then law-using rest src fix
       else case lt-token t of
         TCon name -> if name == "Eq" then law-equation rest src fix else law-arrow toks src fix
         other -> law-arrow toks src fix
     [] -> PBad
+
+  law-using :: List LToken -> Bytes -> List (String, Fix) -> Ps LawSyntax
+  law-using toks src fix = case parse-bounds toks src of
+    POk bounds rest -> case expect-punct-t rest "=>" of
+      POk arrow body -> case law-syntax body src fix of
+        POk syntax tail -> POk (LawUsing bounds syntax) tail
+        PBad -> PBad
+      PBad -> PBad
+    PBad -> PBad
 
   law-forall :: List LToken -> Bytes -> List (String, Fix) -> Ps LawSyntax
   law-forall toks src fix = case parse-params toks src [] of
@@ -3265,9 +3275,11 @@ module Cinch.Parse where
                 if is-punct-t (lt-token c) "::" then
                   case parse-type rest3 src of
                     POk cls rest4 -> case expect-word-t rest4 "where" of
-                      POk _ rest5 -> case parse-block rest5 src fix of
-                        POk members rest6 -> POk (DInstance (sp-of t) is-impl name params cls (decl-spine (sp-of t) members)) rest6
-                        PBad -> PBad
+                      POk _ rest5 ->
+                        let parsed = if is-represent-type-head cls then parse-repr-block rest5 src fix else parse-block rest5 src fix in
+                        case parsed of
+                          POk members rest6 -> POk (DInstance (sp-of t) is-impl name params cls (decl-spine (sp-of t) members)) rest6
+                          PBad -> PBad
                       PBad -> PBad
                     PBad -> PBad
                 else PBad
@@ -3276,6 +3288,116 @@ module Cinch.Parse where
           PBad -> PBad
       else PBad
     [] -> PBad
+
+  is-represent-type-head :: TypeExpr -> Bool
+  is-represent-type-head t = case t of
+    TForall _ _ body -> is-represent-type-head body
+    TUsing _ _ body -> is-represent-type-head body
+    TApp _ head _ -> is-represent-type-head head
+    TName _ name -> name == "Represent" || string-ends-with ".Represent" name
+    other -> False
+
+  parse-repr-block :: List LToken -> Bytes -> List (String, Fix) -> Ps (List Decl)
+  parse-repr-block toks src fix = case toks of
+    t : rest ->
+      if is-punct-t (lt-token t) "{" then repr-clauses-loop rest src fix []
+      else PBad
+    [] -> PBad
+
+  repr-clauses-loop :: List LToken -> Bytes -> List (String, Fix) -> List Decl -> Ps (List Decl)
+  repr-clauses-loop toks src fix acc = case toks of
+    t : rest -> case lt-token t of
+      TPunct p ->
+        if p == ";" then repr-clauses-loop rest src fix acc
+        else if p == "}" then POk (reverse acc) rest
+        else repr-clause-step toks src fix acc
+      TEOF -> POk (reverse acc) toks
+      other -> repr-clause-step toks src fix acc
+    [] -> POk (reverse acc) []
+
+  repr-clause-step :: List LToken -> Bytes -> List (String, Fix) -> List Decl -> Ps (List Decl)
+  repr-clause-step toks src fix acc = case parse-repr-clause toks src fix of
+    POk d rest -> repr-clauses-loop rest src fix (d : acc)
+    PBad -> PBad
+
+  parse-repr-clause :: List LToken -> Bytes -> List (String, Fix) -> Ps Decl
+  parse-repr-clause toks src fix = case toks of
+    t : rest -> case lt-token t of
+      tok | prim-word tok == "justify" ->
+        case rest of
+          t2 : rest2 -> case lt-token t2 of
+            TVar v | v == "view" -> parse-repr-justify (sp-of t) "view" rest2 src fix
+            TCon c -> parse-repr-justify (sp-of t) c rest2 src fix
+            other -> PBad
+          [] -> PBad
+      TVar w | w == "specialize" ->
+        case parse-path rest of
+          POk tgt rest1 -> case parse-pats rest1 src of
+            POk pats rest2 -> case expect-punct-t rest2 "=" of
+              POk _ rest3 ->
+                let (rhs-toks, j-opt, tail) = split-specialize-clause rest3 0 [] in
+                case parse-expr rhs-toks src fix of
+                  POk rhs _ -> case j-opt of
+                    None -> POk (DReprSpecialize (sp-of t) tgt pats rhs None) tail
+                    Some j-toks -> case parse-expr j-toks src fix of
+                      POk pf _ -> POk (DReprSpecialize (sp-of t) tgt pats rhs (Some pf)) tail
+                      PBad -> PBad
+                  PBad -> PBad
+              PBad -> PBad
+            PBad -> PBad
+          PBad -> PBad
+      TVar w | w == "view" ->
+        case parse-pats rest src of
+          POk pats rest1 -> case expect-punct-t rest1 "=" of
+            POk _ rest2 -> case parse-expr rest2 src fix of
+              POk rhs rest3 -> POk (DFun (sp-of t) "view" [(pats, rhs)]) rest3
+              PBad -> PBad
+            PBad -> PBad
+          PBad -> PBad
+      TCon ctor ->
+        case parse-pats rest src of
+          POk pats rest1 -> case expect-punct-t rest1 "=" of
+            POk _ rest2 -> case parse-expr rest2 src fix of
+              POk rhs rest3 -> POk (DReprBuilder (sp-of t) ctor pats rhs) rest3
+              PBad -> PBad
+            PBad -> PBad
+          PBad -> PBad
+      other -> parse-decl toks src fix
+    [] -> PBad
+
+  parse-repr-justify :: Span -> String -> List LToken -> Bytes -> List (String, Fix) -> Ps Decl
+  parse-repr-justify sp tgt toks src fix = case parse-pats toks src of
+    POk pats rest1 -> case expect-punct-t rest1 "=" of
+      POk _ rest2 -> case parse-expr rest2 src fix of
+        POk pf rest3 -> POk (DReprJustify sp tgt pats pf) rest3
+        PBad -> PBad
+      PBad -> PBad
+    PBad -> PBad
+
+  -- Split a `specialize target pats = rhs [justify proof]` clause at depth 0
+  -- up to `;`, `}`, or `TEOF`.
+  split-specialize-clause :: List LToken -> Nat -> List LToken -> (List LToken, Option (List LToken), List LToken)
+  split-specialize-clause toks depth acc = case toks of
+    [] -> (reverse acc, None, [])
+    t : rest -> case lt-token t of
+      TEOF -> (reverse acc, None, toks)
+      TPunct p | depth == 0 && (p == ";" || p == "}") -> (reverse acc, None, toks)
+      TPunct p | p == "(" || p == "[" || p == "{" -> split-specialize-clause rest (depth + 1) (t : acc)
+      TPunct p | (p == ")" || p == "]" || p == "}") && depth > 0 -> split-specialize-clause rest (depth - 1) (t : acc)
+      tok | depth == 0 && prim-word tok == "justify" ->
+        let (j-toks, tail) = take-clause-tokens rest 0 [] in
+        (reverse acc, Some j-toks, tail)
+      other -> split-specialize-clause rest depth (t : acc)
+
+  take-clause-tokens :: List LToken -> Nat -> List LToken -> (List LToken, List LToken)
+  take-clause-tokens toks depth acc = case toks of
+    [] -> (reverse acc, [])
+    t : rest -> case lt-token t of
+      TEOF -> (reverse acc, toks)
+      TPunct p | depth == 0 && (p == ";" || p == "}") -> (reverse acc, toks)
+      TPunct p | p == "(" || p == "[" || p == "{" -> take-clause-tokens rest (depth + 1) (t : acc)
+      TPunct p | (p == ")" || p == "]" || p == "}") && depth > 0 -> take-clause-tokens rest (depth - 1) (t : acc)
+      other -> take-clause-tokens rest depth (t : acc)
 
   -- Preserve the binder's name, kind and implicitness, including index
   -- parameters such as `(lo :: Int)` and `(hi :: Int)` on InRange.
@@ -4176,20 +4298,37 @@ module Cinch.Parse where
 
   parse-with :: Span -> List LToken -> Bytes -> List (String, Fix) -> Ps Expr
   parse-with sp toks src fix = case expect-punct-t toks "(" of
-    POk _ rest -> case parse-value-name rest of
-      POk name rest2 -> case expect-punct-t rest2 "=" of
-        POk _ rest3 -> case parse-expr rest3 src fix of
-          POk value rest4 -> case expect-punct-t rest4 ")" of
-            POk _ rest5 -> case expect-word-t rest5 "in" of
-              POk _ rest6 -> case parse-expr rest6 src fix of
-                POk body rest7 -> POk (EWith sp (binding-spine sp ([(name, value)])) body) rest7
-                PBad -> PBad
+    POk _ rest ->
+      case parse-with-cap sp rest src fix of
+        POk e tail -> POk e tail
+        PBad -> parse-with-repr sp rest src fix
+    PBad -> PBad
+
+  parse-with-cap :: Span -> List LToken -> Bytes -> List (String, Fix) -> Ps Expr
+  parse-with-cap sp rest src fix = case parse-value-name rest of
+    POk name rest2 -> case expect-punct-t rest2 "=" of
+      POk _ rest3 -> case parse-expr rest3 src fix of
+        POk value rest4 -> case expect-punct-t rest4 ")" of
+          POk _ rest5 -> case expect-word-t rest5 "in" of
+            POk _ rest6 -> case parse-expr rest6 src fix of
+              POk body rest7 -> POk (EWith sp (binding-spine sp ([(name, value)])) body) rest7
               PBad -> PBad
             PBad -> PBad
           PBad -> PBad
         PBad -> PBad
       PBad -> PBad
     PBad -> PBad
+
+  parse-with-repr :: Span -> List LToken -> Bytes -> List (String, Fix) -> Ps Expr
+  parse-with-repr sp rest src fix = case parse-type rest src of
+    POk (TVia _ base inst) rest2 -> case expect-punct-t rest2 ")" of
+      POk _ rest3 -> case expect-word-t rest3 "in" of
+        POk _ rest4 -> case parse-expr rest4 src fix of
+          POk body rest5 -> POk (EWithRepr sp base inst body) rest5
+          PBad -> PBad
+        PBad -> PBad
+      PBad -> PBad
+    other -> PBad
 
   parse-handler :: Span -> List LToken -> Bytes -> List (String, Fix) -> Ps Expr
   parse-handler sp toks src fix = case parse-type-app toks src of
@@ -4824,10 +4963,24 @@ module Cinch.Parse where
     POk head rest -> type-app-args head rest src []
     PBad -> PBad
 
+  is-via-inst-start :: List LToken -> Bool
+  is-via-inst-start toks = case toks of
+    t : t2 : _ -> case (lt-token t, lt-token t2) of
+      (TVar w, TCon _) -> w == "via"
+      other -> False
+    other -> False
+
   type-app-args :: TypeExpr -> List LToken -> Bytes -> List TypeExpr -> Ps TypeExpr
   type-app-args head toks src acc = case toks of
     t : rest ->
-      if starts-type-atom (lt-token t) then
+      if is-via-inst-start toks then
+        let base = case acc of
+              [] -> head
+              _ -> TApp (type-expr-span head) head (type-arg-spine (type-expr-span head) (reverse acc)) in
+        case parse-path rest of
+          POk inst tail -> POk (TVia (type-expr-span base) base inst) tail
+          PBad -> POk base toks
+      else if starts-type-atom (lt-token t) then
         case parse-type-atom toks src of
           POk a rest2 -> type-app-args head rest2 src (a : acc)
           PBad -> finish-type-app head toks acc

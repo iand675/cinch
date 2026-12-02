@@ -612,10 +612,16 @@ fn borrow_modes(
 /// borrowed parameters.
 fn callee_modes<'m>(modes: &'m Modes, head: &Core, args: usize) -> Option<&'m [bool]> {
     static WORD_CMP_MODES: [bool; 2] = [true, false];
+    static VIEW_NEW_MODES: [bool; 2] = [false, true];
+    static VIEW_IS_MODES: [bool; 2] = [true, true];
+    static VIEW_CARRIER_MODES: [bool; 1] = [true];
     match head {
         Core::Global(g, _) => modes.get(&g.0).map(Vec::as_slice),
         Core::Prim(crate::core::PrimOp::WordCmp { .. }) if args == 2 => Some(&WORD_CMP_MODES[..]),
         Core::Prim(crate::core::PrimOp::WordOp { op: crate::core::WordOp::TestMask }) if args == 2 => Some(&WORD_CMP_MODES[..]),
+        Core::Prim(crate::core::PrimOp::ViewProxyNew { .. }) if args == 2 => Some(&VIEW_NEW_MODES[..]),
+        Core::Prim(crate::core::PrimOp::ViewProxyIs) if args == 2 => Some(&VIEW_IS_MODES[..]),
+        Core::Prim(crate::core::PrimOp::ViewProxyCarrier { .. }) if args == 1 => Some(&VIEW_CARRIER_MODES[..]),
         Core::Prim(op) => modes.get(&op.symbol()).map(Vec::as_slice),
         _ => None,
     }
@@ -659,6 +665,11 @@ fn value_uses(
                 }
             }
             Core::Prim(op) => {
+                if matches!(op, crate::core::PrimOp::ViewProxyNew { .. } | crate::core::PrimOp::ViewProxyIs) {
+                    if let Some(Core::Global(step, _)) = args.get(1) {
+                        out.insert(step.0.clone());
+                    }
+                }
                 if quoted || op.arity() != args.len() {
                     out.insert(op.symbol());
                 } else {

@@ -53,12 +53,13 @@ module Cinch.Infer where
   import Cinch.Temporal (ContractKind, Safety, Liveness, Recurrence, Stability, contract-kind-keyword, contract-kind-operator, check-contract-shape, contract-assumption-rows, contract-formula-row, contract-formula-clause, contract-kind, contract-renders-formula)
   import Cinch.TemporalCheck (Parameter, TemporalStep, TemporalOpaque, TemporalVerdict, temporal-definition-steps, temporal-definition-parameters, temporal-recursive, temporal-descent, temporal-proposition, verify-safety, verify-stability, verify-recurrence, verify-liveness, temporal-scope-sites, verdict-verified, verdict-message)
   import Cinch.TemporalMc (McContext, MkMcContext, McActionReturn, McReturnDirect, McReturnOption, McReturnList, McActionInput, MkMcActionInput, CheckedMachineInput, MkCheckedMachineInput, McFormula, McAlways, McDeadlockFree, McEventually, McLeadsTo, McRecur, McStable, CheckedMachineContract, MkCheckedMachineContract, CheckedRefinesInput, MkCheckedRefinesInput, McVerdictRow, mc-verdict-subject, mc-verdict-name, mc-verdict-kind, mc-verdict-formula, mc-verdict-assumptions, mc-verdict-result, McOutcome, mc-outcome-verdicts, mc-outcome-errors, check-temporal-machines)
+  import Cinch.Represent (ReprSpec, prepare-represent-decls, verify-represent-justifications, lower-represent-program, repr-spec-implicit-pairs)
 
   export needs-inference, infer-program, elaborate-program, elaborate-with-interfaces, elaborate-with-admitted-interfaces, elaborate-for-lsp
   export elaborate-with-interfaces-tuned, elaborate-with-admitted-interfaces-tuned
   export prepare-admitted-elaboration, prepare-admitted-elaboration-tuned, prepare-admitted-elaboration-cached
   export Elaboration, elaboration-bindings, elaboration-all-bindings, elaboration-proof-goals, elaboration-method-scope, elaboration-core, elaboration-law-observations
-  export elaboration-core-contracts-closed, elaboration-rewrite-assumptions, elaboration-proof-todos
+  export elaboration-core-contracts-closed, elaboration-rewrite-assumptions, elaboration-proof-todos, elaboration-repr-sites, elaboration-repr-assumptions
   export guarded-members, source-method-symbol, source-conditional-head
   export CheckedBinding, checked-name, checked-scheme, checked-role, checked-body-binding, checked-guarded-binding, checked-method-matches, checked-conditional-target
   export checked-foreign-plan, checked-c-export, checked-c-exports, checked-intrinsic-symbol
@@ -464,8 +465,28 @@ module Cinch.Infer where
     other -> []
   elaboration-proof-todos :: Elaboration -> List (String, String)
   elaboration-proof-todos e = case e of
-    Elaboration [] bindings contexts core datas effects descriptions instances declarations observations rewrites temporal fams todos goals -> todos
+    Elaboration [] bindings contexts core datas effects descriptions instances declarations observations rewrites temporal fams todos goals -> filter-non-repr-sites todos
     other -> []
+  elaboration-repr-sites :: Elaboration -> List (String, String)
+  elaboration-repr-sites e = case e of
+    Elaboration [] bindings contexts core datas effects descriptions instances declarations observations rewrites temporal fams todos goals -> extract-repr-sites todos
+    other -> []
+  elaboration-repr-assumptions :: Elaboration -> List (String, String)
+  elaboration-repr-assumptions e = case e of
+    Elaboration [] bindings contexts core datas effects descriptions instances declarations observations rewrites temporal fams todos goals -> extract-repr-assumps todos
+    other -> []
+  filter-non-repr-sites :: List (String, String) -> List (String, String)
+  filter-non-repr-sites xs = case xs of
+    [] -> []
+    (k, v) : rest -> if string-starts-with "#repr-site:" k || string-starts-with "#repr-assump:" k then filter-non-repr-sites rest else (k, v) : (filter-non-repr-sites rest)
+  extract-repr-sites :: List (String, String) -> List (String, String)
+  extract-repr-sites xs = case xs of
+    [] -> []
+    (k, v) : rest -> if string-starts-with "#repr-site:" k then (string-drop 11 k, v) : (extract-repr-sites rest) else extract-repr-sites rest
+  extract-repr-assumps :: List (String, String) -> List (String, String)
+  extract-repr-assumps xs = case xs of
+    [] -> []
+    (k, v) : rest -> if string-starts-with "#repr-assump:" k then (string-drop 13 k, v) : (extract-repr-assumps rest) else extract-repr-assumps rest
   elaboration-law-observations :: Elaboration -> List (String, String, String, String)
   elaboration-law-observations e = case e of Elaboration [] bindings contexts core datas effects descriptions instances declarations observations rewrites temporal fams todos goals -> observations; other -> []
   elaboration-bindings :: Elaboration -> List CheckedBinding
@@ -565,6 +586,7 @@ module Cinch.Infer where
     TArg s x rest -> needs-type x || needs-type rest
     TUsing s bounds body -> True
     TRefined s predicate carrier -> True
+    TVia s base inst -> True
     other -> False
   needs-decls :: List Decl -> Bool
   needs-decls ds = case ds of
@@ -614,6 +636,7 @@ module Cinch.Infer where
     ELetRec sp bindings body -> True
     ESupplied s head supplies -> True
     EWith s bs body -> True
+    EWithRepr s ty inst body -> True
     EDoLet sp simple bindings -> True
     EDo sp statements -> True
     EHandle s body handled-by -> True
@@ -1339,6 +1362,7 @@ module Cinch.Infer where
     TStrLit s text -> (UCon (string-concat-all ["\"", text, "\""]) KType, st)
     TForall s binders body -> convert-nested-forall external kinds locals s binders body st
     TUsing s bounds body -> convert-nested-using external kinds locals s bounds body st
+    TVia s base inst -> case convert external kinds locals base st of (inner, sb) -> (UVia inner inst, sb)
     TFunEff s a row b -> convert-arrow external kinds locals s a (Some row) b st
     TUsageArrow s usage arrow -> check-usage-arrow s usage (convert external kinds locals arrow st)
     TRow s labels tail -> convert-row kinds locals ty st
@@ -4860,7 +4884,7 @@ module Cinch.Infer where
   domains :: UType -> List UType
   domains ty = case arrow-shape ty of UPi id name a row b -> a : (domains b); UFun a b -> a : (domains b); UFunEff a row b -> a : (domains b); UProofFun predicate row result -> predicate : (domains result); other -> []
   root-name :: UType -> Option String
-  root-name ty = case ty of UCon name k -> Some name; URefineFormer name ids body -> Some name; UApp f x -> root-name f; other -> None
+  root-name ty = case ty of UCon name k -> Some name; URefineFormer name ids body -> Some name; UApp f x -> root-name f; UVia inner _ -> root-name inner; other -> None
   -- | Find recursive nominal occurrences through all structural carrier wrappers relevant to positivity.
   occurs-owner :: String -> UType -> Bool
   occurs-owner name ty = case ty of
@@ -4880,6 +4904,7 @@ module Cinch.Infer where
     USigma id binder domain body -> occurs-owner name domain || occurs-owner name body
     UForall qs body -> occurs-quant-owner name qs || occurs-owner name body
     UQual rs body -> occurs-uquals-owner name rs || occurs-owner name body
+    UVia inner _ -> occurs-owner name inner
     UArg x rest -> occurs-owner name x || occurs-owner name rest
     other -> False
   occurs-uquals-owner :: String -> UQuals -> Bool
@@ -4933,6 +4958,7 @@ module Cinch.Infer where
     USigma id name domain body -> positive kinds group domain && positive kinds group body
     UForall qs body -> positive-quantifiers group qs && positive kinds group body
     UQual rs body -> positive-uquals group rs && positive kinds group body
+    UVia inner _ -> positive kinds group inner
     UArg x rest -> positive kinds group x && positive kinds group rest
     -- A refinement's carrier is the value, so a group occurrence there is a
     -- structural occurrence and the former is not established as
@@ -7910,6 +7936,7 @@ module Cinch.Infer where
     ELetRec sp bindings body -> scoped-let sp (infer-recursive-group classes kinds families env locals sp bindings body None) st
     ESupplied sp head fields -> infer-supplied classes kinds families env locals sp head fields st
     EWith s bindings body -> infer-with classes kinds families env locals bindings body None st
+    EWithRepr s ty inst body -> infer-with-repr classes kinds families env locals s ty inst body None st
     EHandle sp body handled-by -> infer-handle classes kinds families env locals sp body handled-by st
     EHandler sp label clauses -> case fresh-meta KType st of
       (input, next) -> case fresh-meta KType next of
@@ -8021,6 +8048,7 @@ module Cinch.Infer where
     ENeg s (ELitFloat at text) -> check-contextual-float-literal s expected (negate-float-text text) st
     ELam s ps body -> check-lambda-patterns None classes (handling-context False kinds) families env locals s ps body expected st
     EWith s bindings body -> infer-with classes kinds families env locals bindings body (Some expected) st
+    EWithRepr s ty inst body -> infer-with-repr classes kinds families env locals s ty inst body (Some expected) st
     other -> check-inferred classes kinds families env locals expr expected st
   check-contextual-literal :: Span -> UType -> String -> Store -> (CoreTerm, Store)
   check-contextual-literal sp expected text st =
@@ -8290,6 +8318,7 @@ module Cinch.Infer where
             (branches, done) -> (CCase s expected scrutinee branches, done)
     ELet s bindings body -> check-refined-let classes kinds families env locals s bindings body expected st
     EWith s bindings body -> infer-with classes kinds families env locals bindings body (Some expected) st
+    EWithRepr s ty inst body -> infer-with-repr classes kinds families env locals s ty inst body (Some expected) st
     ELitInt s text -> case checked-literal s carrier text st of (term, checked) -> introduce-refinement env s expected term checked
     ENeg s (ELitInt at text) -> case checked-literal s carrier (string-concat "-" text) st of (term, checked) -> introduce-refinement env s expected term checked
     ELitFloat s text -> case checked-float-literal s carrier text st of (term, checked) -> introduce-refinement env s expected term checked
@@ -8463,6 +8492,7 @@ module Cinch.Infer where
     USigma id name domain body -> USigma id name (relocate-local-index binding new-level domain) (relocate-local-index binding new-level body)
     UForall qs body -> UForall qs (relocate-local-index binding new-level body)
     UQual qs body -> UQual (map-uquals (relocate-local-index binding new-level) qs) (relocate-local-index binding new-level body)
+    UVia inner inst -> UVia (relocate-local-index binding new-level inner) inst
     UArg x rest -> UArg (relocate-local-index binding new-level x) (relocate-local-index binding new-level rest)
     UIndex carrier value -> UIndex (relocate-local-index binding new-level carrier) (relocate-local-index-term binding new-level value)
     UCon name k -> UCon name (map-kind-types (relocate-local-index binding new-level) k)
@@ -9565,6 +9595,24 @@ module Cinch.Infer where
               (result, done) -> case resolve-inventory-term False classes (env-inventory env) (env-givens env) (CWith s (core-type result) (CoreGiven s symbol ty) value result) done of
                 (resolved, verified) -> (resolved, case with-region ty of Some region -> check-capability-escape s region (core-type result) verified; None -> verified)
     other -> term-error (expr-span bindings) "malformed capability binding spine" st
+  infer-with-repr :: List (String, Kind) -> TypeContext -> ConstructorFamilies -> List CheckedBinding -> List (String, UType) -> Span -> TypeExpr -> String -> Expr -> Option UType -> Store -> (CoreTerm, Store)
+  infer-with-repr classes kinds families env locals sp ty-ast inst body expected st =
+    case convert False kinds (value-locals env locals) ty-ast st of
+      (target-ty, s1) ->
+        let target-z = normalize s1 target-ty in
+        let target-key = repr-type-key target-z in
+        let prev-reprs = store-active-reprs s1 in
+        let scoped = with-active-reprs ((target-key, inst) : prev-reprs) s1 in
+        let (bcore, s2) = case expected of
+              None -> infer classes kinds families env locals body scoped
+              Some exp -> check classes kinds families env locals body exp scoped in
+        let s3 = with-active-reprs prev-reprs s2 in
+        let bty = normalize s3 (core-type bcore) in
+        let out-ty = case bty of
+              UVia _ _ -> bty
+              other -> if repr-type-key bty == target-key then UVia bty inst else bty in
+        let tag = string-concat-all ["#with-repr:", target-key, ":", inst] in
+        (CPrimitive sp out-ty tag (CArgument sp bcore (CArgumentsEnd sp)), s3)
   with-region :: UType -> Option UType
   with-region ty = case ty of UApp (UCon name kind) region -> if name == "b.Io" && kind-equal (type-kind region) KRegion then Some region else None; other -> None
   contains-meta :: Nat -> List Nat -> Bool
@@ -10334,6 +10382,7 @@ module Cinch.Infer where
       UUsageArrow u arrow -> UUsageArrow u (substitute-rigids refs arrow)
       UForall qs body -> UForall qs (substitute-rigids refs body)
       UQual qs body -> UQual (map-uquals (substitute-rigids refs) qs) (substitute-rigids refs body)
+      UVia inner inst -> UVia (substitute-rigids refs inner) inst
       UCompare rel a b -> UCompare rel (substitute-rigids refs a) (substitute-rigids refs b)
       UPropAnd a b -> UPropAnd (substitute-rigids refs a) (substitute-rigids refs b)
       UPropOr a b -> UPropOr (substitute-rigids refs a) (substitute-rigids refs b)
@@ -12266,12 +12315,14 @@ module Cinch.Infer where
   law-input-type :: Span -> LawSyntax -> TypeExpr
   law-input-type sp syntax = case syntax of
     LawForall parameters body -> TForall sp (forall-param-spine sp parameters) (law-input-type sp body)
+    LawUsing bounds body -> TUsing sp bounds (law-input-type sp body)
     LawArrow domain body -> TFun (type-expr-span domain) domain (law-input-type sp body)
     other -> TName sp "Unit"
 
   law-operands :: List (String, Kind) -> TypeContext -> ConstructorFamilies -> List CheckedBinding -> List (String, UType) -> UType -> LawSyntax -> Store -> (List CorePattern, Option (CoreTerm, CoreTerm), Store)
   law-operands classes kinds families env locals inputs syntax st = case syntax of
     LawForall parameters body -> law-operands classes kinds families env locals inputs body st
+    LawUsing bounds body -> law-operands classes kinds families env locals inputs body st
     LawArrow domain body ->
       let pattern = case domain of TBound sp name ty tail -> PVar sp name; other -> PWild (type-expr-span domain) in
       (case bind-arrow-pattern classes kinds families env locals pattern inputs st of
@@ -12296,6 +12347,7 @@ module Cinch.Infer where
   primitive-law-equation :: String -> Nat -> List String -> LawSyntax -> Bool
   primitive-law-equation unit arity binders syntax = case syntax of
     LawForall parameters body -> primitive-law-equation unit arity binders body
+    LawUsing bounds body -> primitive-law-equation unit arity binders body
     LawArrow (TBound site name ty tail) body ->
       string-length name > 0 && not (has name binders) && primitive-law-equation unit arity (name : binders) body
     LawEquation left right -> list-length binders == arity && primitive-law-application unit binders left
@@ -12633,7 +12685,7 @@ module Cinch.Infer where
     case make-scheme False classes kinds parameters (law-input-type sp syntax) st of
       (sc, header) -> if store-error-count header /= store-error-count st then header else
         let self = applied-family (description.name) (description.kind) parameters in
-        let scheme = qualified (scheme-params sc) [Requirement "#self" self] (scheme-body sc) in
+        let scheme = qualified (scheme-params sc) ((Requirement "#self" self) : (scheme-requirements sc)) (scheme-body sc) in
         let level = header.level in
         case open-qualified True scheme (enter-level header) of
           (inputs, requirements, pairs, opened) ->
@@ -12977,6 +13029,7 @@ module Cinch.Infer where
   law-has-binders :: LawSyntax -> Bool
   law-has-binders syntax = case syntax of
     LawForall parameters body -> law-has-binders body
+    LawUsing bounds body -> law-has-binders body
     LawArrow domain body -> True
     other -> False
 
@@ -13236,7 +13289,7 @@ module Cinch.Infer where
     let imports = ElaborationImports interfaces classes (syntax, foreign-rows) ordered families nominal-rows read-usage plans (carrier-kinds, total-instances) in
     let prepared-mod = prepare-module-with-goals collect-goals imports label (module-decls m) in
     let bodies = (case prepared-mod of
-      PreparedModule unkinded ds specs clauses mod-classes mod-kinds mod-st -> source-total-bodies imports label m prepared-mod mod-classes mod-kinds) in
+      PreparedModule unkinded ds specs clauses mod-classes mod-kinds mod-st mod-reprs -> source-total-bodies imports label m prepared-mod mod-classes mod-kinds) in
     finish-module-tuned tuning cached imports True (m.name) prepared-mod bodies
   record PreparedModule where
     field0 :: List Decl
@@ -13246,6 +13299,7 @@ module Cinch.Infer where
     field4 :: List (String, Kind)
     field5 :: TypeContext
     field6 :: Store
+    field7 :: List ReprSpec
 
   -- Reenter the checker after preparing the declarations and their imported
   -- kinds. A total-body pass with the same declarations can share this state.
@@ -13257,7 +13311,7 @@ module Cinch.Infer where
   elaborate-module-with-source-bodies-tuned tuning cached imports retain label m =
     let prepared = prepare-module imports label (module-decls m) in
     let bodies = (case (retain, prepared) of
-      (True, PreparedModule unkinded ds specs clauses classes kinds st) -> source-total-bodies imports label m prepared classes kinds
+      (True, PreparedModule unkinded ds specs clauses classes kinds st reprs) -> source-total-bodies imports label m prepared classes kinds
       other -> []) in
     finish-module-tuned tuning cached imports retain (m.name) prepared bodies
 
@@ -13273,20 +13327,21 @@ module Cinch.Infer where
     let unmarked = if has-codata then unwrap-corec-declarations original else original in
     let (specs, declarations) = split-specifications (specification-names unmarked) unmarked in
     let unkinded = if record-definitions-present declarations then record-declarations (record-shapes declarations) declarations else declarations in
-    let initial = with-goal-collection collect-goals (empty-store label) in
+    let (repr-prepared, repr-specs, repr-prep-errs) = prepare-represent-decls unkinded in
+    let initial = add-diagnostics repr-prep-errs (with-active-reprs (repr-spec-implicit-pairs repr-specs) (with-goal-collection collect-goals (empty-store label))) in
     let guarded = if has-codata then check-codata-bodies (codata-headers original) (codata-cycle-index original) original initial else initial in
-    let contracts = check-imported-refinements unkinded hash-map-empty guarded in
+    let contracts = check-imported-refinements repr-prepared hash-map-empty guarded in
     -- Every data head registers before any constructor type converts
     -- (`collect-kinds`), so a data declaration may name one written later;
     -- `register` judges each declaration's strongly connected group
     -- (core specification section 2, mutual inductive groups).
-    let carrier-kinds = (case headers of Some ready -> ready; None -> imported-carrier-kinds unkinded primitive-kinds) in
+    let carrier-kinds = (case headers of Some ready -> ready; None -> imported-carrier-kinds repr-prepared primitive-kinds) in
     -- Retried source bodies share every top-level interface declaration.
-    let foreign-index = (case foreign-rows of Some ready -> ready; None -> index-foreign-declarations unkinded hash-map-empty) in
+    let foreign-index = (case foreign-rows of Some ready -> ready; None -> index-foreign-declarations repr-prepared hash-map-empty) in
     let base-kinds = context-with-import-indexes parsed foreign-index carrier-kinds in
-    let (preliminary-kinds, preliminary-store) = collect-kinds unkinded base-kinds contracts in
-    let groups = phantom-signature-groups unkinded hash-map-empty in
-    let (ds, source-kinds, source-store) = refine-phantom-data-kinds groups unkinded base-kinds preliminary-kinds contracts preliminary-store in
+    let (preliminary-kinds, preliminary-store) = collect-kinds repr-prepared base-kinds contracts in
+    let groups = phantom-signature-groups repr-prepared hash-map-empty in
+    let (ds, source-kinds, source-store) = refine-phantom-data-kinds groups repr-prepared base-kinds preliminary-kinds contracts preliminary-store in
     let (instance-kinds, instance-store) = source-instance-nominals ds rows source-kinds source-store in
     let (nominal-kinds, sk) = collect-nominal-kinds nominals plans ds instance-kinds instance-store in
     let (runtime-kinds, runtime-store) = imported-runtime-class-kinds ordered-classes nominal-kinds sk in
@@ -13301,7 +13356,7 @@ module Cinch.Infer where
     let admitted-bodies = (case interfaces of Ok checked -> Some checked; Err message -> None) in
     let (import-kinds, import-body-store) = collect-body-contracts admitted-bodies ds classes class-kinds class-store in
     let (method-kinds, method-store) = collect-imported-total-methods interfaces total-instances ds rows classes import-kinds import-body-store in
-    PreparedModule unkinded ds specs clauses classes (prepare-record-scopes method-kinds) (with-families-and-promoted (context-type-families method-kinds) (context-promoted-fns method-kinds) method-store)
+    PreparedModule unkinded ds specs clauses classes (prepare-record-scopes method-kinds) (with-families-and-promoted (context-type-families method-kinds) (context-promoted-fns method-kinds) method-store) repr-specs
 
   finish-module :: ElaborationImports -> Bool -> String -> PreparedModule -> List BodyBinding -> Elaboration
   finish-module imports retain home prepared bodies = finish-module-tuned default-tuning hash-map-empty imports retain home prepared bodies
@@ -13974,7 +14029,7 @@ module Cinch.Infer where
     check-global-allocator-rules ds core (check-value-defs word-bits ds datas core st)
 
   finish-module-tuned :: CompileTuning -> HashMap String CoreDefinition -> ElaborationImports -> Bool -> String -> PreparedModule -> List BodyBinding -> Elaboration
-  finish-module-tuned tuning cached imports retain home (PreparedModule unkinded ds specs clauses classes method-kinds method-store) bodies =
+  finish-module-tuned tuning cached imports retain home (PreparedModule unkinded ds specs clauses classes method-kinds method-store repr-specs) bodies =
     let (rows, ordered-classes, external-families, nominals, distinct, read-usage) = (case imports of
       ElaborationImports admitted signatures syntax ordered families (nominal-rows, unique) reader plans headers -> (signatures, ordered, families, nominal-rows, unique, reader)) in
     let (kinds, body-store) = add-source-bodies bodies method-kinds method-store in
@@ -14027,7 +14082,11 @@ module Cinch.Infer where
     let (rewrites, rewritten) = (case store-errors done of
       [] -> check-source-rewrites rw-cfg classes linked-kinds families env ds rows ds [] done
       other -> ([], done)) in
-    let finished = case store-errors rewritten of [] -> check-data-closed datas (check-global-core-tuned tuning cached linked-kinds env instances datas core usage rewritten); other -> rewritten in
+    let (repr-assumps, repr-j-errs) = (case (store-errors rewritten, repr-specs) of
+      ([], _ : _) -> verify-represent-justifications ds repr-specs
+      other -> ([], [])) in
+    let repr-checked = add-diagnostics repr-j-errs rewritten in
+    let finished = case store-errors repr-checked of [] -> check-data-closed datas (check-global-core-tuned tuning cached linked-kinds env instances datas core usage repr-checked); other -> repr-checked in
     let (verified, spec-todos) = case specs of
           first : more ->
             if (case store-errors finished of [] -> True; other -> False) || store-collect-goals finished then
@@ -14048,9 +14107,15 @@ module Cinch.Infer where
     let (exports, export-store) = case store-errors temporal-store of
           [] -> checked-export-declarations word-bits datas ds ds classes linked-kinds core temporal-store
           other -> ([], temporal-store) in
+    let (final-core, repr-sites) = (case (retain, store-errors export-store, repr-specs) of
+      (True, [], _ : _) -> lower-represent-program repr-specs core
+      other -> (core, [])) in
+    let encoded-repr-sites = map (\pair -> case pair of (u, k) -> ("#repr-site:" <> u, k)) repr-sites in
+    let encoded-repr-assumps = map (\pair -> case pair of (m, e) -> ("#repr-assump:" <> m, e)) repr-assumps in
+    let all-proof-rows = proof-todo-rows <> encoded-repr-assumps <> encoded-repr-sites in
     if retain then
-      Elaboration (store-errors export-store) (exports <> finish-bindings export-store env) (contexts ds) core datas effects
-        (CoreClassContext classes retained-classes) instances unkinded law-observations rewrites temporal-rows (linked-kinds.family-context) proof-todo-rows (store-proof-goals export-store)
+      Elaboration (store-errors export-store) (exports <> finish-bindings export-store env) (contexts ds) final-core datas effects
+        (CoreClassContext classes retained-classes) instances unkinded law-observations rewrites temporal-rows (linked-kinds.family-context) all-proof-rows (store-proof-goals export-store)
     else Elaboration (store-errors export-store) (total-pass-bindings env) [] core datas []
       (CoreClassContext [] []) [] [] [] [] [] empty-family-context [] []
 

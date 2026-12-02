@@ -2857,6 +2857,7 @@ fn write_artifacts<'a>(
             declared.push(a.clone());
         }
     }
+    declared.extend(program.repr_assumptions.iter().cloned());
     prims.sort();
     prims.dedup();
     foreign.sort();
@@ -3181,6 +3182,12 @@ fn write_artifacts<'a>(
     ]);
     // Specialization configuration and report (supercompilation and JIT
     // specification sections 5 and 8).
+    let mut all_sites: Vec<&crate::core::OptSite> = opt.sites.iter().collect();
+    for s in &program.repr_sites {
+        if !all_sites.iter().any(|e| e.fn_id == s.fn_id && e.kind == s.kind && e.stop == s.stop) {
+            all_sites.push(s);
+        }
+    }
     let specialization = J::obj([
         ("ran", true.into()),
         ("fuel", profile.fuel.into()),
@@ -3189,7 +3196,7 @@ fn write_artifacts<'a>(
         ("runtime_codegen", false.into()),
         (
             "sites",
-            J::arr(&opt.sites, |s| {
+            J::arr(&all_sites, |s| {
                 J::obj([
                     ("unit", (&s.fn_id).into()),
                     ("kind", (&s.kind).into()),

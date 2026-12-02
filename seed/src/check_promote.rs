@@ -639,6 +639,7 @@ impl Checker {
             ast::Term::With { .. } => {
                 Err("capability `with` blocks cannot be promoted to the type level".into())
             }
+            ast::Term::WithRepr { body, .. } => self.compile_promoted_term(module, body, locals),
             ast::Term::Float(_, _) => {
                 Err("floating-point literals cannot be promoted to exact type-level values".into())
             }

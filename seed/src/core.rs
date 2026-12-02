@@ -1506,6 +1506,16 @@ pub enum PrimOp {
     /// `Code a` type when constructed; `eval` carries no capability or
     /// effect of its own and is never evidence.
     Eval,
+    /// Allocate a 3-word `KIND_CTOR` lazy 1-step view proxy block (`tag = 254`,
+    /// payload `[carrier, 0, step_fn_ptr]`, counted mask `(carrier_counted ? 1 : 0) | 2`).
+    /// Arguments: `(carrier, step_fn_global)`.
+    ViewProxyNew { carrier_class: Class },
+    /// Check whether a value is a lazy view proxy (`tag = 254`) with the given
+    /// `step_fn_global` pointer. Arguments: `(scrut, step_fn_global)` -> `Bool`.
+    ViewProxyIs,
+    /// Extract (and retain if counted) the carrier word from a verified lazy
+    /// view proxy block. Argument: `(scrut)` -> `carrier_class`.
+    ViewProxyCarrier { carrier_class: Class },
 }
 
 /// Low-level runtime operations for Koka-style evidence-passing algebraic
@@ -1681,6 +1691,23 @@ impl PrimOp {
             }
         }
         if let Some(name) = sym.strip_prefix("cinch.runtime.") {
+            if let Some(cls) = name.strip_prefix("viewProxyNew@") {
+                if let Some(cs) = crate::repr::parse_classes(cls, true) {
+                    if let [c] = cs.as_slice() {
+                        return Some(Self::ViewProxyNew { carrier_class: *c });
+                    }
+                }
+            }
+            if name == "viewProxyIs" {
+                return Some(Self::ViewProxyIs);
+            }
+            if let Some(cls) = name.strip_prefix("viewProxyCarrier@") {
+                if let Some(cs) = crate::repr::parse_classes(cls, true) {
+                    if let [c] = cs.as_slice() {
+                        return Some(Self::ViewProxyCarrier { carrier_class: *c });
+                    }
+                }
+            }
             return Some(match name {
                 "natAdd" => Nat(NatOp::Add),
                 "natSub" => Nat(NatOp::Sub),
@@ -1858,6 +1885,13 @@ impl PrimOp {
                 }
                 return format!("cinch.runtime.{}", op.name());
             }
+            ViewProxyNew { carrier_class } => {
+                return format!("cinch.runtime.viewProxyNew@{}", crate::repr::letters(&[carrier_class]));
+            }
+            ViewProxyIs => return "cinch.runtime.viewProxyIs".into(),
+            ViewProxyCarrier { carrier_class } => {
+                return format!("cinch.runtime.viewProxyCarrier@{}", crate::repr::letters(&[carrier_class]));
+            }
             Bound { ty, max } => {
                 format!("{}Bound{}", if max { "max" } else { "min" }, ty.name())
             }
@@ -1986,6 +2020,8 @@ impl PrimOp {
             Par { op: ParOp::Workers, .. } => 1,
             Par { .. } => 2,
             Ev { op, .. } => op.arity(),
+            ViewProxyNew { .. } | ViewProxyIs => 2,
+            ViewProxyCarrier { .. } => 1,
             _ => 2,
         }
     }
@@ -2214,6 +2250,9 @@ impl PrimOp {
             Par { op: ParOp::Workers, .. } => (vec![Ty::Nat], Ty::Unit),
             Par { .. } => unreachable!("the parallel callback builtins are not foreign imports"),
             Ev { .. } => unreachable!("evidence-passing effect primitives are not foreign imports"),
+            ViewProxyNew { .. } | ViewProxyIs | ViewProxyCarrier { .. } => {
+                unreachable!("view proxy primitives are not foreign imports")
+            }
             Conv { from, to, mode } => {
                 let res = if mode == ConvMode::Checked { opt(prim(to)) } else { prim(to) };
                 (vec![prim(from)], res)
@@ -4107,6 +4146,12 @@ pub struct Program {
     pub poly_niche_ctors: std::collections::HashMap<String, (String, PolyNicheCtor)>,
     /// Resolved process-wide global allocator configuration (`#[global-allocator]`).
     pub global_allocator: GlobalAllocatorPlan,
+    /// Cited signature laws from `Represent` instance `justify` clauses
+    /// (merged into `assumptions.declared` in the build manifest).
+    pub repr_assumptions: Vec<String>,
+    /// Recorded `Represent` fast-path specialization firings (merged into
+    /// `specialization.sites` in the build manifest).
+    pub repr_sites: Vec<OptSite>,
 }
 
 /// Resolved process-wide global allocator configuration.
@@ -4173,6 +4218,8 @@ impl Program {
             poly_niche: Default::default(),
             poly_niche_ctors: Default::default(),
             global_allocator: GlobalAllocatorPlan::Default,
+            repr_assumptions: Vec::new(),
+            repr_sites: Vec::new(),
         }
     }
 
@@ -4217,6 +4264,8 @@ impl Program {
             poly_niche: self.poly_niche.clone(),
             poly_niche_ctors: self.poly_niche_ctors.clone(),
             global_allocator: self.global_allocator.clone(),
+            repr_assumptions: self.repr_assumptions.clone(),
+            repr_sites: self.repr_sites.clone(),
         }
     }
 }
@@ -7182,7 +7231,7 @@ fn prim_is_pure(op: PrimOp) -> bool {
     // A zero-word application runs a closure with its own effect row.
     // The platform ops mutate the filesystem, consume entropy and
     // deliver signals, so they are effects too.
-    !matches!(op, PrimOp::Bytes(_) | PrimOp::Eval | PrimOp::ApplyErased | PrimOp::Platform(_) | PrimOp::Alloc { .. } | PrimOp::MVar { .. } | PrimOp::Atomic(_) | PrimOp::RwLock { .. } | PrimOp::Ev { .. })
+    !matches!(op, PrimOp::Bytes(_) | PrimOp::Eval | PrimOp::ApplyErased | PrimOp::Platform(_) | PrimOp::Alloc { .. } | PrimOp::MVar { .. } | PrimOp::Atomic(_) | PrimOp::RwLock { .. } | PrimOp::Ev { .. } | PrimOp::ViewProxyNew { .. } | PrimOp::ViewProxyIs | PrimOp::ViewProxyCarrier { .. })
 }
 
 /// A term's allocation and demand structure (supercompilation section 3:
@@ -8581,6 +8630,9 @@ pub fn subst_classes(e: &mut Core, cv: &[Class]) {
             }
         }
         Core::Prim(PrimOp::Ev { op, class }) if op.uses_class() => *class = class.subst(cv),
+        Core::Prim(PrimOp::ViewProxyNew { carrier_class } | PrimOp::ViewProxyCarrier { carrier_class }) => {
+            *carrier_class = carrier_class.subst(cv);
+        }
         Core::Zero(c) => *c = c.subst(cv),
         Core::Case { alts, .. } => {
             for a in alts.iter_mut() {
@@ -9166,7 +9218,9 @@ pub fn optimize(program: &Program, profile: &TargetProfile) -> Result<(Program, 
         .rewrites
         .iter()
         .flat_map(|r| r.assumptions.clone())
+        .chain(program.repr_assumptions.iter().cloned())
         .collect();
+    report.sites.extend(program.repr_sites.iter().cloned());
     // Contract identity (supercompilation section 4): specialization is
     // representation-only; the residual's exported units are unchanged.
     for (a, b) in program.fns.iter().zip(out.fns.iter()) {
@@ -10050,6 +10104,8 @@ mod tests {
             unique_releases: Default::default(),
             poly_niche: Default::default(),
             poly_niche_ctors: Default::default(),
+            repr_assumptions: Vec::new(),
+            repr_sites: Vec::new(),
             inline: Default::default(),
             value_layouts: Vec::new(),
             global_allocator: GlobalAllocatorPlan::Default,
@@ -10113,6 +10169,8 @@ mod tests {
             unique_releases: Default::default(),
             poly_niche: Default::default(),
             poly_niche_ctors: Default::default(),
+            repr_assumptions: Vec::new(),
+            repr_sites: Vec::new(),
             inline: Default::default(),
             value_layouts: Vec::new(),
             global_allocator: GlobalAllocatorPlan::Default,
