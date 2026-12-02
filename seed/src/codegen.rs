@@ -6526,7 +6526,7 @@ fn stub_saturate(
         for i in 0..arity {
             let w = b.load_at(frame, i * 8);
             let c = narrow.map_or(Cross::WORD, |s| s.param(i));
-            let n = c.narrow(b, &w);
+            let n = if c.is_wide() { wide_unbox(b, reg, &w) } else { c.narrow(b, &w) };
             words.push(format!("{} {n}", c.ty()));
         }
         let r = b.reg();
