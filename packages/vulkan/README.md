@@ -1,6 +1,6 @@
 # `cinch/vulkan`
 
-Generated directly from Khronos `vk.xml` by [`tools/gfx-gen/gen_vulkan.py`](../../tools/gfx-gen/gen_vulkan.py).
+Generated directly from Khronos `vk.xml` by [`cinch-gfx-gen`](../../tools/gfx-gen/README.md) (pure Rust, wired into `flake.nix` and `devenv.nix`).
 
 ## Type-Level DX (Haskell `expipiplus1/vulkan` Lineage + Cinch Extensions)
 
@@ -15,13 +15,24 @@ Generated directly from Khronos `vk.xml` by [`tools/gfx-gen/gen_vulkan.py`](../.
 
 ## Regenerate
 
+Inside `nix develop` or `devenv shell`:
+
 ```bash
-python3 tools/gfx-gen/gen_vulkan.py --vk-xml /usr/share/vulkan/registry/vk.xml --out packages/vulkan
+cinch-gen-vulkan
+# or directly:
+cinch-gfx-gen vulkan --vk-xml "$CINCH_VK_XML" --out packages/vulkan
+```
+
+Or via Cargo:
+
+```bash
+cargo run --manifest-path tools/gfx-gen/Cargo.toml -- vulkan --vk-xml /usr/share/vulkan/registry/vk.xml --out packages/vulkan
 ```
 
 ## Verify & Run (Hardware GPU or Mesa Lavapipe)
 
 ```bash
-cinch check --package packages/vulkan packages/vulkan/examples/LavapipeProbe.cinch
-cinch run --package packages/vulkan packages/vulkan/examples/LavapipeProbe.cinch
+cd packages/vulkan/examples
+cinch pkg install
+cinch run ./LavapipeProbe.cinch
 ```

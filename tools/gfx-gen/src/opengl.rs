@@ -1,84 +1,130 @@
-#!/usr/bin/env python3
-"""
-Khronos OpenGL Core Profile (`glcorearb.h`) -> Cinch Package Generator (`cinch/opengl`).
+//! Khronos OpenGL Core Profile (`glcorearb.h`) -> Cinch Package Generator (`cinch/opengl`).
+//!
+//! Parses an official Khronos `glcorearb.h` header and emits a complete,
+//! installable schema-2 Cinch package (`packages/opengl/`) inspired by
+//! Haskell's `OpenGL` + `OpenGLRaw` + `StateVar` and enhanced with Cinch's
+//! `Region`-indexed phantom handles (`GlShader r stage`, `GlBuffer r target`,
+//! `GlTexture r target`, `GlUniform ty`) and `#[capability] data GlContext`.
 
-Parses an official Khronos `/usr/include/GL/glcorearb.h` header (or `--gl-header`)
-and emits a complete, installable schema-2 Cinch package (`packages/opengl/`).
+use std::collections::{HashMap, HashSet};
+use std::fs;
+use std::path::Path;
 
-Type-level DX design (inspired by Haskell's `OpenGL` + `OpenGLRaw` + `StateVar`,
-enhanced with Cinch's `Region`, phantom target/stage/uniform types, and `#[capability]`):
+const CURATED_ENUMS: &[&str] = &[
+    // Errors
+    "GL_NO_ERROR",
+    "GL_INVALID_ENUM",
+    "GL_INVALID_VALUE",
+    "GL_INVALID_OPERATION",
+    "GL_OUT_OF_MEMORY",
+    "GL_INVALID_FRAMEBUFFER_OPERATION",
+    // Clear bits
+    "GL_DEPTH_BUFFER_BIT",
+    "GL_STENCIL_BUFFER_BIT",
+    "GL_COLOR_BUFFER_BIT",
+    // Primitives
+    "GL_POINTS",
+    "GL_LINES",
+    "GL_LINE_LOOP",
+    "GL_LINE_STRIP",
+    "GL_TRIANGLES",
+    "GL_TRIANGLE_STRIP",
+    "GL_TRIANGLE_FAN",
+    // Data types
+    "GL_BYTE",
+    "GL_UNSIGNED_BYTE",
+    "GL_SHORT",
+    "GL_UNSIGNED_SHORT",
+    "GL_INT",
+    "GL_UNSIGNED_INT",
+    "GL_FLOAT",
+    "GL_DOUBLE",
+    // Capabilities
+    "GL_BLEND",
+    "GL_DEPTH_TEST",
+    "GL_CULL_FACE",
+    "GL_SCISSOR_TEST",
+    "GL_STENCIL_TEST",
+    "GL_MULTISAMPLE",
+    "GL_PROGRAM_POINT_SIZE",
+    // Blend factors
+    "GL_ZERO",
+    "GL_ONE",
+    "GL_SRC_ALPHA",
+    "GL_ONE_MINUS_SRC_ALPHA",
+    "GL_DST_ALPHA",
+    "GL_ONE_MINUS_DST_ALPHA",
+    "GL_SRC_COLOR",
+    "GL_ONE_MINUS_SRC_COLOR",
+    // Depth / Face
+    "GL_LESS",
+    "GL_LEQUAL",
+    "GL_GREATER",
+    "GL_GEQUAL",
+    "GL_EQUAL",
+    "GL_NOTEQUAL",
+    "GL_ALWAYS",
+    "GL_FRONT",
+    "GL_BACK",
+    "GL_FRONT_AND_BACK",
+    "GL_CW",
+    "GL_CCW",
+    "GL_LINE",
+    "GL_FILL",
+    "GL_POINT",
+    // Buffers
+    "GL_ARRAY_BUFFER",
+    "GL_ELEMENT_ARRAY_BUFFER",
+    "GL_UNIFORM_BUFFER",
+    "GL_SHADER_STORAGE_BUFFER",
+    "GL_COPY_READ_BUFFER",
+    "GL_COPY_WRITE_BUFFER",
+    "GL_STATIC_DRAW",
+    "GL_DYNAMIC_DRAW",
+    "GL_STREAM_DRAW",
+    // Shaders & Programs
+    "GL_VERTEX_SHADER",
+    "GL_FRAGMENT_SHADER",
+    "GL_GEOMETRY_SHADER",
+    "GL_COMPUTE_SHADER",
+    "GL_COMPILE_STATUS",
+    "GL_LINK_STATUS",
+    "GL_INFO_LOG_LENGTH",
+    // Textures & Framebuffers
+    "GL_TEXTURE_2D",
+    "GL_TEXTURE_3D",
+    "GL_TEXTURE_CUBE_MAP",
+    "GL_TEXTURE0",
+    "GL_TEXTURE1",
+    "GL_TEXTURE2",
+    "GL_TEXTURE3",
+    "GL_TEXTURE_MIN_FILTER",
+    "GL_TEXTURE_MAG_FILTER",
+    "GL_TEXTURE_WRAP_S",
+    "GL_TEXTURE_WRAP_T",
+    "GL_NEAREST",
+    "GL_LINEAR",
+    "GL_CLAMP_TO_EDGE",
+    "GL_REPEAT",
+    "GL_RGB",
+    "GL_RGBA",
+    "GL_RED",
+    "GL_RG",
+    "GL_RGBA8",
+    "GL_DEPTH_COMPONENT",
+    "GL_FRAMEBUFFER",
+    "GL_COLOR_ATTACHMENT0",
+    "GL_FRAMEBUFFER_COMPLETE",
+    // Strings & Queries
+    "GL_VENDOR",
+    "GL_RENDERER",
+    "GL_VERSION",
+    "GL_SHADING_LANGUAGE_VERSION",
+    "GL_TRUE",
+    "GL_FALSE",
+];
 
-  * `OpenGL.Types`     — `#[repr(transparent)]` GL scalar types (`GlEnum`, `GlBitfield`,
-                         `GlColor4`, `GlViewport`, `GlError`, `Vec2`, `Vec3`, `Vec4`).
-  * `OpenGL.Enums`     — Real `GL_*` constants parsed from `glcorearb.h`.
-  * `OpenGL.Handles`   — `Region`-indexed phantom handles:
-                         `GlShader r stage` (`VertexStage` | `FragmentStage` | `ComputeStage`),
-                         `GlBuffer r target` (`ArrayBuffer` | `ElementArrayBuffer` | ...),
-                         `GlTexture r target`, `GlProgram r`, `GlVertexArray r`,
-                         `GlUniform ty` (`GlUniform F32`, `GlUniform Vec2`, `GlUniform Vec4`),
-                         plus `#[capability] data GlContext`.
-  * `OpenGL.Raw`       — Direct `foreign import ccall` bindings generated from
-                         `glcorearb.h` plus GL 3.3+ extension/EGL loaders (`native/cinch_gl_loader.c`).
-  * `OpenGL.StateVar`  — Haskell `Data.StateVar`-style typed OpenGL state variables
-                         (`clear-color`, `viewport-var`, `blend-enabled`, `depth-test-enabled`).
-  * `OpenGL.Draw`      — Type-safe shader compilation, program linking, typed uniform
-                         uploads, VAO/VBO upload, and draw helpers.
-  * `OpenGL`           — Facade re-exporting the ergonomic API.
-"""
-
-from __future__ import annotations
-
-import argparse
-import json
-import re
-import sys
-from pathlib import Path
-from typing import Dict, List, Optional, Tuple
-
-
-CURATED_ENUMS = [
-    # Errors
-    "GL_NO_ERROR", "GL_INVALID_ENUM", "GL_INVALID_VALUE", "GL_INVALID_OPERATION",
-    "GL_OUT_OF_MEMORY", "GL_INVALID_FRAMEBUFFER_OPERATION",
-    # Clear bits
-    "GL_DEPTH_BUFFER_BIT", "GL_STENCIL_BUFFER_BIT", "GL_COLOR_BUFFER_BIT",
-    # Primitives
-    "GL_POINTS", "GL_LINES", "GL_LINE_LOOP", "GL_LINE_STRIP",
-    "GL_TRIANGLES", "GL_TRIANGLE_STRIP", "GL_TRIANGLE_FAN",
-    # Data types
-    "GL_BYTE", "GL_UNSIGNED_BYTE", "GL_SHORT", "GL_UNSIGNED_SHORT",
-    "GL_INT", "GL_UNSIGNED_INT", "GL_FLOAT", "GL_DOUBLE",
-    # Capabilities
-    "GL_BLEND", "GL_DEPTH_TEST", "GL_CULL_FACE", "GL_SCISSOR_TEST",
-    "GL_STENCIL_TEST", "GL_MULTISAMPLE", "GL_PROGRAM_POINT_SIZE",
-    # Blend factors
-    "GL_ZERO", "GL_ONE", "GL_SRC_ALPHA", "GL_ONE_MINUS_SRC_ALPHA",
-    "GL_DST_ALPHA", "GL_ONE_MINUS_DST_ALPHA", "GL_SRC_COLOR", "GL_ONE_MINUS_SRC_COLOR",
-    # Depth / Face
-    "GL_LESS", "GL_LEQUAL", "GL_GREATER", "GL_GEQUAL", "GL_EQUAL", "GL_NOTEQUAL", "GL_ALWAYS",
-    "GL_FRONT", "GL_BACK", "GL_FRONT_AND_BACK", "GL_CW", "GL_CCW",
-    "GL_LINE", "GL_FILL", "GL_POINT",
-    # Buffers
-    "GL_ARRAY_BUFFER", "GL_ELEMENT_ARRAY_BUFFER", "GL_UNIFORM_BUFFER",
-    "GL_SHADER_STORAGE_BUFFER", "GL_COPY_READ_BUFFER", "GL_COPY_WRITE_BUFFER",
-    "GL_STATIC_DRAW", "GL_DYNAMIC_DRAW", "GL_STREAM_DRAW",
-    # Shaders & Programs
-    "GL_VERTEX_SHADER", "GL_FRAGMENT_SHADER", "GL_GEOMETRY_SHADER", "GL_COMPUTE_SHADER",
-    "GL_COMPILE_STATUS", "GL_LINK_STATUS", "GL_INFO_LOG_LENGTH",
-    # Textures & Framebuffers
-    "GL_TEXTURE_2D", "GL_TEXTURE_3D", "GL_TEXTURE_CUBE_MAP",
-    "GL_TEXTURE0", "GL_TEXTURE1", "GL_TEXTURE2", "GL_TEXTURE3",
-    "GL_TEXTURE_MIN_FILTER", "GL_TEXTURE_MAG_FILTER", "GL_TEXTURE_WRAP_S", "GL_TEXTURE_WRAP_T",
-    "GL_NEAREST", "GL_LINEAR", "GL_CLAMP_TO_EDGE", "GL_REPEAT",
-    "GL_RGB", "GL_RGBA", "GL_RED", "GL_RG", "GL_RGBA8", "GL_DEPTH_COMPONENT",
-    "GL_FRAMEBUFFER", "GL_COLOR_ATTACHMENT0", "GL_FRAMEBUFFER_COMPLETE",
-    # Strings & Queries
-    "GL_VENDOR", "GL_RENDERER", "GL_VERSION", "GL_SHADING_LANGUAGE_VERSION",
-    "GL_TRUE", "GL_FALSE",
-]
-
-# Core OpenGL 1.1+ functions directly exported by libGL (no proc-loader needed).
-DIRECT_GL_FUNCS = [
+const DIRECT_GL_FUNCS: &[&str] = &[
     "glClearColor",
     "glClear",
     "glClearDepth",
@@ -107,97 +153,179 @@ DIRECT_GL_FUNCS = [
     "glDeleteTextures",
     "glTexParameteri",
     "glPixelStorei",
-]
+];
 
-CINCH_RESERVED = {
-    "type", "data", "record", "module", "where", "import", "export",
-    "let", "in", "case", "of", "if", "then", "else", "do", "with",
-    "forall", "using", "instance", "signature", "class", "effect",
-    "handle", "handler", "foreign", "upgrade", "to", "target", "contract",
-    "machine", "refines", "rewrite", "law", "proof", "spec", "when",
+const CINCH_RESERVED: &[&str] = &[
+    "type", "data", "record", "module", "where", "import", "export", "let", "in", "case", "of",
+    "if", "then", "else", "do", "with", "forall", "using", "instance", "signature", "class",
+    "effect", "handle", "handler", "foreign", "upgrade", "to", "target", "contract", "machine",
+    "refines", "rewrite", "law", "proof", "spec", "when",
+];
+
+pub fn to_kebab(name: &str) -> String {
+    let chars: Vec<char> = name.chars().collect();
+    let mut raw = String::with_capacity(name.len() + 8);
+    for i in 0..chars.len() {
+        let c = chars[i];
+        if i > 0 && c.is_ascii_uppercase() && chars[i - 1].is_ascii_lowercase() {
+            raw.push('-');
+        }
+        if c == '_' {
+            raw.push('-');
+        } else {
+            raw.push(c.to_ascii_lowercase());
+        }
+    }
+    let mut collapsed = String::with_capacity(raw.len());
+    let mut prev_dash = false;
+    for ch in raw.chars() {
+        if ch == '-' {
+            if !prev_dash && !collapsed.is_empty() {
+                collapsed.push('-');
+                prev_dash = true;
+            }
+        } else {
+            collapsed.push(ch);
+            prev_dash = false;
+        }
+    }
+    while collapsed.ends_with('-') {
+        collapsed.pop();
+    }
+    let mut out = String::with_capacity(collapsed.len());
+    let cchars: Vec<char> = collapsed.chars().collect();
+    let mut idx = 0usize;
+    while idx < cchars.len() {
+        if cchars[idx] == '-' && idx + 1 < cchars.len() && cchars[idx + 1].is_ascii_digit() {
+            idx += 1;
+            continue;
+        }
+        out.push(cchars[idx]);
+        idx += 1;
+    }
+    if CINCH_RESERVED.contains(&out.as_str()) || out.chars().next().is_some_and(|c| c.is_ascii_digit())
+    {
+        format!("gl-{out}")
+    } else {
+        out
+    }
 }
 
+struct GlParam {
+    ty: String,
+    is_ptr: bool,
+}
 
-def to_kebab(name: str) -> str:
-    s = re.sub(r"([a-z])([A-Z])", r"\1-\2", name)
-    s = s.replace("_", "-").lower()
-    s = re.sub(r"-+", "-", s).strip("-")
-    s = re.sub(r"-([0-9])", r"\1", s)
-    if s in CINCH_RESERVED or (s and s[0].isdigit()):
-        s = "gl-" + s
-    return s
+struct GlFunc {
+    ret_ty: String,
+    ret_is_ptr: bool,
+    params: Vec<GlParam>,
+}
 
+fn parse_u64_radix(raw: &str) -> Option<u64> {
+    let s = raw.trim();
+    if let Some(hex) = s.strip_prefix("0x").or_else(|| s.strip_prefix("0X")) {
+        u64::from_str_radix(hex, 16).ok()
+    } else {
+        s.parse::<u64>().ok()
+    }
+}
 
-def parse_glcorearb(header_path: Path) -> Tuple[Dict[str, int], Dict[str, dict], int]:
-    text = header_path.read_text(errors="replace")
+fn parse_glcorearb(text: &str) -> (HashMap<String, u64>, HashMap<String, GlFunc>) {
+    let mut enums: HashMap<String, u64> = HashMap::new();
+    let mut funcs: HashMap<String, GlFunc> = HashMap::new();
 
-    enums: Dict[str, int] = {}
-    for m in re.finditer(r"^#define\s+(GL_[A-Z0-9_]+)\s+(0x[0-9A-Fa-f]+|[0-9]+)\s*$", text, re.M):
-        name, raw = m.group(1), m.group(2)
-        try:
-            enums[name] = int(raw, 0)
-        except ValueError:
-            pass
-
-    funcs: Dict[str, dict] = {}
-    proto_re = re.compile(
-        r"GLAPI\s+(.+?)\s+APIENTRY\s+(gl[A-Za-z0-9_]+)\s*\(([^)]*)\)\s*;",
-        re.M,
-    )
-    for m in proto_re.finditer(text):
-        ret_raw = " ".join(m.group(1).split())
-        fname = m.group(2).strip()
-        params_raw = " ".join(m.group(3).split())
-        params = []
-        if params_raw and params_raw != "void":
-            for p in params_raw.split(","):
-                p = p.strip()
-                is_ptr = "*" in p
-                # Strip parameter name (last token)
-                tokens = re.sub(r"\*", " * ", p).split()
-                ty = " ".join(tokens[:-1]) if len(tokens) >= 2 else p
-                params.append({"raw": p, "type": ty, "is_ptr": is_ptr})
-        funcs[fname] = {
-            "name": fname,
-            "return": ret_raw,
-            "return_is_ptr": "*" in ret_raw,
-            "params": params,
+    for line in text.lines() {
+        let trimmed = line.trim();
+        // Parse `#define GL_FOO 0x1234`
+        if let Some(rest) = trimmed.strip_prefix("#define") {
+            let mut parts = rest.split_whitespace();
+            if let (Some(name), Some(val_s), None) = (parts.next(), parts.next(), parts.next()) {
+                if name.starts_with("GL_") {
+                    if let Some(v) = parse_u64_radix(val_s) {
+                        enums.insert(name.to_string(), v);
+                    }
+                }
+            }
+            continue;
         }
 
-    return enums, funcs, len(funcs)
+        // Parse `GLAPI <ret> APIENTRY glFoo (<params>);`
+        if let Some(after_glapi) = trimmed.strip_prefix("GLAPI") {
+            if let Some(api_pos) = after_glapi.find("APIENTRY") {
+                let ret_raw = after_glapi[..api_pos]
+                    .split_whitespace()
+                    .collect::<Vec<_>>()
+                    .join(" ");
+                let after_api = after_glapi[api_pos + "APIENTRY".len()..].trim();
+                let Some(lparen) = after_api.find('(') else {
+                    continue;
+                };
+                let Some(rparen) = after_api[lparen + 1..].find(')') else {
+                    continue;
+                };
+                let fname = after_api[..lparen].trim();
+                if !fname.starts_with("gl") {
+                    continue;
+                }
+                let params_raw = after_api[lparen + 1..lparen + 1 + rparen].trim();
+                let mut params = Vec::new();
+                if !params_raw.is_empty() && params_raw != "void" {
+                    for p in params_raw.split(',') {
+                        let p = p.trim();
+                        if p.is_empty() {
+                            continue;
+                        }
+                        let is_ptr = p.contains('*');
+                        let spaced = p.replace('*', " * ");
+                        let tokens: Vec<&str> = spaced.split_whitespace().collect();
+                        let ty = if tokens.len() >= 2 {
+                            tokens[..tokens.len() - 1].join(" ")
+                        } else {
+                            p.to_string()
+                        };
+                        params.push(GlParam { ty, is_ptr });
+                    }
+                }
+                funcs.insert(
+                    fname.to_string(),
+                    GlFunc {
+                        ret_is_ptr: ret_raw.contains('*'),
+                        ret_ty: ret_raw,
+                        params,
+                    },
+                );
+            }
+        }
+    }
 
+    (enums, funcs)
+}
 
-def gl_type_to_cinch(ty: str, is_ptr: bool) -> str:
-    if is_ptr:
-        return "I64"
-    t = ty.replace("const", "").strip()
-    if t == "void":
-        return "Unit"
-    if t in ("GLfloat", "GLclampf"):
-        return "F32"
-    if t in ("GLdouble", "GLclampd"):
-        return "F64"
-    if t in ("GLenum", "GLbitfield", "GLuint"):
-        return "U32"
-    if t in ("GLint", "GLsizei"):
-        return "I32"
-    if t in ("GLboolean", "GLubyte"):
-        return "U8"
-    if t in ("GLbyte",):
-        return "I8"
-    if t in ("GLshort",):
-        return "I16"
-    if t in ("GLushort",):
-        return "U16"
-    if t in ("GLint64", "GLsizeiptr", "GLintptr"):
-        return "I64"
-    if t in ("GLuint64",):
-        return "U64"
-    return "I64"
+fn gl_type_to_cinch(ty: &str, is_ptr: bool) -> &'static str {
+    if is_ptr {
+        return "I64";
+    }
+    let cleaned = ty.replace("const", "");
+    match cleaned.trim() {
+        "void" => "Unit",
+        "GLfloat" | "GLclampf" => "F32",
+        "GLdouble" | "GLclampd" => "F64",
+        "GLenum" | "GLbitfield" | "GLuint" => "U32",
+        "GLint" | "GLsizei" => "I32",
+        "GLboolean" | "GLubyte" => "U8",
+        "GLbyte" => "I8",
+        "GLshort" => "I16",
+        "GLushort" => "U16",
+        "GLint64" | "GLsizeiptr" | "GLintptr" => "I64",
+        "GLuint64" => "U64",
+        _ => "I64",
+    }
+}
 
-
-def emit_types_module(enum_count: int, func_count: int) -> str:
-    return f"""-- GENERATED by tools/gfx-gen/gen_opengl.py from Khronos glcorearb.h.
+fn emit_types_module(enum_count: usize, func_count: usize) -> String {
+    format!(
+        r#"-- GENERATED by cinch-gfx-gen (tools/gfx-gen) from Khronos glcorearb.h.
 -- Parsed {enum_count} GL_* constants and {func_count} GLAPI prototypes.
 module OpenGL.Types where
 
@@ -255,35 +383,49 @@ module OpenGL.Types where
     else if eq-u32 e.code 1285 then "GL_OUT_OF_MEMORY"
     else if eq-u32 e.code 1286 then "GL_INVALID_FRAMEBUFFER_OPERATION"
     else "GL_UNKNOWN_ERROR"
-"""
+"#
+    )
+}
 
+fn emit_enums_module(enums: &HashMap<String, u64>) -> (String, usize) {
+    let func_kebabs: HashSet<String> = DIRECT_GL_FUNCS.iter().map(|f| to_kebab(f)).collect();
+    let mut selected: Vec<(String, u64)> = Vec::new();
+    for &n in CURATED_ENUMS {
+        if let Some(&v) = enums.get(n) {
+            let k = to_kebab(n);
+            let kn = if func_kebabs.contains(&k) {
+                format!("{k}-enum")
+            } else {
+                k
+            };
+            selected.push((kn, v));
+        }
+    }
 
-def emit_enums_module(enums: Dict[str, int]) -> str:
-    func_kebabs = {to_kebab(fn) for fn in DIRECT_GL_FUNCS}
-    selected = [(n, enums[n]) for n in CURATED_ENUMS if n in enums]
-    def enum_kebab(n: str) -> str:
-        k = to_kebab(n)
-        return f"{k}-enum" if k in func_kebabs else k
-    kebab_names = [enum_kebab(n) for n, _ in selected]
-    lines = [
-        "-- GENERATED by tools/gfx-gen/gen_opengl.py from Khronos glcorearb.h.",
-        f"-- Emits {len(selected)} core OpenGL enum & bitfield constants.",
-        "module OpenGL.Enums where",
-        "",
-    ]
-    for i in range(0, len(kebab_names), 8):
-        lines.append("  export " + ", ".join(kebab_names[i:i + 8]))
-    lines.append("")
-    for n, v in selected:
-        kn = enum_kebab(n)
-        lines.append(f"  {kn} :: U32")
-        lines.append(f"  {kn} = {v}")
-    lines.append("")
-    return "\n".join(lines), len(selected)
+    let mut lines = vec![
+        "-- GENERATED by cinch-gfx-gen (tools/gfx-gen) from Khronos glcorearb.h.".to_string(),
+        format!(
+            "-- Emits {} core OpenGL enum & bitfield constants.",
+            selected.len()
+        ),
+        "module OpenGL.Enums where".to_string(),
+        String::new(),
+    ];
+    for chunk in selected.chunks(8) {
+        let names: Vec<&str> = chunk.iter().map(|(n, _)| n.as_str()).collect();
+        lines.push(format!("  export {}", names.join(", ")));
+    }
+    lines.push(String::new());
+    for (kn, v) in &selected {
+        lines.push(format!("  {kn} :: U32"));
+        lines.push(format!("  {kn} = {v}"));
+    }
+    lines.push(String::new());
+    (lines.join("\n"), selected.len())
+}
 
-
-def emit_handles_module() -> str:
-    return """-- GENERATED by tools/gfx-gen/gen_opengl.py.
+fn emit_handles_module() -> &'static str {
+    r#"-- GENERATED by cinch-gfx-gen (tools/gfx-gen).
 -- Region-scoped phantom handles & typeclasses (inspired by Haskell `OpenGL`
 -- + phantom shader stages, buffer targets, and typed uniform locations).
 module OpenGL.Handles where
@@ -442,41 +584,56 @@ module OpenGL.Handles where
   mk-gl-uniform l = GlUniform { loc = l }
   gl-uniform-loc :: forall ty. GlUniform ty -> I32
   gl-uniform-loc u = u.loc
-"""
+"#
+}
 
+fn emit_raw_module(funcs: &HashMap<String, GlFunc>) -> (String, usize) {
+    let mut lines = vec![
+        "-- GENERATED by cinch-gfx-gen (tools/gfx-gen) from Khronos glcorearb.h.".to_string(),
+        "-- Direct `foreign import ccall` bindings into `libGL` / OpenGL framework.".to_string(),
+        "module OpenGL.Raw where".to_string(),
+        String::new(),
+    ];
+    let mut decls: Vec<(String, &str, String)> = Vec::new();
+    for &fname in DIRECT_GL_FUNCS {
+        let Some(f) = funcs.get(fname) else {
+            continue;
+        };
+        let kn = to_kebab(fname);
+        let arg_tys: Vec<&str> = f
+            .params
+            .iter()
+            .map(|p| gl_type_to_cinch(&p.ty, p.is_ptr))
+            .collect();
+        let ret_ty = gl_type_to_cinch(&f.ret_ty, f.ret_is_ptr);
+        let sig = if arg_tys.is_empty() {
+            format!("Unit ->{{Foreign, IO}} {ret_ty}")
+        } else {
+            let last = arg_tys[arg_tys.len() - 1];
+            let mut parts: Vec<String> = arg_tys[..arg_tys.len() - 1]
+                .iter()
+                .map(|s| (*s).to_string())
+                .collect();
+            parts.push(format!("{last} ->{{Foreign, IO}} {ret_ty}"));
+            parts.join(" -> ")
+        };
+        decls.push((kn, fname, sig));
+    }
 
-def emit_raw_module(funcs: Dict[str, dict]) -> Tuple[str, int]:
-    lines = [
-        "-- GENERATED by tools/gfx-gen/gen_opengl.py from Khronos glcorearb.h.",
-        "-- Direct `foreign import ccall` bindings into `libGL` / OpenGL framework.",
-        "module OpenGL.Raw where",
-        "",
-    ]
-    decls = []
-    for fname in DIRECT_GL_FUNCS:
-        f = funcs.get(fname)
-        if not f:
-            continue
-        kn = to_kebab(fname)
-        arg_tys = [gl_type_to_cinch(p["type"], p["is_ptr"]) for p in f["params"]]
-        ret_ty = gl_type_to_cinch(f["return"], f["return_is_ptr"])
-        if not arg_tys:
-            sig = f"Unit ->{{Foreign, IO}} {ret_ty}"
-        else:
-            sig = " -> ".join(arg_tys[:-1] + [f"{arg_tys[-1]} ->{{Foreign, IO}} {ret_ty}"])
-        decls.append((kn, fname, sig))
+    for chunk in decls.chunks(5) {
+        let names: Vec<&str> = chunk.iter().map(|d| d.0.as_str()).collect();
+        lines.push(format!("  export {}", names.join(", ")));
+    }
+    lines.push(String::new());
+    for (kn, fname, sig) in &decls {
+        lines.push(format!("  foreign import ccall \"{fname}\" {kn} :: {sig}"));
+    }
+    lines.push(String::new());
+    (lines.join("\n"), decls.len())
+}
 
-    for i in range(0, len(decls), 5):
-        lines.append("  export " + ", ".join(d[0] for d in decls[i:i + 5]))
-    lines.append("")
-    for kn, fname, sig in decls:
-        lines.append(f'  foreign import ccall "{fname}" {kn} :: {sig}')
-    lines.append("")
-    return "\n".join(lines), len(decls)
-
-
-def emit_statevar_module() -> str:
-    return r"""-- GENERATED by tools/gfx-gen/gen_opengl.py.
+fn emit_statevar_module() -> &'static str {
+    r#"-- GENERATED by cinch-gfx-gen (tools/gfx-gen).
 -- Haskell `Data.StateVar`-inspired typed OpenGL state variables.
 -- Wraps imperative GL setters/getters behind clean composable records.
 module OpenGL.StateVar where
@@ -532,11 +689,11 @@ module OpenGL.StateVar where
 
   scissor-enabled :: StateVar Bool
   scissor-enabled = cap-var gl-scissor-test
-"""
+"#
+}
 
-
-def emit_draw_module() -> str:
-    return """-- GENERATED by tools/gfx-gen/gen_opengl.py.
+fn emit_draw_module() -> &'static str {
+    r#"-- GENERATED by cinch-gfx-gen (tools/gfx-gen).
 -- Ergonomic typed drawing & frame helpers built on `OpenGL.Raw`,
 -- `OpenGL.Enums`, `OpenGL.Handles`, and `OpenGL.StateVar`.
 module OpenGL.Draw where
@@ -571,11 +728,11 @@ module OpenGL.Draw where
 
   gl-draw-triangles :: I32 -> I32 ->{Foreign, IO} Unit
   gl-draw-triangles first count = gl-draw-arrays gl-triangles first count
-"""
+"#
+}
 
-
-def emit_facade_module() -> str:
-    return """-- GENERATED by tools/gfx-gen/gen_opengl.py.
+fn emit_facade_module() -> &'static str {
+    r#"-- GENERATED by cinch-gfx-gen (tools/gfx-gen).
 -- Top-level ergonomic facade for `cinch/opengl`.
 module OpenGL where
 
@@ -592,11 +749,11 @@ module OpenGL where
   export module OpenGL.Raw
   export module OpenGL.StateVar
   export module OpenGL.Draw
-"""
+"#
+}
 
-
-def emit_egl_helper_c() -> str:
-    return r"""/* Minimal portable headless EGL + OpenGL 3.3 Core context helper for `cinch/opengl` examples.
+fn emit_egl_helper_c() -> &'static str {
+    r#"/* Minimal portable headless EGL + OpenGL 3.3 Core context helper for `cinch/opengl` examples.
  * Works headlessly on Linux via Mesa EGL pbuffer / surfaceless + llvmpipe or hardware GPU.
  */
 #include <EGL/egl.h>
@@ -699,11 +856,11 @@ void cinch_gl_headless_destroy(void) {
     g_ctx = EGL_NO_CONTEXT;
     g_surf = EGL_NO_SURFACE;
 }
-"""
+"#
+}
 
-
-def emit_headless_example() -> str:
-    return """-- Runnable headless OpenGL verification example (works with Mesa EGL + llvmpipe or hardware GPU).
+fn emit_headless_example() -> &'static str {
+    r#"-- Runnable headless OpenGL verification example (works with Mesa EGL + llvmpipe or hardware GPU).
 -- Demonstrates:
 --   1. `OpenGL.StateVar` Haskell-style composable state variables (`clear-color`, `viewport-var`, `blend-enabled`)
 --   2. `OpenGL.Handles` phantom shader-stage & buffer-target typeclasses
@@ -732,7 +889,7 @@ module Main where
 
   say :: String ->{IO} Unit
   say s =
-    let bs = string-to-bytes (s <> "\\n") in
+    let bs = string-to-bytes (s <> "\n") in
     let _ = hold-bytes bs (c-write 1 (bytes-data bs) (int-to-i64 (nat-to-int (bytes-len bs)))) in
     ()
 
@@ -756,76 +913,145 @@ module Main where
       let _ = say ("OpenGL error status = " <> gl-error-name err) in
       let _ = say ("ShaderStage VertexStage enum = " <> int-to-string (int-from-i64 (u32-to-i64 (shader-stage-enum MkVertexStage)))) in
       if blend-on && gl-is-ok err && gt-i64 rgb 0 then 0 else 2
-"""
+"#
+}
 
+pub fn generate_opengl_package(gl_header: &Path, out_dir: &Path) -> Result<(), String> {
+    let header_src = fs::read_to_string(gl_header)
+        .map_err(|e| format!("failed to read `{}`: {e}", gl_header.display()))?;
+    let (enums, funcs) = parse_glcorearb(&header_src);
 
-def generate_opengl_package(gl_header: Path, out_dir: Path) -> None:
-    enums, funcs, total_funcs = parse_glcorearb(gl_header)
+    let src_dir = out_dir.join("src").join("OpenGL");
+    let native_dir = out_dir.join("native");
+    let ex_dir = out_dir.join("examples");
+    fs::create_dir_all(&src_dir).map_err(|e| format!("mkdir {}: {e}", src_dir.display()))?;
+    fs::create_dir_all(&native_dir).map_err(|e| format!("mkdir {}: {e}", native_dir.display()))?;
+    fs::create_dir_all(&ex_dir).map_err(|e| format!("mkdir {}: {e}", ex_dir.display()))?;
 
-    src_dir = out_dir / "src" / "OpenGL"
-    native_dir = out_dir / "native"
-    ex_dir = out_dir / "examples"
-    src_dir.mkdir(parents=True, exist_ok=True)
-    native_dir.mkdir(parents=True, exist_ok=True)
-    ex_dir.mkdir(parents=True, exist_ok=True)
+    write_file(
+        &src_dir.join("Types.cinch"),
+        &emit_types_module(enums.len(), funcs.len()),
+    )?;
+    let (enums_src, enum_count) = emit_enums_module(&enums);
+    write_file(&src_dir.join("Enums.cinch"), &enums_src)?;
+    write_file(&src_dir.join("Handles.cinch"), emit_handles_module())?;
+    let (raw_src, func_count) = emit_raw_module(&funcs);
+    write_file(&src_dir.join("Raw.cinch"), &raw_src)?;
+    write_file(&src_dir.join("StateVar.cinch"), emit_statevar_module())?;
+    write_file(&src_dir.join("Draw.cinch"), emit_draw_module())?;
+    write_file(&out_dir.join("src").join("OpenGL.cinch"), emit_facade_module())?;
+    write_file(&native_dir.join("egl_headless.c"), emit_egl_helper_c())?;
+    write_file(&ex_dir.join("HeadlessClear.cinch"), emit_headless_example())?;
 
-    (src_dir / "Types.cinch").write_text(emit_types_module(len(enums), total_funcs))
-    enums_src, enum_count = emit_enums_module(enums)
-    (src_dir / "Enums.cinch").write_text(enums_src)
-    (src_dir / "Handles.cinch").write_text(emit_handles_module())
-    raw_src, func_count = emit_raw_module(funcs)
-    (src_dir / "Raw.cinch").write_text(raw_src)
-    (src_dir / "StateVar.cinch").write_text(emit_statevar_module())
-    (src_dir / "Draw.cinch").write_text(emit_draw_module())
-    (out_dir / "src" / "OpenGL.cinch").write_text(emit_facade_module())
-    (native_dir / "egl_headless.c").write_text(emit_egl_helper_c())
-    (ex_dir / "HeadlessClear.cinch").write_text(emit_headless_example())
-
-    manifest = {
-        "schema": 2,
-        "name": "cinch/opengl",
-        "version": "4.6.0",
-        "modules": [
-            {"name": "OpenGL.Types", "path": "src/OpenGL/Types.cinch"},
-            {"name": "OpenGL.Enums", "path": "src/OpenGL/Enums.cinch"},
-            {"name": "OpenGL.Handles", "path": "src/OpenGL/Handles.cinch"},
-            {"name": "OpenGL.Raw", "path": "src/OpenGL/Raw.cinch"},
-            {"name": "OpenGL.StateVar", "path": "src/OpenGL/StateVar.cinch"},
-            {"name": "OpenGL.Draw", "path": "src/OpenGL/Draw.cinch"},
-            {"name": "OpenGL", "path": "src/OpenGL.cinch", "facade": True},
-        ],
-        "order": [
-            "OpenGL.Types",
-            "OpenGL.Enums",
-            "OpenGL.Handles",
-            "OpenGL.Raw",
-            "OpenGL.StateVar",
-            "OpenGL.Draw",
-            "OpenGL",
-        ],
-        "select": [
-            {"when": {"os": "linux"}, "link": {"libs": ["GL", "EGL"]}},
-            {"when": {"os": "darwin"}, "link": {"frameworks": ["OpenGL"]}},
-            {"when": {"os": "windows"}, "link": {"libs": ["opengl32"]}},
-        ],
+    let manifest = r#"{
+  "schema": 2,
+  "name": "cinch/opengl",
+  "version": "4.6.0",
+  "modules": [
+    {
+      "name": "OpenGL.Types",
+      "path": "src/OpenGL/Types.cinch"
+    },
+    {
+      "name": "OpenGL.Enums",
+      "path": "src/OpenGL/Enums.cinch"
+    },
+    {
+      "name": "OpenGL.Handles",
+      "path": "src/OpenGL/Handles.cinch"
+    },
+    {
+      "name": "OpenGL.Raw",
+      "path": "src/OpenGL/Raw.cinch"
+    },
+    {
+      "name": "OpenGL.StateVar",
+      "path": "src/OpenGL/StateVar.cinch"
+    },
+    {
+      "name": "OpenGL.Draw",
+      "path": "src/OpenGL/Draw.cinch"
+    },
+    {
+      "name": "OpenGL",
+      "path": "src/OpenGL.cinch",
+      "facade": true
     }
-    (out_dir / ".cinchpkg").write_text(json.dumps(manifest, indent=2) + "\n")
-
-    ex_manifest = {
-        "schema": 2,
-        "name": "cinch/opengl-examples",
-        "version": "0.1.0",
-        "modules": [{"name": "Main", "path": "HeadlessClear.cinch"}],
-        "order": ["Main"],
-        "dependencies": [
-            {"name": "cinch/opengl", "source": "path", "path": ".."}
-        ],
+  ],
+  "order": [
+    "OpenGL.Types",
+    "OpenGL.Enums",
+    "OpenGL.Handles",
+    "OpenGL.Raw",
+    "OpenGL.StateVar",
+    "OpenGL.Draw",
+    "OpenGL"
+  ],
+  "select": [
+    {
+      "when": {
+        "os": "linux"
+      },
+      "link": {
+        "libs": [
+          "GL",
+          "EGL"
+        ]
+      }
+    },
+    {
+      "when": {
+        "os": "darwin"
+      },
+      "link": {
+        "frameworks": [
+          "OpenGL"
+        ]
+      }
+    },
+    {
+      "when": {
+        "os": "windows"
+      },
+      "link": {
+        "libs": [
+          "opengl32"
+        ]
+      }
     }
-    (ex_dir / ".cinchpkg").write_text(json.dumps(ex_manifest, indent=2) + "\n")
+  ]
+}
+"#;
+    write_file(&out_dir.join(".cinchpkg"), manifest)?;
 
-    readme = f"""# `cinch/opengl`
+    let ex_manifest = r#"{
+  "schema": 2,
+  "name": "cinch/opengl-examples",
+  "version": "0.1.0",
+  "modules": [
+    {
+      "name": "Main",
+      "path": "HeadlessClear.cinch"
+    }
+  ],
+  "order": [
+    "Main"
+  ],
+  "dependencies": [
+    {
+      "name": "cinch/opengl",
+      "source": "path",
+      "path": ".."
+    }
+  ]
+}
+"#;
+    write_file(&ex_dir.join(".cinchpkg"), ex_manifest)?;
 
-Generated directly from Khronos `glcorearb.h` by [`tools/gfx-gen/gen_opengl.py`](../../tools/gfx-gen/gen_opengl.py).
+    let readme = format!(
+        r#"# `cinch/opengl`
+
+Generated directly from Khronos `glcorearb.h` by [`cinch-gfx-gen`](../../tools/gfx-gen/README.md) (pure Rust, wired into `flake.nix` and `devenv.nix`).
 
 ## Type-Level DX (Haskell `OpenGL` + `StateVar` Lineage + Cinch Extensions)
 
@@ -840,35 +1066,42 @@ Generated directly from Khronos `glcorearb.h` by [`tools/gfx-gen/gen_opengl.py`]
 
 ## Regenerate
 
+Inside `nix develop` or `devenv shell`:
+
 ```bash
-python3 tools/gfx-gen/gen_opengl.py --gl-header /usr/include/GL/glcorearb.h --out packages/opengl
+cinch-gen-opengl
+# or directly:
+cinch-gfx-gen opengl --gl-header "$CINCH_GL_HEADER" --out packages/opengl
+```
+
+Or via Cargo:
+
+```bash
+cargo run --manifest-path tools/gfx-gen/Cargo.toml -- opengl --gl-header /usr/include/GL/glcorearb.h --out packages/opengl
 ```
 
 ## Verify & Run Headless (Mesa EGL)
 
 ```bash
 clang -c packages/opengl/native/egl_headless.c -o /tmp/egl_headless.o
-cinch run --native-object /tmp/egl_headless.o packages/opengl/examples/HeadlessClear.cinch
+cd packages/opengl/examples
+cinch pkg install
+cinch run --native-object /tmp/egl_headless.o ./HeadlessClear.cinch
 ```
-"""
-    (out_dir / "README.md").write_text(readme)
-    print(
-        f"Generated cinch/opengl in {out_dir}: "
-        f"{enum_count} core enums, {func_count} raw GL commands (parsed from {gl_header})"
-    )
+"#
+    );
+    write_file(&out_dir.join("README.md"), &readme)?;
 
+    println!(
+        "Generated cinch/opengl in {}: {} core enums, {} raw GL commands (parsed from {})",
+        out_dir.display(),
+        enum_count,
+        func_count,
+        gl_header.display()
+    );
+    Ok(())
+}
 
-def main() -> int:
-    ap = argparse.ArgumentParser(description="Generate cinch/opengl package from Khronos glcorearb.h")
-    ap.add_argument("--gl-header", default="/usr/include/GL/glcorearb.h", type=Path)
-    ap.add_argument("--out", default=Path("packages/opengl"), type=Path)
-    args = ap.parse_args()
-    if not args.gl_header.exists():
-        print(f"error: glcorearb.h not found at {args.gl_header}", file=sys.stderr)
-        return 1
-    generate_opengl_package(args.gl_header, args.out)
-    return 0
-
-
-if __name__ == "__main__":
-    raise SystemExit(main())
+fn write_file(path: &Path, content: &str) -> Result<(), String> {
+    fs::write(path, content).map_err(|e| format!("failed to write `{}`: {e}", path.display()))
+}

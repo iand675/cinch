@@ -1,24 +1,43 @@
-# Khronos Graphics Package Generators (`tools/gfx-gen/`)
+# `cinch-gfx-gen` (`tools/gfx-gen/`)
 
-Schema-driven Cinch package generators that ingest official Khronos registry
-specifications and emit installable schema-2 Cinch packages (`packages/vulkan/`
-and `packages/opengl/`).
+Pure-Rust, zero-external-dependency Khronos registry -> Cinch package
+generators for [`packages/vulkan/`](../../packages/vulkan/README.md) (`cinch/vulkan`)
+and [`packages/opengl/`](../../packages/opengl/README.md) (`cinch/opengl`).
 
-## Design lineage
+Wired directly into both [`flake.nix`](../../flake.nix) and [`devenv.nix`](../../devenv.nix)
+so entering the Nix dev shell provides `cinch-gfx-gen`, the Khronos `vk.xml`
+and `glcorearb.h` headers (`$CINCH_VK_XML`, `$CINCH_GL_HEADER`), and the
+one-command wrappers `cinch-gen-vulkan`, `cinch-gen-opengl`, and `cinch-gen-gfx`.
 
-Both generators adapt the best type-level ergonomic ideas from the Haskell
-graphics ecosystem (`expipiplus1/vulkan` and `OpenGL` / `OpenGLRaw` / `StateVar`)
-and pair them with Cinch's native `Region` lifetimes, `#[capability]` tokens,
-`#[repr(C)]` / `#[repr(transparent)]`, and `signature` typeclasses:
+## Architecture
 
-| Generator | Spec Input | Output Package | Highlights |
-| --- | --- | --- | --- |
-| [`gen_vulkan.py`](gen_vulkan.py) | `/usr/share/vulkan/registry/vk.xml` | [`packages/vulkan/`](../../packages/vulkan/README.md) (`cinch/vulkan`) | Auto-populated `sType` via `Zero`, compile-time `pNext` chain verification (`Extends` from `vk.xml` `structextends`), phantom-tagged bitmask `Flags tag`, `Region`-indexed handles, 49 raw `libvulkan` FFI commands, runnable Mesa Lavapipe probe |
-| [`gen_opengl.py`](gen_opengl.py) | `/usr/include/GL/glcorearb.h` | [`packages/opengl/`](../../packages/opengl/README.md) (`cinch/opengl`) | Phantom shader stages (`ShaderStage`), buffer targets (`BufferTarget`), texture targets (`TextureTarget`), typed `GlUniform ty`, Haskell-style `StateVar` (`clear-color`, `viewport-var`, `blend-enabled`), 100 core enums + 27 `libGL` commands, runnable Mesa EGL offscreen clear |
+- `Cargo.toml` — standalone zero-dependency Rust crate (`cinch-gfx-gen`)
+- `src/xml.rs` — zero-dependency XML tree parser for Khronos `vk.xml`
+- `src/vulkan.rs` — `vk.xml` -> `packages/vulkan/` (`Zero` auto-`sType` structs, 59 `Extends` `pNext` proofs, phantom bitmask `Flags`, `Region`-indexed handles, `Vulkan.Raw`, `Vulkan.Scoped`)
+- `src/opengl.rs` — `glcorearb.h` -> `packages/opengl/` (phantom `ShaderStage`/`BufferTarget`/`TextureTarget`/`GlUniform`, Haskell `StateVar`-style state variables, `OpenGL.Raw`, headless EGL helper)
+- `src/main.rs` — CLI (`vulkan`, `opengl`, `all`) with `$CINCH_VK_XML` / `$CINCH_GL_HEADER` defaults
 
-## Regenerate both packages
+## Usage via Nix Shell (`nix develop` / `devenv shell`)
 
 ```bash
-python3 tools/gfx-gen/gen_vulkan.py --vk-xml /usr/share/vulkan/registry/vk.xml --out packages/vulkan
-python3 tools/gfx-gen/gen_opengl.py --gl-header /usr/include/GL/glcorearb.h --out packages/opengl
+# Regenerate both packages from the Nix-pinned Khronos registries:
+cinch-gen-gfx
+
+# Or individually:
+cinch-gen-vulkan
+cinch-gen-opengl
+
+# Or invoke via nix run without entering a shell:
+nix run .#cinch-gfx-gen -- all
+```
+
+## Usage via Cargo (without Nix)
+
+```bash
+cargo run --manifest-path tools/gfx-gen/Cargo.toml -- all \
+  --vk-xml /usr/share/vulkan/registry/vk.xml \
+  --gl-header /usr/include/GL/glcorearb.h \
+  --out-root packages
+
+cargo test --manifest-path tools/gfx-gen/Cargo.toml
 ```

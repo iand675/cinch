@@ -45,3 +45,4 @@ packages/vulkan/examples/vendor/
 packages/opengl/build/
 packages/opengl/examples/build/
 packages/opengl/examples/vendor/
+tools/gfx-gen/target/
