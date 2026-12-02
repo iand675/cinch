@@ -1,9 +1,9 @@
 {
-  "commit": "f8838d382d286eeeebdd87d56627030fee99032d",
-  "description": "ABI 10 packed provider with copy-free text queries and quote-aware attribute lexing.",
-  "revision": "f8838d382d286eeeebdd87d56627030fee99032d",
+  "commit": "b9bff1bc70fbbb5747a344e8d0d7611f2cc2e849",
+  "description": "ABI 10 packed provider matching clean Stage 3 seed and runtime.",
+  "revision": "b9bff1bc70fbbb5747a344e8d0d7611f2cc2e849",
   "runtime_abi": 10,
   "schema": 1,
-  "source_hash": "241ff9563ac4aa7b9f3fba2e7438d92c78225078254c68927481a6113658f774",
-  "source_sha256": "241ff9563ac4aa7b9f3fba2e7438d92c78225078254c68927481a6113658f774"
+  "source_hash": "b234307191b73fffdb42d560eab4115df97c1dbf0b3c17101d6ebb7ff25e9fbf",
+  "source_sha256": "b234307191b73fffdb42d560eab4115df97c1dbf0b3c17101d6ebb7ff25e9fbf"
 }

@@ -1,11 +1,11 @@
 {
-  "commit": "f8838d382d286eeeebdd87d56627030fee99032d",
-  "description": "ABI 10 seed with copy-free text queries and quote-aware attribute lexing.",
+  "commit": "b9bff1bc70fbbb5747a344e8d0d7611f2cc2e849",
+  "description": "ABI 10 seed with bitops rem, shift poison, grind ctor, KnownBits+interval PE, TRMC, and LSP todo goals.",
   "patch": "compiler/seed/stage0.patch",
   "patch_sha256": "e6d92d662b708b720d4b30109f1bda620ec140f45f00928bd67aaa1e6054daf8",
-  "revision": "f8838d382d286eeeebdd87d56627030fee99032d",
+  "revision": "b9bff1bc70fbbb5747a344e8d0d7611f2cc2e849",
   "runtime_abi": 10,
   "schema": 1,
-  "source_hash": "52a393b200b8101b7c787a5435e5a419b076a3aadb59d8665b55bd4c80188614",
-  "source_sha256": "52a393b200b8101b7c787a5435e5a419b076a3aadb59d8665b55bd4c80188614"
+  "source_hash": "2bd107563d0d0d8c2a9601d834db1f9902732ef4695d955b7b6716e0002dc169",
+  "source_sha256": "2bd107563d0d0d8c2a9601d834db1f9902732ef4695d955b7b6716e0002dc169"
 }
