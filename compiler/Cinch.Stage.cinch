@@ -1,15 +1,15 @@
--- Compile stage declarations in their local namespace, then check the
--- generated declarations as ordinary source. Scalar quotations transport
--- checked literals, with their original splice sites and carriers.
+-- Compile stage declarations in their local namespace, then check generated
+-- syntax as ordinary source. Checked scalar values and authenticated quoted
+-- declaration groups retain their original carriers, sites and lexical scope.
 module Cinch.Stage where
   import Cinch.Ast
   import Cinch.Check (CheckedProgram, check-and-retain)
-  import Cinch.Expand (decl-has-macro-call, clauses-have-macro-call, hygienic-term, closed-code-template, fill-splices as macro-fill-splices, fill-splices-with, macro-name-argument, name-macro, value-macro, take-group, DeclarationProducer, QuotedDeclarations, ConstructDeclarations, declaration-spelling, declaration-macro, macro-parameters, syntax-template-of, expand-error)
+  import Cinch.Expand (decl-has-macro-call, clauses-have-macro-call, hygienic-term, hygienic-term-with, walk-children, walk-one, walk-two, closed-code-template, fill-splices as macro-fill-splices, fill-splices-with, macro-name-argument, name-macro, value-macro, take-group, DeclarationProducer, QuotedDeclarations, ConstructDeclarations, declaration-spelling, declaration-macro, macro-parameters, macro-argument-roles, pattern-names-of, rename-type-references, syntax-template-of, expand-error)
   import Cinch.Parse (Ps, POk, PBad, parse-tree-record-fields, Fix, macro-argument-groups, indexed-module-scope-fixes)
   import Cinch.Resolve (MacroNamespaces, macro-namespaces, lookup-macro, stage-operation-available, render-cycle, source-import-closure)
   import Cinch.Report (Diagnostic, render-position)
   import Cinch.StageEval
-  import Cinch.Nominal (stage-quotation-module, stage-code-type-name, global-stage-code)
+  import Cinch.Nominal (stage-quotation-module, stage-code-type-name, global-stage-code, stage-declaration-type-name, stage-name-type-name, stage-name-operation, stage-rename-operation)
   import Cinch.Type (Scheme, UType, UApp, UCon, scheme-body)
   import Algebra.Semigroup
   import Data.HashMap (HashMap, hash-map-empty, hash-map-lookup, hash-map-insert)
@@ -79,6 +79,10 @@ module Cinch.Stage where
     names :: MacroNamespaces
     parent :: MacroCallers
 
+  record CheckedStage where
+    program :: CheckedProgram
+    quotations :: List StageDeclarationTemplate
+
   stage-work :: List Decl -> Bool
   stage-work declarations = case declarations of
     [] -> False
@@ -120,18 +124,73 @@ module Cinch.Stage where
     [DSig site name (TFun site (TName site carrier) (quote-type site quote-type-name carrier)),
      DFun site name [([PVar site "value"], ECon site stage-quotation-constructor (expr-spine site [EVar site "value"]))]]
 
-  quotation-declarations :: Span -> List Decl
-  quotation-declarations site =
-    [DExport site "" [ExportName site [quote-type-name], ExportName site ["quoteNat"], ExportName site ["quoteInt"], ExportName site ["quoteBool"], ExportName site ["strNat"]],
+  quotation-declarations :: Span -> List StageDeclarationTemplate -> List Decl
+  quotation-declarations site quotations =
+    let declaration-type = TName site stage-declaration-type-name in
+    let name-type = TName site stage-name-type-name in
+    let constructors = map (\quoted -> (declaration-constructor (quoted.home) (quoted.origin), declaration-type)) quotations in
+    [DExport site "" ([ExportName site [quote-type-name], ExportName site ["quoteNat"], ExportName site ["quoteInt"], ExportName site ["quoteBool"], ExportName site ["strNat"],
+        ExportName site [stage-declaration-type-name], ExportName site [stage-name-type-name], ExportName site [stage-name-operation], ExportName site [stage-rename-operation]]
+        <> map (\entry -> case entry of (name, ty) -> ExportName site [name]) constructors),
      DExternal site "strNat" "stage-primitive" (Some (TFun site (TName site "String") (TName site "Nat"))) JNull,
+     DExternal site stage-name-operation "stage-primitive" (Some (TFun site (TName site "Sym") name-type)) JNull,
+     DExternal site stage-rename-operation "stage-primitive" (Some (TFun site name-type (TFun site name-type (TFun site declaration-type declaration-type)))) JNull,
+     DData site stage-name-type-name [] [],
+     DData site stage-declaration-type-name [] constructors,
      DData site quote-type-name [TypeParam site "a" None False]
       [(stage-quotation-constructor, TFun site (TName site "a") (quote-type site quote-type-name "a"))]]
     <> quote-function site "quoteNat" "Nat"
     <> quote-function site "quoteInt" "Int"
     <> quote-function site "quoteBool" "Bool"
 
-  quotation-scope :: Span -> Module
-  quotation-scope site = Module site stage-quotation-module (decl-spine site (quotation-declarations site))
+  quotation-scope :: Span -> List StageDeclarationTemplate -> Module
+  quotation-scope site quotations = Module site stage-quotation-module (decl-spine site (quotation-declarations site quotations))
+
+  declaration-constructor :: String -> String -> String
+  declaration-constructor home name = "#stage-declarations:" <> home <> ":" <> name
+
+  declarations-carrier :: TypeExpr -> Bool
+  declarations-carrier ty = case ty of
+    TName at name -> name == "Declarations" || name == stage-declaration-type-name
+    other -> False
+
+  macro-call-roles :: MacroSite -> String -> Option (List String)
+  macro-call-roles (MacroSite owner fix modules names parent) path = case lookup-macro names owner path of
+    Some (home, name) -> (case hash-map-lookup home modules of
+      Some definition -> macro-argument-roles name (module-decls definition)
+      None -> None)
+    None -> None
+
+  quotation-roles :: MacroSite -> List Decl -> List (String, List String)
+  quotation-roles scope declarations = case declarations of
+    [] -> []
+    (DFun at name clauses) : rest -> foldr (\entry found -> case entry of
+      (patterns, body) -> case quotation-term-roles scope body found of
+        Ok (term, roles) -> roles
+        Err errors -> found) (quotation-roles scope rest) clauses
+    other : rest -> quotation-roles scope rest
+
+  quotation-term-roles :: MacroSite -> Expr -> List (String, List String) -> Result (List Diagnostic) (Expr, List (String, List String))
+  quotation-term-roles scope term roles = case term of
+    EMacroCall at path tokens -> Ok (term, case macro-call-roles scope path of Some sorts -> (path, sorts) : roles; None -> roles)
+    other -> walk-children (quotation-term-roles scope) term roles
+
+  declaration-templates :: HashMap String Module -> MacroNamespaces -> List Module -> List StageDeclarationTemplate
+  declaration-templates headers names modules = case modules of
+    [] -> []
+    m : rest -> declaration-templates-in (MacroSite (m.name) (indexed-module-scope-fixes (m.name) headers []) headers names RootCall)
+      (module-decls m) (module-decls m) <> declaration-templates headers names rest
+
+  declaration-templates-in :: MacroSite -> List Decl -> List Decl -> List StageDeclarationTemplate
+  declaration-templates-in scope all declarations = case declarations of
+    [] -> []
+    (DStage at (DDeclarationMacro site name [] template)) : rest -> (case stage-signature name all of
+      Some ty | declarations-carrier ty -> case scope of
+        MacroSite home fix modules names parent ->
+          (StageDeclarationTemplate (stage-quotation-module <> "." <> declaration-constructor home name) home name
+            (QuotedDeclarations template) fix (quotation-roles scope (decls-of template))) : declaration-templates-in scope all rest
+      other -> declaration-templates-in scope all rest)
+    other : rest -> declaration-templates-in scope all rest
 
   -- The carrier a splice site expects, read off the spliced expression: the
   -- `t` of a `Code t`, whether the splice names a stage function returning
@@ -201,7 +260,7 @@ module Cinch.Stage where
   action-probes :: Decl -> Result (List Diagnostic) (List Decl)
   action-probes action = case action of
     DStageLet site group -> Ok (probe site (TName site "Unit") (ELocalGroup site group (EUnit site)))
-    DStageEmitValue site value -> Ok []
+    DStageEmitValue site value -> Ok (probe site (TName site stage-declaration-type-name) value)
     DEmitMacro site path tokens -> Ok []
     DStageEmit site template -> template-probes (decls-of template)
     DStageBranch site condition yes no -> case (action-probes yes, action-probes no) of
@@ -359,9 +418,13 @@ module Cinch.Stage where
         DMacro site (DFun at name clauses) -> Ok ((DMacroBinding site name) : tail)
         DMacro site (DSig at name scheme) -> Ok ((DMacroBinding site name) : tail)
         DMacro site body -> stage-error site "a macro requires a signature or equation"
-        DStage site (DDeclarationMacro at name params template) -> if owner then (case template-probes (decls-of template) of
-          Ok probes -> Ok ((DMacroBinding site name) : (probes <> tail))
-          Err errors -> Err errors) else Ok ((DMacroBinding site name) : tail)
+        DStage site (DDeclarationMacro at name [] template) -> (case stage-signature name all of
+          Some ty | declarations-carrier ty -> (case template-probes (decls-of template) of
+            Ok probes -> Ok (DFun at name [([], ECon at (declaration-constructor home name) (EArgsEnd at))] : (probes <> tail))
+            Err errors -> Err errors)
+          other -> Ok (DMacroBinding site name : tail))
+        DStage site (DDeclarationMacro at name params template) -> Ok (DMacroBinding site name : tail)
+        DStage site (DSig at name ty) | declarations-carrier ty && quotation-signature-of name all -> Ok (DSig at name ty : tail)
         DStage site body -> if quotation-bodied body then Ok ((DMacroBinding site (definition-name body)) : tail)
           else if not owner then Ok tail
           else if quotation-signature-of (definition-name body) all then Ok tail
@@ -389,8 +452,8 @@ module Cinch.Stage where
         (Err errors, other) -> Err errors
         (other, Err errors) -> Err errors
 
-  evaluate-probe :: CheckedProgram -> String -> Span -> Nat -> Result (List Diagnostic) (StageValue, Nat)
-  evaluate-probe checked owner site fuel = evaluate-stage checked site (string-concat-all [owner, ".", probe-name site]) fuel
+  evaluate-probe :: CheckedStage -> String -> Span -> Nat -> Result (List Diagnostic) (StageValue, Nat)
+  evaluate-probe checked owner site fuel = evaluate-stage-with-declarations (checked.program) (checked.quotations) site (string-concat-all [owner, ".", probe-name site]) fuel
 
   literal :: Span -> String -> StageValue -> Result (List Diagnostic) Expr
   literal site carrier value = case value of
@@ -453,15 +516,15 @@ module Cinch.Stage where
   scope-with-template :: List Decl -> ExpandScope -> ExpandScope
   scope-with-template declarations scope = ExpandScope (scope.site) declarations
 
-  expand-clause :: CheckedProgram -> String -> ExpandScope -> Expr -> Nat -> Result (List Diagnostic) (Expr, Nat)
+  expand-clause :: CheckedStage -> String -> ExpandScope -> Expr -> Nat -> Result (List Diagnostic) (Expr, Nat)
   expand-clause checked owner scope body fuel = case body of
     ESplice site expression -> expand-code checked owner scope site expression fuel
     other -> walk-children (expand-clause checked owner scope) body fuel
 
-  expand-code :: CheckedProgram -> String -> ExpandScope -> Span -> Expr -> Nat -> Result (List Diagnostic) (Expr, Nat)
+  expand-code :: CheckedStage -> String -> ExpandScope -> Span -> Expr -> Nat -> Result (List Diagnostic) (Expr, Nat)
   expand-code checked owner scope site expression fuel = code-application checked owner scope site expression expression [] fuel
 
-  code-application :: CheckedProgram -> String -> ExpandScope -> Span -> Expr -> Expr -> List Expr -> Nat -> Result (List Diagnostic) (Expr, Nat)
+  code-application :: CheckedStage -> String -> ExpandScope -> Span -> Expr -> Expr -> List Expr -> Nat -> Result (List Diagnostic) (Expr, Nat)
   code-application checked owner scope site original expression args fuel = if fuel == 0 || fuel > macro-budget then stage-error site "compile-time quotation exhausted its work budget" else case expression of
     EApp at function argument -> code-application checked owner scope site original function (argument : args) (fuel - 1)
     EQuote at body -> (case args of [] -> expand-clause checked owner scope body (fuel - 1); other -> stage-error site "a quotation does not take arguments")
@@ -480,7 +543,7 @@ module Cinch.Stage where
   -- A Code operand is a suspended runtime expression. The checked thunk
   -- preserves its caller's bindings, validates even unused operands and
   -- executes only at the splice sites that the quotation actually reaches.
-  apply-code-template :: CheckedProgram -> String -> ExpandScope -> String -> Span -> List Pat -> TypeExpr -> List Expr -> List (String, String) -> Expr -> Nat -> Result (List Diagnostic) (Expr, Nat)
+  apply-code-template :: CheckedStage -> String -> ExpandScope -> String -> Span -> List Pat -> TypeExpr -> List Expr -> List (String, String) -> Expr -> Nat -> Result (List Diagnostic) (Expr, Nat)
   apply-code-template checked owner scope home site parameters ty arguments names body fuel = case (parameters, arguments, ty) of
     ([], [], result) -> (case code-carrier result of
       Some carrier -> (case template-holes checked home (defining-scope home scope) names body fuel of
@@ -520,7 +583,7 @@ module Cinch.Stage where
     EApp site (EVar at name) (EUnit arg) | (key == name) -> Ok (operand, True)
     other -> walk-children (inline-code-reference key operand) term used
 
-  template-holes :: CheckedProgram -> String -> ExpandScope -> List (String, String) -> Expr -> Nat -> Result (List Diagnostic) (Expr, Nat)
+  template-holes :: CheckedStage -> String -> ExpandScope -> List (String, String) -> Expr -> Nat -> Result (List Diagnostic) (Expr, Nat)
   template-holes checked home scope names term fuel = case term of
     ESplice site (EVar at name) -> (case code-operand name names of
       Some key -> Ok (EApp site (EVar site key) (EUnit site), fuel)
@@ -536,7 +599,7 @@ module Cinch.Stage where
 
   -- A splice whose expression is a stage computation: evaluate it and reify
   -- the code it produced.
-  splice-value :: using (seq :: ResultSequencing (List Diagnostic)) => CheckedProgram -> String -> Span -> Expr -> Nat -> Result (List Diagnostic) (Expr, Nat)
+  splice-value :: using (seq :: ResultSequencing (List Diagnostic)) => CheckedStage -> String -> Span -> Expr -> Nat -> Result (List Diagnostic) (Expr, Nat)
   splice-value checked owner site expression fuel = do
     carrier <- quotation site expression
     evaluated <- evaluate-probe checked owner site fuel
@@ -547,7 +610,7 @@ module Cinch.Stage where
       (StageCode template, remaining) -> Ok (template.body, remaining)
       other -> stage-error site "splice did not produce checked code"
 
-  expand-clauses :: using (seq :: ResultSequencing (List Diagnostic)) => CheckedProgram -> String -> ExpandScope -> List (List Pat, Expr) -> Nat -> Result (List Diagnostic) (List (List Pat, Expr), Nat)
+  expand-clauses :: using (seq :: ResultSequencing (List Diagnostic)) => CheckedStage -> String -> ExpandScope -> List (List Pat, Expr) -> Nat -> Result (List Diagnostic) (List (List Pat, Expr), Nat)
   expand-clauses checked owner scope clauses fuel = case clauses of
     [] -> Ok ([], fuel)
     (patterns, body) : rest -> do
@@ -558,7 +621,7 @@ module Cinch.Stage where
           case rest-res of
             (more, done) -> Ok ((patterns, term) : more, done)
 
-  expand-template-declaration :: using (seq :: ResultSequencing (List Diagnostic)) => CheckedProgram -> String -> ExpandScope -> Decl -> Nat -> Result (List Diagnostic) (Decl, Nat)
+  expand-template-declaration :: using (seq :: ResultSequencing (List Diagnostic)) => CheckedStage -> String -> ExpandScope -> Decl -> Nat -> Result (List Diagnostic) (Decl, Nat)
   expand-template-declaration checked owner scope declaration fuel = case declaration of
     DFun site name body -> do
       expanded <- expand-clauses checked owner scope body fuel
@@ -566,7 +629,7 @@ module Cinch.Stage where
         (value, remaining) -> Ok (DFun site name value, remaining)
     other -> Ok (declaration, fuel)
 
-  expand-template :: using (seq :: ResultSequencing (List Diagnostic)) => CheckedProgram -> String -> ExpandScope -> Nat -> Result (List Diagnostic) (List Decl, Nat)
+  expand-template :: using (seq :: ResultSequencing (List Diagnostic)) => CheckedStage -> String -> ExpandScope -> Nat -> Result (List Diagnostic) (List Decl, Nat)
   expand-template checked owner scope fuel = case scope.template of
     [] -> Ok ([], fuel)
     first : rest -> do
@@ -577,31 +640,25 @@ module Cinch.Stage where
           case tail-res of
             (more, done) -> Ok (value : more, done)
 
-  stored-declarations :: String -> List Decl -> Option Decl
-  stored-declarations name declarations = case declarations of
-    (DStage at (DDeclarationMacro site declared [] template)) : rest | (declared == name) -> Some template
-    other : rest -> stored-declarations name rest
-    [] -> None
 
-  emit-stage-value :: using (seq :: ResultSequencing (List Diagnostic)) => CheckedProgram -> ExpandScope -> Span -> Expr -> Nat -> Result (List Diagnostic) (List Decl, Nat)
-  emit-stage-value checked scope site value fuel = case (scope.site, value) of
-    (MacroSite owner fix modules names parent, EVar at spelling) -> (case lookup-macro names owner spelling of
-      Some (home, name) -> (case hash-map-lookup home modules of
-        Some definition -> let declarations = module-decls definition in (case (stored-declarations name declarations, stage-signature name declarations) of
-          (Some template, Some (TName at carrier)) | (carrier == "Declarations") -> do
-            let destination = defining-scope home scope
-            exp-res <- expand-template checked home (scope-with-template (decls-of template) destination) fuel
+  emit-stage-value :: using (seq :: ResultSequencing (List Diagnostic)) => CheckedStage -> ExpandScope -> Span -> Expr -> Nat -> Result (List Diagnostic) (List Decl, Nat)
+  emit-stage-value checked scope site value fuel = case scope.site of
+    MacroSite owner fix modules names parent -> do
+      evaluated <- evaluate-probe checked owner site fuel
+      case evaluated of
+        (StageDeclarations quoted, remaining) -> case quoted.producer of
+          QuotedDeclarations template -> do
+            let destination = defining-scope (quoted.home) scope
+            exp-res <- expand-template checked (quoted.home) (scope-with-template (decls-of template) destination) remaining
             case exp-res of
-              (expanded, remaining) -> do
-                fill-res <- fill-declarations destination.site fix (MacroOperands [] []) expanded remaining
+              (expanded, after) -> do
+                fill-res <- fill-declarations destination.site fix (MacroOperands [] []) expanded after
                 case fill-res of
-                  (filled, done) -> Ok ([DGeneratedGroup site home (home <> "." <> name) (decl-spine (decl-span template) filled)], done)
-          other -> stage-error site "emit requires a stage value of type Declarations")
-        None -> stage-error site "stage declaration module is unavailable")
-      None -> stage-error site "stage declaration value is not in scope")
-    other -> stage-error site "emit requires a stage value of type Declarations"
+                  (filled, done) -> Ok ([DGeneratedGroup site (quoted.home) (quoted.home <> "." <> quoted.origin) (decl-spine (decl-span template) filled)], done)
+          other -> stage-error site "emit requires an authenticated declaration quotation"
+        other -> stage-error site "emit requires a stage value of type Declarations"
 
-  expand-action :: using (seq :: ResultSequencing (List Diagnostic)) => MacroSite -> CheckedProgram -> String -> ExpandScope -> Decl -> Nat -> Result (List Diagnostic) (List Decl, Nat)
+  expand-action :: using (seq :: ResultSequencing (List Diagnostic)) => MacroSite -> CheckedStage -> String -> ExpandScope -> Decl -> Nat -> Result (List Diagnostic) (List Decl, Nat)
   expand-action context checked owner scope action fuel = case action of
     DStageLet site group -> do
       evaluated <- evaluate-probe checked owner site fuel
@@ -621,7 +678,7 @@ module Cinch.Stage where
         other -> stage-error site "checked generator branch did not produce Bool"
     other -> stage-error (decl-span action) "invalid compile-time generator action"
 
-  expand-actions :: using (seq :: ResultSequencing (List Diagnostic)) => MacroSite -> CheckedProgram -> String -> ExpandScope -> List Decl -> Nat -> Result (List Diagnostic) (List Decl, Nat)
+  expand-actions :: using (seq :: ResultSequencing (List Diagnostic)) => MacroSite -> CheckedStage -> String -> ExpandScope -> List Decl -> Nat -> Result (List Diagnostic) (List Decl, Nat)
   expand-actions context checked owner scope actions fuel = case actions of
     [] -> Ok ([], fuel)
     first : rest -> do
@@ -642,7 +699,7 @@ module Cinch.Stage where
   -- signature would name a value that never exists, so the signature goes with
   -- it. The template is read from the checked surface at each splice that
   -- names it, which is why nothing has to survive here.
-  expand-declaration :: Option CheckedProgram -> MacroSite -> String -> List Decl -> Decl -> Nat -> Result (List Diagnostic) (List Decl, Nat)
+  expand-declaration :: Option CheckedStage -> MacroSite -> String -> List Decl -> Decl -> Nat -> Result (List Diagnostic) (List Decl, Nat)
   expand-declaration evaluator site-context owner module-decls declaration fuel = case declaration of
     DDeclarationMacro site name patterns template -> Ok ([DMacroBinding site name], fuel)
     DMacro site (DFun at name clauses) -> Ok ([DMacroBinding site name], fuel)
@@ -695,65 +752,6 @@ module Cinch.Stage where
     EMacroCall site path tokens -> expand-call site-context site path tokens fuel
     other -> walk-children (expand-term site-context) e fuel
 
-  walk-children :: forall s. (Expr -> s -> Result (List Diagnostic) (Expr, s)) -> Expr -> s -> Result (List Diagnostic) (Expr, s)
-  walk-children visit e state = case e of
-    ESplice s operand -> walk-one visit (ESplice s) operand state
-    EFamilyCon s fallback candidate args -> walk-one visit (EFamilyCon s fallback candidate) args state
-    ECon s name args -> walk-one visit (ECon s name) args state
-    ERecord s name fields -> walk-one visit (ERecord s name) fields state
-    EProject s value name -> walk-one visit (\x -> EProject s x name) value state
-    ETuple s xs -> walk-one visit (ETuple s) xs state
-    EList s xs -> walk-one visit (EList s) xs state
-    ERange s xs -> walk-one visit (ERange s) xs state
-    EMap s xs -> walk-one visit (EMap s) xs state
-    ENeg s x -> walk-one visit (ENeg s) x state
-    ELam s ps body -> walk-one visit (ELam s ps) body state
-    ELetScope s body -> walk-one visit (ELetScope s) body state
-    ELocalSignature s name ty rest -> walk-one visit (ELocalSignature s name ty) rest state
-    EForget s atoms x -> walk-one visit (\y -> EForget s atoms y) x state
-    EAnn s x ty -> walk-one visit (\y -> EAnn s y ty) x state
-    EForall s vs body -> walk-one visit (EForall s vs) body state
-    EUsing s bounds body -> walk-one visit (EUsing s bounds) body state
-    EBind s name rhs -> walk-one visit (EBind s name) rhs state
-    EDoLet s simple stmts -> walk-one visit (EDoLet s simple) stmts state
-    EDo s stmts -> walk-one visit (EDo s) stmts state
-    EHandler s label clauses -> walk-one visit (EHandler s label) clauses state
-    EQuote s body -> walk-one visit (EQuote s) body state
-    ESupplied s f a -> walk-two visit (\x y -> ESupplied s x y) f a state
-    EApp s f a -> walk-two visit (\x y -> EApp s x y) f a state
-    EBin s op l r -> walk-two visit (\x y -> EBin s op x y) l r state
-    ERecordField s label value rest -> walk-two visit (\x y -> ERecordField s label x y) value rest state
-    ELocalStrict s p value rest -> walk-two visit (\x y -> ELocalStrict s p x y) value rest state
-    ELocalMemo s name value rest -> walk-two visit (\x y -> ELocalMemo s name x y) value rest state
-    EGuarded s guard body -> walk-two visit (\x y -> EGuarded s x y) guard body state
-    EHandle s body h -> walk-two visit (\x y -> EHandle s x y) body h state
-    EHandlerClause s name pats continuation body rest -> walk-two visit (\x y -> EHandlerClause s name pats continuation x y) body rest state
-    EWith s bs body -> walk-two visit (\x y -> EWith s x y) bs body state
-    EArg s x rest -> walk-two visit (\x y -> EArg s x y) x rest state
-    EBinding s name rhs rest -> walk-two visit (\x y -> EBinding s name x y) rhs rest state
-    EAlt s p body rest -> walk-two visit (\x y -> EAlt s p x y) body rest state
-    ECase s scrut alts -> walk-two visit (\x y -> ECase s x y) scrut alts state
-    ELocalGroup s bs body -> walk-two visit (\x y -> ELocalGroup s x y) bs body state
-    ELetRec s bs body -> walk-two visit (\x y -> ELetRec s x y) bs body state
-    ELet s bs body -> walk-two visit (\x y -> ELet s x y) bs body state
-    EIf s c t f -> case visit c state of
-      Err errors -> Err errors
-      Ok (expanded-c, a) -> case visit t a of
-        Err errors -> Err errors
-        Ok (expanded-t, b) -> case visit f b of
-          Err errors -> Err errors
-          Ok (expanded-f, after) -> Ok (EIf s expanded-c expanded-t expanded-f, after)
-    other -> Ok (e, state)
-
-  walk-one :: forall s. (Expr -> s -> Result (List Diagnostic) (Expr, s)) -> (Expr -> Expr) -> Expr -> s -> Result (List Diagnostic) (Expr, s)
-  walk-one visit build first state = case visit first state of
-    Err errors -> Err errors
-    Ok (expanded, next) -> Ok (build expanded, next)
-
-  walk-two :: forall s. (Expr -> s -> Result (List Diagnostic) (Expr, s)) -> (Expr -> Expr -> Expr) -> Expr -> Expr -> s -> Result (List Diagnostic) (Expr, s)
-  walk-two visit build first second state = case visit first state of
-    Err errors -> Err errors
-    Ok (left, next) -> walk-one visit (build left) second next
 
   -- One invocation: bind the token tree's groups to the macro's parameters,
   -- rename the template's own binders apart, fill its splices with the
@@ -929,13 +927,14 @@ module Cinch.Stage where
     DData site name params constructors -> Ok (declaration, fuel)
     DRecord site name params fields -> Ok (declaration, fuel)
     DEffect site name params operations -> Ok (declaration, fuel)
+    DRefine site name params binder predicate -> Ok (declaration, fuel)
     other -> expand-error (decl-span declaration) (if generated-phase-declaration declaration then "a generator cannot emit `generate`, `stage` or `macro`" else "unsupported declaration in a quoted group")
 
   fill-declared-clauses :: MacroSite -> List (String, Fix) -> MacroOperands -> List (List Pat, Expr) -> Nat -> Result (List Diagnostic) (List (List Pat, Expr), Nat)
   fill-declared-clauses scope fix operands clauses fuel = if fuel > macro-budget then expand-error (Span 0 0 1 1) "macro expansion exhausted its work budget" else case clauses of
     [] -> Ok ([], fuel)
     (patterns, rhs) : rest -> let site = expr-span rhs in
-      (case hygienic-term (ELam site patterns rhs) (macro-budget - fuel) of
+      (case hygienic-term-with (macro-call-roles scope) fix (ELam site patterns rhs) (macro-budget - fuel) of
         (ELam at ps body, serial) -> if serial > macro-budget then expand-error site "macro expansion exhausted its work budget" else (case fill-declaration-term scope operands fix (macro-budget - serial) body of
           Err errors -> Err errors
           Ok filled -> case expand-term scope filled (macro-budget - serial) of
@@ -963,7 +962,7 @@ module Cinch.Stage where
   --   a name anywhere in the module. A suffix would answer a different
   --   question and miss a declaration the walk has already passed.
   --   `declarations` is only the walk's remaining work.
-  expand-declarations :: Option CheckedProgram -> MacroSite -> String -> List Decl -> List Decl -> Nat -> Result (List Diagnostic) (List Decl, List String, Nat)
+  expand-declarations :: Option CheckedStage -> MacroSite -> String -> List Decl -> List Decl -> Nat -> Result (List Diagnostic) (List Decl, List String, Nat)
   expand-declarations evaluator site-context owner module-decls declarations fuel = case declarations of
     [] -> Ok ([], [], fuel)
     first : rest -> case expand-declaration evaluator site-context owner module-decls first fuel of
@@ -1109,15 +1108,16 @@ module Cinch.Stage where
     let declarations = module-decls current in
     if not (stage-work declarations) then Ok (current, [], fuel) else
       let owner = current.name in
+      let quotations = declaration-templates headers names (program.modules) in
       let finish = \evaluator -> case expand-declarations evaluator (MacroSite owner (indexed-module-scope-fixes owner headers []) headers names RootCall) owner declarations declarations fuel of
             Err errors -> Err errors
             Ok (body, emitted, remaining) -> let site = current.span in Ok (Module site owner (decl-spine site body), emitted, remaining) in
       if not (needs-stage-check declarations) then finish None else let modules = program.modules in case stage-modules owner (source-import-closure owner modules) modules of
         Err errors -> Err errors
-        Ok modules -> let site = program.span in case resolve (Program site ((quotation-scope site) : modules)) of
+        Ok modules -> let site = program.span in case resolve (Program site ((quotation-scope site quotations) : modules)) of
           (resolved, []) -> case check-and-retain resolved of
             Err errors -> Err errors
-            Ok checked -> finish (Some checked)
+            Ok checked -> finish (Some (CheckedStage checked quotations))
           (resolved, errors) -> (case staged-cycle (stage-dependency-graph owner declarations) of
             [] -> Err errors
             cycle -> Err cycle)
@@ -1163,10 +1163,75 @@ module Cinch.Stage where
       None -> declaration)
     other -> declaration
 
+  stage-type :: TypeExpr -> TypeExpr
+  stage-type = rename-type-references [("Declarations", stage-declaration-type-name), ("Name", stage-name-type-name)]
+
+  stage-operation :: List Decl -> String -> Option String
+  stage-operation declarations spelling =
+    if spelling == "sym-to-name" then Some stage-name-operation
+    else if spelling == "Syntax.renameDeclarations" then Some stage-rename-operation
+    else stage-import-operation declarations spelling
+
+  stage-import-operation :: List Decl -> String -> Option String
+  stage-import-operation declarations spelling = case declarations of
+    [] -> None
+    (DImport at "Syntax" qualifiers alias members hidden args) : rest ->
+      let prefix = case alias of Some name -> name; None -> "Syntax" in
+      if spelling == prefix <> ".renameDeclarations" then Some stage-rename-operation
+      else case foldr (\entry found -> case entry of
+        ("renameDeclarations", alias) -> let local = case alias of Some name -> name; None -> "renameDeclarations" in
+          if spelling == local then Some stage-rename-operation else found
+        other -> found) None members of
+          Some operation -> Some operation
+          None -> stage-import-operation rest spelling
+    other : rest -> stage-import-operation rest spelling
+
+  lower-stage-term :: (String -> Bool) -> List Decl -> List String -> Expr -> Expr
+  lower-stage-term available declarations bound term = case term of
+    EVar at name | not (runtime-value-name name bound) && available name -> (case stage-operation declarations name of
+      Some operation -> EVar at operation
+      None -> term)
+    ELam at patterns body -> ELam at patterns (lower-stage-term available declarations (pattern-names-of patterns <> bound) body)
+    ELet at bindings body -> lower-stage-bindings available declarations bound at bindings body False
+    ELocalGroup at bindings body -> lower-stage-bindings available declarations bound at bindings body True
+    ELetRec at bindings body -> let names = map (\entry -> case entry of (name, rhs) -> name) (bindings-of bindings) <> bound in
+      case lower-stage-children available declarations names term of Ok (lowered, unit) -> lowered; Err errors -> term
+    other -> case lower-stage-children available declarations bound term of Ok (lowered, unit) -> lowered; Err errors -> term
+
+  lower-stage-children :: (String -> Bool) -> List Decl -> List String -> Expr -> Result (List Diagnostic) (Expr, Unit)
+  lower-stage-children available declarations bound term =
+    walk-children (\child unit -> Ok (lower-stage-term available declarations bound child, ())) term ()
+
+  lower-stage-bindings :: (String -> Bool) -> List Decl -> List String -> Span -> Expr -> Expr -> Bool -> Expr
+  lower-stage-bindings available declarations bound site bindings body grouped =
+    let names = map (\entry -> case entry of (name, rhs) -> name) (bindings-of bindings) <> bound in
+    let lowered = map (\entry -> case entry of (name, rhs) -> (name, lower-stage-term available declarations names rhs)) (bindings-of bindings) in
+    let result = lower-stage-term available declarations names body in
+    if grouped then ELocalGroup site (binding-spine site lowered) result else ELet site (binding-spine site lowered) result
+
+  lower-stage-action :: (String -> Bool) -> List Decl -> Decl -> Decl
+  lower-stage-action available declarations action = case action of
+    DDecl at first rest -> DDecl at (lower-stage-action available declarations first) (lower-stage-action available declarations rest)
+    DStageEmitValue at value -> DStageEmitValue at (lower-stage-term available declarations [] value)
+    DStageBranch at condition yes no -> DStageBranch at (lower-stage-term available declarations [] condition)
+      (lower-stage-action available declarations yes) (lower-stage-action available declarations no)
+    DStageLet at bindings -> DStageLet at (lower-stage-term available declarations [] bindings)
+    other -> action
+
+  lower-stage-declaration :: (String -> Bool) -> List Decl -> Decl -> Decl
+  lower-stage-declaration available declarations declaration = case declaration of
+    DStage at (DSig site name ty) -> DStage at (DSig site name (stage-type ty))
+    DStage at (DFun site name clauses) -> DStage at (DFun site name (map (\entry -> case entry of
+      (patterns, body) -> (patterns, lower-stage-term available declarations (pattern-names-of patterns) body)) clauses))
+    DGenerate at actions -> DGenerate at (lower-stage-action available declarations actions)
+    other -> declaration
+
   prepare-stage-module :: MacroNamespaces -> Module -> Module
   prepare-stage-module names m = let declarations = module-decls m in
     if not (needs-stage-check declarations) then m else let home = m.name in
-      let site = m.span in Module site home (decl-spine site (map (prepare-stage-code home (stage-operation-available names home) declarations) declarations))
+      let available = stage-operation-available names home in
+      let site = m.span in Module site home (decl-spine site (map (\declaration ->
+        lower-stage-declaration available declarations (prepare-stage-code home available declarations declaration)) declarations))
 
   expand-stages-with :: (Program -> (Program, List Diagnostic)) -> (Unit -> List Module) -> Program -> Result (List Diagnostic) Program
   expand-stages-with resolve import-headers program = case expand-stages-with-report resolve import-headers program of

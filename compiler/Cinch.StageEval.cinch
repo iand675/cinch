@@ -6,9 +6,12 @@ module Cinch.StageEval where
   import Cinch.Guarded (guarded-reading)
   import Cinch.Proof (Arithmetic, AInteger)
   import Cinch.Instance (CoreInstance, find-instance, field-at)
-  import Cinch.Nominal (stage-quotation-module, global-stage-str-nat)
+  import Cinch.Nominal (stage-quotation-module, global-stage-str-nat, global-stage-name-operation, global-stage-rename-operation)
   import Text.Scan (string-strip)
   import Cinch.Ast (Expr, Decl, DInterface)
+  import Cinch.Expand (DeclarationProducer, QuotedDeclarations, rename-quoted-declarations)
+  import Cinch.Parse (Fix)
+  import Algebra.Semigroup
   import Cinch.Builtin (scalar-intrinsic)
   import Cinch.Load (contract-intrinsic)
   import Cinch.ExportType (export-global)
@@ -26,12 +29,24 @@ module Cinch.StageEval where
   export StageMachine, StageConversion, StageCallable, StageNominal, StageField, StageFieldsEnd
   export StageTemplate
   export stage-quotation-constructor
+  export StageDeclarationTemplate, StageDeclarations, StageName, StageSymbol, evaluate-stage-with-declarations
 
   -- The synthesized stage module and its constructor names come from
   -- Cinch.Nominal, which owns the one code identity both `Code` and
   -- `#StageCode` resolve to.
   stage-quotation-constructor :: String
   stage-quotation-constructor = "#stage-value"
+
+  -- The registry is built only from the actual source quotation and checked
+  -- private constructor which represents it. Its syntax never becomes a
+  -- public constructor argument or a serialized AST.
+  record StageDeclarationTemplate where
+    symbol :: String
+    home :: String
+    origin :: String
+    producer :: DeclarationProducer
+    fix :: List (String, Fix)
+    roles :: List (String, List String)
 
   -- One quotation's template. The carrier is the `t` of its `Code t`; the
   -- body is the resolved expression whose splice sites the expander fills
@@ -61,6 +76,9 @@ module Cinch.StageEval where
     -- re-checks it where the code lands, exactly as the seed retains its
     -- template beside the reified body.
     StageCode :: StageTemplate -> StageValue
+    StageSymbol :: String -> StageValue
+    StageName :: String -> StageValue
+    StageDeclarations :: StageDeclarationTemplate -> StageValue
 
   record StageEnvironment where
     definitions :: List CoreDefinition
@@ -68,6 +86,7 @@ module Cinch.StageEval where
     scope :: ProofScope
     instances :: List CoreInstance
     self :: Option (String, CoreInstance)
+    quotations :: List StageDeclarationTemplate
 
   data StageMatch where
     Match :: List (Nat, StageValue) -> StageMatch
@@ -90,11 +109,14 @@ module Cinch.StageEval where
       Err message -> exported-definition name rest
 
   evaluate-stage :: CheckedProgram -> Span -> String -> Nat -> Result (List Diagnostic) (StageValue, Nat)
-  evaluate-stage checked site name fuel = let typed = checked.elaboration in
+  evaluate-stage checked site name fuel = evaluate-stage-with-declarations checked [] site name fuel
+
+  evaluate-stage-with-declarations :: CheckedProgram -> List StageDeclarationTemplate -> Span -> String -> Nat -> Result (List Diagnostic) (StageValue, Nat)
+  evaluate-stage-with-declarations checked quotations site name fuel = let typed = checked.elaboration in
     let definitions = elaboration-core typed in
     let scope = elaboration-method-scope typed in
     case exported-definition name definitions of
-      Some definition -> evaluate-definition (StageEnvironment definitions (elaboration-declarations typed) scope (elaboration-instances typed) None) site definition [] fuel
+      Some definition -> evaluate-definition (StageEnvironment definitions (elaboration-declarations typed) scope (elaboration-instances typed) None quotations) site definition [] fuel
       None -> stage-error site (string-concat "missing checked compile-time definition: " name)
 
   match-stage-pattern :: CorePattern -> StageValue -> List (Nat, StageValue) -> StageMatch
@@ -163,6 +185,8 @@ module Cinch.StageEval where
 
   evaluate-use :: StageEnvironment -> Span -> UType -> String -> String -> List StageValue -> Nat -> Result (List Diagnostic) (StageValue, Nat)
   evaluate-use definitions site ty name role values fuel =
+    if role == "external" && private-stage-operation name then evaluate-stage-operation site ty name values fuel
+    else
     if role == "intrinsic" || role == "foreign" then
       (case (if role == "intrinsic" then conversion-shape name else None) of
         Some (source, result) -> apply-conversion site source result values fuel
@@ -175,14 +199,14 @@ module Cinch.StageEval where
       other -> stage-error site "`strNat` requires one string")
     else if role == "constructor" then
       (if list-length values < scheme-arity (mono ty) then Ok (StageCallable name role ty (stage-fields values), fuel)
-       else evaluate-constructor site ty name values fuel)
+       else evaluate-constructor definitions site ty name values fuel)
     else case definition-for name (definitions.definitions) of
       Some definition -> (case definition.clauses of
         (CoreClause at patterns body) : rest | list-length values < list-length patterns ->
           Ok (StageCallable name role ty (stage-fields values), fuel)
         other -> evaluate-definition definitions site definition values fuel)
       None -> case (definitions, export-global name) of
-        (StageEnvironment core declarations scope instances self, Ok identity) | (role == "external") ->
+        (StageEnvironment core declarations scope instances self quotations, Ok identity) | (role == "external") ->
           (case imported-conversion identity declarations of
             Some (source, result) -> apply-conversion site source result values fuel
             None -> stage-error site (string-concat "definition is not available at compile time: " name))
@@ -214,6 +238,33 @@ module Cinch.StageEval where
       None -> imported-conversion identity rest)
     other : rest -> imported-conversion identity rest
 
+  private-stage-operation :: String -> Bool
+  private-stage-operation name = name == global-stage-name-operation || name == global-stage-rename-operation
+
+  declaration-roles :: List (String, List String) -> String -> Option (List String)
+  declaration-roles roles name = case roles of
+    [] -> None
+    (path, sorts) : rest -> if path == name then Some sorts else declaration-roles rest name
+
+  evaluate-stage-operation :: Span -> UType -> String -> List StageValue -> Nat -> Result (List Diagnostic) (StageValue, Nat)
+  evaluate-stage-operation site ty name values fuel =
+    if list-length values < scheme-arity (mono ty) then Ok (StageCallable name "external" ty (stage-fields values), fuel)
+    else case values of
+      [StageSymbol spelling] | (name == global-stage-name-operation) ->
+        Ok (StageName spelling, fuel)
+      [StageName source, StageName replacement, StageDeclarations quoted] | (name == global-stage-rename-operation) ->
+        (case quoted.producer of
+          QuotedDeclarations template -> (case rename-quoted-declarations (declaration-roles (quoted.roles)) (quoted.fix) site source replacement template of
+            Err errors -> Err errors
+            Ok renamed -> Ok (StageDeclarations (StageDeclarationTemplate (quoted.symbol) (quoted.home) (quoted.origin) (QuotedDeclarations renamed) (quoted.fix) (quoted.roles)), fuel))
+          other -> stage-error site "a declaration value has no authenticated quotation")
+      other -> stage-error site "invalid checked structural syntax operands"
+
+  declaration-for :: String -> List StageDeclarationTemplate -> Option StageDeclarationTemplate
+  declaration-for identity quotations = case quotations of
+    [] -> None
+    first : rest -> if identity == first.symbol then Some first else declaration-for identity rest
+
   stage-fields :: List StageValue -> StageValue
   stage-fields values = case values of
     [] -> StageFieldsEnd
@@ -224,15 +275,22 @@ module Cinch.StageEval where
     StageField first rest -> first : (prepend-stage-fields rest values)
     other -> values
 
-  evaluate-constructor :: Span -> UType -> String -> List StageValue -> Nat -> Result (List Diagnostic) (StageValue, Nat)
-  evaluate-constructor site ty name values fuel =
+  evaluate-constructor :: StageEnvironment -> Span -> UType -> String -> List StageValue -> Nat -> Result (List Diagnostic) (StageValue, Nat)
+  evaluate-constructor definitions site ty name values fuel =
     if not (scheme-arity (mono ty) == list-length values) then stage-error site "unsaturated compile-time constructor"
-    else case (ty, values) of
-      (UCon carrier KType, []) | (carrier == "Bool") && (name == "True" || name == "False") -> Ok (StageBoolean (name == "True"), fuel)
-      (other, [value]) -> (case export-global name of
-        Ok identity | (identity == string-concat-all [stage-quotation-module, ".", stage-quotation-constructor]) -> Ok (StageQuoted value, fuel)
-        other -> Ok (StageNominal name (stage-fields values), fuel))
-      other -> Ok (StageNominal name (stage-fields values), fuel)
+    else case (export-global name, values) of
+      (Ok identity, []) -> (case declaration-for identity (definitions.quotations) of
+        Some quoted -> Ok (StageDeclarations quoted, fuel)
+        None -> evaluate-ordinary-constructor site ty name values fuel)
+      other -> evaluate-ordinary-constructor site ty name values fuel
+
+  evaluate-ordinary-constructor :: Span -> UType -> String -> List StageValue -> Nat -> Result (List Diagnostic) (StageValue, Nat)
+  evaluate-ordinary-constructor site ty name values fuel = case (ty, values) of
+    (UCon carrier KType, []) | (carrier == "Bool") && (name == "True" || name == "False") -> Ok (StageBoolean (name == "True"), fuel)
+    (other, [value]) -> (case export-global name of
+      Ok identity | (identity == string-concat-all [stage-quotation-module, ".", stage-quotation-constructor]) -> Ok (StageQuoted value, fuel)
+      other -> Ok (StageNominal name (stage-fields values), fuel))
+    other -> Ok (StageNominal name (stage-fields values), fuel)
 
   evaluate-alternatives :: StageEnvironment -> List (Nat, StageValue) -> Span -> StageValue -> CoreTerm -> Nat -> Result (List Diagnostic) (StageValue, Nat)
   evaluate-alternatives definitions locals site value arms fuel = if fuel == 0 then stage-error site "compile-time evaluation exhausted its work budget" else
@@ -267,7 +325,7 @@ module Cinch.StageEval where
   -- Imported arithmetic is interpreted from the selected field's total body.
   evaluate-method :: StageEnvironment -> Span -> CoreTerm -> Nat -> CoreEvidence -> List CoreTerm -> List StageValue -> Nat -> Result (List Diagnostic) (StageValue, Nat)
   evaluate-method environment site method slot evidence arguments values fuel = case environment of
-    StageEnvironment core declarations scope instances self ->
+    StageEnvironment core declarations scope instances self quotations ->
       let source = (case (evidence, self) of
         (CEInstance at ty name actuals (CEArgumentsEnd end), other) -> find-instance name instances
         (CEGiven at ty name, Some (symbol, dictionary)) | (name == symbol) -> Some dictionary
@@ -275,7 +333,7 @@ module Cinch.StageEval where
       (case source of
         Some dictionary -> (case field-at slot (dictionary.fields) of
           Some field -> let definition = field.field-definition in (case definition.givens of
-            [given] -> evaluate-clauses (StageEnvironment core declarations scope instances (Some (given.symbol, dictionary)))
+            [given] -> evaluate-clauses (StageEnvironment core declarations scope instances (Some (given.symbol, dictionary)) quotations)
               site (definition.name) (definition.clauses) values fuel
             other -> stage-error site "selected compile-time method requires additional dictionary arguments")
           None -> stage-error site "selected compile-time dictionary has no method at this slot")
@@ -327,7 +385,7 @@ module Cinch.StageEval where
   -- defining expression with the actual values from this call.
   evaluate-discharged :: StageEnvironment -> List (Nat, StageValue) -> Span -> CoreTerm -> Nat -> Result (List Diagnostic) (StageValue, Nat)
   evaluate-discharged environment locals site body fuel = case environment of
-    StageEnvironment core declarations scope instances self -> (case guarded-call-spine scope body [] of
+    StageEnvironment core declarations scope instances self quotations -> (case guarded-call-spine scope body [] of
       None -> evaluate-term environment locals site body fuel
       Some (binding, arguments) -> (case evaluate-terms environment locals site arguments fuel of
         Err errors -> Err errors
@@ -348,6 +406,7 @@ module Cinch.StageEval where
         other -> stage-error at "invalid checked compile-time integer")
       CString at ty text -> Ok (StageString text, remaining)
       CUnit at ty -> Ok (StageUnit, remaining)
+      CSymbol at ty spelling -> Ok (StageSymbol spelling, remaining)
       CLocal at ty id name actuals -> case stage-local id locals of
         Some value -> Ok (value, remaining)
         None -> stage-error at "missing checked compile-time local binding"

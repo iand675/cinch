@@ -41,6 +41,7 @@ module Cinch.Infer where
   import Cinch.Dictionary (InstanceInventory, resolve-inventory-definition, resolve-inventory-term, check-instance-coherence, check-law-term-evidence, law-context-resolves)
   import Cinch.Parse (parse-scheme)
   import Cinch.Nominal (kernel-type-name, interface-global, encode-identity, resolved-entry-valid, resolved-text, resolved-nominals, qualify-resolved, qualify-refinement-predicate, resolved-measures, global-data-core-cons, global-data-core-list, global-data-core-nil, global-data-core-option, global-data-core-some, global-data-core-none, global-data-core-result, global-data-fromlist-fromlist, global-data-fromlist-fromlist-from-list, global-data-string-string, global-data-string-length, global-stage-code, global-stage-str-nat, global-algebra-arithmetic-nonzero)
+  import Cinch.Nominal (global-stage-declarations, global-stage-name, global-stage-name-operation, global-stage-rename-operation, stage-private-owner)
   import Cinch.Report (Diagnostic)
   import Cinch.Document
   import Data.List (sort-by)
@@ -5257,6 +5258,39 @@ module Cinch.Infer where
             other -> add-error sp "invalid defining foreign source scheme syntax" st)
         else add-error sp "public foreign value has no supported defining foreign declaration" st
       other -> add-error sp "public foreign value omitted its complete defining foreign type" st
+
+  -- Only the synthesized module contributes these actual local data
+  -- declarations. Loaded interfaces retain DExternal/Json descriptors instead.
+  stage-same-site :: Span -> Span -> Bool
+  stage-same-site before after = case (before, after) of
+    (Span first-start first-end first-line first-column, Span second-start second-end second-line second-column) ->
+      first-start == second-start && first-end == second-end && first-line == second-line && first-column == second-column
+  stage-local-data :: Span -> String -> List Decl -> Option (List (String, TypeExpr))
+  stage-local-data site owner declarations = case declarations of
+    [] -> None
+    DData at name parameters constructors : rest -> if name /= owner then stage-local-data site owner rest else
+      case parameters of
+        [] -> if stage-same-site site at then Some constructors else None
+        other -> None
+    other : rest -> stage-local-data site owner rest
+  stage-constructors-checked :: List (String, Kind) -> TypeContext -> List (String, TypeExpr) -> Store -> (Bool, Store)
+  stage-constructors-checked classes kinds constructors st = case constructors of
+    [] -> (True, st)
+    (name, syntax) : rest -> if not (stage-private-owner name) then (False, st) else
+      case make-scheme False classes kinds [] syntax st of
+        (sc, checked) -> if store-error-count checked /= store-error-count st || not (declaration-scheme-closed sc)
+          || not (scheme-equivalent sc (mono (UCon global-stage-declarations KType))) then (False, checked)
+          else stage-constructors-checked classes kinds rest checked
+  stage-generated-context :: Span -> Json -> List (String, Kind) -> TypeContext -> Store -> (Bool, Store)
+  stage-generated-context site metadata classes kinds st = case metadata of
+    JNull -> (case (stage-local-data site global-stage-name (context-aliases kinds), stage-local-data site global-stage-declarations (context-aliases kinds)) of
+      (Some [], Some constructors) -> (case (context-kind "Sym" kinds, context-kind global-stage-name kinds, context-kind global-stage-declarations kinds) of
+        (Some symbol-kind, Some name-kind, Some declarations-kind) ->
+          if kind-equal symbol-kind KType && kind-equal name-kind KType && kind-equal declarations-kind KType then
+            stage-constructors-checked classes kinds constructors st else (False, st)
+        other -> (False, st))
+      other -> (False, st))
+    other -> (False, st)
   -- | Register only the checked authority carried by a kernel, class, foreign, or ordinary external declaration.
   register-external :: Nat -> Span -> String -> String -> TypeExpr -> Json -> ImportedClasses -> List (String, Kind) -> TypeContext -> List CheckedBinding -> Store -> (List CheckedBinding, Store)
   register-external word-bits sp name category ty metadata rows classes kinds env st =
@@ -5267,6 +5301,18 @@ module Cinch.Infer where
         (sc, checked) -> if scheme-equivalent sc (mono (UFun (literal-type kinds "String") (primitive-type "Nat"))) then
           add-binding sp name sc "external" env checked
           else (env, add-error sp "stage decimal parser requires its String -> Nat signature" checked))
+    else if category == "stage-primitive" && (name == global-stage-name-operation || name == global-stage-rename-operation) then
+      (case stage-generated-context sp metadata classes kinds st of
+        (True, prepared) -> (case make-scheme False classes kinds [] ty prepared of
+          (sc, checked) ->
+            let name-type = UCon global-stage-name KType in
+            let declarations-type = UCon global-stage-declarations KType in
+            let expected = if name == global-stage-name-operation then UFun (primitive-type "Sym") name-type
+                  else UFun name-type (UFun name-type (UFun declarations-type declarations-type)) in
+            if store-error-count checked == store-error-count st && declaration-scheme-closed sc && scheme-equivalent sc (mono expected) then
+              add-binding sp name sc "external" env checked
+            else (env, add-error sp "private staging operation disagrees with its generated closed signature" checked))
+        (False, checked) -> (env, add-error sp "private staging operation requires its actual generated quotation descriptors" checked))
     else if category == "builtin" then register-kernel sp name metadata classes kinds env st
     else if category == "builtin-syntax" then register-decision-syntax sp name metadata env (check-kernel-cache sp name category ty classes kinds st)
     else if category == "builtin-constructor" then register-decision-constructor sp name metadata env (check-kernel-cache sp name category ty classes kinds st)
@@ -9600,23 +9646,23 @@ module Cinch.Infer where
     EApp sp f arg -> unwind-proof-app f (arg : acc)
     other -> (expr, acc)
 
-  erased-equality-type :: Span -> List CheckedBinding -> Expr -> Store -> (UType, UType, CoreTerm, Store)
-  erased-equality-type sp env expr st = case expr of
+  erased-equality-type :: List (String, Kind) -> TypeContext -> ConstructorFamilies -> List CheckedBinding -> List (String, UType) -> Span -> Expr -> Store -> (UType, UType, CoreTerm, Store)
+  erased-equality-type classes kinds families env locals sp expr st = case expr of
     EVar at name -> case lookup-binding name env of
       Some (MkErasedBinding display predicate id origin None) ->
         (case normalize st predicate of
           UCompare rel a b | rel == "Eq" -> (a, b, CProofRef at predicate id name, st)
           other -> let (a, s1) = fresh-meta (value-kind (UCon "Nat" KType)) st in
                    let (b, s2) = fresh-meta (value-kind (UCon "Nat" KType)) s1 in
-                   let (c, s3) = erased-argument sp env expr (UCompare "Eq" a b) s2 in
+                   let (c, s3) = erased-argument-checked classes kinds families env locals sp expr (UCompare "Eq" a b) s2 in
                    (normalize s3 a, normalize s3 b, c, s3))
       other -> let (a, s1) = fresh-meta (value-kind (UCon "Nat" KType)) st in
                let (b, s2) = fresh-meta (value-kind (UCon "Nat" KType)) s1 in
-               let (c, s3) = erased-argument sp env expr (UCompare "Eq" a b) s2 in
+               let (c, s3) = erased-argument-checked classes kinds families env locals sp expr (UCompare "Eq" a b) s2 in
                (normalize s3 a, normalize s3 b, c, s3)
     other -> let (a, s1) = fresh-meta (value-kind (UCon "Nat" KType)) st in
              let (b, s2) = fresh-meta (value-kind (UCon "Nat" KType)) s1 in
-             let (c, s3) = erased-argument sp env expr (UCompare "Eq" a b) s2 in
+             let (c, s3) = erased-argument-checked classes kinds families env locals sp expr (UCompare "Eq" a b) s2 in
              (normalize s3 a, normalize s3 b, c, s3)
 
   is-core-error :: CoreTerm -> Bool
@@ -10152,11 +10198,11 @@ module Cinch.Infer where
       (EVar head-at symbol, args) | (case lookup-binding symbol env of Some binding -> checked-role binding == "closed-proof"; None -> False) ->
         let (witness, checked) = proof-source-call classes kinds families env locals at symbol args st in
         (witness, unify at (core-type witness) predicate checked)
-      other -> erased-argument sp env arg predicate st
-    other -> erased-argument sp env arg predicate st
+      other -> erased-argument classes kinds families env locals sp arg predicate st
+    other -> erased-argument classes kinds families env locals sp arg predicate st
 
-  erased-argument :: Span -> List CheckedBinding -> Expr -> UType -> Store -> (CoreTerm, Store)
-  erased-argument sp env syntax expected st = case syntax of
+  erased-argument :: List (String, Kind) -> TypeContext -> ConstructorFamilies -> List CheckedBinding -> List (String, UType) -> Span -> Expr -> UType -> Store -> (CoreTerm, Store)
+  erased-argument classes kinds families env locals sp syntax expected st = case syntax of
     EVar at name -> if name == "_" then
       let s1 = snapshot-proof-goal at SiteProofHole env expected None [] GoalHole st in
       term-error at "an unknown proof hole is not evidence; a deployment profile rejects unresolved obligations" s1
@@ -10185,10 +10231,7 @@ module Cinch.Infer where
             (predicate, [], pairs, opened) ->
               (CUse sp predicate name "value" (actual-types pairs), unify sp predicate expected opened)
             other -> term-error sp "proof reference has unresolved dictionary obligations" st
-        other ->
-          let msg = "erased argument needs a scoped proof reference" in
-          let s1 = snapshot-proof-goal sp SiteProofFailure env expected None [] (GoalFailed msg) st in
-          term-error sp msg s1)
+        other -> checked-erased-expression classes kinds families env locals sp syntax expected st)
     EApp at f arg -> case unwind-proof-app syntax [] of
       (EVar head-at symbol, args) ->
         if symbol == "b.Proof.search" then (case args of
@@ -10206,7 +10249,7 @@ module Cinch.Infer where
         else if symbol == "b.sym" then (case args of
           [e] -> (case normalize st expected of
             UCompare rel a b | rel == "Eq" ->
-              let (c, s1) = erased-argument sp env e (UCompare "Eq" b a) st in
+              let (c, s1) = erased-argument-checked classes kinds families env locals sp e (UCompare "Eq" b a) st in
               (CProofComb sp (normalize s1 expected) "sym" (proof-spine1 sp c), s1)
             other -> term-error at "`sym` proves an equality `Eq a b`" st)
           other -> term-error at "`sym` expects one equality proof argument" st)
@@ -10214,67 +10257,83 @@ module Cinch.Infer where
           [e1, e2] -> (case normalize st expected of
             UCompare rel a c | rel == "Eq" ->
               let (b, s1) = fresh-meta (type-kind a) st in
-              let (c1, s2) = erased-argument sp env e1 (UCompare "Eq" a b) s1 in
-              let (c2, s3) = erased-argument sp env e2 (UCompare "Eq" (normalize s2 b) c) s2 in
+              let (c1, s2) = erased-argument-checked classes kinds families env locals sp e1 (UCompare "Eq" a b) s1 in
+              let (c2, s3) = erased-argument-checked classes kinds families env locals sp e2 (UCompare "Eq" (normalize s2 b) c) s2 in
               (CProofComb sp (normalize s3 expected) "trans" (proof-spine2 sp c1 c2), s3)
             other -> term-error at "`trans` proves an equality `Eq a c`" st)
           other -> term-error at "`trans` expects two equality proof arguments" st)
         else if symbol == "b.subst" then (case args of
           [eq-e, p-e] ->
-            let (a, b, c1, s1) = erased-equality-type sp env eq-e st in
+            let (a, b, c1, s1) = erased-equality-type classes kinds families env locals sp eq-e st in
             let p-goal = replace-utype b a (normalize s1 expected) in
-            let (c2, s2) = erased-argument sp env p-e p-goal s1 in
+            let (c2, s2) = erased-argument-checked classes kinds families env locals sp p-e p-goal s1 in
             (CProofComb sp (normalize s2 expected) "subst" (proof-spine2 sp c1 c2), s2)
           other -> term-error at "`subst` expects an equality proof and a proposition proof" st)
         else if symbol == "b.and-intro" then (case args of
           [e1, e2] -> (case normalize st expected of
             UPropAnd p q ->
-              let (c1, s1) = erased-argument sp env e1 p st in
-              let (c2, s2) = erased-argument sp env e2 (normalize s1 q) s1 in
+              let (c1, s1) = erased-argument-checked classes kinds families env locals sp e1 p st in
+              let (c2, s2) = erased-argument-checked classes kinds families env locals sp e2 (normalize s1 q) s1 in
               (CProofComb sp (normalize s2 expected) "and-intro" (proof-spine2 sp c1 c2), s2)
             other -> term-error at "`and-intro` proves a conjunction `p && q`" st)
           other -> term-error at "`and-intro` expects two proof arguments" st)
         else if symbol == "b.and-left" then (case args of
           [e] ->
             let (q, s1) = fresh-meta KProp st in
-            let (c, s2) = erased-argument sp env e (UPropAnd (normalize s1 expected) q) s1 in
+            let (c, s2) = erased-argument-checked classes kinds families env locals sp e (UPropAnd (normalize s1 expected) q) s1 in
             (CProofComb sp (normalize s2 expected) "and-left" (proof-spine1 sp c), s2)
           other -> term-error at "`and-left` expects one conjunction proof argument" st)
         else if symbol == "b.and-right" then (case args of
           [e] ->
             let (p, s1) = fresh-meta KProp st in
-            let (c, s2) = erased-argument sp env e (UPropAnd p (normalize s1 expected)) s1 in
+            let (c, s2) = erased-argument-checked classes kinds families env locals sp e (UPropAnd p (normalize s1 expected)) s1 in
             (CProofComb sp (normalize s2 expected) "and-right" (proof-spine1 sp c), s2)
           other -> term-error at "`and-right` expects one conjunction proof argument" st)
         else if symbol == "b.or-left" then (case args of
           [e] -> (case normalize st expected of
             UPropOr p q ->
-              let (c, s1) = erased-argument sp env e p st in
+              let (c, s1) = erased-argument-checked classes kinds families env locals sp e p st in
               (CProofComb sp (normalize s1 expected) "or-left" (proof-spine1 sp c), s1)
             other -> term-error at "`or-left` proves a disjunction `p || q`" st)
           other -> term-error at "`or-left` expects one proof argument" st)
         else if symbol == "b.or-right" then (case args of
           [e] -> (case normalize st expected of
             UPropOr p q ->
-              let (c, s1) = erased-argument sp env e q st in
+              let (c, s1) = erased-argument-checked classes kinds families env locals sp e q st in
               (CProofComb sp (normalize s1 expected) "or-right" (proof-spine1 sp c), s1)
             other -> term-error at "`or-right` proves a disjunction `p || q`" st)
           other -> term-error at "`or-right` expects one proof argument" st)
         else if symbol == "b.absurd" then (case args of
           [e] ->
-            let (c, s1) = erased-argument sp env e (UPropLit False) st in
+            let (c, s1) = erased-argument-checked classes kinds families env locals sp e (UPropLit False) st in
             (CProofComb sp (normalize s1 expected) "absurd" (proof-spine1 sp c), s1)
           other -> term-error at "`absurd` expects one `False` proof argument" st)
         else if symbol == "b.contradict" then (case args of
           [ep, enp] ->
             let (p, s1) = fresh-meta KProp st in
-            let (c1, s2) = erased-argument sp env ep p s1 in
-            let (c2, s3) = erased-argument sp env enp (UPropNot (normalize s2 p)) s2 in
+            let (c1, s2) = erased-argument-checked classes kinds families env locals sp ep p s1 in
+            let (c2, s3) = erased-argument-checked classes kinds families env locals sp enp (UPropNot (normalize s2 p)) s2 in
             (CProofComb sp (normalize s3 expected) "contradict" (proof-spine2 sp c1 c2), s3)
           other -> term-error at "`contradict` expects two proof arguments `p` and `Not p`" st)
-        else term-error sp "erased argument needs a scoped total proof term" st
-      other -> term-error sp "erased argument needs a scoped total proof term" st
-    other -> term-error sp "erased argument needs a scoped total proof term" st
+        else checked-erased-expression classes kinds families env locals sp syntax expected st
+      other -> checked-erased-expression classes kinds families env locals sp syntax expected st
+    other -> checked-erased-expression classes kinds families env locals sp syntax expected st
+
+  -- Ordinary typing and purity do not establish termination. The scoped
+  -- kernel independently checks every strict operand and the actual selected
+  -- callee bodies before replaying their proposition.
+  checked-erased-expression :: List (String, Kind) -> TypeContext -> ConstructorFamilies -> List CheckedBinding -> List (String, UType) -> Span -> Expr -> UType -> Store -> (CoreTerm, Store)
+  checked-erased-expression classes kinds families env locals sp syntax expected st =
+    let before = store-error-count st in
+    let (value, checked) = check classes kinds families env locals syntax expected st in
+    let pure = include-effects sp (core-effects value) (URow UEnd) checked in
+    if store-error-count pure > before then (value, pure) else
+      let term = normalize-term-types pure value in
+      let predicate = normalize pure expected in
+      let gamma = proof-context env pure in
+      let facts = proof-facts env in
+      if erasable-value-argument term && scoped-erased-witness gamma facts predicate term then (term, pure)
+      else term-error sp "erased proof expression failed strict totality or scoped Core replay" pure
   -- A proof body in goal position. The proof forms are the ones an erased
   -- argument already accepts (`refl`, a scoped evidence name, a tactic
   -- search, or a kernel proof combinator); everything else returns None so
@@ -10378,7 +10437,7 @@ module Cinch.Infer where
         let (witness, checked) = proof-source-call classes kinds families env locals at symbol args st in
         Some (witness, unify at (core-type witness) goal checked)
       (EVar head-at symbol, args) | proof-combinator-symbol symbol ->
-        Some (erased-argument at env expr goal st)
+        Some (erased-argument classes kinds families env locals at expr goal st)
       other -> None
     other -> None
   tactic-steps-valid :: List String -> Bool

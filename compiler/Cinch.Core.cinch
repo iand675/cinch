@@ -5288,10 +5288,64 @@ module Cinch.Core where
   scoped-erased-witness-in :: List PromotedFn -> ProofScope -> List Proposition -> UType -> CoreTerm -> Bool
   scoped-erased-witness-in proms gamma facts expected witness = scoped-erased-witness-lemmas proms [] gamma facts expected witness
 
+  -- Termination of runtime operands is distinct from proposition replay.
+  -- The selected named callee is independently audited by theorem replay.
+  core-proof-actual-argument-total :: ProofScope -> List Proposition -> CoreTerm -> Bool
+  core-proof-actual-argument-total gamma facts term =
+    if kind-equal (type-kind (core-type term)) KProp then
+      scoped-erased-witness gamma facts (core-type term) term
+    else if scheme-concludes-prop (mono (core-type term)) then
+      erasable-value-argument term && (case term of
+        CLambda sp ty pattern body -> False
+        other -> core-proof-actual-reference-total gamma facts term)
+    else core-proof-runtime-total gamma facts term
+  core-proof-actual-reference-total :: ProofScope -> List Proposition -> CoreTerm -> Bool
+  core-proof-actual-reference-total gamma facts term = case core-proof-spine term [] of
+    (CUse sp ty name role actuals, arguments) ->
+      role == "value" && core-application-chain gamma facts term &&
+        (case core-reduction-definition gamma name of
+          Some definition -> core-proof-actual-arguments-total gamma facts arguments
+          None -> False)
+    other -> False
+  core-proof-actual-arguments-total :: ProofScope -> List Proposition -> List CoreTerm -> Bool
+  core-proof-actual-arguments-total gamma facts arguments = case arguments of
+    [] -> True
+    first : rest -> core-proof-actual-argument-total gamma facts first && core-proof-actual-arguments-total gamma facts rest
+  core-proof-actual-inputs-total :: ProofScope -> List Proposition -> CoreTerm -> Bool
+  core-proof-actual-inputs-total gamma facts term = case term of
+    CApply sp ty function argument ->
+      core-proof-actual-inputs-total gamma facts function && core-proof-actual-argument-total gamma facts argument
+    CApplyEff sp ty row function argument ->
+      contract-equal row (URow UEnd) && core-proof-actual-inputs-total gamma facts function &&
+        core-proof-actual-argument-total gamma facts argument
+    CErasedApply sp ty row function argument ->
+      contract-equal row (URow UEnd) && core-proof-actual-inputs-total gamma facts function &&
+        core-proof-actual-argument-total gamma facts argument
+    CPolyElim sp ty value actuals -> core-proof-actual-inputs-total gamma facts value
+    CDischarge sp ty evidence dictionary-free body -> core-proof-actual-inputs-total gamma facts body
+    CUse sp ty name role actuals -> role == "value"
+    other -> False
+
   scoped-erased-witness-lemmas :: List PromotedFn -> List (String, Bool, Scheme) -> ProofScope -> List Proposition -> UType -> CoreTerm -> Bool
   scoped-erased-witness-lemmas proms suggestions gamma facts raw-expected witness =
     let all-lemmas = [] in
     let expected = normalize-core-type-facts gamma facts raw-expected in case witness of
+    CLet sp predicate id name sc rhs body ->
+      valid-type expected && kind-equal (type-kind expected) KProp &&
+        scoped-contract-equal-in gamma facts expected predicate && proof-binder-fresh id gamma &&
+        scoped-contract-equal-in gamma facts (scheme-body sc) (core-type rhs) &&
+        core-proof-actual-argument-total gamma facts rhs &&
+        (if kind-equal (type-kind (scheme-body sc)) KProp then
+          scoped-erased-witness-lemmas proms [] (scope-erased id (scheme-body sc) gamma) facts expected body
+        else let scope = scope-let gamma facts id sc rhs in
+          let more = case scoped-core-let-fact gamma facts id sc rhs of Some introduced -> introduced : facts; None -> facts in
+          scoped-erased-witness-lemmas proms [] scope more expected body)
+    CLocal sp predicate id name [] ->
+      valid-type expected && kind-equal (type-kind expected) KProp &&
+        scoped-contract-equal-in gamma facts expected predicate &&
+        (case scope-entry id (gamma.proofs) of
+          Some declared -> scoped-contract-equal-in gamma facts predicate declared
+          None -> False)
     CProofSearch sp predicate assumption evidence ->
       scoped-contract-equal-in gamma facts expected predicate && (case core-predicate gamma expected of
         Some goal -> (not assumption || proof-fact-present goal (proof-assumptions gamma facts))
@@ -5375,7 +5429,8 @@ module Cinch.Core where
               [] -> verify-tactic-plan proms all-lemmas gamma facts predicate (string-drop 5 rule)
               other -> False)
            else False)
-    other -> scoped-proof-reference-in gamma facts expected witness || scoped-theorem-application gamma facts expected witness
+    other -> scoped-proof-reference-in gamma facts expected witness ||
+      (core-proof-actual-inputs-total gamma facts witness && scoped-theorem-application gamma facts expected witness)
 
   prove-goals :: List Proposition -> List Proposition -> Option (List Proof)
   prove-goals hypotheses goals = case goals of
@@ -7375,7 +7430,7 @@ module Cinch.Core where
     other -> if nat-type function then Some [] else None
   core-strict-functional-head :: Nat -> ProofScope -> List String -> UType -> String -> String -> Bool
   core-strict-functional-head fuel gamma visiting function name role = case gamma.core-sources of
-    Some sources -> if role == "value" || role == "external" then (case core-reduction-definition sources name of
+    Some sources -> if role == "value" || role == "external" then (case core-reduction-definition gamma name of
       Some definition -> body-schemes-equal (mono function) (definition.scheme) && core-strict-functional-definition fuel gamma visiting definition
       None -> if role /= "external" then False else case guarded-binding name (gamma.guarded-bodies) of
         Some binding -> guarded-matches name role (mono function) binding && (case core-strict-functional-symbols function 0 of
@@ -7462,7 +7517,7 @@ module Cinch.Core where
   scoped-opaque-call-index gamma facts term =
     if not (contract-equal (core-effects term) (URow UEnd) && core-application-chain gamma facts term && proof-term gamma facts term) then None else
       case (gamma.core-sources, structural-core-spine (structural-core-undischarged term) []) of
-        (Some sources, (CUse sp function name "value" [], inputs)) -> case core-reduction-definition sources name of
+        (Some sources, (CUse sp function name "value" [], inputs)) -> case core-reduction-definition gamma name of
           Some definition -> case (scheme-params (definition.scheme), scheme-requirements (definition.scheme), export-global name) of
             ([], [], Ok native) -> if not (body-schemes-equal (mono function) (definition.scheme)) then None else
               case core-reduction-native sources native of
@@ -9785,7 +9840,7 @@ module Cinch.Core where
   scoped-theorem-application :: ProofScope -> List Proposition -> UType -> CoreTerm -> Bool
   scoped-theorem-application gamma facts expected term = if not (contract-equal (core-effects term) (URow UEnd) && core-application-chain gamma facts term && scoped-contract-equal-in gamma facts expected (core-type term)) then False else
     case (gamma.core-sources, core-proof-spine term []) of
-      (Some sources, (CUse sp function name role actuals, arguments)) -> role == "value" && (case core-reduction-definition sources name of
+      (Some sources, (CUse sp function name role actuals, arguments)) -> role == "value" && (case core-reduction-definition gamma name of
         Some definition -> scheme-concludes-prop (definition.scheme)
           && core-definition-checked-contracts-closed-with-sources [] [] (gamma.bodies) (gamma.guarded-bodies) (gamma.proof-effects) sources definition
           && (case scheme-requirements (definition.scheme) of
@@ -9902,7 +9957,7 @@ module Cinch.Core where
       Some value -> core-reduction-alternatives (fuel - 1) gamma facts sources bindings scrutinee value alternatives
       None -> None
     CApply sp ty function argument -> case structural-core-spine term [] of
-      (CUse at function name role [], arguments) -> if role /= "value" then None else case core-reduction-definition sources name of
+      (CUse at function name role [], arguments) -> if role /= "value" then None else case core-reduction-definition gamma name of
         Some definition -> if not (body-schemes-equal (mono function) (definition.scheme)) then None else
           case core-reduction-arguments (fuel - 1) gamma facts sources bindings arguments of
             Some values -> case core-reduction-call (fuel - 1) gamma sources definition values of
@@ -10002,29 +10057,35 @@ module Cinch.Core where
     CoreClause sp patterns body : rest -> (case core-source-proof-term sources body pending of
       Some more -> core-source-proof-clauses sources rest more
       None -> None)
-  core-source-proof-pending :: TotalCoreSources -> List (CoreDefinition, Bool) -> HashMap String Bool -> Bool -> List CoreDefinition -> Option Bool
-  core-source-proof-pending sources pending seen assumed selected = case pending of
-    [] -> if core-proof-definitions-total selected then Some assumed else None
+  core-source-proof-pending :: ProofScope -> TotalCoreSources -> List (CoreDefinition, Bool) -> HashMap String Bool -> Bool -> List CoreDefinition -> Option Bool
+  core-source-proof-pending gamma sources pending seen assumed selected = case pending of
+    -- ASSUMED is retained typing provenance, never a successful strict audit.
+    -- Every source edge has already passed the same missing/cycle/shape checks.
+    [] -> if assumed then Some True else
+      if core-proof-definitions-total gamma selected then Some False else None
     (definition, closing) : rest ->
-      if closing then core-source-proof-pending sources rest (hash-map-insert (definition.name) True seen) assumed (definition : selected)
+      if closing then core-source-proof-pending gamma sources rest (hash-map-insert (definition.name) True seen) assumed (definition : selected)
       else (case hash-map-lookup (definition.name) seen of
-        Some True -> core-source-proof-pending sources rest seen assumed selected
+        Some True -> core-source-proof-pending gamma sources rest seen assumed selected
         Some False -> None
         None -> if not (declaration-scheme-closed (definition.scheme) && valid-clauses (definition.clauses)) then None else
           (case definition.clauses of
             [] -> None
             other -> (case core-source-proof-clauses sources (definition.clauses) ((definition, True) : rest) of
-              Some more -> core-source-proof-pending sources more (hash-map-insert (definition.name) False seen)
+              Some more -> core-source-proof-pending gamma sources more (hash-map-insert (definition.name) False seen)
                 (assumed || core-definition-has-proof-todo definition) selected
               None -> None)))
-  core-source-proof-status :: TotalCoreSources -> CoreDefinition -> Option Bool
-  core-source-proof-status sources definition =
-    core-source-proof-pending sources [(definition, False)] hash-map-empty False []
-  core-reduction-definition :: TotalCoreSources -> String -> Option CoreDefinition
-  core-reduction-definition sources name = case core-actual-source-definition sources name of
-    Some definition -> if not (scheme-concludes-prop (definition.scheme)) then Some definition else
-      (case core-source-proof-status sources definition of Some False -> Some definition; other -> None)
+  core-source-proof-status :: ProofScope -> CoreDefinition -> Option Bool
+  core-source-proof-status gamma definition = case gamma.core-sources of
+    Some sources -> core-source-proof-pending gamma sources [(definition, False)] hash-map-empty False []
     None -> None
+  core-reduction-definition :: ProofScope -> String -> Option CoreDefinition
+  core-reduction-definition gamma name = case gamma.core-sources of
+    None -> None
+    Some sources -> (case core-actual-source-definition sources name of
+      Some definition -> if not (scheme-concludes-prop (definition.scheme)) then Some definition else
+        (case core-source-proof-status gamma definition of Some False -> Some definition; other -> None)
+      None -> None)
 
   core-pattern-index :: ProofScope -> CorePattern -> Option UType
   core-pattern-index gamma pattern = case pattern of
@@ -10301,7 +10362,7 @@ module Cinch.Core where
     else if scoped-erased-witness gamma facts (core-type witness) witness then "selected witness authorized; no admissible typed occurrence"
     else if not (core-application-chain gamma facts witness) then "selected call: " <> proof-term-refusal gamma facts witness
     else case (gamma.core-sources, core-proof-spine witness []) of
-      (Some sources, (CUse at function name role actuals, arguments)) -> case core-reduction-definition sources name of
+      (Some sources, (CUse at function name role actuals, arguments)) -> case core-reduction-definition gamma name of
         Some definition ->
           if not (core-definition-checked-contracts-closed-with-sources [] [] (gamma.bodies) (gamma.guarded-bodies) (gamma.proof-effects) sources definition) then
             let root = with-proof-core-sources sources (with-proof-effects (gamma.proof-effects)
@@ -10370,30 +10431,195 @@ module Cinch.Core where
         Some (original, depth) -> original == column && core-proof-decreasing-arguments (column + 1) (decreased || depth > 0) origins rest
         None -> False
       other -> False
-  core-proof-term-total :: String -> Nat -> List (Nat, (Nat, Nat)) -> CoreTerm -> Bool
-  core-proof-term-total self arity origins term = case term of
-    CUse sp ty name role actuals -> name /= self
-    CApply sp ty function argument -> core-proof-call-total self arity origins term
-    CApplyEff sp ty row function argument -> core-proof-call-total self arity origins term
+  -- This is a read-dependency check, not a proof or termination decision.
+  -- A formal's length is immutable, but is not the length of a caller's
+  -- accidentally same-numbered input in a saved byte world.
+  core-proof-observation-free-type :: UType -> Bool
+  core-proof-observation-free-type ty =
+    not (volatile-borrow-index ty || core-index-byte-observer ty) &&
+      core-proof-observation-free-kind (type-kind ty) && (case ty of
+        UIndexByteLength input -> False
+        UIndexStringLength input -> False
+        UIndexBorrowRead input -> False
+        UIndexMeasure measure input -> not (core-index-has-byte-input input) && core-proof-observation-free-type input
+        UIndexStructural function actuals arguments -> False
+        UForall parameters body -> core-proof-observation-free-quants (quants-list parameters) && core-proof-observation-free-type body
+        UQual requirements body -> core-proof-observation-free-requirements requirements && core-proof-observation-free-type body
+        UPropNonZeroPending input -> False
+        URefineFormer name parameters body -> core-proof-observation-free-type body
+        UUsageArrow usage arrow -> core-proof-observation-free-type arrow
+        UProofFun first row result -> core-proof-observation-free-types [first, row, result]
+        URow labels -> core-proof-observation-free-type labels
+        URowJoin first second -> core-proof-observation-free-types [first, second]
+        UTuple fields -> core-proof-observation-free-type fields
+        USigma id name domain body -> core-proof-observation-free-types [domain, body]
+        other -> core-proof-observation-free-types (proof-lemma-subterms ty))
+  core-proof-observation-free-kind :: Kind -> Bool
+  core-proof-observation-free-kind kind = case kind of
+    KValue carrier -> core-proof-observation-free-type carrier
+    KFun first second -> core-proof-observation-free-kind first && core-proof-observation-free-kind second
+    other -> True
+  core-proof-observation-free-types :: List UType -> Bool
+  core-proof-observation-free-types types = case types of [] -> True; first : rest -> core-proof-observation-free-type first && core-proof-observation-free-types rest
+  core-proof-observation-free-quants :: List Quant -> Bool
+  core-proof-observation-free-quants parameters = case parameters of [] -> True; first : rest -> core-proof-observation-free-kind (first.kind) && core-proof-observation-free-quants rest
+  core-proof-observation-free-requirements :: UQuals -> Bool
+  core-proof-observation-free-requirements requirements = case requirements of
+    UQEnd -> True
+    UQCons name ty rest -> core-proof-observation-free-type ty && core-proof-observation-free-requirements rest
+  core-proof-observation-free-entries :: List (Nat, UType) -> Bool
+  core-proof-observation-free-entries entries = case entries of [] -> True; (id, ty) : rest -> core-proof-observation-free-type ty && core-proof-observation-free-entries rest
+  core-proof-filter-observations :: List (Nat, UType) -> List (Nat, UType)
+  core-proof-filter-observations entries = case entries of
+    [] -> []
+    (id, ty) : rest -> if core-proof-observation-free-type ty then (id, ty) : core-proof-filter-observations rest else core-proof-filter-observations rest
+  core-proof-universal-query-scope :: ProofScope -> ProofScope
+  core-proof-universal-query-scope gamma = case gamma of
+    ProofScope types values proofs bodies guards effects sources observations ->
+      if core-proof-observation-free-entries types && core-proof-observation-free-entries values && core-proof-observation-free-entries proofs then gamma else
+        ProofScope (core-proof-filter-observations types) (core-proof-filter-observations values) (core-proof-filter-observations proofs) bodies guards effects sources observations
+  -- The scalar checker validates executable operations. This extra walk
+  -- checks dependent annotations throughout the same selected source cone.
+  core-proof-observation-free-term :: Nat -> ProofScope -> List String -> CoreTerm -> Bool
+  core-proof-observation-free-term fuel gamma visiting term =
+    if fuel == 0 || not (core-proof-observation-free-type (core-type term)) then False else
+      case term of
+        CUse sp ty name role actuals ->
+          core-proof-observation-free-types actuals &&
+            (if role /= "value" && role /= "external" then True else case core-reduction-definition gamma name of
+              Some definition -> core-proof-observation-free-type (scheme-body (definition.scheme)) &&
+                (total-core-has name visiting || core-proof-observation-free-clauses (fuel - 1) gamma (name : visiting) (definition.clauses))
+              None -> True)
+        other -> core-proof-observation-free-terms (fuel - 1) gamma visiting (term-children term)
+  core-proof-observation-free-terms :: Nat -> ProofScope -> List String -> List CoreTerm -> Bool
+  core-proof-observation-free-terms fuel gamma visiting terms = case terms of [] -> True; first : rest -> core-proof-observation-free-term fuel gamma visiting first && core-proof-observation-free-terms fuel gamma visiting rest
+  core-proof-observation-free-clauses :: Nat -> ProofScope -> List String -> List CoreClause -> Bool
+  core-proof-observation-free-clauses fuel gamma visiting clauses = case clauses of
+    [] -> True
+    CoreClause sp patterns body : rest -> core-proof-observation-free-term fuel gamma visiting body && core-proof-observation-free-clauses fuel gamma visiting rest
+  core-proof-universal-scalar :: ProofScope -> CoreTerm -> Bool
+  core-proof-universal-scalar gamma term = core-strict-functional-term 512 gamma [] term && core-proof-observation-free-term 512 gamma [] term
+  core-proof-universal-predicates :: ProofScope -> UType -> List Proposition -> Option (List Proposition)
+  core-proof-universal-predicates gamma predicates facts = case predicates of
+    UEnd -> Some facts
+    UArg first rest ->
+      if not (valid-type first && kind-equal (type-kind first) KProp) then None else
+        if not (core-proof-observation-free-type first) then core-proof-universal-predicates gamma rest facts else
+          case core-predicate (core-proof-universal-query-scope gamma) first of
+            Some fact -> core-proof-universal-predicates gamma rest (fact : facts)
+            None -> None
+    other -> None
+  core-proof-universal-fallthrough :: ProofScope -> CoreTerm -> Bool
+  core-proof-universal-fallthrough gamma body = case body of
+    CRequire sp (URequire predicates result) inner -> core-proof-observation-free-type predicates && core-proof-universal-fallthrough gamma inner
+    CGuard sp ty condition inner -> core-proof-universal-scalar (core-proof-universal-query-scope gamma) condition
+    other -> False
+  core-proof-universal-let-scope :: ProofScope -> List Proposition -> Nat -> Scheme -> CoreTerm -> ProofScope
+  core-proof-universal-let-scope gamma facts id scheme rhs =
+    case scope-let (core-proof-universal-query-scope gamma) facts id scheme rhs of
+      ProofScope clean-types clean-values clean-proofs checked guards effects sources observations ->
+        case scope-local id (scheme-body scheme) gamma of
+          ProofScope types values proofs bodies actual-guards actual-effects actual-sources prior ->
+            ProofScope types clean-values proofs bodies actual-guards actual-effects actual-sources observations
+  core-proof-runtime-value-created :: ProofScope -> CoreTerm -> Bool
+  core-proof-runtime-value-created gamma term = case term of
+    CLocal sp carrier id name [] -> (case proof-local id gamma of Some actual -> body-types-equal carrier actual; None -> False)
+    CUse sp function name role actuals -> (case core-bytes-reference-arity gamma term of Some count -> count > 0 || role == "constructor"; None -> False)
+    CMethod sp function name owner slot actuals evidence -> (case core-bytes-reference-arity gamma term of Some count -> count > 0; None -> False)
+    other -> False
+  -- The graph certifies the callee, not execution of its arguments. The
+  -- actual declaration arity also rules out a hidden zero-pattern prefix or
+  -- a partially applied function whose first call runs before the last input.
+  core-proof-certified-call-total :: Bool -> ProofScope -> List Proposition -> CoreTerm -> Bool
+  core-proof-certified-call-total formal gamma facts term =
+    let query = if formal then core-proof-universal-query-scope gamma else gamma in
+    case structural-core-spine (structural-core-undischarged term) [] of
+      (head, arguments) ->
+        (not formal || core-proof-observation-free-type (core-type head)) &&
+          (case core-bytes-reference-arity query head of
+            Some arity -> arity > 0 && list-length arguments == arity &&
+              ((case head of CUse sp function name "constructor" actuals -> True; other -> False) ||
+                (case scoped-structural-call-index query facts term of Some value -> True; None -> False) ||
+                (case checked-total-index query facts term of Some value -> True; None -> False)) &&
+              core-proof-runtime-arguments-total formal gamma facts arguments
+            None -> False)
+  core-proof-runtime-arguments-total :: Bool -> ProofScope -> List Proposition -> List CoreTerm -> Bool
+  core-proof-runtime-arguments-total formal gamma facts arguments = case arguments of
+    [] -> True
+    first : rest ->
+      (if formal then core-proof-universal-runtime-total gamma facts first else core-proof-runtime-total gamma facts first) &&
+        core-proof-runtime-arguments-total formal gamma facts rest
+  core-proof-runtime-total :: ProofScope -> List Proposition -> CoreTerm -> Bool
+  core-proof-runtime-total gamma facts term =
+    erasable-value-argument term &&
+      (core-proof-runtime-value-created gamma term || core-proof-certified-call-total False gamma facts term ||
+        scoped-finite-expression-total gamma facts term)
+  -- A universal declaration's formals are not the caller's saved byte
+  -- observations. Scalar observation-freedom is only a side condition;
+  -- the existing finite evaluator must still establish termination.
+  core-proof-universal-runtime-total :: ProofScope -> List Proposition -> CoreTerm -> Bool
+  core-proof-universal-runtime-total gamma facts term =
+    let query = core-proof-universal-query-scope gamma in
+    erasable-value-argument term &&
+      (core-proof-runtime-value-created gamma term || core-proof-certified-call-total True gamma facts term ||
+        (case term of
+          CLambda sp ty pattern body -> scoped-finite-expression-total query facts term
+          other -> core-proof-universal-scalar query term && scoped-finite-expression-total query facts term))
+  core-proof-universal-branch-facts :: ProofScope -> List Proposition -> CoreTerm -> Bool -> List Proposition
+  core-proof-universal-branch-facts gamma facts condition positive =
+    let query = core-proof-universal-query-scope gamma in
+    if core-proof-universal-scalar query condition then scoped-branch-facts query facts condition positive else facts
+  core-proof-term-total :: ProofScope -> List Proposition -> String -> Nat -> List (Nat, (Nat, Nat)) -> CoreTerm -> Bool
+  core-proof-term-total gamma facts self arity origins term =
+    if kind-equal (type-kind (core-type term)) KType && not (scheme-concludes-prop (mono (core-type term))) then
+      core-proof-universal-runtime-total gamma facts term
+    else case term of
+    CUse sp ty name role actuals -> name /= self &&
+      (scheme-concludes-prop (mono ty) || core-proof-universal-runtime-total gamma facts term)
+    CApply sp ty function argument -> core-proof-call-total gamma facts self arity origins term
+    CApplyEff sp ty row function argument -> core-proof-call-total gamma facts self arity origins term
     CLet sp ty id name sc rhs body ->
       let next = case rhs of
             CLocal at actual original display [] -> case core-proof-origin original origins of Some origin -> (id, origin) : origins; None -> origins
             other -> origins in
-      core-proof-term-total self arity origins rhs && core-proof-term-total self arity next body
-    CCase sp ty value alternatives -> core-proof-term-total self arity origins value && core-proof-alternatives-total self arity origins value alternatives
-    other -> core-proof-terms-total self arity origins (term-children term)
-  core-proof-call-total :: String -> Nat -> List (Nat, (Nat, Nat)) -> CoreTerm -> Bool
-  core-proof-call-total self arity origins term = case structural-core-spine term [] of
-    (CUse sp ty name role actuals, arguments) ->
-      (name /= self || (list-length arguments == arity && core-proof-decreasing-arguments 0 False origins arguments))
-      && core-proof-terms-total self arity origins arguments
-    (head, arguments) -> core-proof-term-total self arity origins head && core-proof-terms-total self arity origins arguments
-  core-proof-terms-total :: String -> Nat -> List (Nat, (Nat, Nat)) -> List CoreTerm -> Bool
-  core-proof-terms-total self arity origins terms = case terms of
+      let query = core-proof-universal-query-scope gamma in
+      let transparent = core-proof-universal-scalar query rhs in
+      let scope = if transparent then core-proof-universal-let-scope gamma facts id sc rhs else scope-local id (scheme-body sc) gamma in
+      let more = if transparent then (case scoped-core-let-fact query facts id sc rhs of Some predicate -> predicate : facts; None -> facts) else facts in
+      core-proof-term-total gamma facts self arity origins rhs &&
+        core-proof-term-total scope more self arity next body
+    CCase sp ty value alternatives ->
+      core-proof-universal-runtime-total gamma facts value &&
+        core-proof-alternatives-total gamma facts self arity origins value alternatives
+    CIf sp ty condition yes no ->
+      core-proof-universal-runtime-total gamma facts condition &&
+        core-proof-term-total gamma (core-proof-universal-branch-facts gamma facts condition True) self arity origins yes &&
+        core-proof-term-total gamma (core-proof-universal-branch-facts gamma facts condition False) self arity origins no
+    CGuard sp ty condition body ->
+      core-proof-universal-runtime-total gamma facts condition &&
+        core-proof-term-total gamma (core-proof-universal-branch-facts gamma facts condition True) self arity origins body
+    CRequire sp ty body -> case ty of
+      URequire predicates result -> (case core-proof-universal-predicates gamma predicates facts of
+        Some introduced -> core-proof-term-total gamma introduced self arity origins body
+        None -> False)
+      other -> False
+    CLambda sp ty pattern body ->
+      core-proof-term-total (proof-pattern pattern gamma) facts self arity origins body
+    other -> core-proof-terms-total gamma facts self arity origins (term-children term)
+  core-proof-call-total :: ProofScope -> List Proposition -> String -> Nat -> List (Nat, (Nat, Nat)) -> CoreTerm -> Bool
+  core-proof-call-total gamma facts self arity origins term =
+    if not (scheme-concludes-prop (mono (core-type term))) then core-proof-universal-runtime-total gamma facts term else
+    case structural-core-spine term [] of
+      (CUse sp ty name role actuals, arguments) ->
+        (name /= self || (list-length arguments == arity && core-proof-decreasing-arguments 0 False origins arguments))
+          && core-proof-terms-total gamma facts self arity origins arguments
+      (head, arguments) -> False
+  core-proof-terms-total :: ProofScope -> List Proposition -> String -> Nat -> List (Nat, (Nat, Nat)) -> List CoreTerm -> Bool
+  core-proof-terms-total gamma facts self arity origins terms = case terms of
     [] -> True
-    first : rest -> core-proof-term-total self arity origins first && core-proof-terms-total self arity origins rest
-  core-proof-alternatives-total :: String -> Nat -> List (Nat, (Nat, Nat)) -> CoreTerm -> CoreTerm -> Bool
-  core-proof-alternatives-total self arity origins value alternatives = case alternatives of
+    first : rest -> core-proof-term-total gamma facts self arity origins first && core-proof-terms-total gamma facts self arity origins rest
+  core-proof-alternatives-total :: ProofScope -> List Proposition -> String -> Nat -> List (Nat, (Nat, Nat)) -> CoreTerm -> CoreTerm -> Bool
+  core-proof-alternatives-total gamma facts self arity origins value alternatives = case alternatives of
     CAlternativesEnd sp -> True
     CAlternative sp pattern body rest ->
       let next = case value of
@@ -10401,13 +10627,32 @@ module Cinch.Core where
               Some (column, depth) -> core-proof-pattern-origin column depth pattern <> origins
               None -> origins
             other -> origins in
-      core-proof-term-total self arity next body && core-proof-alternatives-total self arity origins value rest
+      let scope = proof-pattern pattern gamma in
+      let query = core-proof-universal-query-scope scope in
+      let transparent = core-proof-universal-scalar query value in
+      core-proof-term-total scope (if transparent then case-branch-facts query facts value pattern True else facts) self arity next body &&
+        core-proof-alternatives-total gamma (if transparent && (core-alternative-covers body || core-proof-universal-fallthrough query body) then case-rest-facts query facts value pattern body else facts) self arity origins value rest
     other -> False
-  core-proof-clauses-total :: String -> List CoreClause -> Bool
-  core-proof-clauses-total name clauses = case clauses of
+  core-proof-opening-scope :: List (Nat, UType) -> ProofScope -> ProofScope
+  core-proof-opening-scope openings gamma = case openings of
+    [] -> gamma
+    (id, carrier) : rest -> core-proof-opening-scope rest (scope-local id carrier gamma)
+  core-proof-definition-scope :: ProofScope -> CoreDefinition -> ProofScope
+  core-proof-definition-scope gamma definition = case gamma of
+    ProofScope types values proofs bodies guards effects sources (CBFrame locals world pending equalities) ->
+      core-proof-opening-scope (opening-value-types (definition.openings))
+        (ProofScope [] [] [] bodies guards effects sources (CBFrame [] world pending []))
+  core-proof-clauses-total :: ProofScope -> UType -> String -> List PriorClause -> List CoreClause -> Bool
+  core-proof-clauses-total scope expected name earlier clauses = case clauses of
     [] -> True
-    CoreClause sp patterns body : rest -> core-proof-term-total name (core-proof-runtime-arity patterns) (core-proof-pattern-origins 0 patterns) body
-      && core-proof-clauses-total name rest
+    CoreClause sp patterns body : rest ->
+      let gamma = proof-patterns patterns scope in
+      let facts = scoped-prior-equation-facts (core-proof-universal-query-scope gamma) earlier patterns in
+      (case patterns-result-in [] [] expected patterns of
+        Some result -> body-types-equal result (core-type body) &&
+          core-proof-term-total gamma facts name (core-proof-runtime-arity patterns) (core-proof-pattern-origins 0 patterns) body
+        None -> False) &&
+      core-proof-clauses-total scope expected name (if core-alternative-covers body || core-proof-universal-fallthrough gamma body then extend-equation-prefix-with (core-proof-universal-query-scope gamma) facts patterns body earlier else earlier) rest
   core-proof-references :: HashMap String CoreDefinition -> CoreTerm -> List String
   core-proof-references definitions term = case term of
     CUse sp ty name role actuals -> case hash-map-lookup name definitions of
@@ -10430,15 +10675,27 @@ module Cinch.Core where
   core-proof-dependencies-acyclic definitions visiting self names = case names of
     [] -> True
     name : rest -> (name == self || core-proof-acyclic definitions visiting name) && core-proof-dependencies-acyclic definitions visiting self rest
-  core-proof-definitions-total-in :: HashMap String CoreDefinition -> List CoreDefinition -> Bool
-  core-proof-definitions-total-in definitions pending = case pending of
+  core-proof-definitions-total-in :: ProofScope -> HashMap String CoreDefinition -> List CoreDefinition -> Bool
+  core-proof-definitions-total-in gamma definitions pending = case pending of
     [] -> True
     first : rest -> (not (scheme-concludes-prop (first.scheme)) ||
-      ((case first.clauses of [] -> False; other -> True) && core-proof-clauses-total (first.name) (first.clauses) && core-proof-acyclic definitions [] (first.name)))
-      && core-proof-definitions-total-in definitions rest
-  core-proof-definitions-total :: List CoreDefinition -> Bool
-  core-proof-definitions-total definitions = case structural-core-definition-index definitions hash-map-empty of
-    Some indexed -> core-proof-definitions-total-in indexed definitions
+      ((case first.clauses of [] -> False; other -> True) &&
+        core-proof-clauses-total (core-proof-definition-scope gamma first)
+          (substitute-bound (first.openings) (scheme-body (first.scheme))) (first.name) [] (first.clauses) &&
+        core-proof-acyclic definitions [] (first.name)))
+      && core-proof-definitions-total-in gamma definitions rest
+  -- The supplied list selects roots; only this scope's actual source table
+  -- supplies authority. Reuse its index instead of building another table.
+  core-proof-selected-definitions :: TotalCoreSources -> List CoreDefinition -> Bool
+  core-proof-selected-definitions sources selected = case selected of
+    [] -> True
+    definition : rest -> case indexed-source-definition sources (definition.name) of
+      Some actual -> core-definition-identical definition actual && core-proof-selected-definitions sources rest
+      None -> False
+  core-proof-definitions-total :: ProofScope -> List CoreDefinition -> Bool
+  core-proof-definitions-total gamma selected = case gamma.core-sources of
+    Some sources -> core-proof-selected-definitions sources selected &&
+      (case sources.index of TotalCoreIndex definitions -> core-proof-definitions-total-in gamma definitions selected)
     None -> False
 
   structural-core-types-authorized :: BodyBindings -> List UType -> Bool
@@ -10576,7 +10833,7 @@ module Cinch.Core where
   core-wrapper-expand fuel visiting gamma facts term = if fuel == 0 then None else case core-primitive-call gamma facts term of
     Some primitive -> Some term
     None -> case (gamma.core-sources, structural-core-spine (structural-core-undischarged term) []) of
-      (Some sources, (CUse sp function name "value" [], arguments)) -> if total-core-has name visiting then None else case core-reduction-definition sources name of
+      (Some sources, (CUse sp function name "value" [], arguments)) -> if total-core-has name visiting then None else case core-reduction-definition gamma name of
         Some definition -> if not (body-schemes-equal (mono function) (definition.scheme) && core-application-chain gamma facts term && proof-term gamma facts term) then None else
           (case definition.clauses of
             [CoreClause at patterns body] -> case core-wrapper-bindings patterns arguments of
@@ -11183,7 +11440,7 @@ module Cinch.Core where
         (Some sources, Some (scheme, checked), Some inputs) ->
           if not (structural-function-equal function checked && structural-call-valid function actuals arguments
             && core-structural-guards gamma facts function actuals arguments) then None else
-          case core-reduction-definition sources (structural-identity function) of
+          case core-reduction-definition gamma (structural-identity function) of
             Some definition -> if body-schemes-equal scheme (definition.scheme) then
               core-bytes-index-definition (fuel - 1) gamma facts definition inputs world else None
             None -> None
@@ -11383,7 +11640,7 @@ module Cinch.Core where
   core-bv-scalar-term fuel gamma visiting term = if fuel == 0 || not (core-bv-scalar-type (core-type term) && contract-equal (core-effects term) (URow UEnd)) then False else
     (case term of
       CUse sp function name role [] -> if role == "constructor" then (name == "True" || name == "False") && bool-type function else case gamma.core-sources of
-        Some sources -> if role == "value" then (case core-reduction-definition sources name of Some definition -> body-schemes-equal (mono function) (definition.scheme) && core-bv-scalar-definition (fuel - 1) gamma visiting definition; None -> False)
+        Some sources -> if role == "value" then (case core-reduction-definition gamma name of Some definition -> body-schemes-equal (mono function) (definition.scheme) && core-bv-scalar-definition (fuel - 1) gamma visiting definition; None -> False)
           else if role == "intrinsic" || role == "foreign" then (case hash-map-lookup name (sources.primitives) of
             Some (views, implementation) -> core-primitive-view function views && core-bv-scalar-primitive gamma function implementation
             None -> False) else False
@@ -11826,7 +12083,7 @@ module Cinch.Core where
           Some (views, implementation) -> if core-primitive-view function views && core-bytes-primitive-reference gamma implementation then Some (core-bytes-arity function) else None
           None -> None
         other -> None)
-      else if role /= "value" && role /= "external" then None else case core-reduction-definition sources name of
+      else if role /= "value" && role /= "external" then None else case core-reduction-definition gamma name of
         Some definition -> case (scheme-requirements (definition.scheme), structural-core-actual-pairs (scheme-params (definition.scheme)) actuals, definition.clauses) of
           ([], Some pairs, CoreClause at patterns body : rest) ->
             if body-types-equal function (substitute-bound pairs (scheme-body (definition.scheme))) then core-bytes-clause-arity (core-bytes-runtime-pattern-arity patterns) rest else None
@@ -11864,7 +12121,7 @@ module Cinch.Core where
       else if role == "intrinsic" || role == "foreign" then (case hash-map-lookup name (sources.primitives) of
         Some (views, implementation) -> if core-primitive-view function views then core-bytes-primitive gamma facts result implementation arguments world else None
         None -> None)
-      else if role /= "value" && role /= "external" then None else case core-reduction-definition sources name of
+      else if role /= "value" && role /= "external" then None else case core-reduction-definition gamma name of
         Some definition -> case (scheme-requirements (definition.scheme), structural-core-actual-pairs (scheme-params (definition.scheme)) actuals) of
           ([], Some pairs) -> if not (body-types-equal function (substitute-bound pairs (scheme-body (definition.scheme)))) then None else case core-bytes-openings (definition.openings) pairs of
             Some opened -> core-bytes-clauses (fuel - 1) gamma facts (substitute-rigid-types opened) arguments (definition.clauses) world
@@ -12007,7 +12264,7 @@ module Cinch.Core where
   checked-native-scalar-implementation gamma head = case (gamma.core-sources, head) of
     (Some sources, CUse sp function name role []) -> if not (valid-type function && closed-type function) then None else
       case (core-sources-profile sources, checked-native-scalar-result-type function) of
-        (Some profile, Some result) -> case core-reduction-definition sources name of
+        (Some profile, Some result) -> case core-reduction-definition gamma name of
           Some definition -> None
           None -> case core-bv-reference-primitive sources name function of
             Some implementation -> case core-portable-llvm-fragment implementation of
@@ -12506,7 +12763,7 @@ module Cinch.Core where
       && scoped-contract-equal-in gamma facts expected (core-type term)
       && (case (gamma.core-sources, core-proof-spine term []) of
         (Some sources, (CUse sp function name "value" actuals, arguments)) -> (case core-actual-source-definition sources name of
-          Some definition -> (case core-source-proof-status sources definition of
+          Some definition -> (case core-source-proof-status gamma definition of
             Some True -> scheme-concludes-prop (definition.scheme) && (case scheme-requirements (definition.scheme) of
               [] -> (case structural-core-actual-pairs (scheme-params (definition.scheme)) actuals of
                 Some pairs -> same-shape (without-index-levels (substitute-bound pairs (scheme-body (definition.scheme)))) (without-index-levels function)
@@ -12681,17 +12938,15 @@ module Cinch.Core where
           (if core-term-has-proof-todo body then earlier else extend-equation-prefix-with gamma facts patterns body earlier) rest
   core-definition-typed-contracts-closed :: List TypeFamilyRuleSet -> List PromotedFn -> BodyBindings -> List GuardedBinding -> List CoreEffect -> Option TotalCoreSources -> CoreDefinition -> Bool
   core-definition-typed-contracts-closed fams proms checked guards effects sources definition =
-    let assumed = core-definition-has-proof-todo definition || (case sources of
-          Some actual -> (case core-source-proof-status actual definition of Some True -> True; other -> False)
-          None -> False) in
+    let base = with-proof-effects effects (with-guarded-bindings guards (with-checked-body-bindings checked (make-proof-scope (opening-value-types (definition.openings)) []))) in
+    let gamma = case sources of Some actual -> with-proof-core-sources actual base; None -> base in
+    let assumed = core-definition-has-proof-todo definition || (case core-source-proof-status gamma definition of Some True -> True; other -> False) in
     if not assumed then (case sources of
       Some actual -> core-definition-checked-contracts-closed-with-sources fams proms checked guards effects actual definition
       None -> core-definition-checked-contracts-closed-with-effects fams proms checked guards effects definition)
     else structural-core-definition-authorized checked definition && guarded-bindings-closed guards && (case definition of
       CoreDefinition sp name scheme openings givens private clauses ->
         let values = opening-value-ids (scheme-params scheme) openings in
-        let base = with-proof-effects effects (with-guarded-bindings guards (with-checked-body-bindings checked (make-proof-scope (opening-value-types openings) []))) in
-        let gamma = case sources of Some actual -> with-proof-core-sources actual base; None -> base in
         declaration-scheme-closed scheme && scheme-index-scope [] scheme && givens-closed givens && givens-index-scope values givens
           && valid-clauses clauses && scoped-clauses values clauses && checked-body-scheme-authorized checked scheme
           && contract-proof-equations fams [] gamma (substitute-bound openings (scheme-body scheme)) [] clauses)

@@ -10,6 +10,7 @@ module Cinch.Contracts where
   import Cinch.Load
   import Cinch.Parse (parse-scheme)
   import Cinch.Nominal (global-stage-str-nat, interface-global, resolved-text, qualify-resolved, encode-identity, global-data-core-cons, global-data-core-nil, global-data-fromlist-fromlist, global-data-fromlist-fromlist-from-list)
+  import Cinch.Nominal (global-stage-name-operation, global-stage-rename-operation)
   import Cinch.Report (Diagnostic)
   import Data.HashMap (HashMap, hash-map-empty, hash-map-insert, hash-map-lookup)
   import Data.List (sort-by)
@@ -274,6 +275,11 @@ module Cinch.Contracts where
             if native then native-materialized-output (fresh /= 0) (defer-external d) [] (materialize-external-origins native references seen next rest)
             else materialize-external-origins native references seen next rest
           else if kind == "stage-primitive" && name == global-stage-str-nat then
+            native-materialized-output (fresh /= 0 || restored) d [] (materialize-external-origins native references (seen-add name kind seen) next rest)
+          else if kind == "stage-primitive" && (name == global-stage-name-operation || name == global-stage-rename-operation)
+            && (case (scheme, metadata) of (Some syntax, JNull) -> True; other -> False) then
+            -- Preserve syntax, not authority: Infer checks the real local
+            -- quotation descriptors and the complete closed signature.
             native-materialized-output (fresh /= 0 || restored) d [] (materialize-external-origins native references (seen-add name kind seen) next rest)
           else case external-type s name kind metadata of
             (ty, errors) -> native-materialized-output (fresh /= 0 || restored) (DExternal s name kind ty metadata) errors

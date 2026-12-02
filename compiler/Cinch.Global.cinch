@@ -265,12 +265,14 @@ module Cinch.Global where
     let bindings = declaration-bodies declarations in
     let guarded = declaration-guarded-bodies declarations in
     let sources = total-core-sources-with-declarations profile definitions datas (declaration-primitives declarations) in
-    if not (guarded-bindings-closed guarded && core-proof-definitions-total definitions && proof-declarations-backed sources declarations) then None else
+    if not (guarded-bindings-closed guarded && proof-declarations-backed sources declarations) then None else
       case check-body-bindings bindings of
         None -> None
         Some base -> let bodies = structural-core-registry definitions base in
-          if structural-core-context-valid definitions bodies && structural-core-definitions-authorized bodies definitions && checked-declarations-authorized bodies declarations && bodies-match bindings bindings sources datas then
-            Some (CoreGlobals declarations index (Some sources) datas bodies guarded (body-dependents bindings hash-map-empty)) else None
+          if not (structural-core-context-valid definitions bodies && structural-core-definitions-authorized bodies definitions && checked-declarations-authorized bodies declarations && bodies-match bindings bindings sources datas) then None else
+            let scope = with-proof-core-sources sources (with-guarded-bindings guarded (with-checked-body-bindings bodies (make-proof-scope [] []))) in
+            if core-proof-definitions-total scope definitions then
+              Some (CoreGlobals declarations index (Some sources) datas bodies guarded (body-dependents bindings hash-map-empty)) else None
 
   body-dependents :: List BodyBinding -> HashMap String (List BodyBinding) -> HashMap String (List BodyBinding)
   body-dependents bindings table = case bindings of
