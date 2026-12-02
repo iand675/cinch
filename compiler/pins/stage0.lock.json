@@ -1,11 +1,11 @@
 {
-  "commit": "9e5fb0e66621bbb1b4e1d7a1bdf92fde410f75b2",
-  "description": "ABI 10 seed with direct searches over sealed UTF-8 backing.",
+  "commit": "f8838d382d286eeeebdd87d56627030fee99032d",
+  "description": "ABI 10 seed with copy-free text queries and quote-aware attribute lexing.",
   "patch": "compiler/seed/stage0.patch",
   "patch_sha256": "e6d92d662b708b720d4b30109f1bda620ec140f45f00928bd67aaa1e6054daf8",
-  "revision": "9e5fb0e66621bbb1b4e1d7a1bdf92fde410f75b2",
+  "revision": "f8838d382d286eeeebdd87d56627030fee99032d",
   "runtime_abi": 10,
   "schema": 1,
-  "source_hash": "4c4331558f071929e3dc01a97dbabddf9b3764e93dd3a3e414d8e335e7744405",
-  "source_sha256": "4c4331558f071929e3dc01a97dbabddf9b3764e93dd3a3e414d8e335e7744405"
+  "source_hash": "52a393b200b8101b7c787a5435e5a419b076a3aadb59d8665b55bd4c80188614",
+  "source_sha256": "52a393b200b8101b7c787a5435e5a419b076a3aadb59d8665b55bd4c80188614"
 }

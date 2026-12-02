@@ -1,9 +1,9 @@
 {
-  "commit": "9e5fb0e66621bbb1b4e1d7a1bdf92fde410f75b2",
-  "description": "ABI 10 packed provider with direct searches over sealed UTF-8 backing.",
-  "revision": "9e5fb0e66621bbb1b4e1d7a1bdf92fde410f75b2",
+  "commit": "f8838d382d286eeeebdd87d56627030fee99032d",
+  "description": "ABI 10 packed provider with copy-free text queries and quote-aware attribute lexing.",
+  "revision": "f8838d382d286eeeebdd87d56627030fee99032d",
   "runtime_abi": 10,
   "schema": 1,
-  "source_hash": "625c1b747b388f5c2af1c4636f0b25e58584504dbd71f6e5e2590afd63a0253c",
-  "source_sha256": "625c1b747b388f5c2af1c4636f0b25e58584504dbd71f6e5e2590afd63a0253c"
+  "source_hash": "241ff9563ac4aa7b9f3fba2e7438d92c78225078254c68927481a6113658f774",
+  "source_sha256": "241ff9563ac4aa7b9f3fba2e7438d92c78225078254c68927481a6113658f774"
 }
