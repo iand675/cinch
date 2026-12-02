@@ -700,6 +700,26 @@ fn emit_module(
         // glue runs the program on a reserved stack larger than the
         // platform's main-thread default.
         "declare i64 @cinch_run_main(ptr)",
+        // Process-wide global allocator policy & proven-bound startup pool.
+        "declare void @cinch_global_allocator_set_system()",
+        "declare void @cinch_global_allocator_install(ptr, ptr, ptr)",
+        "declare void @cinch_startup_pool_configure(i64)",
+        // Scoped explicit allocator capabilities (`Effect.Allocator`).
+        "declare i64 @cinch_alloc_with_global(i64, i64)",
+        "declare i64 @cinch_alloc_with_bump(i64, i64, i64)",
+        "declare i64 @cinch_alloc_with_fixed_buffer(i64, i64, i64, i64, i64, i64)",
+        "declare i64 @cinch_alloc_with_pool(i64, i64, i64, i64, i64, i64)",
+        "declare i64 @cinch_alloc_with_budget(i64, i64, i64, i64, i64)",
+        "declare i64 @cinch_alloc_with_custom(i64, i64, i64, i64, i64)",
+        "declare i64 @cinch_alloc_cap_bytes(i64, i64)",
+        "declare i64 @cinch_alloc_cap_raw(i64, i64, i64)",
+        "declare i64 @cinch_alloc_cap_free_raw(i64, i64, i64, i64)",
+        "declare i64 @cinch_alloc_cap_used(i64)",
+        "declare i64 @cinch_alloc_cap_peak(i64)",
+        "declare i64 @cinch_alloc_cap_count(i64)",
+        "declare i64 @cinch_alloc_cap_reset(i64)",
+        "declare i64 @cinch_alloc_cap_in(i64, i64)",
+        "declare i64 @cinch_alloc_cap_evacuate(i64, i64, i64)",
         // The live piped child (the piped section of
         // `seed/runtime/src/platform.rs`): separately readable
         // stdout and stderr, writable stdin.
@@ -1223,8 +1243,29 @@ fn emit_module(
 
     if let Some(main_exit) = main_exit {
         let main_unit = &main_exit.0;
+        let alloc_init = match &program.global_allocator {
+            crate::core::GlobalAllocatorPlan::Default => String::new(),
+            crate::core::GlobalAllocatorPlan::System => {
+                "  call void @cinch_global_allocator_set_system()\n".to_string()
+            }
+            crate::core::GlobalAllocatorPlan::StartupPool { bytes, .. } => {
+                format!("  call void @cinch_startup_pool_configure(i64 {bytes})\n")
+            }
+            crate::core::GlobalAllocatorPlan::Custom { alloc_fn, free_fn, realloc_fn } => {
+                let realloc_arg = match realloc_fn {
+                    Some(rf) => format!("ptr @{}", quote(rf)),
+                    None => "ptr null".to_string(),
+                };
+                format!(
+                    "  call void @cinch_global_allocator_install(ptr @{}, ptr @{}, {realloc_arg})\n",
+                    quote(alloc_fn),
+                    quote(free_fn)
+                )
+            }
+        };
         if cx.native {
-            // The native process entry keeps the C signature and hands
+            // The native process entry keeps the C signature, installs any
+            // `#[global-allocator]` hook or startup pool first, and hands
             // the process's own command line to the runtime BEFORE the
             // program's code runs (`cinch_argv_init`), so a program can
             // read its own arguments through the prelude's `process-args`
@@ -1235,7 +1276,7 @@ fn emit_module(
             // exit check (`CINCH_LEAK_CHECK`, a no-op otherwise) and
             // truncates to the C `exit` status exactly as before.
             out.push_str(&format!(
-                "define i32 @main(i32 %argc, ptr %argv) {{\nentry:\n  %n = sext i32 %argc to i64\n  call i64 @cinch_argv_init(i64 %n, ptr %argv)\n  %r = call i64 @cinch_run_main(ptr @{})\n  %x = call i64 @cinch_exit_check(i64 %r)\n  %c = trunc i64 %x to i32\n  ret i32 %c\n}}\n",
+                "define i32 @main(i32 %argc, ptr %argv) {{\nentry:\n{alloc_init}  %n = sext i32 %argc to i64\n  call i64 @cinch_argv_init(i64 %n, ptr %argv)\n  %r = call i64 @cinch_run_main(ptr @{})\n  %x = call i64 @cinch_exit_check(i64 %r)\n  %c = trunc i64 %x to i32\n  ret i32 %c\n}}\n",
                 quote(main_unit)
             ));
         } else {
@@ -1249,9 +1290,16 @@ fn emit_module(
             // (`__cinch_reclaim_init`). A host that does call
             // `__wasm_call_ctors` enables it twice, which is idempotent.
             let init = if reg.reclaim { "  call void @__cinch_reclaim_init()\n" } else { "" };
+            let run_line = if matches!(
+                program.global_allocator,
+                crate::core::GlobalAllocatorPlan::StartupPool { .. }
+            ) {
+                format!("  %r = call i64 @cinch_run_main(ptr @{})\n", quote(main_unit))
+            } else {
+                format!("  %r = call i64 @{}()\n", quote(main_unit))
+            };
             out.push_str(&format!(
-                "define i32 @main() {{\nentry:\n{init}  %r = call i64 @{}()\n  %x = call i64 @cinch_exit_check(i64 %r)\n  %c = trunc i64 %x to i32\n  ret i32 %c\n}}\n",
-                quote(main_unit)
+                "define i32 @main() {{\nentry:\n{init}{alloc_init}{run_line}  %x = call i64 @cinch_exit_check(i64 %r)\n  %c = trunc i64 %x to i32\n  ret i32 %c\n}}\n",
             ));
         }
     }
@@ -2561,6 +2609,7 @@ pub(crate) fn prim_result_class(op: PrimOp) -> Option<Class> {
         PrimOp::MVar { op, classes } => Some(subst(op.params(), &op.sig().1, &classes)),
         PrimOp::RwLock { op, classes } => Some(subst(op.params(), &op.sig().1, &classes)),
         PrimOp::Slots { op, classes } => Some(subst(op.params(), &op.sig().1, &classes)),
+        PrimOp::Alloc { op, classes } => Some(subst(op.params(), &op.sig().1, &classes)),
         PrimOp::Ev { op, class } => Some(match op {
             crate::core::EvOp::VtableSlot | crate::core::EvOp::IdClosure => Class::Obj,
             crate::core::EvOp::TakeYieldArg => class,
@@ -2613,6 +2662,14 @@ pub(crate) fn prim_param_classes(op: PrimOp) -> Vec<Class> {
                 .collect()
         }
         PrimOp::Slots { op, classes } => {
+            let params = op.params();
+            op.sig()
+                .0
+                .iter()
+                .map(|t| crate::repr::repr_of(t, &params, &SigTypes, &mut |_| {}).subst(&classes))
+                .collect()
+        }
+        PrimOp::Alloc { op, classes } => {
             let params = op.params();
             op.sig()
                 .0
@@ -2726,7 +2783,7 @@ fn prim_payload_classes(op: PrimOp) -> Vec<Class> {
     if let PrimOp::RwLock { op, classes } = op {
         return if op.returns_option() { vec![classes[0]] } else { vec![] };
     }
-    if matches!(op, PrimOp::Stm { .. } | PrimOp::Slots { .. }) {
+    if matches!(op, PrimOp::Stm { .. } | PrimOp::Slots { .. } | PrimOp::Alloc { .. }) {
         return vec![];
     }
     if op == PrimOp::Conc(ConcOp::IoRead) {
@@ -4244,6 +4301,15 @@ fn reachable_units<'a>(
     let mut roots = extra.to_vec();
     if let Some(main) = main {
         roots.push(main);
+    }
+    if let crate::core::GlobalAllocatorPlan::Custom { alloc_fn, free_fn, realloc_fn } =
+        &program.global_allocator
+    {
+        roots.push(alloc_fn.as_str());
+        roots.push(free_fn.as_str());
+        if let Some(rf) = realloc_fn {
+            roots.push(rf.as_str());
+        }
     }
     for plan in reg.foreigns.values() {
         if plan.export {
@@ -6460,7 +6526,7 @@ fn stub_saturate(
         for i in 0..arity {
             let w = b.load_at(frame, i * 8);
             let c = narrow.map_or(Cross::WORD, |s| s.param(i));
-            let n = c.narrow(b, &w);
+            let n = if c.is_wide() { wide_unbox(b, reg, &w) } else { c.narrow(b, &w) };
             words.push(format!("{} {n}", c.ty()));
         }
         let r = b.reg();
@@ -8877,6 +8943,89 @@ fn prim_body(b: &mut Builder, cx: &LowerCx, reg: &Registry, name: &str, op: Prim
             arrays_codegen::emit_compute(b, reg, name, op, compute_op)
         }
         Slots { op: slot_op, classes } => slots_codegen::emit(b, reg, slot_op, classes),
+        Alloc { op: alloc_op, classes } => {
+            use crate::core::AllocOp::*;
+            let ret_code = scan_code(classes[0]);
+            let r = match alloc_op {
+                WithGlobal => rt_call(
+                    b,
+                    alloc_op.extern_name(),
+                    &["i64 %p0".to_string(), "i64 %p1".to_string()],
+                ),
+                WithBump => rt_call(
+                    b,
+                    alloc_op.extern_name(),
+                    &[format!("i64 {ret_code}"), "i64 %p0".to_string(), "i64 %p1".to_string()],
+                ),
+                WithFixedBuffer | WithPool => rt_call(
+                    b,
+                    alloc_op.extern_name(),
+                    &[
+                        "i64 %p0".to_string(),
+                        format!("i64 {ret_code}"),
+                        "i64 %p1".to_string(),
+                        "i64 %p2".to_string(),
+                        "i64 %p3".to_string(),
+                        "i64 %p4".to_string(),
+                    ],
+                ),
+                WithBudget => rt_call(
+                    b,
+                    alloc_op.extern_name(),
+                    &[
+                        "i64 %p0".to_string(),
+                        "i64 %p1".to_string(),
+                        "i64 %p2".to_string(),
+                        "i64 %p3".to_string(),
+                        "i64 %p4".to_string(),
+                    ],
+                ),
+                WithCustom => rt_call(
+                    b,
+                    alloc_op.extern_name(),
+                    &[
+                        format!("i64 {ret_code}"),
+                        "i64 %p0".to_string(),
+                        "i64 %p1".to_string(),
+                        "i64 %p2".to_string(),
+                        "i64 %p3".to_string(),
+                    ],
+                ),
+                CapBytes | CapIn => rt_call(
+                    b,
+                    alloc_op.extern_name(),
+                    &["i64 %p0".to_string(), "i64 %p1".to_string()],
+                ),
+                CapRaw => rt_call(
+                    b,
+                    alloc_op.extern_name(),
+                    &["i64 %p0".to_string(), "i64 %p1".to_string(), "i64 %p2".to_string()],
+                ),
+                CapFreeRaw => rt_call(
+                    b,
+                    alloc_op.extern_name(),
+                    &[
+                        "i64 %p0".to_string(),
+                        "i64 %p1".to_string(),
+                        "i64 %p2".to_string(),
+                        "i64 %p3".to_string(),
+                    ],
+                ),
+                CapUsed | CapPeak | CapCount | CapReset => {
+                    rt_call(b, alloc_op.extern_name(), &["i64 %p0".to_string()])
+                }
+                CapEvacuate => rt_call(
+                    b,
+                    alloc_op.extern_name(),
+                    &[
+                        "i64 %p0".to_string(),
+                        "i64 %p1".to_string(),
+                        format!("i64 {ret_code}"),
+                    ],
+                ),
+            };
+            ret(b, &r);
+        }
         Value(_) => unreachable!("inline ValOp is lowered directly in CoreEmitter"),
         MVar { op: mvar_op, classes } => mvar_codegen::emit(b, reg, name, op, mvar_op, classes),
         Atomic(atomic_op) => sync_codegen::emit_atomic(b, atomic_op),

@@ -2592,7 +2592,13 @@ impl Checker {
         let skolems: Vec<String> = scheme.params.iter()
             .filter_map(|p| match bindings.types.get(p) { Some(Ty::Param(n)) => Some(n.to_string()), _ => None })
             .collect();
-        let mark = self.uni.enter_skolems(skolems.clone());
+        let mut scope_skolems = skolems.clone();
+        for r in &scheme.region_params {
+            if let Some(sk) = bindings.regions.get(r) {
+                scope_skolems.push(sk.to_string());
+            }
+        }
+        let mark = self.uni.enter_skolems(scope_skolems);
         let tparams_before = self.body_tparams.len();
         self.body_tparams.extend(skolems.iter().cloned());
         let saved = self.enter_perf();

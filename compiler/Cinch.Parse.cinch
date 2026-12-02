@@ -775,10 +775,64 @@ module Cinch.Parse where
         let m = Module sp "(unparsed)" (decl-spine sp ([DUnmodeled sp (slice-src src sp)])) in
         POk (reverse (m : acc)) (drop-toks toks (list-length consumed))
 
+  parse-pool-size-digits :: List Char -> Nat -> (Nat, List Char)
+  parse-pool-size-digits chars acc = case chars of
+    [] -> (acc, [])
+    ch : rest -> let code = char-code ch in
+      if code >= 48 && code <= 57 then parse-pool-size-digits rest (acc * 10 + (code - 48))
+      else (acc, chars)
+
+  parse-pool-size-bytes :: String -> Result String Nat
+  parse-pool-size-bytes raw =
+    let s = string-strip raw in
+    if string-length s == 0 then
+      Err "`pool(N)` requires a positive byte size (e.g. `pool(65536)`, `pool(64K)`, `pool(1M)`)"
+    else case unpack s of
+      ch : _ | char-code ch < 48 || char-code ch > 57 ->
+        Err ("`" <> s <> "` is not a valid pool size: expected a positive integer optionally followed by `B`, `K`, `M`, or `G`")
+      chars ->
+        let (base, rem) = parse-pool-size-digits chars 0 in
+        let suf = string-strip (pack rem) in
+        let mult =
+              if suf == "" || suf == "B" || suf == "b" then Some 1
+              else if suf == "K" || suf == "k" || suf == "KB" || suf == "kb" || suf == "KiB" || suf == "KIB" || suf == "kib" then Some 1024
+              else if suf == "M" || suf == "m" || suf == "MB" || suf == "mb" || suf == "MiB" || suf == "MIB" || suf == "mib" then Some 1048576
+              else if suf == "G" || suf == "g" || suf == "GB" || suf == "gb" || suf == "GiB" || suf == "GIB" || suf == "gib" then Some 1073741824
+              else None in
+        case mult of
+          None -> Err ("unknown pool size suffix `" <> suf <> "`: expected `B`, `K`, `M`, or `G`")
+          Some m ->
+            let total = base * m in
+            if total == 0 then Err "`pool(0)` is invalid: pool capacity must be at least 1 byte"
+            else Ok total
+
+  parse-global-alloc-module :: String -> String
+  parse-global-alloc-module raw =
+    case strip-attr-quotes raw of
+      None -> "global-allocator-err:`#[global-allocator]` takes one string argument in quotes"
+      Some inner ->
+        if inner == "default" then "global-allocator=default"
+        else if inner == "system" then "global-allocator=system"
+        else if inner == "pool" then "global-allocator=pool"
+        else if string-starts-with "pool(" inner && string-ends-with ")" inner then
+          let nlen = string-length inner in
+          let body = if nlen >= 6 then string-strip (string-take (nlen - 6) (string-drop 5 inner)) else "" in
+          case parse-pool-size-bytes body of
+            Ok bytes -> "global-allocator=pool(" <> nat-to-string bytes <> ")"
+            Err msg -> "global-allocator-err:" <> msg
+        else "global-allocator-err:`" <> inner <> "` is not a module global allocator policy: expected `\"default\"`, `\"system\"`, `\"pool\"`, or `\"pool(N)\"`"
+
   profile-attribute :: String -> Option String
   profile-attribute raw =
     let attr = string-strip raw in
     if attr == "deny-warnings" then Some "deny-warnings"
+    else if string-starts-with "global-allocator(" attr && string-ends-with ")" attr then
+      let len = string-length attr in
+      if 19 <= len then
+        Some (parse-global-alloc-module (string-slice attr 17 (len - 1)))
+      else Some "global-allocator-err:`#[global-allocator]` takes one string argument in quotes"
+    else if string-starts-with "global-allocator " attr then
+      Some (parse-global-alloc-module (string-drop 17 attr))
     else if string-starts-with "profile(" attr && string-ends-with ")" attr then
       let len = string-length attr in
       if 10 <= len then
@@ -1010,12 +1064,16 @@ module Cinch.Parse where
       Some (family, if open == end then Ok "multiversion" else Err "`#[multiversion]` takes no arguments")
     else if family == "no-alloc" then
       Some (family, if open == end then Ok "no-alloc" else Err "`#[no-alloc]` takes no arguments")
-    else if family == "fip" then
-      Some (family, if open == end then Ok "fip" else Err "`#[fip]` takes no arguments")
     else if family == "alloc" then
       Some (family, parsed-alloc-attr arg)
     else if string-starts-with "alloc " (string-strip text) then
       Some ("alloc", parsed-alloc-attr (string-strip (string-drop 6 (string-strip text))))
+    else if family == "fip" then
+      Some ("fip", Err "unknown attribute `fip`: use `#[alloc(\"in-place\")]` instead")
+    else if family == "global-allocator" then
+      Some ("global-allocator", parsed-global-alloc-hook-attr arg)
+    else if string-starts-with "global-allocator " (string-strip text) then
+      Some ("global-allocator", parsed-global-alloc-hook-attr (string-strip (string-drop 17 (string-strip text))))
     else if family == "no-raw-ptr" then
       Some (family, if open == end then Ok "no-raw-ptr" else Err "`#[no-raw-ptr]` takes no arguments")
     else if family == "deny-warnings" then
@@ -1064,9 +1122,10 @@ module Cinch.Parse where
 
   parsed-alloc-attr :: String -> Result String String
   parsed-alloc-attr raw = case strip-attr-quotes raw of
-    None -> Err "`#[alloc]` takes one string argument in quotes (`\"once\"` or `\"bounded(n)\"`)"
+    None -> Err "`#[alloc]` takes one string argument in quotes (`\"once\"`, `\"in-place\"`, or `\"bounded(n)\"`)"
     Some inner ->
       if inner == "once" then Ok "alloc=once"
+      else if inner == "in-place" then Ok "alloc=in-place"
       else if string-starts-with "bounded(" inner && string-ends-with ")" inner then
         let nlen = string-length inner in
         let body = if nlen >= 9 then string-strip (string-take (nlen - 9) (string-drop 8 inner)) else "" in
@@ -1075,7 +1134,16 @@ module Cinch.Parse where
         else case alloc-bound-digits (unpack body) 0 of
           Ok digits -> Ok ("alloc=bounded(" <> digits <> ")")
           Err reason -> Err ("`" <> inner <> "` is not an allocation bound: " <> reason)
-      else Err ("`" <> inner <> "` is not an allocation assertion: `#[alloc]` takes `\"once\"` or `\"bounded(n)\"`")
+      else Err ("`" <> inner <> "` is not an allocation assertion: `#[alloc]` takes `\"once\"`, `\"in-place\"`, or `\"bounded(n)\"`")
+
+  parsed-global-alloc-hook-attr :: String -> Result String String
+  parsed-global-alloc-hook-attr raw = case strip-attr-quotes raw of
+    None -> Err "`#[global-allocator]` takes one string argument in quotes (`\"alloc\"`, `\"free\"`, or `\"realloc\"`)"
+    Some inner ->
+      if inner == "alloc" then Ok "global-allocator=alloc"
+      else if inner == "free" then Ok "global-allocator=free"
+      else if inner == "realloc" then Ok "global-allocator=realloc"
+      else Err ("`" <> inner <> "` is not a global allocator hook: on a function or `foreign import`, `#[global-allocator]` takes `\"alloc\"`, `\"free\"`, or `\"realloc\"`")
 
   parsed-trust-contract-attr :: String -> Result String String
   parsed-trust-contract-attr raw =
@@ -1095,9 +1163,10 @@ module Cinch.Parse where
     (DUnrollHint sp owner hint) : rest -> (name == owner && family == "unroll") || prior-function-hint name family rest
     (DInlineHint sp owner hint) : rest ->
       let category = (case hint of
-        Ok value | (value == "cold" || value == "multiversion" || value == "no-alloc" || value == "fip" || value == "no-raw-ptr" || value == "byval" || value == "sret" || value == "trust-contract") -> value
+        Ok value | (value == "cold" || value == "multiversion" || value == "no-alloc" || value == "no-raw-ptr" || value == "byval" || value == "sret" || value == "trust-contract") -> value
         Ok value | string-starts-with "trust-contract:" value -> "trust-contract"
         Ok value | string-starts-with "alloc=" value -> "alloc"
+        Ok value | string-starts-with "global-allocator=" value -> "global-allocator"
         other -> "inline") in
       (name == owner && family == category) || prior-function-hint name family rest
     other : rest -> prior-function-hint name family rest
@@ -1121,6 +1190,23 @@ module Cinch.Parse where
                 else Err "`#[trust-contract]` attaches to a `foreign import` declaration, not `foreign export`"
               other -> Err "`#[trust-contract]` attaches only to a `foreign import` declaration" in
         (DInlineHint sp name checked) : (attach-hints-for-decl decl name rest prior)
+      else if family == "global-allocator" then
+        let checked = case decl of
+              DForeign _ direction _ _ _ _ ->
+                if direction == "import" then
+                  (case repeated-hint family rest of
+                    Some _ -> Err "two `global-allocator` attributes on one construct"
+                    None -> if prior-function-hint name "global-allocator" prior then
+                      Err "two `global-allocator` attributes on one construct"
+                      else value)
+                else Err "`#[global-allocator]` attaches to a `foreign import` or function definition, not `foreign export`"
+              other ->
+                (case repeated-hint family rest of
+                  Some _ -> Err "two `global-allocator` attributes on one construct"
+                  None -> if prior-function-hint name "global-allocator" prior then
+                    Err "two `global-allocator` attributes on one construct"
+                    else value) in
+        (DInlineHint sp name checked) : (attach-hints-for-decl decl name rest prior)
       else let category = hint-family family in
       let hint = (case repeated-hint family rest of
         Some earlier -> if earlier == family then Err ("two `" <> family <> "` attributes on one construct") else Err "one function carries one inline hint"
@@ -1128,7 +1214,7 @@ module Cinch.Parse where
           (if category == "unroll" then Err "function carries two unroll hints: one hint family"
            else if category == "cold" then Err "two `cold` attributes on one construct"
            else if category == "multiversion" then Err "two `multiversion` attributes on one construct"
-           else if category == "alloc" || category == "fip" || category == "no-alloc" then Err ("two `" <> category <> "` attributes on one construct")
+           else if category == "alloc" || category == "no-alloc" then Err ("two `" <> category <> "` attributes on one construct")
            else Err "one function carries one inline hint")
           else value) in
       (if family == "unroll" then DUnrollHint sp name hint else DInlineHint sp name hint) : (attach-hints-for-decl decl name rest prior)

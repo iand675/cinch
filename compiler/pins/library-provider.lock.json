@@ -1,9 +1,9 @@
 {
-  "commit": "f8838d382d286eeeebdd87d56627030fee99032d",
-  "description": "ABI 10 packed provider with copy-free text queries and quote-aware attribute lexing.",
-  "revision": "f8838d382d286eeeebdd87d56627030fee99032d",
+  "commit": "52add916a539fb5f0107df1010d9f1df8ea34816",
+  "description": "ABI 10 packed provider with Effect.Allocator, Represent, Text.Scan, global-allocator hooks, startup pools, and #[alloc(\"in-place\")].",
+  "revision": "52add916a539fb5f0107df1010d9f1df8ea34816",
   "runtime_abi": 10,
   "schema": 1,
-  "source_hash": "241ff9563ac4aa7b9f3fba2e7438d92c78225078254c68927481a6113658f774",
-  "source_sha256": "241ff9563ac4aa7b9f3fba2e7438d92c78225078254c68927481a6113658f774"
+  "source_hash": "2b34d772817c8bd6d8d802ac879e9959b110aa67500f1fefe15677af131766cc",
+  "source_sha256": "2b34d772817c8bd6d8d802ac879e9959b110aa67500f1fefe15677af131766cc"
 }

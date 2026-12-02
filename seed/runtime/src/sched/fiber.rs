@@ -46,6 +46,7 @@ const STACK_CACHE: usize = 64;
 struct Locals {
     task: Option<Arc<TaskState>>,
     arena: *mut crate::arena::Arena,
+    allocator: *mut crate::allocator::ScopedAllocator,
     eval: crate::eval::State,
     effects: crate::effects::EffectState,
 }
@@ -57,6 +58,7 @@ impl Locals {
         Locals {
             task,
             arena: std::ptr::null_mut(),
+            allocator: std::ptr::null_mut(),
             eval: crate::eval::State::IDLE,
             effects: crate::effects::EffectState::IDLE,
         }
@@ -68,6 +70,7 @@ impl Locals {
         Locals {
             task: crate::task::swap_current(self.task),
             arena: crate::arena::replace_current(self.arena),
+            allocator: crate::allocator::replace_current(self.allocator),
             eval: crate::eval::swap_state(self.eval),
             effects: crate::effects::swap_state(self.effects),
         }

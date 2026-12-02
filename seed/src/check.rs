@@ -4274,7 +4274,7 @@ fn callee_writes_opaque(core: &ECore) -> bool {
         }
         // The platform ops mutate the filesystem and the process table:
         // conservatively an opaque write.
-        ECore::Prim(crate::core::PrimOp::Platform(_)) => true,
+        ECore::Prim(crate::core::PrimOp::Platform(_) | crate::core::PrimOp::Alloc { .. }) => true,
         _ => false,
     }
 }
@@ -5067,8 +5067,10 @@ struct Checker {
     /// annotations specification section 10).
     safety_attrs: HashMap<String, SafetySet>,
     /// P20: module-scope safety state (`#[profile "jpl"]`,
-    /// `#[deny-warnings]` on the module header).
+    /// `#[deny-warnings]`, `#[global-allocator(...)]` on the module header).
     module_safety: HashMap<String, ModuleSafety>,
+    /// Declaration-level `#[global-allocator("alloc"|"free"|"realloc")]` hooks.
+    global_alloc_hooks: Vec<GlobalAllocHookDecl>,
     /// P20: the verified per-definition records for the group checks.
     safety_records: Vec<SafetyRecord>,
     /// P20: satisfied assertion facts per definition, for the
@@ -5714,6 +5716,7 @@ impl Checker {
             value_records: HashMap::new(),
             safety_attrs: HashMap::new(),
             module_safety: HashMap::new(),
+            global_alloc_hooks: Vec::new(),
             safety_records: Vec::new(),
             safety_facts: HashMap::new(),
             pending_contracts: HashMap::new(),

@@ -34,6 +34,7 @@ fn prim_scheme(op: PrimOp) -> Scheme {
         PrimOp::MVar { op, .. } => scheme.params = op.params(),
         PrimOp::RwLock { op, .. } => scheme.params = op.params(),
         PrimOp::Slots { op, .. } => scheme.params = op.params(),
+        PrimOp::Alloc { op, .. } => scheme.params = op.params(),
         PrimOp::Platform(crate::core::PlatformOp::ArenaEscapeRun) => {
             scheme.params = vec!["e".into(), "a".into(), "r".into()];
         }
@@ -3187,6 +3188,16 @@ impl Checker {
             &set.safety,
             &format!("{}.{}", module, name.text),
         )?;
+        if let Some((role, hook_span)) = set.global_alloc {
+            self.record_global_alloc_hook(
+                role,
+                &fn_key,
+                &module,
+                &name.text,
+                false,
+                hook_span,
+            )?;
+        }
         let logical = match modifier.as_ref().map(|m| m.text.as_str()) {
             None => None,
             Some("spec") => Some("spec"),
@@ -4092,6 +4103,16 @@ impl Checker {
                         &set.safety,
                         &format!("{}.{}", module, eq.name.text),
                     )?;
+                    if let Some((role, hook_span)) = set.global_alloc {
+                        self.record_global_alloc_hook(
+                            role,
+                            &fn_key,
+                            &module,
+                            &eq.name.text,
+                            false,
+                            hook_span,
+                        )?;
+                    }
                     match modifier.as_ref().map(|m| m.text.as_str()) {
                         None | Some("spec") | Some("proof") | Some("corec") | Some("stage")
                         | Some("macro") => {}
@@ -4180,6 +4201,12 @@ impl Checker {
                                 "`#[byval]` and `#[sret]` spell an aggregate boundary; a compiler intrinsic marshals no aggregate",
                             ));
                         }
+                        if let Some((_, hook_span)) = set.global_alloc {
+                            return Err(Error::at(
+                                hook_span,
+                                "`#[global-allocator]` attaches to a function definition or external C `foreign import`, not a compiler intrinsic",
+                            ));
+                        }
                         if !f.is_import {
                             return Err(Error::at(f.span, "a compiler intrinsic cannot be exported"));
                         }
@@ -4218,13 +4245,13 @@ impl Checker {
                                 .map_err(|m| Error::at(f.span, crate::diagnostic!("intrinsic {} is declared {}, but {}", f.symbol, s.ty, m)))?;
                         }
                         let rendered = render_scheme(&s);
-                        let kind = if matches!(op, PrimOp::Ad { .. } | PrimOp::Array { .. } | PrimOp::ArrayCompute { .. } | PrimOp::Stm { .. } | PrimOp::MVar { .. } | PrimOp::RwLock { .. } | PrimOp::Slots { .. }) {
+                        let kind = if matches!(op, PrimOp::Ad { .. } | PrimOp::Array { .. } | PrimOp::ArrayCompute { .. } | PrimOp::Stm { .. } | PrimOp::MVar { .. } | PrimOp::RwLock { .. } | PrimOp::Slots { .. } | PrimOp::Alloc { .. }) {
                             let (args, result) = op.sig();
                             let repr_params = args.iter().map(|t| crate::repr::repr_of(t, &expected.params, self, &mut |_| {})).collect();
                             // A cell read answers the value's own class,
                             // which the unit's copies resolve per vector;
                             // every array operation answers a block.
-                            let repr_result = matches!(op, PrimOp::Ad { .. } | PrimOp::ArrayCompute { .. } | PrimOp::Stm { .. } | PrimOp::MVar { .. } | PrimOp::RwLock { .. } | PrimOp::Slots { .. })
+                            let repr_result = matches!(op, PrimOp::Ad { .. } | PrimOp::ArrayCompute { .. } | PrimOp::Stm { .. } | PrimOp::MVar { .. } | PrimOp::RwLock { .. } | PrimOp::Slots { .. } | PrimOp::Alloc { .. })
                                 .then(|| crate::repr::repr_of(&result, &expected.params, self, &mut |_| {}));
                             self.fns.push(FnDef {
                                 id: fn_id(&module, &f.name.text),
@@ -4356,10 +4383,25 @@ impl Checker {
                                     module: module.clone(),
                                     name: f.name.text.clone(),
                                     scheme: s.clone(),
-                                    kind: ValueKind::Foreign { unit, arity },
+                                    kind: ValueKind::Foreign { unit: unit.clone(), arity },
                                 },
                                 f.span,
                             )?;
+                            if let Some((role, hook_span)) = set.global_alloc {
+                                self.record_global_alloc_hook(
+                                    role,
+                                    &unit,
+                                    &module,
+                                    &f.name.text,
+                                    true,
+                                    hook_span,
+                                )?;
+                            }
+                        } else if let Some((_, hook_span)) = set.global_alloc {
+                            return Err(Error::at(
+                                hook_span,
+                                "`#[global-allocator]` attaches to a `foreign import` or function definition, not a `foreign export`",
+                            ));
                         }
                         // The export's target check and the binding
                         // classification both wait for the deferred
@@ -4375,6 +4417,12 @@ impl Checker {
                     // not apply (the ABI comes from the declared type
                     // and the family contract).
                     let set = self.validate_attr_site(decl_attrs, AttrSite::FnDecl)?;
+                    if let Some((_, hook_span)) = set.global_alloc {
+                        return Err(Error::at(
+                            hook_span,
+                            "`#[global-allocator]` cannot attach to a `prim` declaration",
+                        ));
+                    }
                     // The intrinsic namespaces stay reserved (D73): a
                     // `prim` must not claim an intrinsic family's name
                     // (primitive operations and inline target IR
@@ -6633,7 +6681,7 @@ impl Checker {
                 // annotations specification section 10). Every
                 // assertion attaches to a function definition and is
                 // verified there.
-                "recursion" | "stack" | "no-alloc" | "alloc" | "fip" | "max-complexity"
+                "recursion" | "stack" | "no-alloc" | "alloc" | "max-complexity"
                 | "max-lines" | "assert-min" | "checked-params" | "no-macros" | "no-raw-ptr"
                 | "deny-warnings" => {
                     if site != AttrSite::FnDecl {
@@ -6693,6 +6741,19 @@ impl Checker {
                         }
                     };
                     out.foreign_abi.trust_contract = Some(reason);
+                }
+                "global-allocator" => {
+                    if !matches!(site, AttrSite::FnDecl | AttrSite::ForeignDecl) {
+                        return Err(Error::at(a.span, site.placement_error("global-allocator")));
+                    }
+                    if out.global_alloc.is_some() {
+                        return Err(Error::at(
+                            a.span,
+                            "one declaration carries one `#[global-allocator]` attribute (attribute annotations specification section 1.3)",
+                        ));
+                    }
+                    let role = parse_global_alloc_hook_args(a)?;
+                    out.global_alloc = Some((role, a.span));
                 }
                 "profile" => {
                     return Err(Error::at(
@@ -8795,9 +8856,23 @@ impl Checker {
         // lookup recorded here has to invalidate when a matching instance
         // is added later.
         let saved_declaration = self.enter_declaration(&id.0);
+        let saved_proof_value_scopes = std::mem::take(&mut self.proof_value_scopes);
+        let saved_value_aliases = std::mem::take(&mut self.value_aliases);
+        let saved_comparison_facts = std::mem::take(&mut self.comparison_facts);
+        let saved_runtime_index_readings = std::mem::take(&mut self.runtime_index_readings);
+        let saved_gen_locals = std::mem::take(&mut self.gen_locals);
+        let saved_gen_defs = std::mem::take(&mut self.gen_defs);
+        let saved_quantified_value_locals = std::mem::take(&mut self.quantified_value_locals);
         self.checking_definitions.push(id.clone());
         let result = self.check_equations_inner(name, id, scheme, eqs, extra_dicts, annotation_aliases);
         self.checking_definitions.pop();
+        self.proof_value_scopes = saved_proof_value_scopes;
+        self.value_aliases = saved_value_aliases;
+        self.comparison_facts = saved_comparison_facts;
+        self.runtime_index_readings = saved_runtime_index_readings;
+        self.gen_locals = saved_gen_locals;
+        self.gen_defs = saved_gen_defs;
+        self.quantified_value_locals = saved_quantified_value_locals;
         self.current_declaration = saved_declaration;
         self.caller_regions.truncate(saved_regions);
         self.body_tparams = saved_tparams;
@@ -13367,6 +13442,7 @@ impl Checker {
         }
         let total_bodies = self.interface_checked_bodies.clone().unwrap_or_else(|| self.checked_total_bodies());
         let (plans, foreigns) = self.build_abi_maps();
+        let global_allocator = self.resolve_global_allocator()?;
         let mut program = Program::from_functions(self.fns);
         program.total_bodies = total_bodies;
         program.instances = self.instance_defs;
@@ -13377,6 +13453,7 @@ impl Checker {
         program.prims = self.prims;
         program.laws = self.law_rows;
         program.value_layouts = self.value_layouts;
+        program.global_allocator = global_allocator;
         program.repr_assumptions = self.repr_assumptions;
         program.repr_sites = self.repr_sites;
         for ((m, n), plan) in self.poly_niche_plans {
@@ -14916,9 +14993,10 @@ impl AttrSite {
             "unroll" => {
                 "`#[unroll(N)]` is a hint on a function declaration (attribute annotations specification section 5)".to_string()
             }
-            "safety" => "`#[recursion]`, `#[stack]`, `#[no-alloc]`, `#[alloc]`, `#[fip]`, `#[max-complexity]`, `#[max-lines]`, `#[assert-min]`, `#[checked-params]`, `#[no-macros]`, `#[no-raw-ptr]` and `#[deny-warnings]` attach to a function definition (a signature or a top-level equation; attribute annotations specification section 10)".to_string(),
+            "safety" => "`#[recursion]`, `#[stack]`, `#[no-alloc]`, `#[alloc]`, `#[max-complexity]`, `#[max-lines]`, `#[assert-min]`, `#[checked-params]`, `#[no-macros]`, `#[no-raw-ptr]` and `#[deny-warnings]` attach to a function definition (a signature or a top-level equation; attribute annotations specification section 10)".to_string(),
             "byval" | "sret" => "`#[byval]` and `#[sret]` attach to a `foreign` import or export declaration (the by-value aggregate ABI spelling of design/llvm-contract-attributes.md)".to_string(),
             "trust-contract" => "`#[trust-contract]` attaches only to a `foreign import` declaration".to_string(),
+            "global-allocator" => "`#[global-allocator]` attaches to a module header (`\"default\"`, `\"system\"`, `\"pool\"`, `\"pool(N)\"`) or to a function / `foreign import` hook (`\"alloc\"`, `\"free\"`, `\"realloc\"`)".to_string(),
             "repr" => match self {
                 AttrSite::FnDecl | AttrSite::Decl | AttrSite::Ctor => {
                     "`#[repr(...)]` attaches to a `data` or `record` declaration (attribute annotations specification section 4.1)".to_string()
@@ -14928,6 +15006,36 @@ impl AttrSite {
             other => format!("`#[{other}]` is not admitted at this position (attribute annotations specification section 1.1)"),
         }
     }
+}
+
+/// Role of a declaration-level `#[global-allocator("...")]` hook.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum GlobalAllocHook {
+    Alloc,
+    Free,
+    Realloc,
+}
+
+impl GlobalAllocHook {
+    fn as_str(self) -> &'static str {
+        match self {
+            GlobalAllocHook::Alloc => "alloc",
+            GlobalAllocHook::Free => "free",
+            GlobalAllocHook::Realloc => "realloc",
+        }
+    }
+}
+
+/// One recorded declaration-level `#[global-allocator(...)]` hook.
+#[derive(Clone, Debug)]
+pub(crate) struct GlobalAllocHookDecl {
+    pub role: GlobalAllocHook,
+    pub unit: String,
+    pub module: String,
+    pub name: String,
+    pub display: String,
+    pub is_foreign: bool,
+    pub span: ast::Span,
 }
 
 /// The by-value aggregate ABI spelling and trusted contract annotation on
@@ -14966,6 +15074,8 @@ pub(crate) struct AttrSet {
     pub safety: SafetySet,
     /// The by-value aggregate ABI spelling at a foreign declaration.
     pub foreign_abi: ForeignAbi,
+    /// Declaration-level `#[global-allocator("alloc"|"free"|"realloc")]` hook.
+    pub global_alloc: Option<(GlobalAllocHook, ast::Span)>,
 }
 
 /// The raw argument text of one attribute: the parenthesized list, or
@@ -15287,11 +15397,14 @@ pub(crate) enum StackSpec {
     Bounded(BoundArg),
 }
 
-/// `#[alloc "once"|"bounded(n)"]` (section 10).
+/// `#[alloc "once"|"in-place"|"bounded(n)"]` (section 10).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum AllocSpec {
     /// At most one allocation site runs per call (the initialization pattern).
     Once,
+    /// In-place reuse: every heap constructor allocation reuses a uniquely-owned
+    /// destructured input cell of matching arity (net zero fresh heap allocation).
+    InPlace,
     /// Worst-case allocation sites along any single non-recursive path <= `n`.
     Bounded(u64),
 }
@@ -15304,7 +15417,6 @@ pub(crate) struct SafetySet {
     pub stack: Option<(StackSpec, ast::Span)>,
     pub no_alloc: Option<ast::Span>,
     pub alloc: Option<(AllocSpec, ast::Span)>,
-    pub fip: Option<ast::Span>,
     pub max_complexity: Option<(u64, ast::Span)>,
     pub max_lines: Option<(u64, ast::Span)>,
     pub assert_min: Option<(u64, ast::Span)>,
@@ -15317,6 +15429,10 @@ pub(crate) struct SafetySet {
 impl SafetySet {
     pub(crate) fn is_alloc_once(&self) -> bool {
         matches!(self.alloc, Some((AllocSpec::Once, _)))
+    }
+
+    pub(crate) fn is_alloc_in_place(&self) -> bool {
+        matches!(self.alloc, Some((AllocSpec::InPlace, _)))
     }
 
     /// Validate one safety assertion's arguments and record it (attribute
@@ -15336,10 +15452,6 @@ impl SafetySet {
             }
             "alloc" => {
                 self.alloc = Some((parse_alloc_args(a)?, span));
-            }
-            "fip" => {
-                no_arg(a)?;
-                self.fip = Some(span);
             }
             "max-complexity" => {
                 self.max_complexity = Some((uint_arg(a)?, span));
@@ -15381,7 +15493,6 @@ impl SafetySet {
             && self.stack.is_none()
             && self.no_alloc.is_none()
             && self.alloc.is_none()
-            && self.fip.is_none()
             && self.max_complexity.is_none()
             && self.max_lines.is_none()
             && self.assert_min.is_none()
@@ -15432,7 +15543,6 @@ impl SafetySet {
         take1!(stack, "#[stack]");
         take0!(no_alloc, "#[no-alloc]");
         take1!(alloc, "#[alloc]");
-        take0!(fip, "#[fip]");
         take1!(max_complexity, "#[max-complexity]");
         take1!(max_lines, "#[max-lines]");
         take1!(assert_min, "#[assert-min]");
@@ -15466,11 +15576,9 @@ impl SafetySet {
         if let Some((a, _)) = self.alloc {
             out.push(match a {
                 AllocSpec::Once => "alloc=once".to_string(),
+                AllocSpec::InPlace => "alloc=in-place".to_string(),
                 AllocSpec::Bounded(n) => format!("alloc=bounded({n})"),
             });
-        }
-        if self.fip.is_some() {
-            out.push("fip".to_string());
         }
         if let Some((n, _)) = self.max_complexity {
             out.push(format!("complexity<={n}"));
@@ -15497,12 +15605,104 @@ impl SafetySet {
     }
 }
 
-/// Module-scope safety state (section 10): `#[profile "jpl"]` and
-/// `#[deny-warnings]` on the module header.
+/// Module-level `#[global-allocator(...)]` preset.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum ModuleGlobalAlloc {
+    Default,
+    System,
+    PoolAuto,
+    PoolBytes(u64),
+}
+
+/// Module-scope safety state (section 10): `#[profile "jpl"]`,
+/// `#[deny-warnings]`, and `#[global-allocator(...)]` on the module header.
 #[derive(Clone, Copy, Debug, Default)]
 pub(crate) struct ModuleSafety {
     pub profile_jpl: bool,
     pub deny_warnings: bool,
+    pub global_alloc: Option<(ModuleGlobalAlloc, ast::Span)>,
+}
+
+/// Parse a pool byte size such as `"65536"`, `"64K"`, `"4M"`, `"1G"`.
+fn parse_pool_bytes(inner: &str, span: ast::Span) -> Result<u64> {
+    let s = inner.trim();
+    if s.is_empty() {
+        return Err(Error::at(
+            span,
+            "`pool(N)` requires a positive byte size (e.g. `pool(65536)`, `pool(64K)`, `pool(1M)`)",
+        ));
+    }
+    let split = s.find(|c: char| !c.is_ascii_digit()).unwrap_or(s.len());
+    let (num_str, suffix) = s.split_at(split);
+    if num_str.is_empty() {
+        return Err(Error::at(
+            span,
+            format!(
+                "`{s}` is not a valid pool size: expected a positive integer optionally followed by `B`, `K`, `M`, or `G`"
+            ),
+        ));
+    }
+    let base: u64 = num_str.parse().map_err(|_| {
+        Error::at(span, format!("pool size `{s}` overflows 64 bits"))
+    })?;
+    let mult: u64 = match suffix.trim().to_ascii_uppercase().as_str() {
+        "" | "B" => 1,
+        "K" | "KB" | "KIB" => 1024,
+        "M" | "MB" | "MIB" => 1024 * 1024,
+        "G" | "GB" | "GIB" => 1024 * 1024 * 1024,
+        other => {
+            return Err(Error::at(
+                span,
+                format!("unknown pool size suffix `{other}`: expected `B`, `K`, `M`, or `G`"),
+            ));
+        }
+    };
+    let bytes = base.checked_mul(mult).ok_or_else(|| {
+        Error::at(span, format!("pool size `{s}` overflows 64 bits"))
+    })?;
+    if bytes == 0 {
+        return Err(Error::at(
+            span,
+            "`pool(0)` is invalid: pool capacity must be at least 1 byte",
+        ));
+    }
+    Ok(bytes)
+}
+
+/// Parse a module-level `#[global-allocator("default"|"system"|"pool"|"pool(N)")]`.
+fn parse_global_alloc_module_args(a: &crate::ast::Attribute) -> Result<ModuleGlobalAlloc> {
+    let s = quoted_arg(a)?;
+    match s.as_str() {
+        "default" => Ok(ModuleGlobalAlloc::Default),
+        "system" => Ok(ModuleGlobalAlloc::System),
+        "pool" => Ok(ModuleGlobalAlloc::PoolAuto),
+        _ if s.starts_with("pool(") && s.ends_with(')') => {
+            let inner = &s[5..s.len() - 1];
+            Ok(ModuleGlobalAlloc::PoolBytes(parse_pool_bytes(inner, a.span)?))
+        }
+        _ => Err(Error::at(
+            a.span,
+            format!(
+                "`{s}` is not a module global allocator policy: expected `\"default\"`, `\"system\"`, `\"pool\"`, or `\"pool(N)\"`"
+            ),
+        )),
+    }
+}
+
+/// Parse a declaration-level `#[global-allocator("alloc"|"free"|"realloc")]`.
+fn parse_global_alloc_hook_args(a: &crate::ast::Attribute) -> Result<GlobalAllocHook> {
+    let s = quoted_arg(a)?;
+    match s.as_str() {
+        "alloc" => Ok(GlobalAllocHook::Alloc),
+        "free" => Ok(GlobalAllocHook::Free),
+        "realloc" => Ok(GlobalAllocHook::Realloc),
+        _ => Err(Error::at(
+            a.span,
+            format!(
+                "`{s}` is not a global allocator hook: on a function or `foreign import`, `#[global-allocator]` takes `\"alloc\"`, `\"free\"`, or `\"realloc\"` (module presets like `\"system\"` or `\"pool\"` attach to the module header)"
+            ),
+        )),
+    }
 }
 
 /// The unquoted argument of a string-argument attribute (`"tail"`), or
@@ -15571,11 +15771,14 @@ fn parse_recursion_args(a: &crate::ast::Attribute) -> Result<RecursionSpec> {
     }
 }
 
-/// Parse `#[alloc "once"|"bounded(n)"]`.
+/// Parse `#[alloc "once"|"in-place"|"bounded(n)"]`.
 fn parse_alloc_args(a: &crate::ast::Attribute) -> Result<AllocSpec> {
     let s = quoted_arg(a)?;
     if s == "once" {
         return Ok(AllocSpec::Once);
+    }
+    if s == "in-place" {
+        return Ok(AllocSpec::InPlace);
     }
     if let Some(inner) = s
         .strip_prefix("bounded(")
@@ -15601,7 +15804,7 @@ fn parse_alloc_args(a: &crate::ast::Attribute) -> Result<AllocSpec> {
     Err(Error::at(
         a.span,
         format!(
-            "`{s}` is not an allocation assertion: `#[alloc]` takes `\"once\"` or `\"bounded(n)\"` (attribute annotations specification section 10)"
+            "`{s}` is not an allocation assertion: `#[alloc]` takes `\"once\"`, `\"in-place\"`, or `\"bounded(n)\"` (attribute annotations specification section 10)"
         ),
     ))
 }
@@ -15691,8 +15894,8 @@ fn no_arg(a: &crate::ast::Attribute) -> Result<()> {
 }
 
 /// Validate a module header's safety attributes (attribute annotations
-/// specification section 10): `#[profile "jpl"]` and `#[deny-warnings]`
-/// (the `warn # error` pragma's module scope).
+/// specification section 10): `#[profile "jpl"]`, `#[deny-warnings]`
+/// (the `warn # error` pragma's module scope), and `#[global-allocator(...)]`.
 fn validate_module_attrs(attrs: &[crate::ast::Attribute]) -> Result<ModuleSafety> {
     let mut out = ModuleSafety::default();
     for a in attrs {
@@ -15723,11 +15926,21 @@ fn validate_module_attrs(attrs: &[crate::ast::Attribute]) -> Result<ModuleSafety
                 }
                 out.deny_warnings = true;
             }
+            "global-allocator" => {
+                let policy = parse_global_alloc_module_args(a)?;
+                if out.global_alloc.is_some() {
+                    return Err(Error::at(
+                        a.span,
+                        "one module carries one `#[global-allocator]` attribute (attribute annotations specification section 1.3)",
+                    ));
+                }
+                out.global_alloc = Some((policy, a.span));
+            }
             other => {
                 return Err(Error::at(
                     a.span,
                     format!(
-                        "unknown module attribute `{other}`: a module header carries `#[profile \"jpl\"]`, `#[deny-warnings]` and `#[meta(...)]` (attribute annotations specification section 10)"
+                        "unknown module attribute `{other}`: a module header carries `#[profile \"jpl\"]`, `#[deny-warnings]`, `#[global-allocator(...)]`, and `#[meta(...)]` (attribute annotations specification section 10)"
                     ),
                 ))
             }
@@ -18491,6 +18704,206 @@ impl Checker {
         entry.merge(set, display)
     }
 
+    /// Record a declaration-level `#[global-allocator("alloc"|"free"|"realloc")]` hook.
+    fn record_global_alloc_hook(
+        &mut self,
+        role: GlobalAllocHook,
+        unit: &str,
+        module: &str,
+        name: &str,
+        is_foreign: bool,
+        span: ast::Span,
+    ) -> Result<()> {
+        if self.global_alloc_hooks.iter().any(|h| h.unit == unit) {
+            return Err(Error::at(
+                span,
+                format!(
+                    "{module}.{name} carries two `#[global-allocator]` attributes: one declaration carries one (attribute annotations specification section 1.3)"
+                ),
+            ));
+        }
+        self.global_alloc_hooks.push(GlobalAllocHookDecl {
+            role,
+            unit: unit.to_string(),
+            module: module.to_string(),
+            name: name.to_string(),
+            display: format!("{module}.{name}"),
+            is_foreign,
+            span,
+        });
+        Ok(())
+    }
+
+    /// Validate module-level `#[global-allocator]` policies and declaration-level
+    /// custom allocator hooks, resolving the program's [`crate::core::GlobalAllocatorPlan`].
+    fn resolve_global_allocator(&self) -> Result<crate::core::GlobalAllocatorPlan> {
+        use crate::core::GlobalAllocatorPlan;
+        let mut module_policy: Option<(ModuleGlobalAlloc, String, ast::Span)> = None;
+        let mut sorted_mods: Vec<&String> = self.module_safety.keys().collect();
+        sorted_mods.sort();
+        for m in sorted_mods {
+            if let Some((pol, span)) = self.module_safety[m].global_alloc {
+                if let Some((prev, ref prev_mod, _)) = module_policy {
+                    if prev != pol {
+                        return Err(Error::at(
+                            span,
+                            format!(
+                                "conflicting `#[global-allocator]` policies across modules `{prev_mod}` and `{m}`"
+                            ),
+                        ));
+                    }
+                } else {
+                    module_policy = Some((pol, m.clone(), span));
+                }
+            }
+        }
+
+        let mut alloc_hook: Option<&GlobalAllocHookDecl> = None;
+        let mut free_hook: Option<&GlobalAllocHookDecl> = None;
+        let mut realloc_hook: Option<&GlobalAllocHookDecl> = None;
+        for h in &self.global_alloc_hooks {
+            // Cinch-defined hooks must carry `#[no-alloc]` (or live in a `jpl` module)
+            // so the allocator cannot recurse into itself.
+            if !h.is_foreign {
+                let has_no_alloc = self
+                    .safety_attrs
+                    .get(&h.unit)
+                    .is_some_and(|s| s.no_alloc.is_some())
+                    || self.jpl_for(&h.module);
+                if !has_no_alloc {
+                    return Err(Error::at(
+                        h.span,
+                        format!(
+                            "`#[global-allocator(\"{}\")]` on {} requires `#[no-alloc]` on Cinch-defined allocator hooks to prevent recursive re-entrancy",
+                            h.role.as_str(),
+                            h.display
+                        ),
+                    ));
+                }
+            }
+            // Check signature shape: monomorphic, unconstrained, exact U64/Unit ABI.
+            let val = self
+                .values
+                .get(&h.name)
+                .and_then(|vs| vs.iter().find(|v| v.module == h.module))
+                .ok_or_else(|| {
+                    Error::at(
+                        h.span,
+                        format!("global allocator hook {} has no resolved type", h.display),
+                    )
+                })?;
+            if !val.scheme.params.is_empty() || !val.scheme.ctx.is_empty() {
+                return Err(Error::at(
+                    h.span,
+                    format!(
+                        "`#[global-allocator(\"{}\")]` hook {} must be monomorphic and unconstrained",
+                        h.role.as_str(),
+                        h.display
+                    ),
+                ));
+            }
+            let zty = self.uni.zonk(&val.scheme.ty);
+            let mut doms = Vec::new();
+            let mut cur = &zty;
+            loop {
+                match cur {
+                    Ty::Fun(a, m, _, b) => {
+                        if *m != Mult::Zero {
+                            doms.push(a.as_ref().clone());
+                        }
+                        cur = b;
+                    }
+                    Ty::Pi { dom, mult, cod, .. } => {
+                        if *mult != Mult::Zero {
+                            doms.push(dom.as_ref().clone());
+                        }
+                        cur = cod;
+                    }
+                    _ => break,
+                }
+            }
+            let u64_ty = Ty::Prim(Scalar::U64);
+            let expected = match h.role {
+                GlobalAllocHook::Alloc => (vec![u64_ty.clone(), u64_ty.clone()], u64_ty.clone(), "U64 -> U64 -> U64"),
+                GlobalAllocHook::Free => (vec![u64_ty.clone(), u64_ty.clone(), u64_ty.clone()], Ty::Unit, "U64 -> U64 -> U64 -> Unit"),
+                GlobalAllocHook::Realloc => (vec![u64_ty.clone(), u64_ty.clone(), u64_ty.clone(), u64_ty.clone()], u64_ty.clone(), "U64 -> U64 -> U64 -> U64 -> U64"),
+            };
+            if doms != expected.0 || *cur != expected.1 {
+                return Err(Error::at(
+                    h.span,
+                    format!(
+                        "`#[global-allocator(\"{}\")]` hook {} must have signature `{}` (with any effect row)",
+                        h.role.as_str(),
+                        h.display,
+                        expected.2
+                    ),
+                ));
+            }
+            let slot = match h.role {
+                GlobalAllocHook::Alloc => &mut alloc_hook,
+                GlobalAllocHook::Free => &mut free_hook,
+                GlobalAllocHook::Realloc => &mut realloc_hook,
+            };
+            if let Some(prev) = slot {
+                return Err(Error::at(
+                    h.span,
+                    format!(
+                        "duplicate `#[global-allocator(\"{}\")]` hook: {} conflicts with {}",
+                        h.role.as_str(),
+                        h.display,
+                        prev.display
+                    ),
+                ));
+            }
+            *slot = Some(h);
+        }
+
+        let has_hooks = alloc_hook.is_some() || free_hook.is_some() || realloc_hook.is_some();
+        if has_hooks {
+            if let Some((pol, ref m, span)) = module_policy {
+                if pol != ModuleGlobalAlloc::Default {
+                    return Err(Error::at(
+                        span,
+                        format!(
+                            "module `{m}` sets a `#[global-allocator]` preset, which conflicts with custom `#[global-allocator(\"alloc\"|\"free\"|\"realloc\")]` hooks"
+                        ),
+                    ));
+                }
+            }
+            let alloc = alloc_hook.ok_or_else(|| {
+                let msg = "custom global allocator is missing a `#[global-allocator(\"alloc\")]` hook (both `alloc` and `free` are required)";
+                match free_hook.or(realloc_hook) {
+                    Some(h) => Error::at(h.span, msg),
+                    None => Error::plain(msg),
+                }
+            })?;
+            let free = free_hook.ok_or_else(|| {
+                Error::at(
+                    alloc.span,
+                    "custom global allocator is missing a `#[global-allocator(\"free\")]` hook (both `alloc` and `free` are required)",
+                )
+            })?;
+            return Ok(GlobalAllocatorPlan::Custom {
+                alloc_fn: alloc.unit.clone(),
+                free_fn: free.unit.clone(),
+                realloc_fn: realloc_hook.map(|h| h.unit.clone()),
+            });
+        }
+
+        match module_policy.map(|(p, _, _)| p) {
+            None | Some(ModuleGlobalAlloc::Default) => Ok(GlobalAllocatorPlan::Default),
+            Some(ModuleGlobalAlloc::System) => Ok(GlobalAllocatorPlan::System),
+            Some(ModuleGlobalAlloc::PoolAuto) => Ok(GlobalAllocatorPlan::StartupPool {
+                bytes: 0,
+                provenance: "auto".to_string(),
+            }),
+            Some(ModuleGlobalAlloc::PoolBytes(bytes)) => Ok(GlobalAllocatorPlan::StartupPool {
+                bytes: bytes.max(4096).next_multiple_of(4096),
+                provenance: format!("pool({bytes})"),
+            }),
+        }
+    }
+
     /// Is the `jpl` profile in force for `module` (the `jpl` target
     /// profile covers the user's program; `#[profile "jpl"]` covers its
     /// module; decision D114)?
@@ -18745,13 +19158,13 @@ impl Checker {
         }
 
         // -- `#[alloc "once"]` (JPL rule 3): the initialization pattern;
-        // the `jpl` profile admits allocation only here (or under `#[fip]` / `#[alloc "bounded(0)"]`).
+        // the `jpl` profile admits allocation only here (or under `#[alloc "in-place"]` / `#[alloc "bounded(0)"]`).
         let alloc_cap = if attrs.is_alloc_once() {
             Some((1u64, format!(
                 "`#[alloc \"once\"]` on {display} asserts the initialization pattern (JPL rule 3)"
             )))
         } else if jpl
-            && attrs.fip.is_none()
+            && !attrs.is_alloc_in_place()
             && !matches!(attrs.alloc, Some((AllocSpec::Bounded(0), _)))
         {
             Some((0u64, format!(
@@ -20213,12 +20626,12 @@ fn lookup_callee_facts<'a>(
 }
 
 /// Extract the static per-call allocation bound implied by a callee's verified
-/// safety assertions (`#[no-alloc]`/`#[fip]` -> 0, `#[alloc("once")]` -> 1,
+/// safety assertions (`#[no-alloc]`/`#[alloc("in-place")]` -> 0, `#[alloc("once")]` -> 1,
 /// `#[alloc("bounded(k)")]` -> k).
 fn callee_alloc_bound(facts: &[String]) -> Option<u64> {
     let mut best: Option<u64> = None;
     for f in facts {
-        let b = if f == "no-alloc" || f == "fip" {
+        let b = if f == "no-alloc" || f == "alloc=in-place" {
             Some(0)
         } else if f == "alloc=once" {
             Some(1)
@@ -20308,7 +20721,7 @@ fn eval_alloc_bound(
             Err(Error::at(
                 *span,
                 format!(
-                    "`#[alloc \"bounded({cap})\"]` on {display} asserts bounded allocation (JPL rule 3): callee `{callee}` has no verified `#[no-alloc]`, `#[fip]`, `#[alloc(\"once\")]`, or `#[alloc(\"bounded(k)\")]` assertion"
+                    "`#[alloc \"bounded({cap})\"]` on {display} asserts bounded allocation (JPL rule 3): callee `{callee}` has no verified `#[no-alloc]`, `#[alloc(\"in-place\")]`, `#[alloc(\"once\")]`, or `#[alloc(\"bounded(k)\")]` assertion"
                 ),
             ))
         }
@@ -20349,7 +20762,7 @@ fn intersect_credits(sets: &[Vec<usize>]) -> Vec<usize> {
     out
 }
 
-/// Verify a `#[fip]` (fully in-place) node against the branch's available
+/// Verify a `#[alloc("in-place")]` node against the branch's available
 /// Perceus reuse-credit multiset.
 fn verify_fip_node(
     node: &FipNode,
@@ -20364,7 +20777,7 @@ fn verify_fip_node(
         FipNode::ForbiddenAlloc { what, span } => Err(Error::at(
             *span,
             format!(
-                "`#[fip]` on {display} asserts fully in-place execution: {what} is a net fresh heap allocation that cannot be reused in-place"
+                "`#[alloc(\"in-place\")]` on {display} asserts in-place execution: {what} is a net fresh heap allocation that cannot be reused in-place"
             ),
         )),
         FipNode::Alloc { what, arity, span } => {
@@ -20390,7 +20803,7 @@ fn verify_fip_node(
                 Err(Error::at(
                     *span,
                     format!(
-                        "`#[fip]` on {display} asserts fully in-place execution: {what} ({arity} field(s)) requires a 1:1 in-place reuse credit ({reason})"
+                        "`#[alloc(\"in-place\")]` on {display} asserts in-place execution: {what} ({arity} field(s)) requires a 1:1 in-place reuse credit ({reason})"
                     ),
                 ))
             }
@@ -20409,12 +20822,12 @@ fn verify_fip_node(
                 return Err(Error::at(
                     *span,
                     format!(
-                        "`#[fip]` on {display} asserts fully in-place execution: indirect call to `{callee}` is not verified `#[no-alloc]` or `#[fip]`"
+                        "`#[alloc(\"in-place\")]` on {display} asserts in-place execution: indirect call to `{callee}` is not verified `#[no-alloc]` or `#[alloc(\"in-place\")]`"
                     ),
                 ));
             }
             if let Some(facts) = lookup_callee_facts(caller_mod, callee, quals, known_facts) {
-                if facts.iter().any(|f| f == "no-alloc" || f == "fip") {
+                if facts.iter().any(|f| f == "no-alloc" || f == "alloc=in-place") {
                     return Ok(());
                 }
             }
@@ -20424,7 +20837,7 @@ fn verify_fip_node(
             Err(Error::at(
                 *span,
                 format!(
-                    "`#[fip]` on {display} asserts fully in-place execution: callee `{callee}` is not verified `#[no-alloc]` or `#[fip]`"
+                    "`#[alloc(\"in-place\")]` on {display} asserts in-place execution: callee `{callee}` is not verified `#[no-alloc]` or `#[alloc(\"in-place\")]`"
                 ),
             ))
         }
@@ -20841,11 +21254,11 @@ pub(crate) fn verify_safety_groups(
             ));
         }
 
-        // -- `#[fip]` (fully in-place): every non-elided heap constructor
+        // -- `#[alloc "in-place"]`: every non-elided heap constructor
         // allocation is matched 1:1 with a uniquely-owned destructured input
         // constructor on the same branch, with no net fresh heap allocations
-        // and no non-`#[no-alloc]`/`#[fip]` callees.
-        if rec.attrs.fip.is_some() {
+        // and no non-`#[no-alloc]`/`#[alloc("in-place")]` callees.
+        if rec.attrs.is_alloc_in_place() {
             if let Some(node) = &rec.facts.fip_node {
                 let mut credits = Vec::new();
                 verify_fip_node(
@@ -20858,7 +21271,7 @@ pub(crate) fn verify_safety_groups(
                 )?;
             }
             rows.push((
-                "fip".to_string(),
+                "alloc=in-place".to_string(),
                 "verified (all heap constructor allocations matched 1:1 with in-place reuse credits)".to_string(),
             ));
         }
@@ -20877,7 +21290,7 @@ pub(crate) fn verify_safety_groups(
                     "verified ({} allocation site(s) run per call)",
                     rec.facts.alloc_sites.len()
                 )
-            } else if f.starts_with("alloc=bounded(") || f == "fip" {
+            } else if f.starts_with("alloc=bounded(") || f == "alloc=in-place" {
                 // Reported above with measured count / reuse verification.
                 continue;
             } else if let Some(n) = f.strip_prefix("complexity<=") {
@@ -20935,7 +21348,7 @@ pub(crate) fn verify_safety_groups(
             }
             if !rec.attrs.is_alloc_once()
                 && rec.attrs.no_alloc.is_none()
-                && rec.attrs.fip.is_none()
+                && !rec.attrs.is_alloc_in_place()
                 && !matches!(rec.attrs.alloc, Some((AllocSpec::Bounded(0), _)))
             {
                 rows.push((
@@ -20984,6 +21397,100 @@ pub(crate) fn verify_safety_groups(
         });
     }
     Ok(report)
+}
+
+/// Finalize the program's [`crate::core::GlobalAllocatorPlan`] after safety
+/// groups have verified `main`'s allocation bound, sizing auto-bounded startup
+/// pools and recording the resolved allocator policy in the safety report.
+pub(crate) fn finalize_global_allocator(
+    program: &mut Program,
+    records: &[SafetyRecord],
+    report: &mut SafetyReport,
+) -> Result<()> {
+    use crate::core::GlobalAllocatorPlan;
+    match &mut program.global_allocator {
+        GlobalAllocatorPlan::Default => {}
+        GlobalAllocatorPlan::System => {
+            report.assertions.push(SafetyAssertion {
+                definition: "<program>".to_string(),
+                attribute: "global-allocator=system".to_string(),
+                result: "verified (delegates directly to OS allocator)".to_string(),
+            });
+        }
+        GlobalAllocatorPlan::Custom { alloc_fn, free_fn, realloc_fn } => {
+            let desc = match realloc_fn {
+                Some(r) => format!("alloc={alloc_fn}, free={free_fn}, realloc={r}"),
+                None => format!("alloc={alloc_fn}, free={free_fn}"),
+            };
+            report.assertions.push(SafetyAssertion {
+                definition: "<program>".to_string(),
+                attribute: "global-allocator=custom".to_string(),
+                result: format!("verified ({desc})"),
+            });
+        }
+        GlobalAllocatorPlan::StartupPool { bytes, provenance } => {
+            if provenance == "auto" {
+                // Library build without `main`: nothing to size at startup.
+                let Some(main_exit) = program.main.as_ref() else {
+                    program.global_allocator = GlobalAllocatorPlan::Default;
+                    return Ok(());
+                };
+                let main_key = main_exit
+                    .0
+                    .strip_suffix(".exit")
+                    .unwrap_or(&main_exit.0);
+                let rec = records.iter().find(|r| r.key == main_key);
+                let bound_info = rec.and_then(|r| {
+                    if r.attrs.no_alloc.is_some() {
+                        Some((0u64, "no-alloc".to_string()))
+                    } else if r.attrs.is_alloc_in_place() {
+                        Some((0u64, "alloc=in-place".to_string()))
+                    } else if r.attrs.is_alloc_once() {
+                        Some((1u64, "alloc=once".to_string()))
+                    } else if let Some((AllocSpec::Bounded(n), _)) = r.attrs.alloc {
+                        Some((n, format!("alloc=bounded({n})")))
+                    } else if r.jpl {
+                        Some((0u64, "profile=jpl".to_string()))
+                    } else {
+                        None
+                    }
+                });
+                let Some((bound, prov)) = bound_info else {
+                    let msg = format!(
+                        "`#[global-allocator(\"pool\")]` requires `{main_key}` to carry a verified allocation bound (`#[no-alloc]`, `#[alloc(\"in-place\")]`, `#[alloc(\"once\")]`, or `#[alloc(\"bounded(n)\")]`), or specify an explicit capacity with `#[global-allocator(\"pool(N)\")]`"
+                    );
+                    return Err(match rec {
+                        Some(r) => Error::at(r.def_span, msg),
+                        None => Error::plain(msg),
+                    });
+                };
+                // Reserve generous headroom for fixed-size blocks + metadata (256 bytes/alloc + 16 KiB base, min 64 KiB, page-aligned).
+                let computed = 65536u64
+                    .max(bound.saturating_mul(256).saturating_add(16384))
+                    .next_multiple_of(4096);
+                *bytes = computed;
+                *provenance = prov.clone();
+                report.assertions.push(SafetyAssertion {
+                    definition: main_key.to_string(),
+                    attribute: format!("global-allocator=pool({computed})"),
+                    result: format!(
+                        "verified (startup pool pre-claimed from `{prov}` bound={bound}, {computed} bytes, zero OS allocation during main)"
+                    ),
+                });
+            } else {
+                let cap = *bytes;
+                let prov = provenance.clone();
+                report.assertions.push(SafetyAssertion {
+                    definition: "<program>".to_string(),
+                    attribute: format!("global-allocator=pool({cap})"),
+                    result: format!(
+                        "verified (startup pool pre-claimed from `{prov}`, {cap} bytes, zero OS allocation during main)"
+                    ),
+                });
+            }
+        }
+    }
+    Ok(())
 }
 
 /// Does pattern `a` match everything pattern `b` matches (a sufficient
@@ -24852,6 +25359,7 @@ pub fn check_program_multi_full_recorded(
     )?;
     let (mut program, safety_records, searches) = prepared.finish_recorded()?;
     report.safety = verify_safety_groups(&safety_records, &program, &ifaces.interfaces)?;
+    finalize_global_allocator(&mut program, &safety_records, &mut report.safety)?;
     contract_facts(&safety_records, &mut program);
     Ok((program, ifaces.interfaces, report, diags, searches))
 }
@@ -25572,6 +26080,7 @@ fn check_program_multi_full_impl(
     // program's D104 groups; the report says which proof method
     // established each `bounded(n)` bound (decision D113).
     report.safety = verify_safety_groups(&safety_records, &program, &ifaces.interfaces)?;
+    finalize_global_allocator(&mut program, &safety_records, &mut report.safety)?;
     // The verified rows re-state as the LLVM contract surface's facts
     // on their definitions (design/llvm-contract-attributes.md).
     contract_facts(&safety_records, &mut program);

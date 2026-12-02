@@ -2268,7 +2268,8 @@ impl Checker {
         body: &ECore,
         meta: &crate::core::FnMeta,
     ) {
-        if tparams.is_empty()
+        if self.represent_instances.is_empty()
+            || tparams.is_empty()
             || id.0.contains("$repr_")
             || id.0.contains("$ctor_")
             || id.0.contains("$view")
@@ -2292,10 +2293,69 @@ impl Checker {
             .as_ref()
             .map(|t| self.uni.zonk(t))
             .unwrap_or(Ty::Unit);
-        let local_tys: HashMap<LocalId, Ty> = self
-            .local_tys
-            .iter()
-            .map(|(k, v)| (*k, self.uni.zonk(v)))
+        fn collect_ecore_locals(e: &ECore, out: &mut HashSet<LocalId>) {
+            match e {
+                ECore::Var(l) => { out.insert(*l); }
+                ECore::Let(l, v, b) => {
+                    out.insert(*l);
+                    collect_ecore_locals(v, out);
+                    collect_ecore_locals(b, out);
+                }
+                ECore::Lam { params, body } => {
+                    out.extend(params.iter().copied());
+                    collect_ecore_locals(body, out);
+                }
+                ECore::PolyIntro { body, .. } => collect_ecore_locals(body, out),
+                ECore::LazyInit(l, v) | ECore::BoxInit(l, v, _) | ECore::RefSet(l, v, _) => {
+                    out.insert(*l);
+                    collect_ecore_locals(v, out);
+                }
+                ECore::DictProj(d, ..) | ECore::Proj(d, ..) | ECore::Demand(d, _)
+                | ECore::BoxGet(d, _) | ECore::BoxClear(d, _) | ECore::EffCheck(d, _)
+                | ECore::LitFold { body: d, .. }
+                | ECore::WithRepr { body: d, .. } => collect_ecore_locals(d, out),
+                ECore::InstDict(_, args, _, _) | ECore::MkClos { env: args, .. } | ECore::Perform { args, .. } => {
+                    for a in args { collect_ecore_locals(a, out); }
+                }
+                ECore::App(f, args) => {
+                    collect_ecore_locals(f, out);
+                    for a in args { collect_ecore_locals(a, out); }
+                }
+                ECore::HandleEvidence { handler, body, .. } => {
+                    collect_ecore_locals(handler, out);
+                    collect_ecore_locals(body, out);
+                }
+                ECore::If(c, t, f) => {
+                    collect_ecore_locals(c, out);
+                    collect_ecore_locals(&t.body, out);
+                    collect_ecore_locals(&f.body, out);
+                }
+                ECore::Case { scrut, alts } => {
+                    collect_ecore_locals(scrut, out);
+                    for a in alts {
+                        match &a.pat {
+                            CPat::Var(l, _) => { out.insert(*l); }
+                            CPat::Con { fields, .. } => { out.extend(fields.iter().copied()); }
+                            CPat::Wild => {}
+                        }
+                        collect_ecore_locals(&a.body, out);
+                    }
+                }
+                ECore::Quote { holes, body, .. } => {
+                    for h in holes { collect_ecore_locals(h, out); }
+                    collect_ecore_locals(body, out);
+                }
+                ECore::DeclsQuote { holes, .. } => {
+                    for h in holes { collect_ecore_locals(h, out); }
+                }
+                _ => {}
+            }
+        }
+        let mut needed: HashSet<LocalId> = param_ids.iter().copied().collect();
+        collect_ecore_locals(body, &mut needed);
+        let local_tys: HashMap<LocalId, Ty> = needed
+            .into_iter()
+            .filter_map(|k| self.local_tys.get(&k).map(|v| (k, self.uni.zonk(v))))
             .collect();
         self.poly_repr_templates.insert(
             id.clone(),

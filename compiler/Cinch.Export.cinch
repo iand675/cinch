@@ -1379,7 +1379,7 @@ module Cinch.Export where
                       (JObj "upgrades" JArrEnd (JObj "units" JArrEnd JObjEnd)))))))))))))))))
   is-safety-fact-hint :: String -> Bool
   is-safety-fact-hint hint =
-    hint == "no-alloc" || hint == "fip" || hint == "alloc=once" || hint == "no-raw-ptr"
+    hint == "no-alloc" || hint == "alloc=in-place" || hint == "alloc=once" || hint == "no-raw-ptr"
       || (case foreign-drop-prefix (unpack "alloc=bounded(") (unpack hint) of Some _ -> True; None -> False)
   collect-safety-hints-for :: String -> List Decl -> List String -> List String
   collect-safety-hints-for wanted decls acc = case decls of

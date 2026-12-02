@@ -700,20 +700,24 @@ module Cinch.Represent where
     else expr-atom-eq ha hb
 
   expr-atom-eq :: Expr -> Expr -> Bool
-  expr-atom-eq a b = case (a, b) of
-    (EVar _ x, EVar _ y) -> x == y
-    (ECon _ x _, ECon _ y _) -> x == y || short-of (readable-symbol-name x) == short-of (readable-symbol-name y)
-    (EVar _ x, ECon _ y _) -> x == y || short-of (readable-symbol-name x) == short-of (readable-symbol-name y)
-    (ECon _ x _, EVar _ y) -> x == y || short-of (readable-symbol-name x) == short-of (readable-symbol-name y)
-    (ELitInt _ x, ELitInt _ y) -> x == y
-    (ELitStr _ x, ELitStr _ y) -> x == y
-    (ELitChar _ x, ELitChar _ y) -> x == y
-    (EUnit _, EUnit _) -> True
-    (EBin _ op1 l1 r1, EBin _ op2 l2 r2) -> op1 == op2 && expr-eq l1 l2 && expr-eq r1 r2
-    (ENeg _ x, ENeg _ y) -> expr-eq x y
-    (EIf _ c1 t1 f1, EIf _ c2 t2 f2) -> expr-eq c1 c2 && expr-eq t1 t2 && expr-eq f1 f2
-    (ECase _ s1 a1, ECase _ s2 a2) -> expr-eq s1 s2 && alts-eq a1 a2
-    (ETuple _ x, ETuple _ y) -> expr-list-eq (exprs-of x) (exprs-of y)
+  expr-atom-eq a b = case a of
+    EVar _ x -> (case b of
+      EVar _ y -> x == y
+      ECon _ y _ -> x == y || short-of (readable-symbol-name x) == short-of (readable-symbol-name y)
+      other -> False)
+    ECon _ x _ -> (case b of
+      ECon _ y _ -> x == y || short-of (readable-symbol-name x) == short-of (readable-symbol-name y)
+      EVar _ y -> x == y || short-of (readable-symbol-name x) == short-of (readable-symbol-name y)
+      other -> False)
+    ELitInt _ x -> (case b of ELitInt _ y -> x == y; other -> False)
+    ELitStr _ x -> (case b of ELitStr _ y -> x == y; other -> False)
+    ELitChar _ x -> (case b of ELitChar _ y -> x == y; other -> False)
+    EUnit _ -> (case b of EUnit _ -> True; other -> False)
+    EBin _ op1 l1 r1 -> (case b of EBin _ op2 l2 r2 -> op1 == op2 && expr-eq l1 l2 && expr-eq r1 r2; other -> False)
+    ENeg _ x -> (case b of ENeg _ y -> expr-eq x y; other -> False)
+    EIf _ c1 t1 f1 -> (case b of EIf _ c2 t2 f2 -> expr-eq c1 c2 && expr-eq t1 t2 && expr-eq f1 f2; other -> False)
+    ECase _ s1 a1 -> (case b of ECase _ s2 a2 -> expr-eq s1 s2 && alts-eq a1 a2; other -> False)
+    ETuple _ x -> (case b of ETuple _ y -> expr-list-eq (exprs-of x) (exprs-of y); other -> False)
     other -> False
 
   expr-list-eq :: List Expr -> List Expr -> Bool
@@ -723,37 +727,45 @@ module Cinch.Represent where
     other -> False
 
   alts-eq :: Expr -> Expr -> Bool
-  alts-eq a b = case (a, b) of
-    (EAltsEnd _, EAltsEnd _) -> True
-    (EAlt sp p1 b1 r1, EAlt _ p2 b2 r2) ->
-      case match-pat-alpha sp p1 p2 0 of
-        Some (env1, env2, _) ->
-          expr-eq (subst-expr env1 b1) (subst-expr env2 b2) && alts-eq r1 r2
-        None -> False
+  alts-eq a b = case a of
+    EAltsEnd _ -> (case b of EAltsEnd _ -> True; other -> False)
+    EAlt sp p1 b1 r1 -> (case b of
+      EAlt _ p2 b2 r2 ->
+        case match-pat-alpha sp p1 p2 0 of
+          Some (env1, env2, _) ->
+            expr-eq (subst-expr env1 b1) (subst-expr env2 b2) && alts-eq r1 r2
+          None -> False
+      other -> False)
     other -> False
 
   match-pat-alpha :: Span -> Pat -> Pat -> Nat -> Option (List (String, Expr), List (String, Expr), Nat)
-  match-pat-alpha sp a b idx = case (a, b) of
-    (PWild _, PWild _) -> Some ([], [], idx)
-    (PVar _ x, PVar _ y) ->
-      let canon = EVar sp ("__alpha_" <> nat-to-string idx) in
-      Some ([(x, canon)], [(y, canon)], idx + 1)
-    (PCon _ c1 a1, PCon _ c2 a2) ->
-      if c1 == c2 || short-of (readable-symbol-name c1) == short-of (readable-symbol-name c2) then
-        match-pats-alpha sp (pats-of a1) (pats-of a2) idx
-      else None
-    (PFamilyCon _ c1 _ a1, PCon _ c2 a2) ->
-      if c1 == c2 || short-of (readable-symbol-name c1) == short-of (readable-symbol-name c2) then
-        match-pats-alpha sp (pats-of a1) (pats-of a2) idx
-      else None
-    (PCon _ c1 a1, PFamilyCon _ c2 _ a2) ->
-      if c1 == c2 || short-of (readable-symbol-name c1) == short-of (readable-symbol-name c2) then
-        match-pats-alpha sp (pats-of a1) (pats-of a2) idx
-      else None
-    (PFamilyCon _ c1 _ a1, PFamilyCon _ c2 _ a2) ->
-      if c1 == c2 || short-of (readable-symbol-name c1) == short-of (readable-symbol-name c2) then
-        match-pats-alpha sp (pats-of a1) (pats-of a2) idx
-      else None
+  match-pat-alpha sp a b idx = case a of
+    PWild _ -> (case b of PWild _ -> Some ([], [], idx); other -> None)
+    PVar _ x -> (case b of
+      PVar _ y ->
+        let canon = EVar sp ("__alpha_" <> nat-to-string idx) in
+        Some ([(x, canon)], [(y, canon)], idx + 1)
+      other -> None)
+    PCon _ c1 a1 -> (case b of
+      PCon _ c2 a2 ->
+        if c1 == c2 || short-of (readable-symbol-name c1) == short-of (readable-symbol-name c2) then
+          match-pats-alpha sp (pats-of a1) (pats-of a2) idx
+        else None
+      PFamilyCon _ c2 _ a2 ->
+        if c1 == c2 || short-of (readable-symbol-name c1) == short-of (readable-symbol-name c2) then
+          match-pats-alpha sp (pats-of a1) (pats-of a2) idx
+        else None
+      other -> None)
+    PFamilyCon _ c1 _ a1 -> (case b of
+      PCon _ c2 a2 ->
+        if c1 == c2 || short-of (readable-symbol-name c1) == short-of (readable-symbol-name c2) then
+          match-pats-alpha sp (pats-of a1) (pats-of a2) idx
+        else None
+      PFamilyCon _ c2 _ a2 ->
+        if c1 == c2 || short-of (readable-symbol-name c1) == short-of (readable-symbol-name c2) then
+          match-pats-alpha sp (pats-of a1) (pats-of a2) idx
+        else None
+      other -> None)
     other -> None
 
   match-pats-alpha :: Span -> List Pat -> List Pat -> Nat -> Option (List (String, Expr), List (String, Expr), Nat)
