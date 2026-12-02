@@ -1,0 +1,98 @@
+module Main where
+  import Cinch.Driver (read-argv)
+  import Cinch.Target (host-profile, profile-with-jpl)
+  import Cinch.RuntimeAbi
+  import Data.Machine
+  import Data.Nat (nat-to-i64)
+  import Data.Int (int-from-i64)
+
+  foreign import ccall "observe_allocator" observe-allocator :: I64 -> U64 -> U64 -> I64 -> I64 -> I64 -> I64 -> U64 -> I64 ->{IO r} I64
+
+  -- Independent external-call fixtures, not a production symbol classifier.
+  symbol :: I64 -> String
+  symbol code = if code == 0 then "cinch_alloc_ctor" else if code == 1 then "cinch_alloc_ctor_8" else if code == 2 then "cinch_alloc_ctor_16" else if code == 3 then "cinch_alloc_ctor_24" else if code == 4 then "cinch_alloc_shaped" else if code == 5 || code == 7 then "cinch_alloc_ctor_desc" else "cinch_alloc_shaped_desc"
+  parameters :: I64 -> List String
+  parameters code = if code == 0 then ["i64", "i64"] else if code == 4 then ["i64", "i64", "i64"] else if code == 5 || code == 7 then ["i64", "ptr"] else if code == 6 then ["i64", "i64", "ptr"] else ["i64"]
+
+  recognition-valid :: Unit -> Bool
+  recognition-valid unit = case (runtime-cabi-operation "cinch_alloc_ctor", runtime-cabi-operation "cinch_alloc_ctor_unknown") of
+    (Some operation, None) -> True
+    other -> False
+
+  apply-captured :: (I64 -> I64) -> I64 -> I64
+  apply-captured function value = function value
+  make-captured :: I64 -> (I64 -> I64)
+  make-captured capture = \value -> wrapping-add-i64 capture value
+
+  shape-code :: RuntimeAllocatorShapeStatus -> I64
+  shape-code status = case status of
+    RuntimeAllocatorCheckedShapeFault -> 71
+    RuntimeAllocatorUnsafeShapeMismatch -> -1
+    RuntimeAllocatorShapeCompatible -> 0
+  shape-negatives-valid :: RuntimeAllocatorDescriptor -> I64 -> Bool
+  shape-negatives-valid descriptor code =
+    let bad-kind = shape-code (runtime-allocator-shape-status descriptor 0 8 0 []) in
+    let expected-kind = if code == 4 || code == 6 then 71 else -1 in
+    if bad-kind /= expected-kind then False else
+    if runtime-allocator-uses-escape-descriptor descriptor then
+      shape-code (runtime-allocator-shape-status descriptor 32 (if code == 6 then 3 else 1) 0 [300, 4]) == -1 &&
+      shape-code (runtime-allocator-shape-status descriptor 32 (if code == 6 then 3 else 1) 0 [300, 3, 0]) == -1 &&
+      (if code == 6 then shape-code (runtime-allocator-shape-status descriptor 32 2 0 [0, 8, 8]) == 0 else True)
+    else
+      shape-code (runtime-allocator-shape-status descriptor 0 (if code == 4 then 3 else 1) 255 []) == (if code == 0 || code == 4 then 71 else -1) &&
+      runtime-allocator-checked-shape-fault descriptor (if code == 4 then 3 else 1) 255 == (code == 0 || code == 4)
+
+  consume-allocation :: forall r. using (io :: Io r) => RuntimeAllocatorDescriptor -> I64 -> U64 ->{IO r} I64
+  consume-allocation descriptor code field =
+    let kind = if code == 4 || code == 6 then 3 else 1 in
+    case (runtime-allocator-fresh-header-word descriptor kind field, runtime-allocator-arena-header-word descriptor kind field, runtime-allocator-payload-bytes descriptor (if code == 7 then 0 else 32)) of
+      (Some heap, Some arena, Some payload) ->
+        let descriptor-words = if code == 5 then [300, 4, 0] else if code == 6 then [0, 4, 0] else if code == 7 then [300, 0] else [] in
+        if shape-code (runtime-allocator-shape-status descriptor payload kind field descriptor-words) /= 0 || not (shape-negatives-valid descriptor code) then 103 else
+        let distance = runtime-allocator-header-word-distance descriptor in
+        let width = runtime-allocator-header-word-bytes descriptor in
+        let extra = case runtime-allocator-extra-word-distance descriptor of Some value -> value; None -> 0 in
+        let formatter = runtime-header-format runtime-header-fresh-rc 1 0 in
+        if payload <= 9223372036854775807 && distance <= 9223372036854775807 && width <= 9223372036854775807 && extra <= 9223372036854775807 && formatter <= 9223372036854775807 then
+          if code == 0 && field == 0 && wrapping-i64-to-u64 (nat-to-i64 formatter) /= heap then 102 else observe-allocator code heap arena (nat-to-i64 payload) (nat-to-i64 distance) (nat-to-i64 width) (nat-to-i64 extra) field (if code == 4 || code == 6 then 3 else 1)
+        else 95
+      other -> 96
+
+  consume-leaf :: forall r. using (io :: Io r) => SelectedRuntimeArtifact -> I64 -> U64 ->{IO r} I64
+  consume-leaf artifact code field = case selected-runtime-builtin-cabi-leaf artifact host-profile (symbol code) (parameters code) "ptr" of
+    None -> 97
+    Some leaf -> case runtime-builtin-cabi-leaf-allocator leaf of
+      None -> 98
+      Some descriptor ->
+        if not (runtime-allocator-arena-eligible descriptor) || runtime-allocator-payload-zero-initialized descriptor || not (runtime-allocator-may-not-return descriptor) then 99 else
+        case runtime-allocator-fresh-header-word descriptor 8 field of
+          Some invalid -> 100
+          None -> case runtime-allocator-fresh-header-word descriptor (if code == 4 || code == 6 then 3 else 1) 255 of
+            Some unexpected -> if runtime-allocator-uses-escape-descriptor descriptor then consume-allocation descriptor code field else 101
+            None -> consume-allocation descriptor code field
+
+  consume :: forall r. using (io :: Io r) => String ->{IO r} Int
+  consume archive = if not (recognition-valid ()) then 88 else case read-selected-runtime-artifact host-profile archive of
+    None -> 90
+    Some artifact -> case selected-runtime-builtin-cabi-leaf artifact (profile-with-jpl True host-profile) "cinch_alloc_ctor" ["i64", "i64"] "ptr" of
+      Some invalid -> 91
+      None -> case selected-runtime-builtin-cabi-leaf artifact host-profile "cinch_alloc_ctor_desc" ["i64", "i64"] "ptr" of
+        Some invalid -> 92
+        None ->
+          let a = consume-leaf artifact 0 0 in
+          let b = consume-leaf artifact 1 0 in
+          let c = consume-leaf artifact 2 0 in
+          let d = consume-leaf artifact 3 0 in
+          let e = consume-leaf artifact 4 0 in
+          let f = consume-leaf artifact 5 0 in
+          let g = consume-leaf artifact 6 0 in
+          let empty = consume-leaf artifact 7 0 in
+          let high = consume-leaf artifact 0 18446744069414584576 in
+          let capture = wrapping-add-i64 empty (wrapping-add-i64 a (wrapping-add-i64 b (wrapping-add-i64 c (wrapping-add-i64 d (wrapping-add-i64 e (wrapping-add-i64 f (wrapping-add-i64 g high))))))) in
+          let function = make-captured capture in
+          int-from-i64 (apply-captured function 0)
+
+  main :: Unit ->{IO r} Int
+  main unit = with (io = newIO ()) in case read-argv () of
+    Ok [archive] -> consume archive
+    other -> 93

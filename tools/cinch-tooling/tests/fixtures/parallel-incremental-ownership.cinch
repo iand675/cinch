@@ -1,0 +1,98 @@
+module Main where
+  data Shade where
+    Light :: Shade
+    Dark :: Shade
+    Muted :: Shade
+
+  data Pair where
+    MkPair :: Int -> Int -> Pair
+
+  data RB where
+    Red :: Int -> Int -> RB
+    Black :: Int -> Int -> RB
+
+  data IntList where
+    INil :: IntList
+    ICons :: Int -> IntList -> IntList
+
+  shade-code :: Shade -> Int
+  shade-code s = case s of
+    Light -> 1
+    Dark -> 2
+    Muted -> 3
+
+  read-pair :: Pair -> Int
+  read-pair p = case p of
+    MkPair a b -> a + b
+
+  use-pair :: Pair -> Int -> Int
+  use-pair p k = case p of
+    MkPair a b -> a + b + k
+
+  apply-twice :: (Int -> Int) -> Int -> Int
+  apply-twice f n = f n + f (n + 1)
+
+  test-partial :: Int -> Int
+  test-partial n =
+    let p = MkPair n (n + 10) in
+    let f = use-pair p in
+    apply-twice f 5
+
+  test-frame :: Int -> Int
+  test-frame n =
+    let p1 = MkPair n (n + 1) in
+    let p2 = MkPair (n + 2) (n + 3) in
+    read-pair p1 + (case p2 of MkPair a b -> a * 2 + b)
+
+  flip-rb :: RB -> RB
+  flip-rb x = case x of
+    Red a b -> Black (a + 1) (b + 2)
+    Black a b -> Red (a + 3) (b + 4)
+
+  rb-sum :: RB -> Int
+  rb-sum x = case x of
+    Red a b -> a + b
+    Black a b -> a * 2 + b
+
+  insert-sorted :: Int -> IntList -> IntList
+  insert-sorted x xs = case xs of
+    INil -> ICons x INil
+    ICons h t ->
+      if x < h then ICons x xs
+      else ICons h (insert-sorted x t)
+
+  filter-inc :: IntList -> IntList
+  filter-inc xs = case xs of
+    INil -> INil
+    ICons h t ->
+      let next = filter-inc t in
+      if h <= 5 then ICons (h + 10) next else next
+
+  mk-list :: Int -> IntList -> IntList
+  mk-list n acc =
+    if n <= 0 then acc
+    else mk-list (n - 1) (ICons n acc)
+
+  sum-list :: IntList -> Int -> Int
+  sum-list xs acc = case xs of
+    INil -> acc
+    ICons h t -> sum-list t (acc + h)
+
+  scratch-phase :: Int -> Int
+  scratch-phase n =
+    let xs = mk-list n INil in
+    let ys = filter-inc xs in
+    sum-list ys 0
+
+  main :: Int
+  main =
+    let u = flip-rb (Red 7 8) in
+    let sh = Black 7 12 in
+    let s1 = flip-rb sh in
+    let s2 = flip-rb sh in
+    let sorted = insert-sorted 3 (insert-sorted 1 (insert-sorted 4 (insert-sorted 2 INil))) in
+    let total = shade-code Light + shade-code Dark + shade-code Muted
+              + test-partial 7 + test-frame 10
+              + rb-sum u + rb-sum s1 + rb-sum s2
+              + sum-list sorted 0 + scratch-phase 200 in
+    if total == 276 then 0 else total

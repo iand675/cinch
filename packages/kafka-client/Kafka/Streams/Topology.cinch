@@ -1,0 +1,290 @@
+-- | Kafka Streams Topology IR, human-readable description, and Graphviz DOT renderer.
+module Kafka.Streams.Topology where
+
+  import Data.Bool
+  import Data.Core
+  import Data.Bytes
+  import Data.BytesBuilder
+  import Data.List
+  import Data.Option
+  import Data.Result
+  import Data.String
+  import Algebra.Semigroup
+  import Kafka.Common
+  import Kafka.Protocol.Wire
+
+  export NodeKind, SourceNode, ProcessorNode, SinkNode
+  export TopologyNode, StateStoreSpec, Topology
+  export topology-empty, topology-add-source, topology-add-processor, topology-add-sink, topology-add-store
+  export describe-topology, topology-to-dot
+  export TopologyTask, topology-task-plans, topology-identity
+
+  data NodeKind where
+    SourceNode :: String -> NodeKind
+    ProcessorNode :: String -> NodeKind
+    SinkNode :: String -> NodeKind
+
+  record TopologyNode where
+    node-id :: String
+    kind :: NodeKind
+    parents :: List String
+    stores :: List String
+
+  record StateStoreSpec where
+    store-name :: String
+    store-kind :: String
+    changelog-topic :: Option String
+
+  record Topology where
+    nodes :: List TopologyNode
+    stores :: List StateStoreSpec
+
+  topology-empty :: Topology
+  topology-empty = Topology { nodes = Nil, stores = Nil }
+
+  topology-add-source :: String -> String -> Topology -> Topology
+  topology-add-source nid topic topo =
+    let node = TopologyNode { node-id = nid, kind = SourceNode topic, parents = Nil, stores = Nil } in
+    Topology { nodes = (<>) topo.nodes [node], stores = topo.stores }
+
+  topology-add-processor :: String -> String -> List String -> List String -> Topology -> Topology
+  topology-add-processor nid op parents stores topo =
+    let node = TopologyNode { node-id = nid, kind = ProcessorNode op, parents = parents, stores = stores } in
+    Topology { nodes = (<>) topo.nodes [node], stores = topo.stores }
+
+  topology-add-sink :: String -> String -> List String -> Topology -> Topology
+  topology-add-sink nid topic parents topo =
+    let node = TopologyNode { node-id = nid, kind = SinkNode topic, parents = parents, stores = Nil } in
+    Topology { nodes = (<>) topo.nodes [node], stores = topo.stores }
+
+  topology-add-store :: String -> String -> Option String -> Topology -> Topology
+  topology-add-store sname skind changelog topo =
+    let store-spec = StateStoreSpec { store-name = sname, store-kind = skind, changelog-topic = changelog } in
+    Topology { nodes = topo.nodes, stores = (<>) topo.stores [store-spec] }
+
+  join-comma :: List String -> String
+  join-comma xs = case xs of
+    Nil -> ""
+    Cons a Nil -> a
+    Cons a rest -> string-concat a (string-concat ", " (join-comma rest))
+
+  describe-node :: TopologyNode -> String
+  describe-node n =
+    let head = (case n.kind of
+      SourceNode t -> string-concat "  Source: " (string-concat n.node-id (string-concat " (topics: [" (string-concat t "])")))
+      ProcessorNode op -> string-concat "  Processor: " (string-concat n.node-id (string-concat " (op: " (string-concat op ")")))
+      SinkNode t -> string-concat "  Sink: " (string-concat n.node-id (string-concat " (topic: " (string-concat t ")")))) in
+    let p-str = (case n.parents of
+      Nil -> ""
+      _ -> string-concat " <-- [" (string-concat (join-comma n.parents) "]")) in
+    let s-str = (case n.stores of
+      Nil -> ""
+      _ -> string-concat " stores=[" (string-concat (join-comma n.stores) "]")) in
+    string-concat head (string-concat p-str (string-concat s-str "\n"))
+
+  describe-nodes :: List TopologyNode -> String
+  describe-nodes xs = case xs of
+    Nil -> ""
+    Cons n rest -> string-concat (describe-node n) (describe-nodes rest)
+
+  describe-topology :: Topology -> String
+  describe-topology topo =
+    string-concat "Topologies:\n  Sub-topology: 0\n" (describe-nodes topo.nodes)
+
+  dot-edges :: String -> List String -> String
+  dot-edges child ps = case ps of
+    Nil -> ""
+    Cons p rest ->
+      let line = string-concat "  \"" (string-concat p (string-concat "\" -> \"" (string-concat child "\";\n"))) in
+      string-concat line (dot-edges child rest)
+
+  dot-node :: TopologyNode -> String
+  dot-node n =
+    let shape = (case n.kind of
+      SourceNode _ -> "box"
+      ProcessorNode _ -> "ellipse"
+      SinkNode _ -> "diamond") in
+    let decl = string-concat "  \"" (string-concat n.node-id (string-concat "\" [shape=" (string-concat shape "];\n"))) in
+    string-concat decl (dot-edges n.node-id n.parents)
+
+  dot-nodes :: List TopologyNode -> String
+  dot-nodes xs = case xs of
+    Nil -> ""
+    Cons n rest -> string-concat (dot-node n) (dot-nodes rest)
+
+  topology-to-dot :: Topology -> String
+  topology-to-dot topo =
+    string-concat "digraph KafkaStreams {\n" (string-concat (dot-nodes topo.nodes) "}\n")
+
+  -- A task is one connected subtopology on one source partition number. Shared
+  -- stores and repeated declarations of a source topic connect components too.
+  record TopologyTask where
+    task-name :: String
+    source-topics :: List String
+    task-stores :: List StateStoreSpec
+
+  plan-member :: String -> List String -> Bool
+  plan-member name xs = case xs of
+    Nil -> False
+    Cons x rest -> eq-i64 (string-compare name x) 0 || plan-member name rest
+
+  plan-add :: String -> List String -> List String
+  plan-add name xs = if plan-member name xs then xs else Cons name xs
+
+  plan-overlap :: List String -> List String -> Bool
+  plan-overlap left right = case left of
+    Nil -> False
+    Cons name rest -> plan-member name right || plan-overlap rest right
+
+  plan-node :: String -> List TopologyNode -> Option TopologyNode
+  plan-node name nodes = case nodes of
+    Nil -> None
+    Cons node rest -> if eq-i64 (string-compare name node.node-id) 0 then Some node else plan-node name rest
+
+  plan-linked :: TopologyNode -> TopologyNode -> Bool
+  plan-linked a b =
+    plan-member a.node-id b.parents || plan-member b.node-id a.parents
+      || plan-overlap a.stores b.stores
+      || (case a.kind of
+        SourceNode topic -> case b.kind of
+          SourceNode other -> eq-i64 (string-compare topic other) 0
+          _ -> False
+        _ -> False)
+
+  plan-neighbors :: TopologyNode -> List TopologyNode -> List String
+  plan-neighbors node nodes = case nodes of
+    Nil -> Nil
+    Cons other rest ->
+      if plan-linked node other then Cons other.node-id (plan-neighbors node rest)
+      else plan-neighbors node rest
+
+  plan-component :: List TopologyNode -> List String -> List String -> List String
+  plan-component nodes todo seen = case todo of
+    Nil -> seen
+    Cons name rest ->
+      if plan-member name seen then plan-component nodes rest seen
+      else case plan-node name nodes of
+        None -> plan-component nodes rest seen
+        Some node -> plan-component nodes ((<>) (plan-neighbors node nodes) rest) (Cons name seen)
+
+  plan-sources :: List TopologyNode -> List String -> List String
+  plan-sources nodes ids = case nodes of
+    Nil -> Nil
+    Cons node rest ->
+      let others = plan-sources rest ids in
+      if plan-member node.node-id ids then case node.kind of
+        SourceNode topic -> plan-add topic others
+        _ -> others
+      else others
+
+  plan-store-names :: List TopologyNode -> List String -> List String
+  plan-store-names nodes ids = case nodes of
+    Nil -> Nil
+    Cons node rest ->
+      let others = plan-store-names rest ids in
+      if plan-member node.node-id ids then (<>) node.stores others else others
+
+  plan-stores :: List StateStoreSpec -> List String -> List StateStoreSpec
+  plan-stores stores names = case stores of
+    Nil -> Nil
+    Cons store rest ->
+      if plan-member store.store-name names then Cons store (plan-stores rest names)
+      else plan-stores rest names
+
+  plan-cycle :: List TopologyNode -> List String -> List String -> Bool
+  plan-cycle nodes todo stack = case todo of
+    Nil -> False
+    Cons name rest ->
+      if plan-member name stack then True
+      else case plan-node name nodes of
+        None -> True
+        Some node -> plan-cycle nodes node.parents (Cons name stack) || plan-cycle nodes rest stack
+
+  plan-validate-nodes :: List TopologyNode -> List TopologyNode -> List String -> List String -> Result String Unit
+  plan-validate-nodes all-nodes remaining ids store-names = case remaining of
+    Nil -> Ok ()
+    Cons node rest ->
+      if plan-member node.node-id ids then Err "duplicate topology node identity"
+      else if plan-cycle all-nodes node.parents [node.node-id] then Err "topology has a cycle or missing parent"
+      else if not (all-plan-stores node.stores store-names) then Err "topology node references a missing store"
+      else plan-validate-nodes all-nodes rest (Cons node.node-id ids) store-names
+
+  all-plan-stores :: List String -> List String -> Bool
+  all-plan-stores names known = case names of
+    Nil -> True
+    Cons name rest -> plan-member name known && all-plan-stores rest known
+
+  plan-validate-stores :: List StateStoreSpec -> List String -> Result String (List String)
+  plan-validate-stores stores seen = case stores of
+    Nil -> Ok seen
+    Cons store rest ->
+      if plan-member store.store-name seen then Err "duplicate topology state store identity"
+      else if not (eq-i64 (string-compare store.store-kind "kv") 0 || eq-i64 (string-compare store.store-kind "window") 0) then
+        Err "unsupported runtime state store kind"
+      else plan-validate-stores rest (Cons store.store-name seen)
+
+  collect-task-plans :: Topology -> List TopologyNode -> List String -> Result String (List TopologyTask)
+  collect-task-plans topo remaining seen = case remaining of
+    Nil -> Ok Nil
+    Cons node rest ->
+      if plan-member node.node-id seen then collect-task-plans topo rest seen
+      else
+        let ids = plan-component topo.nodes [node.node-id] Nil in
+        let sources = plan-sources topo.nodes ids in
+        case sources of
+          Nil -> Err "topology component has no source"
+          _ -> case collect-task-plans topo rest ((<>) ids seen) of
+            Err e -> Err e
+            Ok plans -> Ok (Cons (TopologyTask {
+              task-name = node.node-id, source-topics = sources,
+              task-stores = plan-stores topo.stores (plan-store-names topo.nodes ids)
+            }) plans)
+
+  topology-task-plans :: Topology -> Result String (List TopologyTask)
+  topology-task-plans topo =
+    case plan-validate-stores topo.stores Nil of
+      Err e -> Err e
+      Ok stores -> case plan-validate-nodes topo.nodes topo.nodes Nil stores of
+        Err e -> Err e
+        Ok _ -> collect-task-plans topo topo.nodes Nil
+
+  identity-string :: BytesBuilder %1 -> String -> BytesBuilder
+  identity-string bb value =
+    let bs = string-to-bytes value in
+    put-raw-bytes (put-i64-be bb (bytes-len-i64 bs)) bs
+
+  identity-strings :: BytesBuilder %1 -> List String -> BytesBuilder
+  identity-strings bb values = case values of
+    Nil -> put-u8 bb 0
+    Cons value rest -> identity-strings (identity-string (put-u8 bb 1) value) rest
+
+  identity-kind :: BytesBuilder %1 -> NodeKind -> BytesBuilder
+  identity-kind bb kind = case kind of
+    SourceNode topic -> identity-string (put-u8 bb 0) topic
+    ProcessorNode op -> identity-string (put-u8 bb 1) op
+    SinkNode topic -> identity-string (put-u8 bb 2) topic
+
+  identity-nodes :: BytesBuilder %1 -> List TopologyNode -> BytesBuilder
+  identity-nodes bb nodes = case nodes of
+    Nil -> put-u8 bb 0
+    Cons node rest ->
+      let b1 = identity-string (put-u8 bb 1) node.node-id in
+      let b2 = identity-kind b1 node.kind in
+      identity-nodes (identity-strings (identity-strings b2 node.parents) node.stores) rest
+
+  identity-stores :: BytesBuilder %1 -> List StateStoreSpec -> BytesBuilder
+  identity-stores bb stores = case stores of
+    Nil -> put-u8 bb 0
+    Cons store rest ->
+      let b1 = identity-string (put-u8 bb 1) store.store-name in
+      let b2 = identity-string b1 store.store-kind in
+      let b3 = (case store.changelog-topic of
+        None -> put-u8 b2 0
+        Some topic -> identity-string (put-u8 b2 1) topic) in
+      identity-stores b3 rest
+
+  -- Include logging and store schema, not only the rendered graph. Framing
+  -- prevents names containing separators from colliding with another topology.
+  topology-identity :: Topology -> Bytes
+  topology-identity topo =
+    sha256-bytes (run-wire-put (\bb -> identity-stores (identity-nodes bb topo.nodes) topo.stores))

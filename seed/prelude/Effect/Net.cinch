@@ -41,14 +41,22 @@
 --   5. `net-resolve` answers at least one `<ip>:<port>` line for a name
 --      the platform resolves, each line newline terminated.
 --
--- Named refusals (boundaries this module deliberately does not cross):
---   plain TCP only: no TLS (a caller that needs it wraps the stream),
---     no UDP, and no listening or accepting (this slice is the client
---     side);
---   no timeouts: connect and read block until the platform call
---     returns and do not observe the concurrency cancellation token of
---     section 4 (a cancellation-aware read needs the poll shim this
---     slice does not ship);
+-- Blocking and bounded operations are distinct APIs:
+--   `net-connect`, `net-read`, and `net-write` block until their platform
+--     calls return and do not observe task cancellation.
+--   their `-until` counterparts take an ABSOLUTE monotonic nanosecond
+--     deadline (the `clock-monotonic-ns` origin), observe task cancellation,
+--     and return `NetTimedOut` (8) or `NetCancelled` (9).
+--   `-deadline` operations use the same absolute budget but explicitly
+--     ignore task cancellation for bounded cleanup after cancellation.
+--     They have `IO r` only, never turn a deadline into an unbounded wait,
+--     and do not mask cancellation globally.
+--   bounded TCP requires a native target; freestanding Wasm is refused.
+--   `net-connect-until` accepts numeric IPv4/IPv6 only: DNS names are
+--     `NetInvalidArgument`. Resolve before entering a bounded worker;
+--     retain the original hostname separately for TLS identity.
+--   negative deadlines are invalid; an elapsed deadline times out.
+--   plain TCP only: TLS is a separate layer.
 --   UTF-8 host text only: a host crosses as text, so a name that is not
 --     UTF-8 is not expressible here;
 --   no address parsing: `net-resolve` hands back the resolver's own
@@ -64,22 +72,26 @@ module Effect.Net where
   import Data.String
 
   export NetError, NetNotFound, NetPermissionDenied, NetInvalidArgument, NetIoError
+  export NetTimedOut, NetCancelled
   export Socket, socket-handle
   export Listener, listener-handle
   export net-connect, net-read, net-write, net-close, net-resolve
+  export net-connect-until, net-read-until, net-write-until
+  export net-connect-deadline, net-read-deadline, net-write-deadline
   export net-listen, net-accept, net-listener-addr, net-listener-close, net-udp-send
   export TypedSocket, TypedSocketClosed, TypedSocketListening, TypedSocketConnected
   export net-typed-connect, net-typed-listen, net-typed-accept
   export net-typed-read, net-typed-write, net-typed-close, net-typed-listener-close, net-typed-phase
 
 
-  -- What went wrong, named. The constructors correspond one for one to
-  -- the platform layer's shared codes.
+  -- Named platform failures, plus network deadline/cancellation codes 8/9.
   data NetError where
     NetNotFound :: NetError
     NetPermissionDenied :: NetError
     NetInvalidArgument :: NetError
     NetIoError :: NetError
+    NetTimedOut :: NetError
+    NetCancelled :: NetError
 
   -- An open TCP connection, as the runtime's socket handle word (kept
   -- as the runtime's `I64`: it only ever goes back to the runtime).
@@ -105,15 +117,21 @@ module Effect.Net where
   -- pure-typed). Each result is the boundary's word as a `Result`: the
   -- `Err` payload is the named code's own number.
   foreign import ccall "cinch.runtime.netTcpConnect" raw-net-connect :: Bytes -> I64 -> Result I64 I64
+  foreign import ccall "cinch.runtime.netTcpConnectUntil" raw-net-connect-until :: Bytes -> I64 -> I64 -> I64 -> Result I64 I64
   foreign import ccall "cinch.runtime.netTcpListen" raw-net-listen :: Bytes -> I64 -> Result I64 I64
   foreign import ccall "cinch.runtime.netTcpAccept" raw-net-accept :: I64 -> Result I64 I64
   foreign import ccall "cinch.runtime.netListenerAddr" raw-net-listener-addr :: I64 -> Result I64 Bytes
   foreign import ccall "cinch.runtime.netListenerClose" raw-net-listener-close :: I64 -> Result I64 Unit
   foreign import ccall "cinch.runtime.netUdpSend" raw-net-udp-send :: Bytes -> I64 -> Bytes -> Result I64 Nat
   foreign import ccall "cinch.runtime.netRead" raw-net-read :: I64 -> Nat -> Result I64 Bytes
+  foreign import ccall "cinch.runtime.netReadUntil" raw-net-read-until :: I64 -> Nat -> I64 -> I64 -> Result I64 Bytes
   foreign import ccall "cinch.runtime.netWrite" raw-net-write :: I64 -> Bytes -> Result I64 Nat
+  foreign import ccall "cinch.runtime.netWriteUntil" raw-net-write-until :: I64 -> Bytes -> I64 -> I64 -> Result I64 Nat
   foreign import ccall "cinch.runtime.netClose" raw-net-close :: I64 -> Result I64 Unit
   foreign import ccall "cinch.runtime.netResolve" raw-net-resolve :: Bytes -> I64 -> Result I64 Bytes
+
+  -- The final raw word is `honor_cancel`: 1 observes task cancellation,
+  -- 0 permits deadline-bounded cleanup; every other value is invalid.
 
   -- The boundary code as the named vocabulary.
   net-error-code :: I64 -> NetError
@@ -121,6 +139,8 @@ module Effect.Net where
     1 -> NetNotFound
     2 -> NetPermissionDenied
     6 -> NetInvalidArgument
+    8 -> NetTimedOut
+    9 -> NetCancelled
     _ -> NetIoError
 
   -- Connect to `host` (UTF-8 host text) at `port` (0..=65535) over TCP:
@@ -131,6 +151,24 @@ module Effect.Net where
   net-connect host port = case checked-nat-to-i64 port of
     None -> Err NetInvalidArgument
     Some p -> case raw-net-connect (string-to-bytes host) p of
+      Err c -> Err (net-error-code c)
+      Ok h -> Ok (Socket h)
+
+  -- | Connect to a numeric IP before an absolute monotonic nanosecond
+  -- deadline, observing structured task cancellation. DNS is not performed.
+  net-connect-until :: forall r. using (io :: Io r) => String -> Nat -> I64 ->{IO r, Cancel r} Result NetError Socket
+  net-connect-until host port deadline = case checked-nat-to-i64 port of
+    None -> Err NetInvalidArgument
+    Some p -> case raw-net-connect-until (string-to-bytes host) p deadline 1 of
+      Err c -> Err (net-error-code c)
+      Ok h -> Ok (Socket h)
+
+  -- | Numeric-only connect for bounded cleanup, ignoring task cancellation
+  -- but never the absolute monotonic nanosecond deadline.
+  net-connect-deadline :: forall r. using (io :: Io r) => String -> Nat -> I64 ->{IO r} Result NetError Socket
+  net-connect-deadline host port deadline = case checked-nat-to-i64 port of
+    None -> Err NetInvalidArgument
+    Some p -> case raw-net-connect-until (string-to-bytes host) p deadline 0 of
       Err c -> Err (net-error-code c)
       Ok h -> Ok (Socket h)
 
@@ -182,11 +220,43 @@ module Effect.Net where
       Err c -> Err (net-error-code c)
       Ok b -> Ok b
 
+  -- | Read up to `max` bytes before an absolute monotonic nanosecond
+  -- deadline, observing cancellation. An empty success means end of stream.
+  net-read-until :: forall r. using (io :: Io r) => Socket -> Nat -> I64 ->{IO r, Cancel r} Result NetError Bytes
+  net-read-until s max deadline = case s of
+    Socket h -> case raw-net-read-until h max deadline 1 of
+      Err c -> Err (net-error-code c)
+      Ok b -> Ok b
+
+  -- | Read for bounded cleanup, ignoring cancellation but not the deadline.
+  net-read-deadline :: forall r. using (io :: Io r) => Socket -> Nat -> I64 ->{IO r} Result NetError Bytes
+  net-read-deadline s max deadline = case s of
+    Socket h -> case raw-net-read-until h max deadline 0 of
+      Err c -> Err (net-error-code c)
+      Ok b -> Ok b
+
   -- Write `bs` to the socket: the byte count (the whole buffer goes),
   -- or the named error.
   net-write :: forall r. using (io :: Io r) => Socket -> Bytes ->{IO r} Result NetError Nat
   net-write s bs = case s of
     Socket h -> case raw-net-write h bs of
+      Err c -> Err (net-error-code c)
+      Ok n -> Ok n
+
+  -- | Write the whole buffer before an absolute monotonic nanosecond
+  -- deadline, observing cancellation. Failure may follow a partial write;
+  -- callers must not replay a failed frame on the same byte stream.
+  net-write-until :: forall r. using (io :: Io r) => Socket -> Bytes -> I64 ->{IO r, Cancel r} Result NetError Nat
+  net-write-until s bs deadline = case s of
+    Socket h -> case raw-net-write-until h bs deadline 1 of
+      Err c -> Err (net-error-code c)
+      Ok n -> Ok n
+
+  -- | Whole-buffer write for bounded cleanup. Cancellation is ignored,
+  -- the absolute deadline is retained, and failure may follow partial I/O.
+  net-write-deadline :: forall r. using (io :: Io r) => Socket -> Bytes -> I64 ->{IO r} Result NetError Nat
+  net-write-deadline s bs deadline = case s of
+    Socket h -> case raw-net-write-until h bs deadline 0 of
       Err c -> Err (net-error-code c)
       Ok n -> Ok n
 

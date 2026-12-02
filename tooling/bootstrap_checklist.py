@@ -57,6 +57,13 @@ def editor_inputs(root):
                     result[path.relative_to(root).as_posix()] = digest(path)
     return result
 
+def native_verifier_inputs(root):
+    """Identify verifier implementation bytes, not just its shell launcher."""
+    crate = root / 'tools/cinch-malleable'
+    paths = [crate / 'Cargo.toml', crate / 'Cargo.lock']
+    paths.extend(path for path in (crate / 'src').rglob('*') if path.is_file())
+    return {path.relative_to(root).as_posix(): digest(path) for path in paths if path.is_file()}
+
 
 def published_editor_cases(root, receipt, proof, compiler, native, original):
     scope = receipt.get('scope')
@@ -65,7 +72,9 @@ def published_editor_cases(root, receipt, proof, compiler, native, original):
             or receipt.get('compiler_source_sha256') != compiler or proof.get('compiler_source_sha256') != compiler
             or receipt.get('native_source_sha256') != native or proof.get('native_source_sha256') != native
             or receipt.get('editor_inputs') != editor_inputs(root)
-            or not matches_digest(root / 'tooling/verify_malleable.py', receipt.get('verifier_sha256'))):
+            or receipt.get('verifier_inputs') != native_verifier_inputs(root)
+            or not receipt.get('verifier_path')
+            or not matches_digest(Path(receipt['verifier_path']), receipt.get('verifier_sha256'))):
         return set()
     provider = proof['stages'][-1]['inputs']['library_provider']['artifacts']
     if receipt.get('compiler_sha256') != provider['cinch'] or receipt.get('runtime_archive_sha256') != provider['libcinchruntime.a']:

@@ -1,0 +1,158 @@
+-- | RFC 7628 SASL/OAUTHBEARER client encoder and server parser.
+module Crypto.Sasl.OAuthBearer where
+
+  import Algebra.Arithmetic
+  import Data.Bool
+  import Data.Bytes
+  import Data.Bytes.Build
+  import Data.BytesBuilder
+  import Data.Char
+  import Data.Core
+  import Data.List
+  import Data.Machine
+  import Data.Nat
+  import Data.Option
+  import Data.Result
+  import Data.String
+
+  export oauthbearer-mechanism-name
+  export OAuthBearerConfig, OAuthBearerParsed
+  export oauthbearer-initial-response, oauthbearer-error-ack
+  export oauthbearer-reauth-delay-ms, oauthbearer-parse-initial-response
+
+  oauthbearer-mechanism-name :: String
+  oauthbearer-mechanism-name = "OAUTHBEARER"
+
+  record OAuthBearerConfig where
+    token :: String
+    authzid :: Option String
+    extensions :: List (String, String)
+
+  record OAuthBearerParsed where
+    authzid :: Option String
+    token :: String
+    extensions :: List (String, String)
+
+  push-extensions :: BytesBuilder %1 -> List (String, String) -> BytesBuilder
+  push-extensions bb xs = case xs of
+    Nil -> bb
+    Cons (k, v) rest ->
+      let bb1 = bb-push-bytes bb (string-to-bytes k) in
+      let bb2 = bb-push-u8 bb1 61 in -- '='
+      let bb3 = bb-push-bytes bb2 (string-to-bytes v) in
+      let bb4 = bb-push-u8 bb3 1 in -- 0x01
+      push-extensions bb4 rest
+
+  -- | Build the RFC 7628 client initial response:
+  -- `n,[a=<authzid>],\x01auth=Bearer <token>\x01[<k>=<v>\x01]*\x01`
+  oauthbearer-initial-response :: OAuthBearerConfig -> Bytes
+  oauthbearer-initial-response cfg =
+    let gs2 = (case cfg.authzid of
+      None -> "n,,"
+      Some az -> string-concat "n,a=" (string-concat az ",")) in
+    let bb0 = bb-with-capacity 128 in
+    let bb1 = bb-push-u8 (bb-push-bytes bb0 (string-to-bytes gs2)) 1 in
+    let bb2 = bb-push-bytes (bb-push-bytes bb1 (string-to-bytes "auth=Bearer ")) (string-to-bytes cfg.token) in
+    let bb3 = bb-push-u8 bb2 1 in
+    let bb4 = push-extensions bb3 cfg.extensions in
+    bb-finish (bb-push-u8 bb4 1)
+
+  -- | RFC 7628 §3.2.2 dummy client response (`\x01`) acknowledging a server JSON error.
+  oauthbearer-error-ack :: Bytes
+  oauthbearer-error-ack = bytes-from-u8s [1]
+
+  -- | Compute proactive re-authentication delay (85% of broker session lifetime, min 1000 ms).
+  oauthbearer-reauth-delay-ms :: I64 -> I64
+  oauthbearer-reauth-delay-ms lifetime-ms =
+    if 0 < lifetime-ms then
+      let n = nat-from-i64 lifetime-ms in
+      let scaled = nat-div (n * 85) 100 in
+      let t = case checked-nat-to-i64 scaled of Some v -> v; None -> lifetime-ms in
+      if lt-i64 t 1000 then 1000 else t
+    else 0
+
+  -- ---------------------------------------------------------------------------
+  -- Server-side RFC 7628 parser
+  -- ---------------------------------------------------------------------------
+
+  split-soh :: Bytes -> I64 -> I64 -> I64 -> List Bytes -> List Bytes
+  split-soh b start i n acc =
+    if ge-i64 i n then
+      reverse (Cons (slice-bytes b start (wrapping-sub-i64 i start)) acc)
+    else if 0 <= i && i < bytes-len-i64 b && eq-u8 (bytes-get-u8-at b i) 1 then
+      let part = slice-bytes b start (wrapping-sub-i64 i start) in
+      split-soh b (wrapping-add-i64 i 1) (wrapping-add-i64 i 1) n (Cons part acc)
+    else
+      split-soh b start (wrapping-add-i64 i 1) n acc
+
+  slice-bytes :: Bytes -> I64 -> I64 -> Bytes
+  slice-bytes src start len =
+    if 0 <= start && 0 <= len then
+      let sn = nat-from-i64 start in
+      let ln = nat-from-i64 len in
+      let dst = bytes-new ln in
+      if sn + ln <= bytes-len src && ln <= bytes-len dst then
+        let _ = bytes-copy-range dst src 0 sn ln in dst
+      else dst
+    else bytes-new 0
+
+  split-eq-chars :: List Char -> List Char -> Option (String, String)
+  split-eq-chars cs acc = case cs of
+    Nil -> None
+    Cons c rest ->
+      if c == '=' then Some (pack (reverse acc), pack rest)
+      else split-eq-chars rest (Cons c acc)
+
+  starts-with-chars :: List Char -> List Char -> Option String
+  starts-with-chars pfx cs = case pfx of
+    Nil -> Some (pack cs)
+    Cons p ps -> case cs of
+      Nil -> None
+      Cons c rest -> if c == p then starts-with-chars ps rest else None
+
+  parse-gs2-authzid :: String -> Result String (Option String)
+  parse-gs2-authzid gs2 =
+    if eq-i64 (string-compare gs2 "n,,") 0 then Ok None
+    else case starts-with-chars (unpack "n,a=") (unpack gs2) of
+      None -> Err "oauthbearer: invalid GS2 header"
+      Some rest ->
+        case reverse (unpack rest) of
+          Cons last-ch rev-az ->
+            if last-ch == ',' then Ok (Some (pack (reverse rev-az)))
+            else Err "oauthbearer: GS2 header missing trailing comma"
+          Nil -> Err "oauthbearer: GS2 header missing trailing comma"
+
+  parse-kv-parts :: List Bytes -> Option String -> List (String, String) -> Result String (String, List (String, String))
+  parse-kv-parts parts tok-opt exts = case parts of
+    Nil -> case tok-opt of
+      None -> Err "oauthbearer: missing auth=Bearer token"
+      Some tok -> Ok (tok, reverse exts)
+    Cons b rest ->
+      if eq-i64 (bytes-len-i64 b) 0 then parse-kv-parts rest tok-opt exts
+      else case string-from-bytes b of
+        None -> Err "oauthbearer: non-UTF8 field"
+        Some s -> case split-eq-chars (unpack s) Nil of
+          None -> Err "oauthbearer: field missing '='"
+          Some (k, v) ->
+            if eq-i64 (string-compare k "auth") 0 then
+              case starts-with-chars (unpack "Bearer ") (unpack v) of
+                None -> Err "oauthbearer: auth field must start with 'Bearer '"
+                Some tok -> parse-kv-parts rest (Some tok) exts
+            else
+              parse-kv-parts rest tok-opt (Cons (k, v) exts)
+
+  -- | Parse an RFC 7628 client initial response on the server side.
+  oauthbearer-parse-initial-response :: Bytes -> Result String OAuthBearerParsed
+  oauthbearer-parse-initial-response raw =
+    case split-soh raw 0 0 (bytes-len-i64 raw) Nil of
+      Cons gs2-b rest ->
+        case string-from-bytes gs2-b of
+          None -> Err "oauthbearer: non-UTF8 GS2 header"
+          Some gs2 ->
+            case parse-gs2-authzid gs2 of
+              Err e -> Err e
+              Ok az ->
+                case parse-kv-parts rest None Nil of
+                  Err e -> Err e
+                  Ok (tok, exts) -> Ok (OAuthBearerParsed { authzid = az, token = tok, extensions = exts })
+      Nil -> Err "oauthbearer: empty initial response"

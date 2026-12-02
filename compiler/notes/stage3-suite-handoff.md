@@ -17,7 +17,7 @@ is `69958cfd`; the commits after it change this file only.
   with its tests. No target is failing because of this branch: all 74 fail
   the same way on `697c6f93`.
 - The compiler can be rebuilt after an edit in seconds to a minute
-  (`tooling/module_build.py`), and a target can be run against that build
+  (`tooling/module-build.sh`), and a target can be run against that build
   without a chain (`run_stage_targets.py --compiler`). A chain is needed
   only to claim a result.
 - One assertion changed, and the owner accepted it:
@@ -85,7 +85,7 @@ GitHub. The owner will return to it; leave it alone until then.
 python3 tooling/bootstrap.py check --jobs 4
 
 # After each compiler edit: 6 to 95 s, a type error in under 3 s.
-python3 tooling/module_build.py --builder build/bootstrap/stage3/cinch \
+tooling/module-build.sh --builder build/bootstrap/stage3/cinch \
     --out build/modules -j 4
 
 # Targets against that compiler, with no chain.
@@ -160,7 +160,7 @@ only to the whole-program chain.
 
 ### The compiler as a graph of modules
 
-`tooling/module_build.py` compiles each module alone against its imports'
+`tooling/module-build.sh` compiles each module alone against its imports'
 interfaces and links the result. From a development Stage 2 on four cores:
 166 s from nothing, 0.7 s when nothing changed, about 30 s after a body
 edit in `Bootstrap.Infer`, about 6 s for a small module, 95 s after a new
@@ -321,7 +321,7 @@ builds):
 ```sh
 # The compiler as a graph of modules: 3 to 30 s after a body edit, by the
 # size of the module edited. The builder is any stage or the last result.
-python3 tooling/module_build.py --builder build/bootstrap/stage3/cinch --out build/modules -j 4
+tooling/module-build.sh --builder build/bootstrap/stage3/cinch --out build/modules -j 4
 python3 tooling/run_stage_targets.py --compiler build/modules/cinch --allow-dirty \
     --out build/dev-evidence --cargo-target build/test-cargo lattice
 

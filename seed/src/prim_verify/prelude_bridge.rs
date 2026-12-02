@@ -915,6 +915,27 @@ fn lower_refinement_pred(
             let (fx, _) = lower_refinement_fp(g, rhs, fp_vars, None)?;
             return Some(g.fp_is_finite(fx));
         }
+        // `Positive x` (`x > 0.0`)
+        if matches!(f.as_ref(), Type::Con(c, _) if c.segments.last().is_some_and(|s| s.text == "Positive")) {
+            if let Some((fx, fmt)) = lower_refinement_fp(g, rhs, fp_vars, None) {
+                let zero = g.fp_const(fmt, 0);
+                return Some(g.fp_cmp(FpPred::Ogt, fx, zero));
+            }
+        }
+        // `NonNegative x` (`x >= 0.0`)
+        if matches!(f.as_ref(), Type::Con(c, _) if c.segments.last().is_some_and(|s| s.text == "NonNegative")) {
+            if let Some((fx, fmt)) = lower_refinement_fp(g, rhs, fp_vars, None) {
+                let zero = g.fp_const(fmt, 0);
+                return Some(g.fp_cmp(FpPred::Oge, fx, zero));
+            }
+        }
+        // `NonZero x` on float (`x != 0.0 && NotNaN x`, i.e., IEEE `one`)
+        if matches!(f.as_ref(), Type::Con(c, _) if c.segments.last().is_some_and(|s| s.text == "NonZero")) {
+            if let Some((fx, fmt)) = lower_refinement_fp(g, rhs, fp_vars, None) {
+                let zero = g.fp_const(fmt, 0);
+                return Some(g.fp_cmp(FpPred::One, fx, zero));
+            }
+        }
         // `InRange lo hi x`: `App(App(App(Con("InRange"), lo), hi), x)`
         if let Type::App(f2, hi, _) = f.as_ref() {
             if let Type::App(head, lo, _) = f2.as_ref() {
@@ -1432,7 +1453,7 @@ pub fn build_rewrite_obligation_with_defs_and_records(
 #[allow(clippy::too_many_arguments)]
 pub fn build_prop_bv_obligation(
     module: &str,
-    locals: &[(LocalId, String, SpecTypeShape)],
+    locals: &[(LocalId, Option<String>, SpecTypeShape)],
     hypotheses: &[(usize, &PTerm)],
     goal_prop: &PTerm,
     fn_defs: &HashMap<String, SpecFnDef<'_>>,
@@ -1444,9 +1465,14 @@ pub fn build_prop_bv_obligation(
     let mut name_env: HashMap<String, SpecVal> = HashMap::new();
     let mut sem_params = Vec::new();
     for (lid, name, shape) in locals {
-        if let Ok(v) = alloc_shape_param(&mut g, name, shape, record_defs, &mut sem_params, 8) {
+        let diagnostic = format!("@value[{}]", lid.0);
+        if let Ok(v) = alloc_shape_param(&mut g, name.as_deref().unwrap_or(&diagnostic), shape, record_defs, &mut sem_params, 8) {
             local_env.insert(*lid, v.clone());
-            name_env.insert(name.clone(), v);
+            // Only lexical bindings may populate the spelling environment.
+            // Declaration-wide local IDs have no name in this proof's scope.
+            if let Some(name) = name {
+                name_env.insert(name.clone(), v);
+            }
         }
     }
     let mut ctx = SpecCtx::new(word_bits, fn_defs, record_defs, sem_params.len());

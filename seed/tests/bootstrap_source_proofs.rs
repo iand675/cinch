@@ -41,3 +41,38 @@ fn source_proofs_stay_erased_scoped_and_distinct_from_runtime_values() {
     }
     common::cleanup(&dir);
 }
+
+#[test]
+fn byte_comparison_evidence_keeps_its_observation_world() {
+    use common::source_frontend::check_sources;
+    let prefix = r#"module Main where
+  import Data.Bytes (bytes-len, bytes-set, bytes-compare)
+  keep :: (a :: Bytes) -> (b :: Bytes) -> (h :: Eq (bytes-compare a b) 0) -> Int
+  keep a b h = 1
+  proof relay :: forall (p :: Prop). (h :: p) -> p
+  proof relay h = h
+"#;
+    let cases = [
+        ("current observation", "good :: (a :: Bytes) -> (b :: Bytes) -> (h :: Eq (bytes-compare a b) 0) -> Int
+  good a b h = keep a b h", true),
+        ("current returned proof", "good :: (a :: Bytes) -> (b :: Bytes) -> (h :: Eq (bytes-compare a b) 0) -> Int
+  good a b h = keep a b (relay h)", true),
+        ("direct store", "bad :: using (0 < bytes-len a) => (a :: Bytes) -> (b :: Bytes) -> (h :: Eq (bytes-compare a b) 0) -> Int
+  bad a b h = let changed = bytes-set a 0 1 in keep a b h", false),
+        ("possible input alias", "bad :: using (0 < bytes-len c) => (a :: Bytes) -> (b :: Bytes) -> (c :: Bytes) -> (h :: Eq (bytes-compare a b) 0) -> Int
+  bad a b c h = let changed = bytes-set c 0 1 in keep a b h", false),
+        ("local alias", "bad :: using (0 < bytes-len a) => (a :: Bytes) -> (b :: Bytes) -> (h :: Eq (bytes-compare a b) 0) -> Int
+  bad a b h = let alias = a in let changed = bytes-set alias 0 1 in keep a b h", false),
+        ("unknown mutable callback", "bad :: (touch :: Bytes -> Unit) -> (a :: Bytes) -> (b :: Bytes) -> (h :: Eq (bytes-compare a b) 0) -> Int
+  bad touch a b h = let changed = touch a in keep a b h", false),
+        ("proof returned through callee", "bad :: using (0 < bytes-len a) => (a :: Bytes) -> (b :: Bytes) -> (h :: Eq (bytes-compare a b) 0) -> Int
+  bad a b h = let changed = bytes-set a 0 1 in keep a b (relay h)", false),
+        ("proof let capture", "bad :: using (0 < bytes-len a) => (a :: Bytes) -> (b :: Bytes) -> (h :: Eq (bytes-compare a b) 0) -> Int
+  bad a b h = let prior = relay h in let changed = bytes-set a 0 1 in keep a b prior", false),
+    ];
+    for (name, body, accepted) in cases {
+        let source = format!("{prefix}  {body}\n  main :: Int\n  main = 0\n");
+        let result = check_sources(&source, "byte-observation-world.cinch");
+        assert_eq!(result.is_ok(), accepted, "{name}: {result:?}\n{source}");
+    }
+}

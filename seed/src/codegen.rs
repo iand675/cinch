@@ -90,6 +90,7 @@ use crate::core::{
 };
 use crate::types::Scalar;
 use crate::Result;
+use crate::runtime_abi::source_manifest::nat_word_format as nat_format;
 use std::borrow::Cow;
 use std::cell::{Cell, OnceCell, RefCell};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
@@ -98,7 +99,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 /// word layout), shared verbatim with `seed/runtime/src/block.rs` so
 /// the two sides cannot drift.
 #[allow(dead_code)]
-mod block {
+pub(crate) mod block {
     include!("../runtime/src/block_kinds.rs");
 }
 
@@ -135,7 +136,7 @@ impl LowerCx {
 /// read any unit's body. A whole-program *build* goes through
 /// [`emit_for`], which drops the units no entry point reaches.
 pub fn emit(program: &Program) -> Result<String> {
-    Ok(emit_module(&crate::core::TargetProfile::native(), program, false, &[], false, false)?.ir)
+    Ok(emit_module(&crate::core::TargetProfile::native(), program, EmissionKind::Executable, &[], false)?.ir)
 }
 
 /// Emit one LLVM module for the program at `profile`'s target: a wasm32
@@ -144,7 +145,7 @@ pub fn emit(program: &Program) -> Result<String> {
 /// (primitive types specification section 2), and the cooperative task
 /// ABI (section 7).
 pub fn emit_for(profile: &crate::core::TargetProfile, program: &Program) -> Result<String> {
-    Ok(emit_module(profile, program, false, &[], true, false)?.ir)
+    Ok(emit_module(profile, program, EmissionKind::Executable, &[], true)?.ir)
 }
 
 /// Emit executable IR for only `modules`; every other module is an external
@@ -155,7 +156,18 @@ pub fn emit_for_modules(
     program: &Program,
     modules: &[String],
 ) -> Result<String> {
-    Ok(emit_module(profile, program, false, modules, false, false)?.ir)
+    Ok(emit_module(profile, program, EmissionKind::Executable, modules, false)?.ir)
+}
+
+/// Emit the live library units for IR inspection without producing object ABI
+/// authority. This shares object lowering and roots, but publishes only LLVM;
+/// actual object packaging still validates and records its complete ABI.
+pub fn emit_library_ir_for_modules(
+    profile: &crate::core::TargetProfile,
+    program: &Program,
+    modules: &[String],
+) -> Result<String> {
+    Ok(emit_module(profile, program, EmissionKind::LibraryIr, modules, true)?.ir)
 }
 
 /// A self-contained native shared library: exports are entry roots, its
@@ -173,7 +185,7 @@ pub fn emit_shared_for_modules(
             "shared libraries compile their full source closure; package objects are not supported",
         );
     }
-    let ir = emit_module(profile, program, false, modules, true, true)?.ir;
+    let ir = emit_module(profile, program, EmissionKind::SharedLibrary, modules, true)?.ir;
     let public = program
         .foreigns
         .values()
@@ -259,7 +271,7 @@ pub(crate) fn emit_packed_object(
     if program.main.is_some() {
         return err("object emission requires a library program without a process entry");
     }
-    emit_module(profile, program, true, modules, false, false)
+    emit_module(profile, program, EmissionKind::Object, modules, false)
 }
 
 /// The `target datalayout` string for a profile's target, in clang's own
@@ -268,7 +280,7 @@ pub(crate) fn emit_packed_object(
 /// emitted types are laid out against. `None` for a target whose layout
 /// this compiler has no table row for; the module header still names the
 /// triple, and the linker's own view of the target then decides layout.
-fn target_datalayout(profile: &crate::core::TargetProfile) -> Option<&'static str> {
+pub(crate) fn target_datalayout(profile: &crate::core::TargetProfile) -> Option<&'static str> {
     Some(match (profile.arch.as_str(), profile.os.as_str()) {
         // arm64-apple-darwin: 64-bit pointers, 128-bit i128 alignment,
         // 128-bit stack alignment, globals in address spaces 0, 4 and 5.
@@ -308,14 +320,23 @@ fn emitted_symbol(symbol: &str, modules: &HashSet<String>) -> bool {
         || crate::repr::is_val_specialization(symbol)
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum EmissionKind {
+    Executable,
+    Object,
+    SharedLibrary,
+    LibraryIr,
+}
+
 fn emit_module(
     profile: &crate::core::TargetProfile,
     program: &Program,
-    object: bool,
+    kind: EmissionKind,
     emit_modules: &[String],
     prune: bool,
-    shared: bool,
 ) -> Result<EmittedModule> {
+    let object = matches!(kind, EmissionKind::Object | EmissionKind::LibraryIr);
+    let shared = kind == EmissionKind::SharedLibrary;
     // Inspection emission can receive checked Core without ownership
     // planning. Keep the same strict stages before its wide edges too.
     let program: &Program = &crate::applications::with_boundaries(program);
@@ -333,6 +354,20 @@ fn emit_module(
     if !defined.is_empty() {
         defined.extend(program.private_modules.iter().cloned());
     }
+    // Inspection emits the real dependency closure, while only requested module
+    // units are roots. No callee is replaced by an opaque external declaration.
+    if kind == EmissionKind::LibraryIr && !shipped_modules.is_empty() {
+        for function in &program.fns {
+            if let Some((module, _)) = function.id.0.rsplit_once('.') {
+                defined.insert(module.to_string());
+            }
+        }
+        for primitive in &program.prims {
+            if let Some((module, _)) = primitive.unit.rsplit_once('.') {
+                defined.insert(module.to_string());
+            }
+        }
+    }
     let emit_modules = &defined;
     let private_modules: HashSet<&str> = program.private_modules.iter().map(String::as_str).collect();
     let is_external_val_spec = |name: &str| {
@@ -343,7 +378,7 @@ fn emit_module(
     let private = |name: &str| symbol_in_modules(name, &private_modules) || is_external_val_spec(name);
     let cx = LowerCx {
         usize_bits: profile.word_size,
-        coop_tasks: profile.artifact != crate::core::ArtifactProfile::Native,
+        coop_tasks: cooperative_task_backend(profile.artifact),
         native: profile.artifact == crate::core::ArtifactProfile::Native,
         big_endian: profile.endian == "big",
     };
@@ -478,13 +513,18 @@ fn emit_module(
         }
     }
     out.push_str("declare noalias nonnull ptr @cinch_alloc_raw(i64, i64) nounwind\n");
-    out.push_str("declare noalias nonnull ptr @cinch_alloc_ctor(i64, i64) nounwind\n");
-    out.push_str("declare noalias nonnull ptr @cinch_alloc_ctor_8(i64) nounwind\n");
-    out.push_str("declare noalias nonnull ptr @cinch_alloc_ctor_16(i64) nounwind\n");
-    out.push_str("declare noalias nonnull ptr @cinch_alloc_ctor_24(i64) nounwind\n");
-    out.push_str("declare noalias nonnull ptr @cinch_alloc_shaped(i64, i64, i64) nounwind\n");
-    out.push_str("declare noalias nonnull ptr @cinch_alloc_ctor_desc(i64, ptr) nounwind\n");
-    out.push_str("declare noalias nonnull ptr @cinch_alloc_shaped_desc(i64, i64, ptr) nounwind\n");
+    for operation in [
+        crate::runtime_abi::source_manifest::RuntimeCAbiOperation::AllocCtor,
+        crate::runtime_abi::source_manifest::RuntimeCAbiOperation::AllocCtor8,
+        crate::runtime_abi::source_manifest::RuntimeCAbiOperation::AllocCtor16,
+        crate::runtime_abi::source_manifest::RuntimeCAbiOperation::AllocCtor24,
+        crate::runtime_abi::source_manifest::RuntimeCAbiOperation::AllocShaped,
+        crate::runtime_abi::source_manifest::RuntimeCAbiOperation::AllocCtorDesc,
+        crate::runtime_abi::source_manifest::RuntimeCAbiOperation::AllocShapedDesc,
+    ] {
+        out.push_str(operation.descriptor().llvm_declaration);
+        out.push('\n');
+    }
     out.push_str("declare noalias nonnull ptr @cinch_alloc_ctor_tagged(i64, i64, i64) nounwind\n");
     out.push_str("declare i64 @cinch_exit_check(i64)\n");
     if cx.native {
@@ -511,35 +551,43 @@ fn emit_module(
     // apply stub and a drop specialisation (`Core::Release`) use to move
     // the fields out of a uniquely held block, and the registration that
     // tells the runtime the program counts references.
-    out.push_str("declare void @cinch_dup(i64)\n");
-    out.push_str("declare void @cinch_drop(i64)\n");
-    out.push_str("declare void @cinch_drop_slow(i64)\n");
-    out.push_str("declare void @cinch_dup_mt(i64)\n");
-    out.push_str("declare void @cinch_drop_mt(i64)\n");
-    out.push_str("declare void @cinch_free(i64)\n");
+    out.push_str(crate::runtime_abi::source_manifest::RuntimeCAbiOperation::Dup.descriptor().llvm_declaration);
+    out.push('\n');
+    out.push_str(crate::runtime_abi::source_manifest::RuntimeCAbiOperation::Drop.descriptor().llvm_declaration);
+    out.push('\n');
+    for operation in [
+        crate::runtime_abi::source_manifest::RuntimeCAbiOperation::DropSlow,
+        crate::runtime_abi::source_manifest::RuntimeCAbiOperation::DupMt,
+        crate::runtime_abi::source_manifest::RuntimeCAbiOperation::DropMt,
+        crate::runtime_abi::source_manifest::RuntimeCAbiOperation::Free,
+    ] {
+        out.push_str(operation.descriptor().llvm_declaration);
+        out.push('\n');
+    }
     out.push_str("declare void @cinch_reclaim_enable()\n");
     // The count helpers are private to this module and a program that
     // counts nothing needs none of them, so they are held back until the
     // units are assembled and then emitted only where a body calls them.
     let frame = reg.reclaim && !reg.rc_debug && reg.any_frame();
     if frame {
-        out.push_str("declare void @cinch_frame_release(i64)\n");
+        out.push_str(crate::runtime_abi::source_manifest::RuntimeCAbiOperation::FrameRelease.descriptor().llvm_declaration);
+        out.push('\n');
     }
     // The runtime ABI's mathematical `Nat`/`Int` and `Bytes` externs
     // (`seed/runtime/src/lib.rs`); `Nat`/`Int` words are opaque
     // runtime words (immediates or bignum block pointers) passed and
     // returned as `i64`.
     for f in [
-        "declare i64 @cinch_nat_from_i64(i64) nounwind",
-        "declare i64 @cinch_nat_to_i64(i64) nounwind willreturn memory(read)",
-        "declare i64 @cinch_nat_add(i64, i64) nounwind",
-        "declare i64 @cinch_nat_sub(i64, i64) nounwind",
+        crate::runtime_abi::source_manifest::RuntimeCAbiOperation::NatFromI64.descriptor().llvm_declaration,
+        crate::runtime_abi::source_manifest::RuntimeCAbiOperation::NatToI64.descriptor().llvm_declaration,
+        crate::runtime_abi::source_manifest::RuntimeCAbiOperation::NatAdd.descriptor().llvm_declaration,
+        crate::runtime_abi::source_manifest::RuntimeCAbiOperation::NatSub.descriptor().llvm_declaration,
         "declare i64 @cinch_nat_mul(i64, i64) nounwind",
         "declare i64 @cinch_nat_div(i64, i64) nounwind",
         "declare i64 @cinch_nat_rem(i64, i64) nounwind",
         // Boxed naturals require header and limb reads: `memory(read)` forbids
         // sinking past any drop/free (unlike `readnone`) while allowing CSE/LICM.
-        "declare noundef range(i64 -1, 2) i64 @cinch_nat_cmp(i64, i64) nounwind willreturn memory(read)",
+        crate::runtime_abi::source_manifest::RuntimeCAbiOperation::NatCmp.descriptor().llvm_declaration,
         "declare i64 @cinch_nat_from_decimal(ptr, i64) nounwind",
         "declare i64 @cinch_int_from_i64(i64) nounwind",
         "declare i64 @cinch_int_to_i64(i64) nounwind willreturn memory(read)",
@@ -604,19 +652,19 @@ fn emit_module(
         "declare i64 @cinch_columnar_get(i64, i64)",
         "declare i64 @cinch_columnar_child(i64, i64)",
         "declare i64 @cinch_columnar_array(i64)",
-        "declare i64 @cinch_bytes_new(i64) nounwind",
+        crate::runtime_abi::source_manifest::RuntimeCAbiOperation::BytesNew.descriptor().llvm_declaration,
         // A `Nat` as a length or read count: bignums clamp to `i64::MAX`,
         // so a request no allocation can hold is the heap `Exhausted` exit.
-        "declare noundef range(i64 0, -9223372036854775808) i64 @cinch_nat_to_len(i64) nounwind willreturn memory(read)",
-        "declare noundef range(i64 0, 9223372036854775807) i64 @cinch_bytes_len(i64) nounwind",
-        "declare noundef range(i64 0, 256) i64 @cinch_bytes_get(i64, i64) nounwind",
-        "declare i64 @cinch_bytes_set(i64, i64, i64) nounwind",
+        crate::runtime_abi::source_manifest::RuntimeCAbiOperation::NatToLen.descriptor().llvm_declaration,
+        crate::runtime_abi::source_manifest::RuntimeCAbiOperation::BytesLen.descriptor().llvm_declaration,
+        crate::runtime_abi::source_manifest::RuntimeCAbiOperation::BytesGet.descriptor().llvm_declaration,
+        crate::runtime_abi::source_manifest::RuntimeCAbiOperation::BytesSet.descriptor().llvm_declaration,
         "declare i64 @cinch_bytes_copy(i64, i64, i64, i64, i64) nounwind",
         "declare noundef range(i64 -1, 2) i64 @cinch_bytes_compare(i64, i64) nounwind willreturn memory(read)",
         // A fresh `Bytes` from a pointer-length span: the constant
         // `Bytes` emission (the P14 constant-emission path) and the
         // canonical ABI glue both materialise buffers through it.
-        "declare i64 @cinch_bytes_from_data(i64, i64) nounwind",
+        crate::runtime_abi::source_manifest::RuntimeCAbiOperation::BytesFromData.descriptor().llvm_declaration,
         // The data pointer of a `Bytes` word (the pointer-length
         // crossing of `seed/runtime/src/abi.rs`): the UTF-8 and
         // symbol intrinsics read buffer contents through it.
@@ -651,7 +699,7 @@ fn emit_module(
         "declare i64 @cinch_fs_mkdir(i64, i64)",
         "declare i64 @cinch_fs_remove(i64, i64)",
         "declare i64 @cinch_fs_temp_dir()",
-        "declare i64 @cinch_map_package_bytes(i64, i64)",
+        crate::runtime_abi::source_manifest::RuntimeCAbiOperation::MapPackageBytes.descriptor().llvm_declaration,
         "declare i64 @cinch_package_text(i64, i64, i64)",
         "declare i64 @cinch_signal_send(i64, i64)",
         // The bump arena (`seed/runtime/src/arena.rs`): a scope enters
@@ -680,13 +728,16 @@ fn emit_module(
         // The networking family (`seed/runtime/src/net.rs`): TCP
         // sockets by handle and platform name resolution.
         "declare i64 @cinch_net_tcp_connect(i64, i64)",
+        "declare i64 @cinch_net_tcp_connect_until(i64, i64, i64, i64)",
         "declare i64 @cinch_net_tcp_listen(i64, i64)",
         "declare i64 @cinch_net_tcp_accept(i64)",
         "declare i64 @cinch_net_listener_addr(i64)",
         "declare i64 @cinch_net_listener_close(i64)",
         "declare i64 @cinch_net_udp_send(i64, i64, i64)",
         "declare i64 @cinch_net_read(i64, i64)",
+        "declare i64 @cinch_net_read_until(i64, i64, i64, i64)",
         "declare i64 @cinch_net_write(i64, i64)",
+        "declare i64 @cinch_net_write_until(i64, i64, i64, i64)",
         "declare i64 @cinch_net_close(i64)",
         "declare i64 @cinch_net_resolve(i64, i64)",
         // This process's own command line (the argv capture of
@@ -1104,7 +1155,12 @@ fn emit_module(
     // A private module is emitted only as far as the artifact's own units
     // reach it, whatever the artifact is: its units are not exported, so
     // nothing outside can need one that nothing here calls.
-    let reachable = if prune && !object && emit_modules.is_empty() {
+    let reachable = if kind == EmissionKind::LibraryIr {
+        let roots: Vec<_> = units.iter()
+            .filter(|unit| emitted_symbol(&unit.name, &shipped_modules))
+            .map(|unit| unit.name.as_str()).collect();
+        Some(reachable_units(&units, &reg, program, None, &roots))
+    } else if prune && !object && emit_modules.is_empty() {
         Some(reachable_units(&units, &reg, program, main_exit.map(|e| e.0.as_str()), &[]))
     } else if !program.private_modules.is_empty() {
         let own: Vec<&str> = units
@@ -1265,7 +1321,7 @@ fn emit_module(
     // Use the same deduplicated IR to compute the ABI identity and to write
     // the object, so the recorded hash describes the bytes actually emitted.
     let ir = dedupe_static_blocks(out);
-    let abi = if object {
+    let abi = if kind == EmissionKind::Object {
         reg.object_abi(program, profile, &ir, shipped, &shipped_modules)?
     } else {
         crate::interface::JsonValue::Null
@@ -1322,6 +1378,83 @@ struct InstInfo {
     fields: Vec<Class>,
     /// Actual initialized value slots captured ahead of the factory context.
     values: Vec<Vec<usize>>,
+}
+
+
+impl InstInfo {
+    fn static_storage(&self) -> bool {
+        self.subdict_count == 0 && self.values.iter().all(Vec::is_empty)
+            && self.methods.iter().all(|(_, arity)| *arity > 0)
+    }
+}
+
+fn canonical_instance_info<'a>(instance: &crate::core::InstanceDef,
+    mut definition: impl FnMut(&crate::core::GlobalId) -> Result<&'a FnDef>) -> Result<InstInfo> {
+    if instance.methods.len() != instance.method_count {
+        return err(format!("instance {} declares {} methods but lists {}",
+            instance.id, instance.method_count, instance.methods.len()));
+    }
+    let mut methods = Vec::with_capacity(instance.method_count);
+    let mut fields = Vec::with_capacity(instance.method_count);
+    let mut values = Vec::with_capacity(instance.method_count);
+    for id in &instance.methods {
+        let function = definition(id)?;
+        let arity = function.params.len();
+        if arity < instance.subdict_count {
+            return err(format!("instance {} method {} has arity {arity}, below its subdict count {}",
+                instance.id, id, instance.subdict_count));
+        }
+        fields.push(if arity == instance.subdict_count + function.repr.dictionary_values.len() {
+            function.repr.result.unwrap_or(Class::Raw)
+        } else { Class::Obj });
+        values.push(function.repr.dictionary_values.clone());
+        methods.push((function.id.0.clone(), arity));
+    }
+    Ok(InstInfo { subdict_count: instance.subdict_count, method_count: instance.method_count,
+        methods, fields, values })
+}
+
+#[derive(Clone, Debug)]
+pub(crate) struct NativeDictionaryEmission {
+    instance: crate::core::GlobalId,
+    info: InstInfo,
+    direct_static: bool,
+    storage: Option<String>,
+    pointer_bytes: usize,
+}
+impl NativeDictionaryEmission {
+    pub(crate) fn instance(&self) -> &crate::core::GlobalId { &self.instance }
+    pub(crate) fn immortal(&self) -> bool { self.storage.is_some() && self.info.static_storage() }
+    pub(crate) fn direct_static(&self) -> bool { self.direct_static }
+    pub(crate) fn storage(&self) -> Option<&str> { self.storage.as_deref() }
+    pub(crate) fn fields(&self) -> &[Class] { &self.info.fields }
+    pub(crate) fn methods(&self) -> &[(String, usize)] { &self.info.methods }
+    pub(crate) fn header_kind(&self) -> u8 { block::KIND_DICT }
+    pub(crate) fn pointer_bytes(&self) -> usize { self.pointer_bytes }
+}
+
+pub(crate) fn native_dictionary_emission(program: &Program, caller: &FnDef, site: &Core,
+    profile: &crate::core::TargetProfile, modules: &[String]) -> Result<NativeDictionaryEmission> {
+    emitted_node_result(caller, site).map_err(crate::Error::plain)?;
+    let Core::InstDict(id, arguments, _) = site else {
+        return err("native dictionary producer is not an actual InstDict node");
+    };
+    let mut instances = program.instances.iter().filter(|instance| instance.id == *id);
+    let instance = instances.next().ok_or_else(|| crate::Error::plain("actual dictionary instance is absent"))?;
+    if instances.next().is_some() { return err("actual dictionary instance has duplicate definitions"); }
+    let info = canonical_instance_info(instance, |id| {
+        let mut definitions = program.fns.iter().filter(|function| function.id == *id);
+        let function = definitions.next().ok_or_else(|| crate::Error::plain("actual dictionary method is absent"))?;
+        if definitions.next().is_some() { return err("actual dictionary method has duplicate definitions"); }
+        Ok(function)
+    })?;
+    if arguments.len() != info.subdict_count { return err("actual dictionary capture arity differs from its canonical factory"); }
+    let mut defined: HashSet<String> = modules.iter().cloned().collect();
+    if !defined.is_empty() { defined.extend(program.private_modules.iter().cloned()); }
+    let direct_static = info.static_storage() && emitted_symbol(&format!("{id}.mk"), &defined);
+    let storage = info.static_storage().then(|| static_dict_name(&id.0));
+    Ok(NativeDictionaryEmission { instance: id.clone(), info, direct_static, storage,
+        pointer_bytes: (profile.word_size / 8) as usize })
 }
 
 /// Unit name to arity map plus resolved instances.
@@ -1522,11 +1655,7 @@ impl Registry {
     /// value slots, so every method word is the method's own static
     /// closure and every `.mk` call would build the same constant block.
     fn static_dict(&self, id: &str) -> bool {
-        self.insts.get(id).is_some_and(|info| {
-            info.subdict_count == 0
-                && info.values.iter().all(Vec::is_empty)
-                && info.methods.iter().all(|(_, arity)| *arity > 0)
-        })
+        self.insts.get(id).is_some_and(InstInfo::static_storage)
     }
 
     /// Physical facts about the units just emitted. This is deliberately
@@ -1968,9 +2097,9 @@ impl Registry {
         reg.frame_received = !p.stack.receives_frame.is_empty();
         reg.frame_receivers = p.stack.receives_frame.clone();
         reg.unique_releases = p.unique_releases.clone();
-        let mut fn_arities: HashMap<String, usize> = HashMap::new();
+        let mut fn_definitions: HashMap<&str, &FnDef> = HashMap::new();
         for f in &p.fns {
-            if fn_arities.insert(f.id.0.clone(), f.arity()).is_some() {
+            if fn_definitions.insert(f.id.0.as_str(), f).is_some() {
                 return err(format!("duplicate function unit {}", f.id));
             }
             reg.add_unit(&f.id.0, f.arity())?;
@@ -1979,62 +2108,13 @@ impl Registry {
             if reg.insts.contains_key(&inst.id.0) {
                 return err(format!("duplicate instance {}", inst.id));
             }
-            let mut methods = Vec::with_capacity(inst.methods.len());
-            for m in &inst.methods {
-                let arity = fn_arities.get(&m.0).copied().ok_or_else(|| {
-                    crate::Error::plain(format!(
-                        "instance {} method {} is not a defined function",
-                        inst.id, m
-                    ))
-                })?;
-                if arity < inst.subdict_count {
-                    return err(format!(
-                        "instance {} method {} has arity {arity}, below its subdict count {}",
-                        inst.id, m, inst.subdict_count
-                    ));
-                }
-                methods.push((m.0.clone(), arity));
-            }
-            if methods.len() != inst.method_count {
-                return err(format!(
-                    "instance {} declares {} methods but lists {}",
-                    inst.id,
-                    inst.method_count,
-                    methods.len()
-                ));
-            }
+            let info = canonical_instance_info(inst, |method| {
+                fn_definitions.get(method.0.as_str()).copied().ok_or_else(||
+                    crate::Error::plain(format!("instance {} method {} is not a defined function", inst.id, method)))
+            })?;
             let name = format!("{}.mk", inst.id.0);
             reg.add_unit(&name, inst.subdict_count)?;
-            reg.insts.insert(
-                inst.id.0.clone(),
-                InstInfo {
-                    subdict_count: inst.subdict_count,
-                    method_count: inst.method_count,
-                    fields: methods
-                        .iter()
-                        .map(|(name, arity)| {
-                            let function = p.fns.iter().find(|f| f.id.0 == *name);
-                            let hidden = function.map_or(0, |f| f.repr.dictionary_values.len());
-                            if *arity == inst.subdict_count + hidden {
-                                function.and_then(|f| f.repr.result).unwrap_or(Class::Raw)
-                            } else {
-                                Class::Obj
-                            }
-                        })
-                        .collect(),
-                    values: methods
-                        .iter()
-                        .map(|(name, _)| {
-                            p.fns
-                                .iter()
-                                .find(|f| f.id.0 == *name)
-                                .map(|f| f.repr.dictionary_values.clone())
-                                .unwrap_or_default()
-                        })
-                        .collect(),
-                    methods,
-                },
-            );
+            reg.insts.insert(inst.id.0.clone(), info);
         }
         // Only the primitives the program mentions get synthesized units.
         for f in &p.fns {
@@ -2571,7 +2651,6 @@ pub(crate) fn prim_result_class(op: PrimOp) -> Option<Class> {
 /// body is a block, a capability, scope or task handle is raw, and a
 /// byte count or duration is a `Nat`.
 pub(crate) fn prim_param_classes(op: PrimOp) -> Vec<Class> {
-    use ConcOp::*;
     match op {
         PrimOp::Ad { op, classes } => {
             let params = op.params();
@@ -2649,9 +2728,7 @@ pub(crate) fn prim_param_classes(op: PrimOp) -> Vec<Class> {
             crate::core::EvOp::Abort => vec![Class::Raw, Class::Raw, class],
             _ => vec![Class::Raw; op.arity()],
         },
-        PrimOp::Conc(WithScope | Spawn | IoWrite) => vec![Class::Raw, Class::Obj],
-        PrimOp::Conc(IoRead | IoSleep) => vec![Class::Raw, Class::TObj],
-        PrimOp::Conc(PollCancel | JoinN(_)) => vec![Class::Raw; op.arity()],
+        PrimOp::Conc(operation) => (0..operation.arity()).map(|index| operation.parameter_class(index)).collect(),
         PrimOp::Bytes(BytesOp::Set) => vec![Class::Obj, Class::TObj, Class::Raw],
         PrimOp::WordOp { op: crate::core::WordOp::TagOr } => vec![Class::Obj, Class::Raw],
         PrimOp::WordOp { op: crate::core::WordOp::Untag } => vec![Class::TObj, Class::Raw],
@@ -2680,7 +2757,7 @@ pub(crate) fn prim_consumes(op: PrimOp, i: usize) -> bool {
         PrimOp::Atomic(op) => op.consumes(i),
         PrimOp::RwLock { op, .. } => op.consumes(i),
         PrimOp::Slots { op, .. } => op.consumes(i),
-        PrimOp::Conc(ConcOp::WithScope | ConcOp::Spawn) => i == 1,
+        PrimOp::Conc(operation) => operation.consumes(i),
         PrimOp::Ev { op: crate::core::EvOp::Abort, .. } => i == 2,
         PrimOp::WordOp { op: crate::core::WordOp::TagOr | crate::core::WordOp::Untag } => true,
         _ => false,
@@ -2936,7 +3013,7 @@ pub(crate) fn check_builtin_constructors(
 const TAG_NONE: u64 = 0;
 const TAG_SOME: u64 = 1;
 const TAG_ERR: u64 = 0;
-const TAG_OK: u64 = 1;
+use crate::runtime_abi::source_manifest::join_layout::OK_TAG as TAG_OK;
 
 /// A class with every parameter resolved to `Raw`: a word whose class
 /// the collector left open is never counted, which can only leak.
@@ -5333,6 +5410,11 @@ fn build_unit(
                         &[],
                     ));
                 }
+            }
+            if !cx.native
+                && matches!(op, PrimOp::Net(NetOp::TcpConnectUntil | NetOp::ReadUntil | NetOp::WriteUntil))
+            {
+                return err("bounded TCP requires a native target");
             }
             ret_range = reg.ranges.get(name).copied();
             if let Some((ptys, _)) = prim_sig(*op) {
@@ -8001,7 +8083,7 @@ fn rt_call(b: &mut Builder, f: &str, args: &[String]) -> String {
 /// range checks. Narrow targets decode at pointer width, matching the ABI.
 fn nat_to_i64_word(b: &mut Builder, word: &str) -> String {
     let tag = b.reg();
-    b.line(&format!("{tag} = and i64 {word}, 1"));
+    b.line(&format!("{tag} = and i64 {word}, {}", nat_format::IMMEDIATE_MASK));
     let immediate = b.reg();
     b.line(&format!("{immediate} = icmp ne i64 {tag}, 0"));
     let (fast_l, slow_l, done_l) = (b.label(), b.label(), b.label());
@@ -8011,7 +8093,7 @@ fn nat_to_i64_word(b: &mut Builder, word: &str) -> String {
     b.start(&fast_l);
     let narrow = b.to_size(word.to_string());
     let decoded = b.reg();
-    b.line(&format!("{decoded} = lshr {} {narrow}, 1", b.size_ty()));
+    b.line(&format!("{decoded} = lshr {} {narrow}, {}", b.size_ty(), nat_format::IMMEDIATE_SHIFT));
     let fast = if b.pointer_bytes == 4 {
         let wide = b.reg();
         b.line(&format!("{wide} = zext i32 {decoded} to i64"));
@@ -8035,14 +8117,14 @@ fn nat_to_i64_word(b: &mut Builder, word: &str) -> String {
 /// the target's immediate payload. Otherwise retain the runtime fallback
 /// for large values and invalid negative inputs, including hand-built Core.
 fn nat_from_i64_word(b: &mut Builder, value: &str, known_upper: Option<u64>) -> String {
-    let fits = known_upper.is_some_and(|upper| upper <= nat_immediate_max(b.pointer_bytes));
+    let fits = known_upper.is_some_and(|upper| upper <= nat_format::immediate_max(b.pointer_bytes));
     let labels = if fits {
         None
     } else {
         let immediate = b.reg();
         b.line(&format!(
             "{immediate} = icmp ule i64 {value}, {}",
-            nat_immediate_max(b.pointer_bytes)
+            nat_format::immediate_max(b.pointer_bytes)
         ));
         let labels = (b.label(), b.label(), b.label());
         b.line(&format!(
@@ -8053,9 +8135,9 @@ fn nat_from_i64_word(b: &mut Builder, value: &str, known_upper: Option<u64>) -> 
         Some(labels)
     };
     let shifted = b.reg();
-    b.line(&format!("{shifted} = shl i64 {value}, 1"));
+    b.line(&format!("{shifted} = shl i64 {value}, {}", nat_format::IMMEDIATE_SHIFT));
     let fast = b.reg();
-    b.line(&format!("{fast} = or i64 {shifted}, 1"));
+    b.line(&format!("{fast} = or i64 {shifted}, {}", nat_format::IMMEDIATE_TAG));
     if let Some((fast_l, slow_l, done_l)) = labels {
         b.line(&format!("br label %{done_l}"));
         b.start(&slow_l);
@@ -8084,15 +8166,15 @@ fn nat_divrem_word(b: &mut Builder, operation: crate::core::NatOp) -> String {
     let both = b.reg();
     b.line(&format!("{both} = and i64 %p0, %p1"));
     let tag = b.reg();
-    b.line(&format!("{tag} = and i64 {both}, 1"));
+    b.line(&format!("{tag} = and i64 {both}, {}", nat_format::IMMEDIATE_MASK));
     let tagged = b.reg();
     b.line(&format!("{tagged} = icmp ne i64 {tag}, 0"));
     let nonzero = b.reg();
-    b.line(&format!("{nonzero} = icmp ne i64 %p1, 1"));
+    b.line(&format!("{nonzero} = icmp ne i64 %p1, {}", nat_format::IMMEDIATE_TAG));
     let mut valid = b.reg();
     b.line(&format!("{valid} = and i1 {tagged}, {nonzero}"));
     if b.pointer_bytes < 8 {
-        let maximum = (nat_immediate_max(b.pointer_bytes) << 1) | 1;
+        let maximum = (nat_format::immediate_max(b.pointer_bytes) << nat_format::IMMEDIATE_SHIFT) | nat_format::IMMEDIATE_TAG;
         for operand in ["%p0", "%p1"] {
             let fits = b.reg();
             b.line(&format!("{fits} = icmp ule i64 {operand}, {maximum}"));
@@ -8105,9 +8187,9 @@ fn nat_divrem_word(b: &mut Builder, operation: crate::core::NatOp) -> String {
     b.line(&format!("br i1 {valid}, label %{fast_l}, label %{slow_l}"));
     b.start(&fast_l);
     let left = b.reg();
-    b.line(&format!("{left} = lshr i64 %p0, 1"));
+    b.line(&format!("{left} = lshr i64 %p0, {}", nat_format::IMMEDIATE_SHIFT));
     let right = b.reg();
-    b.line(&format!("{right} = lshr i64 %p1, 1"));
+    b.line(&format!("{right} = lshr i64 %p1, {}", nat_format::IMMEDIATE_SHIFT));
     let value = b.reg();
     let opcode = if operation == crate::core::NatOp::Div {
         "udiv"
@@ -8116,9 +8198,9 @@ fn nat_divrem_word(b: &mut Builder, operation: crate::core::NatOp) -> String {
     };
     b.line(&format!("{value} = {opcode} i64 {left}, {right}"));
     let shifted = b.reg();
-    b.line(&format!("{shifted} = shl i64 {value}, 1"));
+    b.line(&format!("{shifted} = shl i64 {value}, {}", nat_format::IMMEDIATE_SHIFT));
     let fast = b.reg();
-    b.line(&format!("{fast} = or i64 {shifted}, 1"));
+    b.line(&format!("{fast} = or i64 {shifted}, {}", nat_format::IMMEDIATE_TAG));
     b.line(&format!("br label %{done_l}"));
     b.start(&slow_l);
     let slow = rt_call(
@@ -8741,19 +8823,149 @@ fn shaped_alloc_call(dst: &str, size: impl std::fmt::Display, kind: u8, desc: u6
 /// The task ABI symbol of the target's backend (WebAssembly and WASI
 /// specification section 7): the cooperative scheduler under a Wasm
 /// artifact profile, the OS-thread scheduler on the host.
-fn task_rt(cx: &LowerCx, base: &str) -> String {
-    if cx.coop_tasks {
-        format!("cinch_coop_{base}")
-    } else {
-        format!("cinch_{base}")
-    }
+fn cooperative_task_backend(artifact: crate::core::ArtifactProfile) -> bool {
+    artifact != crate::core::ArtifactProfile::Native
 }
 
-/// The widest `joinAllOrCancel` whose tuple gets exact pointer maps: one
-/// anonymous shape per mask of counted payloads, `2^n` of them, each a
-/// layout group (64 table words). Four handles cost 16 groups; wider
-/// joins keep uncounted tuple slots.
-const JOIN_SHAPED_MAX: usize = 4;
+fn task_runtime_symbol(cooperative: bool, base: &str) -> String {
+    if cooperative { format!("cinch_coop_{base}") } else { format!("cinch_{base}") }
+}
+
+fn task_rt(cx: &LowerCx, base: &str) -> String {
+    task_runtime_symbol(cx.coop_tasks, base)
+}
+
+/// The same selector consumed by actual Conc emission. This is ABI/backend
+/// metadata only; only the counted occurrence witness authenticates its source.
+#[derive(Clone, Copy)]
+pub(crate) struct ConcurrentPrimitiveEmission {
+    operation: ConcOp,
+    cooperative: bool,
+}
+
+impl ConcurrentPrimitiveEmission {
+    pub(crate) fn operation(self) -> ConcOp { self.operation }
+    pub(crate) fn cooperative(self) -> bool { self.cooperative }
+    pub(crate) fn arity(self) -> std::result::Result<usize, String> {
+        match self.operation {
+            ConcOp::JoinN(width) => width.checked_add(1).ok_or_else(|| "task join arity overflow".into()),
+            operation => Ok(operation.arity()),
+        }
+    }
+    pub(crate) fn parameter_class(self, slot: usize) -> Option<Class> {
+        (slot < self.arity().ok()?).then(|| self.operation.parameter_class(slot))
+    }
+    pub(crate) fn consumes(self, slot: usize) -> bool {
+        self.arity().is_ok_and(|arity| slot < arity) && self.operation.consumes(slot)
+    }
+    fn task_symbol(self, base: &str) -> String { task_runtime_symbol(self.cooperative, base) }
+}
+
+/// Authenticate a direct call with the SAME primitive-demand traversal that
+/// registers the intrinsic unit for emission. Reified quote bodies demand
+/// units too, but do not constitute an executing call in their outer caller.
+pub(crate) fn concurrent_call_emission(caller: &FnDef, site: &Core,
+    profile: &crate::core::TargetProfile)
+    -> std::result::Result<(ConcurrentPrimitiveEmission, Option<LocalId>), String> {
+    let Core::App(head, args) = site else { return Err("primitive occurrence is not an actual call".into()) };
+    let Core::Prim(PrimOp::Conc(operation)) = head.as_ref() else {
+        return Err("primitive occurrence has no direct concurrent emitter".into());
+    };
+    let emission = ConcurrentPrimitiveEmission {
+        operation: *operation, cooperative: cooperative_task_backend(profile.artifact),
+    };
+    if args.len() != emission.arity()? {
+        return Err("actual concurrent occurrence is not saturated at its emitted ABI".into());
+    }
+    Ok((emission, emitted_call_result(caller, site)?))
+}
+
+/// The actual value-return binding of a live borrowed application. Reuse the
+/// emitter's demand traversal: a quoted template demands code but does not run
+/// in the enclosing caller. This query grants no source typing or permission.
+pub(crate) fn emitted_call_result(caller: &FnDef, site: &Core)
+    -> std::result::Result<Option<LocalId>, String> {
+    if caller.prim.is_some() || caller.ctor.is_some() || caller.meta.prim_body {
+        return Err("call occurrence caller has no emitted Core body".into());
+    }
+    if !matches!(site, Core::App(..)) {
+        return Err("call occurrence is not an actual application".into());
+    }
+    emitted_node_result(caller, site)
+}
+
+/// A partial application in the FUNCTION spine shares the successful source
+/// call's enclosing result identity, not its result TYPE. Arguments, captures,
+/// containers and reified bodies never inherit that identity.
+pub(crate) fn emitted_application_result(caller: &FnDef, site: &Core)
+    -> std::result::Result<Option<LocalId>, String> {
+    if let Some(result) = emitted_call_result(caller, site)? { return Ok(Some(result)); }
+    let mut found = None;
+    visit_primitive_emission_nodes(&caller.body, false, None, &mut |node, reified, result| {
+        if reified || result.is_none() { return; }
+        let Core::App(head, _) = node else { return };
+        let mut prefix = head.as_ref();
+        while let Core::App(head, _) = prefix {
+            if std::ptr::eq(prefix, site) { found = result; break; }
+            prefix = head;
+        }
+    });
+    Ok(found)
+}
+
+/// A canonical Unit producer at this exact live emitted node. Raw zero,
+/// detached copies and arbitrary singleton-looking ABI classes do not qualify.
+pub(crate) fn emitted_unit_literal(caller: &FnDef, site: &Core)
+    -> std::result::Result<bool, String> {
+    emitted_node_result(caller, site)?;
+    Ok(matches!(site, Core::Unit))
+}
+
+pub(crate) fn emitted_lambda_creator<'a>(caller: &FnDef, site: &'a Core)
+    -> std::result::Result<&'a crate::core::GlobalId, String> {
+    emitted_node_result(caller, site)?;
+    let Core::Lam { fn_id, .. } = site else {
+        return Err("actual lambda producer is not a live Core::Lam creator".into());
+    };
+    Ok(fn_id)
+}
+
+fn emitted_node_result(caller: &FnDef, site: &Core)
+    -> std::result::Result<Option<LocalId>, String> {
+    if caller.prim.is_some() || caller.ctor.is_some() || caller.meta.prim_body {
+        return Err("occurrence caller has no emitted Core body".into());
+    }
+    let mut found = None;
+    visit_primitive_emission_nodes(&caller.body, false, None, &mut |node, reified, result| {
+        if !reified && std::ptr::eq(node, site) { found = Some(result); }
+    });
+    found.ok_or("occurrence is not a live borrowed node of the actual emitted caller".into())
+}
+
+/// The canonical emitter's choice, not a logical-Nat representability claim.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct NativeBigLiteralEmission {
+    natural: bool,
+    immediate: Option<i64>,
+}
+impl NativeBigLiteralEmission {
+    pub(crate) fn natural(self) -> bool { self.natural }
+    pub(crate) fn immediate_word(self) -> Option<i64> { self.immediate }
+}
+
+pub(crate) fn native_big_literal_emission(caller: &FnDef, site: &Core,
+    profile: &crate::core::TargetProfile) -> std::result::Result<NativeBigLiteralEmission, String> {
+    let Core::ConstBig { nat, digits } = site else {
+        return Err("native literal producer is not an actual ConstBig node".into());
+    };
+    emitted_node_result(caller, site)?;
+    if !matches!(profile.word_size, 32 | 64) {
+        return Err("native literal emitter has no supported selected pointer width".into());
+    }
+    Ok(NativeBigLiteralEmission { natural: *nat,
+        immediate: immediate_word((profile.word_size / 8) as usize, *nat, digits) })
+}
+
 
 fn prim_body(b: &mut Builder, cx: &LowerCx, reg: &Registry, name: &str, op: PrimOp) {
     // `Usize`/`Isize` cross as the target's concrete word scalar
@@ -8814,7 +9026,7 @@ fn prim_body(b: &mut Builder, cx: &LowerCx, reg: &Registry, name: &str, op: Prim
                     let both = b.reg();
                     b.line(&format!("{both} = and i64 %p0, %p1"));
                     let tag = b.reg();
-                    b.line(&format!("{tag} = and i64 {both}, 1"));
+                    b.line(&format!("{tag} = and i64 {both}, {}", nat_format::IMMEDIATE_MASK));
                     let fast = b.reg();
                     b.line(&format!("{fast} = icmp ne i64 {tag}, 0"));
                     let (fast_l, slow_l, done_l) = (b.label(), b.label(), b.label());
@@ -8828,9 +9040,9 @@ fn prim_body(b: &mut Builder, cx: &LowerCx, reg: &Registry, name: &str, op: Prim
                         // reverse for subtraction.
                         crate::core::NatOp::Add | crate::core::NatOp::Sub => {
                             let av = b.reg();
-                            b.line(&format!("{av} = lshr i64 %p0, 1"));
+                            b.line(&format!("{av} = lshr i64 %p0, {}", nat_format::IMMEDIATE_SHIFT));
                             let bv = b.reg();
-                            b.line(&format!("{bv} = lshr i64 %p1, 1"));
+                            b.line(&format!("{bv} = lshr i64 %p1, {}", nat_format::IMMEDIATE_SHIFT));
                             let sum = b.reg();
                             let is_sub = matches!(n, crate::core::NatOp::Sub);
                             let o = if is_sub { "sub" } else { "add" };
@@ -8863,7 +9075,7 @@ fn prim_body(b: &mut Builder, cx: &LowerCx, reg: &Registry, name: &str, op: Prim
                                 let carry = b.reg();
                                 b.line(&format!(
                                     "{carry} = icmp ugt i64 {sum}, {}",
-                                    nat_immediate_max(b.pointer_bytes)
+                                    nat_format::immediate_max(b.pointer_bytes)
                                 ));
                                 let ok = b.label();
                                 b.line(&format!("br i1 {carry}, label %{slow_l}, label %{ok}"));
@@ -8871,17 +9083,17 @@ fn prim_body(b: &mut Builder, cx: &LowerCx, reg: &Registry, name: &str, op: Prim
                                 fast_exit = ok.clone();
                             }
                             let enc = b.reg();
-                            b.line(&format!("{enc} = shl i64 {sum}, 1"));
+                            b.line(&format!("{enc} = shl i64 {sum}, {}", nat_format::IMMEDIATE_SHIFT));
                             let word = b.reg();
-                            b.line(&format!("{word} = or i64 {enc}, 1"));
+                            b.line(&format!("{word} = or i64 {enc}, {}", nat_format::IMMEDIATE_TAG));
                             word
                         }
                         // `cmp` is the raw -1/0/1 on the payloads.
                         _ => {
                             let av = b.reg();
-                            b.line(&format!("{av} = lshr i64 %p0, 1"));
+                            b.line(&format!("{av} = lshr i64 %p0, {}", nat_format::IMMEDIATE_SHIFT));
                             let bv = b.reg();
-                            b.line(&format!("{bv} = lshr i64 %p1, 1"));
+                            b.line(&format!("{bv} = lshr i64 %p1, {}", nat_format::IMMEDIATE_SHIFT));
                             let lt = b.reg();
                             b.line(&format!("{lt} = icmp ult i64 {av}, {bv}"));
                             let gt = b.reg();
@@ -9043,7 +9255,7 @@ fn prim_body(b: &mut Builder, cx: &LowerCx, reg: &Registry, name: &str, op: Prim
             let args: Vec<String> = (0..op.arity()).map(|i| format!("i64 %p{i}")).collect();
             match k {
                 BytesOp::New => {
-                    let n = rt_call(b, "cinch_nat_to_len", &[args[0].clone()]);
+                    let n = rt_call(b, crate::runtime_abi::source_manifest::RuntimeCAbiOperation::NatToLen.descriptor().symbol, &[args[0].clone()]);
                     let r = rt_call(b, k.extern_name(), &[format!("i64 {n}")]);
                     ret(b, &r);
                 }
@@ -9250,6 +9462,31 @@ fn prim_body(b: &mut Builder, cx: &LowerCx, reg: &Registry, name: &str, op: Prim
             // the prelude `Result` through `ret_result`.
             use NetOp::*;
             match k {
+                TcpConnectUntil | ReadUntil | WriteUntil => {
+                    let second = if k == ReadUntil {
+                        rt_call(b, "cinch_nat_to_len", &["i64 %p1".to_string()])
+                    } else {
+                        "%p1".to_string()
+                    };
+                    let r = rt_call(
+                        b,
+                        k.extern_name(),
+                        &[
+                            "i64 %p0".to_string(),
+                            format!("i64 {second}"),
+                            "i64 %p2".to_string(),
+                            "i64 %p3".to_string(),
+                        ],
+                    );
+                    let w = freeze_word(b, &r);
+                    ret_result(b, reg, op, &w, |b| {
+                        if k == WriteUntil {
+                            rt_call(b, "cinch_nat_from_i64", &[format!("i64 {w}")])
+                        } else {
+                            w.clone()
+                        }
+                    });
+                }
                 TcpConnect | TcpListen | Resolve => {
                     let r = rt_call(
                         b,
@@ -9586,6 +9823,7 @@ fn prim_body(b: &mut Builder, cx: &LowerCx, reg: &Registry, name: &str, op: Prim
             }
         }
         Conc(k) => {
+            let emission = ConcurrentPrimitiveEmission { operation: k, cooperative: cx.coop_tasks };
             // Structured concurrency and runtime I/O (concurrency
             // specification sections 2, 4 and 9): the units wrap the
             // `cinch_*` externs of `seed/runtime/src/task.rs`. The task
@@ -9594,25 +9832,26 @@ fn prim_body(b: &mut Builder, cx: &LowerCx, reg: &Registry, name: &str, op: Prim
             use ConcOp::*;
             match k {
                 WithScope => {
-                    let scope = rt_call(b, &task_rt(cx, "scope_open"), &[]);
+                    let scope = rt_call(b, &emission.task_symbol("scope_open"), &[]);
                     let argv = b.alloca_words(1);
                     b.store_at(&argv, 0, &scope);
                     let val = b.reg();
                     b.line(&format!(
                         "{val} = call i64 @__apply(i64 %p1, i64 1, ptr {argv})"
                     ));
-                    let _ = rt_call(b, &task_rt(cx, "scope_close"), &[format!("i64 {scope}")]);
+                    let _ = rt_call(b, &emission.task_symbol("scope_close"), &[format!("i64 {scope}")]);
                     ret(b, &val);
                 }
                 Spawn => {
                     let h = rt_call(
                         b,
-                        &task_rt(cx, "task_spawn"),
+                        &emission.task_symbol("task_spawn"),
                         &["i64 %p0".to_string(), "i64 %p1".to_string()],
                     );
                     ret(b, &h);
                 }
                 JoinN(n) => {
+                    let join_layout = crate::runtime_abi::source_manifest::join_layout::Layout::new(n);
                     let arr = b.alloca_words(n);
                     for i in 0..n {
                         b.store_at(&arr, i * 8, &format!("%p{}", i + 1));
@@ -9624,7 +9863,7 @@ fn prim_body(b: &mut Builder, cx: &LowerCx, reg: &Registry, name: &str, op: Prim
                     b.line(&format!("{outw} = ptrtoint ptr {out} to i64"));
                     let st = rt_call(
                         b,
-                        &task_rt(cx, "task_join_all_or_cancel"),
+                        &emission.task_symbol("task_join_all_or_cancel"),
                         &[
                             "i64 %p0".to_string(),
                             format!("i64 {arrw}"),
@@ -9637,7 +9876,7 @@ fn prim_body(b: &mut Builder, cx: &LowerCx, reg: &Registry, name: &str, op: Prim
                     // member's own `Result` block, built by its body with
                     // the payload's class in its map, so it is the join's
                     // result as it stands and owns what it holds.
-                    if n == 1 {
+                    if join_layout.forwards_member_result() {
                         let r = b.load_at(&out, 0);
                         ret(b, &r);
                         return;
@@ -9661,19 +9900,14 @@ fn prim_body(b: &mut Builder, cx: &LowerCx, reg: &Registry, name: &str, op: Prim
                     // keep uncounted slots, which can only leak.
                     b.start(&lok);
                     let parts: Vec<String> = (0..n).map(|i| b.load_at(&out, i * 8)).collect();
-                    let desc = if n <= JOIN_SHAPED_MAX {
+                    let desc = if join_layout.uses_counted_shape() {
                         let descs: Vec<String> = (0..1u64 << n)
                             .map(|mask| {
                                 let map: Vec<Class> = (0..n)
-                                    .map(|i| {
-                                        if mask >> i & 1 == 1 {
-                                            Class::TObj
-                                        } else {
-                                            Class::Raw
-                                        }
-                                    })
+                                    .map(|i| crate::runtime_abi::native_join_class(
+                                        join_layout.tuple_field_class(i, mask).expect("actual JoinN slot")))
                                     .collect();
-                                format!("i64 {}", reg.shape_desc(&map, 0) as i64)
+                                format!("i64 {}", reg.shape_desc(&map, join_layout.tuple_tag()) as i64)
                             })
                             .collect();
                         let table = quote(&format!("{name}.shapes"));
@@ -9688,7 +9922,7 @@ fn prim_body(b: &mut Builder, cx: &LowerCx, reg: &Registry, name: &str, op: Prim
                         b.line(&format!("{d} = load i64, ptr {at}"));
                         d
                     } else {
-                        (reg.raw_shape_desc(n as u64, 0) as i64).to_string()
+                        (reg.raw_shape_desc(n as u64, join_layout.tuple_tag()) as i64).to_string()
                     };
                     let tp = b.reg();
                     b.line(&format!(
@@ -9700,7 +9934,7 @@ fn prim_body(b: &mut Builder, cx: &LowerCx, reg: &Registry, name: &str, op: Prim
                     }
                     let tuple = b.reg();
                     b.line(&format!("{tuple} = ptrtoint ptr {tp} to i64"));
-                    let okw = ctor_block_word(b, reg.shape_desc(&[Class::Obj], TAG_OK), &[tuple]);
+                    let okw = ctor_block_word(b, reg.shape_desc(&[crate::runtime_abi::native_join_class(join_layout.ok_field_class())], join_layout.ok_tag()), &[tuple]);
                     ret(b, &okw);
                 }
                 IoWrite => {
@@ -9718,11 +9952,11 @@ fn prim_body(b: &mut Builder, cx: &LowerCx, reg: &Registry, name: &str, op: Prim
                     // A clamped duration past `i64` milliseconds sleeps until
                     // cancellation, as the exact one would.
                     let n = rt_call(b, "cinch_nat_to_len", &["i64 %p1".to_string()]);
-                    let _ = rt_call(b, &task_rt(cx, "io_sleep"), &[format!("i64 {n}")]);
+                    let _ = rt_call(b, &emission.task_symbol("io_sleep"), &[format!("i64 {n}")]);
                     ret(b, "0");
                 }
                 PollCancel => {
-                    let c = rt_call(b, &task_rt(cx, "task_poll_cancel"), &[]);
+                    let c = rt_call(b, &emission.task_symbol("task_poll_cancel"), &[]);
                     ret(b, &c);
                 }
             }
@@ -9987,6 +10221,39 @@ fn prim_body(b: &mut Builder, cx: &LowerCx, reg: &Registry, name: &str, op: Prim
             }
         }
         Cmp { ty, op: cop } => {
+            if matches!(ty, Scalar::F32 | Scalar::F64) {
+                let fpred = match cop {
+                    CmpOp::Eq => "oeq",
+                    CmpOp::Ne => "une",
+                    CmpOp::Lt => "olt",
+                    CmpOp::Le => "ole",
+                    CmpOp::Gt => "ogt",
+                    CmpOp::Ge => "oge",
+                };
+                let (fty, a, b_val) = if ty == Scalar::F32 {
+                    let t0 = b.reg();
+                    let t1 = b.reg();
+                    let f0 = b.reg();
+                    let f1 = b.reg();
+                    b.line(&format!("{t0} = trunc i64 %p0 to i32"));
+                    b.line(&format!("{t1} = trunc i64 %p1 to i32"));
+                    b.line(&format!("{f0} = bitcast i32 {t0} to float"));
+                    b.line(&format!("{f1} = bitcast i32 {t1} to float"));
+                    ("float", f0, f1)
+                } else {
+                    let f0 = b.reg();
+                    let f1 = b.reg();
+                    b.line(&format!("{f0} = bitcast i64 %p0 to double"));
+                    b.line(&format!("{f1} = bitcast i64 %p1 to double"));
+                    ("double", f0, f1)
+                };
+                let c = b.reg();
+                b.line(&format!("{c} = fcmp {fpred} {fty} {a}, {b_val}"));
+                let r = b.reg();
+                b.line(&format!("{r} = zext i1 {c} to i64"));
+                ret(b, &r);
+                return;
+            }
             let pred = match (cop, ty.is_signed()) {
                 (CmpOp::Eq, _) => "eq",
                 (CmpOp::Ne, _) => "ne",
@@ -10726,11 +10993,35 @@ fn prim_llvm_intrinsic_declares(program: &Program, so_far: &str) -> Vec<String> 
         }
     }
     fn declare_for_intrinsic(sym: &str) -> Option<String> {
+        if sym == "llvm.memset.p0.i64" {
+            return Some("declare void @llvm.memset.p0.i64(ptr writeonly, i8, i64, i1 immarg)\n".to_string());
+        }
+        if sym == "llvm.memmove.p0.p0.i64" {
+            return Some("declare void @llvm.memmove.p0.p0.i64(ptr writeonly, ptr readonly, i64, i1 immarg)\n".to_string());
+        }
         if sym == "llvm.sideeffect" {
             return Some("declare void @llvm.sideeffect()\n".to_string());
         }
         if sym == "llvm.vector.reduce.add.v16i32" {
             return Some("declare i32 @llvm.vector.reduce.add.v16i32(<16 x i32>)\n".to_string());
+        }
+        if sym == "llvm.aarch64.crypto.aese" {
+            return Some("declare <16 x i8> @llvm.aarch64.crypto.aese(<16 x i8>, <16 x i8>)\n".to_string());
+        }
+        if sym == "llvm.aarch64.crypto.aesmc" {
+            return Some("declare <16 x i8> @llvm.aarch64.crypto.aesmc(<16 x i8>)\n".to_string());
+        }
+        if sym == "llvm.vscale.i64" {
+            return Some("declare i64 @llvm.vscale.i64()\n".to_string());
+        }
+        if sym == "llvm.get.active.lane.mask.nxv16i1.i64" {
+            return Some("declare <vscale x 16 x i1> @llvm.get.active.lane.mask.nxv16i1.i64(i64, i64)\n".to_string());
+        }
+        if sym == "llvm.masked.load.nxv16i8.p0" {
+            return Some("declare <vscale x 16 x i8> @llvm.masked.load.nxv16i8.p0(ptr, i32 immarg, <vscale x 16 x i1>, <vscale x 16 x i8>)\n".to_string());
+        }
+        if sym == "llvm.masked.store.nxv16i8.p0" {
+            return Some("declare void @llvm.masked.store.nxv16i8.p0(<vscale x 16 x i8>, ptr, i32 immarg, <vscale x 16 x i1>)\n".to_string());
         }
         let suf = sym.rsplit('.').next()?;
         let ty = llvm_type_of_suffix(suf)?;
@@ -11892,88 +12183,64 @@ fn locals_of_class(f: &FnDef, wanted: Class) -> HashSet<LocalId> {
 
 /// The primitive operations mentioned in a body.
 fn collect_prims(e: &Core, out: &mut BTreeSet<PrimOp>) {
+    visit_primitive_emission_nodes(e, false, None, &mut |node, _, _| {
+        if let Core::Prim(op) = node {
+            if !matches!(op, PrimOp::Value(_)) { out.insert(*op); }
+        }
+    });
+}
+
+/// Primitive demand and actual occurrence identity share this allocation-free
+/// traversal. `result` denotes only the binding receiving this value, never an
+/// arbitrary ancestor or the type of an argument/container/captured payload.
+fn visit_primitive_emission_nodes(e: &Core, reified: bool, result: Option<LocalId>,
+    visit: &mut impl FnMut(&Core, bool, Option<LocalId>)) {
+    visit(e, reified, result);
     match e {
-        Core::Int(_)
-        | Core::Wide(_)
-        | Core::ConstBig { .. }
-        | Core::ConstBytes(_)
-        | Core::ConstString { .. }
-        | Core::ConstSym(_)
-        | Core::Bool(_)
-        | Core::Unit
-        | Core::Var(_)
-        | Core::Global(..)
-        | Core::Ctor(..)
-        | Core::Foreign(_)
-        | Core::SpliceVal(_)
-        | Core::Fault
-        | Core::EvAllocEntry
-        | Core::Bubble
-        | Core::Zero(_)
-        | Core::LazyAlloc
-        | Core::BoxAlloc
-        | Core::DeclsQuote { .. }
-        | Core::SyntaxLit(..)
-        | Core::StrLit(_) => {}
-        // A reified quote body calls primitive units through their
-        // closure constants; collect them so the units are emitted
-        // beside the module (supercompilation and JIT specification
-        // section 7).
+        Core::Int(_) | Core::Wide(_) | Core::ConstBig { .. } | Core::ConstBytes(_)
+        | Core::ConstString { .. } | Core::ConstSym(_) | Core::Bool(_) | Core::Unit
+        | Core::Var(_) | Core::Global(..) | Core::Ctor(..) | Core::Foreign(_)
+        | Core::SpliceVal(_) | Core::Fault | Core::EvAllocEntry | Core::Bubble
+        | Core::Zero(_) | Core::LazyAlloc | Core::BoxAlloc | Core::DeclsQuote { .. }
+        | Core::SyntaxLit(..) | Core::StrLit(_) | Core::Prim(_) => {}
         Core::Quote { holes, body, .. } => {
-            for h in holes {
-                collect_prims(h, out);
-            }
-            if let Some(b) = body {
-                collect_prims(b, out);
-            }
+            for hole in holes { visit_primitive_emission_nodes(hole, reified, None, visit); }
+            if let Some(body) = body { visit_primitive_emission_nodes(body, true, None, visit); }
         }
-        Core::Prim(op) => {
-            if !matches!(op, PrimOp::Value(_)) {
-                out.insert(*op);
-            }
+        Core::DictProj(value, ..) | Core::Proj(value, _) | Core::Demand(value, _)
+        | Core::BoxGet(value, _) | Core::BoxClear(value, _)
+        | Core::LazyInit(_, value) | Core::BoxInit(_, value, _) | Core::RefSet(_, value, _) => {
+            visit_primitive_emission_nodes(value, reified, None, visit);
         }
-        Core::DictProj(d, ..) | Core::Proj(d, _) | Core::Demand(d, _) => collect_prims(d, out),
-        Core::Dup(_, _, body) | Core::Drop(_, _, body) | Core::Release { body, .. } => collect_prims(body, out),
-        Core::Reuse { args, .. } => {
-            for a in args {
-                collect_prims(a, out);
-            }
+        Core::Dup(_, _, body) | Core::Drop(_, _, body) | Core::Release { body, .. } => {
+            visit_primitive_emission_nodes(body, reified, result, visit);
         }
-        Core::InstDict(_, args, _) | Core::App(_, args) | Core::Lam { env: args, .. } => {
-            if let Core::App(f, _) = e {
-                collect_prims(f, out);
-            }
-            for a in args {
-                collect_prims(a, out);
-            }
+        Core::Reuse { args, .. } | Core::InstDict(_, args, _) | Core::Lam { env: args, .. } => {
+            for argument in args { visit_primitive_emission_nodes(argument, reified, None, visit); }
         }
-        Core::Let(_, _, v, body) => {
-            collect_prims(v, out);
-            collect_prims(body, out);
+        Core::App(head, args) => {
+            visit_primitive_emission_nodes(head, reified, None, visit);
+            for argument in args { visit_primitive_emission_nodes(argument, reified, None, visit); }
+        }
+        Core::Let(local, _, value, body) => {
+            visit_primitive_emission_nodes(value, reified, Some(*local), visit);
+            visit_primitive_emission_nodes(body, reified, result, visit);
         }
         Core::Join { body, rest, .. } => {
-            collect_prims(body, out);
-            collect_prims(rest, out);
+            visit_primitive_emission_nodes(body, reified, result, visit);
+            visit_primitive_emission_nodes(rest, reified, result, visit);
         }
         Core::Jump { args, .. } => {
-            for a in args {
-                collect_prims(a, out);
-            }
+            for argument in args { visit_primitive_emission_nodes(argument, reified, None, visit); }
         }
-        Core::If(c, t, f) => {
-            collect_prims(c, out);
-            collect_prims(&t.body, out);
-            collect_prims(&f.body, out);
+        Core::If(condition, yes, no) => {
+            visit_primitive_emission_nodes(condition, reified, None, visit);
+            visit_primitive_emission_nodes(&yes.body, reified, result, visit);
+            visit_primitive_emission_nodes(&no.body, reified, result, visit);
         }
-        Core::LazyInit(_, t) => collect_prims(t, out),
-        Core::BoxInit(_, v, _) => collect_prims(v, out),
-        Core::RefSet(_, v, _) => collect_prims(v, out),
-        Core::BoxGet(v, _) | Core::BoxClear(v, _) => collect_prims(v, out),
         Core::Case { scrut, alts } => {
-            collect_prims(scrut, out);
-            for a in alts {
-                collect_prims(&a.body, out);
-            }
+            visit_primitive_emission_nodes(scrut, reified, None, visit);
+            for alternative in alts { visit_primitive_emission_nodes(&alternative.body, reified, result, visit); }
         }
     }
 }
@@ -13412,8 +13679,8 @@ impl CoreEmitter<'_, '_> {
                     .line(&format!("{p} = ptrtoint ptr @{} to i64", quote(&name)));
                 let r = self.b.reg();
                 self.b.line(&format!(
-                    "{r} = call i64 @cinch_bytes_from_data(i64 {p}, i64 {})",
-                    buf.len()
+                    "{r} = call i64 @{}(i64 {p}, i64 {})",
+                    crate::runtime_abi::source_manifest::RuntimeCAbiOperation::BytesFromData.descriptor().symbol, buf.len()
                 ));
                 Ok(r)
             }
@@ -16928,6 +17195,54 @@ int main(void) {{
     /// exactly the boundary's own checks, so this pins the lowering
     /// (`ret_result`) and those checks together, with no prelude in the
     /// way.
+    fn check_named_io_error_cases(cases: Vec<(&str, PrimOp, Vec<Core>, i32)>) {
+        for (name, op, args, expected) in cases {
+            let body = Core::Proj(
+                Box::new(app(p(op), args)),
+                crate::core::ProjField::slot(0, Class::Raw),
+            );
+            let code = run(&format!("net_proc_err_{name}"), &main_prog(vec![], body));
+            assert_eq!(code, expected, "{name}: the Err payload became the exit code");
+        }
+    }
+
+    #[test]
+    fn bounded_net_prims_answer_the_named_error_as_result() {
+        let bytes = |s: &str| Core::ConstBytes(s.as_bytes().to_vec());
+        check_named_io_error_cases(vec![
+            (
+                "net-tcp-connect-until",
+                PrimOp::Net(NetOp::TcpConnectUntil),
+                vec![bytes("localhost"), n(80), n(i64::MAX), n(1)],
+                6,
+            ),
+            (
+                "net-tcp-connect-until-expired",
+                PrimOp::Net(NetOp::TcpConnectUntil),
+                vec![bytes("127.0.0.1"), n(80), n(0), n(1)],
+                8,
+            ),
+            (
+                "net-tcp-connect-until-invalid-policy",
+                PrimOp::Net(NetOp::TcpConnectUntil),
+                vec![bytes("127.0.0.1"), n(80), n(i64::MAX), n(2)],
+                6,
+            ),
+            (
+                "net-read-until",
+                PrimOp::Net(NetOp::ReadUntil),
+                vec![n(4242), cnat("16"), n(-1), n(1)],
+                6,
+            ),
+            (
+                "net-write-until",
+                PrimOp::Net(NetOp::WriteUntil),
+                vec![n(4242), bytes("x"), n(-1), n(1)],
+                6,
+            ),
+        ]);
+    }
+
     #[test]
     fn net_and_process_prims_answer_the_named_error_as_result() {
         let bytes = |s: &str| Core::ConstBytes(s.as_bytes().to_vec());
@@ -17061,17 +17376,7 @@ int main(void) {{
                 6,
             ),
         ];
-        for (name, op, args, expected) in cases {
-            let body = Core::Proj(
-                Box::new(app(p(op), args)),
-                crate::core::ProjField::slot(0, Class::Raw),
-            );
-            let code = run(&format!("net_proc_err_{name}"), &main_prog(vec![], body));
-            assert_eq!(
-                code, expected,
-                "{name}: the Err payload became the exit code"
-            );
-        }
+        check_named_io_error_cases(cases);
     }
 
     #[test]
@@ -18795,14 +19100,6 @@ fn reify_unit_value(out: &mut Vec<QWord>, reg: &Registry, name: &str, arity: usi
     }
 }
 
-/// The largest `Nat` immediate payload on a target whose pointers are
-/// `pointer_bytes` wide: `2^(csize-1) - 1`, the runtime's
-/// `NAT_IMMEDIATE_MAX` (`seed/runtime/src/lib.rs`, "Small `Nat`/`Int`
-/// immediates"). The payload follows `csize` so that a proved `Nat` can
-/// cross a call at that width.
-fn nat_immediate_max(pointer_bytes: usize) -> u64 {
-    (1u64 << (pointer_bytes * 8 - 1)) - 1
-}
 
 /// The immediate word of a `Nat`/`Int` literal, when its value is in the
 /// immediate range of the runtime ABI: `v << 1 | 1` for a `Nat` in
@@ -18811,12 +19108,11 @@ fn nat_immediate_max(pointer_bytes: usize) -> u64 {
 /// literal is indistinguishable from a computed one.
 fn immediate_word(pointer_bytes: usize, nat: bool, digits: &str) -> Option<i64> {
     let v: i128 = digits.parse().ok()?;
+    if nat {
+        return nat_format::immediate_word(pointer_bytes, u64::try_from(v).ok()?);
+    }
     let bits = pointer_bytes as u32 * 8;
-    let (lo, hi) = if nat {
-        (0, i128::from(nat_immediate_max(pointer_bytes)))
-    } else {
-        (-(1i128 << (bits - 2)), (1i128 << (bits - 2)) - 1)
-    };
+    let (lo, hi) = (-(1i128 << (bits - 2)), (1i128 << (bits - 2)) - 1);
     if !(lo..=hi).contains(&v) {
         return None;
     }
@@ -19999,6 +20295,51 @@ fn prim_decl_units(
     Ok(())
 }
 
+/// Canonical implementation-header attributes shared by emission and the
+/// read-only production query. This is emitted ABI metadata, not permission.
+#[derive(Clone, Copy)]
+pub(crate) struct NativePrimitiveBodyEmission {
+    streaming_body_attribute: bool,
+    inline: crate::core::InlineHint,
+}
+impl NativePrimitiveBodyEmission {
+    pub(crate) fn streaming_body_attribute(self) -> bool { self.streaming_body_attribute }
+    pub(crate) fn preserves_streaming_boundary(self) -> bool {
+        !self.streaming_body_attribute || matches!(self.inline, crate::core::InlineHint::Never)
+    }
+}
+fn primitive_body_emission_attributes(fragment: &str, required_isa: u64,
+    inline: crate::core::InlineHint) -> NativePrimitiveBodyEmission {
+    let streaming_body_attribute = required_isa & (crate::isa::ISA_ARM_SME | crate::isa::ISA_ARM_SME2) != 0
+        && fragment.contains("<vscale x");
+    NativePrimitiveBodyEmission { streaming_body_attribute,
+        inline: if streaming_body_attribute { crate::core::InlineHint::Never } else { inline } }
+}
+
+pub(crate) fn native_primitive_body_emission(program: &Program, primitive: &PrimPlan,
+    body_index: usize, required_isa: u64, runtime_variant: bool,
+    profile: &crate::core::TargetProfile) -> Result<NativePrimitiveBodyEmission> {
+    if !program.prims.iter().any(|actual| std::ptr::eq(actual, primitive))
+        || program.prims.iter().filter(|actual| actual.unit == primitive.unit).count() != 1 {
+        return err("primitive body metadata does not borrow its unique actual program plan");
+    }
+    let body = primitive.bodies.get(body_index).ok_or_else(||
+        crate::Error::plain("primitive body metadata has no actual implementation"))?;
+    let native = profile.artifact == crate::core::ArtifactProfile::Native;
+    if runtime_variant {
+        if !native || primitive.runtime_variants.iter().filter(|variant|
+            variant.body_index == body_index && variant.required_isa == required_isa).count() != 1 {
+            return err("primitive body is not its actual retained native runtime variant");
+        }
+    } else if body_index != primitive.selected || required_isa != primitive.required_isa
+        || !primitive.family_units.iter().any(|(family, index)| *index == body_index && family == &body.family)
+        || (body.family == "asm" && !native) {
+        return err("primitive body is not its actual emitted selected family");
+    }
+    Ok(primitive_body_emission_attributes(&body.fragment, required_isa,
+        if runtime_variant { crate::core::InlineHint::Never } else { crate::core::InlineHint::Always }))
+}
+
 /// One `prim` body's implementation unit: the fragment receives
 /// exactly the declared arguments in the declared ABI (parameters
 /// `%0 ...`, section 4's signature discipline) and returns the declared
@@ -20028,6 +20369,13 @@ fn prim_impl_unit(
         .collect();
     let ret_ty = abi_word(&plan.res);
     let mut header = format!("define {ret_ty} @{}({})", quote(&name), params.join(", "));
+    // Scalable operations admitted by SME alone run with streaming VL, which
+    // need not equal ordinary SVE VL. LLVM owns the mode transition and ABI
+    // preservation; an inline fragment cannot model this by toggling SM in asm.
+    let emission = primitive_body_emission_attributes(&body.fragment, required_isa, inline_hint);
+    if emission.streaming_body_attribute() {
+        header.push_str(" \"aarch64_pstate_sm_body\"");
+    }
     if !body.immarg.is_empty() {
         let list: Vec<String> = body.immarg.iter().map(|n| format!("i32 {n}")).collect();
         let md = reg.meta_node(format!("!{{{}}}", list.join(", ")));
@@ -20079,7 +20427,8 @@ fn prim_impl_unit(
     };
     let scan = scan_body(&code, reg.unit_symbols(), None);
     let mut impl_hints = crate::core::FnHints::default();
-    impl_hints.inline = Some(inline_hint);
+    // Keep the streaming ABI boundary intact even for a direct ISA clone.
+    impl_hints.inline = Some(emission.inline);
     impl_hints.required_isa = required_isa;
     Ok(EmittedUnit {
         name,
@@ -20267,5 +20616,100 @@ fn prim_res_bridge(b: &mut Builder, t: &PrimAbiTy, v: &str) -> String {
         }
         PrimAbiTy::Ptr => Cross::PTR.widen(b, v),
         PrimAbiTy::Unit => "0".to_string(),
+    }
+}
+
+
+#[cfg(test)]
+mod counted_primitive_occurrence_tests {
+    use super::*;
+    use crate::driver::{CountedProgramView, DriverOptions, Mode, ProductionProofAttachment};
+    use crate::runtime_abi::{CountedPrimitiveOccurrence, RuntimeAbi, SelectedRuntimeArtifact};
+
+    #[derive(Default)]
+    struct Probe { seen: BTreeSet<ConcOp>, rejected_clones: usize }
+
+    impl ProductionProofAttachment for Probe {
+        fn runtime_artifact(&mut self, _: &crate::source_carriers::CheckedCoreAssertionContext<'_>)
+            -> crate::Result<Option<SelectedRuntimeArtifact>> { Ok(None) }
+
+        fn after_count(&mut self, view: CountedProgramView<'_>) -> crate::Result<()> {
+            let abi = RuntimeAbi::from_counted_program(&view).map_err(crate::Error::plain)?;
+            for caller in &view.program().fns {
+                if caller.prim.is_some() || caller.ctor.is_some() || caller.meta.prim_body { continue; }
+                visit_primitive_emission_nodes(&caller.body, false, None, &mut |site, reified, _| {
+                    if reified { return; }
+                    let Core::App(head, _) = site else { return };
+                    let Core::Prim(PrimOp::Conc(operation)) = head.as_ref() else { return };
+                    let occurrence = CountedPrimitiveOccurrence::from_call(&view, caller, site).unwrap();
+                    assert!(std::ptr::eq(occurrence.program(), view.program()));
+                    assert!(std::ptr::eq(occurrence.profile(), view.profile()));
+                    assert!(std::ptr::eq(occurrence.header(), view.source_header()));
+                    assert!(std::ptr::eq(occurrence.caller(), caller));
+                    assert!(std::ptr::eq(occurrence.site(), site));
+                    assert_eq!(occurrence.operation(), *operation);
+                    assert_eq!(occurrence.args().len(), operation.arity());
+                    for slot in 0..occurrence.args().len() {
+                        assert_eq!(occurrence.parameter_class(slot), Some(operation.parameter_class(slot)));
+                    }
+                    assert!(occurrence.parameter_class(occurrence.args().len()).is_none());
+                    if matches!(operation, ConcOp::WithScope | ConcOp::Spawn) {
+                        assert!(occurrence.consumes_parameter(1));
+                        assert!(!occurrence.consumes_parameter(0));
+                    }
+                    // Real Source builtins do not need an invented declaration.
+                    if *operation == ConcOp::WithScope {
+                        assert!(!view.program().fns.iter().any(|f| f.prim == Some(PrimOp::Conc(*operation))));
+                    }
+                    // Metadata and an actual call do not manufacture a runtime archive.
+                    assert!(abi.concurrent_occurrence(&occurrence).is_err());
+                    if matches!(operation, ConcOp::JoinN(_)) { assert!(abi.join_occurrence_layout(&occurrence).is_err()); }
+                    let detached = site.clone();
+                    assert!(CountedPrimitiveOccurrence::from_call(&view, caller, &detached).is_err());
+                    let detached_caller = caller.clone();
+                    assert!(CountedPrimitiveOccurrence::from_call(&view, &detached_caller, site).is_err());
+                    let mut wrong_abi = site.clone();
+                    if let Core::App(_, args) = &mut wrong_abi { args.pop(); }
+                    assert!(CountedPrimitiveOccurrence::from_call(&view, caller, &wrong_abi).is_err());
+                    self.rejected_clones += 3;
+                    self.seen.insert(*operation);
+                });
+            }
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn actual_checked_source_counted_builtin_emission_and_provenance_controls() {
+        std::thread::Builder::new().stack_size(64 * 1024 * 1024).spawn(|| {
+            let directory = tempfile::tempdir().unwrap();
+            let input = directory.path().join("Main.cinch");
+            let output = directory.path().join("Main.ll");
+            std::fs::write(&input, r#"module Main where
+  import Data.Core (Result, Err, Ok)
+  work :: forall r. using (io :: Io r) => Unit ->{Async r, Cancel r, Diverge} Result Int (Nat, Bool)
+  work u = withScope $ \scope -> do
+    first <- spawn scope (\() -> Ok 7)
+    second <- spawn scope (\() -> Ok True)
+    joinAllOrCancel scope first second
+  main :: Unit ->{Async r, Cancel r, Diverge} Int
+  main u = with (io = newIO ()) in case work () of
+    Ok pair -> 0
+    Err problem -> 1
+"#).unwrap();
+            let mut profile = crate::core::TargetProfile::native();
+            profile.reclaim = true;
+            profile.runtime_dispatch = false;
+            let mut probe = Probe::default();
+            let status = crate::driver::driver_with_profile_opts_and_proof(Mode::EmitIr,
+                crate::check::StageMode::Live, &input, Some(&output), &profile,
+                &DriverOptions::default(), &mut probe).unwrap();
+            assert_eq!(status, 0);
+            for operation in [ConcOp::WithScope, ConcOp::Spawn, ConcOp::JoinN(2)] {
+                assert!(probe.seen.contains(&operation), "missing actual counted operation {operation:?}");
+            }
+            assert!(probe.rejected_clones >= 9);
+            assert!(std::fs::metadata(output).unwrap().len() > 0);
+        }).unwrap().join().unwrap();
     }
 }

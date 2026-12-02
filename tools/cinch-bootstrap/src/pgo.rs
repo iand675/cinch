@@ -1,0 +1,401 @@
+//! Profile-guided optimization for the stage compilers (1:1 port of tooling/pgo.py).
+use std::collections::BTreeMap;
+use std::fs::{self, OpenOptions};
+use std::io::Write;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+use std::sync::Mutex;
+use std::time::Instant;
+
+use crate::json::{self, Json};
+use crate::sha256;
+use crate::sys;
+
+pub const SCHEMA: i64 = 2;
+pub const TOOLKIT: &[&str] = &[
+    "Text.Lex",
+    "Text.Scan",
+    "Text.Parse",
+    "Text.Json",
+    "Text.Builder",
+    "Text.StringBuilder",
+    "Data.Bytes.Word",
+];
+pub const GENERATE: &str = "-fprofile-generate";
+pub const USE_FLAGS: &[&str] = &[
+    "-Wno-profile-instr-out-of-date",
+    "-Wno-profile-instr-unprofiled",
+];
+
+static TOOL_CACHE: Mutex<Option<(String, String)>> = Mutex::new(None);
+
+pub fn digest(data: &[u8]) -> String {
+    sha256::digest(data)
+}
+
+pub fn file_digest(path: &Path) -> Result<String, String> {
+    sha256::file_hash(path).map_err(|e| format!("hash {}: {e}", path.display()))
+}
+
+pub fn workload_source(root: &Path) -> Result<Vec<u8>, String> {
+    let mut files: BTreeMap<String, Vec<u8>> = BTreeMap::new();
+    for &name in TOOLKIT {
+        let rel = format!("seed/prelude/{}.cinch", name.replace('.', "/"));
+        let p = root.join(&rel);
+        let data = fs::read(&p).map_err(|e| format!("read {}: {e}", p.display()))?;
+        files.insert(format!("{name}.cinch"), data);
+    }
+    let mut main_src = String::from("module Main where\n");
+    for (index, &name) in TOOLKIT.iter().enumerate() {
+        main_src.push_str(&format!("  import {name} as ToolkitModule{index}\n"));
+    }
+    main_src.push_str("\n  main :: Int\n  main = 0\n");
+    files.insert("Main.cinch".into(), main_src.into_bytes());
+
+    let mut out = Vec::new();
+    for (i, (name, data)) in files.iter().enumerate() {
+        if i > 0 {
+            out.extend_from_slice(b"\n\n");
+        }
+        out.extend_from_slice(b"-- source: ");
+        out.extend_from_slice(name.as_bytes());
+        out.push(b'\n');
+        out.extend_from_slice(data);
+    }
+    out.push(b'\n');
+    Ok(out)
+}
+
+pub fn workload_modules() -> Vec<String> {
+    let mut out: Vec<String> = TOOLKIT.iter().map(|s| (*s).to_string()).collect();
+    out.push("Main".into());
+    out
+}
+
+pub fn profdata_tool() -> Result<(String, String), String> {
+    {
+        let guard = TOOL_CACHE.lock().unwrap();
+        if let Some(ref cached) = *guard {
+            return Ok(cached.clone());
+        }
+    }
+    let mut candidates: Vec<String> = Vec::new();
+    if sys::host_system() == "Darwin" {
+        if let Some(xcrun) = sys::which("xcrun") {
+            if let Ok(out) = Command::new(xcrun).args(["-f", "llvm-profdata"]).output() {
+                if out.status.success() {
+                    let text = String::from_utf8_lossy(&out.stdout).trim().to_string();
+                    if !text.is_empty() {
+                        candidates.push(text);
+                    }
+                }
+            }
+        }
+    }
+    let mut names = vec!["llvm-profdata".to_string()];
+    for version in (14..=21).rev() {
+        names.push(format!("llvm-profdata-{version}"));
+    }
+    for name in names {
+        if let Some(found) = sys::which(&name) {
+            candidates.push(found.to_string_lossy().into_owned());
+        }
+    }
+    for candidate in candidates {
+        if !sys::is_executable(Path::new(&candidate)) {
+            continue;
+        }
+        if let Ok(banner) = Command::new(&candidate).arg("--version").output() {
+            if banner.status.success() {
+                let text = String::from_utf8_lossy(&banner.stdout);
+                if let Some(first_line) = text.trim().lines().next() {
+                    let result = (candidate, first_line.to_string());
+                    let mut guard = TOOL_CACHE.lock().unwrap();
+                    *guard = Some(result.clone());
+                    return Ok(result);
+                }
+            }
+        }
+    }
+    Err("llvm-profdata was not found; PGO needs it (xcrun llvm-profdata on macOS)".into())
+}
+
+pub fn profile_path(root: &Path, source_sha256: &str, family: &str) -> PathBuf {
+    root.join(format!("{source_sha256}-{family}.profdata"))
+}
+
+pub fn load(
+    root: &Path,
+    source_sha256: &str,
+    family: &str,
+    workload_sha256: &str,
+    tool_version: &str,
+) -> Option<Json> {
+    let path = profile_path(root, source_sha256, family);
+    let json_path = path.with_extension("json");
+    let text = fs::read_to_string(&json_path).ok()?;
+    let record = json::parse(&text).ok()?;
+    if !matches!(record, Json::Object(_)) {
+        return None;
+    }
+    if record.get_i64("schema") != Some(SCHEMA)
+        || record.get_str("source_sha256") != Some(source_sha256)
+        || record.get_str("family") != Some(family)
+        || record.get_str("workload_sha256") != Some(workload_sha256)
+        || record.get_str("profdata_tool") != Some(tool_version)
+    {
+        return None;
+    }
+    if !path.is_file() || file_digest(&path).ok().as_deref() != record.get_str("profdata_sha256") {
+        return None;
+    }
+    Some(record)
+}
+
+pub fn train(
+    compiler: &Path,
+    workload: &Path,
+    package: &Path,
+    work: &Path,
+    env: &BTreeMap<String, String>,
+    log: &Path,
+) -> Result<(PathBuf, f64), String> {
+    let (tool, _) = profdata_tool()?;
+    let raw = work.join("raw");
+    if raw.exists() {
+        let _ = fs::remove_dir_all(&raw);
+    }
+    fs::create_dir_all(&raw).map_err(|e| format!("create {}: {e}", raw.display()))?;
+    let diagnostics = work.join("workload.diagnostics");
+    let _ = fs::remove_file(&diagnostics);
+
+    let mut process_env = env.clone();
+    process_env.insert(
+        "LLVM_PROFILE_FILE".into(),
+        raw.join("%p-%m.profraw").to_string_lossy().into_owned(),
+    );
+
+    let started = Instant::now();
+    let out = Command::new(compiler)
+        .args([
+            "--check",
+            "--interfaces",
+            &package.to_string_lossy(),
+            &workload.to_string_lossy(),
+            &diagnostics.to_string_lossy(),
+        ])
+        .current_dir(work)
+        .env_clear()
+        .envs(&process_env)
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .output()
+        .map_err(|e| format!("run trainer {}: {e}", compiler.display()))?;
+    let seconds = started.elapsed().as_secs_f64();
+    let code = out.status.code().unwrap_or(1);
+    let mut combined = out.stdout;
+    combined.extend_from_slice(&out.stderr);
+    let output_text = String::from_utf8_lossy(&combined);
+
+    if let Some(parent) = log.parent() {
+        let _ = fs::create_dir_all(parent);
+    }
+    if let Ok(mut stream) = OpenOptions::new().create(true).append(true).open(log) {
+        let _ = writeln!(stream, "pgo: training run exit {code} in {seconds:.1} s");
+        if !output_text.trim().is_empty() {
+            let _ = writeln!(stream, "{output_text}");
+        }
+    }
+    if code != 0 {
+        let trimmed = output_text.trim();
+        let tail = if trimmed.len() > 2000 {
+            &trimmed[trimmed.len() - 2000..]
+        } else {
+            trimmed
+        };
+        return Err(format!(
+            "the instrumented compiler failed the training workload (exit {code}): {tail}"
+        ));
+    }
+    if diagnostics.is_file() && fs::metadata(&diagnostics).map(|m| m.len() > 0).unwrap_or(false) {
+        return Err(format!(
+            "the training workload produced diagnostics: {}",
+            diagnostics.display()
+        ));
+    }
+    let mut raws: Vec<PathBuf> = fs::read_dir(&raw)
+        .map_err(|e| format!("read {}: {e}", raw.display()))?
+        .filter_map(|e| e.ok().map(|e| e.path()))
+        .filter(|p| p.extension().and_then(|s| s.to_str()) == Some("profraw"))
+        .collect();
+    raws.sort();
+    if raws.is_empty() {
+        return Err("the instrumented compiler wrote no profile counters".into());
+    }
+    let merged = work.join("workload.profdata");
+    let mut cmd = Command::new(&tool);
+    cmd.args(["merge", "-o"]).arg(&merged);
+    for r in &raws {
+        cmd.arg(r);
+    }
+    let merge = cmd
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .output()
+        .map_err(|e| format!("run {tool}: {e}"))?;
+    if !merge.status.success() || !merged.is_file() {
+        let mut msg = merge.stdout;
+        msg.extend_from_slice(&merge.stderr);
+        let txt = String::from_utf8_lossy(&msg);
+        let trimmed = txt.trim();
+        let tail = if trimmed.len() > 2000 {
+            &trimmed[trimmed.len() - 2000..]
+        } else {
+            trimmed
+        };
+        return Err(format!("llvm-profdata merge failed: {tail}"));
+    }
+    Ok((merged, seconds))
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn store(
+    root: &Path,
+    source_sha256: &str,
+    family: &str,
+    workload_sha256: &str,
+    ir_sha256: &str,
+    profdata: &Path,
+    trainer: &str,
+    tool_version: &str,
+    instrumented_seconds: Option<f64>,
+    train_seconds: f64,
+) -> Result<Json, String> {
+    fs::create_dir_all(root).map_err(|e| format!("create {}: {e}", root.display()))?;
+    let path = profile_path(root, source_sha256, family);
+    let temporary = path.with_file_name(format!(
+        "{}.preparing",
+        path.file_name().unwrap().to_string_lossy()
+    ));
+    fs::copy(profdata, &temporary)
+        .map_err(|e| format!("copy {} -> {}: {e}", profdata.display(), temporary.display()))?;
+    fs::rename(&temporary, &path)
+        .map_err(|e| format!("rename {} -> {}: {e}", temporary.display(), path.display()))?;
+
+    let suffix = format!("-{family}.profdata");
+    let keep_data = path.file_name().unwrap().to_string_lossy().into_owned();
+    let keep_json = path
+        .with_extension("json")
+        .file_name()
+        .unwrap()
+        .to_string_lossy()
+        .into_owned();
+    if let Ok(entries) = fs::read_dir(root) {
+        for entry in entries.flatten() {
+            let name = entry.file_name().to_string_lossy().into_owned();
+            if name.contains(&suffix) && name != keep_data && name != keep_json {
+                let _ = fs::remove_file(entry.path());
+            }
+        }
+    }
+
+    let profdata_sha = file_digest(&path)?;
+    let profdata_bytes = fs::metadata(&path)
+        .map_err(|e| format!("stat {}: {e}", path.display()))?
+        .len();
+    let round1 = |v: f64| (v * 10.0).round() / 10.0;
+    let record = json::obj([
+        ("schema", Json::Int(SCHEMA as i128)),
+        ("source_sha256", Json::Str(source_sha256.into())),
+        ("family", Json::Str(family.into())),
+        ("workload_sha256", Json::Str(workload_sha256.into())),
+        ("ir_sha256", Json::Str(ir_sha256.into())),
+        ("trainer", Json::Str(trainer.into())),
+        ("profdata_tool", Json::Str(tool_version.into())),
+        (
+            "instrumented_link_seconds",
+            match instrumented_seconds {
+                None => Json::Null,
+                Some(s) => Json::Float(round1(s)),
+            },
+        ),
+        ("train_seconds", Json::Float(round1(train_seconds))),
+        ("profdata_sha256", Json::Str(profdata_sha)),
+        ("profdata_bytes", Json::Int(profdata_bytes as i128)),
+    ]);
+
+    let record_path = path.with_extension("json");
+    let staged = record_path.with_file_name(format!(
+        "{}.preparing",
+        record_path.file_name().unwrap().to_string_lossy()
+    ));
+    fs::write(&staged, format!("{}\n", record.to_pretty()))
+        .map_err(|e| format!("write {}: {e}", staged.display()))?;
+    fs::rename(&staged, &record_path)
+        .map_err(|e| format!("rename {} -> {}: {e}", staged.display(), record_path.display()))?;
+    Ok(record)
+}
+
+pub fn generate_flags(raw: &Path) -> Vec<String> {
+    vec![format!("{GENERATE}={}", raw.display())]
+}
+
+pub fn use_flags(profile: &Json, root: &Path) -> Vec<String> {
+    let source = profile.get_str("source_sha256").unwrap_or("");
+    let family = profile.get_str("family").unwrap_or("");
+    let path = profile_path(root, source, family);
+    let mut flags: Vec<String> = USE_FLAGS.iter().map(|s| (*s).to_string()).collect();
+    flags.push(format!("-fprofile-use={}", path.display()));
+    flags
+}
+
+pub fn recorded_link(path: &Path) -> Result<(Vec<String>, PathBuf), String> {
+    let text = fs::read_to_string(path).map_err(|_| {
+        "the seed's link command was not recorded; PGO cannot relink".to_string()
+    })?;
+    let mut links = Vec::new();
+    for line in text.lines() {
+        let trimmed = line.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        let entry = json::parse(trimmed).map_err(|e| format!("parse recorded link: {e}"))?;
+        let Some(argv) = entry.get("argv").and_then(|v| v.as_array()) else {
+            continue;
+        };
+        let words: Vec<String> = argv
+            .iter()
+            .filter_map(|v| v.as_str().map(str::to_string))
+            .collect();
+        if words.len() != argv.len() {
+            continue;
+        }
+        let has_ll = words.iter().any(|w| !w.starts_with('-') && w.ends_with(".ll"));
+        let has_o = words.iter().any(|w| w == "-o");
+        if has_ll && has_o {
+            let cwd = entry.get_str("cwd").unwrap_or(".").to_string();
+            links.push((words, PathBuf::from(cwd)));
+        }
+    }
+    if links.len() != 1 {
+        return Err(format!(
+            "expected one recorded stage link, found {}",
+            links.len()
+        ));
+    }
+    let (raw_argv, cwd) = links.pop().unwrap();
+    let mut argv = Vec::new();
+    let mut skip = false;
+    for word in raw_argv {
+        if skip {
+            skip = false;
+        } else if word == "-o" {
+            skip = true;
+        } else if word.starts_with("-fprofile-") {
+            continue;
+        } else {
+            argv.push(word);
+        }
+    }
+    Ok((argv, cwd))
+}

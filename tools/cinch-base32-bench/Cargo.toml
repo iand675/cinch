@@ -1,0 +1,8 @@
+[package]
+name = "cinch-base32-bench"
+version = "0.1.0"
+edition = "2021"
+description = "Frozen public Base32 pipeline benchmarks and matched artifact comparison"
+
+[dependencies]
+cinch-bootstrap = { path = "../cinch-bootstrap" }

@@ -165,3 +165,83 @@ fn index_substitution_preserves_scope_and_binding_identity() {
     }
     common::cleanup(&dir);
 }
+
+#[test]
+fn checked_structural_products_replay_and_refuse_forged_graphs() {
+    let dir = common::project(
+        "structural_products",
+        &[("Main.cinch", include_str!("../../compiler/programs/Run.StructuralAlpha.cinch"))],
+    );
+    let exe = common::build_executable(&dir, "Main.cinch", "structural-products")
+        .expect("build the actual Cinch structural checker and evaluator");
+    let output = std::process::Command::new(exe).current_dir(&dir).output().unwrap();
+    assert_eq!(
+        output.status.code(), Some(0),
+        "structural alpha/product replay case failed: stdout={} stderr={}",
+        String::from_utf8_lossy(&output.stdout), String::from_utf8_lossy(&output.stderr),
+    );
+    common::cleanup(&dir);
+}
+
+#[test]
+fn checked_source_tuple_join_preserves_unbounded_reassembly() {
+    use common::source_frontend::check_sources;
+
+    let source = r#"module Main where
+  append :: (xs :: List Bytes) -> (ys :: List Bytes) -> List Bytes
+  append xs ys = case xs of
+    Nil -> ys
+    Cons x rest -> Cons x (append rest ys)
+
+  pair :: (xs :: List Bytes) -> (ys :: List Bytes) -> (List Bytes, List Bytes)
+  pair xs ys = (xs, ys)
+  tuple-left :: (chunks :: (List Bytes, List Bytes)) -> List Bytes
+  tuple-left chunks = case chunks of (xs, ys) -> xs
+  tuple-right :: (chunks :: (List Bytes, List Bytes)) -> List Bytes
+  tuple-right chunks = case chunks of (xs, ys) -> ys
+  join :: (chunks :: (List Bytes, List Bytes)) -> List Bytes
+  join chunks = case chunks of (xs, ys) -> append xs ys
+
+  proof pair-left :: (xs :: List Bytes) -> (ys :: List Bytes) -> Eq (tuple-left (pair xs ys)) xs
+  proof pair-left xs ys = refl
+  proof pair-right :: (xs :: List Bytes) -> (ys :: List Bytes) -> Eq (tuple-right (pair xs ys)) ys
+  proof pair-right xs ys = refl
+  proof join-pair :: (xs :: List Bytes) -> (ys :: List Bytes) -> Eq (join (pair xs ys)) (append xs ys)
+  proof join-pair xs ys = refl
+  proof pair-constructor :: (xs :: List Bytes) -> (ys :: List Bytes) -> Eq (pair xs ys) (xs, ys)
+  proof pair-constructor xs ys = refl
+
+  proof append-assoc :: (xs :: List Bytes) -> (ys :: List Bytes) -> (zs :: List Bytes) ->
+    Eq (append (append xs ys) zs) (append xs (append ys zs))
+  proof append-assoc xs ys zs = case xs of
+    Nil -> refl
+    Cons x rest -> by rewrite [append-assoc rest ys zs]
+
+  proof reassemble :: (xs :: List Bytes) -> (ys :: List Bytes) -> (zs :: List Bytes) ->
+    Eq (join (pair (join (pair xs ys)) zs)) (join (pair xs (join (pair ys zs))))
+  proof reassemble xs ys zs = append-assoc xs ys zs
+  main :: Int
+  main = 0
+"#;
+    if let Err(error) = check_sources(source, "<tuple-reassembly>") {
+        panic!("actual unbounded tuple reassembly must check: {error}");
+    }
+    for (name, original, replacement) in [
+        ("join-order", "join chunks = case chunks of (xs, ys) -> append xs ys",
+            "join chunks = case chunks of (xs, ys) -> append ys xs"),
+        ("pair-order", "pair xs ys = (xs, ys)", "pair xs ys = (ys, xs)"),
+        ("projection", "tuple-left chunks = case chunks of (xs, ys) -> xs",
+            "tuple-left chunks = case chunks of (xs, ys) -> ys"),
+    ] {
+        let changed = source.replace(original, replacement);
+        let error = match check_sources(&changed, name) {
+            Ok(_) => panic!("changed actual {name} implementation was accepted"),
+            Err(error) => error.to_string(),
+        };
+        assert!(
+            error.contains("proof") || error.contains("mismatch")
+                || error.contains("could not") || error.contains("equality"),
+            "expected a failed equality proof for {name}, got {error}",
+        );
+    }
+}

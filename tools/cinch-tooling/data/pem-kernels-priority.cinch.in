@@ -1,0 +1,19 @@
+  -- | Check all byte substitutions in one exact priority-key lane with an explicit owner bound.
+  priority-values :: Bytes -> Nat -> Nat -> Nat -> Bool
+  priority-values source lane original value = if value < 256 then
+    if bytes-len source == 9 && lane < 9 then
+      let changed = bytes-set source lane value in let pointer = bytes-data source in
+      let actual = hold source (proc-token pointer) in
+      (if value == original then actual else not actual) && priority-values source lane original (value + 1)
+    else False
+    else True
+
+  -- | Restore every priority-key lane before advancing through the complete nine-byte token.
+  priority-lanes :: Bytes -> Nat -> Bool
+  priority-lanes source lane = if lane < bytes-len source then
+    let original = bytes-get source lane in let checked = priority-values source lane original 0 in
+    if lane < bytes-len source && original <= 255 then
+      let restored = bytes-set source lane original in checked && priority-lanes source (lane + 1)
+    else False
+    else True
+

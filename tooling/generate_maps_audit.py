@@ -8,7 +8,7 @@ import json
 from pathlib import Path
 import re
 
-from audit_stdlib_surface import declarations
+import subprocess
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -103,7 +103,7 @@ def operations() -> list[dict]:
 
 def report(sdk: Path) -> dict:
     """Combine exact reference declarations, source identities and review findings."""
-    reference = declarations(sdk)["maps"]
+    reference = json.loads(subprocess.check_output([str(ROOT/'tooling/cinch-tooling.sh'),'stdlib-declarations','--sdk',str(sdk)],text=True))["maps"]
     rows = operations()
     assert len(reference) == len(rows) == 10
     for row in rows:

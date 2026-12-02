@@ -3,6 +3,7 @@
 module Cinch.Type where
 
   import Cinch.Report (Diagnostic)
+  import Cinch.Ast (Expr)
   import Cinch.ProofGoals (ProofGoalSnapshot)
   import Text.Lex (Span)
   import Cinch.Document
@@ -14,6 +15,8 @@ module Cinch.Type where
   import Cinch.Nominal (interface-global, decode-identity, global-data-core-list, global-data-string-string, global-data-string-length)
   import Cinch.Promote
   import Cinch.Total (TotalFunction, read-total-function, total-identity, total-parameters, total-result, total-function-document, total-function-equal)
+  import Cinch.Structural
+  import Cinch.StructuralDocument
   import Text.Show (Show, show, int-to-string)
   import Relation.Eq (Eq)
   import Algebra.Semigroup
@@ -24,10 +27,10 @@ module Cinch.Type where
   export valid-kind, map-kind-types, value-kind, value-carrier
   export arrow-constructor-kind, ctor-arrow-result, type-application, refinement-view, refinement-formals
   export ArrowUsage, UsageZero, UsageOne, UsageAffine, UsageMany, parse-arrow-usage, arrow-usage-text, Eq_ArrowUsage, Show_ArrowUsage, UUsageArrow, arrow-shape, erased-value-arrow, computational-arrow
-  export UType, Show_UType, UPropLit, UCompare, UPropAnd, UPropOr, UPropNot, UPropNonZero, UPropNonZeroPending, UPropNotNull, UPropAscii, UPropOrdered, UPropNotNaN, UPropFinite, URequire, URefine, URefineFormer, UCon, UBound, URigid, UMeta, UIndex, UIndexForget, UIndexPromote, UIndexByteLength, UIndexMeasure, UIndexStringLength, UIndexBorrowRead, UIndexCall, UIndexConstructor, UIndexList, UIndexMath, UPi, UApp, UFun, UFunEff, UProofFun, URow, URowJoin, UTuple, USigma, UForall, UQual, UArg, UEnd, UError
+  export UType, Show_UType, UPropLit, UCompare, UPropAnd, UPropOr, UPropNot, UPropNonZero, UPropNonZeroPending, UPropNotNull, UPropAscii, UPropOrdered, UPropNotNaN, UPropFinite, UPropPositive, UPropNonNegative, URequire, URefine, URefineFormer, UCon, UBound, URigid, UMeta, UIndex, UIndexForget, UIndexPromote, UIndexByteLength, UIndexMeasure, UIndexStringLength, UIndexBorrowRead, UIndexCall, UIndexConstructor, UIndexList, UIndexTuple, UIndexMath, UPi, UApp, UFun, UFunEff, UProofFun, URow, URowJoin, UTuple, USigma, UForall, UQual, UArg, UEnd, UError
   export copy-marker-carrier, kernel-marker-carrier, boxed-marker-carrier
   export foreign-pointer
-  export core-list-type, core-list-element, length-carrier, ascii-carrier, ordered-carrier, float-carrier
+  export core-list-type, core-list-element, core-tuple-fields, length-carrier, ascii-carrier, ordered-carrier, float-carrier
   export shared-pattern-carrier, pattern-constructor-type
   export borrow-constructor-kind, borrow-type-parts, borrow-regions, borrow-region-conflict
   export thunk-kind, thunk-type, thunk-parts
@@ -50,18 +53,25 @@ module Cinch.Type where
   export add-error, add-diagnostics, fresh-meta, instantiate, skolemize, open-scheme, normalize, unify, valid-type, valid-app-arg-kind
   export type-kind, type-text, display-type-text, free-metas, scheme-metas, generalize, scheme-arity, scheme-runtime-arity
   export generalize-with, generalize-application-with, abstract-metas, substitute-rigid-types
-  export fresh-id, substitute-bound, fresh-for-types, pi-dependent, unify-kind, kind-free-bound
+  export fresh-id, substitute, substitute-bound, fresh-for-types, pi-dependent, unify-kind, kind-free-bound
   export type-all-ids, integer-carrier, integer-literal-valid, integer-bounds
   export index-value-bounds
   export number-literal-carrier, wide-carrier, number-literal-valid, number-literal-error, float-literal-bits, float-string-bits, float-string-valid, float-string-error
   export TypeFamilyRule, TypeFamilyRuleSet, with-type-families, reduce-type-families, type-family-patterns-overlap, types-apart
   export with-promoted, add-promoted-fn, with-families-and-promoted, reduce-types, strip-str-prefix, sing-type-parts, make-sing-type, same-type-parts, make-same-type, promoted-fn-kind, unwrap-app-spine, apply-app-spine, make-index-math
   export promoted-ctor-name, promoted-str-name, promoted-nil-name, promoted-cons-name, extract-promoted-list, strip-ctor-prefix
+  export UIndexStructural, checked-structural-function, read-checked-structural-function, structural-function-equal
+  export structural-call-result, structural-call-valid, normalize-structural-call
+  export structural-scheme-matches
+  export structural-arithmetic-valid, structural-arithmetic-result
+  export reduce-structural-type
+  export map-type-immediate
 
   export IndexMeasure, WordToNat, BufferLength, index-measure-name, Eq_IndexMeasure, Show_IndexMeasure
   export ErrorLog, Semigroup_ErrorLog, Monoid_ErrorLog
   export with-goal-collection, with-current-decl, store-collect-goals, store-current-decl
   export record-proof-goal, store-proof-goals, store-raw-goals, store-with-goals, append-proof-goals, store-clear-errors
+  export IntrinsicOrigin, store-intrinsic-origins, record-intrinsic-origin, append-intrinsic-origins, record-closed-quote-origin
 
   -- Baked measures do not unfold during conversion, even when another
   -- primitive implements the same runtime operation.
@@ -159,6 +169,8 @@ module Cinch.Type where
     UPropOrdered :: UType -> UType
     UPropNotNaN :: UType -> UType
     UPropFinite :: UType -> UType
+    UPropPositive :: UType -> UType
+    UPropNonNegative :: UType -> UType
     -- Required propositions are part of the type, never a cast to its body.
     URequire :: UType -> UType -> UType
     -- The value binder scopes its predicate only; the runtime carrier is
@@ -187,7 +199,12 @@ module Cinch.Type where
     UIndexConstructor :: String -> UType -> UType -> UType
     -- Nil has an empty spine. Cons records the typed head and tail.
     UIndexList :: UType -> UType -> UType
+    -- A tuple value retains its complete carrier and exact field spine.
+    UIndexTuple :: UType -> UType -> UType
     UIndexCall :: TotalFunction -> UType -> UType
+    -- Carrier templates are canonical trees, not names. Keeping their
+    -- checked graph independent of UType preserves strict positivity.
+    UIndexStructural :: StructuralFunction Json -> UType -> UType -> UType
     UIndexPromote :: UType -> UType
     UIndexMath :: String -> UType -> UType -> UType
     UPi :: Nat -> String -> UType -> UType -> UType -> UType
@@ -345,6 +362,8 @@ module Cinch.Type where
     UPropOrdered body -> tree "prop-ordered" [carrier-tree body]
     UPropNotNaN body -> tree "prop-not-nan" [carrier-tree body]
     UPropFinite body -> tree "prop-finite" [carrier-tree body]
+    UPropPositive body -> tree "prop-positive" [carrier-tree body]
+    UPropNonNegative body -> tree "prop-non-negative" [carrier-tree body]
     URequire predicates body -> tree "required" [carrier-tree predicates, carrier-tree body]
     URefine id name carrier predicate -> tree "refined" [JNum (nat-to-int id), JStr name, carrier-tree carrier, carrier-tree predicate]
     URefineFormer name ids body -> tree "refinement-former" [JStr name, former-id-tree ids, carrier-tree body]
@@ -360,7 +379,9 @@ module Cinch.Type where
     UIndexBorrowRead value -> tree "index-borrow-read" [carrier-tree value]
     UIndexConstructor name arrow input -> tree "index-constructor" [JStr name, carrier-tree arrow, carrier-tree input]
     UIndexList element fields -> tree "index-list" [carrier-tree element, carrier-tree fields]
+    UIndexTuple element fields -> tree "index-tuple" [carrier-tree element, carrier-tree fields]
     UIndexCall function args -> tree "index-total-call" [total-function-document function, JStr (total-identity function), carrier-tree args]
+    UIndexStructural function actuals args -> tree "index-structural-call" [structural-document (\value -> value) function, carrier-tree actuals, carrier-tree args]
     UIndexPromote value -> tree "index-promote" [carrier-tree value]
     UIndexMath op left right -> tree "index-math" [JStr op, carrier-tree left, carrier-tree right]
     UPi id name domain row result -> tree "pi" [JNum (nat-to-int id), JStr name, carrier-tree domain, carrier-tree row, carrier-tree result]
@@ -441,7 +462,7 @@ module Cinch.Type where
     JArr (JStr tag) (JArr (JBool value) JArrEnd) -> if same-tag tag "prop-literal" then Some (UPropLit value) else None
     JStr tag -> if same-tag tag "end" then Some UEnd else if same-tag tag "error" then Some UError else None
     JArr (JStr tag) (JArr a JArrEnd) -> case read-carrier-tree a of
-      Some value -> if same-tag tag "row" then Some (URow value) else if same-tag tag "tuple" then Some (UTuple value) else if same-tag tag "prop-not" then Some (UPropNot value) else if same-tag tag "prop-nonzero" then Some (UPropNonZero value) else if same-tag tag "prop-nonzero-pending" then Some (UPropNonZeroPending value) else if same-tag tag "prop-not-null" then Some (UPropNotNull value) else if same-tag tag "prop-ascii" then Some (UPropAscii value) else if same-tag tag "prop-ordered" then Some (UPropOrdered value) else if same-tag tag "prop-not-nan" then Some (UPropNotNaN value) else if same-tag tag "prop-finite" then Some (UPropFinite value) else if same-tag tag "index-forget" then Some (UIndexForget value) else if same-tag tag "index-to-nat" then Some (UIndexMeasure WordToNat value) else if same-tag tag "index-buffer-length" then Some (UIndexMeasure BufferLength value) else if same-tag tag "index-byte-length" then Some (UIndexByteLength value) else if same-tag tag "index-string-length" then Some (UIndexStringLength value) else if same-tag tag "index-borrow-read" then Some (UIndexBorrowRead value) else if same-tag tag "index-promote" then Some (UIndexPromote value) else None
+      Some value -> if same-tag tag "row" then Some (URow value) else if same-tag tag "tuple" then Some (UTuple value) else if same-tag tag "prop-not" then Some (UPropNot value) else if same-tag tag "prop-nonzero" then Some (UPropNonZero value) else if same-tag tag "prop-nonzero-pending" then Some (UPropNonZeroPending value) else if same-tag tag "prop-not-null" then Some (UPropNotNull value) else if same-tag tag "prop-ascii" then Some (UPropAscii value) else if same-tag tag "prop-ordered" then Some (UPropOrdered value) else if same-tag tag "prop-not-nan" then Some (UPropNotNaN value) else if same-tag tag "prop-finite" then Some (UPropFinite value) else if same-tag tag "prop-positive" then Some (UPropPositive value) else if same-tag tag "prop-non-negative" then Some (UPropNonNegative value) else if same-tag tag "index-forget" then Some (UIndexForget value) else if same-tag tag "index-to-nat" then Some (UIndexMeasure WordToNat value) else if same-tag tag "index-buffer-length" then Some (UIndexMeasure BufferLength value) else if same-tag tag "index-byte-length" then Some (UIndexByteLength value) else if same-tag tag "index-string-length" then Some (UIndexStringLength value) else if same-tag tag "index-borrow-read" then Some (UIndexBorrowRead value) else if same-tag tag "index-promote" then Some (UIndexPromote value) else None
       None -> None
     JArr (JStr tag) (JArr a (JArr b JArrEnd)) ->
       if same-tag tag "con" then (case a of JStr name -> (case read-kind-tree b of Some kind -> Some (UCon name kind); None -> None); other -> None)
@@ -468,6 +489,7 @@ module Cinch.Type where
         Some left -> case read-carrier-tree b of
           Some right -> if same-tag tag "app" then Some (UApp left right) else if same-tag tag "fun" then Some (UFun left right)
             else if same-tag tag "index-list" then Some (UIndexList left right)
+            else if same-tag tag "index-tuple" then Some (UIndexTuple left right)
             else if same-tag tag "row-join" then Some (URowJoin left right) else if same-tag tag "arg" then Some (UArg left right) else if same-tag tag "prop-and" then Some (UPropAnd left right) else if same-tag tag "prop-or" then Some (UPropOr left right) else if same-tag tag "required" then Some (URequire left right) else None
           other -> None
         other -> None
@@ -476,6 +498,9 @@ module Cinch.Type where
         JStr identity -> case read-carrier-tree c of
           Some args -> (case read-total-function a identity of Some function -> Some (UIndexCall function args); None -> None)
           None -> None
+        other -> None)
+      else if same-tag tag "index-structural-call" then (case (read-checked-structural-function a, read-carrier-tree b, read-carrier-tree c) of
+        (Some function, Some actuals, Some args) -> let value = UIndexStructural function actuals args in if valid-type value then Some value else None
         other -> None)
       else if same-tag tag "refinement-former" then (case a of
         JStr name -> case read-former-ids b of
@@ -559,6 +584,8 @@ module Cinch.Type where
     UPropOrdered body -> UPropOrdered (opaque-carrier body)
     UPropNotNaN body -> UPropNotNaN (opaque-carrier body)
     UPropFinite body -> UPropFinite (opaque-carrier body)
+    UPropPositive body -> UPropPositive (opaque-carrier body)
+    UPropNonNegative body -> UPropNonNegative (opaque-carrier body)
     UPropNonZeroPending body -> UPropNonZeroPending (opaque-carrier body)
     URequire predicates body -> URequire (opaque-carrier predicates) (opaque-carrier body)
     URefine id name carrier predicate -> URefine id name (opaque-carrier carrier) (opaque-carrier predicate)
@@ -569,7 +596,9 @@ module Cinch.Type where
     UIndexBorrowRead value -> UIndexBorrowRead (opaque-carrier value)
     UIndexConstructor name arrow input -> UIndexConstructor name (opaque-carrier arrow) (opaque-carrier input)
     UIndexList element fields -> UIndexList (opaque-carrier element) (opaque-carrier fields)
+    UIndexTuple element fields -> UIndexTuple (opaque-carrier element) (opaque-carrier fields)
     UIndexCall function args -> UIndexCall function (opaque-carrier args)
+    UIndexStructural function actuals args -> UIndexStructural function (opaque-carrier actuals) (opaque-carrier args)
     UIndexPromote value -> UIndexPromote (opaque-carrier value)
     UIndexMath op left right -> UIndexMath op (opaque-carrier left) (opaque-carrier right)
     UMeta id k -> URigid (id * 2) "#kind-meta" 0 (opaque-kind k)
@@ -828,27 +857,50 @@ module Cinch.Type where
     type-families :: List TypeFamilyRuleSet
     promoted :: List PromotedFn
     solve-epoch :: Nat
+    intrinsic-origins :: List IntrinsicOrigin
+
+  record IntrinsicOrigin where
+    owner :: String
+    s :: Span
+    runtime-symbol :: String
+    defining-symbol :: String
+    ty :: UType
+    quoted-source :: Option Expr
+  store-intrinsic-origins :: Store -> List IntrinsicOrigin
+  store-intrinsic-origins st = st.intrinsic-origins
+  record-intrinsic-origin :: Span -> String -> String -> UType -> Store -> Store
+  record-intrinsic-origin sp runtime source ty st = case st of
+    Store label next level cells errors numbers in-law depth fams proms epoch origins ->
+      Store label next level cells errors numbers in-law depth fams proms epoch (IntrinsicOrigin (store-current-decl st) sp runtime source ty None : origins)
+  append-intrinsic-origins :: List IntrinsicOrigin -> Store -> Store
+  append-intrinsic-origins fresh st = case st of
+    Store label next level cells errors numbers in-law depth fams proms epoch origins ->
+      Store label next level cells errors numbers in-law depth fams proms epoch (fresh <> origins)
+  record-closed-quote-origin :: Span -> String -> Expr -> UType -> Store -> Store
+  record-closed-quote-origin sp key operand ty st = case st of
+    Store label next level cells errors numbers in-law depth fams proms epoch origins ->
+      Store label next level cells errors numbers in-law depth fams proms epoch (IntrinsicOrigin (store-current-decl st) sp "#compiler.closedquote" key ty (Some operand) : origins)
 
   empty-store :: String -> Store
-  empty-store label = Store label 0 0 EmptyCells (ErrorLog 0 [] False "" []) [] False 0 [] [] 0
+  empty-store label = Store label 0 0 EmptyCells (ErrorLog 0 [] False "" []) [] False 0 [] [] 0 []
   with-type-families :: List TypeFamilyRuleSet -> Store -> Store
   with-type-families fams st = case st of
-    Store label next level cells errors numbers in-law depth old proms epoch -> Store label next level cells errors numbers in-law depth fams proms epoch
+    Store label next level cells errors numbers in-law depth old proms epoch origins -> Store label next level cells errors numbers in-law depth fams proms epoch origins
   with-promoted :: List PromotedFn -> Store -> Store
   with-promoted proms st = case st of
-    Store label next level cells errors numbers in-law depth fams old epoch -> Store label next level cells errors numbers in-law depth fams proms epoch
+    Store label next level cells errors numbers in-law depth fams old epoch origins -> Store label next level cells errors numbers in-law depth fams proms epoch origins
   add-promoted-fn :: PromotedFn -> Store -> Store
   add-promoted-fn fn st = case st of
-    Store label next level cells errors numbers in-law depth fams proms epoch -> Store label next level cells errors numbers in-law depth fams (fn : proms) epoch
+    Store label next level cells errors numbers in-law depth fams proms epoch origins -> Store label next level cells errors numbers in-law depth fams (fn : proms) epoch origins
   with-families-and-promoted :: List TypeFamilyRuleSet -> List PromotedFn -> Store -> Store
   with-families-and-promoted fams proms st = case st of
-    Store label next level cells errors numbers in-law depth old-f old-p epoch -> Store label next level cells errors numbers in-law depth fams proms epoch
+    Store label next level cells errors numbers in-law depth old-f old-p epoch origins -> Store label next level cells errors numbers in-law depth fams proms epoch origins
   with-let-depth :: Nat -> Store -> Store
   with-let-depth depth st = case st of
-    Store label next level cells errors numbers in-law previous fams proms epoch -> Store label next level cells errors numbers in-law depth fams proms epoch
+    Store label next level cells errors numbers in-law previous fams proms epoch origins -> Store label next level cells errors numbers in-law depth fams proms epoch origins
   with-law-scope :: Bool -> Store -> Store
   with-law-scope active st = case st of
-    Store label next level cells errors numbers in-law depth fams proms epoch -> Store label next level cells errors numbers active depth fams proms epoch
+    Store label next level cells errors numbers in-law depth fams proms epoch origins -> Store label next level cells errors numbers active depth fams proms epoch origins
   render-store-error :: StoreError -> Diagnostic
   render-store-error entry = case entry of
     PlainError diagnostic -> diagnostic
@@ -858,78 +910,78 @@ module Cinch.Type where
     [] -> []
     entry : rest -> (render-store-error entry) : (render-store-errors rest)
   store-errors :: Store -> List Diagnostic
-  store-errors st = case st of Store label next level cells (ErrorLog count errors _ _ _) numbers in-law depth fams proms epoch -> render-store-errors (reverse errors)
+  store-errors st = case st of Store label next level cells (ErrorLog count errors _ _ _) numbers in-law depth fams proms epoch origins -> render-store-errors (reverse errors)
   store-error-count :: Store -> Nat
-  store-error-count st = case st of Store label next level cells (ErrorLog count errors _ _ _) numbers in-law depth fams proms epoch -> count
+  store-error-count st = case st of Store label next level cells (ErrorLog count errors _ _ _) numbers in-law depth fams proms epoch origins -> count
   prepend-error :: StoreError -> ErrorLog -> ErrorLog
   prepend-error diagnostic log = case log of ErrorLog count errors cg decl gs -> ErrorLog (count + 1) (diagnostic : errors) cg decl gs
   with-goal-collection :: Bool -> Store -> Store
   with-goal-collection active st = case st of
-    Store label next level cells (ErrorLog count errors _ decl gs) numbers in-law depth fams proms epoch ->
-      Store label next level cells (ErrorLog count errors active decl gs) numbers in-law depth fams proms epoch
+    Store label next level cells (ErrorLog count errors _ decl gs) numbers in-law depth fams proms epoch origins ->
+      Store label next level cells (ErrorLog count errors active decl gs) numbers in-law depth fams proms epoch origins
   with-current-decl :: String -> Store -> Store
   with-current-decl decl st = case st of
-    Store label next level cells (ErrorLog count errors cg _ gs) numbers in-law depth fams proms epoch ->
-      Store label next level cells (ErrorLog count errors cg decl gs) numbers in-law depth fams proms epoch
+    Store label next level cells (ErrorLog count errors cg _ gs) numbers in-law depth fams proms epoch origins ->
+      Store label next level cells (ErrorLog count errors cg decl gs) numbers in-law depth fams proms epoch origins
   store-collect-goals :: Store -> Bool
   store-collect-goals st = case st of
-    Store _ _ _ _ (ErrorLog _ _ cg _ _) _ _ _ _ _ _ -> cg
+    Store _ _ _ _ (ErrorLog _ _ cg _ _) _ _ _ _ _ _ _ -> cg
   store-current-decl :: Store -> String
   store-current-decl st = case st of
-    Store _ _ _ _ (ErrorLog _ _ _ decl _) _ _ _ _ _ _ -> decl
+    Store _ _ _ _ (ErrorLog _ _ _ decl _) _ _ _ _ _ _ _ -> decl
   record-proof-goal :: ProofGoalSnapshot -> Store -> Store
   record-proof-goal snap st = case st of
-    Store label next level cells (ErrorLog count errors cg decl gs) numbers in-law depth fams proms epoch ->
-      if cg then Store label next level cells (ErrorLog count errors cg decl (snap : gs)) numbers in-law depth fams proms epoch
+    Store label next level cells (ErrorLog count errors cg decl gs) numbers in-law depth fams proms epoch origins ->
+      if cg then Store label next level cells (ErrorLog count errors cg decl (snap : gs)) numbers in-law depth fams proms epoch origins
       else st
   store-raw-goals :: Store -> List ProofGoalSnapshot
   store-raw-goals st = case st of
-    Store _ _ _ _ (ErrorLog _ _ _ _ gs) _ _ _ _ _ _ -> gs
+    Store _ _ _ _ (ErrorLog _ _ _ _ gs) _ _ _ _ _ _ _ -> gs
   store-proof-goals :: Store -> List ProofGoalSnapshot
   store-proof-goals st = reverse (store-raw-goals st)
   store-with-goals :: List ProofGoalSnapshot -> Store -> Store
   store-with-goals gs st = case st of
-    Store label next level cells (ErrorLog count errors cg decl _) numbers in-law depth fams proms epoch ->
-      Store label next level cells (ErrorLog count errors cg decl gs) numbers in-law depth fams proms epoch
+    Store label next level cells (ErrorLog count errors cg decl _) numbers in-law depth fams proms epoch origins ->
+      Store label next level cells (ErrorLog count errors cg decl gs) numbers in-law depth fams proms epoch origins
   append-proof-goals :: List ProofGoalSnapshot -> Store -> Store
   append-proof-goals more st = case st of
-    Store label next level cells (ErrorLog count errors cg decl gs) numbers in-law depth fams proms epoch ->
-      if cg then Store label next level cells (ErrorLog count errors cg decl (reverse more <> gs)) numbers in-law depth fams proms epoch
+    Store label next level cells (ErrorLog count errors cg decl gs) numbers in-law depth fams proms epoch origins ->
+      if cg then Store label next level cells (ErrorLog count errors cg decl (reverse more <> gs)) numbers in-law depth fams proms epoch origins
       else st
   store-clear-errors :: Store -> Store
   store-clear-errors st = case st of
-    Store label next level cells (ErrorLog _ _ cg decl gs) numbers in-law depth fams proms epoch ->
-      Store label next level cells (ErrorLog 0 [] cg decl gs) numbers in-law depth fams proms epoch
+    Store label next level cells (ErrorLog _ _ cg decl gs) numbers in-law depth fams proms epoch origins ->
+      Store label next level cells (ErrorLog 0 [] cg decl gs) numbers in-law depth fams proms epoch origins
   enter-level :: Store -> Store
-  enter-level st = case st of Store label next level cells errors numbers in-law depth fams proms epoch -> Store label next (level + 1) cells errors numbers in-law depth fams proms epoch
+  enter-level st = case st of Store label next level cells errors numbers in-law depth fams proms epoch origins -> Store label next (level + 1) cells errors numbers in-law depth fams proms epoch origins
   restore-level :: Nat -> Store -> Store
-  restore-level level st = case st of Store label next old cells errors numbers in-law depth fams proms epoch -> Store label next level cells errors numbers in-law depth fams proms epoch
+  restore-level level st = case st of Store label next old cells errors numbers in-law depth fams proms epoch origins -> Store label next level cells errors numbers in-law depth fams proms epoch origins
   add-error :: Span -> String -> Store -> Store
   add-error sp message st = case st of
-    Store label next level cells errors numbers in-law depth fams proms epoch -> Store label next level cells (prepend-error (PlainError (Diagnostic label sp message)) errors) numbers in-law depth fams proms epoch
+    Store label next level cells errors numbers in-law depth fams proms epoch origins -> Store label next level cells (prepend-error (PlainError (Diagnostic label sp message)) errors) numbers in-law depth fams proms epoch origins
   add-diagnostics :: List Diagnostic -> Store -> Store
   add-diagnostics diagnostics st = case diagnostics of
     [] -> st
     d : rest -> case st of
-      Store label next level cells errors numbers in-law depth fams proms epoch ->
-        add-diagnostics rest (Store label next level cells (prepend-error (PlainError d) errors) numbers in-law depth fams proms epoch)
+      Store label next level cells errors numbers in-law depth fams proms epoch origins ->
+        add-diagnostics rest (Store label next level cells (prepend-error (PlainError d) errors) numbers in-law depth fams proms epoch origins)
   add-mismatch-error :: Span -> UType -> UType -> Store -> Store
   add-mismatch-error sp a b st = case st of
-    Store label next level cells errors numbers in-law depth fams proms epoch -> Store label next level cells (prepend-error (MismatchError label sp a b) errors) numbers in-law depth fams proms epoch
+    Store label next level cells errors numbers in-law depth fams proms epoch origins -> Store label next level cells (prepend-error (MismatchError label sp a b) errors) numbers in-law depth fams proms epoch origins
 
   fresh-meta :: Kind -> Store -> (UType, Store)
   fresh-meta k original =
     if kind-is-ground k then
       case original of
-        Store label next level cells errors numbers in-law depth fams proms epoch ->
-          (UMeta next k, Store label (next + 1) level (push-cell (Cell next level k None) cells) errors numbers in-law depth fams proms epoch)
+        Store label next level cells errors numbers in-law depth fams proms epoch origins ->
+          (UMeta next k, Store label (next + 1) level (push-cell (Cell next level k None) cells) errors numbers in-law depth fams proms epoch origins)
     else
       let checked = validate-kind-indices (Span 0 0 1 1) k original in
       if store-error-count checked > store-error-count original then (UError, checked)
       else fresh-meta-checked k checked
   fresh-meta-checked :: Kind -> Store -> (UType, Store)
   fresh-meta-checked k st = case st of
-    Store label next level cells errors numbers in-law depth fams proms epoch ->
+    Store label next level cells errors numbers in-law depth fams proms epoch origins ->
       let kind = normalize-kind st k in
       let dependencies = kind-metas st kind in
       if not (valid-kind kind) then (UError, add-error (Span 0 0 1 1) "invalid inference variable kind" st)
@@ -937,11 +989,11 @@ module Cinch.Type where
       else if not (known-metas dependencies st) then (UError, add-error (Span 0 0 1 1) "unknown inference variable in kind" st)
       else if kind-escapes level kind then (UError, add-error (Span 0 0 1 1) "an inference kind escapes its scope" st)
       else case lower level dependencies st of
-        Store label next level lowered errors numbers in-law depth fams2 proms2 epoch2 -> (UMeta next kind, Store label (next + 1) level (push-cell (Cell next level kind None) lowered) errors numbers in-law depth fams2 proms2 epoch2)
+        Store label next level lowered errors numbers in-law depth fams2 proms2 epoch2 origins2 -> (UMeta next kind, Store label (next + 1) level (push-cell (Cell next level kind None) lowered) errors numbers in-law depth fams2 proms2 epoch2 origins2)
   known-metas :: List Nat -> Store -> Bool
   known-metas ids st = case ids of [] -> True; id : rest -> (case find-cell id st of Some cell -> known-metas rest st; None -> False)
   fresh-id :: Store -> (Nat, Store)
-  fresh-id st = case st of Store label next level cells errors numbers in-law depth fams proms epoch -> (next, Store label (next + 1) level cells errors numbers in-law depth fams proms epoch)
+  fresh-id st = case st of Store label next level cells errors numbers in-law depth fams proms epoch origins -> (next, Store label (next + 1) level cells errors numbers in-law depth fams proms epoch origins)
 
   cell-tree-first :: CellTree -> Nat
   cell-tree-first tree = case tree of
@@ -973,7 +1025,7 @@ module Cinch.Type where
     EmptyCells -> None
     CellRun size tree rest -> if id < cell-tree-first tree then cell id rest else cell-in-tree id tree
   find-cell :: Nat -> Store -> Option Cell
-  find-cell id st = case st of Store label next level cells errors numbers in-law depth fams proms epoch -> cell id cells
+  find-cell id st = case st of Store label next level cells errors numbers in-law depth fams proms epoch origins -> cell id cells
   replace-cell-in-tree :: Nat -> Cell -> CellTree -> CellTree
   replace-cell-in-tree id replacement tree = case tree of
     CellLeaf current -> CellLeaf replacement
@@ -992,9 +1044,9 @@ module Cinch.Type where
   put-cell :: Cell -> Store -> Store
   put-cell c st = case c of
     Cell id lev kind solution -> case st of
-      Store label next level cells errors numbers in-law depth fams proms epoch ->
+      Store label next level cells errors numbers in-law depth fams proms epoch origins ->
         let next-epoch = case solution of Some _ -> epoch + 1; None -> epoch in
-        Store label next level (replace-cell id c cells) errors numbers in-law depth fams proms next-epoch
+        Store label next level (replace-cell id c cells) errors numbers in-law depth fams proms next-epoch origins
 
   arrow-constructor-kind :: Kind
   arrow-constructor-kind = KFun KType (KFun KType KType)
@@ -1051,6 +1103,10 @@ module Cinch.Type where
     UPropNotNull body -> needs-normalize has-fams st body
     UPropAscii body -> needs-normalize has-fams st body
     UPropOrdered body -> needs-normalize has-fams st body
+    UPropNotNaN body -> needs-normalize has-fams st body
+    UPropFinite body -> needs-normalize has-fams st body
+    UPropPositive body -> needs-normalize has-fams st body
+    UPropNonNegative body -> needs-normalize has-fams st body
     UPropNonZeroPending _ -> True
     URequire predicates body -> needs-normalize has-fams st predicates || needs-normalize has-fams st body
     URefine _ _ carrier predicate -> needs-normalize has-fams st carrier || needs-normalize has-fams st predicate
@@ -1061,7 +1117,9 @@ module Cinch.Type where
     UIndexBorrowRead value -> needs-normalize has-fams st value
     UIndexConstructor _ arrow input -> needs-normalize has-fams st arrow || needs-normalize has-fams st input
     UIndexList element fields -> needs-normalize has-fams st element || needs-normalize has-fams st fields
+    UIndexTuple element fields -> needs-normalize has-fams st element || needs-normalize has-fams st fields
     UIndexCall _ args -> needs-normalize has-fams st args
+    UIndexStructural function actuals args -> True
     UIndexPromote _ -> True
     UIndexMath _ _ _ -> True
     UMeta id k -> case find-cell id st of
@@ -1111,6 +1169,8 @@ module Cinch.Type where
     UPropOrdered body -> UPropOrdered (normalize-with fuel st body)
     UPropNotNaN body -> UPropNotNaN (normalize-with fuel st body)
     UPropFinite body -> UPropFinite (normalize-with fuel st body)
+    UPropPositive body -> UPropPositive (normalize-with fuel st body)
+    UPropNonNegative body -> UPropNonNegative (normalize-with fuel st body)
     UPropNonZeroPending body -> normalize-pending-nonzero (normalize-with fuel st body)
     URequire predicates body -> URequire (normalize-with fuel st predicates) (normalize-with fuel st body)
     URefine id name carrier predicate -> URefine id name (normalize-with fuel st carrier) (normalize-with fuel st predicate)
@@ -1121,7 +1181,9 @@ module Cinch.Type where
     UIndexBorrowRead value -> UIndexBorrowRead (normalize-with fuel st value)
     UIndexConstructor name arrow input -> UIndexConstructor name (normalize-with fuel st arrow) (normalize-with fuel st input)
     UIndexList element fields -> UIndexList (normalize-with fuel st element) (normalize-with fuel st fields)
+    UIndexTuple element fields -> UIndexTuple (normalize-with fuel st element) (normalize-with fuel st fields)
     UIndexCall function args -> UIndexCall function (normalize-with fuel st args)
+    UIndexStructural function actuals args -> UIndexStructural function (normalize-with fuel st actuals) (normalize-with fuel st args)
     UIndexPromote value -> normalize-promoted-index (normalize-with fuel st value)
     UIndexMath op left right -> make-index-math op (normalize-with fuel st left) (normalize-with fuel st right)
     UMeta id k -> case find-cell id st of
@@ -1499,6 +1561,7 @@ module Cinch.Type where
   index-of-type :: UType -> Option IndexTerm
   index-of-type ty = case ty of
     UIndexCall function args -> None
+    UIndexStructural function actuals args -> None
     UIndexByteLength value -> case index-of-type value of Some input -> Some (IApply (IGlobal "<intrinsic>.bytes-length") input); None -> None
     UIndexMeasure measure value -> case index-of-type value of Some input -> Some (IApply (IGlobal (string-concat "<builtin>." (index-measure-name measure))) input); None -> None
     UIndexStringLength value -> case index-of-type value of Some input -> Some (IApply (IGlobal global-data-string-length) input); None -> None
@@ -1532,6 +1595,8 @@ module Cinch.Type where
     UPropOrdered body -> KProp
     UPropNotNaN body -> KProp
     UPropFinite body -> KProp
+    UPropPositive body -> KProp
+    UPropNonNegative body -> KProp
     UPropNonZeroPending body -> KProp
     URequire predicates body -> KType
     URefine id name carrier predicate -> KType
@@ -1552,7 +1617,9 @@ module Cinch.Type where
       None -> KType)
     UIndexConstructor name arrow input -> case ctor-arrow-result arrow of Some result -> value-kind result; None -> KType
     UIndexList element fields -> value-kind (core-list-type element)
+    UIndexTuple carrier fields -> value-kind carrier
     UIndexCall function args -> value-kind (UCon (total-result function) KType)
+    UIndexStructural function actuals args -> case structural-call-result function actuals of Some result -> value-kind result; None -> KType
     UIndexPromote value -> value-kind (UCon "Int" KType)
     UIndexMath op left right -> case typed-index-carrier left of Some carrier -> value-kind carrier; None -> KType
     UApp f x -> case type-kind f of KFun a b -> b; other -> KType
@@ -1572,10 +1639,10 @@ module Cinch.Type where
     URigid id name level kind -> kind-equal kind KType
     UMeta id kind -> kind-equal kind KType
     URefine id name base predicate -> valid-type carrier && pending-nonzero-carrier base
-    other -> mathematical-carrier carrier || promotable-carrier carrier
+    other -> mathematical-carrier carrier || promotable-carrier carrier || float-carrier carrier
   normalize-pending-nonzero :: UType -> UType
   normalize-pending-nonzero value = case typed-index-carrier value of
-    Some carrier -> if mathematical-carrier carrier then UPropNonZero value
+    Some carrier -> if mathematical-carrier carrier || float-carrier carrier then UPropNonZero value
       else if promotable-carrier carrier then UPropNonZero (normalize-promoted-index value)
       else (case refinement-view carrier of
         URefine id name base predicate -> if valid-type value then normalize-pending-nonzero (UIndexForget value) else UPropNonZeroPending value
@@ -1609,6 +1676,14 @@ module Cinch.Type where
     UCon name KType -> same-tag name "F32" || same-tag name "F64"
     URefine id name base predicate -> float-carrier base
     other -> False
+  -- Named float refinement templates quantify their carrier. Substitution
+  -- must still validate every concrete instantiation as F32 or F64.
+  float-predicate-carrier :: UType -> Bool
+  float-predicate-carrier carrier = float-carrier carrier || (case carrier of
+    UBound id name kind -> kind-equal kind KType
+    URigid id name level kind -> kind-equal kind KType
+    UMeta id kind -> kind-equal kind KType
+    other -> False)
   list-index-field :: UType -> UType -> Bool
   list-index-field expected value = typed-index-admissible value &&
     (case typed-index-carrier value of Some actual -> carrier-equal expected actual; None -> False)
@@ -1617,6 +1692,18 @@ module Cinch.Type where
     UEnd -> True
     UArg first rest -> list-index-field element first && list-index-field (core-list-type element) rest
     other -> False
+  core-tuple-fields :: UType -> Option (List UType)
+  core-tuple-fields ty = case ty of UTuple fields -> structural-carrier-fields fields; other -> None
+  structural-carrier-fields :: UType -> Option (List UType)
+  structural-carrier-fields fields = case fields of
+    UEnd -> Some []
+    UArg first rest -> if not (carrier-type first) then None else case structural-carrier-fields rest of Some more -> Some (first : more); None -> None
+    other -> None
+  tuple-index-fields :: UType -> UType -> Bool
+  tuple-index-fields types fields = case (types, fields) of
+    (UEnd, UEnd) -> True
+    (UArg ty rest, UArg value more) -> list-index-field ty value && tuple-index-fields rest more
+    other -> False
   valid-type :: UType -> Bool
   valid-type ty = case ty of
     UPropLit value -> True
@@ -1624,7 +1711,7 @@ module Cinch.Type where
     UPropAnd left right -> proposition-type left && proposition-type right
     UPropOr left right -> proposition-type left && proposition-type right
     UPropNot body -> proposition-type body
-    UPropNonZero body -> valid-type body && (case typed-index-carrier body of Some carrier -> mathematical-carrier carrier; None -> False)
+    UPropNonZero body -> valid-type body && (case typed-index-carrier body of Some carrier -> mathematical-carrier carrier || float-carrier carrier; None -> False)
     UPropNonZeroPending body -> valid-type body && typed-index-admissible body && (case typed-index-carrier body of Some carrier -> pending-nonzero-carrier carrier; None -> False)
     UPropNotNull body -> typed-index-admissible body && (case typed-index-carrier body of
       Some carrier -> not-null-carrier carrier
@@ -1636,10 +1723,16 @@ module Cinch.Type where
       Some carrier -> ordered-carrier carrier
       None -> False)
     UPropNotNaN body -> typed-index-admissible body && (case typed-index-carrier body of
-      Some carrier -> float-carrier carrier
+      Some carrier -> float-predicate-carrier carrier
       None -> False)
     UPropFinite body -> typed-index-admissible body && (case typed-index-carrier body of
-      Some carrier -> float-carrier carrier
+      Some carrier -> float-predicate-carrier carrier
+      None -> False)
+    UPropPositive body -> typed-index-admissible body && (case typed-index-carrier body of
+      Some carrier -> float-predicate-carrier carrier
+      None -> False)
+    UPropNonNegative body -> typed-index-admissible body && (case typed-index-carrier body of
+      Some carrier -> float-predicate-carrier carrier
       None -> False)
     URequire predicates body -> proposition-spine predicates && carrier-type body
     URefine id name carrier predicate -> valid-refinement id carrier predicate
@@ -1664,7 +1757,9 @@ module Cinch.Type where
       None -> False)
     UIndexConstructor name arrow input -> valid-ctor-index name arrow input
     UIndexList element fields -> carrier-type element && list-index-fields element fields
+    UIndexTuple carrier fields -> carrier-type carrier && (case carrier of UTuple types -> tuple-index-fields types fields; other -> False)
     UIndexCall function args -> total-call-arguments (total-parameters function) args
+    UIndexStructural function actuals args -> structural-call-valid function actuals args
     UIndexPromote value -> valid-type value && (case typed-index-carrier value of Some carrier -> index-promotable-carrier carrier; None -> False)
     UIndexMath op left right -> valid-typed-math op left right
     -- A dependent function's result is whatever its codomain is: a value
@@ -1762,7 +1857,7 @@ module Cinch.Type where
     Some a -> case typed-index-carrier right of
       Some b -> valid-type left && valid-type right && carrier-equal a b &&
         (if same-tag relation "Eq" || same-tag relation "==" || same-tag relation "/=" then True
-         else mathematical-carrier a && (same-tag relation "<" || same-tag relation "<=" || same-tag relation ">" || same-tag relation ">="))
+         else (mathematical-carrier a || float-carrier a) && (same-tag relation "<" || same-tag relation "<=" || same-tag relation ">" || same-tag relation ">="))
       other -> False
     other -> False
 
@@ -1787,6 +1882,8 @@ module Cinch.Type where
     UPropOrdered body -> string-concat "Ordered " (type-text body)
     UPropNotNaN body -> string-concat "NotNaN " (type-text body)
     UPropFinite body -> string-concat "Finite " (type-text body)
+    UPropPositive body -> string-concat "Positive " (type-text body)
+    UPropNonNegative body -> string-concat "NonNegative " (type-text body)
     UPropNonZeroPending body -> string-concat "NonZero " (type-text body)
     URequire predicates body -> string-concat-all ["required ", type-text predicates, " => ", type-text body]
     URefine id name carrier predicate -> string-concat-all ["refine (", name, " :: ", type-text carrier, ") with ", type-text predicate]
@@ -1809,7 +1906,9 @@ module Cinch.Type where
       UEnd -> "Nil"
       UArg first rest -> string-concat-all ["(Cons ", type-text first, " ", type-text rest, ")"]
       other -> "<invalid list index>"
+    UIndexTuple carrier fields -> string-concat-all ["tuple-index ", type-text carrier, " ", type-text fields]
     UIndexCall function args -> string-concat-all ["checked-call ", total-identity function, " ", type-text args]
+    UIndexStructural function actuals args -> string-concat-all ["checked-structural-call ", structural-identity function, " ", type-text actuals, " ", type-text args]
     UIndexPromote value -> string-concat "integer-index " (type-text value)
     UIndexMath op left right -> string-concat-all ["(", type-text left, " ", op, " ", type-text right, ")"]
     UPi id name domain row result -> string-concat-all ["((", name, " :: ", type-text domain, ") ->", type-text row, " ", type-text result, ")"]
@@ -1879,6 +1978,8 @@ module Cinch.Type where
     UPropOrdered body -> normalized-free-metas st body
     UPropNotNaN body -> normalized-free-metas st body
     UPropFinite body -> normalized-free-metas st body
+    UPropPositive body -> normalized-free-metas st body
+    UPropNonNegative body -> normalized-free-metas st body
     UPropNonZeroPending body -> normalized-free-metas st body
     URequire predicates body -> merge-ids (normalized-free-metas st predicates) (normalized-free-metas st body)
     URefine id name carrier predicate -> merge-ids (normalized-free-metas st carrier) (normalized-free-metas st predicate)
@@ -1894,7 +1995,9 @@ module Cinch.Type where
     UIndexBorrowRead value -> normalized-free-metas st value
     UIndexConstructor name arrow input -> merge-ids (normalized-free-metas st arrow) (normalized-free-metas st input)
     UIndexList element fields -> merge-ids (normalized-free-metas st element) (normalized-free-metas st fields)
+    UIndexTuple element fields -> merge-ids (normalized-free-metas st element) (normalized-free-metas st fields)
     UIndexCall function args -> normalized-free-metas st args
+    UIndexStructural function actuals args -> normalized-free-metas st actuals <> normalized-free-metas st args
     UIndexPromote value -> normalized-free-metas st value
     UIndexMath op left right -> merge-ids (normalized-free-metas st left) (normalized-free-metas st right)
     UIndex carrier value -> merge-ids (normalized-free-metas st carrier) (index-free-metas value)
@@ -1962,6 +2065,8 @@ module Cinch.Type where
     UPropOrdered body -> escapes level body
     UPropNotNaN body -> escapes level body
     UPropFinite body -> escapes level body
+    UPropPositive body -> escapes level body
+    UPropNonNegative body -> escapes level body
     UPropNonZeroPending body -> escapes level body
     URequire predicates body -> escapes level predicates || escapes level body
     URefine id name carrier predicate -> escapes level carrier || escapes level predicate
@@ -1977,7 +2082,9 @@ module Cinch.Type where
     UIndexBorrowRead value -> escapes level value
     UIndexConstructor name arrow input -> escapes level arrow || escapes level input
     UIndexList element fields -> escapes level element || escapes level fields
+    UIndexTuple element fields -> escapes level element || escapes level fields
     UIndexCall function args -> escapes level args
+    UIndexStructural function actuals args -> escapes level actuals || escapes level args
     UIndexPromote value -> escapes level value
     UIndexMath op left right -> escapes level left || escapes level right
     UIndex carrier value -> escapes level carrier || index-escapes level value
@@ -2186,6 +2293,8 @@ module Cinch.Type where
     UPropOrdered body -> case b of UPropOrdered other -> unify-normalized sp body other st; other -> mismatch sp a b st
     UPropNotNaN body -> case b of UPropNotNaN other -> unify-normalized sp body other st; other -> mismatch sp a b st
     UPropFinite body -> case b of UPropFinite other -> unify-normalized sp body other st; other -> mismatch sp a b st
+    UPropPositive body -> case b of UPropPositive other -> unify-normalized sp body other st; other -> mismatch sp a b st
+    UPropNonNegative body -> case b of UPropNonNegative other -> unify-normalized sp body other st; other -> mismatch sp a b st
     UPropNonZeroPending body -> case b of UPropNonZeroPending other -> unify-normalized sp body other st; other -> mismatch sp a b st
     URequire predicates body -> case b of URequire ps result -> let epoch = st.solve-epoch in unify-after sp epoch body result (unify-normalized sp predicates ps st); other -> mismatch sp a b st
     URefine id name carrier predicate -> case refinement-view b of
@@ -2205,7 +2314,13 @@ module Cinch.Type where
     UIndexList element fields -> case b of
       UIndexList other values -> let epoch = st.solve-epoch in unify-after sp epoch fields values (unify-normalized sp element other st)
       other -> mismatch sp a b st
+    UIndexTuple carrier fields -> case b of
+      UIndexTuple other values -> let epoch = st.solve-epoch in unify-after sp epoch fields values (unify-normalized sp carrier other st)
+      other -> mismatch sp a b st
     UIndexCall function args -> case b of UIndexCall other values -> if total-function-equal function other then unify-normalized sp args values st else mismatch sp a b st; other -> mismatch sp a b st
+    UIndexStructural function actuals args -> case b of
+      UIndexStructural other types values -> if structural-function-equal function other then unify-normalized sp args values (unify-normalized sp actuals types st) else mismatch sp a b st
+      other -> mismatch sp a b st
     UIndexPromote value -> case b of UIndexPromote other -> unify-normalized sp value other st; other -> mismatch sp a b st
     UIndexMath op left right -> case b of UIndexMath operation a1 a2 -> if same-tag op operation then let epoch = st.solve-epoch in unify-after sp epoch right a2 (unify-normalized sp left a1 st) else mismatch sp a b st; other -> mismatch sp a b st
     UPi id name domain row result -> unify-pi sp a (function-pi b) st
@@ -2339,6 +2454,8 @@ module Cinch.Type where
     UPropOrdered a -> case second of UPropOrdered b -> same-shape a b; other -> False
     UPropNotNaN a -> case second of UPropNotNaN b -> same-shape a b; other -> False
     UPropFinite a -> case second of UPropFinite b -> same-shape a b; other -> False
+    UPropPositive a -> case second of UPropPositive b -> same-shape a b; other -> False
+    UPropNonNegative a -> case second of UPropNonNegative b -> same-shape a b; other -> False
     UPropNonZeroPending a -> case second of UPropNonZeroPending b -> same-shape a b; other -> False
     URequire a b -> case second of URequire c d -> same-shape a c && same-shape b d; other -> False
     URefine id name carrier predicate -> case second of
@@ -2366,7 +2483,9 @@ module Cinch.Type where
     UIndexBorrowRead a -> case second of UIndexBorrowRead b -> same-shape a b; other -> False
     UIndexConstructor name arrow input -> (case second of UIndexConstructor other function value -> same-tag name other && same-shape arrow function && same-shape input value; other -> False)
     UIndexList element fields -> case second of UIndexList other values -> same-shape element other && same-shape fields values; other -> False
+    UIndexTuple element fields -> case second of UIndexTuple other values -> same-shape element other && same-shape fields values; other -> False
     UIndexCall function args -> case second of UIndexCall other values -> total-function-equal function other && same-shape args values; other -> False
+    UIndexStructural function actuals args -> case second of UIndexStructural other types values -> structural-function-equal function other && same-shape actuals types && same-shape args values; other -> False
     UIndexPromote a -> case second of UIndexPromote b -> same-shape a b; other -> False
     UIndexMath op a b -> case second of UIndexMath operation c d -> same-tag op operation && same-shape a c && same-shape b d; other -> False
     UPi id name domain row result -> case second of UPi key other input effects output -> same-pi first second; other -> False
@@ -2535,6 +2654,8 @@ module Cinch.Type where
     UPropOrdered body -> UPropOrdered (transform-type-nonempty mode pairs body)
     UPropNotNaN body -> UPropNotNaN (transform-type-nonempty mode pairs body)
     UPropFinite body -> UPropFinite (transform-type-nonempty mode pairs body)
+    UPropPositive body -> UPropPositive (transform-type-nonempty mode pairs body)
+    UPropNonNegative body -> UPropNonNegative (transform-type-nonempty mode pairs body)
     UPropNonZeroPending body -> normalize-pending-nonzero (transform-type-nonempty mode pairs body)
     URequire predicates body -> URequire (transform-type-nonempty mode pairs predicates) (transform-type-nonempty mode pairs body)
     URefine id name carrier predicate -> substitute-refinement mode pairs id name carrier predicate
@@ -2545,7 +2666,9 @@ module Cinch.Type where
     UIndexBorrowRead value -> UIndexBorrowRead (transform-type-nonempty mode pairs value)
     UIndexConstructor name arrow input -> UIndexConstructor name (transform-type-nonempty mode pairs arrow) (transform-type-nonempty mode pairs input)
     UIndexList element fields -> UIndexList (transform-type-nonempty mode pairs element) (transform-type-nonempty mode pairs fields)
+    UIndexTuple element fields -> UIndexTuple (transform-type-nonempty mode pairs element) (transform-type-nonempty mode pairs fields)
     UIndexCall function args -> UIndexCall function (transform-type-nonempty mode pairs args)
+    UIndexStructural function actuals args -> UIndexStructural function (transform-type-nonempty mode pairs actuals) (transform-type-nonempty mode pairs args)
     UIndexPromote value -> UIndexPromote (transform-type-nonempty mode pairs value)
     UIndexMath op left right -> make-index-math op (transform-type-nonempty mode pairs left) (transform-type-nonempty mode pairs right)
     UPi id name domain row result -> substitute-pi mode pairs id name domain row result
@@ -2627,9 +2750,9 @@ module Cinch.Type where
   instantiate-ordered rigid qs earlier st = case qs of
     [] -> ([], st)
     q : rest -> case st of
-      Store label next level cells errors numbers in-law depth fams proms epoch ->
+      Store label next level cells errors numbers in-law depth fams proms epoch origins ->
         let kind = case earlier of [] -> q.kind; other -> if kind-is-ground (q.kind) then q.kind else transform-kind ReplaceBound earlier (q.kind) in
-        let (ty, next-store) = if rigid then (URigid next (q.name) level kind, Store label (next + 1) level cells errors numbers in-law depth fams proms epoch) else fresh-meta kind st in
+        let (ty, next-store) = if rigid then (URigid next (q.name) level kind, Store label (next + 1) level cells errors numbers in-law depth fams proms epoch origins) else fresh-meta kind st in
         case instantiate-ordered rigid rest ((q.id, ty) : earlier) next-store of
           (pairs, final-store) -> ((q.id, ty) : pairs, final-store)
   instantiate :: Scheme -> Store -> (UType, Store)
@@ -3026,7 +3149,7 @@ module Cinch.Type where
   index-shape :: UType -> IndexTerm -> Bool
   index-shape carrier value = case value of
     ICharacter c -> same-shape carrier (UCon "Char" KType)
-    IInteger n -> integer-literal-valid carrier n
+    IInteger n -> number-literal-valid carrier n
     IAdd a b -> mathematical-carrier carrier && index-shape carrier a && index-shape carrier b
     ISubtract a b -> mathematical-carrier carrier && index-shape carrier a && index-shape carrier b && (not (natural-carrier carrier) || natural-subtraction-defined carrier a b)
     IMultiply a b -> mathematical-carrier carrier && index-shape carrier a && index-shape carrier b
@@ -3097,7 +3220,9 @@ module Cinch.Type where
       None -> None
     UIndexConstructor name arrow input -> ctor-arrow-result arrow
     UIndexList element fields -> Some (core-list-type element)
+    UIndexTuple carrier fields -> Some carrier
     UIndexCall function args -> Some (UCon (total-result function) KType)
+    UIndexStructural function actuals args -> structural-call-result function actuals
     UIndexPromote value -> Some (UCon "Int" KType)
     UIndexMath op left right -> index-carrier left
     UApp f x -> case type-kind f of KFun a b -> value-carrier b; other -> None
@@ -3203,6 +3328,18 @@ module Cinch.Type where
       UIndex b y -> if mathematical-carrier a && carrier-equal a b then UIndex a (normalize-index a (math-index op x y)) else UIndexMath op left right
       other -> UIndexMath op left right
     other -> UIndexMath op left right
+  -- Structural recursion defers scalar work to this same index normalizer.
+  -- Machine arithmetic and partial natural subtraction are not widened here.
+  structural-arithmetic-valid :: String -> UType -> Bool
+  structural-arithmetic-valid operation carrier = mathematical-carrier carrier && math-operation operation && not (same-tag operation "-" && natural-carrier carrier)
+  structural-arithmetic-result :: String -> UType -> UType -> UType -> Option UType
+  structural-arithmetic-result operation carrier left right =
+    if not (structural-arithmetic-valid operation carrier && typed-index-admissible left && typed-index-admissible right) then None else
+      case (typed-index-carrier left, typed-index-carrier right) of
+        (Some first, Some second) -> if not (carrier-equal carrier first && carrier-equal carrier second) then None else
+          let result = make-index-math operation left right in
+          if typed-index-admissible result then Some result else None
+        other -> None
   normalize-promoted-index :: UType -> UType
   normalize-promoted-index value = case value of
     UIndex carrier (IInteger n) -> if promotable-carrier carrier && integer-literal-valid carrier n then UIndex (UCon "Int" KType) (IInteger n) else UIndexPromote value
@@ -3232,7 +3369,9 @@ module Cinch.Type where
     UIndexBorrowRead input -> typed-index-admissible input
     UIndexConstructor name arrow input -> True
     UIndexList element fields -> True
+    UIndexTuple element fields -> True
     UIndexCall function args -> total-call-runtime-arguments args
+    UIndexStructural function actuals args -> total-call-runtime-arguments args
     UIndexPromote input -> typed-index-admissible input
     UIndexMath op left right -> typed-index-admissible left && typed-index-admissible right
     UApp f x -> (case typed-index-carrier value of Some carrier -> True; None -> False)
@@ -3311,6 +3450,8 @@ module Cinch.Type where
     UPropOrdered body -> if valid-type ty then validate-type-indices sp body (st) else add-error sp "ill-formed proposition or required type" st
     UPropNotNaN body -> if valid-type ty then validate-type-indices sp body (st) else add-error sp "ill-formed proposition or required type" st
     UPropFinite body -> if valid-type ty then validate-type-indices sp body (st) else add-error sp "ill-formed proposition or required type" st
+    UPropPositive body -> if valid-type ty then validate-type-indices sp body (st) else add-error sp "ill-formed proposition or required type" st
+    UPropNonNegative body -> if valid-type ty then validate-type-indices sp body (st) else add-error sp "ill-formed proposition or required type" st
     UPropNonZeroPending body -> if valid-type ty then validate-type-indices sp body (st) else add-error sp "ill-formed proposition or required type" st
     URequire predicates body -> if valid-type ty then validate-type-indices sp body (validate-type-indices sp predicates (st)) else add-error sp "ill-formed proposition or required type" st
     URefine id name carrier predicate -> if valid-type ty then validate-type-indices sp predicate (validate-type-indices sp carrier st) else add-error sp "ill-formed refinement type" st
@@ -3323,7 +3464,10 @@ module Cinch.Type where
     UIndexConstructor name arrow input -> if valid-type ty then validate-type-indices sp input (validate-type-indices sp arrow st) else add-error sp "ill-sorted constructor index" st
     UIndexList element fields -> if valid-type ty then validate-type-indices sp fields (validate-type-indices sp element st)
       else add-error sp "ill-sorted checked list index" st
+    UIndexTuple carrier fields -> if valid-type ty then validate-type-indices sp fields (validate-type-indices sp carrier st)
+      else add-error sp "ill-sorted checked tuple index" st
     UIndexCall function args -> if valid-type ty then validate-type-indices sp args st else add-error sp "ill-sorted checked total call" st
+    UIndexStructural function actuals args -> if valid-type ty then validate-type-indices sp args (validate-type-indices sp actuals st) else add-error sp "ill-sorted checked structural call" st
     UIndexPromote value -> if valid-type ty then validate-type-indices sp value st else add-error sp "ill-sorted integer index promotion" st
     UIndexMath op left right -> if valid-type ty then validate-type-indices sp right (validate-type-indices sp left st) else add-error sp "ill-sorted typed index arithmetic" st
     UPi id name domain row result -> validate-type-indices sp result (validate-type-indices sp row (validate-type-indices sp domain st))
@@ -3444,6 +3588,8 @@ module Cinch.Type where
     UPropOrdered body -> type-all-ids body
     UPropNotNaN body -> type-all-ids body
     UPropFinite body -> type-all-ids body
+    UPropPositive body -> type-all-ids body
+    UPropNonNegative body -> type-all-ids body
     UPropNonZeroPending body -> type-all-ids body
     URequire predicates body -> merge-ids (type-all-ids predicates) (type-all-ids body)
     URefine id name carrier predicate -> merge-ids [id] (merge-ids (type-all-ids carrier) (type-all-ids predicate))
@@ -3459,7 +3605,9 @@ module Cinch.Type where
     UIndexBorrowRead value -> type-all-ids value
     UIndexConstructor name arrow input -> merge-ids (type-all-ids arrow) (type-all-ids input)
     UIndexList element fields -> merge-ids (type-all-ids element) (type-all-ids fields)
+    UIndexTuple element fields -> merge-ids (type-all-ids element) (type-all-ids fields)
     UIndexCall function args -> type-all-ids args
+    UIndexStructural function actuals args -> type-all-ids actuals <> type-all-ids args
     UIndexPromote value -> type-all-ids value
     UIndexMath op left right -> merge-ids (type-all-ids left) (type-all-ids right)
     UIndex carrier value -> merge-ids (type-all-ids carrier) (index-all-ids value)
@@ -3505,6 +3653,8 @@ module Cinch.Type where
     UPropOrdered body -> type-free-bound body
     UPropNotNaN body -> type-free-bound body
     UPropFinite body -> type-free-bound body
+    UPropPositive body -> type-free-bound body
+    UPropNonNegative body -> type-free-bound body
     UPropNonZeroPending body -> type-free-bound body
     URequire predicates body -> merge-ids (type-free-bound predicates) (type-free-bound body)
     URefine id name carrier predicate -> merge-ids (type-free-bound carrier) (remove-id id (type-free-bound predicate))
@@ -3520,7 +3670,9 @@ module Cinch.Type where
     UIndexBorrowRead value -> type-free-bound value
     UIndexConstructor name arrow input -> merge-ids (type-free-bound arrow) (type-free-bound input)
     UIndexList element fields -> merge-ids (type-free-bound element) (type-free-bound fields)
+    UIndexTuple element fields -> merge-ids (type-free-bound element) (type-free-bound fields)
     UIndexCall function args -> type-free-bound args
+    UIndexStructural function actuals args -> type-free-bound actuals <> type-free-bound args
     UIndexPromote value -> type-free-bound value
     UIndexMath op left right -> merge-ids (type-free-bound left) (type-free-bound right)
     UIndex carrier value -> merge-ids (type-free-bound carrier) (index-free-bound value)
@@ -3605,15 +3757,15 @@ module Cinch.Type where
     other -> ty
   reserve-type-ids :: UType -> UType -> Store -> Store
   reserve-type-ids first second st = case st of
-    Store label next level cells errors numbers in-law depth fams proms epoch ->
+    Store label next level cells errors numbers in-law depth fams proms epoch origins ->
       let highest = largest-id (merge-ids (type-all-ids first) (type-all-ids second)) in
-      Store label (if next > highest then next else highest + 1) level cells errors numbers in-law depth fams proms epoch
+      Store label (if next > highest then next else highest + 1) level cells errors numbers in-law depth fams proms epoch origins
   cells-level :: CellStore -> Nat
   cells-level cells = case cells of
     EmptyCells -> 0
     CellRun size tree rest -> max-cell-level (cell-tree-level tree) (cells-level rest)
   pi-level :: Store -> Nat
-  pi-level st = case st of Store label next level cells errors numbers in-law depth fams proms epoch -> let highest = cells-level cells in (if level > highest then level else highest) + 1
+  pi-level st = case st of Store label next level cells errors numbers in-law depth fams proms epoch origins -> let highest = cells-level cells in (if level > highest then level else highest) + 1
   -- Two polytypes are equal when their binders agree in number and kind
   -- and their bodies unify over one shared set of rigid variables, opened
   -- one level deeper than every existing metavariable: `bind-other`'s
@@ -3724,6 +3876,8 @@ module Cinch.Type where
     UPropOrdered body -> type-pi-ids body
     UPropNotNaN body -> type-pi-ids body
     UPropFinite body -> type-pi-ids body
+    UPropPositive body -> type-pi-ids body
+    UPropNonNegative body -> type-pi-ids body
     UPropNonZeroPending body -> type-pi-ids body
     URequire predicates body -> merge-ids (type-pi-ids predicates) (type-pi-ids body)
     URefine id name carrier predicate -> merge-ids [id] (merge-ids (type-pi-ids carrier) (type-pi-ids predicate))
@@ -3740,7 +3894,9 @@ module Cinch.Type where
     UIndexBorrowRead value -> type-pi-ids value
     UIndexConstructor name arrow input -> merge-ids (type-pi-ids arrow) (type-pi-ids input)
     UIndexList element fields -> merge-ids (type-pi-ids element) (type-pi-ids fields)
+    UIndexTuple element fields -> merge-ids (type-pi-ids element) (type-pi-ids fields)
     UIndexCall function args -> type-pi-ids args
+    UIndexStructural function actuals args -> type-pi-ids actuals <> type-pi-ids args
     UIndexPromote value -> type-pi-ids value
     UIndexMath op left right -> merge-ids (type-pi-ids left) (type-pi-ids right)
     UIndex carrier value -> type-pi-ids carrier
@@ -3801,6 +3957,8 @@ module Cinch.Type where
     UPropOrdered body -> UPropOrdered (without-index-levels body)
     UPropNotNaN body -> UPropNotNaN (without-index-levels body)
     UPropFinite body -> UPropFinite (without-index-levels body)
+    UPropPositive body -> UPropPositive (without-index-levels body)
+    UPropNonNegative body -> UPropNonNegative (without-index-levels body)
     UPropNonZeroPending body -> UPropNonZeroPending (without-index-levels body)
     URequire predicates body -> URequire (without-index-levels predicates) (without-index-levels body)
     URefine id name carrier predicate -> URefine id name (without-index-levels carrier) (without-index-levels predicate)
@@ -3811,7 +3969,9 @@ module Cinch.Type where
     UIndexBorrowRead value -> UIndexBorrowRead (without-index-levels value)
     UIndexConstructor name arrow input -> UIndexConstructor name (without-index-levels arrow) (without-index-levels input)
     UIndexList element fields -> UIndexList (without-index-levels element) (without-index-levels fields)
+    UIndexTuple element fields -> UIndexTuple (without-index-levels element) (without-index-levels fields)
     UIndexCall function args -> UIndexCall function (without-index-levels args)
+    UIndexStructural function actuals args -> UIndexStructural function (without-index-levels actuals) (without-index-levels args)
     UIndexPromote value -> UIndexPromote (without-index-levels value)
     UIndexMath op left right -> UIndexMath op (without-index-levels left) (without-index-levels right)
     UPi id name domain row result -> UPi id name (without-index-levels domain) (without-index-levels row) (without-index-levels result)
@@ -3848,15 +4008,15 @@ module Cinch.Type where
     other -> term
 
   pending-number :: Span -> UType -> Int -> Store -> Store
-  pending-number sp ty value st = case st of Store label next level cells errors numbers in-law depth fams proms epoch -> Store label next level cells errors ((PendingNumber sp ty value) : numbers) in-law depth fams proms epoch
+  pending-number sp ty value st = case st of Store label next level cells errors numbers in-law depth fams proms epoch origins -> Store label next level cells errors ((PendingNumber sp ty value) : numbers) in-law depth fams proms epoch origins
   pending-float :: Span -> UType -> String -> Store -> Store
-  pending-float sp ty raw st = case st of Store label next level cells errors numbers in-law depth fams proms epoch -> Store label next level cells errors ((PendingFloat sp ty raw) : numbers) in-law depth fams proms epoch
+  pending-float sp ty raw st = case st of Store label next level cells errors numbers in-law depth fams proms epoch origins -> Store label next level cells errors ((PendingFloat sp ty raw) : numbers) in-law depth fams proms epoch origins
   -- Primitive equality may see a literal's still-unsolved carrier through
   -- a generic call or constructor. Check it after ordinary constraints and
   -- numeric defaulting; never invent an Eq dictionary or default a skolem.
   pending-comparison :: Span -> UType -> List String -> Store -> Store
   pending-comparison sp ty allowed st = case st of
-    Store label next level cells errors numbers in-law depth fams proms epoch -> Store label next level cells errors ((PendingComparison sp ty allowed) : numbers) in-law depth fams proms epoch
+    Store label next level cells errors numbers in-law depth fams proms epoch origins -> Store label next level cells errors ((PendingComparison sp ty allowed) : numbers) in-law depth fams proms epoch origins
   number-meta-ids :: List PendingNumber -> Store -> List Nat
   number-meta-ids checks st = case checks of
     [] -> []
@@ -3911,4 +4071,253 @@ module Cinch.Type where
   finish-numbers st = let checks = st.numbers in
     let floats = float-meta-ids checks st in
     let checked = check-number-checks floats checks st in
-    case checked of Store label next level cells errors numbers in-law depth fams proms epoch -> Store label next level cells errors [] in-law depth fams proms epoch
+    case checked of Store label next level cells errors numbers in-law depth fams proms epoch origins -> Store label next level cells errors [] in-law depth fams proms epoch origins
+
+  checked-structural-function :: StructuralFunction UType -> StructuralFunction Json
+  checked-structural-function function = map-structural-function carrier-tree function
+  structural-function-equal :: StructuralFunction Json -> StructuralFunction Json -> Bool
+  structural-function-equal first second = structural-identity first == structural-identity second
+    && structural-function-valid first && structural-function-valid second
+    && structural-alpha-document structural-alpha-carrier first == structural-alpha-document structural-alpha-carrier second
+  structural-json-equal :: Json -> Json -> Bool
+  structural-json-equal first second = case (read-carrier-tree first, read-carrier-tree second) of
+    (Some a, Some b) -> valid-type a && valid-type b && same-shape a b
+    other -> False
+  structural-list-type :: Json -> Json
+  structural-list-type document = case read-carrier-tree document of Some element -> carrier-tree (core-list-type element); None -> JNull
+  structural-list-element :: Json -> Option Json
+  structural-list-element document = case read-carrier-tree document of
+    Some ty -> case core-list-element ty of Some element -> Some (carrier-tree element); None -> None
+    None -> None
+  structural-tuple-fields :: Json -> Option (List Json)
+  structural-tuple-fields document = case read-carrier-tree document of
+    Some ty -> case core-tuple-fields ty of Some fields -> Some (map carrier-tree fields); None -> None
+    None -> None
+  structural-number-valid :: Json -> Int -> Bool
+  structural-number-valid document value = case read-carrier-tree document of Some ty -> valid-type ty && integer-literal-valid ty value; None -> False
+  structural-arithmetic-json-valid :: String -> Json -> Bool
+  structural-arithmetic-json-valid operation document = case read-carrier-tree document of Some carrier -> structural-arithmetic-valid operation carrier; None -> False
+  structural-substitution :: List (Nat, Json) -> Option (List (Nat, UType))
+  structural-substitution substitution = case substitution of
+    [] -> Some []
+    (id, document) : rest -> case (read-carrier-tree document, structural-substitution rest) of
+      (Some ty, Some more) -> if valid-type ty then Some ((id, ty) : more) else None
+      other -> None
+  structural-specialize :: List (Nat, Json) -> Json -> Json
+  structural-specialize substitution document = case (structural-substitution substitution, read-carrier-tree document) of
+    (Some types, Some ty) -> carrier-tree (substitute-rigid-types types ty)
+    other -> JNull
+  admit-structural-json :: String -> List Nat -> List Json -> Json -> List (StructuralClause Json) -> List (StructuralFunction Json) -> Option (StructuralFunction Json)
+  admit-structural-json name ids parameters result clauses dependencies = check-structural-function structural-json-equal structural-list-type structural-list-element structural-tuple-fields structural-number-valid structural-arithmetic-json-valid structural-specialize name ids parameters result clauses dependencies
+  read-checked-structural-function :: Json -> Option (StructuralFunction Json)
+  read-checked-structural-function document = read-structural-document (\value -> Some value) admit-structural-json document
+  structural-function-valid :: StructuralFunction Json -> Bool
+  structural-function-valid function = structural-dependency-graphs-valid (structural-dependencies function) &&
+    (case admit-structural-json (structural-identity function) (structural-type-parameters function)
+      (structural-parameters function) (structural-result function) (structural-clauses function) (structural-dependencies function) of
+      Some checked -> True
+      None -> False)
+  structural-dependency-graphs-valid :: List (StructuralFunction Json) -> Bool
+  structural-dependency-graphs-valid functions = case functions of [] -> True; first : rest -> structural-function-valid first && structural-dependency-graphs-valid rest
+  structural-actuals :: UType -> Option (List Json)
+  structural-actuals actuals = case actuals of
+    UEnd -> Some []
+    UArg first rest -> if not (carrier-type first) then None else case structural-actuals rest of Some more -> Some (carrier-tree first : more); None -> None
+    other -> None
+  structural-pairs :: List Nat -> List Json -> Option (List (Nat, Json))
+  structural-pairs ids actuals = case (ids, actuals) of
+    ([], []) -> Some []
+    (id : rest, value : more) -> case structural-pairs rest more of Some tail -> Some ((id, value) : tail); None -> None
+    other -> None
+  structural-call-result :: StructuralFunction Json -> UType -> Option UType
+  structural-call-result function actuals = case structural-actuals actuals of
+    Some types -> case structural-pairs (structural-type-parameters function) types of
+      Some substitution -> read-carrier-tree (structural-specialize substitution (structural-result function))
+      None -> None
+    None -> None
+  structural-arguments-valid :: List (Nat, Json) -> List Json -> UType -> Bool
+  structural-arguments-valid substitution domains args = case (domains, args) of
+    ([], UEnd) -> True
+    (domain : rest, UArg value more) -> typed-index-admissible value && (case typed-index-carrier value of
+      Some actual -> structural-json-equal (structural-specialize substitution domain) (carrier-tree actual)
+      None -> False) && structural-arguments-valid substitution rest more
+    other -> False
+  structural-call-valid :: StructuralFunction Json -> UType -> UType -> Bool
+  structural-call-valid function actuals args = if not (structural-function-valid function) then False else case structural-actuals actuals of
+    Some types -> case structural-pairs (structural-type-parameters function) types of
+      Some substitution -> structural-arguments-valid substitution (structural-parameters function) args
+      None -> False
+    None -> False
+  structural-value :: UType -> Option (StructuralValue Json)
+  structural-value term = case term of
+    UIndexTuple ty fields -> if not (typed-index-admissible term) then None else case structural-value-arguments fields of Some values -> Some (STupleValue (carrier-tree ty) (structural-values values)); None -> None
+    UIndexList element UEnd -> Some (SNilValue (carrier-tree element))
+    UIndexList element (UArg head tail) -> case (structural-value head, structural-value tail) of
+      (Some first, Some rest) -> Some (SConsValue (carrier-tree element) first rest)
+      other -> None
+    other -> case typed-index-carrier term of Some ty -> if typed-index-admissible term then Some (SAtom (carrier-tree ty) (carrier-tree term)) else None; None -> None
+  structural-value-arguments :: UType -> Option (List (StructuralValue Json))
+  structural-value-arguments args = case args of
+    UEnd -> Some []
+    UArg first rest -> case (structural-value first, structural-value-arguments rest) of (Some value, Some more) -> Some (value : more); other -> None
+    other -> None
+  structural-type-spine :: List Json -> Option UType
+  structural-type-spine types = case types of
+    [] -> Some UEnd
+    first : rest -> case (read-carrier-tree first, structural-type-spine rest) of (Some ty, Some more) -> Some (UArg ty more); other -> None
+  structural-find-dependency :: String -> StructuralFunction Json -> Option (StructuralFunction Json)
+  structural-find-dependency name function = if name == structural-identity function then Some function else structural-find-dependencies name (structural-dependencies function)
+  structural-find-dependencies :: String -> List (StructuralFunction Json) -> Option (StructuralFunction Json)
+  structural-find-dependencies name functions = case functions of
+    [] -> None
+    first : rest -> case structural-find-dependency name first of Some found -> Some found; None -> structural-find-dependencies name rest
+  structural-result-term :: StructuralFunction Json -> StructuralValue Json -> Option UType
+  structural-result-term function value = case value of
+    SAtom ty term -> read-carrier-tree term
+    SNumberValue ty number -> case read-carrier-tree ty of Some carrier -> Some (UIndex carrier (IInteger number)); None -> None
+    SArithmeticValue operation ty left right -> case (read-carrier-tree ty, structural-result-term function left, structural-result-term function right) of
+      (Some carrier, Some first, Some second) -> structural-arithmetic-result operation carrier first second
+      other -> None
+    SNilValue element -> case read-carrier-tree element of Some ty -> Some (UIndexList ty UEnd); None -> None
+    SConsValue element head tail -> case (read-carrier-tree element, structural-result-term function head, structural-result-term function tail) of
+      (Some ty, Some first, Some rest) -> Some (UIndexList ty (UArg first rest))
+      other -> None
+    STupleValue ty fields -> case (read-carrier-tree ty, structural-result-arguments function fields) of
+      (Some carrier, Some values) -> let term = UIndexTuple carrier values in if typed-index-admissible term then Some term else None
+      other -> None
+    SResidual name actuals arguments result -> case (structural-find-dependency name function, structural-type-spine actuals, structural-result-arguments function arguments) of
+      (Some callee, Some types, Some values) -> Some (UIndexStructural callee types values)
+      other -> None
+  structural-result-arguments :: StructuralFunction Json -> StructuralValues Json -> Option UType
+  structural-result-arguments function values = case values of
+    SValuesEnd -> Some UEnd
+    SValueArgument first rest -> case (structural-result-term function first, structural-result-arguments function rest) of
+      (Some term, Some more) -> Some (UArg term more)
+      other -> None
+  normalize-structural-call :: Nat -> StructuralFunction Json -> UType -> UType -> UType
+  normalize-structural-call fuel function actuals args =
+    let stuck = UIndexStructural function actuals args in
+    if fuel == 0 || not (structural-call-valid function actuals args) then stuck else
+      case (structural-actuals actuals, structural-value-arguments args) of
+        (Some types, Some values) -> case evaluate-structural structural-specialize (fuel - 1) function types values of
+          Some value -> case structural-result-term function value of Some term -> term; None -> stuck
+          None -> stuck
+        other -> stuck
+  structural-scheme-pairs :: List Nat -> List Quant -> Option (List (Nat, UType))
+  structural-scheme-pairs ids quants = case (ids, quants) of
+    ([], []) -> Some []
+    (id : rest, quant : more) -> if not (kind-equal (quant.kind) KType) then None else case structural-scheme-pairs rest more of
+      Some pairs -> Some ((id, UBound (quant.id) (quant.name) KType) : pairs)
+      None -> None
+    other -> None
+  structural-arrow :: UType -> UType
+  structural-arrow ty = case ty of
+    UFun domain result -> UFun domain (structural-arrow result)
+    UFunEff domain (URow UEnd) result -> UFun domain (structural-arrow result)
+    UPi id name domain (URow UEnd) result -> UFun domain (structural-arrow result)
+    URequire predicates body -> structural-arrow body
+    other -> ty
+  structural-template-arrow :: List Json -> Json -> Option UType
+  structural-template-arrow domains result = case domains of
+    [] -> read-carrier-tree result
+    first : rest -> case (read-carrier-tree first, structural-template-arrow rest result) of
+      (Some domain, Some codomain) -> Some (UFun domain codomain)
+      other -> None
+  structural-scheme-matches :: Scheme -> StructuralFunction Json -> Bool
+  structural-scheme-matches sc function = if not (structural-function-valid function) then False else case scheme-requirements sc of
+    [] -> case (structural-scheme-pairs (structural-type-parameters function) (scheme-params sc),
+                structural-template-arrow (structural-parameters function) (structural-result function)) of
+      (Some pairs, Some template) -> same-shape (structural-arrow (scheme-body sc)) (substitute-rigid-types pairs template)
+      other -> False
+    other -> False
+  structural-alpha-slot :: Nat -> Nat -> List Nat -> Option Nat
+  structural-alpha-slot wanted slot ids = case ids of
+    [] -> None
+    first : rest -> if first == wanted then Some slot else structural-alpha-slot wanted (slot + 1) rest
+  structural-alpha-carrier :: List Nat -> Json -> Json
+  structural-alpha-carrier ids document = case document of
+    JArr (JStr tag) (JArr (JNum id) (JArr (JStr name) (JArr (JNum level) (JArr (JStr kind) JArrEnd)))) ->
+      if tag == "rigid" && kind == "Type" && id >= 0 then
+        (case structural-alpha-slot (nat-from-int id) 0 ids of
+          -- A comparison-only tag cannot collide with any serialized UType.
+          Some slot -> tree "structural-type-slot" [JNum (nat-to-int slot)]
+          None -> document)
+      else structural-alpha-carrier-children ids document
+    JArr (JStr tag) (JArr graph (JArr actuals (JArr args JArrEnd))) ->
+      if tag == "index-structural-call" then
+        (case read-checked-structural-function graph of
+          Some function -> tree tag [structural-alpha-document structural-alpha-carrier function,
+            structural-alpha-carrier ids actuals, structural-alpha-carrier ids args]
+          None -> document)
+      else structural-alpha-carrier-children ids document
+    other -> structural-alpha-carrier-children ids document
+  structural-alpha-carrier-children :: List Nat -> Json -> Json
+  structural-alpha-carrier-children ids document = case document of
+    JArr first rest -> JArr (structural-alpha-carrier ids first) (structural-alpha-carrier ids rest)
+    JObj name value rest -> JObj name (structural-alpha-carrier ids value) (structural-alpha-carrier ids rest)
+    other -> document
+
+  -- Reduction requires a declaration-owned authority supplied by the caller.
+  -- Ordinary unification leaves graph-bearing terms opaque, including graphs
+  -- decoded from interfaces; decoding alone never grants an equation.
+  reduce-structural-type :: (StructuralFunction Json -> Bool) -> UType -> UType
+  reduce-structural-type authorized ty = case map-type-immediate (reduce-structural-type authorized) ty of
+    UIndexStructural function actuals arguments -> if authorized function then normalize-structural-call 256 function actuals arguments else UIndexStructural function actuals arguments
+    rebuilt -> rebuilt
+
+  map-type-immediate :: (UType -> UType) -> UType -> UType
+  map-type-immediate f ty = case ty of
+    UCompare relation a b -> UCompare relation (f a) (f b)
+    UPropAnd a b -> UPropAnd (f a) (f b)
+    UPropOr a b -> UPropOr (f a) (f b)
+    UPropNot a -> UPropNot (f a)
+    UPropNonZero a -> UPropNonZero (f a)
+    UPropNonZeroPending a -> UPropNonZeroPending (f a)
+    UPropNotNull a -> UPropNotNull (f a)
+    UPropAscii a -> UPropAscii (f a)
+    UPropOrdered a -> UPropOrdered (f a)
+    UPropNotNaN a -> UPropNotNaN (f a)
+    UPropFinite a -> UPropFinite (f a)
+    URequire predicates body -> URequire (f predicates) (f body)
+    URefine id name carrier predicate -> URefine id name (f carrier) (f predicate)
+    URefineFormer name ids body -> URefineFormer name ids (f body)
+    UIndex carrier value -> UIndex (f carrier) value
+    UIndexForget value -> UIndexForget (f value)
+    UIndexByteLength value -> UIndexByteLength (f value)
+    UIndexMeasure measure value -> UIndexMeasure measure (f value)
+    UIndexStringLength value -> UIndexStringLength (f value)
+    UIndexBorrowRead value -> UIndexBorrowRead (f value)
+    UIndexConstructor name arrow value -> UIndexConstructor name (f arrow) (f value)
+    UIndexList element fields -> UIndexList (f element) (f fields)
+    UIndexTuple element fields -> UIndexTuple (f element) (f fields)
+    UIndexCall function arguments -> UIndexCall function (f arguments)
+    UIndexStructural function actuals arguments -> UIndexStructural function (f actuals) (f arguments)
+    UIndexPromote value -> UIndexPromote (f value)
+    UIndexMath operation a b -> UIndexMath operation (f a) (f b)
+    UPi id name domain row result -> UPi id name (f domain) (f row) (f result)
+    UApp a b -> UApp (f a) (f b)
+    UFun a b -> UFun (f a) (f b)
+    UFunEff a row b -> UFunEff (f a) (f row) (f b)
+    UUsageArrow usage arrow -> UUsageArrow usage (f arrow)
+    UProofFun a row b -> UProofFun (f a) (f row) (f b)
+    URow labels -> URow (f labels)
+    URowJoin a b -> URowJoin (f a) (f b)
+    UTuple fields -> UTuple (f fields)
+    USigma id name domain body -> USigma id name (f domain) (f body)
+    UForall quants body -> UForall (map-type-quants f quants) (f body)
+    UQual requirements body -> UQual (map-uquals f requirements) (f body)
+    UArg first rest -> UArg (f first) (f rest)
+    UCon name kind -> if kind-is-ground kind then ty else UCon name (map-type-kind f kind)
+    UBound id name kind -> if kind-is-ground kind then ty else UBound id name (map-type-kind f kind)
+    URigid id name level kind -> if kind-is-ground kind then ty else URigid id name level (map-type-kind f kind)
+    UMeta id kind -> if kind-is-ground kind then ty else UMeta id (map-type-kind f kind)
+    other -> ty
+  map-type-kind :: (UType -> UType) -> Kind -> Kind
+  map-type-kind f kind = case kind of
+    KValue carrier -> KValue (f carrier)
+    KFun first rest -> if kind-is-ground kind then kind else KFun (map-type-kind f first) (map-type-kind f rest)
+    other -> kind
+  map-type-quants :: (UType -> UType) -> Quants -> Quants
+  map-type-quants f quants = case quants of
+    QEnd -> QEnd
+    QCons (Quant id name kind only) rest -> QCons (Quant id name (map-type-kind f kind) only) (map-type-quants f rest)

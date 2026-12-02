@@ -63,7 +63,7 @@ The user asked for a pass using the copy-editing skill's seven sweeps (clarity, 
 
 ## Runnables (2026-11-02)
 
-The browser build of the compiler is coming. Until it lands, the `average-report.cinch` window is a placeholder runnable: its Run key plays back output recorded from the real compiler by `scripts/record-examples.py`, line by line. When the browser build registers `window.cinch = { run(file, source) }`, the same key calls it with no page change. The next step is to make the code editable once the engine exists, and to give other code windows on the page the same treatment.
+The browser build of the compiler is coming. Until it lands, the `average-report.cinch` window is a placeholder runnable: its Run key plays back output recorded from the real compiler by `scripts/record-examples.mjs`, line by line. When the browser build registers `window.cinch = { run(file, source) }`, the same key calls it with no page change. The next step is to make the code editable once the engine exists, and to give other code windows on the page the same treatment.
 
 ## Positioning against Lean (2026-11-02)
 

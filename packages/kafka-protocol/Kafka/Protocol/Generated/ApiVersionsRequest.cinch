@@ -1,0 +1,87 @@
+-- | Auto-generated Kafka wire protocol module: ApiVersionsRequest.
+-- API key: 18 | Valid versions: 0-6 | Flexible versions: 3+
+module Kafka.Protocol.Generated.ApiVersionsRequest where
+
+  import Data.Bool
+  import Data.Bytes
+  import Data.BytesBuilder
+  import Data.Core
+  import Data.List
+  import Data.Machine
+  import Data.Option
+  import Data.Result
+  import Data.String
+  import Data.Uuid
+  import Kafka.Protocol.Primitives
+  import Kafka.Protocol.Wire
+  import Kafka.Protocol.Wire.Primitives
+  import Kafka.Protocol.Message
+
+  export ApiVersionsRequest, default-api-versions-request, put-api-versions-request, get-api-versions-request, encode-api-versions-request, decode-api-versions-request
+  export api-versions-request-meta, api-versions-request-min-version, api-versions-request-max-version
+
+  record ApiVersionsRequest where
+    client-software-name :: KafkaString
+    client-software-version :: KafkaString
+    cluster-id :: KafkaString
+    node-id :: I32
+
+  default-api-versions-request :: ApiVersionsRequest
+  default-api-versions-request = ApiVersionsRequest { client-software-name = mk-kafka-string "", client-software-version = mk-kafka-string "", cluster-id = null-kafka-string, node-id = -1 }
+
+  put-api-versions-request :: I16 -> BytesBuilder %1 -> ApiVersionsRequest -> BytesBuilder
+  put-api-versions-request ver bb0 msg =
+    let bb1 = if ge-i16 ver 3 then (put-versioned-string ver 3) bb0 msg.client-software-name else bb0 in
+    let bb2 = if ge-i16 ver 3 then (put-versioned-string ver 3) bb1 msg.client-software-version else bb1 in
+    let bb3 = if ge-i16 ver 5 then (put-versioned-string ver 3) bb2 msg.cluster-id else bb2 in
+    let bb4 = if ge-i16 ver 5 then put-i32-be bb3 msg.node-id else bb3 in
+    if ge-i16 ver 3 then put-empty-tagged-fields bb4 else bb4
+
+  get-api-versions-request :: I16 -> Bytes -> I64 -> I64 -> Result WireError (ApiVersionsRequest, I64)
+  get-api-versions-request ver buf p0 end =
+    case (if ge-i16 ver 3 then get-versioned-string ver 3 buf p0 end else Ok (mk-kafka-string "", p0)) of
+      Err e -> Err e
+      Ok (v0, p1) ->
+        case (if ge-i16 ver 3 then get-versioned-string ver 3 buf p1 end else Ok (mk-kafka-string "", p1)) of
+          Err e -> Err e
+          Ok (v1, p2) ->
+            case (if ge-i16 ver 5 then get-versioned-string ver 3 buf p2 end else Ok (null-kafka-string, p2)) of
+              Err e -> Err e
+              Ok (v2, p3) ->
+                case (if ge-i16 ver 5 then get-i32-be buf p3 end else Ok (-1, p3)) of
+                  Err e -> Err e
+                  Ok (v3, p4) ->
+                    case (if ge-i16 ver 3 then skip-tagged-fields buf p4 end else Ok p4) of
+                      Err e -> Err e
+                      Ok p-tags ->
+                        Ok (ApiVersionsRequest { client-software-name = v0, client-software-version = v1, cluster-id = v2, node-id = v3 }, p-tags)
+
+  api-versions-request-min-version :: I16
+  api-versions-request-min-version = 0
+
+  api-versions-request-max-version :: I16
+  api-versions-request-max-version = 6
+
+  api-versions-request-meta :: MessageMeta
+  api-versions-request-meta = MessageMeta { api-key = 18, min-version = 0, max-version = 6, flexible-version = Some 3 }
+
+  encode-api-versions-request :: I16 -> ApiVersionsRequest -> Result WireError Bytes
+  encode-api-versions-request ver msg =
+    if ge-i16 ver 0 && le-i16 ver 6 then
+      Ok (run-wire-put-with (put-api-versions-request ver) msg)
+    else
+      Err (WireUnsupportedVersion "ApiVersionsRequest" ver)
+
+  decode-api-versions-request :: I16 -> Bytes -> Result WireError ApiVersionsRequest
+  decode-api-versions-request ver buf =
+    if ge-i16 ver 0 && le-i16 ver 6 then
+      run-wire-get (get-api-versions-request ver) buf
+    else
+      Err (WireUnsupportedVersion "ApiVersionsRequest" ver)
+
+  implicit instance KafkaMessage_ApiVersionsRequest :: KafkaMessage ApiVersionsRequest where
+    message-meta _ = api-versions-request-meta
+
+  implicit instance WireCodec_ApiVersionsRequest :: WireCodec ApiVersionsRequest where
+    wire-encode ver msg = encode-api-versions-request ver msg
+    wire-decode ver buf = decode-api-versions-request ver buf

@@ -1,0 +1,523 @@
+-- | Apache Kafka RecordBatch v2 (magic = 2) framing, CRC-32C verification,
+-- transparent compression/decompression, and transactional control batches.
+module Kafka.Protocol.RecordBatch where
+
+  import Data.Bool
+  import Data.Bytes
+  import Data.BytesBuilder
+  import Data.Core
+  import Data.List
+  import Data.Machine
+  import Data.Nat
+  import Data.Option
+  import Data.Result
+  import Data.String
+  import Relation.Eq
+  import Kafka.Protocol.Wire
+  import Kafka.Protocol.Crc32c
+  import Kafka.Protocol.Compression
+
+  export magic-v2, no-producer-id, no-producer-epoch, no-sequence
+  export no-partition-leader-epoch, no-timestamp, record-batch-overhead
+  export TimestampType, CreateTime, LogAppendTime
+  export Attributes, default-attributes, encode-attributes, decode-attributes
+  export RecordHeader, Record, mk-record, RecordBatch, mk-record-batch, mk-simple-batch
+  export ControlRecordType, ControlAbort, ControlCommit, ControlUnknown
+  export decode-control-record-type, encode-control-record-key
+  export BatchError, BatchWireError, BatchCompressionError, BatchInvalidMagic
+  export BatchCrcMismatch, BatchTruncated, batch-error-message
+  export encode-record, decode-record, encode-records, decode-records
+  export encode-record-batch, decode-record-batch, decode-record-batches
+
+  -- ---------------------------------------------------------------------------
+  -- Constants
+  -- ---------------------------------------------------------------------------
+
+  magic-v2 :: I8
+  magic-v2 = 2
+
+  no-producer-id :: I64
+  no-producer-id = -1
+
+  no-producer-epoch :: I16
+  no-producer-epoch = -1
+
+  no-sequence :: I32
+  no-sequence = -1
+
+  no-partition-leader-epoch :: I32
+  no-partition-leader-epoch = -1
+
+  no-timestamp :: I64
+  no-timestamp = -1
+
+  record-batch-overhead :: I64
+  record-batch-overhead = 61
+
+  -- ---------------------------------------------------------------------------
+  -- Types
+  -- ---------------------------------------------------------------------------
+
+  data TimestampType where
+    CreateTime :: TimestampType
+    LogAppendTime :: TimestampType
+
+  implicit instance Eq_TimestampType :: Eq TimestampType where
+    (==) a b = case a of
+      CreateTime -> case b of CreateTime -> True; LogAppendTime -> False
+      LogAppendTime -> case b of CreateTime -> False; LogAppendTime -> True
+    (/=) a b = not (a == b)
+
+  record Attributes where
+    compression :: CompressionCodec
+    timestamp-type :: TimestampType
+    is-transactional :: Bool
+    is-control :: Bool
+    has-delete-horizon :: Bool
+
+  default-attributes :: Attributes
+  default-attributes = Attributes {
+    compression = NoCompression,
+    timestamp-type = CreateTime,
+    is-transactional = False,
+    is-control = False,
+    has-delete-horizon = False
+  }
+
+  encode-attributes :: Attributes -> I16
+  encode-attributes a =
+    let cbits = bit-and-i16 (i8-to-i16 (codec-id a.compression)) 7 in
+    let tbit = case a.timestamp-type of LogAppendTime -> (8 :: I16); CreateTime -> 0 in
+    let txbit = if a.is-transactional then (16 :: I16) else 0 in
+    let ctlbit = if a.is-control then (32 :: I16) else 0 in
+    let dhbit = if a.has-delete-horizon then (64 :: I16) else 0 in
+    bit-or-i16 (bit-or-i16 (bit-or-i16 cbits tbit) (bit-or-i16 txbit ctlbit)) dhbit
+
+  decode-attributes :: I16 -> Result CompressionError Attributes
+  decode-attributes raw =
+    let cid = wrapping-i16-to-i8 (bit-and-i16 raw 7) in
+    case codec-from-id cid of
+      Err e -> Err e
+      Ok codec ->
+        let ttype = if ne-i16 (bit-and-i16 raw 8) 0 then LogAppendTime else CreateTime in
+        let is-tx = ne-i16 (bit-and-i16 raw 16) 0 in
+        let is-ctl = ne-i16 (bit-and-i16 raw 32) 0 in
+        let has-dh = ne-i16 (bit-and-i16 raw 64) 0 in
+        Ok (Attributes {
+          compression = codec,
+          timestamp-type = ttype,
+          is-transactional = is-tx,
+          is-control = is-ctl,
+          has-delete-horizon = has-dh
+        })
+
+  record RecordHeader where
+    key :: String
+    val :: Option Bytes
+
+  record Record where
+    timestamp-delta :: I64
+    offset-delta :: I32
+    key :: Option Bytes
+    val :: Option Bytes
+    headers :: List RecordHeader
+
+  mk-record :: I64 -> I32 -> Option Bytes -> Option Bytes -> List RecordHeader -> Record
+  mk-record ts-delta off-delta k v hdrs =
+    Record { timestamp-delta = ts-delta, offset-delta = off-delta, key = k, val = v, headers = hdrs }
+
+  record RecordBatch where
+    base-offset :: I64
+    partition-leader-epoch :: I32
+    attributes :: Attributes
+    last-offset-delta :: I32
+    base-timestamp :: I64
+    max-timestamp :: I64
+    producer-id :: I64
+    producer-epoch :: I16
+    base-sequence :: I32
+    records :: List Record
+
+  data ControlRecordType where
+    ControlAbort :: ControlRecordType
+    ControlCommit :: ControlRecordType
+    ControlUnknown :: I16 -> ControlRecordType
+
+  decode-control-record-type :: Bytes -> Result WireError ControlRecordType
+  decode-control-record-type key-bytes =
+    case get-i16-be key-bytes 0 (bytes-len-i64 key-bytes) of
+      Err e -> Err e
+      Ok (_, p1) -> case get-i16-be key-bytes p1 (bytes-len-i64 key-bytes) of
+        Err e -> Err e
+        Ok (ctype, _) ->
+          if eq-i16 ctype 0 then Ok ControlAbort
+          else if eq-i16 ctype 1 then Ok ControlCommit
+          else Ok (ControlUnknown ctype)
+
+  encode-control-record-key :: ControlRecordType -> Bytes
+  encode-control-record-key ctype =
+    let code = (case ctype of
+      ControlAbort -> (0 :: I16)
+      ControlCommit -> 1
+      ControlUnknown c -> c) in
+    run-wire-put (\bb -> put-i16-be (put-i16-be bb 0) code)
+
+  data BatchError where
+    BatchWireError :: WireError -> BatchError
+    BatchCompressionError :: CompressionError -> BatchError
+    BatchInvalidMagic :: I8 -> BatchError
+    BatchCrcMismatch :: U32 -> U32 -> BatchError
+    BatchTruncated :: String -> BatchError
+
+  batch-error-message :: BatchError -> String
+  batch-error-message err = case err of
+    BatchWireError we -> wire-error-message we
+    BatchCompressionError ce -> compression-error-message ce
+    BatchInvalidMagic m -> string-concat "unsupported record batch magic byte: " (string-from-i64 (i8-to-i64 m))
+    BatchCrcMismatch _ _ -> "record batch CRC-32C checksum mismatch"
+    BatchTruncated msg -> string-concat "truncated record batch: " msg
+
+  -- ---------------------------------------------------------------------------
+  -- Batch constructors
+  -- ---------------------------------------------------------------------------
+
+  list-len-i32 :: forall a. List a -> I32 -> I32
+  list-len-i32 xs acc = case xs of
+    Nil -> acc
+    Cons _ rest -> list-len-i32 rest (wrapping-add-i32 acc 1)
+
+  max-ts-loop :: I64 -> I64 -> List Record -> I64
+  max-ts-loop base best xs = case xs of
+    Nil -> best
+    Cons r rest ->
+      let ts = wrapping-add-i64 base r.timestamp-delta in
+      let next = if gt-i64 ts best then ts else best in
+      max-ts-loop base next rest
+
+  mk-record-batch :: I64 -> I32 -> Attributes -> I64 -> I64 -> I16 -> I32 -> List Record -> RecordBatch
+  mk-record-batch base-off leader-epoch attrs base-ts pid pepoch bseq recs =
+    let cnt = list-len-i32 recs 0 in
+    let last-delta = if gt-i32 cnt 0 then wrapping-sub-i32 cnt 1 else 0 in
+    let max-ts = max-ts-loop base-ts base-ts recs in
+    RecordBatch {
+      base-offset = base-off,
+      partition-leader-epoch = leader-epoch,
+      attributes = attrs,
+      last-offset-delta = last-delta,
+      base-timestamp = base-ts,
+      max-timestamp = max-ts,
+      producer-id = pid,
+      producer-epoch = pepoch,
+      base-sequence = bseq,
+      records = recs
+    }
+
+  mk-simple-batch :: I64 -> I64 -> List Record -> RecordBatch
+  mk-simple-batch base-off base-ts recs =
+    mk-record-batch base-off no-partition-leader-epoch default-attributes base-ts no-producer-id no-producer-epoch no-sequence recs
+
+  -- ---------------------------------------------------------------------------
+  -- Record encoding / decoding (ZigZag varint format)
+  -- ---------------------------------------------------------------------------
+
+  put-record-header :: BytesBuilder %1 -> RecordHeader -> BytesBuilder
+  put-record-header bb h =
+    let kbytes = string-to-bytes h.key in
+    let bb1 = put-varint bb (wrapping-i64-to-i32 (bytes-len-i64 kbytes)) in
+    let bb2 = put-raw-bytes bb1 kbytes in
+    case h.val of
+      None -> put-varint bb2 -1
+      Some v ->
+        let bb3 = put-varint bb2 (wrapping-i64-to-i32 (bytes-len-i64 v)) in
+        put-raw-bytes bb3 v
+
+  put-record-headers :: BytesBuilder %1 -> List RecordHeader -> BytesBuilder
+  put-record-headers bb xs = case xs of
+    Nil -> bb
+    Cons h rest -> put-record-headers (put-record-header bb h) rest
+
+  encode-record-body :: Record -> Bytes
+  encode-record-body r =
+    run-wire-put (\bb0 ->
+      let bb1 = put-i8 bb0 0 in -- record attributes (unused in v2)
+      let bb2 = put-varlong bb1 r.timestamp-delta in
+      let bb3 = put-varint bb2 r.offset-delta in
+      let bb4 = (case r.key of
+        None -> put-varint bb3 -1
+        Some kb -> put-raw-bytes (put-varint bb3 (wrapping-i64-to-i32 (bytes-len-i64 kb))) kb) in
+      let bb5 = (case r.val of
+        None -> put-varint bb4 -1
+        Some vb -> put-raw-bytes (put-varint bb4 (wrapping-i64-to-i32 (bytes-len-i64 vb))) vb) in
+      let bb6 = put-varint bb5 (list-len-i32 r.headers 0) in
+      put-record-headers bb6 r.headers
+    )
+
+  encode-record :: BytesBuilder %1 -> Record -> BytesBuilder
+  encode-record bb r =
+    let body = encode-record-body r in
+    let bb1 = put-varint bb (wrapping-i64-to-i32 (bytes-len-i64 body)) in
+    put-raw-bytes bb1 body
+
+  encode-records-loop :: BytesBuilder %1 -> List Record -> BytesBuilder
+  encode-records-loop bb xs = case xs of
+    Nil -> bb
+    Cons r rest -> encode-records-loop (encode-record bb r) rest
+
+  encode-records :: List Record -> Bytes
+  encode-records xs = run-wire-put (\bb -> encode-records-loop bb xs)
+
+  decode-record-headers-rev :: Bytes -> I64 -> I64 -> I32 -> List RecordHeader -> Result WireError (List RecordHeader, I64)
+  decode-record-headers-rev buf pos end rem acc =
+    if le-i32 rem 0 then Ok (reverse acc, pos)
+    else
+      case get-varint buf pos end of
+        Err e -> Err e
+        Ok (klen, p1) ->
+          if lt-i32 klen 0 then Err (WireInvalidLength "negative record header key length")
+          else
+            case get-raw-bytes buf p1 end (i32-to-i64 klen) of
+              Err e -> Err e
+              Ok (kraw, p2) ->
+                case string-from-bytes kraw of
+                  None -> Err (WireInvalidUtf8 "record header key")
+                  Some kstr ->
+                    case get-varint buf p2 end of
+                      Err e -> Err e
+                      Ok (vlen, p3) ->
+                        if lt-i32 vlen 0 then
+                          let hdr = RecordHeader { key = kstr, val = None } in
+                          decode-record-headers-rev buf p3 end (wrapping-sub-i32 rem 1) (Cons hdr acc)
+                        else
+                          case get-raw-bytes buf p3 end (i32-to-i64 vlen) of
+                            Err e -> Err e
+                            Ok (vraw, p4) ->
+                              let hdr = RecordHeader { key = kstr, val = Some vraw } in
+                              decode-record-headers-rev buf p4 end (wrapping-sub-i32 rem 1) (Cons hdr acc)
+
+  decode-record :: Bytes -> I64 -> I64 -> Result WireError (Record, I64)
+  decode-record buf pos end =
+    case get-varint buf pos end of
+      Err e -> Err e
+      Ok (rec-len, p1) ->
+        if lt-i32 rec-len 0 then Err (WireInvalidLength "negative record length")
+        else
+          let rec-end = wrapping-add-i64 p1 (i32-to-i64 rec-len) in
+          if gt-i64 rec-end end then Err (WireUnexpectedEof "record body")
+          else
+            case get-i8 buf p1 rec-end of
+              Err e -> Err e
+              Ok (_, p2) -> -- record attributes
+                case get-varlong buf p2 rec-end of
+                  Err e -> Err e
+                  Ok (ts-delta, p3) ->
+                    case get-varint buf p3 rec-end of
+                      Err e -> Err e
+                      Ok (off-delta, p4) ->
+                        case get-varint buf p4 rec-end of
+                          Err e -> Err e
+                          Ok (klen, p5) ->
+                            let k-res = (
+                              if lt-i32 klen 0 then Ok (None, p5)
+                              else case get-raw-bytes buf p5 rec-end (i32-to-i64 klen) of
+                                Err e -> Err e
+                                Ok (kb, pk) -> Ok (Some kb, pk)
+                            ) in
+                            case k-res of
+                              Err e -> Err e
+                              Ok (kopt, p6) ->
+                                case get-varint buf p6 rec-end of
+                                  Err e -> Err e
+                                  Ok (vlen, p7) ->
+                                    let v-res = (
+                                      if lt-i32 vlen 0 then Ok (None, p7)
+                                      else case get-raw-bytes buf p7 rec-end (i32-to-i64 vlen) of
+                                        Err e -> Err e
+                                        Ok (vb, pv) -> Ok (Some vb, pv)
+                                    ) in
+                                    case v-res of
+                                      Err e -> Err e
+                                      Ok (vopt, p8) ->
+                                        case get-varint buf p8 rec-end of
+                                          Err e -> Err e
+                                          Ok (hcount, p9) ->
+                                            case decode-record-headers-rev buf p9 rec-end hcount Nil of
+                                              Err e -> Err e
+                                              Ok (hdrs, _) ->
+                                                Ok (Record {
+                                                  timestamp-delta = ts-delta,
+                                                  offset-delta = off-delta,
+                                                  key = kopt,
+                                                  val = vopt,
+                                                  headers = hdrs
+                                                }, rec-end)
+
+  decode-records-rev :: Bytes -> I64 -> I64 -> I32 -> List Record -> Result WireError (List Record)
+  decode-records-rev buf pos end rem acc =
+    if le-i32 rem 0 then Ok (reverse acc)
+    else
+      case decode-record buf pos end of
+        Err e -> Err e
+        Ok (r, next) -> decode-records-rev buf next end (wrapping-sub-i32 rem 1) (Cons r acc)
+
+  decode-records :: Bytes -> I32 -> Result WireError (List Record)
+  decode-records buf count = decode-records-rev buf 0 (bytes-len-i64 buf) count Nil
+
+  -- ---------------------------------------------------------------------------
+  -- RecordBatch v2 encoding & decoding
+  -- ---------------------------------------------------------------------------
+
+  put-crc-body :: RecordBatch -> I32 -> Bytes -> BytesBuilder %1 -> BytesBuilder
+  put-crc-body batch rec-count payload bb0 =
+    let bb1 = put-i16-be bb0 (encode-attributes batch.attributes) in
+    let bb2 = put-i32-be bb1 batch.last-offset-delta in
+    let bb3 = put-i64-be bb2 batch.base-timestamp in
+    let bb4 = put-i64-be bb3 batch.max-timestamp in
+    let bb5 = put-i64-be bb4 batch.producer-id in
+    let bb6 = put-i16-be bb5 batch.producer-epoch in
+    let bb7 = put-i32-be bb6 batch.base-sequence in
+    let bb8 = put-i32-be bb7 rec-count in
+    put-raw-bytes bb8 payload
+
+  put-batch-frame :: RecordBatch -> I32 -> U32 -> Bytes -> BytesBuilder %1 -> BytesBuilder
+  put-batch-frame batch batch-len checksum crc-body bb0 =
+    let bb1 = put-i64-be bb0 batch.base-offset in
+    let bb2 = put-i32-be bb1 batch-len in
+    let bb3 = put-i32-be bb2 batch.partition-leader-epoch in
+    let bb4 = put-i8 bb3 magic-v2 in
+    let bb5 = put-u32-be bb4 checksum in
+    put-raw-bytes bb5 crc-body
+
+  encode-record-batch :: RecordBatch -> Result BatchError Bytes
+  encode-record-batch batch =
+    let raw-recs = encode-records batch.records in
+    case compress batch.attributes.compression raw-recs of
+      Err ce -> Err (BatchCompressionError ce)
+      Ok payload ->
+        let rec-count = list-len-i32 batch.records 0 in
+        let crc-body = run-wire-put (put-crc-body batch rec-count payload) in
+        let checksum = crc32c crc-body in
+        let batch-len = wrapping-add-i32 9 (wrapping-i64-to-i32 (bytes-len-i64 crc-body)) in
+        let frame = run-wire-put (put-batch-frame batch batch-len checksum crc-body) in
+        Ok frame
+
+  decode-record-batch-at :: Bytes -> I64 -> I64 -> Result BatchError (RecordBatch, I64)
+  decode-record-batch-at buf pos end =
+    if lt-i64 (wrapping-sub-i64 end pos) record-batch-overhead then
+      Err (BatchTruncated "record batch header shorter than 61 bytes")
+    else
+      case get-i64-be buf pos end of
+        Err e -> Err (BatchWireError e)
+        Ok (base-off, p1) ->
+          case get-i32-be buf p1 end of
+            Err e -> Err (BatchWireError e)
+            Ok (batch-len32, p2) ->
+              let batch-len = i32-to-i64 batch-len32 in
+              if lt-i64 batch-len 49 then
+                Err (BatchTruncated "record batch length smaller than minimum 49 bytes")
+              else
+                let batch-end = wrapping-add-i64 p2 batch-len in
+                if gt-i64 batch-end end then
+                  Err (BatchTruncated "record batch payload truncated")
+                else
+                  case get-i32-be buf p2 batch-end of
+                    Err e -> Err (BatchWireError e)
+                    Ok (leader-epoch, p3) ->
+                      case get-i8 buf p3 batch-end of
+                        Err e -> Err (BatchWireError e)
+                        Ok (magic, p4) ->
+                          if ne-i8 magic magic-v2 then Err (BatchInvalidMagic magic)
+                          else
+                            case get-u32-be buf p4 batch-end of
+                              Err e -> Err (BatchWireError e)
+                              Ok (expected-crc, p-attr) ->
+                                let crc-len = wrapping-sub-i64 batch-end p-attr in
+                                let actual-crc = (
+                                  if 0 <= p-attr && 0 <= crc-len then
+                                    crc32c-slice buf (nat-from-i64 p-attr) (nat-from-i64 crc-len)
+                                  else 0
+                                ) in
+                                if ne-u32 expected-crc actual-crc then
+                                  Err (BatchCrcMismatch expected-crc actual-crc)
+                                else
+                                  case get-i16-be buf p-attr batch-end of
+                                    Err e -> Err (BatchWireError e)
+                                    Ok (raw-attrs, p6) ->
+                                      case decode-attributes raw-attrs of
+                                        Err ce -> Err (BatchCompressionError ce)
+                                        Ok attrs ->
+                                          case get-i32-be buf p6 batch-end of
+                                            Err e -> Err (BatchWireError e)
+                                            Ok (last-delta, p7) ->
+                                              case get-i64-be buf p7 batch-end of
+                                                Err e -> Err (BatchWireError e)
+                                                Ok (base-ts, p8) ->
+                                                  case get-i64-be buf p8 batch-end of
+                                                    Err e -> Err (BatchWireError e)
+                                                    Ok (max-ts, p9) ->
+                                                      case get-i64-be buf p9 batch-end of
+                                                        Err e -> Err (BatchWireError e)
+                                                        Ok (pid, p10) ->
+                                                          case get-i16-be buf p10 batch-end of
+                                                            Err e -> Err (BatchWireError e)
+                                                            Ok (pepoch, p11) ->
+                                                              case get-i32-be buf p11 batch-end of
+                                                                Err e -> Err (BatchWireError e)
+                                                                Ok (bseq, p12) ->
+                                                                  case get-i32-be buf p12 batch-end of
+                                                                    Err e -> Err (BatchWireError e)
+                                                                    Ok (rec-count, p-recs) ->
+                                                                      let comp-len = wrapping-sub-i64 batch-end p-recs in
+                                                                      case get-raw-bytes buf p-recs batch-end comp-len of
+                                                                        Err e -> Err (BatchWireError e)
+                                                                        Ok (comp-bytes, _) ->
+                                                                          case decompress attrs.compression comp-bytes of
+                                                                            Err ce -> Err (BatchCompressionError ce)
+                                                                            Ok raw-recs ->
+                                                                              case decode-records raw-recs rec-count of
+                                                                                Err we -> Err (BatchWireError we)
+                                                                                Ok recs ->
+                                                                                  let rb = RecordBatch {
+                                                                                    base-offset = base-off,
+                                                                                    partition-leader-epoch = leader-epoch,
+                                                                                    attributes = attrs,
+                                                                                    last-offset-delta = last-delta,
+                                                                                    base-timestamp = base-ts,
+                                                                                    max-timestamp = max-ts,
+                                                                                    producer-id = pid,
+                                                                                    producer-epoch = pepoch,
+                                                                                    base-sequence = bseq,
+                                                                                    records = recs
+                                                                                  } in
+                                                                                  Ok (rb, batch-end)
+
+  decode-record-batch :: Bytes -> Result BatchError RecordBatch
+  decode-record-batch buf = case decode-record-batch-at buf 0 (bytes-len-i64 buf) of
+    Err e -> Err e
+    Ok (rb, _) -> Ok rb
+
+  -- | Decode a sequence of consecutive RecordBatches (as returned in a FetchResponse).
+  -- Trailing partial batches (intentionally cut by broker max_bytes) are ignored cleanly
+  -- once at least one complete batch has been decoded.
+  decode-batches-rev :: Bytes -> I64 -> I64 -> List RecordBatch -> Result BatchError (List RecordBatch)
+  decode-batches-rev buf pos end acc =
+    if ge-i64 pos end then Ok (reverse acc)
+    else if lt-i64 (wrapping-sub-i64 end pos) 12 then
+      -- Partial header at tail of FetchResponse
+      Ok (reverse acc)
+    else
+      case get-i32-be buf (wrapping-add-i64 pos 8) end of
+        Err _ -> Ok (reverse acc)
+        Ok (blen32, _) ->
+          let total = wrapping-add-i64 12 (i32-to-i64 blen32) in
+          if gt-i64 total (wrapping-sub-i64 end pos) then
+            -- Trailing partial batch cut by broker max_bytes
+            Ok (reverse acc)
+          else
+            case decode-record-batch-at buf pos end of
+              Err e -> Err e
+              Ok (rb, next) -> decode-batches-rev buf next end (Cons rb acc)
+
+  decode-record-batches :: Bytes -> Result BatchError (List RecordBatch)
+  decode-record-batches buf =
+    if bytes-len buf == 0 then Ok Nil
+    else decode-batches-rev buf 0 (bytes-len-i64 buf) Nil

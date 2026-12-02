@@ -1,0 +1,130 @@
+-- | Auto-generated Kafka wire protocol module: DeleteShareGroupStateResponse.
+-- API key: 86 | Valid versions: 0 | Flexible versions: 0+
+module Kafka.Protocol.Generated.DeleteShareGroupStateResponse where
+
+  import Data.Bool
+  import Data.Bytes
+  import Data.BytesBuilder
+  import Data.Core
+  import Data.List
+  import Data.Machine
+  import Data.Option
+  import Data.Result
+  import Data.String
+  import Data.Uuid
+  import Kafka.Protocol.Primitives
+  import Kafka.Protocol.Wire
+  import Kafka.Protocol.Wire.Primitives
+  import Kafka.Protocol.Message
+
+  export DeleteShareGroupStateResponsePartitionResult, default-delete-share-group-state-response-partition-result, put-delete-share-group-state-response-partition-result, get-delete-share-group-state-response-partition-result, DeleteStateResult, default-delete-state-result
+  export put-delete-state-result, get-delete-state-result, DeleteShareGroupStateResponse, default-delete-share-group-state-response, put-delete-share-group-state-response, get-delete-share-group-state-response
+  export encode-delete-share-group-state-response, decode-delete-share-group-state-response, delete-share-group-state-response-meta, delete-share-group-state-response-min-version, delete-share-group-state-response-max-version
+
+  record DeleteShareGroupStateResponsePartitionResult where
+    partition :: I32
+    error-code :: I16
+    error-message :: KafkaString
+
+  default-delete-share-group-state-response-partition-result :: DeleteShareGroupStateResponsePartitionResult
+  default-delete-share-group-state-response-partition-result = DeleteShareGroupStateResponsePartitionResult { partition = 0, error-code = 0, error-message = null-kafka-string }
+
+  put-delete-share-group-state-response-partition-result :: I16 -> BytesBuilder %1 -> DeleteShareGroupStateResponsePartitionResult -> BytesBuilder
+  put-delete-share-group-state-response-partition-result ver bb0 msg =
+    let bb1 = put-i32-be bb0 msg.partition in
+    let bb2 = put-i16-be bb1 msg.error-code in
+    let bb3 = (put-versioned-string ver 0) bb2 msg.error-message in
+    if ge-i16 ver 0 then put-empty-tagged-fields bb3 else bb3
+
+  get-delete-share-group-state-response-partition-result :: I16 -> Bytes -> I64 -> I64 -> Result WireError (DeleteShareGroupStateResponsePartitionResult, I64)
+  get-delete-share-group-state-response-partition-result ver buf p0 end =
+    case get-i32-be buf p0 end of
+      Err e -> Err e
+      Ok (v0, p1) ->
+        case get-i16-be buf p1 end of
+          Err e -> Err e
+          Ok (v1, p2) ->
+            case get-versioned-string ver 0 buf p2 end of
+              Err e -> Err e
+              Ok (v2, p3) ->
+                case (if ge-i16 ver 0 then skip-tagged-fields buf p3 end else Ok p3) of
+                  Err e -> Err e
+                  Ok p-tags ->
+                    Ok (DeleteShareGroupStateResponsePartitionResult { partition = v0, error-code = v1, error-message = v2 }, p-tags)
+
+  record DeleteStateResult where
+    topic-id :: KafkaUuid
+    partitions :: KafkaArray DeleteShareGroupStateResponsePartitionResult
+
+  default-delete-state-result :: DeleteStateResult
+  default-delete-state-result = DeleteStateResult { topic-id = null-uuid, partitions = empty-kafka-array }
+
+  put-delete-state-result :: I16 -> BytesBuilder %1 -> DeleteStateResult -> BytesBuilder
+  put-delete-state-result ver bb0 msg =
+    let bb1 = put-kafka-uuid bb0 msg.topic-id in
+    let bb2 = (put-versioned-array ver 0 (put-delete-share-group-state-response-partition-result ver)) bb1 msg.partitions in
+    if ge-i16 ver 0 then put-empty-tagged-fields bb2 else bb2
+
+  get-delete-state-result :: I16 -> Bytes -> I64 -> I64 -> Result WireError (DeleteStateResult, I64)
+  get-delete-state-result ver buf p0 end =
+    case get-kafka-uuid buf p0 end of
+      Err e -> Err e
+      Ok (v0, p1) ->
+        case get-versioned-array ver 0 (get-delete-share-group-state-response-partition-result ver) buf p1 end of
+          Err e -> Err e
+          Ok (v1, p2) ->
+            case (if ge-i16 ver 0 then skip-tagged-fields buf p2 end else Ok p2) of
+              Err e -> Err e
+              Ok p-tags ->
+                Ok (DeleteStateResult { topic-id = v0, partitions = v1 }, p-tags)
+
+  record DeleteShareGroupStateResponse where
+    results :: KafkaArray DeleteStateResult
+
+  default-delete-share-group-state-response :: DeleteShareGroupStateResponse
+  default-delete-share-group-state-response = DeleteShareGroupStateResponse { results = empty-kafka-array }
+
+  put-delete-share-group-state-response :: I16 -> BytesBuilder %1 -> DeleteShareGroupStateResponse -> BytesBuilder
+  put-delete-share-group-state-response ver bb0 msg =
+    let bb1 = (put-versioned-array ver 0 (put-delete-state-result ver)) bb0 msg.results in
+    if ge-i16 ver 0 then put-empty-tagged-fields bb1 else bb1
+
+  get-delete-share-group-state-response :: I16 -> Bytes -> I64 -> I64 -> Result WireError (DeleteShareGroupStateResponse, I64)
+  get-delete-share-group-state-response ver buf p0 end =
+    case get-versioned-array ver 0 (get-delete-state-result ver) buf p0 end of
+      Err e -> Err e
+      Ok (v0, p1) ->
+        case (if ge-i16 ver 0 then skip-tagged-fields buf p1 end else Ok p1) of
+          Err e -> Err e
+          Ok p-tags ->
+            Ok (DeleteShareGroupStateResponse { results = v0 }, p-tags)
+
+  delete-share-group-state-response-min-version :: I16
+  delete-share-group-state-response-min-version = 0
+
+  delete-share-group-state-response-max-version :: I16
+  delete-share-group-state-response-max-version = 0
+
+  delete-share-group-state-response-meta :: MessageMeta
+  delete-share-group-state-response-meta = MessageMeta { api-key = 86, min-version = 0, max-version = 0, flexible-version = Some 0 }
+
+  encode-delete-share-group-state-response :: I16 -> DeleteShareGroupStateResponse -> Result WireError Bytes
+  encode-delete-share-group-state-response ver msg =
+    if ge-i16 ver 0 && le-i16 ver 0 then
+      Ok (run-wire-put-with (put-delete-share-group-state-response ver) msg)
+    else
+      Err (WireUnsupportedVersion "DeleteShareGroupStateResponse" ver)
+
+  decode-delete-share-group-state-response :: I16 -> Bytes -> Result WireError DeleteShareGroupStateResponse
+  decode-delete-share-group-state-response ver buf =
+    if ge-i16 ver 0 && le-i16 ver 0 then
+      run-wire-get (get-delete-share-group-state-response ver) buf
+    else
+      Err (WireUnsupportedVersion "DeleteShareGroupStateResponse" ver)
+
+  implicit instance KafkaMessage_DeleteShareGroupStateResponse :: KafkaMessage DeleteShareGroupStateResponse where
+    message-meta _ = delete-share-group-state-response-meta
+
+  implicit instance WireCodec_DeleteShareGroupStateResponse :: WireCodec DeleteShareGroupStateResponse where
+    wire-encode ver msg = encode-delete-share-group-state-response ver msg
+    wire-decode ver buf = decode-delete-share-group-state-response ver buf

@@ -1209,7 +1209,7 @@ pub enum PTerm {
 pub enum PredFn {
     /// A list-shaped value is not its empty constructor (`List`).
     NotNull,
-    /// A numeric value is not zero (`Nat`/`Int` and machine integers).
+    /// A numeric value is not zero (`Nat`/`Int`, machine integers, and `F32`/`F64`).
     NonZero,
     /// Every byte of a text value is below 128 (`String`).
     Ascii,
@@ -1219,6 +1219,10 @@ pub enum PredFn {
     NotNaN,
     /// A floating-point value is finite (neither NaN nor ±Infinity) (`F32`, `F64`).
     Finite,
+    /// A floating-point value is strictly positive (`x > 0.0`, excluding NaN and ±0.0) (`F32`, `F64`).
+    Positive,
+    /// A floating-point value is non-negative (`x >= 0.0`, excluding NaN) (`F32`, `F64`).
+    NonNegative,
 }
 
 impl PredFn {
@@ -1231,6 +1235,8 @@ impl PredFn {
             PredFn::Ordered => "Ordered",
             PredFn::NotNaN => "NotNaN",
             PredFn::Finite => "Finite",
+            PredFn::Positive => "Positive",
+            PredFn::NonNegative => "NonNegative",
         }
     }
 
@@ -1243,8 +1249,18 @@ impl PredFn {
             "Ordered" => Some(PredFn::Ordered),
             "NotNaN" => Some(PredFn::NotNaN),
             "Finite" => Some(PredFn::Finite),
+            "Positive" => Some(PredFn::Positive),
+            "NonNegative" => Some(PredFn::NonNegative),
             _ => None,
         }
+    }
+
+    /// Whether this predicate belongs exclusively to the IEEE-754 float family.
+    pub fn is_float_only(&self) -> bool {
+        matches!(
+            self,
+            PredFn::NotNaN | PredFn::Finite | PredFn::Positive | PredFn::NonNegative
+        )
     }
 
     /// The operand shapes this predicate decides over, for the error
@@ -1252,11 +1268,13 @@ impl PredFn {
     pub fn operand_note(&self) -> &'static str {
         match self {
             PredFn::NotNull => "list-shaped values (`List`)",
-            PredFn::NonZero => "numeric values (`Nat`, `Int`, machine integers)",
+            PredFn::NonZero => "numeric values (`Nat`, `Int`, machine integers, `F32`, `F64`)",
             PredFn::Ascii => "text values (`String`) and lists of chars (`List Char`)",
             PredFn::Ordered => "lists of numerics (`List Nat`)",
             PredFn::NotNaN => "floating-point values (`F32`, `F64`)",
             PredFn::Finite => "floating-point values (`F32`, `F64`)",
+            PredFn::Positive => "floating-point values (`F32`, `F64`)",
+            PredFn::NonNegative => "floating-point values (`F32`, `F64`)",
         }
     }
 }
@@ -1379,10 +1397,31 @@ pub fn pred_measure_bounds(p: &PTerm, measure: &ITerm) -> (Option<i128>, Option<
     (iv.lo, iv.hi)
 }
 
+/// Whether `p` mentions any float-exclusive predicate (`NotNaN`, `Finite`,
+/// `Positive`, `NonNegative`).
+pub fn pred_has_float_pred(p: &PTerm) -> bool {
+    match p {
+        PTerm::Pred(pf, _) => pf.is_float_only(),
+        PTerm::And(a, b) | PTerm::Or(a, b) => pred_has_float_pred(a) || pred_has_float_pred(b),
+        PTerm::Not(a) => pred_has_float_pred(a),
+        _ => false,
+    }
+}
+
 /// Whether `p` implies `q` under the table: sound and decidable, never
 /// complete (an unknown pair is not implied).
 pub fn pred_implies(p: &PTerm, q: &PTerm) -> bool {
-    pred_implies_canon(&pred_canon(p), &pred_canon(q))
+    pred_implies_for_base(p, q, pred_has_float_pred(p) || pred_has_float_pred(q))
+}
+
+/// Whether `p` implies `q` over a carrier that is either IEEE-754 floating-point
+/// (`is_float = true`) or integer/container (`is_float = false`).
+pub fn pred_implies_for_base(p: &PTerm, q: &PTerm, is_float: bool) -> bool {
+    if is_float {
+        float_pred_implies_canon(&pred_canon(p), &pred_canon(q))
+    } else {
+        pred_implies_canon(&pred_canon(p), &pred_canon(q))
+    }
 }
 
 /// Whether the fact `p` entails the obligation `q` over the same names
@@ -1393,7 +1432,393 @@ pub fn pred_implies(p: &PTerm, q: &PTerm) -> bool {
 /// combination of several facts are `linear_entails`, which needs the
 /// names' integer sorts.
 pub fn pred_entails(p: &PTerm, q: &PTerm) -> bool {
-    pred_implies_canon(p, q)
+    if pred_has_float_pred(p) || pred_has_float_pred(q) {
+        float_pred_implies_canon(p, q)
+    } else {
+        pred_implies_canon(p, q)
+    }
+}
+
+/// IEEE-754 float-aware entailment over concrete caller names (no alpha-renaming).
+pub fn pred_entails_for_base(p: &PTerm, q: &PTerm, is_float: bool) -> bool {
+    if is_float || pred_has_float_pred(p) || pred_has_float_pred(q) {
+        float_pred_implies_canon(p, q)
+    } else {
+        pred_implies_canon(p, q)
+    }
+}
+
+/// A real-line interval with explicit strict vs inclusive bounds (never applies
+/// integer `+1`/`-1` tightening, so `0 < x` never implies `1 <= x`).
+#[derive(Clone, Copy, Debug)]
+struct FloatInterval {
+    lo: Option<(i128, bool)>,
+    hi: Option<(i128, bool)>,
+}
+
+impl FloatInterval {
+    fn top() -> Self {
+        Self { lo: None, hi: None }
+    }
+
+    fn meet(self, other: Self) -> Self {
+        let lo = match (self.lo, other.lo) {
+            (Some((a, ai)), Some((b, bi))) => {
+                if a > b {
+                    Some((a, ai))
+                } else if b > a {
+                    Some((b, bi))
+                } else {
+                    Some((a, ai && bi))
+                }
+            }
+            (a, None) => a,
+            (None, b) => b,
+        };
+        let hi = match (self.hi, other.hi) {
+            (Some((a, ai)), Some((b, bi))) => {
+                if a < b {
+                    Some((a, ai))
+                } else if b < a {
+                    Some((b, bi))
+                } else {
+                    Some((a, ai && bi))
+                }
+            }
+            (a, None) => a,
+            (None, b) => b,
+        };
+        Self { lo, hi }
+    }
+
+    fn contained_in(self, other: Self) -> bool {
+        let lo_ok = match (self.lo, other.lo) {
+            (Some((a, ai)), Some((b, bi))) => a > b || (a == b && (bi || !ai)),
+            (Some(_), None) => true,
+            (None, Some(_)) => false,
+            (None, None) => true,
+        };
+        let hi_ok = match (self.hi, other.hi) {
+            (Some((a, ai)), Some((b, bi))) => a < b || (a == b && (bi || !ai)),
+            (Some(_), None) => true,
+            (None, Some(_)) => false,
+            (None, None) => true,
+        };
+        lo_ok && hi_ok
+    }
+
+    fn is_finite(self) -> bool {
+        self.lo.is_some() && self.hi.is_some()
+    }
+
+    fn is_positive(self) -> bool {
+        matches!(self.lo, Some((b, inc)) if b > 0 || (b == 0 && !inc))
+    }
+
+    fn is_non_negative(self) -> bool {
+        matches!(self.lo, Some((b, _)) if b >= 0)
+    }
+
+    fn excludes_zero(self) -> bool {
+        matches!(self.lo, Some((b, inc)) if b > 0 || (b == 0 && !inc))
+            || matches!(self.hi, Some((b, inc)) if b < 0 || (b == 0 && !inc))
+    }
+}
+
+/// Flatten conjunctions and double negations WITHOUT flipping `Not(Cmp(..))`
+/// (IEEE-754: `not (x < y)` does not imply `x >= y` without `NotNaN x && NotNaN y`).
+pub fn float_pred_conjuncts(p: &PTerm) -> Vec<PTerm> {
+    fn go(p: &PTerm, out: &mut Vec<PTerm>) {
+        match p {
+            PTerm::And(a, b) => {
+                go(a, out);
+                go(b, out);
+            }
+            PTerm::Not(q) => match &**q {
+                PTerm::Not(r) => go(r, out),
+                _ => out.push(p.clone()),
+            },
+            _ => out.push(p.clone()),
+        }
+    }
+    let mut out = Vec::new();
+    go(p, &mut out);
+    out
+}
+
+fn float_interval_atom(a: &PTerm) -> Option<(ITerm, FloatInterval)> {
+    let (op, l, r) = match a {
+        PTerm::Cmp(op, l, r) => (*op, (**l).clone(), (**r).clone()),
+        PTerm::Eq(l, r) => (IdxCmp::Eq, (**l).clone(), (**r).clone()),
+        _ => return None,
+    };
+    let (measure, bound, op) = match (bound_value(&l), bound_value(&r)) {
+        (Some(_), Some(_)) => return None,
+        (None, Some(b)) => (l, b, op),
+        (Some(b), None) => (r, b, flip_cmp(op)),
+        (None, None) => return None,
+    };
+    let iv = match op {
+        IdxCmp::Lt => FloatInterval { lo: None, hi: Some((bound, false)) },
+        IdxCmp::Le => FloatInterval { lo: None, hi: Some((bound, true)) },
+        IdxCmp::Gt => FloatInterval { lo: Some((bound, false)), hi: None },
+        IdxCmp::Ge => FloatInterval { lo: Some((bound, true)), hi: None },
+        IdxCmp::Eq => FloatInterval { lo: Some((bound, true)), hi: Some((bound, true)) },
+        IdxCmp::Ne => return None,
+    };
+    Some((measure, iv))
+}
+
+fn float_interval_over(conj: &[PTerm], measure: &ITerm) -> FloatInterval {
+    let mut iv = FloatInterval::top();
+    for a in conj {
+        if let Some((m, ai)) = float_interval_atom(a) {
+            if m.eq(measure) {
+                iv = iv.meet(ai);
+            }
+        }
+    }
+    iv
+}
+
+fn float_is_not_nan(conj: &[PTerm], x: &ITerm) -> bool {
+    if bound_value(x).is_some() {
+        return true;
+    }
+    conj.iter().any(|pa| match pa {
+        PTerm::Pred(
+            PredFn::NotNaN | PredFn::Finite | PredFn::NonZero | PredFn::Positive | PredFn::NonNegative,
+            y,
+        ) => (**y).eq(x),
+        PTerm::Cmp(IdxCmp::Lt | IdxCmp::Le | IdxCmp::Gt | IdxCmp::Ge | IdxCmp::Eq, a, b)
+        | PTerm::Eq(a, b) => (**a).eq(x) || (**b).eq(x),
+        PTerm::Not(inner) => match &**inner {
+            PTerm::Cmp(IdxCmp::Ne, a, b) => (**a).eq(x) || (**b).eq(x),
+            _ => false,
+        },
+        _ => false,
+    })
+}
+
+fn push_unique_pterm(out: &mut Vec<PTerm>, p: PTerm) {
+    if !out.iter().any(|existing| existing.eq(&p)) {
+        out.push(p);
+    }
+}
+
+fn float_expand_conj(conj: &[PTerm]) -> Vec<PTerm> {
+    let mut cur: Vec<PTerm> = conj.to_vec();
+    let zero = ITerm::num(0);
+    // Two fixed-point passes so newly derived NotNaN / comparison facts feed
+    // IEEE-accurate conditional negation and interval/transitivity closure.
+    for _ in 0..2 {
+        let snapshot = cur.clone();
+        for p in &snapshot {
+            match p {
+                PTerm::Pred(PredFn::Positive, x) => {
+                    push_unique_pterm(&mut cur, PTerm::Cmp(IdxCmp::Gt, x.clone(), Box::new(zero.clone())));
+                    push_unique_pterm(&mut cur, PTerm::Pred(PredFn::NonNegative, x.clone()));
+                    push_unique_pterm(&mut cur, PTerm::Pred(PredFn::NonZero, x.clone()));
+                    push_unique_pterm(&mut cur, PTerm::Pred(PredFn::NotNaN, x.clone()));
+                }
+                PTerm::Pred(PredFn::NonNegative, x) => {
+                    push_unique_pterm(&mut cur, PTerm::Cmp(IdxCmp::Ge, x.clone(), Box::new(zero.clone())));
+                    push_unique_pterm(&mut cur, PTerm::Pred(PredFn::NotNaN, x.clone()));
+                }
+                PTerm::Pred(PredFn::Finite, x) | PTerm::Pred(PredFn::NonZero, x) => {
+                    push_unique_pterm(&mut cur, PTerm::Pred(PredFn::NotNaN, x.clone()));
+                }
+                PTerm::Cmp(op, a, b) => match op {
+                    IdxCmp::Lt => {
+                        push_unique_pterm(&mut cur, PTerm::Pred(PredFn::NotNaN, a.clone()));
+                        push_unique_pterm(&mut cur, PTerm::Pred(PredFn::NotNaN, b.clone()));
+                        push_unique_pterm(&mut cur, PTerm::Cmp(IdxCmp::Le, a.clone(), b.clone()));
+                    }
+                    IdxCmp::Gt => {
+                        push_unique_pterm(&mut cur, PTerm::Pred(PredFn::NotNaN, a.clone()));
+                        push_unique_pterm(&mut cur, PTerm::Pred(PredFn::NotNaN, b.clone()));
+                        push_unique_pterm(&mut cur, PTerm::Cmp(IdxCmp::Ge, a.clone(), b.clone()));
+                    }
+                    IdxCmp::Le | IdxCmp::Ge => {
+                        push_unique_pterm(&mut cur, PTerm::Pred(PredFn::NotNaN, a.clone()));
+                        push_unique_pterm(&mut cur, PTerm::Pred(PredFn::NotNaN, b.clone()));
+                    }
+                    IdxCmp::Eq => {
+                        push_unique_pterm(&mut cur, PTerm::Pred(PredFn::NotNaN, a.clone()));
+                        push_unique_pterm(&mut cur, PTerm::Pred(PredFn::NotNaN, b.clone()));
+                        push_unique_pterm(&mut cur, PTerm::Cmp(IdxCmp::Le, a.clone(), b.clone()));
+                        push_unique_pterm(&mut cur, PTerm::Cmp(IdxCmp::Ge, a.clone(), b.clone()));
+                    }
+                    IdxCmp::Ne => {
+                        if bound_value(b) == Some(0) && float_is_not_nan(&cur, a) {
+                            push_unique_pterm(&mut cur, PTerm::Pred(PredFn::NonZero, a.clone()));
+                        }
+                        if bound_value(a) == Some(0) && float_is_not_nan(&cur, b) {
+                            push_unique_pterm(&mut cur, PTerm::Pred(PredFn::NonZero, b.clone()));
+                        }
+                    }
+                },
+                PTerm::Eq(a, b) => {
+                    push_unique_pterm(&mut cur, PTerm::Pred(PredFn::NotNaN, a.clone()));
+                    push_unique_pterm(&mut cur, PTerm::Pred(PredFn::NotNaN, b.clone()));
+                    push_unique_pterm(&mut cur, PTerm::Cmp(IdxCmp::Eq, a.clone(), b.clone()));
+                }
+                PTerm::Not(inner) => match &**inner {
+                    PTerm::Cmp(IdxCmp::Ne, a, b) => {
+                        // IEEE-754: `not (une a b)` is `oeq a b`, which holds iff
+                        // neither is NaN and they are equal.
+                        push_unique_pterm(&mut cur, PTerm::Cmp(IdxCmp::Eq, a.clone(), b.clone()));
+                        push_unique_pterm(&mut cur, PTerm::Pred(PredFn::NotNaN, a.clone()));
+                        push_unique_pterm(&mut cur, PTerm::Pred(PredFn::NotNaN, b.clone()));
+                    }
+                    PTerm::Cmp(op @ (IdxCmp::Lt | IdxCmp::Le | IdxCmp::Gt | IdxCmp::Ge), a, b) => {
+                        // CRITICAL IEEE SOUNDNESS: `not (a < b)` implies `a >= b`
+                        // ONLY when BOTH `NotNaN a` and `NotNaN b` are known!
+                        if float_is_not_nan(&cur, a) && float_is_not_nan(&cur, b) {
+                            push_unique_pterm(&mut cur, PTerm::Cmp(neg_cmp(*op), a.clone(), b.clone()));
+                        }
+                    }
+                    PTerm::Cmp(IdxCmp::Eq, a, b) | PTerm::Eq(a, b) => {
+                        if float_is_not_nan(&cur, a) && float_is_not_nan(&cur, b) {
+                            push_unique_pterm(&mut cur, PTerm::Cmp(IdxCmp::Ne, a.clone(), b.clone()));
+                            if bound_value(b) == Some(0) {
+                                push_unique_pterm(&mut cur, PTerm::Pred(PredFn::NonZero, a.clone()));
+                            }
+                            if bound_value(a) == Some(0) {
+                                push_unique_pterm(&mut cur, PTerm::Pred(PredFn::NonZero, b.clone()));
+                            }
+                        }
+                    }
+                    PTerm::Pred(PredFn::Positive, x) => {
+                        if float_is_not_nan(&cur, x) {
+                            push_unique_pterm(&mut cur, PTerm::Cmp(IdxCmp::Le, x.clone(), Box::new(zero.clone())));
+                        }
+                    }
+                    PTerm::Pred(PredFn::NonNegative, x) => {
+                        if float_is_not_nan(&cur, x) {
+                            push_unique_pterm(&mut cur, PTerm::Cmp(IdxCmp::Lt, x.clone(), Box::new(zero.clone())));
+                            push_unique_pterm(&mut cur, PTerm::Pred(PredFn::NonZero, x.clone()));
+                        }
+                    }
+                    _ => {}
+                },
+                _ => {}
+            }
+        }
+    }
+    cur
+}
+
+/// Normalize a comparison to `(strict, lo_term, hi_term)` meaning `lo < hi` or `lo <= hi`.
+fn as_ordered_pair(p: &PTerm) -> Option<(bool, ITerm, ITerm)> {
+    match p {
+        PTerm::Cmp(IdxCmp::Lt, a, b) => Some((true, (**a).clone(), (**b).clone())),
+        PTerm::Cmp(IdxCmp::Le, a, b) => Some((false, (**a).clone(), (**b).clone())),
+        PTerm::Cmp(IdxCmp::Gt, a, b) => Some((true, (**b).clone(), (**a).clone())),
+        PTerm::Cmp(IdxCmp::Ge, a, b) => Some((false, (**b).clone(), (**a).clone())),
+        _ => None,
+    }
+}
+
+fn float_atom_implied_by(conj: &[PTerm], qa: &PTerm) -> bool {
+    let expanded = float_expand_conj(conj);
+    if expanded.iter().any(|pa| pa.eq(qa)) {
+        return true;
+    }
+    match qa {
+        PTerm::Pred(PredFn::NotNaN, x) => float_is_not_nan(&expanded, x),
+        PTerm::Pred(PredFn::Finite, x) => {
+            expanded.iter().any(|pa| matches!(pa, PTerm::Pred(PredFn::Finite, y) if y.eq(x)))
+                || float_interval_over(&expanded, x).is_finite()
+        }
+        PTerm::Pred(PredFn::Positive, x) => {
+            expanded.iter().any(|pa| matches!(pa, PTerm::Pred(PredFn::Positive, y) if y.eq(x)))
+                || float_interval_over(&expanded, x).is_positive()
+        }
+        PTerm::Pred(PredFn::NonNegative, x) => {
+            expanded.iter().any(|pa| matches!(pa, PTerm::Pred(PredFn::NonNegative, y) if y.eq(x)))
+                || float_interval_over(&expanded, x).is_non_negative()
+        }
+        PTerm::Pred(PredFn::NonZero, x) => {
+            expanded.iter().any(|pa| matches!(pa, PTerm::Pred(PredFn::NonZero, y) if y.eq(x)))
+                || float_interval_over(&expanded, x).excludes_zero()
+        }
+        PTerm::Cmp(op, a, b) => {
+            // Direct or flipped match
+            let flipped = PTerm::Cmp(flip_cmp(*op), b.clone(), a.clone());
+            if expanded.iter().any(|pa| pa.eq(&flipped)) {
+                return true;
+            }
+            // Reflexive equality `x == x` holds iff `NotNaN x`.
+            if matches!(op, IdxCmp::Eq | IdxCmp::Le | IdxCmp::Ge) && a.eq(b) {
+                if float_is_not_nan(&expanded, a) {
+                    return true;
+                }
+            }
+            // Interval containment (strict/inclusive aware, no +1/-1 integer tightening!)
+            if let Some((m, qi)) = float_interval_atom(qa) {
+                if float_interval_over(&expanded, &m).contained_in(qi) {
+                    return true;
+                }
+            }
+            // Ordering weakening & 1-step transitivity
+            if let Some((need_strict, lo, hi)) = as_ordered_pair(qa) {
+                for p in &expanded {
+                    if let Some((p_strict, a1, b1)) = as_ordered_pair(p) {
+                        if a1.eq(&lo) && b1.eq(&hi) && (!need_strict || p_strict) {
+                            return true;
+                        }
+                        if a1.eq(&lo) {
+                            for q in &expanded {
+                                if let Some((q_strict, a2, b2)) = as_ordered_pair(q) {
+                                    if a2.eq(&b1) && b2.eq(&hi) && (!need_strict || p_strict || q_strict) {
+                                        return true;
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            // `x /= 0` implied by `NonZero x` or interval excluding 0
+            if *op == IdxCmp::Ne {
+                if let Some((m, b)) = ne_atom(qa) {
+                    if b == 0 && float_atom_implied_by(conj, &PTerm::Pred(PredFn::NonZero, Box::new(m.clone()))) {
+                        return true;
+                    }
+                    let iv = float_interval_over(&expanded, &m);
+                    if matches!(iv.lo, Some((lo, inc)) if lo > b || (lo == b && !inc))
+                        || matches!(iv.hi, Some((hi, inc)) if hi < b || (hi == b && !inc))
+                    {
+                        return true;
+                    }
+                }
+            }
+            false
+        }
+        PTerm::Eq(a, b) => {
+            float_atom_implied_by(conj, &PTerm::Cmp(IdxCmp::Eq, a.clone(), b.clone()))
+        }
+        PTerm::Not(r) => match &**r {
+            PTerm::Not(s) => float_atom_implied_by(conj, s),
+            _ => false,
+        },
+        _ => false,
+    }
+}
+
+fn float_pred_implies_canon(p: &PTerm, q: &PTerm) -> bool {
+    if matches!(q, PTerm::Lit(true)) || matches!(p, PTerm::Lit(false)) || p.eq(q) {
+        return true;
+    }
+    match q {
+        PTerm::And(a, b) => float_pred_implies_canon(p, a) && float_pred_implies_canon(p, b),
+        PTerm::Or(a, b) => float_pred_implies_canon(p, a) || float_pred_implies_canon(p, b),
+        _ => match p {
+            PTerm::Or(a, b) => float_pred_implies_canon(a, q) && float_pred_implies_canon(b, q),
+            _ => float_atom_implied_by(&float_pred_conjuncts(p), q),
+        },
+    }
 }
 
 fn pred_implies_canon(p: &PTerm, q: &PTerm) -> bool {
@@ -5138,6 +5563,39 @@ impl Unifier {
         if self.open_snapshots == 0 {
             self.undo.clear();
         }
+    }
+
+    pub(crate) fn type_meta_watermark(&self) -> usize {
+        self.subst.len()
+    }
+
+    /// An unresolved root must still belong to its actual creation ranges.
+    /// The producer's checkpoint separately fences aliases made by older
+    /// variables even when no skolem scope maintains level floors.
+    pub(crate) fn type_meta_is_owned(&self, id: MetaId, owned: &[std::ops::Range<usize>]) -> bool {
+        let owns = |index| owned.iter().any(|range| range.contains(&index));
+        id.0 < self.subst.len() && self.subst[id.0].is_none() && owns(id.0)
+            && owns(self.level_floor.get(&id.0).copied().unwrap_or(id.0))
+    }
+
+    /// Check real writes, including the producer's pre-selection aliases.
+    /// Other inference namespaces and level changes never gain authority
+    /// from a collection's ownership of fresh type variables.
+    pub(crate) fn snapshot_changes_confined(
+        &self, snapshot: &Snapshot, owned: &[std::ops::Range<usize>],
+        solver_types: usize, evidence_index: Option<usize>,
+    ) -> bool {
+        if snapshot.depth > self.open_snapshots || solver_types > self.subst.len() { return false; }
+        let Some(changes) = self.undo.get(snapshot.undo_len..) else { return false; };
+        changes.iter().all(|change| match change {
+            Undo::NewType => true,
+            Undo::BindType(id, old) => old.is_none()
+                && (*id >= solver_types || owned.iter().any(|range| range.contains(id))),
+            Undo::BindIndex(id, old) => old.is_none() && evidence_index == Some(*id),
+            Undo::Promote(..) | Undo::Provisional(_) | Undo::NewRow | Undo::BindRow(..)
+            | Undo::NewIndex | Undo::NewProp | Undo::BindProp(..) | Undo::PushLacks
+            | Undo::ReplaceLacks(_) | Undo::BindRegion(..) | Undo::NewFlexRegion => false,
+        })
     }
 
     /// Record the inverse of a mutation, if any snapshot is open.

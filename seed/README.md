@@ -113,6 +113,12 @@ Emitting LLVM IR text and invoking `clang` keeps LLVM out of the default Rust de
 - **Effects, laziness & concurrency:** row-typed effects, generalized `#[capability]`, one-shot and cross-call tail-resumptive/abortive handlers (`Effect.Throw`), `do` sequencing modules, lexical capabilities (`using (io :: Io r)`, `Effect.Reader`), affine `Thunk`, region memo bindings (`~ x = e`), guarded `codata`/`corec`/`Later k`, green-thread fibers (`sched.rs`), linear `Task` handles, fair `MVar`, and TL2 `Effect.Stm`.
 - **Ownership & layout:** `%0`/`%1`/`%aff`/`%many` multiplicities, structural `Copy`/`Share`, `Ref r a`/`Mut r a` borrows, Perceus RC with reuse, worklist borrow inference, cross-object lent borrow ABI, and frame allocation, region-delimited arenas (`Effect.Arena`), ABI 10 self-describing blocks, Tiers 1–4 niche optimization, `#[repr(C|value|niche|packed|align|transparent|uN)]`, `#[unpack]`, `#[byval]`/`#[sret]`, `#[trust-contract]`, and safety assertions (`#[no-alloc]`, `#[profile("jpl")]`).
 
+`#[no-alloc]` admits checked zero-field constructor constants, including qualified uses. Their emitted blocks are static; constructor applications that construct heap payloads remain allocation sites. The checker binds this distinction to the actual typed lexical occurrence, not its spelling.
+
+Native compile-time evaluation preserves lexical join destinations and tail transfers, including argument order and restoration of local bindings. Typed mutation reflection reads the existing strict identity-let view of checked calls without changing their retained provenance. Portable native bodies retain language-owned decision syntax and its canonical constructors, including the actual `Data.NonZero` decision bodies.
+
+Native physical assertions record their activation contract in the report, semantics identity, and goal hash. `AllAmbientStates` makes no idle-entry assumption. `ExplicitNormalSourceCalls` is conditional on the root fiber being idle at entry; every reachable composed ordinary call must establish that obligation from its current fiber state. Neither contract narrows Source arguments or grants memory permission. A scope preserves ambient state; only an authenticated spawn initializes a fresh child fiber.
+
 ### Known deliberate boundaries
 
 - `~` is reserved for memo bindings (`~ x = e`), not irrefutable argument patterns.
@@ -160,3 +166,9 @@ seed/
 - **Architecture & open decisions:** [`design/README.md`](../design/README.md)
 - **Standard library architecture & Go parity:** [`design/stdlib-architecture.md`](../design/stdlib-architecture.md)
 - **Self-hosting progress:** [`compiler/README.md`](../compiler/README.md) and [`compiler/CHECKPOINT.md`](../compiler/CHECKPOINT.md)
+
+Portable native bodies publish their actual defining interface dependencies, including implicit prelude methods. Module ownership comes from the checked declarations, not the last dot in a class-method identity. Only surviving syntax references contribute; string literals and discarded unsupported bodies do not grant imports. These dependencies participate in interface ordering and carry the real produced interface hashes; consumers still independently enforce export and import closure.
+
+Portable refinement contracts retain IEEE classifier predicates on their actual F32/F64 carriers. IEEE values are not mathematical index operands or closed mathematical measures; integer and code-point scalar carriers retain their existing mathematical predicate readings, including pointer-sized and 128-bit integers.
+
+Portable native syntax recognizes scalar types through the canonical Scalar parser, including pointer-sized and 128-bit types; their actual checked primitive bodies are retained rather than marked unsupported because of an incomplete spelling list.

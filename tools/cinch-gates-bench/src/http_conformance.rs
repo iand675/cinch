@@ -30,7 +30,7 @@ pub const SUITES: &[SuiteSpec] = &[
         domain: "HTTP/1.1 Smuggling & Fuzzing",
         target: "net_http_v1",
         rfc_scope: "RFC 9112, M5 Http1Machine",
-        vectors_and_chaos: "35 attack vectors, 1,000-trial Hegel fuzz, loopback pipelining, 50k zero-alloc",
+        vectors_and_chaos: "35 attack vectors, 1,000-trial Property fuzz, loopback pipelining, 50k zero-alloc",
     },
     SuiteSpec {
         index: 2,
@@ -51,7 +51,7 @@ pub const SUITES: &[SuiteSpec] = &[
         domain: "HTTP/2 & Rapid-Reset Defense",
         target: "net_http_v2",
         rfc_scope: "RFC 9113, RFC 9218, CVE-2023-44487, M7",
-        vectors_and_chaos: "Preface, CONTINUATION lock, ENHANCE_YOUR_CALM, 1,000-trial Hegel torture, 25k zero-alloc",
+        vectors_and_chaos: "Preface, CONTINUATION lock, ENHANCE_YOUR_CALM, 1,000-trial Property torture, 25k zero-alloc",
     },
     SuiteSpec {
         index: 5,
@@ -121,7 +121,7 @@ pub const SUITES: &[SuiteSpec] = &[
         domain: "KV RESP2/RESP3 Security & Fuzz",
         target: "store_kv_resp",
         rfc_scope: "RESP2 / RESP3",
-        vectors_and_chaos: "36 DoS attack vectors, 1,000-trial Hegel differential fuzz, 100k pipelined zero-alloc",
+        vectors_and_chaos: "36 DoS attack vectors, 1,000-trial Property differential fuzz, 100k pipelined zero-alloc",
     },
     SuiteSpec {
         index: 15,

@@ -9,16 +9,12 @@ const TOOLKIT: &[&str] = &["Lex", "Scan", "Parse", "Json", "Builder", "StringBui
 const COMPILER_PRELUDE: &[&str] = &["Data.Array", "Data.Bytes.Word", "Text.Fnv"];
 const RUNTIME_ABIS: &[u64] = &[5, 6, 7, 8, 9, 10];
 
-fn runtime_abi_source(abi: u64) -> String {
-    assert!(
-        RUNTIME_ABIS.contains(&abi),
-        "unsupported compiler runtime ABI: {abi}"
-    );
-    format!(
-        "-- One exact ABI per compiler build. The pinned stage builder renders this\n\
-         -- module from the target library lock before hashing the complete sources.\n\
-         module Cinch.RuntimeAbi where\n  export runtime-abi, runtime-abi-int\n  runtime-abi :: Nat\n  runtime-abi = {abi}\n  runtime-abi-int :: Int\n  runtime-abi-int = {abi}\n"
-    )
+fn runtime_abi_source(root: &Path, abi: u64) -> String {
+    assert!(RUNTIME_ABIS.contains(&abi), "unsupported compiler runtime ABI: {abi}");
+    let mut source = String::from_utf8(cinch_bootstrap::bootstrap::runtime_abi_source_for_root(root, abi as i64)
+        .expect("generate same RuntimeABI from actual runtime source")).expect("RuntimeABI UTF-8");
+    source.push_str(&cinch_bootstrap::bootstrap::runtime_abi_manifest::cinch_selected_runtime_declarations(None, None));
+    source
 }
 
 fn host_source() -> String {
@@ -164,7 +160,7 @@ pub fn compiler_sources(root: &Path) -> BTreeMap<String, String> {
             }
         }
     }
-    files.insert("Cinch.RuntimeAbi.cinch".into(), runtime_abi_source(runtime_abi));
+    files.insert("Cinch.RuntimeAbi.cinch".into(), runtime_abi_source(root, runtime_abi));
     files.insert("Cinch.Host.cinch".into(), host_source());
     for module in TOOLKIT {
         let path = root.join(format!("seed/prelude/Text/{module}.cinch"));

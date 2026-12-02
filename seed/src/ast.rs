@@ -18,6 +18,15 @@ pub struct Name {
     declaration: Option<LocalBinding>,
 }
 
+/// Opaque identity of one lexical name occurrence, preserved by syntax clones.
+pub(crate) struct SyntaxNode(Arc<OnceLock<ResolvedName>>);
+
+impl SyntaxNode {
+    pub(crate) fn matches(&self, name: &Name) -> bool {
+        Arc::ptr_eq(&self.0, &name.resolved)
+    }
+}
+
 /// An opaque lexical binder, independent of its current printed spelling.
 /// Cloning syntax preserves this handle; a new binder gets a distinct handle.
 #[derive(Clone)]
@@ -51,6 +60,10 @@ impl Name {
     /// Identity of a lexical syntax node, preserved through checker clones.
     pub(crate) fn same_syntax_node(&self, other: &Self) -> bool {
         Arc::ptr_eq(&self.resolved, &other.resolved)
+    }
+
+    pub(crate) fn syntax_node(&self) -> SyntaxNode {
+        SyntaxNode(Arc::clone(&self.resolved))
     }
 
     /// A binding selected by the compiler's definition-site resolver.

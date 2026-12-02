@@ -1,0 +1,95 @@
+-- Native property-law execution. These results are observations only and
+-- never enter the universal CheckedMutationLaw evidence table.
+module Cinch.MutationSamples where
+  import Algebra.Semigroup
+  import Cinch.Core
+  import Cinch.Type
+  import Cinch.Instance (CoreInstance)
+  import Cinch.ExportType (export-global)
+  import Cinch.PropertyLaws (check-generated-law)
+  import Cinch.TemporalMc (McContext, MkMcContext, McNativeSession, mc-native-session, McValue, McUnit, McInt, McBool, McString, McChar, McTuple, McNominal, McField, McFieldsEnd, McEnvEnd, mc-fields-to-list, mc-eval-native-def-in, mc-eval-native-term-in)
+  import Data.String (string-concat-all)
+  import Text.Lex (Span)
+  import Text.Show (int-to-string, char-string)
+
+  export run-sampled-law
+
+  run-sampled-law :: McContext -> CoreInstance -> List CoreGiven -> List CorePattern -> List CoreTerm -> CoreTerm -> CoreTerm -> Result String (Bool, String)
+  run-sampled-law context dictionary givens patterns generators left right = case givens of
+    [given] -> case evaluate-generators context generators (mc-native-session, 2000000) of
+      Err message -> Err message
+      Ok (values, (session, fuel)) ->
+        let sp = given.s in
+        let bool = UCon "Bool" KType in
+        let predicate = CPrimitive sp bool "mutation-equation-equal" (CArgument sp left (CArgument sp right (CArgumentsEnd sp))) in
+        let closure-term = CLambda sp (UFun (product-type patterns) bool) (product-pattern sp patterns) predicate in
+        let self = Some (given.symbol, dictionary) in
+        case mc-eval-native-term-in session context self McEnvEnd closure-term fuel of
+          Err message -> Err ("native law predicate closure: " <> message)
+          Ok (closure, remaining, captured) ->
+            case check-generated-law (captured, remaining) McUnit values closure (\state -> \identity -> \args -> evaluate-named state context self identity args) of
+              Err message -> Err message
+              Ok (result, final) -> decode-result result
+    other -> Err "sampled law does not have one checked instance self dictionary"
+
+  evaluate-generators :: McContext -> List CoreTerm -> (McNativeSession, Nat) -> Result String (List McValue, (McNativeSession, Nat))
+  evaluate-generators context generators state = case generators of
+    [] -> Ok ([], state)
+    generator : rest -> case state of
+      (session, fuel) -> case mc-eval-native-term-in session context None McEnvEnd generator fuel of
+        Err message -> Err ("Sample.sample native generator failed: " <> message)
+        Ok (value, remaining, next) -> case evaluate-generators context rest (next, remaining) of
+          Err message -> Err message
+          Ok (more, final) -> Ok (value : more, final)
+  evaluate-named :: (McNativeSession, Nat) -> McContext -> Option (String, CoreInstance) -> String -> List McValue -> Result String (McValue, (McNativeSession, Nat))
+  evaluate-named (session, fuel) context self identity args = case context of
+    MkMcContext home definitions datas instances scope fields -> case exact-definition identity definitions of
+      None -> Err ("native property law function is unavailable: " <> identity)
+      Some definition -> case mc-eval-native-def-in session context self definition args fuel of
+        Err message -> Err ("native property law evaluator: " <> message)
+        Ok (result, remaining, next) -> Ok (result, (next, remaining))
+  exact-definition :: String -> List CoreDefinition -> Option CoreDefinition
+  exact-definition identity definitions = case definitions of
+    [] -> None
+    definition : rest -> if canonical-native-identity (definition.name) == identity then Some definition else exact-definition identity rest
+  canonical-native-identity :: String -> String
+  canonical-native-identity name = case export-global name of Ok identity -> identity; Err message -> name
+
+  product-type :: List CorePattern -> UType
+  product-type patterns = case patterns of
+    [] -> UCon "Unit" KType
+    (CPVar sp ty id name) : rest -> UTuple (UArg ty (UArg (product-type rest) UEnd))
+    other -> UError
+  product-pattern :: Span -> List CorePattern -> CorePattern
+  product-pattern sp patterns = case patterns of
+    [] -> CPWild sp (UCon "Unit" KType)
+    p : rest -> CPTuple sp (product-type patterns) (CPField sp p (CPField sp (product-pattern sp rest) (CPDone sp)))
+  decode-result :: McValue -> Result String (Bool, String)
+  decode-result result = case result of
+    McNominal name fields | canonical-native-identity name == "Data.Core.Ok" -> case mc-fields-to-list fields of
+      [McInt trials] -> Ok (True, "checked (" <> int-to-string trials <> " native generated trials; sampled, not proved)")
+      other -> Err "native prop-check returned malformed successful trial count"
+    McNominal name fields | canonical-native-identity name == "Data.Core.Err" -> case mc-fields-to-list fields of
+      [McNominal failure details] | canonical-native-identity failure == "Effect.Test.Property.PropFailure" ->
+        case mc-fields-to-list details of
+          [trial, original, shrunk, shrinks, choices] ->
+            Ok (False, "native generated counterexample: trial=" <> render-value trial <> "; original=" <> render-value original
+              <> "; shrunk witness=" <> render-value shrunk <> "; shrink steps=" <> render-value shrinks <> "; replay choices=" <> render-value choices)
+          other -> Err "native PropFailure omitted its original/shrunk witnesses or replay choices"
+      other -> Err "native prop-check returned an unsupported failure"
+    other -> Err "native prop-check did not return Result (PropFailure product) Nat"
+  render-value :: McValue -> String
+  render-value value = case value of
+    McInt n -> int-to-string n
+    McBool b -> if b then "True" else "False"
+    McString text -> "\"" <> text <> "\""
+    McChar ch -> char-string ch
+    McUnit -> "()"
+    McTuple fields -> "(" <> render-fields (mc-fields-to-list fields) <> ")"
+    McNominal name fields -> name <> "(" <> render-fields (mc-fields-to-list fields) <> ")"
+    other -> "<non-data native value>"
+  render-fields :: List McValue -> String
+  render-fields values = case values of
+    [] -> ""
+    [value] -> render-value value
+    value : rest -> render-value value <> ", " <> render-fields rest

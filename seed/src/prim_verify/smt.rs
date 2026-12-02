@@ -6,7 +6,7 @@
 //! and wide nonlinear operations (`mul`, `sdiv`, `udiv`).
 
 use super::sem::{
-    eval_node, ConcreteVal, FpFmt, FpPred, FpUnaryOp, NodeId, Obligation, SemGraph, SemOp, SemTy,
+    ConcreteVal, FpFmt, FpPred, FpUnaryOp, NodeId, Obligation, SemGraph, SemOp, SemTy,
     TheorySet,
 };
 use super::{
@@ -651,7 +651,13 @@ fn parse_smt_counterexample(obligation: &Obligation, stdout: &str) -> Counterexa
     }
     let validated = if parsed_args.iter().all(|v| v.is_some()) {
         let args: Vec<ConcreteVal> = parsed_args.into_iter().map(|v| v.unwrap()).collect();
-        !eval_node(&obligation.graph, obligation.goal, &args).as_bool()
+        match super::sem::validate_counterexample(&obligation.graph, obligation.goal, &args) {
+            Some(witnesses) => {
+                inputs.extend(witnesses.into_iter().map(|(slot, value)| (format!("Nat(source slot {slot})"), value)));
+                true
+            }
+            None => false,
+        }
     } else {
         false
     };

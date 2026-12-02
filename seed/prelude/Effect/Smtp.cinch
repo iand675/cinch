@@ -70,6 +70,8 @@ module Effect.Smtp where
     NetPermissionDenied -> "smtp: permission denied"
     NetInvalidArgument -> "smtp: invalid network argument"
     NetIoError -> "smtp: network I/O error"
+    NetTimedOut -> "smtp: network deadline expired"
+    NetCancelled -> "smtp: network operation cancelled"
 
   -- | Read one line (without its line end), reading more from the socket as needed; a final unterminated line
   -- is returned as it is, and an exhausted stream is SmtpEof.

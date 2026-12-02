@@ -1,0 +1,145 @@
+-- | Auto-generated Kafka wire protocol module: ListOffsetsRequest.
+-- API key: 2 | Valid versions: 1-10 | Flexible versions: 6+
+module Kafka.Protocol.Generated.ListOffsetsRequest where
+
+  import Data.Bool
+  import Data.Bytes
+  import Data.BytesBuilder
+  import Data.Core
+  import Data.List
+  import Data.Machine
+  import Data.Option
+  import Data.Result
+  import Data.String
+  import Data.Uuid
+  import Kafka.Protocol.Primitives
+  import Kafka.Protocol.Wire
+  import Kafka.Protocol.Wire.Primitives
+  import Kafka.Protocol.Message
+
+  export ListOffsetsPartition, default-list-offsets-partition, put-list-offsets-partition, get-list-offsets-partition, ListOffsetsTopic, default-list-offsets-topic
+  export put-list-offsets-topic, get-list-offsets-topic, ListOffsetsRequest, default-list-offsets-request, put-list-offsets-request, get-list-offsets-request
+  export encode-list-offsets-request, decode-list-offsets-request, list-offsets-request-meta, list-offsets-request-min-version, list-offsets-request-max-version
+
+  record ListOffsetsPartition where
+    partition-index :: I32
+    current-leader-epoch :: I32
+    timestamp :: I64
+
+  default-list-offsets-partition :: ListOffsetsPartition
+  default-list-offsets-partition = ListOffsetsPartition { partition-index = 0, current-leader-epoch = -1, timestamp = 0 }
+
+  put-list-offsets-partition :: I16 -> BytesBuilder %1 -> ListOffsetsPartition -> BytesBuilder
+  put-list-offsets-partition ver bb0 msg =
+    let bb1 = put-i32-be bb0 msg.partition-index in
+    let bb2 = if ge-i16 ver 4 then put-i32-be bb1 msg.current-leader-epoch else bb1 in
+    let bb3 = put-i64-be bb2 msg.timestamp in
+    if ge-i16 ver 6 then put-empty-tagged-fields bb3 else bb3
+
+  get-list-offsets-partition :: I16 -> Bytes -> I64 -> I64 -> Result WireError (ListOffsetsPartition, I64)
+  get-list-offsets-partition ver buf p0 end =
+    case get-i32-be buf p0 end of
+      Err e -> Err e
+      Ok (v0, p1) ->
+        case (if ge-i16 ver 4 then get-i32-be buf p1 end else Ok (-1, p1)) of
+          Err e -> Err e
+          Ok (v1, p2) ->
+            case get-i64-be buf p2 end of
+              Err e -> Err e
+              Ok (v2, p3) ->
+                case (if ge-i16 ver 6 then skip-tagged-fields buf p3 end else Ok p3) of
+                  Err e -> Err e
+                  Ok p-tags ->
+                    Ok (ListOffsetsPartition { partition-index = v0, current-leader-epoch = v1, timestamp = v2 }, p-tags)
+
+  record ListOffsetsTopic where
+    name :: KafkaString
+    partitions :: KafkaArray ListOffsetsPartition
+
+  default-list-offsets-topic :: ListOffsetsTopic
+  default-list-offsets-topic = ListOffsetsTopic { name = mk-kafka-string "", partitions = empty-kafka-array }
+
+  put-list-offsets-topic :: I16 -> BytesBuilder %1 -> ListOffsetsTopic -> BytesBuilder
+  put-list-offsets-topic ver bb0 msg =
+    let bb1 = (put-versioned-string ver 6) bb0 msg.name in
+    let bb2 = (put-versioned-array ver 6 (put-list-offsets-partition ver)) bb1 msg.partitions in
+    if ge-i16 ver 6 then put-empty-tagged-fields bb2 else bb2
+
+  get-list-offsets-topic :: I16 -> Bytes -> I64 -> I64 -> Result WireError (ListOffsetsTopic, I64)
+  get-list-offsets-topic ver buf p0 end =
+    case get-versioned-string ver 6 buf p0 end of
+      Err e -> Err e
+      Ok (v0, p1) ->
+        case get-versioned-array ver 6 (get-list-offsets-partition ver) buf p1 end of
+          Err e -> Err e
+          Ok (v1, p2) ->
+            case (if ge-i16 ver 6 then skip-tagged-fields buf p2 end else Ok p2) of
+              Err e -> Err e
+              Ok p-tags ->
+                Ok (ListOffsetsTopic { name = v0, partitions = v1 }, p-tags)
+
+  record ListOffsetsRequest where
+    replica-id :: I32
+    isolation-level :: I8
+    topics :: KafkaArray ListOffsetsTopic
+    timeout-ms :: I32
+
+  default-list-offsets-request :: ListOffsetsRequest
+  default-list-offsets-request = ListOffsetsRequest { replica-id = 0, isolation-level = 0, topics = empty-kafka-array, timeout-ms = 0 }
+
+  put-list-offsets-request :: I16 -> BytesBuilder %1 -> ListOffsetsRequest -> BytesBuilder
+  put-list-offsets-request ver bb0 msg =
+    let bb1 = put-i32-be bb0 msg.replica-id in
+    let bb2 = if ge-i16 ver 2 then put-i8 bb1 msg.isolation-level else bb1 in
+    let bb3 = (put-versioned-array ver 6 (put-list-offsets-topic ver)) bb2 msg.topics in
+    let bb4 = if ge-i16 ver 10 then put-i32-be bb3 msg.timeout-ms else bb3 in
+    if ge-i16 ver 6 then put-empty-tagged-fields bb4 else bb4
+
+  get-list-offsets-request :: I16 -> Bytes -> I64 -> I64 -> Result WireError (ListOffsetsRequest, I64)
+  get-list-offsets-request ver buf p0 end =
+    case get-i32-be buf p0 end of
+      Err e -> Err e
+      Ok (v0, p1) ->
+        case (if ge-i16 ver 2 then get-i8 buf p1 end else Ok (0, p1)) of
+          Err e -> Err e
+          Ok (v1, p2) ->
+            case get-versioned-array ver 6 (get-list-offsets-topic ver) buf p2 end of
+              Err e -> Err e
+              Ok (v2, p3) ->
+                case (if ge-i16 ver 10 then get-i32-be buf p3 end else Ok (0, p3)) of
+                  Err e -> Err e
+                  Ok (v3, p4) ->
+                    case (if ge-i16 ver 6 then skip-tagged-fields buf p4 end else Ok p4) of
+                      Err e -> Err e
+                      Ok p-tags ->
+                        Ok (ListOffsetsRequest { replica-id = v0, isolation-level = v1, topics = v2, timeout-ms = v3 }, p-tags)
+
+  list-offsets-request-min-version :: I16
+  list-offsets-request-min-version = 1
+
+  list-offsets-request-max-version :: I16
+  list-offsets-request-max-version = 10
+
+  list-offsets-request-meta :: MessageMeta
+  list-offsets-request-meta = MessageMeta { api-key = 2, min-version = 1, max-version = 10, flexible-version = Some 6 }
+
+  encode-list-offsets-request :: I16 -> ListOffsetsRequest -> Result WireError Bytes
+  encode-list-offsets-request ver msg =
+    if ge-i16 ver 1 && le-i16 ver 10 then
+      Ok (run-wire-put-with (put-list-offsets-request ver) msg)
+    else
+      Err (WireUnsupportedVersion "ListOffsetsRequest" ver)
+
+  decode-list-offsets-request :: I16 -> Bytes -> Result WireError ListOffsetsRequest
+  decode-list-offsets-request ver buf =
+    if ge-i16 ver 1 && le-i16 ver 10 then
+      run-wire-get (get-list-offsets-request ver) buf
+    else
+      Err (WireUnsupportedVersion "ListOffsetsRequest" ver)
+
+  implicit instance KafkaMessage_ListOffsetsRequest :: KafkaMessage ListOffsetsRequest where
+    message-meta _ = list-offsets-request-meta
+
+  implicit instance WireCodec_ListOffsetsRequest :: WireCodec ListOffsetsRequest where
+    wire-encode ver msg = encode-list-offsets-request ver msg
+    wire-decode ver buf = decode-list-offsets-request ver buf

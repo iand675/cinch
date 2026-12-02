@@ -28,6 +28,7 @@
 module Cinch.PartialEval where
 
   import Cinch.Core
+  import Cinch.SourceEmission (SourceEmissionRequest, source-emission-transform, source-emission-specialize)
   import Cinch.Type
   import Cinch.Nominal (raw-interface-global)
   import Cinch.Ownership (term-uses-id, terms-use-id)
@@ -44,7 +45,7 @@ module Cinch.PartialEval where
   import Text.Lex (Span)
   import Algebra.Semigroup
 
-  export partial-eval-program
+  export partial-eval-program, partial-eval-program-with-source
 
   pe-span :: Span
   pe-span = Span 0 0 1 1
@@ -3102,9 +3103,10 @@ module Cinch.PartialEval where
     per-callee :: HashMap String Nat
     made :: Nat
     clones :: List CoreDefinition
+    source-request :: Option SourceEmissionRequest
 
   pe-empty-spec-state :: PeSpecState
-  pe-empty-spec-state = PeSpecState hash-map-empty hash-map-empty 0 []
+  pe-empty-spec-state = PeSpecState hash-map-empty hash-map-empty 0 [] None
 
   pe-index-eligible :: List CoreDefinition -> HashMap String CoreDefinition -> HashMap String CoreDefinition
   pe-index-eligible defs acc = case defs of
@@ -3164,7 +3166,9 @@ module Cinch.PartialEval where
                       (hash-map-insert key info (st.memo))
                       (hash-map-insert base-callee (count + 1) (st.per-callee))
                       (st.made + 1)
-                      (clone-def : (st.clones)) in
+                      (clone-def : (st.clones))
+                      (source-emission-specialize def clone-def pos pid (shape.template) (shape.free) (shape.free-ids)
+                        (source-emission-transform "partial-specialization" def clone-def [] [] (st.source-request))) in
                 (next-st, Some info)
               other -> (st, None))
           other -> (st, None)
@@ -3302,23 +3306,31 @@ module Cinch.PartialEval where
         (st1, cls) ->
           let d1 = CoreDefinition (d.s) (d.name) (d.scheme) (d.openings) (d.givens) (d.private-types) cls in
           case pe-spec-defs tables eligible st1 rest of
-            (st2, more) -> (st2, d1 : more)
+            (st2, more) -> (pe-note-rewrite "partial-call-rewrite" d d1 st2, d1 : more)
 
   pe-specialize-round :: List CoreData -> PeSpecState -> List CoreDefinition -> (PeSpecState, List CoreDefinition)
   pe-specialize-round datas init-st defs =
     let tables = pe-build-tables datas defs in
-    let online = pe-online-defs tables defs in
+    case init-st.source-request of
+      None -> pe-specialize-online-round datas init-st (pe-online-defs tables defs)
+      Some request -> case pe-online-defs-with-source tables defs (init-st.source-request) of
+        (online, source) -> pe-specialize-online-round datas (pe-with-source source init-st) online
+  pe-specialize-online-round :: List CoreData -> PeSpecState -> List CoreDefinition -> (PeSpecState, List CoreDefinition)
+  pe-specialize-online-round datas init-st online =
     let tables2 = pe-build-tables datas online in
     let eligible = pe-index-eligible online hash-map-empty in
     let prev-made = init-st.made in
-    let round-st = PeSpecState (init-st.memo) (init-st.per-callee) prev-made [] in
+    let round-st = PeSpecState (init-st.memo) (init-st.per-callee) prev-made [] (init-st.source-request) in
     case pe-spec-defs tables2 eligible round-st online of
       (st, rewritten) ->
         if st.made == prev-made then (st, rewritten)
         else
           let combined = rewritten <> reverse (st.clones) in
           let tables3 = pe-build-tables datas combined in
-          (st, pe-online-defs tables3 combined)
+          case st.source-request of
+            None -> (st, pe-online-defs tables3 combined)
+            Some request -> case pe-online-defs-with-source tables3 combined (st.source-request) of
+              (lowered, source) -> (pe-with-source source st, lowered)
 
   -- ---------------------------------------------------------------------------
   -- Entry point
@@ -3329,3 +3341,24 @@ module Cinch.PartialEval where
     case pe-specialize-round datas pe-empty-spec-state definitions of
       (st1, after1) -> case pe-specialize-round datas st1 after1 of
         (st2, after2) -> after2
+
+  pe-with-source :: Option SourceEmissionRequest -> PeSpecState -> PeSpecState
+  pe-with-source source (PeSpecState memo per-callee made clones previous) = PeSpecState memo per-callee made clones source
+  pe-note-rewrite :: String -> CoreDefinition -> CoreDefinition -> PeSpecState -> PeSpecState
+  pe-note-rewrite kind before after state = case state.source-request of
+    None -> state
+    Some request -> pe-with-source (source-emission-transform kind before after [] [] (state.source-request)) state
+  pe-online-defs-with-source :: PeTables -> List CoreDefinition -> Option SourceEmissionRequest -> (List CoreDefinition, Option SourceEmissionRequest)
+  pe-online-defs-with-source tables definitions source = case source of
+    None -> (pe-online-defs tables definitions, None)
+    Some request -> case definitions of
+      [] -> ([], source)
+      first : rest -> let residual = pe-online-def tables first in
+        case pe-online-defs-with-source tables rest (source-emission-transform "partial-online" first residual [] [] source) of
+          (more, after) -> (residual : more, after)
+  partial-eval-program-with-source :: Option SourceEmissionRequest -> List CoreData -> List CoreDefinition -> (List CoreDefinition, Option SourceEmissionRequest)
+  partial-eval-program-with-source source datas definitions = case source of
+    None -> (partial-eval-program datas definitions, None)
+    Some request -> case pe-specialize-round datas (PeSpecState hash-map-empty hash-map-empty 0 [] source) definitions of
+      (first, after-first) -> case pe-specialize-round datas first after-first of
+        (second, after-second) -> (after-second, second.source-request)

@@ -29,6 +29,9 @@ module Data.Float where
   export pi-f64, e-f64, phi-f64, sqrt2-f64, sqrt-e-f64, sqrt-pi-f64, sqrt-phi-f64, ln2-f64, log2-e-f64, ln10-f64
   export log10-e-f64, max-f64, smallest-f64, max-f32, smallest-f32
   export f64-bits, f64-from-bits, f32-bits, f32-from-bits, inf-f64, nan-f64, is-nan-f64, is-inf-f64
+  export Positive, NonNegative
+  export not-nan-f64, finite-f64, non-zero-f64, positive-f64, non-negative-f64
+  export not-nan-f32, finite-f32, non-zero-f32, positive-f32, non-negative-f32
   export copysign-f64, floor-f64, ceil-f64, trunc-f64, round-f64, round-to-even-f64
   export frexp-f64, ldexp-f64, modf-f64, ilogb-f64, logb-f64, nextafter-f64, nextafter-f32
   export mod-f64, remainder-f64, dim-f64, max-of-f64, min-of-f64
@@ -193,6 +196,76 @@ module Data.Float where
   -- | Whether a value is an infinity of a sign: positive for a sign above zero, negative below, either for zero.
   is-inf-f64 :: F64 -> I64 -> Bool
   is-inf-f64 x sign = (ge-i64 sign 0 && fgt-f64 x max-f64) || (le-i64 sign 0 && flt-f64 x (neg-f64 max-f64))
+
+  -- ---------------------------------------------------------------------
+  -- Zero-cost float refinement types and checked smart constructors.
+  -- ---------------------------------------------------------------------
+
+  -- | Strictly positive IEEE-754 floating-point values (`x > 0.0`, excluding NaN and ±0.0).
+  type Positive a = refine (x :: a) with Positive x
+
+  -- | Non-negative IEEE-754 floating-point values (`x >= 0.0`, excluding NaN).
+  type NonNegative a = refine (x :: a) with NonNegative x
+
+  -- | Check that an `F64` is not NaN.
+  not-nan-f64 :: F64 -> Option (NotNaN F64)
+  not-nan-f64 x = case decide (NotNaN x) of
+    Yes w -> Some (NotNaN x w)
+    No _ -> None
+
+  -- | Check that an `F64` is finite (neither NaN nor ±Infinity).
+  finite-f64 :: F64 -> Option (Finite F64)
+  finite-f64 x = case decide (Finite x) of
+    Yes w -> Some (Finite x w)
+    No _ -> None
+
+  -- | Check that an `F64` is non-zero (neither NaN nor ±0.0).
+  non-zero-f64 :: F64 -> Option (NonZero F64)
+  non-zero-f64 x = case decide (NonZero x) of
+    Yes w -> Some (NonZero x w)
+    No _ -> None
+
+  -- | Check that an `F64` is strictly positive (`x > 0.0`).
+  positive-f64 :: F64 -> Option (Positive F64)
+  positive-f64 x = case decide (Positive x) of
+    Yes w -> Some (Positive x w)
+    No _ -> None
+
+  -- | Check that an `F64` is non-negative (`x >= 0.0`).
+  non-negative-f64 :: F64 -> Option (NonNegative F64)
+  non-negative-f64 x = case decide (NonNegative x) of
+    Yes w -> Some (NonNegative x w)
+    No _ -> None
+
+  -- | Check that an `F32` is not NaN.
+  not-nan-f32 :: F32 -> Option (NotNaN F32)
+  not-nan-f32 x = case decide (NotNaN x) of
+    Yes w -> Some (NotNaN x w)
+    No _ -> None
+
+  -- | Check that an `F32` is finite (neither NaN nor ±Infinity).
+  finite-f32 :: F32 -> Option (Finite F32)
+  finite-f32 x = case decide (Finite x) of
+    Yes w -> Some (Finite x w)
+    No _ -> None
+
+  -- | Check that an `F32` is non-zero (neither NaN nor ±0.0).
+  non-zero-f32 :: F32 -> Option (NonZero F32)
+  non-zero-f32 x = case decide (NonZero x) of
+    Yes w -> Some (NonZero x w)
+    No _ -> None
+
+  -- | Check that an `F32` is strictly positive (`x > 0.0`).
+  positive-f32 :: F32 -> Option (Positive F32)
+  positive-f32 x = case decide (Positive x) of
+    Yes w -> Some (Positive x w)
+    No _ -> None
+
+  -- | Check that an `F32` is non-negative (`x >= 0.0`).
+  non-negative-f32 :: F32 -> Option (NonNegative F32)
+  non-negative-f32 x = case decide (NonNegative x) of
+    Yes w -> Some (NonNegative x w)
+    No _ -> None
 
   -- copysign-f64, floor-f64, ceil-f64, trunc-f64, round-f64, round-to-even-f64 are re-exported from Data.Machine.
 

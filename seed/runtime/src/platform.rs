@@ -484,6 +484,7 @@ static ARGV: OnceLock<Vec<Vec<u8>>> = OnceLock::new();
 /// it is.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn cinch_argv_init(argc: i64, argv: *const *const u8) -> i64 {
+    crate::arm_mutation_timeout();
     if argv.is_null() {
         return 0;
     }

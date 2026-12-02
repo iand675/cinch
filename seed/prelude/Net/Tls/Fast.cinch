@@ -673,14 +673,70 @@ module Net.Tls.Fast where
       (bit-and-u128 (wrapping-shl-u128 v shl) (simd-u8x16-splat hi))
       (bit-and-u128 (wrapping-shr-u128 v shr) (simd-u8x16-splat lo))
 
+  -- | FIPS 197 forward affine transform across all 16 byte lanes in parallel.
   #[inline(always)]
   #[no-alloc]
-  aes-sub-bytes-na :: U128 -> U128
-  aes-sub-bytes-na v =
-    let inv = gf256-inv-na v in
+  aes-affine-na :: U128 -> U128
+  aes-affine-na inv =
     let t = bit-xor-u128 inv (aes-byte-rotl-na inv 1 7 254 1) in
     let u = bit-xor-u128 t (aes-byte-rotl-na t 2 6 252 3) in
     bit-xor-u128 (bit-xor-u128 u (aes-byte-rotl-na inv 4 4 240 15)) (simd-u8x16-splat 99)
+
+  -- | FIPS 197 inverse affine transform across all 16 byte lanes in parallel.
+  #[inline(always)]
+  #[no-alloc]
+  aes-inv-affine-na :: U128 -> U128
+  aes-inv-affine-na v =
+    let s1 = bit-xor-u128 (aes-byte-rotl-na v 1 7 254 1) (aes-byte-rotl-na v 3 5 248 7) in
+    let s2 = bit-xor-u128 (aes-byte-rotl-na v 6 2 192 63) (simd-u8x16-splat 5) in
+    bit-xor-u128 s1 s2
+
+  #[inline(always)]
+  #[no-alloc]
+  aes-sub-bytes-na :: U128 -> U128
+  aes-sub-bytes-na v = aes-affine-na (gf256-inv-na v)
+
+  -- | FIPS 197 InvSubBytes across all 16 byte lanes in parallel (inverse affine + GF(2^8) inversion).
+  #[inline(always)]
+  #[no-alloc]
+  aes-inv-sub-bytes-na :: U128 -> U128
+  aes-inv-sub-bytes-na v = gf256-inv-na (aes-inv-affine-na v)
+
+  proof aes-sub-bytes-definition ::
+    (v :: U128) -> Eq (aes-sub-bytes-na v) (aes-affine-na (gf256-inv-na v))
+  aes-sub-bytes-definition v = by refl
+
+  proof aes-inv-sub-bytes-definition ::
+    (v :: U128) -> Eq (aes-inv-sub-bytes-na v) (gf256-inv-na (aes-inv-affine-na v))
+  aes-inv-sub-bytes-definition v = by refl
+
+  -- Universally proved via `by bv_decide` (LRAT KernelCert) over all 2^128 AES blocks:
+  -- the FIPS 197 forward and inverse affine transforms are exact inverses across all 16 lanes.
+  proof aes-affine-bijective ::
+    (v :: U128) ->
+    Eq (aes-inv-affine-na (aes-affine-na v)) v
+  aes-affine-bijective v = by bv_decide
+
+  proof aes-affine-bijective-rev ::
+    (v :: U128) ->
+    Eq (aes-affine-na (aes-inv-affine-na v)) v
+  aes-affine-bijective-rev v = by bv_decide
+
+  -- The live bit-sliced circuit operates on all 16 byte lanes, not a
+  -- zero-extended byte. This obligation includes arbitrary neighbouring lanes,
+  -- so masking/shift mistakes that leak across byte boundaries are observable.
+  proof gf256-inv-involutive ::
+    (v :: U128) ->
+    Eq (gf256-inv-na (gf256-inv-na v)) v
+  gf256-inv-involutive v = by bv_decide
+
+  -- The wrapper equations attach the full-width theorem to the SubBytes entry
+  -- point used by aes-portable-round and aes-portable-last. No runtime code is
+  -- introduced by these erased proofs.
+  proof aes-sub-bytes-bijective ::
+    (v :: U128) ->
+    Eq (aes-inv-sub-bytes-na (aes-sub-bytes-na v)) v
+  aes-sub-bytes-bijective v = by simp [aes-inv-sub-bytes-definition, aes-sub-bytes-definition, aes-affine-bijective, gf256-inv-involutive]
 
   #[inline(always)]
   #[no-alloc]
@@ -758,6 +814,30 @@ module Net.Tls.Fast where
     Eq (aes-inv-mix-prep-na (aes-inv-mix-prep-na v)) v
   -- | Proof witness that `aes-inv-mix-prep-na` is involutive (`P^2 = I`, hence `M^4 = I`).
   aes-inv-mix-prep-involutive v = by bv_decide
+
+  -- Composed directly via `by simp [aes-mix-columns-square, aes-inv-mix-prep-involutive]`
+  -- (zero extra SAT solving): `M^4(v) = v` across all 2^128 AES states.
+  proof aes-mix-columns-order-four ::
+    (v :: U128) ->
+    Eq (aes-mix-columns-na (aes-mix-columns-na (aes-mix-columns-na (aes-mix-columns-na v)))) v
+  aes-mix-columns-order-four v = by simp [aes-mix-columns-square, aes-inv-mix-prep-involutive]
+
+  -- | FIPS 197 InvMixColumns: `M^{-1}(v) = P(M(v)) = M^3(v)` across all 4 columns.
+  #[inline(always)]
+  #[no-alloc]
+  aes-inv-mix-columns-na :: U128 -> U128
+  aes-inv-mix-columns-na v = aes-inv-mix-prep-na (aes-mix-columns-na v)
+
+  proof aes-inv-mix-columns-definition ::
+    (v :: U128) -> Eq (aes-inv-mix-columns-na v) (aes-inv-mix-prep-na (aes-mix-columns-na v))
+  aes-inv-mix-columns-definition v = by bv_decide
+
+  -- Composed over the live inverse entry point and the two independently
+  -- checked algebraic lemmas, without another monolithic SAT search.
+  proof aes-inv-mix-columns-roundtrip ::
+    (v :: U128) ->
+    Eq (aes-inv-mix-columns-na (aes-mix-columns-na v)) v
+  aes-inv-mix-columns-roundtrip v = by simp [aes-inv-mix-columns-definition, aes-mix-columns-square, aes-inv-mix-prep-involutive]
 
   #[inline(always)]
   #[no-alloc]
@@ -1481,6 +1561,22 @@ module Net.Tls.Fast where
   -- 6. Zero-alloc TLS 1.3 Nonce & AES-GCM In-Place Seal / Open
   -- =========================================================================
 
+  -- | Pure RFC 8446 §5.3 per-record nonce XOR core: XOR big-endian 64-bit `seq`
+  -- into the trailing 8 bytes of the 12-byte static IV.
+  #[inline(always)]
+  #[no-alloc]
+  tls-fast-nonce-xor-seq :: U64 -> U64 -> U64
+  tls-fast-nonce-xor-seq iv-hi seq = bit-xor-u64 iv-hi (swap-bytes-u64 seq)
+
+  -- Universally proved via `by bv_decide` directly against `tls-fast-nonce-xor-seq`
+  -- over all 2^192 (iv, seq1, seq2) triples: distinct sequence numbers NEVER collide
+  -- on the same AEAD nonce (RFC 8446 §5.3 nonce-reuse impossibility).
+  proof tls-fast-nonce-injective ::
+    (iv-hi :: U64) -> (s1 :: U64) -> (s2 :: U64) ->
+    (h :: Eq (tls-fast-nonce-xor-seq iv-hi s1) (tls-fast-nonce-xor-seq iv-hi s2)) ->
+    Eq s1 s2
+  tls-fast-nonce-injective iv-hi s1 s2 h = by bv_decide
+
   -- | XOR 64-bit big-endian `seq` into the last 8 bytes of the 12-byte static IV
   -- stored at `iv-addr`, writing the 12-byte per-record nonce directly into
   -- `out-nonce-addr` with zero heap allocations.
@@ -1490,9 +1586,25 @@ module Net.Tls.Fast where
   tls-fast-nonce iv-addr seq out-nonce-addr =
     let w0 = raw-load-u32 iv-addr in
     let w1 = raw-load-u64 (wrapping-add-i64 iv-addr 4) in
-    let x1 = bit-xor-u64 w1 (swap-bytes-u64 seq) in
+    let x1 = tls-fast-nonce-xor-seq w1 seq in
     let _ = raw-store-u32 out-nonce-addr w0 in
     raw-store-u64 (wrapping-add-i64 out-nonce-addr 4) x1
+
+  -- | Pure 96-bit GCM IV construction (`static_iv[0..12] ^ (0^32 || be64(seq))`).
+  #[inline(always)]
+  #[no-alloc]
+  gcm-iv96-xor-seq :: U128 -> U64 -> U128
+  gcm-iv96-xor-seq iv-raw seq =
+    let seq-be = wrapping-shl-u128 (u64-to-u128 (swap-bytes-u64 seq)) 32 in
+    bit-xor-u128 iv-raw seq-be
+
+  -- Universally proved via `by bv_decide` directly against `gcm-iv96-xor-seq` over all
+  -- 2^256 (iv, s1, s2) triples: distinct sequence numbers produce distinct 96-bit GCM IVs.
+  proof gcm-iv96-injective ::
+    (iv-raw :: U128) -> (s1 :: U64) -> (s2 :: U64) ->
+    (h :: Eq (gcm-iv96-xor-seq iv-raw s1) (gcm-iv96-xor-seq iv-raw s2)) ->
+    Eq s1 s2
+  gcm-iv96-injective iv-raw s1 s2 h = by bv_decide
 
   -- | Build 96-bit per-record IV (`nonce[0..12] || 0x00000000`) directly in registers.
   #[inline(always)]
@@ -1500,8 +1612,7 @@ module Net.Tls.Fast where
   gcm-iv96-from-base :: I64 -> U64 ->{MVar} U128
   gcm-iv96-from-base base seq =
     let iv-raw = raw-load-u128 (wrapping-add-i64 base off-static-iv) in
-    let seq-be = wrapping-shl-u128 (u64-to-u128 (swap-bytes-u64 seq)) 32 in
-    bit-xor-u128 iv-raw seq-be
+    gcm-iv96-xor-seq iv-raw seq
 
   -- | Build AES-GCM J0 block (`nonce[0..12] || 0x00000001`) directly in registers.
   #[inline(always)]
@@ -1522,6 +1633,14 @@ module Net.Tls.Fast where
     let word = wrapping-u128-to-u32 (wrapping-shr-u128 block 96) in
     let next = swap-bytes-u32 (wrapping-add-u32 (swap-bytes-u32 word) 1) in
     bit-or-u128 low (wrapping-shl-u128 (u32-to-u128 next) 96)
+
+  -- Universally proved via `by bv_decide` directly against `gcm-inc32` over all 2^128
+  -- GCM counter blocks: incrementing the 32-bit block counter NEVER mutates the 96-bit IV.
+  proof gcm-inc32-preserves-iv96 ::
+    (block :: U128) ->
+    Eq (bit-and-u128 (gcm-inc32 block) (wrapping-sub-u128 (wrapping-shl-u128 1 96) 1))
+       (bit-and-u128 block (wrapping-sub-u128 (wrapping-shl-u128 1 96) 1))
+  gcm-inc32-preserves-iv96 block = by bv_decide
 
   -- | Pure portable AES-128 / AES-256 block encryption (zero ISA prim dependencies).
   #[no-alloc]
@@ -3586,6 +3705,77 @@ module Net.Tls.Fast where
       else
         raw-xor-partial-in-place dst 0 rem ks
 
+  -- | Unboxed 4-word ChaCha20 quarter-round state (16-byte POD, zero heap allocation).
+  #[repr(C, value)]
+  record ChaChaQR where
+    qr-a :: U32
+    qr-b :: U32
+    qr-c :: U32
+    qr-d :: U32
+
+  -- | RFC 8439 §2.1 ChaCha20 first half quarter-round (rotations 16 and 12).
+  #[inline(always)]
+  #[no-alloc]
+  chacha-half-qr1 :: ChaChaQR -> ChaChaQR
+  chacha-half-qr1 s =
+    let a1 = wrapping-add-u32 s.qr-a s.qr-b in
+    let d1 = rotate-left-u32 (bit-xor-u32 s.qr-d a1) 16 in
+    let c1 = wrapping-add-u32 s.qr-c d1 in
+    let b1 = rotate-left-u32 (bit-xor-u32 s.qr-b c1) 12 in
+    ChaChaQR a1 b1 c1 d1
+
+  -- | Inverse of `chacha-half-qr1`.
+  #[inline(always)]
+  #[no-alloc]
+  chacha-inv-half-qr1 :: ChaChaQR -> ChaChaQR
+  chacha-inv-half-qr1 s =
+    let b0 = bit-xor-u32 (rotate-right-u32 s.qr-b 12) s.qr-c in
+    let c0 = wrapping-sub-u32 s.qr-c s.qr-d in
+    let d0 = bit-xor-u32 (rotate-right-u32 s.qr-d 16) s.qr-a in
+    let a0 = wrapping-sub-u32 s.qr-a b0 in
+    ChaChaQR a0 b0 c0 d0
+
+  -- | RFC 8439 §2.1 ChaCha20 second half quarter-round (rotations 8 and 7).
+  #[inline(always)]
+  #[no-alloc]
+  chacha-half-qr2 :: ChaChaQR -> ChaChaQR
+  chacha-half-qr2 s =
+    let a2 = wrapping-add-u32 s.qr-a s.qr-b in
+    let d2 = rotate-left-u32 (bit-xor-u32 s.qr-d a2) 8 in
+    let c2 = wrapping-add-u32 s.qr-c d2 in
+    let b2 = rotate-left-u32 (bit-xor-u32 s.qr-b c2) 7 in
+    ChaChaQR a2 b2 c2 d2
+
+  -- | Inverse of `chacha-half-qr2`.
+  #[inline(always)]
+  #[no-alloc]
+  chacha-inv-half-qr2 :: ChaChaQR -> ChaChaQR
+  chacha-inv-half-qr2 s =
+    let b0 = bit-xor-u32 (rotate-right-u32 s.qr-b 7) s.qr-c in
+    let c0 = wrapping-sub-u32 s.qr-c s.qr-d in
+    let d0 = bit-xor-u32 (rotate-right-u32 s.qr-d 8) s.qr-a in
+    let a0 = wrapping-sub-u32 s.qr-a b0 in
+    ChaChaQR a0 b0 c0 d0
+
+  -- Universally proved via `by bv_decide` over all 2^128 `(a, b, c, d)` states:
+  -- both ChaCha20 half-rounds are bijective permutations (RFC 8439 §2.1).
+  proof chacha-half-qr1-inv ::
+    (s :: ChaChaQR) ->
+    Eq (chacha-inv-half-qr1 (chacha-half-qr1 s)) s
+  chacha-half-qr1-inv s = by bv_decide
+
+  proof chacha-half-qr2-inv ::
+    (s :: ChaChaQR) ->
+    Eq (chacha-inv-half-qr2 (chacha-half-qr2 s)) s
+  chacha-half-qr2-inv s = by bv_decide
+
+  -- Composed via `by simp [chacha-half-qr2-inv, chacha-half-qr1-inv]`:
+  -- the full RFC 8439 §2.1 ChaCha20 quarter-round is a bijection over all 2^128 states.
+  proof chacha-qr-invertible ::
+    (s :: ChaChaQR) ->
+    Eq (chacha-inv-half-qr1 (chacha-inv-half-qr2 (chacha-half-qr2 (chacha-half-qr1 s)))) s
+  chacha-qr-invertible s = by simp [chacha-half-qr2-inv, chacha-half-qr1-inv]
+
   -- | Pure GP U32 scalar ChaCha20 1-block rounds (zero fmov, zero NEON-GP bounce).
   #[inline(always)]
   #[no-alloc]
@@ -3634,23 +3824,15 @@ module Net.Tls.Fast where
           let _2 = xor-row-dma p 32 rem-len (simd-u32x4-pack w8 w9 w10 w11) in
           xor-row-dma p 48 rem-len (simd-u32x4-pack w12 w13 w14 w15)
     else
-      let a0 = wrapping-add-u32 v0 v4 in let d0 = rotate-left-u32 (bit-xor-u32 v12 a0) 16 in let c0 = wrapping-add-u32 v8 d0 in let b0 = rotate-left-u32 (bit-xor-u32 v4 c0) 12 in
-      let a0b = wrapping-add-u32 a0 b0 in let d0b = rotate-left-u32 (bit-xor-u32 d0 a0b) 8 in let c0b = wrapping-add-u32 c0 d0b in let b0b = rotate-left-u32 (bit-xor-u32 b0 c0b) 7 in
-      let a1 = wrapping-add-u32 v1 v5 in let d1 = rotate-left-u32 (bit-xor-u32 v13 a1) 16 in let c1 = wrapping-add-u32 v9 d1 in let b1 = rotate-left-u32 (bit-xor-u32 v5 c1) 12 in
-      let a1b = wrapping-add-u32 a1 b1 in let d1b = rotate-left-u32 (bit-xor-u32 d1 a1b) 8 in let c1b = wrapping-add-u32 c1 d1b in let b1b = rotate-left-u32 (bit-xor-u32 b1 c1b) 7 in
-      let a2 = wrapping-add-u32 v2 v6 in let d2 = rotate-left-u32 (bit-xor-u32 v14 a2) 16 in let c2 = wrapping-add-u32 v10 d2 in let b2 = rotate-left-u32 (bit-xor-u32 v6 c2) 12 in
-      let a2b = wrapping-add-u32 a2 b2 in let d2b = rotate-left-u32 (bit-xor-u32 d2 a2b) 8 in let c2b = wrapping-add-u32 c2 d2b in let b2b = rotate-left-u32 (bit-xor-u32 b2 c2b) 7 in
-      let a3 = wrapping-add-u32 v3 v7 in let d3 = rotate-left-u32 (bit-xor-u32 v15 a3) 16 in let c3 = wrapping-add-u32 v11 d3 in let b3 = rotate-left-u32 (bit-xor-u32 v7 c3) 12 in
-      let a3b = wrapping-add-u32 a3 b3 in let d3b = rotate-left-u32 (bit-xor-u32 d3 a3b) 8 in let c3b = wrapping-add-u32 c3 d3b in let b3b = rotate-left-u32 (bit-xor-u32 b3 c3b) 7 in
-      let e0 = wrapping-add-u32 a0b b1b in let h3 = rotate-left-u32 (bit-xor-u32 d3b e0) 16 in let g2 = wrapping-add-u32 c2b h3 in let f1 = rotate-left-u32 (bit-xor-u32 b1b g2) 12 in
-      let e0b = wrapping-add-u32 e0 f1 in let h3b = rotate-left-u32 (bit-xor-u32 h3 e0b) 8 in let g2b = wrapping-add-u32 g2 h3b in let f1b = rotate-left-u32 (bit-xor-u32 f1 g2b) 7 in
-      let e1 = wrapping-add-u32 a1b b2b in let h0 = rotate-left-u32 (bit-xor-u32 d0b e1) 16 in let g3 = wrapping-add-u32 c3b h0 in let f2 = rotate-left-u32 (bit-xor-u32 b2b g3) 12 in
-      let e1b = wrapping-add-u32 e1 f2 in let h0b = rotate-left-u32 (bit-xor-u32 h0 e1b) 8 in let g3b = wrapping-add-u32 g3 h0b in let f2b = rotate-left-u32 (bit-xor-u32 f2 g3b) 7 in
-      let e2 = wrapping-add-u32 a2b b3b in let h1 = rotate-left-u32 (bit-xor-u32 d1b e2) 16 in let g0 = wrapping-add-u32 c0b h1 in let f3 = rotate-left-u32 (bit-xor-u32 b3b g0) 12 in
-      let e2b = wrapping-add-u32 e2 f3 in let h1b = rotate-left-u32 (bit-xor-u32 h1 e2b) 8 in let g0b = wrapping-add-u32 g0 h1b in let f3b = rotate-left-u32 (bit-xor-u32 f3 g0b) 7 in
-      let e3 = wrapping-add-u32 a3b b0b in let h2 = rotate-left-u32 (bit-xor-u32 d2b e3) 16 in let g1 = wrapping-add-u32 c1b h2 in let f0 = rotate-left-u32 (bit-xor-u32 b0b g1) 12 in
-      let e3b = wrapping-add-u32 e3 f0 in let h2b = rotate-left-u32 (bit-xor-u32 h2 e3b) 8 in let g1b = wrapping-add-u32 g1 h2b in let f0b = rotate-left-u32 (bit-xor-u32 f0 g1b) 7 in
-      chacha1-gp-xor-rounds (wrapping-sub-u32 rem 1) base ctr p rem-len e0b e1b e2b e3b f0b f1b f2b f3b g0b g1b g2b g3b h0b h1b h2b h3b
+      let q0 = chacha-half-qr2 (chacha-half-qr1 (ChaChaQR v0 v4 v8 v12)) in
+      let q1 = chacha-half-qr2 (chacha-half-qr1 (ChaChaQR v1 v5 v9 v13)) in
+      let q2 = chacha-half-qr2 (chacha-half-qr1 (ChaChaQR v2 v6 v10 v14)) in
+      let q3 = chacha-half-qr2 (chacha-half-qr1 (ChaChaQR v3 v7 v11 v15)) in
+      let d0 = chacha-half-qr2 (chacha-half-qr1 (ChaChaQR q0.qr-a q1.qr-b q2.qr-c q3.qr-d)) in
+      let d1 = chacha-half-qr2 (chacha-half-qr1 (ChaChaQR q1.qr-a q2.qr-b q3.qr-c q0.qr-d)) in
+      let d2 = chacha-half-qr2 (chacha-half-qr1 (ChaChaQR q2.qr-a q3.qr-b q0.qr-c q1.qr-d)) in
+      let d3 = chacha-half-qr2 (chacha-half-qr1 (ChaChaQR q3.qr-a q0.qr-b q1.qr-c q2.qr-d)) in
+      chacha1-gp-xor-rounds (wrapping-sub-u32 rem 1) base ctr p rem-len d0.qr-a d1.qr-a d2.qr-a d3.qr-a d3.qr-b d0.qr-b d1.qr-b d2.qr-b d2.qr-c d3.qr-c d0.qr-c d1.qr-c d1.qr-d d2.qr-d d3.qr-d d0.qr-d
 
   #[inline(never)]
   #[unroll(0)]

@@ -185,6 +185,10 @@
       "path": "Algebra/Semigroup.cinch"
     },
     {
+      "name": "Algebra.Commutative",
+      "path": "Algebra/Commutative.cinch"
+    },
+    {
       "name": "Algebra.Group",
       "path": "Algebra/Group.cinch"
     },
@@ -1293,8 +1297,12 @@
       "path": "Data/Finite.cinch"
     },
     {
-      "name": "Effect.Test.Hegel",
-      "path": "Effect/Test/Hegel.cinch"
+      "name": "Effect.Test.Property",
+      "path": "Effect/Test/Property.cinch"
+    },
+    {
+      "name": "Effect.Test.Mutate",
+      "path": "Effect/Test/Mutate.cinch"
     },
     {
       "name": "Effect.Tls",
@@ -1779,6 +1787,46 @@
     {
       "name": "Engine.Audit",
       "path": "Engine/Audit.cinch"
+    },
+    {
+      "name": "Text.XxHash",
+      "path": "Text/XxHash.cinch"
+    },
+    {
+      "name": "Text.Murmur",
+      "path": "Text/Murmur.cinch"
+    },
+    {
+      "name": "Text.Snappy",
+      "path": "Text/Snappy.cinch"
+    },
+    {
+      "name": "Text.Lz4",
+      "path": "Text/Lz4.cinch"
+    },
+    {
+      "name": "Text.Zstd",
+      "path": "Text/Zstd.cinch"
+    },
+    {
+      "name": "Crypto.SigV4",
+      "path": "Crypto/SigV4.cinch"
+    },
+    {
+      "name": "Crypto.Sasl.Plain",
+      "path": "Crypto/Sasl/Plain.cinch"
+    },
+    {
+      "name": "Crypto.Sasl.Scram",
+      "path": "Crypto/Sasl/Scram.cinch"
+    },
+    {
+      "name": "Crypto.Sasl.OAuthBearer",
+      "path": "Crypto/Sasl/OAuthBearer.cinch"
+    },
+    {
+      "name": "Crypto.Sasl",
+      "path": "Crypto/Sasl.cinch"
     }
   ],
   "order": [
@@ -1827,6 +1875,7 @@
     "Data.Sym",
     "Prelude",
     "Algebra.Semigroup",
+    "Algebra.Commutative",
     "Algebra.Group",
     "Algebra.Semiring",
     "Algebra.Monoid",
@@ -2104,7 +2153,8 @@
     "Effect.Test.Io",
     "Effect.Test.Quick",
     "Data.Finite",
-    "Effect.Test.Hegel",
+    "Effect.Test.Property",
+    "Effect.Test.Mutate",
     "Effect.Tls",
     "Effect.Smtp",
     "Text.Flate",
@@ -2225,6 +2275,16 @@
     "Consensus.Vsr.Protocol",
     "Consensus.Vsr.Replica",
     "Consensus.Vsr.Spec",
-    "Engine.Audit"
+    "Engine.Audit",
+    "Text.XxHash",
+    "Text.Murmur",
+    "Text.Snappy",
+    "Text.Lz4",
+    "Text.Zstd",
+    "Crypto.SigV4",
+    "Crypto.Sasl.Plain",
+    "Crypto.Sasl.Scram",
+    "Crypto.Sasl.OAuthBearer",
+    "Crypto.Sasl"
   ]
 }

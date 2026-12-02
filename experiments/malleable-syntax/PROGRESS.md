@@ -62,7 +62,7 @@ claims need whole-source tests rather than isolated grammar checks.
   8 LSP, and 23 staging tests passed (logs were under `/private/tmp/`).
 - `cargo test --test surface --test string_literals --quiet`: 17 surface and
   11 string tests passed, including the new callback regression.
-- The initial checkpoint's `verify.py` completed successfully: all 32 engine, actual native LSP,
+- The initial checkpoint's original verifier completed successfully: all 32 engine, actual native LSP,
   native positive/negative, and editor integration tests passed. This includes
   all eight editor tests, ten native positive programs covering eleven probes,
   and eleven intended compiler refusals. `verification.json` records the
@@ -73,7 +73,7 @@ claims need whole-source tests rather than isolated grammar checks.
 ## Second-pass checkpoint
 
 - `SECOND_PASS.md` describes the new executable slices and their boundaries.
-- Generic finite template projection operations added to `engine.py`.
+- Generic finite template projection operations added to the syntax interpreter (now `tools/cinch-malleable/src/engine.rs`).
 - `Checkout.cinch` is a syntax-authored source library. Its descriptor generates
   exports as well as implementation, keeping endpoint/wire constructors private.
 - `Tensor.cinch` uses a private checked matrix representation with dependent
@@ -87,7 +87,7 @@ claims need whole-source tests rather than isolated grammar checks.
   navigation and opening the original library document were checked with the
   actual native language server.
 - Engine and editor focused checks passed before the final aggregate run.
-- The final aggregate `verify.py` run passed all 38 tests, covering twelve native
+- The final aggregate original-verifier run passed all 38 tests, covering twelve native
   programs, eighteen intended refusals and fourteen syntax descriptors. All
   recorded source hashes were rechecked against the current files.
 - The LSP tests now exercise library-first and consumer-first opening, closing

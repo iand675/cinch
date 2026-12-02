@@ -17,7 +17,7 @@ module Effect.Syslog where
   import Data.String
   import Effect.Clock (clock-wall-ns)
   import Effect.Log (LogLevel, Debug, Info, Warn, Error, log-record)
-  import Effect.Net (NetError, NetNotFound, NetPermissionDenied, NetInvalidArgument, NetIoError, Socket, net-connect, net-write, net-close, net-udp-send)
+  import Effect.Net (NetError, NetNotFound, NetPermissionDenied, NetInvalidArgument, NetIoError, NetTimedOut, NetCancelled, Socket, net-connect, net-write, net-close, net-udp-send)
   import Relation.Eq (Eq, (==), (/=))
   import Text.Builder (Builder, builder-new, builder-add-string, builder-add-bytes, builder-run)
   import Text.Json (canonical-json)
@@ -251,6 +251,8 @@ module Effect.Syslog where
     NetPermissionDenied -> "syslog: network permission denied"
     NetInvalidArgument -> "syslog: invalid network argument"
     NetIoError -> "syslog: network I/O error"
+    NetTimedOut -> "syslog: network deadline expired"
+    NetCancelled -> "syslog: network operation cancelled"
 
   -- ---------------------------------------------------------------------
   -- Sanitization and pure UTC timestamp formatting.

@@ -20,14 +20,20 @@
 --   6. `off` mode skips provers and records `cinch-verify-off@1` honestly as `assumed`.
 module Main where
 
+  import Algebra.Semigroup
   import Cinch.Ast (Program)
+  import Cinch.Core (CoreDefinition, CoreData, WithLayout, MkCoreData, ValueData, ValueField, CoreConstructor, CoreClause, CPVar, CPConstructor, CPField, CPDone, CPWild, CCase, CAlternative, CAlternativesEnd, CLocal, CLet, CApply, CUse)
   import Cinch.Check (CheckedProgram, check-and-retain-with-interfaces-tuned)
   import Cinch.Document (Json, canonical-bytes)
   import Cinch.Export (export-interfaces-aliased, interface-hash, checked-primitive-rows)
-  import Cinch.Infer (elaboration-core)
-  import Cinch.Parallel (default-tuning, tuning-with-prim-verify, tuning-with-jpl, tuning-with-proof-cache, tuning-with-replay-only, tuning-with-word-size)
+  import Cinch.Infer (elaboration-core, elaboration-data)
+  import Cinch.Parallel (default-tuning, tuning-with-prim-verify, tuning-with-jpl, tuning-with-proof-cache, tuning-with-replay-only, tuning-with-target-profile)
   import Cinch.Parse (parse-program)
   import Cinch.PrimVerify (LratAdd, verify-lrat, verify-lrat-text, VerifyOutcome, OutcomeVerified, OutcomeAssumed, OutcomeDisproved, OutcomeRejected, OutcomeOpen, MkPrimParamSpec, verify-prim-body, verify-prim-body-cached, verify-prim-cross-target, verify-alethe, audit-memory-atomic-contract, audit-memory-atomic-contract-for, lookup-linux-syscall, validate-linux-syscall-pair, MkCacheLineField, MkCacheLineStructLayout, audit-cache-line-layout, validate-llvm-equiv, validate-llvm-memory-equiv, validate-fn-rc-safety, validate-module-rc-safety, receipt-goal-hash, receipt-checker-id, receipt-tier, validate-program-codegen-for-word-bits, render-tv-reports, tv-reports-disproved, tv-report-status, tv-report-details)
+  import Cinch.PrimVerify (TrustReceipt, receipt-evidence-payload)
+  import Cinch.Type (UType, UFun, mono, UCompare, UBound, UCon, UIndex, KType, KValue)
+  import Cinch.Index (IInteger)
+  import Text.Show (nat-to-string)
   import Cinch.Report (Diagnostic, render-diagnostics)
   import Cinch.Resolve (resolve-program)
   import Cinch.Target (TargetProfile, host-profile, profile-of-triple, profile-with-prim-verify, target-view-program)
@@ -38,6 +44,7 @@ module Main where
   import Data.String (string-compare, string-concat-all, string-from-bytes, string-to-bytes)
   import Text.Parse (Parsed, Failed)
   import Text.Scan (string-contains)
+  import Text.Lex (Span)
 
   same :: String -> String -> Bool
   same a b = string-compare a b == 0
@@ -52,7 +59,7 @@ module Main where
   self-check mode src-str =
     let src = string-to-bytes src-str in
     let profile = profile-with-prim-verify mode host-profile in
-    let tuning = tuning-with-prim-verify mode default-tuning in
+    let tuning = tuning-with-target-profile profile (tuning-with-prim-verify mode default-tuning) in
     case parse-program "test.cinch" src of
       Failed b -> Err "parse failed"
       Parsed prog (Cons e rest) -> Err "recoverable parse error"
@@ -88,7 +95,16 @@ module Main where
     let good = [LratAdd 4 Nil [1, 2, 3]] in
     let bad = [LratAdd 4 Nil [1, 3]] in
     case (verify-lrat 3 cnf good, verify-lrat 3 cnf bad) of
-      (Ok done, Err e) -> Ok ()
+      (Ok done, Err e) ->
+        let a = 9223372036854775808 in
+        let b = 9223372036854775809 in
+        let c = 18446744073709551617 in
+        let large-cnf = [(a, [1]), (b, [-1])] in
+        case (verify-lrat 1 large-cnf [LratAdd c Nil [a, b]],
+              verify-lrat 1 large-cnf [LratAdd c Nil [a, a]],
+              verify-lrat-text 1 large-cnf "18446744073709551617 0 9223372036854775808 missing 0\n") of
+          (Ok _, Err _, Err _) -> Ok ()
+          other -> Err "LRAT kernel conflated unbounded clause IDs or admitted invalid hints"
       other -> Err "LRAT kernel unit check failed"
 
   -- 2. Full self-hosted verified prim + body-swap iface_hash invariance.
@@ -472,16 +488,21 @@ module Main where
     let fa = "%r = add i32 %0, %0\nret i32 %r\n" in
     let fb = "%r = shl i32 %0, 1\nret i32 %r\n" in
     let fc = "%r = add i32 %0, 1\nret i32 %r\n" in
-    case (validate-llvm-equiv "dbl" fa fb [p0] r, validate-llvm-equiv "bad" fa fc [p0] r) of
-      (OutcomeVerified rs, OutcomeDisproved d) -> Ok ()
-      other -> Err "LLVM translation validation test failed"
+    let identity = "entry:\nret i32 %0\n" in
+    let dead = "entry:\nret i32 %0\narbitrary.absent:\nunreachable\n" in
+    let reachable = "entry:\n%z = icmp eq i32 %0, 0\nbr i1 %z, label %bad, label %good\nbad:\nunreachable\ngood:\nret i32 %0\n" in
+    case (validate-llvm-equiv "dbl" fa fb [p0] r, validate-llvm-equiv "bad" fa fc [p0] r,
+          validate-llvm-equiv "dead-unreachable" identity dead [p0] r,
+          validate-llvm-equiv "reachable-unreachable" identity reachable [p0] r) of
+      (OutcomeVerified _, OutcomeDisproved _, OutcomeVerified _, OutcomeDisproved _) -> Ok ()
+      other -> Err "LLVM translation validation or guarded unreachable regression failed"
 
   -- 17. Target-arch pointer/word-size parameterization (32-bit wasm32 vs 64-bit host).
   self-check-profile :: TargetProfile -> String -> String -> Result String (CheckedProgram, Bytes)
   self-check-profile base-profile mode src-str =
     let src = string-to-bytes src-str in
     let profile = profile-with-prim-verify mode base-profile in
-    let tuning = tuning-with-word-size (profile.word-size) (tuning-with-prim-verify mode default-tuning) in
+    let tuning = tuning-with-target-profile profile (tuning-with-prim-verify mode default-tuning) in
     case parse-program "test.cinch" src of
       Failed b -> Err "parse failed"
       Parsed prog (Cons e rest) -> Err "recoverable parse error"
@@ -663,12 +684,12 @@ module Main where
       Err msg -> Err (string-concat-all ["verify-codegen TV check failed: ", msg])
       Ok (checked, raw) ->
         let defs = elaboration-core (checked.elaboration) in
-        let rep-ok = validate-program-codegen-for-word-bits 64 "Main." defs good-ir in
+        let rep-ok = validate-program-codegen-for-word-bits 64 "Main." (elaboration-data (checked.elaboration)) defs good-ir in
         let txt-ok = render-tv-reports rep-ok in
         if not (string-contains "[VERIFIED] Main.dbl" txt-ok && string-contains "[VERIFIED] Main.mix" txt-ok && tv-reports-disproved rep-ok == 0) then
           Err (string-concat-all ["expected Main.dbl & Main.mix VERIFIED, got:\n", txt-ok])
         else
-          let rep-bad = validate-program-codegen-for-word-bits 64 "Main." defs bad-ir in
+          let rep-bad = validate-program-codegen-for-word-bits 64 "Main." (elaboration-data (checked.elaboration)) defs bad-ir in
           let txt-bad = render-tv-reports rep-bad in
           if string-contains "[DISPROVED] Main.dbl" txt-bad && tv-reports-disproved rep-bad > 0 then Ok ()
           else Err (string-concat-all ["expected tampered Main.dbl DISPROVED, got:\n", txt-bad])
@@ -811,9 +832,9 @@ module Main where
               Err e -> Err (string-concat "extended TV source failed: " e)
               Ok (checked, _) ->
                 let defs = elaboration-core (checked.elaboration) in
-                let reps-ok = validate-program-codegen-for-word-bits 64 "Main." defs loop-ir-ok in
+                let reps-ok = validate-program-codegen-for-word-bits 64 "Main." (elaboration-data (checked.elaboration)) defs loop-ir-ok in
                 let txt-ok = render-tv-reports reps-ok in
-                let reps-bad = validate-program-codegen-for-word-bits 64 "Main." defs loop-ir-bad in
+                let reps-bad = validate-program-codegen-for-word-bits 64 "Main." (elaboration-data (checked.elaboration)) defs loop-ir-bad in
                 if tv-reports-disproved reps-ok > 0 then Err (string-concat "extended TV unexpectedly disproved: " txt-ok)
                 else if not (string-contains "[VERIFIED] Main.caller" txt-ok) then Err (string-concat "interproc caller not verified: " txt-ok)
                 else if not (string-contains "[VERIFIED] Main.sumdown" txt-ok) then Err (string-concat "tail-loop sumdown not verified: " txt-ok)
@@ -833,13 +854,15 @@ module Main where
     let clmul-arm = "%va = insertelement <1 x i64> poison, i64 %0, i64 0\n%vb = insertelement <1 x i64> poison, i64 %1, i64 0\n%vr = call <16 x i8> asm \".arch_extension aes\\0Apmull $0.1q, $1.1d, $2.1d\", \"=w,w,w\"(<1 x i64> %va, <1 x i64> %vb)\n%r = bitcast <16 x i8> %vr to i128\nret i128 %r\n" in
     let clmul-bad = "%va = insertelement <2 x i64> zeroinitializer, i64 %0, i64 0\n%vb = insertelement <2 x i64> zeroinitializer, i64 %1, i64 0\n%vr = call <2 x i64> asm \"pclmulqdq $$1, $2, $0\", \"=x,0,x\"(<2 x i64> %va, <2 x i64> %vb)\n%r = bitcast <2 x i64> %vr to i128\nret i128 %r\n" in
     let aes-x86 = "%vs = bitcast i128 %0 to <2 x i64>\n%vk = bitcast i128 %1 to <2 x i64>\n%vr = call <2 x i64> asm \"aesenc $2, $0\", \"=x,0,x\"(<2 x i64> %vs, <2 x i64> %vk)\n%r = bitcast <2 x i64> %vr to i128\nret i128 %r\n" in
-    let aes-arm = "%vs = bitcast i128 %0 to <16 x i8>\n%vk = bitcast i128 %1 to <16 x i8>\n%s1 = call <16 x i8> asm \".arch_extension aes\\0Aaese $0.16b, $2.16b\\0Aaesmc $0.16b, $0.16b\", \"=w,0,w\"(<16 x i8> %vs, <16 x i8> zeroinitializer)\n%vr = xor <16 x i8> %s1, %vk\n%r = bitcast <16 x i8> %vr to i128\nret i128 %r\n" in
+    let aes-arm = "%vs = bitcast i128 %0 to <16 x i8>\n%vk = bitcast i128 %1 to <16 x i8>\n%s0 = call <16 x i8> @llvm.aarch64.crypto.aese(<16 x i8> %vs, <16 x i8> zeroinitializer)\n%s1 = call <16 x i8> @llvm.aarch64.crypto.aesmc(<16 x i8> %s0)\n%vr = xor <16 x i8> %s1, %vk\n%r = bitcast <16 x i8> %vr to i128\nret i128 %r\n" in
     let aes-bad = "%vs = bitcast i128 %0 to <16 x i8>\n%vk = bitcast i128 %1 to <16 x i8>\n%s1 = call <16 x i8> asm \".arch_extension aes\\0Aaese $0.16b, $2.16b\", \"=w,0,w\"(<16 x i8> %vs, <16 x i8> zeroinitializer)\n%vr = xor <16 x i8> %s1, %vk\n%r = bitcast <16 x i8> %vr to i128\nret i128 %r\n" in
+    let aese-keyed = "%vs = bitcast i128 %0 to <16 x i8>\n%vk = bitcast i128 %1 to <16 x i8>\n%vr = call <16 x i8> @llvm.aarch64.crypto.aese(<16 x i8> %vs, <16 x i8> %vk)\n%r = bitcast <16 x i8> %vr to i128\nret i128 %r\n" in
     case (verify-prim-cross-target "clmul-u64" True "strict" "verify" Nil False clmul-x86 clmul-arm [u64-p0, u64-p1] u128-p0 Nil Nil,
           verify-prim-cross-target "clmul-bad" True "strict" "verify" Nil False clmul-bad clmul-arm [u64-p0, u64-p1] u128-p0 Nil Nil,
           verify-prim-cross-target "aes-enc" True "strict" "verify" Nil False aes-x86 aes-arm [u128-p0, u128-p1] u128-p0 Nil Nil,
-          verify-prim-cross-target "aes-bad" True "strict" "verify" Nil False aes-x86 aes-bad [u128-p0, u128-p1] u128-p0 Nil Nil) of
-      (OutcomeVerified _, OutcomeDisproved _, OutcomeVerified _, OutcomeDisproved _) ->
+          verify-prim-cross-target "aes-bad" True "strict" "verify" Nil False aes-x86 aes-bad [u128-p0, u128-p1] u128-p0 Nil Nil,
+          verify-prim-cross-target "aese-key-order" True "strict" "verify" Nil False aese-keyed aes-bad [u128-p0, u128-p1] u128-p0 Nil Nil) of
+      (OutcomeVerified _, OutcomeDisproved _, OutcomeVerified _, OutcomeDisproved _, OutcomeDisproved _) ->
         let v-scope = audit-memory-atomic-contract "bad-scope" False "%v = load atomic i64, ptr %p syncscope(\"\") seq_cst, align 8" in
         let v-rmw = audit-memory-atomic-contract "bad-rmw" False "%v = atomicrmw bogus ptr %p, i64 1 seq_cst" in
         let v-sys = audit-memory-atomic-contract "bad-sys" False "%r = call i64 asm sideeffect \"syscall\", \"={rax},~{rcx},~{r11}\"(i64 %0)" in
@@ -885,6 +908,97 @@ module Main where
           (Nil, Cons _ _, Nil, Cons _ _, Ok "socket", Err _) -> Ok ()
           other -> Err "mem_contract v2 syscall or cache-line audit mismatch")
       other -> Err "SIMD shuffle16 / CRC32C cross-target verification failed"
+
+  shared-dag-rounds :: Nat -> String -> String
+  shared-dag-rounds rounds previous =
+    if rounds == 0 then string-concat-all ["ret i32 ", previous, "\n"]
+    else
+      let next = string-concat-all ["%dag", nat-to-string rounds] in
+      string-concat-all [next, " = add i32 ", previous, ", ", previous, "\n",
+        shared-dag-rounds (rounds - 1) next]
+
+  receipt-cache :: List TrustReceipt -> List (String, String)
+  receipt-cache receipts = case receipts of
+    Nil -> Nil
+    Cons receipt rest -> Cons (receipt-goal-hash receipt, receipt-evidence-payload receipt) (receipt-cache rest)
+
+  test-shared-dag-hash-and-replay :: Result String Unit
+  test-shared-dag-hash-and-replay =
+    let p = MkPrimParamSpec "x" "U32" 32 False False False in
+    let result = MkPrimParamSpec "r" "U32" 32 False False False in
+    let body = shared-dag-rounds 12 "%0" in
+    let unused = string-concat-all ["%unused = xor i32 %0, 19\n", body] in
+    let changed = string-concat-all [shared-dag-rounds 11 "%0"] in
+    let post = UCompare ">=" (UBound 0 "r" (KValue (UCon "U32" KType))) (UIndex (UCon "U32" KType) (IInteger 0)) in
+    let verify = \fragment -> verify-prim-body "shared-dag" True "strict" "verify" fragment [p] result Nil (Some post) None Nil "unsigned result" False in
+    case (verify body, verify unused, verify changed) of
+      (OutcomeVerified base, OutcomeVerified shifted, OutcomeVerified different) ->
+        case (base, shifted, different) of
+          (Cons _ (Cons _ (Cons rb Nil)), Cons _ (Cons _ (Cons ru Nil)), Cons _ (Cons _ (Cons rd Nil))) ->
+            if not (same (receipt-goal-hash rb) (receipt-goal-hash ru)) then Err "unreachable LLVM changed canonical DAG goal hash"
+            else if same (receipt-goal-hash rb) (receipt-goal-hash rd) then Err "changed reachable shared DAG retained goal hash"
+            else
+              let cache = receipt-cache base in
+              let tampered = [(receipt-goal-hash rb, "1 0 999999 0\n")] <> receipt-cache base in
+              let replay = \entries -> verify-prim-body-cached "shared-dag" True "strict" "verify" entries True body [p] result Nil Nil (Some post) None Nil "unsigned result" False in
+              case (replay cache, replay tampered,
+                    validate-llvm-equiv "shared-dag" body "%shifted = shl i32 %0, 12\nret i32 %shifted\n" [p] result,
+                    validate-llvm-equiv "shared-dag-wrong" body "%shifted = shl i32 %0, 12\n%wrong = add i32 %shifted, 1\nret i32 %wrong\n" [p] result) of
+                (OutcomeVerified _, OutcomeOpen _, OutcomeVerified _, OutcomeDisproved _) -> Ok ()
+                other -> Err "shared DAG replay, tamper rejection, or output equivalence failed"
+          other -> Err "shared DAG refinement did not produce three checked receipts"
+      other -> Err "shared DAG unsigned-result proof failed"
+
+  -- 26. An indirect POD aliases DMA: only a pre-store snapshot is equivalent.
+  test-indirect-pod-alias :: Result String Unit
+  test-indirect-pod-alias =
+    let sp = Span 0 0 1 1 in
+    let u64 = UCon "U64" KType in
+    let address = UCon "I64" KType in
+    let unit = UCon "Unit" KType in
+    let pod = UCon "m.Main.AliasPod" KType in
+    let ctor = CoreConstructor sp "m.Main.AliasPod" (mono (UFun u64 (UFun u64 (UFun u64 (UFun u64 pod))))) in
+    let layout = WithLayout (ValueData "C,value" 32 8 [
+          ValueField "a" 0 8 8 u64, ValueField "b" 8 8 8 u64,
+          ValueField "c" 16 8 8 u64, ValueField "d" 24 8 8 u64
+        ]) (MkCoreData sp "m.Main.AliasPod" KType [] [ctor]) in
+    let pattern = CPConstructor sp pod "m.Main.AliasPod" [] pod
+          (CPField sp (CPVar sp u64 3 "saved")
+            (CPField sp (CPWild sp u64) (CPField sp (CPWild sp u64) (CPField sp (CPWild sp u64) (CPDone sp))))) in
+    let projection = CCase sp u64 (CLocal sp pod 0 "p" [])
+          (CAlternative sp pattern (CLocal sp u64 3 "saved" []) (CAlternativesEnd sp)) in
+    let store = CApply sp unit
+          (CApply sp (UFun u64 unit)
+            (CUse sp (UFun address (UFun u64 unit)) "Prim.Atomic.raw-store-u64" "primitive" [])
+            (CLocal sp address 1 "addr" []))
+          (CLocal sp u64 2 "value" []) in
+    let reader-ty = UFun pod u64 in
+    let reader = CoreDefinition sp "m.Main.pod-read" (mono reader-ty) [] [] []
+          [CoreClause sp [CPVar sp pod 0 "p"] projection] in
+    let read = CApply sp u64 (CLocal sp reader-ty 5 "read" []) (CLocal sp pod 0 "p" []) in
+    let aliased = CLet sp u64 5 "read" (mono reader-ty)
+          (CUse sp reader-ty "m.Main.pod-read" "function" []) read in
+    let definition = CoreDefinition sp "m.Main.pod-alias" (mono (UFun pod (UFun address (UFun u64 u64)))) [] [] []
+          [CoreClause sp [CPVar sp pod 0 "p", CPVar sp address 1 "addr", CPVar sp u64 2 "value"]
+            (CLet sp u64 4 "_" (mono unit) store aliased)] in
+    let reader-header = "define i64 @\"cinch.typed.m.Main.pod-read\"(ptr readonly align 8 dereferenceable(32) %incoming) {\nentry:\n%loaded = load i64, ptr %incoming, align 8\n%zero = icmp eq i64 %loaded, 0\nbr i1 %zero, label %zero.ret, label %other.ret\nzero.ret:\n" in
+    let reader-end = "other.ret:\nret i64 %loaded\narbitrary.absent:\nunreachable\n}\n" in
+    let reader-good = string-concat-all [reader-header, "ret i64 0\n", reader-end] in
+    let reader-bad = string-concat-all [reader-header, "unreachable\n", reader-end] in
+    let header = "define i64 @\"cinch.typed.m.Main.pod-alias\"(ptr readonly align 8 dereferenceable(32) %p, i64 %addr, i64 %value) {\nentry:\n" in
+    let load = "%saved = call i64 @\"cinch.typed.m.Main.pod-read\"(ptr %p)\n" in
+    let write = "%dst = inttoptr i64 %addr to ptr\nstore i64 %value, ptr %dst, align 1\n" in
+    let good = string-concat-all [reader-good, header, load, write, "ret i64 %saved\n}\n"] in
+    let bad = string-concat-all [reader-good, header, write, load, "ret i64 %saved\n}\n"] in
+    let ub = string-concat-all [reader-bad, header, load, write, "ret i64 %saved\n}\n"] in
+    let clean = validate-program-codegen-for-word-bits 64 "Main.pod-alias" [layout] [reader, definition] good in
+    let mutant = validate-program-codegen-for-word-bits 64 "Main.pod-alias" [layout] [reader, definition] bad in
+    let invalid = validate-program-codegen-for-word-bits 64 "Main.pod-alias" [layout] [reader, definition] ub in
+    case (clean, mutant, invalid) of
+      (Cons a Nil, Cons b Nil, Cons c Nil) ->
+        if same (tv-report-status a) "verified" && same (tv-report-status b) "disproved" && same (tv-report-status c) "disproved" then Ok ()
+        else Err (string-concat-all ["indirect POD alias/CFG: ", render-tv-reports clean, render-tv-reports mutant, render-tv-reports invalid])
+      other -> Err "indirect POD alias regression returned the wrong report set"
 
   run-all :: Result String Unit
   run-all =
@@ -934,11 +1048,15 @@ module Main where
                                                 Err e -> Err e
                                                 Ok u22 -> case test-crypto-asm-and-atomic-contracts of
                                                   Err e -> Err e
-                                                  Ok u23 -> test-simd-shuffle-crc32c-and-v2-contracts
+                                                  Ok u23 -> case test-simd-shuffle-crc32c-and-v2-contracts of
+                                                    Err e -> Err e
+                                                    Ok _ -> case test-shared-dag-hash-and-replay of
+                                                      Err e -> Err e
+                                                      Ok _ -> test-indirect-pod-alias
 
   run-io :: forall r. using (io :: Io r) => Unit ->{IO r} Int
   run-io u = case run-all of
-    Ok done -> case ioWrite (string-to-bytes "Run.PrimVerify: all 24 self-hosted verification tests PASSED\n") of _ -> 0
+    Ok done -> case ioWrite (string-to-bytes "Run.PrimVerify: all 26 self-hosted verification tests PASSED\n") of _ -> 0
     Err msg -> case ioWrite (string-to-bytes (string-concat-all ["Run.PrimVerify FAILED: ", msg, "\n"])) of _ -> 1
 
   main :: Unit ->{IO r} Int

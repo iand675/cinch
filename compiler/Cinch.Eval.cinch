@@ -584,6 +584,7 @@ module Cinch.Eval where
     EAlt s p body rest -> fail s "unsupported expression: alternative spine cell"
     EAltsEnd s -> fail s "unsupported expression: alternative spine end"
     EQuote s body -> fail s "a quotation requires the typed checker"
+    EClosedMutationQuote s owner original operand -> fail s "an authenticated mutation quotation requires the typed checker"
     ESplice s expression -> fail s "a splice requires a compile-time quotation"
     ESyntaxNamed s home name source -> fail s "unresolved syntax construction reached evaluation"
     EDefinitionName s home name -> fail s "unresolved macro definition reference reached evaluation"
@@ -698,6 +699,8 @@ module Cinch.Eval where
     DUnrollHint s name hint -> []
     DTestAttr s name tspec -> []
     DBenchAttr s name bspec -> []
+    DCompileFailAttr s name cfspec -> []
+    DMutateAttr s name mspec -> []
     DContract s keyword name subject clauses -> []
     DMachine s name syntax -> []
     DRefines s concrete syntax -> []

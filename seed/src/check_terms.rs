@@ -16,6 +16,20 @@ enum ObligStatus {
     Unresolved,
 }
 
+#[derive(Clone, Debug)]
+enum ParsedTacticStep {
+    Assumption,
+    Linear,
+    Refl,
+    Decide,
+    Omega,
+    Simp(Vec<(bool, String)>),
+    Rw(Vec<(bool, String)>),
+    Split,
+    Grind,
+    BvDecide,
+}
+
 /// A partially evaluated index expression: numerals reduce, everything
 /// else is stuck (or the evaluator ran out of fuel).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -225,6 +239,8 @@ impl Checker {
                     class: "Io".to_string(),
                     args: vec![Ty::Region(r.clone().into())],
                 };
+                let source_capability = self.captures_current_source().then(||
+                    Ty::Adt(want.class.clone().into(), want.args.clone()));
                 let hole = self.new_want(want, span, env);
                 let outer = self.active_regions.clone();
                 self.scope_frames.push(ScopeFrame {
@@ -271,13 +287,14 @@ impl Checker {
                     tail: RowTail::Closed,
                 })?;
                 self.perform(&e)?;
-                Ok((
-                    app_spine(
-                        ECore::Prim(PrimOp::Conc(ConcOp::WithScope)),
-                        vec![ECore::Hole(hole), kcore],
-                    ),
-                    a,
-                ))
+                let operation = PrimOp::Conc(ConcOp::WithScope);
+                let call = app_spine(ECore::Prim(operation), vec![ECore::Hole(hole), kcore]);
+                let call = match source_capability {
+                    Some(capability) => self.capture_checked_primitive_call(v, operation, call, &a,
+                        vec![capability, body_ty])?,
+                    None => call,
+                };
+                Ok((call, a))
             }
             ConcOp::Spawn => {
                 if args.len() != 2 {
@@ -290,7 +307,8 @@ impl Checker {
                 self.uni.note_flex_region(&r);
                 let s = self.fresh_region();
                 self.uni.note_flex_region(&s);
-                let sarg = self.check(env, &args[0], &conc_scope_ty(&r, &s))?;
+                let scope_ty = conc_scope_ty(&r, &s);
+                let sarg = self.check(env, &args[0], &scope_ty)?;
                 let s = self.uni.resolve_region(&s);
                 let x = self.uni.fresh();
                 let a = self.uni.fresh();
@@ -336,13 +354,13 @@ impl Checker {
                     tail: RowTail::Closed,
                 })?;
                 self.perform(&eb)?;
-                Ok((
-                    app_spine(
-                        ECore::Prim(PrimOp::Conc(ConcOp::Spawn)),
-                        vec![sarg, bcore],
-                    ),
-                    conc_task_ty(&s, &x, &a),
-                ))
+                let operation = PrimOp::Conc(ConcOp::Spawn);
+                let ty = conc_task_ty(&s, &x, &a);
+                let call = app_spine(ECore::Prim(operation), vec![sarg, bcore]);
+                let call = if self.captures_current_source() {
+                    self.capture_checked_primitive_call(v, operation, call, &ty, vec![scope_ty, body_ty])?
+                } else { call };
+                Ok((call, ty))
             }
             ConcOp::JoinN(_) => {
                 if args.len() < 2 {
@@ -355,13 +373,17 @@ impl Checker {
                 self.uni.note_flex_region(&r);
                 let s = self.fresh_region();
                 self.uni.note_flex_region(&s);
-                let mut cores = vec![self.check(env, &args[0], &conc_scope_ty(&r, &s))?];
+                let scope_ty = conc_scope_ty(&r, &s);
+                let mut cores = vec![self.check(env, &args[0], &scope_ty)?];
+                let mut source_parameters = self.captures_current_source().then(|| vec![scope_ty]);
                 let s = self.uni.resolve_region(&s);
                 let x = self.uni.fresh();
                 let mut parts: Vec<Ty> = Vec::new();
                 for h in &args[1..] {
                     let t = self.uni.fresh();
-                    cores.push(self.check(env, h, &conc_task_ty(&s, &x, &t))?);
+                    let handle_ty = conc_task_ty(&s, &x, &t);
+                    cores.push(self.check(env, h, &handle_ty)?);
+                    if let Some(parameters) = &mut source_parameters { parameters.push(handle_ty); }
                     parts.push(t);
                 }
                 let payload = if parts.len() == 1 {
@@ -377,18 +399,127 @@ impl Checker {
                     ],
                     tail: RowTail::Closed,
                 })?;
-                Ok((
-                    ECore::App(
-                        Box::new(ECore::Prim(PrimOp::Conc(ConcOp::JoinN(cores.len() - 1)))),
-                        cores,
-                    ),
-                    conc_result_ty(&x, &payload),
-                ))
+                let operation = PrimOp::Conc(ConcOp::JoinN(cores.len() - 1));
+                let ty = conc_result_ty(&x, &payload);
+                let call = ECore::App(Box::new(ECore::Prim(operation)), cores);
+                let call = match source_parameters {
+                    Some(parameters) => self.capture_checked_primitive_call(v, operation, call, &ty, parameters)?,
+                    None => call,
+                };
+                Ok((call, ty))
             }
             ConcOp::IoWrite | ConcOp::IoRead | ConcOp::IoSleep | ConcOp::PollCancel => {
                 unreachable!("the Io r operations take the ordinary application path")
             }
         }
+    }
+
+    /// Name the actual checked runtime vector, including implicit evidence,
+    /// and retain identities only. All types live in the canonical checker Γ.
+    fn capture_checked_primitive_call(&mut self, declaration: &ValueInfo, operation: PrimOp,
+        call: ECore, result_ty: &Ty, parameter_types: Vec<Ty>) -> Result<ECore> {
+        let ValueKind::Prim(registered_operation) = declaration.kind else {
+            return Err(Error::plain("source builtin occurrence has no registered primitive"));
+        };
+        let ECore::App(head, arguments) = call else {
+            return Err(Error::plain("checked builtin did not emit an actual application"));
+        };
+        if !matches!(&*head, ECore::Prim(actual) if *actual == operation)
+            || arguments.len() != parameter_types.len() {
+            return Err(Error::plain("checked builtin runtime vector differs from its actual emission"));
+        }
+        let mut bindings = Vec::with_capacity(arguments.len());
+        let mut parameters = Vec::with_capacity(arguments.len());
+        for (argument, ty) in arguments.into_iter().zip(parameter_types) {
+            let local = self.fresh_local();
+            self.local_tys.insert(local, ty);
+            self.note_value_alias(local, &argument);
+            parameters.push(local);
+            bindings.push((local, argument));
+        }
+        let result = self.fresh_local();
+        self.note_local_ty(result, result_ty);
+        let arguments = parameters.iter().copied().map(ECore::Var).collect();
+        self.source_primitive_calls.get_or_insert_with(HashMap::new).insert(result,
+            crate::source_carriers::SourcePrimitiveCall::new(
+                (declaration.module.clone(), declaration.name.clone()), registered_operation, operation, parameters));
+        Ok(wrap_lets(bindings, ECore::Let(result, Box::new(ECore::App(head, arguments)),
+            Box::new(ECore::Var(result)))))
+    }
+
+    /// Retain the successful arrow instantiation before class erasure. Naming
+    /// the actual partial callee preserves implicit argument order; explicit
+    /// domains come from the arrows just checked, never a callee formal.
+    fn capture_checked_ordinary_call(&mut self, core: ECore, callee_ty: &Ty,
+        result_ty: &Ty, domains: Vec<Ty>, builtin: Option<&SourceBuiltinIdentity>) -> ECore {
+        let core = match core {
+            ECore::EffCheck(inner, ty) => return ECore::EffCheck(
+                Box::new(self.capture_checked_ordinary_call(*inner, callee_ty, result_ty, domains, builtin)), ty),
+            other => other,
+        };
+        let ECore::App(head, arguments) = core else { return core };
+        let primitive = match (&*head, builtin) {
+            (ECore::Prim(actual), Some((declaration, registered))) if actual == registered =>
+                Some((declaration, *actual)),
+            _ => None,
+        };
+        if arguments.len() < domains.len()
+            || matches!(&*head, ECore::Foreign(_) | ECore::Ctor(..))
+            || (matches!(&*head, ECore::Prim(_)) && primitive.is_none()) {
+            return ECore::App(head, arguments);
+        }
+        let implicit = arguments.len() - domains.len();
+        let mut parameters = Vec::with_capacity(arguments.len());
+        for (index, argument) in arguments.iter().enumerate() {
+            let local = self.fresh_local();
+            if index >= implicit {
+                self.note_local_ty(local, &domains[index - implicit]);
+            } else {
+                match &argument {
+                    ECore::IdxPending(id) => {
+                        let ty = self.idx_pends[*id].carrier.clone();
+                        self.note_local_ty(local, &ty);
+                    }
+                    ECore::Var(id) => {
+                        if let Some(ty) = self.local_tys.get(id).cloned() {
+                            self.note_local_ty(local, &ty);
+                        } else if let Some(class) = self.local_cls.get(id).copied() {
+                            self.note_local_class(local, class);
+                        }
+                    }
+                    ECore::Hole(id) => {
+                        if let Some(want) = self.wants.iter().find(|want| want.id == *id) {
+                            self.note_local_class(local, Self::dict_class(&want.class.class));
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            parameters.push(local);
+        }
+        let occurrence = if let Some((declaration, operation)) = primitive {
+            crate::source_carriers::SourcePrimitiveCall::deferred_builtin(
+                declaration.clone(), operation, parameters)
+        } else {
+            let target = match &*head {
+                ECore::Global(unit, _) =>
+                    crate::source_carriers::OrdinaryCallTarget::Global(unit.clone()),
+                ECore::DictProj(_, slot, _, _) => {
+                    let local = self.fresh_local();
+                    crate::source_carriers::OrdinaryCallTarget::SelectedMethod { dictionary: local, slot: *slot }
+                }
+                _ => crate::source_carriers::OrdinaryCallTarget::Indirect,
+            };
+            let callee = self.fresh_local();
+            self.note_local_ty(callee, callee_ty);
+            crate::source_carriers::SourcePrimitiveCall::ordinary(callee, target, implicit, parameters)
+        };
+        let result = self.fresh_local();
+        self.note_local_ty(result, result_ty);
+        self.source_primitive_calls.get_or_insert_with(HashMap::new).insert(result, occurrence);
+        // Operand naming is deferred until successful lowering, so this
+        // existing transparent identity let preserves branch/index readings.
+        ECore::Let(result, Box::new(ECore::App(head, arguments)), Box::new(ECore::Var(result)))
     }
 
     /// The deterministic pure-parallelism builtin behind an application
@@ -662,6 +793,7 @@ impl Checker {
         span: ast::Span,
         dicts: &[(LocalId, ClassApp)],
     ) -> Result<Vec<LocalId>> {
+        let core = identity_let_value(core);
         let mut captures = Vec::new();
         match core {
             ECore::Lam { .. } => {
@@ -959,7 +1091,8 @@ impl Checker {
 
     /// Direct calls receive preconditions from the exact instantiation that
     /// produced their callee, including type, index, row and evidence bindings.
-    fn infer_variable(&mut self, env: &mut Env, p: &ast::VarPath, call_arity: usize) -> Result<(ECore, Ty, Vec<PropOblig>)> {
+    fn infer_variable(&mut self, env: &mut Env, p: &ast::VarPath, call_arity: usize)
+        -> Result<(ECore, Ty, Vec<PropOblig>, Option<SourceBuiltinIdentity>)> {
         if p.quals.is_empty()
             && self.is_builtin_form(env, &p.name)
         {
@@ -990,12 +1123,12 @@ impl Checker {
                         tail: RowTail::Closed,
                     })?;
                     self.perform(&eff)?;
-                    return Ok((ECore::Demand(Box::new(ECore::Var(l)), (*inner).clone()), *inner, obligations));
+                    return Ok((ECore::Demand(Box::new(ECore::Var(l)), (*inner).clone()), *inner, obligations, None));
                 }
                 let mut path = std::mem::take(&mut self.place_path);
                 path.reverse();
                 self.note_use(l, p.span(), &path, &env.dicts)?;
-                return Ok((copy.unwrap_or(ECore::Var(l)), t, obligations));
+                return Ok((copy.unwrap_or(ECore::Var(l)), t, obligations, None));
             }
         }
         self.place_path.clear();
@@ -1009,10 +1142,14 @@ impl Checker {
             && env.lookup_name(&p.name).is_none()
         {
             if let Some(v) = self.constraint_pure(env) {
-                return self.value_use_with_obligations(&v, p.span(), env);
+                return self.value_use_with_obligations(&v, p.span(), env)
+                    .map(|(core, ty, obligations)| (core, ty, obligations, None));
             }
         }
         let v = self.resolve_var(p, p.span())?;
+        if v.module == "Effect.Test.Mutate" && v.name == "core-value" {
+            return Err(Error::at(p.span(), "core-value must be applied directly to one closed checked operand"));
+        }
         if matches!(v.kind, ValueKind::Prim(PrimOp::Conc(ConcOp::Spawn))) {
             return Err(Error::at(p.span(), "spawn must be applied directly to check the task callback"));
         }
@@ -1039,9 +1176,19 @@ impl Checker {
             return Err(Error::at(p.span(), "a task forwarding helper must be fully applied in its source compilation"));
         }
         if matches!(v.kind, ValueKind::EffectOp { .. }) {
-            return self.operation_function_value(env, p, &v, p.span()).map(|(core, ty)| (core, ty, Vec::new()));
+            return self.operation_function_value(env, p, &v, p.span()).map(|(core, ty)| (core, ty, Vec::new(), None));
         }
-        self.value_use_with_obligations(&v, p.span(), env)
+        let result = self.value_use_with_obligations(&v, p.span(), env)?;
+        self.capture_mutation_global(env, &ast::Term::Var(p.clone()), &result.0, &result.1, fn_id(&v.module, &v.name));
+        let builtin = if self.captures_current_source_call() {
+            match v.kind {
+                ValueKind::Prim(operation @ PrimOp::Conc(
+                    ConcOp::IoWrite | ConcOp::IoRead | ConcOp::IoSleep | ConcOp::PollCancel)) =>
+                    Some(((v.module.clone(), v.name.clone()), operation)),
+                _ => None,
+            }
+        } else { None };
+        Ok((result.0, result.1, result.2, builtin))
     }
 
     fn infer(&mut self, env: &mut Env, term: &ast::Term) -> Result<(ECore, Ty)> {
@@ -1057,6 +1204,7 @@ impl Checker {
             (core, ty)
         };
         self.remember_runtime_index_reading(term, env, &core, &ty);
+        self.capture_mutation_site(env, term, &core, &ty);
         Ok((self.code_expectation(core, &ty, term.span(), scope), ty))
     }
 
@@ -1066,12 +1214,21 @@ impl Checker {
         if args.len() != 2 || !matches!(path.name.source_spelling(), "+" | "-" | "*") { return; }
         // Retain only the selected callable, not a second copy of a large
         // argument tree at every node of nested arithmetic.
-        let mut selected = core; let mut arity = 0;
-        while let ECore::App(function, arguments) = selected { arity += arguments.len(); selected = function; }
+        let mut selected = identity_let_value(core); let mut arity = 0;
+        while let ECore::App(function, arguments) = selected {
+            arity += arguments.len(); selected = identity_let_value(function);
+        }
         if arity != 2 { return; }
+        let want = if let ECore::DictProj(_, slot, ..) = selected {
+            self.prop_calls.last().filter(|call| call.span == term.span()
+                && call.method == Some(*slot) && !call.residual_fun && call.args.len() == 2
+                && call.args[0].2 == args[0].span() && call.args[1].2 == args[1].span())
+                .map(|call| (call.want, *slot))
+        } else { None };
         self.runtime_index_readings.push(RuntimeIndexReading {
             name: path.name.clone(), locals: env.locals.iter().map(|(_, local, _)| *local).collect(),
             dictionaries: env.dicts.iter().map(|(local, _)| *local).collect(), core: selected.clone(), carrier: carrier.clone(),
+            want,
         });
     }
 
@@ -1137,8 +1294,14 @@ impl Checker {
                 // (primitive types specification section 9).
                 Ok((ECore::ConstSym(v.clone()), Ty::Sym))
             }
-            ast::Term::Quote { body, span } => self.infer_quote(env, body, *span),
-            ast::Term::QuoteDecls { decls, span } => self.infer_quote_decls(env, decls, *span),
+            ast::Term::Quote { body, span } => {
+                self.note_pattern_scope_read();
+                self.infer_quote(env, body, *span)
+            }
+            ast::Term::QuoteDecls { decls, span } => {
+                self.note_pattern_scope_read();
+                self.infer_quote_decls(env, decls, *span)
+            }
             ast::Term::Splice { span, .. } => Err(Error::at(
                 *span,
                 "a splice `$( ... )` is only valid inside a quotation",
@@ -1157,19 +1320,25 @@ impl Checker {
                 *span,
                 "typed holes are not supported in the bootstrap slice",
             )),
-            ast::Term::Var(p) => self.infer_variable(env, p, 0).map(|(core, ty, _)| (core, ty)),
+            ast::Term::Var(p) => self.infer_variable(env, p, 0).map(|(core, ty, _, _)| (core, ty)),
             ast::Term::Con(p) => {
                 // A capitalized module parameter (`Seq :: ResultSequencing
                 // ConfigError`) is an ordinary binding of the module scope:
                 // it resolves to its binder before any constructor (module
                 // parameters as module arguments).
                 if let Some((l, ty)) = self.module_param_use(p) {
+                    self.record_constructor_allocation(p, None);
                     return Ok((ECore::Var(l), ty));
                 }
-                if let Some(value) = self.named_instance_value(env, p)? { return Ok(value); }
+                if let Some(value) = self.named_instance_value(env, p)? {
+                    self.record_constructor_allocation(p, None);
+                    return Ok(value);
+                }
                 let v = self.resolve_con(p, p.span())?;
                 self.record_quote_constructor(p, &v);
-                self.value_use(&v, p.span(), env)
+                let value = self.value_use(&v, p.span(), env)?;
+                self.record_constructor_allocation(p, Some(&v));
+                Ok(value)
             }
             ast::Term::App(f, args, span) => {
                 if let Some((operation, ty)) = self.annotated_operation(env, f)? {
@@ -1194,6 +1363,10 @@ impl Checker {
                     }
                     if !p.quals.is_empty() || env.lookup_name(&p.name).is_none() {
                         if let Ok(v) = self.resolve_var(p, p.span()) {
+                            if v.module == "Effect.Test.Mutate" && v.name == "core-value" {
+                                self.note_pattern_scope_read();
+                                return self.infer_mutation_quote(env, args, span);
+                            }
                             if matches!(v.kind, ValueKind::EffectOp { .. }) {
                                 // An operation call outside a handler's
                                 // dispatch reach: its label surfaces and
@@ -1254,16 +1427,18 @@ impl Checker {
                 let inferred = match &**f {
                     ast::Term::Var(path) => {
                         let scope = self.compile_time.then(|| self.code_quantifiers.clone());
-                        self.infer_variable(env, path, args.len()).map(|(core, ty, obligations)| {
+                        self.infer_variable(env, path, args.len()).map(|(core, ty, obligations, builtin)| {
                             let forwarder = matches!(&core, ECore::Global(id, _) if self.task_forwarders.contains(id));
-                            (self.code_expectation(core, &ty, path.span(), scope), ty, obligations, forwarder)
+                            (self.code_expectation(core, &ty, path.span(), scope), ty, obligations, forwarder, builtin)
                         })
                     }
-                    _ => self.infer(env, f).map(|(core, ty)| (core, ty, Vec::new(), false)),
+                    _ => self.infer(env, f).map(|(core, ty)| (core, ty, Vec::new(), false, None)),
                 };
                 self.app_callee_depth = saved_depth;
                 let app_exp = self.app_expected.take();
-                let (mut core, mut ty, callee_obligs, forwarder) = inferred?;
+                let (mut core, mut ty, callee_obligs, forwarder, source_builtin) = inferred?;
+                let mut source_call_type = self.captures_current_source_call().then(|| ty.clone());
+                let mut source_call_domains = Vec::new();
                 if let Some(exp) = app_exp {
                     fn ty_has_ty_param_effect(t: &Ty) -> bool {
                         let mut found = false;
@@ -1284,7 +1459,7 @@ impl Checker {
                         }
                         found
                     }
-                    if ty_has_ty_param_effect(&ty) {
+                    if ty_has_ty_param_effect(&ty) || matches!(exp, Ty::Prim(Scalar::F32 | Scalar::F64)) {
                         let mut cur = &ty;
                         let mut ok = true;
                         for _ in 0..args.len() {
@@ -1310,7 +1485,9 @@ impl Checker {
                 // foreign call, `eval`, a mutating `Bytes` primitive) is an
                 // opaque write that invalidates all mutable-location
                 // evidence (evidence invalidation over mutable state).
+                self.record_ev_callee_use(&core, *span);
                 self.note_opaque_write_from(&core, *span);
+                let byte_epoch_barrier = self.call_needs_byte_epoch(&core);
                 let mut call_args: Vec<(Option<ITerm>, Ty, ast::Span)> = Vec::new();
                 for (position, a) in args.iter().enumerate() {
                     ty = self.uni.zonk_arrow_head(ty);
@@ -1334,8 +1511,12 @@ impl Checker {
                                 let (c, reading) = self.check_call_argument(
                                     env, a, &dom,
                                     &|| Ty::Fun(dom.clone(), m, eff.clone(), cod.clone()), &mut core,
-                                    &mut call_binds, &mut retained_method, !callee_obligs.is_empty(),
+                                    &mut call_binds, &mut retained_method,
+                                    !callee_obligs.is_empty() || Checker::has_positional_result(&cod),
                                 )?;
+                                let c = if logical {
+                                    self.retain_native_call_proof(c, &mut core, &call_args, &mut call_binds, a.span())?
+                                } else { c };
                                 (if logical { None } else { Some(c) }, reading)
                             };
                             call_args.push((reading, self.uni.zonk(&dom), a.span()));
@@ -1360,6 +1541,9 @@ impl Checker {
                                     &|| Ty::Pi { var: var.clone(), dom: dom.clone(), mult, eff: eff.clone(), cod: cod.clone() }, &mut core,
                                     &mut call_binds, &mut retained_method, true,
                                 )?;
+                                let c = if logical {
+                                    self.retain_native_call_proof(c, &mut core, &call_args, &mut call_binds, a.span())?
+                                } else { c };
                                 (if logical { None } else { Some(c) }, reading)
                             };
                             let write_domain = if apply_erased { &Ty::Unit } else { &dom };
@@ -1415,6 +1599,7 @@ impl Checker {
                     if apply_erased {
                         core = app_spine(ECore::Prim(PrimOp::ApplyErased), vec![core]);
                     } else if let Some(c) = arg_core {
+                        if source_call_type.is_some() { source_call_domains.push(arg_dom.clone()); }
                         if ecore_has_ev(&c) {
                             let al = self.fresh_local();
                             self.note_local_ty(al, &arg_dom);
@@ -1475,6 +1660,13 @@ impl Checker {
                         }
                     }
                     ty = cod;
+                    if position + 1 < args.len() && !resolved_eff.is_pure() {
+                        if let Some(callee_ty) = &source_call_type {
+                            core = self.capture_checked_ordinary_call(core, callee_ty, &ty,
+                                std::mem::take(&mut source_call_domains), source_builtin.as_ref());
+                            source_call_type = Some(ty.clone());
+                        }
+                    }
                     if stage_yields {
                         if resolved_eff.labels.iter().any(|l| self.label_may_abort(l)) {
                             self.check_no_live_linear_across_abort(env, *span)?;
@@ -1504,9 +1696,9 @@ impl Checker {
                     ty = self.uni.zonk(&ty);
                     if Checker::has_positional_result(&ty) {
                         let readings: Vec<Option<ITerm>> = args.iter().enumerate()
-                            .map(|(i, a)| call_args.get(i).and_then(|(reading, _, _)| reading.clone())
-                                .filter(|it| matches!(it, ITerm::Var(name) if name.starts_with("$call-argument:")))
-                                .or_else(|| if self.fact_term_ok(env, a) { self.idx_of_term(a, env).ok() } else { None }))
+                            .map(|(i, argument)| call_args.get(i).and_then(|(reading, _, _)| reading.clone())
+                                .filter(|reading| matches!(reading, ITerm::Var(name) if name.starts_with("$call-argument:"))
+                                    || (self.fact_term_ok(env, argument) && !self.ev_index_observes_bytes(reading, env))))
                             .collect();
                         ty = Checker::resolve_positional_result(&ty, &readings);
                     }
@@ -1638,6 +1830,16 @@ impl Checker {
                         span: *span,
                     });
                 }
+                if byte_epoch_barrier {
+                    self.note_ev_write(Some(BYTE_CONTENT_EPOCH.to_owned()), *span);
+                }
+                self.maybe_upgrade_finite_float_op(env, &mut core, args, *span);
+                if let ECore::App(head, _) = &mut core {
+                    self.settle_closed_method_dictionary(head, None);
+                }
+                if let Some(callee_ty) = &source_call_type {
+                    core = self.capture_checked_ordinary_call(core, callee_ty, &ty, source_call_domains, source_builtin.as_ref());
+                }
                 Ok((wrap_lets(call_binds, core), ty))
             }
             ast::Term::Lam(_, _, _) => {
@@ -1673,6 +1875,38 @@ impl Checker {
                 let ((tcore, tty), tm) = self.isolate(|s| {
                     s.in_branch(env, &reading, &BranchKey::Bool(true), cspan, |s, env| s.infer(env, then))
                 })?;
+                // A branch's strict argument temporaries exist only in that
+                // branch. Their scalar equations cannot constrain the other
+                // branch, but parent-visible predicates and ranges still do.
+                let mut tty = self.uni.zonk(&tty);
+                if let Some(view) = self.refine_view(&tty) {
+                    if Checker::is_comparison_refinement(&view)
+                        && view.base.as_ref().is_some_and(|base| self.int_view(base).is_some() || self.is_float_ty(base)) {
+                        let mut kept = None;
+                        let mut removed = false;
+                        for conjunct in pred_conjuncts(&view.pred) {
+                            let mut names = Vec::new();
+                            let mut locals = Vec::new();
+                            conjunct.free_vars(&mut names);
+                            conjunct.local_values(&mut locals);
+                            let visible = names.iter().all(|name| name == &view.binder || env.lookup(name).is_some())
+                                && self.values_in_scope(env, &locals);
+                            if visible {
+                                kept = Some(match kept {
+                                    None => conjunct.clone(),
+                                    Some(previous) => PTerm::And(Box::new(previous), Box::new(conjunct.clone())),
+                                });
+                            } else { removed = true; }
+                        }
+                        if removed {
+                            let base = view.base.expect("checked numeric refinement base");
+                            tty = match kept {
+                                Some(predicate) => Ty::Adt("refined".into(), vec![Ty::Prp(Box::new(predicate)), base]),
+                                None => base,
+                            };
+                        }
+                    }
+                }
                 let (ecore, em) = self.isolate(|s| {
                     s.in_branch(env, &reading, &BranchKey::Bool(false), cspan, |s, env| {
                         s.check(env, els, &tty)
@@ -1818,7 +2052,9 @@ impl Checker {
                 // The target keeps every fact the value carries:
                 // `narrow` never forgets (dropping goes through
                 // `forget` or an ascription).
-                if !pred_implies(&tv.pred, &sv.pred) {
+                let is_float = tv.base.as_ref().is_some_and(|b| self.is_float_ty(b))
+                    || sv.base.as_ref().is_some_and(|b| self.is_float_ty(b));
+                if !pred_implies_for_base(&tv.pred, &sv.pred, is_float) {
                     return Err(Error::at(
                         *span,
                         format!(
@@ -2578,10 +2814,17 @@ impl Checker {
         let scope = self.compile_time.then(|| self.code_quantifiers.clone());
         let core = self.check_inner(env, term, expected)?;
         self.remember_runtime_index_reading(term, env, &core, expected);
+        self.capture_mutation_site(env, term, &core, expected);
         Ok(self.code_expectation(core, expected, term.span(), scope))
     }
 
     fn check_inner(&mut self, env: &mut Env, term: &ast::Term, expected: &Ty) -> Result<ECore> {
+        if !self.pattern_scope_reads.borrow().is_empty() {
+            let expected = self.uni.zonk(expected);
+            if matches!(expected, Ty::Prp(_)) || self.refine_view(&expected).is_some() {
+                self.note_pattern_scope_read();
+            }
+        }
         if let ast::Term::Ann(body, annotation @ ast::Type::Elaborated(..), _) = term {
             let actual = self.annotation_type(env, annotation)?;
             // An inference-created arrow is not permission to discard an
@@ -2636,6 +2879,7 @@ impl Checker {
             ast::Term::Con(p) => {
                 if let Some((core, ty)) = self.named_instance_value(env, p)? {
                     self.uni.unify(&ty, expected).map_err(|m| Error::at(p.span(), m))?;
+                    self.record_constructor_allocation(p, None);
                     return Ok(core);
                 }
                 let want = self.uni.zonk(expected);
@@ -2740,6 +2984,7 @@ impl Checker {
             ast::Term::Int(v, span) => self.check_scoped_numeric_literal(env, term, expected, v, *span),
             ast::Term::Float(v, span) => self.float_lit_check(expected, v, *span),
             ast::Term::Quote { body, span } => {
+                self.note_pattern_scope_read();
                 // Against a known `Code t`, check the template at `t`
                 // directly (better errors than infer-and-unify).
                 if let Ty::Adt(name, args) = self.uni.zonk(expected) {
@@ -2840,11 +3085,11 @@ impl Checker {
                     return Ok(core);
                 }
                 let saved_exp = self.app_expected.replace(expected.clone());
+                let before_writes = self.ev_writes.len();
                 let res = self.infer(env, term);
                 self.app_expected = saved_exp;
                 let (core, ty) = res?;
-                self.check_subsume(env, term, &ty, expected)?;
-                Ok(core)
+                self.check_saved_numeric_result(env, term, core, &ty, expected, before_writes)
             }
             ast::Term::Tuple(items, span) => {
                 // A dependent pair is a two-word product whose second
@@ -2899,6 +3144,7 @@ impl Checker {
         let effects = self.enter_perf();
         let writes = self.ev_writes.len();
         let captures = self.task_captures.len();
+        self.ev_erased_depth += 1;
         let checked = self.isolate(|checker| {
             checker.check(&mut env.clone(), argument, expected)?;
             if dependent {
@@ -2908,6 +3154,7 @@ impl Checker {
                 Ok(checker.idx_of_term(argument, env).ok())
             }
         });
+        self.ev_erased_depth -= 1;
         let performed = self.exit_perf(effects);
         let wrote = self.ev_writes.len() != writes;
         self.ev_writes.truncate(writes);
@@ -2940,12 +3187,52 @@ impl Checker {
         retained_method: &mut Option<(usize, Option<usize>)>,
         index_required: bool,
     ) -> Result<(ECore, Option<ITerm>)> {
-        if !index_required { return self.check_call_argument_inner(env, argument, expected, prefix_ty, prefix, binds, retained_method); }
+        if !index_required { return self.check_call_argument_inner(env, argument, expected, prefix_ty, prefix, binds, retained_method, false); }
         self.pending_runtime_arithmetic.borrow_mut().push(Vec::new());
-        let result = self.check_call_argument_inner(env, argument, expected, prefix_ty, prefix, binds, retained_method);
+        let result = self.check_call_argument_inner(env, argument, expected, prefix_ty, prefix, binds, retained_method, true);
         let certificates = self.pending_runtime_arithmetic.borrow_mut().pop().expect("call index scope");
         if result.as_ref().is_ok_and(|(_, index)| index.is_some()) { self.use_runtime_arithmetic(certificates, argument.span()); }
         result
+    }
+
+    /// Facts about the checked carrier word, not the unrounded source decimal.
+    /// The subject remains a runtime local; floor/ceil only bound that value.
+    fn checked_float_literal_refinement(&self, checked: &ECore, carrier: &Ty) -> Option<RefineView> {
+        let ECore::Int(bits) = checked else { return None };
+        let value = match carrier {
+            Ty::Prim(Scalar::F32) => f64::from(f32::from_bits(*bits as u32)),
+            Ty::Prim(Scalar::F64) => f64::from_bits(*bits as u64),
+            _ => return None,
+        };
+        let binder = "$checked-float-literal".to_string();
+        let key = ITerm::Var(binder.clone().into());
+        let not_nan = PTerm::Pred(PredFn::NotNaN, Box::new(key.clone()));
+        let mut pred = if value.is_nan() { PTerm::Not(Box::new(not_nan)) } else { not_nan };
+        for (class, holds) in [
+            (PredFn::Finite, value.is_finite()),
+            (PredFn::NonZero, !value.is_nan() && value != 0.0),
+            (PredFn::Positive, value > 0.0),
+            (PredFn::NonNegative, value >= 0.0),
+        ] {
+            let fact = PTerm::Pred(class, Box::new(key.clone()));
+            let fact = if holds { fact } else { PTerm::Not(Box::new(fact)) };
+            pred = PTerm::And(Box::new(pred), Box::new(fact));
+        }
+        if value.is_finite() {
+            let lo = value.floor();
+            let hi = value.ceil();
+            let numeral = |n: f64| ITerm::Num(if n == 0.0 { "0".into() } else { format!("{n:.0}").into() });
+            let bounds = if lo == hi {
+                PTerm::Cmp(IdxCmp::Eq, Box::new(key), Box::new(numeral(lo)))
+            } else {
+                PTerm::And(
+                    Box::new(PTerm::Cmp(IdxCmp::Lt, Box::new(numeral(lo)), Box::new(key.clone()))),
+                    Box::new(PTerm::Cmp(IdxCmp::Lt, Box::new(key), Box::new(numeral(hi)))),
+                )
+            };
+            pred = PTerm::And(Box::new(pred), Box::new(bounds));
+        }
+        Some(RefineView { base: Some(carrier.clone()), pred, binder })
     }
 
     fn check_call_argument_inner(
@@ -2957,6 +3244,7 @@ impl Checker {
         prefix: &mut ECore,
         binds: &mut Vec<(LocalId, ECore)>,
         retained_method: &mut Option<(usize, Option<usize>)>,
+        index_required: bool,
     ) -> Result<(ECore, Option<ITerm>)> {
         let ordinary_app = match argument {
             ast::Term::App(f, _, _) => match &**f {
@@ -2972,19 +3260,43 @@ impl Checker {
         if matches!(expected_z, Ty::Forall(_) | Ty::Qual(_, _)) {
             return Ok((self.check(env, argument, expected)?, None));
         }
-        if !ordinary_app || matches!(expected_z, Ty::Prp(_) | Ty::Sort(_)) {
-            return Ok((self.check(env, argument, expected)?, self.idx_of_term(argument, env).ok()));
-        }
-        // Ordinary applications use inference followed by subsumption in
-        // `check` too. Constructors, lambdas and proof terms retain their
-        // original bidirectional checking path above.
-        let (checked, actual) = self.infer(env, argument)?;
-        self.check_subsume(env, argument, &actual, expected)?;
-        let actual = self.uni.zonk(&actual);
-        let refinement = self.refine_view(&actual)
-            .filter(|r| r.base.is_some() && !self.fact_term_ok(env, argument));
-        let Some(refinement) = refinement else {
-            return Ok((checked, self.idx_of_term(argument, env).ok()));
+        let (checked, refinement) = if !ordinary_app || matches!(expected_z, Ty::Prp(_) | Ty::Sort(_)) {
+            let checked = self.check(env, argument, expected)?;
+            let literal = if index_required {
+                self.checked_float_literal_refinement(&checked, &self.uni.zonk(expected))
+            } else { None };
+            match literal {
+                Some(refinement) => (checked, refinement),
+                None => return Ok((checked, self.idx_of_term(argument, env).ok())),
+            }
+        } else {
+            // Ordinary applications use inferred checked refinements.
+            // Constructors, lambdas and proof terms retain bidirectional checking.
+            // Preserve `check`'s expected carrier before a generic float
+            // call discharges obligations for its literal arguments.
+            let inferred = if matches!(expected_z, Ty::Prim(Scalar::F32 | Scalar::F64)) {
+                let saved = self.app_expected.replace(expected.clone());
+                let result = self.infer(env, argument);
+                self.app_expected = saved;
+                result
+            } else {
+                self.infer(env, argument)
+            };
+            let (checked, actual) = inferred?;
+            self.check_subsume(env, argument, &actual, expected)?;
+            let actual = self.uni.zonk(&actual);
+            let reading = self.idx_of_term(argument, env).ok();
+            let live_observation = index_required && reading.as_ref()
+                .is_some_and(|reading| self.ev_index_observes_bytes(reading, env));
+            let refinement = self.refine_view(&actual)
+                .filter(|r| r.base.is_some() && (!self.fact_term_ok(env, argument) || live_observation));
+            let refinement = match refinement {
+                Some(refinement) => refinement,
+                None if live_observation => RefineView { base: Some(actual),
+                    pred: PTerm::Lit(true), binder: "$it".to_owned() },
+                None => return Ok((checked, reading)),
+            };
+            (checked, refinement)
         };
         if retained_method.is_none() {
             *retained_method = callee_want(prefix).map(|want|
@@ -2996,20 +3308,65 @@ impl Checker {
         let ty = self.uni.zonk(&prefix_ty());
         self.note_local_ty(function, &ty);
         binds.push((function, std::mem::replace(prefix, ECore::Var(function))));
+        let (value, reading) = self.capture_checked_scalar_refinement(env, refinement, argument.span())?;
+        binds.push((value, checked));
+        Ok((ECore::Var(value), Some(reading)))
+    }
+
+    /// One actual scalar value and its checked postcondition, retaining the
+    /// same observation/write epoch used by strict argument capture.
+    fn capture_checked_scalar_refinement(&mut self, env: &mut Env,
+        refinement: RefineView, span: ast::Span) -> Result<(LocalId, ITerm)> {
         let value = self.fresh_local();
         let name = format!("$call-argument:{}", value.0);
-        let carrier = refinement.base.unwrap();
+        let carrier = refinement.base.expect("checked scalar refinement container");
         self.note_local_ty(value, &carrier);
         env.locals.push((name.clone(), value, Scheme::mono(carrier)));
-        // A separate proof binder retains write-log provenance. Storing
-        // the refinement on the temporary itself would bypass staleness
-        // checks when a later argument writes a location in its predicate.
-        let predicate = refinement.pred.subst(&refinement.binder, &ITerm::Var(name.clone().into()));
+        // Keep the predicate on its own evidence binder, never as a fresh
+        // content observation reconstructed from the original expression.
+        let reading = ITerm::Var(name.into());
+        let predicate = refinement.pred.subst(&refinement.binder, &reading);
         if let Some(fact) = self.mk_fact(env, predicate, self.ev_writes.len()) {
-            self.bind_facts(env, &[fact], self.ev_writes.len(), argument.span())?;
+            self.bind_facts(env, &[fact], self.ev_writes.len(), span)?;
         }
-        binds.push((value, checked));
-        Ok((ECore::Var(value), Some(ITerm::Var(name.into()))))
+        Ok((value, reading))
+    }
+
+    fn check_saved_numeric_result(&mut self, env: &mut Env, term: &ast::Term,
+        core: ECore, inferred: &Ty, expected: &Ty, before_writes: usize) -> Result<ECore> {
+        let views = self.refine_view(inferred).zip(self.refine_view(expected));
+        if let Some((actual, wanted)) = views {
+            let numeric = actual.base.as_ref().is_some_and(|base|
+                self.int_view(base).is_some() || self.is_float_ty(base));
+            let same_base = actual.base.as_ref().zip(wanted.base.as_ref())
+                .is_some_and(|(a, b)| self.uni.zonk(a) == self.uni.zonk(b));
+            if numeric && same_base && Checker::is_comparison_refinement(&actual)
+                && Checker::is_comparison_refinement(&wanted) {
+                let predicate = actual.pred.subst(&actual.binder, &ITerm::Var(wanted.binder.clone().into()));
+                let float = actual.base.as_ref().is_some_and(|base| self.is_float_ty(base));
+                if pred_entails_for_base(&predicate, &wanted.pred, float) {
+                    self.unify_arg(inferred, expected).map_err(|message| Error::at(term.span(), message))?;
+                    return Ok(core);
+                }
+                let mut scope = env.clone();
+                let (saved, reading) = self.capture_checked_scalar_refinement(&mut scope, actual, term.span())?;
+                if before_writes == self.ev_writes.len() {
+                    if let Ok(actual_reading) = self.required_term_index(term, env) {
+                        let equality = PTerm::Eq(Box::new(reading.clone()), Box::new(actual_reading));
+                        if self.ev_footprint(&equality, env).0.is_empty() {
+                            if let Some(fact) = self.mk_fact(&scope, equality, self.ev_writes.len()) {
+                                self.bind_facts(&mut scope, &[fact], self.ev_writes.len(), term.span())?;
+                            }
+                        }
+                    }
+                }
+                let obligation = wanted.pred.subst(&wanted.binder, &reading);
+                self.discharge_oblig(&self.evidence_in(&scope), &obligation, term.span())?;
+                return Ok(ECore::Let(saved, Box::new(core), Box::new(ECore::Var(saved))));
+            }
+        }
+        self.check_subsume(env, term, inferred, expected)?;
+        Ok(core)
     }
 
     /// The inferred type of a checked term meets its expected type. A
@@ -3052,6 +3409,15 @@ impl Checker {
     ) -> Result<()> {
         let mut inf = self.uni.zonk(inferred);
         let exp = self.uni.zonk(expected);
+        if self.native_type_carries_byte_evidence(&exp) || matches!(exp, Ty::Fun(..) | Ty::Pi { .. }) {
+            if let ast::Term::Var(path) = term {
+                if path.quals.is_empty() {
+                    if let Some((local, _)) = env.lookup_name(&path.name) {
+                        self.record_ev_carrier_use(local, term.span());
+                    }
+                }
+            }
+        }
         // A comparison-refined value (a range of a number, or a relation
         // like `bytes-len out == n`) is its container with a fact (see
         // `unify_arg`): where the lattice table cannot weaken it to the
@@ -3061,7 +3427,12 @@ impl Checker {
         // refinement read by the discharge). `let m = mask-i64 x 255 in
         // nat-from-i64 m` is an `InRange 0 255 Nat` this way.
         if let (Some(iv), Some(ev)) = (self.refine_view(&inf), self.refine_view(&exp)) {
-            if Checker::is_comparison_refinement(&iv) && ev.base.is_some() && !pred_implies(&iv.pred, &ev.pred) {
+            let is_float = iv.base.as_ref().is_some_and(|b| self.is_float_ty(b))
+                || ev.base.as_ref().is_some_and(|b| self.is_float_ty(b));
+            let actual_predicate = iv.pred.subst(&iv.binder, &ITerm::Var(ev.binder.clone().into()));
+            if Checker::is_comparison_refinement(&iv) && ev.base.is_some()
+                && !pred_entails_for_base(&actual_predicate, &ev.pred, is_float)
+            {
                 if let Some(b) = iv.base {
                     inf = b;
                 }
@@ -4828,7 +5199,7 @@ impl Checker {
                     vec![imm, ECore::Int(0)],
                 )
             }
-            Ty::Prim(s) if s.is_int_like() || *s == Scalar::Char => ECore::App(
+            Ty::Prim(s) if s.is_int_like() || *s == Scalar::Char || s.is_float() => ECore::App(
                 Box::new(ECore::Prim(PrimOp::Cmp { ty: *s, op: cmp_op })),
                 vec![lc, rc],
             ),
@@ -4911,9 +5282,13 @@ impl Checker {
         let read = match self.cond_comparison(env, cond)? {
             Some((test, None)) => return Ok((test, Vec::new(), Vec::new())),
             Some((test, Some((prop, certificate)))) => Some((test, negate_fact(&prop), prop, vec![certificate])),
-            None => self
-                .cond_predicate(env, cond)?
-                .map(|(test, prop)| (test, PTerm::Not(Box::new(prop.clone())), prop, Vec::new())),
+            None => match self.cond_float_builtin(env, cond)? {
+                Some((test, None)) => return Ok((test, Vec::new(), Vec::new())),
+                Some((test, Some((pos, neg)))) => Some((test, neg, pos, Vec::new())),
+                None => self
+                    .cond_predicate(env, cond)?
+                    .map(|(test, prop)| (test, PTerm::Not(Box::new(prop.clone())), prop, Vec::new())),
+            },
         };
         if let Some((test, neg, pos, certificates)) = read {
             let at = self.ev_writes.len();
@@ -4955,7 +5330,10 @@ impl Checker {
             ast::Term::App(f, args, _) => match &**f {
                 ast::Term::Con(p) => args.len() == 1 && PredFn::lookup(&p.parts().join(".")).is_some(),
                 ast::Term::Var(_) if self.is_prelude_not(env, t) => true,
-                ast::Term::Var(op) => args.len() == 2 && self.comparison_op(env, op).is_some(),
+                ast::Term::Var(op) => {
+                    (args.len() == 2 && self.comparison_op(env, op).is_some())
+                        || self.float_cond_op(env, op, args.len()).is_some()
+                }
                 _ => false,
             },
             _ => false,
@@ -5011,8 +5389,13 @@ impl Checker {
         let Some(cmp) = self.comparison_op(env, op) else {
             return Ok(None);
         };
+        let call_start = self.prop_calls.len();
         let test = self.check(env, cond, &Ty::Bool)?;
-        Ok(Some((test.clone(), self.comparison_fact(env, &test, cmp, &args[0], &args[1]))))
+        // The ordinary application records its original want before a
+        // closed dictionary is materialized in that same typed head.
+        let call = self.prop_calls.get(call_start..).and_then(|calls| calls.last())
+            .filter(|call| call.span == cond.span());
+        Ok(Some((test.clone(), self.comparison_fact(env, &test, cmp, &args[0], &args[1], call))))
     }
 
     /// The fact an elaborated comparison states, when it states one: the
@@ -5026,14 +5409,29 @@ impl Checker {
         declared_cmp: IdxCmp,
         lhs: &ast::Term,
         rhs: &ast::Term,
+        call: Option<&PropCall>,
     ) -> Option<(PTerm, ComparisonCertificate)> {
-        let mut head = test;
+        let mut head = identity_let_value(test);
         while let ECore::App(f, _) = head {
-            head = f;
+            head = identity_let_value(f);
         }
         let ECore::DictProj(dict, slot, _, _) = head else { return None };
-        let ECore::Hole(want) = &**dict else { return None };
-        let w = self.wants.iter().find(|w| w.id == *want)?;
+        let want = match &**dict {
+            ECore::Hole(want) => *want,
+            ECore::InstDict(id, dictionaries, types, false) => {
+                let call = call?;
+                if call.method != Some(*slot) || call.residual_fun
+                    || call.args.len() != 2 || call.args[0].2 != lhs.span()
+                    || call.args[1].2 != rhs.span() { return None; }
+                let want = self.wants.iter().find(|want| want.id == call.want)?;
+                let Some(DictExpr::Instance(selected, contexts, parameters)) = &want.solved else { return None };
+                if id != selected || !dictionaries.is_empty() || !types.is_empty()
+                    || !contexts.is_empty() || !parameters.is_empty() { return None; }
+                call.want
+            }
+            _ => return None,
+        };
+        let w = self.wants.iter().find(|w| w.id == want)?;
         let compared = self.uni.zonk(w.class.args.first()?);
         if !fact_numeric(&compared) {
             return None;
@@ -5057,6 +5455,292 @@ impl Checker {
             Err(_) | Ok(ObligStatus::Timeout | ObligStatus::Unsupported) => None,
             Ok(_) => Some((prop, certificate)),
         }
+    }
+
+    /// Recognize standard IEEE-754 float classification and comparison primitives
+    /// from `Data.Machine` / `Data.Float` in branch conditions.
+    fn float_cond_op(&self, env: &Env, op: &ast::VarPath, arity: usize) -> Option<&'static str> {
+        if op.quals.is_empty() && env.lookup_name(&op.name).is_some() {
+            return None;
+        }
+        let value = self.resolve_var(op, op.span()).ok()?;
+        if !matches!(value.kind, ValueKind::TopFn | ValueKind::PrimDecl { .. }) {
+            return None;
+        }
+        match (value.module.as_str(), value.name.as_str(), arity) {
+            ("Data.Machine", "is-finite-f64" | "is-finite-f32", 1) => Some("is-finite"),
+            ("Data.Machine", "is-na-nf64" | "is-na-nf32", 1)
+            | ("Data.Float", "is-nan-f64", 1) => Some("is-nan"),
+            ("Data.Machine", "feq-f64" | "feq-f32", 2) => Some("feq"),
+            ("Data.Machine", "fne-f64" | "fne-f32", 2) => Some("fne"),
+            ("Data.Machine", "flt-f64" | "flt-f32", 2) => Some("flt"),
+            ("Data.Machine", "fle-f64" | "fle-f32", 2) => Some("fle"),
+            ("Data.Machine", "fgt-f64" | "fgt-f32", 2) => Some("fgt"),
+            ("Data.Machine", "fge-f64" | "fge-f32", 2) => Some("fge"),
+            _ => None,
+        }
+    }
+
+    /// Elaborate a float classification or comparison condition (`is-finite-f64 x`,
+    /// `is-nan-f64 x`, `feq-f64 x y`, `flt-f64 x y`, ...) and extract IEEE-accurate
+    /// positive and negative branch facts. Crucially, negative facts for `<`/`<=`/`>`/`>=`
+    /// stay wrapped in `PTerm::Not(...)` and are ONLY flipped to the opposite inequality
+    /// when both operands are known `NotNaN`.
+    fn cond_float_builtin(
+        &mut self,
+        env: &mut Env,
+        cond: &ast::Term,
+    ) -> Result<Option<(ECore, Option<(PTerm, PTerm)>)>> {
+        let ast::Term::App(f, args, _) = cond else {
+            return Ok(None);
+        };
+        let ast::Term::Var(op) = &**f else {
+            return Ok(None);
+        };
+        let Some(kind) = self.float_cond_op(env, op, args.len()) else {
+            return Ok(None);
+        };
+        let test = self.check(env, cond, &Ty::Bool)?;
+        let facts = match (kind, args.as_slice()) {
+            ("is-finite", [x]) if self.fact_term_ok(env, x) => {
+                self.idx_of_term(x, env).ok().map(|xi| {
+                    let pos = PTerm::Pred(PredFn::Finite, Box::new(xi));
+                    let neg = PTerm::Not(Box::new(pos.clone()));
+                    (pos, neg)
+                })
+            }
+            ("is-nan", [x]) if self.fact_term_ok(env, x) => {
+                self.idx_of_term(x, env).ok().map(|xi| {
+                    let not_nan = PTerm::Pred(PredFn::NotNaN, Box::new(xi));
+                    let pos = PTerm::Not(Box::new(not_nan.clone()));
+                    (pos, not_nan)
+                })
+            }
+            (cmp_kind @ ("feq" | "fne" | "flt" | "fle" | "fgt" | "fge"), [a, b])
+                if self.fact_term_ok(env, a) && self.fact_term_ok(env, b) =>
+            {
+                let cmp = match cmp_kind {
+                    "feq" => IdxCmp::Eq,
+                    "fne" => IdxCmp::Ne,
+                    "flt" => IdxCmp::Lt,
+                    "fle" => IdxCmp::Le,
+                    "fgt" => IdxCmp::Gt,
+                    "fge" => IdxCmp::Ge,
+                    _ => unreachable!(),
+                };
+                match (self.idx_of_term(a, env).ok(), self.idx_of_term(b, env).ok()) {
+                    (Some(ai), Some(bi)) => {
+                        let pos = PTerm::Cmp(cmp, Box::new(ai), Box::new(bi));
+                        let neg = PTerm::Not(Box::new(pos.clone()));
+                        Some((pos, neg))
+                    }
+                    _ => None,
+                }
+            }
+            _ => None,
+        };
+        Ok(Some((test, facts)))
+    }
+
+    /// Check whether a term statically or via scoped evidence proves a float predicate
+    /// (`Finite`, `NotNaN`, `NonZero`, `NonNegative`) without emitting diagnostics.
+    fn term_proves_float_pred(
+        &self,
+        env: &Env,
+        ev: &Evidence,
+        term: &ast::Term,
+        pf: PredFn,
+        is_f32: bool,
+        span: ast::Span,
+    ) -> bool {
+        let eval_lit = |f: f64| match pf {
+            PredFn::NotNaN => !f.is_nan(),
+            PredFn::Finite => f.is_finite(),
+            PredFn::NonZero => !f.is_nan() && f != 0.0,
+            PredFn::Positive => f > 0.0,
+            PredFn::NonNegative => f >= 0.0,
+            _ => false,
+        };
+        // Classify the rounded carrier value, not the source decimal: a
+        // nonzero F64 decimal can underflow to signed zero when used as F32.
+        let parse_lit = |raw: &str| {
+            let cleaned = raw.replace('_', "");
+            if is_f32 {
+                cleaned.parse::<f32>().ok().map(f64::from)
+            } else {
+                cleaned.parse::<f64>().ok()
+            }
+        };
+        match term {
+            ast::Term::Float(raw, _) => {
+                return parse_lit(raw).is_some_and(eval_lit);
+            }
+            ast::Term::Int(d, _) => {
+                return parse_lit(d).is_some_and(eval_lit);
+            }
+            ast::Term::Neg(inner, _) => {
+                if let Some(raw) = neg_fold_float(inner).or_else(|| neg_fold(inner)) {
+                    return parse_lit(&raw).is_some_and(eval_lit);
+                }
+            }
+            ast::Term::Ann(inner, _, _) => {
+                return self.term_proves_float_pred(env, ev, inner, pf, is_f32, span);
+            }
+            _ => {}
+        }
+        // Unwrap `unrefine x` so `add-f64 (unrefine a) (unrefine b)` inherits `a`/`b`'s predicate.
+        let subject = match term {
+            ast::Term::App(f, args, _)
+                if args.len() == 1
+                    && matches!(&**f, ast::Term::Var(p) if p.quals.is_empty() && p.name.text == "unrefine") =>
+            {
+                &args[0]
+            }
+            other => other,
+        };
+        let Ok(it) = self.idx_of_term(subject, env) else {
+            return false;
+        };
+        let obl = PTerm::Pred(pf, Box::new(it));
+        if matches!(self.static_obligation(&obl), Ok(ObligStatus::Checked)) {
+            return true;
+        }
+        self.discharge_oblig(ev, &obl, span).is_ok()
+    }
+
+    /// Sound `nnan` fast-math upgrade: when calling `Data.Machine.{add,sub,mul,div}-{f32,f64}`
+    /// on operands proven `Finite` (plus `NonZero` divisor for `div`), lower to the
+    /// corresponding `*-finite-*` prim which emits `nnan` (never `reassoc` or `contract`).
+    fn maybe_upgrade_finite_float_op(
+        &self,
+        env: &Env,
+        core: &mut ECore,
+        args: &[ast::Term],
+        span: ast::Span,
+    ) {
+        if args.len() != 2 {
+            return;
+        }
+        let ECore::App(head, call_args) = core else {
+            return;
+        };
+        if call_args.len() != 2 {
+            return;
+        }
+        let ECore::Global(gid, _) = &mut **head else {
+            return;
+        };
+        let (target, need_nonzero) = match gid.0.as_str() {
+            "Data.Machine.add-f64" => ("add-finite-f64", false),
+            "Data.Machine.sub-f64" => ("sub-finite-f64", false),
+            "Data.Machine.mul-f64" => ("mul-finite-f64", false),
+            "Data.Machine.div-f64" => ("div-finite-f64", true),
+            "Data.Machine.add-f32" => ("add-finite-f32", false),
+            "Data.Machine.sub-f32" => ("sub-finite-f32", false),
+            "Data.Machine.mul-f32" => ("mul-finite-f32", false),
+            "Data.Machine.div-f32" => ("div-finite-f32", true),
+            _ => return,
+        };
+        if !self.qualified.contains_key(&("Data.Machine".to_string(), target.to_string())) {
+            return;
+        }
+        let ev = self.evidence_in(env);
+        let is_f32 = target.ends_with("-f32");
+        if self.term_proves_float_pred(env, &ev, &args[0], PredFn::Finite, is_f32, span)
+            && self.term_proves_float_pred(env, &ev, &args[1], PredFn::Finite, is_f32, span)
+            && (!need_nonzero || self.term_proves_float_pred(env, &ev, &args[1], PredFn::NonZero, is_f32, span))
+        {
+            gid.0 = format!("Data.Machine.{target}");
+        }
+    }
+
+    /// IEEE-754 operation closure facts for a `let z = rhs` binding:
+    /// - `add/sub/mul/div-finite-*` (or upgraded `add/sub/mul/div-*`) -> `NotNaN z` (never `Finite`!).
+    /// - `neg-f64/f32` preserves `Finite` / `NotNaN`.
+    /// - `abs-f64/f32` preserves `Finite` and produces `NonNegative` on `NotNaN`.
+    /// - `sqrt-f64/f32` produces `NonNegative` on `NonNegative`, and `Finite && NonNegative` on `Finite && NonNegative`.
+    fn float_let_fact(
+        &self,
+        env: &Env,
+        name: &str,
+        local: LocalId,
+        core: &ECore,
+        body: &ast::Term,
+        span: ast::Span,
+    ) -> Option<Fact> {
+        let mut cur = core;
+        while let ECore::Let(_, _, inner) = cur {
+            cur = inner;
+        }
+        let ECore::App(head, _) = cur else {
+            return None;
+        };
+        let ECore::Global(gid, _) = &**head else {
+            return None;
+        };
+        let is_f32 = gid.0.ends_with("-f32");
+        let z = ITerm::Var(name.to_string().into());
+        let prop = match gid.0.as_str() {
+            "Data.Machine.add-finite-f64"
+            | "Data.Machine.sub-finite-f64"
+            | "Data.Machine.mul-finite-f64"
+            | "Data.Machine.div-finite-f64"
+            | "Data.Machine.add-finite-f32"
+            | "Data.Machine.sub-finite-f32"
+            | "Data.Machine.mul-finite-f32"
+            | "Data.Machine.div-finite-f32" => PTerm::Pred(PredFn::NotNaN, Box::new(z)),
+            "Data.Machine.neg-f64" | "Data.Machine.neg-f32" => {
+                let ast::Term::App(_, args, _) = body else { return None };
+                if args.len() != 1 { return None; }
+                let ev = self.evidence_in(env);
+                if self.term_proves_float_pred(env, &ev, &args[0], PredFn::Finite, is_f32, span) {
+                    PTerm::Pred(PredFn::Finite, Box::new(z))
+                } else if self.term_proves_float_pred(env, &ev, &args[0], PredFn::NotNaN, is_f32, span) {
+                    PTerm::Pred(PredFn::NotNaN, Box::new(z))
+                } else {
+                    return None;
+                }
+            }
+            "Data.Machine.abs-f64" | "Data.Machine.abs-f32" => {
+                let ast::Term::App(_, args, _) = body else { return None };
+                if args.len() != 1 { return None; }
+                let ev = self.evidence_in(env);
+                if self.term_proves_float_pred(env, &ev, &args[0], PredFn::Finite, is_f32, span) {
+                    PTerm::And(
+                        Box::new(PTerm::Pred(PredFn::Finite, Box::new(z.clone()))),
+                        Box::new(PTerm::Pred(PredFn::NonNegative, Box::new(z))),
+                    )
+                } else if self.term_proves_float_pred(env, &ev, &args[0], PredFn::NotNaN, is_f32, span) {
+                    PTerm::Pred(PredFn::NonNegative, Box::new(z))
+                } else {
+                    return None;
+                }
+            }
+            "Data.Machine.sqrt-f64" | "Data.Machine.sqrt-f32" => {
+                let ast::Term::App(_, args, _) = body else { return None };
+                if args.len() != 1 { return None; }
+                let ev = self.evidence_in(env);
+                if self.term_proves_float_pred(env, &ev, &args[0], PredFn::NonNegative, is_f32, span) {
+                    if self.term_proves_float_pred(env, &ev, &args[0], PredFn::Finite, is_f32, span) {
+                        PTerm::And(
+                            Box::new(PTerm::Pred(PredFn::Finite, Box::new(z.clone()))),
+                            Box::new(PTerm::Pred(PredFn::NonNegative, Box::new(z))),
+                        )
+                    } else {
+                        PTerm::Pred(PredFn::NonNegative, Box::new(z))
+                    }
+                } else {
+                    return None;
+                }
+            }
+            _ => return None,
+        };
+        Some(Fact {
+            prop,
+            at: self.ev_writes.len(),
+            names: vec![(name.to_string(), local)],
+            comparisons: Vec::new(),
+        })
     }
 
     /// A structural predicate written as a condition (`if NonZero d
@@ -5105,13 +5789,17 @@ impl Checker {
     /// writes are tracked), arithmetic, `bytes-len` (a buffer's size
     /// never changes), and a
     /// global function applied to all of its arguments whose arrows
-    /// perform nothing and take no borrow, pointer or byte buffer (a
-    /// buffer's contents change under `bytes-set` with no tracked
-    /// footprint, so a fact about them could go stale unseen).
+    /// perform nothing and take no borrow or pointer. Checked primitive byte
+    /// reads are admitted with an ev_* content footprint and write epoch.
     fn fact_term_ok(&self, env: &Env, t: &ast::Term) -> bool {
         match t {
             ast::Term::Int(..) | ast::Term::Char(..) => true,
-            ast::Term::Neg(inner, _) => matches!(&**inner, ast::Term::Int(..)),
+            ast::Term::Float(raw, _) => exact_int_float_digits(raw).is_some(),
+            ast::Term::Neg(inner, _) => match &**inner {
+                ast::Term::Int(..) => true,
+                ast::Term::Float(raw, _) => exact_int_float_digits(raw).is_some(),
+                _ => false,
+            },
             ast::Term::Ann(e, _, _) => self.fact_term_ok(env, e),
             ast::Term::Var(p) if p.quals.is_empty() && env.lookup_name(&p.name).is_some() => true,
             ast::Term::Var(p) => self.resolve_var(p, p.span()).is_ok_and(|v| {
@@ -5150,6 +5838,15 @@ impl Checker {
                 }
                 if matches!(v.kind, ValueKind::Prim(PrimOp::Bytes(BytesOp::Len | BytesOp::LenI64))) {
                     return args.len() == 1;
+                }
+                if let ValueKind::Prim(PrimOp::Bytes(op)) = v.kind {
+                    if matches!(op, BytesOp::Get | BytesOp::GetU8 | BytesOp::GetU8At
+                        | BytesOp::LoadLe32 | BytesOp::LoadLe32At | BytesOp::LoadLe64
+                        | BytesOp::LoadLe64At | BytesOp::LoadU128 | BytesOp::LoadU128At
+                        | BytesOp::Compare)
+                    {
+                        return args.len() == PrimOp::Bytes(op).arity();
+                    }
                 }
                 // A pure arithmetic intrinsic applied to all of its
                 // arguments (`u32-to-i64 c`, `bit-and-i64 x 255`,
@@ -5333,7 +6030,7 @@ impl Checker {
         let keyed = |a: &ast::Term| -> Option<(ast::Term, bool)> {
             match k {
                 ast::Term::Lam(..) => {
-                    let ECore::Lam { params, body } = key else { return None };
+                    let ECore::Lam { params, body } = identity_let_value(key) else { return None };
                     let [parameter] = params.as_slice() else { return None };
                     if !matches!(&**body, ECore::Var(id) if id == parameter) { return None; }
                     Some((a.clone(), self.cond_operand_numeric(env, a)))
@@ -5421,6 +6118,10 @@ impl Checker {
         let reading = self.col_readings.get(l).cloned();
         let now = self.ev_writes.len();
         for r in rows.iter_mut() {
+            if let RowBody::Fallthrough { facts, .. } = &mut r.body {
+                facts.push(MatrixFallbackFact::Column { column: col0.clone(), key: key.clone(), span });
+                continue;
+            }
             if let Some(rd) = &reading {
                 let facts = Self::branch_facts(rd, key);
                 self.bind_facts(&mut r.env, &facts, rd.end, span)?;
@@ -5515,7 +6216,14 @@ impl Checker {
                 }
                 renamed
             };
-            for atom in pred_conjuncts(&prop) {
+            let prop_is_float = pred_has_float_pred(&prop)
+                || f.names.iter().any(|(_, l)| self.local_tys.get(l).is_some_and(|t| self.is_float_ty(t)));
+            let atoms = if prop_is_float {
+                float_pred_conjuncts(&prop)
+            } else {
+                pred_conjuncts(&prop)
+            };
+            for atom in atoms {
                 let l = self.fresh_local();
                 if !f.comparisons.is_empty() { self.comparison_facts.insert(l, f.comparisons.clone()); }
                 self.bind_local(
@@ -5686,6 +6394,31 @@ impl Checker {
         }
     }
 
+    fn record_constructor_allocation(&mut self, path: &ast::ConPath, value: Option<&ValueInfo>) {
+        if self.safety_attrs.get(&self.cur_def_name).is_none_or(SafetySet::is_empty)
+            && !self.jpl_for(&self.current_module)
+        {
+            return;
+        }
+        let Some(name) = path.segments.last() else { return };
+        let allocates = !value.is_some_and(|value| {
+            matches!(&value.kind,
+                ValueKind::Ctor { arity: 0, runtime_arity: 0, .. }
+                | ValueKind::BoolLit(_) | ValueKind::ProofCtor)
+                && value.scheme.ctx.is_empty()
+                && value.scheme.val_params.is_empty()
+                && value.scheme.evidence_params.is_empty()
+        });
+        if let Some((_, previous)) = self.cur_constructor_allocations.iter_mut()
+            .find(|(node, _)| node.matches(name))
+        {
+            // A cloned occurrence must be nonallocating in every checked use.
+            *previous |= allocates;
+        } else {
+            self.cur_constructor_allocations.push((name.syntax_node(), allocates));
+        }
+    }
+
     /// Constructor application, type-directed: the expected type solves
     /// the constructor's index parameters before its arguments are
     /// checked, and erased evidence arguments are checked but never passed
@@ -5706,10 +6439,14 @@ impl Checker {
                 self.uni
                     .unify(&ty, expected)
                     .map_err(|m| Error::at(span, m))?;
+                self.record_constructor_allocation(path, None);
                 return Ok((ECore::Var(l), ty));
             }
         }
         let v = self.resolve_ctor_for(path, Some(expected), span)?;
+        if args.is_empty() {
+            self.record_constructor_allocation(path, Some(&v));
+        }
         if matches!(&v.kind, ValueKind::Ctor { .. })
             && self
                 .codata_types
@@ -5843,6 +6580,7 @@ impl Checker {
         })?;
         let mut cores: Vec<ECore> = Vec::new();
         let mut kept: Vec<ECore> = Vec::new();
+        let mut carries_live_evidence = false;
         for (i, a) in args.iter().enumerate() {
             let (mid, dom, mult, eff) = &fields[i];
             self.perform(eff)?;
@@ -5901,6 +6639,7 @@ impl Checker {
                 }
                 c
             } else if let Ty::Prp(prop) = self.uni.zonk(dom) {
+                carries_live_evidence |= self.ev_prop_observes_bytes(&prop, env);
                 self.check_constructor_proof(env, a, &prop)?
             } else {
                 self.check(env, a, dom)?
@@ -5922,9 +6661,24 @@ impl Checker {
             let _ = mult;
             cores.push(ac);
         }
-        for (i, c) in cores.into_iter().enumerate() {
-            if !field_erased[i] {
-                kept.push(c);
+        let mut checkpointed = false;
+        for core in &cores {
+            let mut markers = Vec::new();
+            self.native_proof_marker_ids(core, &mut markers);
+            checkpointed |= !markers.is_empty();
+        }
+        let mut proof_bindings = Vec::new();
+        for (i, core) in cores.into_iter().enumerate() {
+            if field_erased[i] {
+                if checkpointed { self.retain_native_proof_argument(core, &mut proof_bindings); }
+            } else if checkpointed {
+                let local = self.fresh_local();
+                self.note_local_ty(local, &self.uni.zonk(&fields[i].1));
+                self.note_ev_carrier(local, &core);
+                proof_bindings.push((local, core));
+                kept.push(ECore::Var(local));
+            } else {
+                kept.push(core);
             }
         }
         debug_assert_eq!(kept.len(), runtime_arity);
@@ -5932,24 +6686,23 @@ impl Checker {
             // The refinement's transparent constructor (refinement types
             // design: the runtime representation IS the container): the
             // value is its container value, with no wrapper allocation.
-            return Ok((kept.into_iter().next().expect("the container value"), result));
+            let core = kept.into_iter().next().expect("the container value");
+            let core = wrap_lets(proof_bindings, core);
+            return Ok((if carries_live_evidence { self.capture_ev_carrier(core, span) } else { core }, result));
         }
-        if let Some(&lid) = self.value_records.get(&(v.module.clone(), v.name.clone())) {
-            return Ok((
-                ECore::App(
-                    Box::new(ECore::Prim(PrimOp::Value(crate::core::ValOp::Construct {
-                        layout: lid,
-                        arity: kept.len() as u16,
-                    }))),
-                    kept,
-                ),
-                result,
-            ));
-        }
-        Ok((
-            app_spine(ECore::Ctor(fn_id(&v.module, &v.name), ptys), kept),
-            result,
-        ))
+        let core = if let Some(&lid) = self.value_records.get(&(v.module.clone(), v.name.clone())) {
+            ECore::App(
+                Box::new(ECore::Prim(PrimOp::Value(crate::core::ValOp::Construct {
+                    layout: lid,
+                    arity: kept.len() as u16,
+                }))),
+                kept,
+            )
+        } else {
+            app_spine(ECore::Ctor(fn_id(&v.module, &v.name), ptys), kept)
+        };
+        let core = wrap_lets(proof_bindings, core);
+        Ok((if carries_live_evidence { self.capture_ev_carrier(core, span) } else { core }, result))
     }
 
     /// A named definition referenced from index position: a total
@@ -6070,13 +6823,24 @@ impl Checker {
     fn idx_of_term(&self, t: &ast::Term, env: &Env) -> Result<ITerm> {
         Ok(match t {
             ast::Term::Int(d, _) => ITerm::Num(d.clone().into()),
+            ast::Term::Float(raw, span) => match exact_int_float_digits(raw) {
+                Some(d) => ITerm::Num(d.into()),
+                None => {
+                    return Err(Error::at(
+                        *span,
+                        "this expression cannot appear in a dependent type",
+                    ))
+                }
+            },
             // A char literal in index position is its code point (the
             // `Char` scalar's word).
             ast::Term::Char(s, span) => {
                 ITerm::Num(char_literal_word(s, *span)?.to_string().into())
             }
             ast::Term::Ann(..) => return self.checked_term_index(t, env, None),
-            ast::Term::Neg(inner, span) => match neg_fold(inner) {
+            ast::Term::Neg(inner, span) => match neg_fold(inner)
+                .or_else(|| neg_fold_float(inner).and_then(|s| exact_int_float_digits(&s)))
+            {
                 Some(v) => ITerm::Num(v.into()),
                 None => {
                     return Err(Error::at(
@@ -6183,14 +6947,46 @@ impl Checker {
     /// specification section 3), and a failed check never produces
     /// evidence.
     fn note_value_alias(&mut self, local: LocalId, core: &ECore) {
+        self.note_ev_carrier(local, core);
+        self.note_native_pending_local(local, core);
         if let ECore::Var(original) = core {
             let original = self.value_aliases.get(original).copied().unwrap_or(*original);
             self.value_aliases.insert(local, original);
         }
-        if matches!(core, ECore::Lam { .. }) {
-            let mut captures = Vec::new();
-            free_locals(core, &mut Vec::new(), &mut captures);
+        let mut function = identity_let_value(core);
+        while let ECore::Let(origin, value, body) = function {
+            if !matches!(&**value, ECore::Unit) || !self.ev_derivs.contains_key(origin) { break; }
+            function = identity_let_value(body);
+        }
+        let mut captures = Vec::new();
+        if matches!(function, ECore::Global(..))
+            || self.collect_spawned_closure_captures(function, &mut captures, false) {
             self.local_closure_captures.insert(local, captures);
+        }
+    }
+
+    // Selection happens in the parent. Only the chosen closure crosses the
+    // task boundary; the discriminator is not a transferred capture.
+    fn collect_spawned_closure_captures(&self, core: &ECore,
+        captures: &mut Vec<LocalId>, forwarded_parameter: bool) -> bool {
+        match identity_let_value(core) {
+            core @ ECore::Lam { .. } => {
+                free_locals(core, &mut Vec::new(), captures);
+                true
+            }
+            ECore::Var(local) => {
+                let origin = self.value_aliases.get(local).unwrap_or(local);
+                if let Some(known) = self.local_closure_captures.get(origin) {
+                    captures.extend(known);
+                    true
+                } else { forwarded_parameter }
+            }
+            ECore::If(_, yes, no) =>
+                self.collect_spawned_closure_captures(&yes.body, captures, forwarded_parameter)
+                    && self.collect_spawned_closure_captures(&no.body, captures, forwarded_parameter),
+            ECore::Case { alts, .. } => !alts.is_empty() && alts.iter().all(|alternative|
+                self.collect_spawned_closure_captures(&alternative.body, captures, forwarded_parameter)),
+            _ => false,
         }
     }
 
@@ -6200,16 +6996,8 @@ impl Checker {
     ) -> Result<()> {
         let unknown = || Error::at(span, "a task callback crosses the task boundary without shareable evidence");
         let mut captures = Vec::new();
-        match core {
-            ECore::Lam { .. } => free_locals(core, &mut Vec::new(), &mut captures),
-            ECore::Var(local) => {
-                let origin = self.value_aliases.get(local).unwrap_or(local);
-                let Some(known) = self.local_closure_captures.get(origin) else {
-                    return if forwarded_parameter { Ok(()) } else { Err(unknown()) };
-                };
-                captures.extend(known);
-            }
-            _ => return Err(unknown()),
+        if !self.collect_spawned_closure_captures(core, &mut captures, forwarded_parameter) {
+            return Err(unknown());
         }
         let mut seen = HashSet::new();
         while let Some(local) = captures.pop() {
@@ -6358,6 +7146,7 @@ impl Checker {
     }
 
     fn check_proof(&mut self, env: &mut Env, term: &ast::Term, prop: &PTerm) -> Result<ECore> {
+        self.note_pattern_scope_read();
         let source = env.locals.iter().map(|(name, local, _)| (name.clone(), *local)).collect();
         let frozen_prop = self.proof_values_in_scope(prop, &source, &Env::default());
         if matches!(term, ast::Term::Ann(_, ast::Type::Elaborated(..), _)) {
@@ -6422,6 +7211,9 @@ impl Checker {
                         let t = self.uni.zonk(&t);
                         return match t {
                             Ty::Prp(q) => {
+                                if self.native_pending_locals.get(&l) == Some(&usize::MAX) {
+                                    return Err(Error::at(term.span(), "cyclic pending source proof cannot be its own evidence"));
+                                }
                                 let q = self.proof_value_scopes.get(&l)
                                     .map(|origin| self.proof_in_value_scope(&q, origin, env)).unwrap_or(*q);
                                 self.unify_prop_reduced(&q, prop).map_err(|m| {
@@ -6529,6 +7321,24 @@ impl Checker {
                     }
                     if v.name == "proof-todo" {
                         return self.todo_proof(env, args, prop, *span);
+                    }
+                    if v.name == "proof-simp" {
+                        let Some((ast::Term::Str(mode, _), lemma_args)) = args.split_first() else {
+                            return Err(Error::at(*span, "Proof.simp expects a mode string and rewrite lemmas"));
+                        };
+                        return self.simp_rewrite_proof(env, mode, None, lemma_args, prop, *span);
+                    }
+                    if v.name == "proof-rewrite-in" {
+                        if args.len() < 2 {
+                            return Err(Error::at(*span, "Proof.rewriteIn expects a mode, continuation tactic, and rewrite lemmas"));
+                        }
+                        let ast::Term::Str(mode, _) = &args[0] else {
+                            return Err(Error::at(*span, "Proof.rewriteIn expects a literal mode string"));
+                        };
+                        return self.simp_rewrite_proof(env, mode, Some(&args[1]), &args[2..], prop, *span);
+                    }
+                    if v.name == "proof-rev" {
+                        return Err(Error::at(*span, "`<-` reverse rewrite marker is only valid inside `by simp [...]` or `by rewrite [...]`"));
                     }
                     return self.search_proof(env, args, prop, *span);
                 }
@@ -6676,13 +7486,9 @@ impl Checker {
                                     arg_cores.push(self.check_proof(env, a, &q)?);
                                 }
                                 other => {
-                                    return Err(Error::at(
-                                        a.span(),
-                                        crate::diagnostic!(
-                                            "an evidence argument states a proposition, but this one has type {}",
-                                            other
-                                        ),
-                                    ))
+                                    let core = self.in_erased_proof(a.span(), |checker| checker.check(env, a, &other))?;
+                                    self.pending_erasure_checks.push((self.current_module.clone(), a.span(), core.clone()));
+                                    arg_cores.push(core);
                                 }
                             }
                             ty = *c;
@@ -6703,7 +7509,8 @@ impl Checker {
                             // Checking the carrier first solves implicit type
                             // arguments before the structural index is formed.
                             let carrier = self.uni.zonk(&d);
-                            let subst = self.checked_term_index(a, env, Some(&carrier))?;
+                            let subst = self.checked_term_index(a, env, Some(&carrier))?
+                                .subst_local_values(&self.proof_pattern_equalities);
                             ty = c.subst_idx(&var, &subst);
                         }
                         other => {
@@ -6716,6 +7523,7 @@ impl Checker {
                 }
                 match self.uni.zonk(&ty) {
                     Ty::Prp(q) => {
+                        let q = self.proof_values_in_scope(&q, &source, env);
                         self.unify_prop_reduced(&q, prop).map_err(|m| {
                             Error::at(*span, crate::diagnostic!("{}: this term proves `{}`, not `{}`", m, q, prop))
                         })?;
@@ -6745,11 +7553,6 @@ impl Checker {
                 }
             }
             ast::Term::Case(scrut, alts, span) => {
-                for alt in alts {
-                    if let Some(guard) = &alt.guard {
-                        return Err(Error::at(guard.span(), "a proof's `case` alternative takes no guard"));
-                    }
-                }
                 self.in_erased_proof(*span, |checker| {
                     let (scrut_core, scrut_ty, reading) = checker.infer_scrutinee(env, scrut)?;
                     checker.pending_erasure_checks.push((checker.current_module.clone(), scrut.span(), scrut_core.clone()));
@@ -6771,7 +7574,9 @@ impl Checker {
         check: impl FnOnce(&mut Self) -> Result<T>) -> Result<T> {
         let outer: HashSet<_> = self.obligations.keys().copied().collect();
         let effects = self.enter_perf();
+        self.ev_erased_depth += 1;
         let checked = self.isolate(check);
+        self.ev_erased_depth -= 1;
         let performed = self.exit_perf(effects);
         let (result, uses) = checked?;
         self.uni.unify_rows(&performed, &EffRow::pure()).map_err(|_| Error::at(
@@ -6817,17 +7622,23 @@ impl Checker {
         Ok(())
     }
 
-    fn check_pattern_row(&mut self, row: &Row, env: &mut Env, expected: &Ty) -> Result<ECore> {
+    fn check_pattern_row(&mut self, row: &Row, env: &mut Env, expected: &Ty, span: ast::Span, uncovered: &str) -> Result<ECore> {
+        let body = match &row.body {
+            RowBody::Source(body) => body.as_ref(),
+            RowBody::Fallthrough { frame, facts, effects_dirty } => {
+                return self.compile_matrix_fallback(frame, facts, *effects_dirty, expected, span, uncovered);
+            }
+        };
         let Some(scope) = &row.proof else {
             let expected = self.row_result(env, expected);
-            return self.check(env, &row.body, &expected);
+            return self.check(env, body, &expected);
         };
         let equalities = std::mem::replace(&mut self.proof_pattern_equalities, scope.equalities.clone());
         let values = std::mem::replace(&mut self.proof_pattern_values, scope.values.clone());
         // Inference/native Code annotations keep this expectation beyond
         // the current lexical scope; do not thaw its subjects to spellings.
         let goal = scope.goal.subst_local_values(&scope.equalities);
-        let result = self.check(env, &row.body, &Ty::Prp(Box::new(goal)));
+        let result = self.check(env, body, &Ty::Prp(Box::new(goal)));
         self.proof_pattern_equalities = equalities;
         self.proof_pattern_values = values;
         result
@@ -6887,6 +7698,554 @@ impl Checker {
         Ok(ECore::Unit)
     }
 
+    pub(crate) fn scheme_concludes_prop(scheme: &Scheme) -> bool {
+        let mut t = &scheme.ty;
+        while let Ty::Fun(_, _, _, cod) | Ty::Pi { cod, .. } = t {
+            t = cod;
+        }
+        matches!(t, Ty::Prp(_))
+    }
+
+    fn param_sort_of_ty(&self, ty: &Ty) -> Option<crate::simp::ParamSort> {
+        let z = self.uni.zonk(ty);
+        if self.refine_view(&z).is_some() {
+            // A refined parameter carries an implicit precondition; do not drop it.
+            return None;
+        }
+        match &z {
+            Ty::Param(_) => Some(crate::simp::ParamSort::Any),
+            Ty::Nat => Some(crate::simp::ParamSort::Nat),
+            Ty::Int => Some(crate::simp::ParamSort::Int),
+            _ => Some(crate::simp::ParamSort::Exact(z.to_string())),
+        }
+    }
+
+    fn extract_unconditional_proof_scheme(
+        &self,
+        scheme: &Scheme,
+    ) -> Option<(Vec<(String, crate::simp::ParamSort)>, PTerm)> {
+        if !scheme.ctx.is_empty() || !scheme.obligs.is_empty() {
+            return None;
+        }
+        let mut params: Vec<(String, crate::simp::ParamSort)> = Vec::new();
+        for (vname, vty) in &scheme.val_params {
+            let psort = self.param_sort_of_ty(vty)?;
+            params.push((vname.clone(), psort));
+        }
+        let mut t = &scheme.ty;
+        loop {
+            match t {
+                Ty::Pi { var, dom, cod, .. } => {
+                    if matches!(self.uni.zonk(dom), Ty::Prp(_)) {
+                        return None;
+                    }
+                    let psort = self.param_sort_of_ty(dom)?;
+                    params.push((var.to_string(), psort));
+                    t = cod;
+                }
+                // An unnamed value argument cannot be inferred from the
+                // rewrite pattern, so it is not an unconditional theorem.
+                Ty::Fun(..) => return None,
+                Ty::Prp(prop) => {
+                    return Some((params, self.canonicalize_promoted_prop(prop)));
+                }
+                _ => return None,
+            }
+        }
+    }
+
+    pub(crate) fn scheme_to_simp_lemma(&self, scheme: &Scheme) -> Option<crate::simp::LemmaRule> {
+        let (params, prop) = self.extract_unconditional_proof_scheme(scheme)?;
+        match &prop {
+            PTerm::Eq(l, r) | PTerm::Cmp(IdxCmp::Eq, l, r) => {
+                let lhs = (**l).clone();
+                let rhs = (**r).clone();
+                if lhs == rhs
+                    || crate::simp::is_pattern_var(&lhs, &params)
+                    || !crate::simp::all_rhs_params_bound(&lhs, &rhs, &params)
+                {
+                    return None;
+                }
+                Some(crate::simp::LemmaRule::Eq { params, lhs, rhs, deps: Vec::new() })
+            }
+            _ => {
+                let canon = crate::simp::canonicalize_lemma_prop(&prop);
+                Some(crate::simp::LemmaRule::Prop { params, prop: canon, deps: Vec::new() })
+            }
+        }
+    }
+
+    fn parse_tactic_step_str(raw: &str) -> std::result::Result<ParsedTacticStep, ()> {
+        let s = raw.trim();
+        if s.is_empty() {
+            return Err(());
+        }
+        match s {
+            "assumption" => return Ok(ParsedTacticStep::Assumption),
+            "linear" => return Ok(ParsedTacticStep::Linear),
+            "refl" => return Ok(ParsedTacticStep::Refl),
+            "decide" => return Ok(ParsedTacticStep::Decide),
+            "omega" => return Ok(ParsedTacticStep::Omega),
+            "simp" => return Ok(ParsedTacticStep::Simp(Vec::new())),
+            "grind" => return Ok(ParsedTacticStep::Grind),
+            "bv_decide" => return Ok(ParsedTacticStep::BvDecide),
+            "split" => return Ok(ParsedTacticStep::Split),
+            _ => {}
+        }
+        let parse_items = |inner: &str| -> std::result::Result<Vec<(bool, String)>, ()> {
+            let trimmed = inner.trim();
+            if trimmed.is_empty() {
+                return Ok(Vec::new());
+            }
+            let mut out = Vec::new();
+            for part in trimmed.split(',') {
+                let item = part.trim();
+                if item.is_empty() {
+                    return Err(());
+                }
+                let (rev, name) = if let Some(rest) = item.strip_prefix("<-") {
+                    (true, rest.trim())
+                } else {
+                    (false, item)
+                };
+                if name.is_empty() || name.chars().any(char::is_whitespace) {
+                    return Err(());
+                }
+                out.push((rev, name.to_string()));
+            }
+            Ok(out)
+        };
+        if let Some(rest) = s.strip_prefix("simp[") {
+            let inner = rest.strip_suffix(']').ok_or(())?;
+            return Ok(ParsedTacticStep::Simp(parse_items(inner)?));
+        }
+        if let Some(rest) = s.strip_prefix("rw[") {
+            let inner = rest.strip_suffix(']').ok_or(())?;
+            let items = parse_items(inner)?;
+            if items.is_empty() {
+                return Err(());
+            }
+            return Ok(ParsedTacticStep::Rw(items));
+        }
+        Err(())
+    }
+
+    fn resolve_tactic_lemma(
+        &self,
+        env: &Env,
+        evidence: &Evidence,
+        tactic: &str,
+        rev: bool,
+        raw_name: &str,
+        span: ast::Span,
+    ) -> Result<crate::simp::LemmaRule> {
+        let make_eq_rule = |params: Vec<(String, crate::simp::ParamSort)>,
+                            prop: &PTerm,
+                            deps: Vec<usize>|
+         -> Result<crate::simp::LemmaRule> {
+            let (raw_l, raw_r) = match prop {
+                PTerm::Eq(l, r) | PTerm::Cmp(IdxCmp::Eq, l, r) => ((**l).clone(), (**r).clone()),
+                other => {
+                    return Err(Error::at(
+                        span,
+                        format!(
+                            "tactic `{tactic}` requires an equality lemma or hypothesis, but `{raw_name}` proves `{other}`"
+                        ),
+                    ));
+                }
+            };
+            let (lhs, rhs) = if rev { (raw_r, raw_l) } else { (raw_l, raw_r) };
+            if crate::simp::is_pattern_var(&lhs, &params) {
+                return Err(Error::at(
+                    span,
+                    format!(
+                        "tactic `{tactic}` cannot rewrite with `{}`: left-hand side is a bare parameter",
+                        if rev { format!("<- {raw_name}") } else { raw_name.to_string() }
+                    ),
+                ));
+            }
+            if !crate::simp::all_rhs_params_bound(&lhs, &rhs, &params) {
+                return Err(Error::at(
+                    span,
+                    format!(
+                        "tactic `{tactic}` cannot rewrite with `{}`: right-hand side mentions an unbound parameter",
+                        if rev { format!("<- {raw_name}") } else { raw_name.to_string() }
+                    ),
+                ));
+            }
+            Ok(crate::simp::LemmaRule::Eq { params, lhs, rhs, deps })
+        };
+
+        // 1. Check lexical local bindings first when unqualified.
+        if !raw_name.contains('.') {
+            if let Some((local_id, scheme)) = env.lookup(raw_name) {
+                if let Some(idx) = evidence
+                    .items
+                    .iter()
+                    .rposition(|(_, _, id, _)| *id == local_id)
+                {
+                    let prop = self.canonicalize_promoted_prop(&evidence.items[idx].1);
+                    return make_eq_rule(Vec::new(), &prop, vec![idx]);
+                }
+                let ty = self.uni.zonk(&scheme.ty);
+                if let Ty::Prp(p) = ty {
+                    return Err(Error::at(
+                        span,
+                        format!(
+                            "tactic `{tactic}` cannot use `{raw_name}` (`{p}`): its variables are shadowed or out of scope"
+                        ),
+                    ));
+                }
+                return Err(Error::at(
+                    span,
+                    format!(
+                        "tactic `{tactic}` requires an equality lemma or hypothesis, but `{raw_name}` is not a proof"
+                    ),
+                ));
+            }
+        }
+
+        // 2. Otherwise resolve a checked module or imported `proof` declaration.
+        let parts: Vec<&str> = raw_name.split('.').collect();
+        let path = ast::VarPath {
+            quals: parts[..parts.len() - 1]
+                .iter()
+                .map(|s| ast::Name::new((*s).to_string(), span))
+                .collect(),
+            name: ast::Name::new(parts[parts.len() - 1].to_string(), span),
+        };
+        let v = self.resolve_var(&path, span).map_err(|_| {
+            Error::at(
+                span,
+                format!("tactic `{tactic}` could not find lemma or hypothesis `{raw_name}`"),
+            )
+        })?;
+        let key = (v.module.clone(), v.name.clone());
+        let is_checked_proof = if v.module == self.current_module {
+            self.checked_proofs.contains(&key)
+        } else {
+            Self::scheme_concludes_prop(&v.scheme)
+        };
+        if !is_checked_proof {
+            if self.logical.contains(&key) && Self::scheme_concludes_prop(&v.scheme) {
+                return Err(Error::at(
+                    span,
+                    format!(
+                        "tactic `{tactic}` cannot use `{raw_name}` before its proof has been checked"
+                    ),
+                ));
+            }
+            return Err(Error::at(
+                span,
+                format!(
+                    "tactic `{tactic}` requires an equality lemma or hypothesis, but `{raw_name}` is not a checked proof"
+                ),
+            ));
+        }
+        let Some((params, prop)) = self.extract_unconditional_proof_scheme(&v.scheme) else {
+            return Err(Error::at(
+                span,
+                format!(
+                    "tactic `{tactic}` requires an unconditional equality proof, but `{raw_name}` has preconditions"
+                ),
+            ));
+        };
+        make_eq_rule(params, &prop, Vec::new())
+    }
+
+    fn build_simp_sorts<'a>(
+        &self,
+        env: &Env,
+        evidence: &Evidence,
+        hyps: &[(Vec<usize>, PTerm)],
+        goal: &PTerm,
+        lemmas: impl IntoIterator<Item = &'a crate::simp::LemmaRule>,
+    ) -> crate::simp::SimpSorts {
+        let mut heads: Vec<(String, usize)> = Vec::new();
+        for (_, h) in hyps {
+            index_heads(h, &mut heads);
+        }
+        index_heads(goal, &mut heads);
+        for lemma in lemmas {
+            match lemma {
+                crate::simp::LemmaRule::Eq { lhs, rhs, .. } => {
+                    index_term_heads(lhs, &mut heads);
+                    index_term_heads(rhs, &mut heads);
+                }
+                crate::simp::LemmaRule::Prop { prop, .. } => index_heads(prop, &mut heads),
+            }
+        }
+        let mut nat_fns = Vec::new();
+        let mut int_fns = Vec::new();
+        for (h, k) in &heads {
+            match self.fn_int_sort(h, *k) {
+                Some(IntSort::Nat) => {
+                    if !nat_fns.contains(h) {
+                        nat_fns.push(h.clone());
+                    }
+                }
+                Some(IntSort::Int) => {
+                    if !int_fns.contains(h) {
+                        int_fns.push(h.clone());
+                    }
+                }
+                _ => {}
+            }
+        }
+        let mut exact_values = Vec::new();
+        for (name, local, scheme) in &env.locals {
+            if !env.lookup(name).is_some_and(|(visible, _)| visible == *local) {
+                continue;
+            }
+            let original = self.value_aliases.get(local).copied().unwrap_or(*local);
+            let text = self.uni.zonk(&scheme.ty).to_string();
+            exact_values.push((ITerm::Var(name.clone().into()), text.clone()));
+            exact_values.push((ITerm::LocalValue(original), text.clone()));
+            if let Some(value) = evidence.visible_values.get(&original) {
+                let visible = match value {
+                    ITerm::Var(var) => env.lookup(var.as_str()).is_some_and(|(id, _)| {
+                        self.value_aliases.get(&id).copied().unwrap_or(id) == original
+                    }),
+                    _ => true,
+                };
+                if visible {
+                    exact_values.push((value.clone(), text));
+                }
+            }
+        }
+        let mut exact_fns = Vec::new();
+        for (head, arity) in heads {
+            let Some((module, name)) = head.rsplit_once('.') else { continue };
+            let Some(value) = self.qualified.get(&(module.to_owned(), name.to_owned())) else { continue };
+            let mut result = &value.scheme.ty;
+            for _ in 0..arity {
+                match result {
+                    Ty::Fun(_, _, _, cod) | Ty::Pi { cod, .. } => result = cod,
+                    _ => break,
+                }
+            }
+            if let Ty::Adt(..) | Ty::Prim(..) = result {
+                exact_fns.push((head, arity, self.uni.zonk(result).to_string()));
+            }
+        }
+        crate::simp::SimpSorts {
+            vars: evidence.sorts.clone(),
+            values: evidence.value_sorts.clone(),
+            nat_fns,
+            int_fns,
+            exact_values,
+            exact_fns,
+        }
+    }
+
+    fn map_hyp_deps(used_hyp_indices: &[usize], hyps: &[(Vec<usize>, PTerm)]) -> Vec<usize> {
+        let mut out = Vec::new();
+        for &k in used_hyp_indices {
+            if let Some((deps, _)) = hyps.get(k) {
+                for &d in deps {
+                    if !out.contains(&d) {
+                        out.push(d);
+                    }
+                }
+            }
+        }
+        out
+    }
+
+    fn sorts_for_hyps_and_goal(
+        &self,
+        evidence: &Evidence,
+        raw_hyps: &[PTerm],
+        goal: &PTerm,
+    ) -> Sorts {
+        let mut heads: Vec<(String, usize)> = Vec::new();
+        for p in raw_hyps.iter().chain(std::iter::once(goal)) {
+            index_heads(p, &mut heads);
+        }
+        let fns = heads
+            .into_iter()
+            .filter_map(|(h, k)| self.fn_int_sort(&h, k).map(|s| (h, k, s)))
+            .collect();
+        Sorts {
+            vars: evidence.sorts.clone(),
+            values: evidence.value_sorts.clone(),
+            fns,
+        }
+    }
+
+    fn linear_discharge_on_hyps(
+        &self,
+        evidence: &Evidence,
+        hyps: &[(Vec<usize>, PTerm)],
+        goal: &PTerm,
+    ) -> Option<Vec<usize>> {
+        let mut raw_hyps: Vec<PTerm> = hyps.iter().map(|(_, p)| p.clone()).collect();
+        let base_len = raw_hyps.len();
+        let mut facts = Vec::new();
+        for p in raw_hyps.iter().chain(std::iter::once(goal)) {
+            self.app_result_facts(p, &mut facts);
+        }
+        for f in facts {
+            let cf = self.canonicalize_promoted_prop(&f);
+            if !raw_hyps.contains(&cf) {
+                raw_hyps.push(cf);
+            }
+        }
+        let sorts = self.sorts_for_hyps_and_goal(evidence, &raw_hyps, goal);
+        let proofs = crate::types::linear_entails(&raw_hyps, goal, &sorts)?;
+        if !proofs
+            .iter()
+            .all(|p| crate::types::check_linear_proof(&raw_hyps, p, &sorts))
+        {
+            return None;
+        }
+        let mut used_indices = Vec::new();
+        for p in &proofs {
+            for i in p.hyps_used() {
+                if i < base_len && !used_indices.contains(&i) {
+                    used_indices.push(i);
+                }
+            }
+        }
+        Some(Self::map_hyp_deps(&used_indices, hyps))
+    }
+
+    fn omega_discharge_on_hyps(
+        &self,
+        evidence: &Evidence,
+        hyps: &[(Vec<usize>, PTerm)],
+        goal: &PTerm,
+    ) -> Option<Vec<usize>> {
+        if let Some(used) = self.linear_discharge_on_hyps(evidence, hyps, goal) {
+            return Some(used);
+        }
+        let mut raw_hyps: Vec<PTerm> = hyps.iter().map(|(_, p)| p.clone()).collect();
+        let base_len = raw_hyps.len();
+        let mut facts = Vec::new();
+        for p in raw_hyps.iter().chain(std::iter::once(goal)) {
+            self.app_result_facts(p, &mut facts);
+        }
+        for f in facts {
+            let cf = self.canonicalize_promoted_prop(&f);
+            if !raw_hyps.contains(&cf) {
+                raw_hyps.push(cf);
+            }
+        }
+        let sorts = self.sorts_for_hyps_and_goal(evidence, &raw_hyps, goal);
+        if let Some(proof) = crate::omega::omega_entails(&raw_hyps, goal, &sorts) {
+            let used_idx: Vec<usize> = proof
+                .hyps_used()
+                .into_iter()
+                .filter(|&i| i < base_len)
+                .collect();
+            return Some(Self::map_hyp_deps(&used_idx, hyps));
+        }
+        let reduced_goal = self.reduce_prop(goal);
+        let reduced_hyps: Vec<PTerm> = raw_hyps.iter().map(|h| self.reduce_prop(h)).collect();
+        if reduced_goal != *goal || reduced_hyps != raw_hyps {
+            let reduced_sorts = self.sorts_for_hyps_and_goal(evidence, &reduced_hyps, &reduced_goal);
+            if let Some(proof) =
+                crate::omega::omega_entails(&reduced_hyps, &reduced_goal, &reduced_sorts)
+            {
+                let used_idx: Vec<usize> = proof
+                    .hyps_used()
+                    .into_iter()
+                    .filter(|&i| i < base_len)
+                    .collect();
+                return Some(Self::map_hyp_deps(&used_idx, hyps));
+            }
+        }
+        None
+    }
+
+    fn grind_discharge_on_hyps(
+        &self,
+        evidence: &Evidence,
+        hyps: &[(Vec<usize>, PTerm)],
+        goal: &PTerm,
+    ) -> Option<Vec<usize>> {
+        let base_len = hyps.len();
+        let run_grind = |raw_hyps: &[PTerm], g: &PTerm| -> Option<Vec<usize>> {
+            let mut full_hyps = raw_hyps.to_vec();
+            let mut facts = Vec::new();
+            for p in full_hyps.iter().chain(std::iter::once(g)) {
+                self.app_result_facts(p, &mut facts);
+            }
+            for f in facts {
+                let cf = self.canonicalize_promoted_prop(&f);
+                if !full_hyps.contains(&cf) {
+                    full_hyps.push(cf);
+                }
+            }
+            let sorts = self.sorts_for_hyps_and_goal(evidence, &full_hyps, g);
+            let used_idx = crate::grind::grind_solve_with_eval_and_ctors(
+                &full_hyps,
+                base_len,
+                g,
+                &sorts,
+                &|t| {
+                    let r = self.reduce_idx(t);
+                    if r != *t {
+                        return Some(self.canonicalize_promoted_idx(&r));
+                    }
+                    if let ITerm::App(f, args) = t {
+                        if let ITerm::Fn(name) = f.as_ref() {
+                            let fam_name = format!("fn:{name}");
+                            let ty_args: Vec<Ty> =
+                                args.iter().map(|a| Ty::Idx(Box::new(a.clone()))).collect();
+                            let raw = ITerm::TyFamily(fam_name.into(), ty_args);
+                            let resolved = self.uni.resolve_idx(&raw);
+                            if resolved != raw {
+                                return Some(self.canonicalize_promoted_idx(&resolved));
+                            }
+                        }
+                    }
+                    None
+                },
+                &|head| self.grind_ctor_info(head),
+            )?;
+            Some(Self::map_hyp_deps(&used_idx, hyps))
+        };
+        let canon_goal = self.canonicalize_promoted_prop(goal);
+        let canon_hyps: Vec<PTerm> = hyps
+            .iter()
+            .map(|(_, q)| self.canonicalize_promoted_prop(q))
+            .collect();
+        if let Some(used) = run_grind(&canon_hyps, &canon_goal) {
+            return Some(used);
+        }
+        let reduced_goal = self.reduce_prop(&canon_goal);
+        let reduced_hyps: Vec<PTerm> = canon_hyps.iter().map(|h| self.reduce_prop(h)).collect();
+        if reduced_goal != canon_goal || reduced_hyps != canon_hyps {
+            if let Some(used) = run_grind(&reduced_hyps, &reduced_goal) {
+                return Some(used);
+            }
+        }
+        None
+    }
+
+    fn assumption_discharge_on_hyps(
+        &self,
+        hyps: &[(Vec<usize>, PTerm)],
+        goal: &PTerm,
+    ) -> Option<Vec<usize>> {
+        let reduced_goal = self.reduce_prop(goal);
+        if reduced_goal == PTerm::Lit(true) {
+            return Some(Vec::new());
+        }
+        hyps.iter()
+            .rev()
+            .find(|(_, q)| q == goal || self.reduce_prop(q) == reduced_goal)
+            .map(|(deps, _)| deps.clone())
+    }
+
+    fn module_simp_lemmas(&self) -> Vec<crate::simp::LemmaRule> {
+        self.simp_lemmas
+            .get(&self.current_module)
+            .cloned()
+            .unwrap_or_default()
+    }
+
     /// Experimental plan executor. It sees the checker's actual goal and
     /// shadow-safe evidence snapshot, never text guessed by a syntax macro.
     /// Failed alternatives do not unify metas or record evidence uses.
@@ -6901,21 +8260,35 @@ impl Checker {
         let [ast::Term::Str(plan, _)] = args else {
             return Err(Error::at(span, "Proof.search expects one literal tactic plan"));
         };
-        if plan.len() > 128 {
-            return Err(Error::at(span, "tactic plan exceeds 128 bytes"));
+        if plan.len() > 512 {
+            return Err(Error::at(span, "tactic plan exceeds 512 bytes"));
         }
-        let steps: Vec<_> = plan.split_whitespace().collect();
-        if steps.is_empty() || steps.len() > 8
-            || steps.iter().any(|s| !matches!(
-                *s,
-                "assumption" | "linear" | "refl" | "decide" | "omega" | "simp" | "grind" | "bv_decide"
-            ))
-        {
+        let is_seq = plan.contains(';');
+        let raw_steps: Vec<&str> = if is_seq {
+            plan.split(';').map(str::trim).collect()
+        } else {
+            plan.split_whitespace().collect()
+        };
+        let mut steps: Vec<ParsedTacticStep> = Vec::with_capacity(raw_steps.len());
+        let valid_len = !raw_steps.is_empty() && raw_steps.len() <= 8;
+        if valid_len {
+            for s in &raw_steps {
+                match Self::parse_tactic_step_str(s) {
+                    Ok(parsed) => steps.push(parsed),
+                    Err(()) => {
+                        steps.clear();
+                        break;
+                    }
+                }
+            }
+        }
+        if steps.is_empty() {
             return Err(Error::at(
                 span,
-                "tactic plan needs 1–8 steps: assumption, linear, refl, decide, omega, simp, grind, or bv_decide",
+                "tactic plan needs 1–8 steps: assumption, linear, refl, decide, omega, simp, rw, split, grind, or bv_decide",
             ));
         }
+
         // The bootstrap branch tracks proof values across strict aliases
         // and shadowing. Put the goal in the same current value scope as
         // `evidence_in`, rather than comparing old source spellings.
@@ -6923,44 +8296,218 @@ impl Checker {
         // Keep opaque measures intact for arithmetic search, just as
         // `evidence_in` does. Reduction belongs to exact proof matching.
         let goal = self.canonicalize_promoted_prop(&self.proof_values_in_scope(prop, &caller, env));
-        let reduced_goal = self.reduce_prop(&goal);
+        // Keep shared machine computations in the actual checked source graph.
+        // The provisional node is admitted only after the final strict seal;
+        // it supplies neither an equation nor evidence by itself.
+        if matches!(steps.as_slice(), [ParsedTacticStep::Refl] | [ParsedTacticStep::BvDecide]) {
+            if Self::refl_discharge(&goal).is_some() {
+                return Ok(ECore::Unit);
+            }
+            if self.proof_goal_has_machine_result(&goal) {
+                if let Some(core) = self.defer_native_source_proof(env, prop, span)? {
+                    return Ok(core);
+                }
+            }
+        }
         let evidence = self.evidence_in(env);
+        let mut initial_hyps: Vec<(Vec<usize>, PTerm)> =
+            Vec::with_capacity(evidence.items.len() + evidence.refined.len());
+        for (idx, (_, q, _, _)) in evidence.items.iter().enumerate() {
+            initial_hyps.push((vec![idx], self.canonicalize_promoted_prop(q)));
+        }
+        for p in &evidence.refined {
+            initial_hyps.push((Vec::new(), self.canonicalize_promoted_prop(p)));
+        }
+
+        let merge_into = |dst: &mut Vec<usize>, src: &[usize]| {
+            for &i in src {
+                if !dst.contains(&i) {
+                    dst.push(i);
+                }
+            }
+        };
+
         let mut bv_counterexample: Option<String> = None;
         let mut bv_open_reason: Option<String> = None;
-        for step in steps {
-            let used = match step {
-                "assumption" => evidence.items.iter().rposition(|(_, q, _, _)| {
-                    // These are free local indices, not refinement
-                    // binders: never match up to renaming (i < n is not
-                    // evidence for n < i, or for j < n).
-                    self.reduce_prop(q).eq(&reduced_goal)
-                }).map(|i| vec![i]),
-                // `linear_discharge` searches for certificates; the trusted
-                // `check_linear_proof` rechecks them before it returns. Only
-                // facts actually cited by those certificates count as uses.
-                "linear" => self.linear_discharge(&evidence, &goal),
-                "refl" => Self::refl_discharge(&reduced_goal),
-                "decide" => Self::decide_discharge(&reduced_goal),
-                "omega" => self.omega_discharge(&evidence, &goal, &reduced_goal),
-                "simp" => self.simp_discharge(&evidence, &goal, &reduced_goal),
-                "grind" => self.grind_discharge(&evidence, &goal, 8),
-                "bv_decide" => match self.bv_decide_discharge(env, &evidence, &goal) {
-                    Ok(Some(u)) => Some(u),
-                    Ok(None) => None,
-                    Err((true, cex)) => {
-                        bv_counterexample = Some(cex);
-                        None
+
+        // Space-separated multi-step plans (`Proof.search "assumption linear"`)
+        // keep exact fallback semantics for backward compatibility.
+        if !is_seq && steps.len() > 1 {
+            for step in &steps {
+                let used = self.try_close_step(
+                    env,
+                    &evidence,
+                    &initial_hyps,
+                    &goal,
+                    step,
+                    span,
+                    &mut bv_counterexample,
+                    &mut bv_open_reason,
+                )?;
+                if let Some(used) = used {
+                    let items: Vec<_> = used.iter().map(|i| &evidence.items[*i]).collect();
+                    self.note_ev_used(&items, span, evidence.at);
+                    return Ok(ECore::Unit);
+                }
+            }
+        } else {
+            // Sequential / single-step execution with multi-goal queue.
+            let mut goals: std::collections::VecDeque<(
+                PTerm,
+                Vec<usize>,
+                Vec<(Vec<usize>, PTerm)>,
+            )> = std::collections::VecDeque::new();
+            goals.push_back((goal.clone(), Vec::new(), initial_hyps));
+            let mut all_used: Vec<usize> = Vec::new();
+            let auto_lemmas = self.module_simp_lemmas();
+
+            for (step_idx, step) in steps.iter().enumerate() {
+                if goals.is_empty() {
+                    break;
+                }
+                let is_last = step_idx + 1 == steps.len();
+                match step {
+                    ParsedTacticStep::Split => {
+                        let (g, g_deps, g_hyps) = goals.pop_front().unwrap();
+                        let pair = match g {
+                            PTerm::And(a, b) => Some((*a, *b)),
+                            other => match self.reduce_prop(&other) {
+                                PTerm::And(a, b) => Some((*a, *b)),
+                                _ => None,
+                            },
+                        };
+                        let Some((a, b)) = pair else {
+                            return Err(Error::at(
+                                span,
+                                format!("tactic `split` requires a conjunction goal `p && q`"),
+                            ));
+                        };
+                        goals.push_front((b, g_deps.clone(), g_hyps.clone()));
+                        goals.push_front((a, g_deps, g_hyps));
                     }
-                    Err((false, reason)) => {
-                        bv_open_reason = Some(reason);
-                        None
+                    ParsedTacticStep::Rw(items) => {
+                        let mut resolved_rules: Vec<(String, crate::simp::LemmaRule)> =
+                            Vec::with_capacity(items.len());
+                        for (rev, name) in items {
+                            let display = if *rev {
+                                format!("<- {name}")
+                            } else {
+                                name.clone()
+                            };
+                            let rule = self.resolve_tactic_lemma(
+                                env, &evidence, "rw", *rev, name, span,
+                            )?;
+                            resolved_rules.push((display, rule));
+                        }
+                        let repeat_count = if is_last { goals.len() } else { 1 };
+                        for _ in 0..repeat_count {
+                            let Some((mut cur_g, mut g_deps, g_hyps)) = goals.pop_front() else {
+                                break;
+                            };
+                            let sorts = self.build_simp_sorts(env, &evidence, &g_hyps, &cur_g, resolved_rules.iter().map(|(_, rule)| rule));
+                            for (display, rule) in &resolved_rules {
+                                let Some((next_g, r_deps)) =
+                                    crate::simp::rw_prop_once(&cur_g, rule, &sorts)
+                                else {
+                                    return Err(Error::at(
+                                        span,
+                                        format!(
+                                            "tactic `rw` could not rewrite `{cur_g}` with `{display}`: pattern did not match"
+                                        ),
+                                    ));
+                                };
+                                cur_g = next_g;
+                                merge_into(&mut g_deps, &r_deps);
+                            }
+                            if cur_g == PTerm::Lit(true) {
+                                merge_into(&mut all_used, &g_deps);
+                            } else if is_last {
+                                let reduced = self.reduce_prop(&cur_g);
+                                if Self::refl_discharge(&reduced).is_some() {
+                                    merge_into(&mut all_used, &g_deps);
+                                } else if let Some(a_deps) =
+                                    self.assumption_discharge_on_hyps(&g_hyps, &cur_g)
+                                {
+                                    merge_into(&mut all_used, &g_deps);
+                                    merge_into(&mut all_used, &a_deps);
+                                } else {
+                                    goals.push_front((cur_g, g_deps, g_hyps));
+                                    break;
+                                }
+                            } else {
+                                goals.push_front((cur_g, g_deps, g_hyps));
+                            }
+                        }
                     }
-                },
-                _ => unreachable!("plan validated above"),
-            };
-            if let Some(used) = used {
-                let items: Vec<_> = used.iter().map(|i| &evidence.items[*i]).collect();
-                self.note_ev_used(&items, span);
+                    ParsedTacticStep::Simp(items) => {
+                        let mut lemmas = Vec::with_capacity(items.len() + auto_lemmas.len());
+                        for (rev, name) in items {
+                            let rule = self.resolve_tactic_lemma(
+                                env, &evidence, "simp", *rev, name, span,
+                            )?;
+                            lemmas.push(rule);
+                        }
+                        lemmas.extend(auto_lemmas.iter().cloned());
+                        let repeat_count = if is_last { goals.len() } else { 1 };
+                        for _ in 0..repeat_count {
+                            let Some((cur_g, mut g_deps, g_hyps)) = goals.pop_front() else {
+                                break;
+                            };
+                            let sorts = self.build_simp_sorts(env, &evidence, &g_hyps, &cur_g, &lemmas);
+                            let reduce = |t: &ITerm| self.reduce_idx(&self.canonicalize_promoted_idx(t));
+                            match crate::simp::simp_step_with(
+                                &g_hyps, &lemmas, &sorts, &cur_g, &reduce,
+                            ) {
+                                crate::simp::SimpStepResult::Closed(s_deps) => {
+                                    merge_into(&mut all_used, &g_deps);
+                                    merge_into(&mut all_used, &s_deps);
+                                }
+                                crate::simp::SimpStepResult::Transformed {
+                                    goal: next_g,
+                                    goal_deps,
+                                    hyps: next_hyps,
+                                } => {
+                                    merge_into(&mut g_deps, &goal_deps);
+                                    goals.push_front((next_g, g_deps, next_hyps));
+                                    if is_last {
+                                        break;
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    closing => {
+                        let repeat_count = if is_last { goals.len() } else { 1 };
+                        for _ in 0..repeat_count {
+                            let Some((cur_g, g_deps, g_hyps)) = goals.pop_front() else {
+                                break;
+                            };
+                            if let Some(c_deps) = self.try_close_step(
+                                env,
+                                &evidence,
+                                &g_hyps,
+                                &cur_g,
+                                closing,
+                                span,
+                                &mut bv_counterexample,
+                                &mut bv_open_reason,
+                            )? {
+                                merge_into(&mut all_used, &g_deps);
+                                merge_into(&mut all_used, &c_deps);
+                            } else {
+                                goals.push_front((cur_g, g_deps, g_hyps));
+                                if is_last {
+                                    break;
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            if goals.is_empty() {
+                let items: Vec<_> = all_used.iter().map(|i| &evidence.items[*i]).collect();
+                self.note_ev_used(&items, span, evidence.at);
                 return Ok(ECore::Unit);
             }
         }
@@ -6976,6 +8523,11 @@ impl Checker {
                     span,
                     format!("tactic `bv_decide` could not prove `{}`: {reason}", prop),
                 ));
+            }
+        }
+        if plan == "simp" {
+            if let Some(core) = self.defer_native_source_proof(env, prop, span)? {
+                return Ok(core);
             }
         }
         if matches!(self.static_obligation(prop), Ok(ObligStatus::Disproved)) {
@@ -7001,18 +8553,109 @@ impl Checker {
         )))
     }
 
+    /// Scheduling only: admission still requires the actual checked source seal.
+    /// Inductive/Nat goals keep their existing reduction and induction path.
+    fn proof_goal_has_machine_result(&self, goal: &PTerm) -> bool {
+        let machine_result = |term: &ITerm| {
+            let (head, supplied) = match term {
+                ITerm::App(head, arguments) => (&**head, arguments.len()),
+                other => (other, 0),
+            };
+            let (identity, supplied) = match head {
+                ITerm::Fn(identity) => (identity.as_str(), supplied),
+                ITerm::Inst(call) => match &call.head {
+                    IndexHead::Function(identity) => {
+                        let implicit = call.arguments.iter().filter(|argument|
+                            matches!(argument, IndexArgument::Value { runtime: true, .. })).count();
+                        (identity.as_str(), supplied + call.dictionaries.len() + implicit)
+                    }
+                    _ => return false,
+                },
+                _ => return false,
+            };
+            self.uni.promoted_fn(identity).is_some_and(|definition|
+                definition.arity() == supplied
+                    && matches!(&definition.ret_ty, Ty::Prim(primitive) if primitive.is_int_like()))
+        };
+        match goal {
+            PTerm::Eq(left, right) | PTerm::Cmp(_, left, right) =>
+                machine_result(left) || machine_result(right),
+            _ => false,
+        }
+    }
+
+    fn canonicalize_promoted_ty_arg(&self, ty: &Ty) -> Option<ITerm> {
+        match self.uni.zonk(ty) {
+            Ty::Idx(it) => Some(self.canonicalize_promoted_idx(&it)),
+            Ty::Param(v) => Some(ITerm::Var(v.into())),
+            Ty::Adt(name, args) => {
+                let fn_name = name.strip_prefix("fn:")?;
+                let idx_args: Option<Vec<ITerm>> =
+                    args.iter().map(|a| self.canonicalize_promoted_ty_arg(a)).collect();
+                Some(ITerm::App(Box::new(ITerm::Fn(fn_name.to_string().into())), idx_args?))
+            }
+            _ => None,
+        }
+    }
+    fn try_close_step(
+        &mut self,
+        env: &Env,
+        evidence: &Evidence,
+        hyps: &[(Vec<usize>, PTerm)],
+        goal: &PTerm,
+        step: &ParsedTacticStep,
+        span: ast::Span,
+        bv_counterexample: &mut Option<String>,
+        bv_open_reason: &mut Option<String>,
+    ) -> Result<Option<Vec<usize>>> {
+        let reduced = if matches!(step, ParsedTacticStep::BvDecide)
+            || (matches!(step, ParsedTacticStep::Refl) && self.proof_goal_has_machine_result(goal)) {
+            None
+        } else {
+            Some(self.reduce_prop(goal))
+        };
+        let reduced_goal = reduced.as_ref().unwrap_or(goal);
+        Ok(match step {
+            ParsedTacticStep::Assumption => self.assumption_discharge_on_hyps(hyps, goal),
+            ParsedTacticStep::Linear => self.linear_discharge_on_hyps(evidence, hyps, goal),
+            ParsedTacticStep::Refl => Self::refl_discharge(&reduced_goal),
+            ParsedTacticStep::Decide => Self::decide_discharge(&reduced_goal),
+            ParsedTacticStep::Omega => self.omega_discharge_on_hyps(evidence, hyps, goal),
+            ParsedTacticStep::Simp(items) => {
+                let mut lemmas = Vec::with_capacity(items.len());
+                for (rev, name) in items {
+                    lemmas.push(self.resolve_tactic_lemma(
+                        env, evidence, "simp", *rev, name, span,
+                    )?);
+                }
+                lemmas.extend(self.module_simp_lemmas());
+                let sorts = self.build_simp_sorts(env, evidence, hyps, goal, &lemmas);
+                let reduce = |t: &ITerm| self.reduce_idx(&self.canonicalize_promoted_idx(t));
+                crate::simp::simp_discharge_with(hyps, &lemmas, &sorts, goal, &reduce)
+            }
+            ParsedTacticStep::Grind => self.grind_discharge_on_hyps(evidence, hyps, goal),
+            ParsedTacticStep::BvDecide => match self.bv_decide_discharge(env, evidence, goal) {
+                Ok(Some(u)) => Some(u),
+                Ok(None) => None,
+                Err((true, cex)) => {
+                    *bv_counterexample = Some(cex);
+                    None
+                }
+                Err((false, reason)) => {
+                    *bv_open_reason = Some(reason);
+                    None
+                }
+            },
+            ParsedTacticStep::Rw(_) | ParsedTacticStep::Split => None,
+        })
+    }
+
     fn canonicalize_promoted_idx(&self, t: &ITerm) -> ITerm {
         match self.uni.resolve_idx(t) {
             ITerm::TyFamily(fam, args) => {
                 if let Some(fn_name) = fam.as_str().strip_prefix("fn:") {
-                    let idx_args: Option<Vec<ITerm>> = args
-                        .iter()
-                        .map(|a| match self.uni.zonk(a) {
-                            Ty::Idx(it) => Some(self.canonicalize_promoted_idx(&it)),
-                            Ty::Param(v) => Some(ITerm::Var(v.into())),
-                            _ => None,
-                        })
-                        .collect();
+                    let idx_args: Option<Vec<ITerm>> =
+                        args.iter().map(|a| self.canonicalize_promoted_ty_arg(a)).collect();
                     if let Some(idx_args) = idx_args {
                         return ITerm::App(Box::new(ITerm::Fn(fn_name.to_string().into())), idx_args);
                     }
@@ -7100,6 +8743,747 @@ impl Checker {
             PTerm::Pred(pf, a) => PTerm::Pred(*pf, Box::new(Self::replace_idx_in_term(a, from, to))),
             other => other.clone(),
         }
+    }
+
+    fn subst_rewrite_iterm(term: &ITerm, subst: &HashMap<String, ITerm>) -> ITerm {
+        if subst.is_empty() {
+            return term.clone();
+        }
+        match term {
+            ITerm::Var(name) => subst.get(name.as_str()).cloned().unwrap_or_else(|| term.clone()),
+            ITerm::Bin(op, a, b) => ITerm::Bin(
+                *op,
+                Box::new(Self::subst_rewrite_iterm(a, subst)),
+                Box::new(Self::subst_rewrite_iterm(b, subst)),
+            ).normalize(),
+            ITerm::App(f, args) => ITerm::App(
+                Box::new(Self::subst_rewrite_iterm(f, subst)),
+                args.iter().map(|a| Self::subst_rewrite_iterm(a, subst)).collect(),
+            ),
+            ITerm::Lam(x, body) => {
+                if subst.contains_key(x.as_str()) {
+                    let mut inner = subst.clone();
+                    inner.remove(x.as_str());
+                    ITerm::Lam(x.clone(), Box::new(Self::subst_rewrite_iterm(body, &inner)))
+                } else {
+                    ITerm::Lam(x.clone(), Box::new(Self::subst_rewrite_iterm(body, subst)))
+                }
+            }
+            ITerm::TyFamily(fam, args) => ITerm::TyFamily(
+                fam.clone(),
+                args.iter()
+                    .map(|a| match a {
+                        Ty::Idx(it) => Ty::Idx(Box::new(Self::subst_rewrite_iterm(it, subst))),
+                        other => other.clone(),
+                    })
+                    .collect(),
+            ),
+            other => other.clone(),
+        }
+    }
+
+    fn subst_rewrite_prop(prop: &PTerm, subst: &HashMap<String, ITerm>) -> PTerm {
+        if subst.is_empty() {
+            return prop.clone();
+        }
+        match prop {
+            PTerm::Cmp(op, a, b) => PTerm::Cmp(
+                *op,
+                Box::new(Self::subst_rewrite_iterm(a, subst)),
+                Box::new(Self::subst_rewrite_iterm(b, subst)),
+            ),
+            PTerm::Eq(a, b) => PTerm::Eq(
+                Box::new(Self::subst_rewrite_iterm(a, subst)),
+                Box::new(Self::subst_rewrite_iterm(b, subst)),
+            ),
+            PTerm::Not(p) => PTerm::Not(Box::new(Self::subst_rewrite_prop(p, subst))),
+            PTerm::And(a, b) => PTerm::And(
+                Box::new(Self::subst_rewrite_prop(a, subst)),
+                Box::new(Self::subst_rewrite_prop(b, subst)),
+            ),
+            PTerm::Or(a, b) => PTerm::Or(
+                Box::new(Self::subst_rewrite_prop(a, subst)),
+                Box::new(Self::subst_rewrite_prop(b, subst)),
+            ),
+            PTerm::Pred(pf, a) => PTerm::Pred(*pf, Box::new(Self::subst_rewrite_iterm(a, subst))),
+            other => other.clone(),
+        }
+    }
+
+    fn match_rewrite_iterm(
+        &self,
+        quant_vars: &HashMap<String, (Ty, ast::Span)>,
+        carriers: &HashMap<String, Ty>,
+        pattern: &ITerm,
+        target: &ITerm,
+        subst: &mut HashMap<String, ITerm>,
+    ) -> bool {
+        if let ITerm::Var(name) = pattern {
+            if let Some((carrier, span)) = quant_vars.get(name.as_str()) {
+                if let Some(prev) = subst.get(name.as_str()) {
+                    return prev == target;
+                }
+                let mut expected = carrier.clone();
+                for (variable, argument) in subst.iter() {
+                    expected = expected.subst_idx(variable, argument);
+                }
+                // Automatic matching cannot invent an inhabitant of an
+                // empty refinement. Apply such a lemma explicitly so the
+                // ordinary erased argument checker proves its predicate.
+                if self.refine_view(&expected).is_some() { return false; }
+                let mut uni = self.uni.clone();
+                let Ok(actual) = self.length_index_type(target, Some(&expected),
+                    carriers, &mut uni, *span) else { return false; };
+                if uni.unify(&actual, &expected).is_err() { return false; }
+                subst.insert(name.to_string(), target.clone());
+                return true;
+            }
+        }
+        match (pattern, target) {
+            (ITerm::Num(a), ITerm::Num(b)) => a == b,
+            (ITerm::Var(a), ITerm::Var(b)) => a == b,
+            (ITerm::LocalValue(a), ITerm::LocalValue(b)) => a == b,
+            (ITerm::Evidence(a), ITerm::Evidence(b)) => a == b,
+            (ITerm::Fn(a), ITerm::Fn(b)) => a == b,
+            (ITerm::Inst(a), ITerm::Inst(b)) => {
+                a.head == b.head
+                    && a.types == b.types
+                    && a.dictionaries.len() == b.dictionaries.len()
+                    && a.arguments.len() == b.arguments.len()
+                    && a.dictionaries.iter().zip(&b.dictionaries).all(|(x, y)| {
+                        self.match_rewrite_iterm(quant_vars, carriers, x, y, subst)
+                    })
+                    && a.arguments.iter().zip(&b.arguments).all(|(x, y)| match (x, y) {
+                        (IndexArgument::Value { value: vx, carrier: cx, runtime: rx },
+                         IndexArgument::Value { value: vy, carrier: cy, runtime: ry }) => {
+                            cx == cy && rx == ry && self.match_rewrite_iterm(quant_vars, carriers, vx, vy, subst)
+                        }
+                        (IndexArgument::Evidence(ex), IndexArgument::Evidence(ey)) => {
+                            self.match_rewrite_iterm(quant_vars, carriers, ex, ey, subst)
+                        }
+                        _ => x == y,
+                    })
+            }
+            (ITerm::Inst(a), ITerm::Fn(b)) | (ITerm::Fn(b), ITerm::Inst(a)) => {
+                matches!(&a.head, IndexHead::Function(n) if n == b.as_str())
+                    && a.types.is_empty() && a.dictionaries.is_empty()
+                    && a.arguments.is_empty()
+            }
+            (ITerm::Bin(op1, a1, b1), ITerm::Bin(op2, a2, b2)) => {
+                op1 == op2
+                    && self.match_rewrite_iterm(quant_vars, carriers, a1, a2, subst)
+                    && self.match_rewrite_iterm(quant_vars, carriers, b1, b2, subst)
+            }
+            (ITerm::App(f1, args1), ITerm::App(f2, args2)) => {
+                args1.len() == args2.len()
+                    && self.match_rewrite_iterm(quant_vars, carriers, f1, f2, subst)
+                    && args1
+                        .iter()
+                        .zip(args2)
+                        .all(|(a, b)| self.match_rewrite_iterm(quant_vars, carriers, a, b, subst))
+            }
+            (ITerm::TyFamily(f1, args1), ITerm::TyFamily(f2, args2)) => {
+                f1 == f2
+                    && args1.len() == args2.len()
+                    && args1.iter().zip(args2).all(|(a, b)| match (a, b) {
+                        (Ty::Idx(ia), Ty::Idx(ib)) => {
+                            self.match_rewrite_iterm(quant_vars, carriers, ia, ib, subst)
+                        }
+                        _ => a == b,
+                    })
+            }
+            (ITerm::Lam(x1, b1), ITerm::Lam(x2, b2)) => {
+                x1 == x2 && self.match_rewrite_iterm(quant_vars, carriers, b1, b2, subst)
+            }
+            (a, b) => a == b,
+        }
+    }
+
+    fn discharge_rewrite_precondition(
+        &mut self,
+        evidence: &Evidence,
+        pre: &PTerm,
+        used_ev: &mut Vec<usize>,
+    ) -> bool {
+        let reduced = self.reduce_prop(pre);
+        if Self::refl_discharge(&reduced).is_some() || Self::decide_discharge(&reduced).is_some() {
+            return true;
+        }
+        if let Some(idx) = evidence
+            .items
+            .iter()
+            .rposition(|(_, q, _, _)| self.reduce_prop(q).eq(&reduced))
+        {
+            used_ev.push(idx);
+            return true;
+        }
+        if let Some(u) = self.linear_discharge(evidence, pre) {
+            used_ev.extend(u);
+            return true;
+        }
+        if let Some(u) = self.omega_discharge(evidence, pre, &reduced) {
+            used_ev.extend(u);
+            return true;
+        }
+        false
+    }
+
+    fn apply_rewrite_rule_to_iterm(
+        &mut self,
+        quant_vars: &HashMap<String, (Ty, ast::Span)>,
+        carriers: &HashMap<String, Ty>,
+        preconditions: &[PTerm],
+        lhs: &ITerm,
+        rhs: &ITerm,
+        evidence: &Evidence,
+        term: &ITerm,
+        changed: &mut bool,
+        used_ev: &mut Vec<usize>,
+    ) -> ITerm {
+        // Rewrite subterms bottom-up first so nested redexes (e.g. f (f (f (f v)))) reduce cleanly.
+        let rebuilt = match term {
+            ITerm::Bin(op, a, b) => {
+                let na = self.apply_rewrite_rule_to_iterm(quant_vars, carriers, preconditions, lhs, rhs, evidence, a, changed, used_ev);
+                let nb = self.apply_rewrite_rule_to_iterm(quant_vars, carriers, preconditions, lhs, rhs, evidence, b, changed, used_ev);
+                ITerm::Bin(*op, Box::new(na), Box::new(nb)).normalize()
+            }
+            ITerm::App(f, args) => {
+                let nf = self.apply_rewrite_rule_to_iterm(quant_vars, carriers, preconditions, lhs, rhs, evidence, f, changed, used_ev);
+                let nargs: Vec<_> = args
+                    .iter()
+                    .map(|a| self.apply_rewrite_rule_to_iterm(quant_vars, carriers, preconditions, lhs, rhs, evidence, a, changed, used_ev))
+                    .collect();
+                ITerm::App(Box::new(nf), nargs)
+            }
+            ITerm::Lam(x, body) => {
+                let nb = self.apply_rewrite_rule_to_iterm(quant_vars, carriers, preconditions, lhs, rhs, evidence, body, changed, used_ev);
+                ITerm::Lam(x.clone(), Box::new(nb))
+            }
+            ITerm::TyFamily(fam, args) => {
+                let nargs: Vec<_> = args
+                    .iter()
+                    .map(|a| match a {
+                        Ty::Idx(it) => Ty::Idx(Box::new(self.apply_rewrite_rule_to_iterm(
+                            quant_vars, carriers, preconditions, lhs, rhs, evidence, it, changed, used_ev,
+                        ))),
+                        other => other.clone(),
+                    })
+                    .collect();
+                ITerm::TyFamily(fam.clone(), nargs)
+            }
+            other => other.clone(),
+        };
+        let mut subst = HashMap::new();
+        if self.match_rewrite_iterm(quant_vars, carriers, lhs, &rebuilt, &mut subst)
+            && quant_vars.keys().all(|variable| subst.contains_key(variable))
+        {
+            let mut local_used = Vec::new();
+            let mut pre_ok = true;
+            for pre in preconditions {
+                let inst_pre = Self::subst_rewrite_prop(pre, &subst);
+                if !self.discharge_rewrite_precondition(evidence, &inst_pre, &mut local_used) {
+                    pre_ok = false;
+                    break;
+                }
+            }
+            if pre_ok {
+                let replacement = self.canonicalize_promoted_idx(&Self::subst_rewrite_iterm(rhs, &subst)).normalize();
+                if replacement != rebuilt {
+                    *changed = true;
+                    used_ev.extend(local_used);
+                    return replacement;
+                }
+            }
+        }
+        rebuilt
+    }
+
+    fn apply_rewrite_rule_to_prop(
+        &mut self,
+        quant_vars: &HashMap<String, (Ty, ast::Span)>,
+        carriers: &HashMap<String, Ty>,
+        preconditions: &[PTerm],
+        lhs: &ITerm,
+        rhs: &ITerm,
+        evidence: &Evidence,
+        prop: &PTerm,
+        changed: &mut bool,
+        used_ev: &mut Vec<usize>,
+    ) -> PTerm {
+        match prop {
+            PTerm::Cmp(op, a, b) => PTerm::Cmp(
+                *op,
+                Box::new(self.apply_rewrite_rule_to_iterm(quant_vars, carriers, preconditions, lhs, rhs, evidence, a, changed, used_ev)),
+                Box::new(self.apply_rewrite_rule_to_iterm(quant_vars, carriers, preconditions, lhs, rhs, evidence, b, changed, used_ev)),
+            ),
+            PTerm::Eq(a, b) => PTerm::Eq(
+                Box::new(self.apply_rewrite_rule_to_iterm(quant_vars, carriers, preconditions, lhs, rhs, evidence, a, changed, used_ev)),
+                Box::new(self.apply_rewrite_rule_to_iterm(quant_vars, carriers, preconditions, lhs, rhs, evidence, b, changed, used_ev)),
+            ),
+            PTerm::Not(p) => PTerm::Not(Box::new(self.apply_rewrite_rule_to_prop(
+                quant_vars, carriers, preconditions, lhs, rhs, evidence, p, changed, used_ev,
+            ))),
+            PTerm::And(a, b) => PTerm::And(
+                Box::new(self.apply_rewrite_rule_to_prop(quant_vars, carriers, preconditions, lhs, rhs, evidence, a, changed, used_ev)),
+                Box::new(self.apply_rewrite_rule_to_prop(quant_vars, carriers, preconditions, lhs, rhs, evidence, b, changed, used_ev)),
+            ),
+            PTerm::Or(a, b) => PTerm::Or(
+                Box::new(self.apply_rewrite_rule_to_prop(quant_vars, carriers, preconditions, lhs, rhs, evidence, a, changed, used_ev)),
+                Box::new(self.apply_rewrite_rule_to_prop(quant_vars, carriers, preconditions, lhs, rhs, evidence, b, changed, used_ev)),
+            ),
+            PTerm::Pred(pf, a) => PTerm::Pred(
+                *pf,
+                Box::new(self.apply_rewrite_rule_to_iterm(quant_vars, carriers, preconditions, lhs, rhs, evidence, a, changed, used_ev)),
+            ),
+            other => other.clone(),
+        }
+    }
+
+    fn extract_simp_rewrite_rule(
+        &mut self,
+        env: &mut Env,
+        raw_item: &ast::Term,
+        rule_idx: usize,
+        dependencies: &mut Vec<ECore>,
+    ) -> Result<(HashMap<String, (Ty, ast::Span)>, Vec<PTerm>, ITerm, ITerm, ast::Span)> {
+        let mut reverse = false;
+        let item = match raw_item {
+            ast::Term::App(f, args, _) => {
+                if let ast::Term::Var(p) = &**f {
+                    if let Ok(v) = self.resolve_var(p, p.span()) {
+                        if matches!(v.kind, ValueKind::ProofSearch) && v.name == "proof-rev" && args.len() == 1 {
+                            reverse = true;
+                            &args[0]
+                        } else {
+                            raw_item
+                        }
+                    } else {
+                        raw_item
+                    }
+                } else {
+                    raw_item
+                }
+            }
+            _ => raw_item,
+        };
+        let span = item.span();
+        let caller: HashMap<_, _> = env.locals.iter().map(|(name, id, _)| (name.clone(), *id)).collect();
+
+        // Extract (quant_vars, preconditions, conclusion) from a verified proof item.
+        let (quant_vars, preconditions, conclusion) = match item {
+            ast::Term::Var(p) => {
+                if p.quals.is_empty() {
+                    if let Some((l, s)) = env.lookup_name(&p.name) {
+                        let (t, _, _) = self.instantiate(&s);
+                        let t = self.uni.zonk(&t);
+                        match t {
+                            Ty::Prp(q) => {
+                                if self.native_pending_locals.get(&l) == Some(&usize::MAX) {
+                                    return Err(Error::at(span, "cyclic pending source proof cannot be its own rewrite axiom"));
+                                }
+                                let q = self.proof_value_scopes.get(&l)
+                                    .map(|origin| self.proof_in_value_scope(&q, origin, env))
+                                    .unwrap_or(*q);
+                                self.record_ev_use(l, &q, env, span);
+                                let q = self.canonicalize_promoted_prop(&self.proof_values_in_scope(&q, &caller, env));
+                                (HashMap::new(), Vec::new(), q)
+                            }
+                            other => {
+                                return Err(Error::at(
+                                    span,
+                                    crate::diagnostic!("rewrite lemma `{}` has type {}, which is not an equality proof", p.name.text, other),
+                                ));
+                            }
+                        }
+                    } else {
+                        let v = self.resolve_var(p, p.span())?;
+                        self.check_proof_former(&v, span)?;
+                        let target = (v.module.clone(), v.name.clone());
+                        if matches!(v.kind, ValueKind::TopFn) && self.logical.contains(&target) {
+                            self.pending_refs.push(target);
+                        }
+                        let (mut ty, context, _, ptys) = self.instantiate_at(&v.scheme);
+                        if matches!(v.kind, ValueKind::TopFn) {
+                            dependencies.push(self.fn_ref(&v, ptys, span)?);
+                        }
+                        for constraint in &context { self.new_context_want(constraint, span, env); }
+                        let mut qvars = HashMap::new();
+                        let mut pres = Vec::new();
+                        let mut orig_renames = HashMap::new();
+                        let mut var_counter = 0usize;
+                        loop {
+                            let z = self.uni.zonk(&ty);
+                            match z {
+                                Ty::Fun(d, _, _, c) => {
+                                    let d = self.uni.zonk(&d);
+                                    if let Ty::Prp(pre) = d {
+                                        let p = self.canonicalize_promoted_prop(&pre);
+                                        pres.push(Self::subst_rewrite_prop(&p, &orig_renames));
+                                        ty = *c;
+                                    } else {
+                                        return Err(Error::at(span,
+                                            "an automatic rewrite lemma needs named value parameters so every argument has a checked inhabitant"));
+                                    }
+                                }
+                                Ty::Pi { var, dom, cod, .. } => {
+                                    let dom = self.uni.zonk(&dom);
+                                    if let Ty::Prp(pre) = dom {
+                                        let p = self.canonicalize_promoted_prop(&pre);
+                                        pres.push(Self::subst_rewrite_prop(&p, &orig_renames));
+                                        ty = *cod;
+                                    } else {
+                                        let pat_var = format!("#rw_{rule_idx}_{var_counter}");
+                                        var_counter += 1;
+                                        qvars.insert(pat_var.clone(), (dom, span));
+                                        let pat_it = ITerm::Var(pat_var.into());
+                                        orig_renames.insert(var.to_string(), pat_it.clone());
+                                        ty = cod.subst_idx(&var, &pat_it);
+                                    }
+                                }
+                                Ty::Prp(q) => {
+                                    let q = self.canonicalize_promoted_prop(&q);
+                                    let q = Self::subst_rewrite_prop(&q, &orig_renames);
+                                    break (qvars, pres, q);
+                                }
+                                other => {
+                                    return Err(Error::at(
+                                        span,
+                                        crate::diagnostic!("rewrite lemma `{}` does not conclude an equality proposition ({})", v.name, other),
+                                    ));
+                                }
+                            }
+                        }
+                    }
+                } else {
+                    let v = self.resolve_var(p, p.span())?;
+                    self.check_proof_former(&v, span)?;
+                    let target = (v.module.clone(), v.name.clone());
+                    if matches!(v.kind, ValueKind::TopFn) && self.logical.contains(&target) {
+                        self.pending_refs.push(target);
+                    }
+                    let (mut ty, context, _, ptys) = self.instantiate_at(&v.scheme);
+                    if matches!(v.kind, ValueKind::TopFn) {
+                        dependencies.push(self.fn_ref(&v, ptys, span)?);
+                    }
+                    for constraint in &context { self.new_context_want(constraint, span, env); }
+                    let mut qvars = HashMap::new();
+                    let mut pres = Vec::new();
+                    let mut orig_renames = HashMap::new();
+                    let mut var_counter = 0usize;
+                    loop {
+                        let z = self.uni.zonk(&ty);
+                        match z {
+                            Ty::Fun(d, _, _, c) => {
+                                let d = self.uni.zonk(&d);
+                                if let Ty::Prp(pre) = d {
+                                    let p = self.canonicalize_promoted_prop(&pre);
+                                    pres.push(Self::subst_rewrite_prop(&p, &orig_renames));
+                                } else {
+                                    return Err(Error::at(span,
+                                        "an automatic rewrite lemma needs named value parameters so every argument has a checked inhabitant"));
+                                }
+                                ty = *c;
+                            }
+                            Ty::Pi { var, dom, cod, .. } => {
+                                let dom = self.uni.zonk(&dom);
+                                if let Ty::Prp(pre) = dom {
+                                    let p = self.canonicalize_promoted_prop(&pre);
+                                    pres.push(Self::subst_rewrite_prop(&p, &orig_renames));
+                                    ty = *cod;
+                                } else {
+                                    let pat_var = format!("#rw_{rule_idx}_{var_counter}");
+                                    var_counter += 1;
+                                    qvars.insert(pat_var.clone(), (dom, span));
+                                    let pat_it = ITerm::Var(pat_var.into());
+                                    orig_renames.insert(var.to_string(), pat_it.clone());
+                                    ty = cod.subst_idx(&var, &pat_it);
+                                }
+                            }
+                            Ty::Prp(q) => {
+                                let q = self.canonicalize_promoted_prop(&q);
+                                let q = Self::subst_rewrite_prop(&q, &orig_renames);
+                                break (qvars, pres, q);
+                            }
+                            other => {
+                                return Err(Error::at(
+                                    span,
+                                    crate::diagnostic!("rewrite lemma `{}` does not conclude an equality proposition ({})", v.name, other),
+                                ));
+                            }
+                        }
+                    }
+                }
+            }
+            ast::Term::App(f, app_args, _) => {
+                // Check if applying a top-level logical proof (possibly partially).
+                let top_logical = if let ast::Term::Var(p) = &**f {
+                    if p.quals.is_empty() && env.lookup_name(&p.name).is_some() {
+                        None
+                    } else if let Ok(v) = self.resolve_var(p, p.span()) {
+                        if matches!(v.kind, ValueKind::TopFn) {
+                            Some(v)
+                        } else {
+                            None
+                        }
+                    } else {
+                        None
+                    }
+                } else {
+                    None
+                };
+                if let Some(v) = top_logical {
+                    self.check_proof_former(&v, span)?;
+                    let target = (v.module.clone(), v.name.clone());
+                    if self.logical.contains(&target) {
+                        self.pending_refs.push(target);
+                    }
+                    let (mut ty, context, _, ptys) = self.instantiate_at(&v.scheme);
+                    let mut arguments = Vec::with_capacity(app_args.len());
+                    for constraint in &context { self.new_context_want(constraint, span, env); }
+                    for a in app_args {
+                        let z = self.uni.zonk(&ty);
+                        match z {
+                            Ty::Fun(d, _, _, c) => {
+                                let d = self.uni.zonk(&d);
+                                if let Ty::Prp(q) = d {
+                                    arguments.push(self.check_proof(env, a, &q)?);
+                                } else {
+                                    let core = self.in_erased_proof(a.span(), |checker| checker.check(env, a, &d))?;
+                                    self.pending_erasure_checks.push((self.current_module.clone(), a.span(), core.clone()));
+                                    arguments.push(core);
+                                }
+                                ty = *c;
+                            }
+                            Ty::Pi { var, dom, cod, .. } => {
+                                let dom = self.uni.zonk(&dom);
+                                if let Ty::Prp(q) = &dom {
+                                    arguments.push(self.check_proof(env, a, q)?);
+                                } else {
+                                    let core = self.in_erased_proof(a.span(), |checker| checker.check(env, a, &dom))?;
+                                    self.pending_erasure_checks.push((self.current_module.clone(), a.span(), core.clone()));
+                                    arguments.push(core);
+                                }
+                                let carrier = self.uni.zonk(&dom);
+                                let subst = self.checked_term_index(a, env, Some(&carrier))?
+                                    .subst_local_values(&self.proof_pattern_equalities);
+                                ty = cod.subst_idx(&var, &subst);
+                            }
+                            other => {
+                                return Err(Error::at(a.span(), crate::diagnostic!("too many arguments to rewrite lemma ({} is not a function)", other)));
+                            }
+                        }
+                    }
+                    dependencies.push(app_spine(self.fn_ref(&v, ptys, span)?, arguments));
+                    let mut qvars = HashMap::new();
+                    let mut pres = Vec::new();
+                    let mut orig_renames = HashMap::new();
+                    let mut var_counter = 0usize;
+                    loop {
+                        let z = self.uni.zonk(&ty);
+                        match z {
+                            Ty::Fun(d, _, _, c) => {
+                                let d = self.uni.zonk(&d);
+                                if let Ty::Prp(pre) = d {
+                                    let p = self.canonicalize_promoted_prop(&self.proof_values_in_scope(&pre, &caller, env));
+                                    pres.push(Self::subst_rewrite_prop(&p, &orig_renames));
+                                } else {
+                                    return Err(Error::at(span,
+                                        "an automatic rewrite lemma needs named value parameters so every argument has a checked inhabitant"));
+                                }
+                                ty = *c;
+                            }
+                            Ty::Pi { var, dom, cod, .. } => {
+                                let dom = self.uni.zonk(&dom);
+                                if let Ty::Prp(pre) = dom {
+                                    let p = self.canonicalize_promoted_prop(&self.proof_values_in_scope(&pre, &caller, env));
+                                    pres.push(Self::subst_rewrite_prop(&p, &orig_renames));
+                                    ty = *cod;
+                                } else {
+                                    let pat_var = format!("#rw_{rule_idx}_{var_counter}");
+                                    var_counter += 1;
+                                    qvars.insert(pat_var.clone(), (dom, span));
+                                    let pat_it = ITerm::Var(pat_var.into());
+                                    orig_renames.insert(var.to_string(), pat_it.clone());
+                                    ty = cod.subst_idx(&var, &pat_it);
+                                }
+                            }
+                            Ty::Prp(q) => {
+                                let q = self.canonicalize_promoted_prop(&self.proof_values_in_scope(&q, &caller, env));
+                                let q = Self::subst_rewrite_prop(&q, &orig_renames);
+                                break (qvars, pres, q);
+                            }
+                            other => {
+                                return Err(Error::at(span, crate::diagnostic!("rewrite lemma does not conclude an equality proposition ({})", other)));
+                            }
+                        }
+                    }
+                } else {
+                    // Proof combinator (e.g. `sym h`, `trans h1 h2`, `and-left h`).
+                    let a_meta = self.uni.fresh_idx_term();
+                    let b_meta = self.uni.fresh_idx_term();
+                    dependencies.push(self.check_proof(env, item, &PTerm::Eq(Box::new(a_meta.clone()), Box::new(b_meta.clone())))?);
+                    let a = self.canonicalize_promoted_idx(&self.reduce_idx(&a_meta));
+                    let b = self.canonicalize_promoted_idx(&self.reduce_idx(&b_meta));
+                    if matches!(a, ITerm::MVar(_)) || matches!(b, ITerm::MVar(_)) {
+                        return Err(Error::at(span, "rewrite lemma must have a concrete equality type `Eq a b`"));
+                    }
+                    let q = self.proof_values_in_scope(&PTerm::Eq(Box::new(a), Box::new(b)), &caller, env);
+                    (HashMap::new(), Vec::new(), self.canonicalize_promoted_prop(&q))
+                }
+            }
+            _ => {
+                return Err(Error::at(
+                    span,
+                    "rewrite lemma must be a scoped equality hypothesis, a checked `proof` declaration, or an equality proof term",
+                ));
+            }
+        };
+
+        let (lhs, rhs) = match conclusion {
+            PTerm::Eq(a, b) | PTerm::Cmp(IdxCmp::Eq, a, b) => (*a, *b),
+            other => {
+                return Err(Error::at(
+                    span,
+                    format!("rewrite lemma must be an equality `Eq a b` or `a == b`, not `{other}`"),
+                ));
+            }
+        };
+        let (lhs, rhs) = if reverse { (rhs, lhs) } else { (lhs, rhs) };
+        let lhs = self.canonicalize_promoted_idx(&lhs).normalize();
+        let rhs = self.canonicalize_promoted_idx(&rhs).normalize();
+        Ok((quant_vars, preconditions, lhs, rhs, span))
+    }
+
+    fn simp_rewrite_proof(
+        &mut self,
+        env: &mut Env,
+        mode: &str,
+        cont: Option<&ast::Term>,
+        lemma_terms: &[ast::Term],
+        prop: &PTerm,
+        span: ast::Span,
+    ) -> Result<ECore> {
+        let span = self.proof_goal_site.unwrap_or(span);
+        if mode != "simp" && mode != "rewrite" {
+            return Err(Error::at(span, format!("unknown rewrite tactic mode `{mode}`")));
+        }
+        if mode == "rewrite" && lemma_terms.is_empty() {
+            return Err(Error::at(span, "`rewrite`/`rw` requires at least one equality lemma in `[...]`"));
+        }
+        let mut rules = Vec::with_capacity(lemma_terms.len());
+        // Rewriting erases its runtime witness, not the recursive calls that
+        // justify it. Keep every citation for the totality audit, including
+        // unused rules and continuation tactics.
+        let mut dependencies = Vec::with_capacity(lemma_terms.len() + 1);
+        for (idx, item) in lemma_terms.iter().enumerate() {
+            rules.push(self.extract_simp_rewrite_rule(env, item, idx, &mut dependencies)?);
+        }
+
+        // Retain every cited proof before sending the original goal to the
+        // checked source engine. No legacy index-tree expansion is necessary
+        // for its shared DAG, and every queued obligation must seal strictly.
+        if mode == "simp" && cont.is_none() && self.proof_goal_has_machine_result(prop) {
+            if let Some(core) = self.defer_native_source_proof(env, prop, span)? {
+                if !dependencies.is_empty() {
+                    self.pending_erasure_checks.push((self.current_module.clone(), span,
+                        app_spine(ECore::Unit, dependencies)));
+                }
+                return Ok(core);
+            }
+        }
+
+        let caller: HashMap<_, _> = env.locals.iter().map(|(name, id, _)| (name.clone(), *id)).collect();
+        let carriers = env.locals.iter().map(|(name, _, scheme)| (name.clone(), scheme.ty.clone())).collect();
+        let mut cur_goal = self.canonicalize_promoted_prop(&self.proof_values_in_scope(prop, &caller, env));
+        let evidence = self.evidence_in(env);
+        let mut used_ev: Vec<usize> = Vec::new();
+
+        if mode == "rewrite" {
+            for (qvars, pres, lhs, rhs, rule_span) in &rules {
+                let mut changed = false;
+                cur_goal = self.apply_rewrite_rule_to_prop(qvars, &carriers, pres, lhs, rhs, &evidence, &cur_goal, &mut changed, &mut used_ev);
+                if !changed {
+                    let reduced = self.reduce_prop(&cur_goal);
+                    cur_goal = self.apply_rewrite_rule_to_prop(qvars, &carriers, pres, lhs, rhs, &evidence, &reduced, &mut changed, &mut used_ev);
+                }
+                if !changed {
+                    return Err(Error::at(
+                        *rule_span,
+                        format!("tactic `rewrite` could not match `{lhs}` in goal `{cur_goal}`"),
+                    ));
+                }
+            }
+        } else {
+            // `simp`: rewrite with all rules to fixpoint (bounded at 64 rounds).
+            for _ in 0..64 {
+                let mut round_changed = false;
+                for (qvars, pres, lhs, rhs, _) in &rules {
+                    let mut changed = false;
+                    cur_goal = self.apply_rewrite_rule_to_prop(qvars, &carriers, pres, lhs, rhs, &evidence, &cur_goal, &mut changed, &mut used_ev);
+                    if changed {
+                        round_changed = true;
+                    }
+                }
+                if !round_changed {
+                    // Prefer cited named equalities before delta/iota
+                    // reduction, which can destroy their left-hand sides.
+                    // A structural case still needs conversion to expose the
+                    // recursive subterm before the induction hypothesis fits.
+                    let reduced = self.reduce_prop(&cur_goal);
+                    if reduced == cur_goal {
+                        break;
+                    }
+                    cur_goal = reduced;
+                }
+                if Self::refl_discharge(&self.reduce_prop(&cur_goal)).is_some() {
+                    break;
+                }
+            }
+        }
+
+        if !used_ev.is_empty() {
+            let items: Vec<_> = used_ev.iter().map(|i| &evidence.items[*i]).collect();
+            self.note_ev_used(&items, span, evidence.at);
+        }
+
+        if let Some(cont_term) = cont {
+            dependencies.push(self.check_proof(env, cont_term, &cur_goal)?);
+            return Ok(app_spine(ECore::Unit, dependencies));
+        }
+
+        let reduced = self.reduce_prop(&cur_goal);
+        let closing = Self::refl_discharge(&reduced)
+            .or_else(|| {
+                evidence
+                    .items
+                    .iter()
+                    .rposition(|(_, q, _, _)| self.reduce_prop(q).eq(&reduced))
+                    .map(|i| vec![i])
+            })
+            .or_else(|| Self::decide_discharge(&reduced))
+            .or_else(|| self.linear_discharge(&evidence, &cur_goal))
+            .or_else(|| self.omega_discharge(&evidence, &cur_goal, &reduced))
+            .or_else(|| self.simp_discharge(&evidence, &cur_goal, &reduced));
+
+        if let Some(used) = closing {
+            let items: Vec<_> = used.iter().map(|i| &evidence.items[*i]).collect();
+            self.note_ev_used(&items, span, evidence.at);
+            return Ok(app_spine(ECore::Unit, dependencies));
+        }
+        if mode == "simp" {
+            if let Some(core) = self.defer_native_source_proof(env, prop, span)? {
+                if !dependencies.is_empty() {
+                    self.pending_erasure_checks.push((self.current_module.clone(), span,
+                        app_spine(ECore::Unit, dependencies)));
+                }
+                return Ok(core);
+            }
+        }
+
+        Err(Error::at(
+            span,
+            format!("tactic `{mode}` simplified goal to `{cur_goal}`, which could not be closed automatically"),
+        ))
     }
 
     fn refl_discharge(reduced_goal: &PTerm) -> Option<Vec<usize>> {
@@ -7204,11 +9588,13 @@ impl Checker {
             let ty = self.uni.zonk(&scheme.ty);
             if let Some(shape) = self.ty_to_spec_shape(&ty) {
                 if seen.insert(*id) {
-                    locals.push((*id, name.clone(), shape));
+                    locals.push((*id, Some(name.clone()), shape));
                 }
             }
         }
-        // Also include any referenced local IDs from `self.local_tys` (e.g. aliases).
+        // Retain ID-addressed aliases without inventing lexical names for
+        // declaration-wide locals. A synthetic `v{id}` can shadow a real
+        // proof parameter and even replace its carrier with an unrelated Bool.
         for (&lid, ty) in &self.local_tys {
             if seen.contains(&lid) {
                 continue;
@@ -7216,7 +9602,7 @@ impl Checker {
             let zty = self.uni.zonk(ty);
             if let Some(shape) = self.ty_to_spec_shape(&zty) {
                 seen.insert(lid);
-                locals.push((lid, format!("v{}", lid.0), shape));
+                locals.push((lid, None, shape));
             }
         }
 
@@ -7248,6 +9634,40 @@ impl Checker {
         let report = engine.verify(&ob);
         match report.status {
             VerificationStatus::Verified { receipt, .. } if receipt.tier != TrustTier::Assumed => {
+                // Automatic vacuity check: if the goal is `Implies(precond, conclusion)` and
+                // `conclusion` is not literally `False`, verify that `precond` is satisfiable
+                // (equivalently, that `Not precond` is NOT valid).
+                if let crate::prim_verify::sem::SemOp::Implies(precond, conclusion) =
+                    ob.graph.op(ob.goal).clone()
+                {
+                    let is_refutation = matches!(
+                        ob.graph.op(conclusion),
+                        crate::prim_verify::sem::SemOp::BoolConst(false)
+                    );
+                    if !is_refutation {
+                        let mut vsg = ob.graph.clone();
+                        let not_pre = vsg.not(precond);
+                        let vac_ob = crate::prim_verify::sem::Obligation::new(
+                            format!("{}::vacuity", ob.name),
+                            ob.semantics_id.clone(),
+                            ob.kind.clone(),
+                            ob.params.clone(),
+                            vsg,
+                            not_pre,
+                        );
+                        let vac_report = engine.verify(&vac_ob);
+                        if matches!(
+                            vac_report.status,
+                            VerificationStatus::Verified { ref receipt, .. }
+                                if receipt.tier != TrustTier::Assumed
+                        ) {
+                            return Err((
+                                true,
+                                "vacuous proof hypothesis: preconditions are unsatisfiable (proof holds trivially as False -> Q)".to_string(),
+                            ));
+                        }
+                    }
+                }
                 Ok(Some(used))
             }
             VerificationStatus::Disproved { counterexample, .. } => {
@@ -7508,6 +9928,11 @@ impl Checker {
                 let args: Vec<ITerm> =
                     args.iter().map(|a| self.reduce_idx_fuel(a, fuel - 1)).collect();
                 if let ITerm::Fn(k) = &*f {
+                    if let Some(reduced) = self.reduce_checked_index_application(
+                        &GlobalId(k.to_string()), &[], &args, fuel - 1,
+                    ) {
+                        return reduced;
+                    }
                     if let Some(r) = self.unfold_helper(k, &args, fuel - 1) {
                         return r;
                     }
@@ -7525,6 +9950,11 @@ impl Checker {
                         applied.extend(args.iter().cloned());
                         if let Some(projected) = self.reduce_checked_index_projection(&GlobalId(id.clone()), &applied, fuel - 1) {
                             return projected;
+                        }
+                        if let Some(reduced) = self.reduce_checked_index_application(
+                            &GlobalId(id.clone()), &instantiation.types, &applied, fuel - 1,
+                        ) {
+                            return reduced;
                         }
                     }
                 }
@@ -7686,20 +10116,110 @@ impl Checker {
         let (parameters, body) = self.erasure_bodies.get(id)?;
         if parameters.len() != arguments.len() { return None; }
         let locals = parameters.iter().copied().zip(arguments.iter().cloned()).collect();
-        self.project_index_core(body, &locals, fuel)
+        self.project_index_core(body, &locals, &HashMap::new(), false, fuel)
     }
 
-    fn project_index_core(&self, body: &ECore, locals: &HashMap<LocalId, ITerm>, fuel: u32) -> Option<ITerm> {
+    /// Delta/iota reduction of an actual pure, structurally total body.
+    /// Constructor and call instantiations are retained, including the rigid
+    /// type arguments a raw source interpreter would lose.
+    fn reduce_checked_index_application(&self, id: &GlobalId, types: &[Ty],
+        arguments: &[ITerm], fuel: u32) -> Option<ITerm> {
+        if fuel == 0 { return None; }
+        let (parameters, body) = self.erasure_bodies.get(id)?;
+        let type_params = self.erasure_type_params.get(id)?;
+        if parameters.len() != arguments.len() || type_params.len() != types.len() {
+            return None;
+        }
+        let span = self.top_eqs.iter().find(|(module, name, _)|
+            fn_id(module, name) == *id)?.2.span;
+        self.check_termination(id, parameters, body, span, &id.0).ok()?;
+        self.erased_computation(body, &HashMap::new(), &mut vec![id.clone()], span).ok()?;
+        let locals = parameters.iter().copied().zip(arguments.iter().cloned()).collect();
+        let types = type_params.iter().cloned().zip(types.iter().cloned()).collect();
+        self.project_index_core(body, &locals, &types, true, fuel - 1)
+    }
+
+    fn checked_index_core_head(&self, id: &GlobalId, types: &[Ty],
+        substitution: &HashMap<String, Ty>) -> Option<ITerm> {
+        let value = self.qualified.values().find(|value| fn_id(&value.module, &value.name) == *id)?;
+        let scheme = &value.scheme;
+        // ECore does not retain these erased namespaces. Refuse rather than
+        // manufacture an incompletely instantiated index head.
+        if scheme.params.len() != types.len() || !scheme.evidence_params.is_empty()
+            || !scheme.con_params.is_empty() || !scheme.idx_params.is_empty()
+            || !scheme.val_params.is_empty() || !scheme.prop_params.is_empty()
+            || !scheme.row_params.is_empty() || !scheme.region_params.is_empty()
+            || !scheme.ctx.is_empty() || !scheme.obligs.is_empty() {
+            return None;
+        }
+        if types.is_empty() { return Some(ITerm::Fn(id.0.clone().into())); }
+        Some(ITerm::Inst(Box::new(IndexInstantiation {
+            head: IndexHead::Function(id.0.clone()),
+            types: types.iter().map(|ty| Self::subst_full(&self.uni.zonk(ty), substitution, &HashMap::new(), &HashMap::new())).collect(),
+            dictionaries: Vec::new(), arguments: Vec::new(),
+        })))
+    }
+
+    fn project_index_core(&self, body: &ECore, locals: &HashMap<LocalId, ITerm>,
+        types: &HashMap<String, Ty>, construct: bool, fuel: u32) -> Option<ITerm> {
+        self.project_index_core_with_joins(body, locals, types, construct, fuel, &mut Vec::new())
+    }
+
+    fn project_index_core_with_joins<'a>(&self, body: &'a ECore, locals: &HashMap<LocalId, ITerm>,
+        types: &HashMap<String, Ty>, construct: bool, fuel: u32,
+        joins: &mut Vec<(crate::core::JoinId, &'a [(LocalId, Ty)], &'a ECore)>) -> Option<ITerm> {
         if fuel == 0 { return None; }
         match body {
             ECore::Var(local) => locals.get(local).cloned(),
+            ECore::Ctor(id, actuals) | ECore::Global(id, actuals) if construct =>
+                self.checked_index_core_head(id, actuals, types),
+            ECore::ConstBig { digits, .. } if construct => Some(ITerm::Num(digits.clone().into())),
+            ECore::App(head, arguments) if construct => {
+                let head = self.project_index_core_with_joins(head, locals, types, true, fuel - 1, joins)?;
+                let arguments: Option<Vec<_>> = arguments.iter().map(|argument|
+                    self.project_index_core_with_joins(argument, locals, types, true, fuel - 1, joins)).collect();
+                let arguments = arguments?;
+                if let ITerm::Inst(call) = &head {
+                    if let IndexHead::Function(id) = &call.head {
+                        if call.dictionaries.is_empty() && call.arguments.is_empty() {
+                            if let Some(reduced) = self.reduce_checked_index_application(
+                                &GlobalId(id.clone()), &call.types, &arguments, fuel - 1,
+                            ) { return Some(reduced); }
+                        }
+                    }
+                } else if let ITerm::Fn(id) = &head {
+                    if let Some(reduced) = self.reduce_checked_index_application(
+                        &GlobalId(id.to_string()), &[], &arguments, fuel - 1,
+                    ) { return Some(reduced); }
+                }
+                Some(ITerm::App(Box::new(head), arguments))
+            }
             ECore::Let(local, value, body) => {
-                let value = self.project_index_core(value, locals, fuel - 1)?;
+                let value = self.project_index_core_with_joins(value, locals, types, construct, fuel - 1, joins)?;
                 let mut nested = locals.clone(); nested.insert(*local, value);
-                self.project_index_core(body, &nested, fuel - 1)
+                self.project_index_core_with_joins(body, &nested, types, construct, fuel - 1, joins)
+            }
+            ECore::Join { id, params, body, rest } => {
+                joins.push((*id, params, body));
+                let result = self.project_index_core_with_joins(rest, locals, types, construct, fuel - 1, joins);
+                joins.pop();
+                result
+            }
+            ECore::Jump { id, args } => {
+                let position = joins.iter().rposition(|(target, _, _)| target == id)?;
+                let (_, params, target) = joins[position];
+                if params.len() != args.len() { return None; }
+                let values: Option<Vec<_>> = args.iter().map(|argument|
+                    self.project_index_core_with_joins(argument, locals, types, construct, fuel - 1, joins)).collect();
+                let mut nested = locals.clone();
+                nested.extend(params.iter().map(|(local, _)| *local).zip(values?));
+                let scope = joins.split_off(position);
+                let result = self.project_index_core_with_joins(target, &nested, types, construct, fuel - 1, joins);
+                joins.extend(scope);
+                result
             }
             ECore::Case { scrut, alts } => {
-                let value = self.project_index_core(scrut, locals, fuel - 1)?;
+                let value = self.project_index_core_with_joins(scrut, locals, types, construct, fuel - 1, joins)?;
                 let (id, arguments) = self.idx_ctor(&value)?;
                 let (module, name) = id.rsplit_once('.')?;
                 let constructor = self.qualified.get(&(module.to_string(), name.to_string()))?;
@@ -7717,7 +10237,7 @@ impl Checker {
                         CPat::Wild => {},
                         _ => continue,
                     }
-                    return self.project_index_core(&alt.body, &nested, fuel - 1);
+                    return self.project_index_core_with_joins(&alt.body, &nested, types, construct, fuel - 1, joins);
                 }
                 None
             }
@@ -8102,7 +10622,25 @@ impl Checker {
                     status
                 }
             }
-            PredFn::NotNaN | PredFn::Finite => ObligStatus::Unresolved,
+            PredFn::NotNaN | PredFn::Finite => match self.eval_idx(&it, 32) {
+                Stuck::Val(_) => ObligStatus::Checked,
+                Stuck::Timeout => ObligStatus::Timeout,
+                Stuck::Stuck => ObligStatus::Unresolved,
+            },
+            PredFn::Positive => match self.eval_idx(&it, 32) {
+                Stuck::Val(v) => {
+                    if v > 0 { ObligStatus::Checked } else { ObligStatus::Disproved }
+                }
+                Stuck::Timeout => ObligStatus::Timeout,
+                Stuck::Stuck => ObligStatus::Unresolved,
+            },
+            PredFn::NonNegative => match self.eval_idx(&it, 32) {
+                Stuck::Val(v) => {
+                    if v >= 0 { ObligStatus::Checked } else { ObligStatus::Disproved }
+                }
+                Stuck::Timeout => ObligStatus::Timeout,
+                Stuck::Stuck => ObligStatus::Unresolved,
+            },
         })
     }
 
@@ -8176,6 +10714,32 @@ impl Checker {
                             })),
                             vec![operand, zero],
                         ))
+                    }
+                    Ty::Prim(Scalar::F32 | Scalar::F64) => {
+                        let (u_ty, abs_mask, exp_mask) = match oty {
+                            Ty::Prim(Scalar::F32) => (Scalar::U32, 0x7fff_ffff_i64, 0x7f80_0000_i64),
+                            Ty::Prim(Scalar::F64) => (Scalar::U64, 0x7fff_ffff_ffff_ffff_i64, 0x7ff0_0000_0000_0000_i64),
+                            _ => unreachable!(),
+                        };
+                        let mag = self.fresh_local();
+                        self.note_local_ty(mag, &Ty::Prim(u_ty));
+                        let abs_bits = ECore::App(
+                            Box::new(ECore::Prim(PrimOp::Bit { ty: u_ty, op: crate::core::BitOp::And })),
+                            vec![operand, ECore::Int(abs_mask)],
+                        );
+                        let nz = ECore::App(
+                            Box::new(ECore::Prim(PrimOp::Cmp { ty: u_ty, op: CmpOp::Ne })),
+                            vec![ECore::Var(mag), ECore::Int(0)],
+                        );
+                        let not_nan = ECore::App(
+                            Box::new(ECore::Prim(PrimOp::Cmp { ty: u_ty, op: CmpOp::Le })),
+                            vec![ECore::Var(mag), ECore::Int(exp_mask)],
+                        );
+                        return Ok(ECore::Let(
+                            mag,
+                            Box::new(abs_bits),
+                            Box::new(ECore::If(Box::new(nz), CBranch::new(not_nan), CBranch::new(ECore::Bool(false)))),
+                        ));
                     }
                     other => {
                         return Err(Error::at(
@@ -8305,6 +10869,57 @@ impl Checker {
                     Box::new(ECore::Prim(PrimOp::Cmp { ty: u_ty, op: cmp_op })),
                     vec![abs_bits, ECore::Int(exp_mask)],
                 )
+            }
+            PredFn::Positive | PredFn::NonNegative => {
+                let (u_ty, width_mask, exp_mask, sign_mask) = match oty {
+                    Ty::Prim(Scalar::F32) => (Scalar::U32, Some(0xffff_ffff_i64), 0x7f80_0000_i64, 0x8000_0000_i64),
+                    Ty::Prim(Scalar::F64) => (Scalar::U64, None, 0x7ff0_0000_0000_0000_i64, i64::MIN),
+                    other => {
+                        return Err(Error::at(
+                            span,
+                            crate::diagnostic!(
+                                "`{}` decides floating-point values (`F32`, `F64`), not `{}` (a wrong predicate for this value is refused naming the predicate)",
+                                pf, other
+                            ),
+                        ))
+                    }
+                };
+                let bits = match width_mask {
+                    Some(mask) => ECore::App(
+                        Box::new(ECore::Prim(PrimOp::Bit { ty: u_ty, op: crate::core::BitOp::And })),
+                        vec![operand, ECore::Int(mask)],
+                    ),
+                    None => operand,
+                };
+                let b = self.fresh_local();
+                self.note_local_ty(b, &Ty::Prim(u_ty));
+                let le_exp = ECore::App(
+                    Box::new(ECore::Prim(PrimOp::Cmp { ty: u_ty, op: CmpOp::Le })),
+                    vec![ECore::Var(b), ECore::Int(exp_mask)],
+                );
+                if matches!(pf, PredFn::Positive) {
+                    // Positive: `0 < bits <= exp_mask` (unsigned)
+                    let nz = ECore::App(
+                        Box::new(ECore::Prim(PrimOp::Cmp { ty: u_ty, op: CmpOp::Ne })),
+                        vec![ECore::Var(b), ECore::Int(0)],
+                    );
+                    ECore::Let(
+                        b,
+                        Box::new(bits),
+                        Box::new(ECore::If(Box::new(nz), CBranch::new(le_exp), CBranch::new(ECore::Bool(false)))),
+                    )
+                } else {
+                    // NonNegative: `bits <= exp_mask || bits == sign_mask` (unsigned; includes -0.0, excludes NaN)
+                    let is_neg_zero = ECore::App(
+                        Box::new(ECore::Prim(PrimOp::Cmp { ty: u_ty, op: CmpOp::Eq })),
+                        vec![ECore::Var(b), ECore::Int(sign_mask)],
+                    );
+                    ECore::Let(
+                        b,
+                        Box::new(bits),
+                        Box::new(ECore::If(Box::new(le_exp), CBranch::new(ECore::Bool(true)), CBranch::new(is_neg_zero))),
+                    )
+                }
             }
         })
     }
@@ -9002,7 +11617,8 @@ impl Checker {
     }
 
     fn check_lam(&mut self, env: &mut Env, term: &ast::Term, expected: &Ty) -> Result<ECore> {
-        self.check_lam_in_group(env, term, expected, None)
+        let core = self.check_lam_in_group(env, term, expected, None)?;
+        Ok(self.name_checked_source_value(core, expected))
     }
 
     fn check_lam_in_group(
@@ -9013,6 +11629,7 @@ impl Checker {
             _ => unreachable!(),
         };
         check_row_binders(pats)?;
+        let proof_uses_start = self.ev_uses.borrow().len();
         let mut env2 = env.clone();
         let mut match_pats = Vec::new();
         let mut match_cols = Vec::new();
@@ -9114,7 +11731,7 @@ impl Checker {
             self.check(&mut env2, body, &rest)
         } else {
             self.compile_rows(
-                vec![Row { pats: match_pats, guard: None, guard_locals: &[], body: std::borrow::Cow::Borrowed(body), env: env2,
+                vec![Row { pats: match_pats, guard: None, guard_locals: &[], body: RowBody::Source(std::borrow::Cow::Borrowed(body)), env: env2,
                     idx: 0, consumed: Vec::new(), weight: None, guard_weight: None, proof: None }],
                 match_cols, match_types, &rest, span, "a lambda argument combination",
             )
@@ -9172,11 +11789,12 @@ impl Checker {
         } else {
             bcore
         };
-        if params.is_empty() {
-            Ok(ECore::Lam { params: Vec::new(), body: Box::new(bcore) })
+        let core = if params.is_empty() {
+            ECore::Lam { params: Vec::new(), body: Box::new(bcore) }
         } else {
-            Ok(erased_parameter_stages(&params, bcore))
-        }
+            erased_parameter_stages(&params, bcore)
+        };
+        Ok(self.capture_ev_closure(core, env, proof_uses_start))
     }
 
     /// The baked measure shape of a `decide` operand read from the
@@ -9435,12 +12053,13 @@ impl Checker {
                 ));
             }
             ValueKind::ProofSearch => {
-                let label = if v.name == "proof-or-else" {
-                    "Proof.orElse"
-                } else if v.name == "proof-todo" {
-                    "Proof.todo"
-                } else {
-                    "Proof.search"
+                let label = match v.name.as_str() {
+                    "proof-or-else" => "Proof.orElse",
+                    "proof-todo" => "Proof.todo",
+                    "proof-simp" => "Proof.simp",
+                    "proof-rewrite-in" => "Proof.rewriteIn",
+                    "proof-rev" => "Proof.rev",
+                    _ => "Proof.search",
                 };
                 return Err(Error::at(span, format!("{label} needs an expected proposition; it cannot be inferred or used at runtime")));
             }
@@ -9859,6 +12478,9 @@ impl Checker {
                             }
                         }
                     };
+                    if matches!(self.uni.zonk(&ty), Ty::Prp(_)) {
+                        self.mark_native_proof_root(l, &core);
+                    }
                     let scheme = self.generalize_local(env, l, &ty, is_value.then_some(&core));
                     let equation = self.checked_nat_let_fact(env, &name.text, l, &core, &ty);
                     self.note_value_alias(l, &core);
@@ -9872,6 +12494,11 @@ impl Checker {
                     };
                     self.bind_syntax_local(env, &name, l, scheme, mult, name.span)?;
                     if let Some(fact) = equation { self.bind_facts(env, &[fact], self.ev_writes.len(), *span)?; }
+                    if pats.is_empty() {
+                        if let Some(ffact) = self.float_let_fact(env, &name.text, l, &core, body, *span) {
+                            self.bind_facts(env, &[ffact], self.ev_writes.len(), *span)?;
+                        }
+                    }
                     // A let-generalized local's uses are copies of its
                     // definition, so the binding itself is never read.
                     if !self.gen_defs.contains_key(&l) {
@@ -9886,6 +12513,9 @@ impl Checker {
                     }
                     let l = self.fresh_local();
                     self.note_local_ty(l, &bt);
+                    if matches!(self.uni.zonk(&bt), Ty::Prp(_)) {
+                        self.mark_native_proof_root(l, &bc);
+                    }
                     // Flow-sensitive narrowing after an uninhabited abort guard
                     // (`let _ = if cond then throw err else () in body` injects `not cond`
                     // into `env` for `body`, and symmetrically when `else` aborts).
@@ -9914,6 +12544,9 @@ impl Checker {
                             };
                             self.bind_syntax_local(env, &n, l, scheme, mult, n.span)?;
                             if let Some(fact) = equation { self.bind_facts(env, &[fact], self.ev_writes.len(), *span)?; }
+                            if let Some(ffact) = self.float_let_fact(env, &n.text, l, &bc, body, *span) {
+                                self.bind_facts(env, &[ffact], self.ev_writes.len(), *span)?;
+                            }
                             if self.gen_defs.contains_key(&l) {
                                 continue;
                             }
@@ -10288,6 +12921,9 @@ impl Checker {
             } else {
                 let ty = sigs.get(&m.name).cloned().unwrap_or_else(|| self.uni.fresh());
                 m.ty = ty.clone();
+                if matches!(self.uni.zonk(&ty), Ty::Prp(_)) {
+                    self.native_pending_locals.insert(m.l, usize::MAX);
+                }
                 if !m.name.is_empty() {
                     self.bind_syntax_local(env, &m.syntax_name, m.l, Scheme::mono(ty), None, m.span)?;
                 }
@@ -10347,6 +12983,13 @@ impl Checker {
                 })();
                 effects = self.exit_perf(saved);
                 cores.push(checked?);
+                if let Some(core) = cores.last() {
+                    self.native_pending_locals.remove(&m.l);
+                    self.note_native_pending_local(m.l, core);
+                    if matches!(self.uni.zonk(&m.ty), Ty::Prp(_)) {
+                        self.mark_native_proof_root(m.l, core);
+                    }
+                }
                 self.perform(&effects)?;
             }
             initializer_effects.push(effects);
@@ -10487,6 +13130,9 @@ impl Checker {
                         env: captured[i].iter().map(|c| ECore::Var(*c)).collect(),
                     },
                 ));
+                if self.captures_current_source() {
+                    self.source_recursive_closures.get_or_insert_with(HashMap::new).insert(id.clone(), m.l);
+                }
                 self.pending_rec.push((id, core));
             } else if let Some(b) = m.boxed {
                 out.push((m.l, ECore::BoxInit(b, Box::new(core), m.ty.clone())));
@@ -10540,6 +13186,7 @@ impl Checker {
             locals: knots.iter().enumerate().map(|(index, slot)| (slot.local, index)).collect(),
             visiting: HashSet::new(),
             initialized: HashSet::new(),
+            joins: Vec::new(),
             suspended: false,
             span,
         };
@@ -10736,7 +13383,7 @@ impl Checker {
                 pats: vec![self.expand_pat(&a.pat)?],
                 guard: a.guard.as_ref(),
                 guard_locals: &[],
-                body: std::borrow::Cow::Borrowed(&a.body),
+                body: RowBody::Source(std::borrow::Cow::Borrowed(&a.body)),
                 env: env.clone(),
                 idx: i,
                 consumed: Vec::new(),
@@ -10807,6 +13454,8 @@ impl Checker {
         row: &Row,
         guard: &ast::Term,
         later: &[Row],
+        cols: Vec<ECore>,
+        types: Vec<Ty>,
         expected: &Ty,
         span: ast::Span,
         uncovered: &str,
@@ -10817,13 +13466,20 @@ impl Checker {
             self.note_use(*local, span, &[], &row.env.dicts)?;
         }
         let mut scope = row.env.clone();
+        let guard_writes = self.ev_writes.len();
         let (binds, group) = if row.guard_locals.is_empty() {
             (Vec::new(), None)
         } else {
             self.elab_locals(&mut scope, row.guard_locals, LocalForm::Plain)?
         };
         let (test, reading) = self.cond_reading(&mut scope.clone(), guard)?;
+        let guard_dirty = guard_writes != self.ev_writes.len()
+            || matrix_guard_may_observe_write(&test)
+            || binds.iter().any(|(_, value)| matrix_guard_may_observe_write(value));
         let guard_span = guard.span();
+        if row.proof.is_some() {
+            self.pending_erasure_checks.push((self.current_module.clone(), guard_span, test.clone()));
+        }
         let body_type = if row.guard_locals.is_empty() { expected.clone() } else {
             let expected = self.row_result(&row.env, expected);
             self.numeric_contract_in_value_scope(&expected, &row.env, &scope)
@@ -10831,15 +13487,20 @@ impl Checker {
         let (body, passed) = self.isolate(|checker| {
             let facts = Self::branch_facts(&reading, &BranchKey::Bool(true));
             checker.bind_facts(&mut scope, &facts, reading.end, guard_span)?;
-            checker.check_pattern_row(row, &mut scope, &body_type)
+            checker.check_pattern_row(row, &mut scope, &body_type, span, uncovered)
         })?;
         let mut later = later.to_vec();
         let facts = Self::branch_facts(&reading, &BranchKey::Bool(false));
         for row in &mut later {
-            self.bind_facts(&mut row.env, &facts, reading.end, guard_span)?;
+            self.bind_row_guard_facts(row, &facts, reading.end, guard_span)?;
+            if guard_dirty {
+                if let RowBody::Fallthrough { effects_dirty, .. } = &mut row.body {
+                    *effects_dirty = true;
+                }
+            }
         }
         let (fallback, failed) = self.isolate(|checker| {
-            checker.compile_rows(later, Vec::new(), Vec::new(), expected, span, uncovered)
+            checker.compile_rows(later, cols, types, expected, span, uncovered)
         })?;
         self.merge_branches(vec![passed, failed]);
         if let Some(group) = &group {
@@ -10860,7 +13521,7 @@ impl Checker {
     /// literal guard `True` counts as unguarded) and the match is rejected
     /// rather than faulting at runtime. `uncovered` names the value space
     /// the current path stands for, for that diagnostic.
-    fn compile_rows(
+    fn compile_rows_matrix(
         &mut self,
         mut rows: Vec<Row>,
         mut cols: Vec<ECore>,
@@ -10881,9 +13542,6 @@ impl Checker {
                     "non-exhaustive patterns: {uncovered} is not covered by an unguarded row (a guarded row covers nothing, since its guard can fail); add an unguarded final row such as `_ -> ...`"
                 ),
             ));
-        }
-        for r in &rows {
-            check_row_binders(&r.pats)?;
         }
         // A shared prefix of variables and wildcards introduces no branch.
         // Bind in column order and remove the prefix once, so wide equations
@@ -10921,19 +13579,34 @@ impl Checker {
             self.param_facts = pf;
             return out;
         }
+        // Once the first row is irrefutable, test its guard before splitting
+        // columns needed only by later rows. Otherwise those splits duplicate
+        // the first row's guard and body across their Cartesian product.
+        // Keep dependent parameter/proof evidence and weighted decisions on
+        // the established path; they need the complete specialized matrix.
+        let first_ready = types.is_empty()
+            || (self.param_facts.is_empty()
+                && rows[0].proof.is_none()
+                && rows[0].weight.is_none()
+                && rows[0].pats.iter().all(|pat| matches!(pat, ast::Pat::Var(..) | ast::Pat::Wild(_))));
+        if first_ready {
+            if let Some(guard) = rows[0].guard.filter(|guard| !guard_always_true(guard)) {
+                let (first, later) = rows.split_first_mut().expect("nonempty pattern matrix");
+                self.bind_pattern_columns(std::slice::from_mut(first), &cols, &types)?;
+                let no_guard_locals = first.guard_locals.is_empty();
+                let compile = |checker: &mut Self| {
+                    checker.compile_guarded_row(first, guard, later, cols, types, expected, ctx_span, uncovered)
+                };
+                return if no_guard_locals { compile(self) } else { self.in_let(ctx_span, compile) };
+            }
+        }
         if types.is_empty() {
             let first = &rows[0];
-            if let Some(guard) = first.guard.filter(|guard| !guard_always_true(guard)) {
-                let compile = |checker: &mut Self| {
-                    checker.compile_guarded_row(first, guard, &rows[1..], expected, ctx_span, uncovered)
-                };
-                return if first.guard_locals.is_empty() { compile(self) } else { self.in_let(ctx_span, compile) };
-            }
             for l in &first.consumed {
                 self.note_use(*l, ctx_span, &[], &first.env.dicts)?;
             }
             let mut env = first.env.clone();
-            return self.check_pattern_row(first, &mut env, expected);
+            return self.check_pattern_row(first, &mut env, expected, ctx_span, uncovered);
         }
         let col0 = cols[0].clone();
         let ty0 = self.uni.zonk(&types[0]);
@@ -11617,6 +14290,9 @@ impl Checker {
                                             let field_ty = subst_idx_names(&parts.fields[i].1, map);
                                             if matches!(field_ty, Ty::Prp(_)) {
                                                 let l = self.fresh_local();
+                                                if let ECore::Var(package) = &col0 {
+                                                    self.inherit_ev_derivation(l, *package);
+                                                }
                                                 erased_bindings.insert(l, i);
                                                 let anon = ast::Name::new(
                                                     format!("#wildcard-proof.{}", l.0),
@@ -11635,11 +14311,17 @@ impl Checker {
                                         ast::Pat::Var(n, _) => {
                                             let l = self.fresh_local();
                                             erased_bindings.insert(l, i);
+                                            let field_ty = subst_idx_names(&parts.fields[i].1, map);
+                                            if matches!(field_ty, Ty::Prp(_)) {
+                                                if let ECore::Var(package) = &col0 {
+                                                    self.inherit_ev_derivation(l, *package);
+                                                }
+                                            }
                                             self.bind_syntax_local(
                                                 &mut r.env,
                                                 &n,
                                                 l,
-                                                Scheme::mono(subst_idx_names(&parts.fields[i].1, map)),
+                                                Scheme::mono(field_ty),
                                                 Some(Mult::Zero),
                                                 n.span,
                                             )?;
@@ -13324,6 +16006,7 @@ enum ReadingKind {
 }
 
 /// Which branch of a column's test a row set sits in.
+#[derive(Clone)]
 pub(crate) enum BranchKey {
     Bool(bool),
     /// The literal's branch (numeric columns only).
@@ -13843,7 +16526,10 @@ impl Checker {
                 _ => true,
             };
             if base_ok {
-                if pred_implies(&iv.pred, &ev.pred) {
+                let is_float = iv.base.as_ref().is_some_and(|b| self.is_float_ty(b))
+                    || ev.base.as_ref().is_some_and(|b| self.is_float_ty(b));
+                let actual_predicate = iv.pred.subst(&iv.binder, &ITerm::Var(ev.binder.clone().into()));
+                if pred_entails_for_base(&actual_predicate, &ev.pred, is_float) {
                     return Ok(());
                 }
                 return Err(crate::diagnostic!(
@@ -14675,7 +17361,14 @@ impl Checker {
                 self.cont_depth -= 1;
                 let rest_code = rest_code?;
                 let lam = ECore::Lam { params: vec![l], body: Box::new(rest_code) };
-                Ok(app_spine(bind_core, vec![stmt_core, lam]))
+                let call = if self.captures_current_source_call() {
+                    let Ty::Fun(continuation_ty, _, _, result_ty) = &cont_ty else { unreachable!() };
+                    let lam = self.name_checked_source_value(lam, continuation_ty);
+                    let call = app_spine(bind_core, vec![stmt_core, lam]);
+                    self.capture_checked_ordinary_call(call, &bind_ty, result_ty,
+                        vec![stmt_ty, (**continuation_ty).clone()], None)
+                } else { app_spine(bind_core, vec![stmt_core, lam]) };
+                Ok(call)
             }
             Some(kv) => {
                 let rest2 = rest.to_vec();
@@ -14714,7 +17407,14 @@ impl Checker {
                         let rest_code =
                             this.elab_do(&mut env2, &rest2, &shape2, Some(&kv2), sp)?;
                         let lam = ECore::Lam { params: vec![l], body: Box::new(rest_code) };
-                        Ok(app_spine(bind_core, vec![ECore::Var(v), lam]))
+                        let call = if this.captures_current_source_call() {
+                            let Ty::Fun(continuation_ty, _, _, result_ty) = &cont_ty else { unreachable!() };
+                            let lam = this.name_checked_source_value(lam, continuation_ty);
+                            let call = app_spine(bind_core, vec![ECore::Var(v), lam]);
+                            this.capture_checked_ordinary_call(call, &bind_ty, result_ty,
+                                vec![stmt_ty, (**continuation_ty).clone()], None)
+                        } else { app_spine(bind_core, vec![ECore::Var(v), lam]) };
+                        Ok(call)
                     },
                     move |this, env, k| this.cps(env, &stmt2, k),
                 )
@@ -15900,7 +18600,7 @@ struct Row<'a> {
     pats: Vec<ast::Pat>,
     guard: Option<&'a ast::Term>,
     guard_locals: &'a [ast::LocalDecl],
-    body: std::borrow::Cow<'a, ast::Term>,
+    body: RowBody<'a>,
     env: Env,
     /// Source position among the match's rows, for fall-through order.
     idx: usize,
@@ -16120,6 +18820,124 @@ fn dec_div_small(dec: &mut String, d: u32) {
     *dec = out.trim_start_matches('0').to_string();
     if dec.is_empty() {
         dec.push('0');
+    }
+}
+
+/// If a float literal string (`"0.0"`, `"-10.0"`, `"42.00"`, `"1e3"`) has an exact
+/// integer mathematical value fitting in `i128`, return its canonical decimal string.
+fn exact_int_float_digits(raw: &str) -> Option<String> {
+    let cleaned = raw.replace('_', "");
+    let f: f64 = cleaned.parse().ok()?;
+    if !f.is_finite() || f.fract() != 0.0 {
+        return None;
+    }
+    if f < (i128::MIN as f64) || f >= 170141183460469231731687303715884105728.0 {
+        return None;
+    }
+    let iv = f as i128;
+    // Verify round-trip exactness for large magnitudes.
+    if (iv as f64) != f {
+        return None;
+    }
+    Some(iv.to_string())
+}
+
+/// Exact comparison between a finite `f64` and an arbitrary `i128` integer bound.
+fn cmp_f64_i128(f: f64, b: i128) -> Option<std::cmp::Ordering> {
+    use std::cmp::Ordering;
+    if f.is_nan() {
+        return None;
+    }
+    if f.is_infinite() {
+        return Some(if f.is_sign_positive() { Ordering::Greater } else { Ordering::Less });
+    }
+    if f < (i128::MIN as f64) {
+        return Some(Ordering::Less);
+    }
+    if f >= 170141183460469231731687303715884105728.0 {
+        return Some(Ordering::Greater);
+    }
+    let trunc = f.trunc();
+    let iv = trunc as i128;
+    match iv.cmp(&b) {
+        Ordering::Equal => {
+            let frac = f - trunc;
+            if frac > 0.0 {
+                Some(Ordering::Greater)
+            } else if frac < 0.0 {
+                Some(Ordering::Less)
+            } else {
+                Some(Ordering::Equal)
+            }
+        }
+        other => Some(other),
+    }
+}
+
+/// Evaluate a refinement predicate statically on a known float literal `f_val`.
+fn eval_float_lit_pred(pred: &PTerm, binder: &str, f_val: f64) -> Option<bool> {
+    use std::cmp::Ordering;
+    fn eval_int_term(t: &ITerm) -> Option<i128> {
+        match t.normalize() {
+            ITerm::Num(d) => d.parse::<i128>().ok(),
+            ITerm::Bin(op, a, b) => {
+                let x = eval_int_term(&a)?;
+                let y = eval_int_term(&b)?;
+                match op {
+                    IdxOp::Add => x.checked_add(y),
+                    IdxOp::Sub => x.checked_sub(y),
+                    IdxOp::Mul => x.checked_mul(y),
+                }
+            }
+            _ => None,
+        }
+    }
+    let is_binder = |t: &ITerm| matches!(t, ITerm::Var(n) if n.as_ref() == binder);
+    match pred {
+        PTerm::Lit(b) => Some(*b),
+        PTerm::And(a, b) => Some(eval_float_lit_pred(a, binder, f_val)? && eval_float_lit_pred(b, binder, f_val)?),
+        PTerm::Or(a, b) => Some(eval_float_lit_pred(a, binder, f_val)? || eval_float_lit_pred(b, binder, f_val)?),
+        PTerm::Not(a) => Some(!eval_float_lit_pred(a, binder, f_val)?),
+        PTerm::Pred(PredFn::NotNaN, x) if is_binder(x) => Some(!f_val.is_nan()),
+        PTerm::Pred(PredFn::Finite, x) if is_binder(x) => Some(f_val.is_finite()),
+        PTerm::Pred(PredFn::NonZero, x) if is_binder(x) => Some(!f_val.is_nan() && f_val != 0.0),
+        PTerm::Pred(PredFn::Positive, x) if is_binder(x) => Some(f_val > 0.0),
+        PTerm::Pred(PredFn::NonNegative, x) if is_binder(x) => Some(f_val >= 0.0),
+        PTerm::Cmp(op, a, b) => {
+            if f_val.is_nan() && (is_binder(a) || is_binder(b)) {
+                return Some(matches!(op, IdxCmp::Ne));
+            }
+            let ord = if is_binder(a) && is_binder(b) {
+                Ordering::Equal
+            } else if is_binder(a) {
+                cmp_f64_i128(f_val, eval_int_term(b)?)?
+            } else if is_binder(b) {
+                cmp_f64_i128(f_val, eval_int_term(a)?)?.reverse()
+            } else {
+                eval_int_term(a)?.cmp(&eval_int_term(b)?)
+            };
+            Some(match op {
+                IdxCmp::Eq => ord == Ordering::Equal,
+                IdxCmp::Ne => ord != Ordering::Equal,
+                IdxCmp::Lt => ord == Ordering::Less,
+                IdxCmp::Le => ord != Ordering::Greater,
+                IdxCmp::Gt => ord == Ordering::Greater,
+                IdxCmp::Ge => ord != Ordering::Less,
+            })
+        }
+        PTerm::Eq(a, b) => match (is_binder(a), is_binder(b)) {
+            (true, true) => Some(true),
+            (true, false) | (false, true) => {
+                let integer = eval_int_term(if is_binder(a) { b } else { a })?;
+                if f_val.is_nan() { return Some(false); }
+                // Exact numeric agreement is necessary but not sufficient:
+                // the integer zero denotes +0, never the distinct -0 bits.
+                Some(cmp_f64_i128(f_val, integer)? == Ordering::Equal
+                    && !(integer == 0 && f_val.is_sign_negative()))
+            }
+            (false, false) => Some(eval_int_term(a)? == eval_int_term(b)?),
+        },
+        _ => None,
     }
 }
 
@@ -16434,6 +19252,8 @@ fn rec_initializer_stable(core: &ECore, partial: &impl Fn(LocalId, usize) -> boo
             known_stable && args.iter().all(stable)
         }
         ECore::Let(_, value, body) => stable(value) && stable(body),
+        ECore::Join { body, rest, .. } => stable(body) && stable(rest),
+        ECore::Jump { args, .. } => args.iter().all(stable),
         ECore::If(condition, yes, no) => {
             stable(condition) && stable(&yes.body) && stable(&no.body)
         }
@@ -16467,11 +19287,12 @@ struct KnotFlow<'a> {
     locals: HashMap<LocalId, usize>,
     visiting: HashSet<GlobalId>,
     initialized: HashSet<LocalId>,
+    joins: Vec<(crate::core::JoinId, &'a [(LocalId, Ty)], &'a ECore)>,
     suspended: bool,
     span: ast::Span,
 }
 
-impl KnotFlow<'_> {
+impl<'a> KnotFlow<'a> {
     fn reject(&self, captured: Option<usize>) -> Result<()> {
         if let Some(index) = captured {
             return Err(Error::at(self.span, format!(
@@ -16496,7 +19317,7 @@ impl KnotFlow<'_> {
         }
     }
 
-    fn values(&mut self, nodes: &[ECore]) -> Result<Option<usize>> {
+    fn values(&mut self, nodes: &'a [ECore]) -> Result<Option<usize>> {
         let mut captured = None;
         for node in nodes {
             captured = captured.or(self.value(node)?);
@@ -16505,6 +19326,7 @@ impl KnotFlow<'_> {
     }
 
     fn term_type(&self, node: &ECore) -> Option<Ty> {
+        let node = identity_let_value(node);
         let ty = match node {
             ECore::Var(local) => self.checker.local_tys.get(local)?,
             ECore::MkClos { fn_id, .. } | ECore::Global(fn_id, _) => &self.functions.get(fn_id)?.0,
@@ -16520,9 +19342,10 @@ impl KnotFlow<'_> {
     fn call_result(
         &mut self,
         captured: Option<usize>,
-        callee: &ECore,
+        callee: &'a ECore,
         arguments: usize,
     ) -> Result<Option<usize>> {
+        let callee = identity_let_value(callee);
         if captured.is_none() {
             return Ok(None);
         }
@@ -16541,7 +19364,7 @@ impl KnotFlow<'_> {
         Ok(self.in_type(captured, &ty))
     }
 
-    fn force_result(&mut self, captured: Option<usize>, args: &[ECore]) -> Result<Option<usize>> {
+    fn force_result(&mut self, captured: Option<usize>, args: &'a [ECore]) -> Result<Option<usize>> {
         let [thunk] = args else { return Ok(captured) };
         match self.term_type(thunk) {
             Some(Ty::Thunk { inner, .. } | Ty::Later { inner, .. }) => return Ok(self.in_type(captured, &inner)),
@@ -16555,10 +19378,12 @@ impl KnotFlow<'_> {
         Ok(captured)
     }
 
-    fn check_suspended(&mut self, body: &ECore) -> Result<()> {
+    fn check_suspended(&mut self, body: &'a ECore) -> Result<()> {
         let previous = std::mem::replace(&mut self.suspended, true);
+        let joins = std::mem::take(&mut self.joins);
         let result = self.value(body);
         self.suspended = previous;
+        self.joins = joins;
         result.map(|_| ())
     }
 
@@ -16572,7 +19397,7 @@ impl KnotFlow<'_> {
         Ok(())
     }
 
-    fn value(&mut self, node: &ECore) -> Result<Option<usize>> {
+    fn value(&mut self, node: &'a ECore) -> Result<Option<usize>> {
         Ok(match node {
             ECore::Var(local) => self.locals.get(local).copied(),
             ECore::LitFold { body, .. } => self.value(body)?,
@@ -16582,6 +19407,36 @@ impl KnotFlow<'_> {
                 let result = self.value(body)?;
                 self.locals.remove(local);
                 result
+            }
+            ECore::Join { id, params, body, rest } => {
+                self.joins.push((*id, params, body));
+                let result = self.value(rest);
+                self.joins.pop();
+                result?
+            }
+            ECore::Jump { id, args } => {
+                let position = self.joins.iter().rposition(|(target, _, _)| target == id)
+                    .ok_or_else(|| Error::at(self.span, "recursive initializer jump escapes its lexical join"))?;
+                let (_, params, target) = self.joins[position];
+                if params.len() != args.len() {
+                    return Err(Error::at(self.span, "recursive initializer jump has the wrong arity"));
+                }
+                let mut saved = Vec::with_capacity(params.len());
+                for ((local, _), argument) in params.iter().zip(args) {
+                    let captured = self.value(argument)?;
+                    saved.push((*local, self.locals.remove(local)));
+                    self.bind(*local, captured);
+                }
+                // A definition sees only its enclosing joins, never itself
+                // or definitions introduced by the jumping continuation.
+                let scope = self.joins.split_off(position);
+                let result = self.value(target);
+                self.joins.extend(scope);
+                for (local, previous) in saved {
+                    self.locals.remove(&local);
+                    if let Some(previous) = previous { self.locals.insert(local, previous); }
+                }
+                result?
             }
             ECore::BoxGet(slot, _) if !self.suspended && matches!(&**slot, ECore::Var(local)
                 if self.roots.iter().any(|root| root.local == *local) && !self.initialized.contains(local)) => {
@@ -16944,6 +19799,13 @@ fn rec_walk(
             rec_walk(v, guard, owner, by_local, edges);
             rec_walk(body, guard, owner, by_local, edges);
         }
+        ECore::Join { body, rest, .. } => {
+            rec_walk(body, guard, owner, by_local, edges);
+            rec_walk(rest, guard, owner, by_local, edges);
+        }
+        ECore::Jump { args, .. } => {
+            for argument in args { rec_walk(argument, guard, owner, by_local, edges); }
+        }
         ECore::BoxInit(_, v, _) | ECore::LazyInit(_, v) | ECore::RefSet(_, v, _) => {
             rec_walk(v, guard, owner, by_local, edges)
         }
@@ -17026,6 +19888,13 @@ fn rec_collect_refs(e: &ECore, by_local: &HashMap<LocalId, usize>, out: &mut Vec
         ECore::Let(_, v, body) => {
             rec_collect_refs(v, by_local, out);
             rec_collect_refs(body, by_local, out);
+        }
+        ECore::Join { body, rest, .. } => {
+            rec_collect_refs(body, by_local, out);
+            rec_collect_refs(rest, by_local, out);
+        }
+        ECore::Jump { args, .. } => {
+            for argument in args { rec_collect_refs(argument, by_local, out); }
         }
         ECore::BoxInit(_, v, _) | ECore::LazyInit(_, v) | ECore::RefSet(_, v, _) => {
             rec_collect_refs(v, by_local, out)
@@ -17114,6 +19983,13 @@ fn top_rec_walk(e: &ECore, guard: i32, owner: usize, edges: &mut Vec<(usize, Glo
         ECore::Let(_, v, body) => {
             top_rec_walk(v, guard, owner, edges);
             top_rec_walk(body, guard, owner, edges);
+        }
+        ECore::Join { body, rest, .. } => {
+            top_rec_walk(body, guard, owner, edges);
+            top_rec_walk(rest, guard, owner, edges);
+        }
+        ECore::Jump { args, .. } => {
+            for argument in args { top_rec_walk(argument, guard, owner, edges); }
         }
         ECore::BoxInit(_, v, _) | ECore::LazyInit(_, v) | ECore::RefSet(_, v, _) => {
             top_rec_walk(v, guard, owner, edges)
@@ -17224,6 +20100,13 @@ fn subst_rec_refs(e: &mut ECore, subs: &HashMap<LocalId, RecSub>) {
             subst_rec_refs(v, subs);
             subst_rec_refs(body, subs);
         }
+        ECore::Join { body, rest, .. } => {
+            subst_rec_refs(body, subs);
+            subst_rec_refs(rest, subs);
+        }
+        ECore::Jump { args, .. } => {
+            for argument in args { subst_rec_refs(argument, subs); }
+        }
         ECore::BoxInit(_, v, _) | ECore::LazyInit(_, v) | ECore::RefSet(_, v, _) => {
             subst_rec_refs(v, subs)
         }
@@ -17287,6 +20170,11 @@ fn ecore_mentions_local(e: &ECore, target: LocalId) -> bool {
         ECore::Let(l, v, body) => {
             ecore_mentions_local(v, target) || (*l != target && ecore_mentions_local(body, target))
         }
+        ECore::Join { params, body, rest, .. } => {
+            ecore_mentions_local(rest, target)
+                || (!params.iter().any(|(local, _)| *local == target) && ecore_mentions_local(body, target))
+        }
+        ECore::Jump { args, .. } => args.iter().any(|argument| ecore_mentions_local(argument, target)),
         ECore::BoxInit(l, v, _) | ECore::LazyInit(l, v) | ECore::RefSet(l, v, _) => {
             *l == target || ecore_mentions_local(v, target)
         }
@@ -17336,29 +20224,39 @@ fn ecore_mentions_local(e: &ECore, target: LocalId) -> bool {
 /// Returns `true` iff every control-flow exit of `e` is a direct tail call
 /// `k expr` and `k` is not referenced anywhere else in `e`.
 fn ecore_is_tail_resumptive(e: &ECore, k: LocalId) -> bool {
-    match e {
-        ECore::App(f, args) => {
-            matches!(&**f, ECore::Var(l) if *l == k)
-                && args.len() == 1
-                && !ecore_mentions_local(&args[0], k)
+    fn walk(e: &ECore, k: LocalId, joins: &mut Vec<(crate::core::JoinId, bool)>) -> bool {
+        match e {
+            ECore::App(f, args) => {
+                matches!(&**f, ECore::Var(l) if *l == k)
+                    && args.len() == 1 && !ecore_mentions_local(&args[0], k)
+            }
+            ECore::Let(l, value, body) => {
+                !ecore_mentions_local(value, k) && *l != k && walk(body, k, joins)
+            }
+            ECore::If(condition, yes, no) => {
+                !ecore_mentions_local(condition, k) && walk(&yes.body, k, joins) && walk(&no.body, k, joins)
+            }
+            ECore::Case { scrut, alts } => {
+                !ecore_mentions_local(scrut, k) && !alts.is_empty()
+                    && alts.iter().all(|alt| walk(&alt.body, k, joins))
+            }
+            ECore::Join { id, params, body, rest } => {
+                let target = !params.iter().any(|(local, _)| *local == k) && walk(body, k, joins);
+                joins.push((*id, target));
+                let result = walk(rest, k, joins);
+                joins.pop();
+                result
+            }
+            ECore::Jump { id, args } => {
+                joins.iter().rev().find(|(target, _)| target == id).is_some_and(|(_, tail)| *tail)
+                    && args.iter().all(|argument| !ecore_mentions_local(argument, k))
+            }
+            ECore::LitFold { body, .. } | ECore::EffCheck(body, _) => walk(body, k, joins),
+            ECore::Fault => true,
+            _ => false,
         }
-        ECore::Let(l, v, body) => {
-            !ecore_mentions_local(v, k) && *l != k && ecore_is_tail_resumptive(body, k)
-        }
-        ECore::If(c, t, f) => {
-            !ecore_mentions_local(c, k)
-                && ecore_is_tail_resumptive(&t.body, k)
-                && ecore_is_tail_resumptive(&f.body, k)
-        }
-        ECore::Case { scrut, alts } => {
-            !ecore_mentions_local(scrut, k)
-                && !alts.is_empty()
-                && alts.iter().all(|a| ecore_is_tail_resumptive(&a.body, k))
-        }
-        ECore::LitFold { body, .. } | ECore::EffCheck(body, _) => ecore_is_tail_resumptive(body, k),
-        ECore::Fault => true,
-        _ => false,
     }
+    walk(e, k, &mut Vec::new())
 }
 
 /// Strip the tail resumption call `k expr` -> `expr` from a verified
@@ -17388,6 +20286,12 @@ fn strip_tail_resumption(e: &ECore, k: LocalId) -> ECore {
                 })
                 .collect(),
         },
+        ECore::Join { id, params, body, rest } => ECore::Join {
+            id: *id, params: params.clone(),
+            body: if params.iter().any(|(local, _)| *local == k) { body.clone() } else { Box::new(strip_tail_resumption(body, k)) },
+            rest: Box::new(strip_tail_resumption(rest, k)),
+        },
+        ECore::Jump { id, args } => ECore::Jump { id: *id, args: args.clone() },
         ECore::LitFold { idx, body } => ECore::LitFold {
             idx: *idx,
             body: Box::new(strip_tail_resumption(body, k)),
@@ -17447,5 +20351,39 @@ mod float_integer_exactness_tests {
         assert!(!float_exact_digits("340282366920938463463374607431768211456", 24, 127));
         assert!(float_exact_digits("179769313486231570814527423731704356798070567525844996598917476803157260780028538760589558632766878171540458953514382464234321326889464182768467546703537516986049910576551282076245490090389328944075868508455133942304583236903222948165808559332123348274797826204144723168738177180919299881250404026184124858368", 53, 1023));
         assert!(!float_exact_digits("179769313486231590772930519078902473361797697894230657273430081157732675805500963132708477322407536021120113879871393357658789768814416622492847430639474124377767893424865485276302219601246094119453082952085005768838150682342462881473913110540827237163350510684586298239947245938479716304835356329624224137216", 53, 1023));
+    }
+}
+
+#[cfg(test)]
+mod float_literal_equality_tests {
+    use super::*;
+
+    fn variable() -> ITerm { ITerm::Var("x".into()) }
+    fn proposition(other: ITerm) -> PTerm {
+        PTerm::Eq(Box::new(variable()),Box::new(other))
+    }
+
+    #[test]
+    fn proposition_equality_distinguishes_signed_zero() {
+        assert_eq!(eval_float_lit_pred(&proposition(ITerm::num(0)),"x",0.0),Some(true));
+        assert_eq!(eval_float_lit_pred(&proposition(ITerm::num(0)),"x",-0.0),Some(false));
+        let numeric = PTerm::Cmp(IdxCmp::Eq,Box::new(variable()),Box::new(ITerm::num(0)));
+        assert_eq!(eval_float_lit_pred(&numeric,"x",-0.0),Some(true));
+    }
+
+    #[test]
+    fn physical_reflexivity_does_not_assert_ieee_nan_equality() {
+        let nan = f64::from_bits(0x7ff8_0000_0000_0042);
+        assert_eq!(eval_float_lit_pred(&proposition(variable()),"x",nan),Some(true));
+        assert_eq!(eval_float_lit_pred(&proposition(ITerm::num(0)),"x",nan),Some(false));
+        let numeric = PTerm::Cmp(IdxCmp::Eq,Box::new(variable()),Box::new(variable()));
+        assert_eq!(eval_float_lit_pred(&numeric,"x",nan),Some(false));
+    }
+
+    #[test]
+    fn exact_integer_comparison_does_not_round_the_equality_target() {
+        assert_eq!(eval_float_lit_pred(&proposition(ITerm::num(9_007_199_254_740_993)),
+            "x",9_007_199_254_740_992.0),Some(false));
+        assert_eq!(eval_float_lit_pred(&proposition(ITerm::num(42)),"x",42.0),Some(true));
     }
 }

@@ -19,6 +19,8 @@ pub mod incremental;
 #[path = "query.rs"]
 pub mod query;
 
+include!("runtime_artifact.rs");
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Mode {
     Check,
@@ -234,6 +236,19 @@ pub const EMBEDDED_SOURCES: &[(&str, &str)] = &[
     (
         "Algebra/Semigroup.cinch",
         include_str!("../prelude/Algebra/Semigroup.cinch"),
+    ),
+    (
+        "Algebra/Commutative.cinch",
+        include_str!("../prelude/Algebra/Commutative.cinch"),
+    ),
+    ("Data/Finite.cinch", include_str!("../prelude/Data/Finite.cinch")),
+    (
+        "Effect/Test/Property.cinch",
+        include_str!("../prelude/Effect/Test/Property.cinch"),
+    ),
+    (
+        "Effect/Test/Mutate.cinch",
+        include_str!("../prelude/Effect/Test/Mutate.cinch"),
     ),
     (
         "Algebra/Group.cinch",
@@ -3719,10 +3734,25 @@ pub fn check_project_for_codegen_verify(
     path: &Path,
     profile: &crate::core::TargetProfile,
 ) -> Result<crate::core::Program> {
+    check_project_with(path, profile, None, |prelude, modules, hashes, scx, adapters, profile, module_preludes|
+        check::check_program_with_interface_hashes(prelude, modules, hashes, scx,
+            adapters, profile, module_preludes).map(|(program, _, _, _)| program))
+}
+
+/// One original project resolver/parser for ordinary and retained-source checks.
+/// The callback selects capture before checking; neither path rechecks a body.
+fn check_project_with<T>(
+    path: &Path,
+    profile: &crate::core::TargetProfile,
+    edits: Option<&BTreeMap<String, String>>,
+    check: impl FnOnce(&[crate::ast::Module], &[crate::ast::Module],
+        &HashMap<String, String>, &StagingCx, &[crate::interface::WitAdapter],
+        &crate::core::TargetProfile, &HashMap<String, String>) -> Result<T>,
+) -> Result<T> {
     let build = crate::core::BuildProfiles::of_target(profile);
     let profile = &build.target;
     let mut parse_tokens = HashMap::new();
-    let project = load_project_for(path, &build, Some(&mut parse_tokens), None)?;
+    let project = load_project_for(path, &build, Some(&mut parse_tokens), edits)?;
     let adapters = wit_for_source(path)?;
     let prelude = parse_prelude(&adapters)?;
     let prelude_fixities = prelude.base.clone();
@@ -3792,16 +3822,8 @@ pub fn check_project_for_codegen_verify(
         machine_inspect_only: false,
         machine_trace_query: None,
     };
-    let (program, _, _, _) = check::check_program_with_interface_hashes(
-        &prelude.modules,
-        &modules,
-        &hashes,
-        &scx,
-        &adapters,
-        profile,
-        &project.module_preludes,
-    )?;
-    Ok(program)
+    check(&prelude.modules, &modules, &hashes, &scx, &adapters, profile,
+        &project.module_preludes)
 }
 
 pub fn check_sources(user_src: &str, user_file: &str) -> Result<crate::core::Program> {
@@ -3879,6 +3901,58 @@ pub fn check_sources_profile(
     )?;
     Ok(program)
 }
+
+/// Check the ordinary real source closure once and retain its original typed
+/// tables for implementation-attached assertions. Ordinary compilation above
+/// does not enable or populate this optional authority.
+pub fn check_sources_profile_with_source(
+    user_src: &str,
+    user_file: &str,
+    profile: &crate::core::TargetProfile,
+) -> Result<crate::source_carriers::CheckedSourceProgram> {
+    let edits = BTreeMap::from([(user_file.to_owned(), user_src.to_owned())]);
+    check_project_sources_profile_with_source(Path::new(user_file), &edits, profile)
+}
+
+/// Retain the actual checked dependency closure with the ordinary resolver's
+/// source-input overrides, including immutable source snapshots used by callers.
+pub fn check_project_sources_profile_with_source(
+    path: &Path,
+    source_edits: &BTreeMap<String, String>,
+    profile: &crate::core::TargetProfile,
+) -> Result<crate::source_carriers::CheckedSourceProgram> {
+    check_project_with(path, profile, Some(source_edits),
+        |prelude, modules, hashes, scx, adapters, profile, module_preludes|
+            check::check_program_multi_full_with_preludes_source(prelude, modules,
+                hashes, scx, adapters, profile, module_preludes)
+                .map(|(program, _, _, _)| program))
+}
+
+/// Check original source overrides without requesting retained proof metadata.
+pub fn check_project_sources_profile(
+    path: &Path,
+    source_edits: &BTreeMap<String, String>,
+    profile: &crate::core::TargetProfile,
+) -> Result<crate::core::Program> {
+    check_project_with(path, profile, Some(source_edits),
+        |prelude, modules, hashes, scx, adapters, profile, module_preludes|
+            check::check_program_with_interface_hashes(prelude, modules, hashes, scx,
+                adapters, profile, module_preludes).map(|(program, _, _, _)| program))
+}
+
+/// Resolve the exact ordinary project input closure, without typechecking or
+/// inventing an alternate import graph. The original source buffers move out
+/// once so another selected frontend can consume these same input bytes.
+pub fn project_source_inputs_profile(
+    path: &Path,
+    source_edits: &BTreeMap<String, String>,
+    profile: &crate::core::TargetProfile,
+) -> Result<(PathBuf, HashMap<String, String>)> {
+    let project = load_project_for(path, &crate::core::BuildProfiles::of_target(profile),
+        None, Some(source_edits))?;
+    Ok((path.to_owned(), project.sources))
+}
+
 
 /// [`check_sources`] with an explicit staging context (mode, work
 /// directory, captured inputs) for compile-time I/O.
@@ -4039,7 +4113,7 @@ pub(crate) fn ensure_runtime_dylib() -> Result<std::path::PathBuf> {
 /// unoptimised build costs an order of magnitude on each (an allocation was
 /// about 1,800 instructions against about 120, design/cps-optimisation.md).
 /// The bootstrap ladder links the same profile.
-fn ensure_runtime() -> Result<std::path::PathBuf> {
+pub(crate) fn ensure_runtime() -> Result<std::path::PathBuf> {
     let manifest_dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
     let runtime = manifest_dir.join("runtime");
     let release = runtime.join("target/release/libcinchruntime.a");
@@ -4050,18 +4124,11 @@ fn ensure_runtime() -> Result<std::path::PathBuf> {
     if runtime_archive_fresh(&runtime, &release) {
         return Ok(release);
     }
-    let status = std::process::Command::new("cargo")
-        .args(["build", "--release", "--manifest-path"])
-        .arg(runtime.join("Cargo.toml"))
-        .arg("--target-dir")
-        .arg(runtime.join("target"))
-        .status()
-        .map_err(|e| Error::plain(format!("failed to build the runtime crate: {e}")))?;
-    if !status.success() {
-        return Err(Error::plain(
-            "building seed/runtime (cinchruntime) failed",
-        ));
-    }
+    let repo = manifest_dir.parent().ok_or_else(|| Error::plain("seed package has no repository root"))?;
+    let sources = captured_runtime_sources(repo).map_err(Error::plain)?;
+    cinch_bootstrap::runtime_build::build_native_runtime(repo, &sources,
+        &runtime_build_profile(&crate::core::TargetProfile::native()), &release)
+        .map_err(Error::plain)?;
     if release.exists() {
         Ok(release)
     } else {
@@ -5690,6 +5757,250 @@ pub(crate) fn package_execution_path(object: &Path) -> PathBuf {
     object.with_file_name("build").join("package.cpk")
 }
 
+/// An observation of the actual production ownership phase. Collector origins
+/// identify only their input units; they are not source-local maps, checked
+/// schemes, allocation witnesses or permissions.
+pub struct CountedProgramView<'a> {
+    program: &'a crate::core::Program,
+    profile: &'a crate::core::TargetProfile,
+    origins: &'a crate::specialize::CollectorOrigins,
+    boundary: Option<&'a crate::rc::Boundary<'a>>,
+    source_header: &'a crate::source_carriers::CheckedSourceHeader,
+    emit_modules: &'a [String],
+}
+
+impl<'a> CountedProgramView<'a> {
+    pub fn program(&self) -> &'a crate::core::Program { self.program }
+    pub fn profile(&self) -> &'a crate::core::TargetProfile { self.profile }
+    pub fn emit_modules(&self) -> &'a [String] { self.emit_modules }
+    pub fn origins(&self) -> &'a crate::specialize::CollectorOrigins { self.origins }
+    pub fn source_header(&self) -> &'a crate::source_carriers::CheckedSourceHeader {
+        self.source_header
+    }
+    pub fn definition(&self, identity: &crate::core::GlobalId)
+        -> std::result::Result<&'a crate::core::FnDef, String> {
+        let mut definitions = self.program.fns.iter().filter(|definition| definition.id == *identity);
+        let definition = definitions.next().ok_or("unit is absent from the actual counted Program")?;
+        if definitions.next().is_some() {
+            return Err("unit has duplicate definitions in the actual counted Program".into());
+        }
+        Ok(definition)
+    }
+    /// Map an actual original positional binder to its unique retained ABI slot.
+    /// Formal types and coincident slot numbers cannot supply a missing edge.
+    pub fn source_parameter(&self, identity: &crate::core::GlobalId, index: usize)
+        -> std::result::Result<Option<(crate::core::LocalId, usize)>, String> {
+        let input = self.original_unit(identity)?;
+        let Some((original, _)) = self.source_header.source_parameter(input, index)? else {
+            return Ok(None);
+        };
+        let definition = self.definition(identity)?;
+        let mut selected = None;
+        for slot in 0..definition.arity() {
+            let Ok((parameter_input, lowered)) = self.origins.projection().source_parameter(identity, slot) else {
+                continue;
+            };
+            if parameter_input != input { continue; }
+            if self.source_header.checked_local_origin(parameter_input, lowered)? != original { continue; }
+            if selected.replace(slot).is_some() {
+                return Err("original checked source parameter has ambiguous counted ABI slots".into());
+            }
+        }
+        selected.map(|slot| Some((original, slot)))
+            .ok_or("original checked source parameter has no retained counted ABI origin".into())
+    }
+    /// Authenticate this actual literal's canonical native emission, not a
+    /// mathematical value or a guessed tagged representation of a parameter.
+    pub fn native_literal_immediate(&self, caller: &crate::core::FnDef, site: &crate::core::Core)
+        -> std::result::Result<Option<i64>, String> {
+        if !std::ptr::eq(self.definition(&caller.id)?, caller) {
+            return Err("native literal caller is not the actual counted definition".into());
+        }
+        crate::runtime_abi::RuntimeAbi::from_counted_program(self)?.physical_runtime()?;
+        Ok(crate::codegen::native_big_literal_emission(caller, site, self.profile)?.immediate_word())
+    }
+    pub(crate) fn native_primitive_body_emission(&self, primitive: &crate::core::PrimPlan,
+        body_index: usize, required_isa: u64, runtime_variant: bool)
+        -> std::result::Result<crate::codegen::NativePrimitiveBodyEmission, String> {
+        crate::codegen::native_primitive_body_emission(self.program, primitive,
+            body_index, required_isa, runtime_variant, self.profile).map_err(|error| error.to_string())
+    }
+    pub fn is_dead_scalar_parameter(&self, definition: &crate::core::FnDef, slot: usize)
+        -> std::result::Result<bool, String> {
+        if !std::ptr::eq(self.definition(&definition.id)?, definition)
+            || definition.repr.params.get(slot) != Some(&crate::repr::Class::Raw)
+            || !self.origins.projection().is_dead_scalar_parameter(&definition.id, slot) {
+            return Ok(false);
+        }
+        let mut mentioned = false;
+        crate::core::walk_locals(&definition.body, &mut |local| mentioned |= local == crate::core::LocalId(slot));
+        Ok(!mentioned)
+    }
+    /// Recover only the real successful checker row of a live counted call.
+    /// Target selection and application-prefix custody are checked separately.
+    pub(crate) fn checked_call_at(&self, caller: &crate::core::FnDef, site: &crate::core::Core)
+        -> std::result::Result<(crate::source_carriers::CheckedOrdinaryCall<'a>, crate::core::LocalId), String> {
+        if !std::ptr::eq(self.definition(&caller.id)?, caller) {
+            return Err("checked call does not borrow its actual counted caller".into());
+        }
+        let result = crate::codegen::emitted_application_result(caller, site)?
+            .ok_or_else(|| format!("checked call has no retained result identity: caller={} site={site:?}", caller.id.0))?;
+        Ok((self.checked_call_result(&caller.id, result)?, result))
+    }
+    pub(crate) fn checked_call_result(&self, caller: &crate::core::GlobalId, result: crate::core::LocalId)
+        -> std::result::Result<crate::source_carriers::CheckedOrdinaryCall<'a>, String> {
+        self.definition(caller)?;
+        let (input, lowered) = self.origins.projection().source_local(caller, result)?;
+        self.source_header.checked_ordinary_call(input, lowered)
+    }
+    pub(crate) fn call_parameter_slot(&self, callee: &crate::core::FnDef, slot: usize)
+        -> std::result::Result<usize, String> {
+        if !std::ptr::eq(self.definition(&callee.id)?, callee) {
+            return Err("call parameter does not belong to the actual counted definition".into());
+        }
+        let (input, lowered) = self.origins.projection().source_parameter(&callee.id, slot)?;
+        if input != self.original_unit(&callee.id)? {
+            return Err("ordinary parameter is a capture, not its selected source formal".into());
+        }
+        self.source_header.checked_runtime_parameter_slot(input, lowered)
+    }
+    /// Match two actual original judgements, not an expected formal type.
+    /// Original IDs are scoped to this Header; instantiated maps may differ.
+    pub(crate) fn check_call_argument(&self, caller: &crate::core::FnDef,
+        argument: &crate::core::Core, checked: &crate::source_carriers::CheckedOrdinaryCall<'_>, slot: usize)
+        -> std::result::Result<(), String> {
+        if !std::ptr::eq(self.definition(&caller.id)?, caller) {
+            return Err("call argument does not borrow its actual counted caller".into());
+        }
+        let crate::core::Core::Var(local) = argument else {
+            // Unit's actual constructor has one semantic value. Meet its
+            // genuine live producer with this successful call's ARGUMENT Γ,
+            // never a callee formal or Raw-zero/class-based coercion.
+            if self.source_header.unifier().conv_eq(checked.parameter_type(slot)?, &crate::types::Ty::Unit)
+                && crate::codegen::emitted_unit_literal(caller, argument)? {
+                return Ok(());
+            }
+            if matches!(argument, crate::core::Core::Lam { .. }) {
+                let worker = crate::codegen::emitted_lambda_creator(caller, argument)?;
+                self.definition(worker)?;
+                let original_worker = self.original_unit(worker)?;
+                let original = self.source_header.checked_closure_value_origin(original_worker)?;
+                let expected_origin = checked.canonical_argument_origin(slot)?;
+                if original != expected_origin {
+                    return Err(format!("actual lambda creator differs from its ordered Source argument: worker={} actual={original:?} expected={expected_origin:?}", worker.0));
+                }
+                let actual = self.source_header.checked_closure_type(original_worker)?;
+                if !self.source_header.unifier().conv_eq(actual, checked.parameter_type(slot)?) {
+                    return Err("actual lambda creator Gamma differs from its successful Source argument".into());
+                }
+                return Ok(());
+            }
+            return Err(format!("call argument has no retained actual source-local identity: caller={} slot={slot} argument={argument:?}", caller.id.0));
+        };
+        let (input, lowered) = self.origins.projection().source_local(&caller.id, *local)?;
+        let original = self.source_header.checked_local_value_origin(input, lowered)?;
+        let expected_origin = checked.canonical_argument_origin(slot)?;
+        if expected_origin != original {
+            return Err(format!("actual ordered argument origin differs: caller={} runtime-slot={slot} actual={original:?} expected={expected_origin:?}", caller.id.0));
+        }
+        let actual = self.source_header.checked_local_type(input, lowered)?;
+        let expected = checked.parameter_type(slot)?;
+        if !self.source_header.unifier().conv_eq(actual, expected) {
+            return Err(format!("actual ordered argument Gamma differs at runtime slot {slot}: {actual:?} versus {expected:?}"));
+        }
+        Ok(())
+    }
+    /// The successful checker's own call Γ, bound to this live emitted call and
+    /// actual selected callee. A generic declaration or class vector is not it.
+    pub fn ordinary_call(&self, caller: &crate::core::FnDef, site: &crate::core::Core,
+        callee: &crate::core::FnDef)
+        -> std::result::Result<crate::source_carriers::CheckedOrdinaryCall<'a>, String> {
+        if !std::ptr::eq(self.definition(&caller.id)?, caller)
+            || !std::ptr::eq(self.definition(&callee.id)?, callee) {
+            return Err("ordinary call does not borrow its actual counted caller/callee".into());
+        }
+        let result = crate::codegen::emitted_call_result(caller, site)?
+            .ok_or("ordinary emitted call has no retained result identity")?;
+        let (input, lowered) = self.origins.projection().source_local(&caller.id, result)?;
+        let checked = self.source_header.checked_ordinary_call(input, lowered)?;
+        checked.require_callee(self.original_unit(&callee.id)?)?;
+        let crate::core::Core::App(head, arguments) = site else { unreachable!("authenticated application") };
+        if arguments.len() != callee.arity() && arguments.len() != checked.runtime_arity()
+            && arguments.len().checked_add(checked.implicit_prefix()) != Some(checked.runtime_arity()) {
+            return Err(format!("ordinary emitted argument telescope differs from its actual checked call: caller={} callee={} result={:?} emitted={} callee-arity={} checked-runtime={} implicit-prefix={} original-callee={:?} selected={:?}",
+                caller.id.0, callee.id.0, checked.original_result(), arguments.len(), callee.arity(),
+                checked.runtime_arity(), checked.implicit_prefix(), checked.original_callee(),
+                checked.selected_method()));
+        }
+        if let crate::core::Core::Var(local) = head.as_ref() {
+            let (callee_input, lowered) = self.origins.projection().source_local(&caller.id, *local)?;
+            if callee_input != input
+                || self.source_header.checked_local_origin(callee_input, lowered)? != checked.original_callee() {
+                return Err("ordinary call does not retain its actual checked callee binding".into());
+            }
+        }
+        Ok(checked)
+    }
+    pub fn call_parameter_type(&self, caller: &crate::core::FnDef, site: &crate::core::Core,
+        callee: &crate::core::FnDef, slot: usize)
+        -> std::result::Result<&'a crate::types::Ty, String> {
+        let checked = self.ordinary_call(caller, site, callee)?;
+        checked.parameter_type(self.call_parameter_slot(callee, slot)?)
+    }
+    pub fn parameter_type(&self, identity: &crate::core::GlobalId, slot: usize)
+        -> std::result::Result<&'a crate::types::Ty, String> {
+        let definition = self.definition(identity)?;
+        if slot >= definition.arity() || definition.repr.params.len() != definition.arity() {
+            return Err("actual counted parameter has no complete ABI class vector".into());
+        }
+        let (input, lowered) = self.origins.projection().source_parameter(identity, slot)?;
+        self.source_header.checked_local_type(input, lowered)
+    }
+    pub fn local_type(&self, identity: &crate::core::GlobalId, local: crate::core::LocalId)
+        -> std::result::Result<&'a crate::types::Ty, String> {
+        self.definition(identity)?;
+        let (input, lowered) = self.origins.projection().source_local(identity, local)?;
+        self.source_header.checked_local_type(input, lowered)
+    }
+    pub fn original_unit(&self, identity: &crate::core::GlobalId)
+        -> std::result::Result<&'a crate::core::GlobalId, String> {
+        self.definition(identity)?;
+        self.origins.projection().original_unit(identity)
+            .ok_or("actual residual unit has no checked input-unit origin".into())
+    }
+    pub fn scheme(&self, identity: &crate::core::GlobalId)
+        -> std::result::Result<&'a crate::types::Scheme, String> {
+        self.source_header.scheme(self.original_unit(identity)?)
+    }
+    pub fn return_type(&self, identity: &crate::core::GlobalId)
+        -> std::result::Result<&'a crate::types::Ty, String> {
+        self.source_header.declared_return_type(self.original_unit(identity)?)
+    }
+    pub fn constructor(&self, identity: &crate::core::GlobalId)
+        -> std::result::Result<crate::check::CheckedConstructor<'a>, String> {
+        self.source_header.constructor_for_definition(self.original_unit(identity)?,
+            self.definition(identity)?)
+    }
+    /// `None` is the actual closed-executable branch of `count_program`.
+    pub fn boundary(&self) -> Option<&'a crate::rc::Boundary<'a>> { self.boundary }
+    pub fn borrowed_parameters(&self, unit: &crate::core::GlobalId) -> Option<&'a [bool]> {
+        self.program.borrowed.get(&unit.0).map(Vec::as_slice)
+    }
+    pub fn lent_entry(&self, unit: &crate::core::GlobalId) -> Option<&'a crate::core::LentEntry> {
+        self.program.lent_entries.get(&unit.0)
+    }
+}
+
+pub trait ProductionProofAttachment {
+    /// Borrow the actual just-checked unit to bind a genuine selected runtime.
+    /// `None` deliberately leaves physical queries unavailable.
+    fn runtime_artifact(
+        &mut self,
+        source: &crate::source_carriers::CheckedCoreAssertionContext<'_>,
+    ) -> Result<Option<crate::runtime_abi::SelectedRuntimeArtifact>>;
+    fn after_count(&mut self, view: CountedProgramView<'_>) -> Result<()>;
+}
+
 /// Apply the same ownership boundary to dumps and code generation.
 fn count_program(
     program: crate::core::Program,
@@ -5698,15 +6009,47 @@ fn count_program(
     mode: Mode,
     modules: &[String],
 ) -> Result<crate::core::Program> {
+    count_program_impl(program, profile, opts, mode, modules, None)
+}
+
+fn count_program_impl(
+    program: crate::core::Program,
+    profile: &crate::core::TargetProfile,
+    opts: &DriverOptions,
+    mode: Mode,
+    modules: &[String],
+    attachment: Option<(&mut crate::specialize::CollectorOrigins,
+        &crate::source_carriers::CheckedSourceHeader, &mut dyn ProductionProofAttachment)>,
+) -> Result<crate::core::Program> {
     let closed = !opts.shared && mode != Mode::EmitObject && modules.is_empty() && opts.package_objects.is_empty();
     if closed {
-        crate::rc::insert_closed(program, profile)
+        match attachment {
+            Some((origins, source_header, attachment)) => {
+                let program = crate::rc::insert_closed_with_projection(
+                    program, profile, origins.projection_mut())?;
+                attachment.after_count(CountedProgramView {
+                    program: &program, profile, origins, boundary: None, source_header, emit_modules: &opts.emit_modules,
+                })?;
+                Ok(program)
+            }
+            None => crate::rc::insert_closed(program, profile),
+        }
     } else {
         let sources: Vec<PathBuf> = opts.package_objects.iter().chain(&opts.lent_objects).cloned().collect();
         let imported = package_lent_modes(&sources)?;
         check_lent_imports(&opts.package_objects, &imported)?;
         let boundary = crate::rc::Boundary { modules, imported: &imported, closed: false };
-        crate::rc::insert_open(program, profile, &boundary)
+        match attachment {
+            Some((origins, source_header, attachment)) => {
+                let program = crate::rc::insert_open_with_projection(
+                    program, profile, &boundary, origins.projection_mut())?;
+                attachment.after_count(CountedProgramView {
+                    program: &program, profile, origins, boundary: Some(&boundary), source_header, emit_modules: &opts.emit_modules,
+                })?;
+                Ok(program)
+            }
+            None => crate::rc::insert_open(program, profile, &boundary),
+        }
     }
 }
 
@@ -5917,6 +6260,38 @@ pub fn driver_with_profile_opts(
     profile: &crate::core::TargetProfile,
     opts: &DriverOptions,
 ) -> Result<i32> {
+    driver_with_profile_opts_impl(mode, stage_mode, path, out, profile, opts, None)
+}
+
+/// Run the ordinary production pipeline once, observing its actual counted
+/// program before later coalescing and stack allocation. No CLI flag or second
+/// compiler pipeline is introduced.
+#[allow(clippy::too_many_arguments)]
+pub fn driver_with_profile_opts_and_proof(
+    mode: Mode,
+    stage_mode: StageMode,
+    path: &Path,
+    out: Option<&Path>,
+    profile: &crate::core::TargetProfile,
+    opts: &DriverOptions,
+    attachment: &mut dyn ProductionProofAttachment,
+) -> Result<i32> {
+    driver_with_profile_opts_impl(mode, stage_mode, path, out, profile, opts, Some(attachment))
+}
+
+#[allow(clippy::too_many_arguments)]
+fn driver_with_profile_opts_impl(
+    mode: Mode,
+    stage_mode: StageMode,
+    path: &Path,
+    out: Option<&Path>,
+    profile: &crate::core::TargetProfile,
+    opts: &DriverOptions,
+    mut proof_attachment: Option<&mut dyn ProductionProofAttachment>,
+) -> Result<i32> {
+    if proof_attachment.is_some() && mode == Mode::Check {
+        return Err(Error::plain("a production proof attachment requires the actual ownership phase"));
+    }
     let phase_trace =
         std::env::var_os("CINCH_TRACE_DRIVER_PHASES").map(|_| std::time::Instant::now());
     trace_driver_phase(phase_trace, "driver.begin");
@@ -6118,15 +6493,22 @@ pub fn driver_with_profile_opts(
         machine_trace_query: None,
     };
     trace_driver_phase(phase_trace, "check.begin");
-    let (program, ifaces, hashes, report) = check::check_program_with_interface_hashes(
-        &prelude.modules,
-        &modules,
-        &hashes,
-        &scx,
-        &adapters,
-        profile,
-        &project.module_preludes,
-    )?;
+    let (program, ifaces, hashes, report, source_header) =
+        if let Some(attachment) = proof_attachment.as_deref_mut() {
+            let (mut checked, ifaces, hashes, report) =
+                check::check_program_with_interface_hashes_source(&prelude.modules, &modules,
+                    &hashes, &scx, &adapters, profile, &project.module_preludes)?;
+            if let Some(artifact) = attachment.runtime_artifact(&checked.context())? {
+                checked = checked.with_runtime_artifact(artifact).map_err(Error::plain)?;
+            }
+            let (program, header) = checked.into_production_parts();
+            (program, ifaces, hashes, report, Some(header))
+        } else {
+            let (program, ifaces, hashes, report) =
+                check::check_program_with_interface_hashes(&prelude.modules, &modules,
+                    &hashes, &scx, &adapters, profile, &project.module_preludes)?;
+            (program, ifaces, hashes, report, None)
+        };
     if opts.model_fail_on_capped() {
         if let Some(m) = report.machines.iter().find(|m| m.capped) {
             return Err(Error::at(
@@ -6295,6 +6677,7 @@ pub fn driver_with_profile_opts(
     } else {
         None
     };
+    let mut collector_origins = None;
     let (mut program, mut opt, method_families) = if mode == Mode::Check
         && !opts.emit_interface_optimisations
         && opts.interface_optimisations.is_none()
@@ -6303,6 +6686,13 @@ pub fn driver_with_profile_opts(
         // a request to publish or consume unfoldings needs residual IR.
         (program, crate::core::OptReport::default(), Vec::new())
     } else if mode == Mode::EmitObject {
+        if proof_attachment.is_some() {
+            let (program, report, families, origins) =
+                crate::specialize::optimize_object_with_foreign_and_origins(
+                    &program, profile, &opts.object_roots, &foreign, &opts.simplifier())?;
+            collector_origins = Some(origins);
+            (program, report, families)
+        } else {
         crate::specialize::optimize_object_with_foreign(
             &program,
             profile,
@@ -6310,7 +6700,11 @@ pub fn driver_with_profile_opts(
             &foreign,
             &opts.simplifier(),
         )?
+        }
     } else if !foreign.is_empty() {
+        if proof_attachment.is_some() {
+            return Err(Error::plain("production proof provenance for interface-specialized units is unavailable"));
+        }
         // The split above already specialized and removed the external
         // units, so this step is the simplifier only.
         let mut opt = crate::core::OptReport::default();
@@ -6322,19 +6716,53 @@ pub fn driver_with_profile_opts(
         );
         (program, opt, Vec::new())
     } else {
+        if proof_attachment.is_some() {
+            let (program, report, origins) =
+                crate::specialize::optimize_with_foreign_and_origins(
+                    &program, profile, &foreign, &opts.simplifier())?;
+            collector_origins = Some(origins);
+            (program, report, Vec::new())
+        } else {
         let (program, opt) =
             crate::specialize::optimize_with_foreign(&program, profile, &foreign, &opts.simplifier())?;
         (program, opt, Vec::new())
+        }
     };
     trace_driver_phase(phase_trace, "optimization.end");
     // Core-IR forward-mode (JVP) and reverse-mode (VJP) automatic differentiation
     // (`seed/src/ad.rs`). Runs before Typed Array IR optimization so differentiated
     // array programs participate in fusion, scheduling, and storage planning.
-    crate::ad::lower_program(&mut program)?;
+    let ad_lowered = crate::ad::lower_program_observed(&mut program)?;
+    if ad_lowered {
+        if let Some(origins) = collector_origins.as_mut() {
+            // AD's wrapper/beta rewrites are interprocedural. Existing formal
+            // identities stay fixed, but no surviving body-local ID is an
+            // origin witness. Generated units have no checked input mapping.
+            for definition in &program.fns {
+                if origins.projection().original_unit(&definition.id).is_some() {
+                    origins.projection_mut().invalidate_body_locals(
+                        &definition.id, definition.arity());
+                } else {
+                    origins.projection_mut().unavailable(definition);
+                }
+            }
+        }
+    }
     // Typed Array IR optimization, schedule planning, storage planning, and
     // compile-time GPU target diagnostics (`seed/src/array_ir.rs`).
     let array_target = opts.resolved_array_target();
     let array_report = crate::array_ir::optimize_program(&mut program, array_target)?;
+    if let Some(origins) = collector_origins.as_mut() {
+        // These are the array producer's actual fusion records, not a body
+        // diff or a name-based inference that an unchanged ID preserved locals.
+        for fusion in &array_report.fusions {
+            let identity = crate::core::GlobalId(fusion.unit.clone());
+            let definition = program.fns.iter().find(|definition| definition.id == identity)
+                .ok_or_else(|| Error::plain("array fusion report lost its actual rewritten unit"))?;
+            origins.projection_mut().invalidate_body_locals(&identity, definition.arity());
+        }
+        origins.projection_mut().retain_program(&program);
+    }
     if let Some(ref report_path) = opts.array_report_out {
         let _ = std::fs::write(report_path, array_report.format_json());
     }
@@ -6496,7 +6924,16 @@ pub fn driver_with_profile_opts(
     // a link against package objects keeps every parameter owned.
     // Open objects and libraries infer modes too, keeping an owned public
     // symbol over each lent worker (`insert_open`, `package_lent_modes`).
-    let program = count_program(program, profile, opts, mode, &emit_modules)?;
+    let program = if let Some(attachment) = proof_attachment {
+        let origins = collector_origins.as_mut()
+            .ok_or_else(|| Error::plain("the actual collector did not produce proof provenance"))?;
+        let header = source_header.as_ref()
+            .ok_or_else(|| Error::plain("the ordinary check did not retain its original source header"))?;
+        count_program_impl(program, profile, opts, mode, &emit_modules,
+            Some((origins, header, attachment)))?
+    } else {
+        count_program(program, profile, opts, mode, &emit_modules)?
+    };
     // Coalescing comes after counting and after the reuse insertion inside
     // it, which reads the dups where counting put them (Lean's order:
     // `expandResetReuse` then `coalesceRC`, `CoalesceRC.lean`). It moves

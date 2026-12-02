@@ -1,0 +1,57 @@
+-- | Auto-generated Kafka wire protocol module: LeaderAndIsrRequest.
+-- API key: 4 | Valid versions: none | Flexible versions: none
+module Kafka.Protocol.Generated.LeaderAndIsrRequest where
+
+  import Data.Bool
+  import Data.Bytes
+  import Data.BytesBuilder
+  import Data.Core
+  import Data.List
+  import Data.Machine
+  import Data.Option
+  import Data.Result
+  import Data.String
+  import Data.Uuid
+  import Kafka.Protocol.Primitives
+  import Kafka.Protocol.Wire
+  import Kafka.Protocol.Wire.Primitives
+  import Kafka.Protocol.Message
+
+  export LeaderAndIsrRequest, default-leader-and-isr-request, put-leader-and-isr-request, get-leader-and-isr-request, encode-leader-and-isr-request, decode-leader-and-isr-request
+  export leader-and-isr-request-meta, leader-and-isr-request-min-version, leader-and-isr-request-max-version
+
+  data LeaderAndIsrRequest where
+    LeaderAndIsrRequest :: LeaderAndIsrRequest
+
+  default-leader-and-isr-request :: LeaderAndIsrRequest
+  default-leader-and-isr-request = LeaderAndIsrRequest
+
+  put-leader-and-isr-request :: I16 -> BytesBuilder %1 -> LeaderAndIsrRequest -> BytesBuilder
+  put-leader-and-isr-request ver bb0 msg =
+    bb0
+
+  get-leader-and-isr-request :: I16 -> Bytes -> I64 -> I64 -> Result WireError (LeaderAndIsrRequest, I64)
+  get-leader-and-isr-request ver buf p0 end =
+    Ok (LeaderAndIsrRequest, p0)
+
+  leader-and-isr-request-min-version :: I16
+  leader-and-isr-request-min-version = -1
+
+  leader-and-isr-request-max-version :: I16
+  leader-and-isr-request-max-version = -1
+
+  leader-and-isr-request-meta :: MessageMeta
+  leader-and-isr-request-meta = MessageMeta { api-key = 4, min-version = -1, max-version = -1, flexible-version = None }
+
+  encode-leader-and-isr-request :: I16 -> LeaderAndIsrRequest -> Result WireError Bytes
+  encode-leader-and-isr-request ver _ = Err (WireUnsupportedVersion "LeaderAndIsrRequest" ver)
+
+  decode-leader-and-isr-request :: I16 -> Bytes -> Result WireError LeaderAndIsrRequest
+  decode-leader-and-isr-request ver _ = Err (WireUnsupportedVersion "LeaderAndIsrRequest" ver)
+
+  implicit instance KafkaMessage_LeaderAndIsrRequest :: KafkaMessage LeaderAndIsrRequest where
+    message-meta _ = leader-and-isr-request-meta
+
+  implicit instance WireCodec_LeaderAndIsrRequest :: WireCodec LeaderAndIsrRequest where
+    wire-encode ver msg = encode-leader-and-isr-request ver msg
+    wire-decode ver buf = decode-leader-and-isr-request ver buf

@@ -1,0 +1,109 @@
+-- | Auto-generated Kafka wire protocol module: DeleteTopicsRequest.
+-- API key: 20 | Valid versions: 1-6 | Flexible versions: 4+
+module Kafka.Protocol.Generated.DeleteTopicsRequest where
+
+  import Data.Bool
+  import Data.Bytes
+  import Data.BytesBuilder
+  import Data.Core
+  import Data.List
+  import Data.Machine
+  import Data.Option
+  import Data.Result
+  import Data.String
+  import Data.Uuid
+  import Kafka.Protocol.Primitives
+  import Kafka.Protocol.Wire
+  import Kafka.Protocol.Wire.Primitives
+  import Kafka.Protocol.Message
+
+  export DeleteTopicState, default-delete-topic-state, put-delete-topic-state, get-delete-topic-state, DeleteTopicsRequest, default-delete-topics-request
+  export put-delete-topics-request, get-delete-topics-request, encode-delete-topics-request, decode-delete-topics-request, delete-topics-request-meta, delete-topics-request-min-version
+  export delete-topics-request-max-version
+
+  record DeleteTopicState where
+    name :: KafkaString
+    topic-id :: KafkaUuid
+
+  default-delete-topic-state :: DeleteTopicState
+  default-delete-topic-state = DeleteTopicState { name = null-kafka-string, topic-id = null-uuid }
+
+  put-delete-topic-state :: I16 -> BytesBuilder %1 -> DeleteTopicState -> BytesBuilder
+  put-delete-topic-state ver bb0 msg =
+    let bb1 = if ge-i16 ver 6 then (put-versioned-string ver 4) bb0 msg.name else bb0 in
+    let bb2 = if ge-i16 ver 6 then put-kafka-uuid bb1 msg.topic-id else bb1 in
+    if ge-i16 ver 4 then put-empty-tagged-fields bb2 else bb2
+
+  get-delete-topic-state :: I16 -> Bytes -> I64 -> I64 -> Result WireError (DeleteTopicState, I64)
+  get-delete-topic-state ver buf p0 end =
+    case (if ge-i16 ver 6 then get-versioned-string ver 4 buf p0 end else Ok (null-kafka-string, p0)) of
+      Err e -> Err e
+      Ok (v0, p1) ->
+        case (if ge-i16 ver 6 then get-kafka-uuid buf p1 end else Ok (null-uuid, p1)) of
+          Err e -> Err e
+          Ok (v1, p2) ->
+            case (if ge-i16 ver 4 then skip-tagged-fields buf p2 end else Ok p2) of
+              Err e -> Err e
+              Ok p-tags ->
+                Ok (DeleteTopicState { name = v0, topic-id = v1 }, p-tags)
+
+  record DeleteTopicsRequest where
+    topics :: KafkaArray DeleteTopicState
+    topic-names :: KafkaArray KafkaString
+    timeout-ms :: I32
+
+  default-delete-topics-request :: DeleteTopicsRequest
+  default-delete-topics-request = DeleteTopicsRequest { topics = empty-kafka-array, topic-names = empty-kafka-array, timeout-ms = 0 }
+
+  put-delete-topics-request :: I16 -> BytesBuilder %1 -> DeleteTopicsRequest -> BytesBuilder
+  put-delete-topics-request ver bb0 msg =
+    let bb1 = if ge-i16 ver 6 then (put-versioned-array ver 4 (put-delete-topic-state ver)) bb0 msg.topics else bb0 in
+    let bb2 = if le-i16 ver 5 then (put-versioned-array ver 4 (put-versioned-string ver 4)) bb1 msg.topic-names else bb1 in
+    let bb3 = put-i32-be bb2 msg.timeout-ms in
+    if ge-i16 ver 4 then put-empty-tagged-fields bb3 else bb3
+
+  get-delete-topics-request :: I16 -> Bytes -> I64 -> I64 -> Result WireError (DeleteTopicsRequest, I64)
+  get-delete-topics-request ver buf p0 end =
+    case (if ge-i16 ver 6 then get-versioned-array ver 4 (get-delete-topic-state ver) buf p0 end else Ok (empty-kafka-array, p0)) of
+      Err e -> Err e
+      Ok (v0, p1) ->
+        case (if le-i16 ver 5 then get-versioned-array ver 4 (get-versioned-string ver 4) buf p1 end else Ok (empty-kafka-array, p1)) of
+          Err e -> Err e
+          Ok (v1, p2) ->
+            case get-i32-be buf p2 end of
+              Err e -> Err e
+              Ok (v2, p3) ->
+                case (if ge-i16 ver 4 then skip-tagged-fields buf p3 end else Ok p3) of
+                  Err e -> Err e
+                  Ok p-tags ->
+                    Ok (DeleteTopicsRequest { topics = v0, topic-names = v1, timeout-ms = v2 }, p-tags)
+
+  delete-topics-request-min-version :: I16
+  delete-topics-request-min-version = 1
+
+  delete-topics-request-max-version :: I16
+  delete-topics-request-max-version = 6
+
+  delete-topics-request-meta :: MessageMeta
+  delete-topics-request-meta = MessageMeta { api-key = 20, min-version = 1, max-version = 6, flexible-version = Some 4 }
+
+  encode-delete-topics-request :: I16 -> DeleteTopicsRequest -> Result WireError Bytes
+  encode-delete-topics-request ver msg =
+    if ge-i16 ver 1 && le-i16 ver 6 then
+      Ok (run-wire-put-with (put-delete-topics-request ver) msg)
+    else
+      Err (WireUnsupportedVersion "DeleteTopicsRequest" ver)
+
+  decode-delete-topics-request :: I16 -> Bytes -> Result WireError DeleteTopicsRequest
+  decode-delete-topics-request ver buf =
+    if ge-i16 ver 1 && le-i16 ver 6 then
+      run-wire-get (get-delete-topics-request ver) buf
+    else
+      Err (WireUnsupportedVersion "DeleteTopicsRequest" ver)
+
+  implicit instance KafkaMessage_DeleteTopicsRequest :: KafkaMessage DeleteTopicsRequest where
+    message-meta _ = delete-topics-request-meta
+
+  implicit instance WireCodec_DeleteTopicsRequest :: WireCodec DeleteTopicsRequest where
+    wire-encode ver msg = encode-delete-topics-request ver msg
+    wire-decode ver buf = decode-delete-topics-request ver buf

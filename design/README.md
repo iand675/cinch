@@ -28,6 +28,7 @@ Architecture and design documents for the Cinch language, compilers (`seed/` and
 
 ### Safety, verification & ecosystem
 - [**Safety, no-faults & verification**](safety-and-verification.md) — Bulletproof/no-faults execution model, resource exhaustion boundaries, compile-time safety assertions (JPL profile), verified primitives, and formal verification roadmap.
+- [**Negative testing, property testing & mutation testing**](testing-and-mutation.md) — Compile-time `#[compile_fail]`, automatic vacuity checks, `Effect.Test.Property` (`Sample` / `MutateValue` / algebraic laws), Core-level `cinch mutate`, and language-level pure-Cinch `#[mutator]` plugins.
 - [**Package management & registry**](package-management.md) — Content-addressed release identity (`package_id`), checked interface compatibility, lockfiles, base-library package split, official packages, registry protocol, and SLSA provenance.
 - [**Standard library architecture**](stdlib-architecture.md) — Arrays, mutable containers, datetime, JSON representation, and Go standard-library parity tracking (`stdlib-surface.json`).
 - [**Roadmap & open decisions**](roadmap.md) — Active engineering priorities and unsettled design questions.

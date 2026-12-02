@@ -263,6 +263,9 @@ pub fn options_request(mode: Mode, opts: &DriverOptions) -> Result<Request, Stri
 }
 
 pub fn configured() -> Result<Option<Frontend>, String> {
+    if std::env::var_os("CINCH_TEST_RELEASE_SEED").is_some() {
+        return Err("release seed selection requires the project driver; refusing an in-process or staged fallback".into());
+    }
     match (std::env::var_os("CINCH_TEST_COMPILER"), std::env::var_os("CINCH_TEST_INTERFACES")) {
         (None, None) => Ok(None),
         (Some(compiler), Some(interfaces)) if !compiler.is_empty() && !interfaces.is_empty() =>
@@ -271,11 +274,12 @@ pub fn configured() -> Result<Option<Frontend>, String> {
     }
 }
 
-fn validate_interfaces(path: &Path) -> Result<(), String> {
+fn validate_interfaces(path: &Path) -> Result<BTreeSet<String>, String> {
     let bytes = std::fs::read(path).map_err(|e| format!("read external interfaces: {e}"))?;
     if bytes.starts_with(b"CINCHPK4") {
         let names = packed_interface_names(&bytes).ok_or("invalid external packed interface directory")?;
-        return validate_base_module_names(names);
+        validate_base_module_names(names.iter().copied())?;
+        return Ok(names.into_iter().map(str::to_owned).collect());
     }
     let text = std::str::from_utf8(&bytes).map_err(|e| format!("external interface manifest: {e}"))?;
     let doc = parse_json(text).map_err(|e| format!("external interface manifest: {e}"))?;
@@ -291,7 +295,8 @@ fn validate_interfaces(path: &Path) -> Result<(), String> {
         }
         names.push(fields[0].as_str().unwrap());
     }
-    validate_base_module_names(names)
+    validate_base_module_names(names.iter().copied())?;
+    Ok(names.into_iter().map(str::to_owned).collect())
 }
 
 // The test wrapper only restricts which modules may be supplied. The selected
@@ -502,10 +507,62 @@ fn target_inputs(request: &Request, frontend: &Frontend) -> Result<Option<(PathB
     Ok(Some((path("interfaces")?, path("objects")?)))
 }
 
+fn resolve_prelude_sources(
+    project_files: &[PathBuf],
+    iface_modules: &BTreeSet<String>,
+    profile: &TargetProfile,
+) -> Result<Vec<(String, String)>, String> {
+    let prelude_root = std::env::var_os("CINCH_TEST_SOURCE_ROOT")
+        .map(|r| PathBuf::from(r).join("prelude"))
+        .filter(|p| p.is_dir())
+        .unwrap_or_else(|| PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("prelude"));
+    if !prelude_root.is_dir() {
+        return Ok(Vec::new());
+    }
+    let mut provided: BTreeSet<String> = iface_modules.clone();
+    let mut queue: Vec<String> = Vec::new();
+    for path in project_files {
+        let text = std::fs::read_to_string(path).map_err(|e| e.to_string())?;
+        if let Ok(header) = cinch::driver::scan_file_for(&text, &path.display().to_string(), profile) {
+            for (mname, imports) in header.modules {
+                provided.insert(mname);
+                for (imp, _) in imports {
+                    queue.push(imp);
+                }
+            }
+        }
+    }
+    let mut seen: BTreeSet<String> = BTreeSet::new();
+    let mut collected: Vec<(String, String)> = Vec::new();
+    while let Some(wanted) = queue.pop() {
+        if provided.contains(&wanted) || !seen.insert(wanted.clone()) {
+            continue;
+        }
+        let rel = format!("{}.cinch", wanted.replace('.', "/"));
+        let candidate = prelude_root.join(&rel);
+        if !candidate.is_file() {
+            continue;
+        }
+        let text = std::fs::read_to_string(&candidate).map_err(|e| format!("{}: {e}", candidate.display()))?;
+        if let Ok(header) = cinch::driver::scan_file_for(&text, &candidate.display().to_string(), profile) {
+            for (_, imports) in header.modules {
+                for (imp, _) in imports {
+                    if !provided.contains(&imp) && !seen.contains(&imp) {
+                        queue.push(imp);
+                    }
+                }
+            }
+        }
+        collected.push((format!("prelude/{rel}"), text));
+    }
+    collected.sort_by(|a, b| a.0.cmp(&b.0));
+    Ok(collected)
+}
+
 fn drive_request(frontend: &Frontend, mode: Mode, dir: &Path, entry: &str, out: Option<PathBuf>, objects: Option<PathBuf>, request: &Request) -> Result<i32, String> {
     let compiler = frontend.compiler.canonicalize().map_err(|e| format!("selected compiler (no Native fallback): {e}"))?;
     let interfaces = frontend.interfaces.canonicalize().map_err(|e| format!("selected interfaces: {e}"))?;
-    validate_interfaces(&interfaces)?;
+    let iface_modules = validate_interfaces(&interfaces)?;
     let dir = dir.canonicalize().map_err(|e| e.to_string())?;
     let entry = dir.join(entry).canonicalize().map_err(|e| format!("external test entry: {e}"))?;
     if !entry.starts_with(&dir) { return Err("external test entry leaves its project".into()) }
@@ -517,11 +574,16 @@ fn drive_request(frontend: &Frontend, mode: Mode, dir: &Path, entry: &str, out: 
         None => implemented_profile(triple)?,
     };
     let files = reachable_sources(&files, &entry, &profile);
+    let prelude_files = resolve_prelude_sources(&files, &iface_modules, &profile)?;
     let invocation_id = next_invocation_id();
     let work = dir.join(".cinch-self-tests").join(&invocation_id);
     std::fs::create_dir_all(&work).map_err(|e| e.to_string())?;
     let mut bundle = String::new();
     let mut inputs = Vec::new();
+    for (relative, text) in prelude_files {
+        bundle.push_str(&format!("-- source: {}\n{}\n\n", relative.escape_default(), text));
+        inputs.push(Json::obj(vec![("path", Json::Str(relative)), ("hash", Json::Str(cinch::interface::content_hash(&text)))]));
+    }
     for file in files {
         let relative = file.strip_prefix(&dir).unwrap().to_string_lossy().into_owned();
         let text = std::fs::read_to_string(&file).map_err(|e| e.to_string())?;

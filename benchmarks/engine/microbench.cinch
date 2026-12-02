@@ -754,7 +754,7 @@ module Main where
       emit-op-metric "qpack_zero_hol" 200000 (saturating-sub t1 t0) allocs atomic-rcs sum
 
   -- =========================================================================
-  -- 13. tls_aes128_gcm_inplace: 20,000 x 16 KiB record seal + open (GB/s)
+  -- 13. tls_aes128_gcm_inplace: 2,000 x 16 KiB record seal + open (GB/s)
   -- =========================================================================
 
   #[no-alloc]

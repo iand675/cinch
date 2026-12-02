@@ -1,0 +1,163 @@
+-- | Shared domain types for Kafka brokers, topics, partitions, records,
+-- offsets, ACLs, configs, and quotas.
+module Kafka.Common where
+
+  import Data.Bool
+  import Data.Bytes
+  import Data.Core
+  import Data.List
+  import Data.Machine
+  import Data.Option
+  import Data.String
+  import Relation.Eq
+  import Kafka.Protocol.RecordBatch
+
+  export BrokerAddress, BrokerNode, TopicPartition, topic-partition-eq
+  export Acks, AcksNone, AcksLeader, AcksAll, acks-to-i16
+  export IsolationLevel, ReadUncommitted, ReadCommitted, isolation-to-i8
+  export OffsetReset, OffsetEarliest, OffsetLatest, OffsetNone
+  export OffsetSpec, OffsetSpecEarliest, OffsetSpecLatest, OffsetSpecTimestamp, offset-spec-timestamp
+  export RecordMetadata, ConsumerRecord
+  export ResourceType, ResourceTopic, ResourceGroup, ResourceCluster, ResourceTransactionalId, resource-type-to-i8
+  export AclOperation, AclOpAll, AclOpRead, AclOpWrite, AclOpCreate, AclOpDelete, AclOpAlter, AclOpDescribe, acl-op-to-i8
+  export AclPermission, AclAllow, AclDeny, acl-perm-to-i8
+  export AclBinding, ConfigEntry, QuotaEntity, list-append
+
+  record BrokerAddress where
+    host :: String
+    port :: I32
+
+  record BrokerNode where
+    node-id :: I32
+    host :: String
+    port :: I32
+    rack :: Option String
+
+  record TopicPartition where
+    topic :: String
+    partition :: I32
+
+  topic-partition-eq :: TopicPartition -> TopicPartition -> Bool
+  topic-partition-eq a b =
+    eq-i64 (string-compare a.topic b.topic) 0 && eq-i32 a.partition b.partition
+
+  implicit instance Eq_TopicPartition :: Eq TopicPartition where
+    (==) a b = topic-partition-eq a b
+    (/=) a b = not (topic-partition-eq a b)
+
+  data Acks where
+    AcksNone :: Acks
+    AcksLeader :: Acks
+    AcksAll :: Acks
+
+  acks-to-i16 :: Acks -> I16
+  acks-to-i16 a = case a of
+    AcksNone -> 0
+    AcksLeader -> 1
+    AcksAll -> -1
+
+  data IsolationLevel where
+    ReadUncommitted :: IsolationLevel
+    ReadCommitted :: IsolationLevel
+
+  isolation-to-i8 :: IsolationLevel -> I8
+  isolation-to-i8 iso = case iso of
+    ReadUncommitted -> 0
+    ReadCommitted -> 1
+
+  data OffsetReset where
+    OffsetEarliest :: OffsetReset
+    OffsetLatest :: OffsetReset
+    OffsetNone :: OffsetReset
+
+  data OffsetSpec where
+    OffsetSpecEarliest :: OffsetSpec
+    OffsetSpecLatest :: OffsetSpec
+    OffsetSpecTimestamp :: I64 -> OffsetSpec
+
+  offset-spec-timestamp :: OffsetSpec -> I64
+  offset-spec-timestamp s = case s of
+    OffsetSpecEarliest -> -2
+    OffsetSpecLatest -> -1
+    OffsetSpecTimestamp ts -> ts
+
+  -- | Confirmation metadata returned after a record is acknowledged by the broker.
+  record RecordMetadata where
+    topic :: String
+    partition :: I32
+    offset :: I64
+    timestamp :: I64
+    serialized-key-size :: I32
+    serialized-value-size :: I32
+
+  -- | A single consumed record delivered to the caller by `Consumer.poll`.
+  record ConsumerRecord where
+    topic :: String
+    partition :: I32
+    offset :: I64
+    timestamp :: I64
+    key :: Option Bytes
+    val :: Option Bytes
+    headers :: List RecordHeader
+
+  data ResourceType where
+    ResourceTopic :: ResourceType
+    ResourceGroup :: ResourceType
+    ResourceCluster :: ResourceType
+    ResourceTransactionalId :: ResourceType
+
+  resource-type-to-i8 :: ResourceType -> I8
+  resource-type-to-i8 r = case r of
+    ResourceTopic -> 2
+    ResourceGroup -> 3
+    ResourceCluster -> 4
+    ResourceTransactionalId -> 5
+
+  data AclOperation where
+    AclOpAll :: AclOperation
+    AclOpRead :: AclOperation
+    AclOpWrite :: AclOperation
+    AclOpCreate :: AclOperation
+    AclOpDelete :: AclOperation
+    AclOpAlter :: AclOperation
+    AclOpDescribe :: AclOperation
+
+  acl-op-to-i8 :: AclOperation -> I8
+  acl-op-to-i8 op = case op of
+    AclOpAll -> 2
+    AclOpRead -> 3
+    AclOpWrite -> 4
+    AclOpCreate -> 5
+    AclOpDelete -> 6
+    AclOpAlter -> 7
+    AclOpDescribe -> 8
+
+  data AclPermission where
+    AclAllow :: AclPermission
+    AclDeny :: AclPermission
+
+  acl-perm-to-i8 :: AclPermission -> I8
+  acl-perm-to-i8 p = case p of
+    AclDeny -> 2
+    AclAllow -> 3
+
+  record AclBinding where
+    resource-type :: ResourceType
+    resource-name :: String
+    principal :: String
+    host :: String
+    operation :: AclOperation
+    permission :: AclPermission
+
+  record ConfigEntry where
+    name :: String
+    val :: Option String
+
+  record QuotaEntity where
+    entity-type :: String
+    entity-name :: Option String
+
+  list-append :: forall a. List a -> List a -> List a
+  list-append xs ys = case xs of
+    Nil -> ys
+    Cons x rest -> Cons x (list-append rest ys)

@@ -567,6 +567,13 @@ fn class_law_syntax_valid(value: &JsonValue) -> bool {
             !binders.is_empty() && binders.iter().all(|binder| matches!(binder, JsonValue::Arr(parts)
                 if matches!(parts.as_slice(), [JsonValue::Str(name), JsonValue::Bool(_), JsonValue::Null | JsonValue::Arr(_)] if !name.is_empty())))
                 && class_law_syntax_valid(body),
+        [JsonValue::Str(tag), JsonValue::Arr(bounds), body] if tag == "LawUsing" => {
+            let mut names = std::collections::BTreeSet::new();
+            !bounds.is_empty() && bounds.iter().all(|bound| matches!(bound, JsonValue::Arr(parts)
+                if matches!(parts.as_slice(), [JsonValue::Str(name), JsonValue::Arr(_)]
+                    if name.is_empty() || names.insert(name))))
+                && class_law_syntax_valid(body)
+        }
         [JsonValue::Str(tag), JsonValue::Null | JsonValue::Str(_), JsonValue::Arr(_), body] if tag == "LawArrow" =>
             class_law_syntax_valid(body),
         [JsonValue::Str(tag), JsonValue::Arr(_), JsonValue::Arr(_)] if tag == "LawEquation" => true,
@@ -1620,6 +1627,14 @@ impl Iface {
                 result,
                 deallocator: field_str(o, "deallocator")?,
             });
+            let descriptor = foreign.last().unwrap();
+            if descriptor.external == "cinch.compiler.core-value"
+                && (get("module")?.as_str()? != "Effect.Test.Mutate"
+                    || descriptor.symbol != "core-value" || descriptor.kind != "intrinsic"
+                    || descriptor.abi != "ccall" || !descriptor.effects.is_empty() || !descriptor.params.is_empty())
+            {
+                return Err(ParseError("core-value intrinsic has an invalid defining descriptor".into()));
+            }
         }
         let assumptions_obj = get("assumptions")?.as_object()?;
         let as_get = |k: &str| -> Result<&JsonValue, ParseError> {
@@ -1729,10 +1744,13 @@ impl Iface {
             }
         }
         let mut extra = BTreeMap::new();
-        for key in ["type_families", "data_families", "promoted_ctors", "data_param_kinds", "promoted_fns"] {
+        for key in ["type_families", "data_families", "promoted_ctors", "data_param_kinds", "promoted_fns", "native_module"] {
             if let Some(v) = exports_obj.get(key) {
                 extra.insert(key.to_string(), v.clone());
             }
+        }
+        if let Some(table) = extra.get("native_module") {
+            validate_native_module(table, get("module")?.as_str()?, get("source_hash")?.as_str()?, &values)?;
         }
         Ok(Iface {
             schema: schema as u32,
@@ -2279,6 +2297,56 @@ fn resolved_scheme_json(scheme: Option<&ResolvedScheme>, bodies: &mut BodyDocume
     ])
 }
 
+/// Shared by both native module codecs. Schemes keep the same occurrence-
+/// resolved nominal and measure contracts as ordinary public exports.
+pub(crate) fn native_resolved_json(scheme: &ResolvedScheme) -> JsonValue {
+    resolved_scheme_json(Some(scheme), &mut BodyDocuments::canonical())
+}
+
+pub(crate) fn native_resolved_from_json(value: &JsonValue) -> Result<ResolvedScheme, ParseError> {
+    field_resolved_scheme(&BTreeMap::from([("resolved".into(), value.clone())]))?
+        .ok_or_else(|| ParseError("native binding needs a resolved scheme".into()))
+}
+
+fn validate_native_module(
+    value: &JsonValue, module: &str, source_hash: &str, exports: &[ValueExport],
+) -> Result<(), ParseError> {
+    let table = value.as_object()?;
+    if table.len() != 6 || table.keys().any(|key| !matches!(key.as_str(),
+        "schema" | "module" | "source_hash" | "declarations" | "bindings" | "unsupported"))
+        || field_num(table, "schema")? != 1
+        || field_str(table, "module")? != module
+        || field_str(table, "source_hash")? != source_hash
+    {
+        return Err(ParseError("native module envelope disagrees with its defining interface".into()));
+    }
+    let prefix = format!("{module}.");
+    let owned = |identity: &str| identity.starts_with(&prefix) && identity.len() > prefix.len();
+    let mut names = BTreeSet::new();
+    for binding in table.get("bindings").ok_or_else(|| ParseError("native bindings".into()))?.as_array()? {
+        let row = binding.as_object()?;
+        let identity = field_str(row, "identity")?;
+        if row.len() != 3 || row.keys().any(|key| !matches!(key.as_str(), "identity" | "resolved" | "mutator"))
+            || !owned(&identity) || !names.insert(identity.clone())
+        {
+            return Err(ParseError("invalid or duplicate native binding identity".into()));
+        }
+        row.get("mutator").ok_or_else(|| ParseError("native mutator marker".into()))?.as_bool()?;
+        let resolved = native_resolved_from_json(row.get("resolved").ok_or_else(|| ParseError("native resolved scheme".into()))?)?;
+        for public in exports.iter().filter(|public| public.symbol == identity) {
+            if public.resolved.as_ref() != Some(&resolved) {
+                return Err(ParseError("native body and public resolved scheme disagree".into()));
+            }
+        }
+    }
+    for identity in field_list(table, "unsupported")? {
+        if !owned(&identity) || !names.insert(identity) {
+            return Err(ParseError("native unsupported identities must be defining and disjoint".into()));
+        }
+    }
+    crate::native_wire::validate_native_module(value, module, source_hash).map_err(ParseError)
+}
+
 /// Validate complete private constructor coverage without treating fields as callable declarations.
 fn field_constructor_usage(
     row: &BTreeMap<String, JsonValue>, owner: &str, kind: &str, constructors: &Option<Vec<String>>,
@@ -2689,6 +2757,124 @@ impl<'a> JsonParser<'a> {
                 _ => return Err(ParseError(format!("expected , or }} at byte {}", self.i))),
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod native_module_tests {
+    use super::*;
+
+    fn node(tag: &str, arguments: Vec<JsonValue>) -> JsonValue {
+        JsonValue::Arr(std::iter::once(tag.into()).chain(arguments).collect())
+    }
+
+    fn fixture() -> Iface {
+        let mut iface = Iface::new("NativeWire", content_hash("checked native module"));
+        let resolved = ResolvedScheme { scheme: "Int".into(), nominals: Vec::new(), measures: Vec::new() };
+        iface.exports.values.push(ValueExport {
+            name: "answer".into(), symbol: "NativeWire.answer".into(), scheme: "Int".into(),
+            resolved: Some(resolved.clone()), arity: 0, total_body: None, keyed_ordering: None, kernel: None,
+        });
+        let function = interface_global("NativeWire.answer");
+        let secret = interface_global("NativeWire.Secret");
+        let declarations = JsonValue::Arr(vec![
+            node("DSig", vec![function.clone().into(), node("TName", vec!["Int".into()])]),
+            node("DFun", vec![function.into(), JsonValue::Arr(vec![
+                JsonValue::Arr(vec![JsonValue::Arr(Vec::new()), node("ELitInt", vec!["7".into()])]),
+            ])]),
+            node("DData", vec![secret.clone().into(), JsonValue::Arr(Vec::new()), JsonValue::Arr(vec![
+                JsonValue::Arr(vec![interface_global("NativeWire.MkSecret").into(), node("TName", vec![secret.into()])]),
+            ])]),
+        ]);
+        iface.exports.extra.insert("native_module".into(), JsonValue::obj([
+            ("schema", 1u64.into()),
+            ("module", iface.module.as_str().into()),
+            ("source_hash", iface.source_hash.as_str().into()),
+            ("declarations", declarations),
+            ("bindings", JsonValue::Arr(vec![JsonValue::obj([
+                ("identity", "NativeWire.answer".into()),
+                ("resolved", native_resolved_json(&resolved)),
+                ("mutator", false.into()),
+            ])])),
+            ("unsupported", JsonValue::Arr(Vec::new())),
+        ]));
+        iface
+    }
+
+    fn table(iface: &mut Iface) -> &mut BTreeMap<String, JsonValue> {
+        match iface.exports.extra.get_mut("native_module").unwrap() {
+            JsonValue::Obj(table) => table,
+            _ => unreachable!(),
+        }
+    }
+
+    #[test]
+    fn native_module_roundtrip_preserves_private_declarations_without_public_names() {
+        let original = fixture();
+        let restored = Iface::from_json(&original.to_json()).unwrap();
+        assert_eq!(restored.exports.extra, original.exports.extra);
+        assert_eq!(restored.iface_hash(), original.iface_hash());
+        assert!(restored.exports.types.is_empty());
+        assert_eq!(restored.exports.values.iter().map(|row| row.name.as_str()).collect::<Vec<_>>(), ["answer"]);
+    }
+
+    #[test]
+    fn native_body_changes_invalidate_the_admitted_dependency_identity() {
+        let original = fixture();
+        let mut importer = Iface::new("Consumer", "source");
+        importer.imports.push(IfaceRef { module: original.module.clone(), iface_hash: original.iface_hash() });
+        let mut changed = original.clone();
+        let JsonValue::Arr(declarations) = table(&mut changed).get_mut("declarations").unwrap() else { unreachable!() };
+        declarations[1] = node("DFun", vec![interface_global("NativeWire.answer").into(), JsonValue::Arr(vec![
+            JsonValue::Arr(vec![JsonValue::Arr(Vec::new()), node("ELitInt", vec!["8".into()])]),
+        ])]);
+        let changed = Iface::from_json(&changed.to_json()).unwrap();
+        assert_ne!(original.iface_hash(), changed.iface_hash());
+        assert!(verify_chain(&[importer.clone(), original]).is_ok());
+        assert!(verify_chain(&[importer, changed]).is_err());
+    }
+
+    #[test]
+    fn native_module_rejects_foreign_owner_stale_source_and_unknown_fields() {
+        for (key, value) in [
+            ("module", JsonValue::from("Forged")),
+            ("source_hash", JsonValue::from("stale")),
+            ("trusted", JsonValue::Bool(true)),
+        ] {
+            let mut iface = fixture();
+            table(&mut iface).insert(key.into(), value);
+            assert!(Iface::from_json(&iface.to_json()).is_err(), "{key}");
+        }
+    }
+
+    #[test]
+    fn native_module_rejects_missing_body_and_malformed_expression() {
+        let mut missing = fixture();
+        let JsonValue::Arr(declarations) = table(&mut missing).get_mut("declarations").unwrap() else { unreachable!() };
+        declarations.remove(1);
+        assert!(Iface::from_json(&missing.to_json()).is_err());
+        let mut malformed = fixture();
+        let JsonValue::Arr(declarations) = table(&mut malformed).get_mut("declarations").unwrap() else { unreachable!() };
+        declarations[1] = node("DFun", vec![interface_global("NativeWire.answer").into(), JsonValue::Arr(vec![
+            JsonValue::Arr(vec![JsonValue::Arr(Vec::new()), node("EIf", Vec::new())]),
+        ])]);
+        assert!(Iface::from_json(&malformed.to_json()).is_err());
+    }
+
+    #[test]
+    fn native_module_rejects_marker_only_and_public_scheme_disagreement() {
+        let mut marker = fixture();
+        let JsonValue::Arr(bindings) = table(&mut marker).get_mut("bindings").unwrap() else { unreachable!() };
+        let JsonValue::Obj(row) = &mut bindings[0] else { unreachable!() };
+        row.insert("mutator".into(), JsonValue::Bool(true));
+        assert!(Iface::from_json(&marker.to_json()).is_err());
+        let mut mismatch = fixture();
+        let JsonValue::Arr(bindings) = table(&mut mismatch).get_mut("bindings").unwrap() else { unreachable!() };
+        let JsonValue::Obj(row) = &mut bindings[0] else { unreachable!() };
+        row.insert("resolved".into(), native_resolved_json(&ResolvedScheme {
+            scheme: "Bool".into(), nominals: Vec::new(), measures: Vec::new(),
+        }));
+        assert!(Iface::from_json(&mismatch.to_json()).is_err());
     }
 }
 

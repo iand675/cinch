@@ -1,0 +1,82 @@
+-- | Auto-generated Kafka wire protocol module: RenewDelegationTokenResponse.
+-- API key: 39 | Valid versions: 1-2 | Flexible versions: 2+
+module Kafka.Protocol.Generated.RenewDelegationTokenResponse where
+
+  import Data.Bool
+  import Data.Bytes
+  import Data.BytesBuilder
+  import Data.Core
+  import Data.List
+  import Data.Machine
+  import Data.Option
+  import Data.Result
+  import Data.String
+  import Data.Uuid
+  import Kafka.Protocol.Primitives
+  import Kafka.Protocol.Wire
+  import Kafka.Protocol.Wire.Primitives
+  import Kafka.Protocol.Message
+
+  export RenewDelegationTokenResponse, default-renew-delegation-token-response, put-renew-delegation-token-response, get-renew-delegation-token-response, encode-renew-delegation-token-response, decode-renew-delegation-token-response
+  export renew-delegation-token-response-meta, renew-delegation-token-response-min-version, renew-delegation-token-response-max-version
+
+  record RenewDelegationTokenResponse where
+    error-code :: I16
+    expiry-timestamp-ms :: I64
+    throttle-time-ms :: I32
+
+  default-renew-delegation-token-response :: RenewDelegationTokenResponse
+  default-renew-delegation-token-response = RenewDelegationTokenResponse { error-code = 0, expiry-timestamp-ms = 0, throttle-time-ms = 0 }
+
+  put-renew-delegation-token-response :: I16 -> BytesBuilder %1 -> RenewDelegationTokenResponse -> BytesBuilder
+  put-renew-delegation-token-response ver bb0 msg =
+    let bb1 = put-i16-be bb0 msg.error-code in
+    let bb2 = put-i64-be bb1 msg.expiry-timestamp-ms in
+    let bb3 = put-i32-be bb2 msg.throttle-time-ms in
+    if ge-i16 ver 2 then put-empty-tagged-fields bb3 else bb3
+
+  get-renew-delegation-token-response :: I16 -> Bytes -> I64 -> I64 -> Result WireError (RenewDelegationTokenResponse, I64)
+  get-renew-delegation-token-response ver buf p0 end =
+    case get-i16-be buf p0 end of
+      Err e -> Err e
+      Ok (v0, p1) ->
+        case get-i64-be buf p1 end of
+          Err e -> Err e
+          Ok (v1, p2) ->
+            case get-i32-be buf p2 end of
+              Err e -> Err e
+              Ok (v2, p3) ->
+                case (if ge-i16 ver 2 then skip-tagged-fields buf p3 end else Ok p3) of
+                  Err e -> Err e
+                  Ok p-tags ->
+                    Ok (RenewDelegationTokenResponse { error-code = v0, expiry-timestamp-ms = v1, throttle-time-ms = v2 }, p-tags)
+
+  renew-delegation-token-response-min-version :: I16
+  renew-delegation-token-response-min-version = 1
+
+  renew-delegation-token-response-max-version :: I16
+  renew-delegation-token-response-max-version = 2
+
+  renew-delegation-token-response-meta :: MessageMeta
+  renew-delegation-token-response-meta = MessageMeta { api-key = 39, min-version = 1, max-version = 2, flexible-version = Some 2 }
+
+  encode-renew-delegation-token-response :: I16 -> RenewDelegationTokenResponse -> Result WireError Bytes
+  encode-renew-delegation-token-response ver msg =
+    if ge-i16 ver 1 && le-i16 ver 2 then
+      Ok (run-wire-put-with (put-renew-delegation-token-response ver) msg)
+    else
+      Err (WireUnsupportedVersion "RenewDelegationTokenResponse" ver)
+
+  decode-renew-delegation-token-response :: I16 -> Bytes -> Result WireError RenewDelegationTokenResponse
+  decode-renew-delegation-token-response ver buf =
+    if ge-i16 ver 1 && le-i16 ver 2 then
+      run-wire-get (get-renew-delegation-token-response ver) buf
+    else
+      Err (WireUnsupportedVersion "RenewDelegationTokenResponse" ver)
+
+  implicit instance KafkaMessage_RenewDelegationTokenResponse :: KafkaMessage RenewDelegationTokenResponse where
+    message-meta _ = renew-delegation-token-response-meta
+
+  implicit instance WireCodec_RenewDelegationTokenResponse :: WireCodec RenewDelegationTokenResponse where
+    wire-encode ver msg = encode-renew-delegation-token-response ver msg
+    wire-decode ver buf = decode-renew-delegation-token-response ver buf

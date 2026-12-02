@@ -1,0 +1,116 @@
+-- | Auto-generated Kafka wire protocol module: OffsetDeleteRequest.
+-- API key: 47 | Valid versions: 0 | Flexible versions: none
+module Kafka.Protocol.Generated.OffsetDeleteRequest where
+
+  import Data.Bool
+  import Data.Bytes
+  import Data.BytesBuilder
+  import Data.Core
+  import Data.List
+  import Data.Machine
+  import Data.Option
+  import Data.Result
+  import Data.String
+  import Data.Uuid
+  import Kafka.Protocol.Primitives
+  import Kafka.Protocol.Wire
+  import Kafka.Protocol.Wire.Primitives
+  import Kafka.Protocol.Message
+
+  export OffsetDeleteRequestPartition, default-offset-delete-request-partition, put-offset-delete-request-partition, get-offset-delete-request-partition, OffsetDeleteRequestTopic, default-offset-delete-request-topic
+  export put-offset-delete-request-topic, get-offset-delete-request-topic, OffsetDeleteRequest, default-offset-delete-request, put-offset-delete-request, get-offset-delete-request
+  export encode-offset-delete-request, decode-offset-delete-request, offset-delete-request-meta, offset-delete-request-min-version, offset-delete-request-max-version
+
+  record OffsetDeleteRequestPartition where
+    partition-index :: I32
+
+  default-offset-delete-request-partition :: OffsetDeleteRequestPartition
+  default-offset-delete-request-partition = OffsetDeleteRequestPartition { partition-index = 0 }
+
+  put-offset-delete-request-partition :: I16 -> BytesBuilder %1 -> OffsetDeleteRequestPartition -> BytesBuilder
+  put-offset-delete-request-partition ver bb0 msg =
+    let bb1 = put-i32-be bb0 msg.partition-index in
+    bb1
+
+  get-offset-delete-request-partition :: I16 -> Bytes -> I64 -> I64 -> Result WireError (OffsetDeleteRequestPartition, I64)
+  get-offset-delete-request-partition ver buf p0 end =
+    case get-i32-be buf p0 end of
+      Err e -> Err e
+      Ok (v0, p1) ->
+        Ok (OffsetDeleteRequestPartition { partition-index = v0 }, p1)
+
+  record OffsetDeleteRequestTopic where
+    name :: KafkaString
+    partitions :: KafkaArray OffsetDeleteRequestPartition
+
+  default-offset-delete-request-topic :: OffsetDeleteRequestTopic
+  default-offset-delete-request-topic = OffsetDeleteRequestTopic { name = mk-kafka-string "", partitions = empty-kafka-array }
+
+  put-offset-delete-request-topic :: I16 -> BytesBuilder %1 -> OffsetDeleteRequestTopic -> BytesBuilder
+  put-offset-delete-request-topic ver bb0 msg =
+    let bb1 = put-kafka-string bb0 msg.name in
+    let bb2 = (put-kafka-array (put-offset-delete-request-partition ver)) bb1 msg.partitions in
+    bb2
+
+  get-offset-delete-request-topic :: I16 -> Bytes -> I64 -> I64 -> Result WireError (OffsetDeleteRequestTopic, I64)
+  get-offset-delete-request-topic ver buf p0 end =
+    case get-kafka-string buf p0 end of
+      Err e -> Err e
+      Ok (v0, p1) ->
+        case get-kafka-array (get-offset-delete-request-partition ver) buf p1 end of
+          Err e -> Err e
+          Ok (v1, p2) ->
+            Ok (OffsetDeleteRequestTopic { name = v0, partitions = v1 }, p2)
+
+  record OffsetDeleteRequest where
+    group-id :: KafkaString
+    topics :: KafkaArray OffsetDeleteRequestTopic
+
+  default-offset-delete-request :: OffsetDeleteRequest
+  default-offset-delete-request = OffsetDeleteRequest { group-id = mk-kafka-string "", topics = empty-kafka-array }
+
+  put-offset-delete-request :: I16 -> BytesBuilder %1 -> OffsetDeleteRequest -> BytesBuilder
+  put-offset-delete-request ver bb0 msg =
+    let bb1 = put-kafka-string bb0 msg.group-id in
+    let bb2 = (put-kafka-array (put-offset-delete-request-topic ver)) bb1 msg.topics in
+    bb2
+
+  get-offset-delete-request :: I16 -> Bytes -> I64 -> I64 -> Result WireError (OffsetDeleteRequest, I64)
+  get-offset-delete-request ver buf p0 end =
+    case get-kafka-string buf p0 end of
+      Err e -> Err e
+      Ok (v0, p1) ->
+        case get-kafka-array (get-offset-delete-request-topic ver) buf p1 end of
+          Err e -> Err e
+          Ok (v1, p2) ->
+            Ok (OffsetDeleteRequest { group-id = v0, topics = v1 }, p2)
+
+  offset-delete-request-min-version :: I16
+  offset-delete-request-min-version = 0
+
+  offset-delete-request-max-version :: I16
+  offset-delete-request-max-version = 0
+
+  offset-delete-request-meta :: MessageMeta
+  offset-delete-request-meta = MessageMeta { api-key = 47, min-version = 0, max-version = 0, flexible-version = None }
+
+  encode-offset-delete-request :: I16 -> OffsetDeleteRequest -> Result WireError Bytes
+  encode-offset-delete-request ver msg =
+    if ge-i16 ver 0 && le-i16 ver 0 then
+      Ok (run-wire-put-with (put-offset-delete-request ver) msg)
+    else
+      Err (WireUnsupportedVersion "OffsetDeleteRequest" ver)
+
+  decode-offset-delete-request :: I16 -> Bytes -> Result WireError OffsetDeleteRequest
+  decode-offset-delete-request ver buf =
+    if ge-i16 ver 0 && le-i16 ver 0 then
+      run-wire-get (get-offset-delete-request ver) buf
+    else
+      Err (WireUnsupportedVersion "OffsetDeleteRequest" ver)
+
+  implicit instance KafkaMessage_OffsetDeleteRequest :: KafkaMessage OffsetDeleteRequest where
+    message-meta _ = offset-delete-request-meta
+
+  implicit instance WireCodec_OffsetDeleteRequest :: WireCodec OffsetDeleteRequest where
+    wire-encode ver msg = encode-offset-delete-request ver msg
+    wire-decode ver buf = decode-offset-delete-request ver buf

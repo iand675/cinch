@@ -1,0 +1,409 @@
+// Lexical, source-ordered pattern fallthroughs. These are decision-graph
+// continuations, not runtime closures or a cache across checker contexts.
+
+#[derive(Clone)]
+enum RowBody<'a> {
+    Source(std::borrow::Cow<'a, ast::Term>),
+    Fallthrough {
+        frame: std::rc::Rc<RefCell<MatrixFallback<'a>>>,
+        facts: Vec<MatrixFallbackFact>,
+        effects_dirty: bool,
+    },
+}
+
+#[derive(Clone)]
+enum MatrixFallbackFact {
+    Column { column: ECore, key: BranchKey, span: ast::Span },
+    Guard { facts: Vec<Fact>, end: usize, span: ast::Span },
+}
+
+struct MatrixFallback<'a> {
+    id: crate::core::JoinId,
+    rows: Vec<Row<'a>>,
+    cols: Vec<ECore>,
+    types: Vec<Ty>,
+    expected: Ty,
+    type_key: Vec<Ty>,
+    outer: HashSet<LocalId>,
+    usage_boundary: usize,
+    writes: usize,
+    target: Option<MatrixFallbackTarget>,
+}
+
+struct MatrixFallbackTarget {
+    body: ECore,
+    outer_uses: HashMap<LocalId, UseNode>,
+    inner_uses: HashMap<LocalId, UseNode>,
+}
+
+impl Checker {
+    /// Select only a closed, obligation-free method dictionary at its
+    /// existing typed producer. Actual deferred wants remain holes.
+    fn settle_closed_method_dictionary(
+        &mut self, method: &mut ECore,
+        producer: Option<(&Ty, &[std::ops::Range<usize>], &crate::types::Snapshot)>,
+    ) {
+        fn closed(ty: &Ty) -> bool {
+            match ty {
+                Ty::Int | Ty::Nat | Ty::Bool | Ty::Unit | Ty::Bytes | Ty::Sym | Ty::Prim(_) => true,
+                Ty::Adt(_, args) | Ty::Tuple(args) => args.iter().all(closed),
+                _ => false,
+            }
+        }
+        fn owned_argument(ty: &Ty, uni: &Unifier, owned: &[std::ops::Range<usize>]) -> bool {
+            match ty {
+                Ty::Meta(id) => uni.type_meta_is_owned(*id, owned),
+                Ty::Adt(_, args) | Ty::Tuple(args) => args.iter().all(|arg| owned_argument(arg, uni, owned)),
+                _ => closed(ty),
+            }
+        }
+        fn selected_closed(selected: &DictExpr, uni: &Unifier) -> bool {
+            match selected {
+                DictExpr::Instance(_, dictionaries, types) => types.iter().all(|ty| closed(&uni.zonk(ty)))
+                    && dictionaries.iter().all(|dictionary| selected_closed(dictionary, uni)),
+                DictExpr::Binder(_) | DictExpr::Marker => false,
+            }
+        }
+        if self.collecting_declarations || self.provisional_declarations
+            || self.declaration_seed.is_some() || self.self_instance.is_some() { return; }
+        let ECore::DictProj(dictionary, ..) = method else { return; };
+        let ECore::Hole(id) = dictionary.as_ref() else { return; };
+        let Some(position) = self.wants.iter().position(|want| want.id == *id) else { return; };
+        let want = &self.wants[position];
+        if let Some(selected) = &want.solved { **dictionary = dict_expr_ecore(selected); return; }
+        let wanted = self.uni.zonk_class(&want.class);
+        if !want.scope.is_empty() { return; }
+        let evidence_index = match &want.evidence_index {
+            Some(index @ ITerm::MVar(id)) if self.uni.resolve_idx(index) == *index => Some(*id),
+            Some(_) => return,
+            None => None,
+        };
+        let solver_types = self.uni.type_meta_watermark();
+        let needs_owned = !wanted.args.iter().all(closed);
+        if needs_owned {
+            let Some((container, owned, origin)) = producer else { return; };
+            if !closed(&self.uni.zonk(container))
+                || !wanted.args.iter().all(|arg| owned_argument(arg, &self.uni, owned))
+                || !self.uni.snapshot_changes_confined(origin, owned, solver_types, evidence_index) { return; }
+        }
+        // All ordinary headers and method obligations were registered
+        // before body elaboration. Use the same selection and coherence
+        // algorithm, with its real inference store moved, not copied.
+        let mut uni = std::mem::take(&mut self.uni);
+        let checkpoint = uni.snapshot();
+        let want = &self.wants[position];
+        let mut resolver = DictionaryResolver { checker: self, uni, transfers: Vec::new() };
+        let result = resolver.solve::<LocalId>(&want.class, &want.scope, 0, want.span);
+        let eligible = resolver.transfers.iter().all(|transfer| {
+            let instance = &self.resolution_instances()[transfer.instance];
+            !instance.base && instance.closed_declaration_header()
+                && instance.method_obligs.is_empty()
+                && instance.method_contracts.iter().all(|(_, _, scheme)| scheme.obligs.is_empty())
+                && instance.ctx.iter().all(|item| matches!(item, InstCtx::Dict(..)))
+                && transfer.obligs.is_empty() && transfer.container.is_none()
+                && transfer.wanted.args.iter().all(|arg| {
+                    let arg = resolver.uni.zonk(arg);
+                    closed(&arg) && self.refine_view(&arg).is_none()
+                })
+        });
+        let selected = match result {
+            Ok(Solved(selected @ DictExpr::Instance(..))) if eligible
+                && want.class.args.iter().all(|ty| closed(&resolver.uni.zonk(ty)))
+                && selected_closed(&selected, &resolver.uni) => {
+                let index_ok = want.evidence_index.as_ref().is_none_or(|index| {
+                    let actual = selected.index_with(&resolver.uni, &|local| IndexDictionaryBinding::from(*local).0);
+                    resolver.uni.unify_idx(index, &actual).is_ok()
+                });
+                let confined = !needs_owned || producer.is_some_and(|(_, owned, origin)|
+                    resolver.uni.snapshot_changes_confined(origin, owned, solver_types, evidence_index));
+                (index_ok && confined).then_some(selected)
+            }
+            _ => None,
+        };
+        // Admitted transfers are obligation-free and unrefined, so the
+        // ordinary transfer recorder has no proof work. Failed trials
+        // publish neither fresh inference variables nor index facts.
+        if selected.is_some() { resolver.uni.commit(checkpoint); }
+        else { resolver.uni.rollback_to(checkpoint); }
+        let DictionaryResolver { uni, .. } = resolver;
+        self.uni = uni;
+        if let Some(selected) = selected {
+            **dictionary = dict_expr_ecore(&selected);
+            self.wants[position].solved = Some(selected);
+        }
+    }
+
+    fn compile_rows<'a>(
+        &mut self, mut rows: Vec<Row<'a>>, cols: Vec<ECore>, types: Vec<Ty>,
+        expected: &Ty, span: ast::Span, uncovered: &str,
+    ) -> Result<ECore> {
+        for row in &rows { check_row_binders(&row.pats)?; }
+        // A suffix can be reached from several constructor branches, but it
+        // must never overtake an intervening explicit source row.
+        let split = (!types.is_empty() && self.param_facts.is_empty()
+            && rows.iter().all(|row| row.proof.is_none() && row.weight.is_none())
+            && !matches!(self.uni.zonk(expected), Ty::Prp(_)))
+            .then(|| rows.iter().rposition(|row| {
+                !matches!(row.pats.first(), Some(ast::Pat::Var(..) | ast::Pat::Wild(_)))
+            })).flatten().map(|last| last + 1);
+        let Some(split) = split.filter(|split| *split < rows.len()) else {
+            return self.compile_rows_matrix(rows, cols, types, expected, span, uncovered);
+        };
+        // A genuine guard checks its false continuation, even when its
+        // pattern matched. Without one, only fully irrefutable suffixes can
+        // be hidden behind a jump: remaining explicit patterns must retain
+        // the original matrix's validation order, even after shadowing.
+        let irrefutable_suffix = rows[split..].iter().all(|row| row.pats.iter()
+            .all(|pattern| matches!(pattern, ast::Pat::Var(..) | ast::Pat::Wild(_))));
+        if !irrefutable_suffix
+            && !rows[..split].iter().all(|row| row.guard.is_some_and(|guard| !guard_always_true(guard)))
+        {
+            return self.compile_rows_matrix(rows, cols, types, expected, span, uncovered);
+        }
+        let mut suffix = rows.split_off(split);
+        self.bind_pattern_columns(&mut suffix, &cols[..1], &types[..1])?;
+        let mut outer = HashSet::new();
+        for row in &suffix {
+            outer.extend(row.env.locals.iter().map(|(_, local, _)| *local));
+            outer.extend(row.env.dicts.iter().map(|(local, _)| *local));
+        }
+        for column in &cols {
+            let mut free = Vec::new();
+            free_locals(column, &mut Vec::new(), &mut free);
+            outer.extend(free);
+        }
+        let type_key = self.matrix_fallback_types(&suffix, &types[1..], expected)
+            .map(|ty| self.uni.zonk(ty)).collect();
+        let env = suffix[0].env.clone();
+        let index = suffix[0].idx;
+        let usage_boundary = self.next_local;
+        let frame = std::rc::Rc::new(RefCell::new(MatrixFallback {
+            id: crate::core::JoinId(self.fresh_local().0), rows: suffix,
+            cols: cols[1..].to_vec(), types: types[1..].to_vec(),
+            expected: expected.clone(), type_key, outer, usage_boundary,
+            writes: self.ev_writes.len(), target: None,
+        }));
+        rows.push(Row {
+            proof: None, pats: vec![ast::Pat::Wild(span); cols.len()],
+            guard: None, guard_locals: &[],
+            body: RowBody::Fallthrough { frame: frame.clone(), facts: Vec::new(), effects_dirty: false },
+            env, idx: index, consumed: Vec::new(), weight: None, guard_weight: None,
+        });
+        let rest = self.compile_rows_matrix(rows, cols, types, expected, span, uncovered)?;
+        let mut frame = frame.borrow_mut();
+        let Some(target) = frame.target.take() else { return Ok(rest); };
+        // Locals born inside the continuation exist only when it executes.
+        // Their counts are checked once in that lexical body, not zero-joined
+        // against arms which do not enter it or replayed at every jump.
+        for (local, usage) in target.inner_uses {
+            self.uses.entry(local).or_default().seq_add(&usage);
+        }
+        Ok(ECore::Join {
+            id: frame.id, params: Vec::new(), body: Box::new(target.body), rest: Box::new(rest),
+        })
+    }
+
+    fn matrix_fallback_types<'b, 'a: 'b>(
+        &self, rows: &'b [Row<'a>], types: &'b [Ty], expected: &'b Ty,
+    ) -> impl Iterator<Item = &'b Ty> + use<'b, 'a> {
+        std::iter::once(expected).chain(types).chain(rows.iter().flat_map(|row| {
+            row.env.locals.iter().map(|(_, _, scheme)| &scheme.ty)
+                .chain(row.env.dicts.iter().flat_map(|(_, class)| class.args.iter()))
+        }))
+    }
+
+    fn matrix_fallback_scope_matches(&self, frame: &MatrixFallback, expected: &Ty) -> bool {
+        self.ev_writes.len() == frame.writes
+            && self.uni.zonk(expected) == frame.type_key[0]
+            && self.matrix_fallback_types(&frame.rows, &frame.types, &frame.expected)
+                .zip(&frame.type_key).all(|(now, previous)| self.uni.zonk(now) == *previous)
+    }
+
+    fn bind_row_guard_facts(&mut self, row: &mut Row, facts: &[Fact], end: usize, span: ast::Span) -> Result<()> {
+        if let RowBody::Fallthrough { facts: pending, .. } = &mut row.body {
+            if !facts.is_empty() {
+                pending.push(MatrixFallbackFact::Guard { facts: facts.to_vec(), end, span });
+            }
+            Ok(())
+        } else {
+            self.bind_facts(&mut row.env, facts, end, span)
+        }
+    }
+
+    fn compile_matrix_fallback(
+        &mut self, frame: &std::rc::Rc<RefCell<MatrixFallback<'_>>>,
+        facts: &[MatrixFallbackFact], effects_dirty: bool,
+        expected: &Ty, span: ast::Span, uncovered: &str,
+    ) -> Result<ECore> {
+        {
+            let frame = frame.borrow();
+            if !effects_dirty && self.matrix_fallback_scope_matches(&frame, expected) {
+                if let Some(target) = &frame.target {
+                    // A stored target was checked without reading ambient
+                    // evidence. New path facts cannot change its proof or
+                    // ownership authority, and its free locals stay in-frame.
+                    for (local, usage) in &target.outer_uses {
+                        self.uses.entry(*local).or_default().seq_add(usage);
+                    }
+                    return Ok(ECore::Jump { id: frame.id, args: Vec::new() });
+                }
+            }
+        }
+        let (mut rows, cols, types, target_expected, candidate) = {
+            let frame = frame.borrow();
+            (frame.rows.clone(), frame.cols.clone(), frame.types.clone(), frame.expected.clone(),
+                !effects_dirty && frame.target.is_none() && self.matrix_fallback_scope_matches(&frame, expected))
+        };
+        // Replay the actual branch operations over every original row, with
+        // their own aliases and the original evidence epochs. The generated
+        // catch-all row is never a substitute source/proof environment.
+        for fact in facts {
+            match fact {
+                MatrixFallbackFact::Column { column, key, span } => self.bind_column_facts(&mut rows, column, key, *span)?,
+                MatrixFallbackFact::Guard { facts, end, span } => {
+                    for row in &mut rows { self.bind_row_guard_facts(row, facts, *end, *span)?; }
+                }
+            }
+        }
+        let writes = self.ev_writes.len();
+        self.pattern_scope_reads.borrow_mut().push(false);
+        let checked = self.isolate(|checker| {
+            checker.compile_rows(rows, cols, types, &target_expected, span, uncovered)
+        });
+        let scope_read = self.pattern_scope_reads.borrow_mut().pop().expect("fallback observation scope");
+        let (body, uses) = checked?;
+        let mut free = Vec::new();
+        free_locals(&body, &mut Vec::new(), &mut free);
+        let mut frame = frame.borrow_mut();
+        if candidate && !scope_read && writes == self.ev_writes.len()
+            && self.matrix_fallback_scope_matches(&frame, expected)
+            && free.iter().all(|local| frame.outer.contains(local))
+            && matrix_body_is_settled(&body)
+        {
+            let (outer_uses, inner_uses): (HashMap<_, _>, HashMap<_, _>) = uses.into_iter()
+                .partition(|(local, _)| local.0 < frame.usage_boundary);
+            for (local, usage) in &outer_uses {
+                self.uses.entry(*local).or_default().seq_add(usage);
+            }
+            frame.target = Some(MatrixFallbackTarget { body, outer_uses, inner_uses });
+            Ok(ECore::Jump { id: frame.id, args: Vec::new() })
+        } else {
+            for (local, usage) in uses { self.uses.entry(local).or_default().seq_add(&usage); }
+            Ok(body)
+        }
+    }
+}
+
+// Unknown calls in guards can observe or mutate state even when their result
+// supplies no proposition. Never carry a clean continuation across one.
+fn matrix_guard_may_observe_write(body: &ECore) -> bool {
+    match body {
+        ECore::Var(_) | ECore::Bool(_) | ECore::Unit | ECore::Int(_) | ECore::Wide(_)
+        | ECore::ConstBig { .. } | ECore::ConstBytes(_) | ECore::ConstString { .. }
+        | ECore::ConstSym(_) | ECore::Lit(_) | ECore::Global(..) | ECore::Ctor(..) | ECore::Prim(_) => false,
+        ECore::Let(_, value, rest) => matrix_guard_may_observe_write(value) || matrix_guard_may_observe_write(rest),
+        ECore::If(test, yes, no) => matrix_guard_may_observe_write(test)
+            || matrix_guard_may_observe_write(&yes.body) || matrix_guard_may_observe_write(&no.body),
+        ECore::Case { scrut, alts } => matrix_guard_may_observe_write(scrut)
+            || alts.iter().any(|alt| matrix_guard_may_observe_write(&alt.body)),
+        _ => true,
+    }
+}
+
+// Deferred proof dictionaries and quotation authority must not be decided
+// after the observation scope has closed. Keep those genuine source checks
+// local rather than assuming an unresolved hole is context-independent.
+fn matrix_body_is_settled(body: &ECore) -> bool {
+    match body {
+        ECore::Int(_) | ECore::Wide(_) | ECore::ConstBig { .. } | ECore::ConstBytes(_)
+        | ECore::ConstString { .. } | ECore::ConstSym(_) | ECore::Lit(_) | ECore::Bool(_)
+        | ECore::Unit | ECore::Var(_) | ECore::Global(..) | ECore::Ctor(..) | ECore::Prim(_) => true,
+        ECore::Let(_, value, rest) => matrix_body_is_settled(value) && matrix_body_is_settled(rest),
+        ECore::App(head, args) => matrix_body_is_settled(head) && args.iter().all(matrix_body_is_settled),
+        ECore::InstDict(_, args, _, _) => args.iter().all(matrix_body_is_settled),
+        ECore::DictProj(value, ..) | ECore::Proj(value, ..) => matrix_body_is_settled(value),
+        ECore::If(test, yes, no) => matrix_body_is_settled(test)
+            && matrix_body_is_settled(&yes.body) && matrix_body_is_settled(&no.body),
+        ECore::Case { scrut, alts } => matrix_body_is_settled(scrut)
+            && alts.iter().all(|alt| matrix_body_is_settled(&alt.body)),
+        ECore::Join { body, rest, .. } => matrix_body_is_settled(body) && matrix_body_is_settled(rest),
+        ECore::Jump { args, .. } => args.iter().all(matrix_body_is_settled),
+        _ => false,
+    }
+}
+
+#[cfg(test)]
+mod pattern_fallback_join_tests {
+    use super::*;
+
+    #[test]
+    fn recursive_slot_flow_follows_actual_join_targets_and_rejects_escape() {
+        let checker = Checker::new();
+        let slot = LocalId(0);
+        let roots = vec![KnotSlot { local: slot, name: "recursive-slot".into(), ty: Ty::Bytes }];
+        let functions = HashMap::new();
+        let target = crate::core::JoinId(1);
+        let entered = ECore::Join {
+            id: target, params: Vec::new(), body: Box::new(ECore::Var(slot)),
+            rest: Box::new(ECore::Jump { id: target, args: Vec::new() }),
+        };
+        let unentered = ECore::Join {
+            id: target, params: Vec::new(), body: Box::new(ECore::Var(slot)), rest: Box::new(ECore::Unit),
+        };
+        let escaped = ECore::Jump { id: target, args: Vec::new() };
+        let mut flow = KnotFlow {
+            checker: &checker, roots: &roots, functions: &functions,
+            locals: HashMap::from([(slot, 0)]), visiting: HashSet::new(),
+            initialized: HashSet::new(), joins: Vec::new(), suspended: false, span: ast::Span::new(1, 1),
+        };
+        let captured = flow.value(&entered).expect("a scoped zero-argument target executes");
+        assert!(flow.reject(captured).unwrap_err().to_string().contains("region escape"));
+        assert_eq!(flow.value(&unentered).unwrap(), None, "a definition is not executed when its rest does not jump");
+        assert!(flow.value(&escaped).unwrap_err().to_string().contains("lexical join"));
+    }
+
+    #[test]
+    fn joins_preserve_tail_resumption_analysis_and_actual_stripping() {
+        let resume = LocalId(0);
+        let target = crate::core::JoinId(1);
+        let invoke = || ECore::App(Box::new(ECore::Var(resume)), vec![ECore::Int(7)]);
+        let body = ECore::Join {
+            id: target, params: Vec::new(), body: Box::new(invoke()),
+            rest: Box::new(ECore::If(Box::new(ECore::Bool(true)),
+                CBranch::new(ECore::Jump { id: target, args: Vec::new() }), CBranch::new(invoke()))),
+        };
+        assert!(ecore_is_tail_resumptive(&body, resume));
+        let stripped = strip_tail_resumption(&body, resume);
+        assert!(!ecore_mentions_local(&stripped, resume), "the direct resumption disappears in both target and rest");
+        let leaked = ECore::Join {
+            id: target, params: vec![(LocalId(2), Ty::Unit)], body: Box::new(invoke()),
+            rest: Box::new(ECore::Jump { id: target, args: vec![ECore::Var(resume)] }),
+        };
+        assert!(!ecore_is_tail_resumptive(&leaked, resume), "a jump argument cannot retain the resumption");
+    }
+
+    #[test]
+    fn index_projection_uses_definition_scope_not_the_jumping_scope() {
+        let checker = Checker::new();
+        let outer = crate::core::JoinId(1);
+        let inner = crate::core::JoinId(2);
+        let seven = || ECore::ConstBig { nat: false, digits: "7".into() };
+        let jump = |id| ECore::Jump { id, args: Vec::new() };
+        let valid = ECore::Join {
+            id: outer, params: Vec::new(), body: Box::new(seven()),
+            rest: Box::new(ECore::Join {
+                id: inner, params: Vec::new(), body: Box::new(jump(outer)), rest: Box::new(jump(inner)),
+            }),
+        };
+        let locals = HashMap::new();
+        let types = HashMap::new();
+        assert_eq!(checker.project_index_core(&valid, &locals, &types, true, 32).unwrap().to_string(), "7");
+        let escaping = ECore::Join {
+            id: outer, params: Vec::new(), body: Box::new(jump(inner)),
+            rest: Box::new(ECore::Join {
+                id: inner, params: Vec::new(), body: Box::new(seven()), rest: Box::new(jump(outer)),
+            }),
+        };
+        assert!(checker.project_index_core(&escaping, &locals, &types, true, 32).is_none());
+    }
+}

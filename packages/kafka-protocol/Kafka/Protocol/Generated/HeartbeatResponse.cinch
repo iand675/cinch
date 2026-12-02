@@ -1,0 +1,77 @@
+-- | Auto-generated Kafka wire protocol module: HeartbeatResponse.
+-- API key: 12 | Valid versions: 0-4 | Flexible versions: 4+
+module Kafka.Protocol.Generated.HeartbeatResponse where
+
+  import Data.Bool
+  import Data.Bytes
+  import Data.BytesBuilder
+  import Data.Core
+  import Data.List
+  import Data.Machine
+  import Data.Option
+  import Data.Result
+  import Data.String
+  import Data.Uuid
+  import Kafka.Protocol.Primitives
+  import Kafka.Protocol.Wire
+  import Kafka.Protocol.Wire.Primitives
+  import Kafka.Protocol.Message
+
+  export HeartbeatResponse, default-heartbeat-response, put-heartbeat-response, get-heartbeat-response, encode-heartbeat-response, decode-heartbeat-response
+  export heartbeat-response-meta, heartbeat-response-min-version, heartbeat-response-max-version
+
+  record HeartbeatResponse where
+    throttle-time-ms :: I32
+    error-code :: I16
+
+  default-heartbeat-response :: HeartbeatResponse
+  default-heartbeat-response = HeartbeatResponse { throttle-time-ms = 0, error-code = 0 }
+
+  put-heartbeat-response :: I16 -> BytesBuilder %1 -> HeartbeatResponse -> BytesBuilder
+  put-heartbeat-response ver bb0 msg =
+    let bb1 = if ge-i16 ver 1 then put-i32-be bb0 msg.throttle-time-ms else bb0 in
+    let bb2 = put-i16-be bb1 msg.error-code in
+    if ge-i16 ver 4 then put-empty-tagged-fields bb2 else bb2
+
+  get-heartbeat-response :: I16 -> Bytes -> I64 -> I64 -> Result WireError (HeartbeatResponse, I64)
+  get-heartbeat-response ver buf p0 end =
+    case (if ge-i16 ver 1 then get-i32-be buf p0 end else Ok (0, p0)) of
+      Err e -> Err e
+      Ok (v0, p1) ->
+        case get-i16-be buf p1 end of
+          Err e -> Err e
+          Ok (v1, p2) ->
+            case (if ge-i16 ver 4 then skip-tagged-fields buf p2 end else Ok p2) of
+              Err e -> Err e
+              Ok p-tags ->
+                Ok (HeartbeatResponse { throttle-time-ms = v0, error-code = v1 }, p-tags)
+
+  heartbeat-response-min-version :: I16
+  heartbeat-response-min-version = 0
+
+  heartbeat-response-max-version :: I16
+  heartbeat-response-max-version = 4
+
+  heartbeat-response-meta :: MessageMeta
+  heartbeat-response-meta = MessageMeta { api-key = 12, min-version = 0, max-version = 4, flexible-version = Some 4 }
+
+  encode-heartbeat-response :: I16 -> HeartbeatResponse -> Result WireError Bytes
+  encode-heartbeat-response ver msg =
+    if ge-i16 ver 0 && le-i16 ver 4 then
+      Ok (run-wire-put-with (put-heartbeat-response ver) msg)
+    else
+      Err (WireUnsupportedVersion "HeartbeatResponse" ver)
+
+  decode-heartbeat-response :: I16 -> Bytes -> Result WireError HeartbeatResponse
+  decode-heartbeat-response ver buf =
+    if ge-i16 ver 0 && le-i16 ver 4 then
+      run-wire-get (get-heartbeat-response ver) buf
+    else
+      Err (WireUnsupportedVersion "HeartbeatResponse" ver)
+
+  implicit instance KafkaMessage_HeartbeatResponse :: KafkaMessage HeartbeatResponse where
+    message-meta _ = heartbeat-response-meta
+
+  implicit instance WireCodec_HeartbeatResponse :: WireCodec HeartbeatResponse where
+    wire-encode ver msg = encode-heartbeat-response ver msg
+    wire-decode ver buf = decode-heartbeat-response ver buf

@@ -1,0 +1,87 @@
+-- | Auto-generated Kafka wire protocol module: InitProducerIdRequest.
+-- API key: 22 | Valid versions: 0-5 | Flexible versions: 2+
+module Kafka.Protocol.Generated.InitProducerIdRequest where
+
+  import Data.Bool
+  import Data.Bytes
+  import Data.BytesBuilder
+  import Data.Core
+  import Data.List
+  import Data.Machine
+  import Data.Option
+  import Data.Result
+  import Data.String
+  import Data.Uuid
+  import Kafka.Protocol.Primitives
+  import Kafka.Protocol.Wire
+  import Kafka.Protocol.Wire.Primitives
+  import Kafka.Protocol.Message
+
+  export InitProducerIdRequest, default-init-producer-id-request, put-init-producer-id-request, get-init-producer-id-request, encode-init-producer-id-request, decode-init-producer-id-request
+  export init-producer-id-request-meta, init-producer-id-request-min-version, init-producer-id-request-max-version
+
+  record InitProducerIdRequest where
+    transactional-id :: KafkaString
+    transaction-timeout-ms :: I32
+    producer-id :: I64
+    producer-epoch :: I16
+
+  default-init-producer-id-request :: InitProducerIdRequest
+  default-init-producer-id-request = InitProducerIdRequest { transactional-id = null-kafka-string, transaction-timeout-ms = 0, producer-id = -1, producer-epoch = -1 }
+
+  put-init-producer-id-request :: I16 -> BytesBuilder %1 -> InitProducerIdRequest -> BytesBuilder
+  put-init-producer-id-request ver bb0 msg =
+    let bb1 = (put-versioned-string ver 2) bb0 msg.transactional-id in
+    let bb2 = put-i32-be bb1 msg.transaction-timeout-ms in
+    let bb3 = if ge-i16 ver 3 then put-i64-be bb2 msg.producer-id else bb2 in
+    let bb4 = if ge-i16 ver 3 then put-i16-be bb3 msg.producer-epoch else bb3 in
+    if ge-i16 ver 2 then put-empty-tagged-fields bb4 else bb4
+
+  get-init-producer-id-request :: I16 -> Bytes -> I64 -> I64 -> Result WireError (InitProducerIdRequest, I64)
+  get-init-producer-id-request ver buf p0 end =
+    case get-versioned-string ver 2 buf p0 end of
+      Err e -> Err e
+      Ok (v0, p1) ->
+        case get-i32-be buf p1 end of
+          Err e -> Err e
+          Ok (v1, p2) ->
+            case (if ge-i16 ver 3 then get-i64-be buf p2 end else Ok (-1, p2)) of
+              Err e -> Err e
+              Ok (v2, p3) ->
+                case (if ge-i16 ver 3 then get-i16-be buf p3 end else Ok (-1, p3)) of
+                  Err e -> Err e
+                  Ok (v3, p4) ->
+                    case (if ge-i16 ver 2 then skip-tagged-fields buf p4 end else Ok p4) of
+                      Err e -> Err e
+                      Ok p-tags ->
+                        Ok (InitProducerIdRequest { transactional-id = v0, transaction-timeout-ms = v1, producer-id = v2, producer-epoch = v3 }, p-tags)
+
+  init-producer-id-request-min-version :: I16
+  init-producer-id-request-min-version = 0
+
+  init-producer-id-request-max-version :: I16
+  init-producer-id-request-max-version = 5
+
+  init-producer-id-request-meta :: MessageMeta
+  init-producer-id-request-meta = MessageMeta { api-key = 22, min-version = 0, max-version = 5, flexible-version = Some 2 }
+
+  encode-init-producer-id-request :: I16 -> InitProducerIdRequest -> Result WireError Bytes
+  encode-init-producer-id-request ver msg =
+    if ge-i16 ver 0 && le-i16 ver 5 then
+      Ok (run-wire-put-with (put-init-producer-id-request ver) msg)
+    else
+      Err (WireUnsupportedVersion "InitProducerIdRequest" ver)
+
+  decode-init-producer-id-request :: I16 -> Bytes -> Result WireError InitProducerIdRequest
+  decode-init-producer-id-request ver buf =
+    if ge-i16 ver 0 && le-i16 ver 5 then
+      run-wire-get (get-init-producer-id-request ver) buf
+    else
+      Err (WireUnsupportedVersion "InitProducerIdRequest" ver)
+
+  implicit instance KafkaMessage_InitProducerIdRequest :: KafkaMessage InitProducerIdRequest where
+    message-meta _ = init-producer-id-request-meta
+
+  implicit instance WireCodec_InitProducerIdRequest :: WireCodec InitProducerIdRequest where
+    wire-encode ver msg = encode-init-producer-id-request ver msg
+    wire-decode ver buf = decode-init-producer-id-request ver buf

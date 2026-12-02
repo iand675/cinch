@@ -114,6 +114,94 @@ module Net.Quic.Varint where
     replace False
     justify verify
 
+  -- =========================================================================
+  -- 2b. Pure Scalar RFC 9000 Wire Pack/Unpack Core & Formal Proofs
+  -- =========================================================================
+
+  -- | Decode the 2-bit RFC 9000 §16 length prefix from the leading wire byte.
+  #[inline(always)]
+  #[no-alloc]
+  quic-varint-prefix-width :: U8 -> U32
+  quic-varint-prefix-width first =
+    let prefix = wrapping-shr-u8 first 6 in
+    if eq-u8 prefix 0 then 1
+    else if eq-u8 prefix 1 then 2
+    else if eq-u8 prefix 2 then 4
+    else 8
+
+  #[inline(always)]
+  #[no-alloc]
+  quic-varint-pack1b :: U64 -> U8
+  quic-varint-pack1b v = wrapping-u64-to-u8 v
+
+  #[inline(always)]
+  #[no-alloc]
+  quic-varint-unpack1b :: U8 -> U64
+  quic-varint-unpack1b b = u8-to-u64 (bit-and-u8 b 0x3f)
+
+  #[inline(always)]
+  #[no-alloc]
+  quic-varint-pack2b-b0 :: U64 -> U8
+  quic-varint-pack2b-b0 v = bit-or-u8 0x40 (wrapping-u64-to-u8 (wrapping-shr-u64 v 8))
+
+  #[inline(always)]
+  #[no-alloc]
+  quic-varint-pack2b-b1 :: U64 -> U8
+  quic-varint-pack2b-b1 v = wrapping-u64-to-u8 v
+
+  #[inline(always)]
+  #[no-alloc]
+  quic-varint-unpack2b :: U8 -> U8 -> U64
+  quic-varint-unpack2b b0 b1 =
+    bit-or-u64 (wrapping-shl-u64 (u8-to-u64 (bit-and-u8 b0 0x3f)) 8) (u8-to-u64 b1)
+
+  #[inline(always)]
+  #[no-alloc]
+  quic-varint-pack4b :: U64 -> U32
+  quic-varint-pack4b v = swap-bytes-u32 (bit-or-u32 0x80000000 (wrapping-u64-to-u32 v))
+
+  #[inline(always)]
+  #[no-alloc]
+  quic-varint-unpack4b :: U32 -> U64
+  quic-varint-unpack4b wire = u32-to-u64 (bit-and-u32 (swap-bytes-u32 wire) 0x3fffffff)
+
+  #[inline(always)]
+  #[no-alloc]
+  quic-varint-pack8b :: U64 -> U64
+  quic-varint-pack8b v = swap-bytes-u64 (bit-or-u64 0xc000000000000000 v)
+
+  #[inline(always)]
+  #[no-alloc]
+  quic-varint-unpack8b :: U64 -> U64
+  quic-varint-unpack8b wire = bit-and-u64 (swap-bytes-u64 wire) quic-varint-max
+
+  -- Universally proved via `by bv_decide` (LRAT KernelCert) directly against the live
+  -- RFC 9000 §16 1-byte, 2-byte, 4-byte, and 8-byte wire pack/unpack functions:
+  -- exact roundtrip and unique leading-byte width tag across all valid values.
+  proof quic-varint-roundtrip1b ::
+    (v :: U64) -> (h :: Eq (lt-u64 v 64) True) ->
+    Eq (quic-varint-unpack1b (quic-varint-pack1b v)) v
+    && Eq (quic-varint-prefix-width (quic-varint-pack1b v)) 1
+  quic-varint-roundtrip1b v h = by bv_decide
+
+  proof quic-varint-roundtrip2b ::
+    (v :: U64) -> (h :: Eq (lt-u64 v 16384) True) ->
+    Eq (quic-varint-unpack2b (quic-varint-pack2b-b0 v) (quic-varint-pack2b-b1 v)) v
+    && Eq (quic-varint-prefix-width (quic-varint-pack2b-b0 v)) 2
+  quic-varint-roundtrip2b v h = by bv_decide
+
+  proof quic-varint-roundtrip4b ::
+    (v :: U64) -> (h :: Eq (lt-u64 v 1073741824) True) ->
+    Eq (quic-varint-unpack4b (quic-varint-pack4b v)) v
+    && Eq (quic-varint-prefix-width (wrapping-u32-to-u8 (quic-varint-pack4b v))) 4
+  quic-varint-roundtrip4b v h = by bv_decide
+
+  proof quic-varint-roundtrip8b ::
+    (v :: U64) -> (h :: Eq (le-u64 v quic-varint-max) True) ->
+    Eq (quic-varint-unpack8b (quic-varint-pack8b v)) v
+    && Eq (quic-varint-prefix-width (wrapping-u64-to-u8 (quic-varint-pack8b v))) 8
+  quic-varint-roundtrip8b v h = by bv_decide
+
   -- | Encode `v` (`0 <= v <= 16383`) as a fixed 2-byte QUIC varint at
   -- `buf-addr + off` (prefix `0b01`). Returns `2` on success, or `0` on
   -- overflow or insufficient capacity (`cap - off < 2`).
@@ -126,10 +214,8 @@ module Net.Quic.Varint where
     else if lt-u32 (wrapping-sub-u32 cap off) 2 then 0
     else
       let p = wrapping-add-i64 buf-addr (u32-to-i64 off) in
-      let b0 = bit-or-u8 0x40 (wrapping-u64-to-u8 (wrapping-shr-u64 v 8)) in
-      let b1 = wrapping-u64-to-u8 v in
-      let _0 = raw-store-u8 p b0 in
-      let _1 = raw-store-u8 (wrapping-add-i64 p 1) b1 in
+      let _0 = raw-store-u8 p (quic-varint-pack2b-b0 v) in
+      let _1 = raw-store-u8 (wrapping-add-i64 p 1) (quic-varint-pack2b-b1 v) in
       2
 
   -- | Encode `v` (`0 <= v <= 1073741823`) as a fixed 4-byte QUIC varint at
@@ -144,8 +230,7 @@ module Net.Quic.Varint where
     else if lt-u32 (wrapping-sub-u32 cap off) 4 then 0
     else
       let p = wrapping-add-i64 buf-addr (u32-to-i64 off) in
-      let w = bit-or-u32 0x80000000 (wrapping-u64-to-u32 v) in
-      let _ = raw-store-u32 p (swap-bytes-u32 w) in
+      let _ = raw-store-u32 p (quic-varint-pack4b v) in
       4
 
   -- | Encode `v` (`0 <= v <= 2^62 - 1`) as a fixed 8-byte QUIC varint at
@@ -160,8 +245,7 @@ module Net.Quic.Varint where
     else if lt-u32 (wrapping-sub-u32 cap off) 8 then 0
     else
       let p = wrapping-add-i64 buf-addr (u32-to-i64 off) in
-      let w = bit-or-u64 0xc000000000000000 v in
-      let _ = raw-store-u64 p (swap-bytes-u64 w) in
+      let _ = raw-store-u64 p (quic-varint-pack8b v) in
       8
 
   -- | Encode `v` in minimal RFC 9000 §16 width at `buf-addr + off` within
@@ -177,27 +261,23 @@ module Net.Quic.Varint where
       if lt-u64 v 64 then
         if lt-u32 rem 1 then 0
         else
-          let _ = raw-store-u8 p (wrapping-u64-to-u8 v) in
+          let _ = raw-store-u8 p (quic-varint-pack1b v) in
           1
       else if lt-u64 v 16384 then
         if lt-u32 rem 2 then 0
         else
-          let b0 = bit-or-u8 0x40 (wrapping-u64-to-u8 (wrapping-shr-u64 v 8)) in
-          let b1 = wrapping-u64-to-u8 v in
-          let _0 = raw-store-u8 p b0 in
-          let _1 = raw-store-u8 (wrapping-add-i64 p 1) b1 in
+          let _0 = raw-store-u8 p (quic-varint-pack2b-b0 v) in
+          let _1 = raw-store-u8 (wrapping-add-i64 p 1) (quic-varint-pack2b-b1 v) in
           2
       else if lt-u64 v 1073741824 then
         if lt-u32 rem 4 then 0
         else
-          let w = bit-or-u32 0x80000000 (wrapping-u64-to-u32 v) in
-          let _ = raw-store-u32 p (swap-bytes-u32 w) in
+          let _ = raw-store-u32 p (quic-varint-pack4b v) in
           4
       else if le-u64 v quic-varint-max then
         if lt-u32 rem 8 then 0
         else
-          let w = bit-or-u64 0xc000000000000000 v in
-          let _ = raw-store-u64 p (swap-bytes-u64 w) in
+          let _ = raw-store-u64 p (quic-varint-pack8b v) in
           8
       else 0
 
@@ -217,24 +297,19 @@ module Net.Quic.Varint where
       let rem = wrapping-sub-u32 len off in
       let p = wrapping-add-i64 buf-addr (u32-to-i64 off) in
       let first = raw-load-u8 p in
-      let prefix = wrapping-shr-u8 first 6 in
-      if eq-u8 prefix 0 then
-        VarintDecoded (u8-to-u64 (bit-and-u8 first 0x3f)) 1 1 0 0
-      else if eq-u8 prefix 1 then
+      let width = quic-varint-prefix-width first in
+      if eq-u32 width 1 then
+        VarintDecoded (quic-varint-unpack1b first) 1 1 0 0
+      else if eq-u32 width 2 then
         if lt-u32 rem 2 then varint-decoded-err ()
         else
-          let hi = u8-to-u64 (bit-and-u8 first 0x3f) in
-          let lo = u8-to-u64 (raw-load-u8 (wrapping-add-i64 p 1)) in
-          VarintDecoded (bit-or-u64 (wrapping-shl-u64 hi 8) lo) 2 1 0 0
-      else if eq-u8 prefix 2 then
+          let b1 = raw-load-u8 (wrapping-add-i64 p 1) in
+          VarintDecoded (quic-varint-unpack2b first b1) 2 1 0 0
+      else if eq-u32 width 4 then
         if lt-u32 rem 4 then varint-decoded-err ()
         else
-          let w = swap-bytes-u32 (raw-load-u32 p) in
-          let v = u32-to-u64 (bit-and-u32 w 0x3fffffff) in
-          VarintDecoded v 4 1 0 0
+          VarintDecoded (quic-varint-unpack4b (raw-load-u32 p)) 4 1 0 0
       else
         if lt-u32 rem 8 then varint-decoded-err ()
         else
-          let w = swap-bytes-u64 (raw-load-u64 p) in
-          let v = bit-and-u64 w quic-varint-max in
-          VarintDecoded v 8 1 0 0
+          VarintDecoded (quic-varint-unpack8b (raw-load-u64 p)) 8 1 0 0

@@ -145,6 +145,8 @@ Editor InfoViews and AI agents can also query structured goal JSON directly:
 
 Each goal object contains `range` (0-based LSP range), `declaration`, `siteKind` (`"tactic" | "proofTodo" | "proofHole" | "valueHole" | "proofFailure"`), `status` (`{"kind":"proved","byTactic":...,"usedHypotheses":[...]}` | `{"kind":"todo","reason":string|null}` | `{"kind":"failed","reason":...}` | `{"kind":"hole"}`), `goal`, `reducedGoal` (`string | null`), `hypotheses` (`[{name, type, kind, status, invalidationDetail?}]`), `refinedVars`, `tactic` (`string | null`), and `steps` (`[{tactic, outcome, detail?}]`).
 
+The real stdio JSON-RPC regression suite is Python-free: run `sh tooling/tests/run_stage3_lsp.sh` after building Stage 3. It requires `build/bootstrap/stage3/{cinch,base.cpk}` (or `CINCH_BOOTSTRAP_BUILD`), never falls back to an older compiler, and checks the compiler's leak report on shutdown.
+
 ## `textDocument/completion`
 
 ```text
@@ -184,7 +186,7 @@ Diagnostic fields:
 
 - `severity`: `1` (error), `2` (warning), or `3` (information).
 - `source`: always `"cinch"`.
-- `range`: currently a single-character span at the diagnostic's start position.
+- `range`: errors currently span one character at the diagnostic's start; unfinished-proof warnings span the complete proof expression.
 - `message`: preserves the compiler's `(in File.cinch)` suffix.
 
 ## `didClose`, unsupported methods, and shutdown
@@ -265,7 +267,7 @@ Two nuances worth knowing:
 | No disk discovery or file watching | Unopened sibling modules are invisible; external disk edits require reopening the buffer |
 | No closed-buffer fallback | Closing a file removes its definitions from open importers |
 | Full text sync only | Incremental range edits are not supported |
-| Single-character ranges | Diagnostics and definitions span 1 character; no diagnostic codes or related locations |
+| Limited diagnostic ranges | Errors and definitions span 1 character; unfinished-proof warnings cover the proof expression. No diagnostic codes or related locations |
 | Unimplemented requests | `rename`, `references`, `formatting`, `codeAction`, and `signatureHelp` return `-32601` |
 | No cancellation or version tagging | In-flight updates cannot be cancelled and published diagnostics carry no document version |
 | Single workspace root | One `rootUri` per server process |

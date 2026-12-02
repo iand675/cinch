@@ -1120,10 +1120,10 @@ module Main where
     common::cleanup(&dir_sym);
 }
 
-// ----------------------------------------------------------------- 12. Effect.Test.Hegel Pure Library & Shrinking
+// ----------------------------------------------------------------- 12. Effect.Test.Property Pure Library & Shrinking
 
 #[test]
-fn hegel_choice_stream_generators_and_state_machine_shrinking() {
+fn property_choice_stream_generators_and_state_machine_shrinking() {
     let main_src = r#"
 module Main where
   import Data.Bool
@@ -1132,7 +1132,7 @@ module Main where
   import Data.Nat
   import Data.Option
   import Data.Result
-  import Effect.Test.Hegel
+  import Effect.Test.Property
 
   list-len-local :: forall a. List a -> Nat
   list-len-local xs = case xs of
@@ -1161,16 +1161,16 @@ module Main where
 
   -- 1. Passing property over gen-finite + gen-pair
   check-pass :: Bool
-  check-pass = case hegel-check (gen-pair (gen-finite :: Gen Bool) (gen-range 1 5)) (\p -> case p of (_, n) -> n >= 1 && n <= 5) of
+  check-pass = case prop-check (gen-pair (gen-finite :: Gen Bool) (gen-range 1 5)) (\p -> case p of (_, n) -> n >= 1 && n <= 5) of
     Ok trials -> trials == 200
     Err _ -> False
 
   -- 2. Failing list property shrinks automatically to length 3 and all zeros [0, 0, 0]!
   check-list-shrink :: Bool
-  check-list-shrink = case hegel-check (gen-list 8 (gen-nat 50)) (\xs -> list-len-local xs < 3) of
+  check-list-shrink = case prop-check (gen-list 8 (gen-nat 50)) (\xs -> list-len-local xs < 3) of
     Ok _ -> False
     Err fail ->
-      let shrunk = hegel-failure-shrunk fail in
+      let shrunk = prop-failure-shrunk fail in
       list-len-local shrunk == 3 && sum-nats shrunk == 0
 
   -- 3. Native-speed state-machine simulation finds balance >= 5 and shrinks trace to 1 step (`deposit` of 5)!
@@ -1180,7 +1180,7 @@ module Main where
           step-action-gen "deposit" (gen-range 1 5) deposit,
           step-action "withdraw" withdraw
         ] in
-    case hegel-check-machine (Vault { balance = 0 }) actions (\s -> s.balance < 5) of
+    case prop-check-machine (Vault { balance = 0 }) actions (\s -> s.balance < 5) of
       Ok _ -> False
       Err fail ->
         let tr = machine-failure-trace fail in
@@ -1194,9 +1194,9 @@ module Main where
     else if not check-machine-shrink then 3
     else 0
 "#;
-    let dir = common::project("hegel-shrinking-and-sim", &[
+    let dir = common::project("prop-shrinking-and-sim", &[
         ("Data.Finite.cinch", include_str!("../prelude/Data/Finite.cinch")),
-        ("Effect.Test.Hegel.cinch", include_str!("../prelude/Effect/Test/Hegel.cinch")),
+        ("Effect.Test.Property.cinch", include_str!("../prelude/Effect/Test/Property.cinch")),
         ("Main.cinch", main_src),
     ]);
     assert_eq!(

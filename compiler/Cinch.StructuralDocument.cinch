@@ -1,0 +1,165 @@
+-- Portable checked structural graphs. Readers reconstruct admission, never a
+-- function handle from its display identity alone.
+module Cinch.StructuralDocument where
+  import Cinch.Structural
+  import Cinch.Document
+  import Data.Nat (nat-from-int, nat-to-int)
+
+  export structural-document, read-structural-document
+  export structural-alpha-document
+
+  array :: List Json -> Json
+  array values = case values of [] -> JArrEnd; first : rest -> JArr first (array rest)
+  natural :: Json -> Option Nat
+  natural value = case value of JNum number -> if number < 0 then None else Some (nat-from-int number); other -> None
+  read-array :: forall a. (Json -> Option a) -> Json -> Option (List a)
+  read-array read values = case values of
+    JArrEnd -> Some []
+    JArr first rest -> case (read first, read-array read rest) of (Some value, Some more) -> Some (value : more); other -> None
+    other -> None
+  pattern-document :: forall a. (a -> Json) -> StructuralPattern a -> Json
+  pattern-document carrier pattern = case pattern of
+    SBind id ty -> array [JStr "bind", JNum (nat-to-int id), carrier ty]
+    SWild ty -> array [JStr "wild", carrier ty]
+    SNilPattern element -> array [JStr "nil", carrier element]
+    SConsPattern element head tail -> array [JStr "cons", carrier element, pattern-document carrier head, pattern-document carrier tail]
+    STuplePattern ty fields -> array [JStr "tuple", carrier ty, array (map (pattern-document carrier) fields)]
+  expression-document :: forall a. (a -> Json) -> StructuralExpr a -> Json
+  expression-document carrier expression = case expression of
+    SLocal id -> array [JStr "local", JNum (nat-to-int id)]
+    SNumber ty number -> array [JStr "number", carrier ty, JNum number]
+    SArithmetic operation ty left right -> array [JStr "arithmetic", JStr operation, carrier ty, expression-document carrier left, expression-document carrier right]
+    SNil element -> array [JStr "nil", carrier element]
+    SCons element head tail -> array [JStr "cons", carrier element, expression-document carrier head, expression-document carrier tail]
+    SCall name actuals arguments -> array [JStr "call", JStr name, array (map carrier actuals), arguments-document carrier arguments]
+    SLet id rhs body -> array [JStr "let", JNum (nat-to-int id), expression-document carrier rhs, expression-document carrier body]
+    SListCase value nil head tail cons -> array [JStr "case-list", expression-document carrier value, expression-document carrier nil, JNum (nat-to-int head), JNum (nat-to-int tail), expression-document carrier cons]
+    STuple ty fields -> array [JStr "tuple", carrier ty, arguments-document carrier fields]
+    SProject slot value -> array [JStr "project", JNum (nat-to-int slot), expression-document carrier value]
+    SCase value clauses -> array [JStr "case", expression-document carrier value, array (map (clause-document carrier) clauses)]
+  arguments-document :: forall a. (a -> Json) -> StructuralArguments a -> Json
+  arguments-document carrier arguments = case arguments of SArgumentsEnd -> JArrEnd; SArgument first rest -> JArr (expression-document carrier first) (arguments-document carrier rest)
+  clause-document :: forall a. (a -> Json) -> StructuralClause a -> Json
+  clause-document carrier (SClause patterns body) = array [array (map (pattern-document carrier) patterns), expression-document carrier body]
+  structural-document :: forall a. (a -> Json) -> StructuralFunction a -> Json
+  structural-document carrier function = array [JStr "structural-function-v1", JStr (structural-identity function),
+    array (map (\id -> JNum (nat-to-int id)) (structural-type-parameters function)),
+    array (map carrier (structural-parameters function)), carrier (structural-result function),
+    array (map (clause-document carrier) (structural-clauses function)),
+    array (map (structural-document carrier) (structural-dependencies function))]
+
+  read-pattern :: forall a. (Json -> Option a) -> Json -> Option (StructuralPattern a)
+  read-pattern carrier document = case document of
+    JArr (JStr tag) (JArr value JArrEnd) -> if tag == "wild" then (case carrier value of Some ty -> Some (SWild ty); None -> None)
+      else if tag == "nil" then (case carrier value of Some ty -> Some (SNilPattern ty); None -> None) else None
+    JArr (JStr tag) (JArr key (JArr value JArrEnd)) ->
+      if tag == "bind" then (case (natural key, carrier value) of (Some id, Some ty) -> Some (SBind id ty); other -> None)
+      else if tag == "tuple" then (case (carrier key, read-array (read-pattern carrier) value) of (Some ty, Some fields) -> Some (STuplePattern ty fields); other -> None)
+      else None
+    JArr (JStr tag) (JArr ty (JArr head (JArr tail JArrEnd))) -> if tag /= "cons" then None else
+      (case (carrier ty, read-pattern carrier head, read-pattern carrier tail) of (Some element, Some first, Some rest) -> Some (SConsPattern element first rest); other -> None)
+    other -> None
+  read-expression :: forall a. (Json -> Option a) -> Json -> Option (StructuralExpr a)
+  read-expression carrier document = case document of
+    JArr (JStr tag) (JArr value JArrEnd) -> if tag == "local" then (case natural value of Some id -> Some (SLocal id); None -> None)
+      else if tag == "nil" then (case carrier value of Some ty -> Some (SNil ty); None -> None) else None
+    JArr (JStr tag) (JArr first (JArr second JArrEnd)) ->
+      if tag == "number" then (case (carrier first, second) of (Some ty, JNum number) -> Some (SNumber ty number); other -> None)
+      else if tag == "tuple" then (case (carrier first, read-arguments carrier second) of (Some ty, Some fields) -> Some (STuple ty fields); other -> None)
+      else if tag == "project" then (case (natural first, read-expression carrier second) of (Some slot, Some value) -> Some (SProject slot value); other -> None)
+      else if tag == "case" then (case (read-expression carrier first, read-array (read-clause carrier) second) of (Some value, Some clauses) -> Some (SCase value clauses); other -> None)
+      else None
+    JArr (JStr tag) (JArr first (JArr second (JArr third JArrEnd))) ->
+      if tag == "cons" then (case (carrier first, read-expression carrier second, read-expression carrier third) of
+        (Some element, Some head, Some tail) -> Some (SCons element head tail); other -> None)
+      else if tag == "call" then (case first of JStr name -> (case (read-array carrier second, read-arguments carrier third) of (Some actuals, Some arguments) -> Some (SCall name actuals arguments); other -> None); other -> None)
+      else if tag == "let" then (case (natural first, read-expression carrier second, read-expression carrier third) of (Some id, Some rhs, Some body) -> Some (SLet id rhs body); other -> None)
+      else None
+    JArr (JStr tag) (JArr (JStr operation) (JArr ty (JArr left (JArr right JArrEnd)))) -> if tag /= "arithmetic" then None else
+      (case (carrier ty, read-expression carrier left, read-expression carrier right) of
+        (Some carrier-type, Some first, Some second) -> Some (SArithmetic operation carrier-type first second)
+        other -> None)
+    JArr (JStr tag) (JArr value (JArr nil (JArr head (JArr tail (JArr cons JArrEnd))))) -> if tag /= "case-list" then None else
+      (case (read-expression carrier value, read-expression carrier nil, natural head, natural tail, read-expression carrier cons) of
+        (Some input, Some empty, Some first, Some rest, Some nonempty) -> Some (SListCase input empty first rest nonempty); other -> None)
+    other -> None
+  read-arguments :: forall a. (Json -> Option a) -> Json -> Option (StructuralArguments a)
+  read-arguments carrier document = case document of
+    JArrEnd -> Some SArgumentsEnd
+    JArr first rest -> case (read-expression carrier first, read-arguments carrier rest) of (Some value, Some more) -> Some (SArgument value more); other -> None
+    other -> None
+  read-clause :: forall a. (Json -> Option a) -> Json -> Option (StructuralClause a)
+  read-clause carrier document = case document of
+    JArr patterns (JArr body JArrEnd) -> case (read-array (read-pattern carrier) patterns, read-expression carrier body) of
+      (Some row, Some expression) -> Some (SClause row expression)
+      other -> None
+    other -> None
+  read-structural-document :: forall a. (Json -> Option a) -> (String -> List Nat -> List a -> a -> List (StructuralClause a) -> List (StructuralFunction a) -> Option (StructuralFunction a)) -> Json -> Option (StructuralFunction a)
+  read-structural-document carrier admit document = case document of
+    JArr (JStr tag) (JArr (JStr name) (JArr ids (JArr parameters (JArr result (JArr clauses (JArr dependencies JArrEnd)))))) ->
+      if tag /= "structural-function-v1" then None else
+        (case (read-array natural ids, read-array carrier parameters, carrier result,
+               read-array (read-clause carrier) clauses, read-array (read-structural-document carrier admit) dependencies) of
+          (Some type-ids, Some domains, Some codomain, Some equations, Some functions) -> admit name type-ids domains codomain equations functions
+          other -> None)
+    other -> None
+
+  -- This document is for comparison, not admission or execution. Every
+  -- binding is numbered in its own lexical scope; unrelated global names
+  -- and the order of arguments remain significant.
+  alpha-local :: Nat -> List (Nat, Nat) -> Json
+  alpha-local id locals = case locals of
+    [] -> array [JStr "free-local", JNum (nat-to-int id)]
+    (key, slot) : rest -> if key == id then array [JStr "local", JNum (nat-to-int slot)] else alpha-local id rest
+  alpha-pattern :: forall a. (a -> Json) -> Nat -> List (Nat, Nat) -> StructuralPattern a -> (Json, Nat, List (Nat, Nat))
+  alpha-pattern carrier next locals pattern = case pattern of
+    SBind id ty -> (array [JStr "bind", JNum (nat-to-int next), carrier ty], next + 1, (id, next) : locals)
+    SWild ty -> (array [JStr "wild", carrier ty], next, locals)
+    SNilPattern element -> (array [JStr "nil", carrier element], next, locals)
+    SConsPattern element head tail -> case alpha-pattern carrier next locals head of
+      (first, after-head, head-locals) -> case alpha-pattern carrier after-head head-locals tail of
+        (rest, after-tail, tail-locals) -> (array [JStr "cons", carrier element, first, rest], after-tail, tail-locals)
+    STuplePattern ty fields -> case alpha-patterns carrier next locals fields of
+      (values, after-fields, field-locals) -> (array [JStr "tuple", carrier ty, values], after-fields, field-locals)
+  alpha-patterns :: forall a. (a -> Json) -> Nat -> List (Nat, Nat) -> List (StructuralPattern a) -> (Json, Nat, List (Nat, Nat))
+  alpha-patterns carrier next locals patterns = case patterns of
+    [] -> (JArrEnd, next, locals)
+    first : rest -> case alpha-pattern carrier next locals first of
+      (value, after-first, first-locals) -> case alpha-patterns carrier after-first first-locals rest of
+        (more, after-rest, rest-locals) -> (JArr value more, after-rest, rest-locals)
+  alpha-expression :: forall a. (a -> Json) -> Nat -> List (Nat, Nat) -> StructuralExpr a -> Json
+  alpha-expression carrier next locals expression = case expression of
+    SLocal id -> alpha-local id locals
+    SNumber ty number -> array [JStr "number", carrier ty, JNum number]
+    SArithmetic operation ty left right -> array [JStr "arithmetic", JStr operation, carrier ty, alpha-expression carrier next locals left, alpha-expression carrier next locals right]
+    SNil element -> array [JStr "nil", carrier element]
+    SCons element head tail -> array [JStr "cons", carrier element, alpha-expression carrier next locals head, alpha-expression carrier next locals tail]
+    SCall name actuals arguments -> array [JStr "call", JStr name, array (map carrier actuals), alpha-arguments carrier next locals arguments]
+    SLet id rhs body -> array [JStr "let", JNum (nat-to-int next), alpha-expression carrier next locals rhs,
+      alpha-expression carrier (next + 1) ((id, next) : locals) body]
+    SListCase value nil head tail cons -> array [JStr "case-list", alpha-expression carrier next locals value,
+      alpha-expression carrier next locals nil, JNum (nat-to-int next), JNum (nat-to-int (next + 1)),
+      alpha-expression carrier (next + 2) ((tail, next + 1) : (head, next) : locals) cons]
+    STuple ty fields -> array [JStr "tuple", carrier ty, alpha-arguments carrier next locals fields]
+    SProject slot value -> array [JStr "project", JNum (nat-to-int slot), alpha-expression carrier next locals value]
+    SCase value clauses -> array [JStr "case", alpha-expression carrier next locals value, array (map (alpha-case-clause carrier next locals) clauses)]
+  alpha-case-clause :: forall a. (a -> Json) -> Nat -> List (Nat, Nat) -> StructuralClause a -> Json
+  alpha-case-clause carrier next locals (SClause patterns body) = case alpha-patterns carrier next locals patterns of
+    (row, after-patterns, body-locals) -> array [row, alpha-expression carrier after-patterns body-locals body]
+  alpha-arguments :: forall a. (a -> Json) -> Nat -> List (Nat, Nat) -> StructuralArguments a -> Json
+  alpha-arguments carrier next locals arguments = case arguments of
+    SArgumentsEnd -> JArrEnd
+    SArgument first rest -> JArr (alpha-expression carrier next locals first) (alpha-arguments carrier next locals rest)
+  alpha-clause :: forall a. (a -> Json) -> StructuralClause a -> Json
+  alpha-clause carrier (SClause patterns body) = case alpha-patterns carrier 0 [] patterns of
+    (row, next, locals) -> array [row, alpha-expression carrier next locals body]
+  alpha-type-ids :: Nat -> List Nat -> Json
+  alpha-type-ids next ids = case ids of [] -> JArrEnd; first : rest -> JArr (JNum (nat-to-int next)) (alpha-type-ids (next + 1) rest)
+  structural-alpha-document :: forall a. (List Nat -> a -> Json) -> StructuralFunction a -> Json
+  structural-alpha-document carrier function =
+    let ids = structural-type-parameters function in
+    let own-carrier = carrier ids in
+    array [JStr "structural-alpha-v1", JStr (structural-identity function), alpha-type-ids 0 ids,
+      array (map own-carrier (structural-parameters function)), own-carrier (structural-result function),
+      array (map (alpha-clause own-carrier) (structural-clauses function)),
+      array (map (structural-alpha-document carrier) (structural-dependencies function))]

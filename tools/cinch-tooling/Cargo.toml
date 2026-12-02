@@ -1,0 +1,13 @@
+[package]
+name = "cinch-tooling"
+version = "0.1.0"
+edition = "2021"
+description = "Pure-std incremental builds, frozen verification, profiling and layout checks"
+
+[dependencies]
+cinch-bootstrap = { path = "../cinch-bootstrap" }
+cinch-unicode-tools = { path = "../cinch-unicode-tools" }
+
+[[bin]]
+name = "cinch-tooling"
+path = "src/main.rs"

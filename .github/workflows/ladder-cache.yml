@@ -20,18 +20,11 @@ on:
       - "seed/prelude/Data/Array.cinch"
       - "seed/prelude/Data/Bytes/Word.cinch"
       - "seed/prelude/Effect/Benchmark.cinch"
-      - "tooling/bootstrap.py"
-      - "tooling/bootstrap_objects.py"
-      - "tooling/bootstrap_interfaces.py"
-      - "tooling/build_slots.py"
-      - "tooling/pack_interfaces.py"
-      - "tooling/pgo.py"
-      - "tooling/shard_ir.py"
-      - "tooling/stdlib_closure.py"
-      - "tooling/package-nightly.py"
+      - "tools/**"
+      - "tooling/*.sh"
+      - "tooling/stdlib-bench.cinch"
       - "tooling/nightly-release.md"
       - "tooling/nix/*.nix"
-      - "tooling/tests/test_bootstrap*.py"
       - "examples/compiler/fib.cinch"
       - "flake.nix"
       - "flake.lock"
@@ -54,18 +47,11 @@ on:
       - "seed/prelude/Data/Array.cinch"
       - "seed/prelude/Data/Bytes/Word.cinch"
       - "seed/prelude/Effect/Benchmark.cinch"
-      - "tooling/bootstrap.py"
-      - "tooling/bootstrap_objects.py"
-      - "tooling/bootstrap_interfaces.py"
-      - "tooling/build_slots.py"
-      - "tooling/pack_interfaces.py"
-      - "tooling/pgo.py"
-      - "tooling/shard_ir.py"
-      - "tooling/stdlib_closure.py"
-      - "tooling/package-nightly.py"
+      - "tools/**"
+      - "tooling/*.sh"
+      - "tooling/stdlib-bench.cinch"
       - "tooling/nightly-release.md"
       - "tooling/nix/*.nix"
-      - "tooling/tests/test_bootstrap*.py"
       - "examples/compiler/fib.cinch"
       - "flake.nix"
       - "flake.lock"
@@ -107,7 +93,10 @@ jobs:
         with:
           persist-credentials: false
       - name: Check bootstrap driver diagnostics
-        run: python3 -m unittest discover -s tooling/tests -p 'test_bootstrap*.py'
+        run: |
+          cargo test --offline --manifest-path tools/cinch-bootstrap/Cargo.toml -j 2 \
+            --test bootstrap_tests --test filter_tests --test nightly_tests \
+            --test shard_ir_tests --test stage_targets_tests --test isa_admission_tests
       - name: Require cache publishing credentials on trusted builds
         if: github.event_name != 'pull_request'
         shell: bash
@@ -134,11 +123,22 @@ jobs:
         run: nix build -L --accept-flake-config .#cinch-pins --out-link result-pins
       - name: Build and check the self-hosted compiler
         run: nix build -L --accept-flake-config .#cinch-ladder --out-link result-ladder
+      - name: Check native tooling against the checked Stage 3 compiler
+        shell: bash
+        run: |
+          export CINCH_BOOTSTRAP_BUILD="$(readlink -f result-ladder)"
+          export CINCH_ROOT="$PWD"
+          for crate in cinch-bootstrap cinch-gates-bench cinch-tooling cinch-stdlib-bench cinch-malleable cinch-unicode-tools cinch-base32-bench; do
+            cargo test --offline --manifest-path "tools/$crate/Cargo.toml" -j 2
+          done
+          sh tooling/tests/run_stage3_lsp.sh
+          sh tooling/tests/run_stage3_model_cli.sh
       - name: Package and verify the native Stage 3 binary
         env:
           CINCH_DIST_SYSTEM: ${{ matrix.system }}
         run: |
-          python3 tooling/package-nightly.py --ladder result-ladder \
+          cargo run --release --offline --manifest-path tools/cinch-bootstrap/Cargo.toml \
+            --bin cinch-nightly -- package --ladder result-ladder \
             --system "$CINCH_DIST_SYSTEM" --revision "$GITHUB_SHA" --out dist
           cp tooling/nightly-release.md dist/README.md
       - name: Upload the compiler distribution

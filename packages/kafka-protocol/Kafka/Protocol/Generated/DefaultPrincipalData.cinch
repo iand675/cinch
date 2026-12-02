@@ -1,0 +1,82 @@
+-- | Auto-generated Kafka wire protocol module: DefaultPrincipalData.
+-- Valid versions: 0 | Flexible versions: 0+
+module Kafka.Protocol.Generated.DefaultPrincipalData where
+
+  import Data.Bool
+  import Data.Bytes
+  import Data.BytesBuilder
+  import Data.Core
+  import Data.List
+  import Data.Machine
+  import Data.Option
+  import Data.Result
+  import Data.String
+  import Data.Uuid
+  import Kafka.Protocol.Primitives
+  import Kafka.Protocol.Wire
+  import Kafka.Protocol.Wire.Primitives
+  import Kafka.Protocol.Message
+
+  export DefaultPrincipalData, default-default-principal-data, put-default-principal-data, get-default-principal-data, encode-default-principal-data, decode-default-principal-data
+  export default-principal-data-meta, default-principal-data-min-version, default-principal-data-max-version
+
+  record DefaultPrincipalData where
+    type-val :: KafkaString
+    name :: KafkaString
+    token-authenticated :: Bool
+
+  default-default-principal-data :: DefaultPrincipalData
+  default-default-principal-data = DefaultPrincipalData { type-val = mk-kafka-string "", name = mk-kafka-string "", token-authenticated = False }
+
+  put-default-principal-data :: I16 -> BytesBuilder %1 -> DefaultPrincipalData -> BytesBuilder
+  put-default-principal-data ver bb0 msg =
+    let bb1 = (put-versioned-string ver 0) bb0 msg.type-val in
+    let bb2 = (put-versioned-string ver 0) bb1 msg.name in
+    let bb3 = put-bool bb2 msg.token-authenticated in
+    if ge-i16 ver 0 then put-empty-tagged-fields bb3 else bb3
+
+  get-default-principal-data :: I16 -> Bytes -> I64 -> I64 -> Result WireError (DefaultPrincipalData, I64)
+  get-default-principal-data ver buf p0 end =
+    case get-versioned-string ver 0 buf p0 end of
+      Err e -> Err e
+      Ok (v0, p1) ->
+        case get-versioned-string ver 0 buf p1 end of
+          Err e -> Err e
+          Ok (v1, p2) ->
+            case get-bool buf p2 end of
+              Err e -> Err e
+              Ok (v2, p3) ->
+                case (if ge-i16 ver 0 then skip-tagged-fields buf p3 end else Ok p3) of
+                  Err e -> Err e
+                  Ok p-tags ->
+                    Ok (DefaultPrincipalData { type-val = v0, name = v1, token-authenticated = v2 }, p-tags)
+
+  default-principal-data-min-version :: I16
+  default-principal-data-min-version = 0
+
+  default-principal-data-max-version :: I16
+  default-principal-data-max-version = 0
+
+  default-principal-data-meta :: MessageMeta
+  default-principal-data-meta = MessageMeta { api-key = -1, min-version = 0, max-version = 0, flexible-version = Some 0 }
+
+  encode-default-principal-data :: I16 -> DefaultPrincipalData -> Result WireError Bytes
+  encode-default-principal-data ver msg =
+    if ge-i16 ver 0 && le-i16 ver 0 then
+      Ok (run-wire-put-with (put-default-principal-data ver) msg)
+    else
+      Err (WireUnsupportedVersion "DefaultPrincipalData" ver)
+
+  decode-default-principal-data :: I16 -> Bytes -> Result WireError DefaultPrincipalData
+  decode-default-principal-data ver buf =
+    if ge-i16 ver 0 && le-i16 ver 0 then
+      run-wire-get (get-default-principal-data ver) buf
+    else
+      Err (WireUnsupportedVersion "DefaultPrincipalData" ver)
+
+  implicit instance KafkaMessage_DefaultPrincipalData :: KafkaMessage DefaultPrincipalData where
+    message-meta _ = default-principal-data-meta
+
+  implicit instance WireCodec_DefaultPrincipalData :: WireCodec DefaultPrincipalData where
+    wire-encode ver msg = encode-default-principal-data ver msg
+    wire-decode ver buf = decode-default-principal-data ver buf

@@ -10,15 +10,18 @@
 //! 4. [`Checker`] — TCB-bearing evidence verifiers (`KernelLratChecker`,
 //!    `CompiledLratChecker`, `SmtAttestationChecker`), emitting explicit [`TrustReceipt`]s.
 //! 5. [`Policy`] & [`EvidenceStore`] — admission rules (e.g. `dev` vs `jpl`) and
-//!    content-addressed caching keyed by `(goal_hash, evidence_format)`.
+//!    content-addressed caching keyed by `(goal_hash, evidence_format, encoding_version)`.
 
 pub mod bitblast;
+pub mod constant_time;
 pub mod llvm_ir;
 pub mod mem_contract;
 pub mod prelude_bridge;
 pub mod sem;
 pub mod smt;
 pub mod translate_val;
+pub mod vector_memory;
+pub mod vector_memory_core;
 
 use bitblast::{CdclLratProver, CompiledLratChecker, ExternalSatProver, KernelLratChecker};
 use llvm_ir::LlvmSemantics;
@@ -218,7 +221,7 @@ pub trait Checker: Send + Sync {
 // Seam 4: Content-Addressed Evidence Store
 // =========================================================================
 
-/// Content-addressed cache of [`Evidence`] keyed by `(goal_hash, format)`.
+/// Content-addressed evidence cache; LRAT keys include the canonical bit-blaster version.
 /// Enables prove-once, check-deterministically workflows without keeping solvers installed.
 #[derive(Clone, Debug, Default)]
 pub struct EvidenceStore {
@@ -233,6 +236,18 @@ fn shared_evidence_cache(
         std::sync::Mutex<HashMap<(String, String), Evidence>>,
     > = std::sync::OnceLock::new();
     CACHE.get_or_init(|| std::sync::Mutex::new(HashMap::new()))
+}
+
+fn evidence_cache_format(format: &str) -> String {
+    if format == bitblast::LRAT_FORMAT_ID {
+        let mut identity = String::with_capacity(bitblast::BITBLAST_VERSION_ID.len() + 1 + format.len());
+        identity.push_str(bitblast::BITBLAST_VERSION_ID);
+        identity.push('.');
+        identity.push_str(format);
+        identity
+    } else {
+        format.to_owned()
+    }
 }
 
 /// Resolve persistent proof cache directory from `CINCH_PROOF_CACHE` if configured.
@@ -290,7 +305,8 @@ impl EvidenceStore {
     pub fn disk_path(&self, goal_hash: &str, format: &str) -> Option<PathBuf> {
         let dir = self.disk_dir.as_ref()?;
         let safe_hash = goal_hash.replace(':', "_");
-        let safe_fmt = format.replace('/', "_");
+        let mut safe_fmt = evidence_cache_format(format);
+        while let Some(offset) = safe_fmt.find('/') { safe_fmt.replace_range(offset..offset + 1, "_"); }
         Some(dir.join(format!("{safe_hash}.{safe_fmt}.json")))
     }
 
@@ -301,7 +317,7 @@ impl EvidenceStore {
     /// Look up cached evidence, distinguishing a cache miss (`Ok(None)`) from a
     /// corrupted/unparseable disk entry (`Err(reason)`).
     pub fn get_checked(&mut self, goal_hash: &str, format: &str) -> Result<Option<Evidence>, String> {
-        let key = (goal_hash.to_string(), format.to_string());
+        let key = (goal_hash.to_string(), evidence_cache_format(format));
         if let Some(ev) = self.memory.get(&key) {
             return Ok(Some(ev.clone()));
         }
@@ -344,7 +360,7 @@ impl EvidenceStore {
     }
 
     pub fn put(&mut self, goal_hash: &str, evidence: &Evidence) {
-        let key = (goal_hash.to_string(), evidence.format.clone());
+        let key = (goal_hash.to_string(), evidence_cache_format(&evidence.format));
         self.memory.insert(key.clone(), evidence.clone());
         if self.use_shared_memory {
             if let Ok(mut guard) = shared_evidence_cache().lock() {
@@ -1139,7 +1155,7 @@ pub fn cli_verify_codegen(args: &[String]) -> i32 {
             let _ = std::fs::create_dir_all(&tmp_dir);
             let main_file = tmp_dir.join("Main.cinch");
             let driver_src = format!(
-                "module Main where\n  import {mod_name}\n  main :: Int\n  main = 0\n"
+                "module Main where\n  import {mod_name}\n"
             );
             let res = std::fs::write(&main_file, driver_src)
                 .map_err(|e| crate::Error::plain(e.to_string()))
@@ -1172,25 +1188,10 @@ pub fn cli_verify_codegen(args: &[String]) -> i32 {
             }
         }
     };
-    let ir = match emit_mod {
-        Some(ref _m) => {
-            let mut all_mods: std::collections::BTreeSet<String> = std::collections::BTreeSet::new();
-            for f in &program.fns {
-                if let Some((mod_name, _)) = f.id.0.rsplit_once('.') {
-                    if !mod_name.is_empty() && mod_name != "Main" {
-                        all_mods.insert(mod_name.to_string());
-                    }
-                }
-            }
-            for p in &program.prims {
-                if let Some((mod_name, _)) = p.unit.rsplit_once('.') {
-                    if !mod_name.is_empty() && mod_name != "Main" {
-                        all_mods.insert(mod_name.to_string());
-                    }
-                }
-            }
-            let mod_list: Vec<String> = all_mods.into_iter().collect();
-            match crate::codegen::emit_for_modules(&profile, &program, &mod_list) {
+    let ir = match &emit_mod {
+        Some(selected_module) => {
+            let mod_list = vec![selected_module.clone()];
+            match crate::codegen::emit_library_ir_for_modules(&profile, &program, &mod_list) {
                 Ok(ir) => ir,
                 Err(e) => {
                     eprintln!("cinch verify-codegen: codegen failed: {e}");
@@ -1491,6 +1492,30 @@ module CacheTest where
             r2.status,
             VerificationStatus::Verified { from_cache: true, .. }
         ));
+    }
+
+    #[test]
+    fn lrat_cache_isolates_legacy_encoding_keys() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut store = EvidenceStore::with_disk_dir(dir.path().to_path_buf());
+        let goal = "sha256:encoding-version";
+        let evidence = Evidence { format: bitblast::LRAT_FORMAT_ID.into(),
+            prover_id: "legacy-encoding".into(), payload: "not a current certificate".into() };
+        store.memory.insert((goal.into(), evidence.format.clone()), evidence.clone());
+        store.use_shared_memory = true;
+        shared_evidence_cache().lock().unwrap()
+            .insert((goal.into(), evidence.format.clone()), evidence.clone());
+        let legacy = dir.path().join("sha256_encoding-version.lrat_v1.json");
+        std::fs::write(&legacy, serde_json::to_string(&evidence).unwrap()).unwrap();
+        assert!(store.get_checked(goal, &evidence.format).unwrap().is_none());
+        store.put(goal, &evidence);
+        let path = store.disk_path(goal, &evidence.format).unwrap();
+        assert_ne!(path, legacy);
+        assert!(path.file_name().unwrap().to_string_lossy().contains(bitblast::BITBLAST_VERSION_ID));
+        assert!(store.memory.contains_key(&(goal.into(), evidence_cache_format(&evidence.format))));
+        assert_eq!(store.get_checked(goal, &evidence.format).unwrap().unwrap().payload, evidence.payload);
+        assert_eq!(store.disk_path(goal, "alethe/v1").unwrap(),
+            dir.path().join("sha256_encoding-version.alethe_v1.json"));
     }
 
     #[test]

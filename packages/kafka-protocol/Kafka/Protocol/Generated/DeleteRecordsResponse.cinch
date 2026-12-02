@@ -1,0 +1,135 @@
+-- | Auto-generated Kafka wire protocol module: DeleteRecordsResponse.
+-- API key: 21 | Valid versions: 0-2 | Flexible versions: 2+
+module Kafka.Protocol.Generated.DeleteRecordsResponse where
+
+  import Data.Bool
+  import Data.Bytes
+  import Data.BytesBuilder
+  import Data.Core
+  import Data.List
+  import Data.Machine
+  import Data.Option
+  import Data.Result
+  import Data.String
+  import Data.Uuid
+  import Kafka.Protocol.Primitives
+  import Kafka.Protocol.Wire
+  import Kafka.Protocol.Wire.Primitives
+  import Kafka.Protocol.Message
+
+  export DeleteRecordsPartitionResult, default-delete-records-partition-result, put-delete-records-partition-result, get-delete-records-partition-result, DeleteRecordsTopicResult, default-delete-records-topic-result
+  export put-delete-records-topic-result, get-delete-records-topic-result, DeleteRecordsResponse, default-delete-records-response, put-delete-records-response, get-delete-records-response
+  export encode-delete-records-response, decode-delete-records-response, delete-records-response-meta, delete-records-response-min-version, delete-records-response-max-version
+
+  record DeleteRecordsPartitionResult where
+    partition-index :: I32
+    low-watermark :: I64
+    error-code :: I16
+
+  default-delete-records-partition-result :: DeleteRecordsPartitionResult
+  default-delete-records-partition-result = DeleteRecordsPartitionResult { partition-index = 0, low-watermark = 0, error-code = 0 }
+
+  put-delete-records-partition-result :: I16 -> BytesBuilder %1 -> DeleteRecordsPartitionResult -> BytesBuilder
+  put-delete-records-partition-result ver bb0 msg =
+    let bb1 = put-i32-be bb0 msg.partition-index in
+    let bb2 = put-i64-be bb1 msg.low-watermark in
+    let bb3 = put-i16-be bb2 msg.error-code in
+    if ge-i16 ver 2 then put-empty-tagged-fields bb3 else bb3
+
+  get-delete-records-partition-result :: I16 -> Bytes -> I64 -> I64 -> Result WireError (DeleteRecordsPartitionResult, I64)
+  get-delete-records-partition-result ver buf p0 end =
+    case get-i32-be buf p0 end of
+      Err e -> Err e
+      Ok (v0, p1) ->
+        case get-i64-be buf p1 end of
+          Err e -> Err e
+          Ok (v1, p2) ->
+            case get-i16-be buf p2 end of
+              Err e -> Err e
+              Ok (v2, p3) ->
+                case (if ge-i16 ver 2 then skip-tagged-fields buf p3 end else Ok p3) of
+                  Err e -> Err e
+                  Ok p-tags ->
+                    Ok (DeleteRecordsPartitionResult { partition-index = v0, low-watermark = v1, error-code = v2 }, p-tags)
+
+  record DeleteRecordsTopicResult where
+    name :: KafkaString
+    partitions :: KafkaArray DeleteRecordsPartitionResult
+
+  default-delete-records-topic-result :: DeleteRecordsTopicResult
+  default-delete-records-topic-result = DeleteRecordsTopicResult { name = mk-kafka-string "", partitions = empty-kafka-array }
+
+  put-delete-records-topic-result :: I16 -> BytesBuilder %1 -> DeleteRecordsTopicResult -> BytesBuilder
+  put-delete-records-topic-result ver bb0 msg =
+    let bb1 = (put-versioned-string ver 2) bb0 msg.name in
+    let bb2 = (put-versioned-array ver 2 (put-delete-records-partition-result ver)) bb1 msg.partitions in
+    if ge-i16 ver 2 then put-empty-tagged-fields bb2 else bb2
+
+  get-delete-records-topic-result :: I16 -> Bytes -> I64 -> I64 -> Result WireError (DeleteRecordsTopicResult, I64)
+  get-delete-records-topic-result ver buf p0 end =
+    case get-versioned-string ver 2 buf p0 end of
+      Err e -> Err e
+      Ok (v0, p1) ->
+        case get-versioned-array ver 2 (get-delete-records-partition-result ver) buf p1 end of
+          Err e -> Err e
+          Ok (v1, p2) ->
+            case (if ge-i16 ver 2 then skip-tagged-fields buf p2 end else Ok p2) of
+              Err e -> Err e
+              Ok p-tags ->
+                Ok (DeleteRecordsTopicResult { name = v0, partitions = v1 }, p-tags)
+
+  record DeleteRecordsResponse where
+    throttle-time-ms :: I32
+    topics :: KafkaArray DeleteRecordsTopicResult
+
+  default-delete-records-response :: DeleteRecordsResponse
+  default-delete-records-response = DeleteRecordsResponse { throttle-time-ms = 0, topics = empty-kafka-array }
+
+  put-delete-records-response :: I16 -> BytesBuilder %1 -> DeleteRecordsResponse -> BytesBuilder
+  put-delete-records-response ver bb0 msg =
+    let bb1 = put-i32-be bb0 msg.throttle-time-ms in
+    let bb2 = (put-versioned-array ver 2 (put-delete-records-topic-result ver)) bb1 msg.topics in
+    if ge-i16 ver 2 then put-empty-tagged-fields bb2 else bb2
+
+  get-delete-records-response :: I16 -> Bytes -> I64 -> I64 -> Result WireError (DeleteRecordsResponse, I64)
+  get-delete-records-response ver buf p0 end =
+    case get-i32-be buf p0 end of
+      Err e -> Err e
+      Ok (v0, p1) ->
+        case get-versioned-array ver 2 (get-delete-records-topic-result ver) buf p1 end of
+          Err e -> Err e
+          Ok (v1, p2) ->
+            case (if ge-i16 ver 2 then skip-tagged-fields buf p2 end else Ok p2) of
+              Err e -> Err e
+              Ok p-tags ->
+                Ok (DeleteRecordsResponse { throttle-time-ms = v0, topics = v1 }, p-tags)
+
+  delete-records-response-min-version :: I16
+  delete-records-response-min-version = 0
+
+  delete-records-response-max-version :: I16
+  delete-records-response-max-version = 2
+
+  delete-records-response-meta :: MessageMeta
+  delete-records-response-meta = MessageMeta { api-key = 21, min-version = 0, max-version = 2, flexible-version = Some 2 }
+
+  encode-delete-records-response :: I16 -> DeleteRecordsResponse -> Result WireError Bytes
+  encode-delete-records-response ver msg =
+    if ge-i16 ver 0 && le-i16 ver 2 then
+      Ok (run-wire-put-with (put-delete-records-response ver) msg)
+    else
+      Err (WireUnsupportedVersion "DeleteRecordsResponse" ver)
+
+  decode-delete-records-response :: I16 -> Bytes -> Result WireError DeleteRecordsResponse
+  decode-delete-records-response ver buf =
+    if ge-i16 ver 0 && le-i16 ver 2 then
+      run-wire-get (get-delete-records-response ver) buf
+    else
+      Err (WireUnsupportedVersion "DeleteRecordsResponse" ver)
+
+  implicit instance KafkaMessage_DeleteRecordsResponse :: KafkaMessage DeleteRecordsResponse where
+    message-meta _ = delete-records-response-meta
+
+  implicit instance WireCodec_DeleteRecordsResponse :: WireCodec DeleteRecordsResponse where
+    wire-encode ver msg = encode-delete-records-response ver msg
+    wire-decode ver buf = decode-delete-records-response ver buf

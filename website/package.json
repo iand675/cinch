@@ -11,12 +11,12 @@
     "verify:downloads": "node --experimental-strip-types scripts/verify-downloads.ts",
     "verify:hoogle": "node --experimental-strip-types scripts/verify-hoogle.ts",
     "verify:life": "node scripts/verify-life-wasm.ts",
-    "verify:preview": "python3 scripts/verify-preview.py",
-    "verify:docs": "python3 scripts/generate-library-reference.py --check && python3 scripts/verify-docs.py",
-    "verify:examples": "python3 scripts/verify-doc-examples.py",
-    "docs:library": "python3 scripts/generate-library-reference.py",
-    "examples:record": "python3 scripts/record-examples.py",
-    "examples:check": "python3 scripts/record-examples.py --check",
+    "verify:preview": "node scripts/verify-preview.mjs",
+    "verify:docs": "node scripts/generate-library-reference.mjs --check && node scripts/verify-docs.mjs",
+    "verify:examples": "node scripts/verify-doc-examples.mjs",
+    "docs:library": "node scripts/generate-library-reference.mjs",
+    "examples:record": "node scripts/record-examples.mjs",
+    "examples:check": "node scripts/record-examples.mjs --check",
     "catalogue:snapshot": "node scripts/snapshot-catalogue.mjs"
   },
   "dependencies": {

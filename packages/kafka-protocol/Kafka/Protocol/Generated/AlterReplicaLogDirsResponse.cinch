@@ -1,0 +1,130 @@
+-- | Auto-generated Kafka wire protocol module: AlterReplicaLogDirsResponse.
+-- API key: 34 | Valid versions: 1-2 | Flexible versions: 2+
+module Kafka.Protocol.Generated.AlterReplicaLogDirsResponse where
+
+  import Data.Bool
+  import Data.Bytes
+  import Data.BytesBuilder
+  import Data.Core
+  import Data.List
+  import Data.Machine
+  import Data.Option
+  import Data.Result
+  import Data.String
+  import Data.Uuid
+  import Kafka.Protocol.Primitives
+  import Kafka.Protocol.Wire
+  import Kafka.Protocol.Wire.Primitives
+  import Kafka.Protocol.Message
+
+  export AlterReplicaLogDirPartitionResult, default-alter-replica-log-dir-partition-result, put-alter-replica-log-dir-partition-result, get-alter-replica-log-dir-partition-result, AlterReplicaLogDirTopicResult, default-alter-replica-log-dir-topic-result
+  export put-alter-replica-log-dir-topic-result, get-alter-replica-log-dir-topic-result, AlterReplicaLogDirsResponse, default-alter-replica-log-dirs-response, put-alter-replica-log-dirs-response, get-alter-replica-log-dirs-response
+  export encode-alter-replica-log-dirs-response, decode-alter-replica-log-dirs-response, alter-replica-log-dirs-response-meta, alter-replica-log-dirs-response-min-version, alter-replica-log-dirs-response-max-version
+
+  record AlterReplicaLogDirPartitionResult where
+    partition-index :: I32
+    error-code :: I16
+
+  default-alter-replica-log-dir-partition-result :: AlterReplicaLogDirPartitionResult
+  default-alter-replica-log-dir-partition-result = AlterReplicaLogDirPartitionResult { partition-index = 0, error-code = 0 }
+
+  put-alter-replica-log-dir-partition-result :: I16 -> BytesBuilder %1 -> AlterReplicaLogDirPartitionResult -> BytesBuilder
+  put-alter-replica-log-dir-partition-result ver bb0 msg =
+    let bb1 = put-i32-be bb0 msg.partition-index in
+    let bb2 = put-i16-be bb1 msg.error-code in
+    if ge-i16 ver 2 then put-empty-tagged-fields bb2 else bb2
+
+  get-alter-replica-log-dir-partition-result :: I16 -> Bytes -> I64 -> I64 -> Result WireError (AlterReplicaLogDirPartitionResult, I64)
+  get-alter-replica-log-dir-partition-result ver buf p0 end =
+    case get-i32-be buf p0 end of
+      Err e -> Err e
+      Ok (v0, p1) ->
+        case get-i16-be buf p1 end of
+          Err e -> Err e
+          Ok (v1, p2) ->
+            case (if ge-i16 ver 2 then skip-tagged-fields buf p2 end else Ok p2) of
+              Err e -> Err e
+              Ok p-tags ->
+                Ok (AlterReplicaLogDirPartitionResult { partition-index = v0, error-code = v1 }, p-tags)
+
+  record AlterReplicaLogDirTopicResult where
+    topic-name :: KafkaString
+    partitions :: KafkaArray AlterReplicaLogDirPartitionResult
+
+  default-alter-replica-log-dir-topic-result :: AlterReplicaLogDirTopicResult
+  default-alter-replica-log-dir-topic-result = AlterReplicaLogDirTopicResult { topic-name = mk-kafka-string "", partitions = empty-kafka-array }
+
+  put-alter-replica-log-dir-topic-result :: I16 -> BytesBuilder %1 -> AlterReplicaLogDirTopicResult -> BytesBuilder
+  put-alter-replica-log-dir-topic-result ver bb0 msg =
+    let bb1 = (put-versioned-string ver 2) bb0 msg.topic-name in
+    let bb2 = (put-versioned-array ver 2 (put-alter-replica-log-dir-partition-result ver)) bb1 msg.partitions in
+    if ge-i16 ver 2 then put-empty-tagged-fields bb2 else bb2
+
+  get-alter-replica-log-dir-topic-result :: I16 -> Bytes -> I64 -> I64 -> Result WireError (AlterReplicaLogDirTopicResult, I64)
+  get-alter-replica-log-dir-topic-result ver buf p0 end =
+    case get-versioned-string ver 2 buf p0 end of
+      Err e -> Err e
+      Ok (v0, p1) ->
+        case get-versioned-array ver 2 (get-alter-replica-log-dir-partition-result ver) buf p1 end of
+          Err e -> Err e
+          Ok (v1, p2) ->
+            case (if ge-i16 ver 2 then skip-tagged-fields buf p2 end else Ok p2) of
+              Err e -> Err e
+              Ok p-tags ->
+                Ok (AlterReplicaLogDirTopicResult { topic-name = v0, partitions = v1 }, p-tags)
+
+  record AlterReplicaLogDirsResponse where
+    throttle-time-ms :: I32
+    results :: KafkaArray AlterReplicaLogDirTopicResult
+
+  default-alter-replica-log-dirs-response :: AlterReplicaLogDirsResponse
+  default-alter-replica-log-dirs-response = AlterReplicaLogDirsResponse { throttle-time-ms = 0, results = empty-kafka-array }
+
+  put-alter-replica-log-dirs-response :: I16 -> BytesBuilder %1 -> AlterReplicaLogDirsResponse -> BytesBuilder
+  put-alter-replica-log-dirs-response ver bb0 msg =
+    let bb1 = put-i32-be bb0 msg.throttle-time-ms in
+    let bb2 = (put-versioned-array ver 2 (put-alter-replica-log-dir-topic-result ver)) bb1 msg.results in
+    if ge-i16 ver 2 then put-empty-tagged-fields bb2 else bb2
+
+  get-alter-replica-log-dirs-response :: I16 -> Bytes -> I64 -> I64 -> Result WireError (AlterReplicaLogDirsResponse, I64)
+  get-alter-replica-log-dirs-response ver buf p0 end =
+    case get-i32-be buf p0 end of
+      Err e -> Err e
+      Ok (v0, p1) ->
+        case get-versioned-array ver 2 (get-alter-replica-log-dir-topic-result ver) buf p1 end of
+          Err e -> Err e
+          Ok (v1, p2) ->
+            case (if ge-i16 ver 2 then skip-tagged-fields buf p2 end else Ok p2) of
+              Err e -> Err e
+              Ok p-tags ->
+                Ok (AlterReplicaLogDirsResponse { throttle-time-ms = v0, results = v1 }, p-tags)
+
+  alter-replica-log-dirs-response-min-version :: I16
+  alter-replica-log-dirs-response-min-version = 1
+
+  alter-replica-log-dirs-response-max-version :: I16
+  alter-replica-log-dirs-response-max-version = 2
+
+  alter-replica-log-dirs-response-meta :: MessageMeta
+  alter-replica-log-dirs-response-meta = MessageMeta { api-key = 34, min-version = 1, max-version = 2, flexible-version = Some 2 }
+
+  encode-alter-replica-log-dirs-response :: I16 -> AlterReplicaLogDirsResponse -> Result WireError Bytes
+  encode-alter-replica-log-dirs-response ver msg =
+    if ge-i16 ver 1 && le-i16 ver 2 then
+      Ok (run-wire-put-with (put-alter-replica-log-dirs-response ver) msg)
+    else
+      Err (WireUnsupportedVersion "AlterReplicaLogDirsResponse" ver)
+
+  decode-alter-replica-log-dirs-response :: I16 -> Bytes -> Result WireError AlterReplicaLogDirsResponse
+  decode-alter-replica-log-dirs-response ver buf =
+    if ge-i16 ver 1 && le-i16 ver 2 then
+      run-wire-get (get-alter-replica-log-dirs-response ver) buf
+    else
+      Err (WireUnsupportedVersion "AlterReplicaLogDirsResponse" ver)
+
+  implicit instance KafkaMessage_AlterReplicaLogDirsResponse :: KafkaMessage AlterReplicaLogDirsResponse where
+    message-meta _ = alter-replica-log-dirs-response-meta
+
+  implicit instance WireCodec_AlterReplicaLogDirsResponse :: WireCodec AlterReplicaLogDirsResponse where
+    wire-encode ver msg = encode-alter-replica-log-dirs-response ver msg
+    wire-decode ver buf = decode-alter-replica-log-dirs-response ver buf

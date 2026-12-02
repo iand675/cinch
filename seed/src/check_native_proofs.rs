@@ -1,0 +1,500 @@
+// Included in check.rs. This journal carries proof obligations and source
+// identities only. Checked bodies remain owned by the one actual Program.
+
+#[derive(Default)]
+pub(crate) struct NativeSourceProofs {
+    pub requests: Vec<PendingNativeSourceProof>,
+    pub erased_roots: HashSet<LocalId>,
+}
+
+pub(crate) struct PendingNativeSourceProof {
+    pub request: crate::prim_verify::translate_val::CoreProofSiteRequest,
+    pub dependencies: Vec<usize>,
+    pub span: ast::Span,
+}
+
+const NATIVE_PENDING_BYTE_PREFIX: &str = "$pending-byte-content:";
+
+enum NativeByteObservation {
+    Immutable,
+    Observes,
+    Deferred(GlobalId),
+}
+
+struct NativeEffectPath<'a> {
+    unit: &'a GlobalId,
+    parent: Option<&'a NativeEffectPath<'a>>,
+}
+
+/// An obligation, not a readonly fact. The final source boundary must close
+/// the entire original typed call graph before any checked authority escapes.
+struct NativeNoByteDebt {
+    owner: GlobalId,
+    callee: GlobalId,
+    span: ast::Span,
+    scope: Vec<LocalId>,
+}
+
+
+impl Checker {
+    fn retains_native_source_unit(&self, id: &GlobalId) -> bool {
+        self.retain_source_context || self.native_source_cohort.contains(id)
+    }
+
+    fn native_type_carries_byte_evidence(&self, ty: &Ty) -> bool {
+        match ty {
+            Ty::Prp(prop) => self.ev_prop_observes_bytes(prop, &Env::default()),
+            Ty::Adt(head, arguments) => self.native_live_evidence_types.contains(head.as_str())
+                || arguments.iter().any(|ty| self.native_type_carries_byte_evidence(ty)),
+            Ty::Tuple(fields) => fields.iter().any(|ty| self.native_type_carries_byte_evidence(ty)),
+            Ty::Ref(_, inner) | Ty::Mut(_, inner) => self.native_type_carries_byte_evidence(inner),
+            Ty::Fun(_, _, _, result) | Ty::Pi { cod: result, .. } =>
+                self.native_type_carries_byte_evidence(result),
+            _ => false,
+        }
+    }
+
+    /// The ordinary primitive checker produced this fact from the actual
+    /// selected LLVM bodies. Missing, deferred, imported or trusted payloads
+    /// cannot establish an immutable observation.
+    fn checked_primitive_numeric_memory_free(&self, unit: &str, arity: usize) -> bool {
+        let Some(plan) = self.prims.iter().rev().find(|plan| plan.unit == unit) else {
+            return false;
+        };
+        let clean = |index| plan.bodies.get(index).is_some_and(|body: &crate::core::PrimBodyPlan|
+            body.guard_memory_free && !body.trusted && body.family == "llvm");
+        plan.arity == arity && plan.args.len() == arity
+            && !matches!(plan.res, crate::core::PrimAbiTy::Ptr)
+            && plan.args.iter().all(|arg| !matches!(arg, crate::core::PrimAbiTy::Ptr))
+            && clean(plan.selected)
+            && plan.runtime_variants.iter().all(|variant| clean(variant.body_index))
+    }
+
+    fn native_primitive_observes_bytes(operation: PrimOp) -> bool {
+        match operation {
+            PrimOp::Bytes(BytesOp::Len | BytesOp::LenI64 | BytesOp::Data | BytesOp::New) => false,
+            other => !other.is_pure_arith(),
+        }
+    }
+
+    fn native_known_leaf_observes_bytes(&self, name: &str) -> Option<bool> {
+        if matches!(name, BYTE_LENGTH_INDEX | "<builtin>.length" | "<builtin>.toNat") {
+            return Some(false);
+        }
+        if let Some(plan) = self.prims.iter().rev().find(|plan| plan.unit == name) {
+            return Some(!self.checked_primitive_numeric_memory_free(&plan.unit, plan.arity));
+        }
+        let value = self.qualified.values().find(|value| value_names_head(value, name)
+            || matches!(&value.kind, ValueKind::PrimDecl { unit, .. } if unit == name))?;
+        match &value.kind {
+            ValueKind::Prim(operation) => Some(Self::native_primitive_observes_bytes(*operation)),
+            ValueKind::PrimDecl { unit, arity, .. } => self.prims.iter()
+                .any(|plan| plan.unit == *unit)
+                .then(|| !self.checked_primitive_numeric_memory_free(unit, *arity)),
+            ValueKind::TopFn => None,
+            _ => Some(true),
+        }
+    }
+
+    /// Deferred is kept live like a byte observation everywhere except the
+    /// footprint itself. Only a genuinely used footprint crossing a write
+    /// becomes a debt; failed proof alternatives cannot leak journal entries.
+    fn native_callable_byte_observation(&self, name: &str) -> NativeByteObservation {
+        if let Some(observes) = self.native_known_leaf_observes_bytes(name) {
+            return if observes { NativeByteObservation::Observes } else { NativeByteObservation::Immutable };
+        }
+        let Some(value) = self.qualified.values().find(|value| value_names_head(value, name)
+            || matches!(&value.kind, ValueKind::PrimDecl { unit, .. } if unit == name)) else {
+            return NativeByteObservation::Observes;
+        };
+        if self.checking_definitions.is_empty() { return NativeByteObservation::Observes; }
+        let callee = match &value.kind {
+            ValueKind::TopFn => fn_id(&value.module, &value.name),
+            ValueKind::PrimDecl { unit, .. } => GlobalId(unit.clone()),
+            _ => return NativeByteObservation::Observes,
+        };
+        let mut missing = false;
+        if self.native_callable_effect(&callee, None, &mut missing, true) {
+            return NativeByteObservation::Observes;
+        }
+        if !missing { return NativeByteObservation::Immutable; }
+        NativeByteObservation::Deferred(callee)
+    }
+
+    fn native_live_byte_location(location: &str) -> bool {
+        location == BYTE_CONTENT_EPOCH || location.starts_with(NATIVE_PENDING_BYTE_PREFIX)
+    }
+
+    fn record_native_no_byte_debt(&mut self, local: LocalId, location: &str, span: ast::Span) -> Result<()> {
+        let Some(name) = location.strip_prefix(NATIVE_PENDING_BYTE_PREFIX) else { return Ok(()) };
+        let callee = GlobalId(name.to_owned());
+        if !self.qualified.values().any(|value|
+            (matches!(value.kind, ValueKind::TopFn) && value_names_head(value, name))
+                || matches!(&value.kind, ValueKind::PrimDecl { unit, .. } if unit == name)) {
+            return Err(Error::at(span, "a deferred byte footprint has no actual checked producer identity"));
+        }
+        let Some(owner) = self.checking_definitions.last() else {
+            return Err(Error::at(span, "a deferred byte footprint has no actual source declaration"));
+        };
+        let scope = self.proof_value_scopes.get(&local)
+            .map(|scope| scope.values().copied().collect()).unwrap_or_else(|| vec![local]);
+        let debts = self.native_no_byte_debts.get_mut();
+        if !debts.iter().any(|debt| debt.owner == *owner && debt.callee == callee
+            && debt.span == span && debt.scope == scope) {
+            debts.push(NativeNoByteDebt { owner: owner.clone(), callee, span, scope });
+        }
+        Ok(())
+    }
+
+    /// Scan only owning, actually checked bodies and primitive plans. The
+    /// byte-footprint answer is not consumed by an ECore branch producer:
+    /// it changes evidence tracking/acceptance and Unit markers only.
+    /// Thus these retained branches do not self-certify a deferred answer.
+    fn native_callable_effect(&self, id: &GlobalId,
+        visiting: Option<&NativeEffectPath<'_>>, missing: &mut bool, defer_missing: bool) -> bool {
+        if let Some(observes) = self.native_known_leaf_observes_bytes(&id.0) { return observes; }
+        let mut ancestor = visiting;
+        while let Some(entry) = ancestor {
+            if entry.unit == id { return false; }
+            ancestor = entry.parent;
+        }
+        let Some((_, body)) = self.erasure_bodies.get(id) else {
+            let ordinary_forward = !self.fns.iter().any(|unit| unit.id == *id)
+                && self.qualified.values().any(|value| matches!(value.kind, ValueKind::TopFn)
+                    && value_names_head(value, &id.0));
+            let primitive_forward = self.qualified.values().any(|value|
+                matches!(&value.kind, ValueKind::PrimDecl { unit, .. } if unit == &id.0));
+            if defer_missing && (ordinary_forward || primitive_forward) {
+                *missing = true;
+                return false;
+            }
+            return true;
+        };
+        let path = NativeEffectPath { unit: id, parent: visiting };
+        self.native_core_effect(body, Some(&path), missing, defer_missing)
+    }
+
+    fn native_core_effect(&self, core: &ECore,
+        visiting: Option<&NativeEffectPath<'_>>, missing: &mut bool, defer_missing: bool) -> bool {
+        match core {
+            ECore::Prim(operation) => Self::native_primitive_observes_bytes(*operation),
+            ECore::Global(id, _) => self.native_callable_effect(id, visiting, missing, defer_missing),
+            ECore::App(head, arguments) => {
+                if matches!(&**head, ECore::Var(_)) { return true; }
+                self.native_core_effect(head, visiting, missing, defer_missing)
+                    || arguments.iter().any(|argument| self.native_core_effect(argument, visiting, missing, defer_missing))
+            }
+            ECore::Let(_, value, body) | ECore::Join { body: value, rest: body, .. } =>
+                self.native_core_effect(value, visiting, missing, defer_missing)
+                    || self.native_core_effect(body, visiting, missing, defer_missing),
+            ECore::Jump { args, .. } => args.iter()
+                .any(|argument| self.native_core_effect(argument, visiting, missing, defer_missing)),
+            ECore::If(condition, yes, no) => self.native_core_effect(condition, visiting, missing, defer_missing)
+                || self.native_core_effect(&yes.body, visiting, missing, defer_missing)
+                || self.native_core_effect(&no.body, visiting, missing, defer_missing),
+            ECore::Case { scrut, alts } => self.native_core_effect(scrut, visiting, missing, defer_missing)
+                || alts.iter().any(|alt| self.native_core_effect(&alt.body, visiting, missing, defer_missing)),
+            ECore::DictProj(dictionary, slot, _, _) => {
+                let ECore::InstDict(instance, contexts, types, _) = &**dictionary else { return true };
+                if !contexts.is_empty() || !types.is_empty() { return true; }
+                self.closed_comparison_method(instance, *slot).is_none_or(|method|
+                    self.native_callable_effect(method, visiting, missing, defer_missing))
+            }
+            ECore::Int(_) | ECore::Wide(_) | ECore::ConstBig { .. } | ECore::ConstBytes(_)
+                | ECore::ConstString { .. } | ECore::ConstSym(_) | ECore::Bool(_)
+                | ECore::Unit | ECore::Var(_) | ECore::Ctor(..) | ECore::StrLit(_) => false,
+            _ => true,
+        }
+    }
+
+    fn check_native_no_byte_debts(&self) -> Result<()> {
+        for debt in self.native_no_byte_debts.borrow().iter() {
+            // No journal or partial SCC result participates in this scan.
+            // A backedge terminates traversal only: the ancestor still
+            // inspects every remaining branch and callee before success.
+            if self.native_callable_effect(&debt.callee, None, &mut false, false) {
+                return Err(Error::at(debt.span, format!(
+                    "deferred byte footprint for `{}` in `{}` did not discharge: the actual retained all-branch body is missing, unsupported or observes memory",
+                    debt.callee.0, debt.owner.0)));
+            }
+        }
+        Ok(())
+    }
+
+    fn record_ev_carrier_use(&self, local: LocalId, span: ast::Span) {
+        if self.ev_derivs.contains_key(&local) {
+            self.note_pattern_scope_read();
+            self.ev_uses.borrow_mut().push((local, vec![BYTE_CONTENT_EPOCH.to_owned()], self.ev_writes.len(), span));
+        }
+    }
+
+    fn record_ev_callee_use(&self, core: &ECore, span: ast::Span) {
+        match core {
+            ECore::Var(local) => {
+                let local = self.value_aliases.get(local).copied().unwrap_or(*local);
+                self.record_ev_carrier_use(local, span);
+            }
+            ECore::Let(local, _, body) => {
+                if self.ev_derivs.contains_key(local) { self.record_ev_carrier_use(*local, span); }
+                else { self.record_ev_callee_use(body, span); }
+            }
+            _ => {}
+        }
+    }
+
+    /// Only actual uses of an outer observation are captured. A proof first
+    /// derived inside the lambda is checked at invocation, not its creation.
+    fn capture_ev_closure(&mut self, core: ECore, env: &Env, uses_start: usize) -> ECore {
+        let captured = {
+            let uses = self.ev_uses.borrow();
+            uses[uses_start..].iter()
+                .filter(|(_, footprint, _, _)| footprint.iter().any(|item| Self::native_live_byte_location(item)))
+                .filter_map(|(local, _, _, _)| self.ev_derivs.get(local).copied())
+                .filter(|derivation| env.locals.iter().any(|(_, local, _)| {
+                    let local = self.value_aliases.get(local).unwrap_or(local);
+                    self.ev_derivs.get(local) == Some(derivation)
+                }))
+                .min_by_key(|(epoch, _)| *epoch)
+        };
+        let Some(derivation) = captured else { return core };
+        let origin = self.fresh_local();
+        self.note_local_ty(origin, &Ty::Unit);
+        self.ev_derivs.insert(origin, derivation);
+        ECore::Let(origin, Box::new(ECore::Unit), Box::new(core))
+    }
+
+    /// Run after ordinary global headers/layouts exist, before any body is
+    /// finalized. Syntax references select necessary temporary retention;
+    /// they never supply an equation, readonly fact, or proof authority.
+    fn prepare_native_source_proofs(&mut self) {
+        // Classify only checked constructor fields, including transparent
+        // type aliases already resolved by ordinary header conversion.
+        loop {
+            let mut changed = false;
+            for value in self.qualified.values() {
+                let ValueKind::Ctor { field_tys, .. } = &value.kind else { continue };
+                if !field_tys.iter().any(|ty| self.native_type_carries_byte_evidence(ty)) { continue; }
+                let mut result = &value.scheme.ty;
+                while let Ty::Fun(_, _, _, next) | Ty::Pi { cod: next, .. } = result { result = next; }
+                if let Ty::Adt(identity, _) = result {
+                    changed |= self.native_live_evidence_types.insert(identity.to_string());
+                }
+            }
+            if !changed { break; }
+        }
+        fn prop_heads(prop: &PTerm, heads: &mut Vec<(String, usize)>) {
+            match prop {
+                PTerm::Eq(a, b) | PTerm::Cmp(_, a, b) => {
+                    index_term_heads(a, heads); index_term_heads(b, heads);
+                }
+                PTerm::And(a, b) | PTerm::Or(a, b) => { prop_heads(a, heads); prop_heads(b, heads); }
+                PTerm::Not(p) => prop_heads(p, heads),
+                PTerm::Pred(_, value) => index_term_heads(value, heads),
+                _ => {}
+            }
+        }
+        fn goal_heads(ty: &Ty, heads: &mut Vec<(String, usize)>) {
+            match ty {
+                Ty::Fun(domain, _, _, result) | Ty::Pi { dom: domain, cod: result, .. } => {
+                    goal_heads(domain, heads);
+                    goal_heads(result, heads);
+                }
+                Ty::Prp(prop) => prop_heads(prop, heads),
+                _ => {}
+            }
+        }
+        let mut work = Vec::new();
+        for key in &self.logical {
+            let Some(scheme) = self.top_schemes.get(key) else { continue };
+            let mut heads = Vec::new();
+            goal_heads(&self.uni.zonk(&scheme.ty), &mut heads);
+            for obligation in &scheme.obligs {
+                if let PropOblig::Pred(predicate) = obligation { prop_heads(predicate, &mut heads); }
+            }
+            let mut selected = false;
+            for (head, _) in heads {
+                if let Some(value) = self.qualified.values().find(|value| value_names_head(value, &head)) {
+                    let id = fn_id(&value.module, &value.name);
+                    if self.native_source_cohort.insert(id.clone()) { work.push(id); }
+                    selected = true;
+                }
+            }
+            if selected { self.native_source_cohort.insert(fn_id(&key.0, &key.1)); }
+        }
+        while let Some(id) = work.pop() {
+            let Some((module, name)) = id.0.rsplit_once('.') else { continue };
+            let mut references = Vec::new();
+            for equation in self.top_equations(module, name) {
+                ast::collect_term_refs(&equation.body, &mut references);
+                if let Some(guard) = &equation.guard { ast::collect_term_refs(guard, &mut references); }
+                for declaration in &equation.locals {
+                    match declaration {
+                        ast::LocalDecl::Eq { body, .. } | ast::LocalDecl::Bind { body, .. }
+                            | ast::LocalDecl::Lazy { body, .. } => ast::collect_term_refs(body, &mut references),
+                        ast::LocalDecl::Sig { .. } => {}
+                    }
+                }
+            }
+            for reference in references {
+                let Some((module, name)) = self.resolve_top(module, &reference) else { continue };
+                let Some(value) = self.qualified.get(&(module, name)) else { continue };
+                if matches!(value.kind, ValueKind::TopFn | ValueKind::Prim(_) | ValueKind::PrimDecl { .. }) {
+                    let dependency = fn_id(&value.module, &value.name);
+                    if self.native_source_cohort.insert(dependency.clone()) { work.push(dependency); }
+                }
+            }
+        }
+    }
+
+    fn native_proof_marker_ids(&self, core: &ECore, out: &mut Vec<LocalId>) {
+        match core {
+            ECore::Let(local, rhs, body) => {
+                if self.native_source_proofs.requests.iter().any(|proof| proof.request.original_marker == *local) {
+                    out.push(*local);
+                }
+                self.native_proof_marker_ids(rhs, out);
+                self.native_proof_marker_ids(body, out);
+            }
+            ECore::App(head, args) => {
+                self.native_proof_marker_ids(head, out);
+                for arg in args { self.native_proof_marker_ids(arg, out); }
+            }
+            ECore::If(condition, yes, no) => {
+                self.native_proof_marker_ids(condition, out);
+                self.native_proof_marker_ids(&yes.body, out);
+                self.native_proof_marker_ids(&no.body, out);
+            }
+            ECore::Case { scrut, alts } => {
+                self.native_proof_marker_ids(scrut, out);
+                for alt in alts { self.native_proof_marker_ids(&alt.body, out); }
+            }
+            ECore::Lam { body, .. } | ECore::PolyIntro { body, .. }
+                | ECore::LitFold { body, .. } => self.native_proof_marker_ids(body, out),
+            ECore::DictProj(value, ..) | ECore::Proj(value, ..) | ECore::Demand(value, _)
+                | ECore::LazyInit(_, value) | ECore::BoxInit(_, value, _)
+                | ECore::BoxGet(value, _) | ECore::BoxClear(value, _)
+                | ECore::RefSet(_, value, _) => self.native_proof_marker_ids(value, out),
+            ECore::MkClos { env, .. } | ECore::InstDict(_, env, _, _)
+                | ECore::DeclsQuote { holes: env, .. } =>
+                for value in env { self.native_proof_marker_ids(value, out); },
+            ECore::Quote { holes, body, .. } => {
+                for hole in holes { self.native_proof_marker_ids(hole, out); }
+                self.native_proof_marker_ids(body, out);
+            }
+            ECore::HandleEvidence { handler, body, .. } => {
+                self.native_proof_marker_ids(handler, out);
+                self.native_proof_marker_ids(body, out);
+            }
+            ECore::Join { body, rest, .. } => {
+                self.native_proof_marker_ids(body, out);
+                self.native_proof_marker_ids(rest, out);
+            }
+            ECore::Jump { args, .. } =>
+                for argument in args { self.native_proof_marker_ids(argument, out); },
+            _ => {}
+        }
+    }
+
+    fn defer_native_source_proof(&mut self, env: &Env, prop: &PTerm, span: ast::Span) -> Result<Option<ECore>> {
+        let Some(owner) = self.checking_definitions.last().cloned() else { return Ok(None) };
+        if !self.retains_native_source_unit(&owner) { return Ok(None); }
+        let source: HashMap<_, _> = env.locals.iter().map(|(name, local, _)| (name.clone(), *local)).collect();
+        let goal = self.proof_values_in_scope(prop, &source, &Env::default());
+        let evidence = self.evidence_in(env);
+        let mut dependencies = Vec::new();
+        let mut hypotheses = Vec::new();
+        let mut used = Vec::new();
+        for item in &evidence.items {
+            let (_, proposition, local, _) = item;
+            if let Some(dependency) = self.native_pending_locals.get(local).copied() {
+                if dependency == usize::MAX { return Err(Error::at(span, "cyclic pending source proof cannot be its own evidence")); }
+                if !dependencies.contains(&dependency) { dependencies.push(dependency); }
+            }
+            hypotheses.push(self.proof_values_in_scope(proposition, &source, &Env::default()));
+            used.push(item);
+        }
+        self.note_ev_used(&used, span, evidence.at);
+        let mut locals = Vec::new();
+        for (_, local, scheme) in &env.locals {
+            let local = self.value_aliases.get(local).copied().unwrap_or(*local);
+            let ty = self.uni.zonk(&scheme.ty);
+            if !matches!(ty, Ty::Prp(_) | Ty::Sort(_)) && !locals.iter().any(|(old, _)| *old == local) {
+                locals.push((local, ty));
+            }
+        }
+        let marker = self.fresh_local();
+        self.note_local_ty(marker, &Ty::Unit);
+        let request = crate::prim_verify::translate_val::CoreProofSiteRequest {
+            owner, original_marker: marker, goal, locals, evidence: hypotheses,
+            erased_roots: Vec::new(), logical: self.current_logical.as_ref()
+                .is_some_and(|key| self.logical.contains(key)),
+        };
+        self.native_source_proofs.requests.push(PendingNativeSourceProof { request, dependencies, span });
+        // This provisional node is not evidence authority. The original body
+        // and all its proof dependencies must pass the final seal first.
+        Ok(Some(ECore::Let(marker, Box::new(ECore::Unit), Box::new(ECore::Unit))))
+    }
+
+    fn note_native_pending_local(&mut self, local: LocalId, core: &ECore) {
+        let mut markers = Vec::new();
+        self.native_proof_marker_ids(core, &mut markers);
+        if let Some(marker) = markers.last() {
+            if let Some(index) = self.native_source_proofs.requests.iter()
+                .position(|proof| proof.request.original_marker == *marker) {
+                self.native_pending_locals.insert(local, index);
+            }
+        }
+    }
+
+    fn mark_native_proof_root(&mut self, root: LocalId, core: &ECore) {
+        let mut markers = Vec::new();
+        self.native_proof_marker_ids(core, &mut markers);
+        if markers.is_empty() { return; }
+        self.native_source_proofs.erased_roots.insert(root);
+        for request in &mut self.native_source_proofs.requests {
+            if markers.contains(&request.request.original_marker)
+                && !request.request.erased_roots.contains(&root) {
+                request.request.erased_roots.push(root);
+            }
+        }
+    }
+
+    /// Move an erased proof computation into the actual checked body at its
+    /// strict argument position. Its entire RHS is erased only after seal.
+    fn retain_native_proof_argument(&mut self, core: ECore, bindings: &mut Vec<(LocalId, ECore)>) -> ECore {
+        let mut markers = Vec::new();
+        self.native_proof_marker_ids(&core, &mut markers);
+        if markers.is_empty() { return core; }
+        let root = self.fresh_local();
+        self.note_local_ty(root, &Ty::Unit);
+        self.mark_native_proof_root(root, &core);
+        bindings.push((root, core));
+        ECore::Unit
+    }
+
+    fn retain_native_call_proof(&mut self, checked: ECore, prefix: &mut ECore,
+        prior: &[(Option<ITerm>, Ty, ast::Span)], bindings: &mut Vec<(LocalId, ECore)>,
+        span: ast::Span) -> Result<ECore> {
+        let mut markers = Vec::new();
+        self.native_proof_marker_ids(&checked, &mut markers);
+        if markers.is_empty() { return Ok(checked); }
+        if let ECore::App(head, arguments) = prefix {
+            if !matches!(&**head, ECore::Global(..) | ECore::Prim(_) | ECore::Ctor(..) | ECore::Var(_)) {
+                return Err(Error::at(span, "a source proof checkpoint needs its actual strict callable prefix"));
+            }
+            let carriers: Vec<_> = prior.iter().filter_map(|(_, ty, _)|
+                (!matches!(self.uni.zonk(ty), Ty::Prp(_) | Ty::Sort(_))).then_some(ty)).collect();
+            if carriers.len() != arguments.len() {
+                return Err(Error::at(span, "a source proof checkpoint cannot reconstruct an erased callable stage"));
+            }
+            for (argument, carrier) in arguments.iter_mut().zip(carriers) {
+                let local = self.fresh_local();
+                self.note_local_ty(local, carrier);
+                let value = std::mem::replace(argument, ECore::Var(local));
+                self.note_ev_carrier(local, &value);
+                bindings.push((local, value));
+            }
+        }
+        Ok(self.retain_native_proof_argument(checked, bindings))
+    }
+}

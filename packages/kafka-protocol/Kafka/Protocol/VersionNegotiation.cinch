@@ -1,0 +1,83 @@
+-- | Pure API version negotiation between client capabilities and broker
+-- `ApiVersionsResponse` ranges.
+module Kafka.Protocol.VersionNegotiation where
+
+  import Data.Bool
+  import Data.Core
+  import Data.List
+  import Data.Machine
+  import Data.Option
+  import Data.Result
+  import Kafka.Protocol.Message
+  import Kafka.Protocol.Primitives
+  import Kafka.Protocol.Generated.ApiVersionsResponse as AvResp
+
+  export ApiVersionRange, VersionMismatch, BrokerApiVersions
+  export empty-broker-api-versions, broker-api-versions-from-response
+  export lookup-broker-api-version, negotiate-version, negotiate-for-meta
+
+  record ApiVersionRange where
+    api-key :: I16
+    min-version :: I16
+    max-version :: I16
+
+  record VersionMismatch where
+    api-key :: I16
+    client-min :: I16
+    client-max :: I16
+    broker-min :: I16
+    broker-max :: I16
+
+  data BrokerApiVersions where
+    MkBrokerApiVersions :: List ApiVersionRange -> BrokerApiVersions
+
+  empty-broker-api-versions :: BrokerApiVersions
+  empty-broker-api-versions = MkBrokerApiVersions Nil
+
+  convert-entries :: List AvResp.ApiVersion -> List ApiVersionRange
+  convert-entries xs = case xs of
+    Nil -> Nil
+    Cons e rest ->
+      let r = ApiVersionRange {
+        api-key = e.api-key,
+        min-version = e.min-version,
+        max-version = e.max-version
+      } in
+      Cons r (convert-entries rest)
+
+  broker-api-versions-from-response :: AvResp.ApiVersionsResponse -> BrokerApiVersions
+  broker-api-versions-from-response resp =
+    MkBrokerApiVersions (convert-entries (kafka-array-items resp.api-keys))
+
+  lookup-in :: I16 -> List ApiVersionRange -> Option ApiVersionRange
+  lookup-in key xs = case xs of
+    Nil -> None
+    Cons r rest -> if eq-i16 r.api-key key then Some r else lookup-in key rest
+
+  lookup-broker-api-version :: BrokerApiVersions -> I16 -> Option ApiVersionRange
+  lookup-broker-api-version bav key = case bav of
+    MkBrokerApiVersions xs -> lookup-in key xs
+
+  -- | Pick the highest version supported by both client and broker, or fall back
+  -- when the broker did not advertise the API key. Returns `Err VersionMismatch`
+  -- when ranges are disjoint.
+  negotiate-version :: BrokerApiVersions -> I16 -> I16 -> I16 -> I16 -> Result VersionMismatch I16
+  negotiate-version bav key cmin cmax fallback =
+    case lookup-broker-api-version bav key of
+      None -> Ok fallback
+      Some r ->
+        let lo = if gt-i16 cmin r.min-version then cmin else r.min-version in
+        let hi = if lt-i16 cmax r.max-version then cmax else r.max-version in
+        if gt-i16 lo hi then
+          Err (VersionMismatch {
+            api-key = key,
+            client-min = cmin,
+            client-max = cmax,
+            broker-min = r.min-version,
+            broker-max = r.max-version
+          })
+        else Ok hi
+
+  negotiate-for-meta :: BrokerApiVersions -> MessageMeta -> I16 -> Result VersionMismatch I16
+  negotiate-for-meta bav meta fallback =
+    negotiate-version bav meta.api-key meta.min-version meta.max-version fallback

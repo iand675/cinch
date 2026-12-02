@@ -67,6 +67,7 @@ checksum = "4e7648175b45a9a48536d676f68d918270699102aa8dab5496df06904c914600"
 name = "cinch"
 version = "0.1.0"
 dependencies = [
+ "cinch-bootstrap",
  "crossterm",
  "libc",
  "ratatui",
@@ -80,6 +81,10 @@ dependencies = [
  "tree-sitter-cinch",
  "unicode-width 0.2.0",
 ]
+
+[[package]]
+name = "cinch-bootstrap"
+version = "0.1.0"
 
 [[package]]
 name = "compact_str"

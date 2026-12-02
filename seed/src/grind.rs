@@ -14,6 +14,7 @@
 
 use std::collections::{HashMap, HashSet, VecDeque};
 
+use crate::omega::{omega_entails, OmegaCert, OmegaCitation, OmegaProof};
 use crate::types::{
     linear_entails, ITerm, IdxCmp, IdxOp, IntSort, PTerm, PredFn, Sorts, Ty,
 };
@@ -31,13 +32,12 @@ const SENTINEL_HYP: HypId = usize::MAX;
 
 /// Hard caps to guarantee fast, deterministic termination.
 const MAX_NODES: usize = 1024;
-const MAX_CC_ROUNDS: usize = 64;
-/// Generous convergence safety cap for the fixed-point Nelson-Oppen loop
-/// (each continuing round strictly reduces the number of e-classes).
-const MAX_NO_ROUNDS: usize = 64;
 const MAX_SIMPLEX_PIVOTS: usize = 512;
 const MAX_BUCKET_PROBES: usize = 512;
 const MAX_FALLBACK_PROBES: usize = 256;
+/// Cap on Presburger (`omega`) fallback probes during a single
+/// `propagate_la_equalities` round so candidate equality sharing stays bounded.
+const MAX_OMEGA_PROBES: usize = 64;
 const MAX_SPLIT_DEPTH: usize = 4;
 const MAX_SPLIT_BRANCHES: usize = 32;
 
@@ -515,7 +515,7 @@ impl<'a> EGraph<'a> {
     }
 
     fn propagate(&mut self, eval_app: &dyn Fn(&ITerm) -> Option<ITerm>) {
-        for _ in 0..MAX_CC_ROUNDS {
+        loop {
             let mut changed = false;
 
             // 1. Congruence on App and Ctor nodes, plus Constructor Injectivity.
@@ -1612,7 +1612,34 @@ fn build_la_context(
     (hyps, deps)
 }
 
-fn run_la(
+fn omega_proof_uses_negated_goal(proof: &OmegaProof) -> bool {
+    fn visit_cit(c: &OmegaCitation) -> bool {
+        matches!(c, OmegaCitation::NegatedGoal(_))
+    }
+    fn visit_cert(cert: &OmegaCert) -> bool {
+        match cert {
+            OmegaCert::Farkas(ws) => ws.iter().any(|(_, c)| visit_cit(c)),
+            OmegaCert::Split { on, left, right } => {
+                visit_cit(on) || visit_cert(left) || visit_cert(right)
+            }
+            OmegaCert::GcdCut { weights, cont, .. } => {
+                weights.iter().any(|(_, c)| visit_cit(c)) || visit_cert(cont)
+            }
+            OmegaCert::IntSplit { le_cert, ge_cert, .. } => {
+                visit_cert(le_cert) || visit_cert(ge_cert)
+            }
+        }
+    }
+    match proof {
+        OmegaProof::Trivial => true,
+        OmegaProof::Conjunction(a, b) => {
+            omega_proof_uses_negated_goal(a) || omega_proof_uses_negated_goal(b)
+        }
+        OmegaProof::Refutation(c) => visit_cert(c),
+    }
+}
+
+fn run_la_fast(
     hyps: &[PTerm],
     deps: &[Vec<HypId>],
     goal: &PTerm,
@@ -1628,6 +1655,44 @@ fn run_la(
         }
     }
     Some(used)
+}
+
+fn run_la_omega(
+    hyps: &[PTerm],
+    deps: &[Vec<HypId>],
+    goal: &PTerm,
+    goal_deps: &[HypId],
+    sorts: &Sorts,
+) -> Option<Vec<HypId>> {
+    let proof = omega_entails(hyps, goal, sorts)?;
+    let mut used = Vec::new();
+    if omega_proof_uses_negated_goal(&proof) {
+        merge_hyps(&mut used, goal_deps);
+    }
+    for idx in proof.hyps_used() {
+        if let Some(d) = deps.get(idx) {
+            merge_hyps(&mut used, d);
+        }
+    }
+    Some(used)
+}
+
+fn run_la_probe(
+    hyps: &[PTerm],
+    deps: &[Vec<HypId>],
+    goal: &PTerm,
+    goal_deps: &[HypId],
+    sorts: &Sorts,
+    omega_probes: &mut usize,
+) -> Option<Vec<HypId>> {
+    if let Some(used) = run_la_fast(hyps, deps, goal, goal_deps, sorts) {
+        return Some(used);
+    }
+    if *omega_probes >= MAX_OMEGA_PROBES {
+        return None;
+    }
+    *omega_probes += 1;
+    run_la_omega(hyps, deps, goal, goal_deps, sorts)
 }
 
 fn collect_prop_terms(p: &PTerm, out: &mut Vec<ITerm>) {
@@ -1897,11 +1962,9 @@ fn extract_diff_scc_equalities(
                     if let Some(ub) = floor_div_i128(rhs, *c) {
                         edges.push((0, v, ub));
                     }
-                } else if let Some(neg_rhs) = rhs.checked_neg() {
-                    if let Some(lb) = floor_div_i128(neg_rhs, -*c) {
-                        if let Some(w) = lb.checked_neg() {
-                            edges.push((v, 0, w));
-                        }
+                } else if let Some(pos_c) = c.checked_neg() {
+                    if let Some(w) = floor_div_i128(rhs, pos_c) {
+                        edges.push((v, 0, w));
                     }
                 }
             }
@@ -2615,11 +2678,13 @@ fn propagate_la_equalities(
 
     let mut merged_any = false;
     let mut probes = 0usize;
+    let mut omega_probes = 0usize;
 
     let try_certify_merge = |eg: &mut EGraph,
                              r1: NodeId,
                              r2: NodeId,
                              probes: &mut usize,
+                             omega_probes: &mut usize,
                              merged_any: &mut bool| {
         let f1 = eg.find(r1);
         let f2 = eg.find(r2);
@@ -2637,7 +2702,7 @@ fn propagate_la_equalities(
             Box::new(eg.node_terms[f1].clone()),
             Box::new(eg.node_terms[f2].clone()),
         );
-        if let Some(used) = run_la(la_hyps, la_deps, &eq_goal, &[], sorts) {
+        if let Some(used) = run_la_probe(la_hyps, la_deps, &eq_goal, &[], sorts, omega_probes) {
             if eg.merge(f1, f2, Just::Linear(used)) {
                 *merged_any = true;
             }
@@ -2658,7 +2723,14 @@ fn propagate_la_equalities(
                             let f1 = eg.find(i1);
                             let f2 = eg.find(i2);
                             if interesting.contains(&f1) || interesting.contains(&f2) {
-                                try_certify_merge(eg, f1, f2, &mut probes, &mut merged_any);
+                                try_certify_merge(
+                                    eg,
+                                    f1,
+                                    f2,
+                                    &mut probes,
+                                    &mut omega_probes,
+                                    &mut merged_any,
+                                );
                             }
                         }
                     }
@@ -2676,8 +2748,14 @@ fn propagate_la_equalities(
                                 );
                                 if probes < MAX_BUCKET_PROBES {
                                     probes += 1;
-                                    if let Some(used) = run_la(la_hyps, la_deps, &eq_goal, &[], sorts)
-                                    {
+                                    if let Some(used) = run_la_probe(
+                                        la_hyps,
+                                        la_deps,
+                                        &eq_goal,
+                                        &[],
+                                        sorts,
+                                        &mut omega_probes,
+                                    ) {
                                         let nc = eg.intern_const(c);
                                         if eg.merge(f1, nc, Just::Linear(used)) {
                                             merged_any = true;
@@ -2714,7 +2792,14 @@ fn propagate_la_equalities(
                                 Box::new(eg.node_terms[fr].clone()),
                                 Box::new(ITerm::Num(c.to_string().into())),
                             );
-                            if let Some(used) = run_la(la_hyps, la_deps, &eq_goal, &[], sorts) {
+                            if let Some(used) = run_la_probe(
+                                la_hyps,
+                                la_deps,
+                                &eq_goal,
+                                &[],
+                                sorts,
+                                &mut omega_probes,
+                            ) {
                                 let nc = eg.intern_const(c);
                                 if eg.merge(fr, nc, Just::Linear(used)) {
                                     merged_any = true;
@@ -2755,7 +2840,14 @@ fn propagate_la_equalities(
                     if !interesting.contains(&f1) && !interesting.contains(&f2) {
                         continue;
                     }
-                    try_certify_merge(eg, f1, f2, &mut probes, &mut merged_any);
+                    try_certify_merge(
+                        eg,
+                        f1,
+                        f2,
+                        &mut probes,
+                        &mut omega_probes,
+                        &mut merged_any,
+                    );
                     if probes >= MAX_BUCKET_PROBES {
                         break;
                     }
@@ -2776,7 +2868,14 @@ fn propagate_la_equalities(
                         continue;
                     }
                     let before = probes;
-                    try_certify_merge(eg, f1, f2, &mut probes, &mut merged_any);
+                    try_certify_merge(
+                        eg,
+                        f1,
+                        f2,
+                        &mut probes,
+                        &mut omega_probes,
+                        &mut merged_any,
+                    );
                     if probes > before {
                         fb_probes += 1;
                     }
@@ -2885,8 +2984,9 @@ fn solve_branch(
     }
     eg.propagate(eval_app);
 
-    // Nelson-Oppen combination loop: CC <-> Linear Arithmetic.
-    for round in 0..MAX_NO_ROUNDS {
+    // Every continuing round shares a new equality. Saturate the bounded
+    // graph to a fixed point rather than truncating valid proof chains.
+    loop {
         if let Some(used) = check_cc_contradiction(&eg, facts) {
             return Some(used);
         }
@@ -2904,35 +3004,57 @@ fn solve_branch(
             }
         }
 
-        // CC -> Linear Arithmetic.
+        // CC -> Linear Arithmetic (fast rational path first, then Presburger `omega` fallback).
         let (la_hyps, la_deps) = build_la_context(&eg, facts, sorts);
         let mut goal_deps = Vec::new();
         let rewritten_goal = eg.rewrite_prop_for_la(&goal, &mut goal_deps);
 
-        if let Some(used) = run_la(&la_hyps, &la_deps, &rewritten_goal, &goal_deps, sorts) {
+        if let Some(used) = run_la_fast(&la_hyps, &la_deps, &rewritten_goal, &goal_deps, sorts) {
             return Some(used);
         }
         // Check if the hypotheses alone are linearly unsatisfiable (ex falso).
-        if let Some(used) = run_la(&la_hyps, &la_deps, &PTerm::Lit(false), &[], sorts) {
-            return Some(used);
+        if !matches!(rewritten_goal, PTerm::Lit(false)) {
+            if let Some(used) = run_la_fast(&la_hyps, &la_deps, &PTerm::Lit(false), &[], sorts) {
+                return Some(used);
+            }
         }
         if let PTerm::Or(a, b) = &goal {
             let mut gd_a = Vec::new();
             let ra = eg.rewrite_prop_for_la(a, &mut gd_a);
-            if let Some(used) = run_la(&la_hyps, &la_deps, &ra, &gd_a, sorts) {
+            if let Some(used) = run_la_fast(&la_hyps, &la_deps, &ra, &gd_a, sorts) {
                 return Some(used);
             }
             let mut gd_b = Vec::new();
             let rb = eg.rewrite_prop_for_la(b, &mut gd_b);
-            if let Some(used) = run_la(&la_hyps, &la_deps, &rb, &gd_b, sorts) {
+            if let Some(used) = run_la_fast(&la_hyps, &la_deps, &rb, &gd_b, sorts) {
+                return Some(used);
+            }
+        }
+
+        // Presburger (`omega`) fallback for integer GCD cuts, parity, and `IntSplit`.
+        if let Some(used) = run_la_omega(&la_hyps, &la_deps, &rewritten_goal, &goal_deps, sorts) {
+            return Some(used);
+        }
+        if !matches!(rewritten_goal, PTerm::Lit(false)) {
+            if let Some(used) = run_la_omega(&la_hyps, &la_deps, &PTerm::Lit(false), &[], sorts) {
+                return Some(used);
+            }
+        }
+        if let PTerm::Or(a, b) = &goal {
+            let mut gd_a = Vec::new();
+            let ra = eg.rewrite_prop_for_la(a, &mut gd_a);
+            if let Some(used) = run_la_omega(&la_hyps, &la_deps, &ra, &gd_a, sorts) {
+                return Some(used);
+            }
+            let mut gd_b = Vec::new();
+            let rb = eg.rewrite_prop_for_la(b, &mut gd_b);
+            if let Some(used) = run_la_omega(&la_hyps, &la_deps, &rb, &gd_b, sorts) {
                 return Some(used);
             }
         }
 
         // Linear Arithmetic -> CC equality sharing.
-        if round + 1 < MAX_NO_ROUNDS
-            && propagate_la_equalities(&mut eg, &la_hyps, &la_deps, sorts, eval_app)
-        {
+        if propagate_la_equalities(&mut eg, &la_hyps, &la_deps, sorts, eval_app) {
             continue;
         }
         break;
@@ -3427,5 +3549,80 @@ mod tests {
         )
         .expect("2-node constructor cycle should derive contradiction");
         assert_eq!(used2, vec![1, 2]);
+    }
+
+
+    #[test]
+    fn presburger_gcd_and_parity_combine_with_cc_with_exact_provenance() {
+        let mul = |k: i128, t: ITerm| ITerm::Bin(IdxOp::Mul, Box::new(num(k)), Box::new(t));
+        let ge = |a: ITerm, b: ITerm| PTerm::Cmp(IdxCmp::Ge, Box::new(a), Box::new(b));
+        let sorts = Sorts {
+            vars: ["a", "b", "x", "y", "z"]
+                .iter()
+                .map(|s| ((*s).to_string(), IntSort::Int))
+                .collect(),
+            fns: vec![
+                ("f".to_string(), 1, IntSort::Int),
+                ("g".to_string(), 1, IntSort::Int),
+            ],
+            values: vec![],
+        };
+
+        // 1. Presburger GCD cut feeding CC: unrelated h0 + `2*x <= 3` + `2*x >= 2` |- f x == f 1
+        let hyps1 = vec![
+            le(var("z"), num(99)),
+            le(mul(2, var("x")), num(3)),
+            ge(mul(2, var("x")), num(2)),
+        ];
+        let used1 = grind_solve(
+            &hyps1,
+            hyps1.len(),
+            &eq(app("f", vec![var("x")]), app("f", vec![num(1)])),
+            &sorts,
+        )
+        .expect("Presburger GCD cut should merge x ~ 1 and prove f x == f 1");
+        assert_eq!(used1, vec![1, 2]);
+
+        // 2. CC feeding Presburger GCD cut: unrelated h0 + `a == b` + `2 * f a <= 5` |- f b <= 2
+        let hyps2 = vec![
+            le(var("z"), num(99)),
+            eq(var("a"), var("b")),
+            le(mul(2, app("f", vec![var("a")])), num(5)),
+        ];
+        let used2 = grind_solve(
+            &hyps2,
+            hyps2.len(),
+            &le(app("f", vec![var("b")]), num(2)),
+            &sorts,
+        )
+        .expect("CC -> Presburger GCD should prove f b <= 2");
+        assert_eq!(used2, vec![1, 2]);
+
+        // 3. Parity contradiction ex falso: unrelated h0 + `2*x == 1` |- f a == f b
+        let hyps3 = vec![
+            eq(var("z"), num(7)),
+            eq(mul(2, var("x")), num(1)),
+        ];
+        let used3 = grind_solve(
+            &hyps3,
+            hyps3.len(),
+            &eq(app("f", vec![var("a")]), app("f", vec![var("b")])),
+            &sorts,
+        )
+        .expect("2*x == 1 parity contradiction should prove any goal by ex falso");
+        assert_eq!(used3, vec![1]);
+
+        // 4. Negative check: `2*x <= 4 && 2*x >= 2` must NOT prove `f x == f 1` (x = 2 is valid).
+        let hyps4 = vec![
+            le(mul(2, var("x")), num(4)),
+            ge(mul(2, var("x")), num(2)),
+        ];
+        assert!(grind_solve(
+            &hyps4,
+            hyps4.len(),
+            &eq(app("f", vec![var("x")]), app("f", vec![num(1)])),
+            &sorts,
+        )
+        .is_none());
     }
 }

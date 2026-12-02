@@ -627,6 +627,43 @@ module Main where
 }
 
 #[test]
+fn memory_intrinsic_containment_requires_exact_abi_and_checked_effects() {
+    let fill = "call void @llvm.memset.p0.i64(ptr %p, i8 %1, i64 %2, i1 false)";
+    let copy = "call void @llvm.memmove.p0.p0.i64(ptr %p, ptr %p, i64 %2, i1 false)";
+    let source = |body: &str, trust: &str, row: &str| format!(
+        "module Main where\n  prim memory :: I64 -> U8 -> U64 ->{row} I64 where\n    {trust}llvm {{\n      %p = inttoptr i64 %0 to ptr\n      {body}\n      ret i64 1\n    }}\n  main :: Int\n  main = 0\n"
+    );
+    for call in [fill, copy] {
+        let accepted = source(call, "unsafe ", "{MVar}");
+        common::source_frontend::check_sources(&accepted, "memory-intrinsic")
+            .expect("exact unsafe effectful memory call checks");
+        let ir = ir_of("memory-intrinsic", &accepted);
+        let declaration = if call == fill {
+            "declare void @llvm.memset.p0.i64("
+        } else {
+            "declare void @llvm.memmove.p0.p0.i64(ptr writeonly, ptr readonly, i64, i1 immarg)"
+        };
+        assert!(ir.contains(declaration), "{ir}");
+        for (trust, row) in [("unsafe ", ""), ("", "{MVar}")] {
+            expect_err("memory-intrinsic-effects", &source(call, trust, row), "containment");
+        }
+        for malformed in [
+            call.replace("call void", "%bad = call i64"),
+            call.replace("i64 %2", "i32 %2"),
+            call.replace(", i1 false", ""),
+            call.replace("i1 false", "i1 true"),
+            call.replace("i1 false)", "i1 false,)"),
+            call.replace("i1 false", "i1 1"),
+            call.replace("i1 false", "i1 %3"),
+            call.replace(".i64(", ".i128("),
+            call.replace(".p0.", ".p9."),
+        ] {
+            expect_err("memory-intrinsic-abi", &source(&malformed, "unsafe ", "{MVar}"), "containment");
+        }
+    }
+}
+
+#[test]
 fn unverifiable_bodies_without_unsafe_are_rejected() {
     // Nothing is silently trusted: an `asm` template declares its row
     // under `unsafe` or it does not compile.

@@ -8,7 +8,7 @@
 //!      safety invariants (`slabInvariants`), deadlock freedom (`slabDeadlockFree`),
 //!      weakly fair liveness (`slabReusable`), and checked stuttering refinement
 //!      (`refines SlabMachine AbstractSlabMap`).
-//!   3. Native `Effect.Test.Hegel.hegel-check-machine-with` simulation (1,200
+//!   3. Native `Effect.Test.Property.prop-check-machine-with` simulation (1,200
 //!      trials x 30 steps) on the exact `SlabModelState` transition actions.
 //!   4. Native leak-checked (`CINCH_RC_DEBUG=1 CINCH_LEAK_CHECK=1`, `leaked=0`)
 //!      execution of `RawSlab`, typed `Slab r a`, and `BumpArena` covering
@@ -34,7 +34,7 @@ const ENGINE_TYPES: &str = include_str!("../prelude/Engine/Types.cinch");
 const MUT_ARRAY: &str = include_str!("../prelude/Data/Mutable/Array.cinch");
 const MUT_VAR: &str = include_str!("../prelude/Data/Mutable/Var.cinch");
 const DATA_FINITE: &str = include_str!("../prelude/Data/Finite.cinch");
-const EFFECT_HEGEL: &str = include_str!("../prelude/Effect/Test/Hegel.cinch");
+const EFFECT_PROPERTY: &str = include_str!("../prelude/Effect/Test/Property.cinch");
 const ENGINE_MEM_SLAB: &str = include_str!("../prelude/Engine/Mem/Slab.cinch");
 const ENGINE_MEM_ARENA: &str = include_str!("../prelude/Engine/Mem/Arena.cinch");
 const ENGINE_MEM_SLAB_SPEC: &str = include_str!("../prelude/Engine/Mem/Slab/Spec.cinch");
@@ -56,12 +56,12 @@ fn project_with_mem_slab(tag: &str, main_src: &str) -> std::path::PathBuf {
     )
 }
 
-fn project_with_hegel_and_spec(tag: &str, main_src: &str) -> std::path::PathBuf {
+fn project_with_property_and_spec(tag: &str, main_src: &str) -> std::path::PathBuf {
     common::project(
         tag,
         &[
             ("Data.Finite.cinch", DATA_FINITE),
-            ("Effect.Test.Hegel.cinch", EFFECT_HEGEL),
+            ("Effect.Test.Property.cinch", EFFECT_PROPERTY),
             ("Engine.Mem.Slab.Spec.cinch", ENGINE_MEM_SLAB_SPEC),
             ("Main.cinch", main_src),
         ],
@@ -277,30 +277,30 @@ module Main where
 }
 
 #[test]
-fn hegel_native_machine_simulation_over_slab_model_transitions() {
+fn property_native_machine_simulation_over_slab_model_transitions() {
     let main_src = r#"
 module Main where
   import Data.Bool
   import Data.Nat
   import Data.Result
-  import Effect.Test.Hegel
+  import Effect.Test.Property
   import Engine.Mem.Slab.Spec
 
   main :: Int
   main =
-    let cfg = HegelConfig 1200 256 80 (hegel-seed 20261128) in
+    let cfg = PropConfig 1200 256 80 (prop-seed 20261128) in
     let actions = [
           step-action "alloc" slab-step-alloc,
           step-action-gen "free" (gen-element [S0, S1, S2]) slab-step-free,
           step-action "stale-lookup" slab-step-stale-lookup
         ] in
-    case hegel-check-machine-with cfg 30 slab-model-init actions slab-model-invariants of
+    case prop-check-machine-with cfg 30 slab-model-init actions slab-model-invariants of
       Ok trials -> if trials == 1200 then 0 else 2
       Err _ -> 1
 "#;
 
-    let dir = project_with_hegel_and_spec("slab-hegel-sim", main_src);
-    run_leak_checked("slab-hegel-sim", &dir, 0);
+    let dir = project_with_property_and_spec("slab-property-sim", main_src);
+    run_leak_checked("slab-property-sim", &dir, 0);
     common::cleanup(&dir);
 }
 

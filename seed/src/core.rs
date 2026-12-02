@@ -338,14 +338,14 @@ impl NatOp {
     /// The runtime extern this operation is emitted against.
     pub fn extern_name(self) -> &'static str {
         match self {
-            NatOp::Add => "cinch_nat_add",
-            NatOp::Sub => "cinch_nat_sub",
+            NatOp::Add => crate::runtime_abi::source_manifest::RuntimeBuiltinOperation::NatAdd.descriptor().runtime.descriptor().symbol,
+            NatOp::Sub => crate::runtime_abi::source_manifest::RuntimeBuiltinOperation::NatSub.descriptor().runtime.descriptor().symbol,
             NatOp::Mul => "cinch_nat_mul",
             NatOp::Div => "cinch_nat_div",
             NatOp::Rem => "cinch_nat_rem",
-            NatOp::Cmp => "cinch_nat_cmp",
-            NatOp::FromI64 => "cinch_nat_from_i64",
-            NatOp::ToI64 => "cinch_nat_to_i64",
+            NatOp::Cmp => crate::runtime_abi::source_manifest::RuntimeBuiltinOperation::NatCmp.descriptor().runtime.descriptor().symbol,
+            NatOp::FromI64 => crate::runtime_abi::source_manifest::RuntimeBuiltinOperation::NatFromI64.descriptor().runtime.descriptor().symbol,
+            NatOp::ToI64 => crate::runtime_abi::source_manifest::RuntimeBuiltinOperation::NatToI64.descriptor().runtime.descriptor().symbol,
             NatOp::FromU128 => "cinch_nat_from_u128",
             NatOp::ToU128 => "cinch_nat_to_u128",
         }
@@ -522,20 +522,21 @@ impl BytesOp {
     /// The runtime extern this operation is emitted against.
     pub fn extern_name(self) -> &'static str {
         match self {
-            BytesOp::New => "cinch_bytes_new",
-            BytesOp::Len | BytesOp::LenI64 => "cinch_bytes_len",
-            BytesOp::Get
-            | BytesOp::GetU8
-            | BytesOp::GetU8At
+            BytesOp::New => crate::runtime_abi::source_manifest::RuntimeBuiltinOperation::BytesNew.descriptor().runtime.descriptor().symbol,
+            BytesOp::Len => crate::runtime_abi::source_manifest::RuntimeBuiltinOperation::BytesLen.descriptor().runtime.descriptor().symbol,
+            BytesOp::LenI64 => crate::runtime_abi::source_manifest::RuntimeBuiltinOperation::BytesLenI64.descriptor().runtime.descriptor().symbol,
+            BytesOp::Get => crate::runtime_abi::source_manifest::RuntimeBuiltinOperation::BytesGet.descriptor().runtime.descriptor().symbol,
+            BytesOp::Set => crate::runtime_abi::source_manifest::RuntimeBuiltinOperation::BytesSet.descriptor().runtime.descriptor().symbol,
+            BytesOp::GetU8At => crate::runtime_abi::source_manifest::RuntimeBuiltinOperation::BytesGetU8At.descriptor().runtime.descriptor().symbol,
+            BytesOp::SetU8At => crate::runtime_abi::source_manifest::RuntimeBuiltinOperation::BytesSetU8At.descriptor().runtime.descriptor().symbol,
+            BytesOp::GetU8
             | BytesOp::LoadLe32
             | BytesOp::LoadLe32At
             | BytesOp::LoadLe64
             | BytesOp::LoadLe64At
             | BytesOp::LoadU128
             | BytesOp::LoadU128At => "cinch_bytes_get",
-            BytesOp::Set
-            | BytesOp::SetU8
-            | BytesOp::SetU8At
+            BytesOp::SetU8
             | BytesOp::StoreLe32
             | BytesOp::StoreLe32At
             | BytesOp::StoreLe64
@@ -763,7 +764,7 @@ impl PlatformOp {
             PlatformOp::FsMkdir => "cinch_fs_mkdir",
             PlatformOp::FsRemove => "cinch_fs_remove",
             PlatformOp::FsTempDir => "cinch_fs_temp_dir",
-            PlatformOp::MapPackageBytes => "cinch_map_package_bytes",
+            PlatformOp::MapPackageBytes => crate::runtime_abi::source_manifest::RuntimeCAbiOperation::MapPackageBytes.descriptor().symbol,
             PlatformOp::PackageText => "cinch_package_text",
             PlatformOp::PackageOffset => "cinch_nat_to_i64",
             PlatformOp::SignalSend => "cinch_signal_send",
@@ -794,12 +795,22 @@ pub enum NetOp {
     /// `netTcpConnect :: Bytes -> I64 -> Result I64 I64`: connect to
     /// UTF-8 host text at a port; the payload is the socket handle.
     TcpConnect,
+    /// Numeric IPv4/IPv6 connect with an absolute monotonic nanosecond
+    /// deadline and explicit cancellation policy:
+    /// `Bytes -> I64 -> I64 -> I64 -> Result I64 I64`.
+    TcpConnectUntil,
     /// `netRead :: I64 -> Nat -> Result I64 Bytes`: up to `max` bytes of
     /// the socket (empty at the end of the stream).
     Read,
+    /// Read with an absolute deadline and cancellation-policy word:
+    /// `I64 -> Nat -> I64 -> I64 -> Result I64 Bytes`.
+    ReadUntil,
     /// `netWrite :: I64 -> Bytes -> Result I64 Nat`: the byte count
     /// written.
     Write,
+    /// Whole-buffer write with an absolute deadline and cancellation policy:
+    /// `I64 -> Bytes -> I64 -> I64 -> Result I64 Nat`.
+    WriteUntil,
     /// `netClose :: I64 -> Result I64 Unit`: close the socket (the
     /// handle is gone afterwards).
     Close,
@@ -826,8 +837,11 @@ impl NetOp {
     fn name(self) -> &'static str {
         match self {
             NetOp::TcpConnect => "TcpConnect",
+            NetOp::TcpConnectUntil => "TcpConnectUntil",
             NetOp::Read => "Read",
+            NetOp::ReadUntil => "ReadUntil",
             NetOp::Write => "Write",
+            NetOp::WriteUntil => "WriteUntil",
             NetOp::Close => "Close",
             NetOp::Resolve => "Resolve",
             NetOp::TcpListen => "TcpListen",
@@ -842,8 +856,11 @@ impl NetOp {
     pub fn extern_name(self) -> &'static str {
         match self {
             NetOp::TcpConnect => "cinch_net_tcp_connect",
+            NetOp::TcpConnectUntil => "cinch_net_tcp_connect_until",
             NetOp::Read => "cinch_net_read",
+            NetOp::ReadUntil => "cinch_net_read_until",
             NetOp::Write => "cinch_net_write",
+            NetOp::WriteUntil => "cinch_net_write_until",
             NetOp::Close => "cinch_net_close",
             NetOp::Resolve => "cinch_net_resolve",
             NetOp::TcpListen => "cinch_net_tcp_listen",
@@ -1048,6 +1065,23 @@ impl ConcOp {
             IoSleep => "cinch.runtime.ioSleep".to_string(),
             PollCancel => "cinch.runtime.pollCancel".to_string(),
         }
+    }
+
+    /// The same word ABI used by native codegen and artifact-bound task
+    /// selection. Representation classes do not prove source callback types.
+    pub(crate) fn parameter_class(self, index: usize) -> Class {
+        debug_assert!(index < self.arity());
+        match self {
+            Self::WithScope | Self::Spawn | Self::IoWrite if index == 1 => Class::Obj,
+            Self::IoRead | Self::IoSleep if index == 1 => Class::TObj,
+            _ => Class::Raw,
+        }
+    }
+
+    /// Existing primitive-unit ownership: these two runtimes consume the
+    /// closure parameter through the actual apply stub, not a borrowed call.
+    pub(crate) fn consumes(self, index: usize) -> bool {
+        matches!(self, Self::WithScope | Self::Spawn) && index == 1
     }
 
     /// The unit's argument count: the capability argument of the `Io r`
@@ -1489,6 +1523,9 @@ impl PrimOp {
             };
         }
         if let Some(name) = sym.strip_prefix("cinch.runtime.") {
+            if let Some(descriptor) = crate::runtime_abi::source_manifest::builtin_descriptor(sym) {
+                return Some(Self::from_runtime_builtin(descriptor.operation));
+            }
             for op in crate::arrays::ArrayOp::ALL {
                 if name == op.name() {
                     return Some(Self::Array { op, classes: [Class::Param(0), Class::Param(1)], packed: None });
@@ -1534,14 +1571,9 @@ impl PrimOp {
         }
         if let Some(name) = sym.strip_prefix("cinch.runtime.") {
             return Some(match name {
-                "natAdd" => Nat(NatOp::Add),
-                "natSub" => Nat(NatOp::Sub),
                 "natMul" => Nat(NatOp::Mul),
                 "natDiv" => Nat(NatOp::Div),
                 "natRem" => Nat(NatOp::Rem),
-                "natCmp" => Nat(NatOp::Cmp),
-                "natFromI64" => Nat(NatOp::FromI64),
-                "natToI64" => Nat(NatOp::ToI64),
                 "natFromU128" => Nat(NatOp::FromU128),
                 "natToU128" => Nat(NatOp::ToU128),
                 "intAdd" => Int(IntOp::Add),
@@ -1557,18 +1589,11 @@ impl PrimOp {
                 "intToI128" => Int(IntOp::ToI128),
                 "intFromNat" => Int(IntOp::FromNat),
                 "intToNat" => Int(IntOp::ToNat),
-                "bytesNew" => Bytes(BytesOp::New),
-                "bytesLen" => Bytes(BytesOp::Len),
-                "bytesGet" => Bytes(BytesOp::Get),
-                "bytesSet" => Bytes(BytesOp::Set),
                 "bytesData" => Bytes(BytesOp::Data),
                 "bytesCopy" => Bytes(BytesOp::Copy),
                 "bytesCompare" => Bytes(BytesOp::Compare),
-                "bytesLenI64" => Bytes(BytesOp::LenI64),
                 "bytesGetU8" => Bytes(BytesOp::GetU8),
                 "bytesSetU8" => Bytes(BytesOp::SetU8),
-                "bytesGetU8At" => Bytes(BytesOp::GetU8At),
-                "bytesSetU8At" => Bytes(BytesOp::SetU8At),
                 "bytesLoadLe32" => Bytes(BytesOp::LoadLe32),
                 "bytesStoreLe32" => Bytes(BytesOp::StoreLe32),
                 "bytesLoadLe32At" => Bytes(BytesOp::LoadLe32At),
@@ -1611,13 +1636,16 @@ impl PrimOp {
                 "arenaEscapeRun" => Platform(PlatformOp::ArenaEscapeRun),
                 "arenaEscapeAbort" => Platform(PlatformOp::ArenaEscapeAbort),
                 "netTcpConnect" => Net(NetOp::TcpConnect),
+                "netTcpConnectUntil" => Net(NetOp::TcpConnectUntil),
                 "netTcpListen" => Net(NetOp::TcpListen),
                 "netTcpAccept" => Net(NetOp::TcpAccept),
                 "netListenerAddr" => Net(NetOp::ListenerAddr),
                 "netListenerClose" => Net(NetOp::ListenerClose),
                 "netUdpSend" => Net(NetOp::UdpSend),
                 "netRead" => Net(NetOp::Read),
+                "netReadUntil" => Net(NetOp::ReadUntil),
                 "netWrite" => Net(NetOp::Write),
+                "netWriteUntil" => Net(NetOp::WriteUntil),
                 "netClose" => Net(NetOp::Close),
                 "netResolve" => Net(NetOp::Resolve),
                 "processArgCount" => Proc(ProcOp::ArgCount),
@@ -1663,7 +1691,46 @@ impl PrimOp {
     /// The unit name this operation is emitted under (and the
     /// `cinch.prim.*`/`cinch.runtime.*` foreign symbol it is bound
     /// by).
+    fn from_runtime_builtin(operation: crate::runtime_abi::source_manifest::RuntimeBuiltinOperation) -> Self {
+        use crate::runtime_abi::source_manifest::RuntimeBuiltinOperation as B;
+        match operation {
+            B::NatAdd => Self::Nat(NatOp::Add), B::NatSub => Self::Nat(NatOp::Sub),
+            B::NatCmp => Self::Nat(NatOp::Cmp), B::NatFromI64 => Self::Nat(NatOp::FromI64),
+            B::NatToI64 => Self::Nat(NatOp::ToI64), B::BytesLen => Self::Bytes(BytesOp::Len),
+            B::BytesLenI64 => Self::Bytes(BytesOp::LenI64), B::BytesGet => Self::Bytes(BytesOp::Get),
+            B::BytesSet => Self::Bytes(BytesOp::Set), B::BytesGetU8At => Self::Bytes(BytesOp::GetU8At),
+            B::BytesSetU8At => Self::Bytes(BytesOp::SetU8At),
+            B::BytesNew => Self::Bytes(BytesOp::New),
+        }
+    }
+
+    pub fn runtime_builtin_descriptor(self) -> Option<&'static crate::runtime_abi::source_manifest::RuntimeBuiltinDescriptor> {
+        use crate::runtime_abi::source_manifest::RuntimeBuiltinOperation as B;
+        let operation = match self {
+            Self::Bytes(BytesOp::New) => B::BytesNew,
+            Self::Nat(NatOp::Add) => B::NatAdd, Self::Nat(NatOp::Sub) => B::NatSub,
+            Self::Nat(NatOp::Cmp) => B::NatCmp, Self::Nat(NatOp::FromI64) => B::NatFromI64,
+            Self::Nat(NatOp::ToI64) => B::NatToI64, Self::Bytes(BytesOp::Len) => B::BytesLen,
+            Self::Bytes(BytesOp::LenI64) => B::BytesLenI64, Self::Bytes(BytesOp::Get) => B::BytesGet,
+            Self::Bytes(BytesOp::Set) => B::BytesSet, Self::Bytes(BytesOp::GetU8At) => B::BytesGetU8At,
+            Self::Bytes(BytesOp::SetU8At) => B::BytesSetU8At, _ => return None,
+        };
+        Some(operation.descriptor())
+    }
+
+    fn runtime_builtin_signature(self) -> (Vec<Ty>, Ty) {
+        use crate::runtime_abi::source_manifest::RuntimeBuiltinType as T;
+        let convert = |ty| match ty {
+            T::Nat => Ty::Nat, T::I64 => Ty::Prim(Scalar::I64), T::Bytes => Ty::Bytes,
+            T::U8 => Ty::Prim(Scalar::U8), T::Unit => Ty::Unit,
+        };
+        let descriptor = self.runtime_builtin_descriptor().expect("registered canonical operation");
+        (descriptor.parameters.iter().copied().map(convert).collect(), convert(descriptor.result))
+    }
+
     pub fn symbol(self) -> String {
+        if let Some(descriptor) = self.runtime_builtin_descriptor() { return descriptor.symbol.into(); }
+
         use PrimOp::*;
         let n = match self {
             Value(op) => return op.symbol(),
@@ -1889,14 +1956,11 @@ impl PrimOp {
             RwLock { op, .. } => op.sig(),
             Slots { op, .. } => op.sig(),
             Value(_) => (Vec::new(), Ty::Unit),
-            Nat(NatOp::Add | NatOp::Sub | NatOp::Mul | NatOp::Div | NatOp::Rem) => {
+            Nat(NatOp::Add | NatOp::Sub | NatOp::Cmp | NatOp::FromI64 | NatOp::ToI64)
+            | Bytes(BytesOp::New | BytesOp::Len | BytesOp::LenI64 | BytesOp::Get | BytesOp::Set | BytesOp::GetU8At | BytesOp::SetU8At) => self.runtime_builtin_signature(),
+            Nat(NatOp::Mul | NatOp::Div | NatOp::Rem) => {
                 (vec![Ty::Nat, Ty::Nat], Ty::Nat)
             }
-            // The comparison prims return the raw -1/0/1 immediate;
-            // `eqI64 (natCmp a b) 0` is the equality test.
-            Nat(NatOp::Cmp) => (vec![Ty::Nat, Ty::Nat], i64t),
-            Nat(NatOp::FromI64) => (vec![i64t], Ty::Nat),
-            Nat(NatOp::ToI64) => (vec![Ty::Nat], i64t),
             Nat(NatOp::FromU128) => (vec![prim(Scalar::U128)], Ty::Nat),
             Nat(NatOp::ToU128) => (vec![Ty::Nat], prim(Scalar::U128)),
             Int(IntOp::Add | IntOp::Sub | IntOp::Mul | IntOp::Div | IntOp::Rem) => {
@@ -1910,15 +1974,8 @@ impl PrimOp {
             Int(IntOp::ToNat) => (vec![Ty::Int], Ty::Nat),
             Int(IntOp::FromI128) => (vec![prim(Scalar::I128)], Ty::Int),
             Int(IntOp::ToI128) => (vec![Ty::Int], prim(Scalar::I128)),
-            Bytes(BytesOp::New) => (vec![Ty::Nat], Ty::Bytes),
-            Bytes(BytesOp::Len) => (vec![Ty::Bytes], Ty::Nat),
-            Bytes(BytesOp::LenI64) => (vec![Ty::Bytes], i64t),
-            Bytes(BytesOp::Get) => (vec![Ty::Bytes, Ty::Nat], Ty::Nat),
-            Bytes(BytesOp::Set) => (vec![Ty::Bytes, Ty::Nat, Ty::Nat], Ty::Unit),
             Bytes(BytesOp::GetU8) => (vec![Ty::Bytes, Ty::Nat], u8t),
             Bytes(BytesOp::SetU8) => (vec![Ty::Bytes, Ty::Nat, u8t], Ty::Unit),
-            Bytes(BytesOp::GetU8At) => (vec![Ty::Bytes, i64t], u8t),
-            Bytes(BytesOp::SetU8At) => (vec![Ty::Bytes, i64t, u8t], Ty::Unit),
             Bytes(BytesOp::LoadLe32) => (vec![Ty::Bytes, Ty::Nat], u32t),
             Bytes(BytesOp::StoreLe32) => (vec![Ty::Bytes, Ty::Nat, u32t], Ty::Unit),
             Bytes(BytesOp::LoadLe32At) => (vec![Ty::Bytes, i64t], u32t),
@@ -1990,13 +2047,16 @@ impl PrimOp {
                 (vec![i64t, e], a)
             }
             Net(NetOp::TcpConnect) => (vec![Ty::Bytes, i64t.clone()], res(i64t.clone())),
+            Net(NetOp::TcpConnectUntil) => (vec![Ty::Bytes, i64t.clone(), i64t.clone(), i64t.clone()], res(i64t.clone())),
             Net(NetOp::TcpListen) => (vec![Ty::Bytes, i64t.clone()], res(i64t.clone())),
             Net(NetOp::TcpAccept) => (vec![i64t.clone()], res(i64t.clone())),
             Net(NetOp::ListenerAddr) => (vec![i64t.clone()], res(Ty::Bytes)),
             Net(NetOp::ListenerClose) => (vec![i64t.clone()], res(Ty::Unit)),
             Net(NetOp::UdpSend) => (vec![Ty::Bytes, i64t.clone(), Ty::Bytes], res(Ty::Nat)),
             Net(NetOp::Read) => (vec![i64t.clone(), Ty::Nat], res(Ty::Bytes)),
+            Net(NetOp::ReadUntil) => (vec![i64t.clone(), Ty::Nat, i64t.clone(), i64t.clone()], res(Ty::Bytes)),
             Net(NetOp::Write) => (vec![i64t.clone(), Ty::Bytes], res(Ty::Nat)),
+            Net(NetOp::WriteUntil) => (vec![i64t.clone(), Ty::Bytes, i64t.clone(), i64t.clone()], res(Ty::Nat)),
             Net(NetOp::Close) => (vec![i64t.clone()], res(Ty::Unit)),
             Net(NetOp::Resolve) => (vec![Ty::Bytes, i64t.clone()], res(Ty::Bytes)),
             Proc(ProcOp::ArgCount) => (vec![Ty::Unit], Ty::Nat),
@@ -4144,6 +4204,10 @@ pub struct PrimBodyPlan {
     pub trust_id: String,
     /// The containment validation result (specification section 4).
     pub validation: String,
+    /// Produced by actual register-only LLVM containment, or the same
+    /// fully-verified typed NoUF scalar/vector lowering. Neither an effect
+    /// row nor an opaque/imported/synthesized body's metadata grants it.
+    pub(crate) guard_memory_free: bool,
     /// Formal verification receipts emitted when `justify verify*` discharges
     /// this body's obligations through `prim_verify`.
     pub receipts: Vec<crate::prim_verify::TrustReceipt>,
@@ -5653,59 +5717,72 @@ pub(crate) fn max_local(e: &Core) -> usize {
     m
 }
 
+/// One past every local or continuation identity in an existing residual.
+fn fresh_identity_bound(e: &Core) -> usize {
+    let (mut local, mut join) = (0, 0);
+    walk_identities(e, &mut |id| local = local.max(id.0 + 1), &mut |id| join = join.max(id.0 + 1));
+    local.max(join)
+}
+
 pub fn walk_locals(e: &Core, f: &mut impl FnMut(LocalId)) {
+    walk_identities(e, f, &mut |_| {});
+}
+
+fn walk_identities(e: &Core, f: &mut impl FnMut(LocalId), join: &mut impl FnMut(JoinId)) {
     match e {
         Core::Var(l) => f(*l),
         Core::Int(_) | Core::Wide(_) | Core::ConstBig { .. } | Core::ConstBytes(_) | Core::ConstString { .. } | Core::ConstSym(_) | Core::Bool(_) | Core::Unit | Core::Global(..)
         | Core::Ctor(..) | Core::Prim(_) | Core::Foreign(_) | Core::SpliceVal(_) | Core::Fault | Core::EvAllocEntry | Core::Bubble | Core::Zero(_) | Core::LazyAlloc | Core::BoxAlloc | Core::SyntaxLit(..)
         | Core::StrLit(_) => {}
-        Core::DictProj(d, ..) | Core::Proj(d, _) | Core::Demand(d, _) => walk_locals(d, f),
+        Core::DictProj(d, ..) | Core::Proj(d, _) | Core::Demand(d, _) => walk_identities(d, f, join),
         Core::InstDict(_, args, _) | Core::App(_, args) => {
             if let Core::App(h, _) = e {
-                walk_locals(h, f);
+                walk_identities(h, f, join);
             }
             for a in args {
-                walk_locals(a, f);
+                walk_identities(a, f, join);
             }
         }
         Core::Lam { env, .. } => {
             for a in env {
-                walk_locals(a, f);
+                walk_identities(a, f, join);
             }
         }
         Core::Let(l, _, v, body) => {
             f(*l);
-            walk_locals(v, f);
-            walk_locals(body, f);
+            walk_identities(v, f, join);
+            walk_identities(body, f, join);
         }
-        Core::Join { params, body, rest, .. } => {
+        Core::Join { id, params, body, rest } => {
+            join(*id);
             for (l, _) in params {
                 f(*l);
             }
-            walk_locals(body, f);
-            walk_locals(rest, f);
+            walk_identities(body, f, join);
+            walk_identities(rest, f, join);
         }
-        Core::Jump { args, .. } => {
+        Core::Jump { id, args } => {
+            join(*id);
             for a in args {
-                walk_locals(a, f);
+                walk_identities(a, f, join);
             }
         }
         Core::LazyInit(l, t) => {
             f(*l);
-            walk_locals(t, f);
+            walk_identities(t, f, join);
         }
         Core::BoxInit(l, v, _) => {
             f(*l);
-            walk_locals(v, f);
+            walk_identities(v, f, join);
         }
         Core::RefSet(l, v, _) => {
             f(*l);
-            walk_locals(v, f);
+            walk_identities(v, f, join);
         }
-        Core::BoxGet(v, _) | Core::BoxClear(v, _) => walk_locals(v, f),
+        Core::BoxGet(v, _) | Core::BoxClear(v, _) => walk_identities(v, f, join),
         Core::Dup(l, _, body) | Core::Drop(l, _, body) => {
             f(*l);
-            walk_locals(body, f);
+            walk_identities(body, f, join);
         }
         Core::Release { block, moved, rest, token, body } => {
             f(*block);
@@ -5713,21 +5790,21 @@ pub fn walk_locals(e: &Core, f: &mut impl FnMut(LocalId)) {
             if let Some(t) = token {
                 f(*t);
             }
-            walk_locals(body, f);
+            walk_identities(body, f, join);
         }
         Core::Reuse { token, args, .. } => {
             f(*token);
             for a in args {
-                walk_locals(a, f);
+                walk_identities(a, f, join);
             }
         }
         Core::If(c, t, fe) => {
-            walk_locals(c, f);
-            walk_locals(&t.body, f);
-            walk_locals(&fe.body, f);
+            walk_identities(c, f, join);
+            walk_identities(&t.body, f, join);
+            walk_identities(&fe.body, f, join);
         }
         Core::Case { scrut, alts } => {
-            walk_locals(scrut, f);
+            walk_identities(scrut, f, join);
             for a in alts {
                 match &a.pat {
                     CPat::Var(l, _) => f(*l),
@@ -5738,12 +5815,12 @@ pub fn walk_locals(e: &Core, f: &mut impl FnMut(LocalId)) {
                     }
                     CPat::Wild => {}
                 }
-                walk_locals(&a.body, f);
+                walk_identities(&a.body, f, join);
             }
         }
         Core::Quote { holes, .. } | Core::DeclsQuote { holes, .. } => {
             for h in holes {
-                walk_locals(h, f);
+                walk_identities(h, f, join);
             }
         }
     }
@@ -5879,6 +5956,10 @@ fn use_range(e: &Core, l: LocalId) -> (usize, usize) {
 /// Alpha-rename every binder of `e` densely, parameters first (mirroring
 /// the checker's `renumber_fn` for lowered core).
 fn renumber_core(e: &Core, nparams: usize) -> Core {
+    renumber_core_projected(e, nparams, None)
+}
+
+fn renumber_core_projected(e: &Core, nparams: usize, actual_map: Option<&mut HashMap<LocalId, LocalId>>) -> Core {
     let mut map: HashMap<LocalId, LocalId> = HashMap::new();
     for i in 0..nparams {
         map.insert(LocalId(i), LocalId(i));
@@ -5997,7 +6078,9 @@ fn renumber_core(e: &Core, nparams: usize) -> Core {
     }
     let _ = &mut note;
     assign(e, &mut map, &mut next);
-    rename_core_locals(e, &map)
+    let body = rename_core_locals(e, &map);
+    if let Some(actual_map) = actual_map { *actual_map = map; }
+    body
 }
 
 pub(crate) fn rename_core_locals(e: &Core, map: &HashMap<LocalId, LocalId>) -> Core {
@@ -6138,6 +6221,17 @@ fn instantiate(
     next: &mut usize,
     cv: &[Class],
 ) -> Core {
+    instantiate_projected(tmpl, holes, binds, next, cv, None)
+}
+
+fn instantiate_projected(
+    tmpl: &Core,
+    holes: &std::collections::HashSet<LocalId>,
+    binds: &HashMap<LocalId, Core>,
+    next: &mut usize,
+    cv: &[Class],
+    mut trace: Option<&mut HashMap<LocalId, LocalId>>,
+) -> Core {
     let substituted;
     let tmpl = if cv.is_empty() {
         tmpl
@@ -6154,18 +6248,35 @@ fn instantiate(
         binds: &HashMap<LocalId, Core>,
         ren: &mut HashMap<LocalId, LocalId>,
         next: &mut usize,
+        joins: &mut Vec<(JoinId, JoinId)>,
+        trace: &mut Option<&mut HashMap<LocalId, LocalId>>,
     ) -> Core {
-        let fresh = |l: LocalId, ren: &mut HashMap<LocalId, LocalId>, next: &mut usize| {
-            *ren.entry(l).or_insert_with(|| {
+        let fresh = |l: LocalId, ren: &mut HashMap<LocalId, LocalId>, next: &mut usize, trace: &mut Option<&mut HashMap<LocalId, LocalId>>| {
+            let copied = *ren.entry(l).or_insert_with(|| {
                 let id = LocalId(*next);
                 *next += 1;
                 id
-            })
+            });
+            if let Some(trace) = trace.as_deref_mut() { trace.insert(l, copied); }
+            copied
         };
         match e {
             Core::Var(l) => {
                 if holes.contains(l) {
-                    binds.get(l).cloned().unwrap_or(Core::Fault)
+                    match binds.get(l) {
+                        Some(value @ (Core::Var(_) | Core::SpliceVal(_) | Core::Int(_) | Core::Wide(_)
+                            | Core::ConstBig { .. } | Core::ConstBytes(_) | Core::ConstString { .. }
+                            | Core::ConstSym(_) | Core::Bool(_) | Core::Unit | Core::Global(..)
+                            | Core::Ctor(..) | Core::Prim(_) | Core::Foreign(_) | Core::Fault
+                            | Core::EvAllocEntry | Core::Bubble | Core::Zero(_) | Core::LazyAlloc
+                            | Core::BoxAlloc | Core::SyntaxLit(..) | Core::StrLit(_))) => value.clone(),
+                        // A substituted expression belongs to the caller, not
+                        // the template's renaming environment. Each insertion
+                        // owns its binders; free caller targets stay unchanged.
+                        Some(value) => go(value, &Default::default(), &Default::default(),
+                            &mut HashMap::new(), next, &mut Vec::new(), &mut None),
+                        None => Core::Fault,
+                    }
                 } else {
                     Core::Var(*ren.get(l).unwrap_or(l))
                 }
@@ -6195,77 +6306,81 @@ fn instantiate(
             Core::SyntaxLit(t, scope) => Core::SyntaxLit(t.clone(), scope.clone()),
             Core::StrLit(s) => Core::StrLit(s.clone()),
             Core::DictProj(d, i, s, c) => {
-                Core::DictProj(Box::new(go(d, holes, binds, ren, next)), *i, s.clone(), *c)
+                Core::DictProj(Box::new(go(d, holes, binds, ren, next, joins, trace)), *i, s.clone(), *c)
             }
-            Core::Proj(d, f) => Core::Proj(Box::new(go(d, holes, binds, ren, next)), f.clone()),
-            Core::Demand(d, c) => Core::Demand(Box::new(go(d, holes, binds, ren, next)), *c),
+            Core::Proj(d, f) => Core::Proj(Box::new(go(d, holes, binds, ren, next, joins, trace)), f.clone()),
+            Core::Demand(d, c) => Core::Demand(Box::new(go(d, holes, binds, ren, next, joins, trace)), *c),
             Core::InstDict(g, args, v) => Core::InstDict(
                 g.clone(),
-                args.iter().map(|a| go(a, holes, binds, ren, next)).collect(),
+                args.iter().map(|a| go(a, holes, binds, ren, next, joins, trace)).collect(),
                 v.clone(),
             ),
             Core::App(f, args) => Core::App(
-                Box::new(go(f, holes, binds, ren, next)),
-                args.iter().map(|a| go(a, holes, binds, ren, next)).collect(),
+                Box::new(go(f, holes, binds, ren, next, joins, trace)),
+                args.iter().map(|a| go(a, holes, binds, ren, next, joins, trace)).collect(),
             ),
             Core::Lam { fn_id, env, classes } => Core::Lam {
                 fn_id: fn_id.clone(),
-                env: env.iter().map(|a| go(a, holes, binds, ren, next)).collect(),
+                env: env.iter().map(|a| go(a, holes, binds, ren, next, joins, trace)).collect(),
                 classes: classes.clone(),
             },
             Core::Let(l, c, v, body) => {
-                let v = go(v, holes, binds, ren, next);
-                let nl = fresh(*l, ren, next);
-                let body = go(body, holes, binds, ren, next);
+                let v = go(v, holes, binds, ren, next, joins, trace);
+                let nl = fresh(*l, ren, next, trace);
+                let body = go(body, holes, binds, ren, next, joins, trace);
                 ren.remove(l);
                 Core::Let(nl, *c, Box::new(v), Box::new(body))
             }
             Core::Join { id, params, body, rest } => {
-                // The join's parameters are binders of the copied code, so
-                // they are renamed away from the residual program's locals
-                // exactly as a `let` binder is.
-                let params = params
-                    .iter()
-                    .map(|(l, c)| (fresh(*l, ren, next), *c))
-                    .collect();
-                let body = go(body, holes, binds, ren, next);
-                let rest = go(rest, holes, binds, ren, next);
-                Core::Join { id: *id, params, body: Box::new(body), rest: Box::new(rest) }
+                let copied_id = JoinId(*next);
+                *next += 1;
+                let copied_params = params.iter()
+                    .map(|(l, c)| (fresh(*l, ren, next, trace), *c)).collect();
+                // Parameters bind only the target's body; the target itself
+                // binds only its rest. Enclosing and free targets retain
+                // their actual lexical authority.
+                let body = go(body, holes, binds, ren, next, joins, trace);
+                for (local, _) in params { ren.remove(local); }
+                joins.push((*id, copied_id));
+                let rest = go(rest, holes, binds, ren, next, joins, trace);
+                joins.pop();
+                Core::Join { id: copied_id, params: copied_params, body: Box::new(body), rest: Box::new(rest) }
             }
             Core::Jump { id, args } => Core::Jump {
-                id: *id,
-                args: args.iter().map(|a| go(a, holes, binds, ren, next)).collect(),
+                id: joins.iter().rev().find(|(original, _)| original == id)
+                    .map(|(_, copied)| *copied).unwrap_or(*id),
+                args: args.iter().map(|a| go(a, holes, binds, ren, next, joins, trace)).collect(),
             },
             Core::LazyInit(l, t) => {
-                let nl = fresh(*l, ren, next);
-                let t = go(t, holes, binds, ren, next);
+                let nl = fresh(*l, ren, next, trace);
+                let t = go(t, holes, binds, ren, next, joins, trace);
                 ren.remove(l);
                 Core::LazyInit(nl, Box::new(t))
             }
             Core::BoxInit(l, v, c) => {
-                let nl = fresh(*l, ren, next);
-                let v = go(v, holes, binds, ren, next);
+                let nl = fresh(*l, ren, next, trace);
+                let v = go(v, holes, binds, ren, next, joins, trace);
                 ren.remove(l);
                 Core::BoxInit(nl, Box::new(v), *c)
             }
             Core::RefSet(l, v, class) => {
-                Core::RefSet(*ren.get(l).unwrap_or(l), Box::new(go(v, holes, binds, ren, next)), *class)
+                Core::RefSet(*ren.get(l).unwrap_or(l), Box::new(go(v, holes, binds, ren, next, joins, trace)), *class)
             }
-            Core::BoxGet(v, c) => Core::BoxGet(Box::new(go(v, holes, binds, ren, next)), *c),
-            Core::BoxClear(v, c) => Core::BoxClear(Box::new(go(v, holes, binds, ren, next)), *c),
+            Core::BoxGet(v, c) => Core::BoxGet(Box::new(go(v, holes, binds, ren, next, joins, trace)), *c),
+            Core::BoxClear(v, c) => Core::BoxClear(Box::new(go(v, holes, binds, ren, next, joins, trace)), *c),
             Core::Dup(l, c, body) => {
-                Core::Dup(*ren.get(l).unwrap_or(l), *c, Box::new(go(body, holes, binds, ren, next)))
+                Core::Dup(*ren.get(l).unwrap_or(l), *c, Box::new(go(body, holes, binds, ren, next, joins, trace)))
             }
             Core::Drop(l, c, body) => {
-                Core::Drop(*ren.get(l).unwrap_or(l), *c, Box::new(go(body, holes, binds, ren, next)))
+                Core::Drop(*ren.get(l).unwrap_or(l), *c, Box::new(go(body, holes, binds, ren, next, joins, trace)))
             }
             Core::Release { block, moved, rest, token, body } => {
                 let m = |fields: &[(LocalId, Class)]| fields.iter().map(|(l, c)| (*ren.get(l).unwrap_or(l), *c)).collect();
                 let (moved, rest) = (m(moved), m(rest));
                 // The token is the node's own binder, so it is fresh in the
                 // copied code exactly as a `let` binder is.
-                let token = token.map(|t| (t, fresh(t, ren, next)));
-                let body = go(body, holes, binds, ren, next);
+                let token = token.map(|t| (t, fresh(t, ren, next, trace)));
+                let body = go(body, holes, binds, ren, next, joins, trace);
                 if let Some((original, _)) = token {
                     ren.remove(&original);
                 }
@@ -6280,36 +6395,36 @@ fn instantiate(
             Core::Reuse { token, ctor, args, already_set } => Core::Reuse {
                 token: *ren.get(token).unwrap_or(token),
                 ctor: ctor.clone(),
-                args: args.iter().map(|a| go(a, holes, binds, ren, next)).collect(),
+                args: args.iter().map(|a| go(a, holes, binds, ren, next, joins, trace)).collect(),
                 already_set: already_set.clone(),
             },
             Core::If(c, t, fe) => Core::If(
-                Box::new(go(c, holes, binds, ren, next)),
+                Box::new(go(c, holes, binds, ren, next, joins, trace)),
                 CBranch {
                     weight: t.weight,
-                    body: Box::new(go(&t.body, holes, binds, ren, next)),
+                    body: Box::new(go(&t.body, holes, binds, ren, next, joins, trace)),
                 },
                 CBranch {
                     weight: fe.weight,
-                    body: Box::new(go(&fe.body, holes, binds, ren, next)),
+                    body: Box::new(go(&fe.body, holes, binds, ren, next, joins, trace)),
                 },
             ),
             Core::Case { scrut, alts } => Core::Case {
-                scrut: Box::new(go(scrut, holes, binds, ren, next)),
+                scrut: Box::new(go(scrut, holes, binds, ren, next, joins, trace)),
                 alts: alts
                     .iter()
                     .map(|a| {
                         let mut locals: Vec<LocalId> = Vec::new();
                         let pat = match &a.pat {
                             CPat::Var(l, c) => {
-                                let nl = fresh(*l, ren, next);
+                                let nl = fresh(*l, ren, next, trace);
                                 locals.push(*l);
                                 CPat::Var(nl, *c)
                             }
                             CPat::Con { tag, fields, classes } => {
                                 let mut out = Vec::new();
                                 for l in fields {
-                                    let nl = fresh(*l, ren, next);
+                                    let nl = fresh(*l, ren, next, trace);
                                     locals.push(*l);
                                     out.push(nl);
                                 }
@@ -6317,7 +6432,7 @@ fn instantiate(
                             }
                             CPat::Wild => CPat::Wild,
                         };
-                        let body = go(&a.body, holes, binds, ren, next);
+                        let body = go(&a.body, holes, binds, ren, next, joins, trace);
                         for l in locals {
                             ren.remove(&l);
                         }
@@ -6327,17 +6442,17 @@ fn instantiate(
             },
             Core::Quote { template, holes: hs, body } => Core::Quote {
                 template: template.clone(),
-                holes: hs.iter().map(|h| go(h, holes, binds, ren, next)).collect(),
-                body: body.as_ref().map(|b| Box::new(go(b, holes, binds, ren, next))),
+                holes: hs.iter().map(|h| go(h, holes, binds, ren, next, joins, trace)).collect(),
+                body: body.as_ref().map(|b| Box::new(go(b, holes, binds, ren, next, &mut Vec::new(), trace))),
             },
             Core::DeclsQuote { template, holes: hs, name_holes } => Core::DeclsQuote {
                 template: template.clone(),
-                holes: hs.iter().map(|h| go(h, holes, binds, ren, next)).collect(),
+                holes: hs.iter().map(|h| go(h, holes, binds, ren, next, joins, trace)).collect(),
                 name_holes: name_holes.clone(),
             },
         }
     }
-    go(tmpl, holes, binds, &mut ren, next)
+    go(tmpl, holes, binds, &mut ren, next, &mut Vec::new(), &mut trace)
 }
 
 /// First-order matching of a rule's pattern against a core subterm: a
@@ -7590,6 +7705,7 @@ fn stage_class(v: &[Class], i: usize) -> Class {
 /// reconciliation of attribute annotations section 2.4, driven over one
 /// residual unit with the profile's fuel and whistle bounds.
 struct Driver<'a> {
+    projection: Option<&'a mut crate::production_provenance::ProductionSourceProjection>,
     cx: &'a OptCx,
     // A driver only reads this table. Borrow the current definitions so
     // optimizing each unit does not deep-clone every other function body.
@@ -7735,6 +7851,30 @@ impl<'a> Driver<'a> {
         param_classes.push(elem);
         let nparams = params.len();
         let body = renumber_core(&body, nparams);
+        if let Some(projection) = self.projection.as_deref_mut() {
+            projection.generated(&gid, nparams);
+            for (slot, expression) in env.iter().enumerate() {
+                projection.meet_capture(&gid, LocalId(slot), &self.caller.id, expression);
+            }
+            fn callback_parameter(callback: &Core, own: usize) -> Option<(&GlobalId, LocalId)> {
+                match callback {
+                    Core::Global(unit, _) => Some((unit, LocalId(own))),
+                    Core::Lam { fn_id, env, .. } => Some((fn_id, LocalId(env.len() + own))),
+                    _ => None,
+                }
+            }
+            if is_fold {
+                if let Some((unit, local)) = callback_parameter(&env[0], 0) {
+                    projection.copy_local(unit, local, &gid, LocalId(env.len()));
+                }
+            }
+            if let Some(callback) = env.last() {
+                let own = if is_fold && nmaps == 0 { 1 } else { 0 };
+                if let Some((unit, local)) = callback_parameter(callback, own) {
+                    projection.copy_local(unit, local, &gid, LocalId(nparams - 1));
+                }
+            }
+        }
         self.new_fns.push(FnDef {
             id: gid.clone(),
             params,
@@ -8254,7 +8394,11 @@ impl<'a> Driver<'a> {
         }
         let holes: std::collections::HashSet<LocalId> = (0..args.len()).map(LocalId).collect();
         let mut next = self.fresh;
-        let mut body = instantiate(&f.body, &holes, &binds, &mut next, v);
+        let mut copied = self.projection.as_ref().map(|_| HashMap::new());
+        let mut body = instantiate_projected(&f.body, &holes, &binds, &mut next, v, copied.as_mut());
+        if let (Some(projection), Some(copied)) = (self.projection.as_deref_mut(), copied.as_ref()) {
+            projection.copy_locals(g, &self.caller.id, copied);
+        }
         self.fresh = next;
         for i in (0..args.len()).rev() {
             let fresh_v = LocalId(0x8000_0000 + i);
@@ -8262,6 +8406,9 @@ impl<'a> Driver<'a> {
             if let (Some(Core::Var(x)), Some(a)) = (binds.get(&fresh_v), binds.get(&arg)) {
                 let c = f.repr.params.get(i).copied().unwrap_or(Class::Raw).subst(v);
                 body = Core::Let(*x, c, Box::new(a.clone()), Box::new(body));
+                if let Some(projection) = self.projection.as_deref_mut() {
+                    projection.copy_local(g, LocalId(i), &self.caller.id, *x);
+                }
             }
         }
         self.fuel_left -= 1;
@@ -8867,6 +9014,11 @@ fn verify_residual(orig: &FnDef, body: &Core) -> Result<(), String> {
 /// sections 2-5 and 8-9). Returns the residual program and the compiler
 /// report; the residual's contract identity is the generic form's.
 pub fn optimize(program: &Program, profile: &TargetProfile) -> Result<(Program, OptReport)> {
+    optimize_with_projection(program, profile, None)
+}
+
+pub(crate) fn optimize_with_projection(program: &Program, profile: &TargetProfile,
+    mut projection: Option<&mut crate::production_provenance::ProductionSourceProjection>) -> Result<(Program, OptReport)> {
     // Public hand-built Core enters without checker provenance. Validate it
     // before driving can erase a malformed, unreferenced constructor.
     let checked_builtin_constructors = crate::codegen::check_builtin_constructors(program)?;
@@ -8908,7 +9060,9 @@ pub fn optimize(program: &Program, profile: &TargetProfile) -> Result<(Program, 
         }
         let base_size = size_of(&orig.body).max(1);
         let residual_limit = base_size.saturating_mul(profile.measure.max(1) as usize);
+        let original_projection = projection.as_deref().and_then(|p| p.checkpoint(&orig.id));
         let mut drv = Driver {
+            projection: projection.as_deref_mut(),
             cx: &cx,
             defs: &defs,
             def_sizes: &def_sizes,
@@ -8920,11 +9074,10 @@ pub fn optimize(program: &Program, profile: &TargetProfile) -> Result<(Program, 
             fused: Vec::new(),
             new_fns: Vec::new(),
             fuse_counter: 0,
-            // Fresh ids exceed every parameter as well as every local the
-            // body mentions: an unused parameter appears nowhere in the
-            // body, and an unfolded binder reusing its id would take over
-            // its class (a `Raw` parameter counted as an object).
-            fresh: (max_local(&orig.body) + 1).max(orig.params.len()),
+            // Copies own both local and continuation identities. Reserve
+            // above every existing definition and use in one shared walk;
+            // an unused parameter is also part of the caller's namespace.
+            fresh: fresh_identity_bound(&orig.body).max(orig.params.len()),
             changed: false,
             fuel_left: profile.fuel,
             fuel_reported: false,
@@ -8934,6 +9087,7 @@ pub fn optimize(program: &Program, profile: &TargetProfile) -> Result<(Program, 
         let mut rounds = 0;
         loop {
             let previous = body.clone();
+            let previous_projection = drv.projection.as_deref().and_then(|p| p.checkpoint(&orig.id));
             let previous_fns = drv.new_fns.len();
             let previous_fusions = drv.fused.len();
             let previous_sites = drv.sites.len();
@@ -8948,6 +9102,10 @@ pub fn optimize(program: &Program, profile: &TargetProfile) -> Result<(Program, 
                 // not install the expansion that triggered it. Helpers
                 // created only by the rejected round are discarded too.
                 body = previous;
+                if let Some(projection) = drv.projection.as_deref_mut() {
+                    projection.restore(&orig.id, previous_projection);
+                    for f in &drv.new_fns[previous_fns..] { projection.remove(&f.id); }
+                }
                 drv.new_fns.truncate(previous_fns);
                 drv.fused.truncate(previous_fusions);
                 drv.sites.truncate(previous_sites);
@@ -8958,16 +9116,26 @@ pub fn optimize(program: &Program, profile: &TargetProfile) -> Result<(Program, 
                 break;
             }
         }
-        body = renumber_core(&body, orig.params.len());
+        let mut renumbered = drv.projection.as_ref().map(|_| HashMap::new());
+        body = renumber_core_projected(&body, orig.params.len(), renumbered.as_mut());
         // A rejected residual leaves the unit's checked body in place, as
         // the pre-specialization program had it.
         let kept = match verify_residual(orig, &body) {
             Ok(()) => {
                 report.rechecked.push(orig.id.0.clone());
+                if let (Some(projection), Some(renumbered)) = (drv.projection.as_deref_mut(), renumbered.as_ref()) {
+                    projection.rename_unit(&orig.id, renumbered, orig.params.len());
+                }
                 body
             }
             Err(why) => {
                 report.discarded.push(format!("{}: {why}", orig.id.0));
+                if let Some(projection) = drv.projection.as_deref_mut() {
+                    projection.restore(&orig.id, original_projection);
+                    for f in &drv.new_fns { projection.remove(&f.id); }
+                }
+                drv.new_fns.clear();
+                drv.fused.clear();
                 orig.body.clone()
             }
         };
@@ -9093,6 +9261,11 @@ const SHARE_MAX_PARAMS: usize = 24;
 /// collector), and it runs before reference counting, which then balances
 /// each unit on its own.
 pub fn share_repeated_subterms(program: &mut Program) {
+    share_repeated_subterms_with_projection(program, None)
+}
+
+pub(crate) fn share_repeated_subterms_with_projection(program: &mut Program,
+    mut projection: Option<&mut crate::production_provenance::ProductionSourceProjection>) {
     let mut taken: std::collections::HashSet<String> = program.fns.iter().map(|f| f.id.0.clone()).collect();
     let mut wide_results: HashMap<String, usize> = program.fns.iter()
         .filter(|f| f.repr.result == Some(Class::Wide))
@@ -9112,7 +9285,7 @@ pub fn share_repeated_subterms(program: &mut Program) {
             && !f.meta.contract.no_alloc
             && f.repr.tparams == 0
         {
-            if let Some((body, shared)) = share_in_unit(f, &mut taken, &wide_results) {
+            if let Some((body, shared)) = share_in_unit(f, &mut taken, &wide_results, projection.as_deref_mut()) {
                 program.fns[index].body = body;
                 for unit in &shared {
                     if unit.repr.result == Some(Class::Wide) {
@@ -9139,7 +9312,8 @@ struct ShareNode {
     shareable: bool,
 }
 
-fn share_in_unit(f: &FnDef, taken: &mut std::collections::HashSet<String>, wide_results: &HashMap<String, usize>) -> Option<(Core, Vec<FnDef>)> {
+fn share_in_unit(f: &FnDef, taken: &mut std::collections::HashSet<String>, wide_results: &HashMap<String, usize>,
+    mut projection: Option<&mut crate::production_provenance::ProductionSourceProjection>) -> Option<(Core, Vec<FnDef>)> {
     let mut classes: HashMap<usize, Class> = HashMap::new();
     for (i, c) in f.repr.params.iter().enumerate() {
         classes.insert(i, *c);
@@ -9214,7 +9388,7 @@ fn share_in_unit(f: &FnDef, taken: &mut std::collections::HashSet<String>, wide_
             // a word return would allocate boxes and break recursive tail calls.
             let result = share_returns_wide(refs[rep], &classes, wide_results).then_some(Class::Wide);
             let mut body = refs[rep].clone();
-            share_rename(&mut body, &free);
+            let actual_renames = share_rename(&mut body, &free);
             let mut shared_hints = FnHints::default();
             shared_hints.required_isa = f.hints.required_isa;
             shared.push(FnDef {
@@ -9227,6 +9401,22 @@ fn share_in_unit(f: &FnDef, taken: &mut std::collections::HashSet<String>, wide_
                 meta: FnMeta { pure: f.meta.pure, ..FnMeta::default() },
                 repr: UnitRepr { params: param_classes, result, ..UnitRepr::default() },
             });
+            if let Some(projection) = projection.as_deref_mut() {
+                let helper = shared.last().expect("the real shared helper was just emitted");
+                let renames = actual_renames.iter().map(|(old, new)| (LocalId(*old), LocalId(*new))).collect();
+                projection.project_unit(&f.id, &helper.id, helper.params.len(), &renames);
+                for args in std::iter::once(&free).chain(others.iter().map(|(_, args)| args)) {
+                    for (slot, local) in args.iter().enumerate() {
+                        projection.meet_capture(&helper.id, LocalId(slot), &f.id, &Core::Var(*local));
+                    }
+                }
+                // A representation-equivalent shared body can receive differently
+                // typed values. No local in that body inherits a single site's
+                // checked domain when its actual invocations disagree.
+                if (0..free.len()).any(|slot| projection.source_parameter(&helper.id, slot).is_err()) {
+                    projection.unavailable(helper);
+                }
+            }
             for (p, args) in std::iter::once((rep, free)).chain(others) {
                 covered[p..p + nodes[p].size].iter_mut().for_each(|c| *c = true);
                 plan.insert(
@@ -9444,7 +9634,7 @@ fn share_free(e: &Core) -> Vec<LocalId> {
 /// Rename a shared body into its own unit's space: the free locals become
 /// the parameters `0..free.len()` and every binder follows, in order of
 /// first mention.
-fn share_rename(e: &mut Core, free: &[LocalId]) {
+fn share_rename(e: &mut Core, free: &[LocalId]) -> HashMap<usize, usize> {
     let mut map: HashMap<usize, usize> = free.iter().enumerate().map(|(i, l)| (l.0, i)).collect();
     for (l, bound) in ShareLocals::of(e).order {
         if bound {
@@ -9476,6 +9666,7 @@ fn share_rename(e: &mut Core, free: &[LocalId]) {
         }
     }
     go(e, &map);
+    map
 }
 
 /// Whether `b` is `a` up to a renaming of locals: binders correspond to
@@ -9996,13 +10187,16 @@ mod tests {
             PrimOp::Conv { from: Scalar::I32, to: Scalar::U8, mode: ConvMode::Wrapping },
             PrimOp::Conv { from: Scalar::F32, to: Scalar::F64, mode: ConvMode::Total },
             PrimOp::Net(NetOp::TcpConnect),
+            PrimOp::Net(NetOp::TcpConnectUntil),
             PrimOp::Net(NetOp::TcpListen),
             PrimOp::Net(NetOp::TcpAccept),
             PrimOp::Net(NetOp::ListenerAddr),
             PrimOp::Net(NetOp::ListenerClose),
             PrimOp::Net(NetOp::UdpSend),
             PrimOp::Net(NetOp::Read),
+            PrimOp::Net(NetOp::ReadUntil),
             PrimOp::Net(NetOp::Write),
+            PrimOp::Net(NetOp::WriteUntil),
             PrimOp::Net(NetOp::Close),
             PrimOp::Net(NetOp::Resolve),
             PrimOp::Proc(ProcOp::Spawn),
@@ -10133,5 +10327,136 @@ mod tests {
             (vec![Ty::Bytes, Ty::Nat, Ty::Nat], Ty::Unit)
         );
         assert_eq!(PrimOp::Bytes(BytesOp::Set).arity(), 3);
+    }
+}
+
+#[cfg(test)]
+mod join_instantiation_tests {
+    use super::*;
+    use std::collections::HashSet;
+
+    fn targets(body: &Core, scope: &mut Vec<(JoinId, usize)>, seen: &mut HashSet<JoinId>) {
+        match body {
+            Core::Join { id, params, body, rest } => {
+                assert!(seen.insert(*id), "an actual insertion reused target {id:?}");
+                targets(body, scope, seen);
+                scope.push((*id, params.len()));
+                targets(rest, scope, seen);
+                scope.pop();
+            }
+            Core::Jump { id, args } => {
+                let (_, arity) = scope.iter().rev().find(|(target, _)| target == id)
+                    .unwrap_or_else(|| panic!("an inserted jump escaped its target {id:?}"));
+                assert_eq!(*arity, args.len());
+                for arg in args { targets(arg, scope, seen); }
+            }
+            _ => for child in child_slots_imm(body) { targets(child, scope, seen); },
+        }
+    }
+
+    #[test]
+    fn unfolded_template_and_substituted_values_own_distinct_targets() {
+        let external = JoinId(77);
+        let shared = JoinId(3);
+        let parameter = LocalId(5);
+        let value = LocalId(0);
+        let condition = LocalId(1);
+        let template = Core::Join {
+            id: shared, params: vec![(parameter, Class::Raw)],
+            body: Box::new(Core::Var(parameter)),
+            rest: Box::new(Core::If(
+                Box::new(Core::Var(condition)),
+                CBranch { weight: None, body: Box::new(Core::Jump { id: shared, args: vec![Core::Var(value)] }) },
+                CBranch { weight: None, body: Box::new(Core::Jump { id: external, args: vec![Core::Var(value)] }) },
+            )),
+        };
+        let bound = Core::Join {
+            id: shared, params: Vec::new(), body: Box::new(Core::Int(7)),
+            rest: Box::new(Core::Jump { id: shared, args: Vec::new() }),
+        };
+        let caller = Core::Jump { id: external, args: vec![Core::Var(LocalId(9))] };
+        let mut next = fresh_identity_bound(&caller);
+        assert_eq!(next, 78, "the fresh supply includes jump uses, not only local binders");
+        let mut seen = HashSet::new();
+        for _ in 0..2 {
+            let copy = instantiate(&template, &HashSet::from([value, condition]),
+                &HashMap::from([(value, bound.clone()), (condition, Core::Bool(true))]), &mut next, &[]);
+            targets(&copy, &mut vec![(external, 1)], &mut seen);
+            let Core::Join { id, params, body, .. } = &copy else { panic!("template target lost"); };
+            assert!(id.0 >= 78);
+            assert_eq!(params[0].1, Class::Raw);
+            assert!(matches!(body.as_ref(), Core::Var(local) if *local == params[0].0));
+        }
+        assert_eq!(seen.len(), 6, "each template and both bound-value insertions need separate targets");
+        let source = r#"
+module Main where
+  pick :: Bool -> Bool -> Bool
+  pick True value = value
+  pick _ value = if value then False else True
+  main :: Int
+  main = if pick True True && pick False False && (if pick False True then False else True) && (if pick True False then False else True) then 0 else 1
+"#;
+        assert_eq!(crate::driver::run_source(source).expect("native driving keeps nested boolean target identities"), 0);
+    }
+
+    #[test]
+    fn actual_unfolding_preserves_guard_order_and_strict_argument_values() {
+        let source = r#"
+module Main where
+  select :: Bool -> Bool -> Bool
+  select True value = value
+  select _ _ = False
+  choose :: Bool -> Int -> Bool -> Int
+  choose True value flag | value > 0 = if flag then value + 10 else value + 20
+  choose _ 0 True = 99
+  choose _ value _ = value - 1
+  main :: Int
+  main = if select True (select True True) && choose True 3 True == 13 && choose True 3 False == 23 && choose False 3 True == 2 && choose True 0 True == 99 && choose True 0 False == -1 then 0 else 1
+"#;
+        let checked = crate::driver::check_sources(source, "<unfolded-matrix-consumer>")
+            .expect("the actual source consumer checks");
+        for function in &checked.fns {
+            targets(&function.body, &mut Vec::new(), &mut HashSet::new());
+        }
+        let (residual, _) = optimize(&checked, &TargetProfile::native())
+            .expect("the actual supercompiler produces a checked residual");
+        for function in &residual.fns {
+            targets(&function.body, &mut Vec::new(), &mut HashSet::new());
+        }
+        assert_eq!(crate::driver::run_program(&checked, &TargetProfile::native())
+            .expect("actual native optimization and LLVM execute guarded nested calls"), 0);
+    }
+}
+
+
+#[cfg(test)]
+mod production_source_copy_tests {
+    use super::*;
+
+    #[test]
+    fn actual_instantiate_and_renumber_compose_source_binder_edges() {
+        let original = FnDef {
+            id: GlobalId("Input.alpha".into()), params: vec!["flag".into()],
+            body: Core::Let(LocalId(27), Class::Raw, Box::new(Core::Var(LocalId(0))), Box::new(Core::Var(LocalId(27)))),
+            prim: None, ctor: None, hints: FnHints::default(), meta: FnMeta::default(),
+            repr: UnitRepr { params: vec![Class::Raw], ..Default::default() },
+        };
+        let mut projection = crate::production_provenance::ProductionSourceProjection::from_input(&Program::from_functions(vec![original.clone()]));
+        let target = GlobalId("actual-copy".into());
+        projection.generated(&target, 0);
+        let mut trace = HashMap::new();
+        let mut next = 100;
+        let copied = instantiate_projected(&original.body, &HashSet::from([LocalId(0)]),
+            &HashMap::from([(LocalId(0), Core::Bool(true))]), &mut next, &[], Some(&mut trace));
+        projection.copy_locals(&original.id, &target, &trace);
+        assert_eq!(projection.source_local(&target, LocalId(100)).unwrap(), (&original.id, LocalId(27)));
+        assert!(projection.source_local(&target, LocalId(27)).is_err(), "old numeric identity is not inherited");
+        let mut renumbered = HashMap::new();
+        let body = renumber_core_projected(&copied, 0, Some(&mut renumbered));
+        projection.rename_unit(&target, &renumbered, 0);
+        assert!(matches!(body, Core::Let(LocalId(0), _, _, _)));
+        assert_eq!(projection.source_local(&target, LocalId(0)).unwrap(), (&original.id, LocalId(27)));
+        assert!(projection.source_local(&target, LocalId(100)).is_err());
+        assert!(projection.source_parameter(&target, 0).is_err());
     }
 }

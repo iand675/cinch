@@ -1,0 +1,1477 @@
+//! Split one LLVM IR module into deterministic, independently compiled shards
+//! (1:1 port of tooling/shard_ir.py).
+use std::cmp::Reverse;
+use std::collections::{BTreeMap, BTreeSet, BinaryHeap, HashMap};
+use std::env;
+use std::fs::{self, OpenOptions};
+use std::io::Write;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+use std::sync::{Arc, Mutex};
+use std::thread;
+
+use crate::json::{self, Json};
+use crate::sha256;
+use crate::sys;
+
+const STRIP_TOKENS: &[&str] = &[
+    "external",
+    "internal",
+    "private",
+    "linkonce",
+    "linkonce_odr",
+    "weak",
+    "weak_odr",
+    "common",
+    "appending",
+    "available_externally",
+    "dso_local",
+    "dso_preemptable",
+    "default",
+    "hidden",
+    "protected",
+    "dllimport",
+    "dllexport",
+    "extern_weak",
+    "unnamed_addr",
+    "local_unnamed_addr",
+];
+
+const GLOBAL_EXTRA_SKIP: &[&str] = &["thread_local", "externally_initialized"];
+
+const LINKAGE_TOKENS: &[&str] = &[
+    "internal",
+    "private",
+    "linkonce",
+    "linkonce_odr",
+    "weak",
+    "weak_odr",
+    "common",
+    "appending",
+    "available_externally",
+    "external",
+];
+
+const FN_LINKAGE_TOKENS: &[&str] = &[
+    "internal",
+    "private",
+    "linkonce",
+    "linkonce_odr",
+    "weak",
+    "weak_odr",
+    "available_externally",
+];
+
+pub const FALLBACK_GROUP: &str = "@misc";
+
+const COMPILE_FLAG_PREFIXES: &[&str] = &[
+    "-O", "-W", "-f", "-m", "-g", "-std=", "-D", "-I", "-isystem", "-target", "-arch", "-Xclang",
+    "-include",
+];
+
+const LINK_VALUE_FLAGS: &[&str] = &[
+    "-o",
+    "-target",
+    "-arch",
+    "-Xlinker",
+    "-L",
+    "-l",
+    "-Wl,",
+    "-framework",
+];
+
+fn is_strip_token(w: &str) -> bool {
+    STRIP_TOKENS.contains(&w)
+}
+
+fn is_global_skip_token(w: &str) -> bool {
+    STRIP_TOKENS.contains(&w) || GLOBAL_EXTRA_SKIP.contains(&w)
+}
+
+#[derive(Clone, Debug)]
+pub struct Unit {
+    pub kind: &'static str, // "function" or "global"
+    pub symbol: String,     // with @ and optional quotes
+    pub name: String,       // without @ or quotes
+    pub text: String,
+    pub linkage: String,
+    pub body_kind: String,
+}
+
+impl Unit {
+    pub fn lines(&self) -> usize {
+        let count = self.text.as_bytes().iter().filter(|&&b| b == b'\n').count();
+        if count == 0 { 1 } else { count }
+    }
+}
+
+#[derive(Default, Debug)]
+pub struct Module {
+    pub header: Vec<String>,
+    pub functions: Vec<Unit>,
+    pub globals: Vec<Unit>,
+    pub declares: HashMap<String, String>,
+    pub metadata: Vec<String>,
+    pub other: Vec<String>,
+    pub has_metadata_attachments: bool,
+}
+
+fn balance(text: &str, mut depth: i32, mut in_string: bool, mut escaped: bool) -> (i32, bool, bool) {
+    for ch in text.chars() {
+        if in_string {
+            if escaped {
+                escaped = false;
+            } else if ch == '\\' {
+                escaped = true;
+            } else if ch == '"' {
+                in_string = false;
+            }
+            continue;
+        }
+        match ch {
+            '"' => in_string = true,
+            '(' | '[' | '{' => depth += 1,
+            ')' | ']' | '}' => depth -= 1,
+            _ => {}
+        }
+    }
+    (depth, in_string, escaped)
+}
+
+fn is_bare_sym_start(b: u8) -> bool {
+    b.is_ascii_alphabetic() || matches!(b, b'$' | b'.' | b'_')
+}
+
+fn is_bare_sym_cont(b: u8) -> bool {
+    b.is_ascii_alphanumeric() || matches!(b, b'$' | b'.' | b'_' | b'-')
+}
+
+/// Match `@"..."` or `@[A-Za-z$._][A-Za-z0-9$._-]*` starting at `start` (where `bytes[start] == b'@'`).
+/// Returns `(end_offset, raw_name_without_at_or_quotes)`.
+fn match_symbol_at(text: &str, start: usize) -> Option<(usize, &str)> {
+    let bytes = text.as_bytes();
+    if start >= bytes.len() || bytes[start] != b'@' {
+        return None;
+    }
+    let p = start + 1;
+    if p >= bytes.len() {
+        return None;
+    }
+    if bytes[p] == b'"' {
+        let mut i = p + 1;
+        while i < bytes.len() {
+            if bytes[i] == b'\\' {
+                i += 2;
+                continue;
+            }
+            if bytes[i] == b'"' {
+                return Some((i + 1, &text[p + 1..i]));
+            }
+            i += 1;
+        }
+        None
+    } else if is_bare_sym_start(bytes[p]) {
+        let mut i = p + 1;
+        while i < bytes.len() && is_bare_sym_cont(bytes[i]) {
+            i += 1;
+        }
+        Some((i, &text[p..i]))
+    } else {
+        None
+    }
+}
+
+/// Search for the first `@symbol` anywhere in `text` (equivalent to `SYMBOL_RE.search`).
+fn search_symbol(text: &str) -> Option<(usize, usize, &str)> {
+    let bytes = text.as_bytes();
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'@' {
+            if let Some((end, name)) = match_symbol_at(text, i) {
+                return Some((i, end, name));
+            }
+        }
+        i += 1;
+    }
+    None
+}
+
+fn first_word(text: &str) -> &str {
+    text.trim().split_whitespace().next().unwrap_or("")
+}
+
+fn global_fields(text: &str) -> (String, String) {
+    let rhs = match text.split_once(" = ") {
+        Some((_, r)) => r.trim(),
+        None => "",
+    };
+    let words: Vec<&str> = rhs.split_whitespace().collect();
+    let mut linkage = String::new();
+    let mut idx = 0;
+    while idx < words.len() && is_global_skip_token(words[idx]) {
+        if LINKAGE_TOKENS.contains(&words[idx]) {
+            linkage = words[idx].to_string();
+        }
+        idx += 1;
+    }
+    let kind = words.get(idx).copied().unwrap_or("").to_string();
+    (linkage, kind)
+}
+
+fn is_unicode_line_sep(ch: char) -> bool {
+    matches!(
+        ch,
+        '\n' | '\r' | '\x0b' | '\x0c' | '\x1c' | '\x1d' | '\x1e' | '\u{85}' | '\u{2028}' | '\u{2029}'
+    )
+}
+
+fn has_mixed_separators(text: &str) -> bool {
+    text.chars().any(|c| {
+        matches!(
+            c,
+            '\r' | '\x0b' | '\x0c' | '\x1c' | '\x1d' | '\x1e' | '\u{85}' | '\u{2028}' | '\u{2029}'
+        )
+    })
+}
+
+fn line_end_offset(text: &str, start: usize, mixed: bool) -> usize {
+    if !mixed {
+        match text[start..].find('\n') {
+            Some(rel) => start + rel + 1,
+            None => text.len(),
+        }
+    } else {
+        let rest = &text[start..];
+        for (idx, ch) in rest.char_indices() {
+            if ch == '\r' {
+                let next = idx + 1;
+                if rest.as_bytes().get(next) == Some(&b'\n') {
+                    return start + next + 1;
+                }
+                return start + next;
+            }
+            if is_unicode_line_sep(ch) {
+                return start + idx + ch.len_utf8();
+            }
+        }
+        text.len()
+    }
+}
+
+fn line_number_at(text: &str, start: usize, mixed: bool) -> usize {
+    if !mixed {
+        text[..start].as_bytes().iter().filter(|&&b| b == b'\n').count() + 1
+    } else {
+        let mut lines = 0usize;
+        let prefix = &text[..start];
+        let mut cursor = 0;
+        while cursor < prefix.len() {
+            lines += 1;
+            cursor = line_end_offset(prefix, cursor, true);
+        }
+        lines + 1
+    }
+}
+
+fn find_closing_brace_line(text: &str, from: usize, mixed: bool) -> Option<usize> {
+    if !mixed {
+        text[from..].find("\n}").map(|rel| from + rel)
+    } else {
+        let rest = &text[from..];
+        let mut iter = rest.char_indices().peekable();
+        while let Some((idx, ch)) = iter.next() {
+            if is_unicode_line_sep(ch) {
+                if let Some(&(_, '}')) = iter.peek() {
+                    return Some(from + idx);
+                }
+            }
+        }
+        None
+    }
+}
+
+/// Detect `,\s*![A-Za-z0-9_.]+\s+!\d` inside a function body.
+fn has_metadata_attachment(text: &str) -> bool {
+    let bytes = text.as_bytes();
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b',' {
+            let mut j = i + 1;
+            while j < bytes.len() && bytes[j].is_ascii_whitespace() {
+                j += 1;
+            }
+            if j < bytes.len() && bytes[j] == b'!' {
+                j += 1;
+                let name_start = j;
+                while j < bytes.len()
+                    && (bytes[j].is_ascii_alphanumeric() || bytes[j] == b'_' || bytes[j] == b'.')
+                {
+                    j += 1;
+                }
+                if j > name_start {
+                    let ws_start = j;
+                    while j < bytes.len() && bytes[j].is_ascii_whitespace() {
+                        j += 1;
+                    }
+                    if j > ws_start
+                        && j + 1 < bytes.len()
+                        && bytes[j] == b'!'
+                        && bytes[j + 1].is_ascii_digit()
+                    {
+                        return true;
+                    }
+                }
+            }
+        }
+        i += 1;
+    }
+    false
+}
+
+pub fn parse_module(text: &str) -> Result<Module, String> {
+    let mut module = Module::default();
+    let mixed = has_mixed_separators(text);
+    let mut cursor = 0usize;
+
+    while cursor < text.len() {
+        let start = cursor;
+        cursor = line_end_offset(text, start, mixed);
+        let line = &text[start..cursor];
+        if line.trim().is_empty() {
+            continue;
+        }
+        if line.starts_with("define") {
+            let search_from = if cursor > 0 { cursor - 1 } else { 0 };
+            // Adjust search_from to char boundary if mixed UTF-8
+            let mut sf = search_from;
+            while sf > 0 && !text.is_char_boundary(sf) {
+                sf -= 1;
+            }
+            let Some(closing) = find_closing_brace_line(text, sf, mixed) else {
+                return Err(format!(
+                    "function at line {} has no closing brace",
+                    line_number_at(text, start, mixed)
+                ));
+            };
+            let sep_ch = text[closing..].chars().next().unwrap();
+            cursor = line_end_offset(text, closing + sep_ch.len_utf8(), mixed);
+            let Some((s_start, s_end, s_name)) = search_symbol(line) else {
+                return Err(format!(
+                    "function at line {} has no symbol",
+                    line_number_at(text, start, mixed)
+                ));
+            };
+            let mut linkage = String::new();
+            for word in line.split_whitespace().skip(1) {
+                if !is_strip_token(word) {
+                    break;
+                }
+                if FN_LINKAGE_TOKENS.contains(&word) {
+                    linkage = word.to_string();
+                }
+            }
+            module.functions.push(Unit {
+                kind: "function",
+                symbol: line[s_start..s_end].to_string(),
+                name: s_name.to_string(),
+                text: text[start..cursor].to_string(),
+                linkage,
+                body_kind: String::new(),
+            });
+            continue;
+        }
+        if line.starts_with("declare") || line.starts_with('@') || line.starts_with('!') {
+            let (mut depth, mut quoted, mut escaped) = balance(line, 0, false, false);
+            while depth != 0 || quoted {
+                if cursor >= text.len() {
+                    let kind = match line.as_bytes()[0] {
+                        b'@' => "global",
+                        b'!' => "metadata",
+                        _ => "declare",
+                    };
+                    return Err(format!("unterminated {kind}"));
+                }
+                let following = line_end_offset(text, cursor, mixed);
+                (depth, quoted, escaped) =
+                    balance(&text[cursor..following], depth, quoted, escaped);
+                cursor = following;
+            }
+            let block = &text[start..cursor];
+            if line.starts_with("declare") {
+                let Some((_, _, name)) = search_symbol(block) else {
+                    return Err("declare without a symbol".into());
+                };
+                module.declares.insert(name.to_string(), block.to_string());
+            } else if line.starts_with('@') {
+                let Some((end, name)) = match_symbol_at(block, 0) else {
+                    let preview: String = block.chars().take(80).collect();
+                    return Err(format!("global without a symbol: {preview:?}"));
+                };
+                let (linkage, kind) = global_fields(block);
+                module.globals.push(Unit {
+                    kind: "global",
+                    symbol: block[..end].to_string(),
+                    name: name.to_string(),
+                    text: block.to_string(),
+                    linkage,
+                    body_kind: kind,
+                });
+            } else {
+                module.metadata.push(block.to_string());
+            }
+            continue;
+        }
+        if line.starts_with("attributes") {
+            module.header.push(line.to_string());
+            continue;
+        }
+        let word = first_word(line);
+        if line.starts_with(';')
+            || matches!(word, "target" | "source_filename")
+            || line.starts_with("module asm")
+        {
+            module.header.push(line.to_string());
+        } else if line.starts_with('$')
+            || matches!(word, "uselistorder" | "uselistorder_bb")
+            || line.starts_with("module ")
+        {
+            module.other.push(line.to_string());
+        } else {
+            let preview: String = line.chars().take(80).collect();
+            return Err(format!(
+                "unrecognised top-level line {}: {preview:?}",
+                line_number_at(text, start, mixed)
+            ));
+        }
+    }
+
+    for unit in &module.functions {
+        if has_metadata_attachment(&unit.text) {
+            module.has_metadata_attachments = true;
+            break;
+        }
+    }
+    Ok(module)
+}
+
+/// Every symbol name referenced in text, string literals excluded.
+pub fn references(text: &str) -> BTreeSet<String> {
+    let mut found = BTreeSet::new();
+    let bytes = text.as_bytes();
+    let mut i = 0;
+    while i < bytes.len() {
+        match bytes[i] {
+            b'"' => {
+                // Skip string literal
+                i += 1;
+                while i < bytes.len() {
+                    if bytes[i] == b'\\' {
+                        i += 2;
+                    } else if bytes[i] == b'"' {
+                        i += 1;
+                        break;
+                    } else {
+                        i += 1;
+                    }
+                }
+            }
+            b'@' => {
+                if let Some((end, name)) = match_symbol_at(text, i) {
+                    found.insert(name.to_string());
+                    i = end;
+                } else {
+                    i += 1;
+                }
+            }
+            _ => i += 1,
+        }
+    }
+    found
+}
+
+fn rewrite_references(text: &str, renamed: &HashMap<String, String>) -> String {
+    let mut out = String::with_capacity(text.len());
+    let bytes = text.as_bytes();
+    let mut i = 0;
+    let mut last = 0;
+    while i < bytes.len() {
+        match bytes[i] {
+            b'"' => {
+                i += 1;
+                while i < bytes.len() {
+                    if bytes[i] == b'\\' {
+                        i += 2;
+                    } else if bytes[i] == b'"' {
+                        i += 1;
+                        break;
+                    } else {
+                        i += 1;
+                    }
+                }
+            }
+            b'@' => {
+                if let Some((end, name)) = match_symbol_at(text, i) {
+                    if let Some(replacement) = renamed.get(name) {
+                        out.push_str(&text[last..i]);
+                        out.push_str(replacement);
+                        last = end;
+                    }
+                    i = end;
+                } else {
+                    i += 1;
+                }
+            }
+            _ => i += 1,
+        }
+    }
+    out.push_str(&text[last..]);
+    out
+}
+
+pub fn strip_generated_suffix(name: &str) -> &str {
+    for suffix in [
+        ".clo#h", ".blk#h", ".app", ".clo", ".blk", ".mk", ".exit", "#tail", "#h",
+    ] {
+        if let Some(stripped) = name.strip_suffix(suffix) {
+            return stripped;
+        }
+    }
+    // Check `.dec[0-9]+`
+    if let Some(pos) = name.rfind(".dec") {
+        let tail = &name[pos + 4..];
+        if !tail.is_empty() && tail.bytes().all(|b| b.is_ascii_digit()) {
+            return &name[..pos];
+        }
+    }
+    name
+}
+
+pub fn group_of(name: &str) -> String {
+    let base = strip_generated_suffix(name);
+    match base.rsplit_once('.') {
+        Some((prefix, _)) => prefix.to_string(),
+        None => FALLBACK_GROUP.to_string(),
+    }
+}
+
+fn skip_operand(text: &str, mut at: usize) -> Result<usize, String> {
+    let bytes = text.as_bytes();
+    while at < bytes.len() && bytes[at] == b' ' {
+        at += 1;
+    }
+    if at < bytes.len() && matches!(bytes[at], b'<' | b'{' | b'[' | b'(') {
+        let mut depth = 0i32;
+        let mut offset = at;
+        while offset < bytes.len() {
+            match bytes[offset] {
+                b'"' => {
+                    offset += 1;
+                    while offset < bytes.len() && bytes[offset] != b'"' {
+                        offset += if bytes[offset] == b'\\' { 2 } else { 1 };
+                    }
+                }
+                b'<' | b'{' | b'[' | b'(' => depth += 1,
+                b'>' | b'}' | b']' | b')' => {
+                    depth -= 1;
+                    if depth == 0 {
+                        return Ok(offset + 1);
+                    }
+                }
+                _ => {}
+            }
+            offset += 1;
+        }
+        let preview: String = text[at..].chars().take(60).collect();
+        return Err(format!("unbalanced function data: {preview:?}"));
+    }
+    let mut end = at;
+    while end < bytes.len() && bytes[end] != b' ' && bytes[end] != b'(' {
+        end += 1;
+    }
+    if end < bytes.len() && bytes[end] == b'(' {
+        return skip_operand(text, end);
+    }
+    Ok(end)
+}
+
+fn find_keyword_boundary(words: &str, keyword: &str) -> Option<(usize, usize)> {
+    let bytes = words.as_bytes();
+    let kw = keyword.as_bytes();
+    let mut i = 0;
+    while i + kw.len() + 1 <= bytes.len() {
+        let match_start = if i == 0 {
+            if &bytes[..kw.len()] == kw && bytes[kw.len()].is_ascii_whitespace() {
+                Some((0, kw.len() + 1))
+            } else {
+                None
+            }
+        } else if bytes[i - 1].is_ascii_whitespace()
+            && &bytes[i..i + kw.len()] == kw
+            && bytes[i + kw.len()].is_ascii_whitespace()
+        {
+            Some((i - 1, i + kw.len() + 1))
+        } else {
+            None
+        };
+        if let Some(found) = match_start {
+            return Some(found);
+        }
+        i += 1;
+    }
+    None
+}
+
+fn without_function_data(attrs: &str) -> Result<String, String> {
+    let mut words = attrs.to_string();
+    for keyword in ["prefix", "prologue"] {
+        while let Some((start, end)) = find_keyword_boundary(&words, keyword) {
+            let after_type = skip_operand(&words, end)?;
+            let after_value = skip_operand(&words, after_type)?;
+            words = format!("{}{}", &words[..start], &words[after_value..])
+                .trim()
+                .to_string();
+        }
+    }
+    Ok(words.split_whitespace().collect::<Vec<_>>().join(" "))
+}
+
+pub fn declaration_for(define_text: &str) -> Result<String, String> {
+    let mut body = define_text
+        .split_once('\n')
+        .map(|(l, _)| l)
+        .unwrap_or(define_text)
+        .trim_end();
+    if let Some(stripped) = body.strip_suffix('{') {
+        body = stripped.trim_end();
+    }
+    let Some((s_start, s_end, _)) = search_symbol(body) else {
+        return Err("define without a symbol".into());
+    };
+    let head: Vec<&str> = body[..s_start].split_whitespace().collect();
+    if head.first() != Some(&"define") {
+        let preview: String = define_text.chars().take(60).collect();
+        return Err(format!("not a define line: {preview:?}"));
+    }
+    let mut words = &head[1..];
+    while let Some(&first) = words.first() {
+        if is_strip_token(first) {
+            words = &words[1..];
+        } else {
+            break;
+        }
+    }
+    let rest = &body[s_end..];
+    if !rest.starts_with('(') {
+        let preview: String = define_text.chars().take(60).collect();
+        return Err(format!("define has no parameter list: {preview:?}"));
+    }
+    let mut depth = 0i32;
+    let mut end_pos = None;
+    for (offset, ch) in rest.char_indices() {
+        match ch {
+            '(' => depth += 1,
+            ')' => {
+                depth -= 1;
+                if depth == 0 {
+                    end_pos = Some(offset);
+                    break;
+                }
+            }
+            _ => {}
+        }
+    }
+    let Some(end) = end_pos else {
+        let preview: String = define_text.chars().take(60).collect();
+        return Err(format!("define has an unbalanced parameter list: {preview:?}"));
+    };
+    let params = &rest[1..end];
+    let attrs = without_function_data(rest[end + 1..].trim())?;
+    let mut line = format!("declare {} {}({})", words.join(" "), &body[s_start..s_end], params);
+    if !attrs.is_empty() {
+        line.push(' ');
+        line.push_str(&attrs);
+    }
+    line.push('\n');
+    Ok(line)
+}
+
+fn first_type(text: &str) -> &str {
+    let mut depth = 0i32;
+    for (offset, ch) in text.char_indices() {
+        match ch {
+            '(' | '[' | '{' => depth += 1,
+            ')' | ']' | '}' => depth -= 1,
+            c if depth == 0 && (c.is_whitespace() || c == ',') => return &text[..offset],
+            _ => {}
+        }
+    }
+    text
+}
+
+pub fn external_declaration(unit: &Unit) -> Result<String, String> {
+    let rhs = match unit.text.split_once(" = ") {
+        Some((_, r)) => r.trim(),
+        None => "",
+    };
+    let words: Vec<&str> = rhs.split_whitespace().collect();
+    let mut idx = 0;
+    while idx < words.len() && is_global_skip_token(words[idx]) {
+        idx += 1;
+    }
+    let mut kind = words.get(idx).copied().unwrap_or("global");
+    if matches!(kind, "alias" | "ifunc") {
+        kind = "global";
+    }
+    let mut rest = rhs;
+    for _ in 0..=idx {
+        rest = rest.trim_start();
+        rest = match rest.split_once(' ') {
+            Some((_, r)) => r,
+            None => "",
+        };
+    }
+    let value_type = first_type(rest.trim());
+    if value_type.is_empty() {
+        let preview: String = unit.text.chars().take(60).collect();
+        return Err(format!("global has no type: {preview:?}"));
+    }
+    Ok(format!("{} = external {kind} {value_type}\n", unit.symbol))
+}
+
+fn balanced_assignment(module: &Module, count: usize) -> Vec<usize> {
+    let mut loads = vec![0usize; count];
+    loads[0] += module.globals.iter().map(|u| u.lines()).sum::<usize>();
+    loads[0] += module
+        .metadata
+        .iter()
+        .map(|l| {
+            let n = l.as_bytes().iter().filter(|&&b| b == b'\n').count();
+            if n == 0 { 1 } else { n }
+        })
+        .sum::<usize>();
+    loads[0] += module
+        .other
+        .iter()
+        .map(|l| {
+            let n = l.as_bytes().iter().filter(|&&b| b == b'\n').count();
+            if n == 0 { 1 } else { n }
+        })
+        .sum::<usize>();
+    let line_counts: Vec<usize> = module.functions.iter().map(|u| u.lines()).collect();
+    let total: usize = line_counts.iter().sum();
+    let share = (total.div_ceil(count)).max(1);
+    let mut groups: BTreeMap<String, Vec<usize>> = BTreeMap::new();
+    for (index, unit) in module.functions.iter().enumerate() {
+        groups.entry(group_of(&unit.name)).or_default().push(index);
+    }
+    let mut shards = vec![0usize; module.functions.len()];
+
+    let place = |chunk: &[usize], loads: &mut [usize], shards: &mut [usize]| {
+        let mut best = 0usize;
+        for k in 1..count {
+            if loads[k] < loads[best] {
+                best = k;
+            }
+        }
+        for &idx in chunk {
+            shards[idx] = best;
+            loads[best] += line_counts[idx];
+        }
+    };
+
+    for indices in groups.values() {
+        let mut chunk = Vec::new();
+        let mut size = 0usize;
+        for &index in indices {
+            let lines = line_counts[index];
+            if !chunk.is_empty() && size + lines > share {
+                place(&chunk, &mut loads, &mut shards);
+                chunk.clear();
+                size = 0;
+            }
+            chunk.push(index);
+            size += lines;
+            if size >= share {
+                place(&chunk, &mut loads, &mut shards);
+                chunk.clear();
+                size = 0;
+            }
+        }
+        if !chunk.is_empty() {
+            place(&chunk, &mut loads, &mut shards);
+        }
+    }
+    shards
+}
+
+fn bucket(text: &str, count: usize) -> usize {
+    let hash = sha256::digest_bytes(text.as_bytes());
+    let val = u64::from_be_bytes([
+        hash[0], hash[1], hash[2], hash[3], hash[4], hash[5], hash[6], hash[7],
+    ]);
+    (val as usize) % count
+}
+
+pub fn stable_assignment(module: &Module, count: usize) -> Result<Vec<usize>, String> {
+    if count < 2 {
+        return Err("a stable partition needs at least two shards".into());
+    }
+    let buckets = count - 1;
+    let line_counts: Vec<usize> = module.functions.iter().map(|u| u.lines()).collect();
+    let total: usize = line_counts.iter().sum();
+    let share = (total.div_ceil(buckets)).max(1);
+    let groups: Vec<String> = module.functions.iter().map(|u| group_of(&u.name)).collect();
+    let mut sizes: HashMap<&str, usize> = HashMap::new();
+    for (group, &lines) in groups.iter().zip(line_counts.iter()) {
+        *sizes.entry(group.as_str()).or_insert(0) += lines;
+    }
+    let mut pieces: HashMap<&str, usize> = HashMap::new();
+    for (&group, &size) in &sizes {
+        let p = if size <= share {
+            1
+        } else {
+            let q = size.div_ceil(share) - 1;
+            let bit_len = usize::BITS - q.leading_zeros();
+            1usize << bit_len
+        };
+        pieces.insert(group, p);
+    }
+    let mut shards = Vec::with_capacity(module.functions.len());
+    for (unit, group) in module.functions.iter().zip(groups.iter()) {
+        let p = pieces[group.as_str()];
+        let piece = if p > 1 {
+            bucket(strip_generated_suffix(&unit.name), p)
+        } else {
+            0
+        };
+        shards.push(1 + bucket(&format!("{group}#{piece}"), buckets));
+    }
+    Ok(shards)
+}
+
+pub fn promote_locals(module: &mut Module, tag: &str) -> usize {
+    let mut renamed: HashMap<String, String> = HashMap::new();
+    for unit in &module.functions {
+        if unit.linkage == "internal" || unit.linkage == "private" {
+            renamed.insert(unit.name.clone(), format!("@\"{}${tag}\"", unit.name));
+        }
+    }
+    if renamed.is_empty() {
+        return 0;
+    }
+    for unit in &mut module.functions {
+        let is_local = renamed.contains_key(&unit.name);
+        unit.text = rewrite_references(&unit.text, &renamed);
+        if is_local {
+            if let Some(rest) = unit.text.strip_prefix("define internal ") {
+                unit.text = format!("define hidden {rest}");
+            } else if let Some(rest) = unit.text.strip_prefix("define private ") {
+                unit.text = format!("define hidden {rest}");
+            }
+            let sym = renamed[&unit.name].clone();
+            unit.name = sym[2..sym.len() - 1].to_string();
+            unit.symbol = sym;
+            unit.linkage.clear();
+        }
+    }
+    for unit in &mut module.globals {
+        unit.text = rewrite_references(&unit.text, &renamed);
+    }
+    for line in &mut module.other {
+        *line = rewrite_references(line, &renamed);
+    }
+    renamed.len()
+}
+
+pub fn split_module(text: &str, count: usize, stable: bool) -> Result<Vec<String>, String> {
+    if count < 1 {
+        return Err("shard count must be positive".into());
+    }
+    if count == 1 {
+        return Ok(vec![text.to_string()]);
+    }
+    let module = parse_module(text)?;
+    let parts = shard_parts(&module, count, stable)?;
+    Ok(parts.into_iter().map(|p| p.concat()).collect())
+}
+
+fn shard_parts(module: &Module, count: usize, stable: bool) -> Result<Vec<Vec<String>>, String> {
+    let shard_of_function = if stable {
+        stable_assignment(module, count)?
+    } else {
+        balanced_assignment(module, count)
+    };
+    let mut definitions: HashMap<&str, &Unit> = HashMap::new();
+    for unit in &module.functions {
+        definitions.insert(unit.name.as_str(), unit);
+    }
+    for unit in &module.globals {
+        definitions.insert(unit.name.as_str(), unit);
+    }
+    let mut per_shard: Vec<Vec<&Unit>> = vec![Vec::new(); count];
+    for (unit, &shard) in module.functions.iter().zip(shard_of_function.iter()) {
+        per_shard[shard].push(unit);
+    }
+
+    let mut out = Vec::with_capacity(count);
+    for (shard, units) in per_shard.iter().enumerate() {
+        let mut parts = module.header.clone();
+        let mut defined: BTreeSet<String> = units.iter().map(|u| u.name.clone()).collect();
+        if shard == 0 {
+            if !module.has_metadata_attachments {
+                parts.extend(module.metadata.iter().cloned());
+            }
+            parts.extend(module.globals.iter().map(|u| u.text.clone()));
+            parts.extend(module.other.iter().cloned());
+            defined.extend(module.globals.iter().map(|u| u.name.clone()));
+        }
+        if module.has_metadata_attachments {
+            parts.extend(module.metadata.iter().cloned());
+        }
+        parts.extend(units.iter().map(|u| u.text.clone()));
+
+        let mut all_refs = BTreeSet::new();
+        for p in &parts {
+            all_refs.extend(references(p));
+        }
+        let mut pending: BinaryHeap<Reverse<String>> = BinaryHeap::new();
+        let mut discovered = defined.clone();
+        for sym in all_refs {
+            if !defined.contains(&sym) {
+                discovered.insert(sym.clone());
+                pending.push(Reverse(sym));
+            }
+        }
+
+        let mut declarations: BTreeMap<String, String> = BTreeMap::new();
+        let mut copies: BTreeMap<String, String> = BTreeMap::new();
+        while let Some(Reverse(symbol)) = pending.pop() {
+            match definitions.get(symbol.as_str()) {
+                None => {
+                    if let Some(decl) = module.declares.get(&symbol) {
+                        declarations.insert(symbol, decl.clone());
+                    } else if symbol.starts_with("llvm.") {
+                        continue;
+                    } else {
+                        return Err(format!("reference to undefined symbol {symbol}"));
+                    }
+                }
+                Some(unit) => {
+                    if unit.linkage == "internal" || unit.linkage == "private" {
+                        copies.insert(symbol, unit.text.clone());
+                        for dep in references(&unit.text) {
+                            if discovered.insert(dep.clone()) {
+                                pending.push(Reverse(dep));
+                            }
+                        }
+                    } else if unit.kind == "function" {
+                        declarations.insert(symbol, declaration_for(&unit.text)?);
+                    } else {
+                        declarations.insert(symbol, external_declaration(unit)?);
+                    }
+                }
+            }
+        }
+        parts.extend(copies.into_values());
+        parts.extend(declarations.into_values());
+        out.push(parts);
+    }
+    Ok(out)
+}
+
+pub fn write_shards(
+    ir_path: &Path,
+    directory: &Path,
+    count: usize,
+    stem: &str,
+    stable: bool,
+    promote: Option<&str>,
+) -> Result<Vec<PathBuf>, String> {
+    if count == 1 {
+        return Ok(vec![ir_path.to_path_buf()]);
+    }
+    if count < 1 {
+        return Err("shard count must be positive".into());
+    }
+    let raw = fs::read_to_string(ir_path)
+        .map_err(|e| format!("read {}: {e}", ir_path.display()))?;
+    // Normalize CRLF like Python's Path.read_text()
+    let normalized = raw.replace("\r\n", "\n");
+    let mut module = parse_module(&normalized)?;
+    if let Some(tag) = promote {
+        promote_locals(&mut module, tag);
+    }
+    let all_parts = shard_parts(&module, count, stable)?;
+    let paths: Vec<PathBuf> = (0..count)
+        .map(|k| directory.join(format!("{stem}.shard{k}.ll")))
+        .collect();
+    let temp = sys::TempDir::new_in(directory, ".shards-tmp-")
+        .map_err(|e| format!("tempdir in {}: {e}", directory.display()))?;
+    for (path, parts) in paths.iter().zip(all_parts.iter()) {
+        let dest = temp.path().join(path.file_name().unwrap());
+        let mut f = fs::File::create(&dest).map_err(|e| format!("create {}: {e}", dest.display()))?;
+        for part in parts {
+            f.write_all(part.as_bytes())
+                .map_err(|e| format!("write {}: {e}", dest.display()))?;
+        }
+    }
+    for path in &paths {
+        let src = temp.path().join(path.file_name().unwrap());
+        fs::rename(&src, path)
+            .map_err(|e| format!("rename {} -> {}: {e}", src.display(), path.display()))?;
+    }
+    Ok(paths)
+}
+
+pub fn object_paths(directory: &Path, count: usize, stem: &str) -> Vec<PathBuf> {
+    (0..count)
+        .map(|k| directory.join(format!("{stem}.shard{k}.o")))
+        .collect()
+}
+
+pub fn run_parallel(
+    commands: &[Vec<String>],
+    jobs: usize,
+    cwd: &Path,
+    env: Option<&BTreeMap<String, String>>,
+) -> Vec<(i32, String)> {
+    let n = commands.len();
+    if n == 0 {
+        return Vec::new();
+    }
+    let workers = jobs.max(1).min(n);
+    let next_idx = Arc::new(Mutex::new(0usize));
+    let results = Arc::new(Mutex::new(vec![(0i32, String::new()); n]));
+    thread::scope(|scope| {
+        for _ in 0..workers {
+            let next_idx = Arc::clone(&next_idx);
+            let results = Arc::clone(&results);
+            scope.spawn(move || loop {
+                let idx = {
+                    let mut guard = next_idx.lock().unwrap();
+                    if *guard >= n {
+                        break;
+                    }
+                    let cur = *guard;
+                    *guard += 1;
+                    cur
+                };
+                let cmd_words = &commands[idx];
+                let mut cmd = Command::new(&cmd_words[0]);
+                cmd.args(&cmd_words[1..])
+                    .current_dir(cwd)
+                    .stdout(Stdio::piped())
+                    .stderr(Stdio::piped());
+                if let Some(env_map) = env {
+                    cmd.env_clear().envs(env_map);
+                }
+                let res = match cmd.output() {
+                    Ok(out) => {
+                        let code = out.status.code().unwrap_or(1);
+                        let mut buf = out.stdout;
+                        buf.extend_from_slice(&out.stderr);
+                        (code, String::from_utf8_lossy(&buf).into_owned())
+                    }
+                    Err(e) => (127, format!("failed to spawn {}: {e}\n", cmd_words[0])),
+                };
+                results.lock().unwrap()[idx] = res;
+            });
+        }
+    });
+    Arc::try_unwrap(results).unwrap().into_inner().unwrap()
+}
+
+pub struct ObjectCache {
+    pub directory: PathBuf,
+    pub toolchain: String,
+    pub hits: usize,
+    pub misses: usize,
+}
+
+impl ObjectCache {
+    pub fn new(directory: PathBuf, clang: &str) -> Result<Self, String> {
+        fs::create_dir_all(&directory)
+            .map_err(|e| format!("create cache dir {}: {e}", directory.display()))?;
+        let out = Command::new(clang)
+            .arg("--version")
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .output()
+            .map_err(|e| format!("run {clang} --version: {e}"))?;
+        let mut version = out.stdout;
+        version.extend_from_slice(&out.stderr);
+        let mut h = sha256::Sha256::new();
+        h.update(clang.as_bytes());
+        h.update(&[0]);
+        h.update(&version);
+        Ok(Self {
+            directory,
+            toolchain: h.hexdigest(),
+            hits: 0,
+            misses: 0,
+        })
+    }
+
+    pub fn admits(flags: &[String]) -> bool {
+        !flags.iter().any(|w| {
+            w.starts_with("-fprofile")
+                || w.starts_with("-fcs-profile")
+                || w.starts_with("-fcoverage")
+        })
+    }
+
+    pub fn key(&self, shard: &Path, flags: &[String]) -> Result<PathBuf, String> {
+        let mut parts = Vec::with_capacity(2 + flags.len());
+        parts.push(self.toolchain.clone());
+        parts.push(sha256::file_hash(shard).map_err(|e| format!("hash {}: {e}", shard.display()))?);
+        parts.extend(flags.iter().cloned());
+        let identity = parts.join("\0");
+        Ok(self
+            .directory
+            .join(format!("{}.o", sha256::digest(identity.as_bytes()))))
+    }
+
+    pub fn fetch(&mut self, entry: &Path, obj: &Path) -> bool {
+        if !entry.is_file() {
+            self.misses += 1;
+            return false;
+        }
+        let _ = fs::remove_file(obj);
+        if fs::hard_link(entry, obj).is_err() && fs::copy(entry, obj).is_err() {
+            self.misses += 1;
+            return false;
+        }
+        self.hits += 1;
+        true
+    }
+
+    pub fn store(&self, entry: &Path, obj: &Path) -> Result<(), String> {
+        let tmp = entry.with_file_name(format!(
+            "{}.{}.tmp",
+            entry.file_name().unwrap().to_string_lossy(),
+            std::process::id()
+        ));
+        fs::copy(obj, &tmp)
+            .map_err(|e| format!("copy {} -> {}: {e}", obj.display(), tmp.display()))?;
+        fs::rename(&tmp, entry)
+            .map_err(|e| format!("rename {} -> {}: {e}", tmp.display(), entry.display()))?;
+        Ok(())
+    }
+}
+
+pub fn object_cache(clang: &str, flags: &[String]) -> Result<Option<ObjectCache>, String> {
+    let dir = env::var("CINCH_SHARD_CACHE").unwrap_or_default();
+    if dir.is_empty() || !ObjectCache::admits(flags) {
+        return Ok(None);
+    }
+    Ok(Some(ObjectCache::new(PathBuf::from(dir), clang)?))
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn compile_shards(
+    shards: &[PathBuf],
+    objects: &[PathBuf],
+    clang: &str,
+    opt_level: i32,
+    jobs: usize,
+    cwd: &Path,
+    env: Option<&BTreeMap<String, String>>,
+    extra: &[String],
+    mut cache: Option<&mut ObjectCache>,
+) -> Result<(i32, String), String> {
+    let mut flags = vec![format!("-O{opt_level}"), "-Wno-override-module".to_string()];
+    flags.extend(extra.iter().cloned());
+
+    let mut entries: Vec<Option<PathBuf>> = Vec::with_capacity(shards.len());
+    for shard in shards {
+        if let Some(ref c) = cache {
+            entries.push(Some(c.key(shard, &flags)?));
+        } else {
+            entries.push(None);
+        }
+    }
+
+    let mut pending = Vec::new();
+    for (k, (obj, entry)) in objects.iter().zip(entries.iter()).enumerate() {
+        let hit = match (&mut cache, entry) {
+            (Some(c), Some(e)) => c.fetch(e, obj),
+            _ => false,
+        };
+        if !hit {
+            pending.push(k);
+        }
+    }
+
+    let mut commands = Vec::with_capacity(pending.len());
+    for &k in &pending {
+        let mut cmd = vec![clang.to_string()];
+        cmd.extend(flags.iter().cloned());
+        cmd.push("-c".into());
+        cmd.push(shards[k].to_string_lossy().into_owned());
+        cmd.push("-o".into());
+        cmd.push(objects[k].to_string_lossy().into_owned());
+        commands.push(cmd);
+    }
+
+    let mut results = vec![(0i32, "reused from the object cache\n".to_string()); shards.len()];
+    let mut order: Vec<usize> = (0..pending.len()).collect();
+    order.sort_by_key(|&at| {
+        let size = fs::metadata(&shards[pending[at]]).map(|m| m.len()).unwrap_or(0);
+        std::cmp::Reverse(size)
+    });
+    let ordered_cmds: Vec<Vec<String>> = order.iter().map(|&at| commands[at].clone()).collect();
+    let ran = run_parallel(&ordered_cmds, jobs, cwd, env);
+    for (at, result) in order.into_iter().zip(ran.into_iter()) {
+        let shard_idx = pending[at];
+        if result.0 == 0 {
+            if let (Some(ref c), Some(ref e)) = (&cache, &entries[shard_idx]) {
+                c.store(e, &objects[shard_idx])?;
+            }
+        }
+        results[shard_idx] = result;
+    }
+
+    let mut log = String::new();
+    for (k, (code, output)) in results.iter().enumerate() {
+        log.push_str(&format!("shard{k}: exit {code}\n{output}"));
+    }
+    if let Some(ref c) = cache {
+        log.push_str(&format!(
+            "object cache: {} reused, {} compiled\n",
+            c.hits, c.misses
+        ));
+    }
+    let failure = results.iter().find(|(c, _)| *c != 0).map(|(c, _)| *c).unwrap_or(0);
+    Ok((failure, log))
+}
+
+// ---------------------------------------------------------------- clang wrapper
+
+pub fn clang_command(argv: &[String]) -> (Option<String>, Vec<String>, Option<String>) {
+    let real = env::var("CINCH_CLANG_REAL")
+        .ok()
+        .filter(|s| !s.is_empty())
+        .or_else(|| sys::which("clang").map(|p| p.to_string_lossy().into_owned()));
+    let mut inputs = Vec::new();
+    let mut output = None;
+    let mut index = 0;
+    while index < argv.len() {
+        let word = &argv[index];
+        if word == "-o" {
+            index += 1;
+            output = argv.get(index).cloned();
+        } else if word.starts_with('-') {
+            // skip flag
+        } else {
+            inputs.push(word.clone());
+        }
+        index += 1;
+    }
+    (real, inputs, output)
+}
+
+fn append_flags() -> Vec<String> {
+    match env::var("CINCH_CLANG_APPEND") {
+        Ok(val) if !val.is_empty() => sys::shlex_split(&val).unwrap_or_default(),
+        _ => Vec::new(),
+    }
+}
+
+pub fn record_invocation(argv: &[String]) {
+    let Ok(path) = env::var("CINCH_CLANG_RECORD") else {
+        return;
+    };
+    if path.is_empty() {
+        return;
+    }
+    if !argv.iter().any(|w| !w.starts_with('-') && w.ends_with(".ll")) {
+        return;
+    }
+    if !argv.iter().any(|w| w == "-o" || w.starts_with("-o")) {
+        return;
+    }
+    let cwd = env::current_dir()
+        .map(|p| p.to_string_lossy().into_owned())
+        .unwrap_or_else(|_| ".".into());
+    let entry = json::obj([
+        ("argv", Json::Array(argv.iter().cloned().map(Json::Str).collect())),
+        ("cwd", Json::Str(cwd)),
+    ]);
+    if let Ok(mut f) = OpenOptions::new().create(true).append(true).open(&path) {
+        let _ = writeln!(f, "{}", entry.to_python_default());
+    }
+}
+
+pub fn shard_directory(ir_path: &Path) -> Result<PathBuf, String> {
+    let fp = sha256::file_hash(ir_path).map_err(|e| format!("hash {}: {e}", ir_path.display()))?;
+    let parent = ir_path.parent().unwrap_or_else(|| Path::new("."));
+    Ok(parent.join(format!(".shards-{}", &fp[..16])))
+}
+
+pub fn should_passthrough(
+    argv: &[String],
+    inputs: &[String],
+    output: Option<&str>,
+    count: usize,
+    threshold: u64,
+) -> Option<PathBuf> {
+    let ir_inputs: Vec<PathBuf> = inputs
+        .iter()
+        .filter(|w| w.ends_with(".ll"))
+        .map(PathBuf::from)
+        .collect();
+    let compile_only = argv.iter().any(|w| matches!(w.as_str(), "-c" | "-S" | "-E"));
+    let has_target_flag = argv.iter().any(|w| {
+        let head = w.split('=').next().unwrap_or(w.as_str());
+        matches!(head, "-target" | "--target" | "-arch")
+    });
+    if compile_only
+        || count <= 1
+        || ir_inputs.len() != 1
+        || has_target_flag
+        || output.is_none()
+    {
+        return None;
+    }
+    let size = fs::metadata(&ir_inputs[0]).map(|m| m.len()).unwrap_or(0);
+    if size < threshold {
+        return None;
+    }
+    Some(ir_inputs.into_iter().next().unwrap())
+}
+
+pub fn clang_main(argv: &[String]) -> i32 {
+    let (real, inputs, output) = clang_command(argv);
+    let Some(real) = real else {
+        eprintln!("shard_ir: clang not found (set CINCH_CLANG_REAL)");
+        return 127;
+    };
+    let append = append_flags();
+    record_invocation(argv);
+    let jobs: usize = env::var("CINCH_BOOTSTRAP_JOBS")
+        .ok()
+        .and_then(|s| s.parse().ok())
+        .unwrap_or(1);
+    let count: usize = env::var("CINCH_BOOTSTRAP_SHARDS")
+        .ok()
+        .filter(|s| !s.is_empty())
+        .and_then(|s| s.parse().ok())
+        .unwrap_or(jobs);
+    let stable = env::var("CINCH_SHARD_PARTITION").ok().as_deref() == Some("stable");
+    let threshold: u64 = env::var("CINCH_SHARD_MIN_BYTES")
+        .ok()
+        .and_then(|s| s.parse().ok())
+        .unwrap_or(4 << 20);
+
+    let Some(ir_path) = should_passthrough(argv, &inputs, output.as_deref(), count, threshold) else {
+        return Command::new(&real)
+            .args(argv)
+            .args(&append)
+            .status()
+            .ok()
+            .and_then(|s| s.code())
+            .unwrap_or(1);
+    };
+    let output = output.unwrap();
+
+    let mut opt_level = 0i32;
+    for word in argv {
+        if word.len() == 3 && word.starts_with("-O") {
+            match word.as_bytes()[2] {
+                b'0'..=b'3' => opt_level = (word.as_bytes()[2] - b'0') as i32,
+                b's' | b'z' => opt_level = 0,
+                _ => {}
+            }
+        }
+    }
+    let mut compile_flags: Vec<String> = argv
+        .iter()
+        .filter(|w| {
+            COMPILE_FLAG_PREFIXES.iter().any(|p| w.starts_with(p))
+                && !LINK_VALUE_FLAGS.iter().any(|p| w.starts_with(p))
+        })
+        .cloned()
+        .collect();
+    compile_flags.extend(append.iter().cloned());
+
+    let link_flags: Vec<String> = argv
+        .iter()
+        .filter(|w| {
+            w.starts_with("-Wl,")
+                || w.starts_with("-L")
+                || w.starts_with("-l")
+                || w.starts_with("-framework")
+                || w.starts_with("-Xlinker")
+        })
+        .cloned()
+        .collect();
+
+    let link_inputs: Vec<String> = inputs
+        .into_iter()
+        .filter(|w| !w.ends_with(".ll"))
+        .collect();
+
+    let directory = match shard_directory(&ir_path) {
+        Ok(d) => d,
+        Err(e) => {
+            eprintln!("shard_ir: {e}");
+            return 1;
+        }
+    };
+    let _ = fs::remove_dir_all(&directory);
+    if let Err(e) = fs::create_dir_all(&directory) {
+        eprintln!("shard_ir: create {}: {e}", directory.display());
+        return 1;
+    }
+
+    let result = (|| -> Result<i32, String> {
+        let shards = write_shards(&ir_path, &directory, count, "compiler", stable, None)?;
+        let objects = object_paths(&directory, count, "compiler");
+        let env_map: BTreeMap<String, String> = env::vars().collect();
+        let mut cache = object_cache(&real, &compile_flags)?;
+        let (failure, log) = compile_shards(
+            &shards,
+            &objects,
+            &real,
+            opt_level,
+            jobs,
+            &directory,
+            Some(&env_map),
+            &compile_flags,
+            cache.as_mut(),
+        )?;
+        if failure != 0 {
+            eprint!("{log}");
+            return Ok(failure);
+        }
+        let trimmed = log.trim_end();
+        if trimmed.ends_with("compiled") {
+            if let Some(last_line) = trimmed.rsplit('\n').next() {
+                eprintln!("{last_line}");
+            }
+        }
+        let mut cmd = Command::new(&real);
+        for obj in &objects {
+            cmd.arg(obj);
+        }
+        cmd.args(&link_inputs);
+        cmd.arg("-o").arg(&output);
+        cmd.args(&append);
+        cmd.args(&link_flags);
+        let code = cmd
+            .status()
+            .map_err(|e| format!("run {real}: {e}"))?
+            .code()
+            .unwrap_or(1);
+        Ok(code)
+    })();
+
+    let _ = fs::remove_dir_all(&directory);
+    match result {
+        Ok(code) => code,
+        Err(e) => {
+            eprintln!("shard_ir: {e}");
+            1
+        }
+    }
+}

@@ -1,0 +1,136 @@
+  import Cinch.Target (TargetProfile, profile-of-triple)
+  import Cinch.Document (Json, JObj, JObjEnd, JArr, JArrEnd, JStr, JNum, JBool, JNull, parse-json, canonical-bytes, Eq_Json)
+  import Cinch.Interface (sha256-hex)
+  import Data.Nat (nat-to-int)
+  import Data.Path (path-from-string)
+  import Data.String (string-to-bytes)
+  import Effect.Fs (fs-read)
+  import Relation.Eq (Eq)
+  import Text.Parse (Parsed)
+
+  export SelectedRuntimeArtifact, read-selected-runtime-artifact, selected-runtime-matches-profile
+  export selected-runtime-implementation-hash, selected-runtime-archive-hash, selected-runtime-source-hash, selected-runtime-binding-hash
+
+  data SelectedRuntimeArtifact where
+    ActualSelectedRuntimeArtifact :: TargetProfile -> Bytes -> String -> String -> String -> String -> SelectedRuntimeArtifact
+
+  selected-runtime-texts-equal :: List String -> List String -> Bool
+  selected-runtime-texts-equal first second = case (first, second) of
+    ([], []) -> True
+    (a : first-rest, b : second-rest) -> a == b && selected-runtime-texts-equal first-rest second-rest
+    other -> False
+
+  selected-runtime-optional-text-equal :: Option String -> Option String -> Bool
+  selected-runtime-optional-text-equal first second = case (first, second) of
+    (None, None) -> True
+    (Some a, Some b) -> a == b
+    other -> False
+
+  selected-runtime-profile-equal :: TargetProfile -> TargetProfile -> Bool
+  selected-runtime-profile-equal a b =
+    a.name == b.name && a.triple == b.triple && a.os == b.os && a.arch == b.arch &&
+    a.libc == b.libc && a.word-size == b.word-size && a.endian == b.endian &&
+    a.portable == b.portable && selected-runtime-texts-equal a.required b.required && selected-runtime-texts-equal a.features b.features &&
+    a.prim-verify == b.prim-verify && a.jpl == b.jpl && selected-runtime-optional-text-equal a.proof-cache b.proof-cache &&
+    a.replay-only == b.replay-only && a.deny-todo == b.deny-todo
+
+  selected-runtime-matches-profile :: SelectedRuntimeArtifact -> TargetProfile -> Bool
+  selected-runtime-matches-profile artifact profile = case artifact of
+    ActualSelectedRuntimeArtifact selected bytes implementation archive source binding -> selected-runtime-profile-equal selected profile
+
+  selected-runtime-implementation-hash :: SelectedRuntimeArtifact -> String
+  selected-runtime-implementation-hash artifact = case artifact of
+    ActualSelectedRuntimeArtifact profile bytes implementation archive source binding -> implementation
+
+  selected-runtime-archive-hash :: SelectedRuntimeArtifact -> String
+  selected-runtime-archive-hash artifact = case artifact of
+    ActualSelectedRuntimeArtifact profile bytes implementation archive source binding -> archive
+
+  selected-runtime-source-hash :: SelectedRuntimeArtifact -> String
+  selected-runtime-source-hash artifact = case artifact of
+    ActualSelectedRuntimeArtifact profile bytes implementation archive source binding -> source
+
+  selected-runtime-binding-hash :: SelectedRuntimeArtifact -> String
+  selected-runtime-binding-hash artifact = case artifact of
+    ActualSelectedRuntimeArtifact profile bytes implementation archive source binding -> binding
+
+  selected-runtime-texts :: List String -> Json
+  selected-runtime-texts values = case values of
+    [] -> JArrEnd
+    first : rest -> JArr (JStr first) (selected-runtime-texts rest)
+
+  selected-runtime-optional-text :: Option String -> Json
+  selected-runtime-optional-text value = case value of
+    Some text -> JStr text
+    None -> JNull
+
+  selected-runtime-profile-document :: TargetProfile -> Json
+  selected-runtime-profile-document profile =
+    JObj "name" (JStr profile.name) (
+    JObj "triple" (JStr profile.triple) (
+    JObj "os" (JStr profile.os) (
+    JObj "arch" (JStr profile.arch) (
+    JObj "libc" (JStr profile.libc) (
+    JObj "word_size" (JNum (nat-to-int profile.word-size)) (
+    JObj "endian" (JStr profile.endian) (
+    JObj "portable" (JBool profile.portable) (
+    JObj "required" (selected-runtime-texts profile.required) (
+    JObj "features" (selected-runtime-texts profile.features) (
+    JObj "prim_verify" (JStr profile.prim-verify) (
+    JObj "jpl" (JBool profile.jpl) (
+    JObj "proof_cache" (selected-runtime-optional-text profile.proof-cache) (
+    JObj "replay_only" (JBool profile.replay-only) (
+    JObj "deny_todo" (JBool profile.deny-todo) JObjEnd))))))))))))))
+
+  selected-runtime-binding-document :: TargetProfile -> String -> String -> Json -> Json
+  selected-runtime-binding-document profile archive source document =
+    JObj "kind" (JStr "cinch-selected-runtime-binding@1") (
+    JObj "actual_profile" (selected-runtime-profile-document profile) (
+    JObj "archive_sha256" (JStr archive) (
+    JObj "source_sha256" (JStr source) (
+    JObj "build" document JObjEnd))))
+
+  selected-runtime-field :: String -> Json -> Json
+  selected-runtime-field name document = case document of
+    JObj key value rest -> if name == key then value else selected-runtime-field name rest
+    other -> JNull
+
+  selected-runtime-build-matches :: TargetProfile -> Nat -> String -> String -> String -> Json -> Bool
+  selected-runtime-build-matches profile abi archive source implementation document =
+    let actual = selected-runtime-field "profile" document in
+    let cfg = selected-runtime-field "target_cfg" document in
+    selected-runtime-field "schema" document == JStr "cinch-runtime-build@1" &&
+    selected-runtime-field "recipe" document == JStr "cinch-native-runtime-controlled-release@1" &&
+    selected-runtime-field "runtime_abi" actual == JNum (nat-to-int abi) &&
+    selected-runtime-field "implementation_sha256" document == JStr implementation &&
+    selected-runtime-field "source_sha256" document == JStr source &&
+    selected-runtime-field "archive_sha256" document == JStr archive &&
+    selected-runtime-field "target" actual == JStr profile.triple &&
+    selected-runtime-field "word_size" actual == JNum (nat-to-int profile.word-size) &&
+    selected-runtime-field "endian" actual == JStr profile.endian &&
+    selected-runtime-field "reclaim" actual == JBool True &&
+    selected-runtime-field "self_describing" actual == JBool True &&
+    selected-runtime-field "target_arch" cfg == JStr profile.arch &&
+    selected-runtime-field "target_endian" cfg == JStr profile.endian &&
+    -- Rust's target_cfg uses "macos"; Source profiles use canonical "darwin".
+    -- Read the existing target decoder instead of equating those vocabularies.
+    (case profile-of-triple profile.triple of
+      Ok canonical -> canonical.os == profile.os && canonical.arch == profile.arch &&
+        canonical.libc == profile.libc && canonical.word-size == profile.word-size && canonical.endian == profile.endian
+      Err message -> False)
+
+  -- Only retained producer metadata and actual selected archive bytes can enter
+  -- the private constructor. A source hash or native-looking profile is insufficient.
+  read-selected-runtime-artifact :: forall r. using (io :: Io r) => TargetProfile -> String ->{IO r} Option SelectedRuntimeArtifact
+  read-selected-runtime-artifact profile archive-file = case (runtime-selected-provider, runtime-selected-build-record, runtime-implementation-hash) of
+    (Some (abi, archive, source, triple), Some build-document, Some implementation) ->
+      if abi /= runtime-abi || implementation /= runtime-audited-implementation-hash || profile.triple /= triple then None else
+      case parse-json "<admitted-runtime-build>" (string-to-bytes build-document) of
+        Parsed document [] -> if not (selected-runtime-build-matches profile abi archive source implementation document) then None else
+          case fs-read (path-from-string archive-file) of
+            Ok bytes -> if sha256-hex bytes /= archive then None else
+              let binding = sha256-hex (canonical-bytes (selected-runtime-binding-document profile archive source document)) in
+              Some (ActualSelectedRuntimeArtifact profile bytes implementation archive source binding)
+            Err error -> None
+        other -> None
+    other -> None

@@ -13,6 +13,15 @@ impl Checker {
         &self, expression: &ECore, locals: &HashMap<LocalId, ECore>,
         visiting: &mut Vec<GlobalId>, span: ast::Span,
     ) -> Result<()> {
+        self.erased_computation_in(expression, locals, visiting, span, &[], &mut Vec::new())
+    }
+
+    fn erased_computation_in<'a>(
+        &self, expression: &'a ECore, locals: &HashMap<LocalId, ECore>,
+        visiting: &mut Vec<GlobalId>, span: ast::Span,
+        joins: &[(crate::core::JoinId, &'a [(LocalId, Ty)], &'a ECore)],
+        jumping: &mut Vec<crate::core::JoinId>,
+    ) -> Result<()> {
         let unsupported = || Error::at(span,
             "an erased proof let must terminate: this computation has no checked termination argument");
         match expression {
@@ -23,30 +32,53 @@ impl Checker {
             ECore::Global(id, _) => self.erased_call(id, &[], locals, visiting, span),
             ECore::Prim(operation) if total_primitive(*operation).is_some() => Ok(()),
             ECore::Let(local, value, body) => {
-                self.erased_computation(value, locals, visiting, span)?;
+                self.erased_computation_in(value, locals, visiting, span, joins, jumping)?;
                 let mut nested = locals.clone();
                 nested.insert(*local, *value.clone());
-                self.erased_computation(body, &nested, visiting, span)
+                self.erased_computation_in(body, &nested, visiting, span, joins, jumping)
+            }
+            ECore::Join { id, params, body, rest } => {
+                let mut nested = joins.to_vec();
+                nested.push((*id, params.as_slice(), body.as_ref()));
+                self.erased_computation_in(rest, locals, visiting, span, &nested, jumping)
+            }
+            ECore::Jump { id, args } => {
+                for arg in args {
+                    self.erased_computation_in(arg, locals, visiting, span, joins, jumping)?;
+                }
+                let target = joins.iter().rposition(|(target, ..)| target == id).ok_or_else(unsupported)?;
+                let (_, parameters, body) = joins[target];
+                // A Core join may be recursive. Sharing a terminating
+                // suffix is not a new termination argument for a cycle.
+                if parameters.len() != args.len() || jumping.contains(id) { return Err(unsupported()); }
+                let mut nested = locals.clone();
+                for ((parameter, _), arg) in parameters.iter().zip(args) {
+                    nested.insert(*parameter, arg.clone());
+                }
+                jumping.push(*id);
+                let result = self.erased_computation_in(body, &nested, visiting, span, &joins[..=target], jumping);
+                jumping.pop();
+                result
             }
             ECore::If(condition, yes, no) => {
-                self.erased_computation(condition, locals, visiting, span)?;
-                self.erased_computation(&yes.body, locals, visiting, span)?;
-                self.erased_computation(&no.body, locals, visiting, span)
+                self.erased_computation_in(condition, locals, visiting, span, joins, jumping)?;
+                self.erased_computation_in(&yes.body, locals, visiting, span, joins, jumping)?;
+                self.erased_computation_in(&no.body, locals, visiting, span, joins, jumping)
             }
             ECore::Case { scrut, alts } => {
-                self.erased_computation(scrut, locals, visiting, span)?;
-                for alt in alts { self.erased_computation(&alt.body, locals, visiting, span)?; }
+                self.erased_computation_in(scrut, locals, visiting, span, joins, jumping)?;
+                for alt in alts { self.erased_computation_in(&alt.body, locals, visiting, span, joins, jumping)?; }
                 Ok(())
             }
             ECore::Lam { .. } => Ok(()),
             ECore::MkClos { env, .. } => {
-                for value in env { self.erased_computation(value, locals, visiting, span)?; }
+                for value in env { self.erased_computation_in(value, locals, visiting, span, joins, jumping)?; }
                 Ok(())
             }
             ECore::Proj(value, ..) | ECore::BoxInit(_, value, _)
-            | ECore::LitFold { body: value, .. } => self.erased_computation(value, locals, visiting, span),
+            | ECore::LitFold { body: value, .. } => self.erased_computation_in(value, locals, visiting, span, joins, jumping),
             ECore::InstDict(_, contexts, _, _) => {
-                for value in contexts { self.erased_computation(value, locals, visiting, span)?; }
+                for value in contexts { self.erased_computation_in(value, locals, visiting, span, joins, jumping)?; }
                 Ok(())
             }
             ECore::App(function, arguments) => {
@@ -57,7 +89,7 @@ impl Checker {
                     function = head;
                 }
                 let arguments: Vec<_> = groups.into_iter().rev().flatten().collect();
-                for argument in &arguments { self.erased_computation(argument, locals, visiting, span)?; }
+                for argument in &arguments { self.erased_computation_in(argument, locals, visiting, span, joins, jumping)?; }
                 let mut aliases = HashSet::new();
                 while let ECore::Var(local) = function {
                     if !aliases.insert(*local) { return Err(unsupported()); }
@@ -78,6 +110,17 @@ impl Checker {
                             nested.insert(*parameter, argument.clone());
                         }
                         self.erased_computation(body, &nested, visiting, span)
+                    }
+                    ECore::DictProj(dictionary, slot, _, _) => {
+                        self.erased_computation_in(dictionary, locals, visiting, span, joins, jumping)?;
+                        let ECore::InstDict(id, contexts, types, _) = &**dictionary else {
+                            return Err(unsupported());
+                        };
+                        if !contexts.is_empty() || !types.is_empty() {
+                            return Err(unsupported());
+                        }
+                        let method = self.closed_comparison_method(id, *slot).ok_or_else(unsupported)?;
+                        self.erased_call(method, &arguments, locals, visiting, span)
                     }
                     // Higher-order values without a checked body must not
                     // become a new termination axiom through erasure.

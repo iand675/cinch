@@ -72,9 +72,26 @@ module Crypto.ChaCha20Poly1305 where
   -- ---------------------------------------------------------------------
   -- Pure-NEON <4 x i32> ChaCha20 vector primitives (JPL-verified).
   -- ---------------------------------------------------------------------
+  -- Functional contracts for the actual local SIMD primitives. Each LLVM body,
+  -- including both endian variants, is checked against its source contract.
+  -- These contracts say nothing about whole-CPU timing: constant-time control
+  -- and address traces additionally require a checked trace contract and
+  -- explicit fixed-latency hardware assumptions.
+  spec chacha-xor-v4-spec :: U128 -> U128 -> U128
+  chacha-xor-v4-spec a b = bit-xor-u128 a b
+
+  spec chacha-rot-l1-spec :: U128 -> U128
+  chacha-rot-l1-spec v = bit-or-u128 (wrapping-shl-u128 v 96) (wrapping-shr-u128 v 32)
+
+  spec chacha-rot-l2-spec :: U128 -> U128
+  chacha-rot-l2-spec v = bit-or-u128 (wrapping-shl-u128 v 64) (wrapping-shr-u128 v 64)
+
+  spec chacha-rot-l3-spec :: U128 -> U128
+  chacha-rot-l3-spec v = bit-or-u128 (wrapping-shl-u128 v 32) (wrapping-shr-u128 v 96)
+
 
   -- | Lane-wise XOR on <4 x i32> keeping ChaCha20 state inside vector registers.
-  prim chacha-xor-v4 :: U128 -> U128 -> U128 where
+  prim chacha-xor-v4 :: U128 -> U128 -> U128 spec chacha-xor-v4-spec where
     llvm {
       %va = bitcast i128 %0 to <4 x i32>
       %vb = bitcast i128 %1 to <4 x i32>
@@ -84,7 +101,7 @@ module Crypto.ChaCha20Poly1305 where
     } justify verify
 
   -- | Rotate a 4-lane U32 ChaCha20 row right by 1 lane (bits left by 96): (w0,w1,w2,w3) -> (w1,w2,w3,w0).
-  prim chacha-rot-l1 :: U128 -> U128 where
+  prim chacha-rot-l1 :: U128 -> U128 spec chacha-rot-l1-spec where
     llvm {
       %r = call i128 @llvm.fshl.i128(i128 %0, i128 %0, i128 96)
       ret i128 %r
@@ -97,7 +114,7 @@ module Crypto.ChaCha20Poly1305 where
     } justify verify
 
   -- | Rotate a 4-lane U32 ChaCha20 row by 2 lanes (bits left by 64): (w0,w1,w2,w3) -> (w2,w3,w0,w1).
-  prim chacha-rot-l2 :: U128 -> U128 where
+  prim chacha-rot-l2 :: U128 -> U128 spec chacha-rot-l2-spec where
     llvm {
       %r = call i128 @llvm.fshl.i128(i128 %0, i128 %0, i128 64)
       ret i128 %r
@@ -110,7 +127,7 @@ module Crypto.ChaCha20Poly1305 where
     } justify verify
 
   -- | Rotate a 4-lane U32 ChaCha20 row left by 1 lane (bits left by 32): (w0,w1,w2,w3) -> (w3,w0,w1,w2).
-  prim chacha-rot-l3 :: U128 -> U128 where
+  prim chacha-rot-l3 :: U128 -> U128 spec chacha-rot-l3-spec where
     llvm {
       %r = call i128 @llvm.fshl.i128(i128 %0, i128 %0, i128 32)
       ret i128 %r
@@ -691,6 +708,30 @@ module Crypto.ChaCha20Poly1305 where
   -- | Precomputed 5 * (r1 / 4) for radix-2^64 reduction modulo 2^130 - 5.
   poly-s1 :: U64 -> U64
   poly-s1 r1 = wrapping-add-u64 r1 (wrapping-shr-u64 r1 2)
+
+  -- | Universally proved via `by bv_decide` (LRAT KernelCert) directly against the live
+  -- `clamp-r0`, `clamp-r1`, and `poly-s1` functions over all 2^128 Poly1305 r keys
+  -- (RFC 8439 §2.5 clamping invariants + exact overflow-free radix-2^64 `s1 = 5 * (r1 / 4)`).
+  proof poly1305-clamp-invariants ::
+    (rk :: U128) ->
+    Eq (bit-and-u64 (clamp-r0 rk) 0xf0000000f0000000) 0
+    && Eq (bit-and-u64 (clamp-r1 rk) 0xf0000000f0000003) 0
+    && Eq (bit-and-u64 (clamp-r0 rk) 0x0000000300000000) 0
+    && Eq (bit-and-u64 (clamp-r1 rk) 0x0000000300000000) 0
+    && Eq (poly-s1 (clamp-r1 rk)) (wrapping-add-u64 (wrapping-shl-u64 (wrapping-shr-u64 (clamp-r1 rk) 2) 2) (wrapping-shr-u64 (clamp-r1 rk) 2))
+    && Eq (lt-u64 (poly-s1 (clamp-r1 rk)) 0x1400000000000000) True
+  poly1305-clamp-invariants rk = by bv_decide
+
+  -- RFC 8439 section 2.5.1: r[3,7,11,15] &= 15 and r[4,8,12] &= 252.
+  -- Equality of both complete runtime limbs checks the required clears and
+  -- preservation of every other key bit. The range invariants alone would
+  -- also admit an accidentally over-clamped key, including the all-zero key.
+  -- mac and the fused AEAD path both use these exact two limb helpers.
+  proof poly1305-clamp-exact ::
+    (rk :: U128) ->
+    Eq (clamp-r0 rk) (bit-and-u64 (wrapping-u128-to-u64 rk) 0x0ffffffc0fffffff)
+    && Eq (clamp-r1 rk) (bit-and-u64 (wrapping-u128-to-u64 (wrapping-shr-u128 rk 64)) 0x0ffffffc0ffffffc)
+  poly1305-clamp-exact rk = by bv_decide
 
   -- | Reduce a 320-bit radix-2^64 Poly1305 sum (s0..s4) modulo 2^130 - 5 into a 3-limb accumulator.
   #[inline(always)]

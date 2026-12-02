@@ -723,7 +723,7 @@ impl IntDomain {
 
     fn normalize(mut self) -> Option<Self> {
         let opts = SimplifyOptions::default();
-        let mut fresh = Fresh { local: 100, join: 0 };
+        let mut fresh = Fresh { local: 100, join: 0, projection: None, unit: None };
         for _ in 0..2 {
             if (self.bits.zeros & self.bits.ones) != 0
                 || self.smin > self.smax
@@ -3757,12 +3757,30 @@ fn simplify_prim(e: &mut Core, tables: &Tables) -> bool {
 /// local id must exceed every local the unit mentions, and the counter is
 /// program wide so a copy made in one unit can never collide with another
 /// unit's binder either.
-struct Fresh {
+struct Fresh<'a> {
     local: usize,
     join: usize,
+    projection: Option<&'a mut crate::production_provenance::ProductionSourceProjection>,
+    unit: Option<GlobalId>,
 }
 
-impl Fresh {
+impl Fresh<'_> {
+    fn copied(&mut self, source: &GlobalId, renames: &HashMap<LocalId, LocalId>) {
+        if let (Some(projection), Some(target)) = (self.projection.as_deref_mut(), self.unit.as_ref()) {
+            projection.copy_locals(source, target, renames);
+        }
+    }
+
+    fn copied_local(&mut self, source: &GlobalId, old: LocalId, new: LocalId) {
+        if let (Some(projection), Some(target)) = (self.projection.as_deref_mut(), self.unit.as_ref()) {
+            projection.copy_local(source, old, target, new);
+        }
+    }
+
+    fn copied_here(&mut self, renames: &HashMap<LocalId, LocalId>) {
+        if let Some(unit) = self.unit.clone() { self.copied(&unit, renames); }
+    }
+
     fn local(&mut self) -> LocalId {
         let id = LocalId(self.local);
         self.local += 1;
@@ -4190,6 +4208,7 @@ fn case_of_case(
                     let mut pat = a.pat.clone();
                     let mut renames: Vec<(LocalId, LocalId)> = Vec::new();
                     rename_pat(&mut pat, fresh, &mut renames);
+                    if fresh.projection.is_some() { fresh.copied_here(&renames.iter().copied().collect()); }
                     let args = params
                         .iter()
                         .map(|(l, _)| {
@@ -4211,6 +4230,7 @@ fn case_of_case(
                     rename_pat(&mut alt.pat, fresh, &mut pat_renames);
                     let mut renames: HashMap<LocalId, LocalId> = pat_renames.into_iter().collect();
                     rename_binders(&mut alt.body, &mut renames, fresh);
+                    fresh.copied_here(&renames);
                     t.duplicated += nodes(&a.body);
                     copies.push(alt);
                 }
@@ -5173,6 +5193,14 @@ fn specialise_arguments(program: &mut Program, tables: &mut Tables, fresh: &mut 
                 copy.meta.immortal_params.retain(|k| *k != i);
                 copy.meta.dicts.retain(|(k, _)| *k != i);
                 copy.meta.pure_arrows.retain(|k| *k != i);
+                if let Some(projection) = fresh.projection.as_deref_mut() {
+                    for j in 0..n { if j != i { renames.insert(LocalId(j), LocalId(j)); } }
+                    renames.insert(LocalId(i), bound);
+                    projection.project_unit(&def.id, &copy.id, copy.params.len(), &renames);
+                    if matches!(shape.kind, ShapeKind::Int | ShapeKind::Bool) {
+                        projection.mark_dead_scalar_parameter(&copy, i, bound);
+                    }
+                }
                 tables.arity.insert(copy_id.0.clone(), copy.params.len());
                 tables.params.insert(copy_id.0.clone(), copy.repr.params.clone());
                 specs.copies.insert(key, copy_id.0.clone());
@@ -5182,6 +5210,13 @@ fn specialise_arguments(program: &mut Program, tables: &mut Tables, fresh: &mut 
                 copy_id.0
             }
         };
+        if let Some(projection) = fresh.projection.as_deref_mut() {
+            let n = candidates[&callee].params.len();
+            let target = GlobalId(name.clone());
+            for (j, expression) in shape.free.iter().enumerate() {
+                projection.meet_capture(&target, LocalId(n + j), &program.fns[ui].id, expression);
+            }
+        }
         redirects.push((ui, callee, i, shape.key, name));
     }
     // Rewrite the sites: the specialised position takes `()`, and the free
@@ -5359,6 +5394,7 @@ fn contify(e: &mut Core, tables: &Tables, fresh: &mut Fresh, inside: &[String]) 
     let mut copy = unit_body.clone();
     let mut renames: HashMap<LocalId, LocalId> = HashMap::new();
     rename_binders(&mut copy, &mut renames, fresh);
+    fresh.copied(fn_id, &renames);
     // A captured local becomes a join parameter that every jump passes,
     // rather than a free variable of the join body: reference counting
     // runs after this pass and reads a jump's arguments as its uses, so a
@@ -5374,6 +5410,9 @@ fn contify(e: &mut Core, tables: &Tables, fresh: &mut Fresh, inside: &[String]) 
             params.push((p, classes[i]));
             passed.push(c.clone());
             captures.push(Core::Var(p));
+            if let (Some(projection), Some(target)) = (fresh.projection.as_deref_mut(), fresh.unit.as_ref()) {
+                projection.meet_capture(target, p, target, c);
+            }
         } else {
             captures.push(c.clone());
         }
@@ -5388,6 +5427,7 @@ fn contify(e: &mut Core, tables: &Tables, fresh: &mut Fresh, inside: &[String]) 
     }
     for (j, (p, _)) in own.iter().enumerate() {
         subst(&mut copy, LocalId(env.len() + j), &Core::Var(*p));
+        fresh.copied_local(fn_id, LocalId(env.len() + j), *p);
     }
     for (s, capture) in staged.iter().zip(captures.iter()) {
         subst(&mut copy, *s, capture);
@@ -5963,6 +6003,12 @@ fn spec_clone(src: &FnDef, name: String, i: usize, value: Core, fresh: &mut Fres
     out.meta.linear = out.meta.linear.iter().filter(|(k, _)| *k != i).map(|(k, m)| (shift(*k), *m)).collect();
     out.meta.pure_arrows = out.meta.pure_arrows.iter().filter(|k| **k != i).map(|k| shift(*k)).collect();
     out.meta.dicts = out.meta.dicts.iter().filter(|(k, _)| *k != i).map(|(k, c)| (shift(*k), c.clone())).collect();
+    if let Some(projection) = fresh.projection.as_deref_mut() {
+        for j in 0..src.params.len() {
+            renames.insert(LocalId(j), if j == i { bound } else { LocalId(shift(j)) });
+        }
+        projection.project_unit(&src.id, &out.id, out.params.len(), &renames);
+    }
     out
 }
 
@@ -6038,6 +6084,16 @@ pub fn simplify_with_foreign(
     opts: &SimplifyOptions,
     report: &mut SimplifyReport,
 ) {
+    simplify_with_foreign_and_projection(program, foreign, opts, report, None)
+}
+
+pub(crate) fn simplify_with_foreign_and_projection(
+    program: &mut Program,
+    foreign: &[FnDef],
+    opts: &SimplifyOptions,
+    report: &mut SimplifyReport,
+    projection: Option<&mut crate::production_provenance::ProductionSourceProjection>,
+) {
     report.max_iterations = opts.max_iterations as usize;
     if opts.max_iterations == 0 {
         return;
@@ -6045,7 +6101,7 @@ pub fn simplify_with_foreign(
     let mut tables = Tables::new(program);
     tables.extend(foreign);
     let mut ticks = Ticks::default();
-    let mut fresh = Fresh { local: max_local(program), join: max_join(program) };
+    let mut fresh = Fresh { local: max_local(program), join: max_join(program), projection, unit: None };
     // The growth bound is per unit: each has an allowance of its own (a
     // quarter of its size, with a floor for small bodies), spent across
     // every pass. A copy is code the linker and the instruction cache pay
@@ -6082,6 +6138,7 @@ pub fn simplify_with_foreign(
                         continue;
                     }
                     CURRENT.with(|c| c.borrow_mut().clone_from(&f.id.0));
+                    if fresh.projection.is_some() { fresh.unit = Some(f.id.clone()); }
                     let mut body = std::mem::replace(&mut f.body, Core::Unit);
                     let mut here = InlineFacts::default();
                     let mut stack: Vec<String> = Vec::new();
@@ -6128,6 +6185,7 @@ pub fn simplify_with_foreign(
             let classes = unit_classes(f);
             let mut body = std::mem::replace(&mut f.body, Core::Unit);
             CURRENT.with(|c| c.borrow_mut().clone_from(&f.id.0));
+            if fresh.projection.is_some() { fresh.unit = Some(f.id.clone()); }
             let mut occ: HashMap<LocalId, Occ> = HashMap::new();
             if opts.occurrence {
                 occurrences(&body, false, &mut occ);
@@ -6140,6 +6198,7 @@ pub fn simplify_with_foreign(
             break;
         }
     }
+    if let Some(projection) = fresh.projection.as_deref_mut() { projection.retain_program(program); }
     report.ticks = ticks.ticks;
     report.case_merge = ticks.case_merge;
     report.known_ctor = ticks.known_ctor;
@@ -7696,6 +7755,7 @@ fn inline_unit(
     let mut copy = callee.body.clone();
     let mut renames: HashMap<LocalId, LocalId> = HashMap::new();
     rename_binders(&mut copy, &mut renames, fresh);
+    if fresh.projection.is_some() { fresh.copied(&GlobalId(name.clone()), &renames); }
     // The parameters are renamed to fresh ids before any substitution. The
     // copy is then closed over ids no caller expression can mention: the
     // parameters are `LocalId(0..arity)`, and a caller's own locals use the
@@ -7739,6 +7799,7 @@ fn inline_unit(
         let t = fresh.local();
         let class = callee.params.get(i).copied().unwrap_or(Class::Raw);
         subst(&mut copy, p, &Core::Var(t));
+        if fresh.projection.is_some() { fresh.copied_local(&GlobalId(name.clone()), LocalId(i), t); }
         bound.push((t, class, a.clone()));
     }
     for (t, class, value) in bound.into_iter().rev() {
@@ -7777,6 +7838,15 @@ fn fresh_binder(x: &mut LocalId, renames: &mut HashMap<LocalId, LocalId>, fresh:
 /// Parameter ids are not binders here, so they stay for the substitution
 /// that follows.
 fn rename_binders(e: &mut Core, renames: &mut HashMap<LocalId, LocalId>, fresh: &mut Fresh) {
+    rename_binders_scoped(e, renames, fresh, &mut Vec::new());
+}
+
+fn rename_binders_scoped(
+    e: &mut Core,
+    renames: &mut HashMap<LocalId, LocalId>,
+    fresh: &mut Fresh,
+    joins: &mut Vec<(JoinId, JoinId)>,
+) {
     let rename = |x: &mut LocalId, renames: &HashMap<LocalId, LocalId>| {
         if let Some(n) = renames.get(x) {
             *x = *n;
@@ -7808,7 +7878,7 @@ fn rename_binders(e: &mut Core, renames: &mut HashMap<LocalId, LocalId>, fresh: 
         | Core::SyntaxLit(..) => {}
         Core::Dup(x, _, body) | Core::Drop(x, _, body) => {
             rename(x, renames);
-            rename_binders(body, renames, fresh);
+            rename_binders_scoped(body, renames, fresh, joins);
         }
         Core::Release { block, moved, rest, token, body } => {
             rename(block, renames);
@@ -7818,45 +7888,45 @@ fn rename_binders(e: &mut Core, renames: &mut HashMap<LocalId, LocalId>, fresh: 
             if let Some(t) = token {
                 rename(t, renames);
             }
-            rename_binders(body, renames, fresh);
+            rename_binders_scoped(body, renames, fresh, joins);
         }
         Core::Reuse { token, args, .. } => {
             rename(token, renames);
             for a in args {
-                rename_binders(a, renames, fresh);
+                rename_binders_scoped(a, renames, fresh, joins);
             }
         }
         Core::BoxInit(x, v, _) | Core::RefSet(x, v, _) | Core::LazyInit(x, v) => {
             rename(x, renames);
-            rename_binders(v, renames, fresh);
+            rename_binders_scoped(v, renames, fresh, joins);
         }
         Core::BoxGet(d, _) | Core::BoxClear(d, _) | Core::Demand(d, _) | Core::Proj(d, _) => {
-            rename_binders(d, renames, fresh);
+            rename_binders_scoped(d, renames, fresh, joins);
         }
-        Core::DictProj(d, ..) => rename_binders(d, renames, fresh),
+        Core::DictProj(d, ..) => rename_binders_scoped(d, renames, fresh, joins),
         Core::App(head, args) => {
-            rename_binders(head, renames, fresh);
+            rename_binders_scoped(head, renames, fresh, joins);
             for a in args {
-                rename_binders(a, renames, fresh);
+                rename_binders_scoped(a, renames, fresh, joins);
             }
         }
         Core::InstDict(_, args, _) => {
             for a in args {
-                rename_binders(a, renames, fresh);
+                rename_binders_scoped(a, renames, fresh, joins);
             }
         }
         Core::Lam { env, .. } => {
             for a in env {
-                rename_binders(a, renames, fresh);
+                rename_binders_scoped(a, renames, fresh, joins);
             }
         }
         Core::Let(x, _, v, body) => {
-            rename_binders(v, renames, fresh);
+            rename_binders_scoped(v, renames, fresh, joins);
             fresh_binder(x, renames, fresh);
-            rename_binders(body, renames, fresh);
+            rename_binders_scoped(body, renames, fresh, joins);
         }
         Core::Case { scrut, alts } => {
-            rename_binders(scrut, renames, fresh);
+            rename_binders_scoped(scrut, renames, fresh, joins);
             for a in alts {
                 match &mut a.pat {
                     CPat::Var(x, _) => fresh_binder(x, renames, fresh),
@@ -7867,29 +7937,38 @@ fn rename_binders(e: &mut Core, renames: &mut HashMap<LocalId, LocalId>, fresh: 
                     }
                     CPat::Wild => {}
                 }
-                rename_binders(&mut a.body, renames, fresh);
+                rename_binders_scoped(&mut a.body, renames, fresh, joins);
             }
         }
-        Core::Join { params, body, rest, .. } => {
+        Core::Join { id, params, body, rest } => {
+            let original = *id;
+            *id = fresh.join();
             for (x, _) in params.iter_mut() {
                 fresh_binder(x, renames, fresh);
             }
-            rename_binders(body, renames, fresh);
-            rename_binders(rest, renames, fresh);
+            // A join's own target is in scope only in rest. Its body can
+            // still jump to targets belonging to the enclosing copy.
+            rename_binders_scoped(body, renames, fresh, joins);
+            joins.push((original, *id));
+            rename_binders_scoped(rest, renames, fresh, joins);
+            joins.pop();
         }
-        Core::Jump { args, .. } => {
+        Core::Jump { id, args } => {
             for a in args {
-                rename_binders(a, renames, fresh);
+                rename_binders_scoped(a, renames, fresh, joins);
+            }
+            if let Some((_, renamed)) = joins.iter().rev().find(|(original, _)| *original == *id) {
+                *id = *renamed;
             }
         }
         Core::If(c, th, el) => {
-            rename_binders(c, renames, fresh);
-            rename_binders(&mut th.body, renames, fresh);
-            rename_binders(&mut el.body, renames, fresh);
+            rename_binders_scoped(c, renames, fresh, joins);
+            rename_binders_scoped(&mut th.body, renames, fresh, joins);
+            rename_binders_scoped(&mut el.body, renames, fresh, joins);
         }
         Core::Quote { holes, .. } | Core::DeclsQuote { holes, .. } => {
             for h in holes {
-                rename_binders(h, renames, fresh);
+                rename_binders_scoped(h, renames, fresh, joins);
             }
         }
     }
@@ -8204,7 +8283,7 @@ fn unbox_product_params(program: &mut Program, tables: &mut Tables, fresh: &mut 
         for (m, fld) in cand.fields.iter().enumerate() {
             renames.insert(*fld, LocalId(pi + m));
         }
-        let mut ww_fresh = Fresh { local: arity + k - 1, join: fresh.join };
+        let mut ww_fresh = Fresh { local: arity + k - 1, join: fresh.join, projection: None, unit: None };
         rename_binders(&mut ww_body, &mut renames, &mut ww_fresh);
         fresh.join = ww_fresh.join;
         fresh.local = fresh.local.max(ww_fresh.local);
@@ -8280,6 +8359,12 @@ fn unbox_product_params(program: &mut Program, tables: &mut Tables, fresh: &mut 
             },
         };
 
+        if let Some(projection) = fresh.projection.as_deref_mut() {
+            projection.project_unit(&f.id, &ww_def.id, ww_def.params.len(), &renames);
+            for (m, field) in cand.fields.iter().enumerate() {
+                projection.copy_local(&f.id, *field, &f.id, LocalId(arity + m));
+            }
+        }
         // Rebuild `f` as a tiny non-recursive wrapper calling `ww`.
         let wrapper_fields: Vec<LocalId> = (0..k).map(|m| LocalId(arity + m)).collect();
         let mut call_args: Vec<Core> = Vec::with_capacity(arity - 1 + k);
@@ -8304,6 +8389,7 @@ fn unbox_product_params(program: &mut Program, tables: &mut Tables, fresh: &mut 
                 weight: None,
             }],
         };
+        if let Some(projection) = fresh.projection.as_deref_mut() { projection.retain(f); }
         fresh.local = fresh.local.max(arity + k);
 
         tables.arity.insert(ww_name.clone(), arity - 1 + k);
@@ -8627,7 +8713,7 @@ mod prim_fold_tests {
         let classes = HashMap::new();
         let occ = HashMap::new();
         let opts = SimplifyOptions::default();
-        let mut fresh = Fresh { local: 100, join: 0 };
+        let mut fresh = Fresh { local: 100, join: 0, projection: None, unit: None };
         let mut ticks = Ticks::default();
         pass(&mut e, &mut scope, &tables, &classes, &occ, &opts, &mut fresh, &mut ticks);
         e
@@ -9171,7 +9257,7 @@ mod prim_fold_tests {
         nat_classes.insert(LocalId(9), Class::TObj);
         let mut nat_e = nat_alias_if;
         let mut nat_scope = Scope::default();
-        let mut nat_fresh = Fresh { local: 20, join: 0 };
+        let mut nat_fresh = Fresh { local: 20, join: 0, projection: None, unit: None };
         let mut nat_ticks = Ticks::default();
         let mut nat_occ = HashMap::new();
         occurrences(&nat_e, false, &mut nat_occ);
@@ -9213,7 +9299,6 @@ mod prim_fold_tests {
         ));
     }
 }
-
 #[cfg(test)]
 mod int_domain_tests {
     use super::*;
@@ -9232,7 +9317,7 @@ mod int_domain_tests {
             prims: HashMap::new(),
         };
         let opts = SimplifyOptions::default();
-        let mut fresh = Fresh { local: 100, join: 0 };
+        let mut fresh = Fresh { local: 100, join: 0, projection: None, unit: None };
         for _ in 0..2 {
             let mut scope = Scope::default();
             let mut occ = HashMap::new();
@@ -9518,5 +9603,125 @@ mod int_domain_tests {
         let wrap_i64_i8 = PrimOp::Conv { from: Scalar::I64, to: Scalar::I8, mode: ConvMode::Wrapping };
         assert!(alpha_eq(&run_pass_with_classes(prim_app(wrap_u64_u8, vec![Core::Int(257)]), classes.clone()), &Core::Int(1)));
         assert!(alpha_eq(&run_pass_with_classes(prim_app(wrap_i64_i8, vec![Core::Int(255)]), classes), &Core::Int(-1)));
+    }
+}
+
+#[cfg(test)]
+mod join_copy_tests {
+    use super::*;
+    use crate::core::CBranch;
+
+    fn validate_targets(body: &Core, scope: &mut Vec<JoinId>, bound: &mut HashSet<JoinId>) {
+        validate_targets_in(body, scope, bound, "legitimate copy");
+    }
+
+    fn validate_targets_in(
+        body: &Core,
+        scope: &mut Vec<JoinId>,
+        bound: &mut HashSet<JoinId>,
+        owner: &str,
+    ) {
+        match body {
+            Core::Join { id, body, rest, .. } => {
+                assert!(bound.insert(*id), "{owner}: duplicate target {id:?}");
+                validate_targets_in(body, scope, bound, owner);
+                scope.push(*id);
+                validate_targets_in(rest, scope, bound, owner);
+                scope.pop();
+            }
+            Core::Jump { id, args } => {
+                assert!(scope.contains(id), "{owner}: jump lost its lexical target {id:?}");
+                for arg in args { validate_targets_in(arg, scope, bound, owner); }
+            }
+            _ => for child in child_slots_imm(body) {
+                validate_targets_in(child, scope, bound, owner);
+            },
+        }
+    }
+
+    #[test]
+    fn legitimate_join_copies_freshen_scoped_targets_but_keep_outer_jumps() {
+        let outer = JoinId(3);
+        let inner = JoinId(4);
+        let external = JoinId(77);
+        let original = Core::Join {
+            id: outer, params: Vec::new(),
+            body: Box::new(Core::Jump { id: external, args: Vec::new() }),
+            rest: Box::new(Core::Join {
+                id: inner, params: Vec::new(),
+                body: Box::new(Core::Jump { id: outer, args: Vec::new() }),
+                rest: Box::new(Core::If(
+                    Box::new(Core::Var(LocalId(0))),
+                    CBranch { weight: None, body: Box::new(Core::Jump { id: inner, args: Vec::new() }) },
+                    CBranch { weight: None, body: Box::new(Core::Jump { id: external, args: Vec::new() }) },
+                )),
+            }),
+        };
+        let mut fresh = Fresh { local: 100, join: 200, projection: None, unit: None };
+        let mut seen = HashSet::new();
+        for expected in [JoinId(200), JoinId(202)] {
+            let mut copy = original.clone();
+            rename_binders(&mut copy, &mut HashMap::new(), &mut fresh);
+            validate_targets(&copy, &mut vec![external], &mut seen);
+            let Core::Join { id, body, rest, .. } = &copy else { panic!("join copy lost its body"); };
+            assert_eq!(*id, expected);
+            assert!(matches!(body.as_ref(), Core::Jump { id, .. } if *id == external));
+            let Core::Join { id: nested, body, .. } = rest.as_ref() else { panic!("nested target lost"); };
+            assert_eq!(nested.0, expected.0 + 1);
+            assert!(matches!(body.as_ref(), Core::Jump { id, .. } if *id == expected));
+        }
+        assert_eq!(seen.len(), 4, "two copies must own four distinct targets");
+    }
+
+    #[test]
+    fn actual_inliner_retains_unsupported_scoped_matrix_callees() {
+        let source = r#"
+module Main where
+  choose :: Bool -> Bool -> Bool -> Int
+  choose gate a b = case (a, b) of
+    (True, _) | gate -> 0
+    (_, True) | gate -> 1
+    _ -> 2
+  caller :: Bool -> Bool -> Bool -> Int
+  caller gate a b = choose gate a b + choose gate b a
+  main :: Int
+  main = caller True True False
+"#;
+        let mut program = crate::driver::check_sources(source, "<join-copy-inliner>")
+            .expect("actual source matrix checks before optimization");
+        for function in &program.fns {
+            validate_targets_in(&function.body, &mut Vec::new(), &mut HashSet::new(), &function.id.0);
+        }
+        let choose = program.fns.iter().find(|function| function.id.0 == "Main.choose")
+            .expect("the source matrix definition exists");
+        let mut original_targets = HashSet::new();
+        validate_targets(&choose.body, &mut Vec::new(), &mut original_targets);
+        assert!(!original_targets.is_empty(), "the copied source must contain actual joins");
+        let before = program.fns.iter().find(|function| function.id.0 == "Main.caller")
+            .expect("the original dynamic caller exists");
+        let mut calls = Vec::new();
+        units_mentioned(&before.body, &mut calls);
+        assert!(calls.iter().any(|name| name == "Main.choose"), "the caller must actually call choose");
+        let options = SimplifyOptions {
+            inline_small_size: 1024,
+            inline_large_size: 2048,
+            ..SimplifyOptions::default()
+        };
+        let mut report = SimplifyReport::default();
+        simplify(&mut program, &options, &mut report);
+        for function in &program.fns {
+            validate_targets_in(&function.body, &mut Vec::new(), &mut HashSet::new(), &function.id.0);
+        }
+        let caller = program.fns.iter().find(|function| function.id.0 == "Main.caller")
+            .expect("the dynamic caller remains available");
+        let mut remaining_calls = Vec::new();
+        units_mentioned(&caller.body, &mut remaining_calls);
+        assert!(remaining_calls.iter().any(|name| name == "Main.choose"),
+            "existing carry-join admission must retain this scoped callee");
+        let retained = program.fns.iter().find(|function| function.id.0 == "Main.choose")
+            .expect("the refused scoped callee remains available");
+        let mut targets = HashSet::new();
+        validate_targets(&retained.body, &mut Vec::new(), &mut targets);
+        assert!(!targets.is_empty(), "the refusal must concern a real scoped continuation");
     }
 }

@@ -70,6 +70,12 @@ Run the full pure-Cinch stdlib audit suite (with `CINCH_RC_DEBUG=1 CINCH_LEAK_CH
 cargo test --manifest-path seed/Cargo.toml --test engine_codegen_audit -- --nocapture
 ```
 
+For a small real ARM64 ELF object consumer with positive budgets and independent
+vector-spill, GP-spill, call, cold-stub, and missing-symbol refusals, run
+`cargo test --manifest-path seed/Cargo.toml --test engine_codegen_audit engine_audit_arm64_elf_fixture_positive_and_refusal_budgets -- --exact`.
+This does not replace the full emitted-microbenchmark, Mach-O, ELF image-kind,
+or function-section audits above.
+
 See [world_record_report.md](world_record_report.md) for the complete measured Apple M5 Max performance report, LLVM IR audit breakdown, and native ARM64 register-spill counts.
 
 ### Linux Hardware Counters (`perf stat`)

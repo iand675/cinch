@@ -1,0 +1,160 @@
+-- | Auto-generated Kafka wire protocol module: AlterPartitionResponse.
+-- API key: 56 | Valid versions: 2-3 | Flexible versions: 0+
+module Kafka.Protocol.Generated.AlterPartitionResponse where
+
+  import Data.Bool
+  import Data.Bytes
+  import Data.BytesBuilder
+  import Data.Core
+  import Data.List
+  import Data.Machine
+  import Data.Option
+  import Data.Result
+  import Data.String
+  import Data.Uuid
+  import Kafka.Protocol.Primitives
+  import Kafka.Protocol.Wire
+  import Kafka.Protocol.Wire.Primitives
+  import Kafka.Protocol.Message
+
+  export AlterPartitionResponsePartitionData, default-alter-partition-response-partition-data, put-alter-partition-response-partition-data, get-alter-partition-response-partition-data, AlterPartitionResponseTopicData, default-alter-partition-response-topic-data
+  export put-alter-partition-response-topic-data, get-alter-partition-response-topic-data, AlterPartitionResponse, default-alter-partition-response, put-alter-partition-response, get-alter-partition-response
+  export encode-alter-partition-response, decode-alter-partition-response, alter-partition-response-meta, alter-partition-response-min-version, alter-partition-response-max-version
+
+  record AlterPartitionResponsePartitionData where
+    partition-index :: I32
+    error-code :: I16
+    leader-id :: I32
+    leader-epoch :: I32
+    isr :: KafkaArray I32
+    leader-recovery-state :: I8
+    partition-epoch :: I32
+
+  default-alter-partition-response-partition-data :: AlterPartitionResponsePartitionData
+  default-alter-partition-response-partition-data = AlterPartitionResponsePartitionData { partition-index = 0, error-code = 0, leader-id = 0, leader-epoch = 0, isr = empty-kafka-array, leader-recovery-state = 0, partition-epoch = 0 }
+
+  put-alter-partition-response-partition-data :: I16 -> BytesBuilder %1 -> AlterPartitionResponsePartitionData -> BytesBuilder
+  put-alter-partition-response-partition-data ver bb0 msg =
+    let bb1 = put-i32-be bb0 msg.partition-index in
+    let bb2 = put-i16-be bb1 msg.error-code in
+    let bb3 = put-i32-be bb2 msg.leader-id in
+    let bb4 = put-i32-be bb3 msg.leader-epoch in
+    let bb5 = (put-versioned-array ver 0 put-i32-be) bb4 msg.isr in
+    let bb6 = if ge-i16 ver 1 then put-i8 bb5 msg.leader-recovery-state else bb5 in
+    let bb7 = put-i32-be bb6 msg.partition-epoch in
+    if ge-i16 ver 0 then put-empty-tagged-fields bb7 else bb7
+
+  get-alter-partition-response-partition-data :: I16 -> Bytes -> I64 -> I64 -> Result WireError (AlterPartitionResponsePartitionData, I64)
+  get-alter-partition-response-partition-data ver buf p0 end =
+    case get-i32-be buf p0 end of
+      Err e -> Err e
+      Ok (v0, p1) ->
+        case get-i16-be buf p1 end of
+          Err e -> Err e
+          Ok (v1, p2) ->
+            case get-i32-be buf p2 end of
+              Err e -> Err e
+              Ok (v2, p3) ->
+                case get-i32-be buf p3 end of
+                  Err e -> Err e
+                  Ok (v3, p4) ->
+                    case get-versioned-array ver 0 get-i32-be buf p4 end of
+                      Err e -> Err e
+                      Ok (v4, p5) ->
+                        case (if ge-i16 ver 1 then get-i8 buf p5 end else Ok (0, p5)) of
+                          Err e -> Err e
+                          Ok (v5, p6) ->
+                            case get-i32-be buf p6 end of
+                              Err e -> Err e
+                              Ok (v6, p7) ->
+                                case (if ge-i16 ver 0 then skip-tagged-fields buf p7 end else Ok p7) of
+                                  Err e -> Err e
+                                  Ok p-tags ->
+                                    Ok (AlterPartitionResponsePartitionData { partition-index = v0, error-code = v1, leader-id = v2, leader-epoch = v3, isr = v4, leader-recovery-state = v5, partition-epoch = v6 }, p-tags)
+
+  record AlterPartitionResponseTopicData where
+    topic-id :: KafkaUuid
+    partitions :: KafkaArray AlterPartitionResponsePartitionData
+
+  default-alter-partition-response-topic-data :: AlterPartitionResponseTopicData
+  default-alter-partition-response-topic-data = AlterPartitionResponseTopicData { topic-id = null-uuid, partitions = empty-kafka-array }
+
+  put-alter-partition-response-topic-data :: I16 -> BytesBuilder %1 -> AlterPartitionResponseTopicData -> BytesBuilder
+  put-alter-partition-response-topic-data ver bb0 msg =
+    let bb1 = if ge-i16 ver 2 then put-kafka-uuid bb0 msg.topic-id else bb0 in
+    let bb2 = (put-versioned-array ver 0 (put-alter-partition-response-partition-data ver)) bb1 msg.partitions in
+    if ge-i16 ver 0 then put-empty-tagged-fields bb2 else bb2
+
+  get-alter-partition-response-topic-data :: I16 -> Bytes -> I64 -> I64 -> Result WireError (AlterPartitionResponseTopicData, I64)
+  get-alter-partition-response-topic-data ver buf p0 end =
+    case (if ge-i16 ver 2 then get-kafka-uuid buf p0 end else Ok (null-uuid, p0)) of
+      Err e -> Err e
+      Ok (v0, p1) ->
+        case get-versioned-array ver 0 (get-alter-partition-response-partition-data ver) buf p1 end of
+          Err e -> Err e
+          Ok (v1, p2) ->
+            case (if ge-i16 ver 0 then skip-tagged-fields buf p2 end else Ok p2) of
+              Err e -> Err e
+              Ok p-tags ->
+                Ok (AlterPartitionResponseTopicData { topic-id = v0, partitions = v1 }, p-tags)
+
+  record AlterPartitionResponse where
+    throttle-time-ms :: I32
+    error-code :: I16
+    topics :: KafkaArray AlterPartitionResponseTopicData
+
+  default-alter-partition-response :: AlterPartitionResponse
+  default-alter-partition-response = AlterPartitionResponse { throttle-time-ms = 0, error-code = 0, topics = empty-kafka-array }
+
+  put-alter-partition-response :: I16 -> BytesBuilder %1 -> AlterPartitionResponse -> BytesBuilder
+  put-alter-partition-response ver bb0 msg =
+    let bb1 = put-i32-be bb0 msg.throttle-time-ms in
+    let bb2 = put-i16-be bb1 msg.error-code in
+    let bb3 = (put-versioned-array ver 0 (put-alter-partition-response-topic-data ver)) bb2 msg.topics in
+    if ge-i16 ver 0 then put-empty-tagged-fields bb3 else bb3
+
+  get-alter-partition-response :: I16 -> Bytes -> I64 -> I64 -> Result WireError (AlterPartitionResponse, I64)
+  get-alter-partition-response ver buf p0 end =
+    case get-i32-be buf p0 end of
+      Err e -> Err e
+      Ok (v0, p1) ->
+        case get-i16-be buf p1 end of
+          Err e -> Err e
+          Ok (v1, p2) ->
+            case get-versioned-array ver 0 (get-alter-partition-response-topic-data ver) buf p2 end of
+              Err e -> Err e
+              Ok (v2, p3) ->
+                case (if ge-i16 ver 0 then skip-tagged-fields buf p3 end else Ok p3) of
+                  Err e -> Err e
+                  Ok p-tags ->
+                    Ok (AlterPartitionResponse { throttle-time-ms = v0, error-code = v1, topics = v2 }, p-tags)
+
+  alter-partition-response-min-version :: I16
+  alter-partition-response-min-version = 2
+
+  alter-partition-response-max-version :: I16
+  alter-partition-response-max-version = 3
+
+  alter-partition-response-meta :: MessageMeta
+  alter-partition-response-meta = MessageMeta { api-key = 56, min-version = 2, max-version = 3, flexible-version = Some 0 }
+
+  encode-alter-partition-response :: I16 -> AlterPartitionResponse -> Result WireError Bytes
+  encode-alter-partition-response ver msg =
+    if ge-i16 ver 2 && le-i16 ver 3 then
+      Ok (run-wire-put-with (put-alter-partition-response ver) msg)
+    else
+      Err (WireUnsupportedVersion "AlterPartitionResponse" ver)
+
+  decode-alter-partition-response :: I16 -> Bytes -> Result WireError AlterPartitionResponse
+  decode-alter-partition-response ver buf =
+    if ge-i16 ver 2 && le-i16 ver 3 then
+      run-wire-get (get-alter-partition-response ver) buf
+    else
+      Err (WireUnsupportedVersion "AlterPartitionResponse" ver)
+
+  implicit instance KafkaMessage_AlterPartitionResponse :: KafkaMessage AlterPartitionResponse where
+    message-meta _ = alter-partition-response-meta
+
+  implicit instance WireCodec_AlterPartitionResponse :: WireCodec AlterPartitionResponse where
+    wire-encode ver msg = encode-alter-partition-response ver msg
+    wire-decode ver buf = decode-alter-partition-response ver buf

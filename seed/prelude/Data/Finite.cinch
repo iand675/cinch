@@ -5,7 +5,7 @@
 -- `Option T`, and finite tuples) are enumerated automatically by `machine` actions.
 -- Defining an `implicit instance Finite MyType` lets user records and payload-carrying
 -- algebraic data types plug directly into the compiler's model checker without adding
--- special cases to the compiler, and also feeds `Effect.Test.Hegel.gen-finite`.
+-- special cases to the compiler, and also feeds `Effect.Test.Property.gen-finite`.
 --
 -- Symmetry soundness: listing a type `T` in `symmetry = [T]` is rejected when a
 -- `Finite T` instance is in scope, because `enumerate` exposes a deterministic element

@@ -1,7 +1,8 @@
-{ pkgs, ... }:
+{ pkgs, config, ... }:
 
 let
   npmRegistry = "https://registry.npmjs.org/";
+  tooling = import ./tooling/nix { inherit pkgs; src = ./.; };
 in
 {
   cachix.pull = [ "cinch" ];
@@ -28,9 +29,23 @@ in
     pkgs.llvmPackages.bintools
     pkgs.tree-sitter
     pkgs.prek
+    tooling.cinch-bootstrap-tools
+    tooling.cinch-gates-bench
+    tooling.cinch-tooling
+    tooling.cinch-stdlib-bench
+    tooling.cinch-malleable
+    tooling.cinch-unicode-tools
+    tooling.cinch-base32-bench
   ];
 
   env.SAFELANG_CLANG = "${pkgs.clang}/bin/clang";
+  env.CINCH_CLANG = "${pkgs.clang}/bin/clang";
+  env.CINCH_BOOTSTRAP_BIN = "${tooling.cinch-bootstrap-tools}/bin/cinch-bootstrap";
+  env.CINCH_SHARD_IR_BIN = "${tooling.cinch-bootstrap-tools}/bin/cinch-shard-ir";
+  env.CINCH_STAGE_TARGETS_BIN = "${tooling.cinch-bootstrap-tools}/bin/cinch-stage-targets";
+  env.CINCH_MALLEABLE_BIN = "${tooling.cinch-malleable}/bin/cinch-malleable";
+  env.CINCH_MALLEABLE_ROOT = config.env.DEVENV_ROOT;
+  env.CINCH_ROOT = config.env.DEVENV_ROOT;
   # npm lets inherited environment settings override the project .npmrc.
   env.NPM_CONFIG_REGISTRY = npmRegistry;
   env.npm_config_registry = npmRegistry;

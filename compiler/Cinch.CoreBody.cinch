@@ -31,6 +31,7 @@ module Cinch.CoreBody where
   import Cinch.Type
   import Cinch.Proof
   import Cinch.Total (total-identity)
+  import Cinch.Structural (structural-identity)
   import Cinch.Document
   import Data.Nat (nat-to-int, nat-from-int)
   import Text.Lex (Span)
@@ -89,6 +90,8 @@ module Cinch.CoreBody where
     UPropOrdered body -> dense-mix 293 (dense-type-digest body) 0
     UPropNotNaN body -> dense-mix 367 (dense-type-digest body) 0
     UPropFinite body -> dense-mix 373 (dense-type-digest body) 0
+    UPropPositive body -> dense-mix 379 (dense-type-digest body) 0
+    UPropNonNegative body -> dense-mix 383 (dense-type-digest body) 0
     UPropNonZeroPending body -> dense-mix 29 (dense-type-digest body) 0
     URequire predicates body -> dense-mix 31 (dense-type-digest predicates) (dense-type-digest body)
     URefine id name carrier predicate -> dense-mix 37 (string-length name) (dense-mix 41 (dense-type-digest carrier) (dense-type-digest predicate))
@@ -105,7 +108,9 @@ module Cinch.CoreBody where
     UIndexBorrowRead value -> dense-mix 79 (dense-type-digest value) 0
     UIndexConstructor name arrow input -> dense-mix 307 (string-length name) (dense-mix 311 (dense-type-digest arrow) (dense-type-digest input))
     UIndexList element fields -> dense-mix 83 (dense-type-digest element) (dense-type-digest fields)
+    UIndexTuple element fields -> dense-mix 367 (dense-type-digest element) (dense-type-digest fields)
     UIndexCall function args -> dense-mix 89 (string-length (total-identity function)) (dense-type-digest args)
+    UIndexStructural function actuals args -> dense-mix 90 (string-length (structural-identity function)) (dense-mix 91 (dense-type-digest actuals) (dense-type-digest args))
     UIndexPromote value -> dense-mix 97 (dense-type-digest value) 0
     UIndexMath op left right -> dense-mix 101 (string-length op) (dense-mix 103 (dense-type-digest left) (dense-type-digest right))
     UPi id name domain row result -> dense-mix 107 (string-length name) (dense-mix 109 (dense-type-digest domain) (dense-mix 113 (dense-type-digest row) (dense-type-digest result)))

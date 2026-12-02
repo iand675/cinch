@@ -1,0 +1,261 @@
+module Cinch.SourceDeclarationPlan where
+
+  import Cinch.Ast
+  import Cinch.Contracts (declaration-references)
+  import Cinch.SourceBodyOrder (source-body-order)
+  import Data.HashMap (HashMap, hash-map-empty, hash-map-insert, hash-map-lookup)
+  import Algebra.Semigroup
+
+  export SourceDeclarationPlan, SourceBodyUnit, source-declaration-plan
+  export source-plan-base, source-plan-groups, source-plan-unit
+  export source-unit-name, source-unit-headers, source-unit-runtime, source-unit-proofs
+
+  record SourceBodyUnit where
+    identity :: String
+    headers :: List Decl
+    runtime :: List Decl
+    proofs :: List Decl
+
+  record SourceDeclarationPlan where
+    base :: List Decl
+    groups :: List (List String)
+    owners :: HashMap String String
+    units :: HashMap String SourceBodyUnit
+
+  source-plan-base :: SourceDeclarationPlan -> List Decl
+  source-plan-base plan = plan.base
+  source-plan-groups :: SourceDeclarationPlan -> List (List String)
+  source-plan-groups plan = plan.groups
+  source-plan-unit :: SourceDeclarationPlan -> String -> Option SourceBodyUnit
+  source-plan-unit plan name = hash-map-lookup name plan.units
+  source-unit-name :: SourceBodyUnit -> String
+  source-unit-name unit = unit.identity
+  source-unit-headers :: SourceBodyUnit -> List Decl
+  source-unit-headers unit = unit.headers
+  source-unit-runtime :: SourceBodyUnit -> List Decl
+  source-unit-runtime unit = unit.runtime
+  source-unit-proofs :: SourceBodyUnit -> List Decl
+  source-unit-proofs unit = unit.proofs
+
+
+  plan-empty :: forall a. List a -> Bool
+  plan-empty values = case values of [] -> True; first : rest -> False
+  -- A candidate retains original declarations. References below are scheduling
+  -- edges only; neither reachability nor group membership admits a proof.
+  source-declaration-plan :: List Decl -> Result String SourceDeclarationPlan
+  source-declaration-plan declarations = case plan-collect declarations hash-map-empty [] hash-map-empty of
+    Err message -> Err message
+    Ok (candidates, names, owners) ->
+      let deferred = plan-deferred names candidates owners (plan-body-seeds names candidates hash-map-empty) in
+      let units = plan-select names candidates owners deferred hash-map-empty in
+      case plan-anonymous-headers declarations owners deferred of
+        Err message -> Err message
+        Ok ready -> case source-body-order (plan-rows names units owners) of
+          Err message -> Err message
+          Ok groups -> Ok (SourceDeclarationPlan (plan-base declarations owners deferred) groups owners units)
+
+  -- These declarations bind an application, not the family identity. The
+  -- registration owner must supply their actual unit identity before they can
+  -- be scheduled independently; never silently register an indexed one early.
+  plan-anonymous-headers :: List Decl -> HashMap String String -> HashMap String () -> Result String ()
+  plan-anonymous-headers declarations owners deferred = case declarations of
+    [] -> Ok ()
+    declaration : rest -> case declaration of
+      DTypeInstance sp family arguments result ->
+        if plan-depends (plan-references [declaration]) owners deferred
+        then Err ("Source indexed type instance requires registration-owner scheduling identity: " <> family)
+        else plan-anonymous-headers rest owners deferred
+      DDataInstance sp family arguments constructors ->
+        if plan-depends (plan-references [declaration]) owners deferred
+        then Err ("Source indexed data instance requires registration-owner scheduling identity: " <> family)
+        else plan-anonymous-headers rest owners deferred
+      other -> plan-anonymous-headers rest owners deferred
+
+  plan-proof-name :: String -> String
+  plan-proof-name name = "$source-proof:" <> name
+
+  plan-collect :: List Decl -> HashMap String SourceBodyUnit -> List String -> HashMap String String -> Result String (HashMap String SourceBodyUnit, List String, HashMap String String)
+  plan-collect declarations units names owners = case declarations of
+    [] -> Ok (units, reverse names, owners)
+    declaration : rest -> case declaration of
+      DProof sp inner -> case inner of
+        DSig at name ty -> plan-add rest (plan-proof-name name) declaration 2 units names owners [name]
+        DFun at name clauses -> plan-add rest (plan-proof-name name) declaration 3 units names owners [name]
+        other -> Err "Source declaration plan requires proof signatures or function declarations"
+      DSig sp name ty -> plan-add rest name declaration 0 units names owners [name]
+      DFun sp name clauses -> plan-add rest name declaration 1 units names owners [name]
+      DInstance sp flag name params head members -> plan-add rest name declaration 4 units names owners [name]
+      other -> case plan-header-name declaration of
+        None -> plan-collect rest units names owners
+        Some name -> plan-add rest name declaration 0 units names owners (name : plan-header-members declaration)
+
+  plan-header-name :: Decl -> Option String
+  plan-header-name declaration = case declaration of
+    DData sp name params constructors -> Some name
+    DClass sp name params members -> Some name
+    DRefine sp name params binder predicate -> Some name
+    DRecord sp name params fields -> Some name
+    DCodata sp name params fields -> Some name
+    DEffect sp name params fields -> Some name
+    DOpaque sp name params kind -> Some name
+    DTypeFamily sp name params kind closed equations -> Some name
+    DDataFamily sp name params -> Some name
+    other -> None
+
+  plan-header-members :: Decl -> List String
+  plan-header-members declaration = case declaration of
+    DData sp name params constructors -> map (\(name, ty) -> name) constructors
+    DClass sp name params members -> plan-member-names (decls-of members)
+    DRecord sp name params fields -> map (\(name, ty) -> name) fields
+    DCodata sp name params fields -> map (\(name, ty) -> name) fields
+    DEffect sp name params fields -> map (\(name, ty) -> name) fields
+    other -> []
+
+  plan-member-names :: List Decl -> List String
+  plan-member-names declarations = case declarations of
+    [] -> []
+    declaration : rest -> case decl-name declaration of
+      None -> plan-member-names rest
+      Some name -> name : plan-member-names rest
+
+  plan-add :: List Decl -> String -> Decl -> Nat -> HashMap String SourceBodyUnit -> List String -> HashMap String String -> List String -> Result String (HashMap String SourceBodyUnit, List String, HashMap String String)
+  plan-add rest name declaration kind units names owners bindings =
+    let prior = hash-map-lookup name units in
+    let unit = case prior of None -> SourceBodyUnit name [] [] []; Some existing -> existing in
+    let duplicate = if kind == 0 || kind == 4 then not (plan-empty unit.headers) else if kind == 1 then False else plan-proof-duplicate kind unit.proofs in
+    if duplicate then Err ("duplicate Source declaration unit: " <> name) else
+    let runtime = case declaration of DSig sp value ty -> declaration : unit.runtime; other -> unit.runtime in
+    let next = if kind == 0 then SourceBodyUnit name [declaration] runtime unit.proofs
+               else if kind == 1 then SourceBodyUnit name unit.headers (unit.runtime <> [declaration]) unit.proofs
+               else if kind == 4 then SourceBodyUnit name [declaration] [declaration] []
+               else SourceBodyUnit name unit.headers unit.runtime (unit.proofs <> [declaration]) in
+    case plan-own bindings name owners of
+      Err message -> Err message
+      Ok owned -> plan-collect rest (hash-map-insert name next units) (case prior of None -> name : names; Some existing -> names) owned
+
+  plan-proof-duplicate :: Nat -> List Decl -> Bool
+  plan-proof-duplicate kind declarations = case declarations of
+    [] -> False
+    declaration : rest -> case declaration of
+      DProof sp (DSig at name ty) -> kind == 2 || plan-proof-duplicate kind rest
+      DProof sp (DFun at name clauses) -> plan-proof-duplicate kind rest
+      other -> True
+
+  plan-own :: List String -> String -> HashMap String String -> Result String (HashMap String String)
+  plan-own bindings owner owners = case bindings of
+    [] -> Ok owners
+    name : rest -> case hash-map-lookup name owners of
+      Some prior -> if prior == owner then plan-own rest owner owners else Err ("ambiguous Source declaration owner: " <> name)
+      None -> plan-own rest owner (hash-map-insert name owner owners)
+
+  -- Project refinement syntax into the existing collector's parameter/kind
+  -- traversal; this projection is never stored, registered, or checked.
+  plan-references :: List Decl -> List String
+  plan-references declarations = case declarations of
+    [] -> []
+    declaration : rest -> (case declaration of
+      DRefine sp name params binder predicate -> declaration-references [DOpaque sp name (params <> [binder]) predicate]
+      other -> declaration-references [declaration]) <> plan-references rest
+
+  plan-body-seeds :: List String -> HashMap String SourceBodyUnit -> HashMap String () -> HashMap String ()
+  plan-body-seeds names units seeds = case names of
+    [] -> seeds
+    name : rest -> case hash-map-lookup name units of
+      None -> plan-body-seeds rest units seeds
+      Some unit -> plan-body-seeds rest units (if plan-empty unit.runtime && plan-empty unit.proofs then seeds else hash-map-insert name () seeds)
+
+  plan-depends :: List String -> HashMap String String -> HashMap String () -> Bool
+  plan-depends references owners deferred = case references of
+    [] -> False
+    reference : rest -> case hash-map-lookup reference owners of
+      None -> plan-depends rest owners deferred
+      Some owner -> case hash-map-lookup owner deferred of
+        Some present -> True
+        None -> plan-depends rest owners deferred
+
+  plan-deferred :: List String -> HashMap String SourceBodyUnit -> HashMap String String -> HashMap String () -> HashMap String ()
+  plan-deferred names units owners deferred = case plan-propagate names units owners deferred False of
+    (next, changed) -> if changed then plan-deferred names units owners next else next
+
+  plan-propagate :: List String -> HashMap String SourceBodyUnit -> HashMap String String -> HashMap String () -> Bool -> (HashMap String (), Bool)
+  plan-propagate names units owners deferred changed = case names of
+    [] -> (deferred, changed)
+    name : rest -> case hash-map-lookup name deferred of
+      Some present -> plan-propagate rest units owners deferred changed
+      None -> case hash-map-lookup name units of
+        None -> plan-propagate rest units owners deferred changed
+        Some unit -> if plan-depends (plan-header-references unit.headers) owners deferred
+          then plan-propagate rest units owners (hash-map-insert name () deferred) True
+          else plan-propagate rest units owners deferred changed
+
+  plan-select :: List String -> HashMap String SourceBodyUnit -> HashMap String String -> HashMap String () -> HashMap String SourceBodyUnit -> HashMap String SourceBodyUnit
+  plan-select names candidates owners deferred selected = case names of
+    [] -> selected
+    name : rest -> case hash-map-lookup name candidates of
+      None -> plan-select rest candidates owners deferred selected
+      Some unit -> case hash-map-lookup name deferred of
+        None -> plan-select rest candidates owners deferred selected
+        Some present ->
+          let headers = if plan-depends (plan-header-references unit.headers) owners deferred then unit.headers else [] in
+          plan-select rest candidates owners deferred (hash-map-insert name (SourceBodyUnit name headers unit.runtime unit.proofs) selected)
+
+  plan-header-references :: List Decl -> List String
+  plan-header-references declarations = case declarations of
+    [] -> []
+    declaration : rest -> (case declaration of
+      DClass sp name params members -> plan-references [DClass sp name params (decl-spine sp (plan-class-headers (decls-of members)))]
+      DInstance sp flag name params head members -> plan-references [DInstance sp flag name params head (DDeclsEnd sp)]
+      other -> plan-references [declaration]) <> plan-header-references rest
+  plan-class-headers :: List Decl -> List Decl
+  plan-class-headers declarations = case declarations of
+    [] -> []
+    DFun sp name clauses : rest -> plan-class-headers rest
+    declaration : rest -> declaration : plan-class-headers rest
+  plan-base :: List Decl -> HashMap String String -> HashMap String () -> List Decl
+  plan-base declarations owners deferred = case declarations of
+    [] -> []
+    declaration : rest -> let more = plan-base rest owners deferred in case declaration of
+      DFun sp name clauses -> more
+      DProof sp inner -> more
+      DInstance sp flag name params head members -> if plan-depends (plan-header-references [declaration]) owners deferred then more else declaration : more
+      DSig sp name ty -> if plan-depends (plan-header-references [declaration]) owners deferred then more else declaration : more
+      other -> case plan-header-name declaration of
+        None -> declaration : more
+        Some name -> case hash-map-lookup name deferred of None -> declaration : more; Some present -> more
+
+  plan-owned-references :: List String -> HashMap String String -> List String
+  plan-owned-references references owners = case references of
+    [] -> []
+    reference : rest -> (case hash-map-lookup reference owners of None -> reference; Some owner -> owner) : plan-owned-references rest owners
+
+  plan-rows :: List String -> HashMap String SourceBodyUnit -> HashMap String String -> List (String, List String, List String)
+  plan-rows names units owners = case names of
+    [] -> []
+    name : rest -> case hash-map-lookup name units of
+      None -> plan-rows rest units owners
+      Some unit -> (name, plan-signature-references name (unit.headers <> plan-proof-headers unit.proofs) owners,
+        plan-owned-references (plan-references (unit.runtime <> plan-proof-bodies unit.proofs)) owners) : plan-rows rest units owners
+
+  plan-signature-references :: String -> List Decl -> HashMap String String -> List String
+  plan-signature-references owner declarations owners = case declarations of
+    [] -> []
+    declaration : rest ->
+      let references = plan-owned-references (plan-header-references [declaration]) owners in
+      (case declaration of
+        DSig sp name ty -> references
+        other -> plan-without-owner owner references) <> plan-signature-references owner rest owners
+
+  plan-without-owner :: String -> List String -> List String
+  plan-without-owner owner references = case references of
+    [] -> []
+    name : rest -> if name == owner then plan-without-owner owner rest else name : plan-without-owner owner rest
+
+  plan-proof-headers :: List Decl -> List Decl
+  plan-proof-headers declarations = case declarations of
+    [] -> []
+    declaration : rest -> case declaration of DProof sp (DSig at name ty) -> declaration : plan-proof-headers rest; other -> plan-proof-headers rest
+
+  plan-proof-bodies :: List Decl -> List Decl
+  plan-proof-bodies declarations = case declarations of
+    [] -> []
+    declaration : rest -> case declaration of DProof sp (DFun at name clauses) -> declaration : plan-proof-bodies rest; other -> plan-proof-bodies rest

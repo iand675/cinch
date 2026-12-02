@@ -9,7 +9,6 @@ from pathlib import Path
 import subprocess
 import time
 import tempfile
-from generate_unicode_tables import render_words
 from validate_url import source_closure
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -23,12 +22,10 @@ def digest(path: Path) -> str:
 
 
 def consumer() -> str:
-    """Render shallow expected-word pages without a deep constant constructor list."""
-    fixture = json.loads((ROOT / 'seed/tests/fixtures/unicode-vectors.json').read_text())
-    rows = fixture['scalar_chunks']
-    assert all(row['end'] - row['start'] == 2048 for row in rows)
-    expected = '\n'.join(render_words('expected-' + name, 64, [row[field] for row in rows]) for name, field in [('numeric', 'numeric_hash'), ('char', 'char_hash'), ('metadata', 'metadata_hash')])
-    return (ROOT / 'seed/tests/fixtures/unicode-kernel-consumer.cinch.in').read_text().replace('__CHUNK_COUNT__', str(len(rows))).replace('__EXPECTED__', expected)
+    return subprocess.check_output(
+        [str(ROOT / 'tooling/cinch-unicode-tools.sh'), 'unicode-kernel'],
+        text=True,
+    )
 
 
 def main() -> None:

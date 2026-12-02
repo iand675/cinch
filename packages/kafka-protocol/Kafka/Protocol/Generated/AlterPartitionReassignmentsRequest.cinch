@@ -1,0 +1,130 @@
+-- | Auto-generated Kafka wire protocol module: AlterPartitionReassignmentsRequest.
+-- API key: 45 | Valid versions: 0 | Flexible versions: 0+
+module Kafka.Protocol.Generated.AlterPartitionReassignmentsRequest where
+
+  import Data.Bool
+  import Data.Bytes
+  import Data.BytesBuilder
+  import Data.Core
+  import Data.List
+  import Data.Machine
+  import Data.Option
+  import Data.Result
+  import Data.String
+  import Data.Uuid
+  import Kafka.Protocol.Primitives
+  import Kafka.Protocol.Wire
+  import Kafka.Protocol.Wire.Primitives
+  import Kafka.Protocol.Message
+
+  export ReassignablePartition, default-reassignable-partition, put-reassignable-partition, get-reassignable-partition, ReassignableTopic, default-reassignable-topic
+  export put-reassignable-topic, get-reassignable-topic, AlterPartitionReassignmentsRequest, default-alter-partition-reassignments-request, put-alter-partition-reassignments-request, get-alter-partition-reassignments-request
+  export encode-alter-partition-reassignments-request, decode-alter-partition-reassignments-request, alter-partition-reassignments-request-meta, alter-partition-reassignments-request-min-version, alter-partition-reassignments-request-max-version
+
+  record ReassignablePartition where
+    partition-index :: I32
+    replicas :: KafkaArray I32
+
+  default-reassignable-partition :: ReassignablePartition
+  default-reassignable-partition = ReassignablePartition { partition-index = 0, replicas = null-kafka-array }
+
+  put-reassignable-partition :: I16 -> BytesBuilder %1 -> ReassignablePartition -> BytesBuilder
+  put-reassignable-partition ver bb0 msg =
+    let bb1 = put-i32-be bb0 msg.partition-index in
+    let bb2 = (put-versioned-array ver 0 put-i32-be) bb1 msg.replicas in
+    if ge-i16 ver 0 then put-empty-tagged-fields bb2 else bb2
+
+  get-reassignable-partition :: I16 -> Bytes -> I64 -> I64 -> Result WireError (ReassignablePartition, I64)
+  get-reassignable-partition ver buf p0 end =
+    case get-i32-be buf p0 end of
+      Err e -> Err e
+      Ok (v0, p1) ->
+        case get-versioned-array ver 0 get-i32-be buf p1 end of
+          Err e -> Err e
+          Ok (v1, p2) ->
+            case (if ge-i16 ver 0 then skip-tagged-fields buf p2 end else Ok p2) of
+              Err e -> Err e
+              Ok p-tags ->
+                Ok (ReassignablePartition { partition-index = v0, replicas = v1 }, p-tags)
+
+  record ReassignableTopic where
+    name :: KafkaString
+    partitions :: KafkaArray ReassignablePartition
+
+  default-reassignable-topic :: ReassignableTopic
+  default-reassignable-topic = ReassignableTopic { name = mk-kafka-string "", partitions = empty-kafka-array }
+
+  put-reassignable-topic :: I16 -> BytesBuilder %1 -> ReassignableTopic -> BytesBuilder
+  put-reassignable-topic ver bb0 msg =
+    let bb1 = (put-versioned-string ver 0) bb0 msg.name in
+    let bb2 = (put-versioned-array ver 0 (put-reassignable-partition ver)) bb1 msg.partitions in
+    if ge-i16 ver 0 then put-empty-tagged-fields bb2 else bb2
+
+  get-reassignable-topic :: I16 -> Bytes -> I64 -> I64 -> Result WireError (ReassignableTopic, I64)
+  get-reassignable-topic ver buf p0 end =
+    case get-versioned-string ver 0 buf p0 end of
+      Err e -> Err e
+      Ok (v0, p1) ->
+        case get-versioned-array ver 0 (get-reassignable-partition ver) buf p1 end of
+          Err e -> Err e
+          Ok (v1, p2) ->
+            case (if ge-i16 ver 0 then skip-tagged-fields buf p2 end else Ok p2) of
+              Err e -> Err e
+              Ok p-tags ->
+                Ok (ReassignableTopic { name = v0, partitions = v1 }, p-tags)
+
+  record AlterPartitionReassignmentsRequest where
+    timeout-ms :: I32
+    topics :: KafkaArray ReassignableTopic
+
+  default-alter-partition-reassignments-request :: AlterPartitionReassignmentsRequest
+  default-alter-partition-reassignments-request = AlterPartitionReassignmentsRequest { timeout-ms = 60000, topics = empty-kafka-array }
+
+  put-alter-partition-reassignments-request :: I16 -> BytesBuilder %1 -> AlterPartitionReassignmentsRequest -> BytesBuilder
+  put-alter-partition-reassignments-request ver bb0 msg =
+    let bb1 = put-i32-be bb0 msg.timeout-ms in
+    let bb2 = (put-versioned-array ver 0 (put-reassignable-topic ver)) bb1 msg.topics in
+    if ge-i16 ver 0 then put-empty-tagged-fields bb2 else bb2
+
+  get-alter-partition-reassignments-request :: I16 -> Bytes -> I64 -> I64 -> Result WireError (AlterPartitionReassignmentsRequest, I64)
+  get-alter-partition-reassignments-request ver buf p0 end =
+    case get-i32-be buf p0 end of
+      Err e -> Err e
+      Ok (v0, p1) ->
+        case get-versioned-array ver 0 (get-reassignable-topic ver) buf p1 end of
+          Err e -> Err e
+          Ok (v1, p2) ->
+            case (if ge-i16 ver 0 then skip-tagged-fields buf p2 end else Ok p2) of
+              Err e -> Err e
+              Ok p-tags ->
+                Ok (AlterPartitionReassignmentsRequest { timeout-ms = v0, topics = v1 }, p-tags)
+
+  alter-partition-reassignments-request-min-version :: I16
+  alter-partition-reassignments-request-min-version = 0
+
+  alter-partition-reassignments-request-max-version :: I16
+  alter-partition-reassignments-request-max-version = 0
+
+  alter-partition-reassignments-request-meta :: MessageMeta
+  alter-partition-reassignments-request-meta = MessageMeta { api-key = 45, min-version = 0, max-version = 0, flexible-version = Some 0 }
+
+  encode-alter-partition-reassignments-request :: I16 -> AlterPartitionReassignmentsRequest -> Result WireError Bytes
+  encode-alter-partition-reassignments-request ver msg =
+    if ge-i16 ver 0 && le-i16 ver 0 then
+      Ok (run-wire-put-with (put-alter-partition-reassignments-request ver) msg)
+    else
+      Err (WireUnsupportedVersion "AlterPartitionReassignmentsRequest" ver)
+
+  decode-alter-partition-reassignments-request :: I16 -> Bytes -> Result WireError AlterPartitionReassignmentsRequest
+  decode-alter-partition-reassignments-request ver buf =
+    if ge-i16 ver 0 && le-i16 ver 0 then
+      run-wire-get (get-alter-partition-reassignments-request ver) buf
+    else
+      Err (WireUnsupportedVersion "AlterPartitionReassignmentsRequest" ver)
+
+  implicit instance KafkaMessage_AlterPartitionReassignmentsRequest :: KafkaMessage AlterPartitionReassignmentsRequest where
+    message-meta _ = alter-partition-reassignments-request-meta
+
+  implicit instance WireCodec_AlterPartitionReassignmentsRequest :: WireCodec AlterPartitionReassignmentsRequest where
+    wire-encode ver msg = encode-alter-partition-reassignments-request ver msg
+    wire-decode ver buf = decode-alter-partition-reassignments-request ver buf

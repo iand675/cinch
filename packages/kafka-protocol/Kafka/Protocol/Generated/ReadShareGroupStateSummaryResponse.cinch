@@ -1,0 +1,140 @@
+-- | Auto-generated Kafka wire protocol module: ReadShareGroupStateSummaryResponse.
+-- API key: 87 | Valid versions: 0 | Flexible versions: 0+
+module Kafka.Protocol.Generated.ReadShareGroupStateSummaryResponse where
+
+  import Data.Bool
+  import Data.Bytes
+  import Data.BytesBuilder
+  import Data.Core
+  import Data.List
+  import Data.Machine
+  import Data.Option
+  import Data.Result
+  import Data.String
+  import Data.Uuid
+  import Kafka.Protocol.Primitives
+  import Kafka.Protocol.Wire
+  import Kafka.Protocol.Wire.Primitives
+  import Kafka.Protocol.Message
+
+  export ReadShareGroupStateSummaryResponsePartitionResult, default-read-share-group-state-summary-response-partition-result, put-read-share-group-state-summary-response-partition-result, get-read-share-group-state-summary-response-partition-result, ReadStateSummaryResult, default-read-state-summary-result
+  export put-read-state-summary-result, get-read-state-summary-result, ReadShareGroupStateSummaryResponse, default-read-share-group-state-summary-response, put-read-share-group-state-summary-response, get-read-share-group-state-summary-response
+  export encode-read-share-group-state-summary-response, decode-read-share-group-state-summary-response, read-share-group-state-summary-response-meta, read-share-group-state-summary-response-min-version, read-share-group-state-summary-response-max-version
+
+  record ReadShareGroupStateSummaryResponsePartitionResult where
+    partition :: I32
+    error-code :: I16
+    error-message :: KafkaString
+    state-epoch :: I32
+    start-offset :: I64
+
+  default-read-share-group-state-summary-response-partition-result :: ReadShareGroupStateSummaryResponsePartitionResult
+  default-read-share-group-state-summary-response-partition-result = ReadShareGroupStateSummaryResponsePartitionResult { partition = 0, error-code = 0, error-message = null-kafka-string, state-epoch = 0, start-offset = 0 }
+
+  put-read-share-group-state-summary-response-partition-result :: I16 -> BytesBuilder %1 -> ReadShareGroupStateSummaryResponsePartitionResult -> BytesBuilder
+  put-read-share-group-state-summary-response-partition-result ver bb0 msg =
+    let bb1 = put-i32-be bb0 msg.partition in
+    let bb2 = put-i16-be bb1 msg.error-code in
+    let bb3 = (put-versioned-string ver 0) bb2 msg.error-message in
+    let bb4 = put-i32-be bb3 msg.state-epoch in
+    let bb5 = put-i64-be bb4 msg.start-offset in
+    if ge-i16 ver 0 then put-empty-tagged-fields bb5 else bb5
+
+  get-read-share-group-state-summary-response-partition-result :: I16 -> Bytes -> I64 -> I64 -> Result WireError (ReadShareGroupStateSummaryResponsePartitionResult, I64)
+  get-read-share-group-state-summary-response-partition-result ver buf p0 end =
+    case get-i32-be buf p0 end of
+      Err e -> Err e
+      Ok (v0, p1) ->
+        case get-i16-be buf p1 end of
+          Err e -> Err e
+          Ok (v1, p2) ->
+            case get-versioned-string ver 0 buf p2 end of
+              Err e -> Err e
+              Ok (v2, p3) ->
+                case get-i32-be buf p3 end of
+                  Err e -> Err e
+                  Ok (v3, p4) ->
+                    case get-i64-be buf p4 end of
+                      Err e -> Err e
+                      Ok (v4, p5) ->
+                        case (if ge-i16 ver 0 then skip-tagged-fields buf p5 end else Ok p5) of
+                          Err e -> Err e
+                          Ok p-tags ->
+                            Ok (ReadShareGroupStateSummaryResponsePartitionResult { partition = v0, error-code = v1, error-message = v2, state-epoch = v3, start-offset = v4 }, p-tags)
+
+  record ReadStateSummaryResult where
+    topic-id :: KafkaUuid
+    partitions :: KafkaArray ReadShareGroupStateSummaryResponsePartitionResult
+
+  default-read-state-summary-result :: ReadStateSummaryResult
+  default-read-state-summary-result = ReadStateSummaryResult { topic-id = null-uuid, partitions = empty-kafka-array }
+
+  put-read-state-summary-result :: I16 -> BytesBuilder %1 -> ReadStateSummaryResult -> BytesBuilder
+  put-read-state-summary-result ver bb0 msg =
+    let bb1 = put-kafka-uuid bb0 msg.topic-id in
+    let bb2 = (put-versioned-array ver 0 (put-read-share-group-state-summary-response-partition-result ver)) bb1 msg.partitions in
+    if ge-i16 ver 0 then put-empty-tagged-fields bb2 else bb2
+
+  get-read-state-summary-result :: I16 -> Bytes -> I64 -> I64 -> Result WireError (ReadStateSummaryResult, I64)
+  get-read-state-summary-result ver buf p0 end =
+    case get-kafka-uuid buf p0 end of
+      Err e -> Err e
+      Ok (v0, p1) ->
+        case get-versioned-array ver 0 (get-read-share-group-state-summary-response-partition-result ver) buf p1 end of
+          Err e -> Err e
+          Ok (v1, p2) ->
+            case (if ge-i16 ver 0 then skip-tagged-fields buf p2 end else Ok p2) of
+              Err e -> Err e
+              Ok p-tags ->
+                Ok (ReadStateSummaryResult { topic-id = v0, partitions = v1 }, p-tags)
+
+  record ReadShareGroupStateSummaryResponse where
+    results :: KafkaArray ReadStateSummaryResult
+
+  default-read-share-group-state-summary-response :: ReadShareGroupStateSummaryResponse
+  default-read-share-group-state-summary-response = ReadShareGroupStateSummaryResponse { results = empty-kafka-array }
+
+  put-read-share-group-state-summary-response :: I16 -> BytesBuilder %1 -> ReadShareGroupStateSummaryResponse -> BytesBuilder
+  put-read-share-group-state-summary-response ver bb0 msg =
+    let bb1 = (put-versioned-array ver 0 (put-read-state-summary-result ver)) bb0 msg.results in
+    if ge-i16 ver 0 then put-empty-tagged-fields bb1 else bb1
+
+  get-read-share-group-state-summary-response :: I16 -> Bytes -> I64 -> I64 -> Result WireError (ReadShareGroupStateSummaryResponse, I64)
+  get-read-share-group-state-summary-response ver buf p0 end =
+    case get-versioned-array ver 0 (get-read-state-summary-result ver) buf p0 end of
+      Err e -> Err e
+      Ok (v0, p1) ->
+        case (if ge-i16 ver 0 then skip-tagged-fields buf p1 end else Ok p1) of
+          Err e -> Err e
+          Ok p-tags ->
+            Ok (ReadShareGroupStateSummaryResponse { results = v0 }, p-tags)
+
+  read-share-group-state-summary-response-min-version :: I16
+  read-share-group-state-summary-response-min-version = 0
+
+  read-share-group-state-summary-response-max-version :: I16
+  read-share-group-state-summary-response-max-version = 0
+
+  read-share-group-state-summary-response-meta :: MessageMeta
+  read-share-group-state-summary-response-meta = MessageMeta { api-key = 87, min-version = 0, max-version = 0, flexible-version = Some 0 }
+
+  encode-read-share-group-state-summary-response :: I16 -> ReadShareGroupStateSummaryResponse -> Result WireError Bytes
+  encode-read-share-group-state-summary-response ver msg =
+    if ge-i16 ver 0 && le-i16 ver 0 then
+      Ok (run-wire-put-with (put-read-share-group-state-summary-response ver) msg)
+    else
+      Err (WireUnsupportedVersion "ReadShareGroupStateSummaryResponse" ver)
+
+  decode-read-share-group-state-summary-response :: I16 -> Bytes -> Result WireError ReadShareGroupStateSummaryResponse
+  decode-read-share-group-state-summary-response ver buf =
+    if ge-i16 ver 0 && le-i16 ver 0 then
+      run-wire-get (get-read-share-group-state-summary-response ver) buf
+    else
+      Err (WireUnsupportedVersion "ReadShareGroupStateSummaryResponse" ver)
+
+  implicit instance KafkaMessage_ReadShareGroupStateSummaryResponse :: KafkaMessage ReadShareGroupStateSummaryResponse where
+    message-meta _ = read-share-group-state-summary-response-meta
+
+  implicit instance WireCodec_ReadShareGroupStateSummaryResponse :: WireCodec ReadShareGroupStateSummaryResponse where
+    wire-encode ver msg = encode-read-share-group-state-summary-response ver msg
+    wire-decode ver buf = decode-read-share-group-state-summary-response ver buf

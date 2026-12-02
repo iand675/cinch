@@ -103,13 +103,41 @@ pub fn lower_llvm_fragment(
 pub type UfCallHook<'a> =
     &'a mut dyn FnMut(&mut SemGraph, &str, &[NodeId], SemTy) -> Result<NodeId, SemError>;
 
+/// Reachability-aware callback invoked for direct non-intrinsic scalar or void calls
+/// (`call <ty|void> @"<callee>"(...)`) with the block reachability predicate `cur_reach`.
+pub type UfCallHookReach<'a> =
+    &'a mut dyn FnMut(&mut SemGraph, &str, &[NodeId], SemTy, NodeId) -> Result<NodeId, SemError>;
+
 /// Lower an acyclic LLVM IR fragment into `SemProgram`, optionally routing non-intrinsic
 /// direct scalar calls through `uf_hook` for interprocedural Ackermann congruence.
 pub fn lower_llvm_fragment_with_uf(
     fragment: &str,
     params: &[SemParam],
-    _ret_ty: SemTy,
+    ret_ty: SemTy,
     uf_hook: &mut Option<UfCallHook<'_>>,
+) -> Result<SemProgram, SemError> {
+    match uf_hook.as_deref_mut() {
+        Some(h) => {
+            let mut adapter = |g: &mut SemGraph,
+                               callee: &str,
+                               args: &[NodeId],
+                               rty: SemTy,
+                               _reach: NodeId|
+             -> Result<NodeId, SemError> { h(g, callee, args, rty) };
+            let mut hook: Option<UfCallHookReach<'_>> = Some(&mut adapter);
+            lower_llvm_fragment_with_uf_reach(fragment, params, ret_ty, &mut hook)
+        }
+        None => lower_llvm_fragment_with_uf_reach(fragment, params, ret_ty, &mut None),
+    }
+}
+
+/// Lower an acyclic LLVM IR fragment into `SemProgram`, optionally routing non-intrinsic
+/// direct scalar or void calls through `uf_hook` with the exact block reachability condition.
+pub fn lower_llvm_fragment_with_uf_reach(
+    fragment: &str,
+    params: &[SemParam],
+    _ret_ty: SemTy,
+    uf_hook: &mut Option<UfCallHookReach<'_>>,
 ) -> Result<SemProgram, SemError> {
     let mut g = SemGraph::new();
     let mut env: HashMap<String, (LlvmTy, SemVal)> = HashMap::new();
@@ -513,6 +541,35 @@ pub fn lower_llvm_fragment_with_uf(
                         bind_dst(&mut env, dst, ret_t, res)?;
                         continue;
                     }
+                    if dst.is_none() {
+                        if let Some(after_void) = rest.strip_prefix("void ") {
+                            let rest_v = after_void.trim();
+                            if let (Some(hook), Some(at)) = (uf_hook.as_deref_mut(), rest_v.find('@')) {
+                                let lparen = rest_v[at..].find('(').ok_or_else(|| {
+                                    SemError::Parse(format!("missing `(` in void call `{rest_v}`"))
+                                })? + at;
+                                let rparen = rest_v.rfind(')').ok_or_else(|| {
+                                    SemError::Parse(format!("missing `)` in void call `{rest_v}`"))
+                                })?;
+                                let sym = rest_v[at + 1..lparen].trim().trim_matches('"');
+                                let args_str = &rest_v[lparen + 1..rparen];
+                                let call_args = parse_call_args(args_str)?;
+                                let mut arg_nodes = Vec::with_capacity(call_args.len());
+                                let mut arg_poison = g.bool_const(false);
+                                for (aty, aop) in call_args {
+                                    let av = eval_operand(&mut g, &env, &aty, &aop)?;
+                                    let (v, p) = av.as_scalar().ok_or_else(|| {
+                                        SemError::Unsupported("non-scalar void call argument".to_string())
+                                    })?;
+                                    arg_nodes.push(v);
+                                    arg_poison = g.or(arg_poison, p);
+                                }
+                                block_ub = g.or(block_ub, arg_poison);
+                                let _ = hook(&mut g, sym, &arg_nodes, SemTy::Bv(64), cur_reach)?;
+                                continue;
+                            }
+                        }
+                    }
                     let (ret_t, rest) = parse_ty(rest)?;
                     let rest = rest.trim();
                     let at = rest.find('@').ok_or_else(|| {
@@ -550,7 +607,7 @@ pub fn lower_llvm_fragment_with_uf(
                                     }
                                 }
                                 if all_scalar {
-                                    let out = hook(&mut g, clean_sym, &arg_nodes, r_sem_ty)?;
+                                    let out = hook(&mut g, clean_sym, &arg_nodes, r_sem_ty, cur_reach)?;
                                     SemVal::Scalar { val: out, poison: arg_poison }
                                 } else {
                                     return Err(orig_err);
@@ -1578,7 +1635,7 @@ fn lower_verified_crypto_asm(
         if constraints == "=x,0,x" && eval_args.len() == 2 {
             let (s_bits, sp) = pack_vec128(g, &eval_args[0].2)?;
             let (k_bits, kp) = pack_vec128(g, &eval_args[1].2)?;
-            let core = g.aes_core(kind, s_bits);
+            let core = lower_aes_core(g, kind, s_bits);
             let out = g.bv_xor(core, k_bits);
             let p = g.or(sp, kp);
             return Ok((ret_t.clone(), unpack_vec128(g, out, p, &ret_t)?));
@@ -1600,7 +1657,7 @@ fn lower_verified_crypto_asm(
             let (s_bits, sp) = pack_vec128(g, &eval_args[0].2)?;
             let (k0_bits, kp) = pack_vec128(g, &eval_args[1].2)?;
             let xored = g.bv_xor(s_bits, k0_bits);
-            let out = g.aes_core(kind, xored);
+            let out = lower_aes_core(g, kind, xored);
             let p = g.or(sp, kp);
             return Ok((ret_t.clone(), unpack_vec128(g, out, p, &ret_t)?));
         }
@@ -1697,6 +1754,48 @@ fn lower_verified_crypto_asm(
     Err(SemError::Unsupported(format!(
         "inline `asm` call `{tpl}` requires an ISA semantics plugin (e.g. Sail)"
     )))
+}
+
+// FIPS-197 MixColumns is linear over GF(2^8). Keep it as ordinary bit-vector
+// operations so LRAT checks the composition with AESE, rather than assuming
+// an equality between two unrelated opaque round functions.
+fn lower_aes_mix_columns(g: &mut SemGraph, state: NodeId) -> NodeId {
+    let one = g.bv_const(8, 1);
+    let seven = g.bv_const(8, 7);
+    let polynomial = g.bv_const(8, 0x1b);
+    let mut packed = None;
+    for col in 0..4u16 {
+        let a = std::array::from_fn::<_, 4, _>(|i| {
+            let lo = (col * 4 + i as u16) * 8;
+            g.bv_extract(state, lo + 7, lo)
+        });
+        let t01 = g.bv_xor(a[0], a[1]);
+        let t23 = g.bv_xor(a[2], a[3]);
+        let total = g.bv_xor(t01, t23);
+        for i in 0..4 {
+            let adjacent = g.bv_xor(a[i], a[(i + 1) % 4]);
+            let high = g.bv_lshr(adjacent, seven);
+            let reduction = g.bv_mul(high, polynomial);
+            let shifted = g.bv_shl(adjacent, one);
+            let doubled = g.bv_xor(shifted, reduction);
+            let partial = g.bv_xor(a[i], total);
+            let out = g.bv_xor(partial, doubled);
+            packed = Some(match packed {
+                None => out,
+                Some(low) => g.bv_concat(out, low),
+            });
+        }
+    }
+    packed.expect("four AES columns")
+}
+
+fn lower_aes_core(g: &mut SemGraph, kind: super::sem::AesRoundKind, state: NodeId) -> NodeId {
+    if kind == super::sem::AesRoundKind::EncCore {
+        let shifted = g.aes_core(super::sem::AesRoundKind::EncLastCore, state);
+        lower_aes_mix_columns(g, shifted)
+    } else {
+        g.aes_core(kind, state)
+    }
 }
 
 fn lower_intrinsic(
@@ -1954,6 +2053,30 @@ fn lower_intrinsic(
             ))),
         },
         "aarch64" => match sym {
+            "llvm.aarch64.crypto.aese" if args.len() == 2 => {
+                if !matches!(ret_ty, LlvmTy::Vec(16, t) if **t == LlvmTy::Int(8))
+                    || args.iter().any(|(ty, _, _)| ty != ret_ty)
+                {
+                    return Err(SemError::Unsupported("AESE requires <16 x i8> operands".into()));
+                }
+                let (state, sp) = pack_vec128(g, &args[0].2)?;
+                let (key, kp) = pack_vec128(g, &args[1].2)?;
+                // ARM AESE XORs the key BEFORE SubBytes/ShiftRows, unlike AES-NI.
+                let input = g.bv_xor(state, key);
+                let out = g.aes_core(super::sem::AesRoundKind::EncLastCore, input);
+                let poison = g.or(sp, kp);
+                unpack_vec128(g, out, poison, ret_ty)
+            }
+            "llvm.aarch64.crypto.aesmc" if args.len() == 1 => {
+                if !matches!(ret_ty, LlvmTy::Vec(16, t) if **t == LlvmTy::Int(8))
+                    || args[0].0 != *ret_ty
+                {
+                    return Err(SemError::Unsupported("AESMC requires <16 x i8> operand".into()));
+                }
+                let (state, poison) = pack_vec128(g, &args[0].2)?;
+                let out = lower_aes_mix_columns(g, state);
+                unpack_vec128(g, out, poison, ret_ty)
+            }
             "llvm.aarch64.neon.tbl1.v16i8" if args.len() == 2 => {
                 let (tbl_bits, tp) = pack_vec128(g, &args[0].2)?;
                 let (idx_bits, ip) = pack_vec128(g, &args[1].2)?;

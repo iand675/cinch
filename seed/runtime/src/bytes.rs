@@ -23,20 +23,10 @@
 use crate::error::{Error, Result};
 use std::fmt;
 
-/// An owned, mutable byte buffer (or a read-only constant one behind
-/// the same word model).
-#[repr(C)]
-pub struct Bytes {
-    len: i64,
-    data: *mut u8,
-}
-
-/// Shares the byte payload layout so read-only operations work on a span.
-#[repr(C)]
-pub(crate) struct ByteView {
-    bytes: Bytes,
-    owner: i64,
-}
+// These are the actual shared ABI types, not layout replicas. Both runtime
+// access and compiler observations use block_kinds.rs's single definitions.
+pub use crate::block::BytesPayload as Bytes;
+pub(crate) use crate::block::BytesViewPayload as ByteView;
 
 impl ByteView {
     /// Construct a span into a stable buffer with a counted owner.

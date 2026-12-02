@@ -1,0 +1,319 @@
+-- | AWS Signature Version 4 (SigV4) request signing and presigned URL query
+-- generation in pure Cinch (`AWS4-HMAC-SHA256`).
+--
+-- Implements:
+--   * Strict RFC 3986 URI percent-encoding (`sigv4-uri-encode`)
+--   * 4-step HMAC-SHA256 signing key derivation (`AWS4<secret>` -> date -> region
+--     -> service -> `aws4_request`)
+--   * Canonical query string sorting, canonical header lowercasing & whitespace
+--     trimming/collapsing, canonical request hashing, and String-to-Sign assembly
+--   * `Authorization` header generation (`sigv4-sign-request`)
+--   * Query-string presigning (`sigv4-presign-query`) for S3, MSK, SQS, etc.
+module Crypto.SigV4 where
+
+  import Algebra.Arithmetic
+  import Data.Bool
+  import Data.Bytes
+  import Data.Bytes.Build
+  import Data.BytesBuilder
+  import Data.Char
+  import Data.Core
+  import Data.Int
+  import Data.List
+  import Data.Machine
+  import Data.Nat
+  import Data.Option
+  import Data.String
+  import Text.Digest
+  import Text.Hex
+  import Text.Show
+
+  export SigV4Credentials, SigV4Request
+  export sigv4-algorithm, sigv4-empty-payload-hash
+  export sigv4-uri-encode, sigv4-signing-key
+  export sigv4-canonical-query, sigv4-canonical-headers
+  export sigv4-canonical-request, sigv4-string-to-sign
+  export sigv4-sign-request, sigv4-presign-query
+
+  sigv4-algorithm :: String
+  sigv4-algorithm = "AWS4-HMAC-SHA256"
+
+  sigv4-empty-payload-hash :: String
+  sigv4-empty-payload-hash = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+
+  record SigV4Credentials where
+    access-key-id :: String
+    secret-access-key :: String
+    session-token :: Option String
+
+  record SigV4Request where
+    method :: String
+    canonical-uri :: String
+    query-params :: List (String, String)
+    headers :: List (String, String)
+    payload-hash :: String
+    amz-date :: String
+    region :: String
+    service :: String
+
+  -- ---------------------------------------------------------------------------
+  -- RFC 3986 strict percent-encoding (uppercase hex)
+  -- ---------------------------------------------------------------------------
+
+  is-unreserved :: U8 -> Bool
+  is-unreserved b =
+    (ge-u8 b 65 && le-u8 b 90)
+      || (ge-u8 b 97 && le-u8 b 122)
+      || (ge-u8 b 48 && le-u8 b 57)
+      || eq-u8 b 45 -- '-'
+      || eq-u8 b 95 -- '_'
+      || eq-u8 b 46 -- '.'
+      || eq-u8 b 126 -- '~'
+
+  hex-upper-nibble :: U8 -> U8
+  hex-upper-nibble n =
+    if lt-u8 n 10 then wrapping-add-u8 n 48
+    else wrapping-add-u8 (wrapping-sub-u8 n 10) 65
+
+  uri-encode-loop :: Bytes -> I64 -> I64 -> Bool -> BytesBuilder %1 -> BytesBuilder
+  uri-encode-loop src i n encode-slash bb =
+    if ge-i64 i n then bb
+    else
+      let b = if 0 <= i && i < bytes-len-i64 src then bytes-get-u8-at src i else 0 in
+      let bb1 = (
+        if is-unreserved b || (not encode-slash && eq-u8 b 47) then
+          bb-push-u8 bb b
+        else
+          let hi = hex-upper-nibble (wrapping-shr-u8 b 4) in
+          let lo = hex-upper-nibble (bit-and-u8 b 15) in
+          bb-push-u8 (bb-push-u8 (bb-push-u8 bb 37) hi) lo
+      ) in
+      uri-encode-loop src (wrapping-add-i64 i 1) n encode-slash bb1
+
+  -- | RFC 3986 percent-encode `s`; pass `encode-slash = False` for URI paths.
+  sigv4-uri-encode :: Bool -> String -> String
+  sigv4-uri-encode encode-slash s =
+    let bs = string-to-bytes s in
+    let n = bytes-len-i64 bs in
+    let bb0 = bb-with-capacity (wrapping-add-i64 n 16) in
+    let out = bb-finish (uri-encode-loop bs 0 n encode-slash bb0) in
+    case string-from-bytes out of
+      Some str -> str
+      None -> s
+
+  -- ---------------------------------------------------------------------------
+  -- String helpers (lowercase, whitespace trim/collapse, sorting, date-stamp)
+  -- ---------------------------------------------------------------------------
+
+  map-lower-chars :: List Char -> List Char -> List Char
+  map-lower-chars cs acc = case cs of
+    Nil -> reverse acc
+    Cons c rest -> map-lower-chars rest (Cons (to-lower-ascii c) acc)
+
+  str-to-lower :: String -> String
+  str-to-lower s = pack (map-lower-chars (unpack s) Nil)
+
+  trim-leading-ws :: List Char -> List Char
+  trim-leading-ws cs = case cs of
+    Nil -> Nil
+    Cons c rest -> if c == ' ' || c == '\t' then trim-leading-ws rest else cs
+
+  collapse-ws-loop :: List Char -> Bool -> List Char -> List Char
+  collapse-ws-loop cs in-ws acc = case cs of
+    Nil -> reverse acc
+    Cons c rest ->
+      if c == ' ' || c == '\t' then
+        if in-ws then collapse-ws-loop rest True acc
+        else collapse-ws-loop rest True (Cons ' ' acc)
+      else collapse-ws-loop rest False (Cons c acc)
+
+  trim-trailing-space :: List Char -> List Char
+  trim-trailing-space cs = reverse (trim-leading-ws (reverse cs))
+
+  normalize-header-val :: String -> String
+  normalize-header-val v =
+    pack (trim-trailing-space (collapse-ws-loop (trim-leading-ws (unpack v)) False Nil))
+
+  date-stamp-from-amz-date :: String -> String
+  date-stamp-from-amz-date amz =
+    pack (take 8 (unpack amz))
+
+  -- | Insertion sort for `(String, String)` pairs (lexicographic on key, then value).
+  pair-le :: (String, String) -> (String, String) -> Bool
+  pair-le a b = case a of
+    (k1, v1) -> case b of
+      (k2, v2) ->
+        let ck = string-compare k1 k2 in
+        if lt-i64 ck 0 then True
+        else if gt-i64 ck 0 then False
+        else le-i64 (string-compare v1 v2) 0
+
+  insert-pair :: (String, String) -> List (String, String) -> List (String, String)
+  insert-pair x xs = case xs of
+    Nil -> [x]
+    Cons y rest ->
+      if pair-le x y then Cons x xs
+      else Cons y (insert-pair x rest)
+
+  sort-pairs :: List (String, String) -> List (String, String)
+  sort-pairs xs = case xs of
+    Nil -> Nil
+    Cons x rest -> insert-pair x (sort-pairs rest)
+
+  -- ---------------------------------------------------------------------------
+  -- Canonical Query & Headers
+  -- ---------------------------------------------------------------------------
+
+  encode-query-pairs :: List (String, String) -> List (String, String)
+  encode-query-pairs xs = case xs of
+    Nil -> Nil
+    Cons (k, v) rest -> Cons (sigv4-uri-encode True k, sigv4-uri-encode True v) (encode-query-pairs rest)
+
+  join-query-pairs :: List (String, String) -> String
+  join-query-pairs xs = case xs of
+    Nil -> ""
+    Cons (k, v) Nil -> string-concat k (string-concat "=" v)
+    Cons (k, v) rest -> string-concat k (string-concat "=" (string-concat v (string-concat "&" (join-query-pairs rest))))
+
+  -- | Build the sorted, RFC 3986-encoded canonical query string.
+  sigv4-canonical-query :: List (String, String) -> String
+  sigv4-canonical-query params = join-query-pairs (sort-pairs (encode-query-pairs params))
+
+  norm-headers :: List (String, String) -> List (String, String)
+  norm-headers hs = case hs of
+    Nil -> Nil
+    Cons (k, v) rest -> Cons (str-to-lower k, normalize-header-val v) (norm-headers rest)
+
+  -- | Merge duplicate sorted headers with comma separation per SigV4 spec.
+  merge-sorted-headers :: List (String, String) -> List (String, String)
+  merge-sorted-headers xs = case xs of
+    Nil -> Nil
+    Cons (k, v) Nil -> [(k, v)]
+    Cons (k1, v1) (Cons (k2, v2) rest) ->
+      if eq-i64 (string-compare k1 k2) 0 then
+        merge-sorted-headers (Cons (k1, string-concat v1 (string-concat "," v2)) rest)
+      else Cons (k1, v1) (merge-sorted-headers (Cons (k2, v2) rest))
+
+  format-canon-headers :: List (String, String) -> String
+  format-canon-headers xs = case xs of
+    Nil -> ""
+    Cons (k, v) rest -> string-concat k (string-concat ":" (string-concat v (string-concat "\n" (format-canon-headers rest))))
+
+  format-signed-headers :: List (String, String) -> String
+  format-signed-headers xs = case xs of
+    Nil -> ""
+    Cons (k, _) Nil -> k
+    Cons (k, _) rest -> string-concat k (string-concat ";" (format-signed-headers rest))
+
+  -- | Build `(canonical-headers, signed-headers)` from raw `(name, value)` pairs.
+  sigv4-canonical-headers :: List (String, String) -> (String, String)
+  sigv4-canonical-headers hs =
+    let merged = merge-sorted-headers (sort-pairs (norm-headers hs)) in
+    (format-canon-headers merged, format-signed-headers merged)
+
+  -- ---------------------------------------------------------------------------
+  -- Key Derivation, Canonical Request, String-to-Sign, Signing & Presigning
+  -- ---------------------------------------------------------------------------
+
+  -- | Derive the 32-byte AWS SigV4 signing key (`kSigning`).
+  sigv4-signing-key :: String -> String -> String -> String -> Bytes
+  sigv4-signing-key secret-key date-stamp region service =
+    let k-date = hmac-sha256 (string-to-bytes (string-concat "AWS4" secret-key)) (string-to-bytes date-stamp) in
+    let k-region = hmac-sha256 k-date (string-to-bytes region) in
+    let k-service = hmac-sha256 k-region (string-to-bytes service) in
+    hmac-sha256 k-service (string-to-bytes "aws4_request")
+
+  -- | Build `(canonical-request, signed-headers)` for `req`.
+  sigv4-canonical-request :: SigV4Request -> (String, String)
+  sigv4-canonical-request req =
+    let uri = if eq-i64 (bytes-len-i64 (string-to-bytes req.canonical-uri)) 0 then "/" else req.canonical-uri in
+    let cq = sigv4-canonical-query req.query-params in
+    case sigv4-canonical-headers req.headers of
+      (ch, sh) ->
+        let cr = (
+          string-concat req.method
+            (string-concat "\n"
+              (string-concat uri
+                (string-concat "\n"
+                  (string-concat cq
+                    (string-concat "\n"
+                      (string-concat ch
+                        (string-concat "\n"
+                          (string-concat sh
+                            (string-concat "\n" req.payload-hash)))))))))
+        ) in
+        (cr, sh)
+
+  -- | Assemble the SigV4 String-to-Sign from `(amz-date, credential-scope, canonical-request)`.
+  sigv4-string-to-sign :: String -> String -> String -> String -> String
+  sigv4-string-to-sign amz-date region service canonical-req =
+    let date-stamp = date-stamp-from-amz-date amz-date in
+    let scope = string-concat date-stamp (string-concat "/" (string-concat region (string-concat "/" (string-concat service "/aws4_request")))) in
+    let req-hash = digest-hex DigestSha256 (string-to-bytes canonical-req) in
+    string-concat sigv4-algorithm
+      (string-concat "\n"
+        (string-concat amz-date
+          (string-concat "\n"
+            (string-concat scope
+              (string-concat "\n" req-hash)))))
+
+  -- | Sign `req` and return `(signature-hex, authorization-header-value)`.
+  sigv4-sign-request :: SigV4Credentials -> SigV4Request -> (String, String)
+  sigv4-sign-request creds req =
+    let date-stamp = date-stamp-from-amz-date req.amz-date in
+    let scope = string-concat date-stamp (string-concat "/" (string-concat req.region (string-concat "/" (string-concat req.service "/aws4_request")))) in
+    case sigv4-canonical-request req of
+      (canon-req, signed-hdrs) ->
+        let sts = sigv4-string-to-sign req.amz-date req.region req.service canon-req in
+        let skey = sigv4-signing-key creds.secret-access-key date-stamp req.region req.service in
+        let sig-hex = hex-encode (hmac-sha256 skey (string-to-bytes sts)) in
+        let auth-hdr = (
+          string-concat sigv4-algorithm
+            (string-concat " Credential="
+              (string-concat creds.access-key-id
+                (string-concat "/"
+                  (string-concat scope
+                    (string-concat ", SignedHeaders="
+                      (string-concat signed-hdrs
+                        (string-concat ", Signature=" sig-hex)))))))
+        ) in
+        (sig-hex, auth-hdr)
+
+  -- | Generate a complete SigV4 presigned query string (including `X-Amz-Signature`).
+  sigv4-presign-query :: SigV4Credentials -> SigV4Request -> I64 -> String
+  sigv4-presign-query creds req expires-sec =
+    let date-stamp = date-stamp-from-amz-date req.amz-date in
+    let scope = string-concat date-stamp (string-concat "/" (string-concat req.region (string-concat "/" (string-concat req.service "/aws4_request")))) in
+    let cred-val = string-concat creds.access-key-id (string-concat "/" scope) in
+    case sigv4-canonical-headers req.headers of
+      (_, signed-hdrs) ->
+        let base-params = [
+          ("X-Amz-Algorithm", sigv4-algorithm),
+          ("X-Amz-Credential", cred-val),
+          ("X-Amz-Date", req.amz-date),
+          ("X-Amz-Expires", int-to-string (int-from-i64 expires-sec)),
+          ("X-Amz-SignedHeaders", signed-hdrs)
+        ] in
+        let with-tok = (case creds.session-token of
+          None -> base-params
+          Some tok -> Cons ("X-Amz-Security-Token", tok) base-params) in
+        let all-params = append-list req.query-params with-tok in
+        let req2 = SigV4Request {
+          method = req.method,
+          canonical-uri = req.canonical-uri,
+          query-params = all-params,
+          headers = req.headers,
+          payload-hash = req.payload-hash,
+          amz-date = req.amz-date,
+          region = req.region,
+          service = req.service
+        } in
+        let cq = sigv4-canonical-query all-params in
+        case sigv4-sign-request creds req2 of
+          (sig-hex, _) ->
+            string-concat cq (string-concat "&X-Amz-Signature=" sig-hex)
+
+  append-list :: forall a. List a -> List a -> List a
+  append-list xs ys = case xs of
+    Nil -> ys
+    Cons x rest -> Cons x (append-list rest ys)

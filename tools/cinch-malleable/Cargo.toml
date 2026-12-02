@@ -1,0 +1,8 @@
+[package]
+name = "cinch-malleable"
+version = "0.1.0"
+edition = "2021"
+description = "Data-only Cinch syntax expansion, editor integration and frozen verification"
+
+[dependencies]
+cinch-bootstrap = { path = "../cinch-bootstrap" }

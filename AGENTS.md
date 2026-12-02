@@ -8,7 +8,15 @@ Specifically, before considering a compiler feature complete:
 
 - **Self-hosted implementation:** Implement the full feature (surface parsing, name resolution, type/effect/verification checking, Core/IR lowering, interface/manifest emission, and diagnostics) in `compiler/` alongside any required `seed/` or `seed/runtime/` changes.
 - **Stage 3 fixed point:** Rebuild the bootstrap ladder and pass `tooling/bootstrap.sh check` so Stages 2 and 3 reach a verified fixed point (with all smokes, interface self-check, and changed-source probe passing).
-- **Stage 3 test parity:** Route integration tests through `common::source_frontend` / `common::drive_with_profile` (never hardcoding Rust-seed-only entry points) and verify they pass directly against the Stage 3 self-hosted compiler via `tooling/run_stage_targets.py --stage 3 ...`, as well as against the Rust seed.
+- **Stage 3 test parity:** Route integration tests through `common::source_frontend` / `common::drive_with_profile` (never hardcoding Rust-seed-only entry points) and verify they pass directly against the Stage 3 self-hosted compiler via `tooling/run-stage-targets.sh --stage 3 ...`, as well as against the Rust seed.
+
+## Formal verification and TLA+-style state machines
+
+Never write standalone or simulated `machine` / `refines` models that duplicate protocol or state-machine logic separately from the shipped implementation.
+
+- **Single source of truth:** Extract the sans-I/O state-transition logic into an executable kernel module (following `Crypto.Tls.Kernel` and `Kafka.Client.Kernel`) that is wired directly into **both** the actual shipped runtime implementation and the `machine` / `refines` specifications.
+- **Proofs over real code:** Attach `by bv_decide`, refinement, and dependent-type proofs directly to those shipped kernel/runtime functions, and include a negative mutation test verifying that breaking a real runtime guard fails compilation.
+- **Uncapped Stage 3 parity:** Verify `machine` models under `CINCH_MODEL_FAIL_ON_CAPPED=1` on both the Rust seed and the Stage 3 self-hosted compiler.
 
 ## Website work
 

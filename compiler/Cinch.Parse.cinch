@@ -921,10 +921,14 @@ module Cinch.Parse where
         Some args | has-repr-item "value" (string-split-on "," args) -> wrapper-decl (sp-of t) args rest src fix acc
         Some args | is-c-layout-repr (string-split-on "," args) -> wrapper-decl (sp-of t) args rest src fix acc
         other -> (case inline-attribute text of
-          Some (family, hint) -> function-hint-decl [(sp-of t, family, hint)] [] rest src fix acc
+          Some (family, hint) -> function-hint-decl [(sp-of t, family, hint)] [] [] [] rest src fix acc
           None -> (case test-attribute text of
-            Some item -> function-hint-decl [] [(sp-of t, item)] rest src fix acc
-            None -> decl-step toks src fix acc)))
+            Some item -> function-hint-decl [] [(sp-of t, item)] [] [] rest src fix acc
+            None -> (case compile-fail-attribute text of
+              Some cf -> function-hint-decl [] [] [(sp-of t, cf)] [] rest src fix acc
+              None -> (case mutate-attribute text of
+                Some ma -> function-hint-decl [] [] [] [(sp-of t, ma)] rest src fix acc
+                None -> decl-step toks src fix acc)))))
       TEOF -> POk (reverse acc) toks
       _ -> decl-step toks src fix acc
     [] -> POk (reverse acc) []
@@ -1008,6 +1012,8 @@ module Cinch.Parse where
       Some (family, if open == end then Ok "cold" else Err "`#[cold]` takes no arguments")
     else if family == "multiversion" then
       Some (family, if open == end then Ok "multiversion" else Err "`#[multiversion]` takes no arguments")
+    else if family == "simp" then
+      Some (family, if open == end then Ok "simp" else Err "`#[simp]` takes no arguments")
     else if family == "no-alloc" then
       Some (family, if open == end then Ok "no-alloc" else Err "`#[no-alloc]` takes no arguments")
     else if family == "fip" then
@@ -1095,7 +1101,7 @@ module Cinch.Parse where
     (DUnrollHint sp owner hint) : rest -> (name == owner && family == "unroll") || prior-function-hint name family rest
     (DInlineHint sp owner hint) : rest ->
       let category = (case hint of
-        Ok value | (value == "cold" || value == "multiversion" || value == "no-alloc" || value == "fip" || value == "no-raw-ptr" || value == "byval" || value == "sret" || value == "trust-contract") -> value
+        Ok value | (value == "cold" || value == "multiversion" || value == "simp" || value == "no-alloc" || value == "fip" || value == "no-raw-ptr" || value == "byval" || value == "sret" || value == "trust-contract") -> value
         Ok value | string-starts-with "trust-contract:" value -> "trust-contract"
         Ok value | string-starts-with "alloc=" value -> "alloc"
         other -> "inline") in
@@ -1109,7 +1115,17 @@ module Cinch.Parse where
   attach-hints-for-decl decl name hints prior = case hints of
     [] -> prior
     (sp, family, value) : rest ->
-      if family == "trust-contract" then
+      if family == "simp" then
+        let checked = case decl of
+              DProof _ _ ->
+                (case repeated-hint family rest of
+                  Some _ -> Err "two `simp` attributes on one construct"
+                  None -> if prior-function-hint name "simp" prior then
+                    Err "two `simp` attributes on one construct"
+                    else value)
+              other -> Err "`#[simp]` attaches only to a `proof` declaration" in
+        (DInlineHint sp name checked) : (attach-hints-for-decl decl name rest prior)
+      else if family == "trust-contract" then
         let checked = case decl of
               DForeign _ direction _ _ _ _ ->
                 if direction == "import" then
@@ -1136,7 +1152,8 @@ module Cinch.Parse where
   attach-bad-target-hints hints prior = case hints of
     [] -> prior
     (sp, family, value) : rest ->
-      let msg = if family == "trust-contract" then "`#[trust-contract]` attaches only to a `foreign import` declaration"
+      let msg = if family == "simp" then "`#[simp]` attaches only to a `proof` declaration"
+            else if family == "trust-contract" then "`#[trust-contract]` attaches only to a `foreign import` declaration"
             else "expected a function declaration after a function hint" in
       (DInlineHint sp "" (Err msg)) : (attach-bad-target-hints rest prior)
 
@@ -1601,6 +1618,169 @@ module Cinch.Parse where
                 (DBenchAttr site name (Ok base)) : prior
               None -> (DBenchAttr site "" (Err "`#[bench_only]`/`#[cfg(bench)]` must annotate a function or type declaration")) : prior)
 
+  is-compile-fail-category :: String -> Bool
+  is-compile-fail-category w =
+    w == "type" || w == "effect" || w == "ownership" || w == "refinement"
+    || w == "proof" || w == "model" || w == "law" || w == "no_alloc" || w == "jpl"
+
+  parse-compile-fail-contains :: String -> Option String
+  parse-compile-fail-contains raw =
+    let t = string-strip raw in
+    case parse-attr-string t of
+      Some msg -> Some msg
+      None ->
+        if string-starts-with "contains" t then
+          let after-kw = string-strip (string-drop 8 t) in
+          if string-starts-with "=" after-kw then
+            parse-attr-string (string-strip (string-drop 1 after-kw))
+          else None
+        else None
+
+  compile-fail-attribute :: String -> Option (Result String CompileFailSpec)
+  compile-fail-attribute text =
+    let trimmed = string-strip text in
+    case top-level-attr-eq trimmed of
+      Some eq ->
+        let head = string-strip (string-take eq trimmed) in
+        let rhs = string-strip (string-drop (eq + 1) trimmed) in
+        if head == "compile_fail" then
+          Some (case parse-attr-string rhs of
+            Some msg -> Ok (MkCompileFailSpec None (Some msg))
+            None -> Err "`#[compile_fail = \"...\"]` expects a quoted string")
+        else None
+      None -> case strip-attr-parens trimmed of
+        None -> None
+        Some (head, arg-opt) ->
+          if head == "compile_fail" then
+            Some (case arg-opt of
+              None -> Ok (MkCompileFailSpec None None)
+              Some "" -> Ok (MkCompileFailSpec None None)
+              Some body -> case split-attr-items body of
+                [] -> Ok (MkCompileFailSpec None None)
+                [one] -> (case parse-attr-string one of
+                  Some msg -> Ok (MkCompileFailSpec None (Some msg))
+                  None -> if is-compile-fail-category one then Ok (MkCompileFailSpec (Some one) None)
+                    else Err ("unknown `#[compile_fail]` category `" <> one <> "`: expected one of `type`, `effect`, `ownership`, `refinement`, `proof`, `model`, `law`, `no_alloc`, `jpl`"))
+                [first, second] ->
+                  if not (is-compile-fail-category first) then
+                    Err ("unknown `#[compile_fail]` category `" <> first <> "`: expected one of `type`, `effect`, `ownership`, `refinement`, `proof`, `model`, `law`, `no_alloc`, `jpl`")
+                  else (case parse-compile-fail-contains second of
+                    Some msg -> Ok (MkCompileFailSpec (Some first) (Some msg))
+                    None -> Err "`#[compile_fail(category, \"message\")]` expects a quoted message substring as its second argument")
+                other -> Err "`#[compile_fail]` accepts at most a category identifier and a quoted message substring (e.g. `#[compile_fail(proof, \"disproved\")]`)")
+          else None
+
+  is-ident-char-code :: Nat -> Bool
+  is-ident-char-code c =
+    (c >= 97 && c <= 122) || (c >= 65 && c <= 90) || (c >= 48 && c <= 57) || c == 45 || c == 95
+
+  is-valid-ident-chars :: List Char -> Bool
+  is-valid-ident-chars cs = case cs of
+    [] -> True
+    ch : rest -> is-ident-char-code (char-code ch) && is-valid-ident-chars rest
+
+  is-valid-ident-segs :: List String -> Bool
+  is-valid-ident-segs segs = case segs of
+    [] -> True
+    seg : rest -> string-length seg > 0 && is-valid-ident-chars (unpack seg) && is-valid-ident-segs rest
+
+  is-valid-mutator-ident-path :: String -> Bool
+  is-valid-mutator-ident-path s =
+    if string-length s == 0 || string-starts-with "\"" s || string-ends-with "\"" s then False
+    else is-valid-ident-segs (string-split-on "." s)
+
+  parse-mutator-ident-list :: List String -> List String -> Result String (List String)
+  parse-mutator-ident-list items acc = case items of
+    [] -> Ok (reverse acc)
+    item : rest ->
+      if string-starts-with "\"" item || string-ends-with "\"" item then
+        Err ("`mutators = [...]` takes language-level identifiers, not string literal `" <> item <> "`")
+      else if not (is-valid-mutator-ident-path item) then
+        Err ("invalid mutator identifier `" <> item <> "` in `#[check_mutations]`")
+      else parse-mutator-ident-list rest (item : acc)
+
+  parse-check-mutations-body :: String -> Result String MutateAttrSpec
+  parse-check-mutations-body body =
+    let inner = string-strip body in
+    if string-length inner == 0 then Ok (MkMutateAttrSpec MutateCheckKind [])
+    else if not (string-starts-with "mutators" inner) then
+      Err "`#[check_mutations(...)]` expects `mutators = [ident1, ident2, ...]`"
+    else
+      let after-kw = string-strip (string-drop 8 inner) in
+      if not (string-starts-with "=" after-kw) then
+        Err "`#[check_mutations(mutators = [...])]` expects `=` before the mutator list"
+      else
+        let rhs = string-strip (string-drop 1 after-kw) in
+        let n = string-length rhs in
+        if n < 2 || not (string-starts-with "[" rhs) || not (string-ends-with "]" rhs) then
+          Err "`mutators = [...]` expects a bracketed list of mutator identifiers"
+        else
+          let list-body = string-strip (string-take (n - 2) (string-drop 1 rhs)) in
+          if string-length list-body == 0 then Ok (MkMutateAttrSpec MutateCheckKind [])
+          else case parse-mutator-ident-list (split-attr-items list-body) [] of
+            Err msg -> Err msg
+            Ok idents -> Ok (MkMutateAttrSpec MutateCheckKind idents)
+
+  mutate-attribute :: String -> Option (Result String MutateAttrSpec)
+  mutate-attribute text =
+    let trimmed = string-strip text in
+    case strip-attr-parens trimmed of
+      None -> None
+      Some (head, arg-opt) ->
+        if head == "check_mutations" then
+          Some (case arg-opt of
+            None -> Ok (MkMutateAttrSpec MutateCheckKind [])
+            Some "" -> Ok (MkMutateAttrSpec MutateCheckKind [])
+            Some body -> parse-check-mutations-body body)
+        else if head == "skip_mutations" then
+          Some (case arg-opt of
+            None -> Ok (MkMutateAttrSpec MutateSkipKind [])
+            Some "" -> Ok (MkMutateAttrSpec MutateSkipKind [])
+            Some _ -> Err "`#[skip_mutations]` takes no arguments")
+        else if head == "mutator" then
+          Some (case arg-opt of
+            None -> Ok (MkMutateAttrSpec MutatePluginKind [])
+            Some "" -> Ok (MkMutateAttrSpec MutatePluginKind [])
+            Some _ -> Err "`#[mutator]` takes no arguments")
+        else None
+
+  compile-fail-subject :: Decl -> Option String
+  compile-fail-subject d = case d of
+    DSig sp name ty -> Some name
+    DFun sp name clauses -> Some name
+    DProof sp inner -> compile-fail-subject inner
+    DSpec sp inner -> compile-fail-subject inner
+    DCorec sp inner -> compile-fail-subject inner
+    DInstance sp is-imp name params cls members -> Some name
+    DMachine sp name syntax -> Some ("$machine:" <> name)
+    DContract sp kind name subject clauses -> Some ("$contract:" <> name)
+    DRefines sp concrete (MkRefinesSyntax abstract _ _) -> Some ("$refines:" <> concrete <> ":" <> abstract)
+    other -> None
+
+  attach-compile-fail-attrs :: Decl -> List (Span, Result String CompileFailSpec) -> List Decl -> List Decl
+  attach-compile-fail-attrs d raw-cfs prior = case reverse raw-cfs of
+    [] -> prior
+    [(sp, res)] -> (case res of
+      Err msg -> (DCompileFailAttr sp "" (Err msg)) : prior
+      Ok cfspec -> (case compile-fail-subject d of
+        Some key -> (DCompileFailAttr sp key (Ok cfspec)) : prior
+        None -> (DCompileFailAttr sp "" (Err "`#[compile_fail]` can annotate functions, `proof`, `instance`, `machine`, `contract`, or `refines` declarations")) : prior))
+    (sp, _) : _ -> (DCompileFailAttr sp "" (Err "duplicate `#[compile_fail]` attribute on one declaration")) : prior
+
+  attach-mutate-attrs-loop :: Decl -> List (Span, Result String MutateAttrSpec) -> List Decl -> List Decl
+  attach-mutate-attrs-loop d items prior = case items of
+    [] -> prior
+    (sp, res) : rest ->
+      let next = case res of
+            Err msg -> (DMutateAttr sp "" (Err msg)) : prior
+            Ok mspec -> (case inline-subject d of
+              Some name -> (DMutateAttr sp name (Ok mspec)) : prior
+              None -> (DMutateAttr sp "" (Err "`#[check_mutations]`/`#[skip_mutations]`/`#[mutator]` must annotate a function declaration")) : prior) in
+      attach-mutate-attrs-loop d rest next
+
+  attach-mutate-attrs :: Decl -> List (Span, Result String MutateAttrSpec) -> List Decl -> List Decl
+  attach-mutate-attrs d raw-muts prior = attach-mutate-attrs-loop d (reverse raw-muts) prior
+
   inline-subject :: Decl -> Option String
   inline-subject d = case d of
     DSig sp name ty -> Some name
@@ -1609,15 +1789,19 @@ module Cinch.Parse where
     DProof sp inner -> inline-subject inner
     other -> None
 
-  function-hint-decl :: List (Span, String, Result String String) -> List (Span, ParsedTestItem) -> List LToken -> Bytes -> List (String, Fix) -> List Decl -> Ps (List Decl)
-  function-hint-decl hints tests toks src fix acc = case toks of
-    t : rest -> if lt-virtual t && is-punct-t (lt-token t) ";" then function-hint-decl hints tests rest src fix acc else
+  function-hint-decl :: List (Span, String, Result String String) -> List (Span, ParsedTestItem) -> List (Span, Result String CompileFailSpec) -> List (Span, Result String MutateAttrSpec) -> List LToken -> Bytes -> List (String, Fix) -> List Decl -> Ps (List Decl)
+  function-hint-decl hints tests cfs muts toks src fix acc = case toks of
+    t : rest -> if lt-virtual t && is-punct-t (lt-token t) ";" then function-hint-decl hints tests cfs muts rest src fix acc else
       (case lt-token t of
         TAttr text -> (case inline-attribute text of
-          Some (family, value) -> function-hint-decl ((sp-of t, family, value) : hints) tests rest src fix acc
+          Some (family, value) -> function-hint-decl ((sp-of t, family, value) : hints) tests cfs muts rest src fix acc
           None -> (case test-attribute text of
-            Some item -> function-hint-decl hints ((sp-of t, item) : tests) rest src fix acc
-            None -> decls-loop toks src fix ((DInlineHint (sp-of t) "" (Err "expected a function declaration after a function hint")) : acc)))
+            Some item -> function-hint-decl hints ((sp-of t, item) : tests) cfs muts rest src fix acc
+            None -> (case compile-fail-attribute text of
+              Some cf -> function-hint-decl hints tests ((sp-of t, cf) : cfs) muts rest src fix acc
+              None -> (case mutate-attribute text of
+                Some ma -> function-hint-decl hints tests cfs ((sp-of t, ma) : muts) rest src fix acc
+                None -> decls-loop toks src fix ((DInlineHint (sp-of t) "" (Err "expected a function declaration after a function hint")) : acc)))))
         other -> (case parse-decl-recover toks src fix of
           POk d tail ->
             let with-hints = (case hints of
@@ -1626,7 +1810,9 @@ module Cinch.Parse where
                 Some name -> attach-hints-for-decl d name hints acc
                 None -> attach-bad-target-hints hints acc) in
             let with-tests = attach-test-attrs d tests with-hints in
-            decls-loop tail src fix (d : with-tests)
+            let with-cfs = attach-compile-fail-attrs d cfs with-tests in
+            let with-muts = attach-mutate-attrs d muts with-cfs in
+            decls-loop tail src fix (d : with-muts)
           PBad -> PBad))
     [] -> PBad
 
@@ -2430,6 +2616,7 @@ module Cinch.Parse where
   law-syntax :: List LToken -> Bytes -> List (String, Fix) -> Ps LawSyntax
   law-syntax toks src fix = case toks of
     t : rest -> if is-word-t (lt-token t) "forall" then law-forall rest src fix
+      else if is-word-t (lt-token t) "using" then law-using rest src fix
       else case lt-token t of
         TCon name -> if name == "Eq" then law-equation rest src fix else law-arrow toks src fix
         other -> law-arrow toks src fix
@@ -2443,6 +2630,15 @@ module Cinch.Parse where
         PBad -> PBad
       PBad -> PBad
     other -> PBad
+
+  law-using :: List LToken -> Bytes -> List (String, Fix) -> Ps LawSyntax
+  law-using toks src fix = case parse-bounds toks src of
+    POk bounds rest -> case expect-punct-t rest "=>" of
+      POk arrow body -> case law-syntax body src fix of
+        POk syntax tail -> POk (LawUsing bounds syntax) tail
+        PBad -> PBad
+      PBad -> PBad
+    PBad -> PBad
 
   law-equation :: List LToken -> Bytes -> List (String, Fix) -> Ps LawSyntax
   law-equation toks src fix = case parse-atom toks src fix of
@@ -3484,13 +3680,61 @@ module Cinch.Parse where
     _ -> False
 
   data ByTacticStep where
-    ByBuiltIn :: String -> Span -> ByTacticStep
+    ByBuiltIn :: String -> Span -> Bool -> ByTacticStep
     ByTodo :: String -> Span -> ByTacticStep
+    ByTerm :: Expr -> ByTacticStep
     ByMacro :: String -> List (List LToken) -> Span -> ByTacticStep
 
   is-builtin-tactic-name :: String -> Bool
   is-builtin-tactic-name name =
-    name == "assumption" || name == "linear" || name == "refl" || name == "decide" || name == "omega" || name == "simp" || name == "grind" || name == "bv_decide"
+    name == "assumption" || name == "linear" || name == "refl" || name == "decide" || name == "omega" || name == "simp" || name == "grind" || name == "bv_decide" || name == "split"
+
+  strip-bracket-tokens :: List LToken -> Option (List LToken)
+  strip-bracket-tokens toks = case toks of
+    open : rest | is-punct-t (lt-token open) "[" ->
+      (case reverse rest of
+        close : rev-inner | is-punct-t (lt-token close) "]" -> Some (reverse rev-inner)
+        other -> None)
+    other -> None
+
+  parse-lemma-qual-name :: List String -> List LToken -> Option (String, List LToken)
+  parse-lemma-qual-name quals toks = case toks of
+    dot : next : rest | is-punct-t (lt-token dot) "." -> case lt-token next of
+      TCon seg -> parse-lemma-qual-name (seg : quals) rest
+      TVar v -> Some (join-strings-with "." (reverse (v : quals)), rest)
+      other -> None
+    other -> None
+
+  parse-tactic-lemma-items :: List LToken -> List String -> Option (List String)
+  parse-tactic-lemma-items toks acc = case toks of
+    [] -> Some (reverse acc)
+    t : rest ->
+      let (rev, after-arrow) = if is-punct-t (lt-token t) "<-" then (True, rest) else (False, toks) in
+      (case after-arrow of
+        h : more ->
+          let parsed = (case lt-token h of
+            TVar v -> Some (v, more)
+            TCon seg -> parse-lemma-qual-name [seg] more
+            other -> None) in
+          (case parsed of
+            Some (full, tail) ->
+              let item = if rev then "<-" <> full else full in
+              (case tail of
+                [] -> Some (reverse (item : acc))
+                comma : next | is-punct-t (lt-token comma) "," ->
+                  (case next of
+                    [] -> None
+                    _ : _ -> parse-tactic-lemma-items next (item : acc))
+                other -> None)
+            None -> None)
+        [] -> None)
+
+  parse-tactic-lemma-list :: String -> List LToken -> Option (List String)
+  parse-tactic-lemma-list tactic group = case strip-bracket-tokens group of
+    None -> None
+    Some inner -> case parse-tactic-lemma-items inner [] of
+      None -> None
+      Some items -> if tactic == "rw" && list-length items == 0 then None else Some items
 
   join-strings-with :: String -> List String -> String
   join-strings-with sep items = case items of
@@ -3504,6 +3748,7 @@ module Cinch.Parse where
       TVar "by" -> case lt-token next of
         TVar _ -> True
         TCon _ -> True
+        TWord "rewrite" -> True
         TPunct "{" -> not (lt-virtual next)
         other -> False
       other -> False
@@ -3556,9 +3801,50 @@ module Cinch.Parse where
       other -> PBad
     other -> PBad
 
-  parse-by-step :: List LToken -> Ps ByTacticStep
-  parse-by-step toks = case toks of
+  apply-by-args :: Span -> Expr -> List Expr -> Expr
+  apply-by-args sp fn args = case args of
+    [] -> fn
+    a : rest -> apply-by-args sp (EApp sp fn a) rest
+
+  parse-by-lemma-items :: List LToken -> Bytes -> List (String, Fix) -> List Expr -> Ps (List Expr)
+  parse-by-lemma-items toks src fix acc = case toks of
+    t : rest | is-punct-t (lt-token t) "]" -> POk (reverse acc) rest
+    t : rest ->
+      let item-sp = sp-of t in
+      let (is-rev, after-arrow) = if is-punct-t (lt-token t) "<-" then (True, rest) else (False, toks) in
+      case parse-expr after-arrow src fix of
+        POk item after-item ->
+          let wrapped = if is-rev then EApp item-sp (EVar item-sp "Proof.rev") item else item in
+          (case after-item of
+            sep : more | is-punct-t (lt-token sep) "," -> parse-by-lemma-items more src fix (wrapped : acc)
+            close : more | is-punct-t (lt-token close) "]" -> POk (reverse (wrapped : acc)) more
+            other -> PBad)
+        PBad -> PBad
+    [] -> PBad
+
+  parse-by-lemma-list :: List LToken -> Bytes -> List (String, Fix) -> Ps (List Expr)
+  parse-by-lemma-list toks src fix = case toks of
+    open : rest | is-punct-t (lt-token open) "[" -> parse-by-lemma-items rest src fix []
+    other -> PBad
+
+  parse-by-rewrite-step :: String -> Span -> List LToken -> Bytes -> List (String, Fix) -> Ps ByTacticStep
+  parse-by-rewrite-step mode sp rest src fix = case parse-by-lemma-list rest src fix of
+    POk lemmas after -> case after of
+      kw : more | is-word-t (lt-token kw) "then" || (case lt-token kw of TOp op -> op == "|>"; _ -> False) ->
+        case parse-by-tactic-body (sp-of kw) False more src fix of
+          POk cont after-cont ->
+            let head = EApp sp (EApp sp (EVar sp "Proof.rewriteIn") (ELitStr sp mode)) cont in
+            POk (ByTerm (apply-by-args sp head lemmas)) after-cont
+          PBad -> PBad
+      other ->
+        let head = EApp sp (EVar sp "Proof.simp") (ELitStr sp mode) in
+        POk (ByTerm (apply-by-args sp head lemmas)) after
+    PBad -> PBad
+
+  parse-by-step :: List LToken -> Bytes -> List (String, Fix) -> Ps ByTacticStep
+  parse-by-step toks src fix = case toks of
     t : rest -> let sp = sp-of t in case lt-token t of
+      TWord "rewrite" -> parse-by-rewrite-step "rewrite" sp rest src fix
       TVar name -> case parse-tactic-arg-groups rest [] of
         POk groups after ->
           if name == "todo" then (case groups of
@@ -3567,8 +3853,26 @@ module Cinch.Parse where
               TStr reason -> POk (ByTodo (bytes-to-string reason) sp) after
               other -> PBad)
             other -> PBad)
+          else if name == "simp" || name == "rw" then
+            let mode = if name == "simp" then "simp" else "rewrite" in
+            let continuation = case after of
+                  kw : _ -> is-word-t (lt-token kw) "then" || (case lt-token kw of TOp op -> op == "|>"; _ -> False)
+                  [] -> False in
+            if continuation then parse-by-rewrite-step mode sp rest src fix
+            else (case groups of
+              [] -> if name == "simp" then POk (ByBuiltIn "simp" sp False) after else PBad
+              [group] -> (case parse-tactic-lemma-list name group of
+                Some items ->
+                  let encoded = if name == "simp" && list-length items == 0 then "simp"
+                                else string-concat-all [name, "[", join-strings-with "," items, "]"] in
+                  POk (ByBuiltIn encoded sp False) after
+                None -> parse-by-rewrite-step mode sp rest src fix)
+              other -> PBad)
+          else if name == "split" then (case groups of
+            [] -> POk (ByBuiltIn "split" sp False) after
+            other -> PBad)
           else if is-builtin-tactic-name name && list-length groups == 0 then
-            POk (ByBuiltIn name sp) after
+            POk (ByBuiltIn name sp False) after
           else POk (ByMacro name groups sp) after
         PBad -> PBad
       TCon seg -> case parse-tactic-head-path [seg] rest of
@@ -3579,17 +3883,23 @@ module Cinch.Parse where
       other -> PBad
     [] -> PBad
 
-  parse-by-steps :: Bool -> List LToken -> List ByTacticStep -> Ps (List ByTacticStep)
-  parse-by-steps in-braces toks acc = case toks of
+  mark-step-alt :: ByTacticStep -> ByTacticStep
+  mark-step-alt step = case step of
+    ByBuiltIn name sp _ -> ByBuiltIn name sp True
+    other -> other
+
+  parse-by-steps :: Bool -> Bool -> List LToken -> Bytes -> List (String, Fix) -> List ByTacticStep -> Ps (List ByTacticStep)
+  parse-by-steps in-braces allow-alt toks src fix acc = case toks of
     t : rest | in-braces && is-punct-t (lt-token t) "}" && not (lt-virtual t) ->
       POk (reverse acc) rest
-    other -> case parse-by-step toks of
+    other -> case parse-by-step toks src fix of
       PBad -> PBad
       POk step after -> case after of
         sep : more ->
-          let is-alt = case lt-token sep of TOp op -> op == "<|>"; _ -> False in
+          let is-alt = (allow-alt || in-braces) && (case lt-token sep of TOp op -> op == "<|>"; _ -> False) in
           let is-semi = in-braces && is-punct-t (lt-token sep) ";" && not (lt-virtual sep) in
-          if is-alt || is-semi then parse-by-steps in-braces more (step : acc)
+          if is-alt then parse-by-steps in-braces allow-alt more src fix ((mark-step-alt step) : acc)
+          else if is-semi then parse-by-steps in-braces allow-alt more src fix (step : acc)
           else if in-braces then (case lt-token sep of
             TPunct "}" | not (lt-virtual sep) -> POk (reverse (step : acc)) more
             _ -> PBad)
@@ -3602,9 +3912,17 @@ module Cinch.Parse where
     [only] -> only
     first : rest -> first <> [mk-ltoken sp False (TPunct ",")] <> join-tactic-arg-tokens sp rest
 
+  tactic-plan-transforms :: List String -> Bool
+  tactic-plan-transforms names = case names of
+    [] -> False
+    name : rest ->
+      name == "simp" || string-starts-with "simp[" name
+        || string-starts-with "rw[" name || name == "split"
+        || tactic-plan-transforms rest
+
   make-proof-search-expr :: Span -> List String -> Expr
   make-proof-search-expr sp names =
-    EApp sp (EVar sp "Proof.search") (ELitStr sp (join-strings-with " " names))
+    EApp sp (EVar sp "Proof.search") (ELitStr sp (join-strings-with (if tactic-plan-transforms names then "; " else " ") names))
 
   make-proof-todo-expr :: Span -> String -> Expr
   make-proof-todo-expr sp reason =
@@ -3619,14 +3937,22 @@ module Cinch.Parse where
     [] -> case pending of
       [] -> reverse acc
       _ : _ -> reverse (make-proof-search-expr pending-sp (reverse pending) : acc)
-    (ByBuiltIn name sp) : rest ->
+    (ByBuiltIn name sp flush-alt) : rest ->
       let next-sp = case pending of [] -> sp; _ : _ -> pending-sp in
-      lower-by-steps by-sp rest (name : pending) next-sp acc
+      let next-pending = name : pending in
+      if flush-alt then
+        lower-by-steps by-sp rest [] by-sp (make-proof-search-expr next-sp (reverse next-pending) : acc)
+      else lower-by-steps by-sp rest next-pending next-sp acc
     (ByTodo reason sp) : rest ->
       let acc1 = case pending of
             [] -> acc
             _ : _ -> make-proof-search-expr pending-sp (reverse pending) : acc in
       lower-by-steps by-sp rest [] by-sp (make-proof-todo-expr sp reason : acc1)
+    (ByTerm term) : rest ->
+      let acc1 = case pending of
+            [] -> acc
+            _ : _ -> make-proof-search-expr pending-sp (reverse pending) : acc in
+      lower-by-steps by-sp rest [] by-sp (term : acc1)
     (ByMacro path groups sp) : rest ->
       let acc1 = case pending of
             [] -> acc
@@ -3643,21 +3969,25 @@ module Cinch.Parse where
       Some tail -> Some (make-proof-or-else-expr sp first tail)
       None -> Some first
 
-  parse-by-tactic :: List LToken -> Ps Expr
-  parse-by-tactic toks = if not (starts-by-tactic toks) then PBad else case toks of
-    by-tok : next : rest ->
-      let by-sp = sp-of by-tok in
+  parse-by-tactic-body :: Span -> Bool -> List LToken -> Bytes -> List (String, Fix) -> Ps Expr
+  parse-by-tactic-body by-sp allow-alt toks src fix = case toks of
+    next : rest ->
       let in-braces = is-punct-t (lt-token next) "{" && not (lt-virtual next) in
       let body-toks = if in-braces then rest else next : rest in
-      case parse-by-steps in-braces body-toks [] of
+      case parse-by-steps in-braces allow-alt body-toks src fix [] of
         POk steps after -> case fold-by-terms by-sp (lower-by-steps by-sp steps [] by-sp []) of
           Some expr -> POk expr after
           None -> PBad
         PBad -> PBad
+    [] -> PBad
+
+  parse-by-tactic :: List LToken -> Bytes -> List (String, Fix) -> Ps Expr
+  parse-by-tactic toks src fix = if not (starts-by-tactic toks) then PBad else case toks of
+    by-tok : rest -> parse-by-tactic-body (sp-of by-tok) True rest src fix
     other -> PBad
 
   parse-expr :: List LToken -> Bytes -> List (String, Fix) -> Ps Expr
-  parse-expr toks src fix = case parse-by-tactic toks of
+  parse-expr toks src fix = case parse-by-tactic toks src fix of
     POk e rest -> POk e rest
     PBad -> case parse-chain toks src 0 fix of
       POk e rest -> case rest of

@@ -599,6 +599,7 @@ fn tls12_fast_hardware_offload_parity_and_handoff() {
   import Data.Result
   import Data.String
   import Engine.Types
+  import Net.Http.Server
   import Net.Tls.Fast
   import Prim.Atomic
   import Text.Sha256
@@ -699,9 +700,9 @@ fn tls12_fast_hardware_offload_parity_and_handoff() {
                       let mlen = bytes-len msg in
                       let hdr-len = tls-fast-tls12-header-len (tls-fast-conn-tx-key fcli) in
                       let _cp = copy-bytes-to-dma msg 0 (wrapping-add-i64 rec-addr (u32-to-i64 hdr-len)) mlen in
-                      let wlen = tls-fast-conn-seal-in-place-tls12 fcli rec-addr (wrapping-i64-to-u32 (bytes-len-i64 msg)) 23 in
-                      -- Open on Fast server AND verify identical bytes
-                      let rec = tls-fast-conn-open-in-place-tls12 fsrv rec-addr wlen in
+                      let wlen = http-server-tls-seal-record fcli rec-addr (wrapping-i64-to-u32 (bytes-len-i64 msg)) 23 in
+                      -- Exercise public server adapters in both directions over TLS 1.2.
+                      let rec = http-server-tls-open-record fsrv rec-addr wlen in
                       let got = bytes-new (u32-to-nat (tls-fast-record-len rec)) in
                       let _cg = copy-dma-to-bytes (tls-fast-record-addr rec) got 0 (u32-to-nat (tls-fast-record-len rec)) in
                       let ok = ver-ok && fver-ok && tls-fast-record-ok rec && bytes-eq got msg in

@@ -1,0 +1,18 @@
+-- | Facade module for Kafka Streams.
+module Kafka.Streams where
+
+  import Kafka.Streams.Types
+  import Kafka.Streams.State.Store
+  import Kafka.Streams.Topology
+  import Kafka.Streams.DSL
+  import Kafka.Streams.Driver
+  import Kafka.Streams.Runtime
+  import Kafka.Streams.Assignor
+
+  export module Kafka.Streams.Types
+  export module Kafka.Streams.State.Store
+  export module Kafka.Streams.Topology
+  export module Kafka.Streams.DSL
+  export module Kafka.Streams.Driver
+  export module Kafka.Streams.Runtime
+  export module Kafka.Streams.Assignor
