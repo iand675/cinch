@@ -13588,6 +13588,11 @@ module Cinch.Infer where
       || string-starts-with "i.Prim$2eWide$2e" name || string-starts-with "i.Data$2eWide$2e" name
       || string-starts-with "Prim.Machine." name || string-starts-with "Data.Machine." name
       || string-starts-with "Prim.Wide." name || string-starts-with "Data.Wide." name
+      || string-starts-with "i.Algebra$2eArithmetic$2e" name || string-starts-with "Algebra.Arithmetic." name
+      || string-starts-with "i.Algebra$2eBits$2e" name || string-starts-with "Algebra.Bits." name
+      || string-starts-with "i.Data$2eCompare$2e" name || string-starts-with "Data.Compare." name
+      || string-starts-with "i.Relation$2eEq$2e" name || string-starts-with "Relation.Eq." name
+      || string-starts-with "i.Relation$2eOrd$2e" name || string-starts-with "Relation.Ord." name
       || ends-with-text name ".lt-i64" || ends-with-text name ".le-i64"
       || ends-with-text name ".nat-to-int" || ends-with-text name ".int-to-nat"
       || ends-with-text name ".nat-sub" || ends-with-text name ".nat-cmp"
