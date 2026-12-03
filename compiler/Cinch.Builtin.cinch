@@ -532,16 +532,16 @@ module Cinch.Builtin where
 
   -- | Recognize the sealed carrier at its minimum ABI; runtime capability admission remains separate.
   mvar-type-name :: String -> Bool
-  mvar-type-name name = runtime-abi-int >= 10 && (name == "MVarCell" || name == "RwLockCell")
+  mvar-type-name name = runtime-abi-int >= 10 && (name == "MVarCell" || name == "RwLockCell" || name == "ChannelCell")
 
   cell-type-name :: String -> Bool
   cell-type-name name = (runtime-abi-int >= 9 && name == "TVar")
     || mvar-type-name name
   cell-effect-name :: String -> Bool
   cell-effect-name name = (runtime-abi-int >= 9 && name == "STM")
-    || (runtime-abi-int >= 10 && name == "MVar")
+    || (runtime-abi-int >= 10 && (name == "MVar" || name == "Channel"))
 
-  -- | Pair each checked MVar/RwLock/Atomic opcode with its complete canonical effectful scheme.
+  -- | Pair each checked MVar/RwLock/Atomic/Channel/Select opcode with its complete canonical effectful scheme.
   mvar-plan :: String -> Option (Nat, String)
   mvar-plan symbol = if runtime-abi-int < 10 then None else
     case symbol of
@@ -576,26 +576,47 @@ module Cinch.Builtin where
     "cinch.runtime.atomicFetchXor" -> Some (28, "AtomicCell -> I64 -> I64 ->{MVar} I64")
     "cinch.runtime.atomicCas" -> Some (29, "AtomicCell -> I64 -> I64 -> I64 -> I64 ->{MVar} Bool")
     "cinch.runtime.atomicFence" -> Some (30, "I64 ->{MVar} Unit")
+    "cinch.runtime.channelNew" -> Some (31, "forall a. I64 ->{Channel} ChannelCell a")
+    "cinch.runtime.channelClose" -> Some (32, "forall a. ChannelCell a ->{Channel} Unit")
+    "cinch.runtime.channelLen" -> Some (33, "forall a. ChannelCell a ->{Channel} I64")
+    "cinch.runtime.channelIsClosed" -> Some (34, "forall a. ChannelCell a ->{Channel} Bool")
+    "cinch.runtime.channelSend" -> Some (35, "forall a. ChannelCell a -> a %1 ->{Channel, Diverge} Option a")
+    "cinch.runtime.channelRecv" -> Some (36, "forall a. ChannelCell a ->{Channel, Diverge} Option a")
+    "cinch.runtime.selectAddRecv" -> Some (37, "forall a. SelectCell -> ChannelCell a ->{Channel} I64")
+    "cinch.runtime.selectAddSend" -> Some (38, "forall a. SelectCell -> ChannelCell a -> a %1 ->{Channel} I64")
+    "cinch.runtime.selectTakeRecv" -> Some (39, "forall a. SelectCell -> I64 -> ChannelCell a ->{Channel} Option a")
+    "cinch.runtime.selectTakeSend" -> Some (40, "forall a. SelectCell -> I64 -> ChannelCell a ->{Channel} Option a")
+    "cinch.runtime.selectTakeSendMust" -> Some (41, "forall a. SelectCell -> I64 -> ChannelCell a ->{Channel} a")
+    "cinch.runtime.selectNew" -> Some (42, "Unit ->{Channel} SelectCell")
+    "cinch.runtime.selectWait" -> Some (43, "SelectCell -> I64 -> I64 ->{Channel, Diverge} I64")
+    "cinch.runtime.selectTryWait" -> Some (44, "SelectCell ->{Channel} I64")
     _ -> None
 
   -- | Count value arguments without changing the ownership of captured partial arguments.
   mvar-arity :: Nat -> Nat
   mvar-arity operation =
     if operation == 29 then 5
-    else if operation >= 22 && operation <= 28 then 3
+    else if (operation >= 22 && operation <= 28)
+      || (operation >= 38 && operation <= 41)
+      || operation == 43 then 3
     else if operation == 3 || operation == 5 || operation == 7 || operation == 11 || operation == 13
-      || operation == 16 || operation == 17 || operation == 19 || operation == 21 then 2
+      || operation == 16 || operation == 17 || operation == 19 || operation == 21
+      || operation == 35 || operation == 37 then 2
     else 1
 
   -- | Identify the value reference transferred to the runtime on every outcome.
   mvar-consumes :: Nat -> Nat -> Bool
   mvar-consumes operation index =
-    if operation >= 20 then False
+    if operation == 35 then index == 1
+    else if operation == 38 then index == 2
+    else if operation >= 20 then False
     else ((operation == 0 || operation == 14) && index == 0) || (mvar-arity operation == 2 && index == 1)
 
   -- | Distinguish status-bearing optional payloads from Bool, Unit and direct results.
   mvar-optional :: Nat -> Bool
-  mvar-optional operation = operation == 6 || operation == 8 || operation == 10 || operation == 12 || operation == 13 || operation == 18
+  mvar-optional operation =
+    operation == 6 || operation == 8 || operation == 10 || operation == 12 || operation == 13 || operation == 18
+      || operation == 35 || operation == 36 || operation == 39 || operation == 40
 
   -- Array, Tensor and Columnar are primitive starting with ABI 6.
   array-type-name :: String -> Bool

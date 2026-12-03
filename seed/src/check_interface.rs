@@ -405,7 +405,7 @@ impl Checker {
                 else if parts.as_slice() == ["->"] { "(->)".to_string() }
                 else if parts.as_slice() == ["Io"] { "Io".to_string() }
                 else if parts.len() == 1 && (Scalar::parse(&name).is_some()
-                    || matches!(name.as_str(), "Int" | "Nat" | "Bool" | "Unit" | "Bytes" | "Sym" | "Array" | "Tensor" | "Columnar" | "TVar" | "MVarCell" | "AtomicCell" | "RwLockCell" | "Later")) { name }
+                    || matches!(name.as_str(), "Int" | "Nat" | "Bool" | "Unit" | "Bytes" | "Sym" | "Array" | "Tensor" | "Columnar" | "TVar" | "MVarCell" | "AtomicCell" | "RwLockCell" | "ChannelCell" | "SelectCell" | "Later")) { name }
                 else {
                     let info = self.lookup_type(&parts).ok()?;
                     // Scope and Task are owned kernel type constructors,
@@ -483,9 +483,9 @@ impl Checker {
         })
     }
 
-    /// Find kernel MVar and STM effects in checked types, including latent callback rows.
+    /// Find kernel MVar, Channel, and STM effects in checked types, including latent callback rows.
     fn interface_type_mentions_cell_effect(ty: &Ty) -> bool {
-        let row = |effects: &EffRow| effects.labels.iter().any(|label| matches!(label.head.as_str(), "MVar" | "STM"));
+        let row = |effects: &EffRow| effects.labels.iter().any(|label| matches!(label.head.as_str(), "MVar" | "Channel" | "STM"));
         match ty {
             Ty::Fun(domain, _, effects, result)
             | Ty::Pi { dom: domain, eff: effects, cod: result, .. } =>
@@ -503,23 +503,23 @@ impl Checker {
             Ty::Forall(scheme) => Self::interface_type_mentions_cell_effect(&scheme.ty),
             Ty::Qual(ctx, body) => ctx.iter().any(|(_, c)| c.args.iter().any(Self::interface_type_mentions_cell_effect))
                 || Self::interface_type_mentions_cell_effect(body),
-            Ty::Handler { label, input, output, eff, .. } => matches!(label.head.as_str(), "MVar" | "STM")
+            Ty::Handler { label, input, output, eff, .. } => matches!(label.head.as_str(), "MVar" | "Channel" | "STM")
                 || row(eff) || Self::interface_type_mentions_cell_effect(input)
                 || Self::interface_type_mentions_cell_effect(output),
             _ => false,
         }
     }
 
-    /// Serialize MVar and STM only after the complete closed row agrees with checked semantic identities.
+    /// Serialize MVar, Channel, and STM only after the complete closed row agrees with checked semantic identities.
     ///
     /// Source-owned effects keep their qualified heads. Existing unsupported open rows and
     /// unpaired source-only rendering receive no new authority from this checked path.
     fn resolved_checked_kernel_effect_row(
         &self, source: &ast::EffectRow, checked: &EffRow, scheme: &Scheme, vars: &[String],
     ) -> Option<String> {
-        let checked_cell_effect = checked.labels.iter().any(|label| matches!(label.head.as_str(), "MVar" | "STM"));
+        let checked_cell_effect = checked.labels.iter().any(|label| matches!(label.head.as_str(), "MVar" | "Channel" | "STM"));
         let source_cell_effect = source.labels.iter().any(|(path, _)|
-            matches!(self.effect_head(path, false).ok().as_deref(), Some("MVar" | "STM")));
+            matches!(self.effect_head(path, false).ok().as_deref(), Some("MVar" | "Channel" | "STM")));
         // A class projection may pass its own universally quantified row
         // through a continuation. Both the binder and its occurrence must
         // agree with the defining checked scheme.
@@ -552,7 +552,7 @@ impl Checker {
                 [region] => Some(region.text.clone()),
                 _ => return None,
             };
-            if matches!(head.as_str(), "MVar" | "STM") {
+            if matches!(head.as_str(), "MVar" | "Channel" | "STM") {
                 if argument.is_some() { return None }
             } else {
                 other.labels.push((path.clone(), arguments.clone()));
@@ -644,7 +644,7 @@ impl Checker {
                         declared_heads.push(head);
                         labels.push(format!("{name} {}", region.text));
                     }
-                    ("Diverge" | "Blocking" | "MVar" | "STM", []) => {
+                    ("Diverge" | "Blocking" | "MVar" | "Channel" | "STM", []) => {
                         declared_heads.push(head);
                         labels.push((*name).to_string());
                     }
@@ -652,7 +652,7 @@ impl Checker {
                 }
             }
         }
-        if !has_user_effect {
+        if !has_user_effect && tail_str.is_none() {
             return None;
         }
         declared_heads.sort();
@@ -956,8 +956,8 @@ impl Checker {
                 .collect::<Option<Vec<_>>>()?.join(", "))),
             // Adt carries the checked defining identity here. Registration reserves this
             // kernel head; a qualified source nominal never acquires its bare identity.
-            Ty::Adt(name, arguments) if name == "AtomicCell" && arguments.is_empty() => Some("AtomicCell".into()),
-            Ty::Adt(name, arguments) if matches!(name.as_str(), "TVar" | "MVarCell" | "RwLockCell" | crate::known::LIST | crate::known::OPTION) =>
+            Ty::Adt(name, arguments) if matches!(name.as_str(), "AtomicCell" | "SelectCell") && arguments.is_empty() => Some(name.to_string()),
+            Ty::Adt(name, arguments) if matches!(name.as_str(), "TVar" | "MVarCell" | "RwLockCell" | "ChannelCell" | crate::known::LIST | crate::known::OPTION) =>
                 match arguments.as_slice() {
                     [element] => Some(format!("({name} {})", self.interface_usage_field(element, parameters)?)),
                     _ => None,

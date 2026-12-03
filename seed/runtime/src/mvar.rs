@@ -18,7 +18,7 @@ use std::collections::VecDeque;
 use std::sync::{Arc, Mutex, MutexGuard};
 
 #[cfg(not(target_family = "wasm"))]
-mod fair_lock {
+pub(crate) mod fair_lock {
     use crate::park;
     use std::cell::UnsafeCell;
     use std::collections::VecDeque;
@@ -39,7 +39,7 @@ mod fair_lock {
     /// Strict FIFO fair mutex with direct ownership handoff (zero barging).
     /// Contending callers enqueue in arrival order and park through `crate::park`
     /// so fibers yield cooperatively to the scheduler rather than stalling an OS thread.
-    pub(super) struct FairMutex<T> {
+    pub(crate) struct FairMutex<T> {
         inner: Mutex<Inner>,
         data: UnsafeCell<T>,
     }
@@ -49,12 +49,12 @@ mod fair_lock {
     unsafe impl<T: Send> Send for FairMutex<T> {}
     unsafe impl<T: Send> Sync for FairMutex<T> {}
 
-    pub(super) struct FairMutexGuard<'a, T> {
+    pub(crate) struct FairMutexGuard<'a, T> {
         mutex: &'a FairMutex<T>,
     }
 
     impl<T> FairMutex<T> {
-        pub(super) fn new(value: T) -> Self {
+        pub(crate) fn new(value: T) -> Self {
             Self {
                 inner: Mutex::new(Inner {
                     locked: false,
@@ -64,7 +64,7 @@ mod fair_lock {
             }
         }
 
-        pub(super) fn lock(&self) -> FairMutexGuard<'_, T> {
+        pub(crate) fn lock(&self) -> FairMutexGuard<'_, T> {
             let waiter = {
                 let mut g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
                 if !g.locked && g.queue.is_empty() {
@@ -119,17 +119,17 @@ mod fair_lock {
 }
 
 #[cfg(target_family = "wasm")]
-mod fair_lock {
+pub(crate) mod fair_lock {
     use std::sync::{Mutex, MutexGuard};
 
-    pub(super) struct FairMutex<T>(Mutex<T>);
+    pub(crate) struct FairMutex<T>(Mutex<T>);
 
     impl<T> FairMutex<T> {
-        pub(super) fn new(value: T) -> Self {
+        pub(crate) fn new(value: T) -> Self {
             Self(Mutex::new(value))
         }
 
-        pub(super) fn lock(&self) -> MutexGuard<'_, T> {
+        pub(crate) fn lock(&self) -> MutexGuard<'_, T> {
             self.0.lock().unwrap_or_else(|e| e.into_inner())
         }
     }

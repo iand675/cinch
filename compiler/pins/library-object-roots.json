@@ -35,9 +35,73 @@
     {
       "classes": "T",
       "symbol": "Data.Result.SeqResult"
+    },
+    {
+      "classes": "",
+      "symbol": "Effect.Sequencing.SeqDirect"
     }
   ],
   "methods": [
+    {
+      "class": "Effect.Sequencing.DirectSequencing",
+      "own": "O",
+      "slot": 0
+    },
+    {
+      "class": "Effect.Sequencing.DirectSequencing",
+      "own": "R",
+      "slot": 0
+    },
+    {
+      "class": "Effect.Sequencing.DirectSequencing",
+      "own": "T",
+      "slot": 0
+    },
+    {
+      "class": "Effect.Sequencing.DirectSequencing",
+      "own": "OO",
+      "slot": 1
+    },
+    {
+      "class": "Effect.Sequencing.DirectSequencing",
+      "own": "OR",
+      "slot": 1
+    },
+    {
+      "class": "Effect.Sequencing.DirectSequencing",
+      "own": "OT",
+      "slot": 1
+    },
+    {
+      "class": "Effect.Sequencing.DirectSequencing",
+      "own": "RO",
+      "slot": 1
+    },
+    {
+      "class": "Effect.Sequencing.DirectSequencing",
+      "own": "RR",
+      "slot": 1
+    },
+    {
+      "class": "Effect.Sequencing.DirectSequencing",
+      "own": "RT",
+      "slot": 1
+    },
+    {
+      "class": "Effect.Sequencing.DirectSequencing",
+      "own": "TO",
+      "slot": 1
+    },
+    {
+      "class": "Effect.Sequencing.DirectSequencing",
+      "own": "TR",
+      "slot": 1
+    },
+    {
+      "class": "Effect.Sequencing.DirectSequencing",
+      "own": "TT",
+      "slot": 1
+    },
     {
       "class": "Effect.Sequencing.OptionSequencing",
       "own": "O",
@@ -162,316 +226,56 @@
   "schema": 1,
   "units": [
     {
-      "classes": "",
-      "symbol": "Data.Bytes.bytes-compare"
+      "classes": "R",
+      "symbol": "Algebra.Bits.&"
     },
     {
-      "classes": "",
-      "symbol": "Data.Bytes.bytes-get"
+      "classes": "R",
+      "symbol": "Algebra.Bits.<<"
     },
     {
-      "classes": "",
-      "symbol": "Data.Bytes.bytes-new"
+      "classes": "R",
+      "symbol": "Algebra.Bits.>>"
     },
     {
-      "classes": "",
-      "symbol": "Data.Bytes.bytes-set"
+      "classes": "R",
+      "symbol": "Algebra.Bits.^"
     },
     {
-      "classes": "",
-      "symbol": "Data.Bytes.sha256-bytes"
-    },
-    {
-      "classes": "",
-      "symbol": "Data.Char.eq-char"
-    },
-    {
-      "classes": "",
-      "symbol": "Data.Int.int-add"
-    },
-    {
-      "classes": "",
-      "symbol": "Data.Int.int-from-i64"
-    },
-    {
-      "classes": "",
-      "symbol": "Data.Int.int-neg"
-    },
-    {
-      "classes": "",
-      "symbol": "Data.Int.int-sub"
-    },
-    {
-      "classes": "",
-      "symbol": "Data.Machine.checked-div-u64"
-    },
-    {
-      "classes": "",
-      "symbol": "Data.Machine.checked-rem-u64"
-    },
-    {
-      "classes": "",
-      "symbol": "Data.Machine.is-infinite-f64"
-    },
-    {
-      "classes": "",
-      "symbol": "Data.Machine.is-na-nf64"
-    },
-    {
-      "classes": "",
-      "symbol": "Data.Nat.Sub_Nat.-"
-    },
-    {
-      "classes": "",
-      "symbol": "Data.Nat.nat-cmp"
-    },
-    {
-      "classes": "",
-      "symbol": "Data.Nat.nat-div"
-    },
-    {
-      "classes": "",
-      "symbol": "Data.Nat.nat-from-int"
-    },
-    {
-      "classes": "",
-      "symbol": "Data.Nat.nat-rem"
-    },
-    {
-      "classes": "",
-      "symbol": "Data.Nat.nat-to-i64"
-    },
-    {
-      "classes": "",
-      "symbol": "Data.Nat.nat-to-int"
+      "classes": "R",
+      "symbol": "Algebra.Bits.|"
     },
     {
       "classes": "O",
       "symbol": "Algebra.Semigroup.stimes"
     },
     {
-      "classes": "O",
-      "symbol": "Category.Applicative.unless"
-    },
-    {
-      "classes": "O",
-      "symbol": "Category.Applicative.when"
-    },
-    {
-      "classes": "O",
-      "symbol": "Data.Enum.enum-from-then-to"
-    },
-    {
-      "classes": "O",
-      "symbol": "Data.Enum.enum-from-to"
-    },
-    {
-      "classes": "O",
-      "symbol": "Data.HashMap.hash-map-delete-nat"
-    },
-    {
-      "classes": "O",
-      "symbol": "Data.HashMap.hash-map-delete-str"
-    },
-    {
-      "classes": "O",
-      "symbol": "Data.HashMap.hash-map-insert-nat"
-    },
-    {
-      "classes": "O",
-      "symbol": "Data.HashMap.hash-map-insert-str"
-    },
-    {
-      "classes": "O",
-      "symbol": "Data.HashMap.hash-map-lookup-nat"
-    },
-    {
-      "classes": "O",
-      "symbol": "Data.HashMap.hash-map-lookup-str"
-    },
-    {
-      "classes": "O",
-      "symbol": "Data.List.:"
-    },
-    {
-      "classes": "O",
-      "symbol": "Data.List.head"
-    },
-    {
-      "classes": "O",
-      "symbol": "Data.List.is-empty"
-    },
-    {
-      "classes": "O",
-      "symbol": "Data.List.nth"
-    },
-    {
-      "classes": "O",
-      "symbol": "Data.List.sort-by"
-    },
-    {
-      "classes": "O",
-      "symbol": "Data.List.tail"
-    },
-    {
-      "classes": "O",
-      "symbol": "Data.NonEmpty.non-empty"
-    },
-    {
-      "classes": "O",
-      "symbol": "Data.Option.is-none"
-    },
-    {
-      "classes": "O",
-      "symbol": "Data.Option.is-some"
-    },
-    {
-      "classes": "O",
-      "symbol": "Effect.Concurrent.MVar.mvar-new"
-    },
-    {
-      "classes": "O",
-      "symbol": "Effect.Concurrent.MVar.mvar-put"
-    },
-    {
-      "classes": "O",
-      "symbol": "Effect.Concurrent.MVar.mvar-take"
-    },
-    {
-      "classes": "O",
-      "symbol": "Effect.Stm.atomically"
-    },
-    {
-      "classes": "O",
-      "symbol": "Effect.Stm.tvar-modify"
-    },
-    {
-      "classes": "O",
-      "symbol": "Effect.Stm.tvar-new"
-    },
-    {
-      "classes": "O",
-      "symbol": "Effect.Stm.tvar-new-io"
-    },
-    {
-      "classes": "O",
-      "symbol": "Effect.Stm.tvar-read"
-    },
-    {
-      "classes": "O",
-      "symbol": "Effect.Stm.tvar-read-io"
-    },
-    {
-      "classes": "O",
-      "symbol": "Effect.Stm.tvar-write"
-    },
-    {
-      "classes": "O",
-      "symbol": "Function.Combinators.identity"
-    },
-    {
-      "classes": "OO",
-      "symbol": "Category.Foldable.all"
-    },
-    {
-      "classes": "OO",
-      "symbol": "Category.Foldable.concat"
-    },
-    {
-      "classes": "OO",
-      "symbol": "Data.HashMap.hash-map-empty"
-    },
-    {
-      "classes": "OO",
-      "symbol": "Data.HashMap.hash-map-insert"
-    },
-    {
-      "classes": "OO",
-      "symbol": "Data.HashMap.hash-map-lookup"
-    },
-    {
-      "classes": "OO",
-      "symbol": "Data.HashMap.hash-map-to-list"
-    },
-    {
-      "classes": "OO",
-      "symbol": "Data.List.foldr"
-    },
-    {
-      "classes": "OO",
-      "symbol": "Data.List.map"
-    },
-    {
-      "classes": "OO",
-      "symbol": "Data.Producer.prod-take"
-    },
-    {
-      "classes": "OO",
-      "symbol": "Data.Result.option-to-result"
-    },
-    {
-      "classes": "OO",
-      "symbol": "Relation.Ord.comparing"
-    },
-    {
-      "classes": "OOO",
-      "symbol": "Data.List.zip-with"
-    },
-    {
-      "classes": "OOO",
-      "symbol": "Data.Producer.prod-fold"
-    },
-    {
-      "classes": "OOR",
-      "symbol": "Data.Producer.prod-fold"
-    },
-    {
-      "classes": "OOT",
-      "symbol": "Category.Traversable.sequence-a"
-    },
-    {
-      "classes": "OOT",
-      "symbol": "Data.Result.map-err"
-    },
-    {
-      "classes": "OOTT",
-      "symbol": "Category.Traversable.for"
-    },
-    {
-      "classes": "OOTT",
-      "symbol": "Category.Traversable.for-m"
-    },
-    {
-      "classes": "OOTT",
-      "symbol": "Category.Traversable.map-m"
-    },
-    {
-      "classes": "OR",
-      "symbol": "Category.Foldable.all"
-    },
-    {
-      "classes": "OR",
-      "symbol": "Data.HashMap.hash-map-empty"
-    },
-    {
-      "classes": "OR",
-      "symbol": "Data.HashMap.hash-map-insert"
-    },
-    {
-      "classes": "OR",
-      "symbol": "Data.HashMap.hash-map-lookup"
-    },
-    {
-      "classes": "OR",
-      "symbol": "Data.List.foldr"
+      "classes": "OTT",
+      "symbol": "Category.Applicative.ap"
     },
     {
       "classes": "OT",
       "symbol": "Category.Applicative.replicate-m"
     },
     {
+      "classes": "O",
+      "symbol": "Category.Applicative.unless"
+    },
+    {
       "classes": "OT",
       "symbol": "Category.Applicative.void"
+    },
+    {
+      "classes": "O",
+      "symbol": "Category.Applicative.when"
+    },
+    {
+      "classes": "OO",
+      "symbol": "Category.Foldable.all"
+    },
+    {
+      "classes": "OR",
+      "symbol": "Category.Foldable.all"
     },
     {
       "classes": "OT",
@@ -480,6 +284,10 @@
     {
       "classes": "OT",
       "symbol": "Category.Foldable.any"
+    },
+    {
+      "classes": "OO",
+      "symbol": "Category.Foldable.concat"
     },
     {
       "classes": "OT",
@@ -492,6 +300,10 @@
     {
       "classes": "OT",
       "symbol": "Category.Foldable.fold-left1"
+    },
+    {
+      "classes": "OTO",
+      "symbol": "Category.Foldable.fold-map"
     },
     {
       "classes": "OT",
@@ -526,82 +338,6 @@
       "symbol": "Category.Foldable.sum"
     },
     {
-      "classes": "OT",
-      "symbol": "Data.HashMap.hash-map-delete"
-    },
-    {
-      "classes": "OT",
-      "symbol": "Data.HashMap.hash-map-empty"
-    },
-    {
-      "classes": "OT",
-      "symbol": "Data.HashMap.hash-map-from-pairs"
-    },
-    {
-      "classes": "OT",
-      "symbol": "Data.HashMap.hash-map-insert"
-    },
-    {
-      "classes": "OT",
-      "symbol": "Data.HashMap.hash-map-is-empty"
-    },
-    {
-      "classes": "OT",
-      "symbol": "Data.HashMap.hash-map-lookup"
-    },
-    {
-      "classes": "OT",
-      "symbol": "Data.HashMap.hash-map-size"
-    },
-    {
-      "classes": "OT",
-      "symbol": "Data.List.map"
-    },
-    {
-      "classes": "OT",
-      "symbol": "Data.Map.map-insert"
-    },
-    {
-      "classes": "OT",
-      "symbol": "Data.Map.map-lookup"
-    },
-    {
-      "classes": "OT",
-      "symbol": "Data.Option.map-option"
-    },
-    {
-      "classes": "OT",
-      "symbol": "Data.Result.from-result"
-    },
-    {
-      "classes": "OT",
-      "symbol": "Data.Result.is-err"
-    },
-    {
-      "classes": "OT",
-      "symbol": "Data.Result.result-to-option"
-    },
-    {
-      "classes": "OT",
-      "symbol": "Relation.Ord.comparing"
-    },
-    {
-      "classes": "OTO",
-      "symbol": "Category.Foldable.fold-map"
-    },
-    {
-      "classes": "OTR",
-      "symbol": "Function.Combinators.on"
-    },
-    {
-      "classes": "OTT",
-      "symbol": "Category.Applicative.ap"
-    },
-    {
-      "classes": "OTT",
-      "symbol": "Function.Combinators.on"
-    },
-    {
       "classes": "OTTT",
       "symbol": "Category.Monad.<=<"
     },
@@ -610,200 +346,336 @@
       "symbol": "Category.Monad.>=>"
     },
     {
-      "classes": "R",
-      "symbol": "Algebra.Bits.&"
+      "classes": "OOTT",
+      "symbol": "Category.Traversable.for"
     },
     {
-      "classes": "R",
-      "symbol": "Algebra.Bits.<<"
+      "classes": "OOTT",
+      "symbol": "Category.Traversable.for-m"
     },
     {
-      "classes": "R",
-      "symbol": "Algebra.Bits.>>"
+      "classes": "OOTT",
+      "symbol": "Category.Traversable.map-m"
     },
     {
-      "classes": "R",
-      "symbol": "Algebra.Bits.^"
-    },
-    {
-      "classes": "R",
-      "symbol": "Algebra.Bits.|"
+      "classes": "OOT",
+      "symbol": "Category.Traversable.sequence-a"
     },
     {
       "classes": "R",
       "symbol": "Data.Bool.bool"
     },
     {
-      "classes": "R",
-      "symbol": "Data.Enum.enum-from-then-to"
+      "classes": "T",
+      "symbol": "Data.Bool.bool"
     },
     {
-      "classes": "R",
-      "symbol": "Data.Enum.enum-from-to"
+      "classes": "",
+      "symbol": "Data.Bytes.bytes-compare"
     },
     {
-      "classes": "R",
-      "symbol": "Data.HashMap.hash-map-delete-nat"
+      "classes": "",
+      "symbol": "Data.Bytes.bytes-get"
     },
     {
-      "classes": "R",
-      "symbol": "Data.HashMap.hash-map-delete-str"
+      "classes": "",
+      "symbol": "Data.Bytes.bytes-new"
     },
     {
-      "classes": "R",
-      "symbol": "Data.HashMap.hash-map-insert-nat"
+      "classes": "",
+      "symbol": "Data.Bytes.bytes-set"
     },
     {
-      "classes": "R",
-      "symbol": "Data.HashMap.hash-map-insert-str"
+      "classes": "",
+      "symbol": "Data.Bytes.sha256-bytes"
     },
     {
-      "classes": "R",
-      "symbol": "Data.HashMap.hash-map-lookup-nat"
-    },
-    {
-      "classes": "R",
-      "symbol": "Data.HashMap.hash-map-lookup-str"
-    },
-    {
-      "classes": "R",
-      "symbol": "Data.Identity.run-identity"
-    },
-    {
-      "classes": "R",
-      "symbol": "Data.List.:"
-    },
-    {
-      "classes": "R",
-      "symbol": "Data.List.is-empty"
-    },
-    {
-      "classes": "R",
-      "symbol": "Data.List.length"
-    },
-    {
-      "classes": "R",
-      "symbol": "Data.List.list-length"
-    },
-    {
-      "classes": "R",
-      "symbol": "Data.List.replicate"
-    },
-    {
-      "classes": "R",
-      "symbol": "Data.Option.is-none"
-    },
-    {
-      "classes": "R",
-      "symbol": "Data.Option.is-some"
-    },
-    {
-      "classes": "R",
-      "symbol": "Effect.Stm.atomically"
-    },
-    {
-      "classes": "R",
-      "symbol": "Effect.Stm.atomically-or-cancel"
-    },
-    {
-      "classes": "R",
-      "symbol": "Effect.Stm.stm-pure"
-    },
-    {
-      "classes": "R",
-      "symbol": "Effect.Stm.tvar-new-io"
-    },
-    {
-      "classes": "R",
-      "symbol": "Effect.Stm.tvar-read"
-    },
-    {
-      "classes": "R",
-      "symbol": "Effect.Stm.tvar-write"
-    },
-    {
-      "classes": "R",
-      "symbol": "Function.Combinators.identity"
-    },
-    {
-      "classes": "RO",
-      "symbol": "Effect.Stm.stm-then"
-    },
-    {
-      "classes": "RR",
-      "symbol": "Effect.Stm.stm-bind"
-    },
-    {
-      "classes": "RR",
-      "symbol": "Effect.Stm.stm-map"
-    },
-    {
-      "classes": "RR",
-      "symbol": "Function.Combinators.apply-to"
+      "classes": "",
+      "symbol": "Data.Char.eq-char"
     },
     {
       "classes": "RT",
       "symbol": "Data.Const.get-const"
     },
     {
-      "classes": "RT",
-      "symbol": "Data.HashMap.hash-map-empty"
+      "classes": "TR",
+      "symbol": "Data.Const.get-const"
     },
     {
-      "classes": "RT",
-      "symbol": "Data.HashMap.hash-map-insert"
+      "classes": "TT",
+      "symbol": "Data.Const.get-const"
     },
     {
-      "classes": "RT",
-      "symbol": "Data.HashMap.hash-map-lookup"
+      "classes": "O",
+      "symbol": "Data.Enum.enum-from-then-to"
     },
     {
-      "classes": "RT",
-      "symbol": "Data.List.map"
-    },
-    {
-      "classes": "RT",
-      "symbol": "Data.Result.from-result"
-    },
-    {
-      "classes": "T",
-      "symbol": "Data.Bool.bool"
+      "classes": "R",
+      "symbol": "Data.Enum.enum-from-then-to"
     },
     {
       "classes": "T",
       "symbol": "Data.Enum.enum-from-then-to"
     },
     {
+      "classes": "O",
+      "symbol": "Data.Enum.enum-from-to"
+    },
+    {
+      "classes": "R",
+      "symbol": "Data.Enum.enum-from-to"
+    },
+    {
       "classes": "T",
       "symbol": "Data.Enum.enum-from-to"
+    },
+    {
+      "classes": "OT",
+      "symbol": "Data.HashMap.hash-map-delete"
+    },
+    {
+      "classes": "TT",
+      "symbol": "Data.HashMap.hash-map-delete"
+    },
+    {
+      "classes": "O",
+      "symbol": "Data.HashMap.hash-map-delete-nat"
+    },
+    {
+      "classes": "R",
+      "symbol": "Data.HashMap.hash-map-delete-nat"
     },
     {
       "classes": "T",
       "symbol": "Data.HashMap.hash-map-delete-nat"
     },
     {
+      "classes": "O",
+      "symbol": "Data.HashMap.hash-map-delete-str"
+    },
+    {
+      "classes": "R",
+      "symbol": "Data.HashMap.hash-map-delete-str"
+    },
+    {
       "classes": "T",
       "symbol": "Data.HashMap.hash-map-delete-str"
+    },
+    {
+      "classes": "OO",
+      "symbol": "Data.HashMap.hash-map-empty"
+    },
+    {
+      "classes": "OR",
+      "symbol": "Data.HashMap.hash-map-empty"
+    },
+    {
+      "classes": "OT",
+      "symbol": "Data.HashMap.hash-map-empty"
+    },
+    {
+      "classes": "RT",
+      "symbol": "Data.HashMap.hash-map-empty"
+    },
+    {
+      "classes": "TO",
+      "symbol": "Data.HashMap.hash-map-empty"
+    },
+    {
+      "classes": "TT",
+      "symbol": "Data.HashMap.hash-map-empty"
+    },
+    {
+      "classes": "TT",
+      "symbol": "Data.HashMap.hash-map-filter"
+    },
+    {
+      "classes": "TTO",
+      "symbol": "Data.HashMap.hash-map-fold"
+    },
+    {
+      "classes": "TTT",
+      "symbol": "Data.HashMap.hash-map-fold"
+    },
+    {
+      "classes": "OT",
+      "symbol": "Data.HashMap.hash-map-from-pairs"
+    },
+    {
+      "classes": "TT",
+      "symbol": "Data.HashMap.hash-map-from-pairs"
+    },
+    {
+      "classes": "OO",
+      "symbol": "Data.HashMap.hash-map-insert"
+    },
+    {
+      "classes": "OR",
+      "symbol": "Data.HashMap.hash-map-insert"
+    },
+    {
+      "classes": "OT",
+      "symbol": "Data.HashMap.hash-map-insert"
+    },
+    {
+      "classes": "RT",
+      "symbol": "Data.HashMap.hash-map-insert"
+    },
+    {
+      "classes": "TO",
+      "symbol": "Data.HashMap.hash-map-insert"
+    },
+    {
+      "classes": "TT",
+      "symbol": "Data.HashMap.hash-map-insert"
+    },
+    {
+      "classes": "O",
+      "symbol": "Data.HashMap.hash-map-insert-nat"
+    },
+    {
+      "classes": "R",
+      "symbol": "Data.HashMap.hash-map-insert-nat"
     },
     {
       "classes": "T",
       "symbol": "Data.HashMap.hash-map-insert-nat"
     },
     {
+      "classes": "O",
+      "symbol": "Data.HashMap.hash-map-insert-str"
+    },
+    {
+      "classes": "R",
+      "symbol": "Data.HashMap.hash-map-insert-str"
+    },
+    {
       "classes": "T",
       "symbol": "Data.HashMap.hash-map-insert-str"
+    },
+    {
+      "classes": "OT",
+      "symbol": "Data.HashMap.hash-map-is-empty"
+    },
+    {
+      "classes": "TT",
+      "symbol": "Data.HashMap.hash-map-is-empty"
+    },
+    {
+      "classes": "TT",
+      "symbol": "Data.HashMap.hash-map-keys"
+    },
+    {
+      "classes": "OO",
+      "symbol": "Data.HashMap.hash-map-lookup"
+    },
+    {
+      "classes": "OR",
+      "symbol": "Data.HashMap.hash-map-lookup"
+    },
+    {
+      "classes": "OT",
+      "symbol": "Data.HashMap.hash-map-lookup"
+    },
+    {
+      "classes": "RT",
+      "symbol": "Data.HashMap.hash-map-lookup"
+    },
+    {
+      "classes": "TO",
+      "symbol": "Data.HashMap.hash-map-lookup"
+    },
+    {
+      "classes": "TT",
+      "symbol": "Data.HashMap.hash-map-lookup"
+    },
+    {
+      "classes": "O",
+      "symbol": "Data.HashMap.hash-map-lookup-nat"
+    },
+    {
+      "classes": "R",
+      "symbol": "Data.HashMap.hash-map-lookup-nat"
     },
     {
       "classes": "T",
       "symbol": "Data.HashMap.hash-map-lookup-nat"
     },
     {
-      "classes": "T",
+      "classes": "O",
+      "symbol": "Data.HashMap.hash-map-lookup-str"
+    },
+    {
+      "classes": "R",
       "symbol": "Data.HashMap.hash-map-lookup-str"
     },
     {
       "classes": "T",
+      "symbol": "Data.HashMap.hash-map-lookup-str"
+    },
+    {
+      "classes": "TTT",
+      "symbol": "Data.HashMap.hash-map-map"
+    },
+    {
+      "classes": "OT",
+      "symbol": "Data.HashMap.hash-map-size"
+    },
+    {
+      "classes": "TT",
+      "symbol": "Data.HashMap.hash-map-size"
+    },
+    {
+      "classes": "OO",
+      "symbol": "Data.HashMap.hash-map-to-list"
+    },
+    {
+      "classes": "TT",
+      "symbol": "Data.HashMap.hash-map-to-list"
+    },
+    {
+      "classes": "TT",
+      "symbol": "Data.HashMap.hash-map-union"
+    },
+    {
+      "classes": "TT",
+      "symbol": "Data.HashMap.hash-map-union-with"
+    },
+    {
+      "classes": "TT",
+      "symbol": "Data.HashMap.hash-map-values"
+    },
+    {
+      "classes": "R",
       "symbol": "Data.Identity.run-identity"
+    },
+    {
+      "classes": "T",
+      "symbol": "Data.Identity.run-identity"
+    },
+    {
+      "classes": "",
+      "symbol": "Data.Int.int-add"
+    },
+    {
+      "classes": "",
+      "symbol": "Data.Int.int-from-i64"
+    },
+    {
+      "classes": "",
+      "symbol": "Data.Int.int-neg"
+    },
+    {
+      "classes": "",
+      "symbol": "Data.Int.int-sub"
+    },
+    {
+      "classes": "O",
+      "symbol": "Data.List.:"
+    },
+    {
+      "classes": "R",
+      "symbol": "Data.List.:"
     },
     {
       "classes": "T",
@@ -842,8 +714,20 @@
       "symbol": "Data.List.fold-right1"
     },
     {
+      "classes": "OO",
+      "symbol": "Data.List.foldr"
+    },
+    {
+      "classes": "OR",
+      "symbol": "Data.List.foldr"
+    },
+    {
       "classes": "T",
       "symbol": "Data.List.group-by"
+    },
+    {
+      "classes": "O",
+      "symbol": "Data.List.head"
     },
     {
       "classes": "T",
@@ -862,6 +746,14 @@
       "symbol": "Data.List.intersperse"
     },
     {
+      "classes": "O",
+      "symbol": "Data.List.is-empty"
+    },
+    {
+      "classes": "R",
+      "symbol": "Data.List.is-empty"
+    },
+    {
       "classes": "T",
       "symbol": "Data.List.is-empty"
     },
@@ -874,15 +766,47 @@
       "symbol": "Data.List.last"
     },
     {
+      "classes": "R",
+      "symbol": "Data.List.length"
+    },
+    {
       "classes": "T",
       "symbol": "Data.List.length"
+    },
+    {
+      "classes": "R",
+      "symbol": "Data.List.list-length"
     },
     {
       "classes": "T",
       "symbol": "Data.List.list-length"
     },
     {
-      "classes": "T",
+      "classes": "TT",
+      "symbol": "Data.List.lookup"
+    },
+    {
+      "classes": "OO",
+      "symbol": "Data.List.map"
+    },
+    {
+      "classes": "OT",
+      "symbol": "Data.List.map"
+    },
+    {
+      "classes": "RT",
+      "symbol": "Data.List.map"
+    },
+    {
+      "classes": "TO",
+      "symbol": "Data.List.map"
+    },
+    {
+      "classes": "TT",
+      "symbol": "Data.List.map"
+    },
+    {
+      "classes": "O",
       "symbol": "Data.List.nth"
     },
     {
@@ -898,7 +822,7 @@
       "symbol": "Data.List.partition"
     },
     {
-      "classes": "T",
+      "classes": "R",
       "symbol": "Data.List.replicate"
     },
     {
@@ -914,8 +838,20 @@
       "symbol": "Data.List.reverse"
     },
     {
+      "classes": "TT",
+      "symbol": "Data.List.scanl"
+    },
+    {
+      "classes": "TT",
+      "symbol": "Data.List.scanr"
+    },
+    {
       "classes": "T",
       "symbol": "Data.List.sort"
+    },
+    {
+      "classes": "O",
+      "symbol": "Data.List.sort-by"
     },
     {
       "classes": "T",
@@ -938,6 +874,10 @@
       "symbol": "Data.List.sum-list"
     },
     {
+      "classes": "O",
+      "symbol": "Data.List.tail"
+    },
+    {
       "classes": "T",
       "symbol": "Data.List.tail"
     },
@@ -948,6 +888,146 @@
     {
       "classes": "T",
       "symbol": "Data.List.transpose"
+    },
+    {
+      "classes": "TT",
+      "symbol": "Data.List.unfold"
+    },
+    {
+      "classes": "TT",
+      "symbol": "Data.List.unzip"
+    },
+    {
+      "classes": "TT",
+      "symbol": "Data.List.zip"
+    },
+    {
+      "classes": "OOO",
+      "symbol": "Data.List.zip-with"
+    },
+    {
+      "classes": "TOO",
+      "symbol": "Data.List.zip-with"
+    },
+    {
+      "classes": "TTT",
+      "symbol": "Data.List.zip-with"
+    },
+    {
+      "classes": "",
+      "symbol": "Data.Machine.checked-div-u64"
+    },
+    {
+      "classes": "",
+      "symbol": "Data.Machine.checked-rem-u64"
+    },
+    {
+      "classes": "",
+      "symbol": "Data.Machine.is-infinite-f64"
+    },
+    {
+      "classes": "",
+      "symbol": "Data.Machine.is-na-nf64"
+    },
+    {
+      "classes": "TT",
+      "symbol": "Data.Map.map-delete"
+    },
+    {
+      "classes": "TT",
+      "symbol": "Data.Map.map-empty"
+    },
+    {
+      "classes": "TT",
+      "symbol": "Data.Map.map-filter"
+    },
+    {
+      "classes": "TTO",
+      "symbol": "Data.Map.map-fold"
+    },
+    {
+      "classes": "TTT",
+      "symbol": "Data.Map.map-fold"
+    },
+    {
+      "classes": "TT",
+      "symbol": "Data.Map.map-from-pairs"
+    },
+    {
+      "classes": "OT",
+      "symbol": "Data.Map.map-insert"
+    },
+    {
+      "classes": "TT",
+      "symbol": "Data.Map.map-is-empty"
+    },
+    {
+      "classes": "TT",
+      "symbol": "Data.Map.map-keys"
+    },
+    {
+      "classes": "OT",
+      "symbol": "Data.Map.map-lookup"
+    },
+    {
+      "classes": "TT",
+      "symbol": "Data.Map.map-lookup"
+    },
+    {
+      "classes": "TTT",
+      "symbol": "Data.Map.map-map"
+    },
+    {
+      "classes": "TT",
+      "symbol": "Data.Map.map-size"
+    },
+    {
+      "classes": "TT",
+      "symbol": "Data.Map.map-to-list"
+    },
+    {
+      "classes": "TT",
+      "symbol": "Data.Map.map-union"
+    },
+    {
+      "classes": "TT",
+      "symbol": "Data.Map.map-union-with"
+    },
+    {
+      "classes": "TT",
+      "symbol": "Data.Map.map-values"
+    },
+    {
+      "classes": "",
+      "symbol": "Data.Nat.Sub_Nat.-"
+    },
+    {
+      "classes": "",
+      "symbol": "Data.Nat.nat-cmp"
+    },
+    {
+      "classes": "",
+      "symbol": "Data.Nat.nat-div"
+    },
+    {
+      "classes": "",
+      "symbol": "Data.Nat.nat-from-int"
+    },
+    {
+      "classes": "",
+      "symbol": "Data.Nat.nat-rem"
+    },
+    {
+      "classes": "",
+      "symbol": "Data.Nat.nat-to-i64"
+    },
+    {
+      "classes": "",
+      "symbol": "Data.Nat.nat-to-int"
+    },
+    {
+      "classes": "O",
+      "symbol": "Data.NonEmpty.non-empty"
     },
     {
       "classes": "T",
@@ -962,8 +1042,24 @@
       "symbol": "Data.Option.from-option"
     },
     {
+      "classes": "O",
+      "symbol": "Data.Option.is-none"
+    },
+    {
+      "classes": "R",
+      "symbol": "Data.Option.is-none"
+    },
+    {
       "classes": "T",
       "symbol": "Data.Option.is-none"
+    },
+    {
+      "classes": "O",
+      "symbol": "Data.Option.is-some"
+    },
+    {
+      "classes": "R",
+      "symbol": "Data.Option.is-some"
     },
     {
       "classes": "T",
@@ -974,12 +1070,112 @@
       "symbol": "Data.Option.list-to-option"
     },
     {
+      "classes": "OT",
+      "symbol": "Data.Option.map-option"
+    },
+    {
+      "classes": "TT",
+      "symbol": "Data.Option.map-option"
+    },
+    {
+      "classes": "TT",
+      "symbol": "Data.Option.maybe"
+    },
+    {
       "classes": "T",
       "symbol": "Data.Option.option-to-list"
     },
     {
       "classes": "T",
       "symbol": "Data.Option.or-else"
+    },
+    {
+      "classes": "OOO",
+      "symbol": "Data.Producer.prod-fold"
+    },
+    {
+      "classes": "OOR",
+      "symbol": "Data.Producer.prod-fold"
+    },
+    {
+      "classes": "TTT",
+      "symbol": "Data.Producer.prod-fold"
+    },
+    {
+      "classes": "TTT",
+      "symbol": "Data.Producer.prod-map"
+    },
+    {
+      "classes": "OO",
+      "symbol": "Data.Producer.prod-take"
+    },
+    {
+      "classes": "TTT",
+      "symbol": "Data.Result.either"
+    },
+    {
+      "classes": "TT",
+      "symbol": "Data.Result.errors"
+    },
+    {
+      "classes": "OT",
+      "symbol": "Data.Result.from-result"
+    },
+    {
+      "classes": "RT",
+      "symbol": "Data.Result.from-result"
+    },
+    {
+      "classes": "TT",
+      "symbol": "Data.Result.from-result"
+    },
+    {
+      "classes": "OT",
+      "symbol": "Data.Result.is-err"
+    },
+    {
+      "classes": "TT",
+      "symbol": "Data.Result.is-err"
+    },
+    {
+      "classes": "TT",
+      "symbol": "Data.Result.is-ok"
+    },
+    {
+      "classes": "OOT",
+      "symbol": "Data.Result.map-err"
+    },
+    {
+      "classes": "TTT",
+      "symbol": "Data.Result.map-err"
+    },
+    {
+      "classes": "TTT",
+      "symbol": "Data.Result.map-result"
+    },
+    {
+      "classes": "OO",
+      "symbol": "Data.Result.option-to-result"
+    },
+    {
+      "classes": "TT",
+      "symbol": "Data.Result.option-to-result"
+    },
+    {
+      "classes": "TT",
+      "symbol": "Data.Result.partition-results"
+    },
+    {
+      "classes": "OT",
+      "symbol": "Data.Result.result-to-option"
+    },
+    {
+      "classes": "TT",
+      "symbol": "Data.Result.result-to-option"
+    },
+    {
+      "classes": "TT",
+      "symbol": "Data.Result.results"
     },
     {
       "classes": "T",
@@ -998,6 +1194,14 @@
       "symbol": "Data.Set.set-filter"
     },
     {
+      "classes": "TO",
+      "symbol": "Data.Set.set-fold"
+    },
+    {
+      "classes": "TT",
+      "symbol": "Data.Set.set-fold"
+    },
+    {
       "classes": "T",
       "symbol": "Data.Set.set-from-list"
     },
@@ -1008,6 +1212,10 @@
     {
       "classes": "T",
       "symbol": "Data.Set.set-is-empty"
+    },
+    {
+      "classes": "TT",
+      "symbol": "Data.Set.set-map"
     },
     {
       "classes": "T",
@@ -1030,8 +1238,1240 @@
       "symbol": "Data.Set.set-union"
     },
     {
+      "classes": "O",
+      "symbol": "Effect.Channel.channel-capacity"
+    },
+    {
+      "classes": "R",
+      "symbol": "Effect.Channel.channel-capacity"
+    },
+    {
+      "classes": "T",
+      "symbol": "Effect.Channel.channel-capacity"
+    },
+    {
+      "classes": "O",
+      "symbol": "Effect.Channel.channel-close"
+    },
+    {
+      "classes": "R",
+      "symbol": "Effect.Channel.channel-close"
+    },
+    {
+      "classes": "T",
+      "symbol": "Effect.Channel.channel-close"
+    },
+    {
+      "classes": "O",
+      "symbol": "Effect.Channel.channel-drain"
+    },
+    {
+      "classes": "R",
+      "symbol": "Effect.Channel.channel-drain"
+    },
+    {
+      "classes": "T",
+      "symbol": "Effect.Channel.channel-drain"
+    },
+    {
+      "classes": "O",
+      "symbol": "Effect.Channel.channel-is-closed"
+    },
+    {
+      "classes": "R",
+      "symbol": "Effect.Channel.channel-is-closed"
+    },
+    {
+      "classes": "T",
+      "symbol": "Effect.Channel.channel-is-closed"
+    },
+    {
+      "classes": "O",
+      "symbol": "Effect.Channel.channel-is-empty"
+    },
+    {
+      "classes": "R",
+      "symbol": "Effect.Channel.channel-is-empty"
+    },
+    {
+      "classes": "T",
+      "symbol": "Effect.Channel.channel-is-empty"
+    },
+    {
+      "classes": "O",
+      "symbol": "Effect.Channel.channel-is-full"
+    },
+    {
+      "classes": "R",
+      "symbol": "Effect.Channel.channel-is-full"
+    },
+    {
+      "classes": "T",
+      "symbol": "Effect.Channel.channel-is-full"
+    },
+    {
+      "classes": "O",
+      "symbol": "Effect.Channel.channel-len"
+    },
+    {
+      "classes": "R",
+      "symbol": "Effect.Channel.channel-len"
+    },
+    {
+      "classes": "T",
+      "symbol": "Effect.Channel.channel-len"
+    },
+    {
+      "classes": "O",
+      "symbol": "Effect.Channel.channel-new"
+    },
+    {
+      "classes": "R",
+      "symbol": "Effect.Channel.channel-new"
+    },
+    {
+      "classes": "T",
+      "symbol": "Effect.Channel.channel-new"
+    },
+    {
+      "classes": "O",
+      "symbol": "Effect.Channel.channel-pair"
+    },
+    {
+      "classes": "R",
+      "symbol": "Effect.Channel.channel-pair"
+    },
+    {
+      "classes": "T",
+      "symbol": "Effect.Channel.channel-pair"
+    },
+    {
+      "classes": "O",
+      "symbol": "Effect.Channel.channel-recv"
+    },
+    {
+      "classes": "R",
+      "symbol": "Effect.Channel.channel-recv"
+    },
+    {
+      "classes": "T",
+      "symbol": "Effect.Channel.channel-recv"
+    },
+    {
+      "classes": "O",
+      "symbol": "Effect.Channel.channel-recv-all"
+    },
+    {
+      "classes": "R",
+      "symbol": "Effect.Channel.channel-recv-all"
+    },
+    {
+      "classes": "T",
+      "symbol": "Effect.Channel.channel-recv-all"
+    },
+    {
+      "classes": "O",
+      "symbol": "Effect.Channel.channel-recv-or-cancel"
+    },
+    {
+      "classes": "R",
+      "symbol": "Effect.Channel.channel-recv-or-cancel"
+    },
+    {
+      "classes": "T",
+      "symbol": "Effect.Channel.channel-recv-or-cancel"
+    },
+    {
+      "classes": "O",
+      "symbol": "Effect.Channel.channel-recv-timeout"
+    },
+    {
+      "classes": "R",
+      "symbol": "Effect.Channel.channel-recv-timeout"
+    },
+    {
+      "classes": "T",
+      "symbol": "Effect.Channel.channel-recv-timeout"
+    },
+    {
+      "classes": "O",
+      "symbol": "Effect.Channel.channel-send"
+    },
+    {
+      "classes": "R",
+      "symbol": "Effect.Channel.channel-send"
+    },
+    {
+      "classes": "T",
+      "symbol": "Effect.Channel.channel-send"
+    },
+    {
+      "classes": "O",
+      "symbol": "Effect.Channel.channel-send-or-cancel"
+    },
+    {
+      "classes": "R",
+      "symbol": "Effect.Channel.channel-send-or-cancel"
+    },
+    {
+      "classes": "T",
+      "symbol": "Effect.Channel.channel-send-or-cancel"
+    },
+    {
+      "classes": "O",
+      "symbol": "Effect.Channel.channel-send-timeout"
+    },
+    {
+      "classes": "R",
+      "symbol": "Effect.Channel.channel-send-timeout"
+    },
+    {
+      "classes": "T",
+      "symbol": "Effect.Channel.channel-send-timeout"
+    },
+    {
+      "classes": "O",
+      "symbol": "Effect.Channel.channel-split"
+    },
+    {
+      "classes": "R",
+      "symbol": "Effect.Channel.channel-split"
+    },
+    {
+      "classes": "T",
+      "symbol": "Effect.Channel.channel-split"
+    },
+    {
+      "classes": "O",
+      "symbol": "Effect.Channel.channel-try-recv"
+    },
+    {
+      "classes": "R",
+      "symbol": "Effect.Channel.channel-try-recv"
+    },
+    {
+      "classes": "T",
+      "symbol": "Effect.Channel.channel-try-recv"
+    },
+    {
+      "classes": "O",
+      "symbol": "Effect.Channel.channel-try-send"
+    },
+    {
+      "classes": "R",
+      "symbol": "Effect.Channel.channel-try-send"
+    },
+    {
+      "classes": "T",
+      "symbol": "Effect.Channel.channel-try-send"
+    },
+    {
+      "classes": "OOO",
+      "symbol": "Effect.Channel.concurrently-or-cancel"
+    },
+    {
+      "classes": "OOT",
+      "symbol": "Effect.Channel.concurrently-or-cancel"
+    },
+    {
+      "classes": "OTO",
+      "symbol": "Effect.Channel.concurrently-or-cancel"
+    },
+    {
+      "classes": "OTT",
+      "symbol": "Effect.Channel.concurrently-or-cancel"
+    },
+    {
+      "classes": "RRR",
+      "symbol": "Effect.Channel.concurrently-or-cancel"
+    },
+    {
+      "classes": "TOO",
+      "symbol": "Effect.Channel.concurrently-or-cancel"
+    },
+    {
+      "classes": "TOT",
+      "symbol": "Effect.Channel.concurrently-or-cancel"
+    },
+    {
+      "classes": "TTO",
+      "symbol": "Effect.Channel.concurrently-or-cancel"
+    },
+    {
+      "classes": "TTT",
+      "symbol": "Effect.Channel.concurrently-or-cancel"
+    },
+    {
+      "classes": "OO",
+      "symbol": "Effect.Channel.race"
+    },
+    {
+      "classes": "OR",
+      "symbol": "Effect.Channel.race"
+    },
+    {
+      "classes": "OT",
+      "symbol": "Effect.Channel.race"
+    },
+    {
+      "classes": "RO",
+      "symbol": "Effect.Channel.race"
+    },
+    {
+      "classes": "RR",
+      "symbol": "Effect.Channel.race"
+    },
+    {
+      "classes": "RT",
+      "symbol": "Effect.Channel.race"
+    },
+    {
+      "classes": "TO",
+      "symbol": "Effect.Channel.race"
+    },
+    {
+      "classes": "TR",
+      "symbol": "Effect.Channel.race"
+    },
+    {
+      "classes": "TT",
+      "symbol": "Effect.Channel.race"
+    },
+    {
+      "classes": "OOO",
+      "symbol": "Effect.Channel.race-first"
+    },
+    {
+      "classes": "OOT",
+      "symbol": "Effect.Channel.race-first"
+    },
+    {
+      "classes": "OTO",
+      "symbol": "Effect.Channel.race-first"
+    },
+    {
+      "classes": "OTT",
+      "symbol": "Effect.Channel.race-first"
+    },
+    {
+      "classes": "RRR",
+      "symbol": "Effect.Channel.race-first"
+    },
+    {
+      "classes": "TOO",
+      "symbol": "Effect.Channel.race-first"
+    },
+    {
+      "classes": "TOT",
+      "symbol": "Effect.Channel.race-first"
+    },
+    {
+      "classes": "TTO",
+      "symbol": "Effect.Channel.race-first"
+    },
+    {
+      "classes": "TTT",
+      "symbol": "Effect.Channel.race-first"
+    },
+    {
+      "classes": "OOO",
+      "symbol": "Effect.Channel.race-ok"
+    },
+    {
+      "classes": "OOT",
+      "symbol": "Effect.Channel.race-ok"
+    },
+    {
+      "classes": "OTO",
+      "symbol": "Effect.Channel.race-ok"
+    },
+    {
+      "classes": "OTT",
+      "symbol": "Effect.Channel.race-ok"
+    },
+    {
+      "classes": "RRR",
+      "symbol": "Effect.Channel.race-ok"
+    },
+    {
+      "classes": "TOO",
+      "symbol": "Effect.Channel.race-ok"
+    },
+    {
+      "classes": "TOT",
+      "symbol": "Effect.Channel.race-ok"
+    },
+    {
+      "classes": "TTO",
+      "symbol": "Effect.Channel.race-ok"
+    },
+    {
+      "classes": "TTT",
+      "symbol": "Effect.Channel.race-ok"
+    },
+    {
+      "classes": "OOOO",
+      "symbol": "Effect.Channel.race-ok3"
+    },
+    {
+      "classes": "TOOO",
+      "symbol": "Effect.Channel.race-ok3"
+    },
+    {
+      "classes": "TTOO",
+      "symbol": "Effect.Channel.race-ok3"
+    },
+    {
+      "classes": "TTTO",
+      "symbol": "Effect.Channel.race-ok3"
+    },
+    {
+      "classes": "TTTT",
+      "symbol": "Effect.Channel.race-ok3"
+    },
+    {
+      "classes": "O",
+      "symbol": "Effect.Channel.race-timeout"
+    },
+    {
+      "classes": "R",
+      "symbol": "Effect.Channel.race-timeout"
+    },
+    {
+      "classes": "T",
+      "symbol": "Effect.Channel.race-timeout"
+    },
+    {
+      "classes": "OOO",
+      "symbol": "Effect.Channel.race3"
+    },
+    {
+      "classes": "OOT",
+      "symbol": "Effect.Channel.race3"
+    },
+    {
+      "classes": "OTO",
+      "symbol": "Effect.Channel.race3"
+    },
+    {
+      "classes": "OTT",
+      "symbol": "Effect.Channel.race3"
+    },
+    {
+      "classes": "RRR",
+      "symbol": "Effect.Channel.race3"
+    },
+    {
+      "classes": "TOO",
+      "symbol": "Effect.Channel.race3"
+    },
+    {
+      "classes": "TOT",
+      "symbol": "Effect.Channel.race3"
+    },
+    {
+      "classes": "TTO",
+      "symbol": "Effect.Channel.race3"
+    },
+    {
+      "classes": "TTT",
+      "symbol": "Effect.Channel.race3"
+    },
+    {
+      "classes": "O",
+      "symbol": "Effect.Channel.receiver-capacity"
+    },
+    {
+      "classes": "R",
+      "symbol": "Effect.Channel.receiver-capacity"
+    },
+    {
+      "classes": "T",
+      "symbol": "Effect.Channel.receiver-capacity"
+    },
+    {
+      "classes": "O",
+      "symbol": "Effect.Channel.receiver-is-closed"
+    },
+    {
+      "classes": "R",
+      "symbol": "Effect.Channel.receiver-is-closed"
+    },
+    {
+      "classes": "T",
+      "symbol": "Effect.Channel.receiver-is-closed"
+    },
+    {
+      "classes": "O",
+      "symbol": "Effect.Channel.receiver-recv"
+    },
+    {
+      "classes": "R",
+      "symbol": "Effect.Channel.receiver-recv"
+    },
+    {
+      "classes": "T",
+      "symbol": "Effect.Channel.receiver-recv"
+    },
+    {
+      "classes": "O",
+      "symbol": "Effect.Channel.receiver-recv-or-cancel"
+    },
+    {
+      "classes": "R",
+      "symbol": "Effect.Channel.receiver-recv-or-cancel"
+    },
+    {
+      "classes": "T",
+      "symbol": "Effect.Channel.receiver-recv-or-cancel"
+    },
+    {
+      "classes": "O",
+      "symbol": "Effect.Channel.receiver-recv-timeout"
+    },
+    {
+      "classes": "R",
+      "symbol": "Effect.Channel.receiver-recv-timeout"
+    },
+    {
+      "classes": "T",
+      "symbol": "Effect.Channel.receiver-recv-timeout"
+    },
+    {
+      "classes": "O",
+      "symbol": "Effect.Channel.receiver-try-recv"
+    },
+    {
+      "classes": "R",
+      "symbol": "Effect.Channel.receiver-try-recv"
+    },
+    {
+      "classes": "T",
+      "symbol": "Effect.Channel.receiver-try-recv"
+    },
+    {
+      "classes": "O",
+      "symbol": "Effect.Channel.select-recv-any"
+    },
+    {
+      "classes": "R",
+      "symbol": "Effect.Channel.select-recv-any"
+    },
+    {
+      "classes": "T",
+      "symbol": "Effect.Channel.select-recv-any"
+    },
+    {
+      "classes": "O",
+      "symbol": "Effect.Channel.select-recv-any-or-cancel"
+    },
+    {
+      "classes": "R",
+      "symbol": "Effect.Channel.select-recv-any-or-cancel"
+    },
+    {
+      "classes": "T",
+      "symbol": "Effect.Channel.select-recv-any-or-cancel"
+    },
+    {
+      "classes": "O",
+      "symbol": "Effect.Channel.select-recv-any-timeout"
+    },
+    {
+      "classes": "R",
+      "symbol": "Effect.Channel.select-recv-any-timeout"
+    },
+    {
+      "classes": "T",
+      "symbol": "Effect.Channel.select-recv-any-timeout"
+    },
+    {
+      "classes": "OO",
+      "symbol": "Effect.Channel.select-recv2"
+    },
+    {
+      "classes": "OR",
+      "symbol": "Effect.Channel.select-recv2"
+    },
+    {
+      "classes": "OT",
+      "symbol": "Effect.Channel.select-recv2"
+    },
+    {
+      "classes": "RO",
+      "symbol": "Effect.Channel.select-recv2"
+    },
+    {
+      "classes": "RR",
+      "symbol": "Effect.Channel.select-recv2"
+    },
+    {
+      "classes": "RT",
+      "symbol": "Effect.Channel.select-recv2"
+    },
+    {
+      "classes": "TO",
+      "symbol": "Effect.Channel.select-recv2"
+    },
+    {
+      "classes": "TR",
+      "symbol": "Effect.Channel.select-recv2"
+    },
+    {
+      "classes": "TT",
+      "symbol": "Effect.Channel.select-recv2"
+    },
+    {
+      "classes": "OO",
+      "symbol": "Effect.Channel.select-recv2-or-cancel"
+    },
+    {
+      "classes": "OR",
+      "symbol": "Effect.Channel.select-recv2-or-cancel"
+    },
+    {
+      "classes": "OT",
+      "symbol": "Effect.Channel.select-recv2-or-cancel"
+    },
+    {
+      "classes": "RO",
+      "symbol": "Effect.Channel.select-recv2-or-cancel"
+    },
+    {
+      "classes": "RR",
+      "symbol": "Effect.Channel.select-recv2-or-cancel"
+    },
+    {
+      "classes": "RT",
+      "symbol": "Effect.Channel.select-recv2-or-cancel"
+    },
+    {
+      "classes": "TO",
+      "symbol": "Effect.Channel.select-recv2-or-cancel"
+    },
+    {
+      "classes": "TR",
+      "symbol": "Effect.Channel.select-recv2-or-cancel"
+    },
+    {
+      "classes": "TT",
+      "symbol": "Effect.Channel.select-recv2-or-cancel"
+    },
+    {
+      "classes": "OO",
+      "symbol": "Effect.Channel.select-recv2-timeout"
+    },
+    {
+      "classes": "OR",
+      "symbol": "Effect.Channel.select-recv2-timeout"
+    },
+    {
+      "classes": "OT",
+      "symbol": "Effect.Channel.select-recv2-timeout"
+    },
+    {
+      "classes": "RO",
+      "symbol": "Effect.Channel.select-recv2-timeout"
+    },
+    {
+      "classes": "RR",
+      "symbol": "Effect.Channel.select-recv2-timeout"
+    },
+    {
+      "classes": "RT",
+      "symbol": "Effect.Channel.select-recv2-timeout"
+    },
+    {
+      "classes": "TO",
+      "symbol": "Effect.Channel.select-recv2-timeout"
+    },
+    {
+      "classes": "TR",
+      "symbol": "Effect.Channel.select-recv2-timeout"
+    },
+    {
+      "classes": "TT",
+      "symbol": "Effect.Channel.select-recv2-timeout"
+    },
+    {
+      "classes": "OOO",
+      "symbol": "Effect.Channel.select-recv3"
+    },
+    {
+      "classes": "OOT",
+      "symbol": "Effect.Channel.select-recv3"
+    },
+    {
+      "classes": "OTO",
+      "symbol": "Effect.Channel.select-recv3"
+    },
+    {
+      "classes": "OTT",
+      "symbol": "Effect.Channel.select-recv3"
+    },
+    {
+      "classes": "RRR",
+      "symbol": "Effect.Channel.select-recv3"
+    },
+    {
+      "classes": "TOO",
+      "symbol": "Effect.Channel.select-recv3"
+    },
+    {
+      "classes": "TOT",
+      "symbol": "Effect.Channel.select-recv3"
+    },
+    {
+      "classes": "TTO",
+      "symbol": "Effect.Channel.select-recv3"
+    },
+    {
+      "classes": "TTT",
+      "symbol": "Effect.Channel.select-recv3"
+    },
+    {
+      "classes": "OOO",
+      "symbol": "Effect.Channel.select-recv3-or-cancel"
+    },
+    {
+      "classes": "OOT",
+      "symbol": "Effect.Channel.select-recv3-or-cancel"
+    },
+    {
+      "classes": "OTO",
+      "symbol": "Effect.Channel.select-recv3-or-cancel"
+    },
+    {
+      "classes": "OTT",
+      "symbol": "Effect.Channel.select-recv3-or-cancel"
+    },
+    {
+      "classes": "RRR",
+      "symbol": "Effect.Channel.select-recv3-or-cancel"
+    },
+    {
+      "classes": "TOO",
+      "symbol": "Effect.Channel.select-recv3-or-cancel"
+    },
+    {
+      "classes": "TOT",
+      "symbol": "Effect.Channel.select-recv3-or-cancel"
+    },
+    {
+      "classes": "TTO",
+      "symbol": "Effect.Channel.select-recv3-or-cancel"
+    },
+    {
+      "classes": "TTT",
+      "symbol": "Effect.Channel.select-recv3-or-cancel"
+    },
+    {
+      "classes": "OOO",
+      "symbol": "Effect.Channel.select-recv3-timeout"
+    },
+    {
+      "classes": "OOT",
+      "symbol": "Effect.Channel.select-recv3-timeout"
+    },
+    {
+      "classes": "OTO",
+      "symbol": "Effect.Channel.select-recv3-timeout"
+    },
+    {
+      "classes": "OTT",
+      "symbol": "Effect.Channel.select-recv3-timeout"
+    },
+    {
+      "classes": "RRR",
+      "symbol": "Effect.Channel.select-recv3-timeout"
+    },
+    {
+      "classes": "TOO",
+      "symbol": "Effect.Channel.select-recv3-timeout"
+    },
+    {
+      "classes": "TOT",
+      "symbol": "Effect.Channel.select-recv3-timeout"
+    },
+    {
+      "classes": "TTO",
+      "symbol": "Effect.Channel.select-recv3-timeout"
+    },
+    {
+      "classes": "TTT",
+      "symbol": "Effect.Channel.select-recv3-timeout"
+    },
+    {
+      "classes": "OO",
+      "symbol": "Effect.Channel.select-send-recv"
+    },
+    {
+      "classes": "OR",
+      "symbol": "Effect.Channel.select-send-recv"
+    },
+    {
+      "classes": "OT",
+      "symbol": "Effect.Channel.select-send-recv"
+    },
+    {
+      "classes": "RO",
+      "symbol": "Effect.Channel.select-send-recv"
+    },
+    {
+      "classes": "RR",
+      "symbol": "Effect.Channel.select-send-recv"
+    },
+    {
+      "classes": "RT",
+      "symbol": "Effect.Channel.select-send-recv"
+    },
+    {
+      "classes": "TO",
+      "symbol": "Effect.Channel.select-send-recv"
+    },
+    {
+      "classes": "TR",
+      "symbol": "Effect.Channel.select-send-recv"
+    },
+    {
+      "classes": "TT",
+      "symbol": "Effect.Channel.select-send-recv"
+    },
+    {
+      "classes": "OO",
+      "symbol": "Effect.Channel.select-send-recv-or-cancel"
+    },
+    {
+      "classes": "OR",
+      "symbol": "Effect.Channel.select-send-recv-or-cancel"
+    },
+    {
+      "classes": "OT",
+      "symbol": "Effect.Channel.select-send-recv-or-cancel"
+    },
+    {
+      "classes": "RO",
+      "symbol": "Effect.Channel.select-send-recv-or-cancel"
+    },
+    {
+      "classes": "RR",
+      "symbol": "Effect.Channel.select-send-recv-or-cancel"
+    },
+    {
+      "classes": "RT",
+      "symbol": "Effect.Channel.select-send-recv-or-cancel"
+    },
+    {
+      "classes": "TO",
+      "symbol": "Effect.Channel.select-send-recv-or-cancel"
+    },
+    {
+      "classes": "TR",
+      "symbol": "Effect.Channel.select-send-recv-or-cancel"
+    },
+    {
+      "classes": "TT",
+      "symbol": "Effect.Channel.select-send-recv-or-cancel"
+    },
+    {
+      "classes": "OO",
+      "symbol": "Effect.Channel.select-send-recv-timeout"
+    },
+    {
+      "classes": "OR",
+      "symbol": "Effect.Channel.select-send-recv-timeout"
+    },
+    {
+      "classes": "OT",
+      "symbol": "Effect.Channel.select-send-recv-timeout"
+    },
+    {
+      "classes": "RO",
+      "symbol": "Effect.Channel.select-send-recv-timeout"
+    },
+    {
+      "classes": "RR",
+      "symbol": "Effect.Channel.select-send-recv-timeout"
+    },
+    {
+      "classes": "RT",
+      "symbol": "Effect.Channel.select-send-recv-timeout"
+    },
+    {
+      "classes": "TO",
+      "symbol": "Effect.Channel.select-send-recv-timeout"
+    },
+    {
+      "classes": "TR",
+      "symbol": "Effect.Channel.select-send-recv-timeout"
+    },
+    {
+      "classes": "TT",
+      "symbol": "Effect.Channel.select-send-recv-timeout"
+    },
+    {
+      "classes": "OO",
+      "symbol": "Effect.Channel.select-send2"
+    },
+    {
+      "classes": "OR",
+      "symbol": "Effect.Channel.select-send2"
+    },
+    {
+      "classes": "OT",
+      "symbol": "Effect.Channel.select-send2"
+    },
+    {
+      "classes": "RO",
+      "symbol": "Effect.Channel.select-send2"
+    },
+    {
+      "classes": "RR",
+      "symbol": "Effect.Channel.select-send2"
+    },
+    {
+      "classes": "RT",
+      "symbol": "Effect.Channel.select-send2"
+    },
+    {
+      "classes": "TO",
+      "symbol": "Effect.Channel.select-send2"
+    },
+    {
+      "classes": "TR",
+      "symbol": "Effect.Channel.select-send2"
+    },
+    {
+      "classes": "TT",
+      "symbol": "Effect.Channel.select-send2"
+    },
+    {
+      "classes": "OO",
+      "symbol": "Effect.Channel.select-send2-or-cancel"
+    },
+    {
+      "classes": "OR",
+      "symbol": "Effect.Channel.select-send2-or-cancel"
+    },
+    {
+      "classes": "OT",
+      "symbol": "Effect.Channel.select-send2-or-cancel"
+    },
+    {
+      "classes": "RO",
+      "symbol": "Effect.Channel.select-send2-or-cancel"
+    },
+    {
+      "classes": "RR",
+      "symbol": "Effect.Channel.select-send2-or-cancel"
+    },
+    {
+      "classes": "RT",
+      "symbol": "Effect.Channel.select-send2-or-cancel"
+    },
+    {
+      "classes": "TO",
+      "symbol": "Effect.Channel.select-send2-or-cancel"
+    },
+    {
+      "classes": "TR",
+      "symbol": "Effect.Channel.select-send2-or-cancel"
+    },
+    {
+      "classes": "TT",
+      "symbol": "Effect.Channel.select-send2-or-cancel"
+    },
+    {
+      "classes": "OO",
+      "symbol": "Effect.Channel.select-send2-timeout"
+    },
+    {
+      "classes": "OR",
+      "symbol": "Effect.Channel.select-send2-timeout"
+    },
+    {
+      "classes": "OT",
+      "symbol": "Effect.Channel.select-send2-timeout"
+    },
+    {
+      "classes": "RO",
+      "symbol": "Effect.Channel.select-send2-timeout"
+    },
+    {
+      "classes": "RR",
+      "symbol": "Effect.Channel.select-send2-timeout"
+    },
+    {
+      "classes": "RT",
+      "symbol": "Effect.Channel.select-send2-timeout"
+    },
+    {
+      "classes": "TO",
+      "symbol": "Effect.Channel.select-send2-timeout"
+    },
+    {
+      "classes": "TR",
+      "symbol": "Effect.Channel.select-send2-timeout"
+    },
+    {
+      "classes": "TT",
+      "symbol": "Effect.Channel.select-send2-timeout"
+    },
+    {
+      "classes": "O",
+      "symbol": "Effect.Channel.sender-capacity"
+    },
+    {
+      "classes": "R",
+      "symbol": "Effect.Channel.sender-capacity"
+    },
+    {
+      "classes": "T",
+      "symbol": "Effect.Channel.sender-capacity"
+    },
+    {
+      "classes": "O",
+      "symbol": "Effect.Channel.sender-close"
+    },
+    {
+      "classes": "R",
+      "symbol": "Effect.Channel.sender-close"
+    },
+    {
+      "classes": "T",
+      "symbol": "Effect.Channel.sender-close"
+    },
+    {
+      "classes": "O",
+      "symbol": "Effect.Channel.sender-is-closed"
+    },
+    {
+      "classes": "R",
+      "symbol": "Effect.Channel.sender-is-closed"
+    },
+    {
+      "classes": "T",
+      "symbol": "Effect.Channel.sender-is-closed"
+    },
+    {
+      "classes": "O",
+      "symbol": "Effect.Channel.sender-send"
+    },
+    {
+      "classes": "R",
+      "symbol": "Effect.Channel.sender-send"
+    },
+    {
+      "classes": "T",
+      "symbol": "Effect.Channel.sender-send"
+    },
+    {
+      "classes": "O",
+      "symbol": "Effect.Channel.sender-send-or-cancel"
+    },
+    {
+      "classes": "R",
+      "symbol": "Effect.Channel.sender-send-or-cancel"
+    },
+    {
+      "classes": "T",
+      "symbol": "Effect.Channel.sender-send-or-cancel"
+    },
+    {
+      "classes": "O",
+      "symbol": "Effect.Channel.sender-send-timeout"
+    },
+    {
+      "classes": "R",
+      "symbol": "Effect.Channel.sender-send-timeout"
+    },
+    {
+      "classes": "T",
+      "symbol": "Effect.Channel.sender-send-timeout"
+    },
+    {
+      "classes": "O",
+      "symbol": "Effect.Channel.sender-try-send"
+    },
+    {
+      "classes": "R",
+      "symbol": "Effect.Channel.sender-try-send"
+    },
+    {
+      "classes": "T",
+      "symbol": "Effect.Channel.sender-try-send"
+    },
+    {
+      "classes": "O",
+      "symbol": "Effect.Channel.try-select-recv-any"
+    },
+    {
+      "classes": "R",
+      "symbol": "Effect.Channel.try-select-recv-any"
+    },
+    {
+      "classes": "T",
+      "symbol": "Effect.Channel.try-select-recv-any"
+    },
+    {
+      "classes": "OO",
+      "symbol": "Effect.Channel.try-select-recv2"
+    },
+    {
+      "classes": "OR",
+      "symbol": "Effect.Channel.try-select-recv2"
+    },
+    {
+      "classes": "OT",
+      "symbol": "Effect.Channel.try-select-recv2"
+    },
+    {
+      "classes": "RO",
+      "symbol": "Effect.Channel.try-select-recv2"
+    },
+    {
+      "classes": "RR",
+      "symbol": "Effect.Channel.try-select-recv2"
+    },
+    {
+      "classes": "RT",
+      "symbol": "Effect.Channel.try-select-recv2"
+    },
+    {
+      "classes": "TO",
+      "symbol": "Effect.Channel.try-select-recv2"
+    },
+    {
+      "classes": "TR",
+      "symbol": "Effect.Channel.try-select-recv2"
+    },
+    {
+      "classes": "TT",
+      "symbol": "Effect.Channel.try-select-recv2"
+    },
+    {
+      "classes": "OOO",
+      "symbol": "Effect.Channel.try-select-recv3"
+    },
+    {
+      "classes": "OOT",
+      "symbol": "Effect.Channel.try-select-recv3"
+    },
+    {
+      "classes": "OTO",
+      "symbol": "Effect.Channel.try-select-recv3"
+    },
+    {
+      "classes": "OTT",
+      "symbol": "Effect.Channel.try-select-recv3"
+    },
+    {
+      "classes": "RRR",
+      "symbol": "Effect.Channel.try-select-recv3"
+    },
+    {
+      "classes": "TOO",
+      "symbol": "Effect.Channel.try-select-recv3"
+    },
+    {
+      "classes": "TOT",
+      "symbol": "Effect.Channel.try-select-recv3"
+    },
+    {
+      "classes": "TTO",
+      "symbol": "Effect.Channel.try-select-recv3"
+    },
+    {
+      "classes": "TTT",
+      "symbol": "Effect.Channel.try-select-recv3"
+    },
+    {
+      "classes": "OO",
+      "symbol": "Effect.Channel.try-select-send-recv"
+    },
+    {
+      "classes": "OR",
+      "symbol": "Effect.Channel.try-select-send-recv"
+    },
+    {
+      "classes": "OT",
+      "symbol": "Effect.Channel.try-select-send-recv"
+    },
+    {
+      "classes": "RO",
+      "symbol": "Effect.Channel.try-select-send-recv"
+    },
+    {
+      "classes": "RR",
+      "symbol": "Effect.Channel.try-select-send-recv"
+    },
+    {
+      "classes": "RT",
+      "symbol": "Effect.Channel.try-select-send-recv"
+    },
+    {
+      "classes": "TO",
+      "symbol": "Effect.Channel.try-select-send-recv"
+    },
+    {
+      "classes": "TR",
+      "symbol": "Effect.Channel.try-select-send-recv"
+    },
+    {
+      "classes": "TT",
+      "symbol": "Effect.Channel.try-select-send-recv"
+    },
+    {
+      "classes": "OO",
+      "symbol": "Effect.Channel.try-select-send2"
+    },
+    {
+      "classes": "OR",
+      "symbol": "Effect.Channel.try-select-send2"
+    },
+    {
+      "classes": "OT",
+      "symbol": "Effect.Channel.try-select-send2"
+    },
+    {
+      "classes": "RO",
+      "symbol": "Effect.Channel.try-select-send2"
+    },
+    {
+      "classes": "RR",
+      "symbol": "Effect.Channel.try-select-send2"
+    },
+    {
+      "classes": "RT",
+      "symbol": "Effect.Channel.try-select-send2"
+    },
+    {
+      "classes": "TO",
+      "symbol": "Effect.Channel.try-select-send2"
+    },
+    {
+      "classes": "TR",
+      "symbol": "Effect.Channel.try-select-send2"
+    },
+    {
+      "classes": "TT",
+      "symbol": "Effect.Channel.try-select-send2"
+    },
+    {
       "classes": "T",
       "symbol": "Effect.Clock.timeout"
+    },
+    {
+      "classes": "O",
+      "symbol": "Effect.Concurrent.MVar.mvar-new"
+    },
+    {
+      "classes": "O",
+      "symbol": "Effect.Concurrent.MVar.mvar-put"
+    },
+    {
+      "classes": "O",
+      "symbol": "Effect.Concurrent.MVar.mvar-take"
     },
     {
       "classes": "T",
@@ -1094,8 +2534,20 @@
       "symbol": "Effect.Stm.TQueue.tqueue-write"
     },
     {
+      "classes": "O",
+      "symbol": "Effect.Stm.atomically"
+    },
+    {
+      "classes": "R",
+      "symbol": "Effect.Stm.atomically"
+    },
+    {
       "classes": "T",
       "symbol": "Effect.Stm.atomically"
+    },
+    {
+      "classes": "R",
+      "symbol": "Effect.Stm.atomically-or-cancel"
     },
     {
       "classes": "T",
@@ -1110,24 +2562,84 @@
       "symbol": "Effect.Stm.retry"
     },
     {
+      "classes": "RR",
+      "symbol": "Effect.Stm.stm-bind"
+    },
+    {
+      "classes": "RR",
+      "symbol": "Effect.Stm.stm-map"
+    },
+    {
+      "classes": "TT",
+      "symbol": "Effect.Stm.stm-map"
+    },
+    {
+      "classes": "R",
+      "symbol": "Effect.Stm.stm-pure"
+    },
+    {
+      "classes": "RO",
+      "symbol": "Effect.Stm.stm-then"
+    },
+    {
+      "classes": "O",
+      "symbol": "Effect.Stm.tvar-modify"
+    },
+    {
       "classes": "T",
       "symbol": "Effect.Stm.tvar-modify"
+    },
+    {
+      "classes": "O",
+      "symbol": "Effect.Stm.tvar-new"
+    },
+    {
+      "classes": "O",
+      "symbol": "Effect.Stm.tvar-new-io"
+    },
+    {
+      "classes": "R",
+      "symbol": "Effect.Stm.tvar-new-io"
     },
     {
       "classes": "T",
       "symbol": "Effect.Stm.tvar-new-io"
     },
     {
+      "classes": "O",
+      "symbol": "Effect.Stm.tvar-read"
+    },
+    {
+      "classes": "R",
+      "symbol": "Effect.Stm.tvar-read"
+    },
+    {
       "classes": "T",
       "symbol": "Effect.Stm.tvar-read"
+    },
+    {
+      "classes": "O",
+      "symbol": "Effect.Stm.tvar-read-io"
     },
     {
       "classes": "T",
       "symbol": "Effect.Stm.tvar-read-io"
     },
     {
+      "classes": "TT",
+      "symbol": "Effect.Stm.tvar-state"
+    },
+    {
       "classes": "T",
       "symbol": "Effect.Stm.tvar-swap"
+    },
+    {
+      "classes": "O",
+      "symbol": "Effect.Stm.tvar-write"
+    },
+    {
+      "classes": "R",
+      "symbol": "Effect.Stm.tvar-write"
     },
     {
       "classes": "T",
@@ -1138,300 +2650,20 @@
       "symbol": "Function.Combinators.apply-n-times"
     },
     {
-      "classes": "T",
-      "symbol": "Function.Combinators.identity"
-    },
-    {
-      "classes": "TO",
-      "symbol": "Data.HashMap.hash-map-empty"
-    },
-    {
-      "classes": "TO",
-      "symbol": "Data.HashMap.hash-map-insert"
-    },
-    {
-      "classes": "TO",
-      "symbol": "Data.HashMap.hash-map-lookup"
-    },
-    {
-      "classes": "TO",
-      "symbol": "Data.List.map"
-    },
-    {
-      "classes": "TO",
-      "symbol": "Data.Set.set-fold"
-    },
-    {
-      "classes": "TOO",
-      "symbol": "Data.List.zip-with"
-    },
-    {
-      "classes": "TR",
-      "symbol": "Data.Const.get-const"
-    },
-    {
-      "classes": "TT",
-      "symbol": "Data.Const.get-const"
-    },
-    {
-      "classes": "TT",
-      "symbol": "Data.HashMap.hash-map-delete"
-    },
-    {
-      "classes": "TT",
-      "symbol": "Data.HashMap.hash-map-empty"
-    },
-    {
-      "classes": "TT",
-      "symbol": "Data.HashMap.hash-map-filter"
-    },
-    {
-      "classes": "TT",
-      "symbol": "Data.HashMap.hash-map-from-pairs"
-    },
-    {
-      "classes": "TT",
-      "symbol": "Data.HashMap.hash-map-insert"
-    },
-    {
-      "classes": "TT",
-      "symbol": "Data.HashMap.hash-map-is-empty"
-    },
-    {
-      "classes": "TT",
-      "symbol": "Data.HashMap.hash-map-keys"
-    },
-    {
-      "classes": "TT",
-      "symbol": "Data.HashMap.hash-map-lookup"
-    },
-    {
-      "classes": "TT",
-      "symbol": "Data.HashMap.hash-map-size"
-    },
-    {
-      "classes": "TT",
-      "symbol": "Data.HashMap.hash-map-to-list"
-    },
-    {
-      "classes": "TT",
-      "symbol": "Data.HashMap.hash-map-union"
-    },
-    {
-      "classes": "TT",
-      "symbol": "Data.HashMap.hash-map-union-with"
-    },
-    {
-      "classes": "TT",
-      "symbol": "Data.HashMap.hash-map-values"
-    },
-    {
-      "classes": "TT",
-      "symbol": "Data.List.lookup"
-    },
-    {
-      "classes": "TT",
-      "symbol": "Data.List.map"
-    },
-    {
-      "classes": "TT",
-      "symbol": "Data.List.scanl"
-    },
-    {
-      "classes": "TT",
-      "symbol": "Data.List.scanr"
-    },
-    {
-      "classes": "TT",
-      "symbol": "Data.List.unfold"
-    },
-    {
-      "classes": "TT",
-      "symbol": "Data.List.unzip"
-    },
-    {
-      "classes": "TT",
-      "symbol": "Data.List.zip"
-    },
-    {
-      "classes": "TT",
-      "symbol": "Data.Map.map-delete"
-    },
-    {
-      "classes": "TT",
-      "symbol": "Data.Map.map-empty"
-    },
-    {
-      "classes": "TT",
-      "symbol": "Data.Map.map-filter"
-    },
-    {
-      "classes": "TT",
-      "symbol": "Data.Map.map-from-pairs"
-    },
-    {
-      "classes": "TT",
-      "symbol": "Data.Map.map-is-empty"
-    },
-    {
-      "classes": "TT",
-      "symbol": "Data.Map.map-keys"
-    },
-    {
-      "classes": "TT",
-      "symbol": "Data.Map.map-lookup"
-    },
-    {
-      "classes": "TT",
-      "symbol": "Data.Map.map-size"
-    },
-    {
-      "classes": "TT",
-      "symbol": "Data.Map.map-to-list"
-    },
-    {
-      "classes": "TT",
-      "symbol": "Data.Map.map-union"
-    },
-    {
-      "classes": "TT",
-      "symbol": "Data.Map.map-union-with"
-    },
-    {
-      "classes": "TT",
-      "symbol": "Data.Map.map-values"
-    },
-    {
-      "classes": "TT",
-      "symbol": "Data.Option.map-option"
-    },
-    {
-      "classes": "TT",
-      "symbol": "Data.Option.maybe"
-    },
-    {
-      "classes": "TT",
-      "symbol": "Data.Result.errors"
-    },
-    {
-      "classes": "TT",
-      "symbol": "Data.Result.from-result"
-    },
-    {
-      "classes": "TT",
-      "symbol": "Data.Result.is-err"
-    },
-    {
-      "classes": "TT",
-      "symbol": "Data.Result.is-ok"
-    },
-    {
-      "classes": "TT",
-      "symbol": "Data.Result.option-to-result"
-    },
-    {
-      "classes": "TT",
-      "symbol": "Data.Result.partition-results"
-    },
-    {
-      "classes": "TT",
-      "symbol": "Data.Result.result-to-option"
-    },
-    {
-      "classes": "TT",
-      "symbol": "Data.Result.results"
-    },
-    {
-      "classes": "TT",
-      "symbol": "Data.Set.set-fold"
-    },
-    {
-      "classes": "TT",
-      "symbol": "Data.Set.set-map"
-    },
-    {
-      "classes": "TT",
-      "symbol": "Effect.Stm.stm-map"
-    },
-    {
-      "classes": "TT",
-      "symbol": "Effect.Stm.tvar-state"
+      "classes": "RR",
+      "symbol": "Function.Combinators.apply-to"
     },
     {
       "classes": "TT",
       "symbol": "Function.Combinators.apply-to"
     },
     {
-      "classes": "TT",
-      "symbol": "Function.Combinators.const"
-    },
-    {
-      "classes": "TT",
-      "symbol": "Function.Combinators.fst"
-    },
-    {
-      "classes": "TT",
-      "symbol": "Function.Combinators.snd"
-    },
-    {
-      "classes": "TT",
-      "symbol": "Function.Combinators.swap"
-    },
-    {
-      "classes": "TT",
-      "symbol": "Relation.Ord.comparing"
-    },
-    {
-      "classes": "TTO",
-      "symbol": "Data.HashMap.hash-map-fold"
-    },
-    {
-      "classes": "TTO",
-      "symbol": "Data.Map.map-fold"
-    },
-    {
-      "classes": "TTT",
-      "symbol": "Data.HashMap.hash-map-fold"
-    },
-    {
-      "classes": "TTT",
-      "symbol": "Data.HashMap.hash-map-map"
-    },
-    {
-      "classes": "TTT",
-      "symbol": "Data.List.zip-with"
-    },
-    {
-      "classes": "TTT",
-      "symbol": "Data.Map.map-fold"
-    },
-    {
-      "classes": "TTT",
-      "symbol": "Data.Map.map-map"
-    },
-    {
-      "classes": "TTT",
-      "symbol": "Data.Producer.prod-fold"
-    },
-    {
-      "classes": "TTT",
-      "symbol": "Data.Producer.prod-map"
-    },
-    {
-      "classes": "TTT",
-      "symbol": "Data.Result.either"
-    },
-    {
-      "classes": "TTT",
-      "symbol": "Data.Result.map-err"
-    },
-    {
-      "classes": "TTT",
-      "symbol": "Data.Result.map-result"
-    },
-    {
       "classes": "TTT",
       "symbol": "Function.Combinators.both"
+    },
+    {
+      "classes": "TT",
+      "symbol": "Function.Combinators.const"
     },
     {
       "classes": "TTT",
@@ -1442,8 +2674,52 @@
       "symbol": "Function.Combinators.flip"
     },
     {
+      "classes": "TT",
+      "symbol": "Function.Combinators.fst"
+    },
+    {
+      "classes": "O",
+      "symbol": "Function.Combinators.identity"
+    },
+    {
+      "classes": "R",
+      "symbol": "Function.Combinators.identity"
+    },
+    {
+      "classes": "T",
+      "symbol": "Function.Combinators.identity"
+    },
+    {
+      "classes": "OTR",
+      "symbol": "Function.Combinators.on"
+    },
+    {
+      "classes": "OTT",
+      "symbol": "Function.Combinators.on"
+    },
+    {
+      "classes": "TT",
+      "symbol": "Function.Combinators.snd"
+    },
+    {
+      "classes": "TT",
+      "symbol": "Function.Combinators.swap"
+    },
+    {
       "classes": "TTT",
       "symbol": "Function.Combinators.uncurry"
+    },
+    {
+      "classes": "OO",
+      "symbol": "Relation.Ord.comparing"
+    },
+    {
+      "classes": "OT",
+      "symbol": "Relation.Ord.comparing"
+    },
+    {
+      "classes": "TT",
+      "symbol": "Relation.Ord.comparing"
     }
   ]
 }

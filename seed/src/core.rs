@@ -1256,6 +1256,10 @@ pub enum PrimOp {
     Atomic(crate::sync_prim::AtomicOp),
     /// Native reader-writer lock boxes (`Effect.Concurrent.RwLock`), specialized by stored value class.
     RwLock { op: crate::sync_prim::RwLockOp, classes: [Class; 2] },
+    /// Native bounded channel boxes (`Effect.Channel`), specialized by payload value class.
+    Channel { op: crate::sync_prim::ChannelOp, classes: [Class; 2] },
+    /// Multi-channel atomic select operations (`Effect.Channel`).
+    Select(crate::sync_prim::SelectOp),
     /// Mutable slot arrays (`cinch.runtime.slots*`; runtime ABI,
     /// `cinch_slots_*`), specialized by the element's representation
     /// (`crate::slots`).
@@ -1521,6 +1525,16 @@ impl PrimOp {
                     return Some(Self::RwLock { op, classes: [Class::Param(0), Class::Param(1)] });
                 }
             }
+            for op in crate::sync_prim::ChannelOp::ALL {
+                if name == op.name() {
+                    return Some(Self::Channel { op, classes: [Class::Param(0), Class::Param(1)] });
+                }
+            }
+            for op in crate::sync_prim::SelectOp::ALL {
+                if name == op.name() {
+                    return Some(Self::Select(op));
+                }
+            }
             for op in crate::stm::StmOp::ALL {
                 if name == op.name() {
                     return Some(Self::Stm { op, classes: [Class::Param(0), Class::Param(1)] });
@@ -1674,6 +1688,8 @@ impl PrimOp {
             MVar { op, .. } => return format!("cinch.runtime.{}", op.name()),
             Atomic(op) => return format!("cinch.runtime.{}", op.name()),
             RwLock { op, .. } => return format!("cinch.runtime.{}", op.name()),
+            Channel { op, .. } => return format!("cinch.runtime.{}", op.name()),
+            Select(op) => return format!("cinch.runtime.{}", op.name()),
             Slots { op, .. } => return format!("cinch.runtime.{}", op.name()),
             Nat(op) => return format!("cinch.runtime.nat{}", op.name()),
             Int(op) => return format!("cinch.runtime.int{}", op.name()),
@@ -1793,6 +1809,8 @@ impl PrimOp {
             MVar { op, .. } => op.sig().0.len(),
             Atomic(op) => op.sig().0.len(),
             RwLock { op, .. } => op.sig().0.len(),
+            Channel { op, .. } => op.sig().0.len(),
+            Select(op) => op.sig().0.len(),
             Slots { op, .. } => op.sig().0.len(),
             Bound { .. } => 0,
             Nat(NatOp::FromI64 | NatOp::ToI64 | NatOp::FromU128 | NatOp::ToU128)
@@ -1848,6 +1866,7 @@ impl PrimOp {
             Array { op, .. } => op.returns_option(),
             MVar { op, .. } => op.returns_option(),
             RwLock { op, .. } => op.returns_option(),
+            Channel { op, .. } => op.returns_option(),
             CheckedDiv { .. } | CheckedRem { .. } | U32ToChar => true,
             Arith { mode: ArithMode::Checked, .. } => true,
             Neg { mode: ArithMode::Checked, .. } => true,
@@ -1887,6 +1906,8 @@ impl PrimOp {
             MVar { op, .. } => op.sig(),
             Atomic(op) => op.sig(),
             RwLock { op, .. } => op.sig(),
+            Channel { op, .. } => op.sig(),
+            Select(op) => op.sig(),
             Slots { op, .. } => op.sig(),
             Value(_) => (Vec::new(), Ty::Unit),
             Nat(NatOp::Add | NatOp::Sub | NatOp::Mul | NatOp::Div | NatOp::Rem) => {
@@ -7001,7 +7022,7 @@ fn prim_is_pure(op: PrimOp) -> bool {
     // A zero-word application runs a closure with its own effect row.
     // The platform ops mutate the filesystem, consume entropy and
     // deliver signals, so they are effects too.
-    !matches!(op, PrimOp::Bytes(_) | PrimOp::Eval | PrimOp::ApplyErased | PrimOp::Platform(_) | PrimOp::MVar { .. } | PrimOp::Atomic(_) | PrimOp::RwLock { .. } | PrimOp::Ev { .. })
+    !matches!(op, PrimOp::Bytes(_) | PrimOp::Eval | PrimOp::ApplyErased | PrimOp::Platform(_) | PrimOp::MVar { .. } | PrimOp::Atomic(_) | PrimOp::RwLock { .. } | PrimOp::Channel { .. } | PrimOp::Select(_) | PrimOp::Ev { .. })
 }
 
 /// A term's allocation and demand structure (supercompilation section 3:
@@ -8467,7 +8488,7 @@ impl PrimOp {
     /// Whether the operation's signature mentions a wide scalar anywhere,
     /// including generic cell/slot payloads and `Option` results (`design/wide-scalars.md`).
     pub fn touches_wide(self) -> bool {
-        if let PrimOp::MVar { classes, .. } | PrimOp::RwLock { classes, .. } = self {
+        if let PrimOp::MVar { classes, .. } | PrimOp::RwLock { classes, .. } | PrimOp::Channel { classes, .. } = self {
             return classes[0] == Class::Wide;
         }
         if let PrimOp::Slots { op, classes } = self {

@@ -1656,7 +1656,7 @@ pub(crate) fn row_can_yield(row: &EffRow) -> bool {
     row.labels.iter().any(|l| {
         !matches!(
             l.head.as_str(),
-            "IO" | "Mut" | "Async" | "Cancel" | "Eval" | "Diverge" | "Blocking" | "STM" | "MVar" | "Foreign"
+            "IO" | "Mut" | "Async" | "Cancel" | "Eval" | "Diverge" | "Blocking" | "STM" | "MVar" | "Channel" | "Foreign"
         )
     })
 }
@@ -2768,6 +2768,7 @@ fn lower_plain(e: &ECore, cx: &LowerCx) -> crate::core::Core {
                         PrimOp::Stm { .. } => Some("a `TVar` cell"),
                         PrimOp::MVar { .. } => Some("an `MVar` cell"),
                         PrimOp::RwLock { .. } => Some("an `RwLock` cell"),
+                        PrimOp::Channel { .. } => Some("a `Channel` cell"),
                         PrimOp::Slots { .. } => Some("a uniform slot table"),
                         PrimOp::Par { .. } => Some("a parallel task payload"),
                         PrimOp::Array { packed: None, .. } => Some("a uniform `Array` element slot"),
@@ -7143,9 +7144,9 @@ impl Checker {
             Ty::Sigma { dom, cod, .. } => self.value_may_hide_scope(dom, seen, fuel - 1)
                 || self.value_may_hide_scope(cod, seen, fuel - 1),
             Ty::Adt(name, args) => {
-                if is_capability_class(name) || name == "Scope" || name == "Copy" || name == "AtomicCell" || name == "Kernel" || name == "Boxed" { return false; }
+                if is_capability_class(name) || name == "Scope" || name == "Copy" || name == "AtomicCell" || name == "SelectCell" || name == "Kernel" || name == "Boxed" { return false; }
                 if name == "Task" { return true; }
-                if matches!(name.as_str(), "Array" | "FixedArray" | "Tensor" | "Columnar" | "TVar" | "MVarCell" | "RwLockCell") {
+                if matches!(name.as_str(), "Array" | "FixedArray" | "Tensor" | "Columnar" | "TVar" | "MVarCell" | "RwLockCell" | "ChannelCell") {
                     return args.iter().any(|arg| self.value_may_hide_scope(arg, seen, fuel - 1));
                 }
                 seen.push(ty.clone());
@@ -7269,7 +7270,7 @@ impl Checker {
                 // is reached from both sides whether the handle is shared
                 // or moved (another copy of it may stay behind), so both
                 // need the value's type to be safe to share.
-                if matches!(name.as_str(), "TVar" | "MVarCell" | "RwLockCell" | "AtomicCell") {
+                if matches!(name.as_str(), "TVar" | "MVarCell" | "RwLockCell" | "ChannelCell" | "AtomicCell" | "SelectCell") {
                     return usage == StructuralUsage::Copy
                         || args.iter().all(|a| self.structural_usage(a, scope, &mut Vec::new(), StructuralUsage::Share));
                 }

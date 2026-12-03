@@ -104,7 +104,7 @@ module Cinch.ExportNominal where
       if promoted-str-name raw || promoted-ctor-name raw || kind-equal kind KRegion then Ok []
       else case export-global raw of
       Err error -> Err error
-      Ok name -> if kernel-type-name name || name == "Io" || name == "Dec" || name == "Scope" || name == "Task" || ((raw == "#kernel.MVar" || raw == "#kernel.STM" || raw == "#kernel.ForeignIO") && kind-equal kind KEffect) || kernel-effect name kind then kind-references kind
+      Ok name -> if kernel-type-name name || name == "Io" || name == "Dec" || name == "Scope" || name == "Task" || ((raw == "#kernel.MVar" || raw == "#kernel.Channel" || raw == "#kernel.STM" || raw == "#kernel.ForeignIO") && kind-equal kind KEffect) || kernel-effect name kind then kind-references kind
         else if effect-kind kind then Err source-effect-contract
         else combine (Ok [name]) (kind-references kind)
     UBound id name kind -> kind-references kind
