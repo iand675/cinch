@@ -6403,11 +6403,11 @@ module Cinch.Core where
         None -> grind-mono-find-hit rest mono-rules
 
   grind-drop-exact-mono :: List Int -> List (List Int, Int) -> List (List Int, Int)
-  grind-drop-exact-mono target terms = case terms of
+  grind-drop-exact-mono wanted terms = case terms of
     [] -> []
     (m, c) : rest ->
-      if grind-int-list-eq m target then rest
-      else (m, c) : (grind-drop-exact-mono target rest)
+      if grind-int-list-eq m wanted then rest
+      else (m, c) : (grind-drop-exact-mono wanted rest)
 
   grind-gpoly-shift-terms :: List Int -> Int -> List (List Int, Int) -> GPoly -> Option GPoly
   grind-gpoly-shift-terms q scale terms acc = case terms of
