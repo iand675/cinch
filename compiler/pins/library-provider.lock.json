@@ -1,9 +1,9 @@
 {
-  "commit": "ad50a6071dea8d5885d326d3e24f686bb01a8347",
+  "commit": "639ba29fcaad3bcf6f435d8063fecb083358bc5e",
   "description": "ABI 10 packed provider with e-class polynomial ring congruence in grind.",
-  "revision": "ad50a6071dea8d5885d326d3e24f686bb01a8347",
+  "revision": "639ba29fcaad3bcf6f435d8063fecb083358bc5e",
   "runtime_abi": 10,
   "schema": 1,
-  "source_hash": "bb623604b4d05287fcb7a945295a456569420a6c43b689a61a55b4ae6db0bf0a",
-  "source_sha256": "bb623604b4d05287fcb7a945295a456569420a6c43b689a61a55b4ae6db0bf0a"
+  "source_hash": "38d58cab0d82728fe73d5c9937c3db06ad08f740a58010a2e1dc35f2e1f027dd",
+  "source_sha256": "38d58cab0d82728fe73d5c9937c3db06ad08f740a58010a2e1dc35f2e1f027dd"
 }
