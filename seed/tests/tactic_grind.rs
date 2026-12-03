@@ -322,7 +322,9 @@ fn polynomial_ring_congruence_and_stale_evidence() {
     checks(&format!(
         r#"{HELPERS}
   fi :: Int -> Int
-  fi x = x + 1
+  fi x = case x of
+    0 -> 1
+    n -> n + 1
 
   proof ring-distrib-congr :: (a :: Nat) -> (b :: Nat) -> (c :: Nat) -> f ((a + b) * c) == f (a * c + b * c)
   proof ring-distrib-congr a b c = by grind
@@ -359,16 +361,17 @@ fn polynomial_ring_congruence_and_stale_evidence() {
     );
 
     refuses(
-        &format!(
-            r#"{HELPERS}
+        r#"
+  bump :: Nat -> Nat
+  bump x = x + 1
+
   unsafe-ring-stale :: forall region. Mut region Nat -> (b :: Nat) -> Option (Fin 5)
   unsafe-ring-stale m b = case decide (copyOut m == b + 1) of
-    Yes eq -> case decide (f (b * b + 2 * b + 1) < 5) of
-      Yes lt -> let u = refSet m 9 in Some (Fin (f (copyOut m * copyOut m)) (by grind))
+    Yes eq -> case decide (bump (b * b + 2 * b + 1) < 5) of
+      Yes lt -> let u = refSet m 9 in Some (Fin (bump (copyOut m * copyOut m)) (by grind))
       No _ -> None
     No _ -> None
-"#
-        ),
+"#,
         "stale evidence",
     );
 }

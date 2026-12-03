@@ -84,22 +84,66 @@ fn merge_witnesses(a: &[(NodeId, NodeId)], b: &[(NodeId, NodeId)]) -> Vec<(NodeI
     out
 }
 
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+enum GMono {
+    Small([NodeId; 4], u8),
+    Big(Vec<NodeId>),
+}
+
+impl GMono {
+    fn single(v: NodeId) -> Self {
+        Self::Small([v, 0, 0, 0], 1)
+    }
+
+    fn as_slice(&self) -> &[NodeId] {
+        match self {
+            Self::Small(arr, len) => &arr[..usize::from(*len)],
+            Self::Big(v) => v.as_slice(),
+        }
+    }
+
+    fn contains(&self, var: NodeId) -> bool {
+        self.as_slice().contains(&var)
+    }
+
+    fn from_sorted_slice(slice: &[NodeId]) -> Self {
+        if slice.len() <= 4 {
+            let mut arr = [0; 4];
+            arr[..slice.len()].copy_from_slice(slice);
+            Self::Small(arr, slice.len() as u8)
+        } else {
+            Self::Big(slice.to_vec())
+        }
+    }
+}
+
 fn cmp_gmono(a: &[NodeId], b: &[NodeId]) -> std::cmp::Ordering {
     a.len().cmp(&b.len()).then_with(|| a.cmp(b))
 }
 
-fn mul_gmono(a: &[NodeId], b: &[NodeId]) -> Vec<NodeId> {
-    let mut out = Vec::with_capacity(a.len() + b.len());
-    out.extend_from_slice(a);
-    out.extend_from_slice(b);
-    out.sort_unstable();
-    out
+fn mul_gmono(a: &GMono, b: &GMono) -> GMono {
+    let sa = a.as_slice();
+    let sb = b.as_slice();
+    let total = sa.len() + sb.len();
+    if total <= 4 {
+        let mut arr = [0; 4];
+        arr[..sa.len()].copy_from_slice(sa);
+        arr[sa.len()..total].copy_from_slice(sb);
+        arr[..total].sort_unstable();
+        GMono::Small(arr, total as u8)
+    } else {
+        let mut out = Vec::with_capacity(total);
+        out.extend_from_slice(sa);
+        out.extend_from_slice(sb);
+        out.sort_unstable();
+        GMono::Big(out)
+    }
 }
 
 #[derive(Clone, Debug)]
 struct GPoly {
     constant: i128,
-    terms: Vec<(Vec<NodeId>, i128)>,
+    terms: Vec<(GMono, i128)>,
     witness: Vec<(NodeId, NodeId)>,
 }
 
@@ -109,22 +153,22 @@ impl GPoly {
     }
 
     fn from_var(v: NodeId, witness: Vec<(NodeId, NodeId)>) -> Self {
-        Self { constant: 0, terms: vec![(vec![v], 1)], witness }
+        Self { constant: 0, terms: vec![(GMono::single(v), 1)], witness }
     }
 
     fn total_parts(&self) -> usize {
         self.terms.len() + usize::from(self.constant != 0)
     }
 
-    fn add_term(&mut self, mono: Vec<NodeId>, coeff: i128) -> Option<()> {
+    fn add_term(&mut self, mono: GMono, coeff: i128) -> Option<()> {
         if coeff == 0 {
             return Some(());
         }
-        if mono.is_empty() {
+        if mono.as_slice().is_empty() {
             self.constant = self.constant.checked_add(coeff)?;
             return Some(());
         }
-        match self.terms.binary_search_by(|(m, _)| cmp_gmono(m, &mono)) {
+        match self.terms.binary_search_by(|(m, _)| cmp_gmono(m.as_slice(), mono.as_slice())) {
             Ok(pos) => {
                 let next = self.terms[pos].1.checked_add(coeff)?;
                 if next == 0 {
@@ -140,19 +184,24 @@ impl GPoly {
         Some(())
     }
 
-    fn add(&self, other: &Self) -> Option<Self> {
+    fn add_signed(&self, other: &Self, sign: i128) -> Option<Self> {
+        let other_const = other.constant.checked_mul(sign)?;
         let mut out = Self {
-            constant: self.constant.checked_add(other.constant)?,
+            constant: self.constant.checked_add(other_const)?,
             terms: self.terms.clone(),
             witness: merge_witnesses(&self.witness, &other.witness),
         };
         for (m, c) in &other.terms {
-            out.add_term(m.clone(), *c)?;
+            out.add_term(m.clone(), c.checked_mul(sign)?)?;
         }
         if out.terms.len() > MAX_POLY_TERMS {
             return None;
         }
         Some(out)
+    }
+
+    fn add(&self, other: &Self) -> Option<Self> {
+        self.add_signed(other, 1)
     }
 
     fn scale(&self, factor: i128) -> Option<Self> {
@@ -168,7 +217,7 @@ impl GPoly {
     }
 
     fn sub(&self, other: &Self) -> Option<Self> {
-        self.add(&other.scale(-1)?)
+        self.add_signed(other, -1)
     }
 
     fn mul(&self, other: &Self) -> Option<Self> {
@@ -202,7 +251,7 @@ impl GPoly {
     }
 
     fn subst_var(&self, var: NodeId, rhs: &Self) -> Option<Self> {
-        if !self.terms.iter().any(|(m, _)| m.contains(&var)) {
+        if !self.terms.iter().any(|(m, _)| m.contains(var)) {
             return Some(self.clone());
         }
         let mut out = Self::from_const(
@@ -210,7 +259,8 @@ impl GPoly {
             merge_witnesses(&self.witness, &rhs.witness),
         );
         for (m, c) in &self.terms {
-            let count = m.iter().filter(|&&v| v == var).count();
+            let ms = m.as_slice();
+            let count = ms.iter().filter(|&&v| v == var).count();
             if count == 0 {
                 out.add_term(m.clone(), *c)?;
                 if out.terms.len() > MAX_POLY_TERMS {
@@ -218,11 +268,24 @@ impl GPoly {
                 }
                 continue;
             }
-            let rem: Vec<NodeId> = m.iter().copied().filter(|&v| v != var).collect();
-            let mut factor = if rem.is_empty() {
+            let mut rem_buf = [0usize; 4];
+            let rem_mono = if ms.len() - count <= 4 {
+                let mut rlen = 0;
+                for &v in ms {
+                    if v != var {
+                        rem_buf[rlen] = v;
+                        rlen += 1;
+                    }
+                }
+                GMono::from_sorted_slice(&rem_buf[..rlen])
+            } else {
+                let rem: Vec<NodeId> = ms.iter().copied().filter(|&v| v != var).collect();
+                GMono::Big(rem)
+            };
+            let mut factor = if rem_mono.as_slice().is_empty() {
                 Self::from_const(*c, Vec::new())
             } else {
-                Self { constant: 0, terms: vec![(rem, *c)], witness: Vec::new() }
+                Self { constant: 0, terms: vec![(rem_mono, *c)], witness: Vec::new() }
             };
             for _ in 0..count {
                 factor = factor.mul(rhs)?;
@@ -234,6 +297,9 @@ impl GPoly {
 }
 
 fn apply_poly_rules(p: &GPoly, rules: &[(NodeId, GPoly)]) -> Option<GPoly> {
+    if rules.is_empty() {
+        return Some(p.clone());
+    }
     let mut cur = p.clone();
     for (var, rhs) in rules {
         cur = cur.subst_var(*var, rhs)?;
@@ -595,7 +661,8 @@ impl EGraph {
     }
 
     fn propagate(&mut self, eval_app: &dyn Fn(&ITerm) -> Option<ITerm>) {
-        for _ in 0..MAX_CC_ROUNDS {
+        let mut poly_dirty = true;
+        for round in 0..MAX_CC_ROUNDS {
             let mut changed = false;
 
             // 1. Congruence on App nodes.
@@ -653,9 +720,39 @@ impl EGraph {
                 }
             }
 
+            let mut poly_relevant_merge = round == 0;
+            let mut bin_classes: Vec<bool> = Vec::new();
+            let track_merge = |eg: &EGraph, bin_classes: &mut Vec<bool>, u: NodeId, v: NodeId| -> bool {
+                if bin_classes.is_empty() {
+                    bin_classes.resize(eg.nodes.len(), false);
+                    for (nid, node) in eg.nodes.iter().enumerate() {
+                        match node {
+                            ENode::Bin(_, a, b) => {
+                                bin_classes[eg.find(nid)] = true;
+                                bin_classes[eg.find(*a)] = true;
+                                bin_classes[eg.find(*b)] = true;
+                            }
+                            ENode::Const(_) => {
+                                bin_classes[eg.find(nid)] = true;
+                            }
+                            _ => {}
+                        }
+                    }
+                }
+                let ru = eg.find(u);
+                let rv = eg.find(v);
+                (ru < bin_classes.len() && bin_classes[ru])
+                    || (rv < bin_classes.len() && bin_classes[rv])
+            };
+
             for (u, v, j) in merges {
-                if self.merge(u, v, j) {
-                    changed = true;
+                if self.find(u) != self.find(v) {
+                    if !poly_relevant_merge && track_merge(self, &mut bin_classes, u, v) {
+                        poly_relevant_merge = true;
+                    }
+                    if self.merge(u, v, j) {
+                        changed = true;
+                    }
                 }
             }
 
@@ -769,29 +866,47 @@ impl EGraph {
             }
 
             for (u, v, j) in eval_merges {
-                if self.merge(u, v, j) {
-                    changed = true;
+                if self.find(u) != self.find(v) {
+                    if !poly_relevant_merge && track_merge(self, &mut bin_classes, u, v) {
+                        poly_relevant_merge = true;
+                    }
+                    if self.merge(u, v, j) {
+                        changed = true;
+                    }
                 }
             }
             for (u, z, j) in const_evals {
                 let nz = self.intern_const(z);
-                if self.merge(u, nz, j) {
-                    changed = true;
+                if self.find(u) != self.find(nz) {
+                    if !poly_relevant_merge && track_merge(self, &mut bin_classes, u, nz) {
+                        poly_relevant_merge = true;
+                    }
+                    if self.merge(u, nz, j) {
+                        changed = true;
+                    }
                 }
             }
             for (u, reduced, j) in app_evals {
                 let rid = self.intern(&reduced);
-                if self.merge(u, rid, j) {
-                    changed = true;
+                if self.find(u) != self.find(rid) {
+                    poly_relevant_merge = true;
+                    if self.merge(u, rid, j) {
+                        changed = true;
+                    }
                 }
             }
 
             // 4. E-class modulo bounded multivariate polynomials (ring congruence
             //    + triangularized unit-variable substitution with proof-forest witnesses).
-            if self.nodes.iter().any(|node| matches!(node, ENode::Bin(_, _, _)))
-                && self.propagate_polynomials()
+            if (poly_dirty || poly_relevant_merge)
+                && self.nodes.iter().any(|node| matches!(node, ENode::Bin(_, _, _)))
             {
-                changed = true;
+                poly_dirty = false;
+                if self.propagate_polynomials() {
+                    changed = true;
+                }
+            } else {
+                poly_dirty = false;
             }
 
             if !changed {
@@ -828,6 +943,9 @@ impl EGraph {
             if id == rep {
                 continue;
             }
+            if rules.is_empty() && raw[id].constant == raw[rep].constant && raw[id].terms == raw[rep].terms {
+                continue;
+            }
             let Some(pu) = apply_poly_rules(&raw[id], &rules) else {
                 continue;
             };
@@ -851,10 +969,12 @@ impl EGraph {
             // and never inside higher-degree or cross-product monomials.
             let mut best: Option<(u8, NodeId, i128)> = None;
             for (mono, coeff) in &diff.terms {
-                if mono.len() == 1 && (*coeff == 1 || *coeff == -1) {
-                    let v = mono[0];
+                let ms = mono.as_slice();
+                if ms.len() == 1 && (*coeff == 1 || *coeff == -1) {
+                    let v = ms[0];
                     let linear_only = diff.terms.iter().all(|(m, _)| {
-                        (m.len() == 1 && m[0] == v) || !m.contains(&v)
+                        let m_slice = m.as_slice();
+                        (m_slice.len() == 1 && m_slice[0] == v) || !m_slice.contains(&v)
                     });
                     if linear_only {
                         let key = (self.rep_rank(v), v);
@@ -867,12 +987,12 @@ impl EGraph {
             let Some((_, pivot, coeff)) = best else {
                 continue;
             };
-            let mut rest = GPoly {
+            let rest = GPoly {
                 constant: diff.constant,
                 terms: diff
                     .terms
                     .into_iter()
-                    .filter(|(m, _)| !(m.len() == 1 && m[0] == pivot))
+                    .filter(|(m, _)| !(m.as_slice().len() == 1 && m.as_slice()[0] == pivot))
                     .collect(),
                 witness: diff.witness,
             };
@@ -911,13 +1031,22 @@ impl EGraph {
             }
         }
 
-        let mut poly_sigs: HashMap<(i128, Vec<(Vec<NodeId>, i128)>), (NodeId, Vec<(NodeId, NodeId)>)> =
-            HashMap::new();
+        let substituted: Vec<Option<GPoly>> = if rules.is_empty() {
+            Vec::new()
+        } else {
+            raw.iter().map(|p| apply_poly_rules(p, &rules)).collect()
+        };
+        let mut poly_sigs: HashMap<(i128, &[(GMono, i128)]), NodeId> =
+            HashMap::with_capacity(n);
         let mut poly_merges: Vec<(NodeId, NodeId, Just)> = Vec::new();
         let mut const_evals: Vec<(NodeId, i128, Just)> = Vec::new();
 
         for id in 0..n {
-            let Some(canon) = apply_poly_rules(&raw[id], &rules) else {
+            let canon = if rules.is_empty() {
+                &raw[id]
+            } else if let Some(Some(p)) = substituted.get(id) {
+                p
+            } else {
                 continue;
             };
             if canon.terms.is_empty()
@@ -926,14 +1055,19 @@ impl EGraph {
             {
                 const_evals.push((id, canon.constant, Just::Eval(canon.witness.clone())));
             }
-            let key = (canon.constant, canon.terms);
-            if let Some((prev_id, prev_w)) = poly_sigs.get(&key) {
-                if self.find(id) != self.find(*prev_id) {
+            let key = (canon.constant, canon.terms.as_slice());
+            if let Some(&prev_id) = poly_sigs.get(&key) {
+                if self.find(id) != self.find(prev_id) {
+                    let prev_w = if rules.is_empty() {
+                        &raw[prev_id].witness
+                    } else {
+                        &substituted[prev_id].as_ref().unwrap().witness
+                    };
                     let w = merge_witnesses(&canon.witness, prev_w);
-                    poly_merges.push((id, *prev_id, Just::Eval(w)));
+                    poly_merges.push((id, prev_id, Just::Eval(w)));
                 }
             } else {
-                poly_sigs.insert(key, (id, canon.witness));
+                poly_sigs.insert(key, id);
             }
         }
 
@@ -1649,10 +1783,13 @@ fn build_la_context(
                 let lhs = eg.rewrite_term_for_la(&eg.node_terms[id], &mut used);
                 let rhs = eg.rewrite_term_for_la(&eg.node_terms[rep], &mut used);
                 if lhs.normalize() != rhs.normalize() {
-                    let eq = PTerm::Cmp(IdxCmp::Eq, Box::new(lhs), Box::new(rhs));
-                    if !hyps.contains(&eq) {
-                        hyps.push(eq);
-                        deps.push(used);
+                    let diff = Affine::of_term(&lhs).add(&Affine::of_term(&rhs).scale(-1));
+                    if !diff.terms.is_empty() || diff.constant != 0 {
+                        let eq = PTerm::Cmp(IdxCmp::Eq, Box::new(lhs), Box::new(rhs));
+                        if !hyps.contains(&eq) {
+                            hyps.push(eq);
+                            deps.push(used);
+                        }
                     }
                 }
             }

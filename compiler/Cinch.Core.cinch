@@ -6285,8 +6285,8 @@ module Cinch.Core where
       None -> None
       Some next -> grind-gpoly-mul-terms rest terms2 next
 
-  grind-gpoly-parts :: GPoly -> Int
-  grind-gpoly-parts p = list-length (p.gp-terms) + (if p.gp-const == 0 then 0 else 1)
+  grind-gpoly-parts :: GPoly -> Nat
+  grind-gpoly-parts p = list-length (p.gp-terms) + (if p.gp-const == 0 then (0 :: Nat) else (1 :: Nat))
 
   grind-gpoly-mul :: GPoly -> GPoly -> Option GPoly
   grind-gpoly-mul a b =
@@ -6435,7 +6435,7 @@ module Cinch.Core where
               let diff = GPoly (d0.gp-const) (d0.gp-terms) w1 in
               case diff.gp-terms of
                 [] ->
-                  let next-contra = if diff.gp-const /= 0 then case contra of None -> Some (diff.gp-const, w1); Some _ -> contra else contra in
+                  let next-contra = if diff.gp-const /= 0 then (case contra of None -> Some (diff.gp-const, w1); Some _ -> contra) else contra in
                   grind-extract-poly-rules gg rest raw rules next-contra
                 _ : _ ->
                   if list-length rules >= 32 then grind-extract-poly-rules gg rest raw rules contra
@@ -6473,7 +6473,7 @@ module Cinch.Core where
       Some canon ->
         let (c1, g1) = case canon.gp-terms of
               [] ->
-                let already = case grind-class-const gg (grind-find gg id) of Some (k, _) -> k == canon.gp-const; None -> False in
+                let already = (case grind-class-const gg (grind-find gg id) of Some (k, _) -> k == canon.gp-const; None -> False) in
                 if already || gg.gg-count >= 256 then (changed, gg)
                 else
                   let (nz, ga) = grind-intern-const (canon.gp-const) gg in
