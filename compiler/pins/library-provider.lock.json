@@ -1,9 +1,9 @@
 {
-  "commit": "bdda395ce07f374b21043eac134d4a7a82bd1bef",
-  "description": "ABI 10 packed provider with Wave 0F recovery, Round 1 perf fixes, PR #24/#25/#26 features, decimal formatting, and pool/TRMC runtime fixes.",
-  "revision": "bdda395ce07f374b21043eac134d4a7a82bd1bef",
+  "commit": "46294832b82d41c109df7d15bae21a790bb4597f",
+  "description": "ABI 10 packed provider with Wave 0F recovery, Perf Rounds 1-2, PR #24/#25/#26/#27/#28 features, decimal formatting, and pool/TRMC runtime fixes.",
+  "revision": "46294832b82d41c109df7d15bae21a790bb4597f",
   "runtime_abi": 10,
   "schema": 1,
-  "source_hash": "9abce7405e307b914b7a8c64113a15aed65f1e39117011dc501c89563fd53344",
-  "source_sha256": "9abce7405e307b914b7a8c64113a15aed65f1e39117011dc501c89563fd53344"
+  "source_hash": "fd2d37e47abb5d17e79a6682ce41c76766bdb1a181d9b22dd136b8f6e2691e06",
+  "source_sha256": "fd2d37e47abb5d17e79a6682ce41c76766bdb1a181d9b22dd136b8f6e2691e06"
 }
