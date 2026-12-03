@@ -33,6 +33,7 @@ module Cinch.Ast where
   import Text.Lex (Span, span-start, span-end, span-line, span-col, LToken, Token, mk-ltoken, lt-span, lt-token, lt-virtual
     , TVar, TCon, TOp, TInt, TFloat, TStr, TChar, TWord, TPunct, TAttr, TPrimFrag, TTickName, TTickType, TEOF)
   import Cinch.Document (Json, JArr, JArrEnd, JStr, JBool, JNull)
+  import Data.Bytes (bytes-get, bytes-len)
   import Data.HashMap (HashMap, hash-map-empty, hash-map-insert, hash-map-lookup)
   import Data.String (string-from-bytes, string-to-bytes, empty-string)
   import Text.Show (nat-to-string)
@@ -1668,13 +1669,13 @@ module Cinch.Ast where
     [] -> False
     first : rest -> default-tag name first || default-bound name rest
   default-local :: String -> Bool
-  default-local name = case unpack name of
-    [] -> False
-    first : rest -> default-local-chars (first : rest)
-  default-local-chars :: List Char -> Bool
-  default-local-chars chars = case chars of
-    [] -> True
-    c : rest -> char-code c /= 46 && default-local-chars rest
+  default-local name =
+    let bs = string-to-bytes name in
+    bytes-len bs > 0 && default-local-bytes bs 0
+  default-local-bytes :: Bytes -> Nat -> Bool
+  default-local-bytes bs i =
+    if i < bytes-len bs then bytes-get bs i /= 46 && default-local-bytes bs (i + 1)
+    else True
   default-reference :: (String -> Option String) -> List String -> String -> Option String
   default-reference globals bound name = if default-bound name bound then Some name else globals name
 

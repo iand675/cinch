@@ -1778,37 +1778,58 @@ module Cinch.Load where
 
   -- A body may use its own private declarations, but it cannot acquire an
   -- imported private name by spelling its encoded identity in the payload.
-  native-reference-names :: Json -> List String
-  native-reference-names syntax = case syntax of
+  native-ref-tag :: String -> Bool
+  native-ref-tag tag =
+    tag == "EVar" || tag == "ECon" || tag == "PCon" || tag == "EFamilyCon" || tag == "PFamilyCon"
+      || tag == "ERecord" || tag == "PRecord" || tag == "TName" || tag == "EBin" || tag == "TInfix"
+  add-native-export-rows :: List (String, String, String) -> String -> HashMap String (List String) -> HashMap String (List String)
+  add-native-export-rows rows home acc = case rows of
+    [] -> acc
+    (name, kind, actual) : rest ->
+      let cur = case hash-map-lookup actual acc of Some ms -> ms; None -> [] in
+      let next = case cur of m : _ | m == home -> cur; _ -> home : cur in
+      add-native-export-rows rest home (hash-map-insert actual next acc)
+  native-public-exporters :: List LoadedInterface -> HashMap String (List String) -> HashMap String (List String)
+  native-public-exporters members acc = case members of
+    [] -> acc
+    first : rest -> native-public-exporters rest (add-native-export-rows (first.exports) (first.name) acc)
+  native-exporter-reachable :: List String -> ModuleClosure -> Bool
+  native-exporter-reachable mods reachable = case mods of
+    [] -> False
+    first : rest -> name-in first reachable || native-exporter-reachable rest reachable
+  native-reference-allowed :: String -> String -> ModuleClosure -> HashMap String (List String) -> Bool
+  native-reference-allowed home name reachable exporters = case raw-interface-global name of
+    None -> True
+    Some identity -> native-defining-identity home identity
+      || (case hash-map-lookup identity exporters of
+        Some mods -> native-exporter-reachable mods reachable
+        None -> False)
+  native-references-valid-json :: String -> ModuleClosure -> HashMap String (List String) -> Json -> HashMap String () -> Option (HashMap String ())
+  native-references-valid-json home reachable exporters syntax seen = case syntax of
     JArr (JStr tag) (JArr (JStr name) rest) ->
-      if member tag ["EVar", "ECon", "PCon", "EFamilyCon", "PFamilyCon", "ERecord", "PRecord", "TName", "EBin", "TInfix"] then
-        (case raw-interface-global name of Some identity -> identity : native-reference-names rest; None -> native-reference-names rest)
-      else native-reference-names (JArr (JStr name) rest)
-    JArr first rest -> native-reference-names first <> native-reference-names rest
-    other -> []
-  native-public-identity :: String -> List (String, String, String) -> Bool
-  native-public-identity identity rows = case rows of
-    [] -> False
-    (name, kind, actual) : rest -> identity == actual || native-public-identity identity rest
-  native-external-present :: String -> ModuleClosure -> List LoadedInterface -> Bool
-  native-external-present identity reachable members = case members of
-    [] -> False
-    first : rest -> (name-in (first.name) reachable && native-public-identity identity (first.exports))
-      || native-external-present identity reachable rest
-  native-references-owned :: String -> List String -> ModuleClosure -> InterfaceIndex -> Bool
-  native-references-owned home names reachable ix = case names of
-    [] -> True
-    identity : rest -> (native-defining-identity home identity
-      || (case ix of InterfaceIndex members table globals -> native-external-present identity reachable members))
-      && native-references-owned home rest reachable ix
-  verify-native-set :: List LoadedInterface -> InterfaceIndex -> HashMap String ModuleClosure -> Result String Unit
-  verify-native-set members index closures = case members of
+      if native-ref-tag tag then
+        (case hash-map-lookup name seen of
+          Some _ -> native-references-valid-json home reachable exporters rest seen
+          None -> if native-reference-allowed home name reachable exporters then
+            native-references-valid-json home reachable exporters rest (hash-map-insert name () seen)
+            else None)
+      else native-references-valid-json home reachable exporters (JArr (JStr name) rest) seen
+    JArr first rest -> case native-references-valid-json home reachable exporters first seen of
+      None -> None
+      Some seen1 -> native-references-valid-json home reachable exporters rest seen1
+    other -> Some seen
+  verify-native-set-with :: HashMap String (List String) -> List LoadedInterface -> HashMap String ModuleClosure -> Result String Unit
+  verify-native-set-with exporters members closures = case members of
     [] -> Ok ()
     first : rest ->
       let native = field "native_module" (field "exports" (first.doc)) in
-      if native-references-owned (first.name) (native-reference-names (field "declarations" native)) (closure-of (first.name) closures) index then
-        verify-native-set rest index closures
-      else Err (first.name <> ": native body references an unexported or unadmitted imported identity")
+      case native-references-valid-json (first.name) (closure-of (first.name) closures) exporters (field "declarations" native) hash-map-empty of
+        Some _ -> verify-native-set-with exporters rest closures
+        None -> Err (first.name <> ": native body references an unexported or unadmitted imported identity")
+  verify-native-set :: List LoadedInterface -> InterfaceIndex -> HashMap String ModuleClosure -> Result String Unit
+  verify-native-set members index closures =
+    let exporters = case index of InterfaceIndex all _ _ -> native-public-exporters all hash-map-empty in
+    verify-native-set-with exporters members closures
 
   verify-interface-contracts :: List LoadedInterface -> InterfaceIndex -> HashMap String ModuleClosure -> Result String Unit
   verify-interface-contracts members index closures = case verify-nominal-set members index closures hash-map-empty of

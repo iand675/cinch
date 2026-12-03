@@ -1423,15 +1423,14 @@ impl BootstrapContext {
                 .filter(|s| !s.is_empty())
                 .unwrap_or_else(|| "clang".into());
             let (link_ir, shards) = self.prepare_link_ir(&ir, self.shards)?;
-            let shard_objects = if self.shards > 1 {
-                Some(shard_ir::object_paths(directory, self.shards, "compiler"))
-            } else {
-                None
-            };
 
-            let do_link = |output: &Path, flags: &[String], sharded: bool, link_name: &str, steps: &mut Vec<StepTelemetry>| -> Result<i32, String> {
-                let mut command = if sharded && self.shards > 1 {
-                    let objs = shard_objects.as_ref().unwrap();
+            let do_link = |output: &Path, flags: &[String], sharded: bool, stem: &str, link_name: &str, steps: &mut Vec<StepTelemetry>| -> Result<i32, String> {
+                let objs = if sharded && self.shards > 1 {
+                    Some(shard_ir::object_paths(directory, self.shards, stem))
+                } else {
+                    None
+                };
+                let mut command = if let Some(ref objs) = objs {
                     let env_map = environment()?;
                     let mut cache = shard_ir::object_cache(&clang, flags)?;
                     let (failure, shard_log, shard_usage) = shard_ir::compile_shards_measured(
@@ -1445,7 +1444,12 @@ impl BootstrapContext {
                         flags,
                         cache.as_mut(),
                     )?;
-                    steps.push(StepTelemetry::from_usage("clang_compile_shards", &clang, shard_usage));
+                    let compile_step = if stem == "compiler" {
+                        "clang_compile_shards"
+                    } else {
+                        "clang_instrumented_compile_shards"
+                    };
+                    steps.push(StepTelemetry::from_usage(compile_step, &clang, shard_usage));
                     if let Ok(mut f) = OpenOptions::new().create(true).append(true).open(&log) {
                         let _ = f.write_all(shard_log.as_bytes());
                     }
@@ -1488,7 +1492,7 @@ impl BootstrapContext {
                 let instrumented = directory.join("cinch.instrumented");
                 let started = Instant::now();
                 let gen_flags = pgo::generate_flags(&directory.join("pgo/raw"));
-                code = do_link(&instrumented, &gen_flags, false, "clang_instrumented_link", &mut steps)?;
+                code = do_link(&instrumented, &gen_flags, true, "compiler.pgo", "clang_instrumented_link", &mut steps)?;
                 let seconds = started.elapsed().as_secs_f64();
                 if code == 0 {
                     let (prof, train_step) = self.pgo_train_measured(
@@ -1505,13 +1509,18 @@ impl BootstrapContext {
                     profile = Some(prof);
                 }
                 let _ = fs::remove_file(&instrumented);
+                if self.shards > 1 {
+                    for o in shard_ir::object_paths(directory, self.shards, "compiler.pgo") {
+                        let _ = fs::remove_file(o);
+                    }
+                }
             }
             if code == 0 {
                 let use_fl = match &profile {
                     Some(prof) => pgo::use_flags(prof, &self.pgo_dir()),
                     None => Vec::new(),
                 };
-                code = do_link(&exe, &use_fl, true, "clang_link", &mut steps)?;
+                code = do_link(&exe, &use_fl, true, "compiler", "clang_link", &mut steps)?;
             }
             let mut report = format!("clang-exit: {code}\n");
             if code == 0 {

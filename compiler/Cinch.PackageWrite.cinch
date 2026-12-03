@@ -14,17 +14,37 @@ module Cinch.PackageWrite where
 
   export encode-interface-package, encode-object-package
 
+  tape-chunk-bytes :: Nat
+  tape-chunk-bytes = 16384
+
   record Tape where
     count :: Nat
-    words :: List Nat
+    cur :: Bytes
+    cur-off :: Nat
+    chunks :: List Bytes
+    overflow :: Bool
 
   empty-tape :: Tape
-  empty-tape = Tape 0 []
+  empty-tape = Tape 0 (bytes-new 0) 0 [] False
+
+  append-word :: Nat -> Tape -> Tape
+  append-word word (Tape count cur cur-off chunks overflow) =
+    if overflow || word > 4294967295 then
+      Tape (count + 1) cur cur-off chunks True
+    else
+      let val = wrapping-i64-to-u32 (nat-to-i64 word) in
+      let (buf, off, prev) =
+            if cur-off + 4 <= bytes-len cur then (cur, cur-off, chunks)
+            else
+              let next-chunks = if bytes-len cur == 0 then chunks else cur : chunks in
+              (bytes-new tape-chunk-bytes, 0, next-chunks) in
+      let _ = if off + 4 <= bytes-len buf then bytes-write-le32 buf off val else () in
+      Tape (count + 1) buf (off + 4) prev False
 
   append-words :: List Nat -> Tape -> Tape
-  append-words words (Tape count backwards) = case words of
-    [] -> Tape count backwards
-    word : more -> append-words more (Tape (count + 1) (word : backwards))
+  append-words words tape = case words of
+    [] -> tape
+    word : more -> append-words more (append-word word tape)
 
   record Strings where
     index :: HashMap String (Nat, Nat, Nat)
@@ -358,6 +378,8 @@ module Cinch.PackageWrite where
   emit-modules index bodies sorted original state = case (sorted, original, state) of
     ([], [], directories) -> Ok directories
     ((name, hash, doc) : rest, (input, digest, source) : inputs, Directories modules values contracts pool) ->
+      let old-contracts-count = contracts.count in
+      let old-values-count = values.count in
       (case hash-map-lookup input index of
         None -> Err "missing packed module position"
         Some position -> (case emit-value (Some bodies) 256 doc contracts pool of
@@ -369,24 +391,22 @@ module Cinch.PackageWrite where
             (case emit-value-rows bodies exports values second of
               Err error -> Err error
               Ok (rows, final) ->
-                let start = 4 * contracts.count in
+                let start = 4 * old-contracts-count in
                 let width = saturating-sub (4 * document-tape.count) start in
-                let directory = append-words [name-at, name-size, hash-at, hash-size, values.count / 8, list-length exports, start, width, position] modules in
+                let directory = append-words [name-at, name-size, hash-at, hash-size, old-values-count / 8, list-length exports, start, width, position] modules in
                 emit-modules index bodies rest inputs (Directories directory rows document-tape final))))
     other -> Err "inconsistent packed module count"
 
-  write-words :: Bytes -> Nat -> List Nat -> Result String Unit
-  write-words out end backwards = case backwards of
-    [] -> Ok ()
-    word : rest ->
-      if end >= 4 && end <= bytes-len out && word <= 4294967295 then
-        let at = end - 4 in
-        let written = bytes-write-le32 out at (wrapping-i64-to-u32 (nat-to-i64 word)) in
-        write-words out at rest
-      else Err "packed package exceeds the word range"
-
   write-tape :: Bytes -> Nat -> Tape -> Result String Unit
-  write-tape out start (Tape count backwards) = write-words out (start + 4 * count) backwards
+  write-tape out start (Tape count cur cur-off chunks overflow) =
+    if overflow then Err "packed package exceeds the word range"
+    else
+      let end = start + 4 * count in
+      if end <= bytes-len out && cur-off <= end && cur-off <= bytes-len cur then
+        let tail-at = end - cur-off in
+        let _ = if cur-off > 0 then bytes-copy-range out cur tail-at 0 cur-off else () in
+        write-chunks out tail-at chunks
+      else Err "packed package exceeds the word range"
 
   write-chunks :: Bytes -> Nat -> List Bytes -> Result String Unit
   write-chunks out end backwards = case backwards of

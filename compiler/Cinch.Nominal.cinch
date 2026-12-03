@@ -17,7 +17,7 @@ module Cinch.Nominal where
   import Text.Scan (string-starts-with)
   import Data.HashMap (HashMap, hash-map-empty, hash-map-insert, hash-map-lookup)
 
-  export interface-global, raw-interface-global, encode-identity, decode-identity, resolved-entry-valid, resolved-nominals
+  export interface-global, raw-interface-global, valid-raw-interface-global, encode-identity, decode-identity, resolved-entry-valid, resolved-nominals
   export resolved-text, qualify-resolved, kernel-type-name, qualify-refinement-predicate, resolved-measures
   export global-data-core-nil, global-data-core-cons, global-data-core-list, global-data-core-result, global-data-core-option, global-data-core-some, global-data-core-none, global-data-core-ok, global-data-core-err, global-data-string-string, global-data-string-length, global-data-fromlist-fromlist, global-data-fromlist-fromlist-from-list, global-relation-ord-ord, global-data-ordering-ordering, global-data-ordering-lt, global-data-ordering-eq, global-data-ordering-gt, global-algebra-arithmetic-nonzero, global-data-bool-not
   export stage-quotation-module, stage-code-type-name, global-stage-code, global-stage-str-nat
@@ -227,6 +227,27 @@ module Cinch.Nominal where
       (let output = bytes-new (raw-identity-size input 2 0) in
         if write-raw-identity input 2 output 0 then string-from-bytes output else None)
     else None
+  valid-raw-interface-global :: String -> Bool
+  valid-raw-interface-global name =
+    let input = string-to-bytes name in
+    1 < bytes-len input && bytes-get input 0 == 105 && bytes-get input 1 == 46
+      && valid-raw-identity-scan name input 2 True
+  valid-raw-identity-scan :: String -> Bytes -> Nat -> Bool -> Bool
+  valid-raw-identity-scan name input at all-ascii =
+    if at < bytes-len input then
+      let code = bytes-get input at in
+      if plain-code code then valid-raw-identity-scan name input (at + 1) all-ascii
+      else if code == 36 && at + 2 < bytes-len input then
+        let high = raw-identity-hex (bytes-get input (at + 1)) in
+        let low = raw-identity-hex (bytes-get input (at + 2)) in
+        if high < 16 && low < 16 then
+          let byte = high * 16 + low in
+          if plain-code byte then False
+          else valid-raw-identity-scan name input (at + 3) (all-ascii && byte < 128)
+        else False
+      else False
+    else if all-ascii then True
+    else case raw-interface-global name of Some _ -> True; None -> False
   raw-identity-size :: Bytes -> Nat -> Nat -> Nat
   raw-identity-size input at size = if at < bytes-len input then
     raw-identity-size input (at + (if bytes-get input at == 36 then 3 else 1)) (size + 1)

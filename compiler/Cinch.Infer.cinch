@@ -86,7 +86,7 @@ module Cinch.Infer where
   export PromotedCtorInfo
   export DataFamilyInfo
   export TemporalRow
-  export source-class-default-symbol, source-class-default-clauses, portable-default-export-global
+  export source-class-default-symbol, source-class-default-clauses, portable-default-export-global, portable-default-export-table, portable-default-export-lookup
 
   -- Surface templates live only in this elaboration context. Checked
   -- Core and the type engine continue to contain typed terms exclusively.
@@ -5800,6 +5800,37 @@ module Cinch.Infer where
       Some description -> portable-default-method owner slot (description.methods)
       None -> None)
     other -> portable-default-global name
+  portable-default-class-map :: List CoreClass -> HashMap String CoreClass -> HashMap String CoreClass
+  portable-default-class-map classes acc = case classes of
+    [] -> acc
+    description : rest ->
+      let next = case hash-map-lookup (description.name) acc of Some _ -> acc; None -> hash-map-insert (description.name) description acc in
+      portable-default-class-map rest next
+  portable-default-export-table :: List CheckedBinding -> List CoreClass -> HashMap String (Option String)
+  portable-default-export-table env classes =
+    portable-default-export-rows (portable-default-class-map classes hash-map-empty) env hash-map-empty
+  portable-default-export-rows :: HashMap String CoreClass -> List CheckedBinding -> HashMap String (Option String) -> HashMap String (Option String)
+  portable-default-export-rows class-map env acc = case env of
+    [] -> acc
+    (MkMethodBinding symbol scheme owner slot) : rest ->
+      let next = case hash-map-lookup symbol acc of
+            Some _ -> acc
+            None ->
+              let resolved-target = case hash-map-lookup owner class-map of
+                    Some description -> portable-default-method owner slot (description.methods)
+                    None -> None in
+              hash-map-insert symbol resolved-target acc in
+      portable-default-export-rows class-map rest next
+    b : rest ->
+      let k = checked-name b in
+      let next = if k == "" then acc else case hash-map-lookup k acc of
+            Some _ -> acc
+            None -> hash-map-insert k (portable-default-global k) acc in
+      portable-default-export-rows class-map rest next
+  portable-default-export-lookup :: HashMap String (Option String) -> String -> Option String
+  portable-default-export-lookup table name = case hash-map-lookup name table of
+    Some result -> result
+    None -> portable-default-global name
   portable-default-row :: CoreClassMethod -> Json -> Option Json
   portable-default-row member rows = case rows of
     JArr row rest -> if contract-text (field "name" row) == class-method-name member

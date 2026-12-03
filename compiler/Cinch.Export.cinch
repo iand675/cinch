@@ -5,7 +5,7 @@ module Cinch.Export where
   import Algebra.Semigroup
   import Cinch.Check (CheckedProgram)
   import Cinch.Ast (Program, Module, Decl, TypeExpr, TypeParam, Expr, EVar, module-decls, decl-name, DFun, DClass, DInstance, DForeign, DExternal, DRefine, DRecord, DCodata, DEffect, DLaw, DTypeFamily, DCapability, DInlineHint, DUpgrade, DHotpatch, UpgradeSyntax, MkUpgradeSyntax, HotpatchSpec, MkHotpatchSpec, DMutateAttr, MutateAttrSpec, MkMutateAttrSpec, MutateAttrKind, MutatePluginKind, decls-of, source-clauses-document, source-law-document, portable-law-syntax, qualify-default-clauses, TName, TApp, TArg, TArgsEnd)
-  import Cinch.Infer (guarded-members, source-method-symbol, source-conditional-head, Elaboration, elaboration-bindings, elaboration-core, elaboration-data, elaboration-effects, elaboration-classes, elaboration-instances, elaboration-declarations, elaboration-law-observations, elaboration-rewrite-assumptions, elaboration-proof-todos, elaboration-repr-assumptions, TemporalRow, elaboration-type-families, elaboration-data-families, elaboration-promoted-ctors, elaboration-data-param-kinds, elaboration-promoted-fns, PromotedDataKind, PDKType, PDKNat, PDKString, PDKList, PDKTuple, PDKData, PDKArg, PDKEnd, PromotedCtorInfo, DataFamilyInfo, CheckedBinding, checked-name, checked-scheme, checked-role, checked-method-matches, checked-body-binding, checked-foreign-plan, checked-c-export, checked-intrinsic-symbol, scalar-promise-matches, source-class-default-symbol, source-class-default-clauses, portable-default-export-global)
+  import Cinch.Infer (guarded-members, source-method-symbol, source-conditional-head, Elaboration, elaboration-bindings, elaboration-core, elaboration-data, elaboration-effects, elaboration-classes, elaboration-instances, elaboration-declarations, elaboration-law-observations, elaboration-rewrite-assumptions, elaboration-proof-todos, elaboration-repr-assumptions, TemporalRow, elaboration-type-families, elaboration-data-families, elaboration-promoted-ctors, elaboration-data-param-kinds, elaboration-promoted-fns, PromotedDataKind, PDKType, PDKNat, PDKString, PDKList, PDKTuple, PDKData, PDKArg, PDKEnd, PromotedCtorInfo, DataFamilyInfo, CheckedBinding, checked-name, checked-scheme, checked-role, checked-method-matches, checked-body-binding, checked-foreign-plan, checked-c-export, checked-intrinsic-symbol, scalar-promise-matches, source-class-default-symbol, source-class-default-clauses, portable-default-export-table, portable-default-export-lookup)
   import Cinch.Infer (elaboration-typed-contracts-representable)
   import Cinch.Unpack (unpacked-abi)
   import Cinch.Logical (specification-names)
@@ -605,7 +605,7 @@ module Cinch.Export where
               Err error -> Err error
             None -> case resolved-method-scheme typed interfaces (index.references) description member of
               Err error -> Err error
-              Ok resolved -> case method-default typed description member interfaces
+              Ok resolved -> case method-default typed index description member interfaces
                   (method-row index description member surface (text (field "scheme" resolved)) resolved) of
                 Err error -> Err error
                 Ok row -> Ok (JArr row more)
@@ -629,11 +629,11 @@ module Cinch.Export where
   default-definition name definitions = case definitions of
     [] -> None
     first : rest -> if name == first.name then Some first else default-definition name rest
-  method-default :: Elaboration -> CoreClass -> CoreClassMethod -> List LoadedInterface -> Json -> Result String Json
-  method-default typed description member interfaces row = case source-class-default-clauses description member (elaboration-declarations typed) of
-    Some clauses -> (case default-definition (source-class-default-symbol description member) (elaboration-core typed) of
+  method-default :: Elaboration -> ExportIndex -> CoreClass -> CoreClassMethod -> List LoadedInterface -> Json -> Result String Json
+  method-default typed index description member interfaces row = case source-class-default-clauses description member (elaboration-declarations typed) of
+    Some clauses -> (case hash-map-lookup (source-class-default-symbol description member) (index.core-defs) of
       Some definition -> if core-definition-closed definition && scheme-equivalent (definition.scheme) (class-method-scheme member) then
-        let globals = portable-default-export-global (elaboration-bindings typed) (elaboration-classes typed) in
+        let globals = portable-default-export-lookup (index.portable-globals) in
         Ok (set-field "default" (qualify-default-clauses globals (source-clauses-document clauses)) row)
         else Err "source class default lacks its closed defining method contract"
       None -> Err "source class default has no checked definition")
@@ -725,7 +725,7 @@ module Cinch.Export where
               (Err error, other) -> Err error
               (other, Err error) -> Err error
               (Ok methods, Ok parameters) -> let names = public-names (description.name) surface in
-                let globals = portable-default-export-global (elaboration-bindings typed) (elaboration-classes typed) in
+                let globals = portable-default-export-lookup (index.portable-globals) in
                 let laws = source-class-laws globals (description.name) (elaboration-declarations typed) in
                 let row = admitted-signature-header identity names interfaces (JObj "name" (JStr (last-name (unpack identity) []))
                   (JObj "identity" (JStr identity) (JObj "exports" names (JObj "params" (parameter-names parameters)
@@ -936,6 +936,7 @@ module Cinch.Export where
     core-defs :: HashMap String CoreDefinition
     native-decls :: HashMap String (List Decl)
     mutator-symbols :: HashMap String ()
+    portable-globals :: HashMap String (Option String)
   export-index :: Bool -> Bool -> Elaboration -> ExportIndex
   export-index require-worker alias-display typed =
     ExportIndex require-worker alias-display
@@ -947,6 +948,7 @@ module Cinch.Export where
       (core-def-index (elaboration-core typed))
       (native-decls-by-home (elaboration-declarations typed))
       (mutator-symbol-index (elaboration-declarations typed))
+      (portable-default-export-table (elaboration-bindings typed) (elaboration-classes typed))
   core-def-index :: List CoreDefinition -> HashMap String CoreDefinition
   core-def-index defs = case defs of
     [] -> hash-map-empty
@@ -1714,7 +1716,7 @@ module Cinch.Export where
       None -> Ok JNull
       Some [] -> Ok JNull
       Some decls ->
-        let globals = portable-default-export-global (elaboration-bindings typed) (elaboration-classes typed) in
+        let globals = portable-default-export-lookup (index.portable-globals) in
         case native-declaration-rows typed index globals interfaces home (native-group-declarations decls) of
           Err error -> Err error
           Ok (declarations, bindings, unsupported) -> case declarations of

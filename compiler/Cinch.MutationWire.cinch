@@ -4,7 +4,9 @@ module Cinch.MutationWire where
   import Cinch.Ast
   import Cinch.Builtin (primitive-type-names)
   import Cinch.Document
-  import Cinch.Nominal (interface-global, raw-interface-global, resolved-entry-valid, global-data-core-nil, global-data-core-cons, global-algebra-arithmetic-nonzero)
+  import Cinch.Nominal (interface-global, raw-interface-global, valid-raw-interface-global, resolved-entry-valid, global-data-core-nil, global-data-core-cons, global-algebra-arithmetic-nonzero)
+  import Data.Bytes (bytes-get, bytes-len)
+  import Data.String (string-to-bytes)
   import Text.Lex (Span)
   import Algebra.Semigroup
   import Data.List (sort-by)
@@ -36,9 +38,13 @@ module Cinch.MutationWire where
   definition-reference :: (String -> Option String) -> String -> Option String
   definition-reference globals name = case globals name of Some identity -> Some identity; None -> if default-local name then Some name else None
   reference :: String -> Option String
-  reference name = if name == "Data.Core.Nil" then Some global-data-core-nil else if name == "Data.Core.Cons" then Some global-data-core-cons else case raw-interface-global name of
-    Some identity -> Some name
-    None -> if owner-prefix (unpack "b.") (unpack name) || member name primitive-type-names || member name ["True", "False", "Type", "Effect", "Prop"] then Some name else None
+  reference name = if name == "Data.Core.Nil" then Some global-data-core-nil
+    else if name == "Data.Core.Cons" then Some global-data-core-cons
+    else if valid-raw-interface-global name then Some name
+    else if (let bs = string-to-bytes name in 1 < bytes-len bs && bytes-get bs 0 == 98 && bytes-get bs 1 == 46)
+      || member name primitive-type-names
+      || member name ["True", "False", "Type", "Effect", "Prop"] then Some name
+    else None
   array :: List Json -> Json
   array values = case values of [] -> JArrEnd; first : rest -> JArr first (array rest)
   optional-type :: Option TypeExpr -> Json
@@ -273,13 +279,16 @@ module Cinch.MutationWire where
         Some declarations -> Ok declarations
         None -> Err "unsupported portable native declaration"
 
-  owner-prefix :: List Char -> List Char -> Bool
-  owner-prefix prefix full = case (prefix, full) of
-    ([], other) -> True
-    (first : rest, actual : more) -> char-code first == char-code actual && owner-prefix rest more
-    other -> False
+  bytes-prefix-eq :: Bytes -> Bytes -> Nat -> Bool
+  bytes-prefix-eq prefix full i =
+    if i < bytes-len prefix && i < bytes-len full then
+      bytes-get prefix i == bytes-get full i && bytes-prefix-eq prefix full (i + 1)
+    else i >= bytes-len prefix
   owned :: String -> String -> Bool
-  owned home identity = owner-prefix (unpack (home <> ".")) (unpack identity) && identity /= home <> "."
+  owned home identity =
+    let hb = string-to-bytes home in
+    let ib = string-to-bytes identity in
+    bytes-len ib > bytes-len hb + 1 && bytes-get ib (bytes-len hb) == 46 && bytes-prefix-eq hb ib 0
   native-defining-identity :: String -> String -> Bool
   native-defining-identity home identity = owned home identity
   declaration-owned :: String -> Decl -> Bool
