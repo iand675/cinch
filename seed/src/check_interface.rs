@@ -70,7 +70,7 @@ impl Checker {
     }
 
     fn interface_measure_signature(&self, identity: &str) -> Option<(Vec<InterfaceIndexSort>, InterfaceIndexSort)> {
-        let value = self.qualified.values().find(|value| fn_id(&value.module, &value.name).0 == identity)?;
+        let value = self.lookup_qualified_by_fn_id(identity)?;
         let sc = &value.scheme;
         if !sc.params.is_empty() || !sc.evidence_params.is_empty() || !sc.idx_params.is_empty() || !sc.val_params.is_empty()
             || !sc.prop_params.is_empty() || !sc.region_params.is_empty() || !sc.row_params.is_empty()
@@ -1026,7 +1026,7 @@ impl Checker {
         // licensed by this first closed measure tier.
         let mut measures = Vec::new();
         for identity in &source.measure_calls {
-            let value = self.qualified.values().find(|value| fn_id(&value.module, &value.name).0 == *identity)?;
+            let value = self.lookup_qualified_by_fn_id(identity)?;
             let defining = self.interface_source_schemes.get(&(value.module.clone(), value.name.clone()))?;
             if !defining.measure_calls.is_empty() { return None }
             let total_body = self.interface_value_body(value)?;

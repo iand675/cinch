@@ -52,3 +52,11 @@ Every lane publishes its work as it goes, and `main` is published after every la
 ## Debugging
 
 - **Do not use or trust `lldb` on this machine.** `lldb` is unreliable/unusable in this environment and can hang or mislead. Debug native binaries and codegen issues using direct print/log instrumentation, `cinch emit-ir` / `cinch core emit`, `CINCH_RC_DEBUG=1 CINCH_LEAK_CHECK=1`, or targeted minimal reproducer tests instead.
+
+## Bootstrap telemetry & regression thresholds
+
+Each newly built bootstrap stage emits sibling telemetry without modifying `stage.json`'s `inputs` cache keys:
+
+- `build/bootstrap/stage<N>/telemetry.json` (`schema: 1`): per-stage `host`, `config`, `totals` (`wall_ms`, `user_cpu_ms`, `sys_cpu_ms`, `peak_rss_bytes` via `wait4` / `rusage`), per-step `steps`, `artifacts_bytes` (`cinch`, `cinch.ll`, `compiler.ll`, `base.cpk`, `compiler.ll.cpk`, `compiler.shard*.o`), and `ir_stats` (`define_count`, `global_count`, `max_fn_bytes`, `max_fn_name`, `pgo_hash_mismatch_warnings`).
+- `build/bootstrap/telemetry.jsonl`: append-only one-line JSON summaries across stage builds, plus a one-line console summary (`stage<N> telemetry: wall ... | cpu ... | rss ... | ll ... | cpk ... | bin ...`).
+- Regression warnings: if `compiler/evidence/other/bootstrap-telemetry-baseline.json` exists, `cinch-bootstrap` emits `telemetry WARNING:` lines when `compiler.ll`/`cinch.ll` grows > +25%, `ir_stats.max_fn_bytes` exceeds 5 MiB, `base.cpk`/`compiler.ll.cpk` grows > +25%, `totals.peak_rss_bytes` grows > +30%, or `totals.user_cpu_ms + totals.sys_cpu_ms` grows > +20%.

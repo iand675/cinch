@@ -5047,6 +5047,14 @@ fn unify_mults(a: Mult, b: Mult) -> std::result::Result<(), String> {
 /// the exact state the snapshot saw (lengths, bindings, lacks order and
 /// region identities). `commit` keeps the mutations. Scopes nest and
 /// close in LIFO order. With no open scope nothing is recorded.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct MetaWatermarks {
+    pub subst: usize,
+    pub row_subst: usize,
+    pub idx_subst: usize,
+    pub prop_subst: usize,
+}
+
 #[derive(Clone, Default)]
 pub struct Unifier {
     provisional_declarations: bool,
@@ -6327,56 +6335,73 @@ impl Unifier {
     /// store. A private inference fork may export a type only after its new
     /// variables have been solved away; this also covers rows created by
     /// unification, rather than just the initially instantiated parameters.
+    pub(crate) fn watermarks(&self) -> MetaWatermarks {
+        MetaWatermarks {
+            subst: self.subst.len(),
+            row_subst: self.row_subst.len(),
+            idx_subst: self.idx_subst.len(),
+            prop_subst: self.prop_subst.len(),
+        }
+    }
+
     pub(crate) fn owns_type_metas(&self, ty: &Ty) -> bool {
+        self.owns_type_metas_before(ty, &self.watermarks())
+    }
+
+    pub(crate) fn owns_type_metas_before(&self, ty: &Ty, wm: &MetaWatermarks) -> bool {
         let mut metas = Vec::new();
         ty.free_metas(&mut metas);
         metas.into_iter().all(|meta| match meta {
-            EitherMeta::Type(id) => id.0 < self.subst.len(),
-            EitherMeta::Row(id) => id.0 < self.row_subst.len(),
+            EitherMeta::Type(id) => id.0 < wm.subst,
+            EitherMeta::Row(id) => id.0 < wm.row_subst,
         })
     }
 
     /// An exported index telescope must not retain private inference
     /// variables in any namespace, including its dictionary type arguments.
     pub(crate) fn owns_all_metas(&self, ty: &Ty) -> bool {
-        self.owns_type_metas(ty) && self.owns_value_metas_in_type(ty)
+        self.owns_all_metas_before(ty, &self.watermarks())
     }
 
-    fn owns_value_metas_in_type(&self, ty: &Ty) -> bool {
+    pub(crate) fn owns_all_metas_before(&self, ty: &Ty, wm: &MetaWatermarks) -> bool {
+        self.owns_type_metas_before(ty, wm) && self.owns_value_metas_in_type_before(ty, wm)
+    }
+
+    fn owns_value_metas_in_type_before(&self, ty: &Ty, wm: &MetaWatermarks) -> bool {
         match ty {
-            Ty::Idx(term) => self.owns_index_metas(term),
-            Ty::Prp(prop) => self.owns_proposition_metas(prop),
-            Ty::Adt(_, args) | Ty::Tuple(args) => args.iter().all(|ty| self.owns_value_metas_in_type(ty)),
-            Ty::App(head, args) => self.owns_value_metas_in_type(head) && args.iter().all(|ty| self.owns_value_metas_in_type(ty)),
-            Ty::Fun(dom, _, _, cod) | Ty::Pi { dom, cod, .. } | Ty::Sigma { dom, cod, .. } => self.owns_value_metas_in_type(dom) && self.owns_value_metas_in_type(cod),
-            Ty::Forall(scheme) => self.owns_value_metas_in_type(&scheme.ty),
-            Ty::Qual(ctx, body) => ctx.iter().all(|(_, c)| c.args.iter().all(|a| self.owns_value_metas_in_type(a))) && self.owns_value_metas_in_type(body),
-            Ty::Thunk { inner, .. } | Ty::Lazy { inner, .. } | Ty::Later { inner, .. } | Ty::Ref(_, inner) | Ty::Mut(_, inner) => self.owns_value_metas_in_type(inner),
-            Ty::Ptr { pointee, .. } => self.owns_value_metas_in_type(pointee),
-            Ty::Handler { input, output, .. } => self.owns_value_metas_in_type(input) && self.owns_value_metas_in_type(output),
+            Ty::Idx(term) => self.owns_index_metas_before(term, wm),
+            Ty::Prp(prop) => self.owns_proposition_metas_before(prop, wm),
+            Ty::Adt(_, args) | Ty::Tuple(args) => args.iter().all(|ty| self.owns_value_metas_in_type_before(ty, wm)),
+            Ty::App(head, args) => self.owns_value_metas_in_type_before(head, wm) && args.iter().all(|ty| self.owns_value_metas_in_type_before(ty, wm)),
+            Ty::Fun(dom, _, _, cod) | Ty::Pi { dom, cod, .. } | Ty::Sigma { dom, cod, .. } => self.owns_value_metas_in_type_before(dom, wm) && self.owns_value_metas_in_type_before(cod, wm),
+            Ty::Forall(scheme) => self.owns_value_metas_in_type_before(&scheme.ty, wm),
+            Ty::Qual(ctx, body) => ctx.iter().all(|(_, c)| c.args.iter().all(|a| self.owns_value_metas_in_type_before(a, wm))) && self.owns_value_metas_in_type_before(body, wm),
+            Ty::Thunk { inner, .. } | Ty::Lazy { inner, .. } | Ty::Later { inner, .. } | Ty::Ref(_, inner) | Ty::Mut(_, inner) => self.owns_value_metas_in_type_before(inner, wm),
+            Ty::Ptr { pointee, .. } => self.owns_value_metas_in_type_before(pointee, wm),
+            Ty::Handler { input, output, .. } => self.owns_value_metas_in_type_before(input, wm) && self.owns_value_metas_in_type_before(output, wm),
             _ => true,
         }
     }
 
-    fn owns_index_metas(&self, term: &ITerm) -> bool {
+    fn owns_index_metas_before(&self, term: &ITerm, wm: &MetaWatermarks) -> bool {
         match term {
-            ITerm::MVar(id) => *id < self.idx_subst.len(),
-            ITerm::Inst(call) => call.embedded_types().all(|ty| self.owns_value_metas_in_type(&ty)) && call.terms().all(|term| self.owns_index_metas(term)),
-            ITerm::App(head, args) => self.owns_index_metas(head) && args.iter().all(|term| self.owns_index_metas(term)),
-            ITerm::Lam(_, body) => self.owns_index_metas(body),
-            ITerm::Bin(_, a, b) => self.owns_index_metas(a) && self.owns_index_metas(b),
-            ITerm::TyFamily(_, args) => args.iter().all(|ty| self.owns_value_metas_in_type(ty)),
+            ITerm::MVar(id) => *id < wm.idx_subst,
+            ITerm::Inst(call) => call.embedded_types().all(|ty| self.owns_value_metas_in_type_before(&ty, wm)) && call.terms().all(|term| self.owns_index_metas_before(term, wm)),
+            ITerm::App(head, args) => self.owns_index_metas_before(head, wm) && args.iter().all(|term| self.owns_index_metas_before(term, wm)),
+            ITerm::Lam(_, body) => self.owns_index_metas_before(body, wm),
+            ITerm::Bin(_, a, b) => self.owns_index_metas_before(a, wm) && self.owns_index_metas_before(b, wm),
+            ITerm::TyFamily(_, args) => args.iter().all(|ty| self.owns_value_metas_in_type_before(ty, wm)),
             _ => true,
         }
     }
 
-    fn owns_proposition_metas(&self, prop: &PTerm) -> bool {
+    fn owns_proposition_metas_before(&self, prop: &PTerm, wm: &MetaWatermarks) -> bool {
         match prop {
-            PTerm::MVar(id) => *id < self.prop_subst.len(),
-            PTerm::Cmp(_, a, b) | PTerm::Eq(a, b) => self.owns_index_metas(a) && self.owns_index_metas(b),
-            PTerm::Pred(_, term) => self.owns_index_metas(term),
-            PTerm::Not(prop) => self.owns_proposition_metas(prop),
-            PTerm::And(a, b) | PTerm::Or(a, b) => self.owns_proposition_metas(a) && self.owns_proposition_metas(b),
+            PTerm::MVar(id) => *id < wm.prop_subst,
+            PTerm::Cmp(_, a, b) | PTerm::Eq(a, b) => self.owns_index_metas_before(a, wm) && self.owns_index_metas_before(b, wm),
+            PTerm::Pred(_, term) => self.owns_index_metas_before(term, wm),
+            PTerm::Not(prop) => self.owns_proposition_metas_before(prop, wm),
+            PTerm::And(a, b) | PTerm::Or(a, b) => self.owns_proposition_metas_before(a, wm) && self.owns_proposition_metas_before(b, wm),
             PTerm::Lit(_) | PTerm::Var(_) => true,
         }
     }

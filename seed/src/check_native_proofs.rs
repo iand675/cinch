@@ -58,7 +58,7 @@ impl Checker {
     /// selected LLVM bodies. Missing, deferred, imported or trusted payloads
     /// cannot establish an immutable observation.
     fn checked_primitive_numeric_memory_free(&self, unit: &str, arity: usize) -> bool {
-        let Some(plan) = self.prims.iter().rev().find(|plan| plan.unit == unit) else {
+        let Some(plan) = self.lookup_prim(unit) else {
             return false;
         };
         let clean = |index| plan.bodies.get(index).is_some_and(|body: &crate::core::PrimBodyPlan|
@@ -81,19 +81,20 @@ impl Checker {
         if matches!(name, BYTE_LENGTH_INDEX | "<builtin>.length" | "<builtin>.toNat") {
             return Some(false);
         }
-        if let Some(plan) = self.prims.iter().rev().find(|plan| plan.unit == name) {
+        if let Some(plan) = self.lookup_prim(name) {
             return Some(!self.checked_primitive_numeric_memory_free(&plan.unit, plan.arity));
         }
-        let value = self.qualified.values().find(|value| value_names_head(value, name)
-            || matches!(&value.kind, ValueKind::PrimDecl { unit, .. } if unit == name))?;
+        let value = self
+            .lookup_qualified_by_head(name)
+            .or_else(|| self.lookup_qualified_by_prim_unit(name))?;
         if value.module == "Data.String" && matches!(value.name.as_str(),
             "string-length" | "string-byte-length" | "string-byte-length-i64") {
             return Some(false);
         }
         match &value.kind {
             ValueKind::Prim(operation) => Some(Self::native_primitive_observes_bytes(*operation)),
-            ValueKind::PrimDecl { unit, arity, .. } => self.prims.iter()
-                .any(|plan| plan.unit == *unit)
+            ValueKind::PrimDecl { unit, arity, .. } => self.prims_by_unit
+                .contains_key(unit)
                 .then(|| !self.checked_primitive_numeric_memory_free(unit, *arity)),
             ValueKind::TopFn => None,
             _ => Some(true),
@@ -107,8 +108,9 @@ impl Checker {
         if let Some(observes) = self.native_known_leaf_observes_bytes(name) {
             return if observes { NativeByteObservation::Observes } else { NativeByteObservation::Immutable };
         }
-        let Some(value) = self.qualified.values().find(|value| value_names_head(value, name)
-            || matches!(&value.kind, ValueKind::PrimDecl { unit, .. } if unit == name)) else {
+        let Some(value) = self
+            .lookup_qualified_by_head(name)
+            .or_else(|| self.lookup_qualified_by_prim_unit(name)) else {
             return NativeByteObservation::Observes;
         };
         if self.checking_definitions.is_empty() { return NativeByteObservation::Observes; }
@@ -132,9 +134,11 @@ impl Checker {
     fn record_native_no_byte_debt(&mut self, local: LocalId, location: &str, span: ast::Span) -> Result<()> {
         let Some(name) = location.strip_prefix(NATIVE_PENDING_BYTE_PREFIX) else { return Ok(()) };
         let callee = GlobalId(name.to_owned());
-        if !self.qualified.values().any(|value|
-            (matches!(value.kind, ValueKind::TopFn) && value_names_head(value, name))
-                || matches!(&value.kind, ValueKind::PrimDecl { unit, .. } if unit == name)) {
+        let has_top_fn = self.qualified_by_head.get(name).is_some_and(|keys| {
+            keys.iter()
+                .any(|k| self.qualified.get(k).is_some_and(|v| matches!(v.kind, ValueKind::TopFn)))
+        });
+        if !has_top_fn && self.lookup_qualified_by_prim_unit(name).is_none() {
             return Err(Error::at(span, "a deferred byte footprint has no actual checked producer identity"));
         }
         let Some(owner) = self.checking_definitions.last() else {
@@ -164,10 +168,10 @@ impl Checker {
         }
         let Some((_, body)) = self.erasure_bodies.get(id) else {
             let ordinary_forward = !self.fns.iter().any(|unit| unit.id == *id)
-                && self.qualified.values().any(|value| matches!(value.kind, ValueKind::TopFn)
-                    && value_names_head(value, &id.0));
-            let primitive_forward = self.qualified.values().any(|value|
-                matches!(&value.kind, ValueKind::PrimDecl { unit, .. } if unit == &id.0));
+                && self.qualified_by_head.get(&id.0).is_some_and(|keys| {
+                    keys.iter().any(|k| self.qualified.get(k).is_some_and(|v| matches!(v.kind, ValueKind::TopFn)))
+                });
+            let primitive_forward = self.lookup_qualified_by_prim_unit(&id.0).is_some();
             if defer_missing && (ordinary_forward || primitive_forward) {
                 *missing = true;
                 return false;
@@ -307,7 +311,7 @@ impl Checker {
             }
             let mut selected = false;
             for (head, _) in heads {
-                if let Some(value) = self.qualified.values().find(|value| value_names_head(value, &head)) {
+                if let Some(value) = self.lookup_qualified_by_head(&head) {
                     let id = fn_id(&value.module, &value.name);
                     if self.native_source_cohort.insert(id.clone()) { work.push(id); }
                     selected = true;

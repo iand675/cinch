@@ -1485,6 +1485,8 @@ struct Registry {
     /// Cached `!prof` branch weight nodes (`9999/1` and `1/9999`).
     meta_prof_likely: Cell<Option<usize>>,
     meta_prof_unlikely: Cell<Option<usize>>,
+    /// Interned `!range` metadata nodes keyed by `(bit_width, lo, hi)`.
+    range_metas: RefCell<HashMap<(u32, i64, i64), usize>>,
     /// Function attribute groups by content (attribute annotations
     /// specification section 5).
     attr_groups: RefCell<Vec<(String, usize)>>,
@@ -1890,6 +1892,15 @@ impl Registry {
         self.meta_next.set(id + 1);
         self.meta_defs.borrow_mut().push(format!("!{id} = {def}\n"));
         id
+    }
+
+    fn range_meta(&self, bits: u32, lo: i64, hi: i64) -> String {
+        if let Some(&id) = self.range_metas.borrow().get(&(bits, lo, hi)) {
+            return format!("!{id}");
+        }
+        let id = self.meta_id(format!("!{{i{bits} {lo}, i{bits} {hi}}}"));
+        self.range_metas.borrow_mut().insert((bits, lo, hi), id);
+        format!("!{id}")
     }
 
     /// Empty `!{}` node for `!invariant.load`.
@@ -7347,7 +7358,7 @@ fn freeze_word(b: &mut Builder, v: &str) -> String {
 /// The `!range` metadata for one canonical word range `[lo, hi)` as
 /// `i64` words (the `!range`/`range` facts of the plan note).
 fn range_meta_i64(reg: &Registry, lo: i64, hi: i64) -> String {
-    reg.meta_node(format!("!{{i64 {lo}, i64 {hi}}}"))
+    reg.range_meta(64, lo, hi)
 }
 
 /// The `!range` metadata of one typed load: the field's value-word
@@ -7361,14 +7372,13 @@ fn load_range_meta(reg: &Registry, bits: u32, range: Option<(i64, i64)>) -> Opti
         return None;
     }
     let (lo, hi) = range?;
-    let ty = format!("i{bits}");
     let width = 1i128 << bits;
     let span = hi as i128 - lo as i128;
     let spellable = lo as i128 >= -(1i128 << (bits - 1)) && hi as i128 <= width - 1;
     if span <= 0 || span >= width || !spellable {
         return None;
     }
-    Some(reg.meta_node(format!("!{{{ty} {lo}, {ty} {hi}}}")))
+    Some(reg.range_meta(bits, lo, hi))
 }
 
 /// The defined fault path (exit 71 through `cinch_panic`) when `bad` is

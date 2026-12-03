@@ -1035,13 +1035,25 @@ pub fn run_parallel(
     cwd: &Path,
     env: Option<&BTreeMap<String, String>>,
 ) -> Vec<(i32, String)> {
+    run_parallel_measured(commands, jobs, cwd, env)
+        .into_iter()
+        .map(|(code, out, _)| (code, out))
+        .collect()
+}
+
+pub fn run_parallel_measured(
+    commands: &[Vec<String>],
+    jobs: usize,
+    cwd: &Path,
+    env: Option<&BTreeMap<String, String>>,
+) -> Vec<(i32, String, sys::ProcUsage)> {
     let n = commands.len();
     if n == 0 {
         return Vec::new();
     }
     let workers = jobs.max(1).min(n);
     let next_idx = Arc::new(Mutex::new(0usize));
-    let results = Arc::new(Mutex::new(vec![(0i32, String::new()); n]));
+    let results = Arc::new(Mutex::new(vec![(0i32, String::new(), sys::ProcUsage::default()); n]));
     thread::scope(|scope| {
         for _ in 0..workers {
             let next_idx = Arc::clone(&next_idx);
@@ -1058,21 +1070,20 @@ pub fn run_parallel(
                 };
                 let cmd_words = &commands[idx];
                 let mut cmd = Command::new(&cmd_words[0]);
-                cmd.args(&cmd_words[1..])
-                    .current_dir(cwd)
-                    .stdout(Stdio::piped())
-                    .stderr(Stdio::piped());
+                cmd.args(&cmd_words[1..]).current_dir(cwd);
                 if let Some(env_map) = env {
                     cmd.env_clear().envs(env_map);
                 }
-                let res = match cmd.output() {
-                    Ok(out) => {
-                        let code = out.status.code().unwrap_or(1);
-                        let mut buf = out.stdout;
-                        buf.extend_from_slice(&out.stderr);
-                        (code, String::from_utf8_lossy(&buf).into_owned())
+                let res = match sys::run_command_output_measured(&mut cmd) {
+                    Ok((usage, mut buf, err_buf)) => {
+                        buf.extend_from_slice(&err_buf);
+                        (usage.exit_code, String::from_utf8_lossy(&buf).into_owned(), usage)
                     }
-                    Err(e) => (127, format!("failed to spawn {}: {e}\n", cmd_words[0])),
+                    Err(e) => (
+                        127,
+                        format!("failed to spawn {}: {e}\n", cmd_words[0]),
+                        sys::ProcUsage { exit_code: 127, ..Default::default() },
+                    ),
                 };
                 results.lock().unwrap()[idx] = res;
             });
@@ -1177,8 +1188,26 @@ pub fn compile_shards(
     cwd: &Path,
     env: Option<&BTreeMap<String, String>>,
     extra: &[String],
-    mut cache: Option<&mut ObjectCache>,
+    cache: Option<&mut ObjectCache>,
 ) -> Result<(i32, String), String> {
+    let (code, log, _) =
+        compile_shards_measured(shards, objects, clang, opt_level, jobs, cwd, env, extra, cache)?;
+    Ok((code, log))
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn compile_shards_measured(
+    shards: &[PathBuf],
+    objects: &[PathBuf],
+    clang: &str,
+    opt_level: i32,
+    jobs: usize,
+    cwd: &Path,
+    env: Option<&BTreeMap<String, String>>,
+    extra: &[String],
+    mut cache: Option<&mut ObjectCache>,
+) -> Result<(i32, String, sys::ProcUsage), String> {
+    let batch_started = std::time::Instant::now();
     let mut flags = vec![format!("-O{opt_level}"), "-Wno-override-module".to_string()];
     flags.extend(extra.iter().cloned());
 
@@ -1220,15 +1249,21 @@ pub fn compile_shards(
         std::cmp::Reverse(size)
     });
     let ordered_cmds: Vec<Vec<String>> = order.iter().map(|&at| commands[at].clone()).collect();
-    let ran = run_parallel(&ordered_cmds, jobs, cwd, env);
-    for (at, result) in order.into_iter().zip(ran.into_iter()) {
+    let ran = run_parallel_measured(&ordered_cmds, jobs, cwd, env);
+    let mut agg_user_ms = 0u64;
+    let mut agg_sys_ms = 0u64;
+    let mut agg_max_rss = 0u64;
+    for (at, (code, output, usage)) in order.into_iter().zip(ran.into_iter()) {
+        agg_user_ms = agg_user_ms.saturating_add(usage.user_cpu_ms);
+        agg_sys_ms = agg_sys_ms.saturating_add(usage.sys_cpu_ms);
+        agg_max_rss = agg_max_rss.max(usage.max_rss_bytes);
         let shard_idx = pending[at];
-        if result.0 == 0 {
+        if code == 0 {
             if let (Some(ref c), Some(ref e)) = (&cache, &entries[shard_idx]) {
                 c.store(e, &objects[shard_idx])?;
             }
         }
-        results[shard_idx] = result;
+        results[shard_idx] = (code, output);
     }
 
     let mut log = String::new();
@@ -1242,7 +1277,14 @@ pub fn compile_shards(
         ));
     }
     let failure = results.iter().find(|(c, _)| *c != 0).map(|(c, _)| *c).unwrap_or(0);
-    Ok((failure, log))
+    let total_usage = sys::ProcUsage {
+        exit_code: failure,
+        wall_ms: batch_started.elapsed().as_millis() as u64,
+        user_cpu_ms: agg_user_ms,
+        sys_cpu_ms: agg_sys_ms,
+        max_rss_bytes: agg_max_rss,
+    };
+    Ok((failure, log, total_usage))
 }
 
 // ---------------------------------------------------------------- clang wrapper

@@ -32,6 +32,8 @@ module Cinch.Export where
   import Text.Lex (bytes-slice, Span)
   import Data.Array
   import Data.HashMap (HashMap, hash-map-empty, hash-map-insert, hash-map-lookup)
+  import Data.List (sort-by)
+  import Data.Ordering (Ordering, LT, EQ, GT)
   import Cinch.Parallel (CompileTuning, default-tuning, tuning-chunk-size, chunk-list, flatten-lists)
 
   export export-interfaces, export-interfaces-aliased, export-object-interfaces, interface-hash, build-manifest, build-profile-manifest, build-generated-manifest, checked-primitive-rows, checked-temporal-rows, checked-proof-cache-entries
@@ -59,8 +61,17 @@ module Cinch.Export where
   insert-row key row rows = case rows of
     JArr first rest -> if string-compare (text (field key row)) (text (field key first)) < 0 then JArr row rows else JArr first (insert-row key row rest)
     other -> JArr row JArrEnd
+  key-rows :: String -> Json -> List (String, Json)
+  key-rows key rows = case rows of
+    JArr row rest -> (text (field key row), row) : key-rows key rest
+    other -> []
+  key-row-order :: (String, Json) -> (String, Json) -> Ordering
+  key-row-order first second = case (first, second) of
+    ((a, _), (b, _)) -> let order = string-compare a b in if order < 0 then LT else if order > 0 then GT else EQ
+  unkey-rows :: List (String, Json) -> Json
+  unkey-rows rows = case rows of [] -> JArrEnd; (_, row) : rest -> JArr row (unkey-rows rest)
   sort-rows :: String -> Json -> Json
-  sort-rows key rows = case rows of JArr row rest -> insert-row key row (sort-rows key rest); other -> JArrEnd
+  sort-rows key rows = unkey-rows (sort-by key-row-order (key-rows key rows))
   append :: Json -> Json -> Json
   append first second = case first of JArr row rest -> JArr row (append rest second); other -> second
   resolved-basic-scheme :: Elaboration -> List LoadedInterface -> Scheme -> Result String Json
@@ -922,9 +933,43 @@ module Cinch.Export where
     references :: DeclarationReferences
     layouts :: HashMap String DataLayout
     guarded :: List Decl
+    core-defs :: HashMap String CoreDefinition
+    native-decls :: HashMap String (List Decl)
+    mutator-symbols :: HashMap String ()
   export-index :: Bool -> Bool -> Elaboration -> ExportIndex
-  export-index require-worker alias-display typed = ExportIndex require-worker alias-display (binding-index (elaboration-bindings typed)) (data-index (elaboration-data typed))
-    (declaration-reference-index (elaboration-declarations typed)) (unboxed-layouts (elaboration-data typed)) (guarded-instances (elaboration-declarations typed))
+  export-index require-worker alias-display typed =
+    ExportIndex require-worker alias-display
+      (binding-index (elaboration-bindings typed))
+      (data-index (elaboration-data typed))
+      (declaration-reference-index (elaboration-declarations typed))
+      (unboxed-layouts (elaboration-data typed))
+      (guarded-instances (elaboration-declarations typed))
+      (core-def-index (elaboration-core typed))
+      (native-decls-by-home (elaboration-declarations typed))
+      (mutator-symbol-index (elaboration-declarations typed))
+  core-def-index :: List CoreDefinition -> HashMap String CoreDefinition
+  core-def-index defs = case defs of
+    [] -> hash-map-empty
+    d : rest -> hash-map-insert (d.name) d (core-def-index rest)
+  mutator-symbol-index :: List Decl -> HashMap String ()
+  mutator-symbol-index declarations = case declarations of
+    [] -> hash-map-empty
+    (DMutateAttr sp symbol (Ok (MkMutateAttrSpec MutatePluginKind []))) : rest ->
+      hash-map-insert symbol () (mutator-symbol-index rest)
+    other : rest -> mutator-symbol-index rest
+  native-decls-by-home :: List Decl -> HashMap String (List Decl)
+  native-decls-by-home declarations = case declarations of
+    [] -> hash-map-empty
+    declaration : rest ->
+      let more = native-decls-by-home rest in
+      case native-declaration-name declaration of
+        None -> more
+        Some symbol -> case export-global symbol of
+          Err error -> more
+          Ok identity ->
+            let home = nominal-owner identity in
+            let existing = case hash-map-lookup home more of Some ds -> ds; None -> [] in
+            hash-map-insert home (declaration : existing) more
   guarded-instances :: List Decl -> List Decl
   guarded-instances ds = case ds of
     [] -> []
@@ -940,9 +985,9 @@ module Cinch.Export where
   data-index :: List CoreData -> HashMap String CoreData
   data-index rows = case rows of [] -> hash-map-empty; row : rest -> hash-map-insert (core-data-name row) row (data-index rest)
   indexed-binding :: String -> ExportIndex -> Option CheckedBinding
-  indexed-binding name index = case index of ExportIndex require-worker alias-display bindings datas references physical guarded -> hash-map-lookup name bindings
+  indexed-binding name index = hash-map-lookup name (index.bindings)
   indexed-data :: String -> ExportIndex -> Option CoreData
-  indexed-data name index = case index of ExportIndex require-worker alias-display bindings datas references physical guarded -> hash-map-lookup name datas
+  indexed-data name index = hash-map-lookup name (index.datas)
   -- Source effect labels belong to the handler table. The public interface
   -- exposes their operations as values with display-only schemes.
   declared-effect :: String -> List CoreEffect -> Bool
@@ -990,8 +1035,20 @@ module Cinch.Export where
     JArr (JStr first) rest -> let order = string-compare name first in
       if order == 0 then rows else if order < 0 then JArr (JStr name) rows else JArr (JStr first) (insert-string name rest)
     other -> JArr (JStr name) JArrEnd
+  json-strings-list :: Json -> List String
+  json-strings-list rows = case rows of
+    JArr (JStr name) rest -> name : json-strings-list rest
+    other -> []
+  compare-string-order :: String -> String -> Ordering
+  compare-string-order a b = let order = string-compare a b in if order < 0 then LT else if order > 0 then GT else EQ
+  dedup-sorted-strings :: List String -> Option String -> Json
+  dedup-sorted-strings items prev = case items of
+    [] -> JArrEnd
+    first : rest -> case prev of
+      Some p | p == first -> dedup-sorted-strings rest prev
+      other -> JArr (JStr first) (dedup-sorted-strings rest (Some first))
   sorted-strings :: Json -> Json
-  sorted-strings rows = case rows of JArr (JStr name) rest -> insert-string name (sorted-strings rest); other -> JArrEnd
+  sorted-strings rows = dedup-sorted-strings (sort-by compare-string-order (json-strings-list rows)) None
   unboxed-layouts :: List CoreData -> HashMap String DataLayout
   unboxed-layouts datas = case datas of
     [] -> hash-map-empty
@@ -1634,20 +1691,28 @@ module Cinch.Export where
               Ok identity -> nominal-owner identity == home in
       if keep then declaration : (home-native-declarations home rest)
       else home-native-declarations home rest
-  native-module-table :: Elaboration -> List LoadedInterface -> DeclarationReferences -> String -> String -> Result String Json
-  native-module-table typed interfaces references home hash =
-    let globals = portable-default-export-global (elaboration-bindings typed) (elaboration-classes typed) in
-    case native-declaration-rows typed interfaces references globals home (native-group-declarations (home-native-declarations home (elaboration-declarations typed))) of
-      Err error -> Err error
-      Ok (declarations, bindings, unsupported) -> case declarations of
-        JArrEnd -> Ok JNull
-        other -> Ok (JObj "schema" (JNum 1) (JObj "module" (JStr home)
-          (JObj "source_hash" (JStr hash) (JObj "declarations" (native-sort-declarations declarations)
-            (JObj "bindings" (sort-rows "identity" bindings) (JObj "unsupported" (sorted-strings unsupported) JObjEnd))))))
-  native-declaration-rows :: Elaboration -> List LoadedInterface -> DeclarationReferences -> (String -> Option String) -> String -> List Decl -> Result String (Json, Json, Json)
-  native-declaration-rows typed interfaces references globals home declarations = case declarations of
+  is-mutator-symbol :: String -> ExportIndex -> Bool
+  is-mutator-symbol name index = case hash-map-lookup name (index.mutator-symbols) of
+    Some _ -> True
+    None -> False
+  native-module-table :: Elaboration -> ExportIndex -> List LoadedInterface -> String -> String -> Result String Json
+  native-module-table typed index interfaces home hash =
+    case hash-map-lookup home (index.native-decls) of
+      None -> Ok JNull
+      Some [] -> Ok JNull
+      Some decls ->
+        let globals = portable-default-export-global (elaboration-bindings typed) (elaboration-classes typed) in
+        case native-declaration-rows typed index globals interfaces home (native-group-declarations decls) of
+          Err error -> Err error
+          Ok (declarations, bindings, unsupported) -> case declarations of
+            JArrEnd -> Ok JNull
+            other -> Ok (JObj "schema" (JNum 1) (JObj "module" (JStr home)
+              (JObj "source_hash" (JStr hash) (JObj "declarations" (native-sort-declarations declarations)
+                (JObj "bindings" (sort-rows "identity" bindings) (JObj "unsupported" (sorted-strings unsupported) JObjEnd))))))
+  native-declaration-rows :: Elaboration -> ExportIndex -> (String -> Option String) -> List LoadedInterface -> String -> List Decl -> Result String (Json, Json, Json)
+  native-declaration-rows typed index globals interfaces home declarations = case declarations of
     [] -> Ok (JArrEnd, JArrEnd, JArrEnd)
-    declaration : rest -> case native-declaration-rows typed interfaces references globals home rest of
+    declaration : rest -> case native-declaration-rows typed index globals interfaces home rest of
       Err error -> Err error
       Ok (more, bindings, unsupported) -> case native-declaration-name declaration of
         None -> Ok (more, bindings, unsupported)
@@ -1655,26 +1720,26 @@ module Cinch.Export where
           Err error -> Ok (more, bindings, unsupported)
           Ok identity -> if nominal-owner identity /= home then Ok (more, bindings, unsupported) else
             case native-declaration-document globals declaration of
-              None -> if source-mutator symbol (elaboration-declarations typed) then Err ("native mutator has unsupported portable syntax: " <> identity)
+              None -> if is-mutator-symbol symbol index then Err ("native mutator has unsupported portable syntax: " <> identity)
                 else (case declaration of
-                  DFun sp name clauses -> Ok (more, bindings, insert-string identity unsupported)
-                  DClass sp name params members -> Ok (more, bindings, insert-string identity unsupported)
-                  DInstance sp flag name params _ members -> Ok (more, bindings, insert-string identity unsupported)
+                  DFun sp name clauses -> Ok (more, bindings, JArr (JStr identity) unsupported)
+                  DClass sp name params members -> Ok (more, bindings, JArr (JStr identity) unsupported)
+                  DInstance sp flag name params _ members -> Ok (more, bindings, JArr (JStr identity) unsupported)
                   other -> Ok (more, bindings, unsupported))
               Some syntax -> (case declaration of
-                DFun sp name clauses -> case (find-binding name (elaboration-bindings typed), default-definition name (elaboration-core typed)) of
+                DFun sp name clauses -> case (indexed-binding name index, hash-map-lookup name (index.core-defs)) of
                   (Some binding, Some definition) -> if not (scheme-equivalent (definition.scheme) (checked-scheme binding)) then
                     Err ("portable native body lacks its checked defining scheme: " <> identity)
-                    else (case resolved-value-scheme typed interfaces references name (checked-scheme binding) of
-                      Err error -> if source-mutator name (elaboration-declarations typed) then Err error
-                        else Ok (more, bindings, insert-string identity unsupported)
-                      Ok JNull -> if source-mutator name (elaboration-declarations typed) then Err ("native mutator has no portable defining scheme: " <> identity)
-                        else Ok (more, bindings, insert-string identity unsupported)
+                    else (case resolved-value-scheme typed interfaces (index.references) name (checked-scheme binding) of
+                      Err error -> if is-mutator-symbol name index then Err error
+                        else Ok (more, bindings, JArr (JStr identity) unsupported)
+                      Ok JNull -> if is-mutator-symbol name index then Err ("native mutator has no portable defining scheme: " <> identity)
+                        else Ok (more, bindings, JArr (JStr identity) unsupported)
                       Ok resolved -> Ok (JArr syntax more,
                         JArr (JObj "identity" (JStr identity) (JObj "resolved" resolved
-                          (JObj "mutator" (JBool (source-mutator name (elaboration-declarations typed))) JObjEnd))) bindings, unsupported))
-                  other -> if source-mutator name (elaboration-declarations typed) then Err ("native mutator has no checked defining body: " <> identity)
-                    else Ok (more, bindings, insert-string identity unsupported)
+                          (JObj "mutator" (JBool (is-mutator-symbol name index)) JObjEnd))) bindings, unsupported))
+                  other -> if is-mutator-symbol name index then Err ("native mutator has no checked defining body: " <> identity)
+                    else Ok (more, bindings, JArr (JStr identity) unsupported)
                 other -> Ok (JArr syntax more, bindings, unsupported))
   native-declaration-name :: Decl -> Option String
   native-declaration-name declaration = case declaration of
@@ -1697,7 +1762,7 @@ module Cinch.Export where
               (other, Err error, more) -> Err error
               (other, more, Err error) -> Err error
               (Ok dependencies, Ok foreign-rows, Ok laws) ->
-                case native-module-table typed interfaces (index.references) name hash of
+                case native-module-table typed index interfaces name hash of
                   Err error -> Err (name <> ": " <> error)
                   Ok native ->
                     let original = document typed (index.layouts) context hash dependencies values types signatures instances (interface-assumptions context typed foreign-rows) foreign-rows laws in

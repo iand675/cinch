@@ -9361,7 +9361,7 @@ fn share_in_unit(f: &FnDef, taken: &mut std::collections::HashSet<String>, wide_
             }
         }
         for (rep, free, others) in buckets {
-            if others.is_empty() || free.is_empty() || free.len() > SHARE_MAX_PARAMS {
+            if others.is_empty() || free.is_empty() || free.len() > SHARE_MAX_PARAMS || has_free_joins(refs[rep]) {
                 continue;
             }
             // Do not outline a small repeated subterm that calls `f` itself:
@@ -9447,6 +9447,7 @@ fn share_returns_wide(e: &Core, classes: &HashMap<usize, Class>, units: &HashMap
             | Core::Release { body, .. } => wide(body),
         Core::If(_, yes, no) => wide(&yes.body) && wide(&no.body),
         Core::Case { alts, .. } => !alts.is_empty() && alts.iter().all(|alt| wide(&alt.body)),
+        Core::Join { body, rest, .. } => wide(body) && wide(rest),
         Core::App(head, args) => match &**head {
             Core::Global(unit, _) => units.get(&unit.0) == Some(&args.len()),
             Core::Prim(op) if op.touches_wide() && op.arity() == args.len() => matches!(op.sig().1, crate::types::Ty::Prim(s) if s.is_wide()),
@@ -9488,6 +9489,11 @@ fn share_scan<'a>(e: &'a Core, nodes: &mut Vec<ShareNode>, refs: &mut Vec<&'a Co
     match e {
         Core::Let(x, c, ..) => {
             classes.insert(x.0, *c);
+        }
+        Core::Join { params, .. } => {
+            for (x, c) in params {
+                classes.insert(x.0, *c);
+            }
         }
         Core::Case { alts, .. } => {
             for a in alts {
@@ -9570,11 +9576,13 @@ fn share_head(e: &Core, h: &mut impl std::hash::Hasher) {
                 }
             }
         }
-        Core::Join { id, params, .. } => {
-            id.hash(h);
-            params.iter().map(|(_, c)| c).collect::<Vec<_>>().hash(h);
+        Core::Join { params, .. } => {
+            for (_, c) in params {
+                c.hash(h);
+            }
+            params.len().hash(h);
         }
-        Core::Jump { id, args } => (id, args.len()).hash(h),
+        Core::Jump { args, .. } => args.len().hash(h),
         Core::Quote { holes, .. } | Core::DeclsQuote { holes, .. } => holes.len().hash(h),
         Core::Unit | Core::Var(_) | Core::Fault | Core::EvAllocEntry | Core::Bubble | Core::Zero(_) | Core::LazyAlloc | Core::BoxAlloc | Core::LazyInit(..) | Core::SyntaxLit(..) => {}
     }
@@ -9611,6 +9619,11 @@ impl ShareLocals {
                 self.mention(*l, false)
             }
             Core::Let(l, ..) => self.mention(*l, true),
+            Core::Join { params, .. } => {
+                for (l, _) in params {
+                    self.mention(*l, true);
+                }
+            }
             Core::Case { alts, .. } => {
                 for a in alts {
                     match &a.pat {
@@ -9647,6 +9660,11 @@ fn share_rename(e: &mut Core, free: &[LocalId]) -> HashMap<usize, usize> {
         match e {
             Core::Var(l) | Core::LazyInit(l, _) | Core::BoxInit(l, ..) | Core::RefSet(l, ..) | Core::Dup(l, ..) | Core::Drop(l, ..)
             | Core::Let(l, ..) => m(l),
+            Core::Join { params, .. } => {
+                for (l, _) in params.iter_mut() {
+                    m(l);
+                }
+            }
             Core::Case { alts, .. } => {
                 for a in alts.iter_mut() {
                     match &mut a.pat {
@@ -9669,6 +9687,35 @@ fn share_rename(e: &mut Core, free: &[LocalId]) -> HashMap<usize, usize> {
     map
 }
 
+fn has_free_joins(e: &Core) -> bool {
+    fn go(e: &Core, bound: &mut std::collections::HashSet<JoinId>) -> bool {
+        match e {
+            Core::Join { id, body, rest, .. } => {
+                if go(body, bound) {
+                    return true;
+                }
+                let inserted = bound.insert(*id);
+                let out = go(rest, bound);
+                if inserted {
+                    bound.remove(id);
+                }
+                out
+            }
+            Core::Jump { id, args } => !bound.contains(id) || args.iter().any(|a| go(a, bound)),
+            _ => {
+                let mut found = false;
+                each_operand(e, &mut |child| {
+                    if !found && go(child, bound) {
+                        found = true;
+                    }
+                });
+                found
+            }
+        }
+    }
+    go(e, &mut std::collections::HashSet::new())
+}
+
 /// Whether `b` is `a` up to a renaming of locals: binders correspond to
 /// binders, and each free local of `a` to one local of `b` of the same
 /// class. Answers the free-local correspondence.
@@ -9676,6 +9723,8 @@ fn share_match(a: &Core, b: &Core, classes: &HashMap<usize, Class>) -> Option<Ha
     struct M<'c> {
         bound: HashMap<usize, usize>,
         bound_b: std::collections::HashSet<usize>,
+        bound_joins: HashMap<JoinId, JoinId>,
+        bound_joins_b: std::collections::HashSet<JoinId>,
         free: HashMap<usize, usize>,
         classes: &'c HashMap<usize, Class>,
     }
@@ -9706,6 +9755,15 @@ fn share_match(a: &Core, b: &Core, classes: &HashMap<usize, Class>) -> Option<Ha
             self.bound.insert(a.0, b.0);
             self.bound_b.insert(b.0);
             true
+        }
+        fn jump(&self, a: JoinId, b: JoinId) -> bool {
+            if let Some(expected) = self.bound_joins.get(&a) {
+                return *expected == b;
+            }
+            if self.bound_joins_b.contains(&b) {
+                return false;
+            }
+            a == b
         }
         fn all(&mut self, a: &[Core], b: &[Core]) -> bool {
             a.len() == b.len() && a.iter().zip(b).all(|(x, y)| self.go(x, y))
@@ -9761,11 +9819,41 @@ fn share_match(a: &Core, b: &Core, classes: &HashMap<usize, Class>) -> Option<Ha
                 (Core::Dup(x, c1, b1), Core::Dup(y, c2, b2)) | (Core::Drop(x, c1, b1), Core::Drop(y, c2, b2)) => {
                     c1 == c2 && self.local(*x, *y) && self.go(b1, b2)
                 }
+                (
+                    Core::Join { id: j1, params: p1, body: b1, rest: r1 },
+                    Core::Join { id: j2, params: p2, body: b2, rest: r2 },
+                ) => {
+                    if p1.len() != p2.len()
+                        || !p1.iter().zip(p2).all(|((l1, c1), (l2, c2))| c1 == c2 && self.bind(*l1, *l2))
+                        || !self.go(b1, b2)
+                    {
+                        return false;
+                    }
+                    if self.bound_joins.contains_key(j1) || self.bound_joins_b.contains(j2) {
+                        return false;
+                    }
+                    self.bound_joins.insert(*j1, *j2);
+                    self.bound_joins_b.insert(*j2);
+                    let ok = self.go(r1, r2);
+                    self.bound_joins.remove(j1);
+                    self.bound_joins_b.remove(j2);
+                    ok
+                }
+                (Core::Jump { id: j1, args: a1 }, Core::Jump { id: j2, args: a2 }) => {
+                    self.jump(*j1, *j2) && self.all(a1, a2)
+                }
                 _ => false,
             }
         }
     }
-    let mut m = M { bound: HashMap::new(), bound_b: std::collections::HashSet::new(), free: HashMap::new(), classes };
+    let mut m = M {
+        bound: HashMap::new(),
+        bound_b: std::collections::HashSet::new(),
+        bound_joins: HashMap::new(),
+        bound_joins_b: std::collections::HashSet::new(),
+        free: HashMap::new(),
+        classes,
+    };
     m.go(a, b).then_some(m.free)
 }
 
@@ -10139,6 +10227,114 @@ mod tests {
                 if matches!(&**head, Core::Global(id, _) if id.0 == "T.f.shared0")
                     && matches!(args.as_slice(), [Core::Var(LocalId(0))])));
         }
+    }
+
+    #[test]
+    fn repeated_subterms_with_inner_joins_deduplicate() {
+        let copy = |join_id: usize, param_id: usize| Core::Join {
+            id: JoinId(join_id),
+            params: vec![(LocalId(param_id), Class::Obj)],
+            body: Box::new(Core::App(
+                Box::new(Core::Global(GlobalId("T.g".into()), vec![])),
+                vec![Core::Var(LocalId(param_id)); SHARE_MIN_NODES],
+            )),
+            rest: Box::new(Core::Jump {
+                id: JoinId(join_id),
+                args: vec![Core::Var(LocalId(0))],
+            }),
+        };
+        let unit = FnDef {
+            id: GlobalId("T.fj".into()),
+            params: vec!["x".into()],
+            body: Core::If(
+                Box::new(Core::Bool(true)),
+                CBranch::new(copy(10, 1)),
+                CBranch::new(copy(20, 2)),
+            ),
+            prim: None,
+            ctor: None,
+            hints: FnHints::default(),
+            meta: FnMeta::default(),
+            repr: UnitRepr { params: vec![Class::Obj], ..UnitRepr::default() },
+        };
+        let mut program = Program::from_functions(vec![unit]);
+        share_repeated_subterms(&mut program);
+        assert_eq!(program.fns.len(), 2, "repeated arms with inner Join/Jump should share one helper");
+        assert_eq!(program.fns[1].id.0, "T.fj.shared0");
+        assert_eq!(program.fns[1].repr.params, vec![Class::Obj]);
+        let Core::If(_, then, otherwise) = &program.fns[0].body else { panic!("if stays") };
+        for branch in [&then.body, &otherwise.body] {
+            assert!(matches!(&**branch, Core::App(head, args)
+                if matches!(&**head, Core::Global(id, _) if id.0 == "T.fj.shared0")
+                    && matches!(args.as_slice(), [Core::Var(LocalId(0))])));
+        }
+    }
+
+    #[test]
+    fn repeated_subterms_refuse_mismatched_free_outer_joins() {
+        let free_arm = |outer_join: usize| Core::Jump {
+            id: JoinId(outer_join),
+            args: vec![Core::Var(LocalId(0)); SHARE_MIN_NODES],
+        };
+        // Directly verify share_match rejects mismatched free outer joins.
+        let classes = HashMap::from([(0usize, Class::Obj)]);
+        assert!(share_match(&free_arm(100), &free_arm(200), &classes).is_none());
+        assert!(share_match(&free_arm(100), &free_arm(100), &classes).is_some());
+
+        // Even when a subterm jumps to an outer join, share_repeated_subterms must
+        // never outline a subterm containing an unbound Jump into a separate unit.
+        let unit = FnDef {
+            id: GlobalId("T.f_outer".into()),
+            params: vec!["x".into()],
+            body: Core::Join {
+                id: JoinId(100),
+                params: vec![(LocalId(1), Class::Obj)],
+                body: Box::new(Core::Var(LocalId(1))),
+                rest: Box::new(Core::Join {
+                    id: JoinId(200),
+                    params: vec![(LocalId(2), Class::Obj)],
+                    body: Box::new(Core::Var(LocalId(2))),
+                    rest: Box::new(Core::If(
+                        Box::new(Core::Bool(true)),
+                        CBranch::new(free_arm(100)),
+                        CBranch::new(free_arm(200)),
+                    )),
+                }),
+            },
+            prim: None,
+            ctor: None,
+            hints: FnHints::default(),
+            meta: FnMeta::default(),
+            repr: UnitRepr { params: vec![Class::Obj], ..UnitRepr::default() },
+        };
+        let mut program = Program::from_functions(vec![unit]);
+        share_repeated_subterms(&mut program);
+        assert_eq!(program.fns.len(), 1, "mismatched free outer joins must not be shared");
+
+        // Even with identical free outer JoinIds, a subterm with an unbound Jump
+        // must not be outlined into a standalone helper unit.
+        let same_outer = FnDef {
+            id: GlobalId("T.f_same_outer".into()),
+            params: vec!["x".into()],
+            body: Core::Join {
+                id: JoinId(100),
+                params: vec![(LocalId(1), Class::Obj)],
+                body: Box::new(Core::Var(LocalId(1))),
+                rest: Box::new(Core::If(
+                    Box::new(Core::Bool(true)),
+                    CBranch::new(free_arm(100)),
+                    CBranch::new(free_arm(100)),
+                )),
+            },
+            prim: None,
+            ctor: None,
+            hints: FnHints::default(),
+            meta: FnMeta::default(),
+            repr: UnitRepr { params: vec![Class::Obj], ..UnitRepr::default() },
+        };
+        let mut program_same = Program::from_functions(vec![same_outer]);
+        share_repeated_subterms(&mut program_same);
+        assert_eq!(program_same.fns.len(), 1, "unbound free outer jumps must never be outlined");
     }
 
     /// Every operation's symbol parses back to the same operation.

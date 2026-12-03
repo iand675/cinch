@@ -7387,15 +7387,16 @@ impl Checker {
                         let [first, second] = args.as_slice() else {
                             return Err(Error::at(*span, "Proof.orElse expects two proof/tactic alternatives"));
                         };
-                        let uni_snap = self.uni.clone();
+                        let uni_snap = self.uni.snapshot();
                         let ev_len = self.ev_uses.borrow().len();
                         let diags_len = self.diags.len();
                         let todos_len = self.proof_todos.len();
                         let saved_site = self.proof_goal_site;
                         if let Ok(core) = self.check_proof(env, first, prop) {
+                            self.uni.commit(uni_snap);
                             return Ok(core);
                         }
-                        self.uni = uni_snap;
+                        self.uni.rollback_to(uni_snap);
                         self.ev_uses.borrow_mut().truncate(ev_len);
                         self.diags.truncate(diags_len);
                         self.proof_todos.truncate(todos_len);
@@ -8656,7 +8657,7 @@ impl Checker {
                 },
                 _ => return false,
             };
-            self.uni.promoted_fn(identity).is_some_and(|definition|
+            self.uni.promoted_fn_cloned(identity).is_some_and(|definition|
                 definition.arity() == supplied
                     && matches!(&definition.ret_ty, Ty::Prim(primitive) if primitive.is_int_like()))
         };
@@ -8914,10 +8915,12 @@ impl Checker {
                 // empty refinement. Apply such a lemma explicitly so the
                 // ordinary erased argument checker proves its predicate.
                 if self.refine_view(&expected).is_some() { return false; }
-                let mut uni = self.uni.clone();
-                let Ok(actual) = self.length_index_type(target, Some(&expected),
-                    carriers, &mut uni, *span) else { return false; };
-                if uni.unify(&actual, &expected).is_err() { return false; }
+                let matched = self.uni.with_snapshot_val(|uni| {
+                    let Ok(actual) = self.length_index_type(target, Some(&expected),
+                        carriers, uni, *span) else { return false; };
+                    uni.unify(&actual, &expected).is_ok()
+                });
+                if !matched { return false; }
                 subst.insert(name.to_string(), target.clone());
                 return true;
             }
@@ -10224,7 +10227,7 @@ impl Checker {
 
     fn checked_index_core_head(&self, id: &GlobalId, types: &[Ty],
         substitution: &HashMap<String, Ty>) -> Option<ITerm> {
-        let value = self.qualified.values().find(|value| fn_id(&value.module, &value.name) == *id)?;
+        let value = self.lookup_qualified_by_fn_id(&id.0)?;
         let scheme = &value.scheme;
         // ECore does not retain these erased namespaces. Refuse rather than
         // manufacture an incompletely instantiated index head.
@@ -11841,7 +11844,7 @@ impl Checker {
                         let meta = EitherMeta::Row(*id);
                         let mut outer = env.clone();
                         outer.locals.retain(|(_, local, _)| *local != member);
-                        if !env_free_metas(&self.uni, &outer).contains(&meta)
+                        if !env_free_metas(&self.uni.borrow(), &outer).contains(&meta)
                             && !self.uni.free_metas(&rest).contains(&meta)
                             && !recursive_domains.iter().any(|ty| self.uni.free_metas(ty).contains(&meta))
                         {
@@ -13367,7 +13370,7 @@ impl Checker {
         let Some(def) = def else {
             return Scheme::mono(ty.clone());
         };
-        let env_metas = env_free_metas(&self.uni, env);
+        let env_metas = env_free_metas(&self.uni.borrow(), env);
         // A deferred literal's type stays monomorphic: one literal has one
         // type (primitive types specification, section 7).
         let lit_metas = self.literal_metas();
@@ -15714,7 +15717,7 @@ impl Checker {
         }
         let za = self.uni.zonk(a);
         let zb = self.uni.zonk(b);
-        if ty_heads_conflict(&za, &zb, &self.uni) {
+        if ty_heads_conflict(&za, &zb, &self.uni.borrow()) {
             return Err(CtorMatch::Refuted);
         }
         match (&za, &zb) {
@@ -15724,7 +15727,7 @@ impl Checker {
                         return Ok(());
                     }
                     let zp = self.uni.zonk(&prev);
-                    if ty_heads_conflict(&za, &zp, &self.uni) {
+                    if ty_heads_conflict(&za, &zp, &self.uni.borrow()) {
                         return Err(CtorMatch::Refuted);
                     }
                     return Err(CtorMatch::Unknown(crate::diagnostic!("{} vs {}", za, zp)));

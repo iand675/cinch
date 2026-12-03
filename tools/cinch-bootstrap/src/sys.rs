@@ -2,11 +2,14 @@
 use std::collections::BTreeMap;
 use std::env;
 use std::fs::{self, File};
-use std::io;
+use std::io::{self, Read};
 use std::os::unix::fs::PermissionsExt;
 use std::os::unix::io::AsRawFd;
+use std::os::unix::process::ExitStatusExt;
 use std::path::{Path, PathBuf};
+use std::process::{Child, Command, ExitStatus, Stdio};
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::Instant;
 
 use crate::json::Json;
 
@@ -18,6 +21,150 @@ pub const LOCK_UN: i32 = 8;
 extern "C" {
     fn flock(fd: i32, operation: i32) -> i32;
     fn access(path: *const std::ffi::c_char, mode: i32) -> i32;
+    fn wait4(pid: i32, status: *mut i32, options: i32, rusage: *mut Rusage) -> i32;
+}
+
+#[repr(C)]
+#[derive(Clone, Copy, Default)]
+struct Timeval {
+    tv_sec: std::os::raw::c_long,
+    #[cfg(any(target_os = "macos", target_os = "freebsd"))]
+    tv_usec: i32,
+    #[cfg(any(target_os = "macos", target_os = "freebsd"))]
+    _pad: i32,
+    #[cfg(not(any(target_os = "macos", target_os = "freebsd")))]
+    tv_usec: std::os::raw::c_long,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy, Default)]
+struct Rusage {
+    ru_utime: Timeval,
+    ru_stime: Timeval,
+    ru_maxrss: std::os::raw::c_long,
+    _rest: [std::os::raw::c_long; 13],
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct ProcUsage {
+    pub exit_code: i32,
+    pub wall_ms: u64,
+    pub user_cpu_ms: u64,
+    pub sys_cpu_ms: u64,
+    pub max_rss_bytes: u64,
+}
+
+fn timeval_ms(tv: Timeval) -> u64 {
+    let sec = (tv.tv_sec.max(0)) as u64;
+    let usec = (tv.tv_usec.max(0)) as u64;
+    sec.saturating_mul(1000).saturating_add(usec / 1000)
+}
+
+fn maxrss_bytes(ru_maxrss: std::os::raw::c_long) -> u64 {
+    let raw = (ru_maxrss.max(0)) as u64;
+    #[cfg(target_os = "macos")]
+    {
+        raw
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        raw.saturating_mul(1024)
+    }
+}
+
+/// Reap a spawned child process using `wait4` to capture exact CPU and peak RSS.
+pub fn wait_child_measured(child: Child, started: Instant) -> io::Result<ProcUsage> {
+    let pid = child.id() as i32;
+    let mut status: i32 = 0;
+    let mut usage = Rusage::default();
+    loop {
+        let rc = unsafe { wait4(pid, &mut status, 0, &mut usage) };
+        if rc >= 0 {
+            break;
+        }
+        let err = io::Error::last_os_error();
+        if err.kind() == io::ErrorKind::Interrupted {
+            continue;
+        }
+        return Err(err);
+    }
+    // `wait4` has already reaped `pid`; prevent Rust's Child from doing anything on drop.
+    std::mem::forget(child);
+    let wall_ms = started.elapsed().as_millis() as u64;
+    let exit_status = ExitStatus::from_raw(status);
+    Ok(ProcUsage {
+        exit_code: exit_status.code().unwrap_or(1),
+        wall_ms,
+        user_cpu_ms: timeval_ms(usage.ru_utime),
+        sys_cpu_ms: timeval_ms(usage.ru_stime),
+        max_rss_bytes: maxrss_bytes(usage.ru_maxrss),
+    })
+}
+
+/// Spawn `cmd` and reap it with `wait4`.
+pub fn run_command_measured(cmd: &mut Command) -> io::Result<ProcUsage> {
+    let started = Instant::now();
+    let child = cmd.spawn()?;
+    wait_child_measured(child, started)
+}
+
+/// Spawn `cmd` with piped stdout/stderr, drain them concurrently, and reap via `wait4`.
+pub fn run_command_output_measured(cmd: &mut Command) -> io::Result<(ProcUsage, Vec<u8>, Vec<u8>)> {
+    cmd.stdout(Stdio::piped()).stderr(Stdio::piped());
+    let started = Instant::now();
+    let mut child = cmd.spawn()?;
+    let mut out_pipe = child.stdout.take();
+    let mut err_pipe = child.stderr.take();
+    let (out_res, err_res) = std::thread::scope(|scope| {
+        let err_handle = scope.spawn(move || -> io::Result<Vec<u8>> {
+            let mut buf = Vec::new();
+            if let Some(ref mut pipe) = err_pipe {
+                pipe.read_to_end(&mut buf)?;
+            }
+            Ok(buf)
+        });
+        let mut out_buf = Vec::new();
+        let out_res = if let Some(ref mut pipe) = out_pipe {
+            pipe.read_to_end(&mut out_buf).map(|_| out_buf)
+        } else {
+            Ok(out_buf)
+        };
+        let err_res = err_handle
+            .join()
+            .unwrap_or_else(|_| Err(io::Error::new(io::ErrorKind::Other, "stderr reader panicked")));
+        (out_res, err_res)
+    });
+    let usage = wait_child_measured(child, started)?;
+    Ok((usage, out_res?, err_res?))
+}
+
+/// Format current UTC timestamp as ISO-8601 `YYYY-MM-DDTHH:MM:SSZ` without external crates.
+pub fn utc_timestamp_now() -> String {
+    let secs = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0);
+    format_utc_epoch(secs)
+}
+
+pub fn format_utc_epoch(secs: u64) -> String {
+    let days = (secs / 86_400) as i64;
+    let rem = secs % 86_400;
+    let hour = rem / 3600;
+    let min = (rem % 3600) / 60;
+    let sec = rem % 60;
+    // Howard Hinnant's civil_from_days algorithm (days since 1970-01-01).
+    let z = days + 719_468;
+    let era = if z >= 0 { z } else { z - 146_096 } / 146_097;
+    let doe = (z - era * 146_097) as u64;
+    let yoe = (doe - doe / 1460 + doe / 36524 - doe / 146_096) / 365;
+    let y = (yoe as i64) + era * 400;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = doy - (153 * mp + 2) / 5 + 1;
+    let m = if mp < 10 { mp + 3 } else { mp - 9 };
+    let year = y + if m <= 2 { 1 } else { 0 };
+    format!("{year:04}-{m:02}-{d:02}T{hour:02}:{min:02}:{sec:02}Z")
 }
 
 const W_OK: i32 = 2;

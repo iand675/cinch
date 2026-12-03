@@ -80,7 +80,8 @@ impl Checker {
         } else {
             // Pending wants retain ordinary lexical selection without
             // committing speculative constraints or proof transfers.
-            let mut resolver = DictionaryResolver { checker: self, uni: self.uni.clone(), transfers: Vec::new() };
+            let (_, _guard) = self.uni.enter_snapshot();
+            let mut resolver = DictionaryResolver { checker: self, uni: ResolverUni::Shared(&self.uni), transfers: Vec::new() };
             let Solved(DictExpr::Instance(id, dictionaries, types)) = resolver.solve(&wanted, &want.scope, 0, want.span).ok()? else { return None };
             if !dictionaries.is_empty() || !types.is_empty()
                 || resolver.transfers.iter().any(|transfer| !transfer.obligs.is_empty() || transfer.container.is_some() || !transfer.subdicts.is_empty()) { return None; }
@@ -160,9 +161,10 @@ impl Checker {
                             if !contexts.is_empty() || !types.is_empty() { return None; }
                             id
                         } else {
-                            // Pending inspection borrows a private inference
-                            // store; already selected wants never resolve again.
-                            let mut resolver = DictionaryResolver { checker: self, uni: self.uni.clone(), transfers: Vec::new() };
+                            // Pending inspection borrows a snapshot on the
+                            // unifier; already selected wants never resolve again.
+                            let (_, _guard) = self.uni.enter_snapshot();
+                            let mut resolver = DictionaryResolver { checker: self, uni: ResolverUni::Shared(&self.uni), transfers: Vec::new() };
                             let Solved(DictExpr::Instance(id, contexts, types)) = resolver.solve(&wanted, &want.scope, 0, want.span).ok()? else { return None };
                             if !contexts.is_empty() || !types.is_empty() { return None; }
                             resolved = id;
@@ -1070,16 +1072,12 @@ impl Checker {
                             selected_instance(id)?
                         } else {
                             let mut selected = None;
-                            // One private copy serves every pending candidate;
-                            // each match rolls back to the original store.
-                            let mut scratch: Option<Unifier> = None;
                             for instance in self.instance_list.iter().filter(|i| i.implicit && !i.base && i.target.class == wanted.class) {
                                 // General factories need captured-body reconstruction.
                                 if !instance.params.is_empty() { return None }
-                                let uni = scratch.get_or_insert_with(|| self.uni.clone());
-                                let trial = uni.snapshot();
-                                let matched = self.lattice_match(&instance.target.args, &wanted.args, uni);
-                                uni.rollback_to(trial);
+                                let matched = self.uni.with_snapshot_val(|uni| {
+                                    self.lattice_match(&instance.target.args, &wanted.args, uni)
+                                });
                                 if !matched { continue }
                                 if !instance.ctx.is_empty() || selected.is_some() { return None }
                                 selected = Some(instance);

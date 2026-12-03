@@ -3,9 +3,8 @@ use std::collections::BTreeMap;
 use std::fs::{self, OpenOptions};
 use std::io::Write;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::Command;
 use std::sync::Mutex;
-use std::time::Instant;
 
 use crate::json::{self, Json};
 use crate::sha256;
@@ -160,6 +159,18 @@ pub fn train(
     env: &BTreeMap<String, String>,
     log: &Path,
 ) -> Result<(PathBuf, f64), String> {
+    let (merged, seconds, _) = train_measured(compiler, workload, package, work, env, log)?;
+    Ok((merged, seconds))
+}
+
+pub fn train_measured(
+    compiler: &Path,
+    workload: &Path,
+    package: &Path,
+    work: &Path,
+    env: &BTreeMap<String, String>,
+    log: &Path,
+) -> Result<(PathBuf, f64, sys::ProcUsage), String> {
     let (tool, _) = profdata_tool()?;
     let raw = work.join("raw");
     if raw.exists() {
@@ -175,26 +186,22 @@ pub fn train(
         raw.join("%p-%m.profraw").to_string_lossy().into_owned(),
     );
 
-    let started = Instant::now();
-    let out = Command::new(compiler)
-        .args([
-            "--check",
-            "--interfaces",
-            &package.to_string_lossy(),
-            &workload.to_string_lossy(),
-            &diagnostics.to_string_lossy(),
-        ])
-        .current_dir(work)
-        .env_clear()
-        .envs(&process_env)
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .output()
+    let mut cmd = Command::new(compiler);
+    cmd.args([
+        "--check",
+        "--interfaces",
+        &package.to_string_lossy(),
+        &workload.to_string_lossy(),
+        &diagnostics.to_string_lossy(),
+    ])
+    .current_dir(work)
+    .env_clear()
+    .envs(&process_env);
+    let (train_usage, mut combined, err_buf) = sys::run_command_output_measured(&mut cmd)
         .map_err(|e| format!("run trainer {}: {e}", compiler.display()))?;
-    let seconds = started.elapsed().as_secs_f64();
-    let code = out.status.code().unwrap_or(1);
-    let mut combined = out.stdout;
-    combined.extend_from_slice(&out.stderr);
+    let seconds = train_usage.wall_ms as f64 / 1000.0;
+    let code = train_usage.exit_code;
+    combined.extend_from_slice(&err_buf);
     let output_text = String::from_utf8_lossy(&combined);
 
     if let Some(parent) = log.parent() {
@@ -233,19 +240,15 @@ pub fn train(
         return Err("the instrumented compiler wrote no profile counters".into());
     }
     let merged = work.join("workload.profdata");
-    let mut cmd = Command::new(&tool);
-    cmd.args(["merge", "-o"]).arg(&merged);
+    let mut merge_cmd = Command::new(&tool);
+    merge_cmd.args(["merge", "-o"]).arg(&merged);
     for r in &raws {
-        cmd.arg(r);
+        merge_cmd.arg(r);
     }
-    let merge = cmd
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .output()
+    let (merge_usage, mut msg, merge_err) = sys::run_command_output_measured(&mut merge_cmd)
         .map_err(|e| format!("run {tool}: {e}"))?;
-    if !merge.status.success() || !merged.is_file() {
-        let mut msg = merge.stdout;
-        msg.extend_from_slice(&merge.stderr);
+    if merge_usage.exit_code != 0 || !merged.is_file() {
+        msg.extend_from_slice(&merge_err);
         let txt = String::from_utf8_lossy(&msg);
         let trimmed = txt.trim();
         let tail = if trimmed.len() > 2000 {
@@ -255,7 +258,14 @@ pub fn train(
         };
         return Err(format!("llvm-profdata merge failed: {tail}"));
     }
-    Ok((merged, seconds))
+    let total_usage = sys::ProcUsage {
+        exit_code: 0,
+        wall_ms: train_usage.wall_ms.saturating_add(merge_usage.wall_ms),
+        user_cpu_ms: train_usage.user_cpu_ms.saturating_add(merge_usage.user_cpu_ms),
+        sys_cpu_ms: train_usage.sys_cpu_ms.saturating_add(merge_usage.sys_cpu_ms),
+        max_rss_bytes: train_usage.max_rss_bytes.max(merge_usage.max_rss_bytes),
+    };
+    Ok((merged, seconds, total_usage))
 }
 
 #[allow(clippy::too_many_arguments)]

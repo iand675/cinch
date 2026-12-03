@@ -52,8 +52,7 @@ module Cinch.MutationWire where
     [] -> JArrEnd
     (name, ty) : rest -> JArr (array [JStr name, source-identity-type ty]) (fields-document rest)
 
-  -- Encode, qualify definition-site names, and decode before publishing. An
-  -- unsupported source form is never advertised as an executable body.
+  -- Encode and qualify definition-site names before publishing.
   native-declaration-document :: (String -> Option String) -> Decl -> Option Json
   native-declaration-document globals declaration = case declaration-document declaration of
     None -> None
@@ -315,82 +314,100 @@ module Cinch.MutationWire where
     DFun sp name clauses -> default-local name || owned-name home name
     DSig sp name ty -> default-local name || owned-name home name
     other -> declaration-owned home declaration
-  bindings-valid :: String -> Json -> List String -> Bool
-  bindings-valid home rows seen = case rows of
+  bindings-valid-map :: String -> Json -> HashMap String Json -> Option (HashMap String Json)
+  bindings-valid-map home rows seen = case rows of
     JArr row rest -> let identity = text (field "identity" row) in
-      keys ["identity", "resolved", "mutator"] row && owned home identity && not (member identity seen)
-      && resolved-entry-valid row && (case field "resolved" row of JNull -> False; other -> True)
-      && (case field "mutator" row of JBool flag -> True; other -> False)
-      && bindings-valid home rest (identity : seen)
+      if keys ["identity", "resolved", "mutator"] row && owned home identity
+        && (case hash-map-lookup identity seen of None -> True; Some _ -> False)
+        && resolved-entry-valid row && (case field "resolved" row of JNull -> False; other -> True)
+        && (case field "mutator" row of JBool flag -> True; other -> False)
+      then bindings-valid-map home rest (hash-map-insert identity row seen)
+      else None
+    JArrEnd -> Some seen
+    other -> None
+  unsupported-valid-map :: String -> Json -> HashMap String Json -> HashMap String () -> Bool
+  unsupported-valid-map home rows bindings seen = case rows of
+    JArr (JStr identity) rest -> owned home identity
+      && (case hash-map-lookup identity bindings of None -> True; Some _ -> False)
+      && (case hash-map-lookup identity seen of None -> True; Some _ -> False)
+      && unsupported-valid-map home rest bindings (hash-map-insert identity () seen)
     JArrEnd -> True
     other -> False
-  unsupported-valid :: String -> Json -> List String -> Bool
-  unsupported-valid home rows seen = case rows of
-    JArr (JStr identity) rest -> owned home identity && not (member identity seen) && unsupported-valid home rest (identity : seen)
-    JArrEnd -> True
-    other -> False
-  binding-names :: Json -> List String
-  binding-names rows = case rows of JArr row rest -> text (field "identity" row) : binding-names rest; other -> []
-  marker-present :: String -> List Decl -> Bool
-  marker-present name declarations = case declarations of
-    [] -> False
-    (DMutateAttr sp symbol (Ok (MkMutateAttrSpec MutatePluginKind []))) : rest -> name == symbol || marker-present name rest
-    other : rest -> marker-present name rest
-  function-present :: String -> List Decl -> Bool
-  function-present name declarations = case declarations of
-    [] -> False
-    (DFun sp symbol clauses) : rest -> name == symbol || function-present name rest
-    other : rest -> function-present name rest
-  binding-for :: String -> Json -> Bool
-  binding-for identity rows = case rows of
-    JArr row rest -> identity == text (field "identity" row) || binding-for identity rest
-    other -> False
-  functions-bound :: List Decl -> Json -> List String -> Bool
-  functions-bound declarations bindings seen = case declarations of
+  declaration-indexes :: List Decl -> (HashMap String (), HashMap String ()) -> (HashMap String (), HashMap String ())
+  declaration-indexes declarations acc = case declarations of
+    [] -> acc
+    declaration : rest -> case (declaration, acc) of
+      (DFun sp symbol clauses, (funs, markers)) ->
+        declaration-indexes rest (hash-map-insert symbol () funs, markers)
+      (DMutateAttr sp symbol (Ok (MkMutateAttrSpec MutatePluginKind [])), (funs, markers)) ->
+        declaration-indexes rest (funs, hash-map-insert symbol () markers)
+      (other, pair) -> declaration-indexes rest pair
+  functions-bound-map :: List Decl -> HashMap String Json -> HashMap String () -> Bool
+  functions-bound-map declarations bindings seen = case declarations of
     [] -> True
     (DFun sp name clauses) : rest -> (case raw-interface-global name of
-      Some identity -> not (member identity seen) && binding-for identity bindings && functions-bound rest bindings (identity : seen)
+      Some identity -> (case (hash-map-lookup identity seen, hash-map-lookup identity bindings) of
+        (None, Some _) -> functions-bound-map rest bindings (hash-map-insert identity () seen)
+        other -> False)
       None -> False)
     (DPrim sp name ty specification bodies) : rest -> (case raw-interface-global name of
-      Some identity -> not (member identity seen) && functions-bound rest bindings (identity : seen)
+      Some identity -> (case hash-map-lookup identity seen of
+        None -> functions-bound-map rest bindings (hash-map-insert identity () seen)
+        Some _ -> False)
       None -> False)
-    other : rest -> functions-bound rest bindings seen
-  bindings-match :: Json -> List Decl -> Json -> Bool
-  bindings-match rows declarations public = case rows of
+    other : rest -> functions-bound-map rest bindings seen
+  public-rows-map :: Json -> HashMap String (List Json) -> Option (HashMap String (List Json))
+  public-rows-map rows acc = case rows of
     JArr row rest ->
-      let name = interface-global (text (field "identity" row)) in
-      function-present name declarations
-      && (case field "mutator" row of JBool flag -> flag == marker-present name declarations; other -> False)
-      && public-binding-match row public
-      && bindings-match rest declarations public
-    JArrEnd -> True
-    other -> False
-  public-binding-match :: Json -> Json -> Bool
-  public-binding-match binding rows = case rows of
-    JArr row rest -> (text (field "identity" binding) /= text (field "symbol" row)
-      || same (field "resolved" binding) (field "resolved" row)) && public-binding-match binding rest
-    JArrEnd -> True
-    other -> False
-  markers-bound :: List Decl -> List Decl -> Bool
-  markers-bound declarations all = case declarations of
+      let sym = text (field "symbol" row) in
+      let prev = case hash-map-lookup sym acc of Some rs -> rs; None -> [] in
+      public-rows-map rest (hash-map-insert sym (row : prev) acc)
+    JArrEnd -> Some acc
+    other -> None
+  public-binding-match-rows :: Json -> List Json -> Bool
+  public-binding-match-rows binding rows = case rows of
     [] -> True
-    (DMutateAttr sp name specification) : rest -> function-present name all && markers-bound rest all
-    other : rest -> markers-bound rest all
+    row : rest -> same (field "resolved" binding) (field "resolved" row) && public-binding-match-rows binding rest
+  bindings-match-map :: Json -> HashMap String () -> HashMap String () -> HashMap String (List Json) -> Bool
+  bindings-match-map rows funs markers public = case rows of
+    JArr row rest ->
+      let identity = text (field "identity" row) in
+      let name = interface-global identity in
+      let fun-ok = case hash-map-lookup name funs of Some _ -> True; None -> False in
+      let marker-ok = case hash-map-lookup name markers of Some _ -> True; None -> False in
+      let mut-ok = case field "mutator" row of JBool flag -> flag == marker-ok; other -> False in
+      let pub-ok = case hash-map-lookup identity public of
+            Some matching -> public-binding-match-rows row matching
+            None -> True in
+      fun-ok && mut-ok && pub-ok && bindings-match-map rest funs markers public
+    JArrEnd -> True
+    other -> False
+  markers-bound-map :: List Decl -> HashMap String () -> Bool
+  markers-bound-map declarations funs = case declarations of
+    [] -> True
+    (DMutateAttr sp name specification) : rest ->
+      (case hash-map-lookup name funs of Some _ -> True; None -> False) && markers-bound-map rest funs
+    other : rest -> markers-bound-map rest funs
   native-module-valid :: Json -> Bool
   native-module-valid doc = case field "native_module" (field "exports" doc) of
     JNull -> not (present "native_module" (field "exports" doc))
-    table -> keys ["schema", "module", "source_hash", "declarations", "bindings", "unsupported"] table
+    table -> let home = text (field "module" doc) in
+      keys ["schema", "module", "source_hash", "declarations", "bindings", "unsupported"] table
       && same (field "schema" table) (JNum 1)
       && same (field "module" table) (field "module" doc)
       && same (field "source_hash" table) (field "source_hash" doc)
-      && bindings-valid (text (field "module" doc)) (field "bindings" table) []
-      && unsupported-valid (text (field "module" doc)) (field "unsupported" table) (binding-names (field "bindings" table))
-      && (case decode-declarations (Span 0 0 1 1) reference (field "declarations" table) of
-        Some declarations -> declarations-owned (text (field "module" doc)) declarations
-          && functions-bound declarations (field "bindings" table) []
-          && bindings-match (field "bindings" table) declarations (field "values" (field "exports" doc))
-          && markers-bound declarations declarations
-        None -> False)
+      && (case bindings-valid-map home (field "bindings" table) hash-map-empty of
+        None -> False
+        Some binding-map ->
+          unsupported-valid-map home (field "unsupported" table) binding-map hash-map-empty
+          && (case (decode-declarations (Span 0 0 1 1) reference (field "declarations" table), public-rows-map (field "values" (field "exports" doc)) hash-map-empty) of
+            (Some declarations, Some public-map) ->
+              let (funs, markers) = declaration-indexes declarations (hash-map-empty, hash-map-empty) in
+              declarations-owned home declarations
+              && functions-bound-map declarations binding-map hash-map-empty
+              && bindings-match-map (field "bindings" table) funs markers public-map
+              && markers-bound-map declarations funs
+            other -> False))
   -- Kernel predicate operators are type syntax, not unqualified value names.
   portable-type-reference :: (String -> Option String) -> String -> Option String
   portable-type-reference globals name = if member name ["==", "/=", "<", "<=", ">", ">=", "&&", "||", "+", "-", "*", "/", "%", "^"] then Some name else globals name

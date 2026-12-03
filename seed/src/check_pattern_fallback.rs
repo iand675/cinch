@@ -57,7 +57,7 @@ impl Checker {
                 _ => closed(ty),
             }
         }
-        fn selected_closed(selected: &DictExpr, uni: &Unifier) -> bool {
+        fn selected_closed(selected: &DictExpr, uni: &ResolverUni<'_>) -> bool {
             match selected {
                 DictExpr::Instance(_, dictionaries, types) => types.iter().all(|ty| closed(&uni.zonk(ty)))
                     && dictionaries.iter().all(|dictionary| selected_closed(dictionary, uni)),
@@ -82,17 +82,18 @@ impl Checker {
         let needs_owned = !wanted.args.iter().all(closed);
         if needs_owned {
             let Some((container, owned, origin)) = producer else { return; };
-            if !closed(&self.uni.zonk(container))
-                || !wanted.args.iter().all(|arg| owned_argument(arg, &self.uni, owned))
-                || !self.uni.snapshot_changes_confined(origin, owned, solver_types, evidence_index) { return; }
+            let uni_ref = self.uni.borrow();
+            if !closed(&uni_ref.zonk(container))
+                || !wanted.args.iter().all(|arg| owned_argument(arg, &uni_ref, owned))
+                || !uni_ref.snapshot_changes_confined(origin, owned, solver_types, evidence_index) { return; }
         }
         // All ordinary headers and method obligations were registered
         // before body elaboration. Use the same selection and coherence
         // algorithm, with its real inference store moved, not copied.
-        let mut uni = std::mem::take(&mut self.uni);
+        let mut uni = self.uni.take();
         let checkpoint = uni.snapshot();
         let want = &self.wants[position];
-        let mut resolver = DictionaryResolver { checker: self, uni, transfers: Vec::new() };
+        let mut resolver = DictionaryResolver { checker: self, uni: ResolverUni::Owned(uni), transfers: Vec::new() };
         let result = resolver.solve::<LocalId>(&want.class, &want.scope, 0, want.span);
         let eligible = resolver.transfers.iter().all(|transfer| {
             let instance = &self.resolution_instances()[transfer.instance];
@@ -111,11 +112,11 @@ impl Checker {
                 && want.class.args.iter().all(|ty| closed(&resolver.uni.zonk(ty)))
                 && selected_closed(&selected, &resolver.uni) => {
                 let index_ok = want.evidence_index.as_ref().is_none_or(|index| {
-                    let actual = selected.index_with(&resolver.uni, &|local| IndexDictionaryBinding::from(*local).0);
+                    let actual = resolver.uni.with_ref(|u| selected.index_with(u, &|local| IndexDictionaryBinding::from(*local).0));
                     resolver.uni.unify_idx(index, &actual).is_ok()
                 });
                 let confined = !needs_owned || producer.is_some_and(|(_, owned, origin)|
-                    resolver.uni.snapshot_changes_confined(origin, owned, solver_types, evidence_index));
+                    resolver.uni.with_ref(|u| u.snapshot_changes_confined(origin, owned, solver_types, evidence_index)));
                 (index_ok && confined).then_some(selected)
             }
             _ => None,
@@ -126,7 +127,7 @@ impl Checker {
         if selected.is_some() { resolver.uni.commit(checkpoint); }
         else { resolver.uni.rollback_to(checkpoint); }
         let DictionaryResolver { uni, .. } = resolver;
-        self.uni = uni;
+        self.uni.set(uni.into_owned());
         if let Some(selected) = selected {
             **dictionary = dict_expr_ecore(&selected);
             self.wants[position].solved = Some(selected);
@@ -319,6 +320,7 @@ fn matrix_body_is_settled(body: &ECore) -> bool {
         | ECore::ConstString { .. } | ECore::ConstSym(_) | ECore::Lit(_) | ECore::Bool(_)
         | ECore::Unit | ECore::Var(_) | ECore::Global(..) | ECore::Ctor(..) | ECore::Prim(_) => true,
         ECore::Let(_, value, rest) => matrix_body_is_settled(value) && matrix_body_is_settled(rest),
+        ECore::LitFold { body, .. } => matrix_body_is_settled(body),
         ECore::App(head, args) => matrix_body_is_settled(head) && args.iter().all(matrix_body_is_settled),
         ECore::InstDict(_, args, _, _) => args.iter().all(matrix_body_is_settled),
         ECore::DictProj(value, ..) | ECore::Proj(value, ..) => matrix_body_is_settled(value),

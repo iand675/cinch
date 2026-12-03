@@ -237,7 +237,7 @@ impl Checker {
                     }
                 }
                 if let Some(fn_id) = s.strip_prefix(crate::promote::PROMOTED_FN_PREFIX) {
-                    if let Some(pfn) = self.uni.promoted_fn(fn_id).cloned() {
+                    if let Some(pfn) = self.uni.promoted_fn_cloned(fn_id) {
                         let mut arg_cores = Vec::with_capacity(args.len());
                         let mut arg_carriers = Vec::with_capacity(args.len());
                         for (i, av) in args.iter().enumerate() {
@@ -314,7 +314,7 @@ impl Checker {
             }
             ITerm::TyFamily(head, args) => {
                 if let Some(fn_id) = head.as_str().strip_prefix(crate::promote::PROMOTED_FN_PREFIX) {
-                    if let Some(pfn) = self.uni.promoted_fn(fn_id).cloned() {
+                    if let Some(pfn) = self.uni.promoted_fn_cloned(fn_id) {
                         let mut arg_cores = Vec::with_capacity(args.len());
                         let mut arg_carriers = Vec::with_capacity(args.len());
                         for (i, av) in args.iter().enumerate() {
@@ -751,9 +751,10 @@ impl Checker {
                 let mut ok = true;
                 for w in &self.wants[wants_len..] {
                     let wanted = self.uni.zonk_class(&w.class);
+                    let (_, _guard) = self.uni.enter_snapshot();
                     let mut resolver = DictionaryResolver {
                         checker: self,
-                        uni: self.uni.clone(),
+                        uni: ResolverUni::Shared(&self.uni),
                         transfers: Vec::new(),
                     };
                     if resolver.solve(&wanted, &w.scope, 0, w.span).is_err() {
@@ -1053,7 +1054,7 @@ impl Checker {
                 Ok(())
             }
             _ => {
-                if ty_heads_conflict(&a, &b, &self.uni) {
+                if ty_heads_conflict(&a, &b, &self.uni.borrow()) {
                     Err(CtorMatch::Refuted)
                 } else {
                     Err(CtorMatch::Unknown(crate::diagnostic!("{} vs {}", a, b)))
@@ -1314,7 +1315,7 @@ impl Checker {
                             return false;
                         }
                         let id = format!("{}.{}", v.module, v.name);
-                        let is_promoted_or_op = self.uni.promoted_fn(&id).is_some()
+                        let is_promoted_or_op = self.uni.has_promoted_fn(&id)
                             || (vp.quals.is_empty()
                                 && (vp.name.text == "not"
                                     || Self::promoted_binop_of(&vp.name.text).is_some()));
@@ -1484,7 +1485,7 @@ impl Checker {
                                         let rp = crate::promote::PVal::from_ty(&rv);
                                         let mut dummy = crate::promote::PromotedEnv::with_builtins();
                                         let _ = &mut dummy;
-                                        let evaled = self.uni.promoted_env().eval_pvals_to_ty(
+                                        let evaled = self.uni.eval_pvals_to_ty(
                                             &format!("__binop_{:?}", op),
                                             vec![lp.clone(), rp.clone()],
                                         );
@@ -1493,7 +1494,7 @@ impl Checker {
                                         } else {
                                             // Direct constant fold on concrete values via PExpr.
                                             let tmp_id = format!("__sing_op_{:?}", op);
-                                            let mut env_tmp = self.uni.promoted_env().clone();
+                                            let mut env_tmp = self.uni.promoted_env_cloned();
                                             env_tmp.register(crate::promote::PromotedFn {
                                                 identity: tmp_id.clone(),
                                                 type_params: Vec::new(),

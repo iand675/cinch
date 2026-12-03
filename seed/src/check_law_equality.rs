@@ -26,7 +26,7 @@ impl Checker {
         self.fns.truncate(before);
         for (_, id) in identities {
             let (owner, name) = id.0.rsplit_once('.').unwrap();
-            self.qualified.remove(&(owner.into(), name.into()));
+            self.remove_qualified(&(owner.into(), name.into()));
             if let Some(values) = self.values.get_mut(name) { values.retain(|value| value.module != owner); }
         }
         self.set_scope(&module);

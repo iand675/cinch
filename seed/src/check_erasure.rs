@@ -140,7 +140,7 @@ impl Checker {
         if let Some(unit) = self.fns.iter().find(|unit| unit.id == *id) {
             if unit.ctor.is_some()
                 || unit.prim.is_some_and(|op| total_primitive(op).is_some())
-                || (unit.meta.prim_body && self.prims.iter().any(|p| p.unit == unit.id.0 && p.pure))
+                || (unit.meta.prim_body && self.lookup_prim(&unit.id.0).is_some_and(|p| p.pure))
             {
                 return Ok(());
             }

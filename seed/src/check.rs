@@ -11,7 +11,7 @@ use crate::ast;
 use crate::repr::Class;
 use crate::core::{ArithMode, ArithOp, BytesOp, CAlt, CBranch, CPat, CmpOp, ConcOp, Core, FieldAccess, FieldShape, FnDef, GlobalId, InstanceDef, IntOp, LocalId, NatOp, PrimOp, Program, ProjField, SymOp};
 use crate::core::{WHEN_VOCABULARY, WhenAtom, WhenCond, WhenKind};
-use crate::types::{BYTE_LENGTH_INDEX, ClassApp, EffLabel, EffRow, EitherMeta, IntSort, IxParam, IndexHead, IndexInstantiation, IndexArgument, IndexEvidence, ITerm, IdxCmp, IdxOp, Mult, PTerm, PredFn, PropOblig, PtrRole, RowTail, Scalar, Scheme, Sort, Sorts, Ty, Unifier, c_abi_scalar, collect_row_names, default_mult, float_pred_conjuncts, linear_entails, pred_alpha_eq, pred_binder, pred_conjuncts, pred_entails, pred_entails_for_base, pred_has_float_pred, pred_implies, pred_implies_for_base};
+use crate::types::{BYTE_LENGTH_INDEX, ClassApp, EffLabel, EffRow, EitherMeta, IntSort, IxParam, IndexHead, IndexInstantiation, IndexArgument, IndexEvidence, ITerm, IdxCmp, IdxOp, MetaId, Mult, PTerm, PredFn, PropOblig, PtrRole, RowTail, Scalar, Scheme, Sort, Sorts, Ty, Unifier, c_abi_scalar, collect_row_names, default_mult, float_pred_conjuncts, linear_entails, pred_alpha_eq, pred_binder, pred_conjuncts, pred_entails, pred_entails_for_base, pred_has_float_pred, pred_implies, pred_implies_for_base};
 use crate::{Error, Result};
 use SolveOutcome::{Solved, Ambiguous};
 use std::cell::{Cell, RefCell};
@@ -289,19 +289,155 @@ struct PendingIndexProof {
     span: ast::Span,
 }
 
-struct IndexInference {
-    uni: Unifier,
+struct UniRollbackGuard<'a> {
+    uni: &'a CheckerUnifier,
+    snapshot: Option<crate::types::Snapshot>,
+}
+
+impl Drop for UniRollbackGuard<'_> {
+    fn drop(&mut self) {
+        if let Some(snap) = self.snapshot.take() {
+            self.uni.rollback_to(snap);
+        }
+    }
+}
+
+struct CheckerUnifier(RefCell<Unifier>);
+
+impl Default for CheckerUnifier {
+    fn default() -> Self {
+        Self(RefCell::new(Unifier::new()))
+    }
+}
+
+impl CheckerUnifier {
+    fn new() -> Self {
+        Self::default()
+    }
+
+    fn borrow(&self) -> std::cell::Ref<'_, Unifier> {
+        self.0.borrow()
+    }
+
+    fn borrow_mut(&self) -> std::cell::RefMut<'_, Unifier> {
+        self.0.borrow_mut()
+    }
+
+    fn clone_unifier(&self) -> Unifier {
+        self.0.borrow().clone()
+    }
+
+    fn take(&self) -> Unifier {
+        std::mem::take(&mut *self.0.borrow_mut())
+    }
+
+    fn set(&self, uni: Unifier) {
+        *self.0.borrow_mut() = uni;
+    }
+
+    fn watermarks(&self) -> crate::types::MetaWatermarks {
+        self.0.borrow().watermarks()
+    }
+
+    fn enter_snapshot(&self) -> (crate::types::MetaWatermarks, UniRollbackGuard<'_>) {
+        let mut guard_ref = self.0.borrow_mut();
+        let wm = guard_ref.watermarks();
+        let snap = guard_ref.snapshot();
+        (wm, UniRollbackGuard { uni: self, snapshot: Some(snap) })
+    }
+
+    fn with_snapshot<T>(&self, f: impl FnOnce(&mut Unifier) -> Result<T>) -> Result<T> {
+        let snap = self.snapshot();
+        let _guard = UniRollbackGuard { uni: self, snapshot: Some(snap) };
+        let mut uni = self.0.borrow_mut();
+        f(&mut uni)
+    }
+
+    fn with_snapshot_val<T>(&self, f: impl FnOnce(&mut Unifier) -> T) -> T {
+        let snap = self.snapshot();
+        let _guard = UniRollbackGuard { uni: self, snapshot: Some(snap) };
+        let mut uni = self.0.borrow_mut();
+        f(&mut uni)
+    }
+
+    fn snapshot(&self) -> crate::types::Snapshot { self.0.borrow_mut().snapshot() }
+    fn rollback_to(&self, snapshot: crate::types::Snapshot) { self.0.borrow_mut().rollback_to(snapshot); }
+    fn commit(&self, snapshot: crate::types::Snapshot) { self.0.borrow_mut().commit(snapshot); }
+    fn type_meta_watermark(&self) -> usize { self.0.borrow().type_meta_watermark() }
+    fn type_meta_is_owned(&self, id: MetaId, owned: &[std::ops::Range<usize>]) -> bool { self.0.borrow().type_meta_is_owned(id, owned) }
+    fn snapshot_changes_confined(&self, snapshot: &crate::types::Snapshot, owned: &[std::ops::Range<usize>], type_watermark: usize, evidence_index: Option<usize>) -> bool {
+        self.0.borrow().snapshot_changes_confined(snapshot, owned, type_watermark, evidence_index)
+    }
+    fn provisional_declarations(&self, enabled: bool) { self.0.borrow_mut().provisional_declarations(enabled); }
+    fn has_declaration_pending(&self) -> bool { self.0.borrow().has_declaration_pending() }
+    fn fresh(&self) -> Ty { self.0.borrow_mut().fresh() }
+    fn fresh_idx(&self) -> Ty { self.0.borrow_mut().fresh_idx() }
+    fn fresh_prop(&self) -> Ty { self.0.borrow_mut().fresh_prop() }
+    fn fresh_idx_term(&self) -> ITerm { self.0.borrow_mut().fresh_idx_term() }
+    fn fresh_row(&self) -> EffRow { self.0.borrow_mut().fresh_row() }
+    fn note_flex_region(&self, name: impl Into<crate::intern::Interned>) { self.0.borrow_mut().note_flex_region(name); }
+    fn is_flex_region(&self, name: impl Into<crate::intern::Interned>) -> bool { self.0.borrow().is_flex_region(name) }
+    fn resolve_region(&self, r: impl Into<crate::intern::Interned>) -> crate::intern::Interned { self.0.borrow().resolve_region(r) }
+    fn unify_regions(&self, a: impl Into<crate::intern::Interned>, b: impl Into<crate::intern::Interned>) -> std::result::Result<(), String> { self.0.borrow_mut().unify_regions(a, b) }
+    fn register_type_family(&self, set: crate::types::TypeFamilyRuleSet) { self.0.borrow_mut().register_type_family(set); }
+    fn add_type_family_rule(&self, identity: &str, rule: crate::types::TypeFamilyRule) -> std::result::Result<(), String> {
+        self.0.borrow_mut().add_type_family_rule(identity, rule)
+    }
+    fn is_type_family(&self, identity: &str) -> bool { self.0.borrow().is_type_family(identity) }
+    fn register_promoted_fn(&self, func: crate::promote::PromotedFn) { self.0.borrow_mut().register_promoted_fn(func); }
+    fn promoted_fn_cloned(&self, identity: &str) -> Option<crate::promote::PromotedFn> { self.0.borrow().promoted_fn(identity).cloned() }
+    fn has_promoted_fn(&self, identity: &str) -> bool { self.0.borrow().promoted_fn(identity).is_some() }
+    fn promoted_env_cloned(&self) -> crate::promote::PromotedEnv { self.0.borrow().promoted_env().clone() }
+    fn eval_pvals_to_iterm(&self, id: &str, args: Vec<crate::promote::PVal>) -> Option<ITerm> {
+        self.0.borrow().promoted_env().eval_pvals_to_iterm(id, args)
+    }
+    fn eval_pvals_to_ty(&self, id: &str, args: Vec<crate::promote::PVal>) -> Option<Ty> {
+        self.0.borrow().promoted_env().eval_pvals_to_ty(id, args)
+    }
+    fn resolve_idx(&self, t: &ITerm) -> ITerm { self.0.borrow().resolve_idx(t) }
+    fn resolve_prop(&self, p: &PTerm) -> PTerm { self.0.borrow().resolve_prop(p) }
+    fn bind_idx(&self, id: usize, t: ITerm) -> std::result::Result<(), String> { self.0.borrow_mut().bind_idx(id, t) }
+    fn bind_prop(&self, id: usize, p: PTerm) -> std::result::Result<(), String> { self.0.borrow_mut().bind_prop(id, p) }
+    fn unify_idx(&self, a: &ITerm, b: &ITerm) -> std::result::Result<(), String> { self.0.borrow_mut().unify_idx(a, b) }
+    fn unify_prop(&self, a: &PTerm, b: &PTerm) -> std::result::Result<(), String> { self.0.borrow_mut().unify_prop(a, b) }
+    fn conv_eq(&self, a: &Ty, b: &Ty) -> bool { self.0.borrow().conv_eq(a, b) }
+    fn resolve_row(&self, row: &EffRow) -> EffRow { self.0.borrow().resolve_row(row) }
+    fn union_rows(&self, a: &EffRow, b: &EffRow) -> std::result::Result<EffRow, String> { self.0.borrow_mut().union_rows(a, b) }
+    fn require_lacks(&self, row: &EffRow, label: EffLabel) -> std::result::Result<(), String> { self.0.borrow_mut().require_lacks(row, label) }
+    fn owns_type_metas(&self, ty: &Ty) -> bool { self.0.borrow().owns_type_metas(ty) }
+    fn owns_all_metas(&self, ty: &Ty) -> bool { self.0.borrow().owns_all_metas(ty) }
+    fn owns_type_metas_before(&self, ty: &Ty, wm: &crate::types::MetaWatermarks) -> bool { self.0.borrow().owns_type_metas_before(ty, wm) }
+    fn owns_all_metas_before(&self, ty: &Ty, wm: &crate::types::MetaWatermarks) -> bool { self.0.borrow().owns_all_metas_before(ty, wm) }
+    fn zonk(&self, ty: &Ty) -> Ty { self.0.borrow().zonk(ty) }
+    fn zonk_arrow_head(&self, ty: Ty) -> Ty { self.0.borrow().zonk_arrow_head(ty) }
+    fn zonk_class(&self, c: &ClassApp) -> ClassApp { self.0.borrow().zonk_class(c) }
+    fn generalize(&self, ty: &Ty, metas: &[EitherMeta]) -> (Ty, Vec<String>, Vec<String>) { self.0.borrow().generalize(ty, metas) }
+    fn generalize_for_code(&self, ty: &Ty) -> (Ty, Vec<String>, Vec<String>) { self.0.borrow().generalize_for_code(ty) }
+    fn subst_metas(&self, ty: &Ty, map: &HashMap<MetaId, Ty>) -> Ty { self.0.borrow().subst_metas(ty, map) }
+    fn free_metas(&self, ty: &Ty) -> Vec<EitherMeta> { self.0.borrow().free_metas(ty) }
+    fn unify(&self, a: &Ty, b: &Ty) -> std::result::Result<(), String> { self.0.borrow_mut().unify(a, b) }
+    fn unify_rows(&self, a: &EffRow, b: &EffRow) -> std::result::Result<(), String> { self.0.borrow_mut().unify_rows(a, b) }
+    fn enter_skolems(&self, names: Vec<String>) -> usize { self.0.borrow_mut().enter_skolems(names) }
+    fn exit_skolems(&self, mark: usize) { self.0.borrow_mut().exit_skolems(mark); }
+}
+
+struct IndexInference<'a> {
+    uni: &'a CheckerUnifier,
+    watermarks: crate::types::MetaWatermarks,
+    _guard: UniRollbackGuard<'a>,
     dictionaries: Vec<PendingIndexDictionary>,
     proofs: Vec<PendingIndexProof>,
     transfers: Vec<DictionaryTransfer>,
     regions: Vec<String>,
 }
 
-impl IndexInference {
-    /// The store is a copy: index inference runs while the checker is only
-    /// borrowed, its private metavariables must never reach the checker's
-    /// store, and only fully resolved results leave it.
-    fn new(uni: &Unifier) -> Self { Self { uni: uni.clone(), dictionaries: Vec::new(), proofs: Vec::new(), transfers: Vec::new(), regions: Vec::new() } }
+impl<'a> IndexInference<'a> {
+    /// Speculative index inference opens a snapshot on the checker's unifier
+    /// and rolls back on drop; only fully resolved results leave the scope.
+    fn new(uni: &'a CheckerUnifier) -> Self {
+        let (watermarks, _guard) = uni.enter_snapshot();
+        Self { uni, watermarks, _guard, dictionaries: Vec::new(), proofs: Vec::new(), transfers: Vec::new(), regions: Vec::new() }
+    }
 }
 
 #[derive(Clone)]
@@ -5061,9 +5197,12 @@ struct PresObligation {
 }
 
 struct Checker {
-    uni: Unifier,
+    uni: CheckerUnifier,
     values: HashMap<String, Vec<ValueInfo>>,
     qualified: HashMap<(String, String), ValueInfo>,
+    qualified_by_fn_id: HashMap<String, Vec<(String, String)>>,
+    qualified_by_head: HashMap<String, Vec<(String, String)>>,
+    qualified_by_prim_unit: HashMap<String, Vec<(String, String)>>,
     types: HashMap<String, Vec<TypeKind>>,
     qualified_types: HashMap<(String, String), TypeKind>,
     sigs: HashMap<String, Vec<SigInfo>>,
@@ -5676,6 +5815,7 @@ struct Checker {
     /// Checked `prim` plans in declaration order (core specification
     /// section 11's manifest).
     prims: Vec<crate::core::PrimPlan>,
+    prims_by_unit: HashMap<String, usize>,
     /// The compile target profile: every atom of a `prim` body's `when`
     /// condition is read off this profile, never off the build host
     /// (primitive operations and inline target IR specification
@@ -6055,9 +6195,12 @@ fn subst_row_full(
 impl Checker {
     fn new() -> Self {
         Checker {
-            uni: Unifier::new(),
+            uni: CheckerUnifier::new(),
             values: HashMap::new(),
             qualified: HashMap::new(),
+            qualified_by_fn_id: HashMap::new(),
+            qualified_by_head: HashMap::new(),
+            qualified_by_prim_unit: HashMap::new(),
             types: HashMap::new(),
             qualified_types: HashMap::new(),
             sigs: HashMap::new(),
@@ -6303,6 +6446,7 @@ impl Checker {
             pending_prims: Vec::new(),
             spec_equations: HashMap::new(),
             prims: Vec::new(),
+            prims_by_unit: HashMap::new(),
             target: None,
             build: None,
             law_obligations: Vec::new(),
@@ -6369,6 +6513,100 @@ impl Checker {
         let n = self.region_counter.get();
         self.region_counter.set(n + 1);
         format!("r#{n}")
+    }
+
+    fn value_head_key(value: &ValueInfo) -> String {
+        match value.kind {
+            ValueKind::Prim(PrimOp::Bytes(BytesOp::Len)) => BYTE_LENGTH_INDEX.to_string(),
+            _ => fn_id(&value.module, &value.name).0,
+        }
+    }
+
+    fn push_unique_key(bucket: &mut Vec<(String, String)>, key: &(String, String)) {
+        if !bucket.iter().any(|existing| existing == key) {
+            bucket.push(key.clone());
+        }
+    }
+
+    fn unindex_qualified_key(&mut self, key: &(String, String), value: &ValueInfo) {
+        let fid = fn_id(&value.module, &value.name).0;
+        if let Some(keys) = self.qualified_by_fn_id.get_mut(&fid) {
+            keys.retain(|k| k != key);
+            if keys.is_empty() {
+                self.qualified_by_fn_id.remove(&fid);
+            }
+        }
+        let head = Self::value_head_key(value);
+        if let Some(keys) = self.qualified_by_head.get_mut(&head) {
+            keys.retain(|k| k != key);
+            if keys.is_empty() {
+                self.qualified_by_head.remove(&head);
+            }
+        }
+        if let ValueKind::PrimDecl { unit, .. } = &value.kind {
+            if let Some(keys) = self.qualified_by_prim_unit.get_mut(unit) {
+                keys.retain(|k| k != key);
+                if keys.is_empty() {
+                    self.qualified_by_prim_unit.remove(unit);
+                }
+            }
+        }
+    }
+
+    fn insert_qualified(&mut self, key: (String, String), value: ValueInfo) -> Option<ValueInfo> {
+        let old = self.qualified.insert(key.clone(), value);
+        if let Some(ref prev) = old {
+            self.unindex_qualified_key(&key, prev);
+        }
+        let inserted = self.qualified.get(&key).expect("just inserted");
+        let fid = fn_id(&inserted.module, &inserted.name).0;
+        Self::push_unique_key(self.qualified_by_fn_id.entry(fid).or_default(), &key);
+        let head = Self::value_head_key(inserted);
+        Self::push_unique_key(self.qualified_by_head.entry(head).or_default(), &key);
+        if let ValueKind::PrimDecl { unit, .. } = &inserted.kind {
+            Self::push_unique_key(
+                self.qualified_by_prim_unit.entry(unit.clone()).or_default(),
+                &key,
+            );
+        }
+        old
+    }
+
+    fn remove_qualified(&mut self, key: &(String, String)) -> Option<ValueInfo> {
+        let old = self.qualified.remove(key)?;
+        self.unindex_qualified_key(key, &old);
+        Some(old)
+    }
+
+    fn push_prim(&mut self, plan: crate::core::PrimPlan) {
+        let idx = self.prims.len();
+        self.prims_by_unit.insert(plan.unit.clone(), idx);
+        self.prims.push(plan);
+    }
+
+    fn lookup_prim(&self, unit: &str) -> Option<&crate::core::PrimPlan> {
+        self.prims_by_unit.get(unit).and_then(|&idx| self.prims.get(idx))
+    }
+
+    fn lookup_qualified_by_head(&self, head: &str) -> Option<&ValueInfo> {
+        self.qualified_by_head
+            .get(head)?
+            .iter()
+            .find_map(|k| self.qualified.get(k))
+    }
+
+    fn lookup_qualified_by_fn_id(&self, id: &str) -> Option<&ValueInfo> {
+        self.qualified_by_fn_id
+            .get(id)?
+            .iter()
+            .find_map(|k| self.qualified.get(k))
+    }
+
+    fn lookup_qualified_by_prim_unit(&self, unit: &str) -> Option<&ValueInfo> {
+        self.qualified_by_prim_unit
+            .get(unit)?
+            .iter()
+            .find_map(|k| self.qualified.get(k))
     }
 
     /// The source spelling of a rigid region name of the definition being
@@ -6598,9 +6836,7 @@ impl Checker {
 
     fn ev_index_call_observes_bytes(&self, name: Option<&str>, arity: usize,
         argument_bytes: bool, pending: &mut Option<Vec<String>>) -> bool {
-        let value = name.and_then(|name| self.qualified.values()
-            // Actual qualified binding, not operator spelling, supplies the call.
-            .find(|value| value_names_head(value, name)));
+        let value = name.and_then(|name| self.lookup_qualified_by_head(name));
         let immutable_measure = name == Some(BYTE_LENGTH_INDEX)
             || value.is_some_and(|value| matches!(value.kind,
                 ValueKind::Prim(PrimOp::Bytes(BytesOp::Len | BytesOp::LenI64 | BytesOp::Data)))
@@ -8956,17 +9192,17 @@ impl Checker {
 
     fn instantiated_index_type(&self, scheme: &Scheme, call: &IndexInstantiation, span: ast::Span) -> Result<Ty> {
         let (types, rows, regions, evidence) = Self::index_instantiation_bindings(scheme, call, span)?;
-        // A private copy: this runs with the checker only borrowed, and the
-        // row instantiation must not bind anything in the checker's store.
-        let mut uni = self.uni.clone();
-        let mut tails = HashMap::new();
-        for (name, row) in rows {
-            let fresh = uni.fresh_row();
-            uni.unify_rows(&fresh, &row).map_err(|error| Error::at(span, error))?;
-            tails.insert(name, fresh.tail);
-        }
-        let ty = uni.zonk(&Self::subst_namespaces(&scheme.ty, &types, &tails, &regions, &evidence));
-        if !self.uni.owns_all_metas(&ty) {
+        let wm = self.uni.watermarks();
+        let ty = self.uni.with_snapshot(|uni| {
+            let mut tails = HashMap::new();
+            for (name, row) in rows {
+                let fresh = uni.fresh_row();
+                uni.unify_rows(&fresh, &row).map_err(|error| Error::at(span, error))?;
+                tails.insert(name, fresh.tail);
+            }
+            Ok(uni.zonk(&Self::subst_namespaces(&scheme.ty, &types, &tails, &regions, &evidence)))
+        })?;
+        if !self.uni.owns_all_metas_before(&ty, &wm) {
             return Err(Error::at(span, "instantiated index carrier retains private inference variables"));
         }
         Ok(ty)
@@ -8976,12 +9212,12 @@ impl Checker {
         match self.uni.resolve_idx(term) {
             ITerm::LocalValue(local) => Ok(self.local_tys.get(&local).map(|ty| self.uni.zonk(ty))),
             ITerm::Inst(call) => match &call.head {
-                IndexHead::Function(head) => self.qualified.values().find(|value| value_names_head(value, head))
+                IndexHead::Function(head) => self.lookup_qualified_by_head(head)
                     .map(|value| self.instantiated_index_type(&value.scheme, &call, span)).transpose(),
                 _ => Ok(None),
             },
             ITerm::Fn(head) if head == BYTE_LENGTH_INDEX => Ok(Some(Ty::fun(Ty::Bytes, Ty::Nat))),
-            ITerm::Fn(head) => Ok(self.qualified.values().find(|value| value_names_head(value, &head))
+            ITerm::Fn(head) => Ok(self.lookup_qualified_by_head(&head)
                 .and_then(|value| Self::closed_index_signature(&value.scheme))),
             ITerm::App(head, args) => {
                 let mut carrier = self.index_function_carrier(&head, span)?;
@@ -9057,7 +9293,7 @@ impl Checker {
                         self.check_executable(head, span)?;
                         let mut arguments = dictionaries;
                         for (value, carrier) in call.runtime_values() { arguments.push(self.reify_index_value(value, names, carrier, span)?); }
-                        if let Some(value) = self.qualified.values().find(|value| value_names_head(value, head)) {
+                        if let Some(value) = self.lookup_qualified_by_head(head) {
                             if let ValueKind::Method { idx, .. } = value.kind {
                                 if arguments.is_empty() { return Err(Error::at(span, "index method has no checked dictionary")); }
                                 let dictionary = arguments.remove(0);
@@ -9384,7 +9620,7 @@ impl Checker {
     }
 
     pub(crate) fn is_prim_unit(&self, unit: &str) -> bool {
-        self.prims.iter().any(|p| p.unit == unit)
+        self.prims_by_unit.contains_key(unit)
             || self.pending_prims.iter().any(|(m, p, _)| fn_id(m, &p.name.text).0 == unit)
     }
 
@@ -10744,7 +10980,7 @@ impl Checker {
                                 .lookup_promoted_fn(None, "length", n.span)
                                 .ok()
                                 .flatten()
-                                .or_else(|| self.uni.promoted_fn("Data.List.length").cloned());
+                                .or_else(|| self.uni.promoted_fn_cloned("Data.List.length"));
                             if let Some(pfn) = pfn_opt {
                                 if let Ok(res) = self.conv_promoted_fn_call(&pfn, &[args[0].clone()], vars, n.span) {
                                     if let Ty::Idx(it) = self.uni.zonk(&res) {
@@ -11008,20 +11244,15 @@ impl Checker {
         // Inference arrows may still contain an unspecified multiplicity.
         // Ordinary compatibility permits that placeholder, but it must not
         // specialize a type/index/row/region while comparing index carriers.
-        let compatible = |scratch: &mut Option<Unifier>, actual: &Ty| {
+        let compatible = |actual: &Ty| {
             if *actual == expected { return true; }
-            // One private copy (the checker is only borrowed) serves every
-            // attempt; each runs in a trial scope that is rolled back.
-            let uni = scratch.get_or_insert_with(|| self.uni.clone());
-            let trial = uni.snapshot();
-            let ok = uni.unify(actual, &expected).is_ok()
-                && uni.zonk(actual) == *actual && uni.zonk(&expected) == expected;
-            uni.rollback_to(trial);
-            ok
+            self.uni.with_snapshot_val(|uni| {
+                uni.unify(actual, &expected).is_ok()
+                    && uni.zonk(actual) == *actual && uni.zonk(&expected) == expected
+            })
         };
-        let mut scratch = None;
-        if !compatible(&mut scratch, &actual) && !compatible(&mut scratch, &carrier)
-            && !compatible(&mut scratch, &self.numeric_index_read_carrier(&actual)) {
+        if !compatible(&actual) && !compatible(&carrier)
+            && !compatible(&self.numeric_index_read_carrier(&actual)) {
             return Err(Error::at(
                 span,
                 crate::diagnostic!("captured index `{}` has kind {}, expected {}", name, actual, expected),
@@ -11098,7 +11329,7 @@ impl Checker {
     }
 
     fn check_index_export(&self, inference: &IndexInference, ty: &Ty, span: ast::Span) -> Result<()> {
-        if !self.provisional_declarations && !self.uni.owns_all_metas(ty) {
+        if !self.provisional_declarations && !self.uni.owns_all_metas_before(ty, &inference.watermarks) {
             return Err(Error::at(span, "generic index function has an unsolved quantified instantiation"));
         }
         let mut rows = Vec::new(); let mut regions = Vec::new();
@@ -11117,7 +11348,7 @@ impl Checker {
         }))
     }
 
-    fn index_carrier_at(&self, uni: &Unifier, actual: &Ty, expected: &Ty) -> Ty {
+    fn index_carrier_at(&self, uni: &CheckerUnifier, actual: &Ty, expected: &Ty) -> Ty {
         let actual = uni.zonk(actual);
         let expected = uni.zonk(expected);
         let comparison = self.refine_view(&actual).is_some_and(|view| Self::is_comparison_refinement(&view));
@@ -11164,7 +11395,8 @@ impl Checker {
             (name.clone(), region)
         }).collect();
         let signature = Self::subst_namespaces(&scheme.ty, &substitutions, &rows, &regions, &evidence);
-        let unresolved = |ty: &Ty| !self.uni.owns_all_metas(ty);
+        let watermarks = inference.watermarks;
+        let unresolved = |ty: &Ty| !self.uni.owns_all_metas_before(ty, &watermarks);
         let mut result = signature.clone();
         let mut domains = Vec::new();
         for arg in args {
@@ -11293,20 +11525,23 @@ impl Checker {
     }
 
     fn finish_index_inference(&self, inference: &mut IndexInference) -> Result<()> {
-        // The store moves into the resolver and back instead of being
-        // copied. A failed resolution rolls it back, leaving it as it was on
-        // entry, which is what keeping the original beside a copy did.
-        let mut uni = std::mem::take(&mut inference.uni);
-        let snapshot = uni.snapshot();
-        let mut resolver = DictionaryResolver { checker: self, uni, transfers: Vec::new() };
+        // Run dictionary resolution on a nested snapshot of the checker's
+        // unifier rather than cloning it. A failed resolution rolls back its
+        // nested snapshot, and the outer IndexInference guard rolls back all
+        // speculative metas on drop.
+        let snapshot = inference.uni.snapshot();
+        let mut resolver = DictionaryResolver {
+            checker: self,
+            uni: ResolverUni::Shared(inference.uni),
+            transfers: Vec::new(),
+        };
         let pending = std::mem::take(&mut inference.dictionaries);
-        let resolved = self.resolve_index_dictionaries(&mut resolver, pending);
+        let resolved = self.resolve_index_dictionaries(&mut resolver, pending, &inference.watermarks);
         let DictionaryResolver { mut uni, transfers, .. } = resolver;
         match resolved {
             Ok(()) => uni.commit(snapshot),
             Err(_) => uni.rollback_to(snapshot),
         }
-        inference.uni = uni;
         resolved?;
         inference.transfers.extend(transfers);
         if self.provisional_declarations {
@@ -11317,7 +11552,7 @@ impl Checker {
             let substitutions = proof.substitutions.into_iter().map(|(name, ty)| (name, inference.uni.zonk(&ty))).collect();
             let regions = proof.regions.into_iter().map(|(name, region)| (name, inference.uni.resolve_region(&region).to_string())).collect();
             let signature = inference.uni.zonk(&proof.signature);
-            if !self.uni.owns_all_metas(&signature) {
+            if !self.uni.owns_all_metas_before(&signature, &inference.watermarks) {
                 return Err(Error::at(proof.span, "index proof arguments have an unsolved carrier"));
             }
             let arguments: Vec<_> = proof.arguments.iter().collect();
@@ -11326,7 +11561,7 @@ impl Checker {
         Ok(())
     }
 
-    fn resolve_index_dictionaries(&self, resolver: &mut DictionaryResolver<'_>, mut pending: Vec<PendingIndexDictionary>) -> Result<()> {
+    fn resolve_index_dictionaries(&self, resolver: &mut DictionaryResolver<'_>, mut pending: Vec<PendingIndexDictionary>, watermarks: &crate::types::MetaWatermarks) -> Result<()> {
         while !pending.is_empty() {
             let mut remaining = Vec::new(); let mut progress = false;
             for request in pending {
@@ -11338,7 +11573,7 @@ impl Checker {
                         Some(dictionary) => Solved(dictionary),
                         None => {
                             let class = resolver.uni.zonk_class(&request.class);
-                            if class.args.iter().any(|ty| !self.uni.owns_type_metas(ty)) {
+                            if class.args.iter().any(|ty| !self.uni.owns_type_metas_before(ty, watermarks)) {
                                 return Err(Error::at(request.span, "a law's dictionary arguments must be determined by its binders"));
                             }
                             let mut context = self.law_index_context.borrow_mut();
@@ -11374,7 +11609,7 @@ impl Checker {
                 };
                 match selection {
                     Solved(dictionary) => {
-                        let actual = dictionary.index_with(&resolver.uni, &|binding| binding.0.clone());
+                        let actual = resolver.uni.with_ref(|u| dictionary.index_with(u, &|binding| binding.0.clone()));
                         if !self.provisional_declarations && actual.has_declaration_pending() {
                             return Err(Error::at(request.span, "unresolved declaration evidence in strict header checking"));
                         }
@@ -11410,12 +11645,13 @@ impl Checker {
         }
         for transfer in &inference.transfers {
             let wanted = inference.uni.zonk_class(&transfer.wanted);
-            if wanted.args.iter().any(|ty| !self.uni.owns_all_metas(ty)) {
+            if wanted.args.iter().any(|ty| !self.uni.owns_all_metas_before(ty, &inference.watermarks)) {
                 return Err(Error::at(transfer.span, "index dictionary transfer has an unsolved carrier"));
             }
         }
         for transfer in std::mem::take(&mut inference.transfers) {
-            self.record_transfer_in(&inference.uni, &self.resolution_instances()[transfer.instance], &transfer.obligs,
+            let uni_ref = inference.uni.borrow();
+            self.record_transfer_in(&uni_ref, &self.resolution_instances()[transfer.instance], &transfer.obligs,
                 transfer.container, &transfer.wanted, &transfer.subdicts, transfer.span)?;
         }
         Ok(())
@@ -11425,7 +11661,7 @@ impl Checker {
     /// applications. Proofs are erased, but their obligations are never erased
     /// before checking. Positional arguments retain their actual lexical names.
     fn check_index_obligations(
-        &self, uni: &Unifier, scheme: &Scheme, substitutions: &HashMap<String, Ty>, rows: &HashMap<String, RowTail>, regions: &HashMap<String, String>, evidence: &HashMap<IndexEvidence, ITerm>, signature: &Ty,
+        &self, uni: &CheckerUnifier, scheme: &Scheme, substitutions: &HashMap<String, Ty>, rows: &HashMap<String, RowTail>, regions: &HashMap<String, String>, evidence: &HashMap<IndexEvidence, ITerm>, signature: &Ty,
         args: &[&ast::Type], vars: &[String], span: ast::Span,
     ) -> Result<()> {
         if scheme.obligs.is_empty() { return Ok(()); }
@@ -11892,7 +12128,7 @@ impl Checker {
             let ty = inference.uni.zonk(&ty);
             self.refine_base(&ty).unwrap_or(ty)
         });
-        if carrier.as_ref().is_some_and(|ty| !self.uni.owns_all_metas(ty)) {
+        if carrier.as_ref().is_some_and(|ty| !self.uni.owns_all_metas_before(ty, &inference.watermarks)) {
             return Err(Error::at(left.span(), "proposition operands have an unsolved carrier"));
         }
         if numeric_order {
@@ -11901,6 +12137,7 @@ impl Checker {
             }
         }
         self.commit_index_inference(&mut inference)?;
+        drop(inference);
         Ok((self.conv_idx_expected(left, vars, carrier.as_ref())?, self.conv_idx_expected(right, vars, carrier.as_ref())?))
     }
 
@@ -14671,14 +14908,13 @@ impl Checker {
 
     fn check_length_index(&self, it: &ITerm, expected: Option<&Ty>, env: &HashMap<String, Ty>, span: ast::Span) -> Result<()> {
         if !Self::length_in_index(it) { return Ok(()); }
-        // This validation must not solve or specialize the enclosing checker,
-        // and runs with it only borrowed, so it works on a private copy.
-        let mut uni = self.uni.clone();
-        let actual = self.length_index_type(it, expected, env, &mut uni, span)?;
-        if let Some(want) = expected {
-            self.length_index_unify(&actual, want, &mut uni, span)?;
-        }
-        Ok(())
+        self.uni.with_snapshot(|uni| {
+            let actual = self.length_index_type(it, expected, env, uni, span)?;
+            if let Some(want) = expected {
+                self.length_index_unify(&actual, want, uni, span)?;
+            }
+            Ok(())
+        })
     }
 
     fn length_index_unify(&self, actual: &Ty, want: &Ty, uni: &mut Unifier, span: ast::Span) -> Result<()> {
@@ -14699,7 +14935,7 @@ impl Checker {
             }
             ITerm::Fn(n) if n == BYTE_LENGTH_INDEX => Ok(Ty::fun_mult(Ty::Bytes, Mult::Many, EffRow::pure(), Ty::Nat)),
             ITerm::Fn(n) => {
-                let value = self.qualified.values().find(|v| fn_id(&v.module, &v.name).0 == *n)
+                let value = self.lookup_qualified_by_fn_id(n)
                     .ok_or_else(|| Error::at(span, format!("byte-length operand names unchecked index function {n}")))?;
                 let s = &value.scheme;
                 let mut types = HashMap::new(); let mut rows = HashMap::new();
@@ -15646,7 +15882,10 @@ impl Checker {
                 match outcome {
                     Solved(d) => {
                         if let Some(index) = wants[i].evidence_index.as_ref().filter(|_| !already_selected) {
-                            let actual = d.index_with(&self.uni, &|local| IndexDictionaryBinding::from(*local).0);
+                            let actual = {
+                                let uni_ref = self.uni.borrow();
+                                d.index_with(&uni_ref, &|local| IndexDictionaryBinding::from(*local).0)
+                            };
                             self.uni.unify_idx(index, &actual).map_err(|error| Error::at(wants[i].span, error))?;
                         }
                         solutions.insert(wants[i].id, d);
@@ -15705,7 +15944,7 @@ impl Checker {
                     crate::diagnostic!(
                         "ambiguous instances for {}{}",
                         wanted_z,
-                        undetermined_hint(&self.uni, &wanted_z)
+                        undetermined_hint(&self.uni.borrow(), &wanted_z)
                     ),
                 ));
             }
@@ -15723,11 +15962,11 @@ impl Checker {
         // store as an argument), so the store moves in and back out instead
         // of being copied. The resolver's store replaces the checker's on
         // every outcome, as before.
-        let uni = std::mem::take(&mut self.uni);
+        let uni = ResolverUni::Owned(self.uni.take());
         let mut resolver = DictionaryResolver { checker: self, uni, transfers: Vec::new() };
         let result = resolver.solve(wanted, scope, depth, span);
         let DictionaryResolver { uni, transfers, .. } = resolver;
-        self.uni = uni;
+        self.uni.set(uni.into_owned());
         for transfer in transfers {
             let instance = self.instance_list[transfer.instance].clone();
             self.record_transfer(&instance, &transfer.obligs, transfer.container,
@@ -16138,7 +16377,8 @@ impl Checker {
         subdicts: &[(String, Vec<Ty>)],
         span: ast::Span,
     ) -> Result<()> {
-        self.record_transfer_in(&self.uni, inst, obligs, container, wanted, subdicts, span)
+        let uni_ref = self.uni.borrow();
+        self.record_transfer_in(&uni_ref, inst, obligs, container, wanted, subdicts, span)
     }
 
     fn record_transfer_in(
@@ -16504,19 +16744,20 @@ mod index_substitution_tests {
             base_id: GlobalId("Library.MeasureInt".into()), implicit: true, base: false,
             method_obligs: vec![], method_contracts: vec![],
         });
-        let request = |checker: &Checker| {
+        fn request<'a>(checker: &'a Checker, class: &ClassApp) -> (IndexInference<'a>, ITerm) {
             let mut inference = IndexInference::new(&checker.uni);
             let witness = inference.uni.fresh_idx_term();
             inference.dictionaries.push(PendingIndexDictionary {
                 parameter: witness.clone(), class: class.clone(), scope: vec![], span: ast::Span::new(1, 1),
             });
             (inference, witness)
-        };
-        let (mut incomplete, _) = request(&checker);
+        }
+        let (mut incomplete, _) = request(&checker, &class);
         assert!(checker.finish_index_inference(&mut incomplete).is_err());
+        drop(incomplete);
         assert!(checker.declaration_needs_headers.get());
         checker.declaration_seed = Some(Arc::new(DeclarationInstanceSeed::new(checker.instance_list.clone())));
-        let (mut complete, witness) = request(&checker);
+        let (mut complete, witness) = request(&checker, &class);
         checker.finish_index_inference(&mut complete).unwrap();
         assert!(matches!(complete.uni.resolve_idx(&witness), ITerm::Inst(call)
             if call.head == IndexHead::Dictionary("Library.MeasureInt".into())));

@@ -236,10 +236,27 @@ impl BootstrapContext {
         append: bool,
         env_extra: Option<&BTreeMap<String, String>>,
     ) -> Result<i32, String> {
+        Ok(self.run_cmd_measured(command, cwd, log, append, env_extra)?.exit_code)
+    }
+
+    pub fn run_cmd_measured(
+        &self,
+        command: &[String],
+        cwd: &Path,
+        log: &Path,
+        append: bool,
+        env_extra: Option<&BTreeMap<String, String>>,
+    ) -> Result<sys::ProcUsage, String> {
         if let Some(ref hook) = self.run_hook {
-            return hook(command, cwd, log, append, env_extra);
+            let started = Instant::now();
+            let code = hook(command, cwd, log, append, env_extra)?;
+            return Ok(sys::ProcUsage {
+                exit_code: code,
+                wall_ms: started.elapsed().as_millis() as u64,
+                ..Default::default()
+            });
         }
-        run_subprocess(command, cwd, log, append, env_extra)
+        run_subprocess_measured(command, cwd, log, append, env_extra)
     }
 
     pub fn seed_inputs(&self) -> Result<(Json, Vec<u8>), String> {
@@ -380,6 +397,8 @@ impl BootstrapContext {
         let target = self.build.join("cargo").join(&snapshot_id);
         let log = directory.join("build.log");
         let rev = lock.get_str("revision").unwrap_or("");
+        let stage_started = Instant::now();
+        let mut steps = Vec::new();
         let (code, product) = match self.prebuilt_compiler(rev, Some(expected_sha))? {
             Some(p) => {
                 fs::write(&log, format!("prebuilt pinned compiler: {}\n", p.display()))
@@ -397,8 +416,9 @@ impl BootstrapContext {
                     "--target-dir".into(),
                     target.to_string_lossy().into_owned(),
                 ];
-                let code = self.run_cmd(&cmd, &seed_source_root(&snapshot), &log, false, None)?;
-                (code, target.join("release/cinch"))
+                let usage = self.run_cmd_measured(&cmd, &seed_source_root(&snapshot), &log, false, None)?;
+                steps.push(StepTelemetry::from_usage("cargo_build_seed", &cmd[0], usage));
+                (usage.exit_code, target.join("release/cinch"))
             }
         };
         if code == 0 && product.is_file() {
@@ -407,12 +427,27 @@ impl BootstrapContext {
         } else {
             let _ = fs::remove_file(directory.join("cinch"));
         }
-        record_build(&directory, &inputs, code, &log)
+        let exe = record_build(&directory, &inputs, code, &log)?;
+        self.emit_stage_telemetry(
+            0,
+            &directory,
+            stage_started.elapsed().as_millis() as u64,
+            &steps,
+            false,
+            2,
+            &log,
+        )?;
+        Ok(exe)
     }
 
     pub fn build_seed_runtime(&self) -> Result<PathBuf, String> {
+        let (archive, _) = self.build_seed_runtime_measured()?;
+        Ok(archive)
+    }
+
+    fn build_seed_runtime_measured(&self) -> Result<(PathBuf, Option<StepTelemetry>), String> {
         if let Some(ref over) = self.override_seed_runtime {
-            return Ok(over.clone());
+            return Ok((over.clone(), None));
         }
         let (lock, _) = self.seed_inputs()?;
         let snapshot_id = sha256::digest(lock.to_python_default().as_bytes());
@@ -435,8 +470,8 @@ impl BootstrapContext {
             "--target-dir".into(),
             runtime.join("target").to_string_lossy().into_owned(),
         ];
-        let code = self.run_cmd(&cmd, &seed_root, &log, false, None)?;
-        if code != 0 || !archive.is_file() {
+        let usage = self.run_cmd_measured(&cmd, &seed_root, &log, false, None)?;
+        if usage.exit_code != 0 || !archive.is_file() {
             return Err(format!(
                 "the optimized seed runtime did not build: {}",
                 log.display()
@@ -456,7 +491,7 @@ impl BootstrapContext {
                 }
             }
         }
-        Ok(archive)
+        Ok((archive, Some(StepTelemetry::from_usage("build_seed_runtime", &cmd[0], usage))))
     }
 
     pub fn build_pins(&self) -> Result<(), String> {
@@ -695,11 +730,37 @@ impl BootstrapContext {
         instrumented_seconds: Option<f64>,
         package: &Path,
     ) -> Result<Json, String> {
+        let (profile, _) = self.pgo_train_measured(
+            family,
+            source,
+            ir,
+            trainer,
+            directory,
+            log,
+            instrumented_seconds,
+            package,
+        )?;
+        Ok(profile)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn pgo_train_measured(
+        &self,
+        family: &str,
+        source: &str,
+        ir: &Path,
+        trainer: &Path,
+        directory: &Path,
+        log: &Path,
+        instrumented_seconds: Option<f64>,
+        package: &Path,
+    ) -> Result<(Json, StepTelemetry), String> {
         let (workload, workload_sha) = self.pgo_workload()?;
         let (_, version) = pgo::profdata_tool()?;
         let work = directory.join("pgo");
         let env_map = environment()?;
-        let (profdata, seconds) = pgo::train(trainer, &workload, package, &work, &env_map, log)?;
+        let (profdata, seconds, usage) =
+            pgo::train_measured(trainer, &workload, package, &work, &env_map, log)?;
         let ir_sha = sha256::file_hash(ir).map_err(|e| format!("hash {}: {e}", ir.display()))?;
         let dir_name = directory
             .file_name()
@@ -723,7 +784,12 @@ impl BootstrapContext {
             &source[..source.len().min(12)],
             profile.get_u64("profdata_bytes").unwrap_or(0)
         );
-        Ok(profile)
+        let step = StepTelemetry::from_usage(
+            "pgo_train",
+            &trainer.to_string_lossy(),
+            usage,
+        );
+        Ok((profile, step))
     }
 
     pub fn shard_ir_wrapper(&self) -> PathBuf {
@@ -790,6 +856,22 @@ impl BootstrapContext {
         log: &Path,
         defined: &BTreeSet<String>,
     ) -> Result<Json, String> {
+        let (profile, _) = self.pgo_relink_measured(exe, ir, record, source, directory, log, defined)?;
+        Ok(profile)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn pgo_relink_measured(
+        &self,
+        exe: &Path,
+        ir: &Path,
+        record: &Path,
+        source: &str,
+        directory: &Path,
+        log: &Path,
+        defined: &BTreeSet<String>,
+    ) -> Result<(Json, Vec<StepTelemetry>), String> {
+        let mut steps = Vec::new();
         if !ir.is_file() {
             return Err("the seed did not retain the link input the PGO relink needs".into());
         }
@@ -797,7 +879,10 @@ impl BootstrapContext {
             Some(p) => p,
             None => {
                 let package = pgo_base_interfaces(directory, defined)?;
-                self.pgo_train("seed", source, ir, exe, directory, log, None, &package)?
+                let (prof, train_step) =
+                    self.pgo_train_measured("seed", source, ir, exe, directory, log, None, &package)?;
+                steps.push(train_step);
+                prof
             }
         };
         let dir_name = directory
@@ -817,26 +902,31 @@ impl BootstrapContext {
         cmd.extend(argv);
         cmd.push("-o".into());
         cmd.push(exe.to_string_lossy().into_owned());
-        let code = self.run_cmd(&cmd, &cwd, log, true, Some(&link_env))?;
-        if code != 0 {
+        let relink_usage = self.run_cmd_measured(&cmd, &cwd, log, true, Some(&link_env))?;
+        steps.push(StepTelemetry::from_usage("pgo_relink", &cmd[0], relink_usage));
+        if relink_usage.exit_code != 0 {
             return Err(format!(
-                "the profile-use relink of {dir_name} failed (exit {code}): {}",
+                "the profile-use relink of {dir_name} failed (exit {}): {}",
+                relink_usage.exit_code,
                 log.display()
             ));
         }
-        let startup = self.run_cmd(
-            &[exe.to_string_lossy().into_owned()],
+        let startup_cmd = [exe.to_string_lossy().into_owned()];
+        let startup_usage = self.run_cmd_measured(
+            &startup_cmd,
             directory,
             log,
             true,
             None,
         )?;
-        if startup != 1 {
+        steps.push(StepTelemetry::from_usage("startup_check", &startup_cmd[0], startup_usage));
+        if startup_usage.exit_code != 1 {
             return Err(format!(
-                "the profile-use compiler of {dir_name} does not start (invoked without arguments it returned {startup}, not 1)"
+                "the profile-use compiler of {dir_name} does not start (invoked without arguments it returned {}, not 1)",
+                startup_usage.exit_code
             ));
         }
-        Ok(profile)
+        Ok((profile, steps))
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -850,6 +940,24 @@ impl BootstrapContext {
         flags: &[String],
         link_env: &BTreeMap<String, String>,
     ) -> Result<i32, String> {
+        let (code, _) = self.compile_seed_stage_measured(
+            builder, sources, compiler, runtime, log, flags, link_env,
+        )?;
+        Ok(code)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn compile_seed_stage_measured(
+        &self,
+        builder: &Path,
+        sources: &Path,
+        compiler: &Path,
+        runtime: &Path,
+        log: &Path,
+        flags: &[String],
+        link_env: &BTreeMap<String, String>,
+    ) -> Result<(i32, Vec<StepTelemetry>), String> {
+        let mut steps = Vec::new();
         let env_opt = if link_env.is_empty() {
             None
         } else {
@@ -866,7 +974,9 @@ impl BootstrapContext {
                 "2".into(),
             ];
             cmd.extend(flags.iter().cloned());
-            return self.run_cmd(&cmd, sources, log, false, env_opt);
+            let usage = self.run_cmd_measured(&cmd, sources, log, false, env_opt)?;
+            steps.push(StepTelemetry::from_usage("seed_build", &cmd[0], usage));
+            return Ok((usage.exit_code, steps));
         }
 
         let ir = compiler.with_extension("ll");
@@ -877,9 +987,10 @@ impl BootstrapContext {
             "-o".into(),
             ir.to_string_lossy().into_owned(),
         ];
-        let code = self.run_cmd(&emit_cmd, sources, log, false, None)?;
-        if code != 0 {
-            return Ok(code);
+        let emit_usage = self.run_cmd_measured(&emit_cmd, sources, log, false, None)?;
+        steps.push(StepTelemetry::from_usage("emit_ir", &emit_cmd[0], emit_usage));
+        if emit_usage.exit_code != 0 {
+            return Ok((emit_usage.exit_code, steps));
         }
         let manifest = read_json(&sources.join("build/Main.manifest.json"));
         let plan = manifest.get("link").and_then(|v| v.as_object());
@@ -902,7 +1013,7 @@ impl BootstrapContext {
             if let Ok(mut f) = OpenOptions::new().create(true).append(true).open(log) {
                 let _ = writeln!(f, "the seed emitted an unsupported compiler link plan");
             }
-            return Ok(1);
+            return Ok((1, steps));
         }
         let words: Vec<String> = plan.unwrap()["words"]
             .as_array()
@@ -938,7 +1049,9 @@ impl BootstrapContext {
             .open(&rt_lock_path)
             .map_err(|e| format!("open {}: {e}", rt_lock_path.display()))?;
         flock_file(&rt_lock, LOCK_SH).map_err(|e| format!("flock {}: {e}", rt_lock_path.display()))?;
-        self.run_cmd(&command, sources, log, true, env_opt)
+        let link_usage = self.run_cmd_measured(&command, sources, log, true, env_opt)?;
+        steps.push(StepTelemetry::from_usage("clang_link", &command[0], link_usage));
+        Ok((link_usage.exit_code, steps))
     }
 
     pub fn build_stage(&self, stage: u32) -> Result<PathBuf, String> {
@@ -972,7 +1085,12 @@ impl BootstrapContext {
                 Some(&selected),
             );
         }
-        let runtime = self.build_seed_runtime()?;
+        let stage_started = Instant::now();
+        let mut steps = Vec::new();
+        let (runtime, rt_step) = self.build_seed_runtime_measured()?;
+        if let Some(step) = rt_step {
+            steps.push(step);
+        }
         let src_sha = source_hash(&files);
         let mut input_map = BTreeMap::new();
         input_map.insert("protocol".into(), Json::Int(PROTOCOL as i128));
@@ -1041,22 +1159,33 @@ impl BootstrapContext {
             append.as_deref(),
             if guided { Some(record.as_path()) } else { None },
         );
-        let code = self.compile_seed_stage(
+        let (code, compile_steps) = self.compile_seed_stage_measured(
             builder, &sources, &compiler, &runtime, &log, &s_flags, &link_env,
         )?;
+        steps.extend(compile_steps);
         if code == 0 && guided {
             let mut defined: BTreeSet<String> = files
                 .keys()
                 .filter_map(|n| n.strip_suffix(".cinch").map(str::to_string))
                 .collect();
             defined.extend(pgo::workload_modules());
-            let profile = self.pgo_relink(
+            let (profile, relink_steps) = self.pgo_relink_measured(
                 &compiler, &seed_ir, &record, &src_sha, &directory, &log, &defined,
             )?;
+            steps.extend(relink_steps);
             input_map.insert("pgo".into(), pgo_inputs(&profile));
         }
         let final_inputs = Json::Object(input_map);
         record_build(&directory, &final_inputs, code, &log)?;
+        self.emit_stage_telemetry(
+            stage,
+            &directory,
+            stage_started.elapsed().as_millis() as u64,
+            &steps,
+            guided,
+            2,
+            &log,
+        )?;
         let _ = fs::remove_file(&seed_ir);
         Ok(compiler)
     }
@@ -1229,6 +1358,8 @@ impl BootstrapContext {
             return Ok(directory.join("cinch"));
         }
 
+        let stage_started = Instant::now();
+        let mut steps = Vec::new();
         prepare_outputs(directory)?;
         pack_interfaces::publish(&package, &packed)?;
         let packed_objects = directory.join("base-objects.json");
@@ -1250,6 +1381,11 @@ impl BootstrapContext {
         } else {
             "--emit-ir-only"
         };
+        let emit_step_name = if publish_interfaces {
+            "emit_ir_with_interfaces"
+        } else {
+            "emit_ir_only"
+        };
         let emit_cmd = vec![
             builder.to_string_lossy().into_owned(),
             mode.into(),
@@ -1260,7 +1396,9 @@ impl BootstrapContext {
             source_path.to_string_lossy().into_owned(),
             ir.to_string_lossy().into_owned(),
         ];
-        let mut code = self.run_cmd(&emit_cmd, directory, &log, false, None)?;
+        let emit_usage = self.run_cmd_measured(&emit_cmd, directory, &log, false, None)?;
+        steps.push(StepTelemetry::from_usage(emit_step_name, &emit_cmd[0], emit_usage));
+        let mut code = emit_usage.exit_code;
         if code != 0 {
             let diagnostics = directory.join("compiler.ll.diagnostics");
             if diagnostics.is_file() {
@@ -1291,12 +1429,12 @@ impl BootstrapContext {
                 None
             };
 
-            let do_link = |output: &Path, flags: &[String], sharded: bool| -> Result<i32, String> {
+            let do_link = |output: &Path, flags: &[String], sharded: bool, link_name: &str, steps: &mut Vec<StepTelemetry>| -> Result<i32, String> {
                 let mut command = if sharded && self.shards > 1 {
                     let objs = shard_objects.as_ref().unwrap();
                     let env_map = environment()?;
                     let mut cache = shard_ir::object_cache(&clang, flags)?;
-                    let (failure, shard_log) = shard_ir::compile_shards(
+                    let (failure, shard_log, shard_usage) = shard_ir::compile_shards_measured(
                         &shards,
                         objs,
                         &clang,
@@ -1307,6 +1445,7 @@ impl BootstrapContext {
                         flags,
                         cache.as_mut(),
                     )?;
+                    steps.push(StepTelemetry::from_usage("clang_compile_shards", &clang, shard_usage));
                     if let Ok(mut f) = OpenOptions::new().create(true).append(true).open(&log) {
                         let _ = f.write_all(shard_log.as_bytes());
                     }
@@ -1340,17 +1479,19 @@ impl BootstrapContext {
                 if self.host.get_str("system") == Some("Linux") {
                     command.extend(["-ldl".into(), "-lpthread".into(), "-lm".into()]);
                 }
-                self.run_cmd(&command, directory, &log, true, None)
+                let link_usage = self.run_cmd_measured(&command, directory, &log, true, None)?;
+                steps.push(StepTelemetry::from_usage(link_name, &command[0], link_usage));
+                Ok(link_usage.exit_code)
             };
 
             if guided && profile.is_none() {
                 let instrumented = directory.join("cinch.instrumented");
                 let started = Instant::now();
                 let gen_flags = pgo::generate_flags(&directory.join("pgo/raw"));
-                code = do_link(&instrumented, &gen_flags, false)?;
+                code = do_link(&instrumented, &gen_flags, false, "clang_instrumented_link", &mut steps)?;
                 let seconds = started.elapsed().as_secs_f64();
                 if code == 0 {
-                    profile = Some(self.pgo_train(
+                    let (prof, train_step) = self.pgo_train_measured(
                         "cinch",
                         &sources_sha,
                         &ir,
@@ -1359,7 +1500,9 @@ impl BootstrapContext {
                         &log,
                         Some(seconds),
                         &package,
-                    )?);
+                    )?;
+                    steps.push(train_step);
+                    profile = Some(prof);
                 }
                 let _ = fs::remove_file(&instrumented);
             }
@@ -1368,18 +1511,21 @@ impl BootstrapContext {
                     Some(prof) => pgo::use_flags(prof, &self.pgo_dir()),
                     None => Vec::new(),
                 };
-                code = do_link(&exe, &use_fl, true)?;
+                code = do_link(&exe, &use_fl, true, "clang_link", &mut steps)?;
             }
             let mut report = format!("clang-exit: {code}\n");
             if code == 0 {
                 if sys::is_executable(&exe) {
-                    let startup = self.run_cmd(
-                        &[exe.to_string_lossy().into_owned()],
+                    let startup_cmd = [exe.to_string_lossy().into_owned()];
+                    let startup_usage = self.run_cmd_measured(
+                        &startup_cmd,
                         directory,
                         &log,
                         true,
                         None,
                     )?;
+                    steps.push(StepTelemetry::from_usage("startup_check", &startup_cmd[0], startup_usage));
+                    let startup = startup_usage.exit_code;
                     report.push_str(&format!("artifact-exit: {startup}\n"));
                     code = if startup == 1 {
                         0
@@ -1401,7 +1547,17 @@ impl BootstrapContext {
         if let Some(ref prof) = profile {
             input_map.insert("pgo".into(), pgo_inputs(prof));
         }
-        record_build(directory, &Json::Object(input_map), code, &log)
+        let built = record_build(directory, &Json::Object(input_map), code, &log)?;
+        self.emit_stage_telemetry(
+            built_by_stage + 1,
+            directory,
+            stage_started.elapsed().as_millis() as u64,
+            &steps,
+            guided,
+            opt_level,
+            &log,
+        )?;
+        Ok(built)
     }
 
     pub fn smoke(&self, stage: u32, compiler: &Path) -> Result<(), String> {
@@ -2083,6 +2239,16 @@ pub fn run_subprocess(
     append: bool,
     env_extra: Option<&BTreeMap<String, String>>,
 ) -> Result<i32, String> {
+    Ok(run_subprocess_measured(command, cwd, log, append, env_extra)?.exit_code)
+}
+
+pub fn run_subprocess_measured(
+    command: &[String],
+    cwd: &Path,
+    log: &Path,
+    append: bool,
+    env_extra: Option<&BTreeMap<String, String>>,
+) -> Result<sys::ProcUsage, String> {
     if let Some(parent) = log.parent() {
         fs::create_dir_all(parent).map_err(|e| format!("create {}: {e}", parent.display()))?;
     }
@@ -2100,16 +2266,14 @@ pub fn run_subprocess(
         .open(log)
         .map_err(|e| format!("open {}: {e}", log.display()))?;
     let stderr_file = file.try_clone().map_err(|e| format!("clone log fd: {e}"))?;
-    let status = Command::new(&command[0])
-        .args(&command[1..])
+    let mut cmd = Command::new(&command[0]);
+    cmd.args(&command[1..])
         .current_dir(cwd)
         .env_clear()
         .envs(&process_env)
         .stdout(Stdio::from(file))
-        .stderr(Stdio::from(stderr_file))
-        .status()
-        .map_err(|e| format!("spawn {}: {e}", command[0]))?;
-    Ok(status.code().unwrap_or(1))
+        .stderr(Stdio::from(stderr_file));
+    sys::run_command_measured(&mut cmd).map_err(|e| format!("spawn {}: {e}", command[0]))
 }
 
 pub fn default_jobs() -> Result<usize, String> {
@@ -2546,4 +2710,561 @@ pub fn lock_bootstrap_tree(build: &Path) -> Result<fs::File, String> {
         )
     })?;
     Ok(stage_lock)
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct StepTelemetry {
+    pub name: String,
+    pub argv0: String,
+    pub wall_ms: u64,
+    pub user_cpu_ms: u64,
+    pub sys_cpu_ms: u64,
+    pub max_rss_bytes: u64,
+    pub exit_code: i32,
+}
+
+impl StepTelemetry {
+    pub fn from_usage(name: &str, argv0: &str, usage: sys::ProcUsage) -> Self {
+        Self {
+            name: name.to_string(),
+            argv0: argv0.to_string(),
+            wall_ms: usage.wall_ms,
+            user_cpu_ms: usage.user_cpu_ms,
+            sys_cpu_ms: usage.sys_cpu_ms,
+            max_rss_bytes: usage.max_rss_bytes,
+            exit_code: usage.exit_code,
+        }
+    }
+
+    pub fn to_json(&self) -> Json {
+        json::obj([
+            ("name", Json::Str(self.name.clone())),
+            ("argv0", Json::Str(self.argv0.clone())),
+            ("wall_ms", Json::Int(self.wall_ms as i128)),
+            ("user_cpu_ms", Json::Int(self.user_cpu_ms as i128)),
+            ("sys_cpu_ms", Json::Int(self.sys_cpu_ms as i128)),
+            ("max_rss_bytes", Json::Int(self.max_rss_bytes as i128)),
+            ("exit_code", Json::Int(self.exit_code as i128)),
+        ])
+    }
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct IrStats {
+    pub define_count: u64,
+    pub global_count: u64,
+    pub max_fn_bytes: u64,
+    pub max_fn_name: String,
+    pub pgo_hash_mismatch_warnings: u64,
+}
+
+impl IrStats {
+    pub fn to_json(&self) -> Json {
+        json::obj([
+            ("define_count", Json::Int(self.define_count as i128)),
+            ("global_count", Json::Int(self.global_count as i128)),
+            ("max_fn_bytes", Json::Int(self.max_fn_bytes as i128)),
+            ("max_fn_name", Json::Str(self.max_fn_name.clone())),
+            (
+                "pgo_hash_mismatch_warnings",
+                Json::Int(self.pgo_hash_mismatch_warnings as i128),
+            ),
+        ])
+    }
+}
+
+fn extract_llvm_fn_name(line: &[u8]) -> String {
+    let Some(at_pos) = line.iter().position(|&b| b == b'@') else {
+        return String::new();
+    };
+    let rest = &line[at_pos + 1..];
+    let end = rest.iter().position(|&b| b == b'(').unwrap_or(rest.len());
+    let raw = String::from_utf8_lossy(&rest[..end]);
+    let trimmed = raw.trim();
+    trimmed
+        .strip_prefix('"')
+        .and_then(|s| s.strip_suffix('"'))
+        .unwrap_or(trimmed)
+        .to_string()
+}
+
+pub fn scan_ir_stats(ir_path: Option<&Path>, log_path: &Path) -> IrStats {
+    let mut stats = IrStats::default();
+    if let Some(ir) = ir_path {
+        if let Ok(file) = fs::File::open(ir) {
+            let mut reader = BufReader::with_capacity(64 * 1024, file);
+            let mut buf = Vec::with_capacity(512);
+            let mut in_fn = false;
+            let mut cur_fn_bytes = 0u64;
+            let mut cur_fn_name = String::new();
+            loop {
+                buf.clear();
+                let Ok(n) = reader.read_until(b'\n', &mut buf) else {
+                    break;
+                };
+                if n == 0 {
+                    break;
+                }
+                if buf.starts_with(b"@") {
+                    stats.global_count += 1;
+                } else if buf.starts_with(b"define ") {
+                    stats.define_count += 1;
+                    in_fn = true;
+                    cur_fn_bytes = n as u64;
+                    cur_fn_name = extract_llvm_fn_name(&buf);
+                    continue;
+                }
+                if in_fn {
+                    cur_fn_bytes += n as u64;
+                    let trimmed = buf
+                        .iter()
+                        .copied()
+                        .take_while(|&b| b != b'\n' && b != b'\r')
+                        .collect::<Vec<u8>>();
+                    if trimmed.as_slice() == b"}" {
+                        if cur_fn_bytes > stats.max_fn_bytes {
+                            stats.max_fn_bytes = cur_fn_bytes;
+                            stats.max_fn_name = std::mem::take(&mut cur_fn_name);
+                        }
+                        in_fn = false;
+                        cur_fn_bytes = 0;
+                    }
+                }
+            }
+            if in_fn && cur_fn_bytes > stats.max_fn_bytes {
+                stats.max_fn_bytes = cur_fn_bytes;
+                stats.max_fn_name = cur_fn_name;
+            }
+        }
+    }
+    if log_path.is_file() {
+        if let Ok(file) = fs::File::open(log_path) {
+            let mut reader = BufReader::new(file);
+            let mut line = String::new();
+            loop {
+                line.clear();
+                let Ok(n) = reader.read_line(&mut line) else {
+                    break;
+                };
+                if n == 0 {
+                    break;
+                }
+                if line.to_ascii_lowercase().contains("hash mismatch") {
+                    stats.pgo_hash_mismatch_warnings += 1;
+                }
+            }
+        }
+    }
+    stats
+}
+
+pub fn collect_artifacts_bytes(directory: &Path) -> BTreeMap<String, Json> {
+    let mut map = BTreeMap::new();
+    for name in ["cinch", "cinch.ll", "compiler.ll", "base.cpk", "compiler.ll.cpk"] {
+        let p = directory.join(name);
+        if let Ok(meta) = fs::metadata(&p) {
+            if meta.is_file() {
+                map.insert(name.to_string(), Json::Int(meta.len() as i128));
+            }
+        }
+    }
+    if let Ok(entries) = fs::read_dir(directory) {
+        let mut shards: Vec<(String, u64)> = entries
+            .flatten()
+            .filter_map(|e| {
+                let name = e.file_name().to_string_lossy().into_owned();
+                if name.starts_with("compiler.shard") && name.ends_with(".o") {
+                    e.metadata()
+                        .ok()
+                        .filter(|m| m.is_file())
+                        .map(|m| (name, m.len()))
+                } else {
+                    None
+                }
+            })
+            .collect();
+        shards.sort_by(|a, b| a.0.cmp(&b.0));
+        for (name, len) in shards {
+            map.insert(name, Json::Int(len as i128));
+        }
+    }
+    map
+}
+
+pub fn format_bytes(bytes: u64) -> String {
+    const KIB: f64 = 1024.0;
+    const MIB: f64 = 1024.0 * 1024.0;
+    const GIB: f64 = 1024.0 * 1024.0 * 1024.0;
+    let b = bytes as f64;
+    if b >= GIB {
+        format!("{:.2} GiB", b / GIB)
+    } else if b >= MIB {
+        format!("{:.1} MiB", b / MIB)
+    } else if b >= KIB {
+        format!("{:.1} KiB", b / KIB)
+    } else {
+        format!("{bytes} B")
+    }
+}
+
+fn find_stage_baseline<'a>(baseline: &'a Json, stage: u32) -> Option<&'a Json> {
+    let key = format!("stage{stage}");
+    if let Some(entry) = baseline.get(&key) {
+        return Some(entry);
+    }
+    if let Some(stages) = baseline.get("stages") {
+        if let Some(entry) = stages.get(&key).or_else(|| stages.get(&stage.to_string())) {
+            return Some(entry);
+        }
+    }
+    if baseline.get_i64("stage") == Some(stage as i64) {
+        return Some(baseline);
+    }
+    None
+}
+
+pub fn check_telemetry_warnings(stage: u32, telemetry: &Json, baseline_doc: &Json) -> Vec<String> {
+    const MAX_FN_LIMIT: u64 = 5 * 1024 * 1024;
+    let mut warnings = Vec::new();
+    let Some(base) = find_stage_baseline(baseline_doc, stage) else {
+        return warnings;
+    };
+
+    if let Some(ir_stats) = telemetry.get("ir_stats") {
+        let max_fn = ir_stats.get_u64("max_fn_bytes").unwrap_or(0);
+        if max_fn > MAX_FN_LIMIT {
+            let fn_name = ir_stats.get_str("max_fn_name").unwrap_or("");
+            warnings.push(format!(
+                "telemetry WARNING: stage{stage} ir_stats.max_fn_bytes ({} / {}) exceeds 5 MiB limit (fn `{fn_name}`)",
+                max_fn,
+                format_bytes(max_fn)
+            ));
+        }
+    }
+
+    let cur_arts = telemetry.get("artifacts_bytes");
+    let base_arts = base.get("artifacts_bytes");
+    if let (Some(ca), Some(ba)) = (cur_arts, base_arts) {
+        for key in ["compiler.ll", "cinch.ll", "base.cpk", "compiler.ll.cpk"] {
+            if let (Some(cur), Some(prev)) = (ca.get_u64(key), ba.get_u64(key)) {
+                if prev > 0 && (cur as f64) > (prev as f64) * 1.25 {
+                    let pct = ((cur as f64 / prev as f64) - 1.0) * 100.0;
+                    warnings.push(format!(
+                        "telemetry WARNING: stage{stage} artifacts_bytes[\"{key}\"] grew +{pct:.1}% ({} -> {}, limit +25%)",
+                        format_bytes(prev),
+                        format_bytes(cur)
+                    ));
+                }
+            }
+        }
+    }
+
+    if let (Some(ct), Some(bt)) = (telemetry.get("totals"), base.get("totals")) {
+        if let (Some(cur_rss), Some(base_rss)) =
+            (ct.get_u64("peak_rss_bytes"), bt.get_u64("peak_rss_bytes"))
+        {
+            if base_rss > 0 && (cur_rss as f64) > (base_rss as f64) * 1.30 {
+                let pct = ((cur_rss as f64 / base_rss as f64) - 1.0) * 100.0;
+                warnings.push(format!(
+                    "telemetry WARNING: stage{stage} peak_rss_bytes grew +{pct:.1}% ({} -> {}, limit +30%)",
+                    format_bytes(base_rss),
+                    format_bytes(cur_rss)
+                ));
+            }
+        }
+        let cur_cpu = ct.get_u64("user_cpu_ms").unwrap_or(0)
+            + ct.get_u64("sys_cpu_ms").unwrap_or(0);
+        let base_cpu = bt.get_u64("user_cpu_ms").unwrap_or(0)
+            + bt.get_u64("sys_cpu_ms").unwrap_or(0);
+        if base_cpu > 0 && (cur_cpu as f64) > (base_cpu as f64) * 1.20 {
+            let pct = ((cur_cpu as f64 / base_cpu as f64) - 1.0) * 100.0;
+            warnings.push(format!(
+                "telemetry WARNING: stage{stage} total CPU grew +{pct:.1}% ({:.1}s -> {:.1}s, limit +20%)",
+                base_cpu as f64 / 1000.0,
+                cur_cpu as f64 / 1000.0
+            ));
+        }
+    }
+
+    warnings
+}
+
+impl BootstrapContext {
+    #[allow(clippy::too_many_arguments)]
+    pub fn emit_stage_telemetry(
+        &self,
+        stage: u32,
+        directory: &Path,
+        stage_wall_ms: u64,
+        steps: &[StepTelemetry],
+        pgo_on: bool,
+        opt_level: i32,
+        log: &Path,
+    ) -> Result<Json, String> {
+        let ts = sys::utc_timestamp_now();
+        let mut host_map = self.host.as_object().cloned().unwrap_or_default();
+        host_map.insert("cores".into(), Json::Int(sys::cpu_count() as i128));
+        let config = json::obj([
+            ("jobs", Json::Int(self.jobs as i128)),
+            ("shards", Json::Int(self.shards as i128)),
+            ("pgo", Json::Bool(pgo_on)),
+            ("opt_level", Json::Int(opt_level as i128)),
+        ]);
+        let user_cpu_ms: u64 = steps.iter().map(|s| s.user_cpu_ms).sum();
+        let sys_cpu_ms: u64 = steps.iter().map(|s| s.sys_cpu_ms).sum();
+        let peak_rss_bytes: u64 = steps.iter().map(|s| s.max_rss_bytes).max().unwrap_or(0);
+        let totals = json::obj([
+            ("wall_ms", Json::Int(stage_wall_ms as i128)),
+            ("user_cpu_ms", Json::Int(user_cpu_ms as i128)),
+            ("sys_cpu_ms", Json::Int(sys_cpu_ms as i128)),
+            ("peak_rss_bytes", Json::Int(peak_rss_bytes as i128)),
+        ]);
+        let steps_json = Json::Array(steps.iter().map(StepTelemetry::to_json).collect());
+        let artifacts_map = collect_artifacts_bytes(directory);
+        let artifacts_bytes = Json::Object(artifacts_map.clone());
+        let ir_path = {
+            let compiler_ll = directory.join("compiler.ll");
+            let cinch_ll = directory.join("cinch.ll");
+            if compiler_ll.is_file() {
+                Some(compiler_ll)
+            } else if cinch_ll.is_file() {
+                Some(cinch_ll)
+            } else {
+                None
+            }
+        };
+        let ir_stats = scan_ir_stats(ir_path.as_deref(), log).to_json();
+        let telemetry = json::obj([
+            ("schema", Json::Int(1)),
+            ("stage", Json::Int(stage as i128)),
+            ("timestamp_utc", Json::Str(ts.clone())),
+            ("host", Json::Object(host_map)),
+            ("config", config),
+            ("totals", totals.clone()),
+            ("steps", steps_json),
+            ("artifacts_bytes", artifacts_bytes.clone()),
+            ("ir_stats", ir_stats.clone()),
+        ]);
+        write_json(&directory.join("telemetry.json"), &telemetry)?;
+
+        let jsonl_row = json::obj([
+            ("schema", Json::Int(1)),
+            ("stage", Json::Int(stage as i128)),
+            ("timestamp_utc", Json::Str(ts)),
+            ("totals", totals),
+            ("artifacts_bytes", artifacts_bytes),
+            ("ir_stats", ir_stats),
+        ]);
+        fs::create_dir_all(&self.build)
+            .map_err(|e| format!("create {}: {e}", self.build.display()))?;
+        let jsonl_path = self.build.join("telemetry.jsonl");
+        let mut f = OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(&jsonl_path)
+            .map_err(|e| format!("open {}: {e}", jsonl_path.display()))?;
+        writeln!(f, "{}", jsonl_row.to_canonical())
+            .map_err(|e| format!("write {}: {e}", jsonl_path.display()))?;
+
+        let ll_bytes = artifacts_map
+            .get("compiler.ll")
+            .or_else(|| artifacts_map.get("cinch.ll"))
+            .and_then(Json::as_u64)
+            .unwrap_or(0);
+        let cpk_bytes = artifacts_map
+            .get("compiler.ll.cpk")
+            .or_else(|| artifacts_map.get("base.cpk"))
+            .and_then(Json::as_u64)
+            .unwrap_or(0);
+        let bin_bytes = artifacts_map
+            .get("cinch")
+            .and_then(Json::as_u64)
+            .unwrap_or(0);
+        let wall_s = stage_wall_ms as f64 / 1000.0;
+        let cpu_s = (user_cpu_ms + sys_cpu_ms) as f64 / 1000.0;
+        println!(
+            "stage{stage} telemetry: wall {wall_s:.1}s | cpu {cpu_s:.1}s | rss {} | ll {} | cpk {} | bin {}",
+            format_bytes(peak_rss_bytes),
+            format_bytes(ll_bytes),
+            format_bytes(cpk_bytes),
+            format_bytes(bin_bytes),
+        );
+
+        let baseline_path = self
+            .root
+            .join("compiler/evidence/other/bootstrap-telemetry-baseline.json");
+        if baseline_path.is_file() {
+            let baseline_doc = read_json(&baseline_path);
+            for warn in check_telemetry_warnings(stage, &telemetry, &baseline_doc) {
+                eprintln!("{warn}");
+            }
+        }
+        Ok(telemetry)
+    }
+}
+
+#[cfg(test)]
+mod telemetry_tests {
+    use super::*;
+
+    #[test]
+    fn utc_epoch_formats_iso8601() {
+        assert_eq!(sys::format_utc_epoch(0), "1970-01-01T00:00:00Z");
+        assert_eq!(sys::format_utc_epoch(1_796_290_477), "2026-12-03T09:34:37Z");
+    }
+
+    #[test]
+    fn scan_ir_stats_counts_defines_globals_max_fn_and_pgo_warnings() {
+        let dir = sys::TempDir::new("telemetry-ir-").unwrap();
+        let ir = dir.path().join("compiler.ll");
+        let log = dir.path().join("build.log");
+        let small_body = "  ret i64 0\n";
+        let big_body = "  %1 = add i64 1, 2\n".repeat(10);
+        let ir_text = format!(
+            "@g1 = private constant [2 x i8] c\"a\\00\"\n\
+             @g2 = private constant [2 x i8] c\"b\\00\"\n\
+             define fastcc i64 @\"Foo.small\"(i64 %0) {{\n\
+             {small_body}\
+             }}\n\
+             define internal i64 @\"Foo.big\"(i64 %0) {{\n\
+             {big_body}\
+             }}\n"
+        );
+        fs::write(&ir, &ir_text).unwrap();
+        fs::write(
+            &log,
+            "warning: function control flow change detected (hash mismatch)\n\
+             ordinary line\n\
+             warning: function control flow change detected (hash mismatch)\n",
+        )
+        .unwrap();
+
+        let stats = scan_ir_stats(Some(&ir), &log);
+        assert_eq!(stats.define_count, 2);
+        assert_eq!(stats.global_count, 2);
+        assert_eq!(stats.max_fn_name, "Foo.big");
+        assert!(stats.max_fn_bytes > 180);
+        assert_eq!(stats.pgo_hash_mismatch_warnings, 2);
+    }
+
+    #[test]
+    fn wait4_captures_usage_for_subprocess() {
+        let dir = sys::TempDir::new("telemetry-wait4-").unwrap();
+        let log = dir.path().join("cmd.log");
+        let cmd = vec!["/bin/sh".into(), "-c".into(), "echo hello".into()];
+        let usage = run_subprocess_measured(&cmd, dir.path(), &log, false, None).unwrap();
+        assert_eq!(usage.exit_code, 0);
+        assert!(usage.max_rss_bytes > 0);
+        assert_eq!(fs::read_to_string(&log).unwrap().trim(), "hello");
+    }
+
+    #[test]
+    fn threshold_warnings_fire_for_regressions() {
+        let baseline = json::obj([(
+            "stage3",
+            json::obj([
+                (
+                    "totals",
+                    json::obj([
+                        ("user_cpu_ms", Json::Int(100_000)),
+                        ("sys_cpu_ms", Json::Int(10_000)),
+                        ("peak_rss_bytes", Json::Int(1_000_000_000)),
+                    ]),
+                ),
+                (
+                    "artifacts_bytes",
+                    json::obj([
+                        ("compiler.ll", Json::Int(80_000_000)),
+                        ("compiler.ll.cpk", Json::Int(20_000_000)),
+                    ]),
+                ),
+            ]),
+        )]);
+        let current = json::obj([
+            (
+                "totals",
+                json::obj([
+                    ("user_cpu_ms", Json::Int(130_000)),
+                    ("sys_cpu_ms", Json::Int(15_000)),
+                    ("peak_rss_bytes", Json::Int(1_400_000_000)),
+                ]),
+            ),
+            (
+                "artifacts_bytes",
+                json::obj([
+                    ("compiler.ll", Json::Int(110_000_000)),
+                    ("compiler.ll.cpk", Json::Int(30_000_000)),
+                ]),
+            ),
+            (
+                "ir_stats",
+                json::obj([
+                    ("max_fn_bytes", Json::Int(6_000_000)),
+                    ("max_fn_name", Json::Str("bad_fn".into())),
+                ]),
+            ),
+        ]);
+        let warnings = check_telemetry_warnings(3, &current, &baseline);
+        assert_eq!(warnings.len(), 5);
+        assert!(warnings.iter().any(|w| w.contains("max_fn_bytes")));
+        assert!(warnings.iter().any(|w| w.contains("compiler.ll\"")));
+        assert!(warnings.iter().any(|w| w.contains("compiler.ll.cpk\"")));
+        assert!(warnings.iter().any(|w| w.contains("peak_rss_bytes")));
+        assert!(warnings.iter().any(|w| w.contains("total CPU")));
+    }
+
+    #[test]
+    fn emit_stage_telemetry_writes_json_and_jsonl_without_touching_stage_json() {
+        let dir = sys::TempDir::new("telemetry-emit-").unwrap();
+        let build = dir.path().join("build/bootstrap");
+        let stage_dir = build.join("stage3");
+        fs::create_dir_all(&stage_dir).unwrap();
+        let stage_json_path = stage_dir.join("stage.json");
+        fs::write(&stage_json_path, "{\"status\":\"built\",\"inputs\":{}}\n").unwrap();
+        fs::write(stage_dir.join("cinch"), b"12345").unwrap();
+        fs::write(stage_dir.join("compiler.ll"), b"@g = global i64 0\ndefine i64 @f() {\n  ret i64 0\n}\n").unwrap();
+        fs::write(stage_dir.join("base.cpk"), b"123").unwrap();
+        fs::write(stage_dir.join("compiler.ll.cpk"), b"1234").unwrap();
+        fs::write(stage_dir.join("compiler.shard0.o"), b"12").unwrap();
+        let log = stage_dir.join("build.log");
+        fs::write(&log, "").unwrap();
+
+        let mut ctx = BootstrapContext::from_env();
+        ctx.root = dir.path().to_path_buf();
+        ctx.build = build.clone();
+        let steps = vec![StepTelemetry {
+            name: "emit_ir_with_interfaces".into(),
+            argv0: "stage2/cinch".into(),
+            wall_ms: 1200,
+            user_cpu_ms: 900,
+            sys_cpu_ms: 100,
+            max_rss_bytes: 65536,
+            exit_code: 0,
+        }];
+        ctx.emit_stage_telemetry(3, &stage_dir, 1250, &steps, true, 2, &log)
+            .unwrap();
+
+        assert_eq!(
+            fs::read_to_string(&stage_json_path).unwrap(),
+            "{\"status\":\"built\",\"inputs\":{}}\n"
+        );
+        let tele = read_json(&stage_dir.join("telemetry.json"));
+        assert_eq!(tele.get_i64("schema"), Some(1));
+        assert_eq!(tele.get_i64("stage"), Some(3));
+        assert_eq!(
+            tele.get("totals").and_then(|t| t.get_u64("user_cpu_ms")),
+            Some(900)
+        );
+        assert_eq!(
+            tele.get("artifacts_bytes")
+                .and_then(|a| a.get_u64("compiler.shard0.o")),
+            Some(2)
+        );
+        assert_eq!(
+            tele.get("ir_stats").and_then(|i| i.get_u64("define_count")),
+            Some(1)
+        );
+        let jsonl = fs::read_to_string(build.join("telemetry.jsonl")).unwrap();
+        assert_eq!(jsonl.lines().count(), 1);
+    }
 }

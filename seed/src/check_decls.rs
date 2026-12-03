@@ -945,7 +945,7 @@ impl Checker {
                 kind: ValueKind::BoolLit(b),
             };
             self.values.entry(n.into()).or_default().push(info.clone());
-            self.qualified.insert(("<builtin>".into(), n.into()), info);
+            self.insert_qualified(("<builtin>".into(), n.into()), info);
         }
         // `newIO`: construct a fresh runtime identity (design section 6,
         // `Runtime.newIO`). Each use instantiates a fresh identity; the
@@ -969,9 +969,9 @@ impl Checker {
             kind: ValueKind::TopFn,
         };
         self.values.entry("newIO".into()).or_default().push(new_io.clone());
-        self.qualified.insert(("<builtin>".into(), "newIO".into()), new_io.clone());
+        self.insert_qualified(("<builtin>".into(), "newIO".into()), new_io.clone());
         // The qualified spelling `Runtime.newIO` from the design note.
-        self.qualified.insert(("Runtime".into(), "newIO".into()), new_io);
+        self.insert_qualified(("Runtime".into(), "newIO".into()), new_io);
         self.fns.push(FnDef {
             id: GlobalId("<builtin>.newIO".into()),
             params: vec!["_".into()],
@@ -1046,7 +1046,7 @@ impl Checker {
                 kind: ValueKind::Prim(PrimOp::Conc(op)),
             };
             this.values.entry(name.to_string()).or_default().push(info.clone());
-            this.qualified.insert(("<builtin>".to_string(), name.to_string()), info);
+            this.insert_qualified(("<builtin>".to_string(), name.to_string()), info);
         };
         // `withScope body`: the body sees a fresh structured scope; the
         // scope joins or cancels its children before the result returns,
@@ -1300,7 +1300,7 @@ impl Checker {
                 }),
             };
             this.values.entry(name.to_string()).or_default().push(info.clone());
-            this.qualified.insert(("<builtin>".to_string(), name.to_string()), info);
+            this.insert_qualified(("<builtin>".to_string(), name.to_string()), info);
         };
         // `parBoth f g` = `(f (), g ())`: two branches, each a one-shot
         // thunk over `Unit`.
@@ -1428,7 +1428,7 @@ impl Checker {
             kind: ValueKind::Prim(PrimOp::Eval),
         };
         self.values.entry("eval".to_string()).or_default().push(info.clone());
-        self.qualified.insert(("<builtin>".to_string(), "eval".to_string()), info);
+        self.insert_qualified(("<builtin>".to_string(), "eval".to_string()), info);
     }
 
     /// The generated WIT adapter vocabulary (WebAssembly and WASI
@@ -1518,7 +1518,7 @@ impl Checker {
                     scheme,
                     kind: ValueKind::Foreign { unit: unit.clone(), arity },
                 };
-                self.qualified.insert((ad.module.clone(), b.name.clone()), info);
+                self.insert_qualified((ad.module.clone(), b.name.clone()), info);
                 // The canonical-ABI plan: the call-side raw binding, and
                 // for a world export the trampoline forwarding to the
                 // program's implementation unit.
@@ -1693,7 +1693,7 @@ impl Checker {
                 kind: ValueKind::Foreign { unit: unit.clone(), arity },
             };
             self.values.entry(name.to_string()).or_default().push(info.clone());
-            self.qualified.insert(("<builtin>".to_string(), name.to_string()), info);
+            self.insert_qualified(("<builtin>".to_string(), name.to_string()), info);
             let word_param = AbiParam {
                 ty: "handle".to_string(),
                 class: AbiClass::Ptr,
@@ -2013,7 +2013,7 @@ impl Checker {
             .get(&("<builtin>".into(), "syntax-apply".into()))
             .unwrap()
             .clone();
-        self.qualified.insert(("Syntax".into(), "apply".into()), apply);
+        self.insert_qualified(("Syntax".into(), "apply".into()), apply);
         self.install_stage_value_row(
             "syntax-lambda",
             StageOp::SyntaxLambda,
@@ -2032,7 +2032,7 @@ impl Checker {
         let lambda = self.qualified
             .get(&("<builtin>".into(), "syntax-lambda".into()))
             .unwrap().clone();
-        self.qualified.insert(("Syntax".into(), "lambda".into()), lambda);
+        self.insert_qualified(("Syntax".into(), "lambda".into()), lambda);
         for (namespace, alias, internal, op, params, ty) in [
             (
                 "Name",
@@ -2322,8 +2322,8 @@ impl Checker {
             kind: ValueKind::StageBuiltin(op),
         };
         self.values.entry(name.into()).or_default().push(info.clone());
-        self.qualified.insert(("<builtin>".into(), name.into()), info.clone());
-        self.qualified.insert(("Stage".into(), name.into()), info);
+        self.insert_qualified(("<builtin>".into(), name.into()), info.clone());
+        self.insert_qualified(("Stage".into(), name.into()), info);
     }
 
     /// The dependent core's builtin families (decision D30): `Vec`, `Fin`
@@ -2726,7 +2726,7 @@ impl Checker {
             kind: ValueKind::TopFn,
         };
         // The qualified spelling `Vec.getCopy` of the acceptance probes.
-        self.qualified.insert(("Vec".to_string(), "getCopy".to_string()), get_copy);
+        self.insert_qualified(("Vec".to_string(), "getCopy".to_string()), get_copy);
         let go = GlobalId("<builtin>.getCopy.go".to_string());
         // go (v, i): if i == 0 take the head, else walk the tail with
         // i - 1. The subtraction sits in the `i /= 0` branch of that very
@@ -3089,24 +3089,24 @@ impl Checker {
         // Captured syntax records the checked owner, not its presentation
         // alias. Keep that canonical entry available without exposing an
         // unqualified runtime value for this elaboration-only operation.
-        self.qualified.insert((search.module.clone(), search.name.clone()), search.clone());
-        self.qualified.insert(("Proof".into(), "search".into()), search);
+        self.insert_qualified((search.module.clone(), search.name.clone()), search.clone());
+        self.insert_qualified(("Proof".into(), "search".into()), search);
         let or_else = ValueInfo {
             module: "<builtin>".into(),
             name: "proof-or-else".into(),
             scheme: Scheme::mono(Ty::Unit),
             kind: ValueKind::ProofSearch,
         };
-        self.qualified.insert((or_else.module.clone(), or_else.name.clone()), or_else.clone());
-        self.qualified.insert(("Proof".into(), "orElse".into()), or_else);
+        self.insert_qualified((or_else.module.clone(), or_else.name.clone()), or_else.clone());
+        self.insert_qualified(("Proof".into(), "orElse".into()), or_else);
         let todo = ValueInfo {
             module: "<builtin>".into(),
             name: "proof-todo".into(),
             scheme: Scheme::mono(Ty::Unit),
             kind: ValueKind::ProofSearch,
         };
-        self.qualified.insert((todo.module.clone(), todo.name.clone()), todo.clone());
-        self.qualified.insert(("Proof".into(), "todo".into()), todo);
+        self.insert_qualified((todo.module.clone(), todo.name.clone()), todo.clone());
+        self.insert_qualified(("Proof".into(), "todo".into()), todo);
         for (internal, qual_name) in [
             ("proof-simp", "simp"),
             ("proof-rewrite-in", "rewriteIn"),
@@ -3118,8 +3118,8 @@ impl Checker {
                 scheme: Scheme::mono(Ty::Unit),
                 kind: ValueKind::ProofSearch,
             };
-            self.qualified.insert((info.module.clone(), info.name.clone()), info.clone());
-            self.qualified.insert(("Proof".into(), qual_name.into()), info);
+            self.insert_qualified((info.module.clone(), info.name.clone()), info.clone());
+            self.insert_qualified(("Proof".into(), qual_name.into()), info);
         }
     }
 
@@ -3133,7 +3133,7 @@ impl Checker {
             return Err(Error::at(span, format!("duplicate definition of {}", v.name)));
         }
         self.values.entry(v.name.clone()).or_default().push(v.clone());
-        self.qualified.insert((v.module.clone(), v.name.clone()), v);
+        self.insert_qualified((v.module.clone(), v.name.clone()), v);
         Ok(())
     }
 
@@ -8071,7 +8071,7 @@ impl Checker {
                     u.module = unit.text.clone();
                     self.add_value(u, span)?;
                 } else {
-                    self.qualified.insert((unit.text.clone(), v.name.clone()), v);
+                    self.insert_qualified((unit.text.clone(), v.name.clone()), v);
                 }
             }
             let tys: Vec<TypeKind> = self
@@ -9806,8 +9806,8 @@ impl Checker {
             let mut own: HashSet<GlobalId> = hoisted.iter().map(|h| h.id.clone()).collect();
             let tparams = self.cur_tparams.clone();
             if !self.compile_time && !tparams.is_empty() {
-                let uses_poly_ev = ecore_uses_poly_ev(&body, &tparams, &self.ev_poly_defs, &self.uni)
-                    || hoisted.iter().any(|h| ecore_uses_poly_ev(&h.body, &tparams, &self.ev_poly_defs, &self.uni));
+                let uses_poly_ev = ecore_uses_poly_ev(&body, &tparams, &self.ev_poly_defs, &self.uni.borrow())
+                    || hoisted.iter().any(|h| ecore_uses_poly_ev(&h.body, &tparams, &self.ev_poly_defs, &self.uni.borrow()));
                 if uses_poly_ev {
                     self.ev_poly_defs.insert(
                         id.clone(),
@@ -10106,7 +10106,7 @@ impl Checker {
                 .surface_def(&self.prelude_module.clone(), n)
                 .and_then(|d| self.qualified.get(&(d.module.clone(), d.name.clone())).cloned());
             if let Some(v) = hit {
-                self.qualified.insert((qm.to_string(), qn.to_string()), v);
+                self.insert_qualified((qm.to_string(), qn.to_string()), v);
             }
         }
     }
@@ -10609,7 +10609,7 @@ impl Checker {
                     ..Default::default()
                 },
             });
-            self.prims.push(plan);
+            self.push_prim(plan);
         }
         Ok(())
     }
@@ -12451,7 +12451,7 @@ impl Checker {
                         self.eval_core(cx, &core, &mut arguments)?
                     }
                     IndexHead::Function(head) => {
-                        let method = self.qualified.values().find(|value| value_names_head(value, head))
+                        let method = self.lookup_qualified_by_head(head)
                             .and_then(|value| match value.kind { ValueKind::Method { idx, .. } => Some(idx), _ => None });
                         let function = if let Some(slot) = method {
                             if arguments.is_empty() { return Err(Error::plain("index method has no checked dictionary")); }
@@ -13648,7 +13648,7 @@ impl Checker {
         crate::dictionary_values::lower(&mut program,
             (!self.source_captures.is_empty()).then_some(&self.source_captures))?;
         Ok(crate::source_carriers::SourceProgramParts::new(program, self.top_schemes,
-            self.local_tys, self.uni, self.source_captures, self.target,
+            self.local_tys, self.uni.take(), self.source_captures, self.target,
             SourceDeclarations { types: self.qualified_types, values: self.qualified,
                 visible_types: self.types, visible_values: self.values,
                 module_exports: self.module_exports, module_surface: self.module_surface,
@@ -32970,7 +32970,7 @@ impl Checker {
         // rendered against the same quantified names.
         let zonked = self.uni.zonk(&ty);
         let scheme = if is_syntactic_value(p.term) {
-            let env_metas = env_free_metas(&self.uni, &env);
+            let env_metas = env_free_metas(&self.uni.borrow(), &env);
             let lit_metas = self.literal_metas();
             let mine = self.uni.free_metas(&zonked);
             let quantify: Vec<EitherMeta> = mine

@@ -15709,24 +15709,58 @@ module Cinch.Infer where
             TypeContext handling declarations aliases active observations effects classes payloads fams ->
               source-native-proof-data-kinds claimed added checked (declarations.kind-index) base) in
       ElaborationImports admitted signatures syntax ordered families nominals reader planned (Some carried, instances)
+  has-native-proof-type-predicate :: TypeContext -> TypeExpr -> Bool
+  has-native-proof-type-predicate kinds syntax =
+    if predicate-syntax syntax then True
+    else case syntax of
+      TRefined sp predicate carrier -> True
+      TUsing sp bounds body -> has-native-proof-bounds-predicate kinds bounds || has-native-proof-type-predicate kinds body
+      other -> has-native-proof-type-children-predicate kinds (source-native-proof-type-children syntax)
+  has-native-proof-bounds-predicate :: TypeContext -> TypeExpr -> Bool
+  has-native-proof-bounds-predicate kinds bounds = case bounds of
+    TBound sp name predicate rest ->
+      source-native-proof-type kinds predicate || has-native-proof-bounds-predicate kinds rest
+    other -> False
+  has-native-proof-type-children-predicate :: TypeContext -> List TypeExpr -> Bool
+  has-native-proof-type-children-predicate kinds types = case types of
+    [] -> False
+    first : rest -> has-native-proof-type-predicate kinds first || has-native-proof-type-children-predicate kinds rest
+  has-native-proof-trigger :: TypeContext -> List Decl -> Bool
+  has-native-proof-trigger kinds declarations = case declarations of
+    [] -> False
+    DProof sp body : rest -> True
+    DRewrite sp name syntax : rest -> True
+    DContract sp kind name subject clauses : rest -> True
+    DRefine sp name params binder predicate : rest -> True
+    DPrim sp name syntax (Some specification) bodies : rest -> True
+    DSig sp name syntax : rest ->
+      source-native-proof-result-prop kinds syntax
+      || has-native-proof-type-predicate kinds syntax
+      || has-native-proof-trigger kinds rest
+    other : rest -> has-native-proof-trigger kinds rest
   prepare-native-proof-module :: Bool -> ElaborationImports -> String -> PreparedModule -> PreparedModule
   prepare-native-proof-module collect-goals imports label current = case current of
     PreparedModule unkinded declarations specifications clauses classes kinds st refinements ->
-      if store-error-count st /= 0 then current else
+      if store-error-count st /= 0 then current
+      else if not (has-native-proof-trigger kinds declarations || has-native-proof-trigger kinds specifications) then current
+      else
         let prop-signatures = source-native-proof-prop-signatures kinds specifications (source-native-proof-prop-signatures kinds declarations hash-map-empty) in
         let direct = source-native-proof-declarations kinds prop-signatures declarations <> source-native-proof-declarations kinds prop-signatures specifications in
-        let functions = source-native-proof-functions (declarations <> specifications) hash-map-empty in
-        let reached = direct <> source-native-proof-reference-closure direct functions hash-map-empty in
-        let references = reference-index (reached <> source-native-proof-refinements kinds reached hash-map-empty) in
-        let types = source-native-proof-type-names declarations hash-map-empty in
-        let roots = native-referenced-roots (\name -> referenced name references && not (referenced name types) && not (string-length-binding name kinds) && not (byte-length-binding name kinds)) declarations in
-        case roots of
+        case direct of
           [] -> current
-          other -> case materialize-native-proof-extension roots declarations of
-            (materialized, added, retired, False, errors) -> PreparedModule unkinded declarations specifications clauses classes kinds (add-diagnostics errors st) refinements
-            (materialized, added, retired, True, errors) -> case errors of
-              first : rest -> PreparedModule unkinded declarations specifications clauses classes kinds (add-diagnostics errors st) refinements
-              [] -> prepare-module-with-goals-mode False collect-goals (source-native-proof-kind-imports imports materialized added kinds) label (materialized <> specifications)
+          other ->
+            let functions = source-native-proof-functions (declarations <> specifications) hash-map-empty in
+            let reached = direct <> source-native-proof-reference-closure direct functions hash-map-empty in
+            let references = reference-index (reached <> source-native-proof-refinements kinds reached hash-map-empty) in
+            let types = source-native-proof-type-names declarations hash-map-empty in
+            let roots = native-referenced-roots (\name -> referenced name references && not (referenced name types) && not (string-length-binding name kinds) && not (byte-length-binding name kinds)) declarations in
+            case roots of
+              [] -> current
+              other2 -> case materialize-native-proof-extension roots declarations of
+                (materialized, added, retired, False, errors) -> PreparedModule unkinded declarations specifications clauses classes kinds (add-diagnostics errors st) refinements
+                (materialized, added, retired, True, errors) -> case errors of
+                  first : rest -> PreparedModule unkinded declarations specifications clauses classes kinds (add-diagnostics errors st) refinements
+                  [] -> prepare-module-with-goals-mode False collect-goals (source-native-proof-kind-imports imports materialized added kinds) label (materialized <> specifications)
 
   prepare-module-with-goals :: Bool -> ElaborationImports -> String -> List Decl -> PreparedModule
   prepare-module-with-goals collect-goals imports label original =
