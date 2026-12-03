@@ -42,6 +42,7 @@ module Data.String where
   import Algebra.Monoid
 
   export String, compare-bytes-from, copy-bytes-into, empty-string, pack, string-byte-index-from, string-byte-length, string-byte-length-i64, string-char-at, string-char-at-from, string-clone, string-compare, string-concat, string-concat-all, string-from-bytes, string-from-i64, string-from-u64, string-from-hex-u64, string-get-u8-at, string-join, string-length, string-length-from, string-load-le64-at, string-repeat, string-slice, string-to-bytes, string-utf8-first, string-utf8-last, unpack, utf8-at, utf8-char, utf8-cont, utf8-encode-into, utf8-encode-width, utf8-lead-payload, utf8-min, utf8-valid-from, utf8-width
+  export string-from-nat, string-from-int
   export string-substring-index, string-has-substring, string-scalar-index, string-has-prefix, string-has-suffix
   export StringBuilder, StringSink
   export sb-new, sb-with-capacity, sb-with-headroom, sb-len, sb-is-empty, sb-reserve, sb-clear
@@ -224,6 +225,17 @@ module Data.String where
   -- with one exact-length allocation, zero extra copy, and zero UTF-8 re-validation.
   string-from-i64 :: I64 -> String
   string-from-i64 x = StrBuf (format-i64-dec-bytes x)
+
+  foreign import ccall "cinch.runtime.textNatToDecimal" nat-decimal-bytes :: Nat -> Bytes
+  foreign import ccall "cinch.runtime.textIntToDecimal" int-decimal-bytes :: Int -> Bytes
+
+  -- These primitives return fresh ASCII buffers, so sealing them needs no
+  -- UTF-8 scan or copy.
+  string-from-nat :: Nat -> String
+  string-from-nat n = StrBuf (nat-decimal-bytes n)
+
+  string-from-int :: Int -> String
+  string-from-int n = StrBuf (int-decimal-bytes n)
 
   -- | Format an unsigned 64-bit integer as lowercase hex ASCII directly into an immutable `String`
   -- with one exact-length allocation, zero extra copy, and zero UTF-8 re-validation.

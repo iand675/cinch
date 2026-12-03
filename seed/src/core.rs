@@ -655,6 +655,10 @@ pub enum TextOp {
     /// `textF64ToDecimal :: F64 -> Bytes`: one float's shortest
     /// round-trip decimal text (the canonical number formatting).
     F64ToDecimal,
+    /// Canonical decimal text of a `Nat`, as a fresh buffer.
+    NatToDecimal,
+    /// Canonical decimal text of an `Int`, as a fresh buffer.
+    IntToDecimal,
     /// `textF64FromDecimal :: Bytes -> F64`: the float one decimal
     /// spelling stands for (correctly rounded).
     F64FromDecimal,
@@ -669,6 +673,8 @@ impl TextOp {
             TextOp::Md5 => "Md5",
             TextOp::HmacSha256 => "HmacSha256",
             TextOp::F64ToDecimal => "F64ToDecimal",
+            TextOp::NatToDecimal => "NatToDecimal",
+            TextOp::IntToDecimal => "IntToDecimal",
             TextOp::F64FromDecimal => "F64FromDecimal",
         }
     }
@@ -682,6 +688,8 @@ impl TextOp {
             TextOp::Md5 => "cinch_text_md5",
             TextOp::HmacSha256 => "cinch_text_hmac_sha256",
             TextOp::F64ToDecimal => "cinch_text_f64_to_decimal",
+            TextOp::NatToDecimal => "cinch_text_nat_to_decimal",
+            TextOp::IntToDecimal => "cinch_text_int_to_decimal",
             TextOp::F64FromDecimal => "cinch_text_f64_from_decimal",
         }
     }
@@ -1770,6 +1778,8 @@ impl PrimOp {
                 "textMd5" => Text(TextOp::Md5),
                 "textHmacSha256" => Text(TextOp::HmacSha256),
                 "textF64ToDecimal" => Text(TextOp::F64ToDecimal),
+                "textNatToDecimal" => Text(TextOp::NatToDecimal),
+                "textIntToDecimal" => Text(TextOp::IntToDecimal),
                 "textF64FromDecimal" => Text(TextOp::F64FromDecimal),
                 "randomBytes" => Platform(PlatformOp::RandomBytes),
                 "fsMkdir" => Platform(PlatformOp::FsMkdir),
@@ -1985,7 +1995,8 @@ impl PrimOp {
             | Utf8(Utf8Op::Validate | Utf8Op::CountChars | Utf8Op::Encode)
             | Text(
                 TextOp::Sha256 | TextOp::Sha512 | TextOp::Sha1 | TextOp::Md5
-                    | TextOp::F64ToDecimal | TextOp::F64FromDecimal,
+                    | TextOp::F64ToDecimal | TextOp::F64FromDecimal
+                    | TextOp::NatToDecimal | TextOp::IntToDecimal,
             )
             | Platform(PlatformOp::RandomBytes | PlatformOp::FsTempDir)
             | Platform(
@@ -2137,6 +2148,8 @@ impl PrimOp {
             Text(TextOp::Sha512 | TextOp::Sha1 | TextOp::Md5) => (vec![Ty::Bytes], Ty::Bytes),
             Text(TextOp::HmacSha256) => (vec![Ty::Bytes, Ty::Bytes], Ty::Bytes),
             Text(TextOp::F64ToDecimal) => (vec![prim(Scalar::F64)], Ty::Bytes),
+            Text(TextOp::NatToDecimal) => (vec![Ty::Nat], Ty::Bytes),
+            Text(TextOp::IntToDecimal) => (vec![Ty::Int], Ty::Bytes),
             Text(TextOp::F64FromDecimal) => (vec![Ty::Bytes], prim(Scalar::F64)),
             Platform(PlatformOp::RandomBytes) => (vec![Ty::Nat], Ty::Bytes),
             Platform(PlatformOp::FsMkdir | PlatformOp::FsRemove) => {

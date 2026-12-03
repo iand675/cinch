@@ -234,6 +234,8 @@ module Cinch.Builtin where
   platform-intrinsic symbol =
     if symbol == "cinch.runtime.bytesCompare" then Some ("Bytes -> Bytes -> I64", "cinch_bytes_compare", [1, 1], 0)
     else if symbol == "cinch.runtime.intNeg" then Some ("Int -> Int", "cinch_int_neg", [4], 0)
+    else if symbol == "cinch.runtime.textNatToDecimal" then Some ("Nat -> Bytes", "cinch_text_nat_to_decimal", [4], 0)
+    else if symbol == "cinch.runtime.textIntToDecimal" then Some ("Int -> Bytes", "cinch_text_int_to_decimal", [4], 0)
     else if symbol == "cinch.runtime.textSha256" then Some ("Bytes -> Bytes", "cinch_text_sha256", [1], 0)
     else if symbol == "cinch.runtime.textSha512" then Some ("Bytes -> Bytes", "cinch_text_sha512", [1], 0)
     else if symbol == "cinch.runtime.textSha1" then Some ("Bytes -> Bytes", "cinch_text_sha1", [1], 0)

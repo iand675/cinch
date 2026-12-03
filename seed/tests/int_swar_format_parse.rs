@@ -302,3 +302,48 @@ fn swar_eight_digit_parse_edge_cases_and_prng_roundtrip() {
 "#;
     run_program("int_swar_parse_roundtrip", src);
 }
+
+#[test]
+fn show_arbitrary_precision_decimal_in_fresh_sealed_strings() {
+    // Includes both tagged and boxed values, both sides of the 64-bit
+    // boundary, internal zero chunks, and the recursive conversion path.
+    let wide = "12340000000000000007".repeat(200);
+    let src = format!(
+        r#"module Main where
+  import Data.Bytes
+  import Data.Int
+  import Data.Nat
+  import Data.String
+  import Text.Show
+
+  check-nat :: Nat -> String -> Bool
+  check-nat value expected =
+    let rendered = nat-to-string value in
+    let copy = string-to-bytes rendered in
+    if 0 < bytes-len copy then
+      let _ = bytes-set copy 0 120 in
+      bytes-get copy 0 == 120 && rendered == expected && nat-to-string value == expected
+    else False
+
+  check-int :: Int -> String -> Bool
+  check-int value expected =
+    int-to-string value == expected && int-to-string value == expected
+
+  main :: Int
+  main =
+    if check-nat 0 "0" &&
+      check-nat 9223372036854775807 "9223372036854775807" &&
+      check-nat 9223372036854775808 "9223372036854775808" &&
+      check-nat 18446744073709551615 "18446744073709551615" &&
+      check-nat 18446744073709551616 "18446744073709551616" &&
+      check-nat 100000000000000000000000000000000000009 "100000000000000000000000000000000000009" &&
+      check-int (-9223372036854775808) "-9223372036854775808" &&
+      check-int (-9223372036854775809) "-9223372036854775809" &&
+      check-int 9223372036854775808 "9223372036854775808" &&
+      check-nat {wide} "{wide}" &&
+      check-int (-{wide}) "-{wide}"
+    then 0 else 1
+"#
+    );
+    run_program("wide_decimal_show", &src);
+}

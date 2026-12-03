@@ -30395,6 +30395,18 @@ impl Checker {
                     }
                 })
             }
+            PrimOp::Text(crate::core::TextOp::NatToDecimal | crate::core::TextOp::IntToDecimal) => {
+                let Value::Big { digits, .. } = &args[0] else {
+                    return Err(Error::plain(format!(
+                        "expected an integer at compile time, found {}",
+                        value_kind_name(&args[0])
+                    )));
+                };
+                // The staging value already stores canonical decimal digits.
+                Ok(Value::Bytes(std::rc::Rc::new(std::cell::RefCell::new(
+                    digits.as_bytes().to_vec(),
+                ))))
+            }
             PrimOp::Utf8(uop) => {
                 use crate::core::Utf8Op;
                 match uop {

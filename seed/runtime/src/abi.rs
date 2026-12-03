@@ -828,6 +828,14 @@ pub unsafe extern "C" fn cinch_nat_from_decimal(ptr: *const u8, len: usize) -> i
     }
 }
 
+/// Render a borrowed `Nat` word as fresh ASCII decimal bytes.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn cinch_text_nat_to_decimal(word: i64) -> i64 {
+    let mut scratch = [0; 2];
+    let limbs = unsafe { nat_limbs(word, &mut scratch) };
+    box_bytes(crate::bytes::Bytes::from(crate::nat::decimal_bytes(limbs, false)))
+}
+
 /// Write the decimal digits of a `Nat` word into `buf`, returning the
 /// length written. Faults when `cap` is smaller than the digits (the
 /// buffer is then untouched).
@@ -1039,6 +1047,14 @@ pub unsafe extern "C" fn cinch_int_from_decimal(ptr: *const u8, len: usize) -> i
         Ok(v) => int_word(v),
         Err(e) => raise(e),
     }
+}
+
+/// Render a borrowed `Int` word as fresh ASCII decimal bytes.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn cinch_text_int_to_decimal(word: i64) -> i64 {
+    let mut scratch = [0; 2];
+    let (negative, limbs) = unsafe { int_parts(word, &mut scratch) };
+    box_bytes(crate::bytes::Bytes::from(crate::nat::decimal_bytes(limbs, negative)))
 }
 
 /// Write the decimal representation of an `Int` word (sign included) into
@@ -1726,6 +1742,39 @@ mod tests {
         let n = unsafe { cinch_int_to_decimal(w, buf.as_mut_ptr(), buf.len()) };
         assert_eq!(n, unsafe { cinch_int_decimal_len(w) });
         String::from_utf8(buf[..n].to_vec()).unwrap()
+    }
+
+    #[test]
+    fn decimal_byte_workers_cover_word_edges_and_wide_magnitudes() {
+        for digits in [
+            "0".to_owned(),
+            "4611686018427387904".to_owned(),
+            "9223372036854775808".to_owned(),
+            "18446744073709551615".to_owned(),
+            "18446744073709551616".to_owned(),
+            "100000000000000000000000000000000000009".to_owned(),
+            "1234567890".repeat(400),
+        ] {
+            unsafe {
+                let nat = nat_dec(&digits);
+                let first = cinch_text_nat_to_decimal(nat);
+                let second = cinch_text_nat_to_decimal(nat);
+                assert_ne!(first, second);
+                assert_eq!(as_bytes(first).as_slice(), digits.as_bytes());
+                assert_eq!(as_bytes(second).as_slice(), digits.as_bytes());
+                cinch_free(first);
+                cinch_free(second);
+                cinch_free(nat);
+                for signed in [&digits[..], &format!("-{digits}")] {
+                    let int = int_dec(signed);
+                    let formatted = cinch_text_int_to_decimal(int);
+                    let want = if digits == "0" { "0" } else { signed };
+                    assert_eq!(as_bytes(formatted).as_slice(), want.as_bytes());
+                    cinch_free(formatted);
+                    cinch_free(int);
+                }
+            }
+        }
     }
 
     #[test]

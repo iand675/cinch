@@ -643,6 +643,8 @@ fn emit_module(
         "declare i64 @cinch_text_md5(i64)",
         "declare i64 @cinch_text_hmac_sha256(i64, i64)",
         "declare i64 @cinch_text_f64_to_decimal(double)",
+        "declare i64 @cinch_text_nat_to_decimal(i64)",
+        "declare i64 @cinch_text_int_to_decimal(i64)",
         "declare double @cinch_text_f64_from_decimal(i64)",
         // The platform operations beyond the clock/fs-read/process homes
         // (`seed/runtime/src/platform.rs`): the mutating filesystem,
@@ -9414,7 +9416,7 @@ fn prim_body(b: &mut Builder, cx: &LowerCx, reg: &Registry, name: &str, op: Prim
             // canonical word like the other `F64` primals.
             use TextOp::*;
             match k {
-                Sha256 | Sha512 | Sha1 | Md5 => {
+                Sha256 | Sha512 | Sha1 | Md5 | NatToDecimal | IntToDecimal => {
                     let r = rt_call(b, k.extern_name(), &["i64 %p0".to_string()]);
                     ret(b, &r);
                 }
