@@ -1,11 +1,11 @@
 {
-  "commit": "46294832b82d41c109df7d15bae21a790bb4597f",
-  "description": "ABI 10 seed with Wave 0F recovery, Perf Rounds 1-2, PR #24/#25/#26/#27/#28 features, decimal formatting, and pool/TRMC runtime fixes.",
+  "commit": "14ffb91abd9c2795ada50c7cd84da521f444f252",
+  "description": "ABI 10 seed with Wave 0F recovery, Perf Rounds 1-2, PR #24-#28, algebraic constructors, sort-aware simp, and grindpoly SWAR/SoA/SIMD optimizations.",
   "patch": "compiler/seed/stage0.patch",
   "patch_sha256": "e6d92d662b708b720d4b30109f1bda620ec140f45f00928bd67aaa1e6054daf8",
-  "revision": "46294832b82d41c109df7d15bae21a790bb4597f",
+  "revision": "14ffb91abd9c2795ada50c7cd84da521f444f252",
   "runtime_abi": 10,
   "schema": 1,
-  "source_hash": "1275431419c42fd756ba8fbf83baeb953623b7b228b5d207c28ebf9fdba62140",
-  "source_sha256": "1275431419c42fd756ba8fbf83baeb953623b7b228b5d207c28ebf9fdba62140"
+  "source_hash": "e27abd9d5212d16087481aafa47cb181f7d22ebe74e8640b59fef6fa582d39f3",
+  "source_sha256": "e27abd9d5212d16087481aafa47cb181f7d22ebe74e8640b59fef6fa582d39f3"
 }

@@ -1,9 +1,9 @@
 {
-  "commit": "46294832b82d41c109df7d15bae21a790bb4597f",
-  "description": "ABI 10 packed provider with Wave 0F recovery, Perf Rounds 1-2, PR #24/#25/#26/#27/#28 features, decimal formatting, and pool/TRMC runtime fixes.",
-  "revision": "46294832b82d41c109df7d15bae21a790bb4597f",
+  "commit": "14ffb91abd9c2795ada50c7cd84da521f444f252",
+  "description": "ABI 10 packed provider with Wave 0F recovery, Perf Rounds 1-2, PR #24-#28, algebraic constructors, sort-aware simp, and grindpoly SWAR/SoA/SIMD optimizations.",
+  "revision": "14ffb91abd9c2795ada50c7cd84da521f444f252",
   "runtime_abi": 10,
   "schema": 1,
-  "source_hash": "fd2d37e47abb5d17e79a6682ce41c76766bdb1a181d9b22dd136b8f6e2691e06",
-  "source_sha256": "fd2d37e47abb5d17e79a6682ce41c76766bdb1a181d9b22dd136b8f6e2691e06"
+  "source_hash": "1ffab7d30dde2c35921ef034d0d3c04ee0f23b7dc8293717782f9d4781f49491",
+  "source_sha256": "1ffab7d30dde2c35921ef034d0d3c04ee0f23b7dc8293717782f9d4781f49491"
 }
