@@ -5,9 +5,10 @@ module Cinch.SourceBodyOrder where
 
   import Cinch.Index (graph-neighbors, reverse-graph-edges, graph-finish-order)
   import Data.HashMap (HashMap, hash-map-empty, hash-map-insert, hash-map-lookup)
+  import Data.Nat
   import Algebra.Semigroup
 
-  export source-body-order
+  export source-body-order, source-body-waves
 
   -- Rows retain declaration order: (identity, signature-index dependencies,
   -- runtime-body dependencies). Dependencies outside the rows are ignored for
@@ -100,3 +101,61 @@ module Cinch.SourceBodyOrder where
       Some names -> case body-groups rest members of
         Err message -> Err message
         Ok more -> Ok ((reverse names) : more)
+
+  component-max-dep-level :: List String -> HashMap String (List String) -> HashMap String String -> HashMap String Nat -> String -> Nat -> Nat
+  component-max-dep-level group forward components levels self best = case group of
+    [] -> best
+    member : rest ->
+      let next = edge-max-dep-level (graph-neighbors forward member) components levels self best in
+      component-max-dep-level rest forward components levels self next
+
+  edge-max-dep-level :: List String -> HashMap String String -> HashMap String Nat -> String -> Nat -> Nat
+  edge-max-dep-level edges components levels self best = case edges of
+    [] -> best
+    dep : rest ->
+      let candidate = case hash-map-lookup dep components of
+            None -> best
+            Some dep-rep -> if dep-rep == self then best else
+              let lvl = case hash-map-lookup dep-rep levels of Some n -> n; None -> 0 in
+              let needed = lvl + 1 in
+              if needed > best then needed else best in
+      edge-max-dep-level rest components levels self candidate
+
+  wave-insert-group :: Nat -> List String -> HashMap Nat (List (List String)) -> HashMap Nat (List (List String))
+  wave-insert-group lvl group buckets =
+    let existing = case hash-map-lookup lvl buckets of Some gs -> gs; None -> [] in
+    hash-map-insert lvl (group : existing) buckets
+
+  assign-component-waves :: List String -> HashMap String (List String) -> HashMap String String -> HashMap String (List String) -> HashMap String Nat -> HashMap Nat (List (List String)) -> Nat -> Result String (HashMap Nat (List (List String)), Nat)
+  assign-component-waves dependency-first forward components members levels buckets max-lvl = case dependency-first of
+    [] -> Ok (buckets, max-lvl)
+    rep : rest -> case hash-map-lookup rep members of
+      None -> Err ("Source body scheduling lost members for: " <> rep)
+      Some names ->
+        let group = reverse names in
+        let lvl = component-max-dep-level group forward components levels rep 0 in
+        let next-max = if lvl > max-lvl then lvl else max-lvl in
+        assign-component-waves rest forward components members (hash-map-insert rep lvl levels) (wave-insert-group lvl group buckets) next-max
+
+  collect-wave-levels :: Nat -> Nat -> HashMap Nat (List (List String)) -> List (List (List String)) -> List (List (List String))
+  collect-wave-levels idx max-lvl buckets acc =
+    if idx > max-lvl then reverse acc
+    else
+      let wave = case hash-map-lookup idx buckets of Some gs -> reverse gs; None -> [] in
+      let next-acc = case wave of [] -> acc; first : more -> wave : acc in
+      collect-wave-levels (idx + 1) max-lvl buckets next-acc
+
+  source-body-waves :: List (String, List String, List String) -> Result String (List (List (List String)))
+  source-body-waves rows = case body-identities rows hash-map-empty of
+    Err message -> Err message
+    Ok identities -> case body-graph rows identities [] hash-map-empty hash-map-empty of
+      SourceBodyGraph vertices forward backward ->
+        let (seen, order) = graph-finish-order forward vertices hash-map-empty [] in
+        let (components, dependency-first) = body-components backward order hash-map-empty hash-map-empty [] in
+        case body-members rows components hash-map-empty of
+          Err message -> Err message
+          Ok members -> case dependency-first of
+            [] -> Ok []
+            first : rest -> case assign-component-waves dependency-first forward components members hash-map-empty hash-map-empty 0 of
+              Err message -> Err message
+              Ok (buckets, max-lvl) -> Ok (collect-wave-levels 0 max-lvl buckets [])

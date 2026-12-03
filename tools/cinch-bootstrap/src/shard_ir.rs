@@ -653,8 +653,12 @@ pub fn declaration_for(define_text: &str) -> Result<String, String> {
         return Err(format!("not a define line: {preview:?}"));
     }
     let mut words = &head[1..];
+    let mut is_hidden = false;
     while let Some(&first) = words.first() {
         if is_strip_token(first) {
+            if first == "hidden" {
+                is_hidden = true;
+            }
             words = &words[1..];
         } else {
             break;
@@ -686,7 +690,13 @@ pub fn declaration_for(define_text: &str) -> Result<String, String> {
     };
     let params = &rest[1..end];
     let attrs = without_function_data(rest[end + 1..].trim())?;
-    let mut line = format!("declare {} {}({})", words.join(" "), &body[s_start..s_end], params);
+    let vis = if is_hidden { "hidden " } else { "" };
+    let mut line = format!(
+        "declare {vis}{} {}({})",
+        words.join(" "),
+        &body[s_start..s_end],
+        params
+    );
     if !attrs.is_empty() {
         line.push(' ');
         line.push_str(&attrs);
@@ -715,7 +725,11 @@ pub fn external_declaration(unit: &Unit) -> Result<String, String> {
     };
     let words: Vec<&str> = rhs.split_whitespace().collect();
     let mut idx = 0;
+    let mut is_hidden = false;
     while idx < words.len() && is_global_skip_token(words[idx]) {
+        if words[idx] == "hidden" {
+            is_hidden = true;
+        }
         idx += 1;
     }
     let mut kind = words.get(idx).copied().unwrap_or("global");
@@ -735,12 +749,12 @@ pub fn external_declaration(unit: &Unit) -> Result<String, String> {
         let preview: String = unit.text.chars().take(60).collect();
         return Err(format!("global has no type: {preview:?}"));
     }
-    Ok(format!("{} = external {kind} {value_type}\n", unit.symbol))
+    let vis = if is_hidden { "hidden " } else { "" };
+    Ok(format!("{} = external {vis}{kind} {value_type}\n", unit.symbol))
 }
 
-fn balanced_assignment(module: &Module, count: usize) -> Vec<usize> {
+fn balanced_assignment(module: &Module, count: usize) -> (Vec<usize>, Vec<usize>) {
     let mut loads = vec![0usize; count];
-    loads[0] += module.globals.iter().map(|u| u.lines()).sum::<usize>();
     loads[0] += module
         .metadata
         .iter()
@@ -757,51 +771,82 @@ fn balanced_assignment(module: &Module, count: usize) -> Vec<usize> {
             if n == 0 { 1 } else { n }
         })
         .sum::<usize>();
-    let line_counts: Vec<usize> = module.functions.iter().map(|u| u.lines()).collect();
-    let total: usize = line_counts.iter().sum();
-    let share = (total.div_ceil(count)).max(1);
+
+    let mut global_shards = vec![0usize; module.globals.len()];
+    for (idx, unit) in module.globals.iter().enumerate() {
+        let lines = unit.lines();
+        let shard_zero_only = unit.name.starts_with("llvm.")
+            || matches!(unit.linkage.as_str(), "internal" | "private" | "appending");
+        if shard_zero_only {
+            global_shards[idx] = 0;
+            loads[0] += lines;
+        } else {
+            let mut best = 0usize;
+            for k in 1..count {
+                if loads[k] < loads[best] {
+                    best = k;
+                }
+            }
+            global_shards[idx] = best;
+            loads[best] += lines;
+        }
+    }
+
+    let costs: Vec<usize> = module
+        .functions
+        .iter()
+        .map(|u| {
+            let l = u.lines();
+            l + (l * l) / 256
+        })
+        .collect();
+    let total: usize = costs.iter().sum();
+    let share = (total.div_ceil(count * 4)).max(1);
     let mut groups: BTreeMap<String, Vec<usize>> = BTreeMap::new();
     for (index, unit) in module.functions.iter().enumerate() {
         groups.entry(group_of(&unit.name)).or_default().push(index);
     }
-    let mut shards = vec![0usize; module.functions.len()];
 
-    let place = |chunk: &[usize], loads: &mut [usize], shards: &mut [usize]| {
+    let mut chunks: Vec<(usize, Vec<usize>)> = Vec::new();
+    for indices in groups.values() {
+        let mut chunk = Vec::new();
+        let mut size = 0usize;
+        for &index in indices {
+            let weight = costs[index];
+            if !chunk.is_empty() && size + weight > share {
+                chunks.push((size, chunk));
+                chunk = Vec::new();
+                size = 0;
+            }
+            chunk.push(index);
+            size += weight;
+            if size >= share {
+                chunks.push((size, chunk));
+                chunk = Vec::new();
+                size = 0;
+            }
+        }
+        if !chunk.is_empty() {
+            chunks.push((size, chunk));
+        }
+    }
+    // Longest processing time (LPT) first with deterministic index tie-break.
+    chunks.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1[0].cmp(&b.1[0])));
+
+    let mut shards = vec![0usize; module.functions.len()];
+    for (_, chunk) in chunks {
         let mut best = 0usize;
         for k in 1..count {
             if loads[k] < loads[best] {
                 best = k;
             }
         }
-        for &idx in chunk {
+        for idx in chunk {
             shards[idx] = best;
-            loads[best] += line_counts[idx];
-        }
-    };
-
-    for indices in groups.values() {
-        let mut chunk = Vec::new();
-        let mut size = 0usize;
-        for &index in indices {
-            let lines = line_counts[index];
-            if !chunk.is_empty() && size + lines > share {
-                place(&chunk, &mut loads, &mut shards);
-                chunk.clear();
-                size = 0;
-            }
-            chunk.push(index);
-            size += lines;
-            if size >= share {
-                place(&chunk, &mut loads, &mut shards);
-                chunk.clear();
-                size = 0;
-            }
-        }
-        if !chunk.is_empty() {
-            place(&chunk, &mut loads, &mut shards);
+            loads[best] += costs[idx];
         }
     }
-    shards
+    (shards, global_shards)
 }
 
 fn bucket(text: &str, count: usize) -> usize {
@@ -852,7 +897,22 @@ pub fn stable_assignment(module: &Module, count: usize) -> Result<Vec<usize>, St
 pub fn promote_locals(module: &mut Module, tag: &str) -> usize {
     let mut renamed: HashMap<String, String> = HashMap::new();
     for unit in &module.functions {
-        if unit.linkage == "internal" || unit.linkage == "private" {
+        let header = unit
+            .text
+            .split_once('\n')
+            .map(|(h, _)| h)
+            .unwrap_or(&unit.text);
+        if (unit.linkage == "internal" || unit.linkage == "private")
+            && !header.contains(" alwaysinline")
+        {
+            renamed.insert(unit.name.clone(), format!("@\"{}${tag}\"", unit.name));
+        }
+    }
+    for unit in &module.globals {
+        if (unit.linkage == "internal" || unit.linkage == "private")
+            && !unit.name.starts_with("llvm.")
+            && !matches!(unit.body_kind.as_str(), "alias" | "ifunc")
+        {
             renamed.insert(unit.name.clone(), format!("@\"{}${tag}\"", unit.name));
         }
     }
@@ -875,7 +935,25 @@ pub fn promote_locals(module: &mut Module, tag: &str) -> usize {
         }
     }
     for unit in &mut module.globals {
+        let is_local = renamed.contains_key(&unit.name);
         unit.text = rewrite_references(&unit.text, &renamed);
+        if is_local {
+            if let Some((lhs, rhs)) = unit.text.split_once(" = ") {
+                let rhs_trimmed = rhs.trim_start();
+                let new_rhs = if let Some(rest) = rhs_trimmed.strip_prefix("internal ") {
+                    format!("hidden {rest}")
+                } else if let Some(rest) = rhs_trimmed.strip_prefix("private ") {
+                    format!("hidden {rest}")
+                } else {
+                    rhs_trimmed.to_string()
+                };
+                unit.text = format!("{lhs} = {new_rhs}");
+            }
+            let sym = renamed[&unit.name].clone();
+            unit.name = sym[2..sym.len() - 1].to_string();
+            unit.symbol = sym;
+            unit.linkage.clear();
+        }
     }
     for line in &mut module.other {
         *line = rewrite_references(line, &renamed);
@@ -896,8 +974,11 @@ pub fn split_module(text: &str, count: usize, stable: bool) -> Result<Vec<String
 }
 
 fn shard_parts(module: &Module, count: usize, stable: bool) -> Result<Vec<Vec<String>>, String> {
-    let shard_of_function = if stable {
-        stable_assignment(module, count)?
+    let (shard_of_function, shard_of_global) = if stable {
+        (
+            stable_assignment(module, count)?,
+            vec![0usize; module.globals.len()],
+        )
     } else {
         balanced_assignment(module, count)
     };
@@ -912,18 +993,22 @@ fn shard_parts(module: &Module, count: usize, stable: bool) -> Result<Vec<Vec<St
     for (unit, &shard) in module.functions.iter().zip(shard_of_function.iter()) {
         per_shard[shard].push(unit);
     }
+    let mut globals_per_shard: Vec<Vec<&Unit>> = vec![Vec::new(); count];
+    for (unit, &shard) in module.globals.iter().zip(shard_of_global.iter()) {
+        globals_per_shard[shard].push(unit);
+    }
 
     let mut out = Vec::with_capacity(count);
     for (shard, units) in per_shard.iter().enumerate() {
         let mut parts = module.header.clone();
         let mut defined: BTreeSet<String> = units.iter().map(|u| u.name.clone()).collect();
+        if shard == 0 && !module.has_metadata_attachments {
+            parts.extend(module.metadata.iter().cloned());
+        }
+        parts.extend(globals_per_shard[shard].iter().map(|u| u.text.clone()));
+        defined.extend(globals_per_shard[shard].iter().map(|u| u.name.clone()));
         if shard == 0 {
-            if !module.has_metadata_attachments {
-                parts.extend(module.metadata.iter().cloned());
-            }
-            parts.extend(module.globals.iter().map(|u| u.text.clone()));
             parts.extend(module.other.iter().cloned());
-            defined.extend(module.globals.iter().map(|u| u.name.clone()));
         }
         if module.has_metadata_attachments {
             parts.extend(module.metadata.iter().cloned());
@@ -1467,7 +1552,8 @@ pub fn clang_main(argv: &[String]) -> i32 {
     }
 
     let result = (|| -> Result<i32, String> {
-        let shards = write_shards(&ir_path, &directory, count, "compiler", stable, None)?;
+        let promote = if count > 1 { Some("cinchsh") } else { None };
+        let shards = write_shards(&ir_path, &directory, count, "compiler", stable, promote)?;
         let objects = object_paths(&directory, count, "compiler");
         let env_map: BTreeMap<String, String> = env::vars().collect();
         let mut cache = object_cache(&real, &compile_flags)?;
@@ -1515,5 +1601,131 @@ pub fn clang_main(argv: &[String]) -> i32 {
             eprintln!("shard_ir: {e}");
             1
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn promote_locals_promotes_private_functions_and_globals_and_skips_llvm() {
+        let ir = "\
+@llvm.compiler.used = appending global [1 x ptr] [ptr @priv_fn], section \"llvm.metadata\"\n\
+@priv_g = private unnamed_addr constant [9 x i8] c\"internal \"\n\
+@\"self$2eg\" = private unnamed_addr constant { ptr, ptr } { ptr @\"self$2eg\", ptr @priv_g }\n\
+define internal fastcc i64 @priv_fn() {\n\
+  %p = ptrtoint ptr @\"self$2eg\" to i64\n\
+  ret i64 %p\n\
+}\n\
+define i64 @pub_fn() {\n\
+  %v = call fastcc i64 @priv_fn()\n\
+  ret i64 %v\n\
+}\n";
+        let mut module = parse_module(ir).unwrap();
+        let count = promote_locals(&mut module, "cinchsh");
+        assert_eq!(count, 3);
+
+        let llvm_used = &module.globals[0];
+        assert_eq!(llvm_used.name, "llvm.compiler.used");
+        assert_eq!(llvm_used.linkage, "appending");
+        assert!(llvm_used.text.contains("ptr @\"priv_fn$cinchsh\""));
+
+        let priv_g = &module.globals[1];
+        assert_eq!(priv_g.name, "priv_g$cinchsh");
+        assert!(priv_g.linkage.is_empty());
+        assert!(priv_g.text.starts_with("@\"priv_g$cinchsh\" = hidden unnamed_addr constant"));
+        // String literal content must stay untouched.
+        assert!(priv_g.text.contains("c\"internal \""));
+
+        let self_g = &module.globals[2];
+        assert_eq!(self_g.name, "self$2eg$cinchsh");
+        assert!(self_g.text.contains("ptr @\"self$2eg$cinchsh\", ptr @\"priv_g$cinchsh\""));
+
+        let parts = shard_parts(&module, 2, false).unwrap();
+        let shard0 = parts[0].concat();
+        let shard1 = parts[1].concat();
+        // Promoted private function and globals are never defined in both shards.
+        assert_eq!(
+            shard0.matches("define hidden fastcc i64 @\"priv_fn$cinchsh\"").count()
+                + shard1.matches("define hidden fastcc i64 @\"priv_fn$cinchsh\"").count(),
+            1
+        );
+        assert_eq!(
+            shard0.matches("@\"priv_g$cinchsh\" = hidden").count()
+                + shard1.matches("@\"priv_g$cinchsh\" = hidden").count(),
+            1
+        );
+        assert_eq!(
+            shard0.matches("@\"self$2eg$cinchsh\" = hidden").count()
+                + shard1.matches("@\"self$2eg$cinchsh\" = hidden").count(),
+            1
+        );
+        // Cross-shard references use external hidden declarations.
+        let combined_decls = format!("{shard0}\n{shard1}");
+        assert!(combined_decls.contains("declare hidden fastcc i64 @\"priv_fn$cinchsh\"()"));
+        assert!(
+            combined_decls.contains("@\"priv_g$cinchsh\" = external hidden constant")
+                || combined_decls.contains("@\"self$2eg$cinchsh\" = external hidden constant")
+        );
+    }
+
+    #[test]
+    fn balanced_assignment_distributes_globals_and_lpt_functions() {
+        let mut ir = String::new();
+        for i in 0..8 {
+            ir.push_str(&format!(
+                "@\"g{i}$cinchsh\" = hidden constant i64 {i}\n"
+            ));
+        }
+        // Two huge functions in alphabetical order inside the same module group.
+        let big_body = "  %x = add i64 1, 2\n".repeat(40);
+        ir.push_str(&format!("define i64 @\"A.fn1\"() {{\n{big_body}  ret i64 0\n}}\n"));
+        ir.push_str(&format!("define i64 @\"A.fn2\"() {{\n{big_body}  ret i64 0\n}}\n"));
+        ir.push_str("define i64 @\"B.small1\"() {\n  ret i64 1\n}\n");
+        ir.push_str("define i64 @\"B.small2\"() {\n  ret i64 2\n}\n");
+
+        let module = parse_module(&ir).unwrap();
+        let (fn_shards, g_shards) = balanced_assignment(&module, 2);
+        // Globals distributed across both shards, not dumped only on shard 0.
+        assert!(g_shards.contains(&0));
+        assert!(g_shards.contains(&1));
+        // The two huge functions land on separate shards.
+        assert_ne!(fn_shards[0], fn_shards[1]);
+    }
+
+    #[test]
+    fn promote_locals_preserves_alwaysinline_functions_and_copies_per_shard() {
+        let ir = "\
+define internal void @cinch.typed.rc.dup(i64 %w) alwaysinline {\n\
+  ret void\n\
+}\n\
+define internal i64 @helper() {\n\
+  call void @cinch.typed.rc.dup(i64 1)\n\
+  ret i64 1\n\
+}\n\
+define i64 @pub_a() {\n\
+  call void @cinch.typed.rc.dup(i64 2)\n\
+  ret i64 2\n\
+}\n\
+define i64 @pub_b() {\n\
+  call void @cinch.typed.rc.dup(i64 3)\n\
+  %r = call i64 @helper()\n\
+  ret i64 %r\n\
+}\n";
+        let mut module = parse_module(ir).unwrap();
+        // Only @helper should be promoted; alwaysinline helper stays internal.
+        let count = promote_locals(&mut module, "cinchsh");
+        assert_eq!(count, 1);
+        assert!(module
+            .functions
+            .iter()
+            .any(|u| u.name == "cinch.typed.rc.dup" && u.linkage == "internal"));
+
+        let parts = shard_parts(&module, 2, false).unwrap();
+        let shard0 = parts[0].concat();
+        let shard1 = parts[1].concat();
+        assert!(shard0.contains("define internal void @cinch.typed.rc.dup(i64 %w) alwaysinline"));
+        assert!(shard1.contains("define internal void @cinch.typed.rc.dup(i64 %w) alwaysinline"));
     }
 }

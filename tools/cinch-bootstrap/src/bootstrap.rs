@@ -1230,13 +1230,14 @@ impl BootstrapContext {
                 return Ok((shared, paths));
             }
         }
+        let promote = if jobs > 1 { Some("cinchsh") } else { None };
         let shards = shard_ir::write_shards(
             &shared,
             shared.parent().unwrap(),
             jobs,
             "compiler",
             self.stable_shards,
-            None,
+            promote,
         )?;
         let mut hashes = Vec::with_capacity(shards.len());
         for p in &shards {
@@ -2287,8 +2288,9 @@ pub fn run_subprocess_measured(
 
 pub fn default_jobs() -> Result<usize, String> {
     let cores = sys::cpu_count();
-    let slots = build_slots::slot_count()?;
-    Ok((cores / 2).min((cores / slots).max(1)).max(1))
+    let active = build_slots::status().map(|v| v.len()).unwrap_or(0);
+    let share = (cores / (active + 1)).max(1);
+    Ok(((cores * 2) / 3).min(12).min(share).max(1))
 }
 
 pub fn resolve_jobs(flag: Option<i64>) -> Result<usize, String> {

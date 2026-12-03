@@ -445,17 +445,20 @@ module Cinch.ExportNominal where
     references :: HashMap String (List String)
     refinements :: HashMap String Decl
     signatures :: HashMap String (Nat, TypeExpr)
+    opaques :: HashMap String Decl
+    type-families :: HashMap String Decl
 
   declaration-reference-index :: List Decl -> DeclarationReferences
-  declaration-reference-index declarations = reference-index-of declarations 0 (DeclarationReferences hash-map-empty hash-map-empty hash-map-empty)
+  declaration-reference-index declarations = reference-index-of declarations 0 (DeclarationReferences hash-map-empty hash-map-empty hash-map-empty hash-map-empty hash-map-empty)
   reference-index-of :: List Decl -> Nat -> DeclarationReferences -> DeclarationReferences
   reference-index-of declarations position index = case declarations of
     [] -> index
     declaration : rest -> case index of
-      DeclarationReferences references refinements signatures ->
+      DeclarationReferences references refinements signatures opaques type-families ->
         reference-index-of rest (position + 1)
           (DeclarationReferences (reference-index-insert (reference-entries declaration) references)
-            (index-refinement declaration refinements) (index-signature declaration position signatures))
+            (index-refinement declaration refinements) (index-signature declaration position signatures)
+            (index-opaque declaration opaques) (index-type-family declaration type-families))
   index-refinement :: Decl -> HashMap String Decl -> HashMap String Decl
   index-refinement declaration refinements = case declaration of
     DRefine sp actual params binder predicate ->
@@ -464,6 +467,22 @@ module Cinch.ExportNominal where
         Ok identity -> first-declaration identity declaration named
         Err error -> named
     other -> refinements
+  index-opaque :: Decl -> HashMap String Decl -> HashMap String Decl
+  index-opaque declaration opaques = case declaration of
+    DOpaque sp actual params kind ->
+      let named = first-declaration actual declaration opaques in
+      case export-global actual of
+        Ok identity -> first-declaration identity declaration named
+        Err error -> named
+    other -> opaques
+  index-type-family :: Decl -> HashMap String Decl -> HashMap String Decl
+  index-type-family declaration type-families = case declaration of
+    DTypeFamily sp actual params rkind closed eqs ->
+      let named = first-declaration actual declaration type-families in
+      case export-global actual of
+        Ok identity -> first-declaration identity declaration named
+        Err error -> named
+    other -> type-families
   first-declaration :: String -> Decl -> HashMap String Decl -> HashMap String Decl
   first-declaration name declaration index = case hash-map-lookup name index of
     Some first -> index
@@ -479,9 +498,13 @@ module Cinch.ExportNominal where
     other -> signatures
   indexed-abstract-type :: List Decl -> DeclarationReferences -> String -> Option (Result String Json)
   indexed-abstract-type declarations index name = case index of
-    DeclarationReferences references refinements signatures -> case hash-map-lookup name refinements of
+    DeclarationReferences references refinements signatures opaques type-families -> case hash-map-lookup name refinements of
       Some declaration -> Some (refinement-nominal declarations declaration)
-      None -> source-opaque declarations name
+      None -> case hash-map-lookup name opaques of
+        Some declaration -> Some (opaque-nominal declarations declaration)
+        None -> case hash-map-lookup name type-families of
+          Some declaration -> Some (type-family-nominal declaration)
+          None -> None
   reference-index-insert :: List (String, List String) -> HashMap String (List String) -> HashMap String (List String)
   reference-index-insert entries index = case entries of
     [] -> index
@@ -490,10 +513,10 @@ module Cinch.ExportNominal where
   reference-names-of name index = case hash-map-lookup name index of Some refs -> refs; None -> []
   binding-reference-names :: String -> DeclarationReferences -> List String
   binding-reference-names name index = case index of
-    DeclarationReferences references refinements signatures -> reference-names-of name references
+    DeclarationReferences references refinements signatures opaques type-families -> reference-names-of name references
   binding-source-type :: DeclarationReferences -> String -> Option TypeExpr
   binding-source-type index name = case index of
-    DeclarationReferences references refinements signatures ->
+    DeclarationReferences references refinements signatures opaques type-families ->
       case earliest-signature signatures (name : (string-concat "m." name) : (reference-names-of name references)) None of
         Some (position, ty) -> Some ty
         None -> None
@@ -507,4 +530,4 @@ module Cinch.ExportNominal where
         None -> earliest-signature signatures rest (Some (position, ty))
   binding-refinements :: List Decl -> DeclarationReferences -> String -> Result String Json
   binding-refinements declarations index name = case index of
-    DeclarationReferences references refinements signatures -> referenced-refinements declarations refinements (binding-reference-names name index) []
+    DeclarationReferences references refinements signatures opaques type-families -> referenced-refinements declarations refinements (binding-reference-names name index) []

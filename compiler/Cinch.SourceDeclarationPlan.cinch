@@ -2,13 +2,13 @@ module Cinch.SourceDeclarationPlan where
 
   import Cinch.Ast
   import Cinch.Contracts (declaration-references)
-  import Cinch.SourceBodyOrder (source-body-order)
+  import Cinch.SourceBodyOrder (source-body-order, source-body-waves)
   import Data.HashMap (HashMap, hash-map-empty, hash-map-insert, hash-map-lookup)
   import Text.Lex (Span, span-start, span-end, span-line, span-col)
   import Algebra.Semigroup
 
   export SourceDeclarationPlan, SourceBodyUnit, source-declaration-plan
-  export source-plan-base, source-plan-groups, source-plan-unit
+  export source-plan-base, source-plan-groups, source-plan-waves, source-plan-unit
   export source-unit-name, source-unit-headers, source-unit-runtime, source-unit-proofs
 
   record SourceBodyUnit where
@@ -20,6 +20,7 @@ module Cinch.SourceDeclarationPlan where
   record SourceDeclarationPlan where
     base :: List Decl
     groups :: List (List String)
+    waves :: List (List (List String))
     owners :: HashMap String String
     units :: HashMap String SourceBodyUnit
 
@@ -27,6 +28,8 @@ module Cinch.SourceDeclarationPlan where
   source-plan-base plan = plan.base
   source-plan-groups :: SourceDeclarationPlan -> List (List String)
   source-plan-groups plan = plan.groups
+  source-plan-waves :: SourceDeclarationPlan -> List (List (List String))
+  source-plan-waves plan = plan.waves
   source-plan-unit :: SourceDeclarationPlan -> String -> Option SourceBodyUnit
   source-plan-unit plan name = hash-map-lookup name plan.units
   source-unit-name :: SourceBodyUnit -> String
@@ -41,6 +44,14 @@ module Cinch.SourceDeclarationPlan where
 
   plan-empty :: forall a. List a -> Bool
   plan-empty values = case values of [] -> True; first : rest -> False
+  flatten-waves-rev :: List (List (List String)) -> List (List String) -> List (List String)
+  flatten-waves-rev waves acc = case waves of
+    [] -> reverse acc
+    w : rest -> flatten-waves-rev rest (prepend-wave-rev w acc)
+  prepend-wave-rev :: List (List String) -> List (List String) -> List (List String)
+  prepend-wave-rev items acc = case items of
+    [] -> acc
+    x : rest -> prepend-wave-rev rest (x : acc)
   -- A candidate retains original declarations. References below are scheduling
   -- edges only; neither reachability nor group membership admits a proof.
   source-declaration-plan :: List Decl -> Result String SourceDeclarationPlan
@@ -51,9 +62,9 @@ module Cinch.SourceDeclarationPlan where
       let units = plan-select names candidates owners deferred hash-map-empty in
       case plan-anonymous-headers declarations owners deferred of
         Err message -> Err message
-        Ok ready -> case source-body-order (plan-rows names units owners) of
+        Ok ready -> case source-body-waves (plan-rows names units owners) of
           Err message -> Err message
-          Ok groups -> Ok (SourceDeclarationPlan (plan-base declarations owners deferred) groups owners units)
+          Ok waves -> Ok (SourceDeclarationPlan (plan-base declarations owners deferred) (flatten-waves-rev waves []) waves owners units)
 
   -- These declarations bind an application, not the family identity. The
   -- registration owner must supply their actual unit identity before they can

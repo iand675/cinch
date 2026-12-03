@@ -42,7 +42,7 @@ module Cinch.RuntimeIr where
   import Cinch.Document
   import Cinch.Target (TargetProfile, host-profile, selection-arch, target-ir-header, isa-llvm-features)
   import Data.List (split-at)
-  import Data.HashMap (HashMap, hash-map-empty, hash-map-insert, hash-map-lookup, hash-map-to-list)
+  import Data.HashMap (HashMap, hash-map-empty, hash-map-insert, hash-map-lookup, hash-map-is-empty, hash-map-to-list)
 
   export emit-runtime-program, emit-runtime-program-with-object, emit-runtime-program-counting, check-runtime-entry
   export emit-runtime-program-mode, emit-runtime-program-with-object-mode, emit-runtime-program-counting-mode
@@ -201,19 +201,25 @@ module Cinch.RuntimeIr where
     types :: HashMap String CoreData
     constructors :: HashMap String (String, Nat, CoreConstructor)
     unpacked :: Bool
+    value-layouts :: HashMap String (String, Nat, Nat, List ValueField)
   index-data :: List CoreData -> DataIndex
-  index-data datas = case index-data-rows datas of (types, constructors) -> DataIndex datas types constructors (includes-unpacked datas)
+  index-data datas = case index-data-rows datas of
+    (types, constructors, vlayouts) -> DataIndex datas types constructors (includes-unpacked datas) vlayouts
   includes-unpacked :: List CoreData -> Bool
   includes-unpacked datas = case datas of
     [] -> False
     d : rest -> (case core-data-layout d of UnpackedRecord fields -> True; other -> includes-unpacked rest)
 
-  index-data-rows :: List CoreData -> (HashMap String CoreData, HashMap String (String, Nat, CoreConstructor))
+  index-data-rows :: List CoreData -> (HashMap String CoreData, HashMap String (String, Nat, CoreConstructor), HashMap String (String, Nat, Nat, List ValueField))
   index-data-rows rows = case rows of
-    [] -> (hash-map-empty, hash-map-empty)
+    [] -> (hash-map-empty, hash-map-empty, hash-map-empty)
     d : rest -> case index-data-rows rest of
-      (types, constructors) -> let owner = core-data-name d in
-        (hash-map-insert owner d types, index-constructors owner 0 (core-data-constructors d) constructors)
+      (types, constructors, vlayouts) ->
+        let owner = core-data-name d in
+        let next-vlayouts = case core-data-layout d of
+              ValueData repr sz al fs -> hash-map-insert owner (repr, sz, al, fs) vlayouts
+              other -> vlayouts in
+        (hash-map-insert owner d types, index-constructors owner 0 (core-data-constructors d) constructors, next-vlayouts)
   index-constructors :: String -> Nat -> List CoreConstructor -> HashMap String (String, Nat, CoreConstructor) -> HashMap String (String, Nat, CoreConstructor)
   index-constructors owner tag constructors index = case constructors of
     [] -> index
@@ -463,7 +469,7 @@ module Cinch.RuntimeIr where
   writer-program :: Writer -> ProgramInfo
   writer-program w = case w.context of RuntimeContext info bounds rigids queue inlining -> info
   program-data :: ProgramInfo -> List CoreData
-  program-data info = case info.index-of of DataIndex datas types constructors unpacked -> datas
+  program-data info = case info.index-of of DataIndex datas types constructors unpacked vlayouts -> datas
   is-type-family-name :: String -> List TypeFamilyRuleSet -> Bool
   is-type-family-name name families = case families of
     [] -> False
@@ -811,7 +817,7 @@ module Cinch.RuntimeIr where
     [] -> False
     binding : rest -> checked-method-matches binding name owner slot || matches-method name owner slot rest
   data-declaration :: String -> ProgramInfo -> Option CoreData
-  data-declaration name info = case info.index-of of DataIndex datas types constructors unpacked -> hash-map-lookup name types
+  data-declaration name info = case info.index-of of DataIndex datas types constructors unpacked vlayouts -> hash-map-lookup name types
   type-head :: UType -> UType
   type-head ty = case base ty of UApp f x -> type-head f; other -> other
   representation :: Nat -> List (Nat, Nat) -> Option Nat
@@ -873,9 +879,10 @@ module Cinch.RuntimeIr where
               Some code | is-val-class code -> Some (val-class-size code, val-class-align code)
               other -> None)
         other -> case type-head ty of
-          UCon name KType -> (case value-layout-of name (context.info.index-of.datas) of
-            Some (repr, sz, al, fs) -> Some (sz, al)
-            None -> None)
+          UCon name KType -> (if hash-map-is-empty (context.info.index-of.value-layouts) then None
+            else case hash-map-lookup name (context.info.index-of.value-layouts) of
+              Some (repr, sz, al, fs) -> Some (sz, al)
+              None -> None)
           other -> None
   is-value-type :: RuntimeContext -> UType -> Bool
   is-value-type context ty = case type-value-size-align context ty of Some pair -> True; None -> False
@@ -1814,7 +1821,7 @@ module Cinch.RuntimeIr where
     [] -> 0
     first : rest -> if tag == 0 then first else data-descriptor rest (tag - 1)
   constructor :: String -> ProgramInfo -> Option (String, Nat, CoreConstructor)
-  constructor name info = case info.index-of of DataIndex datas types constructors unpacked -> hash-map-lookup name constructors
+  constructor name info = case info.index-of of DataIndex datas types constructors unpacked vlayouts -> hash-map-lookup name constructors
   -- Preserve first-definition lookup order for both source workers and
   -- dictionary fields. The index never determines emitted worker order.
   index-definitions :: List CoreDefinition -> HashMap String CoreDefinition -> HashMap String CoreDefinition
@@ -11264,19 +11271,20 @@ module Cinch.RuntimeIr where
     [] -> None
     vf : rest -> if vf.vf-name == wanted then Some vf else find-runtime-value-field wanted rest
 
-  resolve-runtime-value-path :: List CoreData -> UType -> List String -> Nat -> Option (Nat, UType)
-  resolve-runtime-value-path datas carrier labels acc = case labels of
-    [] -> None
-    label : rest -> case type-head (base carrier) of
-      UCon owner KType -> (case value-layout-of owner datas of
-        Some (repr, sz, al, vfields) -> (case find-runtime-value-field label vfields of
-          Some vf -> let off = acc + vf.vf-offset in
-            case rest of
-              [] -> Some (off, vf.vf-type)
-              more -> resolve-runtime-value-path datas (vf.vf-type) more off
+  resolve-runtime-value-path :: HashMap String (String, Nat, Nat, List ValueField) -> UType -> List String -> Nat -> Option (Nat, UType)
+  resolve-runtime-value-path vlayouts carrier labels acc =
+    if hash-map-is-empty vlayouts then None else case labels of
+      [] -> None
+      label : rest -> case type-head (base carrier) of
+        UCon owner KType -> (case hash-map-lookup owner vlayouts of
+          Some (repr, sz, al, vfields) -> (case find-runtime-value-field label vfields of
+            Some vf -> let off = acc + vf.vf-offset in
+              case rest of
+                [] -> Some (off, vf.vf-type)
+                more -> resolve-runtime-value-path vlayouts (vf.vf-type) more off
+            None -> None)
           None -> None)
-        None -> None)
-      other -> None
+        other -> None
 
   eval-place-ptr :: List CoreDefinition -> List Local -> Writer -> CoreTerm -> (Writer, String)
   eval-place-ptr definitions locals w place = case place of
@@ -11326,7 +11334,7 @@ module Cinch.RuntimeIr where
       (case args of
         CArgument at place (CArgument bt (CString st sty path) (CArgumentsEnd end)) ->
           (case borrow-type-parts (base (core-type place)) of
-            Some (is-mut, region, carrier) -> (case resolve-runtime-value-path datas carrier (string-split-on "." path) 0 of
+            Some (is-mut, region, carrier) -> (case resolve-runtime-value-path (w.context.info.index-of.value-layouts) carrier (string-split-on "." path) 0 of
               Some (off, fty) -> case eval-place-ptr definitions locals w place of
                 (w1, base-ptr) -> emit-load-at w1 base-ptr off fty
               None -> unsupported w sp ("unknown value field path: " <> path))
@@ -11336,7 +11344,7 @@ module Cinch.RuntimeIr where
       (case args of
         CArgument at place (CArgument bt (CString st sty path) (CArgument ct val-term (CArgumentsEnd end))) ->
           (case mutable-borrow (base (core-type place)) of
-            Some (region, carrier) -> (case resolve-runtime-value-path datas carrier (string-split-on "." path) 0 of
+            Some (region, carrier) -> (case resolve-runtime-value-path (w.context.info.index-of.value-layouts) carrier (string-split-on "." path) 0 of
               Some (off, fty) -> case eval-place-ptr definitions locals w place of
                 (w1, base-ptr) -> case expression definitions locals w1 val-term of
                   (w2, val-reg) -> (emit-store-at w2 base-ptr off fty val-reg, "0")
@@ -11347,7 +11355,7 @@ module Cinch.RuntimeIr where
       (case args of
         CArgument at place (CArgument bt (CString st sty path) (CArgumentsEnd end)) ->
           (case borrow-type-parts (base (core-type place)) of
-            Some (is-mut, region, carrier) -> (case resolve-runtime-value-path datas carrier (string-split-on "." path) 0 of
+            Some (is-mut, region, carrier) -> (case resolve-runtime-value-path (w.context.info.index-of.value-layouts) carrier (string-split-on "." path) 0 of
               Some (off, fty) -> case eval-place-ptr definitions locals w place of
                 (w1, base-ptr) -> case emit-gep-offset w1 base-ptr off of
                   (w2, sub-ptr) ->
@@ -11531,7 +11539,7 @@ module Cinch.RuntimeIr where
   largest-pattern-id patterns = case patterns of [] -> 0; p : rest -> handler-largest (handler-pattern-id p) (largest-pattern-id rest)
   prepare-match :: List CorePattern -> CoreTerm -> List Local -> Writer -> (List CorePattern, CoreTerm, Writer)
   prepare-match patterns body locals w = case (writer-program w).index-of of
-    DataIndex datas types ctors unpacked -> if not unpacked || not (needs-unpacked-patterns (unpacked-slots w) patterns) then (patterns, body, w) else
+    DataIndex datas types ctors unpacked vlayouts -> if not unpacked || not (needs-unpacked-patterns (unpacked-slots w) patterns) then (patterns, body, w) else
       let next = 1 + handler-largest (handler-term-id body) (handler-largest (handler-local-id locals) (largest-pattern-id patterns)) in
       (case w.globals.source-trace of
         None -> (case lower-unpacked-patterns term-uses (unpacked-slots w) patterns body next of
@@ -14747,7 +14755,9 @@ module Cinch.RuntimeIr where
       "  %p = inttoptr i64 %u to ptr\n  %hp = getelementptr inbounds i8, ptr %p, i64 -8\n", hdr-load,
       "  %top = shl i64 %h, 29\n  %nf = icmp slt i64 %top, 9223372035781033984\n  %pos = icmp sgt i64 %top, 0\n  %plain = and i1 %pos, %nf\n",
       "  br i1 %plain, label %inc, label %other\ninc:\n  %h1 = add i64 %h, 1\n  store i64 %h1, ptr %hp, align 8, !tbaa !10\n  br label %done\n",
-      if concurrent then
+      if concurrent && not wasm32 then
+        "other:\n  %nz = icmp ne i64 %top, 0\n  %shared = and i1 %nz, %nf\n  br i1 %shared, label %mt, label %done\nmt:\n  %_mt = atomicrmw sub ptr %hp, i64 1 monotonic, align 8\n  br label %done\ndone:\n  ret void\n}\n"
+      else if concurrent then
         "other:\n  %nz = icmp ne i64 %top, 0\n  %shared = and i1 %nz, %nf\n  br i1 %shared, label %mt, label %done\nmt:\n  call void @cinch_dup_mt(i64 %u)\n  br label %done\ndone:\n  ret void\n}\n"
       else
         "other:\n  br label %done\ndone:\n  ret void\n}\n",
@@ -14758,7 +14768,10 @@ module Cinch.RuntimeIr where
       "  br i1 %plain, label %dec, label %other\ndec:\n  %h1 = sub i64 %h, 1\n  store i64 %h1, ptr %hp, align 8, !tbaa !10\n  br label %done\n",
       "other:\n  switch i64 %top, label %", if concurrent then "mt" else "done", " [\n    i64 0, label %done\n    i64 536870912, label %slow\n    i64 9223372036317904896, label %frame\n    i64 9223372035781033984, label %done\n  ]\n",
       "slow:\n  call void @cinch_drop_slow(i64 %u)\n  br label %done\nframe:\n  call void @cinch_frame_release(i64 %u)\n  br label %done\n",
-      if concurrent then "mt:\n  call void @cinch_drop_mt(i64 %u)\n  br label %done\n" else "",
+      if concurrent && not wasm32 then
+        "mt:\n  %mt_old = atomicrmw add ptr %hp, i64 1 release, align 8\n  %mt_top = shl i64 %mt_old, 29\n  %mt_last = icmp eq i64 %mt_top, -536870912\n  br i1 %mt_last, label %mt_rel, label %done\nmt_rel:\n  fence acquire\n  %mt_hi = and i64 %mt_old, -34359738368\n  %mt_fresh = or i64 %mt_hi, 1\n  store i64 %mt_fresh, ptr %hp, align 8, !tbaa !10\n  br label %slow\n"
+      else if concurrent then "mt:\n  call void @cinch_drop_mt(i64 %u)\n  br label %done\n"
+      else "",
       "done:\n  ret void\n}\n",
       "define internal void @cinch.typed.rc.dup.local(i64 %w) alwaysinline", function-open wasm32, "\nentry:\n",
       "  %u = and i64 %w, -7\n  %lo = and i64 %w, 1\n  %null = icmp eq i64 %u, 0\n  %imm = icmp ne i64 %lo, 0\n  %skip = or i1 %null, %imm\n  br i1 %skip, label %done, label %block\nblock:\n",

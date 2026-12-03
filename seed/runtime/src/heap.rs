@@ -74,7 +74,7 @@
 //! null.
 
 use std::alloc::{GlobalAlloc, Layout, System};
-use std::sync::atomic::{AtomicU64, AtomicU8, Ordering::Relaxed};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicU8, Ordering::Relaxed};
 use std::sync::LazyLock;
 
 use crate::small::{self, Heap};
@@ -713,6 +713,13 @@ fn count_freed(local: Option<&Heap>) {
     THREAD_FREED.with(|c| c.set(c.get() + 1));
 }
 
+pub(crate) static THREAD_COUNTERS_ENABLED: AtomicBool = AtomicBool::new(false);
+
+#[inline]
+pub(crate) fn enable_thread_counters() {
+    THREAD_COUNTERS_ENABLED.store(true, Relaxed);
+}
+
 thread_local! {
     /// Cumulative heap allocations performed on the calling OS thread,
     /// read by `cinch_engine_thread_alloc_count` and reset by
@@ -722,7 +729,9 @@ thread_local! {
 
 #[inline]
 fn record_thread_alloc() {
-    let _ = THREAD_ALLOC_COUNT.try_with(|c| c.set(c.get().wrapping_add(1)));
+    if THREAD_COUNTERS_ENABLED.load(Relaxed) {
+        let _ = THREAD_ALLOC_COUNT.try_with(|c| c.set(c.get().wrapping_add(1)));
+    }
 }
 
 /// Cumulative heap allocations performed by the calling OS thread since
@@ -733,6 +742,7 @@ pub(crate) fn thread_alloc_count() -> u64 {
 
 /// Reset the calling OS thread's heap allocation counter to zero.
 pub(crate) fn reset_thread_alloc_count() {
+    enable_thread_counters();
     let _ = THREAD_ALLOC_COUNT.try_with(|c| c.set(0));
 }
 

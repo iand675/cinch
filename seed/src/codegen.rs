@@ -8987,8 +8987,8 @@ fn rc_inline(b: &mut Builder, drop: bool, w: &str, class: Class, frame: bool, co
     b.line(&format!("store i64 {h1}, ptr {hp}"));
     b.line(&format!("br label %{ldone}"));
     b.start(&lother);
-    if drop {
-        let lslow = b.label();
+    let lslow_lbl = drop.then(|| b.label());
+    if let Some(lslow) = &lslow_lbl {
         let lframe = not_frame.as_ref().map(|_| b.label());
         let frame_arm = match &lframe {
             Some(lf) => format!(
@@ -9000,7 +9000,7 @@ fn rc_inline(b: &mut Builder, drop: bool, w: &str, class: Class, frame: bool, co
         b.line(&format!(
             "switch i64 {top}, label %{default_label} [\n  i64 0, label %{ldone}\n  i64 {top_one}, label %{lslow}{frame_arm}\n]"
         ));
-        b.start(&lslow);
+        b.start(lslow);
         b.line(&format!("call void @cinch_drop_slow(i64 {word})"));
         b.line(&format!("br label %{ldone}"));
         if let Some(lf) = lframe {
@@ -9025,15 +9025,28 @@ fn rc_inline(b: &mut Builder, drop: bool, w: &str, class: Class, frame: bool, co
     }
     if let Some(lmt) = lmt {
         b.start(&lmt);
-        b.line(&format!(
-            "call void @{}(i64 {word})",
-            if drop {
-                "cinch_drop_mt"
-            } else {
-                "cinch_dup_mt"
-            }
-        ));
-        b.line(&format!("br label %{ldone}"));
+        if let Some(lslow) = &lslow_lbl {
+            let lrel = b.label();
+            let mt_old = b.reg();
+            let mt_top = b.reg();
+            let mt_last = b.reg();
+            let mt_hi = b.reg();
+            let mt_fresh = b.reg();
+            b.line(&format!("{mt_old} = atomicrmw add ptr {hp}, i64 {one} release, align 8"));
+            b.line(&format!("{mt_top} = shl i64 {mt_old}, {RC_TOP_SHIFT}"));
+            b.line(&format!("{mt_last} = icmp eq i64 {mt_top}, {}", -(1i64 << RC_TOP_SHIFT)));
+            b.line(&format!("br i1 {mt_last}, label %{lrel}, label %{ldone}"));
+            b.start(&lrel);
+            b.line("fence acquire");
+            b.line(&format!("{mt_hi} = and i64 {mt_old}, {}", HEADER_RC_MASK as i64));
+            b.line(&format!("{mt_fresh} = or i64 {mt_hi}, {}", block::RC_FRESH));
+            b.line(&format!("store i64 {mt_fresh}, ptr {hp}"));
+            b.line(&format!("br label %{lslow}"));
+        } else {
+            let mt_old = b.reg();
+            b.line(&format!("{mt_old} = atomicrmw sub ptr {hp}, i64 {one} monotonic, align 8"));
+            b.line(&format!("br label %{ldone}"));
+        }
     }
     b.start(&ldone);
 }

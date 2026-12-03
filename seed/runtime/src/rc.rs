@@ -502,7 +502,9 @@ thread_local! {
 
 #[inline]
 fn record_atomic_rc() {
-    let _ = THREAD_ATOMIC_RC_COUNT.try_with(|c| c.set(c.get().wrapping_add(1)));
+    if crate::heap::THREAD_COUNTERS_ENABLED.load(Ordering::Relaxed) {
+        let _ = THREAD_ATOMIC_RC_COUNT.try_with(|c| c.set(c.get().wrapping_add(1)));
+    }
 }
 
 /// Cumulative atomic reference-count operations performed by the calling
@@ -513,6 +515,7 @@ pub(crate) fn thread_atomic_rc_count() -> u64 {
 
 /// Reset the calling OS thread's atomic RC operation counter to zero.
 pub(crate) fn reset_thread_atomic_rc_count() {
+    crate::heap::enable_thread_counters();
     let _ = THREAD_ATOMIC_RC_COUNT.try_with(|c| c.set(0));
 }
 

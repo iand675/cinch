@@ -20,7 +20,7 @@ module Cinch.BodyContract where
 
   export BodyBinding, check-body-binding, binding-name, binding-native, binding-role
   export binding-scheme, binding-function, binding-equal, binding-matches
-  export BodyBindings, empty-body-bindings, check-body-bindings, extend-body-bindings
+  export BodyBindings, empty-body-bindings, check-body-bindings, extend-body-bindings, body-bindings-members
   export body-bindings-closed, body-binding, body-function, body-type-authorized, body-kind-authorized, body-scheme-authorized
   export check-source-body-binding, check-imported-method-binding, selected-method-body, method-selection-matches, ordering-method-matches
   export prepare-imported-method-binding, check-imported-method-binding-by-id
@@ -415,6 +415,8 @@ module Cinch.BodyContract where
           (hash-map-insert native function natives) checked structural-members structurals))
   body-bindings-closed :: List BodyBinding -> Bool
   body-bindings-closed bindings = case check-body-bindings bindings of Some checked -> True; None -> False
+  body-bindings-members :: BodyBindings -> List BodyBinding
+  body-bindings-members context = context.bindings-members
 
   structural-binding :: String -> BodyBindings -> Option (Scheme, StructuralFunction Json)
   structural-binding name context = hash-map-lookup name (context.structurals)

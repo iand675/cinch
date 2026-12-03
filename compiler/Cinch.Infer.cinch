@@ -12,7 +12,7 @@ module Cinch.Infer where
   import Cinch.Index
   import Cinch.Total
   import Cinch.BodyContract
-  import Cinch.SourceDeclarationPlan (SourceDeclarationPlan, source-declaration-plan, source-plan-base, source-plan-groups, source-plan-unit, source-unit-headers, source-unit-runtime, source-unit-proofs)
+  import Cinch.SourceDeclarationPlan (SourceDeclarationPlan, source-declaration-plan, source-plan-base, source-plan-groups, source-plan-waves, source-plan-unit, source-unit-headers, source-unit-runtime, source-unit-proofs)
   import Cinch.Guarded
   import Cinch.Proof (Proof, Conjunction, Arithmetic, AInteger, AVariable, APlus, AMinus, ATimes, ACall, AArgument, AArgumentsEnd, Comparison, Less, AtMost, Equal, Unequal, AtLeast, Greater, Proposition, PTruth, PFalsehood, PCompare, PBoth, PEither, PNegate, disproved)
   import Cinch.ProofGoals (GoalStatus, GoalProved, GoalTodo, GoalFailed, GoalHole, HypothesisStatus, HypActive, HypInvalidated, HypothesisKind, HypFact, HypLocal, HypRefined, GoalHypothesis, StepOutcomeKind, StepSucceeded, StepFailed, StepSkipped, TacticStepOutcome, GoalSiteKind, SiteTactic, SiteProofTodo, SiteProofHole, SiteValueHole, SiteProofFailure, ProofGoalSnapshot)
@@ -7484,27 +7484,32 @@ module Cinch.Infer where
     (MkCheckedBodies context) : rest -> context.bodies
     (MkBodyBinding binding) : rest -> (case extend-body-bindings binding (env-body-context rest) of Some context -> context; None -> empty-body-bindings)
     other : rest -> env-body-context rest
+  checked-prefix-body-context :: List CheckedBinding -> Option BodyBindings
+  checked-prefix-body-context env = case env of
+    [] -> Some empty-body-bindings
+    (MkBodyContext context names index cache) : rest -> Some context
+    (MkCheckedBodies context) : rest -> Some (context.bodies)
+    (MkBodyBinding binding) : rest -> case checked-prefix-body-context rest of
+      Some context -> extend-body-bindings binding context
+      None -> None
+    other : rest -> checked-prefix-body-context rest
+
   cache-body-context :: List CheckedBinding -> Store -> (List CheckedBinding, Store)
   cache-body-context env st =
     if contains-lexical-binding env then (env, st)
-    else (case split-body-context env [] of
-      (prefix-rev, prior) ->
-        let valid = case prior of
-              None -> (case check-body-bindings (env-body-bindings env) of Some totals -> True; None -> False)
-              Some _ -> if prefix-has-body-binding prefix-rev
-                        then (case check-body-bindings (env-body-bindings env) of Some totals -> True; None -> False)
-                        else True in
-        if not valid then (env, add-error zero "conflicting body contracts in proof context" st)
-        else (let context = env-body-context env in
-          let cache = env-cache env in
-          case prior of
+    else case checked-prefix-body-context env of
+      None -> (env, add-error zero "conflicting body contracts in proof context" st)
+      Some context ->
+        let cache = env-cache env in
+        case split-body-context env [] of
+          (prefix-rev, prior) -> case prior of
             None -> (case insert-binding-trie prefix-rev hash-map-empty 0 MkRegistrationMissing of
               (names, index) -> ((MkBodyContext context names index cache) : env, st))
             Some (prev-names, (prev-count, (prev-trie, rest))) ->
               (case prefix-rev of
                 [] -> (env, st)
                 other -> (case insert-binding-trie prefix-rev prev-names prev-count prev-trie of
-                  (names, index) -> ((MkBodyContext context names index cache) : reverse-prepend prefix-rev rest, st)))))
+                  (names, index) -> ((MkBodyContext context names index cache) : reverse-prepend prefix-rev rest, st)))
   -- The marker seals module declarations. A lexical environment still uses
   -- the ordinary walks so every proof keeps its identity and write history.
   contains-lexical-binding :: List CheckedBinding -> Bool
@@ -13400,27 +13405,43 @@ module Cinch.Infer where
   source-guarded-remaining ty rest = case ty of
     UCon name KType | name == "Nat" -> (case source-guarded-parameters rest of Some n -> Some (n + 1); None -> None)
     other -> None
+  has-total-candidates :: List CoreDefinition -> Bool
+  has-total-candidates definitions = case definitions of
+    [] -> False
+    definition : rest ->
+      (not (core-definition-has-proof-todo definition) && source-checked-total-candidate (definition.scheme))
+        || has-total-candidates rest
+  env-pending-conditionals :: List CheckedBinding -> HashMap String Bool -> HashMap String Bool
+  env-pending-conditionals bindings acc = case bindings of
+    [] -> acc
+    MkConditionalBinding (SourceMethod _) actual _ _ _ _ _ None : rest ->
+      env-pending-conditionals rest (hash-map-insert actual True acc)
+    first : rest -> env-pending-conditionals rest acc
   source-pending-conditional :: String -> List CheckedBinding -> Bool
   source-pending-conditional name bindings = case bindings of
     [] -> False
     MkConditionalBinding (SourceMethod _) actual _ _ _ _ _ None : rest -> name == actual || source-pending-conditional name rest
     first : rest -> source-pending-conditional name rest
+  source-group-guarded-bindings-with :: HashMap String Bool -> List CoreDefinition -> List CheckedBinding -> List GuardedBinding
+  source-group-guarded-bindings-with pending definitions bindings =
+    if hash-map-is-empty pending then [] else case definitions of
+      [] -> []
+      definition : rest ->
+        let more = source-group-guarded-bindings-with pending rest bindings in
+        if not (referenced (definition.name) pending) then more else
+        case (export-global (definition.name), definition.clauses) of
+          (Ok identity, [CoreClause sp patterns body]) ->
+            case (source-guarded-parameters patterns, source-guarded-expression bindings patterns 0 body) of
+              (Some count, Some root) ->
+                let doc = JObj "schema" (JNum 1) (JObj "parameters" (JNum (nat-to-int count)) (JObj "root" root JObjEnd)) in
+                (case check-guarded-binding (definition.name) identity (definition.scheme) doc of
+                  Some verified -> verified : more
+                  None -> more)
+              other -> more
+          other -> more
   source-group-guarded-bindings :: List CoreDefinition -> List CheckedBinding -> List GuardedBinding
-  source-group-guarded-bindings definitions bindings = case definitions of
-    [] -> []
-    definition : rest ->
-      let more = source-group-guarded-bindings rest bindings in
-      if not (source-pending-conditional (definition.name) bindings) then more else
-      case (export-global (definition.name), definition.clauses) of
-        (Ok identity, [CoreClause sp patterns body]) ->
-          case (source-guarded-parameters patterns, source-guarded-expression bindings patterns 0 body) of
-            (Some count, Some root) ->
-              let doc = JObj "schema" (JNum 1) (JObj "parameters" (JNum (nat-to-int count)) (JObj "root" root JObjEnd)) in
-              (case check-guarded-binding (definition.name) identity (definition.scheme) doc of
-                Some verified -> verified : more
-                None -> more)
-            other -> more
-        other -> more
+  source-group-guarded-bindings definitions bindings =
+    source-group-guarded-bindings-with (env-pending-conditionals bindings hash-map-empty) definitions bindings
   source-upgrade-guarded-bindings :: List GuardedBinding -> List CheckedBinding -> List CheckedBinding
   source-upgrade-guarded-bindings newly bindings = case newly of
     [] -> bindings
@@ -13444,13 +13465,16 @@ module Cinch.Infer where
   source-publish-group definitions run = case extend-total-core-sources definitions (run.run-sources) of
     None -> source-run-store (add-error zero "checked Source group repeats a resolved or exported definition" (run.run-store)) run
     Some sources ->
-      let totals = source-group-total-bindings sources definitions (env-body-bindings (run.run-bindings)) (run.run-data) in
+      let has-candidates = has-total-candidates definitions in
+      let prior-bodies = if has-candidates then body-bindings-members (env-body-context (run.run-bindings)) else [] in
+      let totals = if has-candidates then source-group-total-bindings sources definitions prior-bodies (run.run-data) else [] in
       let (registered, registration-store) = source-consume-body-registrations (source-body-registration-index totals hash-map-empty) (run.run-bindings) (run.run-store) in
       if store-error-count registration-store /= 0 then source-run-store registration-store run else
       let (kinds, checked) = add-source-bodies totals (source-checked-identities definitions (run.run-kinds)) registration-store in
       if store-error-count checked /= 0 then source-run-store checked run else
       let guarded = source-group-guarded-bindings definitions registered in
-      let bindings = source-upgrade-guarded-bindings guarded (map MkBodyBinding totals <> registered) in
+      let with-totals = case totals of [] -> registered; first : rest -> map MkBodyBinding totals <> registered in
+      let bindings = source-upgrade-guarded-bindings guarded with-totals in
       let context = extend-structural-core-registry (core-sources-index sources) definitions (env-body-context bindings) in
       let scope = with-proof-core-sources sources (with-checked-body-bindings context (make-proof-scope [] [])) in
       SourceBodyRun (source-group-context kinds scope) (MkCheckedBodies scope : strip-first-checked-bodies bindings) (run.run-outcomes) sources (run.run-data) (run.run-todos) checked (run.run-instances) (run.run-descriptions) (run.run-effects) (run.run-defaults) (run.run-refinements)
@@ -13475,6 +13499,38 @@ module Cinch.Infer where
     declaration : rest -> case declaration of
       DExternal sp name "native-contract" syntax metadata -> if referenced name names then declaration : source-contract-rows names rest else source-contract-rows names rest
       other -> source-contract-rows names rest
+  index-native-contracts :: List Decl -> HashMap String (List Decl) -> HashMap String (List Decl)
+  index-native-contracts declarations acc = case declarations of
+    [] -> acc
+    d : rest -> case d of
+      DExternal sp name "native-contract" syntax metadata ->
+        let prior = case hash-map-lookup name acc of Some rs -> rs; None -> [] in
+        index-native-contracts rest (hash-map-insert name (prior <> [d]) acc)
+      other -> index-native-contracts rest acc
+  collect-indexed-contracts :: HashMap String (List Decl) -> HashMap String Bool -> List Decl -> List Decl -> List Decl
+  collect-indexed-contracts contracts seen declarations acc = case declarations of
+    [] -> acc
+    DExternal _ _ _ _ _ : rest -> collect-indexed-contracts contracts seen rest acc
+    d : rest -> case decl-name d of
+      None -> collect-indexed-contracts contracts seen rest acc
+      Some name -> case hash-map-lookup name seen of
+        Some _ -> collect-indexed-contracts contracts seen rest acc
+        None ->
+          let next-seen = hash-map-insert name True seen in
+          let matches = case hash-map-lookup name contracts of Some rs -> rs; None -> [] in
+          collect-indexed-contracts contracts next-seen rest (acc <> matches)
+  has-native-source-header :: List Decl -> Bool
+  has-native-source-header declarations = case declarations of
+    [] -> False
+    DInstance _ _ _ _ _ _ : rest -> True
+    DPrim _ _ _ _ _ : rest -> True
+    other : rest -> has-native-source-header rest
+  source-header-contracts-indexed :: List (String, Kind) -> TypeContext -> List CheckedBinding -> List Decl -> HashMap String (List Decl) -> List Decl -> Store -> Store
+  source-header-contracts-indexed classes kinds bindings all contract-index declarations st =
+    let s1 = if hash-map-is-empty contract-index then st
+          else check-native-binding-contracts classes kinds bindings (collect-indexed-contracts contract-index hash-map-empty declarations []) st in
+    if has-native-source-header declarations then native-source-headers classes kinds bindings all declarations s1
+    else s1
   source-header-contracts :: List (String, Kind) -> TypeContext -> List CheckedBinding -> List Decl -> List Decl -> Store -> Store
   source-header-contracts classes kinds bindings all declarations st =
     native-source-headers classes kinds bindings all declarations (check-native-binding-contracts classes kinds bindings (source-contract-rows (source-contract-names declarations hash-map-empty) all) st)
@@ -13487,8 +13543,19 @@ module Cinch.Infer where
     other : rest -> source-header-descriptions rest actual prior
   source-group-instances :: List Decl -> Bool
   source-group-instances declarations = case declarations of [] -> False; DInstance sp flag name params head members : rest -> True; other : rest -> source-group-instances rest
+  check-body-work-parallel :: CompileTuning -> List (String, Kind) -> TypeContext -> ConstructorFamilies -> List CheckedBinding -> HashMap String (List (List Pat, Expr)) -> Store -> List BodyWork -> List BodyOutcome
+  check-body-work-parallel tuning classes kinds families env clauses st work =
+    let total = list-length work in
+    if total <= 1 then check-body-work-batch classes kinds families env clauses st work []
+    else
+      let chunks = chunk-list (tuning-chunk-size tuning total) work in
+      let batches = parMap (\batch -> check-body-work-batch classes kinds families env clauses st batch []) chunks in
+      flatten-lists batches
   source-check-groups :: CompileTuning -> ElaborationImports -> (Option TargetProfile, Nat, Bool, String, List SpecDef, List (String, String), Bool) -> DataGraph -> ImportedClasses -> List (String, Kind) -> ConstructorFamilies -> List Decl -> HashMap String (List (List Pat, Expr)) -> SourceDeclarationPlan -> List (List String) -> SourceBodyRun -> SourceBodyRun
-  source-check-groups tuning imports vcfg graph rows classes families all clauses plan groups run = case groups of
+  source-check-groups tuning imports vcfg graph rows classes families all clauses plan groups run =
+    source-check-groups-with tuning imports vcfg graph rows classes families all (index-native-contracts all hash-map-empty) clauses plan groups run
+  source-check-groups-with :: CompileTuning -> ElaborationImports -> (Option TargetProfile, Nat, Bool, String, List SpecDef, List (String, String), Bool) -> DataGraph -> ImportedClasses -> List (String, Kind) -> ConstructorFamilies -> List Decl -> HashMap String (List Decl) -> HashMap String (List (List Pat, Expr)) -> SourceDeclarationPlan -> List (List String) -> SourceBodyRun -> SourceBodyRun
+  source-check-groups-with tuning imports vcfg graph rows classes families all contract-index clauses plan groups run = case groups of
     [] -> run
     names : rest -> if store-error-count (run.run-store) /= 0 && not (store-collect-goals (run.run-store)) then run else
       let prior-errors = if store-collect-goals (run.run-store) then store-errors (run.run-store) else [] in
@@ -13496,7 +13563,7 @@ module Cinch.Infer where
       let (headers, runtime, proofs) = source-unit-declarations plan names in
       let (kinds, prepared) = prepare-source-header-metadata imports classes headers (run.run-kinds) group-store in
       let (registered, header-store) = register-with-verify vcfg graph rows classes kinds headers (run.run-bindings) prepared in
-      let validated = source-header-contracts classes kinds registered all (headers <> runtime) header-store in
+      let validated = source-header-contracts-indexed classes kinds registered all contract-index (headers <> runtime) header-store in
       let (new-effects, effects-store) = checked-effects kinds registered headers validated in
       let linked = context-with-effects new-effects kinds in
       let coherent = if source-group-instances headers then check-instance-coherence (env-instances registered <> conditional-heads registered hash-map-empty) effects-store else effects-store in
@@ -13507,7 +13574,7 @@ module Cinch.Infer where
       let work-declarations = defaults <> runtime in
       let work-clauses = case defaults of [] -> clauses; first : rest -> clause-index (defaults <> all) in
       let outcomes = if store-error-count data-store == 0 then
-            check-body-work-batch classes linked families bindings work-clauses data-store (collect-body-work hash-map-empty work-clauses work-declarations []) []
+            check-body-work-parallel tuning classes linked families bindings work-clauses data-store (collect-body-work hash-map-empty work-clauses work-declarations [])
             else [] in
       let (_, checked) = merge-body-outcomes outcomes [] data-store in
       let all-data = datas <> run.run-data in
@@ -13530,7 +13597,67 @@ module Cinch.Infer where
               let fresh = store-clear-errors (completed.run-store) in
               source-run-store (add-diagnostics (store-errors (completed.run-store)) (add-diagnostics prior-errors fresh)) completed in
       if failed && not (store-collect-goals source-store) then retained else
-        source-check-groups tuning imports vcfg graph rows classes families all clauses plan rest retained
+        source-check-groups-with tuning imports vcfg graph rows classes families all contract-index clauses plan rest retained
+  simple-unit-decls :: SourceDeclarationPlan -> List String -> Option (List Decl)
+  simple-unit-decls plan names = case names of
+    [] -> Some []
+    name : rest -> case source-plan-unit plan name of
+      None -> simple-unit-decls plan rest
+      Some unit -> case (unit.headers, unit.proofs) of
+        ([], []) ->
+          if source-group-instances (unit.runtime) || has-native-source-header (unit.runtime) then None
+          else case simple-unit-decls plan rest of
+            None -> None
+            Some more -> Some (unit.runtime <> more)
+        other -> None
+  split-simple-wave-run :: SourceDeclarationPlan -> List (List String) -> List (List Decl) -> (List Decl, List (List String))
+  split-simple-wave-run plan groups chunks-rev = case groups of
+    [] -> (flatten-lists (reverse chunks-rev), [])
+    names : rest -> case simple-unit-decls plan names of
+      Some decls -> split-simple-wave-run plan rest (decls : chunks-rev)
+      None -> (flatten-lists (reverse chunks-rev), groups)
+  source-check-simple-run :: CompileTuning -> List (String, Kind) -> ConstructorFamilies -> List Decl -> HashMap String (List Decl) -> HashMap String (List (List Pat, Expr)) -> List Decl -> SourceBodyRun -> SourceBodyRun
+  source-check-simple-run tuning classes families all contract-index clauses runtimes run =
+    if store-error-count (run.run-store) /= 0 && not (store-collect-goals (run.run-store)) then run else
+    case runtimes of
+      [] -> run
+      first : more ->
+        let prior-errors = if store-collect-goals (run.run-store) then store-errors (run.run-store) else [] in
+        let group-store = if store-collect-goals (run.run-store) then store-clear-errors (run.run-store) else run.run-store in
+        let validated = source-header-contracts-indexed classes (run.run-kinds) (run.run-bindings) all contract-index runtimes group-store in
+        let (outcomes, checked) = if store-error-count validated == 0 then
+              let work = collect-body-work hash-map-empty clauses runtimes [] in
+              let raw-outcomes = check-body-work-parallel tuning classes (run.run-kinds) families (run.run-bindings) clauses validated work in
+              case merge-body-outcomes raw-outcomes [] validated of (_, st-done) -> (raw-outcomes, st-done)
+              else ([], validated) in
+        let accumulated = SourceBodyRun (run.run-kinds) (run.run-bindings) (reverse outcomes <> run.run-outcomes) (run.run-sources) (run.run-data) (run.run-todos) checked (run.run-instances) (run.run-descriptions) (run.run-effects) (run.run-defaults) (run.run-refinements) in
+        let failed = source-group-failed outcomes || store-error-count checked /= 0 in
+        let completed = if failed && not (store-collect-goals checked) then accumulated else source-publish-group (source-group-definitions outcomes) accumulated in
+        case prior-errors of
+          [] -> completed
+          pe : pmore ->
+            let fresh = store-clear-errors (completed.run-store) in
+            source-run-store (add-diagnostics (store-errors (completed.run-store)) (add-diagnostics prior-errors fresh)) completed
+  source-check-wave-entries :: CompileTuning -> ElaborationImports -> (Option TargetProfile, Nat, Bool, String, List SpecDef, List (String, String), Bool) -> DataGraph -> ImportedClasses -> List (String, Kind) -> ConstructorFamilies -> List Decl -> HashMap String (List Decl) -> HashMap String (List (List Pat, Expr)) -> SourceDeclarationPlan -> List (List String) -> SourceBodyRun -> SourceBodyRun
+  source-check-wave-entries tuning imports vcfg graph rows classes families all contract-index clauses plan groups run = case groups of
+    [] -> run
+    first : rest -> if store-error-count (run.run-store) /= 0 && not (store-collect-goals (run.run-store)) then run else
+      case split-simple-wave-run plan groups [] of
+        (simple-decls, remaining) -> case simple-decls of
+          sfirst : smore ->
+            let next-run = source-check-simple-run tuning classes families all contract-index clauses simple-decls run in
+            source-check-wave-entries tuning imports vcfg graph rows classes families all contract-index clauses plan remaining next-run
+          [] -> case remaining of
+            [] -> run
+            complex : more ->
+              let next-run = source-check-groups-with tuning imports vcfg graph rows classes families all contract-index clauses plan [complex] run in
+              source-check-wave-entries tuning imports vcfg graph rows classes families all contract-index clauses plan more next-run
+  source-check-waves :: CompileTuning -> ElaborationImports -> (Option TargetProfile, Nat, Bool, String, List SpecDef, List (String, String), Bool) -> DataGraph -> ImportedClasses -> List (String, Kind) -> ConstructorFamilies -> List Decl -> HashMap String (List Decl) -> HashMap String (List (List Pat, Expr)) -> SourceDeclarationPlan -> List (List (List String)) -> SourceBodyRun -> SourceBodyRun
+  source-check-waves tuning imports vcfg graph rows classes families all contract-index clauses plan waves run = case waves of
+    [] -> run
+    wave : rest -> if store-error-count (run.run-store) /= 0 && not (store-collect-goals (run.run-store)) then run else
+      let next-run = source-check-wave-entries tuning imports vcfg graph rows classes families all contract-index clauses plan wave run in
+      source-check-waves tuning imports vcfg graph rows classes families all contract-index clauses plan rest next-run
   source-body-definition-order :: List BodyWork -> TotalCoreSources -> List CoreDefinition
   source-body-definition-order work sources = case work of
     [] -> []
@@ -13562,7 +13689,8 @@ module Cinch.Infer where
         let (conditional, conditional-store) = register-conditional-instances transitions rows classes kinds base ordinary imported in
         let bv = MkBvContext (tuning.word-size) spec-defs (collect-spec-record-defs (tuning.word-size) kinds all) (tuning.proof-cache) in
         let (bindings, body-store) = cache-body-context (bv : conditional) conditional-store in
-        let validated = source-header-contracts classes kinds bindings all base body-store in
+        let contract-index = index-native-contracts all hash-map-empty in
+        let validated = source-header-contracts-indexed classes kinds bindings all contract-index base body-store in
         let coherent = check-instance-coherence (env-instances bindings <> conditional-heads bindings hash-map-empty) validated in
         let (effects, effect-store) = checked-effects kinds bindings base coherent in
         let linked = context-with-effects effects kinds in
@@ -13572,7 +13700,7 @@ module Cinch.Infer where
         let sources = extend-core-source-primitives (source-header-primitives base bindings) data-sources in
         let prepared = SourceBodyRun linked bindings (run.run-outcomes) sources all-data (run.run-todos) checked (run.run-instances) (source-header-descriptions base (linked.source-classes) (run.run-descriptions)) (reverse effects <> run.run-effects) (reverse defaults <> run.run-defaults) (run.run-refinements) in
         let ready = if store-error-count checked == 0 then source-publish-group [] prepared else prepared in
-        source-check-groups tuning imports vcfg (data-graph all) rows classes families all (clause-index body-declarations) plan (source-plan-groups plan) ready
+        source-check-waves tuning imports vcfg (data-graph all) rows classes families all contract-index (clause-index body-declarations) plan (source-plan-waves plan) ready
   source-module-families :: ElaborationImports -> List Decl -> ConstructorFamilies
   source-module-families imports declarations = case imports of
     ElaborationImports admitted rows syntax ordered external nominals reader plans seed ->
@@ -15580,13 +15708,15 @@ module Cinch.Infer where
     let (method-kinds, method-store) = collect-imported-total-methods transitions interfaces total-instances base rows classes import-kinds import-body-store in
     (ds, classes, prepare-record-scopes method-kinds, with-families-and-promoted (context-type-families method-kinds) (context-promoted-fns method-kinds) method-store)
   prepare-source-header-metadata :: ElaborationImports -> List (String, Kind) -> List Decl -> TypeContext -> Store -> (TypeContext, Store)
-  prepare-source-header-metadata imports classes headers kinds st =
-    let (rows, nominals, plans) = case imports of ElaborationImports admitted signatures syntax ordered families (nominal-rows, distinct) reader planned seed -> (signatures, nominal-rows, planned) in
-    let (instance-kinds, instance-store) = source-instance-nominals headers rows kinds st in
-    let (nominal-kinds, nominal-store) = collect-nominal-kinds nominals plans headers instance-kinds instance-store in
-    let (family-kinds, family-store) = collect-family-metadata headers nominal-kinds nominal-store in
-    let (class-kinds, class-store) = collect-source-classes headers classes family-kinds (validate-refinements family-kinds headers family-store) in
-    (prepare-record-scopes class-kinds, with-families-and-promoted (context-type-families class-kinds) (context-promoted-fns class-kinds) class-store)
+  prepare-source-header-metadata imports classes headers kinds st = case headers of
+    [] -> (kinds, st)
+    first : rest ->
+      let (rows, nominals, plans) = case imports of ElaborationImports admitted signatures syntax ordered families (nominal-rows, distinct) reader planned seed -> (signatures, nominal-rows, planned) in
+      let (instance-kinds, instance-store) = source-instance-nominals headers rows kinds st in
+      let (nominal-kinds, nominal-store) = collect-nominal-kinds nominals plans headers instance-kinds instance-store in
+      let (family-kinds, family-store) = collect-family-metadata headers nominal-kinds nominal-store in
+      let (class-kinds, class-store) = collect-source-classes headers classes family-kinds (validate-refinements family-kinds headers family-store) in
+      (prepare-record-scopes class-kinds, with-families-and-promoted (context-type-families class-kinds) (context-promoted-fns class-kinds) class-store)
   -- Native bodies enter the same canonical source partition before any
   -- dependent proof body is checked. Selection never grants body authority.
   source-native-proof-kind :: Kind -> Bool

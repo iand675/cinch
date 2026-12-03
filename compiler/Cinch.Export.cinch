@@ -31,12 +31,12 @@ module Cinch.Export where
   import Data.Nat (nat-from-int, nat-to-int)
   import Text.Lex (bytes-slice, Span)
   import Data.Array
-  import Data.HashMap (HashMap, hash-map-empty, hash-map-insert, hash-map-lookup)
+  import Data.HashMap (HashMap, hash-map-empty, hash-map-insert, hash-map-lookup, hash-map-is-empty)
   import Data.List (sort-by)
   import Data.Ordering (Ordering, LT, EQ, GT)
   import Cinch.Parallel (CompileTuning, default-tuning, tuning-chunk-size, chunk-list, flatten-lists)
 
-  export export-interfaces, export-interfaces-aliased, export-object-interfaces, interface-hash, build-manifest, build-profile-manifest, build-generated-manifest, attach-specialization-sites, checked-primitive-rows, checked-temporal-rows, checked-proof-cache-entries
+  export export-interfaces, export-interfaces-aliased, export-interfaces-aliased-hashed, export-object-interfaces, interface-hash, build-manifest, build-profile-manifest, build-generated-manifest, build-generated-manifest-hashed, attach-specialization-sites, checked-primitive-rows, checked-temporal-rows, checked-proof-cache-entries
   field :: String -> Json -> Json
   field name doc = case doc of JObj key value rest -> if name == key then value else field name rest; other -> JNull
   text :: Json -> String
@@ -937,6 +937,7 @@ module Cinch.Export where
     native-decls :: HashMap String (List Decl)
     mutator-symbols :: HashMap String ()
     portable-globals :: HashMap String (Option String)
+    safety-hints :: HashMap String (List String)
   export-index :: Bool -> Bool -> Elaboration -> ExportIndex
   export-index require-worker alias-display typed =
     ExportIndex require-worker alias-display
@@ -949,6 +950,16 @@ module Cinch.Export where
       (native-decls-by-home (elaboration-declarations typed))
       (mutator-symbol-index (elaboration-declarations typed))
       (portable-default-export-table (elaboration-bindings typed) (elaboration-classes typed))
+      (safety-hint-index (elaboration-declarations typed) hash-map-empty)
+  safety-hint-index :: List Decl -> HashMap String (List String) -> HashMap String (List String)
+  safety-hint-index decls indexed = case decls of
+    [] -> indexed
+    (DInlineHint sp name (Ok h)) : rest ->
+      if is-safety-fact-hint h then
+        let existing = case hash-map-lookup name indexed of Some hs -> hs; None -> [] in
+        safety-hint-index rest (hash-map-insert name (h : existing) indexed)
+      else safety-hint-index rest indexed
+    other : rest -> safety-hint-index rest indexed
   core-def-index :: List CoreDefinition -> HashMap String CoreDefinition
   core-def-index defs = case defs of
     [] -> hash-map-empty
@@ -1425,8 +1436,8 @@ module Cinch.Export where
 
   attach-optional-field :: String -> Json -> Json -> Json
   attach-optional-field key val obj = case val of JArrEnd -> obj; other -> JObj key val obj
-  document :: Elaboration -> HashMap String DataLayout -> Json -> String -> Json -> Json -> Json -> Json -> Json -> Json -> Json -> Json -> Json
-  document typed layout-index context source-hash dependencies values types signatures instances checked-assumptions foreign-rows laws =
+  document :: Elaboration -> HashMap String DataLayout -> HashMap String (List String) -> Json -> String -> Json -> Json -> Json -> Json -> Json -> Json -> Json -> Json -> Json
+  document typed layout-index hints context source-hash dependencies values types signatures instances checked-assumptions foreign-rows laws =
     let mod-name = text (field "module" context) in
     let tf-rows = export-type-families-json context (elaboration-declarations typed) (elaboration-type-families typed) in
     let df-rows = export-data-families-json context (elaboration-data-families typed) in
@@ -1442,7 +1453,7 @@ module Cinch.Export where
               (attach-optional-field "data_param_kinds" pk-rows
                 (attach-optional-field "promoted_fns" pf-rows base-exports)))) in
     let contract-rows = module-contract-facts mod-name typed.temporal in
-    let assertion-rows = module-assertion-rows mod-name values (elaboration-declarations typed) in
+    let assertion-rows = module-assertion-rows-indexed mod-name values hints in
     let upgrade-rows = module-upgrade-rows mod-name (elaboration-declarations typed) (elaboration-data typed) in
     let hotpatch-rows = module-hotpatch-rows mod-name (elaboration-declarations typed) in
     attach-optional-field "hotpatch" hotpatch-rows
@@ -1468,18 +1479,30 @@ module Cinch.Export where
       if name == wanted && is-safety-fact-hint h then collect-safety-hints-for wanted rest (h : acc)
       else collect-safety-hints-for wanted rest acc
     other : rest -> collect-safety-hints-for wanted rest acc
+  indexed-safety-hints :: String -> HashMap String (List String) -> List String -> List String
+  indexed-safety-hints wanted hints acc = case hash-map-lookup wanted hints of
+    Some hs -> append-rev hs acc
+    None -> acc
+  append-rev :: List String -> List String -> List String
+  append-rev items acc = case items of
+    [] -> acc
+    x : rest -> append-rev rest (x : acc)
+  module-assertion-rows-indexed :: String -> Json -> HashMap String (List String) -> Json
+  module-assertion-rows-indexed mod-name values hints =
+    if hash-map-is-empty hints then JArrEnd else case values of
+      JArr row rest ->
+        let local = text (field "name" row) in
+        let more = module-assertion-rows-indexed mod-name rest hints in
+        let qwanted = string-concat-all [mod-name, ".", local] in
+        let mwanted = string-concat-all ["m.", mod-name, ".", local] in
+        let facts = indexed-safety-hints local hints (indexed-safety-hints qwanted hints (indexed-safety-hints mwanted hints [])) in
+        case facts of
+          [] -> more
+          _ -> insert-row "name" (JObj "facts" (sorted-strings (strings facts)) (JObj "name" (JStr local) JObjEnd)) more
+      other -> JArrEnd
   module-assertion-rows :: String -> Json -> List Decl -> Json
-  module-assertion-rows mod-name values decls = case values of
-    JArr row rest ->
-      let local = text (field "name" row) in
-      let more = module-assertion-rows mod-name rest decls in
-      let qwanted = string-concat-all [mod-name, ".", local] in
-      let mwanted = string-concat-all ["m.", mod-name, ".", local] in
-      let facts = collect-safety-hints-for local decls (collect-safety-hints-for qwanted decls (collect-safety-hints-for mwanted decls [])) in
-      case facts of
-        [] -> more
-        _ -> insert-row "name" (JObj "facts" (sorted-strings (strings facts)) (JObj "name" (JStr local) JObjEnd)) more
-    other -> JArrEnd
+  module-assertion-rows mod-name values decls =
+    module-assertion-rows-indexed mod-name values (safety-hint-index decls hash-map-empty)
   temporal-display-identity :: String -> String
   temporal-display-identity raw = case export-global raw of
     Ok identity -> identity
@@ -1594,7 +1617,10 @@ module Cinch.Export where
     other -> JObj "safety" (JObj "assertions" rows (JObj "jpl" JNull JObjEnd)) obj
   build-generated-manifest :: List (String, List String) -> Json -> Json -> String -> Json -> List LoadedInterface -> List (String, Json) -> Json
   build-generated-manifest generated primitives temporal entry target-facts interfaces rows =
-    let contracts = source-build-contracts rows <> admitted-build-contracts interfaces in
+    build-generated-manifest-hashed generated primitives temporal entry target-facts interfaces (source-build-contracts rows)
+  build-generated-manifest-hashed :: List (String, List String) -> Json -> Json -> String -> Json -> List LoadedInterface -> List (String, String, Json) -> Json
+  build-generated-manifest-hashed generated primitives temporal entry target-facts interfaces source-rows =
+    let contracts = source-rows <> admitted-build-contracts interfaces in
     let trust = JObj "primitives" (build-assumptions "primitives" contracts)
           (JObj "foreign" (build-assumptions "foreign" contracts)
             (JObj "declared" (build-assumptions "declared" contracts) JObjEnd)) in
@@ -1780,21 +1806,21 @@ module Cinch.Export where
                 case native-module-table typed index interfaces name hash of
                   Err error -> Err (name <> ": " <> error)
                   Ok native ->
-                    let original = document typed (index.layouts) context hash dependencies values types signatures instances (interface-assumptions context typed foreign-rows) foreign-rows laws in
+                    let original = document typed (index.layouts) (index.safety-hints) context hash dependencies values types signatures instances (interface-assumptions context typed foreign-rows) foreign-rows laws in
                     let doc = case native of
                           JNull -> original
                           other -> set-field "exports" (set-field "native_module" native (field "exports" original)) original in
                     Ok (position, name, doc, interface-hash doc)
 
-  collect-wave-outputs :: List (Result String (Nat, String, Json, String)) -> List (String, String) -> HashMap String Nat -> HashMap String Json -> Result String (List (String, String), HashMap String Nat, HashMap String Json)
+  collect-wave-outputs :: List (Result String (Nat, String, Json, String)) -> List (String, String) -> HashMap String Nat -> HashMap String (String, Json) -> Result String (List (String, String), HashMap String Nat, HashMap String (String, Json))
   collect-wave-outputs results produced done-set outputs = case results of
     [] -> Ok (produced, done-set, outputs)
     item : rest -> case item of
       Err error -> Err error
       Ok (position, name, doc, hash) ->
-        collect-wave-outputs rest ((name, hash) : produced) (hash-map-insert name 0 done-set) (hash-map-insert name doc outputs)
+        collect-wave-outputs rest ((name, hash) : produced) (hash-map-insert name 0 done-set) (hash-map-insert name (hash, doc) outputs)
 
-  export-waves :: Elaboration -> ExportIndex -> List LoadedInterface -> HashMap String Nat -> List (String, String) -> HashMap String Nat -> HashMap String Json -> List ExportTask -> Result String (HashMap String Json)
+  export-waves :: Elaboration -> ExportIndex -> List LoadedInterface -> HashMap String Nat -> List (String, String) -> HashMap String Nat -> HashMap String (String, Json) -> List ExportTask -> Result String (HashMap String (String, Json))
   export-waves typed index interfaces local produced done-set outputs remaining = case remaining of
     [] -> Ok outputs
     first : rest ->
@@ -1810,22 +1836,28 @@ module Cinch.Export where
         Ok (more-produced, more-done, more-outputs) ->
           export-waves typed index interfaces local more-produced more-done more-outputs next-remaining
 
-  ordered-export-outputs :: List ExportTask -> HashMap String Json -> List (String, Json) -> List (String, Json)
-  ordered-export-outputs tasks outputs backwards = case tasks of
+  ordered-export-outputs-hashed :: List ExportTask -> HashMap String (String, Json) -> List (String, String, Json) -> List (String, String, Json)
+  ordered-export-outputs-hashed tasks outputs backwards = case tasks of
     [] -> reverse backwards
     (ExportTask position name context hash deps) : rest -> case hash-map-lookup name outputs of
-      Some doc -> ordered-export-outputs rest outputs ((name, doc) : backwards)
-      None -> ordered-export-outputs rest outputs backwards
+      Some (h, doc) -> ordered-export-outputs-hashed rest outputs ((name, h, doc) : backwards)
+      None -> ordered-export-outputs-hashed rest outputs backwards
 
-  export-loop :: Elaboration -> ExportIndex -> List LoadedInterface -> Bytes -> List (String, String) -> List Json -> Result String (List (String, Json))
-  export-loop typed index interfaces source produced contexts =
+  export-loop-hashed :: Elaboration -> ExportIndex -> List LoadedInterface -> Bytes -> List (String, String) -> List Json -> Result String (List (String, String, Json))
+  export-loop-hashed typed index interfaces source produced contexts =
     case prepare-export-tasks source 0 contexts [] of
       Err error -> Err error
       Ok tasks ->
         let local = export-task-names tasks hash-map-empty in
         case export-waves typed index interfaces local produced hash-map-empty hash-map-empty tasks of
           Err error -> Err error
-          Ok outputs -> Ok (ordered-export-outputs tasks outputs [])
+          Ok outputs -> Ok (ordered-export-outputs-hashed tasks outputs [])
+
+  export-loop :: Elaboration -> ExportIndex -> List LoadedInterface -> Bytes -> List (String, String) -> List Json -> Result String (List (String, Json))
+  export-loop typed index interfaces source produced contexts =
+    case export-loop-hashed typed index interfaces source produced contexts of
+      Err error -> Err error
+      Ok rows -> Ok (map (\row -> case row of (name, hash, doc) -> (name, doc)) rows)
   -- A direct task forwarder is callable from source. Its transfer
   -- obligations cannot travel through this interface schema.
   source-only-task-forwarders :: List CoreDefinition -> List String
@@ -1855,6 +1887,8 @@ module Cinch.Export where
   export-interfaces = export-interfaces-for False False
   export-interfaces-aliased :: CheckedProgram -> List LoadedInterface -> Bytes -> Result String (List (String, Json))
   export-interfaces-aliased = export-interfaces-for False True
+  export-interfaces-aliased-hashed :: CheckedProgram -> List LoadedInterface -> Bytes -> Result String (List (String, String, Json))
+  export-interfaces-aliased-hashed = export-interfaces-for-hashed False True
 
   -- Source contracts carry the primitive's checked type and its assumptions.
   -- A library object must additionally supply a callable public worker.
@@ -1866,14 +1900,19 @@ module Cinch.Export where
     [] -> []
     m : rest -> specification-names (module-decls m) <> erased-spec-symbols rest
 
-  export-interfaces-for :: Bool -> Bool -> CheckedProgram -> List LoadedInterface -> Bytes -> Result String (List (String, Json))
-  export-interfaces-for require-worker alias-display checked interfaces source = let typed = checked.elaboration in
+  export-interfaces-for-hashed :: Bool -> Bool -> CheckedProgram -> List LoadedInterface -> Bytes -> Result String (List (String, String, Json))
+  export-interfaces-for-hashed require-worker alias-display checked interfaces source = let typed = checked.elaboration in
     -- Definitions are selected from this same retained elaboration below. Replay
     -- its complete checked context once, not an empty world for each module.
     if not (elaboration-typed-contracts-representable typed) then Err "portable native bodies lack their retained typed defining context" else
     case unsupported-modules (checked.surface.modules) (typed.contexts) (elaboration-bindings typed) of
       Some message -> Err message
-      None -> export-loop typed (export-index require-worker alias-display typed) interfaces source [] (interface-contexts (source-only-task-forwarders (elaboration-core typed) <> erased-spec-symbols (checked.surface.modules)) (typed.contexts))
+      None -> export-loop-hashed typed (export-index require-worker alias-display typed) interfaces source [] (interface-contexts (source-only-task-forwarders (elaboration-core typed) <> erased-spec-symbols (checked.surface.modules)) (typed.contexts))
+  export-interfaces-for :: Bool -> Bool -> CheckedProgram -> List LoadedInterface -> Bytes -> Result String (List (String, Json))
+  export-interfaces-for require-worker alias-display checked interfaces source =
+    case export-interfaces-for-hashed require-worker alias-display checked interfaces source of
+      Err error -> Err error
+      Ok rows -> Ok (map (\row -> case row of (name, hash, doc) -> (name, doc)) rows)
   retained-intrinsic :: String -> String -> List Json -> Bool
   retained-intrinsic name identity rows = case rows of
     [] -> False

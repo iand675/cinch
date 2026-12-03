@@ -161,14 +161,14 @@ module Cinch.Parallel where
   tuning-chunk-size tuning total = case tuning.strategy of
     Latency -> 1
     _ ->
-      if total <= 16 then 1
+      if total <= 64 then 1
       else
         let workers = tuning.workers in
-        let effective = if workers == 0 then (8 :: Nat) else workers in
-        let buckets = effective * 4 in
+        let effective = if workers == 0 then (16 :: Nat) else workers in
+        let buckets = effective * 8 in
         let raw = case checked-div total buckets of Some q -> q; None -> 1 in
         if raw <= 1 then 1
-        else if raw >= 16 then 16
+        else if raw >= 4 then 4
         else raw
 
   take-chunk :: forall a. Nat -> List a -> List a -> (List a, List a)
