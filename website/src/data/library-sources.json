@@ -664,6 +664,26 @@
       "instances": 0
     },
     {
+      "module": "Data.Array",
+      "family": "Data",
+      "description": "Immutable contiguous arrays with optional failed reads, updates, slices, and ranges, plus list conversions.",
+      "path": "seed/prelude/Data/Array.cinch",
+      "sha256": "3c90379a58326e1c86b3b5c0a6fbdbbb95374acc26ab0adca138633f7caa87ee",
+      "imports": [
+        "Algebra.Arithmetic",
+        "Data.FromList",
+        "Data.List",
+        "Data.Nat",
+        "Data.Option",
+        "Relation.Ord"
+      ],
+      "types": 0,
+      "signatures": 0,
+      "values": 9,
+      "public_methods": 0,
+      "instances": 1
+    },
+    {
       "module": "Data.Array.Edit",
       "family": "Data",
       "description": "Checked immutable array range edits, predicate deletion, adjacent compaction, reversal and concatenation.",
@@ -718,26 +738,6 @@
       "values": 12,
       "public_methods": 0,
       "instances": 0
-    },
-    {
-      "module": "Data.Array",
-      "family": "Data",
-      "description": "Immutable contiguous arrays with optional failed reads, updates, slices, and ranges, plus list conversions.",
-      "path": "seed/prelude/Data/Array.cinch",
-      "sha256": "3c90379a58326e1c86b3b5c0a6fbdbbb95374acc26ab0adca138633f7caa87ee",
-      "imports": [
-        "Algebra.Arithmetic",
-        "Data.FromList",
-        "Data.List",
-        "Data.Nat",
-        "Data.Option",
-        "Relation.Ord"
-      ],
-      "types": 0,
-      "signatures": 0,
-      "values": 9,
-      "public_methods": 0,
-      "instances": 1
     },
     {
       "module": "Data.Ascii",
@@ -796,6 +796,25 @@
       "values": 12,
       "public_methods": 0,
       "instances": 5
+    },
+    {
+      "module": "Data.Bytes",
+      "family": "Data",
+      "description": "Mutable byte buffers with length, construction, copy, and bounds/range-aware access operations.",
+      "path": "seed/prelude/Data/Bytes.cinch",
+      "sha256": "48c15812e3641ae1ff70da71d6561302f1edc42dc00c14270a2479d6bbdb6fd1",
+      "imports": [
+        "Algebra.Arithmetic",
+        "Data.Hash",
+        "Data.List",
+        "Data.Nat",
+        "Prim.Machine"
+      ],
+      "types": 0,
+      "signatures": 0,
+      "values": 27,
+      "public_methods": 0,
+      "instances": 3
     },
     {
       "module": "Data.Bytes.Build",
@@ -942,25 +961,6 @@
       "values": 4,
       "public_methods": 0,
       "instances": 0
-    },
-    {
-      "module": "Data.Bytes",
-      "family": "Data",
-      "description": "Mutable byte buffers with length, construction, copy, and bounds/range-aware access operations.",
-      "path": "seed/prelude/Data/Bytes.cinch",
-      "sha256": "48c15812e3641ae1ff70da71d6561302f1edc42dc00c14270a2479d6bbdb6fd1",
-      "imports": [
-        "Algebra.Arithmetic",
-        "Data.Hash",
-        "Data.List",
-        "Data.Nat",
-        "Prim.Machine"
-      ],
-      "types": 0,
-      "signatures": 0,
-      "values": 27,
-      "public_methods": 0,
-      "instances": 3
     },
     {
       "module": "Data.ChaCha8",
@@ -1498,6 +1498,33 @@
       "instances": 0
     },
     {
+      "module": "Data.Mutable",
+      "family": "Data",
+      "description": "A curated mutable-container facade. Region-indexed operations carry Mut r; callback-backed heaps and stable linked-list elements have their own module imports.",
+      "path": "seed/prelude/Data/Mutable.cinch",
+      "sha256": "6e6c039972d5efd23e30bdf1ca35c5bdf9967065ed8765a0384ec688f0c09206",
+      "imports": [
+        "Data.Mutable.Array",
+        "Data.Mutable.BTree",
+        "Data.Mutable.BTreeSet",
+        "Data.Mutable.BitSet",
+        "Data.Mutable.Deque",
+        "Data.Mutable.HashSet",
+        "Data.Mutable.HashTable",
+        "Data.Mutable.Heap",
+        "Data.Mutable.IndexMap",
+        "Data.Mutable.LruCache",
+        "Data.Mutable.UnionFind",
+        "Data.Mutable.Var",
+        "Data.Mutable.Vec"
+      ],
+      "types": 13,
+      "signatures": 0,
+      "values": 218,
+      "public_methods": 0,
+      "instances": 0
+    },
+    {
       "module": "Data.Mutable.Array",
       "family": "Data",
       "description": "A fixed-length mutable array whose slots always hold values, with copying freeze and thaw against the immutable Array.",
@@ -1714,6 +1741,29 @@
       "instances": 0
     },
     {
+      "module": "Data.Mutable.Map",
+      "family": "Data",
+      "description": "A mutable map with captured key policies and deletion-aware live traversal.",
+      "path": "seed/prelude/Data/Mutable/Map.cinch",
+      "sha256": "0fc095f0bdcbe26f9ba3f26e5db8cb76891698784b744bb76e2e420dc14eb7c6",
+      "imports": [
+        "Data.Core",
+        "Data.Hash",
+        "Data.Machine",
+        "Data.Mutable.HashTable",
+        "Data.Mutable.LinkedList",
+        "Data.Mutable.Var",
+        "Data.Nat",
+        "Relation.Eq",
+        "Relation.Ord"
+      ],
+      "types": 3,
+      "signatures": 0,
+      "values": 22,
+      "public_methods": 0,
+      "instances": 0
+    },
+    {
       "module": "Data.Mutable.Map.Float",
       "family": "Data",
       "description": "Explicit IEEE floating key policies without global equality or hashing instances.",
@@ -1746,29 +1796,6 @@
       "types": 0,
       "signatures": 0,
       "values": 12,
-      "public_methods": 0,
-      "instances": 0
-    },
-    {
-      "module": "Data.Mutable.Map",
-      "family": "Data",
-      "description": "A mutable map with captured key policies and deletion-aware live traversal.",
-      "path": "seed/prelude/Data/Mutable/Map.cinch",
-      "sha256": "0fc095f0bdcbe26f9ba3f26e5db8cb76891698784b744bb76e2e420dc14eb7c6",
-      "imports": [
-        "Data.Core",
-        "Data.Hash",
-        "Data.Machine",
-        "Data.Mutable.HashTable",
-        "Data.Mutable.LinkedList",
-        "Data.Mutable.Var",
-        "Data.Nat",
-        "Relation.Eq",
-        "Relation.Ord"
-      ],
-      "types": 3,
-      "signatures": 0,
-      "values": 22,
       "public_methods": 0,
       "instances": 0
     },
@@ -1839,33 +1866,6 @@
       "types": 1,
       "signatures": 0,
       "values": 29,
-      "public_methods": 0,
-      "instances": 0
-    },
-    {
-      "module": "Data.Mutable",
-      "family": "Data",
-      "description": "A curated mutable-container facade. Region-indexed operations carry Mut r; callback-backed heaps and stable linked-list elements have their own module imports.",
-      "path": "seed/prelude/Data/Mutable.cinch",
-      "sha256": "6e6c039972d5efd23e30bdf1ca35c5bdf9967065ed8765a0384ec688f0c09206",
-      "imports": [
-        "Data.Mutable.Array",
-        "Data.Mutable.BTree",
-        "Data.Mutable.BTreeSet",
-        "Data.Mutable.BitSet",
-        "Data.Mutable.Deque",
-        "Data.Mutable.HashSet",
-        "Data.Mutable.HashTable",
-        "Data.Mutable.Heap",
-        "Data.Mutable.IndexMap",
-        "Data.Mutable.LruCache",
-        "Data.Mutable.UnionFind",
-        "Data.Mutable.Var",
-        "Data.Mutable.Vec"
-      ],
-      "types": 13,
-      "signatures": 0,
-      "values": 218,
       "public_methods": 0,
       "instances": 0
     },
@@ -2305,6 +2305,35 @@
       "instances": 0
     },
     {
+      "module": "Data.Time",
+      "family": "Data",
+      "description": "Time values, durations, and conversions with explicit units and admitted ranges.",
+      "path": "seed/prelude/Data/Time.cinch",
+      "sha256": "eaebe31539cf831410efab83a69447edab72cad03b00a27d4b515ddd4d54761c",
+      "imports": [
+        "Data.Bytes",
+        "Data.Char",
+        "Data.Date",
+        "Data.Int",
+        "Data.List",
+        "Data.Machine",
+        "Data.Nat",
+        "Data.Option",
+        "Data.Ordering",
+        "Data.Result",
+        "Data.String",
+        "Effect.Clock",
+        "Relation.Eq",
+        "Relation.Ord",
+        "Text.Show"
+      ],
+      "types": 2,
+      "signatures": 0,
+      "values": 15,
+      "public_methods": 0,
+      "instances": 2
+    },
+    {
       "module": "Data.Time.Arithmetic",
       "family": "Data",
       "description": "Calendar-aware spans applied to dates, wall-clock times, date-times and instants, with explicit overflow results.",
@@ -2551,6 +2580,35 @@
       "instances": 2
     },
     {
+      "module": "Data.Time.Zone",
+      "family": "Data",
+      "description": "Time zones: offsets for instants, resolution of civil times, and fixed or rule-based zones.",
+      "path": "seed/prelude/Data/Time/Zone.cinch",
+      "sha256": "b97d1abcfcca9d51d317ac70f92284ebe6b3c408d260d1364bc25d73a0548415",
+      "imports": [
+        "Algebra.Arithmetic",
+        "Data.Bytes",
+        "Data.List",
+        "Data.Machine",
+        "Data.Nat",
+        "Data.Option",
+        "Data.Result",
+        "Data.String",
+        "Data.Time.DateTime",
+        "Data.Time.Offset",
+        "Data.Time.Timestamp",
+        "Data.Time.Zone.Posix",
+        "Data.Time.Zone.Types",
+        "Relation.Eq",
+        "Relation.Ord"
+      ],
+      "types": 6,
+      "signatures": 0,
+      "values": 37,
+      "public_methods": 0,
+      "instances": 0
+    },
+    {
       "module": "Data.Time.Zone.Posix",
       "family": "Data",
       "description": "POSIX TZ rule strings: parsing and evaluating standard/daylight transition rules.",
@@ -2627,33 +2685,32 @@
       "instances": 0
     },
     {
-      "module": "Data.Time.Zone",
+      "module": "Data.Time.Zoned",
       "family": "Data",
-      "description": "Time zones: offsets for instants, resolution of civil times, and fixed or rule-based zones.",
-      "path": "seed/prelude/Data/Time/Zone.cinch",
-      "sha256": "b97d1abcfcca9d51d317ac70f92284ebe6b3c408d260d1364bc25d73a0548415",
+      "description": "Instants paired with a time zone, with civil field access.",
+      "path": "seed/prelude/Data/Time/Zoned.cinch",
+      "sha256": "399a55deb46acb1139e9c71c041af7242622cb6f9d798114bdc0e04d561c1de0",
       "imports": [
-        "Algebra.Arithmetic",
-        "Data.Bytes",
-        "Data.List",
         "Data.Machine",
-        "Data.Nat",
         "Data.Option",
+        "Data.Ordering",
         "Data.Result",
         "Data.String",
+        "Data.Time.Date",
         "Data.Time.DateTime",
         "Data.Time.Offset",
+        "Data.Time.TimeOfDay",
         "Data.Time.Timestamp",
-        "Data.Time.Zone.Posix",
-        "Data.Time.Zone.Types",
+        "Data.Time.Weekday",
+        "Data.Time.Zone",
         "Relation.Eq",
         "Relation.Ord"
       ],
-      "types": 6,
+      "types": 1,
       "signatures": 0,
-      "values": 37,
+      "values": 26,
       "public_methods": 0,
-      "instances": 0
+      "instances": 1
     },
     {
       "module": "Data.Time.Zoned.Arithmetic",
@@ -2691,61 +2748,27 @@
       "instances": 3
     },
     {
-      "module": "Data.Time.Zoned",
+      "module": "Data.Unicode",
       "family": "Data",
-      "description": "Instants paired with a time zone, with civil field access.",
-      "path": "seed/prelude/Data/Time/Zoned.cinch",
-      "sha256": "399a55deb46acb1139e9c71c041af7242622cb6f9d798114bdc0e04d561c1de0",
+      "description": "Versioned Unicode classification, simple case mappings, fold cycles, named tables and checked custom ranges.",
+      "path": "seed/prelude/Data/Unicode.cinch",
+      "sha256": "fba58333635e0995c1ae77eb1947275c7198a557147a95333f8ef52d981da2c0",
       "imports": [
-        "Data.Machine",
-        "Data.Option",
-        "Data.Ordering",
-        "Data.Result",
-        "Data.String",
-        "Data.Time.Date",
-        "Data.Time.DateTime",
-        "Data.Time.Offset",
-        "Data.Time.TimeOfDay",
-        "Data.Time.Timestamp",
-        "Data.Time.Weekday",
-        "Data.Time.Zone",
-        "Relation.Eq",
-        "Relation.Ord"
-      ],
-      "types": 1,
-      "signatures": 0,
-      "values": 26,
-      "public_methods": 0,
-      "instances": 1
-    },
-    {
-      "module": "Data.Time",
-      "family": "Data",
-      "description": "Time values, durations, and conversions with explicit units and admitted ranges.",
-      "path": "seed/prelude/Data/Time.cinch",
-      "sha256": "eaebe31539cf831410efab83a69447edab72cad03b00a27d4b515ddd4d54761c",
-      "imports": [
-        "Data.Bytes",
         "Data.Char",
-        "Data.Date",
-        "Data.Int",
         "Data.List",
         "Data.Machine",
         "Data.Nat",
         "Data.Option",
-        "Data.Ordering",
-        "Data.Result",
         "Data.String",
-        "Effect.Clock",
-        "Relation.Eq",
-        "Relation.Ord",
-        "Text.Show"
+        "Data.Unicode.Kernel",
+        "Data.Unicode.Names",
+        "Data.Unicode.Range"
       ],
-      "types": 2,
+      "types": 8,
       "signatures": 0,
-      "values": 15,
+      "values": 133,
       "public_methods": 0,
-      "instances": 2
+      "instances": 0
     },
     {
       "module": "Data.Unicode.Kernel",
@@ -2828,29 +2851,6 @@
       "types": 0,
       "signatures": 0,
       "values": 16,
-      "public_methods": 0,
-      "instances": 0
-    },
-    {
-      "module": "Data.Unicode",
-      "family": "Data",
-      "description": "Versioned Unicode classification, simple case mappings, fold cycles, named tables and checked custom ranges.",
-      "path": "seed/prelude/Data/Unicode.cinch",
-      "sha256": "fba58333635e0995c1ae77eb1947275c7198a557147a95333f8ef52d981da2c0",
-      "imports": [
-        "Data.Char",
-        "Data.List",
-        "Data.Machine",
-        "Data.Nat",
-        "Data.Option",
-        "Data.String",
-        "Data.Unicode.Kernel",
-        "Data.Unicode.Names",
-        "Data.Unicode.Range"
-      ],
-      "types": 8,
-      "signatures": 0,
-      "values": 133,
       "public_methods": 0,
       "instances": 0
     },
@@ -3055,6 +3055,22 @@
       "instances": 0
     },
     {
+      "module": "Effect.Buffered",
+      "family": "Effect",
+      "description": "Buffered input and output components with explicit independent advanced handles.",
+      "path": "seed/prelude/Effect/Buffered.cinch",
+      "sha256": "a9669f4c6996da84707ead19c237498e0b043fcac8dc1e4cc945ccaecff22054",
+      "imports": [
+        "Effect.Buffered.Reader",
+        "Effect.Buffered.Writer"
+      ],
+      "types": 1,
+      "signatures": 0,
+      "values": 5,
+      "public_methods": 0,
+      "instances": 0
+    },
+    {
       "module": "Effect.Buffered.Core",
       "family": "Effect",
       "description": "Byte-stream events with signed progress, simultaneous failures, shared advanced continuations and explicit transfer capabilities.",
@@ -3172,18 +3188,22 @@
       "instances": 0
     },
     {
-      "module": "Effect.Buffered",
+      "module": "Effect.Channel",
       "family": "Effect",
-      "description": "Buffered input and output components with explicit independent advanced handles.",
-      "path": "seed/prelude/Effect/Buffered.cinch",
-      "sha256": "a9669f4c6996da84707ead19c237498e0b043fcac8dc1e4cc945ccaecff22054",
+      "description": "Bounded FIFO MPMC channels (including capacity-0 rendezvous) with split Sender/Receiver endpoints, linear ownership preservation on failed or cancelled sends, deadlock-free atomic multi-channel select, and structured task race combinators.",
+      "path": "seed/prelude/Effect/Channel.cinch",
+      "sha256": "7b1cd1d453f68cce55334487a42ba312fcfac5baccf9cecaaa4e9038f1d18aee",
       "imports": [
-        "Effect.Buffered.Reader",
-        "Effect.Buffered.Writer"
+        "Data.List",
+        "Data.Machine",
+        "Data.Nat",
+        "Data.Option",
+        "Data.Result",
+        "Effect.Sequencing"
       ],
-      "types": 1,
+      "types": 10,
       "signatures": 0,
-      "values": 5,
+      "values": 59,
       "public_methods": 0,
       "instances": 0
     },
@@ -3205,21 +3225,6 @@
       "instances": 0
     },
     {
-      "module": "Effect.Concurrent.MVar",
-      "family": "Effect",
-      "description": "Native single-place shared variables with FIFO handoff, blocking take/put/read/swap, nonblocking operations, and cancellable waits through the task scheduler.",
-      "path": "seed/prelude/Effect/Concurrent/MVar.cinch",
-      "sha256": "1367ee0fbdb4b2ca7e6bb42c760182a437f1ad3b2f4f83d83cadfae83719f52e",
-      "imports": [
-        "Data.Option"
-      ],
-      "types": 1,
-      "signatures": 0,
-      "values": 14,
-      "public_methods": 0,
-      "instances": 0
-    },
-    {
       "module": "Effect.Concurrent",
       "family": "Effect",
       "description": "Shipped task/worker vocabulary supplementing the compiler-installed structured scope and join operations.",
@@ -3231,6 +3236,21 @@
       "types": 2,
       "signatures": 0,
       "values": 1,
+      "public_methods": 0,
+      "instances": 0
+    },
+    {
+      "module": "Effect.Concurrent.MVar",
+      "family": "Effect",
+      "description": "Native single-place shared variables with FIFO handoff, blocking take/put/read/swap, nonblocking operations, and cancellable waits through the task scheduler.",
+      "path": "seed/prelude/Effect/Concurrent/MVar.cinch",
+      "sha256": "1367ee0fbdb4b2ca7e6bb42c760182a437f1ad3b2f4f83d83cadfae83719f52e",
+      "imports": [
+        "Data.Option"
+      ],
+      "types": 1,
+      "signatures": 0,
+      "values": 14,
       "public_methods": 0,
       "instances": 0
     },
@@ -3529,6 +3549,35 @@
       "instances": 0
     },
     {
+      "module": "Effect.Http",
+      "family": "Effect",
+      "description": "Bounded HTTP/1.1 and TLS 1.3 HTTPS client operations with response framing, header helpers, and named errors.",
+      "path": "seed/prelude/Effect/Http.cinch",
+      "sha256": "20b8433e4a67d8111ec71dedb84cd180bd142024b99bae058f33b5813bcb4986",
+      "imports": [
+        "Crypto.Tls",
+        "Data.Bool",
+        "Data.Bytes",
+        "Data.Char",
+        "Data.List",
+        "Data.Nat",
+        "Data.Option",
+        "Data.Result",
+        "Data.String",
+        "Effect.Net",
+        "Effect.Tls",
+        "Relation.Eq",
+        "Relation.Ord",
+        "Text.Show",
+        "Text.Uri"
+      ],
+      "types": 3,
+      "signatures": 0,
+      "values": 20,
+      "public_methods": 0,
+      "instances": 0
+    },
+    {
       "module": "Effect.Http.Server",
       "family": "Effect",
       "description": "HTTP/1.1 and TLS 1.3 HTTPS listener/socket servers with keep-alive, size limits and ServeMux dispatch, plus a TLS/CookieJar/redirect-aware HTTP client.",
@@ -3586,35 +3635,6 @@
       "types": 2,
       "signatures": 0,
       "values": 19,
-      "public_methods": 0,
-      "instances": 0
-    },
-    {
-      "module": "Effect.Http",
-      "family": "Effect",
-      "description": "Bounded HTTP/1.1 and TLS 1.3 HTTPS client operations with response framing, header helpers, and named errors.",
-      "path": "seed/prelude/Effect/Http.cinch",
-      "sha256": "20b8433e4a67d8111ec71dedb84cd180bd142024b99bae058f33b5813bcb4986",
-      "imports": [
-        "Crypto.Tls",
-        "Data.Bool",
-        "Data.Bytes",
-        "Data.Char",
-        "Data.List",
-        "Data.Nat",
-        "Data.Option",
-        "Data.Result",
-        "Data.String",
-        "Effect.Net",
-        "Effect.Tls",
-        "Relation.Eq",
-        "Relation.Ord",
-        "Text.Show",
-        "Text.Uri"
-      ],
-      "types": 3,
-      "signatures": 0,
-      "values": 20,
       "public_methods": 0,
       "instances": 0
     },
@@ -3982,6 +4002,31 @@
       "instances": 0
     },
     {
+      "module": "Effect.Scanner",
+      "family": "Effect",
+      "description": "Advanced byte-stream tokenization with bounded buffers, fresh tokens and explicit checked protocol failures.",
+      "path": "seed/prelude/Effect/Scanner.cinch",
+      "sha256": "dd6d190f2b53e1fb80b10e48d64a29363b82041895660675d2b383c637be06aa",
+      "imports": [
+        "Data.Bool",
+        "Data.Bytes",
+        "Data.Int",
+        "Data.Nat",
+        "Data.Option",
+        "Data.Result",
+        "Data.String",
+        "Effect.Buffered.Core",
+        "Effect.Io",
+        "Effect.Scanner.Split",
+        "Effect.Stream"
+      ],
+      "types": 1,
+      "signatures": 0,
+      "values": 11,
+      "public_methods": 0,
+      "instances": 0
+    },
+    {
       "module": "Effect.Scanner.Split",
       "family": "Effect",
       "description": "Byte-preserving token splitters with explicit absent, empty and final token states.",
@@ -4004,31 +4049,6 @@
       "types": 3,
       "signatures": 0,
       "values": 8,
-      "public_methods": 0,
-      "instances": 0
-    },
-    {
-      "module": "Effect.Scanner",
-      "family": "Effect",
-      "description": "Advanced byte-stream tokenization with bounded buffers, fresh tokens and explicit checked protocol failures.",
-      "path": "seed/prelude/Effect/Scanner.cinch",
-      "sha256": "dd6d190f2b53e1fb80b10e48d64a29363b82041895660675d2b383c637be06aa",
-      "imports": [
-        "Data.Bool",
-        "Data.Bytes",
-        "Data.Int",
-        "Data.Nat",
-        "Data.Option",
-        "Data.Result",
-        "Data.String",
-        "Effect.Buffered.Core",
-        "Effect.Io",
-        "Effect.Scanner.Split",
-        "Effect.Stream"
-      ],
-      "types": 1,
-      "signatures": 0,
-      "values": 11,
       "public_methods": 0,
       "instances": 0
     },
@@ -4192,6 +4212,26 @@
       "instances": 1
     },
     {
+      "module": "Effect.Stm",
+      "family": "Effect",
+      "description": "Software transactional memory: TVar cells, composable STM transactions run by atomically, retry and or-else for blocking and choice, and the STM do provider. The transaction algorithm is Cinch source over inline target IR.",
+      "path": "seed/prelude/Effect/Stm.cinch",
+      "sha256": "7315b4b2d387caea54d31009aed98c275140e084990d68a3295656dcf0d873ed",
+      "imports": [
+        "Category.Alternative",
+        "Category.Applicative",
+        "Category.Functor",
+        "Category.Monad",
+        "Data.Machine",
+        "Data.Option"
+      ],
+      "types": 1,
+      "signatures": 1,
+      "values": 17,
+      "public_methods": 0,
+      "instances": 5
+    },
+    {
       "module": "Effect.Stm.TBQueue",
       "family": "Effect",
       "description": "A bounded first-in first-out queue for transactions: a write waits while the queue is at capacity, a read waits while it is empty.",
@@ -4254,24 +4294,27 @@
       "instances": 0
     },
     {
-      "module": "Effect.Stm",
+      "module": "Effect.Stream",
       "family": "Effect",
-      "description": "Software transactional memory: TVar cells, composable STM transactions run by atomically, retry and or-else for blocking and choice, and the STM do provider. The transaction algorithm is Cinch source over inline target IR.",
-      "path": "seed/prelude/Effect/Stm.cinch",
-      "sha256": "7315b4b2d387caea54d31009aed98c275140e084990d68a3295656dcf0d873ed",
+      "description": "Composable byte readers and writers with explicit continuation state, memory and descriptor adapters, limits, mirrors, and exact or bulk transfers.",
+      "path": "seed/prelude/Effect/Stream.cinch",
+      "sha256": "e2c2dfb9f12e0855b178ca68cb8cad8c3376170f79d8ea1d23216a6d77e3d70d",
       "imports": [
-        "Category.Alternative",
-        "Category.Applicative",
-        "Category.Functor",
-        "Category.Monad",
+        "Algebra.Semigroup",
+        "Data.Bytes",
+        "Data.List",
         "Data.Machine",
-        "Data.Option"
+        "Data.Nat",
+        "Data.Option",
+        "Data.Result",
+        "Data.String",
+        "Prim.Sys"
       ],
-      "types": 1,
-      "signatures": 1,
-      "values": 17,
+      "types": 3,
+      "signatures": 0,
+      "values": 24,
       "public_methods": 0,
-      "instances": 5
+      "instances": 0
     },
     {
       "module": "Effect.Stream.Offset",
@@ -4314,29 +4357,6 @@
       "instances": 0
     },
     {
-      "module": "Effect.Stream",
-      "family": "Effect",
-      "description": "Composable byte readers and writers with explicit continuation state, memory and descriptor adapters, limits, mirrors, and exact or bulk transfers.",
-      "path": "seed/prelude/Effect/Stream.cinch",
-      "sha256": "e2c2dfb9f12e0855b178ca68cb8cad8c3376170f79d8ea1d23216a6d77e3d70d",
-      "imports": [
-        "Algebra.Semigroup",
-        "Data.Bytes",
-        "Data.List",
-        "Data.Machine",
-        "Data.Nat",
-        "Data.Option",
-        "Data.Result",
-        "Data.String",
-        "Prim.Sys"
-      ],
-      "types": 3,
-      "signatures": 0,
-      "values": 24,
-      "public_methods": 0,
-      "instances": 0
-    },
-    {
       "module": "Effect.Syslog",
       "family": "Effect",
       "description": "RFC 3164 and RFC 5424 syslog message formatting, facility/severity priorities, Effect.Log sink bridge, and UDP/TCP network writers.",
@@ -4365,6 +4385,26 @@
       "values": 30,
       "public_methods": 0,
       "instances": 2
+    },
+    {
+      "module": "Effect.Test",
+      "family": "Effect",
+      "description": "A subprocess-based test runner and named test-result/report vocabulary.",
+      "path": "seed/prelude/Effect/Test.cinch",
+      "sha256": "25f23bc38d56b5f178e7c80980cf4f29a8e84544dee3c883d8c857cb462478e0",
+      "imports": [
+        "Data.Bool",
+        "Data.List",
+        "Data.Option",
+        "Data.String",
+        "Relation.Eq",
+        "Text.Show"
+      ],
+      "types": 5,
+      "signatures": 0,
+      "values": 19,
+      "public_methods": 0,
+      "instances": 0
     },
     {
       "module": "Effect.Test.Fs",
@@ -4465,26 +4505,6 @@
       "instances": 19
     },
     {
-      "module": "Effect.Test",
-      "family": "Effect",
-      "description": "A subprocess-based test runner and named test-result/report vocabulary.",
-      "path": "seed/prelude/Effect/Test.cinch",
-      "sha256": "25f23bc38d56b5f178e7c80980cf4f29a8e84544dee3c883d8c857cb462478e0",
-      "imports": [
-        "Data.Bool",
-        "Data.List",
-        "Data.Option",
-        "Data.String",
-        "Relation.Eq",
-        "Text.Show"
-      ],
-      "types": 5,
-      "signatures": 0,
-      "values": 19,
-      "public_methods": 0,
-      "instances": 0
-    },
-    {
       "module": "Effect.Throw",
       "family": "Effect",
       "description": "Typed short-circuiting algebraic error effect (Throw e) with cross-call cooperative bubbling, throw, catch, and try-throw.",
@@ -4496,6 +4516,29 @@
       "types": 1,
       "signatures": 0,
       "values": 3,
+      "public_methods": 0,
+      "instances": 0
+    },
+    {
+      "module": "Effect.Time",
+      "family": "Effect",
+      "description": "Typed readers for the system and monotonic clocks.",
+      "path": "seed/prelude/Effect/Time.cinch",
+      "sha256": "55fb18e3413088cd5db3e41302ae0984f1f0039c0e386ae8ca72e4e4fe7be4e4",
+      "imports": [
+        "Data.Machine",
+        "Data.Nat",
+        "Data.Option",
+        "Data.Time.Duration",
+        "Data.Time.Monotonic",
+        "Data.Time.Timestamp",
+        "Effect.Clock",
+        "Relation.Eq",
+        "Relation.Ord"
+      ],
+      "types": 2,
+      "signatures": 0,
+      "values": 13,
       "public_methods": 0,
       "instances": 0
     },
@@ -4526,29 +4569,6 @@
       "types": 4,
       "signatures": 0,
       "values": 11,
-      "public_methods": 0,
-      "instances": 0
-    },
-    {
-      "module": "Effect.Time",
-      "family": "Effect",
-      "description": "Typed readers for the system and monotonic clocks.",
-      "path": "seed/prelude/Effect/Time.cinch",
-      "sha256": "55fb18e3413088cd5db3e41302ae0984f1f0039c0e386ae8ca72e4e4fe7be4e4",
-      "imports": [
-        "Data.Machine",
-        "Data.Nat",
-        "Data.Option",
-        "Data.Time.Duration",
-        "Data.Time.Monotonic",
-        "Data.Time.Timestamp",
-        "Effect.Clock",
-        "Relation.Eq",
-        "Relation.Ord"
-      ],
-      "types": 2,
-      "signatures": 0,
-      "values": 13,
       "public_methods": 0,
       "instances": 0
     },
@@ -4664,24 +4684,6 @@
       "instances": 0
     },
     {
-      "module": "Image.Color.Palette",
-      "family": "Image",
-      "description": "Immutable factories for the ordered 256-color Plan 9 and 216-color WebSafe palettes.",
-      "path": "seed/prelude/Image/Color/Palette.cinch",
-      "sha256": "4d3f13a9a42b56e54be8d4af1c5ef176035b503d83c34dc0cb54671f820ac5dc",
-      "imports": [
-        "Data.Core",
-        "Data.List",
-        "Data.Machine",
-        "Image.Color"
-      ],
-      "types": 0,
-      "signatures": 0,
-      "values": 2,
-      "public_methods": 0,
-      "instances": 0
-    },
-    {
       "module": "Image.Color",
       "family": "Image",
       "description": "Color representations, conversion models and immutable palettes with first-nearest lookup.",
@@ -4697,6 +4699,24 @@
       "types": 4,
       "signatures": 0,
       "values": 54,
+      "public_methods": 0,
+      "instances": 0
+    },
+    {
+      "module": "Image.Color.Palette",
+      "family": "Image",
+      "description": "Immutable factories for the ordered 256-color Plan 9 and 216-color WebSafe palettes.",
+      "path": "seed/prelude/Image/Color/Palette.cinch",
+      "sha256": "4d3f13a9a42b56e54be8d4af1c5ef176035b503d83c34dc0cb54671f820ac5dc",
+      "imports": [
+        "Data.Core",
+        "Data.List",
+        "Data.Machine",
+        "Image.Color"
+      ],
+      "types": 0,
+      "signatures": 0,
+      "values": 2,
       "public_methods": 0,
       "instances": 0
     },
@@ -4873,6 +4893,23 @@
       "instances": 0
     },
     {
+      "module": "Prim.Sys",
+      "family": "Prim",
+      "description": "The syscall layer for the compile target under one name: conditional imports and re-exports select Prim.Sys.Darwin on a Darwin target, Prim.Sys.Linux on a Linux target, and the portable floor everywhere else, so a caller imports one module and never names an operating system.",
+      "path": "seed/prelude/Prim/Sys.cinch",
+      "sha256": "00b3342acf6fe183229cf1c2135fcaa3d16df0136a6ac827b925e2ca4a4aa79d",
+      "imports": [
+        "Prim.Sys.Darwin",
+        "Prim.Sys.Linux",
+        "Prim.Sys.Portable"
+      ],
+      "types": 1,
+      "signatures": 0,
+      "values": 17,
+      "public_methods": 0,
+      "instances": 0
+    },
+    {
       "module": "Prim.Sys.Darwin",
       "family": "Prim",
       "description": "The Darwin half of the syscall layer: libSystem calls bound with foreign import ccall (open, read, write, close, lseek, fstat, mkdir, unlink, rename, fsync, getpid), with the -1 result mapped to a named error read from the thread error slot.",
@@ -4929,23 +4966,6 @@
       "types": 1,
       "signatures": 0,
       "values": 9,
-      "public_methods": 0,
-      "instances": 0
-    },
-    {
-      "module": "Prim.Sys",
-      "family": "Prim",
-      "description": "The syscall layer for the compile target under one name: conditional imports and re-exports select Prim.Sys.Darwin on a Darwin target, Prim.Sys.Linux on a Linux target, and the portable floor everywhere else, so a caller imports one module and never names an operating system.",
-      "path": "seed/prelude/Prim/Sys.cinch",
-      "sha256": "00b3342acf6fe183229cf1c2135fcaa3d16df0136a6ac827b925e2ca4a4aa79d",
-      "imports": [
-        "Prim.Sys.Darwin",
-        "Prim.Sys.Linux",
-        "Prim.Sys.Portable"
-      ],
-      "types": 1,
-      "signatures": 0,
-      "values": 17,
       "public_methods": 0,
       "instances": 0
     },
@@ -5104,6 +5124,29 @@
       "instances": 0
     },
     {
+      "module": "Text.Base64",
+      "family": "Text",
+      "description": "Base64 encoding/decoding over bytes with explicit invalid-input results.",
+      "path": "seed/prelude/Text/Base64.cinch",
+      "sha256": "54948138dd53d893cb82067bdaba883faa404e81e0013dd750c75f723c0b409d",
+      "imports": [
+        "Data.Bool",
+        "Data.Bytes",
+        "Data.Char",
+        "Data.List",
+        "Data.Machine",
+        "Data.Nat",
+        "Data.Option",
+        "Data.Result",
+        "Data.String"
+      ],
+      "types": 1,
+      "signatures": 0,
+      "values": 5,
+      "public_methods": 0,
+      "instances": 0
+    },
+    {
       "module": "Text.Base64.Encoding",
       "family": "Text",
       "description": "Configurable Base64 byte alphabets, padding and strict trailing bits, SIMD codecs, persistent states and checked caller buffers.",
@@ -5125,25 +5168,21 @@
       "instances": 0
     },
     {
-      "module": "Text.Base64",
+      "module": "Text.Binary",
       "family": "Text",
-      "description": "Base64 encoding/decoding over bytes with explicit invalid-input results.",
-      "path": "seed/prelude/Text/Base64.cinch",
-      "sha256": "54948138dd53d893cb82067bdaba883faa404e81e0013dd750c75f723c0b409d",
+      "description": "Little- and big-endian integer encoding, checked buffer access, and signed/unsigned varints.",
+      "path": "seed/prelude/Text/Binary.cinch",
+      "sha256": "4dc328c991d32ed9442ca60f6a090d3f2a30d6d141565f26d260702b9d7410b6",
       "imports": [
-        "Data.Bool",
         "Data.Bytes",
-        "Data.Char",
         "Data.List",
         "Data.Machine",
         "Data.Nat",
-        "Data.Option",
-        "Data.Result",
-        "Data.String"
+        "Data.Result"
       ],
-      "types": 1,
+      "types": 2,
       "signatures": 0,
-      "values": 5,
+      "values": 13,
       "public_methods": 0,
       "instances": 0
     },
@@ -5171,25 +5210,6 @@
       "types": 3,
       "signatures": 0,
       "values": 52,
-      "public_methods": 0,
-      "instances": 0
-    },
-    {
-      "module": "Text.Binary",
-      "family": "Text",
-      "description": "Little- and big-endian integer encoding, checked buffer access, and signed/unsigned varints.",
-      "path": "seed/prelude/Text/Binary.cinch",
-      "sha256": "4dc328c991d32ed9442ca60f6a090d3f2a30d6d141565f26d260702b9d7410b6",
-      "imports": [
-        "Data.Bytes",
-        "Data.List",
-        "Data.Machine",
-        "Data.Nat",
-        "Data.Result"
-      ],
-      "types": 2,
-      "signatures": 0,
-      "values": 13,
       "public_methods": 0,
       "instances": 0
     },
@@ -5335,6 +5355,29 @@
       "instances": 0
     },
     {
+      "module": "Text.Csv",
+      "family": "Text",
+      "description": "CSV parsing/rendering with explicit field, record, and malformed-input handling.",
+      "path": "seed/prelude/Text/Csv.cinch",
+      "sha256": "d21273e9e6f5a4ff4f641e9766e2567e232cd80b36eeaec4626a50914c2f4455",
+      "imports": [
+        "Data.Bool",
+        "Data.Char",
+        "Data.List",
+        "Data.Option",
+        "Data.Result",
+        "Data.String",
+        "Text.Lex",
+        "Text.Parse",
+        "Text.Show"
+      ],
+      "types": 1,
+      "signatures": 0,
+      "values": 7,
+      "public_methods": 0,
+      "instances": 0
+    },
+    {
       "module": "Text.Csv.Record",
       "family": "Text",
       "description": "Configurable Unicode-delimited and lossless byte CSV records, checked partial results, positions and incremental parser state.",
@@ -5356,29 +5399,6 @@
       "types": 10,
       "signatures": 0,
       "values": 39,
-      "public_methods": 0,
-      "instances": 0
-    },
-    {
-      "module": "Text.Csv",
-      "family": "Text",
-      "description": "CSV parsing/rendering with explicit field, record, and malformed-input handling.",
-      "path": "seed/prelude/Text/Csv.cinch",
-      "sha256": "d21273e9e6f5a4ff4f641e9766e2567e232cd80b36eeaec4626a50914c2f4455",
-      "imports": [
-        "Data.Bool",
-        "Data.Char",
-        "Data.List",
-        "Data.Option",
-        "Data.Result",
-        "Data.String",
-        "Text.Lex",
-        "Text.Parse",
-        "Text.Show"
-      ],
-      "types": 1,
-      "signatures": 0,
-      "values": 7,
       "public_methods": 0,
       "instances": 0
     },
@@ -5453,6 +5473,24 @@
       "instances": 0
     },
     {
+      "module": "Text.Fnv",
+      "family": "Text",
+      "description": "Incremental 32-, 64- and 128-bit FNV-1 and FNV-1a hashing with explicit wrapping arithmetic.",
+      "path": "seed/prelude/Text/Fnv.cinch",
+      "sha256": "4c64ca96fcf518d60162823112759c27b24f5cfe4471122957184f5fee698d70",
+      "imports": [
+        "Data.Bool",
+        "Data.Bytes",
+        "Data.Machine",
+        "Data.Wide"
+      ],
+      "types": 0,
+      "signatures": 0,
+      "values": 12,
+      "public_methods": 0,
+      "instances": 0
+    },
+    {
       "module": "Text.Fnv.State",
       "family": "Text",
       "description": "Persistent FNV states with reset, network-order digests, numeric observations and checked versioned binary checkpoints.",
@@ -5472,24 +5510,6 @@
       "types": 2,
       "signatures": 0,
       "values": 19,
-      "public_methods": 0,
-      "instances": 0
-    },
-    {
-      "module": "Text.Fnv",
-      "family": "Text",
-      "description": "Incremental 32-, 64- and 128-bit FNV-1 and FNV-1a hashing with explicit wrapping arithmetic.",
-      "path": "seed/prelude/Text/Fnv.cinch",
-      "sha256": "4c64ca96fcf518d60162823112759c27b24f5cfe4471122957184f5fee698d70",
-      "imports": [
-        "Data.Bool",
-        "Data.Bytes",
-        "Data.Machine",
-        "Data.Wide"
-      ],
-      "types": 0,
-      "signatures": 0,
-      "values": 12,
       "public_methods": 0,
       "instances": 0
     },
@@ -5639,6 +5659,40 @@
       "instances": 0
     },
     {
+      "module": "Text.Json",
+      "family": "Text",
+      "description": "JSON parsing and rendering over Data.Json, with explicit errors and builder-based output.",
+      "path": "seed/prelude/Text/Json.cinch",
+      "sha256": "4394aa1b8b65c8a94d87884d0b8ad5b89ebec00ca9a4a322f6a10027286c0204",
+      "imports": [
+        "Data.Bool",
+        "Data.Bytes",
+        "Data.Bytes.Word",
+        "Data.Char",
+        "Data.HashMap",
+        "Data.Int",
+        "Data.Json",
+        "Data.List",
+        "Data.Machine",
+        "Data.Nat",
+        "Data.Option",
+        "Data.Ordering",
+        "Data.Result",
+        "Data.String",
+        "Data.Wide",
+        "Text.Builder",
+        "Text.Codec",
+        "Text.Lex",
+        "Text.Parse",
+        "Text.Show"
+      ],
+      "types": 3,
+      "signatures": 0,
+      "values": 28,
+      "public_methods": 0,
+      "instances": 1
+    },
+    {
       "module": "Text.Json.Binary32",
       "family": "Text",
       "description": "Exact decimal rounding and shortest finite binary32 JSON coefficients, with preserved signed zero and midpoint comparisons.",
@@ -5776,40 +5830,6 @@
       "values": 118,
       "public_methods": 0,
       "instances": 0
-    },
-    {
-      "module": "Text.Json",
-      "family": "Text",
-      "description": "JSON parsing and rendering over Data.Json, with explicit errors and builder-based output.",
-      "path": "seed/prelude/Text/Json.cinch",
-      "sha256": "4394aa1b8b65c8a94d87884d0b8ad5b89ebec00ca9a4a322f6a10027286c0204",
-      "imports": [
-        "Data.Bool",
-        "Data.Bytes",
-        "Data.Bytes.Word",
-        "Data.Char",
-        "Data.HashMap",
-        "Data.Int",
-        "Data.Json",
-        "Data.List",
-        "Data.Machine",
-        "Data.Nat",
-        "Data.Option",
-        "Data.Ordering",
-        "Data.Result",
-        "Data.String",
-        "Data.Wide",
-        "Text.Builder",
-        "Text.Codec",
-        "Text.Lex",
-        "Text.Parse",
-        "Text.Show"
-      ],
-      "types": 3,
-      "signatures": 0,
-      "values": 28,
-      "public_methods": 0,
-      "instances": 1
     },
     {
       "module": "Text.Lex",
@@ -6738,6 +6758,27 @@
       "instances": 0
     },
     {
+      "module": "Text.Url",
+      "family": "Text",
+      "description": "Immutable byte-preserving URLs, percent escaping, query multimaps, parsing and reference resolution.",
+      "path": "seed/prelude/Text/Url.cinch",
+      "sha256": "ace795fa48c2bfdab5f1c984b072eff6ad2ca68c11403d965ad610937b45001c",
+      "imports": [
+        "Text.Url.Codec",
+        "Text.Url.Error",
+        "Text.Url.Model",
+        "Text.Url.Parser",
+        "Text.Url.Query",
+        "Text.Url.Resolve",
+        "Text.Url.Userinfo"
+      ],
+      "types": 8,
+      "signatures": 0,
+      "values": 84,
+      "public_methods": 0,
+      "instances": 0
+    },
+    {
       "module": "Text.Url.Codec",
       "family": "Text",
       "description": "Checked percent codecs for URL components, exact escaped sizing and optional UTF-8 text views.",
@@ -6938,27 +6979,6 @@
       "types": 1,
       "signatures": 0,
       "values": 5,
-      "public_methods": 0,
-      "instances": 0
-    },
-    {
-      "module": "Text.Url",
-      "family": "Text",
-      "description": "Immutable byte-preserving URLs, percent escaping, query multimaps, parsing and reference resolution.",
-      "path": "seed/prelude/Text/Url.cinch",
-      "sha256": "ace795fa48c2bfdab5f1c984b072eff6ad2ca68c11403d965ad610937b45001c",
-      "imports": [
-        "Text.Url.Codec",
-        "Text.Url.Error",
-        "Text.Url.Model",
-        "Text.Url.Parser",
-        "Text.Url.Query",
-        "Text.Url.Resolve",
-        "Text.Url.Userinfo"
-      ],
-      "types": 8,
-      "signatures": 0,
-      "values": 84,
       "public_methods": 0,
       "instances": 0
     },

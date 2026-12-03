@@ -170,9 +170,106 @@ A thread-shared memo needs an explicit synchronized structure. A `Lazy` cell is 
 
 The alternative to refusing is to copy, and the type tells you when that is what you want: change `Bytes` to `Nat` in the second program and the capture is accepted, because a `Nat` is `Copy` and each task gets its own copy by structure.
 
-<span class="support-tag support-tag--planned">Coming soon</span> **Bounded channels and race or select APIs.** The intended channel model specifies capacity, ownership transfer, and cancellation-safe sends, and a send race says whether ownership moved. The library ships the scopes, tasks and joins used above and does not ship a general channel API, so a program that needs one today has to model it over a scope and a synchronized structure, and the prelude does not ship one of those either.
-
 A blocking foreign call is the one capture that is admitted and still needs care. A `foreign import` labelled `Blocking` holds the OS thread under it for as long as it runs, because the runtime cannot suspend inside foreign code, and it is cancellation-blind until it returns. The compiler brackets the call so the runtime knows the thread is blocked and allows one more for the tasks that can run meanwhile. Its label has to appear in the spawning scope's performed row; the checker folds it in, which forces your program to carry `Blocking` and makes the reason visible at the call site.
+
+# Bounded channels, `select`, and `race`
+
+Tasks inside a scope communicate through `Effect.Channel`. Every channel has an explicit capacity: `channel-new n` allocates a bounded FIFO buffer of `n` slots, and `channel-new 0` creates a synchronous rendezvous channel where senders and receivers hand off directly. `channel-split` or `channel-pair` separates a channel into `Sender a` and `Receiver a` handles so each task only gets the direction it needs.
+
+| Name | Type | Effect row |
+| --- | --- | --- |
+| `channel-new` | `Nat ->{Channel} Channel a` | `Channel` |
+| `channel-pair` | `Nat ->{Channel} (Sender a, Receiver a)` | `Channel` |
+| `channel-send` | `Channel a -> a %1 ->{Channel, Diverge} Result (SendError a) Unit` | `Channel`, `Diverge` |
+| `channel-try-send` | `Channel a -> a %1 ->{Channel} Result (SendError a) Unit` | `Channel` |
+| `channel-send-or-cancel` | `Channel a -> a %1 ->{Channel, Cancel r, Diverge} Result (SendError a) Unit` | `Channel`, `Cancel r`, `Diverge` |
+| `channel-recv` | `Channel a ->{Channel, Diverge} Result RecvError a` | `Channel`, `Diverge` |
+| `channel-close` | `Channel a ->{Channel} Unit` | `Channel` |
+| `select-recv2` | `Channel a -> Channel b ->{Channel, Diverge} Select2 (Result RecvError a) (Result RecvError b)` | `Channel`, `Diverge` |
+| `select-send-recv` | `Channel a -> a %1 -> Channel b ->{Channel, Diverge} SendRecvOutcome a b` | `Channel`, `Diverge` |
+| `race` | `(Unit ->{\|e} a) %1 -> (Unit ->{\|e} b) %1 ->{Async r, Cancel r, Diverge \| e} Select2 a b` | `Async r`, `Cancel r`, `Diverge`, plus `e` |
+| `race-ok` | `(Unit ->{\|e} Result x a) %1 -> (Unit ->{\|e} Result y b) %1 ->{Async r, Cancel r, Diverge \| e} Result (x, y) (Select2 a b)` | `Async r`, `Cancel r`, `Diverge`, plus `e` |
+| `race-timeout` | `Nat -> (Unit ->{\|e} a) %1 ->{Async r, IO r, Cancel r, Diverge \| e} Option a` | `Async r`, `IO r`, `Cancel r`, `Diverge`, plus `e` |
+
+Closing a channel is idempotent: items already in the buffer remain readable in FIFO order until drained, blocked senders wake with `Err (SendClosed msg)` carrying their unsent value, and blocked receivers wake with `Err RecvClosed`.
+
+<!-- cinch:run exit=0 -->
+```cinch
+module Main where
+  import Effect.Channel
+
+  produce :: Sender Nat -> Nat ->{Channel, Diverge} Nat
+  produce tx n = if n == 0 then case sender-close tx of _ -> 0
+    else case sender-send tx n of
+      Ok () -> produce tx (n - 1)
+      Err _ -> 1
+
+  consume :: Receiver Nat -> Nat ->{Channel, Diverge} Nat
+  consume rx acc = case receiver-recv rx of
+    Ok v -> consume rx (acc + v)
+    Err _ -> acc
+
+  work :: forall r. using (io :: Io r) => Sender Nat -> Receiver Nat ->{Async r, Cancel r, Channel, Diverge} Result LoadError (Nat, Nat)
+  work tx rx = withScope $ \s -> do
+    p <- spawn s (\() -> Ok (produce tx 5))
+    c <- spawn s (\() -> Ok (consume rx 0))
+    joinAllOrCancel s p c
+
+  main :: Unit ->{Async r, Cancel r, Channel, Diverge} Int
+  main u = with (io = newIO ()) in do
+    pair <- channel-pair 2
+    case pair of
+      (tx, rx) -> do
+        res <- work tx rx
+        pure (case res of
+          Ok (0, 15) -> 0
+          _ -> 1)
+```
+
+Notice the `%1` on every send signature (`a %1 -> ... Result (SendError a) Unit`). Ownership transfers only at the send commit point. If a send fails because the channel is full (`SendFull msg`), closed (`SendClosed msg`), or cancelled before committing (`SendCancelled msg`), the error carries the unsent message back intact. Dropping a linear message on a cancelled or failed branch is a compile-time error:
+
+<!-- cinch:reject contains="multiplicity %1" -->
+```cinch
+module Main where
+  import Effect.Channel
+
+  bad-send :: forall r. using (io :: Io r) => Channel Nat -> Nat %1 ->{Channel, Cancel r, Diverge} Bool
+  bad-send ch msg = case pollCancel () of
+    True -> False
+    False -> case channel-send-or-cancel ch msg of
+      Ok () -> True
+      Err _ -> False
+
+  main :: Int
+  main = 0
+```
+
+When a task needs to wait on more than one channel at once, `select-recv2`, `select-recv3`, `select-send-recv`, `select-send2`, and `select-recv-any` (each with `try-`, `-or-cancel`, and `-timeout` variants) acquire the participating channels in canonical address order — avoiding AB-BA deadlocks and self-select deadlocks — commit at most one branch behind a single atomic token, unregister every losing arm before returning, and hand back every uncommitted send payload intact.
+
+When you want to race two or three computations instead of waiting for all of them, `race`, `race3`, `race-ok`, and `race-timeout` run the branches inside a fresh scope, cooperatively cancel the losing siblings as soon as a winner commits, and wait for every sibling's cleanup acknowledgment before returning:
+
+<!-- cinch:run exit=0 -->
+```cinch
+module Main where
+  import Effect.Channel
+
+  slow-with-cleanup :: forall r. using (io :: Io r) => Channel Nat ->{IO r, Cancel r, Channel, Diverge} Nat
+  slow-with-cleanup done = case pollCancel () of
+    True -> case channel-send done 99 of
+      _ -> 0
+    False -> case ioSleep 5 of
+      _ -> slow-with-cleanup done
+
+  main :: Unit ->{Async r, IO r, Cancel r, Channel, Diverge} Int
+  main u = with (io = newIO ()) in do
+    done <- channel-new (1 :: Nat)
+    winner <- race (\() -> (42 :: Nat)) (\() -> slow-with-cleanup done)
+    -- Cleanup has already been acknowledged before `race` returns.
+    acked <- channel-try-recv done
+    pure (case (winner, acked) of
+      (SelectFirst 42, Ok 99) -> 0
+      _ -> 1)
+```
 
 # The capability identities and exit statuses
 
@@ -242,7 +339,7 @@ Pass the length instead of the buffer: change the parameter to `Nat` and capture
 
 Take the buffer by transfer: annotate the parameter as `Bytes %1`, so the enclosing definition owns the buffer and the capture is a one-shot transfer, and do not use it in the parent afterwards. The task ends up as the only owner, so nothing is shared and nothing races; what you give up is the parent's access to the buffer after the spawn.
 
-Neither rewrite shares the buffer. A shared buffer with synchronization needs a synchronized structure, and the prelude does not ship one, which is why the refusal names the alternative rather than offering it.
+Neither rewrite shares the buffer. A shared buffer with synchronization needs a synchronized structure such as `Effect.Channel`, `Effect.Concurrent.MVar`, or `Effect.Stm` (with shareable payloads or explicit transfers), which is why the refusal names the missing `Share` evidence instead of letting two tasks race on raw `Bytes`.
 
 </details>
 

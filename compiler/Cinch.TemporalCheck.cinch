@@ -729,14 +729,14 @@ module Cinch.TemporalCheck where
 
   name-concurrency-sites :: String -> List String
   name-concurrency-sites name =
-    let mvar = if string-contains name "mvar" || string-contains name "MVar" then ["mvar"] else Nil in
+    let mvar = if string-contains name "mvar" || string-contains name "MVar" || string-contains name "channel-" || string-contains name "sender-" || string-contains name "receiver-" || string-contains name "select-" || string-contains name "Channel" then ["mvar"] else Nil in
     let stm = if string-contains name "tvar" || string-contains name "TVar" || string-contains name "atomically" || string-contains name "Stm" || string-contains name "STM" then ["stm"] else Nil in
     mvar <> stm
 
   row-concurrency-sites :: UType -> List String
   row-concurrency-sites row =
     let text = type-text row in
-    let mvar = if string-contains text "MVar" then ["mvar"] else Nil in
+    let mvar = if string-contains text "MVar" || string-contains text "Channel" then ["mvar"] else Nil in
     let stm = if string-contains text "STM" then ["stm"] else Nil in
     mvar <> stm
 

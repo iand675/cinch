@@ -189,6 +189,16 @@ module Cinch.Borrow where
     || same-text name "cinch.runtime.atomicFetchOr"
     || same-text name "cinch.runtime.atomicFetchXor"
     || same-text name "cinch.runtime.atomicCas"
+    || same-text name "cinch.runtime.channelClose"
+    || same-text name "cinch.runtime.channelLen"
+    || same-text name "cinch.runtime.channelIsClosed"
+    || same-text name "cinch.runtime.channelRecv"
+    || same-text name "cinch.runtime.selectAddRecv"
+    || same-text name "cinch.runtime.selectWait"
+    || same-text name "cinch.runtime.selectTryWait"
+    || same-text name "cinch.runtime.selectTakeRecv"
+    || same-text name "cinch.runtime.selectTakeSend"
+    || same-text name "cinch.runtime.selectTakeSendMust"
 
   -- Lookup a local id in an association list of (local-id, param-index).
   lookup-id :: Nat -> List (Nat, Nat) -> Option Nat

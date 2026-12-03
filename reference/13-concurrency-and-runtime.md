@@ -419,9 +419,74 @@ module Main where
 
 See [Chapter 17](17-upgrades-and-temporal-contracts.md#concurrency-fairness-contracts-fair_handoff) and [state machines, fairness, and model checking](../learn/23-state-machines-and-model-checking.md#connecting-fairness-to-real-concurrent-code-mvar-vs-stm) for how runtime fairness connects to state-machine verification.
 
+# Bounded channels, `select`, and `race`
+
+`Effect.Channel` provides typed bounded MPMC channels (`Channel a`) with split endpoints (`Sender a`, `Receiver a`), atomic multi-channel `select`, and structured task `race` combinators.
+
+- **Explicit capacity and backpressure.** `channel-new n` allocates a bounded FIFO buffer of capacity `n`; capacity `0` creates a synchronous rendezvous channel where senders and receivers hand off directly. Each channel uses a strict FIFO `FairMutex` and FIFO waiter queues, so functions over `Effect.Channel` discharge `eventually = (fair_handoff)` temporal liveness contracts automatically.
+- **Ownership transfer at commit.** `channel-send`, `channel-try-send`, `channel-send-or-cancel`, and `channel-send-timeout` take the message as `a %1` and return `Result (SendError a) Unit`. Any failure before commit returns the unsent message intact (`SendClosed a`, `SendFull a`, or `SendCancelled a`), while a committed send wins a racing cancellation — a message is never lost or duplicated.
+- **Closure draining.** `channel-close` is idempotent: already-buffered items remain receivable in FIFO order until drained, blocked senders wake with `SendClosed` returning their unsent messages, and blocked receivers wake with `RecvClosed`.
+- **Atomic multi-channel `select`.** `select-recv2`, `select-recv3`, `select-send-recv`, `select-send2`, and `select-recv-any` (each with `try-`, `-or-cancel`, and `-timeout` forms) lock participating channels in canonical address order (deadlock-free, including self-select on the same channel), poll in rotating start order for fairness, arm all branches atomically behind one commitment token, strictly unregister every losing registration before returning, and return every uncommitted send payload intact (`SendRecvOutcome`, `Send2Outcome`).
+- **Structured task `race`.** `race`, `race3`, `race-ok`, `race-ok3`, `race-first`, `race-timeout`, and `concurrently-or-cancel` run one-shot `%1` computations inside a fresh `withScope`, cooperatively cancel losing siblings on the first winning completion, and wait for every sibling's cleanup acknowledgment before returning.
+
+| Operation | Effect row | Behavior |
+| --- | --- | --- |
+| `channel-new`, `channel-pair`, `channel-close`, `channel-len`, `channel-is-closed` | `{Channel}` | Create, split, close, and inspect bounded channels (`channel-capacity` is pure). |
+| `channel-send`, `channel-recv`, `channel-recv-all` | `{Channel, Diverge}` | Blocking FIFO send (returning `SendClosed msg` on close) and receive (`RecvClosed` once drained). |
+| `channel-try-send`, `channel-try-recv` | `{Channel}` | Nonblocking immediate operations; never lose the unsent message on `SendFull`/`SendClosed`. |
+| `channel-send-or-cancel`, `channel-send-timeout`, `channel-recv-or-cancel`, `channel-recv-timeout` | `{Channel, Cancel r, Diverge}` | Cancellable / timed channel operations; committed handoffs win cancellation races. |
+| `select-recv2`, `select-recv3`, `select-send-recv`, `select-send2`, `select-recv-any` | `{Channel, Diverge}` | Atomic multi-channel select (with `try-` `{Channel}`, `-or-cancel`, and `-timeout` `{Channel, Cancel r, Diverge}` forms). |
+| `race`, `race3`, `race-ok`, `race-ok3`, `race-first`, `race-timeout`, `concurrently-or-cancel` | `{Async r, Cancel r, Diverge \| e}` | Structured task racing with cooperative sibling cancellation and awaited cleanup acknowledgment. |
+
+`select-send-recv` demonstrates both atomic branch selection and linear ownership preservation: when the receive branch wins, the uncommitted send payload is returned intact in `Received returned (Ok v)`.
+
+<!-- cinch:run exit=0 -->
+```cinch
+module Main where
+  import Effect.Channel
+  import Data.List
+
+  main :: Unit ->{Channel, Diverge} Int
+  main u = do
+    tx <- channel-new (1 :: Nat)
+    rx <- channel-new (1 :: Nat)
+    s1 <- channel-send tx [1, 2]
+    s2 <- channel-send rx (55 :: Nat)
+    -- `tx` is full so `rx` wins and returns `[9, 10]` intact.
+    o1 <- select-send-recv tx [9, 10] rx
+    -- Free `tx` while `rx` is empty: the send commits (`SentOk`).
+    d1 <- channel-recv tx
+    o2 <- select-send-recv tx [3, 4] rx
+    got <- channel-recv tx
+    pure (case (s1, s2, d1, o1, o2, got) of
+      (Ok (), Ok (), Ok _, Received returned (Ok 55), SentOk, Ok sent) ->
+        if sum-list 0 returned == 19 && sum-list 0 sent == 7 then 0 else 2
+      _ -> 1)
+```
+
+Because `Effect.Channel` is backed by a strict-FIFO `FairMutex` and FIFO waiter queues, `eventually = (fair_handoff)` discharges automatically over channel and `select` functions without an unverified assumption:
+
+<!-- cinch:run exit=0 -->
+```cinch
+module Main where
+  import Effect.Channel
+
+  relay :: Channel Nat -> Channel Nat ->{Channel, Diverge} Result (SendError Nat) Unit
+  relay src dst = case channel-recv src of
+    Ok v -> channel-send dst v
+    Err _ -> Ok ()
+
+  contract liveness channelFair for relay where
+    eventually = (fair_handoff)
+
+  main :: Int
+  main = 0
+```
+
+The protocol invariants — capacity bounds, exact linear ownership conservation under send/recv/cancel/close, capacity-0 rendezvous stuttering refinement, deadlock-free atomic `select` with zero stale waiters, and cleanup-before-return `race` — are machine-checked by Cinch's built-in explicit-state model checker (`seed/tests/channel_proofs.rs`) alongside runtime `SelectToken` single-winner and opposing-order deadlock-freedom tests (`seed/runtime/src/channel.rs`).
+
 # Planned extensions
 
-- <span class="support-tag support-tag--planned">Coming soon</span> **Bounded channels and `select`/`race`.** Typed bounded channels (`Effect.Channel`) with ownership transfer at send commit, cancellation-safe blocked operations, and multi-channel `select`/`race` are specified but not yet in the standard library.
 - <span class="support-tag support-tag--planned">Coming soon</span> **Supervision and deterministic scheduling.** Long-lived supervision trees, restart policies, and deterministic schedule exploration / cancellation injection are planned beyond the current structured-task API.
 - <span class="support-tag support-tag--planned">Coming soon</span> **Service launcher and runtime supervision CLI.** The CLI ([Chapter 01](01-using-the-compiler.md#commands)) covers building, running, and inspecting artifacts, but does not yet provide a service supervisor or rolling-update launcher.
 

@@ -61,6 +61,8 @@ const NAMES: [&[u8]; BUCKETS] = [
     b"bytes-view",
     b"atomic",
     b"rwlock",
+    b"channel",
+    b"select",
     b"other",
 ];
 

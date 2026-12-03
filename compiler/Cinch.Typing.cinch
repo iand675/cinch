@@ -167,7 +167,7 @@ module Cinch.Typing where
       && (case declaration of GlobalValue name role sc -> role /= "constructor" || constructor-pure (scheme-body sc); other -> True)
       && global-types kinds rest
   kernel-effect-kinds :: List (String, Kind)
-  kernel-effect-kinds = [("#kernel.MVar", KEffect), ("#kernel.STM", KEffect), ("#kernel.Handler", handler-kind), ("#kernel.ForeignIO", KEffect), ("Foreign", KFun KRegion KEffect), ("Diverge", KEffect), ("Blocking", KEffect), ("Global", KEffect), ("Fail", KEffect), ("Reentrant", KEffect), ("ThreadAffine", KEffect), ("IO", KFun KRegion KEffect), ("Async", KFun KRegion KEffect), ("Cancel", KFun KRegion KEffect), ("Eval", KFun KRegion KEffect)]
+  kernel-effect-kinds = [("#kernel.MVar", KEffect), ("#kernel.Channel", KEffect), ("#kernel.STM", KEffect), ("#kernel.Handler", handler-kind), ("#kernel.ForeignIO", KEffect), ("Foreign", KFun KRegion KEffect), ("Diverge", KEffect), ("Blocking", KEffect), ("Global", KEffect), ("Fail", KEffect), ("Reentrant", KEffect), ("ThreadAffine", KEffect), ("IO", KFun KRegion KEffect), ("Async", KFun KRegion KEffect), ("Cancel", KFun KRegion KEffect), ("Eval", KFun KRegion KEffect)]
   close-typing-context :: List (String, Kind) -> List CoreGlobal -> Option TypingContext
   close-typing-context kinds declarations = close-typing-context-with-effects kinds declarations []
   effect-kind-declared :: String -> Kind -> KindIndex -> Bool
@@ -721,7 +721,7 @@ module Cinch.Typing where
       (case borrowed-carrier (task-base ty) of Some payload -> True; None -> False)
       else if name == "FixedArray" then copyable-type context seen remaining carrier
       else copyable-data context seen remaining ty
-    UCon name KType -> has name ["Int", "Nat", "Bool", "Unit", "Char", "AtomicCell", "I8", "I16", "I32", "I64", "Isize", "U8", "U16", "U32", "U64", "Usize", "I128", "U128", "F32", "F64"]
+    UCon name KType -> has name ["Int", "Nat", "Bool", "Unit", "Char", "AtomicCell", "SelectCell", "I8", "I16", "I32", "I64", "Isize", "U8", "U16", "U32", "U64", "Usize", "I128", "U128", "F32", "F64"]
       || copyable-data context seen remaining ty
     other -> copyable-data context seen remaining ty
   copyable-tuple :: TypingContext -> List UType -> Nat -> UType -> Bool
@@ -919,7 +919,7 @@ module Cinch.Typing where
     None -> False
   task-shareable-walk :: TypingContext -> List UType -> Nat -> UType -> Option (List UType)
   task-shareable-walk context seen fuel ty = if fuel == 0 then None else case task-base ty of
-    UCon name KType -> if has name ["Int", "Nat", "Bool", "Unit", "Char", "Sym", "String", "AtomicCell", "I8", "I16", "I32", "I64", "Isize", "U8", "U16", "U32", "U64", "Usize", "I128", "U128", "F32", "F64"] || name == global-data-string-string || name == interface-global "Data.Path.Path" then Some seen else task-data-walk context True seen fuel ty
+    UCon name KType -> if has name ["Int", "Nat", "Bool", "Unit", "Char", "Sym", "String", "AtomicCell", "SelectCell", "I8", "I16", "I32", "I64", "Isize", "U8", "U16", "U32", "U64", "Usize", "I128", "U128", "F32", "F64"] || name == global-data-string-string || name == interface-global "Data.Path.Path" then Some seen else task-data-walk context True seen fuel ty
     UTuple fields -> task-fields-walk context True seen fuel fields
     USigma id name domain body -> case task-property-walk context True seen fuel domain of
       None -> None
@@ -952,7 +952,7 @@ module Cinch.Typing where
     None -> False
   task-region-free-walk :: TypingContext -> List UType -> Nat -> UType -> Option (List UType)
   task-region-free-walk context seen fuel ty = if fuel == 0 then None else case task-base ty of
-    UCon name KType -> if has name ["Int", "Nat", "Bool", "Unit", "Char", "String", "Bytes", "Sym", "AtomicCell", "I8", "I16", "I32", "I64", "Isize", "U8", "U16", "U32", "U64", "Usize", "I128", "U128", "F32", "F64"] || name == global-data-string-string || name == interface-global "Data.Path.Path" then Some seen else task-data-walk context False seen fuel ty
+    UCon name KType -> if has name ["Int", "Nat", "Bool", "Unit", "Char", "String", "Bytes", "Sym", "AtomicCell", "SelectCell", "I8", "I16", "I32", "I64", "Isize", "U8", "U16", "U32", "U64", "Usize", "I128", "U128", "F32", "F64"] || name == global-data-string-string || name == interface-global "Data.Path.Path" then Some seen else task-data-walk context False seen fuel ty
     UTuple fields -> task-fields-walk context False seen fuel fields
     USigma id name domain body -> case task-property-walk context False seen fuel domain of
       None -> None

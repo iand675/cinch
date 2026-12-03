@@ -152,6 +152,7 @@ DESCRIPTIONS = {
 'Effect.Throw':'Typed short-circuiting algebraic error effect (Throw e) with cross-call cooperative bubbling, throw, catch, and try-throw.',
 'Effect.Concurrent':'Shipped task/worker vocabulary supplementing the compiler-installed structured scope and join operations.',
 'Effect.Concurrent.MVar':'Native single-place shared variables with FIFO handoff, blocking take/put/read/swap, nonblocking operations, and cancellable waits through the task scheduler.',
+'Effect.Channel':'Bounded FIFO MPMC channels (including capacity-0 rendezvous) with split Sender/Receiver endpoints, linear ownership preservation on failed or cancelled sends, deadlock-free atomic multi-channel select, and structured task race combinators.',
 'Effect.Stm':'Software transactional memory: TVar cells, composable STM transactions run by atomically, retry and or-else for blocking and choice, and the STM do provider. The transaction algorithm is Cinch source over inline target IR.',
 'Effect.Stm.TMVar':'A transactional variable that is either empty or full: take waits while empty, put waits while full. The building block for handoff and mutual exclusion inside transactions.',
 'Effect.Stm.TQueue':'An unbounded first-in first-out queue for transactions, as two lists so that writers and readers touch different variables.',
@@ -386,6 +387,11 @@ BUILTIN_TYPE_LINKS = {
     'STM': f'{STDLIB_BASE}/Effect.Stm/',
     'TVar': f'{STDLIB_BASE}/Effect.Stm/',
     'MVar': f'{STDLIB_BASE}/Effect.Concurrent.MVar/',
+    'Channel': f'{STDLIB_BASE}/Effect.Channel/',
+    'Sender': f'{STDLIB_BASE}/Effect.Channel/',
+    'Receiver': f'{STDLIB_BASE}/Effect.Channel/',
+    'Select2': f'{STDLIB_BASE}/Effect.Channel/',
+    'Select3': f'{STDLIB_BASE}/Effect.Channel/',
     'Throw': f'{STDLIB_BASE}/Effect.Throw/',
 }
 

@@ -199,7 +199,7 @@ module Cinch.Resolve where
   -- identity. Other source effects preserve the language's global namespace.
   source-effect-name :: String -> String -> String
   source-effect-name home name =
-    if has-name name ["MVar", "STM", "IO", "Mut", "Async", "Cancel", "Eval", "Foreign", "Global", "Blocking", "Diverge", "Fail", "Reentrant", "ThreadAffine"] then
+    if has-name name ["MVar", "Channel", "STM", "IO", "Mut", "Async", "Cancel", "Eval", "Foreign", "Global", "Blocking", "Diverge", "Fail", "Reentrant", "ThreadAffine"] then
       "#effect." <> global-name home name
     else name
   add-own-effect :: String -> String -> BindingRows -> BindingRows
@@ -1298,7 +1298,7 @@ module Cinch.Resolve where
     DOpaque s name params kind -> if opaque-name-reserved name then ([], fail s "an opaque declaration cannot redefine a builtin type") else
       ([DOpaque s (global-name home name) (rename-params visible [] params)
         (rename-type visible (parameter-names params) kind)], [])
-    DData s name params ctors -> if has-name name ["TVar", "MVarCell", "AtomicCell", "RwLockCell"] then ([], fail s ("the builtin kernel " <> name <> " carrier cannot be redefined")) else if has-name name ["Array", "Tensor", "Columnar"] then ([], fail s "a builtin array primitive cannot be redefined")
+    DData s name params ctors -> if has-name name ["TVar", "MVarCell", "AtomicCell", "RwLockCell", "ChannelCell", "SelectCell"] then ([], fail s ("the builtin kernel " <> name <> " carrier cannot be redefined")) else if has-name name ["Array", "Tensor", "Columnar"] then ([], fail s "a builtin array primitive cannot be redefined")
       else if has-name name ["Ref", "Mut", "Thunk", "Lazy", "Later"] then ([], fail s "a builtin ownership type cannot be redefined")
       else ([DData s (global-name home name) (rename-params visible [] params)
       (rename-ctors home visible (parameter-names params) ctors)], [])
@@ -1316,7 +1316,7 @@ module Cinch.Resolve where
       let pvars = pattern-type-vars args in
       ([DDataInstance s (type-name visible [] fam) (rename-type visible pvars args)
         (rename-ctors home visible pvars ctors)], [])
-    DRecord s name params fields -> if has-name name ["TVar", "MVarCell", "AtomicCell", "RwLockCell"] then ([], fail s ("the builtin kernel " <> name <> " carrier cannot be redefined as a record")) else if has-name name ["Array", "Tensor", "Columnar"] then
+    DRecord s name params fields -> if has-name name ["TVar", "MVarCell", "AtomicCell", "RwLockCell", "ChannelCell", "SelectCell"] then ([], fail s ("the builtin kernel " <> name <> " carrier cannot be redefined as a record")) else if has-name name ["Array", "Tensor", "Columnar"] then
       ([], fail s "a builtin array primitive cannot be redefined as a record")
       else if has-name name ["Ref", "Mut", "Thunk", "Lazy", "Later"] then ([], fail s "a builtin ownership type cannot be redefined")
       else ((DRecord s (global-name home name) (rename-params visible [] params)
@@ -1329,7 +1329,7 @@ module Cinch.Resolve where
       if name == "Copy" || name == "Share" || name == "Kernel" || name == "Boxed" then ([], fail s "Copy, Share, Kernel and Boxed are compiler-known classes and cannot be declared") else
         case rename-class-members home name visible (parameter-names params) (decls-of members) of
           (renamed, errors) -> ([DClass s (defining-symbol home name visible) (rename-params visible [] params) (decl-spine s renamed)], errors)
-    DRefine s name params binder predicate -> if has-name name ["TVar", "MVarCell", "AtomicCell", "RwLockCell"] then ([], fail s ("the builtin kernel " <> name <> " carrier cannot be redefined as a refinement")) else
+    DRefine s name params binder predicate -> if has-name name ["TVar", "MVarCell", "AtomicCell", "RwLockCell", "ChannelCell", "SelectCell"] then ([], fail s ("the builtin kernel " <> name <> " carrier cannot be redefined as a refinement")) else
       let names = parameter-names params in
       let renamed-binder = case binder of TypeParam at local kind only -> TypeParam at local (case kind of None -> None; Some carrier -> Some (rename-type visible names carrier)) only in
       ([DRefine s (global-name home name) (rename-params visible [] params) renamed-binder

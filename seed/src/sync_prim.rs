@@ -155,3 +155,136 @@ impl RwLockOp {
             || (i == 1 && matches!(self, Self::Write | Self::Swap | Self::TryWrite))
     }
 }
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum ChannelOp {
+    New,
+    Close,
+    Len,
+    IsClosed,
+    Send,
+    Recv,
+    SelectAddRecv,
+    SelectAddSend,
+    SelectTakeRecv,
+    SelectTakeSend,
+    SelectTakeSendMust,
+}
+
+impl ChannelOp {
+    pub const ALL: [Self; 11] = [
+        Self::New,
+        Self::Close,
+        Self::Len,
+        Self::IsClosed,
+        Self::Send,
+        Self::Recv,
+        Self::SelectAddRecv,
+        Self::SelectAddSend,
+        Self::SelectTakeRecv,
+        Self::SelectTakeSend,
+        Self::SelectTakeSendMust,
+    ];
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::New => "channelNew",
+            Self::Close => "channelClose",
+            Self::Len => "channelLen",
+            Self::IsClosed => "channelIsClosed",
+            Self::Send => "channelSend",
+            Self::Recv => "channelRecv",
+            Self::SelectAddRecv => "selectAddRecv",
+            Self::SelectAddSend => "selectAddSend",
+            Self::SelectTakeRecv => "selectTakeRecv",
+            Self::SelectTakeSend => "selectTakeSend",
+            Self::SelectTakeSendMust => "selectTakeSendMust",
+        }
+    }
+
+    pub fn params(self) -> Vec<String> {
+        vec!["a".into()]
+    }
+
+    pub fn returns_option(self) -> bool {
+        matches!(
+            self,
+            Self::Send | Self::Recv | Self::SelectTakeRecv | Self::SelectTakeSend
+        )
+    }
+
+    pub fn blocking(self) -> bool {
+        matches!(self, Self::Send | Self::Recv)
+    }
+
+    /// True when the final parameter (`a`) carries `%1` linear multiplicity
+    /// so linear messages transfer into the channel/select without copying.
+    pub fn linear_last_arg(self) -> bool {
+        matches!(self, Self::Send | Self::SelectAddSend)
+    }
+
+    pub fn sig(self) -> (Vec<Ty>, Ty) {
+        use ChannelOp::*;
+        let a = Ty::Param("a".into());
+        let i64t = Ty::Prim(crate::types::Scalar::I64);
+        let cell = Ty::Adt("ChannelCell".into(), vec![a.clone()]);
+        let sel = Ty::Adt("SelectCell".into(), vec![]);
+        let option = Ty::Adt(crate::known::OPTION.into(), vec![a.clone()]);
+        match self {
+            New => (vec![i64t], cell),
+            Close => (vec![cell], Ty::Unit),
+            Len => (vec![cell], i64t),
+            IsClosed => (vec![cell], Ty::Bool),
+            Send => (vec![cell, a], option),
+            Recv => (vec![cell], option),
+            SelectAddRecv => (vec![sel, cell], i64t),
+            SelectAddSend => (vec![sel, cell, a], i64t),
+            SelectTakeRecv => (vec![sel, i64t, cell], option),
+            SelectTakeSend => (vec![sel, i64t, cell], option),
+            SelectTakeSendMust => (vec![sel, i64t, cell], a),
+        }
+    }
+
+    /// `Send` and `SelectAddSend` take ownership of the supplied value word;
+    /// on failure/non-commit the runtime returns that owned word back to the caller.
+    pub fn consumes(self, i: usize) -> bool {
+        (self == Self::Send && i == 1) || (self == Self::SelectAddSend && i == 2)
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum SelectOp {
+    New,
+    Wait,
+    TryWait,
+}
+
+impl SelectOp {
+    pub const ALL: [Self; 3] = [Self::New, Self::Wait, Self::TryWait];
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::New => "selectNew",
+            Self::Wait => "selectWait",
+            Self::TryWait => "selectTryWait",
+        }
+    }
+
+    pub fn blocking(self) -> bool {
+        self == Self::Wait
+    }
+
+    pub fn sig(self) -> (Vec<Ty>, Ty) {
+        let i64t = Ty::Prim(crate::types::Scalar::I64);
+        let sel = Ty::Adt("SelectCell".into(), vec![]);
+        match self {
+            Self::New => (vec![Ty::Unit], sel),
+            Self::Wait => (vec![sel, i64t.clone(), i64t.clone()], i64t),
+            Self::TryWait => (vec![sel], i64t),
+        }
+    }
+
+    pub fn consumes(self, _i: usize) -> bool {
+        false
+    }
+}

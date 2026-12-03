@@ -379,6 +379,11 @@
       "name": "Effect.Stm.TSem",
       "path": "Effect/Stm/TSem.cinch",
       "embedded": true
+    },
+    {
+      "name": "Effect.Channel",
+      "path": "Effect/Channel.cinch",
+      "embedded": true
     }
   ],
   "order": [
@@ -456,6 +461,7 @@
     "Effect.Stm.TMVar",
     "Effect.Stm.TQueue",
     "Effect.Stm.TBQueue",
-    "Effect.Stm.TSem"
+    "Effect.Stm.TSem",
+    "Effect.Channel"
   ]
 }

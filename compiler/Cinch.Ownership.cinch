@@ -20,6 +20,7 @@ module Cinch.Ownership where
 
   import Data.List
   import Data.HashMap (HashMap, hash-map-empty, hash-map-insert, hash-map-lookup)
+  import Text.Scan (string-starts-with)
   import Cinch.Core
   import Cinch.Type
 
@@ -1193,7 +1194,20 @@ module Cinch.Ownership where
     || same-str name "cinch.runtime.atomicFetchAnd" || same-str name "cinch.runtime.atomicFetchOr"
     || same-str name "cinch.runtime.atomicFetchXor" || same-str name "cinch.runtime.atomicCas"
     || same-str name "cinch.runtime.atomicFence"
+    || same-str name "cinch.runtime.channelNew" || same-str name "cinch.runtime.channelClose"
+    || same-str name "cinch.runtime.channelLen" || same-str name "cinch.runtime.channelIsClosed"
+    || same-str name "cinch.runtime.channelSend" || same-str name "cinch.runtime.channelRecv"
+    || same-str name "cinch.runtime.selectNew" || same-str name "cinch.runtime.selectAddRecv"
+    || same-str name "cinch.runtime.selectAddSend" || same-str name "cinch.runtime.selectWait"
+    || same-str name "cinch.runtime.selectTryWait" || same-str name "cinch.runtime.selectTakeRecv"
+    || same-str name "cinch.runtime.selectTakeSend" || same-str name "cinch.runtime.selectTakeSendMust"
     || same-str name "cinch.runtime.stmPublish" || same-str name "cinch.runtime.stmState"
+    || string-starts-with "i.Effect$2eChannel$2e" name || string-starts-with "Effect.Channel." name
+    || string-starts-with "i.Effect$2eMVar$2e" name || string-starts-with "Effect.MVar." name
+    || string-starts-with "i.Effect$2eRwLock$2e" name || string-starts-with "Effect.RwLock." name
+    || string-starts-with "i.Effect$2eAtomic$2e" name || string-starts-with "Effect.Atomic." name
+    || string-starts-with "i.Effect$2eSTM$2e" name || string-starts-with "Effect.STM." name
+    || string-starts-with "i.Effect$2ePar$2e" name || string-starts-with "Effect.Par." name
 
   term-uses-concurrency :: CoreTerm -> Bool
   term-uses-concurrency term = case term of
@@ -1201,6 +1215,7 @@ module Cinch.Ownership where
     CJoin sp ty tok body -> True
     CPrimitive sp ty op args -> is-concurrency-name op || terms-use-concurrency (runtime-term-children term)
     CUse sp ty name role actuals -> is-concurrency-name name
+    CQualifiedUse sp ty name role actuals evidence -> is-concurrency-name name
     CLambda sp ty pat body -> term-uses-concurrency body
     other -> terms-use-concurrency (runtime-term-children term)
 

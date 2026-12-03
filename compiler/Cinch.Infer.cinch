@@ -727,7 +727,7 @@ module Cinch.Infer where
   -- | Install only the compiler-owned MVar carrier kind, without finite-array positivity authority.
   cell-kinds :: List (String, Kind)
   cell-kinds = (if cell-type-name "TVar" then [("TVar", KFun KType KType)] else [])
-    <> (if cell-type-name "MVarCell" then [("MVarCell", KFun KType KType), ("RwLockCell", KFun KType KType), ("AtomicCell", KType)] else [])
+    <> (if cell-type-name "MVarCell" then [("MVarCell", KFun KType KType), ("RwLockCell", KFun KType KType), ("ChannelCell", KFun KType KType), ("AtomicCell", KType), ("SelectCell", KType)] else [])
 
   map-primitive :: List String -> List (String, Kind)
   map-primitive names = case names of [] -> []; name : rest -> (name, KType) : (map-primitive rest)
@@ -2420,7 +2420,7 @@ module Cinch.Infer where
 
   convert-effect :: TypeContext -> List (String, UType) -> TypeExpr -> Store -> (UType, Store)
   convert-effect kinds locals label st = case label of
-    TName s name -> if (name == "#kernel.MVar" && cell-effect-name "MVar") || (name == "#kernel.STM" && cell-effect-name "STM") then (UCon name KEffect, st)
+    TName s name -> if (name == "#kernel.MVar" && cell-effect-name "MVar") || (name == "#kernel.Channel" && cell-effect-name "Channel") || (name == "#kernel.STM" && cell-effect-name "STM") then (UCon name KEffect, st)
       else if cell-effect-name name then (case context-kind name kinds of
         Some KEffect -> convert-declared-effect kinds locals label st
         other -> (UCon ("#kernel." <> name) KEffect, st))
@@ -4537,7 +4537,7 @@ module Cinch.Infer where
   -- | Require portable authority for every actual kernel MVar row, including latent callbacks.
   imported-cell-effect-in-type :: UType -> Bool
   imported-cell-effect-in-type ty = case ty of
-    UCon name kind -> (has name ["#kernel.MVar", "#kernel.STM"] && kind-equal kind KEffect) || imported-cell-effect-in-kind kind
+    UCon name kind -> (has name ["#kernel.MVar", "#kernel.Channel", "#kernel.STM"] && kind-equal kind KEffect) || imported-cell-effect-in-kind kind
     UBound id name kind -> imported-cell-effect-in-kind kind
     URigid id name level kind -> imported-cell-effect-in-kind kind
     UMeta id kind -> imported-cell-effect-in-kind kind
@@ -5878,6 +5878,7 @@ module Cinch.Infer where
     TForall sp qs body -> TForall sp qs (kernel-canonical-type body)
     TUsing sp bounds body -> TUsing sp (kernel-canonical-type bounds) (kernel-canonical-type body)
     TBound sp name ty rest -> TBound sp name (kernel-canonical-type ty) (kernel-canonical-type rest)
+    TUsageArrow sp usage arrow -> TUsageArrow sp usage (kernel-canonical-type arrow)
     TFun sp domain result -> TFun sp (kernel-canonical-type domain) (kernel-canonical-type result)
     TFunEff sp domain row result -> TFunEff sp (kernel-canonical-type domain) (kernel-cell-row row) (kernel-canonical-type result)
     TApp sp head args -> TApp sp (kernel-canonical-type head) (kernel-canonical-arguments args)
@@ -8637,7 +8638,7 @@ module Cinch.Infer where
     UMeta id KRow -> let performed = normalize st actual in
       case owned of
         Some (UMeta key KRow) | key == id -> unify sp allowed (without-recursive-row id performed) st
-        other -> unify sp allowed performed st
+        other -> include-effects sp actual allowed st
     other -> include-effects sp actual allowed st
 
   -- The least solution to r = effects union r is effects. Only the fresh
@@ -11005,6 +11006,9 @@ module Cinch.Infer where
     URowJoin first second -> (case parallel-safe-row first arg op st of
       (ready, True) -> parallel-safe-row second arg op ready
       (ready, False) -> (ready, False))
+    -- An unsolved row meta carries no further label the callback observed,
+    -- so close it to the empty row (parity with seed `parallel_safe_row`).
+    UMeta id KRow -> (unify (expr-span arg) (UMeta id KRow) (URow UEnd) st, True)
     -- A row variable that is still rigid belongs to a row-polymorphic
     -- caller, which cannot supply a parallel callback in this slice: the
     -- scheduler would have to know the row is parallel-safe (section 2.2).
@@ -13485,9 +13489,10 @@ module Cinch.Infer where
 
   uniform-container-name :: String -> Bool
   uniform-container-name name =
-    has name ["TVar", "MVarCell", "RwLockCell", "Array", "Lazy", "Later"]
+    has name ["TVar", "MVarCell", "RwLockCell", "ChannelCell", "Array", "Lazy", "Later"]
     || ends-with-text name ".MVar" || ends-with-text name "$2eMVar"
     || ends-with-text name ".RwLock" || ends-with-text name "$2eRwLock"
+    || ends-with-text name ".Channel" || ends-with-text name "$2eChannel"
     || ends-with-text name ".TVar" || ends-with-text name "$2eTVar"
 
   has-unboxed-uniform-container :: List CoreData -> UType -> Bool
