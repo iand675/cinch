@@ -1,11 +1,11 @@
 {
-  "commit": "bfe0553cd9a691a716085170ede5d093a8477407",
-  "description": "ABI 10 seed with Effect.Allocator, Represent, Text.Scan, global-allocator hooks, startup pools, and #[alloc(\"in-place\")].",
+  "commit": "1982c316cbb16a7fb802bc0443c3222a2c6ddfba",
+  "description": "ABI 10 seed with hotpatching, Watch, and fresh arbitrary-precision decimal formatting.",
   "patch": "compiler/seed/stage0.patch",
   "patch_sha256": "e6d92d662b708b720d4b30109f1bda620ec140f45f00928bd67aaa1e6054daf8",
-  "revision": "bfe0553cd9a691a716085170ede5d093a8477407",
+  "revision": "1982c316cbb16a7fb802bc0443c3222a2c6ddfba",
   "runtime_abi": 10,
   "schema": 1,
-  "source_hash": "90de558022818d89aa5003b9d76f22378c17ab0be6e7b4529160d80b68c98f82",
-  "source_sha256": "90de558022818d89aa5003b9d76f22378c17ab0be6e7b4529160d80b68c98f82"
+  "source_hash": "362c7c7c20b3ca265679e7a56883e5bf6985bd6879f935a2260fea5c603b5768",
+  "source_sha256": "362c7c7c20b3ca265679e7a56883e5bf6985bd6879f935a2260fea5c603b5768"
 }

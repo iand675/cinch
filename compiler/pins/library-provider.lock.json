@@ -1,9 +1,9 @@
 {
-  "commit": "52add916a539fb5f0107df1010d9f1df8ea34816",
-  "description": "ABI 10 packed provider with Effect.Allocator, Represent, Text.Scan, global-allocator hooks, startup pools, and #[alloc(\"in-place\")].",
-  "revision": "52add916a539fb5f0107df1010d9f1df8ea34816",
+  "commit": "1982c316cbb16a7fb802bc0443c3222a2c6ddfba",
+  "description": "ABI 10 packed provider with hotpatching, Watch, and fresh arbitrary-precision decimal formatting.",
+  "revision": "1982c316cbb16a7fb802bc0443c3222a2c6ddfba",
   "runtime_abi": 10,
   "schema": 1,
-  "source_hash": "2b34d772817c8bd6d8d802ac879e9959b110aa67500f1fefe15677af131766cc",
-  "source_sha256": "2b34d772817c8bd6d8d802ac879e9959b110aa67500f1fefe15677af131766cc"
+  "source_hash": "2a696b3f5b0572181f1e2408690739123902dde07df3919a73152c036a924aea",
+  "source_sha256": "2a696b3f5b0572181f1e2408690739123902dde07df3919a73152c036a924aea"
 }
