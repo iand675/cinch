@@ -667,17 +667,23 @@ fn emit_module(
         "declare i64 @cinch_arena_escape_abort(i64, i64)",
         // Cross-call algebraic effect evidence & cooperative bubbling (`seed/runtime/src/effects.rs`).
         "declare i64 @cinch_ev_push(ptr, i64, i64, i64)",
+        "declare i64 @cinch_ev_push_ex(ptr, i64, i64, i64, i64)",
         "declare i64 @cinch_ev_pop(ptr)",
         "declare ptr @cinch_ev_lookup(i64)",
         "declare i64 @cinch_ev_entry_vtable(ptr)",
         "declare i64 @cinch_ev_vtable_slot(ptr, i64)",
         "declare i64 @cinch_ev_entry_marker(ptr)",
         "declare i64 @cinch_ev_entry_slot_aborts(ptr, i64)",
+        "declare i64 @cinch_ev_entry_slot_mode(ptr, i64)",
         "declare i64 @cinch_ev_abort(i64, i64, i64)",
+        "declare i64 @cinch_ev_capture(i64, i64, i64)",
         "declare i64 @cinch_ev_is_yielding()",
         "declare i64 @cinch_ev_is_caught(i64)",
         "declare i64 @cinch_ev_yield_slot()",
         "declare i64 @cinch_ev_take_yield_arg()",
+        "declare i64 @cinch_ev_yield_extend(i64)",
+        "declare i64 @cinch_ev_yield_rehandle(i64, i64, i64, i64, i64)",
+        "declare i64 @cinch_ev_take_yield_cont(i64, i64, i64, i64, i64)",
         "declare i64 @cinch_ev_id_closure()",
         // The networking family (`seed/runtime/src/net.rs`): TCP
         // sockets by handle and platform name resolution.
@@ -2613,7 +2619,9 @@ pub(crate) fn prim_result_class(op: PrimOp) -> Option<Class> {
         PrimOp::Slots { op, classes } => Some(subst(op.params(), &op.sig().1, &classes)),
         PrimOp::Alloc { op, classes } => Some(subst(op.params(), &op.sig().1, &classes)),
         PrimOp::Ev { op, class } => Some(match op {
-            crate::core::EvOp::VtableSlot | crate::core::EvOp::IdClosure => Class::Obj,
+            crate::core::EvOp::VtableSlot
+            | crate::core::EvOp::IdClosure
+            | crate::core::EvOp::TakeYieldCont => Class::Obj,
             crate::core::EvOp::TakeYieldArg => class,
             _ => Class::Raw,
         }),
@@ -2716,7 +2724,12 @@ pub(crate) fn prim_param_classes(op: PrimOp) -> Vec<Class> {
         },
         PrimOp::Ev { op, class } => match op {
             crate::core::EvOp::Push => vec![Class::Raw, Class::Raw, Class::Obj, Class::Raw],
-            crate::core::EvOp::Abort => vec![Class::Raw, Class::Raw, class],
+            crate::core::EvOp::PushEx => vec![Class::Raw, Class::Raw, Class::Obj, Class::Raw, Class::Raw],
+            crate::core::EvOp::Abort | crate::core::EvOp::Capture => vec![Class::Raw, Class::Raw, class],
+            crate::core::EvOp::YieldExtend => vec![Class::Obj],
+            crate::core::EvOp::YieldRehandle | crate::core::EvOp::TakeYieldCont => {
+                vec![Class::Raw, Class::Obj, Class::Obj, Class::Raw, Class::Raw]
+            }
             _ => vec![Class::Raw; op.arity()],
         },
         PrimOp::ViewProxyNew { carrier_class } => vec![carrier_class, Class::Raw],
@@ -2754,7 +2767,8 @@ pub(crate) fn prim_consumes(op: PrimOp, i: usize) -> bool {
         PrimOp::RwLock { op, .. } => op.consumes(i),
         PrimOp::Slots { op, .. } => op.consumes(i),
         PrimOp::Conc(ConcOp::WithScope | ConcOp::Spawn) => i == 1,
-        PrimOp::Ev { op: crate::core::EvOp::Abort, .. } => i == 2,
+        PrimOp::Ev { op: crate::core::EvOp::Abort | crate::core::EvOp::Capture, .. } => i == 2,
+        PrimOp::Ev { op: crate::core::EvOp::YieldExtend, .. } => i == 0,
         PrimOp::ViewProxyNew { .. } => i == 0,
         PrimOp::WordOp { op: crate::core::WordOp::TagOr | crate::core::WordOp::Untag } => true,
         _ => false,
@@ -4618,7 +4632,7 @@ fn cpr_units(p: &Program, reg: &Registry) -> HashMap<String, Cpr> {
             Core::If(_, a, b) => leaves(&a.body, unit, reg, out) && leaves(&b.body, unit, reg, out),
             Core::Case { alts, .. } => alts.iter().all(|a| leaves(&a.body, unit, reg, out)),
             Core::Join { body, rest, .. } => leaves(body, unit, reg, out) && leaves(rest, unit, reg, out),
-            Core::Jump { .. } | Core::Fault | Core::Bubble | Core::Zero(_) => true,
+            Core::Jump { .. } | Core::Fault => true,
             Core::Reuse { ctor, args, .. } => {
                 out.push(Leaf::Ctor(ctor.0.clone()));
                 reg.ctors.get(&ctor.0).map(|c| c.1) == Some(args.len())
@@ -4738,7 +4752,7 @@ fn product_leaves(e: &Core, reg: &Registry) -> Option<Cpr> {
             Core::If(_, a, b) => go(&a.body, reg, found) && go(&b.body, reg, found),
             Core::Case { alts, .. } => alts.iter().all(|a| go(&a.body, reg, found)),
             Core::Join { body, rest, .. } => go(body, reg, found) && go(rest, reg, found),
-            Core::Jump { .. } | Core::Fault | Core::Bubble | Core::Zero(_) => true,
+            Core::Jump { .. } | Core::Fault => true,
             Core::Reuse { ctor, args, .. } => {
                 reg.products.get(&ctor.0).is_some_and(|c| c.fields.len() == args.len() && agree(c))
             }
@@ -9734,6 +9748,22 @@ fn prim_body(b: &mut Builder, cx: &LowerCx, reg: &Registry, name: &str, op: Prim
                     );
                     ret(b, &r);
                 }
+                PushEx => {
+                    let p = b.reg();
+                    b.line(&format!("{p} = inttoptr i64 %p0 to ptr"));
+                    let r = rt_call(
+                        b,
+                        ev_op.extern_name(),
+                        &[
+                            format!("ptr {p}"),
+                            "i64 %p1".to_string(),
+                            "i64 %p2".to_string(),
+                            "i64 %p3".to_string(),
+                            "i64 %p4".to_string(),
+                        ],
+                    );
+                    ret(b, &r);
+                }
                 Pop | EntryMarker => {
                     let p = b.reg();
                     b.line(&format!("{p} = inttoptr i64 %p0 to ptr"));
@@ -9747,7 +9777,7 @@ fn prim_body(b: &mut Builder, cx: &LowerCx, reg: &Registry, name: &str, op: Prim
                     b.line(&format!("{r} = ptrtoint ptr {p} to i64"));
                     ret(b, &r);
                 }
-                VtableSlot | EntrySlotAborts => {
+                VtableSlot | EntrySlotAborts | EntrySlotMode => {
                     let p = b.reg();
                     b.line(&format!("{p} = inttoptr i64 %p0 to ptr"));
                     let r = rt_call(
@@ -9757,7 +9787,7 @@ fn prim_body(b: &mut Builder, cx: &LowerCx, reg: &Registry, name: &str, op: Prim
                     );
                     ret(b, &r);
                 }
-                Abort => {
+                Abort | Capture => {
                     let r = rt_call(
                         b,
                         ev_op.extern_name(),
@@ -9765,8 +9795,22 @@ fn prim_body(b: &mut Builder, cx: &LowerCx, reg: &Registry, name: &str, op: Prim
                     );
                     ret(b, &r);
                 }
-                IsCaught => {
+                IsCaught | YieldExtend => {
                     let r = rt_call(b, ev_op.extern_name(), &["i64 %p0".to_string()]);
+                    ret(b, &r);
+                }
+                YieldRehandle | TakeYieldCont => {
+                    let r = rt_call(
+                        b,
+                        ev_op.extern_name(),
+                        &[
+                            "i64 %p0".to_string(),
+                            "i64 %p1".to_string(),
+                            "i64 %p2".to_string(),
+                            "i64 %p3".to_string(),
+                            "i64 %p4".to_string(),
+                        ],
+                    );
                     ret(b, &r);
                 }
                 IsYielding | YieldSlot | TakeYieldArg | IdClosure => {

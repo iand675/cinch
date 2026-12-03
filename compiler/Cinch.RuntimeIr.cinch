@@ -135,6 +135,8 @@ module Cinch.RuntimeIr where
     BorrowDemand :: String -> List Nat -> Demand
     BuiltinBorrowDemand :: String -> Demand
     EvDemand :: String -> List Nat -> List UType -> Demand
+    EvDispatchDemand :: String -> List (Nat, Nat) -> List (Nat, Nat) -> UType -> CoreTerm -> Demand
+    EvCatchDispatchDemand :: String -> Nat -> Nat -> Demand
     ArenaHelperDemand :: String -> Demand
     MemcpyDemand :: Demand
     MemsetDemand :: Demand
@@ -1298,6 +1300,8 @@ module Cinch.RuntimeIr where
     BorrowDemand name classes -> cat [specialized-name name classes, "#b"]
     BuiltinBorrowDemand name -> cat [name, "#borrow"]
     EvDemand name classes actuals -> ev-specialized-name name classes actuals
+    EvDispatchDemand name bounds rigids out-ty operations -> name
+    EvCatchDispatchDemand name err-code ok-code -> name
     ArenaHelperDemand name -> cat ["arena-helper:", name]
     MemcpyDemand -> "intrinsic:llvm.memcpy"
     MemsetDemand -> "intrinsic:llvm.memset"
@@ -2487,7 +2491,7 @@ module Cinch.RuntimeIr where
         None ->
           let has-params = (case scheme-params sc of [] -> False; other -> True) in
           let no-reqs = (case scheme-requirements sc of [] -> True; other -> False) in
-          if (has-params && local-function-value rhs && no-reqs) || deferred-let w id sc rhs body then None
+          if (has-params && local-function-value rhs && no-reqs) || deferred-let w id sc rhs body || term-can-yield rhs then None
           else if erased-region-parameters (scheme-params sc) && scheme-supported (w.context) sc && word-type (w.context) (scheme-body sc) then
             Some (sp, id, scheme-body sc, rhs, body)
           else None)
@@ -2562,7 +2566,7 @@ module Cinch.RuntimeIr where
       (case class-vector (w.context) (cap-tys <> param-tys) of
         None -> None
         Some classes ->
-          let needs-clo = rec-needs-closure id arity body in
+          let needs-clo = rec-needs-closure id arity body || term-uses-ev body in
           let wclasses = closure-word-classes classes ret-class in
           let has-val = val-code classes || val-code-needs-sret-apply ret-class in
           if needs-clo && (wide-code classes || (not has-val && list-length wclasses > 13)) then None
@@ -2583,7 +2587,9 @@ module Cinch.RuntimeIr where
 
   emit-let :: List CoreDefinition -> List Local -> Writer -> Span -> Nat -> UType -> CoreTerm -> CoreTerm -> (Writer, String)
   emit-let definitions locals w sp id ty rhs body =
-    if not (term-uses-id id body) then
+    if term-can-yield rhs && ev-in-ev-function locals then
+      ev-let-yielding definitions locals w sp id ty rhs body
+    else if not (term-uses-id id body) then
       (case expression definitions locals w rhs of
         (bound, value) -> expression definitions locals (count-op False ty value bound) body)
     else case try-let-lambda definitions locals w sp id ty rhs body of
@@ -2806,6 +2812,149 @@ module Cinch.RuntimeIr where
       other -> []
     other -> []
 
+  is-operation-head :: CoreTerm -> Bool
+  is-operation-head term = case term of
+    CUse sp ty name role actuals -> role == "operation"
+    CApply sp ty f x -> is-operation-head f
+    CApplyEff sp ty row f x -> is-operation-head f
+    other -> False
+  term-can-yield :: CoreTerm -> Bool
+  term-can-yield term = case term of
+    CLambda sp ty pat body -> False
+    CHandler sp ty ret ops -> False
+    CPolyIntro sp ty ids body -> False
+    CQualIntro sp ty givens body -> False
+    CUse sp ty name role actuals -> False
+    CInt _ _ _ -> False
+    CChar _ _ _ -> False
+    CSymbol _ _ _ -> False
+    CString _ _ _ -> False
+    CUnit _ _ -> False
+    CLocal _ _ _ _ _ -> False
+    CHandle sp ty label residual body handled-by -> True
+    CApplyEff sp ty row f x -> row-can-yield row || term-can-yield f || term-can-yield x
+    CErasedApply sp ty row f x -> row-can-yield row || term-can-yield f
+    CApply sp ty f x -> is-operation-head term || term-can-yield f || term-can-yield x
+    CLet sp ty id name sc rhs body -> term-can-yield rhs || term-can-yield body
+    CIf sp ty c t f -> term-can-yield c || term-can-yield t || term-can-yield f
+    CCase sp ty v alts -> term-can-yield v || term-can-yield alts
+    CAlternative sp pat body rest -> term-can-yield body || term-can-yield rest
+    CWith sp ty given v body -> term-can-yield v || term-can-yield body
+    CTuple sp ty fields -> term-can-yield fields
+    CArgument sp first rest -> term-can-yield first || term-can-yield rest
+    CPrimitive sp ty op args -> term-can-yield args
+    CScope sp ty r ev cb -> term-can-yield cb
+    CMemoScope sp ty r body -> term-can-yield body
+    CSpawn sp ty tok body -> term-can-yield tok || term-can-yield body
+    CJoin sp ty tok body -> term-can-yield tok || term-can-yield body
+    CProved sp ty ev body -> term-can-yield body
+    CRefine sp ty ev body -> term-can-yield body
+    CRefineProof sp ty w body -> term-can-yield w || term-can-yield body
+    CForget sp ty body -> term-can-yield body
+    CCast sp ty body -> term-can-yield body
+    CRequire sp ty body -> term-can-yield body
+    CDischarge sp ty ev _ body -> term-can-yield body
+    CGuard sp ty c body -> term-can-yield c || term-can-yield body
+    CPolyElim sp ty v args -> term-can-yield v
+    CQualElim sp ty v ev -> term-can-yield v
+    CRecursiveFunctions sp ty members body -> term-can-yield body
+    CRecursiveValues sp ty r members body -> term-can-yield body
+    other -> False
+
+  ev-fresh-id :: List Local -> CoreTerm -> Nat
+  ev-fresh-id locals term = 1 + handler-largest (handler-local-id locals) (handler-term-id term)
+
+  ev-lift-app-sub :: Nat -> CoreTerm -> Option (CoreTerm, CoreTerm)
+  ev-lift-app-sub fresh-id term = case term of
+    CApply sp ty f x ->
+      (case ev-lift-app-sub fresh-id f of
+        Some (lifted, f2) -> Some (lifted, CApply sp ty f2 x)
+        None -> (if term-can-yield x then Some (x, CApply sp ty f (CLocal sp (core-type x) fresh-id "#eva" [])) else None))
+    CApplyEff sp ty row f x ->
+      (case ev-lift-app-sub fresh-id f of
+        Some (lifted, f2) -> Some (lifted, CApplyEff sp ty row f2 x)
+        None -> (if term-can-yield x then Some (x, CApplyEff sp ty row f (CLocal sp (core-type x) fresh-id "#eva" []))
+          else if row-can-yield row && not (is-operation-head term) then Some (term, CLocal sp ty fresh-id "#evf" [])
+          else None))
+    other -> if term-can-yield term then Some (term, CLocal (Span 0 0 1 1) (core-type term) fresh-id "#evf" []) else None
+
+  ev-lift-app :: List Local -> Span -> CoreTerm -> Option CoreTerm
+  ev-lift-app locals sp term =
+    let fid = ev-fresh-id locals term in
+    case term of
+      CApply _ ty f x ->
+        (case ev-lift-app-sub fid f of
+          Some (lifted, f2) -> Some (CLet sp ty fid "#eva" (mono (core-type lifted)) lifted (CApply sp ty f2 x))
+          None -> (if term-can-yield x then Some (CLet sp ty fid "#eva" (mono (core-type x)) x (CApply sp ty f (CLocal sp (core-type x) fid "#eva" []))) else None))
+      CApplyEff _ ty row f x ->
+        (case ev-lift-app-sub fid f of
+          Some (lifted, f2) -> Some (CLet sp ty fid "#eva" (mono (core-type lifted)) lifted (CApplyEff sp ty row f2 x))
+          None -> (if term-can-yield x then Some (CLet sp ty fid "#eva" (mono (core-type x)) x (CApplyEff sp ty row f (CLocal sp (core-type x) fid "#eva" []))) else None))
+      other -> None
+
+  ev-lift-arg-spine :: Nat -> CoreTerm -> Option (CoreTerm, CoreTerm)
+  ev-lift-arg-spine fid args = case args of
+    CArgument sp first rest ->
+      if term-can-yield first then
+        Some (first, CArgument sp (CLocal sp (core-type first) fid "#eva" []) rest)
+      else case ev-lift-arg-spine fid rest of
+        Some (lifted, rest2) -> Some (lifted, CArgument sp first rest2)
+        None -> None
+    other -> None
+
+  ev-let-yielding :: List CoreDefinition -> List Local -> Writer -> Span -> Nat -> UType -> CoreTerm -> CoreTerm -> (Writer, String)
+  ev-let-yielding definitions locals w sp id rhs-ty rhs body = case body of
+    CLocal _ _ key _ [] | key == id -> expression definitions locals w rhs
+    other ->
+      let out-ty = core-type body in
+      let rhs-llvm = value-llvm (w.context) rhs-ty in
+      let out-llvm = value-llvm (w.context) out-ty in
+      let pat = CPVar sp rhs-ty id "evv" in
+      let saved = captures-from-patterns [pat] body locals locals in
+      let cap-tys = capture-types saved in
+      let ret-class = (case word-class (w.context) out-ty of Some c -> c; None -> 0) in
+      case class-vector (w.context) (cap-tys <> [rhs-ty]) of
+        None -> unsupported w sp "yielding continuation needs checked runtime representations"
+        Some classes ->
+          let (named, cont-name) = fresh-scoped w ".evk" in
+          case named.context of
+            RuntimeContext datas bounds rigids queue inlining ->
+              let planned = request-demand (LambdaDemand cont-name bounds rigids saved [pat] body) named in
+              let (w1, val-slot) = fresh planned "%evvs" in
+              let (w2, rhs-bub-l) = fresh w1 "evrbub" in
+              let (w3, after-l) = fresh w2 "evraft" in
+              let (w4, fast-l) = fresh w3 "evrfast" in
+              let (w5, yld-l) = fresh w4 "evryld" in
+              let (w6, cap-l) = fresh w5 "evrcap" in
+              let (w7, ab-l) = fresh w6 "evrab" in
+              let w8 = insn4 w7 "  " val-slot " = alloca " rhs-llvm in
+              case expression definitions ((EvScope rhs-bub-l) : locals) w8 rhs of
+                (w9, rhs-val) ->
+                  let (w10, yflag) = fresh w9 "%evyf" in
+                  let (w11, is-y) = fresh w10 "%evyi" in
+                  let (w12, is-cap) = fresh w11 "%evyc" in
+                  let w13 = (line-label (insn6 (insn5 (line-label (insn-parts (insn5 (insn3 (line-label (insn2 (line-label (insn2 (insn6 w12 "  store " rhs-llvm " " rhs-val ", ptr " val-slot) "  br label %" after-l) rhs-bub-l) "  br label %" after-l) after-l) "  " yflag " = call i64 @cinch_ev_is_yielding()") "  " is-y " = icmp ne i64 " yflag ", 0") ["  br i1 ", is-y, ", label %", yld-l, ", label %", fast-l, ", !prof !7"]) yld-l) "  " is-cap " = icmp eq i64 " yflag ", 2") "  br i1 " is-cap ", label %" cap-l ", label %" ab-l) ab-l) in
+                  let w14 = line-label (emit-bubble-walk locals w13) cap-l in
+                  case capture-values saved w14 of
+                    (w15, cap-vals) -> case closure-with sp cont-name classes ret-class cap-tys cap-vals w15 of
+                      (w16, clo-word) ->
+                        let w17 = insn3 w16 "  call i64 @cinch_ev_yield_extend(i64 " clo-word ")" in
+                        let w18 = line-label (emit-bubble-walk locals w17) fast-l in
+                        let (w19, loaded-val) = fresh w18 "%evlv" in
+                        let w20 = insn6 w19 "  " loaded-val " = load " rhs-llvm ", ptr " val-slot in
+                        case capture-values saved w20 of
+                          (w21, fcap-vals) ->
+                            let call-args = typed-values (value-param-llvms (w21.context) (cap-tys <> [rhs-ty])) (fcap-vals <> [loaded-val]) in
+                            case value-sret-info (w21.context) out-ty of
+                              Some (sret-attr, sz, al) ->
+                                let (w22, retbuf) = fresh w21 "%sret" in
+                                let w23 = insn6 w22 "  " retbuf " = alloca [" (nat-to-string sz) " x i8], align " (nat-to-string al) in
+                                let sret-arg = cat ["ptr sret([", nat-to-string sz, " x i8]) align ", nat-to-string al, " ", retbuf] in
+                                let w24 = insn5 w23 "  call void " (symbol cont-name) "(" (join (sret-arg : (typed-arguments call-args))) ")" in
+                                emit-yield-guard locals out-ty retbuf w24
+                              None -> case typed-call w21 out-llvm (symbol cont-name) call-args of
+                                (w22, res) -> emit-yield-guard locals out-ty res w22
+
   ev-perform :: List CoreDefinition -> List Local -> Writer -> Span -> String -> UType -> List CoreTerm -> (Writer, String)
   ev-perform definitions locals w sp name fn-ty args =
     case ev-op-sig fn-ty [] of
@@ -2817,63 +2966,126 @@ module Cinch.RuntimeIr where
           case expressions definitions locals w args of
             (w1, vals) ->
               let (w2, entry) = fresh w1 "%eve" in
-              let (w3, abflag) = fresh w2 "%evab" in
-              let (w4, is-ab) = fresh w3 "%evabc" in
-              let (w5, ab-lbl) = fresh w4 "evabort" in
+              let (w3, mode) = fresh w2 "%evmd" in
+              let (w4, is-tail) = fresh w3 "%evtl" in
+              let (w5, is-ab) = fresh w4 "%evab" in
               let (w6, tail-lbl) = fresh w5 "evtail" in
-              let w7 = (line-label (insn6 (insn5 (insn-parts (insn5 w6 "  " entry " = call ptr @cinch_ev_lookup(i64 " hash-str ")") ["  ", abflag, " = call i64 @cinch_ev_entry_slot_aborts(ptr ", entry, ", i64 ", slot-str, ")"]) "  " is-ab " = icmp ne i64 " abflag ", 0") "  br i1 " is-ab ", label %" ab-lbl ", label %" tail-lbl) ab-lbl) in
-              case ev-pack-args w7 sp arg-tys vals of
-                (w8, packed) ->
-                  let (w9, marker) = fresh w8 "%evm" in
-                  let w10 = (insn-parts (insn5 w9 "  " marker " = call i64 @cinch_ev_entry_marker(ptr " entry ")") ["  call i64 @cinch_ev_abort(i64 ", marker, ", i64 ", slot-str, ", i64 ", packed, ")"]) in
-                  let w11 = emit-bubble-walk locals w10 in
-                  let w12 = line-label w11 tail-lbl in
-                  let (w13, clo) = fresh w12 "%evclo" in
-                  let (w14, id-clo) = fresh w13 "%evid" in
-                  let w15 = (insn3 (insn-parts w14 ["  ", clo, " = call i64 @cinch_ev_vtable_slot(ptr ", entry, ", i64 ", slot-str, ")"]) "  " id-clo " = call i64 @cinch_ev_id_closure()") in
-                  ev-apply-words w15 clo (vals <> [id-clo])
+              let (w7, non-tail-lbl) = fresh w6 "evnt" in
+              let (w8, ab-lbl) = fresh w7 "evabort" in
+              let (w9, cap-lbl) = fresh w8 "evcap" in
+              let w10 = (line-label (insn6 (insn5 (line-label (insn6 (insn5 (insn-parts (insn5 w9 "  " entry " = call ptr @cinch_ev_lookup(i64 " hash-str ")") ["  ", mode, " = call i64 @cinch_ev_entry_slot_mode(ptr ", entry, ", i64 ", slot-str, ")"]) "  " is-tail " = icmp eq i64 " mode ", 0") "  br i1 " is-tail ", label %" tail-lbl ", label %" non-tail-lbl) non-tail-lbl) "  " is-ab " = icmp eq i64 " mode ", 1") "  br i1 " is-ab ", label %" ab-lbl ", label %" cap-lbl) ab-lbl) in
+              case ev-pack-args w10 sp arg-tys vals of
+                (w11, packed-ab) ->
+                  let (w12, marker-ab) = fresh w11 "%evma" in
+                  let w13 = (insn-parts (insn5 w12 "  " marker-ab " = call i64 @cinch_ev_entry_marker(ptr " entry ")") ["  call i64 @cinch_ev_abort(i64 ", marker-ab, ", i64 ", slot-str, ", i64 ", packed-ab, ")"]) in
+                  let w14 = line-label (emit-bubble-walk locals w13) cap-lbl in
+                  case ev-pack-args w14 sp arg-tys vals of
+                    (w15, packed-cap) ->
+                      let (w16, marker-cap) = fresh w15 "%evmc" in
+                      let w17 = (insn-parts (insn5 w16 "  " marker-cap " = call i64 @cinch_ev_entry_marker(ptr " entry ")") ["  call i64 @cinch_ev_capture(i64 ", marker-cap, ", i64 ", slot-str, ", i64 ", packed-cap, ")"]) in
+                      let w18 = line-label (emit-bubble-walk locals w17) tail-lbl in
+                      let (w19, clo) = fresh w18 "%evclo" in
+                      let (w20, id-clo) = fresh w19 "%evid" in
+                      let w21 = (insn3 (insn-parts w20 ["  ", clo, " = call i64 @cinch_ev_vtable_slot(ptr ", entry, ", i64 ", slot-str, ")"]) "  " id-clo " = call i64 @cinch_ev_id_closure()") in
+                      case ev-apply-words w21 clo (vals <> [id-clo]) of
+                        (w22, res) -> if ev-in-ev-function locals then emit-yield-guard locals ret-ty res w22 else (w22, res)
         other -> unsupported w sp "effect operation needs a checked label and dispatch slot"
 
-  ev-handle-abort-dispatch :: List Local -> Writer -> UType -> String -> String -> String -> String -> String -> String -> CoreTerm -> Writer
-  ev-handle-abort-dispatch locals w out-ty out-llvm vtable slot-word arg-raw out-slot done-lbl operations = case operations of
+  ev-dispatch-body :: Writer -> String -> String -> String -> String -> CoreTerm -> Writer
+  ev-dispatch-body w out-llvm vtable slot-word k-clo operations = case operations of
     CHandlerEnd sp -> line w "  unreachable"
     CHandlerOperation sp slot openings op-row closure rest ->
-      if handler-closure-classify closure /= 2 then
-        ev-handle-abort-dispatch locals w out-ty out-llvm vtable slot-word arg-raw out-slot done-lbl rest
+      if handler-closure-classify closure == 1 then
+        ev-dispatch-body w out-llvm vtable slot-word k-clo rest
       else
         let slot-str = nat-to-string slot in
         let (w1, cmp) = fresh w "%evsc" in
         let (w2, hit-l) = fresh w1 "evhit" in
         let (w3, miss-l) = fresh w2 "evmiss" in
-        let w4 = (line-label (insn6 (insn6 w3 "  " cmp " = icmp eq i64 " slot-word ", " slot-str) "  br i1 " cmp ", label %" hit-l ", label %" miss-l) hit-l) in
-        case ev-unpack-args w4 (ev-clause-arg-types closure) arg-raw of
-          (w5, unpacked) ->
-            let (w6, vptr) = fresh w5 "%evvp" in
-            let (w7, sptr) = fresh w6 "%evsp" in
-            let (w8, op-clo) = fresh w7 "%evoc" in
-            let (w9, id-clo) = fresh w8 "%evic" in
+        let (w4, argw) = fresh w3 "%evar" in
+        let w5 = (insn3 (line-label (insn6 (insn6 w4 "  " cmp " = icmp eq i64 " slot-word ", " slot-str) "  br i1 " cmp ", label %" hit-l ", label %" miss-l) hit-l) "  " argw " = call i64 @cinch_ev_take_yield_arg()") in
+        case ev-unpack-args w5 (ev-clause-arg-types closure) argw of
+          (w6, unpacked) ->
+            let (w7, vptr) = fresh w6 "%evvp" in
+            let (w8, sptr) = fresh w7 "%evsp" in
+            let (w9, op-clo) = fresh w8 "%evoc" in
             let w10 = (insn4 (insn6 (insn5 w9 "  " vptr " = inttoptr i64 " vtable " to ptr") "  " sptr " = getelementptr inbounds i64, ptr " vptr ", i64 " slot-str) "  " op-clo " = load i64, ptr " sptr) in
             let w11 = count-line False vtable (count-line True op-clo w10) in
-            let w12 = insn3 w11 "  " id-clo " = call i64 @cinch_ev_id_closure()" in
-            case ev-apply-words w12 op-clo (unpacked <> [id-clo]) of
-              (w13, ab-res) ->
-                let (w14, checked-res) = if row-can-yield op-row then emit-yield-guard locals out-ty ab-res w13 else (w13, ab-res) in
-                let w15 = (line-label (insn2 (insn6 w14 "  store " out-llvm " " checked-res ", ptr " out-slot) "  br label %" done-lbl) miss-l) in
-                ev-handle-abort-dispatch locals w15 out-ty out-llvm vtable slot-word arg-raw out-slot done-lbl rest
+            case ev-apply-words w11 op-clo (unpacked <> [k-clo]) of
+              (w12, res) ->
+                let w13 = line-label (insn4 w12 "  ret " out-llvm " " res) miss-l in
+                ev-dispatch-body w13 out-llvm vtable slot-word k-clo rest
     other -> line w "  unreachable"
+
+  ev-dispatch-worker :: String -> List (Nat, Nat) -> List (Nat, Nat) -> UType -> CoreTerm -> Writer -> Writer
+  ev-dispatch-worker name bounds rigids out-ty operations w =
+    let scoped = with-representations bounds rigids w in
+    let out-llvm = value-llvm (scoped.context) out-ty in
+    let started = line (line scoped (cat ["define ", worker-linkage scoped name, out-llvm, " ", symbol name, "(i64 %arg0, i64 %arg1, i64 %arg2)", worker-open scoped])) "entry:" in
+    line (ev-dispatch-body started out-llvm "%arg0" "%arg1" "%arg2" operations) "}"
+
+  ev-catch-dispatch-worker :: String -> Nat -> Nat -> Writer -> Writer
+  ev-catch-dispatch-worker name err-code ok-code w =
+    let err-desc = shape-description 1 0 [err-code] in
+    let ok-desc = shape-description 1 1 [ok-code] in
+    let started = line (line w (cat ["define ", worker-linkage w name, "i64 ", symbol name, "(i64 %arg0, i64 %arg1)", worker-open w])) "entry:" in
+    let (w1, is-ok) = fresh started "%evcok" in
+    let (w2, ok-l) = fresh w1 "evcdok" in
+    let (w3, err-l) = fresh w2 "evcderr" in
+    let w4 = line-label (insn6 (insn3 w3 "  " is-ok " = icmp eq i64 %arg0, 0") "  br i1 " is-ok ", label %" ok-l ", label %" err-l) ok-l in
+    case allocate-typed w4 ok-desc [("i64", "%arg1")] of
+      (w5, ok-word) ->
+        let w6 = line-label (insn2 w5 "  ret i64 " ok-word) err-l in
+        let w7 = count-line False "%arg1" w6 in
+        let (w8, err-word) = fresh w7 "%evcer" in
+        let w9 = insn3 w8 "  " err-word " = call i64 @cinch_ev_take_yield_arg()" in
+        case allocate-typed w9 err-desc [("i64", err-word)] of
+          (w10, err-box) -> line (insn2 w10 "  ret i64 " err-box) "}"
+
+  ev-handle-emit-uncaught :: List Local -> Writer -> Span -> UType -> String -> String -> Nat -> Nat -> String -> String -> Option String -> Writer
+  ev-handle-emit-uncaught locals w sp out-ty hash-str vtable abort-mask capture-mask yflag out-llvm dispatch-opt =
+    let (w1, is-cap) = fresh w "%evuc" in
+    let (w2, cap-l) = fresh w1 "evhucap" in
+    let (w3, ab-l) = fresh w2 "evhuab" in
+    let w4 = line-label (insn6 (insn5 w3 "  " is-cap " = icmp eq i64 " yflag ", 2") "  br i1 " is-cap ", label %" cap-l ", label %" ab-l) ab-l in
+    let w5 = line-label (emit-bubble-walk locals (count-line False vtable w4)) cap-l in
+    let vtable-ty = UFun (UCon "Unit" KType) (UCon "Unit" KType) in
+    let out-class = (case word-class (w5.context) out-ty of Some c -> c; None -> 0) in
+    case dispatch-opt of
+      Some dname ->
+        let w6 = count-line True vtable w5 in
+        case closure-with sp dname [1, 0, 1] out-class [vtable-ty] [vtable] w6 of
+          (w7, dclo) ->
+            let w8 = insn-parts w7 ["  call i64 @cinch_ev_yield_rehandle(i64 ", hash-str, ", i64 ", vtable, ", i64 ", dclo, ", i64 ", nat-to-string abort-mask, ", i64 ", nat-to-string capture-mask, ")"] in
+            emit-bubble-walk locals (count-line False vtable (count-line False dclo w8))
+      None ->
+        let (w6, id-clo) = fresh w5 "%evuid" in
+        let w7 = insn3 w6 "  " id-clo " = call i64 @cinch_ev_id_closure()" in
+        let w8 = insn-parts w7 ["  call i64 @cinch_ev_yield_rehandle(i64 ", hash-str, ", i64 ", vtable, ", i64 ", id-clo, ", i64 0, i64 0)"] in
+        emit-bubble-walk locals (count-line False vtable (count-line False id-clo w8))
 
   ev-handle :: List CoreDefinition -> List Local -> Writer -> Span -> UType -> UType -> UType -> CoreTerm -> CoreTerm -> (Writer, String)
   ev-handle definitions locals w sp ty label residual body handled-by = case handled-by of
     CHandler hsp hty returned operations -> case handler-parts hty of
       Some (hlabel, hinput, houtput, hrow) ->
         let stripped = handler-strip-evidence handled-by in
-        let mask = handler-abort-mask handled-by in
+        let abort-mask = handler-abort-mask handled-by in
+        let capture-mask = handler-capture-mask handled-by in
+        let has-dispatch = abort-mask + capture-mask > 0 in
         let hash-str = ev-label-hash label in
         let body-llvm = value-llvm (w.context) (core-type body) in
         let out-llvm = value-llvm (w.context) ty in
+        let out-class = (case word-class (w.context) ty of Some c -> c; None -> 0) in
+        let vtable-ty = UFun (UCon "Unit" KType) (UCon "Unit" KType) in
         case expression definitions locals w stripped of
           (w1, vtable) ->
-            let (w2, ev-ptr) = fresh w1 "%evf" in
+            let (w1d, dispatch-opt) = (if has-dispatch then
+                let (wd1, dname) = fresh-scoped w1 ".evd" in
+                (case wd1.context of
+                  RuntimeContext datas bounds rigids queue inlining ->
+                    (request-demand (EvDispatchDemand dname bounds rigids ty operations) wd1, Some dname))
+              else (w1, None)) in
+            let (w2, ev-ptr) = fresh w1d "%evf" in
             let (w3, marker) = fresh w2 "%evmk" in
             let (w4, res-slot) = fresh w3 "%evrs" in
             let (w5, out-slot) = fresh w4 "%evos" in
@@ -2882,7 +3094,11 @@ module Cinch.RuntimeIr where
             let (w8, norm-l) = fresh w7 "evhnorm" in
             let (w9, yld-l) = fresh w8 "evhyld" in
             let (w10, done-l) = fresh w9 "evhdn" in
-            let w11 = (insn-parts (insn4 (insn4 (insn3 w10 "  " ev-ptr " = alloca [6 x i64], align 8") "  " res-slot " = alloca " body-llvm) "  " out-slot " = alloca " out-llvm) ["  ", marker, " = call i64 @cinch_ev_push(ptr ", ev-ptr, ", i64 ", hash-str, ", i64 ", vtable, ", i64 ", nat-to-string mask, ")"]) in
+            let push-line = (if capture-mask == 0 then
+                ["  ", marker, " = call i64 @cinch_ev_push(ptr ", ev-ptr, ", i64 ", hash-str, ", i64 ", vtable, ", i64 ", nat-to-string abort-mask, ")"]
+              else
+                ["  ", marker, " = call i64 @cinch_ev_push_ex(ptr ", ev-ptr, ", i64 ", hash-str, ", i64 ", vtable, ", i64 ", nat-to-string abort-mask, ", i64 ", nat-to-string capture-mask, ")"]) in
+            let w11 = insn-parts (insn4 (insn4 (insn3 w10 "  " ev-ptr " = alloca [6 x i64], align 8") "  " res-slot " = alloca " body-llvm) "  " out-slot " = alloca " out-llvm) push-line in
             case expression definitions ((EvScope bubble-l) : locals) w11 body of
               (w12, body-val) ->
                 let (w13, yflag) = fresh w12 "%evyf" in
@@ -2897,19 +3113,35 @@ module Cinch.RuntimeIr where
                   (w21, norm-res) ->
                     let (w22, checked-norm) = if row-can-yield hrow then emit-yield-guard locals ty norm-res w21 else (w21, norm-res) in
                     let w23 = (line-label (insn2 (insn6 w22 "  store " out-llvm " " checked-norm ", ptr " out-slot) "  br label %" done-l) yld-l) in
-                    let w24 = (if mask == 0 then
-                        emit-bubble-walk locals (count-line False vtable w23)
-                      else
-                        (let (wa, caught) = fresh w23 "%evct" in
+                    let w24 = (case dispatch-opt of
+                      None -> ev-handle-emit-uncaught locals w23 sp ty hash-str vtable abort-mask capture-mask yflag out-llvm None
+                      Some dname ->
+                        let (wa, caught) = fresh w23 "%evct" in
                         let (wb, is-ct) = fresh wa "%evci" in
                         let (wc, ct-l) = fresh wb "evhct" in
                         let (wd, prop-l) = fresh wc "evhpr" in
                         let (we, slw) = fresh wd "%evsl" in
-                        let (wf, argw) = fresh we "%evar" in
-                        let wg = (line-label (insn6 (insn5 (insn5 wf "  " caught " = call i64 @cinch_ev_is_caught(i64 " marker ")") "  " is-ct " = icmp ne i64 " caught ", 0") "  br i1 " is-ct ", label %" ct-l ", label %" prop-l) prop-l) in
-                        let wh = emit-bubble-walk locals (count-line False vtable wg) in
-                        let wi = (insn3 (insn3 (line-label wh ct-l) "  " slw " = call i64 @cinch_ev_yield_slot()") "  " argw " = call i64 @cinch_ev_take_yield_arg()") in
-                        ev-handle-abort-dispatch locals wi ty out-llvm vtable slw argw out-slot done-l operations)) in
+                        let (wf, is-cap) = fresh we "%evcc" in
+                        let (wg, ct-cap-l) = fresh wf "evhcap" in
+                        let (wh, ct-ab-l) = fresh wg "evhab" in
+                        let (wi, ct-join-l) = fresh wh "evhjn" in
+                        let (wj, k-slot) = fresh wi "%evks" in
+                        let wk = (line-label (insn6 (insn5 (insn5 wj "  " caught " = call i64 @cinch_ev_is_caught(i64 " marker ")") "  " is-ct " = icmp ne i64 " caught ", 0") "  br i1 " is-ct ", label %" ct-l ", label %" prop-l) prop-l) in
+                        let wl = ev-handle-emit-uncaught locals wk sp ty hash-str vtable abort-mask capture-mask yflag out-llvm (Some dname) in
+                        let wm = (line-label (insn6 (insn5 (insn3 (insn3 (line-label wl ct-l) "  " k-slot " = alloca i64") "  " slw " = call i64 @cinch_ev_yield_slot()") "  " is-cap " = icmp eq i64 " yflag ", 2") "  br i1 " is-cap ", label %" ct-cap-l ", label %" ct-ab-l) ct-ab-l) in
+                        let (wn, id-clo) = fresh wm "%evid" in
+                        let wo = line-label (insn2 (insn4 (insn3 wn "  " id-clo " = call i64 @cinch_ev_id_closure()") "  store i64 " id-clo ", ptr " k-slot) "  br label %" ct-join-l) ct-cap-l in
+                        let wp = count-line True vtable wo in
+                        (case closure-with sp dname [1, 0, 1] out-class [vtable-ty] [vtable] wp of
+                          (wq, dclo) ->
+                            let (wr, k-clo) = fresh wq "%evkc" in
+                            let ws = insn-parts wr ["  ", k-clo, " = call i64 @cinch_ev_take_yield_cont(i64 ", hash-str, ", i64 ", vtable, ", i64 ", dclo, ", i64 ", nat-to-string abort-mask, ", i64 ", nat-to-string capture-mask, ")"] in
+                            let wt = line-label (insn2 (insn4 (count-line False dclo ws) "  store i64 " k-clo ", ptr " k-slot) "  br label %" ct-join-l) ct-join-l in
+                            let (wu, k-val) = fresh wt "%evkv" in
+                            let (wv, disp-res) = fresh wu "%evdr" in
+                            let ww = insn-parts (insn4 wv "  " k-val " = load i64, ptr " k-slot) ["  ", disp-res, " = call ", out-llvm, " ", symbol dname, "(i64 ", vtable, ", i64 ", slw, ", i64 ", k-val, ")"] in
+                            let (wx, checked-disp) = if ev-in-ev-function locals then emit-yield-guard locals ty disp-res ww else (ww, disp-res) in
+                            insn2 (insn6 wx "  store " out-llvm " " checked-disp ", ptr " out-slot) "  br label %" done-l)) in
                     let (w25, final-val) = fresh (line-label w24 done-l) "%evfin" in
                     (insn6 w25 "  " final-val " = load " out-llvm ", ptr " out-slot, final-val)
       None -> unsupported w sp "evidence handler needs a checked handler type"
@@ -2924,7 +3156,9 @@ module Cinch.RuntimeIr where
           let hash-str = ev-label-hash label in
           let err-desc = shape-description 1 0 [err-code] in
           let ok-desc = shape-description 1 1 [ok-code] in
-          case expression definitions locals w body-arg of
+          let catch-dname = cat ["cinch.ev.catch.d$", nat-to-string err-code, "$", nat-to-string ok-code] in
+          let w0 = request-demand (EvCatchDispatchDemand catch-dname err-code ok-code) w in
+          case expression definitions locals w0 body-arg of
             (w1, body-clo) ->
               let (w2, ev-ptr) = fresh w1 "%evcf" in
               let (w3, marker) = fresh w2 "%evcm" in
@@ -2938,21 +3172,28 @@ module Cinch.RuntimeIr where
                   let (w10, yld-l) = fresh w9 "evcyld" in
                   let (w11, ct-l) = fresh w10 "evcct" in
                   let (w12, prop-l) = fresh w11 "evcpr" in
-                  let (w13, done-l) = fresh w12 "evcdn" in
+                  let (w12a, prop-cap-l) = fresh w12 "evcprc" in
+                  let (w12b, prop-ab-l) = fresh w12a "evcpra" in
+                  let (w13, done-l) = fresh w12b "evcdn" in
                   let w14 = (line-label (insn-parts (insn5 (insn3 (insn3 w13 "  call i64 @cinch_ev_pop(ptr " ev-ptr ")") "  " yflag " = call i64 @cinch_ev_is_yielding()") "  " is-y " = icmp ne i64 " yflag ", 0") ["  br i1 ", is-y, ", label %", yld-l, ", label %", norm-l, ", !prof !7"]) norm-l) in
                   case allocate-typed w14 ok-desc [("i64", body-res)] of
                     (w15, ok-word) ->
                       let (w16, caught) = fresh w15 "%evcc" in
                       let (w17, is-ct) = fresh w16 "%evcci" in
-                      let (w18, err-word) = fresh w17 "%evce" in
-                      let w19 = (line-label (insn6 (insn5 (insn5 (line-label (insn2 (insn4 w18 "  store i64 " ok-word ", ptr " out-slot) "  br label %" done-l) yld-l) "  " caught " = call i64 @cinch_ev_is_caught(i64 " marker ")") "  " is-ct " = icmp ne i64 " caught ", 0") "  br i1 " is-ct ", label %" ct-l ", label %" prop-l) prop-l) in
-                      let w20 = emit-bubble-walk locals w19 in
-                      let w21 = (insn3 (line-label w20 ct-l) "  " err-word " = call i64 @cinch_ev_take_yield_arg()") in
-                      case allocate-typed w21 err-desc [("i64", err-word)] of
-                        (w22, err-box) ->
-                          let w23 = (line-label (insn2 (insn4 w22 "  store i64 " err-box ", ptr " out-slot) "  br label %" done-l) done-l) in
-                          let (w24, final-word) = fresh w23 "%evcfn" in
-                          (insn4 w24 "  " final-word " = load i64, ptr " out-slot, final-word)
+                      let (w17a, is-cap) = fresh w17 "%evccp" in
+                      let (w18, err-word) = fresh w17a "%evce" in
+                      let w19 = (line-label (insn6 (insn5 (line-label (insn6 (insn5 (insn5 (line-label (insn2 (insn4 w18 "  store i64 " ok-word ", ptr " out-slot) "  br label %" done-l) yld-l) "  " caught " = call i64 @cinch_ev_is_caught(i64 " marker ")") "  " is-ct " = icmp ne i64 " caught ", 0") "  br i1 " is-ct ", label %" ct-l ", label %" prop-l) prop-l) "  " is-cap " = icmp eq i64 " yflag ", 2") "  br i1 " is-cap ", label %" prop-cap-l ", label %" prop-ab-l) prop-ab-l) in
+                      let w19b = line-label (emit-bubble-walk locals w19) prop-cap-l in
+                      case closure-with sp catch-dname [0, 0] 1 [] [] w19b of
+                        (w19c, catch-dclo) ->
+                          let w19d = insn-parts w19c ["  call i64 @cinch_ev_yield_rehandle(i64 ", hash-str, ", i64 0, i64 ", catch-dclo, ", i64 2, i64 0)"] in
+                          let w20 = emit-bubble-walk locals (count-line False catch-dclo w19d) in
+                          let w21 = (insn3 (line-label w20 ct-l) "  " err-word " = call i64 @cinch_ev_take_yield_arg()") in
+                          case allocate-typed w21 err-desc [("i64", err-word)] of
+                            (w22, err-box) ->
+                              let w23 = (line-label (insn2 (insn4 w22 "  store i64 " err-box ", ptr " out-slot) "  br label %" done-l) done-l) in
+                              let (w24, final-word) = fresh w23 "%evcfn" in
+                              (insn4 w24 "  " final-word " = load i64, ptr " out-slot, final-word)
         other -> unsupported w sp "catch needs checked runtime representations"
     other -> unsupported w sp "catch needs checked error and value types"
 
@@ -3399,9 +3640,13 @@ module Cinch.RuntimeIr where
     CMemoScope sp ty region body -> memo-scope definitions locals (request-demand MemoWorker w) body
     CSpawn sp ty token body -> if task-result-abi w then (case expressions definitions locals w [token, body] of (ready, [scope, closure]) -> call ready "@cinch_task_spawn" [scope, closure]; other -> unsupported w sp "malformed task spawn") else unsupported w sp "tasks require the canonical checked Result error/success ABI"
     CJoin sp ty token body -> if task-result-abi w then join-expression definitions locals w sp ty token body else unsupported w sp "tasks require the canonical checked Result error/success ABI"
-    CWith sp ty given value body -> case expression definitions locals w value of
-      (ready, word) -> case expression definitions ((Discard (given.ty) word) : (GivenLocal (given.symbol) (given.ty) word) : locals) ready body of
-        (done, result) -> (count-op False (given.ty) word done, result)
+    CWith sp ty given value body ->
+      if term-can-yield value && ev-in-ev-function locals then
+        let fid = ev-fresh-id locals term in
+        expression definitions locals w (CLet sp ty fid "#evw" (mono (core-type value)) value (CWith sp ty given (CLocal sp (core-type value) fid "#evw" []) body))
+      else case expression definitions locals w value of
+        (ready, word) -> case expression definitions ((Discard (given.ty) word) : (GivenLocal (given.symbol) (given.ty) word) : locals) ready body of
+          (done, result) -> (count-op False (given.ty) word done, result)
     CHandler sp ty returned operations -> case handler-fields operations 1 of
       Some fields -> tuple definitions locals w sp (CArgument sp returned fields)
       None -> unsupported w sp "handler fields need their checked declaration order and runtime representations"
@@ -3414,12 +3659,16 @@ module Cinch.RuntimeIr where
     CApplyEff sp ty row f x ->
       if inline-external-let-chain f then
         expression definitions locals w (push-app-into-lets sp ty (Some row) f x)
-      else case application definitions locals w sp term f x of
-        (ready, res) -> if row-can-yield row then emit-yield-guard locals ty res ready else (ready, res)
+      else case (if ev-in-ev-function locals then ev-lift-app locals sp term else None) of
+        Some lifted -> expression definitions locals w lifted
+        None -> case application definitions locals w sp term f x of
+          (ready, res) -> if row-can-yield row then emit-yield-guard locals ty res ready else (ready, res)
     CApply sp ty f x ->
       if inline-external-let-chain f then
         expression definitions locals w (push-app-into-lets sp ty None f x)
-      else application definitions locals w sp term f x
+      else case (if ev-in-ev-function locals then ev-lift-app locals sp term else None) of
+        Some lifted -> expression definitions locals w lifted
+        None -> application definitions locals w sp term f x
     CLambda sp ty pattern body -> lambda definitions locals w sp pattern body
     CRecursiveFunctions sp ty members body -> recursive-expression definitions locals w sp members body
     CRecursiveValues sp ty region members body -> knot-expression definitions locals w sp region members body
@@ -3427,33 +3676,61 @@ module Cinch.RuntimeIr where
       Some fused -> expression definitions locals w fused
       None -> if (case scheme-params sc of [] -> False; other -> True) && local-function-value rhs && (case scheme-requirements sc of [] -> True; other -> False) then
         expression definitions locals w (specialize-local id sc rhs body)
-        else if deferred-let w id sc rhs body then (case deferred-value (writer-program w) rhs of
+        else if not (term-can-yield rhs) && not (term-can-yield body) && deferred-let w id sc rhs body then (case deferred-value (writer-program w) rhs of
           Some (ctor, actuals, args) -> expression definitions ((DeferredConstructor id (scheme-body sc) ctor actuals args) : locals) w body
           None -> unsupported w sp "deferred constructor let failed its checked representation")
-        else (case try-sink-partial-escape definitions locals w sp id name sc rhs body of
+        else (case (if term-can-yield rhs then None else try-sink-partial-escape definitions locals w sp id name sc rhs body) of
           Some sunk -> sunk
           None -> (if erased-region-parameters (scheme-params sc) && scheme-supported (w.context) sc && word-type (w.context) (scheme-body sc) then
               emit-let definitions locals w sp id (scheme-body sc) rhs body
             else (case bundled-let sp id sc rhs body of
               Some bundled -> expression definitions locals w bundled
               None -> unsupported w sp "polymorphic or aggregate let needs runtime lowering")))
-    CIf sp ty test yes no -> branch definitions locals w sp test yes no
-    CTuple sp ty fields -> tuple definitions locals w sp fields
+    CIf sp ty test yes no ->
+      if term-can-yield test && ev-in-ev-function locals then
+        let fid = ev-fresh-id locals term in
+        expression definitions locals w (CLet sp ty fid "#evc" (mono (core-type test)) test (CIf sp ty (CLocal sp (core-type test) fid "#evc" []) yes no))
+      else branch definitions locals w sp test yes no
+    CTuple sp ty fields ->
+      if ev-in-ev-function locals then
+        let fid = ev-fresh-id locals term in
+        (case ev-lift-arg-spine fid fields of
+          Some (lifted, fields2) -> expression definitions locals w (CLet sp ty fid "#evt" (mono (core-type lifted)) lifted (CTuple sp ty fields2))
+          None -> tuple definitions locals w sp fields)
+      else tuple definitions locals w sp fields
     CPolyIntro sp ty ids body -> poly-bundle definitions locals w sp ty ids body
-    CPolyElim sp ty value args -> poly-project definitions locals w sp ty value args
+    CPolyElim sp ty value args ->
+      if term-can-yield value && ev-in-ev-function locals then
+        let fid = ev-fresh-id locals term in
+        expression definitions locals w (CLet sp ty fid "#evpe" (mono (core-type value)) value (CPolyElim sp ty (CLocal sp (core-type value) fid "#evpe" []) args))
+      else poly-project definitions locals w sp ty value args
     CQualIntro sp ty givens body -> qual-intro definitions locals w sp givens body
-    CQualElim sp ty value evs -> qual-elim definitions locals w sp value evs
-    CCase sp ty value alternatives -> case fold-known-case definitions locals w value alternatives of
-      Some folded -> folded
-      None -> case fuse-array-case definitions locals w sp value alternatives of
-        Some fused -> fused
-        None -> case borrowed-local-word locals value of
-          Some word -> case-value-mode definitions locals w (core-type value) word False alternatives
-          None ->
-            let is-uniq = term-is-unique-alloc (program-returns-unique (w.context.info)) [] value in
-            (case expression definitions locals w value of
-              (ready, word) -> case-value-mode-u definitions locals ready (core-type value) word True is-uniq alternatives)
-    CPrimitive sp ty op args -> primitive definitions locals w sp ty op args
+    CQualElim sp ty value evs ->
+      if term-can-yield value && ev-in-ev-function locals then
+        let fid = ev-fresh-id locals term in
+        expression definitions locals w (CLet sp ty fid "#evqe" (mono (core-type value)) value (CQualElim sp ty (CLocal sp (core-type value) fid "#evqe" []) evs))
+      else qual-elim definitions locals w sp value evs
+    CCase sp ty value alternatives ->
+      if term-can-yield value && ev-in-ev-function locals then
+        let fid = ev-fresh-id locals term in
+        expression definitions locals w (CLet sp ty fid "#evs" (mono (core-type value)) value (CCase sp ty (CLocal sp (core-type value) fid "#evs" []) alternatives))
+      else case fold-known-case definitions locals w value alternatives of
+        Some folded -> folded
+        None -> case fuse-array-case definitions locals w sp value alternatives of
+          Some fused -> fused
+          None -> case borrowed-local-word locals value of
+            Some word -> case-value-mode definitions locals w (core-type value) word False alternatives
+            None ->
+              let is-uniq = term-is-unique-alloc (program-returns-unique (w.context.info)) [] value in
+              (case expression definitions locals w value of
+                (ready, word) -> case-value-mode-u definitions locals ready (core-type value) word True is-uniq alternatives)
+    CPrimitive sp ty op args ->
+      if ev-in-ev-function locals && op /= "val-local-scope" && op /= "thunk-delay" then
+        let fid = ev-fresh-id locals term in
+        (case ev-lift-arg-spine fid args of
+          Some (lifted, args2) -> expression definitions locals w (CLet sp ty fid "#evp" (mono (core-type lifted)) lifted (CPrimitive sp ty op args2))
+          None -> primitive definitions locals w sp ty op args)
+      else primitive definitions locals w sp ty op args
     CProved sp ty evidence body -> expression definitions locals w body
     CRefine sp ty evidence body -> expression definitions locals w body
     CRefineProof sp ty witness body -> expression definitions locals w body
@@ -3462,14 +3739,18 @@ module Cinch.RuntimeIr where
     CRequire sp ty body -> expression definitions locals w body
     CDischarge sp ty evidence _ body -> expression definitions locals w body
     CDecision sp ty predicate condition -> if decision-word-type ty then decision-expression definitions locals w sp condition else unsupported w sp "decision has no checked kernel result type"
-    CErasedApply sp ty row f witness -> case f of
-      CUse at function name role actuals ->
-        if role == "constructor" && decision-word-type ty && (name == "b.Yes" || name == "b.No") then
-          decision-constructor sp (name == "b.Yes") w
-        else case erased-constructor-or-function definitions locals w sp f of
+    CErasedApply sp ty row f witness ->
+      if term-can-yield f && ev-in-ev-function locals then
+        let fid = ev-fresh-id locals term in
+        expression definitions locals w (CLet sp ty fid "#evea" (mono (core-type f)) f (CErasedApply sp ty row (CLocal sp (core-type f) fid "#evea" []) witness))
+      else case f of
+        CUse at function name role actuals ->
+          if role == "constructor" && decision-word-type ty && (name == "b.Yes" || name == "b.No") then
+            decision-constructor sp (name == "b.Yes") w
+          else case erased-constructor-or-function definitions locals w sp f of
+            (ready, res) -> if row-can-yield row then emit-yield-guard locals ty res ready else (ready, res)
+        other -> case erased-constructor-or-function definitions locals w sp f of
           (ready, res) -> if row-can-yield row then emit-yield-guard locals ty res ready else (ready, res)
-      other -> case erased-constructor-or-function definitions locals w sp f of
-        (ready, res) -> if row-can-yield row then emit-yield-guard locals ty res ready else (ready, res)
     other -> unsupported w (Span 0 0 1 1) "Core form needs typed runtime lowering"
   -- Handled direct calls have already been rewritten by handler-cps.
   -- Constructing an operation value is pure. Applying its final argument
@@ -9799,7 +10080,7 @@ module Cinch.RuntimeIr where
 
   reset-reuse-arm :: List CoreDefinition -> List Local -> Writer -> UType -> String -> String -> Bool -> CorePattern -> CoreTerm -> Option (Writer, String)
   reset-reuse-arm definitions locals w ty value pointer is-uniq pattern body =
-    if not ((writer-program w).reclaim) || has-top-guard body then None
+    if not ((writer-program w).reclaim) || has-top-guard body || term-uses-ev body then None
     else case pattern of
       CPTuple sp aty fields ->
         (case flat-pattern-fields fields 0 of
@@ -13268,6 +13549,8 @@ module Cinch.RuntimeIr where
     BorrowDemand name classes -> borrow-worker definitions name classes claimed
     BuiltinBorrowDemand name -> builtin-borrow-worker name claimed
     EvDemand name classes actuals -> ev-worker definitions name classes actuals claimed
+    EvDispatchDemand name bounds rigids out-ty operations -> ev-dispatch-worker name bounds rigids out-ty operations claimed
+    EvCatchDispatchDemand name err-code ok-code -> ev-catch-dispatch-worker name err-code ok-code claimed
     ArenaHelperDemand key -> arena-helper-worker key claimed
     MemcpyDemand -> global claimed "declare void @llvm.memcpy.p0.p0.i64(ptr noalias writeonly, ptr noalias readonly, i64, i1 immarg)"
     MemsetDemand -> global claimed "declare void @llvm.memset.p0.i64(ptr writeonly, i8, i64, i1 immarg)"
@@ -13407,6 +13690,7 @@ module Cinch.RuntimeIr where
       let next-dirty = (if not from-miss then dirty-keys else case d of
             LambdaDemand name a b c p body -> hash-map-insert key 1 dirty-keys
             RecursiveDemand member group a b c -> hash-map-insert key 1 dirty-keys
+            EvDispatchDemand name a b c ops -> hash-map-insert key 1 dirty-keys
             other -> dirty-keys) in
       case hash-map-lookup key seen of
         Some already -> enqueue-frontier-demands from-miss rest seen next-dirty next-backwards
@@ -13570,7 +13854,7 @@ module Cinch.RuntimeIr where
     "declare i64 @cinch_mvar_new(i64, i64, i64)\ndeclare i64 @cinch_mvar_access(i64, i64, i64, i64, ptr)\ndeclare i64 @cinch_atomic_new(i64)\ndeclare i64 @cinch_atomic_load(i64, i64)\ndeclare i64 @cinch_atomic_store(i64, i64, i64)\ndeclare i64 @cinch_atomic_swap(i64, i64, i64)\ndeclare i64 @cinch_atomic_fetch_add(i64, i64, i64)\ndeclare i64 @cinch_atomic_fetch_sub(i64, i64, i64)\ndeclare i64 @cinch_atomic_fetch_and(i64, i64, i64)\ndeclare i64 @cinch_atomic_fetch_or(i64, i64, i64)\ndeclare i64 @cinch_atomic_fetch_xor(i64, i64, i64)\ndeclare i64 @cinch_atomic_cas(i64, i64, i64, i64, i64)\ndeclare i64 @cinch_atomic_fence(i64)\ndeclare i64 @cinch_rwlock_new(i64, i64)\ndeclare i64 @cinch_rwlock_access(i64, i64, i64, ptr)\n",
     "declare i64 @cinch_slots_new(i64, i64)\ndeclare i64 @cinch_slots_move(i64, i64, i64, i64, i64)\ndeclare i64 @cinch_slots_clear(i64, i64, i64)\ndeclare i64 @cinch_slots_fault(i64)\ndeclare i64 @cinch_nat_low_word(i64) nounwind willreturn memory(read)\ndeclare void @llvm.prefetch.p0(ptr, i32, i32, i32)\n",
     "declare i64 @cinch_io_read(i64)\ndeclare i64 @cinch_text_sha256(i64)\ndeclare i64 @cinch_text_sha512(i64)\ndeclare i64 @cinch_text_sha1(i64)\ndeclare i64 @cinch_text_md5(i64)\ndeclare i64 @cinch_text_hmac_sha256(i64, i64)\n",
-    "declare i64 @cinch_random_bytes(i64)\ndeclare i64 @cinch_fs_mkdir(i64, i64)\ndeclare i64 @cinch_fs_remove(i64, i64)\ndeclare i64 @cinch_fs_temp_dir()\ndeclare i64 @cinch_map_package_bytes(i64, i64)\ndeclare i64 @cinch_package_text(i64, i64, i64)\ndeclare i64 @cinch_nat_to_i64(i64) nounwind willreturn memory(read)\ndeclare i64 @cinch_signal_send(i64, i64)\ndeclare i64 @cinch_arena_new(i64)\ndeclare i64 @cinch_arena_leave(i64)\ndeclare i64 @cinch_arena_enter_phase(i64)\ndeclare i64 @cinch_arena_exit_phase(i64)\ndeclare i64 @cinch_arena_escape_run(i64, i64, i64, i64, i64)\ndeclare i64 @cinch_arena_escape_abort(i64, i64)\ndeclare i64 @cinch_ev_push(ptr, i64, i64, i64)\ndeclare i64 @cinch_ev_pop(ptr)\ndeclare ptr @cinch_ev_lookup(i64)\ndeclare i64 @cinch_ev_entry_vtable(ptr)\ndeclare i64 @cinch_ev_vtable_slot(ptr, i64)\ndeclare i64 @cinch_ev_entry_marker(ptr)\ndeclare i64 @cinch_ev_entry_slot_aborts(ptr, i64)\ndeclare i64 @cinch_ev_abort(i64, i64, i64)\ndeclare i64 @cinch_ev_is_yielding()\ndeclare i64 @cinch_ev_is_caught(i64)\ndeclare i64 @cinch_ev_yield_slot()\ndeclare i64 @cinch_ev_take_yield_arg()\ndeclare i64 @cinch_ev_id_closure()\ndeclare i64 @cinch_argv_count()\n",
+    "declare i64 @cinch_random_bytes(i64)\ndeclare i64 @cinch_fs_mkdir(i64, i64)\ndeclare i64 @cinch_fs_remove(i64, i64)\ndeclare i64 @cinch_fs_temp_dir()\ndeclare i64 @cinch_map_package_bytes(i64, i64)\ndeclare i64 @cinch_package_text(i64, i64, i64)\ndeclare i64 @cinch_nat_to_i64(i64) nounwind willreturn memory(read)\ndeclare i64 @cinch_signal_send(i64, i64)\ndeclare i64 @cinch_arena_new(i64)\ndeclare i64 @cinch_arena_leave(i64)\ndeclare i64 @cinch_arena_enter_phase(i64)\ndeclare i64 @cinch_arena_exit_phase(i64)\ndeclare i64 @cinch_arena_escape_run(i64, i64, i64, i64, i64)\ndeclare i64 @cinch_arena_escape_abort(i64, i64)\ndeclare i64 @cinch_ev_push(ptr, i64, i64, i64)\ndeclare i64 @cinch_ev_push_ex(ptr, i64, i64, i64, i64)\ndeclare i64 @cinch_ev_pop(ptr)\ndeclare ptr @cinch_ev_lookup(i64)\ndeclare i64 @cinch_ev_entry_vtable(ptr)\ndeclare i64 @cinch_ev_vtable_slot(ptr, i64)\ndeclare i64 @cinch_ev_entry_marker(ptr)\ndeclare i64 @cinch_ev_entry_slot_aborts(ptr, i64)\ndeclare i64 @cinch_ev_entry_slot_mode(ptr, i64)\ndeclare i64 @cinch_ev_abort(i64, i64, i64)\ndeclare i64 @cinch_ev_capture(i64, i64, i64)\ndeclare i64 @cinch_ev_is_yielding()\ndeclare i64 @cinch_ev_is_caught(i64)\ndeclare i64 @cinch_ev_yield_slot()\ndeclare i64 @cinch_ev_take_yield_arg()\ndeclare i64 @cinch_ev_yield_extend(i64)\ndeclare i64 @cinch_ev_yield_rehandle(i64, i64, i64, i64, i64)\ndeclare i64 @cinch_ev_take_yield_cont(i64, i64, i64, i64, i64)\ndeclare i64 @cinch_ev_id_closure()\ndeclare i64 @cinch_argv_count()\n",
     "declare i64 @cinch_net_tcp_connect(i64, i64)\ndeclare i64 @cinch_net_tcp_listen(i64, i64)\ndeclare i64 @cinch_net_tcp_accept(i64)\ndeclare i64 @cinch_net_listener_addr(i64)\ndeclare i64 @cinch_net_listener_close(i64)\ndeclare i64 @cinch_net_udp_send(i64, i64, i64)\ndeclare i64 @cinch_net_read(i64, i64)\ndeclare i64 @cinch_net_write(i64, i64)\ndeclare i64 @cinch_net_close(i64)\ndeclare i64 @cinch_net_resolve(i64, i64)\n",
     "declare i64 @cinch_process_spawn(i64, i64, i64, i64)\ndeclare i64 @cinch_process_write_stdin(i64, i64)\ndeclare i64 @cinch_process_close_stdin(i64)\ndeclare i64 @cinch_process_read(i64, i64, i64)\ndeclare i64 @cinch_process_wait(i64)\ndeclare i64 @cinch_process_close(i64)\n",
     "declare i64 @cinch_pty_open()\ndeclare i64 @cinch_pty_spawn(i64, i64, i64, i64, i64)\ndeclare i64 @cinch_pty_read(i64, i64)\ndeclare i64 @cinch_pty_write(i64, i64)\ndeclare i64 @cinch_pty_wait(i64)\ndeclare i64 @cinch_pty_close(i64)\ndeclare i64 @cinch_pty_resize(i64, i64, i64)\n",

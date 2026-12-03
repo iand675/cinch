@@ -263,6 +263,13 @@ impl Checker {
                         ),
                     ));
                 }
+                let resolved_e = self.uni.resolve_row(&e);
+                if resolved_e.labels.iter().any(|l| self.label_is_multishot(l)) {
+                    return Err(Error::at(
+                        args[0].span(),
+                        "a #[multishot] effect cannot escape a `withScope` structured concurrency boundary",
+                    ));
+                }
                 // Scope exit joins or cancels the children before the
                 // result returns and may not complete: `{Diverge | e}`,
                 // and the body's effects are the caller's (section 2).
@@ -1476,7 +1483,9 @@ impl Checker {
                     }
                     ty = cod;
                     if stage_yields {
-                        if resolved_eff.labels.iter().any(|l| self.label_may_abort(l)) {
+                        if resolved_eff.labels.iter().any(|l| self.label_is_multishot(l)) {
+                            self.check_multishot_safety(env, *span)?;
+                        } else if resolved_eff.labels.iter().any(|l| self.label_may_abort(l)) {
                             self.check_no_live_linear_across_abort(env, *span)?;
                         }
                         core = ECore::EffCheck(Box::new(core), self.uni.zonk(&ty));
@@ -4163,7 +4172,9 @@ impl Checker {
                     }
                 }
                 let saved_perf = self.enter_perf();
+                self.active_regions.push(r_skolem.clone());
                 let res = self.infer(&mut env2, body_term);
+                self.active_regions.pop();
                 let body_eff = self.exit_perf(saved_perf);
                 let (body_core, body_ty) = res?;
                 let body_eff = self.uni.resolve_row(&body_eff);
@@ -4176,6 +4187,12 @@ impl Checker {
                             && l.arg.as_ref().is_some_and(|a| self.uni.resolve_region(a.as_str()) == r_res))
                     })
                     .collect();
+                if outer_labels.iter().any(|l| self.label_is_multishot(l)) {
+                    return Err(Error::at(
+                        span,
+                        "a #[multishot] effect cannot escape a `withLocal` stack-allocated scope",
+                    ));
+                }
                 let outer_tail = match body_eff.tail {
                     crate::types::RowTail::Meta(_) => crate::types::RowTail::Closed,
                     other => other,
@@ -4221,6 +4238,12 @@ impl Checker {
                             && l.arg.as_ref().is_some_and(|a| self.uni.resolve_region(a.as_str()) == r_res))
                     })
                     .collect();
+                if outer_labels.iter().any(|l| self.label_is_multishot(l)) {
+                    return Err(Error::at(
+                        span,
+                        "a #[multishot] effect cannot escape a `withLocal` stack-allocated scope",
+                    ));
+                }
                 let outer_tail = match eff.tail {
                     crate::types::RowTail::Meta(_) => crate::types::RowTail::Closed,
                     other => other,
@@ -14180,8 +14203,8 @@ impl Checker {
         args: &[ast::Term],
         span: ast::Span,
     ) -> Result<(ECore, Ty)> {
-        let slot = match &v.kind {
-            ValueKind::EffectOp { slot, .. } => *slot,
+        let (slot, op_is_multishot) = match &v.kind {
+            ValueKind::EffectOp { slot, multishot, .. } => (*slot, *multishot),
             _ => unreachable!("infer_operation_args is called for effect operations"),
         };
         let mut ty = op_ty;
@@ -14229,7 +14252,9 @@ impl Checker {
                 let resolved = self.uni.resolve_row(&eff);
                 match resolved.labels.as_slice() {
                     [label] if resolved.tail == RowTail::Closed => {
-                        if Self::is_uninhabited_op_scheme(&v.scheme) || self.label_may_abort(label) {
+                        if op_is_multishot {
+                            self.check_multishot_safety(env, span)?;
+                        } else if Self::is_uninhabited_op_scheme(&v.scheme) || self.label_may_abort(label) {
                             self.check_no_live_linear_across_abort(env, span)?;
                         }
                         self.perform(&EffRow {
@@ -14283,8 +14308,8 @@ impl Checker {
         kv: &Cont,
         span: ast::Span,
     ) -> Result<ECore> {
-        let slot = match &v.kind {
-            ValueKind::EffectOp { slot, .. } => *slot,
+        let (slot, op_is_multishot) = match &v.kind {
+            ValueKind::EffectOp { slot, multishot, .. } => (*slot, *multishot),
             _ => unreachable!("dispatch_op is called for effect operations"),
         };
         self.uni
@@ -14335,7 +14360,9 @@ impl Checker {
         let Some(idx) = found else {
             // No local CPS handler for this label: emit cross-call evidence
             // lookup / cooperative bubbling so outer evidence handlers catch it.
-            if Self::is_uninhabited_op_scheme(&v.scheme) || self.label_may_abort(&label) {
+            if op_is_multishot {
+                self.check_multishot_safety(env, span)?;
+            } else if Self::is_uninhabited_op_scheme(&v.scheme) || self.label_may_abort(&label) {
                 self.check_no_live_linear_across_abort(env, span)?;
             }
             self.perform(&EffRow { labels: vec![label.clone()], tail: RowTail::Closed })?;
@@ -14774,6 +14801,16 @@ impl Checker {
     }
 }
 
+struct EvHandlerInfo {
+    ev_core: ECore,
+    abort_mask: u64,
+    capture_mask: u64,
+    dispatch_slots: Vec<(usize, Vec<Ty>, Option<GlobalId>)>,
+    all_exact_once: bool,
+    any_multishot: bool,
+    k_escapes: bool,
+}
+
 impl Checker {
     /// `handler L [r] where { return p -> e; op pats [resume k] -> e }`:
     /// a handler record of clause closures (design section 3). Returns the
@@ -14789,7 +14826,7 @@ impl Checker {
         Ty,
         Vec<Option<LocalId>>,
         bool,
-        Option<(ECore, u64, Vec<(usize, Vec<Ty>, Option<GlobalId>)>)>,
+        Option<EvHandlerInfo>,
     )> {
         let span = h.span;
         let head = self.effect_head(&h.effect, true)?;
@@ -14816,11 +14853,16 @@ impl Checker {
             }
             clause_names.push(clause.op.text.clone());
         }
-        let (region_param, type_param, ops) = {
+        let (region_param, type_param, ops, op_multishot) = {
             let e = self.effects.get(&head).ok_or_else(|| {
                 Error::at(h.effect.span(), format!("unknown effect {head}"))
             })?;
-            (e.region_param.clone(), e.type_param.clone(), e.ops.clone())
+            (
+                e.region_param.clone(),
+                e.type_param.clone(),
+                e.ops.clone(),
+                e.op_multishot.clone(),
+            )
         };
         let label = if region_param.is_some() {
             match &h.region {
@@ -14912,9 +14954,17 @@ impl Checker {
         let mut seen: Vec<String> = Vec::new();
         let mut all_evidence = true;
         let mut abort_mask: u64 = 0;
-        let mut abort_slots: Vec<(usize, Vec<Ty>, Option<GlobalId>)> = Vec::new();
+        let mut capture_mask: u64 = 0;
+        let mut dispatch_slots: Vec<(usize, Vec<Ty>, Option<GlobalId>)> = Vec::new();
+        let mut all_exact_once = true;
+        let mut any_multishot = false;
+        let mut k_escapes = false;
         for (op_idx, (op_name, op_scheme)) in ops.iter().enumerate() {
             let slot = op_idx + 1;
+            let is_multishot = op_multishot.get(op_idx).copied().unwrap_or(false);
+            if is_multishot {
+                any_multishot = true;
+            }
             let slot_clause = h
                 .clauses
                 .iter()
@@ -14927,12 +14977,6 @@ impl Checker {
                 })?;
             seen.push(op_name.clone());
             let (op_ty, op_ctx, _, op_params) = self.instantiate_at(op_scheme);
-            // A clause implements every instantiation of the operation;
-            // checking it at fresh flexible types would let `forall a`
-            // specialize to Int even when this invocation returns Bool.
-            // For a type-parameterized effect (`effect Throw (e :: Type)`),
-            // the effect's own parameter unifies with the handler's `ty_arg`
-            // rather than becoming an operation-local skolem.
             let mut clause_rigids = HashMap::new();
             for (name, actual) in op_scheme.params.iter().zip(op_params) {
                 if type_param.as_deref() == Some(name.as_str()) {
@@ -15006,6 +15050,7 @@ impl Checker {
             let result = ty;
             let k_ty = Ty::fun(result, output.clone());
             param_tys.push(k_ty.clone());
+            let k_mult = if is_multishot { Mult::Many } else { Mult::Aff };
             let k = match &slot_clause.resume {
                 Some(kn) => {
                     let kl = self.fresh_local();
@@ -15014,7 +15059,7 @@ impl Checker {
                         &kn,
                         kl,
                         Scheme::mono(k_ty),
-                        Some(Mult::Aff),
+                        Some(k_mult),
                         kn.span,
                     )?;
                     params.push(kl);
@@ -15027,7 +15072,7 @@ impl Checker {
                     self.register_obligation(
                         kl,
                         "_",
-                        Some(Mult::Aff),
+                        Some(k_mult),
                         k_ty,
                         slot_clause.span,
                     );
@@ -15049,10 +15094,26 @@ impl Checker {
             if outer_types.iter().any(|ty| Self::subst_full(ty, &clause_rigids, &HashMap::new(), &HashMap::new()) != *ty) {
                 return Err(Error::at(slot_clause.span, "operation-local type parameter escapes its handler clause"));
             }
+            let perf_resolved = self.uni.resolve_row(&performed);
+            let clause_may_skip = perf_resolved
+                .labels
+                .iter()
+                .any(|l| self.label_may_abort(l) || self.label_is_multishot(l));
             clause_eff = self
                 .uni
                 .union_rows(&clause_eff, &performed)
                 .map_err(|m| Error::plain(m))?;
+            // Track exact-once resumption and continuation escape for A3/A4.
+            let escapes = k.is_some_and(|kl| ecore_local_escapes(&body, kl));
+            if escapes {
+                k_escapes = true;
+            }
+            let k_count = k
+                .and_then(|kl| self.uses.get(&kl).map(|n| n.consumptions()))
+                .unwrap_or(Count::ZERO);
+            if k.is_none() || escapes || clause_may_skip || k_count.min < 1 || k_count.max > 1 {
+                all_exact_once = false;
+            }
             // Classify this clause for Koka-style evidence passing.
             let ev_body = if slot >= 64 {
                 all_evidence = false;
@@ -15066,7 +15127,7 @@ impl Checker {
                         } else {
                             None
                         };
-                        abort_slots.push((
+                        dispatch_slots.push((
                             slot,
                             op_arg_tys.iter().map(|t| self.uni.zonk(t)).collect(),
                             tup,
@@ -15080,7 +15141,7 @@ impl Checker {
                         } else {
                             None
                         };
-                        abort_slots.push((
+                        dispatch_slots.push((
                             slot,
                             op_arg_tys.iter().map(|t| self.uni.zonk(t)).collect(),
                             tup,
@@ -15091,7 +15152,17 @@ impl Checker {
                         strip_tail_resumption(&body, kl)
                     }
                     Some(_) => {
-                        all_evidence = false;
+                        capture_mask |= 1u64 << slot;
+                        let tup = if op_arg_tys.len() > 1 {
+                            Some(self.tuple_ctor(op_arg_tys.len(), slot_clause.span)?)
+                        } else {
+                            None
+                        };
+                        dispatch_slots.push((
+                            slot,
+                            op_arg_tys.iter().map(|t| self.uni.zonk(t)).collect(),
+                            tup,
+                        ));
                         body.clone()
                     }
                 }
@@ -15113,7 +15184,15 @@ impl Checker {
         let core = app_spine(ECore::Ctor(gid.clone(), clause_tys.clone()), closures);
         let ev_handler = if all_evidence {
             let ev_core = app_spine(ECore::Ctor(gid, clause_tys), ev_closures);
-            Some((ev_core, abort_mask, abort_slots))
+            Some(EvHandlerInfo {
+                ev_core,
+                abort_mask,
+                capture_mask,
+                dispatch_slots,
+                all_exact_once,
+                any_multishot,
+                k_escapes,
+            })
         } else {
             None
         };
@@ -15169,21 +15248,45 @@ impl Checker {
                 .unify(&output, &kv.ty)
                 .map_err(|m| Error::at(span, m))?;
         }
-        // Evidence-passing path: inline tail-resumptive and/or abortive handler
-        // outside any enclosing non-tail LocalCps extent.
-        if let Some((ev_hcore, abort_mask, abort_slots)) = ev_handler {
+        // Evidence-passing path: all inline handlers (< 64 ops), including
+        // tail-resumptive, abortive, non-tail-resumptive, and multi-shot,
+        // outside any enclosing LocalCps extent.
+        if let Some(ev_info) = ev_handler {
             if self.extents.is_empty() {
-                if abort_mask != 0 {
+                let EvHandlerInfo {
+                    ev_core: ev_hcore,
+                    abort_mask,
+                    capture_mask,
+                    dispatch_slots,
+                    all_exact_once,
+                    any_multishot,
+                    k_escapes,
+                } = ev_info;
+                if !all_exact_once {
                     self.check_no_live_linear_across_abort(env, span)?;
+                }
+                if any_multishot {
+                    self.check_multishot_safety(env, span)?;
+                }
+                if abort_mask != 0 {
                     self.active_abort_labels.push(label.clone());
+                }
+                if all_exact_once {
+                    self.active_exact_labels.push(label.clone());
                 }
                 let saved = self.enter_perf();
                 let body_res = self.check(env, handled, &input);
+                if all_exact_once {
+                    self.active_exact_labels.pop();
+                }
                 if abort_mask != 0 {
                     self.active_abort_labels.pop();
                 }
                 let body_core = body_res?;
                 let pe = self.exit_perf(saved);
+                if k_escapes {
+                    self.check_escaping_k_regions(env, &body_core, &output, span)?;
+                }
                 // Discharge the handled label from the performed row while
                 // propagating every other effect and open row tail honestly.
                 let resolved = self.uni.resolve_row(&pe);
@@ -15217,14 +15320,15 @@ impl Checker {
                 self.perform(&remaining)?;
                 self.perform(&clause_eff)?;
                 let zonked_label = self.zonk_label(&label);
-                let zonked_slots: Vec<(usize, Vec<Ty>, Option<GlobalId>)> = abort_slots
+                let zonked_slots: Vec<(usize, Vec<Ty>, Option<GlobalId>)> = dispatch_slots
                     .into_iter()
                     .map(|(s, tys, tup)| (s, tys.iter().map(|t| self.uni.zonk(t)).collect(), tup))
                     .collect();
                 let ev_node = ECore::HandleEvidence {
                     label: zonked_label,
                     abort_mask,
-                    abort_slots: zonked_slots,
+                    capture_mask,
+                    dispatch_slots: zonked_slots,
                     handler: Box::new(ev_hcore),
                     body: Box::new(body_core),
                     body_ty: self.uni.zonk(&input),
@@ -15367,6 +15471,12 @@ impl Checker {
         !doms.iter().any(|d| ty_mentions_param(d, ret_p.as_str()))
     }
 
+    fn label_is_multishot(&self, label: &EffLabel) -> bool {
+        self.effects
+            .get(label.head.as_str())
+            .is_some_and(|info| info.op_multishot.iter().any(|&m| m))
+    }
+
     fn label_may_abort(&self, label: &EffLabel) -> bool {
         if label.head.as_str() == "Effect.Throw.Throw" {
             return true;
@@ -15374,10 +15484,13 @@ impl Checker {
         if self.active_abort_labels.iter().any(|l| l.head == label.head) {
             return true;
         }
-        if let Some(info) = self.effects.get(label.head.as_str()) {
-            if info.ops.iter().any(|(_, scheme)| Self::is_uninhabited_op_scheme(scheme)) {
-                return true;
-            }
+        if self.active_exact_labels.iter().any(|l| l.head == label.head) {
+            return false;
+        }
+        // Any user algebraic effect not handled by an enclosing statically
+        // exact-once inline handler may abort or capture its continuation.
+        if self.effects.contains_key(label.head.as_str()) {
+            return true;
         }
         false
     }
@@ -15410,8 +15523,119 @@ impl Checker {
                 return Err(Error::at(
                     span,
                     format!(
-                        "multiplicity %1: {ob_name} must be used exactly once on every path, and cannot stay live across an aborting effect"
+                        "multiplicity %1: {ob_name} must be used exactly once on every path, and cannot stay live across an aborting or cross-call effect"
                     ),
+                ));
+            }
+        }
+        Ok(())
+    }
+
+    fn check_multishot_safety(&mut self, env: &Env, span: ast::Span) -> Result<()> {
+        if !self.scope_frames.is_empty() {
+            return Err(Error::at(
+                span,
+                "a #[multishot] effect cannot cross a `withScope` structured concurrency boundary",
+            ));
+        }
+        if !self.active_regions.is_empty() || self.memo_depth > 0 {
+            return Err(Error::at(
+                span,
+                "a #[multishot] effect cannot cross a memo group (`~`) or active region boundary",
+            ));
+        }
+        let locals: Vec<(String, LocalId, Ty)> = env
+            .locals
+            .iter()
+            .map(|(n, l, sc)| (n.clone(), *l, self.uni.zonk(&sc.ty)))
+            .collect();
+        for (name, l, ty) in locals {
+            let Some(ob) = self.obligations.get(&l) else {
+                continue;
+            };
+            if ob.lam != self.lam_depth {
+                continue;
+            }
+            let ob_name = ob.name.clone();
+            match self.effective_mult(l) {
+                Some(Mult::One) if !self.is_local_consumed_so_far(l) => {
+                    return Err(Error::at(
+                        span,
+                        format!(
+                            "multiplicity %1: {ob_name} must be used exactly once on every path, and cannot stay live across a #[multishot] effect"
+                        ),
+                    ));
+                }
+                Some(Mult::Aff) if !self.is_local_consumed_so_far(l) => {
+                    return Err(Error::at(
+                        span,
+                        format!(
+                            "multiplicity %aff: {ob_name} must be used at most once, and cannot stay live across a #[multishot] effect"
+                        ),
+                    ));
+                }
+                _ => {}
+            }
+            let mut borrows = Vec::new();
+            borrow_regions(&ty, &mut borrows);
+            if borrows.iter().any(|(_, is_mut)| *is_mut) {
+                return Err(Error::at(
+                    span,
+                    format!("an exclusive `Mut` borrow ({name}) cannot stay live across a #[multishot] effect"),
+                ));
+            }
+        }
+        Ok(())
+    }
+
+    fn check_escaping_k_regions(
+        &mut self,
+        env: &Env,
+        body_core: &ECore,
+        output: &Ty,
+        span: ast::Span,
+    ) -> Result<()> {
+        if !self.scope_frames.is_empty() {
+            return Err(Error::at(
+                span,
+                "region escape: a handler that lets its continuation escape cannot run inside `withScope`",
+            ));
+        }
+        let out_zonked = self.uni.zonk(output);
+        let mut out_regions = Vec::new();
+        all_regions(&out_zonked, &mut out_regions);
+        if let Some(r) = out_regions.iter().find(|r| {
+            self.active_regions
+                .iter()
+                .any(|ar| self.uni.resolve_region(ar.as_str()) == self.uni.resolve_region(r.as_str()))
+        }) {
+            return Err(Error::at(
+                span,
+                format!("region escape: continuation escapes active region `{r}` in handler result {out_zonked}"),
+            ));
+        }
+        let locals: Vec<(String, LocalId, Ty)> = env
+            .locals
+            .iter()
+            .map(|(n, l, sc)| (n.clone(), *l, self.uni.zonk(&sc.ty)))
+            .collect();
+        for (name, l, ty) in locals {
+            if !ecore_mentions_local(body_core, l) {
+                continue;
+            }
+            self.reject_live_region_capture(&ty, &name, span)?;
+            if let Some(r) = self.open_scope_region(&ty) {
+                return Err(Error::at(
+                    span,
+                    format!("region escape: {name} from scope region `{r}` cannot be captured by an escaping continuation"),
+                ));
+            }
+            let mut borrows = Vec::new();
+            borrow_regions(&ty, &mut borrows);
+            if let Some((r, _)) = borrows.into_iter().next() {
+                return Err(Error::at(
+                    span,
+                    format!("region escape: borrowed value {name} (region `{r}`) cannot be captured by an escaping continuation"),
                 ));
             }
         }
@@ -17360,6 +17584,84 @@ fn ecore_mentions_local(e: &ECore, target: LocalId) -> bool {
         }
         ECore::HandleEvidence { handler, body, .. } => {
             ecore_mentions_local(handler, target) || ecore_mentions_local(body, target)
+        }
+        ECore::Int(_)
+        | ECore::Wide(_)
+        | ECore::ConstBig { .. }
+        | ECore::ConstBytes(_)
+        | ECore::ConstString { .. }
+        | ECore::ConstSym(_)
+        | ECore::Lit(_)
+        | ECore::Bool(_)
+        | ECore::Unit
+        | ECore::Global(..)
+        | ECore::Ctor(..)
+        | ECore::Prim(_)
+        | ECore::Foreign(_)
+        | ECore::LazyAlloc
+        | ECore::BoxAlloc
+        | ECore::Fault
+        | ECore::Hole(_)
+        | ECore::QuoteHole(_)
+        | ECore::IdxPending(_)
+        | ECore::SyntaxLit(..)
+        | ECore::StrLit(_) => false,
+    }
+}
+
+/// Returns `true` iff `k` appears in `e` in any position other than as the
+/// direct callee of a 1-argument application `k arg`.
+fn ecore_local_escapes(e: &ECore, k: LocalId) -> bool {
+    match e {
+        ECore::Var(l) => *l == k,
+        ECore::App(f, args) => {
+            if matches!(&**f, ECore::Var(l) if *l == k) && args.len() == 1 {
+                ecore_mentions_local(&args[0], k)
+            } else {
+                ecore_local_escapes(f, k) || args.iter().any(|a| ecore_local_escapes(a, k))
+            }
+        }
+        ECore::Lam { params, body } => !params.contains(&k) && ecore_mentions_local(body, k),
+        ECore::Let(l, v, body) => {
+            ecore_local_escapes(v, k) || (*l != k && ecore_local_escapes(body, k))
+        }
+        ECore::If(c, t, f) => {
+            ecore_local_escapes(c, k)
+                || ecore_local_escapes(&t.body, k)
+                || ecore_local_escapes(&f.body, k)
+        }
+        ECore::Case { scrut, alts } => {
+            ecore_local_escapes(scrut, k)
+                || alts.iter().any(|a| {
+                    let shadowed = match &a.pat {
+                        CPat::Var(l, _) => *l == k,
+                        CPat::Con { fields, .. } => fields.contains(&k),
+                        CPat::Wild => false,
+                    };
+                    !shadowed && ecore_local_escapes(&a.body, k)
+                })
+        }
+        ECore::HandleEvidence { handler, body, .. } => {
+            ecore_local_escapes(handler, k) || ecore_local_escapes(body, k)
+        }
+        ECore::Perform { args, .. } => args.iter().any(|a| ecore_local_escapes(a, k)),
+        ECore::InstDict(_, args, _, _)
+        | ECore::MkClos { env: args, .. }
+        | ECore::DeclsQuote { holes: args, .. } => args.iter().any(|a| ecore_mentions_local(a, k)),
+        ECore::DictProj(x, ..)
+        | ECore::Proj(x, ..)
+        | ECore::EffCheck(x, _)
+        | ECore::Demand(x, _)
+        | ECore::BoxGet(x, _)
+        | ECore::BoxClear(x, _)
+        | ECore::LitFold { body: x, .. }
+        | ECore::WithRepr { body: x, .. } => ecore_local_escapes(x, k),
+        ECore::PolyIntro { body: x, .. } => ecore_mentions_local(x, k),
+        ECore::LazyInit(l, x) | ECore::BoxInit(l, x, _) | ECore::RefSet(l, x, _) => {
+            *l == k || ecore_mentions_local(x, k)
+        }
+        ECore::Quote { holes, body, .. } => {
+            holes.iter().any(|h| ecore_mentions_local(h, k)) || ecore_mentions_local(body, k)
         }
         ECore::Int(_)
         | ECore::Wide(_)

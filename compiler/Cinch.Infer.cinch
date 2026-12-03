@@ -4855,7 +4855,7 @@ module Cinch.Infer where
                   other -> (env, add-error sp "imported byte observation disagrees with its checked value scheme" checked))
               None -> (env, add-error sp "imported byte observation requires its monomorphic pure unary scheme" checked))
           else if category == "constructor" then add-binding sp name sc "constructor" env checked
-          else if category == "value" && context-imported-operation name (context-aliases kinds) then add-binding sp name sc "operation" env checked
+          else if category == "value" && (context-imported-operation name (context-aliases kinds) || name == interface-global "Effect.Throw.throw" || name == "Effect.Throw.throw") then add-binding sp name sc "operation" env checked
           else register-total-value sp name sc kinds env checked
     else (env, add-error sp (unsupported-import category name) st)
   imported-effect-has-op :: String -> String -> Json -> Bool
@@ -5285,12 +5285,22 @@ module Cinch.Infer where
     (qs, prepared) -> case make-scheme False classes kinds qs head-type prepared of
       (sc, checked) -> if checked-class-type classes (scheme-body sc) && contract-scheme-closed sc then (sc, checked)
         else (sc, add-error sp "source instance needs a closed saturated signature target" checked)
+  unwrap-multishot-op :: TypeExpr -> TypeExpr
+  unwrap-multishot-op ty = case ty of
+    TMultishotOp s inner -> inner
+    other -> ty
+  is-multishot-op :: TypeExpr -> Bool
+  is-multishot-op ty = case ty of
+    TMultishotOp s inner -> True
+    other -> False
   register-operations :: List (String, Kind) -> TypeContext -> List TypeParam -> List (String, TypeExpr) -> List CheckedBinding -> Store -> (List CheckedBinding, Store)
   register-operations classes kinds ps ops env st = case ops of
     [] -> (env, st)
-    (name, ty) : rest -> case make-scheme False classes kinds [] (operation-syntax (type-expr-span ty) ps ty) st of
-      (sc, ss) -> case add-binding (type-expr-span ty) name sc "operation" env ss of
-        (more, checked) -> register-operations classes kinds ps rest more checked
+    (name, raw-ty) : rest ->
+      let ty = unwrap-multishot-op raw-ty in
+      case make-scheme False classes kinds [] (operation-syntax (type-expr-span ty) ps ty) st of
+        (sc, ss) -> case add-binding (type-expr-span ty) name sc "operation" env ss of
+          (more, checked) -> register-operations classes kinds ps rest more checked
   -- `all` is the reference graph of the module's whole declaration list: a
   -- declaration's group is a property of the module, so it cannot be read
   -- from the tail being walked.
@@ -12112,7 +12122,7 @@ module Cinch.Infer where
     [] -> ([], st)
     (name, syntax) : rest -> case lookup-binding name env of
       Some binding -> case checked-operations (next + 1) rest env st of
-        (more, checked) -> ((CoreOperation (type-expr-span syntax) name next (checked-scheme binding)) : more, checked)
+        (more, checked) -> ((CoreOperation (type-expr-span syntax) name next (checked-scheme binding) (is-multishot-op syntax)) : more, checked)
       None -> checked-operations (next + 1) rest env (add-error (type-expr-span syntax) "effect operation has no checked binding" st)
   take-quants :: Nat -> List Quant -> List Quant
   take-quants n qs = if n == 0 then [] else case qs of
@@ -12139,7 +12149,7 @@ module Cinch.Infer where
     let aligned-params = replace-quant-prefix expected ps in
     let aligned-reqs = map-requirements (substitute-bound pairs) (scheme-requirements sc) in
     let aligned-body = substitute-bound pairs (scheme-body sc) in
-    CoreOperation (op.s) (op.operation-name) (op.operation-slot) (qualified aligned-params aligned-reqs aligned-body)
+    CoreOperation (op.s) (op.operation-name) (op.operation-slot) (qualified aligned-params aligned-reqs aligned-body) (op.operation-multishot)
   align-imported-operations :: List Quant -> List CoreOperation -> List CoreOperation
   align-imported-operations expected ops = case ops of
     [] -> []
@@ -12153,7 +12163,7 @@ module Cinch.Infer where
     JArr (JStr op) rest ->
       let full = interface-global (owner <> "." <> op) in
       (case lookup-binding full env of
-        Some binding -> (CoreOperation sp full next (checked-scheme binding)) : (imported-effect-operations sp owner (next + 1) rest env)
+        Some binding -> (CoreOperation sp full next (checked-scheme binding) False) : (imported-effect-operations sp owner (next + 1) rest env)
         None -> imported-effect-operations sp owner (next + 1) rest env)
     other -> []
   checked-effects :: TypeContext -> List CheckedBinding -> List Decl -> Store -> (List CoreEffect, Store)

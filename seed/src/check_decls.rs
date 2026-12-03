@@ -6273,7 +6273,9 @@ impl Checker {
                         }
                     };
                     let mut ops: Vec<(String, Scheme)> = Vec::new();
-                    for (mname, mty) in &eff.ops {
+                    let mut op_multishot: Vec<bool> = Vec::with_capacity(eff.ops.len());
+                    for (op_idx, (mname, mty)) in eff.ops.iter().enumerate() {
+                        let is_multishot = eff.op_multishot.get(op_idx).copied().unwrap_or(false);
                         let mut extra: Vec<String> = Vec::new();
                         let mut rest = mty;
                         loop {
@@ -6365,11 +6367,13 @@ impl Checker {
                             kind: ValueKind::EffectOp {
                                 head: head.clone(),
                                 slot,
+                                multishot: is_multishot,
                             },
                         };
                         self.add_value(info, mname.span)?;
                         self.effect_ops.insert((module.clone(), mname.text.clone()), ());
                         ops.push((mname.text.clone(), scheme));
+                        op_multishot.push(is_multishot);
                     }
                     let ops_for_iface = ops.clone();
                     self.effects.insert(
@@ -6379,6 +6383,7 @@ impl Checker {
                             region_param,
                             type_param,
                             ops,
+                            op_multishot,
                         },
                     );
                     let inherited: Vec<ast::TypeBinder> = eff.params.iter().map(|p| ast::TypeBinder {
@@ -9807,7 +9812,9 @@ impl Checker {
                     } else {
                         let mut unit_cx = LowerCx::new(self, &unit_tparams, &own);
                         let inf = if result.is_none() { unit_cx.expr_class(&h.body) } else { None };
-                        (finalize_fn(h.id, h.params, h.body, None, None, crate::core::FnHints::default(), crate::core::FnMeta::default(), &mut unit_cx)?, inf)
+                        let f = finalize_fn(h.id, h.params, h.body, None, None, crate::core::FnHints::default(), crate::core::FnMeta::default(), &mut unit_cx)?;
+                        done.extend(unit_cx.extra_fns.borrow_mut().drain(..));
+                        (f, inf)
                     };
                     if result.is_some() {
                         unit.repr.result = result;
@@ -9816,6 +9823,7 @@ impl Checker {
                     }
                     done.push(unit);
                 }
+                done.extend(cx.extra_fns.borrow_mut().drain(..));
             }
             self.fns.extend(done);
             self.instance_defs.extend(polys);
@@ -9906,11 +9914,14 @@ impl Checker {
                                 finalize_fn(h.id, h.params, h.body, None, None, crate::core::FnHints::default(), crate::core::FnMeta::default(), &mut cx)?
                             } else {
                                 let mut unit_cx = LowerCx::new(self, &unit_tparams, &own);
-                                finalize_fn(h.id, h.params, h.body, None, None, crate::core::FnHints::default(), crate::core::FnMeta::default(), &mut unit_cx)?
+                                let f = finalize_fn(h.id, h.params, h.body, None, None, crate::core::FnHints::default(), crate::core::FnMeta::default(), &mut unit_cx)?;
+                                done.extend(unit_cx.extra_fns.borrow_mut().drain(..));
+                                f
                             };
                             if result.is_some() { unit.repr.result = result; }
                             done.push(unit);
                         }
+                        done.extend(cx.extra_fns.borrow_mut().drain(..));
                     }
                     self.local_tys = saved_local_tys;
                     self.fns.extend(done);
@@ -13318,6 +13329,7 @@ impl Checker {
             cx.unit = Some(rule_unit.clone());
             let lowered = (lower(&m, &cx), lower(&rp, &cx), req_ec.as_ref().map(|req| lower(req, &cx)));
             cx.finish()?;
+            done.extend(cx.extra_fns.borrow_mut().drain(..));
             lowered
         };
         self.fns.extend(done);
@@ -27477,6 +27489,7 @@ impl Checker {
             }
             // A data import is a closed constant: no type parameters.
             let own = HashSet::new();
+            let mut lcx = LowerCx::new(self, &[], &own);
             let def = finalize_fn(
                 bound,
                 Vec::new(),
@@ -27485,9 +27498,12 @@ impl Checker {
                 None,
                 crate::core::FnHints::default(),
                 crate::core::FnMeta::default(),
-                &mut LowerCx::new(self, &[], &own),
+                &mut lcx,
             )?;
+            let extra: Vec<_> = lcx.extra_fns.borrow_mut().drain(..).collect();
+            drop(lcx);
             self.fns.push(def);
+            self.fns.extend(extra);
             self.data_imports.push(DataImport {
                 module: module.to_string(),
                 name,
@@ -33084,6 +33100,7 @@ impl Checker {
                     &mut lcx,
                 )?);
             }
+            done.extend(lcx.extra_fns.borrow_mut().drain(..));
         }
         self.fns.extend(done);
         let mut cx = StageCx::new(scx);

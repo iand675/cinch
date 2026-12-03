@@ -2883,13 +2883,52 @@ module Cinch.Parse where
         case parse-ctor-name rest of
           POk name rest1 -> case parse-params rest1 src [] of
             POk params rest2 -> case expect-word-t rest2 "where" of
-              POk _ rest3 -> case parse-fields rest3 src of
+              POk _ rest3 -> case parse-effect-fields rest3 src of
                 POk fields rest4 -> POk (DEffect (sp-of t) name params fields) rest4
                 PBad -> PBad
               PBad -> PBad
             PBad -> PBad
           PBad -> PBad
       else PBad
+    [] -> PBad
+
+  parse-effect-fields :: List LToken -> Bytes -> Ps (List (String, TypeExpr))
+  parse-effect-fields toks src = case toks of
+    t : rest ->
+      if is-punct-t (lt-token t) "{" then effect-fields-loop rest src []
+      else PBad
+    [] -> PBad
+
+  effect-fields-loop :: List LToken -> Bytes -> List (String, TypeExpr) -> Ps (List (String, TypeExpr))
+  effect-fields-loop toks src acc = case toks of
+    t : rest -> case lt-token t of
+      TPunct p ->
+        if p == ";" then effect-fields-loop rest src acc
+        else if p == "}" then POk (reverse acc) rest
+        else effect-field-step toks src acc
+      TEOF -> POk (reverse acc) toks
+      _ -> effect-field-step toks src acc
+    [] -> POk (reverse acc) []
+
+  effect-field-step :: List LToken -> Bytes -> List (String, TypeExpr) -> Ps (List (String, TypeExpr))
+  effect-field-step toks src acc = case parse-effect-field toks src of
+    POk f rest -> effect-fields-loop rest src (f : acc)
+    PBad -> case take-bal toks 0 [] of
+      consumed ->
+        let sp = run-span toks consumed in
+        effect-fields-loop (drop-toks toks (list-length consumed)) src (("", TUnmodeled sp (slice-src src sp)) : acc)
+
+  parse-effect-field :: List LToken -> Bytes -> Ps (String, TypeExpr)
+  parse-effect-field toks src = case toks of
+    first : rest -> (case lt-token first of
+      TAttr text -> let attr = string-strip text in
+        if attr == "multishot" then
+          (case parse-effect-field (field-attribute-tail rest) src of
+            POk (name, TMultishotOp at ty) tail -> POk (name, TUnmodeled (sp-of first) "duplicate #[multishot] attribute on effect operation") tail
+            POk (name, ty) tail -> POk (name, TMultishotOp (sp-of first) ty) tail
+            PBad -> PBad)
+        else PBad
+      other -> parse-field toks src)
     [] -> PBad
 
   -- A `{ name :: Type ; ... }` block, as a list of pairs; an item the
