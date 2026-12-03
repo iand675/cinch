@@ -121,6 +121,9 @@ const MAX_POLY_TERMS: usize = 24;
 const MAX_POLY_RULES: usize = 32;
 const MAX_MONO_RULES: usize = 16;
 const MAX_POLY_REDUCE_STEPS: usize = 16;
+const MAX_SPOLY_PAIRS: usize = 12;
+const MAX_SPOLY_DEG: usize = 4;
+const MAX_POLY_WORKLIST: usize = 48;
 const MAX_MONO_LEMMAS: usize = 64;
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
@@ -139,6 +142,7 @@ enum Just {
     Linear(Vec<HypId>),
     Congr(NodeId, NodeId),
     Eval(Vec<(NodeId, NodeId)>),
+    Poly(Vec<(NodeId, NodeId)>, Vec<HypId>),
 }
 
 #[derive(Clone, Debug)]
@@ -231,17 +235,46 @@ fn mul_gmono(a: &GMono, b: &GMono) -> GMono {
     }
 }
 
+fn merge_opt_hyps(dst: &mut Option<Box<Vec<HypId>>>, src: &Option<Box<Vec<HypId>>>) {
+    if let Some(src_vec) = src {
+        push_opt_hyps_slice(dst, src_vec);
+    }
+}
+
+fn push_opt_hyps_slice(dst: &mut Option<Box<Vec<HypId>>>, src: &[HypId]) {
+    if src.is_empty() {
+        return;
+    }
+    match dst {
+        Some(v) => merge_hyps(v, src),
+        None => {
+            let mut v = Vec::with_capacity(src.len());
+            merge_hyps(&mut v, src);
+            if !v.is_empty() {
+                *dst = Some(Box::new(v));
+            }
+        }
+    }
+}
+
 #[derive(Clone, Debug)]
 struct GPoly {
     constant: i128,
     terms: Vec<(GMono, i128)>,
     witness: Vec<(NodeId, NodeId)>,
+    extra_hyps: Option<Box<Vec<HypId>>>,
     var_mask: u64,
 }
 
 impl GPoly {
     fn from_const(c: i128, witness: Vec<(NodeId, NodeId)>) -> Self {
-        Self { constant: c, terms: Vec::new(), witness, var_mask: 0 }
+        Self {
+            constant: c,
+            terms: Vec::new(),
+            witness,
+            extra_hyps: None,
+            var_mask: 0,
+        }
     }
 
     fn from_var(v: NodeId, witness: Vec<(NodeId, NodeId)>) -> Self {
@@ -249,6 +282,7 @@ impl GPoly {
             constant: 0,
             terms: vec![(GMono::single(v), 1)],
             witness,
+            extra_hyps: None,
             var_mask: var_bit64(v),
         }
     }
@@ -294,19 +328,78 @@ impl GPoly {
 
     fn add_signed(&self, other: &Self, sign: i128) -> Option<Self> {
         let other_const = other.constant.checked_mul(sign)?;
-        let mut out = Self {
-            constant: self.constant.checked_add(other_const)?,
-            terms: self.terms.clone(),
-            witness: merge_witnesses(&self.witness, &other.witness),
-            var_mask: self.var_mask,
-        };
-        for (m, c) in &other.terms {
-            out.add_term(m.clone(), c.checked_mul(sign)?)?;
+        let constant = self.constant.checked_add(other_const)?;
+        let witness = merge_witnesses(&self.witness, &other.witness);
+        let mut extra = self.extra_hyps.clone();
+        merge_opt_hyps(&mut extra, &other.extra_hyps);
+        let a = &self.terms;
+        let b = &other.terms;
+        if b.is_empty() {
+            return Some(Self {
+                constant,
+                terms: a.clone(),
+                witness,
+                extra_hyps: extra,
+                var_mask: self.var_mask,
+            });
         }
-        if out.terms.len() > MAX_POLY_TERMS {
+        if a.is_empty() && sign == 1 {
+            return Some(Self {
+                constant,
+                terms: b.clone(),
+                witness,
+                extra_hyps: extra,
+                var_mask: other.var_mask,
+            });
+        }
+        let mut terms = Vec::with_capacity(a.len() + b.len());
+        let mut var_mask = 0u64;
+        let mut i = 0;
+        let mut j = 0;
+        while i < a.len() && j < b.len() {
+            match cmp_gmono(a[i].0.as_slice(), b[j].0.as_slice()) {
+                std::cmp::Ordering::Less => {
+                    var_mask |= mono_var_mask(&a[i].0);
+                    terms.push(a[i].clone());
+                    i += 1;
+                }
+                std::cmp::Ordering::Greater => {
+                    let c2 = b[j].1.checked_mul(sign)?;
+                    if c2 != 0 {
+                        var_mask |= mono_var_mask(&b[j].0);
+                        terms.push((b[j].0.clone(), c2));
+                    }
+                    j += 1;
+                }
+                std::cmp::Ordering::Equal => {
+                    let c2 = b[j].1.checked_mul(sign)?;
+                    let sum = a[i].1.checked_add(c2)?;
+                    if sum != 0 {
+                        var_mask |= mono_var_mask(&a[i].0);
+                        terms.push((a[i].0.clone(), sum));
+                    }
+                    i += 1;
+                    j += 1;
+                }
+            }
+        }
+        while i < a.len() {
+            var_mask |= mono_var_mask(&a[i].0);
+            terms.push(a[i].clone());
+            i += 1;
+        }
+        while j < b.len() {
+            let c2 = b[j].1.checked_mul(sign)?;
+            if c2 != 0 {
+                var_mask |= mono_var_mask(&b[j].0);
+                terms.push((b[j].0.clone(), c2));
+            }
+            j += 1;
+        }
+        if terms.len() > MAX_POLY_TERMS {
             return None;
         }
-        Some(out)
+        Some(Self { constant, terms, witness, extra_hyps: extra, var_mask })
     }
 
     fn add(&self, other: &Self) -> Option<Self> {
@@ -315,14 +408,22 @@ impl GPoly {
 
     fn scale(&self, factor: i128) -> Option<Self> {
         if factor == 0 {
-            return Some(Self::from_const(0, self.witness.clone()));
+            let mut z = Self::from_const(0, self.witness.clone());
+            z.extra_hyps = self.extra_hyps.clone();
+            return Some(z);
         }
         let constant = self.constant.checked_mul(factor)?;
         let mut terms = Vec::with_capacity(self.terms.len());
         for (m, c) in &self.terms {
             terms.push((m.clone(), c.checked_mul(factor)?));
         }
-        Some(Self { constant, terms, witness: self.witness.clone(), var_mask: self.var_mask })
+        Some(Self {
+            constant,
+            terms,
+            witness: self.witness.clone(),
+            extra_hyps: self.extra_hyps.clone(),
+            var_mask: self.var_mask,
+        })
     }
 
     fn sub(&self, other: &Self) -> Option<Self> {
@@ -337,6 +438,8 @@ impl GPoly {
             self.constant.checked_mul(other.constant)?,
             merge_witnesses(&self.witness, &other.witness),
         );
+        out.extra_hyps = self.extra_hyps.clone();
+        merge_opt_hyps(&mut out.extra_hyps, &other.extra_hyps);
         if self.constant != 0 {
             for (m, c) in &other.terms {
                 out.add_term(m.clone(), self.constant.checked_mul(*c)?)?;
@@ -370,6 +473,8 @@ impl GPoly {
             self.constant,
             merge_witnesses(&self.witness, &rhs.witness),
         );
+        out.extra_hyps = self.extra_hyps.clone();
+        merge_opt_hyps(&mut out.extra_hyps, &rhs.extra_hyps);
         for (m, c) in &self.terms {
             let ms = m.as_slice();
             let count = ms.iter().filter(|&&v| v == var).count();
@@ -398,7 +503,13 @@ impl GPoly {
                 Self::from_const(*c, Vec::new())
             } else {
                 let mask = mono_var_mask(&rem_mono);
-                Self { constant: 0, terms: vec![(rem_mono, *c)], witness: Vec::new(), var_mask: mask }
+                Self {
+                    constant: 0,
+                    terms: vec![(rem_mono, *c)],
+                    witness: Vec::new(),
+                    extra_hyps: None,
+                    var_mask: mask,
+                }
             };
             for _ in 0..count {
                 factor = factor.mul(rhs)?;
@@ -468,6 +579,66 @@ fn mono_div(m: &GMono, d: &GMono) -> Option<GMono> {
     }
 }
 
+/// Sorted multiset GCD for bounded Buchberger S-polynomial critical pairs.
+fn mono_gcd(a: &GMono, b: &GMono) -> GMono {
+    let sa = a.as_slice();
+    let sb = b.as_slice();
+    let mut out = Vec::with_capacity(sa.len().min(sb.len()));
+    let mut i = 0;
+    let mut j = 0;
+    while i < sa.len() && j < sb.len() {
+        if sa[i] == sb[j] {
+            out.push(sa[i]);
+            i += 1;
+            j += 1;
+        } else if sa[i] < sb[j] {
+            i += 1;
+        } else {
+            j += 1;
+        }
+    }
+    GMono::from_sorted_slice(&out)
+}
+
+fn shift_poly(p: &GPoly, q: &GMono) -> Option<GPoly> {
+    if q.as_slice().is_empty() {
+        return Some(p.clone());
+    }
+    let mut out = GPoly::from_const(0, p.witness.clone());
+    out.extra_hyps = p.extra_hyps.clone();
+    if p.constant != 0 {
+        out.add_term(q.clone(), p.constant)?;
+    }
+    for (m, c) in &p.terms {
+        out.add_term(mul_gmono(m, q), *c)?;
+    }
+    if out.terms.len() > MAX_POLY_TERMS {
+        return None;
+    }
+    Some(out)
+}
+
+fn strip_one_var(m: &GMono, var: NodeId) -> Option<GMono> {
+    let ms = m.as_slice();
+    let pos = ms.iter().position(|&v| v == var)?;
+    if ms.len() <= 5 {
+        let mut buf = [0usize; 4];
+        let mut len = 0;
+        for (idx, &v) in ms.iter().enumerate() {
+            if idx != pos {
+                buf[len] = v;
+                len += 1;
+            }
+        }
+        Some(GMono::from_sorted_slice(&buf[..len]))
+    } else {
+        let mut v = Vec::with_capacity(ms.len() - 1);
+        v.extend_from_slice(&ms[..pos]);
+        v.extend_from_slice(&ms[pos + 1..]);
+        Some(GMono::Big(v))
+    }
+}
+
 fn reduce_poly_mono(p: &GPoly, mono_rules: &[(GMono, u64, GPoly)]) -> Option<GPoly> {
     if mono_rules.is_empty() {
         return Some(p.clone());
@@ -498,6 +669,7 @@ fn reduce_poly_mono(p: &GPoly, mono_rules: &[(GMono, u64, GPoly)]) -> Option<GPo
         let (_, coeff) = cur.terms.remove(idx);
         cur.recompute_var_mask();
         cur.witness = merge_witnesses(&cur.witness, &rhs.witness);
+        merge_opt_hyps(&mut cur.extra_hyps, &rhs.extra_hyps);
         if rhs.constant != 0 {
             cur.add_term(q.clone(), coeff.checked_mul(rhs.constant)?)?;
         }
@@ -876,6 +1048,14 @@ impl EGraph {
                     stack.push((a, b));
                 }
             }
+            Just::Poly(pairs, hyps) => {
+                for &h in hyps {
+                    push_hyp(out, h);
+                }
+                for &(a, b) in pairs {
+                    stack.push((a, b));
+                }
+            }
         }
     }
 
@@ -968,7 +1148,12 @@ impl EGraph {
         }
     }
 
-    fn propagate(&mut self, eval_app: &dyn Fn(&ITerm) -> Option<ITerm>) {
+    fn propagate(
+        &mut self,
+        eval_app: &dyn Fn(&ITerm) -> Option<ITerm>,
+        facts: &[Fact],
+        sorts: &Sorts,
+    ) {
         let mut poly_dirty = true;
         for round in 0..MAX_CC_ROUNDS {
             let mut changed = false;
@@ -1207,10 +1392,11 @@ impl EGraph {
             }
 
             // 4. E-class modulo bounded multivariate polynomials (ring congruence
-            //    + triangularized unit-variable substitution with proof-forest witnesses).
+            //    + triangularized unit-variable substitution + bounded Buchberger S-polys
+            //    and nonzero factor cancellation with exact proof-forest witnesses).
             if self.has_bin && (poly_dirty || poly_relevant_merge) {
                 poly_dirty = false;
-                if self.propagate_polynomials() {
+                if self.propagate_polynomials(facts, sorts) {
                     changed = true;
                 }
             } else {
@@ -1223,7 +1409,182 @@ impl EGraph {
         }
     }
 
-    fn propagate_polynomials(&mut self) -> bool {
+    fn collect_nonzero_nodes(&self, facts: &[Fact], sorts: &Sorts) -> (BitSet, Vec<(NodeId, Vec<HypId>)>) {
+        let mut bits = BitSet::new();
+        let mut deps: Vec<(NodeId, Vec<HypId>)> = Vec::new();
+        let mut record = |eg: &EGraph, t_id: NodeId, h_opt: Option<HypId>, extra_id: Option<(NodeId, NodeId)>| {
+            let root = eg.find(t_id);
+            if bits.insert(root) {
+                let mut d = Vec::new();
+                if let Some(h) = h_opt {
+                    push_hyp(&mut d, h);
+                }
+                eg.explain(t_id, root, &mut d);
+                if let Some((x, y)) = extra_id {
+                    eg.explain(x, y, &mut d);
+                }
+                deps.push((root, d));
+            }
+        };
+
+        for (id, node) in self.nodes.iter().enumerate() {
+            if let ENode::Const(c) = *node {
+                if c != 0 {
+                    record(self, id, None, None);
+                }
+            } else if let Some(IntSort::Bounded(lo, hi)) = sorts.term(&self.node_terms[id]) {
+                if lo >= 1 || hi <= -1 {
+                    record(self, id, None, None);
+                }
+            }
+        }
+
+        for f in facts {
+            let PTerm::Cmp(op, a, b) = &f.prop else { continue };
+            let (Some(ia), Some(ib)) = (self.lookup(a), self.lookup(b)) else { continue };
+            let ra = self.find(ia);
+            let rb = self.find(ib);
+            match op {
+                IdxCmp::Ne => {
+                    if let Some((0, nb)) = self.class_const(rb) {
+                        record(self, ia, Some(f.hyp), Some((ib, nb)));
+                    }
+                    if let Some((0, na)) = self.class_const(ra) {
+                        record(self, ib, Some(f.hyp), Some((ia, na)));
+                    }
+                }
+                IdxCmp::Gt => {
+                    if let Some((k, nb)) = self.class_const(rb) {
+                        if k >= 0 {
+                            record(self, ia, Some(f.hyp), Some((ib, nb)));
+                        }
+                    }
+                    if let Some((k, na)) = self.class_const(ra) {
+                        if k <= 0 {
+                            record(self, ib, Some(f.hyp), Some((ia, na)));
+                        }
+                    }
+                }
+                IdxCmp::Ge => {
+                    if let Some((k, nb)) = self.class_const(rb) {
+                        if k >= 1 {
+                            record(self, ia, Some(f.hyp), Some((ib, nb)));
+                        }
+                    }
+                    if let Some((k, na)) = self.class_const(ra) {
+                        if k <= -1 {
+                            record(self, ib, Some(f.hyp), Some((ia, na)));
+                        }
+                    }
+                }
+                IdxCmp::Lt => {
+                    if let Some((k, nb)) = self.class_const(rb) {
+                        if k <= 0 {
+                            record(self, ia, Some(f.hyp), Some((ib, nb)));
+                        }
+                    }
+                    if let Some((k, na)) = self.class_const(ra) {
+                        if k >= 0 {
+                            record(self, ib, Some(f.hyp), Some((ia, na)));
+                        }
+                    }
+                }
+                IdxCmp::Le => {
+                    if let Some((k, nb)) = self.class_const(rb) {
+                        if k <= -1 {
+                            record(self, ia, Some(f.hyp), Some((ib, nb)));
+                        }
+                    }
+                    if let Some((k, na)) = self.class_const(ra) {
+                        if k >= 1 {
+                            record(self, ib, Some(f.hyp), Some((ia, na)));
+                        }
+                    }
+                }
+                IdxCmp::Eq => {}
+            }
+        }
+        (bits, deps)
+    }
+
+    fn cancel_nonzero_factors(
+        &self,
+        diff: &mut GPoly,
+        facts: &[Fact],
+        sorts: &Sorts,
+        nz_cache: &mut Option<(BitSet, Vec<(NodeId, Vec<HypId>)>)>,
+    ) -> bool {
+        let mut stripped_any = false;
+        for _ in 0..4 {
+            if diff.constant != 0
+                || diff.terms.is_empty()
+                || (diff.terms.len() == 1 && diff.terms[0].0.as_slice().len() <= 1)
+            {
+                break;
+            }
+            let mut common_mask = !0u64;
+            for (m, _) in &diff.terms {
+                common_mask &= mono_var_mask(m);
+                if common_mask == 0 {
+                    break;
+                }
+            }
+            if common_mask == 0 {
+                break;
+            }
+            let (nz_bits, nz_deps) = nz_cache.get_or_insert_with(|| self.collect_nonzero_nodes(facts, sorts));
+            let first_slice = diff.terms[0].0.as_slice();
+            let mut chosen: Option<(NodeId, NodeId)> = None;
+            let mut prev_var = usize::MAX;
+            for &v in first_slice {
+                if v == prev_var {
+                    continue;
+                }
+                prev_var = v;
+                let rv = self.find(v);
+                if nz_bits.contains(rv) && diff.terms[1..].iter().all(|(m, _)| m.contains(v)) {
+                    chosen = Some((v, rv));
+                    break;
+                }
+            }
+            let Some((v, rv)) = chosen else {
+                break;
+            };
+            let mut new_const = diff.constant;
+            let mut new_terms: Vec<(GMono, i128)> = Vec::with_capacity(diff.terms.len());
+            let mut ok = true;
+            for (m, c) in &diff.terms {
+                if m.as_slice().len() == 1 {
+                    let Some(nc) = new_const.checked_add(*c) else {
+                        ok = false;
+                        break;
+                    };
+                    new_const = nc;
+                } else if let Some(qm) = strip_one_var(m, v) {
+                    new_terms.push((qm, *c));
+                } else {
+                    ok = false;
+                    break;
+                }
+            }
+            if !ok {
+                break;
+            }
+            let mut exp = Vec::new();
+            self.explain(v, rv, &mut exp);
+            push_opt_hyps_slice(&mut diff.extra_hyps, &exp);
+            if let Some((_, d)) = nz_deps.iter().find(|(r, _)| *r == rv) {
+                push_opt_hyps_slice(&mut diff.extra_hyps, d);
+            }
+            diff.constant = new_const;
+            diff.terms = new_terms;
+            diff.recompute_var_mask();
+            stripped_any = true;
+        }
+        stripped_any
+    }
+
+    fn propagate_polynomials(&mut self, facts: &[Fact], sorts: &Sorts) -> bool {
         let n = self.nodes.len();
         let mut raw: Vec<GPoly> = Vec::with_capacity(n);
         for id in 0..n {
@@ -1242,40 +1603,40 @@ impl EGraph {
             raw.push(poly);
         }
 
+        let mut nz_cache: Option<(BitSet, Vec<(NodeId, Vec<HypId>)>)> = None;
+
         // Extract an inter-reduced, acyclic system of unit-coefficient linear
-        // polynomial substitutions plus bounded deglex nonlinear rules.
+        // polynomial substitutions plus bounded deglex nonlinear rules and
+        // bounded Buchberger S-polynomials.
         let mut rules: Vec<(NodeId, GPoly)> = Vec::new();
         let mut mono_rules: Vec<(GMono, u64, GPoly)> = Vec::new();
         let mut pivot_bits = BitSet::new();
         let mut pivot_mask64: u64 = 0;
-        let mut contra: Option<(i128, Vec<(NodeId, NodeId)>)> = None;
-        for id in 0..n {
-            let rep = self.find(id);
-            if id == rep {
-                continue;
-            }
-            if rules.is_empty()
-                && mono_rules.is_empty()
-                && raw[id].constant == raw[rep].constant
-                && raw[id].terms == raw[rep].terms
+        let mut contra: Option<(i128, Vec<(NodeId, NodeId)>, Option<Box<Vec<HypId>>>)> = None;
+        let mut pending: Vec<GPoly> = Vec::new();
+
+        let process_poly_eq = |eg: &EGraph,
+                               mut diff: GPoly,
+                               rules: &mut Vec<(NodeId, GPoly)>,
+                               mono_rules: &mut Vec<(GMono, u64, GPoly)>,
+                               pivot_bits: &mut BitSet,
+                               pivot_mask64: &mut u64,
+                               contra: &mut Option<(i128, Vec<(NodeId, NodeId)>, Option<Box<Vec<HypId>>>)>,
+                               pending: &mut Vec<GPoly>,
+                               nz_cache: &mut Option<(BitSet, Vec<(NodeId, Vec<HypId>)>)>| {
+            if eg.cancel_nonzero_factors(&mut diff, facts, sorts, nz_cache)
+                && (!rules.is_empty() || !mono_rules.is_empty())
             {
-                continue;
+                let Some(re_red) = apply_poly_rules(&diff, rules, mono_rules) else {
+                    return;
+                };
+                diff = re_red;
             }
-            let Some(pu) = apply_poly_rules(&raw[id], &rules, &mono_rules) else {
-                continue;
-            };
-            let Some(pv) = apply_poly_rules(&raw[rep], &rules, &mono_rules) else {
-                continue;
-            };
-            let Some(mut diff) = pu.sub(&pv) else {
-                continue;
-            };
-            push_pair(&mut diff.witness, id, rep);
             if diff.terms.is_empty() {
                 if diff.constant != 0 && contra.is_none() {
-                    contra = Some((diff.constant, diff.witness));
+                    *contra = Some((diff.constant, diff.witness, diff.extra_hyps));
                 }
-                continue;
+                return;
             }
 
             // Content-GCD normalization and integer divisibility check.
@@ -1289,9 +1650,9 @@ impl EGraph {
             if g > 1 {
                 if diff.constant.unsigned_abs() % g != 0 {
                     if contra.is_none() {
-                        contra = Some((1, diff.witness));
+                        *contra = Some((1, diff.witness, diff.extra_hyps));
                     }
-                    continue;
+                    return;
                 }
                 if let Ok(gd) = i128::try_from(g) {
                     if let Some(nc) = diff.constant.checked_div(gd) {
@@ -1327,7 +1688,7 @@ impl EGraph {
                             (m_slice.len() == 1 && m_slice[0] == v) || !m_slice.contains(&v)
                         });
                         if linear_only {
-                            let key = (self.rep_rank(v), v);
+                            let key = (eg.rep_rank(v), v);
                             if best.is_none_or(|(br, bv, _)| key > (br, bv)) {
                                 best = Some((key.0, key.1, *coeff));
                             }
@@ -1335,15 +1696,17 @@ impl EGraph {
                     }
                 }
                 if let Some((_, pivot, coeff)) = best {
+                    let filtered: Vec<(GMono, i128)> = diff
+                        .terms
+                        .iter()
+                        .filter(|(m, _)| !(m.as_slice().len() == 1 && m.as_slice()[0] == pivot))
+                        .cloned()
+                        .collect();
                     let mut rest = GPoly {
                         constant: diff.constant,
-                        terms: diff
-                            .terms
-                            .iter()
-                            .filter(|(m, _)| !(m.as_slice().len() == 1 && m.as_slice()[0] == pivot))
-                            .cloned()
-                            .collect(),
+                        terms: filtered,
                         witness: diff.witness.clone(),
+                        extra_hyps: diff.extra_hyps.clone(),
                         var_mask: 0,
                     };
                     rest.recompute_var_mask();
@@ -1353,7 +1716,7 @@ impl EGraph {
                             // and cycle-free; abort this rule if any existing RHS would exceed caps.
                             let mut next_rules = Vec::with_capacity(rules.len() + 1);
                             let mut ok = true;
-                            for (k, k_rhs) in &rules {
+                            for (k, k_rhs) in rules.iter() {
                                 if let Some(updated) = k_rhs.subst_var(pivot, &rhs) {
                                     next_rules.push((*k, updated));
                                 } else {
@@ -1362,10 +1725,42 @@ impl EGraph {
                                 }
                             }
                             if ok {
+                                // Also re-queue any existing nonlinear rule whose LM or RHS
+                                // mentions `pivot` so the new linear rule eliminates it cleanly.
+                                let pmask = var_bit64(pivot);
+                                let mut kept_monos: Vec<(GMono, u64, GPoly)> =
+                                    Vec::with_capacity(mono_rules.len());
+                                for (lm, lm_mask, mrhs) in mono_rules.drain(..) {
+                                    let mentions_pivot = lm.contains(pivot)
+                                        || ((mrhs.var_mask & pmask) != 0
+                                            && (pivot < 63 || mrhs.terms.iter().any(|(m, _)| m.contains(pivot))));
+                                    if mentions_pivot && pending.len() < MAX_POLY_WORKLIST {
+                                        let lm_poly = GPoly {
+                                            constant: 0,
+                                            terms: vec![(lm.clone(), 1)],
+                                            witness: mrhs.witness.clone(),
+                                            extra_hyps: mrhs.extra_hyps.clone(),
+                                            var_mask: lm_mask,
+                                        };
+                                        let rhs_clean = GPoly {
+                                            constant: mrhs.constant,
+                                            terms: mrhs.terms.clone(),
+                                            witness: Vec::new(),
+                                            extra_hyps: None,
+                                            var_mask: mrhs.var_mask,
+                                        };
+                                        if let Some(requeued) = lm_poly.sub(&rhs_clean) {
+                                            pending.push(requeued);
+                                            continue;
+                                        }
+                                    }
+                                    kept_monos.push((lm, lm_mask, mrhs));
+                                }
+                                *mono_rules = kept_monos;
                                 pivot_bits.insert(pivot);
-                                pivot_mask64 |= var_bit64(pivot);
+                                *pivot_mask64 |= pmask;
                                 next_rules.push((pivot, rhs));
-                                rules = next_rules;
+                                *rules = next_rules;
                                 oriented_linear = true;
                             }
                         }
@@ -1393,14 +1788,158 @@ impl EGraph {
                     }
                 }
             }
+        };
+
+        let drain_pending = |eg: &EGraph,
+                             rules: &mut Vec<(NodeId, GPoly)>,
+                             mono_rules: &mut Vec<(GMono, u64, GPoly)>,
+                             pivot_bits: &mut BitSet,
+                             pivot_mask64: &mut u64,
+                             contra: &mut Option<(i128, Vec<(NodeId, NodeId)>, Option<Box<Vec<HypId>>>)>,
+                             pending: &mut Vec<GPoly>,
+                             nz_cache: &mut Option<(BitSet, Vec<(NodeId, Vec<HypId>)>)>| {
+            while let Some(eq) = pending.pop() {
+                if let Some(red) = apply_poly_rules(&eq, rules, mono_rules) {
+                    process_poly_eq(
+                        eg,
+                        red,
+                        rules,
+                        mono_rules,
+                        pivot_bits,
+                        pivot_mask64,
+                        contra,
+                        pending,
+                        nz_cache,
+                    );
+                }
+            }
+        };
+
+        for id in 0..n {
+            let rep = self.find(id);
+            if id == rep {
+                continue;
+            }
+            if rules.is_empty()
+                && mono_rules.is_empty()
+                && raw[id].constant == raw[rep].constant
+                && raw[id].terms == raw[rep].terms
+            {
+                continue;
+            }
+            let Some(pu) = apply_poly_rules(&raw[id], &rules, &mono_rules) else {
+                continue;
+            };
+            let Some(pv) = apply_poly_rules(&raw[rep], &rules, &mono_rules) else {
+                continue;
+            };
+            let Some(mut diff) = pu.sub(&pv) else {
+                continue;
+            };
+            push_pair(&mut diff.witness, id, rep);
+            process_poly_eq(
+                self,
+                diff,
+                &mut rules,
+                &mut mono_rules,
+                &mut pivot_bits,
+                &mut pivot_mask64,
+                &mut contra,
+                &mut pending,
+                &mut nz_cache,
+            );
+            drain_pending(
+                self,
+                &mut rules,
+                &mut mono_rules,
+                &mut pivot_bits,
+                &mut pivot_mask64,
+                &mut contra,
+                &mut pending,
+                &mut nz_cache,
+            );
         }
 
+        // Bounded Buchberger S-polynomial completion across overlapping nonlinear rules.
+        if mono_rules.len() >= 2 {
+            let mut spoly_pairs = 0usize;
+            let mut seen_spoly: Vec<(GMono, GMono)> = Vec::new();
+            while spoly_pairs < MAX_SPOLY_PAIRS {
+                let mut picked: Option<(usize, usize, GMono)> = None;
+                'search: for i in 0..mono_rules.len() {
+                    let (ref lm_i, mask_i, _) = mono_rules[i];
+                    for j in (i + 1)..mono_rules.len() {
+                        let (ref lm_j, mask_j, _) = mono_rules[j];
+                        if (mask_i & mask_j) == 0 {
+                            continue;
+                        }
+                        let g = mono_gcd(lm_i, lm_j);
+                        let glen = g.as_slice().len();
+                        if glen == 0 {
+                            continue;
+                        }
+                        if lm_i.as_slice().len() + lm_j.as_slice().len() - glen > MAX_SPOLY_DEG {
+                            continue;
+                        }
+                        let key = if cmp_gmono(lm_i.as_slice(), lm_j.as_slice()) != std::cmp::Ordering::Greater {
+                            (lm_i.clone(), lm_j.clone())
+                        } else {
+                            (lm_j.clone(), lm_i.clone())
+                        };
+                        if seen_spoly.contains(&key) {
+                            continue;
+                        }
+                        picked = Some((i, j, g));
+                        break 'search;
+                    }
+                }
+                let Some((i, j, g)) = picked else {
+                    break;
+                };
+                let (ref lm_i, _, ref rhs_i) = mono_rules[i];
+                let (ref lm_j, _, ref rhs_j) = mono_rules[j];
+                let key = if cmp_gmono(lm_i.as_slice(), lm_j.as_slice()) != std::cmp::Ordering::Greater {
+                    (lm_i.clone(), lm_j.clone())
+                } else {
+                    (lm_j.clone(), lm_i.clone())
+                };
+                seen_spoly.push(key);
+                spoly_pairs += 1;
+
+                let Some(q1) = mono_div(lm_j, &g) else { continue };
+                let Some(q2) = mono_div(lm_i, &g) else { continue };
+                let Some(s1) = shift_poly(rhs_j, &q2) else { continue };
+                let Some(s2) = shift_poly(rhs_i, &q1) else { continue };
+                let Some(spoly) = s1.sub(&s2) else { continue };
+                if pending.len() < MAX_POLY_WORKLIST {
+                    pending.push(spoly);
+                    drain_pending(
+                        self,
+                        &mut rules,
+                        &mut mono_rules,
+                        &mut pivot_bits,
+                        &mut pivot_mask64,
+                        &mut contra,
+                        &mut pending,
+                        &mut nz_cache,
+                    );
+                }
+            }
+        }
+
+        let make_just = |w: Vec<(NodeId, NodeId)>, extra: Option<Box<Vec<HypId>>>| -> Just {
+            match extra {
+                Some(h) if !h.is_empty() => Just::Poly(w, *h),
+                _ => Just::Eval(w),
+            }
+        };
+
         let mut changed = false;
-        if let Some((c, w)) = contra {
+        if let Some((c, w, extra)) = contra {
             if self.nodes.len() + 2 <= MAX_NODES {
                 let n0 = self.intern_const(0);
                 let nc = self.intern_const(c);
-                if self.merge(n0, nc, Just::Eval(w)) {
+                if self.merge(n0, nc, make_just(w, extra)) {
                     changed = true;
                 }
             }
@@ -1438,20 +1977,26 @@ impl EGraph {
                 && self.class_const(self.find(id)).map(|(k, _)| k) != Some(canon.constant)
                 && self.nodes.len() < MAX_NODES
             {
-                const_evals.push((id, canon.constant, Just::Eval(canon.witness.clone())));
+                const_evals.push((
+                    id,
+                    canon.constant,
+                    make_just(canon.witness.clone(), canon.extra_hyps.clone()),
+                ));
             }
             let key = (canon.constant, canon.terms.as_slice());
             if let Some(&prev_id) = poly_sigs.get(&key) {
                 if self.find(id) != self.find(prev_id) {
-                    let prev_w: &Vec<(NodeId, NodeId)> = if !any_rules {
-                        &raw[prev_id].witness
+                    let prev_poly: &GPoly = if !any_rules {
+                        &raw[prev_id]
                     } else if let Some(ref p) = substituted[prev_id] {
-                        &p.witness
+                        p
                     } else {
-                        &raw[prev_id].witness
+                        &raw[prev_id]
                     };
-                    let w = merge_witnesses(&canon.witness, prev_w);
-                    poly_merges.push((id, prev_id, Just::Eval(w)));
+                    let w = merge_witnesses(&canon.witness, &prev_poly.witness);
+                    let mut extra = canon.extra_hyps.clone();
+                    merge_opt_hyps(&mut extra, &prev_poly.extra_hyps);
+                    poly_merges.push((id, prev_id, make_just(w, extra)));
                 }
             } else {
                 poly_sigs.insert(key, id);
@@ -2060,6 +2605,7 @@ fn check_cc_goal(
     eg: &EGraph,
     facts: &[Fact],
     goal: &PTerm,
+    sorts: &Sorts,
     eval_app: &dyn Fn(&ITerm) -> Option<ITerm>,
 ) -> Option<Vec<HypId>> {
     match goal {
@@ -2093,7 +2639,7 @@ fn check_cc_goal(
                 if ra != rb {
                     let mut trial = eg.clone();
                     trial.merge(ia, ib, Just::Hyp(SENTINEL_HYP));
-                    trial.propagate(eval_app);
+                    trial.propagate(eval_app, facts, sorts);
                     if let Some(used) = check_cc_contradiction(&trial, facts) {
                         return Some(used);
                     }
@@ -2122,7 +2668,7 @@ fn check_cc_goal(
         PTerm::Pred(PredFn::NonZero, a) => {
             let zero = ITerm::Num("0".into());
             let ne_goal = PTerm::Cmp(IdxCmp::Ne, a.clone(), Box::new(zero));
-            if let Some(used) = check_cc_goal(eg, facts, &ne_goal, eval_app) {
+            if let Some(used) = check_cc_goal(eg, facts, &ne_goal, sorts, eval_app) {
                 return Some(used);
             }
         }
@@ -2241,6 +2787,34 @@ fn build_la_context(
     (hyps, deps)
 }
 
+fn extract_term_offset(eg: &EGraph, t: &ITerm) -> Option<(NodeId, i128)> {
+    if let ITerm::Bin(op, lhs, rhs) = t {
+        match op {
+            IdxOp::Add => {
+                if let ITerm::Num(s) = rhs.as_ref() {
+                    if let (Some(id), Ok(k)) = (eg.lookup(lhs), s.parse::<i128>()) {
+                        return Some((id, k));
+                    }
+                }
+                if let ITerm::Num(s) = lhs.as_ref() {
+                    if let (Some(id), Ok(k)) = (eg.lookup(rhs), s.parse::<i128>()) {
+                        return Some((id, k));
+                    }
+                }
+            }
+            IdxOp::Sub => {
+                if let ITerm::Num(s) = rhs.as_ref() {
+                    if let (Some(id), Ok(k)) = (eg.lookup(lhs), s.parse::<i128>()) {
+                        return Some((id, -k));
+                    }
+                }
+            }
+            IdxOp::Mul => {}
+        }
+    }
+    eg.lookup(t).map(|id| (id, 0))
+}
+
 fn emit_product_monotonicity_lemmas(
     eg: &EGraph,
     facts: &[Fact],
@@ -2263,28 +2837,47 @@ fn emit_product_monotonicity_lemmas(
     }
 
     let mut nonneg_bits = BitSet::new();
-    let mut nonneg_deps: Vec<Vec<HypId>> = vec![Vec::new(); eg.nodes.len()];
+    let mut nonneg_deps: Vec<(NodeId, Vec<HypId>)> = Vec::new();
     let mut pos_bits = BitSet::new();
-    let mut pos_deps: Vec<Vec<HypId>> = vec![Vec::new(); eg.nodes.len()];
-    let record_sign = |bits: &mut BitSet, table: &mut Vec<Vec<HypId>>, root: NodeId, d: Vec<HypId>| {
-        if bits.insert(root) {
-            if root >= table.len() {
-                table.resize_with(root + 1, Vec::new);
-            }
-            table[root] = d;
+    let mut pos_deps: Vec<(NodeId, Vec<HypId>)> = Vec::new();
+    let mut nonpos_bits = BitSet::new();
+    let mut nonpos_deps: Vec<(NodeId, Vec<HypId>)> = Vec::new();
+    let mut neg_bits = BitSet::new();
+    let mut neg_deps: Vec<(NodeId, Vec<HypId>)> = Vec::new();
+    let mut nz_bits = BitSet::new();
+    let mut nz_deps: Vec<(NodeId, Vec<HypId>)> = Vec::new();
+
+    let record_sign = |bits: &mut BitSet, table: &mut Vec<(NodeId, Vec<HypId>)>, root: NodeId, d: Vec<HypId>| {
+        if bits.insert(root) && !d.is_empty() {
+            table.push((root, d));
         }
     };
+    #[inline]
+    fn find_dep(table: &[(NodeId, Vec<HypId>)], root: NodeId) -> &[HypId] {
+        for (r, d) in table {
+            if *r == root {
+                return d.as_slice();
+            }
+        }
+        &[]
+    }
 
     for (id, node) in eg.nodes.iter().enumerate() {
         let root = eg.find(id);
         if let ENode::Const(c) = *node {
+            let mut d = Vec::new();
+            eg.explain(id, root, &mut d);
+            if c != 0 {
+                record_sign(&mut nz_bits, &mut nz_deps, root, d.clone());
+            }
             if c >= 0 {
-                let mut d = Vec::new();
-                eg.explain(id, root, &mut d);
                 if c >= 1 {
                     record_sign(&mut pos_bits, &mut pos_deps, root, d.clone());
                 }
                 record_sign(&mut nonneg_bits, &mut nonneg_deps, root, d);
+            } else {
+                record_sign(&mut neg_bits, &mut neg_deps, root, d.clone());
+                record_sign(&mut nonpos_bits, &mut nonpos_deps, root, d);
             }
         } else if let Some(sort) = sorts.term(&eg.node_terms[id]) {
             match sort {
@@ -2293,47 +2886,130 @@ fn emit_product_monotonicity_lemmas(
                     eg.explain(id, root, &mut d);
                     record_sign(&mut nonneg_bits, &mut nonneg_deps, root, d);
                 }
-                IntSort::Bounded(lo, _) if lo >= 0 => {
+                IntSort::Bounded(lo, hi) => {
                     let mut d = Vec::new();
                     eg.explain(id, root, &mut d);
-                    if lo >= 1 {
-                        record_sign(&mut pos_bits, &mut pos_deps, root, d.clone());
+                    if lo >= 0 {
+                        if lo >= 1 {
+                            record_sign(&mut pos_bits, &mut pos_deps, root, d.clone());
+                            record_sign(&mut nz_bits, &mut nz_deps, root, d.clone());
+                        }
+                        record_sign(&mut nonneg_bits, &mut nonneg_deps, root, d.clone());
                     }
-                    record_sign(&mut nonneg_bits, &mut nonneg_deps, root, d);
+                    if hi <= 0 {
+                        if hi <= -1 {
+                            record_sign(&mut neg_bits, &mut neg_deps, root, d.clone());
+                            record_sign(&mut nz_bits, &mut nz_deps, root, d.clone());
+                        }
+                        record_sign(&mut nonpos_bits, &mut nonpos_deps, root, d);
+                    }
                 }
                 _ => {}
             }
         }
     }
 
+    const MAX_ORD_EDGES: usize = 64;
     let mut ords: Vec<(NodeId, NodeId, i128, Vec<HypId>)> = Vec::new();
+    let push_ord = |ords: &mut Vec<(NodeId, NodeId, i128, Vec<HypId>)>, x: NodeId, y: NodeId, delta: i128, od: Vec<HypId>| {
+        if x == y && delta == 0 {
+            return;
+        }
+        if ords.len() >= MAX_ORD_EDGES {
+            return;
+        }
+        if let Some(existing) = ords.iter_mut().find(|(ox, oy, _, _)| *ox == x && *oy == y) {
+            if delta > existing.2 {
+                existing.2 = delta;
+                existing.3 = od;
+            }
+            return;
+        }
+        ords.push((x, y, delta, od));
+    };
+
     for f in facts {
-        if let PTerm::Cmp(op, a, b) = &f.prop {
-            let Some(ia) = eg.lookup(a) else { continue };
-            let Some(ib) = eg.lookup(b) else { continue };
+        let PTerm::Cmp(op, a, b) = &f.prop else { continue };
+        if *op == IdxCmp::Ne {
+            if let (Some(ia), Some(ib)) = (eg.lookup(a), eg.lookup(b)) {
+                let ra = eg.find(ia);
+                let rb = eg.find(ib);
+                if let Some((0, nb)) = eg.class_const(rb) {
+                    let mut d = Vec::new();
+                    push_hyp(&mut d, f.hyp);
+                    eg.explain(ia, ra, &mut d);
+                    eg.explain(ib, nb, &mut d);
+                    record_sign(&mut nz_bits, &mut nz_deps, ra, d);
+                }
+                if let Some((0, na)) = eg.class_const(ra) {
+                    let mut d = Vec::new();
+                    push_hyp(&mut d, f.hyp);
+                    eg.explain(ib, rb, &mut d);
+                    eg.explain(ia, na, &mut d);
+                    record_sign(&mut nz_bits, &mut nz_deps, rb, d);
+                }
+            }
+            continue;
+        }
+
+        if let (Some(ia), Some(ib)) = (eg.lookup(a), eg.lookup(b)) {
             let ra = eg.find(ia);
             let rb = eg.find(ib);
 
-            let check_const_lower = |t_id: NodeId, rt: NodeId, c_rep: NodeId, min_k: i128, nonneg_bits: &mut BitSet, nonneg_deps: &mut Vec<Vec<HypId>>, pos_bits: &mut BitSet, pos_deps: &mut Vec<Vec<HypId>>| {
+            let check_const_bounds = |t_id: NodeId,
+                                      rt: NodeId,
+                                      c_rep: NodeId,
+                                      is_lower: bool,
+                                      strict_delta: i128,
+                                      nonneg_bits: &mut BitSet,
+                                      nonneg_deps: &mut Vec<(NodeId, Vec<HypId>)>,
+                                      pos_bits: &mut BitSet,
+                                      pos_deps: &mut Vec<(NodeId, Vec<HypId>)>,
+                                      nonpos_bits: &mut BitSet,
+                                      nonpos_deps: &mut Vec<(NodeId, Vec<HypId>)>,
+                                      neg_bits: &mut BitSet,
+                                      neg_deps: &mut Vec<(NodeId, Vec<HypId>)>,
+                                      nz_bits: &mut BitSet,
+                                      nz_deps: &mut Vec<(NodeId, Vec<HypId>)>| {
                 if let Some((k, nk)) = eg.class_const(c_rep) {
-                    if k >= min_k {
-                        let mut d = Vec::new();
-                        push_hyp(&mut d, f.hyp);
-                        eg.explain(t_id, rt, &mut d);
-                        eg.explain(c_rep, nk, &mut d);
-                        if k >= min_k + 1 {
+                    let eff = if is_lower { k + strict_delta } else { k - strict_delta };
+                    let mut d = Vec::new();
+                    push_hyp(&mut d, f.hyp);
+                    eg.explain(t_id, rt, &mut d);
+                    eg.explain(c_rep, nk, &mut d);
+                    if is_lower && eff >= 0 {
+                        if eff >= 1 {
                             record_sign(pos_bits, pos_deps, rt, d.clone());
+                            record_sign(nz_bits, nz_deps, rt, d.clone());
                         }
                         record_sign(nonneg_bits, nonneg_deps, rt, d);
+                    } else if !is_lower && eff <= 0 {
+                        if eff <= -1 {
+                            record_sign(neg_bits, neg_deps, rt, d.clone());
+                            record_sign(nz_bits, nz_deps, rt, d.clone());
+                        }
+                        record_sign(nonpos_bits, nonpos_deps, rt, d);
                     }
                 }
             };
 
             match op {
-                IdxCmp::Ge => check_const_lower(ia, ra, rb, 0, &mut nonneg_bits, &mut nonneg_deps, &mut pos_bits, &mut pos_deps),
-                IdxCmp::Gt => check_const_lower(ia, ra, rb, -1, &mut nonneg_bits, &mut nonneg_deps, &mut pos_bits, &mut pos_deps),
-                IdxCmp::Le => check_const_lower(ib, rb, ra, 0, &mut nonneg_bits, &mut nonneg_deps, &mut pos_bits, &mut pos_deps),
-                IdxCmp::Lt => check_const_lower(ib, rb, ra, -1, &mut nonneg_bits, &mut nonneg_deps, &mut pos_bits, &mut pos_deps),
+                IdxCmp::Ge => {
+                    check_const_bounds(ia, ra, rb, true, 0, &mut nonneg_bits, &mut nonneg_deps, &mut pos_bits, &mut pos_deps, &mut nonpos_bits, &mut nonpos_deps, &mut neg_bits, &mut neg_deps, &mut nz_bits, &mut nz_deps);
+                    check_const_bounds(ib, rb, ra, false, 0, &mut nonneg_bits, &mut nonneg_deps, &mut pos_bits, &mut pos_deps, &mut nonpos_bits, &mut nonpos_deps, &mut neg_bits, &mut neg_deps, &mut nz_bits, &mut nz_deps);
+                }
+                IdxCmp::Gt => {
+                    check_const_bounds(ia, ra, rb, true, 1, &mut nonneg_bits, &mut nonneg_deps, &mut pos_bits, &mut pos_deps, &mut nonpos_bits, &mut nonpos_deps, &mut neg_bits, &mut neg_deps, &mut nz_bits, &mut nz_deps);
+                    check_const_bounds(ib, rb, ra, false, 1, &mut nonneg_bits, &mut nonneg_deps, &mut pos_bits, &mut pos_deps, &mut nonpos_bits, &mut nonpos_deps, &mut neg_bits, &mut neg_deps, &mut nz_bits, &mut nz_deps);
+                }
+                IdxCmp::Le => {
+                    check_const_bounds(ib, rb, ra, true, 0, &mut nonneg_bits, &mut nonneg_deps, &mut pos_bits, &mut pos_deps, &mut nonpos_bits, &mut nonpos_deps, &mut neg_bits, &mut neg_deps, &mut nz_bits, &mut nz_deps);
+                    check_const_bounds(ia, ra, rb, false, 0, &mut nonneg_bits, &mut nonneg_deps, &mut pos_bits, &mut pos_deps, &mut nonpos_bits, &mut nonpos_deps, &mut neg_bits, &mut neg_deps, &mut nz_bits, &mut nz_deps);
+                }
+                IdxCmp::Lt => {
+                    check_const_bounds(ib, rb, ra, true, 1, &mut nonneg_bits, &mut nonneg_deps, &mut pos_bits, &mut pos_deps, &mut nonpos_bits, &mut nonpos_deps, &mut neg_bits, &mut neg_deps, &mut nz_bits, &mut nz_deps);
+                    check_const_bounds(ia, ra, rb, false, 1, &mut nonneg_bits, &mut nonneg_deps, &mut pos_bits, &mut pos_deps, &mut nonpos_bits, &mut nonpos_deps, &mut neg_bits, &mut neg_deps, &mut nz_bits, &mut nz_deps);
+                }
                 _ => {}
             }
 
@@ -2342,11 +3018,156 @@ fn emit_product_monotonicity_lemmas(
             eg.explain(ia, ra, &mut od);
             eg.explain(ib, rb, &mut od);
             match op {
-                IdxCmp::Le if ra != rb => ords.push((ra, rb, 0, od)),
-                IdxCmp::Lt => ords.push((ra, rb, 1, od)),
-                IdxCmp::Ge if ra != rb => ords.push((rb, ra, 0, od)),
-                IdxCmp::Gt => ords.push((rb, ra, 1, od)),
+                IdxCmp::Le if ra != rb => push_ord(&mut ords, ra, rb, 0, od),
+                IdxCmp::Lt => push_ord(&mut ords, ra, rb, 1, od),
+                IdxCmp::Ge if ra != rb => push_ord(&mut ords, rb, ra, 0, od),
+                IdxCmp::Gt => push_ord(&mut ords, rb, ra, 1, od),
                 _ => {}
+            }
+        }
+
+        // Affine offset comparisons e.g. `i + 1 <= rows` -> `(ri, r_rows, delta=1)`.
+        if matches!(a.as_ref(), ITerm::Bin(IdxOp::Add | IdxOp::Sub, _, _))
+            || matches!(b.as_ref(), ITerm::Bin(IdxOp::Add | IdxOp::Sub, _, _))
+        {
+            if let (Some((ta, ca)), Some((tb, cb))) = (extract_term_offset(eg, a), extract_term_offset(eg, b)) {
+                if ca != 0 || cb != 0 {
+                    let rta = eg.find(ta);
+                    let rtb = eg.find(tb);
+                    let mut od = Vec::new();
+                    push_hyp(&mut od, f.hyp);
+                    eg.explain(ta, rta, &mut od);
+                    eg.explain(tb, rtb, &mut od);
+                    match op {
+                        IdxCmp::Le => {
+                            if let Some(diff) = cb.checked_sub(ca) {
+                                if diff <= 0 {
+                                    push_ord(&mut ords, rta, rtb, i128::from(diff < 0), od);
+                                }
+                            }
+                        }
+                        IdxCmp::Lt => {
+                            if let Some(diff) = cb.checked_sub(ca) {
+                                if diff <= 1 {
+                                    push_ord(&mut ords, rta, rtb, i128::from(diff < 1), od);
+                                }
+                            }
+                        }
+                        IdxCmp::Ge => {
+                            if let Some(diff) = ca.checked_sub(cb) {
+                                if diff <= 0 {
+                                    push_ord(&mut ords, rtb, rta, i128::from(diff < 0), od);
+                                }
+                            }
+                        }
+                        IdxCmp::Gt => {
+                            if let Some(diff) = ca.checked_sub(cb) {
+                                if diff <= 1 {
+                                    push_ord(&mut ords, rtb, rta, i128::from(diff < 1), od);
+                                }
+                            }
+                        }
+                        _ => {}
+                    }
+                }
+            }
+        }
+    }
+
+    // Bounded transitive sign & ordering propagation (up to 4 passes, cap 64 edges).
+    if !ords.is_empty() {
+        for _ in 0..4 {
+            let mut any = false;
+            let cur_len = ords.len();
+            for idx in 0..cur_len {
+                let (x, y, delta, ref od) = ords[idx];
+                if nonneg_bits.contains(x) {
+                    if !nonneg_bits.contains(y) {
+                        let mut d = find_dep(&nonneg_deps, x).to_vec();
+                        merge_hyps(&mut d, od);
+                        record_sign(&mut nonneg_bits, &mut nonneg_deps, y, d);
+                        any = true;
+                    }
+                    if (delta >= 1 || pos_bits.contains(x)) && !pos_bits.contains(y) {
+                        let mut d = if pos_bits.contains(x) {
+                            find_dep(&pos_deps, x).to_vec()
+                        } else {
+                            find_dep(&nonneg_deps, x).to_vec()
+                        };
+                        merge_hyps(&mut d, od);
+                        record_sign(&mut pos_bits, &mut pos_deps, y, d.clone());
+                        record_sign(&mut nz_bits, &mut nz_deps, y, d);
+                        any = true;
+                    }
+                } else if pos_bits.contains(x) && !pos_bits.contains(y) {
+                    let mut d = find_dep(&pos_deps, x).to_vec();
+                    merge_hyps(&mut d, od);
+                    record_sign(&mut pos_bits, &mut pos_deps, y, d.clone());
+                    record_sign(&mut nonneg_bits, &mut nonneg_deps, y, d.clone());
+                    record_sign(&mut nz_bits, &mut nz_deps, y, d);
+                    any = true;
+                }
+                if nonpos_bits.contains(y) {
+                    if !nonpos_bits.contains(x) {
+                        let mut d = find_dep(&nonpos_deps, y).to_vec();
+                        merge_hyps(&mut d, od);
+                        record_sign(&mut nonpos_bits, &mut nonpos_deps, x, d);
+                        any = true;
+                    }
+                    if (delta >= 1 || neg_bits.contains(y)) && !neg_bits.contains(x) {
+                        let mut d = if neg_bits.contains(y) {
+                            find_dep(&neg_deps, y).to_vec()
+                        } else {
+                            find_dep(&nonpos_deps, y).to_vec()
+                        };
+                        merge_hyps(&mut d, od);
+                        record_sign(&mut neg_bits, &mut neg_deps, x, d.clone());
+                        record_sign(&mut nz_bits, &mut nz_deps, x, d);
+                        any = true;
+                    }
+                } else if neg_bits.contains(y) && !neg_bits.contains(x) {
+                    let mut d = find_dep(&neg_deps, y).to_vec();
+                    merge_hyps(&mut d, od);
+                    record_sign(&mut neg_bits, &mut neg_deps, x, d.clone());
+                    record_sign(&mut nonpos_bits, &mut nonpos_deps, x, d.clone());
+                    record_sign(&mut nz_bits, &mut nz_deps, x, d);
+                    any = true;
+                }
+            }
+            if ords.len() < MAX_ORD_EDGES {
+                let mut new_edges: Vec<(NodeId, NodeId, i128, Vec<HypId>)> = Vec::new();
+                for i in 0..ords.len() {
+                    let (x, y, d1, ref dep1) = ords[i];
+                    for j in 0..ords.len() {
+                        let (y2, z, d2, ref dep2) = ords[j];
+                        if y != y2 || x == z {
+                            continue;
+                        }
+                        let nd = (d1 + d2).min(1);
+                        if !ords.iter().any(|(ox, oy, od_d, _)| *ox == x && *oy == z && *od_d >= nd)
+                            && !new_edges.iter().any(|(ox, oy, od_d, _)| *ox == x && *oy == z && *od_d >= nd)
+                        {
+                            let mut merged = dep1.clone();
+                            merge_hyps(&mut merged, dep2);
+                            new_edges.push((x, z, nd, merged));
+                            if ords.len() + new_edges.len() >= MAX_ORD_EDGES {
+                                break;
+                            }
+                        }
+                    }
+                    if ords.len() + new_edges.len() >= MAX_ORD_EDGES {
+                        break;
+                    }
+                }
+                if !new_edges.is_empty() {
+                    any = true;
+                    for (x, z, d, dep) in new_edges {
+                        push_ord(&mut ords, x, z, d, dep);
+                    }
+                }
+            }
+            if !any {
+                break;
             }
         }
     }
@@ -2366,89 +3187,241 @@ fn emit_product_monotonicity_lemmas(
         }
     }
 
-    // Rule M2: single-product lower bounds when factors are proven non-negative / positive.
+    // Rule M0: Squares `x * x >= 0` (and `>= 1` when `x /= 0`) + AM-GM `2*x*y <= x*x + y*y`.
+    let mut squares: Vec<(NodeId, NodeId, NodeId, NodeId)> = Vec::new();
+    for &(m, a, b, ra, rb) in &muls {
+        if ra == rb {
+            squares.push((m, a, b, ra));
+            if emitted >= MAX_MONO_LEMMAS {
+                continue;
+            }
+            let mut sq_d = Vec::new();
+            eg.explain(a, ra, &mut sq_d);
+            eg.explain(b, ra, &mut sq_d);
+            let rm = eg.rewrite_term_for_la(&eg.node_terms[m], &mut sq_d);
+            push_lemma(
+                hyps,
+                deps,
+                &mut emitted,
+                PTerm::Cmp(IdxCmp::Ge, Box::new(rm.clone()), Box::new(ITerm::Num("0".into()))),
+                sq_d.clone(),
+            );
+            if nz_bits.contains(ra) && emitted < MAX_MONO_LEMMAS {
+                let mut nz_sq_d = sq_d;
+                merge_hyps(&mut nz_sq_d, find_dep(&nz_deps, ra));
+                push_lemma(
+                    hyps,
+                    deps,
+                    &mut emitted,
+                    PTerm::Cmp(IdxCmp::Ge, Box::new(rm), Box::new(ITerm::Num("1".into()))),
+                    nz_sq_d,
+                );
+            }
+        }
+    }
+    if squares.len() >= 2 && emitted < MAX_MONO_LEMMAS {
+        for i in 0..squares.len() {
+            let (maa, a1, a2, rx) = squares[i];
+            for j in (i + 1)..squares.len() {
+                if emitted >= MAX_MONO_LEMMAS {
+                    break;
+                }
+                let (mbb, b1, b2, ry) = squares[j];
+                if rx == ry {
+                    continue;
+                }
+                for &(mab, ab_l, ab_r, rab_l, rab_r) in &muls {
+                    if emitted >= MAX_MONO_LEMMAS {
+                        break;
+                    }
+                    let (ax_node, by_node) = if rab_l == rx && rab_r == ry {
+                        (ab_l, ab_r)
+                    } else if rab_l == ry && rab_r == rx {
+                        (ab_r, ab_l)
+                    } else {
+                        continue;
+                    };
+                    let mut ad = Vec::new();
+                    eg.explain(a1, rx, &mut ad);
+                    eg.explain(a2, rx, &mut ad);
+                    eg.explain(b1, ry, &mut ad);
+                    eg.explain(b2, ry, &mut ad);
+                    eg.explain(ax_node, rx, &mut ad);
+                    eg.explain(by_node, ry, &mut ad);
+                    let raa = eg.rewrite_term_for_la(&eg.node_terms[maa], &mut ad);
+                    let rbb = eg.rewrite_term_for_la(&eg.node_terms[mbb], &mut ad);
+                    let rab = eg.rewrite_term_for_la(&eg.node_terms[mab], &mut ad);
+                    let two_ab = ITerm::Bin(IdxOp::Mul, Box::new(ITerm::Num("2".into())), Box::new(rab));
+                    let sum_sq = ITerm::Bin(IdxOp::Add, Box::new(raa), Box::new(rbb));
+                    push_lemma(
+                        hyps,
+                        deps,
+                        &mut emitted,
+                        PTerm::Cmp(IdxCmp::Le, Box::new(two_ab.clone()), Box::new(sum_sq.clone())),
+                        ad.clone(),
+                    );
+                    let pos_sum = ITerm::Bin(IdxOp::Add, Box::new(sum_sq), Box::new(two_ab));
+                    push_lemma(
+                        hyps,
+                        deps,
+                        &mut emitted,
+                        PTerm::Cmp(IdxCmp::Ge, Box::new(pos_sum), Box::new(ITerm::Num("0".into()))),
+                        ad,
+                    );
+                }
+            }
+        }
+    }
+
+    // Rule M2 (signed): single-product bounds from same-sign or opposite-sign factors.
     for &(m, a, b, ra, rb) in &muls {
         if emitted >= MAX_MONO_LEMMAS {
             break;
         }
-        if !nonneg_bits.contains(ra) || !nonneg_bits.contains(rb) {
-            continue;
-        }
-        let da = &nonneg_deps[ra];
-        let db = &nonneg_deps[rb];
-
-        let mut base_d = Vec::new();
-        merge_hyps(&mut base_d, da);
-        merge_hyps(&mut base_d, db);
-        eg.explain(a, ra, &mut base_d);
-        eg.explain(b, rb, &mut base_d);
-        let rm = eg.rewrite_term_for_la(&eg.node_terms[m], &mut base_d);
-
-        push_lemma(
-            hyps,
-            deps,
-            &mut emitted,
-            PTerm::Cmp(IdxCmp::Ge, Box::new(rm.clone()), Box::new(ITerm::Num("0".into()))),
-            base_d.clone(),
-        );
-
-        let pa = if pos_bits.contains(ra) { Some(&pos_deps[ra]) } else { None };
-        let pb = if pos_bits.contains(rb) { Some(&pos_deps[rb]) } else { None };
-        if let (Some(pda), Some(pdb)) = (pa, pb) {
-            let mut pd = base_d.clone();
-            merge_hyps(&mut pd, pda);
-            merge_hyps(&mut pd, pdb);
+        if nonneg_bits.contains(ra) && nonneg_bits.contains(rb) {
+            let mut base_d = Vec::new();
+            merge_hyps(&mut base_d, find_dep(&nonneg_deps, ra));
+            merge_hyps(&mut base_d, find_dep(&nonneg_deps, rb));
+            eg.explain(a, ra, &mut base_d);
+            eg.explain(b, rb, &mut base_d);
+            let rm = eg.rewrite_term_for_la(&eg.node_terms[m], &mut base_d);
             push_lemma(
                 hyps,
                 deps,
                 &mut emitted,
-                PTerm::Cmp(IdxCmp::Ge, Box::new(rm.clone()), Box::new(ITerm::Num("1".into()))),
-                pd.clone(),
+                PTerm::Cmp(IdxCmp::Ge, Box::new(rm.clone()), Box::new(ITerm::Num("0".into()))),
+                base_d.clone(),
             );
-            let mut d_ra = pd.clone();
-            let rew_a = eg.rewrite_term_for_la(&eg.node_terms[ra], &mut d_ra);
+            let pa = if pos_bits.contains(ra) { Some(find_dep(&pos_deps, ra)) } else { None };
+            let pb = if pos_bits.contains(rb) { Some(find_dep(&pos_deps, rb)) } else { None };
+            if let (Some(pda), Some(pdb)) = (pa, pb) {
+                let mut pd = base_d.clone();
+                merge_hyps(&mut pd, pda);
+                merge_hyps(&mut pd, pdb);
+                push_lemma(
+                    hyps,
+                    deps,
+                    &mut emitted,
+                    PTerm::Cmp(IdxCmp::Ge, Box::new(rm.clone()), Box::new(ITerm::Num("1".into()))),
+                    pd.clone(),
+                );
+                let mut d_ra = pd.clone();
+                let rew_a = eg.rewrite_term_for_la(&eg.node_terms[ra], &mut d_ra);
+                push_lemma(
+                    hyps,
+                    deps,
+                    &mut emitted,
+                    PTerm::Cmp(IdxCmp::Ge, Box::new(rm.clone()), Box::new(rew_a)),
+                    d_ra,
+                );
+                let mut d_rb = pd;
+                let rew_b = eg.rewrite_term_for_la(&eg.node_terms[rb], &mut d_rb);
+                push_lemma(
+                    hyps,
+                    deps,
+                    &mut emitted,
+                    PTerm::Cmp(IdxCmp::Ge, Box::new(rm), Box::new(rew_b)),
+                    d_rb,
+                );
+            } else if let Some(pdb) = pb {
+                let mut pd = base_d;
+                merge_hyps(&mut pd, pdb);
+                let rew_a = eg.rewrite_term_for_la(&eg.node_terms[ra], &mut pd);
+                push_lemma(
+                    hyps,
+                    deps,
+                    &mut emitted,
+                    PTerm::Cmp(IdxCmp::Ge, Box::new(rm), Box::new(rew_a)),
+                    pd,
+                );
+            } else if let Some(pda) = pa {
+                let mut pd = base_d;
+                merge_hyps(&mut pd, pda);
+                let rew_b = eg.rewrite_term_for_la(&eg.node_terms[rb], &mut pd);
+                push_lemma(
+                    hyps,
+                    deps,
+                    &mut emitted,
+                    PTerm::Cmp(IdxCmp::Ge, Box::new(rm), Box::new(rew_b)),
+                    pd,
+                );
+            }
+        } else if nonpos_bits.contains(ra) && nonpos_bits.contains(rb) {
+            let mut base_d = Vec::new();
+            merge_hyps(&mut base_d, find_dep(&nonpos_deps, ra));
+            merge_hyps(&mut base_d, find_dep(&nonpos_deps, rb));
+            eg.explain(a, ra, &mut base_d);
+            eg.explain(b, rb, &mut base_d);
+            let rm = eg.rewrite_term_for_la(&eg.node_terms[m], &mut base_d);
             push_lemma(
                 hyps,
                 deps,
                 &mut emitted,
-                PTerm::Cmp(IdxCmp::Ge, Box::new(rm.clone()), Box::new(rew_a)),
-                d_ra,
+                PTerm::Cmp(IdxCmp::Ge, Box::new(rm.clone()), Box::new(ITerm::Num("0".into()))),
+                base_d.clone(),
             );
-            let mut d_rb = pd;
-            let rew_b = eg.rewrite_term_for_la(&eg.node_terms[rb], &mut d_rb);
-            push_lemma(
-                hyps,
-                deps,
-                &mut emitted,
-                PTerm::Cmp(IdxCmp::Ge, Box::new(rm), Box::new(rew_b)),
-                d_rb,
-            );
-        } else if let Some(pdb) = pb {
-            let mut pd = base_d;
-            merge_hyps(&mut pd, pdb);
-            let rew_a = eg.rewrite_term_for_la(&eg.node_terms[ra], &mut pd);
-            push_lemma(
-                hyps,
-                deps,
-                &mut emitted,
-                PTerm::Cmp(IdxCmp::Ge, Box::new(rm), Box::new(rew_a)),
-                pd,
-            );
-        } else if let Some(pda) = pa {
-            let mut pd = base_d;
-            merge_hyps(&mut pd, pda);
-            let rew_b = eg.rewrite_term_for_la(&eg.node_terms[rb], &mut pd);
-            push_lemma(
-                hyps,
-                deps,
-                &mut emitted,
-                PTerm::Cmp(IdxCmp::Ge, Box::new(rm), Box::new(rew_b)),
-                pd,
-            );
+            if neg_bits.contains(ra) && neg_bits.contains(rb) {
+                let mut nd = base_d;
+                merge_hyps(&mut nd, find_dep(&neg_deps, ra));
+                merge_hyps(&mut nd, find_dep(&neg_deps, rb));
+                push_lemma(
+                    hyps,
+                    deps,
+                    &mut emitted,
+                    PTerm::Cmp(IdxCmp::Ge, Box::new(rm), Box::new(ITerm::Num("1".into()))),
+                    nd,
+                );
+            }
+        } else {
+            let opp_a = nonneg_bits.contains(ra) && nonpos_bits.contains(rb);
+            let opp_b = nonpos_bits.contains(ra) && nonneg_bits.contains(rb);
+            if opp_a || opp_b {
+                let mut base_d = Vec::new();
+                if opp_a {
+                    merge_hyps(&mut base_d, find_dep(&nonneg_deps, ra));
+                    merge_hyps(&mut base_d, find_dep(&nonpos_deps, rb));
+                } else {
+                    merge_hyps(&mut base_d, find_dep(&nonpos_deps, ra));
+                    merge_hyps(&mut base_d, find_dep(&nonneg_deps, rb));
+                }
+                eg.explain(a, ra, &mut base_d);
+                eg.explain(b, rb, &mut base_d);
+                let rm = eg.rewrite_term_for_la(&eg.node_terms[m], &mut base_d);
+                push_lemma(
+                    hyps,
+                    deps,
+                    &mut emitted,
+                    PTerm::Cmp(IdxCmp::Le, Box::new(rm.clone()), Box::new(ITerm::Num("0".into()))),
+                    base_d.clone(),
+                );
+                let strict = (opp_a && pos_bits.contains(ra) && neg_bits.contains(rb))
+                    || (opp_b && neg_bits.contains(ra) && pos_bits.contains(rb));
+                if strict {
+                    let mut sd = base_d;
+                    if opp_a {
+                        merge_hyps(&mut sd, find_dep(&pos_deps, ra));
+                        merge_hyps(&mut sd, find_dep(&neg_deps, rb));
+                    } else {
+                        merge_hyps(&mut sd, find_dep(&neg_deps, ra));
+                        merge_hyps(&mut sd, find_dep(&pos_deps, rb));
+                    }
+                    push_lemma(
+                        hyps,
+                        deps,
+                        &mut emitted,
+                        PTerm::Cmp(IdxCmp::Le, Box::new(rm), Box::new(ITerm::Num("-1".into()))),
+                        sd,
+                    );
+                }
+            }
         }
     }
 
-    // Rule M1: shared non-negative factor comparison between existing products.
+    if muls.len() < 2 || ords.is_empty() || emitted >= MAX_MONO_LEMMAS {
+        return;
+    }
+
+    // Rule M1 (signed): shared non-negative OR non-positive factor comparison between products.
     for i in 0..muls.len() {
         if emitted >= MAX_MONO_LEMMAS {
             break;
@@ -2470,43 +3443,151 @@ fn emit_product_monotonicity_lemmas(
                     continue;
                 }
                 let z = rfa1;
-                if !nonneg_bits.contains(z) {
+                let z_nn = nonneg_bits.contains(z);
+                let z_np = nonpos_bits.contains(z);
+                if !z_nn && !z_np {
                     continue;
                 }
-                let dz = &nonneg_deps[z];
                 for (ox, oy, delta, ord_deps) in &ords {
                     if *ox != rx1 || *oy != rx2 || emitted >= MAX_MONO_LEMMAS {
                         continue;
                     }
-                    let mut used = Vec::new();
-                    merge_hyps(&mut used, ord_deps);
-                    merge_hyps(&mut used, dz);
-                    eg.explain(fa1, z, &mut used);
-                    eg.explain(fa2, z, &mut used);
-                    eg.explain(x1, rx1, &mut used);
-                    eg.explain(x2, rx2, &mut used);
-                    let rm1 = eg.rewrite_term_for_la(&eg.node_terms[m1], &mut used);
-                    let rm2 = eg.rewrite_term_for_la(&eg.node_terms[m2], &mut used);
-                    if *delta == 0 {
-                        push_lemma(
-                            hyps,
-                            deps,
-                            &mut emitted,
-                            PTerm::Cmp(IdxCmp::Le, Box::new(rm1), Box::new(rm2)),
-                            used,
-                        );
+                    let mut base = Vec::new();
+                    merge_hyps(&mut base, ord_deps);
+                    eg.explain(fa1, z, &mut base);
+                    eg.explain(fa2, z, &mut base);
+                    eg.explain(x1, rx1, &mut base);
+                    eg.explain(x2, rx2, &mut base);
+                    let rm1 = eg.rewrite_term_for_la(&eg.node_terms[m1], &mut base);
+                    let rm2 = eg.rewrite_term_for_la(&eg.node_terms[m2], &mut base);
+                    let rz = if *delta != 0 {
+                        Some(eg.rewrite_term_for_la(&eg.node_terms[z], &mut base))
                     } else {
-                        let rz = eg.rewrite_term_for_la(&eg.node_terms[z], &mut used);
-                        let lhs = ITerm::Bin(IdxOp::Add, Box::new(rm1), Box::new(rz));
-                        push_lemma(
-                            hyps,
-                            deps,
-                            &mut emitted,
-                            PTerm::Cmp(IdxCmp::Le, Box::new(lhs), Box::new(rm2)),
-                            used,
-                        );
+                        None
+                    };
+                    if z_nn {
+                        let mut used = base.clone();
+                        merge_hyps(&mut used, find_dep(&nonneg_deps, z));
+                        if *delta == 0 {
+                            push_lemma(
+                                hyps,
+                                deps,
+                                &mut emitted,
+                                PTerm::Cmp(IdxCmp::Le, Box::new(rm1.clone()), Box::new(rm2.clone())),
+                                used,
+                            );
+                        } else if let Some(ref rz_t) = rz {
+                            let lhs = ITerm::Bin(IdxOp::Add, Box::new(rm1.clone()), Box::new(rz_t.clone()));
+                            push_lemma(
+                                hyps,
+                                deps,
+                                &mut emitted,
+                                PTerm::Cmp(IdxCmp::Le, Box::new(lhs), Box::new(rm2.clone())),
+                                used,
+                            );
+                        }
+                    }
+                    if z_np && emitted < MAX_MONO_LEMMAS {
+                        let mut used = base;
+                        merge_hyps(&mut used, find_dep(&nonpos_deps, z));
+                        if *delta == 0 {
+                            push_lemma(
+                                hyps,
+                                deps,
+                                &mut emitted,
+                                PTerm::Cmp(IdxCmp::Le, Box::new(rm2), Box::new(rm1)),
+                                used,
+                            );
+                        } else if let Some(rz_t) = rz {
+                            // `z <= 0` and `x1 + 1 <= x2` -> `z*x2 <= z*x1 + z`.
+                            let rhs = ITerm::Bin(IdxOp::Add, Box::new(rm1), Box::new(rz_t));
+                            push_lemma(
+                                hyps,
+                                deps,
+                                &mut emitted,
+                                PTerm::Cmp(IdxCmp::Le, Box::new(rm2), Box::new(rhs)),
+                                used,
+                            );
+                        }
                     }
                 }
+            }
+        }
+    }
+
+    // Rule M3: two-sided bilinear monotonicity `0 <= x1 <= x2, 0 <= y1 <= y2 |- x1*y1 <= x2*y2`.
+    for i in 0..muls.len() {
+        if emitted >= MAX_MONO_LEMMAS {
+            break;
+        }
+        let (m1, a1, b1, ra1, rb1) = muls[i];
+        for j in 0..muls.len() {
+            if i == j || emitted >= MAX_MONO_LEMMAS {
+                continue;
+            }
+            let (m2, a2, b2, ra2, rb2) = muls[j];
+            for (x2_node, rx2, y2_node, ry2) in [(a2, ra2, b2, rb2), (b2, rb2, a2, ra2)] {
+                if ra1 == rx2 || rb1 == ry2 || emitted >= MAX_MONO_LEMMAS {
+                    continue;
+                }
+                let cond_x = nonneg_bits.contains(ra1) && nonneg_bits.contains(ry2);
+                let cond_y = nonneg_bits.contains(rb1) && nonneg_bits.contains(rx2);
+                if !cond_x && !cond_y {
+                    continue;
+                }
+                let Some((_, _, d1, ref dep1)) = ords.iter().find(|(ox, oy, _, _)| *ox == ra1 && *oy == rx2) else {
+                    continue;
+                };
+                let Some((_, _, d2, ref dep2)) = ords.iter().find(|(ox, oy, _, _)| *ox == rb1 && *oy == ry2) else {
+                    continue;
+                };
+                let mut used = Vec::new();
+                merge_hyps(&mut used, dep1);
+                merge_hyps(&mut used, dep2);
+                if cond_x {
+                    merge_hyps(&mut used, find_dep(&nonneg_deps, ra1));
+                    merge_hyps(&mut used, find_dep(&nonneg_deps, ry2));
+                } else {
+                    merge_hyps(&mut used, find_dep(&nonneg_deps, rb1));
+                    merge_hyps(&mut used, find_dep(&nonneg_deps, rx2));
+                }
+                eg.explain(a1, ra1, &mut used);
+                eg.explain(b1, rb1, &mut used);
+                eg.explain(x2_node, rx2, &mut used);
+                eg.explain(y2_node, ry2, &mut used);
+                let rm1 = eg.rewrite_term_for_la(&eg.node_terms[m1], &mut used);
+                let rm2 = eg.rewrite_term_for_la(&eg.node_terms[m2], &mut used);
+                let nn_x1 = nonneg_bits.contains(ra1);
+                let nn_y1 = nonneg_bits.contains(rb1);
+                let lhs = if *d1 == 1 && *d2 == 1 && nn_x1 && nn_y1 {
+                    merge_hyps(&mut used, find_dep(&nonneg_deps, ra1));
+                    merge_hyps(&mut used, find_dep(&nonneg_deps, rb1));
+                    let rx_t = eg.rewrite_term_for_la(&eg.node_terms[ra1], &mut used);
+                    let ry_t = eg.rewrite_term_for_la(&eg.node_terms[rb1], &mut used);
+                    let plus_xy = ITerm::Bin(
+                        IdxOp::Add,
+                        Box::new(rm1),
+                        Box::new(ITerm::Bin(IdxOp::Add, Box::new(rx_t), Box::new(ry_t))),
+                    );
+                    ITerm::Bin(IdxOp::Add, Box::new(plus_xy), Box::new(ITerm::Num("1".into())))
+                } else if *d1 == 1 && nn_y1 {
+                    merge_hyps(&mut used, find_dep(&nonneg_deps, rb1));
+                    let ry_t = eg.rewrite_term_for_la(&eg.node_terms[rb1], &mut used);
+                    ITerm::Bin(IdxOp::Add, Box::new(rm1), Box::new(ry_t))
+                } else if *d2 == 1 && nn_x1 {
+                    merge_hyps(&mut used, find_dep(&nonneg_deps, ra1));
+                    let rx_t = eg.rewrite_term_for_la(&eg.node_terms[ra1], &mut used);
+                    ITerm::Bin(IdxOp::Add, Box::new(rm1), Box::new(rx_t))
+                } else {
+                    rm1
+                };
+                push_lemma(
+                    hyps,
+                    deps,
+                    &mut emitted,
+                    PTerm::Cmp(IdxCmp::Le, Box::new(lhs), Box::new(rm2)),
+                    used,
+                );
             }
         }
     }
@@ -3460,6 +4541,7 @@ fn simplex_mbtc_model(constraints: &[LinConstraint], sorts: &Sorts) -> SimplexOu
 /// certifying every merged equality through `run_la` for exact minimal provenance.
 fn propagate_la_equalities(
     eg: &mut EGraph,
+    facts: &[Fact],
     la_hyps: &[PTerm],
     la_deps: &[Vec<HypId>],
     sorts: &Sorts,
@@ -3694,7 +4776,7 @@ fn propagate_la_equalities(
     }
 
     if merged_any {
-        eg.propagate(eval_app);
+        eg.propagate(eval_app, facts, sorts);
     }
     merged_any
 }
@@ -3763,22 +4845,22 @@ fn solve_branch(
             _ => {}
         }
     }
-    eg.propagate(eval_app);
+    eg.propagate(eval_app, facts, sorts);
 
     // Nelson-Oppen combination loop: CC <-> Linear Arithmetic.
     for round in 0..MAX_NO_ROUNDS {
         if let Some(used) = check_cc_contradiction(&eg, facts) {
             return Some(used);
         }
-        if let Some(used) = check_cc_goal(&eg, facts, &goal, eval_app) {
+        if let Some(used) = check_cc_goal(&eg, facts, &goal, sorts, eval_app) {
             return Some(used);
         }
 
         // For disjunctive goals, try proving either disjunct directly before
         // paying for LA/case splitting.
         if let PTerm::Or(a, b) = &goal {
-            if let Some(used) = check_cc_goal(&eg, facts, a, eval_app)
-                .or_else(|| check_cc_goal(&eg, facts, b, eval_app))
+            if let Some(used) = check_cc_goal(&eg, facts, a, sorts, eval_app)
+                .or_else(|| check_cc_goal(&eg, facts, b, sorts, eval_app))
             {
                 return Some(used);
             }
@@ -3811,7 +4893,7 @@ fn solve_branch(
 
         // Linear Arithmetic -> CC equality sharing.
         if round + 1 < MAX_NO_ROUNDS
-            && propagate_la_equalities(&mut eg, &la_hyps, &la_deps, sorts, eval_app)
+            && propagate_la_equalities(&mut eg, facts, &la_hyps, &la_deps, sorts, eval_app)
         {
             continue;
         }
@@ -4366,5 +5448,155 @@ mod tests {
         )
         .expect("7 == 9 through chain should trigger const contradiction");
         assert_eq!(contra_used, vec![0, 1, 2]);
+    }
+
+    #[test]
+    fn groebner_spoly_cancellation_and_signed_nonlinear() {
+        let mul = |a: ITerm, b: ITerm| ITerm::Bin(IdxOp::Mul, Box::new(a), Box::new(b));
+        let sorts = Sorts {
+            vars: ["a", "b", "c", "d", "e", "x", "y", "z", "i", "j", "rows", "cols"]
+                .into_iter()
+                .map(|s| (s.to_string(), IntSort::Int))
+                .collect(),
+            fns: vec![("f".into(), 1, IntSort::Int)],
+            values: vec![],
+        };
+
+        // 1. Bounded Buchberger S-polynomials:
+        //    (a) a*b == 1, b*c == 1 |- f a == f c
+        let u_sp1 = grind_solve(
+            &[eq(mul(var("a"), var("b")), num(1)), eq(mul(var("b"), var("c")), num(1))],
+            2,
+            &eq(app("f", vec![var("a")]), app("f", vec![var("c")])),
+            &sorts,
+        )
+        .expect("S-polynomial of a*b=1 and b*c=1 should derive a=c");
+        assert_eq!(u_sp1, vec![0, 1]);
+
+        //    (b) a*b == c, a*d == e |- f (c*d) == f (b*e)
+        let u_sp2 = grind_solve(
+            &[eq(mul(var("a"), var("b")), var("c")), eq(mul(var("a"), var("d")), var("e"))],
+            2,
+            &eq(app("f", vec![mul(var("c"), var("d"))]), app("f", vec![mul(var("b"), var("e"))])),
+            &sorts,
+        )
+        .expect("S-polynomial of a*b=c and a*d=e should equate c*d and b*e");
+        assert_eq!(u_sp2, vec![0, 1]);
+
+        // 2. Linear back-substitution invalidating & re-reducing an earlier mono rule:
+        //    a*b == c, a == 2 |- f (2*b) == f c
+        let u_back = grind_solve(
+            &[eq(mul(var("a"), var("b")), var("c")), eq(var("a"), num(2))],
+            2,
+            &eq(app("f", vec![mul(num(2), var("b"))]), app("f", vec![var("c")])),
+            &sorts,
+        )
+        .expect("linear rule a=2 back-substituted into mono rule a*b=c should derive 2*b=c");
+        assert_eq!(u_back, vec![0, 1]);
+
+        // 3. Symbolic nonzero factor cancellation + exact provenance:
+        let ne = |a: ITerm, b: ITerm| PTerm::Cmp(IdxCmp::Ne, Box::new(a), Box::new(b));
+        let gt = |a: ITerm, b: ITerm| PTerm::Cmp(IdxCmp::Gt, Box::new(a), Box::new(b));
+        let ge = |a: ITerm, b: ITerm| PTerm::Cmp(IdxCmp::Ge, Box::new(a), Box::new(b));
+        let u_cancel = grind_solve(
+            &[
+                eq(var("z"), var("z")),
+                eq(mul(var("a"), var("c")), mul(var("b"), var("c"))),
+                gt(var("c"), num(0)),
+            ],
+            3,
+            &eq(app("f", vec![var("a")]), app("f", vec![var("b")])),
+            &sorts,
+        )
+        .expect("c > 0 should cancel c in a*c == b*c");
+        assert_eq!(u_cancel, vec![1, 2], "must cite both a*c==b*c and c>0 via Just::Poly");
+
+        let u_zero_prod = grind_solve(
+            &[eq(mul(var("a"), var("b")), num(0)), ne(var("a"), num(0))],
+            2,
+            &eq(app("f", vec![var("b")]), app("f", vec![num(0)])),
+            &sorts,
+        )
+        .expect("a /= 0 should cancel a in a*b == 0");
+        assert_eq!(u_zero_prod, vec![0, 1]);
+
+        // Soundness: omitting c /= 0 must refuse canceling c!
+        assert!(
+            grind_solve(
+                &[eq(mul(var("a"), var("c")), mul(var("b"), var("c")))],
+                1,
+                &eq(app("f", vec![var("a")]), app("f", vec![var("b")])),
+                &sorts,
+            )
+            .is_none(),
+            "a*c == b*c alone must NOT deduce a == b when c can be 0"
+        );
+
+        // 4. Squares, AM-GM, signed products, two-sided monotonicity & transitive offset closure:
+        grind_solve(&[], 0, &ge(mul(var("x"), var("x")), num(0)), &sorts)
+            .expect("x * x >= 0 must hold unconditionally over Int");
+        grind_solve(&[ne(var("x"), num(0))], 1, &ge(mul(var("x"), var("x")), num(1)), &sorts)
+            .expect("x /= 0 |- x * x >= 1");
+        grind_solve(
+            &[],
+            0,
+            &le(
+                mul(num(2), mul(var("a"), var("b"))),
+                add(mul(var("a"), var("a")), mul(var("b"), var("b"))),
+            ),
+            &sorts,
+        )
+        .expect("2*a*b <= a*a + b*b must hold via AM-GM square lemma");
+
+        // Negative shared factor: a <= b, c <= 0 |- b*c <= a*c
+        grind_solve(
+            &[le(var("a"), var("b")), le(var("c"), num(0))],
+            2,
+            &le(mul(var("b"), var("c")), mul(var("a"), var("c"))),
+            &sorts,
+        )
+        .expect("negative factor monotonicity should reverse a <= b into b*c <= a*c");
+
+        // Negative unsoundness: without c <= 0, b*c <= a*c must fail!
+        assert!(
+            grind_solve(
+                &[le(var("a"), var("b"))],
+                1,
+                &le(mul(var("b"), var("c")), mul(var("a"), var("c"))),
+                &sorts,
+            )
+            .is_none(),
+            "unconstrained c must NOT derive b*c <= a*c"
+        );
+
+        // Two-sided bilinear monotonicity + transitive affine offset:
+        // 0 <= a <= b, 0 <= c <= d |- a*c <= b*d
+        grind_solve(
+            &[
+                ge(var("a"), num(0)),
+                le(var("a"), var("b")),
+                ge(var("c"), num(0)),
+                le(var("c"), var("d")),
+            ],
+            4,
+            &le(mul(var("a"), var("c")), mul(var("b"), var("d"))),
+            &sorts,
+        )
+        .expect("two-sided bilinear monotonicity should prove a*c <= b*d");
+
+        // Transitive offset + stride: 0 <= i, i + 1 <= j, j <= rows, 0 <= k < cols |- i*cols + k < rows*cols
+        let nat_only = nat_sorts(&["i", "j", "rows", "k", "cols"]);
+        let u_trans = grind_solve(
+            &[
+                le(add(var("i"), num(1)), var("j")),
+                le(var("j"), var("rows")),
+                lt(var("k"), var("cols")),
+            ],
+            3,
+            &lt(add(mul(var("i"), var("cols")), var("k")), mul(var("rows"), var("cols"))),
+            &nat_only,
+        )
+        .expect("transitive offset closure i+1<=j<=rows and k<cols must prove i*cols+k < rows*cols");
+        assert_eq!(u_trans, vec![0, 1, 2]);
     }
 }

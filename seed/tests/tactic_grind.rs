@@ -423,3 +423,67 @@ fn gcd_deglex_monotonicity_and_int_promoted_parity() {
         "stale evidence",
     );
 }
+
+#[test]
+fn groebner_spoly_cancellation_and_signed_nonlinear_parity() {
+    checks(&format!(
+        r#"{HELPERS}
+  proof spoly-chain :: (a :: Nat) -> (b :: Nat) -> (c :: Nat) -> (h1 :: a * b == 1) -> (h2 :: b * c == 1) -> f a == f c
+  proof spoly-chain a b c h1 h2 = by grind
+
+  proof lin-backsub-mono :: (a :: Nat) -> (b :: Nat) -> (c :: Nat) -> (d :: Nat) -> (e :: Nat) -> (h1 :: a * b == c * d) -> (h2 :: a == e) -> f (e * b) == f (c * d)
+  proof lin-backsub-mono a b c d e h1 h2 = by grind
+
+  proof cancel-nz-factor :: (a :: Int) -> (x :: Int) -> (y :: Int) -> (h1 :: a * x == a * y) -> (h2 :: a /= 0) -> x == y
+  proof cancel-nz-factor a x y h1 h2 = by grind
+
+  proof cancel-zero-prod :: (a :: Int) -> (b :: Int) -> (h1 :: a * b == 0) -> (h2 :: a /= 0) -> b == 0
+  proof cancel-zero-prod a b h1 h2 = by grind
+
+  proof sq-nonneg :: (x :: Int) -> x * x >= 0
+  proof sq-nonneg x = by grind
+
+  proof sq-nz-pos :: (x :: Int) -> (h :: x /= 0) -> x * x >= 1
+  proof sq-nz-pos x h = by grind
+
+  proof amgm-two :: (a :: Int) -> (b :: Int) -> 2 * (a * b) <= a * a + b * b
+  proof amgm-two a b = by grind
+
+  proof mono-neg-flip :: (a :: Int) -> (b :: Int) -> (c :: Int) -> (hc :: c <= 0) -> (hab :: a <= b) -> b * c <= a * c
+  proof mono-neg-flip a b c hc hab = by grind
+
+  proof mono-opp-signs :: (a :: Int) -> (b :: Int) -> (ha :: a > 0) -> (hb :: b < 0) -> a * b < 0
+  proof mono-opp-signs a b ha hb = by grind
+
+  proof mono-bilinear-m3 :: (a :: Int) -> (b :: Int) -> (c :: Int) -> (d :: Int) -> (ha0 :: 0 <= a) -> (hac :: a <= c) -> (hb0 :: 0 <= b) -> (hbd :: b <= d) -> a * b <= c * d
+  proof mono-bilinear-m3 a b c d ha0 hac hb0 hbd = by grind
+
+  stride-trans-fin :: (rows :: Nat) -> (cols :: Nat) -> (i :: Nat) -> (k :: Nat) -> (j :: Nat) -> (h1 :: i + 1 <= k) -> (h2 :: k <= rows) -> (h3 :: j < cols) -> Fin (rows * cols)
+  stride-trans-fin rows cols i k j h1 h2 h3 = Fin (i * cols + j) (by grind)
+"#
+    ));
+
+    refuses(
+        r#"
+  proof bad-cancel-no-nz :: (a :: Int) -> (x :: Int) -> (y :: Int) -> (h :: a * x == a * y) -> x == y
+  proof bad-cancel-no-nz a x y h = by grind
+"#,
+        "could not prove",
+    );
+
+    refuses(
+        r#"
+  unsafe-cancel-stale :: forall region. Mut region Nat -> (k :: Nat) -> (x :: Nat) -> (y :: Nat) -> Option (Fin 5)
+  unsafe-cancel-stale m k x y = case decide (k == copyOut m) of
+    Yes eq -> case decide (k * x == k * y) of
+      Yes hxy -> case decide (copyOut m /= 0) of
+        Yes hnz -> case decide (x < 5) of
+          Yes hlt -> let u = refSet m 0 in Some (Fin y (by grind))
+          No _ -> None
+        No _ -> None
+      No _ -> None
+    No _ -> None
+"#,
+        "stale evidence",
+    );
+}
