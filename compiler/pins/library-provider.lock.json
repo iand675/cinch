@@ -1,9 +1,9 @@
 {
-  "commit": "9a719fa790f1bc8fdcf3baf6cbcd676c8701f9f7",
-  "description": "ABI 10 packed provider with bounded Buchberger S-polynomials, nonzero cancellation, and signed nonlinear reasoning in grind.",
-  "revision": "9a719fa790f1bc8fdcf3baf6cbcd676c8701f9f7",
+  "commit": "56eae59f0db0c5a42e5b0fdf091ec6623360cfe4",
+  "description": "ABI 10 packed provider with non-monic S-polynomials, scalar-peeled AM-GM/monotonicity, and multi-binding stale evidence parity.",
+  "revision": "56eae59f0db0c5a42e5b0fdf091ec6623360cfe4",
   "runtime_abi": 10,
   "schema": 1,
-  "source_hash": "8e2a23c22aa9c294dbbef25d5effa391c20fdb3e3b8a7e4dda19fccca0b4982c",
-  "source_sha256": "8e2a23c22aa9c294dbbef25d5effa391c20fdb3e3b8a7e4dda19fccca0b4982c"
+  "source_hash": "c9ad3341bf0d8951cdc8f030009b7745cfae584a722444811e3dbb972101495e",
+  "source_sha256": "c9ad3341bf0d8951cdc8f030009b7745cfae584a722444811e3dbb972101495e"
 }

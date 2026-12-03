@@ -1,11 +1,11 @@
 {
-  "commit": "9a719fa790f1bc8fdcf3baf6cbcd676c8701f9f7",
-  "description": "ABI 10 seed with bounded Buchberger S-polynomials, nonzero cancellation, and signed nonlinear reasoning in grind.",
+  "commit": "56eae59f0db0c5a42e5b0fdf091ec6623360cfe4",
+  "description": "ABI 10 seed with non-monic S-polynomials, scalar-peeled AM-GM/monotonicity, and multi-binding stale evidence parity.",
   "patch": "compiler/seed/stage0.patch",
   "patch_sha256": "e6d92d662b708b720d4b30109f1bda620ec140f45f00928bd67aaa1e6054daf8",
-  "revision": "9a719fa790f1bc8fdcf3baf6cbcd676c8701f9f7",
+  "revision": "56eae59f0db0c5a42e5b0fdf091ec6623360cfe4",
   "runtime_abi": 10,
   "schema": 1,
-  "source_hash": "6cc63596799052be70829c692cae00836a8a57419ccdaa73902c9a1809714df1",
-  "source_sha256": "6cc63596799052be70829c692cae00836a8a57419ccdaa73902c9a1809714df1"
+  "source_hash": "8d4d6d1b4e7fe90c35ba6b081a7f6e3368d3d7898fe150ec694a4d0e8be40d0b",
+  "source_sha256": "8d4d6d1b4e7fe90c35ba6b081a7f6e3368d3d7898fe150ec694a4d0e8be40d0b"
 }
