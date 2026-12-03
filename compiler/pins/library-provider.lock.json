@@ -1,9 +1,9 @@
 {
-  "commit": "feb68a55c2ae835adeede5a4842b1a1c07d9eff3",
-  "description": "ABI 10 packed provider with bitsets, radix-4 tries, and O(1) tables in grind.",
-  "revision": "feb68a55c2ae835adeede5a4842b1a1c07d9eff3",
+  "commit": "9a719fa790f1bc8fdcf3baf6cbcd676c8701f9f7",
+  "description": "ABI 10 packed provider with bounded Buchberger S-polynomials, nonzero cancellation, and signed nonlinear reasoning in grind.",
+  "revision": "9a719fa790f1bc8fdcf3baf6cbcd676c8701f9f7",
   "runtime_abi": 10,
   "schema": 1,
-  "source_hash": "ec7422b3cc2ac0bc440f75a3aae5db67fc5bc90a93f2b307f3e63c8c7a14e154",
-  "source_sha256": "ec7422b3cc2ac0bc440f75a3aae5db67fc5bc90a93f2b307f3e63c8c7a14e154"
+  "source_hash": "8e2a23c22aa9c294dbbef25d5effa391c20fdb3e3b8a7e4dda19fccca0b4982c",
+  "source_sha256": "8e2a23c22aa9c294dbbef25d5effa391c20fdb3e3b8a7e4dda19fccca0b4982c"
 }

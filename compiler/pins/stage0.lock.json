@@ -1,11 +1,11 @@
 {
-  "commit": "feb68a55c2ae835adeede5a4842b1a1c07d9eff3",
-  "description": "ABI 10 seed with bitsets, radix-4 tries, and O(1) tables in grind.",
+  "commit": "9a719fa790f1bc8fdcf3baf6cbcd676c8701f9f7",
+  "description": "ABI 10 seed with bounded Buchberger S-polynomials, nonzero cancellation, and signed nonlinear reasoning in grind.",
   "patch": "compiler/seed/stage0.patch",
   "patch_sha256": "e6d92d662b708b720d4b30109f1bda620ec140f45f00928bd67aaa1e6054daf8",
-  "revision": "feb68a55c2ae835adeede5a4842b1a1c07d9eff3",
+  "revision": "9a719fa790f1bc8fdcf3baf6cbcd676c8701f9f7",
   "runtime_abi": 10,
   "schema": 1,
-  "source_hash": "bebf2453015d31fc4938fbb38b155a956f56233034598dd6e62eb9c21e64dedb",
-  "source_sha256": "bebf2453015d31fc4938fbb38b155a956f56233034598dd6e62eb9c21e64dedb"
+  "source_hash": "6cc63596799052be70829c692cae00836a8a57419ccdaa73902c9a1809714df1",
+  "source_sha256": "6cc63596799052be70829c692cae00836a8a57419ccdaa73902c9a1809714df1"
 }
