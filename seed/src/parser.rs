@@ -2555,11 +2555,35 @@ impl<'a> Parser<'a> {
             }
         }
         self.expect(&Tok::Where, "`where`")?;
-        let ops = self.parse_block_items("the effect block", |p| p.parse_method_signature())?;
-        if ops.is_empty() {
+        let raw_ops = self.parse_block_items("the effect block", |p| {
+            let attrs = p.parse_attr_list()?;
+            let mut multishot = false;
+            for attr in attrs {
+                if attr.name() == "multishot" && attr.args.is_none() {
+                    multishot = true;
+                } else {
+                    return Err(Error::at(
+                        attr.span,
+                        format!(
+                            "unsupported attribute `#[{}]` on effect operation (only `#[multishot]` is allowed)",
+                            attr.name()
+                        ),
+                    ));
+                }
+            }
+            let (op_name, op_ty) = p.parse_method_signature()?;
+            Ok((op_name, op_ty, multishot))
+        })?;
+        if raw_ops.is_empty() {
             return Err(Error::at(span, "an effect needs at least one operation"));
         }
-        Ok(EffectDecl { name, params, param_kinds, ops, span })
+        let mut ops = Vec::with_capacity(raw_ops.len());
+        let mut op_multishot = Vec::with_capacity(raw_ops.len());
+        for (op_name, op_ty, ms) in raw_ops {
+            ops.push((op_name, op_ty));
+            op_multishot.push(ms);
+        }
+        Ok(EffectDecl { name, params, param_kinds, ops, op_multishot, span })
     }
 
     fn parse_instance(&mut self) -> Result<InstDecl> {

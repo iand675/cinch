@@ -1511,6 +1511,8 @@ pub struct EffectDecl {
     /// Optional explicit kind annotation per parameter (`"Region"` or `"Type"`).
     pub param_kinds: Vec<Option<String>>,
     pub ops: Vec<(Name, Type)>,
+    /// Parallel to `ops`: `true` iff the operation carries `#[multishot]`.
+    pub op_multishot: Vec<bool>,
     pub span: Span,
 }
 

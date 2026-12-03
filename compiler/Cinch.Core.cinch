@@ -59,9 +59,9 @@ module Cinch.Core where
   export writes-move-nothing, term-scope
   export scoped-branch-facts, call-operand-writes, scoped-borrow-read-index
   export CHandler, CHandle, CHandlerOperation, CHandlerEnd
-  export handler-kind, handler-type, handler-parts, handler-residual, handler-operation-scheme, handler-clause-type, handler-resumption-safe, handler-resumption-count, handler-body-direct, handler-performs
-  export handler-is-evidence, handler-abort-mask, handler-body-allowed, handler-strip-evidence, handler-closure-classify, scheme-is-uninhabited-op
-  export term-aborts-uninhabited, row-has-uninhabited-effect
+  export handler-kind, handler-type, handler-parts, handler-residual, handler-operation-scheme, handler-clause-type, handler-resumption-safe, handler-resumption-safe-for, handler-resumption-count, handler-resumption-count-for, handler-body-direct, handler-performs
+  export handler-is-evidence, handler-abort-mask, handler-capture-mask, handler-escapes-k, handler-body-allowed, handler-strip-evidence, handler-closure-classify, scheme-is-uninhabited-op
+  export term-aborts-uninhabited, row-has-uninhabited-effect, row-has-multishot-effect, row-has-user-effect, row-has-unhandled-abort-effect, label-is-multishot-effect
   export CProofRef, CProofRefl, CProofSearch, CProofComb, CProofTodo, CErasedApply, scope-erased, scoped-proof-reference, reflexive-equality
   export prove-erased-goal, prove-omega-erased-goal, prove-grind-check, prove-grind-check-with, scoped-erased-witness, scoped-erased-witness-in, scoped-erased-witness-with, scoped-erased-witness-lemmas, simp-erased-goal, simp-erased-goal-with, scheme-concludes-prop, run-tactic-plan, verify-tactic-plan, replace-utype
   export scoped-list-index, checked-length-index, exact-refined-length
@@ -132,6 +132,7 @@ module Cinch.Core where
     operation-name :: String
     operation-slot :: Nat
     operation-scheme :: Scheme
+    operation-multishot :: Bool
   record CoreEffect where
     s :: Span
     effect-name :: String
@@ -704,7 +705,7 @@ module Cinch.Core where
   -- evidence and is refused here rather than treated as unrestricted.
   resume-uses :: (Nat -> Nat -> Nat) -> Nat -> CoreTerm -> Nat
   resume-uses choose id term = case term of
-    CLocal sp ty key name actuals -> if id == key then 2 else 0
+    CLocal sp ty key name actuals -> if id == key then 1 else 0
     CApply sp ty (CLocal at ft key name actuals) arg -> if id == key then 1 + resume-uses choose id arg else resume-uses choose id arg
     CApply sp ty f x -> resume-uses choose id f + resume-uses choose id x
     CApplyEff sp ty row f x -> resume-uses choose id f + resume-uses choose id x
@@ -749,6 +750,47 @@ module Cinch.Core where
     CRecursiveBindingsEnd -> 0
     CRecursiveBinding key name value rest -> resume-uses choose id value + recursive-resume-uses choose id rest
     other -> 0
+  -- Whether `id` appears anywhere other than as the direct callee `id arg`.
+  resume-escapes :: Nat -> CoreTerm -> Bool
+  resume-escapes id term = case term of
+    CLocal sp ty key name actuals -> id == key
+    CApply sp ty (CLocal at ft key name actuals) arg ->
+      if id == key then resume-uses resume-max id arg > 0 else resume-escapes id arg
+    CApply sp ty f x -> resume-escapes id f || resume-escapes id x
+    CApplyEff sp ty row f x -> resume-escapes id f || resume-escapes id x
+    CErasedApply sp ty row f witness -> resume-escapes id f
+    CLambda sp ty pattern body -> resume-uses resume-max id body > 0
+    CLet sp ty key name sc rhs body -> resume-escapes id rhs || (key /= id && resume-escapes id body)
+    CRecursiveFunctions sp ty members body -> recursive-resume-uses resume-max id members > 0 || resume-escapes id body
+    CRecursiveValues sp ty region members body -> recursive-resume-uses resume-max id members > 0 || resume-escapes id body
+    CIf sp ty condition yes no -> resume-escapes id condition || resume-escapes id yes || resume-escapes id no
+    CCase sp ty value alts -> resume-escapes id value || resume-escapes id alts
+    CAlternative sp pattern body rest -> resume-escapes id body || resume-escapes id rest
+    CArgument sp first rest -> resume-escapes id first || resume-escapes id rest
+    CTuple sp ty fields -> resume-escapes id fields
+    CPolyIntro sp ty poly-ids fields -> resume-uses resume-max id fields > 0
+    CPolyElim sp ty fields poly-args -> resume-escapes id fields
+    CQualIntro sp ty givens body -> resume-uses resume-max id body > 0
+    CQualElim sp ty value evidence -> resume-escapes id value
+    CPrimitive sp ty name args -> resume-escapes id args
+    CDecision sp ty predicate body -> resume-escapes id body
+    CProved sp ty evidence body -> resume-escapes id body
+    CRefine sp ty evidence body -> resume-escapes id body
+    CRefineProof sp ty witness body -> resume-escapes id witness || resume-escapes id body
+    CForget sp ty body -> resume-escapes id body
+    CCast sp ty body -> resume-escapes id body
+    CRequire sp ty body -> resume-escapes id body
+    CDischarge sp ty evidence _ body -> resume-escapes id body
+    CGuard sp ty condition body -> resume-escapes id condition || resume-escapes id body
+    CScope sp ty region evidence callback -> resume-uses resume-max id callback > 0
+    CMemoScope sp ty region body -> resume-escapes id body
+    CSpawn sp ty token body -> resume-escapes id token || resume-uses resume-max id body > 0
+    CJoin sp ty token body -> resume-escapes id token || resume-escapes id body
+    CWith sp ty given value body -> resume-escapes id value || resume-escapes id body
+    CHandle sp ty label residual body handled-by -> resume-escapes id body || resume-escapes id handled-by
+    CHandler sp ty returned operations -> resume-uses resume-max id returned > 0 || resume-uses resume-max id operations > 0
+    CHandlerOperation sp slot openings row closure rest -> resume-uses resume-max id closure > 0 || resume-escapes id rest
+    other -> False
   -- A failed guard continues to later alternatives. Calls performed by
   -- the guard therefore add to calls in the later branch, rather than
   -- being counted as mutually exclusive with that branch.
@@ -774,21 +816,29 @@ module Cinch.Core where
     CCast sp ty value -> resume-alternative-uses choose id value later
     other -> resume-uses choose id body
   handler-resumption-safe :: UType -> CoreTerm -> Bool
-  handler-resumption-safe operation closure = handler-resumption-count False operation closure
+  handler-resumption-safe operation closure = handler-resumption-count-for False False operation closure
+  handler-resumption-safe-for :: Bool -> UType -> CoreTerm -> Bool
+  handler-resumption-safe-for multishot operation closure = handler-resumption-count-for False multishot operation closure
   resume-min :: Nat -> Nat -> Nat
   resume-min a b = if a < b then a else b
   handler-resumption-count :: Bool -> UType -> CoreTerm -> Bool
-  handler-resumption-count exact operation closure = case closure of
+  handler-resumption-count exact operation closure = handler-resumption-count-for exact False operation closure
+  handler-resumption-count-for :: Bool -> Bool -> UType -> CoreTerm -> Bool
+  handler-resumption-count-for exact multishot operation closure = case closure of
     CLambda sp ty pattern body -> case arrow-shape operation of
-      UFun a b -> handler-resumption-count exact b body
-      UFunEff a row b -> if operation-function b then handler-resumption-count exact b body else resume-body-safe exact body
-      UPi id name a row b -> if operation-function b then handler-resumption-count exact b body else resume-body-safe exact body
-      UProofFun predicate row b -> if operation-function b then handler-resumption-count exact b body else resume-body-safe exact body
+      UFun a b -> handler-resumption-count-for exact multishot b body
+      UFunEff a row b -> if operation-function b then handler-resumption-count-for exact multishot b body else resume-body-safe-for exact multishot body
+      UPi id name a row b -> if operation-function b then handler-resumption-count-for exact multishot b body else resume-body-safe-for exact multishot body
+      UProofFun predicate row b -> if operation-function b then handler-resumption-count-for exact multishot b body else resume-body-safe-for exact multishot body
       other -> False
     other -> False
-  resume-body-safe :: Bool -> CoreTerm -> Bool
-  resume-body-safe exact term = case term of
-    CLambda sp ty (CPVar at domain id name) body -> resume-uses resume-max id body <= 1 && (not exact || resume-uses resume-min id body == 1)
+  resume-body-safe-for :: Bool -> Bool -> CoreTerm -> Bool
+  resume-body-safe-for exact multishot term = case term of
+    CLambda sp ty (CPVar at domain id name) body ->
+      if exact then
+        resume-uses resume-max id body == 1 && resume-uses resume-min id body == 1 && not (resume-escapes id body)
+      else
+        multishot || resume-uses resume-max id body <= 1
     CLambda sp ty (CPWild at domain) body -> not exact
     other -> False
 
@@ -892,7 +942,7 @@ module Cinch.Core where
   handler-ops-evidence ops = case ops of
     CHandlerEnd sp -> True
     CHandlerOperation sp slot openings row closure rest ->
-      slot < 64 && handler-closure-classify closure > 0 && handler-ops-evidence rest
+      slot < 64 && handler-ops-evidence rest
     other -> False
   handler-is-evidence :: CoreTerm -> Bool
   handler-is-evidence term = case term of
@@ -911,6 +961,42 @@ module Cinch.Core where
   handler-abort-mask term = case term of
     CHandler sp ty returned operations -> handler-ops-abort-mask operations
     other -> 0
+  handler-ops-capture-mask :: CoreTerm -> Nat
+  handler-ops-capture-mask ops = case ops of
+    CHandlerEnd sp -> 0
+    CHandlerOperation sp slot openings row closure rest ->
+      let bit = if slot < 64 && handler-closure-classify closure == 0 then pow2-nat slot else 0 in
+      bit + handler-ops-capture-mask rest
+    other -> 0
+  handler-capture-mask :: CoreTerm -> Nat
+  handler-capture-mask term = case term of
+    CHandler sp ty returned operations -> handler-ops-capture-mask operations
+    other -> 0
+  handler-closure-escapes :: CoreTerm -> Bool
+  handler-closure-escapes closure = case closure of
+    CLambda sp ty pattern body -> case ty of
+      UFunEff (UFun res out) row out2 -> case pattern of
+        CPVar at domain id name -> resume-escapes id body
+        other -> False
+      UFun (UFun res out) out2 | (case body of CLambda _ _ _ _ -> False; other -> True) -> case pattern of
+        CPVar at domain id name -> resume-escapes id body
+        other -> False
+      UFun a b -> handler-closure-escapes body
+      UPi id name a row b -> handler-closure-escapes body
+      UProofFun pred row b -> handler-closure-escapes body
+      UUsageArrow usage arrow -> handler-closure-escapes (CLambda sp arrow pattern body)
+      other -> False
+    other -> False
+  handler-ops-escape :: CoreTerm -> Bool
+  handler-ops-escape ops = case ops of
+    CHandlerEnd sp -> False
+    CHandlerOperation sp slot openings row closure rest ->
+      handler-closure-escapes closure || handler-ops-escape rest
+    other -> False
+  handler-escapes-k :: CoreTerm -> Bool
+  handler-escapes-k term = case term of
+    CHandler sp ty returned operations -> handler-ops-escape operations
+    other -> False
   handler-body-allowed :: UType -> List String -> CoreTerm -> CoreTerm -> Bool
   handler-body-allowed label names handled-by body =
     handler-is-evidence handled-by || handler-body-direct label names body
@@ -993,6 +1079,61 @@ module Cinch.Core where
   row-has-uninhabited-effect effects row = case row of
     URow labels -> labels-have-uninhabited-effect effects labels
     URowJoin a b -> row-has-uninhabited-effect effects a || row-has-uninhabited-effect effects b
+    other -> False
+  effect-ops-have-multishot :: List CoreOperation -> Bool
+  effect-ops-have-multishot ops = case ops of
+    [] -> False
+    op : rest -> op.operation-multishot || effect-ops-have-multishot rest
+  effect-decl-multishot :: String -> List CoreEffect -> Bool
+  effect-decl-multishot name effects = case effects of
+    [] -> False
+    decl : rest -> if decl.effect-name == name then effect-ops-have-multishot (decl.effect-operations) else effect-decl-multishot name rest
+  label-is-multishot-effect :: List CoreEffect -> UType -> Bool
+  label-is-multishot-effect effects label = case label-head-name-core label of
+    Some name -> effect-decl-multishot name effects
+    None -> False
+  labels-have-multishot-effect :: List CoreEffect -> UType -> Bool
+  labels-have-multishot-effect effects labels = case labels of
+    UArg first rest -> label-is-multishot-effect effects first || labels-have-multishot-effect effects rest
+    other -> False
+  row-has-multishot-effect :: List CoreEffect -> UType -> Bool
+  row-has-multishot-effect effects row = case row of
+    URow labels -> labels-have-multishot-effect effects labels
+    URowJoin a b -> row-has-multishot-effect effects a || row-has-multishot-effect effects b
+    other -> False
+  effect-decl-exists :: String -> List CoreEffect -> Bool
+  effect-decl-exists name effects = case effects of
+    [] -> False
+    decl : rest -> decl.effect-name == name || effect-decl-exists name rest
+  label-in-list :: UType -> List UType -> Bool
+  label-in-list label xs = case xs of
+    [] -> False
+    first : rest -> (case (label-head-name-core label, label-head-name-core first) of
+      (Some a, Some b) -> a == b
+      other -> False) || label-in-list label rest
+  label-is-user-effect :: List CoreEffect -> UType -> Bool
+  label-is-user-effect effects label = case label-head-name-core label of
+    Some name -> name == "Effect.Throw.Throw" || name == interface-global "Effect.Throw.Throw" || effect-decl-exists name effects
+    None -> False
+  labels-have-user-effect :: List CoreEffect -> UType -> Bool
+  labels-have-user-effect effects labels = case labels of
+    UArg first rest -> label-is-user-effect effects first || labels-have-user-effect effects rest
+    other -> False
+  row-has-user-effect :: List CoreEffect -> UType -> Bool
+  row-has-user-effect effects row = case row of
+    URow labels -> labels-have-user-effect effects labels
+    URowJoin a b -> row-has-user-effect effects a || row-has-user-effect effects b
+    other -> False
+  labels-have-unhandled-abort :: List CoreEffect -> List UType -> UType -> Bool
+  labels-have-unhandled-abort effects exact-labels labels = case labels of
+    UArg first rest ->
+      (label-is-user-effect effects first && not (label-in-list first exact-labels))
+      || labels-have-unhandled-abort effects exact-labels rest
+    other -> False
+  row-has-unhandled-abort-effect :: List CoreEffect -> List UType -> UType -> Bool
+  row-has-unhandled-abort-effect effects exact-labels row = case row of
+    URow labels -> labels-have-unhandled-abort effects exact-labels labels
+    URowJoin a b -> row-has-unhandled-abort-effect effects exact-labels a || row-has-unhandled-abort-effect effects exact-labels b
     other -> False
   op-head-is-uninhabited :: List CoreEffect -> CoreTerm -> Bool
   op-head-is-uninhabited effects term = case term of

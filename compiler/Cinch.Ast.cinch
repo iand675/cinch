@@ -191,6 +191,7 @@ module Cinch.Ast where
     TEvidenceField :: Span -> String -> TypeExpr -> TypeExpr
     TUnpackField :: Span -> Bool -> TypeExpr -> TypeExpr
     TVia :: Span -> TypeExpr -> String -> TypeExpr
+    TMultishotOp :: Span -> TypeExpr -> TypeExpr
     TUnmodeled :: Span -> String -> TypeExpr
 
   type-arg-spine :: Span -> List TypeExpr -> TypeExpr
@@ -245,6 +246,7 @@ module Cinch.Ast where
     TEvidenceField s name ty -> s
     TUnpackField s unpacked ty -> s
     TVia s base inst -> s
+    TMultishotOp s ty -> s
     TUnmodeled s text -> s
 
   -- Declaration binders retain their kinds and implicitness. Throwing
@@ -1177,6 +1179,7 @@ module Cinch.Ast where
     TEvidenceField s name ty -> type-unmodeled-count ty
     TUnpackField s unpacked ty -> type-unmodeled-count ty
     TVia s base inst -> type-unmodeled-count base
+    TMultishotOp s ty -> type-unmodeled-count ty
 
   type-unmodeleds :: List TypeExpr -> Nat
   type-unmodeleds ts = case ts of
@@ -1488,6 +1491,7 @@ module Cinch.Ast where
     TEvidenceField s name ty -> JArr (JStr "TEvidenceField") (JArr (JStr name) (JArr (source-identity-type ty) JArrEnd))
     TUnpackField s unpacked ty -> JArr (JStr "TUnpackField") (JArr (JBool unpacked) (JArr (source-identity-type ty) JArrEnd))
     TVia s base inst -> JArr (JStr "TVia") (JArr (source-identity-type base) (JArr (JStr inst) JArrEnd))
+    TMultishotOp s ty -> JArr (JStr "TMultishotOp") (JArr (source-identity-type ty) JArrEnd)
 
   source-identity-pat :: Pat -> Json
   source-identity-pat value = case value of

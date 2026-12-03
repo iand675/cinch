@@ -22,6 +22,23 @@ fn prim_scheme(op: PrimOp) -> Scheme {
         let last = args.pop().expect("Atomic intrinsic argument");
         let labels = vec![EffLabel::plain("MVar")];
         Ty::funs(&args, Ty::fun_eff(last, EffRow::closed(labels), res))
+    } else if let PrimOp::Channel { op, .. } = op {
+        let mut args = args;
+        let last = args.pop().expect("Channel intrinsic argument");
+        let mut labels = vec![EffLabel::plain("Channel")];
+        if op.blocking() { labels.push(EffLabel::plain("Diverge")); }
+        let last_fn = if op.linear_last_arg() {
+            Ty::fun_mult(last, Mult::One, EffRow::closed(labels), res)
+        } else {
+            Ty::fun_eff(last, EffRow::closed(labels), res)
+        };
+        Ty::funs(&args, last_fn)
+    } else if let PrimOp::Select(op) = op {
+        let mut args = args;
+        let last = args.pop().expect("Select intrinsic argument");
+        let mut labels = vec![EffLabel::plain("Channel")];
+        if op.blocking() { labels.push(EffLabel::plain("Diverge")); }
+        Ty::funs(&args, Ty::fun_eff(last, EffRow::closed(labels), res))
     } else {
         Ty::funs(&args, res)
     };
@@ -33,6 +50,7 @@ fn prim_scheme(op: PrimOp) -> Scheme {
         PrimOp::Stm { op, .. } => scheme.params = op.params(),
         PrimOp::MVar { op, .. } => scheme.params = op.params(),
         PrimOp::RwLock { op, .. } => scheme.params = op.params(),
+        PrimOp::Channel { op, .. } => scheme.params = op.params(),
         PrimOp::Slots { op, .. } => scheme.params = op.params(),
         PrimOp::Alloc { op, .. } => scheme.params = op.params(),
         PrimOp::Platform(crate::core::PlatformOp::ArenaEscapeRun) => {
@@ -444,7 +462,7 @@ fn builtin_type_name(name: &str) -> bool {
     }
     matches!(
         name,
-        "Nat" | "Int" | "Bool" | "Unit" | "Bytes" | "Sym" | "Array" | "FixedArray" | "Tensor" | "Columnar" | "TVar" | "MVarCell" | "AtomicCell" | "RwLockCell" | "Type" | "Prop" | "True" | "False"
+        "Nat" | "Int" | "Bool" | "Unit" | "Bytes" | "Sym" | "Array" | "FixedArray" | "Tensor" | "Columnar" | "TVar" | "MVarCell" | "AtomicCell" | "RwLockCell" | "ChannelCell" | "SelectCell" | "Type" | "Prop" | "True" | "False"
             | "Code" | "Syntax" | "SyntaxBinding" | "TypeSyntax" | "PackedCode" | "Declarations" | "Name" | "Secret"
             | "IoCap" | "FileReadCap" | "FileWriteCap" | "ProcCap"
             | "Scope" | "Task"
@@ -464,7 +482,7 @@ fn builtin_type_name(name: &str) -> bool {
 fn reserved_data_type_name(name: &str) -> bool {
     Scalar::parse(name).is_some() || matches!(name,
         "Nat" | "Int" | "Bool" | "Unit" | "Bytes" | "Sym"
-            | "Array" | "FixedArray" | "Tensor" | "Columnar" | "TVar" | "MVarCell" | "AtomicCell" | "RwLockCell"
+            | "Array" | "FixedArray" | "Tensor" | "Columnar" | "TVar" | "MVarCell" | "AtomicCell" | "RwLockCell" | "ChannelCell" | "SelectCell"
             | "Code" | "Syntax" | "TypeSyntax" | "PackedCode"
             | "SyntaxBinding" | "Declarations" | "Name" | "Secret"
             | "IoCap" | "FileReadCap" | "FileWriteCap" | "ProcCap")
@@ -490,7 +508,7 @@ fn accounted_effect(head: &str) -> bool {
 /// it remains a legal, independently handleable source effect, never kernel authority.
 fn declared_effect_head(module: &str, name: &ast::Name) -> String {
     if name.declaration_binding().is_some() || accounted_effect(&name.text)
-        || matches!(name.text.as_str(), "Async" | "Cancel" | "Eval" | "Mut" | "MVar" | "STM") {
+        || matches!(name.text.as_str(), "Async" | "Cancel" | "Eval" | "Mut" | "MVar" | "STM" | "Channel") {
         format!("{module}.{}", name.text)
     } else {
         name.text.clone()
@@ -871,7 +889,7 @@ impl Checker {
     }
 
     fn install_builtins(&mut self) {
-        for n in ["Nat", "Int", "Bool", "Unit", "Bytes", "Sym", "AtomicCell"] {
+        for n in ["Nat", "Int", "Bool", "Unit", "Bytes", "Sym", "AtomicCell", "SelectCell"] {
             self.types.entry(n.to_string()).or_default().push(TypeKind {
                 strict_positive_payload: None,
                 data_family: false,
@@ -888,7 +906,7 @@ impl Checker {
         // a shape, a column layout or a transactional variable's cell.
         for (name, payload) in [
             ("Array", Some(StrictPositivePayload::FiniteOwnedArray)),
-            ("Tensor", None), ("Columnar", None), ("TVar", None), ("MVarCell", None), ("RwLockCell", None),
+            ("Tensor", None), ("Columnar", None), ("TVar", None), ("MVarCell", None), ("RwLockCell", None), ("ChannelCell", None),
         ] {
             self.types.entry(name.into()).or_default().push(TypeKind {
                 strict_positive_payload: payload,
@@ -3712,7 +3730,7 @@ impl Checker {
                         params: &rec.params,
                         references,
                         data_family: false,
-                        reserved: matches!(rec.name.text.as_str(), "Array" | "Tensor" | "Columnar" | "TVar" | "MVarCell" | "AtomicCell" | "RwLockCell"),
+                        reserved: matches!(rec.name.text.as_str(), "Array" | "Tensor" | "Columnar" | "TVar" | "MVarCell" | "AtomicCell" | "RwLockCell" | "ChannelCell" | "SelectCell"),
                         fields: Some(rec.fields.iter().map(|f| f.name.text.clone()).collect()),
                         field_erased: rec.fields.iter().map(|f| f.erased).collect(),
                         capability: is_cap,
@@ -4391,13 +4409,13 @@ impl Checker {
                                 .map_err(|m| Error::at(f.span, crate::diagnostic!("intrinsic {} is declared {}, but {}", f.symbol, s.ty, m)))?;
                         }
                         let rendered = render_scheme(&s);
-                        let kind = if matches!(op, PrimOp::Ad { .. } | PrimOp::Array { .. } | PrimOp::ArrayCompute { .. } | PrimOp::Stm { .. } | PrimOp::MVar { .. } | PrimOp::RwLock { .. } | PrimOp::Slots { .. } | PrimOp::Alloc { .. }) {
+                        let kind = if matches!(op, PrimOp::Ad { .. } | PrimOp::Array { .. } | PrimOp::ArrayCompute { .. } | PrimOp::Stm { .. } | PrimOp::MVar { .. } | PrimOp::RwLock { .. } | PrimOp::Channel { .. } | PrimOp::Slots { .. } | PrimOp::Alloc { .. }) {
                             let (args, result) = op.sig();
                             let repr_params = args.iter().map(|t| crate::repr::repr_of(t, &expected.params, self, &mut |_| {})).collect();
                             // A cell read answers the value's own class,
                             // which the unit's copies resolve per vector;
                             // every array operation answers a block.
-                            let repr_result = matches!(op, PrimOp::Ad { .. } | PrimOp::ArrayCompute { .. } | PrimOp::Stm { .. } | PrimOp::MVar { .. } | PrimOp::RwLock { .. } | PrimOp::Slots { .. } | PrimOp::Alloc { .. })
+                            let repr_result = matches!(op, PrimOp::Ad { .. } | PrimOp::ArrayCompute { .. } | PrimOp::Stm { .. } | PrimOp::MVar { .. } | PrimOp::RwLock { .. } | PrimOp::Channel { .. } | PrimOp::Slots { .. } | PrimOp::Alloc { .. })
                                 .then(|| crate::repr::repr_of(&result, &expected.params, self, &mut |_| {}));
                             self.fns.push(FnDef {
                                 id: fn_id(&module, &f.name.text),
@@ -5655,7 +5673,7 @@ impl Checker {
                     if let Some(hp) = set.hotpatch {
                         self.record_hotpatch_entry(&module, "state", &rec.name.text, hp);
                     }
-                    if matches!(rec.name.text.as_str(), "Array" | "FixedArray" | "Tensor" | "Columnar" | "TVar" | "MVarCell" | "AtomicCell" | "RwLockCell") {
+                    if matches!(rec.name.text.as_str(), "Array" | "FixedArray" | "Tensor" | "Columnar" | "TVar" | "MVarCell" | "AtomicCell" | "RwLockCell" | "ChannelCell" | "SelectCell") {
                         return Err(Error::at(rec.name.span, format!("{} is a builtin primitive type and cannot be redefined", rec.name.text)));
                     }
                     // The head is already registered, with its parameter
@@ -5915,7 +5933,7 @@ impl Checker {
                         || matches!(
                             rec.name.text.as_str(),
                             "Nat" | "Int" | "Bool" | "Unit" | "Bytes" | "Sym"
-                                | "Array" | "FixedArray" | "Tensor" | "Columnar" | "TVar" | "MVarCell" | "AtomicCell" | "RwLockCell"
+                                | "Array" | "FixedArray" | "Tensor" | "Columnar" | "TVar" | "MVarCell" | "AtomicCell" | "RwLockCell" | "ChannelCell" | "SelectCell"
                                 | "Thunk" | "Lazy" | "Later" | "Ref" | "Mut" | "Io"
                                 | "Type" | "Prop"
                         )
@@ -6416,7 +6434,9 @@ impl Checker {
                         }
                     };
                     let mut ops: Vec<(String, Scheme)> = Vec::new();
-                    for (mname, mty) in &eff.ops {
+                    let mut op_multishot: Vec<bool> = Vec::with_capacity(eff.ops.len());
+                    for (op_idx, (mname, mty)) in eff.ops.iter().enumerate() {
+                        let is_multishot = eff.op_multishot.get(op_idx).copied().unwrap_or(false);
                         let mut extra: Vec<String> = Vec::new();
                         let mut rest = mty;
                         loop {
@@ -6508,11 +6528,13 @@ impl Checker {
                             kind: ValueKind::EffectOp {
                                 head: head.clone(),
                                 slot,
+                                multishot: is_multishot,
                             },
                         };
                         self.add_value(info, mname.span)?;
                         self.effect_ops.insert((module.clone(), mname.text.clone()), ());
                         ops.push((mname.text.clone(), scheme));
+                        op_multishot.push(is_multishot);
                     }
                     let ops_for_iface = ops.clone();
                     self.effects.insert(
@@ -6522,6 +6544,7 @@ impl Checker {
                             region_param,
                             type_param,
                             ops,
+                            op_multishot,
                         },
                     );
                     let inherited: Vec<ast::TypeBinder> = eff.params.iter().map(|p| ast::TypeBinder {
@@ -10104,7 +10127,9 @@ impl Checker {
                     } else {
                         let mut unit_cx = LowerCx::new(self, &unit_tparams, &own);
                         let inf = if result.is_none() { unit_cx.expr_class(&h.body) } else { None };
-                        (finalize_fn(h.id, h.params, h.body, None, None, crate::core::FnHints::default(), crate::core::FnMeta::default(), &mut unit_cx)?, inf)
+                        let f = finalize_fn(h.id, h.params, h.body, None, None, crate::core::FnHints::default(), crate::core::FnMeta::default(), &mut unit_cx)?;
+                        done.extend(unit_cx.extra_fns.borrow_mut().drain(..));
+                        (f, inf)
                     };
                     if result.is_some() {
                         unit.repr.result = result;
@@ -10113,6 +10138,7 @@ impl Checker {
                     }
                     done.push(unit);
                 }
+                done.extend(cx.extra_fns.borrow_mut().drain(..));
             }
             if let Some(definition) = done.first() {
                 if let Some(capture) = self.source_captures.get(&definition.id) {
@@ -10221,11 +10247,14 @@ impl Checker {
                                 finalize_fn(h.id, h.params, h.body, None, None, crate::core::FnHints::default(), crate::core::FnMeta::default(), &mut cx)?
                             } else {
                                 let mut unit_cx = LowerCx::new(self, &unit_tparams, &own);
-                                finalize_fn(h.id, h.params, h.body, None, None, crate::core::FnHints::default(), crate::core::FnMeta::default(), &mut unit_cx)?
+                                let f = finalize_fn(h.id, h.params, h.body, None, None, crate::core::FnHints::default(), crate::core::FnMeta::default(), &mut unit_cx)?;
+                                done.extend(unit_cx.extra_fns.borrow_mut().drain(..));
+                                f
                             };
                             if result.is_some() { unit.repr.result = result; }
                             done.push(unit);
                         }
+                        done.extend(cx.extra_fns.borrow_mut().drain(..));
                     }
                     // Move the one canonical substituted checker environment;
                     // all units finalized against it share that same authority.
@@ -13684,6 +13713,7 @@ impl Checker {
             cx.unit = Some(rule_unit.clone());
             let lowered = (lower(&m, &cx), lower(&rp, &cx), req_ec.as_ref().map(|req| lower(req, &cx)));
             cx.finish()?;
+            done.extend(cx.extra_fns.borrow_mut().drain(..));
             lowered
         };
         self.fns.extend(done);
@@ -20715,7 +20745,11 @@ impl Checker {
             }
             let uses_mvar = body_refs.iter().any(|r| {
                 r.name.starts_with("mvar-")
-                    || r.quals.iter().any(|q| q == "MVar")
+                    || r.name.starts_with("channel-")
+                    || r.name.starts_with("sender-")
+                    || r.name.starts_with("receiver-")
+                    || r.name.starts_with("select-")
+                    || r.quals.iter().any(|q| q == "MVar" || q == "Channel")
             });
             let uses_stm = body_refs.iter().any(|r| {
                 matches!(
@@ -28309,6 +28343,7 @@ impl Checker {
             }
             // A data import is a closed constant: no type parameters.
             let own = HashSet::new();
+            let mut lcx = LowerCx::new(self, &[], &own);
             let def = finalize_fn(
                 bound,
                 Vec::new(),
@@ -28317,9 +28352,12 @@ impl Checker {
                 None,
                 crate::core::FnHints::default(),
                 crate::core::FnMeta::default(),
-                &mut LowerCx::new(self, &[], &own),
+                &mut lcx,
             )?;
+            let extra: Vec<_> = lcx.extra_fns.borrow_mut().drain(..).collect();
+            drop(lcx);
             self.fns.push(def);
+            self.fns.extend(extra);
             self.data_imports.push(DataImport {
                 module: module.to_string(),
                 name,
@@ -34014,6 +34052,7 @@ impl Checker {
                     &mut lcx,
                 )?);
             }
+            done.extend(lcx.extra_fns.borrow_mut().drain(..));
         }
         self.fns.extend(done);
         let mut cx = StageCx::new(scx);

@@ -172,6 +172,10 @@ pub const EMBEDDED_SOURCES: &[(&str, &str)] = &[
         include_str!("../prelude/Effect/Concurrent/RwLock.cinch"),
     ),
     (
+        "Effect/Channel.cinch",
+        include_str!("../prelude/Effect/Channel.cinch"),
+    ),
+    (
         "Effect/Clock.cinch",
         include_str!("../prelude/Effect/Clock.cinch"),
     ),

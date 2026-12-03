@@ -192,8 +192,9 @@ enum ECore {
     HandleEvidence {
         label: EffLabel,
         abort_mask: u64,
-        /// Per-slot `(slot, arg_tys, tuple_ctor_if_multi)` for aborting slots.
-        abort_slots: Vec<(usize, Vec<Ty>, Option<GlobalId>)>,
+        capture_mask: u64,
+        /// Per-slot `(slot, arg_tys, tuple_ctor_if_multi)` for aborting and capturing slots.
+        dispatch_slots: Vec<(usize, Vec<Ty>, Option<GlobalId>)>,
         handler: Box<ECore>,
         body: Box<ECore>,
         body_ty: Ty,
@@ -1106,14 +1107,15 @@ fn remap_ecore(e: &ECore, r: &Remap) -> ECore {
         ECore::QuoteHole(h) => ECore::QuoteHole(*h),
         ECore::IdxPending(i) => ECore::IdxPending(r.deferred.and_then(|copy| copy.indices.get(i)).copied().unwrap_or(*i)),
         ECore::Fault => ECore::Fault,
-        ECore::HandleEvidence { label, abort_mask, abort_slots, handler, body, body_ty, out_ty } => ECore::HandleEvidence {
+        ECore::HandleEvidence { label, abort_mask, capture_mask, dispatch_slots, handler, body, body_ty, out_ty } => ECore::HandleEvidence {
             label: EffLabel {
                 head: label.head.clone(),
                 arg: label.arg.clone(),
                 ty_arg: label.ty_arg.as_ref().map(|t| Box::new(r.ty(t))),
             },
             abort_mask: *abort_mask,
-            abort_slots: abort_slots
+            capture_mask: *capture_mask,
+            dispatch_slots: dispatch_slots
                 .iter()
                 .map(|(s, tys, tc)| (*s, r.tys(tys), tc.clone()))
                 .collect(),
@@ -1642,6 +1644,10 @@ pub(crate) struct LowerCx<'a> {
     runtime: bool,
     /// The compiler bugs found while lowering.
     bugs: std::cell::RefCell<Vec<String>>,
+    /// Synthesized continuation and handler-dispatch `FnDef`s hoisted during `lower_ev`.
+    extra_fns: std::cell::RefCell<Vec<FnDef>>,
+    /// Per-unit monotonic counter for synthesized continuation/dispatch names.
+    ev_counter: std::cell::Cell<usize>,
 }
 
 impl<'a> LowerCx<'a> {
@@ -1656,6 +1662,8 @@ impl<'a> LowerCx<'a> {
             unit: None,
             runtime: true,
             bugs: Default::default(),
+            extra_fns: Default::default(),
+            ev_counter: std::cell::Cell::new(0),
         }
     }
 
@@ -1946,7 +1954,7 @@ pub(crate) fn row_can_yield(row: &EffRow) -> bool {
     row.labels.iter().any(|l| {
         !matches!(
             l.head.as_str(),
-            "IO" | "Mut" | "Async" | "Cancel" | "Eval" | "Diverge" | "Blocking" | "STM" | "MVar" | "Foreign"
+            "IO" | "Mut" | "Async" | "Cancel" | "Eval" | "Diverge" | "Blocking" | "STM" | "MVar" | "Channel" | "Foreign"
         )
     })
 }
@@ -2094,7 +2102,7 @@ fn subst_ev_ecore(
             fn_id: rename_units.get(fn_id).cloned().unwrap_or_else(|| fn_id.clone()),
             env: env.iter().map(go).collect(),
         },
-        ECore::HandleEvidence { label, abort_mask, abort_slots, handler, body, body_ty, out_ty } => {
+        ECore::HandleEvidence { label, abort_mask, capture_mask, dispatch_slots, handler, body, body_ty, out_ty } => {
             ECore::HandleEvidence {
                 label: EffLabel {
                     head: label.head.clone(),
@@ -2102,7 +2110,8 @@ fn subst_ev_ecore(
                     ty_arg: label.ty_arg.as_ref().map(|t| Box::new(st(t))),
                 },
                 abort_mask: *abort_mask,
-                abort_slots: abort_slots
+                capture_mask: *capture_mask,
+                dispatch_slots: dispatch_slots
                     .iter()
                     .map(|(s, tys, tc)| (*s, tys.iter().map(st).collect(), tc.clone()))
                     .collect(),
@@ -2703,12 +2712,16 @@ fn finalize_fn(
 ) -> Result<FnDef> {
     cx.orig.clear();
     cx.inferred.borrow_mut().clear();
+    cx.ev_counter.set(0);
     cx.unit = Some(id.clone());
-    let param_classes = params.iter().map(|l| cx.local(*l)).collect();
+    let param_classes: Vec<Class> = params.iter().map(|l| cx.local(*l)).collect();
     let has_ev = ecore_has_ev(&body);
     materialize_source_calls(&cx.ck.source_captures, &id, &mut body);
     let (body, map) = renumber_fn(&body, &params);
     cx.orig = map.iter().map(|(o, n)| (*n, *o)).collect();
+    for (i, c) in param_classes.iter().enumerate() {
+        cx.inferred.borrow_mut().insert(LocalId(i), *c);
+    }
     let body = lower(&body, cx);
     cx.finish()?;
     let mut hints = hints;
@@ -2756,10 +2769,522 @@ fn ev_yield_guard(
     rest: crate::core::Core,
 ) -> crate::core::Core {
     crate::core::Core::If(
-        Box::new(ev_prim_call(crate::core::EvOp::IsYielding, crate::repr::Class::Raw, vec![crate::core::Core::Int(0)])),
+        Box::new(ev_cmp_i64(
+            crate::core::CmpOp::Ne,
+            ev_prim_call(crate::core::EvOp::IsYielding, crate::repr::Class::Raw, vec![crate::core::Core::Int(0)]),
+            crate::core::Core::Int(0),
+        )),
         CBranch::new(bubble.clone()),
         CBranch::new(rest),
     )
+}
+
+fn ev_cmp_i64(op: crate::core::CmpOp, a: crate::core::Core, b: crate::core::Core) -> crate::core::Core {
+    crate::core::Core::App(
+        Box::new(crate::core::Core::Prim(PrimOp::Cmp { ty: Scalar::I64, op })),
+        vec![a, b],
+    )
+}
+
+/// Collect all free `LocalId` references in a lowered `Core` tree.
+fn free_locals_core(e: &crate::core::Core, bound: &mut HashSet<LocalId>, out: &mut Vec<LocalId>) {
+    use crate::core::Core as C;
+    match e {
+        C::Var(l) => {
+            if !bound.contains(l) {
+                out.push(*l);
+            }
+        }
+        C::DictProj(d, ..) | C::Proj(d, ..) | C::Demand(d, _) | C::BoxGet(d, _) | C::BoxClear(d, _) => {
+            free_locals_core(d, bound, out);
+        }
+        C::LazyInit(l, v) | C::BoxInit(l, v, _) | C::RefSet(l, v, _) => {
+            if !bound.contains(l) {
+                out.push(*l);
+            }
+            free_locals_core(v, bound, out);
+        }
+        C::InstDict(_, args, _) | C::Lam { env: args, .. } | C::Jump { args, .. } | C::Reuse { args, .. } => {
+            if let C::Reuse { token, .. } = e {
+                if !bound.contains(token) {
+                    out.push(*token);
+                }
+            }
+            for a in args {
+                free_locals_core(a, bound, out);
+            }
+        }
+        C::App(f, args) => {
+            free_locals_core(f, bound, out);
+            for a in args {
+                free_locals_core(a, bound, out);
+            }
+        }
+        C::Let(l, _, v, body) => {
+            free_locals_core(v, bound, out);
+            let inserted = bound.insert(*l);
+            free_locals_core(body, bound, out);
+            if inserted {
+                bound.remove(l);
+            }
+        }
+        C::Join { params, body, rest, .. } => {
+            let mut added = Vec::new();
+            for (p, _) in params {
+                if bound.insert(*p) {
+                    added.push(*p);
+                }
+            }
+            free_locals_core(body, bound, out);
+            for p in added {
+                bound.remove(&p);
+            }
+            free_locals_core(rest, bound, out);
+        }
+        C::If(c, t, f) => {
+            free_locals_core(c, bound, out);
+            free_locals_core(&t.body, bound, out);
+            free_locals_core(&f.body, bound, out);
+        }
+        C::Case { scrut, alts } => {
+            free_locals_core(scrut, bound, out);
+            for a in alts {
+                let mut added = Vec::new();
+                match &a.pat {
+                    CPat::Var(l, _) => {
+                        if bound.insert(*l) {
+                            added.push(*l);
+                        }
+                    }
+                    CPat::Con { fields, .. } => {
+                        for f in fields {
+                            if bound.insert(*f) {
+                                added.push(*f);
+                            }
+                        }
+                    }
+                    CPat::Wild => {}
+                }
+                free_locals_core(&a.body, bound, out);
+                for l in added {
+                    bound.remove(&l);
+                }
+            }
+        }
+        C::Dup(l, _, b) | C::Drop(l, _, b) => {
+            if !bound.contains(l) {
+                out.push(*l);
+            }
+            free_locals_core(b, bound, out);
+        }
+        C::Release { block, moved, rest, token, body } => {
+            if !bound.contains(block) {
+                out.push(*block);
+            }
+            for (l, _) in moved.iter().chain(rest.iter()) {
+                if !bound.contains(l) {
+                    out.push(*l);
+                }
+            }
+            let added = token.and_then(|t| if bound.insert(t) { Some(t) } else { None });
+            free_locals_core(body, bound, out);
+            if let Some(t) = added {
+                bound.remove(&t);
+            }
+        }
+        C::Quote { holes, body, .. } => {
+            for h in holes {
+                free_locals_core(h, bound, out);
+            }
+            if let Some(b) = body {
+                free_locals_core(b, bound, out);
+            }
+        }
+        C::DeclsQuote { holes, .. } => {
+            for h in holes {
+                free_locals_core(h, bound, out);
+            }
+        }
+        _ => {}
+    }
+}
+
+/// Renumber a `Core` tree into fresh dense `LocalId`s starting with
+/// `params[0..params.len()]` mapped to `LocalId(0)..LocalId(params.len())`.
+fn renumber_core(e: &crate::core::Core, params: &[LocalId]) -> crate::core::Core {
+    use crate::core::Core as C;
+    fn go(e: &C, env: &mut HashMap<LocalId, LocalId>, next: &mut usize) -> C {
+        let lookup = |l: LocalId, env: &HashMap<LocalId, LocalId>| -> LocalId {
+            *env.get(&l).unwrap_or(&l)
+        };
+        match e {
+            C::Var(l) => C::Var(lookup(*l, env)),
+            C::DictProj(d, i, s, c) => C::DictProj(Box::new(go(d, env, next)), *i, s.clone(), *c),
+            C::Proj(d, f) => C::Proj(Box::new(go(d, env, next)), f.clone()),
+            C::Demand(d, c) => C::Demand(Box::new(go(d, env, next)), *c),
+            C::BoxGet(d, c) => C::BoxGet(Box::new(go(d, env, next)), *c),
+            C::BoxClear(d, c) => C::BoxClear(Box::new(go(d, env, next)), *c),
+            C::LazyInit(l, v) => C::LazyInit(lookup(*l, env), Box::new(go(v, env, next))),
+            C::BoxInit(l, v, c) => C::BoxInit(lookup(*l, env), Box::new(go(v, env, next)), *c),
+            C::RefSet(l, v, c) => C::RefSet(lookup(*l, env), Box::new(go(v, env, next)), *c),
+            C::InstDict(g, args, cs) => {
+                C::InstDict(g.clone(), args.iter().map(|a| go(a, env, next)).collect(), cs.clone())
+            }
+            C::Lam { fn_id, env: cap, classes } => C::Lam {
+                fn_id: fn_id.clone(),
+                env: cap.iter().map(|a| go(a, env, next)).collect(),
+                classes: classes.clone(),
+            },
+            C::App(f, args) => C::App(
+                Box::new(go(f, env, next)),
+                args.iter().map(|a| go(a, env, next)).collect(),
+            ),
+            C::Let(l, c, v, body) => {
+                let nv = go(v, env, next);
+                let nl = LocalId(*next);
+                *next += 1;
+                let prev = env.insert(*l, nl);
+                let nb = go(body, env, next);
+                match prev {
+                    Some(old) => { env.insert(*l, old); }
+                    None => { env.remove(l); }
+                }
+                C::Let(nl, *c, Box::new(nv), Box::new(nb))
+            }
+            C::Join { id, params, body, rest } => {
+                let mut saved = Vec::with_capacity(params.len());
+                let mut nparams = Vec::with_capacity(params.len());
+                for (p, c) in params {
+                    let np = LocalId(*next);
+                    *next += 1;
+                    saved.push((*p, env.insert(*p, np)));
+                    nparams.push((np, *c));
+                }
+                let nb = go(body, env, next);
+                for (p, prev) in saved.into_iter().rev() {
+                    match prev {
+                        Some(old) => { env.insert(p, old); }
+                        None => { env.remove(&p); }
+                    }
+                }
+                let nr = go(rest, env, next);
+                C::Join { id: *id, params: nparams, body: Box::new(nb), rest: Box::new(nr) }
+            }
+            C::Jump { id, args } => {
+                C::Jump { id: *id, args: args.iter().map(|a| go(a, env, next)).collect() }
+            }
+            C::If(c, t, f) => C::If(
+                Box::new(go(c, env, next)),
+                CBranch { weight: t.weight, body: Box::new(go(&t.body, env, next)) },
+                CBranch { weight: f.weight, body: Box::new(go(&f.body, env, next)) },
+            ),
+            C::Case { scrut, alts } => {
+                let ns = go(scrut, env, next);
+                let mut nalts = Vec::with_capacity(alts.len());
+                for a in alts {
+                    let (npat, saved) = match &a.pat {
+                        CPat::Var(l, c) => {
+                            let nl = LocalId(*next);
+                            *next += 1;
+                            (CPat::Var(nl, *c), vec![(*l, env.insert(*l, nl))])
+                        }
+                        CPat::Con { tag, fields, classes } => {
+                            let mut saved = Vec::with_capacity(fields.len());
+                            let mut nfields = Vec::with_capacity(fields.len());
+                            for f in fields {
+                                let nf = LocalId(*next);
+                                *next += 1;
+                                saved.push((*f, env.insert(*f, nf)));
+                                nfields.push(nf);
+                            }
+                            (CPat::Con { tag: *tag, fields: nfields, classes: classes.clone() }, saved)
+                        }
+                        CPat::Wild => (CPat::Wild, Vec::new()),
+                    };
+                    let nb = go(&a.body, env, next);
+                    for (l, prev) in saved.into_iter().rev() {
+                        match prev {
+                            Some(old) => { env.insert(l, old); }
+                            None => { env.remove(&l); }
+                        }
+                    }
+                    nalts.push(CAlt { pat: npat, weight: a.weight, body: Box::new(nb) });
+                }
+                C::Case { scrut: Box::new(ns), alts: nalts }
+            }
+            C::Dup(l, c, b) => C::Dup(lookup(*l, env), *c, Box::new(go(b, env, next))),
+            C::Drop(l, c, b) => C::Drop(lookup(*l, env), *c, Box::new(go(b, env, next))),
+            C::Release { block, moved, rest, token, body } => {
+                let nblock = lookup(*block, env);
+                let nmoved = moved.iter().map(|(l, c)| (lookup(*l, env), *c)).collect();
+                let nrest = rest.iter().map(|(l, c)| (lookup(*l, env), *c)).collect();
+                let (ntok, saved) = match token {
+                    Some(t) => {
+                        let nt = LocalId(*next);
+                        *next += 1;
+                        (Some(nt), Some((*t, env.insert(*t, nt))))
+                    }
+                    None => (None, None),
+                };
+                let nb = go(body, env, next);
+                if let Some((t, prev)) = saved {
+                    match prev {
+                        Some(old) => { env.insert(t, old); }
+                        None => { env.remove(&t); }
+                    }
+                }
+                C::Release { block: nblock, moved: nmoved, rest: nrest, token: ntok, body: Box::new(nb) }
+            }
+            C::Reuse { token, ctor, args, already_set } => C::Reuse {
+                token: lookup(*token, env),
+                ctor: ctor.clone(),
+                args: args.iter().map(|a| go(a, env, next)).collect(),
+                already_set: already_set.clone(),
+            },
+            C::Quote { template, holes, body } => C::Quote {
+                template: template.clone(),
+                holes: holes.iter().map(|h| go(h, env, next)).collect(),
+                body: body.as_ref().map(|b| Box::new(go(b, env, next))),
+            },
+            C::DeclsQuote { template, holes, name_holes } => C::DeclsQuote {
+                template: template.clone(),
+                holes: holes.iter().map(|h| go(h, env, next)).collect(),
+                name_holes: name_holes.clone(),
+            },
+            other => other.clone(),
+        }
+    }
+    let mut env = HashMap::new();
+    for (i, p) in params.iter().enumerate() {
+        env.insert(*p, LocalId(i));
+    }
+    let mut next = params.len();
+    go(e, &mut env, &mut next)
+}
+
+/// Look up the representation class of a lowered local in `LowerCx`.
+fn ev_local_class(cx: &LowerCx, l: LocalId) -> Class {
+    if let Some(&c) = cx.inferred.borrow().get(&l) {
+        return c;
+    }
+    cx.local(l)
+}
+
+/// Hoist an outlined continuation `FnDef` for `body` taking `(fvs..., param_l)`.
+fn outline_ev_cont(
+    cx: &LowerCx,
+    body: crate::core::Core,
+    param_l: LocalId,
+    param_c: Class,
+    ret_class: Option<Class>,
+) -> (GlobalId, Vec<LocalId>) {
+    let mut bound = HashSet::new();
+    bound.insert(param_l);
+    let mut fvs = Vec::new();
+    free_locals_core(&body, &mut bound, &mut fvs);
+    fvs.sort_by_key(|l| l.0);
+    fvs.dedup();
+    let mut all_params = fvs.clone();
+    all_params.push(param_l);
+    let mut param_classes: Vec<Class> = fvs.iter().map(|l| ev_local_class(cx, *l)).collect();
+    param_classes.push(param_c);
+    let idx = cx.ev_counter.get();
+    cx.ev_counter.set(idx + 1);
+    let base = cx.unit.as_ref().map(|g| g.0.as_str()).unwrap_or("ev");
+    let cont_id = GlobalId(format!("{base}$evk{idx}"));
+    let body_renum = renumber_core(&body, &all_params);
+    let mut hints = crate::core::FnHints::default();
+    hints.inline = Some(crate::core::InlineHint::Never);
+    let def = FnDef {
+        id: cont_id.clone(),
+        params: all_params.iter().enumerate().map(|(i, _)| format!("v{i}")).collect(),
+        body: body_renum,
+        prim: None,
+        ctor: None,
+        hints,
+        meta: crate::core::FnMeta::default(),
+        repr: crate::core::UnitRepr {
+            tparams: cx.tparams.len(),
+            params: param_classes,
+            result: ret_class,
+            fields: Vec::new(),
+            ..Default::default()
+        },
+    };
+    cx.extra_fns.borrow_mut().push(def);
+    (cont_id, fvs)
+}
+
+/// Bind `l = lv` where `lv` may yield (`YIELD_ABORT` or `YIELD_CAPTURE`),
+/// outlining `lb` once into a continuation unit `cont(fvs..., l)` so code
+/// size stays $O(N)$ and non-yielding calls run directly with zero closure
+/// allocation.
+fn ev_bind_yielding(
+    cx: &LowerCx,
+    next_id: &mut usize,
+    l: LocalId,
+    c: Class,
+    lv: crate::core::Core,
+    lb: crate::core::Core,
+    ret_class: Option<Class>,
+    bubble: &crate::core::Core,
+) -> crate::core::Core {
+    use crate::core::{CmpOp, Core as C, EvOp};
+    let fresh = |n: &mut usize| -> LocalId {
+        let id = LocalId(*n);
+        *n += 1;
+        id
+    };
+    let (cont_id, fvs) = outline_ev_cont(cx, lb, l, c, ret_class);
+    let identity = crate::repr::identity(cx.tparams.len());
+    let mut direct_args: Vec<C> = fvs.iter().map(|fv| C::Var(*fv)).collect();
+    direct_args.push(C::Var(l));
+    let direct_call = C::App(
+        Box::new(C::Global(cont_id.clone(), identity.clone())),
+        direct_args,
+    );
+    let st_l = fresh(next_id);
+    let k_clo_l = fresh(next_id);
+    let ext_l = fresh(next_id);
+    let k_clo = C::Lam {
+        fn_id: cont_id,
+        env: fvs.iter().map(|fv| C::Var(*fv)).collect(),
+        classes: identity,
+    };
+    let capture_branch = C::Let(
+        k_clo_l,
+        Class::Obj,
+        Box::new(k_clo),
+        Box::new(C::Let(
+            ext_l,
+            Class::Raw,
+            Box::new(ev_prim_call(EvOp::YieldExtend, Class::Raw, vec![C::Var(k_clo_l)])),
+            Box::new(bubble.clone()),
+        )),
+    );
+    let yield_branch = C::If(
+        Box::new(ev_cmp_i64(CmpOp::Eq, C::Var(st_l), C::Int(1))),
+        CBranch::new(bubble.clone()),
+        CBranch::new(capture_branch),
+    );
+    let check_yield = C::Let(
+        st_l,
+        Class::Raw,
+        Box::new(ev_prim_call(EvOp::IsYielding, Class::Raw, vec![C::Int(0)])),
+        Box::new(C::If(
+            Box::new(ev_cmp_i64(CmpOp::Eq, C::Var(st_l), C::Int(0))),
+            CBranch::new(direct_call),
+            CBranch::new(yield_branch),
+        )),
+    );
+    C::Let(l, c, Box::new(lv), Box::new(check_yield))
+}
+
+/// Hoist a 3-arg handler dispatch unit `dispatch(h_local: Obj, slot: Raw, k_local: Obj) -> out_class`
+/// covering every aborting and capturing slot in `dispatch_slots`.
+fn hoist_ev_dispatch(
+    cx: &LowerCx,
+    dispatch_slots: &[(usize, Vec<Ty>, Option<GlobalId>)],
+    out_class: Class,
+) -> GlobalId {
+    use crate::core::{CmpOp, Core as C, EvOp};
+    let h_l = LocalId(0);
+    let slot_l = LocalId(1);
+    let k_l = LocalId(2);
+    let mut nid = 3usize;
+    let fresh = |n: &mut usize| -> LocalId {
+        let id = LocalId(*n);
+        *n += 1;
+        id
+    };
+    let mut dispatch = C::Fault;
+    for (slot, arg_tys, _tuple_ctor) in dispatch_slots.iter().rev() {
+        let n_args = arg_tys.len();
+        let arg_class = if n_args == 1 {
+            cx.class(&arg_tys[0])
+        } else if n_args > 1 {
+            Class::Obj
+        } else {
+            Class::Raw
+        };
+        let arg_local = fresh(&mut nid);
+        let clo_local = fresh(&mut nid);
+        let take_arg = ev_prim_call(EvOp::TakeYieldArg, arg_class, vec![C::Int(0)]);
+        let op_clo = C::Proj(
+            Box::new(C::Var(h_l)),
+            crate::core::ProjField {
+                slot: *slot,
+                access: None,
+                class: Class::Obj,
+                before: vec![Class::Obj; *slot],
+                mutable: false,
+            },
+        );
+        let invoke = if n_args == 0 {
+            C::App(Box::new(C::Var(clo_local)), vec![C::Var(k_l)])
+        } else if n_args == 1 {
+            C::App(Box::new(C::Var(clo_local)), vec![C::Var(arg_local), C::Var(k_l)])
+        } else {
+            let mut field_locals = Vec::with_capacity(n_args);
+            for _ in 0..n_args {
+                field_locals.push(fresh(&mut nid));
+            }
+            let mut call_args: Vec<C> = field_locals.iter().map(|fl| C::Var(*fl)).collect();
+            call_args.push(C::Var(k_l));
+            let mut inner_body = C::App(Box::new(C::Var(clo_local)), call_args);
+            for (i, fl) in field_locals.iter().enumerate().rev() {
+                let fc = cx.class(&arg_tys[i]);
+                let before: Vec<Class> = arg_tys[..i].iter().map(|t| cx.class(t)).collect();
+                let proj = C::Proj(
+                    Box::new(C::Var(arg_local)),
+                    crate::core::ProjField { slot: i, access: None, class: fc, before, mutable: false },
+                );
+                inner_body = C::Let(*fl, fc, Box::new(proj), Box::new(inner_body));
+            }
+            inner_body
+        };
+        let arm_body = C::Let(
+            arg_local,
+            arg_class,
+            Box::new(take_arg),
+            Box::new(C::Let(
+                clo_local,
+                Class::Obj,
+                Box::new(op_clo),
+                Box::new(invoke),
+            )),
+        );
+        if dispatch_slots.len() == 1 {
+            dispatch = arm_body;
+        } else {
+            let eq = ev_cmp_i64(CmpOp::Eq, C::Var(slot_l), C::Int(*slot as i64));
+            dispatch = C::If(Box::new(eq), CBranch::new(arm_body), CBranch::new(dispatch));
+        }
+    }
+    let idx = cx.ev_counter.get();
+    cx.ev_counter.set(idx + 1);
+    let base = cx.unit.as_ref().map(|g| g.0.as_str()).unwrap_or("ev");
+    let dispatch_id = GlobalId(format!("{base}$evd{idx}"));
+    let mut hints = crate::core::FnHints::default();
+    hints.inline = Some(crate::core::InlineHint::Never);
+    let def = FnDef {
+        id: dispatch_id.clone(),
+        params: vec!["v0".into(), "v1".into(), "v2".into()],
+        body: dispatch,
+        prim: None,
+        ctor: None,
+        hints,
+        meta: crate::core::FnMeta::default(),
+        repr: crate::core::UnitRepr {
+            tparams: cx.tparams.len(),
+            params: vec![Class::Obj, Class::Raw, Class::Obj],
+            result: Some(out_class),
+            fields: Vec::new(),
+            ..Default::default()
+        },
+    };
+    cx.extra_fns.borrow_mut().push(def);
+    dispatch_id
 }
 
 /// Lower an ECore expression containing evidence-passing effect handlers,
@@ -2770,7 +3295,7 @@ fn lower_ev(
     next_id: &mut usize,
     bubble: &crate::core::Core,
 ) -> crate::core::Core {
-    use crate::core::{Core as C, EvOp};
+    use crate::core::{CmpOp, Core as C, EvOp};
     use crate::repr::Class;
     let fresh = |n: &mut usize| -> LocalId {
         let id = LocalId(*n);
@@ -2780,28 +3305,54 @@ fn lower_ev(
     if !ecore_has_ev(e) {
         return lower_plain(e, cx);
     }
-    let inside_handle = !matches!(bubble, C::Bubble);
     match e {
         ECore::EffCheck(inner, ret_ty) => {
+            // In tail position of the current continuation: run `inner` directly.
+            // If `inner` yields, it already set `yielding` and returned zero;
+            // non-tail `Let` wrappers handle continuation capture via `ev_bind_yielding`.
             let call_core = lower_ev(inner, cx, next_id, bubble);
             let res_l = fresh(next_id);
             let ret_c = cx.class(ret_ty);
+            cx.inferred.borrow_mut().insert(res_l, ret_c);
+            let st_l = fresh(next_id);
             C::Let(
                 res_l,
                 ret_c,
                 Box::new(call_core),
-                Box::new(ev_yield_guard(bubble, C::Var(res_l))),
+                Box::new(C::Let(
+                    st_l,
+                    Class::Raw,
+                    Box::new(ev_prim_call(EvOp::IsYielding, Class::Raw, vec![C::Int(0)])),
+                    Box::new(C::If(
+                        Box::new(ev_cmp_i64(CmpOp::Ne, C::Var(st_l), C::Int(0))),
+                        CBranch::new(bubble.clone()),
+                        CBranch::new(C::Var(res_l)),
+                    )),
+                )),
             )
         }
-        ECore::HandleEvidence { label, abort_mask, abort_slots, handler, body, body_ty, out_ty } => {
+        ECore::HandleEvidence {
+            label,
+            abort_mask,
+            capture_mask,
+            dispatch_slots,
+            handler,
+            body,
+            body_ty,
+            out_ty,
+        } => {
             let h_local = fresh(next_id);
-            let h_val = lower_ev(handler, cx, next_id, bubble);
+            cx.inferred.borrow_mut().insert(h_local, Class::Obj);
             let ev_local = fresh(next_id);
             let marker_local = fresh(next_id);
             let res_local = fresh(next_id);
             let pop_local = fresh(next_id);
+            let st_local = fresh(next_id);
             let body_class = cx.class(body_ty);
             let out_class = cx.class(out_ty);
+            cx.inferred.borrow_mut().insert(ev_local, Class::Raw);
+            cx.inferred.borrow_mut().insert(marker_local, Class::Raw);
+            cx.inferred.borrow_mut().insert(res_local, body_class);
             let inner_bubble = C::Zero(body_class);
             let body_core = lower_ev(body, cx, next_id, &inner_bubble);
             let zonked_ty = label.ty_arg.as_deref().map(|t| cx.ck.uni.zonk(t));
@@ -2809,120 +3360,141 @@ fn lower_ev(
                 label.head.as_str(),
                 zonked_ty.as_ref(),
             );
+            let identity = crate::repr::identity(cx.tparams.len());
+            let has_dispatch = (*abort_mask | *capture_mask) != 0 && !dispatch_slots.is_empty();
+            let dispatch_id = if has_dispatch {
+                Some(hoist_ev_dispatch(cx, dispatch_slots, out_class))
+            } else {
+                None
+            };
             // Normal return branch: invoke slot 0 (return clause) on res_local.
             let ret_clo = C::Proj(
                 Box::new(C::Var(h_local)),
                 crate::core::ProjField::slot(0, Class::Obj),
             );
-            let ret_out = fresh(next_id);
-            let normal_branch = C::Let(
-                ret_out,
-                out_class,
-                Box::new(C::App(Box::new(ret_clo), vec![C::Var(res_local)])),
-                Box::new(ev_yield_guard(bubble, C::Var(ret_out))),
-            );
-            // Yielding branch: either caught by this handler or bubble outward.
-            let yield_branch = if *abort_mask == 0 || abort_slots.is_empty() {
-                bubble.clone()
-            } else {
-                let slot_local = fresh(next_id);
-                let mut dispatch = bubble.clone();
-                for (slot, arg_tys, _tuple_ctor) in abort_slots.iter().rev() {
-                    let n_args = arg_tys.len();
-                    let arg_class = if n_args == 1 {
-                        cx.class(&arg_tys[0])
-                    } else if n_args > 1 {
-                        Class::Obj
-                    } else {
-                        Class::Raw
-                    };
-                    let arg_local = fresh(next_id);
-                    let clo_local = fresh(next_id);
-                    let id_local = fresh(next_id);
-                    let ab_out = fresh(next_id);
-                    let take_arg = ev_prim_call(EvOp::TakeYieldArg, arg_class, vec![C::Int(0)]);
-                    let op_clo = C::Proj(
-                        Box::new(C::Var(h_local)),
-                        crate::core::ProjField {
-                            slot: *slot,
-                            access: None,
-                            class: Class::Obj,
-                            before: vec![Class::Obj; *slot],
-                            mutable: false,
-                        },
-                    );
-                    let id_clo = ev_prim_call(EvOp::IdClosure, Class::Obj, vec![C::Int(0)]);
-                    let invoke = if n_args == 0 {
-                        C::App(Box::new(C::Var(clo_local)), vec![C::Var(id_local)])
-                    } else if n_args == 1 {
-                        C::App(Box::new(C::Var(clo_local)), vec![C::Var(arg_local), C::Var(id_local)])
-                    } else {
-                        let mut field_locals = Vec::with_capacity(n_args);
-                        for _ in 0..n_args {
-                            field_locals.push(fresh(next_id));
-                        }
-                        let mut call_args: Vec<C> = field_locals.iter().map(|fl| C::Var(*fl)).collect();
-                        call_args.push(C::Var(id_local));
-                        let mut inner_body = C::App(Box::new(C::Var(clo_local)), call_args);
-                        for (i, fl) in field_locals.iter().enumerate().rev() {
-                            let fc = cx.class(&arg_tys[i]);
-                            let before: Vec<Class> = arg_tys[..i].iter().map(|t| cx.class(t)).collect();
-                            let proj = C::Proj(
-                                Box::new(C::Var(arg_local)),
-                                crate::core::ProjField { slot: i, access: None, class: fc, before, mutable: false },
-                            );
-                            inner_body = C::Let(*fl, fc, Box::new(proj), Box::new(inner_body));
-                        }
-                        inner_body
-                    };
-                    let arm_body = C::Let(
-                        arg_local,
-                        arg_class,
-                        Box::new(take_arg),
+            let normal_branch = C::App(Box::new(ret_clo), vec![C::Var(res_local)]);
+
+            // Helper to build the uncaught bubbling branch:
+            // if st == 2 (YIELD_CAPTURE), wrap the captured prefix in a Rehandle node.
+            let build_uncaught = |next_id: &mut usize| -> C {
+                let dclo_l = fresh(next_id);
+                let rh_l = fresh(next_id);
+                let dclo_expr = match &dispatch_id {
+                    Some(did) => C::Lam {
+                        fn_id: did.clone(),
+                        env: vec![C::Var(h_local)],
+                        classes: identity.clone(),
+                    },
+                    None => ev_prim_call(EvOp::IdClosure, Class::Obj, vec![C::Int(0)]),
+                };
+                let rehandle_branch = C::Let(
+                    dclo_l,
+                    Class::Obj,
+                    Box::new(dclo_expr),
+                    Box::new(C::Let(
+                        rh_l,
+                        Class::Raw,
+                        Box::new(ev_prim_call(
+                            EvOp::YieldRehandle,
+                            Class::Raw,
+                            vec![
+                                C::Int(label_hash),
+                                C::Var(h_local),
+                                C::Var(dclo_l),
+                                C::Int(*abort_mask as i64),
+                                C::Int(*capture_mask as i64),
+                            ],
+                        )),
+                        Box::new(bubble.clone()),
+                    )),
+                );
+                C::If(
+                    Box::new(ev_cmp_i64(CmpOp::Eq, C::Var(st_local), C::Int(2))),
+                    CBranch::new(rehandle_branch),
+                    CBranch::new(bubble.clone()),
+                )
+            };
+
+            let yield_branch = match &dispatch_id {
+                None => build_uncaught(next_id),
+                Some(did) => {
+                    let slot_l = fresh(next_id);
+                    let k_l = fresh(next_id);
+                    let dclo_l = fresh(next_id);
+                    let id_l = fresh(next_id);
+                    let take_k = C::Let(
+                        dclo_l,
+                        Class::Obj,
+                        Box::new(C::Lam {
+                            fn_id: did.clone(),
+                            env: vec![C::Var(h_local)],
+                            classes: identity.clone(),
+                        }),
                         Box::new(C::Let(
-                            clo_local,
+                            k_l,
                             Class::Obj,
-                            Box::new(op_clo),
-                            Box::new(C::Let(
-                                id_local,
+                            Box::new(ev_prim_call(
+                                EvOp::TakeYieldCont,
                                 Class::Obj,
-                                Box::new(id_clo),
-                                Box::new(C::Let(
-                                    ab_out,
-                                    out_class,
-                                    Box::new(invoke),
-                                    Box::new(ev_yield_guard(bubble, C::Var(ab_out))),
-                                )),
+                                vec![
+                                    C::Int(label_hash),
+                                    C::Var(h_local),
+                                    C::Var(dclo_l),
+                                    C::Int(*abort_mask as i64),
+                                    C::Int(*capture_mask as i64),
+                                ],
+                            )),
+                            Box::new(C::App(
+                                Box::new(C::Global(did.clone(), identity.clone())),
+                                vec![C::Var(h_local), C::Var(slot_l), C::Var(k_l)],
                             )),
                         )),
                     );
-                    if abort_slots.len() == 1 {
-                        dispatch = arm_body;
+                    let abort_call = C::Let(
+                        id_l,
+                        Class::Obj,
+                        Box::new(ev_prim_call(EvOp::IdClosure, Class::Obj, vec![C::Int(0)])),
+                        Box::new(C::App(
+                            Box::new(C::Global(did.clone(), identity.clone())),
+                            vec![C::Var(h_local), C::Var(slot_l), C::Var(id_l)],
+                        )),
+                    );
+                    let caught_body = if *capture_mask == 0 {
+                        abort_call
+                    } else if *abort_mask == 0 {
+                        take_k
                     } else {
-                        let eq = C::App(
-                            Box::new(C::Prim(PrimOp::Cmp { ty: Scalar::I64, op: crate::core::CmpOp::Eq })),
-                            vec![C::Var(slot_local), C::Int(*slot as i64)],
-                        );
-                        dispatch = C::If(Box::new(eq), CBranch::new(arm_body), CBranch::new(dispatch));
-                    }
-                }
-                let caught_branch = if abort_slots.len() == 1 {
-                    dispatch
-                } else {
-                    C::Let(
-                        slot_local,
+                        C::If(
+                            Box::new(ev_cmp_i64(CmpOp::Eq, C::Var(st_local), C::Int(2))),
+                            CBranch::new(take_k),
+                            CBranch::new(abort_call),
+                        )
+                    };
+                    let caught_branch = C::Let(
+                        slot_l,
                         Class::Raw,
                         Box::new(ev_prim_call(EvOp::YieldSlot, Class::Raw, vec![C::Int(0)])),
-                        Box::new(dispatch),
+                        Box::new(caught_body),
+                    );
+                    let uncaught_branch = build_uncaught(next_id);
+                    let is_caught = ev_prim_call(EvOp::IsCaught, Class::Raw, vec![C::Var(marker_local)]);
+                    C::If(
+                        Box::new(ev_cmp_i64(CmpOp::Ne, is_caught, C::Int(0))),
+                        CBranch::new(caught_branch),
+                        CBranch::new(uncaught_branch),
                     )
-                };
-                let is_caught = ev_prim_call(EvOp::IsCaught, Class::Raw, vec![C::Var(marker_local)]);
-                C::If(Box::new(is_caught), CBranch::new(caught_branch), CBranch::new(bubble.clone()))
+                }
             };
-            let after_pop = C::If(
+
+            let after_pop = C::Let(
+                st_local,
+                Class::Raw,
                 Box::new(ev_prim_call(EvOp::IsYielding, Class::Raw, vec![C::Int(0)])),
-                CBranch::new(yield_branch),
-                CBranch::new(normal_branch),
+                Box::new(C::If(
+                    Box::new(ev_cmp_i64(CmpOp::Ne, C::Var(st_local), C::Int(0))),
+                    CBranch::new(yield_branch),
+                    CBranch::new(normal_branch),
+                )),
             );
             let body_with_pop = C::Let(
                 res_local,
@@ -2935,6 +3507,30 @@ fn lower_ev(
                     Box::new(after_pop),
                 )),
             );
+            let push_call = if *capture_mask == 0 {
+                ev_prim_call(
+                    EvOp::Push,
+                    Class::Raw,
+                    vec![
+                        C::Var(ev_local),
+                        C::Int(label_hash),
+                        C::Var(h_local),
+                        C::Int(*abort_mask as i64),
+                    ],
+                )
+            } else {
+                ev_prim_call(
+                    EvOp::PushEx,
+                    Class::Raw,
+                    vec![
+                        C::Var(ev_local),
+                        C::Int(label_hash),
+                        C::Var(h_local),
+                        C::Int(*abort_mask as i64),
+                        C::Int(*capture_mask as i64),
+                    ],
+                )
+            };
             let push_and_run = C::Let(
                 ev_local,
                 Class::Raw,
@@ -2942,32 +3538,24 @@ fn lower_ev(
                 Box::new(C::Let(
                     marker_local,
                     Class::Raw,
-                    Box::new(ev_prim_call(
-                        EvOp::Push,
-                        Class::Raw,
-                        vec![
-                            C::Var(ev_local),
-                            C::Int(label_hash),
-                            C::Var(h_local),
-                            C::Int(*abort_mask as i64),
-                        ],
-                    )),
+                    Box::new(push_call),
                     Box::new(body_with_pop),
                 )),
             );
-            let h_cont = if ecore_has_ev(handler) && inside_handle {
-                ev_yield_guard(bubble, push_and_run)
+            if ecore_has_ev(handler) {
+                let h_val = lower_ev(handler, cx, next_id, &C::Zero(Class::Obj));
+                ev_bind_yielding(cx, next_id, h_local, Class::Obj, h_val, push_and_run, Some(out_class), bubble)
             } else {
-                push_and_run
-            };
-            C::Let(h_local, Class::Obj, Box::new(h_val), Box::new(h_cont))
+                let h_val = lower_plain(handler, cx);
+                C::Let(h_local, Class::Obj, Box::new(h_val), Box::new(push_and_run))
+            }
         }
         ECore::Perform { label, slot, args, arg_tys, tuple_ctor, ret_ty } => {
             let mut arg_locals = Vec::with_capacity(args.len());
-            let mut arg_vals = Vec::with_capacity(args.len());
-            for a in args {
-                arg_locals.push(fresh(next_id));
-                arg_vals.push(lower_ev(a, cx, next_id, bubble));
+            for (i, _) in args.iter().enumerate() {
+                let al = fresh(next_id);
+                cx.inferred.borrow_mut().insert(al, cx.class(&arg_tys[i]));
+                arg_locals.push(al);
             }
             let zonked_ty = label.ty_arg.as_deref().map(|t| cx.ck.uni.zonk(t));
             let label_hash = crate::types::effect_label_hash(
@@ -2975,47 +3563,51 @@ fn lower_ev(
                 zonked_ty.as_ref(),
             );
             let ev_local = fresh(next_id);
-            let marker_local = fresh(next_id);
-            let ab_ret = fresh(next_id);
-            let (pack_bind, abort_word, abort_class) = if args.is_empty() {
-                (None, C::Int(0), Class::Raw)
-            } else if args.len() == 1 {
-                let c = cx.class(&arg_tys[0]);
-                (None, C::Var(arg_locals[0]), c)
-            } else {
-                let tup_local = fresh(next_id);
-                let tup_ctor = tuple_ctor.clone().expect("multi-arg perform requires tuple ctor");
-                let tup_classes: Vec<Class> = arg_tys.iter().map(|t| cx.class(t)).collect();
-                let tup_app = C::App(
-                    Box::new(C::Ctor(tup_ctor, tup_classes)),
-                    arg_locals.iter().map(|l| C::Var(*l)).collect(),
+            let mode_local = fresh(next_id);
+            let ret_class = cx.class(ret_ty);
+            let build_pack_and_yield = |op: EvOp, next_id: &mut usize| -> C {
+                let marker_local = fresh(next_id);
+                let y_ret = fresh(next_id);
+                let (pack_bind, payload_word, payload_class) = if args.is_empty() {
+                    (None, C::Int(0), Class::Raw)
+                } else if args.len() == 1 {
+                    let c = cx.class(&arg_tys[0]);
+                    (None, C::Var(arg_locals[0]), c)
+                } else {
+                    let tup_local = fresh(next_id);
+                    let tup_ctor = tuple_ctor.clone().expect("multi-arg perform requires tuple ctor");
+                    let tup_classes: Vec<Class> = arg_tys.iter().map(|t| cx.class(t)).collect();
+                    let tup_app = C::App(
+                        Box::new(C::Ctor(tup_ctor, tup_classes)),
+                        arg_locals.iter().map(|l| C::Var(*l)).collect(),
+                    );
+                    (Some((tup_local, tup_app)), C::Var(tup_local), Class::Obj)
+                };
+                let mut body = C::Let(
+                    y_ret,
+                    Class::Raw,
+                    Box::new(ev_prim_call(
+                        op,
+                        payload_class,
+                        vec![C::Var(marker_local), C::Int(*slot as i64), payload_word],
+                    )),
+                    Box::new(bubble.clone()),
                 );
-                (Some((tup_local, tup_app)), C::Var(tup_local), Class::Obj)
+                if let Some((tl, tapp)) = pack_bind {
+                    body = C::Let(tl, Class::Obj, Box::new(tapp), Box::new(body));
+                }
+                C::Let(
+                    marker_local,
+                    Class::Raw,
+                    Box::new(ev_prim_call(EvOp::EntryMarker, Class::Raw, vec![C::Var(ev_local)])),
+                    Box::new(body),
+                )
             };
-            let mut abort_body = C::Let(
-                ab_ret,
-                Class::Raw,
-                Box::new(ev_prim_call(
-                    EvOp::Abort,
-                    abort_class,
-                    vec![C::Var(marker_local), C::Int(*slot as i64), abort_word],
-                )),
-                Box::new(bubble.clone()),
-            );
-            if let Some((tl, tapp)) = pack_bind {
-                abort_body = C::Let(tl, Class::Obj, Box::new(tapp), Box::new(abort_body));
-            }
-            let abort_branch = C::Let(
-                marker_local,
-                Class::Raw,
-                Box::new(ev_prim_call(EvOp::EntryMarker, Class::Raw, vec![C::Var(ev_local)])),
-                Box::new(abort_body),
-            );
+            let abort_branch = build_pack_and_yield(EvOp::Abort, next_id);
+            let capture_branch = build_pack_and_yield(EvOp::Capture, next_id);
             // Tail-resumptive branch: call vtable[slot](args..., id_closure) directly.
             let clo_local = fresh(next_id);
             let id_local = fresh(next_id);
-            let res_local = fresh(next_id);
-            let ret_class = cx.class(ret_ty);
             let mut call_args: Vec<C> = arg_locals.iter().map(|l| C::Var(*l)).collect();
             call_args.push(C::Var(id_local));
             let tail_branch = C::Let(
@@ -3030,26 +3622,32 @@ fn lower_ev(
                     id_local,
                     Class::Obj,
                     Box::new(ev_prim_call(EvOp::IdClosure, Class::Obj, vec![C::Int(0)])),
-                    Box::new(C::Let(
-                        res_local,
-                        ret_class,
-                        Box::new(C::App(Box::new(C::Var(clo_local)), call_args)),
-                        Box::new(ev_yield_guard(bubble, C::Var(res_local))),
-                    )),
+                    Box::new(C::App(Box::new(C::Var(clo_local)), call_args)),
                 )),
             );
-            let aborts_check = C::If(
+            let mode_dispatch = C::Let(
+                mode_local,
+                Class::Raw,
                 Box::new(ev_prim_call(
-                    EvOp::EntrySlotAborts,
+                    EvOp::EntrySlotMode,
                     Class::Raw,
                     vec![C::Var(ev_local), C::Int(*slot as i64)],
                 )),
-                CBranch::new(abort_branch),
-                CBranch::new(tail_branch),
+                Box::new(C::If(
+                    Box::new(ev_cmp_i64(CmpOp::Eq, C::Var(mode_local), C::Int(0))),
+                    CBranch::new(tail_branch),
+                    CBranch::new(C::If(
+                        Box::new(ev_cmp_i64(CmpOp::Eq, C::Var(mode_local), C::Int(1))),
+                        CBranch::new(abort_branch),
+                        CBranch::new(capture_branch),
+                    )),
+                )),
             );
+            // Use explicit `!= 0` comparison (never `If(Var(ev_local))` which
+            // the simplifier refines to `ev_local == 1`).
             let null_check = C::If(
-                Box::new(C::Var(ev_local)),
-                CBranch::new(aborts_check),
+                Box::new(ev_cmp_i64(CmpOp::Ne, C::Var(ev_local), C::Int(0))),
+                CBranch::new(mode_dispatch),
                 CBranch::new(C::Fault),
             );
             let mut core = C::Let(
@@ -3058,29 +3656,36 @@ fn lower_ev(
                 Box::new(ev_prim_call(EvOp::Lookup, Class::Raw, vec![C::Int(label_hash)])),
                 Box::new(null_check),
             );
-            for (i, (al, av)) in arg_locals.into_iter().zip(arg_vals).enumerate().rev() {
+            for (i, al) in arg_locals.into_iter().enumerate().rev() {
                 let ac = cx.class(&arg_tys[i]);
-                let cont = if ecore_has_ev(&args[i]) && inside_handle {
-                    ev_yield_guard(bubble, core)
+                if ecore_has_ev(&args[i]) {
+                    let av = lower_ev(&args[i], cx, next_id, &C::Zero(ac));
+                    core = ev_bind_yielding(cx, next_id, al, ac, av, core, Some(ret_class), bubble);
                 } else {
-                    core
-                };
-                core = C::Let(al, ac, Box::new(av), Box::new(cont));
+                    let av = lower_plain(&args[i], cx);
+                    core = C::Let(al, ac, Box::new(av), Box::new(core));
+                }
             }
             core
         }
         ECore::Let(l, v, body) => {
             let c = cx.let_class(*l, v);
             cx.inferred.borrow_mut().insert(*l, c);
-            let lv = lower_ev(v, cx, next_id, bubble);
-            cx.record_source_binding(*l, &lv);
             let lb = lower_ev(body, cx, next_id, bubble);
-            let cont = if ecore_has_ev(v) && inside_handle {
-                ev_yield_guard(bubble, lb)
+            if ecore_has_ev(v) {
+                let v_unwrapped = match v.as_ref() {
+                    ECore::EffCheck(inner, _) => inner.as_ref(),
+                    other => other,
+                };
+                let lv = lower_ev(v_unwrapped, cx, next_id, &C::Zero(c));
+                cx.record_source_binding(*l, &lv);
+                let ret_c = cx.expr_class(body);
+                ev_bind_yielding(cx, next_id, *l, c, lv, lb, ret_c, bubble)
             } else {
-                lb
-            };
-            C::Let(*l, c, Box::new(lv), Box::new(cont))
+                let lv = lower_plain(v, cx);
+                cx.record_source_binding(*l, &lv);
+                C::Let(*l, c, Box::new(lv), Box::new(lb))
+            }
         }
         ECore::Join { id, params, body, rest } => {
             let params: Vec<_> = params.iter().map(|(local, ty)| (*local, cx.class(ty))).collect();
@@ -3104,24 +3709,31 @@ fn lower_ev(
             }
             let mut jump = C::Jump { id: *id, args: values.iter().map(|(local, ..)| C::Var(*local)).collect() };
             for (local, class, value, yielding) in values.into_iter().rev() {
-                let rest = if yielding && inside_handle { ev_yield_guard(bubble, jump) } else { jump };
+                let rest = if yielding { ev_yield_guard(bubble, jump) } else { jump };
                 jump = C::Let(local, class, Box::new(value), Box::new(rest));
             }
             jump
         }
         ECore::If(c, t, f) => {
-            let cv = lower_ev(c, cx, next_id, bubble);
             let tb = lower_ev(&t.body, cx, next_id, bubble);
             let fb = lower_ev(&f.body, cx, next_id, bubble);
-            if ecore_has_ev(c) && inside_handle {
+            if ecore_has_ev(c) {
                 let cl = fresh(next_id);
+                cx.inferred.borrow_mut().insert(cl, Class::Raw);
+                let c_unwrapped = match c.as_ref() {
+                    ECore::EffCheck(inner, _) => inner.as_ref(),
+                    other => other,
+                };
+                let cv = lower_ev(c_unwrapped, cx, next_id, &C::Zero(Class::Raw));
                 let br = C::If(
                     Box::new(C::Var(cl)),
                     CBranch { weight: t.weight, body: Box::new(tb) },
                     CBranch { weight: f.weight, body: Box::new(fb) },
                 );
-                C::Let(cl, Class::Raw, Box::new(cv), Box::new(ev_yield_guard(bubble, br)))
+                let ret_c = cx.expr_class(&t.body).or_else(|| cx.expr_class(&f.body));
+                ev_bind_yielding(cx, next_id, cl, Class::Raw, cv, br, ret_c, bubble)
             } else {
+                let cv = lower_plain(c, cx);
                 C::If(
                     Box::new(cv),
                     CBranch { weight: t.weight, body: Box::new(tb) },
@@ -3130,68 +3742,200 @@ fn lower_ev(
             }
         }
         ECore::Case { scrut, alts } => {
-            let sv = lower_ev(scrut, cx, next_id, bubble);
             let lowered_alts: Vec<CAlt<C>> = alts
                 .iter()
-                .map(|a| CAlt {
-                    pat: match &a.pat {
+                .map(|a| {
+                    let pat = match &a.pat {
                         CPat::Var(l, _) => {
                             let c = cx.let_class(*l, scrut);
                             cx.inferred.borrow_mut().insert(*l, c);
                             CPat::Var(*l, c)
                         }
-                        CPat::Con { tag, fields, .. } => CPat::Con {
-                            tag: *tag,
-                            fields: fields.clone(),
-                            classes: fields.iter().map(|f| cx.local(*f)).collect(),
-                        },
+                        CPat::Con { tag, fields, .. } => {
+                            let classes: Vec<Class> = fields
+                                .iter()
+                                .map(|f| {
+                                    let fc = cx.local(*f);
+                                    cx.inferred.borrow_mut().insert(*f, fc);
+                                    fc
+                                })
+                                .collect();
+                            CPat::Con {
+                                tag: *tag,
+                                fields: fields.clone(),
+                                classes,
+                            }
+                        }
                         CPat::Wild => CPat::Wild,
-                    },
-                    weight: a.weight,
-                    body: Box::new(lower_ev(&a.body, cx, next_id, bubble)),
+                    };
+                    CAlt {
+                        pat,
+                        weight: a.weight,
+                        body: Box::new(lower_ev(&a.body, cx, next_id, bubble)),
+                    }
                 })
                 .collect();
-            if ecore_has_ev(scrut) && inside_handle {
+            if ecore_has_ev(scrut) {
                 let sl = fresh(next_id);
                 let sc = cx.expr_class(scrut).unwrap_or(Class::Obj);
+                cx.inferred.borrow_mut().insert(sl, sc);
+                let s_unwrapped = match scrut.as_ref() {
+                    ECore::EffCheck(inner, _) => inner.as_ref(),
+                    other => other,
+                };
+                let sv = lower_ev(s_unwrapped, cx, next_id, &C::Zero(sc));
                 let case_node = C::Case { scrut: Box::new(C::Var(sl)), alts: lowered_alts };
-                C::Let(sl, sc, Box::new(sv), Box::new(ev_yield_guard(bubble, case_node)))
+                let ret_c = alts.iter().find_map(|a| cx.expr_class(&a.body));
+                ev_bind_yielding(cx, next_id, sl, sc, sv, case_node, ret_c, bubble)
             } else {
+                let sv = lower_plain(scrut, cx);
                 C::Case { scrut: Box::new(sv), alts: lowered_alts }
             }
         }
-        ECore::App(f, args) => C::App(
-            Box::new(lower_ev(f, cx, next_id, bubble)),
-            args.iter().map(|a| lower_ev(a, cx, next_id, bubble)).collect(),
-        ),
+        ECore::App(f, args) => {
+            // Lift any yielding callee or argument expressions into `ev_bind_yielding`
+            // in left-to-right order so mid-argument yields capture the remaining call.
+            let mut lifts: Vec<(LocalId, Class, &ECore)> = Vec::new();
+            let f_core = if ecore_has_ev(f) {
+                let fl = fresh(next_id);
+                let fc = cx.expr_class(f).unwrap_or(Class::Obj);
+                cx.inferred.borrow_mut().insert(fl, fc);
+                lifts.push((fl, fc, f));
+                C::Var(fl)
+            } else {
+                lower_plain(f, cx)
+            };
+            let mut arg_cores = Vec::with_capacity(args.len());
+            for a in args {
+                if ecore_has_ev(a) {
+                    let al = fresh(next_id);
+                    let ac = cx.expr_class(a).unwrap_or(Class::Obj);
+                    cx.inferred.borrow_mut().insert(al, ac);
+                    lifts.push((al, ac, a));
+                    arg_cores.push(C::Var(al));
+                } else {
+                    arg_cores.push(lower_plain(a, cx));
+                }
+            }
+            let mut core = C::App(Box::new(f_core), arg_cores);
+            let ret_c = cx.expr_class(e);
+            for (l, c, expr) in lifts.into_iter().rev() {
+                let unwrapped = match expr {
+                    ECore::EffCheck(inner, _) => inner.as_ref(),
+                    other => other,
+                };
+                let lv = lower_ev(unwrapped, cx, next_id, &C::Zero(c));
+                core = ev_bind_yielding(cx, next_id, l, c, lv, core, ret_c, bubble);
+            }
+            core
+        }
         ECore::LitFold { body, .. } | ECore::WithRepr { body, .. } => lower_ev(body, cx, next_id, bubble),
-        ECore::DictProj(d, i, site, ty) => C::DictProj(
-            Box::new(lower_ev(d, cx, next_id, bubble)),
-            *i,
-            site.as_ref().map(|(class, own)| {
-                Box::new(crate::core::MethodSite { class: class.clone(), own: cx.classes(own) })
-            }),
-            cx.class(ty),
-        ),
-        ECore::Proj(d, f, ty, before) => C::Proj(
-            Box::new(lower_ev(d, cx, next_id, bubble)),
-            crate::core::ProjField {
-                class: cx.class(ty),
-                before: before.iter().map(|t| cx.class(t)).collect(),
-                ..f.clone()
-            },
-        ),
-        ECore::Demand(d, ty) => C::Demand(Box::new(lower_ev(d, cx, next_id, bubble)), cx.class(ty)),
-        ECore::LazyInit(l, t) => C::LazyInit(*l, Box::new(lower_ev(t, cx, next_id, bubble))),
-        ECore::BoxInit(l, v, ty) => C::BoxInit(*l, Box::new(lower_ev(v, cx, next_id, bubble)), cx.class(ty)),
-        ECore::RefSet(l, v, ty) => C::RefSet(*l, Box::new(lower_ev(v, cx, next_id, bubble)), cx.class(ty)),
-        ECore::BoxGet(v, ty) => C::BoxGet(Box::new(lower_ev(v, cx, next_id, bubble)), cx.class(ty)),
-        ECore::BoxClear(v, ty) => C::BoxClear(Box::new(lower_ev(v, cx, next_id, bubble)), cx.class(ty)),
-        ECore::MkClos { fn_id, env } => C::Lam {
-            fn_id: fn_id.clone(),
-            env: env.iter().map(|a| lower_ev(a, cx, next_id, bubble)).collect(),
-            classes: crate::repr::identity(cx.tparams.len()),
-        },
+        ECore::DictProj(d, i, site, ty) => {
+            let dc = cx.expr_class(d).unwrap_or(Class::Obj);
+            let dl = fresh(next_id);
+            cx.inferred.borrow_mut().insert(dl, dc);
+            let d_unwrapped = match d.as_ref() {
+                ECore::EffCheck(inner, _) => inner.as_ref(),
+                other => other,
+            };
+            let dv = lower_ev(d_unwrapped, cx, next_id, &C::Zero(dc));
+            let res_c = cx.class(ty);
+            let proj = C::DictProj(
+                Box::new(C::Var(dl)),
+                *i,
+                site.as_ref().map(|(class, own)| {
+                    Box::new(crate::core::MethodSite { class: class.clone(), own: cx.classes(own) })
+                }),
+                res_c,
+            );
+            ev_bind_yielding(cx, next_id, dl, dc, dv, proj, Some(res_c), bubble)
+        }
+        ECore::Proj(d, f, ty, before) => {
+            let dc = cx.expr_class(d).unwrap_or(Class::Obj);
+            let dl = fresh(next_id);
+            cx.inferred.borrow_mut().insert(dl, dc);
+            let d_unwrapped = match d.as_ref() {
+                ECore::EffCheck(inner, _) => inner.as_ref(),
+                other => other,
+            };
+            let dv = lower_ev(d_unwrapped, cx, next_id, &C::Zero(dc));
+            let res_c = cx.class(ty);
+            let proj = C::Proj(
+                Box::new(C::Var(dl)),
+                crate::core::ProjField {
+                    class: res_c,
+                    before: before.iter().map(|t| cx.class(t)).collect(),
+                    ..f.clone()
+                },
+            );
+            ev_bind_yielding(cx, next_id, dl, dc, dv, proj, Some(res_c), bubble)
+        }
+        ECore::Demand(d, ty) => {
+            let dl = fresh(next_id);
+            cx.inferred.borrow_mut().insert(dl, Class::Obj);
+            let dv = lower_ev(d, cx, next_id, &C::Zero(Class::Obj));
+            let res_c = cx.class(ty);
+            ev_bind_yielding(cx, next_id, dl, Class::Obj, dv, C::Demand(Box::new(C::Var(dl)), res_c), Some(res_c), bubble)
+        }
+        ECore::LazyInit(l, t) => {
+            let tl = fresh(next_id);
+            cx.inferred.borrow_mut().insert(tl, Class::Obj);
+            let tv = lower_ev(t, cx, next_id, &C::Zero(Class::Obj));
+            ev_bind_yielding(cx, next_id, tl, Class::Obj, tv, C::LazyInit(*l, Box::new(C::Var(tl))), Some(Class::Raw), bubble)
+        }
+        ECore::BoxInit(l, v, ty) => {
+            let vc = cx.class(ty);
+            let vl = fresh(next_id);
+            cx.inferred.borrow_mut().insert(vl, vc);
+            let vv = lower_ev(v, cx, next_id, &C::Zero(vc));
+            ev_bind_yielding(cx, next_id, vl, vc, vv, C::BoxInit(*l, Box::new(C::Var(vl)), vc), Some(vc), bubble)
+        }
+        ECore::RefSet(l, v, ty) => {
+            let vc = cx.class(ty);
+            let vl = fresh(next_id);
+            cx.inferred.borrow_mut().insert(vl, vc);
+            let vv = lower_ev(v, cx, next_id, &C::Zero(vc));
+            ev_bind_yielding(cx, next_id, vl, vc, vv, C::RefSet(*l, Box::new(C::Var(vl)), vc), Some(Class::Raw), bubble)
+        }
+        ECore::BoxGet(v, ty) => {
+            let vl = fresh(next_id);
+            cx.inferred.borrow_mut().insert(vl, Class::Obj);
+            let vv = lower_ev(v, cx, next_id, &C::Zero(Class::Obj));
+            let res_c = cx.class(ty);
+            ev_bind_yielding(cx, next_id, vl, Class::Obj, vv, C::BoxGet(Box::new(C::Var(vl)), res_c), Some(res_c), bubble)
+        }
+        ECore::BoxClear(v, ty) => {
+            let vl = fresh(next_id);
+            cx.inferred.borrow_mut().insert(vl, Class::Obj);
+            let vv = lower_ev(v, cx, next_id, &C::Zero(Class::Obj));
+            let vc = cx.class(ty);
+            ev_bind_yielding(cx, next_id, vl, Class::Obj, vv, C::BoxClear(Box::new(C::Var(vl)), vc), Some(Class::Raw), bubble)
+        }
+        ECore::MkClos { fn_id, env } => {
+            let mut lifts = Vec::new();
+            let mut env_cores = Vec::with_capacity(env.len());
+            for a in env {
+                if ecore_has_ev(a) {
+                    let al = fresh(next_id);
+                    let ac = cx.expr_class(a).unwrap_or(Class::Obj);
+                    cx.inferred.borrow_mut().insert(al, ac);
+                    lifts.push((al, ac, a));
+                    env_cores.push(C::Var(al));
+                } else {
+                    env_cores.push(lower_plain(a, cx));
+                }
+            }
+            let mut core = C::Lam {
+                fn_id: fn_id.clone(),
+                env: env_cores,
+                classes: crate::repr::identity(cx.tparams.len()),
+            };
+            for (l, c, expr) in lifts.into_iter().rev() {
+                let lv = lower_ev(expr, cx, next_id, &C::Zero(c));
+                core = ev_bind_yielding(cx, next_id, l, c, lv, core, Some(Class::Obj), bubble);
+            }
+            core
+        }
         ECore::InstDict(g, args, tys, explicit) => {
             let own = cx.ck.self_instance.and_then(|index| cx.ck.instance_list.get(index));
             let is_self = cx.runtime && !*explicit && own.is_some_and(|instance| {
@@ -3200,7 +3944,25 @@ fn lower_ev(
                     && args.iter().enumerate().all(|(i, arg)| matches!(arg, ECore::Var(LocalId(j)) if *j == i) || matches!(arg, ECore::Unit))
             });
             let symbol = if is_self { GlobalId(format!("{}#self", g.0)) } else { g.clone() };
-            C::InstDict(symbol, args.iter().map(|a| lower_ev(a, cx, next_id, bubble)).collect(), cx.classes(tys))
+            let mut lifts = Vec::new();
+            let mut arg_cores = Vec::with_capacity(args.len());
+            for a in args {
+                if ecore_has_ev(a) {
+                    let al = fresh(next_id);
+                    let ac = cx.expr_class(a).unwrap_or(Class::Obj);
+                    cx.inferred.borrow_mut().insert(al, ac);
+                    lifts.push((al, ac, a));
+                    arg_cores.push(C::Var(al));
+                } else {
+                    arg_cores.push(lower_plain(a, cx));
+                }
+            }
+            let mut core = C::InstDict(symbol, arg_cores, cx.classes(tys));
+            for (l, c, expr) in lifts.into_iter().rev() {
+                let lv = lower_ev(expr, cx, next_id, &C::Zero(c));
+                core = ev_bind_yielding(cx, next_id, l, c, lv, core, Some(Class::Obj), bubble);
+            }
+            core
         }
         other => lower_plain(other, cx),
     }
@@ -3243,6 +4005,7 @@ fn lower_plain(e: &ECore, cx: &LowerCx) -> crate::core::Core {
                         PrimOp::Stm { .. } => Some("a `TVar` cell"),
                         PrimOp::MVar { .. } => Some("an `MVar` cell"),
                         PrimOp::RwLock { .. } => Some("an `RwLock` cell"),
+                        PrimOp::Channel { .. } => Some("a `Channel` cell"),
                         PrimOp::Slots { .. } => Some("a uniform slot table"),
                         PrimOp::Par { .. } => Some("a parallel task payload"),
                         PrimOp::Array { packed: None, .. } => Some("a uniform `Array` element slot"),
@@ -3560,6 +4323,8 @@ enum ValueKind {
         head: String,
         /// Vtable slot (slot 0 is the return clause).
         slot: usize,
+        /// Whether this operation is annotated `#[multishot]`.
+        multishot: bool,
     },
     /// Data constructor: tag in declaration order, all field types
     /// (including erased evidence fields), the fields' erasure flags, the
@@ -4363,6 +5128,8 @@ struct EffectInfo {
     /// Operation name and scheme, in declaration order; the vtable slot is
     /// the index plus one (slot 0 is the return clause).
     ops: Vec<(String, Scheme)>,
+    /// Per-operation `#[multishot]` flags aligned with `ops`.
+    op_multishot: Vec<bool>,
 }
 
 /// Saved ECore definition for a function whose body performs or handles a
@@ -5579,6 +6346,9 @@ struct Checker {
     uses_stack: Vec<HashMap<LocalId, UseNode>>,
     /// Effect labels handled by an enclosing aborting `HandleEvidence`.
     active_abort_labels: Vec<EffLabel>,
+    /// Effect labels handled by an enclosing inline handler that resumes every
+    /// operation clause statically exact-once (safe for live `%1` values).
+    active_exact_labels: Vec<EffLabel>,
     /// Expected return type for an `App` currently being checked (consumed by
     /// calls whose arrow arguments carry type-parameterized effects like `catch`).
     app_expected: Option<Ty>,
@@ -6395,6 +7165,7 @@ impl Checker {
             uses: HashMap::new(),
             uses_stack: Vec::new(),
             active_abort_labels: Vec::new(),
+            active_exact_labels: Vec::new(),
             app_expected: None,
             obligations: HashMap::new(),
             lam_depth: 0,
@@ -6722,6 +7493,7 @@ impl Checker {
         self.uses.clear();
         self.uses_stack.clear();
         self.active_abort_labels.clear();
+        self.active_exact_labels.clear();
         self.app_expected = None;
         self.obligations.clear();
         self.ev_writes.clear();
@@ -8447,9 +9219,9 @@ impl Checker {
             Ty::Sigma { dom, cod, .. } => self.value_may_hide_scope(dom, seen, fuel - 1)
                 || self.value_may_hide_scope(cod, seen, fuel - 1),
             Ty::Adt(name, args) => {
-                if is_capability_class(name) || name == "Scope" || name == "Copy" || name == "AtomicCell" || name == "Kernel" || name == "Boxed" { return false; }
+                if is_capability_class(name) || name == "Scope" || name == "Copy" || name == "AtomicCell" || name == "SelectCell" || name == "Kernel" || name == "Boxed" { return false; }
                 if name == "Task" { return true; }
-                if matches!(name.as_str(), "Array" | "FixedArray" | "Tensor" | "Columnar" | "TVar" | "MVarCell" | "RwLockCell") {
+                if matches!(name.as_str(), "Array" | "FixedArray" | "Tensor" | "Columnar" | "TVar" | "MVarCell" | "RwLockCell" | "ChannelCell") {
                     return args.iter().any(|arg| self.value_may_hide_scope(arg, seen, fuel - 1));
                 }
                 seen.push(ty.clone());
@@ -8574,7 +9346,7 @@ impl Checker {
                 // is reached from both sides whether the handle is shared
                 // or moved (another copy of it may stay behind), so both
                 // need the value's type to be safe to share.
-                if matches!(name.as_str(), "TVar" | "MVarCell" | "RwLockCell" | "AtomicCell") {
+                if matches!(name.as_str(), "TVar" | "MVarCell" | "RwLockCell" | "ChannelCell" | "AtomicCell" | "SelectCell") {
                     return usage == StructuralUsage::Copy
                         || args.iter().all(|a| self.structural_usage(a, scope, &mut Vec::new(), StructuralUsage::Share));
                 }
@@ -17317,7 +18089,7 @@ mod owned_effect_scope_tests {
         let mut checker = Checker::new();
         checker.current_module = "Main".into();
         checker.effect_bindings.insert(("Main".into(), "Event".into()), "Main.Event".into());
-        checker.effects.insert("Main.Event".into(), EffectInfo { module: "Main".into(), name: "Event".into(), region_param: None, type_param: None, ops: vec![] });
+        checker.effects.insert("Main.Event".into(), EffectInfo { module: "Main".into(), name: "Event".into(), region_param: None, type_param: None, ops: vec![], op_multishot: vec![] });
         let span = ast::Span::new(1, 1);
         let path = ast::ConPath { segments: vec![ast::Name::new("Event", span)] };
         assert_eq!(checker.effect_head(&path, false).unwrap(), "Main.Event");
@@ -17346,7 +18118,7 @@ mod owned_effect_qualified_scope_tests {
         let mut checker = Checker::new();
         checker.current_module = "Outside".into();
         checker.effect_bindings.insert(("Owner".into(), "Secret".into()), "Owner.Secret".into());
-        checker.effects.insert("Owner.Secret".into(), EffectInfo { module: "Owner".into(), name: "Secret".into(), region_param: None, type_param: None, ops: vec![] });
+        checker.effects.insert("Owner.Secret".into(), EffectInfo { module: "Owner".into(), name: "Secret".into(), region_param: None, type_param: None, ops: vec![], op_multishot: vec![] });
         let span = ast::Span::new(1, 1);
         let path = ast::ConPath { segments: vec![ast::Name::new("Owner", span), ast::Name::new("Secret", span)] };
         assert!(checker.effect_head(&path, false).is_err());

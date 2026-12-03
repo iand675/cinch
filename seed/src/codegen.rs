@@ -633,6 +633,20 @@ fn emit_module(
         "declare i64 @cinch_atomic_fence(i64)",
         "declare i64 @cinch_rwlock_new(i64, i64)",
         "declare i64 @cinch_rwlock_access(i64, i64, i64, ptr)",
+        "declare i64 @cinch_channel_new(i64, i64)",
+        "declare i64 @cinch_channel_close(i64)",
+        "declare i64 @cinch_channel_len(i64)",
+        "declare i64 @cinch_channel_is_closed(i64)",
+        "declare i64 @cinch_channel_send(i64, i64, ptr)",
+        "declare i64 @cinch_channel_recv(i64, ptr)",
+        "declare i64 @cinch_select_new()",
+        "declare i64 @cinch_select_add_recv(i64, i64)",
+        "declare i64 @cinch_select_add_send(i64, i64, i64)",
+        "declare i64 @cinch_select_wait(i64, i64, i64)",
+        "declare i64 @cinch_select_try_wait(i64)",
+        "declare i64 @cinch_select_take_recv(i64, i64, ptr)",
+        "declare i64 @cinch_select_take_send(i64, i64, ptr)",
+        "declare i64 @cinch_select_take_send_must(i64, i64)",
         crate::slots::DECLARES[0],
         crate::slots::DECLARES[1],
         crate::slots::DECLARES[2],
@@ -715,17 +729,23 @@ fn emit_module(
         "declare i64 @cinch_arena_escape_abort(i64, i64)",
         // Cross-call algebraic effect evidence & cooperative bubbling (`seed/runtime/src/effects.rs`).
         "declare i64 @cinch_ev_push(ptr, i64, i64, i64)",
+        "declare i64 @cinch_ev_push_ex(ptr, i64, i64, i64, i64)",
         "declare i64 @cinch_ev_pop(ptr)",
         "declare ptr @cinch_ev_lookup(i64)",
         "declare i64 @cinch_ev_entry_vtable(ptr)",
         "declare i64 @cinch_ev_vtable_slot(ptr, i64)",
         "declare i64 @cinch_ev_entry_marker(ptr)",
         "declare i64 @cinch_ev_entry_slot_aborts(ptr, i64)",
+        "declare i64 @cinch_ev_entry_slot_mode(ptr, i64)",
         "declare i64 @cinch_ev_abort(i64, i64, i64)",
+        "declare i64 @cinch_ev_capture(i64, i64, i64)",
         "declare i64 @cinch_ev_is_yielding()",
         "declare i64 @cinch_ev_is_caught(i64)",
         "declare i64 @cinch_ev_yield_slot()",
         "declare i64 @cinch_ev_take_yield_arg()",
+        "declare i64 @cinch_ev_yield_extend(i64)",
+        "declare i64 @cinch_ev_yield_rehandle(i64, i64, i64, i64, i64)",
+        "declare i64 @cinch_ev_take_yield_cont(i64, i64, i64, i64, i64)",
         "declare i64 @cinch_ev_id_closure()",
         // The networking family (`seed/runtime/src/net.rs`): TCP
         // sockets by handle and platform name resolution.
@@ -1282,6 +1302,8 @@ fn emit_module(
                         | PrimOp::Par { .. }
                         | PrimOp::MVar { .. }
                         | PrimOp::RwLock { .. }
+                        | PrimOp::Channel { .. }
+                        | PrimOp::Select(_)
                         | PrimOp::Stm { .. }
                         | PrimOp::Atomic { .. }
                 )
@@ -2701,10 +2723,13 @@ pub(crate) fn prim_result_class(op: PrimOp) -> Option<Class> {
         PrimOp::Stm { op, classes } => Some(subst(op.params(), &op.sig().1, &classes)),
         PrimOp::MVar { op, classes } => Some(subst(op.params(), &op.sig().1, &classes)),
         PrimOp::RwLock { op, classes } => Some(subst(op.params(), &op.sig().1, &classes)),
+        PrimOp::Channel { op, classes } => Some(subst(op.params(), &op.sig().1, &classes)),
         PrimOp::Slots { op, classes } => Some(subst(op.params(), &op.sig().1, &classes)),
         PrimOp::Alloc { op, classes } => Some(subst(op.params(), &op.sig().1, &classes)),
         PrimOp::Ev { op, class } => Some(match op {
-            crate::core::EvOp::VtableSlot | crate::core::EvOp::IdClosure => Class::Obj,
+            crate::core::EvOp::VtableSlot
+            | crate::core::EvOp::IdClosure
+            | crate::core::EvOp::TakeYieldCont => Class::Obj,
             crate::core::EvOp::TakeYieldArg => class,
             _ => Class::Raw,
         }),
@@ -2793,6 +2818,14 @@ pub(crate) fn prim_param_classes(op: PrimOp) -> Vec<Class> {
                 .map(|t| crate::repr::repr_of(t, &params, &SigTypes, &mut |_| {}).subst(&classes))
                 .collect()
         }
+        PrimOp::Channel { op, classes } => {
+            let params = op.params();
+            op.sig()
+                .0
+                .iter()
+                .map(|t| crate::repr::repr_of(t, &params, &SigTypes, &mut |_| {}).subst(&classes))
+                .collect()
+        }
         PrimOp::Delay | PrimOp::Force | PrimOp::ApplyErased | PrimOp::Eval => vec![Class::Obj],
         // The parallel units' parameters: two closures, or the callback and
         // the count / input array, or a participant count alone. The element classes are immediates in
@@ -2806,7 +2839,12 @@ pub(crate) fn prim_param_classes(op: PrimOp) -> Vec<Class> {
         },
         PrimOp::Ev { op, class } => match op {
             crate::core::EvOp::Push => vec![Class::Raw, Class::Raw, Class::Obj, Class::Raw],
-            crate::core::EvOp::Abort => vec![Class::Raw, Class::Raw, class],
+            crate::core::EvOp::PushEx => vec![Class::Raw, Class::Raw, Class::Obj, Class::Raw, Class::Raw],
+            crate::core::EvOp::Abort | crate::core::EvOp::Capture => vec![Class::Raw, Class::Raw, class],
+            crate::core::EvOp::YieldExtend => vec![Class::Obj],
+            crate::core::EvOp::YieldRehandle | crate::core::EvOp::TakeYieldCont => {
+                vec![Class::Raw, Class::Obj, Class::Obj, Class::Raw, Class::Raw]
+            }
             _ => vec![Class::Raw; op.arity()],
         },
         PrimOp::ViewProxyNew { carrier_class } => vec![carrier_class, Class::Raw],
@@ -2840,9 +2878,12 @@ pub(crate) fn prim_consumes(op: PrimOp, i: usize) -> bool {
         PrimOp::MVar { op, .. } => op.consumes(i),
         PrimOp::Atomic(op) => op.consumes(i),
         PrimOp::RwLock { op, .. } => op.consumes(i),
+        PrimOp::Channel { op, .. } => op.consumes(i),
+        PrimOp::Select(op) => op.consumes(i),
         PrimOp::Slots { op, .. } => op.consumes(i),
         PrimOp::Conc(operation) => operation.consumes(i),
-        PrimOp::Ev { op: crate::core::EvOp::Abort, .. } => i == 2,
+        PrimOp::Ev { op: crate::core::EvOp::Abort | crate::core::EvOp::Capture, .. } => i == 2,
+        PrimOp::Ev { op: crate::core::EvOp::YieldExtend, .. } => i == 0,
         PrimOp::ViewProxyNew { .. } => i == 0,
         PrimOp::WordOp { op: crate::core::WordOp::TagOr | crate::core::WordOp::Untag } => true,
         _ => false,
@@ -2871,6 +2912,9 @@ fn prim_payload_classes(op: PrimOp) -> Vec<Class> {
         return if op.returns_option() { vec![classes[0]] } else { vec![] };
     }
     if let PrimOp::RwLock { op, classes } = op {
+        return if op.returns_option() { vec![classes[0]] } else { vec![] };
+    }
+    if let PrimOp::Channel { op, classes } = op {
         return if op.returns_option() { vec![classes[0]] } else { vec![] };
     }
     if matches!(op, PrimOp::Stm { .. } | PrimOp::Slots { .. } | PrimOp::Alloc { .. }) {
@@ -4706,7 +4750,7 @@ fn cpr_units(p: &Program, reg: &Registry) -> HashMap<String, Cpr> {
             Core::If(_, a, b) => leaves(&a.body, unit, reg, out) && leaves(&b.body, unit, reg, out),
             Core::Case { alts, .. } => alts.iter().all(|a| leaves(&a.body, unit, reg, out)),
             Core::Join { body, rest, .. } => leaves(body, unit, reg, out) && leaves(rest, unit, reg, out),
-            Core::Jump { .. } | Core::Fault | Core::Bubble | Core::Zero(_) => true,
+            Core::Jump { .. } | Core::Fault => true,
             Core::Reuse { ctor, args, .. } => {
                 out.push(Leaf::Ctor(ctor.0.clone()));
                 reg.ctors.get(&ctor.0).map(|c| c.1) == Some(args.len())
@@ -4826,7 +4870,7 @@ fn product_leaves(e: &Core, reg: &Registry) -> Option<Cpr> {
             Core::If(_, a, b) => go(&a.body, reg, found) && go(&b.body, reg, found),
             Core::Case { alts, .. } => alts.iter().all(|a| go(&a.body, reg, found)),
             Core::Join { body, rest, .. } => go(body, reg, found) && go(rest, reg, found),
-            Core::Jump { .. } | Core::Fault | Core::Bubble | Core::Zero(_) => true,
+            Core::Jump { .. } | Core::Fault => true,
             Core::Reuse { ctor, args, .. } => {
                 reg.products.get(&ctor.0).is_some_and(|c| c.fields.len() == args.len() && agree(c))
             }
@@ -5437,7 +5481,7 @@ fn build_unit(
     };
     match &body {
         UnitBody::Prim(op) => {
-            if matches!(op, PrimOp::MVar { .. } | PrimOp::Atomic(_) | PrimOp::RwLock { .. } | PrimOp::Ev { .. }) { lang.pure = false; }
+            if matches!(op, PrimOp::MVar { .. } | PrimOp::Atomic(_) | PrimOp::RwLock { .. } | PrimOp::Channel { .. } | PrimOp::Select(_) | PrimOp::Ev { .. }) { lang.pure = false; }
             // Always inline pure single-instruction scalar/wide/float/bit/cmp/
             // conversion primitives and direct Bytes/Nat fast paths so LLVM
             // never hits its inline budget inside large crypto/math kernels.
@@ -6261,7 +6305,7 @@ impl NarrowSig {
         if !op.touches_wide() {
             return None;
         }
-        if matches!(op, PrimOp::MVar { .. } | PrimOp::RwLock { .. } | PrimOp::Slots { .. } | PrimOp::Array { packed: None, .. }) {
+        if matches!(op, PrimOp::MVar { .. } | PrimOp::RwLock { .. } | PrimOp::Channel { .. } | PrimOp::Slots { .. } | PrimOp::Array { packed: None, .. }) {
             let cross = |c| if c == Class::Wide { Cross::WIDE } else { Cross::WORD };
             return Some(NarrowSig { params: prim_param_classes(op).into_iter().map(cross).collect(),
                 ret: cross(prim_result_class(op).unwrap_or(Class::Raw)) });
@@ -7224,6 +7268,7 @@ fn refuse_unlowered_wide(program: &Program) -> Result<()> {
                 PrimOp::Stm { classes, .. } if classes.iter().any(|c| c.is_val()) => Some("a `TVar` cell"),
                 PrimOp::MVar { classes, .. } if classes.iter().any(|c| c.is_val()) => Some("an `MVar` cell"),
                 PrimOp::RwLock { classes, .. } if classes.iter().any(|c| c.is_val()) => Some("an `RwLock` cell"),
+                PrimOp::Channel { classes, .. } if classes.iter().any(|c| c.is_val()) => Some("a `Channel` cell"),
                 PrimOp::Slots { classes, .. } if classes.iter().any(|c| c.is_val()) => Some("a uniform slot table"),
                 PrimOp::Par { classes, .. } if classes.iter().any(|c| c.is_val()) => Some("a parallel task payload"),
                 PrimOp::Array { packed: None, classes, .. } if classes.iter().any(|c| c.is_val()) => Some("a uniform `Array` element slot"),
@@ -7281,6 +7326,9 @@ fn refuse_unlowered_wide(program: &Program) -> Result<()> {
                 }
                 Core::Prim(PrimOp::RwLock { classes, .. }) if classes.iter().any(|c| c.is_val()) => {
                     Some("an `RwLock` cell")
+                }
+                Core::Prim(PrimOp::Channel { classes, .. }) if classes.iter().any(|c| c.is_val()) => {
+                    Some("a `Channel` cell")
                 }
                 _ => None,
             };
@@ -7694,6 +7742,10 @@ fn wide_prim_body(b: &mut Builder, cx: &LowerCx, reg: &Registry, name: &str, op:
     }
     if let RwLock { op: rw_op, classes } = op {
         sync_codegen::emit_rwlock(b, reg, name, op, rw_op, classes);
+        return Ok(());
+    }
+    if let Channel { op: ch_op, classes } = op {
+        sync_codegen::emit_channel(b, reg, name, op, ch_op, classes);
         return Ok(());
     }
     if let Slots { op: slot_op, classes } = op {
@@ -9254,6 +9306,8 @@ fn prim_body(b: &mut Builder, cx: &LowerCx, reg: &Registry, name: &str, op: Prim
         MVar { op: mvar_op, classes } => mvar_codegen::emit(b, reg, name, op, mvar_op, classes),
         Atomic(atomic_op) => sync_codegen::emit_atomic(b, atomic_op),
         RwLock { op: rw_op, classes } => sync_codegen::emit_rwlock(b, reg, name, op, rw_op, classes),
+        Channel { op: ch_op, classes } => sync_codegen::emit_channel(b, reg, name, op, ch_op, classes),
+        Select(sel_op) => sync_codegen::emit_select(b, sel_op),
         Stm { op: stm_op, classes } => {
             use crate::stm::StmOp::*;
             match stm_op {
@@ -9981,6 +10035,22 @@ fn prim_body(b: &mut Builder, cx: &LowerCx, reg: &Registry, name: &str, op: Prim
                     );
                     ret(b, &r);
                 }
+                PushEx => {
+                    let p = b.reg();
+                    b.line(&format!("{p} = inttoptr i64 %p0 to ptr"));
+                    let r = rt_call(
+                        b,
+                        ev_op.extern_name(),
+                        &[
+                            format!("ptr {p}"),
+                            "i64 %p1".to_string(),
+                            "i64 %p2".to_string(),
+                            "i64 %p3".to_string(),
+                            "i64 %p4".to_string(),
+                        ],
+                    );
+                    ret(b, &r);
+                }
                 Pop | EntryMarker => {
                     let p = b.reg();
                     b.line(&format!("{p} = inttoptr i64 %p0 to ptr"));
@@ -9994,7 +10064,7 @@ fn prim_body(b: &mut Builder, cx: &LowerCx, reg: &Registry, name: &str, op: Prim
                     b.line(&format!("{r} = ptrtoint ptr {p} to i64"));
                     ret(b, &r);
                 }
-                VtableSlot | EntrySlotAborts => {
+                VtableSlot | EntrySlotAborts | EntrySlotMode => {
                     let p = b.reg();
                     b.line(&format!("{p} = inttoptr i64 %p0 to ptr"));
                     let r = rt_call(
@@ -10004,7 +10074,7 @@ fn prim_body(b: &mut Builder, cx: &LowerCx, reg: &Registry, name: &str, op: Prim
                     );
                     ret(b, &r);
                 }
-                Abort => {
+                Abort | Capture => {
                     let r = rt_call(
                         b,
                         ev_op.extern_name(),
@@ -10012,8 +10082,22 @@ fn prim_body(b: &mut Builder, cx: &LowerCx, reg: &Registry, name: &str, op: Prim
                     );
                     ret(b, &r);
                 }
-                IsCaught => {
+                IsCaught | YieldExtend => {
                     let r = rt_call(b, ev_op.extern_name(), &["i64 %p0".to_string()]);
+                    ret(b, &r);
+                }
+                YieldRehandle | TakeYieldCont => {
+                    let r = rt_call(
+                        b,
+                        ev_op.extern_name(),
+                        &[
+                            "i64 %p0".to_string(),
+                            "i64 %p1".to_string(),
+                            "i64 %p2".to_string(),
+                            "i64 %p3".to_string(),
+                            "i64 %p4".to_string(),
+                        ],
+                    );
                     ret(b, &r);
                 }
                 IsYielding | YieldSlot | TakeYieldArg | IdClosure => {

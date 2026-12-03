@@ -1952,6 +1952,9 @@ impl Checker {
         }
         let core = lower(&ec, &lcx);
         lcx.finish()?;
+        for extra in lcx.extra_fns.borrow_mut().drain(..) {
+            cx.fns.insert(extra.id.0.clone(), extra);
+        }
         self.eval_core(cx, &core, &mut Vec::new())
     }
 

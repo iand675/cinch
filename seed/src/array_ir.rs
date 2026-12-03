@@ -1366,7 +1366,7 @@ fn check_closure_for_gpu(
                     ),
                 });
             }
-            Core::Prim(PrimOp::MVar { .. } | PrimOp::Stm { .. } | PrimOp::Conc(_)) | Core::RefSet(_, _, _) => {
+            Core::Prim(PrimOp::MVar { .. } | PrimOp::Channel { .. } | PrimOp::Select(_) | PrimOp::RwLock { .. } | PrimOp::Atomic(_) | PrimOp::Stm { .. } | PrimOp::Conc(_)) | Core::RefSet(_, _, _) => {
                 report.gpu_diagnostics.push(GpuDiagnostic {
                     unit: unit.to_string(),
                     category: "effect".to_string(),

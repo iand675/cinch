@@ -381,6 +381,11 @@
       "embedded": true
     },
     {
+      "name": "Effect.Channel",
+      "path": "Effect/Channel.cinch",
+      "embedded": true
+    },
+    {
       "name": "Algebra.Commutative",
       "path": "Algebra/Commutative.cinch",
       "embedded": true
@@ -477,6 +482,7 @@
     "Effect.Stm.TQueue",
     "Effect.Stm.TBQueue",
     "Effect.Stm.TSem",
+    "Effect.Channel",
     "Algebra.Commutative",
     "Data.Finite",
     "Effect.Test.Property",

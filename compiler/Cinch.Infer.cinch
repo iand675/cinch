@@ -884,7 +884,7 @@ module Cinch.Infer where
   -- | Install only the compiler-owned MVar carrier kind, without finite-array positivity authority.
   cell-kinds :: List (String, Kind)
   cell-kinds = (if cell-type-name "TVar" then [("TVar", KFun KType KType)] else [])
-    <> (if cell-type-name "MVarCell" then [("MVarCell", KFun KType KType), ("RwLockCell", KFun KType KType), ("AtomicCell", KType)] else [])
+    <> (if cell-type-name "MVarCell" then [("MVarCell", KFun KType KType), ("RwLockCell", KFun KType KType), ("ChannelCell", KFun KType KType), ("AtomicCell", KType), ("SelectCell", KType)] else [])
 
   map-primitive :: List String -> List (String, Kind)
   map-primitive names = case names of [] -> []; name : rest -> (name, KType) : (map-primitive rest)
@@ -2813,7 +2813,7 @@ module Cinch.Infer where
 
   convert-effect :: TypeContext -> List (String, UType) -> TypeExpr -> Store -> (UType, Store)
   convert-effect kinds locals label st = case label of
-    TName s name -> if (name == "#kernel.MVar" && cell-effect-name "MVar") || (name == "#kernel.STM" && cell-effect-name "STM") then (UCon name KEffect, st)
+    TName s name -> if (name == "#kernel.MVar" && cell-effect-name "MVar") || (name == "#kernel.Channel" && cell-effect-name "Channel") || (name == "#kernel.STM" && cell-effect-name "STM") then (UCon name KEffect, st)
       else if cell-effect-name name then (case context-kind name kinds of
         Some KEffect -> convert-declared-effect kinds locals label st
         other -> (UCon ("#kernel." <> name) KEffect, st))
@@ -4970,7 +4970,7 @@ module Cinch.Infer where
   -- | Require portable authority for every actual kernel MVar row, including latent callbacks.
   imported-cell-effect-in-type :: UType -> Bool
   imported-cell-effect-in-type ty = case ty of
-    UCon name kind -> (has name ["#kernel.MVar", "#kernel.STM"] && kind-equal kind KEffect) || imported-cell-effect-in-kind kind
+    UCon name kind -> (has name ["#kernel.MVar", "#kernel.Channel", "#kernel.STM"] && kind-equal kind KEffect) || imported-cell-effect-in-kind kind
     UBound id name kind -> imported-cell-effect-in-kind kind
     URigid id name level kind -> imported-cell-effect-in-kind kind
     UMeta id kind -> imported-cell-effect-in-kind kind
@@ -5409,7 +5409,7 @@ module Cinch.Infer where
                   other -> (env, add-error sp "imported byte observation disagrees with its checked value scheme" checked))
               None -> (env, add-error sp "imported byte observation requires its monomorphic pure unary scheme" checked))
           else if category == "constructor" then add-binding sp name sc "constructor" env checked
-          else if category == "value" && context-imported-operation name (context-aliases kinds) then add-binding sp name sc "operation" env checked
+          else if category == "value" && (context-imported-operation name (context-aliases kinds) || name == interface-global "Effect.Throw.throw" || name == "Effect.Throw.throw") then add-binding sp name sc "operation" env checked
           else register-total-value sp name sc kinds env checked
     else (env, add-error sp (unsupported-import category name) st)
   imported-effect-has-op :: String -> String -> Json -> Bool
@@ -5870,12 +5870,22 @@ module Cinch.Infer where
     (qs, prepared) -> case make-scheme False classes kinds qs head-type prepared of
       (sc, checked) -> if checked-class-type classes (scheme-body sc) && contract-scheme-closed sc then (sc, checked)
         else (sc, add-error sp "source instance needs a closed saturated signature target" checked)
+  unwrap-multishot-op :: TypeExpr -> TypeExpr
+  unwrap-multishot-op ty = case ty of
+    TMultishotOp s inner -> inner
+    other -> ty
+  is-multishot-op :: TypeExpr -> Bool
+  is-multishot-op ty = case ty of
+    TMultishotOp s inner -> True
+    other -> False
   register-operations :: List (String, Kind) -> TypeContext -> List TypeParam -> List (String, TypeExpr) -> List CheckedBinding -> Store -> (List CheckedBinding, Store)
   register-operations classes kinds ps ops env st = case ops of
     [] -> (env, st)
-    (name, ty) : rest -> case make-scheme False classes kinds [] (operation-syntax (type-expr-span ty) ps ty) st of
-      (sc, ss) -> case add-binding (type-expr-span ty) name sc "operation" env ss of
-        (more, checked) -> register-operations classes kinds ps rest more checked
+    (name, raw-ty) : rest ->
+      let ty = unwrap-multishot-op raw-ty in
+      case make-scheme False classes kinds [] (operation-syntax (type-expr-span ty) ps ty) st of
+        (sc, ss) -> case add-binding (type-expr-span ty) name sc "operation" env ss of
+          (more, checked) -> register-operations classes kinds ps rest more checked
   -- `all` is the reference graph of the module's whole declaration list: a
   -- declaration's group is a property of the module, so it cannot be read
   -- from the tail being walked.
@@ -6614,6 +6624,7 @@ module Cinch.Infer where
     TInfix sp op a b -> TInfix sp op (kernel-canonical-type a) (kernel-canonical-type b)
     TRefined sp predicate carrier -> TRefined sp (kernel-canonical-type predicate) (kernel-canonical-type carrier)
     TNegate sp value -> TNegate sp (kernel-canonical-type value)
+    TUsageArrow sp usage arrow -> TUsageArrow sp usage (kernel-canonical-type arrow)
     TFun sp domain result -> TFun sp (kernel-canonical-type domain) (kernel-canonical-type result)
     TFunEff sp domain row result -> TFunEff sp (kernel-canonical-type domain) (kernel-cell-row row) (kernel-canonical-type result)
     TApp sp head args -> TApp sp (kernel-canonical-type head) (kernel-canonical-arguments args)
@@ -9678,7 +9689,7 @@ module Cinch.Infer where
     UMeta id KRow -> let performed = normalize st actual in
       case owned of
         Some (UMeta key KRow) | key == id -> unify sp allowed (without-recursive-row id performed) st
-        other -> unify sp allowed performed st
+        other -> include-effects sp actual allowed st
     other -> include-effects sp actual allowed st
 
   -- The least solution to r = effects union r is effects. Only the fresh
@@ -12551,6 +12562,9 @@ module Cinch.Infer where
     URowJoin first second -> (case parallel-safe-row first arg op st of
       (ready, True) -> parallel-safe-row second arg op ready
       (ready, False) -> (ready, False))
+    -- An unsolved row meta carries no further label the callback observed,
+    -- so close it to the empty row (parity with seed `parallel_safe_row`).
+    UMeta id KRow -> (unify (expr-span arg) (UMeta id KRow) (URow UEnd) st, True)
     -- A row variable that is still rigid belongs to a row-polymorphic
     -- caller, which cannot supply a parallel callback in this slice: the
     -- scheduler would have to know the row is parallel-safe (section 2.2).
@@ -14242,7 +14256,7 @@ module Cinch.Infer where
     [] -> ([], st)
     (name, syntax) : rest -> case lookup-binding name env of
       Some binding -> case checked-operations (next + 1) rest env st of
-        (more, checked) -> ((CoreOperation (type-expr-span syntax) name next (checked-scheme binding)) : more, checked)
+        (more, checked) -> ((CoreOperation (type-expr-span syntax) name next (checked-scheme binding) (is-multishot-op syntax)) : more, checked)
       None -> checked-operations (next + 1) rest env (add-error (type-expr-span syntax) "effect operation has no checked binding" st)
   take-quants :: Nat -> List Quant -> List Quant
   take-quants n qs = if n == 0 then [] else case qs of
@@ -14269,7 +14283,7 @@ module Cinch.Infer where
     let aligned-params = replace-quant-prefix expected ps in
     let aligned-reqs = map-requirements (substitute-bound pairs) (scheme-requirements sc) in
     let aligned-body = substitute-bound pairs (scheme-body sc) in
-    CoreOperation (op.s) (op.operation-name) (op.operation-slot) (qualified aligned-params aligned-reqs aligned-body)
+    CoreOperation (op.s) (op.operation-name) (op.operation-slot) (qualified aligned-params aligned-reqs aligned-body) (op.operation-multishot)
   align-imported-operations :: List Quant -> List CoreOperation -> List CoreOperation
   align-imported-operations expected ops = case ops of
     [] -> []
@@ -14283,7 +14297,7 @@ module Cinch.Infer where
     JArr (JStr op) rest ->
       let full = interface-global (owner <> "." <> op) in
       (case lookup-binding full env of
-        Some binding -> (CoreOperation sp full next (checked-scheme binding)) : (imported-effect-operations sp owner (next + 1) rest env)
+        Some binding -> (CoreOperation sp full next (checked-scheme binding) False) : (imported-effect-operations sp owner (next + 1) rest env)
         None -> imported-effect-operations sp owner (next + 1) rest env)
     other -> []
   checked-effects :: TypeContext -> List CheckedBinding -> List Decl -> Store -> (List CoreEffect, Store)
@@ -15991,9 +16005,10 @@ module Cinch.Infer where
 
   uniform-container-name :: String -> Bool
   uniform-container-name name =
-    has name ["TVar", "MVarCell", "RwLockCell", "Array", "Lazy", "Later"]
+    has name ["TVar", "MVarCell", "RwLockCell", "ChannelCell", "Array", "Lazy", "Later"]
     || ends-with-text name ".MVar" || ends-with-text name "$2eMVar"
     || ends-with-text name ".RwLock" || ends-with-text name "$2eRwLock"
+    || ends-with-text name ".Channel" || ends-with-text name "$2eChannel"
     || ends-with-text name ".TVar" || ends-with-text name "$2eTVar"
 
   has-unboxed-uniform-container :: List CoreData -> UType -> Bool

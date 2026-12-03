@@ -190,6 +190,8 @@ unsafe fn is_leaf_block(p: *const u8, h: u64) -> bool {
                 | block::KIND_BYTES_MAPPED
                 | block::KIND_ATOMIC
                 | block::KIND_RWLOCK
+                | block::KIND_CHANNEL
+                | block::KIND_SELECT
         )
     }
 }

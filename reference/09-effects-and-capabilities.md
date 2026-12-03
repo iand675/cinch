@@ -295,11 +295,11 @@ Handlers are first-class values: `let h = (handler Poke where ...) in handle e w
 | Case | Behavior |
 | --- | --- |
 | Direct operation in handled expression or `do` block | Dispatched to its matching handler clause. |
-| Operation performed inside a called helper function | Supported across arbitrary call depths and higher-order combinators for tail-resumptive (`k expr`) and abortive (non-resuming) clauses via evidence passing and cooperative bubbling. |
+| Operation performed inside a called helper function | Supported across arbitrary call depths, recursion, and higher-order combinators for tail-resumptive (`k expr`), abortive, non-tail-resumptive, and `#[multishot]` clauses via evidence passing and cooperative bubbling. |
 | Operation passed as a value without calling it | Accepted; referencing `poke` performs no effect. |
 | Clause resumes once (`k v`) | Runs the remainder of the handled computation, then the `return` clause. |
 | Clause does not resume (abortive, `op args -> ...` or dropping `k`) | Short-circuits immediately; unwinds cooperatively with exact Perceus reference-count cleanup on every popped frame; neither the remainder nor `return` runs. |
-| Clause resumes more than once | Rejected (`k` is one-shot). |
+| Clause resumes more than once | Rejected on ordinary operations (`k` is one-shot by default); allowed on operations annotated with `#[multishot]`. |
 | Clause performs other effects | Those effects join the `handle` expression's output row. |
 
 Resuming once runs the rest of `poke () + 10` (yielding `15`) and then `return x -> x * 2` (yielding `30`):
@@ -495,9 +495,9 @@ module Main where
   main = 0
 ```
 
-- <span class="support-tag support-tag--planned">Coming soon</span> **Non-tail-resumptive cross-call handlers.** Cross-call dispatch supports tail-resumptive (`k expr`) and abortive clauses. A handler clause that performs additional work around a continuation (`k 10 + 1`) works on direct operations within the `handle` expression, but is rejected when the operation is performed through a separate called function:
+- **Non-tail-resumptive cross-call handlers.** Handler clauses that perform work around a continuation (`k 10 + 1`), capture and return `k` (coroutines/generators), or resume `k` multiple times (on `#[multishot]` operations) work across arbitrary call depths, recursion, and higher-order combinators via heap-allocated, reference-counted continuation chains:
 
-<!-- cinch:reject contains="performed through a called computation" -->
+<!-- cinch:run exit=11 -->
 ```cinch
 module Main where
   effect Shift where
@@ -511,6 +511,8 @@ module Main where
     return x -> x
     shift u resume k -> k 10 + 1)
 ```
+
+- **Multi-shot (`#[multishot]`) operations and escaping continuations.** Annotating an operation with `#[multishot]` inside an `effect` block permits its handler clause to invoke `k` more than once (for backtracking, nondeterminism, etc.). Because replaying a captured continuation duplicates its live frame, `%1` linear values, `%aff` affine values, exclusive `Mut r` borrows, `withScope` boundaries, `withLocal` scopes, and `~` memo groups cannot remain live across a `#[multishot]` effect. Likewise, a handler that lets `k` escape its clause cannot capture active borrows (`Ref r` / `Mut r`), `withScope`, or `Lazy` values.
 
 # Sequencing providers (`do` notation)
 

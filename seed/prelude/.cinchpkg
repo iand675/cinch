@@ -116,6 +116,10 @@
       "path": "Effect/Concurrent/MVar.cinch"
     },
     {
+      "name": "Effect.Channel",
+      "path": "Effect/Channel.cinch"
+    },
+    {
       "name": "Effect.Clock",
       "path": "Effect/Clock.cinch"
     },
@@ -1866,6 +1870,7 @@
     "Data.Path",
     "Effect.Concurrent",
     "Effect.Concurrent.MVar",
+    "Effect.Channel",
     "Effect.Clock",
     "Prim.Sys.Darwin",
     "Prim.Sys.Linux",

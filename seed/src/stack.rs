@@ -945,6 +945,16 @@ fn primitive_requires_heap_argument(op: PrimOp, position: usize) -> bool {
         PrimOp::Slots { op: crate::slots::SlotOp::Write, .. } => position == 2,
         PrimOp::Delay | PrimOp::Bytes(crate::core::BytesOp::Data) => position == 0,
         PrimOp::Conc(crate::core::ConcOp::Spawn) => true,
+        PrimOp::Ev { op, .. } => matches!(
+            op,
+            crate::core::EvOp::Push
+                | crate::core::EvOp::PushEx
+                | crate::core::EvOp::Abort
+                | crate::core::EvOp::Capture
+                | crate::core::EvOp::YieldExtend
+                | crate::core::EvOp::YieldRehandle
+                | crate::core::EvOp::TakeYieldCont
+        ),
         // The runtime lends the caller's closure but duplicates an owned
         // reference for each consuming apply invocation. Frame duplication
         // is a no-op, so its captures would be released while the caller

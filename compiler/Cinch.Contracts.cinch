@@ -425,6 +425,7 @@ module Cinch.Contracts where
     TEvidenceField s name ty -> type-references ty
     TUnpackField s enabled ty -> type-references ty
     TVia s base inst -> inst : (type-references base)
+    TMultishotOp s ty -> type-references ty
     other -> []
 
   pat-references :: Pat -> List String

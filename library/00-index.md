@@ -318,6 +318,7 @@ Standard library API reference extracted from checked `.cinchif` compiler interf
 | [Effect.Buffered.Reader](Effect.Buffered.Reader.md) | 27 | Buffered byte reading with explicit advanced handles and independently owned observations. |
 | [Effect.Buffered.Writer](Effect.Buffered.Writer.md) | 31 | Buffered byte output with sticky failures, exact partial progress and independently owned reservations. |
 | [Effect.Buffered](Effect.Buffered.md) | 6 | Buffered input and output components with explicit independent advanced handles. |
+| [Effect.Channel](Effect.Channel.md) | 69 | Bounded FIFO MPMC channels (including capacity-0 rendezvous) with split Sender/Receiver endpoints, linear ownership preservation on failed or cancelled sends, deadlock-free atomic multi-channel select, and structured task race combinators. |
 | [Effect.Clock](Effect.Clock.md) | 8 | Runtime monotonic and wall-clock readings under an I/O capability. Clocks are not ambient compile-time inputs. |
 | [Effect.Concurrent.MVar](Effect.Concurrent.MVar.md) | 15 | Native single-place shared variables with FIFO handoff, blocking take/put/read/swap, nonblocking operations, and cancellable waits through the task scheduler. |
 | [Effect.Concurrent](Effect.Concurrent.md) | 3 | Shipped task/worker vocabulary supplementing the compiler-installed structured scope and join operations. |

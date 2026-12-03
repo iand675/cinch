@@ -875,7 +875,7 @@ See [explicit laziness, memoization, and codata](../reference/11-laziness-and-co
 - `symmetry = [T]` requires that `T` has no `Ord` instance in scope; static field-footprint Partial Order Reduction runs automatically.
 - `refines Concrete Abstract` checks initial-state equality, stuttering simulation at every reachable concrete step, and (when `measure` is present) strict descent on every stuttering step.
 - Raw `next` is forbidden in public contracts to preserve stuttering invariance across refinements.
-- `eventually = (fair_handoff)` discharges automatically on `Effect.Concurrent.MVar` and refuses unassumed `Effect.Stm`.
+- `eventually = (fair_handoff)` discharges automatically on `Effect.Concurrent.MVar` and `Effect.Channel`, and refuses unassumed `Effect.Stm`.
 - Clocked `Later k` prevents cross-clock mixing and premature clock elimination at typecheck time.
 
 # Diagnostics you will meet

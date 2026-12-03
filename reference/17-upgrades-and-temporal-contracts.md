@@ -547,9 +547,9 @@ Discharged refinements are recorded in `build/<entry>.manifest.json` under `temp
 
 `eventually = (fair_handoff)` connects liveness verification to the runtime's synchronization guarantees (see [Chapter 13](13-concurrency-and-runtime.md#fair-mvar-and-temporal-handoff-guarantees)):
 
-- Functions performing the `MVar` effect (`Effect.Concurrent.MVar`) discharge `eventually = (fair_handoff)` automatically because `MVar` uses a strict-FIFO ticketed mutex and FIFO waiter queues.
+- Functions performing the `MVar` effect (`Effect.Concurrent.MVar`) or the `Channel` effect (`Effect.Channel`) discharge `eventually = (fair_handoff)` automatically because both use a strict-FIFO ticketed mutex and FIFO waiter queues.
 - Functions performing `STM` (`Effect.Stm`) are refused unless an explicit `assume = "..."` documents the external fairness assumption, because optimistic transactions can retry indefinitely under contention.
 
-<span class="support-tag support-tag--planned">Coming soon</span> **Unbounded inductive proofs over arbitrary state spaces and process trees.** Bounded explicit-state model checking, weak/strong fairness, symmetry reduction, POR, stuttering refinement, clocked `Later k`, and fair `MVar` discharge are implemented today; unbounded symbolic/inductive proofs beyond `max_states` and proofs over dynamically spawned concurrent process trees remain planned.
+<span class="support-tag support-tag--planned">Coming soon</span> **Unbounded inductive proofs over arbitrary state spaces and process trees.** Bounded explicit-state model checking, weak/strong fairness, symmetry reduction, POR, stuttering refinement, clocked `Later k`, and fair `MVar`/`Channel` discharge are implemented today; unbounded symbolic/inductive proofs beyond `max_states` and proofs over dynamically spawned concurrent process trees remain planned.
 
 For guided walkthroughs, see [state evolution and temporal contracts](../learn/21-upgrades-and-contracts.md), [state machines, fairness, and model checking](../learn/23-state-machines-and-model-checking.md), [composing state machines and debugging models](../learn/24-composing-state-machines.md), and the [guide for TLA+ users and checkable value domains](30-tla-plus-guide-and-value-domains.md).

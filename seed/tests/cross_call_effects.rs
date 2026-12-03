@@ -398,20 +398,305 @@ fn static_refusals_for_linear_abort_and_nontail_cross_call() {
     );
 
     refused_any(
-        "nontail-cross-call-refused",
+        "linear-live-across-cross-call-default-effect",
         r#"module Main where
-  effect Shift where
-    shift :: Unit ->{Shift} Int
+  effect Ask where
+    ask :: Unit ->{Ask} Int
 
-  helper :: Unit ->{Shift} Int
-  helper u = shift ()
+  consume :: Int %1 -> Int
+  consume x = x
+
+  bad :: Int %1 ->{Ask} Int
+  bad lin =
+    let v = ask () in
+    v + consume lin
 
   main :: Int
-  main = handle helper () with (handler Shift where
-    return x -> x
-    shift u resume k -> k 10 + 1)
+  main = 0
 "#,
-        &["performed through a called computation"],
+        &["must be used exactly once", "linear"],
+    );
+
+    refused_any(
+        "non-multishot-resume-twice-refused",
+        r#"module Main where
+  effect Flip where
+    flip :: Unit ->{Flip} Bool
+
+  helper :: Unit ->{Flip} Int
+  helper u = if flip () then 10 else 20
+
+  main :: Int
+  main = handle helper () with (handler Flip where
+    return x -> x
+    flip u resume k -> k True + k False)
+"#,
+        &["at most once", "multiplicity"],
+    );
+
+    refused_any(
+        "affine-live-across-multishot-refused",
+        r#"module Main where
+  effect Amb where
+    #[multishot]
+    choose :: Unit ->{Amb} Bool
+
+  use-aff :: Int %aff -> Int
+  use-aff x = x
+
+  bad :: Int %aff ->{Amb} Int
+  bad a =
+    let b = choose () in
+    if b then use-aff a else 0
+
+  main :: Int
+  main = 0
+"#,
+        &["#[multishot]", "at most once"],
+    );
+
+    refused_any(
+        "mut-borrow-live-across-multishot-refused",
+        r#"module Main where
+  effect Amb where
+    #[multishot]
+    choose :: Unit ->{Amb} Bool
+
+  bad :: U64 ->{Amb} U64
+  bad x = withLocal x (\m ->
+    if choose () then copyOut m else 0)
+
+  main :: Int
+  main = 0
+"#,
+        &["#[multishot]", "Mut"],
+    );
+
+    refused_any(
+        "multishot-escaping-with-scope-refused",
+        r#"module Main where
+  effect Amb where
+    #[multishot]
+    choose :: Unit ->{Amb} Bool
+
+  bad :: forall r. using (io :: Io r) => Unit ->{Diverge, Amb} Int
+  bad _ = withScope (\_ -> if choose () then 1 else 2)
+
+  main :: Int
+  main = 0
+"#,
+        &["withScope", "#[multishot]"],
+    );
+
+    refused_any(
+        "multishot-inside-memo-group-refused",
+        r#"module Main where
+  effect Amb where
+    #[multishot]
+    choose :: Unit ->{Amb} Bool
+
+  bad :: Unit ->{Amb} Int
+  bad _ =
+    let ~x = 1 + 2 in
+    if choose () then force x else 0
+
+  main :: Int
+  main = 0
+"#,
+        &["memo", "#[multishot]"],
+    );
+
+    refused_any(
+        "escaping-k-with-local-region-escape-refused",
+        r#"module Main where
+  effect Yield where
+    yield :: U64 ->{Yield} Unit
+
+  data Step where
+    Done :: Step
+    Paused :: U64 -> (Unit -> Step) -> Step
+
+  bad :: U64 -> Step
+  bad x = withLocal x (\m ->
+    handle (let _ = yield (copyOut m) in copyOut m) with (handler Yield where
+      return _ -> Done
+      yield v resume k -> Paused v k))
+
+  main :: Int
+  main = 0
+"#,
+        &["region escape", "escaping continuation"],
+    );
+}
+
+#[test]
+fn cross_call_nontail_handlers_and_recursion_are_leak_free() {
+    run_leak_checked(
+        "cross-call-nontail-shift",
+        r#"module Main where
+  import Algebra.Semigroup
+  import Data.String (String, string-length)
+  import Data.Nat (nat-to-int)
+
+  effect Shift where
+    shift :: String ->{Shift} Int
+
+  helper :: Int -> String ->{Shift} Int
+  helper n tag =
+    let prefix = tag <> "!" in
+    if n == 0 then shift prefix
+    else
+      let sub = helper (n - 1) prefix in
+      sub + nat-to-int (string-length prefix)
+
+  main :: Int
+  main =
+    -- prefix lengths: depth 2 -> "a!" (2), depth 1 -> "a!!" (3), depth 0 -> "a!!!" (4)
+    -- shift "a!!!" receives len=4, handler runs k (4 + 10) + 5 = k 14 + 5
+    -- body returns 14 + 3 + 2 = 19; return clause adds 18 -> 37; handler adds 5 -> 42.
+    handle helper 2 "a" with (handler Shift where
+      return x -> x + 18
+      shift s resume k -> k (nat-to-int (string-length s) + 10) + 5)
+"#,
+    );
+}
+
+#[test]
+fn multishot_amb_cross_call_nested_and_composed_are_leak_free() {
+    run_leak_checked(
+        "multishot-amb-cross-call",
+        r#"module Main where
+  import Algebra.Semigroup
+  import Data.List
+  import Data.Result
+  import Data.String (String, string-length)
+  import Data.Nat (nat-to-int)
+  import Effect.Throw
+
+  effect Amb where
+    #[multishot]
+    choose :: Unit ->{Amb} Bool
+
+  effect Ask where
+    ask :: Unit ->{Ask} Int
+
+  -- 1. Nested 2x2 cross-call branching with heap String captures
+  pick-pair :: String ->{Amb} Int
+  pick-pair s =
+    let base = s <> "!" in
+    let a = if choose () then 1 else 2 in
+    let b = if choose () then 10 else 20 in
+    a + b + nat-to-int (string-length base)
+
+  sum-amb :: (Unit ->{Amb} Int) -> Int
+  sum-amb f = handle f () with (handler Amb where
+    return x -> x
+    choose _ resume k -> k True + k False)
+
+  -- 2. Inner Throw/catch composed inside outer Amb (tests YieldRehandle)
+  amb-with-throw :: Unit ->{Amb} Int
+  amb-with-throw _ =
+    case catch (\() ->
+      let x = if choose () then 10 else 0 in
+      if x == 0 then throw ("bad" <> "!") else x + 5) of
+      Ok v -> v
+      Err msg -> nat-to-int (string-length msg)
+
+  -- 3. Inner tail-resumptive Ask composed inside outer Amb (tests YieldRehandle)
+  amb-with-ask :: Unit ->{Amb} Int
+  amb-with-ask _ =
+    handle (
+      let a = if choose () then ask () else 1 in
+      let b = ask () in
+      a + b) with (handler Ask where
+      return x -> x
+      ask _ resume k -> k 3)
+
+  -- 4. Higher-order row-polymorphic map with multishot Amb
+  map-eff :: forall (r :: Row). (Int ->{|r} Int) -> List Int ->{|r} List Int
+  map-eff f xs = case xs of
+    Nil -> Nil
+    Cons h t ->
+      let h2 = f h in
+      let t2 = map-eff f t in
+      Cons h2 t2
+
+  bump-list :: List Int ->{Amb} List Int
+  bump-list xs = map-eff (\x -> if choose () then x + 1 else x) xs
+
+  sum-list :: List Int -> Int
+  sum-list xs = case xs of
+    Nil -> 0
+    Cons h t -> h + sum-list t
+
+  main :: Int
+  main =
+    -- pick-pair "hi": base="hi!" (len 3)
+    -- 4 branches: (1+10+3)+(1+20+3)+(2+10+3)+(2+20+3) = 14 + 24 + 15 + 25 = 78
+    let r1 = sum-amb (\() -> pick-pair "hi") in
+    -- amb-with-throw: True -> Ok 15, False -> Err "bad!" (4) => 19
+    let r2 = sum-amb amb-with-throw in
+    -- amb-with-ask: True -> 3+3=6, False -> 1+3=4 => 10
+    let r3 = sum-amb amb-with-ask in
+    -- bump-list [1, 2]: 4 lists [2,3]=5, [2,2]=4, [1,3]=4, [1,2]=3 => sum 16
+    let r4 = sum-amb (\() -> sum-list (bump-list (Cons 1 (Cons 2 Nil)))) in
+    -- 78 + 19 + 10 + 16 = 123; 123 - 81 = 42
+    r1 + r2 + r3 + r4 - 81
+"#,
+    );
+}
+
+#[test]
+fn escaping_continuations_coroutines_and_early_drop_are_leak_free() {
+    run_leak_checked(
+        "escaping-k-coroutine",
+        r#"module Main where
+  import Algebra.Semigroup
+  import Data.String (String, string-length)
+  import Data.Nat (nat-to-int)
+
+  effect Yield where
+    yield :: Int ->{Yield} Unit
+
+  data Step where
+    Done :: Step
+    Paused :: Int -> (Unit -> Step) -> Step
+
+  producer :: String ->{Yield} Unit
+  producer tag =
+    let s1 = tag <> "a" in
+    let _ = yield (10 + nat-to-int (string-length s1)) in
+    let s2 = s1 <> "b" in
+    let _ = yield (20 + nat-to-int (string-length s2)) in
+    let _ = yield 100 in
+    ()
+
+  start :: (Unit ->{Yield} Unit) -> Step
+  start f = handle f () with (handler Yield where
+    return _ -> Done
+    yield v resume k -> Paused v k)
+
+  drive-all :: Step -> Int
+  drive-all st = case st of
+    Done -> 0
+    Paused v k -> v + drive-all (k ())
+
+  take-one :: Step -> Int
+  take-one st = case st of
+    Done -> 0
+    Paused v _ -> v
+
+  main :: Int
+  main =
+    -- Full drive of producer "x":
+    -- s1="xa" (2) -> yield 12; s2="xab" (3) -> yield 23; yield 100 => 135
+    let total = drive-all (start (\() -> producer "x")) in
+    -- Early drop after 1st yield (must release captured s1 & continuation cleanly!):
+    -- yield 12 => first = 12
+    let first = take-one (start (\() -> producer "x")) in
+    -- 135 - 12 - 81 = 42
+    total - first - 81
+"#,
     );
 }
 

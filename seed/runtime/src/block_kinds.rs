@@ -136,8 +136,12 @@ pub const BYTES_VIEW_OWNER_WORD: u64 = 2;
 pub const KIND_ATOMIC: u8 = 21;
 /// Native reader-writer lock box: Rust-owned RwLock guarding a single Cinch word.
 pub const KIND_RWLOCK: u8 = 22;
+/// Native bounded channel box: strict FIFO FairMutex, ring buffer, and select-aware wait queues.
+pub const KIND_CHANNEL: u8 = 23;
+/// Native multi-channel select builder box holding armed channel operations and uncommitted payloads.
+pub const KIND_SELECT: u8 = 24;
 /// Last live kind; keep range validation in step with new runtime kinds.
-pub const KIND_LAST: u8 = KIND_RWLOCK;
+pub const KIND_LAST: u8 = KIND_SELECT;
 /// A freed block (debug poisoning): the largest value the field holds.
 pub const KIND_FREED: u8 = 31;
 

@@ -127,14 +127,7 @@ fn lambda_preserves_latent_effects_and_the_native_handler_boundary() {
             "{error}"
         );
         let indirect = program.replace("main = 42", "main = handle fired () with (handler Answer where\n    return value -> value\n    answer unit resume next -> next 42)");
-        let error = check_sources(&indirect, "indirect-lambda-handler.cinch")
-            .err()
-            .expect("source and generated lambdas obey the same bootstrap handler restriction")
-            .to_string();
-        assert!(
-            error.contains("performed through a called computation"),
-            "{error}"
-        );
+        run(&indirect);
     }
     run(r#"module Main where
   effect Answer where
