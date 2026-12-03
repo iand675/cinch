@@ -11,6 +11,90 @@
 
 use std::collections::{HashMap, HashSet};
 
+/// Compact stack-allocated bitset covering IDs `0..1024` with zero heap
+/// allocations, spilling into `extra` only if an ID reaches `>= 1024`.
+#[derive(Clone, Debug)]
+struct BitSet {
+    inline: [u64; 16],
+    extra: Vec<u64>,
+}
+
+impl BitSet {
+    #[inline(always)]
+    fn new() -> Self {
+        Self { inline: [0; 16], extra: Vec::new() }
+    }
+
+    #[inline(always)]
+    fn insert(&mut self, id: usize) -> bool {
+        let word = id >> 6;
+        let bit = 1u64 << (id & 63);
+        if word < 16 {
+            let old = self.inline[word];
+            if (old & bit) != 0 {
+                return false;
+            }
+            self.inline[word] = old | bit;
+            true
+        } else {
+            let idx = word - 16;
+            if idx >= self.extra.len() {
+                self.extra.resize(idx + 1, 0);
+            }
+            let old = self.extra[idx];
+            if (old & bit) != 0 {
+                return false;
+            }
+            self.extra[idx] = old | bit;
+            true
+        }
+    }
+
+    #[inline(always)]
+    fn clear_bit(&mut self, id: usize) {
+        let word = id >> 6;
+        let bit = 1u64 << (id & 63);
+        if word < 16 {
+            self.inline[word] &= !bit;
+        } else {
+            let idx = word - 16;
+            if idx < self.extra.len() {
+                self.extra[idx] &= !bit;
+            }
+        }
+    }
+
+    #[inline(always)]
+    fn contains(&self, id: usize) -> bool {
+        let word = id >> 6;
+        let bit = 1u64 << (id & 63);
+        if word < 16 {
+            (self.inline[word] & bit) != 0
+        } else {
+            self.extra.get(word - 16).is_some_and(|&w| (w & bit) != 0)
+        }
+    }
+
+    #[inline(always)]
+    fn is_empty(&self) -> bool {
+        self.inline.iter().all(|&w| w == 0) && self.extra.iter().all(|&w| w == 0)
+    }
+}
+
+#[inline(always)]
+fn var_bit64(v: NodeId) -> u64 {
+    1u64 << v.min(63)
+}
+
+#[inline]
+fn mono_var_mask(m: &GMono) -> u64 {
+    let mut mask = 0u64;
+    for &v in m.as_slice() {
+        mask |= var_bit64(v);
+    }
+    mask
+}
+
 use crate::types::{
     linear_entails, ITerm, IdxCmp, IdxOp, IntSort, PTerm, PredFn, Sorts, Ty,
 };
@@ -67,6 +151,10 @@ struct EGraph {
     /// Uncompressed spanning forest of merge justifications so `explain(u, v)`
     /// recovers the exact minimal set of hypotheses connecting `u` and `v`.
     proof_edge: Vec<Option<(NodeId, Just)>>,
+    const_nodes: Vec<NodeId>,
+    ctor_nodes: Vec<NodeId>,
+    has_bin: bool,
+    has_app: bool,
 }
 
 fn push_pair(out: &mut Vec<(NodeId, NodeId)>, a: NodeId, b: NodeId) {
@@ -148,15 +236,30 @@ struct GPoly {
     constant: i128,
     terms: Vec<(GMono, i128)>,
     witness: Vec<(NodeId, NodeId)>,
+    var_mask: u64,
 }
 
 impl GPoly {
     fn from_const(c: i128, witness: Vec<(NodeId, NodeId)>) -> Self {
-        Self { constant: c, terms: Vec::new(), witness }
+        Self { constant: c, terms: Vec::new(), witness, var_mask: 0 }
     }
 
     fn from_var(v: NodeId, witness: Vec<(NodeId, NodeId)>) -> Self {
-        Self { constant: 0, terms: vec![(GMono::single(v), 1)], witness }
+        Self {
+            constant: 0,
+            terms: vec![(GMono::single(v), 1)],
+            witness,
+            var_mask: var_bit64(v),
+        }
+    }
+
+    #[inline]
+    fn recompute_var_mask(&mut self) {
+        let mut mask = 0u64;
+        for (m, _) in &self.terms {
+            mask |= mono_var_mask(m);
+        }
+        self.var_mask = mask;
     }
 
     fn total_parts(&self) -> usize {
@@ -176,11 +279,13 @@ impl GPoly {
                 let next = self.terms[pos].1.checked_add(coeff)?;
                 if next == 0 {
                     self.terms.remove(pos);
+                    self.recompute_var_mask();
                 } else {
                     self.terms[pos].1 = next;
                 }
             }
             Err(pos) => {
+                self.var_mask |= mono_var_mask(&mono);
                 self.terms.insert(pos, (mono, coeff));
             }
         }
@@ -193,6 +298,7 @@ impl GPoly {
             constant: self.constant.checked_add(other_const)?,
             terms: self.terms.clone(),
             witness: merge_witnesses(&self.witness, &other.witness),
+            var_mask: self.var_mask,
         };
         for (m, c) in &other.terms {
             out.add_term(m.clone(), c.checked_mul(sign)?)?;
@@ -216,7 +322,7 @@ impl GPoly {
         for (m, c) in &self.terms {
             terms.push((m.clone(), c.checked_mul(factor)?));
         }
-        Some(Self { constant, terms, witness: self.witness.clone() })
+        Some(Self { constant, terms, witness: self.witness.clone(), var_mask: self.var_mask })
     }
 
     fn sub(&self, other: &Self) -> Option<Self> {
@@ -254,7 +360,10 @@ impl GPoly {
     }
 
     fn subst_var(&self, var: NodeId, rhs: &Self) -> Option<Self> {
-        if !self.terms.iter().any(|(m, _)| m.contains(var)) {
+        if (self.var_mask & var_bit64(var)) == 0 {
+            return Some(self.clone());
+        }
+        if var >= 63 && !self.terms.iter().any(|(m, _)| m.contains(var)) {
             return Some(self.clone());
         }
         let mut out = Self::from_const(
@@ -288,7 +397,8 @@ impl GPoly {
             let mut factor = if rem_mono.as_slice().is_empty() {
                 Self::from_const(*c, Vec::new())
             } else {
-                Self { constant: 0, terms: vec![(rem_mono, *c)], witness: Vec::new() }
+                let mask = mono_var_mask(&rem_mono);
+                Self { constant: 0, terms: vec![(rem_mono, *c)], witness: Vec::new(), var_mask: mask }
             };
             for _ in 0..count {
                 factor = factor.mul(rhs)?;
@@ -358,7 +468,7 @@ fn mono_div(m: &GMono, d: &GMono) -> Option<GMono> {
     }
 }
 
-fn reduce_poly_mono(p: &GPoly, mono_rules: &[(GMono, GPoly)]) -> Option<GPoly> {
+fn reduce_poly_mono(p: &GPoly, mono_rules: &[(GMono, u64, GPoly)]) -> Option<GPoly> {
     if mono_rules.is_empty() {
         return Some(p.clone());
     }
@@ -369,7 +479,10 @@ fn reduce_poly_mono(p: &GPoly, mono_rules: &[(GMono, GPoly)]) -> Option<GPoly> {
             if m.as_slice().len() < 2 {
                 break;
             }
-            for (lm, rhs) in mono_rules {
+            for (lm, lm_mask, rhs) in mono_rules {
+                if (cur.var_mask & *lm_mask) != *lm_mask {
+                    continue;
+                }
                 if let Some(q) = mono_div(m, lm) {
                     hit = Some((idx, q, rhs));
                     break;
@@ -383,6 +496,7 @@ fn reduce_poly_mono(p: &GPoly, mono_rules: &[(GMono, GPoly)]) -> Option<GPoly> {
             return Some(cur);
         };
         let (_, coeff) = cur.terms.remove(idx);
+        cur.recompute_var_mask();
         cur.witness = merge_witnesses(&cur.witness, &rhs.witness);
         if rhs.constant != 0 {
             cur.add_term(q.clone(), coeff.checked_mul(rhs.constant)?)?;
@@ -403,17 +517,31 @@ fn reduce_poly_mono(p: &GPoly, mono_rules: &[(GMono, GPoly)]) -> Option<GPoly> {
     Some(cur)
 }
 
-fn poly_needs_rules(p: &GPoly, is_pivot: &[bool], mono_rules: &[(GMono, GPoly)]) -> bool {
-    for (m, _) in &p.terms {
-        let ms = m.as_slice();
-        if ms.iter().any(|&v| v < is_pivot.len() && is_pivot[v]) {
+fn poly_needs_rules(
+    p: &GPoly,
+    pivot_bits: &BitSet,
+    pivot_mask64: u64,
+    mono_rules: &[(GMono, u64, GPoly)],
+) -> bool {
+    let hit64 = p.var_mask & pivot_mask64;
+    if hit64 != 0 {
+        if (hit64 & !(1u64 << 63)) != 0 {
             return true;
         }
-        if !mono_rules.is_empty()
-            && ms.len() >= 2
-            && mono_rules.iter().any(|(lm, _)| mono_div(m, lm).is_some())
-        {
-            return true;
+        for (m, _) in &p.terms {
+            if m.as_slice().iter().any(|&v| v >= 63 && pivot_bits.contains(v)) {
+                return true;
+            }
+        }
+    }
+    if !mono_rules.is_empty() && p.terms.iter().any(|(m, _)| m.as_slice().len() >= 2) {
+        for (lm, lm_mask, _) in mono_rules {
+            if (p.var_mask & *lm_mask) != *lm_mask {
+                continue;
+            }
+            if p.terms.iter().any(|(m, _)| m.as_slice().len() >= 2 && mono_div(m, lm).is_some()) {
+                return true;
+            }
         }
     }
     false
@@ -422,7 +550,7 @@ fn poly_needs_rules(p: &GPoly, is_pivot: &[bool], mono_rules: &[(GMono, GPoly)])
 fn apply_poly_rules(
     p: &GPoly,
     rules: &[(NodeId, GPoly)],
-    mono_rules: &[(GMono, GPoly)],
+    mono_rules: &[(GMono, u64, GPoly)],
 ) -> Option<GPoly> {
     if rules.is_empty() && mono_rules.is_empty() {
         return Some(p.clone());
@@ -447,6 +575,10 @@ impl EGraph {
             atoms: Vec::new(),
             uf_parent: Vec::new(),
             proof_edge: Vec::new(),
+            const_nodes: Vec::new(),
+            ctor_nodes: Vec::new(),
+            has_bin: false,
+            has_app: false,
         }
     }
 
@@ -455,6 +587,13 @@ impl EGraph {
             return id;
         }
         let id = self.nodes.len();
+        match &enode {
+            ENode::Const(_) => self.const_nodes.push(id),
+            ENode::Ctor(_) => self.ctor_nodes.push(id),
+            ENode::Bin(_, _, _) => self.has_bin = true,
+            ENode::App(_, _) => self.has_app = true,
+            ENode::Atom(_) => {}
+        }
         self.nodes.push(enode.clone());
         self.node_terms.push(term);
         self.uf_parent.push(id);
@@ -822,14 +961,11 @@ impl EGraph {
     }
 
     fn class_const(&self, root: NodeId) -> Option<(i128, NodeId)> {
-        for (id, node) in self.nodes.iter().enumerate() {
-            if let ENode::Const(c) = node {
-                if self.find(id) == root {
-                    return Some((*c, id));
-                }
-            }
+        let r = self.find(root);
+        match self.nodes.get(r) {
+            Some(ENode::Const(c)) => Some((*c, r)),
+            _ => None,
         }
-        None
     }
 
     fn propagate(&mut self, eval_app: &dyn Fn(&ITerm) -> Option<ITerm>) {
@@ -837,89 +973,91 @@ impl EGraph {
         for round in 0..MAX_CC_ROUNDS {
             let mut changed = false;
 
-            // 1. Congruence on App nodes.
-            let mut app_sigs: HashMap<(NodeId, Vec<NodeId>), NodeId> = HashMap::new();
+            // 1. Congruence on App nodes (skipped when no App nodes exist).
             let mut merges: Vec<(NodeId, NodeId, Just)> = Vec::new();
             let n = self.nodes.len();
-            for id in 0..n {
-                if let ENode::App(f, args) = &self.nodes[id] {
-                    let sig = (
-                        self.find(*f),
-                        args.iter().map(|&a| self.find(a)).collect::<Vec<_>>(),
-                    );
-                    if let Some(&prev) = app_sigs.get(&sig) {
-                        if self.find(id) != self.find(prev) {
-                            merges.push((id, prev, Just::Congr(id, prev)));
+            if self.has_app {
+                let mut app_sigs: HashMap<(NodeId, Vec<NodeId>), NodeId> = HashMap::new();
+                for id in 0..n {
+                    if let ENode::App(f, args) = &self.nodes[id] {
+                        let sig = (
+                            self.find(*f),
+                            args.iter().map(|&a| self.find(a)).collect::<Vec<_>>(),
+                        );
+                        if let Some(&prev) = app_sigs.get(&sig) {
+                            if self.find(id) != self.find(prev) {
+                                merges.push((id, prev, Just::Congr(id, prev)));
+                            }
+                        } else {
+                            app_sigs.insert(sig, id);
                         }
-                    } else {
-                        app_sigs.insert(sig, id);
                     }
                 }
             }
 
             // 2. Congruence (including commutativity for + and *) on Bin nodes.
-            let mut bin_sigs: HashMap<(IdxOp, NodeId, NodeId), NodeId> = HashMap::new();
-            let mut comm_sigs: HashMap<(IdxOp, NodeId, NodeId), NodeId> = HashMap::new();
-            for id in 0..n {
-                if let ENode::Bin(op, a, b) = self.nodes[id] {
-                    let fa = self.find(a);
-                    let fb = self.find(b);
-                    let sig = (op, fa, fb);
-                    if let Some(&prev) = bin_sigs.get(&sig) {
-                        if self.find(id) != self.find(prev) {
-                            merges.push((id, prev, Just::Congr(id, prev)));
-                        }
-                    } else {
-                        bin_sigs.insert(sig, id);
-                    }
-                    if matches!(op, IdxOp::Add | IdxOp::Mul) {
-                        let csig = if fa <= fb { (op, fa, fb) } else { (op, fb, fa) };
-                        if let Some(&prev) = comm_sigs.get(&csig) {
+            if self.has_bin {
+                let mut bin_sigs: HashMap<(IdxOp, NodeId, NodeId), NodeId> = HashMap::new();
+                let mut comm_sigs: HashMap<(IdxOp, NodeId, NodeId), NodeId> = HashMap::new();
+                for id in 0..n {
+                    if let ENode::Bin(op, a, b) = self.nodes[id] {
+                        let fa = self.find(a);
+                        let fb = self.find(b);
+                        let sig = (op, fa, fb);
+                        if let Some(&prev) = bin_sigs.get(&sig) {
                             if self.find(id) != self.find(prev) {
-                                if let ENode::Bin(_, c, d) = self.nodes[prev] {
-                                    let just = if self.find(a) == self.find(c) && self.find(b) == self.find(d) {
-                                        Just::Congr(id, prev)
-                                    } else {
-                                        Just::Eval(vec![(a, d), (b, c)])
-                                    };
-                                    merges.push((id, prev, just));
-                                }
+                                merges.push((id, prev, Just::Congr(id, prev)));
                             }
                         } else {
-                            comm_sigs.insert(csig, id);
+                            bin_sigs.insert(sig, id);
+                        }
+                        if matches!(op, IdxOp::Add | IdxOp::Mul) {
+                            let csig = if fa <= fb { (op, fa, fb) } else { (op, fb, fa) };
+                            if let Some(&prev) = comm_sigs.get(&csig) {
+                                if self.find(id) != self.find(prev) {
+                                    if let ENode::Bin(_, c, d) = self.nodes[prev] {
+                                        let just = if self.find(a) == self.find(c) && self.find(b) == self.find(d) {
+                                            Just::Congr(id, prev)
+                                        } else {
+                                            Just::Eval(vec![(a, d), (b, c)])
+                                        };
+                                        merges.push((id, prev, just));
+                                    }
+                                }
+                            } else {
+                                comm_sigs.insert(csig, id);
+                            }
                         }
                     }
                 }
             }
 
             let mut poly_relevant_merge = round == 0;
-            let mut bin_classes: Vec<bool> = Vec::new();
-            let track_merge = |eg: &EGraph, bin_classes: &mut Vec<bool>, u: NodeId, v: NodeId| -> bool {
-                if bin_classes.is_empty() {
-                    bin_classes.resize(eg.nodes.len(), false);
+            let mut bin_classes = BitSet::new();
+            let mut bin_classes_ready = false;
+            let track_merge = |eg: &EGraph, bin_classes: &mut BitSet, ready: &mut bool, u: NodeId, v: NodeId| -> bool {
+                if !*ready {
+                    *ready = true;
                     for (nid, node) in eg.nodes.iter().enumerate() {
                         match node {
                             ENode::Bin(_, a, b) => {
-                                bin_classes[eg.find(nid)] = true;
-                                bin_classes[eg.find(*a)] = true;
-                                bin_classes[eg.find(*b)] = true;
+                                bin_classes.insert(eg.find(nid));
+                                bin_classes.insert(eg.find(*a));
+                                bin_classes.insert(eg.find(*b));
                             }
                             ENode::Const(_) => {
-                                bin_classes[eg.find(nid)] = true;
+                                bin_classes.insert(eg.find(nid));
                             }
                             _ => {}
                         }
                     }
                 }
-                let ru = eg.find(u);
-                let rv = eg.find(v);
-                (ru < bin_classes.len() && bin_classes[ru])
-                    || (rv < bin_classes.len() && bin_classes[rv])
+                bin_classes.contains(eg.find(u)) || bin_classes.contains(eg.find(v))
             };
 
             for (u, v, j) in merges {
                 if self.find(u) != self.find(v) {
-                    if !poly_relevant_merge && track_merge(self, &mut bin_classes, u, v) {
+                    if !poly_relevant_merge && track_merge(self, &mut bin_classes, &mut bin_classes_ready, u, v) {
                         poly_relevant_merge = true;
                     }
                     if self.merge(u, v, j) {
@@ -1039,7 +1177,7 @@ impl EGraph {
 
             for (u, v, j) in eval_merges {
                 if self.find(u) != self.find(v) {
-                    if !poly_relevant_merge && track_merge(self, &mut bin_classes, u, v) {
+                    if !poly_relevant_merge && track_merge(self, &mut bin_classes, &mut bin_classes_ready, u, v) {
                         poly_relevant_merge = true;
                     }
                     if self.merge(u, v, j) {
@@ -1050,7 +1188,7 @@ impl EGraph {
             for (u, z, j) in const_evals {
                 let nz = self.intern_const(z);
                 if self.find(u) != self.find(nz) {
-                    if !poly_relevant_merge && track_merge(self, &mut bin_classes, u, nz) {
+                    if !poly_relevant_merge && track_merge(self, &mut bin_classes, &mut bin_classes_ready, u, nz) {
                         poly_relevant_merge = true;
                     }
                     if self.merge(u, nz, j) {
@@ -1070,9 +1208,7 @@ impl EGraph {
 
             // 4. E-class modulo bounded multivariate polynomials (ring congruence
             //    + triangularized unit-variable substitution with proof-forest witnesses).
-            if (poly_dirty || poly_relevant_merge)
-                && self.nodes.iter().any(|node| matches!(node, ENode::Bin(_, _, _)))
-            {
+            if self.has_bin && (poly_dirty || poly_relevant_merge) {
                 poly_dirty = false;
                 if self.propagate_polynomials() {
                     changed = true;
@@ -1109,8 +1245,9 @@ impl EGraph {
         // Extract an inter-reduced, acyclic system of unit-coefficient linear
         // polynomial substitutions plus bounded deglex nonlinear rules.
         let mut rules: Vec<(NodeId, GPoly)> = Vec::new();
-        let mut mono_rules: Vec<(GMono, GPoly)> = Vec::new();
-        let mut is_pivot: Vec<bool> = vec![false; n];
+        let mut mono_rules: Vec<(GMono, u64, GPoly)> = Vec::new();
+        let mut pivot_bits = BitSet::new();
+        let mut pivot_mask64: u64 = 0;
         let mut contra: Option<(i128, Vec<(NodeId, NodeId)>)> = None;
         for id in 0..n {
             let rep = self.find(id);
@@ -1171,6 +1308,7 @@ impl EGraph {
                         if div_ok {
                             diff.constant = nc;
                             diff.terms = divided;
+                            diff.recompute_var_mask();
                         }
                     }
                 }
@@ -1197,7 +1335,7 @@ impl EGraph {
                     }
                 }
                 if let Some((_, pivot, coeff)) = best {
-                    let rest = GPoly {
+                    let mut rest = GPoly {
                         constant: diff.constant,
                         terms: diff
                             .terms
@@ -1206,7 +1344,9 @@ impl EGraph {
                             .cloned()
                             .collect(),
                         witness: diff.witness.clone(),
+                        var_mask: 0,
                     };
+                    rest.recompute_var_mask();
                     if let Some(rhs) = rest.scale(-coeff) {
                         if rhs.terms.len() <= MAX_POLY_TERMS {
                             // Back-substitute into existing rules to keep the system inter-reduced
@@ -1222,9 +1362,8 @@ impl EGraph {
                                 }
                             }
                             if ok {
-                                if pivot < is_pivot.len() {
-                                    is_pivot[pivot] = true;
-                                }
+                                pivot_bits.insert(pivot);
+                                pivot_mask64 |= var_bit64(pivot);
                                 next_rules.push((pivot, rhs));
                                 rules = next_rules;
                                 oriented_linear = true;
@@ -1239,14 +1378,16 @@ impl EGraph {
                 if let Some((lm, lc)) = diff.terms.last() {
                     if lm.as_slice().len() >= 2
                         && (*lc == 1 || *lc == -1)
-                        && !mono_rules.iter().any(|(em, _)| mono_div(lm, em).is_some())
+                        && !mono_rules.iter().any(|(em, _, _)| mono_div(lm, em).is_some())
                     {
                         let lm_owned = lm.clone();
+                        let lm_mask = mono_var_mask(&lm_owned);
                         let lc_val = *lc;
                         diff.terms.pop();
+                        diff.recompute_var_mask();
                         if let Some(rhs) = diff.scale(-lc_val) {
                             if rhs.terms.len() <= MAX_POLY_TERMS {
-                                mono_rules.push((lm_owned, rhs));
+                                mono_rules.push((lm_owned, lm_mask, rhs));
                             }
                         }
                     }
@@ -1273,7 +1414,7 @@ impl EGraph {
         };
         if any_rules {
             for (id, p) in raw.iter().enumerate() {
-                if poly_needs_rules(p, &is_pivot, &mono_rules) {
+                if poly_needs_rules(p, &pivot_bits, pivot_mask64, &mono_rules) {
                     substituted[id] = apply_poly_rules(p, &rules, &mono_rules);
                 }
             }
@@ -1288,7 +1429,7 @@ impl EGraph {
                 &raw[id]
             } else if let Some(ref p) = substituted[id] {
                 p
-            } else if !poly_needs_rules(&raw[id], &is_pivot, &mono_rules) {
+            } else if !poly_needs_rules(&raw[id], &pivot_bits, pivot_mask64, &mono_rules) {
                 &raw[id]
             } else {
                 continue;
@@ -1348,34 +1489,36 @@ impl EGraph {
     }
 
     fn find_const_contradiction(&self) -> Option<Vec<HypId>> {
-        let mut class_const: HashMap<NodeId, (i128, NodeId)> = HashMap::new();
-        let mut class_ctor: HashMap<NodeId, (&str, NodeId)> = HashMap::new();
-        for (id, node) in self.nodes.iter().enumerate() {
+        for &id in &self.const_nodes {
             let root = self.find(id);
-            match node {
-                ENode::Const(c) => {
-                    if let Some(&(c0, n0)) = class_const.get(&root) {
-                        if c0 != *c {
-                            let mut used = Vec::new();
-                            self.explain(n0, id, &mut used);
-                            return Some(used);
-                        }
-                    } else {
-                        class_const.insert(root, (*c, id));
+            if root != id {
+                if let (ENode::Const(c0), ENode::Const(c)) = (&self.nodes[root], &self.nodes[id]) {
+                    if c0 != c {
+                        let mut used = Vec::new();
+                        self.explain(root, id, &mut used);
+                        return Some(used);
                     }
                 }
-                ENode::Ctor(s) => {
-                    if let Some(&(s0, n0)) = class_ctor.get(&root) {
-                        if s0 != s.as_str() {
-                            let mut used = Vec::new();
-                            self.explain(n0, id, &mut used);
-                            return Some(used);
+            }
+        }
+        if !self.ctor_nodes.is_empty() {
+            let mut seen_roots = BitSet::new();
+            let mut class_ctor: Vec<(NodeId, &str, NodeId)> = Vec::new();
+            for &id in &self.ctor_nodes {
+                let root = self.find(id);
+                if let ENode::Ctor(ref s) = self.nodes[id] {
+                    if !seen_roots.insert(root) {
+                        if let Some(&(_, s0, n0)) = class_ctor.iter().find(|&&(r, _, _)| r == root) {
+                            if s0 != s.as_str() {
+                                let mut used = Vec::new();
+                                self.explain(n0, id, &mut used);
+                                return Some(used);
+                            }
                         }
                     } else {
-                        class_ctor.insert(root, (s.as_str(), id));
+                        class_ctor.push((root, s.as_str(), id));
                     }
                 }
-                _ => {}
             }
         }
         None
@@ -2119,10 +2262,17 @@ fn emit_product_monotonicity_lemmas(
         return;
     }
 
-    let mut nonneg: HashMap<NodeId, Vec<HypId>> = HashMap::new();
-    let mut pos: HashMap<NodeId, Vec<HypId>> = HashMap::new();
-    let record_nonneg = |map: &mut HashMap<NodeId, Vec<HypId>>, root: NodeId, d: Vec<HypId>| {
-        map.entry(root).or_insert(d);
+    let mut nonneg_bits = BitSet::new();
+    let mut nonneg_deps: Vec<Vec<HypId>> = vec![Vec::new(); eg.nodes.len()];
+    let mut pos_bits = BitSet::new();
+    let mut pos_deps: Vec<Vec<HypId>> = vec![Vec::new(); eg.nodes.len()];
+    let record_sign = |bits: &mut BitSet, table: &mut Vec<Vec<HypId>>, root: NodeId, d: Vec<HypId>| {
+        if bits.insert(root) {
+            if root >= table.len() {
+                table.resize_with(root + 1, Vec::new);
+            }
+            table[root] = d;
+        }
     };
 
     for (id, node) in eg.nodes.iter().enumerate() {
@@ -2132,24 +2282,24 @@ fn emit_product_monotonicity_lemmas(
                 let mut d = Vec::new();
                 eg.explain(id, root, &mut d);
                 if c >= 1 {
-                    record_nonneg(&mut pos, root, d.clone());
+                    record_sign(&mut pos_bits, &mut pos_deps, root, d.clone());
                 }
-                record_nonneg(&mut nonneg, root, d);
+                record_sign(&mut nonneg_bits, &mut nonneg_deps, root, d);
             }
         } else if let Some(sort) = sorts.term(&eg.node_terms[id]) {
             match sort {
                 IntSort::Nat | IntSort::WideUnsigned => {
                     let mut d = Vec::new();
                     eg.explain(id, root, &mut d);
-                    record_nonneg(&mut nonneg, root, d);
+                    record_sign(&mut nonneg_bits, &mut nonneg_deps, root, d);
                 }
                 IntSort::Bounded(lo, _) if lo >= 0 => {
                     let mut d = Vec::new();
                     eg.explain(id, root, &mut d);
                     if lo >= 1 {
-                        record_nonneg(&mut pos, root, d.clone());
+                        record_sign(&mut pos_bits, &mut pos_deps, root, d.clone());
                     }
-                    record_nonneg(&mut nonneg, root, d);
+                    record_sign(&mut nonneg_bits, &mut nonneg_deps, root, d);
                 }
                 _ => {}
             }
@@ -2164,7 +2314,7 @@ fn emit_product_monotonicity_lemmas(
             let ra = eg.find(ia);
             let rb = eg.find(ib);
 
-            let check_const_lower = |t_id: NodeId, rt: NodeId, c_rep: NodeId, min_k: i128, nonneg: &mut HashMap<NodeId, Vec<HypId>>, pos: &mut HashMap<NodeId, Vec<HypId>>| {
+            let check_const_lower = |t_id: NodeId, rt: NodeId, c_rep: NodeId, min_k: i128, nonneg_bits: &mut BitSet, nonneg_deps: &mut Vec<Vec<HypId>>, pos_bits: &mut BitSet, pos_deps: &mut Vec<Vec<HypId>>| {
                 if let Some((k, nk)) = eg.class_const(c_rep) {
                     if k >= min_k {
                         let mut d = Vec::new();
@@ -2172,18 +2322,18 @@ fn emit_product_monotonicity_lemmas(
                         eg.explain(t_id, rt, &mut d);
                         eg.explain(c_rep, nk, &mut d);
                         if k >= min_k + 1 {
-                            record_nonneg(pos, rt, d.clone());
+                            record_sign(pos_bits, pos_deps, rt, d.clone());
                         }
-                        record_nonneg(nonneg, rt, d);
+                        record_sign(nonneg_bits, nonneg_deps, rt, d);
                     }
                 }
             };
 
             match op {
-                IdxCmp::Ge => check_const_lower(ia, ra, rb, 0, &mut nonneg, &mut pos),
-                IdxCmp::Gt => check_const_lower(ia, ra, rb, -1, &mut nonneg, &mut pos),
-                IdxCmp::Le => check_const_lower(ib, rb, ra, 0, &mut nonneg, &mut pos),
-                IdxCmp::Lt => check_const_lower(ib, rb, ra, -1, &mut nonneg, &mut pos),
+                IdxCmp::Ge => check_const_lower(ia, ra, rb, 0, &mut nonneg_bits, &mut nonneg_deps, &mut pos_bits, &mut pos_deps),
+                IdxCmp::Gt => check_const_lower(ia, ra, rb, -1, &mut nonneg_bits, &mut nonneg_deps, &mut pos_bits, &mut pos_deps),
+                IdxCmp::Le => check_const_lower(ib, rb, ra, 0, &mut nonneg_bits, &mut nonneg_deps, &mut pos_bits, &mut pos_deps),
+                IdxCmp::Lt => check_const_lower(ib, rb, ra, -1, &mut nonneg_bits, &mut nonneg_deps, &mut pos_bits, &mut pos_deps),
                 _ => {}
             }
 
@@ -2221,8 +2371,11 @@ fn emit_product_monotonicity_lemmas(
         if emitted >= MAX_MONO_LEMMAS {
             break;
         }
-        let Some(da) = nonneg.get(&ra) else { continue };
-        let Some(db) = nonneg.get(&rb) else { continue };
+        if !nonneg_bits.contains(ra) || !nonneg_bits.contains(rb) {
+            continue;
+        }
+        let da = &nonneg_deps[ra];
+        let db = &nonneg_deps[rb];
 
         let mut base_d = Vec::new();
         merge_hyps(&mut base_d, da);
@@ -2239,8 +2392,8 @@ fn emit_product_monotonicity_lemmas(
             base_d.clone(),
         );
 
-        let pa = pos.get(&ra);
-        let pb = pos.get(&rb);
+        let pa = if pos_bits.contains(ra) { Some(&pos_deps[ra]) } else { None };
+        let pb = if pos_bits.contains(rb) { Some(&pos_deps[rb]) } else { None };
         if let (Some(pda), Some(pdb)) = (pa, pb) {
             let mut pd = base_d.clone();
             merge_hyps(&mut pd, pda);
@@ -2317,7 +2470,10 @@ fn emit_product_monotonicity_lemmas(
                     continue;
                 }
                 let z = rfa1;
-                let Some(dz) = nonneg.get(&z) else { continue };
+                if !nonneg_bits.contains(z) {
+                    continue;
+                }
+                let dz = &nonneg_deps[z];
                 for (ox, oy, delta, ord_deps) in &ords {
                     if *ox != rx1 || *oy != rx2 || emitted >= MAX_MONO_LEMMAS {
                         continue;
@@ -2736,7 +2892,7 @@ fn extract_diff_scc_equalities(
         index: usize,
         indices: Vec<usize>,
         lowlink: Vec<usize>,
-        on_stack: Vec<bool>,
+        on_stack: BitSet,
         stack: Vec<usize>,
         sccs: Vec<Vec<usize>>,
     }
@@ -2746,7 +2902,7 @@ fn extract_diff_scc_equalities(
             self.lowlink[v] = self.index;
             self.index += 1;
             self.stack.push(v);
-            self.on_stack[v] = true;
+            self.on_stack.insert(v);
 
             for &w in &self.adj[v] {
                 if self.indices[w] == usize::MAX {
@@ -2754,7 +2910,7 @@ fn extract_diff_scc_equalities(
                     if self.lowlink[w] < self.lowlink[v] {
                         self.lowlink[v] = self.lowlink[w];
                     }
-                } else if self.on_stack[w] && self.indices[w] < self.lowlink[v] {
+                } else if self.on_stack.contains(w) && self.indices[w] < self.lowlink[v] {
                     self.lowlink[v] = self.indices[w];
                 }
             }
@@ -2762,7 +2918,7 @@ fn extract_diff_scc_equalities(
             if self.lowlink[v] == self.indices[v] {
                 let mut comp = Vec::new();
                 while let Some(w) = self.stack.pop() {
-                    self.on_stack[w] = false;
+                    self.on_stack.clear_bit(w);
                     comp.push(w);
                     if w == v {
                         break;
@@ -2780,7 +2936,7 @@ fn extract_diff_scc_equalities(
         index: 0,
         indices: vec![usize::MAX; n],
         lowlink: vec![0; n],
-        on_stack: vec![false; n],
+        on_stack: BitSet::new(),
         stack: Vec::new(),
         sccs: Vec::new(),
     };
@@ -2824,7 +2980,7 @@ fn extract_diff_scc_equalities(
 struct SimplexModel {
     vars: Vec<ITerm>,
     values: Vec<Rat>,
-    tight: Vec<bool>,
+    tight: BitSet,
 }
 
 impl SimplexModel {
@@ -2855,7 +3011,7 @@ impl SimplexModel {
         self.vars
             .iter()
             .position(|v| v == &norm)
-            .is_some_and(|pos| self.tight[pos])
+            .is_some_and(|pos| self.tight.contains(pos))
     }
 }
 
@@ -2893,7 +3049,7 @@ fn simplex_mbtc_model(constraints: &[LinConstraint], sorts: &Sorts) -> SimplexOu
         return SimplexOutcome::Sat(SimplexModel {
             vars,
             values: Vec::new(),
-            tight: Vec::new(),
+            tight: BitSet::new(),
         });
     }
 
@@ -3063,13 +3219,13 @@ fn simplex_mbtc_model(constraints: &[LinConstraint], sorts: &Sorts) -> SimplexOu
         let Some((row_idx, b, below_lo)) = violated else {
             // SAT! Run one post-SAT slack nudge pass to separate any accidental
             // equalities created by pivoting onto a shared bound.
-            let mut is_basic = vec![false; total_vars];
+            let mut is_basic = BitSet::new();
             for &(bv, _) in &rows {
-                is_basic[bv] = true;
+                is_basic.insert(bv);
             }
-            let mut tight = vec![false; num_orig];
+            let mut tight = BitSet::new();
             for nb in 0..num_orig {
-                if is_basic[nb] {
+                if is_basic.contains(nb) {
                     continue;
                 }
                 let compute_slack = |dir_up: bool, val: &[Rat]| -> Option<Option<Rat>> {
@@ -3117,7 +3273,7 @@ fn simplex_mbtc_model(constraints: &[LinConstraint], sorts: &Sorts) -> SimplexOu
                 let can_up = up_slack.map_or(true, |s| s.is_pos());
                 let can_down = down_slack.map_or(true, |s| s.is_pos());
                 if !can_up && !can_down {
-                    tight[nb] = true;
+                    tight.insert(nb);
                     continue;
                 }
                 // Check if `val[nb]` is within `< 1` of another original variable.
@@ -3173,8 +3329,10 @@ fn simplex_mbtc_model(constraints: &[LinConstraint], sorts: &Sorts) -> SimplexOu
             for &(bv, ref row_terms) in &rows {
                 if bv < num_orig {
                     let pinned = (lo[bv].is_some() && lo[bv] == hi[bv])
-                        || row_terms.iter().all(|&(nb, _)| nb < num_orig && tight[nb]);
-                    tight[bv] = pinned;
+                        || row_terms.iter().all(|&(nb, _)| nb < num_orig && tight.contains(nb));
+                    if pinned {
+                        tight.insert(bv);
+                    }
                 }
             }
             return SimplexOutcome::Sat(SimplexModel {
@@ -3332,7 +3490,7 @@ fn propagate_la_equalities(
 
     // Identify representatives that appear as arguments to `App`/`Bin` nodes
     // (merging these can trigger congruence closure).
-    let mut interesting: HashSet<NodeId> = HashSet::new();
+    let mut interesting = BitSet::new();
     for node in &eg.nodes {
         match node {
             ENode::App(f, args) => {
@@ -3347,6 +3505,9 @@ fn propagate_la_equalities(
             }
             _ => {}
         }
+    }
+    if interesting.is_empty() {
+        return false;
     }
 
     let mut constraints: Vec<LinConstraint> = Vec::new();
@@ -3401,7 +3562,7 @@ fn propagate_la_equalities(
                         if let (Some(i1), Some(i2)) = (eg.lookup(&t1), eg.lookup(&t2)) {
                             let f1 = eg.find(i1);
                             let f2 = eg.find(i2);
-                            if interesting.contains(&f1) || interesting.contains(&f2) {
+                            if interesting.contains(f1) || interesting.contains(f2) {
                                 try_certify_merge(eg, f1, f2, &mut probes, &mut merged_any);
                             }
                         }
@@ -3409,7 +3570,7 @@ fn propagate_la_equalities(
                     DiffEq::VarConst(t, c) => {
                         if let Some(i1) = eg.lookup(&t) {
                             let f1 = eg.find(i1);
-                            if interesting.contains(&f1)
+                            if interesting.contains(f1)
                                 && eg.class_const(f1).is_none()
                                 && eg.nodes.len() < MAX_NODES
                             {
@@ -3446,7 +3607,7 @@ fn propagate_la_equalities(
             // 1. Check tightly pinned interesting variables equal to an integer constant.
             for &r in &la_reps {
                 let fr = eg.find(r);
-                if !interesting.contains(&fr) || eg.class_const(fr).is_some() {
+                if !interesting.contains(fr) || eg.class_const(fr).is_some() {
                     continue;
                 }
                 if model.is_tight(&eg.node_terms[fr]) {
@@ -3496,7 +3657,7 @@ fn propagate_la_equalities(
                     if f1 == f2 {
                         continue;
                     }
-                    if !interesting.contains(&f1) && !interesting.contains(&f2) {
+                    if !interesting.contains(f1) && !interesting.contains(f2) {
                         continue;
                     }
                     try_certify_merge(eg, f1, f2, &mut probes, &mut merged_any);
@@ -3516,7 +3677,7 @@ fn propagate_la_equalities(
                     }
                     let f1 = eg.find(la_reps[i]);
                     let f2 = eg.find(la_reps[j]);
-                    if f1 == f2 || (!interesting.contains(&f1) && !interesting.contains(&f2)) {
+                    if f1 == f2 || (!interesting.contains(f1) && !interesting.contains(f2)) {
                         continue;
                     }
                     let before = probes;
@@ -4148,5 +4309,62 @@ mod tests {
             &int_sorts,
         );
         assert!(bad6.is_none(), "unconstrained signed c must not prove a*c <= b*c");
+    }
+
+    #[test]
+    fn bitset_var_mask_and_wide_egraph_parity() {
+        // 1. BitSet inline + >= 1024 overflow behavior.
+        let mut bs = BitSet::new();
+        assert!(bs.is_empty());
+        assert!(bs.insert(0));
+        assert!(!bs.insert(0));
+        assert!(bs.insert(63));
+        assert!(bs.insert(1023));
+        assert!(bs.insert(1024));
+        assert!(bs.insert(2049));
+        assert!(bs.contains(0) && bs.contains(63) && bs.contains(1023) && bs.contains(1024) && bs.contains(2049));
+        assert!(!bs.contains(64) && !bs.contains(1025));
+        bs.clear_bit(1024);
+        assert!(!bs.contains(1024) && bs.contains(2049));
+
+        // 2. High-NodeId (>= 63) polynomial rules + O(1) const contradiction + wide E-graph.
+        let mul = |a: ITerm, b: ITerm| ITerm::Bin(IdxOp::Mul, Box::new(a), Box::new(b));
+        let names: Vec<String> = (0..75).map(|i| format!("w{i}")).collect();
+        let name_refs: Vec<&str> = names.iter().map(|s| s.as_str()).collect();
+        let sorts = nat_sorts(&name_refs);
+
+        let mut hyps = Vec::new();
+        for i in 0..70 {
+            hyps.push(eq(var(&names[i]), add(var(&names[i + 1]), num(1))));
+        }
+        hyps.push(eq(var("w70"), num(3)));
+        hyps.push(eq(var("w71"), add(var("w72"), num(2))));
+        hyps.push(eq(mul(var("w73"), var("w74")), num(5)));
+        let used = grind_solve(
+            &hyps,
+            hyps.len(),
+            &eq(
+                app("f", vec![add(var("w0"), mul(var("w71"), var("w71")))]),
+                app("f", vec![add(num(73), add(mul(var("w72"), var("w72")), add(mul(num(4), var("w72")), num(4))))]),
+            ),
+            &sorts,
+        )
+        .expect("high-NodeId polynomial rule must still fire past 63 nodes");
+        assert!(used.contains(&71));
+        assert!(!used.contains(&72));
+
+        // 3. O(1) class_const contradiction when distinct constants share an e-class.
+        let contra_used = grind_solve(
+            &[
+                eq(var("w0"), num(7)),
+                eq(var("w0"), var("w1")),
+                eq(var("w1"), num(9)),
+            ],
+            3,
+            &PTerm::Lit(false),
+            &sorts,
+        )
+        .expect("7 == 9 through chain should trigger const contradiction");
+        assert_eq!(contra_used, vec![0, 1, 2]);
     }
 }
