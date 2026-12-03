@@ -2546,6 +2546,22 @@ module Cinch.RuntimeIr where
     CCast sp ty inner -> unwrap-let-var inner
     other -> None
 
+  is-frame-borrowed-id :: Nat -> List Local -> Bool
+  is-frame-borrowed-id id locals = case locals of
+    [] -> False
+    (Borrowed key _ value) : rest -> if key == id then string-starts-with "%fword" value else is-frame-borrowed-id id rest
+    (Local key _ _) : rest -> if key == id then False else is-frame-borrowed-id id rest
+    _ : rest -> is-frame-borrowed-id id rest
+
+  args-have-frame-borrowed :: List Local -> List CoreTerm -> Bool
+  args-have-frame-borrowed locals args = case args of
+    [] -> False
+    a : rest ->
+      let hit = (case unwrap-let-var a of
+            Some id -> is-frame-borrowed-id id locals
+            None -> False) in
+      hit || args-have-frame-borrowed locals rest
+
   -- Check if `needle` appears directly as `CLocal needle` in exactly one slot
   -- of `args`, and is NOT referenced anywhere in any other slot.
   single-direct-move-slot :: Nat -> List CoreTerm -> Nat -> Option Nat
@@ -11987,7 +12003,7 @@ module Cinch.RuntimeIr where
     c : cs -> case words of word : ws -> cpr-release-fields cs ws (if c == 1 || c == 2 then count-line False word w else w); [] -> w
   fold-cpr-case :: List CoreDefinition -> List Local -> Writer -> CoreTerm -> CoreTerm -> Option (Writer, String)
   fold-cpr-case definitions locals w value alternatives = case call-spine value [] of
-    Some (name, actuals, args) -> case worker-definition name w of
+    Some (name, actuals, args) -> if args-have-frame-borrowed locals args then None else case worker-definition name w of
       Some d -> if list-length args /= list-length (definition-parameters d) || definition-uses-ev d then None else
         (case source-scheme-classes (w.context) (scheme-params (d.scheme)) actuals of
           Some classes -> case cpr-plan w d classes of
@@ -12255,7 +12271,7 @@ module Cinch.RuntimeIr where
   csr-fold-csr-case :: List CoreDefinition -> CsrPlan -> String -> List Local -> List Local -> Writer -> String -> CoreTerm -> CoreTerm -> Option Writer
   csr-fold-csr-case definitions plan agg-ty locals roots w failed value alternatives =
     case call-spine value [] of
-      Some (name, actuals, args) -> case worker-definition name w of
+      Some (name, actuals, args) -> if args-have-frame-borrowed locals args then None else case worker-definition name w of
         Some d | list-length args == list-length (definition-parameters d) ->
           (case source-scheme-classes (w.context) (scheme-params (d.scheme)) actuals of
             Some classes -> case csr-plan w d classes of
@@ -12479,7 +12495,8 @@ module Cinch.RuntimeIr where
 
   try-ww-call :: List CoreDefinition -> List Local -> Writer -> CoreDefinition -> List Nat -> List CoreTerm -> Option (Writer, String)
   try-ww-call definitions locals w d classes args =
-    case ww-plan w d classes of
+    if args-have-frame-borrowed locals args then None
+    else case ww-plan w d classes of
       None -> None
       Some (wparams, _) -> case ww-flatten-args locals wparams args of
         None -> None
@@ -12966,7 +12983,7 @@ module Cinch.RuntimeIr where
   tail-fold-csr-case :: List CoreDefinition -> List Local -> List Local -> TailContext -> Writer -> String -> CoreTerm -> CoreTerm -> Option Writer
   tail-fold-csr-case definitions locals roots context w failed value alternatives =
     case call-spine value [] of
-      Some (name, actuals, args) -> case worker-definition name w of
+      Some (name, actuals, args) -> if args-have-frame-borrowed locals args then None else case worker-definition name w of
         Some d | list-length args == list-length (definition-parameters d) ->
           (case source-scheme-classes (w.context) (scheme-params (d.scheme)) actuals of
             Some classes -> case csr-plan w d classes of

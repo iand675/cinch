@@ -630,6 +630,89 @@ enum FmOutcome {
     Feasible(Option<SplitCandidate>),
 }
 
+fn omega_hash_bytes(mut h: u64, bs: &[u8]) -> u64 {
+    for &b in bs {
+        h = (h ^ b as u64).wrapping_mul(1099511628211);
+    }
+    h
+}
+
+#[inline]
+fn omega_hash_mix(h: u64, x: u64) -> u64 {
+    (h ^ x).wrapping_mul(0x517cc1b727220a95)
+}
+
+fn omega_hash_iterm(t: &ITerm) -> u64 {
+    let mut h = 14695981039346656037u64;
+    match t {
+        ITerm::Var(s) => omega_hash_bytes(omega_hash_mix(h, 1), s.as_str().as_bytes()),
+        ITerm::LocalValue(id) => omega_hash_mix(omega_hash_mix(h, 2), id.0 as u64),
+        ITerm::Evidence(ev) => match ev {
+            crate::types::IndexEvidence::Parameter(s) => {
+                omega_hash_bytes(omega_hash_mix(h, 3), s.as_bytes())
+            }
+            crate::types::IndexEvidence::Local(n) => omega_hash_mix(omega_hash_mix(h, 4), *n as u64),
+        },
+        ITerm::Num(s) => omega_hash_bytes(omega_hash_mix(h, 5), s.as_str().as_bytes()),
+        ITerm::Fn(s) => omega_hash_bytes(omega_hash_mix(h, 6), s.as_str().as_bytes()),
+        ITerm::MVar(m) => omega_hash_mix(omega_hash_mix(h, 7), *m as u64),
+        ITerm::Bin(op, a, b) => {
+            let ot = match op {
+                IdxOp::Add => 10,
+                IdxOp::Sub => 11,
+                IdxOp::Mul => 12,
+            };
+            h = omega_hash_mix(h, ot);
+            h = omega_hash_mix(h, omega_hash_iterm(a));
+            omega_hash_mix(h, omega_hash_iterm(b))
+        }
+        ITerm::App(f, args) => {
+            h = omega_hash_mix(omega_hash_mix(h, 20), omega_hash_iterm(f));
+            for a in args {
+                h = omega_hash_mix(h, omega_hash_iterm(a));
+            }
+            h
+        }
+        ITerm::Lam(x, body) => {
+            h = omega_hash_bytes(omega_hash_mix(h, 21), x.as_str().as_bytes());
+            omega_hash_mix(h, omega_hash_iterm(body))
+        }
+        ITerm::TyFamily(f, args) => {
+            h = omega_hash_bytes(omega_hash_mix(h, 22), f.as_str().as_bytes());
+            omega_hash_mix(h, args.len() as u64)
+        }
+        ITerm::Inst(call) => {
+            h = omega_hash_mix(h, 23);
+            match &call.head {
+                crate::types::IndexHead::Function(s) => {
+                    h = omega_hash_bytes(omega_hash_mix(h, 1), s.as_bytes());
+                }
+                crate::types::IndexHead::Dictionary(s) => {
+                    h = omega_hash_bytes(omega_hash_mix(h, 2), s.as_bytes());
+                }
+                crate::types::IndexHead::Marker => h = omega_hash_mix(h, 3),
+                crate::types::IndexHead::DeclarationPending(n) => {
+                    h = omega_hash_mix(omega_hash_mix(h, 4), *n as u64);
+                }
+            }
+            h = omega_hash_mix(h, call.types.len() as u64);
+            for d in &call.dictionaries {
+                h = omega_hash_mix(h, omega_hash_iterm(d));
+            }
+            for arg in &call.arguments {
+                match arg {
+                    crate::types::IndexArgument::Value { value, .. }
+                    | crate::types::IndexArgument::Evidence(value) => {
+                        h = omega_hash_mix(h, omega_hash_iterm(value));
+                    }
+                    _ => h = omega_hash_mix(h, 29),
+                }
+            }
+            h
+        }
+    }
+}
+
 /// Run Fourier-Motzkin on `rows` while collecting strict GCD cuts and tightest
 /// two-sided bounds on primitive directions for `IntSplit`.
 fn omega_fm(rows: &[SearchRow], sorts: &Sorts) -> FmOutcome {
@@ -638,6 +721,18 @@ fn omega_fm(rows: &[SearchRow], sorts: &Sorts) -> FmOutcome {
         c: i128,
         /// Sorted strictly ascending by index in `rows`; all weights > 0.
         deriv: Vec<(usize, i128)>,
+        var_bits: u64,
+    }
+
+    #[inline(always)]
+    fn fm_var_bits(terms: &[(usize, i128)]) -> u64 {
+        let mut bits = 0u64;
+        for &(v, _) in terms {
+            if v < 64 {
+                bits |= 1u64 << v;
+            }
+        }
+        bits
     }
 
     enum InsertOutcome {
@@ -742,12 +837,41 @@ fn omega_fm(rows: &[SearchRow], sorts: &Sorts) -> FmOutcome {
     /// (`dir . x >= lo` and `dir . x <= hi`).
     type DirBounds = HashMap<Vec<(usize, i128)>, (Option<i128>, Option<i128>)>;
 
-    fn record_dir_bound(bounds: &mut DirBounds, dir: &[(usize, i128)], neg: bool, g: i128, c: i128) {
+    fn record_dir_bound(
+        bounds: &mut DirBounds,
+        unit_bounds: &mut [(Option<i128>, Option<i128>)],
+        dir: &[(usize, i128)],
+        neg: bool,
+        g: i128,
+        c: i128,
+    ) {
         if g <= 0 {
             return;
         }
         let floored = c.div_euclid(g);
-        let entry = bounds.entry(dir.to_vec()).or_insert((None, None));
+        if dir.len() == 1 && dir[0].1 == 1 {
+            let v = dir[0].0;
+            if let Some(slot) = unit_bounds.get_mut(v) {
+                if neg {
+                    if let Some(lo) = floored.checked_neg() {
+                        slot.0 = Some(match slot.0 {
+                            Some(prev) => prev.max(lo),
+                            None => lo,
+                        });
+                    }
+                } else {
+                    slot.1 = Some(match slot.1 {
+                        Some(prev) => prev.min(floored),
+                        None => floored,
+                    });
+                }
+            }
+        }
+        let entry = if let Some(existing) = bounds.get_mut(dir) {
+            existing
+        } else {
+            bounds.entry(dir.to_vec()).or_insert((None, None))
+        };
         if neg {
             // `-g * (dir . x) <= c`  =>  `-(dir . x) <= floor(c / g)`  =>  `dir . x >= -floor(c / g)`.
             if let Some(lo) = floored.checked_neg() {
@@ -768,12 +892,18 @@ fn omega_fm(rows: &[SearchRow], sorts: &Sorts) -> FmOutcome {
     struct RowSet {
         rows: Vec<FmRow>,
         dirs: HashMap<Vec<(usize, i128)>, (Option<(usize, i128)>, Option<(usize, i128)>)>,
+        scratch_dir: Vec<(usize, i128)>,
         limit: usize,
     }
 
     impl RowSet {
         fn new(limit: usize) -> Self {
-            Self { rows: Vec::new(), dirs: HashMap::new(), limit }
+            Self {
+                rows: Vec::new(),
+                dirs: HashMap::new(),
+                scratch_dir: Vec::new(),
+                limit,
+            }
         }
 
         fn subsumes_cut(&self, dir: &[(usize, i128)], neg: bool, cut_c: i128) -> bool {
@@ -789,7 +919,12 @@ fn omega_fm(rows: &[SearchRow], sorts: &Sorts) -> FmOutcome {
             cut_c.checked_mul(g_old).is_some_and(|rhs| old_c <= rhs)
         }
 
-        fn insert(&mut self, mut row: FmRow, bounds: &mut DirBounds) -> InsertOutcome {
+        fn insert(
+            &mut self,
+            mut row: FmRow,
+            bounds: &mut DirBounds,
+            unit_bounds: &mut [(Option<i128>, Option<i128>)],
+        ) -> InsertOutcome {
             if row.terms.is_empty() {
                 if row.c < 0 {
                     normalize_fm(&mut row.terms, &mut row.c, &mut row.deriv);
@@ -805,7 +940,11 @@ fn omega_fm(rows: &[SearchRow], sorts: &Sorts) -> FmOutcome {
                 return InsertOutcome::Ok;
             };
             let neg = row.terms[0].1 < 0;
-            let mut dir = Vec::with_capacity(row.terms.len());
+            let mut dir = std::mem::take(&mut self.scratch_dir);
+            dir.clear();
+            if dir.capacity() < row.terms.len() {
+                dir.reserve(row.terms.len() - dir.capacity());
+            }
             let mut dir_ok = true;
             for &(v, a) in &row.terms {
                 let q = a / g_terms;
@@ -823,14 +962,20 @@ fn omega_fm(rows: &[SearchRow], sorts: &Sorts) -> FmOutcome {
                 dir.push((v, dq));
             }
             if !dir_ok {
+                self.scratch_dir = dir;
                 if self.rows.len() >= self.limit {
                     return InsertOutcome::LimitExceeded;
                 }
                 self.rows.push(row);
                 return InsertOutcome::Ok;
             }
-            record_dir_bound(bounds, &dir, neg, g_terms, row.c);
-            let entry = self.dirs.entry(dir).or_insert((None, None));
+            record_dir_bound(bounds, unit_bounds, &dir, neg, g_terms, row.c);
+            let entry = if let Some(existing) = self.dirs.get_mut(dir.as_slice()) {
+                self.scratch_dir = dir;
+                existing
+            } else {
+                self.dirs.entry(dir).or_insert((None, None))
+            };
             let opp_slot = if neg { entry.0 } else { entry.1 };
             if let Some((opp_idx, g_opp)) = opp_slot {
                 let opp = &self.rows[opp_idx];
@@ -879,9 +1024,12 @@ fn omega_fm(rows: &[SearchRow], sorts: &Sorts) -> FmOutcome {
         }
     }
 
-    // Intern all distinct variable keys.
+    // Intern all distinct variable keys using an intrusive u64 hash chain.
     let mut var_table: Vec<&ITerm> = Vec::new();
+    let mut var_head: HashMap<u64, usize> = HashMap::new();
+    let mut var_next: Vec<Option<usize>> = Vec::new();
     let mut dir_bounds: DirBounds = HashMap::new();
+    let mut unit_bounds: Vec<(Option<i128>, Option<i128>)> = Vec::new();
     let mut init_set = RowSet::new(usize::MAX);
     for (i, sr) in rows.iter().enumerate() {
         let mut terms: Vec<(usize, i128)> = Vec::with_capacity(sr.row.terms.len());
@@ -889,12 +1037,25 @@ fn omega_fm(rows: &[SearchRow], sorts: &Sorts) -> FmOutcome {
             if *a == 0 {
                 continue;
             }
-            let id = if let Some(pos) = var_table.iter().position(|existing| *existing == t) {
-                pos
-            } else {
-                let pos = var_table.len();
-                var_table.push(t);
-                pos
+            let h = omega_hash_iterm(t);
+            let mut found = None;
+            let mut cur_opt = var_head.get(&h).copied();
+            while let Some(idx) = cur_opt {
+                if var_table[idx] == t {
+                    found = Some(idx);
+                    break;
+                }
+                cur_opt = var_next[idx];
+            }
+            let id = match found {
+                Some(pos) => pos,
+                None => {
+                    let pos = var_table.len();
+                    var_table.push(t);
+                    var_next.push(var_head.insert(h, pos));
+                    unit_bounds.push((None, None));
+                    pos
+                }
             };
             terms.push((id, *a));
         }
@@ -913,8 +1074,9 @@ fn omega_fm(rows: &[SearchRow], sorts: &Sorts) -> FmOutcome {
             coalesced.push((v, a));
         }
         coalesced.retain(|&(_, a)| a != 0);
-        let row = FmRow { terms: coalesced, c: sr.row.c, deriv: vec![(i, 1)] };
-        match init_set.insert(row, &mut dir_bounds) {
+        let var_bits = fm_var_bits(&coalesced);
+        let row = FmRow { terms: coalesced, c: sr.row.c, deriv: vec![(i, 1)], var_bits };
+        match init_set.insert(row, &mut dir_bounds, &mut unit_bounds) {
             InsertOutcome::Ok => {}
             InsertOutcome::Contradiction(deriv) => {
                 if let Some(ws) = expand_deriv(&deriv, rows) {
@@ -930,39 +1092,73 @@ fn omega_fm(rows: &[SearchRow], sorts: &Sorts) -> FmOutcome {
     let mut cur: Vec<FmRow> = init_set
         .rows
         .iter()
-        .map(|r| FmRow { terms: r.terms.clone(), c: r.c, deriv: r.deriv.clone() })
+        .map(|r| FmRow {
+            terms: r.terms.clone(),
+            c: r.c,
+            deriv: r.deriv.clone(),
+            var_bits: r.var_bits,
+        })
         .collect();
     let mut pos_count = vec![0usize; num_vars];
     let mut neg_count = vec![0usize; num_vars];
+    let mut max_pos = vec![0i128; num_vars];
+    let mut max_neg = vec![0i128; num_vars];
 
-    let eliminate_pure_vars =
-        |cur: &mut Vec<FmRow>, pos_count: &mut [usize], neg_count: &mut [usize]| {
-            loop {
-                pos_count.fill(0);
-                neg_count.fill(0);
-                for r in cur.iter() {
-                    for &(v, a) in &r.terms {
-                        if a > 0 {
-                            pos_count[v] += 1;
-                        } else if a < 0 {
-                            neg_count[v] += 1;
+    let eliminate_pure_vars = |cur: &mut Vec<FmRow>,
+                               pos_count: &mut [usize],
+                               neg_count: &mut [usize],
+                               max_pos: &mut [i128],
+                               max_neg: &mut [i128]| {
+        loop {
+            pos_count.fill(0);
+            neg_count.fill(0);
+            max_pos.fill(0);
+            max_neg.fill(0);
+            for r in cur.iter() {
+                for &(v, a) in &r.terms {
+                    if a > 0 {
+                        pos_count[v] += 1;
+                        if a > max_pos[v] {
+                            max_pos[v] = a;
+                        }
+                    } else if a < 0 {
+                        neg_count[v] += 1;
+                        let neg_a = a.saturating_neg();
+                        if neg_a > max_neg[v] {
+                            max_neg[v] = neg_a;
                         }
                     }
                 }
+            }
+            if num_vars <= 64 {
+                let mut pure_mask = 0u64;
+                for v in 0..num_vars {
+                    if (pos_count[v] > 0) ^ (neg_count[v] > 0) {
+                        pure_mask |= 1u64 << v;
+                    }
+                }
+                if pure_mask == 0 {
+                    break;
+                }
+                cur.retain(|r| (r.var_bits & pure_mask) == 0);
+            } else {
                 let has_pure = (0..num_vars).any(|v| (pos_count[v] > 0) ^ (neg_count[v] > 0));
                 if !has_pure {
                     break;
                 }
                 cur.retain(|r| r.terms.iter().all(|&(v, _)| pos_count[v] > 0 && neg_count[v] > 0));
-                if cur.is_empty() {
-                    pos_count.fill(0);
-                    neg_count.fill(0);
-                    break;
-                }
             }
-        };
+            if cur.is_empty() {
+                pos_count.fill(0);
+                neg_count.fill(0);
+                max_pos.fill(0);
+                max_neg.fill(0);
+                break;
+            }
+        }
+    };
 
-    eliminate_pure_vars(&mut cur, &mut pos_count, &mut neg_count);
+    eliminate_pure_vars(&mut cur, &mut pos_count, &mut neg_count, &mut max_pos, &mut max_neg);
 
     let mut discovered_cuts: Vec<(Vec<(i128, OmegaCitation)>, i128, OmegaRow)> = Vec::new();
     let mut cut_keys: Vec<(Vec<(usize, i128)>, bool, i128)> = Vec::new();
@@ -977,24 +1173,9 @@ fn omega_fm(rows: &[SearchRow], sorts: &Sorts) -> FmOutcome {
                 .min_by_key(|&v| {
                     // Priority 0: pinned variable (`lo == hi`) so substituting its
                     // exact integer value exposes divisibility on all remaining variables.
-                    let pinned = matches!(
-                        dir_bounds.get(&vec![(v, 1)]),
-                        Some((Some(lo), Some(hi))) if lo == hi
-                    );
+                    let pinned = matches!(unit_bounds[v], (Some(lo), Some(hi)) if lo == hi);
                     // Priority 1: exact Omega elimination (all pos coeffs == 1 or all neg coeffs == 1).
-                    let mut max_pos: i128 = 0;
-                    let mut max_neg: i128 = 0;
-                    for r in &cur {
-                        if let Ok(idx) = r.terms.binary_search_by_key(&v, |&(k, _)| k) {
-                            let a = r.terms[idx].1;
-                            if a > 0 {
-                                max_pos = max_pos.max(a);
-                            } else {
-                                max_neg = max_neg.max(a.saturating_neg());
-                            }
-                        }
-                    }
-                    let exact = max_pos == 1 || max_neg == 1;
+                    let exact = max_pos[v] == 1 || max_neg[v] == 1;
                     let tier = if pinned {
                         0u8
                     } else if exact {
@@ -1015,6 +1196,23 @@ fn omega_fm(rows: &[SearchRow], sorts: &Sorts) -> FmOutcome {
             let mut neg: Vec<(i128, FmRow)> = Vec::with_capacity(neg_count[best_var]);
             let mut overflow = false;
             for r in cur {
+                if best_var < 64 && (r.var_bits & (1u64 << best_var)) == 0 {
+                    match next_set.insert(r, &mut dir_bounds, &mut unit_bounds) {
+                        InsertOutcome::Ok => {}
+                        InsertOutcome::Contradiction(deriv) => {
+                            if let Some(ws) = expand_deriv(&deriv, rows) {
+                                return FmOutcome::Refuted(ws);
+                            }
+                            overflow = true;
+                            break;
+                        }
+                        InsertOutcome::LimitExceeded => {
+                            overflow = true;
+                            break;
+                        }
+                    }
+                    continue;
+                }
                 match r.terms.binary_search_by_key(&best_var, |&(v, _)| v) {
                     Ok(idx) => {
                         let a = r.terms[idx].1;
@@ -1024,7 +1222,7 @@ fn omega_fm(rows: &[SearchRow], sorts: &Sorts) -> FmOutcome {
                             neg.push((a, r));
                         }
                     }
-                    Err(_) => match next_set.insert(r, &mut dir_bounds) {
+                    Err(_) => match next_set.insert(r, &mut dir_bounds, &mut unit_bounds) {
                         InsertOutcome::Ok => {}
                         InsertOutcome::Contradiction(deriv) => {
                             if let Some(ws) = expand_deriv(&deriv, rows) {
@@ -1107,7 +1305,12 @@ fn omega_fm(rows: &[SearchRow], sorts: &Sorts) -> FmOutcome {
                         }
                     }
 
-                    match next_set.insert(FmRow { terms, c, deriv }, &mut dir_bounds) {
+                    let var_bits = fm_var_bits(&terms);
+                    match next_set.insert(
+                        FmRow { terms, c, deriv, var_bits },
+                        &mut dir_bounds,
+                        &mut unit_bounds,
+                    ) {
                         InsertOutcome::Ok => {}
                         InsertOutcome::Contradiction(deriv) => {
                             if let Some(ws) = expand_deriv(&deriv, rows) {
@@ -1128,7 +1331,13 @@ fn omega_fm(rows: &[SearchRow], sorts: &Sorts) -> FmOutcome {
             }
 
             cur = next_set.rows;
-            eliminate_pure_vars(&mut cur, &mut pos_count, &mut neg_count);
+            eliminate_pure_vars(
+                &mut cur,
+                &mut pos_count,
+                &mut neg_count,
+                &mut max_pos,
+                &mut max_neg,
+            );
         }
     }
 

@@ -14,7 +14,7 @@
 //! facts never pollute a valid proof.
 
 use std::cmp::Ordering;
-use std::collections::VecDeque;
+use std::collections::{HashMap, VecDeque};
 
 use crate::core::LocalId;
 use crate::types::{ITerm, IdxCmp, IdxOp, IndexEvidence, IntSort, PTerm, PredFn};
@@ -265,7 +265,7 @@ fn subst_iterm_map(term: &ITerm, subst: &[(String, ITerm)]) -> ITerm {
 pub(crate) fn canonicalize_lemma_prop(prop: &PTerm) -> PTerm {
     let empty_sorts = SimpSorts::default();
     let mut dummy = Vec::new();
-    simplify_prop_once(prop, &[], &[], &empty_sorts, &|t| t.clone(), &mut dummy)
+    simplify_prop_once(prop, &[], None, &[], &empty_sorts, &|t| t.clone(), &mut dummy)
 }
 
 #[derive(Clone, Debug)]
@@ -807,6 +807,170 @@ fn cancel_common_additive(lhs: &ITerm, rhs: &ITerm) -> (ITerm, ITerm) {
 // Term and proposition simplification with oriented rules + helper unfolding
 // ---------------------------------------------------------------------------
 
+#[inline]
+fn hash_mix_u64(h: u64, x: u64) -> u64 {
+    (h ^ x).wrapping_mul(0x517cc1b727220a95)
+}
+
+fn hash_bytes_u64(mut h: u64, bs: &[u8]) -> u64 {
+    for &b in bs {
+        h = (h ^ b as u64).wrapping_mul(1099511628211);
+    }
+    h
+}
+
+fn hash_iterm(t: &ITerm) -> u64 {
+    let mut h = 14695981039346656037u64;
+    match t {
+        ITerm::Num(s) => hash_bytes_u64(hash_mix_u64(h, 0), s.as_str().as_bytes()),
+        ITerm::Var(s) => hash_bytes_u64(hash_mix_u64(h, 1), s.as_str().as_bytes()),
+        ITerm::LocalValue(x) => hash_mix_u64(hash_mix_u64(h, 2), x.0 as u64),
+        ITerm::Evidence(ev) => match ev {
+            IndexEvidence::Parameter(s) => hash_bytes_u64(hash_mix_u64(h, 3), s.as_bytes()),
+            IndexEvidence::Local(n) => hash_mix_u64(hash_mix_u64(h, 4), *n as u64),
+        },
+        ITerm::Fn(s) => hash_bytes_u64(hash_mix_u64(h, 5), s.as_str().as_bytes()),
+        ITerm::MVar(m) => hash_mix_u64(hash_mix_u64(h, 6), *m as u64),
+        ITerm::TyFamily(f, args) => {
+            hash_mix_u64(hash_bytes_u64(hash_mix_u64(h, 7), f.as_str().as_bytes()), args.len() as u64)
+        }
+        ITerm::Bin(op, a, b) => {
+            h = hash_mix_u64(hash_mix_u64(h, 8), idx_op_tag(*op) as u64);
+            h = hash_mix_u64(h, hash_iterm(a));
+            hash_mix_u64(h, hash_iterm(b))
+        }
+        ITerm::App(f, args) => {
+            h = hash_mix_u64(hash_mix_u64(h, 9), hash_iterm(f));
+            for a in args {
+                h = hash_mix_u64(h, hash_iterm(a));
+            }
+            h
+        }
+        ITerm::Lam(x, body) => {
+            h = hash_bytes_u64(hash_mix_u64(h, 10), x.as_str().as_bytes());
+            hash_mix_u64(h, hash_iterm(body))
+        }
+        ITerm::Inst(call) => {
+            h = hash_mix_u64(h, 11);
+            match &call.head {
+                crate::types::IndexHead::Function(s) => {
+                    h = hash_bytes_u64(hash_mix_u64(h, 1), s.as_bytes());
+                }
+                crate::types::IndexHead::Dictionary(s) => {
+                    h = hash_bytes_u64(hash_mix_u64(h, 2), s.as_bytes());
+                }
+                crate::types::IndexHead::Marker => h = hash_mix_u64(h, 3),
+                crate::types::IndexHead::DeclarationPending(n) => {
+                    h = hash_mix_u64(hash_mix_u64(h, 4), *n as u64);
+                }
+            }
+            for d in &call.dictionaries {
+                h = hash_mix_u64(h, hash_iterm(d));
+            }
+            for arg in &call.arguments {
+                match arg {
+                    crate::types::IndexArgument::Value { value, .. }
+                    | crate::types::IndexArgument::Evidence(value) => {
+                        h = hash_mix_u64(h, hash_iterm(value));
+                    }
+                    _ => h = hash_mix_u64(h, 31),
+                }
+            }
+            h
+        }
+    }
+}
+
+fn hash_pterm(p: &PTerm) -> u64 {
+    let h = 14695981039346656037u64;
+    match p {
+        PTerm::Lit(b) => hash_mix_u64(h, if *b { 1 } else { 2 }),
+        PTerm::Var(v) => hash_bytes_u64(hash_mix_u64(h, 3), v.as_bytes()),
+        PTerm::MVar(m) => hash_mix_u64(hash_mix_u64(h, 4), *m as u64),
+        PTerm::Pred(pf, a) => {
+            let h = hash_bytes_u64(hash_mix_u64(h, 5), pf.name().as_bytes());
+            hash_mix_u64(h, hash_iterm(a))
+        }
+        PTerm::Cmp(op, a, b) => {
+            let ct = match op {
+                IdxCmp::Eq => 10,
+                IdxCmp::Ne => 11,
+                IdxCmp::Lt => 12,
+                IdxCmp::Le => 13,
+                IdxCmp::Gt => 14,
+                IdxCmp::Ge => 15,
+            };
+            let h = hash_mix_u64(h, ct);
+            let h = hash_mix_u64(h, hash_iterm(a));
+            hash_mix_u64(h, hash_iterm(b))
+        }
+        PTerm::Eq(a, b) => {
+            let h = hash_mix_u64(h, 16);
+            let h = hash_mix_u64(h, hash_iterm(a));
+            hash_mix_u64(h, hash_iterm(b))
+        }
+        PTerm::Not(x) => hash_mix_u64(hash_mix_u64(h, 17), hash_pterm(x)),
+        PTerm::And(a, b) => {
+            let h = hash_mix_u64(hash_mix_u64(h, 18), hash_pterm(a));
+            hash_mix_u64(h, hash_pterm(b))
+        }
+        PTerm::Or(a, b) => {
+            let h = hash_mix_u64(hash_mix_u64(h, 19), hash_pterm(a));
+            hash_mix_u64(h, hash_pterm(b))
+        }
+    }
+}
+
+struct RuleIndex {
+    head: HashMap<u64, usize>,
+    next: Vec<Option<usize>>,
+}
+
+impl RuleIndex {
+    fn from_rules(rules: &[RewriteRule]) -> Self {
+        let mut head = HashMap::with_capacity(rules.len());
+        let mut next = Vec::with_capacity(rules.len());
+        for (idx, r) in rules.iter().enumerate() {
+            let h = hash_iterm(&r.from);
+            next.push(head.insert(h, idx));
+        }
+        Self { head, next }
+    }
+
+    fn get(&self, rules: &[RewriteRule], key: &ITerm) -> Option<usize> {
+        let mut cur = self.head.get(&hash_iterm(key)).copied();
+        while let Some(idx) = cur {
+            if rules[idx].from == *key {
+                return Some(idx);
+            }
+            cur = self.next[idx];
+        }
+        None
+    }
+}
+
+fn find_matching_rule<'a>(
+    cur: &ITerm,
+    rules: &'a [RewriteRule],
+    rule_index: Option<&RuleIndex>,
+    bound: &[&str],
+) -> Option<&'a RewriteRule> {
+    let candidate = if let Some(index) = rule_index {
+        let idx = index.get(rules, cur)?;
+        &rules[idx]
+    } else {
+        rules.iter().find(|r| r.from == *cur)?
+    };
+    if !bound.is_empty()
+        && bound
+            .iter()
+            .any(|&x| candidate.from.mentions(x) || candidate.to.mentions(x))
+    {
+        return None;
+    }
+    Some(candidate)
+}
+
 fn match_eq_lemma(
     term: &ITerm,
     lemmas: &[LemmaRule],
@@ -849,6 +1013,8 @@ fn match_prop_lemma(
 fn simplify_iterm<F>(
     term: &ITerm,
     rules: &[RewriteRule],
+    rule_index: Option<&RuleIndex>,
+    bound: &mut Vec<&str>,
     lemmas: &[LemmaRule],
     sorts: &SimpSorts,
     reduce_idx: &F,
@@ -866,57 +1032,63 @@ where
     let mut cur = match term {
         ITerm::Bin(op, a, b) => ITerm::Bin(
             *op,
-            Box::new(simplify_iterm(a, rules, lemmas, sorts, reduce_idx, used, fuel - 1)),
-            Box::new(simplify_iterm(b, rules, lemmas, sorts, reduce_idx, used, fuel - 1)),
+            Box::new(simplify_iterm(a, rules, rule_index, bound, lemmas, sorts, reduce_idx, used, fuel - 1)),
+            Box::new(simplify_iterm(b, rules, rule_index, bound, lemmas, sorts, reduce_idx, used, fuel - 1)),
         ),
         ITerm::App(f, args) => ITerm::App(
-            Box::new(simplify_iterm(f, rules, lemmas, sorts, reduce_idx, used, fuel - 1)),
+            Box::new(simplify_iterm(f, rules, rule_index, bound, lemmas, sorts, reduce_idx, used, fuel - 1)),
             args.iter()
-                .map(|a| simplify_iterm(a, rules, lemmas, sorts, reduce_idx, used, fuel - 1))
+                .map(|a| simplify_iterm(a, rules, rule_index, bound, lemmas, sorts, reduce_idx, used, fuel - 1))
                 .collect(),
         ),
         ITerm::Lam(x, body) => {
-            // Avoid variable capture: only apply rules that do not mention `x`.
-            let safe_rules: Vec<RewriteRule> = rules
-                .iter()
-                .filter(|r| !r.from.mentions(x.as_str()) && !r.to.mentions(x.as_str()))
-                .cloned()
-                .collect();
+            // Avoid variable capture: only apply rules/lemmas that do not mention `x`.
             let safe_lemmas: Vec<LemmaRule> = lemmas
                 .iter()
                 .filter(|l| match l {
                     LemmaRule::Eq { params, lhs, rhs, .. } => {
-                        let bound = params.iter().any(|(p, _)| p == x.as_str());
-                        bound || (!lhs.mentions(x.as_str()) && !rhs.mentions(x.as_str()))
+                        let is_bound = params.iter().any(|(p, _)| p == x.as_str());
+                        is_bound || (!lhs.mentions(x.as_str()) && !rhs.mentions(x.as_str()))
                     }
                     LemmaRule::Prop { .. } => false,
                 })
                 .cloned()
                 .collect();
-            ITerm::Lam(
-                x.clone(),
-                Box::new(simplify_iterm(
-                    body,
-                    &safe_rules,
-                    &safe_lemmas,
-                    sorts,
-                    reduce_idx,
-                    used,
-                    fuel - 1,
-                )),
-            )
+            bound.push(x.as_str());
+            let next_body = simplify_iterm(
+                body,
+                rules,
+                rule_index,
+                bound,
+                &safe_lemmas,
+                sorts,
+                reduce_idx,
+                used,
+                fuel - 1,
+            );
+            bound.pop();
+            ITerm::Lam(x.clone(), Box::new(next_body))
         }
         ITerm::Inst(call) => {
             let mut next = (**call).clone();
             for d in &mut next.dictionaries {
-                *d = simplify_iterm(d, rules, lemmas, sorts, reduce_idx, used, fuel - 1);
+                *d = simplify_iterm(d, rules, rule_index, bound, lemmas, sorts, reduce_idx, used, fuel - 1);
             }
             for arg in &mut next.arguments {
                 match arg {
                     crate::types::IndexArgument::Value { value, .. }
                     | crate::types::IndexArgument::Evidence(value) => {
-                        *value =
-                            simplify_iterm(value, rules, lemmas, sorts, reduce_idx, used, fuel - 1);
+                        *value = simplify_iterm(
+                            value,
+                            rules,
+                            rule_index,
+                            bound,
+                            lemmas,
+                            sorts,
+                            reduce_idx,
+                            used,
+                            fuel - 1,
+                        );
                     }
                     _ => {}
                 }
@@ -927,37 +1099,33 @@ where
     };
 
     // 2. Apply matching oriented rewrite rule or `#[simp]`/explicit lemma before algebraic expansion.
-    for rule in rules {
-        if cur == rule.from {
-            extend_deps(used, &rule.deps);
-            return simplify_iterm(&rule.to, rules, lemmas, sorts, reduce_idx, used, fuel - 1);
-        }
+    if let Some(rule) = find_matching_rule(&cur, rules, rule_index, bound) {
+        extend_deps(used, &rule.deps);
+        return simplify_iterm(&rule.to, rules, rule_index, bound, lemmas, sorts, reduce_idx, used, fuel - 1);
     }
     if let Some((next, deps)) = match_eq_lemma(&cur, lemmas, sorts) {
         extend_deps(used, &deps);
-        return simplify_iterm(&next, rules, lemmas, sorts, reduce_idx, used, fuel - 1);
+        return simplify_iterm(&next, rules, rule_index, bound, lemmas, sorts, reduce_idx, used, fuel - 1);
     }
 
     // 3. Beta-reduce lambda applications and normalize algebraically via Poly.
     if matches!(&cur, ITerm::App(f, args) if matches!(**f, ITerm::Lam(_, _)) && !args.is_empty()) {
         let beta = cur.normalize();
         if beta != cur {
-            return simplify_iterm(&beta, rules, lemmas, sorts, reduce_idx, used, fuel - 1);
+            return simplify_iterm(&beta, rules, rule_index, bound, lemmas, sorts, reduce_idx, used, fuel - 1);
         }
     }
     let poly_norm = poly_normalize(&cur);
     if poly_norm != cur {
         cur = poly_norm;
         // Re-check rules and lemmas after algebraic normalization (e.g. `y + x` -> `x + y`).
-        for rule in rules {
-            if cur == rule.from {
-                extend_deps(used, &rule.deps);
-                return simplify_iterm(&rule.to, rules, lemmas, sorts, reduce_idx, used, fuel - 1);
-            }
+        if let Some(rule) = find_matching_rule(&cur, rules, rule_index, bound) {
+            extend_deps(used, &rule.deps);
+            return simplify_iterm(&rule.to, rules, rule_index, bound, lemmas, sorts, reduce_idx, used, fuel - 1);
         }
         if let Some((next, deps)) = match_eq_lemma(&cur, lemmas, sorts) {
             extend_deps(used, &deps);
-            return simplify_iterm(&next, rules, lemmas, sorts, reduce_idx, used, fuel - 1);
+            return simplify_iterm(&next, rules, rule_index, bound, lemmas, sorts, reduce_idx, used, fuel - 1);
         }
     }
 
@@ -965,7 +1133,7 @@ where
     if may_unfold(&cur) {
         let unfolded = reduce_idx(&cur);
         if unfolded != cur {
-            return simplify_iterm(&unfolded, rules, lemmas, sorts, reduce_idx, used, fuel - 1);
+            return simplify_iterm(&unfolded, rules, rule_index, bound, lemmas, sorts, reduce_idx, used, fuel - 1);
         }
     }
 
@@ -995,6 +1163,7 @@ fn is_complementary(a: &PTerm, b: &PTerm) -> bool {
     let na = simplify_prop_once(
         &negate_prop(a.clone()),
         &[],
+        None,
         &[],
         &empty_sorts,
         &|t| t.clone(),
@@ -1053,6 +1222,7 @@ fn simplify_cmp(op: IdxCmp, a: ITerm, b: ITerm) -> PTerm {
 fn simplify_prop_once<F>(
     prop: &PTerm,
     rules: &[RewriteRule],
+    rule_index: Option<&RuleIndex>,
     lemmas: &[LemmaRule],
     sorts: &SimpSorts,
     reduce_idx: &F,
@@ -1061,42 +1231,43 @@ fn simplify_prop_once<F>(
 where
     F: Fn(&ITerm) -> ITerm,
 {
+    let mut bound: Vec<&str> = Vec::new();
     let res = match prop {
         PTerm::Lit(b) => PTerm::Lit(*b),
         PTerm::Var(v) => PTerm::Var(v.clone()),
         PTerm::MVar(m) => PTerm::MVar(*m),
         PTerm::Eq(a, b) => {
-            let sa = simplify_iterm(a, rules, lemmas, sorts, reduce_idx, used, MAX_TERM_FUEL);
-            let sb = simplify_iterm(b, rules, lemmas, sorts, reduce_idx, used, MAX_TERM_FUEL);
+            let sa = simplify_iterm(a, rules, rule_index, &mut bound, lemmas, sorts, reduce_idx, used, MAX_TERM_FUEL);
+            let sb = simplify_iterm(b, rules, rule_index, &mut bound, lemmas, sorts, reduce_idx, used, MAX_TERM_FUEL);
             simplify_cmp(IdxCmp::Eq, sa, sb)
         }
         PTerm::Cmp(op, a, b) => {
-            let sa = simplify_iterm(a, rules, lemmas, sorts, reduce_idx, used, MAX_TERM_FUEL);
-            let sb = simplify_iterm(b, rules, lemmas, sorts, reduce_idx, used, MAX_TERM_FUEL);
+            let sa = simplify_iterm(a, rules, rule_index, &mut bound, lemmas, sorts, reduce_idx, used, MAX_TERM_FUEL);
+            let sb = simplify_iterm(b, rules, rule_index, &mut bound, lemmas, sorts, reduce_idx, used, MAX_TERM_FUEL);
             simplify_cmp(*op, sa, sb)
         }
         PTerm::Pred(PredFn::NonZero, a) => {
-            let sa = simplify_iterm(a, rules, lemmas, sorts, reduce_idx, used, MAX_TERM_FUEL);
+            let sa = simplify_iterm(a, rules, rule_index, &mut bound, lemmas, sorts, reduce_idx, used, MAX_TERM_FUEL);
             simplify_cmp(IdxCmp::Ne, sa, ITerm::num(0))
         }
         PTerm::Pred(pf, a) => {
-            let sa = simplify_iterm(a, rules, lemmas, sorts, reduce_idx, used, MAX_TERM_FUEL);
+            let sa = simplify_iterm(a, rules, rule_index, &mut bound, lemmas, sorts, reduce_idx, used, MAX_TERM_FUEL);
             PTerm::Pred(*pf, Box::new(sa))
         }
         PTerm::Not(inner) => {
-            let s = simplify_prop_once(inner, rules, lemmas, sorts, reduce_idx, used);
+            let s = simplify_prop_once(inner, rules, rule_index, lemmas, sorts, reduce_idx, used);
             let neg = negate_prop(s);
             match &neg {
                 PTerm::Not(_) | PTerm::Lit(_) => neg,
-                _ => simplify_prop_once(&neg, rules, lemmas, sorts, reduce_idx, used),
+                _ => simplify_prop_once(&neg, rules, rule_index, lemmas, sorts, reduce_idx, used),
             }
         }
         PTerm::And(a, b) => {
-            let sa = simplify_prop_once(a, rules, lemmas, sorts, reduce_idx, used);
+            let sa = simplify_prop_once(a, rules, rule_index, lemmas, sorts, reduce_idx, used);
             if sa == PTerm::Lit(false) {
                 return PTerm::Lit(false);
             }
-            let sb = simplify_prop_once(b, rules, lemmas, sorts, reduce_idx, used);
+            let sb = simplify_prop_once(b, rules, rule_index, lemmas, sorts, reduce_idx, used);
             match (&sa, &sb) {
                 (PTerm::Lit(true), _) => sb,
                 (_, PTerm::Lit(true)) => sa,
@@ -1113,11 +1284,11 @@ where
             }
         }
         PTerm::Or(a, b) => {
-            let sa = simplify_prop_once(a, rules, lemmas, sorts, reduce_idx, used);
+            let sa = simplify_prop_once(a, rules, rule_index, lemmas, sorts, reduce_idx, used);
             if sa == PTerm::Lit(true) {
                 return PTerm::Lit(true);
             }
-            let sb = simplify_prop_once(b, rules, lemmas, sorts, reduce_idx, used);
+            let sb = simplify_prop_once(b, rules, rule_index, lemmas, sorts, reduce_idx, used);
             match (&sa, &sb) {
                 (PTerm::Lit(false), _) => sb,
                 (_, PTerm::Lit(false)) => sa,
@@ -1146,6 +1317,7 @@ where
 fn simplify_prop_fixpoint<F>(
     prop: &PTerm,
     rules: &[RewriteRule],
+    rule_index: Option<&RuleIndex>,
     lemmas: &[LemmaRule],
     sorts: &SimpSorts,
     reduce_idx: &F,
@@ -1159,13 +1331,13 @@ where
         // Exhaust checked equalities before delta reduction can erase a
         // nested helper head needed by an enclosing lemma.
         if !lemmas.is_empty() {
-            let rewritten = simplify_prop_once(&cur, rules, lemmas, sorts, &ITerm::clone, used);
+            let rewritten = simplify_prop_once(&cur, rules, rule_index, lemmas, sorts, &ITerm::clone, used);
             if rewritten != cur {
                 cur = rewritten;
                 continue;
             }
         }
-        let next = simplify_prop_once(&cur, rules, lemmas, sorts, reduce_idx, used);
+        let next = simplify_prop_once(&cur, rules, rule_index, lemmas, sorts, reduce_idx, used);
         if next == cur {
             break;
         }
@@ -1191,8 +1363,24 @@ fn unpack_fact(prop: PTerm, deps: Vec<usize>, out: &mut Vec<Fact>) {
 
 struct SimpContext {
     rules: Vec<RewriteRule>,
-    facts: Vec<Fact>,
+    rule_index: RuleIndex,
+    unique_facts: Vec<Fact>,
+    fact_head: HashMap<u64, usize>,
+    fact_next: Vec<Option<usize>>,
     contradiction: Option<Vec<usize>>,
+}
+
+impl SimpContext {
+    fn find_fact_deps(&self, prop: &PTerm) -> Option<&[usize]> {
+        let mut cur = self.fact_head.get(&hash_pterm(prop)).copied();
+        while let Some(idx) = cur {
+            if self.unique_facts[idx].prop == *prop {
+                return Some(&self.unique_facts[idx].deps);
+            }
+            cur = self.fact_next[idx];
+        }
+        None
+    }
 }
 
 fn build_context<F>(
@@ -1211,38 +1399,47 @@ where
 
     for (base_deps, raw_prop) in hyps.iter().rev() {
         let mut deps = base_deps.clone();
-        let simplified = simplify_prop_fixpoint(raw_prop, &[], lemmas, sorts, reduce_idx, &mut deps);
+        let simplified = simplify_prop_fixpoint(raw_prop, &[], None, lemmas, sorts, reduce_idx, &mut deps);
         if simplified == PTerm::Lit(false) && contradiction.is_none() {
             contradiction = Some(deps.clone());
         }
         unpack_fact(simplified, deps, &mut initial_facts);
     }
 
-    // Also harvest antisymmetric `a <= b && b <= a` equalities from initial facts.
+    // Also harvest antisymmetric `a <= b && b <= a` equalities from initial facts in O(F).
     let mut eq_queue: VecDeque<(ITerm, ITerm, Vec<usize>)> = VecDeque::new();
     for f in &initial_facts {
         if let PTerm::Cmp(IdxCmp::Eq, l, r) | PTerm::Eq(l, r) = &f.prop {
             eq_queue.push_back(((**l).clone(), (**r).clone(), f.deps.clone()));
         }
     }
-    for i in 0..initial_facts.len() {
-        if let PTerm::Cmp(IdxCmp::Le, a, b) = &initial_facts[i].prop {
-            for j in (i + 1)..initial_facts.len() {
-                if let PTerm::Cmp(IdxCmp::Le, c, d) = &initial_facts[j].prop {
-                    if a == d && b == c {
-                        eq_queue.push_back((
-                            (**a).clone(),
-                            (**b).clone(),
-                            merge_deps(&initial_facts[i].deps, &initial_facts[j].deps),
-                        ));
+    let mut le_buckets: HashMap<u64, Vec<usize>> = HashMap::new();
+    for (i, f) in initial_facts.iter().enumerate() {
+        if let PTerm::Cmp(IdxCmp::Le, a, b) = &f.prop {
+            let ha = hash_iterm(a);
+            let hb = hash_iterm(b);
+            let h_rev = hash_mix_u64(hb, ha);
+            if let Some(cands) = le_buckets.get(&h_rev) {
+                for &j in cands {
+                    if let PTerm::Cmp(IdxCmp::Le, c, d) = &initial_facts[j].prop {
+                        if **c == **b && **d == **a {
+                            eq_queue.push_back((
+                                (**c).clone(),
+                                (**d).clone(),
+                                merge_deps(&initial_facts[j].deps, &f.deps),
+                            ));
+                        }
                     }
                 }
             }
+            let h_fwd = hash_mix_u64(ha, hb);
+            le_buckets.entry(h_fwd).or_default().push(i);
         }
     }
 
-    // 2. Build terminating, inter-reduced oriented rewrite system.
+    // 2. Build terminating, inter-reduced oriented rewrite system with O(1) index.
     let mut rules: Vec<RewriteRule> = Vec::new();
+    let mut rule_index = RuleIndex::from_rules(&rules);
     let mut steps = 0usize;
 
     while let Some((raw_l, raw_r, mut deps)) = eq_queue.pop_front() {
@@ -1251,8 +1448,9 @@ where
         }
         steps += 1;
 
-        let l = simplify_iterm(&raw_l, &rules, lemmas, sorts, reduce_idx, &mut deps, MAX_TERM_FUEL);
-        let r = simplify_iterm(&raw_r, &rules, lemmas, sorts, reduce_idx, &mut deps, MAX_TERM_FUEL);
+        let mut bound = Vec::new();
+        let l = simplify_iterm(&raw_l, &rules, Some(&rule_index), &mut bound, lemmas, sorts, reduce_idx, &mut deps, MAX_TERM_FUEL);
+        let r = simplify_iterm(&raw_r, &rules, Some(&rule_index), &mut bound, lemmas, sorts, reduce_idx, &mut deps, MAX_TERM_FUEL);
         let (l, r) = cancel_common_additive(&l, &r);
         if l == r {
             continue;
@@ -1273,7 +1471,8 @@ where
             continue;
         }
 
-        if let Some(existing) = rules.iter_mut().find(|rule| rule.from == from) {
+        if let Some(idx) = rule_index.get(&rules, &from) {
+            let existing = &mut rules[idx];
             let pair_deps = merge_deps(&deps, &existing.deps);
             if existing.to != to {
                 eq_queue.push_back((existing.to.clone(), to.clone(), pair_deps));
@@ -1298,9 +1497,12 @@ where
                 eq_queue.push_back((old.from, old.to, old.deps));
             } else if contains_iterm(&old.to, &from) {
                 let mut new_deps = old.deps;
+                let mut rb = Vec::new();
                 let reduced_to = simplify_iterm(
                     &old.to,
                     std::slice::from_ref(&new_rule),
+                    None,
+                    &mut rb,
                     lemmas,
                     sorts,
                     reduce_idx,
@@ -1318,44 +1520,75 @@ where
         }
         kept.push(new_rule);
         rules = kept;
+        rule_index = RuleIndex::from_rules(&rules);
     }
 
-    // 3. Simplify all hypotheses under the completed rewrite rules.
+    // 3. Simplify all hypotheses under the completed rewrite rules and index unique facts.
     let mut simplified_facts: Vec<Fact> = Vec::new();
     for f in initial_facts {
         let mut deps = f.deps;
-        let sp = simplify_prop_fixpoint(&f.prop, &rules, lemmas, sorts, reduce_idx, &mut deps);
+        let sp = simplify_prop_fixpoint(&f.prop, &rules, Some(&rule_index), lemmas, sorts, reduce_idx, &mut deps);
         if sp == PTerm::Lit(false) && contradiction.is_none() {
             contradiction = Some(deps.clone());
         }
         unpack_fact(sp, deps, &mut simplified_facts);
     }
 
-    // 4. Detect pairwise contradictory hypotheses (`p` and `Not p`, `a == b` and `a /= b`, etc.).
+    let mut unique_facts: Vec<Fact> = Vec::with_capacity(simplified_facts.len());
+    let mut fact_head: HashMap<u64, usize> = HashMap::with_capacity(simplified_facts.len());
+    let mut fact_next: Vec<Option<usize>> = Vec::with_capacity(simplified_facts.len());
+    for f in simplified_facts {
+        let h = hash_pterm(&f.prop);
+        let mut cur = fact_head.get(&h).copied();
+        let mut matched_idx = None;
+        while let Some(idx) = cur {
+            if unique_facts[idx].prop == f.prop {
+                matched_idx = Some(idx);
+                break;
+            }
+            cur = fact_next[idx];
+        }
+        if let Some(idx) = matched_idx {
+            if f.deps.len() < unique_facts[idx].deps.len() {
+                unique_facts[idx].deps = f.deps;
+            }
+        } else {
+            let idx = unique_facts.len();
+            unique_facts.push(f);
+            fact_next.push(fact_head.insert(h, idx));
+        }
+    }
+
+    let ctx = SimpContext {
+        rules,
+        rule_index,
+        unique_facts,
+        fact_head,
+        fact_next,
+        contradiction: None,
+    };
+
+    // 4. Detect pairwise contradictory hypotheses (`p` and `Not p`, `a == b` and `a /= b`, etc.) in O(F).
     if contradiction.is_none() {
         let empty_sorts = SimpSorts::default();
-        'outer: for i in 0..simplified_facts.len() {
-            let neg_i = simplify_prop_once(
-                &negate_prop(simplified_facts[i].prop.clone()),
+        for f in &ctx.unique_facts {
+            let neg_f = simplify_prop_once(
+                &negate_prop(f.prop.clone()),
                 &[],
+                None,
                 &[],
                 &empty_sorts,
                 &|t| t.clone(),
                 &mut Vec::new(),
             );
-            for j in (i + 1)..simplified_facts.len() {
-                if simplified_facts[j].prop == neg_i {
-                    contradiction = Some(merge_deps(
-                        &simplified_facts[i].deps,
-                        &simplified_facts[j].deps,
-                    ));
-                    break 'outer;
-                }
+            if let Some(other_deps) = ctx.find_fact_deps(&neg_f) {
+                contradiction = Some(merge_deps(&f.deps, other_deps));
+                break;
             }
         }
     }
 
-    SimpContext { rules, facts: simplified_facts, contradiction }
+    SimpContext { contradiction, ..ctx }
 }
 
 // ---------------------------------------------------------------------------
@@ -1374,27 +1607,15 @@ where
     F: Fn(&ITerm) -> ITerm,
 {
     let mut used: Vec<usize> = Vec::new();
-    let norm = simplify_prop_fixpoint(goal, &ctx.rules, lemmas, sorts, reduce_idx, &mut used);
+    let norm = simplify_prop_fixpoint(goal, &ctx.rules, Some(&ctx.rule_index), lemmas, sorts, reduce_idx, &mut used);
 
     if norm == PTerm::Lit(true) {
         return Some(used);
     }
 
-    // Match directly against simplified scoped hypotheses (preferring fewest deps).
-    let mut best: Option<Vec<usize>> = None;
-    for f in &ctx.facts {
-        if f.prop == norm {
-            let candidate = merge_deps(&used, &f.deps);
-            if best.as_ref().is_none_or(|b| candidate.len() < b.len()) {
-                best = Some(candidate);
-                if best.as_ref().is_some_and(Vec::is_empty) {
-                    return best;
-                }
-            }
-        }
-    }
-    if best.is_some() {
-        return best;
+    // O(1) lookup against simplified scoped hypotheses (storing fewest deps).
+    if let Some(f_deps) = ctx.find_fact_deps(&norm) {
+        return Some(merge_deps(&used, f_deps));
     }
 
     if depth > 0 {
@@ -1460,7 +1681,7 @@ where
     // goal is self-evident.
     let mut zero_used = Vec::new();
     let self_simplified =
-        simplify_prop_fixpoint(goal, &[], lemmas, sorts, reduce_idx, &mut zero_used);
+        simplify_prop_fixpoint(goal, &[], None, lemmas, sorts, reduce_idx, &mut zero_used);
     if self_simplified == PTerm::Lit(true) {
         return Some(zero_used);
     }
@@ -1483,7 +1704,7 @@ where
     let empty_sorts = SimpSorts::default();
     let ctx = build_context(&lifted, &[], &empty_sorts, reduce_idx);
     let mut used = Vec::new();
-    let rewritten = simplify_prop_fixpoint(goal, &ctx.rules, &[], &empty_sorts, reduce_idx, &mut used);
+    let rewritten = simplify_prop_fixpoint(goal, &ctx.rules, Some(&ctx.rule_index), &[], &empty_sorts, reduce_idx, &mut used);
     (rewritten, used)
 }
 
@@ -1511,7 +1732,7 @@ where
 {
     let mut zero_used = Vec::new();
     let self_simplified =
-        simplify_prop_fixpoint(goal, &[], lemmas, sorts, reduce_idx, &mut zero_used);
+        simplify_prop_fixpoint(goal, &[], None, lemmas, sorts, reduce_idx, &mut zero_used);
     if self_simplified == PTerm::Lit(true) {
         return SimpStepResult::Closed(zero_used);
     }
@@ -1522,15 +1743,15 @@ where
     }
 
     let mut goal_deps = Vec::new();
-    let new_goal = simplify_prop_fixpoint(goal, &ctx.rules, lemmas, sorts, reduce_idx, &mut goal_deps);
+    let new_goal = simplify_prop_fixpoint(goal, &ctx.rules, Some(&ctx.rule_index), lemmas, sorts, reduce_idx, &mut goal_deps);
     if new_goal == PTerm::Lit(true) {
         return SimpStepResult::Closed(goal_deps);
     }
 
     // Preserve both simplified facts and original hypotheses so downstream
     // solvers (`omega`, `grind`) see all simplified forms with exact dep sets.
-    let mut new_hyps: Vec<(Vec<usize>, PTerm)> = Vec::with_capacity(ctx.facts.len() + hyps.len());
-    for f in ctx.facts {
+    let mut new_hyps: Vec<(Vec<usize>, PTerm)> = Vec::with_capacity(ctx.unique_facts.len() + hyps.len());
+    for f in ctx.unique_facts {
         new_hyps.push((f.deps, f.prop));
     }
     SimpStepResult::Transformed { goal: new_goal, goal_deps, hyps: new_hyps }

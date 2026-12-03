@@ -1297,7 +1297,7 @@ module Cinch.Type where
 
   utype-to-pval :: List PromotedFn -> UType -> PVal UType
   utype-to-pval proms ty = case ty of
-    UIndex carrier (IInteger n) -> PVNat n
+    UIndex carrier (IInteger n) -> if mathematical-carrier carrier then PVNat n else PVOpaque ty
     UIndex carrier (IAdd a b) -> PVSymAdd (utype-to-pval proms (UIndex carrier a)) (utype-to-pval proms (UIndex carrier b))
     UIndex carrier (ISubtract a b) -> PVSymSub (utype-to-pval proms (UIndex carrier a)) (utype-to-pval proms (UIndex carrier b))
     UIndex carrier (IMultiply a b) -> PVSymMul (utype-to-pval proms (UIndex carrier a)) (utype-to-pval proms (UIndex carrier b))
@@ -1356,20 +1356,29 @@ module Cinch.Type where
     PVEnd -> []
     PVArg v rest -> (pval-to-utype v) : (pvals-to-utype-list rest)
 
-  pval-to-utype :: PVal UType -> UType
-  pval-to-utype v = case v of
-    PVNat n -> UIndex (UCon "Nat" KType) (IInteger n)
+  kind-result-carrier :: Kind -> UType
+  kind-result-carrier k = case k of
+    KFun _ b -> kind-result-carrier b
+    KValue c -> if mathematical-carrier c then c else UCon "Nat" KType
+    other -> UCon "Nat" KType
+
+  pval-to-utype-with :: UType -> PVal UType -> UType
+  pval-to-utype-with carrier v = case v of
+    PVNat n -> UIndex carrier (IInteger n)
     PVBool True -> UCon "ctor:True" KType
     PVBool False -> UCon "ctor:False" KType
     PVStr s -> UCon ("\"" <> s <> "\"") KType
     PVCon name fields -> apply-app-spine (UCon name (pvals-ctor-kind fields)) (pvals-to-utype-list fields)
     PVTuple fields -> UTuple (pvals-to-uarg fields)
     PVPartial id arity args -> apply-app-spine (UCon ("fn:" <> id) (promoted-fn-kind arity False)) (pvals-to-utype-list args)
-    PVSymAdd l r -> make-index-math "+" (pval-to-utype l) (pval-to-utype r)
-    PVSymSub l r -> make-index-math "-" (pval-to-utype l) (pval-to-utype r)
-    PVSymMul l r -> make-index-math "*" (pval-to-utype l) (pval-to-utype r)
+    PVSymAdd l r -> make-index-math "+" (pval-to-utype-with carrier l) (pval-to-utype-with carrier r)
+    PVSymSub l r -> make-index-math "-" (pval-to-utype-with carrier l) (pval-to-utype-with carrier r)
+    PVSymMul l r -> make-index-math "*" (pval-to-utype-with carrier l) (pval-to-utype-with carrier r)
     PVOpaque orig -> orig
     PVClosure _ _ _ -> UError
+
+  pval-to-utype :: PVal UType -> UType
+  pval-to-utype v = pval-to-utype-with (UCon "Nat" KType) v
 
   reduce-promoted-app :: List PromotedFn -> UType -> Option UType
   reduce-promoted-app proms ty = case unwrap-app-spine ty [] of
@@ -1382,7 +1391,9 @@ module Cinch.Type where
               Some res -> case res of
                 PVClosure _ _ _ -> None
                 PVPartial _ _ _ -> None
-                other -> Some (pval-to-utype res)
+                other ->
+                  let out = pval-to-utype-with (kind-result-carrier k) res in
+                  if valid-type out then Some out else None
               None -> None
           else None
         None -> None
