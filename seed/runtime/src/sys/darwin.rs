@@ -70,6 +70,14 @@ mod c {
         pub(super) fn write(fd: i32, buf: *const u8, n: usize) -> isize;
         pub(super) fn read(fd: i32, buf: *mut u8, n: usize) -> isize;
         pub(super) fn close(fd: i32) -> i32;
+        pub(super) fn socket(domain: i32, kind: i32, protocol: i32) -> i32;
+        pub(super) fn connect(fd: i32, addr: *const u8, len: u32) -> i32;
+        pub(super) fn recv(fd: i32, buf: *mut u8, len: usize, flags: i32) -> isize;
+        pub(super) fn send(fd: i32, buf: *const u8, len: usize, flags: i32) -> isize;
+        pub(super) fn poll(fds: *mut super::super::PollFd, count: u32, timeout_ms: i32) -> i32;
+        pub(super) fn getsockopt(fd: i32, level: i32, name: i32, value: *mut i32, len: *mut u32) -> i32;
+        pub(super) fn setsockopt(fd: i32, level: i32, name: i32, value: *const i32, len: u32) -> i32;
+        pub(super) fn fcntl(fd: i32, command: i32, ...) -> i32;
         // Variadic, and it must be declared that way: Apple's arm64 ABI
         // passes variadic arguments on the stack, so a fixed-argument
         // declaration would put the mode (and `ioctl`'s argument) in a
@@ -123,7 +131,6 @@ mod c {
             timeout: *const super::Timespec,
         ) -> i32;
         pub(super) fn pipe(fds: *mut i32) -> i32;
-        pub(super) fn fcntl(fd: i32, cmd: i32, ...) -> i32;
         pub(super) fn sysctlbyname(
             name: *const u8,
             oldp: *mut c_void,
@@ -203,6 +210,86 @@ pub(crate) fn write(fd: i64, buf: &[u8]) -> (i64, i64) {
 pub(crate) fn read(fd: i64, buf: &mut [u8]) -> (i64, i64) {
     let r = unsafe { c::read(fd as i32, buf.as_mut_ptr(), buf.len()) };
     pair(r as i64)
+}
+
+pub(super) const EWOULDBLOCK: i64 = 35;
+pub(super) const EINPROGRESS: i64 = 36;
+
+pub(super) fn tcp_socket(ipv6: bool) -> (i64, i64) {
+    let (fd, err) = pair(i64::from(unsafe { c::socket(if ipv6 { 30 } else { 2 }, 1, 0) }));
+    if fd < 0 {
+        return (fd, err);
+    }
+    // fcntl is variadic on Darwin arm64 as well: its third argument
+    // must use the C varargs ABI, not a fixed-register declaration.
+    let (flags, err) = pair(i64::from(unsafe { c::fcntl(fd as i32, 3) })); // F_GETFL
+    if flags < 0 {
+        close(fd);
+        return (-1, err);
+    }
+    let result = pair(i64::from(unsafe { c::fcntl(fd as i32, 4, flags as i32 | 4) })); // F_SETFL O_NONBLOCK
+    if result.0 < 0 {
+        close(fd);
+        return result;
+    }
+    let result = pair(i64::from(unsafe { c::fcntl(fd as i32, 2, 1i32) })); // F_SETFD FD_CLOEXEC
+    if result.0 < 0 {
+        close(fd);
+        return result;
+    }
+    (fd, 0)
+}
+
+pub(super) fn tcp_connect(fd: i64, addr: &[u8]) -> (i64, i64) {
+    pair(i64::from(unsafe { c::connect(fd as i32, addr.as_ptr(), addr.len() as u32) }))
+}
+
+pub(super) fn tcp_recv(fd: i64, buf: &mut [u8]) -> (i64, i64) {
+    pair(unsafe { c::recv(fd as i32, buf.as_mut_ptr(), buf.len(), 0x80) } as i64) // MSG_DONTWAIT
+}
+
+pub(super) fn tcp_prepare_write(fd: i64) -> (i64, i64) {
+    let enabled = 1i32;
+    pair(i64::from(unsafe {
+        c::setsockopt(fd as i32, 0xffff, 0x1022, &enabled, size_of::<i32>() as u32) // SO_NOSIGPIPE
+    }))
+}
+
+pub(super) fn tcp_send(fd: i64, buf: &[u8]) -> (i64, i64) {
+    // The descriptor must retain O_NONBLOCK: XNU's sosendcheck uses
+    // SS_NBIO for send-buffer space; MSG_DONTWAIT only avoids its sb lock
+    // wait. Never toggle a shared dup's descriptor mode around this call.
+    pair(unsafe { c::send(fd as i32, buf.as_ptr(), buf.len(), 0x80) } as i64) // MSG_DONTWAIT
+}
+
+pub(super) fn tcp_wait(fd: i64, write: bool, timeout_ns: i64) -> (i64, i64) {
+    let mut poll = super::PollFd { fd: fd as i32, events: if write { 4 } else { 1 }, revents: 0 };
+    // Round up to the kernel's millisecond granularity, never to zero
+    // (which would busy-spin during the final fraction of a millisecond).
+    let ms = if timeout_ns < 0 { -1 } else {
+        ((timeout_ns + 999_999) / 1_000_000).min(i64::from(i32::MAX)) as i32
+    };
+    let result = pair(i64::from(unsafe { c::poll(&mut poll, 1, ms) }));
+    if result.0 > 0 && poll.revents & 0x20 != 0 {
+        (-1, 9) // POLLNVAL -> EBADF
+    } else {
+        result
+    }
+}
+
+pub(super) fn tcp_error(fd: i64) -> (i64, i64) {
+    let mut error = 0i32;
+    let mut len = size_of::<i32>() as u32;
+    let result = pair(i64::from(unsafe { c::getsockopt(fd as i32, 0xffff, 0x1007, &mut error, &mut len) }));
+    if result.0 < 0 { result } else { (i64::from(error), 0) }
+}
+
+#[cfg(test)]
+pub(super) fn tcp_buffer(fd: i64, send: bool, size: i32) -> (i64, i64) {
+    pair(i64::from(unsafe {
+        c::setsockopt(fd as i32, 0xffff, if send { 0x1001 } else { 0x1002 },
+            &size, size_of::<i32>() as u32)
+    }))
 }
 
 pub(crate) fn close(fd: i64) -> (i64, i64) {

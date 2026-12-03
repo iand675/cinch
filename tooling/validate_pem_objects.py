@@ -6,7 +6,6 @@ import json
 import os
 from pathlib import Path
 import subprocess
-from render_pem_kernels import rendered
 from validate_pem import ARTIFACT,digest,host_stack
 
 
@@ -21,7 +20,7 @@ def main() -> None:
     args=parser.parse_args();os.sched_setaffinity(0,{args.cpu})
     artifacts=args.artifacts.resolve();artifacts.mkdir(parents=True,exist_ok=True)
     maintained=args.module_override or Path(__file__).resolve().parents[1]/'seed/prelude/Text/Pem.cinch'
-    source=artifacts/'Main.cinch';source.write_text(rendered(True,maintained.read_text()));reports=[]
+    source=artifacts/'Main.cinch';source.write_text(subprocess.check_output([str(Path(__file__).resolve().parent/'render-pem-kernels.sh'),'--foreign','--source',str(maintained)],text=True));reports=[]
     for target in ['wasm32-unknown-unknown','aarch64-unknown-linux-gnu']:
         ir=artifacts/(target+'.ll');obj=ir.with_suffix('.o')
         command=[str(args.compiler.resolve()),'emit-ir',str(source),'--target',target,'-o',str(ir)]

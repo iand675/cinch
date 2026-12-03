@@ -1,0 +1,142 @@
+module Main where
+  import Cinch.Driver (read-argv)
+  import Cinch.Target (host-profile, profile-with-jpl)
+  import Cinch.RuntimeAbi
+  import Data.Machine
+  import Data.Nat (nat-to-i64)
+  import Data.Int (int-from-i64)
+  import Data.Bytes (bytes-new, bytes-len)
+
+  foreign import ccall "observe_rc_protocol" observe-rc-protocol :: I64 -> I64 -> U64 -> U64 -> U64 -> U64 -> I64 -> I64 ->{IO r} I64
+
+  action-code :: Option RuntimeRcAction -> I64
+  action-code action = case action of
+    None -> -1
+    Some RuntimeRcIgnore -> 0
+    Some RuntimeRcIncrementLocal -> 1
+    Some RuntimeRcDecrementLocal -> 2
+    Some RuntimeRcReleaseHeap -> 3
+    Some RuntimeRcReleaseFrameOnce -> 4
+    Some RuntimeRcIncrementAtomic -> 5
+    Some RuntimeRcDecrementAtomic -> 6
+    Some RuntimeRcDefinedFault -> 7
+    Some RuntimeRcUnsafePrecondition -> 8
+    Some RuntimeRcReleaseDetachedStorage -> 9
+
+  actions-valid :: RuntimeRcDescriptor -> RuntimeRcDescriptor -> Bool
+  actions-valid duplicate drop =
+    action-code (runtime-rc-direct-action duplicate False 0) == 0 &&
+    action-code (runtime-rc-direct-action duplicate False 1) == 1 &&
+    action-code (runtime-rc-direct-action duplicate False (-1)) == 5 &&
+    action-code (runtime-rc-direct-action drop False 0) == 0 &&
+    action-code (runtime-rc-direct-action drop False 1) == 3 &&
+    action-code (runtime-rc-direct-action drop False 2) == 2 &&
+    action-code (runtime-rc-direct-action drop False (-1)) == 6 &&
+    action-code (runtime-rc-direct-action drop False 17179869183) == 4 &&
+    action-code (runtime-rc-heap-child-action drop 17179869183) == 0 &&
+    action-code (runtime-rc-direct-action drop False 17179869184) == -1 &&
+    action-code (runtime-rc-heap-child-action duplicate 1) == -1 &&
+    runtime-rc-direct-ignores-reclaim-flag drop &&
+    not (runtime-rc-local-increment-runtime-checked duplicate) &&
+    not (runtime-rc-atomic-increment-runtime-checked duplicate) &&
+    runtime-rc-count-field-max drop == 17179869183 && runtime-rc-count-field-min drop == (-17179869184) &&
+    runtime-rc-local-live-count-max drop == 17179869181 && runtime-rc-shared-magnitude-max drop == 17179869184 &&
+    runtime-rc-frame-mark-before-children drop && runtime-rc-children-before-free drop && runtime-rc-reverse-counted-slots drop
+
+  select-rc :: SelectedRuntimeArtifact -> String -> String -> Option RuntimeRcDescriptor
+  select-rc artifact symbol declaration = case selected-runtime-builtin-cabi-leaf artifact host-profile symbol ["i64"] "void" of
+    None -> None
+    Some leaf -> if runtime-builtin-cabi-leaf-llvm-declaration leaf /= declaration then None else runtime-builtin-cabi-leaf-rc leaf
+  extra-entries-valid :: SelectedRuntimeArtifact -> Bool
+  extra-entries-valid artifact = case (select-rc artifact "cinch_drop_slow" "declare void @cinch_drop_slow(i64)", select-rc artifact "cinch_frame_release" "declare void @cinch_frame_release(i64)", select-rc artifact "cinch_dup_mt" "declare void @cinch_dup_mt(i64)", select-rc artifact "cinch_drop_mt" "declare void @cinch_drop_mt(i64)", select-rc artifact "cinch_free" "declare void @cinch_free(i64)") of
+    (Some slow, Some frame, Some duplicate, Some drop, Some free) ->
+      let contracts = case (runtime-rc-entry slow, runtime-rc-entry frame, runtime-rc-entry duplicate, runtime-rc-entry drop, runtime-rc-entry free, runtime-rc-word-contract free) of
+            (RuntimeRcDropSlow, RuntimeRcFrameRelease, RuntimeRcDupMt, RuntimeRcDropMt, RuntimeRcFree, RuntimeRcDetachedUntaggedWord) -> True
+            other -> False in
+      contracts && runtime-rc-pointer-tag-mask free == 0 && runtime-rc-requires-detached-children free &&
+      action-code (runtime-rc-direct-action slow False 1) == 3 &&
+      action-code (runtime-rc-direct-action slow False 2) == 7 &&
+      action-code (runtime-rc-direct-action slow False 17179869183) == 4 &&
+      action-code (runtime-rc-direct-action slow True 17179869183) == 7 &&
+      action-code (runtime-rc-direct-action frame False 2) == 8 &&
+      action-code (runtime-rc-direct-action frame True 2) == 7 &&
+      action-code (runtime-rc-direct-action duplicate False (-1)) == 5 &&
+      action-code (runtime-rc-direct-action duplicate False 1) == 8 &&
+      action-code (runtime-rc-direct-action duplicate True 1) == 7 &&
+      action-code (runtime-rc-direct-action drop False (-1)) == 6 &&
+      action-code (runtime-rc-direct-action free False 1) == 9 &&
+      action-code (runtime-rc-heap-child-action free 1) == -1
+    other -> False
+
+  scans-valid :: RuntimeRcDescriptor -> Bool
+  scans-valid descriptor =
+    let closure = case runtime-rc-scan-plan descriptor 2 768 40 [] 2 of
+          None -> False
+          Some plan -> case runtime-rc-scan-children plan of
+            Some [(a, RuntimeRcTaggedChild), (b, RuntimeRcTaggedChild)] -> a == 32 && b == 24
+            other -> False in
+    let wide = case runtime-rc-scan-plan descriptor 1 255 520 [300, 65, 9223372036854775809, 1] 0 of
+          None -> False
+          Some plan -> case runtime-rc-scan-children plan of
+            Some [(a, RuntimeRcTaggedChild), (b, RuntimeRcTaggedChild), (c, RuntimeRcTaggedChild)] -> a == 512 && b == 504 && c == 0
+            other -> False in
+    let partial = case runtime-rc-scan-plan descriptor 2 255 32 [0, 8, 8] 1 of
+          None -> False
+          Some plan -> case runtime-rc-scan-children plan of
+            Some [(offset, RuntimeRcTaggedChild)] -> offset == 24
+            other -> False in
+    let leaf = case runtime-rc-scan-plan descriptor 8 2 16 [] 0 of
+          None -> False
+          Some plan -> case (runtime-rc-scan-children plan, runtime-rc-scan-release-storage plan) of
+            (Some [], RuntimeRcReleaseBytesStorage) -> True
+            other -> False in
+    let malformed = case (runtime-rc-scan-plan descriptor 2 256 32 [] 2, runtime-rc-scan-plan descriptor 1 255 32 [300, 4] 0, runtime-rc-scan-plan descriptor 1 256 0 [] 0, runtime-rc-scan-plan descriptor 18 2 16 [] 0, runtime-rc-scan-plan descriptor 14 2 16 [] 0, runtime-rc-scan-plan descriptor 8 1 16 [] 0) of
+          (None, None, None, None, None, None) -> True
+          other -> False in
+    closure && wide && partial && leaf && malformed
+
+  layouts-valid :: RuntimeAllocatorDescriptor -> RuntimeAllocatorDescriptor -> Bool
+  layouts-valid inline escaped =
+    let negative = case runtime-allocator-request-layout inline (-1) of RuntimeAllocationInvalidSize -> True; other -> False in
+    let impossible = case runtime-allocator-request-layout inline 9223372036854775807 of RuntimeAllocationImpossibleLayout -> True; other -> False in
+    let boundary = case runtime-allocator-request-layout inline 9223372036854775792 of RuntimeAllocationRepresentable payload total -> payload == 9223372036854775792 && total == 9223372036854775800; other -> False in
+    let escape-boundary = case runtime-allocator-request-layout escaped 9223372036854775792 of RuntimeAllocationImpossibleLayout -> True; other -> False in
+    let possible-oom = case runtime-allocator-request-layout inline 1073741824 of RuntimeAllocationRepresentable payload total -> payload == 1073741824 && total == 1073741832; other -> False in
+    negative && impossible && boundary && escape-boundary && possible-oom
+
+  make-captured :: Bytes -> (I64 -> I64)
+  make-captured capture = \value -> if value == 0 then let length = bytes-len capture in if length <= 9223372036854775807 then nat-to-i64 length else -1 else value
+  apply-captured :: (I64 -> I64) -> I64 -> I64
+  apply-captured function value = function value
+
+  run-protocol :: forall r. using (io :: Io r) => RuntimeRcDescriptor -> RuntimeRcDescriptor -> RuntimeAllocatorDescriptor -> RuntimeAllocatorDescriptor ->{IO r} Int
+  run-protocol duplicate drop inline escaped =
+    if not (actions-valid duplicate drop) then 80 else if not (scans-valid drop) then 81 else if not (layouts-valid inline escaped) then 82 else
+    let bits = runtime-rc-count-bits drop in
+    let shift = runtime-rc-count-shift drop in
+    let mask = runtime-rc-count-mask drop in
+    let frame = runtime-rc-frame drop in
+    let released = runtime-rc-frame-released drop in
+    let fresh-header = runtime-header-format runtime-header-fresh-rc 1 256 in
+    let frame-header = runtime-header-format frame 1 256 in
+    let released-header = runtime-header-format released 1 256 in
+    if bits > 9223372036854775807 || shift > 9223372036854775807 || mask > 9223372036854775807 || frame > 9223372036854775807 || released > 9223372036854775807 || fresh-header > 9223372036854775807 || frame-header > 9223372036854775807 || released-header > 9223372036854775807 then 83 else
+    let observed = observe-rc-protocol (nat-to-i64 bits) (nat-to-i64 shift) (wrapping-i64-to-u64 (nat-to-i64 mask)) (wrapping-i64-to-u64 (nat-to-i64 fresh-header)) (wrapping-i64-to-u64 (nat-to-i64 frame-header)) (wrapping-i64-to-u64 (nat-to-i64 released-header)) (nat-to-i64 frame) (nat-to-i64 released) in
+    let function = make-captured (bytes-new 3) in
+    if apply-captured function 0 /= 3 then 84 else int-from-i64 observed
+
+  consume :: forall r. using (io :: Io r) => String ->{IO r} Int
+  consume archive = case read-selected-runtime-artifact host-profile archive of
+    None -> 90
+    Some artifact -> if not (extra-entries-valid artifact) then 96 else case (selected-runtime-builtin-cabi-leaf artifact host-profile "cinch_dup" ["i64"] "i64", selected-runtime-builtin-cabi-leaf artifact host-profile "cinch_dup_unknown" ["i64"] "void", selected-runtime-builtin-cabi-leaf artifact (profile-with-jpl True host-profile) "cinch_drop" ["i64"] "void") of
+      (None, None, None) -> case (selected-runtime-builtin-cabi-leaf artifact host-profile "cinch_dup" ["i64"] "void", selected-runtime-builtin-cabi-leaf artifact host-profile "cinch_drop" ["i64"] "void", selected-runtime-builtin-cabi-leaf artifact host-profile "cinch_alloc_ctor" ["i64", "i64"] "ptr", selected-runtime-builtin-cabi-leaf artifact host-profile "cinch_alloc_ctor_desc" ["i64", "ptr"] "ptr") of
+        (Some duplicate, Some drop, Some inline, Some escaped) -> if runtime-builtin-cabi-leaf-llvm-declaration duplicate /= "declare void @cinch_dup(i64)" || runtime-builtin-cabi-leaf-llvm-declaration drop /= "declare void @cinch_drop(i64)" then 95 else case (runtime-builtin-cabi-leaf-rc duplicate, runtime-builtin-cabi-leaf-rc drop, runtime-builtin-cabi-leaf-allocator inline, runtime-builtin-cabi-leaf-allocator escaped, runtime-builtin-cabi-leaf-allocator duplicate, runtime-builtin-cabi-leaf-rc inline) of
+          (Some d, Some r, Some a, Some e, None, None) -> run-protocol d r a e
+          other -> 91
+        other -> 92
+      other -> 93
+
+  main :: Unit ->{IO r} Int
+  main unit = with (io = newIO ()) in case read-argv () of
+    Ok [archive] -> consume archive
+    other -> 94

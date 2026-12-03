@@ -145,19 +145,48 @@ pub fn insert_closed(program: Program, profile: &crate::core::TargetProfile) -> 
 /// closed program is the boundary that defines everything and imports
 /// nothing.
 fn insert_with(
-    mut program: Program,
+    program: Program,
     profile: &crate::core::TargetProfile,
     boundary: Option<&Boundary<'_>>,
 ) -> crate::Result<Program> {
+    insert_with_projection_impl(program, profile, boundary, None)
+}
+
+/// Count the real program while retaining its opt-in production source edges.
+pub fn insert_with_projection(program: Program, profile: &crate::core::TargetProfile,
+    projection: &mut crate::production_provenance::ProductionSourceProjection) -> crate::Result<Program> {
+    insert_with_projection_impl(program, profile, None, Some(projection))
+}
+
+pub fn insert_open_with_projection(program: Program, profile: &crate::core::TargetProfile,
+    boundary: &Boundary<'_>, projection: &mut crate::production_provenance::ProductionSourceProjection) -> crate::Result<Program> {
+    insert_with_projection_impl(program, profile, Some(boundary), Some(projection))
+}
+
+pub fn insert_closed_with_projection(program: Program, profile: &crate::core::TargetProfile,
+    projection: &mut crate::production_provenance::ProductionSourceProjection) -> crate::Result<Program> {
+    let none = std::collections::BTreeMap::new();
+    insert_with_projection_impl(program, profile,
+        Some(&Boundary { modules: &[], imported: &none, closed: true }), Some(projection))
+}
+
+fn insert_with_projection_impl(
+    mut program: Program,
+    profile: &crate::core::TargetProfile,
+    boundary: Option<&Boundary<'_>>,
+    mut projection: Option<&mut crate::production_provenance::ProductionSourceProjection>,
+) -> crate::Result<Program> {
     crate::applications::insert_boundaries(&mut program);
-    crate::core::share_repeated_subterms(&mut program);
+    crate::core::share_repeated_subterms_with_projection(&mut program, projection.as_deref_mut());
     // The wide edges first, reclaiming or not: a wide value in a word
     // position is a box, and its unbox binds an owned `Obj` word that the
     // counts below then account for (design/wide-scalars.md section 3).
     crate::wide::insert_edges(&mut program);
     if !profile.reclaim {
+        if let Some(projection) = projection.as_deref_mut() { projection.retain_program(&program); }
         return Ok(program);
     }
+    close_join_captures(&mut program, projection.as_deref_mut());
     name_call_arguments(&mut program);
     let ctors = Ctors::of(&program);
     let shipped: HashSet<&str> = boundary.into_iter().flat_map(|b| b.modules).map(String::as_str).collect();
@@ -232,6 +261,7 @@ fn insert_with(
     }
     let closed = boundary.is_some_and(|b| b.closed);
     prove_uniqueness(&mut program, closed);
+    if let Some(projection) = projection.as_deref_mut() { projection.retain_program(&program); }
     Ok(program)
 }
 
@@ -1417,6 +1447,146 @@ fn reuse_allocation(
         already_set: already_set(args, fields),
         args: args.clone(),
     })
+}
+
+/// A jump ends its incoming path, so every counted value used by its target
+/// must travel as an owned argument, not as an implicit lexical capture.
+/// Close source-produced joins before borrow inference and counting, just as
+/// the simplifier closes the joins it introduces itself.
+fn close_join_captures(program: &mut Program, mut projection: Option<&mut crate::production_provenance::ProductionSourceProjection>) {
+    fn free(e: &Core, classes: &HashMap<usize, Class>) -> Set {
+        let mut out = Set::new();
+        let mention = |out: &mut Set, local: LocalId| {
+            if classes.get(&local.0).copied().is_some_and(counted) {
+                out.insert(local.0);
+            }
+        };
+        match e {
+            Core::Var(local) => mention(&mut out, *local),
+            Core::Let(local, _, value, body) => {
+                out = free(body, classes);
+                out.remove(&local.0);
+                out.extend(free(value, classes));
+            }
+            Core::Case { scrut, alts } => {
+                out = free(scrut, classes);
+                for alt in alts {
+                    let mut arm = free(&alt.body, classes);
+                    for local in pat_binders(&alt.pat) {
+                        arm.remove(&local);
+                    }
+                    out.extend(arm);
+                }
+            }
+            Core::Join { params, body, rest, .. } => {
+                out = free(body, classes);
+                for (local, _) in params {
+                    out.remove(&local.0);
+                }
+                out.extend(free(rest, classes));
+            }
+            Core::BoxInit(local, value, _) | Core::LazyInit(local, value)
+            | Core::RefSet(local, value, _) => {
+                out = free(value, classes);
+                mention(&mut out, *local);
+            }
+            Core::App(head, args) => {
+                out = free(head, classes);
+                for arg in args {
+                    out.extend(free(arg, classes));
+                }
+            }
+            Core::Quote { holes, .. } => {
+                for hole in holes {
+                    out.extend(free(hole, classes));
+                }
+            }
+            other => for child in crate::core::child_slots_imm(other) {
+                out.extend(free(child, classes));
+            },
+        }
+        out
+    }
+
+    fn rename(e: &mut Core, captures: &HashMap<usize, LocalId>) {
+        match e {
+            Core::Var(local) | Core::BoxInit(local, ..)
+            | Core::LazyInit(local, _) | Core::RefSet(local, ..) => {
+                if let Some(new) = captures.get(&local.0) {
+                    *local = *new;
+                }
+            }
+            Core::Quote { holes, .. } => {
+                for hole in holes { rename(hole, captures); }
+                return;
+            }
+            _ => {}
+        }
+        if let Core::App(head, _) = e { rename(head, captures); }
+        for child in crate::core::child_slots(e) { rename(child, captures); }
+    }
+
+    fn pass_captures(e: &mut Core, target: crate::core::JoinId, captures: &Set) {
+        match e {
+            Core::Jump { id, args } if *id == target => {
+                args.extend(captures.iter().map(|local| Core::Var(LocalId(*local))));
+                return;
+            }
+            Core::Join { id, body, .. } if *id == target => {
+                // A same-named nested target shadows this one in its rest,
+                // but not in its own body.
+                pass_captures(body, target, captures);
+                return;
+            }
+            Core::Quote { holes, .. } => {
+                for hole in holes { pass_captures(hole, target, captures); }
+                return;
+            }
+            _ => {}
+        }
+        if let Core::App(head, _) = e { pass_captures(head, target, captures); }
+        for child in crate::core::child_slots(e) { pass_captures(child, target, captures); }
+    }
+
+    fn close(e: &mut Core, classes: &mut HashMap<usize, Class>, next: &mut usize, unit: &crate::core::GlobalId, mut projection: Option<&mut crate::production_provenance::ProductionSourceProjection>) {
+        if let Core::Join { id, params, body, rest } = e {
+            let mut captures = free(body, classes);
+            for (local, _) in params.iter() { captures.remove(&local.0); }
+            if !captures.is_empty() {
+                let mut renamed = HashMap::with_capacity(captures.len());
+                params.reserve(captures.len());
+                for local in &captures {
+                    let class = classes[local];
+                    let parameter = LocalId(*next);
+                    *next += 1;
+                    classes.insert(parameter.0, class);
+                    params.push((parameter, class));
+                    if let Some(projection) = projection.as_deref_mut() {
+                        projection.copy_local(unit, LocalId(*local), unit, parameter);
+                    }
+                    renamed.insert(*local, parameter);
+                }
+                rename(body, &renamed);
+                pass_captures(rest, *id, &captures);
+            }
+            // Closing an outer target adds uses to nested incoming paths.
+            // Close those only afterwards, including jumps from inner bodies.
+            close(body, classes, next, unit, projection.as_deref_mut());
+            close(rest, classes, next, unit, projection.as_deref_mut());
+            return;
+        }
+        if let Core::App(head, _) = e { close(head, classes, next, unit, projection.as_deref_mut()); }
+        for child in crate::core::child_slots(e) { close(child, classes, next, unit, projection.as_deref_mut()); }
+    }
+
+    for function in &mut program.fns {
+        if function.prim.is_some() || function.ctor.is_some() || function.meta.prim_body {
+            continue;
+        }
+        let mut classes = UnitFacts::of(&param_classes(function), &function.body).classes;
+        let mut next = max_local_in(&function.body).max(function.arity()) + 1;
+        close(&mut function.body, &mut classes, &mut next, &function.id, projection.as_deref_mut());
+    }
 }
 
 fn transform(f: &FnDef, modes: &Modes, borrowed: &Set, ctors: &Ctors, results: &HashMap<String, Class>) -> Core {

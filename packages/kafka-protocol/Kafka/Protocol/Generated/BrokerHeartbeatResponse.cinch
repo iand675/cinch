@@ -1,0 +1,92 @@
+-- | Auto-generated Kafka wire protocol module: BrokerHeartbeatResponse.
+-- API key: 63 | Valid versions: 0-1 | Flexible versions: 0+
+module Kafka.Protocol.Generated.BrokerHeartbeatResponse where
+
+  import Data.Bool
+  import Data.Bytes
+  import Data.BytesBuilder
+  import Data.Core
+  import Data.List
+  import Data.Machine
+  import Data.Option
+  import Data.Result
+  import Data.String
+  import Data.Uuid
+  import Kafka.Protocol.Primitives
+  import Kafka.Protocol.Wire
+  import Kafka.Protocol.Wire.Primitives
+  import Kafka.Protocol.Message
+
+  export BrokerHeartbeatResponse, default-broker-heartbeat-response, put-broker-heartbeat-response, get-broker-heartbeat-response, encode-broker-heartbeat-response, decode-broker-heartbeat-response
+  export broker-heartbeat-response-meta, broker-heartbeat-response-min-version, broker-heartbeat-response-max-version
+
+  record BrokerHeartbeatResponse where
+    throttle-time-ms :: I32
+    error-code :: I16
+    is-caught-up :: Bool
+    is-fenced :: Bool
+    should-shut-down :: Bool
+
+  default-broker-heartbeat-response :: BrokerHeartbeatResponse
+  default-broker-heartbeat-response = BrokerHeartbeatResponse { throttle-time-ms = 0, error-code = 0, is-caught-up = False, is-fenced = True, should-shut-down = False }
+
+  put-broker-heartbeat-response :: I16 -> BytesBuilder %1 -> BrokerHeartbeatResponse -> BytesBuilder
+  put-broker-heartbeat-response ver bb0 msg =
+    let bb1 = put-i32-be bb0 msg.throttle-time-ms in
+    let bb2 = put-i16-be bb1 msg.error-code in
+    let bb3 = put-bool bb2 msg.is-caught-up in
+    let bb4 = put-bool bb3 msg.is-fenced in
+    let bb5 = put-bool bb4 msg.should-shut-down in
+    if ge-i16 ver 0 then put-empty-tagged-fields bb5 else bb5
+
+  get-broker-heartbeat-response :: I16 -> Bytes -> I64 -> I64 -> Result WireError (BrokerHeartbeatResponse, I64)
+  get-broker-heartbeat-response ver buf p0 end =
+    case get-i32-be buf p0 end of
+      Err e -> Err e
+      Ok (v0, p1) ->
+        case get-i16-be buf p1 end of
+          Err e -> Err e
+          Ok (v1, p2) ->
+            case get-bool buf p2 end of
+              Err e -> Err e
+              Ok (v2, p3) ->
+                case get-bool buf p3 end of
+                  Err e -> Err e
+                  Ok (v3, p4) ->
+                    case get-bool buf p4 end of
+                      Err e -> Err e
+                      Ok (v4, p5) ->
+                        case (if ge-i16 ver 0 then skip-tagged-fields buf p5 end else Ok p5) of
+                          Err e -> Err e
+                          Ok p-tags ->
+                            Ok (BrokerHeartbeatResponse { throttle-time-ms = v0, error-code = v1, is-caught-up = v2, is-fenced = v3, should-shut-down = v4 }, p-tags)
+
+  broker-heartbeat-response-min-version :: I16
+  broker-heartbeat-response-min-version = 0
+
+  broker-heartbeat-response-max-version :: I16
+  broker-heartbeat-response-max-version = 1
+
+  broker-heartbeat-response-meta :: MessageMeta
+  broker-heartbeat-response-meta = MessageMeta { api-key = 63, min-version = 0, max-version = 1, flexible-version = Some 0 }
+
+  encode-broker-heartbeat-response :: I16 -> BrokerHeartbeatResponse -> Result WireError Bytes
+  encode-broker-heartbeat-response ver msg =
+    if ge-i16 ver 0 && le-i16 ver 1 then
+      Ok (run-wire-put-with (put-broker-heartbeat-response ver) msg)
+    else
+      Err (WireUnsupportedVersion "BrokerHeartbeatResponse" ver)
+
+  decode-broker-heartbeat-response :: I16 -> Bytes -> Result WireError BrokerHeartbeatResponse
+  decode-broker-heartbeat-response ver buf =
+    if ge-i16 ver 0 && le-i16 ver 1 then
+      run-wire-get (get-broker-heartbeat-response ver) buf
+    else
+      Err (WireUnsupportedVersion "BrokerHeartbeatResponse" ver)
+
+  implicit instance KafkaMessage_BrokerHeartbeatResponse :: KafkaMessage BrokerHeartbeatResponse where
+    message-meta _ = broker-heartbeat-response-meta
+
+  implicit instance WireCodec_BrokerHeartbeatResponse :: WireCodec BrokerHeartbeatResponse where
+    wire-encode ver msg = encode-broker-heartbeat-response ver msg
+    wire-decode ver buf = decode-broker-heartbeat-response ver buf

@@ -1,0 +1,69 @@
+-- | Auto-generated Kafka wire protocol module: EndTxnMarker.
+-- Valid versions: 0 | Flexible versions: none
+module Kafka.Protocol.Generated.EndTxnMarker where
+
+  import Data.Bool
+  import Data.Bytes
+  import Data.BytesBuilder
+  import Data.Core
+  import Data.List
+  import Data.Machine
+  import Data.Option
+  import Data.Result
+  import Data.String
+  import Data.Uuid
+  import Kafka.Protocol.Primitives
+  import Kafka.Protocol.Wire
+  import Kafka.Protocol.Wire.Primitives
+  import Kafka.Protocol.Message
+
+  export EndTxnMarker, default-end-txn-marker, put-end-txn-marker, get-end-txn-marker, encode-end-txn-marker, decode-end-txn-marker
+  export end-txn-marker-meta, end-txn-marker-min-version, end-txn-marker-max-version
+
+  record EndTxnMarker where
+    coordinator-epoch :: I32
+
+  default-end-txn-marker :: EndTxnMarker
+  default-end-txn-marker = EndTxnMarker { coordinator-epoch = 0 }
+
+  put-end-txn-marker :: I16 -> BytesBuilder %1 -> EndTxnMarker -> BytesBuilder
+  put-end-txn-marker ver bb0 msg =
+    let bb1 = put-i32-be bb0 msg.coordinator-epoch in
+    bb1
+
+  get-end-txn-marker :: I16 -> Bytes -> I64 -> I64 -> Result WireError (EndTxnMarker, I64)
+  get-end-txn-marker ver buf p0 end =
+    case get-i32-be buf p0 end of
+      Err e -> Err e
+      Ok (v0, p1) ->
+        Ok (EndTxnMarker { coordinator-epoch = v0 }, p1)
+
+  end-txn-marker-min-version :: I16
+  end-txn-marker-min-version = 0
+
+  end-txn-marker-max-version :: I16
+  end-txn-marker-max-version = 0
+
+  end-txn-marker-meta :: MessageMeta
+  end-txn-marker-meta = MessageMeta { api-key = -1, min-version = 0, max-version = 0, flexible-version = None }
+
+  encode-end-txn-marker :: I16 -> EndTxnMarker -> Result WireError Bytes
+  encode-end-txn-marker ver msg =
+    if ge-i16 ver 0 && le-i16 ver 0 then
+      Ok (run-wire-put-with (put-end-txn-marker ver) msg)
+    else
+      Err (WireUnsupportedVersion "EndTxnMarker" ver)
+
+  decode-end-txn-marker :: I16 -> Bytes -> Result WireError EndTxnMarker
+  decode-end-txn-marker ver buf =
+    if ge-i16 ver 0 && le-i16 ver 0 then
+      run-wire-get (get-end-txn-marker ver) buf
+    else
+      Err (WireUnsupportedVersion "EndTxnMarker" ver)
+
+  implicit instance KafkaMessage_EndTxnMarker :: KafkaMessage EndTxnMarker where
+    message-meta _ = end-txn-marker-meta
+
+  implicit instance WireCodec_EndTxnMarker :: WireCodec EndTxnMarker where
+    wire-encode ver msg = encode-end-txn-marker ver msg
+    wire-decode ver buf = decode-end-txn-marker ver buf

@@ -511,11 +511,16 @@ module Main where
     assert_eq!(code, 200, "http_listener_proxy failed with code {code}");
 }
 
-/// Real TLS 1.3 HTTPS server (`http-serve-tls-listener-n`), `Effect.Http` (`http-get-tls`),
-/// `HttpClient` (`http-client-with-tls`, `http-client-get-tls`, `http-client-post-tls`, cookies &
-/// 302 redirect), and `ReverseProxy` over `https://` (`reverse-proxy-with-tls` + `reverse-proxy-forward-tls`).
+/// Live HTTPS server, Effect.Http, cookie/redirect client, and ReverseProxy.
+/// Run TLS 1.3 and a TLS 1.2-only server against the default dual-version client.
 #[test]
 fn https_tls13_server_client_and_reverse_proxy_live_loopback() {
+    for version in ["Tls13", "Tls12"] {
+        https_server_client_and_reverse_proxy(version);
+    }
+}
+
+fn https_server_client_and_reverse_proxy(version: &str) {
     let (ec_root, ec_chain, ec_key) = ecdsa_fixture_pems();
 
     let main = format!(
@@ -571,13 +576,13 @@ module Main where
   client-tls-cfg u =
     tls-config-with-now valid-now
       (tls-config-with-roots (pool-from-pem ec-root)
-        (tls-config-with-server-name "ecdsa.test" tls-config-default))
+        (tls-config-with-server-name "ecdsa.test" tls-config-client-default))
 
   -- | Build server TlsConfig from the ECDSA certificate chain and private key.
   server-tls-cfg :: Unit -> Option TlsConfig
   server-tls-cfg u = case tls-load-x509-key-pair ec-chain ec-key of
     Err _ -> None
-    Ok cert -> Some (tls-config-with-certificate cert tls-config-default)
+    Ok cert -> Some (tls-config-with-versions [{version}] (tls-config-with-certificate cert tls-config-server-default))
 
   -- | Parse the port number from "<host>:<port>".
   parse-addr-port :: String -> Nat
@@ -651,7 +656,7 @@ module Main where
                     Ok (r3, _) ->
                       if not (resp-status r3 == 200 && text (resp-body r3) == "post:tls-post-body") then Err 39
                       else
-                        let skip-tls = tls-config-with-insecure-skip-verify True tls-config-default in
+                        let skip-tls = tls-config-with-insecure-skip-verify True tls-config-client-default in
                         let rp = reverse-proxy-with-tls (reverse-proxy-single-host "https" "127.0.0.1" port "/api") skip-tls in
                         let r4 = reverse-proxy-forward-tls rp (http-new-request method-post "/proxy-check" (string-to-bytes "secret")) in
                         if resp-status r4 == 200 && text (resp-body r4) == "https-proxied:secret" then Ok 1
@@ -675,8 +680,8 @@ module Main where
         ec_key = lit(&ec_key),
     );
 
-    let code = run_cinch("https_tls13_e2e", &main);
-    assert_eq!(code, 200, "https_tls13_e2e failed with code {code}");
+    let code = run_cinch(&format!("https_{version}_e2e"), &main);
+    assert_eq!(code, 200, "https_{version}_e2e failed with code {code}");
 }
 
 /// Real TLS 1.3 SMTP verification:

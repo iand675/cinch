@@ -1,0 +1,145 @@
+-- | Auto-generated Kafka wire protocol module: ProduceRequest.
+-- API key: 0 | Valid versions: 3-14 | Flexible versions: 9+
+module Kafka.Protocol.Generated.ProduceRequest where
+
+  import Data.Bool
+  import Data.Bytes
+  import Data.BytesBuilder
+  import Data.Core
+  import Data.List
+  import Data.Machine
+  import Data.Option
+  import Data.Result
+  import Data.String
+  import Data.Uuid
+  import Kafka.Protocol.Primitives
+  import Kafka.Protocol.Wire
+  import Kafka.Protocol.Wire.Primitives
+  import Kafka.Protocol.Message
+
+  export PartitionProduceData, default-partition-produce-data, put-partition-produce-data, get-partition-produce-data, TopicProduceData, default-topic-produce-data
+  export put-topic-produce-data, get-topic-produce-data, ProduceRequest, default-produce-request, put-produce-request, get-produce-request
+  export encode-produce-request, decode-produce-request, produce-request-meta, produce-request-min-version, produce-request-max-version
+
+  record PartitionProduceData where
+    index :: I32
+    records :: KafkaBytes
+
+  default-partition-produce-data :: PartitionProduceData
+  default-partition-produce-data = PartitionProduceData { index = 0, records = null-kafka-bytes }
+
+  put-partition-produce-data :: I16 -> BytesBuilder %1 -> PartitionProduceData -> BytesBuilder
+  put-partition-produce-data ver bb0 msg =
+    let bb1 = put-i32-be bb0 msg.index in
+    let bb2 = (put-versioned-bytes ver 9) bb1 msg.records in
+    if ge-i16 ver 9 then put-empty-tagged-fields bb2 else bb2
+
+  get-partition-produce-data :: I16 -> Bytes -> I64 -> I64 -> Result WireError (PartitionProduceData, I64)
+  get-partition-produce-data ver buf p0 end =
+    case get-i32-be buf p0 end of
+      Err e -> Err e
+      Ok (v0, p1) ->
+        case get-versioned-bytes ver 9 buf p1 end of
+          Err e -> Err e
+          Ok (v1, p2) ->
+            case (if ge-i16 ver 9 then skip-tagged-fields buf p2 end else Ok p2) of
+              Err e -> Err e
+              Ok p-tags ->
+                Ok (PartitionProduceData { index = v0, records = v1 }, p-tags)
+
+  record TopicProduceData where
+    name :: KafkaString
+    topic-id :: KafkaUuid
+    partition-data :: KafkaArray PartitionProduceData
+
+  default-topic-produce-data :: TopicProduceData
+  default-topic-produce-data = TopicProduceData { name = mk-kafka-string "", topic-id = null-uuid, partition-data = empty-kafka-array }
+
+  put-topic-produce-data :: I16 -> BytesBuilder %1 -> TopicProduceData -> BytesBuilder
+  put-topic-produce-data ver bb0 msg =
+    let bb1 = if le-i16 ver 12 then (put-versioned-string ver 9) bb0 msg.name else bb0 in
+    let bb2 = if ge-i16 ver 13 then put-kafka-uuid bb1 msg.topic-id else bb1 in
+    let bb3 = (put-versioned-array ver 9 (put-partition-produce-data ver)) bb2 msg.partition-data in
+    if ge-i16 ver 9 then put-empty-tagged-fields bb3 else bb3
+
+  get-topic-produce-data :: I16 -> Bytes -> I64 -> I64 -> Result WireError (TopicProduceData, I64)
+  get-topic-produce-data ver buf p0 end =
+    case (if le-i16 ver 12 then get-versioned-string ver 9 buf p0 end else Ok (mk-kafka-string "", p0)) of
+      Err e -> Err e
+      Ok (v0, p1) ->
+        case (if ge-i16 ver 13 then get-kafka-uuid buf p1 end else Ok (null-uuid, p1)) of
+          Err e -> Err e
+          Ok (v1, p2) ->
+            case get-versioned-array ver 9 (get-partition-produce-data ver) buf p2 end of
+              Err e -> Err e
+              Ok (v2, p3) ->
+                case (if ge-i16 ver 9 then skip-tagged-fields buf p3 end else Ok p3) of
+                  Err e -> Err e
+                  Ok p-tags ->
+                    Ok (TopicProduceData { name = v0, topic-id = v1, partition-data = v2 }, p-tags)
+
+  record ProduceRequest where
+    transactional-id :: KafkaString
+    acks :: I16
+    timeout-ms :: I32
+    topic-data :: KafkaArray TopicProduceData
+
+  default-produce-request :: ProduceRequest
+  default-produce-request = ProduceRequest { transactional-id = null-kafka-string, acks = 0, timeout-ms = 0, topic-data = empty-kafka-array }
+
+  put-produce-request :: I16 -> BytesBuilder %1 -> ProduceRequest -> BytesBuilder
+  put-produce-request ver bb0 msg =
+    let bb1 = if ge-i16 ver 3 then (put-versioned-string ver 9) bb0 msg.transactional-id else bb0 in
+    let bb2 = put-i16-be bb1 msg.acks in
+    let bb3 = put-i32-be bb2 msg.timeout-ms in
+    let bb4 = (put-versioned-array ver 9 (put-topic-produce-data ver)) bb3 msg.topic-data in
+    if ge-i16 ver 9 then put-empty-tagged-fields bb4 else bb4
+
+  get-produce-request :: I16 -> Bytes -> I64 -> I64 -> Result WireError (ProduceRequest, I64)
+  get-produce-request ver buf p0 end =
+    case (if ge-i16 ver 3 then get-versioned-string ver 9 buf p0 end else Ok (null-kafka-string, p0)) of
+      Err e -> Err e
+      Ok (v0, p1) ->
+        case get-i16-be buf p1 end of
+          Err e -> Err e
+          Ok (v1, p2) ->
+            case get-i32-be buf p2 end of
+              Err e -> Err e
+              Ok (v2, p3) ->
+                case get-versioned-array ver 9 (get-topic-produce-data ver) buf p3 end of
+                  Err e -> Err e
+                  Ok (v3, p4) ->
+                    case (if ge-i16 ver 9 then skip-tagged-fields buf p4 end else Ok p4) of
+                      Err e -> Err e
+                      Ok p-tags ->
+                        Ok (ProduceRequest { transactional-id = v0, acks = v1, timeout-ms = v2, topic-data = v3 }, p-tags)
+
+  produce-request-min-version :: I16
+  produce-request-min-version = 3
+
+  produce-request-max-version :: I16
+  produce-request-max-version = 14
+
+  produce-request-meta :: MessageMeta
+  produce-request-meta = MessageMeta { api-key = 0, min-version = 3, max-version = 14, flexible-version = Some 9 }
+
+  encode-produce-request :: I16 -> ProduceRequest -> Result WireError Bytes
+  encode-produce-request ver msg =
+    if ge-i16 ver 3 && le-i16 ver 14 then
+      Ok (run-wire-put-with (put-produce-request ver) msg)
+    else
+      Err (WireUnsupportedVersion "ProduceRequest" ver)
+
+  decode-produce-request :: I16 -> Bytes -> Result WireError ProduceRequest
+  decode-produce-request ver buf =
+    if ge-i16 ver 3 && le-i16 ver 14 then
+      run-wire-get (get-produce-request ver) buf
+    else
+      Err (WireUnsupportedVersion "ProduceRequest" ver)
+
+  implicit instance KafkaMessage_ProduceRequest :: KafkaMessage ProduceRequest where
+    message-meta _ = produce-request-meta
+
+  implicit instance WireCodec_ProduceRequest :: WireCodec ProduceRequest where
+    wire-encode ver msg = encode-produce-request ver msg
+    wire-decode ver buf = decode-produce-request ver buf

@@ -26,7 +26,7 @@ module Cinch.Ownership where
   export term-uses-id, terms-use-id, term-use-count, pattern-binds-id
   export reuse-scrutinee-params, arm-has-reuse-alloc
   export ImportedBorrows, empty-imported-borrows, lookup-imported-call-mask
-  export compute-consumed-params, same-bool-maps, frame-let-mode
+  export compute-frame-borrows, compute-consumed-params, same-bool-maps, frame-let-mode
   export compute-arena-phases, same-arena-phases
   export program-uses-concurrency, is-immortal-enum-data, is-non-arena-leaf-type
   export compute-returns-unique, term-is-unique-alloc
@@ -467,42 +467,212 @@ module Cinch.Ownership where
     || same-str name "cinch.runtime.arrayLen"
     || same-str name "cinch.runtime.arrayGet"
 
+  filter-pid :: Nat -> List (Nat, Nat) -> List (Nat, Nat)
+  filter-pid needle pids = case pids of
+    [] -> []
+    (id, idx) : rest -> if id == needle then filter-pid needle rest else (id, idx) : filter-pid needle rest
+
+  filter-pattern-pids :: CorePattern -> List (Nat, Nat) -> List (Nat, Nat)
+  filter-pattern-pids pat pids = case pids of
+    [] -> []
+    (id, idx) : rest -> if pattern-binds-id id pat then filter-pattern-pids pat rest else (id, idx) : filter-pattern-pids pat rest
+
+  filter-rec-pids :: CoreTerm -> List (Nat, Nat) -> List (Nat, Nat)
+  filter-rec-pids members pids = case members of
+    CRecursiveBinding id name value rest -> filter-rec-pids rest (filter-pid id pids)
+    other -> pids
+
+  -- Frame-safe borrow refinement (`compute-frame-borrows`):
+  -- Matches `seed/src/stack.rs::with_frame_safety`. A borrowed parameter `idx`
+  -- of a local unit can safely receive a `RC_FRAME` pointer ONLY when:
+  --   * the callee itself uses its ordinary `#b` ABI (single proof stage,
+  --     non-polymorphic, no captured/given values, no `ev`, no `#cpr`/`#csr`/`#ww`,
+  --     word arguments/result, zero `val-*` ops — filtered via `owned-only`),
+  --   * the parameter only flows into `CCase` projection (without `CPVar`/`CPAs`
+  --     aliasing), `is-readonly-builtin-name`, or non-case-scrutinee calls to
+  --     other proven frame-safe borrowed parameters (`fborrows`).
+  -- Any direct reference in a return, store, capture, `let x = p`,
+  -- `CCase` scrutinee call (`#csr`/`#cpr` folding), qualified/method call, or
+  -- opaque external/imported call marks that parameter unsafe for frames.
+  frame-borrow-term :: List (Nat, Nat) -> HashMap String (List Bool) -> Bool -> CoreTerm -> List Nat -> List Nat
+  frame-borrow-term pids fborrows in-case-scrut term unsafe = case term of
+    CLocal sp ty id name actuals -> (case lookup-pair id pids of
+      Some idx -> add-id idx unsafe
+      None -> unsafe)
+    CForget sp ty inner -> frame-borrow-term pids fborrows in-case-scrut inner unsafe
+    CCast sp ty inner -> frame-borrow-term pids fborrows in-case-scrut inner unsafe
+    CRequire sp ty body -> frame-borrow-term pids fborrows in-case-scrut body unsafe
+    CProved sp ty ev body -> frame-borrow-term pids fborrows in-case-scrut body unsafe
+    CRefine sp ty ev body -> frame-borrow-term pids fborrows in-case-scrut body unsafe
+    CRefineProof sp ty w body -> frame-borrow-term pids fborrows in-case-scrut body unsafe
+    CDischarge sp ty ev _ body -> frame-borrow-term pids fborrows in-case-scrut body unsafe
+    CGuard sp ty cond body ->
+      let u1 = frame-borrow-term pids fborrows False cond unsafe in
+      frame-borrow-term pids fborrows False body u1
+    CIf sp ty cond yes no ->
+      let u1 = frame-borrow-term pids fborrows False cond unsafe in
+      let u2 = frame-borrow-term pids fborrows False yes u1 in
+      frame-borrow-term pids fborrows False no u2
+    CLet sp ty lid lname sc rhs body ->
+      -- Never alias `let lid = rhs` for frame safety: `emit-let` emits
+      -- `rc.dup(rhs)` + `rc.drop(rhs)` unless moved, and `rhs` must stand on its own.
+      let u1 = frame-borrow-term pids fborrows False rhs unsafe in
+      frame-borrow-term (filter-pid lid pids) fborrows False body u1
+    CCase sp ty scrut alts ->
+      case unwrap-var-id scrut of
+        Some sid ->
+          let u0 = (case lookup-pair sid pids of
+                Some idx | not (alts-no-alias-pattern alts) -> add-id idx unsafe
+                other -> unsafe) in
+          frame-borrow-alts pids fborrows alts u0
+        None ->
+          let u1 = frame-borrow-term pids fborrows True scrut unsafe in
+          frame-borrow-alts pids fborrows alts u1
+    CApply sp ty f x -> frame-borrow-app pids fborrows in-case-scrut term unsafe
+    CApplyEff sp ty row f x -> frame-borrow-app pids fborrows in-case-scrut term unsafe
+    CErasedApply sp ty row f x -> frame-borrow-app pids fborrows in-case-scrut term unsafe
+    CLambda sp ty pat body ->
+      frame-borrow-term (filter-pattern-pids pat pids) fborrows False body unsafe
+    CRecursiveFunctions sp ty members body ->
+      frame-borrow-list (filter-rec-pids members pids) fborrows (runtime-term-children term) unsafe
+    CRecursiveValues sp ty region members body ->
+      frame-borrow-list (filter-rec-pids members pids) fborrows (runtime-term-children term) unsafe
+    other -> frame-borrow-list pids fborrows (runtime-term-children term) unsafe
+
+  frame-borrow-alts :: List (Nat, Nat) -> HashMap String (List Bool) -> CoreTerm -> List Nat -> List Nat
+  frame-borrow-alts pids fborrows alts unsafe = case alts of
+    CAlternative sp pat body rest ->
+      let u1 = frame-borrow-term (filter-pattern-pids pat pids) fborrows False body unsafe in
+      frame-borrow-alts pids fborrows rest u1
+    other -> unsafe
+
+  frame-borrow-app :: List (Nat, Nat) -> HashMap String (List Bool) -> Bool -> CoreTerm -> List Nat -> List Nat
+  frame-borrow-app pids fborrows in-case-scrut term unsafe =
+    let h = call-head term in
+    let args = call-args term [] in
+    let n-args = list-length args in
+    case h of
+      CUse sp ty name role actuals | not in-case-scrut && not (same-str role "foreign") && not (same-str role "constructor") ->
+        if is-readonly-builtin-name name then
+          frame-borrow-readonly-args pids fborrows args unsafe
+        else (case hash-map-lookup name fborrows of
+          Some bm | list-length bm == n-args -> frame-borrow-call-args pids fborrows args bm 0 unsafe
+          other -> frame-borrow-list pids fborrows args unsafe)
+      other ->
+        let u1 = frame-borrow-term pids fborrows False h unsafe in
+        frame-borrow-list pids fborrows args u1
+
+  frame-borrow-readonly-args :: List (Nat, Nat) -> HashMap String (List Bool) -> List CoreTerm -> List Nat -> List Nat
+  frame-borrow-readonly-args pids fborrows args unsafe = case args of
+    [] -> unsafe
+    a : rest ->
+      let u1 = (case unwrap-var-id a of
+            Some id -> unsafe
+            None -> frame-borrow-term pids fborrows False a unsafe) in
+      frame-borrow-readonly-args pids fborrows rest u1
+
+  frame-borrow-call-args :: List (Nat, Nat) -> HashMap String (List Bool) -> List CoreTerm -> List Bool -> Nat -> List Nat -> List Nat
+  frame-borrow-call-args pids fborrows args bm idx unsafe = case args of
+    [] -> unsafe
+    a : rest ->
+      let is-b = nth-bool bm idx in
+      let u1 = (case unwrap-var-id a of
+            Some id | is-b -> unsafe
+            other -> frame-borrow-term pids fborrows False a unsafe) in
+      frame-borrow-call-args pids fborrows rest bm (idx + 1) u1
+
+  frame-borrow-list :: List (Nat, Nat) -> HashMap String (List Bool) -> List CoreTerm -> List Nat -> List Nat
+  frame-borrow-list pids fborrows terms unsafe = case terms of
+    [] -> unsafe
+    t : rest -> frame-borrow-list pids fborrows rest (frame-borrow-term pids fborrows False t unsafe)
+
+  frame-borrow-clauses :: List CoreClause -> List Bool -> HashMap String (List Bool) -> List Nat -> List Nat
+  frame-borrow-clauses clauses cur-mask fborrows unsafe = case clauses of
+    [] -> unsafe
+    (CoreClause sp pats body) : rest ->
+      let rparams = own-runtime-params pats in
+      let raw-pids = param-var-pairs rparams 0 [] in
+      let pids = filter-borrowed-pids raw-pids cur-mask in
+      let u1 = frame-borrow-term pids fborrows False body unsafe in
+      frame-borrow-clauses rest cur-mask fborrows u1
+
+  filter-borrowed-pids :: List (Nat, Nat) -> List Bool -> List (Nat, Nat)
+  filter-borrowed-pids pids mask = case pids of
+    [] -> []
+    (id, idx) : rest ->
+      if nth-bool mask idx then (id, idx) : filter-borrowed-pids rest mask
+      else filter-borrowed-pids rest mask
+
+  init-frame-borrows :: List CoreDefinition -> HashMap String (List Bool) -> HashMap String Bool -> HashMap String (List Bool) -> (List (CoreDefinition, Nat), HashMap String (List Bool))
+  init-frame-borrows defs borrows owned-only acc = case defs of
+    [] -> ([], acc)
+    d : rest -> case init-frame-borrows rest borrows owned-only acc of
+      (elig, m) ->
+        let blocked = case hash-map-lookup (d.name) owned-only of Some True -> True; other -> False in
+        if blocked then (elig, m)
+        else case hash-map-lookup (d.name) borrows of
+          Some mask | any-true mask -> ((d, list-length mask) : elig, hash-map-insert (d.name) mask m)
+          other -> (elig, m)
+
+  frame-borrow-sweep :: List (CoreDefinition, Nat) -> HashMap String (List Bool) -> Bool -> (HashMap String (List Bool), Bool)
+  frame-borrow-sweep elig fborrows changed = case elig of
+    [] -> (fborrows, changed)
+    (d, arity) : rest ->
+      let name = d.name in
+      let cur = (case hash-map-lookup name fborrows of Some m -> m; None -> []) in
+      if not (any-true cur) then frame-borrow-sweep rest fborrows changed
+      else
+        let bad = frame-borrow-clauses (d.clauses) cur fborrows [] in
+        let next = clear-indices cur bad in
+        let diff = not (same-bools cur next) in
+        let m2 = if diff then hash-map-insert name next fborrows else fborrows in
+        frame-borrow-sweep rest m2 (changed || diff)
+
+  frame-borrow-fixpoint :: Nat -> List (CoreDefinition, Nat) -> HashMap String (List Bool) -> HashMap String (List Bool)
+  frame-borrow-fixpoint fuel elig fborrows =
+    if fuel == 0 then hash-map-empty
+    else case frame-borrow-sweep elig fborrows False of
+      (next, True) -> frame-borrow-fixpoint (fuel - 1) elig next
+      (next, False) -> next
+
+  -- | Refine ARC borrow masks (`borrows`) to the subset of parameters that
+  -- never receive owned calls, `dup`, capture, `#csr`/`#cpr`/`#ww` folding,
+  -- or opaque imported calls — safe to receive stack-allocated `RC_FRAME` blocks.
+  compute-frame-borrows :: List CoreDefinition -> HashMap String (List Bool) -> HashMap String Bool -> HashMap String (List Bool)
+  compute-frame-borrows definitions borrows owned-only =
+    case init-frame-borrows definitions borrows owned-only hash-map-empty of
+      (elig, initial) ->
+        let settled = frame-borrow-fixpoint 4096 elig initial in
+        prune-bool-map elig settled hash-map-empty
+
   -- Collect parameter indices that may escape (returned, stored, captured,
   -- passed to a non-consumed/non-borrowed callee, or forwarded to a consumed
   -- callee when aliased/used more than once on that path).
   -- `singles` tracks local ids proven to have at most one runtime use in the
   -- current scope, so handing them to a proven-consumed owned callee cannot
   -- release a frame payload before a sibling read.
-  escape-term :: List (Nat, Nat) -> List Nat -> HashMap String (List Bool) -> HashMap String (List Bool) -> ImportedBorrows -> Bool -> CoreTerm -> List Nat -> List Nat
-  escape-term pids singles borrows consumed imported in-tail term escaped = case term of
+  escape-term :: List (Nat, Nat) -> List Nat -> HashMap String (List Bool) -> HashMap String (List Bool) -> ImportedBorrows -> Bool -> Bool -> CoreTerm -> List Nat -> List Nat
+  escape-term pids singles borrows consumed imported in-tail in-case-scrut term escaped = case term of
     CLocal sp ty id name actuals -> (case lookup-pair id pids of
       Some idx -> add-id idx escaped
       None -> escaped)
-    CForget sp ty inner -> escape-term pids singles borrows consumed imported in-tail inner escaped
-    CCast sp ty inner -> escape-term pids singles borrows consumed imported in-tail inner escaped
-    CRequire sp ty body -> escape-term pids singles borrows consumed imported in-tail body escaped
-    CProved sp ty ev body -> escape-term pids singles borrows consumed imported in-tail body escaped
-    CRefine sp ty ev body -> escape-term pids singles borrows consumed imported in-tail body escaped
-    CRefineProof sp ty w body -> escape-term pids singles borrows consumed imported in-tail body escaped
-    CDischarge sp ty ev _ body -> escape-term pids singles borrows consumed imported in-tail body escaped
+    CForget sp ty inner -> escape-term pids singles borrows consumed imported in-tail in-case-scrut inner escaped
+    CCast sp ty inner -> escape-term pids singles borrows consumed imported in-tail in-case-scrut inner escaped
+    CRequire sp ty body -> escape-term pids singles borrows consumed imported in-tail in-case-scrut body escaped
+    CProved sp ty ev body -> escape-term pids singles borrows consumed imported in-tail in-case-scrut body escaped
+    CRefine sp ty ev body -> escape-term pids singles borrows consumed imported in-tail in-case-scrut body escaped
+    CRefineProof sp ty w body -> escape-term pids singles borrows consumed imported in-tail in-case-scrut body escaped
+    CDischarge sp ty ev _ body -> escape-term pids singles borrows consumed imported in-tail in-case-scrut body escaped
     CGuard sp ty cond body ->
-      let e1 = escape-term pids singles borrows consumed imported False cond escaped in
-      escape-term pids singles borrows consumed imported in-tail body e1
+      let e1 = escape-term pids singles borrows consumed imported False False cond escaped in
+      escape-term pids singles borrows consumed imported in-tail False body e1
     CIf sp ty cond yes no ->
-      let e1 = escape-term pids singles borrows consumed imported False cond escaped in
-      let e2 = escape-term pids singles borrows consumed imported in-tail yes e1 in
-      escape-term pids singles borrows consumed imported in-tail no e2
-    CLet sp ty lid lname sc rhs body -> case unwrap-var-id rhs of
-      Some src ->
-        let pids2 = (case lookup-pair src pids of
-              Some idx -> (lid, idx) : pids
-              None -> pids) in
-        let singles2 = if has-id src singles && not (term-uses-id src body) && term-use-count lid body <= 1
-              then add-id lid singles else singles in
-        escape-term pids2 singles2 borrows consumed imported in-tail body escaped
-      None ->
-        let e1 = escape-term pids singles borrows consumed imported False rhs escaped in
-        escape-term pids singles borrows consumed imported in-tail body e1
+      let e1 = escape-term pids singles borrows consumed imported False False cond escaped in
+      let e2 = escape-term pids singles borrows consumed imported in-tail False yes e1 in
+      escape-term pids singles borrows consumed imported in-tail False no e2
+    CLet sp ty lid lname sc rhs body ->
+      let e1 = escape-term pids singles borrows consumed imported False False rhs escaped in
+      escape-term (filter-pid lid pids) singles borrows consumed imported in-tail False body e1
     CCase sp ty scrut alts ->
       case unwrap-var-id scrut of
         Some sid ->
@@ -510,29 +680,36 @@ module Cinch.Ownership where
           let scrut-s = has-id sid singles in
           escape-alts pids singles borrows consumed imported in-tail scrut-p scrut-s alts escaped
         None ->
-          let e1 = escape-term pids singles borrows consumed imported False scrut escaped in
+          let e1 = escape-term pids singles borrows consumed imported False True scrut escaped in
           escape-alts pids singles borrows consumed imported in-tail None False alts e1
-    CApply sp ty f x -> escape-app pids singles borrows consumed imported in-tail term escaped
-    CApplyEff sp ty row f x -> escape-app pids singles borrows consumed imported in-tail term escaped
-    CErasedApply sp ty row f x -> escape-app pids singles borrows consumed imported in-tail term escaped
+    CApply sp ty f x -> escape-app pids singles borrows consumed imported in-tail in-case-scrut term escaped
+    CApplyEff sp ty row f x -> escape-app pids singles borrows consumed imported in-tail in-case-scrut term escaped
+    CErasedApply sp ty row f x -> escape-app pids singles borrows consumed imported in-tail in-case-scrut term escaped
+    CLambda sp ty pat body ->
+      escape-term (filter-pattern-pids pat pids) singles borrows consumed imported False False body escaped
+    CRecursiveFunctions sp ty members body ->
+      escape-list (filter-rec-pids members pids) singles borrows consumed imported False (runtime-term-children term) escaped
+    CRecursiveValues sp ty region members body ->
+      escape-list (filter-rec-pids members pids) singles borrows consumed imported False (runtime-term-children term) escaped
     other -> escape-list pids singles borrows consumed imported False (runtime-term-children term) escaped
 
   escape-alts :: List (Nat, Nat) -> List Nat -> HashMap String (List Bool) -> HashMap String (List Bool) -> ImportedBorrows -> Bool -> Option Nat -> Bool -> CoreTerm -> List Nat -> List Nat
   escape-alts pids singles borrows consumed imported in-tail scrut-p scrut-s alts escaped = case alts of
     CAlternative sp pat body rest ->
+      let pids1 = filter-pattern-pids pat pids in
       let pids2 = (case (pat, scrut-p) of
-            (CPVar at pty id pname, Some idx) -> (id, idx) : pids
-            (CPAs at pty id pname inner, Some idx) -> (id, idx) : pids
-            other -> pids) in
+            (CPVar at pty id pname, Some idx) -> (id, idx) : pids1
+            (CPAs at pty id pname inner, Some idx) -> (id, idx) : pids1
+            other -> pids1) in
       let singles2 = (case pat of
             CPVar at pty id pname | scrut-s && term-use-count id body <= 1 -> add-id id singles
             other -> singles) in
-      let e1 = escape-term pids2 singles2 borrows consumed imported in-tail body escaped in
+      let e1 = escape-term pids2 singles2 borrows consumed imported in-tail False body escaped in
       escape-alts pids singles borrows consumed imported in-tail scrut-p scrut-s rest e1
     other -> escaped
 
-  escape-app :: List (Nat, Nat) -> List Nat -> HashMap String (List Bool) -> HashMap String (List Bool) -> ImportedBorrows -> Bool -> CoreTerm -> List Nat -> List Nat
-  escape-app pids singles borrows consumed imported in-tail term escaped =
+  escape-app :: List (Nat, Nat) -> List Nat -> HashMap String (List Bool) -> HashMap String (List Bool) -> ImportedBorrows -> Bool -> Bool -> CoreTerm -> List Nat -> List Nat
+  escape-app pids singles borrows consumed imported in-tail in-case-scrut term escaped =
     let h = call-head term in
     let args = call-args term [] in
     let n-args = list-length args in
@@ -541,12 +718,9 @@ module Cinch.Ownership where
         if is-readonly-builtin-name name then
           escape-readonly-args pids singles borrows consumed imported args escaped
         else
-          let local-bmask = (case hash-map-lookup name borrows of
+          let bmask = if in-case-scrut then None else (case hash-map-lookup name borrows of
                 Some bm | list-length bm == n-args -> Some bm
                 other -> None) in
-          let bmask = (case local-bmask of
-                Some bm -> Some bm
-                None -> lookup-imported-call-mask h n-args imported) in
           let cmask = (case hash-map-lookup name consumed of
                 Some cm | list-length cm == n-args -> Some cm
                 other -> None) in
@@ -555,16 +729,12 @@ module Cinch.Ownership where
             other -> escape-call-args pids singles borrows consumed imported args bmask cmask escaped)
       CUse sp ty name role actuals ->
         escape-list pids singles borrows consumed imported False args escaped
-      CQualifiedUse sp ty name role actuals evidence | not (same-str role "foreign") && not (same-str role "constructor") ->
-        (case lookup-imported-call-mask h n-args imported of
-          Some bm -> escape-call-args pids singles borrows consumed imported args (Some bm) None escaped
-          None -> escape-list pids singles borrows consumed imported False args escaped)
+      CQualifiedUse sp ty name role actuals evidence ->
+        escape-list pids singles borrows consumed imported False args escaped
       CMethod sp ty name owner slot actuals evidence ->
-        (case lookup-imported-call-mask h n-args imported of
-          Some bm -> escape-call-args pids singles borrows consumed imported args (Some bm) None escaped
-          None -> escape-list pids singles borrows consumed imported False args escaped)
+        escape-list pids singles borrows consumed imported False args escaped
       other ->
-        let e1 = escape-term pids singles borrows consumed imported False h escaped in
+        let e1 = escape-term pids singles borrows consumed imported False False h escaped in
         escape-list pids singles borrows consumed imported False args e1
 
   escape-readonly-args :: List (Nat, Nat) -> List Nat -> HashMap String (List Bool) -> HashMap String (List Bool) -> ImportedBorrows -> List CoreTerm -> List Nat -> List Nat
@@ -573,7 +743,7 @@ module Cinch.Ownership where
     a : rest ->
       let e1 = (case unwrap-var-id a of
             Some id -> escaped
-            None -> escape-term pids singles borrows consumed imported False a escaped) in
+            None -> escape-term pids singles borrows consumed imported False False a escaped) in
       escape-readonly-args pids singles borrows consumed imported rest e1
 
   mask-flag :: Option (List Bool) -> Nat -> Bool
@@ -599,15 +769,15 @@ module Cinch.Ownership where
       let e1 = (case unwrap-var-id a of
             Some id ->
               if is-borrowed || (is-consumed && has-id id singles) then escaped
-              else escape-term pids singles borrows consumed imported False a escaped
-            None -> escape-term pids singles borrows consumed imported False a escaped) in
+              else escape-term pids singles borrows consumed imported False False a escaped
+            None -> escape-term pids singles borrows consumed imported False False a escaped) in
       escape-call-args-at pids singles borrows consumed imported rest bmask cmask (idx + 1) e1
 
   escape-list :: List (Nat, Nat) -> List Nat -> HashMap String (List Bool) -> HashMap String (List Bool) -> ImportedBorrows -> Bool -> List CoreTerm -> List Nat -> List Nat
   escape-list pids singles borrows consumed imported in-tail terms escaped = case terms of
     [] -> escaped
     t : rest ->
-      escape-list pids singles borrows consumed imported in-tail rest (escape-term pids singles borrows consumed imported in-tail t escaped)
+      escape-list pids singles borrows consumed imported in-tail rest (escape-term pids singles borrows consumed imported in-tail False t escaped)
 
   single-use-pids :: List (Nat, Nat) -> CoreTerm -> List Nat -> List Nat
   single-use-pids pids body acc = case pids of
@@ -622,7 +792,7 @@ module Cinch.Ownership where
     (CoreClause sp pats body) : rest ->
       let pids = param-var-pairs (own-runtime-params pats) 0 [] in
       let singles = single-use-pids pids body [] in
-      escape-clauses rest borrows consumed imported (escape-term pids singles borrows consumed imported True body escaped)
+      escape-clauses rest borrows consumed imported (escape-term pids singles borrows consumed imported True False body escaped)
 
   consumed-eligible :: CoreDefinition -> Option Nat
   consumed-eligible d =
@@ -703,38 +873,38 @@ module Cinch.Ownership where
       other -> alts-no-alias-pattern rest)
     other -> True
 
-  frame-use-term :: Nat -> HashMap String (List Bool) -> HashMap String (List Bool) -> ImportedBorrows -> Bool -> CoreTerm -> Nat
-  frame-use-term needle borrows consumed imported in-tail term = case term of
+  frame-use-term :: Nat -> HashMap String (List Bool) -> HashMap String (List Bool) -> ImportedBorrows -> Bool -> Bool -> CoreTerm -> Nat
+  frame-use-term needle borrows consumed imported in-tail in-case-scrut term = case term of
     CLocal sp ty id name actuals -> if id == needle then 0 else 1
-    CForget sp ty inner -> frame-use-term needle borrows consumed imported in-tail inner
-    CCast sp ty inner -> frame-use-term needle borrows consumed imported in-tail inner
-    CRequire sp ty body -> frame-use-term needle borrows consumed imported in-tail body
-    CProved sp ty ev body -> frame-use-term needle borrows consumed imported in-tail body
-    CRefine sp ty ev body -> frame-use-term needle borrows consumed imported in-tail body
-    CRefineProof sp ty w body -> frame-use-term needle borrows consumed imported in-tail body
-    CDischarge sp ty ev _ body -> frame-use-term needle borrows consumed imported in-tail body
+    CForget sp ty inner -> frame-use-term needle borrows consumed imported in-tail in-case-scrut inner
+    CCast sp ty inner -> frame-use-term needle borrows consumed imported in-tail in-case-scrut inner
+    CRequire sp ty body -> frame-use-term needle borrows consumed imported in-tail in-case-scrut body
+    CProved sp ty ev body -> frame-use-term needle borrows consumed imported in-tail in-case-scrut body
+    CRefine sp ty ev body -> frame-use-term needle borrows consumed imported in-tail in-case-scrut body
+    CRefineProof sp ty w body -> frame-use-term needle borrows consumed imported in-tail in-case-scrut body
+    CDischarge sp ty ev _ body -> frame-use-term needle borrows consumed imported in-tail in-case-scrut body
     CGuard sp ty cond body ->
-      combine-frame-mode (frame-use-term needle borrows consumed imported False cond) (frame-use-term needle borrows consumed imported in-tail body)
+      combine-frame-mode (frame-use-term needle borrows consumed imported False False cond) (frame-use-term needle borrows consumed imported in-tail False body)
     CIf sp ty cond yes no ->
-      let m1 = frame-use-term needle borrows consumed imported False cond in
-      let m2 = frame-use-term needle borrows consumed imported in-tail yes in
-      let m3 = frame-use-term needle borrows consumed imported in-tail no in
+      let m1 = frame-use-term needle borrows consumed imported False False cond in
+      let m2 = frame-use-term needle borrows consumed imported in-tail False yes in
+      let m3 = frame-use-term needle borrows consumed imported in-tail False no in
       combine-frame-mode m1 (combine-frame-mode m2 m3)
     CLet sp ty lid lname sc rhs body ->
-      let m1 = frame-use-term needle borrows consumed imported False rhs in
+      let m1 = frame-use-term needle borrows consumed imported False False rhs in
       if lid == needle then m1
-      else combine-frame-mode m1 (frame-use-term needle borrows consumed imported in-tail body)
+      else combine-frame-mode m1 (frame-use-term needle borrows consumed imported in-tail False body)
     CCase sp ty scrut alts ->
       let m1 = (case unwrap-var-id scrut of
             Some sid | sid == needle -> if alts-no-alias-pattern alts then (1 :: Nat) else (0 :: Nat)
-            other -> frame-use-term needle borrows consumed imported False scrut) in
+            other -> frame-use-term needle borrows consumed imported False True scrut) in
       combine-frame-mode m1 (frame-use-alts needle borrows consumed imported in-tail alts)
-    CApply sp ty f x -> frame-use-app needle borrows consumed imported in-tail term
-    CApplyEff sp ty row f x -> frame-use-app needle borrows consumed imported in-tail term
-    CErasedApply sp ty row f x -> frame-use-app needle borrows consumed imported in-tail term
+    CApply sp ty f x -> frame-use-app needle borrows consumed imported in-tail in-case-scrut term
+    CApplyEff sp ty row f x -> frame-use-app needle borrows consumed imported in-tail in-case-scrut term
+    CErasedApply sp ty row f x -> frame-use-app needle borrows consumed imported in-tail in-case-scrut term
     CPrimitive sp ty op args -> frame-use-args-chain needle borrows consumed imported args
     CTuple sp ty fields -> frame-use-args-chain needle borrows consumed imported fields
-    CDecision sp ty pred cond -> frame-use-term needle borrows consumed imported False cond
+    CDecision sp ty pred cond -> frame-use-term needle borrows consumed imported False False cond
     CLambda sp ty pat body ->
       if pattern-binds-id needle pat then 1
       else if term-uses-id needle body then 0 else 1
@@ -748,24 +918,24 @@ module Cinch.Ownership where
   frame-use-args-chain :: Nat -> HashMap String (List Bool) -> HashMap String (List Bool) -> ImportedBorrows -> CoreTerm -> Nat
   frame-use-args-chain needle borrows consumed imported chain = case chain of
     CArgument sp first rest ->
-      combine-frame-mode (frame-use-term needle borrows consumed imported False first) (frame-use-args-chain needle borrows consumed imported rest)
+      combine-frame-mode (frame-use-term needle borrows consumed imported False False first) (frame-use-args-chain needle borrows consumed imported rest)
     other -> 1
 
   frame-use-list :: Nat -> HashMap String (List Bool) -> HashMap String (List Bool) -> ImportedBorrows -> List CoreTerm -> Nat
   frame-use-list needle borrows consumed imported terms = case terms of
     [] -> 1
     t : rest ->
-      combine-frame-mode (frame-use-term needle borrows consumed imported False t) (frame-use-list needle borrows consumed imported rest)
+      combine-frame-mode (frame-use-term needle borrows consumed imported False False t) (frame-use-list needle borrows consumed imported rest)
 
   frame-use-alts :: Nat -> HashMap String (List Bool) -> HashMap String (List Bool) -> ImportedBorrows -> Bool -> CoreTerm -> Nat
   frame-use-alts needle borrows consumed imported in-tail alts = case alts of
     CAlternative sp pat body rest ->
-      let m1 = if pattern-binds-id needle pat then (1 :: Nat) else frame-use-term needle borrows consumed imported in-tail body in
+      let m1 = if pattern-binds-id needle pat then (1 :: Nat) else frame-use-term needle borrows consumed imported in-tail False body in
       combine-frame-mode m1 (frame-use-alts needle borrows consumed imported in-tail rest)
     other -> 1
 
-  frame-use-app :: Nat -> HashMap String (List Bool) -> HashMap String (List Bool) -> ImportedBorrows -> Bool -> CoreTerm -> Nat
-  frame-use-app needle borrows consumed imported in-tail term =
+  frame-use-app :: Nat -> HashMap String (List Bool) -> HashMap String (List Bool) -> ImportedBorrows -> Bool -> Bool -> CoreTerm -> Nat
+  frame-use-app needle borrows consumed imported in-tail in-case-scrut term =
     let h = call-head term in
     let args = call-args term [] in
     let n-args = list-length args in
@@ -776,30 +946,23 @@ module Cinch.Ownership where
         else if is-readonly-builtin-name name then
           frame-use-readonly-args needle borrows consumed imported args
         else
-          let local-bmask = (case hash-map-lookup name borrows of
+          let bmask = if in-case-scrut then None else (case hash-map-lookup name borrows of
                 Some bm | list-length bm == n-args -> Some bm
                 other -> None) in
-          let bmask = (case local-bmask of
-                Some bm -> Some bm
-                None -> lookup-imported-call-mask h n-args imported) in
           let cmask = (case hash-map-lookup name consumed of
                 Some cm | list-length cm == n-args -> Some cm
                 other -> None) in
           frame-use-call-args needle borrows consumed imported args bmask cmask 0
       CQualifiedUse sp ty name role actuals evidence | not (same-str role "foreign") && not (same-str role "constructor") ->
         if in-tail && terms-use-id needle args then 0
-        else
-          let bmask = lookup-imported-call-mask h n-args imported in
-          frame-use-call-args needle borrows consumed imported args bmask None 0
+        else frame-use-call-args needle borrows consumed imported args None None 0
       CMethod sp ty name owner slot actuals evidence ->
         if in-tail && terms-use-id needle args then 0
-        else
-          let bmask = lookup-imported-call-mask h n-args imported in
-          frame-use-call-args needle borrows consumed imported args bmask None 0
+        else frame-use-call-args needle borrows consumed imported args None None 0
       other ->
         -- Direct `needle` passed to a constructor/foreign/indirect call escapes (CLocal -> 0),
         -- while a sub-expression like `Cons (read-pair p) Nil` recurses into `read-pair p`.
-        combine-frame-mode (frame-use-term needle borrows consumed imported False h) (frame-use-list needle borrows consumed imported args)
+        combine-frame-mode (frame-use-term needle borrows consumed imported False False h) (frame-use-list needle borrows consumed imported args)
 
   frame-use-readonly-args :: Nat -> HashMap String (List Bool) -> HashMap String (List Bool) -> ImportedBorrows -> List CoreTerm -> Nat
   frame-use-readonly-args needle borrows consumed imported args = case args of
@@ -807,7 +970,7 @@ module Cinch.Ownership where
     a : rest ->
       let m1 = (case unwrap-var-id a of
             Some id | id == needle -> (1 :: Nat)
-            other -> frame-use-term needle borrows consumed imported False a) in
+            other -> frame-use-term needle borrows consumed imported False False a) in
       combine-frame-mode m1 (frame-use-readonly-args needle borrows consumed imported rest)
 
   frame-use-call-args :: Nat -> HashMap String (List Bool) -> HashMap String (List Bool) -> ImportedBorrows -> List CoreTerm -> Option (List Bool) -> Option (List Bool) -> Nat -> Nat
@@ -819,7 +982,7 @@ module Cinch.Ownership where
               if mask-flag bmask idx then (1 :: Nat)
               else if mask-flag cmask idx then (2 :: Nat)
               else (0 :: Nat)
-            other -> frame-use-term needle borrows consumed imported False a) in
+            other -> frame-use-term needle borrows consumed imported False False a) in
       combine-frame-mode m1 (frame-use-call-args needle borrows consumed imported rest bmask cmask (idx + 1))
 
   -- Count occurrences of free variable `needle` (capped at 2).
@@ -864,7 +1027,7 @@ module Cinch.Ownership where
   frame-let-mode id body borrows consumed imported in-tail =
     if not (term-uses-id id body) then 0
     else
-      let mode = frame-use-term id borrows consumed imported in-tail body in
+      let mode = frame-use-term id borrows consumed imported in-tail False body in
       if mode == 2 && term-use-count id body /= 1 then 0 else mode
 
   -- =========================================================================
@@ -1147,10 +1310,7 @@ module Cinch.Ownership where
   -- helper that produces scratch traffic. Each such function gets a bounded
   -- local phase arena freed immediately on return.
   compute-arena-phases :: List CoreDefinition -> HashMap String (Nat, Nat) -> HashMap String Bool
-  compute-arena-phases definitions tail-groups =
-    let safe = non-escaping-fixpoint 4096 definitions (init-non-escaping definitions hash-map-empty) in
-    let alloc-loops = collect-allocating-loops definitions tail-groups hash-map-empty in
-    select-arena-phases definitions tail-groups safe alloc-loops hash-map-empty
+  compute-arena-phases definitions tail-groups = hash-map-empty
 
   select-arena-phases :: List CoreDefinition -> HashMap String (Nat, Nat) -> HashMap String Bool -> HashMap String Bool -> HashMap String Bool -> HashMap String Bool
   select-arena-phases defs tail-groups safe alloc-loops out = case defs of

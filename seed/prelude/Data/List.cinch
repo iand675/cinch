@@ -517,6 +517,28 @@ module Data.List where
     Nil -> ys
     Cons z zs -> Cons z (append-list zs ys)
 
+  -- These laws recurse over the live append implementation, without a
+  -- length bound or a finite sample domain. In particular a List Bytes
+  -- may contain arbitrarily many variable-length record fragments.
+  proof append-list-right-identity :: forall a. (xs :: List a) -> Eq (append-list xs Nil) xs
+  proof append-list-right-identity xs = case xs of
+    Nil -> refl
+    Cons x rest -> by simp [append-list-right-identity rest]
+
+  proof append-list-associative :: forall a. (xs :: List a) -> (ys :: List a) -> (zs :: List a) ->
+    Eq (append-list (append-list xs ys) zs) (append-list xs (append-list ys zs))
+  proof append-list-associative xs ys zs = case xs of
+    Nil -> refl
+    Cons x rest -> by simp [append-list-associative rest ys zs]
+
+  -- Reassembling a fragmented stream commutes with appending its fragment
+  -- lists. This is structural induction on an unbounded List (List a).
+  proof join-lists-append :: forall a. (left :: List (List a)) -> (right :: List (List a)) ->
+    Eq (join-lists (append-list left right)) (append-list (join-lists left) (join-lists right))
+  proof join-lists-append left right = case left of
+    Nil -> refl
+    Cons chunk rest -> by simp [join-lists-append rest right, append-list-associative chunk (join-lists rest) (join-lists right)]
+
   -- Semigroup under append: associative because list concatenation is
   -- (moved from Algebra.Semigroup at the prelude split).
   implicit instance Semigroup_List t :: Semigroup (List t) where

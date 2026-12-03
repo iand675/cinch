@@ -1,0 +1,51 @@
+module Main where
+  import Algebra.Semigroup
+  import Cinch.Check (CheckedProgram, prepare-admitted-check-tuned)
+  import Cinch.Contracts (interface-headers)
+  import Cinch.Inputs (read-validated-interfaces)
+  import Cinch.Load (ValidatedInterfaces)
+  import Cinch.Parallel (default-tuning, tuning-with-target-profile)
+  import Cinch.Parse (parse-program-with)
+  import Cinch.Resolve (resolve-program-with)
+  import Cinch.Report (render-diagnostics)
+  import Cinch.SourceForwardFixtures (source-forward-fixtures)
+  import Cinch.Target (host-profile, target-view-program)
+  import Data.Path (path-from-string)
+  import Data.String (string-to-bytes)
+  import Effect.Fs (fs-read, fs-write)
+  import Text.Parse (Parsed, Failed)
+  import Text.Show (int-to-string)
+
+  prepare-source :: ValidatedInterfaces -> (String -> Result String (Bool, String))
+  prepare-source interfaces =
+    let checking = prepare-admitted-check-tuned (tuning-with-target-profile host-profile default-tuning) interfaces in
+    \source -> case parse-program-with "forward-runtime.cinch" (string-to-bytes source) (interface-headers (interfaces.interfaces-members)) of
+      Failed bundle -> Err "parse failed"
+      Parsed program [] -> case target-view-program host-profile program of
+        Err reason -> Err ("target failed: " <> reason)
+        Ok selected -> case resolve-program-with selected (interfaces.interfaces-members) of
+          (resolved, []) -> case checking False resolved of
+            Err errors -> Ok (False, render-diagnostics errors)
+            Ok checked -> Ok (True, "accepted")
+          other -> Err "resolution failed"
+      other -> Err "recoverable parse error"
+
+  run-fixtures :: forall r. using (io :: Io r) => (String -> Result String (Bool, String)) -> String -> Int -> List (String, String, Bool) -> Int ->{IO r} Int
+  run-fixtures checking suffix index fixtures failed = case fixtures of
+    [] -> failed
+    (name, source, expected) : rest ->
+      let (matches, report) = case checking (source <> suffix) of
+            Err reason -> (False, reason)
+            Ok (accepted, diagnostics) -> (accepted == expected, diagnostics) in
+      case fs-write (path-from-string (name <> ".diagnostics")) (string-to-bytes report) of
+        Err error -> 91
+        Ok unit -> run-fixtures checking suffix (index + 1) rest (if matches || failed /= 0 then failed else index)
+
+  main :: Unit ->{IO r} Int
+  main unit = with (io = newIO ()) in case read-validated-interfaces "/tmp/source-input-admission-evidence/native-owner-provider/library.cpk" of
+    Err reason -> case fs-write (path-from-string "interfaces.diagnostics") (string-to-bytes reason) of
+      Err error -> 92
+      Ok unit -> 93
+    Ok interfaces -> case fs-read (path-from-string "nonce.txt") of
+      Err error -> 90
+      Ok input -> run-fixtures (prepare-source interfaces) ("\n-- runtime seed " <> int-to-string (nat-to-int (bytes-len input)) <> "\n") 1 source-forward-fixtures 0

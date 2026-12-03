@@ -583,30 +583,51 @@ impl ScopedAllocator {
     }
 }
 
-/// Release mortal blocks tracked in `alloc`'s `escape_owned` vector while `alloc`
-/// is still installed as `CURRENT_ALLOC` so recursive child drops remove
-/// themselves via `note_mortal_free` (preventing double-free in non-debug builds).
+/// Release mortal blocks tracked in `alloc`'s `escape_owned` vector in three
+/// allocation-free passes so parent-before-child allocations (such as TRMC)
+/// never dereference an already-freed child block during teardown.
 unsafe fn release_escape_owned_cur(alloc: *mut ScopedAllocator) {
-    loop {
-        let next = {
-            let a = unsafe { &mut *alloc };
-            match &mut a.kind {
-                AllocatorKind::Bump { escape_owned, .. }
-                | AllocatorKind::FixedBuffer { escape_owned, .. }
-                | AllocatorKind::Pool { escape_owned, .. }
-                | AllocatorKind::Budget { escape_owned } => escape_owned.pop(),
-                _ => None,
-            }
-        };
-        let Some(addr) = next else { break };
+    let mut raw = {
+        let a = unsafe { &mut *alloc };
+        match &mut a.kind {
+            AllocatorKind::Bump { escape_owned, .. }
+            | AllocatorKind::FixedBuffer { escape_owned, .. }
+            | AllocatorKind::Pool { escape_owned, .. }
+            | AllocatorKind::Budget { escape_owned } => std::mem::take(escape_owned),
+            _ => Vec::new(),
+        }
+    };
+    if raw.is_empty() {
+        return;
+    }
+    let debug = crate::heap::rc_debug();
+    // Pass 1: mark every still-live block as `RC_IMMORTAL` so Pass 2 releases
+    // only edges pointing outside `raw` and duplicates in `raw` are skipped.
+    raw.retain(|&addr| {
         let p = addr as *mut u8;
         let h = unsafe { block::read_header(p) };
         let k = block::header_kind(h);
         if k != block::KIND_FREED && block::rc(h) != RC_IMMORTAL {
-            let forced = block::header(1, k, block::header_layout(h));
-            unsafe { block::write_header(p, forced) };
-            unsafe { crate::rc::cinch_drop(addr as i64) };
+            let mark = block::header(RC_IMMORTAL, k, block::header_layout(h));
+            unsafe { block::write_header(p, mark) };
+            true
+        } else {
+            false
         }
+    });
+    // Pass 2: release external children while all `raw` headers remain intact.
+    for &addr in &raw {
+        let p = addr as *mut u8;
+        let h = unsafe { block::read_header(p) };
+        unsafe { crate::rc::release_children(p, h, debug) };
+    }
+    // Pass 3: shallow-dispose each detached block with count 1.
+    for addr in raw {
+        let p = addr as *mut u8;
+        let h = unsafe { block::read_header(p) };
+        let forced = block::header(1, block::header_kind(h), block::header_layout(h));
+        unsafe { block::write_header(p, forced) };
+        unsafe { crate::rc::dispose_detached(p, forced) };
     }
 }
 

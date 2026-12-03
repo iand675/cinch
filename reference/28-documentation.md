@@ -185,12 +185,12 @@ Each case runs in an isolated temporary directory as `Main.cinch` (a snippet wit
 
 # Standard-library doc generation
 
-The website's standard-library pages and Hoogle index are generated from checked `.cinchif` interfaces by `website/scripts/generate-library-reference.py`:
+The website's standard-library pages and Hoogle index are generated from checked `.cinchif` interfaces by `website/scripts/generate-library-reference.mjs`:
 
 ```sh
-python3 website/scripts/generate-library-reference.py --compiler seed/target/debug/cinch
-python3 website/scripts/generate-library-reference.py --check
-python3 website/scripts/generate-library-reference.py --compiler seed/target/debug/cinch --validate-docs
+node website/scripts/generate-library-reference.mjs --compiler seed/target/debug/cinch
+node website/scripts/generate-library-reference.mjs --check
+node website/scripts/generate-library-reference.mjs --compiler seed/target/debug/cinch --validate-docs
 ```
 
 # Legacy comments and limits

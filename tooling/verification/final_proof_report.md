@@ -1,14 +1,49 @@
 # Cinch Native TLS 1.3 & Networking — Implementation-Attached Formal Proof, LRAT `KernelCert`, Translation Validation & Stage 3 Fixed-Point Audit Report
 
-- **Verdict:** **PASS — 0 VIOLATIONS ACROSS ALL FORMAL VERIFICATION GATES**
-- **Host / Toolchain:** `Darwin-arm64`, `cinch` release binary (`seed/target/release/cinch`) AND Stage 3 self-hosted compiler (`build/bootstrap/stage3/cinch`, verified Stage 2 == Stage 3 fixed point)
+- **Current verdict:** **Incomplete acceptance. Do not interpret historical passes as completion of the four accepted goals.**
+- **Evidence provenance:** The tables below preserve the earlier Antigravity report, not a fresh run against the recovered source. Its fixed point and limited Stage 3 targets do not establish full networking parity.
 - **Implementation Language:** 100% pure native Cinch (`seed/prelude/Crypto/Tls.cinch`, `seed/prelude/Net/**/*.cinch`, `seed/prelude/Effect/Net.cinch`) — zero Rust TLS implementation
 
 ---
 
-## 1. Executive Summary & Exact Reproduction Commands
+## 1. Evidence Summary and Historical Commands
 
-All verification is **directly attached to real implementations** — zero detached arithmetic proof files:
+Verification has several distinct attachment boundaries. Models in `Spec.cinch` establish the modeled transition systems, not equivalence of every runtime implementation. ABI laws use actual compiler layouts; cryptographic bitvector proofs must unfold actual live functions; translation validation covers only functions reported verified. Historical skipped functions are not proved.
+
+### Recovery evidence (2026-11-30)
+
+- The isolated induction slice `443851d6ab9bac2bed5fe7808b6ad05f32b69664` passed six focused seed tests. Its checked structural evaluator and portable codec were integrated from `accf800e7c70b35ee2e364d5503ed96a02ebce41`; comparison-only alpha normalization and a fourteen-case native regression were integrated from `43d15e37d3b3f406fc92d77b69dfa7ca623d99ee`. These checks do not supply implementation authority.
+- Source registration of those structural bodies, reconstruction from final runtime Core, independent proof replay and the shared F64 identity-call query remain unwired. In particular, a metadata graph is not authority to reduce a declaration; dependent `UPi`/`URequire` signatures still need guard-preserving admission.
+- The minimized dependent I64 ordering failure was repaired without weakening identity or sort checks: reconstructed indices and complete function telescopes consistently discard representation levels, not value IDs. A freshly compiled native Cinch checker accepted dependent forwarding and rejected missing bounds and a different dependent value, in 2.17 seconds. This is not a complete ChaCha module or Stage3 run.
+- A separate seed bug alpha-renamed distinct free caller values during refinement subsumption. Aligning only the refinement binder and using scoped predicate entailment fixed the new positive/two-negative regression (one test passed, 7.10 seconds); the existing dependent Bytes bounds caller also passed (6.80 seconds).
+- Previously emitted `mask-i64` exports had `resolved: null` despite genuine nominal declarations elsewhere in the provider. Producer capture and selfhost primitive export were repaired. Fresh Native producer/facade checks passed (5.03 seconds), and real imported signed addition wrapped max-I64 to min-I64 at runtime (5.69 seconds). Mathematical predicate arithmetic remains portable; it is not runtime machine arithmetic.
+- Six narrow consumer probes used that actual emitted provider and a retained native Cinch checker with the repaired Core but the earlier pre-alpha `Type` module. Five matched their expected result in 3.78 seconds: mathematical predicates and bounded Nat increment/narrowing accepted, wrapping-result claims and missing primitive input evidence rejected. The primitive's positive output-refinement forwarding case still failed at `#refinement-result`; this is not a missing nominal or stale-provider diagnosis. The complete independently compiled consumer target timed out after 360 seconds before reporting a consumer case, so it is not accepted.
+- The HKDF framing descriptor theorem proves length-field injectivity only. It does not prove distinct same-length labels have distinct complete encoded `HkdfLabel` bytes. Span arithmetic is not a Bytes-content theorem.
+- Full networking seed/Stage3 parity, the final combined-source fixed point, measured scaled SAT improvement, complete actual-root POD/enum/DMA coverage, and the complete implementation-mutation matrix remain unverified. No historical PASS below closes these gates.
+
+### Frozen continuation evidence and remaining boundaries
+
+The root continuation uses an independent copy of coherent source `d2eb6ff6f4afa211c4d76bca4719835d3ac10f4f`. Exact source manifests and retained failure provenance are in `local://proof-crypto-final-handoff.md` and `local://proof-recovery-continuation.md`. Component evidence is not final integrated acceptance.
+
+| Accepted goal | Fresh bounded evidence | Still unverified or unsupported |
+| :--- | :--- | :--- |
+| Actual Core-to-LLVM validation | TV child `6e025524` reports seven actual-root positives and six rejected/disproved mutants; actual TLS kernel step and HTTP/2 header have strict LRAT evidence. | Complete named POD/enum/TLS-record roots, full symbolic DMA, authenticated Bytes backing and physically live writable spans. A total modular memory law is not LLVM defined-memory evidence. |
+| Implementation crypto and wire proofs | Separate frozen codec child verifies all QUIC widths and universal WebSocket header partitions; all eighteen codec body mutants are disproved. CT child has seven native tests and a repaired seed-compiled selfhost runner. The actual HKDF caller emits the expected RFC8446 sample bytes with zero leaks. | Full AES inverse composition, current-source SIMD/scalar bridge, whole arbitrary-length WebSocket masking, actual emitted crypto-root CT and complete encoded HKDF content injectivity. The old Bool/BV panic, concat-clamp counterexample and timeouts are not passing evidence. |
+| Composition, structural data and guards | The seed now moves its original Scheme/local-type/unifier tables with the same checked Program and captures actual renumbered ABI slots. Three real-prelude source consumers pass, including nominal impostor rejection and erased-argument closure-stage identity. Three float-literal tests distinguish physical Eq from numeric comparison. | This typed context is not a Bytes body interpreter or allocation/lifetime certificate. The independent selfhost frame/world source gate does not supply the missing general compare-zero observer laws or HKDF scalar/bitvector bridge. Full structural and proof-case parity still requires integrated kernel execution. |
+| Selfhost performance and networking parity | Focused seed and isolated seed-compiled selfhost component observations are retained separately. | No final full networking seed/Stage3 matrix, combined-source fixed point or measured scaled SAT improvement has been established by this continuation. |
+
+The live `tls-hkdf-expand-label` now calls the extracted inline `tls-hkdf-label-encode`, preserving its original byte order, allocations and copy behavior. Its full-content goals use actual `bytes-compare encoded1 encoded2 == 0`, not pointer equality of mutable Bytes. The standalone persistent byte-content domain has alias-sensitive epochs and memmove prestate tests, but remains unregistered and unattached to source proof execution.
+
+The sealed native source context exposes no mutable Program. Consuming it drops the context before returning a mutable Program; query types borrow the same checked tables rather than a copied interface or diagnostic parameter name. It retains the actual target profile and selected primitive payload. This does not yet authenticate a runtime ABI artifact, live allocation or writable permission. Runtime Bytes includes readonly static, mapped and view variants; only an owned mutable allocation is accepted by the actual mutation ABI.
+
+### Concrete read-only input counterexample (2026-12-01)
+
+The frozen producer lane `a05a88b139fd88916bcaca9793ed8185446eac38` executed `actual_typed_source_original_full_mask_rejects_mapped_mutation` successfully in 10.36 seconds. The actual public mapper accepted a stable one-byte file descriptor; the complete unchanged private `wire-mask-bytes-claim buffer 0 1 1 0 0` then reached the runtime's defined read-only mutation fault (exit 71), before returning a Boolean. The original implementation prefix SHA256 is `90aaa3395b95db1f7125ccccd2c8add1af47ce20a9578ee4b15878f1a66ac908`.
+
+This is a valid typed Source-input counterexample to an unconditional no-fault or writable-Bytes premise, not a proof of the masking claim. Neither the implementation body nor its input domain was rewritten to obtain acceptance. Actual command, prerequisites and runtime provenance are retained in `local://owned-bytes-domain-original-mask-successor-manifest.json`; execution evidence is `local://792.log`. Source Stage3, general physical protocol closure and the arbitrary-length masking law remain unaccepted.
+
+
+### Historical gate observations
 
 | Gate | Scope | Key Result | Violations | Status |
 | :--- | :--- | :--- | :---: | :---: |
@@ -20,15 +55,15 @@ All verification is **directly attached to real implementations** — zero detac
 | **Gate 6 — `mem_contract` v2 Unsafe Boundary Audit** | `Prim.Atomic` (30), `Prim.Sys.Io.Linux` (72 / 71 syscalls), `Prim.Sys.Io.Darwin` (1) | **0 violations**; 0 `unsafe llvm` primitives anywhere in `Engine.*`/`Net.*`/`Store.*`/`Stream.*`/`Consensus.*` | **0** | **PASS** |
 | **Gate 7 — Self-Hosted Compiler Parity & Stage 3 Fixed Point** | `compiler/` (`./tooling/bootstrap.sh check` + `run_stage_targets.py --stage 3`) | **Stage 2 == Stage 3 verified fixed point** (all smokes, interface self-check, changed-source probe PASS); Stage 3 passes `goal_tactics` (15/15 including native `SizeOf`/`AlignOf`/`OffsetOf`, function-unfolding LRAT `rewrite`, 10 proof combinators, 7 tactics), rigid-index GADT refinement (`dependent`), and temporal stuttering refinement measures (`temporal_machine`) | **0** | **PASS** |
 
-### Reproduction Commands
+### Historical Reproduction Commands (Not Current Acceptance)
 
 ```bash
 # 0. Build the release compiler binary
 cargo build --release --manifest-path seed/Cargo.toml --bin cinch
 
-# 1. Full formal verification sweep (M1-M15+M6b, 128B cache-line, 139/139 JPL LRAT prims,
+# 1. Full formal verification sweep (M1-M16+M6b, 128B cache-line, JPL LRAT prims,
 #    8 implementation-attached proof modules, 5 real-module verify-codegen suites, unsafe audits)
-python3 tooling/verification/run_formal_gates.py \
+./tooling/verification/run-formal-gates.sh \
   --wave-sweep \
   --cinch seed/target/release/cinch
 
@@ -86,9 +121,9 @@ All 15 `Spec.cinch` specifications (32 state machines) were exhaustively model-c
 
 ---
 
-## 4. Gate 3 — Implementation-Attached Verification (Zero Proof Theater)
+## 4. Historical Gate 3: Implementation Attachment Boundaries
 
-Every ABI proof, functional correctness theorem, and protocol phase invariant lives **directly inside the real implementation module**:
+The earlier report placed the following declarations in real implementation modules. Their presence does not establish every live computation: ABI layout laws, function-unfolding bitvector laws, descriptor arithmetic and modeled phase invariants have different attachment boundaries. Full codec and HKDF byte-content claims require their own actual-implementation evidence.
 
 1. **Native Compiler `SizeOf T`, `AlignOf T`, `OffsetOf T field` (in BOTH `seed/` and `compiler/`):**
    - `Engine.Ring.Spsc`: `spsc-ring-header-cache-line-proof` (`SizeOf SpscRingHeader == 384`, `AlignOf == 128`, `OffsetOf head + 128 <= OffsetOf tail`, `OffsetOf tail + 128 <= OffsetOf ring-mask`).
@@ -112,16 +147,16 @@ Every ABI proof, functional correctness theorem, and protocol phase invariant li
 
 ## 5. Gate 4 — Real-Module LLVM Translation Validation (`cinch verify-codegen --module=<Mod>`)
 
-Directly proves `SemGraph(Core) ⊑ SemGraph(LLVM)` (UB-freedom, poison-freedom, bit-exact equivalence via LRAT `KernelCert`) and Perceus RC balance on the real prelude networking modules:
+The historical run reported the following partial translation-validation coverage. A zero disproved count does not turn unsupported or skipped functions into proofs.
 
-| Prelude Module | Functions Audited | Verified (`Core -> LLVM` LRAT + RC Safety) | Disproved | Status |
-| :--- | ---: | ---: | ---: | :---: |
-| `Net.Aeron.Protocol` | 72 | **32** | **0** | **PASS** |
-| `Net.Quic.Varint` | 13 | **1** | **0** | **PASS** |
-| `Net.Http.V2.Frame` | 84 | **54** | **0** | **PASS** |
-| `Net.Http.WebSocket.Frame` | 105 | **51** | **0** | **PASS** |
-| `Net.Tls.Fast` | 136 | **37** *(includes `ghash-reduce-na`, `ghash-mul-portable`, `ghash-length-block`, and Perceus RC safety)* | **0** | **PASS** |
-| **Total** | **410** | **175** | **0** | **PASS** |
+| Prelude Module | Functions Audited | Verified | Skipped | Disproved |
+| :--- | ---: | ---: | ---: | ---: |
+| `Net.Aeron.Protocol` | 72 | 32 | 40 | 0 |
+| `Net.Quic.Varint` | 13 | 1 | 12 | 0 |
+| `Net.Http.V2.Frame` | 84 | 54 | 30 | 0 |
+| `Net.Http.WebSocket.Frame` | 105 | 51 | 54 | 0 |
+| `Net.Tls.Fast` | 136 | 37 | 99 | 0 |
+| **Total** | **410** | **175** | **235** | **0** |
 
 ---
 

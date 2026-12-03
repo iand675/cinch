@@ -952,6 +952,79 @@ module Net.Http.WebSocket.Frame where
     WsFrameHeader st 0 0 0 0 0 close-code 0 0 0
 
   -- | Incrementally parse an RFC 6455 frame header from DMA buffer `base[off..end)`.
+  -- =========================================================================
+  -- 5b. Pure Scalar RFC 6455 Header Pack/Unpack & Masking Proofs
+  -- =========================================================================
+
+  #[inline(always)]
+  #[no-alloc]
+  ws-pack-b0 :: U8 -> U8 -> U8
+  ws-pack-b0 fin opcode =
+    bit-or-u8 (wrapping-shl-u8 (bit-and-u8 fin 1) 7) (bit-and-u8 opcode 15)
+
+  #[inline(always)]
+  #[no-alloc]
+  ws-pack-b1 :: U8 -> U8 -> U8
+  ws-pack-b1 masked len7 =
+    bit-or-u8 (wrapping-shl-u8 (bit-and-u8 masked 1) 7) (bit-and-u8 len7 127)
+
+  #[inline(always)]
+  #[no-alloc]
+  ws-unpack-fin :: U8 -> U8
+  ws-unpack-fin b0 = wrapping-shr-u8 b0 7
+
+  #[inline(always)]
+  #[no-alloc]
+  ws-unpack-rsv :: U8 -> U8
+  ws-unpack-rsv b0 = bit-and-u8 (wrapping-shr-u8 b0 4) 7
+
+  #[inline(always)]
+  #[no-alloc]
+  ws-unpack-opcode :: U8 -> U8
+  ws-unpack-opcode b0 = bit-and-u8 b0 15
+
+  #[inline(always)]
+  #[no-alloc]
+  ws-unpack-masked :: U8 -> U8
+  ws-unpack-masked b1 = wrapping-shr-u8 b1 7
+
+  #[inline(always)]
+  #[no-alloc]
+  ws-unpack-len7 :: U8 -> U8
+  ws-unpack-len7 b1 = bit-and-u8 b1 127
+
+  #[inline(always)]
+  #[no-alloc]
+  ws-mask-word-u32 :: U32 -> U32 -> U32
+  ws-mask-word-u32 word key = bit-xor-u32 word key
+
+  #[inline(always)]
+  #[no-alloc]
+  ws-mask-word-u128 :: U128 -> U128 -> U128
+  ws-mask-word-u128 blk key = bit-xor-u128 blk key
+
+  -- Universally proved via `by bv_decide` (LRAT KernelCert) directly against the live
+  -- RFC 6455 header byte pack/unpack functions: exact roundtrip with RSV=0 for all
+  -- valid `(fin, opcode, masked, len7)` combinations.
+  proof ws-header-bytes-roundtrip ::
+    (fin :: U8) -> (opcode :: U8) -> (masked :: U8) -> (len7 :: U8) ->
+    (h1 :: Eq (le-u8 fin 1) True) -> (h2 :: Eq (lt-u8 opcode 16) True) ->
+    (h3 :: Eq (le-u8 masked 1) True) -> (h4 :: Eq (lt-u8 len7 128) True) ->
+    Eq (ws-unpack-fin (ws-pack-b0 fin opcode)) fin
+    && Eq (ws-unpack-rsv (ws-pack-b0 fin opcode)) 0
+    && Eq (ws-unpack-opcode (ws-pack-b0 fin opcode)) opcode
+    && Eq (ws-unpack-masked (ws-pack-b1 masked len7)) masked
+    && Eq (ws-unpack-len7 (ws-pack-b1 masked len7)) len7
+  ws-header-bytes-roundtrip fin opcode masked len7 h1 h2 h3 h4 = by bv_decide
+
+  -- Universally proved via `by bv_decide` (LRAT KernelCert): RFC 6455 XOR masking
+  -- is an exact involution on 32-bit and 128-bit payload words.
+  proof ws-mask-involution ::
+    (w :: U32) -> (k :: U32) -> (blk :: U128) -> (k128 :: U128) ->
+    Eq (ws-mask-word-u32 (ws-mask-word-u32 w k) k) w
+    && Eq (ws-mask-word-u128 (ws-mask-word-u128 blk k128) k128) blk
+  ws-mask-involution w k blk k128 = by bv_decide
+
   -- Validates RSV bits, opcode validity, masking direction, control-frame rules,
   -- fragmentation sequencing, 64-bit length MSB=0, and `max-frame-size`.
   #[no-alloc]
@@ -964,11 +1037,11 @@ module Net.Http.WebSocket.Frame where
       else
         let b0 = load-u8-at base off in
         let b1 = load-u8-at base (wrapping-add-u32 off 1) in
-        let fin = wrapping-shr-u8 b0 7 in
-        let rsv = bit-and-u8 (wrapping-shr-u8 b0 4) 7 in
-        let opcode = bit-and-u8 b0 15 in
-        let masked = wrapping-shr-u8 b1 7 in
-        let len7 = bit-and-u8 b1 127 in
+        let fin = ws-unpack-fin b0 in
+        let rsv = ws-unpack-rsv b0 in
+        let opcode = ws-unpack-opcode b0 in
+        let masked = ws-unpack-masked b1 in
+        let len7 = ws-unpack-len7 b1 in
         -- 1. Reject non-negotiated RSV1/RSV2/RSV3 bits
         if ne-u8 (bit-and-u8 rsv (bit-not-u8 ps.ws-ps-rsv-mask)) 0 then
           header-err ws-parse-err-protocol ws-close-protocol-error
@@ -1168,21 +1241,21 @@ module Net.Http.WebSocket.Frame where
     let hlen = ws-frame-header-len payload-len masked in
     if lt-u32 cap hlen then 0
     else
-      let fin-bit = if fin then 128 else 0 in
-      let b0 = bit-or-u8 fin-bit (bit-and-u8 opcode 15) in
-      let mask-bit = if masked then 128 else 0 in
+      let fin-u8 = if fin then 1 else 0 in
+      let b0 = ws-pack-b0 fin-u8 opcode in
+      let mask-u8 = if masked then 1 else 0 in
       let _0 = raw-store-u8 dst b0 in
       let after-len = (
         if le-u64 payload-len 125 then
-          let _1 = raw-store-u8 (wrapping-add-i64 dst 1) (bit-or-u8 mask-bit (wrapping-u64-to-u8 payload-len)) in
+          let _1 = raw-store-u8 (wrapping-add-i64 dst 1) (ws-pack-b1 mask-u8 (wrapping-u64-to-u8 payload-len)) in
           2
         else if le-u64 payload-len 65535 then
-          let _1 = raw-store-u8 (wrapping-add-i64 dst 1) (bit-or-u8 mask-bit 126) in
+          let _1 = raw-store-u8 (wrapping-add-i64 dst 1) (ws-pack-b1 mask-u8 126) in
           let _2 = raw-store-u8 (wrapping-add-i64 dst 2) (wrapping-u64-to-u8 (wrapping-shr-u64 payload-len 8)) in
           let _3 = raw-store-u8 (wrapping-add-i64 dst 3) (wrapping-u64-to-u8 payload-len) in
           4
         else
-          let _1 = raw-store-u8 (wrapping-add-i64 dst 1) (bit-or-u8 mask-bit 127) in
+          let _1 = raw-store-u8 (wrapping-add-i64 dst 1) (ws-pack-b1 mask-u8 127) in
           let _2 = raw-store-u64 (wrapping-add-i64 dst 2) (swap-bytes-u64 payload-len) in
           10) in
       if masked then

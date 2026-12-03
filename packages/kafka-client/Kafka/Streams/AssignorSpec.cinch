@@ -1,0 +1,111 @@
+-- | Actual task-aware assignment, including cooperative join and member loss.
+-- The transition invokes streams-task-assigner, not a second sharding algorithm.
+module Kafka.Streams.AssignorSpec where
+  import Data.Bool
+  import Data.Core
+  import Data.List
+  import Data.Machine
+  import Data.Option
+  import Data.Result
+  import Data.String
+  import Algebra.Semigroup
+  import Kafka.Common
+  import Kafka.Client.Assignor
+  import Kafka.Streams.Topology
+  import Kafka.Streams.Assignor
+
+
+  record TaskOwnership where
+    c0-live :: Bool
+    c1-joined :: Bool
+    c0 :: U8
+    c1 :: U8
+    unsafe-transfer :: Bool
+    partial-task :: Bool
+
+  task-plan :: TopologyTask
+  task-plan = TopologyTask { task-name = "joined-source-component", source-topics = ["left", "right"], task-stores = Nil }
+
+  claims :: U8 -> List TopicPartition
+  claims mask =
+    let first = if eq-u8 (bit-and-u8 mask 1) 1 then [TopicPartition { topic = "left", partition = 0 }, TopicPartition { topic = "right", partition = 0 }] else Nil in
+    let second = if eq-u8 (bit-and-u8 mask 2) 2 then [TopicPartition { topic = "left", partition = 1 }, TopicPartition { topic = "right", partition = 1 }] else Nil in
+    (<>) first second
+
+
+  subscriptions :: TaskOwnership -> List MemberSubscription
+  subscriptions s =
+    let c0 = if s.c0-live then [MemberSubscription { member-id = "c0", topics = ["left", "right"], owned-partitions = claims s.c0 }] else Nil in
+    let c1 = if s.c1-joined then [MemberSubscription { member-id = "c1", topics = ["left", "right"], owned-partitions = claims s.c1 }] else Nil in
+    (<>) c0 c1
+
+
+  assigned-to :: String -> List MemberAssignment -> List TopicPartition
+  assigned-to name assignments = case assignments of
+    Nil -> Nil
+    Cons assignment rest -> if eq-i64 (string-compare name assignment.member-id) 0 then assignment.partitions else assigned-to name rest
+
+  has :: String -> I32 -> List TopicPartition -> Bool
+  has topic partition parts = case parts of
+    Nil -> False
+    Cons tp rest -> (eq-i64 (string-compare tp.topic topic) 0 && eq-i32 tp.partition partition) || has topic partition rest
+
+  task-mask :: List TopicPartition -> U8
+  task-mask parts = bit-or-u8
+    (if has "left" 0 parts && has "right" 0 parts then 1 else 0)
+    (if has "left" 1 parts && has "right" 1 parts then 2 else 0)
+
+  complete-tasks :: List TopicPartition -> Bool
+  complete-tasks parts = (has "left" 0 parts == has "right" 0 parts) && (has "left" 1 parts == has "right" 1 parts)
+
+  task-assignment-step :: TaskOwnership -> Option TaskOwnership
+  task-assignment-step s = case streams-task-assigner [task-plan] [("left", 2), ("right", 2)] of
+    Err _ -> None
+    Ok assigner ->
+      let assignments = assigner (subscriptions s) in
+      let c0-parts = assigned-to "c0" assignments in
+      let c1-parts = assigned-to "c1" assignments in
+      let c0 = task-mask c0-parts in
+      let c1 = task-mask c1-parts in
+      Some (TaskOwnership {
+        c0-live = s.c0-live, c1-joined = s.c1-joined, c0 = c0, c1 = c1,
+        unsafe-transfer = s.unsafe-transfer || not (eq-u8 (bit-and-u8 s.c0 c1) 0 && eq-u8 (bit-and-u8 s.c1 c0) 0),
+        partial-task = s.partial-task || not (complete-tasks c0-parts && complete-tasks c1-parts)
+      })
+
+  task-member-joins :: TaskOwnership -> Option TaskOwnership
+  task-member-joins s = if s.c1-joined then None else Some (TaskOwnership {
+    c0-live = s.c0-live, c1-joined = True, c0 = s.c0, c1 = s.c1,
+    unsafe-transfer = s.unsafe-transfer, partial-task = s.partial-task
+  })
+
+  task-member-lost :: TaskOwnership -> Option TaskOwnership
+  task-member-lost s = if not s.c0-live then None else Some (TaskOwnership {
+    c0-live = False, c1-joined = s.c1-joined, c0 = 0, c1 = s.c1,
+    unsafe-transfer = s.unsafe-transfer, partial-task = s.partial-task
+  })
+
+  task-safety :: TaskOwnership -> Bool
+  task-safety s = not s.unsafe-transfer && not s.partial-task && eq-u8 (bit-and-u8 s.c0 s.c1) 0 && (s.c0-live || eq-u8 s.c0 0)
+
+  task-balanced :: TaskOwnership -> Bool
+  task-balanced s =
+    if not s.c1-joined then True
+    else if not s.c0-live then eq-u8 s.c1 3
+    else (eq-u8 s.c0 1 && eq-u8 s.c1 2) || (eq-u8 s.c0 2 && eq-u8 s.c1 1)
+
+  machine KafkaStreamsTaskAssignmentMachine where
+    state = TaskOwnership
+    init = TaskOwnership { c0-live = True, c1-joined = False, c0 = 3, c1 = 0, unsafe-transfer = False, partial-task = False }
+    actions = [task-member-joins, task-member-lost, task-assignment-step]
+    fair = [task-assignment-step]
+    max_states = 256
+
+  contract safety streamsTaskSafety for KafkaStreamsTaskAssignmentMachine where
+    always = (\s -> task-safety s)
+
+  contract safety streamsTaskDeadlockFree for KafkaStreamsTaskAssignmentMachine where
+    deadlock_free = (True)
+
+  contract liveness streamsTaskBalances for KafkaStreamsTaskAssignmentMachine where
+    leads_to = (\s -> s.c1-joined) ~> (\s -> task-balanced s)

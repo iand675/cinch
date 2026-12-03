@@ -1,4 +1,4 @@
-//! Integration, formal-verification (M6 `Tls13Machine`), Hegel simulation,
+//! Integration, formal-verification (M6 `Tls13Machine`), Property simulation,
 //! differential AEAD parity, Linux kTLS ABI, RFC 9001 QUIC-TLS test vector,
 //! 0-RTT anti-replay Bloom filter, and 5,000-record zero-allocation hot-loop
 //! tests for `Net.Tls.{Fast,Ktls,QuicBridge,Fast.Spec}`.
@@ -99,7 +99,7 @@ fn net_tls_fast_modules_registered_in_stdlib_package_manifest() {
 
 // =========================================================================
 // 2. Formal Model M6 (`Tls13Machine`): capped=false, 0 violations under
-//    CINCH_MODEL_FAIL_ON_CAPPED=1 + Hegel randomized simulation
+//    CINCH_MODEL_FAIL_ON_CAPPED=1 + Property randomized simulation
 // =========================================================================
 
 #[test]
@@ -211,14 +211,14 @@ module Main where
 }
 
 #[test]
-fn m6_tls13_hegel_simulation_verifies_invariants_and_alert_absorption() {
+fn m6_tls13_property_simulation_verifies_invariants_and_alert_absorption() {
     let src = r#"
 module Main where
   import Data.Bool
   import Data.List
   import Data.Nat
   import Data.Option
-  import Effect.Test.Hegel
+  import Effect.Test.Property
   import Net.Tls.Fast.Spec
 
   gen-send-action :: Gen SendAction
@@ -246,13 +246,13 @@ module Main where
         Yes w1 -> case decide (2 < 3) of
           No _ -> 4
           Yes w2 ->
-            let cfg = HegelConfig 400 256 60 (hegel-seed 9001) in
+            let cfg = PropConfig 400 256 60 (prop-seed 9001) in
             let acts = tls-actions-with (Fin 0 w0) (Fin 1 w1) (Fin 2 w2) in
-            case hegel-check-machine-with cfg 40 tls-init acts (\s -> tls-safety-ok s && (not s.alert-entered || hs-state-eq s.hs-state HsAlert)) of
+            case prop-check-machine-with cfg 40 tls-init acts (\s -> tls-safety-ok s && (not s.alert-entered || hs-state-eq s.hs-state HsAlert)) of
               Ok _ -> 0
               Err _ -> 1
 "#;
-    build_and_run_leak_checked("m6-hegel", src, 0);
+    build_and_run_leak_checked("m6-property", src, 0);
 }
 
 // =========================================================================

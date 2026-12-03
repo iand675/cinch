@@ -1,7 +1,7 @@
 ---
 // An agent's write, check, fix loop, typed out turn by turn on form paper.
 // Every command and every line of output is a recording made from the real
-// compiler by scripts/record-examples.py; the code is the stored example.
+// compiler by scripts/record-examples.mjs; the code is the stored example.
 import recordings from '../data/examples/recordings.json';
 import unchecked from '../data/examples/average-unchecked.cinch?raw';
 import matched from '../data/examples/average-match.cinch?raw';
@@ -19,7 +19,7 @@ const turns = [
   { caption: 'It takes remedy 2 from the message and matches on the list.', code: report(matched), run: rec['average-match.cinch'] },
   { caption: 'The module checks, so it runs the program.', code: '', run: rec['average-report.cinch'] },
 ];
-for (const t of turns) if (!t.run) throw new Error('Missing recording: run scripts/record-examples.py');
+for (const t of turns) if (!t.run) throw new Error('Missing recording: run npm run examples:record');
 // The fact the first rejection asks for, quoted from its recorded message.
 const missing = /obligation `([^`]+)`/.exec(turns[0].run.stderr)?.[1];
 if (!missing) throw new Error('The first agent turn no longer reports a missing obligation');

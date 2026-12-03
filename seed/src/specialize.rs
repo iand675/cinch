@@ -32,6 +32,42 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 type Vector = Vec<Class>;
 
+/// One actual collector decision. `original` is the input unit of this
+/// collector, not a reconstruction of provenance through earlier driving.
+/// This relationship establishes neither a source type nor a memory permission.
+#[derive(Debug)]
+pub struct CollectorOrigin {
+    residual: GlobalId,
+    original: GlobalId,
+    classes: Vec<Class>,
+}
+
+impl CollectorOrigin {
+    pub fn residual(&self) -> &GlobalId { &self.residual }
+    pub fn original(&self) -> &GlobalId { &self.original }
+    pub fn classes(&self) -> &[Class] { &self.classes }
+}
+
+/// Opt-in provenance from the existing materialization decisions. No body or
+/// type table is copied. Later generated units need their own actual origin;
+/// absence here must not be repaired by parsing a generated symbol.
+#[derive(Debug)]
+pub struct CollectorOrigins {
+    entries: Vec<CollectorOrigin>,
+    projection: crate::production_provenance::ProductionSourceProjection,
+}
+
+impl CollectorOrigins {
+    fn new(program: &Program) -> Self { Self { entries: Vec::new(), projection: crate::production_provenance::ProductionSourceProjection::from_input(program) } }
+    pub fn projection(&self) -> &crate::production_provenance::ProductionSourceProjection { &self.projection }
+    pub fn projection_mut(&mut self) -> &mut crate::production_provenance::ProductionSourceProjection { &mut self.projection }
+    pub fn entries(&self) -> &[CollectorOrigin] { &self.entries }
+    pub fn origin(&self, residual: &GlobalId) -> Option<&CollectorOrigin> {
+        self.entries.binary_search_by(|entry| entry.residual.0.cmp(&residual.0))
+            .ok().map(|index| &self.entries[index])
+    }
+}
+
 /// Explicit representation demands from a separately compiled consumer.
 /// Vectors contain concrete word classes, never inferred fallback classes.
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -671,10 +707,11 @@ fn rewrite_poly_niche(
 
 /// Collect and emit the reached copies; `report` records them.
 pub fn specialize(program: &Program, report: &mut OptReport) -> Program {
-    specialize_with_roots(program, report, &[], None)
+    specialize_with_roots(program, report, &[], None, None)
 }
 
-fn specialize_with_roots(program: &Program, report: &mut OptReport, roots: &[ObjectRoot], families: Option<&mut Vec<MethodFamily>>) -> Program {
+fn specialize_with_roots(program: &Program, report: &mut OptReport, roots: &[ObjectRoot],
+    families: Option<&mut Vec<MethodFamily>>, mut origins: Option<&mut CollectorOrigins>) -> Program {
     let mut cx = Cx {
         fns: program.fns.iter().map(|f| (f.id.0.as_str(), f)).collect(),
         insts: program.instances.iter().map(|i| (i.id.0.as_str(), i)).collect(),
@@ -747,37 +784,44 @@ fn specialize_with_roots(program: &Program, report: &mut OptReport, roots: &[Obj
     // Both unit lists are rebuilt below from the collector's decisions, so
     // the skeleton avoids copying every body only to drop it.
     let mut out = program.skeleton();
-    let empty = BTreeSet::new();
+    let mut unit_demands = std::mem::take(&mut cx.units);
+    let mut constructor_demands = std::mem::take(&mut cx.ctors);
     for f in &program.fns {
         if cx.generic(&f.id.0).is_some() {
-            for v in cx.units.get(&f.id.0).unwrap_or(&empty) {
+            for v in unit_demands.remove(&f.id.0).unwrap_or_default() {
                 let mut copy = f.clone();
-                copy.id = GlobalId(spec_name(&f.id.0, v));
-                subst_classes(&mut copy.body, v);
+                copy.id = GlobalId(spec_name(&f.id.0, &v));
+                subst_classes(&mut copy.body, &v);
                 lower_poly_niche_fn(&mut copy, program);
                 cx.rename(&mut copy.body, &slots);
-                copy.repr.params = crate::repr::subst_all(&copy.repr.params, v);
-                copy.repr.result = copy.repr.result.map(|c| c.subst(v));
+                copy.repr.params = crate::repr::subst_all(&copy.repr.params, &v);
+                copy.repr.result = copy.repr.result.map(|c| c.subst(&v));
                 copy.repr.tparams = 0;
                 if let Some(crate::core::PrimOp::Ad { classes, .. } | crate::core::PrimOp::Array { classes, .. } | crate::core::PrimOp::ArrayCompute { classes, .. } | crate::core::PrimOp::Stm { classes, .. } | crate::core::PrimOp::MVar { classes, .. } | crate::core::PrimOp::RwLock { classes, .. } | crate::core::PrimOp::Slots { classes, .. } | crate::core::PrimOp::Alloc { classes, .. }) = &mut copy.prim {
                     *classes = [v.first().copied().unwrap_or(Class::Raw), v.get(1).copied().unwrap_or(Class::Raw)];
                 }
+                report.versions.push(copy.id.0.clone());
+                if let Some(origins) = origins.as_deref_mut() {
+                    origins.projection.copy_unit(&f.id, &copy);
+                    origins.entries.push(CollectorOrigin {
+                        residual: copy.id.clone(), original: f.id.clone(), classes: v,
+                    });
+                }
                 out.fns.push(copy);
-                report.versions.push(spec_name(&f.id.0, v));
             }
         } else if cx.ctor_generic(&f.id.0).is_some() {
             // A constructor unit has no body to rename: its copies differ
             // in their field classes alone (or become 1-word niche functions
             // when a polymorphic pointer-tagged niche plan activates).
-            for v in cx.ctors.get(&f.id.0).unwrap_or(&empty) {
+            for v in constructor_demands.remove(&f.id.0).unwrap_or_default() {
                 let mut copy = f.clone();
-                copy.id = GlobalId(spec_name(&f.id.0, v));
-                copy.repr.params = crate::repr::subst_all(&copy.repr.params, v);
-                copy.repr.result = copy.repr.result.map(|c| c.subst(v));
-                copy.repr.fields = crate::repr::subst_all(&copy.repr.fields, v);
+                copy.id = GlobalId(spec_name(&f.id.0, &v));
+                copy.repr.params = crate::repr::subst_all(&copy.repr.params, &v);
+                copy.repr.result = copy.repr.result.map(|c| c.subst(&v));
+                copy.repr.fields = crate::repr::subst_all(&copy.repr.fields, &v);
                 copy.repr.tparams = 0;
                 if let Some((dname, cplan)) = program.poly_niche_ctors.get(&f.id.0) {
-                    if program.poly_niche.get(dname).is_some_and(|p| p.active(v)) {
+                    if program.poly_niche.get(dname).is_some_and(|p| p.active(&v)) {
                         copy.ctor = None;
                         copy.repr.result = Some(Class::TObj);
                         copy.repr.fields.clear();
@@ -798,13 +842,25 @@ fn specialize_with_roots(program: &Program, report: &mut OptReport, roots: &[Obj
                         };
                     }
                 }
+                report.versions.push(copy.id.0.clone());
+                if let Some(origins) = origins.as_deref_mut() {
+                    origins.projection.copy_unit(&f.id, &copy);
+                    origins.entries.push(CollectorOrigin {
+                        residual: copy.id.clone(), original: f.id.clone(), classes: v,
+                    });
+                }
                 out.fns.push(copy);
-                report.versions.push(spec_name(&f.id.0, v));
             }
         } else {
             let mut kept = f.clone();
             lower_poly_niche_fn(&mut kept, program);
             cx.rename(&mut kept.body, &slots);
+            if let Some(origins) = origins.as_deref_mut() {
+                origins.projection.copy_unit(&f.id, &kept);
+                origins.entries.push(CollectorOrigin {
+                    residual: kept.id.clone(), original: f.id.clone(), classes: Vec::new(),
+                });
+            }
             out.fns.push(kept);
         }
     }
@@ -861,6 +917,9 @@ fn specialize_with_roots(program: &Program, report: &mut OptReport, roots: &[Obj
             families.push(MethodFamily { class: class.clone(), declared_methods: inst.method_count, slots: entries });
         }
     }
+    if let Some(origins) = origins.as_deref_mut() {
+        origins.entries.sort_unstable_by(|left, right| left.residual.0.cmp(&right.residual.0));
+    }
     out
 }
 
@@ -893,13 +952,37 @@ pub fn optimize_object_with_foreign(
     foreign: &[crate::core::FnDef],
     simplifier: &crate::simplify::SimplifyOptions,
 ) -> crate::Result<(Program, OptReport, Vec<MethodFamily>)> {
+    optimize_object_with_foreign_impl(program, profile, roots, foreign, simplifier, None)
+}
+
+pub(crate) fn optimize_object_with_foreign_and_origins(
+    program: &Program,
+    profile: &crate::core::TargetProfile,
+    roots: &[ObjectRoot],
+    foreign: &[crate::core::FnDef],
+    simplifier: &crate::simplify::SimplifyOptions,
+) -> crate::Result<(Program, OptReport, Vec<MethodFamily>, CollectorOrigins)> {
+    let mut origins = CollectorOrigins::new(program);
+    let (program, report, families) = optimize_object_with_foreign_impl(
+        program, profile, roots, foreign, simplifier, Some(&mut origins))?;
+    Ok((program, report, families, origins))
+}
+
+fn optimize_object_with_foreign_impl(
+    program: &Program,
+    profile: &crate::core::TargetProfile,
+    roots: &[ObjectRoot],
+    foreign: &[crate::core::FnDef],
+    simplifier: &crate::simplify::SimplifyOptions,
+    mut origins: Option<&mut CollectorOrigins>,
+) -> crate::Result<(Program, OptReport, Vec<MethodFamily>)> {
     validate_object_roots(program, roots)?;
-    let (residual, mut report) = crate::core::optimize(program, profile)?;
+    let (residual, mut report) = crate::core::optimize_with_projection(program, profile, origins.as_deref_mut().map(|o| &mut o.projection))?;
     validate_object_roots(&residual, roots)?;
     let mut families = Vec::new();
-    let mut out = specialize_with_roots(&residual, &mut report, roots, Some(&mut families));
-    crate::multiversion::apply(&mut out, profile);
-    crate::simplify::simplify_with_foreign(&mut out, foreign, simplifier, &mut report.simplify);
+    let mut out = specialize_with_roots(&residual, &mut report, roots, Some(&mut families), origins.as_deref_mut());
+    crate::multiversion::apply_with_projection(&mut out, profile, origins.as_deref_mut().map(|o| &mut o.projection));
+    crate::simplify::simplify_with_foreign_and_projection(&mut out, foreign, simplifier, &mut report.simplify, origins.as_deref_mut().map(|o| &mut o.projection));
     if report.unrecorded != 0 {
         return Err(crate::Error::plain(format!("object specialization has {} unrecorded representation arguments", report.unrecorded)));
     }
@@ -934,9 +1017,31 @@ pub fn optimize_with_foreign(
     foreign: &[crate::core::FnDef],
     simplifier: &crate::simplify::SimplifyOptions,
 ) -> crate::Result<(Program, OptReport)> {
-    let (residual, mut report) = crate::core::optimize(program, profile)?;
-    let mut out = specialize(&residual, &mut report);
-    crate::multiversion::apply(&mut out, profile);
-    crate::simplify::simplify_with_foreign(&mut out, foreign, simplifier, &mut report.simplify);
+    optimize_with_foreign_impl(program, profile, foreign, simplifier, None)
+}
+
+pub(crate) fn optimize_with_foreign_and_origins(
+    program: &Program,
+    profile: &crate::core::TargetProfile,
+    foreign: &[crate::core::FnDef],
+    simplifier: &crate::simplify::SimplifyOptions,
+) -> crate::Result<(Program, OptReport, CollectorOrigins)> {
+    let mut origins = CollectorOrigins::new(program);
+    let (program, report) = optimize_with_foreign_impl(
+        program, profile, foreign, simplifier, Some(&mut origins))?;
+    Ok((program, report, origins))
+}
+
+fn optimize_with_foreign_impl(
+    program: &Program,
+    profile: &crate::core::TargetProfile,
+    foreign: &[crate::core::FnDef],
+    simplifier: &crate::simplify::SimplifyOptions,
+    mut origins: Option<&mut CollectorOrigins>,
+) -> crate::Result<(Program, OptReport)> {
+    let (residual, mut report) = crate::core::optimize_with_projection(program, profile, origins.as_deref_mut().map(|o| &mut o.projection))?;
+    let mut out = specialize_with_roots(&residual, &mut report, &[], None, origins.as_deref_mut());
+    crate::multiversion::apply_with_projection(&mut out, profile, origins.as_deref_mut().map(|o| &mut o.projection));
+    crate::simplify::simplify_with_foreign_and_projection(&mut out, foreign, simplifier, &mut report.simplify, origins.as_deref_mut().map(|o| &mut o.projection));
     Ok((out, report))
 }

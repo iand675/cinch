@@ -1,0 +1,8 @@
+-- | Actual PEM byte kernels with checked caller-owned test buffers.
+module Main where
+  import Data.Bytes
+  import Data.Bool
+  import Data.Machine
+  import Data.Nat
+  import Data.String
+

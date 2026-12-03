@@ -15,7 +15,7 @@ cargo build --release --manifest-path seed/runtime/Cargo.toml
 
 ## 2. Running Wave 1–6 Microbenchmarks
 
-`benchmarks/engine/microbench.cinch` is a pure Cinch executable that times all 19 Wave 1–6 primitives and protocol/storage/consensus hot paths using `Effect.Clock.clock-monotonic-ns` and enforces `engine-thread-alloc-count () == 0` and `engine-thread-atomic-rc-count () == 0` on every single hot loop:
+`benchmarks/engine/microbench.cinch` is a pure Cinch executable that times all Wave 1–6 primitives and protocol/storage/consensus/HTTP-client hot paths (21 metrics) using `Effect.Clock.clock-monotonic-ns` and enforces `engine-thread-alloc-count () == 0` and `engine-thread-atomic-rc-count () == 0` on every single hot loop:
 
 | Metric | Module | Workload | Invariant |
 | --- | --- | --- | --- |
@@ -39,22 +39,22 @@ cargo build --release --manifest-path seed/runtime/Cargo.toml
 | `wal_crc32c_frame` | `Store.Wal.Format` | 125,000 × 4 KiB hash-chained CRC32C record frames | `allocs == 0`, `atomic_rc == 0` |
 | `vsr_header_codec` | `Consensus.Vsr.Protocol` | 1,000,000 64B header + CRC32C encode/validate cycles | `allocs == 0`, `atomic_rc == 0` |
 
-Run the suite and save a structured JSON report:
+Run the suite and save a structured JSON report (backed by pure-Rust `tools/cinch-gates-bench` via `cinch-engine-bench`):
 
 ```bash
-python3 benchmarks/engine/run_suite.py --out build/engine-bench-report.json
+./benchmarks/engine/run-suite.sh --out build/engine-bench-report.json
 ```
 
 Compare against `benchmarks/engine/baselines.json` (exits non-zero if any zero-alloc/atomic-RC invariant fails or throughput regresses beyond threshold):
 
 ```bash
-python3 benchmarks/engine/compare_baseline.py build/engine-bench-report.json
+./benchmarks/engine/compare-baseline.sh build/engine-bench-report.json
 ```
 
 To refresh `baselines.json` after intentional performance improvements (refuses if any zero-alloc check failed):
 
 ```bash
-python3 benchmarks/engine/compare_baseline.py build/engine-bench-report.json --update-baseline
+./benchmarks/engine/compare-baseline.sh build/engine-bench-report.json --update-baseline
 ```
 
 ### Automated Pure-Cinch LLVM IR & Native Binary Register-Spill Audit (`Engine.Audit`)
@@ -70,6 +70,12 @@ Run the full pure-Cinch stdlib audit suite (with `CINCH_RC_DEBUG=1 CINCH_LEAK_CH
 cargo test --manifest-path seed/Cargo.toml --test engine_codegen_audit -- --nocapture
 ```
 
+For a small real ARM64 ELF object consumer with positive budgets and independent
+vector-spill, GP-spill, call, cold-stub, and missing-symbol refusals, run
+`cargo test --manifest-path seed/Cargo.toml --test engine_codegen_audit engine_audit_arm64_elf_fixture_positive_and_refusal_budgets -- --exact`.
+This does not replace the full emitted-microbenchmark, Mach-O, ELF image-kind,
+or function-section audits above.
+
 See [world_record_report.md](world_record_report.md) for the complete measured Apple M5 Max performance report, LLVM IR audit breakdown, and native ARM64 register-spill counts.
 
 ### Linux Hardware Counters (`perf stat`)
@@ -77,7 +83,7 @@ See [world_record_report.md](world_record_report.md) for the complete measured A
 On Linux hosts with `perf` installed, pass `--perf` to capture `cycles`, `instructions`, `IPC`, `L1-dcache-load-misses`, `LLC-load-misses`, `branch-misses`, and context switches (`cs`):
 
 ```bash
-python3 benchmarks/engine/run_suite.py --perf --out build/engine-bench-linux.json
+./benchmarks/engine/run-suite.sh --perf --out build/engine-bench-linux.json
 ```
 
 On macOS or hosts without `perf`, `--perf` reports `status: "skipped"` gracefully without failing the run.
@@ -90,14 +96,14 @@ Pass `--external` along with running server endpoints to invoke installed extern
 
 ```bash
 # HTTP/1.1 (wrk + wrk2) & HTTP/2 (h2load)
-python3 benchmarks/engine/run_suite.py --external \
+./benchmarks/engine/run-suite.sh --external \
   --http1-url http://127.0.0.1:8080/plaintext \
   --http2-url https://127.0.0.1:8443/plaintext \
   --threads 4 --connections 64 --duration 15 \
   --out build/engine-http-report.json
 
 # Share-nothing RESP3 KV (redis-benchmark)
-python3 benchmarks/engine/run_suite.py --external \
+./benchmarks/engine/run-suite.sh --external \
   --kv-host 127.0.0.1 --kv-port 6379 \
   --connections 64 \
   --out build/engine-kv-report.json
@@ -105,16 +111,16 @@ python3 benchmarks/engine/run_suite.py --external \
 
 ## 4. Unified Formal-Verification Gate Sweep
 
-Run all registered Wave 1–7 formal models (`M1`–`M12` discovered automatically under `seed/prelude/{Engine,Net,Store,Stream,Consensus}/**/Spec.cinch`), 128-byte cache-line isolation audit (`Engine/Ring/Spsc.cinch`), JPL-strict LRAT primitive proof checks (`Prim/SimdExt.cinch`), and unsafe boundary contract audits (`Prim/Atomic.cinch`, `Prim/Sys/Io/{Linux,Darwin}.cinch`) in a single command:
+Run all registered Wave 1–7 formal models (`M1`–`M16` + `M6b`, 34 machines discovered automatically under `seed/prelude/{Engine,Net,Store,Stream,Consensus}/**/Spec.cinch`), 128-byte cache-line isolation audit (`Engine/Ring/Spsc.cinch`), JPL-strict LRAT primitive proof checks (`Prim/SimdExt.cinch`, `Prim/Wide.cinch`, `Text/Crc64.cinch`), implementation-attached proofs, `verify-codegen` translation validation, and unsafe boundary contract audits (`Prim/Atomic.cinch`, `Prim/Sys/Io/{Linux,Darwin}.cinch`) in a single command:
 
 ```bash
-python3 tooling/verification/run_formal_gates.py --wave-sweep
+./tooling/verification/run-formal-gates.sh --wave-sweep
 ```
 
 Emit pure machine-readable JSON for CI artifacts:
 
 ```bash
-python3 tooling/verification/run_formal_gates.py --wave-sweep --json
+./tooling/verification/run-formal-gates.sh --wave-sweep --json
 ```
 
 The sweep fails closed (exit code 1) if any model hits `capped == true`, fails any safety/liveness contract or refinement, or if any primitive, cache-line, or syscall boundary audit reports a violation.

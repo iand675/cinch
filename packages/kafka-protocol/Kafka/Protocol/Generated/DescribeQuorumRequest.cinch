@@ -1,0 +1,120 @@
+-- | Auto-generated Kafka wire protocol module: DescribeQuorumRequest.
+-- API key: 55 | Valid versions: 0-2 | Flexible versions: 0+
+module Kafka.Protocol.Generated.DescribeQuorumRequest where
+
+  import Data.Bool
+  import Data.Bytes
+  import Data.BytesBuilder
+  import Data.Core
+  import Data.List
+  import Data.Machine
+  import Data.Option
+  import Data.Result
+  import Data.String
+  import Data.Uuid
+  import Kafka.Protocol.Primitives
+  import Kafka.Protocol.Wire
+  import Kafka.Protocol.Wire.Primitives
+  import Kafka.Protocol.Message
+
+  export DescribeQuorumRequestPartitionData, default-describe-quorum-request-partition-data, put-describe-quorum-request-partition-data, get-describe-quorum-request-partition-data, DescribeQuorumRequestTopicData, default-describe-quorum-request-topic-data
+  export put-describe-quorum-request-topic-data, get-describe-quorum-request-topic-data, DescribeQuorumRequest, default-describe-quorum-request, put-describe-quorum-request, get-describe-quorum-request
+  export encode-describe-quorum-request, decode-describe-quorum-request, describe-quorum-request-meta, describe-quorum-request-min-version, describe-quorum-request-max-version
+
+  record DescribeQuorumRequestPartitionData where
+    partition-index :: I32
+
+  default-describe-quorum-request-partition-data :: DescribeQuorumRequestPartitionData
+  default-describe-quorum-request-partition-data = DescribeQuorumRequestPartitionData { partition-index = 0 }
+
+  put-describe-quorum-request-partition-data :: I16 -> BytesBuilder %1 -> DescribeQuorumRequestPartitionData -> BytesBuilder
+  put-describe-quorum-request-partition-data ver bb0 msg =
+    let bb1 = put-i32-be bb0 msg.partition-index in
+    if ge-i16 ver 0 then put-empty-tagged-fields bb1 else bb1
+
+  get-describe-quorum-request-partition-data :: I16 -> Bytes -> I64 -> I64 -> Result WireError (DescribeQuorumRequestPartitionData, I64)
+  get-describe-quorum-request-partition-data ver buf p0 end =
+    case get-i32-be buf p0 end of
+      Err e -> Err e
+      Ok (v0, p1) ->
+        case (if ge-i16 ver 0 then skip-tagged-fields buf p1 end else Ok p1) of
+          Err e -> Err e
+          Ok p-tags ->
+            Ok (DescribeQuorumRequestPartitionData { partition-index = v0 }, p-tags)
+
+  record DescribeQuorumRequestTopicData where
+    topic-name :: KafkaString
+    partitions :: KafkaArray DescribeQuorumRequestPartitionData
+
+  default-describe-quorum-request-topic-data :: DescribeQuorumRequestTopicData
+  default-describe-quorum-request-topic-data = DescribeQuorumRequestTopicData { topic-name = mk-kafka-string "", partitions = empty-kafka-array }
+
+  put-describe-quorum-request-topic-data :: I16 -> BytesBuilder %1 -> DescribeQuorumRequestTopicData -> BytesBuilder
+  put-describe-quorum-request-topic-data ver bb0 msg =
+    let bb1 = (put-versioned-string ver 0) bb0 msg.topic-name in
+    let bb2 = (put-versioned-array ver 0 (put-describe-quorum-request-partition-data ver)) bb1 msg.partitions in
+    if ge-i16 ver 0 then put-empty-tagged-fields bb2 else bb2
+
+  get-describe-quorum-request-topic-data :: I16 -> Bytes -> I64 -> I64 -> Result WireError (DescribeQuorumRequestTopicData, I64)
+  get-describe-quorum-request-topic-data ver buf p0 end =
+    case get-versioned-string ver 0 buf p0 end of
+      Err e -> Err e
+      Ok (v0, p1) ->
+        case get-versioned-array ver 0 (get-describe-quorum-request-partition-data ver) buf p1 end of
+          Err e -> Err e
+          Ok (v1, p2) ->
+            case (if ge-i16 ver 0 then skip-tagged-fields buf p2 end else Ok p2) of
+              Err e -> Err e
+              Ok p-tags ->
+                Ok (DescribeQuorumRequestTopicData { topic-name = v0, partitions = v1 }, p-tags)
+
+  record DescribeQuorumRequest where
+    topics :: KafkaArray DescribeQuorumRequestTopicData
+
+  default-describe-quorum-request :: DescribeQuorumRequest
+  default-describe-quorum-request = DescribeQuorumRequest { topics = empty-kafka-array }
+
+  put-describe-quorum-request :: I16 -> BytesBuilder %1 -> DescribeQuorumRequest -> BytesBuilder
+  put-describe-quorum-request ver bb0 msg =
+    let bb1 = (put-versioned-array ver 0 (put-describe-quorum-request-topic-data ver)) bb0 msg.topics in
+    if ge-i16 ver 0 then put-empty-tagged-fields bb1 else bb1
+
+  get-describe-quorum-request :: I16 -> Bytes -> I64 -> I64 -> Result WireError (DescribeQuorumRequest, I64)
+  get-describe-quorum-request ver buf p0 end =
+    case get-versioned-array ver 0 (get-describe-quorum-request-topic-data ver) buf p0 end of
+      Err e -> Err e
+      Ok (v0, p1) ->
+        case (if ge-i16 ver 0 then skip-tagged-fields buf p1 end else Ok p1) of
+          Err e -> Err e
+          Ok p-tags ->
+            Ok (DescribeQuorumRequest { topics = v0 }, p-tags)
+
+  describe-quorum-request-min-version :: I16
+  describe-quorum-request-min-version = 0
+
+  describe-quorum-request-max-version :: I16
+  describe-quorum-request-max-version = 2
+
+  describe-quorum-request-meta :: MessageMeta
+  describe-quorum-request-meta = MessageMeta { api-key = 55, min-version = 0, max-version = 2, flexible-version = Some 0 }
+
+  encode-describe-quorum-request :: I16 -> DescribeQuorumRequest -> Result WireError Bytes
+  encode-describe-quorum-request ver msg =
+    if ge-i16 ver 0 && le-i16 ver 2 then
+      Ok (run-wire-put-with (put-describe-quorum-request ver) msg)
+    else
+      Err (WireUnsupportedVersion "DescribeQuorumRequest" ver)
+
+  decode-describe-quorum-request :: I16 -> Bytes -> Result WireError DescribeQuorumRequest
+  decode-describe-quorum-request ver buf =
+    if ge-i16 ver 0 && le-i16 ver 2 then
+      run-wire-get (get-describe-quorum-request ver) buf
+    else
+      Err (WireUnsupportedVersion "DescribeQuorumRequest" ver)
+
+  implicit instance KafkaMessage_DescribeQuorumRequest :: KafkaMessage DescribeQuorumRequest where
+    message-meta _ = describe-quorum-request-meta
+
+  implicit instance WireCodec_DescribeQuorumRequest :: WireCodec DescribeQuorumRequest where
+    wire-encode ver msg = encode-describe-quorum-request ver msg
+    wire-decode ver buf = decode-describe-quorum-request ver buf

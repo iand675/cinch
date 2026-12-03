@@ -1,0 +1,87 @@
+-- | Auto-generated Kafka wire protocol module: EndTxnRequest.
+-- API key: 26 | Valid versions: 0-5 | Flexible versions: 3+
+module Kafka.Protocol.Generated.EndTxnRequest where
+
+  import Data.Bool
+  import Data.Bytes
+  import Data.BytesBuilder
+  import Data.Core
+  import Data.List
+  import Data.Machine
+  import Data.Option
+  import Data.Result
+  import Data.String
+  import Data.Uuid
+  import Kafka.Protocol.Primitives
+  import Kafka.Protocol.Wire
+  import Kafka.Protocol.Wire.Primitives
+  import Kafka.Protocol.Message
+
+  export EndTxnRequest, default-end-txn-request, put-end-txn-request, get-end-txn-request, encode-end-txn-request, decode-end-txn-request
+  export end-txn-request-meta, end-txn-request-min-version, end-txn-request-max-version
+
+  record EndTxnRequest where
+    transactional-id :: KafkaString
+    producer-id :: I64
+    producer-epoch :: I16
+    committed :: Bool
+
+  default-end-txn-request :: EndTxnRequest
+  default-end-txn-request = EndTxnRequest { transactional-id = mk-kafka-string "", producer-id = 0, producer-epoch = 0, committed = False }
+
+  put-end-txn-request :: I16 -> BytesBuilder %1 -> EndTxnRequest -> BytesBuilder
+  put-end-txn-request ver bb0 msg =
+    let bb1 = (put-versioned-string ver 3) bb0 msg.transactional-id in
+    let bb2 = put-i64-be bb1 msg.producer-id in
+    let bb3 = put-i16-be bb2 msg.producer-epoch in
+    let bb4 = put-bool bb3 msg.committed in
+    if ge-i16 ver 3 then put-empty-tagged-fields bb4 else bb4
+
+  get-end-txn-request :: I16 -> Bytes -> I64 -> I64 -> Result WireError (EndTxnRequest, I64)
+  get-end-txn-request ver buf p0 end =
+    case get-versioned-string ver 3 buf p0 end of
+      Err e -> Err e
+      Ok (v0, p1) ->
+        case get-i64-be buf p1 end of
+          Err e -> Err e
+          Ok (v1, p2) ->
+            case get-i16-be buf p2 end of
+              Err e -> Err e
+              Ok (v2, p3) ->
+                case get-bool buf p3 end of
+                  Err e -> Err e
+                  Ok (v3, p4) ->
+                    case (if ge-i16 ver 3 then skip-tagged-fields buf p4 end else Ok p4) of
+                      Err e -> Err e
+                      Ok p-tags ->
+                        Ok (EndTxnRequest { transactional-id = v0, producer-id = v1, producer-epoch = v2, committed = v3 }, p-tags)
+
+  end-txn-request-min-version :: I16
+  end-txn-request-min-version = 0
+
+  end-txn-request-max-version :: I16
+  end-txn-request-max-version = 5
+
+  end-txn-request-meta :: MessageMeta
+  end-txn-request-meta = MessageMeta { api-key = 26, min-version = 0, max-version = 5, flexible-version = Some 3 }
+
+  encode-end-txn-request :: I16 -> EndTxnRequest -> Result WireError Bytes
+  encode-end-txn-request ver msg =
+    if ge-i16 ver 0 && le-i16 ver 5 then
+      Ok (run-wire-put-with (put-end-txn-request ver) msg)
+    else
+      Err (WireUnsupportedVersion "EndTxnRequest" ver)
+
+  decode-end-txn-request :: I16 -> Bytes -> Result WireError EndTxnRequest
+  decode-end-txn-request ver buf =
+    if ge-i16 ver 0 && le-i16 ver 5 then
+      run-wire-get (get-end-txn-request ver) buf
+    else
+      Err (WireUnsupportedVersion "EndTxnRequest" ver)
+
+  implicit instance KafkaMessage_EndTxnRequest :: KafkaMessage EndTxnRequest where
+    message-meta _ = end-txn-request-meta
+
+  implicit instance WireCodec_EndTxnRequest :: WireCodec EndTxnRequest where
+    wire-encode ver msg = encode-end-txn-request ver msg
+    wire-decode ver buf = decode-end-txn-request ver buf

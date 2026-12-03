@@ -30,6 +30,7 @@ module Data.Bytes where
   export bytes-load-u128, bytes-store-u128, bytes-load-u128-at, bytes-store-u128-at
   export bytes-find-byte-from, bytes-find-substring-from, bytes-match-range
   export bytes-data, bytes-copy-range, bytes-compare, bytes-from-list, bytes-from-u8s, sha256-bytes
+  export bytes-split-spans
 
 
   -- `nat-cmp`/`int-cmp` return the raw -1/0/1 immediate at `I64`, so
@@ -79,6 +80,15 @@ module Data.Bytes where
   -- same buffer and overlap). A copy loop written here would box a `Nat`
   -- for every index step, so every bulk copy goes through this.
   foreign import ccall "cinch.runtime.bytesCopy" bytes-copy-range :: using (di + n <= bytes-len dst, si + n <= bytes-len src) => (dst :: Bytes) -> (src :: Bytes) -> (di :: Nat) -> (si :: Nat) -> (n :: Nat) -> Unit
+
+  -- Every runtime buffer, of any length, admits these complementary copy
+  -- spans at a checked cut. This certifies range arithmetic, not equality
+  -- of copied byte contents or injectivity of an encoded message.
+  proof bytes-split-spans :: (input :: Bytes) -> (cut :: Nat) ->
+    (inside :: cut <= bytes-len input) ->
+    Eq (cut + (bytes-len input - cut)) (bytes-len input) &&
+    (bytes-len input - cut <= bytes-len input)
+  proof bytes-split-spans input cut inside = by omega
 
   -- The lexicographic order of two buffers' contents as the raw -1/0/1
   -- immediate (the `nat-cmp` convention), read in place: no copy and

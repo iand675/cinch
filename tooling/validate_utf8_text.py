@@ -9,7 +9,6 @@ import re
 import resource
 import subprocess
 import time
-from render_utf8_text_consumer import rendered, groups
 from validate_url import digest
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -53,7 +52,9 @@ def main() -> None:
     parser.add_argument('--opt-level', choices=['0', '2'], default='2')
     parser.add_argument('--artifacts', type=Path, required=True)
     parser.add_argument('--output', type=Path, required=True)
-    parser.add_argument('--group', choices=groups(), help='One bounded diagnostic group instead of full coverage')
+    parser.add_argument('--group', choices=json.loads(subprocess.check_output(
+        [str(ROOT / 'tooling/cinch-unicode-tools.sh'), 'groups'], text=True,
+    )), help='One bounded diagnostic group instead of full coverage')
     args = parser.parse_args(); os.sched_setaffinity(0, {args.cpu})
     producer = json.loads(args.provider.read_text())
     if producer['sources']['Data.String']['sha256'] != STRING_SHA256:
@@ -76,7 +77,10 @@ def main() -> None:
     artifacts = args.artifacts.resolve(); project = artifacts / 'project'; project.mkdir(parents=True, exist_ok=True)
     if args.consumer_source is not None and args.group is not None:
         parser.error('--consumer-source cannot be combined with a corpus group')
-    source = project / 'Main.cinch'; source.write_text(args.consumer_source.read_text() if args.consumer_source else rendered())
+    source = project / 'Main.cinch'
+    source.write_text(args.consumer_source.read_text() if args.consumer_source else subprocess.check_output(
+        [str(ROOT / 'tooling/cinch-unicode-tools.sh'), 'utf8-text'], text=True,
+    ))
     sources = source_closure(project, source, args.facade_source, {row[0] for row in interfaces}) + [source]
     executable = artifacts / 'consumer'; ir = artifacts / 'consumer.ll'
     if args.frontend == 'rust':

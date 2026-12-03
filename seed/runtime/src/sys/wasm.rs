@@ -57,6 +57,37 @@ pub(super) fn close(_fd: i64) -> (i64, i64) {
     unsupported()
 }
 
+pub(super) const EWOULDBLOCK: i64 = 11;
+pub(super) const EINPROGRESS: i64 = 115;
+
+pub(super) fn tcp_socket(_ipv6: bool) -> (i64, i64) {
+    unsupported()
+}
+
+pub(super) fn tcp_connect(_fd: i64, _addr: &[u8]) -> (i64, i64) {
+    unsupported()
+}
+
+pub(super) fn tcp_recv(_fd: i64, _buf: &mut [u8]) -> (i64, i64) {
+    unsupported()
+}
+
+pub(super) fn tcp_prepare_write(_fd: i64) -> (i64, i64) {
+    unsupported()
+}
+
+pub(super) fn tcp_send(_fd: i64, _buf: &[u8]) -> (i64, i64) {
+    unsupported()
+}
+
+pub(super) fn tcp_wait(_fd: i64, _write: bool, _timeout_ns: i64) -> (i64, i64) {
+    unsupported()
+}
+
+pub(super) fn tcp_error(_fd: i64) -> (i64, i64) {
+    unsupported()
+}
+
 pub(super) fn open(_path: &[u8], _flags: i32) -> (i64, i64) {
     unsupported()
 }

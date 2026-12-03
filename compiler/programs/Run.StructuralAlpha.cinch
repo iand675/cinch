@@ -1,0 +1,192 @@
+module Main where
+  import Cinch.Type
+  import Cinch.Index (IInteger, IRigid)
+  import Cinch.Structural
+  import Cinch.StructuralDocument
+  import Cinch.Document
+  import Text.Show (int-to-string)
+  import Data.Nat (nat-to-int)
+  import Algebra.Semigroup
+
+  nat :: UType
+  nat = UCon "Nat" KType
+  rigid :: Nat -> UType
+  rigid id = URigid id ("type-" <> int-to-string (nat-to-int id)) (id + 3) KType
+  equal-type :: UType -> UType -> Bool
+  equal-type first second = valid-type first && valid-type second && same-shape first second
+  admit :: String -> List Nat -> List UType -> UType -> List (StructuralClause UType) -> List (StructuralFunction UType) -> Option (StructuralFunction UType)
+  admit name ids parameters result clauses dependencies = check-structural-function equal-type core-list-type core-list-element core-tuple-fields integer-literal-valid structural-arithmetic-valid substitute-rigid-types name ids parameters result clauses dependencies
+  append-graph :: String -> UType -> List Nat -> Nat -> Bool -> Option (StructuralFunction UType)
+  append-graph name element ids base drop =
+    let input = base + 1 in let output = base + 2 in let alias = base + 3 in
+    let head = base + 4 in let tail = base + 5 in let list = core-list-type element in
+    let call = SCall name (map rigid ids) (SArgument (SLocal tail) (SArgument (SLocal output) SArgumentsEnd)) in
+    admit name ids [list, list] list [SClause [SBind input list, SBind output list]
+      (SLet alias (SLocal input) (SListCase (SLocal alias) (SLocal output) head tail
+        (if drop then call else SCons element (SLocal head) call)))] []
+  polymorphic-append :: Nat -> Nat -> Bool -> Option (StructuralFunction UType)
+  polymorphic-append id base drop = append-graph "Main.append" (rigid id) [id] base drop
+  same :: Option (StructuralFunction UType) -> Option (StructuralFunction UType) -> Bool
+  same first second = case (first, second) of
+    (Some one, Some two) -> let a = checked-structural-function one in let b = checked-structural-function two in
+      structural-function-equal a b && structural-function-equal b a
+    other -> False
+  different :: Option (StructuralFunction UType) -> Option (StructuralFunction UType) -> Bool
+  different first second = case (first, second) of
+    (Some one, Some two) -> let a = checked-structural-function one in let b = checked-structural-function two in
+      not (structural-function-equal a b) && not (structural-function-equal b a)
+    other -> False
+  raw-different :: Option (StructuralFunction UType) -> Option (StructuralFunction UType) -> Bool
+  raw-different first second = case (first, second) of
+    (Some one, Some two) -> structural-document carrier-tree one /= structural-document carrier-tree two
+    other -> False
+  constant-graph :: Int -> Option (StructuralFunction UType)
+  constant-graph number = admit "Main.constant" [] [] nat [SClause [] (SNumber nat number)] []
+  pick-graph :: List Nat -> Nat -> Nat -> Nat -> Bool -> Option (StructuralFunction UType)
+  pick-graph ids a b base second =
+    let first-type = core-list-type (rigid a) in let second-type = core-list-type (rigid b) in
+    admit "Main.pick" ids [first-type, second-type] (if second then second-type else first-type)
+      [SClause [SBind base first-type, SBind (base + 1) second-type] (SLocal (if second then base + 1 else base))] []
+  argument-order :: Bool -> Option (StructuralFunction UType)
+  argument-order second = admit "Main.pick-nat" [] [nat, nat] nat [SClause [SBind 5 nat, SBind 6 nat] (SLocal (if second then 6 else 5))] []
+  unused-types :: String -> List Nat -> Nat -> Option (StructuralFunction UType)
+  unused-types name ids base = admit name ids [nat] nat [SClause [SBind base nat] (SLocal base)] []
+  forward-graph :: Nat -> Nat -> Nat -> Nat -> Nat -> Bool -> Option (StructuralFunction UType)
+  forward-graph a b dependency-a dependency-b base reverse = case unused-types "Main.generic" [dependency-a, dependency-b] (base + 20) of
+    Some dependency -> admit "Main.forward" [a, b] [nat] nat [SClause [SBind base nat]
+      (SCall "Main.generic" (if reverse then [rigid b, rigid a] else [rigid a, rigid b]) (SArgument (SLocal base) SArgumentsEnd))] [dependency]
+    None -> None
+  callee-graph :: Bool -> Option (StructuralFunction UType)
+  callee-graph alternate = case (unused-types "Main.first" [] 40, unused-types "Main.second" [] 50) of
+    (Some first, Some second) -> admit "Main.caller" [] [nat] nat [SClause [SBind 1 nat]
+      (SCall (if alternate then "Main.second" else "Main.first") [] (SArgument (SLocal 1) SArgumentsEnd))] [first, second]
+    other -> None
+  case-graph :: Nat -> Bool -> Option (StructuralFunction UType)
+  case-graph base changed = let list = core-list-type nat in
+    admit "Main.case" [] [list] nat [SClause [SBind base list]
+      (SListCase (SLocal base) (SNumber nat 0) (base + 1) (base + 2)
+        (SLet (base + 3) (SLocal (base + 1)) (if changed then SNumber nat 1 else SLocal (base + 3))))] []
+  type-spine :: List UType -> UType
+  type-spine types = case types of [] -> UEnd; first : rest -> UArg first (type-spine rest)
+  tuple-type :: List UType -> UType
+  tuple-type types = UTuple (type-spine types)
+  two :: StructuralExpr UType -> StructuralExpr UType -> StructuralArguments UType
+  two first second = SArgument first (SArgument second SArgumentsEnd)
+  number :: Int -> UType
+  number value = UIndex nat (IInteger value)
+  empty-list :: UType
+  empty-list = UIndexList nat UEnd
+  single-list :: Int -> UType
+  single-list value = UIndexList nat (UArg (number value) empty-list)
+  list-pair :: UType
+  list-pair = tuple-type [core-list-type nat, core-list-type nat]
+  tuple-append :: Nat -> Bool -> Option (StructuralFunction UType)
+  tuple-append base cross = let list = core-list-type nat in
+    let head = base + 1 in let tail = base + 2 in let output = base + 3 in let next = base + 4 in
+    admit "Main.tuple-append" [] [list-pair] list
+      [ SClause [STuplePattern list-pair [SNilPattern nat, SBind output list]] (SLocal output)
+      , SClause [STuplePattern list-pair [SConsPattern nat (SBind head nat) (SBind tail list), SBind output list]]
+          (SCons nat (SLocal head) (SLet next (STuple list-pair
+            (if cross then two (SLocal output) (SLocal tail) else two (SLocal tail) (SLocal output)))
+            (SCall "Main.tuple-append" [] (SArgument (SLocal next) SArgumentsEnd))))
+      ] []
+  tuple-case :: Nat -> Bool -> Option (StructuralFunction UType)
+  tuple-case base incomplete = let list = core-list-type nat in let pair = tuple-type [list, nat] in
+    let input = base in let head = base + 1 in let tail = base + 2 in let value = base + 3 in
+    let nonempty = SClause [STuplePattern pair [SConsPattern nat (SBind head nat) (SBind tail list), SBind value nat]] (SLocal head) in
+    admit "Main.tuple-case" [] [pair] nat [SClause [SBind input pair]
+      (SCase (SLocal input) (if incomplete then [nonempty] else
+        [SClause [STuplePattern pair [SNilPattern nat, SBind value nat]] (SLocal value), nonempty]))] []
+  tuple-return :: Nat -> Bool -> Option (StructuralFunction UType)
+  tuple-return base changed = let triple = tuple-type [nat, tuple-type [nat, nat], core-list-type nat] in
+    admit "Main.tuple-return" [] [nat] triple [SClause [SBind base nat]
+      (STuple triple (SArgument (SLocal base) (SArgument
+        (STuple (tuple-type [nat, nat]) (two (SLocal base) (SNumber nat (if changed then 2 else 1))))
+        (SArgument (SNil nat) SArgumentsEnd))))] []
+  tuple-project :: Nat -> Option (StructuralFunction UType)
+  tuple-project slot = let pair = tuple-type [nat, nat] in
+    admit "Main.tuple-project" [] [pair] nat [SClause [SBind 1 pair] (SProject slot (SLocal 1))] []
+  replay :: Option (StructuralFunction UType) -> UType -> UType -> Bool
+  replay graph arguments expected = case graph of
+    Some function -> let checked = checked-structural-function function in
+      let document = structural-document (\value -> value) checked in
+      case read-checked-structural-function document of
+        Some decoded -> structural-function-equal checked decoded &&
+          same-shape (normalize-structural-call 64 decoded UEnd arguments) expected
+        None -> False
+    None -> False
+  refused :: Option (StructuralFunction UType) -> Bool
+  refused graph = case graph of None -> True; Some function -> False
+  malformed-tuple :: StructuralExpr UType -> Bool
+  malformed-tuple expression = refused (admit "Main.bad-tuple" [] [] nat [SClause [] expression] [])
+  json-array :: List Json -> Json
+  json-array values = case values of [] -> JArrEnd; first : rest -> JArr first (json-array rest)
+  forged-expression :: Json -> Bool
+  forged-expression expression = let document = json-array [JStr "structural-function-v1", JStr "Main.forged",
+    JArrEnd, JArrEnd, carrier-tree nat, json-array [json-array [JArrEnd, expression]], JArrEnd] in
+    case read-checked-structural-function document of None -> True; Some graph -> False
+  tuple-unknown-stays-residual :: Bool
+  tuple-unknown-stays-residual = let pair = tuple-type [nat, nat] in
+    case admit "Main.unknown-tuple" [] [pair] nat
+      [SClause [STuplePattern pair [SBind 1 nat, SBind 2 nat]] (SLocal 1), SClause [SWild pair] (SNumber nat 99)] [] of
+      Some graph -> let checked = checked-structural-function graph in
+        case normalize-structural-call 32 checked UEnd (UArg (UIndex pair (IRigid 80 "unknown" 0)) UEnd) of
+          UIndexStructural function actuals arguments -> structural-function-equal checked function
+          other -> False
+      None -> False
+  tuple-checks :: List Bool
+  tuple-checks = let pair = tuple-type [nat, nat] in let list = core-list-type nat in
+    [ same (tuple-append 10 False) (tuple-append 1000 False)
+    , refused (tuple-append 10 True)
+    , replay (tuple-append 10 False) (UArg (UIndexTuple list-pair (UArg (single-list 7) (UArg (single-list 9) UEnd))) UEnd)
+        (UIndexList nat (UArg (number 7) (single-list 9)))
+    , same (tuple-case 10 False) (tuple-case 1000 False)
+    , refused (tuple-case 10 True)
+    , replay (tuple-case 10 False) (UArg (UIndexTuple (tuple-type [list, nat]) (UArg empty-list (UArg (number 11) UEnd))) UEnd) (number 11)
+    , replay (tuple-case 10 False) (UArg (UIndexTuple (tuple-type [list, nat]) (UArg (single-list 7) (UArg (number 11) UEnd))) UEnd) (number 7)
+    , same (tuple-return 10 False) (tuple-return 1000 False)
+    , different (tuple-return 10 False) (tuple-return 1000 True)
+    , replay (tuple-return 10 False) (UArg (number 7) UEnd)
+        (UIndexTuple (tuple-type [nat, pair, list]) (UArg (number 7) (UArg (UIndexTuple pair (UArg (number 7) (UArg (number 1) UEnd))) (UArg empty-list UEnd))))
+    , replay (tuple-project 0) (UArg (UIndexTuple pair (UArg (number 7) (UArg (number 9) UEnd))) UEnd) (number 7)
+    , replay (tuple-project 1) (UArg (UIndexTuple pair (UArg (number 7) (UArg (number 9) UEnd))) UEnd) (number 9)
+    , refused (tuple-project 2)
+    , malformed-tuple (SProject 0 (STuple nat SArgumentsEnd))
+    , malformed-tuple (SProject 0 (STuple pair (SArgument (SNumber nat 0) SArgumentsEnd)))
+    , malformed-tuple (SProject 0 (STuple pair (two (SNumber nat 0) (SNil nat))))
+    , refused (admit "Main.duplicate" [] [pair] nat [SClause [STuplePattern pair [SBind 1 nat, SBind 1 nat]] (SLocal 1)] [])
+    , refused (admit "Main.bad-pattern" [] [pair] nat [SClause [STuplePattern pair [SBind 1 nat]] (SLocal 1)] [])
+    , refused (admit "Main.capture" [] [pair] nat [SClause [SBind 1 pair] (SCase (SLocal 1) [SClause [STuplePattern pair [SBind 1 nat, SBind 2 nat]] (SLocal 2)])] [])
+    , tuple-unknown-stays-residual
+    , not (valid-type (UIndexTuple pair (UArg (number 7) UEnd)))
+    , not (valid-type (UIndexTuple pair (UArg (number 7) (UArg empty-list UEnd))))
+    , not (valid-type (UIndexTuple nat UEnd))
+    , forged-expression (json-array [JStr "project", JNum (-1), json-array [JStr "number", carrier-tree nat, JNum 0]])
+    , forged-expression (json-array [JStr "tuple", carrier-tree nat, JArrEnd])
+    , forged-expression (json-array [JStr "case", json-array [JStr "number", carrier-tree nat, JNum 0], JArrEnd])
+    , forged-expression (json-array [JStr "project", JNum 0, json-array [JStr "tuple", carrier-tree pair, json-array [json-array [JStr "number", carrier-tree nat, JNum 0]]]])
+    , forged-expression (json-array [JStr "tuple", carrier-tree pair, JArrEnd, JNum 0])
+    ]
+  checks :: List Bool
+  checks =
+    [ same (polymorphic-append 101 10 False) (polymorphic-append 601 1000 False)
+    , raw-different (polymorphic-append 101 10 False) (polymorphic-append 601 1000 False)
+    , different (polymorphic-append 101 10 False) (polymorphic-append 601 1000 True)
+    , different (constant-graph 0) (constant-graph 1)
+    , different (append-graph "Main.append" (UCon "Widget.A" KType) [] 10 False) (append-graph "Main.append" (UCon "Widget.B" KType) [] 100 False)
+    , different (append-graph "Main.append" nat [] 10 False) (append-graph "Other.append" nat [] 100 False)
+    , different (pick-graph [11, 12] 11 12 30 False) (pick-graph [12, 11] 11 12 130 False)
+    , different (argument-order False) (argument-order True)
+    -- Each dependency has its own binder map, even when its IDs happen to
+    -- overlap the caller's IDs in a different elaboration.
+    , same (forward-graph 11 12 101 102 30 False) (forward-graph 701 702 701 702 300 False)
+    , different (forward-graph 11 12 101 102 30 False) (forward-graph 701 702 801 802 300 True)
+    , different (callee-graph False) (callee-graph True)
+    , same (case-graph 10 False) (case-graph 1000 False)
+    , different (case-graph 10 False) (case-graph 1000 True)
+    , different (append-graph "Main.append" (rigid 101) [] 10 False) (append-graph "Main.append" (rigid 601) [] 100 False)
+    ] <> tuple-checks
+  verdict :: Nat -> List Bool -> Int
+  verdict slot outcomes = case outcomes of [] -> 0; True : rest -> verdict (slot + 1) rest; False : rest -> nat-to-int slot
+  main :: Unit -> Int
+  main unit = verdict 1 checks

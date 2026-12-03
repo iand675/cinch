@@ -16,20 +16,25 @@
 
 module Cinch.Pipeline where
 
-  import Cinch.Ast (Program, Module, module-decls, module-name-index, Decl, DClass, strip-test-declarations)
-  import Cinch.Check (CheckedProgram, check-and-retain-with-interfaces, check-and-retain-with-admitted-interfaces, check-and-retain-with-interfaces-tuned, check-and-retain-with-admitted-interfaces-tuned, prepare-admitted-check, prepare-admitted-check-tuned, prepare-admitted-check-cached, with-generated)
+  import Cinch.Ast (Program, Module, module-decls, module-name-index, decl-spine, Decl, DClass, DFun, DTestAttr, TestSpec, MkTestSpec, TestCaseKind, strip-test-declarations)
+  import Cinch.Check (CheckedProgram, check-and-retain-with-interfaces, check-and-retain-with-admitted-interfaces, check-and-retain-with-interfaces-tuned, check-and-retain-with-admitted-interfaces-tuned, prepare-admitted-check, prepare-admitted-check-tuned, prepare-admitted-check-dynamic, with-generated)
   import Cinch.Core (CoreDefinition)
   import Cinch.CoreBody (dense-claims-verified)
-  import Cinch.Infer (elaboration-core, elaboration-proof-todos, elaboration-repr-sites)
+  import Cinch.Infer (elaboration-core, elaboration-data, elaboration-proof-todos, elaboration-method-scope, elaboration-repr-sites)
+  import Cinch.Type (Quant, KType, KFun, scheme-params)
   import Cinch.Driver (link-and-report, link-only-and-report)
   import Cinch.Ir (emit-checked-diagnostics, emit-checked-program)
   import Cinch.RuntimeIr (check-runtime-entry, emit-runtime-program, emit-runtime-program-counting, runtime-library-unit-roots, emit-runtime-library-object-with-object)
   import Cinch.RuntimeIr (emit-runtime-program-for-profile, emit-runtime-program-for-profile-tuned, emit-runtime-program-for-profile-cached, emit-runtime-library-artifact-for-profile, emit-runtime-library-artifact-for-profile-tuned, UnitIrCache, empty-unit-ir-cache, discover-tests, emit-runtime-test-harness-for-profile-tuned, discover-benchmarks, emit-runtime-bench-harness-for-profile-tuned)
-  import Cinch.Parallel (CompileStrategy, Latency, Throughput, Release, CompileTuning, default-tuning, tuning-with-strategy, tuning-with-workers, tuning-with-prim-verify, tuning-with-jpl, tuning-with-proof-cache, tuning-with-replay-only, tuning-with-deny-todo, tuning-with-word-size, tuning-is-latency, tuning-is-throughput, tuning-is-release, parse-compile-strategy, parse-nat-word, apply-worker-budget)
-  import Cinch.TestRunner (TestCliConfig, config-list-only, config-no-run, config-leak-check, config-clang, list-tests-output, run-test-suite)
+  import Cinch.RuntimeIr (DiscoveredTest)
+  import Cinch.RuntimeIr (emit-runtime-library-artifact-for-profile-tuned-with-source)
+  import Cinch.Parallel (CompileStrategy, Latency, Throughput, Release, CompileTuning, default-tuning, tuning-with-strategy, tuning-with-workers, tuning-with-prim-verify, tuning-with-jpl, tuning-with-proof-cache, tuning-with-replay-only, tuning-with-deny-todo, tuning-with-target-profile, tuning-is-latency, tuning-is-throughput, tuning-is-release, parse-compile-strategy, parse-nat-word, apply-worker-budget)
+  import Cinch.TestRunner (TestCliConfig, config-list-only, config-no-run, config-leak-check, config-clang, parse-test-cli-args, run-mutation-suite, list-tests-output, run-test-suite)
   import Cinch.BenchRunner (BenchCliConfig, bench-cfg-list-only, bench-cfg-no-run, bench-cfg-leak-check, bench-cfg-opt-level, bench-cfg-clang, list-benchmarks-output, run-benchmark-suite)
-  import Cinch.Incremental (ProgramIndex, index-body-count, IncrementalPlan, PlanReuseIr, PlanBodyOnly, PlanFullRebuild, IncrementalSession, empty-incremental-session, plan-incremental-build, record-incremental-success, invalidate-incremental-session, render-ready-event, render-plan-event, render-done-event, render-error-event, render-stats-event)
+  import Cinch.Incremental (ProgramIndex, index-body-count, IncrementalPlan, PlanReuseIr, PlanBodyOnly, PlanFullRebuild, IncrementalSession, empty-incremental-session, session-for-target, plan-incremental-build, record-incremental-success, invalidate-incremental-session, render-ready-event, render-plan-event, render-done-event, render-error-event, render-stats-event)
   import Cinch.Object (RuntimeObject, RuntimeObjectConfig, read-object-unit-roots, read-runtime-object-publication, read-runtime-object-config, runtime-object-input-files, read-runtime-object-mode, read-runtime-object-client-mode, admit-runtime-object-client-mode, admit-runtime-object-package-client, admit-runtime-object-mode, object-has-unit-symbol)
+  import Cinch.Object (read-object-runtime-artifact)
+  import Cinch.RuntimeAbi (SelectedRuntimeArtifact)
   import Cinch.PackageWrite (encode-interface-package, encode-object-package)
   import Cinch.Parse (parse-program)
   import Cinch.Parse (parse-program-with, parse-program-with-index, parse-program-with-index-tuned)
@@ -45,10 +50,12 @@ module Cinch.Pipeline where
   import Cinch.Interface (fnv-source-hash, sha256-hex)
   import Cinch.TargetLiterals (target-literal-errors)
   import Cinch.Target (TargetProfile, selection-arch, target-ir-header, target-profile, target-view-program, host-profile)
-  import Cinch.PrimVerify (validate-program-codegen-for-word-bits, render-tv-reports, tv-reports-disproved)
+  import Cinch.PrimVerify (TvReport, tv-report-status, SourceResourceModel, SourceUnboundedResources, source-execution-context, source-execution-context-with-emission, source-execution-context-with-resource-model, source-execution-resource-assumption, validate-program-codegen-with-context, render-tv-reports)
+  import Cinch.Mutate (CompileFailCase, extract-compile-fail-program, inject-compile-fail-case, verify-compile-fail-result, has-any-compile-fail-or-mutation-attr, check-program-mutations, collect-cli-mutation-entries, collect-program-mutants, strip-mutate-and-cf-attrs, check-one-mutant-verify, GeneratedMutant, mutant-id, mutant-module, mutant-fn, mutant-mutator, mutant-desc, MutantVerdict, MkMutantVerdict, verdict-id, verdict-module, verdict-fn, verdict-mutator, verdict-desc, verdict-status, verdict-detail, build-schemata-program, render-mutation-json, render-mutation-human, count-survived-verdicts)
+  import Cinch.Mutate (collect-mutation-entries, prepare-mutation-baseline, count-unresolved-verdicts)
   import Algebra.Semigroup
   import Effect.Clock (clock-monotonic-ns)
-  import Effect.Process (process-run, command)
+  import Effect.Process (process-run, command, command-with-env)
   import Cinch.Document
   import Data.Bytes (bytes-compare, bytes-len)
   import Data.HashMap (HashMap, hash-map-empty, hash-map-insert, hash-map-lookup)
@@ -60,7 +67,7 @@ module Cinch.Pipeline where
   import Text.Scan (string-contains, string-strip, string-starts-with, string-drop)
   import Text.Lex (bytes-slice)
   import Text.Parse (Bundle, Failed, ParseError, ParseOutcome, Parsed, render-bundle)
-  import Text.Show (int-to-string)
+  import Text.Show (int-to-string, nat-to-string)
   import Text.StringBuilder (with-string-sink-file, sb-sink-push-str)
   import Relation.Eq (Eq)
 
@@ -300,16 +307,18 @@ module Cinch.Pipeline where
     headers :: HashMap String Module
     provider :: RuntimeObject
     resolve :: Program -> List LoadedInterface -> (Program, List Diagnostic, Bool)
-    retain-cached :: CompileTuning -> Bool -> HashMap String CoreDefinition -> Program -> Result (List Diagnostic) CheckedProgram
+    retain-current :: CompileTuning -> Bool -> Program -> Result (List Diagnostic) CheckedProgram
     source :: String
+    target-cache-key :: String
 
   -- Execute one resident incremental build request (shared by --serve-ir and
   -- --serve-stream). Uses REAPER item fingerprinting + INCR body-only recheck
   -- + LINK per-unit IR cache reuse when the surface holds, and falls back
   -- cleanly to the parallel full build on surface/proof/overlay changes.
   run-incremental-request-env :: forall r. using (io :: Io r) => Bool -> CompileTuning -> ServeEnv -> Bytes -> IncrementalSession ->{IO r, Diverge} IncrementalStep
-  run-incremental-request-env streaming tuning env src session = case env of
-    ServeEnv profile inlining debug reclaim interfaces headers provider resolve retain-cached source ->
+  run-incremental-request-env streaming tuning env src incoming-session = case env of
+    ServeEnv profile inlining debug reclaim interfaces headers provider resolve retain-current source target-cache-key ->
+      let session = session-for-target target-cache-key incoming-session in
       let next-rev = session.revision + 1 in
       let use-inline = effective-inlining tuning inlining in
       case parse-for-tuning tuning source src headers of
@@ -348,9 +357,10 @@ module Cinch.Pipeline where
                       PlanReuseIr new-idx cached-ir reused-n ->
                         case write-stream-text streaming (render-plan-event next-rev "noop" 0 reused-n) of
                           _ -> StepSuccess (RuntimeOutput (string-to-bytes cached-ir) (string-to-bytes "") pipeline-ok) session "noop" 0 reused-n 0 0
-                      PlanBodyOnly new-idx dirty-list dirty-set reusable-core dirty-n reused-n ->
-                        case write-stream-text streaming (render-plan-event next-rev "body-only" dirty-n reused-n) of
-                          _ -> case retain-resolved-source profile (retain-cached tuning retained reusable-core) (resolved, []) of
+                      PlanBodyOnly new-idx dirty-list dirty-set dirty-n reused-n ->
+                        let rechecked = index-body-count new-idx in
+                        case write-stream-text streaming (render-plan-event next-rev "body-only" rechecked 0) of
+                          _ -> case retain-resolved-source profile (retain-current tuning retained) (resolved, []) of
                             Err errors ->
                               let msg = render-source-diagnostics src (explain-expansion-errors expanded errors) in
                               StepFailure (failure-output msg pipeline-check-refused) (invalidate-incremental-session session) msg pipeline-check-refused
@@ -361,12 +371,12 @@ module Cinch.Pipeline where
                                   let msg = render-diagnostics errors in
                                   StepFailure (failure-output msg pipeline-emit-refused) (invalidate-incremental-session session) msg pipeline-emit-refused
                                 Ok (ir-text, next-cache, emitted-n, reused-units) ->
-                                  let next-session = record-incremental-success session new-idx checked next-cache ir-text in
-                                  StepSuccess (RuntimeOutput (string-to-bytes ir-text) (string-to-bytes "") pipeline-ok) next-session "body-only" dirty-n reused-n emitted-n reused-units
+                                  let next-session = record-incremental-success session new-idx next-cache ir-text in
+                                  StepSuccess (RuntimeOutput (string-to-bytes ir-text) (string-to-bytes "") pipeline-ok) next-session "body-only" rechecked 0 emitted-n reused-units
                       PlanFullRebuild new-idx ->
                         let total-bodies = index-body-count new-idx in
                         case write-stream-text streaming (render-plan-event next-rev "full" total-bodies 0) of
-                          _ -> case retain-resolved-source profile (retain-cached tuning retained hash-map-empty) (resolved, []) of
+                          _ -> case retain-resolved-source profile (retain-current tuning retained) (resolved, []) of
                             Err errors ->
                               let msg = render-source-diagnostics src (explain-expansion-errors expanded errors) in
                               StepFailure (failure-output msg pipeline-check-refused) (invalidate-incremental-session session) msg pipeline-check-refused
@@ -377,7 +387,7 @@ module Cinch.Pipeline where
                                   let msg = render-diagnostics errors in
                                   StepFailure (failure-output msg pipeline-emit-refused) (invalidate-incremental-session session) msg pipeline-emit-refused
                                 Ok (ir-text, next-cache, emitted-n, reused-units) ->
-                                  let next-session = record-incremental-success session new-idx checked next-cache ir-text in
+                                  let next-session = record-incremental-success session new-idx next-cache ir-text in
                                   StepSuccess (RuntimeOutput (string-to-bytes ir-text) (string-to-bytes "") pipeline-ok) next-session "full" total-bodies 0 emitted-n reused-units
 
   -- Hold the admitted contracts and provider for the life of the session.
@@ -388,7 +398,8 @@ module Cinch.Pipeline where
   serve-object-client inlining debug reclaim profile manifest object-config source ir =
     serve-object-client-tuned default-tuning inlining debug reclaim profile manifest object-config source ir
   serve-object-client-tuned :: forall r. using (io :: Io r) => CompileTuning -> Bool -> Bool -> Bool -> TargetProfile -> String -> String -> String -> Path ->{IO r, Diverge} Int
-  serve-object-client-tuned tuning inlining debug reclaim profile manifest object-config source ir =
+  serve-object-client-tuned requested-tuning inlining debug reclaim profile manifest object-config source ir =
+    let tuning = profile-tuning profile requested-tuning in
     let references = read-interface-inputs manifest in
     let configuration = read-runtime-object-config object-config in
     let normalize = \name -> path-to-string (path-normalize (path-from-string name)) in
@@ -404,8 +415,8 @@ module Cinch.Pipeline where
         let headers = module-name-index (interface-fixity-headers interfaces) in
         let admitted = canonical-interface-validation checked in
         let resolve = prepare-admitted-resolution admitted in
-        let retain-cached = (case admitted of Ok canonical -> prepare-admitted-check-cached canonical; Err message -> \cur-tuning retained cached -> check-and-retain-with-interfaces-tuned cur-tuning interfaces) in
-        let env = ServeEnv profile inlining debug reclaim interfaces headers provider resolve retain-cached source in
+        let retain-current = (case admitted of Ok canonical -> prepare-admitted-check-dynamic canonical; Err message -> \cur-tuning retained -> check-and-retain-with-interfaces-tuned cur-tuning interfaces) in
+        let env = ServeEnv profile inlining debug reclaim interfaces headers provider resolve retain-current source (incremental-target-key profile) in
         case ioWrite (string-to-bytes "ready\n") of
           _ -> serve-object-builds (string-to-bytes "\n") (path-from-string source) ir tuning env None empty-incremental-session
 
@@ -454,7 +465,8 @@ module Cinch.Pipeline where
   --   "stats"               -> emit current session cache and tuning stats
   --   "quit" or EOF         -> exit cleanly
   serve-stream-client-tuned :: forall r. using (io :: Io r) => CompileTuning -> Bool -> Bool -> Bool -> TargetProfile -> String -> String -> String -> Path ->{IO r, Diverge} Int
-  serve-stream-client-tuned tuning inlining debug reclaim profile manifest object-config source ir =
+  serve-stream-client-tuned requested-tuning inlining debug reclaim profile manifest object-config source ir =
+    let tuning = profile-tuning profile requested-tuning in
     let references = read-interface-inputs manifest in
     let configuration = read-runtime-object-config object-config in
     let normalize = \name -> path-to-string (path-normalize (path-from-string name)) in
@@ -470,8 +482,8 @@ module Cinch.Pipeline where
         let headers = module-name-index (interface-fixity-headers interfaces) in
         let admitted = canonical-interface-validation checked in
         let resolve = prepare-admitted-resolution admitted in
-        let retain-cached = (case admitted of Ok canonical -> prepare-admitted-check-cached canonical; Err message -> \cur-tuning retained cached -> check-and-retain-with-interfaces-tuned cur-tuning interfaces) in
-        let env = ServeEnv profile inlining debug reclaim interfaces headers provider resolve retain-cached source in
+        let retain-current = (case admitted of Ok canonical -> prepare-admitted-check-dynamic canonical; Err message -> \cur-tuning retained -> check-and-retain-with-interfaces-tuned cur-tuning interfaces) in
+        let env = ServeEnv profile inlining debug reclaim interfaces headers provider resolve retain-current source (incremental-target-key profile) in
         case ioWrite (string-to-bytes (render-ready-event tuning)) of
           _ -> serve-stream-loop (string-to-bytes "\n") (string-to-bytes "\r") (path-from-string source) ir env inlining tuning None empty-incremental-session
 
@@ -776,12 +788,12 @@ module Cinch.Pipeline where
   -- checker. It never asks another compiler to manufacture source contracts.
   profile-tuning :: TargetProfile -> CompileTuning -> CompileTuning
   profile-tuning profile tuning =
-    tuning-with-word-size (profile.word-size) (tuning-with-deny-todo (profile.deny-todo) (tuning-with-replay-only (profile.replay-only) (tuning-with-jpl (profile.jpl) (tuning-with-prim-verify (profile.prim-verify) tuning))))
+    tuning-with-target-profile profile (tuning-with-deny-todo (profile.deny-todo) (tuning-with-replay-only (profile.replay-only) (tuning-with-jpl (profile.jpl) (tuning-with-prim-verify (profile.prim-verify) tuning))))
 
   checked-source :: TargetProfile -> Program -> List LoadedInterface -> Result (List Diagnostic) CheckedProgram
   checked-source profile program interfaces = checked-source-tuned default-tuning profile program interfaces
   checked-source-tuned :: CompileTuning -> TargetProfile -> Program -> List LoadedInterface -> Result (List Diagnostic) CheckedProgram
-  checked-source-tuned tuning profile program interfaces = check-source-phase-tuned (profile-tuning profile tuning) profile interfaces (\input -> resolve-program-with input interfaces) program
+  checked-source-tuned tuning profile program interfaces = check-source-phase-tuned tuning profile interfaces (\input -> resolve-program-with input interfaces) program
   checked-admitted-source :: TargetProfile -> ValidatedInterfaces -> List LoadedInterface -> Program -> Result (List Diagnostic) CheckedProgram
   checked-admitted-source profile checked overlays program = checked-admitted-source-tuned default-tuning profile checked overlays program
   checked-admitted-source-tuned :: CompileTuning -> TargetProfile -> ValidatedInterfaces -> List LoadedInterface -> Program -> Result (List Diagnostic) CheckedProgram
@@ -814,12 +826,42 @@ module Cinch.Pipeline where
   check-source-using :: TargetProfile -> List LoadedInterface -> (Program -> Result (List Diagnostic) CheckedProgram) -> (Program -> (Program, List Diagnostic)) -> Program -> Result (List Diagnostic) CheckedProgram
   check-source-using profile interfaces check resolve program =
     check-expanded-source interfaces resolve (\expanded -> retain-resolved-source profile check (resolve expanded)) program
-  check-expanded-source :: List LoadedInterface -> (Program -> (Program, List Diagnostic)) -> (Program -> Result (List Diagnostic) CheckedProgram) -> Program -> Result (List Diagnostic) CheckedProgram
-  check-expanded-source interfaces resolve finish program = case expand-stages-with-report resolve (\unit -> interface-headers interfaces) program of
+  check-expanded-source-raw :: List LoadedInterface -> (Program -> (Program, List Diagnostic)) -> (Program -> Result (List Diagnostic) CheckedProgram) -> Program -> Result (List Diagnostic) CheckedProgram
+  check-expanded-source-raw interfaces resolve finish program = case expand-stages-with-report resolve (\unit -> interface-headers interfaces) program of
     Err errors -> Err errors
     Ok (expanded, generated) -> case finish expanded of
       Err errors -> Err (explain-expansion-errors expanded errors)
       Ok checked -> Ok (with-generated generated checked)
+
+  verify-compile-fail-cases :: Program -> (Program -> Result (List Diagnostic) CheckedProgram) -> List CompileFailCase -> Result (List Diagnostic) Unit
+  verify-compile-fail-cases clean check-raw cases = case cases of
+    [] -> Ok ()
+    cf : rest ->
+      let probe = inject-compile-fail-case clean cf in
+      case verify-compile-fail-result cf (check-raw probe) of
+        Err errs -> Err errs
+        Ok () -> verify-compile-fail-cases clean check-raw rest
+
+  check-expanded-source :: List LoadedInterface -> (Program -> (Program, List Diagnostic)) -> (Program -> Result (List Diagnostic) CheckedProgram) -> Program -> Result (List Diagnostic) CheckedProgram
+  check-expanded-source interfaces resolve finish program =
+    if not (has-any-compile-fail-or-mutation-attr program) then
+      check-expanded-source-raw interfaces resolve finish program
+    else
+      case extract-compile-fail-program program of
+        Err errs -> Err errs
+        Ok (clean-prog, cf-cases) ->
+          let check-raw = \p -> check-expanded-source-raw interfaces resolve finish p in
+          case collect-mutation-entries clean-prog of
+            Err errors -> Err errors
+            Ok (entries, _) -> let prepared = prepare-mutation-baseline clean-prog entries in
+              case check-raw prepared of
+                Err errs -> Err errs
+                Ok checked ->
+                  case verify-compile-fail-cases prepared check-raw cf-cases of
+                    Err errs -> Err errs
+                    Ok () -> case check-program-mutations clean-prog checked check-raw of
+                      Err errs -> Err errs
+                      Ok () -> Ok checked
   retain-resolved-source :: TargetProfile -> (Program -> Result (List Diagnostic) CheckedProgram) -> (Program, List Diagnostic) -> Result (List Diagnostic) CheckedProgram
   retain-resolved-source profile check result = case result of
     (resolved, []) -> case check resolved of
@@ -1210,6 +1252,14 @@ module Cinch.Pipeline where
         (JObj "endian" (JStr (profile.endian)) (JObj "features" (capability-array (profile.features))
           (JObj "required" (capability-array (profile.required))
             (JObj "prim_verify" (JStr (profile.prim-verify)) JObjEnd))))))))
+  incremental-target-key :: TargetProfile -> String
+  incremental-target-key profile = sha256-hex (canonical-bytes (
+    JObj "target" (manifest-target profile)
+      (JObj "llvm_header" (JStr (target-ir-header profile))
+        (JObj "name" (JStr (profile.name))
+          (JObj "jpl" (JBool (profile.jpl))
+            (JObj "replay_only" (JBool (profile.replay-only))
+              (JObj "deny_todo" (JBool (profile.deny-todo)) JObjEnd)))))))
 
   provider-matches-profile :: Json -> TargetProfile -> Bool
   provider-matches-profile document profile = case object-field "target" document of
@@ -1991,22 +2041,73 @@ module Cinch.Pipeline where
                 Ok (view, checked) ->
                   run-checked-bench-harness bench-tuning cfg inlining debug reclaim profile None None runtime ir executable object-copy src checked
 
-  run-verify-codegen-checked :: forall r. using (io :: Io r) => CompileTuning -> TargetProfile -> Option RuntimeObject -> CheckedProgram ->{IO r, Diverge} Int
-  run-verify-codegen-checked tuning profile provider checked =
-    case emit-target-program-tuned tuning profile False False True checked provider of
-      Err errors -> do
-        _ <- ioWrite (string-to-bytes ("cinch verify-codegen: codegen failed:\n" <> render-diagnostics errors))
-        1
-      Ok ir-text ->
-        let defs = elaboration-core (checked.elaboration) in
-        let reports = validate-program-codegen-for-word-bits (profile.word-size) "Main." defs ir-text in
-        let rendered = render-tv-reports reports in
-        do
-          _ <- ioWrite (string-to-bytes rendered)
-          if tv-reports-disproved reports > 0 then 1 else 0
+  verify-codegen-monomorphic :: List Quant -> Bool
+  verify-codegen-monomorphic params = case params of
+    [] -> True
+    q : rest -> case q.kind of
+      KType -> False
+      KFun _ _ -> False
+      other -> verify-codegen-monomorphic rest
 
-  verify-codegen-source-tuned :: forall r. using (io :: Io r) => CompileTuning -> TargetProfile -> Option String -> Option String -> String ->{IO r, Diverge} Int
-  verify-codegen-source-tuned tuning profile manifest-opt object-opt source =
+  verify-codegen-roots :: String -> List CoreDefinition -> List (String, List Nat, String)
+  verify-codegen-roots prefix defs = case defs of
+    [] -> []
+    def : rest ->
+      let public = if string-starts-with "m." (def.name) then string-drop 2 (def.name) else def.name in
+      if string-starts-with prefix public && public /= "Main.main" && verify-codegen-monomorphic (scheme-params (def.scheme)) then
+        (def.name, [], public) : verify-codegen-roots prefix rest
+      else verify-codegen-roots prefix rest
+
+  verify-codegen-reports-failed :: List TvReport -> Bool
+  verify-codegen-reports-failed reports = case reports of
+    [] -> True
+    other -> not (verify-codegen-all-verified reports)
+  verify-codegen-all-verified :: List TvReport -> Bool
+  verify-codegen-all-verified reports = case reports of
+    [] -> True
+    report : rest -> tv-report-status report == "verified" && verify-codegen-all-verified rest
+
+  run-verify-codegen-checked :: forall r. using (io :: Io r) => CompileTuning -> TargetProfile -> Option RuntimeObject -> Option SelectedRuntimeArtifact -> String -> Option String -> CheckedProgram ->{IO r, Diverge} Int
+  run-verify-codegen-checked tuning profile provider runtime-artifact module-name llvm-opt checked =
+    let emitted = case llvm-opt of
+          None ->
+            let selected = verify-codegen-roots (module-name <> ".") (elaboration-core (checked.elaboration)) in
+            case selected of
+              [] -> Err ("no concrete codegen roots in module `" <> module-name <> "`")
+              other -> case emit-runtime-library-artifact-for-profile-tuned-with-source tuning profile False False checked provider selected of
+                Ok (text, _, _, emission) -> Ok (text, Some emission)
+                Err errors -> Err ("codegen failed:\n" <> render-diagnostics errors)
+          Some file -> case fs-read (path-from-string file) of
+            Err _ -> Err ("cannot read LLVM override `" <> file <> "`")
+            Ok bytes -> case string-from-bytes bytes of
+              Some text -> Ok (text, None)
+              None -> Err ("LLVM override is not UTF-8: `" <> file <> "`") in
+    case emitted of
+      Err message -> do
+        _ <- ioWrite (string-to-bytes ("cinch verify-codegen: " <> message <> "\n"))
+        1
+      Ok (ir-text, emission) ->
+          -- The successful emitter retains the same checked source/method scope.
+          -- An LLVM override stays in the explicit raw source phase.
+          let context-result = case emission of
+                Some actual -> source-execution-context-with-emission runtime-artifact actual
+                None -> source-execution-context (elaboration-method-scope (checked.elaboration)) runtime-artifact in
+          case context-result of
+            Err message -> do
+              _ <- ioWrite (string-to-bytes ("cinch verify-codegen: " <> message <> "\n"))
+              1
+            Ok context ->
+              let logical = source-execution-context-with-resource-model SourceUnboundedResources context in
+              let reports = validate-program-codegen-with-context logical (module-name <> ".") ir-text in
+              let rendered = source-execution-resource-assumption logical <> "\n" <> (case reports of
+                    [] -> "cinch verify-codegen: no actual proof reports for requested prefix\n"
+                    other -> render-tv-reports reports) in
+              do
+                _ <- ioWrite (string-to-bytes rendered)
+                if verify-codegen-reports-failed reports then 1 else 0
+
+  verify-codegen-source-tuned :: forall r. using (io :: Io r) => CompileTuning -> TargetProfile -> Option String -> Option String -> String -> Option String -> String ->{IO r, Diverge} Int
+  verify-codegen-source-tuned tuning profile manifest-opt object-opt module-name llvm-opt source =
     case fs-read (path-from-string source) of
       Err _ -> do
         _ <- ioWrite (string-to-bytes ("cinch verify-codegen: cannot read `" <> source <> "`\n"))
@@ -2028,7 +2129,9 @@ module Cinch.Pipeline where
                 Err (msg, _) -> do
                   _ <- ioWrite (string-to-bytes ("cinch verify-codegen: check failed:\n" <> msg <> "\n"))
                   1
-                Ok (view, checked) -> run-verify-codegen-checked tuning profile (Some provider) checked
+                Ok (view, checked) ->
+                  let runtime-artifact = (case configuration of Ok actual -> read-object-runtime-artifact profile actual; Err message -> None) in
+                  run-verify-codegen-checked tuning profile (Some provider) runtime-artifact module-name llvm-opt checked
         (Some manifest, None) ->
           case read-validated-interfaces manifest of
             Err msg -> do
@@ -2043,7 +2146,7 @@ module Cinch.Pipeline where
                 Err (msg, _) -> do
                   _ <- ioWrite (string-to-bytes ("cinch verify-codegen: check failed:\n" <> msg <> "\n"))
                   1
-                Ok (view, checked) -> run-verify-codegen-checked tuning profile None checked
+                Ok (view, checked) -> run-verify-codegen-checked tuning profile None None module-name llvm-opt checked
         (None, _) ->
           case parse-for-tuning tuning source src hash-map-empty of
             Failed bundle -> do
@@ -2057,7 +2160,251 @@ module Cinch.Pipeline where
                 Err errors -> do
                   _ <- ioWrite (string-to-bytes ("cinch verify-codegen: check failed:\n" <> render-source-diagnostics src errors <> "\n"))
                   1
-                Ok checked -> run-verify-codegen-checked tuning profile None checked
+                Ok checked -> run-verify-codegen-checked tuning profile None None module-name llvm-opt checked
             Parsed program errors -> do
               _ <- ioWrite (string-to-bytes ("cinch verify-codegen: parse failed:\n" <> render-bundle (Bundle source src errors) <> "\n"))
+              1
+
+  -- ------------------------------------------------------------------
+  -- Built-in `cinch mutate` pipeline driver (--verify & --tests schemata)
+  -- ------------------------------------------------------------------
+
+  find-first-existing-file :: forall r. using (io :: Io r) => List String ->{IO r} Option String
+  find-first-existing-file paths = case paths of
+    [] -> None
+    p : rest -> case fs-metadata (path-from-string p) of
+      Ok _ -> Some p
+      Err _ -> find-first-existing-file rest
+
+  resolve-mutate-runtime :: forall r. using (io :: Io r) => Option String ->{IO r} Option String
+  resolve-mutate-runtime explicit = case explicit of
+    Some p -> Some p
+    None -> find-first-existing-file
+      [ "build/bootstrap/runtime.a"
+      , "seed/runtime/target/release/libcinchruntime.a"
+      , "seed/runtime/target/debug/libcinchruntime.a"
+      ]
+
+  collect-surviving-mutants :: List GeneratedMutant -> List MutantVerdict -> List GeneratedMutant
+  collect-surviving-mutants ms vs = case (ms, vs) of
+    (m : mrest, v : vrest) ->
+      let more = collect-surviving-mutants mrest vrest in
+      if verdict-status v == "survived" then m : more else more
+    other -> []
+
+  mutation-test-declared :: List Module -> Bool
+  mutation-test-declared modules = case modules of
+    [] -> False
+    unit : rest -> mutation-decls-have-test (module-decls unit) || mutation-test-declared rest
+
+  mutation-decls-have-test :: List Decl -> Bool
+  mutation-decls-have-test decls = case decls of
+    [] -> False
+    DTestAttr _ _ _ : _ -> True
+    _ : rest -> mutation-decls-have-test rest
+
+  mutation-main-test :: List Decl -> List Decl
+  mutation-main-test decls = case decls of
+    [] -> []
+    DFun span "main" clauses : rest ->
+      DTestAttr span "main" (Ok (MkTestSpec TestCaseKind False None False None None None False [])) : decls
+    decl : rest -> decl : mutation-main-test rest
+
+  mutation-test-modules :: List Module -> List Module
+  mutation-test-modules modules = case modules of
+    [] -> []
+    unit : rest -> Module unit.span unit.name (decl-spine unit.span (mutation-main-test (module-decls unit))) : mutation-test-modules rest
+
+  ensure-mutation-tests :: Program -> Program
+  ensure-mutation-tests program =
+    if mutation-test-declared program.modules then program
+    else Program program.span (mutation-test-modules program.modules)
+
+  mutation-unresolved :: List MutantVerdict -> Nat
+  mutation-unresolved verdicts = case verdicts of
+    [] -> 0
+    verdict : rest ->
+      (if verdict-status verdict == "killed" || verdict-status verdict == "equivalent" then 0 else 1) + mutation-unresolved rest
+
+  mutation-result-status :: Nat -> List (Nat, String) -> String
+  mutation-result-status ident results = case results of
+    [] -> "error"
+    (actual, status) : rest -> if ident == actual then status else mutation-result-status ident rest
+
+  apply-mutation-results :: List MutantVerdict -> List (Nat, String) -> List MutantVerdict
+  apply-mutation-results verdicts results = case verdicts of
+    [] -> []
+    verdict : rest ->
+      let status = if verdict-status verdict == "survived" then mutation-result-status (verdict-id verdict) results else verdict-status verdict in
+      MkMutantVerdict (verdict-id verdict) (verdict-module verdict) (verdict-fn verdict) (verdict-mutator verdict) (verdict-desc verdict) status (if status == "timed_out" then "runtime mutation deadline exceeded" else verdict-detail verdict)
+      : apply-mutation-results rest results
+
+  cleanup-mutation-files :: forall r. using (io :: Io r) => String -> String -> Int ->{IO r, Diverge} Int
+  cleanup-mutation-files ir executable status =
+    case process-run (command (path-from-string "/bin/rm") ["-f", ir, executable]) "" of
+      _ -> status
+
+  run-mutation-artifact :: forall r. using (io :: Io r) => Path -> List DiscoveredTest -> List MutantVerdict -> Bool ->{IO r, Diverge} Int
+  run-mutation-artifact executable tests verdicts json-out =
+    case parse-test-cli-args 2 ["--timeout", "5000", "mutations.cinch"] of
+      Err message -> do
+        _ <- ioWrite (string-to-bytes (message <> "\n"))
+        1
+      Ok (cfg, source-file, ir-file, exe-file) ->
+        case run-mutation-suite cfg executable [0] tests of
+          baseline ->
+            if mutation-result-status 0 baseline /= "survived" then do
+              _ <- ioWrite (string-to-bytes "cinch mutate: baseline test suite failed or timed out\n")
+              1
+            else
+              let ids = map verdict-id (filter-surviving-verdicts verdicts) in
+              case run-mutation-suite cfg executable ids tests of
+                results ->
+                  let final-verdicts = apply-mutation-results verdicts results in
+                  let out = if json-out then render-mutation-json final-verdicts else render-mutation-human final-verdicts in
+                  do
+                    _ <- ioWrite (string-to-bytes out)
+                    if mutation-unresolved final-verdicts == 0 then 0 else 1
+
+  filter-surviving-verdicts :: List MutantVerdict -> List MutantVerdict
+  filter-surviving-verdicts verdicts = case verdicts of
+    [] -> []
+    verdict : rest -> if verdict-status verdict == "survived" then verdict : filter-surviving-verdicts rest else filter-surviving-verdicts rest
+
+  initial-verdicts-for-mutants :: Bool -> Program -> (Program -> Result (List Diagnostic) CheckedProgram) -> List GeneratedMutant -> List MutantVerdict
+  initial-verdicts-for-mutants mode-verify bare-prog check-raw ms = case ms of
+    [] -> []
+    m : rest ->
+      let v = if mode-verify then check-one-mutant-verify bare-prog check-raw m
+              else MkMutantVerdict (mutant-id m) (mutant-module m) (mutant-fn m) (mutant-mutator m) (mutant-desc m) "survived" "" in
+      v : initial-verdicts-for-mutants mode-verify bare-prog check-raw rest
+
+  run-mutate-parsed :: forall r. using (io :: Io r) => CompileTuning -> TargetProfile -> Option String -> Bool -> Bool -> Option String -> List String -> Bool -> Option String -> Option String -> Bytes -> Program -> (Program -> Result (List Diagnostic) CheckedProgram) ->{IO r, Diverge} Int
+  run-mutate-parsed tuning profile library-opt mode-verify mode-tests fn-filter cli-mutators json-out runtime-opt clang-opt src view check-raw =
+    case extract-compile-fail-program view of
+      Err errs -> do
+        _ <- ioWrite (string-to-bytes ("cinch mutate: " <> render-source-diagnostics src errs <> "\n"))
+        1
+      Ok (clean-prog, _) ->
+        case collect-cli-mutation-entries clean-prog fn-filter cli-mutators of
+          Err errs -> do
+            _ <- ioWrite (string-to-bytes ("cinch mutate: " <> render-source-diagnostics src errs <> "\n"))
+            1
+          Ok entries ->
+            let bare-prog = strip-mutate-and-cf-attrs (prepare-mutation-baseline clean-prog entries) in
+            case check-raw bare-prog of
+              Err errs -> do
+                _ <- ioWrite (string-to-bytes ("cinch mutate: baseline program failed verification:\n" <> render-source-diagnostics src errs <> "\n"))
+                1
+              Ok baseline-checked ->
+                case collect-program-mutants bare-prog (Some baseline-checked) entries of
+                  Err errs -> do
+                    _ <- ioWrite (string-to-bytes ("cinch mutate: " <> render-source-diagnostics src errs <> "\n"))
+                    1
+                  Ok mutants ->
+                    let phase1 = initial-verdicts-for-mutants mode-verify bare-prog check-raw mutants in
+                    let survivors = collect-surviving-mutants mutants phase1 in
+                    if mode-tests && (case survivors of [] -> False; _ -> True) then
+                      let schemata-prog = ensure-mutation-tests (build-schemata-program bare-prog survivors) in
+                      case check-raw schemata-prog of
+                        Err errs -> do
+                          _ <- ioWrite (string-to-bytes ("cinch mutate: failed to check mutant schemata:\n" <> render-source-diagnostics src errs <> "\n"))
+                          1
+                        Ok schemata-checked ->
+                          case emit-runtime-test-harness-for-profile-tuned tuning profile False False True schemata-checked None of
+                            Err errs -> do
+                              _ <- ioWrite (string-to-bytes ("cinch mutate: failed to emit mutant schemata IR:\n" <> render-diagnostics errs <> "\n"))
+                              1
+                            Ok (ir-text, tests) ->
+                              case resolve-mutate-runtime runtime-opt of
+                                None -> do
+                                  _ <- ioWrite (string-to-bytes "cinch mutate: --tests requires a runtime archive (pass --runtime PATH or build runtime)\n")
+                                  1
+                                Some rt-path ->
+                                  let clang = case clang-opt of Some c -> c; None -> "clang" in
+                                  let unique = nat-to-string (clock-monotonic-ns ()) in
+                                  let ll-path = "/tmp/cinch_mutate_" <> unique <> ".ll" in
+                                  let bin-path = "/tmp/cinch_mutate_" <> unique <> "_bin" in
+                                  case fs-write (path-from-string ll-path) (string-to-bytes ir-text) of
+                                    Err _ -> do
+                                      _ <- ioWrite (string-to-bytes "cinch mutate: failed to write schemata IR\n")
+                                      1
+                                    Ok () ->
+                                      let library-files = case library-opt of None -> []; Some file -> [file] in
+                                      case process-run (command (path-from-string clang) (["-O0", "-Wno-override-module", ll-path, rt-path, "-o", bin-path, "-lpthread", "-lm"] <> library-files)) "" of
+                                        Ok (0, _) ->
+                                          case run-mutation-artifact (path-from-string bin-path) tests phase1 json-out of
+                                            status -> cleanup-mutation-files ll-path bin-path status
+                                        other -> do
+                                          _ <- ioWrite (string-to-bytes "cinch mutate: failed to link mutant schemata binary\n")
+                                          cleanup-mutation-files ll-path bin-path 1
+                    else
+                      let out = if json-out then render-mutation-json phase1 else render-mutation-human phase1 in
+                      do
+                        _ <- ioWrite (string-to-bytes out)
+                        if mutation-unresolved phase1 == 0 then 0 else 1
+
+  mutate-source-tuned :: forall r. using (io :: Io r) => CompileTuning -> TargetProfile -> Option String -> Option String -> Bool -> Bool -> Option String -> List String -> Bool -> Option String -> Option String -> String ->{IO r, Diverge} Int
+  mutate-source-tuned tuning profile manifest-opt object-config mode-verify mode-tests fn-filter cli-mutators json-out runtime-opt clang-opt source =
+    case object-config of
+      None -> mutate-source-with-library tuning profile manifest-opt None mode-verify mode-tests fn-filter cli-mutators json-out runtime-opt clang-opt source
+      Some file -> case read-runtime-object-config file of
+        Err message -> do
+          _ <- ioWrite (string-to-bytes ("cinch mutate: " <> message <> "\n"))
+          1
+        Ok configuration ->
+          mutate-source-with-library tuning profile manifest-opt (Some configuration.object-file) mode-verify mode-tests fn-filter cli-mutators json-out runtime-opt clang-opt source
+
+  mutate-source-with-library :: forall r. using (io :: Io r) => CompileTuning -> TargetProfile -> Option String -> Option String -> Bool -> Bool -> Option String -> List String -> Bool -> Option String -> Option String -> String ->{IO r, Diverge} Int
+  mutate-source-with-library tuning profile manifest-opt library-opt mode-verify mode-tests fn-filter cli-mutators json-out runtime-opt clang-opt source =
+    case fs-read (path-from-string source) of
+      Err _ -> do
+        _ <- ioWrite (string-to-bytes ("cinch mutate: cannot read `" <> source <> "`\n"))
+        2
+      Ok src -> case manifest-opt of
+        Some manifest ->
+          case read-validated-interfaces manifest of
+            Err msg -> do
+              _ <- ioWrite (string-to-bytes ("cinch mutate: " <> msg <> "\n"))
+              1
+            Ok admitted ->
+              let interfaces = admitted.interfaces-members in
+              let headers = module-name-index (interface-fixity-headers interfaces) in
+              case parse-for-tuning tuning source src headers of
+                Failed bundle -> do
+                  _ <- ioWrite (string-to-bytes ("cinch mutate: parse failed:\n" <> render-bundle bundle <> "\n"))
+                  1
+                Parsed program [] -> case target-view-program profile program of
+                  Err msg -> do
+                    _ <- ioWrite (string-to-bytes ("cinch mutate: " <> msg <> "\n"))
+                    1
+                  Ok view ->
+                    let ptuning = profile-tuning profile tuning in
+                    let canon = canonical-interface-validation admitted in
+                    let check-fn = case canon of
+                          Ok c -> check-and-retain-with-admitted-interfaces-tuned ptuning c
+                          Err _ -> check-and-retain-with-interfaces-tuned ptuning interfaces in
+                    let resolve-fn = \input -> resolve-admitted-signature-overlays input canon [] in
+                    let check-raw = \p -> check-expanded-source-raw interfaces resolve-fn (\exp -> retain-resolved-source profile check-fn (resolve-fn exp)) p in
+                    run-mutate-parsed tuning profile library-opt mode-verify mode-tests fn-filter cli-mutators json-out runtime-opt clang-opt src view check-raw
+                Parsed program errors -> do
+                  _ <- ioWrite (string-to-bytes ("cinch mutate: parse failed:\n" <> render-bundle (Bundle source src errors) <> "\n"))
+                  1
+        None ->
+          case parse-for-tuning tuning source src hash-map-empty of
+            Failed bundle -> do
+              _ <- ioWrite (string-to-bytes ("cinch mutate: parse failed:\n" <> render-bundle bundle <> "\n"))
+              1
+            Parsed program [] -> case target-view-program profile program of
+              Err msg -> do
+                _ <- ioWrite (string-to-bytes ("cinch mutate: " <> msg <> "\n"))
+                1
+              Ok view ->
+                let ptuning = profile-tuning profile tuning in
+                let check-fn = check-and-retain-with-interfaces-tuned ptuning [] in
+                let resolve-fn = \input -> resolve-program-with input [] in
+                let check-raw = \p -> check-expanded-source-raw [] resolve-fn (\exp -> retain-resolved-source profile check-fn (resolve-fn exp)) p in
+                run-mutate-parsed tuning profile library-opt mode-verify mode-tests fn-filter cli-mutators json-out runtime-opt clang-opt src view check-raw
+            Parsed program errors -> do
+              _ <- ioWrite (string-to-bytes ("cinch mutate: parse failed:\n" <> render-bundle (Bundle source src errors) <> "\n"))
               1

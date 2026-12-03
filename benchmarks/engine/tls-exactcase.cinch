@@ -1,0 +1,59 @@
+module Main where
+  import Crypto.Tls
+  import Data.Bool
+  import Data.Bytes
+  import Data.Machine
+  import Data.Nat
+  import Data.String
+  import Effect.Clock
+  import Engine.Types
+  import Net.Tls.Fast
+  import Prim.Atomic
+
+  #[no-alloc]
+  cycle-records :: TlsAeadKey -> I64 -> U64 -> U32 -> U64 ->{MVar} U64
+  cycle-records key addr seq remaining checksum =
+    if eq-u32 remaining 0 then checksum
+    else
+      let n = tls-fast-record-seal-in-place key seq addr 16384 23 in
+      if eq-u32 n 0 then 0
+      else
+        let opened = tls-fast-record-open-in-place key seq addr n in
+        if eq-u8 opened.rec-ok 0 then 0
+        else cycle-records key addr (wrapping-add-u64 seq 1) (wrapping-sub-u32 remaining 1)
+          (wrapping-add-u64 checksum (raw-load-u64 (wrapping-add-i64 addr 5)))
+
+  run :: forall r. using (io :: Io r) => TlsAeadKey -> I64 -> U32 ->{IO r, IO, MVar} Int
+  run key addr remaining =
+    if eq-u32 remaining 0 then 0
+    else
+      let t0 = clock-monotonic-ns () in
+      let _ = engine-thread-counters-reset () in
+      let checksum = cycle-records key addr 100 512 0 in
+      let allocs = engine-thread-alloc-count () in
+      let rc = engine-thread-atomic-rc-count () in
+      let t1 = clock-monotonic-ns () in
+      let _ = ioWrite (string-to-bytes (string-concat-all ["ns=", nat-to-string (saturating-sub t1 t0), " checksum=", string-from-u64 checksum, " allocs=", string-from-u64 allocs, " rc=", string-from-u64 rc, "\n"])) in
+      if eq-u64 checksum 0 || ne-u64 allocs 0 || ne-u64 rc 0 then 1
+      else run key addr (wrapping-sub-u32 remaining 1)
+
+  fill :: I64 -> U32 ->{MVar} Unit
+  fill p n =
+    if eq-u32 n 0 then ()
+    else
+      let _ = raw-store-u8 p (wrapping-u32-to-u8 n) in
+      fill (wrapping-add-i64 p 1) (wrapping-sub-u32 n 1)
+
+  main :: Unit ->{IO r, IO, MVar} Int
+  main _ = with (io = newIO ()) in
+    let key = tls-aead-key-new TlsAes128GcmSha256 (bytes-from-u8s [17,34,51,68,85,102,119,136,153,170,187,204,221,238,255,1]) (bytes-from-u8s [161,162,163,164,165,166,167,168,169,170,171,172]) in
+    let dma = engine-dma-alloc 32768 4096 in
+    let addr = wrapping-u64-to-i64 dma in
+    let _ = fill (wrapping-add-i64 addr 5) 16384 in
+    -- Two sustained untimed runs; their nonce ranges exclude the timed 100..611.
+    let _ = cycle-records key addr 1000000 8192 0 in
+    let _ = cycle-records key addr 2000000 8192 0 in
+    let result = run key addr 5 in
+    let _ = tls-aead-key-destroy key in
+    let _ = engine-dma-free dma 32768 in
+    result

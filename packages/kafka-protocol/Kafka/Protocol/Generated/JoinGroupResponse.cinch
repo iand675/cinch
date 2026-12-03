@@ -1,0 +1,144 @@
+-- | Auto-generated Kafka wire protocol module: JoinGroupResponse.
+-- API key: 11 | Valid versions: 2-9 | Flexible versions: 6+
+module Kafka.Protocol.Generated.JoinGroupResponse where
+
+  import Data.Bool
+  import Data.Bytes
+  import Data.BytesBuilder
+  import Data.Core
+  import Data.List
+  import Data.Machine
+  import Data.Option
+  import Data.Result
+  import Data.String
+  import Data.Uuid
+  import Kafka.Protocol.Primitives
+  import Kafka.Protocol.Wire
+  import Kafka.Protocol.Wire.Primitives
+  import Kafka.Protocol.Message
+
+  export JoinGroupResponseMember, default-join-group-response-member, put-join-group-response-member, get-join-group-response-member, JoinGroupResponse, default-join-group-response
+  export put-join-group-response, get-join-group-response, encode-join-group-response, decode-join-group-response, join-group-response-meta, join-group-response-min-version
+  export join-group-response-max-version
+
+  record JoinGroupResponseMember where
+    member-id :: KafkaString
+    group-instance-id :: KafkaString
+    metadata :: KafkaBytes
+
+  default-join-group-response-member :: JoinGroupResponseMember
+  default-join-group-response-member = JoinGroupResponseMember { member-id = mk-kafka-string "", group-instance-id = null-kafka-string, metadata = mk-kafka-bytes (bytes-new 0) }
+
+  put-join-group-response-member :: I16 -> BytesBuilder %1 -> JoinGroupResponseMember -> BytesBuilder
+  put-join-group-response-member ver bb0 msg =
+    let bb1 = (put-versioned-string ver 6) bb0 msg.member-id in
+    let bb2 = if ge-i16 ver 5 then (put-versioned-string ver 6) bb1 msg.group-instance-id else bb1 in
+    let bb3 = (put-versioned-bytes ver 6) bb2 msg.metadata in
+    if ge-i16 ver 6 then put-empty-tagged-fields bb3 else bb3
+
+  get-join-group-response-member :: I16 -> Bytes -> I64 -> I64 -> Result WireError (JoinGroupResponseMember, I64)
+  get-join-group-response-member ver buf p0 end =
+    case get-versioned-string ver 6 buf p0 end of
+      Err e -> Err e
+      Ok (v0, p1) ->
+        case (if ge-i16 ver 5 then get-versioned-string ver 6 buf p1 end else Ok (null-kafka-string, p1)) of
+          Err e -> Err e
+          Ok (v1, p2) ->
+            case get-versioned-bytes ver 6 buf p2 end of
+              Err e -> Err e
+              Ok (v2, p3) ->
+                case (if ge-i16 ver 6 then skip-tagged-fields buf p3 end else Ok p3) of
+                  Err e -> Err e
+                  Ok p-tags ->
+                    Ok (JoinGroupResponseMember { member-id = v0, group-instance-id = v1, metadata = v2 }, p-tags)
+
+  record JoinGroupResponse where
+    throttle-time-ms :: I32
+    error-code :: I16
+    generation-id :: I32
+    protocol-type :: KafkaString
+    protocol-name :: KafkaString
+    leader :: KafkaString
+    skip-assignment :: Bool
+    member-id :: KafkaString
+    members :: KafkaArray JoinGroupResponseMember
+
+  default-join-group-response :: JoinGroupResponse
+  default-join-group-response = JoinGroupResponse { throttle-time-ms = 0, error-code = 0, generation-id = -1, protocol-type = null-kafka-string, protocol-name = null-kafka-string, leader = mk-kafka-string "", skip-assignment = False, member-id = mk-kafka-string "", members = empty-kafka-array }
+
+  put-join-group-response :: I16 -> BytesBuilder %1 -> JoinGroupResponse -> BytesBuilder
+  put-join-group-response ver bb0 msg =
+    let bb1 = if ge-i16 ver 2 then put-i32-be bb0 msg.throttle-time-ms else bb0 in
+    let bb2 = put-i16-be bb1 msg.error-code in
+    let bb3 = put-i32-be bb2 msg.generation-id in
+    let bb4 = if ge-i16 ver 7 then (put-versioned-string ver 6) bb3 msg.protocol-type else bb3 in
+    let bb5 = (put-versioned-string ver 6) bb4 msg.protocol-name in
+    let bb6 = (put-versioned-string ver 6) bb5 msg.leader in
+    let bb7 = if ge-i16 ver 9 then put-bool bb6 msg.skip-assignment else bb6 in
+    let bb8 = (put-versioned-string ver 6) bb7 msg.member-id in
+    let bb9 = (put-versioned-array ver 6 (put-join-group-response-member ver)) bb8 msg.members in
+    if ge-i16 ver 6 then put-empty-tagged-fields bb9 else bb9
+
+  get-join-group-response :: I16 -> Bytes -> I64 -> I64 -> Result WireError (JoinGroupResponse, I64)
+  get-join-group-response ver buf p0 end =
+    case (if ge-i16 ver 2 then get-i32-be buf p0 end else Ok (0, p0)) of
+      Err e -> Err e
+      Ok (v0, p1) ->
+        case get-i16-be buf p1 end of
+          Err e -> Err e
+          Ok (v1, p2) ->
+            case get-i32-be buf p2 end of
+              Err e -> Err e
+              Ok (v2, p3) ->
+                case (if ge-i16 ver 7 then get-versioned-string ver 6 buf p3 end else Ok (null-kafka-string, p3)) of
+                  Err e -> Err e
+                  Ok (v3, p4) ->
+                    case get-versioned-string ver 6 buf p4 end of
+                      Err e -> Err e
+                      Ok (v4, p5) ->
+                        case get-versioned-string ver 6 buf p5 end of
+                          Err e -> Err e
+                          Ok (v5, p6) ->
+                            case (if ge-i16 ver 9 then get-bool buf p6 end else Ok (False, p6)) of
+                              Err e -> Err e
+                              Ok (v6, p7) ->
+                                case get-versioned-string ver 6 buf p7 end of
+                                  Err e -> Err e
+                                  Ok (v7, p8) ->
+                                    case get-versioned-array ver 6 (get-join-group-response-member ver) buf p8 end of
+                                      Err e -> Err e
+                                      Ok (v8, p9) ->
+                                        case (if ge-i16 ver 6 then skip-tagged-fields buf p9 end else Ok p9) of
+                                          Err e -> Err e
+                                          Ok p-tags ->
+                                            Ok (JoinGroupResponse { throttle-time-ms = v0, error-code = v1, generation-id = v2, protocol-type = v3, protocol-name = v4, leader = v5, skip-assignment = v6, member-id = v7, members = v8 }, p-tags)
+
+  join-group-response-min-version :: I16
+  join-group-response-min-version = 2
+
+  join-group-response-max-version :: I16
+  join-group-response-max-version = 9
+
+  join-group-response-meta :: MessageMeta
+  join-group-response-meta = MessageMeta { api-key = 11, min-version = 2, max-version = 9, flexible-version = Some 6 }
+
+  encode-join-group-response :: I16 -> JoinGroupResponse -> Result WireError Bytes
+  encode-join-group-response ver msg =
+    if ge-i16 ver 2 && le-i16 ver 9 then
+      Ok (run-wire-put-with (put-join-group-response ver) msg)
+    else
+      Err (WireUnsupportedVersion "JoinGroupResponse" ver)
+
+  decode-join-group-response :: I16 -> Bytes -> Result WireError JoinGroupResponse
+  decode-join-group-response ver buf =
+    if ge-i16 ver 2 && le-i16 ver 9 then
+      run-wire-get (get-join-group-response ver) buf
+    else
+      Err (WireUnsupportedVersion "JoinGroupResponse" ver)
+
+  implicit instance KafkaMessage_JoinGroupResponse :: KafkaMessage JoinGroupResponse where
+    message-meta _ = join-group-response-meta
+
+  implicit instance WireCodec_JoinGroupResponse :: WireCodec JoinGroupResponse where
+    wire-encode ver msg = encode-join-group-response ver msg
+    wire-decode ver buf = decode-join-group-response ver buf

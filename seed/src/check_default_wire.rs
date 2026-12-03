@@ -44,6 +44,27 @@ impl Checker {
                 }).collect::<Option<Vec<_>>>()?;
                 Some(default_node("LawForall", [DefaultJson::Arr(parameters), self.portable_law_syntax(body, checked, &scope)?]))
             }
+            (ast::Type::Using(requirements, body, _), _) => {
+                let mut scope = binders.to_vec();
+                let bounds = requirements.iter().map(|requirement| {
+                    let ast::Oblig::Class(constraint) = requirement else { return None };
+                    let class = self.lookup_sig(&constraint.class).ok()?;
+                    let mut target = default_node("TName", [
+                        interface_global(&self.signature_key(&class.module, &class.name)).into(),
+                    ]);
+                    for argument in &constraint.args {
+                        target = default_node("TApp", [
+                            target,
+                            default_node("TArg", [self.default_type(argument)?, default_node("TArgsEnd", [])]),
+                        ]);
+                    }
+                    if !constraint.name.text.is_empty() { scope.push(constraint.name.text.as_str()); }
+                    Some(DefaultJson::Arr(vec![constraint.name.text.as_str().into(), target]))
+                }).collect::<Option<Vec<_>>>()?;
+                Some(default_node("LawUsing", [
+                    DefaultJson::Arr(bounds), self.portable_law_syntax(body, checked, &scope)?,
+                ]))
+            }
             (ast::Type::DepFun(name, carrier, None, None, body, _), Ty::Pi { var, cod, .. }) if var == &name.text => {
                 let mut scope = binders.to_vec();
                 scope.push(var);
@@ -95,7 +116,7 @@ impl Checker {
 
     fn portable_law_global(&self, identity: &str) -> Option<DefaultJson> {
         let (owner, name) = identity.rsplit_once('.')?;
-        let value = self.qualified.get(&(owner.to_string(), name.to_string()))?.clone();
+        let value = self.qualified.get(&(owner.to_string(), name.to_string()))?;
         let constructor = matches!(value.kind, ValueKind::Ctor { .. } | ValueKind::BoolLit(_));
         let name = self.default_value(value)?;
         if constructor {
@@ -105,7 +126,7 @@ impl Checker {
         }
     }
 
-    fn default_value(&self, value: ValueInfo) -> Option<String> {
+    fn default_value(&self, value: &ValueInfo) -> Option<String> {
         match value.kind {
             ValueKind::BoolLit(truth) => Some(if truth { "True" } else { "False" }.into()),
             ValueKind::Method { idx } => {
@@ -171,7 +192,7 @@ impl Checker {
                 ))
             }
             ast::Pat::Con(path, fields, span) => {
-                let name = self.default_value(self.resolve_con(path, *span).ok()?)?;
+                let name = self.default_value(&self.resolve_con(path, *span).ok()?)?;
                 let mut tail = default_node("PArgsEnd", []);
                 for field in fields.iter().rev() {
                     tail = default_node("PArg", [self.default_pattern(field, locals)?, tail]);
@@ -196,12 +217,12 @@ impl Checker {
                 let name = if unqualified_local {
                     path.name.text.clone()
                 } else {
-                    self.default_value(self.resolve_var(path, path.span()).ok()?)?
+                    self.default_value(&self.resolve_var(path, path.span()).ok()?)?
                 };
                 Some(default_node("EVar", [name.into()]))
             }
             ast::Term::Con(path) => {
-                let name = self.default_value(self.resolve_con(path, path.span()).ok()?)?;
+                let name = self.default_value(&self.resolve_con(path, path.span()).ok()?)?;
                 Some(default_node(
                     "ECon",
                     [name.into(), default_node("EArgsEnd", [])],

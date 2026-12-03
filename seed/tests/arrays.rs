@@ -233,12 +233,19 @@ fn native_staging_refuses_arrays_by_name_until_the_evaluator_supports_them() {
 
 #[test]
 fn self_hosted_intrinsic_contracts_refuse_unimplemented_array_operations() {
+    let repo_root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
+    let mut abi5 = String::from_utf8(
+        cinch_bootstrap::bootstrap::runtime_abi_source_for_root(&repo_root, 5)
+            .expect("generate ABI-5 Cinch.RuntimeAbi from runtime source"),
+    )
+    .expect("RuntimeABI UTF-8");
+    abi5.push_str(&cinch_bootstrap::bootstrap::runtime_abi_manifest::cinch_selected_runtime_declarations(None, None));
     let dir = common::project("arrays_self_hosted_refusal", &[
         ("Cinch.Ast.cinch", include_str!("../../compiler/Cinch.Ast.cinch")),
         ("Cinch.Report.cinch", include_str!("../../compiler/Cinch.Report.cinch")),
         ("Cinch.Builtin.cinch", include_str!("../../compiler/Cinch.Builtin.cinch")),
         ("Cinch.Parse.cinch", include_str!("../../compiler/Cinch.Parse.cinch")),
-        ("Cinch.RuntimeAbi.cinch", "module Cinch.RuntimeAbi where\n  export runtime-abi, runtime-abi-int\n  runtime-abi :: Nat\n  runtime-abi = 5\n  runtime-abi-int :: Int\n  runtime-abi-int = 5\n"),
+        ("Cinch.RuntimeAbi.cinch", &abi5),
         ("Main.cinch", r#"module Main where
   import Cinch.Builtin
   main :: Int

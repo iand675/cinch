@@ -1,0 +1,39 @@
+module Main where
+  import Cinch.Driver (read-argv)
+  import Cinch.RuntimeAbi (SelectedRuntimeArtifact, RuntimeBytesProducerDescriptor, RuntimeBytesProducerOperation, BytesNewZeroed, ConstBytesCopy, MapPackageReadonly, read-selected-runtime-artifact, selected-runtime-bytes-producer, runtime-bytes-producer-fresh-header-word, runtime-bytes-producer-header-word-distance, runtime-bytes-producer-header-word-bytes, runtime-bytes-producer-fresh-rc)
+  import Cinch.Target (host-profile, profile-with-jpl)
+  import Data.Machine
+  import Data.Nat (nat-to-i64)
+  import Data.Int (int-from-i64)
+
+  foreign import ccall "observe_bytes_header" observe-bytes-header :: I64 -> U64 -> I64 -> I64 -> I64 ->{IO r} I64
+
+  consume-descriptor :: forall r. using (io :: Io r) => RuntimeBytesProducerDescriptor -> I64 ->{IO r} I64
+  consume-descriptor descriptor operation =
+    let distance = runtime-bytes-producer-header-word-distance descriptor in
+    let width = runtime-bytes-producer-header-word-bytes descriptor in
+    let rc = runtime-bytes-producer-fresh-rc descriptor in
+    if distance <= 9223372036854775807 && width <= 9223372036854775807 && rc <= 9223372036854775807 then
+      observe-bytes-header operation (runtime-bytes-producer-fresh-header-word descriptor) (nat-to-i64 distance) (nat-to-i64 width) (nat-to-i64 rc)
+    else 94
+
+  consume-operation :: forall r. using (io :: Io r) => SelectedRuntimeArtifact -> RuntimeBytesProducerOperation -> I64 ->{IO r} I64
+  consume-operation artifact operation code = case selected-runtime-bytes-producer artifact host-profile operation of
+    None -> 93
+    Some descriptor -> consume-descriptor descriptor code
+
+  consume :: forall r. using (io :: Io r) => String ->{IO r} Int
+  consume archive = case read-selected-runtime-artifact host-profile archive of
+    None -> 90
+    Some artifact -> case selected-runtime-bytes-producer artifact (profile-with-jpl True host-profile) BytesNewZeroed of
+      Some invalid -> 92
+      None ->
+        let first = consume-operation artifact BytesNewZeroed 0 in
+        let copied = consume-operation artifact ConstBytesCopy 1 in
+        let mapped = consume-operation artifact MapPackageReadonly 2 in
+        int-from-i64 (wrapping-add-i64 first (wrapping-add-i64 copied mapped))
+
+  main :: Unit ->{IO r} Int
+  main unit = with (io = newIO ()) in case read-argv () of
+    Ok [archive] -> consume archive
+    other -> 91

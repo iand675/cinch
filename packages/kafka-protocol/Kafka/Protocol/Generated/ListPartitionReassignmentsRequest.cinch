@@ -1,0 +1,104 @@
+-- | Auto-generated Kafka wire protocol module: ListPartitionReassignmentsRequest.
+-- API key: 46 | Valid versions: 0 | Flexible versions: 0+
+module Kafka.Protocol.Generated.ListPartitionReassignmentsRequest where
+
+  import Data.Bool
+  import Data.Bytes
+  import Data.BytesBuilder
+  import Data.Core
+  import Data.List
+  import Data.Machine
+  import Data.Option
+  import Data.Result
+  import Data.String
+  import Data.Uuid
+  import Kafka.Protocol.Primitives
+  import Kafka.Protocol.Wire
+  import Kafka.Protocol.Wire.Primitives
+  import Kafka.Protocol.Message
+
+  export ListPartitionReassignmentsTopics, default-list-partition-reassignments-topics, put-list-partition-reassignments-topics, get-list-partition-reassignments-topics, ListPartitionReassignmentsRequest, default-list-partition-reassignments-request
+  export put-list-partition-reassignments-request, get-list-partition-reassignments-request, encode-list-partition-reassignments-request, decode-list-partition-reassignments-request, list-partition-reassignments-request-meta, list-partition-reassignments-request-min-version
+  export list-partition-reassignments-request-max-version
+
+  record ListPartitionReassignmentsTopics where
+    name :: KafkaString
+    partition-indexes :: KafkaArray I32
+
+  default-list-partition-reassignments-topics :: ListPartitionReassignmentsTopics
+  default-list-partition-reassignments-topics = ListPartitionReassignmentsTopics { name = mk-kafka-string "", partition-indexes = empty-kafka-array }
+
+  put-list-partition-reassignments-topics :: I16 -> BytesBuilder %1 -> ListPartitionReassignmentsTopics -> BytesBuilder
+  put-list-partition-reassignments-topics ver bb0 msg =
+    let bb1 = (put-versioned-string ver 0) bb0 msg.name in
+    let bb2 = (put-versioned-array ver 0 put-i32-be) bb1 msg.partition-indexes in
+    if ge-i16 ver 0 then put-empty-tagged-fields bb2 else bb2
+
+  get-list-partition-reassignments-topics :: I16 -> Bytes -> I64 -> I64 -> Result WireError (ListPartitionReassignmentsTopics, I64)
+  get-list-partition-reassignments-topics ver buf p0 end =
+    case get-versioned-string ver 0 buf p0 end of
+      Err e -> Err e
+      Ok (v0, p1) ->
+        case get-versioned-array ver 0 get-i32-be buf p1 end of
+          Err e -> Err e
+          Ok (v1, p2) ->
+            case (if ge-i16 ver 0 then skip-tagged-fields buf p2 end else Ok p2) of
+              Err e -> Err e
+              Ok p-tags ->
+                Ok (ListPartitionReassignmentsTopics { name = v0, partition-indexes = v1 }, p-tags)
+
+  record ListPartitionReassignmentsRequest where
+    timeout-ms :: I32
+    topics :: KafkaArray ListPartitionReassignmentsTopics
+
+  default-list-partition-reassignments-request :: ListPartitionReassignmentsRequest
+  default-list-partition-reassignments-request = ListPartitionReassignmentsRequest { timeout-ms = 60000, topics = null-kafka-array }
+
+  put-list-partition-reassignments-request :: I16 -> BytesBuilder %1 -> ListPartitionReassignmentsRequest -> BytesBuilder
+  put-list-partition-reassignments-request ver bb0 msg =
+    let bb1 = put-i32-be bb0 msg.timeout-ms in
+    let bb2 = (put-versioned-array ver 0 (put-list-partition-reassignments-topics ver)) bb1 msg.topics in
+    if ge-i16 ver 0 then put-empty-tagged-fields bb2 else bb2
+
+  get-list-partition-reassignments-request :: I16 -> Bytes -> I64 -> I64 -> Result WireError (ListPartitionReassignmentsRequest, I64)
+  get-list-partition-reassignments-request ver buf p0 end =
+    case get-i32-be buf p0 end of
+      Err e -> Err e
+      Ok (v0, p1) ->
+        case get-versioned-array ver 0 (get-list-partition-reassignments-topics ver) buf p1 end of
+          Err e -> Err e
+          Ok (v1, p2) ->
+            case (if ge-i16 ver 0 then skip-tagged-fields buf p2 end else Ok p2) of
+              Err e -> Err e
+              Ok p-tags ->
+                Ok (ListPartitionReassignmentsRequest { timeout-ms = v0, topics = v1 }, p-tags)
+
+  list-partition-reassignments-request-min-version :: I16
+  list-partition-reassignments-request-min-version = 0
+
+  list-partition-reassignments-request-max-version :: I16
+  list-partition-reassignments-request-max-version = 0
+
+  list-partition-reassignments-request-meta :: MessageMeta
+  list-partition-reassignments-request-meta = MessageMeta { api-key = 46, min-version = 0, max-version = 0, flexible-version = Some 0 }
+
+  encode-list-partition-reassignments-request :: I16 -> ListPartitionReassignmentsRequest -> Result WireError Bytes
+  encode-list-partition-reassignments-request ver msg =
+    if ge-i16 ver 0 && le-i16 ver 0 then
+      Ok (run-wire-put-with (put-list-partition-reassignments-request ver) msg)
+    else
+      Err (WireUnsupportedVersion "ListPartitionReassignmentsRequest" ver)
+
+  decode-list-partition-reassignments-request :: I16 -> Bytes -> Result WireError ListPartitionReassignmentsRequest
+  decode-list-partition-reassignments-request ver buf =
+    if ge-i16 ver 0 && le-i16 ver 0 then
+      run-wire-get (get-list-partition-reassignments-request ver) buf
+    else
+      Err (WireUnsupportedVersion "ListPartitionReassignmentsRequest" ver)
+
+  implicit instance KafkaMessage_ListPartitionReassignmentsRequest :: KafkaMessage ListPartitionReassignmentsRequest where
+    message-meta _ = list-partition-reassignments-request-meta
+
+  implicit instance WireCodec_ListPartitionReassignmentsRequest :: WireCodec ListPartitionReassignmentsRequest where
+    wire-encode ver msg = encode-list-partition-reassignments-request ver msg
+    wire-decode ver buf = decode-list-partition-reassignments-request ver buf

@@ -3,9 +3,10 @@ module Cinch.Logical where
   import Cinch.Ast
   import Cinch.Core
   import Cinch.Type
+  import Cinch.Contracts (expr-references)
   import Algebra.Semigroup
 
-  export specification-names, split-specifications, check-specification
+  export specification-names, split-specifications, check-specification, check-proof-source
 
   specification-names :: List Decl -> List String
   specification-names declarations = case declarations of
@@ -113,3 +114,99 @@ module Cinch.Logical where
     CoreDefinition sp name sc openings givens private clauses ->
       if pure-signature (scheme-body sc) then check-clauses name clauses st
       else add-error sp "a spec definition must be pure" st
+
+  -- Proof elaboration erases evidence applications and rewrite citations.
+  -- Check their source dependency tree BEFORE making the induction
+  -- hypothesis visible. The checked-Core pass still audits computations.
+  -- Both passes use the same positional proper-subcomponent relation.
+  source-origin :: String -> List (String, Origin) -> Option Origin
+  source-origin name locals = case locals of
+    [] -> None
+    (key, value) : rest -> if key == name then Some value else source-origin name rest
+  source-argument-origin :: Expr -> List (String, Origin) -> Option Origin
+  source-argument-origin argument locals = case argument of
+    EVar sp name -> source-origin name locals
+    EAnn sp body ty -> source-argument-origin body locals
+    other -> None
+  source-remember :: Pat -> Option Origin -> List (String, Origin) -> List (String, Origin)
+  source-remember pattern parent locals = case pattern of
+    PVar sp name -> (case parent of Some owner -> (name, owner) : locals; None -> source-without name locals)
+    PAs sp name inner -> source-remember inner parent (source-remember (PVar sp name) parent locals)
+    PAnn sp inner ty -> source-remember inner parent locals
+    PCon sp name fields -> source-remember fields (source-smaller parent) locals
+    PFamilyCon sp name family fields -> source-remember fields (source-smaller parent) locals
+    PTuple sp fields -> source-remember fields (source-smaller parent) locals
+    PList sp fields -> source-remember fields (source-smaller parent) locals
+    PCons sp first rest -> source-remember rest (source-smaller parent) (source-remember first (source-smaller parent) locals)
+    PArg sp first rest -> source-remember rest parent (source-remember first parent locals)
+    other -> locals
+  source-without :: String -> List (String, Origin) -> List (String, Origin)
+  source-without name locals = case locals of
+    [] -> []
+    (key, owner) : rest -> if key == name then source-without name rest else (key, owner) : (source-without name rest)
+  source-smaller :: Option Origin -> Option Origin
+  source-smaller parent = case parent of Some (Origin pos strict) -> Some (Origin pos True); None -> None
+  source-parameters :: List Pat -> Nat -> List (String, Origin)
+  source-parameters patterns pos = case patterns of
+    [] -> []
+    pattern : rest -> source-remember pattern (Some (Origin pos False)) (source-parameters rest (pos + 1))
+  source-decreases :: List Expr -> List (String, Origin) -> Nat -> Nat -> Bool -> Bool
+  source-decreases arguments locals pos arity strict = case arguments of
+    [] -> pos == arity && strict
+    argument : rest -> case source-argument-origin argument locals of
+      Some (Origin owner smaller) -> owner == pos && source-decreases rest locals (pos + 1) arity (strict || smaller)
+      None -> False
+  source-safe-call :: String -> Nat -> List (String, Origin) -> Expr -> List Expr -> Bool
+  source-safe-call name arity locals head arguments = case head of
+    EApp sp fun argument -> source-safe-call name arity locals fun (argument : arguments)
+    EVar sp symbol | symbol == name -> source-decreases arguments locals 0 arity False
+      && source-safe-terms name arity locals arguments
+    other -> source-safe-term name arity locals other && source-safe-terms name arity locals arguments
+  source-safe-terms :: String -> Nat -> List (String, Origin) -> List Expr -> Bool
+  source-safe-terms name arity locals terms = case terms of
+    [] -> True
+    first : rest -> source-safe-term name arity locals first && source-safe-terms name arity locals rest
+  source-safe-alternatives :: String -> Nat -> List (String, Origin) -> Option Origin -> Expr -> Bool
+  source-safe-alternatives name arity locals parent alternatives = case alternatives of
+    EAltsEnd sp -> True
+    EAlt sp pattern body rest ->
+      source-safe-term name arity (source-remember pattern parent locals) body
+        && source-safe-alternatives name arity locals parent rest
+    other -> False
+  source-safe-let :: String -> Nat -> List (String, Origin) -> Expr -> Expr -> Bool
+  source-safe-let name arity locals bindings body = case bindings of
+    EBindingsEnd sp -> source-safe-term name arity locals body
+    ELocalEnd sp -> source-safe-term name arity locals body
+    EBinding sp key value rest -> source-safe-term name arity locals value
+      && source-safe-let name arity (source-remember (PVar sp key) (source-argument-origin value locals) locals) rest body
+    ELocalStrict sp pattern value rest -> source-safe-term name arity locals value
+      && source-safe-let name arity (source-remember pattern (source-argument-origin value locals) locals) rest body
+    ELocalSignature sp key ty rest -> source-safe-let name arity locals rest body
+    other -> not (source-mentions name (expr-references bindings)) && source-safe-term name arity locals body
+  source-mentions :: String -> List String -> Bool
+  source-mentions name names = case names of [] -> False; key : rest -> name == key || source-mentions name rest
+  source-safe-term :: String -> Nat -> List (String, Origin) -> Expr -> Bool
+  source-safe-term name arity locals term = case term of
+    EVar sp symbol -> symbol /= name
+    EApp sp fun argument -> source-safe-call name arity locals fun [argument]
+    ECase sp value alternatives -> source-safe-term name arity locals value
+      && source-safe-alternatives name arity locals (source-argument-origin value locals) alternatives
+    ELet sp bindings body -> source-safe-let name arity locals bindings body
+    ELetScope sp body -> source-safe-term name arity locals body
+    ELocalGroup sp bindings body -> source-safe-let name arity locals bindings body
+    EIf sp condition yes no -> source-safe-terms name arity locals [condition, yes, no]
+    EGuarded sp condition body -> source-safe-terms name arity locals [condition, body]
+    EAnn sp body ty -> source-safe-term name arity locals body
+    EList sp fields -> source-safe-term name arity locals fields
+    ETuple sp fields -> source-safe-term name arity locals fields
+    EArg sp first rest -> source-safe-terms name arity locals [first, rest]
+    -- Unknown forms may not hide recursion (including recursive lets,
+    -- lambdas or a first-class reference to the induction hypothesis).
+    other -> not (source-mentions name (expr-references term))
+  check-proof-source :: String -> List (List Pat, Expr) -> Store -> Store
+  check-proof-source name clauses st = case clauses of
+    [] -> st
+    (patterns, body) : rest ->
+      let valid = source-safe-term name (list-length patterns) (source-parameters patterns 0) body in
+      check-proof-source name rest (if valid then st else
+        add-error (expr-span body) "a proof must terminate by structural descent on its own parameter (including rewrite citations)" st)

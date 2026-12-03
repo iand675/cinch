@@ -1,0 +1,92 @@
+-- | Auto-generated Kafka wire protocol module: PushTelemetryRequest.
+-- API key: 72 | Valid versions: 0 | Flexible versions: 0+
+module Kafka.Protocol.Generated.PushTelemetryRequest where
+
+  import Data.Bool
+  import Data.Bytes
+  import Data.BytesBuilder
+  import Data.Core
+  import Data.List
+  import Data.Machine
+  import Data.Option
+  import Data.Result
+  import Data.String
+  import Data.Uuid
+  import Kafka.Protocol.Primitives
+  import Kafka.Protocol.Wire
+  import Kafka.Protocol.Wire.Primitives
+  import Kafka.Protocol.Message
+
+  export PushTelemetryRequest, default-push-telemetry-request, put-push-telemetry-request, get-push-telemetry-request, encode-push-telemetry-request, decode-push-telemetry-request
+  export push-telemetry-request-meta, push-telemetry-request-min-version, push-telemetry-request-max-version
+
+  record PushTelemetryRequest where
+    client-instance-id :: KafkaUuid
+    subscription-id :: I32
+    terminating :: Bool
+    compression-type :: I8
+    metrics :: KafkaBytes
+
+  default-push-telemetry-request :: PushTelemetryRequest
+  default-push-telemetry-request = PushTelemetryRequest { client-instance-id = null-uuid, subscription-id = 0, terminating = False, compression-type = 0, metrics = mk-kafka-bytes (bytes-new 0) }
+
+  put-push-telemetry-request :: I16 -> BytesBuilder %1 -> PushTelemetryRequest -> BytesBuilder
+  put-push-telemetry-request ver bb0 msg =
+    let bb1 = put-kafka-uuid bb0 msg.client-instance-id in
+    let bb2 = put-i32-be bb1 msg.subscription-id in
+    let bb3 = put-bool bb2 msg.terminating in
+    let bb4 = put-i8 bb3 msg.compression-type in
+    let bb5 = (put-versioned-bytes ver 0) bb4 msg.metrics in
+    if ge-i16 ver 0 then put-empty-tagged-fields bb5 else bb5
+
+  get-push-telemetry-request :: I16 -> Bytes -> I64 -> I64 -> Result WireError (PushTelemetryRequest, I64)
+  get-push-telemetry-request ver buf p0 end =
+    case get-kafka-uuid buf p0 end of
+      Err e -> Err e
+      Ok (v0, p1) ->
+        case get-i32-be buf p1 end of
+          Err e -> Err e
+          Ok (v1, p2) ->
+            case get-bool buf p2 end of
+              Err e -> Err e
+              Ok (v2, p3) ->
+                case get-i8 buf p3 end of
+                  Err e -> Err e
+                  Ok (v3, p4) ->
+                    case get-versioned-bytes ver 0 buf p4 end of
+                      Err e -> Err e
+                      Ok (v4, p5) ->
+                        case (if ge-i16 ver 0 then skip-tagged-fields buf p5 end else Ok p5) of
+                          Err e -> Err e
+                          Ok p-tags ->
+                            Ok (PushTelemetryRequest { client-instance-id = v0, subscription-id = v1, terminating = v2, compression-type = v3, metrics = v4 }, p-tags)
+
+  push-telemetry-request-min-version :: I16
+  push-telemetry-request-min-version = 0
+
+  push-telemetry-request-max-version :: I16
+  push-telemetry-request-max-version = 0
+
+  push-telemetry-request-meta :: MessageMeta
+  push-telemetry-request-meta = MessageMeta { api-key = 72, min-version = 0, max-version = 0, flexible-version = Some 0 }
+
+  encode-push-telemetry-request :: I16 -> PushTelemetryRequest -> Result WireError Bytes
+  encode-push-telemetry-request ver msg =
+    if ge-i16 ver 0 && le-i16 ver 0 then
+      Ok (run-wire-put-with (put-push-telemetry-request ver) msg)
+    else
+      Err (WireUnsupportedVersion "PushTelemetryRequest" ver)
+
+  decode-push-telemetry-request :: I16 -> Bytes -> Result WireError PushTelemetryRequest
+  decode-push-telemetry-request ver buf =
+    if ge-i16 ver 0 && le-i16 ver 0 then
+      run-wire-get (get-push-telemetry-request ver) buf
+    else
+      Err (WireUnsupportedVersion "PushTelemetryRequest" ver)
+
+  implicit instance KafkaMessage_PushTelemetryRequest :: KafkaMessage PushTelemetryRequest where
+    message-meta _ = push-telemetry-request-meta
+
+  implicit instance WireCodec_PushTelemetryRequest :: WireCodec PushTelemetryRequest where
+    wire-encode ver msg = encode-push-telemetry-request ver msg
+    wire-decode ver buf = decode-push-telemetry-request ver buf

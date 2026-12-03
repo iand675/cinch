@@ -316,3 +316,92 @@ fn soundness_negative_cases_and_stale_mutable_evidence() {
         "stale evidence",
     );
 }
+
+#[test]
+fn algebraic_constructor_injectivity_noconfusion_and_acyclicity() {
+    checks(
+        r#"
+  data Tag where
+    MkA :: Nat -> Tag
+    MkB :: Nat -> Tag
+    Empty :: Tag
+
+  data Pair a b where
+    MkPair :: a -> b -> Pair a b
+
+  data Box where
+    MkBox :: Box -> Box
+
+  data Flip where
+    FlipA :: Flip -> Flip
+    FlipB :: Flip -> Flip
+
+  proof inj-tag :: (x :: Nat) -> (y :: Nat) -> (h :: Eq (MkA x) (MkA y)) -> x == y
+  proof inj-tag x y h = by grind
+
+  proof inj-opt-arith :: (x :: Nat) -> (y :: Nat) -> (h :: Eq (Some (x + 1)) (Some (y + 2))) -> y + 1 == x
+  proof inj-opt-arith x y h = by grind
+
+  proof inj-pair-no :: (x :: Nat) -> (y :: Nat) -> (h :: Eq (MkPair x (y + 1)) (MkPair 5 (x + 2))) -> x == 5 && y == 6
+  proof inj-pair-no x y h = by grind
+
+  proof noconfusion-tag :: (x :: Nat) -> (y :: Nat) -> (h :: Eq (MkA x) (MkB y)) -> 1 == 2
+  proof noconfusion-tag x y h = by grind
+
+  proof noconfusion-nullary :: (t :: Tag) -> (x :: Nat) -> (h1 :: Eq t (MkA x)) -> (h2 :: Eq t Empty) -> 1 == 2
+  proof noconfusion-nullary t x h1 h2 = by grind
+
+  proof noconfusion-opt :: (opt :: Option Nat) -> (x :: Nat) -> (h1 :: Eq opt (Some x)) -> (h2 :: Eq opt None) -> 1 == 2
+  proof noconfusion-opt opt x h1 h2 = by grind
+
+  proof cycle-self :: (x :: Box) -> (h :: Eq x (MkBox x)) -> 1 == 2
+  proof cycle-self x h = by grind
+
+  proof cycle-mutual :: (x :: Flip) -> (y :: Flip) -> (h1 :: Eq x (FlipA y)) -> (h2 :: Eq y (FlipB x)) -> 1 == 2
+  proof cycle-mutual x y h1 h2 = by grind
+
+  bounded-pair :: (a :: Nat) -> (b :: Nat) -> (h :: Eq (MkPair a (b + 1)) (MkPair 15 (a + 7))) -> Fin 22
+  bounded-pair a b h = Fin b (by grind)
+"#,
+    );
+}
+
+#[test]
+fn constructor_soundness_negative_and_stale_cases() {
+    refuses(
+        r#"
+  data Tag where
+    MkA :: Nat -> Tag
+    MkB :: Nat -> Tag
+
+  proof bad-inj :: (x :: Nat) -> (y :: Nat) -> (h :: Eq (MkA x) (MkA y)) -> x == y + 1
+  proof bad-inj x y h = by grind
+"#,
+        "could not prove",
+    );
+
+    refuses(
+        r#"
+  data Pair a b where
+    MkPair :: a -> b -> Pair a b
+
+  proof bad-pair :: (a :: Nat) -> (b :: Nat) -> (c :: Nat) -> (h :: Eq (MkPair a b) (MkPair a c)) -> a == c
+  proof bad-pair a b c h = by grind
+"#,
+        "could not prove",
+    );
+
+    refuses(
+        r#"
+  data Tag where
+    MkA :: Nat -> Tag
+    MkB :: Nat -> Tag
+
+  unsafe-ctor-stale :: forall region. Mut region Nat -> (a :: Nat) -> (h :: Eq (MkA a) (MkA 3)) -> Option (Fin 5)
+  unsafe-ctor-stale m a h = case decide (copyOut m == a) of
+    Yes eq -> let u = refSet m 9 in Some (Fin (copyOut m) (by grind))
+    No _ -> None
+"#,
+        "stale evidence",
+    );
+}

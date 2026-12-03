@@ -10,12 +10,16 @@ fn checks(body: &str) {
     }
 }
 
-fn refuses(body: &str, needle: &str) {
+fn refusal(body: &str) -> String {
     let src = format!("module Main where\n{body}\n  main :: Int\n  main = 0\n");
-    let err = match check_sources(&src, "<tactic-test>") {
-        Ok(_) => panic!("expected rejection containing {needle:?}"),
+    match check_sources(&src, "<tactic-test>") {
+        Ok(_) => panic!("expected rejection"),
         Err(e) => e.to_string(),
-    };
+    }
+}
+
+fn refuses(body: &str, needle: &str) {
+    let err = refusal(body);
     assert!(err.contains(needle), "expected {needle:?}, got {err}");
 }
 
@@ -667,4 +671,238 @@ fn pattern_guards_carry_proofs_like_if_statements() {
     None -> a / w
     Some _ -> 0
 "#, "NonZero");
+}
+
+#[test]
+fn composable_simp_and_rewrite_tactics() {
+    // Positive: `by simp [...]`, `by rewrite [...]`, `by rw [...]`, `<-` reverse
+    // orientation, and `in <tactic>` chaining across quantified `proof` lemmas
+    // and scoped equality hypotheses.
+    checks(r#"
+  import Data.Machine
+
+  rot8 :: U32 -> U32
+  rot8 x = bit-or-u32 (wrapping-shl-u32 x 8) (wrapping-shr-u32 x 24)
+
+  rot16 :: U32 -> U32
+  rot16 x = bit-or-u32 (wrapping-shl-u32 x 16) (wrapping-shr-u32 x 16)
+
+  proof rot8-sq :: (x :: U32) -> Eq (rot8 (rot8 x)) (rot16 x)
+  proof rot8-sq x = by bv_decide
+
+  proof rot16-inv :: (x :: U32) -> Eq (rot16 (rot16 x)) x
+  proof rot16-inv x = by bv_decide
+
+  -- Composed order-4 proof via `by simp [rot8-sq, rot16-inv]` (zero SAT calls!).
+  proof rot8-order-four :: (x :: U32) -> Eq (rot8 (rot8 (rot8 (rot8 x)))) x
+  proof rot8-order-four x = by simp [rot8-sq, rot16-inv]
+
+  -- `by rewrite [...] |> bv_decide` chains a lemma rewrite into SAT/LRAT.
+  proof rot8-twice-xor :: (x :: U32) -> Eq (bit-xor-u32 (rot8 (rot8 x)) (rot16 x)) 0
+  proof rot8-twice-xor x = by rewrite [rot8-sq] |> bv_decide
+
+  -- `by rewrite [h1, <- h2]` with scoped hypotheses and reverse `<-` orientation.
+  proof hyp-chain :: (a :: Nat) -> (b :: Nat) -> (c :: Nat) -> (h1 :: Eq a b) -> (h2 :: Eq c b) -> Eq a c
+  proof hyp-chain a b c h1 h2 = by rewrite [h1, <- h2]
+
+  -- `by rw [h] |> refl` alias + chaining.
+  proof rw-alias :: (a :: Nat) -> (b :: Nat) -> (h :: Eq a b) -> Eq (a + 1) (b + 1)
+  proof rw-alias a b h = by rw [h] |> refl
+
+  -- Explicit applied lemma inside `by rewrite [...]`.
+  proof applied-lemma :: (x :: U32) -> Eq (rot8 (rot8 x)) (rot16 x)
+  proof applied-lemma x = by rewrite [rot8-sq x]
+"#);
+
+    // Negative 1: citing a computational non-proof function MUST be rejected.
+    refusal(r#"
+  import Data.Machine
+
+  id-u32 :: U32 -> U32
+  id-u32 x = x
+
+  proof bad-cite-fn :: (x :: U32) -> Eq (id-u32 x) x
+  proof bad-cite-fn x = by simp [id-u32]
+"#);
+
+    // Negative 2: `by rewrite [...]` whose rule does not match the goal MUST fail.
+    refuses(r#"
+  proof bad-no-match :: (a :: Nat) -> (b :: Nat) -> (c :: Nat) -> (h :: Eq a b) -> Eq c c
+  proof bad-no-match a b c h = by rewrite [h]
+"#, "could not match");
+
+    // Negative 3: `by simp [...]` that cannot close the simplified goal MUST fail.
+    refusal(r#"
+  import Data.Machine
+
+  rot8 :: U32 -> U32
+  rot8 x = bit-or-u32 (wrapping-shl-u32 x 8) (wrapping-shr-u32 x 24)
+
+  rot16 :: U32 -> U32
+  rot16 x = bit-or-u32 (wrapping-shl-u32 x 16) (wrapping-shr-u32 x 16)
+
+  proof rot8-sq :: (x :: U32) -> Eq (rot8 (rot8 x)) (rot16 x)
+  proof rot8-sq x = by bv_decide
+
+  proof bad-unclosed :: (x :: U32) -> Eq (rot8 (rot8 x)) x
+  proof bad-unclosed x = by simp [rot8-sq]
+"#);
+}
+
+#[test]
+fn proof_case_guards_are_pure_and_exhaustive() {
+    // Positive: pure `case` guards inside a `proof` declaration carry both the
+    // positive guard fact and the negated fallthrough fact.
+    checks(r#"
+  proof nat-trichotomy-bound :: (n :: Nat) -> (n == 0) || (n >= 1)
+  proof nat-trichotomy-bound n = case n of
+    x | x == 0 -> by omega
+    x -> by omega
+
+  proof clamped-step :: (n :: Nat) -> (n < 10) || (n >= 10)
+  proof clamped-step n = case n of
+    x | x < 10 -> by omega
+    _ -> by omega
+"#);
+
+    // Negative 1: non-exhaustive guarded `case` inside a `proof` MUST fail.
+    refuses(r#"
+  proof non-exhaustive-guard :: (n :: Nat) -> (n == 0)
+  proof non-exhaustive-guard n = case n of
+    x | x == 0 -> by assumption
+"#, "non-exhaustive");
+}
+
+#[test]
+fn structural_induction_checks_unbounded_list_reassembly() {
+    checks(r#"
+  append :: (xs :: List Bytes) -> (ys :: List Bytes) -> List Bytes
+  append xs ys = case xs of
+    Nil -> ys
+    Cons x rest -> Cons x (append rest ys)
+
+  proof append-right :: (xs :: List Bytes) -> Eq (append xs Nil) xs
+  proof append-right xs = case xs of
+    Nil -> refl
+    Cons x rest -> by simp [append-right rest]
+
+  proof append-right-guarded :: (xs :: List Bytes) -> Eq (append xs Nil) xs
+  proof append-right-guarded xs = case xs of
+    Nil -> refl
+    Cons x rest | bytes-len x == 0 -> by simp [append-right-guarded rest]
+    Cons x rest -> by simp [append-right-guarded rest]
+
+  proof append-assoc :: (xs :: List Bytes) -> (ys :: List Bytes) -> (zs :: List Bytes) ->
+    Eq (append (append xs ys) zs) (append xs (append ys zs))
+  proof append-assoc xs ys zs = case xs of
+    Nil -> refl
+    Cons x rest -> by rewrite [append-assoc rest ys zs]
+
+  -- Both constructors are checked for arbitrary Bytes values; no SAT
+  -- bound, literal fragment, or assumed associativity enters the proof.
+  proof reassemble-chunks :: (xs :: List Bytes) -> (ys :: List Bytes) -> (zs :: List Bytes) ->
+    Eq (append (append xs ys) zs) (append xs (append ys zs))
+  proof reassemble-chunks xs ys zs = append-assoc xs ys zs
+"#);
+}
+
+#[test]
+fn structural_induction_refuses_every_erased_recursion_escape() {
+    for body in [
+        "  proof loop :: (xs :: List Bytes) -> Eq xs xs\n  proof loop xs = loop xs\n",
+        "  proof loop :: (xs :: List Bytes) -> Eq xs xs\n  proof loop xs = by simp [loop]\n",
+        "  proof loop :: (xs :: List Bytes) -> Eq xs xs\n  proof loop xs = by simp [loop xs]\n",
+        "  proof loop :: (xs :: List Bytes) -> (n :: Nat) -> (m :: Nat) -> Eq (n + m) (m + n)\n  proof loop xs n m = by rewrite [loop xs n m]\n",
+        "  proof loop :: (xs :: List Bytes) -> Eq xs xs\n  proof loop xs = sym (loop xs)\n",
+        "  proof loop :: (xs :: List Bytes) -> Eq xs xs\n  proof loop xs = let same = xs in loop same\n",
+        // A subterm of ANOTHER parameter is not a decrease in its own
+        // position: this loops forever once the second argument is rest.
+        "  proof loop :: (xs :: List Bytes) -> (ys :: List Bytes) -> Eq xs xs\n  proof loop xs ys = case xs of\n    Nil -> refl\n    Cons x rest -> loop xs rest\n",
+    ] {
+        refusal(body);
+    }
+    refuses(r#"
+  proof first :: (xs :: List Bytes) -> Eq xs xs
+  proof first xs = by simp [second xs]
+  proof second :: (xs :: List Bytes) -> Eq xs xs
+  proof second xs = by simp [first xs]
+"#, "recursive");
+    refuses(r#"
+  proof incomplete :: (xs :: List Bytes) -> Eq xs xs
+  proof incomplete xs = case xs of
+    Cons x rest -> by simp [incomplete rest]
+"#, "non-exhaustive");
+}
+
+#[test]
+fn dependent_bytes_bounds_survive_machine_work_and_writes() {
+    checks(r#"
+  import Data.Machine
+  import Data.Wide (bit-xor-u128)
+  copy-row :: using (limit + 16 <= bytes-len input, limit + 16 <= bytes-len out,
+    0 <= a, a <= machine-limit, 0 <= b, b <= machine-limit) =>
+    (input :: Bytes) -> (out :: Bytes) -> (limit :: Nat) ->
+    (machine-limit :: refined (r == limit) I64) -> (a :: I64) -> (b :: I64) -> U128 -> Unit
+  copy-row input out limit machine-limit a b mask =
+    let scratch = bit-xor-u128 mask mask in
+    let first = bytes-store-u128-at out a (bit-xor-u128 (bytes-load-u128-at input a) scratch) in
+    bytes-store-u128-at out b (bit-xor-u128 (bytes-load-u128-at input b) mask)
+"#);
+    refuses(r#"
+  import Data.Machine
+  bad-row :: using (limit + 15 <= bytes-len input, 0 <= a, a <= machine-limit) =>
+    (input :: Bytes) -> (limit :: Nat) ->
+    (machine-limit :: refined (r == limit) I64) -> (a :: I64) -> U128
+  bad-row input limit machine-limit a = bytes-load-u128-at input a
+"#, "obligation");
+}
+
+#[test]
+fn rewrite_cannot_invent_an_unused_uninhabited_parameter() {
+    refusal(r#"
+  data Empty where {}
+  proof vacuous :: (never :: Empty) -> (x :: Nat) -> (y :: Nat) -> Eq x y
+  proof vacuous never x y = case never of {}
+
+  proof invented :: (x :: Nat) -> (y :: Nat) -> Eq x y
+  proof invented x y = by simp [vacuous]
+"#);
+}
+
+#[test]
+fn structural_induction_detects_changed_implementation() {
+    refuses(r#"
+  append :: (xs :: List Bytes) -> (ys :: List Bytes) -> List Bytes
+  append xs ys = case xs of
+    Nil -> ys
+    -- A real implementation mutation: this loses each fragment.
+    Cons x rest -> append rest ys
+
+  proof preserves-fragments :: (xs :: List Bytes) -> Eq (append xs Nil) xs
+  proof preserves-fragments xs = case xs of
+    Nil -> refl
+    Cons x rest -> by simp [preserves-fragments rest]
+"#, "could not be closed");
+}
+
+#[test]
+fn dependent_refined_machine_ordering_keeps_exact_value_identity() {
+    checks(r#"
+  need :: using (0 <= offset, offset <= limit) => (n :: Nat) -> (limit :: refined (value == n) I64) -> (offset :: I64) -> Unit
+  need n limit offset = ()
+  forward :: using (0 <= offset, offset <= limit) => (n :: Nat) -> (limit :: refined (value == n) I64) -> (offset :: I64) -> Unit
+  forward n limit offset = need n limit offset
+"#);
+    refuses(r#"
+  need :: using (0 <= offset, offset <= limit) => (n :: Nat) -> (limit :: refined (value == n) I64) -> (offset :: I64) -> Unit
+  need n limit offset = ()
+  missing :: using (0 <= offset) => (n :: Nat) -> (limit :: refined (value == n) I64) -> (offset :: I64) -> Unit
+  missing n limit offset = need n limit offset
+"#, "offset <= limit");
+    refuses(r#"
+  need :: using (0 <= offset, offset <= limit) => (n :: Nat) -> (limit :: refined (value == n) I64) -> (offset :: I64) -> Unit
+  need n limit offset = ()
+  wrong :: using (0 <= offset, offset <= limit) => (n :: Nat) -> (m :: Nat) -> (limit :: refined (value == m) I64) -> (offset :: I64) -> Unit
+  wrong n m limit offset = need n limit offset
+"#, "refinement");
 }

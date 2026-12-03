@@ -1,0 +1,135 @@
+-- | Auto-generated Kafka wire protocol module: CreatePartitionsRequest.
+-- API key: 37 | Valid versions: 0-3 | Flexible versions: 2+
+module Kafka.Protocol.Generated.CreatePartitionsRequest where
+
+  import Data.Bool
+  import Data.Bytes
+  import Data.BytesBuilder
+  import Data.Core
+  import Data.List
+  import Data.Machine
+  import Data.Option
+  import Data.Result
+  import Data.String
+  import Data.Uuid
+  import Kafka.Protocol.Primitives
+  import Kafka.Protocol.Wire
+  import Kafka.Protocol.Wire.Primitives
+  import Kafka.Protocol.Message
+
+  export CreatePartitionsAssignment, default-create-partitions-assignment, put-create-partitions-assignment, get-create-partitions-assignment, CreatePartitionsTopic, default-create-partitions-topic
+  export put-create-partitions-topic, get-create-partitions-topic, CreatePartitionsRequest, default-create-partitions-request, put-create-partitions-request, get-create-partitions-request
+  export encode-create-partitions-request, decode-create-partitions-request, create-partitions-request-meta, create-partitions-request-min-version, create-partitions-request-max-version
+
+  record CreatePartitionsAssignment where
+    broker-ids :: KafkaArray I32
+
+  default-create-partitions-assignment :: CreatePartitionsAssignment
+  default-create-partitions-assignment = CreatePartitionsAssignment { broker-ids = empty-kafka-array }
+
+  put-create-partitions-assignment :: I16 -> BytesBuilder %1 -> CreatePartitionsAssignment -> BytesBuilder
+  put-create-partitions-assignment ver bb0 msg =
+    let bb1 = (put-versioned-array ver 2 put-i32-be) bb0 msg.broker-ids in
+    if ge-i16 ver 2 then put-empty-tagged-fields bb1 else bb1
+
+  get-create-partitions-assignment :: I16 -> Bytes -> I64 -> I64 -> Result WireError (CreatePartitionsAssignment, I64)
+  get-create-partitions-assignment ver buf p0 end =
+    case get-versioned-array ver 2 get-i32-be buf p0 end of
+      Err e -> Err e
+      Ok (v0, p1) ->
+        case (if ge-i16 ver 2 then skip-tagged-fields buf p1 end else Ok p1) of
+          Err e -> Err e
+          Ok p-tags ->
+            Ok (CreatePartitionsAssignment { broker-ids = v0 }, p-tags)
+
+  record CreatePartitionsTopic where
+    name :: KafkaString
+    count :: I32
+    assignments :: KafkaArray CreatePartitionsAssignment
+
+  default-create-partitions-topic :: CreatePartitionsTopic
+  default-create-partitions-topic = CreatePartitionsTopic { name = mk-kafka-string "", count = 0, assignments = null-kafka-array }
+
+  put-create-partitions-topic :: I16 -> BytesBuilder %1 -> CreatePartitionsTopic -> BytesBuilder
+  put-create-partitions-topic ver bb0 msg =
+    let bb1 = (put-versioned-string ver 2) bb0 msg.name in
+    let bb2 = put-i32-be bb1 msg.count in
+    let bb3 = (put-versioned-array ver 2 (put-create-partitions-assignment ver)) bb2 msg.assignments in
+    if ge-i16 ver 2 then put-empty-tagged-fields bb3 else bb3
+
+  get-create-partitions-topic :: I16 -> Bytes -> I64 -> I64 -> Result WireError (CreatePartitionsTopic, I64)
+  get-create-partitions-topic ver buf p0 end =
+    case get-versioned-string ver 2 buf p0 end of
+      Err e -> Err e
+      Ok (v0, p1) ->
+        case get-i32-be buf p1 end of
+          Err e -> Err e
+          Ok (v1, p2) ->
+            case get-versioned-array ver 2 (get-create-partitions-assignment ver) buf p2 end of
+              Err e -> Err e
+              Ok (v2, p3) ->
+                case (if ge-i16 ver 2 then skip-tagged-fields buf p3 end else Ok p3) of
+                  Err e -> Err e
+                  Ok p-tags ->
+                    Ok (CreatePartitionsTopic { name = v0, count = v1, assignments = v2 }, p-tags)
+
+  record CreatePartitionsRequest where
+    topics :: KafkaArray CreatePartitionsTopic
+    timeout-ms :: I32
+    validate-only :: Bool
+
+  default-create-partitions-request :: CreatePartitionsRequest
+  default-create-partitions-request = CreatePartitionsRequest { topics = empty-kafka-array, timeout-ms = 0, validate-only = False }
+
+  put-create-partitions-request :: I16 -> BytesBuilder %1 -> CreatePartitionsRequest -> BytesBuilder
+  put-create-partitions-request ver bb0 msg =
+    let bb1 = (put-versioned-array ver 2 (put-create-partitions-topic ver)) bb0 msg.topics in
+    let bb2 = put-i32-be bb1 msg.timeout-ms in
+    let bb3 = put-bool bb2 msg.validate-only in
+    if ge-i16 ver 2 then put-empty-tagged-fields bb3 else bb3
+
+  get-create-partitions-request :: I16 -> Bytes -> I64 -> I64 -> Result WireError (CreatePartitionsRequest, I64)
+  get-create-partitions-request ver buf p0 end =
+    case get-versioned-array ver 2 (get-create-partitions-topic ver) buf p0 end of
+      Err e -> Err e
+      Ok (v0, p1) ->
+        case get-i32-be buf p1 end of
+          Err e -> Err e
+          Ok (v1, p2) ->
+            case get-bool buf p2 end of
+              Err e -> Err e
+              Ok (v2, p3) ->
+                case (if ge-i16 ver 2 then skip-tagged-fields buf p3 end else Ok p3) of
+                  Err e -> Err e
+                  Ok p-tags ->
+                    Ok (CreatePartitionsRequest { topics = v0, timeout-ms = v1, validate-only = v2 }, p-tags)
+
+  create-partitions-request-min-version :: I16
+  create-partitions-request-min-version = 0
+
+  create-partitions-request-max-version :: I16
+  create-partitions-request-max-version = 3
+
+  create-partitions-request-meta :: MessageMeta
+  create-partitions-request-meta = MessageMeta { api-key = 37, min-version = 0, max-version = 3, flexible-version = Some 2 }
+
+  encode-create-partitions-request :: I16 -> CreatePartitionsRequest -> Result WireError Bytes
+  encode-create-partitions-request ver msg =
+    if ge-i16 ver 0 && le-i16 ver 3 then
+      Ok (run-wire-put-with (put-create-partitions-request ver) msg)
+    else
+      Err (WireUnsupportedVersion "CreatePartitionsRequest" ver)
+
+  decode-create-partitions-request :: I16 -> Bytes -> Result WireError CreatePartitionsRequest
+  decode-create-partitions-request ver buf =
+    if ge-i16 ver 0 && le-i16 ver 3 then
+      run-wire-get (get-create-partitions-request ver) buf
+    else
+      Err (WireUnsupportedVersion "CreatePartitionsRequest" ver)
+
+  implicit instance KafkaMessage_CreatePartitionsRequest :: KafkaMessage CreatePartitionsRequest where
+    message-meta _ = create-partitions-request-meta
+
+  implicit instance WireCodec_CreatePartitionsRequest :: WireCodec CreatePartitionsRequest where
+    wire-encode ver msg = encode-create-partitions-request ver msg
+    wire-decode ver buf = decode-create-partitions-request ver buf

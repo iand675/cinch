@@ -1,11 +1,12 @@
 # The bootstrap ladder as cacheable Nix outputs.
 #
+#   bootstrap-tools    pure-std Rust bootstrap, sharding, stage-targets, and nightly CLIs
 #   seed-compiler      the pinned Rust seed (compiler/pins/stage0.lock.json)
 #   provider-compiler  the pinned library producer (compiler/pins/library-provider.lock.json)
 #   pins               stage0, both source snapshots and the library object:
 #                      everything the pins determine, nothing the sources do
 #   ladder             pins plus stages 1 to 3, built and checked by
-#                      `tooling/bootstrap.py check` (fixed point, smokes,
+#                      `cinch-bootstrap check` (fixed point, smokes,
 #                      interface consumer, changed source)
 #
 # The split follows what invalidates what. The two cargo release builds are
@@ -18,7 +19,7 @@
 # stage 2 and 3 receipts cover `objects.json`, which names the library object
 # by absolute path, so the tree is only valid where it was built. Use it in
 # place (CINCH_BOOTSTRAP_BUILD=<store path>); it is read-only, so it serves
-# test runs, not rebuilds. `pins` can be copied: `tooling/bootstrap.py
+# test runs, not rebuilds. `pins` can be copied: `cinch-bootstrap
 # hydrate --from <store path>` puts it in a writable build tree. The seed in
 # it still reads its runtime from the `seed-compiler` store path it was
 # compiled in, which is part of the closure.
@@ -45,9 +46,109 @@ let
       root = src;
       fileset = if tracked == null then chosen else lib.fileset.intersection tracked chosen;
     };
+  # Local devenv evaluation sees ignored build outputs too. Never put Cargo's
+  # target tree into source inputs or make cache keys depend on local binaries.
+  crateSources = crate: lib.fileset.difference
+    (src + "/tools/${crate}")
+    (lib.fileset.maybeMissing (src + "/tools/${crate}/target"));
   readLock = path: builtins.fromJSON (builtins.readFile (src + path));
   seedLock = readLock "/compiler/pins/stage0.lock.json";
   providerLock = readLock "/compiler/pins/library-provider.lock.json";
+
+  # Bootstrap embeds the audited runtime inputs and renders their Source ABI.
+  runtimeSourceFiles = [
+    (src + "/seed/runtime/src")
+    (src + "/seed/runtime/Cargo.toml")
+    (src + "/seed/runtime/Cargo.lock")
+    (lib.fileset.maybeMissing (src + "/seed/runtime/build.rs"))
+    (lib.fileset.maybeMissing (src + "/seed/runtime/abi_source_manifest.rs"))
+  ];
+  bootstrapSourceFiles = [ (crateSources "cinch-bootstrap") ] ++ runtimeSourceFiles;
+  # Runtime admission captures this same native input closure, even when only
+  # the selfhosted compiler is being built. Never admit a partial input set.
+  nativeSeedSourceFiles = [
+    (src + "/seed/src")
+    (src + "/seed/prelude")
+    (src + "/seed/Cargo.toml")
+    (src + "/seed/Cargo.lock")
+    (src + "/seed/.cargo/config.toml")
+    (lib.fileset.maybeMissing (src + "/seed/build.rs"))
+  ] ++ runtimeSourceFiles ++ map
+    (path: src + "/tooling/tree-sitter-cinch/${path}")
+    [ "grammar.js" "tree-sitter.json" "src/scanner.c"
+      "Cargo.toml" "bindings/rust/build.rs" "bindings/rust/lib.rs" ];
+  seedUsesBootstrapLibrary = tree: seedDir:
+    ((builtins.fromTOML (builtins.readFile (tree + "/${seedDir}/Cargo.toml"))).dependencies or {})
+      ? cinch-bootstrap;
+
+  # Pure-std Rust bootstrap tools: zero external crates, 100% offline build.
+  cinch-bootstrap-tools = pkgs.stdenv.mkDerivation {
+    pname = "cinch-bootstrap-tools";
+    version = "0.1.0";
+    src = select bootstrapSourceFiles;
+    nativeBuildInputs = [ pkgs.cargo pkgs.rustc ];
+    dontConfigure = true;
+    buildPhase = ''
+      export HOME=$TMPDIR/home; mkdir -p $HOME
+      cargo build --release --offline \
+        --manifest-path tools/cinch-bootstrap/Cargo.toml \
+        --target-dir $TMPDIR/target \
+        -j $NIX_BUILD_CORES
+    '';
+    installPhase = ''
+      mkdir -p $out/bin
+      for bin in "$TMPDIR"/target/release/*; do
+        if [ -f "$bin" ] && [ -x "$bin" ]; then
+          cp "$bin" "$out/bin/"
+        fi
+      done
+    '';
+  };
+
+  cinch-gates-bench = pkgs.stdenv.mkDerivation {
+    pname = "cinch-gates-bench";
+    version = "0.1.0";
+    src = select [ (crateSources "cinch-gates-bench") ];
+    nativeBuildInputs = [ pkgs.cargo pkgs.rustc ];
+    dontConfigure = true;
+    buildPhase = ''
+      export HOME=$TMPDIR/home; mkdir -p "$HOME"
+      cargo build --release --offline --locked \
+        --manifest-path tools/cinch-gates-bench/Cargo.toml \
+        --target-dir "$TMPDIR/target" -j "$NIX_BUILD_CORES"
+    '';
+    installPhase = ''
+      mkdir -p "$out/bin"
+      for bin in cinch-formal-gates cinch-tcb-allowlist cinch-kernel-abi \
+        cinch-http-conformance cinch-engine-bench cinch-compare-baseline; do
+        cp "$TMPDIR/target/release/$bin" "$out/bin/$bin"
+      done
+    '';
+  };
+
+  # Auxiliary std-only tools share bootstrap's JSON, hashing and receipt APIs.
+  stdTool = crate: extraSources: pkgs.stdenv.mkDerivation {
+    pname = crate;
+    version = "0.1.0";
+    src = select ([ (crateSources crate) ] ++ bootstrapSourceFiles ++ extraSources);
+    nativeBuildInputs = [ pkgs.cargo pkgs.rustc ];
+    dontConfigure = true;
+    buildPhase = ''
+      export HOME=$TMPDIR/home; mkdir -p "$HOME"
+      cargo build --release --offline --locked \
+        --manifest-path tools/${crate}/Cargo.toml \
+        --target-dir "$TMPDIR/target" -j "$NIX_BUILD_CORES"
+    '';
+    installPhase = ''
+      mkdir -p "$out/bin"
+      cp "$TMPDIR/target/release/${crate}" "$out/bin/"
+    '';
+  };
+  cinch-tooling = stdTool "cinch-tooling" [ (crateSources "cinch-unicode-tools") ];
+  cinch-stdlib-bench = stdTool "cinch-stdlib-bench" [ (src + "/tooling/stdlib-bench.cinch") ];
+  cinch-malleable = stdTool "cinch-malleable" [ (src + "/experiments/malleable-syntax") ];
+  cinch-unicode-tools = stdTool "cinch-unicode-tools" [];
+  cinch-base32-bench = stdTool "cinch-base32-bench" [];
 
   # One release build of a pinned revision's compiler. Nothing from the
   # current tree enters it.
@@ -64,6 +165,7 @@ let
     let
       tree = fetchPinned lock.revision;
       seedDir = if builtins.pathExists (tree + "/seed/Cargo.toml") then "seed" else "compiler";
+      usesBootstrap = seedUsesBootstrapLibrary tree seedDir;
     in
     pkgs.rustPlatform.buildRustPackage {
       pname = "cinch-${name}";
@@ -83,6 +185,10 @@ let
         mkdir -p $out/src/tooling
         cp -r ../${seedDir} $out/src/${seedDir}
         cp -r ../tooling/tree-sitter-cinch $out/src/tooling/tree-sitter-cinch
+        ${lib.optionalString usesBootstrap ''
+          mkdir -p $out/src/tools
+          cp -r ../tools/cinch-bootstrap $out/src/tools/cinch-bootstrap
+        ''}
         # The vendoring configuration was written for the unpacked tree, and
         # Cargo looks for it upward from the directory it runs in.
         vendored=$(grep -rls vendored-sources "$NIX_BUILD_TOP"/.cargo "$NIX_BUILD_TOP"/source/.cargo .cargo ''${CARGO_HOME:-} 2>/dev/null | head -1)
@@ -108,12 +214,16 @@ let
   provider-compiler = pinnedCompiler "provider" providerLock;
 
   # `git archive REV compiler tooling/tree-sitter-cinch/...` without git.
-  archive = lock: pkgs.runCommand "cinch-source-${builtins.substring 0 12 lock.revision}.tar" { } ''
-    cd ${fetchPinned lock.revision}
+  archive = lock:
+    let
+      tree = fetchPinned lock.revision;
+      seedDir = if builtins.pathExists (tree + "/seed/Cargo.toml") then "seed" else "compiler";
+    in pkgs.runCommand "cinch-source-${builtins.substring 0 12 lock.revision}.tar" { } ''
+    cd ${tree}
     # The store may hard-link identical files; the driver admits only plain
     # files and directories, so archive each one whole.
     tar --hard-dereference --sort=name --mtime=@1 --owner=0 --group=0 --numeric-owner -cf $out \
-      $(if [ -f seed/Cargo.toml ]; then echo seed; else echo compiler; fi) \
+      ${seedDir} ${lib.optionalString (seedUsesBootstrapLibrary tree seedDir) "tools/cinch-bootstrap"} \
       $(for f in grammar.js tree-sitter.json src/scanner.c Cargo.toml bindings/rust/build.rs bindings/rust/lib.rs; do
         [ -e tooling/tree-sitter-cinch/$f ] && echo tooling/tree-sitter-cinch/$f; done)
   '';
@@ -130,7 +240,7 @@ let
   );
 
   tools = [
-    pkgs.python3 pkgs.cargo pkgs.rustc pkgs.patch pkgs.gnutar
+    cinch-bootstrap-tools pkgs.cargo pkgs.rustc pkgs.patch pkgs.gnutar
     llvmPackages.clang llvmPackages.llvm llvmPackages.bintools
   ];
 
@@ -142,15 +252,10 @@ let
     export CINCH_BUILD_SLOTS=1 CINCH_BUILD_SLOTS_DIR=$TMPDIR/slots
     export CINCH_CARGO_JOBS=${toString jobs}
     export CARGO_NET_OFFLINE=true
-    export PYTHONDONTWRITEBYTECODE=1
   '';
 
   # Only what the pins and their driver read.
-  pinSourceFiles = [
-    (src + "/tooling/bootstrap.py") (src + "/tooling/bootstrap_objects.py")
-    (src + "/tooling/bootstrap_interfaces.py") (src + "/tooling/build_slots.py")
-    (src + "/tooling/pack_interfaces.py")
-    (src + "/tooling/pgo.py") (src + "/tooling/shard_ir.py")
+  pinSourceFiles = bootstrapSourceFiles ++ [
     (src + "/compiler/pins/stage0.lock.json") (src + "/compiler/pins/library-provider.lock.json")
     (src + "/compiler/pins/library-object-roots.json") (src + "/compiler/seed")
     (src + "/compiler/Cinch.RuntimeAbi.cinch")
@@ -162,39 +267,25 @@ let
     version = "${builtins.substring 0 8 seedLock.revision}-${builtins.substring 0 8 providerLock.revision}";
     src = pinSources;
     nativeBuildInputs = tools;
-    postPatch = "patchShebangs tooling";
     dontConfigure = true;
     dontFixup = true;
     buildPhase = ''
       ${environment}
       export CINCH_BOOTSTRAP_BUILD=$out
-      python3 tooling/bootstrap.py pins --no-pgo -j ${toString jobs}
+      cinch-bootstrap pins --no-pgo -j ${toString jobs}
     '';
     installPhase = ''
       rm -rf $out/cargo $out/library-cargo $out/library-runtime $out/.lock
     '';
   };
 
-  # Only what `bootstrap.py check` reads from the tree, so docs, repros,
-  # editor grammars, and unrelated prelude modules do not invalidate Cachix.
-  ladderSources = select (pinSourceFiles ++ [
-    (src + "/tooling/stdlib_closure.py")
+  # The compiler bundle and canonical native/runtime identity closure must
+  # travel together; omitting native inputs disables selected-runtime admission.
+  ladderSources = select (pinSourceFiles ++ nativeSeedSourceFiles ++ [
     (lib.fileset.fileFilter
       (file: lib.hasPrefix "Cinch." file.name && file.hasExt "cinch")
       (src + "/compiler"))
     (src + "/compiler/programs/Run.Pipeline.cinch")
-    (src + "/seed/prelude/cinch-base.cinchpkg")
-    (src + "/seed/prelude/Text/Args.cinch")
-    (src + "/seed/prelude/Text/Lex.cinch")
-    (src + "/seed/prelude/Text/Scan.cinch")
-    (src + "/seed/prelude/Text/Parse.cinch")
-    (src + "/seed/prelude/Text/Json.cinch")
-    (src + "/seed/prelude/Text/Builder.cinch")
-    (src + "/seed/prelude/Text/StringBuilder.cinch")
-    (src + "/seed/prelude/Text/Fnv.cinch")
-    (src + "/seed/prelude/Data/Array.cinch")
-    (src + "/seed/prelude/Data/Bytes/Word.cinch")
-    (src + "/seed/prelude/Effect/Benchmark.cinch")
     (src + "/examples/compiler/fib.cinch")
   ]);
 
@@ -203,17 +294,14 @@ let
     version = "0";
     src = ladderSources;
     nativeBuildInputs = tools;
-    # The seed runs tooling/shard_ir.py as its clang, by its shebang, and
-    # the sandbox has no /usr/bin/env.
-    postPatch = "patchShebangs tooling";
     dontConfigure = true;
     dontFixup = true;
     buildPhase = ''
       ${environment}
       export CINCH_BOOTSTRAP_BUILD=$out
       mkdir -p $out
-      python3 tooling/bootstrap.py hydrate --from ${pins}
-      python3 tooling/bootstrap.py check -j ${toString jobs}
+      cinch-bootstrap hydrate --from ${pins}
+      cinch-bootstrap check -j ${toString jobs}
     '';
     installPhase = ''
       rm -rf $out/cargo $out/library-cargo $out/library-runtime $out/.lock \
@@ -223,5 +311,6 @@ let
   };
 in
 {
-  inherit seed-compiler provider-compiler pins ladder;
+  inherit cinch-bootstrap-tools cinch-gates-bench cinch-tooling cinch-stdlib-bench cinch-malleable
+    cinch-unicode-tools cinch-base32-bench stdTool seed-compiler provider-compiler pins ladder;
 }

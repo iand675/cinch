@@ -59,6 +59,24 @@ Machine-integer laws and custom representation proofs ultimately bottom out in b
 3. **`prim` body validation:** formalize the LLVM IR subset used by `prim` bodies (Alive2-style semantics) and ISA models for `asm` bodies (Sail ARMv8-A / RISC-V models) as Cinch definitions so `prim` bodies are proven equivalent to their models rather than assumed.
 4. **Measurable shrink of trust:** progress is measured directly by shrinking `assumptions.declared` in compiled manifests toward empty.
 
+The self-hosted verifier hash-conses semantic nodes with a string-keyed hash map.
+Proof-cache keys serialize each reachable DAG node once, in canonical child-first
+order (`cinch-sem-dag@1`), rather than expanding shared expressions into a tree.
+Changing a reachable operation, width, constant, or parameter changes the key;
+unreachable nodes do not. Cached LRAT evidence is still independently replayed
+against the current obligation before a verified receipt is issued.
+
+SAT propagation uses two watched literals per non-unit clause. Clause identifiers
+remain arbitrary `Nat` values: the radix-trie fast path must not truncate large
+identifiers or alias them with clause zero. These representation choices change
+search cost, not the propositions the kernel accepts.
+
+An inline `prim` exports the same checked defining scheme as a source function,
+including named input refinements and dependent result bounds. A display string
+such as `Algebra.Arithmetic.InRange ...` without its resolved contract is not
+authority to reconstruct that type at an import site. Provider rebuilds must
+therefore retain primitive header contracts as well as LLVM proof receipts.
+
 ---
 
 ## 4. Formal verification roadmap

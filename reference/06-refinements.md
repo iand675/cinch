@@ -23,14 +23,18 @@ type InRange (lo :: Int) (hi :: Int) a = refine (x :: a) with lo <= x && x <= hi
 
 `InRange` and `NonZero` are defined in [Algebra.Arithmetic](../library/Algebra.Arithmetic.md) and available in the prelude. Bounds are inclusive, so a value of type `InRange 0 255 Nat` supplies `0 <= x && x <= 255` as a fact, and `InRange 0 255 r` is valid in predicate position. Standard library functions return refined types directly: `bytes-len :: Bytes -> InRange 0 9223372036854775807 Nat`, `char-code :: Char -> InRange 0 1114111 Nat`, and `u32-to-i64 :: U32 -> InRange 0 4294967295 I64`.
 
-A refinement predicate must reference the refined binder and belong to the decidable fragment: the four builtin structural predicates, comparisons (`<`, `<=`, `>`, `>=`, `==`, `/=`), index equality, and conjunctions (`&&`) or disjunctions (`||`) of those.
+A refinement predicate must reference the refined binder and belong to the decidable fragment: the builtin structural and floating-point predicates, comparisons (`<`, `<=`, `>`, `>=`, `==`, `/=`), index equality, and conjunctions (`&&`) or disjunctions (`||`) of those.
 
 | Structural predicate | Applicable carriers | Meaning |
 | --- | --- | --- |
 | `NotNull x` | `List a` | `x` is a `Cons` cell (non-empty). |
-| `NonZero x` | `Nat`, `Int`, machine integers | `x /= 0`. |
+| `NonZero x` | `Nat`, `Int`, machine integers, `F32`, `F64` | `x /= 0` (for floats: neither `NaN` nor `±0.0`). |
 | `Ascii x` | `String`, `List Char` | Every byte is strictly below `128`. |
 | `Ordered x` | `List Nat` | Elements are non-decreasing. |
+| `NotNaN x` | `F32`, `F64` | `x` is not an IEEE-754 `NaN` (`x == x`). |
+| `Finite x` | `F32`, `F64` | `x` is neither `NaN` nor `±Infinity`. |
+| `Positive x` | `F32`, `F64` | `x > 0.0` (excludes `NaN` and `±0.0`; includes `+Infinity`). |
+| `NonNegative x` | `F32`, `F64` | `x >= 0.0` (excludes `NaN`; includes `±0.0` and `+Infinity`). |
 
 Invalid refinement declarations are rejected immediately at declaration time:
 
@@ -271,7 +275,7 @@ module Main where
 
 Specifically, the checker extracts facts from:
 
-- **Boolean conditions:** comparisons via prelude `Ord`/`Eq` on `Nat`, `Int`, machine integers, or `Char`; structural predicates (`if NonZero d then ...`); and boolean combinations with `&&`, `||`, and `not`. Floating-point comparisons are excluded because IEEE NaN breaks `not (x < y) <=> x >= y`.
+- **Boolean conditions:** comparisons via prelude `Ord`/`Eq` on `Nat`, `Int`, machine integers, or `Char`; structural predicates (`if NonZero d then ...`); and boolean combinations with `&&`, `||`, and `not`. IEEE float comparison primitives contribute ordered facts without assuming that a failed comparison implies its converse; see [floating-point refinements](#floating-point-refinements).
 - **Numeric `case` literals:** a literal branch `k -> ...` adds `x == k`, and fallback branches add `x /= k` for every preceding literal.
 - **`comparing k x y`:** `LT`, `EQ`, and `GT` branches receive the corresponding numeric comparison.
 - **List patterns:** `Cons` branches add `NotNull x`; `Nil` branches add `not (NotNull x)`.
@@ -521,9 +525,21 @@ module Main where
 
 By contrast, [Data.NonZero](../library/Data.NonZero.md) defines `Monoid (NonZero Int)` under multiplication (`1` is non-zero, and the product of non-zero integers is non-zero), and [Data.Sorted](../library/Data.Sorted.md) defines `Semigroup` via ordered merge. Laws that cannot be settled by sample checking are marked `not checked` in the module manifest rather than claimed as proved.
 
+# Floating-point refinements
+
+Refinements over `F32` and `F64` preserve the exact unboxed IEEE-754 representation with zero runtime overhead. `NotNaN` and `Finite` are exported from `Prelude` (`Data.Machine`), `NonZero` and `InRange` from `Algebra.Arithmetic`, and `Positive`, `NonNegative`, and checked smart constructors (`not-nan-f64`, `finite-f64`, `non-zero-f64`, `positive-f64`, `non-negative-f64`, and `f32` counterparts) from `Data.Float`.
+
+- **Implication lattice.** `InRange lo hi x` (for finite bounds `lo <= hi`) implies `Finite x` and `NotNaN x` (plus `NonNegative x` when `lo >= 0`, `Positive x` when `lo > 0`, and `NonZero x` when `lo > 0` or `hi < 0`). `Finite x` implies `NotNaN x`; `Positive x` implies `NonNegative x`, `NonZero x`, and `NotNaN x`; `NonNegative x` and `NonZero x` each imply `NotNaN x`. Interval containment (`InRange lo1 hi1 => InRange lo2 hi2` when `lo2 <= lo1` and `hi1 <= hi2`) operates on the real line and never tightens `x > 0` to `x >= 1`.
+- **IEEE-754 branch facts and negation.** Branching on `is-finite-f64 x`, `not (is-nan-f64 x)`, `feq-f64 x x`, `flt-f64 x y`, `fle-f64 x y`, `fgt-f64 x 0.0`, or `fge-f64 x 0.0` (and `f32` counterparts) introduces the corresponding `Finite`, `NotNaN`, `Positive`, `NonNegative`, or ordering facts in the true branch. Because `NaN` makes ordered comparisons false, `not (x < y)` entails `x >= y` (and `not (x <= y)` entails `x > y`) **only** when both `NotNaN x` and `NotNaN y` are already established in scope.
+- **Arithmetic closure and LLVM `nnan`.** Because finite operations can overflow to `±Infinity`, `Finite` is not closed under `+`, `-`, `*`, or `/`. Instead, `add-f64`/`sub-f64`/`mul-f64` on `Finite` operands (and `div-f64` with a `Finite && NonZero` divisor) establish `NotNaN` on the result and lower with sound LLVM `nnan` fast-math flags (also available directly via `add-finite-f64`, `sub-finite-f64`, `mul-finite-f64`, `div-finite-f64`, and `f32` counterparts). Unsound fast-math flags (`reassoc`, `contract`, and `ninf`) are never emitted.
+- **Total float-to-integer conversions.** `f64-to-i32`, `f64-to-i64`, `f64-to-u32`, and `f32-to-i32` require an `InRange` bound that rules out `NaN`, `±Infinity`, and out-of-range truncation. The signed lower endpoint is allowed. An upper endpoint that rounds beyond the target integer range is rejected.
+- **Carrier rounding matters.** Literal predicates are checked after rounding to `F32` or `F64`: a tiny positive decimal that becomes `+0.0` is neither `Positive` nor `NonZero`. Both signed zeros are `Finite`, `NotNaN`, and `NonNegative`; neither is `Positive` or `NonZero`.
+- **Names keep their defining identity.** The enumeration signature `Data.Finite.Finite` is distinct from the float refinement `Data.Machine.Finite`. Qualified imports and import aliases preserve that distinction; importing `Data.Machine (Finite as FiniteFloat)` lets a module use both enumeration dictionaries and `FiniteFloat F64`.
+- **Facts retain value identity.** Weakening renames the refinement's bound variable, not the caller's free values. A fact about one float does not become evidence for another merely because the two predicates have the same shape.
+
 # Scope and limitations
 
 - **No general SMT solver or refinement inference.** Automated discharge covers the implication table, difference logic, and bounded linear arithmetic over exact `Nat` and `Int` (each emitting a certificate re-checked by an independent kernel checker). Nonlinear arithmetic and propositions outside this fragment require explicit proof terms or restructuring.
 - **Wrapping machine integers do not linearize.** Because fixed-width arithmetic can wrap, `i < n` does not entail `i + 1 <= n` over machine integers; exact `Nat` and `Int` arithmetic does linearize.
-- **Floating-point refinements.** Declarations such as `type Probability = refine (x :: F64) with 0 <= x && x <= 1` are accepted, though floating-point literals are not part of surface syntax and NaN/finiteness predicates are planned.
+- **Floating-point rounding and error bounds.** Tier 1–2 IEEE-754 refinements (`NotNaN`, `Finite`, `NonZero`, `Positive`, `NonNegative`, `InRange`, IEEE branch facts, and total `InRange` conversions) are discharged automatically; general floating-point rounding and error-bound proofs remain outside automated discharge.
 - <span class="support-tag support-tag--planned">Coming soon</span> **Broader proof automation.** Expanded solver coverage, a tactic surface, and richer certificate formats are planned.

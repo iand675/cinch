@@ -17,6 +17,12 @@
 //! the Rust seed and the Stage 3 self-hosted compiler.
 
 mod common;
+#[path = "net_formal_proofs/crypto.rs"]
+mod crypto;
+#[path = "net_formal_proofs/bytes.rs"]
+mod bytes;
+#[path = "net_formal_proofs/wire.rs"]
+mod wire;
 
 use cinch::check::StageMode;
 use cinch::core::TargetProfile;
@@ -352,20 +358,312 @@ module Main where
 
 #[test]
 fn verify_codegen_proves_real_networking_prelude_modules() {
-    for module in [
-        "Crypto.Tls.Kernel",
-        "Net.Aeron.Protocol",
-        "Net.Quic.Varint",
-        "Net.Http.V2.Frame",
-        "Net.Http.WebSocket.Frame",
-        "Net.Tls.Fast",
-    ] {
-        let rc = cinch::prim_verify::cli_verify_codegen(&[format!("--module={module}")]);
-        assert_eq!(
-            rc, 0,
-            "cinch verify-codegen --module={module} must prove SemGraph(Core) ⊑ SemGraph(LLVM) with 0 disproved"
-        );
+    // Debug builds need a larger stack for recursive semantic graph bit-blasting on
+    // large crypto modules (e.g. `Net.Tls.Fast`).
+    let handle = std::thread::Builder::new()
+        .name("verify-codegen-net-prelude".into())
+        .stack_size(64 * 1024 * 1024)
+        .spawn(|| {
+            let selected = common::external_frontend::configured()
+                .expect("selected compiler configuration");
+            for (module, required) in [
+                ("Crypto.Tls.Kernel", &["tls-kernel-step-record"][..]),
+                ("Net.Aeron.Protocol", &["aeron-data-header-make"][..]),
+                ("Net.Quic.Varint", &["varint-decoded-ok", "quic-varint-len"][..]),
+                ("Net.Http.V2.Frame", &["h2-frame-write-header-dma"][..]),
+                ("Net.Http.WebSocket.Frame", &["ws-opcode-to-u8"][..]),
+                ("Net.Tls.Fast", &["tls-fast-conn-store-kernel-state", "tls-fast-record-seal-in-place"][..]),
+            ] {
+                let mut command = match &selected {
+                    Some(frontend) => {
+                        let mut command = Command::new(&frontend.compiler);
+                        command.arg("--interfaces").arg(&frontend.interfaces);
+                        command.arg("verify-codegen");
+                        command.arg(PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+                            .join("prelude").join(module.replace('.', "/")).with_extension("cinch"));
+                        command
+                    }
+                    None => {
+                        let mut command = Command::new(env!("CARGO_BIN_EXE_cinch"));
+                        command.arg("verify-codegen");
+                        command
+                    }
+                };
+                command.arg(format!("--module={module}"));
+                let out = command.output().expect("invoke selected verify-codegen");
+                let text = format!("{}\n{}", String::from_utf8_lossy(&out.stdout),
+                    String::from_utf8_lossy(&out.stderr));
+                assert!(out.status.success(), "{module}: selected verify-codegen failed:\n{text}");
+                for required in required {
+                    assert!(text.lines().any(|line| line.contains("[VERIFIED]")
+                        && line.contains(&format!("{module}.{required} "))),
+                        "{module}: required implementation {required} was not verified:\n{text}");
+                }
+                assert!(!text.contains("[DISPROVED]"), "{module}: disproved codegen:\n{text}");
+            }
+        })
+        .expect("spawn verify-codegen thread");
+    handle.join().expect("verify-codegen thread panicked");
+}
+
+#[test]
+fn verify_codegen_catches_pod_and_dma_llvm_tampering() {
+    let handle = std::thread::Builder::new()
+        .name("verify-codegen-pod-dma".into())
+        .stack_size(64 * 1024 * 1024)
+        .spawn(|| {
+    use cinch::prim_verify::translate_val::validate_program_codegen_for_word_bits;
+
+    let src = r#"
+module Main where
+  import Data.Machine
+  import Prim.Atomic
+
+  #[repr(C, value)]
+  record Pair12 where
+    first :: U32
+    tag :: U8
+    pad0 :: U8
+    pad1 :: U16
+    second :: U32
+
+  #[repr(C, value)]
+  record Big32 where
+    w0 :: U64
+    w1 :: U64
+    w2 :: U64
+    w3 :: U64
+
+  #[inline(never)]
+  get-second :: Pair12 -> U32
+  get-second p = p.second
+
+  #[inline(never)]
+  make-big :: U64 -> U64 -> U64 -> U64 -> Big32
+  make-big a b c d = Big32 a b c d
+
+  #[inline(never)]
+  write-two :: I64 -> U32 -> U32 ->{MVar} Unit
+  write-two base a b =
+    let _ = raw-store-u32 base a in
+    raw-store-u32 (wrapping-add-i64 base 4) b
+
+  #[inline(never)]
+  read-after-write :: I64 -> U32 ->{MVar} U8
+  read-after-write base value =
+    let _ = raw-store-u32 base value in
+    raw-load-u8 (wrapping-add-i64 base 1)
+
+  #[inline(never)]
+  alias-roundtrip :: I64 -> I64 -> U8 -> U8 ->{MVar} U8
+  alias-roundtrip p q a b =
+    let _ = raw-store-u8 p a in
+    let _ = raw-store-u8 q b in
+    raw-load-u8 p
+
+  #[inline(never)]
+  branch-store :: Bool -> I64 -> U32 -> U32 ->{MVar} Unit
+  branch-store choose base a b =
+    if choose then raw-store-u32 base a else raw-store-u32 base b
+
+  #[inline(never)]
+  pod-snapshot :: Big32 -> I64 -> U64 ->{MVar} U64
+  pod-snapshot p base value =
+    let saved = p.w0 in
+    let _ = raw-store-u64 base value in
+    saved
+
+  main :: Int
+  main =
+    let p = Pair12 10 1 0 0 42 in
+    let b = make-big 1 2 3 4 in
+    if eq-u32 (get-second p) 42 && eq-u64 b.w3 4 then 0 else 1
+"#;
+    let dir = fresh_dir("tv-tamper");
+    let entry = dir.join("Main.cinch");
+    std::fs::write(&entry, src).expect("write Main.cinch");
+    let selected = common::external_frontend::configured()
+        .expect("selected compiler configuration");
+    if selected.is_some() {
+        // Object emission roots every concrete fixture definition, including the
+        // effectful DMA kernels; it must not include a process entry.
+        let (library, _) = src.split_once("  main :: Int").expect("fixture process entry");
+        std::fs::write(&entry, library).expect("write selected library fixture");
     }
+    let program = selected.is_none().then(|| {
+        cinch::driver::check_project_for_codegen_verify(&entry, &TargetProfile::native())
+            .expect("check_project_for_codegen_verify must succeed")
+    });
+    let ir = if selected.is_some() {
+        let output = dir.join("selected.o");
+        common::drive_with_profile_opts(
+            Mode::EmitObject, StageMode::Refresh, &dir, "Main.cinch",
+            Some(output.clone()), &TargetProfile::native(), &DriverOptions::default(),
+        ).expect("selected compiler must emit the fixture's real LLVM");
+        std::fs::read_to_string(output.with_extension("ll")).expect("read selected LLVM")
+    } else {
+        cinch::codegen::emit(program.as_ref().unwrap()).expect("codegen::emit must succeed")
+    };
+    let verify = |tag: &str, llvm: &str| -> Vec<(String, String)> {
+        if let Some(frontend) = &selected {
+            let path = dir.join(format!("{tag}.ll"));
+            std::fs::write(&path, llvm).expect("write LLVM override");
+            let args = vec![
+                "--interfaces".to_owned(), frontend.interfaces.display().to_string(),
+                "verify-codegen".to_owned(), entry.display().to_string(),
+                "--module=Main".to_owned(), format!("--llvm={}", path.display()),
+            ];
+            let out = Command::new(&frontend.compiler).args(&args).output()
+                .expect("invoke selected translation validator");
+            let text = format!("{}\n{}", String::from_utf8_lossy(&out.stdout),
+                String::from_utf8_lossy(&out.stderr));
+            if let Some(receipts) = std::env::var_os("CINCH_TEST_INVOCATIONS") {
+                std::fs::create_dir_all(&receipts).expect("create invocation receipts");
+                use cinch::lsp::Json;
+                let source = std::fs::read_to_string(&entry).expect("read verification source");
+                let receipt = Json::obj(vec![
+                    ("invocation", Json::obj(vec![
+                        ("compiler", Json::Str(frontend.compiler.display().to_string())),
+                        ("interfaces", Json::Str(frontend.interfaces.display().to_string())),
+                        ("entry", Json::Str(entry.display().to_string())),
+                        ("mode", Json::Str("VerifyCodegen".into())),
+                        ("arguments", Json::Arr(args.iter().cloned().map(Json::Str).collect())),
+                        ("inputs", Json::Arr(vec![
+                            Json::obj(vec![("path", Json::Str("Main.cinch".into())),
+                                ("hash", Json::Str(cinch::interface::content_hash(&source)))]),
+                            Json::obj(vec![("path", Json::Str(path.display().to_string())),
+                                ("hash", Json::Str(cinch::interface::content_hash(llvm)))])
+                        ])),
+                    ])),
+                    ("test", Json::Str("verify_codegen_catches_pod_and_dma_llvm_tampering".into())),
+                    ("compiler_exit_code", out.status.code().map(|code| Json::Num(f64::from(code))).unwrap_or(Json::Null)),
+                ]);
+                std::fs::write(PathBuf::from(receipts).join(format!(
+                    "tv-{}-{tag}.json", std::process::id()
+                )), receipt.to_text()).expect("write invocation receipt");
+            }
+            let reports: Vec<_> = text.lines().filter_map(|line| {
+                let line = line.trim();
+                let (status, rest) = line.strip_prefix('[')?.split_once("] ")?;
+                let name = rest.split_whitespace().next()?;
+                Some((name.to_owned(), status.to_ascii_lowercase()))
+            }).collect();
+            assert!(!reports.is_empty(), "selected validator returned no reports:\n{text}");
+            assert_eq!(out.status.success(), !reports.iter().any(|(_, s)| s == "disproved"),
+                "selected validator exit/report mismatch:\n{text}");
+            reports
+        } else {
+            validate_program_codegen_for_word_bits(program.as_ref().unwrap(), llvm, "Main.", 64)
+                .into_iter().map(|report| {
+                    if report.status != "verified" {
+                        eprintln!("{tag}: {} [{}]: {}", report.fn_name, report.status, report.details);
+                    }
+                    (report.fn_name, report.status)
+                }).collect()
+        }
+    };
+    let clean = verify("clean", &ir);
+    for fname in ["Main.get-second", "Main.make-big", "Main.write-two",
+        "Main.read-after-write", "Main.alias-roundtrip", "Main.branch-store", "Main.pod-snapshot"] {
+        assert!(clean.iter().any(|(name, status)| name == fname && status == "verified"),
+            "clean LLVM for {fname} must be kernel-verified: {clean:#?}");
+    }
+
+    let function_range = |name: &str| {
+        let seed = format!("@\"Main.{name}\"(");
+        let stage3 = format!("@\"cinch.typed.m.Main.{name}\"(");
+        let start = ir.match_indices("define ").find_map(|(offset, _)| {
+            let header = ir[offset..].lines().next().unwrap();
+            (header.contains(&seed) || header.contains(&stage3)).then_some(offset)
+        }).expect("target definition in selected IR");
+        let end = start + ir[start..].find("\n}").expect("target function end");
+        start..end
+    };
+    // 2. Tamper POD SmallPair field offset (read offset 0 instead of offset 8) -> MUST DISPROVE!
+    let gs_range = function_range("get-second");
+    let (gs_start, gs_end) = (gs_range.start, gs_range.end);
+    let gs_slice = &ir[gs_start..gs_end];
+    assert!(
+        gs_slice.contains("i64 8"),
+        "expected offset 8 GEP in Main.get-second:\n{gs_slice}"
+    );
+    let mut bad_pod_ir = ir.clone();
+    bad_pod_ir.replace_range(gs_start..gs_end, &gs_slice.replacen("i64 8", "i64 0", 1));
+    let pod_reports = verify("bad-pod", &bad_pod_ir);
+    assert!(pod_reports.iter().any(|(name, status)| name == "Main.get-second" && status == "disproved"),
+        "tampering POD field offset must be DISPROVED: {pod_reports:#?}");
+
+    // 3. Tamper sret POD constructor stored value (store %p2 into slot w3 instead of %p3) -> MUST DISPROVE!
+    let mb_range = function_range("make-big");
+    let (mb_start, mb_end) = (mb_range.start, mb_range.end);
+    let mb_slice = &ir[mb_start..mb_end];
+    let (last, previous) = if mb_slice.contains("store i64 %p3,") {
+        ("%p3", "%p2")
+    } else if mb_slice.contains("store i64 %arg3,") {
+        ("%arg3", "%arg2")
+    } else {
+        panic!("expected constructor's last parameter store in selected IR:\n{mb_slice}")
+    };
+    let from = format!("store i64 {last},");
+    let to = format!("store i64 {previous},");
+    let mut bad_sret_ir = ir.clone();
+    bad_sret_ir.replace_range(mb_start..mb_end, &mb_slice.replacen(&from, &to, 1));
+    let sret_reports = verify("bad-sret", &bad_sret_ir);
+    assert!(sret_reports.iter().any(|(name, status)| name == "Main.make-big" && status == "disproved"),
+        "tampering sret POD stored value must be DISPROVED: {sret_reports:#?}");
+
+    // 4. Tamper DMA store offset (write at base+8 instead of base+4) -> MUST DISPROVE!
+    let wt_range = function_range("write-two");
+    let (wt_start, wt_end) = (wt_range.start, wt_range.end);
+    let wt_slice = &ir[wt_start..wt_end];
+    assert!(
+        wt_slice.contains(", i64 4)"),
+        "expected offset 4 in Main.write-two:\n{wt_slice}"
+    );
+    let mut bad_dma_ir = ir.clone();
+    bad_dma_ir.replace_range(wt_start..wt_end, &wt_slice.replacen(", i64 4)", ", i64 8)", 1));
+    let dma_reports = verify("bad-dma", &bad_dma_ir);
+    assert!(dma_reports.iter().any(|(name, status)| name == "Main.write-two" && status == "disproved"),
+        "tampering DMA raw-store offset must be DISPROVED: {dma_reports:#?}");
+    let range = function_range("read-after-write");
+    let body = &ir[range.clone()];
+    assert!(body.contains(", i64 1)"), "expected byte-one load address:\n{body}");
+    let mut bad_endian = ir.clone();
+    bad_endian.replace_range(range, &body.replacen(", i64 1)", ", i64 2)", 1));
+    let reports = verify("bad-read-after-write", &bad_endian);
+    assert!(reports.iter().any(|(name, status)| name == "Main.read-after-write" && status == "disproved"),
+        "mutated byte offset/read-after-write must be DISPROVED: {reports:#?}");
+    let range = function_range("branch-store");
+    let body = &ir[range.clone()];
+    let branch = body.lines().find(|line| line.trim_start().starts_with("br i1 "))
+        .expect("conditional store branch in selected IR");
+    let parts: Vec<_> = branch.split(',').collect();
+    assert_eq!(parts.len(), 3, "conditional branch shape");
+    let swapped = format!("{},{},{}", parts[0], parts[2], parts[1]);
+    let mut bad_branch = ir.clone();
+    bad_branch.replace_range(range, &body.replacen(branch, &swapped, 1));
+    let reports = verify("bad-branch-reachability", &bad_branch);
+    assert!(reports.iter().any(|(name, status)| name == "Main.branch-store" && status == "disproved"),
+        "mutated DMA branch reachability must be DISPROVED: {reports:#?}");
+    // Re-reading instead of returning the snapshot is wrong when POD and DMA alias.
+    let range = function_range("pod-snapshot");
+    let mut lines: Vec<String> = ir[range.clone()].lines().map(str::to_owned).collect();
+    let first_param = lines[0].split_once('(').unwrap().1.split(',').next().unwrap();
+    assert!(first_param.trim_start().starts_with("ptr "), "Big32 must use the indirect ABI");
+    let pod = first_param.split_whitespace().last().unwrap().to_owned();
+    let returned = lines.iter().rposition(|line| line.trim_start().starts_with("ret i64 "))
+        .expect("snapshot scalar return");
+    lines[returned] = "ret i64 %tv.alias.after".to_string();
+    lines.insert(returned, format!("%tv.alias.after = load i64, ptr {pod}, align 1"));
+    let mut bad_alias = ir.clone();
+    bad_alias.replace_range(range, &lines.join("\n"));
+    let reports = verify("bad-indirect-pod-alias", &bad_alias);
+    assert!(reports.iter().any(|(name, status)| name == "Main.pod-snapshot" && status == "disproved"),
+        "POD/DMA aliasing must reject the post-store re-read: {reports:#?}");
+    std::fs::remove_dir_all(&dir).expect("remove TV fixture");
+        })
+        .expect("spawn POD/DMA verification thread");
+    handle.join().expect("POD/DMA verification thread panicked");
 }
 
 #[test]
@@ -376,9 +674,12 @@ fn tls_kernel_and_crypto_bv_decide_proofs_are_mutation_sensitive() {
 module Main where
   import Crypto.Tls.Kernel
   import Crypto.Tls
+  import Crypto.ChaCha20Poly1305
   import Net.Tls.Fast
   import Net.Tls.Fast.Spec
+  import Net.Quic.Varint
   import Net.Http.V2.Frame
+  import Net.Http.WebSocket.Frame
   import Net.Aeron.Protocol
   import Data.Machine
 
@@ -531,4 +832,173 @@ module Main where
         err.contains("bv_decide") || err.contains("disproved") || err.contains("counterexample") || err.contains("could not discharge"),
         "expected bv_decide disproof error, got: {err}"
     );
+
+    // Negative 5: mutating Poly1305 clamp mask (missing top-bit clear) MUST fail bv_decide.
+    let bad_poly_clamp = r#"
+module Main where
+  import Data.Machine
+  import Data.Wide
+
+  bad-clamp-r0 :: U128 -> U64
+  bad-clamp-r0 rk = bit-and-u64 (wrapping-u128-to-u64 rk) 0x1ffffffc0fffffff
+
+  proof bad-poly-top :: (rk :: U128) -> Eq (bit-and-u64 (bad-clamp-r0 rk) 0xf0000000f0000000) 0
+  proof bad-poly-top rk = by bv_decide
+
+  main :: Int
+  main = 0
+"#;
+    let err = check_project("bad-poly-clamp", bad_poly_clamp)
+        .expect_err("mutating Poly1305 clamp mask must be disproved by bv_decide");
+    assert!(
+        err.contains("bv_decide") || err.contains("disproved") || err.contains("counterexample"),
+        "expected bv_decide disproof error, got: {err}"
+    );
+
+    // Negative 6: mutating QUIC varint 4B prefix tag (`0x40000000` instead of `0x80000000`) MUST fail bv_decide.
+    let bad_quic_varint = r#"
+module Main where
+  import Data.Machine
+
+  bad-pack4b :: U64 -> U32
+  bad-pack4b v = swap-bytes-u32 (bit-or-u32 1073741824 (wrapping-u64-to-u32 v))
+
+  prefix-width :: U8 -> U32
+  prefix-width first =
+    let prefix = wrapping-shr-u8 first 6 in
+    if eq-u8 prefix 0 then 1
+    else if eq-u8 prefix 1 then 2
+    else if eq-u8 prefix 2 then 4
+    else 8
+
+  proof bad-quic-tag :: (v :: U64) -> (h :: Eq (lt-u64 v 1073741824) True) -> Eq (prefix-width (wrapping-u32-to-u8 (bad-pack4b v))) 4
+  proof bad-quic-tag v h = by bv_decide
+
+  main :: Int
+  main = 0
+"#;
+    let err = check_project("bad-quic-varint", bad_quic_varint)
+        .expect_err("mutating QUIC varint 4B tag must be disproved by bv_decide");
+    assert!(
+        err.contains("bv_decide") || err.contains("disproved") || err.contains("counterexample"),
+        "expected bv_decide disproof error, got: {err}"
+    );
+
+    // Negative 7: mutating WebSocket header pack shift (6 instead of 7) MUST fail bv_decide.
+    let bad_ws_hdr = r#"
+module Main where
+  import Data.Machine
+
+  bad-ws-pack-b0 :: U8 -> U8 -> U8
+  bad-ws-pack-b0 fin opcode =
+    bit-or-u8 (wrapping-shl-u8 (bit-and-u8 fin 1) 6) (bit-and-u8 opcode 15)
+
+  proof bad-ws-fin :: (fin :: U8) -> (op :: U8) -> (h1 :: Eq (le-u8 fin 1) True) -> (h2 :: Eq (lt-u8 op 16) True) -> Eq (wrapping-shr-u8 (bad-ws-pack-b0 fin op) 7) fin
+  proof bad-ws-fin fin op h1 h2 = by bv_decide
+
+  main :: Int
+  main = 0
+"#;
+    let err = check_project("bad-ws-hdr", bad_ws_hdr)
+        .expect_err("mutating WebSocket header FIN shift must be disproved by bv_decide");
+    assert!(
+        err.contains("bv_decide") || err.contains("disproved") || err.contains("counterexample"),
+        "expected bv_decide disproof error, got: {err}"
+    );
+
+    // Negative 8: mutating HKDF label framing shift (4 instead of 8, overlapping fields) MUST break injectivity.
+    let bad_hkdf_hdr = r#"
+module Main where
+  import Data.Machine
+
+  bad-hkdf-header :: U16 -> U8 -> U8 -> U32
+  bad-hkdf-header out-len label-len ctx-len =
+    bit-or-u32
+      (wrapping-shl-u32 (u16-to-u32 out-len) 16)
+      (bit-or-u32 (wrapping-shl-u32 (u8-to-u32 label-len) 4) (u8-to-u32 ctx-len))
+
+  proof bad-hkdf-inj ::
+    (l1 :: U16) -> (n1 :: U8) -> (c1 :: U8) ->
+    (l2 :: U16) -> (n2 :: U8) -> (c2 :: U8) ->
+    (h :: Eq (bad-hkdf-header l1 n1 c1) (bad-hkdf-header l2 n2 c2)) ->
+    Eq l1 l2 && Eq n1 n2 && Eq c1 c2
+  proof bad-hkdf-inj l1 n1 c1 l2 n2 c2 h = by bv_decide
+
+  main :: Int
+  main = 0
+"#;
+    let err = check_project("bad-hkdf-hdr", bad_hkdf_hdr)
+        .expect_err("mutating HKDF label framing shift must break injectivity under bv_decide");
+    assert!(
+        err.contains("bv_decide") || err.contains("disproved") || err.contains("counterexample"),
+        "expected bv_decide disproof error, got: {err}"
+    );
+}
+
+// Extract the declarations under test from the shipped implementation rather
+// than maintaining a second, potentially drifting crypto/codec model here.
+fn implementation_declaration(source: &str, name: &str) -> String {
+    let lines: Vec<_> = source.lines().collect();
+    let signature = format!("  {name} ::");
+    let proof = format!("  proof {name} ::");
+    let record = format!("  record {name} where");
+    let declaration = lines.iter().position(|line| {
+        line.starts_with(&signature) || line.starts_with(&proof) || *line == record
+    }).unwrap_or_else(|| panic!("missing live declaration {name}"));
+    // Layout attributes belong to the live declaration, not to a test model.
+    let mut start = declaration;
+    while start > 0 && (lines[start - 1].starts_with("  #[") || lines[start - 1].starts_with("  --")) {
+        start -= 1;
+    }
+    let equation = format!("  {name} ");
+    let proof_equation = format!("  proof {name} ");
+    let end = (declaration + 1..lines.len()).find(|&index| {
+        let line = lines[index];
+        line.starts_with("  ")
+            && line.as_bytes().get(2).is_some_and(|byte| !byte.is_ascii_whitespace())
+            && !line.starts_with("  --")
+            && !line.starts_with(&equation)
+            && !line.starts_with(&proof_equation)
+    }).unwrap_or(lines.len());
+    format!("{}\n", lines[start..end].join("\n"))
+}
+
+#[test]
+fn live_crypto_and_wire_proof_declarations_reject_implementation_mutations() {
+    let tls = include_str!("../prelude/Net/Tls/Fast.cinch");
+    let poly = include_str!("../prelude/Crypto/ChaCha20Poly1305.cinch");
+    let quic = include_str!("../prelude/Net/Quic/Varint.cinch");
+    let ws = include_str!("../prelude/Net/Http/WebSocket/Frame.cinch");
+    let hkdf = include_str!("../prelude/Crypto/Tls.cinch");
+    let cases: &[(&str, &str, &[&str], &str, &str)] = &[
+        ("nonce", tls, &["tls-fast-nonce-xor-seq", "tls-fast-nonce-injective"],
+            "bit-xor-u64 iv-hi (swap-bytes-u64 seq)", "bit-xor-u64 iv-hi 0"),
+        ("chacha", tls, &["ChaChaQR", "chacha-half-qr1", "chacha-inv-half-qr1", "chacha-half-qr1-inv"],
+            "(bit-xor-u32 s.qr-b c1) 12", "(bit-xor-u32 s.qr-b c1) 11"),
+        ("poly1305", poly, &["clamp-r0", "clamp-r1", "poly-s1", "poly1305-clamp-invariants"],
+            "1152921487695413247", "0xffffffffffffffff"),
+        ("quic", quic, &["quic-varint-prefix-width", "quic-varint-pack4b", "quic-varint-unpack4b", "quic-varint-roundtrip4b"],
+            "0x80000000", "0x40000000"),
+        ("websocket", ws, &["ws-pack-b0", "ws-pack-b1", "ws-unpack-fin", "ws-unpack-rsv", "ws-unpack-opcode", "ws-unpack-masked", "ws-unpack-len7", "ws-header-bytes-roundtrip"],
+            "(bit-and-u8 fin 1) 7", "(bit-and-u8 fin 1) 6"),
+        ("hkdf", hkdf, &["tls-hkdf-label-header-u32", "tls-hkdf-label-header-injective"],
+            "(u8-to-u32 label-len) 8", "(u8-to-u32 label-len) 4"),
+    ];
+    for &(tag, source, names, from, to) in cases {
+        let mut fixture = String::from("module Main where\n  import Data.Machine\n  import Data.Wide\n");
+        for name in names {
+            fixture.push_str(&implementation_declaration(source, name));
+        }
+        fixture.push_str("  main :: Int\n  main = 0\n");
+        check_project(&format!("live-{tag}"), &fixture)
+            .unwrap_or_else(|error| panic!("live {tag} proof must pass before mutation:\n{error}"));
+        assert_eq!(fixture.matches(from).count(), 1, "{tag}: exact mutation site");
+        let mutated = fixture.replacen(from, to, 1);
+        let error = check_project(&format!("live-{tag}-mutated"), &mutated)
+            .expect_err("mutating the live implementation must invalidate its attached proof");
+        assert!(
+            error.contains("disproved") || error.contains("counterexample"),
+            "{tag}: expected an actual proof disproof, not a parse/type/import error:\n{error}"
+        );
+    }
 }

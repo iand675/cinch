@@ -1,0 +1,124 @@
+-- | Comprehensive test suite for `Text.XxHash` and `Text.Murmur`.
+module Main where
+
+  import Data.Bool
+  import Data.Bytes
+  import Data.Bytes.Build
+  import Data.Int
+  import Data.Machine
+  import Data.Nat
+  import Data.String
+  import Data.Wide
+  import Text.XxHash
+  import Text.Murmur
+
+  make-pattern :: Nat -> Bytes
+  make-pattern n =
+    let buf = bytes-new n in
+    let _ = fill-pattern buf 0 (bytes-len-i64 buf) in
+    buf
+
+  fill-pattern :: Bytes -> I64 -> I64 -> Unit
+  fill-pattern buf i n =
+    if 0 <= i && i < bytes-len-i64 buf && lt-i64 i n then
+      let v = wrapping-i64-to-u8 (wrapping-add-i64 (wrapping-mul-i64 i 37) 13) in
+      let _ = bytes-set-u8-at buf i v in
+      fill-pattern buf (wrapping-add-i64 i 1) n
+    else ()
+
+  slice-bytes :: Bytes -> Nat -> Nat -> Bytes
+  slice-bytes src off len =
+    let dst = bytes-new len in
+    if off + len <= bytes-len src && len <= bytes-len dst then
+      let _ = bytes-copy-range dst src 0 off len in dst
+    else dst
+
+  -- | Verify streaming XXH32 matches one-shot across irregular chunk splits.
+  check-stream32 :: Bytes -> U32 -> Bool
+  check-stream32 buf seed =
+    let want = xxh32-seeded seed buf in
+    let n = bytes-len buf in
+    let st0 = xxh32-state-new seed in
+    let st1 = feed-chunks32 buf 0 n 1 st0 in
+    eq-u32 (xxh32-state-digest st1) want
+
+  feed-chunks32 :: Bytes -> Nat -> Nat -> Nat -> Xxh32State -> Xxh32State
+  feed-chunks32 buf pos n step st =
+    if pos >= n then st
+    else
+      let rem = n - pos in
+      let take = if step < rem then step else rem in
+      let next-step = if step >= 37 then 3 else step + 5 in
+      feed-chunks32 buf (pos + take) n next-step (xxh32-state-update st (slice-bytes buf pos take))
+
+  -- | Verify streaming XXH64 matches one-shot across irregular chunk splits.
+  check-stream64 :: Bytes -> U64 -> Bool
+  check-stream64 buf seed =
+    let want = xxh64-seeded seed buf in
+    let n = bytes-len buf in
+    let st0 = xxh64-state-new seed in
+    let st1 = feed-chunks64 buf 0 n 1 st0 in
+    eq-u64 (xxh64-state-digest st1) want
+
+  feed-chunks64 :: Bytes -> Nat -> Nat -> Nat -> Xxh64State -> Xxh64State
+  feed-chunks64 buf pos n step st =
+    if pos >= n then st
+    else
+      let rem = n - pos in
+      let take = if step < rem then step else rem in
+      let next-step = if step >= 47 then 5 else step + 7 in
+      feed-chunks64 buf (pos + take) n next-step (xxh64-state-update st (slice-bytes buf pos take))
+
+  check-xxh3-len :: Nat -> U64 -> U64 -> Bool
+  check-xxh3-len n want0 want-s =
+    let buf = make-pattern n in
+    eq-u64 (xxh3-u64 buf) want0 && eq-u64 (xxh3-u64-seeded 0x123456789ABCDEF0 buf) want-s
+
+  main :: Int
+  main =
+    let fox = string-to-bytes "The quick brown fox jumps over the lazy dog" in
+    let big = make-pattern 2243 in
+    -- XXH32 & XXH64 empty + streaming across many lengths
+    if not (eq-u32 (xxh32 (bytes-new 0)) 0x02CC5D05) then 10
+    else if not (eq-u64 (xxh64 (bytes-new 0)) 0xEF46DB3751D8E999) then 11
+    else if not (check-stream32 (make-pattern 0) 0) then 12
+    else if not (check-stream32 (make-pattern 15) 42) then 13
+    else if not (check-stream32 (make-pattern 16) 42) then 14
+    else if not (check-stream32 (make-pattern 17) 42) then 15
+    else if not (check-stream32 big 0x9E3779B1) then 16
+    else if not (check-stream64 (make-pattern 0) 0) then 17
+    else if not (check-stream64 (make-pattern 31) 99) then 18
+    else if not (check-stream64 (make-pattern 32) 99) then 19
+    else if not (check-stream64 (make-pattern 33) 99) then 20
+    else if not (check-stream64 big 0x9E3779B185EBCA87) then 21
+    -- XXH3-64 across all length classes (0, 1..3, 4..8, 9..16, 17..128, 129..240, >240, >1024)
+    else if not (check-xxh3-len 0 0x2d06800538d394c2 0x8aa56c2c3d8317f6) then 30
+    else if not (check-xxh3-len 1 0x8a21d78b1538b1c0 0x8f6b065350787fc1) then 31
+    else if not (check-xxh3-len 3 0xa7cbdf98d7cde625 0x96cfc5dd5be786cf) then 32
+    else if not (check-xxh3-len 4 0x505e63b02f46b63e 0x1edde979fa9f5930) then 33
+    else if not (check-xxh3-len 8 0xb88af64afbffd79d 0xd00154c77d2195a2) then 34
+    else if not (check-xxh3-len 9 0xe5741a6733f92496 0x283ef625394186ab) then 35
+    else if not (check-xxh3-len 16 0xa01672dcf82f6241 0x5ce31f07d711ca83) then 36
+    else if not (check-xxh3-len 17 0xd21bb4ed7c09bb5f 0x4c4a71fa8378ed8d) then 37
+    else if not (check-xxh3-len 64 0xbee2af0ad04ed842 0x1b9891f1dc6f4ea0) then 38
+    else if not (check-xxh3-len 128 0xcc602770c19f71a8 0x90df53e50c6b5658) then 39
+    else if not (check-xxh3-len 129 0xac1dc6a016a6887a 0x5eb3b888ecbe72da) then 40
+    else if not (check-xxh3-len 240 0x805f9212ca090ad1 0x1d1588bb4e9b2119) then 41
+    else if not (check-xxh3-len 241 0x45cb5dec13e032e2 0x408108020fb9bd99) then 42
+    else if not (check-xxh3-len 1025 0x541752dd8f494711 0xbd5039e05dd8517a) then 43
+    else if not (check-xxh3-len 2243 0x441881446a3abee3 0xad06c5a8ba0855a5) then 44
+    -- XXH3-128 empty vector
+    else if not (case xxh3-u128-pair 0 (bytes-new 0) of (lo, hi) -> eq-u64 lo 0x6001c324468d497f && eq-u64 hi 0x99aa06d3014798d8) then 45
+    -- Murmur2 (Apache Kafka JVM vectors with seed 0x9747b28c)
+    else if not (eq-i32 (murmur2-signed 0x9747b28c (string-to-bytes "21")) -973932308) then 50
+    else if not (eq-i32 (murmur2-signed 0x9747b28c (string-to-bytes "foobar")) -790332482) then 51
+    else if not (eq-i32 (murmur2-signed 0x9747b28c (string-to-bytes "a-little-bit-long-string")) -985981536) then 52
+    else if not (eq-i32 (murmur2-signed 0x9747b28c (string-to-bytes "a-little-bit-longer-string")) -1486304829) then 53
+    -- Murmur64A
+    else if not (eq-u64 (murmur64a fox) 0x5589ca33042a861b) then 54
+    -- Murmur3-32
+    else if not (eq-u32 (murmur3-u32 (string-to-bytes "hello")) 0x248bfa47) then 55
+    else if not (eq-u32 (murmur3-u32 fox) 0x2e4ff723) then 56
+    -- Murmur3-128
+    else if not (case murmur3-u128-pair 0 fox of (h1, h2) -> eq-u64 h1 0xe34bbc7bbc071b6c && eq-u64 h2 0x7a433ca9c49a9347) then 57
+    else 0

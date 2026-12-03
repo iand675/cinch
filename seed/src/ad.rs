@@ -254,9 +254,15 @@ fn classify_scalar_float_op(name: &str) -> Option<ScalarFloatOp> {
 /// Lower every `jvp2` / `vjp2` automatic differentiation call in `program`
 /// into pure, leak-free, array-IR-optimizable `Core` IR.
 pub fn lower_program(program: &mut Program) -> Result<()> {
+    lower_program_observed(program).map(|_| ())
+}
+
+/// Whether the actual AD pass ran. Its interprocedural rewrites preserve the
+/// formal IDs of existing units but do not expose body-local origin maps.
+pub(crate) fn lower_program_observed(program: &mut Program) -> Result<bool> {
     // Quick exit when no AD primitive is referenced anywhere in the program.
     if !program_has_ad(program) {
-        return Ok(());
+        return Ok(false);
     }
 
     // Inline small AD wrapper helpers (such as `Data.AD.jvp`, `Data.AD.vjp`,
@@ -380,7 +386,7 @@ pub fn lower_program(program: &mut Program) -> Result<()> {
             )));
         }
     }
-    Ok(())
+    Ok(true)
 }
 
 fn program_has_ad(program: &Program) -> bool {

@@ -118,7 +118,7 @@ module Engine.Mem.Slab.Spec where
     Some _ -> False
 
   -- =========================================================================
-  -- 2. Exact transition actions (shared by compile-time MC and Hegel DST)
+  -- 2. Exact transition actions (shared by compile-time MC and Property DST)
   -- =========================================================================
 
   -- | Pop the head of the intrusive freelist and mark the slot live.

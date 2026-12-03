@@ -56,6 +56,31 @@
 //
 // The kind namespace is separate from constructor tags.
 
+/// Bytes the header adds before every actual payload.
+pub const HEADER_BYTES: usize = core::mem::size_of::<u64>();
+
+/// The actual byte-buffer payload, shared with the compiler's ABI model.
+/// Offsets below are derived from this definition, never a shadow layout.
+#[repr(C)]
+pub struct BytesPayload {
+    pub(crate) len: i64,
+    pub(crate) data: *mut u8,
+}
+
+/// A read-only view retains its real managed owner after the byte payload.
+#[repr(C)]
+pub(crate) struct BytesViewPayload {
+    pub(crate) bytes: BytesPayload,
+    pub(crate) owner: i64,
+}
+
+pub const BYTES_LEN_OFFSET: usize = core::mem::offset_of!(BytesPayload, len);
+pub const BYTES_DATA_OFFSET: usize = core::mem::offset_of!(BytesPayload, data);
+pub const BYTES_PAYLOAD_SIZE: usize = core::mem::size_of::<BytesPayload>();
+pub const BYTES_PAYLOAD_ALIGN: usize = core::mem::align_of::<BytesPayload>();
+pub const BYTES_VIEW_OWNER_OFFSET: usize = core::mem::offset_of!(BytesViewPayload, owner);
+pub const BYTES_VIEW_PAYLOAD_SIZE: usize = core::mem::size_of::<BytesViewPayload>();
+
 /// No kind: a zero header never belongs to a live block.
 pub const KIND_NONE: u8 = 0;
 /// A constructor block `{ fields... }` (the tag is in the header's layout

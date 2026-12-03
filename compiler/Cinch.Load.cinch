@@ -17,6 +17,7 @@ module Cinch.Load where
   import Cinch.Package (PackageContract, PackedBodyTable, package-contract)
   import Cinch.Parse (parse-scheme)
   import Cinch.Nominal (interface-global, raw-interface-global, resolved-entry-valid, resolved-text, resolved-nominals, resolved-measures, nominal-entry-valid)
+  import Cinch.MutationWire (native-module-valid, native-defining-identity)
   import Data.Bytes (bytes-compare, bytes-get, bytes-len)
   import Cinch.Document
   import Data.HashMap (HashMap, hash-map-empty, hash-map-insert, hash-map-lookup)
@@ -821,6 +822,8 @@ module Cinch.Load where
     && strings-p (field "params" doc) && objects-p (field "units" doc)
     && objects-p (field "assertions" doc) && objects-p (field "contracts" doc)
     && objects-p (field "laws" doc) && objects-p (field "upgrades" doc)
+    && native-module-valid doc
+    && core-value-foreign-valid (text (field "module" doc)) (field "foreign" (field "exports" doc))
     && strings-p (field "must_use" doc)
     && (let assumptions = field "assumptions" doc in object-p assumptions
       && strings-p (field "primitives" assumptions) && strings-p (field "foreign" assumptions)
@@ -833,6 +836,17 @@ module Cinch.Load where
       && validate-named-rows "name" (type-row-valid bodies) (field "types" exports) && validate-named-rows "identity" (signature-row-valid bodies) (field "signatures" exports)
       && validate-named-rows "id" (instance-row-valid bodies) (field "instances" exports) && objects-p (field "foreign" exports))
     && validate-named-rows "module" ref-row-valid (field "imports" doc)
+
+  core-value-foreign-valid :: String -> Json -> Bool
+  core-value-foreign-valid home rows = case rows of
+    JArr row rest ->
+      (if text (field "external" row) == "cinch.compiler.core-value" then
+        home == "Effect.Test.Mutate" && text (field "symbol" row) == "core-value"
+        && text (field "kind" row) == "intrinsic" && text (field "abi" row) == "ccall"
+        && text (field "effects" row) == "" && (case field "params" row of JArrEnd -> True; other -> False)
+        else True) && core-value-foreign-valid home rest
+    JArrEnd -> True
+    other -> False
 
   -- Project root fields structurally. A nested field named `compiler`
   -- or `units` is part of the contract and must never be blanked.
@@ -1762,10 +1776,46 @@ module Cinch.Load where
     (first : rest, second : more) -> first.name == second.name && same-interface-order rest more
     other -> False
 
+  -- A body may use its own private declarations, but it cannot acquire an
+  -- imported private name by spelling its encoded identity in the payload.
+  native-reference-names :: Json -> List String
+  native-reference-names syntax = case syntax of
+    JArr (JStr tag) (JArr (JStr name) rest) ->
+      if member tag ["EVar", "ECon", "PCon", "EFamilyCon", "PFamilyCon", "ERecord", "PRecord", "TName", "EBin", "TInfix"] then
+        (case raw-interface-global name of Some identity -> identity : native-reference-names rest; None -> native-reference-names rest)
+      else native-reference-names (JArr (JStr name) rest)
+    JArr first rest -> native-reference-names first <> native-reference-names rest
+    other -> []
+  native-public-identity :: String -> List (String, String, String) -> Bool
+  native-public-identity identity rows = case rows of
+    [] -> False
+    (name, kind, actual) : rest -> identity == actual || native-public-identity identity rest
+  native-external-present :: String -> ModuleClosure -> List LoadedInterface -> Bool
+  native-external-present identity reachable members = case members of
+    [] -> False
+    first : rest -> (name-in (first.name) reachable && native-public-identity identity (first.exports))
+      || native-external-present identity reachable rest
+  native-references-owned :: String -> List String -> ModuleClosure -> InterfaceIndex -> Bool
+  native-references-owned home names reachable ix = case names of
+    [] -> True
+    identity : rest -> (native-defining-identity home identity
+      || (case ix of InterfaceIndex members table globals -> native-external-present identity reachable members))
+      && native-references-owned home rest reachable ix
+  verify-native-set :: List LoadedInterface -> InterfaceIndex -> HashMap String ModuleClosure -> Result String Unit
+  verify-native-set members index closures = case members of
+    [] -> Ok ()
+    first : rest ->
+      let native = field "native_module" (field "exports" (first.doc)) in
+      if native-references-owned (first.name) (native-reference-names (field "declarations" native)) (closure-of (first.name) closures) index then
+        verify-native-set rest index closures
+      else Err (first.name <> ": native body references an unexported or unadmitted imported identity")
+
   verify-interface-contracts :: List LoadedInterface -> InterfaceIndex -> HashMap String ModuleClosure -> Result String Unit
   verify-interface-contracts members index closures = case verify-nominal-set members index closures hash-map-empty of
     Err message -> Err message
-    Ok unit -> verify-body-set members index closures (BodyAdmissions hash-map-empty hash-map-empty)
+    Ok unit -> case verify-native-set members index closures of
+      Err message -> Err message
+      Ok valid -> verify-body-set members index closures (BodyAdmissions hash-map-empty hash-map-empty)
 
   -- Ordering cannot change the dependency graph or matching digests. A
   -- reordered set must still check contract comparisons and first exporters

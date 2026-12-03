@@ -1,0 +1,229 @@
+-- Maps vector induction expressions into the caller's existing semantic DAG.
+-- No memory, variables, proof authority, or independent evaluator is created.
+module Cinch.VectorMemoryGraph where
+
+  import Cinch.VectorMemory (VectorExpr, VBool, VBv, VVar, VNot, VAnd, VOr, VImplies, VIte, VBin, VCmp, VCast, VExtract, VConcat, VectorGoal, vector-goal-pre, vector-goal-claim)
+  import Data.Bool
+  import Data.Machine
+  import Data.Option (Option, None, Some)
+  import Data.Result (Result, Ok, Err)
+  import Data.String (string-compare)
+
+  export VectorSort, VectorBool, VectorBv, VectorGraphOps
+  export vector-lower-expression, vector-lower-goal
+
+  data VectorSort where
+    VectorBool :: VectorSort
+    VectorBv :: Nat -> VectorSort
+
+  -- The adapter supplies only the existing SemGraph operations. In particular,
+  -- variable bindings are already-created nodes in that graph. An initial byte
+  -- must be the incoming shared memory projection, or a universally quantified
+  -- induction byte, never a new initial-memory function.
+  record VectorGraphOps graph where
+    vector-node-sort :: Nat -> graph -> Option VectorSort
+    vector-bool :: Bool -> graph -> (Nat, graph)
+    vector-bv :: Nat -> U64 -> graph -> (Nat, graph)
+    vector-unary :: String -> Nat -> graph -> Result String (Nat, graph)
+    vector-binary :: String -> Nat -> Nat -> graph -> Result String (Nat, graph)
+    vector-select :: Nat -> Nat -> Nat -> graph -> Result String (Nat, graph)
+    vector-cast :: String -> Nat -> Nat -> graph -> Result String (Nat, graph)
+    vector-extract :: Nat -> Nat -> Nat -> graph -> Result String (Nat, graph)
+    vector-concat :: Nat -> Nat -> graph -> Result String (Nat, graph)
+
+  same :: String -> String -> Bool
+  same a b = string-compare a b == 0
+
+  sort-same :: VectorSort -> VectorSort -> Bool
+  sort-same a b = case (a, b) of
+    (VectorBool, VectorBool) -> True
+    (VectorBv x, VectorBv y) -> x == y
+    other -> False
+
+  binding :: String -> List (String, Nat) -> Option Nat
+  binding name bindings = case bindings of
+    [] -> None
+    (key, value) : rest -> if same key name then Some value else binding name rest
+
+  require-sort :: forall graph. VectorGraphOps graph -> VectorSort -> Nat -> graph -> Result String Nat
+  require-sort ops expected node graph = case ops.vector-node-sort node graph of
+    Some actual -> if sort-same expected actual then Ok node else Err "vector expression semantic sort mismatch"
+    None -> Err "vector expression references a missing semantic node"
+
+  checked-result :: forall graph. VectorGraphOps graph -> VectorSort -> Result String (Nat, graph) -> Result String (Nat, graph)
+  checked-result ops expected result = case result of
+    Err error -> Err error
+    Ok (node, graph) -> case require-sort ops expected node graph of
+      Err error -> Err error
+      Ok _ -> Ok (node, graph)
+
+  boolean-bin :: forall graph. VectorGraphOps graph -> List (String, Nat) -> String -> VectorExpr -> VectorExpr -> graph -> Result String (Nat, graph)
+  boolean-bin ops bindings operator a b graph =
+    case vector-lower-expression ops bindings a graph of
+      Err error -> Err error
+      Ok (left, g1) -> case require-sort ops VectorBool left g1 of
+        Err error -> Err error
+        Ok _ -> case vector-lower-expression ops bindings b g1 of
+          Err error -> Err error
+          Ok (right, g2) -> case require-sort ops VectorBool right g2 of
+            Err error -> Err error
+            Ok _ -> checked-result ops VectorBool (ops.vector-binary operator left right g2)
+
+  bitvector-bin :: forall graph. VectorGraphOps graph -> List (String, Nat) -> String -> Nat -> VectorExpr -> VectorExpr -> Bool -> graph -> Result String (Nat, graph)
+  bitvector-bin ops bindings operator width a b comparison graph =
+    if width == 0 || width > 128 then Err "unsupported vector expression bit width"
+    else case vector-lower-expression ops bindings a graph of
+      Err error -> Err error
+      Ok (left, g1) -> case require-sort ops (VectorBv width) left g1 of
+        Err error -> Err error
+        Ok _ -> case vector-lower-expression ops bindings b g1 of
+          Err error -> Err error
+          Ok (right, g2) -> case require-sort ops (VectorBv width) right g2 of
+            Err error -> Err error
+            Ok _ -> checked-result ops (if comparison then VectorBool else VectorBv width)
+              (ops.vector-binary operator left right g2)
+
+  -- Rewrite only a literal multiplier, after lowering and checking the other
+  -- operand. This preserves even zero-times-expression validation. Every term
+  -- retains the original bit width; no SAT limit or arithmetic premise changes.
+  constant-product-bits :: forall graph. VectorGraphOps graph -> Nat -> Nat -> U64 -> Nat -> Option Nat -> graph -> Result String (Nat, graph)
+  constant-product-bits ops width bit factor value acc graph =
+    if bit < width && bit < 128 && not (eq-u64 factor 0) then
+      if eq-u64 (bit-and-u64 factor 1) 0 then
+        constant-product-bits ops width (bit + 1) (wrapping-shr-u64 factor 1) value acc graph
+      else
+        let term = (if bit == 0 then Ok (value, graph)
+              else
+                let (amount, g1) = ops.vector-bv width (wrapping-i64-to-u64 (nat-to-i64 bit)) graph in
+                case require-sort ops (VectorBv width) amount g1 of
+                  Err error -> Err error
+                  Ok _ -> checked-result ops (VectorBv width) (ops.vector-binary "bv.shl" value amount g1)) in
+        case term of
+          Err error -> Err error
+          Ok (part, g1) ->
+            let sum = (case acc of
+                  None -> Ok (part, g1)
+                  Some previous -> checked-result ops (VectorBv width) (ops.vector-binary "bv.add" previous part g1)) in
+            case sum of
+              Err error -> Err error
+              Ok (result, g2) -> constant-product-bits ops width (bit + 1) (wrapping-shr-u64 factor 1) value (Some result) g2
+    else case acc of
+      Some result -> Ok (result, graph)
+      None -> checked-result ops (VectorBv width) (Ok (ops.vector-bv width 0 graph))
+
+  constant-product :: forall graph. VectorGraphOps graph -> List (String, Nat) -> Nat -> Nat -> U64 -> VectorExpr -> graph -> Result String (Nat, graph)
+  constant-product ops bindings width literal-width factor operand graph =
+    if width == 0 || width > 128 || literal-width /= width then Err "invalid vector constant multiply width"
+    else case vector-lower-expression ops bindings operand graph of
+      Err error -> Err error
+      Ok (value, g1) -> case require-sort ops (VectorBv width) value g1 of
+        Err error -> Err error
+        Ok _ -> constant-product-bits ops width 0 factor value None g1
+
+  arithmetic-op :: String -> Option String
+  arithmetic-op op =
+    if same op "add" then Some "bv.add"
+    else if same op "sub" then Some "bv.sub"
+    else if same op "and" then Some "bv.and"
+    else if same op "or" then Some "bv.or"
+    else if same op "xor" then Some "bv.xor"
+    else if same op "shl" then Some "bv.shl"
+    else if same op "lshr" then Some "bv.lshr"
+    else if same op "udiv" then Some "bv.udiv"
+    else if same op "urem" then Some "bv.urem"
+    else None
+
+  comparison-op :: String -> Option String
+  comparison-op op =
+    if same op "eq" then Some "cmp.eq"
+    else if same op "ult" then Some "cmp.ult"
+    else if same op "ule" then Some "cmp.ule"
+    else if same op "ugt" then Some "cmp.ugt"
+    else if same op "uge" then Some "cmp.uge"
+    else None
+
+  vector-lower-expression :: forall graph. VectorGraphOps graph -> List (String, Nat) -> VectorExpr -> graph -> Result String (Nat, graph)
+  vector-lower-expression ops bindings expression graph = case expression of
+    VBool value -> checked-result ops VectorBool (Ok (ops.vector-bool value graph))
+    VBv width value ->
+      if width == 0 || width > 128 then Err "unsupported vector constant width"
+      else checked-result ops (VectorBv width) (Ok (ops.vector-bv width value graph))
+    VVar width name -> case binding name bindings of
+      None -> Err "unbound vector induction variable"
+      Some node -> case ops.vector-node-sort node graph of
+        Some VectorBool -> if width == 1 then Ok (node, graph) else Err "Boolean induction binding width mismatch"
+        Some (VectorBv actual) -> if width == actual then Ok (node, graph) else Err "bitvector induction binding width mismatch"
+        None -> Err "induction binding does not belong to the shared graph"
+    VNot a -> case vector-lower-expression ops bindings a graph of
+      Err error -> Err error
+      Ok (node, g1) -> case require-sort ops VectorBool node g1 of
+        Err error -> Err error
+        Ok _ -> checked-result ops VectorBool (ops.vector-unary "bool.not" node g1)
+    VAnd a b -> boolean-bin ops bindings "bool.and" a b graph
+    VOr a b -> boolean-bin ops bindings "bool.or" a b graph
+    VImplies a b -> boolean-bin ops bindings "bool.implies" a b graph
+    VIte condition a b -> case vector-lower-expression ops bindings condition graph of
+      Err error -> Err error
+      Ok (test, g1) -> case require-sort ops VectorBool test g1 of
+        Err error -> Err error
+        Ok _ -> case vector-lower-expression ops bindings a g1 of
+          Err error -> Err error
+          Ok (left, g2) -> case ops.vector-node-sort left g2 of
+            None -> Err "missing vector select input"
+            Some left-sort -> case vector-lower-expression ops bindings b g2 of
+              Err error -> Err error
+              Ok (right, g3) -> case require-sort ops left-sort right g3 of
+                Err error -> Err error
+                Ok _ -> checked-result ops left-sort (ops.vector-select test left right g3)
+    VBin op width a b ->
+      if same op "mul" then case (a, b) of
+        (VBv literal-width factor, operand) -> constant-product ops bindings width literal-width factor operand graph
+        (operand, VBv literal-width factor) -> constant-product ops bindings width literal-width factor operand graph
+        other ->
+          if width > 32 then Err "nonconstant wide vector multiplication is unsupported"
+          else bitvector-bin ops bindings "bv.mul" width a b False graph
+      else case arithmetic-op op of
+        None -> Err "unsupported vector induction arithmetic"
+        Some actual -> bitvector-bin ops bindings actual width a b False graph
+    VCmp op width a b -> case comparison-op op of
+      None -> Err "unsupported vector induction comparison"
+      Some actual -> bitvector-bin ops bindings actual width a b True graph
+    VCast op source-width destination-width a ->
+      if source-width == 0 || destination-width == 0 || source-width > 128 || destination-width > 128
+        || not ((same op "trunc" && destination-width < source-width) || (same op "zext" && source-width < destination-width)) then
+        Err "unsupported vector induction cast"
+      else case vector-lower-expression ops bindings a graph of
+        Err error -> Err error
+        Ok (node, g1) -> case require-sort ops (VectorBv source-width) node g1 of
+          Err error -> Err error
+          Ok _ -> checked-result ops (VectorBv destination-width) (ops.vector-cast op destination-width node g1)
+    VExtract high low a -> case vector-lower-expression ops bindings a graph of
+      Err error -> Err error
+      Ok (node, g1) -> case ops.vector-node-sort node g1 of
+        Some (VectorBv width) ->
+          if high < low || high >= width then Err "invalid vector induction extract"
+          else checked-result ops (VectorBv (high - low + 1)) (ops.vector-extract high low node g1)
+        other -> Err "vector induction extract requires a bitvector"
+    VConcat a b -> case vector-lower-expression ops bindings a graph of
+      Err error -> Err error
+      Ok (left, g1) -> case ops.vector-node-sort left g1 of
+        Some (VectorBv left-width) -> case vector-lower-expression ops bindings b g1 of
+          Err error -> Err error
+          Ok (right, g2) -> case ops.vector-node-sort right g2 of
+            Some (VectorBv right-width) ->
+              if left-width + right-width > 128 then Err "vector induction concat exceeds graph width"
+              else checked-result ops (VectorBv (left-width + right-width)) (ops.vector-concat left right g2)
+            other -> Err "vector induction concat requires a bitvector"
+        other -> Err "vector induction concat requires a bitvector"
+
+  vector-lower-goal :: forall graph. VectorGraphOps graph -> List (String, Nat) -> VectorGoal -> graph -> Result String (Nat, graph)
+  vector-lower-goal ops bindings goal graph =
+    case vector-lower-expression ops bindings (vector-goal-pre goal) graph of
+      Err error -> Err error
+      Ok (pre, g1) -> case require-sort ops VectorBool pre g1 of
+        Err error -> Err error
+        Ok _ -> case vector-lower-expression ops bindings (vector-goal-claim goal) g1 of
+          Err error -> Err error
+          Ok (claim, g2) -> case require-sort ops VectorBool claim g2 of
+            Err error -> Err error
+            Ok _ -> checked-result ops VectorBool (ops.vector-binary "bool.implies" pre claim g2)

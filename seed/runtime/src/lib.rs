@@ -642,5 +642,65 @@ pub use int::Int;
 pub use nat::Nat;
 pub use bytes::Bytes;
 
+/// Bound schemata processes before user code runs, including the baseline.
+/// SIGALRM uses the process runner's conventional exit code 142.
+pub(crate) fn arm_mutation_timeout() {
+    #[cfg(unix)]
+    if std::env::var_os("CINCH_MUTANT_ID").is_some() {
+        static ARMED: std::sync::Once = std::sync::Once::new();
+        ARMED.call_once(|| {
+            unsafe extern "C" { fn alarm(seconds: u32) -> u32; }
+            let seconds = std::env::var("CINCH_MUTANT_TIMEOUT_SECONDS")
+                .ok().and_then(|s| s.parse::<u32>().ok())
+                .filter(|&seconds| seconds > 0).unwrap_or(5);
+            unsafe { alarm(seconds); }
+        });
+    }
+}
+
+/// Return the active mutant id from `CINCH_MUTANT_ID` (cached on first call; `0` = unmutated baseline).
+/// Used by single-binary mutant schemata (`cinch mutate --tests`).
+#[no_mangle]
+pub extern "C" fn cinch_active_mutant_id() -> i64 {
+    use std::sync::atomic::{AtomicI64, Ordering};
+    static CACHED: AtomicI64 = AtomicI64::new(-1);
+    let cur = CACHED.load(Ordering::Relaxed);
+    if cur >= 0 {
+        return cur;
+    }
+    #[cfg(not(target_os = "unknown"))]
+    let parsed = std::env::var("CINCH_MUTANT_ID")
+        .ok()
+        .and_then(|s| s.trim().parse::<i64>().ok())
+        .filter(|&v| v >= 0)
+        .unwrap_or(0);
+    #[cfg(target_os = "unknown")]
+    let parsed = 0i64;
+    CACHED.store(parsed, Ordering::Relaxed);
+    parsed
+}
+
+/// Select one native test in a mutation schemata process.
+///
+/// ABI: `Unit -> I64` through a plain foreign import. The environment is read
+/// once per process; malformed or absent selectors dispatch to no valid case.
+/// Test algorithms remain compiled Cinch source, not runtime entry points.
+#[no_mangle]
+pub extern "C" fn cinch_active_mutation_test_index() -> i64 {
+    static INDEX: std::sync::LazyLock<i64> = std::sync::LazyLock::new(|| {
+        #[cfg(not(target_os = "unknown"))]
+        {
+            std::env::var("CINCH_MUTATION_TEST_INDEX")
+                .ok()
+                .and_then(|text| text.trim().parse::<i64>().ok())
+                .filter(|&index| index >= 0)
+                .unwrap_or(-1)
+        }
+        #[cfg(target_os = "unknown")]
+        { -1 }
+    });
+    *INDEX
+}
+
 #[cfg(test)]
 mod test_artifacts;

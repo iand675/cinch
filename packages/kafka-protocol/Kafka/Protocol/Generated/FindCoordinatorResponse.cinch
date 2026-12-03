@@ -1,0 +1,149 @@
+-- | Auto-generated Kafka wire protocol module: FindCoordinatorResponse.
+-- API key: 10 | Valid versions: 0-6 | Flexible versions: 3+
+module Kafka.Protocol.Generated.FindCoordinatorResponse where
+
+  import Data.Bool
+  import Data.Bytes
+  import Data.BytesBuilder
+  import Data.Core
+  import Data.List
+  import Data.Machine
+  import Data.Option
+  import Data.Result
+  import Data.String
+  import Data.Uuid
+  import Kafka.Protocol.Primitives
+  import Kafka.Protocol.Wire
+  import Kafka.Protocol.Wire.Primitives
+  import Kafka.Protocol.Message
+
+  export Coordinator, default-coordinator, put-coordinator, get-coordinator, FindCoordinatorResponse, default-find-coordinator-response
+  export put-find-coordinator-response, get-find-coordinator-response, encode-find-coordinator-response, decode-find-coordinator-response, find-coordinator-response-meta, find-coordinator-response-min-version
+  export find-coordinator-response-max-version
+
+  record Coordinator where
+    key :: KafkaString
+    node-id :: I32
+    host :: KafkaString
+    port :: I32
+    error-code :: I16
+    error-message :: KafkaString
+
+  default-coordinator :: Coordinator
+  default-coordinator = Coordinator { key = mk-kafka-string "", node-id = 0, host = mk-kafka-string "", port = 0, error-code = 0, error-message = null-kafka-string }
+
+  put-coordinator :: I16 -> BytesBuilder %1 -> Coordinator -> BytesBuilder
+  put-coordinator ver bb0 msg =
+    let bb1 = if ge-i16 ver 4 then (put-versioned-string ver 3) bb0 msg.key else bb0 in
+    let bb2 = if ge-i16 ver 4 then put-i32-be bb1 msg.node-id else bb1 in
+    let bb3 = if ge-i16 ver 4 then (put-versioned-string ver 3) bb2 msg.host else bb2 in
+    let bb4 = if ge-i16 ver 4 then put-i32-be bb3 msg.port else bb3 in
+    let bb5 = if ge-i16 ver 4 then put-i16-be bb4 msg.error-code else bb4 in
+    let bb6 = if ge-i16 ver 4 then (put-versioned-string ver 3) bb5 msg.error-message else bb5 in
+    if ge-i16 ver 3 then put-empty-tagged-fields bb6 else bb6
+
+  get-coordinator :: I16 -> Bytes -> I64 -> I64 -> Result WireError (Coordinator, I64)
+  get-coordinator ver buf p0 end =
+    case (if ge-i16 ver 4 then get-versioned-string ver 3 buf p0 end else Ok (mk-kafka-string "", p0)) of
+      Err e -> Err e
+      Ok (v0, p1) ->
+        case (if ge-i16 ver 4 then get-i32-be buf p1 end else Ok (0, p1)) of
+          Err e -> Err e
+          Ok (v1, p2) ->
+            case (if ge-i16 ver 4 then get-versioned-string ver 3 buf p2 end else Ok (mk-kafka-string "", p2)) of
+              Err e -> Err e
+              Ok (v2, p3) ->
+                case (if ge-i16 ver 4 then get-i32-be buf p3 end else Ok (0, p3)) of
+                  Err e -> Err e
+                  Ok (v3, p4) ->
+                    case (if ge-i16 ver 4 then get-i16-be buf p4 end else Ok (0, p4)) of
+                      Err e -> Err e
+                      Ok (v4, p5) ->
+                        case (if ge-i16 ver 4 then get-versioned-string ver 3 buf p5 end else Ok (null-kafka-string, p5)) of
+                          Err e -> Err e
+                          Ok (v5, p6) ->
+                            case (if ge-i16 ver 3 then skip-tagged-fields buf p6 end else Ok p6) of
+                              Err e -> Err e
+                              Ok p-tags ->
+                                Ok (Coordinator { key = v0, node-id = v1, host = v2, port = v3, error-code = v4, error-message = v5 }, p-tags)
+
+  record FindCoordinatorResponse where
+    throttle-time-ms :: I32
+    error-code :: I16
+    error-message :: KafkaString
+    node-id :: I32
+    host :: KafkaString
+    port :: I32
+    coordinators :: KafkaArray Coordinator
+
+  default-find-coordinator-response :: FindCoordinatorResponse
+  default-find-coordinator-response = FindCoordinatorResponse { throttle-time-ms = 0, error-code = 0, error-message = null-kafka-string, node-id = 0, host = mk-kafka-string "", port = 0, coordinators = empty-kafka-array }
+
+  put-find-coordinator-response :: I16 -> BytesBuilder %1 -> FindCoordinatorResponse -> BytesBuilder
+  put-find-coordinator-response ver bb0 msg =
+    let bb1 = if ge-i16 ver 1 then put-i32-be bb0 msg.throttle-time-ms else bb0 in
+    let bb2 = if le-i16 ver 3 then put-i16-be bb1 msg.error-code else bb1 in
+    let bb3 = if (ge-i16 ver 1 && le-i16 ver 3) then (put-versioned-string ver 3) bb2 msg.error-message else bb2 in
+    let bb4 = if le-i16 ver 3 then put-i32-be bb3 msg.node-id else bb3 in
+    let bb5 = if le-i16 ver 3 then (put-versioned-string ver 3) bb4 msg.host else bb4 in
+    let bb6 = if le-i16 ver 3 then put-i32-be bb5 msg.port else bb5 in
+    let bb7 = if ge-i16 ver 4 then (put-versioned-array ver 3 (put-coordinator ver)) bb6 msg.coordinators else bb6 in
+    if ge-i16 ver 3 then put-empty-tagged-fields bb7 else bb7
+
+  get-find-coordinator-response :: I16 -> Bytes -> I64 -> I64 -> Result WireError (FindCoordinatorResponse, I64)
+  get-find-coordinator-response ver buf p0 end =
+    case (if ge-i16 ver 1 then get-i32-be buf p0 end else Ok (0, p0)) of
+      Err e -> Err e
+      Ok (v0, p1) ->
+        case (if le-i16 ver 3 then get-i16-be buf p1 end else Ok (0, p1)) of
+          Err e -> Err e
+          Ok (v1, p2) ->
+            case (if (ge-i16 ver 1 && le-i16 ver 3) then get-versioned-string ver 3 buf p2 end else Ok (null-kafka-string, p2)) of
+              Err e -> Err e
+              Ok (v2, p3) ->
+                case (if le-i16 ver 3 then get-i32-be buf p3 end else Ok (0, p3)) of
+                  Err e -> Err e
+                  Ok (v3, p4) ->
+                    case (if le-i16 ver 3 then get-versioned-string ver 3 buf p4 end else Ok (mk-kafka-string "", p4)) of
+                      Err e -> Err e
+                      Ok (v4, p5) ->
+                        case (if le-i16 ver 3 then get-i32-be buf p5 end else Ok (0, p5)) of
+                          Err e -> Err e
+                          Ok (v5, p6) ->
+                            case (if ge-i16 ver 4 then get-versioned-array ver 3 (get-coordinator ver) buf p6 end else Ok (empty-kafka-array, p6)) of
+                              Err e -> Err e
+                              Ok (v6, p7) ->
+                                case (if ge-i16 ver 3 then skip-tagged-fields buf p7 end else Ok p7) of
+                                  Err e -> Err e
+                                  Ok p-tags ->
+                                    Ok (FindCoordinatorResponse { throttle-time-ms = v0, error-code = v1, error-message = v2, node-id = v3, host = v4, port = v5, coordinators = v6 }, p-tags)
+
+  find-coordinator-response-min-version :: I16
+  find-coordinator-response-min-version = 0
+
+  find-coordinator-response-max-version :: I16
+  find-coordinator-response-max-version = 6
+
+  find-coordinator-response-meta :: MessageMeta
+  find-coordinator-response-meta = MessageMeta { api-key = 10, min-version = 0, max-version = 6, flexible-version = Some 3 }
+
+  encode-find-coordinator-response :: I16 -> FindCoordinatorResponse -> Result WireError Bytes
+  encode-find-coordinator-response ver msg =
+    if ge-i16 ver 0 && le-i16 ver 6 then
+      Ok (run-wire-put-with (put-find-coordinator-response ver) msg)
+    else
+      Err (WireUnsupportedVersion "FindCoordinatorResponse" ver)
+
+  decode-find-coordinator-response :: I16 -> Bytes -> Result WireError FindCoordinatorResponse
+  decode-find-coordinator-response ver buf =
+    if ge-i16 ver 0 && le-i16 ver 6 then
+      run-wire-get (get-find-coordinator-response ver) buf
+    else
+      Err (WireUnsupportedVersion "FindCoordinatorResponse" ver)
+
+  implicit instance KafkaMessage_FindCoordinatorResponse :: KafkaMessage FindCoordinatorResponse where
+    message-meta _ = find-coordinator-response-meta
+
+  implicit instance WireCodec_FindCoordinatorResponse :: WireCodec FindCoordinatorResponse where
+    wire-encode ver msg = encode-find-coordinator-response ver msg
+    wire-decode ver buf = decode-find-coordinator-response ver buf

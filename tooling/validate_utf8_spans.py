@@ -9,7 +9,6 @@ from pathlib import Path
 import subprocess
 import time
 import tempfile
-from render_utf8_span_consumer import rendered
 from validate_url import source_closure, digest
 from validate_utf8 import ROOT, RUST, NATIVE
 
@@ -34,7 +33,10 @@ def main() -> None:
     temporary = tempfile.TemporaryDirectory(prefix='reuse-source-check-', dir=artifacts) if args.reuse else None
     project = Path(temporary.name) if temporary is not None else artifacts / 'project'
     project.mkdir(parents=True, exist_ok=True)
-    source = project / 'Main.cinch'; source.write_text(rendered())
+    source = project / 'Main.cinch'
+    source.write_text(subprocess.check_output(
+        [str(ROOT / 'tooling/cinch-unicode-tools.sh'), 'utf8-span'], text=True,
+    ))
     sources = source_closure(project, source) + [source]
     executable = artifacts / 'consumer'
     compiler = RUST if args.frontend == 'rust' else args.native_snapshot / 'cinch'

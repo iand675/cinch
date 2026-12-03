@@ -24,7 +24,7 @@ struct DefinitionInstanceHeader {
 // Machine values may be compared as mathematical readings, but their
 // arithmetic is an opaque computation and cannot be serialized as exact +/−/*.
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum InterfaceIndexSort { Mathematical, Machine, Bytes }
+enum InterfaceIndexSort { Mathematical, Machine, Ieee, Bytes }
 #[derive(Default)]
 struct InterfaceIndexScope {
     locals: std::collections::BTreeMap<String, InterfaceIndexSort>,
@@ -50,10 +50,9 @@ impl Checker {
         use InterfaceIndexSort::*;
         let direct = match ty {
             Ty::Nat | Ty::Int => Some(Mathematical),
-            // Character scalar readings share machine values' opaque arithmetic;
-            // retaining the binder's Char type prevents runtime numeric coercions.
-            Ty::Prim(Scalar::I8 | Scalar::I16 | Scalar::I32 | Scalar::I64
-                | Scalar::U8 | Scalar::U16 | Scalar::U32 | Scalar::U64 | Scalar::Char) => Some(Machine),
+            // Integer/code-point readings are mathematical inside predicates.
+            // IEEE values retain classifier predicates, never exact index arithmetic.
+            Ty::Prim(scalar) => Some(if scalar.is_float() { Ieee } else { Machine }),
             Ty::Bytes => Some(Bytes),
             _ => None,
         };
@@ -71,7 +70,7 @@ impl Checker {
     }
 
     fn interface_measure_signature(&self, identity: &str) -> Option<(Vec<InterfaceIndexSort>, InterfaceIndexSort)> {
-        let value = self.qualified.values().find(|value| fn_id(&value.module, &value.name).0 == identity)?;
+        let value = self.lookup_qualified_by_fn_id(identity)?;
         let sc = &value.scheme;
         if !sc.params.is_empty() || !sc.evidence_params.is_empty() || !sc.idx_params.is_empty() || !sc.val_params.is_empty()
             || !sc.prop_params.is_empty() || !sc.region_params.is_empty() || !sc.row_params.is_empty()
@@ -89,7 +88,7 @@ impl Checker {
             ty = result;
         }
         let result = self.interface_index_sort(ty, &mut Vec::new())?;
-        if result == InterfaceIndexSort::Bytes { return None }
+        if matches!(result, InterfaceIndexSort::Bytes | InterfaceIndexSort::Ieee) { return None }
         Some((parameters, result))
     }
 
@@ -108,7 +107,7 @@ impl Checker {
                 // Machine scalars (e.g. `I64` offsets in `bytes-load-u128-at`) are
                 // read mathematically inside predicates (matching Stage 3's
                 // `predicate-math-carrier`), so arithmetic over them stays portable.
-                if ls == Bytes || rs == Bytes { return None }
+                if matches!(ls, Bytes | Ieee) || matches!(rs, Bytes | Ieee) { return None }
                 (ITerm::Bin(*op, Box::new(left), Box::new(right)), Mathematical)
             }
             ITerm::App(f, args) if matches!(&**f, ITerm::Fn(n) if n == BYTE_LENGTH_INDEX) => {
@@ -137,12 +136,18 @@ impl Checker {
         Some(match term {
             PTerm::Lit(_) => term.clone(),
             PTerm::Var(name) if scope.propositions.contains(name) => term.clone(),
-            PTerm::Cmp(op, a, b) => PTerm::Cmp(*op,
-                Box::new(self.portable_index(a, scope)?.0),
-                Box::new(self.portable_index(b, scope)?.0)),
-            PTerm::Eq(a, b) if negation => PTerm::Eq(
-                Box::new(self.portable_index(a, scope)?.0),
-                Box::new(self.portable_index(b, scope)?.0)),
+            PTerm::Cmp(op, a, b) => {
+                let (left, ls) = self.portable_index(a, scope)?;
+                let (right, rs) = self.portable_index(b, scope)?;
+                if ls == InterfaceIndexSort::Ieee || rs == InterfaceIndexSort::Ieee { return None }
+                PTerm::Cmp(*op, Box::new(left), Box::new(right))
+            }
+            PTerm::Eq(a, b) if negation => {
+                let (left, ls) = self.portable_index(a, scope)?;
+                let (right, rs) = self.portable_index(b, scope)?;
+                if ls == InterfaceIndexSort::Ieee || rs == InterfaceIndexSort::Ieee { return None }
+                PTerm::Eq(Box::new(left), Box::new(right))
+            }
             PTerm::And(a, b) => PTerm::And(
                 Box::new(self.portable_predicate(a, scope, negation)?),
                 Box::new(self.portable_predicate(b, scope, negation)?)),
@@ -150,8 +155,9 @@ impl Checker {
                 Box::new(self.portable_predicate(a, scope, negation)?),
                 Box::new(self.portable_predicate(b, scope, negation)?)),
             PTerm::Not(p) if negation => PTerm::Not(Box::new(self.portable_predicate(p, scope, true)?)),
-            PTerm::Pred(PredFn::NonZero, value) => PTerm::Pred(PredFn::NonZero,
-                Box::new(self.portable_index(value, scope)?.0)),
+            PTerm::Pred(pf @ (PredFn::NonZero | PredFn::NotNaN | PredFn::Finite | PredFn::Positive | PredFn::NonNegative), value) => {
+                PTerm::Pred(*pf, Box::new(self.portable_index(value, scope)?.0))
+            }
             _ => return None,
         })
     }
@@ -1020,7 +1026,7 @@ impl Checker {
         // licensed by this first closed measure tier.
         let mut measures = Vec::new();
         for identity in &source.measure_calls {
-            let value = self.qualified.values().find(|value| fn_id(&value.module, &value.name).0 == *identity)?;
+            let value = self.lookup_qualified_by_fn_id(identity)?;
             let defining = self.interface_source_schemes.get(&(value.module.clone(), value.name.clone()))?;
             if !defining.measure_calls.is_empty() { return None }
             let total_body = self.interface_value_body(value)?;

@@ -1,6 +1,12 @@
 //! Congruence closure (E-graph with proof-forest explanations), bounded
-//! propositional case-splitting, and Nelson-Oppen theory combination with
-//! linear integer arithmetic for the `grind` tactic.
+//! propositional case-splitting, algebraic constructor theory (injectivity,
+//! disjointness / `noConfusion`, and acyclicity), and Nelson-Oppen theory
+//! combination with linear integer arithmetic for the `grind` tactic.
+//!
+//! Proof-producing explanations follow Nieuwenhuis & Oliveras ("Proof-Producing
+//! Congruence Closure", RTA 2005 / Inf. Comput. 2007), Philip Zucker's
+//! proof-producing union-find / ground-completion formulation, and Lean 4
+//! `grind`'s constructor internalization (`noConfusion` + injectivity).
 //!
 //! Every discharged goal returns the exact subset of scoped evidence item
 //! indices (`0..num_ev_items`) that justified the derivation so that mutable
@@ -8,6 +14,7 @@
 
 use std::collections::{HashMap, HashSet, VecDeque};
 
+use crate::omega::{omega_entails, OmegaCert, OmegaCitation, OmegaProof};
 use crate::types::{
     linear_entails, ITerm, IdxCmp, IdxOp, IntSort, PTerm, PredFn, Sorts, Ty,
 };
@@ -15,26 +22,36 @@ use crate::types::{
 type NodeId = usize;
 type HypId = usize;
 
+/// Constructor metadata `(owner_type_identity, runtime_arity)` returned by a
+/// caller-supplied lookup callback for free inductive data constructors.
+pub type CtorInfo = (String, usize);
+
 /// Sentinel hypothesis id for temporary refutation assumptions (never returned
 /// in final explanations).
 const SENTINEL_HYP: HypId = usize::MAX;
 
 /// Hard caps to guarantee fast, deterministic termination.
 const MAX_NODES: usize = 1024;
-const MAX_CC_ROUNDS: usize = 64;
-/// Generous convergence safety cap for the fixed-point Nelson-Oppen loop
-/// (each continuing round strictly reduces the number of e-classes).
-const MAX_NO_ROUNDS: usize = 64;
 const MAX_SIMPLEX_PIVOTS: usize = 512;
 const MAX_BUCKET_PROBES: usize = 512;
 const MAX_FALLBACK_PROBES: usize = 256;
+/// Cap on Presburger (`omega`) fallback probes during a single
+/// `propagate_la_equalities` round so candidate equality sharing stays bounded.
+const MAX_OMEGA_PROBES: usize = 64;
 const MAX_SPLIT_DEPTH: usize = 4;
 const MAX_SPLIT_BRANCHES: usize = 32;
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 enum ENode {
     Const(i128),
-    Ctor(String),
+    /// Algebraic data constructor (nullary or n-ary) with its owner type
+    /// identity (for `noConfusion` disjointness) and canonical constructor name
+    /// (for injectivity and congruence).
+    Ctor {
+        owner: String,
+        name: String,
+        args: Vec<NodeId>,
+    },
     Atom(usize),
     Bin(IdxOp, NodeId, NodeId),
     App(NodeId, Vec<NodeId>),
@@ -46,11 +63,13 @@ enum Just {
     Hyp(HypId),
     Linear(Vec<HypId>),
     Congr(NodeId, NodeId),
+    /// Constructor injectivity: `a_i == b_i` justified by `C(a_1..a_k) == C(b_1..b_k)`.
+    Inj(NodeId, NodeId),
     Eval(Vec<(NodeId, NodeId)>),
 }
 
-#[derive(Clone, Debug)]
-struct EGraph {
+#[derive(Clone)]
+struct EGraph<'a> {
     nodes: Vec<ENode>,
     node_terms: Vec<ITerm>,
     intern_map: HashMap<ENode, NodeId>,
@@ -59,10 +78,11 @@ struct EGraph {
     /// Uncompressed spanning forest of merge justifications so `explain(u, v)`
     /// recovers the exact minimal set of hypotheses connecting `u` and `v`.
     proof_edge: Vec<Option<(NodeId, Just)>>,
+    ctor_info: &'a dyn Fn(&str) -> Option<CtorInfo>,
 }
 
-impl EGraph {
-    fn new() -> Self {
+impl<'a> EGraph<'a> {
+    fn new(ctor_info: &'a dyn Fn(&str) -> Option<CtorInfo>) -> Self {
         Self {
             nodes: Vec::new(),
             node_terms: Vec::new(),
@@ -70,6 +90,7 @@ impl EGraph {
             atoms: Vec::new(),
             uf_parent: Vec::new(),
             proof_edge: Vec::new(),
+            ctor_info,
         }
     }
 
@@ -103,8 +124,8 @@ impl EGraph {
         self.alloc(ENode::Const(n), term)
     }
 
-    fn intern_ctor(&mut self, canonical: &str, term: ITerm) -> NodeId {
-        self.alloc(ENode::Ctor(canonical.to_string()), term)
+    fn intern_ctor(&mut self, owner: String, name: String, args: Vec<NodeId>, term: ITerm) -> NodeId {
+        self.alloc(ENode::Ctor { owner, name, args }, term)
     }
 
     fn ctor_name(s: &str) -> Option<&'static str> {
@@ -125,7 +146,38 @@ impl EGraph {
         }
     }
 
-    fn flatten_app<'a>(f: &'a ITerm, args: &'a [ITerm]) -> (&'a ITerm, Vec<ITerm>) {
+    /// Resolve a constructor head and arity to `(owner_type_id, canonical_ctor_name)`.
+    fn resolve_ctor(&self, s: &str, arity: usize) -> Option<(String, String)> {
+        if arity == 0 {
+            if let Some(cname) = Self::ctor_name(s) {
+                return Some(("Bool".to_string(), cname.to_string()));
+            }
+        }
+        let clean = s.strip_prefix("ctor:").unwrap_or(s);
+        if let Some((owner, expected_arity)) = (self.ctor_info)(clean) {
+            if expected_arity == arity {
+                return Some((owner, clean.to_string()));
+            }
+        }
+        // Built-in promoted constructor owners for unit tests / standalone calls
+        // that pass `&|_| None`.
+        match (clean, arity) {
+            ("Data.Core.Nil", 0) => Some(("Data.Core.List".to_string(), clean.to_string())),
+            ("Data.Core.Cons", 2) => Some(("Data.Core.List".to_string(), clean.to_string())),
+            ("Data.Core.None" | "Data.Option.None", 0) => {
+                Some(("Data.Core.Option".to_string(), "Data.Core.None".to_string()))
+            }
+            ("Data.Core.Some" | "Data.Option.Some", 1) => {
+                Some(("Data.Core.Option".to_string(), "Data.Core.Some".to_string()))
+            }
+            ("Data.Core.Ok", 1) | ("Data.Core.Err", 1) => {
+                Some(("Data.Core.Result".to_string(), clean.to_string()))
+            }
+            _ => None,
+        }
+    }
+
+    fn flatten_app<'b>(f: &'b ITerm, args: &'b [ITerm]) -> (&'b ITerm, Vec<ITerm>) {
         match f {
             ITerm::App(inner_f, inner_args) => {
                 let (head, mut all) = Self::flatten_app(inner_f, inner_args);
@@ -133,6 +185,21 @@ impl EGraph {
                 (head, all)
             }
             other => (other, args.to_vec()),
+        }
+    }
+
+    fn head_ctor_str(head: &ITerm) -> Option<&str> {
+        match head {
+            ITerm::Var(s) | ITerm::Fn(s) => Some(s.as_str()),
+            ITerm::Inst(inst)
+                if inst.dictionaries.is_empty() && inst.arguments.is_empty() =>
+            {
+                match &inst.head {
+                    crate::types::IndexHead::Function(id) => Some(id.as_str()),
+                    _ => None,
+                }
+            }
+            _ => None,
         }
     }
 
@@ -150,28 +217,29 @@ impl EGraph {
                 }
             }
             ITerm::Var(s) | ITerm::Fn(s) => {
-                if let Some(cname) = Self::ctor_name(s.as_str()) {
-                    self.intern_ctor(cname, norm.clone())
+                if let Some((owner, cname)) = self.resolve_ctor(s.as_str(), 0) {
+                    self.intern_ctor(owner, cname, Vec::new(), norm.clone())
                 } else {
                     self.intern_atom(&norm)
                 }
             }
             ITerm::Inst(inst) if inst.arguments.is_empty() => {
                 if let crate::types::IndexHead::Function(id) = &inst.head {
-                    if let Some(cname) = Self::ctor_name(id.as_str()) {
-                        return self.intern_ctor(cname, norm.clone());
+                    if let Some((owner, cname)) = self.resolve_ctor(id.as_str(), 0) {
+                        return self.intern_ctor(owner, cname, Vec::new(), norm.clone());
                     }
                 }
                 self.intern_atom(&norm)
             }
             ITerm::TyFamily(fam, args) => {
                 if args.is_empty() {
-                    if let Some(cname) = Self::ctor_name(fam.as_str()) {
-                        return self.intern_ctor(cname, norm.clone());
+                    if let Some((owner, cname)) = self.resolve_ctor(fam.as_str(), 0) {
+                        return self.intern_ctor(owner, cname, Vec::new(), norm.clone());
                     }
                 }
                 // Treat type-family applications with index arguments as
-                // congruence-eligible applications so `Fam a == Fam b` works.
+                // congruence-eligible applications (or constructor applications
+                // when promoted from a data constructor).
                 let mut child_ids = Vec::with_capacity(args.len());
                 let mut all_idx = !args.is_empty();
                 for arg in args {
@@ -189,6 +257,16 @@ impl EGraph {
                         .as_str()
                         .strip_prefix("fn:")
                         .unwrap_or(fam.as_str());
+                    if let Some((owner, cname)) = self.resolve_ctor(head_name, child_ids.len()) {
+                        let ctor_term = ITerm::App(
+                            Box::new(ITerm::Fn(cname.clone().into())),
+                            child_ids
+                                .iter()
+                                .map(|&id| self.node_terms[id].clone())
+                                .collect(),
+                        );
+                        return self.intern_ctor(owner, cname, child_ids, ctor_term);
+                    }
                     let head_term = ITerm::Fn(head_name.to_string().into());
                     let head_id = self.intern_atom(&head_term);
                     let app_term = ITerm::App(
@@ -214,6 +292,17 @@ impl EGraph {
                 let (head, flat_args) = Self::flatten_app(f, args);
                 if flat_args.is_empty() {
                     return self.intern(head);
+                }
+                if let Some(head_str) = Self::head_ctor_str(head) {
+                    if let Some((owner, cname)) = self.resolve_ctor(head_str, flat_args.len()) {
+                        let arg_ids: Vec<NodeId> =
+                            flat_args.iter().map(|a| self.intern(a)).collect();
+                        let canonical_term = ITerm::App(
+                            Box::new(ITerm::Fn(cname.clone().into())),
+                            arg_ids.iter().map(|&a| self.node_terms[a].clone()).collect(),
+                        );
+                        return self.intern_ctor(owner, cname, arg_ids, canonical_term);
+                    }
                 }
                 let f_id = self.intern(head);
                 let arg_ids: Vec<NodeId> = flat_args.iter().map(|a| self.intern(a)).collect();
@@ -287,9 +376,9 @@ impl EGraph {
     fn rep_rank(&self, id: NodeId) -> u8 {
         match &self.nodes[id] {
             ENode::Const(_) => 0,
-            ENode::Ctor(_) => 1,
+            ENode::Ctor { args, .. } if args.is_empty() => 1,
             ENode::Atom(_) => 2,
-            ENode::App(_, _) => 3,
+            ENode::Ctor { .. } | ENode::App(_, _) => 3,
             ENode::Bin(_, _, _) => 4,
         }
     }
@@ -391,8 +480,19 @@ impl EGraph {
                                 queue.push_back((a1, a2));
                             }
                         }
+                        (
+                            ENode::Ctor { args: args1, .. },
+                            ENode::Ctor { args: args2, .. },
+                        ) => {
+                            for (&a1, &a2) in args1.iter().zip(args2.iter()) {
+                                queue.push_back((a1, a2));
+                            }
+                        }
                         _ => {}
                     },
+                    Just::Inj(p, q) => {
+                        queue.push_back((p, q));
+                    }
                     Just::Eval(pairs) => {
                         for (a, b) in pairs {
                             queue.push_back((a, b));
@@ -415,26 +515,56 @@ impl EGraph {
     }
 
     fn propagate(&mut self, eval_app: &dyn Fn(&ITerm) -> Option<ITerm>) {
-        for _ in 0..MAX_CC_ROUNDS {
+        loop {
             let mut changed = false;
 
-            // 1. Congruence on App nodes.
+            // 1. Congruence on App and Ctor nodes, plus Constructor Injectivity.
             let mut app_sigs: HashMap<(NodeId, Vec<NodeId>), NodeId> = HashMap::new();
+            let mut ctor_sigs: HashMap<(&str, Vec<NodeId>), NodeId> = HashMap::new();
+            let mut ctor_by_class: HashMap<(NodeId, &str, usize), NodeId> = HashMap::new();
             let mut merges: Vec<(NodeId, NodeId, Just)> = Vec::new();
             let n = self.nodes.len();
             for id in 0..n {
-                if let ENode::App(f, args) = &self.nodes[id] {
-                    let sig = (
-                        self.find(*f),
-                        args.iter().map(|&a| self.find(a)).collect::<Vec<_>>(),
-                    );
-                    if let Some(&prev) = app_sigs.get(&sig) {
-                        if self.find(id) != self.find(prev) {
-                            merges.push((id, prev, Just::Congr(id, prev)));
+                match &self.nodes[id] {
+                    ENode::App(f, args) => {
+                        let sig = (
+                            self.find(*f),
+                            args.iter().map(|&a| self.find(a)).collect::<Vec<_>>(),
+                        );
+                        if let Some(&prev) = app_sigs.get(&sig) {
+                            if self.find(id) != self.find(prev) {
+                                merges.push((id, prev, Just::Congr(id, prev)));
+                            }
+                        } else {
+                            app_sigs.insert(sig, id);
                         }
-                    } else {
-                        app_sigs.insert(sig, id);
                     }
+                    ENode::Ctor { name, args, .. } if !args.is_empty() => {
+                        let fargs: Vec<NodeId> = args.iter().map(|&a| self.find(a)).collect();
+                        let sig = (name.as_str(), fargs);
+                        if let Some(&prev) = ctor_sigs.get(&sig) {
+                            if self.find(id) != self.find(prev) {
+                                merges.push((id, prev, Just::Congr(id, prev)));
+                            }
+                        } else {
+                            ctor_sigs.insert(sig, id);
+                        }
+                        // Constructor injectivity: if C(a_1..a_k) == C(b_1..b_k) in the
+                        // same e-class, propagate a_i == b_i with Just::Inj(id, prev).
+                        let key = (self.find(id), name.as_str(), args.len());
+                        if let Some(&prev) = ctor_by_class.get(&key) {
+                            if let ENode::Ctor { args: prev_args, .. } = &self.nodes[prev] {
+                                for (&a1, &a2) in args.iter().zip(prev_args.iter()) {
+                                    if self.find(a1) != self.find(a2) {
+                                        merges.push((a1, a2, Just::Inj(id, prev)));
+                                    }
+                                }
+                            }
+                        } else {
+                            ctor_by_class.insert(key, id);
+                        }
+                    }
+                    _ => {}
                 }
             }
 
@@ -612,9 +742,86 @@ impl EGraph {
         }
     }
 
+    /// Detect directed constructor-subterm cycles across e-classes (`x == C(... x ...)`),
+    /// returning the minimal set of hypothesis IDs linking the cycle edges.
+    fn find_ctor_cycle(&self) -> Option<Vec<HypId>> {
+        let mut adj: HashMap<NodeId, Vec<(NodeId, NodeId, NodeId)>> = HashMap::new();
+        for (id, node) in self.nodes.iter().enumerate() {
+            if let ENode::Ctor { args, .. } = node {
+                if args.is_empty() {
+                    continue;
+                }
+                let rep = self.find(id);
+                for &child in args {
+                    let child_rep = self.find(child);
+                    if child_rep == rep {
+                        let mut used = Vec::new();
+                        self.explain(child, id, &mut used);
+                        return Some(used);
+                    }
+                    adj.entry(rep).or_default().push((id, child, child_rep));
+                }
+            }
+        }
+        if adj.is_empty() {
+            return None;
+        }
+        let mut state: HashMap<NodeId, u8> = HashMap::new();
+        let mut roots: Vec<NodeId> = adj.keys().copied().collect();
+        roots.sort_unstable();
+        for start in roots {
+            if state.contains_key(&start) {
+                continue;
+            }
+            let mut frames: Vec<(NodeId, usize)> = vec![(start, 0)];
+            let mut path_reps: Vec<NodeId> = vec![start];
+            let mut path_edges: Vec<(NodeId, NodeId)> = Vec::new();
+            state.insert(start, 1);
+            while let Some((rep, idx)) = frames.last_mut() {
+                let cur_rep = *rep;
+                let edge_opt = adj.get(&cur_rep).and_then(|es| es.get(*idx)).copied();
+                if let Some((u, c, next_rep)) = edge_opt {
+                    *idx += 1;
+                    match state.get(&next_rep).copied().unwrap_or(0) {
+                        0 => {
+                            if adj.contains_key(&next_rep) {
+                                state.insert(next_rep, 1);
+                                path_reps.push(next_rep);
+                                path_edges.push((u, c));
+                                frames.push((next_rep, 0));
+                            }
+                        }
+                        1 => {
+                            if let Some(pos) = path_reps.iter().position(|&r| r == next_rep) {
+                                let mut cycle: Vec<(NodeId, NodeId)> = path_edges[pos..].to_vec();
+                                cycle.push((u, c));
+                                let mut used = Vec::new();
+                                for k in 0..cycle.len() {
+                                    let c_k = cycle[k].1;
+                                    let u_next = cycle[(k + 1) % cycle.len()].0;
+                                    self.explain(c_k, u_next, &mut used);
+                                }
+                                return Some(used);
+                            }
+                        }
+                        _ => {}
+                    }
+                } else {
+                    state.insert(cur_rep, 2);
+                    frames.pop();
+                    path_reps.pop();
+                    if !path_edges.is_empty() {
+                        path_edges.pop();
+                    }
+                }
+            }
+        }
+        None
+    }
+
     fn find_const_contradiction(&self) -> Option<Vec<HypId>> {
         let mut class_const: HashMap<NodeId, (i128, NodeId)> = HashMap::new();
-        let mut class_ctor: HashMap<NodeId, (&str, NodeId)> = HashMap::new();
+        let mut class_ctor: HashMap<(NodeId, &str), (&str, NodeId)> = HashMap::new();
         for (id, node) in self.nodes.iter().enumerate() {
             let root = self.find(id);
             match node {
@@ -629,21 +836,23 @@ impl EGraph {
                         class_const.insert(root, (*c, id));
                     }
                 }
-                ENode::Ctor(s) => {
-                    if let Some(&(s0, n0)) = class_ctor.get(&root) {
-                        if s0 != s.as_str() {
+                ENode::Ctor { owner, name, .. } => {
+                    // `noConfusion`: distinct constructors of the same algebraic datatype
+                    // cannot reside in the same equivalence class.
+                    if let Some(&(name0, n0)) = class_ctor.get(&(root, owner.as_str())) {
+                        if name0 != name.as_str() {
                             let mut used = Vec::new();
                             self.explain(n0, id, &mut used);
                             return Some(used);
                         }
                     } else {
-                        class_ctor.insert(root, (s.as_str(), id));
+                        class_ctor.insert((root, owner.as_str()), (name.as_str(), id));
                     }
                 }
                 _ => {}
             }
         }
-        None
+        self.find_ctor_cycle()
     }
 
     /// Look up the already-interned `NodeId` of `t` without mutating the graph.
@@ -658,24 +867,44 @@ impl EGraph {
                 }
             }
             ITerm::Var(s) | ITerm::Fn(s) => {
-                if let Some(cname) = Self::ctor_name(s.as_str()) {
-                    self.intern_map.get(&ENode::Ctor(cname.to_string())).copied()
+                if let Some((owner, cname)) = self.resolve_ctor(s.as_str(), 0) {
+                    self.intern_map
+                        .get(&ENode::Ctor {
+                            owner,
+                            name: cname,
+                            args: Vec::new(),
+                        })
+                        .copied()
                 } else {
                     self.lookup_atom(&norm)
                 }
             }
             ITerm::Inst(inst) if inst.arguments.is_empty() => {
                 if let crate::types::IndexHead::Function(id) = &inst.head {
-                    if let Some(cname) = Self::ctor_name(id.as_str()) {
-                        return self.intern_map.get(&ENode::Ctor(cname.to_string())).copied();
+                    if let Some((owner, cname)) = self.resolve_ctor(id.as_str(), 0) {
+                        return self
+                            .intern_map
+                            .get(&ENode::Ctor {
+                                owner,
+                                name: cname,
+                                args: Vec::new(),
+                            })
+                            .copied();
                     }
                 }
                 self.lookup_atom(&norm)
             }
             ITerm::TyFamily(fam, args) => {
                 if args.is_empty() {
-                    if let Some(cname) = Self::ctor_name(fam.as_str()) {
-                        return self.intern_map.get(&ENode::Ctor(cname.to_string())).copied();
+                    if let Some((owner, cname)) = self.resolve_ctor(fam.as_str(), 0) {
+                        return self
+                            .intern_map
+                            .get(&ENode::Ctor {
+                                owner,
+                                name: cname,
+                                args: Vec::new(),
+                            })
+                            .copied();
                     }
                 }
                 let mut child_ids = Vec::with_capacity(args.len());
@@ -692,6 +921,16 @@ impl EGraph {
                 }
                 if all_idx {
                     let head_name = fam.as_str().strip_prefix("fn:").unwrap_or(fam.as_str());
+                    if let Some((owner, cname)) = self.resolve_ctor(head_name, child_ids.len()) {
+                        return self
+                            .intern_map
+                            .get(&ENode::Ctor {
+                                owner,
+                                name: cname,
+                                args: child_ids,
+                            })
+                            .copied();
+                    }
                     let head_term = ITerm::Fn(head_name.to_string().into());
                     let head_id = self.lookup_atom(&head_term)?;
                     self.intern_map.get(&ENode::App(head_id, child_ids)).copied()
@@ -708,6 +947,22 @@ impl EGraph {
                 let (head, flat_args) = Self::flatten_app(f, args);
                 if flat_args.is_empty() {
                     return self.lookup(head);
+                }
+                if let Some(head_str) = Self::head_ctor_str(head) {
+                    if let Some((owner, cname)) = self.resolve_ctor(head_str, flat_args.len()) {
+                        let mut arg_ids = Vec::with_capacity(flat_args.len());
+                        for a in &flat_args {
+                            arg_ids.push(self.lookup(a)?);
+                        }
+                        return self
+                            .intern_map
+                            .get(&ENode::Ctor {
+                                owner,
+                                name: cname,
+                                args: arg_ids,
+                            })
+                            .copied();
+                    }
                 }
                 let f_id = self.lookup(head)?;
                 let mut arg_ids = Vec::with_capacity(flat_args.len());
@@ -1282,16 +1537,17 @@ fn build_la_context(
         }
     }
 
-    // 2. Bridge equalities for `Bin` nodes that are merged with a non-`Bin`
-    // representative (e.g. `k == f b + 1` or `a + b == 5`).
+    // 2. Bridge equalities for `Bin` nodes merged with any distinct representative
+    // (either non-`Bin` like `k == f b + 1`, or another `Bin` merged via
+    // constructor injectivity like `Some (x + 1) == Some (y + 2)`).
     for (id, node) in eg.nodes.iter().enumerate() {
         if matches!(node, ENode::Bin(_, _, _)) {
             let rep = eg.find(id);
-            if rep != id && !matches!(eg.nodes[rep], ENode::Bin(_, _, _)) {
+            if rep != id {
                 let mut used = Vec::new();
                 eg.explain(id, rep, &mut used);
                 let lhs = eg.rewrite_term_for_la(&eg.node_terms[id], &mut used);
-                let rhs = eg.node_terms[rep].clone();
+                let rhs = eg.rewrite_term_for_la(&eg.node_terms[rep], &mut used);
                 if lhs != rhs {
                     let eq = PTerm::Cmp(IdxCmp::Eq, Box::new(lhs), Box::new(rhs));
                     if !hyps.contains(&eq) {
@@ -1356,7 +1612,34 @@ fn build_la_context(
     (hyps, deps)
 }
 
-fn run_la(
+fn omega_proof_uses_negated_goal(proof: &OmegaProof) -> bool {
+    fn visit_cit(c: &OmegaCitation) -> bool {
+        matches!(c, OmegaCitation::NegatedGoal(_))
+    }
+    fn visit_cert(cert: &OmegaCert) -> bool {
+        match cert {
+            OmegaCert::Farkas(ws) => ws.iter().any(|(_, c)| visit_cit(c)),
+            OmegaCert::Split { on, left, right } => {
+                visit_cit(on) || visit_cert(left) || visit_cert(right)
+            }
+            OmegaCert::GcdCut { weights, cont, .. } => {
+                weights.iter().any(|(_, c)| visit_cit(c)) || visit_cert(cont)
+            }
+            OmegaCert::IntSplit { le_cert, ge_cert, .. } => {
+                visit_cert(le_cert) || visit_cert(ge_cert)
+            }
+        }
+    }
+    match proof {
+        OmegaProof::Trivial => true,
+        OmegaProof::Conjunction(a, b) => {
+            omega_proof_uses_negated_goal(a) || omega_proof_uses_negated_goal(b)
+        }
+        OmegaProof::Refutation(c) => visit_cert(c),
+    }
+}
+
+fn run_la_fast(
     hyps: &[PTerm],
     deps: &[Vec<HypId>],
     goal: &PTerm,
@@ -1372,6 +1655,44 @@ fn run_la(
         }
     }
     Some(used)
+}
+
+fn run_la_omega(
+    hyps: &[PTerm],
+    deps: &[Vec<HypId>],
+    goal: &PTerm,
+    goal_deps: &[HypId],
+    sorts: &Sorts,
+) -> Option<Vec<HypId>> {
+    let proof = omega_entails(hyps, goal, sorts)?;
+    let mut used = Vec::new();
+    if omega_proof_uses_negated_goal(&proof) {
+        merge_hyps(&mut used, goal_deps);
+    }
+    for idx in proof.hyps_used() {
+        if let Some(d) = deps.get(idx) {
+            merge_hyps(&mut used, d);
+        }
+    }
+    Some(used)
+}
+
+fn run_la_probe(
+    hyps: &[PTerm],
+    deps: &[Vec<HypId>],
+    goal: &PTerm,
+    goal_deps: &[HypId],
+    sorts: &Sorts,
+    omega_probes: &mut usize,
+) -> Option<Vec<HypId>> {
+    if let Some(used) = run_la_fast(hyps, deps, goal, goal_deps, sorts) {
+        return Some(used);
+    }
+    if *omega_probes >= MAX_OMEGA_PROBES {
+        return None;
+    }
+    *omega_probes += 1;
+    run_la_omega(hyps, deps, goal, goal_deps, sorts)
 }
 
 fn collect_prop_terms(p: &PTerm, out: &mut Vec<ITerm>) {
@@ -1641,11 +1962,9 @@ fn extract_diff_scc_equalities(
                     if let Some(ub) = floor_div_i128(rhs, *c) {
                         edges.push((0, v, ub));
                     }
-                } else if let Some(neg_rhs) = rhs.checked_neg() {
-                    if let Some(lb) = floor_div_i128(neg_rhs, -*c) {
-                        if let Some(w) = lb.checked_neg() {
-                            edges.push((v, 0, w));
-                        }
+                } else if let Some(pos_c) = c.checked_neg() {
+                    if let Some(w) = floor_div_i128(rhs, pos_c) {
+                        edges.push((v, 0, w));
                     }
                 }
             }
@@ -2359,19 +2678,21 @@ fn propagate_la_equalities(
 
     let mut merged_any = false;
     let mut probes = 0usize;
+    let mut omega_probes = 0usize;
 
     let try_certify_merge = |eg: &mut EGraph,
                              r1: NodeId,
                              r2: NodeId,
                              probes: &mut usize,
+                             omega_probes: &mut usize,
                              merged_any: &mut bool| {
         let f1 = eg.find(r1);
         let f2 = eg.find(r2);
         if f1 == f2 || *probes >= MAX_BUCKET_PROBES {
             return;
         }
-        if matches!(eg.nodes[f1], ENode::Const(_) | ENode::Ctor(_))
-            && matches!(eg.nodes[f2], ENode::Const(_) | ENode::Ctor(_))
+        if matches!(eg.nodes[f1], ENode::Const(_) | ENode::Ctor { .. })
+            && matches!(eg.nodes[f2], ENode::Const(_) | ENode::Ctor { .. })
         {
             return;
         }
@@ -2381,7 +2702,7 @@ fn propagate_la_equalities(
             Box::new(eg.node_terms[f1].clone()),
             Box::new(eg.node_terms[f2].clone()),
         );
-        if let Some(used) = run_la(la_hyps, la_deps, &eq_goal, &[], sorts) {
+        if let Some(used) = run_la_probe(la_hyps, la_deps, &eq_goal, &[], sorts, omega_probes) {
             if eg.merge(f1, f2, Just::Linear(used)) {
                 *merged_any = true;
             }
@@ -2402,7 +2723,14 @@ fn propagate_la_equalities(
                             let f1 = eg.find(i1);
                             let f2 = eg.find(i2);
                             if interesting.contains(&f1) || interesting.contains(&f2) {
-                                try_certify_merge(eg, f1, f2, &mut probes, &mut merged_any);
+                                try_certify_merge(
+                                    eg,
+                                    f1,
+                                    f2,
+                                    &mut probes,
+                                    &mut omega_probes,
+                                    &mut merged_any,
+                                );
                             }
                         }
                     }
@@ -2420,8 +2748,14 @@ fn propagate_la_equalities(
                                 );
                                 if probes < MAX_BUCKET_PROBES {
                                     probes += 1;
-                                    if let Some(used) = run_la(la_hyps, la_deps, &eq_goal, &[], sorts)
-                                    {
+                                    if let Some(used) = run_la_probe(
+                                        la_hyps,
+                                        la_deps,
+                                        &eq_goal,
+                                        &[],
+                                        sorts,
+                                        &mut omega_probes,
+                                    ) {
                                         let nc = eg.intern_const(c);
                                         if eg.merge(f1, nc, Just::Linear(used)) {
                                             merged_any = true;
@@ -2458,7 +2792,14 @@ fn propagate_la_equalities(
                                 Box::new(eg.node_terms[fr].clone()),
                                 Box::new(ITerm::Num(c.to_string().into())),
                             );
-                            if let Some(used) = run_la(la_hyps, la_deps, &eq_goal, &[], sorts) {
+                            if let Some(used) = run_la_probe(
+                                la_hyps,
+                                la_deps,
+                                &eq_goal,
+                                &[],
+                                sorts,
+                                &mut omega_probes,
+                            ) {
                                 let nc = eg.intern_const(c);
                                 if eg.merge(fr, nc, Just::Linear(used)) {
                                     merged_any = true;
@@ -2499,7 +2840,14 @@ fn propagate_la_equalities(
                     if !interesting.contains(&f1) && !interesting.contains(&f2) {
                         continue;
                     }
-                    try_certify_merge(eg, f1, f2, &mut probes, &mut merged_any);
+                    try_certify_merge(
+                        eg,
+                        f1,
+                        f2,
+                        &mut probes,
+                        &mut omega_probes,
+                        &mut merged_any,
+                    );
                     if probes >= MAX_BUCKET_PROBES {
                         break;
                     }
@@ -2520,7 +2868,14 @@ fn propagate_la_equalities(
                         continue;
                     }
                     let before = probes;
-                    try_certify_merge(eg, f1, f2, &mut probes, &mut merged_any);
+                    try_certify_merge(
+                        eg,
+                        f1,
+                        f2,
+                        &mut probes,
+                        &mut omega_probes,
+                        &mut merged_any,
+                    );
                     if probes > before {
                         fb_probes += 1;
                     }
@@ -2538,19 +2893,43 @@ fn propagate_la_equalities(
     merged_any
 }
 
-fn pick_split(facts: &[Fact]) -> Option<(usize, HypId, PTerm, PTerm)> {
+fn pick_split(
+    facts: &[Fact],
+    ctor_info: &dyn Fn(&str) -> Option<CtorInfo>,
+) -> Option<(usize, HypId, PTerm, PTerm)> {
     // 1. Prefer explicit disjunctions `a || b` (including De Morgan `Not (a && b)`).
     for (idx, f) in facts.iter().enumerate() {
         if let PTerm::Or(a, b) = &f.prop {
             return Some((idx, f.hyp, (**a).clone(), (**b).clone()));
         }
     }
-    // 2. Fall back to splitting numeric disequalities `a /= b` into `a < b || b < a`.
+    // 2. Fall back to splitting numeric disequalities `a /= b` into `a < b || b < a`
+    //    (never split algebraic constructor disequalities into `<`).
     for (idx, f) in facts.iter().enumerate() {
         if let PTerm::Cmp(IdxCmp::Ne, a, b) = &f.prop {
             let is_ctor = |t: &ITerm| match t {
-                ITerm::Var(s) | ITerm::Fn(s) => EGraph::ctor_name(s.as_str()).is_some(),
-                ITerm::TyFamily(s, args) => args.is_empty() && EGraph::ctor_name(s.as_str()).is_some(),
+                ITerm::Var(s) | ITerm::Fn(s) => {
+                    EGraph::ctor_name(s.as_str()).is_some()
+                        || ctor_info(s.strip_prefix("ctor:").unwrap_or(s)).is_some()
+                }
+                ITerm::TyFamily(s, args) => {
+                    (args.is_empty() && EGraph::ctor_name(s.as_str()).is_some())
+                        || ctor_info(s.strip_prefix("ctor:").unwrap_or(s)).is_some()
+                }
+                ITerm::Inst(inst) => match &inst.head {
+                    crate::types::IndexHead::Function(id) => {
+                        EGraph::ctor_name(id.as_str()).is_some()
+                            || ctor_info(id.strip_prefix("ctor:").unwrap_or(id)).is_some()
+                    }
+                    _ => false,
+                },
+                ITerm::App(f, args) => {
+                    let (head, flat_args) = EGraph::flatten_app(f, args);
+                    EGraph::head_ctor_str(head).is_some_and(|s| {
+                        let clean = s.strip_prefix("ctor:").unwrap_or(s);
+                        ctor_info(clean).is_some_and(|(_, arity)| arity == flat_args.len())
+                    })
+                }
                 _ => false,
             };
             if !is_ctor(a) && !is_ctor(b) {
@@ -2571,6 +2950,7 @@ fn solve_branch(
     goal: &PTerm,
     sorts: &Sorts,
     eval_app: &dyn Fn(&ITerm) -> Option<ITerm>,
+    ctor_info: &dyn Fn(&str) -> Option<CtorInfo>,
     split_depth: usize,
     budget: &mut usize,
 ) -> Option<Vec<HypId>> {
@@ -2582,14 +2962,14 @@ fn solve_branch(
 
     // Invertible conjunction split on the goal.
     if let PTerm::And(a, b) = &goal {
-        let mut u1 = solve_branch(facts, a, sorts, eval_app, split_depth, budget)?;
-        let u2 = solve_branch(facts, b, sorts, eval_app, split_depth, budget)?;
+        let mut u1 = solve_branch(facts, a, sorts, eval_app, ctor_info, split_depth, budget)?;
+        let u2 = solve_branch(facts, b, sorts, eval_app, ctor_info, split_depth, budget)?;
         merge_hyps(&mut u1, &u2);
         return Some(u1);
     }
 
     // Build and saturate the E-graph for this branch.
-    let mut eg = EGraph::new();
+    let mut eg = EGraph::new(ctor_info);
     for f in facts {
         intern_prop_terms(&mut eg, &f.prop);
     }
@@ -2604,8 +2984,9 @@ fn solve_branch(
     }
     eg.propagate(eval_app);
 
-    // Nelson-Oppen combination loop: CC <-> Linear Arithmetic.
-    for round in 0..MAX_NO_ROUNDS {
+    // Every continuing round shares a new equality. Saturate the bounded
+    // graph to a fixed point rather than truncating valid proof chains.
+    loop {
         if let Some(used) = check_cc_contradiction(&eg, facts) {
             return Some(used);
         }
@@ -2623,35 +3004,57 @@ fn solve_branch(
             }
         }
 
-        // CC -> Linear Arithmetic.
+        // CC -> Linear Arithmetic (fast rational path first, then Presburger `omega` fallback).
         let (la_hyps, la_deps) = build_la_context(&eg, facts, sorts);
         let mut goal_deps = Vec::new();
         let rewritten_goal = eg.rewrite_prop_for_la(&goal, &mut goal_deps);
 
-        if let Some(used) = run_la(&la_hyps, &la_deps, &rewritten_goal, &goal_deps, sorts) {
+        if let Some(used) = run_la_fast(&la_hyps, &la_deps, &rewritten_goal, &goal_deps, sorts) {
             return Some(used);
         }
         // Check if the hypotheses alone are linearly unsatisfiable (ex falso).
-        if let Some(used) = run_la(&la_hyps, &la_deps, &PTerm::Lit(false), &[], sorts) {
-            return Some(used);
+        if !matches!(rewritten_goal, PTerm::Lit(false)) {
+            if let Some(used) = run_la_fast(&la_hyps, &la_deps, &PTerm::Lit(false), &[], sorts) {
+                return Some(used);
+            }
         }
         if let PTerm::Or(a, b) = &goal {
             let mut gd_a = Vec::new();
             let ra = eg.rewrite_prop_for_la(a, &mut gd_a);
-            if let Some(used) = run_la(&la_hyps, &la_deps, &ra, &gd_a, sorts) {
+            if let Some(used) = run_la_fast(&la_hyps, &la_deps, &ra, &gd_a, sorts) {
                 return Some(used);
             }
             let mut gd_b = Vec::new();
             let rb = eg.rewrite_prop_for_la(b, &mut gd_b);
-            if let Some(used) = run_la(&la_hyps, &la_deps, &rb, &gd_b, sorts) {
+            if let Some(used) = run_la_fast(&la_hyps, &la_deps, &rb, &gd_b, sorts) {
+                return Some(used);
+            }
+        }
+
+        // Presburger (`omega`) fallback for integer GCD cuts, parity, and `IntSplit`.
+        if let Some(used) = run_la_omega(&la_hyps, &la_deps, &rewritten_goal, &goal_deps, sorts) {
+            return Some(used);
+        }
+        if !matches!(rewritten_goal, PTerm::Lit(false)) {
+            if let Some(used) = run_la_omega(&la_hyps, &la_deps, &PTerm::Lit(false), &[], sorts) {
+                return Some(used);
+            }
+        }
+        if let PTerm::Or(a, b) = &goal {
+            let mut gd_a = Vec::new();
+            let ra = eg.rewrite_prop_for_la(a, &mut gd_a);
+            if let Some(used) = run_la_omega(&la_hyps, &la_deps, &ra, &gd_a, sorts) {
+                return Some(used);
+            }
+            let mut gd_b = Vec::new();
+            let rb = eg.rewrite_prop_for_la(b, &mut gd_b);
+            if let Some(used) = run_la_omega(&la_hyps, &la_deps, &rb, &gd_b, sorts) {
                 return Some(used);
             }
         }
 
         // Linear Arithmetic -> CC equality sharing.
-        if round + 1 < MAX_NO_ROUNDS
-            && propagate_la_equalities(&mut eg, &la_hyps, &la_deps, sorts, eval_app)
-        {
+        if propagate_la_equalities(&mut eg, &la_hyps, &la_deps, sorts, eval_app) {
             continue;
         }
         break;
@@ -2659,7 +3062,7 @@ fn solve_branch(
 
     // Bounded case splitting on disjunctive hypotheses.
     if split_depth > 0 && *budget > 0 {
-        if let Some((idx, hyp, left, right)) = pick_split(facts) {
+        if let Some((idx, hyp, left, right)) = pick_split(facts, ctor_info) {
             *budget -= 1;
             let mut base: Vec<Fact> = Vec::with_capacity(facts.len());
             for (i, f) in facts.iter().enumerate() {
@@ -2669,10 +3072,10 @@ fn solve_branch(
             }
             let mut left_facts = base.clone();
             flatten_fact(hyp, &left, &mut left_facts);
-            if let Some(mut u1) = solve_branch(&left_facts, &goal, sorts, eval_app, split_depth - 1, budget) {
+            if let Some(mut u1) = solve_branch(&left_facts, &goal, sorts, eval_app, ctor_info, split_depth - 1, budget) {
                 let mut right_facts = base;
                 flatten_fact(hyp, &right, &mut right_facts);
-                if let Some(u2) = solve_branch(&right_facts, &goal, sorts, eval_app, split_depth - 1, budget) {
+                if let Some(u2) = solve_branch(&right_facts, &goal, sorts, eval_app, ctor_info, split_depth - 1, budget) {
                     merge_hyps(&mut u1, &u2);
                     push_hyp(&mut u1, hyp);
                     return Some(u1);
@@ -2692,6 +3095,7 @@ fn solve_branch(
                 &PTerm::Lit(false),
                 sorts,
                 eval_app,
+                ctor_info,
                 split_depth.min(2),
                 budget,
             ) {
@@ -2702,8 +3106,8 @@ fn solve_branch(
 
     // Disjunctive goal fallback when no case split closed it directly.
     if let PTerm::Or(a, b) = &goal {
-        if let Some(u) = solve_branch(facts, a, sorts, eval_app, 0, budget)
-            .or_else(|| solve_branch(facts, b, sorts, eval_app, 0, budget))
+        if let Some(u) = solve_branch(facts, a, sorts, eval_app, ctor_info, 0, budget)
+            .or_else(|| solve_branch(facts, b, sorts, eval_app, ctor_info, 0, budget))
         {
             return Some(u);
         }
@@ -2736,6 +3140,19 @@ pub fn grind_solve_with_eval(
     sorts: &Sorts,
     eval_app: &dyn Fn(&ITerm) -> Option<ITerm>,
 ) -> Option<Vec<usize>> {
+    grind_solve_with_eval_and_ctors(hyps, num_ev_items, goal, sorts, eval_app, &|_| None)
+}
+
+/// Entry point for `grind` with both a total-function evaluator callback and
+/// an inductive constructor lookup callback (`(owner_type_id, runtime_arity)`).
+pub fn grind_solve_with_eval_and_ctors(
+    hyps: &[PTerm],
+    num_ev_items: usize,
+    goal: &PTerm,
+    sorts: &Sorts,
+    eval_app: &dyn Fn(&ITerm) -> Option<ITerm>,
+    ctor_info: &dyn Fn(&str) -> Option<CtorInfo>,
+) -> Option<Vec<usize>> {
     let mut facts: Vec<Fact> = Vec::new();
     // Iterate evidence items newest-first and skip older exact duplicates so a
     // freshly re-derived fact is preferred over a shadowed stale one.
@@ -2752,7 +3169,15 @@ pub fn grind_solve_with_eval(
     }
 
     let mut budget = MAX_SPLIT_BRANCHES;
-    let used = solve_branch(&facts, goal, sorts, eval_app, MAX_SPLIT_DEPTH, &mut budget)?;
+    let used = solve_branch(
+        &facts,
+        goal,
+        sorts,
+        eval_app,
+        ctor_info,
+        MAX_SPLIT_DEPTH,
+        &mut budget,
+    )?;
     let mut ev_used: Vec<usize> = used
         .into_iter()
         .filter(|&i| i < num_ev_items)
@@ -2975,5 +3400,229 @@ mod tests {
         let used = grind_solve(&hyps, hyps.len(), &goal, &sorts)
             .expect("integer-tightened MBTC should prove f x == f 0 from 2*x <= 1");
         assert_eq!(used, vec![0]);
+    }
+
+    fn ctor_lookup(name: &str) -> Option<CtorInfo> {
+        match name {
+            "Pair" => Some(("Pair".to_string(), 2)),
+            "MkBox" => Some(("Box".to_string(), 1)),
+            "FlipA" | "FlipB" => Some(("Flip".to_string(), 1)),
+            "T1.A" => Some(("T1".to_string(), 0)),
+            "T2.A" => Some(("T2".to_string(), 0)),
+            "Empty" => Some(("Tag".to_string(), 0)),
+            "MkA" | "MkB" => Some(("Tag".to_string(), 1)),
+            _ => None,
+        }
+    }
+
+    #[test]
+    fn constructor_injectivity_minimal_explanation_and_nesting() {
+        let sorts = nat_sorts(&["a", "b", "c", "d", "z"]);
+
+        // Unrelated h0 + nested Pair injectivity inside Some:
+        // h0: z == z, h1: Some (Pair a c) == Some (Pair b d) |- a == b && c == d
+        let hyps = vec![
+            eq(var("z"), var("z")),
+            eq(
+                app("Data.Core.Some", vec![app("Pair", vec![var("a"), var("c")])]),
+                app("Data.Core.Some", vec![app("Pair", vec![var("b"), var("d")])]),
+            ),
+        ];
+        let goal = PTerm::And(
+            Box::new(eq(var("a"), var("b"))),
+            Box::new(eq(var("c"), var("d"))),
+        );
+        let used = grind_solve_with_eval_and_ctors(
+            &hyps,
+            hyps.len(),
+            &goal,
+            &sorts,
+            &|_| None,
+            &ctor_lookup,
+        )
+        .expect("nested constructor injectivity should prove field equalities");
+        assert_eq!(used, vec![1], "must cite only injectivity hyp, never h0");
+
+        // Negative: Some a == Some b must NOT equate arbitrary c, and opt != Some a when unconstrained.
+        assert!(grind_solve_with_eval_and_ctors(
+            &[eq(app("Data.Core.Some", vec![var("a")]), app("Data.Core.Some", vec![var("b")]))],
+            1,
+            &eq(var("a"), var("c")),
+            &sorts,
+            &|_| None,
+            &ctor_lookup,
+        )
+        .is_none());
+    }
+
+    #[test]
+    fn constructor_injectivity_combines_with_linear_arithmetic() {
+        let sorts = nat_sorts(&["x", "y", "z"]);
+        // h0: z == 0 (unrelated), h1: Some (x + 1) == Some (y + 2), h2: y == 10 |- x == 11
+        let hyps = vec![
+            eq(var("z"), num(0)),
+            eq(
+                app("Data.Core.Some", vec![add(var("x"), num(1))]),
+                app("Data.Core.Some", vec![add(var("y"), num(2))]),
+            ),
+            eq(var("y"), num(10)),
+        ];
+        let goal = eq(var("x"), num(11));
+        let used = grind_solve_with_eval_and_ctors(
+            &hyps,
+            hyps.len(),
+            &goal,
+            &sorts,
+            &|_| None,
+            &ctor_lookup,
+        )
+        .expect("Inj + LA should solve x == 11");
+        assert_eq!(used, vec![1, 2]);
+    }
+
+    #[test]
+    fn constructor_noconfusion_owner_scoped_and_minimal() {
+        let sorts = nat_sorts(&["x", "z"]);
+
+        // h0: z == z (unrelated), h1: opt == Some x, h2: opt == None |- 1 == 2
+        let hyps = vec![
+            eq(var("z"), var("z")),
+            eq(var("opt"), app("Data.Core.Some", vec![var("x")])),
+            eq(var("opt"), var("Data.Core.None")),
+        ];
+        let used = grind_solve_with_eval_and_ctors(
+            &hyps,
+            hyps.len(),
+            &eq(num(1), num(2)),
+            &sorts,
+            &|_| None,
+            &ctor_lookup,
+        )
+        .expect("noConfusion should derive False from Some x == None");
+        assert_eq!(used, vec![1, 2]);
+
+        // Unrelated owners T1.A and T2.A must NOT clash even if bridged.
+        assert!(grind_solve_with_eval_and_ctors(
+            &[eq(var("T1.A"), var("T2.A"))],
+            1,
+            &eq(num(1), num(2)),
+            &sorts,
+            &|_| None,
+            &ctor_lookup,
+        )
+        .is_none());
+    }
+
+    #[test]
+    fn constructor_acyclicity_single_and_mutual_cycles() {
+        let sorts = nat_sorts(&["z"]);
+
+        // 1-node self-cycle: bx == MkBox bx |- 1 == 2
+        let hyps1 = vec![
+            eq(var("z"), var("z")),
+            eq(var("bx"), app("MkBox", vec![var("bx")])),
+        ];
+        let used1 = grind_solve_with_eval_and_ctors(
+            &hyps1,
+            hyps1.len(),
+            &eq(num(1), num(2)),
+            &sorts,
+            &|_| None,
+            &ctor_lookup,
+        )
+        .expect("1-node occurs-check cycle should derive contradiction");
+        assert_eq!(used1, vec![1]);
+
+        // 2-node mutual cycle: fx == FlipA fy && fy == FlipB fx |- 1 == 2
+        let hyps2 = vec![
+            eq(var("z"), var("z")),
+            eq(var("fx"), app("FlipA", vec![var("fy")])),
+            eq(var("fy"), app("FlipB", vec![var("fx")])),
+        ];
+        let used2 = grind_solve_with_eval_and_ctors(
+            &hyps2,
+            hyps2.len(),
+            &eq(num(1), num(2)),
+            &sorts,
+            &|_| None,
+            &ctor_lookup,
+        )
+        .expect("2-node constructor cycle should derive contradiction");
+        assert_eq!(used2, vec![1, 2]);
+    }
+
+
+    #[test]
+    fn presburger_gcd_and_parity_combine_with_cc_with_exact_provenance() {
+        let mul = |k: i128, t: ITerm| ITerm::Bin(IdxOp::Mul, Box::new(num(k)), Box::new(t));
+        let ge = |a: ITerm, b: ITerm| PTerm::Cmp(IdxCmp::Ge, Box::new(a), Box::new(b));
+        let sorts = Sorts {
+            vars: ["a", "b", "x", "y", "z"]
+                .iter()
+                .map(|s| ((*s).to_string(), IntSort::Int))
+                .collect(),
+            fns: vec![
+                ("f".to_string(), 1, IntSort::Int),
+                ("g".to_string(), 1, IntSort::Int),
+            ],
+            values: vec![],
+        };
+
+        // 1. Presburger GCD cut feeding CC: unrelated h0 + `2*x <= 3` + `2*x >= 2` |- f x == f 1
+        let hyps1 = vec![
+            le(var("z"), num(99)),
+            le(mul(2, var("x")), num(3)),
+            ge(mul(2, var("x")), num(2)),
+        ];
+        let used1 = grind_solve(
+            &hyps1,
+            hyps1.len(),
+            &eq(app("f", vec![var("x")]), app("f", vec![num(1)])),
+            &sorts,
+        )
+        .expect("Presburger GCD cut should merge x ~ 1 and prove f x == f 1");
+        assert_eq!(used1, vec![1, 2]);
+
+        // 2. CC feeding Presburger GCD cut: unrelated h0 + `a == b` + `2 * f a <= 5` |- f b <= 2
+        let hyps2 = vec![
+            le(var("z"), num(99)),
+            eq(var("a"), var("b")),
+            le(mul(2, app("f", vec![var("a")])), num(5)),
+        ];
+        let used2 = grind_solve(
+            &hyps2,
+            hyps2.len(),
+            &le(app("f", vec![var("b")]), num(2)),
+            &sorts,
+        )
+        .expect("CC -> Presburger GCD should prove f b <= 2");
+        assert_eq!(used2, vec![1, 2]);
+
+        // 3. Parity contradiction ex falso: unrelated h0 + `2*x == 1` |- f a == f b
+        let hyps3 = vec![
+            eq(var("z"), num(7)),
+            eq(mul(2, var("x")), num(1)),
+        ];
+        let used3 = grind_solve(
+            &hyps3,
+            hyps3.len(),
+            &eq(app("f", vec![var("a")]), app("f", vec![var("b")])),
+            &sorts,
+        )
+        .expect("2*x == 1 parity contradiction should prove any goal by ex falso");
+        assert_eq!(used3, vec![1]);
+
+        // 4. Negative check: `2*x <= 4 && 2*x >= 2` must NOT prove `f x == f 1` (x = 2 is valid).
+        let hyps4 = vec![
+            le(mul(2, var("x")), num(4)),
+            ge(mul(2, var("x")), num(2)),
+        ];
+        assert!(grind_solve(
+            &hyps4,
+            hyps4.len(),
+            &eq(app("f", vec![var("x")]), app("f", vec![num(1)])),
+            &sorts,
+        )
+        .is_none());
     }
 }

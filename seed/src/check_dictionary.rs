@@ -9,9 +9,49 @@ struct DictionaryTransfer {
     span: ast::Span,
 }
 
+enum ResolverUni<'a> {
+    Owned(Unifier),
+    Shared(&'a CheckerUnifier),
+}
+
+impl ResolverUni<'_> {
+    fn into_owned(self) -> Unifier {
+        match self {
+            ResolverUni::Owned(uni) => uni,
+            ResolverUni::Shared(uni) => uni.clone_unifier(),
+        }
+    }
+
+    fn with_ref<R>(&self, f: impl FnOnce(&Unifier) -> R) -> R {
+        match self {
+            ResolverUni::Owned(uni) => f(uni),
+            ResolverUni::Shared(uni) => f(&uni.borrow()),
+        }
+    }
+
+    fn with_mut<R>(&mut self, f: impl FnOnce(&mut Unifier) -> R) -> R {
+        match self {
+            ResolverUni::Owned(uni) => f(uni),
+            ResolverUni::Shared(uni) => f(&mut uni.borrow_mut()),
+        }
+    }
+
+    fn zonk(&self, ty: &Ty) -> Ty { self.with_ref(|u| u.zonk(ty)) }
+    fn zonk_class(&self, class: &ClassApp) -> ClassApp { self.with_ref(|u| u.zonk_class(class)) }
+    fn free_metas(&self, ty: &Ty) -> Vec<EitherMeta> { self.with_ref(|u| u.free_metas(ty)) }
+    fn resolve_prop(&self, p: &PTerm) -> PTerm { self.with_ref(|u| u.resolve_prop(p)) }
+    fn snapshot(&mut self) -> crate::types::Snapshot { self.with_mut(|u| u.snapshot()) }
+    fn commit(&mut self, s: crate::types::Snapshot) { self.with_mut(|u| u.commit(s)) }
+    fn rollback_to(&mut self, s: crate::types::Snapshot) { self.with_mut(|u| u.rollback_to(s)) }
+    fn unify(&mut self, a: &Ty, b: &Ty) -> std::result::Result<(), String> { self.with_mut(|u| u.unify(a, b)) }
+    fn unify_idx(&mut self, a: &ITerm, b: &ITerm) -> std::result::Result<(), String> { self.with_mut(|u| u.unify_idx(a, b)) }
+    fn fresh(&mut self) -> Ty { self.with_mut(|u| u.fresh()) }
+    fn fresh_prop(&mut self) -> Ty { self.with_mut(|u| u.fresh_prop()) }
+}
+
 struct DictionaryResolver<'a> {
     checker: &'a Checker,
-    uni: Unifier,
+    uni: ResolverUni<'a>,
     transfers: Vec<DictionaryTransfer>,
 }
 
@@ -235,8 +275,8 @@ impl DictionaryResolver<'_> {
                 // container's methods at the point).
                 let matched = self.uni.unify(&target_app, &wanted_app).is_ok()
                     || self
-                        .checker
-                        .lattice_match(&target.args, &wanted_z.args, &mut self.uni);
+                        .uni
+                        .with_mut(|u| self.checker.lattice_match(&target.args, &wanted_z.args, u));
                 if !matched {
                     self.uni.rollback_to(trial);
                     continue;
@@ -268,7 +308,7 @@ impl DictionaryResolver<'_> {
                     self.uni.rollback_to(trial);
                     continue;
                 }
-                let mut cond = self.checker.head_cond(&target.args, &self.uni);
+                let mut cond = self.uni.with_ref(|u| self.checker.head_cond(&target.args, u));
                 for item in &inst.ctx {
                     if let InstCtx::Oblig(PropOblig::Pred(p)) = item {
                         // A constraint-form instance's applicability
@@ -300,7 +340,7 @@ impl DictionaryResolver<'_> {
                 crate::diagnostic!(
                     "no instance for {}{}",
                     wanted_z,
-                    undetermined_hint(&self.uni, &wanted_z)
+                    self.uni.with_ref(|u| undetermined_hint(u, &wanted_z))
                 ),
             ));
         }
@@ -422,7 +462,7 @@ impl DictionaryResolver<'_> {
             let target = Checker::subst_class(&inst.target, &cand.fresh);
             let target_app = Ty::Adt(class.clone().into(), target.args.clone());
             let matched = self.uni.unify(&target_app, &wanted_app).is_ok()
-                || self.checker.lattice_match(&target.args, &wanted_z.args, &mut self.uni);
+                || self.uni.with_mut(|u| self.checker.lattice_match(&target.args, &wanted_z.args, u));
             debug_assert!(matched, "replaying the winning candidate's match succeeds");
         }
         let mut subs = Vec::new();
@@ -484,7 +524,7 @@ impl DictionaryResolver<'_> {
                         crate::diagnostic!(
                             "ambiguous instances for {}{}",
                             cz,
-                            undetermined_hint(&self.uni, &cz)
+                            self.uni.with_ref(|u| undetermined_hint(u, &cz))
                         ),
                     ));
                 }

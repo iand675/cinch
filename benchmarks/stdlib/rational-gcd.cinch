@@ -1,0 +1,49 @@
+-- Build at --opt-level 2. Run with `small`, `word`, or `wide` as the
+-- sole argument. Output is monotonic nanoseconds and an exact checksum
+-- over both components of every reduced fraction.
+module Main where
+
+  import Data.Int
+  import Data.Machine
+  import Data.Nat
+  import Data.Rational
+  import Data.Result
+  import Data.String
+  import Effect.Clock
+  import Effect.Process
+
+  next-word :: U64 -> U64
+  next-word x = wrapping-add-u64 (wrapping-mul-u64 x 6364136223846793005) 1442695040888963407
+
+  sample :: U64 -> U64 -> Int
+  sample mask word = int-from-i64 (wrapping-u64-to-i64 (bit-and-u64 mask word))
+
+  run :: U64 -> U64 -> U64 -> Int -> Int -> Int
+  run left state mask scale total =
+    if eq-u64 left 0 then total
+    else
+      let a = next-word state in
+      let b = next-word a in
+      let n = sample mask (wrapping-shr-u64 a 1) in
+      let d = sample mask (wrapping-shr-u64 b 1) + 1 in
+      case rational (n * scale) (d * scale) of
+        Err _ -> -1
+        Ok r ->
+          let sum = total + numerator r + denominator r in
+          run (wrapping-sub-u64 left 1) b mask scale sum
+
+  measure :: forall r. using (io :: Io r) => U64 -> U64 -> Int ->{IO r} Int
+  measure iterations mask scale =
+    let start = clock-monotonic-ns () in
+    let checksum = run iterations 1729 mask scale 0 in
+    let stop = clock-monotonic-ns () in
+    let output = string-concat-all [nat-to-string (saturating-sub stop start), " ", int-to-string checksum, "\n"] in
+    let printed = ioWrite (string-to-bytes output) in
+    if checksum < 0 then 1 else 0
+
+  main :: Unit ->{IO r} Int
+  main _ = with (io = newIO ()) in case process-args () of
+    Ok (Cons "small" Nil) -> measure 400000 65535 1
+    Ok (Cons "word" Nil) -> measure 400000 4611686018427387903 1
+    Ok (Cons "wide" Nil) -> measure 40000 4611686018427387903 10000000000000000000000000000000000000000
+    _ -> 2

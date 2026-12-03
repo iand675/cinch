@@ -1,0 +1,120 @@
+-- | Auto-generated Kafka wire protocol module: UpdateRaftVoterResponse.
+-- API key: 82 | Valid versions: 0 | Flexible versions: 0+
+module Kafka.Protocol.Generated.UpdateRaftVoterResponse where
+
+  import Data.Bool
+  import Data.Bytes
+  import Data.BytesBuilder
+  import Data.Core
+  import Data.List
+  import Data.Machine
+  import Data.Option
+  import Data.Result
+  import Data.String
+  import Data.Uuid
+  import Kafka.Protocol.Primitives
+  import Kafka.Protocol.Wire
+  import Kafka.Protocol.Wire.Primitives
+  import Kafka.Protocol.Message
+
+  export CurrentLeader, default-current-leader, put-current-leader, get-current-leader, UpdateRaftVoterResponse, default-update-raft-voter-response
+  export put-update-raft-voter-response, get-update-raft-voter-response, encode-update-raft-voter-response, decode-update-raft-voter-response, update-raft-voter-response-meta, update-raft-voter-response-min-version
+  export update-raft-voter-response-max-version
+
+  record CurrentLeader where
+    leader-id :: I32
+    leader-epoch :: I32
+    host :: KafkaString
+    port :: I32
+
+  default-current-leader :: CurrentLeader
+  default-current-leader = CurrentLeader { leader-id = -1, leader-epoch = -1, host = mk-kafka-string "", port = 0 }
+
+  put-current-leader :: I16 -> BytesBuilder %1 -> CurrentLeader -> BytesBuilder
+  put-current-leader ver bb0 msg =
+    let bb1 = put-i32-be bb0 msg.leader-id in
+    let bb2 = put-i32-be bb1 msg.leader-epoch in
+    let bb3 = (put-versioned-string ver 0) bb2 msg.host in
+    let bb4 = put-i32-be bb3 msg.port in
+    if ge-i16 ver 0 then put-empty-tagged-fields bb4 else bb4
+
+  get-current-leader :: I16 -> Bytes -> I64 -> I64 -> Result WireError (CurrentLeader, I64)
+  get-current-leader ver buf p0 end =
+    case get-i32-be buf p0 end of
+      Err e -> Err e
+      Ok (v0, p1) ->
+        case get-i32-be buf p1 end of
+          Err e -> Err e
+          Ok (v1, p2) ->
+            case get-versioned-string ver 0 buf p2 end of
+              Err e -> Err e
+              Ok (v2, p3) ->
+                case get-i32-be buf p3 end of
+                  Err e -> Err e
+                  Ok (v3, p4) ->
+                    case (if ge-i16 ver 0 then skip-tagged-fields buf p4 end else Ok p4) of
+                      Err e -> Err e
+                      Ok p-tags ->
+                        Ok (CurrentLeader { leader-id = v0, leader-epoch = v1, host = v2, port = v3 }, p-tags)
+
+  record UpdateRaftVoterResponse where
+    throttle-time-ms :: I32
+    error-code :: I16
+    current-leader :: CurrentLeader
+
+  default-update-raft-voter-response :: UpdateRaftVoterResponse
+  default-update-raft-voter-response = UpdateRaftVoterResponse { throttle-time-ms = 0, error-code = 0, current-leader = default-current-leader }
+
+  put-update-raft-voter-response :: I16 -> BytesBuilder %1 -> UpdateRaftVoterResponse -> BytesBuilder
+  put-update-raft-voter-response ver bb0 msg =
+    let bb1 = put-i32-be bb0 msg.throttle-time-ms in
+    let bb2 = put-i16-be bb1 msg.error-code in
+    if ge-i16 ver 0 then
+      let tf0 = empty-tagged-fields in
+      let tf1 = insert-tagged-field 0 (run-wire-put-with (put-current-leader ver) msg.current-leader) tf0 in
+      put-tagged-fields bb2 tf1
+    else bb2
+
+  get-update-raft-voter-response :: I16 -> Bytes -> I64 -> I64 -> Result WireError (UpdateRaftVoterResponse, I64)
+  get-update-raft-voter-response ver buf p0 end =
+    case get-i32-be buf p0 end of
+      Err e -> Err e
+      Ok (v0, p1) ->
+        case get-i16-be buf p1 end of
+          Err e -> Err e
+          Ok (v1, p2) ->
+            case (if ge-i16 ver 0 then get-tagged-fields buf p2 end else Ok (empty-tagged-fields, p2)) of
+              Err e -> Err e
+              Ok (tmap, p-tags) ->
+                let tv0 = case lookup-tagged-field 0 tmap of None -> default-current-leader; Some tb -> case run-wire-get (\buf _p end -> get-current-leader ver buf 0 end) tb of Ok x -> x; Err _ -> default-current-leader in
+                Ok (UpdateRaftVoterResponse { throttle-time-ms = v0, error-code = v1, current-leader = tv0 }, p-tags)
+
+  update-raft-voter-response-min-version :: I16
+  update-raft-voter-response-min-version = 0
+
+  update-raft-voter-response-max-version :: I16
+  update-raft-voter-response-max-version = 0
+
+  update-raft-voter-response-meta :: MessageMeta
+  update-raft-voter-response-meta = MessageMeta { api-key = 82, min-version = 0, max-version = 0, flexible-version = Some 0 }
+
+  encode-update-raft-voter-response :: I16 -> UpdateRaftVoterResponse -> Result WireError Bytes
+  encode-update-raft-voter-response ver msg =
+    if ge-i16 ver 0 && le-i16 ver 0 then
+      Ok (run-wire-put-with (put-update-raft-voter-response ver) msg)
+    else
+      Err (WireUnsupportedVersion "UpdateRaftVoterResponse" ver)
+
+  decode-update-raft-voter-response :: I16 -> Bytes -> Result WireError UpdateRaftVoterResponse
+  decode-update-raft-voter-response ver buf =
+    if ge-i16 ver 0 && le-i16 ver 0 then
+      run-wire-get (get-update-raft-voter-response ver) buf
+    else
+      Err (WireUnsupportedVersion "UpdateRaftVoterResponse" ver)
+
+  implicit instance KafkaMessage_UpdateRaftVoterResponse :: KafkaMessage UpdateRaftVoterResponse where
+    message-meta _ = update-raft-voter-response-meta
+
+  implicit instance WireCodec_UpdateRaftVoterResponse :: WireCodec UpdateRaftVoterResponse where
+    wire-encode ver msg = encode-update-raft-voter-response ver msg
+    wire-decode ver buf = decode-update-raft-voter-response ver buf

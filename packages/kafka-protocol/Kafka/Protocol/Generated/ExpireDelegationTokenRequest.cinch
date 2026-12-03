@@ -1,0 +1,77 @@
+-- | Auto-generated Kafka wire protocol module: ExpireDelegationTokenRequest.
+-- API key: 40 | Valid versions: 1-2 | Flexible versions: 2+
+module Kafka.Protocol.Generated.ExpireDelegationTokenRequest where
+
+  import Data.Bool
+  import Data.Bytes
+  import Data.BytesBuilder
+  import Data.Core
+  import Data.List
+  import Data.Machine
+  import Data.Option
+  import Data.Result
+  import Data.String
+  import Data.Uuid
+  import Kafka.Protocol.Primitives
+  import Kafka.Protocol.Wire
+  import Kafka.Protocol.Wire.Primitives
+  import Kafka.Protocol.Message
+
+  export ExpireDelegationTokenRequest, default-expire-delegation-token-request, put-expire-delegation-token-request, get-expire-delegation-token-request, encode-expire-delegation-token-request, decode-expire-delegation-token-request
+  export expire-delegation-token-request-meta, expire-delegation-token-request-min-version, expire-delegation-token-request-max-version
+
+  record ExpireDelegationTokenRequest where
+    hmac :: KafkaBytes
+    expiry-time-period-ms :: I64
+
+  default-expire-delegation-token-request :: ExpireDelegationTokenRequest
+  default-expire-delegation-token-request = ExpireDelegationTokenRequest { hmac = mk-kafka-bytes (bytes-new 0), expiry-time-period-ms = 0 }
+
+  put-expire-delegation-token-request :: I16 -> BytesBuilder %1 -> ExpireDelegationTokenRequest -> BytesBuilder
+  put-expire-delegation-token-request ver bb0 msg =
+    let bb1 = (put-versioned-bytes ver 2) bb0 msg.hmac in
+    let bb2 = put-i64-be bb1 msg.expiry-time-period-ms in
+    if ge-i16 ver 2 then put-empty-tagged-fields bb2 else bb2
+
+  get-expire-delegation-token-request :: I16 -> Bytes -> I64 -> I64 -> Result WireError (ExpireDelegationTokenRequest, I64)
+  get-expire-delegation-token-request ver buf p0 end =
+    case get-versioned-bytes ver 2 buf p0 end of
+      Err e -> Err e
+      Ok (v0, p1) ->
+        case get-i64-be buf p1 end of
+          Err e -> Err e
+          Ok (v1, p2) ->
+            case (if ge-i16 ver 2 then skip-tagged-fields buf p2 end else Ok p2) of
+              Err e -> Err e
+              Ok p-tags ->
+                Ok (ExpireDelegationTokenRequest { hmac = v0, expiry-time-period-ms = v1 }, p-tags)
+
+  expire-delegation-token-request-min-version :: I16
+  expire-delegation-token-request-min-version = 1
+
+  expire-delegation-token-request-max-version :: I16
+  expire-delegation-token-request-max-version = 2
+
+  expire-delegation-token-request-meta :: MessageMeta
+  expire-delegation-token-request-meta = MessageMeta { api-key = 40, min-version = 1, max-version = 2, flexible-version = Some 2 }
+
+  encode-expire-delegation-token-request :: I16 -> ExpireDelegationTokenRequest -> Result WireError Bytes
+  encode-expire-delegation-token-request ver msg =
+    if ge-i16 ver 1 && le-i16 ver 2 then
+      Ok (run-wire-put-with (put-expire-delegation-token-request ver) msg)
+    else
+      Err (WireUnsupportedVersion "ExpireDelegationTokenRequest" ver)
+
+  decode-expire-delegation-token-request :: I16 -> Bytes -> Result WireError ExpireDelegationTokenRequest
+  decode-expire-delegation-token-request ver buf =
+    if ge-i16 ver 1 && le-i16 ver 2 then
+      run-wire-get (get-expire-delegation-token-request ver) buf
+    else
+      Err (WireUnsupportedVersion "ExpireDelegationTokenRequest" ver)
+
+  implicit instance KafkaMessage_ExpireDelegationTokenRequest :: KafkaMessage ExpireDelegationTokenRequest where
+    message-meta _ = expire-delegation-token-request-meta
+
+  implicit instance WireCodec_ExpireDelegationTokenRequest :: WireCodec ExpireDelegationTokenRequest where
+    wire-encode ver msg = encode-expire-delegation-token-request ver msg
+    wire-decode ver buf = decode-expire-delegation-token-request ver buf

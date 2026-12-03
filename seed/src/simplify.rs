@@ -139,9 +139,9 @@
 //! generation gives the pair a block and a branch: no closure, no stack
 //! frame, no call.
 use crate::core::{
-    child_slots, child_slots_imm, alpha_eq, ArithMode, ArithOp, BitOp, BytesOp, CAlt, CmpOp,
-    CPat, Class, Core, FnDef, GlobalId, IntOp, JoinId, LocalId, NatOp, PrimOp, Program,
-    ShiftOp, SimplifyReport, SymOp, symbol_has_module_prefix,
+    child_slots, child_slots_imm, alpha_eq, ArithMode, ArithOp, BitOp, BitScanOp, BytesOp, CAlt,
+    CmpOp, ConvMode, CPat, Class, Core, FnDef, GlobalId, IntOp, JoinId, LocalId, NatOp, PrimOp,
+    Program, ShiftOp, SimplifyReport, SymOp, symbol_has_module_prefix,
 };
 use crate::types::Scalar;
 use std::collections::{HashMap, HashSet};
@@ -488,6 +488,9 @@ struct Scope {
     /// Locals that gained at least one extra reader via GVN/CSE in this scope,
     /// preventing `PreInline` from duplicating their right-hand side.
     gvn_hits: HashSet<LocalId>,
+    /// Dominator-scoped abstract integer domains (`KnownBits` + signed/unsigned
+    /// intervals) for fixed-width machine scalar locals (`Class::Raw`).
+    domains: HashMap<LocalId, IntDomain>,
     /// The lambda units whose contified copy the pass is inside. A copy can
     /// expose the recursion it came from (an unfolded recursive callee that
     /// builds the same closure again), so the same lambda is not contified
@@ -526,6 +529,1009 @@ impl Scope {
     fn const_of(&self, l: LocalId) -> Option<&Core> {
         self.consts.get(&self.root_of(l))
     }
+
+    /// The abstract integer domain of a local, through aliases.
+    fn domain_of(&self, l: LocalId) -> Option<IntDomain> {
+        self.domains.get(&self.root_of(l)).copied()
+    }
+}
+
+/// Bitwise known-zeros / known-ones abstract domain over 64-bit runtime words
+/// (signed scalars are sign-extended to 64 bits; unsigned scalars zero-extended).
+///
+/// Transfer functions and reduced-product normalization follow:
+/// - John Regehr, "Transfer Functions" & "Known Bits" (blog.regehr.org)
+/// - LLVM `KnownBits` / `ConstantRange` (computeForAddSub)
+/// - Chris Fallin, "The acyclic e-graph" (cfallin.org)
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct KnownBits {
+    zeros: u64,
+    ones: u64,
+}
+
+impl KnownBits {
+    const TOP: Self = Self { zeros: 0, ones: 0 };
+
+    fn from_const(v: u64) -> Self {
+        Self { zeros: !v, ones: v }
+    }
+
+    fn is_const(self) -> Option<u64> {
+        ((self.zeros | self.ones) == u64::MAX).then_some(self.ones)
+    }
+
+    fn truncate_for_scalar(self, bits: u32, signed: bool) -> Self {
+        if bits >= 64 {
+            return self;
+        }
+        let mask = (1u64 << bits) - 1;
+        let sign_bit = 1u64 << (bits - 1);
+        let low_zeros = self.zeros & mask;
+        let low_ones = self.ones & mask;
+        if !signed {
+            Self { zeros: low_zeros | !mask, ones: low_ones }
+        } else if (low_zeros & sign_bit) != 0 {
+            Self { zeros: low_zeros | !mask, ones: low_ones }
+        } else if (low_ones & sign_bit) != 0 {
+            Self { zeros: low_zeros, ones: low_ones | !mask }
+        } else {
+            Self { zeros: low_zeros, ones: low_ones }
+        }
+    }
+
+    fn bit_and(self, other: Self) -> Self {
+        Self { zeros: self.zeros | other.zeros, ones: self.ones & other.ones }
+    }
+
+    fn bit_or(self, other: Self) -> Self {
+        Self { zeros: self.zeros & other.zeros, ones: self.ones | other.ones }
+    }
+
+    fn bit_xor(self, other: Self) -> Self {
+        Self {
+            zeros: (self.zeros & other.zeros) | (self.ones & other.ones),
+            ones: (self.zeros & other.ones) | (self.ones & other.zeros),
+        }
+    }
+
+    fn bit_not(self, bits: u32, signed: bool) -> Self {
+        Self { zeros: self.ones, ones: self.zeros }.truncate_for_scalar(bits, signed)
+    }
+
+    fn shl_const(self, shift: u32, bits: u32, signed: bool) -> Self {
+        let s = shift % bits;
+        if s == 0 {
+            return self.truncate_for_scalar(bits, signed);
+        }
+        let low_mask = (1u64 << s) - 1;
+        Self { zeros: (self.zeros << s) | low_mask, ones: self.ones << s }
+            .truncate_for_scalar(bits, signed)
+    }
+
+    fn shr_const(self, shift: u32, bits: u32, signed: bool) -> Self {
+        let s = shift % bits;
+        if s == 0 {
+            return self.truncate_for_scalar(bits, signed);
+        }
+        let canonical = self.truncate_for_scalar(bits, signed);
+        if signed {
+            Self {
+                zeros: ((canonical.zeros as i64) >> s) as u64,
+                ones: ((canonical.ones as i64) >> s) as u64,
+            }
+            .truncate_for_scalar(bits, true)
+        } else {
+            let high_mask = !0u64 << (64 - s);
+            Self { zeros: (canonical.zeros >> s) | high_mask, ones: canonical.ones >> s }
+                .truncate_for_scalar(bits, false)
+        }
+    }
+
+    /// Sound ripple-carry `KnownBits` addition (mod 2^bits), generalized from
+    /// LLVM `KnownBits::computeForAddSub` / Hacker's Delight.
+    fn add(self, other: Self, bits: u32, signed: bool) -> Self {
+        let unknown_a = !(self.zeros | self.ones);
+        let unknown_b = !(other.zeros | other.ones);
+        let max_a = !self.zeros;
+        let max_b = !other.zeros;
+        let min_sum = self.ones.wrapping_add(other.ones);
+        let max_sum = max_a.wrapping_add(max_b);
+        let definite_carries = min_sum ^ self.ones ^ other.ones;
+        let possible_carries = max_sum ^ max_a ^ max_b;
+        let uncertain = unknown_a | unknown_b | (possible_carries ^ definite_carries);
+        Self { zeros: (!min_sum) & !uncertain, ones: min_sum & !uncertain }
+            .truncate_for_scalar(bits, signed)
+    }
+
+    /// Sound ripple-carry `KnownBits` subtraction `self - other` (mod 2^bits).
+    fn sub(self, other: Self, bits: u32, signed: bool) -> Self {
+        let unknown_a = !(self.zeros | self.ones);
+        let unknown_b = !(other.zeros | other.ones);
+        let max_a = !self.zeros;
+        let neg_b_min = other.zeros; // ~max_b
+        let neg_b_max = !other.ones; // ~min_b
+        let min_diff = self.ones.wrapping_add(neg_b_min).wrapping_add(1);
+        let max_diff = max_a.wrapping_add(neg_b_max).wrapping_add(1);
+        let definite_carries = min_diff ^ self.ones ^ neg_b_min;
+        let possible_carries = max_diff ^ max_a ^ neg_b_max;
+        let uncertain = unknown_a | unknown_b | (possible_carries ^ definite_carries);
+        Self { zeros: (!min_diff) & !uncertain, ones: min_diff & !uncertain }
+            .truncate_for_scalar(bits, signed)
+    }
+}
+
+/// Reduced product of `KnownBits` and simultaneous signed/unsigned 64-bit
+/// intervals for a machine scalar word.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct IntDomain {
+    bits: KnownBits,
+    smin: i64,
+    smax: i64,
+    umin: u64,
+    umax: u64,
+}
+
+impl IntDomain {
+    const TOP: Self = Self {
+        bits: KnownBits::TOP,
+        smin: i64::MIN,
+        smax: i64::MAX,
+        umin: 0,
+        umax: u64::MAX,
+    };
+
+    fn from_const(v: i64) -> Self {
+        Self {
+            bits: KnownBits::from_const(v as u64),
+            smin: v,
+            smax: v,
+            umin: v as u64,
+            umax: v as u64,
+        }
+    }
+
+    fn from_bounds_for_width(bits: u32, signed: bool) -> (i64, i64, u64, u64) {
+        if bits >= 64 {
+            (i64::MIN, i64::MAX, 0, u64::MAX)
+        } else if signed {
+            let smin = -(1i64 << (bits - 1));
+            let smax = (1i64 << (bits - 1)) - 1;
+            (smin, smax, 0, u64::MAX)
+        } else {
+            let umax = (1u64 << bits) - 1;
+            (0, umax as i64, 0, umax)
+        }
+    }
+
+    fn for_scalar(s: Scalar) -> Option<Self> {
+        let (bits, signed) = fixed_scalar_bits(s)?;
+        let (smin, smax, umin, umax) = Self::from_bounds_for_width(bits, signed);
+        let kb = KnownBits::TOP.truncate_for_scalar(bits, signed);
+        Self { bits: kb, smin, smax, umin, umax }.normalize()
+    }
+
+    /// Non-negative 64-bit signed length/count domain `[0, i64::MAX]`.
+    fn nonneg_i64() -> Self {
+        Self {
+            bits: KnownBits { zeros: 1u64 << 63, ones: 0 },
+            smin: 0,
+            smax: i64::MAX,
+            umin: 0,
+            umax: i64::MAX as u64,
+        }
+    }
+
+    fn normalize(mut self) -> Option<Self> {
+        let opts = SimplifyOptions::default();
+        let mut fresh = Fresh { local: 100, join: 0, projection: None, unit: None };
+        for _ in 0..2 {
+            if (self.bits.zeros & self.bits.ones) != 0
+                || self.smin > self.smax
+                || self.umin > self.umax
+            {
+                return None;
+            }
+            let sign = 1u64 << 63;
+            // Signed <-> Unsigned consistency.
+            if self.smin >= 0 {
+                self.umin = self.umin.max(self.smin as u64);
+                self.umax = self.umax.min(self.smax as u64);
+                self.bits.zeros |= sign;
+            } else if self.smax < 0 {
+                self.umin = self.umin.max(self.smin as u64);
+                self.umax = self.umax.min(self.smax as u64);
+                self.bits.ones |= sign;
+            }
+            if self.umax <= i64::MAX as u64 {
+                self.smin = self.smin.max(self.umin as i64);
+                self.smax = self.smax.min(self.umax as i64);
+            } else if self.umin >= i64::MIN as u64 {
+                self.smin = self.smin.max(self.umin as i64);
+                self.smax = self.smax.min(self.umax as i64);
+            }
+            if (self.bits.zeros & self.bits.ones) != 0
+                || self.smin > self.smax
+                || self.umin > self.umax
+            {
+                return None;
+            }
+            // KnownBits -> Bounds.
+            self.umin = self.umin.max(self.bits.ones);
+            self.umax = self.umax.min(!self.bits.zeros);
+            let s_low = (self.bits.ones | if (self.bits.zeros & sign) != 0 { 0 } else { sign }) as i64;
+            let s_high = (!self.bits.zeros & if (self.bits.ones & sign) != 0 { u64::MAX } else { !sign }) as i64;
+            self.smin = self.smin.max(s_low);
+            self.smax = self.smax.min(s_high);
+            if self.smin > self.smax || self.umin > self.umax {
+                return None;
+            }
+            // Bounds -> KnownBits (common high-bit prefix).
+            let udiff = self.umin ^ self.umax;
+            if udiff == 0 {
+                self.bits.ones |= self.umin;
+                self.bits.zeros |= !self.umin;
+            } else {
+                let lz = udiff.leading_zeros();
+                if lz > 0 {
+                    let top_mask = !0u64 << (64 - lz);
+                    self.bits.ones |= self.umin & top_mask;
+                    self.bits.zeros |= (!self.umin) & top_mask;
+                }
+            }
+            if (self.smin < 0) == (self.smax < 0) {
+                let su = self.smin as u64;
+                let sv = self.smax as u64;
+                let sdiff = su ^ sv;
+                if sdiff == 0 {
+                    self.bits.ones |= su;
+                    self.bits.zeros |= !su;
+                } else {
+                    let lz = sdiff.leading_zeros();
+                    if lz > 0 {
+                        let top_mask = !0u64 << (64 - lz);
+                        self.bits.ones |= su & top_mask;
+                        self.bits.zeros |= (!su) & top_mask;
+                    }
+                }
+            }
+        }
+        if (self.bits.zeros & self.bits.ones) != 0 || self.smin > self.smax || self.umin > self.umax
+        {
+            None
+        } else {
+            Some(self)
+        }
+    }
+
+    fn meet(self, other: Self) -> Option<Self> {
+        Self {
+            bits: KnownBits {
+                zeros: self.bits.zeros | other.bits.zeros,
+                ones: self.bits.ones | other.bits.ones,
+            },
+            smin: self.smin.max(other.smin),
+            smax: self.smax.min(other.smax),
+            umin: self.umin.max(other.umin),
+            umax: self.umax.min(other.umax),
+        }
+        .normalize()
+    }
+
+    fn join(self, other: Self) -> Self {
+        Self {
+            bits: KnownBits {
+                zeros: self.bits.zeros & other.bits.zeros,
+                ones: self.bits.ones & other.bits.ones,
+            },
+            smin: self.smin.min(other.smin),
+            smax: self.smax.max(other.smax),
+            umin: self.umin.min(other.umin),
+            umax: self.umax.max(other.umax),
+        }
+        .normalize()
+        .unwrap_or(Self::TOP)
+    }
+
+    fn for_scalar_clamp(self, s: Scalar) -> Self {
+        if let Some(bound) = Self::for_scalar(s) {
+            self.meet(bound).unwrap_or(bound)
+        } else {
+            self
+        }
+    }
+
+    fn is_const(self) -> Option<i64> {
+        if self.smin == self.smax {
+            Some(self.smin)
+        } else if self.umin == self.umax {
+            Some(self.umin as i64)
+        } else {
+            self.bits.is_const().map(|u| u as i64)
+        }
+    }
+
+    fn eval_cmp(self, other: Self, ty: Scalar, op: CmpOp) -> Option<bool> {
+        let (_, signed) = fixed_scalar_bits(ty)?;
+        let a = self.for_scalar_clamp(ty);
+        let b = other.for_scalar_clamp(ty);
+        if let (Some(va), Some(vb)) = (a.is_const(), b.is_const()) {
+            return Some(if signed {
+                match op {
+                    CmpOp::Eq => va == vb,
+                    CmpOp::Ne => va != vb,
+                    CmpOp::Lt => va < vb,
+                    CmpOp::Le => va <= vb,
+                    CmpOp::Gt => va > vb,
+                    CmpOp::Ge => va >= vb,
+                }
+            } else {
+                let (ua, ub) = (va as u64, vb as u64);
+                match op {
+                    CmpOp::Eq => ua == ub,
+                    CmpOp::Ne => ua != ub,
+                    CmpOp::Lt => ua < ub,
+                    CmpOp::Le => ua <= ub,
+                    CmpOp::Gt => ua > ub,
+                    CmpOp::Ge => ua >= ub,
+                }
+            });
+        }
+        if (a.bits.ones & b.bits.zeros) != 0 || (a.bits.zeros & b.bits.ones) != 0 {
+            if matches!(op, CmpOp::Eq) {
+                return Some(false);
+            }
+            if matches!(op, CmpOp::Ne) {
+                return Some(true);
+            }
+        }
+        if signed {
+            if a.smax < b.smin {
+                return Some(matches!(op, CmpOp::Lt | CmpOp::Le | CmpOp::Ne));
+            }
+            if a.smin > b.smax {
+                return Some(matches!(op, CmpOp::Gt | CmpOp::Ge | CmpOp::Ne));
+            }
+            if a.smax == b.smin {
+                match op {
+                    CmpOp::Le => return Some(true),
+                    CmpOp::Gt => return Some(false),
+                    _ => {}
+                }
+            }
+            if a.smin == b.smax {
+                match op {
+                    CmpOp::Ge => return Some(true),
+                    CmpOp::Lt => return Some(false),
+                    _ => {}
+                }
+            }
+        } else {
+            if a.umax < b.umin {
+                return Some(matches!(op, CmpOp::Lt | CmpOp::Le | CmpOp::Ne));
+            }
+            if a.umin > b.umax {
+                return Some(matches!(op, CmpOp::Gt | CmpOp::Ge | CmpOp::Ne));
+            }
+            if a.umax == b.umin {
+                match op {
+                    CmpOp::Le => return Some(true),
+                    CmpOp::Gt => return Some(false),
+                    _ => {}
+                }
+            }
+            if a.umin == b.umax {
+                match op {
+                    CmpOp::Ge => return Some(true),
+                    CmpOp::Lt => return Some(false),
+                    _ => {}
+                }
+            }
+        }
+        None
+    }
+
+    fn refine_cmp(self, op: CmpOp, rhs: Self, ty: Scalar) -> Option<Self> {
+        let (_, signed) = fixed_scalar_bits(ty)?;
+        let mut d = self.for_scalar_clamp(ty);
+        let r = rhs.for_scalar_clamp(ty);
+        match op {
+            CmpOp::Eq => return d.meet(r),
+            CmpOp::Ne => {
+                if let Some(c) = r.is_const() {
+                    if signed {
+                        if d.smin == c && c < i64::MAX {
+                            d.smin = c + 1;
+                        }
+                        if d.smax == c && c > i64::MIN {
+                            d.smax = c - 1;
+                        }
+                    } else {
+                        let uc = c as u64;
+                        if d.umin == uc && uc < u64::MAX {
+                            d.umin = uc + 1;
+                        }
+                        if d.umax == uc && uc > 0 {
+                            d.umax = uc - 1;
+                        }
+                    }
+                }
+            }
+            CmpOp::Lt => {
+                if signed {
+                    if r.smax == i64::MIN {
+                        return None;
+                    }
+                    d.smax = d.smax.min(r.smax - 1);
+                } else {
+                    if r.umax == 0 {
+                        return None;
+                    }
+                    d.umax = d.umax.min(r.umax - 1);
+                }
+            }
+            CmpOp::Le => {
+                if signed {
+                    d.smax = d.smax.min(r.smax);
+                } else {
+                    d.umax = d.umax.min(r.umax);
+                }
+            }
+            CmpOp::Gt => {
+                if signed {
+                    if r.smin == i64::MAX {
+                        return None;
+                    }
+                    d.smin = d.smin.max(r.smin + 1);
+                } else {
+                    if r.umin == u64::MAX {
+                        return None;
+                    }
+                    d.umin = d.umin.max(r.umin + 1);
+                }
+            }
+            CmpOp::Ge => {
+                if signed {
+                    d.smin = d.smin.max(r.smin);
+                } else {
+                    d.umin = d.umin.max(r.umin);
+                }
+            }
+        }
+        d.normalize()
+    }
+
+    fn refine_bitmask_eq(mut self, mask: u64, expected: u64, equal: bool) -> Option<Self> {
+        if equal {
+            if (expected & !mask) != 0 {
+                return None;
+            }
+            self.bits.ones |= expected & mask;
+            self.bits.zeros |= (!expected) & mask;
+            self.normalize()
+        } else {
+            if expected == 0 && mask.is_power_of_two() {
+                self.bits.ones |= mask;
+            }
+            self.normalize()
+        }
+    }
+}
+
+fn eval_domain(e: &Core, scope: &Scope, tables: &Tables) -> Option<IntDomain> {
+    eval_domain_depth(e, scope, tables, 12)
+}
+
+fn eval_domain_depth(e: &Core, scope: &Scope, tables: &Tables, depth: u8) -> Option<IntDomain> {
+    if depth == 0 {
+        return None;
+    }
+    match e {
+        Core::Int(n) => Some(IntDomain::from_const(*n)),
+        Core::Var(l) => {
+            if let Some(Core::Int(n)) = scope.const_of(*l) {
+                Some(IntDomain::from_const(*n))
+            } else {
+                scope.domain_of(*l)
+            }
+        }
+        Core::If(_, then_b, else_b) => {
+            let td = eval_domain_depth(&then_b.body, scope, tables, depth - 1)?;
+            let ed = eval_domain_depth(&else_b.body, scope, tables, depth - 1)?;
+            Some(td.join(ed))
+        }
+        Core::App(head, args) => {
+            if let Some(op) = resolve_prim_op(head, tables) {
+                return eval_prim_domain(op, args, scope, tables, depth - 1);
+            }
+            if let Core::Global(id, _) = &**head {
+                match id.0.as_str() {
+                    "cinch.runtime.bytesLenI64"
+                    | "cinch.runtime.arrayLenI64"
+                    | "cinch.runtime.natToI64"
+                    | "Data.Bytes.bytes-len-i64"
+                    | "Data.Nat.nat-to-i64" => return Some(IntDomain::nonneg_i64()),
+                    "Data.Bytes.bytes-get-u8" | "Data.Bytes.bytes-get-u8-at" => {
+                        return IntDomain::for_scalar(Scalar::U8);
+                    }
+                    _ => {}
+                }
+            }
+            None
+        }
+        _ => None,
+    }
+}
+
+fn eval_prim_domain(
+    op: PrimOp,
+    args: &[Core],
+    scope: &Scope,
+    tables: &Tables,
+    depth: u8,
+) -> Option<IntDomain> {
+    match op {
+        PrimOp::Bytes(BytesOp::LenI64)
+        | PrimOp::Nat(NatOp::ToI64) => Some(IntDomain::nonneg_i64()),
+        PrimOp::Bytes(BytesOp::GetU8 | BytesOp::GetU8At) => IntDomain::for_scalar(Scalar::U8),
+        PrimOp::CharToU32 => IntDomain::for_scalar(Scalar::Char),
+        PrimOp::Bound { ty, max } => {
+            let (bits, signed) = fixed_scalar_bits(ty)?;
+            let (smin, smax, umin, umax) = IntDomain::from_bounds_for_width(bits, signed);
+            let val = if max {
+                if signed { smax } else { umax as i64 }
+            } else if signed {
+                smin
+            } else {
+                umin as i64
+            };
+            Some(IntDomain::from_const(val))
+        }
+        PrimOp::Bit { ty, op: bop } if args.len() == 2 => {
+            let (bits, signed) = fixed_scalar_bits(ty)?;
+            let fallback = IntDomain::for_scalar(ty)?;
+            let a = eval_domain_depth(&args[0], scope, tables, depth)
+                .unwrap_or(fallback)
+                .for_scalar_clamp(ty);
+            let b = eval_domain_depth(&args[1], scope, tables, depth)
+                .unwrap_or(fallback)
+                .for_scalar_clamp(ty);
+            let kb = match bop {
+                BitOp::And => a.bits.bit_and(b.bits),
+                BitOp::Or => a.bits.bit_or(b.bits),
+                BitOp::Xor => a.bits.bit_xor(b.bits),
+            }
+            .truncate_for_scalar(bits, signed);
+            let (mut umin, mut umax) = (0u64, u64::MAX);
+            match bop {
+                BitOp::And => {
+                    umax = a.umax.min(b.umax);
+                }
+                BitOp::Or => {
+                    umin = a.umin.max(b.umin);
+                }
+                BitOp::Xor => {}
+            }
+            IntDomain {
+                bits: kb,
+                smin: fallback.smin,
+                smax: fallback.smax,
+                umin: fallback.umin.max(umin),
+                umax: fallback.umax.min(umax),
+            }
+            .normalize()
+        }
+        PrimOp::BitNot { ty } if args.len() == 1 => {
+            let (bits, signed) = fixed_scalar_bits(ty)?;
+            let fallback = IntDomain::for_scalar(ty)?;
+            let a = eval_domain_depth(&args[0], scope, tables, depth)
+                .unwrap_or(fallback)
+                .for_scalar_clamp(ty);
+            let kb = a.bits.bit_not(bits, signed);
+            IntDomain {
+                bits: kb,
+                smin: (!a.smax).max(fallback.smin),
+                smax: (!a.smin).min(fallback.smax),
+                umin: (!a.umax).max(fallback.umin),
+                umax: (!a.umin).min(fallback.umax),
+            }
+            .normalize()
+        }
+        PrimOp::Shift { ty, op: sop, checked: false } if args.len() == 2 => {
+            let (bits, signed) = fixed_scalar_bits(ty)?;
+            let fallback = IntDomain::for_scalar(ty)?;
+            let a = eval_domain_depth(&args[0], scope, tables, depth)
+                .unwrap_or(fallback)
+                .for_scalar_clamp(ty);
+            let b = eval_domain_depth(&args[1], scope, tables, depth)?;
+            let sh = b.is_const()?;
+            let s = ((sh as u64) % (bits as u64)) as u32;
+            let kb = match sop {
+                ShiftOp::Shl => a.bits.shl_const(s, bits, signed),
+                ShiftOp::Shr => a.bits.shr_const(s, bits, signed),
+            };
+            let mut out = IntDomain {
+                bits: kb,
+                smin: fallback.smin,
+                smax: fallback.smax,
+                umin: fallback.umin,
+                umax: fallback.umax,
+            };
+            match sop {
+                ShiftOp::Shl => {
+                    let smin_shifted = (a.smin as i128).checked_shl(s);
+                    let smax_shifted = (a.smax as i128).checked_shl(s);
+                    if let (Some(lo), Some(hi)) = (smin_shifted, smax_shifted) {
+                        if lo >= fallback.smin as i128 && hi <= fallback.smax as i128 {
+                            out.smin = lo as i64;
+                            out.smax = hi as i64;
+                        }
+                    }
+                    let umax_shifted = (a.umax as u128).checked_shl(s);
+                    if let Some(uhi) = umax_shifted {
+                        if uhi <= fallback.umax as u128 {
+                            out.umin = a.umin << s;
+                            out.umax = uhi as u64;
+                        }
+                    }
+                }
+                ShiftOp::Shr => {
+                    if signed {
+                        out.smin = a.smin >> s;
+                        out.smax = a.smax >> s;
+                    } else {
+                        out.umin = a.umin >> s;
+                        out.umax = a.umax >> s;
+                    }
+                }
+            }
+            out.normalize()
+        }
+        PrimOp::Arith { ty, op: aop, mode: ArithMode::Wrapping } if args.len() == 2 => {
+            let (bits, signed) = fixed_scalar_bits(ty)?;
+            let fallback = IntDomain::for_scalar(ty)?;
+            let a = eval_domain_depth(&args[0], scope, tables, depth)
+                .unwrap_or(fallback)
+                .for_scalar_clamp(ty);
+            let b = eval_domain_depth(&args[1], scope, tables, depth)
+                .unwrap_or(fallback)
+                .for_scalar_clamp(ty);
+            let mut out = fallback;
+            match aop {
+                ArithOp::Add => {
+                    out.bits = a.bits.add(b.bits, bits, signed);
+                    let slo = a.smin as i128 + b.smin as i128;
+                    let shi = a.smax as i128 + b.smax as i128;
+                    if slo >= fallback.smin as i128 && shi <= fallback.smax as i128 {
+                        out.smin = slo as i64;
+                        out.smax = shi as i64;
+                    }
+                    let ulo = a.umin as u128 + b.umin as u128;
+                    let uhi = a.umax as u128 + b.umax as u128;
+                    if uhi <= fallback.umax as u128 {
+                        out.umin = ulo as u64;
+                        out.umax = uhi as u64;
+                    }
+                }
+                ArithOp::Sub => {
+                    out.bits = a.bits.sub(b.bits, bits, signed);
+                    let slo = a.smin as i128 - b.smax as i128;
+                    let shi = a.smax as i128 - b.smin as i128;
+                    if slo >= fallback.smin as i128 && shi <= fallback.smax as i128 {
+                        out.smin = slo as i64;
+                        out.smax = shi as i64;
+                    }
+                    if a.umin >= b.umax {
+                        out.umin = a.umin - b.umax;
+                        out.umax = a.umax - b.umin;
+                    }
+                }
+                ArithOp::Mul => {
+                    let tz = (a.bits.zeros.trailing_ones() + b.bits.zeros.trailing_ones()).min(64);
+                    if tz > 0 {
+                        let mask = if tz >= 64 { u64::MAX } else { (1u64 << tz) - 1 };
+                        out.bits = KnownBits { zeros: mask, ones: 0 }.truncate_for_scalar(bits, signed);
+                    }
+                    let corners = [
+                        (a.smin as i128) * (b.smin as i128),
+                        (a.smin as i128) * (b.smax as i128),
+                        (a.smax as i128) * (b.smin as i128),
+                        (a.smax as i128) * (b.smax as i128),
+                    ];
+                    let slo = *corners.iter().min().unwrap();
+                    let shi = *corners.iter().max().unwrap();
+                    if slo >= fallback.smin as i128 && shi <= fallback.smax as i128 {
+                        out.smin = slo as i64;
+                        out.smax = shi as i64;
+                    }
+                    let uhi = (a.umax as u128) * (b.umax as u128);
+                    if uhi <= fallback.umax as u128 {
+                        out.umin = a.umin * b.umin;
+                        out.umax = uhi as u64;
+                    }
+                }
+            }
+            out.normalize()
+        }
+        PrimOp::Neg { ty, mode: ArithMode::Wrapping } if args.len() == 1 => {
+            let (bits, signed) = fixed_scalar_bits(ty)?;
+            let fallback = IntDomain::for_scalar(ty)?;
+            let a = eval_domain_depth(&args[0], scope, tables, depth)
+                .unwrap_or(fallback)
+                .for_scalar_clamp(ty);
+            let kb = KnownBits::from_const(0).sub(a.bits, bits, signed);
+            let mut out = fallback;
+            out.bits = kb;
+            let slo = -(a.smax as i128);
+            let shi = -(a.smin as i128);
+            if slo >= fallback.smin as i128 && shi <= fallback.smax as i128 {
+                out.smin = slo as i64;
+                out.smax = shi as i64;
+            }
+            out.normalize()
+        }
+        PrimOp::BitScan { ty, op: bop } if args.len() == 1 => {
+            let (bits, signed) = fixed_scalar_bits(ty)?;
+            let a = eval_domain_depth(&args[0], scope, tables, depth)
+                .unwrap_or(IntDomain::TOP)
+                .for_scalar_clamp(ty);
+            let wmask = if bits >= 64 { u64::MAX } else { (1u64 << bits) - 1 };
+            let (lo, hi) = match bop {
+                BitScanOp::CountOnes => (
+                    (a.bits.ones & wmask).count_ones() as u64,
+                    (bits - (a.bits.zeros & wmask).count_ones()) as u64,
+                ),
+                BitScanOp::LeadingZeros => {
+                    let lo = ((!a.bits.zeros) & wmask).leading_zeros().saturating_sub(64 - bits) as u64;
+                    let hi = (a.bits.ones & wmask).leading_zeros().saturating_sub(64 - bits) as u64;
+                    (lo, hi.min(bits as u64))
+                }
+                BitScanOp::TrailingZeros => {
+                    let lo = (a.bits.zeros & wmask).trailing_ones().min(bits) as u64;
+                    let hi = if (a.bits.ones & wmask) != 0 {
+                        (a.bits.ones & wmask).trailing_zeros().min(bits) as u64
+                    } else {
+                        bits as u64
+                    };
+                    (lo, hi)
+                }
+                BitScanOp::ReverseBits | BitScanOp::SwapBytes => return IntDomain::for_scalar(ty),
+            };
+            IntDomain {
+                bits: KnownBits::TOP.truncate_for_scalar(bits, signed),
+                smin: lo as i64,
+                smax: hi as i64,
+                umin: lo,
+                umax: hi,
+            }
+            .normalize()
+        }
+        PrimOp::Conv { from, to, mode: ConvMode::Total | ConvMode::Wrapping } if args.len() == 1 => {
+            let (fbits, fsigned) = fixed_scalar_bits(from)?;
+            let (tbits, tsigned) = fixed_scalar_bits(to)?;
+            let fallback_to = IntDomain::for_scalar(to)?;
+            let src = eval_domain_depth(&args[0], scope, tables, depth)
+                .unwrap_or_else(|| IntDomain::for_scalar(from).unwrap_or(IntDomain::TOP))
+                .for_scalar_clamp(from);
+            if tbits >= fbits && !fsigned && !tsigned {
+                return src.normalize();
+            }
+            if tbits >= fbits && fsigned && tsigned {
+                return src.normalize();
+            }
+            if tbits > fbits && !fsigned && tsigned {
+                // Unsigned widening into larger signed type: exact value preserved!
+                return src.normalize();
+            }
+            let kb = src.bits.truncate_for_scalar(tbits, tsigned);
+            let mut out = fallback_to;
+            out.bits = kb;
+            if tsigned {
+                if src.smin >= fallback_to.smin && src.smax <= fallback_to.smax && (fsigned || src.umax <= fallback_to.smax as u64) {
+                    out.smin = src.smin;
+                    out.smax = src.smax;
+                }
+            } else if (!fsigned && src.umax <= fallback_to.umax)
+                || (fsigned && src.smin >= 0 && (src.smax as u64) <= fallback_to.umax)
+            {
+                let (lo, hi) = if fsigned {
+                    (src.smin as u64, src.smax as u64)
+                } else {
+                    (src.umin, src.umax)
+                };
+                out.umin = lo;
+                out.umax = hi;
+            }
+            out.normalize()
+        }
+        _ => IntDomain::for_scalar(match op {
+            PrimOp::Arith { ty, .. }
+            | PrimOp::Neg { ty, .. }
+            | PrimOp::Bit { ty, .. }
+            | PrimOp::BitNot { ty }
+            | PrimOp::Shift { ty, .. }
+            | PrimOp::Rotate { ty, .. }
+            | PrimOp::BitScan { ty, .. }
+            | PrimOp::Div { ty }
+            | PrimOp::Rem { ty }
+            | PrimOp::Conv { to: ty, .. } => ty,
+            _ => return None,
+        }),
+    }
+}
+
+fn extract_single_branch_domains(
+    cond: &Core,
+    scope: &Scope,
+    tables: &Tables,
+    classes: &HashMap<LocalId, Class>,
+    then_doms: &mut Vec<(LocalId, IntDomain)>,
+    else_doms: &mut Vec<(LocalId, IntDomain)>,
+) {
+    let is_raw = |root: LocalId| classes.get(&root).is_none_or(|c| matches!(c, Class::Raw));
+    let Core::App(head, args) = cond else { return };
+    let Some(PrimOp::Cmp { ty, op }) = resolve_prim_op(head, tables) else { return };
+    if fixed_scalar_bits(ty).is_none() || args.len() != 2 {
+        return;
+    }
+    let da = eval_domain(&args[0], scope, tables).unwrap_or(IntDomain::TOP);
+    let db = eval_domain(&args[1], scope, tables).unwrap_or(IntDomain::TOP);
+
+    if let Core::Var(v) = &args[0] {
+        let root = scope.root_of(*v);
+        if is_raw(root) {
+            if let Some(d) = da.refine_cmp(op, db, ty) {
+                then_doms.push((root, d));
+            }
+            if let Some(d) = da.refine_cmp(invert_cmp(op), db, ty) {
+                else_doms.push((root, d));
+            }
+        }
+    }
+    if let Core::Var(v) = &args[1] {
+        let root = scope.root_of(*v);
+        if is_raw(root) {
+            let sw = swap_cmp(op);
+            if let Some(d) = db.refine_cmp(sw, da, ty) {
+                then_doms.push((root, d));
+            }
+            if let Some(d) = db.refine_cmp(invert_cmp(sw), da, ty) {
+                else_doms.push((root, d));
+            }
+        }
+    }
+    // Bitmask branch refinement: `(v & mask) == expected` / `(v & mask) != expected`.
+    if matches!(op, CmpOp::Eq | CmpOp::Ne) {
+        let (bit_expr, expected_val) = match (&args[0], &args[1]) {
+            (e, Core::Int(c)) | (Core::Int(c), e) => (e, *c as u64),
+            _ => return,
+        };
+        if let Some((Core::Var(v), mask_i64)) = split_bit_const(bit_expr, tables, ty, BitOp::And) {
+            let root = scope.root_of(*v);
+            if is_raw(root) {
+                let (bits, _) = fixed_scalar_bits(ty).unwrap();
+                let wmask = if bits >= 64 { u64::MAX } else { (1u64 << bits) - 1 };
+                let mask = (mask_i64 as u64) & wmask;
+                let exp = expected_val & wmask;
+                let base = eval_domain(&Core::Var(root), scope, tables)
+                    .unwrap_or(IntDomain::TOP)
+                    .for_scalar_clamp(ty);
+                let is_eq = matches!(op, CmpOp::Eq);
+                if let Some(d) = base.refine_bitmask_eq(mask, exp, is_eq) {
+                    then_doms.push((root, d));
+                }
+                if let Some(d) = base.refine_bitmask_eq(mask, exp, !is_eq) {
+                    else_doms.push((root, d));
+                }
+            }
+        }
+    }
+}
+
+fn extract_branch_domains(
+    cond: &Core,
+    scope: &Scope,
+    tables: &Tables,
+    classes: &HashMap<LocalId, Class>,
+) -> (Vec<(LocalId, IntDomain)>, Vec<(LocalId, IntDomain)>) {
+    let mut then_doms = Vec::new();
+    let mut else_doms = Vec::new();
+    let mut conjs = Vec::new();
+    collect_conjuncts(cond, tables, &mut conjs, 8);
+    if conjs.len() > 1 {
+        let mut dummy = Vec::new();
+        for c in conjs {
+            extract_single_branch_domains(c, scope, tables, classes, &mut then_doms, &mut dummy);
+        }
+        return (then_doms, else_doms);
+    }
+    let mut disjs = Vec::new();
+    collect_disjuncts(cond, tables, &mut disjs, 8);
+    if disjs.len() > 1 {
+        let mut dummy = Vec::new();
+        for d in disjs {
+            extract_single_branch_domains(d, scope, tables, classes, &mut dummy, &mut else_doms);
+        }
+        return (then_doms, else_doms);
+    }
+    extract_single_branch_domains(cond, scope, tables, classes, &mut then_doms, &mut else_doms);
+    (then_doms, else_doms)
+}
+
+fn simplify_domain(e: &mut Core, scope: &Scope, tables: &Tables) -> bool {
+    let Core::App(head, args) = &*e else { return false };
+    let Some(op) = resolve_prim_op(head, tables) else { return false };
+
+    match op {
+        PrimOp::Cmp { ty, op: cop } if fixed_scalar_bits(ty).is_some() && args.len() == 2 => {
+            if droppable(&args[0], tables) && droppable(&args[1], tables) {
+                let da = eval_domain(&args[0], scope, tables).unwrap_or(IntDomain::TOP);
+                let db = eval_domain(&args[1], scope, tables).unwrap_or(IntDomain::TOP);
+                if let Some(res) = da.eval_cmp(db, ty, cop) {
+                    *e = Core::Bool(res);
+                    return true;
+                }
+            }
+            false
+        }
+        PrimOp::Bit { ty, op: BitOp::And } if fixed_scalar_bits(ty).is_some() && args.len() == 2 => {
+            let (bits, signed) = fixed_scalar_bits(ty).unwrap();
+            let wmask = if bits >= 64 { u64::MAX } else { (1u64 << bits) - 1 };
+            let (x, mask_i64) = match (&args[0], &args[1]) {
+                (x, Core::Int(m)) | (Core::Int(m), x) => (x, *m),
+                _ => return false,
+            };
+            let Some(dx) = eval_domain(x, scope, tables) else { return false };
+            let dx = dx.for_scalar_clamp(ty);
+            let m_bits = (mask_i64 as u64) & wmask;
+            // All masked-off bits are already known 0 in `x` -> `x`.
+            if (dx.bits.zeros & wmask & !m_bits) == (wmask & !m_bits) {
+                *e = x.clone();
+                return true;
+            }
+            // All kept bits are already known constants -> constant.
+            if ((dx.bits.zeros | dx.bits.ones) & m_bits) == m_bits && droppable(x, tables) {
+                let res = trunc_fixed((dx.bits.ones & m_bits) as i128, bits, signed);
+                *e = Core::Int(res);
+                return true;
+            }
+            false
+        }
+        PrimOp::Bit { ty, op: BitOp::Or } if fixed_scalar_bits(ty).is_some() && args.len() == 2 => {
+            let (bits, _) = fixed_scalar_bits(ty).unwrap();
+            let wmask = if bits >= 64 { u64::MAX } else { (1u64 << bits) - 1 };
+            let (x, mask_i64) = match (&args[0], &args[1]) {
+                (x, Core::Int(m)) | (Core::Int(m), x) => (x, *m),
+                _ => return false,
+            };
+            let Some(dx) = eval_domain(x, scope, tables) else { return false };
+            let dx = dx.for_scalar_clamp(ty);
+            let m_bits = (mask_i64 as u64) & wmask;
+            if (dx.bits.ones & m_bits) == m_bits {
+                *e = x.clone();
+                return true;
+            }
+            false
+        }
+        PrimOp::Arith { ty, mode: ArithMode::Wrapping, .. }
+        | PrimOp::Neg { ty, mode: ArithMode::Wrapping }
+        | PrimOp::Bit { ty, .. }
+        | PrimOp::BitNot { ty }
+        | PrimOp::Shift { ty, checked: false, .. }
+        | PrimOp::BitScan { ty, .. }
+        | PrimOp::Conv { to: ty, mode: ConvMode::Total | ConvMode::Wrapping, .. }
+            if fixed_scalar_bits(ty).is_some() && args.iter().all(|a| droppable(a, tables)) =>
+        {
+            let (bits, signed) = fixed_scalar_bits(ty).unwrap();
+            if let Some(dom) = eval_domain(e, scope, tables) {
+                if let Some(c) = dom.for_scalar_clamp(ty).is_const() {
+                    *e = Core::Int(trunc_fixed(c as i128, bits, signed));
+                    return true;
+                }
+            }
+            false
+        }
+        _ => false,
+    }
 }
 
 fn is_pure_total_gvn_prim(op: PrimOp) -> bool {
@@ -538,7 +1544,11 @@ fn is_pure_total_gvn_prim(op: PrimOp) -> bool {
         | PrimOp::BitScan { ty, .. }
         | PrimOp::Rotate { ty, .. }
         | PrimOp::Shift { ty, checked: false, .. }
-        | PrimOp::Cmp { ty, .. } => is_word_int_scalar(ty),
+        | PrimOp::Cmp { ty, .. } => is_word_int_scalar(ty) || ty == Scalar::Char,
+        PrimOp::Conv { from, to, mode: ConvMode::Total | ConvMode::Wrapping } => {
+            fixed_scalar_bits(from).is_some() && fixed_scalar_bits(to).is_some()
+        }
+        PrimOp::CharToU32 => true,
         PrimOp::Nat(NatOp::Add | NatOp::Mul | NatOp::Cmp) => true,
         PrimOp::Int(IntOp::Add | IntOp::Sub | IntOp::Mul | IntOp::Neg | IntOp::Cmp | IntOp::FromI64 | IntOp::FromNat) => true,
         // Bytes length is fixed at allocation and immutable across writes (`bytes.rs`).
@@ -1370,7 +2380,12 @@ fn is_droppable_scalar_prim(op: PrimOp) -> bool {
         | PrimOp::BitScan { ty, .. }
         | PrimOp::Rotate { ty, .. }
         | PrimOp::Shift { ty, checked: false, .. }
-        | PrimOp::Cmp { ty, .. } => is_word_int_scalar(ty),
+        | PrimOp::Cmp { ty, .. }
+        | PrimOp::Bound { ty, .. } => is_word_int_scalar(ty) || ty == Scalar::Char,
+        PrimOp::Conv { from, to, mode: ConvMode::Total | ConvMode::Wrapping } => {
+            fixed_scalar_bits(from).is_some() && fixed_scalar_bits(to).is_some()
+        }
+        PrimOp::CharToU32 => true,
         _ => false,
     }
 }
@@ -1535,6 +2550,11 @@ fn pass(
                 t.fire(Rule::PrimFold);
                 return;
             }
+            if let Some(c) = scope.domain_of(*l).and_then(|d| d.is_const()) {
+                *e = Core::Int(c);
+                t.fire(Rule::PrimFold);
+                return;
+            }
         }
         Core::Let(l, l_class, value, body) => {
             pass(value, scope, tables, classes, occ, opts, fresh, t);
@@ -1609,7 +2629,23 @@ fn pass(
             let prev_gvn = gvn_entry
                 .as_ref()
                 .map(|(k, v)| (k.clone(), scope.gvn.insert(k.clone(), v.clone())));
+            let dom = if !is_const && matches!(let_class, Class::Raw) {
+                eval_domain(value, scope, tables).filter(|d| *d != IntDomain::TOP)
+            } else {
+                None
+            };
+            let prev_dom = dom.map(|d| scope.domains.insert(*l, d));
             pass(body, scope, tables, classes, occ, opts, fresh, t);
+            if let Some(old) = prev_dom {
+                match old {
+                    Some(v) => {
+                        scope.domains.insert(*l, v);
+                    }
+                    None => {
+                        scope.domains.remove(&*l);
+                    }
+                }
+            }
             if let Some((k, old)) = prev_gvn {
                 match old {
                     Some(v) => {
@@ -1641,6 +2677,7 @@ fn pass(
             let (then_gvn, else_gvn) = extract_branch_gvn_facts(cond, scope, tables);
             let (then_consts, else_consts) = extract_branch_consts(cond, scope, tables, classes);
             let (then_aliases, else_aliases) = extract_branch_aliases(cond, scope, tables, classes);
+            let (then_doms, else_doms) = extract_branch_domains(cond, scope, tables, classes);
             // Visit then-branch with dominating condition facts (`cond = true`).
             let saved_then_aliases: Vec<(LocalId, Option<LocalId>)> = then_aliases
                 .into_iter()
@@ -1649,6 +2686,10 @@ fn pass(
             let saved_then_consts: Vec<(LocalId, Option<Core>)> = then_consts
                 .into_iter()
                 .map(|(id, val)| (id, scope.consts.insert(id, val)))
+                .collect();
+            let saved_then_doms: Vec<(LocalId, Option<IntDomain>)> = then_doms
+                .into_iter()
+                .map(|(id, dom)| (id, scope.domains.insert(id, dom)))
                 .collect();
             let saved_then_gvn: Vec<(GvnKey, Option<Core>)> = then_gvn
                 .into_iter()
@@ -1662,6 +2703,16 @@ fn pass(
                     }
                     None => {
                         scope.gvn.remove(&k);
+                    }
+                }
+            }
+            for (id, old) in saved_then_doms.into_iter().rev() {
+                match old {
+                    Some(v) => {
+                        scope.domains.insert(id, v);
+                    }
+                    None => {
+                        scope.domains.remove(&id);
                     }
                 }
             }
@@ -1694,6 +2745,10 @@ fn pass(
                 .into_iter()
                 .map(|(id, val)| (id, scope.consts.insert(id, val)))
                 .collect();
+            let saved_else_doms: Vec<(LocalId, Option<IntDomain>)> = else_doms
+                .into_iter()
+                .map(|(id, dom)| (id, scope.domains.insert(id, dom)))
+                .collect();
             let saved_else_gvn: Vec<(GvnKey, Option<Core>)> = else_gvn
                 .into_iter()
                 .map(|(k, v)| (k.clone(), scope.gvn.insert(k, v)))
@@ -1706,6 +2761,16 @@ fn pass(
                     }
                     None => {
                         scope.gvn.remove(&k);
+                    }
+                }
+            }
+            for (id, old) in saved_else_doms.into_iter().rev() {
+                match old {
+                    Some(v) => {
+                        scope.domains.insert(id, v);
+                    }
+                    None => {
+                        scope.domains.remove(&id);
                     }
                 }
             }
@@ -1791,6 +2856,8 @@ fn pass(
         } else if opts.saturate_partial && saturate_partial(e, occ, tables, fresh) {
             Some(Rule::SaturatePartial)
         } else if simplify_prim(e, tables) {
+            Some(Rule::PrimFold)
+        } else if simplify_domain(e, scope, tables) {
             Some(Rule::PrimFold)
         } else if let Some(repl) = gvn_key_with(e, scope, tables, false).and_then(|key| {
             if let Some(folded) = gvn_self_fold(&key) {
@@ -1925,23 +2992,39 @@ fn fixed_val(word: i64, bits: u32, signed: bool) -> i128 {
     }
 }
 
+fn parse_fixed_scalar_token(s: &str) -> Option<Scalar> {
+    match s {
+        "i8" => Some(Scalar::I8),
+        "i16" => Some(Scalar::I16),
+        "i32" => Some(Scalar::I32),
+        "i64" => Some(Scalar::I64),
+        "u8" => Some(Scalar::U8),
+        "u16" => Some(Scalar::U16),
+        "u32" => Some(Scalar::U32),
+        "u64" => Some(Scalar::U64),
+        _ => None,
+    }
+}
+
 /// Map canonical pure total `Prim.Machine.<op>-<scalar>` globals to their
 /// equivalent `PrimOp`. Trapping (`raw-sdiv`, `raw-srem`, `raw-udiv`,
 /// `raw-urem`) and overflow-flag (`ov-*`) operations are deliberately excluded.
 fn prim_machine_global_op(name: &str) -> Option<PrimOp> {
     let rest = name.strip_prefix("Prim.Machine.")?;
+    if let Some((from_s, to_s)) = rest.split_once("-to-") {
+        let (mode, clean_from) = if let Some(f) = from_s.strip_prefix("wrapping-") {
+            (ConvMode::Wrapping, f)
+        } else {
+            (ConvMode::Total, from_s)
+        };
+        if let (Some(from), Some(to)) = (parse_fixed_scalar_token(clean_from), parse_fixed_scalar_token(to_s)) {
+            if matches!(mode, ConvMode::Wrapping) || !from_s.contains('-') {
+                return Some(PrimOp::Conv { from, to, mode });
+            }
+        }
+    }
     let (op_name, ty_name) = rest.rsplit_once('-')?;
-    let ty = match ty_name {
-        "i8" => Scalar::I8,
-        "i16" => Scalar::I16,
-        "i32" => Scalar::I32,
-        "i64" => Scalar::I64,
-        "u8" => Scalar::U8,
-        "u16" => Scalar::U16,
-        "u32" => Scalar::U32,
-        "u64" => Scalar::U64,
-        _ => return None,
-    };
+    let ty = parse_fixed_scalar_token(ty_name)?;
     match op_name {
         "wrapping-add" => Some(PrimOp::Arith { ty, op: ArithOp::Add, mode: ArithMode::Wrapping }),
         "wrapping-sub" => Some(PrimOp::Arith { ty, op: ArithOp::Sub, mode: ArithMode::Wrapping }),
@@ -1953,6 +3036,9 @@ fn prim_machine_global_op(name: &str) -> Option<PrimOp> {
         "bit-not" => Some(PrimOp::BitNot { ty }),
         "wrapping-shl" => Some(PrimOp::Shift { ty, op: ShiftOp::Shl, checked: false }),
         "wrapping-shr" => Some(PrimOp::Shift { ty, op: ShiftOp::Shr, checked: false }),
+        "count-ones" => Some(PrimOp::BitScan { ty, op: BitScanOp::CountOnes }),
+        "leading-zeros" => Some(PrimOp::BitScan { ty, op: BitScanOp::LeadingZeros }),
+        "trailing-zeros" => Some(PrimOp::BitScan { ty, op: BitScanOp::TrailingZeros }),
         "eq" => Some(PrimOp::Cmp { ty, op: CmpOp::Eq }),
         "ne" => Some(PrimOp::Cmp { ty, op: CmpOp::Ne }),
         "lt" => Some(PrimOp::Cmp { ty, op: CmpOp::Lt }),
@@ -2634,6 +3720,16 @@ fn simplify_prim(e: &mut Core, tables: &Tables) -> bool {
         (PrimOp::Nat(NatOp::ToI64), [Core::ConstBig { nat: true, digits }]) => {
             digits.parse::<i64>().ok().filter(|n| *n >= 0).map(Core::Int)
         }
+        // --- Pure scalar conversions (total widening & wrapping truncation) ---
+        (PrimOp::Conv { from, to, mode: ConvMode::Total | ConvMode::Wrapping }, [Core::Int(a)])
+            if fixed_scalar_bits(from).is_some() && fixed_scalar_bits(to).is_some() =>
+        {
+            let (fbits, fsigned) = fixed_scalar_bits(from).unwrap();
+            let (tbits, tsigned) = fixed_scalar_bits(to).unwrap();
+            let v = fixed_val(*a, fbits, fsigned);
+            Some(Core::Int(trunc_fixed(v, tbits, tsigned)))
+        }
+
         // --- Pure Bytes comparison constant folding & reflexivity ---
         (PrimOp::Bytes(BytesOp::Compare), [Core::ConstBytes(a), Core::ConstBytes(b)]) => {
             Some(Core::Int(match a.cmp(b) {
@@ -2661,12 +3757,30 @@ fn simplify_prim(e: &mut Core, tables: &Tables) -> bool {
 /// local id must exceed every local the unit mentions, and the counter is
 /// program wide so a copy made in one unit can never collide with another
 /// unit's binder either.
-struct Fresh {
+struct Fresh<'a> {
     local: usize,
     join: usize,
+    projection: Option<&'a mut crate::production_provenance::ProductionSourceProjection>,
+    unit: Option<GlobalId>,
 }
 
-impl Fresh {
+impl Fresh<'_> {
+    fn copied(&mut self, source: &GlobalId, renames: &HashMap<LocalId, LocalId>) {
+        if let (Some(projection), Some(target)) = (self.projection.as_deref_mut(), self.unit.as_ref()) {
+            projection.copy_locals(source, target, renames);
+        }
+    }
+
+    fn copied_local(&mut self, source: &GlobalId, old: LocalId, new: LocalId) {
+        if let (Some(projection), Some(target)) = (self.projection.as_deref_mut(), self.unit.as_ref()) {
+            projection.copy_local(source, old, target, new);
+        }
+    }
+
+    fn copied_here(&mut self, renames: &HashMap<LocalId, LocalId>) {
+        if let Some(unit) = self.unit.clone() { self.copied(&unit, renames); }
+    }
+
     fn local(&mut self) -> LocalId {
         let id = LocalId(self.local);
         self.local += 1;
@@ -3094,6 +4208,7 @@ fn case_of_case(
                     let mut pat = a.pat.clone();
                     let mut renames: Vec<(LocalId, LocalId)> = Vec::new();
                     rename_pat(&mut pat, fresh, &mut renames);
+                    if fresh.projection.is_some() { fresh.copied_here(&renames.iter().copied().collect()); }
                     let args = params
                         .iter()
                         .map(|(l, _)| {
@@ -3115,6 +4230,7 @@ fn case_of_case(
                     rename_pat(&mut alt.pat, fresh, &mut pat_renames);
                     let mut renames: HashMap<LocalId, LocalId> = pat_renames.into_iter().collect();
                     rename_binders(&mut alt.body, &mut renames, fresh);
+                    fresh.copied_here(&renames);
                     t.duplicated += nodes(&a.body);
                     copies.push(alt);
                 }
@@ -4077,6 +5193,14 @@ fn specialise_arguments(program: &mut Program, tables: &mut Tables, fresh: &mut 
                 copy.meta.immortal_params.retain(|k| *k != i);
                 copy.meta.dicts.retain(|(k, _)| *k != i);
                 copy.meta.pure_arrows.retain(|k| *k != i);
+                if let Some(projection) = fresh.projection.as_deref_mut() {
+                    for j in 0..n { if j != i { renames.insert(LocalId(j), LocalId(j)); } }
+                    renames.insert(LocalId(i), bound);
+                    projection.project_unit(&def.id, &copy.id, copy.params.len(), &renames);
+                    if matches!(shape.kind, ShapeKind::Int | ShapeKind::Bool) {
+                        projection.mark_dead_scalar_parameter(&copy, i, bound);
+                    }
+                }
                 tables.arity.insert(copy_id.0.clone(), copy.params.len());
                 tables.params.insert(copy_id.0.clone(), copy.repr.params.clone());
                 specs.copies.insert(key, copy_id.0.clone());
@@ -4086,6 +5210,13 @@ fn specialise_arguments(program: &mut Program, tables: &mut Tables, fresh: &mut 
                 copy_id.0
             }
         };
+        if let Some(projection) = fresh.projection.as_deref_mut() {
+            let n = candidates[&callee].params.len();
+            let target = GlobalId(name.clone());
+            for (j, expression) in shape.free.iter().enumerate() {
+                projection.meet_capture(&target, LocalId(n + j), &program.fns[ui].id, expression);
+            }
+        }
         redirects.push((ui, callee, i, shape.key, name));
     }
     // Rewrite the sites: the specialised position takes `()`, and the free
@@ -4263,6 +5394,7 @@ fn contify(e: &mut Core, tables: &Tables, fresh: &mut Fresh, inside: &[String]) 
     let mut copy = unit_body.clone();
     let mut renames: HashMap<LocalId, LocalId> = HashMap::new();
     rename_binders(&mut copy, &mut renames, fresh);
+    fresh.copied(fn_id, &renames);
     // A captured local becomes a join parameter that every jump passes,
     // rather than a free variable of the join body: reference counting
     // runs after this pass and reads a jump's arguments as its uses, so a
@@ -4278,6 +5410,9 @@ fn contify(e: &mut Core, tables: &Tables, fresh: &mut Fresh, inside: &[String]) 
             params.push((p, classes[i]));
             passed.push(c.clone());
             captures.push(Core::Var(p));
+            if let (Some(projection), Some(target)) = (fresh.projection.as_deref_mut(), fresh.unit.as_ref()) {
+                projection.meet_capture(target, p, target, c);
+            }
         } else {
             captures.push(c.clone());
         }
@@ -4292,6 +5427,7 @@ fn contify(e: &mut Core, tables: &Tables, fresh: &mut Fresh, inside: &[String]) 
     }
     for (j, (p, _)) in own.iter().enumerate() {
         subst(&mut copy, LocalId(env.len() + j), &Core::Var(*p));
+        fresh.copied_local(fn_id, LocalId(env.len() + j), *p);
     }
     for (s, capture) in staged.iter().zip(captures.iter()) {
         subst(&mut copy, *s, capture);
@@ -4867,6 +6003,12 @@ fn spec_clone(src: &FnDef, name: String, i: usize, value: Core, fresh: &mut Fres
     out.meta.linear = out.meta.linear.iter().filter(|(k, _)| *k != i).map(|(k, m)| (shift(*k), *m)).collect();
     out.meta.pure_arrows = out.meta.pure_arrows.iter().filter(|k| **k != i).map(|k| shift(*k)).collect();
     out.meta.dicts = out.meta.dicts.iter().filter(|(k, _)| *k != i).map(|(k, c)| (shift(*k), c.clone())).collect();
+    if let Some(projection) = fresh.projection.as_deref_mut() {
+        for j in 0..src.params.len() {
+            renames.insert(LocalId(j), if j == i { bound } else { LocalId(shift(j)) });
+        }
+        projection.project_unit(&src.id, &out.id, out.params.len(), &renames);
+    }
     out
 }
 
@@ -4942,6 +6084,16 @@ pub fn simplify_with_foreign(
     opts: &SimplifyOptions,
     report: &mut SimplifyReport,
 ) {
+    simplify_with_foreign_and_projection(program, foreign, opts, report, None)
+}
+
+pub(crate) fn simplify_with_foreign_and_projection(
+    program: &mut Program,
+    foreign: &[FnDef],
+    opts: &SimplifyOptions,
+    report: &mut SimplifyReport,
+    projection: Option<&mut crate::production_provenance::ProductionSourceProjection>,
+) {
     report.max_iterations = opts.max_iterations as usize;
     if opts.max_iterations == 0 {
         return;
@@ -4949,7 +6101,7 @@ pub fn simplify_with_foreign(
     let mut tables = Tables::new(program);
     tables.extend(foreign);
     let mut ticks = Ticks::default();
-    let mut fresh = Fresh { local: max_local(program), join: max_join(program) };
+    let mut fresh = Fresh { local: max_local(program), join: max_join(program), projection, unit: None };
     // The growth bound is per unit: each has an allowance of its own (a
     // quarter of its size, with a floor for small bodies), spent across
     // every pass. A copy is code the linker and the instruction cache pay
@@ -4986,6 +6138,7 @@ pub fn simplify_with_foreign(
                         continue;
                     }
                     CURRENT.with(|c| c.borrow_mut().clone_from(&f.id.0));
+                    if fresh.projection.is_some() { fresh.unit = Some(f.id.clone()); }
                     let mut body = std::mem::replace(&mut f.body, Core::Unit);
                     let mut here = InlineFacts::default();
                     let mut stack: Vec<String> = Vec::new();
@@ -5032,6 +6185,7 @@ pub fn simplify_with_foreign(
             let classes = unit_classes(f);
             let mut body = std::mem::replace(&mut f.body, Core::Unit);
             CURRENT.with(|c| c.borrow_mut().clone_from(&f.id.0));
+            if fresh.projection.is_some() { fresh.unit = Some(f.id.clone()); }
             let mut occ: HashMap<LocalId, Occ> = HashMap::new();
             if opts.occurrence {
                 occurrences(&body, false, &mut occ);
@@ -5044,6 +6198,7 @@ pub fn simplify_with_foreign(
             break;
         }
     }
+    if let Some(projection) = fresh.projection.as_deref_mut() { projection.retain_program(program); }
     report.ticks = ticks.ticks;
     report.case_merge = ticks.case_merge;
     report.known_ctor = ticks.known_ctor;
@@ -6600,6 +7755,7 @@ fn inline_unit(
     let mut copy = callee.body.clone();
     let mut renames: HashMap<LocalId, LocalId> = HashMap::new();
     rename_binders(&mut copy, &mut renames, fresh);
+    if fresh.projection.is_some() { fresh.copied(&GlobalId(name.clone()), &renames); }
     // The parameters are renamed to fresh ids before any substitution. The
     // copy is then closed over ids no caller expression can mention: the
     // parameters are `LocalId(0..arity)`, and a caller's own locals use the
@@ -6643,6 +7799,7 @@ fn inline_unit(
         let t = fresh.local();
         let class = callee.params.get(i).copied().unwrap_or(Class::Raw);
         subst(&mut copy, p, &Core::Var(t));
+        if fresh.projection.is_some() { fresh.copied_local(&GlobalId(name.clone()), LocalId(i), t); }
         bound.push((t, class, a.clone()));
     }
     for (t, class, value) in bound.into_iter().rev() {
@@ -6681,6 +7838,15 @@ fn fresh_binder(x: &mut LocalId, renames: &mut HashMap<LocalId, LocalId>, fresh:
 /// Parameter ids are not binders here, so they stay for the substitution
 /// that follows.
 fn rename_binders(e: &mut Core, renames: &mut HashMap<LocalId, LocalId>, fresh: &mut Fresh) {
+    rename_binders_scoped(e, renames, fresh, &mut Vec::new());
+}
+
+fn rename_binders_scoped(
+    e: &mut Core,
+    renames: &mut HashMap<LocalId, LocalId>,
+    fresh: &mut Fresh,
+    joins: &mut Vec<(JoinId, JoinId)>,
+) {
     let rename = |x: &mut LocalId, renames: &HashMap<LocalId, LocalId>| {
         if let Some(n) = renames.get(x) {
             *x = *n;
@@ -6712,7 +7878,7 @@ fn rename_binders(e: &mut Core, renames: &mut HashMap<LocalId, LocalId>, fresh: 
         | Core::SyntaxLit(..) => {}
         Core::Dup(x, _, body) | Core::Drop(x, _, body) => {
             rename(x, renames);
-            rename_binders(body, renames, fresh);
+            rename_binders_scoped(body, renames, fresh, joins);
         }
         Core::Release { block, moved, rest, token, body } => {
             rename(block, renames);
@@ -6722,45 +7888,45 @@ fn rename_binders(e: &mut Core, renames: &mut HashMap<LocalId, LocalId>, fresh: 
             if let Some(t) = token {
                 rename(t, renames);
             }
-            rename_binders(body, renames, fresh);
+            rename_binders_scoped(body, renames, fresh, joins);
         }
         Core::Reuse { token, args, .. } => {
             rename(token, renames);
             for a in args {
-                rename_binders(a, renames, fresh);
+                rename_binders_scoped(a, renames, fresh, joins);
             }
         }
         Core::BoxInit(x, v, _) | Core::RefSet(x, v, _) | Core::LazyInit(x, v) => {
             rename(x, renames);
-            rename_binders(v, renames, fresh);
+            rename_binders_scoped(v, renames, fresh, joins);
         }
         Core::BoxGet(d, _) | Core::BoxClear(d, _) | Core::Demand(d, _) | Core::Proj(d, _) => {
-            rename_binders(d, renames, fresh);
+            rename_binders_scoped(d, renames, fresh, joins);
         }
-        Core::DictProj(d, ..) => rename_binders(d, renames, fresh),
+        Core::DictProj(d, ..) => rename_binders_scoped(d, renames, fresh, joins),
         Core::App(head, args) => {
-            rename_binders(head, renames, fresh);
+            rename_binders_scoped(head, renames, fresh, joins);
             for a in args {
-                rename_binders(a, renames, fresh);
+                rename_binders_scoped(a, renames, fresh, joins);
             }
         }
         Core::InstDict(_, args, _) => {
             for a in args {
-                rename_binders(a, renames, fresh);
+                rename_binders_scoped(a, renames, fresh, joins);
             }
         }
         Core::Lam { env, .. } => {
             for a in env {
-                rename_binders(a, renames, fresh);
+                rename_binders_scoped(a, renames, fresh, joins);
             }
         }
         Core::Let(x, _, v, body) => {
-            rename_binders(v, renames, fresh);
+            rename_binders_scoped(v, renames, fresh, joins);
             fresh_binder(x, renames, fresh);
-            rename_binders(body, renames, fresh);
+            rename_binders_scoped(body, renames, fresh, joins);
         }
         Core::Case { scrut, alts } => {
-            rename_binders(scrut, renames, fresh);
+            rename_binders_scoped(scrut, renames, fresh, joins);
             for a in alts {
                 match &mut a.pat {
                     CPat::Var(x, _) => fresh_binder(x, renames, fresh),
@@ -6771,29 +7937,38 @@ fn rename_binders(e: &mut Core, renames: &mut HashMap<LocalId, LocalId>, fresh: 
                     }
                     CPat::Wild => {}
                 }
-                rename_binders(&mut a.body, renames, fresh);
+                rename_binders_scoped(&mut a.body, renames, fresh, joins);
             }
         }
-        Core::Join { params, body, rest, .. } => {
+        Core::Join { id, params, body, rest } => {
+            let original = *id;
+            *id = fresh.join();
             for (x, _) in params.iter_mut() {
                 fresh_binder(x, renames, fresh);
             }
-            rename_binders(body, renames, fresh);
-            rename_binders(rest, renames, fresh);
+            // A join's own target is in scope only in rest. Its body can
+            // still jump to targets belonging to the enclosing copy.
+            rename_binders_scoped(body, renames, fresh, joins);
+            joins.push((original, *id));
+            rename_binders_scoped(rest, renames, fresh, joins);
+            joins.pop();
         }
-        Core::Jump { args, .. } => {
+        Core::Jump { id, args } => {
             for a in args {
-                rename_binders(a, renames, fresh);
+                rename_binders_scoped(a, renames, fresh, joins);
+            }
+            if let Some((_, renamed)) = joins.iter().rev().find(|(original, _)| *original == *id) {
+                *id = *renamed;
             }
         }
         Core::If(c, th, el) => {
-            rename_binders(c, renames, fresh);
-            rename_binders(&mut th.body, renames, fresh);
-            rename_binders(&mut el.body, renames, fresh);
+            rename_binders_scoped(c, renames, fresh, joins);
+            rename_binders_scoped(&mut th.body, renames, fresh, joins);
+            rename_binders_scoped(&mut el.body, renames, fresh, joins);
         }
         Core::Quote { holes, .. } | Core::DeclsQuote { holes, .. } => {
             for h in holes {
-                rename_binders(h, renames, fresh);
+                rename_binders_scoped(h, renames, fresh, joins);
             }
         }
     }
@@ -7108,7 +8283,7 @@ fn unbox_product_params(program: &mut Program, tables: &mut Tables, fresh: &mut 
         for (m, fld) in cand.fields.iter().enumerate() {
             renames.insert(*fld, LocalId(pi + m));
         }
-        let mut ww_fresh = Fresh { local: arity + k - 1, join: fresh.join };
+        let mut ww_fresh = Fresh { local: arity + k - 1, join: fresh.join, projection: None, unit: None };
         rename_binders(&mut ww_body, &mut renames, &mut ww_fresh);
         fresh.join = ww_fresh.join;
         fresh.local = fresh.local.max(ww_fresh.local);
@@ -7184,6 +8359,12 @@ fn unbox_product_params(program: &mut Program, tables: &mut Tables, fresh: &mut 
             },
         };
 
+        if let Some(projection) = fresh.projection.as_deref_mut() {
+            projection.project_unit(&f.id, &ww_def.id, ww_def.params.len(), &renames);
+            for (m, field) in cand.fields.iter().enumerate() {
+                projection.copy_local(&f.id, *field, &f.id, LocalId(arity + m));
+            }
+        }
         // Rebuild `f` as a tiny non-recursive wrapper calling `ww`.
         let wrapper_fields: Vec<LocalId> = (0..k).map(|m| LocalId(arity + m)).collect();
         let mut call_args: Vec<Core> = Vec::with_capacity(arity - 1 + k);
@@ -7208,6 +8389,7 @@ fn unbox_product_params(program: &mut Program, tables: &mut Tables, fresh: &mut 
                 weight: None,
             }],
         };
+        if let Some(projection) = fresh.projection.as_deref_mut() { projection.retain(f); }
         fresh.local = fresh.local.max(arity + k);
 
         tables.arity.insert(ww_name.clone(), arity - 1 + k);
@@ -7540,7 +8722,7 @@ mod prim_fold_tests {
         let classes = HashMap::new();
         let occ = HashMap::new();
         let opts = SimplifyOptions::default();
-        let mut fresh = Fresh { local: 100, join: 0 };
+        let mut fresh = Fresh { local: 100, join: 0, projection: None, unit: None };
         let mut ticks = Ticks::default();
         pass(&mut e, &mut scope, &tables, &classes, &occ, &opts, &mut fresh, &mut ticks);
         e
@@ -8084,7 +9266,7 @@ mod prim_fold_tests {
         nat_classes.insert(LocalId(9), Class::TObj);
         let mut nat_e = nat_alias_if;
         let mut nat_scope = Scope::default();
-        let mut nat_fresh = Fresh { local: 20, join: 0 };
+        let mut nat_fresh = Fresh { local: 20, join: 0, projection: None, unit: None };
         let mut nat_ticks = Ticks::default();
         let mut nat_occ = HashMap::new();
         occurrences(&nat_e, false, &mut nat_occ);
@@ -8124,5 +9306,431 @@ mod prim_fold_tests {
             &run_pass(prim_app(PrimOp::Bytes(BytesOp::Compare), vec![Core::Var(a), Core::Var(a)])),
             &Core::Int(0),
         ));
+    }
+}
+#[cfg(test)]
+mod int_domain_tests {
+    use super::*;
+    use crate::core::CBranch;
+
+    fn run_pass_with_classes(mut e: Core, classes: HashMap<LocalId, Class>) -> Core {
+        let tables = Tables {
+            ctors: HashMap::new(),
+            lambdas: HashMap::new(),
+            static_records: HashMap::new(),
+            static_wrappers: HashMap::new(),
+            arity: HashMap::new(),
+            params: HashMap::new(),
+            instances: HashMap::new(),
+            prim_bodies: HashSet::new(),
+            prims: HashMap::new(),
+        };
+        let opts = SimplifyOptions::default();
+        let mut fresh = Fresh { local: 100, join: 0, projection: None, unit: None };
+        for _ in 0..2 {
+            let mut scope = Scope::default();
+            let mut occ = HashMap::new();
+            occurrences(&e, false, &mut occ);
+            let mut ticks = Ticks::default();
+            pass(&mut e, &mut scope, &tables, &classes, &occ, &opts, &mut fresh, &mut ticks);
+            if !ticks.changed {
+                break;
+            }
+        }
+        e
+    }
+
+    fn prim_app(op: PrimOp, args: Vec<Core>) -> Core {
+        Core::App(Box::new(Core::Prim(op)), args)
+    }
+
+    fn matches_domain(val: i64, dom: IntDomain) -> bool {
+        let u = val as u64;
+        (u & dom.bits.ones) == dom.bits.ones
+            && ((!u) & dom.bits.zeros) == dom.bits.zeros
+            && val >= dom.smin
+            && val <= dom.smax
+            && u >= dom.umin
+            && u <= dom.umax
+    }
+
+    #[test]
+    fn exhaustive_8bit_transfer_function_soundness() {
+        // Test sound over-approximation across representative U8 and I8 abstract
+        // domains (inspired by John Regehr's transfer-function verification).
+        let u8_samples = [
+            IntDomain::for_scalar(Scalar::U8).unwrap(),
+            IntDomain::from_const(0),
+            IntDomain::from_const(1),
+            IntDomain::from_const(255),
+            IntDomain { bits: KnownBits { zeros: !0x0f, ones: 0 }, smin: 0, smax: 15, umin: 0, umax: 15 }.normalize().unwrap(),
+            IntDomain { bits: KnownBits { zeros: !0xff | 0x01, ones: 0x02 }, smin: 2, smax: 254, umin: 2, umax: 254 }.normalize().unwrap(),
+            IntDomain { bits: KnownBits::TOP.truncate_for_scalar(8, false), smin: 10, smax: 20, umin: 10, umax: 20 }.normalize().unwrap(),
+            IntDomain { bits: KnownBits::TOP.truncate_for_scalar(8, false), smin: 120, smax: 140, umin: 120, umax: 140 }.normalize().unwrap(),
+        ];
+        for da in &u8_samples {
+            for db in &u8_samples {
+                let kb_and = da.bits.bit_and(db.bits).truncate_for_scalar(8, false);
+                let kb_or = da.bits.bit_or(db.bits).truncate_for_scalar(8, false);
+                let kb_xor = da.bits.bit_xor(db.bits).truncate_for_scalar(8, false);
+                let kb_add = da.bits.add(db.bits, 8, false);
+                let kb_sub = da.bits.sub(db.bits, 8, false);
+                for x in 0..=255i64 {
+                    if !matches_domain(x, *da) {
+                        continue;
+                    }
+                    for y in 0..=255i64 {
+                        if !matches_domain(y, *db) {
+                            continue;
+                        }
+                        let ux = x as u8;
+                        let uy = y as u8;
+                        assert!(matches_domain((ux & uy) as i64, IntDomain { bits: kb_and, ..IntDomain::for_scalar(Scalar::U8).unwrap() }));
+                        assert!(matches_domain((ux | uy) as i64, IntDomain { bits: kb_or, ..IntDomain::for_scalar(Scalar::U8).unwrap() }));
+                        assert!(matches_domain((ux ^ uy) as i64, IntDomain { bits: kb_xor, ..IntDomain::for_scalar(Scalar::U8).unwrap() }));
+                        assert!(matches_domain(ux.wrapping_add(uy) as i64, IntDomain { bits: kb_add, ..IntDomain::for_scalar(Scalar::U8).unwrap() }));
+                        assert!(matches_domain(ux.wrapping_sub(uy) as i64, IntDomain { bits: kb_sub, ..IntDomain::for_scalar(Scalar::U8).unwrap() }));
+                        for cop in [CmpOp::Eq, CmpOp::Ne, CmpOp::Lt, CmpOp::Le, CmpOp::Gt, CmpOp::Ge] {
+                            if let Some(pred) = da.eval_cmp(*db, Scalar::U8, cop) {
+                                let actual = match cop {
+                                    CmpOp::Eq => ux == uy,
+                                    CmpOp::Ne => ux != uy,
+                                    CmpOp::Lt => ux < uy,
+                                    CmpOp::Le => ux <= uy,
+                                    CmpOp::Gt => ux > uy,
+                                    CmpOp::Ge => ux >= uy,
+                                };
+                                assert_eq!(pred, actual, "unsound U8 cmp {cop:?} for {ux}, {uy}");
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        let i8_samples = [
+            IntDomain::for_scalar(Scalar::I8).unwrap(),
+            IntDomain::from_const(-128),
+            IntDomain::from_const(-1),
+            IntDomain::from_const(0),
+            IntDomain::from_const(127),
+            IntDomain { bits: KnownBits { zeros: 0, ones: !0x7f }, smin: -128, smax: -1, umin: 0, umax: u64::MAX }.normalize().unwrap(),
+            IntDomain { bits: KnownBits::TOP.truncate_for_scalar(8, true), smin: -10, smax: 10, umin: 0, umax: u64::MAX }.normalize().unwrap(),
+        ];
+        for da in &i8_samples {
+            for db in &i8_samples {
+                let kb_add = da.bits.add(db.bits, 8, true);
+                let kb_sub = da.bits.sub(db.bits, 8, true);
+                for x in -128..=127i64 {
+                    if !matches_domain(x, *da) {
+                        continue;
+                    }
+                    let kb_not = da.bits.bit_not(8, true);
+                    assert!(matches_domain((!(x as i8)) as i64, IntDomain { bits: kb_not, ..IntDomain::for_scalar(Scalar::I8).unwrap() }));
+                    for sh in 0..8u32 {
+                        let kb_shl = da.bits.shl_const(sh, 8, true);
+                        let kb_shr = da.bits.shr_const(sh, 8, true);
+                        assert!(matches_domain(((x as i8).wrapping_shl(sh)) as i64, IntDomain { bits: kb_shl, ..IntDomain::for_scalar(Scalar::I8).unwrap() }));
+                        assert!(matches_domain(((x as i8).wrapping_shr(sh)) as i64, IntDomain { bits: kb_shr, ..IntDomain::for_scalar(Scalar::I8).unwrap() }));
+                    }
+                    for y in -128..=127i64 {
+                        if !matches_domain(y, *db) {
+                            continue;
+                        }
+                        let ix = x as i8;
+                        let iy = y as i8;
+                        assert!(matches_domain(ix.wrapping_add(iy) as i64, IntDomain { bits: kb_add, ..IntDomain::for_scalar(Scalar::I8).unwrap() }));
+                        assert!(matches_domain(ix.wrapping_sub(iy) as i64, IntDomain { bits: kb_sub, ..IntDomain::for_scalar(Scalar::I8).unwrap() }));
+                        for cop in [CmpOp::Eq, CmpOp::Ne, CmpOp::Lt, CmpOp::Le, CmpOp::Gt, CmpOp::Ge] {
+                            if let Some(pred) = da.eval_cmp(*db, Scalar::I8, cop) {
+                                let actual = match cop {
+                                    CmpOp::Eq => ix == iy,
+                                    CmpOp::Ne => ix != iy,
+                                    CmpOp::Lt => ix < iy,
+                                    CmpOp::Le => ix <= iy,
+                                    CmpOp::Gt => ix > iy,
+                                    CmpOp::Ge => ix >= iy,
+                                };
+                                assert_eq!(pred, actual, "unsound I8 cmp {cop:?} for {ix}, {iy}");
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn known_bits_and_interval_simplify_masks_shifts_and_guards() {
+        let x = LocalId(0);
+        let b = LocalId(1);
+        let y = LocalId(2);
+        let n = LocalId(3);
+        let mut classes = HashMap::new();
+        classes.insert(x, Class::Raw);
+        classes.insert(b, Class::Obj);
+        classes.insert(y, Class::Raw);
+        classes.insert(n, Class::Raw);
+
+        let and_u64 = PrimOp::Bit { ty: Scalar::U64, op: BitOp::And };
+        let shr_u64 = PrimOp::Shift { ty: Scalar::U64, op: ShiftOp::Shr, checked: false };
+        let shl_u64 = PrimOp::Shift { ty: Scalar::U64, op: ShiftOp::Shl, checked: false };
+        let lt_u64 = PrimOp::Cmp { ty: Scalar::U64, op: CmpOp::Lt };
+        let eq_u64 = PrimOp::Cmp { ty: Scalar::U64, op: CmpOp::Eq };
+        let ge_i64 = PrimOp::Cmp { ty: Scalar::I64, op: CmpOp::Ge };
+        let lt_i64 = PrimOp::Cmp { ty: Scalar::I64, op: CmpOp::Lt };
+        let le_i64 = PrimOp::Cmp { ty: Scalar::I64, op: CmpOp::Le };
+        let u8_to_u64 = PrimOp::Conv { from: Scalar::U8, to: Scalar::U64, mode: ConvMode::Total };
+
+        // 1. `let y = u8_to_u64(get_u8(b, 0)) in (y & 0xff)` -> redundant mask `& 0xff` eliminated,
+        //    and `y < 256` -> `True`, and `(y >> 8)` -> `0`.
+        let get_u8 = prim_app(PrimOp::Bytes(BytesOp::GetU8At), vec![Core::Var(b), Core::Int(0)]);
+        let u8_widened = prim_app(u8_to_u64, vec![get_u8]);
+        let test_mask = Core::Let(
+            y,
+            Class::Raw,
+            Box::new(u8_widened.clone()),
+            Box::new(prim_app(and_u64, vec![Core::Var(y), Core::Int(0xff)])),
+        );
+        let out_mask = run_pass_with_classes(test_mask, classes.clone());
+        let expected_mask = Core::Let(
+            y,
+            Class::Raw,
+            Box::new(u8_widened),
+            Box::new(Core::Var(y)),
+        );
+        assert!(alpha_eq(&out_mask, &expected_mask), "expected redundant & 0xff to simplify away, got {out_mask:?}");
+
+        let test_shr8 = Core::Let(
+            y,
+            Class::Raw,
+            Box::new(prim_app(and_u64, vec![Core::Var(x), Core::Int(0xff)])),
+            Box::new(prim_app(shr_u64, vec![Core::Var(y), Core::Int(8)])),
+        );
+        let out_shr8 = run_pass_with_classes(test_shr8, classes.clone());
+        assert!(alpha_eq(&out_shr8, &Core::Int(0)), "expected (x & 0xff) >> 8 -> 0, got {out_shr8:?}");
+
+        // 2. `(x << 4) & 0x0f -> 0`.
+        let test_shl_mask = prim_app(
+            and_u64,
+            vec![prim_app(shl_u64, vec![Core::Var(x), Core::Int(4)]), Core::Int(0x0f)],
+        );
+        assert!(alpha_eq(&run_pass_with_classes(test_shl_mask, classes.clone()), &Core::Int(0)));
+
+        // 3. Path-sensitive bitmask guard: `if (x & 3) == 0 then (if (x & 1) == 0 then 1 else 2) else 3` -> `2` eliminated!
+        let bitmask_guard = Core::If(
+            Box::new(prim_app(eq_u64, vec![prim_app(and_u64, vec![Core::Var(x), Core::Int(3)]), Core::Int(0)])),
+            CBranch {
+                weight: None,
+                body: Box::new(Core::If(
+                    Box::new(prim_app(eq_u64, vec![prim_app(and_u64, vec![Core::Var(x), Core::Int(1)]), Core::Int(0)])),
+                    CBranch { weight: None, body: Box::new(Core::Int(1)) },
+                    CBranch { weight: None, body: Box::new(Core::Int(2)) },
+                )),
+            },
+            CBranch { weight: None, body: Box::new(Core::Int(3)) },
+        );
+        let out_bitmask = run_pass_with_classes(bitmask_guard, classes.clone());
+        let expected_bitmask = Core::If(
+            Box::new(prim_app(eq_u64, vec![prim_app(and_u64, vec![Core::Var(x), Core::Int(3)]), Core::Int(0)])),
+            CBranch { weight: None, body: Box::new(Core::Int(1)) },
+            CBranch { weight: None, body: Box::new(Core::Int(3)) },
+        );
+        assert!(alpha_eq(&out_bitmask, &expected_bitmask), "expected bitmask guard elimination, got {out_bitmask:?}");
+
+        // 4. Nested interval narrowing with cross-variable upper bound:
+        //    `if n <= 64 then (if x < n then (if x < 64 then 1 else 2) else 3) else 4` -> `2` eliminated!
+        //    Also `if x < 16 (U64) then (x & 0x0f) else 0` -> `x` in then branch!
+        let range_guard = Core::If(
+            Box::new(prim_app(le_i64, vec![Core::Var(n), Core::Int(64)])),
+            CBranch {
+                weight: None,
+                body: Box::new(Core::If(
+                    Box::new(prim_app(lt_i64, vec![Core::Var(x), Core::Var(n)])),
+                    CBranch {
+                        weight: None,
+                        body: Box::new(Core::If(
+                            Box::new(prim_app(lt_i64, vec![Core::Var(x), Core::Int(64)])),
+                            CBranch { weight: None, body: Box::new(Core::Int(1)) },
+                            CBranch { weight: None, body: Box::new(Core::Int(2)) },
+                        )),
+                    },
+                    CBranch { weight: None, body: Box::new(Core::Int(3)) },
+                )),
+            },
+            CBranch { weight: None, body: Box::new(Core::Int(4)) },
+        );
+        let out_range = run_pass_with_classes(range_guard, classes.clone());
+        let text = format!("{out_range:?}");
+        assert!(!text.contains("Int(2)"), "expected dead branch Int(2) eliminated: {text}");
+
+        // 5. Unsigned bound `x < 16` implies `x & 0x0f == x` via reduced product.
+        let u_mask = Core::If(
+            Box::new(prim_app(lt_u64, vec![Core::Var(x), Core::Int(16)])),
+            CBranch {
+                weight: None,
+                body: Box::new(prim_app(and_u64, vec![Core::Var(x), Core::Int(0x0f)])),
+            },
+            CBranch { weight: None, body: Box::new(Core::Int(0)) },
+        );
+        let out_u_mask = run_pass_with_classes(u_mask, classes.clone());
+        let expected_u_mask = Core::If(
+            Box::new(prim_app(lt_u64, vec![Core::Var(x), Core::Int(16)])),
+            CBranch { weight: None, body: Box::new(Core::Var(x)) },
+            CBranch { weight: None, body: Box::new(Core::Int(0)) },
+        );
+        assert!(alpha_eq(&out_u_mask, &expected_u_mask), "expected x < 16 to prove x & 0xf == x, got {out_u_mask:?}");
+
+        // 6. `bytesLenI64` non-negativity: `let len = bytesLenI64(b) in if len >= 0 then 1 else 2` -> `len` keepalive preserved or `1` selected.
+        let len_guard = Core::Let(
+            y,
+            Class::Raw,
+            Box::new(prim_app(PrimOp::Bytes(BytesOp::LenI64), vec![Core::Var(b)])),
+            Box::new(Core::If(
+                Box::new(prim_app(ge_i64, vec![Core::Var(y), Core::Int(0)])),
+                CBranch { weight: None, body: Box::new(Core::Int(1)) },
+                CBranch { weight: None, body: Box::new(Core::Int(2)) },
+            )),
+        );
+        let out_len = run_pass_with_classes(len_guard, classes.clone());
+        let len_text = format!("{out_len:?}");
+        assert!(!len_text.contains("Int(2)"), "expected bytesLenI64 >= 0 to fold away false branch: {len_text}");
+
+        // 7. Soundness: wrapping overflow must NOT fold `x + 1 > x`, and effectful
+        //    or trapping operands must NEVER be dropped by `simplify_domain`.
+        let add_u8 = PrimOp::Arith { ty: Scalar::U8, op: ArithOp::Add, mode: ArithMode::Wrapping };
+        let gt_u8 = PrimOp::Cmp { ty: Scalar::U8, op: CmpOp::Gt };
+        let wrap_cmp = prim_app(gt_u8, vec![prim_app(add_u8, vec![Core::Var(x), Core::Int(1)]), Core::Var(x)]);
+        assert!(alpha_eq(&run_pass_with_classes(wrap_cmp.clone(), classes.clone()), &wrap_cmp));
+
+        let call = Core::App(Box::new(Core::Global(GlobalId("side_effect".into()), vec![])), vec![Core::Int(1)]);
+        let eff_cmp = prim_app(lt_u64, vec![prim_app(and_u64, vec![call.clone(), Core::Int(0xff)]), Core::Int(256)]);
+        assert!(alpha_eq(&run_pass_with_classes(eff_cmp.clone(), classes.clone()), &eff_cmp));
+
+        // 8. Total & wrapping conversions constant-fold and propagate ranges.
+        let wrap_u64_u8 = PrimOp::Conv { from: Scalar::U64, to: Scalar::U8, mode: ConvMode::Wrapping };
+        let wrap_i64_i8 = PrimOp::Conv { from: Scalar::I64, to: Scalar::I8, mode: ConvMode::Wrapping };
+        assert!(alpha_eq(&run_pass_with_classes(prim_app(wrap_u64_u8, vec![Core::Int(257)]), classes.clone()), &Core::Int(1)));
+        assert!(alpha_eq(&run_pass_with_classes(prim_app(wrap_i64_i8, vec![Core::Int(255)]), classes), &Core::Int(-1)));
+    }
+}
+
+#[cfg(test)]
+mod join_copy_tests {
+    use super::*;
+    use crate::core::CBranch;
+
+    fn validate_targets(body: &Core, scope: &mut Vec<JoinId>, bound: &mut HashSet<JoinId>) {
+        validate_targets_in(body, scope, bound, "legitimate copy");
+    }
+
+    fn validate_targets_in(
+        body: &Core,
+        scope: &mut Vec<JoinId>,
+        bound: &mut HashSet<JoinId>,
+        owner: &str,
+    ) {
+        match body {
+            Core::Join { id, body, rest, .. } => {
+                assert!(bound.insert(*id), "{owner}: duplicate target {id:?}");
+                validate_targets_in(body, scope, bound, owner);
+                scope.push(*id);
+                validate_targets_in(rest, scope, bound, owner);
+                scope.pop();
+            }
+            Core::Jump { id, args } => {
+                assert!(scope.contains(id), "{owner}: jump lost its lexical target {id:?}");
+                for arg in args { validate_targets_in(arg, scope, bound, owner); }
+            }
+            _ => for child in child_slots_imm(body) {
+                validate_targets_in(child, scope, bound, owner);
+            },
+        }
+    }
+
+    #[test]
+    fn legitimate_join_copies_freshen_scoped_targets_but_keep_outer_jumps() {
+        let outer = JoinId(3);
+        let inner = JoinId(4);
+        let external = JoinId(77);
+        let original = Core::Join {
+            id: outer, params: Vec::new(),
+            body: Box::new(Core::Jump { id: external, args: Vec::new() }),
+            rest: Box::new(Core::Join {
+                id: inner, params: Vec::new(),
+                body: Box::new(Core::Jump { id: outer, args: Vec::new() }),
+                rest: Box::new(Core::If(
+                    Box::new(Core::Var(LocalId(0))),
+                    CBranch { weight: None, body: Box::new(Core::Jump { id: inner, args: Vec::new() }) },
+                    CBranch { weight: None, body: Box::new(Core::Jump { id: external, args: Vec::new() }) },
+                )),
+            }),
+        };
+        let mut fresh = Fresh { local: 100, join: 200, projection: None, unit: None };
+        let mut seen = HashSet::new();
+        for expected in [JoinId(200), JoinId(202)] {
+            let mut copy = original.clone();
+            rename_binders(&mut copy, &mut HashMap::new(), &mut fresh);
+            validate_targets(&copy, &mut vec![external], &mut seen);
+            let Core::Join { id, body, rest, .. } = &copy else { panic!("join copy lost its body"); };
+            assert_eq!(*id, expected);
+            assert!(matches!(body.as_ref(), Core::Jump { id, .. } if *id == external));
+            let Core::Join { id: nested, body, .. } = rest.as_ref() else { panic!("nested target lost"); };
+            assert_eq!(nested.0, expected.0 + 1);
+            assert!(matches!(body.as_ref(), Core::Jump { id, .. } if *id == expected));
+        }
+        assert_eq!(seen.len(), 4, "two copies must own four distinct targets");
+    }
+
+    #[test]
+    fn actual_inliner_retains_unsupported_scoped_matrix_callees() {
+        let source = r#"
+module Main where
+  choose :: Bool -> Bool -> Bool -> Int
+  choose gate a b = case (a, b) of
+    (True, _) | gate -> 0
+    (_, True) | gate -> 1
+    _ -> 2
+  caller :: Bool -> Bool -> Bool -> Int
+  caller gate a b = choose gate a b + choose gate b a
+  main :: Int
+  main = caller True True False
+"#;
+        let mut program = crate::driver::check_sources(source, "<join-copy-inliner>")
+            .expect("actual source matrix checks before optimization");
+        for function in &program.fns {
+            validate_targets_in(&function.body, &mut Vec::new(), &mut HashSet::new(), &function.id.0);
+        }
+        let choose = program.fns.iter().find(|function| function.id.0 == "Main.choose")
+            .expect("the source matrix definition exists");
+        let mut original_targets = HashSet::new();
+        validate_targets(&choose.body, &mut Vec::new(), &mut original_targets);
+        assert!(!original_targets.is_empty(), "the copied source must contain actual joins");
+        let before = program.fns.iter().find(|function| function.id.0 == "Main.caller")
+            .expect("the original dynamic caller exists");
+        let mut calls = Vec::new();
+        units_mentioned(&before.body, &mut calls);
+        assert!(calls.iter().any(|name| name == "Main.choose"), "the caller must actually call choose");
+        let options = SimplifyOptions {
+            inline_small_size: 1024,
+            inline_large_size: 2048,
+            ..SimplifyOptions::default()
+        };
+        let mut report = SimplifyReport::default();
+        simplify(&mut program, &options, &mut report);
+        for function in &program.fns {
+            validate_targets_in(&function.body, &mut Vec::new(), &mut HashSet::new(), &function.id.0);
+        }
+        let caller = program.fns.iter().find(|function| function.id.0 == "Main.caller")
+            .expect("the dynamic caller remains available");
+        let mut remaining_calls = Vec::new();
+        units_mentioned(&caller.body, &mut remaining_calls);
+        assert!(remaining_calls.iter().any(|name| name == "Main.choose"),
+            "existing carry-join admission must retain this scoped callee");
+        let retained = program.fns.iter().find(|function| function.id.0 == "Main.choose")
+            .expect("the refused scoped callee remains available");
+        let mut targets = HashSet::new();
+        validate_targets(&retained.body, &mut Vec::new(), &mut targets);
+        assert!(!targets.is_empty(), "the refusal must concern a real scoped continuation");
     }
 }

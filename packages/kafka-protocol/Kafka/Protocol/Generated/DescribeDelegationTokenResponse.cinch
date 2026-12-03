@@ -1,0 +1,175 @@
+-- | Auto-generated Kafka wire protocol module: DescribeDelegationTokenResponse.
+-- API key: 41 | Valid versions: 1-3 | Flexible versions: 2+
+module Kafka.Protocol.Generated.DescribeDelegationTokenResponse where
+
+  import Data.Bool
+  import Data.Bytes
+  import Data.BytesBuilder
+  import Data.Core
+  import Data.List
+  import Data.Machine
+  import Data.Option
+  import Data.Result
+  import Data.String
+  import Data.Uuid
+  import Kafka.Protocol.Primitives
+  import Kafka.Protocol.Wire
+  import Kafka.Protocol.Wire.Primitives
+  import Kafka.Protocol.Message
+
+  export DescribedDelegationTokenRenewer, default-described-delegation-token-renewer, put-described-delegation-token-renewer, get-described-delegation-token-renewer, DescribedDelegationToken, default-described-delegation-token
+  export put-described-delegation-token, get-described-delegation-token, DescribeDelegationTokenResponse, default-describe-delegation-token-response, put-describe-delegation-token-response, get-describe-delegation-token-response
+  export encode-describe-delegation-token-response, decode-describe-delegation-token-response, describe-delegation-token-response-meta, describe-delegation-token-response-min-version, describe-delegation-token-response-max-version
+
+  record DescribedDelegationTokenRenewer where
+    principal-type :: KafkaString
+    principal-name :: KafkaString
+
+  default-described-delegation-token-renewer :: DescribedDelegationTokenRenewer
+  default-described-delegation-token-renewer = DescribedDelegationTokenRenewer { principal-type = mk-kafka-string "", principal-name = mk-kafka-string "" }
+
+  put-described-delegation-token-renewer :: I16 -> BytesBuilder %1 -> DescribedDelegationTokenRenewer -> BytesBuilder
+  put-described-delegation-token-renewer ver bb0 msg =
+    let bb1 = (put-versioned-string ver 2) bb0 msg.principal-type in
+    let bb2 = (put-versioned-string ver 2) bb1 msg.principal-name in
+    if ge-i16 ver 2 then put-empty-tagged-fields bb2 else bb2
+
+  get-described-delegation-token-renewer :: I16 -> Bytes -> I64 -> I64 -> Result WireError (DescribedDelegationTokenRenewer, I64)
+  get-described-delegation-token-renewer ver buf p0 end =
+    case get-versioned-string ver 2 buf p0 end of
+      Err e -> Err e
+      Ok (v0, p1) ->
+        case get-versioned-string ver 2 buf p1 end of
+          Err e -> Err e
+          Ok (v1, p2) ->
+            case (if ge-i16 ver 2 then skip-tagged-fields buf p2 end else Ok p2) of
+              Err e -> Err e
+              Ok p-tags ->
+                Ok (DescribedDelegationTokenRenewer { principal-type = v0, principal-name = v1 }, p-tags)
+
+  record DescribedDelegationToken where
+    principal-type :: KafkaString
+    principal-name :: KafkaString
+    token-requester-principal-type :: KafkaString
+    token-requester-principal-name :: KafkaString
+    issue-timestamp :: I64
+    expiry-timestamp :: I64
+    max-timestamp :: I64
+    token-id :: KafkaString
+    hmac :: KafkaBytes
+    renewers :: KafkaArray DescribedDelegationTokenRenewer
+
+  default-described-delegation-token :: DescribedDelegationToken
+  default-described-delegation-token = DescribedDelegationToken { principal-type = mk-kafka-string "", principal-name = mk-kafka-string "", token-requester-principal-type = mk-kafka-string "", token-requester-principal-name = mk-kafka-string "", issue-timestamp = 0, expiry-timestamp = 0, max-timestamp = 0, token-id = mk-kafka-string "", hmac = mk-kafka-bytes (bytes-new 0), renewers = empty-kafka-array }
+
+  put-described-delegation-token :: I16 -> BytesBuilder %1 -> DescribedDelegationToken -> BytesBuilder
+  put-described-delegation-token ver bb0 msg =
+    let bb1 = (put-versioned-string ver 2) bb0 msg.principal-type in
+    let bb2 = (put-versioned-string ver 2) bb1 msg.principal-name in
+    let bb3 = if ge-i16 ver 3 then (put-versioned-string ver 2) bb2 msg.token-requester-principal-type else bb2 in
+    let bb4 = if ge-i16 ver 3 then (put-versioned-string ver 2) bb3 msg.token-requester-principal-name else bb3 in
+    let bb5 = put-i64-be bb4 msg.issue-timestamp in
+    let bb6 = put-i64-be bb5 msg.expiry-timestamp in
+    let bb7 = put-i64-be bb6 msg.max-timestamp in
+    let bb8 = (put-versioned-string ver 2) bb7 msg.token-id in
+    let bb9 = (put-versioned-bytes ver 2) bb8 msg.hmac in
+    let bb10 = (put-versioned-array ver 2 (put-described-delegation-token-renewer ver)) bb9 msg.renewers in
+    if ge-i16 ver 2 then put-empty-tagged-fields bb10 else bb10
+
+  get-described-delegation-token :: I16 -> Bytes -> I64 -> I64 -> Result WireError (DescribedDelegationToken, I64)
+  get-described-delegation-token ver buf p0 end =
+    case get-versioned-string ver 2 buf p0 end of
+      Err e -> Err e
+      Ok (v0, p1) ->
+        case get-versioned-string ver 2 buf p1 end of
+          Err e -> Err e
+          Ok (v1, p2) ->
+            case (if ge-i16 ver 3 then get-versioned-string ver 2 buf p2 end else Ok (mk-kafka-string "", p2)) of
+              Err e -> Err e
+              Ok (v2, p3) ->
+                case (if ge-i16 ver 3 then get-versioned-string ver 2 buf p3 end else Ok (mk-kafka-string "", p3)) of
+                  Err e -> Err e
+                  Ok (v3, p4) ->
+                    case get-i64-be buf p4 end of
+                      Err e -> Err e
+                      Ok (v4, p5) ->
+                        case get-i64-be buf p5 end of
+                          Err e -> Err e
+                          Ok (v5, p6) ->
+                            case get-i64-be buf p6 end of
+                              Err e -> Err e
+                              Ok (v6, p7) ->
+                                case get-versioned-string ver 2 buf p7 end of
+                                  Err e -> Err e
+                                  Ok (v7, p8) ->
+                                    case get-versioned-bytes ver 2 buf p8 end of
+                                      Err e -> Err e
+                                      Ok (v8, p9) ->
+                                        case get-versioned-array ver 2 (get-described-delegation-token-renewer ver) buf p9 end of
+                                          Err e -> Err e
+                                          Ok (v9, p10) ->
+                                            case (if ge-i16 ver 2 then skip-tagged-fields buf p10 end else Ok p10) of
+                                              Err e -> Err e
+                                              Ok p-tags ->
+                                                Ok (DescribedDelegationToken { principal-type = v0, principal-name = v1, token-requester-principal-type = v2, token-requester-principal-name = v3, issue-timestamp = v4, expiry-timestamp = v5, max-timestamp = v6, token-id = v7, hmac = v8, renewers = v9 }, p-tags)
+
+  record DescribeDelegationTokenResponse where
+    error-code :: I16
+    tokens :: KafkaArray DescribedDelegationToken
+    throttle-time-ms :: I32
+
+  default-describe-delegation-token-response :: DescribeDelegationTokenResponse
+  default-describe-delegation-token-response = DescribeDelegationTokenResponse { error-code = 0, tokens = empty-kafka-array, throttle-time-ms = 0 }
+
+  put-describe-delegation-token-response :: I16 -> BytesBuilder %1 -> DescribeDelegationTokenResponse -> BytesBuilder
+  put-describe-delegation-token-response ver bb0 msg =
+    let bb1 = put-i16-be bb0 msg.error-code in
+    let bb2 = (put-versioned-array ver 2 (put-described-delegation-token ver)) bb1 msg.tokens in
+    let bb3 = put-i32-be bb2 msg.throttle-time-ms in
+    if ge-i16 ver 2 then put-empty-tagged-fields bb3 else bb3
+
+  get-describe-delegation-token-response :: I16 -> Bytes -> I64 -> I64 -> Result WireError (DescribeDelegationTokenResponse, I64)
+  get-describe-delegation-token-response ver buf p0 end =
+    case get-i16-be buf p0 end of
+      Err e -> Err e
+      Ok (v0, p1) ->
+        case get-versioned-array ver 2 (get-described-delegation-token ver) buf p1 end of
+          Err e -> Err e
+          Ok (v1, p2) ->
+            case get-i32-be buf p2 end of
+              Err e -> Err e
+              Ok (v2, p3) ->
+                case (if ge-i16 ver 2 then skip-tagged-fields buf p3 end else Ok p3) of
+                  Err e -> Err e
+                  Ok p-tags ->
+                    Ok (DescribeDelegationTokenResponse { error-code = v0, tokens = v1, throttle-time-ms = v2 }, p-tags)
+
+  describe-delegation-token-response-min-version :: I16
+  describe-delegation-token-response-min-version = 1
+
+  describe-delegation-token-response-max-version :: I16
+  describe-delegation-token-response-max-version = 3
+
+  describe-delegation-token-response-meta :: MessageMeta
+  describe-delegation-token-response-meta = MessageMeta { api-key = 41, min-version = 1, max-version = 3, flexible-version = Some 2 }
+
+  encode-describe-delegation-token-response :: I16 -> DescribeDelegationTokenResponse -> Result WireError Bytes
+  encode-describe-delegation-token-response ver msg =
+    if ge-i16 ver 1 && le-i16 ver 3 then
+      Ok (run-wire-put-with (put-describe-delegation-token-response ver) msg)
+    else
+      Err (WireUnsupportedVersion "DescribeDelegationTokenResponse" ver)
+
+  decode-describe-delegation-token-response :: I16 -> Bytes -> Result WireError DescribeDelegationTokenResponse
+  decode-describe-delegation-token-response ver buf =
+    if ge-i16 ver 1 && le-i16 ver 3 then
+      run-wire-get (get-describe-delegation-token-response ver) buf
+    else
+      Err (WireUnsupportedVersion "DescribeDelegationTokenResponse" ver)
+
+  implicit instance KafkaMessage_DescribeDelegationTokenResponse :: KafkaMessage DescribeDelegationTokenResponse where
+    message-meta _ = describe-delegation-token-response-meta
+
+  implicit instance WireCodec_DescribeDelegationTokenResponse :: WireCodec DescribeDelegationTokenResponse where
+    wire-encode ver msg = encode-describe-delegation-token-response ver msg
+    wire-decode ver buf = decode-describe-delegation-token-response ver buf

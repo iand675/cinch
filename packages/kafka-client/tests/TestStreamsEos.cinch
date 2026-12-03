@@ -1,0 +1,789 @@
+-- | Real native Streams EOS paths over the shared Kafka wire-protocol mock.
+module TestStreamsEos where
+  import Data.Bool
+  import Data.Bytes
+  import Data.Core
+  import Data.Int
+  import Data.List
+  import Data.Machine
+  import Data.Mutable.Var
+  import Data.Nat
+  import Data.Option
+  import Data.Result
+  import Data.String
+  import Kafka
+  import Effect.Clock
+  import Effect.Concurrent.MVar
+  import MockControl
+  import Kafka.Streams.Assignor
+  import Kafka.Network.Cluster
+  import Kafka.Streams.Kernel
+  import Kafka.Streams.Checkpoint
+  import Kafka.Streams.Provision
+  import Kafka.Protocol.RecordBatch
+  import Kafka.Protocol.Wire
+  import Kafka.Protocol.Compression.Types
+
+  export test-owned-default-mode, test-connected-source-tasks, test-background-rejoin
+  export test-unknown-member-rejoin, test-failure-stage, test-fencing
+
+  and-then :: forall e a b. Result String a -> (a ->{e} Result String b) ->{e} Result String b
+  and-then result next = case result of Err why -> Err why; Ok value -> next value
+
+  check :: String -> Bool -> Result String Unit
+  check name condition = if condition then Ok () else Err name
+
+  kafka :: forall a. Result KafkaError a -> Result String a
+  kafka result = case result of Err e -> Err (kafka-error-message e); Ok value -> Ok value
+
+  rejected :: forall a. String -> Result KafkaError a -> Result String Unit
+  rejected name result = case result of Err _ -> Ok (); Ok _ -> Err name
+
+  failed-code :: forall a. String -> I16 -> Result KafkaError a -> Result String Unit
+  failed-code name code result = case result of
+    Ok _ -> Err name
+    Err e -> if eq-i16 e.error-code code then Ok () else Err (string-concat name (string-concat ": " (kafka-error-message e)))
+
+  same :: String -> String -> Bool
+  same a b = eq-i64 (string-compare a b) 0
+
+  key :: Bytes
+  key = string-to-bytes "shared-key"
+
+  fast-producer :: Bool -> ProducerConfig
+  fast-producer idempotent = ProducerConfig {
+    connection = default-connection-config, acks = AcksAll, compression = NoCompression,
+    batch-size = 16384, linger-ms = 0, max-request-size = 1048576,
+    retries = 1, retry-backoff-ms = 0, request-timeout-ms = 1000, idempotent = idempotent
+  }
+
+  eos-config :: String -> I64 -> StreamsConfig
+  eos-config app interval = StreamsConfig {
+    application-id = app, commit-interval-ms = interval, grace-period-ms = 0, close-timeout-ms = 1000, processing-guarantee = ExactlyOnceV2
+  }
+
+  make-builder :: forall (r :: Region). U8 ->{Mut r} StreamsBuilder r
+  make-builder mode =
+    let builder = streams-builder-new () in
+    let input = stream-from-topic builder (typed-topic "input" string-serde string-serde) in
+    let records = if eq-u8 mode 3 then kstream-merge input (stream-from-topic builder (typed-topic "right" string-serde string-serde)) else input in
+    let _ = (if eq-u8 mode 2 then () else
+      let count = kgrouped-count "counts" (kstream-group-by-key records) in
+      let window = windowed-count "windows" (kgrouped-windowed-by (TumblingWindow 1000) (kstream-group-by-key records)) in
+      let _ = table-from-topic builder (typed-topic "input" string-serde string-serde) "source-table" in
+      if eq-u8 mode 0 || eq-u8 mode 3 then
+        let _ = ktable-to-topic "output" count in kstream-to-topic "window-output" window
+      else ()) in
+    builder
+
+
+
+  with-runtime :: forall (r :: Region) a. using (io :: Io r) => String -> I64 -> StreamsBuilder r -> BrokerPool r -> PreparedBrokerPool %aff -> String -> (KafkaStreams r ->{Async r, IO r, Mut r, Cancel r, MVar, Diverge} Result KafkaError a) %aff ->{Async r, IO r, Mut r, Cancel r, MVar, Diverge} Result KafkaError a
+  with-runtime app interval builder pool prepared instance-id body =
+    with-runtime-source (fast-source app False) app interval builder pool prepared instance-id body
+
+  with-runtime-source :: forall (r :: Region) a. using (io :: Io r) => ConsumerConfig -> String -> I64 -> StreamsBuilder r -> BrokerPool r -> PreparedBrokerPool %aff -> String -> (KafkaStreams r ->{Async r, IO r, Mut r, Cancel r, MVar, Diverge} Result KafkaError a) %aff ->{Async r, IO r, Mut r, Cancel r, MVar, Diverge} Result KafkaError a
+  with-runtime-source source-config app interval builder pool prepared instance-id body =
+    with-streams-eos-configured (eos-config app interval) builder pool prepared
+      source-config (default-consumer-config "") (TransactionConfig {
+        producer = fast-producer True, transactional-id = string-concat app (string-concat "-" instance-id), transaction-timeout-ms = 60000
+      }) body
+
+  fast-source :: String -> Bool -> ConsumerConfig
+  fast-source app auto =
+    let base = default-consumer-config app in
+    ConsumerConfig {
+      connection = base.connection, group-id = base.group-id, auto-offset-reset = base.auto-offset-reset,
+      enable-auto-commit = auto, auto-commit-interval-ms = base.auto-commit-interval-ms,
+      isolation-level = base.isolation-level, max-poll-records = base.max-poll-records,
+      fetch-min-bytes = base.fetch-min-bytes, fetch-max-bytes = base.fetch-max-bytes,
+      max-partition-fetch-bytes = base.max-partition-fetch-bytes, fetch-max-wait-ms = base.fetch-max-wait-ms,
+      session-timeout-ms = base.session-timeout-ms, rebalance-timeout-ms = base.rebalance-timeout-ms,
+      heartbeat-interval-ms = 1
+    }
+
+  record Fixture (r :: Region) where
+    app :: String
+    address :: BrokerAddress
+    control :: BrokerConnection r
+    pool :: BrokerPool r
+    prepared :: PreparedBrokerPool
+    builder :: StreamsBuilder r
+    runtime :: KafkaStreams r
+    input-producer :: Producer r
+    observer :: Consumer r
+    offsets :: Consumer r
+    membership :: GroupMembership
+
+  with-fixture :: forall (r :: Region). using (io :: Io r) => String -> U8 -> I64 -> (Fixture r ->{Async r, IO r, Mut r, Cancel r, MVar, Diverge} Result String Unit) %aff ->{Async r, IO r, Mut r, Cancel r, MVar, Diverge} Result String Unit
+  with-fixture app mode interval body = case mock-address-from-env () of
+    Err e -> Err (kafka-error-message e)
+    Ok address -> case conn-connect address default-connection-config of
+      Err e -> Err (kafka-error-message e)
+      Ok control ->
+        let setup = and-then (kafka (mock-control-reset control app address)) (\_ ->
+          and-then (kafka (mock-control-add-topic control "input" 2)) (\_ ->
+          and-then (kafka (mock-control-add-topic control "output" 1)) (\_ ->
+          and-then (kafka (mock-control-add-topic control "window-output" 1)) (\_ ->
+          kafka (mock-control-add-topic control "right" (if eq-u8 mode 3 then 2 else 1)))))) in
+        let outcome = (case setup of
+          Err why -> Err why
+          Ok _ -> case conn-connect address default-connection-config of
+            Err e -> Err (kafka-error-message e)
+            Ok connection ->
+              let raw = pool-from-connection default-connection-config connection in
+              let result = (case prepare-group-pools raw default-connection-config of
+                Err e -> Err (kafka-error-message e)
+                Ok (pool, prepared) -> case producer-from-pool (fast-producer False) pool of
+                  Err e -> Err (kafka-error-message e)
+                  Ok input-producer -> case consumer-from-pool (default-consumer-config "") pool of
+                    Err e -> let _ = producer-close input-producer in Err (kafka-error-message e)
+                    Ok observer -> case consumer-from-pool (default-consumer-config app) pool of
+                      Err e -> let _ = producer-close input-producer in let _ = consumer-close observer in Err (kafka-error-message e)
+                      Ok offsets ->
+                        let builder = make-builder mode in
+                        let result = (with-runtime app interval builder pool prepared "process-1"
+                          (run-fixture-body app address control pool prepared builder input-producer observer offsets body)) in
+                        let _ = producer-close input-producer in
+                        let _ = consumer-close observer in
+                        let _ = consumer-close offsets in kafka result) in
+              let _ = pool-close raw in result) in
+        let _ = conn-close control in outcome
+
+  run-fixture-body :: forall (r :: Region). using (io :: Io r) => String -> BrokerAddress -> BrokerConnection r -> BrokerPool r -> PreparedBrokerPool -> StreamsBuilder r -> Producer r -> Consumer r -> Consumer r -> (Fixture r ->{Async r, IO r, Mut r, Cancel r, MVar, Diverge} Result String Unit) %aff -> KafkaStreams r ->{Async r, IO r, Mut r, Cancel r, MVar, Diverge} Result KafkaError Unit
+  run-fixture-body app address control pool prepared builder input-producer observer offsets body runtime =
+    case streams-eos-join runtime 1 of
+      Err e -> Err e
+      Ok membership -> case body (Fixture {
+        app = app, address = address, control = control, pool = pool, prepared = prepared, builder = builder, runtime = runtime,
+        input-producer = input-producer, observer = observer, offsets = offsets, membership = membership
+      }) of Err why -> Err (mk-kafka-error UnknownError why); Ok _ -> Ok ()
+
+  put-source :: forall (r :: Region). using (io :: Io r) => Fixture r -> String -> I32 -> Option Bytes ->{Async r, IO r, Mut r, Cancel r, MVar, Diverge} Result String Unit
+  put-source f source partition value = case producer-send-to-partition f.input-producer source partition (Some key) value Nil of
+    Err e -> Err (kafka-error-message e)
+    Ok _ -> Ok ()
+
+  put-input :: forall (r :: Region). using (io :: Io r) => Fixture r -> I32 -> Option Bytes ->{Async r, IO r, Mut r, Cancel r, MVar, Diverge} Result String Unit
+  put-input f partition value = put-source f "input" partition value
+
+  read-output :: forall (r :: Region). using (io :: Io r) => Fixture r -> IsolationLevel ->{Async r, IO r, Mut r, Cancel r, MVar, Diverge} Result String (List ConsumerRecord)
+  read-output f isolation =
+    let tp = TopicPartition { topic = "output", partition = 0 } in
+    let _ = consumer-set-isolation f.observer isolation in
+    case consumer-assign f.observer [tp] of
+      Err e -> Err (kafka-error-message e)
+      Ok _ -> case consumer-seek-to-beginning f.observer [tp] of
+        Err e -> Err (kafka-error-message e)
+        Ok _ -> kafka (consumer-poll f.observer 1)
+
+  output-count :: forall (r :: Region). using (io :: Io r) => Fixture r -> Nat ->{Async r, IO r, Mut r, Cancel r, MVar, Diverge} Result String Unit
+  output-count f expected = and-then (read-output f ReadCommitted) (\records -> check "read_committed output count" (list-length records == expected))
+
+  committed-topic :: forall (r :: Region). using (io :: Io r) => Fixture r -> String -> I32 -> Option I64 ->{Async r, IO r, Mut r, Cancel r, MVar, Diverge} Result String Unit
+  committed-topic f source partition expected = case consumer-committed f.offsets (TopicPartition { topic = source, partition = partition }) of
+    Err e -> Err (kafka-error-message e)
+    Ok actual -> case (actual, expected) of
+      (None, None) -> Ok ()
+      (Some got, Some want) -> check "transactional input offset" (eq-i64 got want)
+      _ -> Err "transactional offset presence mismatch"
+
+  committed :: forall (r :: Region). using (io :: Io r) => Fixture r -> I32 -> Option I64 ->{Async r, IO r, Mut r, Cancel r, MVar, Diverge} Result String Unit
+  committed f partition expected = committed-topic f "input" partition expected
+
+  find-task :: I32 -> List EosTask -> Option EosTask
+  find-task partition tasks = case tasks of
+    Nil -> None
+    Cons task rest -> if eq-i32 task.partition partition then Some task else find-task partition rest
+
+  task-store :: forall (r :: Region). KafkaStreams r -> I32 -> I64 ->{Mut r} Result String Unit
+  task-store runtime partition expected = case find-task partition (streams-eos-tasks runtime) of
+    None -> Err "expected isolated partition task"
+    Some task -> case runtime-lookup-kv task.live "counts" key of
+      None -> check "empty restored count store" (eq-i64 expected 0)
+      Some value -> case serde-deserialize i64-serde value of
+        Err why -> Err why
+        Ok actual -> check "per-task aggregate count" (eq-i64 actual expected)
+
+  window-sum :: List (Window, Bytes) -> Result String I64
+  window-sum entries = case entries of
+    Nil -> Ok 0
+    Cons (_, value) rest -> and-then (serde-deserialize i64-serde value) (\n -> and-then (window-sum rest) (\more -> Ok (wrapping-add-i64 n more)))
+
+  task-window :: forall (r :: Region). KafkaStreams r -> I32 -> I64 ->{Mut r} Result String Unit
+  task-window runtime partition expected = case find-task partition (streams-eos-tasks runtime) of
+    None -> Err "expected window task"
+    Some task -> and-then (window-sum (runtime-lookup-window task.live "windows" key 0 9223372036854775807)) (\actual -> check "restored window aggregates" (eq-i64 actual expected))
+
+  task-table-empty :: forall (r :: Region). KafkaStreams r -> I32 ->{Mut r} Result String Unit
+  task-table-empty runtime partition = case find-task partition (streams-eos-tasks runtime) of
+    None -> Err "expected source table task"
+    Some task -> check "source-backed table tombstone" (case runtime-lookup-kv task.live "source-table" key of None -> True; Some _ -> False)
+
+  cycle :: forall (r :: Region). using (io :: Io r) => Fixture r -> Nat ->{Async r, IO r, Mut r, Cancel r, MVar, Diverge} Result String Unit
+  cycle f expected = and-then (kafka (streams-eos-cycle f.runtime 1)) (\actual -> check "processed input count" (actual == expected))
+
+  commit :: forall (r :: Region). using (io :: Io r) => Fixture r ->{Async r, IO r, Mut r, Cancel r, MVar, Diverge} Result String Unit
+  commit f = kafka (streams-eos-commit f.runtime)
+
+  fresh-restart-mode :: forall (r :: Region). using (io :: Io r) => Fixture r -> U8 -> I64 -> I64 -> Nat ->{Async r, IO r, Mut r, Cancel r, MVar, Diverge} Result String Unit
+  fresh-restart-mode f mode left right outputs = and-then (kafka (streams-eos-close f.runtime)) (\_ ->
+    let fresh-builder = make-builder mode in
+    kafka (with-runtime f.app 9223372036854775807 fresh-builder f.pool f.prepared "process-2" (\restored ->
+      let result = and-then (kafka (streams-eos-join restored 1)) (\_ ->
+        and-then (task-store restored 0 left) (\_ ->
+        and-then (task-store restored 1 right) (\_ ->
+        and-then (task-window restored 0 left) (\_ ->
+        and-then (task-window restored 1 right) (\_ ->
+        and-then (kafka (streams-eos-cycle restored 1)) (\count ->
+        and-then (check "fresh restart must not replay committed input" (count == 0)) (\_ -> output-count f outputs))))))) in
+      case result of Err why -> Err (mk-kafka-error UnknownError why); Ok _ -> Ok ())))
+
+  fresh-restart :: forall (r :: Region). using (io :: Io r) => Fixture r -> I64 -> I64 -> Nat ->{Async r, IO r, Mut r, Cancel r, MVar, Diverge} Result String Unit
+  fresh-restart f left right outputs = fresh-restart-mode f 0 left right outputs
+
+  marker-key :: Bytes
+  marker-key = string-to-bytes "cinch.streams.checkpoint.v1"
+
+  write-marker :: forall (r :: Region). using (io :: Io r) => Fixture r -> EosTask -> Bytes -> Bytes ->{Async r, IO r, Mut r, Cancel r, MVar, Diverge} Result String Unit
+  write-marker f task identity value = case producer-send-to-partition f.input-producer (checkpoint-topic f.app task.plan) task.partition (Some marker-key) (Some value) (checkpoint-headers identity) of
+    Err e -> Err (kafka-error-message e)
+    Ok _ -> Ok ()
+
+  marker-identity :: forall (r :: Region). Fixture r -> EosTask -> Bytes
+  marker-identity f task = checkpoint-identity f.app (streams-eos-state-identity f.runtime) task.plan.task-name task.partition "checkpoint"
+
+  counts-binding :: List ChangelogBinding -> Option ChangelogBinding
+  counts-binding bindings = case bindings of
+    Nil -> None
+    Cons binding rest -> if same binding.store.store-name "counts" then Some binding else counts-binding rest
+
+  heartbeat-matches :: forall (r :: Region). using (io :: Io r) => KafkaStreams r ->{Mut r, MVar, Cancel r, Diverge} Result String Unit
+  heartbeat-matches runtime = case streams-eos-await-heartbeat runtime of
+    None -> Err "background heartbeat wait was cancelled"
+    Some actual -> case streams-eos-membership runtime of
+      None -> Err "heartbeat has no current runtime membership"
+      Some current -> check "real background worker heartbeat uses actual generation/member"
+        (same actual.group-id current.group-id && same actual.member-id current.member-id && eq-i32 actual.generation-id current.generation-id)
+
+  assigned-parts :: String -> List MemberAssignment -> List TopicPartition
+  assigned-parts name assignments = case assignments of
+    Nil -> Nil
+    Cons assignment rest -> if same name assignment.member-id then assignment.partitions else assigned-parts name rest
+
+  has-part :: String -> I32 -> List TopicPartition -> Bool
+  has-part topic partition parts = case parts of
+    Nil -> False
+    Cons tp rest -> (same topic tp.topic && eq-i32 partition tp.partition) || has-part topic partition rest
+
+  complete-pairs :: I32 -> List TopicPartition -> Bool
+  complete-pairs partition parts =
+    if ge-i32 partition 3 then True
+    else (has-part "left" partition parts == has-part "right" partition parts) && complete-pairs (wrapping-add-i32 partition 1) parts
+
+  test-task-assigner :: Unit -> Result String Unit
+  test-task-assigner _ =
+    let plan = TopologyTask { task-name = "joined", source-topics = ["left", "right"], task-stores = Nil } in
+    let owned = [TopicPartition { topic = "left", partition = 0 }, TopicPartition { topic = "right", partition = 0 },
+      TopicPartition { topic = "left", partition = 1 }, TopicPartition { topic = "right", partition = 1 },
+      TopicPartition { topic = "left", partition = 2 }, TopicPartition { topic = "right", partition = 2 }] in
+    and-then (streams-task-assigner [plan] [("left", 3), ("right", 3)]) (\assigner ->
+      let first = assigner [MemberSubscription { member-id = "c0", topics = ["left", "right"], owned-partitions = owned },
+        MemberSubscription { member-id = "c1", topics = ["left", "right"], owned-partitions = Nil }] in
+      let c0 = assigned-parts "c0" first in
+      let c1 = assigned-parts "c1" first in
+      and-then (check "cooperative task move withheld until whole task revoked" (list-length c0 == 4 && list-length c1 == 0 && complete-pairs 0 c0)) (\_ ->
+      let second = assigner [MemberSubscription { member-id = "c0", topics = ["left", "right"], owned-partitions = c0 },
+        MemberSubscription { member-id = "c1", topics = ["left", "right"], owned-partitions = c1 }] in
+      let next0 = assigned-parts "c0" second in
+      let next1 = assigned-parts "c1" second in
+      and-then (check "task-aware balancing assigns complete co-partitioned tasks" (list-length next0 == 4 && list-length next1 == 2 && complete-pairs 0 next0 && complete-pairs 0 next1)) (\_ ->
+      let partial = assigner [MemberSubscription { member-id = "c0", topics = ["left", "right"], owned-partitions = [TopicPartition { topic = "left", partition = 0 }] },
+        MemberSubscription { member-id = "c1", topics = ["left", "right"], owned-partitions = [TopicPartition { topic = "right", partition = 0 }] }] in
+      and-then (check "ANY partial source claim withholds the complete task" (not (has-part "left" 0 (assigned-parts "c0" partial)) && not (has-part "right" 0 (assigned-parts "c0" partial)) && not (has-part "left" 0 (assigned-parts "c1" partial)) && not (has-part "right" 0 (assigned-parts "c1" partial)))) (\_ ->
+      and-then (check "overlapping task source components are rejected" (case streams-task-assigner [plan, TopologyTask { task-name = "overlap", source-topics = ["left"], task-stores = Nil }] [("left", 3), ("right", 3)] of Err _ -> True; Ok _ -> False)) (\_ ->
+      let graph = topology-add-source "source" "left" topology-empty in
+      let other = topology-add-source "source" "right" topology-empty in
+      check "wire assignment protocol binds canonical topology" (not (same (streams-assignment-protocol graph) (streams-assignment-protocol other))))))))
+
+  test-checkpoint-codec :: Unit -> Result String Unit
+  test-checkpoint-codec _ =
+    let identity = sha256-bytes (string-to-bytes "codec identity") in
+    let binding = ChangelogBinding {
+      store = StateStoreSpec { store-name = "kv", store-kind = "kv", changelog-topic = None },
+      tp = TopicPartition { topic = "app-kv-changelog", partition = 0 }, source-backed = False, identity = identity
+    } in
+    let before = runtime-put-kv "kv" key (Some (string-to-bytes "old")) runtime-state-empty in
+    let cp = DurableCheckpoint { sources = [(TopicPartition { topic = "input", partition = 0 }, 4)], stores = [StorePosition { store-name = "kv", next-offset = 9 }], wall-clock-ms = 1234 } in
+    and-then (check "checkpoint namespace binds actual cluster" (ne-i64 (bytes-compare (checkpoint-namespace "cluster-a" identity) (checkpoint-namespace "cluster-b" identity)) 0)) (\_ ->
+    and-then (checkpoint-decode (checkpoint-encode cp)) (\decoded ->
+    and-then (check "checkpoint lossless codec" (eq-i64 (bytes-compare (checkpoint-encode cp) (checkpoint-encode decoded)) 0)) (\_ ->
+    and-then (check "checkpoint trailing bytes rejected" (case checkpoint-decode (run-wire-put (\bb -> put-u8 (put-raw-bytes bb (checkpoint-encode cp)) 0)) of Err _ -> True; Ok _ -> False)) (\_ ->
+    and-then (check "checkpoint malformed data rejected" (case checkpoint-decode (string-to-bytes "bad") of Err _ -> True; Ok _ -> False)) (\_ ->
+    case checkpoint-delta binding before runtime-state-empty of
+      Cons deletion Nil -> and-then (check "KV tombstone emitted" (case deletion.val of None -> True; Some _ -> False)) (\_ ->
+        and-then (checkpoint-apply binding deletion before) (\after ->
+        and-then (check "KV tombstone replay" (case runtime-lookup-kv after "kv" key of None -> True; Some _ -> False)) (\_ ->
+        let bad = RawStreamRecord { topic = deletion.topic, partition = deletion.partition, offset = deletion.offset, timestamp = deletion.timestamp, key = deletion.key, val = deletion.val, headers = Nil } in
+        check "changelog identity required" (case checkpoint-apply binding bad before of Err _ -> True; Ok _ -> False))))
+      _ -> Err "expected one KV tombstone")))))
+
+  test-window-codec :: Unit -> Result String Unit
+  test-window-codec _ =
+    let binding = ChangelogBinding {
+      store = StateStoreSpec { store-name = "window", store-kind = "window", changelog-topic = None },
+      tp = TopicPartition { topic = "app-window-changelog", partition = 2 }, source-backed = False,
+      identity = sha256-bytes (string-to-bytes "window identity")
+    } in
+    let window = Window { start-ms = 17, end-ms = 43 } in
+    let full = runtime-put-window "window" key window (string-to-bytes "value") runtime-state-empty in
+    case checkpoint-delta binding runtime-state-empty full of
+      Cons update Nil -> and-then (checkpoint-apply binding update runtime-state-empty) (\restored ->
+        and-then (check "window exact bounds/value replay" (case runtime-lookup-window restored "window" key 0 100 of
+          Cons (actual, value) Nil -> window-eq window actual && eq-i64 (bytes-compare value (string-to-bytes "value")) 0
+          _ -> False)) (\_ ->
+        case checkpoint-delta binding full runtime-state-empty of
+          Cons deletion Nil -> and-then (check "window tombstone emitted" (case deletion.val of None -> True; Some _ -> False)) (\_ ->
+            and-then (checkpoint-apply binding deletion restored) (\empty ->
+              check "window exact-bound tombstone replay" (case runtime-lookup-window empty "window" key 0 100 of Nil -> True; _ -> False)))
+          _ -> Err "expected one window tombstone"))
+      _ -> Err "expected one exact-bound window update"
+
+  test-atomic-tasks :: forall (r :: Region). using (io :: Io r) => Unit ->{Async r, IO r, Mut r, Cancel r, MVar, Diverge} Result String Unit
+  test-atomic-tasks _ = with-fixture "eos-atomic" 0 9223372036854775807 (\f ->
+    and-then (put-input f 0 (Some (string-to-bytes "left"))) (\_ ->
+    and-then (put-input f 1 (Some (string-to-bytes "right-a"))) (\_ ->
+    and-then (put-input f 1 (Some (string-to-bytes "right-b"))) (\_ ->
+    and-then (cycle f 3) (\_ ->
+    and-then (output-count f 0) (\_ ->
+    and-then (task-store f.runtime 0 1) (\_ ->
+    and-then (task-store f.runtime 1 2) (\_ ->
+    and-then (commit f) (\_ ->
+    and-then (output-count f 3) (\_ ->
+    and-then (committed f 0 (Some 1)) (\_ ->
+    and-then (committed f 1 (Some 2)) (\_ ->
+    and-then (task-window f.runtime 0 1) (\_ ->
+    and-then (task-window f.runtime 1 2) (\_ ->
+    fresh-restart f 1 2 3))))))))))))))
+
+
+  test-connected-source-tasks :: forall (r :: Region). using (io :: Io r) => Unit ->{Async r, IO r, Mut r, Cancel r, MVar, Diverge} Result String Unit
+  test-connected-source-tasks _ = with-fixture "eos-connected-sources" 3 9223372036854775807 (\f ->
+    and-then (put-input f 0 (Some (string-to-bytes "left"))) (\_ ->
+    and-then (put-source f "right" 0 (Some (string-to-bytes "right-zero"))) (\_ ->
+    and-then (put-source f "right" 1 (Some (string-to-bytes "right-one"))) (\_ ->
+    and-then (cycle f 3) (\_ ->
+    and-then (task-store f.runtime 0 2) (\_ ->
+    and-then (task-store f.runtime 1 1) (\_ ->
+    and-then (commit f) (\_ ->
+    and-then (output-count f 3) (\_ ->
+    and-then (committed f 0 (Some 1)) (\_ ->
+    and-then (committed-topic f "right" 0 (Some 1)) (\_ ->
+    and-then (committed-topic f "right" 1 (Some 1)) (\_ ->
+    fresh-restart-mode f 3 2 1 3))))))))))))
+
+  test-auto-commit :: forall (r :: Region). using (io :: Io r) => Unit ->{Async r, IO r, Mut r, Cancel r, MVar, Diverge} Result String Unit
+  test-auto-commit _ = with-fixture "eos-auto" 0 0 (\f ->
+    and-then (check "EOS default commit interval is 100ms" (eq-i64 (eos-streams-config "app").commit-interval-ms 100)) (\_ ->
+    and-then (put-input f 0 (Some (string-to-bytes "value"))) (\_ ->
+    and-then (cycle f 1) (\_ ->
+    and-then (check "zero interval commits actual transaction" (eq-u8 (streams-eos-control f.runtime).phase eos-running)) (\_ ->
+    and-then (output-count f 1) (\_ ->
+    and-then (committed f 0 (Some 1)) (\_ ->
+    Ok ())))))))
+
+  test-failure-stage :: forall (r :: Region). using (io :: Io r) => String -> U8 -> I16 ->{Async r, IO r, Mut r, Cancel r, MVar, Diverge} Result String Unit
+  test-failure-stage app mode api = with-fixture app mode 9223372036854775807 (\f ->
+    and-then (put-input f 0 (Some (string-to-bytes "first"))) (\_ ->
+    and-then (cycle f 1) (\_ ->
+    and-then (commit f) (\_ ->
+    and-then (put-input f 0 (Some (string-to-bytes "second"))) (\_ ->
+    and-then (cycle f 1) (\_ ->
+    and-then (and-then (kafka (mock-control-inject-fault f.control api 7 2)) (\_ -> failed-code "transaction stage error must propagate" 7 (streams-eos-commit f.runtime))) (\_ ->
+    and-then (check "failed transaction resolves before new input" (eq-u8 (streams-eos-control f.runtime).phase eos-running)) (\_ ->
+    and-then (committed f 0 (Some 1)) (\_ ->
+    and-then (output-count f (if eq-u8 mode 0 then 1 else 0)) (\_ ->
+    and-then (if eq-u8 mode 2 then Ok () else task-store f.runtime 0 1) (\_ ->
+    and-then (cycle f 1) (\_ ->
+    and-then (commit f) (\_ ->
+    and-then (committed f 0 (Some 2)) (\_ ->
+    and-then (output-count f (if eq-u8 mode 0 then 2 else 0)) (\_ ->
+    if eq-u8 mode 2 then Ok () else task-store f.runtime 0 2)))))))))))))))
+
+  test-unknown-endtxn :: forall (r :: Region). using (io :: Io r) => Unit ->{Async r, IO r, Mut r, Cancel r, MVar, Diverge} Result String Unit
+  test-unknown-endtxn _ = with-fixture "eos-unknown-endtxn" 0 9223372036854775807 (\f ->
+    and-then (put-input f 0 (Some (string-to-bytes "first"))) (\_ ->
+    and-then (cycle f 1) (\_ ->
+    and-then (commit f) (\_ ->
+    and-then (put-input f 0 (Some (string-to-bytes "second"))) (\_ ->
+    and-then (cycle f 1) (\_ ->
+    and-then (and-then (kafka (mock-control-drop-end-txn-acks f.control 2)) (\_ -> rejected "lost EndTxn ACK must not be reported as success" (streams-eos-commit f.runtime))) (\_ ->
+    and-then (check "unknown outcome reconciled through broker barrier" (eq-u8 (streams-eos-control f.runtime).phase eos-running)) (\_ ->
+    and-then (committed f 0 (Some 2)) (\_ ->
+    and-then (task-store f.runtime 0 2) (\_ ->
+    and-then (output-count f 2) (\_ ->
+    and-then (cycle f 0) (\_ ->
+    fresh-restart f 2 0 2))))))))))))
+
+  test-revoke-and-rejoin :: forall (r :: Region). using (io :: Io r) => Unit ->{Async r, IO r, Mut r, Cancel r, MVar, Diverge} Result String Unit
+  test-revoke-and-rejoin _ = with-fixture "eos-revoke" 0 9223372036854775807 (\f ->
+    and-then (put-input f 0 (Some (string-to-bytes "pending"))) (\_ ->
+    and-then (cycle f 1) (\_ ->
+    and-then (kafka (streams-eos-revoke f.runtime)) (\_ ->
+    and-then (output-count f 1) (\_ ->
+    and-then (committed f 0 (Some 1)) (\_ ->
+    and-then (rejected "revoked task must not process" (streams-eos-cycle f.runtime 1)) (\_ ->
+    and-then (kafka (streams-eos-join f.runtime 1)) (\joined ->
+    and-then (check "rejoin retains actual broker member id" (same joined.member-id f.membership.member-id)) (\_ ->
+    and-then (check "rejoin advances actual group generation" (gt-i32 joined.generation-id f.membership.generation-id)) (\_ ->
+    and-then (task-store f.runtime 0 1) (\_ ->
+    and-then (cycle f 0) (\_ ->
+    Ok ()))))))))))))
+
+  test-lost-rewinds :: forall (r :: Region). using (io :: Io r) => Unit ->{Async r, IO r, Mut r, Cancel r, MVar, Diverge} Result String Unit
+  test-lost-rewinds _ = with-fixture "eos-lost" 0 9223372036854775807 (\f ->
+    and-then (put-input f 0 (Some (string-to-bytes "first"))) (\_ ->
+    and-then (cycle f 1) (\_ ->
+    and-then (commit f) (\_ ->
+    and-then (put-input f 0 (Some (string-to-bytes "pending"))) (\_ ->
+    and-then (cycle f 1) (\_ ->
+    and-then (kafka (streams-eos-lost f.runtime)) (\_ ->
+    and-then (committed f 0 (Some 1)) (\_ ->
+    and-then (output-count f 1) (\_ ->
+    and-then (rejected "lost task input is blocked" (streams-eos-cycle f.runtime 1)) (\_ ->
+    and-then (kafka (streams-eos-join f.runtime 1)) (\_ ->
+    and-then (task-store f.runtime 0 1) (\_ ->
+    and-then (cycle f 1) (\_ ->
+    and-then (commit f) (\_ ->
+    and-then (task-store f.runtime 0 2) (\_ ->
+    and-then (output-count f 2) (\_ ->
+    and-then (committed f 0 (Some 2)) (\_ ->
+    Ok ())))))))))))))))))
+
+  test-fencing :: forall (r :: Region). using (io :: Io r) => Unit ->{Async r, IO r, Mut r, Cancel r, MVar, Diverge} Result String Unit
+  test-fencing _ = with-fixture "eos-fenced" 0 9223372036854775807 (\f ->
+    and-then (put-input f 0 (Some (string-to-bytes "pending"))) (\_ ->
+    and-then (cycle f 1) (\_ ->
+    and-then (and-then (kafka (mock-control-inject-fault f.control 0 90 1)) (\_ -> failed-code "producer fencing must propagate" 90 (streams-eos-commit f.runtime))) (\_ ->
+    and-then (check "fencing is terminal for runtime" (eq-u8 (streams-eos-control f.runtime).phase eos-fenced)) (\_ ->
+    and-then (rejected "fenced runtime cannot consume" (streams-eos-cycle f.runtime 1)) (\_ ->
+    and-then (rejected "fenced runtime cannot regain ownership" (streams-eos-join f.runtime 1)) (\_ ->
+    and-then (committed f 0 None) (\_ ->
+    and-then (output-count f 0) (\_ ->
+    Ok ())))))))))
+
+  test-source-tombstone :: forall (r :: Region). using (io :: Io r) => Unit ->{Async r, IO r, Mut r, Cancel r, MVar, Diverge} Result String Unit
+  test-source-tombstone _ = with-fixture "eos-source-table" 0 9223372036854775807 (\f ->
+    and-then (put-input f 0 (Some (string-to-bytes "present"))) (\_ ->
+    and-then (cycle f 1) (\_ ->
+    and-then (commit f) (\_ ->
+    and-then (put-input f 0 None) (\_ ->
+    and-then (cycle f 1) (\_ ->
+    and-then (commit f) (\_ ->
+    and-then (task-table-empty f.runtime 0) (\_ ->
+    and-then (kafka (streams-eos-recover f.runtime 1)) (\_ ->
+    and-then (task-table-empty f.runtime 0) (\_ ->
+    and-then (task-store f.runtime 0 1) (\_ ->
+    and-then (committed f 0 (Some 2)) (\_ ->
+    and-then (output-count f 1) (\_ ->
+    Ok ())))))))))))))
+
+  test-bad-checkpoint :: forall (r :: Region). using (io :: Io r) => Unit ->{Async r, IO r, Mut r, Cancel r, MVar, Diverge} Result String Unit
+  test-bad-checkpoint _ = with-fixture "eos-bad-checkpoint" 0 9223372036854775807 (\f ->
+    and-then (put-input f 0 (Some (string-to-bytes "value"))) (\_ ->
+    and-then (cycle f 1) (\_ ->
+    and-then (commit f) (\_ ->
+    case find-task 0 (streams-eos-tasks f.runtime) of
+      None -> Err "expected committed task"
+      Some task -> and-then (write-marker f task (sha256-bytes (string-to-bytes "wrong application/topology")) (checkpoint-encode task.committed-checkpoint)) (\_ ->
+    and-then (rejected "foreign checkpoint identity must fail restoration" (streams-eos-recover f.runtime 1)) (\_ ->
+    and-then (rejected "failed restoration blocks input" (streams-eos-cycle f.runtime 1)) (\_ ->
+    and-then (write-marker f task (marker-identity f task) (string-to-bytes "malformed")) (\_ ->
+    and-then (rejected "malformed durable checkpoint must fail" (streams-eos-recover f.runtime 1)) (\_ ->
+    and-then (check "failed restore discards untrusted local state" (case streams-eos-tasks f.runtime of Nil -> True; _ -> False)) (\_ ->
+    Ok ()))))))))))
+
+  test-exact-log-bound :: forall (r :: Region). using (io :: Io r) => Unit ->{Async r, IO r, Mut r, Cancel r, MVar, Diverge} Result String Unit
+  test-exact-log-bound _ = with-fixture "eos-log-bound" 0 9223372036854775807 (\f ->
+    and-then (put-input f 0 (Some (string-to-bytes "value"))) (\_ ->
+    and-then (cycle f 1) (\_ ->
+    and-then (commit f) (\_ ->
+    case find-task 0 (streams-eos-tasks f.runtime) of
+      None -> Err "expected committed task"
+      Some task -> case counts-binding task.bindings of
+        None -> Err "expected count changelog binding"
+        Some binding -> and-then (kafka (producer-send-to-partition f.input-producer binding.tp.topic binding.tp.partition (Some key) (Some (string-to-bytes "untrusted future record")) Nil)) (\metadata ->
+          and-then (kafka (streams-eos-recover f.runtime 1)) (\_ ->
+    and-then (task-store f.runtime 0 1) (\_ ->
+    and-then (let forged = DurableCheckpoint { sources = task.committed-checkpoint.sources, stores = checkpoint-set-store-position "counts" (wrapping-add-i64 metadata.offset 1) task.committed-checkpoint.stores, wall-clock-ms = task.committed-checkpoint.wall-clock-ms } in write-marker f task (marker-identity f task) (checkpoint-encode forged)) (\_ ->
+    and-then (rejected "checkpoint cannot admit a foreign changelog record" (streams-eos-recover f.runtime 1)) (\_ ->
+    and-then (rejected "corrupt changelog blocks processing" (streams-eos-cycle f.runtime 1)) (\_ ->
+    Ok ()))))))))))
+
+  test-invalid-provisioning :: forall (r :: Region). using (io :: Io r) => Unit ->{Async r, IO r, Mut r, Cancel r, MVar, Diverge} Result String Unit
+  test-invalid-provisioning _ = with-fixture "eos-invalid-provision" 0 9223372036854775807 (\f ->
+    let mismatched = streams-builder-new () in
+    let left = stream-from-topic mismatched (typed-topic "input" string-serde string-serde) in
+    let right = stream-from-topic mismatched (typed-topic "right" string-serde string-serde) in
+    let _ = kstream-merge left right in
+    and-then (rejected "auto-commit cannot escape EOS transaction" (with-runtime-source (fast-source f.app True) f.app 0 f.builder f.pool f.prepared "bad-auto" (\_ -> Ok ()))) (\_ ->
+    and-then (rejected "connected unequal partition counts must fail" (with-runtime "eos-copartition-invalid" 0 mismatched f.pool f.prepared "bad-counts" (\_ -> Ok ()))) (\_ ->
+    and-then (rejected "source-backed window store must fail" (streams-provision f.pool "eos-source-window-invalid" [TopologyTask { task-name = "invalid", source-topics = ["input"], task-stores = [StateStoreSpec { store-name = "window", store-kind = "window", changelog-topic = Some "input" }] }])) (\_ ->
+    case find-task 0 (streams-eos-tasks f.runtime) of
+      None -> Err "expected task for policy validation"
+      Some task -> and-then (kafka (mock-control-set-topic-config f.control (checkpoint-topic f.app task.plan) "cleanup.policy" "delete")) (\_ ->
+        rejected "preexisting delete-policy checkpoint topic must fail" (with-runtime f.app 0 f.builder f.pool f.prepared "bad-policy" (\_ -> Ok ())))))))
+
+  test-source-boundary :: forall (r :: Region). using (io :: Io r) => Unit ->{Async r, IO r, Mut r, Cancel r, MVar, Diverge} Result String Unit
+  test-source-boundary _ = with-fixture "eos-source-boundary" 0 9223372036854775807 (\f ->
+    and-then (put-input f 0 (Some (string-to-bytes "first"))) (\_ ->
+    and-then (cycle f 1) (\_ ->
+    and-then (commit f) (\_ ->
+    and-then (put-input f 0 (Some (string-to-bytes "not processed"))) (\_ ->
+    and-then (kafka (streams-eos-recover f.runtime 1)) (\_ ->
+    and-then (task-store f.runtime 0 1) (\_ ->
+    and-then (committed f 0 (Some 1)) (\_ ->
+    and-then (cycle f 1) (\_ ->
+    and-then (commit f) (\_ ->
+    and-then (task-store f.runtime 0 2) (\_ ->
+    Ok ())))))))))))
+
+  test-wire-isolation :: forall (r :: Region). using (io :: Io r) => Unit ->{Async r, IO r, Mut r, Cancel r, MVar, Diverge} Result String Unit
+  test-wire-isolation _ = with-fixture "eos-wire-isolation" 0 9223372036854775807 (\f ->
+    and-then (kafka (txn-producer-from-pool (TransactionConfig { producer = fast-producer True, transactional-id = "eos-isolation-probe", transaction-timeout-ms = 60000 }) f.pool)) (\probe ->
+    let result = and-then (kafka (txn-init probe)) (\_ ->
+    and-then (kafka (txn-begin probe)) (\_ ->
+    and-then (kafka (txn-send probe "output" 0 (Some key) (Some (string-to-bytes "aborted")) Nil)) (\_ ->
+    and-then (output-count f 0) (\_ ->
+    and-then (and-then (read-output f ReadUncommitted) (\records -> check "uncommitted arm proves staged bytes exist" (list-length records == 1))) (\_ ->
+    and-then (kafka (producer-send-to-partition f.input-producer "output" 0 (Some key) (Some (string-to-bytes "after pending transaction")) Nil)) (\_ ->
+    and-then (output-count f 0) (\_ ->
+    and-then (kafka (txn-abort probe)) (\_ ->
+    and-then (read-output f ReadCommitted) (\records -> check "LSO advances after abort, controls and aborted records stay hidden" (case records of
+      Cons rec Nil -> case rec.val of Some value -> eq-i64 (bytes-compare value (string-to-bytes "after pending transaction")) 0; None -> False
+      _ -> False)))))))))) in
+    let _ = txn-close probe in result))
+
+
+  test-background-rejoin :: forall (r :: Region). using (io :: Io r) => Unit ->{Async r, IO r, Mut r, Cancel r, MVar, Diverge} Result String Unit
+  test-background-rejoin _ = with-fixture "eos-background-rejoin" 0 9223372036854775807 (\f ->
+    let _ = ioWrite (string-to-bytes "[eos-background] joined\n") in
+    and-then (heartbeat-matches f.runtime) (\_ ->
+    let _ = ioWrite (string-to-bytes "[eos-background] heartbeat\n") in
+    and-then (put-input f 0 (Some (string-to-bytes "pending before rejoin"))) (\_ ->
+    let _ = ioWrite (string-to-bytes "[eos-background] input\n") in
+    and-then (cycle f 1) (\_ ->
+    let _ = ioWrite (string-to-bytes "[eos-background] processed\n") in
+    and-then (kafka (mock-control-inject-fault f.control 12 27 1)) (\_ ->
+    let _ = ioWrite (string-to-bytes "[eos-background] injected\n") in
+    and-then (check "real heartbeat publishes rejoin event" (case streams-eos-await-event f.runtime of Some (RejoinPending e) -> eq-i16 e.error-code 27; _ -> False)) (\_ ->
+    let _ = ioWrite (string-to-bytes "[eos-background] rejoin-event\n") in
+    and-then (cycle f 0) (\_ ->
+    let _ = ioWrite (string-to-bytes "[eos-background] rejoined\n") in
+    and-then (output-count f 1) (\_ ->
+    and-then (committed f 0 (Some 1)) (\_ ->
+    and-then (task-store f.runtime 0 1) (\_ ->
+    let _ = ioWrite (string-to-bytes "[eos-background] restored\n") in
+    and-then (heartbeat-matches f.runtime) (\_ ->
+    let _ = ioWrite (string-to-bytes "[eos-background] fresh-heartbeat\n") in
+    and-then (check "automatic rejoin retains actual member and advances generation" (case streams-eos-membership f.runtime of Some joined -> same joined.member-id f.membership.member-id && gt-i32 joined.generation-id f.membership.generation-id; None -> False)) (\_ ->
+    let _ = ioWrite (string-to-bytes "[eos-background] complete\n") in
+    Ok ()))))))))))))
+
+
+  test-background-lost :: forall (r :: Region). using (io :: Io r) => Unit ->{Async r, IO r, Mut r, Cancel r, MVar, Diverge} Result String Unit
+  test-background-lost _ = test-background-lost-mode 22 ()
+
+  test-unknown-member-rejoin :: forall (r :: Region). using (io :: Io r) => Unit ->{Async r, IO r, Mut r, Cancel r, MVar, Diverge} Result String Unit
+  test-unknown-member-rejoin _ = test-background-lost-mode 25 ()
+
+  test-background-lost-mode :: forall (r :: Region). using (io :: Io r) => I16 -> Unit ->{Async r, IO r, Mut r, Cancel r, MVar, Diverge} Result String Unit
+  test-background-lost-mode lost-code _ =
+    let app = if eq-i16 lost-code 25 then "eos-unknown-member" else "eos-background-lost" in
+    with-fixture app 0 9223372036854775807 (\f ->
+    and-then (heartbeat-matches f.runtime) (\_ ->
+    and-then (put-input f 0 (Some (string-to-bytes "committed"))) (\_ ->
+    and-then (cycle f 1) (\_ ->
+    and-then (commit f) (\_ ->
+    and-then (put-input f 0 (Some (string-to-bytes "lost before commit"))) (\_ ->
+    and-then (cycle f 1) (\_ ->
+    and-then (kafka (mock-control-inject-fault f.control 12 lost-code 1)) (\_ ->
+    and-then (check "actual heartbeat reports membership loss" (case streams-eos-await-event f.runtime of Some (MembershipLost e) -> eq-i16 e.error-code lost-code; _ -> False)) (\_ ->
+    and-then (failed-code "lost generation cannot commit even if broker would still accept it" lost-code (streams-eos-commit f.runtime)) (\_ ->
+    and-then (committed f 0 (Some 1)) (\_ ->
+    and-then (output-count f 1) (\_ ->
+    and-then (if eq-i16 lost-code 25 then kafka (mock-control-inject-fault f.control 11 25 1) else Ok ()) (\_ ->
+    and-then (cycle f 1) (\_ ->
+    and-then (check "member identity changes only after actual unknown-member Join" (case streams-eos-membership f.runtime of Some joined -> if eq-i16 lost-code 25 then not (same joined.member-id f.membership.member-id) else same joined.member-id f.membership.member-id; None -> False)) (\_ ->
+    and-then (task-store f.runtime 0 2) (\_ ->
+    and-then (commit f) (\_ ->
+    and-then (output-count f 2) (\_ ->
+    and-then (committed f 0 (Some 2)) (\_ ->
+    and-then (heartbeat-matches f.runtime) (\_ ->
+    Ok ()))))))))))))))))))))
+
+  await-owner-offset :: forall (r :: Region). using (io :: Io r) => Consumer r -> I64 -> Nat ->{Async r, IO r, Mut r, Cancel r, MVar, Diverge} Result String Unit
+  await-owner-offset offsets expected deadline =
+    if ge-i64 (nat-cmp (clock-monotonic-ns ()) deadline) 0 then Err "default EOS owner did not publish its actual source offset before deadline"
+    else case consumer-committed offsets (TopicPartition { topic = "input", partition = 0 }) of
+      Err error -> if is-retriable error || eq-i16 error.error-code 88 then await-owner-offset offsets expected deadline else Err (kafka-error-message error)
+      Ok actual -> case actual of
+        Some value -> if eq-i64 value expected then Ok () else if gt-i64 value expected then Err "default owner advanced past the expected source prefix" else await-owner-offset offsets expected deadline
+        None -> await-owner-offset offsets expected deadline
+
+  owner-deadline :: forall (r :: Region). using (io :: Io r) => Unit ->{IO r} Nat
+  owner-deadline _ = nat-add (clock-monotonic-ns ()) 5000000000
+
+  default-owner-worker :: forall (r :: Region). using (io :: Io r) => BrokerAddress -> String -> MVar (Result String Unit) ->{Async r, IO r, Mut r, Cancel r, MVar, Diverge} Result Unit Unit
+  default-owner-worker address app completed =
+    let outcome = (case conn-connect address default-connection-config of
+      Err error -> Err error
+      Ok connection ->
+        let raw = pool-from-connection default-connection-config connection in
+        let builder = make-builder 0 in
+        let result = run-streams-eos (eos-config app 0) builder raw default-connection-config "runner" in
+        let _ = pool-close raw in result) in
+    let _ = mvar-put completed (kafka outcome) in Ok ()
+
+  owner-input :: forall (r :: Region). using (io :: Io r) => Producer r -> String ->{Async r, IO r, Mut r, Cancel r, MVar, Diverge} Result String Unit
+  owner-input producer value = case producer-send-to-partition producer "input" 0 (Some key) (Some (string-to-bytes value)) Nil of Err error -> Err (kafka-error-message error); Ok _ -> Ok ()
+
+  drive-owner-route :: forall (r :: Region). using (io :: Io r) => BrokerAddress -> BrokerConnection r -> Producer r -> Consumer r -> Bool ->{Async r, IO r, Mut r, Cancel r, MVar, Diverge} Result String Unit
+  drive-owner-route address control producer offsets drop-acks =
+    and-then (owner-input producer "first") (\_ ->
+    and-then (await-owner-offset offsets 1 (owner-deadline ())) (\_ ->
+    and-then (kafka (mock-control-relocate control (BrokerAddress { host = "localhost", port = address.port }))) (\_ ->
+    -- Only the actor issues Fetch until offset 2 is observed. This fault cannot
+    -- be accidentally consumed by a controller's output reader.
+    and-then (kafka (mock-control-inject-fault control 1 6 1)) (\_ ->
+    and-then (owner-input producer "after-route") (\_ ->
+    and-then (await-owner-offset offsets 2 (owner-deadline ())) (\_ ->
+    let transaction = default-transaction-config "eos-owned-route-runner" in
+    and-then (if drop-acks then kafka (mock-control-drop-end-txn-acks control (wrapping-add-i32 transaction.producer.retries 1)) else Ok ()) (\_ ->
+    and-then (owner-input producer "committed-before-cancel") (\_ ->
+    await-owner-offset offsets 3 (owner-deadline ())))))))))
+
+  check-owner-output :: forall (r :: Region). using (io :: Io r) => Consumer r ->{Async r, IO r, Mut r, Cancel r, MVar, Diverge} Result String Unit
+  check-owner-output observer =
+    let tp = TopicPartition { topic = "output", partition = 0 } in
+    and-then (kafka (consumer-assign observer [tp])) (\_ ->
+    and-then (kafka (consumer-seek-to-beginning observer [tp])) (\_ ->
+    and-then (kafka (consumer-poll observer 1)) (\records ->
+    check "automatic route recovery and cancelled EndTxn must not duplicate or lose outputs" (list-length records == 3))))
+
+  run-owner-controller :: forall (r :: Region). using (io :: Io r) => BrokerAddress -> BrokerConnection r -> BrokerPool r -> PreparedBrokerPool %aff -> Producer r -> Consumer r -> Consumer r -> Bool ->{Async r, IO r, Mut r, Cancel r, MVar, Diverge} Result String Unit
+  run-owner-controller address control foreground prepared producer offsets observer drop-acks =
+    let app = "eos-owned-route" in
+    let controlled = withScope $ \scope -> do
+          completed <- mvar-new-empty ()
+          worker <- spawn scope (\() -> default-owner-worker address app completed)
+          outcome <- drive-owner-route address control producer offsets drop-acks
+          stopping <- clock-monotonic-ns ()
+          stop <- spawn scope (\() -> Err ())
+          _ <- ignore (joinAllOrCancel scope worker stop)
+          finished <- mvar-take completed
+          bounded <- check "default owner cancellation must finish its shared one-second cleanup budget" (duration-millis (monotonic-elapsed stopping (clock-monotonic-ns ())) < 2000)
+          case finished of Err why -> Err why; Ok _ -> case outcome of Err why -> Err why; Ok _ -> bounded
+    in
+    case controlled of
+      Err why -> Err why
+      Ok _ -> case kafka (mock-control-clear-faults control) of
+        Err why -> Err why
+        Ok _ ->
+          let builder = make-builder 0 in
+          let fresh = (kafka (with-streams-eos (eos-config app 0) builder foreground prepared "fresh" (\runtime ->
+            let restored = and-then (kafka (streams-eos-join runtime 1)) (\membership ->
+              and-then (check "cancelled default service must actually Leave before a fresh member joins" (list-length membership.assigned-partitions == 2)) (\_ ->
+              and-then (task-store runtime 0 3) (\_ ->
+              and-then (task-window runtime 0 3) (\_ ->
+              and-then (kafka (streams-eos-cycle runtime 1)) (\count -> check "fresh owner must not replay committed input" (count == 0)))))) in
+            case restored of Err why -> Err (mk-kafka-error SerializationError why); Ok _ -> Ok ()))) in
+          case fresh of Err why -> Err why; Ok _ -> check-owner-output observer
+
+  test-owned-default :: forall (r :: Region). using (io :: Io r) => Unit ->{Async r, IO r, Mut r, Cancel r, MVar, Diverge} Result String Unit
+  test-owned-default _ = test-owned-default-mode True ()
+
+  test-owned-default-mode :: forall (r :: Region). using (io :: Io r) => Bool -> Unit ->{Async r, IO r, Mut r, Cancel r, MVar, Diverge} Result String Unit
+  test-owned-default-mode drop-acks _ = case mock-address-from-env () of
+    Err error -> Err (kafka-error-message error)
+    Ok address -> case conn-connect address default-connection-config of
+      Err error -> Err (kafka-error-message error)
+      Ok control ->
+        let setup = and-then (kafka (mock-control-reset control "owned-route-cluster" address)) (\_ ->
+          and-then (kafka (mock-control-add-topic control "input" 2)) (\_ ->
+          and-then (kafka (mock-control-add-topic control "output" 1)) (\_ ->
+          kafka (mock-control-add-topic control "window-output" 1)))) in
+        let outcome = (case setup of
+          Err why -> Err why
+          Ok _ -> case conn-connect address default-connection-config of
+            Err error -> Err (kafka-error-message error)
+            Ok connection ->
+              let raw = pool-from-connection default-connection-config connection in
+              -- The controller resolves its future endpoint BEFORE the actor's
+              -- heartbeat scope. The actor receives no such extra route.
+              let result = (case prepare-group-pools-for raw default-connection-config [("localhost", address.port)] of
+                Err error -> Err (kafka-error-message error)
+                Ok (foreground, prepared) -> case producer-from-pool (fast-producer False) foreground of
+                  Err error -> Err (kafka-error-message error)
+                  Ok producer -> case consumer-from-pool (default-consumer-config "eos-owned-route") foreground of
+                    Err error -> let _ = producer-close producer in Err (kafka-error-message error)
+                    Ok offsets -> case consumer-from-pool (default-consumer-config "") foreground of
+                      Err error -> let _ = producer-close producer in let _ = consumer-close offsets in Err (kafka-error-message error)
+                      Ok observer ->
+                        let _ = consumer-set-isolation observer ReadCommitted in
+                        let result = run-owner-controller address control foreground prepared producer offsets observer drop-acks in
+                        let _ = producer-close producer in
+                        let _ = consumer-close offsets in
+                        let _ = consumer-close observer in result) in
+              let _ = pool-close raw in result) in
+        let _ = conn-close control in outcome
+
+  test-affine-body-once :: forall (r :: Region). using (io :: Io r) => Unit ->{Async r, IO r, Mut r, Cancel r, MVar, Diverge} Result String Unit
+  test-affine-body-once _ = with-fixture "eos-affine-once" 2 0 (\f ->
+    let calls = var-new 0 in
+    let builder = make-builder 2 in
+    let result = with-runtime f.app 0 builder f.pool f.prepared "one-shot" (\_ ->
+      let _ = var-write calls (wrapping-add-i32 (var-read calls) 1) in
+      Err (mk-kafka-error (ResolutionRequired [("callback.invalid", f.address.port)] None) "callback-defined resolution, not infrastructure provenance")) in
+    and-then (check "affine user body must execute exactly once" (eq-i32 (var-read calls) 1)) (\_ ->
+      case result of Err error -> (case error.kind of ResolutionRequired _ _ -> Ok (); _ -> Err "affine body resolution error was replaced"); Ok _ -> Err "affine body error was swallowed"))
+
+  run-named :: forall (r :: Region). using (io :: Io r) => String -> Result String Unit ->{IO r} Result String Unit
+  run-named name result =
+    let line = case result of Ok _ -> string-concat "[ok] " name; Err why -> string-concat "[FAIL] " (string-concat name (string-concat ": " why)) in
+    let _ = ioWrite (string-to-bytes (string-concat line "\n")) in result
+
+  run-all :: forall (r :: Region). using (io :: Io r) => Unit ->{Async r, IO r, Mut r, Cancel r, MVar, Diverge} Result String Unit
+  run-all _ =
+    and-then (run-named "affine callback resolution is terminal and never replays user IO" (test-affine-body-once ())) (\_ ->
+    and-then (run-named "default owner automatically reprepares, restores and cancels after committed ACK loss" (test-owned-default ())) (\_ ->
+    and-then (run-named "real broker joins and restores connected co-partitioned sources" (test-connected-source-tasks ())) (\_ ->
+    and-then (run-named "whole-task cooperative assignment and source claims" (test-task-assigner ())) (\_ ->
+    and-then (run-named "actual background heartbeat and commit-before-rejoin" (test-background-rejoin ())) (\_ ->
+    and-then (run-named "actual background membership loss aborts/rejoins" (test-background-lost ())) (\_ ->
+    and-then (run-named "actual unknown-member Join acquires fresh identity and restores" (test-unknown-member-rejoin ())) (\_ ->
+    and-then (run-named "checkpoint codec and KV tombstones" (test-checkpoint-codec ())) (\_ ->
+    and-then (run-named "window bounds and tombstones" (test-window-codec ())) (\_ ->
+    and-then (run-named "real read_committed isolation and LSO" (test-wire-isolation ())) (\_ ->
+    and-then (run-named "atomic outputs, offsets, task stores and fresh restart" (test-atomic-tasks ())) (\_ ->
+    and-then (run-named "EOS 100ms default and interval commit" (test-auto-commit ())) (\_ ->
+    and-then (run-named "output failure rewinds" (test-failure-stage "eos-output-fault" 0 0)) (\_ ->
+    and-then (run-named "changelog failure rewinds" (test-failure-stage "eos-changelog-fault" 1 0)) (\_ ->
+    and-then (run-named "checkpoint failure rewinds" (test-failure-stage "eos-checkpoint-fault" 2 0)) (\_ ->
+    and-then (run-named "AddOffsetsToTxn failure rewinds" (test-failure-stage "eos-add-offsets-fault" 0 25)) (\_ ->
+    and-then (run-named "TxnOffsetCommit failure rewinds" (test-failure-stage "eos-txn-offset-fault" 0 28)) (\_ ->
+    and-then (run-named "EndTxn rejection rewinds" (test-failure-stage "eos-endtxn-fault" 0 26)) (\_ ->
+    and-then (run-named "commit before ACK loss uses broker truth" (test-unknown-endtxn ())) (\_ ->
+    and-then (run-named "revoke commits before identity-preserving rejoin" (test-revoke-and-rejoin ())) (\_ ->
+    and-then (run-named "lost assignment aborts and rewinds" (test-lost-rewinds ())) (\_ ->
+    and-then (run-named "fencing remains terminal" (test-fencing ())) (\_ ->
+    and-then (run-named "source table tombstones restore to committed input" (test-source-tombstone ())) (\_ ->
+    and-then (run-named "foreign or malformed checkpoints block input" (test-bad-checkpoint ())) (\_ ->
+    and-then (run-named "exact committed log bounds and changelog identity" (test-exact-log-bound ())) (\_ ->
+    and-then (run-named "co-partitioning and compaction validation" (test-invalid-provisioning ())) (\_ ->
+    and-then (run-named "unprocessed source data is not restored early" (test-source-boundary ())) (\_ ->
+    Ok ())))))))))))))))))))))))))))
+
+  main :: forall (r :: Region). Unit ->{Async r, IO r, Mut r, Cancel r, MVar, Diverge} Int
+  main _ = with (io = newIO ()) in
+    case run-all () of Ok _ -> 0; Err _ -> 1

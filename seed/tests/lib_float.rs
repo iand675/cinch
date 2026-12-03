@@ -62,11 +62,11 @@ fn float_kernels_compile_for_arm_wasm_and_big_endian_targets() {
         std::fs::write(project.join("Data.Float.cinch"), include_str!("../prelude/Data/Float.cinch")).unwrap();
         std::fs::write(project.join("Main.cinch"), "module Main where\n  import Data.Float\n  -- | Reach the kernels.\n  main :: Int\n  main = if flt-f64 (add-f64 (pow-f64 (sin-f64 (exp-f64 2)) (log-f64 3)) (add-f64 (mod-f64 7 (atan2-f64 1 2)) (add-f64 (tanh-f64 (cbrt-f64 5)) (add-f64 (gamma-f64 4) (add-f64 (jn-f64 3 2) (fma-f64 1 2 3)))))) 0 then 1 else 0\n").unwrap();
         let ir_path = project.join("program.ll");
-        let entry = project.join("Main.cinch");
+        let source_project = project.clone();
         let ir = std::thread::Builder::new()
             .stack_size(256 * 1024 * 1024)
             .spawn(move || {
-                cinch::driver::driver_with_profile_opts(cinch::driver::Mode::EmitIr, cinch::check::StageMode::Refresh, &entry, Some(&ir_path), &profile, &cinch::driver::DriverOptions::default())
+                common::drive_with_profile(cinch::driver::Mode::EmitIr, cinch::check::StageMode::Refresh, &source_project, "Main.cinch", Some(ir_path.clone()), &profile)
                     .map(|_| std::fs::read_to_string(&ir_path).unwrap())
             })
             .unwrap()

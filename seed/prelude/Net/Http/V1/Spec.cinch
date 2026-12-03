@@ -118,7 +118,7 @@ module Net.Http.V1.Spec where
   }
 
   -- =========================================================================
-  -- 2. Concrete M5 Transition Actions (shared by compile-time MC & Hegel DST)
+  -- 2. Concrete M5 Transition Actions (shared by compile-time MC & Property DST)
   -- =========================================================================
 
   -- | Parse one incoming HTTP/1.1 request head in `MReadingHead`.

@@ -71,6 +71,20 @@ fn prim_result_promise(op: PrimOp) -> Option<(PTerm, Option<PTerm>)> {
     let and = |a: PTerm, b: PTerm| PTerm::And(Box::new(a), Box::new(b));
     let range = |lo: i128, hi: i128| and(le(num(lo), it()), le(it(), num(hi)));
     let same = || PTerm::Cmp(IdxCmp::Eq, it(), arg(0));
+    if let Some(descriptor) = op.runtime_builtin_descriptor() {
+        use crate::runtime_abi::source_manifest::RuntimeBuiltinResultPromise as Promise;
+        return match descriptor.result_promise {
+            Promise::None => None,
+            Promise::Range { lower, upper } => Some((range(lower, upper), None)),
+            Promise::SameArgument(argument) => Some((PTerm::Cmp(IdxCmp::Eq, it(), arg(argument)), None)),
+            Promise::BytesLengthRange { argument, lower, upper } => Some((and(
+                range(lower, upper), PTerm::Cmp(IdxCmp::Eq, it(),
+                    Box::new(ITerm::app_fn(BYTE_LENGTH_INDEX, vec![*arg(argument)])))), None)),
+            Promise::BytesLengthEqualsArgument(argument) => Some((PTerm::Cmp(IdxCmp::Eq,
+                Box::new(ITerm::app_fn(BYTE_LENGTH_INDEX, vec![ITerm::Var("$it".to_string().into())])),
+                arg(argument)), None)),
+        };
+    }
     Some(match op {
         PrimOp::Conv { from, to, mode: crate::core::ConvMode::Total } if !from.is_float() && !to.is_float() => {
             match IntSort::of_scalar(from)? {
@@ -85,30 +99,7 @@ fn prim_result_promise(op: PrimOp) -> Option<(PTerm, Option<PTerm>)> {
             IntSort::Bounded(lo, hi) => (PTerm::Cmp(IdxCmp::Eq, it(), num(if max { hi } else { lo })), None),
             _ => return None,
         },
-        PrimOp::Bytes(BytesOp::Get) => (range(0, 255), None),
-        // A buffer's length is the runtime's `i64` count.
-        PrimOp::Bytes(BytesOp::Len) => (range(0, i64::MAX as i128), None),
-        PrimOp::Bytes(BytesOp::LenI64) => (
-            and(
-                range(0, i64::MAX as i128),
-                PTerm::Cmp(
-                    IdxCmp::Eq,
-                    it(),
-                    Box::new(ITerm::app_fn(BYTE_LENGTH_INDEX, vec![*arg(0)])),
-                ),
-            ),
-            None,
-        ),
-        PrimOp::Bytes(BytesOp::New) => (
-            PTerm::Cmp(
-                IdxCmp::Eq,
-                Box::new(ITerm::app_fn(BYTE_LENGTH_INDEX, vec![ITerm::Var("$it".to_string().into())])),
-                arg(0),
-            ),
-            None,
-        ),
-        PrimOp::Nat(NatOp::FromI64 | NatOp::ToI64)
-        | PrimOp::Int(IntOp::FromI64 | IntOp::ToI64 | IntOp::FromNat | IntOp::ToNat) => (same(), None),
+        PrimOp::Int(IntOp::FromI64 | IntOp::ToI64 | IntOp::FromNat | IntOp::ToNat) => (same(), None),
         // `I128`'s `Int` conversions and `U128`'s `Nat` conversions keep the
         // mathematical value.
         PrimOp::Int(IntOp::FromI128 | IntOp::ToI128)
@@ -117,7 +108,7 @@ fn prim_result_promise(op: PrimOp) -> Option<(PTerm, Option<PTerm>)> {
         PrimOp::Nat(NatOp::Div) => (le(it(), arg(0)), None),
         PrimOp::Rem { ty } if !ty.is_wide() => (and(PTerm::Cmp(IdxCmp::Lt, it(), arg(1)), le(it(), arg(0))), None),
         PrimOp::Div { ty } if !ty.is_wide() => (le(it(), arg(0)), None),
-        PrimOp::Nat(NatOp::Cmp) | PrimOp::Int(IntOp::Cmp) => (range(-1, 1), None),
+        PrimOp::Int(IntOp::Cmp) => (range(-1, 1), None),
         PrimOp::Bit { op: crate::core::BitOp::And, .. } => (and(le(num(0), it()), le(it(), arg(1))), Some(le(num(0), arg(1)))),
         _ => return None,
     })
@@ -131,13 +122,12 @@ fn sealed_positive_payload(types: &HashMap<String, Vec<TypeKind>>, identity: &st
     headers.all(|entry| entry.strict_positive_payload == Some(evidence)).then_some(evidence)
 }
 
-/// The positivity discipline (core specification section 2; roadmap gap
-/// A1): a data declaration may occur in a constructor field only strictly
-/// positively, as the field type itself or in the codomain of an arrow.
-/// The actual sealed finite-array payload also preserves strict positivity.
-/// Unknown containers, negative function positions and recursive occurrences
-/// in a group's own type arguments remain refused. No subtyping covariance
-/// follows from this finite-payload certificate.
+/// Strict positivity at a data declaration's recursive group.
+/// A declaration group's recursive occurrences must be strictly positive.
+/// Nested data payloads are accepted only when every actual constructor
+/// establishes strict positivity in the corresponding type argument. Opaque
+/// and unknown containers grant no authority; the sealed array certificate
+/// is independent of this checked-data analysis and of subtyping variance.
 ///
 /// `group` is the declaration's strongly connected group in its module
 /// (`data_sccs`): itself when it is not recursive, every member of the
@@ -146,6 +136,7 @@ fn sealed_positive_payload(types: &HashMap<String, Vec<TypeKind>>, identity: &st
 /// the occurrence is judged against the whole group.
 fn check_group_positivity(
     types: &HashMap<String, Vec<TypeKind>>,
+    constructors: &HashMap<(String, String), ValueInfo>,
     group: &[String],
     field: &str,
     ty: &Ty,
@@ -159,17 +150,77 @@ fn check_group_positivity(
     } else {
         format!("the recursive group {{{}}}", group.join(", "))
     };
-    fn go(types: &HashMap<String, Vec<TypeKind>>, group: &[String], label: &str, field: &str, ctor: &ast::Name, ty: &Ty, span: ast::Span, positive: bool) -> Result<()> {
+    fn positive_argument<'a>(
+        types: &'a HashMap<String, Vec<TypeKind>>,
+        constructors: &HashMap<(String, String), ValueInfo>,
+        identity: &str,
+        index: usize,
+        active: &mut Vec<(&'a str, usize)>,
+        ctor: &ast::Name,
+        span: ast::Span,
+    ) -> bool {
+        let mut headers = types.values().flatten().filter(|header| header.identity == identity);
+        let Some(header) = headers.next() else { return false };
+        // A nominal header alone (including a source-absent empty constructor
+        // table) cannot certify a payload position.
+        if !header.data_family || header.opaque || header.refine.is_some() || header.ctors.is_empty()
+            || index >= header.arity || header.param_kinds.len() != header.arity
+            || header.param_kinds.iter().any(|kind| !matches!(kind, ParamKind::Type))
+            || headers.any(|other| other.module != header.module || other.arity != header.arity
+                || other.ctors != header.ctors || !other.data_family || other.opaque || other.refine.is_some())
+        { return false; }
+        let key = (header.identity.as_str(), index);
+        if active.contains(&key) { return true; }
+        active.push(key);
+        let accepted = header.ctors.iter().all(|(name, _)| {
+            let Some(value) = constructors.get(&(header.module.clone(), name.clone())) else { return false };
+            if !matches!(value.kind, ValueKind::Ctor { .. }) { return false; }
+            let scheme = &value.scheme;
+            if scheme.params.len() != header.arity || !scheme.ctx.is_empty() || !scheme.obligs.is_empty()
+                || !scheme.idx_params.is_empty() || !scheme.val_params.is_empty() || !scheme.con_params.is_empty()
+                || !scheme.row_params.is_empty() || !scheme.region_params.is_empty() || !scheme.prop_params.is_empty()
+                || !scheme.evidence_params.is_empty()
+            { return false; }
+            let mut result = &scheme.ty;
+            while let Ty::Fun(_, _, _, cod) | Ty::Pi { cod, .. } = result { result = cod; }
+            let Ty::Adt(owner, arguments) = result else { return false };
+            if owner.as_str() != identity || arguments.len() != header.arity { return false; }
+            for (position, argument) in arguments.iter().enumerate() {
+                let Ty::Param(parameter) = argument else { return false };
+                if !scheme.params.iter().any(|declared| declared == parameter.as_str())
+                    || arguments[..position].iter().any(|earlier| earlier == argument)
+                { return false; }
+            }
+            let Ty::Param(parameter) = &arguments[index] else { return false };
+            let group = [parameter.to_string()];
+            let mut fields = &scheme.ty;
+            while let Ty::Fun(dom, _, _, cod) | Ty::Pi { dom, cod, .. } = fields {
+                if go(types, constructors, active, &group, identity, "payload", ctor, dom, span, true).is_err() {
+                    return false;
+                }
+                fields = cod;
+            }
+            true
+        });
+        active.pop();
+        accepted
+    }
+    fn go<'a>(
+        types: &'a HashMap<String, Vec<TypeKind>>,
+        constructors: &HashMap<(String, String), ValueInfo>,
+        active: &mut Vec<(&'a str, usize)>,
+        group: &[String], label: &str, field: &str, ctor: &ast::Name,
+        ty: &Ty, span: ast::Span, positive: bool,
+    ) -> Result<()> {
         let bad = |what: &str| {
             Err(Error::at(
                 span,
                 format!(
-                    "{} occurs {} in field `{}` of constructor {}; the positivity discipline only allows direct recursive occurrences ({} is not supported in this slice)",
+                    "{} occurs {} in field `{}` of constructor {}; recursive payloads require checked strict positivity",
                     label,
                     what,
                     field,
                     ctor.text,
-                    if what == "negatively" { "negative occurrences" } else { "positivity-preserving nesting" }
                 ),
             ))
         };
@@ -191,13 +242,16 @@ fn check_group_positivity(
                     }
                     if sealed_positive_payload(types, n).is_some_and(|evidence| evidence.accepts(args.len())) {
                         for a in args {
-                            go(types, group, label, field, ctor, a, span, positive)?;
+                            go(types, constructors, active, group, label, field, ctor, a, span, positive)?;
                         }
                         return Ok(());
                     }
-                    for a in args {
-                        if mentions_group(a, group) {
-                            return bad("nested inside another type constructor");
+                    for (index, argument) in args.iter().enumerate() {
+                        if mentions_group(argument, group) {
+                            if !positive_argument(types, constructors, n, index, active, ctor, span) {
+                                return bad("inside a container without checked strict positivity");
+                            }
+                            go(types, constructors, active, group, label, field, ctor, argument, span, positive)?;
                         }
                     }
                     Ok(())
@@ -210,11 +264,11 @@ fn check_group_positivity(
                 if mentions_group(a, group) {
                     return bad("negatively");
                 }
-                go(types, group, label, field, ctor, b, span, positive)
+                go(types, constructors, active, group, label, field, ctor, b, span, positive)
             }
             Ty::Sigma { dom, cod, .. } => {
-                go(types, group, label, field, ctor, dom, span, positive)?;
-                go(types, group, label, field, ctor, cod, span, positive)
+                go(types, constructors, active, group, label, field, ctor, dom, span, positive)?;
+                go(types, constructors, active, group, label, field, ctor, cod, span, positive)
             }
             // A polytype's binders introduce no occurrence; its body keeps
             // the polarity of its position (design/rank-n-polymorphism.md
@@ -226,17 +280,17 @@ fn check_group_positivity(
                 if scheme.ctx.iter().any(|(_, app)| app.args.iter().any(|ty| mentions_group(ty, group))) {
                     return bad("nested inside another type constructor");
                 }
-                go(types, group, label, field, ctor, &scheme.ty, span, positive)
+                go(types, constructors, active, group, label, field, ctor, &scheme.ty, span, positive)
             },
             Ty::Qual(ctx, body) => {
                 if ctx.iter().any(|(_, app)| app.args.iter().any(|ty| mentions_group(ty, group))) {
                     return bad("nested inside another type constructor");
                 }
-                go(types, group, label, field, ctor, body, span, positive)
+                go(types, constructors, active, group, label, field, ctor, body, span, positive)
             }
             Ty::Tuple(items) => {
                 for i in items {
-                    go(types, group, label, field, ctor, i, span, positive)?;
+                    go(types, constructors, active, group, label, field, ctor, i, span, positive)?;
                 }
                 Ok(())
             }
@@ -245,7 +299,7 @@ fn check_group_positivity(
                 // reading as a product component. A `Later` payload is a
                 // guarded future observation (core language specification
                 // section 9), read the same way.
-                go(types, group, label, field, ctor, inner, span, positive)
+                go(types, constructors, active, group, label, field, ctor, inner, span, positive)
             }
             // A handler carries its input and output by value, so a group
             // occurrence inside one is a structural occurrence, and the
@@ -257,13 +311,16 @@ fn check_group_positivity(
                 }
                 Ok(())
             }
+            Ty::Param(name) if group.iter().any(|member| member == name.as_str()) => {
+                if positive { Ok(()) } else { bad("negatively") }
+            }
             // Higher-kinded heads, boundary pointers and borrow formers
             // carry no established strictly-positive payload evidence.
             _ if mentions_group(ty, group) => bad("nested inside another type constructor"),
             _ => Ok(()),
         }
     }
-    go(types, group, &label, field, ctor, ty, span, true)
+    go(types, constructors, &mut Vec::new(), group, &label, field, ctor, ty, span, true)
 }
 
 /// Find recursive occurrences in every runtime type former used by positivity.
@@ -718,6 +775,15 @@ struct ModuleBodyHeaders {
     defaults: Vec<SigInfo>,
 }
 
+/// Body work already completed by this checker, across the embedded and
+/// post-staging source passes. Fresh generated declaration identities are
+/// deliberately absent and therefore still receive their ordinary check.
+#[derive(Default)]
+struct CheckedModuleBodyHeaders {
+    types: HashSet<String>,
+    defaults: HashMap<String, HashSet<String>>,
+}
+
 #[derive(Default)]
 struct ModuleEquations {
     by_name: HashMap<String, usize>,
@@ -883,7 +949,7 @@ impl Checker {
                 kind: ValueKind::BoolLit(b),
             };
             self.values.entry(n.into()).or_default().push(info.clone());
-            self.qualified.insert(("<builtin>".into(), n.into()), info);
+            self.insert_qualified(("<builtin>".into(), n.into()), info);
         }
         // `newIO`: construct a fresh runtime identity (design section 6,
         // `Runtime.newIO`). Each use instantiates a fresh identity; the
@@ -907,9 +973,9 @@ impl Checker {
             kind: ValueKind::TopFn,
         };
         self.values.entry("newIO".into()).or_default().push(new_io.clone());
-        self.qualified.insert(("<builtin>".into(), "newIO".into()), new_io.clone());
+        self.insert_qualified(("<builtin>".into(), "newIO".into()), new_io.clone());
         // The qualified spelling `Runtime.newIO` from the design note.
-        self.qualified.insert(("Runtime".into(), "newIO".into()), new_io);
+        self.insert_qualified(("Runtime".into(), "newIO".into()), new_io);
         self.fns.push(FnDef {
             id: GlobalId("<builtin>.newIO".into()),
             params: vec!["_".into()],
@@ -1040,7 +1106,7 @@ impl Checker {
                 kind: ValueKind::Prim(PrimOp::Conc(op)),
             };
             this.values.entry(name.to_string()).or_default().push(info.clone());
-            this.qualified.insert(("<builtin>".to_string(), name.to_string()), info);
+            this.insert_qualified(("<builtin>".to_string(), name.to_string()), info);
         };
         // `withScope body`: the body sees a fresh structured scope; the
         // scope joins or cancels its children before the result returns,
@@ -1294,7 +1360,7 @@ impl Checker {
                 }),
             };
             this.values.entry(name.to_string()).or_default().push(info.clone());
-            this.qualified.insert(("<builtin>".to_string(), name.to_string()), info);
+            this.insert_qualified(("<builtin>".to_string(), name.to_string()), info);
         };
         // `parBoth f g` = `(f (), g ())`: two branches, each a one-shot
         // thunk over `Unit`.
@@ -1422,7 +1488,7 @@ impl Checker {
             kind: ValueKind::Prim(PrimOp::Eval),
         };
         self.values.entry("eval".to_string()).or_default().push(info.clone());
-        self.qualified.insert(("<builtin>".to_string(), "eval".to_string()), info);
+        self.insert_qualified(("<builtin>".to_string(), "eval".to_string()), info);
     }
 
     /// The generated WIT adapter vocabulary (WebAssembly and WASI
@@ -1512,7 +1578,7 @@ impl Checker {
                     scheme,
                     kind: ValueKind::Foreign { unit: unit.clone(), arity },
                 };
-                self.qualified.insert((ad.module.clone(), b.name.clone()), info);
+                self.insert_qualified((ad.module.clone(), b.name.clone()), info);
                 // The canonical-ABI plan: the call-side raw binding, and
                 // for a world export the trampoline forwarding to the
                 // program's implementation unit.
@@ -1687,7 +1753,7 @@ impl Checker {
                 kind: ValueKind::Foreign { unit: unit.clone(), arity },
             };
             self.values.entry(name.to_string()).or_default().push(info.clone());
-            self.qualified.insert(("<builtin>".to_string(), name.to_string()), info);
+            self.insert_qualified(("<builtin>".to_string(), name.to_string()), info);
             let word_param = AbiParam {
                 ty: "handle".to_string(),
                 class: AbiClass::Ptr,
@@ -2007,7 +2073,7 @@ impl Checker {
             .get(&("<builtin>".into(), "syntax-apply".into()))
             .unwrap()
             .clone();
-        self.qualified.insert(("Syntax".into(), "apply".into()), apply);
+        self.insert_qualified(("Syntax".into(), "apply".into()), apply);
         self.install_stage_value_row(
             "syntax-lambda",
             StageOp::SyntaxLambda,
@@ -2026,7 +2092,7 @@ impl Checker {
         let lambda = self.qualified
             .get(&("<builtin>".into(), "syntax-lambda".into()))
             .unwrap().clone();
-        self.qualified.insert(("Syntax".into(), "lambda".into()), lambda);
+        self.insert_qualified(("Syntax".into(), "lambda".into()), lambda);
         for (namespace, alias, internal, op, params, ty) in [
             (
                 "Name",
@@ -2316,8 +2382,8 @@ impl Checker {
             kind: ValueKind::StageBuiltin(op),
         };
         self.values.entry(name.into()).or_default().push(info.clone());
-        self.qualified.insert(("<builtin>".into(), name.into()), info.clone());
-        self.qualified.insert(("Stage".into(), name.into()), info);
+        self.insert_qualified(("<builtin>".into(), name.into()), info.clone());
+        self.insert_qualified(("Stage".into(), name.into()), info);
     }
 
     /// The dependent core's builtin families (decision D30): `Vec`, `Fin`
@@ -2720,7 +2786,7 @@ impl Checker {
             kind: ValueKind::TopFn,
         };
         // The qualified spelling `Vec.getCopy` of the acceptance probes.
-        self.qualified.insert(("Vec".to_string(), "getCopy".to_string()), get_copy);
+        self.insert_qualified(("Vec".to_string(), "getCopy".to_string()), get_copy);
         let go = GlobalId("<builtin>.getCopy.go".to_string());
         // go (v, i): if i == 0 take the head, else walk the tail with
         // i - 1. The subtraction sits in the `i /= 0` branch of that very
@@ -3083,24 +3149,38 @@ impl Checker {
         // Captured syntax records the checked owner, not its presentation
         // alias. Keep that canonical entry available without exposing an
         // unqualified runtime value for this elaboration-only operation.
-        self.qualified.insert((search.module.clone(), search.name.clone()), search.clone());
-        self.qualified.insert(("Proof".into(), "search".into()), search);
+        self.insert_qualified((search.module.clone(), search.name.clone()), search.clone());
+        self.insert_qualified(("Proof".into(), "search".into()), search);
         let or_else = ValueInfo {
             module: "<builtin>".into(),
             name: "proof-or-else".into(),
             scheme: Scheme::mono(Ty::Unit),
             kind: ValueKind::ProofSearch,
         };
-        self.qualified.insert((or_else.module.clone(), or_else.name.clone()), or_else.clone());
-        self.qualified.insert(("Proof".into(), "orElse".into()), or_else);
+        self.insert_qualified((or_else.module.clone(), or_else.name.clone()), or_else.clone());
+        self.insert_qualified(("Proof".into(), "orElse".into()), or_else);
         let todo = ValueInfo {
             module: "<builtin>".into(),
             name: "proof-todo".into(),
             scheme: Scheme::mono(Ty::Unit),
             kind: ValueKind::ProofSearch,
         };
-        self.qualified.insert((todo.module.clone(), todo.name.clone()), todo.clone());
-        self.qualified.insert(("Proof".into(), "todo".into()), todo);
+        self.insert_qualified((todo.module.clone(), todo.name.clone()), todo.clone());
+        self.insert_qualified(("Proof".into(), "todo".into()), todo);
+        for (internal, qual_name) in [
+            ("proof-simp", "simp"),
+            ("proof-rewrite-in", "rewriteIn"),
+            ("proof-rev", "rev"),
+        ] {
+            let info = ValueInfo {
+                module: "<builtin>".into(),
+                name: internal.into(),
+                scheme: Scheme::mono(Ty::Unit),
+                kind: ValueKind::ProofSearch,
+            };
+            self.insert_qualified((info.module.clone(), info.name.clone()), info.clone());
+            self.insert_qualified(("Proof".into(), qual_name.into()), info);
+        }
     }
 
     fn add_value(&mut self, v: ValueInfo, span: ast::Span) -> Result<()> {
@@ -3113,7 +3193,7 @@ impl Checker {
             return Err(Error::at(span, format!("duplicate definition of {}", v.name)));
         }
         self.values.entry(v.name.clone()).or_default().push(v.clone());
-        self.qualified.insert((v.module.clone(), v.name.clone()), v);
+        self.insert_qualified((v.module.clone(), v.name.clone()), v);
         Ok(())
     }
 
@@ -3219,6 +3299,16 @@ impl Checker {
                 ))
             }
         };
+        if set.simp {
+            if logical != Some("proof") {
+                return Err(Error::at(
+                    *span,
+                    "`#[simp]` attaches only to a `proof` declaration",
+                ));
+            }
+            self.pending_simp_proofs
+                .insert((module.clone(), name.text.clone()));
+        }
         let s = self.conv_scheme(ty)?;
         let mut conclusion = &s.ty;
         while let Ty::Fun(_, _, _, cod) | Ty::Pi { cod, .. } = conclusion {
@@ -3992,6 +4082,14 @@ impl Checker {
                     self.validate_attr_site(decl_attrs, AttrSite::Decl)?;
                 }
             }
+            if decl_attrs.iter().any(|attribute| attribute.name() == "mutator") {
+                let name = match d {
+                    ast::Decl::ValueSig { name, .. } => Some(name),
+                    ast::Decl::Equation { eq, .. } => Some(&eq.name),
+                    _ => None,
+                };
+                if let Some(name) = name { self.mutation_plugin_ids.insert(fn_id(&module, &name.text)); }
+            }
             let binders = match d {
                 ast::Decl::Data(x) => Some((&x.name, &x.params)),
                 ast::Decl::DataFamily(x) => Some((&x.name, &x.params)),
@@ -4122,6 +4220,16 @@ impl Checker {
                             hook_span,
                         )?;
                     }
+                    if set.simp {
+                        if modifier.as_ref().map(|m| m.text.as_str()) != Some("proof") {
+                            return Err(Error::at(
+                                eq.span,
+                                "`#[simp]` attaches only to a `proof` declaration",
+                            ));
+                        }
+                        self.pending_simp_proofs
+                            .insert((module.clone(), eq.name.text.clone()));
+                    }
                     match modifier.as_ref().map(|m| m.text.as_str()) {
                         None | Some("spec") | Some("proof") | Some("corec") | Some("stage")
                         | Some("macro") => {}
@@ -4182,6 +4290,35 @@ impl Checker {
                     eqs.push((eq.name.text.clone(), eq.clone()));
                 }
                 ast::Decl::Foreign(f) => {
+                    if f.symbol == "cinch.compiler.core-value" {
+                        if module != "Effect.Test.Mutate" || f.name.text != "core-value" || !f.is_import || f.abi != "ccall" {
+                            return Err(Error::at(f.span, "core-value is a compiler-owned checked quotation intrinsic"));
+                        }
+                        let scheme = self.conv_scheme(&f.ty)?;
+                        let valid = scheme.params.len() == 1 && scheme.ctx.is_empty()
+                            && scheme.con_params.is_empty() && scheme.idx_params.is_empty()
+                            && scheme.val_params.is_empty() && scheme.prop_params.is_empty()
+                            && scheme.row_params.is_empty() && scheme.region_params.is_empty()
+                            && scheme.evidence_params.is_empty()
+                            && matches!(&scheme.ty, Ty::Fun(domain, Mult::Many, effects, result)
+                                if **domain == Ty::Param(scheme.params[0].as_str().into()) && effects.is_pure()
+                                && **result == Ty::Adt("Effect.Test.Mutate.CoreExpr".into(), Vec::new()));
+                        if !valid { return Err(Error::at(f.span, "core-value intrinsic must have type forall a. a -> CoreExpr")); }
+                        self.module_foreign.push((module.clone(), crate::interface::ForeignExport {
+                            symbol: f.name.text.clone(), abi: "ccall".into(), external: f.symbol.clone(),
+                            ty: render_scheme(&scheme), effects: String::new(), notes: "checked Core quotation intrinsic".into(),
+                            kind: "intrinsic".into(), params: Vec::new(),
+                            result: crate::interface::ForeignParam {
+                                ty: String::new(), class: "unit".into(), role: "value".into(),
+                                allocator: String::new(), nullable: false, width: 0, align: 1, signed: false, offsets: Vec::new(),
+                            },
+                            deallocator: String::new(),
+                        }));
+                        self.remember_interface_scheme(&module, &f.name.text, &f.ty, &scheme, &[]);
+                        self.top_schemes.insert((module.clone(), f.name.text.clone()), scheme.clone());
+                        self.add_value(ValueInfo { module: module.clone(), name: f.name.text.clone(), scheme, kind: ValueKind::TopFn }, f.span)?;
+                        continue;
+                    }
                     if PrimOp::from_symbol(&f.symbol).is_none() {
                         self.promoted_rejections.insert(
                             format!("{module}.{}", f.name.text),
@@ -4499,6 +4636,7 @@ impl Checker {
                         },
                         p.span,
                     )?;
+                    self.remember_interface_scheme(&module, &p.name.text, &p.ty, &s, &[]);
                     self.pending_prims.push((module.clone(), p.clone(), s));
                 }
                 ast::Decl::OpaqueType(o) => {
@@ -4727,7 +4865,7 @@ impl Checker {
                         // block.
                         let group = self.data_group(&module, &data.name);
                         for (fname, fty, _) in &fields {
-                            check_group_positivity(&self.types, &group, fname, fty, &c.name, c.ty.span())?;
+                            check_group_positivity(&self.types, &self.qualified, &group, fname, fty, &c.name, c.ty.span())?;
                         }
                         if fields.iter().any(|(_, ty, mult)| *mult == Mult::Zero && !erased_ty(ty)) {
                             return Err(Error::at(
@@ -5592,6 +5730,7 @@ impl Checker {
                         // section 2).
                         check_group_positivity(
                             &self.types,
+                            &self.qualified,
                             &self.data_group(&module, &rec.name),
                             &f.name.text,
                             &t,
@@ -5836,7 +5975,7 @@ impl Checker {
                     let mut obs_tys = Vec::new();
                     for f in &rec.fields {
                         let t = self.conv_nominal_type(&f.ty, &vars, &rec.params)?;
-                        check_group_positivity(&self.types, &[nominal_identity(&module, &rec.name)], &f.name.text, &t, &rec.name, f.span)?;
+                        check_group_positivity(&self.types, &self.qualified, &[nominal_identity(&module, &rec.name)], &f.name.text, &t, &rec.name, f.span)?;
                         obs_tys.push(t);
                         vars.push(f.name.text.clone());
                     }
@@ -6116,8 +6255,12 @@ impl Checker {
                             .unwrap_or_else(|| ClassApp { class: sig.name.text.clone(), args: params.iter().map(|p| Ty::Param(p.as_str().into())).collect() });
                         let mut using_ctx: Vec<(String, ClassApp)> = Vec::new();
                         for o in &law_using {
-                            if let ConvOblig::Class(n, app) = self.conv_oblig(o, &vars)? {
-                                using_ctx.push((n, app));
+                            match self.conv_oblig(o, &vars)? {
+                                ConvOblig::Class(n, app) => using_ctx.push((n, app)),
+                                ConvOblig::Prop(_) => return Err(Error::at(
+                                    o.span(),
+                                    "a class law's `using` context supplies dictionaries, not assumed proof predicates",
+                                )),
                             }
                         }
                         let mut hdr_ctx = vec![("#class".into(), law_context.clone())];
@@ -6659,6 +6802,18 @@ impl Checker {
                     }
                     out.multiversion = true;
                 }
+                "simp" => {
+                    if site != AttrSite::FnDecl {
+                        return Err(Error::at(
+                            a.span,
+                            "`#[simp]` attaches only to a `proof` declaration",
+                        ));
+                    }
+                    if !arg_text(args).is_empty() {
+                        return Err(Error::at(a.span, "`#[simp]` takes no arguments"));
+                    }
+                    out.simp = true;
+                }
                 "unpack" | "nounpack" => {
                     if site != AttrSite::Field || a.args.is_some() {
                         return Err(Error::at(a.span, format!("#[{name}] takes no arguments and applies to a record field")));
@@ -6799,6 +6954,27 @@ impl Checker {
                     if site != AttrSite::FnDecl {
                         return Err(Error::at(a.span, site.placement_error(&name)));
                     }
+                }
+                "compile_fail" => {
+                    crate::mutate::parse_compile_fail_attr(a)?;
+                }
+                "check_mutations" => {
+                    if site != AttrSite::FnDecl {
+                        return Err(Error::at(a.span, site.placement_error(&name)));
+                    }
+                    crate::mutate::parse_check_mutations_attr(a)?;
+                }
+                "skip_mutations" => {
+                    if site != AttrSite::FnDecl {
+                        return Err(Error::at(a.span, site.placement_error(&name)));
+                    }
+                    crate::mutate::validate_skip_mutations_attr(a)?;
+                }
+                "mutator" => {
+                    if site != AttrSite::FnDecl {
+                        return Err(Error::at(a.span, site.placement_error(&name)));
+                    }
+                    crate::mutate::validate_mutator_attr(a)?;
                 }
                 "test_only" | "bench_only" => {
                     if !matches!(site, AttrSite::FnDecl | AttrSite::TypeDecl) {
@@ -7017,12 +7193,14 @@ impl Checker {
         &mut self,
         modules: impl Iterator<Item = &'a str> + Clone,
         phase_trace: Option<std::time::Instant>,
+        completed: &mut CheckedModuleBodyHeaders,
     ) -> Result<()> {
         // Staging can add declarations between the embedded and source
         // passes. Snapshot just the headers for each pass in module order.
         let selected: HashSet<_> = modules.clone().collect();
         let mut headers: HashMap<&str, ModuleBodyHeaders> = HashMap::new();
         for ty in self.types.values().flatten() {
+            if completed.types.contains(&ty.identity) { continue; }
             if let Some(&module) = selected.get(ty.module.as_str()) {
                 headers.entry(module).or_default().types.push(ty.clone());
             }
@@ -7031,6 +7209,8 @@ impl Checker {
             if signature.defaults.is_empty() {
                 continue;
             }
+            if completed.defaults.get(&signature.module)
+                .is_some_and(|names| names.contains(&signature.name)) { continue; }
             if let Some(&module) = selected.get(signature.module.as_str()) {
                 headers.entry(module).or_default().defaults.push(signature.clone());
             }
@@ -7042,8 +7222,14 @@ impl Checker {
         let empty = ModuleBodyHeaders::default();
         for name in modules {
             trace_checker_phase(phase_trace, "prepare", "source_body.begin", Some(name));
-            self.check_bodies(name, headers.get(name).unwrap_or(&empty))
+            let work = headers.get(name).unwrap_or(&empty);
+            self.check_bodies(name, work)
                 .map_err(|error| in_named_module(&self.module_files, name, error))?;
+            completed.types.extend(work.types.iter().map(|ty| ty.identity.clone()));
+            for signature in &work.defaults {
+                completed.defaults.entry(signature.module.clone()).or_default()
+                    .insert(signature.name.clone());
+            }
             trace_checker_phase(phase_trace, "prepare", "source_body.end", Some(name));
         }
         Ok(())
@@ -7087,7 +7273,8 @@ impl Checker {
             // Staging (P9): `stage`/`macro` definitions are compile-time
             // only, and code compiled on demand for compile-time evaluation
             // is checked already.
-            if self.checked_early.contains(&key) || self.staging.contains(&key) {
+            if self.checked_early.contains(&key) || self.staging.contains(&key)
+                || self.deferred_headers.contains_key(&key) {
                 continue;
             }
             // Retain the syntax while the mutable checker can compile
@@ -7101,9 +7288,23 @@ impl Checker {
             // An ordinary top-level definition is a top-level value
             // binding for the eager-reference-cycle check (D302).
             self.record_top_value = true;
+            let todos_before = self.proof_todos.len();
             let r = self.check_equations(name, &id, &scheme, &eqs, Vec::new());
             self.record_top_value = false;
             r?;
+            let has_todo = self.proof_todos.len() > todos_before;
+            if self.logical.contains(&key) && !has_todo && Self::scheme_concludes_prop(&scheme) {
+                self.checked_proofs.insert(key.clone());
+                if self.pending_simp_proofs.contains(&key) {
+                    if let Some(rule) = self.scheme_to_simp_lemma(&scheme) {
+                        self.simp_lemmas
+                            .entry(module.to_string())
+                            .or_default()
+                            .push(rule);
+                    }
+                }
+            }
+            self.checked_early.insert(key);
         }
 
         // Mutually recursive logical definitions would let a looping
@@ -7379,7 +7580,7 @@ impl Checker {
                 continue;
             }
             match self.check_instance(module, &inst) {
-                Ok(()) => {}
+                Ok(()) => self.discard_pending_instance(module, &inst.name.text),
                 Err(e) => {
                     // A family instance whose body the shadowed copy of
                     // a home cannot satisfy drops instead of failing the
@@ -8067,7 +8268,7 @@ impl Checker {
                     u.module = unit.text.clone();
                     self.add_value(u, span)?;
                 } else {
-                    self.qualified.insert((unit.text.clone(), v.name.clone()), v);
+                    self.insert_qualified((unit.text.clone(), v.name.clone()), v);
                 }
             }
             let tys: Vec<TypeKind> = self
@@ -8268,7 +8469,7 @@ impl Checker {
         }
         // Index just the checked bodies. A reference to a declaration whose
         // body is still pending adds no path until that body is checked.
-        let names: Vec<_> = self.logical_refs.keys().collect();
+        let names: Vec<_> = self.logical_refs.keys().filter(|name| self.logical.contains(*name)).collect();
         let index: HashMap<_, _> = names.iter().enumerate().map(|(i, name)| (*name, i)).collect();
         let edges: Vec<Vec<_>> = names.iter().map(|name| {
             self.logical_refs[*name].iter().filter_map(|reference| index.get(reference).copied()).collect()
@@ -8897,7 +9098,9 @@ impl Checker {
         let saved_gen_defs = std::mem::take(&mut self.gen_defs);
         let saved_quantified_value_locals = std::mem::take(&mut self.quantified_value_locals);
         self.checking_definitions.push(id.clone());
+        trace_checker_phase(self.declaration_trace, "declaration", "body.begin", Some(&id.0));
         let result = self.check_equations_inner(name, id, scheme, eqs, extra_dicts, annotation_aliases);
+        trace_checker_phase(self.declaration_trace, "declaration", "body.end", Some(&id.0));
         self.checking_definitions.pop();
         self.proof_value_scopes = saved_proof_value_scopes;
         self.value_aliases = saved_value_aliases;
@@ -8989,6 +9192,7 @@ impl Checker {
         // P20: a fresh safety fact collector per definition (attribute
         // annotations specification section 10).
         self.cur_runtime_decides.clear();
+        self.cur_constructor_allocations.clear();
         self.cur_def_deny = self
             .safety_attrs
             .get(&id.0)
@@ -9256,7 +9460,7 @@ impl Checker {
                         .collect::<Result<Vec<_>>>()?,
                     guard,
                     guard_locals,
-                    body,
+                    body: RowBody::Source(body),
                     env: env.clone(),
                     idx: i,
                     consumed: Vec::new(),
@@ -9310,7 +9514,7 @@ impl Checker {
         let outer_facts = std::mem::replace(&mut self.param_facts, own_facts);
         let outer_result_params = std::mem::replace(&mut self.result_params, value_params.clone());
         let body = if n_pats == 0 && rows.iter().all(|row| row.guard.is_none()) {
-            self.check(&mut env.clone(), &rows[0].body, &rest)
+            self.check_pattern_row(&rows[0], &mut env.clone(), &rest, eqs[0].span, "an argument combination")
         } else {
             self.compile_rows(
                 rows,
@@ -9415,9 +9619,24 @@ impl Checker {
             self.logical_refs_dirty = true;
             self.current_logical = None;
             self.cur_tparams = tparams;
+            if self.native_source_proofs.requests.iter().any(|proof| proof.request.owner == *id) {
+                self.source_captures.insert(id.clone(),
+                    crate::source_carriers::SourceCapture::logical_equation(
+                        (self.current_module.clone(), name.to_owned()), value_params,
+                        value_positions, n_pats));
+            }
             return self.finish_fn(id.clone(), param_ids, body, None, None, true, meta, None);
         }
-        self.pending_refs.clear();
+        // Instance/default source spellings are not their checked unit ids.
+        // The tuple is storage for the exact id, not a lexical module lookup.
+        let (owner, member) = id.0.rsplit_once('.').ok_or_else(|| {
+            Error::plain("checked proof dependency caller has no defining global identity")
+        })?;
+        self.logical_refs.insert(
+            (owner.to_owned(), member.to_owned()),
+            std::mem::take(&mut self.pending_refs),
+        );
+        self.logical_refs_dirty = true;
         self.current_logical = None;
         if record_top {
             self.collect_top_bind(
@@ -9433,6 +9652,22 @@ impl Checker {
             Some(suffix) => (erased_parameter_stages(suffix, body), None),
             None => (body, self.total_sort(&self.uni.zonk(&rest), &mut Vec::new())),
         };
+        if self.retains_native_source_unit(id) {
+            let declared_key = (self.current_module.clone(), name.to_owned());
+            let source_key = if self.top_schemes.contains_key(&declared_key) {
+                declared_key
+            } else {
+                // Instance method units have an independently checked,
+                // instantiated scheme, not their class's generic signature.
+                // Retain that ordinary declaration in the same scheme table.
+                let key = (self.current_module.clone(), id.0.clone());
+                self.top_schemes.entry(key.clone()).or_insert_with(|| scheme.clone());
+                key
+            };
+            self.source_captures.insert(id.clone(), crate::source_carriers::SourceCapture::equation(
+                source_key, value_params, value_positions,
+                ghost_columns.iter().copied().min().unwrap_or(n_pats)));
+        }
         let saved_res_ty = self.cur_fn_result_ty.replace(self.uni.zonk(&rest));
         let finish_res = self.finish_fn(id.clone(), param_ids.clone(), body, None, None, false, meta, total_result);
         self.cur_fn_result_ty = saved_res_ty;
@@ -9513,52 +9748,52 @@ impl Checker {
                     bad.push("a recursive use with no decreasing argument".to_string());
                 }
                 ECore::App(f, args) => {
-                    if let ECore::Global(g, _) = &**f {
-                        if g == id {
+                    // `fn_ref` may already apply dictionaries and implicit
+                    // indices. Audit the complete spine once.
+                    let mut groups = vec![args.as_slice()];
+                    let mut head = &**f;
+                    while let ECore::App(function, arguments) = head {
+                        groups.push(arguments.as_slice());
+                        head = function;
+                    }
+                    if matches!(head, ECore::Global(g, _) if g == id) {
+                        let arguments: Vec<_> = groups.into_iter().rev().flatten().collect();
+                        let prefix = arguments.len().saturating_sub(params.len());
+                        if arguments.len() < params.len()
+                            || arguments[..prefix].iter().any(|argument|
+                                !matches!(argument, ECore::Hole(_) | ECore::QuoteHole(_) | ECore::IdxPending(_) | ECore::Unit))
+                        {
+                            bad.push("a recursive use without its complete parameter telescope".into());
+                        } else {
                             let mut decreased = false;
-                            for a in args {
-                                match a {
-                                    // Dictionaries and solved index
-                                    // arguments are not termination
-                                    // candidates.
+                            for (argument, parameter) in arguments[prefix..].iter().zip(params) {
+                                match argument {
                                     ECore::Hole(_) | ECore::QuoteHole(_) | ECore::IdxPending(_) | ECore::Unit => {}
-                                    ECore::Var(x) => {
-                                        let c = chain(smaller, extra, *x);
-                                        let mut ok = false;
-                                        for (ancestor, strict) in c {
-                                            if params.contains(&ancestor) {
-                                                ok = true;
-                                                decreased |= strict;
-                                            }
-                                        }
-                                        if !ok {
-                                            bad.push(
-                                                "an argument outside the parameters' subcomponent tree"
-                                                    .to_string(),
-                                            );
+                                    ECore::Var(local) => {
+                                        // Every argument stays in its own
+                                        // parameter's tree, not another one's.
+                                        match chain(smaller, extra, *local).into_iter()
+                                            .find(|(ancestor, _)| ancestor == parameter)
+                                        {
+                                            Some((_, strict)) => decreased |= strict,
+                                            None => bad.push("an argument outside its parameter's subcomponent tree".into()),
                                         }
                                     }
-                                    _ => {
-                                        bad.push(
-                                            "a recursive call whose argument is not a variable"
-                                                .to_string(),
-                                        );
-                                    }
+                                    _ => bad.push("a recursive call whose argument is not a variable".into()),
                                 }
                             }
                             if !decreased {
-                                bad.push("no argument decreases structurally".to_string());
+                                bad.push("no argument decreases structurally".into());
                             }
                         }
-                    }
-                    // The head of a recursive call is handled above; a
-                    // bare self-reference is only a use outside one.
-                    match &**f {
-                        ECore::Global(g, _) if g == id => {}
-                        _ => walk(f, id, smaller, extra, params, bad),
-                    }
-                    for a in args {
-                        walk(a, id, smaller, extra, params, bad);
+                        for argument in arguments {
+                            walk(argument, id, smaller, extra, params, bad);
+                        }
+                    } else {
+                        walk(f, id, smaller, extra, params, bad);
+                        for argument in args {
+                            walk(argument, id, smaller, extra, params, bad);
+                        }
                     }
                 }
                 ECore::DictProj(d, ..) | ECore::Proj(d, ..) | ECore::Demand(d, _) => {
@@ -9587,6 +9822,13 @@ impl Checker {
                         extra.remove(l);
                     }
                 }
+                ECore::Join { body, rest, .. } => {
+                    walk(body, id, smaller, extra, params, bad);
+                    walk(rest, id, smaller, extra, params, bad);
+                }
+                ECore::Jump { args, .. } => {
+                    for arg in args { walk(arg, id, smaller, extra, params, bad); }
+                }
                 ECore::If(c, t, f) => {
                     walk(c, id, smaller, extra, params, bad);
                     walk(&t.body, id, smaller, extra, params, bad);
@@ -9596,7 +9838,27 @@ impl Checker {
                 ECore::Case { scrut, alts } => {
                     walk(scrut, id, smaller, extra, params, bad);
                     for a in alts {
-                        walk(&a.body, id, smaller, extra, params, bad);
+                        // Reconstruct descent from the retained checked
+                        // match, not the last definition's transient map.
+                        // Erasure audits run after other bodies were checked.
+                        let mut nested = smaller.clone();
+                        if let ECore::Var(parent) = &**scrut {
+                            match &a.pat {
+                                CPat::Con { fields, .. } => {
+                                    for field in fields {
+                                        nested.insert(*field, *parent);
+                                    }
+                                }
+                                CPat::Var(local, _) => {
+                                    extra.insert(*local, *parent);
+                                }
+                                CPat::Wild => {}
+                            }
+                        }
+                        walk(&a.body, id, &nested, extra, params, bad);
+                        if let CPat::Var(local, _) = &a.pat {
+                            extra.remove(local);
+                        }
                     }
                 }
                 _ => {}
@@ -9604,7 +9866,7 @@ impl Checker {
         }
         let mut bad = Vec::new();
         let mut extra = HashMap::new();
-        walk(body, id, &self.smaller, &mut extra, params, &mut bad);
+        walk(body, id, &HashMap::new(), &mut extra, params, &mut bad);
         if !bad.is_empty() {
             return Err(Error::at(
                 span,
@@ -9632,6 +9894,10 @@ impl Checker {
         meta: crate::core::FnMeta,
         total_result: Option<crate::total::Sort>,
     ) -> Result<()> {
+        let source_calls = self.source_primitive_calls.take();
+        let source_recursive_closures = self.source_recursive_closures.take();
+        let retain_erased_proof = erased && self.native_source_proofs.requests.iter()
+            .any(|proof| proof.request.owner == id);
         let sol = self.solve_wants()?;
         // Evidence invalidation over mutable state: regions unify during
         // constraint solving, so the deferred staleness check runs here.
@@ -9672,6 +9938,16 @@ impl Checker {
             if !erased {
                 resolve_idx_words(core, &vals);
             }
+        }
+        if self.mutation_capture.as_ref().is_some_and(|(target, _)| target == &id) {
+            let (_, mut sites) = self.mutation_capture.take().unwrap();
+            for site in &mut sites {
+                Self::fill_holes(&mut site.core, &sol)?;
+                resolve_lit_words(&mut site.core, &lits);
+                if !erased { resolve_idx_words(&mut site.core, &vals); }
+                site.ty = self.uni.zonk(&site.ty);
+            }
+            self.mutation_capture = Some((id.clone(), sites));
         }
         // The collection literal fold (surface grammar local amendments
         // section 10) runs on every emitted body once its constants are
@@ -9716,8 +9992,10 @@ impl Checker {
             let mut fn_params = env.clone();
             fn_params.extend(params.iter().copied());
             hoisted.push(HoistedFn {
+                closure_original: source_recursive_closures.as_ref().and_then(|bindings| bindings.get(&mid)).copied(),
                 id: mid,
                 params: fn_params,
+                capture_prefix: env.len(),
                 body: mbody,
                 extra: Vec::new(),
                 poly: None,
@@ -9726,13 +10004,22 @@ impl Checker {
         }
         if prim.is_none() && ctor.is_none() && meta.pure && !meta.prim_body {
             self.erasure_bodies.insert(id.clone(), (param_ids.clone(), body.clone()));
+            self.erasure_type_params.insert(id.clone(), definition_tparams.clone());
             for unit in &hoisted {
                 self.erasure_bodies.insert(unit.id.clone(), (unit.params.clone(), unit.body.clone()));
+                self.erasure_type_params.insert(unit.id.clone(),
+                    definition_tparams.iter().chain(&unit.extra).cloned().collect());
             }
         } else {
             self.erasure_bodies.remove(&id);
+            self.erasure_type_params.remove(&id);
         }
-        if !erased {
+        if let Some(calls) = source_calls {
+            if let Some(capture) = self.source_captures.get(&id) {
+                capture.bind_primitive_calls(calls).map_err(Error::plain)?;
+            }
+        }
+        if !erased || retain_erased_proof {
             // Hint attributes ride the function's code generation unit
             // (attribute annotations specification section 5).
             let hints = self.fn_hints.get(&id.0).copied().unwrap_or_default();
@@ -9741,8 +10028,8 @@ impl Checker {
             let mut own: HashSet<GlobalId> = hoisted.iter().map(|h| h.id.clone()).collect();
             let tparams = self.cur_tparams.clone();
             if !self.compile_time && !tparams.is_empty() {
-                let uses_poly_ev = ecore_uses_poly_ev(&body, &tparams, &self.ev_poly_defs)
-                    || hoisted.iter().any(|h| ecore_uses_poly_ev(&h.body, &tparams, &self.ev_poly_defs));
+                let uses_poly_ev = ecore_uses_poly_ev(&body, &tparams, &self.ev_poly_defs, &self.uni.borrow())
+                    || hoisted.iter().any(|h| ecore_uses_poly_ev(&h.body, &tparams, &self.ev_poly_defs, &self.uni.borrow()));
                 if uses_poly_ev {
                     self.ev_poly_defs.insert(
                         id.clone(),
@@ -9777,6 +10064,16 @@ impl Checker {
                         self.stage_definition_scopes.insert(unit.id.0.clone(), scope.clone());
                     }
                 }
+            }
+            // Only the opt-in original owner retains closure provenance. The
+            // hoist's actual env ++ parameters and finalize_fn's actual rename
+            // are the sole ABI authority; no lambda scheme is reconstructed.
+            if let Some(source) = self.source_captures.get(&id) {
+                let lifted: Vec<_> = hoisted.iter().map(|unit| {
+                    (unit.id.clone(), source.lifted(&id, &unit.params, unit.capture_prefix)
+                        .with_closure_type(unit.closure_original))
+                }).collect();
+                self.source_captures.extend(lifted);
             }
             let mut done = Vec::with_capacity(hoisted.len() + 1);
             let mut polys = Vec::new();
@@ -9815,6 +10112,12 @@ impl Checker {
                         unit.repr.result = Some(inf);
                     }
                     done.push(unit);
+                }
+            }
+            if let Some(definition) = done.first() {
+                if let Some(capture) = self.source_captures.get(&definition.id) {
+                    capture.bind_source_locals(std::mem::take(&mut self.obligations))
+                        .map_err(Error::plain)?;
                 }
             }
             self.fns.extend(done);
@@ -9866,6 +10169,8 @@ impl Checker {
                         .map(|h| HoistedFn {
                             id: rename_units.get(&h.id).cloned().unwrap_or_else(|| h.id.clone()),
                             params: h.params.clone(),
+                            capture_prefix: h.capture_prefix,
+                            closure_original: h.closure_original,
                             body: subst_ev_ecore(&h.body, &map, &rename_units),
                             extra: h.extra.clone(),
                             poly: h.poly,
@@ -9880,9 +10185,19 @@ impl Checker {
                         &mut self.local_tys,
                         def.local_tys
                             .iter()
-                            .map(|(k, v)| (*k, Checker::subst_ty(v, &map)))
+                            .map(|(k, v)| (*k, Checker::subst_ty(&self.uni.zonk(v), &map)))
                             .collect(),
                     );
+                    // Retain identities at this actual semantic substitution,
+                    // not by inheriting the generic units' lowered ABI maps.
+                    if let Some(source) = self.source_captures.get(g) {
+                        let mut captures = Vec::with_capacity(spec_hoisted.len() + 1);
+                        captures.push((spec_id.clone(), source.instantiated(g, &def.param_ids, None)));
+                        captures.extend(spec_hoisted.iter().map(|unit|
+                            (unit.id.clone(), source.instantiated(g, &unit.params, Some(unit.capture_prefix))
+                                .with_closure_type(unit.closure_original))));
+                        self.source_captures.extend(captures);
+                    }
                     let own: HashSet<GlobalId> = spec_hoisted.iter().map(|h| h.id.clone()).collect();
                     let mut done = Vec::with_capacity(spec_hoisted.len() + 1);
                     {
@@ -9912,7 +10227,18 @@ impl Checker {
                             done.push(unit);
                         }
                     }
-                    self.local_tys = saved_local_tys;
+                    // Move the one canonical substituted checker environment;
+                    // all units finalized against it share that same authority.
+                    let instantiated_locals = std::mem::replace(&mut self.local_tys, saved_local_tys);
+                    if self.source_captures.contains_key(&spec_id) {
+                        let locals = std::sync::Arc::new(instantiated_locals);
+                        for unit in &done {
+                            if let Some(capture) = self.source_captures.get(&unit.id) {
+                                capture.bind_instantiated_locals(std::sync::Arc::clone(&locals))
+                                    .map_err(Error::plain)?;
+                            }
+                        }
+                    }
                     self.fns.extend(done);
                 }
                 *g = spec_id;
@@ -9944,6 +10270,13 @@ impl Checker {
             ECore::Let(_, v, body) => {
                 self.specialize_ev_poly_ecore(v)?;
                 self.specialize_ev_poly_ecore(body)?;
+            }
+            ECore::Join { body, rest, .. } => {
+                self.specialize_ev_poly_ecore(body)?;
+                self.specialize_ev_poly_ecore(rest)?;
+            }
+            ECore::Jump { args, .. } => {
+                for arg in args { self.specialize_ev_poly_ecore(arg)?; }
             }
             ECore::If(c, t, f) => {
                 self.specialize_ev_poly_ecore(c)?;
@@ -9997,7 +10330,7 @@ impl Checker {
                 .surface_def(&self.prelude_module.clone(), n)
                 .and_then(|d| self.qualified.get(&(d.module.clone(), d.name.clone())).cloned());
             if let Some(v) = hit {
-                self.qualified.insert((qm.to_string(), qn.to_string()), v);
+                self.insert_qualified((qm.to_string(), qn.to_string()), v);
             }
         }
     }
@@ -10104,7 +10437,7 @@ impl Checker {
                 None => None,
             };
             for (body_idx, b) in p.bodies.iter().enumerate() {
-                let (validation, uses) =
+                let (validation, uses, mut guard_memory_free) =
                     self.validate_prim_body(&module, &p, b, &arg_tys, &res_ty, pure)?;
                 // The clauses are a conjunction, so every clause of
                 // one body contributes an atom to the one condition.
@@ -10127,9 +10460,10 @@ impl Checker {
                                 "an `unsafe` prim body cannot be discharged with `justify verify`",
                             ));
                         }
-                        let (body_receipts, fully_verified) = self.verify_prim_body_formally(
+                        let (body_receipts, fully_verified, numeric_memory_free) = self.verify_prim_body_formally(
                             &module, &p, body_idx, b, strategy,
                         )?;
+                        guard_memory_free |= numeric_memory_free;
                         receipts = body_receipts;
                         if !fully_verified {
                             // Lax or off mode downgraded at least one obligation to
@@ -10189,6 +10523,7 @@ impl Checker {
                     trusted,
                     trust_id,
                     validation,
+                    guard_memory_free,
                     receipts,
                 });
             }
@@ -10454,6 +10789,17 @@ impl Checker {
             if selected_required_isa != 0 {
                 prim_hints.required_isa |= selected_required_isa;
             }
+            if self.retains_native_source_unit(&GlobalId(unit.clone())) {
+                let source_key = (module.clone(), p.name.text.clone());
+                let parameters = arg_tys.iter().map(|ty| {
+                    let local = self.fresh_local();
+                    self.note_local_ty(local, ty);
+                    local
+                }).collect();
+                self.top_schemes.entry(source_key.clone()).or_insert(s);
+                self.source_captures.insert(GlobalId(unit.clone()),
+                    crate::source_carriers::SourceCapture::primitive(source_key, parameters));
+            }
             self.fns.push(crate::core::FnDef {
                 id: crate::core::GlobalId(unit.clone()),
                 params: (0..arity).map(|i| format!("p{i}")).collect(),
@@ -10487,7 +10833,7 @@ impl Checker {
                     ..Default::default()
                 },
             });
-            self.prims.push(plan);
+            self.push_prim(plan);
         }
         Ok(())
     }
@@ -10574,7 +10920,7 @@ impl Checker {
         body_idx: usize,
         body: &ast::PrimBody,
         strategy: &str,
-    ) -> Result<(Vec<crate::prim_verify::TrustReceipt>, bool)> {
+    ) -> Result<(Vec<crate::prim_verify::TrustReceipt>, bool, bool)> {
         use crate::prim_verify::prelude_bridge::build_prim_body_obligations_for_word_bits;
         use crate::prim_verify::{
             Policy, PrimVerifyMode, TrustReceipt, TrustTier, VerificationStatus, VerifierEngine,
@@ -10594,7 +10940,7 @@ impl Checker {
                     module, p.name.text
                 ),
             };
-            return Ok((vec![receipt], false));
+            return Ok((vec![receipt], false, false));
         }
 
         let mut engine = match mode {
@@ -10644,7 +10990,7 @@ impl Checker {
                         tier: TrustTier::Assumed,
                         details: format!("lax mode bypassed setup prerequisite: {msg}"),
                     };
-                    return Ok((vec![receipt], false));
+                    return Ok((vec![receipt], false, false));
                 }
                 Err(msg) => {
                     return Err(Error::at(
@@ -10724,7 +11070,15 @@ impl Checker {
                 }
             }
         }
-        Ok((receipts, all_discharged))
+        // The SAME obligation setup above ran LlvmSemantics::lower through
+        // its register-only NoUF entry: memory/pointer instructions and
+        // unknown calls are unsupported there. Its typed scalar/vector
+        // operations (including modeled intrinsics) carry this no-memory
+        // fact only after every actual obligation succeeds, never from a
+        // row, receipt marker, lax bypass, or a second fragment parse.
+        let numeric_memory_free = body.family.text == "llvm"
+            && mode != PrimVerifyMode::Lax && all_discharged;
+        Ok((receipts, all_discharged, numeric_memory_free))
     }
 
     fn verify_prim_cross_target(
@@ -11279,6 +11633,10 @@ impl Checker {
                 return Ok(());
             }
         };
+        if let Some(status) = self.check_generated_law_samples(ob, &binders, &lhs, &rhs, &map)? {
+            self.law_rows.push(row(status));
+            return Ok(());
+        }
         // Samples of the law's binders, where each type is samplable.
         let mut sample_sets: Vec<Vec<Value>> = Vec::new();
         for (name, dom) in &binders {
@@ -12046,6 +12404,14 @@ impl Checker {
                 Value::Word(bits) => Some(f64::from_bits(*bits as u64).is_finite()),
                 _ => None,
             },
+            PTerm::Pred(PredFn::Positive, _) => match v {
+                Value::Word(bits) => Some(f64::from_bits(*bits as u64) > 0.0),
+                _ => None,
+            },
+            PTerm::Pred(PredFn::NonNegative, _) => match v {
+                Value::Word(bits) => Some(f64::from_bits(*bits as u64) >= 0.0),
+                _ => None,
+            },
             PTerm::Cmp(op, a, b) => {
                 let x = self.itern_value(a, binder, v)?;
                 let y = self.itern_value(b, binder, v)?;
@@ -12309,7 +12675,7 @@ impl Checker {
                         self.eval_core(cx, &core, &mut arguments)?
                     }
                     IndexHead::Function(head) => {
-                        let method = self.qualified.values().find(|value| value_names_head(value, head))
+                        let method = self.lookup_qualified_by_head(head)
                             .and_then(|value| match value.kind { ValueKind::Method { idx, .. } => Some(idx), _ => None });
                         let function = if let Some(slot) = method {
                             if arguments.is_empty() { return Err(Error::plain("index method has no checked dictionary")); }
@@ -12415,7 +12781,7 @@ impl Checker {
                 nat: matches!(ty, Ty::Nat),
                 digits: sample.to_string(),
             }).collect(),
-            Ty::Param(_) => vec![Value::Word(0), Value::Word(1)],
+            Ty::Param(_) => Vec::new(),
             Ty::Bytes => vec![
                 Value::Bytes(std::rc::Rc::new(std::cell::RefCell::new(Vec::new()))),
                 Value::Bytes(std::rc::Rc::new(std::cell::RefCell::new(vec![65, 66]))),
@@ -13499,7 +13865,13 @@ impl Checker {
         Ok(vec![format!("{}.{}", v.module, v.name)])
     }
 
-    fn finish(mut self, entry_modules: &[String], prelude_name: &str) -> Result<Program> {
+    fn finish(self, entry_modules: &[String], prelude_name: &str) -> Result<Program> {
+        self.finish_source(entry_modules, prelude_name)?.into_program().map_err(Error::plain)
+    }
+
+    fn finish_source(mut self, entry_modules: &[String], prelude_name: &str)
+        -> Result<crate::source_carriers::SourceProgramParts> {
+        self.check_native_no_byte_debts()?;
         // No speculative forward comparison can escape in an accepted
         // program or its interfaces. Only actual checked selected bodies
         // validate the facts cited while their declarations were forward.
@@ -13619,8 +13991,18 @@ impl Checker {
         // This is the original complete checked constructor inventory,
         // before dictionary lowering, specialization or reachability pruning.
         program.certify_builtin_constructors()?;
-        crate::dictionary_values::lower(&mut program)?;
-        Ok(program)
+        if self.native_source_proofs.requests.is_empty() && !self.retain_source_context {
+            self.source_captures.clear();
+        }
+        crate::dictionary_values::lower(&mut program,
+            (!self.source_captures.is_empty()).then_some(&self.source_captures))?;
+        Ok(crate::source_carriers::SourceProgramParts::new(program, self.top_schemes,
+            self.local_tys, self.uni.take(), self.source_captures, self.target,
+            SourceDeclarations { types: self.qualified_types, values: self.qualified,
+                visible_types: self.types, visible_values: self.values,
+                module_exports: self.module_exports, module_surface: self.module_surface,
+                value_records: self.value_records })
+            .with_native_proofs(self.native_source_proofs))
     }
 
     /// The `prim` signature envelope (primitive operations and inline
@@ -13873,7 +14255,7 @@ impl Checker {
         arg_tys: &[Ty],
         res_ty: &Ty,
         pure: bool,
-    ) -> Result<(String, Vec<crate::core::PrimUseContract>)> {
+    ) -> Result<(String, Vec<crate::core::PrimUseContract>, bool)> {
         let family = b.family.text.as_str();
         match family {
             "llvm" | "asm" | "wasm" => {}
@@ -13973,9 +14355,9 @@ impl Checker {
                 ),
             ));
         }
-        let validation = match family {
+        let (validation, guard_memory_free) = match family {
             "llvm" => {
-                let (v, opaque_calls) =
+                let (v, opaque_calls, guard_memory_free) =
                     self.contain_llvm(p, b, arg_tys, res_ty, &use_names, pure)?;
                 if opaque_calls && !b.unverified {
                     return Err(Error::at(
@@ -13983,15 +14365,16 @@ impl Checker {
                         "containment cannot verify the effects of a call through `uses` into opaque code (primitive operations and inline target IR specification section 12): mark the body `unsafe` to trust its declared effect row, and the trust is recorded as an assumption",
                     ));
                 }
-                v
+                (v, guard_memory_free)
             }
-            "asm" => self.contain_asm(b, &use_names)?,
-            _ => {
+            "asm" => (self.contain_asm(b, &use_names)?, false),
+            _ => (
                 "wasm fragment accepted structurally; this build has no wasm body emitter (specification section 3: a `wasm` body is selected only for a wasm artifact)"
-                    .to_string()
-            }
+                    .to_string(),
+                false,
+            ),
         };
-        Ok((validation, use_contracts))
+        Ok((validation, use_contracts, guard_memory_free))
     }
 
     /// One `when` clause of a body (primitive operations and inline
@@ -14034,8 +14417,61 @@ impl Checker {
         res_ty: &Ty,
         uses: &[String],
         pure: bool,
-    ) -> Result<(String, bool)> {
+    ) -> Result<(String, bool, bool)> {
+        // ABI containment only: this does not establish a valid memory span
+        // or a semantic proof. Reuse the fragment's call/operand grammar.
+        fn memory_operand(argument: &str, ty: &str) -> bool {
+            let mut words = argument.split_whitespace();
+            let (Some(actual), Some(value), None) = (words.next(), words.next(), words.next())
+            else {
+                return false;
+            };
+            let local = value.strip_prefix('%').is_some_and(|name| {
+                !name.is_empty()
+                    && name.bytes().all(|c| c.is_ascii_alphanumeric() || matches!(c, b'_' | b'.'))
+            });
+            actual == ty
+                && (local
+                    || if ty == "ptr" {
+                        value == "null"
+                    } else {
+                        let digits = value.strip_prefix('-').unwrap_or(value);
+                        !digits.is_empty() && digits.bytes().all(|c| c.is_ascii_digit())
+                    })
+        }
+        fn memory_call(stmt: &str, sym: &str) -> bool {
+            let Some((prefix, arguments)) = stmt.split_once('(') else {
+                return false;
+            };
+            let Some(arguments) = arguments.trim().strip_suffix(')') else {
+                return false;
+            };
+            let mut prefix = prefix.split_whitespace();
+            if prefix.next() != Some("call") || prefix.next() != Some("void")
+                || prefix.next().and_then(|name| name.strip_prefix('@')) != Some(sym) || prefix.next().is_some()
+            {
+                return false;
+            }
+            let mut args = arguments.split(',');
+            let (Some(dst), Some(src), Some(count), Some(volatility), None) =
+                (args.next(), args.next(), args.next(), args.next(), args.next())
+            else {
+                return false;
+            };
+            let mut volatility = volatility.split_whitespace();
+            memory_operand(dst, "ptr")
+                && match sym {
+                    "llvm.memset.p0.i64" => memory_operand(src, "i8"),
+                    "llvm.memmove.p0.p0.i64" => memory_operand(src, "ptr"),
+                    _ => false,
+                }
+                && memory_operand(count, "i64")
+                && volatility.next() == Some("i1")
+                && volatility.next() == Some("false")
+                && volatility.next().is_none()
+        }
         let mut opaque_calls = false;
+        let mut guard_memory_free = true;
         let frag = b.fragment.trim();
         if frag.is_empty() {
             return Err(Error::at(
@@ -14228,6 +14664,22 @@ impl Checker {
                     "containment (grammar): `{op}` is not an LLVM instruction (specification section 4: each fragment parses under its family's grammar)"
                 )));
             }
+            // Reuse the instruction already decoded for containment. Unknown
+            // operations, every call (including intrinsics/asm), pointer
+            // operations and all memory observations/writes stay opaque to
+            // guard sharing. Extending LLVM's grammar does not extend this fact.
+            guard_memory_free &= matches!(op,
+                "add" | "sub" | "mul" | "udiv" | "sdiv" | "urem" | "srem"
+                | "shl" | "lshr" | "ashr" | "and" | "or" | "xor"
+                | "fadd" | "fsub" | "fmul" | "fdiv" | "frem" | "fneg"
+                | "icmp" | "fcmp" | "select" | "freeze" | "trunc" | "zext" | "sext"
+                | "fptrunc" | "fpext" | "fptoui" | "fptosi" | "uitofp" | "sitofp"
+                | "extractvalue" | "insertvalue" | "extractelement" | "insertelement"
+                | "shufflevector" | "ret" | "br" | "phi")
+                && !stmt.split_whitespace().any(|word| word == "volatile")
+                && !stmt.contains('*')
+                && !stmt.split(|c: char| c.is_whitespace() || "<>,()".contains(c))
+                    .any(|word| word == "ptr");
             // Determinism of effects: the declared effect row is the
             // body's entire permitted effect (section 4).
             if pure {
@@ -14252,6 +14704,18 @@ impl Checker {
                     ))
                 };
                 if sym.starts_with("llvm.") {
+                    if sym.starts_with("llvm.memset") || sym.starts_with("llvm.memmove") {
+                        if !b.unverified || pure {
+                            return Err(at(
+                                "containment (determinism of effects): a memory intrinsic requires an unsafe body with a non-pure checked effect row".to_string(),
+                            ));
+                        }
+                        if !is_call || line.trim() != stmt || !memory_call(stmt, &sym) {
+                            return Err(at(
+                                "containment (signature discipline): unsupported memory intrinsic ABI or volatile form".to_string(),
+                            ));
+                        }
+                    }
                     continue;
                 }
                 if uses.iter().any(|u| u == &sym) {
@@ -14305,6 +14769,7 @@ impl Checker {
             "containment validated: signature discipline, no-escape, no-unwind, declared effects, llvm grammar (clang assembles the fragment at emission)"
                 .to_string(),
             opaque_calls,
+            guard_memory_free,
         ))
     }
 
@@ -14383,6 +14848,8 @@ impl Checker {
         }
         let result_row = rows.last().unwrap();
         if f.is_import
+            && f.symbol != "cinch_active_mutant_id"
+            && f.symbol != "cinch_active_mutation_test_index"
             && (result_row.is_pure()
                 || !result_row.labels.iter().any(|l| accounted_effect(&l.head)))
         {
@@ -14518,6 +14985,8 @@ impl Checker {
         }
         let result_row = rows.last().unwrap();
         if f.is_import
+            && f.symbol != "cinch_active_mutant_id"
+            && f.symbol != "cinch_active_mutation_test_index"
             && (result_row.is_pure()
                 || !result_row.labels.iter().any(|l| accounted_effect(&l.head)))
         {
@@ -15322,6 +15791,9 @@ pub(crate) struct AttrSet {
     pub capability: bool,
     pub hotpatch: Option<HotpatchAttr>,
     pub unpack: Option<bool>,
+    /// `#[simp]` on a `proof` declaration: register its verified equality or
+    /// proposition in the module's automatic `simp` lemma set.
+    pub simp: bool,
     /// The P20 safety assertions (attribute annotations specification
     /// section 10), verified at the definition.
     pub safety: SafetySet,
@@ -16425,6 +16897,7 @@ struct FactWalk<'a> {
     validating: bool,
     eq: usize,
     foreign: &'a ForeignMarks,
+    constructor_allocations: &'a [(ast::SyntaxNode, bool)],
     facts: &'a mut BodyFacts,
 }
 
@@ -16653,11 +17126,17 @@ impl<'a> FactWalk<'a> {
             ast::Term::Var(p) => self.record_var(p),
             ast::Term::Con(p) => {
                 self.note_span(p.span());
-                self.facts.alloc_sites.push(AllocRec {
-                    what: format!("the constructor `{}`", p.parts().last().unwrap_or(&"")),
-                    span: p.span(),
-                    closure: self.closure,
-                });
+                let allocates = p.segments.last()
+                    .and_then(|name| self.constructor_allocations.iter()
+                        .find(|(node, _)| node.matches(name)))
+                    .is_none_or(|(_, allocates)| *allocates);
+                if allocates {
+                    self.facts.alloc_sites.push(AllocRec {
+                        what: format!("the constructor `{}`", p.parts().last().unwrap_or(&"")),
+                        span: p.span(),
+                        closure: self.closure,
+                    });
+                }
             }
             ast::Term::Int(..) | ast::Term::Float(..) | ast::Term::Char(..) | ast::Term::Sym(..) | ast::Term::Unit(_)
             | ast::Term::Hole(_)
@@ -17108,6 +17587,7 @@ fn collect_body_facts(
     self_name: &str,
     eqs: &[&ast::Equation],
     foreign: &ForeignMarks,
+    constructor_allocations: &[(ast::SyntaxNode, bool)],
 ) -> BodyFacts {
     let mut facts = BodyFacts::default();
     for (i, e) in eqs.iter().enumerate() {
@@ -17127,6 +17607,7 @@ fn collect_body_facts(
             validating: false,
             eq: i,
             foreign,
+            constructor_allocations,
             facts: &mut facts,
         };
         for (pos, p) in e.pats.iter().enumerate() {
@@ -19206,7 +19687,7 @@ impl Checker {
         let display = format!("{module}.{name}");
         let exported = self.surface_value(module, name);
         let marks = self.foreign_marks();
-        let mut facts = collect_body_facts(module, name, eqs, &marks);
+        let mut facts = collect_body_facts(module, name, eqs, &marks, &self.cur_constructor_allocations);
         facts.runtime_decides = std::mem::take(&mut self.cur_runtime_decides);
 
         // Opaque types of the signature (the `#[no-raw-ptr]` rule).
@@ -20279,7 +20760,7 @@ impl Checker {
         }
         let marks = self.foreign_marks();
         let equations: Vec<_> = pending.eqs.iter().collect();
-        let facts = collect_body_facts(&pending.module, &pending.name, &equations, &marks);
+        let facts = collect_body_facts(&pending.module, &pending.name, &equations, &marks, &[]);
         let has = |k: &str| facts.conc_sites.iter().any(|(k2, _)| k2 == k);
         if !has("scope") || !has("spawn") {
             return Err(Error::at(
@@ -20335,7 +20816,7 @@ impl Checker {
         }
         let marks = self.foreign_marks();
         let equations: Vec<_> = pending.eqs.iter().collect();
-        let facts = collect_body_facts(&pending.module, &pending.name, &equations, &marks);
+        let facts = collect_body_facts(&pending.module, &pending.name, &equations, &marks, &[]);
         if facts.self_calls.is_empty() {
             return Err(Error::at(
                 contract.span,
@@ -25363,6 +25844,54 @@ fn interface_nominal_dependencies(
     Ok(dependencies)
 }
 
+/// Build the dependency projection from actual checked defining declarations.
+/// In particular, a class method's final dot separates its class, not its module.
+fn native_interface_dependencies(
+    checker: &Checker,
+    tables: &HashMap<String, crate::interface::JsonValue>,
+) -> Result<HashMap<String, std::collections::BTreeSet<String>>> {
+    let mut homes = HashMap::new();
+    {
+        let mut insert = |identity: String, owner: &str| -> Result<()> {
+            if owner == "<builtin>" || !identity.starts_with("i.") { return Ok(()); }
+            match homes.entry(identity) {
+                std::collections::hash_map::Entry::Vacant(entry) => { entry.insert(owner.to_string()); }
+                std::collections::hash_map::Entry::Occupied(entry) if entry.get() != owner => {
+                    return Err(Error::plain(format!("native identity {} has conflicting defining modules", entry.key())));
+                }
+                _ => {}
+            }
+            Ok(())
+        };
+        for value in checker.qualified.values().filter(|value| value.module != "<builtin>") {
+            if let Some(identity) = checker.default_value(value) { insert(identity, &value.module)?; }
+        }
+        for ty in checker.types.values().flatten().chain(checker.qualified_types.values())
+            .filter(|ty| ty.module != "<builtin>")
+        {
+            insert(interface_global(&ty.identity), &ty.module)?;
+        }
+        for signature in checker.qualified_sigs.values().filter(|signature| signature.module != "<builtin>") {
+            insert(interface_global(&checker.signature_key(&signature.module, &signature.name)), &signature.module)?;
+        }
+        for (head, effect) in checker.effects.iter().filter(|(_, effect)| effect.module != "<builtin>") {
+            insert(interface_global(head), &effect.module)?;
+        }
+    }
+    let mut dependencies = HashMap::with_capacity(tables.len());
+    for (module, table) in tables {
+        let mut owners = std::collections::BTreeSet::new();
+        for identity in crate::native_wire::referenced_globals(table).map_err(Error::plain)? {
+            let owner = homes.get(identity).ok_or_else(|| Error::plain(format!(
+                "{module}: native reference {identity} has no checked defining declaration"
+            )))?;
+            if owner != module { owners.insert(owner.clone()); }
+        }
+        dependencies.insert(module.clone(), owners);
+    }
+    Ok(dependencies)
+}
+
 // Interface emission has a different dependency order from declaration
 // collection. A source replacement of an embedded home must precede both
 // source and embedded consumers. Family homes do not acquire a dependency
@@ -25373,6 +25902,7 @@ fn interface_module_order<'a>(
     prelude: &'a [ast::Module],
     modules: &'a [ast::Module],
     facade: &str,
+    native_dependencies: &HashMap<String, std::collections::BTreeSet<String>>,
 ) -> Result<Vec<InterfacePlan<'a>>> {
     let family_names: std::collections::BTreeSet<&str> =
         prelude.iter().map(|m| m.name.text.as_str()).collect();
@@ -25418,8 +25948,10 @@ fn interface_module_order<'a>(
             let contract = checker.module_iface(&module.name.text, members, &HashMap::new());
             let nominal_dependencies = interface_nominal_dependencies(&contract)?;
             let immediate: HashSet<&str> = imports.iter().map(String::as_str).collect();
-            let implicit = nominal_dependencies.iter().filter(|dependency| !immediate.contains(dependency.as_str()))
-                .cloned().collect::<Vec<_>>();
+            let implicit = nominal_dependencies.iter()
+                .chain(native_dependencies.get(&module.name.text).into_iter().flatten())
+                .filter(|dependency| !immediate.contains(dependency.as_str()))
+                .cloned().collect::<std::collections::BTreeSet<_>>();
             imports.extend(implicit);
             // Only locally owned instance heads depend on which interfaces
             // have already been published. Reuse the probe everywhere else.
@@ -25580,6 +26112,30 @@ pub(crate) fn check_program_with_interface_hashes(
     Ok((program, checked.interfaces, checked.hashes, report))
 }
 
+/// The ordinary project check, retaining its original source tables only for
+/// the opt-in production proof observer. Parsing and checking still run once.
+pub(crate) fn check_program_with_interface_hashes_source(
+    prelude: &[ast::Module],
+    modules: &[ast::Module],
+    source_hashes: &HashMap<String, String>,
+    scx: &StagingCx,
+    wit: &[crate::interface::WitAdapter],
+    profile: &crate::core::TargetProfile,
+    module_preludes: &HashMap<String, String>,
+) -> Result<(crate::source_carriers::CheckedSourceProgram,
+             Vec<crate::interface::Iface>, Vec<String>, StageReport)> {
+    let (prepared, interfaces, mut report, diagnostics, _) =
+        check_program_multi_full_prepared_impl(prelude, modules, source_hashes,
+            scx, wit, profile, None, None, module_preludes, true)?;
+    let checked = finish_prepared_source(prepared, &interfaces.interfaces, &mut report)?;
+    for diagnostic in diagnostics {
+        if diagnostic.code == "proof-todo" {
+            eprintln!("warning: {}", diagnostic.message);
+        }
+    }
+    Ok((checked, interfaces.interfaces, interfaces.hashes, report))
+}
+
 pub fn check_program_multi_full(
     prelude: &[ast::Module],
     modules: &[ast::Module],
@@ -25591,6 +26147,51 @@ pub fn check_program_multi_full(
     let (program, ifaces, report, diags, _) =
         check_program_multi_full_probe(prelude, modules, source_hashes, scx, wit, profile, None)?;
     Ok((program, ifaces, report, diags))
+}
+
+/// Check once and retain the original carrier tables with an immutable program.
+/// Native proof consumers must use its sealed context rather than guessing
+/// nominal types from representation classes or rechecking exported syntax.
+pub fn check_program_multi_full_with_source(
+    prelude: &[ast::Module],
+    modules: &[ast::Module],
+    source_hashes: &HashMap<String, String>,
+    scx: &StagingCx,
+    wit: &[crate::interface::WitAdapter],
+    profile: &crate::core::TargetProfile,
+) -> Result<(crate::source_carriers::CheckedSourceProgram,
+             Vec<crate::interface::Iface>, StageReport, Vec<Diagnostic>)> {
+    check_program_multi_full_with_preludes_source(prelude, modules, source_hashes,
+        scx, wit, profile, &HashMap::new())
+}
+
+pub(crate) fn check_program_multi_full_with_preludes_source(
+    prelude: &[ast::Module],
+    modules: &[ast::Module],
+    source_hashes: &HashMap<String, String>,
+    scx: &StagingCx,
+    wit: &[crate::interface::WitAdapter],
+    profile: &crate::core::TargetProfile,
+    module_preludes: &HashMap<String, String>,
+) -> Result<(crate::source_carriers::CheckedSourceProgram,
+             Vec<crate::interface::Iface>, StageReport, Vec<Diagnostic>)> {
+    let (prepared, ifaces, mut report, diags, _) =
+        check_program_multi_full_prepared_impl(prelude, modules, source_hashes,
+            scx, wit, profile, None, None, module_preludes, true)?;
+    let checked = finish_prepared_source(prepared, &ifaces.interfaces, &mut report)?;
+    Ok((checked, ifaces.interfaces, report, diags))
+}
+
+fn finish_prepared_source(
+    prepared: PreparedCheck,
+    interfaces: &[crate::interface::Iface],
+    report: &mut StageReport,
+) -> Result<crate::source_carriers::CheckedSourceProgram> {
+    let PreparedCheck { checker, scx, prelude_name, safety_records, .. } = prepared;
+    let mut parts = checker.finish_source(&scx.entry_modules, &prelude_name)?;
+    report.safety = verify_safety_groups(&safety_records, parts.program(), interfaces)?;
+    contract_facts(&safety_records, parts.program_mut());
+    parts.seal().map_err(Error::plain)
 }
 
 /// [`check_program_multi_full`] with the instance-search rows the checks
@@ -25625,6 +26226,7 @@ pub fn check_program_multi_full_recorded(
         None,
         None,
         &HashMap::new(),
+        false,
     )?;
     let (mut program, safety_records, searches) = prepared.finish_recorded()?;
     report.safety = verify_safety_groups(&safety_records, &program, &ifaces.interfaces)?;
@@ -25681,6 +26283,25 @@ pub(crate) struct PreparedCheck {
 }
 
 impl PreparedCheck {
+    /// Share the checked, budgeted plugin evaluator with the mutation CLI.
+    pub(crate) fn mutation_plugins(
+        &mut self,
+        modules: &[ast::Module],
+        module: &str,
+        function: &str,
+        mutators: &[String],
+        next_id: &mut usize,
+    ) -> Result<Vec<crate::mutate::AstMutant>> {
+        self.checker.eval_user_mutator_plugins(
+            &self.scx, modules, module, function, mutators, next_id,
+        )
+    }
+
+    pub(crate) fn mutation_test_scheme(&self, module: &str, name: &str) -> Result<Scheme> {
+        self.checker.top_schemes.get(&(module.into(), name.into())).cloned()
+            .ok_or_else(|| Error::plain(format!("native mutation test `{module}.{name}` has no checked signature")))
+    }
+
     /// Elaborate and evaluate one probe against the checked state.
     pub(crate) fn probe(&mut self, probe: &ProbeTerm<'_>) -> ProbeResult {
         self.checker.probe_term(&self.scx, probe)
@@ -25710,6 +26331,7 @@ impl PreparedCheck {
     /// Run the final checks that do not need the assembled [`Program`].
     /// The prepared state is reusable after this.
     pub(crate) fn finish_checks(&mut self) -> Result<()> {
+        self.checker.check_native_no_byte_debts()?;
         self.checker.check_used_comparisons()?;
         self.checker.emit_unit_wrappers()?;
         Ok(())
@@ -25886,6 +26508,7 @@ fn check_program_multi_full_prepared_impl(
     probe: Option<&ProbeTerm<'_>>,
     reference_sink: Option<&mut Vec<CheckedReference>>,
     module_preludes: &HashMap<String, String>,
+    retain_source_context: bool,
 ) -> Result<(
     PreparedCheck,
     CheckedInterfaces,
@@ -25918,9 +26541,30 @@ fn check_program_multi_full_prepared_impl(
             target_views(modules, resolve_profile)?,
         ));
     }
-    let (prelude, modules) = match &views {
+    let (prelude, modules_raw) = match &views {
         Some((p, m)) => (p.as_slice(), m.as_slice()),
         None => (prelude, modules),
+    };
+    thread_local! {
+        static IN_ISOLATED_CHECK: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    }
+    struct IsolatedCheckGuard;
+    impl Drop for IsolatedCheckGuard {
+        fn drop(&mut self) {
+            IN_ISOLATED_CHECK.with(|flag| flag.set(false));
+        }
+    }
+    let already_isolated = IN_ISOLATED_CHECK.with(|flag| flag.get());
+    let (cleaned_modules_owned, compile_fail_cases, mutation_targets) = if !already_isolated {
+        let (cm, cf_cases) = crate::mutate::extract_compile_fail_cases(modules_raw)?;
+        let (mut_targets, _skip_fns, _mutators) = crate::mutate::collect_mutation_metadata(&cm)?;
+        (Some(cm), cf_cases, mut_targets)
+    } else {
+        (None, Vec::new(), Vec::new())
+    };
+    let modules: &[ast::Module] = match &cleaned_modules_owned {
+        Some(cm) => cm.as_slice(),
+        None => modules_raw,
     };
     let Some(facade) = prelude.iter().find(|m| m.name.text == "Prelude") else {
         return Err(Error::plain("internal error: the prelude family has no facade"));
@@ -25929,6 +26573,7 @@ fn check_program_multi_full_prepared_impl(
     let editor_enabled = reference_sink.is_some();
     let make_checker = || -> Result<Checker> {
         let mut c = Checker::new();
+        c.retain_source_context = retain_source_context;
         if editor_enabled {
             *c.editor_references.get_mut() = Some(Vec::new());
             c.editor_modules = modules.iter().map(|module| module.name.text.clone()).collect();
@@ -25998,10 +26643,12 @@ fn check_program_multi_full_prepared_impl(
                 modules.iter().find(|m| m.name.text == p.name.text)
                     .expect("source replacement was selected from module names")
             } else {
-                family.push(p);
+                // Only the original home is embedded; an explicit source
+                // replacement retains its actual source lineage.
                 c.embedded_modules.insert(p.name.text.clone());
                 p
             };
+            family.push(module);
             let imports = imports_of(module);
             c.collect_module(module, &prelude_name, &imports)
                 .map_err(|e| in_named_module(&c.module_files, &module.name.text, e))?;
@@ -26089,6 +26736,7 @@ fn check_program_multi_full_prepared_impl(
     // section 2).
     c.build_foreign_contracts()?;
     c.prepare_task_forwarders();
+    c.prepare_native_source_proofs();
     {
         let prelude_names: HashSet<&str> = family.iter().map(|m| m.name.text.as_str()).collect();
         c.check_prims_for(|m| prelude_names.contains(m))?;
@@ -26097,7 +26745,9 @@ fn check_program_multi_full_prepared_impl(
     trace_checker_phase(phase_trace, "prepare", "embedded_bodies.begin", None);
     // The prelude family compiles first: its functions and instances run
     // during compile-time evaluation.
-    c.check_module_bodies(family.iter().map(|module| module.name.text.as_str()), None)?;
+    let mut completed_body_headers = CheckedModuleBodyHeaders::default();
+    c.check_module_bodies(family.iter().map(|module| module.name.text.as_str()), None,
+        &mut completed_body_headers)?;
     trace_checker_phase(phase_trace, "prepare", "embedded_bodies.end", None);
     trace_checker_phase(phase_trace, "prepare", "staging.begin", None);
     // The staging phase (modules specification sections 7-10): compile
@@ -26132,7 +26782,12 @@ fn check_program_multi_full_prepared_impl(
     c.prepare_task_forwarders();
     trace_checker_phase(phase_trace, "prepare", "generated_layout.end", None);
     trace_checker_phase(phase_trace, "prepare", "source_bodies.begin", None);
-    c.check_module_bodies(modules.iter().map(|module| module.name.text.as_str()), phase_trace)?;
+    // The final header pass has now resolved every genuinely deferred
+    // declaration. Complete that pending family work as well as new source
+    // work; successful groups, headers and instances are consumed only once.
+    c.check_module_bodies(family.iter().copied().chain(modules.iter()
+        .filter(|module| !shadow_set.contains(module.name.text.as_str())))
+        .map(|module| module.name.text.as_str()), phase_trace, &mut completed_body_headers)?;
     trace_checker_phase(phase_trace, "prepare", "source_bodies.end", None);
     trace_checker_phase(phase_trace, "prepare", "post_body.begin", None);
     // The guarded-letrec rule over the top-level value bindings (the
@@ -26213,12 +26868,64 @@ fn check_program_multi_full_prepared_impl(
     trace_checker_phase(phase_trace, "prepare", "interfaces.begin", None);
     // Body-dependent contracts are finalized only after all checked bodies.
     c.interface_checked_bodies = Some(c.checked_total_bodies());
+    // Every defining module publishes one canonical native source table, so a
+    // separately compiled private helper can be demanded by a later plugin.
+    // Bodies are still admitted and checked normally by the consuming frontend.
+    let saved_scope = c.current_module.clone();
+    let mut native_tables = HashMap::new();
+    for source in prelude.iter().chain(modules) {
+        let module = source.name.text.as_str();
+        c.set_scope(module);
+        let mut bindings = Vec::new();
+        for ((owner, name), _) in &c.top_schemes {
+            if owner != module { continue; }
+            if let Some(resolved) = c.resolved_interface_scheme(owner, name) {
+                let identity = fn_id(owner, name);
+                bindings.push(crate::native_wire::NativeBinding {
+                    mutator: c.mutation_plugin_ids.contains(&identity),
+                    identity: identity.0,
+                    resolved,
+                });
+            }
+        }
+        bindings.sort_by(|a, b| a.identity.cmp(&b.identity));
+        let resolve = |kind: ast::RefKind, parts: &[&str]| -> Option<String> {
+            if parts.is_empty() { return None; }
+            let span = ast::Span::new(1, 1);
+            match kind {
+                ast::RefKind::Type => {
+                    if let Ok(ty) = c.lookup_type(parts) {
+                        return Some(if ty.module == "<builtin>" { ty.identity } else { interface_global(&ty.identity) });
+                    }
+                    let path = ast::ConPath { segments: parts.iter().map(|part| ast::Name::new(*part, span)).collect() };
+                    let signature = c.lookup_sig(&path).ok()?;
+                    let identity = c.signature_key(&signature.module, &signature.name);
+                    Some(if signature.module == "<builtin>" { identity } else { interface_global(&identity) })
+                }
+                ast::RefKind::Value => {
+                    let (name, qualifiers) = parts.split_last()?;
+                    let path = ast::VarPath { quals: qualifiers.iter().map(|part| ast::Name::new(*part, span)).collect(), name: ast::Name::new(*name, span) };
+                    c.resolve_var(&path, span).ok().and_then(|value| c.default_value(&value))
+                }
+                ast::RefKind::Effect => {
+                    let path = ast::ConPath { segments: parts.iter().map(|part| ast::Name::new(*part, span)).collect() };
+                    c.effect_head(&path, true).ok().map(|identity| if identity.contains('.') { interface_global(&identity) } else { identity })
+                }
+            }
+        };
+        let source_hash = source_hashes.get(module).map(String::as_str).unwrap_or("");
+        let table = crate::native_wire::encode(source, module, source_hash, &bindings, &resolve)
+            .map_err(|message| Error::at(source.span, format!("native interface table for {module}: {message}")))?;
+        native_tables.insert(module.to_string(), table);
+    }
+    c.set_scope(&saved_scope);
+    let native_dependencies = native_interface_dependencies(&c, &native_tables)?;
     // Interfaces in dependency order: imports are known when built.
     let mut ifaces = Vec::new();
     let mut hashes = Vec::new();
     let mut built: HashMap<String, String> = HashMap::new(); // module -> iface_hash
     let members = InterfaceMembers::new(&c);
-    for plan in interface_module_order(&c, &members, prelude, modules, &prelude_name)? {
+    for plan in interface_module_order(&c, &members, prelude, modules, &prelude_name, &native_dependencies)? {
         let module = plan.module.name.text.as_str();
         let (mut iface, nominal_dependencies) = match plan.draft {
             Some(draft) => draft,
@@ -26229,6 +26936,9 @@ fn check_program_multi_full_prepared_impl(
             }
         };
         iface.source_hash = source_hashes.get(module).cloned().unwrap_or_default();
+        let native_table = native_tables.remove(module).ok_or_else(||
+            Error::plain(format!("checked module {module} has no canonical native source table")))?;
+        iface.exports.extra.insert("native_module".into(), native_table);
         let mut published = HashSet::new();
         for i in &plan.imports {
             if let Some(h) = built.get(i).filter(|_| published.insert(i.as_str())) {
@@ -26262,13 +26972,117 @@ fn check_program_multi_full_prepared_impl(
         sink.extend(checked);
     }
     let instance_searches = c.take_instance_searches();
-    let prepared = PreparedCheck {
+    let mut prepared = PreparedCheck {
         checker: c,
         scx: scx.clone(),
         prelude_name,
         safety_records,
         instance_searches,
     };
+    if !already_isolated && (!compile_fail_cases.is_empty() || !mutation_targets.is_empty()) {
+        for case in &compile_fail_cases {
+            let mut case_mods = modules.to_vec();
+            if let Some(m) = case_mods.iter_mut().find(|m| m.name.text == case.module) {
+                m.decls.extend(case.decls.clone());
+            }
+            IN_ISOLATED_CHECK.with(|flag| flag.set(true));
+            let _guard = IsolatedCheckGuard;
+            let res = check_program_multi_full_impl(
+                prelude,
+                &case_mods,
+                source_hashes,
+                scx,
+                wit,
+                profile,
+                None,
+                None,
+                module_preludes,
+            )
+            .map(|_| ());
+            drop(_guard);
+            crate::mutate::verify_compile_fail_result(case, res)?;
+        }
+        let mut next_mutant_id = 1usize;
+        for target in &mutation_targets {
+            let mutants = prepared.checker.eval_user_mutator_plugins(
+                scx,
+                modules,
+                &target.module,
+                &target.fn_name,
+                &target.spec.mutators,
+                &mut next_mutant_id,
+            )?;
+            let mut survived_msgs = Vec::new();
+            for m in &mutants {
+                IN_ISOLATED_CHECK.with(|flag| flag.set(true));
+                let _guard = IsolatedCheckGuard;
+                let res = check_program_multi_full_impl(
+                    prelude,
+                    &m.mutated_modules,
+                    source_hashes,
+                    scx,
+                    wit,
+                    profile,
+                    None,
+                    None,
+                    module_preludes,
+                );
+                drop(_guard);
+                if let Err(error) = &res {
+                    if !crate::mutate::mutation_failure_is_observation(&error.message) {
+                        return Err(Error::at(m.span, format!(
+                            "invalid mutant #{} (not counted as killed): {}",
+                            m.id, error.message,
+                        )));
+                    }
+                }
+                if res.is_ok() {
+                    // Check for semantic equivalence via `bv_decide` before flagging as survived!
+                    let mut is_equiv = false;
+                    if let Some(eq_mods) = crate::mutate::build_bv_equiv_check_modules(
+                        modules,
+                        &m.mutated_modules,
+                        &m.module,
+                        &m.fn_name,
+                    ) {
+                        IN_ISOLATED_CHECK.with(|flag| flag.set(true));
+                        let _eq_guard = IsolatedCheckGuard;
+                        if check_program_multi_full_impl(
+                            prelude,
+                            &eq_mods,
+                            source_hashes,
+                            scx,
+                            wit,
+                            profile,
+                            None,
+                            None,
+                            module_preludes,
+                        )
+                        .is_ok()
+                        {
+                            is_equiv = true;
+                        }
+                    }
+                    if !is_equiv {
+                        survived_msgs.push(format!("mutant #{}: {}", m.id, m.description));
+                    }
+                }
+            }
+            if !survived_msgs.is_empty() {
+                return Err(Error::at(
+                    target.spec.span,
+                    format!(
+                        "`#[check_mutations]` on `{}.{}` found {} surviving non-equivalent mutant(s) out of {}:\n  - {}",
+                        target.module,
+                        target.fn_name,
+                        survived_msgs.len(),
+                        mutants.len(),
+                        survived_msgs.join("\n  - ")
+                    ),
+                ));
+            }
+        }
+    }
     trace_checker_phase(phase_trace, "prepare", "end", None);
     Ok((prepared, CheckedInterfaces { interfaces: ifaces, hashes }, report, diags, probe_out))
 }
@@ -26291,6 +27105,7 @@ pub(crate) fn check_program_multi_full_prepared(
         probe,
         Some(references),
         &HashMap::new(),
+        false,
     )?;
     Ok((prepared, checked.interfaces, report, diags, probe))
 }
@@ -26320,6 +27135,7 @@ pub(crate) fn check_program_multi_full_prepared_with_preludes(
         probe,
         Some(references),
         module_preludes,
+        false,
     )?;
     Ok((prepared, checked.interfaces, report, diags, probe))
 }
@@ -26338,6 +27154,7 @@ fn check_program_multi_full_impl(
     let editor_sink = reference_sink.is_some().then_some(&mut editor_refs);
     let (prepared, ifaces, mut report, diags, probe_out) = check_program_multi_full_prepared_impl(
         prelude, modules, source_hashes, scx, wit, profile, probe, editor_sink, module_preludes,
+        false,
     )?;
     // `finish` consumes the checker; the preparation captured the safety
     // records that the final program needs.
@@ -26446,6 +27263,20 @@ pub struct StageReport {
     pub machines: Vec<MachineReport>,
     /// Optional predicate trace result for `cinch model trace --where`.
     pub machine_trace_result: Option<(usize, String)>,
+}
+
+/// A borrowed lexical target in the current value destination. Non-tail
+/// operands start a fresh destination, so they cannot jump to these joins.
+struct StageJoin<'a> {
+    id: crate::core::JoinId,
+    params: &'a [(LocalId, crate::core::Class)],
+    body: &'a crate::core::Core,
+    outer: Option<&'a StageJoin<'a>>,
+}
+
+enum StageFlow {
+    Value(Value),
+    Jump { id: crate::core::JoinId, args: Vec<Value> },
 }
 
 /// The compile-time evaluation context: everything the interpreter needs
@@ -26827,7 +27658,8 @@ impl Checker {
         if let Some(u) = produced.get(&key) {
             return Some(u.clone());
         }
-        if self.top_schemes.contains_key(&key) || self.deferred_headers.contains_key(&key) {
+        if (self.top_schemes.contains_key(&key) || self.deferred_headers.contains_key(&key))
+            && !self.top_equation_indices(module, name).is_empty() {
             return Some(UnitKey::Ord(module.to_string(), name.to_string()));
         }
         None
@@ -27723,7 +28555,7 @@ impl Checker {
     /// string's reified constant share this form (the shared read-only
     /// data-section object; `String` is immutable, so sharing is
     /// semantics-transparent).
-    fn string_const(&mut self, s: &str) -> ECore {
+    fn string_const(&self, s: &str) -> ECore {
         ECore::ConstString {
             ctor: self.string_ctor_id(),
             bytes: s.as_bytes().to_vec(),
@@ -29220,6 +30052,24 @@ impl Checker {
         e: &crate::core::Core,
         frame: &mut Vec<Value>,
     ) -> Result<Value> {
+        match self.eval_core_tail(cx, e, frame, None)? {
+            StageFlow::Value(value) => Ok(value),
+            StageFlow::Jump { .. } => Err(Error::plain(
+                "internal error: an unhandled join jump escaped compile-time evaluation",
+            )),
+        }
+    }
+
+    /// Only value-preserving children inherit the lexical join environment.
+    /// A jump unwinds their bindings before its target body runs; it is not
+    /// an ordinary call which could resume an abandoned continuation.
+    fn eval_core_tail(
+        &mut self,
+        cx: &mut StageCx,
+        e: &crate::core::Core,
+        frame: &mut Vec<Value>,
+        joins: Option<&StageJoin<'_>>,
+    ) -> Result<StageFlow> {
         cx.steps = cx.steps.saturating_sub(1);
         if cx.steps == 0 {
             return Err(Error::plain(
@@ -29227,7 +30077,7 @@ impl Checker {
             ));
         }
         use crate::core::Core;
-        Ok(match e {
+        Ok(StageFlow::Value(match e {
             Core::Int(i) => Value::Word(*i),
             Core::Wide(_) => {
                 return Err(Error::plain(
@@ -29364,10 +30214,12 @@ impl Checker {
             }
             Core::Let(l, _, v, body) => {
                 let val = self.eval_core(cx, v, frame)?;
+                let saved_len = frame.len();
                 let saved = set_local(frame, l.0, val);
-                let r = self.eval_core(cx, body, frame);
+                let r = self.eval_core_tail(cx, body, frame, joins);
                 restore_local(frame, l.0, saved);
-                r?
+                frame.truncate(saved_len);
+                return r;
             }
             Core::RefSet(l, v, _) => {
                 let val = self.eval_core(cx, v, frame)?;
@@ -29378,15 +30230,15 @@ impl Checker {
                 Value::Unit
             }
             Core::If(c, t, f) => {
-                if word_of(&self.eval_core(cx, c, frame)?, "a condition")? != 0 {
-                    self.eval_core(cx, &t.body, frame)?
+                return if word_of(&self.eval_core(cx, c, frame)?, "a condition")? != 0 {
+                    self.eval_core_tail(cx, &t.body, frame, joins)
                 } else {
-                    self.eval_core(cx, &f.body, frame)?
-                }
+                    self.eval_core_tail(cx, &f.body, frame, joins)
+                };
             }
             Core::Case { scrut, alts } => {
                 let s = self.eval_core(cx, scrut, frame)?;
-                let mut result = None;
+                let saved_len = frame.len();
                 for alt in alts {
                     let mut saved: Vec<(usize, Option<Value>)> = Vec::new();
                     let matched = match &alt.pat {
@@ -29407,19 +30259,21 @@ impl Checker {
                         },
                     };
                     if matched {
-                        result = Some(self.eval_core(cx, &alt.body, frame)?);
+                        let result = self.eval_core_tail(cx, &alt.body, frame, joins);
                         for (l, old) in saved.into_iter().rev() {
                             restore_local(frame, l, old);
                         }
-                        break;
+                        frame.truncate(saved_len);
+                        return result;
                     }
                     for (l, old) in saved.into_iter().rev() {
                         restore_local(frame, l, old);
                     }
+                    frame.truncate(saved_len);
                 }
-                result.ok_or_else(|| {
-                    Error::plain("the compile-time computation faulted (a match ran out)")
-                })?
+                return Err(Error::plain(
+                    "the compile-time computation faulted (a match ran out)",
+                ));
             }
             Core::Quote { template, holes, .. } => {
                 self.construct_quote(cx, template, holes, frame)?
@@ -29455,20 +30309,80 @@ impl Checker {
             }
             // Reference counting is inserted after this evaluator's
             // programs are built; it never sees a count operation.
-            Core::Dup(_, _, body) | Core::Drop(_, _, body) | Core::Release { body, .. } => self.eval_core(cx, body, frame)?,
+            Core::Dup(_, _, body) | Core::Drop(_, _, body) | Core::Release { body, .. } => {
+                return self.eval_core_tail(cx, body, frame, joins);
+            }
             Core::Reuse { .. } => {
                 return Err(Error::plain(
                     "internal error: a cell reuse reached compile-time evaluation",
                 ))
             }
-            // The Core simplifier introduces join points after staging, so
-            // a compile-time body never carries one.
-            Core::Join { .. } | Core::Jump { .. } => {
-                return Err(Error::plain(
-                    "internal error: a join point reached compile-time evaluation (join points are introduced after staging)",
-                ))
+            Core::Join { id, params, body, rest } => {
+                if params.iter().enumerate().any(|(i, (local, _))| {
+                    params[..i].iter().any(|(earlier, _)| earlier == local)
+                }) {
+                    return Err(Error::plain("internal error: duplicate compile-time join parameter"));
+                }
+                let scope = StageJoin { id: *id, params, body, outer: joins };
+                let mut flow = self.eval_core_tail(cx, rest, frame, Some(&scope))?;
+                loop {
+                    match flow {
+                        StageFlow::Jump { id, args } if id == scope.id => {
+                            let mut values = args.into_iter();
+                            flow = self.eval_join_body(cx, scope.params, &mut values,
+                                scope.body, frame, Some(&scope))?;
+                        }
+                        other => return Ok(other),
+                    }
+                }
             }
-        })
+            Core::Jump { id, args } => {
+                let mut target = joins;
+                let scope = loop {
+                    match target {
+                        Some(scope) if scope.id == *id => break scope,
+                        Some(scope) => target = scope.outer,
+                        None => return Err(Error::plain(
+                            "internal error: compile-time jump has no lexical join in this tail position",
+                        )),
+                    }
+                };
+                if args.len() != scope.params.len() {
+                    return Err(Error::plain("internal error: compile-time jump arity differs from its join"));
+                }
+                let mut values = Vec::with_capacity(args.len());
+                for argument in args {
+                    values.push(self.eval_core(cx, argument, frame)?);
+                }
+                return Ok(StageFlow::Jump { id: *id, args: values });
+            }
+        }))
+    }
+
+    /// Save parameter slots on the stack, not in an allocated join frame.
+    /// Every exit (including a jump to an outer join or an error) restores
+    /// the caller's bindings before the target handles the transfer.
+    fn eval_join_body(
+        &mut self,
+        cx: &mut StageCx,
+        params: &[(LocalId, crate::core::Class)],
+        values: &mut std::vec::IntoIter<Value>,
+        body: &crate::core::Core,
+        frame: &mut Vec<Value>,
+        joins: Option<&StageJoin<'_>>,
+    ) -> Result<StageFlow> {
+        let Some(((local, _), rest)) = params.split_first() else {
+            return self.eval_core_tail(cx, body, frame, joins);
+        };
+        let value = values.next().ok_or_else(|| {
+            Error::plain("internal error: missing compile-time join argument")
+        })?;
+        let saved_len = frame.len();
+        let saved = set_local(frame, local.0, value);
+        let result = self.eval_join_body(cx, rest, values, body, frame, joins);
+        restore_local(frame, local.0, saved);
+        frame.truncate(saved_len);
+        result
     }
 
     /// A nullary definition is a value: referencing a zero-arity function,
@@ -29699,6 +30613,22 @@ impl Checker {
             )));
         }
         match op {
+            // Networking is runtime-only, including every bounded operation.
+            // Never fabricate a successful value for an effectful primitive.
+            PrimOp::Net(_) => Err(Error::plain(format!(
+                "primitive `{}` is not available at compile time in this slice",
+                op.symbol()
+            ))),
+            // Staging has no suspended effect operation: handler entries,
+            // bubbles and the other Ev primitives are refused by this evaluator.
+            // SeqDirect's generated post-call query therefore observes idle,
+            // without treating effectful operations as successful computations.
+            PrimOp::Ev { op: crate::core::EvOp::IsYielding, class: crate::repr::Class::Raw } => {
+                if !matches!(args, [Value::Unit | Value::Word(0)]) {
+                    return Err(Error::plain("compile-time evIsYielding requires its canonical Unit operand"));
+                }
+                Ok(Value::Word(0))
+            }
             PrimOp::Nat(nat) => {
                 // FromI64 consumes a machine word, not a mathematical
                 // integer. Do not decode it as a Big before dispatch.
@@ -32990,7 +33920,7 @@ impl Checker {
         // rendered against the same quantified names.
         let zonked = self.uni.zonk(&ty);
         let scheme = if is_syntactic_value(p.term) {
-            let env_metas = env_free_metas(&self.uni, &env);
+            let env_metas = env_free_metas(&self.uni.borrow(), &env);
             let lit_metas = self.literal_metas();
             let mine = self.uni.free_metas(&zonked);
             let quantify: Vec<EitherMeta> = mine
@@ -33100,6 +34030,111 @@ impl Checker {
 }
 
 #[cfg(test)]
+mod stage_join_tests {
+    use super::*;
+    use crate::core::{CAlt, CBranch, CPat, Class, Core, JoinId, ProjField};
+
+    fn join(id: usize, params: &[usize], body: Core, rest: Core) -> Core {
+        Core::Join {
+            id: JoinId(id),
+            params: params.iter().map(|id| (LocalId(*id), Class::Raw)).collect(),
+            body: Box::new(body),
+            rest: Box::new(rest),
+        }
+    }
+
+    fn jump(id: usize, args: Vec<Core>) -> Core {
+        Core::Jump { id: JoinId(id), args }
+    }
+
+    fn evaluate(core: &Core, frame: &mut Vec<Value>, steps: u64) -> Result<Value> {
+        let mut cx = StageCx::new(&StagingCx::default());
+        cx.steps = steps;
+        Checker::new().eval_core(&mut cx, core, frame)
+    }
+
+    fn word(value: Value) -> i64 {
+        match value { Value::Word(value) => value, _ => panic!("expected word") }
+    }
+
+    #[test]
+    fn stage_join_unwinds_let_and_case_bindings_before_entering_target() {
+        let core = join(1, &[], Core::Var(LocalId(0)),
+            Core::Let(LocalId(0), Class::Raw, Box::new(Core::Int(99)),
+                Box::new(Core::Case {
+                    scrut: Box::new(Core::Int(88)),
+                    alts: vec![CAlt::new(CPat::Var(LocalId(0), Class::Raw), jump(1, vec![]))],
+                })));
+        let mut frame = vec![Value::Word(7)];
+        assert_eq!(word(evaluate(&core, &mut frame, 100).unwrap()), 7);
+        assert_eq!(frame.len(), 1);
+        assert_eq!(word(frame[0].clone()), 7);
+    }
+
+    #[test]
+    fn stage_join_nested_body_can_transfer_to_outer_target() {
+        let core = join(1, &[0], Core::Var(LocalId(0)),
+            join(2, &[0], jump(1, vec![Core::Var(LocalId(0))]),
+                jump(2, vec![Core::Int(42)])));
+        let mut frame = vec![Value::Word(7)];
+        assert_eq!(word(evaluate(&core, &mut frame, 100).unwrap()), 42);
+        assert_eq!(word(frame[0].clone()), 7);
+        let shadowed = join(1, &[], Core::Int(10),
+            join(1, &[], Core::Int(20), jump(1, vec![])));
+        assert_eq!(word(evaluate(&shadowed, &mut frame, 100).unwrap()), 20);
+    }
+
+    #[test]
+    fn stage_join_evaluates_arguments_left_to_right_before_binding_parameters() {
+        let cell = std::rc::Rc::new(std::cell::RefCell::new(Value::Word(0)));
+        let core = join(1, &[0, 3], Core::Var(LocalId(3)), jump(1, vec![
+            Core::RefSet(LocalId(0), Box::new(Core::Int(5)), Class::Raw),
+            Core::Proj(Box::new(Core::Var(LocalId(0))), ProjField::mutable_cell()),
+        ]));
+        let mut frame = vec![Value::MutCell(cell.clone())];
+        assert_eq!(word(evaluate(&core, &mut frame, 100).unwrap()), 5);
+        assert_eq!(frame.len(), 1);
+        assert!(matches!(&frame[0], Value::MutCell(saved) if std::rc::Rc::ptr_eq(saved, &cell)));
+        assert_eq!(word(cell.borrow().clone()), 5);
+    }
+
+    #[test]
+    fn stage_join_only_evaluates_selected_branch_and_restores_errors() {
+        let core = join(1, &[], Core::Int(12),
+            Core::If(Box::new(Core::Bool(true)),
+                CBranch::new(jump(1, vec![])),
+                CBranch::new(jump(999, vec![]))));
+        let mut frame = vec![];
+        assert_eq!(word(evaluate(&core, &mut frame, 100).unwrap()), 12);
+        let failing = join(1, &[4], Core::Fault, jump(1, vec![Core::Int(3)]));
+        assert!(evaluate(&failing, &mut frame, 100).is_err());
+        assert!(frame.is_empty());
+    }
+
+    #[test]
+    fn stage_join_refuses_free_non_tail_and_wrong_arity_jumps() {
+        let invalid = [
+            jump(1, vec![]),
+            join(1, &[0], Core::Unit, jump(1, vec![])),
+            join(1, &[], Core::Unit,
+                Core::Let(LocalId(0), Class::Raw,
+                    Box::new(jump(1, vec![])), Box::new(Core::Unit))),
+            join(1, &[], Core::Unit, jump(1, vec![Core::Int(1)])),
+        ];
+        for core in invalid {
+            assert!(evaluate(&core, &mut vec![], 100).is_err(), "{core:?}");
+        }
+    }
+
+    #[test]
+    fn stage_join_recursive_transfers_consume_existing_step_budget() {
+        let core = join(1, &[], jump(1, vec![]), jump(1, vec![]));
+        let error = evaluate(&core, &mut vec![], 100).err().unwrap().to_string();
+        assert!(error.contains("step budget"), "{error}");
+    }
+}
+
+#[cfg(test)]
 mod sealed_array_positivity_tests {
     use super::*;
 
@@ -33119,8 +34154,39 @@ mod sealed_array_positivity_tests {
     /// Check a single field under the same declaration-group discipline as ordinary constructors.
     fn accepted(checker: &Checker, field: Ty) -> bool {
         let span = ast::Span::new(1, 1);
-        check_group_positivity(&checker.types, &["Main.Arena".into()], "payload", &field,
+        check_group_positivity(&checker.types, &checker.qualified, &["Main.Arena".into()], "payload", &field,
             &ast::Name::new("Pool", span), span).is_ok()
+    }
+
+    #[test]
+    fn checked_data_payloads_preserve_strict_positivity() {
+        let source = r#"
+module Main where
+  data Payload a where
+    Payload :: a -> Payload a
+  data Chain a where
+    End :: Chain a
+    Link :: a -> Chain a -> Chain a
+  data Tree where
+    Leaf :: Tree
+    Branch :: Payload (Chain Tree) -> Tree
+  main :: Unit -> Int
+  main _ = 0
+"#;
+        crate::driver::check_sources(source, "<checked-positive-payload>").unwrap();
+    }
+
+    #[test]
+    fn checked_data_payloads_reject_negative_and_nonregular_parameters() {
+        for declaration in [
+            "data Container a where { Container :: (a -> Unit) -> Container a }",
+            "data Container a where { Container :: ((a -> Unit) -> Unit) -> Container a }",
+            "data Container a where { Container :: Container (a -> Unit) -> Container a }",
+        ] {
+            let source = format!("module Main where {{ {declaration}; data Bad where {{ Bad :: Container Bad -> Bad }}; main :: Unit -> Int; main _ = 0 }}");
+            let error = crate::driver::check_sources(&source, "<checked-negative-payload>").unwrap_err();
+            assert!(error.to_string().contains("checked strict positivity"), "{error}");
+        }
     }
 
     /// Actual finite arrays compose through tuples and positive function results.
@@ -33344,5 +34410,43 @@ mod staged_word_boundary_tests {
             expect_word(bits, PrimOp::Bound { ty: Scalar::Isize, max: false }, &[],
                 if bits == 32 { i32::MIN as i64 } else { i64::MIN });
         }
+    }
+}
+
+#[cfg(test)]
+mod canonical_runtime_result_promise_tests {
+    use super::*;
+
+    #[test]
+    fn actual_refinement_checker_accepts_promised_result_and_rejects_forgery() {
+        let checker = Checker::new();
+        let equality = |left: &str, right: ITerm| PTerm::Cmp(IdxCmp::Eq,
+            Box::new(ITerm::Var(left.to_owned().into())), Box::new(right));
+        let same_argument = RefineView { base: Some(Ty::Prim(Scalar::I64)), binder: "answer".into(),
+            pred: equality("answer", ITerm::Var("$a0".into())) };
+        let to_i64 = Ty::fun(Ty::Nat, Ty::Prim(Scalar::I64));
+        assert!(checker.check_intrinsic_promise(PrimOp::Nat(NatOp::ToI64), &to_i64, &same_argument).is_ok());
+        let mut forged = same_argument.clone();
+        forged.pred = equality("answer", ITerm::num(0));
+        assert!(checker.check_intrinsic_promise(PrimOp::Nat(NatOp::ToI64), &to_i64, &forged).is_err());
+        let arithmetic = Ty::funs(&[Ty::Nat, Ty::Nat], Ty::Nat);
+        forged.base = Some(Ty::Nat);
+        for operation in [NatOp::Add, NatOp::Sub] {
+            assert!(checker.check_intrinsic_promise(PrimOp::Nat(operation), &arithmetic, &forged).is_err());
+        }
+        let byte_range = RefineView { base: Some(Ty::Nat), binder: "answer".into(), pred: PTerm::And(
+            Box::new(PTerm::Cmp(IdxCmp::Le, Box::new(ITerm::num(0)), Box::new(ITerm::Var("answer".into())))),
+            Box::new(PTerm::Cmp(IdxCmp::Le, Box::new(ITerm::Var("answer".into())), Box::new(ITerm::num(255))))) };
+        assert!(checker.check_intrinsic_promise(PrimOp::Bytes(BytesOp::Get),
+            &Ty::funs(&[Ty::Bytes, Ty::Nat], Ty::Nat), &byte_range).is_ok());
+        let allocation = Ty::fun(Ty::Nat, Ty::Bytes);
+        let length_equals = |right| RefineView { base: Some(Ty::Bytes), binder: "buffer".into(),
+            pred: PTerm::Cmp(IdxCmp::Eq,
+                Box::new(ITerm::app_fn(BYTE_LENGTH_INDEX, vec![ITerm::Var("buffer".into())])),
+                Box::new(right)) };
+        assert!(checker.check_intrinsic_promise(PrimOp::Bytes(BytesOp::New),
+            &allocation, &length_equals(ITerm::Var("$a0".into()))).is_ok());
+        assert!(checker.check_intrinsic_promise(PrimOp::Bytes(BytesOp::New),
+            &allocation, &length_equals(ITerm::num(0))).is_err());
     }
 }

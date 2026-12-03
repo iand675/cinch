@@ -138,7 +138,7 @@ end
 For modules declaring explicit-state `machine`s, `cinch model` inspects explored state graphs, finds shortest traces, and exports Graphviz DOT diagrams even when a temporal `contract` or `refines` declaration is currently failing:
 
 ```sh
-cinch model inspect Protocol.cinch [MachineName] [--json]
+cinch model inspect Protocol.cinch [MachineName] [--json] [--model-fail-on-capped]
 cinch model trace Protocol.cinch MachineName --state 4
 cinch model trace Protocol.cinch MachineName --deadlock
 cinch model trace Protocol.cinch MachineName --where '\s -> s.phase == 2'
@@ -146,6 +146,8 @@ cinch model dot Protocol.cinch MachineName -o graph.dot
 ```
 
 `cinch model inspect` reports state/transition counts, deadlocks, action parameter domains, symmetry/POR reductions, and pass/fail verdicts for every contract and refinement, exiting `0` if all pass and `1` if any fail. See [Learn Chapter 24](../learn/24-composing-state-machines.md) and [Chapter 30](30-tla-plus-guide-and-value-domains.md) for worked examples.
+
+These commands run directly in the self-hosted Stage 3 compiler, without invoking the Rust seed. Pass `--interfaces path/to/base.cpk` explicitly, or run from a bootstrap workspace so the base package is discovered automatically. `--model-fail-on-capped` (or `CINCH_MODEL_FAIL_ON_CAPPED=1`) makes bounded exploration a failure; malformed arguments exit `2`, while source, machine lookup, and output-file errors exit `1`.
 
 # Cross compilation
 

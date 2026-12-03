@@ -31,7 +31,7 @@ A **changed-source probe** then mutates a diagnostic label in the checker, rebui
 
 ## 3. Verification and Nix caching
 
-- **End-to-end verification:** `python3 tooling/verify_bootstrap.py --evidence /tmp/cinch-verify` captures a frozen copy of the repository with private Cargo caches and runs all compiler, runtime, malleable-syntax, tooling, smoke, fixed-point, and Stage 3 frontend gates serially.
+- **End-to-end verification:** `tooling/verify-bootstrap.sh --evidence /tmp/cinch-verify` captures a frozen copy of the repository, including Rust tooling sources, with private Cargo caches and runs all compiler, runtime, malleable-syntax, tooling, smoke, fixed-point, and Stage 3 frontend gates serially.
 - **Stage test grid:** `tooling/run_stage_targets.py --stage 3` routes portable integration suites in `seed/tests/` through a staged Cinch binary via `CINCH_TEST_COMPILER` + `CINCH_TEST_INTERFACES` without falling back to the Rust frontend.
 - **Nix binary cache:** [`tooling/nix/README.md`](../tooling/nix/README.md) splits `cinch-seed`, `cinch-provider`, `cinch-pins`, and `cinch-ladder` into independently cacheable derivations pushed to Cachix by `.github/workflows/ladder-cache.yml` and promoted to GitHub nightlies by `.github/workflows/publish-nightly.yml`.
 
@@ -47,6 +47,6 @@ A **changed-source probe** then mutates a diagnostic label in the checker, rebui
 
 ### Operational invariants for verification
 - Always run compiled Cinch programs with a bounded `CINCH_HEAP_LIMIT` (at most `2G` during verification).
-- Run verification gates on frozen snapshots (`tooling/verify_bootstrap.py`), never on a concurrently mutated working tree, and never share Cargo target directories across checkouts.
+- Run verification gates on frozen snapshots (`tooling/verify-bootstrap.sh`), never on a concurrently mutated working tree, and never share Cargo target directories across checkouts.
 - Keep parallel heavy build/test lanes bounded to avoid machine memory exhaustion.
 - Acceptance criteria 1–4 pass on `main`; closing the remaining frontend parity items (foreign/intrinsic elaboration, refinement/precondition edge cases, staging/quotations, and remaining unmodeled declarations) and Stage 3 compiler-process leak checks is the remaining work for Acceptance 5.

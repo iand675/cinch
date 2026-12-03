@@ -16,6 +16,7 @@ module Cinch.BodyContract where
   import Data.Nat (nat-to-int)
   import Text.Lex (Span)
   import Algebra.Semigroup
+  import Cinch.Structural
 
   export BodyBinding, check-body-binding, binding-name, binding-native, binding-role
   export binding-scheme, binding-function, binding-equal, binding-matches
@@ -23,6 +24,152 @@ module Cinch.BodyContract where
   export body-bindings-closed, body-binding, body-function, body-type-authorized, body-kind-authorized, body-scheme-authorized
   export check-source-body-binding, check-imported-method-binding, selected-method-body, method-selection-matches, ordering-method-matches
   export prepare-imported-method-binding, check-imported-method-binding-by-id
+  export structural-binding, structural-bindings, extend-structural-body, structural-function-authorized
+  export checked-body-type-authorized
+  export normalize-authorized-structural
+  export checked-body-scheme-authorized
+  export body-schemes-equal, body-types-equal
+  export ForeignBoundary, ForeignParameter, PrimUseContract, PrimitiveFragment, RuntimePrimVariant, InlinePrimitive
+  export PrimitiveImplementation, RuntimePrimitive, InlinePrimitiveBody, ForeignPrimitiveBody, primitive-implementation-equal
+  export primitive-implementation-document
+
+  record ForeignParameter where
+    parameter-type :: UType
+    class :: String
+    role :: String
+    width :: Nat
+    align :: Nat
+    signed :: Bool
+    nullable :: Bool
+  -- Checked boundary provenance only; this record grants no physical permission
+  -- or semantic axiom for the external callee.
+  record ForeignBoundary where
+    symbol :: String
+    scheme :: Scheme
+    parameters :: List ForeignParameter
+    result :: ForeignParameter
+    trust-contract :: Option (Option String)
+  record PrimUseContract where
+    use-symbol :: String
+    use-params :: List ForeignParameter
+    use-result :: ForeignParameter
+  record PrimitiveFragment where
+    text :: String
+    symbols :: List String
+    immediates :: List Nat
+    contracts :: List PrimUseContract
+  record RuntimePrimVariant where
+    variant-mask :: Nat
+    variant-features :: String
+    variant-fragment :: PrimitiveFragment
+  record InlinePrimitive where
+    owner :: String
+    chosen :: String
+    immediates :: List Nat
+    llvm :: Option PrimitiveFragment
+    assembly :: Option PrimitiveFragment
+    variants :: List RuntimePrimVariant
+    required-isa :: Nat
+  data PrimitiveImplementation where
+    RuntimePrimitive :: String -> PrimitiveImplementation
+    InlinePrimitiveBody :: InlinePrimitive -> PrimitiveImplementation
+    ForeignPrimitiveBody :: ForeignBoundary -> PrimitiveImplementation
+  primitive-implementation-equal :: PrimitiveImplementation -> PrimitiveImplementation -> Bool
+  primitive-implementation-equal first second = case (first, second) of
+    (RuntimePrimitive a, RuntimePrimitive b) -> a == b
+    (ForeignPrimitiveBody a, ForeignPrimitiveBody b) -> a.symbol == b.symbol && body-schemes-equal (a.scheme) (b.scheme)
+      && primitive-parameters-equal (a.parameters) (b.parameters) && primitive-parameter-equal (a.result) (b.result)
+      && primitive-trust-contracts-equal (a.trust-contract) (b.trust-contract)
+    (InlinePrimitiveBody a, InlinePrimitiveBody b) -> a.owner == b.owner && a.chosen == b.chosen && primitive-nats-equal (a.immediates) (b.immediates)
+      && primitive-optional-fragments-equal (a.llvm) (b.llvm) && primitive-optional-fragments-equal (a.assembly) (b.assembly)
+      && primitive-variants-equal (a.variants) (b.variants) && a.required-isa == b.required-isa
+    other -> False
+  primitive-trust-contracts-equal :: Option (Option String) -> Option (Option String) -> Bool
+  primitive-trust-contracts-equal first second = case (first, second) of
+    (None, None) -> True
+    (Some None, Some None) -> True
+    (Some (Some a), Some (Some b)) -> a == b
+    other -> False
+  primitive-strings-equal :: List String -> List String -> Bool
+  primitive-strings-equal first second = case (first, second) of ([], []) -> True; (a : rest, b : more) -> a == b && primitive-strings-equal rest more; other -> False
+  primitive-nats-equal :: List Nat -> List Nat -> Bool
+  primitive-nats-equal first second = case (first, second) of ([], []) -> True; (a : rest, b : more) -> a == b && primitive-nats-equal rest more; other -> False
+  primitive-parameter-equal :: ForeignParameter -> ForeignParameter -> Bool
+  primitive-parameter-equal first second = case (first, second) of
+    (ForeignParameter a category role width align signed nullable, ForeignParameter b other-category other-role other-width other-align other-signed other-nullable) -> same-shape a b && category == other-category && role == other-role && width == other-width && align == other-align && signed == other-signed && nullable == other-nullable
+  primitive-parameters-equal :: List ForeignParameter -> List ForeignParameter -> Bool
+  primitive-parameters-equal first second = case (first, second) of ([], []) -> True; (a : rest, b : more) -> primitive-parameter-equal a b && primitive-parameters-equal rest more; other -> False
+  primitive-contracts-equal :: List PrimUseContract -> List PrimUseContract -> Bool
+  primitive-contracts-equal first second = case (first, second) of
+    ([], []) -> True
+    (a : rest, b : more) -> a.use-symbol == b.use-symbol && primitive-parameters-equal (a.use-params) (b.use-params) && primitive-parameter-equal (a.use-result) (b.use-result) && primitive-contracts-equal rest more
+    other -> False
+  primitive-fragments-equal :: PrimitiveFragment -> PrimitiveFragment -> Bool
+  primitive-fragments-equal first second = first.text == second.text && primitive-strings-equal (first.symbols) (second.symbols) && primitive-nats-equal (first.immediates) (second.immediates) && primitive-contracts-equal (first.contracts) (second.contracts)
+  primitive-optional-fragments-equal :: Option PrimitiveFragment -> Option PrimitiveFragment -> Bool
+  primitive-optional-fragments-equal first second = case (first, second) of (None, None) -> True; (Some a, Some b) -> primitive-fragments-equal a b; other -> False
+  primitive-variants-equal :: List RuntimePrimVariant -> List RuntimePrimVariant -> Bool
+  primitive-variants-equal first second = case (first, second) of
+    ([], []) -> True
+    (a : rest, b : more) -> a.variant-mask == b.variant-mask && a.variant-features == b.variant-features && primitive-fragments-equal (a.variant-fragment) (b.variant-fragment) && primitive-variants-equal rest more
+    other -> False
+
+  -- Proof/cache provenance includes the complete retained implementation.
+  -- Types use the existing canonical carrier tree, not display syntax.
+  primitive-implementation-document :: PrimitiveImplementation -> Json
+  primitive-implementation-document implementation = case implementation of
+    RuntimePrimitive payload -> JObj "constructor" (JStr "RuntimePrimitive") (JObj "body" (JStr payload) JObjEnd)
+    InlinePrimitiveBody body -> JObj "constructor" (JStr "InlinePrimitiveBody") (JObj "body" (primitive-inline-document body) JObjEnd)
+    ForeignPrimitiveBody boundary -> JObj "constructor" (JStr "ForeignPrimitiveBody") (JObj "body" (primitive-boundary-document boundary) JObjEnd)
+  primitive-document-list :: forall a. (a -> Json) -> List a -> Json
+  primitive-document-list encode values = case values of [] -> JArrEnd; first : rest -> JArr (encode first) (primitive-document-list encode rest)
+  primitive-document-option :: forall a. (a -> Json) -> Option a -> Json
+  primitive-document-option encode value = case value of None -> JArrEnd; Some present -> JArr (encode present) JArrEnd
+  primitive-natural-document :: Nat -> Json
+  primitive-natural-document value = JNum (nat-to-int value)
+  primitive-scheme-document :: Scheme -> Json
+  primitive-scheme-document scheme = carrier-tree (UForall (quants-of (scheme-params scheme)) (UQual (uquals-of (scheme-requirements scheme)) (scheme-body scheme)))
+  primitive-parameter-document :: ForeignParameter -> Json
+  primitive-parameter-document parameter =
+    JObj "parameter-type" (carrier-tree (parameter.parameter-type))
+      (JObj "class" (JStr (parameter.class))
+      (JObj "role" (JStr (parameter.role))
+      (JObj "width" (primitive-natural-document (parameter.width))
+      (JObj "align" (primitive-natural-document (parameter.align))
+      (JObj "signed" (JBool (parameter.signed))
+      (JObj "nullable" (JBool (parameter.nullable)) JObjEnd))))))
+  primitive-boundary-document :: ForeignBoundary -> Json
+  primitive-boundary-document boundary =
+    JObj "symbol" (JStr (boundary.symbol))
+      (JObj "scheme" (primitive-scheme-document (boundary.scheme))
+      (JObj "parameters" (primitive-document-list primitive-parameter-document (boundary.parameters))
+      (JObj "result" (primitive-parameter-document (boundary.result))
+      (JObj "trust-contract" (primitive-document-option (primitive-document-option JStr) (boundary.trust-contract)) JObjEnd))))
+  primitive-contract-document :: PrimUseContract -> Json
+  primitive-contract-document item =
+    JObj "use-symbol" (JStr (item.use-symbol))
+      (JObj "use-params" (primitive-document-list primitive-parameter-document (item.use-params))
+      (JObj "use-result" (primitive-parameter-document (item.use-result)) JObjEnd))
+  primitive-fragment-document :: PrimitiveFragment -> Json
+  primitive-fragment-document fragment =
+    JObj "text" (JStr (fragment.text))
+      (JObj "symbols" (primitive-document-list JStr (fragment.symbols))
+      (JObj "immediates" (primitive-document-list primitive-natural-document (fragment.immediates))
+      (JObj "contracts" (primitive-document-list primitive-contract-document (fragment.contracts)) JObjEnd)))
+  primitive-variant-document :: RuntimePrimVariant -> Json
+  primitive-variant-document variant =
+    JObj "variant-mask" (primitive-natural-document (variant.variant-mask))
+      (JObj "variant-features" (JStr (variant.variant-features))
+      (JObj "variant-fragment" (primitive-fragment-document (variant.variant-fragment)) JObjEnd))
+  primitive-inline-document :: InlinePrimitive -> Json
+  primitive-inline-document body =
+    JObj "owner" (JStr (body.owner))
+      (JObj "chosen" (JStr (body.chosen))
+      (JObj "immediates" (primitive-document-list primitive-natural-document (body.immediates))
+      (JObj "llvm" (primitive-document-option primitive-fragment-document (body.llvm))
+      (JObj "assembly" (primitive-document-option primitive-fragment-document (body.assembly))
+      (JObj "variants" (primitive-document-list primitive-variant-document (body.variants))
+      (JObj "required-isa" (primitive-natural-document (body.required-isa)) JObjEnd))))))
 
   data BodyBinding where
     VerifiedBody :: String -> String -> String -> Scheme -> TotalFunction -> BodyBinding
@@ -233,90 +380,180 @@ module Cinch.BodyContract where
     names :: HashMap String BodyBinding
     natives :: HashMap String TotalFunction
     total :: TotalCompatibility
+    structural-members :: List (String, Scheme, StructuralFunction Json)
+    structurals :: HashMap String (Scheme, StructuralFunction Json)
   empty-body-bindings :: BodyBindings
-  empty-body-bindings = BodyBindings [] hash-map-empty hash-map-empty empty-total-compatibility
+  empty-body-bindings = BodyBindings [] hash-map-empty hash-map-empty empty-total-compatibility [] hash-map-empty
   check-body-bindings :: List BodyBinding -> Option BodyBindings
   check-body-bindings members =
     case check-body-bindings-into members empty-body-bindings of
-      Some (BodyBindings reversed names natives total) -> Some (BodyBindings members names natives total)
+      Some (BodyBindings reversed names natives total structural-members structurals) -> Some (BodyBindings members names natives total structural-members structurals)
       None -> None
   check-body-bindings-into :: List BodyBinding -> BodyBindings -> Option BodyBindings
   check-body-bindings-into remaining context = case remaining of
     [] -> Some context
     first : rest -> case context of
-      BodyBindings members names natives total -> (case hash-map-lookup (binding-name first) names of
+      BodyBindings members names natives total structural-members structurals -> (case hash-map-lookup (binding-name first) names of
         Some prior -> None
         None -> (case insert-body-binding first context of
           Some checked -> check-body-bindings-into rest checked
           None -> None))
   extend-body-bindings :: BodyBinding -> BodyBindings -> Option BodyBindings
   extend-body-bindings binding context = case context of
-    BodyBindings members names natives total -> case hash-map-lookup (binding-name binding) names of
+    BodyBindings members names natives total structural-members structurals -> case hash-map-lookup (binding-name binding) names of
       Some prior -> if binding-equal prior binding then Some context else None
       None -> insert-body-binding binding context
   insert-body-binding :: BodyBinding -> BodyBindings -> Option BodyBindings
   insert-body-binding binding context = case context of
-    BodyBindings members names natives total ->
+    BodyBindings members names natives total structural-members structurals ->
       let native = binding-native binding in
       let function = binding-function binding in
       let matches = case hash-map-lookup native natives of None -> True; Some prior -> total-function-equal prior function in
       if not matches then None else (case extend-total-compatibility function total of
         None -> None
         Some checked -> Some (BodyBindings (binding : members) (hash-map-insert (binding-name binding) binding names)
-          (hash-map-insert native function natives) checked))
+          (hash-map-insert native function natives) checked structural-members structurals))
   body-bindings-closed :: List BodyBinding -> Bool
   body-bindings-closed bindings = case check-body-bindings bindings of Some checked -> True; None -> False
+
+  structural-binding :: String -> BodyBindings -> Option (Scheme, StructuralFunction Json)
+  structural-binding name context = hash-map-lookup name (context.structurals)
+  structural-bindings :: BodyBindings -> List (String, Scheme, StructuralFunction Json)
+  structural-bindings context = context.structural-members
+  structural-function-authorized :: StructuralFunction Json -> BodyBindings -> Bool
+  structural-function-authorized function context = case structural-binding (structural-identity function) context of
+    Some (sc, checked) -> structural-function-equal function checked
+    None -> False
+  structural-dependencies-authorized :: List (StructuralFunction Json) -> BodyBindings -> Bool
+  structural-dependencies-authorized dependencies context = case dependencies of
+    [] -> True
+    first : rest -> structural-function-authorized first context && structural-dependencies-authorized rest context
+  extend-structural-body :: String -> Scheme -> StructuralFunction Json -> BodyBindings -> Option BodyBindings
+  extend-structural-body name sc function context =
+    if name /= structural-identity function || not (structural-scheme-matches sc function)
+      || not (structural-dependencies-authorized (structural-dependencies function) context) then None else
+      case structural-binding name context of
+        Some (prior, existing) -> if structural-function-equal function existing && body-schemes-equal sc prior then Some context else None
+        None -> (case context of
+          BodyBindings members names natives total structures indexed ->
+            Some (BodyBindings members names natives total ((name, sc, function) : structures) (hash-map-insert name (sc, function) indexed)))
+
+  checked-body-type-authorized :: BodyBindings -> UType -> Bool
+  checked-body-type-authorized context ty = structural-type-authorized context ty && body-type-authorized-in True (context.bindings-members) ty
+  structural-type-authorized :: BodyBindings -> UType -> Bool
+  structural-type-authorized context ty = case ty of
+    UIndexStructural function actuals args -> structural-function-authorized function context && structural-type-authorized context actuals && structural-type-authorized context args
+    UCon name kind -> structural-kind-authorized context kind
+    UBound id name kind -> structural-kind-authorized context kind
+    URigid id name level kind -> structural-kind-authorized context kind
+    UMeta id kind -> structural-kind-authorized context kind
+    UIndex carrier value -> structural-type-authorized context carrier
+    UIndexConstructor name arrow input -> structural-type-authorized context arrow && structural-type-authorized context input
+    UIndexList element fields -> structural-type-authorized context element && structural-type-authorized context fields
+    UIndexTuple element fields -> structural-type-authorized context element && structural-type-authorized context fields
+    UIndexCall function args -> structural-type-authorized context args
+    UIndexForget input -> structural-type-authorized context input
+    UIndexPromote input -> structural-type-authorized context input
+    UIndexByteLength input -> structural-type-authorized context input
+    UIndexMeasure measure input -> structural-type-authorized context input
+    UIndexStringLength input -> structural-type-authorized context input
+    UIndexBorrowRead input -> structural-type-authorized context input
+    UIndexMath operation a b -> structural-type-authorized context a && structural-type-authorized context b
+    UCompare relation a b -> structural-type-authorized context a && structural-type-authorized context b
+    UPropAnd a b -> structural-type-authorized context a && structural-type-authorized context b
+    UPropOr a b -> structural-type-authorized context a && structural-type-authorized context b
+    UPropNot input -> structural-type-authorized context input
+    UPropNonZero input -> structural-type-authorized context input
+    UPropNonZeroPending input -> structural-type-authorized context input
+    UPropNotNull input -> structural-type-authorized context input
+    UPropAscii input -> structural-type-authorized context input
+    UPropOrdered input -> structural-type-authorized context input
+    UPropNotNaN input -> structural-type-authorized context input
+    UPropFinite input -> structural-type-authorized context input
+    UPropPositive input -> structural-type-authorized context input
+    UPropNonNegative input -> structural-type-authorized context input
+    URequire predicates body -> structural-type-authorized context predicates && structural-type-authorized context body
+    URefine id name carrier predicate -> structural-type-authorized context carrier && structural-type-authorized context predicate
+    URefineFormer name ids body -> structural-type-authorized context body
+    UPi id name domain row result -> structural-type-authorized context domain && structural-type-authorized context row && structural-type-authorized context result
+    UApp a b -> structural-type-authorized context a && structural-type-authorized context b
+    UFun a b -> structural-type-authorized context a && structural-type-authorized context b
+    UFunEff a row b -> structural-type-authorized context a && structural-type-authorized context row && structural-type-authorized context b
+    UUsageArrow usage arrow -> structural-type-authorized context arrow
+    UProofFun a row b -> structural-type-authorized context a && structural-type-authorized context row && structural-type-authorized context b
+    URow labels -> structural-type-authorized context labels
+    URowJoin a b -> structural-type-authorized context a && structural-type-authorized context b
+    UTuple fields -> structural-type-authorized context fields
+    USigma id name domain body -> structural-type-authorized context domain && structural-type-authorized context body
+    UForall quants body -> structural-quants-authorized context (quants-list quants) && structural-type-authorized context body
+    UQual requirements body -> structural-quals-authorized context requirements && structural-type-authorized context body
+    UArg a b -> structural-type-authorized context a && structural-type-authorized context b
+    other -> True
+  structural-kind-authorized :: BodyBindings -> Kind -> Bool
+  structural-kind-authorized context kind = case kind of KValue carrier -> structural-type-authorized context carrier; KFun a b -> structural-kind-authorized context a && structural-kind-authorized context b; other -> True
+  structural-quants-authorized :: BodyBindings -> List Quant -> Bool
+  structural-quants-authorized context quants = case quants of [] -> True; first : rest -> structural-kind-authorized context (first.kind) && structural-quants-authorized context rest
+  structural-quals-authorized :: BodyBindings -> UQuals -> Bool
+  structural-quals-authorized context requirements = case requirements of UQEnd -> True; UQCons name ty rest -> structural-type-authorized context ty && structural-quals-authorized context rest
 
   -- Carrier trees may contain calls too. Every claim is compared with the
   -- actual context's function, not merely a body graph supplied by the type.
   body-kind-authorized :: List BodyBinding -> Kind -> Bool
-  body-kind-authorized bindings kind = case kind of
-    KValue carrier -> body-type-authorized bindings carrier
-    KFun a b -> body-kind-authorized bindings a && body-kind-authorized bindings b
-    other -> True
+  body-kind-authorized = body-kind-authorized-in False
   body-type-authorized :: List BodyBinding -> UType -> Bool
-  body-type-authorized bindings ty = case ty of
-    UIndexConstructor name arrow input -> body-type-authorized bindings arrow && body-type-authorized bindings input
-    UIndexList element fields -> body-type-authorized bindings element && body-type-authorized bindings fields
-    UIndexCall function args -> (case body-function function bindings of Some binding -> True; None -> False) && body-type-authorized bindings args
-    UCon name kind -> body-kind-authorized bindings kind
-    UBound id name kind -> body-kind-authorized bindings kind
-    URigid id name level kind -> body-kind-authorized bindings kind
-    UMeta id kind -> body-kind-authorized bindings kind
-    UIndex carrier term -> body-type-authorized bindings carrier
-    UIndexForget input -> body-type-authorized bindings input
-    UIndexPromote input -> body-type-authorized bindings input
-    UIndexByteLength input -> body-type-authorized bindings input
-    UIndexMeasure measure input -> body-type-authorized bindings input
-    UIndexStringLength input -> body-type-authorized bindings input
-    UIndexBorrowRead input -> body-type-authorized bindings input
-    UIndexMath operation a b -> body-type-authorized bindings a && body-type-authorized bindings b
-    UCompare relation a b -> body-type-authorized bindings a && body-type-authorized bindings b
-    UPropAnd a b -> body-type-authorized bindings a && body-type-authorized bindings b
-    UPropOr a b -> body-type-authorized bindings a && body-type-authorized bindings b
-    UPropNot input -> body-type-authorized bindings input
-    UPropNonZero input -> body-type-authorized bindings input
-    UPropNotNull input -> body-type-authorized bindings input
-    UPropAscii input -> body-type-authorized bindings input
-    UPropOrdered input -> body-type-authorized bindings input
-    UPropNotNaN input -> body-type-authorized bindings input
-    UPropFinite input -> body-type-authorized bindings input
-    UPropNonZeroPending input -> body-type-authorized bindings input
-    URequire predicates body -> body-type-authorized bindings predicates && body-type-authorized bindings body
-    URefine id name carrier predicate -> body-type-authorized bindings carrier && body-type-authorized bindings predicate
-    URefineFormer name ids body -> body-type-authorized bindings body
-    UPi id name domain row result -> body-type-authorized bindings domain && body-type-authorized bindings row && body-type-authorized bindings result
-    UApp a b -> body-type-authorized bindings a && body-type-authorized bindings b
-    UFun a b -> body-type-authorized bindings a && body-type-authorized bindings b
-    UVia inner _ -> body-type-authorized bindings inner
-    UFunEff a row b -> body-type-authorized bindings a && body-type-authorized bindings row && body-type-authorized bindings b
-    UUsageArrow usage arrow -> body-type-authorized bindings arrow
-    UProofFun a row b -> body-type-authorized bindings a && body-type-authorized bindings row && body-type-authorized bindings b
-    URow labels -> body-type-authorized bindings labels
-    URowJoin a b -> body-type-authorized bindings a && body-type-authorized bindings b
-    UTuple fields -> body-type-authorized bindings fields
-    USigma id name domain body -> body-type-authorized bindings domain && body-type-authorized bindings body
-    UArg a b -> body-type-authorized bindings a && body-type-authorized bindings b
+  body-type-authorized = body-type-authorized-in False
+  body-kind-authorized-in :: Bool -> List BodyBinding -> Kind -> Bool
+  body-kind-authorized-in allow bindings kind = case kind of
+    KValue carrier -> body-type-authorized-in allow bindings carrier
+    KFun a b -> body-kind-authorized-in allow bindings a && body-kind-authorized-in allow bindings b
+    other -> True
+  body-type-authorized-in :: Bool -> List BodyBinding -> UType -> Bool
+  body-type-authorized-in allow bindings ty = case ty of
+    UIndexConstructor name arrow input -> body-type-authorized-in allow bindings arrow && body-type-authorized-in allow bindings input
+    UIndexList element fields -> body-type-authorized-in allow bindings element && body-type-authorized-in allow bindings fields
+    UIndexTuple element fields -> body-type-authorized-in allow bindings element && body-type-authorized-in allow bindings fields
+    UIndexCall function args -> (case body-function function bindings of Some binding -> True; None -> False) && body-type-authorized-in allow bindings args
+    UIndexStructural function actuals args -> allow && body-type-authorized-in allow bindings actuals && body-type-authorized-in allow bindings args
+    UCon name kind -> body-kind-authorized-in allow bindings kind
+    UBound id name kind -> body-kind-authorized-in allow bindings kind
+    URigid id name level kind -> body-kind-authorized-in allow bindings kind
+    UMeta id kind -> body-kind-authorized-in allow bindings kind
+    UIndex carrier term -> body-type-authorized-in allow bindings carrier
+    UIndexForget input -> body-type-authorized-in allow bindings input
+    UIndexPromote input -> body-type-authorized-in allow bindings input
+    UIndexByteLength input -> body-type-authorized-in allow bindings input
+    UIndexMeasure measure input -> body-type-authorized-in allow bindings input
+    UIndexStringLength input -> body-type-authorized-in allow bindings input
+    UIndexBorrowRead input -> body-type-authorized-in allow bindings input
+    UIndexMath operation a b -> body-type-authorized-in allow bindings a && body-type-authorized-in allow bindings b
+    UCompare relation a b -> body-type-authorized-in allow bindings a && body-type-authorized-in allow bindings b
+    UPropAnd a b -> body-type-authorized-in allow bindings a && body-type-authorized-in allow bindings b
+    UPropOr a b -> body-type-authorized-in allow bindings a && body-type-authorized-in allow bindings b
+    UPropNot input -> body-type-authorized-in allow bindings input
+    UPropNonZero input -> body-type-authorized-in allow bindings input
+    UPropNotNull input -> body-type-authorized-in allow bindings input
+    UPropAscii input -> body-type-authorized-in allow bindings input
+    UPropOrdered input -> body-type-authorized-in allow bindings input
+    UPropNotNaN input -> body-type-authorized-in allow bindings input
+    UPropFinite input -> body-type-authorized-in allow bindings input
+    UPropPositive input -> body-type-authorized-in allow bindings input
+    UPropNonNegative input -> body-type-authorized-in allow bindings input
+    UPropNonZeroPending input -> body-type-authorized-in allow bindings input
+    URequire predicates body -> body-type-authorized-in allow bindings predicates && body-type-authorized-in allow bindings body
+    URefine id name carrier predicate -> body-type-authorized-in allow bindings carrier && body-type-authorized-in allow bindings predicate
+    URefineFormer name ids body -> body-type-authorized-in allow bindings body
+    UPi id name domain row result -> body-type-authorized-in allow bindings domain && body-type-authorized-in allow bindings row && body-type-authorized-in allow bindings result
+    UApp a b -> body-type-authorized-in allow bindings a && body-type-authorized-in allow bindings b
+    UFun a b -> body-type-authorized-in allow bindings a && body-type-authorized-in allow bindings b
+    UVia inner _ -> body-type-authorized-in allow bindings inner
+    UFunEff a row b -> body-type-authorized-in allow bindings a && body-type-authorized-in allow bindings row && body-type-authorized-in allow bindings b
+    UUsageArrow usage arrow -> body-type-authorized-in allow bindings arrow
+    UProofFun a row b -> body-type-authorized-in allow bindings a && body-type-authorized-in allow bindings row && body-type-authorized-in allow bindings b
+    URow labels -> body-type-authorized-in allow bindings labels
+    URowJoin a b -> body-type-authorized-in allow bindings a && body-type-authorized-in allow bindings b
+    UTuple fields -> body-type-authorized-in allow bindings fields
+    USigma id name domain body -> body-type-authorized-in allow bindings domain && body-type-authorized-in allow bindings body
+    UArg a b -> body-type-authorized-in allow bindings a && body-type-authorized-in allow bindings b
     other -> True
 
   body-parameters-authorized :: List BodyBinding -> List Quant -> Bool
@@ -330,3 +567,60 @@ module Cinch.BodyContract where
   body-scheme-authorized :: List BodyBinding -> Scheme -> Bool
   body-scheme-authorized bindings scheme = body-parameters-authorized bindings (scheme-params scheme)
     && body-requirements-authorized bindings (scheme-requirements scheme) && body-type-authorized bindings (scheme-body scheme)
+
+  normalize-authorized-structural :: BodyBindings -> UType -> UType
+  normalize-authorized-structural context ty = if structural-type-authorized context ty then
+    reduce-structural-type (\function -> structural-unguarded context function) ty else UError
+
+  checked-body-scheme-authorized :: BodyBindings -> Scheme -> Bool
+  checked-body-scheme-authorized context sc = structural-quants-authorized context (scheme-params sc)
+    && checked-body-requirements-authorized context (scheme-requirements sc) && checked-body-type-authorized context (scheme-body sc)
+  checked-body-requirements-authorized :: BodyBindings -> List Requirement -> Bool
+  checked-body-requirements-authorized context requirements = case requirements of
+    [] -> True
+    first : rest -> checked-body-type-authorized context (first.ty) && checked-body-requirements-authorized context rest
+
+  body-scheme-parameters-equal :: List Quant -> List Quant -> Bool
+  body-scheme-parameters-equal first second = case (first, second) of
+    ([], []) -> True
+    (a : rest, b : more) -> a.only == b.only && body-scheme-parameters-equal rest more
+    other -> False
+  body-scheme-requirements-equal :: List Requirement -> List Requirement -> Bool
+  body-scheme-requirements-equal first second = case (first, second) of
+    ([], []) -> True
+    (a : rest, b : more) -> body-types-equal (a.ty) (b.ty) && body-scheme-requirements-equal rest more
+    other -> False
+  body-schemes-equal :: Scheme -> Scheme -> Bool
+  body-schemes-equal first second = body-scheme-parameters-equal (scheme-params first) (scheme-params second) &&
+    (case (open-qualified True first (empty-store "body scheme association"), open-qualified True second (empty-store "body scheme association")) of
+      ((body, requirements, actuals, checked), (other, more, types, done)) ->
+        (case (store-errors checked, store-errors done) of
+          ([], []) -> body-opened-kinds-equal actuals types && body-types-equal body other && body-scheme-requirements-equal requirements more
+          other -> False))
+
+  body-opened-kinds-equal :: List (Nat, UType) -> List (Nat, UType) -> Bool
+  body-opened-kinds-equal first second = case (first, second) of
+    ([], []) -> True
+    ((first-id, a) : rest, (second-id, b) : more) -> kind-equal (type-kind a) (type-kind b) && body-opened-kinds-equal rest more
+    other -> False
+  body-contract-shape :: UType -> UType
+  body-contract-shape ty = case map-type-immediate body-contract-shape ty of
+    UPi id name domain row result -> if pi-dependent (UPi id name domain row result) then UPi id name domain row result else
+      if same-shape row (URow UEnd) then UFun domain result else UFunEff domain row result
+    UFunEff domain (URow UEnd) result -> UFun domain result
+    other -> other
+  body-types-equal :: UType -> UType -> Bool
+  body-types-equal first second = same-shape (body-contract-shape (without-index-levels first)) (body-contract-shape (without-index-levels second))
+  structural-scheme-has-guards :: UType -> Bool
+  structural-scheme-has-guards ty = case ty of
+    URequire predicates body -> True
+    UFun domain result -> structural-domain-guarded domain || structural-scheme-has-guards result
+    UFunEff domain row result -> structural-domain-guarded domain || structural-scheme-has-guards result
+    UPi id name domain row result -> structural-domain-guarded domain || structural-scheme-has-guards result
+    other -> False
+  structural-domain-guarded :: UType -> Bool
+  structural-domain-guarded ty = case ty of URefine id name carrier predicate -> True; URequire predicates body -> True; other -> False
+  structural-unguarded :: BodyBindings -> StructuralFunction Json -> Bool
+  structural-unguarded context function = case structural-binding (structural-identity function) context of
+    Some (scheme, actual) -> structural-function-equal function actual && not (structural-scheme-has-guards (scheme-body scheme))
+    None -> False

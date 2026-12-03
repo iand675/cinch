@@ -37,7 +37,7 @@ jobs:
         with:
           persist-credentials: false
       - name: Check publication tooling
-        run: python3 -m unittest discover -s tooling/tests -p test_publish_nightly.py
+        run: cargo test --offline --manifest-path tools/cinch-bootstrap/Cargo.toml --test nightly_tests
       - name: Verify and promote the complete checked build
         shell: bash
         run: |
@@ -45,4 +45,5 @@ jobs:
           if [[ -n "$BUILD_RUN_ID" ]]; then
             args+=(--run-id "$BUILD_RUN_ID")
           fi
-          python3 tooling/publish_nightly.py --publish "${args[@]}"
+          cargo run --release --offline --manifest-path tools/cinch-bootstrap/Cargo.toml \
+            --bin cinch-nightly -- publish --publish "${args[@]}"

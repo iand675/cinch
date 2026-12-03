@@ -43,9 +43,11 @@ Before making visual changes, read [`AGENTS.md`](AGENTS.md), [`design/design-han
 Regenerate standard library reference pages after changing `seed/prelude/` exports:
 
 ```sh
-python3 scripts/generate-library-reference.py --compiler /absolute/path/to/cinch
-python3 scripts/generate-library-reference.py --check
+node scripts/generate-library-reference.mjs --compiler /absolute/path/to/cinch
+node scripts/generate-library-reference.mjs --check
 ```
+
+Website tooling uses Node's standard library, not Python. Generating fresh interfaces uses `tooling/bootstrap.sh inspect-package` to unpack the compiler's `.cpk` output, so Cargo is required unless `CINCH_BOOTSTRAP_BIN` selects a prebuilt bootstrap helper. Pass `--interfaces /path/to/checked-interfaces` to reuse an interface directory from the same source snapshot, or `--save-interfaces /path/to/interfaces` to retain a fresh extraction. `--validate-docs` checks source documentation comments without regenerating pages.
 
 ## Live Life demo
 

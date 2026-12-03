@@ -893,7 +893,7 @@ module Engine.Audit where
       || contains-bytes-range buf s e (string-to-bytes "xor i128")
       || contains-bytes-range buf s e (string-to-bytes "or i128")
 
-  -- | Check whether a crypto primitive IR body contains hardware AES or CLMUL instructions.
+  -- | Recognize hardware crypto in inline assembly or compiler-visible LLVM intrinsics.
   body-has-hw-crypto :: Bytes -> I64 -> I64 -> Bool
   body-has-hw-crypto buf s e =
     body-has-asm-token buf s e (string-to-bytes "aese")
@@ -901,6 +901,8 @@ module Engine.Audit where
       || body-has-asm-token buf s e (string-to-bytes "aesenc")
       || body-has-asm-token buf s e (string-to-bytes "pmull")
       || body-has-asm-token buf s e (string-to-bytes "pclmulqdq")
+      || body-has-asm-token buf s e (string-to-bytes "@llvm.aarch64.crypto.aese")
+      || body-has-asm-token buf s e (string-to-bytes "@llvm.aarch64.crypto.aesmc")
 
   -- | Report whether a function name is a `Prim.SimdExt.hw-crc32c-*` `.llvm` primitive.
   is-crc32c-prim :: String -> Bool

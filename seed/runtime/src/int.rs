@@ -10,7 +10,7 @@ use std::cmp::Ordering;
 
 use crate::error::{Error, Result};
 use crate::limbs;
-use crate::nat::{magnitude_to_u64, parse_digits, write_decimal};
+use crate::nat::{magnitude_to_u64, parse_digits, rem_mag, write_decimal};
 
 /// An unbounded integer.
 #[derive(Clone, Debug)]
@@ -130,7 +130,7 @@ impl Int {
 
     /// `self % other`, with the sign of the dividend.
     pub fn rem(&self, other: &Int) -> Result<Int> {
-        Ok(self.div_rem(other)?.1)
+        rem_parts(self.negative, &self.limbs, &other.limbs)
     }
 
     /// `-self`; negation of zero is zero.
@@ -239,6 +239,11 @@ pub(crate) fn div_rem_parts(an: bool, a: &[u32], bn: bool, b: &[u32]) -> Result<
     }
     let (q, r) = limbs::div_rem_limbs(a, b);
     Ok((Int::from_parts(an != bn, q), Int::from_parts(an, r)))
+}
+
+/// `a % b`, truncated toward zero with the sign of `a`.
+pub(crate) fn rem_parts(an: bool, a: &[u32], b: &[u32]) -> Result<Int> {
+    Ok(Int::from_parts(an, rem_mag(a, b)?))
 }
 
 /// Three-way comparison.

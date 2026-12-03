@@ -107,7 +107,8 @@ fn rewrite(e: &mut Core, owner: Option<usize>, factories: &[Factory], owners: &H
     children(e, &mut |child| rewrite(child, owner, factories, owners, dependencies, environment))
 }
 
-pub(crate) fn lower(program: &mut Program) -> Result<()> {
+pub(crate) fn lower(program: &mut Program,
+    source: Option<&HashMap<GlobalId, crate::source_carriers::SourceCapture>>) -> Result<()> {
     let original: HashMap<String, &FnDef> = program.fns.iter().map(|f| (f.id.0.clone(), f)).collect();
     let factories: Vec<Factory> = program.instances.iter().map(|instance| Factory {
         name: instance.id.0.clone(),
@@ -185,6 +186,10 @@ pub(crate) fn lower(program: &mut Program) -> Result<()> {
             for i in &mut f.meta.pure_arrows { *i += count; }
             for (i, _) in &mut f.meta.dicts { *i += count; }
             let mut params = vec![Default::default(); count]; params.append(&mut f.meta.contract.params); f.meta.contract.params = params;
+            if let Some(capture) = source.and_then(|captures| captures.get(&f.id)) {
+                capture.prepend_dictionary_values(f, count, &map)
+                    .map_err(|error| Error::plain(format!("{}: {error}", f.id.0)))?;
+            }
         }
         f.repr.dictionary_values = slots.clone();
         rewrite(&mut f.body, owner, &factories, &owners, &dependencies, &environment)?;

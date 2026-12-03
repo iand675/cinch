@@ -359,6 +359,21 @@ impl PVal {
         }
     }
 
+    /// Symbolic data may also be captured by a known function value.
+    /// Unlike `is_concrete`, this permits closed closures and partial calls.
+    fn contains_neutral(&self) -> bool {
+        match self {
+            PVal::Neutral(_) => true,
+            PVal::Ctor { args, .. } | PVal::Tuple(args) =>
+                args.iter().any(PVal::contains_neutral),
+            PVal::Partial { func, args } =>
+                func.contains_neutral() || args.iter().any(PVal::contains_neutral),
+            PVal::Closure { env, .. } => env.iter().any(PVal::contains_neutral),
+            PVal::Nat(_) | PVal::Int(_) | PVal::Bool(_) | PVal::Str(_)
+            | PVal::Unit | PVal::FnRef(_) | PVal::Native(_) => false,
+        }
+    }
+
     fn as_list(&self) -> Option<(Vec<PVal>, Option<PVal>)> {
         let mut items = Vec::new();
         let mut cur = self;
@@ -657,6 +672,17 @@ impl PromotedEnv {
 
     /// Evaluate a promoted function call on `PVal`s to an `ITerm`.
     pub fn eval_pvals_to_iterm(&self, fn_id: &str, pvals: Vec<PVal>) -> Option<ITerm> {
+        // Machine-valued symbolic calls belong to the checked source/proof
+        // graph. Expanding their let-bound circuits into owned index trees can
+        // duplicate a shared subexpression exponentially before proof checking.
+        // Preserve the existing neutral application; concrete evaluation and
+        // partial evaluation of Nat/inductive computations remain unchanged.
+        if self.get(fn_id).is_some_and(|definition|
+            matches!(&definition.ret_ty, Ty::Prim(primitive) if primitive.is_int_like()))
+            && pvals.iter().any(PVal::contains_neutral)
+        {
+            return None;
+        }
         let mut fuel = PROMOTE_EVAL_FUEL;
         let res = self.apply_fn(fn_id, pvals, &mut fuel, 0)?;
         res.to_iterm()

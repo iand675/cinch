@@ -1,21 +1,21 @@
 # Self-hosted Cinch compiler (`compiler/`)
 
-`compiler/` contains the Cinch compiler written in Cinch: 65 `Cinch.*.cinch` modules implementing lexing, layout, parsing, macro expansion, module and interface loading, type/effect/refinement/proof/ownership/temporal checking, Core verification, and typed LLVM IR + native object emission.
+`compiler/` contains the Cinch compiler written in Cinch: 73 `Cinch.*.cinch` modules implementing lexing, layout, parsing, macro expansion, module and interface loading, type/effect/refinement/proof/tactic/ownership/temporal checking, formal primitive verification, Core verification, interactive LSP proof goals, and typed LLVM IR + native object emission (including multi-tier CPU ISA multiversioning).
 
 Both `compiler/` and the Rust seed (`seed/`) speak **interface schema 10** and **runtime ABI 10** (`Cinch.RuntimeAbi.cinch`), including memory-mapped packed interfaces (`.cpk`).
 
 ## Two compiler trees
 
-- **`compiler/` (this directory)** is the self-hosted Cinch compiler. All 65 compiler modules use the `Cinch.` namespace and can import any module from `seed/prelude/` via automatic stdlib closure bundling.
+- **`compiler/` (this directory)** is the self-hosted Cinch compiler. All 73 compiler modules use the `Cinch.` namespace and can import any module from `seed/prelude/` via automatic stdlib closure bundling.
 - **`seed/` (beside this directory)** is the Rust bootstrap seed: it builds Stage 1 from scratch, owns the `cinchruntime` archive, and holds the `seed/prelude/` standard library sources.
 
 ## Directory layout
 
-`tooling/check-compiler-layout.py` enforces a clean top level:
+`tooling/check-compiler-layout.sh` enforces a clean top level:
 
 | Path | Contents |
 | --- | --- |
-| `Cinch.*.cinch` | The 65 compiler implementation modules (one module per file matching its dotted name) |
+| `Cinch.*.cinch` | The 73 compiler implementation modules (one module per file matching its dotted name) |
 | `programs/` | Standalone rung drivers (`Run.<Rung>.cinch`) and counterexample fixtures |
 | `pins/` | Lockfiles (`stage0.lock.json`, `library-provider.lock.json`) and `--object-roots` tables |
 | `evidence/` | Recorded verification receipts grouped by subject (`current/`, `stdlib/`, `native/`, `runtime/`, `other/`) |
@@ -30,10 +30,15 @@ Both `compiler/` and the Rust seed (`seed/`) speak **interface schema 10** and *
 | --- | --- |
 | **Syntax & AST** | `Cinch.Ast`, `Cinch.Parse`, `Cinch.Layout`, `Cinch.Report`, `Cinch.Document`, `Cinch.Target`, `Cinch.TargetLiterals`, `Cinch.Expand` |
 | **Resolution & interfaces** | `Cinch.Resolve`, `Cinch.Nominal`, `Cinch.Load`, `Cinch.Interface`, `Cinch.Manifest`, `Cinch.Package`, `Cinch.PackageHash`, `Cinch.PackageWrite`, `Cinch.PackedBody`, `Cinch.Export`, `Cinch.ExportNominal`, `Cinch.ExportType`, `Cinch.Inputs`, `Cinch.Index` |
-| **Static checking & Core** | `Cinch.Builtin`, `Cinch.Contracts`, `Cinch.BodyContract`, `Cinch.BodyScope`, `Cinch.Type`, `Cinch.Promote`, `Cinch.Infer`, `Cinch.Instance`, `Cinch.Dictionary`, `Cinch.Check`, `Cinch.Core`, `Cinch.CoreBody`, `Cinch.Global`, `Cinch.Kinds`, `Cinch.Typing`, `Cinch.Foreign`, `Cinch.Logical`, `Cinch.Proof`, `Cinch.Eval`, `Cinch.Total`, `Cinch.TotalRules`, `Cinch.TotalSemantics`, `Cinch.Guarded`, `Cinch.Eager`, `Cinch.Usage`, `Cinch.Borrow`, `Cinch.Ownership`, `Cinch.Temporal`, `Cinch.TemporalCheck`, `Cinch.Unpack`, `Cinch.UnpackMatch`, `Cinch.Stage`, `Cinch.StageEval`, `Cinch.Ad` |
-| **Parallel, incremental & codegen** | `Cinch.Parallel`, `Cinch.Incremental`, `Cinch.RuntimeAbi`, `Cinch.Ir`, `Cinch.RuntimeIr`, `Cinch.Object`, `Cinch.Driver`, `Cinch.Pipeline`, `Cinch.Test` |
+| **Static checking & Core** | `Cinch.Builtin`, `Cinch.Contracts`, `Cinch.BodyContract`, `Cinch.BodyScope`, `Cinch.Type`, `Cinch.Promote`, `Cinch.Infer`, `Cinch.Instance`, `Cinch.Dictionary`, `Cinch.Check`, `Cinch.Core`, `Cinch.CoreBody`, `Cinch.Global`, `Cinch.Kinds`, `Cinch.Typing`, `Cinch.Foreign`, `Cinch.Logical`, `Cinch.Proof`, `Cinch.ProofGoals`, `Cinch.Simp`, `Cinch.PrimVerify`, `Cinch.Eval`, `Cinch.PartialEval`, `Cinch.Total`, `Cinch.TotalRules`, `Cinch.TotalSemantics`, `Cinch.Guarded`, `Cinch.Eager`, `Cinch.Usage`, `Cinch.Borrow`, `Cinch.Ownership`, `Cinch.Temporal`, `Cinch.TemporalCheck`, `Cinch.TemporalMc`, `Cinch.Unpack`, `Cinch.UnpackMatch`, `Cinch.Stage`, `Cinch.StageEval`, `Cinch.Ad` |
+| **Parallel, tooling & codegen** | `Cinch.Parallel`, `Cinch.Incremental`, `Cinch.Lsp`, `Cinch.RuntimeAbi`, `Cinch.Ir`, `Cinch.RuntimeIr`, `Cinch.Object`, `Cinch.Driver`, `Cinch.Pipeline`, `Cinch.Test`, `Cinch.TestRunner`, `Cinch.BenchRunner` |
 
 `Cinch.Ast` and `Cinch.Report` form the shared frontend/backend contract. Explicit `*Unmodeled` AST nodes ensure any parsed grammar form not yet modeled is counted (`program-unmodeled-count`) and refused by name rather than silently dropped.
+
+Arithmetic inference checks both operands before defaulting an unresolved integer
+literal to `Int`: `1 + finite-count values` retains the checked `Nat` carrier.
+Subtraction and division still require ordering and nonzero evidence in the
+final unified context; this does not add implicit floating-point conversions.
 
 ## The four-stage bootstrap ladder
 
@@ -82,7 +87,7 @@ cinch --interfaces PACKAGE.cpk --objects CONFIG run [--clang PATH] RUNTIME PREFI
 Full end-to-end verification (frozen snapshot, private caches, serial compiler/runtime/tooling/bootstrap gates through Stage 3):
 
 ```sh
-python3 tooling/verify_bootstrap.py --evidence /tmp/cinch-verification-NAME
+tooling/verify-bootstrap.sh --evidence /tmp/cinch-verification-NAME
 ```
 
 Focused checks:
@@ -91,10 +96,74 @@ Focused checks:
 tooling/run-bootstrap-ladder.sh                           # type-check all compiler modules
 tooling/run-bootstrap-ladder.sh --all-programs            # build and run every rung program
 tooling/run-bootstrap-ladder.sh programs/Run.Parse.cinch  # run a single rung program
-python3 tooling/check-compiler-layout.py                  # enforce directory layout rules
-python3 -m unittest discover -s tooling/tests -v          # bootstrap orchestration tests
+tooling/check-compiler-layout.sh                         # enforce directory layout rules
+cargo test --offline --manifest-path tools/cinch-bootstrap/Cargo.toml
+cargo test --offline --manifest-path tools/cinch-tooling/Cargo.toml
 cargo test --manifest-path seed/Cargo.toml --test bootstrap_contract
+cargo test --release --manifest-path seed/Cargo.toml --test header_machine_proof -- --nocapture
 ```
+
+Symbolic machine-valued proof calls retain their checked callee and arguments
+instead of expanding shared circuits into index trees during header collection.
+Concrete calls and Nat/inductive promotion keep their evaluator. Source proof
+requests are provisional until the complete checked body and dependencies pass
+the strict kernel seal; a failed or unsupported seal rejects admission.
+Boolean evidence obtains its carrier and truth value from the actual checked
+`BoolLit` declaration, not a builtin spelling or a synthesized function body.
+Named zero-argument values execute their actual checked bodies through the same
+Core evaluator used for runtime globals; function-valued heads keep their arity.
+Scalar LLVM primitives keep their selected checked-payload route when the
+physical dispatcher has no matching memory, vector, or runtime-dispatch case.
+Proof bindings include the actual inline declaration's unit, immediate parameters,
+and full scheme as well as the entire selected primitive plan and LLVM ABI.
+The bit-blaster cancels parity only through its actual XOR gate definitions;
+opaque atoms retain ordinary CNF. Both LRAT checkers reconstruct the versioned
+encoding, and evidence cache keys include that same encoding version.
+Inferred numeric conditionals join the predicates of their actual branch results,
+not the first branch's observation identity. Both branches still undergo the
+existing carrier/refinement checks; structural predicates and expected types
+keep their original checking path.
+Inferred numeric let results rebase private values through their actual local
+identities before joining; unresolved predicate metavariables are not retained
+as parent-visible facts.
+Saved refinements with an actual mutable-region footprint keep their original
+evidence epoch and use the same write invalidation as propositions. Predicates
+over immutable values remain ordinary persistent facts.
+A known checked runtime entry checks its preconditions before its own may-writes.
+Only exact, unambiguous emitted arity with pure preceding stages permits this
+ordering; nested argument writes and computed/effectful prefixes keep their
+actual earlier execution order.
+Copies of checked definitions retain captured evidence births and remap only
+their owned local identities. Byte-proof closures check those observations
+after strict argument evaluation, before each stage's own may-writes.
+Conditional byte carriers conservatively retain the oldest global byte epoch;
+this is not a way to combine independent mutable-region proofs.
+A computed prefix without an established returned-capture identity remains
+conservatively byte-dependent, even when its erased proof is not a runtime
+free variable; this is not a complete closure call-stage parity receipt.
+The native regression is not a self-hosted parity receipt: the same test must
+also run with a matched staged compiler and library/provider.
+
+The Source Core evaluator keeps captured lambdas with their lexical typed values
+and proof context. Machine-to-integer promotion preserves signedness before
+comparison. Scalar calls resolve the unique actual primitive owner, full scheme,
+selected implementation and physical ABI; Bool parameters use byte registers
+and only canonical zero/one results become Bool literals. Bitvector certificate
+strings are parsed data, never proof operands: replay still checks the actual
+typed goal, lexical facts and defining bodies.
+
+Fixed-width `by refl` may request that same independently replayed bitvector
+certificate; ordinary Nat conversion is unchanged. Successfully checked named
+proof bodies stay in the live source index across SCC publication. Finite
+expression checking uses actual declaration arity, executes strict arguments
+and let RHSs, and rejects world-changing evaluation. It does not establish
+universal totality of a returned function or replace the proof-body audit.
+
+Imported foreign values retain their defining module and complete source scheme,
+including dependent binders, requirements and effects. The public resolved
+scheme must agree before the existing runtime factory is used. Mutation-law
+execution sends typed scalar values to the same selected Core LLVM evaluator;
+it does not synthesize native implementations from public names.
 
 ### Routing Rust integration tests through a staged compiler
 

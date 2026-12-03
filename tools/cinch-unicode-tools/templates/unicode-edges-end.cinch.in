@@ -1,0 +1,77 @@
+
+  -- | Check all public numeric observations for negative, surrogate and out-of-domain inputs.
+  numeric-edge :: U32 -> U32 -> U32 -> U32 -> U32 -> U32 -> Bool
+  numeric-edge input flags upper lower title fold =
+    let raw = runtime-input input in let cp = wrapping-u32-to-i32 raw in
+    eq-u32 (flags-code cp) flags && eq-u32 (wrapping-i32-to-u32 (unicode-to-upper-code cp)) upper
+      && eq-u32 (wrapping-i32-to-u32 (unicode-to-lower-code cp)) lower
+      && eq-u32 (wrapping-i32-to-u32 (unicode-to-title-code cp)) title
+      && eq-u32 (wrapping-i32-to-u32 (unicode-simple-fold-code cp)) fold
+
+  -- | Check signed selector policy independently of numeric code-point validity.
+  selector-edge :: U32 -> U32 -> U32 -> Bool
+  selector-edge which input expected =
+    let selector = wrapping-u32-to-i32 (runtime-input which) in
+    let cp = wrapping-u32-to-i32 (runtime-input input) in
+    eq-u32 (wrapping-i32-to-u32 (unicode-to-code selector cp)) expected
+
+  -- | Construct the exact small independent override sets used by the reference corpus.
+  special :: U32 -> Result UnicodeCaseError UnicodeSpecialCase
+  special which =
+    if eq-u32 which 0 then Ok unicode-turkish-case
+    else if eq-u32 which 1 then Ok unicode-azeri-case
+    else if eq-u32 which 2 then unicode-special-case Nil
+    else if eq-u32 which 3 then unicode-special-case [MkUnicodeCaseRange 65 90 0 0 0]
+    else if eq-u32 which 4 then unicode-special-case [MkUnicodeCaseRange 256 257 1114112 1114112 1114112]
+    else unicode-special-case [MkUnicodeCaseRange 233 233 (-145) (-145) (-145)]
+
+  -- | Observe actual opaque override methods, including explicit identity and absent-rule fallback.
+  special-edge :: U32 -> U32 -> U32 -> U32 -> U32 -> Bool
+  special-edge which input upper lower title =
+    let cp = wrapping-u32-to-i32 (runtime-input input) in case special which of
+      Err error -> False
+      Ok rules -> eq-u32 (wrapping-i32-to-u32 (unicode-special-to-upper-code rules cp)) upper
+        && eq-u32 (wrapping-i32-to-u32 (unicode-special-to-lower-code rules cp)) lower
+        && eq-u32 (wrapping-i32-to-u32 (unicode-special-to-title-code rules cp)) title
+
+  -- | Hash every exact standard case bound and signed delta through its public observation getters.
+  rule-hash :: Nat -> U64 -> U64
+  rule-hash index hash = if index < unicode-case-range-count then (case unicode-case-range-at index of
+    None -> 0
+    Some rule ->
+      let a = hash-word (unicode-case-range-low rule) 0 hash in
+      let b = hash-word (unicode-case-range-high rule) 0 a in
+      let c = hash-word (wrapping-i32-to-u32 (unicode-case-range-upper rule)) 0 b in
+      let d = hash-word (wrapping-i32-to-u32 (unicode-case-range-lower rule)) 0 c in
+      let e = hash-word (wrapping-i32-to-u32 (unicode-case-range-title rule)) 0 d in
+      rule-hash (index + 1) e)
+    else hash
+
+  -- | Check named refusal variants without relying on formatted diagnostic wording.
+  error-code :: UnicodeCaseError -> U32
+  error-code error = case error of UnicodeCaseInvalidBounds index -> 1; UnicodeCaseInvalidOrder index -> 2; UnicodeCaseInvalidMapping index -> 3; UnicodeCaseInvalidAlternating index -> 4; UnicodeCaseTooManyRules index -> 5
+
+  -- | Validate complete custom sets before mutation or raw pointer traversal becomes possible.
+  rejected :: List UnicodeCaseRange -> U32 -> Nat -> Bool
+  rejected rules kind index = case unicode-special-case rules of Ok value -> False; Err error -> eq-u32 (error-code error) kind && unicode-case-error-index error == index
+
+  -- | Exercise explicit checked refusals, identity priority, indexed boundaries and ASCII fast-path capability.
+  contracts :: Unit -> Bool
+  contracts unit =
+    rejected [MkUnicodeCaseRange 90 65 0 0 0] 1 0
+      && rejected [MkUnicodeCaseRange 55296 55296 0 0 0] 1 0
+      && rejected [MkUnicodeCaseRange 65 66 0 0 0, MkUnicodeCaseRange 66 67 0 0 0] 2 1
+      && rejected [MkUnicodeCaseRange 0 0 (-1) 0 0] 3 0
+      && rejected [MkUnicodeCaseRange 55295 55295 1 1 1] 3 0
+      && rejected [MkUnicodeCaseRange 1114111 1114111 1 1 1] 3 0
+      && rejected [MkUnicodeCaseRange 256 257 1114112 0 1114112] 4 0
+      && rejected [MkUnicodeCaseRange 55295 55295 1114112 1114112 1114112] 4 0
+      && (case unicode-case-range-at unicode-case-range-count of None -> True; Some rule -> False)
+      && (case unicode-case-range-at 18446744073709551616 of None -> True; Some rule -> False)
+      && unicode-special-case-count unicode-turkish-case == 4
+      && unicode-special-affects-ascii unicode-turkish-case
+      && (case special 2 of Err error -> False; Ok rules -> unicode-special-case-count rules == 0 && not (unicode-special-affects-ascii rules))
+      && (case special 4 of Err error -> False; Ok rules -> unicode-special-case-count rules == 1 && not (unicode-special-affects-ascii rules) && (case unicode-special-case-range-at rules 1 of None -> True; Some rule -> False))
+      && unicode-equal-fold 'K' '\u{212A}' && unicode-equal-fold '\u{3A3}' '\u{3C2}'
+      && not (unicode-equal-fold 'I' '\u{131}') && not (unicode-equal-fold 'i' '\u{130}')
+      && unicode-equal-fold-code (-1) (-1) && not (unicode-equal-fold-code (-1) 65533)

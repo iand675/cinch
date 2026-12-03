@@ -1,0 +1,187 @@
+-- | Auto-generated Kafka wire protocol module: DescribeLogDirsResponse.
+-- API key: 35 | Valid versions: 1-4 | Flexible versions: 2+
+module Kafka.Protocol.Generated.DescribeLogDirsResponse where
+
+  import Data.Bool
+  import Data.Bytes
+  import Data.BytesBuilder
+  import Data.Core
+  import Data.List
+  import Data.Machine
+  import Data.Option
+  import Data.Result
+  import Data.String
+  import Data.Uuid
+  import Kafka.Protocol.Primitives
+  import Kafka.Protocol.Wire
+  import Kafka.Protocol.Wire.Primitives
+  import Kafka.Protocol.Message
+
+  export DescribeLogDirsPartition, default-describe-log-dirs-partition, put-describe-log-dirs-partition, get-describe-log-dirs-partition, DescribeLogDirsTopic, default-describe-log-dirs-topic
+  export put-describe-log-dirs-topic, get-describe-log-dirs-topic, DescribeLogDirsResult, default-describe-log-dirs-result, put-describe-log-dirs-result, get-describe-log-dirs-result
+  export DescribeLogDirsResponse, default-describe-log-dirs-response, put-describe-log-dirs-response, get-describe-log-dirs-response, encode-describe-log-dirs-response, decode-describe-log-dirs-response
+  export describe-log-dirs-response-meta, describe-log-dirs-response-min-version, describe-log-dirs-response-max-version
+
+  record DescribeLogDirsPartition where
+    partition-index :: I32
+    partition-size :: I64
+    offset-lag :: I64
+    is-future-key :: Bool
+
+  default-describe-log-dirs-partition :: DescribeLogDirsPartition
+  default-describe-log-dirs-partition = DescribeLogDirsPartition { partition-index = 0, partition-size = 0, offset-lag = 0, is-future-key = False }
+
+  put-describe-log-dirs-partition :: I16 -> BytesBuilder %1 -> DescribeLogDirsPartition -> BytesBuilder
+  put-describe-log-dirs-partition ver bb0 msg =
+    let bb1 = put-i32-be bb0 msg.partition-index in
+    let bb2 = put-i64-be bb1 msg.partition-size in
+    let bb3 = put-i64-be bb2 msg.offset-lag in
+    let bb4 = put-bool bb3 msg.is-future-key in
+    if ge-i16 ver 2 then put-empty-tagged-fields bb4 else bb4
+
+  get-describe-log-dirs-partition :: I16 -> Bytes -> I64 -> I64 -> Result WireError (DescribeLogDirsPartition, I64)
+  get-describe-log-dirs-partition ver buf p0 end =
+    case get-i32-be buf p0 end of
+      Err e -> Err e
+      Ok (v0, p1) ->
+        case get-i64-be buf p1 end of
+          Err e -> Err e
+          Ok (v1, p2) ->
+            case get-i64-be buf p2 end of
+              Err e -> Err e
+              Ok (v2, p3) ->
+                case get-bool buf p3 end of
+                  Err e -> Err e
+                  Ok (v3, p4) ->
+                    case (if ge-i16 ver 2 then skip-tagged-fields buf p4 end else Ok p4) of
+                      Err e -> Err e
+                      Ok p-tags ->
+                        Ok (DescribeLogDirsPartition { partition-index = v0, partition-size = v1, offset-lag = v2, is-future-key = v3 }, p-tags)
+
+  record DescribeLogDirsTopic where
+    name :: KafkaString
+    partitions :: KafkaArray DescribeLogDirsPartition
+
+  default-describe-log-dirs-topic :: DescribeLogDirsTopic
+  default-describe-log-dirs-topic = DescribeLogDirsTopic { name = mk-kafka-string "", partitions = empty-kafka-array }
+
+  put-describe-log-dirs-topic :: I16 -> BytesBuilder %1 -> DescribeLogDirsTopic -> BytesBuilder
+  put-describe-log-dirs-topic ver bb0 msg =
+    let bb1 = (put-versioned-string ver 2) bb0 msg.name in
+    let bb2 = (put-versioned-array ver 2 (put-describe-log-dirs-partition ver)) bb1 msg.partitions in
+    if ge-i16 ver 2 then put-empty-tagged-fields bb2 else bb2
+
+  get-describe-log-dirs-topic :: I16 -> Bytes -> I64 -> I64 -> Result WireError (DescribeLogDirsTopic, I64)
+  get-describe-log-dirs-topic ver buf p0 end =
+    case get-versioned-string ver 2 buf p0 end of
+      Err e -> Err e
+      Ok (v0, p1) ->
+        case get-versioned-array ver 2 (get-describe-log-dirs-partition ver) buf p1 end of
+          Err e -> Err e
+          Ok (v1, p2) ->
+            case (if ge-i16 ver 2 then skip-tagged-fields buf p2 end else Ok p2) of
+              Err e -> Err e
+              Ok p-tags ->
+                Ok (DescribeLogDirsTopic { name = v0, partitions = v1 }, p-tags)
+
+  record DescribeLogDirsResult where
+    error-code :: I16
+    log-dir :: KafkaString
+    topics :: KafkaArray DescribeLogDirsTopic
+    total-bytes :: I64
+    usable-bytes :: I64
+
+  default-describe-log-dirs-result :: DescribeLogDirsResult
+  default-describe-log-dirs-result = DescribeLogDirsResult { error-code = 0, log-dir = mk-kafka-string "", topics = empty-kafka-array, total-bytes = -1, usable-bytes = -1 }
+
+  put-describe-log-dirs-result :: I16 -> BytesBuilder %1 -> DescribeLogDirsResult -> BytesBuilder
+  put-describe-log-dirs-result ver bb0 msg =
+    let bb1 = put-i16-be bb0 msg.error-code in
+    let bb2 = (put-versioned-string ver 2) bb1 msg.log-dir in
+    let bb3 = (put-versioned-array ver 2 (put-describe-log-dirs-topic ver)) bb2 msg.topics in
+    let bb4 = if ge-i16 ver 4 then put-i64-be bb3 msg.total-bytes else bb3 in
+    let bb5 = if ge-i16 ver 4 then put-i64-be bb4 msg.usable-bytes else bb4 in
+    if ge-i16 ver 2 then put-empty-tagged-fields bb5 else bb5
+
+  get-describe-log-dirs-result :: I16 -> Bytes -> I64 -> I64 -> Result WireError (DescribeLogDirsResult, I64)
+  get-describe-log-dirs-result ver buf p0 end =
+    case get-i16-be buf p0 end of
+      Err e -> Err e
+      Ok (v0, p1) ->
+        case get-versioned-string ver 2 buf p1 end of
+          Err e -> Err e
+          Ok (v1, p2) ->
+            case get-versioned-array ver 2 (get-describe-log-dirs-topic ver) buf p2 end of
+              Err e -> Err e
+              Ok (v2, p3) ->
+                case (if ge-i16 ver 4 then get-i64-be buf p3 end else Ok (-1, p3)) of
+                  Err e -> Err e
+                  Ok (v3, p4) ->
+                    case (if ge-i16 ver 4 then get-i64-be buf p4 end else Ok (-1, p4)) of
+                      Err e -> Err e
+                      Ok (v4, p5) ->
+                        case (if ge-i16 ver 2 then skip-tagged-fields buf p5 end else Ok p5) of
+                          Err e -> Err e
+                          Ok p-tags ->
+                            Ok (DescribeLogDirsResult { error-code = v0, log-dir = v1, topics = v2, total-bytes = v3, usable-bytes = v4 }, p-tags)
+
+  record DescribeLogDirsResponse where
+    throttle-time-ms :: I32
+    error-code :: I16
+    results :: KafkaArray DescribeLogDirsResult
+
+  default-describe-log-dirs-response :: DescribeLogDirsResponse
+  default-describe-log-dirs-response = DescribeLogDirsResponse { throttle-time-ms = 0, error-code = 0, results = empty-kafka-array }
+
+  put-describe-log-dirs-response :: I16 -> BytesBuilder %1 -> DescribeLogDirsResponse -> BytesBuilder
+  put-describe-log-dirs-response ver bb0 msg =
+    let bb1 = put-i32-be bb0 msg.throttle-time-ms in
+    let bb2 = if ge-i16 ver 3 then put-i16-be bb1 msg.error-code else bb1 in
+    let bb3 = (put-versioned-array ver 2 (put-describe-log-dirs-result ver)) bb2 msg.results in
+    if ge-i16 ver 2 then put-empty-tagged-fields bb3 else bb3
+
+  get-describe-log-dirs-response :: I16 -> Bytes -> I64 -> I64 -> Result WireError (DescribeLogDirsResponse, I64)
+  get-describe-log-dirs-response ver buf p0 end =
+    case get-i32-be buf p0 end of
+      Err e -> Err e
+      Ok (v0, p1) ->
+        case (if ge-i16 ver 3 then get-i16-be buf p1 end else Ok (0, p1)) of
+          Err e -> Err e
+          Ok (v1, p2) ->
+            case get-versioned-array ver 2 (get-describe-log-dirs-result ver) buf p2 end of
+              Err e -> Err e
+              Ok (v2, p3) ->
+                case (if ge-i16 ver 2 then skip-tagged-fields buf p3 end else Ok p3) of
+                  Err e -> Err e
+                  Ok p-tags ->
+                    Ok (DescribeLogDirsResponse { throttle-time-ms = v0, error-code = v1, results = v2 }, p-tags)
+
+  describe-log-dirs-response-min-version :: I16
+  describe-log-dirs-response-min-version = 1
+
+  describe-log-dirs-response-max-version :: I16
+  describe-log-dirs-response-max-version = 4
+
+  describe-log-dirs-response-meta :: MessageMeta
+  describe-log-dirs-response-meta = MessageMeta { api-key = 35, min-version = 1, max-version = 4, flexible-version = Some 2 }
+
+  encode-describe-log-dirs-response :: I16 -> DescribeLogDirsResponse -> Result WireError Bytes
+  encode-describe-log-dirs-response ver msg =
+    if ge-i16 ver 1 && le-i16 ver 4 then
+      Ok (run-wire-put-with (put-describe-log-dirs-response ver) msg)
+    else
+      Err (WireUnsupportedVersion "DescribeLogDirsResponse" ver)
+
+  decode-describe-log-dirs-response :: I16 -> Bytes -> Result WireError DescribeLogDirsResponse
+  decode-describe-log-dirs-response ver buf =
+    if ge-i16 ver 1 && le-i16 ver 4 then
+      run-wire-get (get-describe-log-dirs-response ver) buf
+    else
+      Err (WireUnsupportedVersion "DescribeLogDirsResponse" ver)
+
+  implicit instance KafkaMessage_DescribeLogDirsResponse :: KafkaMessage DescribeLogDirsResponse where
+    message-meta _ = describe-log-dirs-response-meta
+
+  implicit instance WireCodec_DescribeLogDirsResponse :: WireCodec DescribeLogDirsResponse where
+    wire-encode ver msg = encode-describe-log-dirs-response ver msg
+    wire-decode ver buf = decode-describe-log-dirs-response ver buf

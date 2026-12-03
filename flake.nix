@@ -50,6 +50,13 @@
           gfx = mkGfxTools pkgs;
         in
         {
+          cinch-bootstrap-tools = ladder.cinch-bootstrap-tools;
+          cinch-gates-bench = ladder.cinch-gates-bench;
+          cinch-tooling = ladder.cinch-tooling;
+          cinch-stdlib-bench = ladder.cinch-stdlib-bench;
+          cinch-malleable = ladder.cinch-malleable;
+          cinch-unicode-tools = ladder.cinch-unicode-tools;
+          cinch-base32-bench = ladder.cinch-base32-bench;
           cinch-seed = ladder.seed-compiler;
           cinch-provider = ladder.provider-compiler;
           cinch-pins = ladder.pins;

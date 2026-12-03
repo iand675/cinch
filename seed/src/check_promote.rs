@@ -18,7 +18,7 @@ impl Checker {
     ) {
         let identity = format!("{module}.{name}");
         // Do not overwrite native prelude fast paths if already built in.
-        if self.uni.promoted_fn(&identity).is_some() {
+        if self.uni.has_promoted_fn(&identity) {
             return;
         }
         if eqs.is_empty() {
@@ -666,8 +666,8 @@ impl Checker {
             ));
         }
         let id = format!("{}.{}", v.module, v.name);
-        if let Some(pfn) = self.uni.promoted_fn(&id) {
-            return Ok(Some(pfn.clone()));
+        if let Some(pfn) = self.uni.promoted_fn_cloned(&id) {
+            return Ok(Some(pfn));
         }
         if let Some(reason) = self.promoted_rejections.get(&id) {
             return Err(Error::at(
@@ -946,10 +946,10 @@ impl Checker {
 
         if has_closure {
             if pfn.returns_idx && args.len() == pfn.arity() {
-                if let Some(it) = self.uni.promoted_env().eval_pvals_to_iterm(&pfn.identity, pvals) {
+                if let Some(it) = self.uni.eval_pvals_to_iterm(&pfn.identity, pvals) {
                     return Ok(Ty::Idx(Box::new(it)));
                 }
-            } else if let Some(ty) = self.uni.promoted_env().eval_pvals_to_ty(&pfn.identity, pvals) {
+            } else if let Some(ty) = self.uni.eval_pvals_to_ty(&pfn.identity, pvals) {
                 return Ok(self.uni.zonk(&ty));
             }
             return Err(Error::at(
@@ -1089,7 +1089,7 @@ impl Checker {
                     }
                 }
                 if let Some(fn_id) = s.strip_prefix(crate::promote::PROMOTED_FN_PREFIX) {
-                    if let Some(pfn) = self.uni.promoted_fn(fn_id) {
+                    if let Some(pfn) = self.uni.promoted_fn_cloned(fn_id) {
                         let mut env = HashMap::new();
                         for (pt, arg) in pfn.param_tys.iter().zip(args.iter()) {
                             if let Ok(ac) = self.infer_sing_carrier_inner(arg, span) {
@@ -1162,7 +1162,7 @@ impl Checker {
             }
             ITerm::TyFamily(name, args) => {
                 if let Some(fn_id) = name.as_str().strip_prefix(crate::promote::PROMOTED_FN_PREFIX) {
-                    if let Some(pfn) = self.uni.promoted_fn(fn_id) {
+                    if let Some(pfn) = self.uni.promoted_fn_cloned(fn_id) {
                         let mut env = HashMap::new();
                         for (pt, arg) in pfn.param_tys.iter().zip(args.iter()) {
                             if let Ok(ac) = self.infer_sing_carrier_inner(arg, span) {

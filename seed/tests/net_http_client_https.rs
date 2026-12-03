@@ -1,4 +1,4 @@
-//! End-to-end live loopback HTTPS (TLS 1.3 + ALPN `h2` / `http/1.1` -> pooled
+//! End-to-end live loopback HTTPS (TLS 1.3 / safe TLS 1.2 + ALPN `h2` / `http/1.1` -> pooled
 //! `Net.Tls.Fast` hardware AES-GCM / ChaCha20-Poly1305 record offload), dual-stack
 //! IPv4 + IPv6 (`[::1]`) DNS/SSRF validation, redirect downgrade / credential
 //! stripping, and SNI origin pool isolation tests for `Net.Http.Client`.
@@ -63,6 +63,28 @@ fn inject_ed25519(template: &str) -> String {
         .replace("__ED_ROOT__", &root)
         .replace("__ED_CHAIN__", &chain)
         .replace("__ED_KEY__", &key)
+        .replace("__VALID_NOW__", &now.to_string())
+}
+
+fn ecdsa_fixture() -> (String, String, String, i64) {
+    let fixture: serde_json::Value =
+        serde_json::from_str(include_str!("fixtures/tls-vectors.json"))
+            .expect("parse tls-vectors.json");
+    let ec = &fixture["certs"].as_array().unwrap()[1];
+    (
+        cinch_str_lit(ec["root_pem"].as_str().unwrap()),
+        cinch_str_lit(ec["chain_pem"].as_str().unwrap()),
+        cinch_str_lit(ec["key_pem"].as_str().unwrap()),
+        ec["now_unix"].as_i64().unwrap(),
+    )
+}
+
+fn inject_ecdsa(template: &str) -> String {
+    let (root, chain, key, now) = ecdsa_fixture();
+    template
+        .replace("__EC_ROOT__", &root)
+        .replace("__EC_CHAIN__", &chain)
+        .replace("__EC_KEY__", &key)
         .replace("__VALID_NOW__", &now.to_string())
 }
 
@@ -1353,4 +1375,493 @@ module Main where
 "#,
     );
     build_and_run_leak_checked("https-security-ssrf-sni", &src, 0);
+}
+
+// =========================================================================
+// Test 4: Default Safe-Subset TLS 1.2 Fallback (`[Tls13, Tls12]`) +
+//         `Net.Tls.Fast` TLS 1.2 Hardware Record Offload + `[Tls13]` Override
+//   - TLS 1.2-only loopback HTTPS server (`tls-config-with-versions [Tls12]`)
+//   - Default `HttpClient` (`[Tls13, Tls12]`) automatically falls back to
+//     TLS 1.2, completes 5 keep-alive HTTPS requests over `Net.Tls.Fast`
+//     TLS 1.2 AES-GCM (8B explicit nonce) with 1 handshake / 4 pool hits,
+//     plus verifies ChaCha20-Poly1305 (0B explicit nonce) and
+//     `http-client-tls-version ctls == Tls12`!
+//   - Then configures `http-client-config-with-tls-versions cfg [Tls13]` AND
+//     `tls-config-disable-version Tls12` and verifies connecting to the
+//     TLS 1.2-only server is cleanly rejected (`client-err-tls-handshake`).
+// =========================================================================
+
+#[test]
+fn https_ipv6_resolver_literals_and_complete_endpoint_validation() {
+    let src = r#"
+module Main where
+  import Data.Bool
+  import Data.Bytes
+  import Data.List
+  import Data.Machine
+  import Data.Result
+  import Data.String
+  import Net.Http.Client
+  import Net.Http.Client.Policy
+
+  rejected :: String -> Bool
+  rejected raw = case http-client-parse-resolved-addrs (ssrf-policy-default ()) (string-to-bytes raw) of
+    Err code -> eq-u8 code client-err-ssrf-blocked
+    Ok _ -> False
+
+  accepted-v6 :: String -> U64 -> U64 -> Bool
+  accepted-v6 raw hi lo = case http-client-parse-resolved-addrs (ssrf-policy-default ()) (string-to-bytes raw) of
+    Ok ip -> client-ip-is-v6 ip && eq-u64 ip.cip-v6-hi hi && eq-u64 ip.cip-v6-lo lo
+    Err _ -> False
+
+  all :: List Bool -> Bool
+  all values = case values of
+    Nil -> True
+    Cons first rest -> first && all rest
+
+  main :: Int
+  main =
+    let valid = all [
+          accepted-v6 "2001:4860::abcd:1234\n" 0x2001486000000000 0xABCD1234,
+          accepted-v6 "[2001:4860::abcd:1234]:443\r\n" 0x2001486000000000 0xABCD1234,
+          accepted-v6 "[2001:4860::abcd:1234]:65535\n" 0x2001486000000000 0xABCD1234,
+          accepted-v6 "[2001:4860::abcd:1234]\n" 0x2001486000000000 0xABCD1234,
+          accepted-v6 "::ffff:93.184.216.34\n" 0 0x0000FFFF5DB8D822] in
+    let refused = all [
+          rejected "::ffff:127.0.0.1\n", rejected "::ffff:169.254.169.254\n",
+          rejected "[::1]:443\n", rejected "[fe80::1]:443\n",
+          rejected "[2001:4860::1]junk\n", rejected "[2001:4860::1]:\n",
+          rejected "[2001:4860::1]:65536\n", rejected "[2001:4860::1]:443extra\n",
+          rejected "[2001:4860::1]:-1\n", rejected "[2001:4860::1\n",
+          rejected "2001::4860::1\n", rejected "2001:4860::xyz\n",
+          rejected "93.184.216.34:65536\n", rejected "93.184.216.34:https\n",
+          rejected "93.184.216.34:443\n::ffff:127.0.0.1\n"] in
+    if valid && refused then 0 else 1
+"#;
+    build_and_run_leak_checked("ipv6-resolver-boundaries", src, 0);
+}
+
+#[test]
+fn https_client_default_tls12_fallback_and_tls13_only_override() {
+    let src = inject_ecdsa(
+        r#"
+module Main where
+  import Crypto.Tls
+  import Crypto.X509
+  import Data.Bool
+  import Data.Bytes
+  import Data.List
+  import Data.Machine
+  import Data.Mutable.Var
+  import Data.Nat
+  import Data.Option
+  import Data.Result
+  import Data.String
+  import Engine.Reactor.Darwin
+  import Engine.Types
+  import Net.Http.Client
+  import Net.Http.Client.Policy
+  import Net.Tls.Fast
+  import Prim.Atomic
+
+  data Tls12SrvConn where
+    Srv12Idle :: Tls12SrvConn
+    Srv12Hs :: Fd -> TlsFastHandshake -> Tls12SrvConn
+    Srv12Est :: Fd -> TlsFastConn -> U32 -> U32 -> Tls12SrvConn
+
+  make-entropy :: U8 -> Bytes
+  make-entropy seed =
+    let b = bytes-new 64 in
+    let _ = fill-ent b 0 64 seed in
+    b
+
+  fill-ent :: Bytes -> Nat -> Nat -> U8 -> Unit
+  fill-ent b i n seed =
+    if i >= n then ()
+    else if i < bytes-len b then
+      let _ = bytes-set-u8 b i (wrapping-add-u8 (wrapping-i64-to-u8 (nat-to-i64 i)) seed) in
+      fill-ent b (i + 1) n seed
+    else ()
+
+  copy-bytes-to-dma :: Bytes -> Nat -> I64 -> Nat ->{MVar} Unit
+  copy-bytes-to-dma src i dst n =
+    if i >= n then ()
+    else if i < bytes-len src then
+      let _ = raw-store-u8 (wrapping-add-i64 dst (nat-to-i64 i)) (bytes-get-u8 src i) in
+      copy-bytes-to-dma src (i + 1) dst n
+    else ()
+
+  copy-str-to-dma :: String -> I64 ->{MVar} U32
+  copy-str-to-dma s dst =
+    let b = string-to-bytes s in
+    let n = bytes-len b in
+    let _ = copy-bytes-to-dma b 0 dst n in
+    wrapping-i64-to-u32 (bytes-len-i64 b)
+
+  dma-to-bytes :: I64 -> U32 ->{MVar} Bytes
+  dma-to-bytes src len =
+    let n = u32-to-nat len in
+    let b = bytes-new n in
+    let _ = copy-dma-loop src b 0 n in
+    b
+
+  copy-dma-loop :: I64 -> Bytes -> Nat -> Nat ->{MVar} Unit
+  copy-dma-loop src dst i n =
+    if i >= n then ()
+    else if i < bytes-len dst then
+      let _ = bytes-set-u8 dst i (raw-load-u8 (wrapping-add-i64 src (nat-to-i64 i))) in
+      copy-dma-loop src dst (i + 1) n
+    else ()
+
+  copy-dma-raw :: I64 -> I64 -> U32 ->{MVar} Unit
+  copy-dma-raw dst src n =
+    if eq-u32 n 0 then ()
+    else
+      let _ = raw-store-u8 dst (raw-load-u8 src) in
+      copy-dma-raw (wrapping-add-i64 dst 1) (wrapping-add-i64 src 1) (wrapping-sub-u32 n 1)
+
+  shift-left :: I64 -> U32 -> U32 -> U32 ->{MVar} Unit
+  shift-left buf i skip rem =
+    if ge-u32 i rem then ()
+    else
+      let v = raw-load-u8 (wrapping-add-i64 buf (u32-to-i64 (wrapping-add-u32 skip i))) in
+      let _ = raw-store-u8 (wrapping-add-i64 buf (u32-to-i64 i)) v in
+      shift-left buf (wrapping-add-u32 i 1) skip rem
+
+  find-hdr-end :: I64 -> U32 -> U32 ->{MVar} U32
+  find-hdr-end buf i len =
+    if ge-u32 (wrapping-add-u32 i 3) len then 0
+    else
+      let b0 = raw-load-u8 (wrapping-add-i64 buf (u32-to-i64 i)) in
+      let b1 = raw-load-u8 (wrapping-add-i64 buf (u32-to-i64 (wrapping-add-u32 i 1))) in
+      let b2 = raw-load-u8 (wrapping-add-i64 buf (u32-to-i64 (wrapping-add-u32 i 2))) in
+      let b3 = raw-load-u8 (wrapping-add-i64 buf (u32-to-i64 (wrapping-add-u32 i 3))) in
+      if eq-u8 b0 13 && eq-u8 b1 10 && eq-u8 b2 13 && eq-u8 b3 10 then
+        wrapping-add-u32 i 4
+      else find-hdr-end buf (wrapping-add-u32 i 1) len
+
+  send-all-nb :: Fd -> I64 -> U32 -> U32 ->{IO, MVar} Unit
+  send-all-nb fd addr off len =
+    if ge-u32 off len then ()
+    else
+      let nw = darwin-send-dma fd (wrapping-add-i64 addr (u32-to-i64 off)) (wrapping-sub-u32 len off) in
+      if gt-i32 nw 0 then send-all-nb fd addr (wrapping-add-u32 off (wrapping-i32-to-u32 nw)) len
+      else ()
+
+  send-fatal-alert :: Fd -> I64 -> TlsAlert ->{IO, MVar} Unit
+  send-fatal-alert fd scratch alert =
+    let alert-code = tls-alert-code alert in
+    if alert-code <= 255 then
+      let code = wrapping-i64-to-u8 (nat-to-i64 alert-code) in
+      let _0 = raw-store-u8 scratch 21 in
+      let _1 = raw-store-u8 (wrapping-add-i64 scratch 1) 3 in
+      let _2 = raw-store-u8 (wrapping-add-i64 scratch 2) 3 in
+      let _3 = raw-store-u8 (wrapping-add-i64 scratch 3) 0 in
+      let _4 = raw-store-u8 (wrapping-add-i64 scratch 4) 2 in
+      let _5 = raw-store-u8 (wrapping-add-i64 scratch 5) 2 in
+      let _6 = raw-store-u8 (wrapping-add-i64 scratch 6) code in
+      send-all-nb fd scratch 0 7
+    else ()
+
+  record Srv12DecRes where
+    sdr12-wlen :: U32
+    sdr12-plen :: U32
+    sdr12-closed :: Bool
+    sdr12-pad :: U32
+
+  srv12-decrypt-loop :: TlsFastConn -> I64 -> I64 -> U32 -> U32 ->{MVar} Srv12DecRes
+  srv12-decrypt-loop fast rx-wire rx-plain wlen plen =
+    if lt-u32 wlen 5 then Srv12DecRes wlen plen False 0
+    else
+      let b3 = raw-load-u8 (wrapping-add-i64 rx-wire 3) in
+      let b4 = raw-load-u8 (wrapping-add-i64 rx-wire 4) in
+      let rlen = bit-or-u32 (wrapping-shl-u32 (u8-to-u32 b3) 8) (u8-to-u32 b4) in
+      let tot = wrapping-add-u32 rlen 5 in
+      if lt-u32 wlen tot then Srv12DecRes wlen plen False 0
+      else
+        let rec = tls-fast-conn-open-in-place-tls12 fast rx-wire tot in
+        let rem = wrapping-sub-u32 wlen tot in
+        if not (tls-fast-record-ok rec) then Srv12DecRes 0 plen True 0
+        else if eq-u8 rec.rec-inner-type 21 then Srv12DecRes 0 plen True 0
+        else
+          let pay-len = if eq-u8 rec.rec-inner-type 23 then rec.rec-payload-len else 0 in
+          let _cp = copy-dma-raw (wrapping-add-i64 rx-plain (u32-to-i64 plen)) rec.rec-addr pay-len in
+          let _sh = if gt-u32 rem 0 then shift-left rx-wire 0 tot rem else () in
+          srv12-decrypt-loop fast rx-wire rx-plain rem (wrapping-add-u32 plen pay-len)
+
+  srv12-tick
+    :: forall r.
+       Fd -> TlsConfig -> I64 -> String
+    -> Var r Tls12SrvConn -> Var r U32 -> Var r U32 -> Var r U8
+    ->{IO, Mut r, MVar} Unit
+  srv12-tick lfd srv-cfg buf resp-str v-conn v-acc v-reqs v-ver =
+    let rx-wire = buf in
+    let rx-plain = wrapping-add-i64 buf 20480 in
+    let tx-wire = wrapping-add-i64 buf 40960 in
+    case var-read v-conn of
+      Srv12Idle ->
+        case darwin-tcp-accept-nonblock lfd of
+          Err _ -> ()
+          Ok cfd ->
+            let nacc = wrapping-add-u32 (var-read v-acc) 1 in
+            let _wa = var-write v-acc nacc in
+            case tls-fast-server-new srv-cfg (make-entropy (wrapping-add-u8 71 (wrapping-u32-to-u8 nacc))) of
+              Err _ ->
+                let _cl = darwin-close-fd cfd in ()
+              Ok hs ->
+                var-write v-conn (Srv12Hs cfd hs)
+      Srv12Hs cfd hs ->
+        let nr = darwin-recv-dma cfd rx-wire 16384 in
+        if gt-i32 nr 0 then
+          let chunk = dma-to-bytes rx-wire (wrapping-i32-to-u32 nr) in
+          case tls-fast-server-feed hs chunk of
+            Err e ->
+              let _al = send-fatal-alert cfd tx-wire (tls-error-alert e) in
+              let _cl = darwin-close-fd cfd in
+              var-write v-conn Srv12Idle
+            Ok (hs2, wire-out, app-out, _) ->
+              let wlen = wrapping-i64-to-u32 (bytes-len-i64 wire-out) in
+              let _sd = if gt-u32 wlen 0 then send-all-nb cfd (bytes-data wire-out) 0 wlen else () in
+              let _kw = bytes-len wire-out in
+              if tls-fast-server-handshake-complete hs2 then
+                let fast = tls-fast-server-handoff hs2 in
+                if tls-fast-conn-is-valid fast then
+                  let _wv = var-write v-ver (tls-fast-conn-tls-version fast) in
+                  let alen = wrapping-i64-to-u32 (bytes-len-i64 app-out) in
+                  let _ca = if gt-u32 alen 0 then copy-bytes-to-dma app-out 0 rx-plain (u32-to-nat alen) else () in
+                  var-write v-conn (Srv12Est cfd fast 0 alen)
+                else
+                  let _cl = darwin-close-fd cfd in
+                  var-write v-conn Srv12Idle
+              else
+                var-write v-conn (Srv12Hs cfd hs2)
+        else if eq-i32 nr 0 then
+          let _cl = darwin-close-fd cfd in
+          var-write v-conn Srv12Idle
+        else ()
+      Srv12Est cfd fast wlen0 plen0 ->
+        let nr = darwin-recv-dma cfd (wrapping-add-i64 rx-wire (u32-to-i64 wlen0)) (saturating-sub-u32 20480 wlen0) in
+        if eq-i32 nr 0 then
+          let _df = tls-fast-conn-destroy fast in
+          let _cl = darwin-close-fd cfd in
+          var-write v-conn Srv12Idle
+        else
+          let wlen1 = if gt-i32 nr 0 then wrapping-add-u32 wlen0 (wrapping-i32-to-u32 nr) else wlen0 in
+          let dres = srv12-decrypt-loop fast rx-wire rx-plain wlen1 plen0 in
+          let wlen2 = dres.sdr12-wlen in
+          let plen2 = dres.sdr12-plen in
+          if dres.sdr12-closed then
+            let _df = tls-fast-conn-destroy fast in
+            let _cl = darwin-close-fd cfd in
+            var-write v-conn Srv12Idle
+          else
+            let hend = find-hdr-end rx-plain 0 plen2 in
+            if gt-u32 hend 0 then
+              let _wr = var-write v-reqs (wrapping-add-u32 (var-read v-reqs) 1) in
+              let hdr-off = tls-fast-tls12-header-len (tls-fast-conn-tx-key fast) in
+              let rlen = copy-str-to-dma resp-str (wrapping-add-i64 tx-wire (u32-to-i64 hdr-off)) in
+              let tw = tls-fast-conn-seal-in-place-tls12 fast tx-wire rlen 23 in
+              let _sd = if gt-u32 tw 0 then send-all-nb cfd tx-wire 0 tw else () in
+              let rem = saturating-sub-u32 plen2 hend in
+              let _sh = if gt-u32 rem 0 then shift-left rx-plain 0 hend rem else () in
+              var-write v-conn (Srv12Est cfd fast wlen2 rem)
+            else
+              var-write v-conn (Srv12Est cfd fast wlen2 plen2)
+
+  cleanup-srv12 :: forall r. Var r Tls12SrvConn ->{IO, Mut r, MVar} Unit
+  cleanup-srv12 v = case var-read v of
+    Srv12Idle -> ()
+    Srv12Hs fd _ ->
+      let _cl = darwin-close-fd fd in
+      var-write v Srv12Idle
+    Srv12Est fd fast _ _ ->
+      let _df = tls-fast-conn-destroy fast in
+      let _cl = darwin-close-fd fd in
+      var-write v Srv12Idle
+
+  bytes-to-str :: Bytes -> String
+  bytes-to-str b = case string-from-bytes b of
+    Some s -> s
+    None -> ""
+
+  str-eq :: String -> String -> Bool
+  str-eq a b = eq-i64 (string-compare a b) 0
+
+  ver-list-eq :: List TlsVersion -> List TlsVersion -> Bool
+  ver-list-eq xs ys = case (xs, ys) of
+    (Nil, Nil) -> True
+    (Cons a tail-a, Cons b tail-b) -> tls-version-equal a b && ver-list-eq tail-a tail-b
+    _ -> False
+
+  is-err-code :: Result U8 ClientResponse -> U8 -> Bool
+  is-err-code r want = case r of
+    Err e -> eq-u8 e want
+    Ok _ -> False
+
+  run-tls12-loop
+    :: forall r. using (io :: Io r) =>
+       HttpClient -> TlsConfig -> String -> String -> (Unit ->{IO, Mut r, MVar} Unit) -> U32 -> U32
+    ->{IO r, IO, Mut r, MVar} Bool
+  run-tls12-loop hc cli-tls url want-body tick i n =
+    if ge-u32 i n then True
+    else
+      case http-client-fetch-url-coop hc (Some cli-tls) "GET" url Nil None tick True of
+        Err _ -> False
+        Ok resp ->
+          let expect-reused = gt-u32 i 0 in
+          if ne-u16 resp.cresp-status 200 then False
+          else if resp.cresp-reused-conn /= expect-reused then False
+          else if not (str-eq (bytes-to-str resp.cresp-body) want-body) then False
+          else run-tls12-loop hc cli-tls url want-body tick (wrapping-add-u32 i 1) n
+
+  run-test :: forall r. using (io :: Io r) => Unit ->{IO r, IO, Mut r, MVar} Int
+  run-test _ =
+    let cfg-def = http-client-config-default () in
+    let cfg-v13 = http-client-config-with-tls-versions cfg-def [Tls13] in
+    let cfg-ok = (
+      ver-list-eq (http-client-config-tls-versions cfg-def) [Tls13, Tls12]
+        && ver-list-eq (http-client-config-tls-versions cfg-v13) [Tls13]) in
+    if not cfg-ok then 9
+    else
+      let root-pem = string-to-bytes __EC_ROOT__ in
+      let chain-pem = string-to-bytes __EC_CHAIN__ in
+      let key-pem = string-to-bytes __EC_KEY__ in
+      case cert-pool-append-pem cert-pool-new root-pem of
+        (roots, _) -> case tls-load-x509-key-pair chain-pem key-pem of
+          Err _ -> 10
+          Ok cert ->
+            -- TLS 1.2-only server (AES-GCM default + ChaCha20-Poly1305 second listener)
+            let srv-cfg-gcm = (
+              tls-config-with-cipher-suites [TlsEcdheEcdsaWithAes128GcmSha256]
+                (tls-config-with-alpn ["http/1.1"]
+                  (tls-config-with-versions [Tls12]
+                    (tls-config-with-certificate cert tls-config-server-default)))) in
+            let srv-cfg-chacha = (
+              tls-config-with-cipher-suites [TlsEcdheEcdsaWithChacha20Poly1305Sha256] srv-cfg-gcm) in
+            -- Client TLS config based on `tls-config-client-default` (`[Tls13, Tls12]`)
+            let cli-tls = tls-config-with-now __VALID_NOW__ (tls-config-with-roots roots tls-config-client-default) in
+            let cli-tls-no12 = tls-config-disable-version Tls12 cli-tls in
+            case darwin-tcp-listen-reuseport 0 16 of
+              Err _ -> 11
+              Ok (lfd1, port1) ->
+                case darwin-tcp-listen-reuseport 0 16 of
+                  Err _ ->
+                    let _c1 = darwin-close-fd lfd1 in 12
+                  Ok (lfd2, port2) ->
+                    let base-ccfg = (
+                      http-client-config-with-alpn-h2 False
+                        (http-client-config-with-ssrf (ssrf-policy-allow-loopback ())
+                          (http-client-config-default ()))) in
+                    let strict-ccfg = http-client-config-with-tls-versions base-ccfg [Tls13] in
+                    case http-client-new base-ccfg of
+                      Err _ ->
+                        let _c1 = darwin-close-fd lfd1 in
+                        let _c2 = darwin-close-fd lfd2 in 13
+                      Ok hc ->
+                        let sbuf1 = engine-dma-alloc 65536 4096 in
+                        let sbuf2 = engine-dma-alloc 65536 4096 in
+                        let v-conn1 = var-new Srv12Idle in
+                        let v-acc1 = var-new (0 :: U32) in
+                        let v-reqs1 = var-new (0 :: U32) in
+                        let v-ver1 = var-new (0 :: U8) in
+                        let v-conn2 = var-new Srv12Idle in
+                        let v-acc2 = var-new (0 :: U32) in
+                        let v-reqs2 = var-new (0 :: U32) in
+                        let v-ver2 = var-new (0 :: U8) in
+                        let resp1 = "HTTP/1.1 200 OK\r\nContent-Length: 14\r\nConnection: keep-alive\r\n\r\ntls12-gcm-fast" in
+                        let resp2 = "HTTP/1.1 200 OK\r\nContent-Length: 17\r\nConnection: keep-alive\r\n\r\ntls12-chacha-fast" in
+                        let tick1 = (\_ -> srv12-tick lfd1 srv-cfg-gcm (wrapping-u64-to-i64 sbuf1) resp1 v-conn1 v-acc1 v-reqs1 v-ver1) in
+                        let tick2 = (\_ -> srv12-tick lfd2 srv-cfg-chacha (wrapping-u64-to-i64 sbuf2) resp2 v-conn2 v-acc2 v-reqs2 v-ver2) in
+                        let url1 = string-concat "https://127.0.0.1:" (string-concat (string-from-u64 (u16-to-u64 port1)) "/tls12") in
+                        let url2 = string-concat "https://127.0.0.1:" (string-concat (string-from-u64 (u16-to-u64 port2)) "/chacha") in
+
+                        -- 1. 5 keep-alive HTTPS requests over TLS 1.2 AES-GCM (8B explicit nonce)
+                        let ok5 = run-tls12-loop hc cli-tls url1 "tls12-gcm-fast" tick1 0 5 in
+                        let tst1 = http-client-tls-stats hc in
+                        let cst1 = http-client-stats hc in
+                        let acc1 = var-read v-acc1 in
+                        let reqs1 = var-read v-reqs1 in
+                        let srv-ver1 = var-read v-ver1 in
+                        -- A changed cipher policy must not reuse the idle AES-128 connection.
+                        let reject-aes128 = http-client-fetch-url-coop hc (Some (tls-config-disable-aes128 cli-tls)) "GET" url1 Nil None tick1 True in
+                        let ok-rej-aes128 = is-err-code reject-aes128 client-err-tls-handshake in
+                        let reject-tls12 = http-client-fetch-url-coop hc (Some (tls-config-disable-version Tls12 cli-tls)) "GET" url1 Nil None tick1 True in
+                        let ok-rej-pooled-tls12 = is-err-code reject-tls12 client-err-tls-handshake in
+                        let reject-empty = http-client-fetch-url-coop hc (Some (tls-config-with-versions Nil cli-tls)) "GET" url1 Nil None tick1 True in
+                        let ok-rej-empty = is-err-code reject-empty client-err-tls-handshake in
+
+                        -- 2. 2 keep-alive HTTPS requests over TLS 1.2 ChaCha20-Poly1305 (0B explicit nonce)
+                        let ok-cc = run-tls12-loop hc cli-tls url2 "tls12-chacha-fast" tick2 0 2 in
+                        let srv-ver2 = var-read v-ver2 in
+                        let reject-chacha = http-client-fetch-url-coop hc (Some (tls-config-disable-chacha20 cli-tls)) "GET" url2 Nil None tick2 True in
+                        let ok-rej-chacha = is-err-code reject-chacha client-err-tls-handshake in
+
+                        -- 3. Direct `http-client-tls-connect-coop` verifies `http-client-tls-version ctls == Tls12`
+                        let _fhc1 = http-client-destroy hc in
+                        let _t1a = tick1 () in
+                        let _t1b = tick1 () in
+                        let ok-direct = (
+                          case http-client-new base-ccfg of
+                            Err _ -> False
+                            Ok hc-d ->
+                              let res = (
+                                case http-client-tls-connect-coop hc-d (Some cli-tls) ipv4-loopback port1 "127.0.0.1" tick1 True of
+                                  Err _ -> False
+                                  Ok ctls ->
+                                    let vok = tls-version-equal (http-client-tls-version ctls) Tls12 in
+                                    let _cl = http-client-tls-close ctls in
+                                    vok) in
+                              let _fd = http-client-destroy hc-d in
+                              res) in
+                        let _t2a = tick1 () in
+                        let _t2b = tick1 () in
+
+                        -- 4. `http-client-config-with-tls-versions cfg [Tls13]` rejects TLS 1.2-only server!
+                        let ok-rej-cfg = (
+                          case http-client-new strict-ccfg of
+                            Err _ -> False
+                            Ok hc-strict ->
+                              let r = http-client-fetch-url-coop hc-strict (Some cli-tls) "GET" url1 Nil None tick1 True in
+                              let _fs = http-client-destroy hc-strict in
+                              is-err-code r client-err-tls-handshake) in
+                        let _t3a = tick1 () in
+                        let _t3b = tick1 () in
+
+                        -- 5. `tls-config-disable-version Tls12` kill-switch rejects TLS 1.2-only server!
+                        let ok-rej-ks = (
+                          case http-client-new base-ccfg of
+                            Err _ -> False
+                            Ok hc-ks ->
+                              let r = http-client-fetch-url-coop hc-ks (Some cli-tls-no12) "GET" url1 Nil None tick1 True in
+                              let _fk = http-client-destroy hc-ks in
+                              is-err-code r client-err-tls-handshake) in
+
+                        let _cs1 = cleanup-srv12 v-conn1 in
+                        let _cs2 = cleanup-srv12 v-conn2 in
+                        let _fb1 = engine-dma-free sbuf1 65536 in
+                        let _fb2 = engine-dma-free sbuf2 65536 in
+                        let _cl1 = darwin-close-fd lfd1 in
+                        let _cl2 = darwin-close-fd lfd2 in
+
+                        if not ok5 then 20
+                        else if ne-u64 tst1.ctls-stat-handshakes 1 then 21
+                        else if ne-u64 tst1.ctls-stat-pool-hits 4 then 22
+                        else if ne-u64 cst1.cs-h1-requests 5 then 23
+                        else if ne-u32 acc1 1 || ne-u32 reqs1 5 then 24
+                        else if ne-u8 srv-ver1 1 then 25
+                        else if not ok-cc || ne-u8 srv-ver2 1 then 26
+                        else if not ok-direct then 27
+                        else if not ok-rej-cfg then 28
+                        else if not ok-rej-ks then 29
+                        else if not ok-rej-aes128 then 30
+                        else if not ok-rej-chacha then 31
+                        else if not ok-rej-pooled-tls12 then 32
+                        else if not ok-rej-empty then 33
+                        else 0
+
+  main :: Unit ->{IO r, IO, Mut r, MVar} Int
+  main _ = with (io = newIO ()) in run-test ()
+"#,
+    );
+    build_and_run_leak_checked("https-tls12-fallback-and-tls13-override", &src, 0);
 }

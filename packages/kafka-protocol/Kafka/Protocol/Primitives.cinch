@@ -1,0 +1,314 @@
+-- | Core primitive data types for the Apache Kafka wire protocol.
+--
+-- Mirrors Kafka's wire-level types: fixed-width integers (big-endian on wire),
+-- ZigZag variable-length integers, nullable / compact strings, byte buffers,
+-- arrays, 128-bit UUIDs, and flexible-version tagged fields.
+module Kafka.Protocol.Primitives where
+
+  import Data.Bool
+  import Data.Bytes
+  import Data.Core
+  import Data.List
+  import Data.Machine
+  import Data.Nat
+  import Data.Option
+  import Data.String
+  import Data.Uuid
+  import Relation.Eq
+
+  export Nullable, Null, NotNull
+  export to-nullable, from-nullable, nullable-is-null, nullable-map, nullable-with-default, nullable-eq
+  export VarInt, MkVarInt, un-varint
+  export VarLong, MkVarLong, un-varlong
+  export UVarInt, MkUVarInt, un-uvarint
+  export KafkaString, MkKafkaString, mk-kafka-string, null-kafka-string, un-kafka-string, kafka-string-or
+  export CompactString, MkCompactString, mk-compact-string, null-compact-string, un-compact-string
+  export to-compact-string, from-compact-string
+  export KafkaBytes, MkKafkaBytes, mk-kafka-bytes, null-kafka-bytes, un-kafka-bytes, kafka-bytes-or
+  export CompactBytes, MkCompactBytes, mk-compact-bytes, null-compact-bytes, un-compact-bytes
+  export to-compact-bytes, from-compact-bytes
+  export KafkaArray, MkKafkaArray, mk-kafka-array, empty-kafka-array, null-kafka-array, un-kafka-array, kafka-array-items
+  export CompactArray, MkCompactArray, mk-compact-array, null-compact-array, un-compact-array
+  export to-compact-array, from-compact-array
+  export KafkaUuid, MkKafkaUuid, mk-kafka-uuid, un-kafka-uuid, null-uuid
+  export TaggedField, TaggedFields, MkTaggedFields
+  export empty-tagged-fields, tagged-fields-list, lookup-tagged-field, insert-tagged-field
+
+  -- ---------------------------------------------------------------------------
+  -- Nullable
+  -- ---------------------------------------------------------------------------
+
+  -- | Value that may be explicitly null on the Kafka wire (e.g. length -1 or 0).
+  data Nullable a where
+    Null :: Nullable a
+    NotNull :: a -> Nullable a
+
+  to-nullable :: forall a. Option a -> Nullable a
+  to-nullable opt = case opt of
+    None -> Null
+    Some x -> NotNull x
+
+  from-nullable :: forall a. Nullable a -> Option a
+  from-nullable n = case n of
+    Null -> None
+    NotNull x -> Some x
+
+  nullable-is-null :: forall a. Nullable a -> Bool
+  nullable-is-null n = case n of
+    Null -> True
+    NotNull _ -> False
+
+  nullable-map :: forall a b. (a -> b) -> Nullable a -> Nullable b
+  nullable-map f n = case n of
+    Null -> Null
+    NotNull x -> NotNull (f x)
+
+  nullable-with-default :: forall a. a -> Nullable a -> a
+  nullable-with-default def n = case n of
+    Null -> def
+    NotNull x -> x
+
+  nullable-eq :: forall a. (a -> a -> Bool) -> Nullable a -> Nullable a -> Bool
+  nullable-eq eq-fn a b = case a of
+    Null -> case b of
+      Null -> True
+      NotNull _ -> False
+    NotNull x -> case b of
+      Null -> False
+      NotNull y -> eq-fn x y
+
+  -- ---------------------------------------------------------------------------
+  -- Variable-length integers
+  -- ---------------------------------------------------------------------------
+
+  data VarInt where
+    MkVarInt :: I32 -> VarInt
+
+  un-varint :: VarInt -> I32
+  un-varint v = case v of
+    MkVarInt x -> x
+
+  implicit instance Eq_VarInt :: Eq VarInt where
+    (==) a b = eq-i32 (un-varint a) (un-varint b)
+    (/=) a b = ne-i32 (un-varint a) (un-varint b)
+
+  data VarLong where
+    MkVarLong :: I64 -> VarLong
+
+  un-varlong :: VarLong -> I64
+  un-varlong v = case v of
+    MkVarLong x -> x
+
+  implicit instance Eq_VarLong :: Eq VarLong where
+    (==) a b = eq-i64 (un-varlong a) (un-varlong b)
+    (/=) a b = ne-i64 (un-varlong a) (un-varlong b)
+
+  data UVarInt where
+    MkUVarInt :: U32 -> UVarInt
+
+  un-uvarint :: UVarInt -> U32
+  un-uvarint v = case v of
+    MkUVarInt x -> x
+
+  implicit instance Eq_UVarInt :: Eq UVarInt where
+    (==) a b = eq-u32 (un-uvarint a) (un-uvarint b)
+    (/=) a b = ne-u32 (un-uvarint a) (un-uvarint b)
+
+  -- ---------------------------------------------------------------------------
+  -- Strings
+  -- ---------------------------------------------------------------------------
+
+  data KafkaString where
+    MkKafkaString :: Nullable String -> KafkaString
+
+  mk-kafka-string :: String -> KafkaString
+  mk-kafka-string s = MkKafkaString (NotNull s)
+
+  null-kafka-string :: KafkaString
+  null-kafka-string = MkKafkaString Null
+
+  un-kafka-string :: KafkaString -> Nullable String
+  un-kafka-string ks = case ks of
+    MkKafkaString n -> n
+
+  kafka-string-or :: String -> KafkaString -> String
+  kafka-string-or def ks = nullable-with-default def (un-kafka-string ks)
+
+  implicit instance Eq_KafkaString :: Eq KafkaString where
+    (==) a b = nullable-eq (\x y -> eq-i64 (string-compare x y) 0) (un-kafka-string a) (un-kafka-string b)
+    (/=) a b = not (nullable-eq (\x y -> eq-i64 (string-compare x y) 0) (un-kafka-string a) (un-kafka-string b))
+
+  data CompactString where
+    MkCompactString :: Nullable String -> CompactString
+
+  mk-compact-string :: String -> CompactString
+  mk-compact-string s = MkCompactString (NotNull s)
+
+  null-compact-string :: CompactString
+  null-compact-string = MkCompactString Null
+
+  un-compact-string :: CompactString -> Nullable String
+  un-compact-string cs = case cs of
+    MkCompactString n -> n
+
+  to-compact-string :: KafkaString -> CompactString
+  to-compact-string ks = MkCompactString (un-kafka-string ks)
+
+  from-compact-string :: CompactString -> KafkaString
+  from-compact-string cs = MkKafkaString (un-compact-string cs)
+
+  implicit instance Eq_CompactString :: Eq CompactString where
+    (==) a b = nullable-eq (\x y -> eq-i64 (string-compare x y) 0) (un-compact-string a) (un-compact-string b)
+    (/=) a b = not (nullable-eq (\x y -> eq-i64 (string-compare x y) 0) (un-compact-string a) (un-compact-string b))
+
+  -- ---------------------------------------------------------------------------
+  -- Bytes
+  -- ---------------------------------------------------------------------------
+
+  data KafkaBytes where
+    MkKafkaBytes :: Nullable Bytes -> KafkaBytes
+
+  mk-kafka-bytes :: Bytes -> KafkaBytes
+  mk-kafka-bytes b = MkKafkaBytes (NotNull b)
+
+  null-kafka-bytes :: KafkaBytes
+  null-kafka-bytes = MkKafkaBytes Null
+
+  un-kafka-bytes :: KafkaBytes -> Nullable Bytes
+  un-kafka-bytes kb = case kb of
+    MkKafkaBytes n -> n
+
+  kafka-bytes-or :: Bytes -> KafkaBytes -> Bytes
+  kafka-bytes-or def kb = nullable-with-default def (un-kafka-bytes kb)
+
+  implicit instance Eq_KafkaBytes :: Eq KafkaBytes where
+    (==) a b = nullable-eq (\x y -> eq-i64 (bytes-compare x y) 0) (un-kafka-bytes a) (un-kafka-bytes b)
+    (/=) a b = not (nullable-eq (\x y -> eq-i64 (bytes-compare x y) 0) (un-kafka-bytes a) (un-kafka-bytes b))
+
+  data CompactBytes where
+    MkCompactBytes :: Nullable Bytes -> CompactBytes
+
+  mk-compact-bytes :: Bytes -> CompactBytes
+  mk-compact-bytes b = MkCompactBytes (NotNull b)
+
+  null-compact-bytes :: CompactBytes
+  null-compact-bytes = MkCompactBytes Null
+
+  un-compact-bytes :: CompactBytes -> Nullable Bytes
+  un-compact-bytes cb = case cb of
+    MkCompactBytes n -> n
+
+  to-compact-bytes :: KafkaBytes -> CompactBytes
+  to-compact-bytes kb = MkCompactBytes (un-kafka-bytes kb)
+
+  from-compact-bytes :: CompactBytes -> KafkaBytes
+  from-compact-bytes cb = MkKafkaBytes (un-compact-bytes cb)
+
+  implicit instance Eq_CompactBytes :: Eq CompactBytes where
+    (==) a b = nullable-eq (\x y -> eq-i64 (bytes-compare x y) 0) (un-compact-bytes a) (un-compact-bytes b)
+    (/=) a b = not (nullable-eq (\x y -> eq-i64 (bytes-compare x y) 0) (un-compact-bytes a) (un-compact-bytes b))
+
+  -- ---------------------------------------------------------------------------
+  -- Arrays
+  -- ---------------------------------------------------------------------------
+
+  data KafkaArray a where
+    MkKafkaArray :: Nullable (List a) -> KafkaArray a
+
+  mk-kafka-array :: forall a. List a -> KafkaArray a
+  mk-kafka-array xs = MkKafkaArray (NotNull xs)
+
+  empty-kafka-array :: forall a. KafkaArray a
+  empty-kafka-array = MkKafkaArray (NotNull Nil)
+
+  null-kafka-array :: forall a. KafkaArray a
+  null-kafka-array = MkKafkaArray Null
+
+  un-kafka-array :: forall a. KafkaArray a -> Nullable (List a)
+  un-kafka-array arr = case arr of
+    MkKafkaArray n -> n
+
+  kafka-array-items :: forall a. KafkaArray a -> List a
+  kafka-array-items arr = case un-kafka-array arr of
+    Null -> Nil
+    NotNull xs -> xs
+
+  data CompactArray a where
+    MkCompactArray :: Nullable (List a) -> CompactArray a
+
+  mk-compact-array :: forall a. List a -> CompactArray a
+  mk-compact-array xs = MkCompactArray (NotNull xs)
+
+  null-compact-array :: forall a. CompactArray a
+  null-compact-array = MkCompactArray Null
+
+  un-compact-array :: forall a. CompactArray a -> Nullable (List a)
+  un-compact-array arr = case arr of
+    MkCompactArray n -> n
+
+  to-compact-array :: forall a. KafkaArray a -> CompactArray a
+  to-compact-array arr = MkCompactArray (un-kafka-array arr)
+
+  from-compact-array :: forall a. CompactArray a -> KafkaArray a
+  from-compact-array arr = MkKafkaArray (un-compact-array arr)
+
+  -- ---------------------------------------------------------------------------
+  -- UUID
+  -- ---------------------------------------------------------------------------
+
+  data KafkaUuid where
+    MkKafkaUuid :: Uuid -> KafkaUuid
+
+  mk-kafka-uuid :: Uuid -> KafkaUuid
+  mk-kafka-uuid u = MkKafkaUuid u
+
+  un-kafka-uuid :: KafkaUuid -> Uuid
+  un-kafka-uuid u = case u of
+    MkKafkaUuid x -> x
+
+  null-uuid :: KafkaUuid
+  null-uuid = MkKafkaUuid uuid-nil
+
+  implicit instance Eq_KafkaUuid :: Eq KafkaUuid where
+    (==) a b = uuid-equal (un-kafka-uuid a) (un-kafka-uuid b)
+    (/=) a b = not (uuid-equal (un-kafka-uuid a) (un-kafka-uuid b))
+
+  -- ---------------------------------------------------------------------------
+  -- Tagged Fields (KIP-482 flexible versions)
+  -- ---------------------------------------------------------------------------
+
+  record TaggedField where
+    tag :: U32
+    payload :: Bytes
+
+  data TaggedFields where
+    MkTaggedFields :: List TaggedField -> TaggedFields
+
+  empty-tagged-fields :: TaggedFields
+  empty-tagged-fields = MkTaggedFields Nil
+
+  tagged-fields-list :: TaggedFields -> List TaggedField
+  tagged-fields-list tf = case tf of
+    MkTaggedFields xs -> xs
+
+  lookup-tagged-in :: U32 -> List TaggedField -> Option Bytes
+  lookup-tagged-in want-tag xs = case xs of
+    Nil -> None
+    Cons f rest ->
+      if eq-u32 f.tag want-tag then Some f.payload
+      else lookup-tagged-in want-tag rest
+
+  lookup-tagged-field :: U32 -> TaggedFields -> Option Bytes
+  lookup-tagged-field want-tag tf = lookup-tagged-in want-tag (tagged-fields-list tf)
+
+  insert-tagged-sorted :: TaggedField -> List TaggedField -> List TaggedField
+  insert-tagged-sorted entry xs = case xs of
+    Nil -> Cons entry Nil
+    Cons f rest ->
+      if eq-u32 entry.tag f.tag then Cons entry rest
+      else if lt-u32 entry.tag f.tag then Cons entry (Cons f rest)
+      else Cons f (insert-tagged-sorted entry rest)
+
+  insert-tagged-field :: U32 -> Bytes -> TaggedFields -> TaggedFields
+  insert-tagged-field t bs tf =
+    MkTaggedFields (insert-tagged-sorted (TaggedField { tag = t, payload = bs }) (tagged-fields-list tf))

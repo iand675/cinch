@@ -12,7 +12,6 @@ import shutil
 import subprocess
 import tempfile
 import time
-from render_pem_consumer import rendered
 
 ROOT = Path(__file__).resolve().parents[1]
 ARTIFACT = Path('/workspace/dasl-stdlib-string-combined/build/combined-base-artifact-v1')
@@ -81,7 +80,7 @@ def main() -> None:
     artifacts = args.artifacts.resolve(); artifacts.mkdir(parents=True, exist_ok=True)
     temporary = tempfile.TemporaryDirectory(prefix='reuse-source-check-', dir=artifacts) if args.reuse else None
     project = Path(temporary.name) if temporary else artifacts / 'project'; project.mkdir(parents=True, exist_ok=True)
-    source = project / 'Main.cinch'; source.write_text(args.source.read_text() if args.source else rendered())
+    source = project / 'Main.cinch'; source.write_text(args.source.read_text() if args.source else subprocess.check_output([str(ROOT/'tooling/render-pem-consumer.sh')],text=True))
     paths = source_closure(project, source, {row[0] for row in interfaces}) + [source]
     if args.module_override:(project/'Text.Pem.cinch').write_bytes(args.module_override.read_bytes())
     exe = artifacts / 'consumer'; ir = artifacts / 'consumer.ll'; identity_path = artifacts / 'build-identity.json'

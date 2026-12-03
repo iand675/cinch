@@ -143,7 +143,7 @@ The generic template language now has finite sequence iteration, nested capture
 paths, filtering, local sequence bindings, cardinalities, conditional templates,
 and trimming. These operations work on captured syntax. The choreography is
 authored entirely in the descriptor using them; there is no choreography
-implementation in `engine.py`.
+implementation in `tools/cinch-malleable/src/engine.rs`.
 
 Libraries can themselves import syntax. The CLI and LSP expand the same
 explicit dependency closure in dependency order. Unused libraries do not change

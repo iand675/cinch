@@ -413,10 +413,16 @@ pub(crate) fn startup_owns(ptr: *const u8) -> bool {
 pub(crate) fn startup_alloc(size: usize, align: usize, zeroed: bool) -> *mut u8 {
     let p = STARTUP_POOL.load(Acquire);
     if p.is_null() {
+        if crate::abi::exhausting() {
+            crate::abi::exhausted_again();
+        }
         crate::abi::exhausted(crate::abi::Resource::Heap(size as u64));
     }
     let res = unsafe { (*p).alloc(size, align, zeroed) };
     if res.is_null() {
+        if crate::abi::exhausting() {
+            crate::abi::exhausted_again();
+        }
         let (live, _, _, _) = unsafe { (*p).stats() };
         crate::abi::exhausted(crate::abi::Resource::Heap(live.saturating_add(size as u64)));
     }

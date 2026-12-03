@@ -1,0 +1,83 @@
+-- | Composable serializers and deserializers (`Serde a`) for Kafka keys and values.
+module Kafka.Serde where
+
+  import Data.Bool
+  import Data.Bytes
+  import Data.Core
+  import Data.Machine
+  import Data.Option
+  import Data.Result
+  import Data.String
+  import Data.Uuid
+  import Kafka.Protocol.Wire
+
+  export Serde, mk-serde, serde-serialize, serde-deserialize
+  export bytes-serde, string-serde, i32-serde, i64-serde, u64-serde
+  export f64-serde, bool-serde, uuid-serde, unit-serde
+
+  record Serde a where
+    serialize :: a -> Bytes
+    deserialize :: Bytes -> Result String a
+
+  mk-serde :: forall a. (a -> Bytes) -> (Bytes -> Result String a) -> Serde a
+  mk-serde ser de = Serde { serialize = ser, deserialize = de }
+
+  serde-serialize :: forall a. Serde a -> a -> Bytes
+  serde-serialize s x = s.serialize x
+
+  serde-deserialize :: forall a. Serde a -> Bytes -> Result String a
+  serde-deserialize s bs = s.deserialize bs
+
+  bytes-serde :: Serde Bytes
+  bytes-serde = Serde {
+    serialize = (\b -> b),
+    deserialize = (\b -> Ok b)
+  }
+
+  string-serde :: Serde String
+  string-serde = Serde {
+    serialize = string-to-bytes,
+    deserialize = (\b -> case string-from-bytes b of Some s -> Ok s; None -> Err "invalid UTF-8")
+  }
+
+  i32-serde :: Serde I32
+  i32-serde = Serde {
+    serialize = (\x -> run-wire-put-with put-i32-be x),
+    deserialize = (\b -> case run-wire-get get-i32-be b of Ok v -> Ok v; Err e -> Err (wire-error-message e))
+  }
+
+  i64-serde :: Serde I64
+  i64-serde = Serde {
+    serialize = (\x -> run-wire-put-with put-i64-be x),
+    deserialize = (\b -> case run-wire-get get-i64-be b of Ok v -> Ok v; Err e -> Err (wire-error-message e))
+  }
+
+  u64-serde :: Serde U64
+  u64-serde = Serde {
+    serialize = (\x -> run-wire-put-with put-u64-be x),
+    deserialize = (\b -> case run-wire-get get-u64-be b of Ok v -> Ok v; Err e -> Err (wire-error-message e))
+  }
+
+  f64-serde :: Serde F64
+  f64-serde = Serde {
+    serialize = (\x -> run-wire-put-with put-f64-be x),
+    deserialize = (\b -> case run-wire-get get-f64-be b of Ok v -> Ok v; Err e -> Err (wire-error-message e))
+  }
+
+  bool-serde :: Serde Bool
+  bool-serde = Serde {
+    serialize = (\x -> run-wire-put-with put-bool x),
+    deserialize = (\b -> case run-wire-get get-bool b of Ok v -> Ok v; Err e -> Err (wire-error-message e))
+  }
+
+  uuid-serde :: Serde Uuid
+  uuid-serde = Serde {
+    serialize = uuid-to-bytes,
+    deserialize = (\b -> case uuid-from-bytes b of Ok u -> Ok u; Err _ -> Err "invalid 16-byte uuid")
+  }
+
+  unit-serde :: Serde Unit
+  unit-serde = Serde {
+    serialize = (\_ -> bytes-new 0),
+    deserialize = (\_ -> Ok ())
+  }

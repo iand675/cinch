@@ -4,7 +4,7 @@
 module Cinch.Builtin where
 
   import Cinch.Ast (Decl, TypeExpr, Program, Module, DExternal, DData, DClass, DMethod, DSig, DFun, PCon, PVar, PArg, PArgsEnd, EVar, TypeParam, forall-param-spine, type-arg-spine, TForall, TIndex, TName, TInfix, TApp, TArg, TArgsEnd, TFun, TBound, TBoundsEnd, TUnmodeled, decl-spine, decls-of)
-  import Cinch.RuntimeAbi (runtime-abi-int)
+  import Cinch.RuntimeAbi (runtime-abi-int, runtime-builtin-operation, runtime-builtin-operation-scheme, runtime-builtin-operation-runtime-symbol)
   import Cinch.Parse (parse-program, parse-scheme)
   import Cinch.Document
   import Text.Lex (Span)
@@ -14,8 +14,15 @@ module Cinch.Builtin where
   export builtin-bindings, builtin-declarations, builtin-syntax-metadata, finite-index-declaration, vector-declaration, box-declaration, unbox-declarations, represent-class-declaration, intrinsic-contract, array-plan, ad-plan, array-type-name, nat-arithmetic-extern, u32-wrapping-operation, fast-bytes-intrinsic, platform-intrinsic, total-primitive
   export mvar-plan, mvar-type-name, cell-type-name, cell-effect-name, mvar-arity, mvar-consumes, mvar-optional
   export par-lowering-name
+  export exact-runtime-intrinsic
   export ScalarShape, ScalarOperation
   export scalar-operation-scheme, scalar-intrinsic
+  export primitive-type-names
+
+  -- Primitive kind headers and native syntax share this vocabulary. This is
+  -- independent of the narrower one-word runtime scalar operation ABI below.
+  primitive-type-names :: List String
+  primitive-type-names = ["Int", "Nat", "Bool", "Unit", "()", "String", "Char", "Bytes", "Sym", "Isize", "Usize", "I8", "I16", "I32", "I64", "U8", "U16", "U32", "U64", "I128", "U128", "F32", "F64"]
 
   -- | Describe one canonical integer carrier independently of a source binding's display name.
   record ScalarShape where
@@ -200,6 +207,7 @@ module Cinch.Builtin where
     "cinch.runtime.bytesLen" -> Some ("Bytes -> Nat", "cinch_bytes_len")
     "cinch.runtime.bytesGet" -> Some ("Bytes -> Nat -> refined (0 <= out && out <= 255) Nat", "cinch_bytes_get")
     "cinch.runtime.bytesNew" -> Some ("Nat -> Bytes", "cinch_bytes_new")
+    "cinch.runtime.natFromI64" -> Some ("using (0 <= x) => (x :: I64) -> refined (n == x) Nat", "cinch_nat_from_i64")
     "cinch.runtime.utf8Validate" -> Some ("Bytes -> Bool", "cinch_utf8_validate")
     "cinch.runtime.utf8CountChars" -> Some ("Bytes -> Nat", "cinch_utf8_count_chars")
     "cinch.runtime.slotsFoldNat" -> Some ("Nat -> U64", "cinch_nat_low_word")
@@ -211,7 +219,9 @@ module Cinch.Builtin where
           Some (operation, format, scheme) -> Some (scheme, array-extern operation)
           None -> case ad-plan symbol of
             Some (operation, scheme) -> Some (scheme, symbol)
-            None -> None
+            None -> case runtime-builtin-operation symbol of
+              Some operation -> Some (runtime-builtin-operation-scheme operation, runtime-builtin-operation-runtime-symbol operation)
+              None -> None
 
   ad-plan :: String -> Option (Nat, String)
   ad-plan symbol =
@@ -232,7 +242,8 @@ module Cinch.Builtin where
   -- Nat count for 3, as a fresh counted value for 4, or Unit for 5).
   platform-intrinsic :: String -> Option (String, String, List Nat, Nat)
   platform-intrinsic symbol =
-    if symbol == "cinch.runtime.bytesCompare" then Some ("Bytes -> Bytes -> I64", "cinch_bytes_compare", [1, 1], 0)
+    if symbol == "cinch.runtime.bytesCopy" then Some ("using (di + n <= bytes-len dst, si + n <= bytes-len src) => (dst :: Bytes) -> (src :: Bytes) -> (di :: Nat) -> (si :: Nat) -> (n :: Nat) -> Unit", "cinch_bytes_copy", [1, 1, 2, 2, 2], 0)
+    else if symbol == "cinch.runtime.bytesCompare" then Some ("Bytes -> Bytes -> I64", "cinch_bytes_compare", [1, 1], 0)
     else if symbol == "cinch.runtime.intNeg" then Some ("Int -> Int", "cinch_int_neg", [4], 0)
     else if symbol == "cinch.runtime.textNatToDecimal" then Some ("Nat -> Bytes", "cinch_text_nat_to_decimal", [4], 0)
     else if symbol == "cinch.runtime.textIntToDecimal" then Some ("Int -> Bytes", "cinch_text_int_to_decimal", [4], 0)
@@ -259,13 +270,16 @@ module Cinch.Builtin where
     else if symbol == "cinch.runtime.arenaEscapeRun" then Some ("forall e a r. I64 -> (I64 -> a) -> (a -> r) -> (e -> r) -> (Unit -> r) -> r", "cinch_arena_escape_run", [0, 1, 1, 1, 1], 0)
     else if symbol == "cinch.runtime.arenaEscapeAbort" then Some ("forall e a. I64 -> e -> a", "cinch_arena_escape_abort", [0, 0], 0)
     else if symbol == "cinch.runtime.netTcpConnect" then Some ("Bytes -> I64 -> Result I64 I64", "cinch_net_tcp_connect", [1, 0], 2)
+    else if symbol == "cinch.runtime.netTcpConnectUntil" then Some ("Bytes -> I64 -> I64 -> I64 -> Result I64 I64", "cinch_net_tcp_connect_until", [1, 0, 0, 0], 2)
     else if symbol == "cinch.runtime.netTcpListen" then Some ("Bytes -> I64 -> Result I64 I64", "cinch_net_tcp_listen", [1, 0], 2)
     else if symbol == "cinch.runtime.netTcpAccept" then Some ("I64 -> Result I64 I64", "cinch_net_tcp_accept", [0], 2)
     else if symbol == "cinch.runtime.netListenerAddr" then Some ("I64 -> Result I64 Bytes", "cinch_net_listener_addr", [0], 4)
     else if symbol == "cinch.runtime.netListenerClose" then Some ("I64 -> Result I64 Unit", "cinch_net_listener_close", [0], 5)
     else if symbol == "cinch.runtime.netUdpSend" then Some ("Bytes -> I64 -> Bytes -> Result I64 Nat", "cinch_net_udp_send", [1, 0, 1], 3)
     else if symbol == "cinch.runtime.netRead" then Some ("I64 -> Nat -> Result I64 Bytes", "cinch_net_read", [0, 2], 4)
+    else if symbol == "cinch.runtime.netReadUntil" then Some ("I64 -> Nat -> I64 -> I64 -> Result I64 Bytes", "cinch_net_read_until", [0, 2, 0, 0], 4)
     else if symbol == "cinch.runtime.netWrite" then Some ("I64 -> Bytes -> Result I64 Nat", "cinch_net_write", [0, 1], 3)
+    else if symbol == "cinch.runtime.netWriteUntil" then Some ("I64 -> Bytes -> I64 -> I64 -> Result I64 Nat", "cinch_net_write_until", [0, 1, 0, 0], 3)
     else if symbol == "cinch.runtime.netClose" then Some ("I64 -> Result I64 Unit", "cinch_net_close", [0], 5)
     else if symbol == "cinch.runtime.netResolve" then Some ("Bytes -> I64 -> Result I64 Bytes", "cinch_net_resolve", [1, 0], 4)
     else if symbol == "cinch.runtime.processArgCount" then Some ("Unit -> Nat", "cinch_argv_count", [3], 1)
@@ -325,6 +339,7 @@ module Cinch.Builtin where
     , ("or-left", "b.or-left"), ("or-right", "b.or-right")
     , ("absurd", "b.absurd"), ("contradict", "b.contradict")
     , ("Fin", "b.Fin"), ("Vec", "b.Vec"), ("Proof.search", "b.Proof.search"), ("Proof.orElse", "b.Proof.orElse"), ("Proof.todo", "b.Proof.todo")
+    , ("Proof.simp", "b.Proof.simp"), ("Proof.rewriteIn", "b.Proof.rewriteIn"), ("Proof.rev", "b.Proof.rev")
     , ("Box", "b.Box"), ("unbox", "b.unbox")
     , ("Represent", "b.Represent"), ("represent-to", "b.represent-to"), ("represent-from", "b.represent-from")
     ]
@@ -541,6 +556,9 @@ module Cinch.Builtin where
     , task-rule "Proof.search" "ProofSearch" 1 False
     , task-rule "Proof.orElse" "ProofOrElse" 2 False
     , task-rule "Proof.todo" "ProofTodo" 1 False
+    , task-rule "Proof.simp" "ProofSimp" 1 True
+    , task-rule "Proof.rewriteIn" "ProofRewriteIn" 2 True
+    , task-rule "Proof.rev" "ProofRev" 1 False
     , decision-constructor "Yes" 0 "forall (p :: Prop). (h :: p) -> Dec p"
     , decision-constructor "No" 1 "forall (p :: Prop). (h :: Not p) -> Dec p"
     ]
@@ -833,3 +851,8 @@ module Cinch.Builtin where
       if name == symbol && category == "builtin-syntax" then Some metadata
       else find-builtin-syntax name rest
     other : rest -> find-builtin-syntax name rest
+
+  -- These ABI operations require their complete dependent contract. Plain
+  -- carrier unification would discard the copy bounds or conversion guard.
+  exact-runtime-intrinsic :: String -> Bool
+  exact-runtime-intrinsic symbol = symbol == "cinch.runtime.bytesCopy" || symbol == "cinch.runtime.natFromI64"
