@@ -473,13 +473,11 @@ fn groebner_spoly_cancellation_and_signed_nonlinear_parity() {
 
     refuses(
         r#"
-  unsafe-cancel-stale :: forall region. Mut region Nat -> (k :: Nat) -> (x :: Nat) -> (y :: Nat) -> Option (Fin 5)
-  unsafe-cancel-stale m k x y = case decide (k == copyOut m) of
-    Yes eq -> case decide (k * x == k * y) of
-      Yes hxy -> case decide (copyOut m /= 0) of
-        Yes hnz -> case decide (x < 5) of
-          Yes hlt -> let u = refSet m 0 in Some (Fin y (by grind))
-          No _ -> None
+  unsafe-cancel-stale :: forall region. Mut region Nat -> (x :: Nat) -> (y :: Nat) -> Option (Fin 5)
+  unsafe-cancel-stale m x y = case decide (x /= 0) of
+    Yes hnz -> case decide (x * copyOut m == x * y) of
+      Yes hxy -> case decide (y < 5) of
+        Yes hlt -> let u = refSet m 9 in Some (Fin (copyOut m) (by grind))
         No _ -> None
       No _ -> None
     No _ -> None
