@@ -1415,6 +1415,36 @@ module Cinch.Resolve where
         Some expr -> (case rename-expr visible Nil expr of (e, errs) -> (Some e, errs))) in
       ([DRefines s (global-name home concrete) (MkRefinesSyntax (global-name home abstract) view-r measure-r)],
         c-err <> a-err <> view-errs <> measure-errs)
+    DUpgrade s (MkUpgradeSyntax old-name new-name mig-opt rb-opt rel-opt strat-opt) ->
+      let (old-r, old-errs) = (case visible-lookup old-name visible of
+        Some b -> (b.symbol, Nil)
+        None -> (old-name, fail s (cat ["unknown upgrade source type `", old-name, "`"]))) in
+      let (new-r, new-errs) = (case visible-lookup new-name visible of
+        Some b -> (b.symbol, Nil)
+        None -> (new-name, fail s (cat ["unknown upgrade target type `", new-name, "`"]))) in
+      let (mig-r, mig-errs) = (case mig-opt of
+        None -> (None, Nil)
+        Some expr -> (case rename-expr visible Nil expr of (e, errs) -> (Some e, errs))) in
+      let (rb-r, rb-errs) = (case rb-opt of
+        None -> (None, Nil)
+        Some expr -> (case rename-expr visible Nil expr of (e, errs) -> (Some e, errs))) in
+      let (rel-r, rel-errs) = (case rel-opt of
+        None -> (None, Nil)
+        Some expr -> (case rename-expr visible Nil expr of (e, errs) -> (Some e, errs))) in
+      let strat-errs = (case strat-opt of
+        None -> Nil
+        Some st ->
+          if st == "#non-string" then
+            fail s "upgrade `strategy` must be a string literal (`\"drain\"`, `\"coexist\"`, or `\"checkpoint\"`)"
+          else if st == "drain" || st == "coexist" || st == "checkpoint" then Nil
+          else fail s (cat ["unknown upgrade strategy `", st, "`; expected `drain`, `coexist`, or `checkpoint`"])) in
+      ([DUpgrade s (MkUpgradeSyntax old-r new-r mig-r rb-r rel-r strat-opt)],
+        old-errs <> new-errs <> mig-errs <> rb-errs <> rel-errs <> strat-errs)
+    DHotpatch s hspec -> (case hspec of
+      Err message -> ([], fail s message)
+      Ok (MkHotpatchSpec kind name slot strat st-repr ver) ->
+        let resolved-name = if kind == "module" then home else global-name home name in
+        ([DHotpatch s (Ok (MkHotpatchSpec kind resolved-name slot strat st-repr ver))], []))
     -- The parser could not model this declaration at all, so the text it
     -- could not read is the only useful thing to report. Falling through to
     -- the catch-all below would claim namespace work is missing when the

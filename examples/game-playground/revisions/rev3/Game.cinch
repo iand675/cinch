@@ -1,0 +1,152 @@
+-- Revision 3: Solar Overdrive with LIVE CHECKED SCHEMA MIGRATION (state_repr 1 -> 2)!
+-- Upgrades `GameStateV1` to `GameStateV2` adding `shield`, `combo`, and `dash-cd`
+-- via checked linear `migrate-game :: GameStateV1 %1 -> GameStateV2`, plus an
+-- authorized `rollback-game :: GameStateV2 %1 -> GameStateV1` that folds combo
+-- bonus points into `score` when rolling back live!
+#[hotpatch(strategy = "drain", version = 3)]
+module Game where
+  import Prim.Machine
+
+  #[hotpatch(state = 1)]
+  record GameStateV1 where
+    x :: I64
+    y :: I64
+    heading :: I64
+    score :: I64
+
+  #[hotpatch(state = 2)]
+  record GameStateV2 where
+    x :: I64
+    y :: I64
+    heading :: I64
+    score :: I64
+    shield :: I64
+    combo :: I64
+    dash-cd :: I64
+
+  -- Compile-time checked linear migration (`%1`).
+  migrate-game :: GameStateV1 %1 -> GameStateV2
+  migrate-game old = GameStateV2 {
+    x = old.x,
+    y = old.y,
+    heading = old.heading,
+    score = old.score,
+    shield = 10,
+    combo = 3,
+    dash-cd = 0
+  }
+
+  -- Compile-time checked authorized reverse transition (`%1`).
+  rollback-game :: GameStateV2 %1 -> GameStateV1
+  rollback-game cur = GameStateV1 {
+    x = cur.x,
+    y = cur.y,
+    heading = cur.heading,
+    score = wrapping-add-i64 cur.score (wrapping-mul-i64 cur.combo 25)
+  }
+
+  upgrade GameStateV1 to GameStateV2 where
+    migrate = migrate-game
+    rollback = rollback-game
+    strategy = "drain"
+
+  clamp-coord :: I64 -> I64
+  clamp-coord v =
+    if lt-i64 v -450 then -450
+    else if gt-i64 v 450 then 450
+    else v
+
+  pack-v2 :: I64 -> I64 -> I64 -> I64 -> I64 -> I64 -> I64 -> I64
+  pack-v2 x y h sc sh cb dc =
+    let xb = bit-and-i64 (wrapping-add-i64 x 500) 2047 in
+    let yb = bit-and-i64 (wrapping-add-i64 y 500) 2047 in
+    let hb = bit-and-i64 h 511 in
+    let sb = bit-and-i64 sc 65535 in
+    let shb = bit-and-i64 sh 15 in
+    let cbb = bit-and-i64 cb 15 in
+    let dcb = bit-and-i64 dc 15 in
+    bit-or-i64 xb
+      (bit-or-i64 (wrapping-shl-i64 yb 11)
+        (bit-or-i64 (wrapping-shl-i64 hb 22)
+          (bit-or-i64 (wrapping-shl-i64 sb 31)
+            (bit-or-i64 (wrapping-shl-i64 shb 47)
+              (bit-or-i64 (wrapping-shl-i64 cbb 51) (wrapping-shl-i64 dcb 55))))))
+
+  #[hotpatch(slot = "game_tick")]
+  game-tick :: I64 -> I64 -> I64
+  game-tick packed input =
+    let x = wrapping-sub-i64 (bit-and-i64 packed 2047) 500 in
+    let y = wrapping-sub-i64 (bit-and-i64 (wrapping-shr-i64 packed 11) 2047) 500 in
+    let h = bit-and-i64 (wrapping-shr-i64 packed 22) 511 in
+    let sc = bit-and-i64 (wrapping-shr-i64 packed 31) 65535 in
+    let sh = bit-and-i64 (wrapping-shr-i64 packed 47) 15 in
+    let cb = bit-and-i64 (wrapping-shr-i64 packed 51) 15 in
+    let dc = bit-and-i64 (wrapping-shr-i64 packed 55) 15 in
+    let dashing = ne-i64 (bit-and-i64 input 16) 0 in
+    let step = if dashing then 48 else 24 in
+    let dx0 = if ne-i64 (bit-and-i64 input 1) 0 then wrapping-sub-i64 0 step else 0 in
+    let dx = if ne-i64 (bit-and-i64 input 2) 0 then wrapping-add-i64 dx0 step else dx0 in
+    let dy0 = if ne-i64 (bit-and-i64 input 4) 0 then step else 0 in
+    let dy = if ne-i64 (bit-and-i64 input 8) 0 then wrapping-sub-i64 dy0 step else dy0 in
+    let nx = clamp-coord (wrapping-add-i64 x dx) in
+    let ny = clamp-coord (wrapping-add-i64 y dy) in
+    let nh = raw-srem-i64 (wrapping-add-i64 h 24) 360 in
+    let ncb = if dashing && lt-i64 cb 15 then wrapping-add-i64 cb 1 else cb in
+    let nsc = wrapping-add-i64 sc (wrapping-mul-i64 15 ncb) in
+    let ndc = if dashing then 4 else if gt-i64 dc 0 then wrapping-sub-i64 dc 1 else 0 in
+    pack-v2 nx ny nh nsc sh ncb ndc
+
+  -- Theme: Solar Ember background (0x2D1206) + Radiant Gold Ship (0xFFD12A).
+  #[hotpatch(slot = "game_render_theme")]
+  game-render-theme :: I64 -> I64
+  game-render-theme _ =
+    bit-or-i64 (wrapping-shl-i64 2953734 24) 16765226
+
+  -- Visual FX: hexagonal energy shield ring (level from live state!) + overdrive trail=95.
+  #[hotpatch(slot = "game_visual_fx")]
+  game-visual-fx :: I64 -> I64
+  game-visual-fx packed =
+    let sh = bit-and-i64 (wrapping-shr-i64 packed 47) 15 in
+    wrapping-add-i64 (wrapping-mul-i64 sh 1000) 95
+
+  #[hotpatch(slot = "game_read_hud")]
+  game-read-hud :: I64 -> I64
+  game-read-hud packed =
+    let sc = bit-and-i64 (wrapping-shr-i64 packed 31) 65535 in
+    let sh = bit-and-i64 (wrapping-shr-i64 packed 47) 15 in
+    let cb = bit-and-i64 (wrapping-shr-i64 packed 51) 15 in
+    bit-or-i64 (wrapping-shl-i64 sc 16) (bit-or-i64 (wrapping-shl-i64 sh 8) cb)
+
+  -- Native runtime callbacks invoked atomically during `evo-activate` / `evo-rollback`.
+  #[hotpatch(slot = "game_migrate")]
+  game-migrate-raw :: I64 -> I64
+  game-migrate-raw v1 =
+    let x = wrapping-sub-i64 (bit-and-i64 v1 2047) 500 in
+    let y = wrapping-sub-i64 (bit-and-i64 (wrapping-shr-i64 v1 11) 2047) 500 in
+    let h = bit-and-i64 (wrapping-shr-i64 v1 22) 511 in
+    let sc = bit-and-i64 (wrapping-shr-i64 v1 31) 65535 in
+    pack-v2 x y h sc 10 3 0
+
+  #[hotpatch(slot = "game_rollback")]
+  game-rollback-raw :: I64 -> I64
+  game-rollback-raw v2 =
+    let x = wrapping-sub-i64 (bit-and-i64 v2 2047) 500 in
+    let y = wrapping-sub-i64 (bit-and-i64 (wrapping-shr-i64 v2 11) 2047) 500 in
+    let h = bit-and-i64 (wrapping-shr-i64 v2 22) 511 in
+    let sc = bit-and-i64 (wrapping-shr-i64 v2 31) 65535 in
+    let cb = bit-and-i64 (wrapping-shr-i64 v2 51) 15 in
+    let bonus-sc = wrapping-add-i64 sc (wrapping-mul-i64 cb 25) in
+    let xb = bit-and-i64 (wrapping-add-i64 x 500) 2047 in
+    let yb = bit-and-i64 (wrapping-add-i64 y 500) 2047 in
+    let hb = bit-and-i64 h 511 in
+    let sb = bit-and-i64 bonus-sc 65535 in
+    bit-or-i64 xb
+      (bit-or-i64 (wrapping-shl-i64 yb 11)
+        (bit-or-i64 (wrapping-shl-i64 hb 22) (wrapping-shl-i64 sb 31)))
+
+  foreign export ccall "game_tick" game-tick :: I64 -> I64 -> I64
+  foreign export ccall "game_render_theme" game-render-theme :: I64 -> I64
+  foreign export ccall "game_visual_fx" game-visual-fx :: I64 -> I64
+  foreign export ccall "game_read_hud" game-read-hud :: I64 -> I64
+  foreign export ccall "game_migrate" game-migrate-raw :: I64 -> I64
+  foreign export ccall "game_rollback" game-rollback-raw :: I64 -> I64

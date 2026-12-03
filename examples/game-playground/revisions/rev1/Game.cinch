@@ -1,0 +1,67 @@
+-- Revision 1: Neon Emerald Arena (state_repr = 1).
+-- Deep midnight-blue arena, emerald-teal ship, steady thruster physics.
+#[hotpatch(strategy = "drain", version = 1)]
+module Game where
+  import Prim.Machine
+
+  #[hotpatch(state = 1)]
+  record GameStateV1 where
+    x :: I64
+    y :: I64
+    heading :: I64
+    score :: I64
+
+  clamp-coord :: I64 -> I64
+  clamp-coord v =
+    if lt-i64 v -450 then -450
+    else if gt-i64 v 450 then 450
+    else v
+
+  pack-v1 :: I64 -> I64 -> I64 -> I64 -> I64
+  pack-v1 x y h sc =
+    let xb = bit-and-i64 (wrapping-add-i64 x 500) 2047 in
+    let yb = bit-and-i64 (wrapping-add-i64 y 500) 2047 in
+    let hb = bit-and-i64 h 511 in
+    let sb = bit-and-i64 sc 65535 in
+    bit-or-i64 xb
+      (bit-or-i64 (wrapping-shl-i64 yb 11)
+        (bit-or-i64 (wrapping-shl-i64 hb 22) (wrapping-shl-i64 sb 31)))
+
+  #[hotpatch(slot = "game_tick")]
+  game-tick :: I64 -> I64 -> I64
+  game-tick packed input =
+    let x = wrapping-sub-i64 (bit-and-i64 packed 2047) 500 in
+    let y = wrapping-sub-i64 (bit-and-i64 (wrapping-shr-i64 packed 11) 2047) 500 in
+    let h = bit-and-i64 (wrapping-shr-i64 packed 22) 511 in
+    let sc = bit-and-i64 (wrapping-shr-i64 packed 31) 65535 in
+    let dx0 = if ne-i64 (bit-and-i64 input 1) 0 then -14 else 0 in
+    let dx = if ne-i64 (bit-and-i64 input 2) 0 then wrapping-add-i64 dx0 14 else dx0 in
+    let dy0 = if ne-i64 (bit-and-i64 input 4) 0 then 14 else 0 in
+    let dy = if ne-i64 (bit-and-i64 input 8) 0 then wrapping-sub-i64 dy0 14 else dy0 in
+    let nx = clamp-coord (wrapping-add-i64 x dx) in
+    let ny = clamp-coord (wrapping-add-i64 y dy) in
+    let nh = raw-srem-i64 (wrapping-add-i64 h 6) 360 in
+    let nsc = wrapping-add-i64 sc 10 in
+    pack-v1 nx ny nh nsc
+
+  -- Theme: Midnight Blue background (0x081428) + Emerald Ship (0x22E59B).
+  #[hotpatch(slot = "game_render_theme")]
+  game-render-theme :: I64 -> I64
+  game-render-theme _ =
+    bit-or-i64 (wrapping-shl-i64 529448 24) 2287003
+
+  -- Visual FX: shield=0, trail=20.
+  #[hotpatch(slot = "game_visual_fx")]
+  game-visual-fx :: I64 -> I64
+  game-visual-fx _ = 20
+
+  #[hotpatch(slot = "game_read_hud")]
+  game-read-hud :: I64 -> I64
+  game-read-hud packed =
+    let sc = bit-and-i64 (wrapping-shr-i64 packed 31) 65535 in
+    wrapping-shl-i64 sc 16
+
+  foreign export ccall "game_tick" game-tick :: I64 -> I64 -> I64
+  foreign export ccall "game_render_theme" game-render-theme :: I64 -> I64
+  foreign export ccall "game_visual_fx" game-visual-fx :: I64 -> I64
+  foreign export ccall "game_read_hud" game-read-hud :: I64 -> I64

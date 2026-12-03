@@ -658,6 +658,7 @@ fn declaration(decl: &mut Decl, visit: &mut impl FnMut(&mut Name, RefKind)) {
         Decl::Upgrade(upgrade) => {
             path(&mut upgrade.old, RefKind::Type, visit); path(&mut upgrade.new, RefKind::Type, visit);
             if let Some(body) = &mut upgrade.migrate { term(body, visit); }
+            if let Some(body) = &mut upgrade.rollback { term(body, visit); }
             if let Some(body) = &mut upgrade.related { term(body, visit); }
         }
         Decl::Machine(machine) => {

@@ -1,0 +1,231 @@
+-- 04 / RESONANT SWARM — 96-Body Orbital Arena & Collision Chimes
+-- Integrates 96 particles under a central + pointer gravity well in Cinch Wasm,
+-- uploads interleaved `(x, y, size, heat)` vertices directly into a WebGL2 VBO,
+-- and fires pitched Web Audio chimes whenever a body crosses the resonant ring.
+module ResonantSwarm where
+
+  import Prim.Machine
+  import Data.Machine
+  import Data.Float
+  import Data.Bytes
+  import WebGL
+  import WebAudio
+
+  foreign import ccall "cinch_slot_get" slot-get :: U32 ->{Foreign, IO} F32
+  foreign import ccall "cinch_slot_set" slot-set :: U32 -> F32 ->{Foreign, IO} Unit
+
+  bg-vert :: String
+  bg-vert =
+    "attribute vec2 a_pos; varying vec2 v_uv; void main() { v_uv = a_pos * 0.5 + 0.5; gl_Position = vec4(a_pos, 0.0, 1.0); }"
+
+  bg-frag :: String
+  bg-frag =
+    "precision highp float; varying vec2 v_uv; uniform vec2 u_res; uniform float u_energy; uniform vec2 u_ptr; void main() { vec2 p = (v_uv - 0.5) * 2.0; p.x *= u_res.x / max(u_res.y, 1.0); float r = length(p); vec3 bg = mix(vec3(0.088, 0.106, 0.082), vec3(0.135, 0.165, 0.118), exp(-r * 1.1)); float ring1 = exp(-abs(r - 0.52) * 70.0); float ring2 = exp(-abs(r - 0.88) * 65.0); float well = exp(-r * 7.0) * (0.28 + u_energy * 0.6); vec2 pm = (u_ptr - 0.5) * 2.0; pm.x *= u_res.x / max(u_res.y, 1.0); float pglow = exp(-length(p - pm) * 4.5) * 0.22; vec3 col = bg + vec3(0.95, 0.55, 0.27) * (ring1 * 0.45 + well + pglow) + vec3(0.68, 0.74, 0.52) * ring2 * 0.24; gl_FragColor = vec4(col, 1.0); }"
+
+  pt-vert :: String
+  pt-vert =
+    "attribute vec2 a_pos; attribute vec2 a_data; uniform vec2 u_res; varying vec2 v_data; void main() { float aspect = u_res.y / max(u_res.x, 1.0); gl_Position = vec4(a_pos.x * aspect, a_pos.y, 0.0, 1.0); gl_PointSize = a_data.x; v_data = a_data; }"
+
+  pt-frag :: String
+  pt-frag =
+    "precision highp float; varying vec2 v_data; void main() { vec2 d = gl_PointCoord - 0.5; float r = length(d) * 2.0; if (r > 1.0) discard; float core = smoothstep(1.0, 0.15, r); vec3 olive = vec3(0.76, 0.83, 0.58); vec3 orange = vec3(1.0, 0.54, 0.27); vec3 ivory = vec3(0.96, 0.92, 0.84); vec3 col = mix(olive, orange, clamp(v_data.y, 0.0, 1.0)); col = mix(col, ivory, smoothstep(0.55, 1.0, core * (0.5 + v_data.y))); gl_FragColor = vec4(col, core * 0.95); }"
+
+  seed-particles :: Nat -> Nat ->{Foreign, IO, Diverge} Unit
+  seed-particles i total =
+    if i < total then
+      let fi = nat-to-f64 i in
+      let angle = mul-f64 fi 2.3999632297 in
+      let rad = add-f64 0.28 (mul-f64 0.56 (div-f64 fi 96.0)) in
+      let x = mul-f64 rad (cos-f64 angle) in
+      let y = mul-f64 rad (sin-f64 angle) in
+      let speed = add-f64 0.48 (mul-f64 0.22 (sin-f64 (mul-f64 fi 0.7))) in
+      let vx = mul-f64 (sub-f64 0.0 speed) (sin-f64 angle) in
+      let vy = mul-f64 speed (cos-f64 angle) in
+      let base = wrapping-i64-to-u32 (nat-to-i64 (i * 5)) in
+      let _ = slot-set base (f64-to-f32 x) in
+      let _ = slot-set (wrapping-add-u32 base 1) (f64-to-f32 y) in
+      let _ = slot-set (wrapping-add-u32 base 2) (f64-to-f32 vx) in
+      let _ = slot-set (wrapping-add-u32 base 3) (f64-to-f32 vy) in
+      let _ = slot-set (wrapping-add-u32 base 4) 0.25 in
+      seed-particles (i + 1) total
+    else ()
+
+  chime-midi :: F64 -> F64
+  chime-midi idx =
+    if flt-f64 idx 0.5 then 62.0
+    else if flt-f64 idx 1.5 then 65.0
+    else if flt-f64 idx 2.5 then 69.0
+    else if flt-f64 idx 3.5 then 72.0
+    else if flt-f64 idx 4.5 then 74.0
+    else 77.0
+
+  chime-hz :: Nat -> F32
+  chime-hz i =
+    let idx = i64-to-f64 (safe-rem-i64 (nat-to-i64 i) 6) in
+    f64-to-f32 (midi-to-hz (chime-midi idx))
+
+  should-chime :: I32 -> Bool -> F64 -> Bool
+  should-chime chimes-left crossed-ring chime-prob =
+    if gt-i32 chimes-left 0 then
+      if crossed-ring then fgt-f64 chime-prob 0.15 else False
+    else False
+
+  step-particles :: Bytes -> Nat -> Nat -> F64 -> F64 -> F64 -> F64 -> F64 -> F64 -> I32 -> I32 ->{Foreign, IO, Diverge} Unit
+  step-particles vbo-bytes i total dt grav damp chime-prob px py ptr-down chimes-left =
+    if i < total then
+      let base = wrapping-i64-to-u32 (nat-to-i64 (i * 5)) in
+      let x = f32-to-f64 (slot-get base) in
+      let y = f32-to-f64 (slot-get (wrapping-add-u32 base 1)) in
+      let vx = f32-to-f64 (slot-get (wrapping-add-u32 base 2)) in
+      let vy = f32-to-f64 (slot-get (wrapping-add-u32 base 3)) in
+      let heat = f32-to-f64 (slot-get (wrapping-add-u32 base 4)) in
+      let r2-old = add-f64 (mul-f64 x x) (mul-f64 y y) in
+      let r-old = sqrt-f64 (add-f64 r2-old 0.0001) in
+      let inv-r3 = div-f64 (sub-f64 0.0 grav) (add-f64 (mul-f64 r2-old r-old) 0.055) in
+      let ax0 = mul-f64 x inv-r3 in
+      let ay0 = mul-f64 y inv-r3 in
+      let dxp = sub-f64 px x in
+      let dyp = sub-f64 py y in
+      let pull = if eq-i32 ptr-down 1 then 1.35 else 0.18 in
+      let rp2 = add-f64 (add-f64 (mul-f64 dxp dxp) (mul-f64 dyp dyp)) 0.08 in
+      let ax = add-f64 ax0 (div-f64 (mul-f64 dxp pull) rp2) in
+      let ay = add-f64 ay0 (div-f64 (mul-f64 dyp pull) rp2) in
+      let nvx0 = mul-f64 (add-f64 vx (mul-f64 ax dt)) damp in
+      let nvy0 = mul-f64 (add-f64 vy (mul-f64 ay dt)) damp in
+      let nx0 = add-f64 x (mul-f64 nvx0 dt) in
+      let ny0 = add-f64 y (mul-f64 nvy0 dt) in
+      let r-new = sqrt-f64 (add-f64 (mul-f64 nx0 nx0) (mul-f64 ny0 ny0)) in
+      let bounced = fgt-f64 r-new 0.90 in
+      let nx = if bounced then mul-f64 nx0 (div-f64 0.89 r-new) else nx0 in
+      let ny = if bounced then mul-f64 ny0 (div-f64 0.89 r-new) else ny0 in
+      let nvx = if bounced then mul-f64 nvx0 (sub-f64 0.0 0.82) else nvx0 in
+      let nvy = if bounced then mul-f64 nvy0 (sub-f64 0.0 0.82) else nvy0 in
+      let crossed-ring = if flt-f64 r-old 0.52 then fgt-f64 r-new 0.52 else if fgt-f64 r-old 0.52 then flt-f64 r-new 0.52 else False in
+      let fire-chime = should-chime chimes-left crossed-ring chime-prob in
+      let _ = if fire-chime then audio-trigger-note WaveSine (chime-hz i) (f64-to-f32 (mul-f64 0.14 chime-prob)) 0.006 0.42 2600.0 else () in
+      let next-heat = if fire-chime then 1.0 else if bounced then 0.85 else mul-f64 heat 0.93 in
+      let next-chimes = if fire-chime then wrapping-sub-i32 chimes-left 1 else chimes-left in
+      let _ = slot-set base (f64-to-f32 nx) in
+      let _ = slot-set (wrapping-add-u32 base 1) (f64-to-f32 ny) in
+      let _ = slot-set (wrapping-add-u32 base 2) (f64-to-f32 nvx) in
+      let _ = slot-set (wrapping-add-u32 base 3) (f64-to-f32 nvy) in
+      let _ = slot-set (wrapping-add-u32 base 4) (f64-to-f32 next-heat) in
+      let vbase = i * 4 in
+      let _ = gl-write-f32 vbo-bytes vbase (f64-to-f32 nx) in
+      let _ = gl-write-f32 vbo-bytes (vbase + 1) (f64-to-f32 ny) in
+      let _ = gl-write-f32 vbo-bytes (vbase + 2) (f64-to-f32 (add-f64 6.5 (mul-f64 next-heat 9.0))) in
+      let _ = gl-write-f32 vbo-bytes (vbase + 3) (f64-to-f32 next-heat) in
+      step-particles vbo-bytes (i + 1) total dt grav damp chime-prob px py ptr-down next-chimes
+    else ()
+
+  wrap-phase :: F64 -> F64
+  wrap-phase p = if fgt-f64 p 1.0 then sub-f64 p (floor-f64 p) else p
+
+  -- Subtle harmonic shimmer bed with continuous phase accumulators beneath the collision chimes.
+  fill-bed-pcm :: Bytes -> Nat -> Nat -> F64 -> F64 -> F64 -> F64 -> F64 ->{Foreign, IO, Diverge} Unit
+  fill-bed-pcm buf i frames dt hz hz-step p1 p2 =
+    if i < frames then
+      let np1 = wrap-phase (add-f64 p1 (mul-f64 hz dt)) in
+      let np2 = wrap-phase (add-f64 p2 (mul-f64 (mul-f64 hz 1.5) dt)) in
+      let s = mul-f64 0.11 (add-f64 (osc-sine np1) (mul-f64 0.35 (osc-sine np2))) in
+      let _ = audio-write-f32 buf i (f64-to-f32 s) in
+      fill-bed-pcm buf (i + 1) frames dt (add-f64 hz hz-step) hz-step np1 np2
+    else
+      let _ = slot-set 1000 (f64-to-f32 p1) in
+      slot-set 1001 (f64-to-f32 p2)
+
+  sketch-init :: Unit ->{Foreign, IO, Diverge} U32
+  sketch-init _ =
+    let _p1 = gl-compile-program bg-vert bg-frag in
+    let _p2 = gl-compile-program pt-vert pt-frag in
+    let _vb = gl-new-array-buffer () in
+    let _ = seed-particles 0 96 in
+    let _ = slot-set 1003 0.0 in
+    1
+
+  sketch-render :: F32 -> F32 -> F32 -> F32 -> F32 -> F32 -> F32 -> I32 ->{Foreign, IO, Diverge} Unit
+  sketch-render _time dt p0 p1 p2 ptr-x ptr-y ptr-down =
+    let w = gl-viewport-width () in
+    let h = gl-viewport-height () in
+    let _ = gl-set-viewport (gl-viewport-rect 0 0 w h) in
+    let _ = gl-clear-frame (gl-rgba 0.088 0.106 0.082 1.0) in
+    let wf = i64-to-f32 (i32-to-i64 w) in
+    let hf = i64-to-f32 (i32-to-i64 h) in
+    let energy = audio-rms-energy () in
+    let bg-prog = mk-webgl-program 1 in
+    let _ = gl-bind-program bg-prog in
+    let _ = gl-set-uniform-vec2 (gl-uniform-loc bg-prog "u_res") (gl-vec2 wf hf) in
+    let _ = gl-set-uniform-f32 (gl-uniform-loc bg-prog "u_energy") energy in
+    let _ = gl-set-uniform-vec2 (gl-uniform-loc bg-prog "u_ptr") (gl-vec2 ptr-x ptr-y) in
+    let _ = gl-draw-quad () in
+    let dt-safe = clamp-f64 0.001 0.033 (f32-to-f64 dt) in
+    let grav = add-f64 0.14 (mul-f64 (f32-to-f64 p0) 0.72) in
+    let damp = sub-f64 0.9995 (mul-f64 (f32-to-f64 p1) 0.012) in
+    let chime-prob = f32-to-f64 p2 in
+    let aspect = div-f64 (f32-to-f64 wf) (if fgt-f64 (f32-to-f64 hf) 1.0 then f32-to-f64 hf else 1.0) in
+    let px = mul-f64 (mul-f64 (sub-f64 (f32-to-f64 ptr-x) 0.5) 2.0) aspect in
+    let py = mul-f64 (sub-f64 (f32-to-f64 ptr-y) 0.5) 2.0 in
+    let verts = bytes-new (96 * 16) in
+    let _ = step-particles verts 0 96 dt-safe grav damp chime-prob px py ptr-down 2 in
+    let vbo = mk-webgl-buffer 1 in
+    let _ = gl-upload-f32-bytes vbo verts 384 gl-dynamic-draw in
+    let _ = gl-enable-additive-blend () in
+    let pt-prog = mk-webgl-program 2 in
+    let _ = gl-bind-program pt-prog in
+    let _ = gl-set-uniform-vec2 (gl-uniform-loc pt-prog "u_res") (gl-vec2 wf hf) in
+    let _ = gl-draw-interleaved-vbo vbo gl-points 4 2 2 96 in
+    let _ = raw-gl-disable gl-blend in
+    ()
+
+  sketch-audio :: U32 -> F32 -> U32 -> F32 -> F32 -> F32 ->{Foreign, IO, Diverge} Unit
+  sketch-audio frames sr _start-sample p0 _p1 _p2 =
+    let count = u32-to-nat frames in
+    let inv-count = div-f64 1.0 (if count > 0 then nat-to-f64 count else 1.0) in
+    let buf = bytes-new (count * 4) in
+    let sr64 = f32-to-f64 sr in
+    let dt = div-f64 1.0 sr64 in
+    let target-hz = add-f64 146.83 (mul-f64 (f32-to-f64 p0) 24.0) in
+    let ready = fgt-f64 (f32-to-f64 (slot-get 1003)) 0.5 in
+    let cur-hz = if ready then f32-to-f64 (slot-get 1002) else target-hz in
+    let hz-step = mul-f64 (sub-f64 target-hz cur-hz) inv-count in
+    let p1 = f32-to-f64 (slot-get 1000) in
+    let p2 = f32-to-f64 (slot-get 1001) in
+    let _ = fill-bed-pcm buf 0 count dt cur-hz hz-step p1 p2 in
+    let _ = slot-set 1002 (f64-to-f32 target-hz) in
+    let _ = slot-set 1003 1.0 in
+    audio-submit-pcm-bytes buf frames
+
+  impulse-particles :: Nat -> Nat -> F64 -> F64 ->{Foreign, IO, Diverge} Unit
+  impulse-particles i total px py =
+    if i < total then
+      let base = wrapping-i64-to-u32 (nat-to-i64 (i * 5)) in
+      let x = f32-to-f64 (slot-get base) in
+      let y = f32-to-f64 (slot-get (wrapping-add-u32 base 1)) in
+      let vx = f32-to-f64 (slot-get (wrapping-add-u32 base 2)) in
+      let vy = f32-to-f64 (slot-get (wrapping-add-u32 base 3)) in
+      let dx = sub-f64 x px in
+      let dy = sub-f64 y py in
+      let d2 = add-f64 (add-f64 (mul-f64 dx dx) (mul-f64 dy dy)) 0.06 in
+      let push = div-f64 0.22 d2 in
+      let _ = slot-set (wrapping-add-u32 base 2) (f64-to-f32 (add-f64 vx (mul-f64 dx push))) in
+      let _ = slot-set (wrapping-add-u32 base 3) (f64-to-f32 (add-f64 vy (mul-f64 dy push))) in
+      let _ = slot-set (wrapping-add-u32 base 4) 1.0 in
+      impulse-particles (i + 1) total px py
+    else ()
+
+  sketch-pulse :: F32 -> F32 -> F32 -> F32 -> F32 ->{Foreign, IO, Diverge} Unit
+  sketch-pulse x y _p0 _p1 _p2 =
+    let px = mul-f64 (sub-f64 (f32-to-f64 x) 0.5) 2.0 in
+    let py = mul-f64 (sub-f64 (f32-to-f64 y) 0.5) 2.0 in
+    let _ = impulse-particles 0 96 px py in
+    let _ = audio-trigger-note WaveSine 587.33 0.22 0.006 0.65 3000.0 in
+    audio-trigger-perc 190.0 0.14 0.18 0.3
+
+  sketch-reset :: Unit ->{Foreign, IO, Diverge} Unit
+  sketch-reset _ = seed-particles 0 96
+
+  foreign export ccall "sketch_init" sketch-init :: Unit ->{Foreign, IO, Diverge} U32
+  foreign export ccall "sketch_render" sketch-render :: F32 -> F32 -> F32 -> F32 -> F32 -> F32 -> F32 -> I32 ->{Foreign, IO, Diverge} Unit
+  foreign export ccall "sketch_audio" sketch-audio :: U32 -> F32 -> U32 -> F32 -> F32 -> F32 ->{Foreign, IO, Diverge} Unit
+  foreign export ccall "sketch_pulse" sketch-pulse :: F32 -> F32 -> F32 -> F32 -> F32 ->{Foreign, IO, Diverge} Unit
+  foreign export ccall "sketch_reset" sketch-reset :: Unit ->{Foreign, IO, Diverge} Unit

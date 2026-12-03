@@ -58,6 +58,6 @@
   .platform-header { display:grid; grid-template-columns:1fr auto; gap:1rem; }
   .platform-header .cinch-brand { grid-column:1; grid-row:1; }
   .platform-header .theme-control { grid-column:2; grid-row:1; justify-self:end; }
-  .platform-header .site-navigation { grid-column:1 / -1; grid-row:2; justify-content:space-between; gap:.8rem; }
+  .platform-header .site-navigation { grid-column:1 / -1; grid-row:2; flex-wrap:wrap; justify-content:space-between; gap:.45rem .8rem; }
   .platform-header .site-navigation .github-link { display:inline-flex; padding:.4rem .8rem; }
 }

@@ -4,11 +4,11 @@ module Cinch.Export where
   import Cinch.Builtin (array-plan, mvar-plan, total-primitive, scalar-intrinsic)
   import Algebra.Semigroup
   import Cinch.Check (CheckedProgram)
-  import Cinch.Ast (Program, Module, Decl, TypeExpr, TypeParam, module-decls, DClass, DInstance, DForeign, DExternal, DRefine, DRecord, DCodata, DEffect, DLaw, DTypeFamily, DCapability, DInlineHint, decls-of, source-clauses-document, source-law-document, portable-law-syntax, qualify-default-clauses, TName, TApp, TArg, TArgsEnd)
+  import Cinch.Ast (Program, Module, Decl, TypeExpr, TypeParam, module-decls, DClass, DInstance, DForeign, DExternal, DRefine, DRecord, DCodata, DEffect, DLaw, DTypeFamily, DCapability, DInlineHint, DUpgrade, DHotpatch, UpgradeSyntax, MkUpgradeSyntax, HotpatchSpec, MkHotpatchSpec, Expr, EVar, decls-of, source-clauses-document, source-law-document, portable-law-syntax, qualify-default-clauses, TName, TApp, TArg, TArgsEnd)
   import Cinch.Infer (guarded-members, source-method-symbol, source-conditional-head, Elaboration, elaboration-bindings, elaboration-core, elaboration-data, elaboration-effects, elaboration-classes, elaboration-instances, elaboration-declarations, elaboration-law-observations, elaboration-rewrite-assumptions, elaboration-proof-todos, elaboration-repr-assumptions, TemporalRow, elaboration-type-families, elaboration-data-families, elaboration-promoted-ctors, elaboration-data-param-kinds, elaboration-promoted-fns, PromotedDataKind, PDKType, PDKNat, PDKString, PDKList, PDKTuple, PDKData, PDKArg, PDKEnd, PromotedCtorInfo, DataFamilyInfo, CheckedBinding, checked-name, checked-scheme, checked-role, checked-method-matches, checked-body-binding, checked-foreign-plan, checked-c-export, checked-intrinsic-symbol, scalar-promise-matches, source-class-default-symbol, source-class-default-clauses, portable-default-export-global)
   import Cinch.Unpack (unpacked-abi)
   import Cinch.Logical (specification-names)
-  import Cinch.Core (CoreEffect, CoreData, DataLayout, UniformData, UnboxedData, TransparentData, UnpackedRecord, ValueData, ValueField, CStructData, NicheData, PolyNicheData, core-data-layout, CoreConstructor, CoreDefinition, core-data-name, core-data-params, core-data-constructors, core-method-total-function, core-definition-closed)
+  import Cinch.Core (CoreEffect, CoreData, DataLayout, UniformData, UnboxedData, TransparentData, UnpackedRecord, ValueData, ValueField, CStructData, NicheData, PolyNicheData, core-data-layout, CoreConstructor, CoreDefinition, core-data-name, core-data-params, core-data-constructors, core-constructor-fields, core-method-total-function, core-definition-closed)
   import Cinch.Typing (task-source-forwarder, task-forwarder-type)
   import Cinch.Core (CoreTerm, CLocal, CUse, CApply, CApplyEff, CRequire, CDischarge, CorePattern, CPVar, CPWild, CoreClause)
   import Cinch.Guarded (check-guarded-binding)
@@ -1366,17 +1366,20 @@ module Cinch.Export where
                 (attach-optional-field "promoted_fns" pf-rows base-exports)))) in
     let contract-rows = module-contract-facts mod-name typed.temporal in
     let assertion-rows = module-assertion-rows mod-name values (elaboration-declarations typed) in
-    attach-optional-field "prim_proofs" pp-rows
-      (JObj "schema" (JNum (nat-to-int iface-schema-version)) (JObj "runtime_abi" (JNum runtime-abi-int)
-        (JObj "language" (JStr "draft-0.2+amendments") (JObj "compiler" (JStr "cinch-self-hosted")
-          (JObj "module" (field "module" context) (JObj "source_hash" (JStr source-hash)
-            (JObj "imports" dependencies (JObj "params" JArrEnd
-              (JObj "exports" full-exports
-                (JObj "abi" (JObj "convention" (JStr "uniform-word, curried apply stub")
-                  (JObj "symbols" (sorted-strings (symbols values)) (JObj "layouts" (layouts layout-index types) JObjEnd)))
-                  (JObj "assumptions" checked-assumptions (JObj "assertions" assertion-rows
-                    (JObj "contracts" contract-rows (JObj "must_use" JArrEnd (JObj "laws" laws
-                      (JObj "upgrades" JArrEnd (JObj "units" JArrEnd JObjEnd)))))))))))))))))
+    let upgrade-rows = module-upgrade-rows mod-name (elaboration-declarations typed) (elaboration-data typed) in
+    let hotpatch-rows = module-hotpatch-rows mod-name (elaboration-declarations typed) in
+    attach-optional-field "hotpatch" hotpatch-rows
+      (attach-optional-field "prim_proofs" pp-rows
+        (JObj "schema" (JNum (nat-to-int iface-schema-version)) (JObj "runtime_abi" (JNum runtime-abi-int)
+          (JObj "language" (JStr "draft-0.2+amendments") (JObj "compiler" (JStr "cinch-self-hosted")
+            (JObj "module" (field "module" context) (JObj "source_hash" (JStr source-hash)
+              (JObj "imports" dependencies (JObj "params" JArrEnd
+                (JObj "exports" full-exports
+                  (JObj "abi" (JObj "convention" (JStr "uniform-word, curried apply stub")
+                    (JObj "symbols" (sorted-strings (symbols values)) (JObj "layouts" (layouts layout-index types) JObjEnd)))
+                    (JObj "assumptions" checked-assumptions (JObj "assertions" assertion-rows
+                      (JObj "contracts" contract-rows (JObj "must_use" JArrEnd (JObj "laws" laws
+                        (JObj "upgrades" upgrade-rows (JObj "units" JArrEnd JObjEnd))))))))))))))))))
   is-safety-fact-hint :: String -> Bool
   is-safety-fact-hint hint =
     hint == "no-alloc" || hint == "alloc=in-place" || hint == "alloc=once" || hint == "no-raw-ptr"
@@ -1735,3 +1738,149 @@ module Cinch.Export where
       -- A private effect grants no public type/operation names. If a public
       -- scheme mentions it, nominal export still refuses the absent contract.
       other -> unsupported-declarations rest contexts bindings
+
+  upgrade-type-text :: UType -> String
+  upgrade-type-text ty = case ty of
+    UCon name _ -> diagnostic-member-name name
+    UApp f x -> string-concat-all [upgrade-type-text f, " ", upgrade-type-atom x]
+    other -> type-text ty
+
+  upgrade-type-atom :: UType -> String
+  upgrade-type-atom ty = case ty of
+    UCon name _ -> diagnostic-member-name name
+    UApp f x -> string-concat-all ["(", upgrade-type-text ty, ")"]
+    other -> type-text ty
+
+  export-record-labels :: String -> List Decl -> Option (List String)
+  export-record-labels wanted decls = case decls of
+    [] -> None
+    (DRecord _ name _ fields) : rest ->
+      if name == wanted then Some (export-field-names fields)
+      else export-record-labels wanted rest
+    other : rest -> export-record-labels wanted rest
+
+  export-field-names :: List (String, TypeExpr) -> List String
+  export-field-names fields = case fields of
+    [] -> []
+    (n, _) : rest -> n : (export-field-names rest)
+
+  export-data-fields :: String -> List CoreData -> Option (List UType)
+  export-data-fields wanted datas = case datas of
+    [] -> None
+    d : rest ->
+      if core-data-name d == wanted then
+        (case core-data-constructors d of
+          c : _ -> Some (core-constructor-fields c)
+          [] -> None)
+      else export-data-fields wanted rest
+
+  zip-upgrade-fields :: List String -> List UType -> List (String, UType)
+  zip-upgrade-fields labels tys = case (labels, tys) of
+    (l : ls, t : ts) -> (l, t) : (zip-upgrade-fields ls ts)
+    other -> []
+
+  export-record-fields :: String -> List Decl -> List CoreData -> List (String, UType)
+  export-record-fields wanted decls datas = case (export-record-labels wanted decls, export-data-fields wanted datas) of
+    (Some ls, Some ts) -> zip-upgrade-fields ls ts
+    other -> []
+
+  find-upgrade-field :: String -> List (String, UType) -> Option UType
+  find-upgrade-field wanted fields = case fields of
+    [] -> None
+    (n, t) : rest -> if n == wanted then Some t else find-upgrade-field wanted rest
+
+  export-added-fields :: List (String, UType) -> List (String, UType) -> Json
+  export-added-fields old-fs new-fs = case new-fs of
+    [] -> JArrEnd
+    (n, t) : rest ->
+      let more = export-added-fields old-fs rest in
+      case find-upgrade-field n old-fs of
+        Some _ -> more
+        None -> insert-row "name" (JObj "name" (JStr n) (JObj "type" (JStr (upgrade-type-text t)) JObjEnd)) more
+
+  export-retyped-fields :: List (String, UType) -> List (String, UType) -> List String
+  export-retyped-fields old-fs new-fs = case new-fs of
+    [] -> []
+    (n, nt) : rest ->
+      let more = export-retyped-fields old-fs rest in
+      case find-upgrade-field n old-fs of
+        Some ot -> if same-shape ot nt then more else n : more
+        None -> more
+
+  export-removed-fields :: List (String, UType) -> List (String, UType) -> List String
+  export-removed-fields old-fs new-fs = case old-fs of
+    [] -> []
+    (n, _) : rest ->
+      let more = export-removed-fields rest new-fs in
+      case find-upgrade-field n new-fs of
+        Some _ -> more
+        None -> n : more
+
+  upgrade-expr-sym :: Option Expr -> Option String
+  upgrade-expr-sym opt = case opt of
+    Some (EVar _ sym) -> Some (diagnostic-member-name sym)
+    other -> None
+
+  attach-opt-str :: String -> Option String -> Json -> Json
+  attach-opt-str key opt obj = case opt of
+    Some s -> JObj key (JStr s) obj
+    None -> obj
+
+  attach-opt-nat :: String -> Option Nat -> Json -> Json
+  attach-opt-nat key opt obj = case opt of
+    Some n -> JObj key (JNum (nat-to-int n)) obj
+    None -> obj
+
+  attach-opt-bool :: String -> Bool -> Json -> Json
+  attach-opt-bool key flag obj = if flag then JObj key (JBool True) obj else obj
+
+  module-upgrade-rows :: String -> List Decl -> List CoreData -> Json
+  module-upgrade-rows mod-name decls datas = upgrade-rows-loop mod-name decls decls datas
+
+  upgrade-rows-loop :: String -> List Decl -> List Decl -> List CoreData -> Json
+  upgrade-rows-loop mod-name all-decls remaining datas = case remaining of
+    [] -> JArrEnd
+    (DUpgrade _ (MkUpgradeSyntax old-sym new-sym mig-opt rb-opt rel-opt strat-opt)) : rest ->
+      let more = upgrade-rows-loop mod-name all-decls rest datas in
+      if nominal-owner old-sym == mod-name || nominal-owner new-sym == mod-name then
+        let old-fs = export-record-fields old-sym all-decls datas in
+        let new-fs = export-record-fields new-sym all-decls datas in
+        let migrated = (case mig-opt of Some _ -> True; None -> False) in
+        let has-rb = (case rb-opt of Some _ -> True; None -> False) in
+        let added = export-added-fields old-fs new-fs in
+        let retyped = sorted-strings (strings (export-retyped-fields old-fs new-fs)) in
+        let removed = sorted-strings (strings (export-removed-fields old-fs new-fs)) in
+        let tail0 = attach-opt-str "rollback_symbol" (upgrade-expr-sym rb-opt) JObjEnd in
+        let tail1 = attach-opt-str "migrate_symbol" (upgrade-expr-sym mig-opt) tail0 in
+        let tail2 = attach-opt-str "strategy" strat-opt tail1 in
+        let tail3 = attach-opt-bool "rollback" has-rb tail2 in
+        let tail4 = attach-optional-field "removed" removed tail3 in
+        let row =
+              JObj "old" (JStr (diagnostic-member-name old-sym))
+                (JObj "new" (JStr (diagnostic-member-name new-sym))
+                  (JObj "migrated" (JBool migrated)
+                    (JObj "added" added
+                      (JObj "retyped" retyped tail4)))) in
+        JArr row more
+      else more
+    other : rest -> upgrade-rows-loop mod-name all-decls rest datas
+
+  module-hotpatch-rows :: String -> List Decl -> Json
+  module-hotpatch-rows mod-name decls = case decls of
+    [] -> JArrEnd
+    (DHotpatch _ (Ok (MkHotpatchSpec kind name slot strat st-repr ver))) : rest ->
+      let more = module-hotpatch-rows mod-name rest in
+      let belongs = if kind == "module" then name == mod-name else nominal-owner name == mod-name in
+      if belongs then
+        let display-name = if kind == "module" then name else diagnostic-member-name name in
+        let tail0 = attach-opt-nat "version" ver JObjEnd in
+        let tail1 = attach-opt-nat "state_repr" st-repr tail0 in
+        let tail2 = attach-opt-str "strategy" strat tail1 in
+        let row =
+              JObj "kind" (JStr kind)
+                (JObj "name" (JStr display-name)
+                  (JObj "slot" (JStr slot) tail2)) in
+        JArr row more
+      else more
+    other : rest -> module-hotpatch-rows mod-name rest
+

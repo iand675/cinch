@@ -198,8 +198,16 @@ pub(super) fn dlopen(_path_nul: &[u8]) -> *mut c_void {
     std::ptr::null_mut()
 }
 
+pub(super) fn dlopen_local(_path_nul: &[u8]) -> *mut c_void {
+    std::ptr::null_mut()
+}
+
 pub(super) fn dlsym(_handle: *mut c_void, _sym_nul: &[u8]) -> *mut c_void {
     std::ptr::null_mut()
+}
+
+pub(super) fn dlclose(_handle: *mut c_void) -> i32 {
+    0
 }
 
 /// WebAssembly host imports for the `cinch_webgpu` WebGPU bridge

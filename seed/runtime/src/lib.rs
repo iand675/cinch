@@ -631,6 +631,8 @@ pub mod sys;
 pub mod task;
 pub mod text;
 pub mod trace;
+pub mod watch;
+pub mod watch_core;
 
 pub use error::{Error, Result};
 pub use int::Int;

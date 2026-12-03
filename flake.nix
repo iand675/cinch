@@ -14,16 +14,99 @@
     let
       systems = [ "x86_64-linux" "aarch64-linux" "aarch64-darwin" ];
       each = f: nixpkgs.lib.genAttrs systems (system: f nixpkgs.legacyPackages.${system});
+      mkGfxGen = pkgs:
+        pkgs.rustPlatform.buildRustPackage {
+          pname = "cinch-gfx-gen";
+          version = "0.1.0";
+          src = ./tools/gfx-gen;
+          cargoLock.lockFile = ./tools/gfx-gen/Cargo.lock;
+        };
+      mkGfxTools = pkgs:
+        let
+          gfxGen = mkGfxGen pkgs;
+          vkXml = "${pkgs.vulkan-headers}/share/vulkan/registry/vk.xml";
+          glHeader =
+            if pkgs.stdenv.isLinux
+            then "${pkgs.libGL.dev}/include/GL/glcorearb.h"
+            else "/usr/include/GL/glcorearb.h";
+          genVulkan = pkgs.writeShellScriptBin "cinch-gen-vulkan" ''
+            exec ${gfxGen}/bin/cinch-gfx-gen vulkan --vk-xml "''${CINCH_VK_XML:-${vkXml}}" --out "''${1:-packages/vulkan}" "''${@:2}"
+          '';
+          genOpengl = pkgs.writeShellScriptBin "cinch-gen-opengl" ''
+            exec ${gfxGen}/bin/cinch-gfx-gen opengl --gl-header "''${CINCH_GL_HEADER:-${glHeader}}" --out "''${1:-packages/opengl}" "''${@:2}"
+          '';
+          genGfx = pkgs.writeShellScriptBin "cinch-gen-gfx" ''
+            exec ${gfxGen}/bin/cinch-gfx-gen all --vk-xml "''${CINCH_VK_XML:-${vkXml}}" --gl-header "''${CINCH_GL_HEADER:-${glHeader}}" --out-root "''${1:-packages}" "''${@:2}"
+          '';
+        in
+        {
+          inherit gfxGen vkXml glHeader genVulkan genOpengl genGfx;
+        };
     in
     {
       packages = each (pkgs:
-        let ladder = import ./tooling/nix { inherit pkgs; src = ./.; }; in
+        let
+          ladder = import ./tooling/nix { inherit pkgs; src = ./.; };
+          gfx = mkGfxTools pkgs;
+        in
         {
           cinch-seed = ladder.seed-compiler;
           cinch-provider = ladder.provider-compiler;
           cinch-pins = ladder.pins;
           cinch-ladder = ladder.ladder;
+          cinch-gfx-gen = gfx.gfxGen;
           default = ladder.ladder;
+        });
+
+      apps = each (pkgs:
+        let gfx = mkGfxTools pkgs; in
+        {
+          cinch-gfx-gen = {
+            type = "app";
+            program = "${gfx.gfxGen}/bin/cinch-gfx-gen";
+          };
+          cinch-gen-vulkan = {
+            type = "app";
+            program = "${gfx.genVulkan}/bin/cinch-gen-vulkan";
+          };
+          cinch-gen-opengl = {
+            type = "app";
+            program = "${gfx.genOpengl}/bin/cinch-gen-opengl";
+          };
+          cinch-gen-gfx = {
+            type = "app";
+            program = "${gfx.genGfx}/bin/cinch-gen-gfx";
+          };
+        });
+
+      devShells = each (pkgs:
+        let gfx = mkGfxTools pkgs; in
+        {
+          default = pkgs.mkShell {
+            packages = [
+              pkgs.rustc
+              pkgs.cargo
+              pkgs.clang
+              pkgs.llvm
+              pkgs.llvmPackages.bintools
+              pkgs.vulkan-headers
+              pkgs.vulkan-loader
+              gfx.gfxGen
+              gfx.genVulkan
+              gfx.genOpengl
+              gfx.genGfx
+            ] ++ pkgs.lib.optionals pkgs.stdenv.isLinux [
+              pkgs.libGL
+              pkgs.libGL.dev
+              pkgs.SDL2
+            ];
+            CINCH_VK_XML = gfx.vkXml;
+            CINCH_GL_HEADER = gfx.glHeader;
+            CINCH_CLANG = "${pkgs.clang}/bin/clang";
+            shellHook = ''
+              echo "cinch devShell: cinch-gfx-gen, cinch-gen-vulkan, cinch-gen-opengl, cinch-gen-gfx ready"
+            '';
+          };
         });
     };
 }

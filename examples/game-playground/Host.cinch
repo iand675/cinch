@@ -1,0 +1,213 @@
+-- Cinch Hotswapping Video Game Playground — Live OpenGL Host.
+--
+-- Powered by:
+--   * `cinch/opengl` (`OpenGL` generated from Khronos `glcorearb.h`)
+--   * `Effect.Evolution` (`dlopen`/`dlsym`, frame-guarded dispatch, linear state migration, rollback)
+--   * `cinch hotpatch` (`inspect`, `verify`, `bundle`, `watch`, `rollback`)
+--
+-- Modes:
+--   * Default (headless Mesa EGL): boots Rev 1 -> hot-swaps Rev 2 -> live-migrates
+--     schema GameStateV1 %1 -> GameStateV2 into Rev 3 -> live-rolls back to Rev 2,
+--     dumping 4 real OpenGL PPM screenshots under `frames/` and verifying distinct
+--     framebuffer hashes + exact state preservation.
+--   * Interactive (`CINCH_GAME_INTERACTIVE=1`): opens an 800x600 SDL2 + OpenGL window
+--     polling `build/live/Game.hotpatch.json` every frame while you play (WASD/Arrows,
+--     Space dash, R live rollback, Esc quit).
+module Main where
+  import Algebra.Semigroup
+  import Data.Bytes
+  import Data.Machine
+  import Data.Nat
+  import Effect.Evolution
+  import OpenGL
+  import Prim.Machine
+  import Text.Show
+
+  #[inline(never)]
+  hold-bytes :: forall a. Bytes -> a -> a
+  hold-bytes b x = case bytes-len b of
+    _ -> x
+
+  foreign import ccall "write" c-write :: I32 -> I64 -> I64 ->{IO} I64
+  foreign import ccall "game_gfx_is_interactive" gfx-is-interactive :: Unit ->{Foreign, IO} I64
+
+  foreign import ccall "game_gfx_init" gfx-init :: I32 -> I32 -> I32 ->{Foreign, IO} I64
+  foreign import ccall "game_gfx_poll_input" gfx-poll-input :: I64 ->{Foreign, IO} I64
+  foreign import ccall "game_gfx_draw_grid" gfx-draw-grid :: F32 -> F32 -> F32 -> F32 ->{Foreign, IO} Unit
+  foreign import ccall "game_gfx_draw_orb" gfx-draw-orb :: F32 -> F32 -> F32 -> F32 -> F32 -> F32 ->{Foreign, IO} Unit
+  foreign import ccall "game_gfx_draw_ship" gfx-draw-ship :: F32 -> F32 -> F32 -> F32 -> F32 -> F32 -> F32 -> F32 ->{Foreign, IO} Unit
+  foreign import ccall "game_gfx_draw_hud_bar" gfx-draw-hud-bar :: F32 -> F32 -> F32 -> F32 -> F32 ->{Foreign, IO} Unit
+  foreign import ccall "game_gfx_present" gfx-present :: Unit ->{Foreign, IO} Unit
+  foreign import ccall "game_gfx_framebuffer_hash" gfx-fb-hash :: Unit ->{Foreign, IO} I64
+  foreign import ccall "game_gfx_dump_ppm" gfx-dump-ppm :: I64 -> I64 ->{Foreign, IO} I64
+  foreign import ccall "game_gfx_shutdown" gfx-shutdown :: Unit ->{Foreign, IO} Unit
+
+  say :: String ->{IO} Unit
+  say s =
+    let bs = string-to-bytes (s <> "\n") in
+    let _ = hold-bytes bs (c-write 1 (bytes-data bs) (int-to-i64 (nat-to-int (bytes-len bs)))) in
+    ()
+
+  dump-frame :: String ->{Foreign, IO} I64
+  dump-frame path =
+    let bs = string-to-bytes path in
+    hold-bytes bs (gfx-dump-ppm (bytes-data bs) (int-to-i64 (nat-to-int (bytes-len bs))))
+
+  is-interactive :: Unit ->{Foreign, IO} Bool
+  is-interactive _ = ne-i64 (gfx-is-interactive ()) 0
+
+  -- Convert integer coordinate in [-500, 500] or RGB byte [0, 255] to F32.
+  i64-div-f32 :: I64 -> F32 -> F32
+  i64-div-f32 n denom = div-f32 (i64-to-f32 n) denom
+
+  chan-f32 :: I64 -> U32 -> F32
+  chan-f32 rgb shift =
+    i64-div-f32 (bit-and-i64 (wrapping-shr-i64 rgb shift) 255) 255.0
+
+  -- Seed initial GameStateV1 (x=0, y=0, heading=0, score=0).
+  initial-v1-state :: I64
+  initial-v1-state =
+    bit-or-i64 500 (wrapping-shl-i64 500 11)
+
+  -- Render one OpenGL frame from the active hotpatched module's state & theme.
+  render-frame :: EvoModule -> I64 ->{Global, Foreign, IO} Unit
+  render-frame m frame =
+    let state = evo-state-payload m in
+    let theme = evo-call1 m "game_render_theme" state in
+    let fx = evo-call1 m "game_visual_fx" state in
+    let hud = evo-call1 m "game_read_hud" state in
+    let bg-rgb = bit-and-i64 (wrapping-shr-i64 theme 24) 16777215 in
+    let ship-rgb = bit-and-i64 theme 16777215 in
+    let bg-r = chan-f32 bg-rgb 16 in
+    let bg-g = chan-f32 bg-rgb 8 in
+    let bg-b = chan-f32 bg-rgb 0 in
+    let sh-r = chan-f32 ship-rgb 16 in
+    let sh-g = chan-f32 ship-rgb 8 in
+    let sh-b = chan-f32 ship-rgb 0 in
+    -- Clear via `cinch/opengl`'s Haskell-style `StateVar` + `OpenGL.Draw`!
+    let _ = gl-clear-color-frame (color4 bg-r bg-g bg-b 1.0) in
+    let _ = gfx-draw-grid sh-r sh-g sh-b 0.18 in
+    -- Orbiting neon collectible orb
+    let ox = i64-div-f32 (wrapping-sub-i64 (raw-srem-i64 (wrapping-mul-i64 frame 37) 700) 350) 500.0 in
+    let oy = i64-div-f32 (wrapping-sub-i64 (raw-srem-i64 (wrapping-mul-i64 frame 53) 700) 350) 500.0 in
+    let _ = gfx-draw-orb ox oy 0.055 1.0 0.85 0.25 in
+    -- Ship position, heading, thruster trail, and optional V3 hexagonal shield
+    let x = i64-div-f32 (wrapping-sub-i64 (bit-and-i64 state 2047) 500) 500.0 in
+    let y = i64-div-f32 (wrapping-sub-i64 (bit-and-i64 (wrapping-shr-i64 state 11) 2047) 500) 500.0 in
+    let h-deg = bit-and-i64 (wrapping-shr-i64 state 22) 511 in
+    let h-rad = i64-div-f32 h-deg 57.2957795 in
+    let shield-lvl = raw-sdiv-i64 fx 1000 in
+    let trail-pct = raw-srem-i64 fx 1000 in
+    let shield-rad = if gt-i64 shield-lvl 0 then 0.17 else 0.0 in
+    let trail-len = i64-div-f32 trail-pct 320.0 in
+    let _ = gfx-draw-ship x y h-rad sh-r sh-g sh-b shield-rad trail-len in
+    -- HUD score & shield bars
+    let score = bit-and-i64 (wrapping-shr-i64 hud 16) 65535 in
+    let score-frac = i64-div-f32 score 1200.0 in
+    let _ = gfx-draw-hud-bar score-frac sh-r sh-g sh-b 0.93 in
+    let _ = if gt-i64 shield-lvl 0 then
+              gfx-draw-hud-bar (i64-div-f32 shield-lvl 10.0) 1.0 0.85 0.2 0.85
+            else () in
+    gfx-present ()
+
+  step-frames :: EvoModule -> I64 -> I64 ->{Global, Foreign, IO} Unit
+  step-frames m start-frame remaining =
+    if le-i64 remaining 0 then ()
+    else
+      let input = gfx-poll-input start-frame in
+      let _ = evo-call-state m "game_tick" input in
+      let _ = render-frame m start-frame in
+      step-frames m (wrapping-add-i64 start-frame 1) (wrapping-sub-i64 remaining 1)
+
+  interactive-loop :: EvoModule -> String -> I64 ->{Global, Foreign, IO} Int
+  interactive-loop m manifest frame =
+    let _ = case evo-watch-poll m manifest of
+          Ok (Some ep) -> say ("[HOTPATCH] activated live epoch " <> int-to-string (int-from-i64 ep) <> " (state_repr=" <> int-to-string (int-from-i64 (evo-state-repr m)) <> ")")
+          Ok None -> ()
+          Err e -> say ("[HOTPATCH] rejected (previous revision active): " <> evo-error-message e) in
+    let input = gfx-poll-input frame in
+    if ne-i64 (bit-and-i64 input 64) 0 then 0
+    else
+      let _ = if ne-i64 (bit-and-i64 input 32) 0 then
+                case evo-rollback m of
+                  Ok ep -> say ("[ROLLBACK] restored prior revision at epoch " <> int-to-string (int-from-i64 ep))
+                  Err e -> say ("[ROLLBACK] refused: " <> evo-error-message e)
+              else () in
+      let _ = evo-call-state m "game_tick" input in
+      let _ = render-frame m frame in
+      interactive-loop m manifest (wrapping-add-i64 frame 1)
+
+  run-headless-showcase :: Unit ->{Global, Foreign, IO} Int
+  run-headless-showcase _ =
+    let rc = gfx-init 320 240 1 in
+    if lt-i64 rc 0 then
+      let _ = say ("Headless EGL init failed: " <> int-to-string (int-from-i64 rc)) in
+      1
+    else
+      let _ = set-var viewport-var (mk-viewport 0 0 320 240) in
+      let m = evo-module-new "neon-arena" in
+      let _ = ignore (evo-state-seed m 1 initial-v1-state) in
+
+      -- Stage 1: Revision 1 (Neon Emerald Arena, state_repr = 1)
+      let p1 = evo-watch-poll m "build/v1/Game.hotpatch.json" in
+      let _ = ignore p1 in
+      let _ = step-frames m 1 12 in
+      let hud1 = evo-call1 m "game_read_hud" (evo-state-payload m) in
+      let score1 = bit-and-i64 (wrapping-shr-i64 hud1 16) 65535 in
+      let hash1 = gfx-fb-hash () in
+      let _ = dump-frame "frames/01_v1_neon_emerald.ppm" in
+      let _ = say ("[Stage 1: V1 Neon Emerald] repr=" <> int-to-string (int-from-i64 (evo-state-repr m)) <> " score=" <> int-to-string (int-from-i64 score1) <> " fb_hash=" <> int-to-string (int-from-i64 hash1)) in
+
+      -- Stage 2: Live Same-Schema Hot-Swap -> Revision 2 (Cyberpunk Hyperdrive, state_repr = 1)
+      let p2 = evo-watch-poll m "build/v2/Game.hotpatch.json" in
+      let _ = ignore p2 in
+      let _ = step-frames m 13 12 in
+      let hud2 = evo-call1 m "game_read_hud" (evo-state-payload m) in
+      let score2 = bit-and-i64 (wrapping-shr-i64 hud2 16) 65535 in
+      let hash2 = gfx-fb-hash () in
+      let _ = dump-frame "frames/02_v2_cyberpunk_hyperdrive.ppm" in
+      let _ = say ("[Stage 2: V2 Cyberpunk Swap] repr=" <> int-to-string (int-from-i64 (evo-state-repr m)) <> " score=" <> int-to-string (int-from-i64 score2) <> " fb_hash=" <> int-to-string (int-from-i64 hash2)) in
+
+      -- Stage 3: Live Checked Schema Migration -> Revision 3 (Solar Overdrive, state_repr 1 -> 2)
+      let p3 = evo-watch-poll m "build/v3/Game.hotpatch.json" in
+      let _ = ignore p3 in
+      let _ = step-frames m 25 12 in
+      let hud3 = evo-call1 m "game_read_hud" (evo-state-payload m) in
+      let score3 = bit-and-i64 (wrapping-shr-i64 hud3 16) 65535 in
+      let shield3 = bit-and-i64 (wrapping-shr-i64 hud3 8) 255 in
+      let combo3 = bit-and-i64 hud3 255 in
+      let hash3 = gfx-fb-hash () in
+      let _ = dump-frame "frames/03_v3_solar_overdrive_migrated.ppm" in
+      let _ = say ("[Stage 3: V3 Schema Migration 1->2] repr=" <> int-to-string (int-from-i64 (evo-state-repr m)) <> " score=" <> int-to-string (int-from-i64 score3) <> " shield=" <> int-to-string (int-from-i64 shield3) <> " combo=" <> int-to-string (int-from-i64 combo3) <> " fb_hash=" <> int-to-string (int-from-i64 hash3)) in
+
+      -- Stage 4: Live Authorized Rollback (GameStateV2 %1 -> GameStateV1, repr 2 -> 1)
+      let rb = evo-rollback m in
+      let _ = step-frames m 37 4 in
+      let hud4 = evo-call1 m "game_read_hud" (evo-state-payload m) in
+      let score4 = bit-and-i64 (wrapping-shr-i64 hud4 16) 65535 in
+      let hash4 = gfx-fb-hash () in
+      let _ = dump-frame "frames/04_rollback_v2_restored.ppm" in
+      let err = gl-poll-error () in
+      let _ = say ("[Stage 4: Live Rollback 2->1] repr=" <> int-to-string (int-from-i64 (evo-state-repr m)) <> " score=" <> int-to-string (int-from-i64 score4) <> " fb_hash=" <> int-to-string (int-from-i64 hash4) <> " gl=" <> gl-error-name err) in
+      let _ = gfx-shutdown () in
+
+      let distinct = ne-i64 hash1 hash2 && ne-i64 hash2 hash3 && ne-i64 hash3 hash4 in
+      let scores-ok = eq-i64 score1 120 && eq-i64 score2 420 && eq-i64 shield3 10 && gt-i64 score4 score3 in
+      case rb of
+        Ok _ -> if distinct && scores-ok && gl-is-ok err then 0 else 2
+        Err _ -> 3
+
+  main :: Unit ->{Global, Foreign, IO} Int
+  main _ =
+    if is-interactive () then
+      let rc = gfx-init 800 600 0 in
+      if lt-i64 rc 0 then 1
+      else
+        let m = evo-module-new "neon-arena" in
+        let _ = ignore (evo-state-seed m 1 initial-v1-state) in
+        let _ = say "Interactive Cinch Live-Hotpatch Arena started! Polling build/live/Game.hotpatch.json..." in
+        let code = interactive-loop m "build/live/Game.hotpatch.json" 1 in
+        let _ = gfx-shutdown () in
+        code
+    else
+      run-headless-showcase ()

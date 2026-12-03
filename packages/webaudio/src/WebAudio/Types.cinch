@@ -1,0 +1,42 @@
+-- Core audio types and enumerants for `cinch/webaudio`.
+module WebAudio.Types where
+
+  export Waveform, WaveSine, WaveTriangle, WaveSawtooth, WaveSquare, waveform-code
+  export FilterKind, FilterLowpass, FilterHighpass, FilterBandpass, FilterNotch, filter-kind-code
+  export AudioNodeId, mk-audio-node, audio-node-raw
+
+  data Waveform where
+    WaveSine :: Waveform
+    WaveTriangle :: Waveform
+    WaveSawtooth :: Waveform
+    WaveSquare :: Waveform
+
+  waveform-code :: Waveform -> U32
+  waveform-code w = case w of
+    WaveSine -> 0
+    WaveTriangle -> 1
+    WaveSawtooth -> 2
+    WaveSquare -> 3
+
+  data FilterKind where
+    FilterLowpass :: FilterKind
+    FilterHighpass :: FilterKind
+    FilterBandpass :: FilterKind
+    FilterNotch :: FilterKind
+
+  filter-kind-code :: FilterKind -> U32
+  filter-kind-code k = case k of
+    FilterLowpass -> 0
+    FilterHighpass -> 1
+    FilterBandpass -> 2
+    FilterNotch -> 3
+
+  #[repr(transparent)]
+  record AudioNodeId where
+    id :: U32
+
+  mk-audio-node :: U32 -> AudioNodeId
+  mk-audio-node h = AudioNodeId { id = h }
+
+  audio-node-raw :: AudioNodeId -> U32
+  audio-node-raw n = n.id

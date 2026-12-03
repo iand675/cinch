@@ -1,0 +1,417 @@
+-- SUBTRACTIVE SYNTHESIZER — 4-Voice PolyBLEP + 4-Pole Ladder Filter in Cinch Wasm
+-- Every sample is synthesized in compiled Cinch wasm32-unknown-unknown:
+-- dual detuned PolyBLEP oscillators + sub oscillator -> soft-clip drive ->
+-- 4-pole resonant lowpass ladder filter -> per-voice ADSR + filter LFO,
+-- paired with a live WebGL2 filter frequency-response & waveform analyzer.
+module SubtractiveSynth where
+
+  import Prim.Machine
+  import Data.Machine
+  import Data.Float
+  import Data.Bytes
+  import WebGL
+  import WebAudio
+
+  foreign import ccall "cinch_slot_get" slot-get :: U32 ->{Foreign, IO} F32
+  foreign import ccall "cinch_slot_set" slot-set :: U32 -> F32 ->{Foreign, IO} Unit
+
+  quad-vert :: String
+  quad-vert =
+    "attribute vec2 a_pos; varying vec2 v_uv; void main() { v_uv = a_pos * 0.5 + 0.5; gl_Position = vec4(a_pos, 0.0, 1.0); }"
+
+  -- Draws the real 4-pole resonant lowpass transfer curve (log Hz) + live audio scope.
+  analyzer-frag :: String
+  analyzer-frag =
+    "precision highp float; varying vec2 v_uv; uniform vec2 u_res; uniform float u_time; uniform float u_cutoff; uniform float u_res_q; uniform float u_energy; uniform float u_voices; uniform float u_scope[64]; float filterMag(float x, float fc, float k) { float f = pow(2.0, (x - fc) * 6.5); float f2 = f * f; float denom = pow(1.0 + f2, 2.0); float peak = 1.0 + k * 0.88 * exp(-pow((x - fc) * 11.5, 2.0)); return clamp((peak / max(denom, 0.08)) * 0.72, 0.0, 1.05); } void main() { vec2 uv = v_uv; vec3 bg = mix(vec3(0.082, 0.106, 0.078), vec3(0.118, 0.152, 0.108), exp(-length(uv - vec2(0.5, 0.45)) * 1.4)); vec2 g = abs(fract(uv * vec2(8.0, 4.0)) - 0.5); float grid = 1.0 - smoothstep(0.0, 0.032, min(g.x, g.y)); float zeroLine = exp(-abs(uv.y - 0.5) * 90.0); vec3 olive = vec3(0.56, 0.63, 0.42); vec3 col = bg + olive * (grid * 0.09 + zeroLine * 0.14); float fc = clamp(u_cutoff, 0.04, 0.96); float resp = filterMag(uv.x, fc, u_res_q); float curveY = 0.14 + resp * 0.72; float underFill = smoothstep(curveY + 0.015, curveY - 0.015, uv.y) * smoothstep(0.08, 0.65, uv.y); col += vec3(0.32, 0.42, 0.25) * underFill * 0.42; float curveDist = abs(uv.y - curveY); float curveGlow = exp(-curveDist * 55.0); float curveCore = exp(-curveDist * 180.0); vec3 orange = vec3(1.0, 0.54, 0.27); vec3 ivory = vec3(0.95, 0.91, 0.82); col += mix(orange, ivory, 0.35) * curveGlow * 0.55 + ivory * curveCore * 0.75; float cutLine = exp(-abs(uv.x - fc) * 140.0); col += orange * cutLine * (0.28 + 0.35 * clamp(u_res_q / 3.5, 0.0, 1.0)); int idx = int(clamp(uv.x * 63.0, 0.0, 63.0)); float sample = 0.0; for (int i = 0; i < 64; i++) { if (i == idx) sample = u_scope[i]; } float waveY = 0.5 + sample * 0.42; float waveLine = exp(-abs(uv.y - waveY) * 85.0); float waveGlow = exp(-abs(uv.y - waveY) * 24.0); col += orange * waveGlow * (0.25 + u_energy * 0.6) + ivory * waveLine * 0.92; col *= 1.0 - 0.22 * dot(uv - 0.5, uv - 0.5); gl_FragColor = vec4(col, 1.0); }"
+
+  -- Slot access helpers.
+  get-slot :: U32 ->{Foreign, IO} F64
+  get-slot s = f32-to-f64 (slot-get s)
+
+  set-slot :: U32 -> F64 ->{Foreign, IO} Unit
+  set-slot s v = slot-set s (f64-to-f32 v)
+
+  param-get :: U32 ->{Foreign, IO} F64
+  param-get idx = get-slot (wrapping-add-u32 64 idx)
+
+  voice-base :: Nat -> U32
+  voice-base v = wrapping-i64-to-u32 (nat-to-i64 (v * 12))
+
+  -- PolyBLEP residual for bandlimited sawtooth and pulse oscillators.
+  poly-blep :: F64 -> F64 -> F64
+  poly-blep t dt =
+    if flt-f64 t dt then
+      let x = div-f64 t dt in
+      sub-f64 (sub-f64 (add-f64 x x) (mul-f64 x x)) 1.0
+    else if fgt-f64 t (sub-f64 1.0 dt) then
+      let x = div-f64 (sub-f64 t 1.0) dt in
+      add-f64 (add-f64 (mul-f64 x x) (add-f64 x x)) 1.0
+    else 0.0
+
+  blep-saw :: F64 -> F64 -> F64
+  blep-saw phase dt =
+    sub-f64 (sub-f64 (mul-f64 2.0 phase) 1.0) (poly-blep phase dt)
+
+  blep-pulse :: F64 -> F64 -> F64 -> F64
+  blep-pulse phase dt pw =
+    let raw = if flt-f64 phase pw then 1.0 else sub-f64 0.0 1.0 in
+    let p2 = sub-f64 phase pw in
+    let p2w = if flt-f64 p2 0.0 then add-f64 p2 1.0 else p2 in
+    sub-f64 (add-f64 raw (poly-blep phase dt)) (poly-blep p2w dt)
+
+  osc-sample :: F64 -> F64 -> F64 -> F64
+  osc-sample wave-sel phase dt =
+    if flt-f64 wave-sel 0.5 then blep-saw phase dt
+    else if flt-f64 wave-sel 1.5 then blep-pulse phase dt 0.44
+    else mul-f64 0.55 (add-f64 (blep-saw phase dt) (blep-pulse phase dt 0.35))
+
+  wrap-phase :: F64 -> F64
+  wrap-phase p = if fgt-f64 p 1.0 then sub-f64 p (floor-f64 p) else p
+
+  -- Map normalized [0, 1] cutoff to musical log frequency [75 Hz .. 11500 Hz].
+  cutoff-hz :: F64 -> F64
+  cutoff-hz norm =
+    let c = clamp-f64 0.0 1.0 norm in
+    mul-f64 75.0 (exp-f64 (mul-f64 c 5.032))
+
+  -- Advance per-voice ADSR envelope by one sample.
+  step-adsr-env :: F64 -> F64 -> F64 -> F64 -> F64 -> F64 -> F64 -> F64
+  step-adsr-env env-st env atk-inc dec-inc sus rel-inc dt =
+    if flt-f64 env-st 0.5 then 0.0
+    else if flt-f64 env-st 1.5 then clamp-f64 0.0 1.0 (add-f64 env (mul-f64 atk-inc dt))
+    else if flt-f64 env-st 2.5 then
+      let next = sub-f64 env (mul-f64 dec-inc dt) in
+      if flt-f64 next sus then sus else next
+    else if flt-f64 env-st 3.5 then sus
+    else
+      let next = sub-f64 env (mul-f64 rel-inc dt) in
+      if flt-f64 next 0.0002 then 0.0 else next
+
+  step-adsr-env-st :: F64 -> F64 -> F64 -> F64
+  step-adsr-env-st env-st next-env sus =
+    if flt-f64 env-st 0.5 then 0.0
+    else if flt-f64 env-st 1.5 then (if fgt-f64 next-env 0.999 then 2.0 else 1.0)
+    else if flt-f64 env-st 2.5 then (if flt-f64 next-env (add-f64 sus 0.001) then 3.0 else 2.0)
+    else if flt-f64 env-st 3.5 then 3.0
+    else (if flt-f64 next-env 0.0003 then 0.0 else 4.0)
+
+  record SynthParams where
+    sr :: F64
+    dt :: F64
+    wave :: F64
+    det-ratio :: F64
+    sub-mix :: F64
+    cut-start :: F64
+    cut-step :: F64
+    res-start :: F64
+    res-step :: F64
+    env-amt :: F64
+    atk-inc :: F64
+    dec-inc :: F64
+    sus :: F64
+    rel-inc :: F64
+    drive-start :: F64
+    drive-step :: F64
+
+  -- Fast cubic mapping of normalized [0, 1] cutoff across ~75 Hz .. 11.5 kHz (zero exp-f64 per sample).
+  fast-filter-g :: F64 -> F64 -> F64
+  fast-filter-g norm sr =
+    let c = clamp-f64 0.02 0.98 norm in
+    let c2 = mul-f64 c c in
+    let fc = add-f64 75.0 (mul-f64 11400.0 (mul-f64 c2 c)) in
+    let w = mul-f64 tau fc in
+    clamp-f64 0.008 0.78 (div-f64 w (add-f64 sr w))
+
+  -- Register-resident sample loop with per-sample parameter smoothing: zero Wasm<->JS crossings and zero block-edge steps.
+  run-voice-block :: Bytes -> Nat -> Nat -> U32 -> SynthParams -> F64 -> F64 -> F64 -> F64 -> F64 -> F64 -> F64 -> F64 -> F64 -> F64 -> F64 -> F64 -> F64 -> F64 -> F64 -> F64 ->{Foreign, IO, Diverge} Unit
+  run-voice-block buf i frames b sp dp1 dp2 dp-sub vel cur-cut cur-res cur-drive env-st env p1 p2 ps s1 s2 s3 s4 =
+    if i < frames then
+      let next-env = step-adsr-env env-st env sp.atk-inc sp.dec-inc sp.sus sp.rel-inc sp.dt in
+      let next-st = step-adsr-env-st env-st next-env sp.sus in
+      let np1 = wrap-phase (add-f64 p1 dp1) in
+      let np2 = wrap-phase (add-f64 p2 dp2) in
+      let nps = wrap-phase (add-f64 ps dp-sub) in
+      let o1 = osc-sample sp.wave np1 dp1 in
+      let o2 = osc-sample sp.wave np2 dp2 in
+      let osub = blep-pulse nps dp-sub 0.5 in
+      let raw = add-f64 (mul-f64 0.52 (add-f64 o1 o2)) (mul-f64 (mul-f64 0.55 sp.sub-mix) osub) in
+      let driven = soft-clip (mul-f64 raw (add-f64 1.0 (mul-f64 cur-drive 2.4))) in
+      let eff-norm = add-f64 cur-cut (mul-f64 (mul-f64 sp.env-amt 0.72) next-env) in
+      let g = fast-filter-g eff-norm sp.sr in
+      let fb = soft-clip (sub-f64 driven (mul-f64 cur-res s4)) in
+      let n1 = add-f64 s1 (mul-f64 g (sub-f64 fb s1)) in
+      let n2 = add-f64 s2 (mul-f64 g (sub-f64 n1 s2)) in
+      let n3 = add-f64 s3 (mul-f64 g (sub-f64 n2 s3)) in
+      let n4 = add-f64 s4 (mul-f64 g (sub-f64 n3 s4)) in
+      let sample = mul-f64 (mul-f64 n4 next-env) (mul-f64 vel 0.42) in
+      let prev = f32-to-f64 (audio-read-f32 buf i) in
+      let _ = audio-write-f32 buf i (f64-to-f32 (add-f64 prev sample)) in
+      run-voice-block buf (i + 1) frames b sp dp1 dp2 dp-sub vel (add-f64 cur-cut sp.cut-step) (add-f64 cur-res sp.res-step) (add-f64 cur-drive sp.drive-step) next-st next-env np1 np2 nps n1 n2 n3 n4
+    else
+      let _ = set-slot (wrapping-add-u32 b 2) env in
+      let _ = set-slot (wrapping-add-u32 b 3) env-st in
+      let _ = set-slot (wrapping-add-u32 b 4) p1 in
+      let _ = set-slot (wrapping-add-u32 b 5) p2 in
+      let _ = set-slot (wrapping-add-u32 b 6) ps in
+      let _ = set-slot (wrapping-add-u32 b 7) s1 in
+      let _ = set-slot (wrapping-add-u32 b 8) s2 in
+      let _ = set-slot (wrapping-add-u32 b 9) s3 in
+      set-slot (wrapping-add-u32 b 10) s4
+
+  render-voice-block :: Bytes -> Nat -> Nat -> SynthParams ->{Foreign, IO, Diverge} Unit
+  render-voice-block buf frames v sp =
+    let b = voice-base v in
+    let env-st = get-slot (wrapping-add-u32 b 3) in
+    if flt-f64 env-st 0.5 then ()
+    else
+      let midi = get-slot b in
+      let hz1 = midi-to-hz midi in
+      let dp1 = div-f64 hz1 sp.sr in
+      let dp2 = div-f64 (mul-f64 hz1 sp.det-ratio) sp.sr in
+      let dp-sub = div-f64 (mul-f64 hz1 0.5) sp.sr in
+      let env = get-slot (wrapping-add-u32 b 2) in
+      let p1 = get-slot (wrapping-add-u32 b 4) in
+      let p2 = get-slot (wrapping-add-u32 b 5) in
+      let ps = get-slot (wrapping-add-u32 b 6) in
+      let s1 = get-slot (wrapping-add-u32 b 7) in
+      let s2 = get-slot (wrapping-add-u32 b 8) in
+      let s3 = get-slot (wrapping-add-u32 b 9) in
+      let s4 = get-slot (wrapping-add-u32 b 10) in
+      let vel = get-slot (wrapping-add-u32 b 11) in
+      run-voice-block buf 0 frames b sp dp1 dp2 dp-sub vel sp.cut-start sp.res-start sp.drive-start env-st env p1 p2 ps s1 s2 s3 s4
+
+  render-all-voices :: Bytes -> Nat -> Nat -> SynthParams ->{Foreign, IO, Diverge} Unit
+  render-all-voices buf frames v sp =
+    if v < 4 then
+      let _ = render-voice-block buf frames v sp in
+      render-all-voices buf frames (v + 1) sp
+    else ()
+
+  soft-limit-block :: Bytes -> Nat -> Nat ->{Diverge} Unit
+  soft-limit-block buf i frames =
+    if i < frames then
+      let s = f32-to-f64 (audio-read-f32 buf i) in
+      let _ = audio-write-f32 buf i (f64-to-f32 (mul-f64 0.85 (soft-clip s))) in
+      soft-limit-block buf (i + 1) frames
+    else ()
+
+  -- Voice allocation: reuse same note, else free slot, else quietest voice.
+  find-voice-for-note :: Nat -> F64 -> Nat -> F64 ->{Foreign, IO, Diverge} Nat
+  find-voice-for-note v midi best-v best-score =
+    if v < 4 then
+      let b = voice-base v in
+      let v-midi = get-slot b in
+      let env-st = get-slot (wrapping-add-u32 b 3) in
+      let env = get-slot (wrapping-add-u32 b 2) in
+      if flt-f64 (abs-f64 (sub-f64 v-midi midi)) 0.25 then v
+      else if flt-f64 env-st 0.5 then v
+      else if flt-f64 env best-score then find-voice-for-note (v + 1) midi v env
+      else find-voice-for-note (v + 1) midi best-v best-score
+    else best-v
+
+  count-active-voices :: Nat -> F64 ->{Foreign, IO, Diverge} F64
+  count-active-voices v acc =
+    if v < 4 then
+      let env-st = get-slot (wrapping-add-u32 (voice-base v) 3) in
+      let next = if fgt-f64 env-st 0.5 then add-f64 acc 1.0 else acc in
+      count-active-voices (v + 1) next
+    else acc
+
+  max-voice-env :: Nat -> F64 ->{Foreign, IO, Diverge} F64
+  max-voice-env v best =
+    if v < 4 then
+      let env = get-slot (wrapping-add-u32 (voice-base v) 2) in
+      let next = if fgt-f64 env best then env else best in
+      max-voice-env (v + 1) next
+    else best
+
+  clear-voice :: Nat ->{Foreign, IO} Unit
+  clear-voice v =
+    let b = voice-base v in
+    let _ = set-slot b (sub-f64 0.0 1.0) in
+    let _ = set-slot (wrapping-add-u32 b 1) 0.0 in
+    let _ = set-slot (wrapping-add-u32 b 2) 0.0 in
+    let _ = set-slot (wrapping-add-u32 b 3) 0.0 in
+    let _ = set-slot (wrapping-add-u32 b 4) 0.0 in
+    let _ = set-slot (wrapping-add-u32 b 5) 0.0 in
+    let _ = set-slot (wrapping-add-u32 b 6) 0.0 in
+    let _ = set-slot (wrapping-add-u32 b 7) 0.0 in
+    let _ = set-slot (wrapping-add-u32 b 8) 0.0 in
+    let _ = set-slot (wrapping-add-u32 b 9) 0.0 in
+    let _ = set-slot (wrapping-add-u32 b 10) 0.0 in
+    set-slot (wrapping-add-u32 b 11) 0.0
+
+  clear-all-voices :: Nat ->{Foreign, IO, Diverge} Unit
+  clear-all-voices v =
+    if v < 4 then
+      let _ = clear-voice v in
+      clear-all-voices (v + 1)
+    else ()
+
+  release-if-match :: U32 -> F64 -> F64 -> F64 ->{Foreign, IO} Unit
+  release-if-match b v-midi midi env-st =
+    if flt-f64 (abs-f64 (sub-f64 v-midi midi)) 0.25 then
+      if fgt-f64 env-st 0.5 then
+        let _ = set-slot (wrapping-add-u32 b 1) 0.0 in
+        set-slot (wrapping-add-u32 b 3) 4.0
+      else ()
+    else ()
+
+  release-matching-voices :: Nat -> F64 ->{Foreign, IO, Diverge} Unit
+  release-matching-voices v midi =
+    if v < 4 then
+      let b = voice-base v in
+      let v-midi = get-slot b in
+      let env-st = get-slot (wrapping-add-u32 b 3) in
+      let _ = release-if-match b v-midi midi env-st in
+      release-matching-voices (v + 1) midi
+    else ()
+
+  release-all-voices :: Nat ->{Foreign, IO, Diverge} Unit
+  release-all-voices v =
+    if v < 4 then
+      let b = voice-base v in
+      let env-st = get-slot (wrapping-add-u32 b 3) in
+      let _ = if fgt-f64 env-st 0.5 then set-slot (wrapping-add-u32 b 3) 4.0 else () in
+      release-all-voices (v + 1)
+    else ()
+
+  synth-init :: Unit ->{Foreign, IO, Diverge} U32
+  synth-init _ =
+    let _p = gl-compile-program quad-vert analyzer-frag in
+    let _ = clear-all-voices 0 in
+    let _ = set-slot 64 0.0 in
+    let _ = set-slot 65 0.28 in
+    let _ = set-slot 66 0.35 in
+    let _ = set-slot 67 0.48 in
+    let _ = set-slot 68 0.42 in
+    let _ = set-slot 69 0.55 in
+    let _ = set-slot 70 0.08 in
+    let _ = set-slot 71 0.32 in
+    let _ = set-slot 72 0.62 in
+    let _ = set-slot 73 0.28 in
+    let _ = set-slot 74 0.22 in
+    let _ = set-slot 75 0.14 in
+    let _ = set-slot 76 0.0 in
+    let _ = set-slot 77 0.25 in
+    let _ = set-slot 84 0.0 in
+    1
+
+  synth-set-param :: U32 -> F32 ->{Foreign, IO} Unit
+  synth-set-param id val = slot-set (wrapping-add-u32 64 id) val
+
+  reset-idle-filter :: U32 ->{Foreign, IO} Unit
+  reset-idle-filter b =
+    let _ = set-slot (wrapping-add-u32 b 2) 0.0 in
+    let _ = set-slot (wrapping-add-u32 b 7) 0.0 in
+    let _ = set-slot (wrapping-add-u32 b 8) 0.0 in
+    let _ = set-slot (wrapping-add-u32 b 9) 0.0 in
+    set-slot (wrapping-add-u32 b 10) 0.0
+
+  synth-note-on :: I32 -> F32 ->{Foreign, IO, Diverge} Unit
+  synth-note-on midi-i32 vel =
+    let midi = i64-to-f64 (i32-to-i64 midi-i32) in
+    let v = find-voice-for-note 0 midi 0 99.0 in
+    let b = voice-base v in
+    let cur-st = get-slot (wrapping-add-u32 b 3) in
+    let _ = if flt-f64 cur-st 0.5 then reset-idle-filter b else () in
+    let _ = set-slot b midi in
+    let _ = set-slot (wrapping-add-u32 b 1) 1.0 in
+    let _ = set-slot (wrapping-add-u32 b 3) 1.0 in
+    let _ = set-slot (wrapping-add-u32 b 11) (clamp-f64 0.1 1.0 (f32-to-f64 vel)) in
+    ()
+
+  synth-note-off :: I32 ->{Foreign, IO, Diverge} Unit
+  synth-note-off midi-i32 =
+    release-matching-voices 0 (i64-to-f64 (i32-to-i64 midi-i32))
+
+  synth-all-notes-off :: Unit ->{Foreign, IO, Diverge} Unit
+  synth-all-notes-off _ = release-all-voices 0
+
+  synth-audio :: U32 -> F32 ->{Foreign, IO, Diverge} Unit
+  synth-audio frames sr-f32 =
+    let count = u32-to-nat frames in
+    let count-f = if count > 0 then nat-to-f64 count else 1.0 in
+    let inv-count = div-f64 1.0 count-f in
+    let buf = bytes-new (count * 4) in
+    let sr = f32-to-f64 sr-f32 in
+    let dt = div-f64 1.0 sr in
+    let wave = param-get 0 in
+    let det-cents = mul-f64 (param-get 1) 34.0 in
+    let det-ratio = exp-f64 (mul-f64 (div-f64 det-cents 1200.0) 0.6931471805599453) in
+    let sub-mix = param-get 2 in
+    let target-cut = param-get 3 in
+    let target-res = mul-f64 (clamp-f64 0.0 1.0 (param-get 4)) 3.45 in
+    let env-amt = param-get 5 in
+    let atk-sec = add-f64 0.005 (mul-f64 (mul-f64 (param-get 6) (param-get 6)) 1.15) in
+    let dec-sec = add-f64 0.03 (mul-f64 (mul-f64 (param-get 7) (param-get 7)) 1.75) in
+    let sus = clamp-f64 0.0 1.0 (param-get 8) in
+    let rel-sec = add-f64 0.04 (mul-f64 (mul-f64 (param-get 9) (param-get 9)) 2.15) in
+    let lfo-hz = add-f64 0.2 (mul-f64 (mul-f64 (param-get 10) (param-get 10)) 11.8) in
+    let lfo-depth = param-get 11 in
+    let lfo-phase = param-get 12 in
+    let target-drive = param-get 13 in
+    let atk-inc = div-f64 1.0 atk-sec in
+    let dec-inc = div-f64 (sub-f64 1.0 sus) dec-sec in
+    let rel-inc = div-f64 1.0 rel-sec in
+    let next-lfo-phase = wrap-phase (add-f64 lfo-phase (mul-f64 (div-f64 lfo-hz sr) count-f)) in
+    let lfo-end = mul-f64 (mul-f64 lfo-depth 0.24) (sin-f64 (mul-f64 tau next-lfo-phase)) in
+    let smooth-ready = fgt-f64 (get-slot 84) 0.5 in
+    let lfo-start = if smooth-ready then get-slot 82 else mul-f64 (mul-f64 lfo-depth 0.24) (sin-f64 (mul-f64 tau lfo-phase)) in
+    let cut-start = add-f64 (if smooth-ready then get-slot 80 else target-cut) lfo-start in
+    let cut-end = add-f64 target-cut lfo-end in
+    let res-start = if smooth-ready then get-slot 81 else target-res in
+    let drive-start = if smooth-ready then get-slot 83 else target-drive in
+    let cut-step = mul-f64 (sub-f64 cut-end cut-start) inv-count in
+    let res-step = mul-f64 (sub-f64 target-res res-start) inv-count in
+    let drive-step = mul-f64 (sub-f64 target-drive drive-start) inv-count in
+    let sp = SynthParams { sr = sr, dt = dt, wave = wave, det-ratio = det-ratio, sub-mix = sub-mix, cut-start = cut-start, cut-step = cut-step, res-start = res-start, res-step = res-step, env-amt = env-amt, atk-inc = atk-inc, dec-inc = dec-inc, sus = sus, rel-inc = rel-inc, drive-start = drive-start, drive-step = drive-step } in
+    let _ = render-all-voices buf count 0 sp in
+    let _ = soft-limit-block buf 0 count in
+    let _ = set-slot 76 next-lfo-phase in
+    let _ = set-slot 80 target-cut in
+    let _ = set-slot 81 target-res in
+    let _ = set-slot 82 lfo-end in
+    let _ = set-slot 83 target-drive in
+    let _ = set-slot 84 1.0 in
+    let peak-env = max-voice-env 0 0.0 in
+    let eff-cut = clamp-f64 0.02 0.98 (add-f64 (add-f64 target-cut (mul-f64 (mul-f64 env-amt 0.72) peak-env)) lfo-end) in
+    let _ = set-slot 78 eff-cut in
+    let _ = set-slot 79 (count-active-voices 0 0.0) in
+    audio-submit-pcm-bytes buf frames
+
+  synth-render :: F32 ->{Foreign, IO} Unit
+  synth-render time =
+    let w = gl-viewport-width () in
+    let h = gl-viewport-height () in
+    let _ = gl-set-viewport (gl-viewport-rect 0 0 w h) in
+    let _ = gl-clear-frame (gl-rgba 0.082 0.106 0.078 1.0) in
+    let scope = bytes-new (64 * 4) in
+    let _ = audio-read-scope-bytes scope 64 in
+    let energy = audio-rms-energy () in
+    let eff-cut = slot-get 78 in
+    let res-k = f64-to-f32 (mul-f64 (clamp-f64 0.0 1.0 (param-get 4)) 3.55) in
+    let voices = slot-get 79 in
+    let prog = mk-webgl-program 1 in
+    let _ = gl-bind-program prog in
+    let _ = gl-set-uniform-vec2 (gl-uniform-loc prog "u_res") (gl-vec2 (i64-to-f32 (i32-to-i64 w)) (i64-to-f32 (i32-to-i64 h))) in
+    let _ = gl-set-uniform-f32 (gl-uniform-loc prog "u_time") time in
+    let _ = gl-set-uniform-f32 (gl-uniform-loc prog "u_cutoff") eff-cut in
+    let _ = gl-set-uniform-f32 (gl-uniform-loc prog "u_res_q") res-k in
+    let _ = gl-set-uniform-f32 (gl-uniform-loc prog "u_energy") energy in
+    let _ = gl-set-uniform-f32 (gl-uniform-loc prog "u_voices") voices in
+    let _ = gl-set-uniform-f32-array (gl-uniform-loc prog "u_scope") scope 64 in
+    gl-draw-quad ()
+
+  synth-active-voices :: Unit ->{Foreign, IO} I32
+  synth-active-voices _ =
+    wrapping-i64-to-i32 (saturating-f64-to-i64 (get-slot 79))
+
+  foreign export ccall "synth_init" synth-init :: Unit ->{Foreign, IO, Diverge} U32
+  foreign export ccall "synth_set_param" synth-set-param :: U32 -> F32 ->{Foreign, IO} Unit
+  foreign export ccall "synth_note_on" synth-note-on :: I32 -> F32 ->{Foreign, IO, Diverge} Unit
+  foreign export ccall "synth_note_off" synth-note-off :: I32 ->{Foreign, IO, Diverge} Unit
+  foreign export ccall "synth_all_notes_off" synth-all-notes-off :: Unit ->{Foreign, IO, Diverge} Unit
+  foreign export ccall "synth_audio" synth-audio :: U32 -> F32 ->{Foreign, IO, Diverge} Unit
+  foreign export ccall "synth_render" synth-render :: F32 ->{Foreign, IO} Unit
+  foreign export ccall "synth_active_voices" synth-active-voices :: Unit ->{Foreign, IO} I32

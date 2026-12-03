@@ -662,6 +662,15 @@ module Cinch.Ast where
   data RefinesSyntax where
     MkRefinesSyntax :: String -> Expr -> Option Expr -> RefinesSyntax
 
+  -- `upgrade Old to New where { [migrate = f]; [rollback = r]; [related = e]; [strategy = "..."] }`.
+  data UpgradeSyntax where
+    MkUpgradeSyntax :: String -> String -> Option Expr -> Option Expr -> Option Expr -> Option String -> UpgradeSyntax
+
+  -- Registered `#[hotpatch]` declaration metadata (`kind`, `name`, `slot`,
+  -- `strategy`, `state-repr`, `version`).
+  data HotpatchSpec where
+    MkHotpatchSpec :: String -> String -> String -> Option String -> Option Nat -> Option Nat -> HotpatchSpec
+
   record TypeFamilyEq where
     field0 :: Span
     field1 :: String
@@ -729,6 +738,10 @@ module Cinch.Ast where
     DMachine :: Span -> String -> MachineSyntax -> Decl
     -- `refines Concrete Abstract where { view = ... }`: stuttering refinement.
     DRefines :: Span -> String -> RefinesSyntax -> Decl
+    -- `upgrade Old to New where { ... }`: checked state migration or record view.
+    DUpgrade :: Span -> UpgradeSyntax -> Decl
+    -- `#[hotpatch(...)]` registration on module, state record, or function.
+    DHotpatch :: Span -> Result String HotpatchSpec -> Decl
     -- `when <atom> ... <declaration>`: the declaration exists only on the
     -- targets its clause list selects (modules specification section 11).
     -- The atoms are the conjunction, and an `import X when <atom>` is the
@@ -888,6 +901,8 @@ module Cinch.Ast where
     DContract s kind name subject clauses -> s
     DMachine s name syntax -> s
     DRefines s concrete syntax -> s
+    DUpgrade s syntax -> s
+    DHotpatch s hspec -> s
     DDecl s x rest -> s
     DDeclsEnd s -> s
     DWrapperLayout s name repr label -> s
@@ -965,6 +980,8 @@ module Cinch.Ast where
     DContract s kind name subject clauses -> None
     DMachine s name syntax -> None
     DRefines s concrete syntax -> None
+    DUpgrade s syntax -> None
+    DHotpatch s hspec -> None
 
   -- -------------------------------------------------------- modules, programs
 
@@ -1324,6 +1341,11 @@ module Cinch.Ast where
     DRefines s concrete (MkRefinesSyntax abs-name view-expr measure-expr) ->
       expr-unmodeled-count view-expr
         + (case measure-expr of Some e -> expr-unmodeled-count e; None -> 0)
+    DUpgrade s (MkUpgradeSyntax old-n new-n mig-opt rb-opt rel-opt strat-opt) ->
+      (case mig-opt of Some e -> expr-unmodeled-count e; None -> 0)
+        + (case rb-opt of Some e -> expr-unmodeled-count e; None -> 0)
+        + (case rel-opt of Some e -> expr-unmodeled-count e; None -> 0)
+    DHotpatch s hspec -> 0
 
   type-family-eqs-unmodeled :: List TypeFamilyEq -> Nat
   type-family-eqs-unmodeled eqs = case eqs of

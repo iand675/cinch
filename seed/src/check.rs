@@ -5161,6 +5161,7 @@ struct Checker {
     /// module's interface (runtime evolution specification section 11),
     /// keyed by module.
     upgrade_evidence: Vec<(String, crate::interface::UpgradeEvidence)>,
+    hotpatch_entries: Vec<(String, crate::interface::HotpatchEntry)>,
     /// Checked rewrite rules, in declaration order.
     rewrites: Vec<crate::core::RewriteRule>,
     /// Evidence invalidation over mutable state (core specification
@@ -5745,6 +5746,7 @@ impl Checker {
             pending_machines: Vec::new(),
             pending_refines: Vec::new(),
             upgrade_evidence: Vec::new(),
+            hotpatch_entries: Vec::new(),
             rewrites: Vec::new(),
             ev_writes: Vec::new(),
             ev_derivs: HashMap::new(),

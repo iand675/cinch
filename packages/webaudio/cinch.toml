@@ -1,0 +1,8 @@
+[package]
+name = "cinch/webaudio"
+version = "0.1.0"
+edition = "2026"
+description = "Type-safe Web Audio API graph bindings and sample-accurate Wasm DSP bridge for Cinch"
+
+[targets.wasm32]
+bridge = "js/cinch-webaudio-bridge.mjs"

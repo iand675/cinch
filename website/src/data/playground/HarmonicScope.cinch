@@ -1,0 +1,161 @@
+-- 01 / HARMONIC SCOPE — Lissajous Oscilloscope & FM Synthesizer
+-- Computes a 256-vertex Lissajous curve in Cinch (`Bytes` + bounds-checked
+-- `gl-write-f32`) uploaded zero-copy to WebGL2, paired with a sample-accurate
+-- Cinch FM synthesizer streamed to a Web Audio `AudioWorkletNode`.
+module HarmonicScope where
+
+  import Prim.Machine
+  import Data.Machine
+  import Data.Float
+  import Data.Bytes
+  import WebGL
+  import WebAudio
+
+  foreign import ccall "cinch_slot_get" slot-get :: U32 ->{Foreign, IO} F32
+  foreign import ccall "cinch_slot_set" slot-set :: U32 -> F32 ->{Foreign, IO} Unit
+
+  -- Graticule background shader: warm olive-charcoal instrument reticle.
+  grid-vert :: String
+  grid-vert =
+    "attribute vec2 a_pos; varying vec2 v_uv; void main() { v_uv = a_pos * 0.5 + 0.5; gl_Position = vec4(a_pos, 0.0, 1.0); }"
+
+  grid-frag :: String
+  grid-frag =
+    "precision highp float; varying vec2 v_uv; uniform vec2 u_res; uniform float u_time; uniform float u_energy; uniform vec2 u_ptr; void main() { vec2 p = (v_uv - 0.5) * 2.0; p.x *= u_res.x / max(u_res.y, 1.0); float r = length(p); vec3 bg = mix(vec3(0.086, 0.114, 0.082), vec3(0.125, 0.165, 0.114), exp(-r * 1.15)); vec2 g = abs(fract((v_uv - 0.5) * vec2(10.0, 8.0) + 0.5) - 0.5); float minor = 1.0 - smoothstep(0.0, 0.035, min(g.x, g.y)); float axis = 1.0 - smoothstep(0.0, 0.008, min(abs(v_uv.x - 0.5), abs(v_uv.y - 0.5))); float ring = 1.0 - smoothstep(0.0, 0.012, abs(r - 0.72)); vec2 pm = (u_ptr - 0.5) * 2.0; pm.x *= u_res.x / max(u_res.y, 1.0); float glow = exp(-length(p - pm) * 3.8) * (0.14 + u_energy * 0.5); vec3 olive = vec3(0.54, 0.61, 0.41); vec3 amber = vec3(0.96, 0.58, 0.30); vec3 col = bg + olive * (minor * 0.08 + axis * 0.18 + ring * 0.16) + amber * glow; col *= 1.0 - 0.24 * dot(v_uv - 0.5, v_uv - 0.5); gl_FragColor = vec4(col, 1.0); }"
+
+  -- Lissajous trace shader: glowing orange-ivory phosphor beam driven by Cinch VBO.
+  trace-vert :: String
+  trace-vert =
+    "attribute vec2 a_pos; attribute vec2 a_data; uniform vec2 u_res; varying vec2 v_data; void main() { float aspect = u_res.y / max(u_res.x, 1.0); gl_Position = vec4(a_pos.x * aspect, a_pos.y, 0.0, 1.0); gl_PointSize = 3.5 + a_data.y * 4.0; v_data = a_data; }"
+
+  trace-frag :: String
+  trace-frag =
+    "precision highp float; varying vec2 v_data; uniform float u_energy; void main() { vec3 orange = vec3(1.0, 0.54, 0.27); vec3 ivory = vec3(0.95, 0.91, 0.82); vec3 olive = vec3(0.76, 0.82, 0.58); vec3 c = mix(olive, orange, smoothstep(0.0, 0.7, v_data.x)); c = mix(c, ivory, smoothstep(0.55, 1.0, v_data.y + u_energy * 0.6)); gl_FragColor = vec4(c, 0.92); }"
+
+  wrap-phase :: F64 -> F64
+  wrap-phase p = if fgt-f64 p 1.0 then sub-f64 p (floor-f64 p) else p
+
+  -- Write 256 interleaved (x, y, phase, heat) vertices into a checked Bytes buffer.
+  fill-lissajous :: Bytes -> Nat -> Nat -> F64 -> F64 -> F64 -> F64 -> F64 ->{Diverge} Unit
+  fill-lissajous buf i total time ratio mod-idx energy px =
+    if i < total then
+      let u = div-f64 (nat-to-f64 i) 255.0 in
+      let angle = mul-f64 tau u in
+      let drift = mul-f64 time 0.65 in
+      let fm = mul-f64 (mul-f64 mod-idx 0.35) (sin-f64 (add-f64 (mul-f64 angle (add-f64 ratio 1.0)) drift)) in
+      let x = mul-f64 0.78 (sin-f64 (add-f64 (add-f64 (mul-f64 angle 2.0) fm) (mul-f64 px 2.2))) in
+      let y = mul-f64 0.78 (sin-f64 (add-f64 (mul-f64 angle ratio) (mul-f64 drift 1.35))) in
+      let amp = add-f64 0.88 (mul-f64 energy 0.32) in
+      let base = i * 4 in
+      let _ = gl-write-f32 buf base (f64-to-f32 (mul-f64 x amp)) in
+      let _ = gl-write-f32 buf (base + 1) (f64-to-f32 (mul-f64 y amp)) in
+      let _ = gl-write-f32 buf (base + 2) (f64-to-f32 u) in
+      let _ = gl-write-f32 buf (base + 3) (f64-to-f32 (abs-f64 (cos-f64 (add-f64 angle drift)))) in
+      fill-lissajous buf (i + 1) total time ratio mod-idx energy px
+    else ()
+
+  -- Pure Cinch FM synthesizer block renderer with continuous phase accumulators and smooth parameter ramps.
+  fill-fm-pcm :: Bytes -> Nat -> Nat -> F64 -> F64 -> F64 -> F64 -> F64 -> F64 -> F64 -> F64 -> F64 -> F64 -> F64 ->{Foreign, IO, Diverge} Unit
+  fill-fm-pcm buf i frames dt carrier c-step ratio r-step mod-idx m-step p-car p-mod p-sub p-vib =
+    if i < frames then
+      let np-vib = wrap-phase (add-f64 p-vib (mul-f64 2.4 dt)) in
+      let vibrato = mul-f64 0.004 (sin-f64 (mul-f64 tau np-vib)) in
+      let np-car = wrap-phase (add-f64 p-car (mul-f64 (mul-f64 carrier (add-f64 1.0 vibrato)) dt)) in
+      let np-mod = wrap-phase (add-f64 p-mod (mul-f64 (mul-f64 carrier ratio) dt)) in
+      let np-sub = wrap-phase (add-f64 p-sub (mul-f64 (mul-f64 carrier 0.5) dt)) in
+      let mod-wave = sin-f64 (mul-f64 tau np-mod) in
+      let phase = add-f64 (mul-f64 tau np-car) (mul-f64 mod-idx mod-wave) in
+      let sub = mul-f64 0.25 (sin-f64 (mul-f64 tau np-sub)) in
+      let sample = mul-f64 0.28 (soft-clip (add-f64 (sin-f64 phase) sub)) in
+      let _ = audio-write-f32 buf i (f64-to-f32 sample) in
+      fill-fm-pcm buf (i + 1) frames dt (add-f64 carrier c-step) c-step (add-f64 ratio r-step) r-step (add-f64 mod-idx m-step) m-step np-car np-mod np-sub np-vib
+    else
+      let _ = slot-set 0 (f64-to-f32 p-car) in
+      let _ = slot-set 1 (f64-to-f32 p-mod) in
+      let _ = slot-set 2 (f64-to-f32 p-sub) in
+      slot-set 3 (f64-to-f32 p-vib)
+
+  sketch-init :: Unit ->{Foreign, IO} U32
+  sketch-init _ =
+    let _p1 = gl-compile-program grid-vert grid-frag in
+    let _p2 = gl-compile-program trace-vert trace-frag in
+    let _vb = gl-new-array-buffer () in
+    let _ = slot-set 7 0.0 in
+    1
+
+  sketch-render :: F32 -> F32 -> F32 -> F32 -> F32 -> F32 -> F32 -> I32 ->{Foreign, IO, Diverge} Unit
+  sketch-render time _dt p0 p1 p2 ptr-x ptr-y _ptr-down =
+    let w = gl-viewport-width () in
+    let h = gl-viewport-height () in
+    let _ = gl-set-viewport (gl-viewport-rect 0 0 w h) in
+    let _ = gl-clear-frame (gl-rgba 0.086 0.114 0.082 1.0) in
+    let wf = i64-to-f32 (i32-to-i64 w) in
+    let hf = i64-to-f32 (i32-to-i64 h) in
+    let energy = audio-rms-energy () in
+    let grid-prog = mk-webgl-program 1 in
+    let _ = gl-bind-program grid-prog in
+    let _ = gl-set-uniform-vec2 (gl-uniform-loc grid-prog "u_res") (gl-vec2 wf hf) in
+    let _ = gl-set-uniform-f32 (gl-uniform-loc grid-prog "u_time") time in
+    let _ = gl-set-uniform-f32 (gl-uniform-loc grid-prog "u_energy") energy in
+    let _ = gl-set-uniform-vec2 (gl-uniform-loc grid-prog "u_ptr") (gl-vec2 ptr-x ptr-y) in
+    let _ = gl-draw-quad () in
+    let ratio = add-f64 1.0 (mul-f64 (f32-to-f64 p1) 5.0) in
+    let mod-idx = add-f64 0.15 (mul-f64 (f32-to-f64 p2) 3.85) in
+    let verts = bytes-new (256 * 16) in
+    let _ = fill-lissajous verts 0 256 (f32-to-f64 time) ratio mod-idx (f32-to-f64 energy) (sub-f64 (f32-to-f64 ptr-x) 0.5) in
+    let vbo = mk-webgl-buffer 1 in
+    let _ = gl-upload-f32-bytes vbo verts 1024 gl-dynamic-draw in
+    let _ = gl-enable-additive-blend () in
+    let trace-prog = mk-webgl-program 2 in
+    let _ = gl-bind-program trace-prog in
+    let _ = gl-set-uniform-vec2 (gl-uniform-loc trace-prog "u_res") (gl-vec2 wf hf) in
+    let _ = gl-set-uniform-f32 (gl-uniform-loc trace-prog "u_energy") energy in
+    let _ = gl-draw-interleaved-vbo vbo gl-line-strip 4 2 2 256 in
+    let _ = gl-draw-interleaved-vbo vbo gl-points 4 2 2 256 in
+    let _ = raw-gl-disable gl-blend in
+    ()
+
+  sketch-audio :: U32 -> F32 -> U32 -> F32 -> F32 -> F32 ->{Foreign, IO, Diverge} Unit
+  sketch-audio frames sr _start-sample p0 p1 p2 =
+    let count = u32-to-nat frames in
+    let inv-count = div-f64 1.0 (if count > 0 then nat-to-f64 count else 1.0) in
+    let buf = bytes-new (count * 4) in
+    let sr64 = f32-to-f64 sr in
+    let dt = div-f64 1.0 sr64 in
+    let target-car = add-f64 110.0 (mul-f64 (f32-to-f64 p0) 330.0) in
+    let target-rat = add-f64 1.0 (mul-f64 (f32-to-f64 p1) 5.0) in
+    let target-mod = add-f64 0.15 (mul-f64 (f32-to-f64 p2) 3.85) in
+    let ready = fgt-f64 (f32-to-f64 (slot-get 7)) 0.5 in
+    let cur-car = if ready then f32-to-f64 (slot-get 4) else target-car in
+    let cur-rat = if ready then f32-to-f64 (slot-get 5) else target-rat in
+    let cur-mod = if ready then f32-to-f64 (slot-get 6) else target-mod in
+    let c-step = mul-f64 (sub-f64 target-car cur-car) inv-count in
+    let r-step = mul-f64 (sub-f64 target-rat cur-rat) inv-count in
+    let m-step = mul-f64 (sub-f64 target-mod cur-mod) inv-count in
+    let p-car = f32-to-f64 (slot-get 0) in
+    let p-mod = f32-to-f64 (slot-get 1) in
+    let p-sub = f32-to-f64 (slot-get 2) in
+    let p-vib = f32-to-f64 (slot-get 3) in
+    let _ = fill-fm-pcm buf 0 count dt cur-car c-step cur-rat r-step cur-mod m-step p-car p-mod p-sub p-vib in
+    let _ = slot-set 4 (f64-to-f32 target-car) in
+    let _ = slot-set 5 (f64-to-f32 target-rat) in
+    let _ = slot-set 6 (f64-to-f32 target-mod) in
+    let _ = slot-set 7 1.0 in
+    audio-submit-pcm-bytes buf frames
+
+  sketch-pulse :: F32 -> F32 -> F32 -> F32 -> F32 ->{Foreign, IO} Unit
+  sketch-pulse x y p0 p1 _p2 =
+    let base = add-f64 110.0 (mul-f64 (f32-to-f64 p0) 330.0) in
+    let ratio = add-f64 1.0 (mul-f64 (f32-to-f64 p1) 3.0) in
+    let pitch = mul-f64 base (add-f64 1.0 (mul-f64 (f32-to-f64 x) ratio)) in
+    let cutoff = add-f64 600.0 (mul-f64 (f32-to-f64 y) 3200.0) in
+    audio-trigger-note WaveTriangle (f64-to-f32 pitch) 0.24 0.01 0.55 (f64-to-f32 cutoff)
+
+  sketch-reset :: Unit ->{Foreign, IO} Unit
+  sketch-reset _ = slot-set 7 0.0
+
+  foreign export ccall "sketch_init" sketch-init :: Unit ->{Foreign, IO} U32
+  foreign export ccall "sketch_render" sketch-render :: F32 -> F32 -> F32 -> F32 -> F32 -> F32 -> F32 -> I32 ->{Foreign, IO, Diverge} Unit
+  foreign export ccall "sketch_audio" sketch-audio :: U32 -> F32 -> U32 -> F32 -> F32 -> F32 ->{Foreign, IO, Diverge} Unit
+  foreign export ccall "sketch_pulse" sketch-pulse :: F32 -> F32 -> F32 -> F32 -> F32 ->{Foreign, IO} Unit
+  foreign export ccall "sketch_reset" sketch-reset :: Unit ->{Foreign, IO} Unit

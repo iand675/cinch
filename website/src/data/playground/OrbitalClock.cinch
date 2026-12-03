@@ -1,0 +1,142 @@
+-- 03 / ORBITAL CLOCK — Raymarched Torus Sculpture & Pentatonic Arpeggiator
+-- Raymarches nested moulded torus rings in WebGL2 while a deterministic Cinch
+-- step sequencer fires polyphonic Web Audio notes and percussive ticks on exact
+-- beat boundaries.
+module OrbitalClock where
+
+  import Prim.Machine
+  import Data.Machine
+  import Data.Float
+  import Data.Bytes
+  import WebGL
+  import WebAudio
+
+  foreign import ccall "cinch_slot_get" slot-get :: U32 ->{Foreign, IO} F32
+  foreign import ccall "cinch_slot_set" slot-set :: U32 -> F32 ->{Foreign, IO} Unit
+
+  quad-vert :: String
+  quad-vert =
+    "attribute vec2 a_pos; varying vec2 v_uv; void main() { v_uv = a_pos * 0.5 + 0.5; gl_Position = vec4(a_pos, 0.0, 1.0); }"
+
+  sdf-frag :: String
+  sdf-frag =
+    "precision highp float; varying vec2 v_uv; uniform vec2 u_res; uniform float u_time; uniform float u_beat; uniform float u_p1; uniform float u_p2; uniform float u_energy; uniform vec2 u_ptr; mat2 rot(float a) { float c = cos(a), s = sin(a); return mat2(c, -s, s, c); } float sdTorus(vec3 p, vec2 t) { vec2 q = vec2(length(p.xz) - t.x, p.y); return length(q) - t.y; } vec2 mapScene(vec3 p) { vec3 q = p; q.xz *= rot(u_time * 0.35 + (u_ptr.x - 0.5) * 1.8); q.xy *= rot(u_time * 0.22 + (u_ptr.y - 0.5) * 1.2); float outer = sdTorus(q, vec2(1.08, 0.16 + 0.02 * u_beat)); vec3 r = q; r.yz *= rot(u_time * 0.65 + 1.1); float mid = sdTorus(r, vec2(0.70, 0.11)); float core = length(q) - (0.28 + 0.09 * u_beat + 0.12 * u_energy); vec2 res = vec2(outer, 1.0); if (mid < res.x) res = vec2(mid, 2.0); if (core < res.x) res = vec2(core, 3.0); return res; } vec3 calcNormal(vec3 p) { vec2 e = vec2(0.0025, 0.0); return normalize(vec3(mapScene(p + e.xyy).x - mapScene(p - e.xyy).x, mapScene(p + e.yxy).x - mapScene(p - e.yxy).x, mapScene(p + e.yyx).x - mapScene(p - e.yyx).x)); } void main() { vec2 uv = (v_uv - 0.5) * 2.0; uv.x *= u_res.x / max(u_res.y, 1.0); vec3 ro = vec3(0.0, 0.0, 3.15); vec3 rd = normalize(vec3(uv, -1.75)); float t = 0.0; float mat = 0.0; for (int i = 0; i < 64; i++) { vec2 h = mapScene(ro + rd * t); if (h.x < 0.002 || t > 7.5) { mat = h.y; break; } t += h.x; } vec3 bg = mix(vec3(0.092, 0.108, 0.088), vec3(0.155, 0.185, 0.135), exp(-length(uv) * 0.95)); vec3 col = bg; if (t < 7.5) { vec3 pos = ro + rd * t; vec3 n = calcNormal(pos); vec3 l1 = normalize(vec3(0.75, 0.9, 0.65)); vec3 l2 = normalize(vec3(-0.8, -0.4, 0.5)); float diff1 = max(dot(n, l1), 0.0); float diff2 = max(dot(n, l2), 0.0); float rim = pow(1.0 - max(dot(n, -rd), 0.0), 2.8); float spec = pow(max(dot(reflect(-l1, n), -rd), 0.0), 22.0); vec3 base = vec3(0.93, 0.89, 0.80); if (mat > 1.5 && mat < 2.5) base = vec3(0.56, 0.63, 0.42); if (mat > 2.5) base = vec3(0.99, 0.52, 0.27); col = base * (0.22 + 0.78 * diff1) + vec3(0.42, 0.48, 0.32) * diff2 * 0.35 + vec3(1.0, 0.72, 0.45) * (spec * 0.35 + rim * (0.38 + 0.4 * u_beat)); if (mat > 2.5) col += vec3(1.0, 0.48, 0.22) * (0.25 + 0.45 * u_beat); } col = pow(max(col, 0.0), vec3(0.92)); gl_FragColor = vec4(col, 1.0); }"
+
+  wrap-phase :: F64 -> F64
+  wrap-phase p = if fgt-f64 p 1.0 then sub-f64 p (floor-f64 p) else p
+
+  -- Pentatonic / Lydian scale MIDI note selection in pure Cinch.
+  scale-offset :: I64 -> F64
+  scale-offset idx =
+    if eq-i64 idx 0 then 0.0
+    else if eq-i64 idx 1 then 3.0
+    else if eq-i64 idx 2 then 7.0
+    else if eq-i64 idx 3 then 10.0
+    else if eq-i64 idx 4 then 12.0
+    else if eq-i64 idx 5 then 15.0
+    else if eq-i64 idx 6 then 19.0
+    else 14.0
+
+  scale-midi :: I64 -> I64 -> F64
+  scale-midi mode step =
+    let idx = safe-rem-i64 step 8 in
+    let base = if eq-i64 mode 0 then 57.0 else 60.0 in
+    add-f64 base (scale-offset idx)
+
+  -- Warm sub-octave harmonic bed with continuous phases and smooth frequency glide.
+  fill-pad-pcm :: Bytes -> Nat -> Nat -> F64 -> F64 -> F64 -> F64 -> F64 -> F64 ->{Foreign, IO, Diverge} Unit
+  fill-pad-pcm buf i frames dt root-hz hz-step p1 p2 pb =
+    if i < frames then
+      let np1 = wrap-phase (add-f64 p1 (mul-f64 root-hz dt)) in
+      let np2 = wrap-phase (add-f64 p2 (mul-f64 (mul-f64 root-hz 1.5) dt)) in
+      let npb = wrap-phase (add-f64 pb (mul-f64 0.22 dt)) in
+      let breathe = add-f64 0.55 (mul-f64 0.45 (sin-f64 (mul-f64 tau npb))) in
+      let w1 = osc-sine np1 in
+      let w2 = mul-f64 0.45 (osc-sine np2) in
+      let s = mul-f64 (mul-f64 0.14 breathe) (add-f64 w1 w2) in
+      let _ = audio-write-f32 buf i (f64-to-f32 s) in
+      fill-pad-pcm buf (i + 1) frames dt (add-f64 root-hz hz-step) hz-step np1 np2 npb
+    else
+      let _ = slot-set 0 (f64-to-f32 p1) in
+      let _ = slot-set 1 (f64-to-f32 p2) in
+      slot-set 2 (f64-to-f32 pb)
+
+  fire-step-note :: I64 -> I64 -> F32 ->{Foreign, IO} Unit
+  fire-step-note mode pos-step p1 =
+    let note-hz = midi-to-hz (scale-midi mode pos-step) in
+    let cutoff = add-f64 550.0 (mul-f64 (f32-to-f64 p1) 3600.0) in
+    let _ = audio-trigger-note WaveTriangle (f64-to-f32 note-hz) 0.22 0.008 0.36 (f64-to-f32 cutoff) in
+    if eq-i64 (safe-rem-i64 pos-step 4) 0 then
+      audio-trigger-perc 140.0 0.11 0.16 0.25
+    else ()
+
+  sketch-init :: Unit ->{Foreign, IO} U32
+  sketch-init _ =
+    let _p = gl-compile-program quad-vert sdf-frag in
+    let _ = slot-set 4 0.0 in
+    1
+
+  sketch-render :: F32 -> F32 -> F32 -> F32 -> F32 -> F32 -> F32 -> I32 ->{Foreign, IO} Unit
+  sketch-render time dt p0 p1 p2 ptr-x ptr-y _ptr-down =
+    let w = gl-viewport-width () in
+    let h = gl-viewport-height () in
+    let _ = gl-set-viewport (gl-viewport-rect 0 0 w h) in
+    let _ = gl-clear-frame (gl-rgba 0.092 0.108 0.088 1.0) in
+    let bps = add-f64 2.0 (mul-f64 (f32-to-f64 p0) 5.5) in
+    let t-now = f32-to-f64 time in
+    let t-prev = sub-f64 t-now (f32-to-f64 dt) in
+    let step-now = saturating-f64-to-i64 (floor-f64 (mul-f64 t-now bps)) in
+    let step-prev = saturating-f64-to-i64 (floor-f64 (mul-f64 t-prev bps)) in
+    let beat-phase = sub-f64 (mul-f64 t-now bps) (floor-f64 (mul-f64 t-now bps)) in
+    let beat-pulse = exp-f64 (mul-f64 (sub-f64 0.0 4.5) beat-phase) in
+    let mode = if fgt-f64 (f32-to-f64 p2) 0.5 then 1 else 0 in
+    let pos-step = if ge-i64 step-now 0 then step-now else 0 in
+    let _ = if gt-i64 step-now step-prev then fire-step-note mode pos-step p1 else () in
+    let energy = audio-rms-energy () in
+    let prog = mk-webgl-program 1 in
+    let _ = gl-bind-program prog in
+    let _ = gl-set-uniform-vec2 (gl-uniform-loc prog "u_res") (gl-vec2 (i64-to-f32 (i32-to-i64 w)) (i64-to-f32 (i32-to-i64 h))) in
+    let _ = gl-set-uniform-f32 (gl-uniform-loc prog "u_time") time in
+    let _ = gl-set-uniform-f32 (gl-uniform-loc prog "u_beat") (f64-to-f32 beat-pulse) in
+    let _ = gl-set-uniform-f32 (gl-uniform-loc prog "u_p1") p1 in
+    let _ = gl-set-uniform-f32 (gl-uniform-loc prog "u_p2") p2 in
+    let _ = gl-set-uniform-f32 (gl-uniform-loc prog "u_energy") energy in
+    let _ = gl-set-uniform-vec2 (gl-uniform-loc prog "u_ptr") (gl-vec2 ptr-x ptr-y) in
+    gl-draw-quad ()
+
+  sketch-audio :: U32 -> F32 -> U32 -> F32 -> F32 -> F32 ->{Foreign, IO, Diverge} Unit
+  sketch-audio frames sr _start-sample _p0 _p1 p2 =
+    let count = u32-to-nat frames in
+    let inv-count = div-f64 1.0 (if count > 0 then nat-to-f64 count else 1.0) in
+    let buf = bytes-new (count * 4) in
+    let sr64 = f32-to-f64 sr in
+    let dt = div-f64 1.0 sr64 in
+    let target-root = if fgt-f64 (f32-to-f64 p2) 0.5 then 130.81 else 110.0 in
+    let ready = fgt-f64 (f32-to-f64 (slot-get 4)) 0.5 in
+    let cur-root = if ready then f32-to-f64 (slot-get 3) else target-root in
+    let hz-step = mul-f64 (sub-f64 target-root cur-root) inv-count in
+    let p1 = f32-to-f64 (slot-get 0) in
+    let p2p = f32-to-f64 (slot-get 1) in
+    let pb = f32-to-f64 (slot-get 2) in
+    let _ = fill-pad-pcm buf 0 count dt cur-root hz-step p1 p2p pb in
+    let _ = slot-set 3 (f64-to-f32 target-root) in
+    let _ = slot-set 4 1.0 in
+    audio-submit-pcm-bytes buf frames
+
+  sketch-pulse :: F32 -> F32 -> F32 -> F32 -> F32 ->{Foreign, IO} Unit
+  sketch-pulse x y _p0 p1 p2 =
+    let mode = if fgt-f64 (f32-to-f64 p2) 0.5 then 1 else 0 in
+    let step = saturating-f64-to-i64 (floor-f64 (mul-f64 (f32-to-f64 x) 8.0)) in
+    let hz = midi-to-hz (add-f64 (scale-midi mode (if ge-i64 step 0 then step else 0)) 12.0) in
+    let cutoff = add-f64 900.0 (mul-f64 (add-f64 (f32-to-f64 p1) (f32-to-f64 y)) 2800.0) in
+    let _ = audio-trigger-note WaveSine (f64-to-f32 hz) 0.24 0.005 0.65 (f64-to-f32 cutoff) in
+    audio-trigger-perc 220.0 0.09 0.14 0.35
+
+  sketch-reset :: Unit ->{Foreign, IO} Unit
+  sketch-reset _ = slot-set 4 0.0
+
+  foreign export ccall "sketch_init" sketch-init :: Unit ->{Foreign, IO} U32
+  foreign export ccall "sketch_render" sketch-render :: F32 -> F32 -> F32 -> F32 -> F32 -> F32 -> F32 -> I32 ->{Foreign, IO} Unit
+  foreign export ccall "sketch_audio" sketch-audio :: U32 -> F32 -> U32 -> F32 -> F32 -> F32 ->{Foreign, IO, Diverge} Unit
+  foreign export ccall "sketch_pulse" sketch-pulse :: F32 -> F32 -> F32 -> F32 -> F32 ->{Foreign, IO} Unit
+  foreign export ccall "sketch_reset" sketch-reset :: Unit ->{Foreign, IO} Unit

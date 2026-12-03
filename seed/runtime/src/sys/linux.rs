@@ -80,20 +80,30 @@ mod nr {
     pub(super) const KILL: i64 = 62;
     pub(super) const RT_SIGSUSPEND: i64 = 130;
     pub(super) const EXIT_GROUP: i64 = 231;
+    pub(super) const INOTIFY_ADD_WATCH: i64 = 254;
+    pub(super) const INOTIFY_RM_WATCH: i64 = 255;
     pub(super) const OPENAT: i64 = 257;
+    pub(super) const PPOLL: i64 = 271;
+    pub(super) const PIPE2: i64 = 293;
+    pub(super) const INOTIFY_INIT1: i64 = 294;
 }
 
 /// The syscall numbers, from the generic table Linux uses on aarch64
 /// (`include/uapi/asm-generic/unistd.h`).
 #[cfg(target_arch = "aarch64")]
 mod nr {
+    pub(super) const INOTIFY_INIT1: i64 = 26;
+    pub(super) const INOTIFY_ADD_WATCH: i64 = 27;
+    pub(super) const INOTIFY_RM_WATCH: i64 = 28;
     pub(super) const IOCTL: i64 = 29;
     pub(super) const OPENAT: i64 = 56;
     pub(super) const CLOSE: i64 = 57;
+    pub(super) const PIPE2: i64 = 59;
     /// Blocking kernel cryptographic entropy (`getrandom`).
     pub(super) const GETRANDOM: i64 = 278;
     pub(super) const READ: i64 = 63;
     pub(super) const WRITE: i64 = 64;
+    pub(super) const PPOLL: i64 = 73;
     pub(super) const EXIT_GROUP: i64 = 94;
     pub(super) const KILL: i64 = 129;
     pub(super) const RT_SIGSUSPEND: i64 = 133;
@@ -122,7 +132,12 @@ mod nr {
     pub(super) const KILL: i64 = 37;
     pub(super) const RT_SIGSUSPEND: i64 = 179;
     pub(super) const EXIT_GROUP: i64 = 252;
+    pub(super) const INOTIFY_ADD_WATCH: i64 = 292;
+    pub(super) const INOTIFY_RM_WATCH: i64 = 293;
     pub(super) const OPENAT: i64 = 295;
+    pub(super) const PPOLL: i64 = 309;
+    pub(super) const PIPE2: i64 = 331;
+    pub(super) const INOTIFY_INIT1: i64 = 332;
 }
 
 #[cfg(not(any(
@@ -422,6 +437,7 @@ mod c {
         pub(super) fn atexit(f: extern "C" fn()) -> i32;
         pub(super) fn dlopen(path: *const u8, mode: i32) -> *mut c_void;
         pub(super) fn dlsym(handle: *mut c_void, symbol: *const u8) -> *mut c_void;
+        pub(super) fn dlclose(handle: *mut c_void) -> i32;
         pub(super) fn getauxval(kind: usize) -> usize;
     }
 
@@ -510,15 +526,118 @@ pub(crate) fn atexit(f: extern "C" fn()) -> (i64, i64) {
 
 /// `RTLD_LAZY | RTLD_LOCAL` on Linux (`0x1`).
 const RTLD_LAZY: i32 = 0x1;
+/// `RTLD_NOW | RTLD_LOCAL` on Linux (`0x2`): resolve all symbols immediately
+/// without polluting the global symbol namespace so coexisting hotpatch
+/// bundles stay isolated.
+const RTLD_NOW_LOCAL: i32 = 0x2;
 
 pub(crate) fn dlopen(path_nul: &[u8]) -> *mut c_void {
     unsafe { c::dlopen(path_nul.as_ptr(), RTLD_LAZY) }
+}
+
+pub(crate) fn dlopen_local(path_nul: &[u8]) -> *mut c_void {
+    unsafe { c::dlopen(path_nul.as_ptr(), RTLD_NOW_LOCAL) }
 }
 
 pub(crate) fn dlsym(handle: *mut c_void, sym_nul: &[u8]) -> *mut c_void {
     unsafe { c::dlsym(handle, sym_nul.as_ptr()) }
 }
 
+pub(crate) fn dlclose(handle: *mut c_void) -> i32 {
+    if handle.is_null() {
+        return 0;
+    }
+    unsafe { c::dlclose(handle) }
+}
+
 pub(crate) fn getauxval(kind: usize) -> usize {
     unsafe { c::getauxval(kind) }
 }
+
+// ---------------------------------------------------------------------------
+// File watching (inotify + non-blocking wakeup pipe + ppoll)
+// ---------------------------------------------------------------------------
+
+/// `O_NONBLOCK` on Linux (`x86_64`, `aarch64`, `x86`).
+const O_NONBLOCK: i32 = 0o0004000;
+
+/// Kernel `struct pollfd`.
+#[repr(C)]
+#[derive(Copy, Clone)]
+pub(crate) struct PollFd {
+    pub fd: i32,
+    pub events: i16,
+    pub revents: i16,
+}
+
+/// Kernel `struct timespec` for `ppoll`.
+#[repr(C)]
+#[derive(Copy, Clone)]
+struct Timespec {
+    tv_sec: isize,
+    tv_nsec: isize,
+}
+
+/// Create a non-blocking, close-on-exec inotify instance.
+pub(crate) fn inotify_init_nonblock() -> (i64, i64) {
+    let flags = i64::from(O_NONBLOCK | O_CLOEXEC);
+    split(unsafe { syscall(nr::INOTIFY_INIT1, flags, 0, 0, 0, 0, 0) })
+}
+
+/// Add a watch descriptor on `path_nul` with event `mask`.
+pub(crate) fn inotify_add_watch(fd: i64, path_nul: &[u8], mask: u32) -> (i64, i64) {
+    split(unsafe {
+        syscall(
+            nr::INOTIFY_ADD_WATCH,
+            fd,
+            path_nul.as_ptr() as i64,
+            i64::from(mask),
+            0,
+            0,
+            0,
+        )
+    })
+}
+
+/// Remove a watch descriptor `wd` from `fd`.
+pub(crate) fn inotify_rm_watch(fd: i64, wd: i32) -> (i64, i64) {
+    split(unsafe { syscall(nr::INOTIFY_RM_WATCH, fd, i64::from(wd), 0, 0, 0, 0) })
+}
+
+/// Create a non-blocking, close-on-exec pipe `(read_fd, write_fd)`.
+pub(crate) fn pipe_nonblock() -> Result<(i64, i64), i64> {
+    let mut fds = [0i32; 2];
+    let flags = i64::from(O_NONBLOCK | O_CLOEXEC);
+    let (r, e) = split(unsafe {
+        syscall(nr::PIPE2, fds.as_mut_ptr() as i64, flags, 0, 0, 0, 0)
+    });
+    if r < 0 {
+        Err(e)
+    } else {
+        Ok((i64::from(fds[0]), i64::from(fds[1])))
+    }
+}
+
+/// Wait on `fds` with an optional millisecond timeout (`None` = wait forever).
+pub(crate) fn ppoll_fds(fds: &mut [PollFd], timeout_ms: Option<u64>) -> (i64, i64) {
+    let ts = timeout_ms.map(|ms| Timespec {
+        tv_sec: (ms / 1000) as isize,
+        tv_nsec: ((ms % 1000) * 1_000_000) as isize,
+    });
+    let ts_ptr = match &ts {
+        Some(t) => (t as *const Timespec) as i64,
+        None => 0,
+    };
+    split(unsafe {
+        syscall(
+            nr::PPOLL,
+            fds.as_mut_ptr() as i64,
+            fds.len() as i64,
+            ts_ptr,
+            0,
+            0,
+            0,
+        )
+    })
+}
+

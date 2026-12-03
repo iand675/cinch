@@ -570,6 +570,8 @@ module Cinch.Ir where
     DContract s keyword name subject clauses -> []
     DMachine s name syntax -> []
     DRefines s concrete syntax -> []
+    DUpgrade s syntax -> []
+    DHotpatch s hspec -> []
     -- A target-selected declaration lowers as the declaration it wraps;
     -- pruning already removed the ones this target does not satisfy.
     DConditional s clauses inner -> decl-refusal fns ds inner

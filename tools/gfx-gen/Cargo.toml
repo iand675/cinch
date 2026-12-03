@@ -1,0 +1,14 @@
+[package]
+name = "cinch-gfx-gen"
+version = "0.1.0"
+edition = "2021"
+description = "Khronos Vulkan (vk.xml) and OpenGL (glcorearb.h) to Cinch package generator"
+license = "UNLICENSED"
+
+[workspace]
+
+[[bin]]
+name = "cinch-gfx-gen"
+path = "src/main.rs"
+
+[dependencies]

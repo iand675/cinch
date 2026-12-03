@@ -1,0 +1,143 @@
+-- Ergonomic Web Audio graph helpers and pure Cinch DSP primitives.
+module WebAudio.Synth where
+
+  import Prim.Machine
+  import Data.Machine
+  import Data.Float
+  import Data.Bytes
+  import WebAudio.Types
+  import WebAudio.Raw
+
+  export audio-sample-rate, audio-time, audio-set-master-gain
+  export audio-osc, audio-gain, audio-filter, audio-delay, audio-connect, audio-to-master
+  export audio-freq, audio-level, audio-tune-filter
+  export audio-trigger-note, audio-trigger-perc
+  export audio-submit-pcm-bytes, audio-read-scope-bytes, audio-rms-energy, audio-write-f32, audio-read-f32
+  export tau, midi-to-hz, osc-sine, osc-saw, osc-tri, soft-clip, clamp-f64
+  export nat-to-i64, nat-to-f64, safe-rem-i64
+
+  #[inline(never)]
+  hold-bytes :: forall a. Bytes -> a -> a
+  hold-bytes _ x = x
+
+  bytes-addr :: Bytes -> U32
+  bytes-addr b = wrapping-i64-to-u32 (bytes-data b)
+
+  audio-sample-rate :: Unit ->{Foreign, IO} F32
+  audio-sample-rate _ = raw-audio-sample-rate ()
+
+  audio-time :: Unit ->{Foreign, IO} F64
+  audio-time _ = raw-audio-current-time ()
+
+  audio-set-master-gain :: F32 ->{Foreign, IO} Unit
+  audio-set-master-gain g = raw-audio-master-gain g
+
+  audio-osc :: Waveform -> F32 ->{Foreign, IO} AudioNodeId
+  audio-osc w hz = mk-audio-node (raw-audio-create-osc (waveform-code w) hz)
+
+  audio-gain :: F32 ->{Foreign, IO} AudioNodeId
+  audio-gain g = mk-audio-node (raw-audio-create-gain g)
+
+  audio-filter :: FilterKind -> F32 -> F32 ->{Foreign, IO} AudioNodeId
+  audio-filter k hz q = mk-audio-node (raw-audio-create-filter (filter-kind-code k) hz q)
+
+  audio-delay :: F32 -> F32 -> F32 ->{Foreign, IO} AudioNodeId
+  audio-delay sec fb wet = mk-audio-node (raw-audio-create-delay sec fb wet)
+
+  audio-connect :: AudioNodeId -> AudioNodeId ->{Foreign, IO} Unit
+  audio-connect src dst = raw-audio-connect (audio-node-raw src) (audio-node-raw dst)
+
+  audio-to-master :: AudioNodeId ->{Foreign, IO} Unit
+  audio-to-master src = raw-audio-connect (audio-node-raw src) 0
+
+  audio-freq :: AudioNodeId -> F32 -> F32 ->{Foreign, IO} Unit
+  audio-freq n hz ramp = raw-audio-set-freq (audio-node-raw n) hz ramp
+
+  audio-level :: AudioNodeId -> F32 -> F32 ->{Foreign, IO} Unit
+  audio-level n g ramp = raw-audio-set-gain (audio-node-raw n) g ramp
+
+  audio-tune-filter :: AudioNodeId -> F32 -> F32 -> F32 ->{Foreign, IO} Unit
+  audio-tune-filter n hz q ramp = raw-audio-set-filter (audio-node-raw n) hz q ramp
+
+  audio-trigger-note :: Waveform -> F32 -> F32 -> F32 -> F32 -> F32 ->{Foreign, IO} Unit
+  audio-trigger-note w hz gain atk dec cutoff =
+    raw-audio-trigger-note (waveform-code w) hz gain atk dec cutoff
+
+  audio-trigger-perc :: F32 -> F32 -> F32 -> F32 ->{Foreign, IO} Unit
+  audio-trigger-perc hz dec gain noise =
+    raw-audio-trigger-perc hz dec gain noise
+
+  audio-submit-pcm-bytes :: Bytes -> U32 ->{Foreign, IO} Unit
+  audio-submit-pcm-bytes buf frames =
+    hold-bytes buf (raw-audio-submit-pcm (bytes-addr buf) frames)
+
+  audio-read-scope-bytes :: Bytes -> U32 ->{Foreign, IO} U32
+  audio-read-scope-bytes buf count =
+    hold-bytes buf (raw-audio-read-scope (bytes-addr buf) count)
+
+  audio-rms-energy :: Unit ->{Foreign, IO} F32
+  audio-rms-energy _ = raw-audio-energy ()
+
+  -- Pure Cinch DSP primitives (runs directly in compiled Wasm32).
+  tau :: F64
+  tau = 6.283185307179586
+
+  midi-to-hz :: F64 -> F64
+  midi-to-hz note =
+    mul-f64 440.0 (exp-f64 (mul-f64 (div-f64 (sub-f64 note 69.0) 12.0) 0.6931471805599453))
+
+  frac-pos :: F64 -> F64
+  frac-pos x =
+    let f = floor-f64 x in
+    sub-f64 x f
+
+  osc-sine :: F64 -> F64
+  osc-sine phase = sin-f64 (mul-f64 tau phase)
+
+  osc-saw :: F64 -> F64
+  osc-saw phase = sub-f64 (mul-f64 2.0 (frac-pos phase)) 1.0
+
+  osc-tri :: F64 -> F64
+  osc-tri phase =
+    let p = frac-pos phase in
+    sub-f64 (mul-f64 4.0 (abs-f64 (sub-f64 p 0.5))) 1.0
+
+  -- Smooth cubic soft-clipper: keeps DSP headroom warm without harsh digital clipping.
+  soft-clip :: F64 -> F64
+  soft-clip x =
+    if fgt-f64 x 1.0 then 0.6666666667
+    else if flt-f64 x (sub-f64 0.0 1.0) then sub-f64 0.0 0.6666666667
+    else sub-f64 x (div-f64 (mul-f64 x (mul-f64 x x)) 3.0)
+
+  clamp-f64 :: F64 -> F64 -> F64 -> F64
+  clamp-f64 lo hi x =
+    if flt-f64 x lo then lo
+    else if fgt-f64 x hi then hi
+    else x
+
+  audio-write-f32 :: Bytes -> Nat -> F32 -> Unit
+  audio-write-f32 buf idx val =
+    let off = idx * 4 in
+    if off + 4 <= bytes-len buf then
+      bytes-store-le32 buf off (f32-bits val)
+    else ()
+
+  audio-read-f32 :: Bytes -> Nat -> F32
+  audio-read-f32 buf idx =
+    let off = idx * 4 in
+    if off + 4 <= bytes-len buf then
+      f32-from-bits (bytes-load-le32 buf off)
+    else 0.0
+
+  nat-to-i64 :: Nat -> I64
+  nat-to-i64 n = case checked-int-to-i64 (nat-to-int n) of
+    Some w -> w
+    None -> 0
+
+  nat-to-f64 :: Nat -> F64
+  nat-to-f64 n = i64-to-f64 (nat-to-i64 n)
+
+  safe-rem-i64 :: I64 -> I64 -> I64
+  safe-rem-i64 a b = case checked-rem-i64 a b of
+    Some r -> r
+    None -> 0

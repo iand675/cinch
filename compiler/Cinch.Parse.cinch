@@ -860,13 +860,23 @@ module Cinch.Parse where
       TAttr text ->
         let next-profiles = case profile-attribute text of
               Some prof -> (DModuleProfile (sp-of t) prof) : profiles
-              None -> profiles in
+              None -> case hotpatch-attribute text of
+                Some hp -> (DHotpatch (sp-of t) hp) : profiles
+                None -> profiles in
         parse-module-attrs (field-attribute-tail rest) src headers fix next-profiles
       TPunct ";" -> parse-module-attrs rest src headers fix profiles
       other ->
         if is-word-t (lt-token t) "module" then parse-module-rest (sp-of t) (reverse profiles) rest src headers fix
         else PBad
     [] -> PBad
+
+  attach-module-hotpatch-name :: String -> List Decl -> List Decl
+  attach-module-hotpatch-name mod-name ds = case ds of
+    [] -> []
+    (DHotpatch sp (Ok (MkHotpatchSpec kind name slot strat st-repr ver))) : rest ->
+      let resolved-slot = if slot == "" then mod-name else slot in
+      (DHotpatch sp (Ok (MkHotpatchSpec "module" mod-name resolved-slot strat st-repr ver))) : (attach-module-hotpatch-name mod-name rest)
+    d : rest -> d : (attach-module-hotpatch-name mod-name rest)
 
   parse-module-rest :: Span -> List Decl -> List LToken -> Bytes -> HashMap String Module -> List (String, Fix) -> Ps Module
   parse-module-rest start profiles toks src headers fix = case parse-path toks of
@@ -875,7 +885,7 @@ module Cinch.Parse where
         if is-word-t (lt-token w) "where" then
           case parse-module-block name rest3 src headers fix of
             POk ds rest4 -> let finish = case rest4 of next : more -> span-start (sp-of next); [] -> bytes-len src in
-              POk (Module (Span (span-start start) finish (span-line start) (span-col start)) name (decl-spine start (profiles <> ds))) rest4
+              POk (Module (Span (span-start start) finish (span-line start) (span-col start)) name (decl-spine start ((attach-module-hotpatch-name name profiles) <> ds))) rest4
             PBad -> PBad
         else PBad
       [] -> PBad
@@ -964,24 +974,130 @@ module Cinch.Parse where
         else if p == "}" then POk (reverse acc) rest
         else decl-step toks src fix acc
       TAttr text -> (if string-strip text == "capability" then capability-decl (sp-of t) rest src fix acc
-        else case repr-arguments text of
-        Some args | (args == "unboxed") || args == "transparent" || args == "niche" -> wrapper-decl (sp-of t) args rest src fix acc
-        Some args | has-repr-item "unboxed" (string-split-on "," args) -> wrapper-decl (sp-of t) "unboxed" rest src fix
-          ((DUnmodeled (sp-of t) "repr(unboxed) must appear on its own") : acc)
-        Some args | has-repr-item "niche" (string-split-on "," args) -> wrapper-decl (sp-of t) "niche" rest src fix
-          ((DUnmodeled (sp-of t) "repr(niche) must appear on its own") : acc)
-        Some args | has-repr-item "transparent" (string-split-on "," args) -> wrapper-decl (sp-of t) "transparent" rest src fix
-          ((DUnmodeled (sp-of t) "repr(transparent) combines with no other representation") : acc)
-        Some args | has-repr-item "value" (string-split-on "," args) -> wrapper-decl (sp-of t) args rest src fix acc
-        Some args | is-c-layout-repr (string-split-on "," args) -> wrapper-decl (sp-of t) args rest src fix acc
-        other -> (case inline-attribute text of
-          Some (family, hint) -> function-hint-decl [(sp-of t, family, hint)] [] rest src fix acc
-          None -> (case test-attribute text of
-            Some item -> function-hint-decl [] [(sp-of t, item)] rest src fix acc
-            None -> decl-step toks src fix acc)))
+        else case hotpatch-attribute text of
+          Some hp -> hotpatch-decl (sp-of t) hp rest src fix acc
+          None -> case repr-arguments text of
+            Some args | (args == "unboxed") || args == "transparent" || args == "niche" -> wrapper-decl (sp-of t) args rest src fix acc
+            Some args | has-repr-item "unboxed" (string-split-on "," args) -> wrapper-decl (sp-of t) "unboxed" rest src fix
+              ((DUnmodeled (sp-of t) "repr(unboxed) must appear on its own") : acc)
+            Some args | has-repr-item "niche" (string-split-on "," args) -> wrapper-decl (sp-of t) "niche" rest src fix
+              ((DUnmodeled (sp-of t) "repr(niche) must appear on its own") : acc)
+            Some args | has-repr-item "transparent" (string-split-on "," args) -> wrapper-decl (sp-of t) "transparent" rest src fix
+              ((DUnmodeled (sp-of t) "repr(transparent) combines with no other representation") : acc)
+            Some args | has-repr-item "value" (string-split-on "," args) -> wrapper-decl (sp-of t) args rest src fix acc
+            Some args | is-c-layout-repr (string-split-on "," args) -> wrapper-decl (sp-of t) args rest src fix acc
+            other -> (case inline-attribute text of
+              Some (family, hint) -> function-hint-decl [(sp-of t, family, hint)] [] rest src fix acc
+              None -> (case test-attribute text of
+                Some item -> function-hint-decl [] [(sp-of t, item)] rest src fix acc
+                None -> decl-step toks src fix acc)))
       TEOF -> POk (reverse acc) toks
       _ -> decl-step toks src fix acc
     [] -> POk (reverse acc) []
+
+  strip-quotes-opt :: String -> Option String
+  strip-quotes-opt raw =
+    let s = string-strip raw in
+    let n = string-length s in
+    if 2 <= n && string-starts-with "\"" s && string-ends-with "\"" s then
+      Some (string-slice s 1 (n - 1))
+    else None
+
+  all-ascii-digits :: String -> Nat -> Bool
+  all-ascii-digits s i = case string-char-at s i of
+    None -> i > 0
+    Some c ->
+      let cp = char-code c in
+      (48 <= cp && cp <= 57) && all-ascii-digits s (i + 1)
+
+  parse-hotpatch-kv :: List String -> HotpatchSpec -> Result String HotpatchSpec
+  parse-hotpatch-kv items hspec = case items of
+    [] -> Ok hspec
+    raw : rest ->
+      let item = string-strip raw in
+      if item == "" then parse-hotpatch-kv rest hspec
+      else case string-index-of "=" item of
+        None -> Err ("malformed `#[hotpatch]` argument `" <> item <> "`")
+        Some eq-pos ->
+          let key = string-strip (string-take eq-pos item) in
+          let val = string-strip (string-drop (eq-pos + 1) item) in
+          case hspec of
+            MkHotpatchSpec kind name slot strat st-repr ver ->
+              if key == "slot" then case strip-quotes-opt val of
+                Some s | string-strip s /= "" -> parse-hotpatch-kv rest (MkHotpatchSpec kind name s strat st-repr ver)
+                _ -> Err "`#[hotpatch(slot = ...)]` expects a non-empty quoted string"
+              else if key == "strategy" then case strip-quotes-opt val of
+                Some s | s == "drain" || s == "coexist" || s == "checkpoint" ->
+                  parse-hotpatch-kv rest (MkHotpatchSpec kind name slot (Some s) st-repr ver)
+                Some s -> Err ("unknown hotpatch strategy `" <> s <> "`; expected `drain`, `coexist`, or `checkpoint`")
+                None -> Err "`#[hotpatch(strategy = ...)]` expects `\"drain\"`, `\"coexist\"`, or `\"checkpoint\"`"
+              else if key == "state" then
+                if all-ascii-digits val 0 then
+                  parse-hotpatch-kv rest (MkHotpatchSpec kind name slot strat (Some (str-nat val)) ver)
+                else Err "`#[hotpatch(state = N)]` expects a non-negative integer"
+              else if key == "version" then
+                if all-ascii-digits val 0 then
+                  parse-hotpatch-kv rest (MkHotpatchSpec kind name slot strat st-repr (Some (str-nat val)))
+                else Err "`#[hotpatch(version = N)]` expects a non-negative integer"
+              else Err ("unknown `#[hotpatch]` option `" <> key <> "`; expected `slot`, `strategy`, `state`, or `version`")
+
+  hotpatch-attribute :: String -> Option (Result String HotpatchSpec)
+  hotpatch-attribute text =
+    let s = string-strip text in
+    let n = string-length s in
+    let base = MkHotpatchSpec "" "" "" None None None in
+    if s == "hotpatch" then Some (Ok base)
+    else if string-starts-with "hotpatch(" s && string-ends-with ")" s && 10 <= n then
+      let inner = string-strip (string-slice s 9 (n - 1)) in
+      if inner == "" then Some (Ok base)
+      else case strip-quotes-opt inner of
+        Some slot-s ->
+          if string-strip slot-s == "" then Some (Err "`#[hotpatch]` slot name must not be empty")
+          else Some (Ok (MkHotpatchSpec "" "" slot-s None None None))
+        None -> Some (parse-hotpatch-kv (string-split-on "," inner) base)
+    else if string-starts-with "hotpatch=" s && 10 <= n then
+      let inner = string-strip (string-drop 9 s) in
+      case strip-quotes-opt inner of
+        Some slot-s ->
+          if string-strip slot-s == "" then Some (Err "`#[hotpatch]` slot name must not be empty")
+          else Some (Ok (MkHotpatchSpec "" "" slot-s None None None))
+        None -> Some (Err "`#[hotpatch]` slot name must be quoted")
+    else None
+
+  finalize-hotpatch-decl :: Span -> Result String HotpatchSpec -> Decl -> List Decl -> List Decl
+  finalize-hotpatch-decl site hp d acc = case hp of
+    Err msg -> d : (DHotpatch site (Err msg)) : acc
+    Ok (MkHotpatchSpec _ _ slot strat st-repr ver) -> case d of
+      DRecord _ name _ _ ->
+        let final-slot = if slot == "" then name else slot in
+        d : (DHotpatch site (Ok (MkHotpatchSpec "state" name final-slot strat st-repr ver))) : acc
+      DSig _ name _ ->
+        let final-slot = if slot == "" then name else slot in
+        d : (DInlineHint site name (Ok "noinline")) : (DHotpatch site (Ok (MkHotpatchSpec "fn" name final-slot strat st-repr ver))) : acc
+      DFun _ name _ ->
+        let final-slot = if slot == "" then name else slot in
+        d : (DInlineHint site name (Ok "noinline")) : (DHotpatch site (Ok (MkHotpatchSpec "fn" name final-slot strat st-repr ver))) : acc
+      other ->
+        d : (DHotpatch site (Err "`#[hotpatch]` attaches to a module header, record declaration, or function declaration")) : acc
+
+  hotpatch-decl :: Span -> Result String HotpatchSpec -> List LToken -> Bytes -> List (String, Fix) -> List Decl -> Ps (List Decl)
+  hotpatch-decl site hp toks src fix acc = case toks of
+    t : rest -> if lt-virtual t && is-punct-t (lt-token t) ";" then hotpatch-decl site hp rest src fix acc
+      else case lt-token t of
+        TAttr text -> case repr-arguments text of
+          Some args -> case parse-decl-recover (field-attribute-tail rest) src fix of
+            POk d tail ->
+              let with-repr = case d of
+                    DRecord _ name _ fields -> (DWrapperLayout (sp-of t) name args (map (\field -> case field of (label, ty) -> label) fields)) : acc
+                    DData _ name _ _ -> (DWrapperLayout (sp-of t) name args []) : acc
+                    _ -> acc in
+              decls-loop tail src fix (finalize-hotpatch-decl site hp d with-repr)
+            PBad -> PBad
+          None -> hotpatch-decl site hp (field-attribute-tail rest) src fix acc
+        _ -> case parse-decl-recover toks src fix of
+          POk d tail -> decls-loop tail src fix (finalize-hotpatch-decl site hp d acc)
+          PBad -> PBad
+    [] -> PBad
 
   repr-arguments :: String -> Option String
   repr-arguments text = let trimmed = string-strip text in
@@ -1858,6 +1974,7 @@ module Cinch.Parse where
     else if w == "corec" then parse-marked-decl DCorec toks src fix
     else if w == "generate" then parse-generate-decl toks src fix
     else if w == "contract" then parse-contract toks src fix
+    else if w == "upgrade" then parse-upgrade toks src fix
     else if w == "infix" then parse-fixity toks
     else if w == "infixl" then parse-fixity toks
     else if w == "infixr" then parse-fixity toks
@@ -3259,6 +3376,59 @@ module Cinch.Parse where
           else if string-compare field "measure" == 0 then
             case parse-expr rhs src fix of
               POk expr tail -> parse-refines-clauses tail src fix view-opt (Some expr)
+              PBad -> PBad
+          else PBad
+      other -> PBad
+
+  -- `upgrade Old to New where { [migrate = f;] [rollback = g;] [related = r;] [strategy = "..."] }`
+  parse-upgrade :: List LToken -> Bytes -> List (String, Fix) -> Ps Decl
+  parse-upgrade toks src fix = case toks of
+    Cons kw after-kw -> case parse-ctor-name after-kw of
+      PBad -> PBad
+      POk old-name after-old -> case expect-word-t after-old "to" of
+        PBad -> PBad
+        POk _ after-to -> case parse-ctor-name after-to of
+          PBad -> PBad
+          POk new-name after-new -> case expect-word-t after-new "where" of
+            PBad -> PBad
+            POk _ after-where -> case expect-punct-t after-where "{" of
+              PBad -> PBad
+              POk _ opened -> case parse-upgrade-clauses opened src fix None None None None of
+                PBad -> PBad
+                POk (mig-opt, rb-opt, rel-opt, strat-opt) closed ->
+                  if at-boundary closed then
+                    POk (DUpgrade (sp-of kw) (MkUpgradeSyntax old-name new-name mig-opt rb-opt rel-opt strat-opt)) closed
+                  else PBad
+    Nil -> PBad
+
+  parse-upgrade-clauses :: List LToken -> Bytes -> List (String, Fix) -> Option Expr -> Option Expr -> Option Expr -> Option String -> Ps (Option Expr, Option Expr, Option Expr, Option String)
+  parse-upgrade-clauses toks src fix mig-opt rb-opt rel-opt strat-opt = case toks of
+    Nil -> PBad
+    Cons t rest -> case lt-token t of
+      TPunct p ->
+        if string-compare p ";" == 0 then parse-upgrade-clauses rest src fix mig-opt rb-opt rel-opt strat-opt
+        else if string-compare p "}" == 0 then POk (mig-opt, rb-opt, rel-opt, strat-opt) rest
+        else PBad
+      TEOF -> POk (mig-opt, rb-opt, rel-opt, strat-opt) toks
+      TVar field -> case expect-punct-t rest "=" of
+        PBad -> PBad
+        POk _ rhs ->
+          if string-compare field "migrate" == 0 then
+            case parse-expr rhs src fix of
+              POk expr tail -> parse-upgrade-clauses tail src fix (Some expr) rb-opt rel-opt strat-opt
+              PBad -> PBad
+          else if string-compare field "rollback" == 0 then
+            case parse-expr rhs src fix of
+              POk expr tail -> parse-upgrade-clauses tail src fix mig-opt (Some expr) rel-opt strat-opt
+              PBad -> PBad
+          else if string-compare field "related" == 0 then
+            case parse-expr rhs src fix of
+              POk expr tail -> parse-upgrade-clauses tail src fix mig-opt rb-opt (Some expr) strat-opt
+              PBad -> PBad
+          else if string-compare field "strategy" == 0 then
+            case parse-expr rhs src fix of
+              POk (ELitStr _ s) tail -> parse-upgrade-clauses tail src fix mig-opt rb-opt rel-opt (Some s)
+              POk other tail -> parse-upgrade-clauses tail src fix mig-opt rb-opt rel-opt (Some "#non-string")
               PBad -> PBad
           else PBad
       other -> PBad
