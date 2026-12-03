@@ -1049,4 +1049,166 @@ mod tests {
             rc::cinch_drop(ch);
         }
     }
+
+    /// Structural invariant check over `ChannelState` matching the formal
+    /// `BoundedChannelModel` invariants:
+    /// 1. `buffer.len() <= capacity`
+    /// 2. No live waiting receiver exists while `buffer` is non-empty
+    /// 3. No live waiting sender exists while `buffer.len() < capacity`
+    /// 4. No live waiting sender or receiver survives `closed`
+    fn assert_channel_invariants(ch: i64) {
+        let bx = unsafe { channel_cell(ch) };
+        let st = bx.state.lock();
+        assert!(
+            st.buffer.len() <= bx.capacity,
+            "capacity invariant violated: len={} > cap={}",
+            st.buffer.len(),
+            bx.capacity
+        );
+        let live_receivers = st
+            .receivers
+            .iter()
+            .filter(|w| w.token.state() == TOKEN_UNDECIDED)
+            .count();
+        let live_senders = st
+            .senders
+            .iter()
+            .filter(|w| w.token.state() == TOKEN_UNDECIDED)
+            .count();
+        if !st.buffer.is_empty() {
+            assert_eq!(
+                live_receivers, 0,
+                "liveness invariant violated: non-empty buffer with live receiver"
+            );
+        }
+        if st.buffer.len() < bx.capacity {
+            assert_eq!(
+                live_senders, 0,
+                "liveness invariant violated: free buffer slot with live sender"
+            );
+        }
+        if st.closed {
+            assert_eq!(live_senders, 0, "closure invariant violated: live sender after close");
+            assert_eq!(live_receivers, 0, "closure invariant violated: live receiver after close");
+        }
+    }
+
+    #[test]
+    fn select_token_at_most_one_winner_under_contention() {
+        use std::sync::atomic::{AtomicUsize, Ordering as AOrd};
+        use std::sync::Barrier;
+
+        for round in 0..400 {
+            let token = SelectToken::new();
+            let barrier = Arc::new(Barrier::new(4));
+            let wins = Arc::new(AtomicUsize::new(0));
+            let mut handles = Vec::new();
+            for tid in 0..4usize {
+                let tok = Arc::clone(&token);
+                let bar = Arc::clone(&barrier);
+                let w = Arc::clone(&wins);
+                handles.push(std::thread::spawn(move || {
+                    bar.wait();
+                    if tok.try_claim() {
+                        w.fetch_add(1, AOrd::SeqCst);
+                        let outcome = match tid {
+                            0 => TokenOutcome::Arm { arm: 0, closed: false },
+                            1 => TokenOutcome::Arm { arm: 1, closed: false },
+                            2 => TokenOutcome::Cancelled,
+                            _ => TokenOutcome::TimedOut,
+                        };
+                        tok.finish(outcome);
+                    }
+                }));
+            }
+            for h in handles {
+                h.join().unwrap();
+            }
+            assert_eq!(
+                wins.load(AOrd::SeqCst),
+                1,
+                "round {round}: SelectToken must allow exactly one winner"
+            );
+            assert_eq!(token.state(), TOKEN_READY);
+            let _ = token.take_outcome();
+        }
+    }
+
+    #[test]
+    fn opposing_select_orders_are_deadlock_free_and_conserve_messages() {
+        use std::sync::atomic::{AtomicI64, Ordering as AOrd};
+
+        unsafe {
+            // Two capacity-0 rendezvous channels raced in opposite arm orders
+            // across four threads: address-ordered locking prevents AB-BA deadlock,
+            // every message is either delivered once or returned once, and zero
+            // stale waiters remain afterwards.
+            let c1 = cinch_channel_new(0, block::SCAN_RAW as i64);
+            let c2 = cinch_channel_new(0, block::SCAN_RAW as i64);
+            let received_sum = Arc::new(AtomicI64::new(0));
+            let returned_sum = Arc::new(AtomicI64::new(0));
+
+            let rounds = 60i64;
+            let mut expected_sum = 0i64;
+            let mut threads = Vec::new();
+
+            for tid in 0..4i64 {
+                let rsum = Arc::clone(&received_sum);
+                let ret_sum = Arc::clone(&returned_sum);
+                for k in 1..=rounds {
+                    expected_sum += tid * 1000 + k;
+                }
+                threads.push(std::thread::spawn(move || {
+                    let (a, b) = if tid % 2 == 0 { (c1, c2) } else { (c2, c1) };
+                    for k in 1..=rounds {
+                        let msg = tid * 1000 + k;
+                        let sel = cinch_select_new();
+                        let s_idx = cinch_select_add_send(sel, a, msg);
+                        let r_idx = cinch_select_add_recv(sel, b);
+                        let winner = cinch_select_wait(sel, MODE_TIMEOUT, 5);
+                        let mut out = 0i64;
+                        if winner == s_idx {
+                            // Committed send: payload must have been consumed.
+                            assert_eq!(cinch_select_take_send(sel, s_idx, &mut out), 0);
+                        } else if winner == r_idx {
+                            if cinch_select_take_recv(sel, r_idx, &mut out) == 1 {
+                                rsum.fetch_add(out, AOrd::SeqCst);
+                            }
+                            assert_eq!(cinch_select_take_send(sel, s_idx, &mut out), 1);
+                            assert_eq!(out, msg);
+                            ret_sum.fetch_add(out, AOrd::SeqCst);
+                        } else {
+                            assert_eq!(winner, WAIT_TIMED_OUT);
+                            assert_eq!(cinch_select_take_send(sel, s_idx, &mut out), 1);
+                            assert_eq!(out, msg);
+                            ret_sum.fetch_add(out, AOrd::SeqCst);
+                        }
+                        rc::cinch_drop(sel);
+                    }
+                }));
+            }
+
+            for t in threads {
+                t.join().unwrap();
+            }
+
+            // Conservation: every single message was either received once or returned once.
+            assert_eq!(
+                received_sum.load(AOrd::SeqCst) + returned_sum.load(AOrd::SeqCst),
+                expected_sum,
+                "message conservation violated under opposing multi-channel select"
+            );
+
+            // Stale-waiter freedom & structural invariants on both channels.
+            assert_channel_invariants(c1);
+            assert_channel_invariants(c2);
+            assert!(channel_cell(c1).state.lock().senders.is_empty());
+            assert!(channel_cell(c1).state.lock().receivers.is_empty());
+            assert!(channel_cell(c2).state.lock().senders.is_empty());
+            assert!(channel_cell(c2).state.lock().receivers.is_empty());
+
+            rc::cinch_drop(c1);
+            rc::cinch_drop(c2);
+        }
+    }
 }
