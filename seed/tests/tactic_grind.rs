@@ -485,3 +485,44 @@ fn groebner_spoly_cancellation_and_signed_nonlinear_parity() {
         "stale evidence",
     );
 }
+
+#[test]
+fn nonmonic_spoly_scaled_amgm_and_multibinding_stale_parity() {
+    checks(&format!(
+        r#"{HELPERS}
+  proof amgm-unparen :: (a :: Int) -> (b :: Int) -> 2 * a * b <= a * a + b * b
+  proof amgm-unparen a b = by grind
+
+  proof neg-peel-m2 :: (a :: Int) -> (b :: Int) -> (ha :: 0 <= a) -> (hb :: 0 <= b) -> (0 - a) * b <= 0
+  proof neg-peel-m2 a b ha hb = by grind
+
+  proof scaled-m1 :: (i :: Int) -> (rows :: Int) -> (cols :: Int) -> (h :: i <= rows) -> (hc :: 0 <= cols) -> 2 * i * cols <= 2 * rows * cols
+  proof scaled-m1 i rows cols h hc = by grind
+
+  proof spoly-nonmonic :: (a :: Nat) -> (b :: Nat) -> (c :: Nat) -> (h1 :: 2 * a * b == 1) -> (h2 :: 3 * b * c == 1) -> f (2 * a) == f (3 * c)
+  proof spoly-nonmonic a b c h1 h2 = by grind
+
+  proof lin-nonunit-chain :: (a :: Nat) -> (b :: Nat) -> (c :: Nat) -> (h1 :: 2 * a == 3 * b) -> (h2 :: 3 * b == 2 * c) -> f a == f c
+  proof lin-nonunit-chain a b c h1 h2 = by grind
+
+  proof lin-nonunit-sum :: (a :: Int) -> (b :: Int) -> (c :: Int) -> (h1 :: 2 * a == 3 * b) -> (h2 :: 2 * a + 3 * c == 6) -> b + c == 2
+  proof lin-nonunit-sum a b c h1 h2 = by grind
+"#
+    ));
+
+    refuses(
+        r#"
+  unsafe-multistale :: forall region. Mut region Nat -> (k :: Nat) -> (x :: Nat) -> (y :: Nat) -> Option (Fin 5)
+  unsafe-multistale m k x y = case decide (k == copyOut m) of
+    Yes eq -> case decide (k * x == k * y) of
+      Yes hxy -> case decide (copyOut m /= 0) of
+        Yes hnz -> case decide (x < 5) of
+          Yes hlt -> let u = refSet m 0 in Some (Fin y (by grind))
+          No _ -> None
+        No _ -> None
+      No _ -> None
+    No _ -> None
+"#,
+        "stale evidence",
+    );
+}

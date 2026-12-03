@@ -6869,8 +6869,23 @@ module Cinch.Infer where
         Some [fact] -> (origin, write, fact) : (stale-proof-notes gamma rest st)
         other -> stale-proof-notes gamma rest st)
     other : rest -> stale-proof-notes gamma rest st
+  stale-note-facts :: List (Span, Span, Proposition) -> List Proposition
+  stale-note-facts notes = case notes of
+    [] -> []
+    (_, _, fact) : rest -> fact : (stale-note-facts rest)
+
   stale-proof-message :: List CheckedBinding -> Store -> (List Proposition -> Bool) -> Option String
-  stale-proof-message env st proves = stale-proof-with (proof-facts env) proves (stale-proof-notes (proof-context env st) env st)
+  stale-proof-message env st proves =
+    let notes = stale-proof-notes (proof-context env st) env st in
+    let live = proof-facts env in
+    case stale-proof-with live proves notes of
+      Some msg -> Some msg
+      None -> case notes of
+        [] -> None
+        _ : [] -> None
+        (origin, write, _) : _ ->
+          if proves (stale-note-facts notes <> live) then Some (stale-evidence-message origin write)
+          else None
   stale-proof-with :: List Proposition -> (List Proposition -> Bool) -> List (Span, Span, Proposition) -> Option String
   stale-proof-with live proves notes = case notes of
     [] -> None

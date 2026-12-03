@@ -639,23 +639,26 @@ fn strip_one_var(m: &GMono, var: NodeId) -> Option<GMono> {
     }
 }
 
-fn reduce_poly_mono(p: &GPoly, mono_rules: &[(GMono, u64, GPoly)]) -> Option<GPoly> {
+fn reduce_poly_mono(p: &GPoly, mono_rules: &[(GMono, u64, i128, GPoly)]) -> Option<GPoly> {
     if mono_rules.is_empty() {
         return Some(p.clone());
     }
     let mut cur = p.clone();
     for _ in 0..MAX_POLY_REDUCE_STEPS {
-        let mut hit: Option<(usize, GMono, &GPoly)> = None;
-        for (idx, (m, _)) in cur.terms.iter().enumerate().rev() {
-            if m.as_slice().len() < 2 {
+        let mut hit: Option<(usize, GMono, i128, &GPoly)> = None;
+        for (idx, (m, c)) in cur.terms.iter().enumerate().rev() {
+            if m.as_slice().is_empty() {
                 break;
             }
-            for (lm, lm_mask, rhs) in mono_rules {
+            for (lm, lm_mask, lc, rhs) in mono_rules {
                 if (cur.var_mask & *lm_mask) != *lm_mask {
                     continue;
                 }
+                if *lc != 1 && *c % *lc != 0 {
+                    continue;
+                }
                 if let Some(q) = mono_div(m, lm) {
-                    hit = Some((idx, q, rhs));
+                    hit = Some((idx, q, *lc, rhs));
                     break;
                 }
             }
@@ -663,10 +666,11 @@ fn reduce_poly_mono(p: &GPoly, mono_rules: &[(GMono, u64, GPoly)]) -> Option<GPo
                 break;
             }
         }
-        let Some((idx, q, rhs)) = hit else {
+        let Some((idx, q, lc, rhs)) = hit else {
             return Some(cur);
         };
-        let (_, coeff) = cur.terms.remove(idx);
+        let (_, raw_coeff) = cur.terms.remove(idx);
+        let coeff = if lc == 1 { raw_coeff } else { raw_coeff / lc };
         cur.recompute_var_mask();
         cur.witness = merge_witnesses(&cur.witness, &rhs.witness);
         merge_opt_hyps(&mut cur.extra_hyps, &rhs.extra_hyps);
@@ -693,7 +697,7 @@ fn poly_needs_rules(
     p: &GPoly,
     pivot_bits: &BitSet,
     pivot_mask64: u64,
-    mono_rules: &[(GMono, u64, GPoly)],
+    mono_rules: &[(GMono, u64, i128, GPoly)],
 ) -> bool {
     let hit64 = p.var_mask & pivot_mask64;
     if hit64 != 0 {
@@ -706,12 +710,14 @@ fn poly_needs_rules(
             }
         }
     }
-    if !mono_rules.is_empty() && p.terms.iter().any(|(m, _)| m.as_slice().len() >= 2) {
-        for (lm, lm_mask, _) in mono_rules {
+    if !mono_rules.is_empty() && !p.terms.is_empty() {
+        for (lm, lm_mask, lc, _) in mono_rules {
             if (p.var_mask & *lm_mask) != *lm_mask {
                 continue;
             }
-            if p.terms.iter().any(|(m, _)| m.as_slice().len() >= 2 && mono_div(m, lm).is_some()) {
+            if p.terms.iter().any(|(m, c)| {
+                (*lc == 1 || *c % *lc == 0) && mono_div(m, lm).is_some()
+            }) {
                 return true;
             }
         }
@@ -722,7 +728,7 @@ fn poly_needs_rules(
 fn apply_poly_rules(
     p: &GPoly,
     rules: &[(NodeId, GPoly)],
-    mono_rules: &[(GMono, u64, GPoly)],
+    mono_rules: &[(GMono, u64, i128, GPoly)],
 ) -> Option<GPoly> {
     if rules.is_empty() && mono_rules.is_empty() {
         return Some(p.clone());
@@ -1609,7 +1615,7 @@ impl EGraph {
         // polynomial substitutions plus bounded deglex nonlinear rules and
         // bounded Buchberger S-polynomials.
         let mut rules: Vec<(NodeId, GPoly)> = Vec::new();
-        let mut mono_rules: Vec<(GMono, u64, GPoly)> = Vec::new();
+        let mut mono_rules: Vec<(GMono, u64, i128, GPoly)> = Vec::new();
         let mut pivot_bits = BitSet::new();
         let mut pivot_mask64: u64 = 0;
         let mut contra: Option<(i128, Vec<(NodeId, NodeId)>, Option<Box<Vec<HypId>>>)> = None;
@@ -1618,7 +1624,7 @@ impl EGraph {
         let process_poly_eq = |eg: &EGraph,
                                mut diff: GPoly,
                                rules: &mut Vec<(NodeId, GPoly)>,
-                               mono_rules: &mut Vec<(GMono, u64, GPoly)>,
+                               mono_rules: &mut Vec<(GMono, u64, i128, GPoly)>,
                                pivot_bits: &mut BitSet,
                                pivot_mask64: &mut u64,
                                contra: &mut Option<(i128, Vec<(NodeId, NodeId)>, Option<Box<Vec<HypId>>>)>,
@@ -1728,16 +1734,16 @@ impl EGraph {
                                 // Also re-queue any existing nonlinear rule whose LM or RHS
                                 // mentions `pivot` so the new linear rule eliminates it cleanly.
                                 let pmask = var_bit64(pivot);
-                                let mut kept_monos: Vec<(GMono, u64, GPoly)> =
+                                let mut kept_monos: Vec<(GMono, u64, i128, GPoly)> =
                                     Vec::with_capacity(mono_rules.len());
-                                for (lm, lm_mask, mrhs) in mono_rules.drain(..) {
+                                for (lm, lm_mask, lc, mrhs) in mono_rules.drain(..) {
                                     let mentions_pivot = lm.contains(pivot)
                                         || ((mrhs.var_mask & pmask) != 0
                                             && (pivot < 63 || mrhs.terms.iter().any(|(m, _)| m.contains(pivot))));
                                     if mentions_pivot && pending.len() < MAX_POLY_WORKLIST {
                                         let lm_poly = GPoly {
                                             constant: 0,
-                                            terms: vec![(lm.clone(), 1)],
+                                            terms: vec![(lm.clone(), lc)],
                                             witness: mrhs.witness.clone(),
                                             extra_hyps: mrhs.extra_hyps.clone(),
                                             var_mask: lm_mask,
@@ -1754,7 +1760,7 @@ impl EGraph {
                                             continue;
                                         }
                                     }
-                                    kept_monos.push((lm, lm_mask, mrhs));
+                                    kept_monos.push((lm, lm_mask, lc, mrhs));
                                 }
                                 *mono_rules = kept_monos;
                                 pivot_bits.insert(pivot);
@@ -1768,21 +1774,60 @@ impl EGraph {
                 }
             }
 
-            // 2. Fallback: orient a monic nonlinear leading term under deglex order.
+            // 2. Fallback: orient a (possibly non-monic, 1 <= |lc| <= 1024) nonlinear or
+            //    non-unit degree-1 leading term under deglex order, inter-reducing existing rules.
             if !oriented_linear && mono_rules.len() < MAX_MONO_RULES {
-                if let Some((lm, lc)) = diff.terms.last() {
-                    if lm.as_slice().len() >= 2
-                        && (*lc == 1 || *lc == -1)
-                        && !mono_rules.iter().any(|(em, _, _)| mono_div(lm, em).is_some())
+                if let Some((lm, raw_lc)) = diff.terms.last() {
+                    let abs_lc = raw_lc.abs();
+                    let lm_len = lm.as_slice().len();
+                    let eligible_coeff = (lm_len >= 2 && (1..=1024).contains(&abs_lc))
+                        || (lm_len == 1 && (2..=1024).contains(&abs_lc));
+                    if eligible_coeff
+                        && !mono_rules
+                            .iter()
+                            .any(|(em, _, elc, _)| abs_lc % *elc == 0 && mono_div(lm, em).is_some())
                     {
                         let lm_owned = lm.clone();
                         let lm_mask = mono_var_mask(&lm_owned);
-                        let lc_val = *lc;
+                        let rhs_scale = if *raw_lc > 0 { -1 } else { 1 };
                         diff.terms.pop();
                         diff.recompute_var_mask();
-                        if let Some(rhs) = diff.scale(-lc_val) {
+                        if let Some(rhs) = diff.scale(rhs_scale) {
                             if rhs.terms.len() <= MAX_POLY_TERMS {
-                                mono_rules.push((lm_owned, lm_mask, rhs));
+                                let mut kept_monos: Vec<(GMono, u64, i128, GPoly)> =
+                                    Vec::with_capacity(mono_rules.len() + 1);
+                                for (em, em_mask, elc, erhs) in mono_rules.drain(..) {
+                                    let subsumed =
+                                        elc % abs_lc == 0 && mono_div(&em, &lm_owned).is_some();
+                                    let rhs_hit = (erhs.var_mask & lm_mask) == lm_mask
+                                        && erhs.terms.iter().any(|(m, c)| {
+                                            (abs_lc == 1 || *c % abs_lc == 0)
+                                                && mono_div(m, &lm_owned).is_some()
+                                        });
+                                    if (subsumed || rhs_hit) && pending.len() < MAX_POLY_WORKLIST {
+                                        let em_poly = GPoly {
+                                            constant: 0,
+                                            terms: vec![(em.clone(), elc)],
+                                            witness: erhs.witness.clone(),
+                                            extra_hyps: erhs.extra_hyps.clone(),
+                                            var_mask: em_mask,
+                                        };
+                                        let rhs_clean = GPoly {
+                                            constant: erhs.constant,
+                                            terms: erhs.terms.clone(),
+                                            witness: Vec::new(),
+                                            extra_hyps: None,
+                                            var_mask: erhs.var_mask,
+                                        };
+                                        if let Some(requeued) = em_poly.sub(&rhs_clean) {
+                                            pending.push(requeued);
+                                            continue;
+                                        }
+                                    }
+                                    kept_monos.push((em, em_mask, elc, erhs));
+                                }
+                                kept_monos.push((lm_owned, lm_mask, abs_lc, rhs));
+                                *mono_rules = kept_monos;
                             }
                         }
                     }
@@ -1792,7 +1837,7 @@ impl EGraph {
 
         let drain_pending = |eg: &EGraph,
                              rules: &mut Vec<(NodeId, GPoly)>,
-                             mono_rules: &mut Vec<(GMono, u64, GPoly)>,
+                             mono_rules: &mut Vec<(GMono, u64, i128, GPoly)>,
                              pivot_bits: &mut BitSet,
                              pivot_mask64: &mut u64,
                              contra: &mut Option<(i128, Vec<(NodeId, NodeId)>, Option<Box<Vec<HypId>>>)>,
@@ -1867,9 +1912,9 @@ impl EGraph {
             while spoly_pairs < MAX_SPOLY_PAIRS {
                 let mut picked: Option<(usize, usize, GMono)> = None;
                 'search: for i in 0..mono_rules.len() {
-                    let (ref lm_i, mask_i, _) = mono_rules[i];
+                    let (ref lm_i, mask_i, _, _) = mono_rules[i];
                     for j in (i + 1)..mono_rules.len() {
-                        let (ref lm_j, mask_j, _) = mono_rules[j];
+                        let (ref lm_j, mask_j, _, _) = mono_rules[j];
                         if (mask_i & mask_j) == 0 {
                             continue;
                         }
@@ -1896,8 +1941,8 @@ impl EGraph {
                 let Some((i, j, g)) = picked else {
                     break;
                 };
-                let (ref lm_i, _, ref rhs_i) = mono_rules[i];
-                let (ref lm_j, _, ref rhs_j) = mono_rules[j];
+                let (ref lm_i, _, lc_i, ref rhs_i) = mono_rules[i];
+                let (ref lm_j, _, lc_j, ref rhs_j) = mono_rules[j];
                 let key = if cmp_gmono(lm_i.as_slice(), lm_j.as_slice()) != std::cmp::Ordering::Greater {
                     (lm_i.clone(), lm_j.clone())
                 } else {
@@ -1908,8 +1953,13 @@ impl EGraph {
 
                 let Some(q1) = mono_div(lm_j, &g) else { continue };
                 let Some(q2) = mono_div(lm_i, &g) else { continue };
-                let Some(s1) = shift_poly(rhs_j, &q2) else { continue };
-                let Some(s2) = shift_poly(rhs_i, &q1) else { continue };
+                let d = gcd_u128(lc_i as u128, lc_j as u128) as i128;
+                let m_i = lc_j / d;
+                let m_j = lc_i / d;
+                let Some(s1_raw) = shift_poly(rhs_j, &q2) else { continue };
+                let Some(s2_raw) = shift_poly(rhs_i, &q1) else { continue };
+                let Some(s1) = (if m_j == 1 { Some(s1_raw) } else { s1_raw.scale(m_j) }) else { continue };
+                let Some(s2) = (if m_i == 1 { Some(s2_raw) } else { s2_raw.scale(m_i) }) else { continue };
                 let Some(spoly) = s1.sub(&s2) else { continue };
                 if pending.len() < MAX_POLY_WORKLIST {
                     pending.push(spoly);
@@ -2815,6 +2865,64 @@ fn extract_term_offset(eg: &EGraph, t: &ITerm) -> Option<(NodeId, i128)> {
     eg.lookup(t).map(|id| (id, 0))
 }
 
+fn peel_scalar_node(
+    eg: &EGraph,
+    id: NodeId,
+    depth: u8,
+    deps: &mut Vec<HypId>,
+) -> (i128, NodeId) {
+    if depth == 0 {
+        return (1, id);
+    }
+    match eg.nodes[id] {
+        ENode::Bin(IdxOp::Mul, x, y) => {
+            let rx = eg.find(x);
+            if let Some((k, nk)) = eg.class_const(rx) {
+                if k != 0 {
+                    let mut d = Vec::new();
+                    eg.explain(x, nk, &mut d);
+                    let (k2, base) = peel_scalar_node(eg, y, depth - 1, deps);
+                    if let Some(prod) = k.checked_mul(k2) {
+                        if prod.abs() <= 1024 {
+                            merge_hyps(deps, &d);
+                            return (prod, base);
+                        }
+                    }
+                }
+            }
+            let ry = eg.find(y);
+            if let Some((k, nk)) = eg.class_const(ry) {
+                if k != 0 {
+                    let mut d = Vec::new();
+                    eg.explain(y, nk, &mut d);
+                    let (k2, base) = peel_scalar_node(eg, x, depth - 1, deps);
+                    if let Some(prod) = k.checked_mul(k2) {
+                        if prod.abs() <= 1024 {
+                            merge_hyps(deps, &d);
+                            return (prod, base);
+                        }
+                    }
+                }
+            }
+            (1, id)
+        }
+        ENode::Bin(IdxOp::Sub, x, y) => {
+            let rx = eg.find(x);
+            if let Some((0, nx)) = eg.class_const(rx) {
+                let mut d = Vec::new();
+                eg.explain(x, nx, &mut d);
+                let (k2, base) = peel_scalar_node(eg, y, depth - 1, deps);
+                if let Some(negk) = k2.checked_neg() {
+                    merge_hyps(deps, &d);
+                    return (negk, base);
+                }
+            }
+            (1, id)
+        }
+        _ => (1, id),
+    }
+}
+
 fn emit_product_monotonicity_lemmas(
     eg: &EGraph,
     facts: &[Fact],
@@ -2822,13 +2930,20 @@ fn emit_product_monotonicity_lemmas(
     hyps: &mut Vec<PTerm>,
     deps: &mut Vec<Vec<HypId>>,
 ) {
-    let mut muls: Vec<(NodeId, NodeId, NodeId, NodeId, NodeId)> = Vec::new();
+    let mut muls: Vec<(NodeId, i128, NodeId, NodeId, NodeId, NodeId, Vec<HypId>)> = Vec::new();
     for (id, node) in eg.nodes.iter().enumerate() {
         if let ENode::Bin(IdxOp::Mul, a, b) = *node {
             let ra = eg.find(a);
             let rb = eg.find(b);
             if eg.class_const(ra).is_none() && eg.class_const(rb).is_none() {
-                muls.push((id, a, b, ra, rb));
+                let mut pdeps = Vec::new();
+                let (ka, ba) = peel_scalar_node(eg, a, 4, &mut pdeps);
+                let (kb, bb) = peel_scalar_node(eg, b, 4, &mut pdeps);
+                if let Some(scale) = ka.checked_mul(kb) {
+                    if scale != 0 && scale.abs() <= 1024 {
+                        muls.push((id, scale, ba, bb, eg.find(ba), eg.find(bb), pdeps));
+                    }
+                }
             }
         }
     }
@@ -3187,61 +3302,78 @@ fn emit_product_monotonicity_lemmas(
         }
     }
 
-    // Rule M0: Squares `x * x >= 0` (and `>= 1` when `x /= 0`) + AM-GM `2*x*y <= x*x + y*y`.
-    let mut squares: Vec<(NodeId, NodeId, NodeId, NodeId)> = Vec::new();
-    for &(m, a, b, ra, rb) in &muls {
-        if ra == rb {
-            squares.push((m, a, b, ra));
+    // Rule M0: Squares `k * (x * x)` and scalar-peeled AM-GM `2 * (a * b) <= s * (a * a + b * b)`.
+    let mut squares: Vec<(NodeId, NodeId, NodeId, NodeId, Vec<HypId>)> = Vec::new();
+    for (m, scale, ba, bb, rba, rbb, pdeps) in &muls {
+        let (m, scale, ba, bb, rba, rbb) = (*m, *scale, *ba, *bb, *rba, *rbb);
+        if rba == rbb {
+            if scale == 1 {
+                squares.push((m, ba, bb, rba, pdeps.clone()));
+            }
             if emitted >= MAX_MONO_LEMMAS {
                 continue;
             }
-            let mut sq_d = Vec::new();
-            eg.explain(a, ra, &mut sq_d);
-            eg.explain(b, ra, &mut sq_d);
+            let mut sq_d = pdeps.clone();
+            eg.explain(ba, rba, &mut sq_d);
+            eg.explain(bb, rba, &mut sq_d);
             let rm = eg.rewrite_term_for_la(&eg.node_terms[m], &mut sq_d);
+            let cmp0 = if scale > 0 { IdxCmp::Ge } else { IdxCmp::Le };
             push_lemma(
                 hyps,
                 deps,
                 &mut emitted,
-                PTerm::Cmp(IdxCmp::Ge, Box::new(rm.clone()), Box::new(ITerm::Num("0".into()))),
+                PTerm::Cmp(cmp0, Box::new(rm.clone()), Box::new(ITerm::Num("0".into()))),
                 sq_d.clone(),
             );
-            if nz_bits.contains(ra) && emitted < MAX_MONO_LEMMAS {
+            if nz_bits.contains(rba) && emitted < MAX_MONO_LEMMAS {
                 let mut nz_sq_d = sq_d;
-                merge_hyps(&mut nz_sq_d, find_dep(&nz_deps, ra));
+                merge_hyps(&mut nz_sq_d, find_dep(&nz_deps, rba));
                 push_lemma(
                     hyps,
                     deps,
                     &mut emitted,
-                    PTerm::Cmp(IdxCmp::Ge, Box::new(rm), Box::new(ITerm::Num("1".into()))),
+                    PTerm::Cmp(cmp0, Box::new(rm), Box::new(ITerm::Num(scale.to_string().into()))),
                     nz_sq_d,
                 );
             }
         }
     }
     if squares.len() >= 2 && emitted < MAX_MONO_LEMMAS {
+        let scale_sum = |k: i128, sum_sq: ITerm| -> ITerm {
+            if k == 1 {
+                sum_sq
+            } else {
+                ITerm::Bin(IdxOp::Mul, Box::new(ITerm::Num(k.to_string().into())), Box::new(sum_sq))
+            }
+        };
         for i in 0..squares.len() {
-            let (maa, a1, a2, rx) = squares[i];
+            let (maa, a1, a2, rx, ref sq_da) = squares[i];
             for j in (i + 1)..squares.len() {
                 if emitted >= MAX_MONO_LEMMAS {
                     break;
                 }
-                let (mbb, b1, b2, ry) = squares[j];
+                let (mbb, b1, b2, ry, ref sq_db) = squares[j];
                 if rx == ry {
                     continue;
                 }
-                for &(mab, ab_l, ab_r, rab_l, rab_r) in &muls {
+                for (mab, scale, ab_l, ab_r, rab_l, rab_r, pdeps) in &muls {
                     if emitted >= MAX_MONO_LEMMAS {
                         break;
                     }
-                    let (ax_node, by_node) = if rab_l == rx && rab_r == ry {
-                        (ab_l, ab_r)
-                    } else if rab_l == ry && rab_r == rx {
-                        (ab_r, ab_l)
+                    let abs_s = scale.abs();
+                    if abs_s == 0 || abs_s > 16 {
+                        continue;
+                    }
+                    let (ax_node, by_node) = if *rab_l == rx && *rab_r == ry {
+                        (*ab_l, *ab_r)
+                    } else if *rab_l == ry && *rab_r == rx {
+                        (*ab_r, *ab_l)
                     } else {
                         continue;
                     };
-                    let mut ad = Vec::new();
+                    let mut ad = sq_da.clone();
+                    merge_hyps(&mut ad, sq_db);
+                    merge_hyps(&mut ad, pdeps);
                     eg.explain(a1, rx, &mut ad);
                     eg.explain(a2, rx, &mut ad);
                     eg.explain(b1, ry, &mut ad);
@@ -3250,169 +3382,154 @@ fn emit_product_monotonicity_lemmas(
                     eg.explain(by_node, ry, &mut ad);
                     let raa = eg.rewrite_term_for_la(&eg.node_terms[maa], &mut ad);
                     let rbb = eg.rewrite_term_for_la(&eg.node_terms[mbb], &mut ad);
-                    let rab = eg.rewrite_term_for_la(&eg.node_terms[mab], &mut ad);
-                    let two_ab = ITerm::Bin(IdxOp::Mul, Box::new(ITerm::Num("2".into())), Box::new(rab));
+                    let rab = eg.rewrite_term_for_la(&eg.node_terms[*mab], &mut ad);
                     let sum_sq = ITerm::Bin(IdxOp::Add, Box::new(raa), Box::new(rbb));
-                    push_lemma(
-                        hyps,
-                        deps,
-                        &mut emitted,
-                        PTerm::Cmp(IdxCmp::Le, Box::new(two_ab.clone()), Box::new(sum_sq.clone())),
-                        ad.clone(),
-                    );
-                    let pos_sum = ITerm::Bin(IdxOp::Add, Box::new(sum_sq), Box::new(two_ab));
-                    push_lemma(
-                        hyps,
-                        deps,
-                        &mut emitted,
-                        PTerm::Cmp(IdxCmp::Ge, Box::new(pos_sum), Box::new(ITerm::Num("0".into()))),
-                        ad,
-                    );
+                    if abs_s % 2 == 0 {
+                        let rhs = scale_sum(abs_s / 2, sum_sq);
+                        push_lemma(
+                            hyps,
+                            deps,
+                            &mut emitted,
+                            PTerm::Cmp(IdxCmp::Le, Box::new(rab.clone()), Box::new(rhs.clone())),
+                            ad.clone(),
+                        );
+                        let pos_sum = ITerm::Bin(IdxOp::Add, Box::new(rhs), Box::new(rab));
+                        push_lemma(
+                            hyps,
+                            deps,
+                            &mut emitted,
+                            PTerm::Cmp(IdxCmp::Ge, Box::new(pos_sum), Box::new(ITerm::Num("0".into()))),
+                            ad,
+                        );
+                    } else {
+                        let two_ab = ITerm::Bin(IdxOp::Mul, Box::new(ITerm::Num("2".into())), Box::new(rab));
+                        let rhs = scale_sum(abs_s, sum_sq);
+                        push_lemma(
+                            hyps,
+                            deps,
+                            &mut emitted,
+                            PTerm::Cmp(IdxCmp::Le, Box::new(two_ab.clone()), Box::new(rhs.clone())),
+                            ad.clone(),
+                        );
+                        let pos_sum = ITerm::Bin(IdxOp::Add, Box::new(rhs), Box::new(two_ab));
+                        push_lemma(
+                            hyps,
+                            deps,
+                            &mut emitted,
+                            PTerm::Cmp(IdxCmp::Ge, Box::new(pos_sum), Box::new(ITerm::Num("0".into()))),
+                            ad,
+                        );
+                    }
                 }
             }
         }
     }
 
-    // Rule M2 (signed): single-product bounds from same-sign or opposite-sign factors.
-    for &(m, a, b, ra, rb) in &muls {
+    // Rule M2 (signed & scalar-peeled): single-product bounds from same-sign or opposite-sign factors.
+    for (m, scale, a, b, ra, rb, pdeps) in &muls {
         if emitted >= MAX_MONO_LEMMAS {
             break;
         }
-        if nonneg_bits.contains(ra) && nonneg_bits.contains(rb) {
-            let mut base_d = Vec::new();
+        let (m, scale, a, b, ra, rb) = (*m, *scale, *a, *b, *ra, *rb);
+        let nn_a = nonneg_bits.contains(ra);
+        let nn_b = nonneg_bits.contains(rb);
+        let np_a = nonpos_bits.contains(ra);
+        let np_b = nonpos_bits.contains(rb);
+        let same_nn = nn_a && nn_b;
+        let same_np = np_a && np_b;
+        let opp_a = nn_a && np_b;
+        let opp_b = np_a && nn_b;
+        if !same_nn && !same_np && !opp_a && !opp_b {
+            continue;
+        }
+
+        let mut base_d = pdeps.clone();
+        if same_nn {
             merge_hyps(&mut base_d, find_dep(&nonneg_deps, ra));
             merge_hyps(&mut base_d, find_dep(&nonneg_deps, rb));
-            eg.explain(a, ra, &mut base_d);
-            eg.explain(b, rb, &mut base_d);
-            let rm = eg.rewrite_term_for_la(&eg.node_terms[m], &mut base_d);
-            push_lemma(
-                hyps,
-                deps,
-                &mut emitted,
-                PTerm::Cmp(IdxCmp::Ge, Box::new(rm.clone()), Box::new(ITerm::Num("0".into()))),
-                base_d.clone(),
-            );
-            let pa = if pos_bits.contains(ra) { Some(find_dep(&pos_deps, ra)) } else { None };
-            let pb = if pos_bits.contains(rb) { Some(find_dep(&pos_deps, rb)) } else { None };
-            if let (Some(pda), Some(pdb)) = (pa, pb) {
-                let mut pd = base_d.clone();
-                merge_hyps(&mut pd, pda);
-                merge_hyps(&mut pd, pdb);
-                push_lemma(
-                    hyps,
-                    deps,
-                    &mut emitted,
-                    PTerm::Cmp(IdxCmp::Ge, Box::new(rm.clone()), Box::new(ITerm::Num("1".into()))),
-                    pd.clone(),
-                );
-                let mut d_ra = pd.clone();
-                let rew_a = eg.rewrite_term_for_la(&eg.node_terms[ra], &mut d_ra);
-                push_lemma(
-                    hyps,
-                    deps,
-                    &mut emitted,
-                    PTerm::Cmp(IdxCmp::Ge, Box::new(rm.clone()), Box::new(rew_a)),
-                    d_ra,
-                );
-                let mut d_rb = pd;
-                let rew_b = eg.rewrite_term_for_la(&eg.node_terms[rb], &mut d_rb);
-                push_lemma(
-                    hyps,
-                    deps,
-                    &mut emitted,
-                    PTerm::Cmp(IdxCmp::Ge, Box::new(rm), Box::new(rew_b)),
-                    d_rb,
-                );
-            } else if let Some(pdb) = pb {
-                let mut pd = base_d;
-                merge_hyps(&mut pd, pdb);
-                let rew_a = eg.rewrite_term_for_la(&eg.node_terms[ra], &mut pd);
-                push_lemma(
-                    hyps,
-                    deps,
-                    &mut emitted,
-                    PTerm::Cmp(IdxCmp::Ge, Box::new(rm), Box::new(rew_a)),
-                    pd,
-                );
-            } else if let Some(pda) = pa {
-                let mut pd = base_d;
-                merge_hyps(&mut pd, pda);
-                let rew_b = eg.rewrite_term_for_la(&eg.node_terms[rb], &mut pd);
-                push_lemma(
-                    hyps,
-                    deps,
-                    &mut emitted,
-                    PTerm::Cmp(IdxCmp::Ge, Box::new(rm), Box::new(rew_b)),
-                    pd,
-                );
-            }
-        } else if nonpos_bits.contains(ra) && nonpos_bits.contains(rb) {
-            let mut base_d = Vec::new();
+        } else if same_np {
             merge_hyps(&mut base_d, find_dep(&nonpos_deps, ra));
             merge_hyps(&mut base_d, find_dep(&nonpos_deps, rb));
-            eg.explain(a, ra, &mut base_d);
-            eg.explain(b, rb, &mut base_d);
-            let rm = eg.rewrite_term_for_la(&eg.node_terms[m], &mut base_d);
+        } else if opp_a {
+            merge_hyps(&mut base_d, find_dep(&nonneg_deps, ra));
+            merge_hyps(&mut base_d, find_dep(&nonpos_deps, rb));
+        } else {
+            merge_hyps(&mut base_d, find_dep(&nonpos_deps, ra));
+            merge_hyps(&mut base_d, find_dep(&nonneg_deps, rb));
+        }
+        eg.explain(a, ra, &mut base_d);
+        eg.explain(b, rb, &mut base_d);
+        let rm = eg.rewrite_term_for_la(&eg.node_terms[m], &mut base_d);
+
+        let same_sign = same_nn || same_np;
+        let expect_nonneg = (scale > 0 && same_sign) || (scale < 0 && !same_sign);
+        let cmp0 = if expect_nonneg { IdxCmp::Ge } else { IdxCmp::Le };
+        push_lemma(
+            hyps,
+            deps,
+            &mut emitted,
+            PTerm::Cmp(cmp0, Box::new(rm.clone()), Box::new(ITerm::Num("0".into()))),
+            base_d.clone(),
+        );
+
+        let pa = pos_bits.contains(ra);
+        let pb = pos_bits.contains(rb);
+        let nga = neg_bits.contains(ra);
+        let ngb = neg_bits.contains(rb);
+        let strict = if same_nn {
+            pa && pb
+        } else if same_np {
+            nga && ngb
+        } else if opp_a {
+            pa && ngb
+        } else {
+            nga && pb
+        };
+        if strict {
+            let mut sd = base_d.clone();
+            if same_nn {
+                merge_hyps(&mut sd, find_dep(&pos_deps, ra));
+                merge_hyps(&mut sd, find_dep(&pos_deps, rb));
+            } else if same_np {
+                merge_hyps(&mut sd, find_dep(&neg_deps, ra));
+                merge_hyps(&mut sd, find_dep(&neg_deps, rb));
+            } else if opp_a {
+                merge_hyps(&mut sd, find_dep(&pos_deps, ra));
+                merge_hyps(&mut sd, find_dep(&neg_deps, rb));
+            } else {
+                merge_hyps(&mut sd, find_dep(&neg_deps, ra));
+                merge_hyps(&mut sd, find_dep(&pos_deps, rb));
+            }
+            let bound = if expect_nonneg { scale.abs() } else { -scale.abs() };
             push_lemma(
                 hyps,
                 deps,
                 &mut emitted,
-                PTerm::Cmp(IdxCmp::Ge, Box::new(rm.clone()), Box::new(ITerm::Num("0".into()))),
-                base_d.clone(),
+                PTerm::Cmp(cmp0, Box::new(rm.clone()), Box::new(ITerm::Num(bound.to_string().into()))),
+                sd,
             );
-            if neg_bits.contains(ra) && neg_bits.contains(rb) {
-                let mut nd = base_d;
-                merge_hyps(&mut nd, find_dep(&neg_deps, ra));
-                merge_hyps(&mut nd, find_dep(&neg_deps, rb));
-                push_lemma(
-                    hyps,
-                    deps,
-                    &mut emitted,
-                    PTerm::Cmp(IdxCmp::Ge, Box::new(rm), Box::new(ITerm::Num("1".into()))),
-                    nd,
-                );
-            }
-        } else {
-            let opp_a = nonneg_bits.contains(ra) && nonpos_bits.contains(rb);
-            let opp_b = nonpos_bits.contains(ra) && nonneg_bits.contains(rb);
-            if opp_a || opp_b {
-                let mut base_d = Vec::new();
-                if opp_a {
-                    merge_hyps(&mut base_d, find_dep(&nonneg_deps, ra));
-                    merge_hyps(&mut base_d, find_dep(&nonpos_deps, rb));
-                } else {
-                    merge_hyps(&mut base_d, find_dep(&nonpos_deps, ra));
-                    merge_hyps(&mut base_d, find_dep(&nonneg_deps, rb));
-                }
-                eg.explain(a, ra, &mut base_d);
-                eg.explain(b, rb, &mut base_d);
-                let rm = eg.rewrite_term_for_la(&eg.node_terms[m], &mut base_d);
-                push_lemma(
-                    hyps,
-                    deps,
-                    &mut emitted,
-                    PTerm::Cmp(IdxCmp::Le, Box::new(rm.clone()), Box::new(ITerm::Num("0".into()))),
-                    base_d.clone(),
-                );
-                let strict = (opp_a && pos_bits.contains(ra) && neg_bits.contains(rb))
-                    || (opp_b && neg_bits.contains(ra) && pos_bits.contains(rb));
-                if strict {
-                    let mut sd = base_d;
-                    if opp_a {
-                        merge_hyps(&mut sd, find_dep(&pos_deps, ra));
-                        merge_hyps(&mut sd, find_dep(&neg_deps, rb));
-                    } else {
-                        merge_hyps(&mut sd, find_dep(&neg_deps, ra));
-                        merge_hyps(&mut sd, find_dep(&pos_deps, rb));
-                    }
-                    push_lemma(
-                        hyps,
-                        deps,
-                        &mut emitted,
-                        PTerm::Cmp(IdxCmp::Le, Box::new(rm), Box::new(ITerm::Num("-1".into()))),
-                        sd,
-                    );
-                }
+        }
+
+        if scale == 1 && same_nn && (pa || pb) {
+            if pa && pb {
+                let mut d_ra = base_d.clone();
+                merge_hyps(&mut d_ra, find_dep(&pos_deps, ra));
+                merge_hyps(&mut d_ra, find_dep(&pos_deps, rb));
+                let mut d_rb = d_ra.clone();
+                let rew_a = eg.rewrite_term_for_la(&eg.node_terms[ra], &mut d_ra);
+                push_lemma(hyps, deps, &mut emitted, PTerm::Cmp(IdxCmp::Ge, Box::new(rm.clone()), Box::new(rew_a)), d_ra);
+                let rew_b = eg.rewrite_term_for_la(&eg.node_terms[rb], &mut d_rb);
+                push_lemma(hyps, deps, &mut emitted, PTerm::Cmp(IdxCmp::Ge, Box::new(rm), Box::new(rew_b)), d_rb);
+            } else if pb {
+                let mut pd = base_d;
+                merge_hyps(&mut pd, find_dep(&pos_deps, rb));
+                let rew_a = eg.rewrite_term_for_la(&eg.node_terms[ra], &mut pd);
+                push_lemma(hyps, deps, &mut emitted, PTerm::Cmp(IdxCmp::Ge, Box::new(rm), Box::new(rew_a)), pd);
+            } else if pa {
+                let mut pd = base_d;
+                merge_hyps(&mut pd, find_dep(&pos_deps, ra));
+                let rew_b = eg.rewrite_term_for_la(&eg.node_terms[rb], &mut pd);
+                push_lemma(hyps, deps, &mut emitted, PTerm::Cmp(IdxCmp::Ge, Box::new(rm), Box::new(rew_b)), pd);
             }
         }
     }
@@ -3421,17 +3538,28 @@ fn emit_product_monotonicity_lemmas(
         return;
     }
 
-    // Rule M1 (signed): shared non-negative OR non-positive factor comparison between products.
+    // Rule M1 (signed & scalar-peeled): shared non-negative OR non-positive factor comparison.
+    let scale_term = |k: i128, t: ITerm| -> ITerm {
+        if k == 1 {
+            t
+        } else {
+            ITerm::Bin(IdxOp::Mul, Box::new(ITerm::Num(k.to_string().into())), Box::new(t))
+        }
+    };
     for i in 0..muls.len() {
         if emitted >= MAX_MONO_LEMMAS {
             break;
         }
-        let (m1, a1, b1, ra1, rb1) = muls[i];
+        let (m1, scale1, a1, b1, ra1, rb1, ref pd1) = muls[i];
         for j in 0..muls.len() {
             if i == j || emitted >= MAX_MONO_LEMMAS {
                 continue;
             }
-            let (m2, a2, b2, ra2, rb2) = muls[j];
+            let (m2, scale2, a2, b2, ra2, rb2, ref pd2) = muls[j];
+            if scale1 != scale2 {
+                continue;
+            }
+            let s = scale1;
             let alignments = [
                 (a1, ra1, b1, rb1, a2, ra2, b2, rb2),
                 (a1, ra1, b1, rb1, b2, rb2, a2, ra2),
@@ -3452,7 +3580,8 @@ fn emit_product_monotonicity_lemmas(
                     if *ox != rx1 || *oy != rx2 || emitted >= MAX_MONO_LEMMAS {
                         continue;
                     }
-                    let mut base = Vec::new();
+                    let mut base = pd1.clone();
+                    merge_hyps(&mut base, pd2);
                     merge_hyps(&mut base, ord_deps);
                     eg.explain(fa1, z, &mut base);
                     eg.explain(fa2, z, &mut base);
@@ -3468,46 +3597,39 @@ fn emit_product_monotonicity_lemmas(
                     if z_nn {
                         let mut used = base.clone();
                         merge_hyps(&mut used, find_dep(&nonneg_deps, z));
-                        if *delta == 0 {
-                            push_lemma(
-                                hyps,
-                                deps,
-                                &mut emitted,
-                                PTerm::Cmp(IdxCmp::Le, Box::new(rm1.clone()), Box::new(rm2.clone())),
-                                used,
-                            );
+                        if s > 0 {
+                            if *delta == 0 {
+                                push_lemma(hyps, deps, &mut emitted, PTerm::Cmp(IdxCmp::Le, Box::new(rm1.clone()), Box::new(rm2.clone())), used);
+                            } else if let Some(ref rz_t) = rz {
+                                let step = scale_term(s, rz_t.clone());
+                                let lhs = ITerm::Bin(IdxOp::Add, Box::new(rm1.clone()), Box::new(step));
+                                push_lemma(hyps, deps, &mut emitted, PTerm::Cmp(IdxCmp::Le, Box::new(lhs), Box::new(rm2.clone())), used);
+                            }
+                        } else if *delta == 0 {
+                            push_lemma(hyps, deps, &mut emitted, PTerm::Cmp(IdxCmp::Le, Box::new(rm2.clone()), Box::new(rm1.clone())), used);
                         } else if let Some(ref rz_t) = rz {
-                            let lhs = ITerm::Bin(IdxOp::Add, Box::new(rm1.clone()), Box::new(rz_t.clone()));
-                            push_lemma(
-                                hyps,
-                                deps,
-                                &mut emitted,
-                                PTerm::Cmp(IdxCmp::Le, Box::new(lhs), Box::new(rm2.clone())),
-                                used,
-                            );
+                            let step = scale_term(-s, rz_t.clone());
+                            let lhs = ITerm::Bin(IdxOp::Add, Box::new(rm2.clone()), Box::new(step));
+                            push_lemma(hyps, deps, &mut emitted, PTerm::Cmp(IdxCmp::Le, Box::new(lhs), Box::new(rm1.clone())), used);
                         }
                     }
                     if z_np && emitted < MAX_MONO_LEMMAS {
                         let mut used = base;
                         merge_hyps(&mut used, find_dep(&nonpos_deps, z));
-                        if *delta == 0 {
-                            push_lemma(
-                                hyps,
-                                deps,
-                                &mut emitted,
-                                PTerm::Cmp(IdxCmp::Le, Box::new(rm2), Box::new(rm1)),
-                                used,
-                            );
+                        if s > 0 {
+                            if *delta == 0 {
+                                push_lemma(hyps, deps, &mut emitted, PTerm::Cmp(IdxCmp::Le, Box::new(rm2), Box::new(rm1)), used);
+                            } else if let Some(rz_t) = rz {
+                                let step = scale_term(s, rz_t);
+                                let rhs = ITerm::Bin(IdxOp::Add, Box::new(rm1), Box::new(step));
+                                push_lemma(hyps, deps, &mut emitted, PTerm::Cmp(IdxCmp::Le, Box::new(rm2), Box::new(rhs)), used);
+                            }
+                        } else if *delta == 0 {
+                            push_lemma(hyps, deps, &mut emitted, PTerm::Cmp(IdxCmp::Le, Box::new(rm1), Box::new(rm2)), used);
                         } else if let Some(rz_t) = rz {
-                            // `z <= 0` and `x1 + 1 <= x2` -> `z*x2 <= z*x1 + z`.
-                            let rhs = ITerm::Bin(IdxOp::Add, Box::new(rm1), Box::new(rz_t));
-                            push_lemma(
-                                hyps,
-                                deps,
-                                &mut emitted,
-                                PTerm::Cmp(IdxCmp::Le, Box::new(rm2), Box::new(rhs)),
-                                used,
-                            );
+                            let step = scale_term(-s, rz_t);
+                            let rhs = ITerm::Bin(IdxOp::Add, Box::new(rm2), Box::new(step));
+                            push_lemma(hyps, deps, &mut emitted, PTerm::Cmp(IdxCmp::Le, Box::new(rm1), Box::new(rhs)), used);
                         }
                     }
                 }
@@ -3515,17 +3637,23 @@ fn emit_product_monotonicity_lemmas(
         }
     }
 
-    // Rule M3: two-sided bilinear monotonicity `0 <= x1 <= x2, 0 <= y1 <= y2 |- x1*y1 <= x2*y2`.
+    // Rule M3: two-sided bilinear monotonicity `0 <= x1 <= x2, 0 <= y1 <= y2 |- s*x1*y1 <= s*x2*y2`.
     for i in 0..muls.len() {
         if emitted >= MAX_MONO_LEMMAS {
             break;
         }
-        let (m1, a1, b1, ra1, rb1) = muls[i];
+        let (m1, scale1, a1, b1, ra1, rb1, ref pd1) = muls[i];
+        if scale1 <= 0 {
+            continue;
+        }
         for j in 0..muls.len() {
             if i == j || emitted >= MAX_MONO_LEMMAS {
                 continue;
             }
-            let (m2, a2, b2, ra2, rb2) = muls[j];
+            let (m2, scale2, a2, b2, ra2, rb2, ref pd2) = muls[j];
+            if scale1 != scale2 {
+                continue;
+            }
             for (x2_node, rx2, y2_node, ry2) in [(a2, ra2, b2, rb2), (b2, rb2, a2, ra2)] {
                 if ra1 == rx2 || rb1 == ry2 || emitted >= MAX_MONO_LEMMAS {
                     continue;
@@ -3541,7 +3669,8 @@ fn emit_product_monotonicity_lemmas(
                 let Some((_, _, d2, ref dep2)) = ords.iter().find(|(ox, oy, _, _)| *ox == rb1 && *oy == ry2) else {
                     continue;
                 };
-                let mut used = Vec::new();
+                let mut used = pd1.clone();
+                merge_hyps(&mut used, pd2);
                 merge_hyps(&mut used, dep1);
                 merge_hyps(&mut used, dep2);
                 if cond_x {
@@ -3559,7 +3688,7 @@ fn emit_product_monotonicity_lemmas(
                 let rm2 = eg.rewrite_term_for_la(&eg.node_terms[m2], &mut used);
                 let nn_x1 = nonneg_bits.contains(ra1);
                 let nn_y1 = nonneg_bits.contains(rb1);
-                let lhs = if *d1 == 1 && *d2 == 1 && nn_x1 && nn_y1 {
+                let lhs = if scale1 == 1 && *d1 == 1 && *d2 == 1 && nn_x1 && nn_y1 {
                     merge_hyps(&mut used, find_dep(&nonneg_deps, ra1));
                     merge_hyps(&mut used, find_dep(&nonneg_deps, rb1));
                     let rx_t = eg.rewrite_term_for_la(&eg.node_terms[ra1], &mut used);
@@ -3570,11 +3699,11 @@ fn emit_product_monotonicity_lemmas(
                         Box::new(ITerm::Bin(IdxOp::Add, Box::new(rx_t), Box::new(ry_t))),
                     );
                     ITerm::Bin(IdxOp::Add, Box::new(plus_xy), Box::new(ITerm::Num("1".into())))
-                } else if *d1 == 1 && nn_y1 {
+                } else if scale1 == 1 && *d1 == 1 && nn_y1 {
                     merge_hyps(&mut used, find_dep(&nonneg_deps, rb1));
                     let ry_t = eg.rewrite_term_for_la(&eg.node_terms[rb1], &mut used);
                     ITerm::Bin(IdxOp::Add, Box::new(rm1), Box::new(ry_t))
-                } else if *d2 == 1 && nn_x1 {
+                } else if scale1 == 1 && *d2 == 1 && nn_x1 {
                     merge_hyps(&mut used, find_dep(&nonneg_deps, ra1));
                     let rx_t = eg.rewrite_term_for_la(&eg.node_terms[ra1], &mut used);
                     ITerm::Bin(IdxOp::Add, Box::new(rm1), Box::new(rx_t))
@@ -5598,5 +5727,95 @@ mod tests {
         )
         .expect("transitive offset closure i+1<=j<=rows and k<cols must prove i*cols+k < rows*cols");
         assert_eq!(u_trans, vec![0, 1, 2]);
+    }
+
+    #[test]
+    fn nonmonic_spoly_and_scalar_peeled_monotonicity() {
+        let mul = |a: ITerm, b: ITerm| ITerm::Bin(IdxOp::Mul, Box::new(a), Box::new(b));
+        let sub = |a: ITerm, b: ITerm| ITerm::Bin(IdxOp::Sub, Box::new(a), Box::new(b));
+        let ge = |a: ITerm, b: ITerm| PTerm::Cmp(IdxCmp::Ge, Box::new(a), Box::new(b));
+        let sorts = Sorts {
+            vars: vec![
+                ("a".into(), IntSort::Int),
+                ("b".into(), IntSort::Int),
+                ("c".into(), IntSort::Int),
+                ("i".into(), IntSort::Int),
+                ("cols".into(), IntSort::Nat),
+                ("rows".into(), IntSort::Nat),
+            ],
+            fns: vec![("f".into(), 1, IntSort::Int)],
+            values: vec![],
+        };
+        // Unparenthesized left-associated `(2 * a) * b <= a * a + b * b`.
+        grind_solve(
+            &[],
+            0,
+            &le(
+                mul(mul(num(2), var("a")), var("b")),
+                add(mul(var("a"), var("a")), mul(var("b"), var("b"))),
+            ),
+            &sorts,
+        )
+        .expect("left-associated 2 * a * b <= a * a + b * b must succeed via scalar peeling");
+
+        // Negative scalar factor `(0 - a) * b <= 0` when `0 <= a, 0 <= b`.
+        grind_solve(
+            &[ge(var("a"), num(0)), ge(var("b"), num(0))],
+            2,
+            &le(mul(sub(num(0), var("a")), var("b")), num(0)),
+            &sorts,
+        )
+        .expect("peeled negation (0 - a) * b <= 0 must hold for non-negative a, b");
+
+        // Scaled M1: `(2 * i) * cols <= (2 * rows) * cols` from `i <= rows` and `cols :: Nat`.
+        grind_solve(
+            &[le(var("i"), var("rows"))],
+            1,
+            &le(
+                mul(mul(num(2), var("i")), var("cols")),
+                mul(mul(num(2), var("rows")), var("cols")),
+            ),
+            &sorts,
+        )
+        .expect("scaled M1 should prove (2 * i) * cols <= (2 * rows) * cols");
+
+        // Non-monic Buchberger S-polynomial: `2 * a * b == 1` and `3 * b * c == 1` |- `2 * a == 3 * c`.
+        grind_solve(
+            &[
+                eq(mul(num(2), mul(var("a"), var("b"))), num(1)),
+                eq(mul(num(3), mul(var("b"), var("c"))), num(1)),
+            ],
+            2,
+            &eq(
+                app("f", vec![mul(num(2), var("a"))]),
+                app("f", vec![mul(num(3), var("c"))]),
+            ),
+            &sorts,
+        )
+        .expect("non-monic S-polynomial should deduce 2 * a == 3 * c");
+
+        // Non-unit linear inter-reduction: `2 * a == 3 * b && 3 * b == 2 * c` |- `f a == f c`,
+        // plus `2 * a == 3 * b && 2 * a + 3 * c == 6` |- `b + c == 2`.
+        grind_solve(
+            &[
+                eq(mul(num(2), var("a")), mul(num(3), var("b"))),
+                eq(mul(num(3), var("b")), mul(num(2), var("c"))),
+            ],
+            2,
+            &eq(app("f", vec![var("a")]), app("f", vec![var("c")])),
+            &sorts,
+        )
+        .expect("non-unit linear elimination should prove f a == f c");
+
+        grind_solve(
+            &[
+                eq(mul(num(2), var("a")), mul(num(3), var("b"))),
+                eq(add(mul(num(2), var("a")), mul(num(3), var("c"))), num(6)),
+            ],
+            2,
+            &eq(add(var("b"), var("c")), num(2)),
+            &sorts,
+        )
+        .expect("linear arithmetic should prove b + c == 2");
     }
 }
