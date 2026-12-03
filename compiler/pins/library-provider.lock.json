@@ -1,9 +1,9 @@
 {
-  "commit": "56eae59f0db0c5a42e5b0fdf091ec6623360cfe4",
-  "description": "ABI 10 packed provider with non-monic S-polynomials, scalar-peeled AM-GM/monotonicity, and multi-binding stale evidence parity.",
-  "revision": "56eae59f0db0c5a42e5b0fdf091ec6623360cfe4",
+  "commit": "7a2f9551810d72f82fa80ccdf23cc608f30d2129",
+  "description": "ABI 10 packed provider with symbolic promoted unfolding in grind and O(1)/dense-ID speedups in grind, omega, and simp.",
+  "revision": "7a2f9551810d72f82fa80ccdf23cc608f30d2129",
   "runtime_abi": 10,
   "schema": 1,
-  "source_hash": "c9ad3341bf0d8951cdc8f030009b7745cfae584a722444811e3dbb972101495e",
-  "source_sha256": "c9ad3341bf0d8951cdc8f030009b7745cfae584a722444811e3dbb972101495e"
+  "source_hash": "f3ea341275193f519e4104b20f4daaac41e6f5076dcf7ed0112d2081f8b41af1",
+  "source_sha256": "f3ea341275193f519e4104b20f4daaac41e6f5076dcf7ed0112d2081f8b41af1"
 }
