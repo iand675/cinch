@@ -1,11 +1,11 @@
 {
-  "commit": "639ba29fcaad3bcf6f435d8063fecb083358bc5e",
-  "description": "ABI 10 seed with e-class polynomial ring congruence in grind.",
+  "commit": "feb68a55c2ae835adeede5a4842b1a1c07d9eff3",
+  "description": "ABI 10 seed with bitsets, radix-4 tries, and O(1) tables in grind.",
   "patch": "compiler/seed/stage0.patch",
   "patch_sha256": "e6d92d662b708b720d4b30109f1bda620ec140f45f00928bd67aaa1e6054daf8",
-  "revision": "639ba29fcaad3bcf6f435d8063fecb083358bc5e",
+  "revision": "feb68a55c2ae835adeede5a4842b1a1c07d9eff3",
   "runtime_abi": 10,
   "schema": 1,
-  "source_hash": "ffef730dfce3b0289885a3fcb6b5c8d6355032e06d7c6b11b8d5f1585ab948c6",
-  "source_sha256": "ffef730dfce3b0289885a3fcb6b5c8d6355032e06d7c6b11b8d5f1585ab948c6"
+  "source_hash": "bebf2453015d31fc4938fbb38b155a956f56233034598dd6e62eb9c21e64dedb",
+  "source_sha256": "bebf2453015d31fc4938fbb38b155a956f56233034598dd6e62eb9c21e64dedb"
 }
