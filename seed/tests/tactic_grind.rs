@@ -375,3 +375,51 @@ fn polynomial_ring_congruence_and_stale_evidence() {
         "stale evidence",
     );
 }
+
+#[test]
+fn gcd_deglex_monotonicity_and_int_promoted_parity() {
+    checks(&format!(
+        r#"{HELPERS}
+  fi-inline :: Int -> Int
+  fi-inline x = x + 1
+
+  proof ring-int-inline :: (a :: Int) -> (b :: Int) -> fi-inline ((a - b) * (a + b)) == fi-inline (a * a - b * b)
+  proof ring-int-inline a b = by grind
+
+  proof ring-gcd-scale :: (a :: Nat) -> (b :: Nat) -> (c :: Nat) -> (h :: 2 * a + 2 * b == 2 * c) -> f (a + b) == f c
+  proof ring-gcd-scale a b c h = by grind
+
+  proof ring-gcd-contra :: (a :: Int) -> (b :: Int) -> (h :: 2 * a + 2 * b == 1) -> 1 == 2
+  proof ring-gcd-contra a b h = by grind
+
+  proof ring-deglex-mul :: (a :: Nat) -> (b :: Nat) -> (c :: Nat) -> (d :: Nat) -> (e :: Nat) -> (h :: a * b == c * d) -> f (a * b * e) == f (c * d * e)
+  proof ring-deglex-mul a b c d e h = by grind
+
+  grid-fin :: (rows :: Nat) -> (cols :: Nat) -> (i :: Nat) -> (j :: Nat) -> (hi :: i < rows) -> (hj :: j < cols) -> Fin (rows * cols)
+  grid-fin rows cols i j hi hj = Fin (i * cols + j) (by grind)
+
+  proof mono-pos-mul :: (a :: Int) -> (b :: Int) -> (ha :: a > 0) -> (hb :: b > 0) -> a * b > 0
+  proof mono-pos-mul a b ha hb = by grind
+"#
+    ));
+
+    refuses(
+        r#"
+  proof bad-mono-signed :: (a :: Int) -> (b :: Int) -> (c :: Int) -> (h :: a <= b) -> a * c <= b * c
+  proof bad-mono-signed a b c h = by grind
+"#,
+        "could not prove",
+    );
+
+    refuses(
+        r#"
+  unsafe-mono-stale :: forall region. Mut region Nat -> (rows :: Nat) -> (cols :: Nat) -> (j :: Nat) -> Option (Fin (rows * cols))
+  unsafe-mono-stale m rows cols j = case decide (copyOut m < rows) of
+    Yes hi -> case decide (j < cols) of
+      Yes hj -> let u = refSet m 9 in Some (Fin (copyOut m * cols + j) (by grind))
+      No _ -> None
+    No _ -> None
+"#,
+        "stale evidence",
+    );
+}

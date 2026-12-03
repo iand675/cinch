@@ -9,7 +9,7 @@
 //! indices (`0..num_ev_items`) that justified the derivation so that mutable
 //! evidence invalidation (`stale evidence`) remains sound.
 
-use std::collections::{HashMap, HashSet, VecDeque};
+use std::collections::{HashMap, HashSet};
 
 use crate::types::{
     linear_entails, ITerm, IdxCmp, IdxOp, IntSort, PTerm, PredFn, Sorts, Ty,
@@ -35,6 +35,9 @@ const MAX_SPLIT_DEPTH: usize = 4;
 const MAX_SPLIT_BRANCHES: usize = 32;
 const MAX_POLY_TERMS: usize = 24;
 const MAX_POLY_RULES: usize = 32;
+const MAX_MONO_RULES: usize = 16;
+const MAX_POLY_REDUCE_STEPS: usize = 16;
+const MAX_MONO_LEMMAS: usize = 64;
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 enum ENode {
@@ -296,15 +299,143 @@ impl GPoly {
     }
 }
 
-fn apply_poly_rules(p: &GPoly, rules: &[(NodeId, GPoly)]) -> Option<GPoly> {
-    if rules.is_empty() {
+/// Sorted multiset division: returns `m / d` iff every variable of `d` occurs
+/// in `m` with at least the same multiplicity.
+fn mono_div(m: &GMono, d: &GMono) -> Option<GMono> {
+    let ms = m.as_slice();
+    let ds = d.as_slice();
+    if ds.len() > ms.len() {
+        return None;
+    }
+    if ds.is_empty() {
+        return Some(m.clone());
+    }
+    let mut i = 0;
+    let mut j = 0;
+    let q_len = ms.len() - ds.len();
+    if q_len <= 4 {
+        let mut buf = [0usize; 4];
+        let mut ql = 0;
+        while i < ms.len() && j < ds.len() {
+            if ms[i] == ds[j] {
+                i += 1;
+                j += 1;
+            } else if ms[i] < ds[j] {
+                buf[ql] = ms[i];
+                ql += 1;
+                i += 1;
+            } else {
+                return None;
+            }
+        }
+        if j < ds.len() {
+            return None;
+        }
+        while i < ms.len() {
+            buf[ql] = ms[i];
+            ql += 1;
+            i += 1;
+        }
+        Some(GMono::from_sorted_slice(&buf[..ql]))
+    } else {
+        let mut q = Vec::with_capacity(q_len);
+        while i < ms.len() && j < ds.len() {
+            if ms[i] == ds[j] {
+                i += 1;
+                j += 1;
+            } else if ms[i] < ds[j] {
+                q.push(ms[i]);
+                i += 1;
+            } else {
+                return None;
+            }
+        }
+        if j < ds.len() {
+            return None;
+        }
+        q.extend_from_slice(&ms[i..]);
+        Some(GMono::Big(q))
+    }
+}
+
+fn reduce_poly_mono(p: &GPoly, mono_rules: &[(GMono, GPoly)]) -> Option<GPoly> {
+    if mono_rules.is_empty() {
+        return Some(p.clone());
+    }
+    let mut cur = p.clone();
+    for _ in 0..MAX_POLY_REDUCE_STEPS {
+        let mut hit: Option<(usize, GMono, &GPoly)> = None;
+        for (idx, (m, _)) in cur.terms.iter().enumerate().rev() {
+            if m.as_slice().len() < 2 {
+                break;
+            }
+            for (lm, rhs) in mono_rules {
+                if let Some(q) = mono_div(m, lm) {
+                    hit = Some((idx, q, rhs));
+                    break;
+                }
+            }
+            if hit.is_some() {
+                break;
+            }
+        }
+        let Some((idx, q, rhs)) = hit else {
+            return Some(cur);
+        };
+        let (_, coeff) = cur.terms.remove(idx);
+        cur.witness = merge_witnesses(&cur.witness, &rhs.witness);
+        if rhs.constant != 0 {
+            cur.add_term(q.clone(), coeff.checked_mul(rhs.constant)?)?;
+        }
+        for (rm, rc) in &rhs.terms {
+            let scaled = coeff.checked_mul(*rc)?;
+            let prod = if q.as_slice().is_empty() {
+                rm.clone()
+            } else {
+                mul_gmono(&q, rm)
+            };
+            cur.add_term(prod, scaled)?;
+        }
+        if cur.terms.len() > MAX_POLY_TERMS {
+            return None;
+        }
+    }
+    Some(cur)
+}
+
+fn poly_needs_rules(p: &GPoly, is_pivot: &[bool], mono_rules: &[(GMono, GPoly)]) -> bool {
+    for (m, _) in &p.terms {
+        let ms = m.as_slice();
+        if ms.iter().any(|&v| v < is_pivot.len() && is_pivot[v]) {
+            return true;
+        }
+        if !mono_rules.is_empty()
+            && ms.len() >= 2
+            && mono_rules.iter().any(|(lm, _)| mono_div(m, lm).is_some())
+        {
+            return true;
+        }
+    }
+    false
+}
+
+fn apply_poly_rules(
+    p: &GPoly,
+    rules: &[(NodeId, GPoly)],
+    mono_rules: &[(GMono, GPoly)],
+) -> Option<GPoly> {
+    if rules.is_empty() && mono_rules.is_empty() {
         return Some(p.clone());
     }
     let mut cur = p.clone();
     for (var, rhs) in rules {
         cur = cur.subst_var(*var, rhs)?;
     }
-    Some(cur)
+    if mono_rules.is_empty() {
+        Some(cur)
+    } else {
+        reduce_poly_mono(&cur, mono_rules)
+    }
 }
 
 impl EGraph {
@@ -574,77 +705,118 @@ impl EGraph {
         true
     }
 
+    fn record_just(
+        &self,
+        just: &Just,
+        out: &mut Vec<HypId>,
+        stack: &mut Vec<(NodeId, NodeId)>,
+    ) {
+        match just {
+            Just::Axiom => {}
+            Just::Hyp(h) => push_hyp(out, *h),
+            Just::Linear(hs) => {
+                for &h in hs {
+                    push_hyp(out, h);
+                }
+            }
+            Just::Congr(p, q) => match (&self.nodes[*p], &self.nodes[*q]) {
+                (ENode::Bin(_, a1, b1), ENode::Bin(_, a2, b2)) => {
+                    stack.push((*a1, *a2));
+                    stack.push((*b1, *b2));
+                }
+                (ENode::App(f1, args1), ENode::App(f2, args2)) => {
+                    stack.push((*f1, *f2));
+                    for (&a1, &a2) in args1.iter().zip(args2.iter()) {
+                        stack.push((a1, a2));
+                    }
+                }
+                _ => {}
+            },
+            Just::Eval(pairs) => {
+                for &(a, b) in pairs {
+                    stack.push((a, b));
+                }
+            }
+        }
+    }
+
     fn explain(&self, u: NodeId, v: NodeId, out: &mut Vec<HypId>) {
         if u == v {
             return;
         }
-        let mut queue: VecDeque<(NodeId, NodeId)> = VecDeque::new();
-        let mut visited: HashSet<(NodeId, NodeId)> = HashSet::new();
-        queue.push_back((u, v));
-        while let Some((x, y)) = queue.pop_front() {
+        let n = self.nodes.len();
+        let mut stamp_buf = [0u32; 64];
+        let mut stamp_vec: Vec<u32> = Vec::new();
+        let stamps: &mut [u32] = if n <= 64 {
+            &mut stamp_buf[..n]
+        } else {
+            stamp_vec.resize(n, 0);
+            stamp_vec.as_mut_slice()
+        };
+        let mut epoch: u32 = 0;
+
+        let mut stack: Vec<(NodeId, NodeId)> = Vec::with_capacity(8);
+        stack.push((u, v));
+        let mut small_vis = [(0usize, 0usize); 16];
+        let mut small_len: usize = 0;
+        let mut big_vis: Option<HashSet<(NodeId, NodeId)>> = None;
+
+        while let Some((x, y)) = stack.pop() {
             if x == y {
                 continue;
             }
             let key = if x < y { (x, y) } else { (y, x) };
-            if !visited.insert(key) {
+            if let Some(ref mut vis) = big_vis {
+                if !vis.insert(key) {
+                    continue;
+                }
+            } else if small_vis[..small_len].contains(&key) {
                 continue;
+            } else if small_len < 16 {
+                small_vis[small_len] = key;
+                small_len += 1;
+            } else {
+                let mut vis: HashSet<(NodeId, NodeId)> = HashSet::with_capacity(32);
+                for &p in &small_vis {
+                    vis.insert(p);
+                }
+                vis.insert(key);
+                big_vis = Some(vis);
             }
-            // Collect ancestors of `x` up to its proof-tree root.
-            let mut ancestors: HashSet<NodeId> = HashSet::new();
+
+            if epoch == u32::MAX {
+                stamps.fill(0);
+                epoch = 1;
+            } else {
+                epoch += 1;
+            }
+
+            // Stamp ancestors of `x` up to its proof-tree root.
             let mut cur = x;
-            ancestors.insert(cur);
+            stamps[cur] = epoch;
             while let Some((p, _)) = &self.proof_edge[cur] {
                 cur = *p;
-                ancestors.insert(cur);
+                stamps[cur] = epoch;
             }
-            // Walk up from `y` to find the lowest common ancestor.
+
+            // Walk up from `y` to the lowest common ancestor, recording edges inline.
             let mut lca = y;
-            let mut edges: Vec<Just> = Vec::new();
-            while !ancestors.contains(&lca) {
+            while stamps[lca] != epoch {
                 let Some((p, just)) = &self.proof_edge[lca] else {
-                    // Disconnected in proof forest (should never happen for equivalent nodes).
                     return;
                 };
-                edges.push(just.clone());
+                self.record_just(just, out, &mut stack);
                 lca = *p;
             }
-            // Walk up from `x` to `lca`.
+
+            // Walk up from `x` to `lca`, recording edges inline.
             let mut cx = x;
             while cx != lca {
                 let Some((p, just)) = &self.proof_edge[cx] else {
                     return;
                 };
-                edges.push(just.clone());
+                self.record_just(just, out, &mut stack);
                 cx = *p;
-            }
-            for just in edges {
-                match just {
-                    Just::Axiom => {}
-                    Just::Hyp(h) => push_hyp(out, h),
-                    Just::Linear(hs) => {
-                        for h in hs {
-                            push_hyp(out, h);
-                        }
-                    }
-                    Just::Congr(p, q) => match (&self.nodes[p], &self.nodes[q]) {
-                        (ENode::Bin(_, a1, b1), ENode::Bin(_, a2, b2)) => {
-                            queue.push_back((*a1, *a2));
-                            queue.push_back((*b1, *b2));
-                        }
-                        (ENode::App(f1, args1), ENode::App(f2, args2)) => {
-                            queue.push_back((*f1, *f2));
-                            for (&a1, &a2) in args1.iter().zip(args2.iter()) {
-                                queue.push_back((a1, a2));
-                            }
-                        }
-                        _ => {}
-                    },
-                    Just::Eval(pairs) => {
-                        for (a, b) in pairs {
-                            queue.push_back((a, b));
-                        }
-                    }
-                }
             }
         }
     }
@@ -935,21 +1107,27 @@ impl EGraph {
         }
 
         // Extract an inter-reduced, acyclic system of unit-coefficient linear
-        // polynomial substitutions from equated nodes inside each e-class.
+        // polynomial substitutions plus bounded deglex nonlinear rules.
         let mut rules: Vec<(NodeId, GPoly)> = Vec::new();
+        let mut mono_rules: Vec<(GMono, GPoly)> = Vec::new();
+        let mut is_pivot: Vec<bool> = vec![false; n];
         let mut contra: Option<(i128, Vec<(NodeId, NodeId)>)> = None;
         for id in 0..n {
             let rep = self.find(id);
             if id == rep {
                 continue;
             }
-            if rules.is_empty() && raw[id].constant == raw[rep].constant && raw[id].terms == raw[rep].terms {
+            if rules.is_empty()
+                && mono_rules.is_empty()
+                && raw[id].constant == raw[rep].constant
+                && raw[id].terms == raw[rep].terms
+            {
                 continue;
             }
-            let Some(pu) = apply_poly_rules(&raw[id], &rules) else {
+            let Some(pu) = apply_poly_rules(&raw[id], &rules, &mono_rules) else {
                 continue;
             };
-            let Some(pv) = apply_poly_rules(&raw[rep], &rules) else {
+            let Some(pv) = apply_poly_rules(&raw[rep], &rules, &mono_rules) else {
                 continue;
             };
             let Some(mut diff) = pu.sub(&pv) else {
@@ -962,61 +1140,117 @@ impl EGraph {
                 }
                 continue;
             }
-            if rules.len() >= MAX_POLY_RULES {
-                continue;
+
+            // Content-GCD normalization and integer divisibility check.
+            let mut g: u128 = 0;
+            for (_, c) in &diff.terms {
+                g = gcd_u128(g, c.unsigned_abs());
+                if g == 1 {
+                    break;
+                }
             }
-            // Pick a variable `x` appearing strictly linearly with unit coeff (±1)
-            // and never inside higher-degree or cross-product monomials.
-            let mut best: Option<(u8, NodeId, i128)> = None;
-            for (mono, coeff) in &diff.terms {
-                let ms = mono.as_slice();
-                if ms.len() == 1 && (*coeff == 1 || *coeff == -1) {
-                    let v = ms[0];
-                    let linear_only = diff.terms.iter().all(|(m, _)| {
-                        let m_slice = m.as_slice();
-                        (m_slice.len() == 1 && m_slice[0] == v) || !m_slice.contains(&v)
-                    });
-                    if linear_only {
-                        let key = (self.rep_rank(v), v);
-                        if best.is_none_or(|(br, bv, _)| key > (br, bv)) {
-                            best = Some((key.0, key.1, *coeff));
+            if g > 1 {
+                if diff.constant.unsigned_abs() % g != 0 {
+                    if contra.is_none() {
+                        contra = Some((1, diff.witness));
+                    }
+                    continue;
+                }
+                if let Ok(gd) = i128::try_from(g) {
+                    if let Some(nc) = diff.constant.checked_div(gd) {
+                        let mut divided = Vec::with_capacity(diff.terms.len());
+                        let mut div_ok = true;
+                        for (m, c) in &diff.terms {
+                            if let Some(dc) = c.checked_div(gd) {
+                                divided.push((m.clone(), dc));
+                            } else {
+                                div_ok = false;
+                                break;
+                            }
+                        }
+                        if div_ok {
+                            diff.constant = nc;
+                            diff.terms = divided;
                         }
                     }
                 }
             }
-            let Some((_, pivot, coeff)) = best else {
-                continue;
-            };
-            let rest = GPoly {
-                constant: diff.constant,
-                terms: diff
-                    .terms
-                    .into_iter()
-                    .filter(|(m, _)| !(m.as_slice().len() == 1 && m.as_slice()[0] == pivot))
-                    .collect(),
-                witness: diff.witness,
-            };
-            let Some(rhs) = rest.scale(-coeff) else {
-                continue;
-            };
-            if rhs.terms.len() > MAX_POLY_TERMS {
-                continue;
-            }
-            // Back-substitute into existing rules to keep the system inter-reduced
-            // and cycle-free; abort this rule if any existing RHS would exceed caps.
-            let mut next_rules = Vec::with_capacity(rules.len() + 1);
-            let mut ok = true;
-            for (k, k_rhs) in &rules {
-                if let Some(updated) = k_rhs.subst_var(pivot, &rhs) {
-                    next_rules.push((*k, updated));
-                } else {
-                    ok = false;
-                    break;
+
+            // 1. Try orienting a purely linear unit-coefficient (±1) variable.
+            let mut oriented_linear = false;
+            if rules.len() < MAX_POLY_RULES {
+                let mut best: Option<(u8, NodeId, i128)> = None;
+                for (mono, coeff) in &diff.terms {
+                    let ms = mono.as_slice();
+                    if ms.len() == 1 && (*coeff == 1 || *coeff == -1) {
+                        let v = ms[0];
+                        let linear_only = diff.terms.iter().all(|(m, _)| {
+                            let m_slice = m.as_slice();
+                            (m_slice.len() == 1 && m_slice[0] == v) || !m_slice.contains(&v)
+                        });
+                        if linear_only {
+                            let key = (self.rep_rank(v), v);
+                            if best.is_none_or(|(br, bv, _)| key > (br, bv)) {
+                                best = Some((key.0, key.1, *coeff));
+                            }
+                        }
+                    }
+                }
+                if let Some((_, pivot, coeff)) = best {
+                    let rest = GPoly {
+                        constant: diff.constant,
+                        terms: diff
+                            .terms
+                            .iter()
+                            .filter(|(m, _)| !(m.as_slice().len() == 1 && m.as_slice()[0] == pivot))
+                            .cloned()
+                            .collect(),
+                        witness: diff.witness.clone(),
+                    };
+                    if let Some(rhs) = rest.scale(-coeff) {
+                        if rhs.terms.len() <= MAX_POLY_TERMS {
+                            // Back-substitute into existing rules to keep the system inter-reduced
+                            // and cycle-free; abort this rule if any existing RHS would exceed caps.
+                            let mut next_rules = Vec::with_capacity(rules.len() + 1);
+                            let mut ok = true;
+                            for (k, k_rhs) in &rules {
+                                if let Some(updated) = k_rhs.subst_var(pivot, &rhs) {
+                                    next_rules.push((*k, updated));
+                                } else {
+                                    ok = false;
+                                    break;
+                                }
+                            }
+                            if ok {
+                                if pivot < is_pivot.len() {
+                                    is_pivot[pivot] = true;
+                                }
+                                next_rules.push((pivot, rhs));
+                                rules = next_rules;
+                                oriented_linear = true;
+                            }
+                        }
+                    }
                 }
             }
-            if ok {
-                next_rules.push((pivot, rhs));
-                rules = next_rules;
+
+            // 2. Fallback: orient a monic nonlinear leading term under deglex order.
+            if !oriented_linear && mono_rules.len() < MAX_MONO_RULES {
+                if let Some((lm, lc)) = diff.terms.last() {
+                    if lm.as_slice().len() >= 2
+                        && (*lc == 1 || *lc == -1)
+                        && !mono_rules.iter().any(|(em, _)| mono_div(lm, em).is_some())
+                    {
+                        let lm_owned = lm.clone();
+                        let lc_val = *lc;
+                        diff.terms.pop();
+                        if let Some(rhs) = diff.scale(-lc_val) {
+                            if rhs.terms.len() <= MAX_POLY_TERMS {
+                                mono_rules.push((lm_owned, rhs));
+                            }
+                        }
+                    }
+                }
             }
         }
 
@@ -1031,21 +1265,31 @@ impl EGraph {
             }
         }
 
-        let substituted: Vec<Option<GPoly>> = if rules.is_empty() {
-            Vec::new()
+        let any_rules = !rules.is_empty() || !mono_rules.is_empty();
+        let mut substituted: Vec<Option<GPoly>> = if any_rules {
+            vec![None; n]
         } else {
-            raw.iter().map(|p| apply_poly_rules(p, &rules)).collect()
+            Vec::new()
         };
+        if any_rules {
+            for (id, p) in raw.iter().enumerate() {
+                if poly_needs_rules(p, &is_pivot, &mono_rules) {
+                    substituted[id] = apply_poly_rules(p, &rules, &mono_rules);
+                }
+            }
+        }
         let mut poly_sigs: HashMap<(i128, &[(GMono, i128)]), NodeId> =
             HashMap::with_capacity(n);
         let mut poly_merges: Vec<(NodeId, NodeId, Just)> = Vec::new();
         let mut const_evals: Vec<(NodeId, i128, Just)> = Vec::new();
 
         for id in 0..n {
-            let canon = if rules.is_empty() {
+            let canon: &GPoly = if !any_rules {
                 &raw[id]
-            } else if let Some(Some(p)) = substituted.get(id) {
+            } else if let Some(ref p) = substituted[id] {
                 p
+            } else if !poly_needs_rules(&raw[id], &is_pivot, &mono_rules) {
+                &raw[id]
             } else {
                 continue;
             };
@@ -1058,10 +1302,12 @@ impl EGraph {
             let key = (canon.constant, canon.terms.as_slice());
             if let Some(&prev_id) = poly_sigs.get(&key) {
                 if self.find(id) != self.find(prev_id) {
-                    let prev_w = if rules.is_empty() {
+                    let prev_w: &Vec<(NodeId, NodeId)> = if !any_rules {
                         &raw[prev_id].witness
+                    } else if let Some(ref p) = substituted[prev_id] {
+                        &p.witness
                     } else {
-                        &substituted[prev_id].as_ref().unwrap().witness
+                        &raw[prev_id].witness
                     };
                     let w = merge_witnesses(&canon.witness, prev_w);
                     poly_merges.push((id, prev_id, Just::Eval(w)));
@@ -1846,7 +2092,268 @@ fn build_la_context(
         }
     }
 
+    // 4. E-graph-triggered product monotonicity lemmas for 2D/strided bounds.
+    emit_product_monotonicity_lemmas(eg, facts, sorts, &mut hyps, &mut deps);
+
     (hyps, deps)
+}
+
+fn emit_product_monotonicity_lemmas(
+    eg: &EGraph,
+    facts: &[Fact],
+    sorts: &Sorts,
+    hyps: &mut Vec<PTerm>,
+    deps: &mut Vec<Vec<HypId>>,
+) {
+    let mut muls: Vec<(NodeId, NodeId, NodeId, NodeId, NodeId)> = Vec::new();
+    for (id, node) in eg.nodes.iter().enumerate() {
+        if let ENode::Bin(IdxOp::Mul, a, b) = *node {
+            let ra = eg.find(a);
+            let rb = eg.find(b);
+            if eg.class_const(ra).is_none() && eg.class_const(rb).is_none() {
+                muls.push((id, a, b, ra, rb));
+            }
+        }
+    }
+    if muls.is_empty() {
+        return;
+    }
+
+    let mut nonneg: HashMap<NodeId, Vec<HypId>> = HashMap::new();
+    let mut pos: HashMap<NodeId, Vec<HypId>> = HashMap::new();
+    let record_nonneg = |map: &mut HashMap<NodeId, Vec<HypId>>, root: NodeId, d: Vec<HypId>| {
+        map.entry(root).or_insert(d);
+    };
+
+    for (id, node) in eg.nodes.iter().enumerate() {
+        let root = eg.find(id);
+        if let ENode::Const(c) = *node {
+            if c >= 0 {
+                let mut d = Vec::new();
+                eg.explain(id, root, &mut d);
+                if c >= 1 {
+                    record_nonneg(&mut pos, root, d.clone());
+                }
+                record_nonneg(&mut nonneg, root, d);
+            }
+        } else if let Some(sort) = sorts.term(&eg.node_terms[id]) {
+            match sort {
+                IntSort::Nat | IntSort::WideUnsigned => {
+                    let mut d = Vec::new();
+                    eg.explain(id, root, &mut d);
+                    record_nonneg(&mut nonneg, root, d);
+                }
+                IntSort::Bounded(lo, _) if lo >= 0 => {
+                    let mut d = Vec::new();
+                    eg.explain(id, root, &mut d);
+                    if lo >= 1 {
+                        record_nonneg(&mut pos, root, d.clone());
+                    }
+                    record_nonneg(&mut nonneg, root, d);
+                }
+                _ => {}
+            }
+        }
+    }
+
+    let mut ords: Vec<(NodeId, NodeId, i128, Vec<HypId>)> = Vec::new();
+    for f in facts {
+        if let PTerm::Cmp(op, a, b) = &f.prop {
+            let Some(ia) = eg.lookup(a) else { continue };
+            let Some(ib) = eg.lookup(b) else { continue };
+            let ra = eg.find(ia);
+            let rb = eg.find(ib);
+
+            let check_const_lower = |t_id: NodeId, rt: NodeId, c_rep: NodeId, min_k: i128, nonneg: &mut HashMap<NodeId, Vec<HypId>>, pos: &mut HashMap<NodeId, Vec<HypId>>| {
+                if let Some((k, nk)) = eg.class_const(c_rep) {
+                    if k >= min_k {
+                        let mut d = Vec::new();
+                        push_hyp(&mut d, f.hyp);
+                        eg.explain(t_id, rt, &mut d);
+                        eg.explain(c_rep, nk, &mut d);
+                        if k >= min_k + 1 {
+                            record_nonneg(pos, rt, d.clone());
+                        }
+                        record_nonneg(nonneg, rt, d);
+                    }
+                }
+            };
+
+            match op {
+                IdxCmp::Ge => check_const_lower(ia, ra, rb, 0, &mut nonneg, &mut pos),
+                IdxCmp::Gt => check_const_lower(ia, ra, rb, -1, &mut nonneg, &mut pos),
+                IdxCmp::Le => check_const_lower(ib, rb, ra, 0, &mut nonneg, &mut pos),
+                IdxCmp::Lt => check_const_lower(ib, rb, ra, -1, &mut nonneg, &mut pos),
+                _ => {}
+            }
+
+            let mut od = Vec::new();
+            push_hyp(&mut od, f.hyp);
+            eg.explain(ia, ra, &mut od);
+            eg.explain(ib, rb, &mut od);
+            match op {
+                IdxCmp::Le if ra != rb => ords.push((ra, rb, 0, od)),
+                IdxCmp::Lt => ords.push((ra, rb, 1, od)),
+                IdxCmp::Ge if ra != rb => ords.push((rb, ra, 0, od)),
+                IdxCmp::Gt => ords.push((rb, ra, 1, od)),
+                _ => {}
+            }
+        }
+    }
+
+    let mut emitted = 0usize;
+    fn push_lemma(
+        hyps: &mut Vec<PTerm>,
+        deps: &mut Vec<Vec<HypId>>,
+        emitted: &mut usize,
+        lemma: PTerm,
+        lemma_deps: Vec<HypId>,
+    ) {
+        if *emitted < MAX_MONO_LEMMAS && !hyps.contains(&lemma) {
+            hyps.push(lemma);
+            deps.push(lemma_deps);
+            *emitted += 1;
+        }
+    }
+
+    // Rule M2: single-product lower bounds when factors are proven non-negative / positive.
+    for &(m, a, b, ra, rb) in &muls {
+        if emitted >= MAX_MONO_LEMMAS {
+            break;
+        }
+        let Some(da) = nonneg.get(&ra) else { continue };
+        let Some(db) = nonneg.get(&rb) else { continue };
+
+        let mut base_d = Vec::new();
+        merge_hyps(&mut base_d, da);
+        merge_hyps(&mut base_d, db);
+        eg.explain(a, ra, &mut base_d);
+        eg.explain(b, rb, &mut base_d);
+        let rm = eg.rewrite_term_for_la(&eg.node_terms[m], &mut base_d);
+
+        push_lemma(
+            hyps,
+            deps,
+            &mut emitted,
+            PTerm::Cmp(IdxCmp::Ge, Box::new(rm.clone()), Box::new(ITerm::Num("0".into()))),
+            base_d.clone(),
+        );
+
+        let pa = pos.get(&ra);
+        let pb = pos.get(&rb);
+        if let (Some(pda), Some(pdb)) = (pa, pb) {
+            let mut pd = base_d.clone();
+            merge_hyps(&mut pd, pda);
+            merge_hyps(&mut pd, pdb);
+            push_lemma(
+                hyps,
+                deps,
+                &mut emitted,
+                PTerm::Cmp(IdxCmp::Ge, Box::new(rm.clone()), Box::new(ITerm::Num("1".into()))),
+                pd.clone(),
+            );
+            let mut d_ra = pd.clone();
+            let rew_a = eg.rewrite_term_for_la(&eg.node_terms[ra], &mut d_ra);
+            push_lemma(
+                hyps,
+                deps,
+                &mut emitted,
+                PTerm::Cmp(IdxCmp::Ge, Box::new(rm.clone()), Box::new(rew_a)),
+                d_ra,
+            );
+            let mut d_rb = pd;
+            let rew_b = eg.rewrite_term_for_la(&eg.node_terms[rb], &mut d_rb);
+            push_lemma(
+                hyps,
+                deps,
+                &mut emitted,
+                PTerm::Cmp(IdxCmp::Ge, Box::new(rm), Box::new(rew_b)),
+                d_rb,
+            );
+        } else if let Some(pdb) = pb {
+            let mut pd = base_d;
+            merge_hyps(&mut pd, pdb);
+            let rew_a = eg.rewrite_term_for_la(&eg.node_terms[ra], &mut pd);
+            push_lemma(
+                hyps,
+                deps,
+                &mut emitted,
+                PTerm::Cmp(IdxCmp::Ge, Box::new(rm), Box::new(rew_a)),
+                pd,
+            );
+        } else if let Some(pda) = pa {
+            let mut pd = base_d;
+            merge_hyps(&mut pd, pda);
+            let rew_b = eg.rewrite_term_for_la(&eg.node_terms[rb], &mut pd);
+            push_lemma(
+                hyps,
+                deps,
+                &mut emitted,
+                PTerm::Cmp(IdxCmp::Ge, Box::new(rm), Box::new(rew_b)),
+                pd,
+            );
+        }
+    }
+
+    // Rule M1: shared non-negative factor comparison between existing products.
+    for i in 0..muls.len() {
+        if emitted >= MAX_MONO_LEMMAS {
+            break;
+        }
+        let (m1, a1, b1, ra1, rb1) = muls[i];
+        for j in 0..muls.len() {
+            if i == j || emitted >= MAX_MONO_LEMMAS {
+                continue;
+            }
+            let (m2, a2, b2, ra2, rb2) = muls[j];
+            let alignments = [
+                (a1, ra1, b1, rb1, a2, ra2, b2, rb2),
+                (a1, ra1, b1, rb1, b2, rb2, a2, ra2),
+                (b1, rb1, a1, ra1, a2, ra2, b2, rb2),
+                (b1, rb1, a1, ra1, b2, rb2, a2, ra2),
+            ];
+            for (fa1, rfa1, x1, rx1, fa2, rfa2, x2, rx2) in alignments {
+                if rfa1 != rfa2 || rx1 == rx2 {
+                    continue;
+                }
+                let z = rfa1;
+                let Some(dz) = nonneg.get(&z) else { continue };
+                for (ox, oy, delta, ord_deps) in &ords {
+                    if *ox != rx1 || *oy != rx2 || emitted >= MAX_MONO_LEMMAS {
+                        continue;
+                    }
+                    let mut used = Vec::new();
+                    merge_hyps(&mut used, ord_deps);
+                    merge_hyps(&mut used, dz);
+                    eg.explain(fa1, z, &mut used);
+                    eg.explain(fa2, z, &mut used);
+                    eg.explain(x1, rx1, &mut used);
+                    eg.explain(x2, rx2, &mut used);
+                    let rm1 = eg.rewrite_term_for_la(&eg.node_terms[m1], &mut used);
+                    let rm2 = eg.rewrite_term_for_la(&eg.node_terms[m2], &mut used);
+                    if *delta == 0 {
+                        push_lemma(
+                            hyps,
+                            deps,
+                            &mut emitted,
+                            PTerm::Cmp(IdxCmp::Le, Box::new(rm1), Box::new(rm2)),
+                            used,
+                        );
+                    } else {
+                        let rz = eg.rewrite_term_for_la(&eg.node_terms[z], &mut used);
+                        let lhs = ITerm::Bin(IdxOp::Add, Box::new(rm1), Box::new(rz));
+                        push_lemma(
+                            hyps,
+                            deps,
+                            &mut emitted,
+                            PTerm::Cmp(IdxCmp::Le, Box::new(lhs), Box::new(rm2)),
+                            used,
+                        );
+                    }
+                }
+            }
+        }
+    }
 }
 
 fn run_la(
@@ -3542,5 +4049,104 @@ mod tests {
         let used5 = grind_solve(&[eq(diff_term, num(1))], 1, &PTerm::Lit(false), &sorts)
             .expect("ring cancellation to 0 == 1 should derive contradiction");
         assert_eq!(used5, vec![0]);
+    }
+
+    #[test]
+    fn gcd_deglex_and_product_monotonicity() {
+        let mul = |a: ITerm, b: ITerm| ITerm::Bin(IdxOp::Mul, Box::new(a), Box::new(b));
+        let gt = |a: ITerm, b: ITerm| PTerm::Cmp(IdxCmp::Gt, Box::new(a), Box::new(b));
+        let sorts = nat_sorts(&["a", "b", "c", "d", "e", "i", "j", "rows", "cols", "u"]);
+
+        // 1. Content-GCD division: u == u, 2*a + 2*b == 2*c |- f(a + b) == f(c)
+        let hyps1 = vec![
+            eq(var("u"), var("u")),
+            eq(
+                add(mul(num(2), var("a")), mul(num(2), var("b"))),
+                mul(num(2), var("c")),
+            ),
+        ];
+        let used1 = grind_solve(
+            &hyps1,
+            hyps1.len(),
+            &eq(app("f", vec![add(var("a"), var("b"))]), app("f", vec![var("c")])),
+            &sorts,
+        )
+        .expect("content-GCD division should prove f(a + b) == f(c)");
+        assert_eq!(used1, vec![1], "must cite only scaled equality h1");
+
+        // 2. Integer divisibility contradiction: 2*a + 2*b == 1 |- False
+        let used2 = grind_solve(
+            &[eq(
+                add(mul(num(2), var("a")), mul(num(2), var("b"))),
+                num(1),
+            )],
+            1,
+            &PTerm::Lit(false),
+            &sorts,
+        )
+        .expect("gcd(2, 2) = 2 does not divide 1 -> contradiction");
+        assert_eq!(used2, vec![0]);
+
+        // 3. Bounded deglex nonlinear reduction: a * b == c * d |- f(a * b * e) == f(c * d * e)
+        let hyps3 = vec![
+            eq(var("u"), var("u")),
+            eq(mul(var("a"), var("b")), mul(var("c"), var("d"))),
+        ];
+        let used3 = grind_solve(
+            &hyps3,
+            hyps3.len(),
+            &eq(
+                app("f", vec![mul(mul(var("a"), var("b")), var("e"))]),
+                app("f", vec![mul(mul(var("c"), var("d")), var("e"))]),
+            ),
+            &sorts,
+        )
+        .expect("deglex nonlinear reduction should prove f(a*b*e) == f(c*d*e)");
+        assert_eq!(used3, vec![1]);
+
+        // 4. 2D strided indexing monotonicity: i < rows, j < cols, cols :: Nat |- i*cols + j < rows*cols
+        let hyps4 = vec![
+            eq(var("u"), var("u")),
+            lt(var("i"), var("rows")),
+            lt(var("j"), var("cols")),
+        ];
+        let used4 = grind_solve(
+            &hyps4,
+            hyps4.len(),
+            &lt(
+                add(mul(var("i"), var("cols")), var("j")),
+                mul(var("rows"), var("cols")),
+            ),
+            &sorts,
+        )
+        .expect("product monotonicity should prove i*cols + j < rows*cols");
+        assert_eq!(used4, vec![1, 2], "must cite both bounds and omit unrelated u == u");
+
+        // 5. Strict positivity: a > 0, b > 0 |- a * b > 0 (signed Int sort)
+        let int_sorts = Sorts {
+            vars: ["a", "b", "c"]
+                .into_iter()
+                .map(|s| (s.to_string(), IntSort::Int))
+                .collect(),
+            fns: vec![],
+            values: vec![],
+        };
+        let used5 = grind_solve(
+            &[gt(var("a"), num(0)), gt(var("b"), num(0))],
+            2,
+            &gt(mul(var("a"), var("b")), num(0)),
+            &int_sorts,
+        )
+        .expect("a > 0 && b > 0 should prove a * b > 0 via Rule M2");
+        assert_eq!(used5, vec![0, 1]);
+
+        // 6. Negative soundness: signed factor c :: Int without c >= 0 must NOT satisfy a <= b |- a*c <= b*c.
+        let bad6 = grind_solve(
+            &[le(var("a"), var("b"))],
+            1,
+            &le(mul(var("a"), var("c")), mul(var("b"), var("c"))),
+            &int_sorts,
+        );
+        assert!(bad6.is_none(), "unconstrained signed c must not prove a*c <= b*c");
     }
 }
