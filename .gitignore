@@ -30,3 +30,19 @@ compiler/programs/build/
 # Slice scratch dirs (probe scripts and fixtures)
 .wasm-probe/
 /seed/tests/core/build/
+
+# Hotpatch, watch, graphics packages, and game playground build/vendor/capture outputs
+examples/watch/build/
+examples/hotpatch/*/build/
+examples/hotpatch/*/*/build/
+examples/game-playground/build/
+examples/game-playground/revisions/*/build/
+examples/game-playground/frames/
+examples/game-playground/vendor/
+packages/vulkan/build/
+packages/vulkan/examples/build/
+packages/vulkan/examples/vendor/
+packages/opengl/build/
+packages/opengl/examples/build/
+packages/opengl/examples/vendor/
+tools/gfx-gen/target/

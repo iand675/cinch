@@ -19,37 +19,7 @@ module Data.Bytes.Search where
   index-forward bs byte =
     if 0 < bytes-len-i64 bs then
       if eq-u8 (bytes-get-u8-at bs 0) byte then 0
-      else index-forward-blocks bs 1 byte
-    else -1
-
-  -- | Find the first matching sixteen-byte SIMD block or fall through to the exact scalar fringe.
-  index-forward-blocks :: Bytes -> I64 -> U8 -> I64
-  index-forward-blocks bs at byte =
-    let n = bytes-len-i64 bs in
-    if 16 <= n then
-      let nn = nat-from-i64 n in
-      if 16 <= nn then
-        let lim = nn - 16 in
-        if 0 <= at then
-          let ni = nat-from-i64 at in
-          if ni <= lim then
-            let chunk = bytes-load-u128 bs ni in
-            let mask = simd-u8x16-movemask (simd-u8x16-cmpeq chunk (simd-u8x16-splat byte)) in
-            if ne-u32 mask 0 then
-              wrapping-add-i64 at (u32-to-i64 (trailing-zeros-u32 mask))
-            else
-              index-forward-blocks bs (wrapping-add-i64 at 16) byte
-          else index-forward-tail bs at byte
-        else -1
-      else -1
-    else index-forward-tail bs at byte
-
-  -- | Read only remaining scalar bytes after complete sixteen-byte forward blocks.
-  index-forward-tail :: Bytes -> I64 -> U8 -> I64
-  index-forward-tail bs at byte =
-    if 0 <= at && at < bytes-len-i64 bs then
-      if eq-u8 (bytes-get-u8-at bs at) byte then at
-      else index-forward-tail bs (wrapping-add-i64 at 1) byte
+      else bytes-find-byte-from bs 1 (bytes-len-i64 bs) byte
     else -1
 
   -- | Find a matching final byte before entering complete sixteen-byte suffix scans.

@@ -34,7 +34,7 @@ module Data.String where
   import Data.List
   import Data.Bytes
   import Data.BytesBuilder
-  import Prim.Machine (wrapping-add-i64, wrapping-sub-i64, ge-i64, lt-i64, bit-and-u8, ne-u8, eq-u64, bit-and-u64, bit-or-u64, bit-not-u64, wrapping-shl-u64, count-ones-u64, count-ones-u32, u32-to-i64, wrapping-i64-to-u8)
+  import Prim.Machine (wrapping-add-i64, wrapping-sub-i64, eq-i64, ge-i64, lt-i64, bit-and-u8, ne-u8, eq-u64, bit-and-u64, bit-or-u64, bit-not-u64, wrapping-shl-u64, count-ones-u64, count-ones-u32, u32-to-i64, wrapping-u32-to-u8, lt-u32, wrapping-i64-to-u8)
   import Prim.Wide
   import Data.Char
   import Data.Hash
@@ -42,6 +42,8 @@ module Data.String where
   import Algebra.Monoid
 
   export String, compare-bytes-from, copy-bytes-into, empty-string, pack, string-byte-index-from, string-byte-length, string-byte-length-i64, string-char-at, string-char-at-from, string-clone, string-compare, string-concat, string-concat-all, string-from-bytes, string-from-i64, string-from-u64, string-from-hex-u64, string-get-u8-at, string-join, string-length, string-length-from, string-load-le64-at, string-repeat, string-slice, string-to-bytes, string-utf8-first, string-utf8-last, unpack, utf8-at, utf8-char, utf8-cont, utf8-encode-into, utf8-encode-width, utf8-lead-payload, utf8-min, utf8-valid-from, utf8-width
+  export string-from-nat, string-from-int
+  export string-substring-index, string-has-substring, string-scalar-index, string-has-prefix, string-has-suffix
   export StringBuilder, StringSink
   export sb-new, sb-with-capacity, sb-with-headroom, sb-len, sb-is-empty, sb-reserve, sb-clear
   export sb-push-str, sb-push-line, sb-push-strs, sb-push-line-strs, sb-push-char, sb-push-ascii
@@ -224,6 +226,17 @@ module Data.String where
   string-from-i64 :: I64 -> String
   string-from-i64 x = StrBuf (format-i64-dec-bytes x)
 
+  foreign import ccall "cinch.runtime.textNatToDecimal" nat-decimal-bytes :: Nat -> Bytes
+  foreign import ccall "cinch.runtime.textIntToDecimal" int-decimal-bytes :: Int -> Bytes
+
+  -- These primitives return fresh ASCII buffers, so sealing them needs no
+  -- UTF-8 scan or copy.
+  string-from-nat :: Nat -> String
+  string-from-nat n = StrBuf (nat-decimal-bytes n)
+
+  string-from-int :: Int -> String
+  string-from-int n = StrBuf (int-decimal-bytes n)
+
   -- | Format an unsigned 64-bit integer as lowercase hex ASCII directly into an immutable `String`
   -- with one exact-length allocation, zero extra copy, and zero UTF-8 re-validation.
   string-from-hex-u64 :: U64 -> String
@@ -268,6 +281,58 @@ module Data.String where
     let end = bytes-len-i64 raw in
     let count = string-count-from raw 0 end 0 in
     if 0 <= count then nat-from-i64 count else 0
+
+  -- Like memchr's searches on borrowed UTF-8 slices, these queries scan the
+  -- backing in place. Only answers cross the module boundary.
+  -- https://github.com/BurntSushi/memchr#why-is-the-standard-librarys-substring-search-so-much-slower
+  string-substring-index :: String -> String -> Option Nat
+  string-substring-index needle text =
+    let raw = string-bytes-raw text in
+    scalar-index-at raw (bytes-find-substring-from raw 0 (string-bytes-raw needle))
+
+  string-has-substring :: String -> String -> Bool
+  string-has-substring needle text =
+    ge-i64 (bytes-find-substring-from (string-bytes-raw text) 0 (string-bytes-raw needle)) 0
+
+  string-scalar-index :: Char -> String -> Option Nat
+  string-scalar-index c text =
+    let raw = string-bytes-raw text in
+    let len = bytes-len-i64 raw in
+    if eq-i64 len 0 then None
+    else
+      let code = char-to-u32 c in
+      if lt-u32 code 128 then
+        scalar-index-at raw (bytes-find-byte-from raw 0 len (wrapping-u32-to-u8 code))
+      else
+        let cp = char-code c in
+        let width = utf8-encode-width cp in
+        if width <= bytes-len raw then
+          let needle = bytes-new width in
+          if 0 + utf8-encode-width cp <= bytes-len needle then
+            let encoded = utf8-encode-into needle 0 cp in
+            scalar-index-at raw (bytes-find-substring-from raw 0 needle)
+          else None
+        else None
+
+  scalar-index-at :: Bytes -> I64 -> Option Nat
+  scalar-index-at raw pos =
+    if eq-i64 pos 0 then Some 0
+    else if 0 < pos then
+      let count = string-count-from raw 0 pos 0 in
+      if 0 <= count then Some (nat-from-i64 count) else None
+    else None
+
+  string-has-prefix :: String -> String -> Bool
+  string-has-prefix pre text =
+    let needle = string-bytes-raw pre in
+    bytes-match-range (string-bytes-raw text) 0 needle 0 (bytes-len-i64 needle)
+
+  string-has-suffix :: String -> String -> Bool
+  string-has-suffix suf text =
+    let raw = string-bytes-raw text in
+    let needle = string-bytes-raw suf in
+    let len = bytes-len-i64 needle in
+    bytes-match-range raw (wrapping-sub-i64 (bytes-len-i64 raw) len) needle 0 len
 
   -- The scalar value at code point index `n`, by scan (O(n)).
   string-char-at-from :: Bytes -> Nat -> Nat -> Option Char

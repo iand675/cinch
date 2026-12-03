@@ -587,6 +587,7 @@ fn term(body: &mut Term, visit: &mut impl FnMut(&mut Name, RefKind)) {
             }
         }
         Term::With { value, body, .. } => { term(value, visit); term(body, visit); }
+        Term::WithRepr { ty, body, .. } => { type_node(ty, visit); term(body, visit); }
         Term::CapApply { head, supplies, .. } => {
             term(head, visit); for (_, value) in supplies { term(value, visit); }
         }
@@ -657,6 +658,7 @@ fn declaration(decl: &mut Decl, visit: &mut impl FnMut(&mut Name, RefKind)) {
         Decl::Upgrade(upgrade) => {
             path(&mut upgrade.old, RefKind::Type, visit); path(&mut upgrade.new, RefKind::Type, visit);
             if let Some(body) = &mut upgrade.migrate { term(body, visit); }
+            if let Some(body) = &mut upgrade.rollback { term(body, visit); }
             if let Some(body) = &mut upgrade.related { term(body, visit); }
         }
         Decl::Machine(machine) => {

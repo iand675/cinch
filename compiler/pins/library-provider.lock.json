@@ -1,9 +1,9 @@
 {
-  "commit": "fc17bac17f9b4ce2dada9a0f851e95e1e39ca67e",
-  "description": "ABI 10 packed provider with fused JSON classifiers and packed escape writes.",
-  "revision": "fc17bac17f9b4ce2dada9a0f851e95e1e39ca67e",
+  "commit": "1982c316cbb16a7fb802bc0443c3222a2c6ddfba",
+  "description": "ABI 10 packed provider with hotpatching, Watch, and fresh arbitrary-precision decimal formatting.",
+  "revision": "1982c316cbb16a7fb802bc0443c3222a2c6ddfba",
   "runtime_abi": 10,
   "schema": 1,
-  "source_hash": "ecc1073264a71d3236933c4f8af4fa3a930c1eeb087bb887cbb026f2aa6b6768",
-  "source_sha256": "ecc1073264a71d3236933c4f8af4fa3a930c1eeb087bb887cbb026f2aa6b6768"
+  "source_hash": "2a696b3f5b0572181f1e2408690739123902dde07df3919a73152c036a924aea",
+  "source_sha256": "2a696b3f5b0572181f1e2408690739123902dde07df3919a73152c036a924aea"
 }

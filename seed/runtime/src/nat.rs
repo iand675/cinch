@@ -1075,27 +1075,50 @@ pub(crate) fn write_decimal(limbs: &[u32], negative: bool, buf: &mut [u8]) -> Re
         _ => {}
     }
     let chunks = decimal_chunks(limbs);
-    let k = chunks.len();
-    debug_assert!(k > 0);
-    let top_width = u64_digit_count(chunks[k - 1]);
-    let digits = (k - 1) * DEC_BASE_DIGITS + top_width;
-    let sign = usize::from(negative);
-    let total = digits + sign;
-    if buf.len() < total {
+    let len = decimal_chunks_len(&chunks) + usize::from(negative);
+    if buf.len() < len {
         return Err(Error::BufferTooSmall);
     }
-    if sign != 0 {
+    write_decimal_chunks(&chunks, negative, &mut buf[..len]);
+    Ok(len)
+}
+
+/// Render into a fresh buffer, computing the decimal chunks once for sizing
+/// and writing. The word-sized base case and recursive radix split follow
+/// https://gmplib.org/manual/Binary-to-Radix.
+pub(crate) fn decimal_bytes(limbs: &[u32], negative: bool) -> Vec<u8> {
+    if let Ok(value) = magnitude_to_u64(limbs) {
+        let mut buf = vec![0; u64_decimal_len(value, negative)];
+        write_u64_decimal(value, negative, &mut buf).expect("exact decimal buffer");
+        return buf;
+    }
+    let chunks = decimal_chunks(limbs);
+    let mut buf = vec![0; decimal_chunks_len(&chunks) + usize::from(negative)];
+    write_decimal_chunks(&chunks, negative, &mut buf);
+    buf
+}
+
+/// The width of a nonempty, normalized sequence of base-10^19 chunks.
+fn decimal_chunks_len(chunks: &[u64]) -> usize {
+    let (&top, rest) = chunks.split_last().expect("nonzero decimal magnitude");
+    rest.len() * DEC_BASE_DIGITS + u64_digit_count(top)
+}
+
+/// Write into a buffer sized for these chunks and optional sign.
+fn write_decimal_chunks(chunks: &[u64], negative: bool, buf: &mut [u8]) {
+    let (&top, rest) = chunks.split_last().expect("nonzero decimal magnitude");
+    let digits = if negative {
         buf[0] = b'-';
+        &mut buf[1..]
+    } else {
+        buf
+    };
+    let top_width = digits.len() - rest.len() * DEC_BASE_DIGITS;
+    let (leading, trailing) = digits.split_at_mut(top_width);
+    write_u64_exact(top, leading);
+    for (&chunk, dst) in rest.iter().rev().zip(trailing.chunks_exact_mut(DEC_BASE_DIGITS)) {
+        write_19_digits(chunk, dst);
     }
-    let mut pos = sign;
-    write_u64_exact(chunks[k - 1], &mut buf[pos..pos + top_width]);
-    pos += top_width;
-    for &c in chunks[..k - 1].iter().rev() {
-        write_19_digits(c, &mut buf[pos..pos + DEC_BASE_DIGITS]);
-        pos += DEC_BASE_DIGITS;
-    }
-    debug_assert_eq!(pos, total);
-    Ok(total)
 }
 
 #[cfg(test)]

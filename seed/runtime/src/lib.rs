@@ -444,6 +444,9 @@
 //!
 //! * `cinch_text_sha256(word: i64) -> i64`: the SHA-256 digest (FIPS
 //!   180-4) of the buffer in `word`, as a fresh 32-byte `Bytes` word.
+//! * `cinch_text_nat_to_decimal(word: i64) -> i64` and
+//!   `cinch_text_int_to_decimal(word: i64) -> i64`: canonical ASCII decimal
+//!   text from a borrowed number word, as a fresh `Bytes` word.
 //! * `cinch_text_f64_to_decimal(v: f64) -> i64`: one float's shortest
 //!   round-trip decimal text (`{:e}` scientific form) as a fresh
 //!   `Bytes` word.
@@ -572,8 +575,10 @@
 
 pub mod abi;
 pub mod alloc_kinds;
+pub mod allocator;
 pub mod arena;
 pub mod block;
+pub mod pool;
 #[cfg(test)]
 mod cycle;
 pub mod bytes;
@@ -630,6 +635,8 @@ pub mod sys;
 pub mod task;
 pub mod text;
 pub mod trace;
+pub mod watch;
+pub mod watch_core;
 
 pub use error::{Error, Result};
 pub use int::Int;

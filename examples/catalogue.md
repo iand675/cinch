@@ -2,7 +2,7 @@
 
 See also the [repository README](../README.md), [documentation hub](../documentation.md), and [language tutorial](../learn/00-tutorial.md).
 
-The accompanying files in `examples/source/` are twelve `.cinch` design-conformance examples (plus `codec.wit` and `schema-tool.sh`) illustrating Cinch's intended behavior and rejection criteria across bounded indexing, length-indexed filtering, map fusion, productive streams, staging, hot upgrades, SIMD, FFI, Wasm components, and structured concurrency. For runnable project examples, see `examples/compiler/`, [`examples/cxx/`](cxx/README.md), [`examples/godot/`](godot/README.md), and [`examples/gpu-pipeline/`](gpu-pipeline/README.md).
+The accompanying files in `examples/source/` are twelve `.cinch` design-conformance examples (plus `codec.wit` and `schema-tool.sh`) illustrating Cinch's intended behavior and rejection criteria across bounded indexing, length-indexed filtering, map fusion, productive streams, staging, hot upgrades, SIMD, FFI, Wasm components, and structured concurrency. For runnable project examples, see `examples/compiler/`, [`examples/cxx/`](cxx/README.md), [`examples/godot/`](godot/README.md), [`examples/gpu-pipeline/`](gpu-pipeline/README.md), [`examples/watch/`](watch/README.md) (Watchman-class native file watching & compiler reload-on-save), [`examples/hotpatch/`](hotpatch/README.md) (four live-migration & rollback suites), [`examples/game-playground/`](game-playground/README.md) (hotswapping OpenGL arena built on [`cinch/opengl`](../packages/opengl/README.md) + `Effect.Evolution`), and the generated Khronos graphics packages [`packages/vulkan/`](../packages/vulkan/README.md) and [`packages/opengl/`](../packages/opengl/README.md) (`tools/gfx-gen/`).
 
 # Files and assumptions
 

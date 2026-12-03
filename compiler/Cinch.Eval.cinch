@@ -571,6 +571,7 @@ module Cinch.Eval where
     EHandlerEnd s -> fail s "unsupported expression: handler clause end"
     ESupplied s bs body -> fail s "unsupported expression: capability supply"
     EWith s bs body -> fail s "unsupported expression: with"
+    EWithRepr s ty inst body -> eval-expr globals env body
     EArg s x rest -> fail s "unsupported expression: argument spine cell"
     EArgsEnd s -> fail s "unsupported expression: argument spine end"
     EBinding s n rhs rest -> fail s "unsupported expression: binding spine cell"
@@ -701,6 +702,8 @@ module Cinch.Eval where
     DContract s keyword name subject clauses -> []
     DMachine s name syntax -> []
     DRefines s concrete syntax -> []
+    DUpgrade s syntax -> []
+    DHotpatch s hspec -> []
     -- A target-selected declaration is whatever it wraps: pruning already
     -- dropped the ones the active profile does not select.
     DConditional s clauses inner -> decl-unmodeleds inner

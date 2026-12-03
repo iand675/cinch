@@ -124,32 +124,14 @@ module Text.Show where
     else
       18 + nat-digit-count (nat-div n 1000000000000000000)
 
-  -- | Render a `Nat` as decimal ASCII. Machine-range values (`<= 2^63 - 1`)
-  -- construct the immutable `String` directly via `string-from-u64` with one
-  -- exact-length allocation, zero bignum division, and zero UTF-8 rescan.
+  -- | Render a `Nat` as decimal ASCII.
   nat-to-string :: Nat -> String
   nat-to-string n =
-    if n <= 9223372036854775807 then
-      string-from-u64 (wrapping-i64-to-u64 (nat-to-i64 n))
-    else
-      let k = nat-digit-count n in
-      let b = bytes-new k in
-      let u = nat-digits-into b 0 n k in
-      wrap-bytes b
+    if n <= 9223372036854775807 then string-from-u64 (wrapping-i64-to-u64 (nat-to-i64 n))
+    else string-from-nat n
 
-  -- Signed decimal for `Int`: machine-range values (`I64::MIN..I64::MAX`)
-  -- route directly through `string-from-i64` (zero bignum division, one exact
-  -- allocation, zero UTF-8 rescan); arbitrary-precision values outside `I64`
-  -- fall back to the 10^18-chunked bignum path.
+  -- | Render an `Int` as signed decimal ASCII.
   int-to-string :: Int -> String
-  int-to-string x =
-    if -9223372036854775808 <= x && x <= 9223372036854775807 then
-      string-from-i64 (int-to-i64 x)
-    else if x < 0 then
-      let m = nat-from-int (0 - x) in
-      let k = nat-digit-count m in
-      let b = bytes-new (k + 1) in
-      let u = bytes-set b 0 45 in
-      let v = nat-digits-into b 1 m k in
-      wrap-bytes b
-    else nat-to-string (nat-from-int x)
+  int-to-string n =
+    if -9223372036854775808 <= n && n <= 9223372036854775807 then string-from-i64 (int-to-i64 n)
+    else string-from-int n

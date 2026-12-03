@@ -126,11 +126,10 @@ pub struct Arena {
     blocks: u64,
     /// Bytes granted, prefix and payload, folded into [`stats`] at leave.
     bytes: u64,
-    /// The payload pointer of every served block, in allocation order.
-    /// Teardown walks this list and drops each block's counted children:
-    /// a cell may hold a heap `Bytes` or a boxed `Nat` that only this
-    /// reference kept alive, and those are the counted heap's to free.
-    served: Vec<*mut u8>,
+    /// The payload pointer and payload byte length of every served block, in allocation order.
+    /// Teardown walks this list and drops each block's counted children;
+    /// `evacuate` queries payload byte sizes from it.
+    served: Vec<(*mut u8, usize)>,
     /// Prefix of `served` whose heap children have already been marked
     /// atomic (`cinch_mark_mt`) before a parallel publication.
     marked_up_to: usize,
@@ -286,7 +285,7 @@ pub(crate) unsafe fn mark_mt_all_active() {
             let start = arena.marked_up_to;
             arena.marked_up_to = len;
             for i in start..len {
-                let served = arena.served[i];
+                let (served, _) = arena.served[i];
                 let h = unsafe { crate::block::read_header(served) };
                 let scan = unsafe { crate::block::Scan::of(served, h) };
                 let mut at = scan.words();
@@ -299,6 +298,25 @@ pub(crate) unsafe fn mark_mt_all_active() {
         }
         ptr = arena.prev;
     }
+}
+
+/// If `p` is the payload pointer of a block served from any active arena on
+/// the calling thread, return its payload byte count (used by `evacuate`).
+pub(crate) fn owns_ptr(p: *const u8) -> Option<usize> {
+    if ENTERED.load(Relaxed) == 0 {
+        return None;
+    }
+    let mut ptr = current();
+    while !ptr.is_null() {
+        let arena = unsafe { &*ptr };
+        for &(sp, pb) in arena.served.iter().rev() {
+            if sp as *const u8 == p {
+                return Some(pb);
+            }
+        }
+        ptr = arena.prev;
+    }
+    None
 }
 
 /// The 8-aligned data area of `chunk`.
@@ -428,7 +446,7 @@ pub(crate) unsafe fn serve(total: usize, prefix: usize) -> Option<*mut u8> {
     arena.blocks += 1;
     arena.bytes += total as u64;
     let payload = unsafe { base.add(prefix) };
-    arena.served.push(payload);
+    arena.served.push((payload, total.saturating_sub(prefix)));
     Some(payload)
 }
 
@@ -519,7 +537,7 @@ unsafe fn leave_inner(arena: *mut Arena, aborted: bool) {
     // reference is held while `release_children` triggers `note_escape_heap_free`.
     let debug = crate::heap::rc_debug();
     let served_list = unsafe { std::mem::take(&mut (*arena).served) };
-    for served in served_list {
+    for (served, _) in served_list {
         let h = unsafe { crate::block::read_header(served) };
         unsafe { crate::rc::release_children(served, h, debug) };
     }

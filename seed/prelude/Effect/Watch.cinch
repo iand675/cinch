@@ -1,0 +1,276 @@
+-- Effect.Watch: Watchman-class native file watching for Cinch.
+--
+-- Backed by Linux `inotify`+`ppoll`, macOS `kqueue` `EVFILT_VNODE`, or a
+-- portable recrawl fallback in `cinchruntime`. Provides:
+--   - Monotonic logical clocks (`c:<instance>:<tick>`) and `since` queries
+--   - Cookie synchronization barriers (`watch-sync`)
+--   - Settle debouncing and content-hash deduplication
+--   - Atomic editor save and nested directory race immunity
+--   - Structured filter expressions (`suffix:...`, `glob:...`, JSON specs)
+--   - `.watchmanconfig` and `.cinchwatchignore` discovery
+--   - `watch-state-enter` / `watch-state-leave` VCS deferral
+module Effect.Watch where
+
+  import Algebra.Semigroup
+  import Data.Bytes
+  import Data.Int
+  import Data.Nat
+  import Data.Option
+  import Data.Result
+  import Data.String
+  import Text.Scan (string-index-of, string-drop, string-take, string-starts-with)
+  import Text.Show (nat-to-string)
+
+  export WatchRoot, WatchClock, WatchBatch, WatchError, WatchConfig
+  export watch-error-message, default-watch-config
+  export watch-clock-text, watch-clock-from-string, watch-clock-fresh
+  export watch-batch-clock, watch-batch-is-fresh, watch-batch-json
+  export watch-filter-all, watch-filter-suffix, watch-filter-glob, watch-filter-dir
+  export watch-open, watch-open-default, watch-close
+  export watch-clock, watch-sync, watch-recrawl
+  export watch-query-since, watch-wait
+  export watch-state-enter, watch-state-leave
+  export watch-stats-json
+
+  data WatchRoot where
+    MkWatchRoot :: I64 -> WatchRoot
+
+  data WatchClock where
+    MkWatchClock :: String -> WatchClock
+
+  data WatchBatch where
+    MkWatchBatch :: WatchClock -> Bool -> String -> WatchBatch
+
+  data WatchError where
+    MkWatchError :: String -> WatchError
+
+  record WatchConfig where
+    settle-ms :: Nat
+    max-settle-ms :: Nat
+    ignore-unchanged-content :: Bool
+    use-default-ignores :: Bool
+    load-project-config :: Bool
+
+  default-watch-config :: WatchConfig
+  default-watch-config = WatchConfig
+    { settle-ms = 30
+    , max-settle-ms = 500
+    , ignore-unchanged-content = True
+    , use-default-ignores = True
+    , load-project-config = True
+    }
+
+  watch-error-message :: WatchError -> String
+  watch-error-message err = case err of
+    MkWatchError msg -> msg
+
+  watch-clock-text :: WatchClock -> String
+  watch-clock-text clk = case clk of
+    MkWatchClock s -> s
+
+  watch-clock-from-string :: String -> WatchClock
+  watch-clock-from-string s = MkWatchClock s
+
+  watch-clock-fresh :: WatchClock
+  watch-clock-fresh = MkWatchClock ""
+
+  watch-batch-clock :: WatchBatch -> WatchClock
+  watch-batch-clock b = case b of
+    MkWatchBatch clk _ _ -> clk
+
+  watch-batch-is-fresh :: WatchBatch -> Bool
+  watch-batch-is-fresh b = case b of
+    MkWatchBatch _ fresh _ -> fresh
+
+  watch-batch-json :: WatchBatch -> String
+  watch-batch-json b = case b of
+    MkWatchBatch _ _ raw -> raw
+
+  watch-filter-all :: String
+  watch-filter-all = "*"
+
+  watch-filter-suffix :: String -> String
+  watch-filter-suffix ext = "suffix:" <> ext
+
+  watch-filter-glob :: String -> String
+  watch-filter-glob pat = "glob:" <> pat
+
+  watch-filter-dir :: String -> String
+  watch-filter-dir dir = "dir:" <> dir
+
+  root-raw :: WatchRoot -> I64
+  root-raw r = case r of
+    MkWatchRoot h -> h
+
+  foreign import ccall "cinch_watch_open" raw-watch-open :: I64 -> I64 -> I64 -> I64 ->{Global, IO} I64
+  foreign import ccall "cinch_watch_close" raw-watch-close :: I64 ->{Global, IO} I64
+  foreign import ccall "cinch_watch_clock" raw-watch-clock :: I64 -> I64 -> I64 ->{Global, IO} I64
+  foreign import ccall "cinch_watch_sync" raw-watch-sync :: I64 -> I64 -> I64 -> I64 ->{Global, IO} I64
+  foreign import ccall "cinch_watch_recrawl" raw-watch-recrawl :: I64 -> I64 -> I64 ->{Global, IO} I64
+  foreign import ccall "cinch_watch_query_since" raw-watch-query :: I64 -> I64 -> I64 -> I64 -> I64 -> I64 -> I64 ->{Global, IO} I64
+  foreign import ccall "cinch_watch_wait" raw-watch-wait :: I64 -> I64 -> I64 -> I64 -> I64 -> I64 -> I64 -> I64 ->{Global, IO} I64
+  foreign import ccall "cinch_watch_state_enter" raw-watch-state-enter :: I64 -> I64 -> I64 ->{Global, IO} I64
+  foreign import ccall "cinch_watch_state_leave" raw-watch-state-leave :: I64 -> I64 -> I64 ->{Global, IO} I64
+  foreign import ccall "cinch_watch_stats" raw-watch-stats :: I64 -> I64 -> I64 ->{Global, IO} I64
+  foreign import ccall "cinch_watch_last_error" raw-watch-last-error :: I64 -> I64 ->{Global, IO} I64
+
+  -- Pin a Bytes buffer across an FFI call that reads `bytes-data` so RC cannot
+  -- reclaim the buffer before the C call completes.
+  #[inline(never)]
+  hold-bytes :: forall a. Bytes -> a -> a
+  hold-bytes b result =
+    let _ = bytes-len b in
+    result
+
+  #[inline(never)]
+  hold-bytes2 :: forall a. Bytes -> Bytes -> a -> a
+  hold-bytes2 a b result =
+    let _ = bytes-len a in
+    let _ = bytes-len b in
+    result
+
+  #[inline(never)]
+  hold-bytes3 :: forall a. Bytes -> Bytes -> Bytes -> a -> a
+  hold-bytes3 a b c result =
+    let _ = bytes-len a in
+    let _ = bytes-len b in
+    let _ = bytes-len c in
+    result
+
+  bool-json :: Bool -> String
+  bool-json b = if b then "true" else "false"
+
+  config-to-json :: WatchConfig -> String
+  config-to-json cfg =
+    "{\"settle_ms\":" <> nat-to-string (cfg.settle-ms)
+    <> ",\"max_settle_ms\":" <> nat-to-string (cfg.max-settle-ms)
+    <> ",\"ignore_unchanged_content\":" <> bool-json (cfg.ignore-unchanged-content)
+    <> ",\"use_default_ignores\":" <> bool-json (cfg.use-default-ignores)
+    <> ",\"load_project_config\":" <> bool-json (cfg.load-project-config)
+    <> "}"
+
+  decode-written :: Bytes -> I64 -> String
+  decode-written buf written =
+    case decide (0 <= written) of
+      No _ -> ""
+      Yes _ ->
+        let n = nat-from-i64 written in
+        let dst = bytes-new n in
+        case decide (0 + n <= bytes-len dst && 0 + n <= bytes-len buf) of
+          Yes _ ->
+            let _ = bytes-copy-range dst buf 0 0 n in
+            case string-from-bytes dst of
+              Some s -> s
+              None -> ""
+          No _ -> ""
+
+  read-last-error :: Unit ->{Global, IO} WatchError
+  read-last-error u =
+    let buf = bytes-new 1024 in
+    let n = hold-bytes buf (raw-watch-last-error (bytes-data buf) 1024) in
+    let msg = decode-written buf n in
+    if msg == "" then MkWatchError "file watcher operation failed"
+    else MkWatchError msg
+
+  extract-json-string-field :: String -> String -> String
+  extract-json-string-field json key =
+    let needle = "\"" <> key <> "\":\"" in
+    case string-index-of needle json of
+      None -> ""
+      Some pos ->
+        let rest = string-drop (pos + string-length needle) json in
+        case string-index-of "\"" rest of
+          None -> ""
+          Some end -> string-take end rest
+
+  extract-json-bool-field :: String -> String -> Bool
+  extract-json-bool-field json key =
+    let needle = "\"" <> key <> "\":" in
+    case string-index-of needle json of
+      None -> False
+      Some pos ->
+        let rest = string-drop (pos + string-length needle) json in
+        string-starts-with "true" rest
+
+  parse-batch :: String -> WatchBatch
+  parse-batch raw =
+    let clk = MkWatchClock (extract-json-string-field raw "clock") in
+    let fresh = extract-json-bool-field raw "is_fresh_instance" in
+    MkWatchBatch clk fresh raw
+
+  watch-open :: String -> WatchConfig ->{Global, IO} Result WatchError WatchRoot
+  watch-open root-path cfg =
+    let rb = string-to-bytes root-path in
+    let cb = string-to-bytes (config-to-json cfg) in
+    let h = hold-bytes2 rb cb (raw-watch-open (bytes-data rb) (bytes-len-i64 rb) (bytes-data cb) (bytes-len-i64 cb)) in
+    if lt-i64 h 0 then Err (read-last-error ())
+    else Ok (MkWatchRoot h)
+
+  watch-open-default :: String ->{Global, IO} Result WatchError WatchRoot
+  watch-open-default root-path = watch-open root-path default-watch-config
+
+  watch-close :: WatchRoot ->{Global, IO} Unit
+  watch-close r =
+    let _ = raw-watch-close (root-raw r) in
+    ()
+
+  watch-clock :: WatchRoot ->{Global, IO} Result WatchError WatchClock
+  watch-clock r =
+    let buf = bytes-new 256 in
+    let n = hold-bytes buf (raw-watch-clock (root-raw r) (bytes-data buf) 256) in
+    if lt-i64 n 0 then Err (read-last-error ())
+    else Ok (MkWatchClock (decode-written buf n))
+
+  watch-sync :: WatchRoot -> I64 ->{Global, IO} Result WatchError WatchClock
+  watch-sync r timeout-ms =
+    let buf = bytes-new 256 in
+    let n = hold-bytes buf (raw-watch-sync (root-raw r) timeout-ms (bytes-data buf) 256) in
+    if lt-i64 n 0 then Err (read-last-error ())
+    else Ok (MkWatchClock (decode-written buf n))
+
+  watch-recrawl :: WatchRoot ->{Global, IO} Result WatchError WatchClock
+  watch-recrawl r =
+    let buf = bytes-new 256 in
+    let n = hold-bytes buf (raw-watch-recrawl (root-raw r) (bytes-data buf) 256) in
+    if lt-i64 n 0 then Err (read-last-error ())
+    else Ok (MkWatchClock (decode-written buf n))
+
+  watch-query-since :: WatchRoot -> WatchClock -> String ->{Global, IO} Result WatchError WatchBatch
+  watch-query-since r since filter-spec =
+    let sb = string-to-bytes (watch-clock-text since) in
+    let fb = string-to-bytes filter-spec in
+    let out = bytes-new 65536 in
+    let n = hold-bytes3 sb fb out (raw-watch-query (root-raw r) (bytes-data sb) (bytes-len-i64 sb) (bytes-data fb) (bytes-len-i64 fb) (bytes-data out) 65536) in
+    if lt-i64 n 0 then Err (read-last-error ())
+    else Ok (parse-batch (decode-written out n))
+
+  watch-wait :: WatchRoot -> WatchClock -> String -> I64 ->{Global, IO} Result WatchError (Option WatchBatch)
+  watch-wait r since filter-spec timeout-ms =
+    let sb = string-to-bytes (watch-clock-text since) in
+    let fb = string-to-bytes filter-spec in
+    let out = bytes-new 65536 in
+    let n = hold-bytes3 sb fb out (raw-watch-wait (root-raw r) (bytes-data sb) (bytes-len-i64 sb) (bytes-data fb) (bytes-len-i64 fb) timeout-ms (bytes-data out) 65536) in
+    if lt-i64 n 0 then Err (read-last-error ())
+    else if eq-i64 n 0 then Ok None
+    else Ok (Some (parse-batch (decode-written out n)))
+
+  watch-state-enter :: WatchRoot -> String ->{Global, IO} Result WatchError Unit
+  watch-state-enter r name =
+    let nb = string-to-bytes name in
+    let rc = hold-bytes nb (raw-watch-state-enter (root-raw r) (bytes-data nb) (bytes-len-i64 nb)) in
+    if lt-i64 rc 0 then Err (read-last-error ())
+    else Ok ()
+
+  watch-state-leave :: WatchRoot -> String ->{Global, IO} Result WatchError Unit
+  watch-state-leave r name =
+    let nb = string-to-bytes name in
+    let rc = hold-bytes nb (raw-watch-state-leave (root-raw r) (bytes-data nb) (bytes-len-i64 nb)) in
+    if lt-i64 rc 0 then Err (read-last-error ())
+    else Ok ()
+
+  watch-stats-json :: WatchRoot ->{Global, IO} Result WatchError String
+  watch-stats-json r =
+    let out = bytes-new 4096 in
+    let n = hold-bytes out (raw-watch-stats (root-raw r) (bytes-data out) 4096) in
+    if lt-i64 n 0 then Err (read-last-error ())
+    else Ok (decode-written out n)

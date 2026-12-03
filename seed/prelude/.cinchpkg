@@ -933,6 +933,14 @@
       "path": "Effect/Sha512.cinch"
     },
     {
+      "name": "Effect.Evolution",
+      "path": "Effect/Evolution.cinch"
+    },
+    {
+      "name": "Effect.Watch",
+      "path": "Effect/Watch.cinch"
+    },
+    {
       "name": "Effect.Signal",
       "path": "Effect/Signal.cinch"
     },
@@ -2014,6 +2022,8 @@
     "Effect.Sha256",
     "Effect.Sha3",
     "Effect.Sha512",
+    "Effect.Evolution",
+    "Effect.Watch",
     "Effect.Signal",
     "Text.Base64",
     "Text.Smtp",

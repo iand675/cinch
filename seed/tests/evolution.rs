@@ -202,7 +202,130 @@ module Main where
     added.sort_unstable();
     assert_eq!(added, vec!["base", "delta"], "the migration produces the new fields");
     assert!(ev.retyped.is_empty(), "no field is retyped across this evolution");
+    assert_eq!(ev.removed, vec!["value".to_string()], "removed fields are recorded");
 }
+
+#[test]
+fn upgrade_with_rollback_and_strategy_records_full_evidence() {
+    let iface = iface_of(
+        r#"
+#[hotpatch(strategy = "drain", version = 2)]
+module Main where
+  #[hotpatch(state = 1)]
+  record StateV1 where
+    value :: Nat
+  #[hotpatch(state = 2)]
+  record StateV2 where
+    base :: Nat
+    delta :: Nat
+  migrate :: StateV1 %1 -> StateV2
+  migrate s = StateV2 { base = s.value, delta = 0 }
+  rollback-v2 :: StateV2 %1 -> StateV1
+  rollback-v2 s = StateV1 { value = s.base + s.delta }
+  upgrade StateV1 to StateV2 where
+    migrate = migrate
+    rollback = rollback-v2
+    strategy = "drain"
+  #[hotpatch(slot = "step_v2")]
+  step :: StateV2 -> Nat
+  step s = s.base + s.delta
+  main :: Int
+  main = 0
+"#,
+    );
+    let ev = iface
+        .upgrades
+        .iter()
+        .find(|u| u.old == "StateV1" && u.new == "StateV2")
+        .expect("upgrade evidence recorded");
+    assert!(ev.migrated);
+    assert!(ev.rollback);
+    assert_eq!(ev.strategy.as_deref(), Some("drain"));
+    assert_eq!(ev.migrate_symbol.as_deref(), Some("migrate"));
+    assert_eq!(ev.rollback_symbol.as_deref(), Some("rollback-v2"));
+    assert_eq!(ev.removed, vec!["value".to_string()]);
+
+    let mod_hp = iface
+        .hotpatch
+        .iter()
+        .find(|h| h.kind == "module" && h.name == "Main")
+        .expect("module #[hotpatch] recorded");
+    assert_eq!(mod_hp.strategy.as_deref(), Some("drain"));
+    assert_eq!(mod_hp.version, Some(2));
+
+    let fn_hp = iface
+        .hotpatch
+        .iter()
+        .find(|h| h.kind == "fn" && h.name == "step")
+        .expect("fn #[hotpatch] recorded");
+    assert_eq!(fn_hp.slot, "step_v2");
+
+    let st_hp = iface
+        .hotpatch
+        .iter()
+        .find(|h| h.kind == "state" && h.name == "StateV2")
+        .expect("state #[hotpatch] recorded");
+    assert_eq!(st_hp.state_repr, Some(2));
+}
+
+#[test]
+fn incompatible_field_removal_without_migration_is_rejected() {
+    expect_err(
+        "remove-no-migration",
+        r#"
+module Main where
+  record StateV1 where
+    value :: Nat
+    legacy :: Nat
+  record StateV2 where
+    value :: Nat
+  upgrade StateV1 to StateV2 where
+    related = StateV1
+  main :: Int
+  main = 0
+"#,
+        "incompatible field removal `legacy`",
+    );
+}
+
+#[test]
+fn rollback_type_mismatch_is_rejected() {
+    expect_err(
+        "rollback-wrong-type",
+        r#"
+module Main where
+  record StateV1 where
+    value :: Nat
+  record StateV2 where
+    base :: Nat
+  mig :: StateV1 %1 -> StateV2
+  mig s = StateV2 { base = s.value }
+  bad-rb :: StateV2 %1 -> StateV2
+  bad-rb s = s
+  upgrade StateV1 to StateV2 where
+    migrate = mig
+    rollback = bad-rb
+  main :: Int
+  main = 0
+"#,
+        "the rollback must have type",
+    );
+}
+
+#[test]
+fn invalid_hotpatch_strategy_is_rejected() {
+    expect_err(
+        "bad-hotpatch-strategy",
+        r#"
+#[hotpatch(strategy = "teleport")]
+module Main where
+  main :: Int
+  main = 0
+"#,
+        "unknown hotpatch strategy",
+    );
+}
+
 
 #[test]
 fn repr_change_forces_dependent_replacement() {

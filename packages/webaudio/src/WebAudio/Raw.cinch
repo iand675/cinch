@@ -1,0 +1,25 @@
+-- Raw `wasm32-unknown-unknown` host imports implemented by `cinch-webaudio-bridge.mjs`.
+module WebAudio.Raw where
+
+  export raw-audio-sample-rate, raw-audio-current-time, raw-audio-master-gain
+  export raw-audio-create-osc, raw-audio-create-gain, raw-audio-create-filter, raw-audio-create-delay
+  export raw-audio-connect, raw-audio-set-freq, raw-audio-set-gain, raw-audio-set-filter
+  export raw-audio-trigger-note, raw-audio-trigger-perc
+  export raw-audio-submit-pcm, raw-audio-read-scope, raw-audio-energy
+
+  foreign import ccall "cinch_audio_sample_rate" raw-audio-sample-rate :: Unit ->{Foreign, IO} F32
+  foreign import ccall "cinch_audio_current_time" raw-audio-current-time :: Unit ->{Foreign, IO} F64
+  foreign import ccall "cinch_audio_master_gain" raw-audio-master-gain :: F32 ->{Foreign, IO} Unit
+  foreign import ccall "cinch_audio_create_osc" raw-audio-create-osc :: U32 -> F32 ->{Foreign, IO} U32
+  foreign import ccall "cinch_audio_create_gain" raw-audio-create-gain :: F32 ->{Foreign, IO} U32
+  foreign import ccall "cinch_audio_create_filter" raw-audio-create-filter :: U32 -> F32 -> F32 ->{Foreign, IO} U32
+  foreign import ccall "cinch_audio_create_delay" raw-audio-create-delay :: F32 -> F32 -> F32 ->{Foreign, IO} U32
+  foreign import ccall "cinch_audio_connect" raw-audio-connect :: U32 -> U32 ->{Foreign, IO} Unit
+  foreign import ccall "cinch_audio_set_freq" raw-audio-set-freq :: U32 -> F32 -> F32 ->{Foreign, IO} Unit
+  foreign import ccall "cinch_audio_set_gain" raw-audio-set-gain :: U32 -> F32 -> F32 ->{Foreign, IO} Unit
+  foreign import ccall "cinch_audio_set_filter" raw-audio-set-filter :: U32 -> F32 -> F32 -> F32 ->{Foreign, IO} Unit
+  foreign import ccall "cinch_audio_trigger_note" raw-audio-trigger-note :: U32 -> F32 -> F32 -> F32 -> F32 -> F32 ->{Foreign, IO} Unit
+  foreign import ccall "cinch_audio_trigger_perc" raw-audio-trigger-perc :: F32 -> F32 -> F32 -> F32 ->{Foreign, IO} Unit
+  foreign import ccall "cinch_audio_submit_pcm" raw-audio-submit-pcm :: U32 -> U32 ->{Foreign, IO} Unit
+  foreign import ccall "cinch_audio_read_scope" raw-audio-read-scope :: U32 -> U32 ->{Foreign, IO} U32
+  foreign import ccall "cinch_audio_energy" raw-audio-energy :: Unit ->{Foreign, IO} F32

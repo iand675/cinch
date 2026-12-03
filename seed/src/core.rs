@@ -655,6 +655,10 @@ pub enum TextOp {
     /// `textF64ToDecimal :: F64 -> Bytes`: one float's shortest
     /// round-trip decimal text (the canonical number formatting).
     F64ToDecimal,
+    /// Canonical decimal text of a `Nat`, as a fresh buffer.
+    NatToDecimal,
+    /// Canonical decimal text of an `Int`, as a fresh buffer.
+    IntToDecimal,
     /// `textF64FromDecimal :: Bytes -> F64`: the float one decimal
     /// spelling stands for (correctly rounded).
     F64FromDecimal,
@@ -669,6 +673,8 @@ impl TextOp {
             TextOp::Md5 => "Md5",
             TextOp::HmacSha256 => "HmacSha256",
             TextOp::F64ToDecimal => "F64ToDecimal",
+            TextOp::NatToDecimal => "NatToDecimal",
+            TextOp::IntToDecimal => "IntToDecimal",
             TextOp::F64FromDecimal => "F64FromDecimal",
         }
     }
@@ -682,6 +688,8 @@ impl TextOp {
             TextOp::Md5 => "cinch_text_md5",
             TextOp::HmacSha256 => "cinch_text_hmac_sha256",
             TextOp::F64ToDecimal => "cinch_text_f64_to_decimal",
+            TextOp::NatToDecimal => "cinch_text_nat_to_decimal",
+            TextOp::IntToDecimal => "cinch_text_int_to_decimal",
             TextOp::F64FromDecimal => "cinch_text_f64_from_decimal",
         }
     }
@@ -773,6 +781,147 @@ impl PlatformOp {
             PlatformOp::ArenaExitPhase => "cinch_arena_exit_phase",
             PlatformOp::ArenaEscapeRun => "cinch_arena_escape_run",
             PlatformOp::ArenaEscapeAbort => "cinch_arena_escape_abort",
+        }
+    }
+}
+
+/// Scoped explicit allocator capability intrinsics (`Effect.Allocator`;
+/// `cinch.runtime.alloc*` over `seed/runtime/src/allocator.rs`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum AllocOp {
+    WithGlobal,
+    WithBump,
+    WithFixedBuffer,
+    WithPool,
+    WithBudget,
+    WithCustom,
+    CapBytes,
+    CapRaw,
+    CapFreeRaw,
+    CapUsed,
+    CapPeak,
+    CapCount,
+    CapReset,
+    CapIn,
+    CapEvacuate,
+}
+
+impl AllocOp {
+    pub const ALL: [Self; 15] = [
+        Self::WithGlobal,
+        Self::WithBump,
+        Self::WithFixedBuffer,
+        Self::WithPool,
+        Self::WithBudget,
+        Self::WithCustom,
+        Self::CapBytes,
+        Self::CapRaw,
+        Self::CapFreeRaw,
+        Self::CapUsed,
+        Self::CapPeak,
+        Self::CapCount,
+        Self::CapReset,
+        Self::CapIn,
+        Self::CapEvacuate,
+    ];
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::WithGlobal => "allocWithGlobal",
+            Self::WithBump => "allocWithBump",
+            Self::WithFixedBuffer => "allocWithFixedBuffer",
+            Self::WithPool => "allocWithPool",
+            Self::WithBudget => "allocWithBudget",
+            Self::WithCustom => "allocWithCustom",
+            Self::CapBytes => "allocCapBytes",
+            Self::CapRaw => "allocCapRaw",
+            Self::CapFreeRaw => "allocCapFreeRaw",
+            Self::CapUsed => "allocCapUsed",
+            Self::CapPeak => "allocCapPeak",
+            Self::CapCount => "allocCapCount",
+            Self::CapReset => "allocCapReset",
+            Self::CapIn => "allocCapIn",
+            Self::CapEvacuate => "allocCapEvacuate",
+        }
+    }
+
+    pub fn extern_name(self) -> &'static str {
+        match self {
+            Self::WithGlobal => "cinch_alloc_with_global",
+            Self::WithBump => "cinch_alloc_with_bump",
+            Self::WithFixedBuffer => "cinch_alloc_with_fixed_buffer",
+            Self::WithPool => "cinch_alloc_with_pool",
+            Self::WithBudget => "cinch_alloc_with_budget",
+            Self::WithCustom => "cinch_alloc_with_custom",
+            Self::CapBytes => "cinch_alloc_cap_bytes",
+            Self::CapRaw => "cinch_alloc_cap_raw",
+            Self::CapFreeRaw => "cinch_alloc_cap_free_raw",
+            Self::CapUsed => "cinch_alloc_cap_used",
+            Self::CapPeak => "cinch_alloc_cap_peak",
+            Self::CapCount => "cinch_alloc_cap_count",
+            Self::CapReset => "cinch_alloc_cap_reset",
+            Self::CapIn => "cinch_alloc_cap_in",
+            Self::CapEvacuate => "cinch_alloc_cap_evacuate",
+        }
+    }
+
+    pub fn params(self) -> Vec<String> {
+        match self {
+            Self::WithGlobal | Self::WithBump | Self::WithCustom => {
+                vec!["a".into(), "c".into()]
+            }
+            Self::CapIn | Self::CapEvacuate => vec!["a".into()],
+            Self::WithFixedBuffer | Self::WithPool | Self::WithBudget => {
+                vec!["a".into(), "r".into(), "c".into()]
+            }
+            Self::CapBytes
+            | Self::CapRaw
+            | Self::CapFreeRaw
+            | Self::CapUsed
+            | Self::CapPeak
+            | Self::CapCount
+            | Self::CapReset => vec![],
+        }
+    }
+
+    pub fn sig(self) -> (Vec<Ty>, Ty) {
+        let i64t = Ty::Prim(Scalar::I64);
+        let u64t = Ty::Prim(Scalar::U64);
+        let ta = Ty::Param("a".into());
+        let tr = Ty::Param("r".into());
+        let tc = Ty::Param("c".into());
+        let pure_fn = |a: Ty, b: Ty| Ty::fun(a, b);
+        match self {
+            Self::WithGlobal | Self::WithBump => (
+                vec![pure_fn(i64t, tc.clone()), pure_fn(tc, ta.clone())],
+                ta,
+            ),
+            Self::WithFixedBuffer | Self::WithPool | Self::WithBudget => (
+                vec![
+                    i64t.clone(),
+                    pure_fn(i64t, tc.clone()),
+                    pure_fn(tc, ta.clone()),
+                    pure_fn(ta, tr.clone()),
+                    pure_fn(Ty::Unit, tr.clone()),
+                ],
+                tr,
+            ),
+            Self::WithCustom => (
+                vec![
+                    pure_fn(u64t.clone(), pure_fn(u64t.clone(), u64t.clone())),
+                    pure_fn(u64t.clone(), pure_fn(u64t.clone(), pure_fn(u64t, Ty::Unit))),
+                    pure_fn(i64t, tc.clone()),
+                    pure_fn(tc, ta.clone()),
+                ],
+                ta,
+            ),
+            Self::CapBytes => (vec![i64t, Ty::Nat], Ty::Bytes),
+            Self::CapRaw => (vec![i64t, u64t.clone(), u64t.clone()], u64t),
+            Self::CapFreeRaw => (vec![i64t, u64t.clone(), u64t.clone(), u64t], Ty::Unit),
+            Self::CapUsed | Self::CapPeak | Self::CapCount => (vec![i64t], u64t),
+            Self::CapReset => (vec![i64t], Ty::Unit),
+            Self::CapIn => (vec![i64t, pure_fn(Ty::Unit, ta.clone())], ta),
+            Self::CapEvacuate => (vec![i64t, ta.clone()], ta),
         }
     }
 }
@@ -1264,6 +1413,8 @@ pub enum PrimOp {
     /// `cinch_slots_*`), specialized by the element's representation
     /// (`crate::slots`).
     Slots { op: crate::slots::SlotOp, classes: [Class; 2] },
+    /// Scoped explicit allocator capability intrinsics (`Effect.Allocator`).
+    Alloc { op: AllocOp, classes: [Class; 2] },
     /// Mathematical `Nat` operations on opaque runtime words
     /// (`cinch.runtime.nat*`; runtime ABI, `cinch_nat_*`).
     Nat(NatOp),
@@ -1367,6 +1518,16 @@ pub enum PrimOp {
     /// `Code a` type when constructed; `eval` carries no capability or
     /// effect of its own and is never evidence.
     Eval,
+    /// Allocate a 3-word `KIND_CTOR` lazy 1-step view proxy block (`tag = 254`,
+    /// payload `[carrier, 0, step_fn_ptr]`, counted mask `(carrier_counted ? 1 : 0) | 2`).
+    /// Arguments: `(carrier, step_fn_global)`.
+    ViewProxyNew { carrier_class: Class },
+    /// Check whether a value is a lazy view proxy (`tag = 254`) with the given
+    /// `step_fn_global` pointer. Arguments: `(scrut, step_fn_global)` -> `Bool`.
+    ViewProxyIs,
+    /// Extract (and retain if counted) the carrier word from a verified lazy
+    /// view proxy block. Argument: `(scrut)` -> `carrier_class`.
+    ViewProxyCarrier { carrier_class: Class },
 }
 
 /// Low-level runtime operations for Koka-style evidence-passing algebraic
@@ -1545,8 +1706,30 @@ impl PrimOp {
                     return Some(Self::Slots { op, classes: [Class::Param(0), Class::Param(1)] });
                 }
             }
+            for op in AllocOp::ALL {
+                if name == op.name() {
+                    return Some(Self::Alloc { op, classes: [Class::Param(0), Class::Param(1)] });
+                }
+            }
         }
         if let Some(name) = sym.strip_prefix("cinch.runtime.") {
+            if let Some(cls) = name.strip_prefix("viewProxyNew@") {
+                if let Some(cs) = crate::repr::parse_classes(cls, true) {
+                    if let [c] = cs.as_slice() {
+                        return Some(Self::ViewProxyNew { carrier_class: *c });
+                    }
+                }
+            }
+            if name == "viewProxyIs" {
+                return Some(Self::ViewProxyIs);
+            }
+            if let Some(cls) = name.strip_prefix("viewProxyCarrier@") {
+                if let Some(cs) = crate::repr::parse_classes(cls, true) {
+                    if let [c] = cs.as_slice() {
+                        return Some(Self::ViewProxyCarrier { carrier_class: *c });
+                    }
+                }
+            }
             return Some(match name {
                 "natAdd" => Nat(NatOp::Add),
                 "natSub" => Nat(NatOp::Sub),
@@ -1609,6 +1792,8 @@ impl PrimOp {
                 "textMd5" => Text(TextOp::Md5),
                 "textHmacSha256" => Text(TextOp::HmacSha256),
                 "textF64ToDecimal" => Text(TextOp::F64ToDecimal),
+                "textNatToDecimal" => Text(TextOp::NatToDecimal),
+                "textIntToDecimal" => Text(TextOp::IntToDecimal),
                 "textF64FromDecimal" => Text(TextOp::F64FromDecimal),
                 "randomBytes" => Platform(PlatformOp::RandomBytes),
                 "fsMkdir" => Platform(PlatformOp::FsMkdir),
@@ -1691,6 +1876,7 @@ impl PrimOp {
             Channel { op, .. } => return format!("cinch.runtime.{}", op.name()),
             Select(op) => return format!("cinch.runtime.{}", op.name()),
             Slots { op, .. } => return format!("cinch.runtime.{}", op.name()),
+            Alloc { op, .. } => return format!("cinch.runtime.{}", op.name()),
             Nat(op) => return format!("cinch.runtime.nat{}", op.name()),
             Int(op) => return format!("cinch.runtime.int{}", op.name()),
             Bytes(op) => return format!("cinch.runtime.bytes{}", op.name()),
@@ -1724,6 +1910,13 @@ impl PrimOp {
                     return format!("cinch.runtime.{}@{}", op.name(), crate::repr::letters(&[class]));
                 }
                 return format!("cinch.runtime.{}", op.name());
+            }
+            ViewProxyNew { carrier_class } => {
+                return format!("cinch.runtime.viewProxyNew@{}", crate::repr::letters(&[carrier_class]));
+            }
+            ViewProxyIs => return "cinch.runtime.viewProxyIs".into(),
+            ViewProxyCarrier { carrier_class } => {
+                return format!("cinch.runtime.viewProxyCarrier@{}", crate::repr::letters(&[carrier_class]));
             }
             Bound { ty, max } => {
                 format!("{}Bound{}", if max { "max" } else { "min" }, ty.name())
@@ -1812,6 +2005,7 @@ impl PrimOp {
             Channel { op, .. } => op.sig().0.len(),
             Select(op) => op.sig().0.len(),
             Slots { op, .. } => op.sig().0.len(),
+            Alloc { op, .. } => op.sig().0.len(),
             Bound { .. } => 0,
             Nat(NatOp::FromI64 | NatOp::ToI64 | NatOp::FromU128 | NatOp::ToU128)
             | Int(IntOp::FromI64 | IntOp::ToI64 | IntOp::Neg | IntOp::FromNat | IntOp::ToNat | IntOp::FromI128 | IntOp::ToI128)
@@ -1819,7 +2013,8 @@ impl PrimOp {
             | Utf8(Utf8Op::Validate | Utf8Op::CountChars | Utf8Op::Encode)
             | Text(
                 TextOp::Sha256 | TextOp::Sha512 | TextOp::Sha1 | TextOp::Md5
-                    | TextOp::F64ToDecimal | TextOp::F64FromDecimal,
+                    | TextOp::F64ToDecimal | TextOp::F64FromDecimal
+                    | TextOp::NatToDecimal | TextOp::IntToDecimal,
             )
             | Platform(PlatformOp::RandomBytes | PlatformOp::FsTempDir)
             | Platform(
@@ -1854,6 +2049,8 @@ impl PrimOp {
             Par { op: ParOp::Workers, .. } => 1,
             Par { .. } => 2,
             Ev { op, .. } => op.arity(),
+            ViewProxyNew { .. } | ViewProxyIs => 2,
+            ViewProxyCarrier { .. } => 1,
             _ => 2,
         }
     }
@@ -1909,6 +2106,7 @@ impl PrimOp {
             Channel { op, .. } => op.sig(),
             Select(op) => op.sig(),
             Slots { op, .. } => op.sig(),
+            Alloc { op, .. } => op.sig(),
             Value(_) => (Vec::new(), Ty::Unit),
             Nat(NatOp::Add | NatOp::Sub | NatOp::Mul | NatOp::Div | NatOp::Rem) => {
                 (vec![Ty::Nat, Ty::Nat], Ty::Nat)
@@ -1971,6 +2169,8 @@ impl PrimOp {
             Text(TextOp::Sha512 | TextOp::Sha1 | TextOp::Md5) => (vec![Ty::Bytes], Ty::Bytes),
             Text(TextOp::HmacSha256) => (vec![Ty::Bytes, Ty::Bytes], Ty::Bytes),
             Text(TextOp::F64ToDecimal) => (vec![prim(Scalar::F64)], Ty::Bytes),
+            Text(TextOp::NatToDecimal) => (vec![Ty::Nat], Ty::Bytes),
+            Text(TextOp::IntToDecimal) => (vec![Ty::Int], Ty::Bytes),
             Text(TextOp::F64FromDecimal) => (vec![Ty::Bytes], prim(Scalar::F64)),
             Platform(PlatformOp::RandomBytes) => (vec![Ty::Nat], Ty::Bytes),
             Platform(PlatformOp::FsMkdir | PlatformOp::FsRemove) => {
@@ -2084,6 +2284,9 @@ impl PrimOp {
             Par { op: ParOp::Workers, .. } => (vec![Ty::Nat], Ty::Unit),
             Par { .. } => unreachable!("the parallel callback builtins are not foreign imports"),
             Ev { .. } => unreachable!("evidence-passing effect primitives are not foreign imports"),
+            ViewProxyNew { .. } | ViewProxyIs | ViewProxyCarrier { .. } => {
+                unreachable!("view proxy primitives are not foreign imports")
+            }
             Conv { from, to, mode } => {
                 let res = if mode == ConvMode::Checked { opt(prim(to)) } else { prim(to) };
                 (vec![prim(from)], res)
@@ -3975,6 +4178,40 @@ pub struct Program {
     pub poly_niche: std::collections::HashMap<String, PolyNichePlan>,
     /// Constructor unit name -> `(data_identity, PolyNicheCtor)`.
     pub poly_niche_ctors: std::collections::HashMap<String, (String, PolyNicheCtor)>,
+    /// Resolved process-wide global allocator configuration (`#[global-allocator]`).
+    pub global_allocator: GlobalAllocatorPlan,
+    /// Cited signature laws from `Represent` instance `justify` clauses
+    /// (merged into `assumptions.declared` in the build manifest).
+    pub repr_assumptions: Vec<String>,
+    /// Recorded `Represent` fast-path specialization firings (merged into
+    /// `specialization.sites` in the build manifest).
+    pub repr_sites: Vec<OptSite>,
+}
+
+/// Resolved process-wide global allocator configuration.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub enum GlobalAllocatorPlan {
+    /// Default runtime allocator (small-class slab + OS fallback).
+    #[default]
+    Default,
+    /// Bypass the small-class slab and delegate directly to the system allocator.
+    System,
+    /// Pre-claim a fixed-capacity pool at startup before `main` runs, locking
+    /// out OS allocation for the duration of `main`.
+    StartupPool {
+        bytes: u64,
+        /// Human-readable provenance for manifest reporting (e.g. `"pool(64K)"` or `"bounded(4)"`).
+        provenance: String,
+    },
+    /// Custom global allocator hooks installed at process startup.
+    Custom {
+        /// Qualified unit name of the `alloc :: U64 -> U64 -> U64` hook.
+        alloc_fn: String,
+        /// Qualified unit name of the `free :: U64 -> U64 -> U64 -> Unit` hook.
+        free_fn: String,
+        /// Optional qualified unit name of `realloc :: U64 -> U64 -> U64 -> U64 -> U64`.
+        realloc_fn: Option<String>,
+    },
 }
 
 /// Where a unit with lent parameters takes them ([`Program::lent_entries`]).
@@ -4014,6 +4251,9 @@ impl Program {
             unique_releases: Default::default(),
             poly_niche: Default::default(),
             poly_niche_ctors: Default::default(),
+            global_allocator: GlobalAllocatorPlan::Default,
+            repr_assumptions: Vec::new(),
+            repr_sites: Vec::new(),
         }
     }
 
@@ -4057,6 +4297,9 @@ impl Program {
             unique_releases: self.unique_releases.clone(),
             poly_niche: self.poly_niche.clone(),
             poly_niche_ctors: self.poly_niche_ctors.clone(),
+            global_allocator: self.global_allocator.clone(),
+            repr_assumptions: self.repr_assumptions.clone(),
+            repr_sites: self.repr_sites.clone(),
         }
     }
 }
@@ -7022,7 +7265,7 @@ fn prim_is_pure(op: PrimOp) -> bool {
     // A zero-word application runs a closure with its own effect row.
     // The platform ops mutate the filesystem, consume entropy and
     // deliver signals, so they are effects too.
-    !matches!(op, PrimOp::Bytes(_) | PrimOp::Eval | PrimOp::ApplyErased | PrimOp::Platform(_) | PrimOp::MVar { .. } | PrimOp::Atomic(_) | PrimOp::RwLock { .. } | PrimOp::Channel { .. } | PrimOp::Select(_) | PrimOp::Ev { .. })
+    !matches!(op, PrimOp::Bytes(_) | PrimOp::Eval | PrimOp::ApplyErased | PrimOp::Platform(_) | PrimOp::Alloc { .. } | PrimOp::MVar { .. } | PrimOp::Atomic(_) | PrimOp::RwLock { .. } | PrimOp::Channel { .. } | PrimOp::Select(_) | PrimOp::Ev { .. } | PrimOp::ViewProxyNew { .. } | PrimOp::ViewProxyIs | PrimOp::ViewProxyCarrier { .. })
 }
 
 /// A term's allocation and demand structure (supercompilation section 3:
@@ -8421,6 +8664,9 @@ pub fn subst_classes(e: &mut Core, cv: &[Class]) {
             }
         }
         Core::Prim(PrimOp::Ev { op, class }) if op.uses_class() => *class = class.subst(cv),
+        Core::Prim(PrimOp::ViewProxyNew { carrier_class } | PrimOp::ViewProxyCarrier { carrier_class }) => {
+            *carrier_class = carrier_class.subst(cv);
+        }
         Core::Zero(c) => *c = c.subst(cv),
         Core::Case { alts, .. } => {
             for a in alts.iter_mut() {
@@ -9006,7 +9252,9 @@ pub fn optimize(program: &Program, profile: &TargetProfile) -> Result<(Program, 
         .rewrites
         .iter()
         .flat_map(|r| r.assumptions.clone())
+        .chain(program.repr_assumptions.iter().cloned())
         .collect();
+    report.sites.extend(program.repr_sites.iter().cloned());
     // Contract identity (supercompilation section 4): specialization is
     // representation-only; the residual's exported units are unchanged.
     for (a, b) in program.fns.iter().zip(out.fns.iter()) {
@@ -9890,8 +10138,11 @@ mod tests {
             unique_releases: Default::default(),
             poly_niche: Default::default(),
             poly_niche_ctors: Default::default(),
+            repr_assumptions: Vec::new(),
+            repr_sites: Vec::new(),
             inline: Default::default(),
             value_layouts: Vec::new(),
+            global_allocator: GlobalAllocatorPlan::Default,
         };
         for reverse in [false, true] {
             if reverse { program.fns.reverse(); }
@@ -9952,8 +10203,11 @@ mod tests {
             unique_releases: Default::default(),
             poly_niche: Default::default(),
             poly_niche_ctors: Default::default(),
+            repr_assumptions: Vec::new(),
+            repr_sites: Vec::new(),
             inline: Default::default(),
             value_layouts: Vec::new(),
+            global_allocator: GlobalAllocatorPlan::Default,
         };
         share_repeated_subterms(&mut program);
         assert_eq!(program.fns.len(), 2);

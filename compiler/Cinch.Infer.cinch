@@ -53,12 +53,13 @@ module Cinch.Infer where
   import Cinch.Temporal (ContractKind, Safety, Liveness, Recurrence, Stability, contract-kind-keyword, contract-kind-operator, check-contract-shape, contract-assumption-rows, contract-formula-row, contract-formula-clause, contract-kind, contract-renders-formula)
   import Cinch.TemporalCheck (Parameter, TemporalStep, TemporalOpaque, TemporalVerdict, temporal-definition-steps, temporal-definition-parameters, temporal-recursive, temporal-descent, temporal-proposition, verify-safety, verify-stability, verify-recurrence, verify-liveness, temporal-scope-sites, verdict-verified, verdict-message)
   import Cinch.TemporalMc (McContext, MkMcContext, McActionReturn, McReturnDirect, McReturnOption, McReturnList, McActionInput, MkMcActionInput, CheckedMachineInput, MkCheckedMachineInput, McFormula, McAlways, McDeadlockFree, McEventually, McLeadsTo, McRecur, McStable, CheckedMachineContract, MkCheckedMachineContract, CheckedRefinesInput, MkCheckedRefinesInput, McVerdictRow, mc-verdict-subject, mc-verdict-name, mc-verdict-kind, mc-verdict-formula, mc-verdict-assumptions, mc-verdict-result, McOutcome, mc-outcome-verdicts, mc-outcome-errors, check-temporal-machines)
+  import Cinch.Represent (ReprSpec, prepare-represent-decls, verify-represent-justifications, lower-represent-program, repr-spec-implicit-pairs)
 
   export needs-inference, infer-program, elaborate-program, elaborate-with-interfaces, elaborate-with-admitted-interfaces, elaborate-for-lsp
   export elaborate-with-interfaces-tuned, elaborate-with-admitted-interfaces-tuned
   export prepare-admitted-elaboration, prepare-admitted-elaboration-tuned, prepare-admitted-elaboration-cached
   export Elaboration, elaboration-bindings, elaboration-all-bindings, elaboration-proof-goals, elaboration-method-scope, elaboration-core, elaboration-law-observations
-  export elaboration-core-contracts-closed, elaboration-rewrite-assumptions, elaboration-proof-todos
+  export elaboration-core-contracts-closed, elaboration-rewrite-assumptions, elaboration-proof-todos, elaboration-repr-sites, elaboration-repr-assumptions
   export guarded-members, source-method-symbol, source-conditional-head
   export CheckedBinding, checked-name, checked-scheme, checked-role, checked-body-binding, checked-guarded-binding, checked-method-matches, checked-conditional-target
   export checked-foreign-plan, checked-c-export, checked-c-exports, checked-intrinsic-symbol
@@ -464,8 +465,28 @@ module Cinch.Infer where
     other -> []
   elaboration-proof-todos :: Elaboration -> List (String, String)
   elaboration-proof-todos e = case e of
-    Elaboration [] bindings contexts core datas effects descriptions instances declarations observations rewrites temporal fams todos goals -> todos
+    Elaboration [] bindings contexts core datas effects descriptions instances declarations observations rewrites temporal fams todos goals -> filter-non-repr-sites todos
     other -> []
+  elaboration-repr-sites :: Elaboration -> List (String, String)
+  elaboration-repr-sites e = case e of
+    Elaboration [] bindings contexts core datas effects descriptions instances declarations observations rewrites temporal fams todos goals -> extract-repr-sites todos
+    other -> []
+  elaboration-repr-assumptions :: Elaboration -> List (String, String)
+  elaboration-repr-assumptions e = case e of
+    Elaboration [] bindings contexts core datas effects descriptions instances declarations observations rewrites temporal fams todos goals -> extract-repr-assumps todos
+    other -> []
+  filter-non-repr-sites :: List (String, String) -> List (String, String)
+  filter-non-repr-sites xs = case xs of
+    [] -> []
+    (k, v) : rest -> if string-starts-with "#repr-site:" k || string-starts-with "#repr-assump:" k then filter-non-repr-sites rest else (k, v) : (filter-non-repr-sites rest)
+  extract-repr-sites :: List (String, String) -> List (String, String)
+  extract-repr-sites xs = case xs of
+    [] -> []
+    (k, v) : rest -> if string-starts-with "#repr-site:" k then (string-drop 11 k, v) : (extract-repr-sites rest) else extract-repr-sites rest
+  extract-repr-assumps :: List (String, String) -> List (String, String)
+  extract-repr-assumps xs = case xs of
+    [] -> []
+    (k, v) : rest -> if string-starts-with "#repr-assump:" k then (string-drop 13 k, v) : (extract-repr-assumps rest) else extract-repr-assumps rest
   elaboration-law-observations :: Elaboration -> List (String, String, String, String)
   elaboration-law-observations e = case e of Elaboration [] bindings contexts core datas effects descriptions instances declarations observations rewrites temporal fams todos goals -> observations; other -> []
   elaboration-bindings :: Elaboration -> List CheckedBinding
@@ -565,6 +586,7 @@ module Cinch.Infer where
     TArg s x rest -> needs-type x || needs-type rest
     TUsing s bounds body -> True
     TRefined s predicate carrier -> True
+    TVia s base inst -> True
     other -> False
   needs-decls :: List Decl -> Bool
   needs-decls ds = case ds of
@@ -597,6 +619,8 @@ module Cinch.Infer where
       DContract s keyword name subject clauses -> True
       DMachine s name syntax -> True
       DRefines s concrete syntax -> True
+      DUpgrade s syntax -> True
+      DHotpatch s hspec -> True
       DExternal s name kind (Some ty) metadata -> needs-type ty || (case resolved-text metadata of Some text -> True; other -> False)
       DFun s name clauses -> clauses-need clauses
       other -> False) || needs-decls rest
@@ -614,6 +638,7 @@ module Cinch.Infer where
     ELetRec sp bindings body -> True
     ESupplied s head supplies -> True
     EWith s bs body -> True
+    EWithRepr s ty inst body -> True
     EDoLet sp simple bindings -> True
     EDo sp statements -> True
     EHandle s body handled-by -> True
@@ -1339,6 +1364,7 @@ module Cinch.Infer where
     TStrLit s text -> (UCon (string-concat-all ["\"", text, "\""]) KType, st)
     TForall s binders body -> convert-nested-forall external kinds locals s binders body st
     TUsing s bounds body -> convert-nested-using external kinds locals s bounds body st
+    TVia s base inst -> case convert external kinds locals base st of (inner, sb) -> (UVia inner inst, sb)
     TFunEff s a row b -> convert-arrow external kinds locals s a (Some row) b st
     TUsageArrow s usage arrow -> check-usage-arrow s usage (convert external kinds locals arrow st)
     TRow s labels tail -> convert-row kinds locals ty st
@@ -4860,7 +4886,7 @@ module Cinch.Infer where
   domains :: UType -> List UType
   domains ty = case arrow-shape ty of UPi id name a row b -> a : (domains b); UFun a b -> a : (domains b); UFunEff a row b -> a : (domains b); UProofFun predicate row result -> predicate : (domains result); other -> []
   root-name :: UType -> Option String
-  root-name ty = case ty of UCon name k -> Some name; URefineFormer name ids body -> Some name; UApp f x -> root-name f; other -> None
+  root-name ty = case ty of UCon name k -> Some name; URefineFormer name ids body -> Some name; UApp f x -> root-name f; UVia inner _ -> root-name inner; other -> None
   -- | Find recursive nominal occurrences through all structural carrier wrappers relevant to positivity.
   occurs-owner :: String -> UType -> Bool
   occurs-owner name ty = case ty of
@@ -4880,6 +4906,7 @@ module Cinch.Infer where
     USigma id binder domain body -> occurs-owner name domain || occurs-owner name body
     UForall qs body -> occurs-quant-owner name qs || occurs-owner name body
     UQual rs body -> occurs-uquals-owner name rs || occurs-owner name body
+    UVia inner _ -> occurs-owner name inner
     UArg x rest -> occurs-owner name x || occurs-owner name rest
     other -> False
   occurs-uquals-owner :: String -> UQuals -> Bool
@@ -4933,6 +4960,7 @@ module Cinch.Infer where
     USigma id name domain body -> positive kinds group domain && positive kinds group body
     UForall qs body -> positive-quantifiers group qs && positive kinds group body
     UQual rs body -> positive-uquals group rs && positive kinds group body
+    UVia inner _ -> positive kinds group inner
     UArg x rest -> positive kinds group x && positive kinds group rest
     -- A refinement's carrier is the value, so a group occurrence there is a
     -- structural occurrence and the former is not established as
@@ -5378,10 +5406,12 @@ module Cinch.Infer where
     DUnrollHint s name hint -> (env, case hint of Ok value -> st; Err message -> add-error s message st)
     DTestAttr s name tspec -> (env, case tspec of Ok value -> st; Err message -> add-error s message st)
     DBenchAttr s name bspec -> (env, case bspec of Ok value -> st; Err message -> add-error s message st)
-    -- Temporal contracts, machines, and refinements bind no value and run after bodies check.
+    -- Temporal contracts, machines, refinements, upgrades, and hotpatch markers bind no value and run after bodies check.
     DContract s keyword name subject clauses -> (env, st)
     DMachine s name syntax -> (env, st)
     DRefines s concrete syntax -> (env, st)
+    DUpgrade s syntax -> (env, st)
+    DHotpatch s hspec -> (env, case hspec of Ok value -> st; Err message -> add-error s message st)
     other -> (env, add-error (decl-span d) (unsupported-decl d) st)
   elaborate-prim-uses :: List (String, Kind) -> TypeContext -> List (String, TypeExpr) -> Store -> (List (String, Scheme), Store)
   elaborate-prim-uses classes kinds entries st = case entries of
@@ -7911,6 +7941,7 @@ module Cinch.Infer where
     ELetRec sp bindings body -> scoped-let sp (infer-recursive-group classes kinds families env locals sp bindings body None) st
     ESupplied sp head fields -> infer-supplied classes kinds families env locals sp head fields st
     EWith s bindings body -> infer-with classes kinds families env locals bindings body None st
+    EWithRepr s ty inst body -> infer-with-repr classes kinds families env locals s ty inst body None st
     EHandle sp body handled-by -> infer-handle classes kinds families env locals sp body handled-by st
     EHandler sp label clauses -> case fresh-meta KType st of
       (input, next) -> case fresh-meta KType next of
@@ -8022,6 +8053,7 @@ module Cinch.Infer where
     ENeg s (ELitFloat at text) -> check-contextual-float-literal s expected (negate-float-text text) st
     ELam s ps body -> check-lambda-patterns None classes (handling-context False kinds) families env locals s ps body expected st
     EWith s bindings body -> infer-with classes kinds families env locals bindings body (Some expected) st
+    EWithRepr s ty inst body -> infer-with-repr classes kinds families env locals s ty inst body (Some expected) st
     other -> check-inferred classes kinds families env locals expr expected st
   check-contextual-literal :: Span -> UType -> String -> Store -> (CoreTerm, Store)
   check-contextual-literal sp expected text st =
@@ -8291,6 +8323,7 @@ module Cinch.Infer where
             (branches, done) -> (CCase s expected scrutinee branches, done)
     ELet s bindings body -> check-refined-let classes kinds families env locals s bindings body expected st
     EWith s bindings body -> infer-with classes kinds families env locals bindings body (Some expected) st
+    EWithRepr s ty inst body -> infer-with-repr classes kinds families env locals s ty inst body (Some expected) st
     ELitInt s text -> case checked-literal s carrier text st of (term, checked) -> introduce-refinement env s expected term checked
     ENeg s (ELitInt at text) -> case checked-literal s carrier (string-concat "-" text) st of (term, checked) -> introduce-refinement env s expected term checked
     ELitFloat s text -> case checked-float-literal s carrier text st of (term, checked) -> introduce-refinement env s expected term checked
@@ -8464,6 +8497,7 @@ module Cinch.Infer where
     USigma id name domain body -> USigma id name (relocate-local-index binding new-level domain) (relocate-local-index binding new-level body)
     UForall qs body -> UForall qs (relocate-local-index binding new-level body)
     UQual qs body -> UQual (map-uquals (relocate-local-index binding new-level) qs) (relocate-local-index binding new-level body)
+    UVia inner inst -> UVia (relocate-local-index binding new-level inner) inst
     UArg x rest -> UArg (relocate-local-index binding new-level x) (relocate-local-index binding new-level rest)
     UIndex carrier value -> UIndex (relocate-local-index binding new-level carrier) (relocate-local-index-term binding new-level value)
     UCon name k -> UCon name (map-kind-types (relocate-local-index binding new-level) k)
@@ -9566,6 +9600,24 @@ module Cinch.Infer where
               (result, done) -> case resolve-inventory-term False classes (env-inventory env) (env-givens env) (CWith s (core-type result) (CoreGiven s symbol ty) value result) done of
                 (resolved, verified) -> (resolved, case with-region ty of Some region -> check-capability-escape s region (core-type result) verified; None -> verified)
     other -> term-error (expr-span bindings) "malformed capability binding spine" st
+  infer-with-repr :: List (String, Kind) -> TypeContext -> ConstructorFamilies -> List CheckedBinding -> List (String, UType) -> Span -> TypeExpr -> String -> Expr -> Option UType -> Store -> (CoreTerm, Store)
+  infer-with-repr classes kinds families env locals sp ty-ast inst body expected st =
+    case convert False kinds (value-locals env locals) ty-ast st of
+      (target-ty, s1) ->
+        let target-z = normalize s1 target-ty in
+        let target-key = repr-type-key target-z in
+        let prev-reprs = store-active-reprs s1 in
+        let scoped = with-active-reprs ((target-key, inst) : prev-reprs) s1 in
+        let (bcore, s2) = case expected of
+              None -> infer classes kinds families env locals body scoped
+              Some exp -> check classes kinds families env locals body exp scoped in
+        let s3 = with-active-reprs prev-reprs s2 in
+        let bty = normalize s3 (core-type bcore) in
+        let out-ty = case bty of
+              UVia _ _ -> bty
+              other -> if repr-type-key bty == target-key then UVia bty inst else bty in
+        let tag = string-concat-all ["#with-repr:", target-key, ":", inst] in
+        (CPrimitive sp out-ty tag (CArgument sp bcore (CArgumentsEnd sp)), s3)
   with-region :: UType -> Option UType
   with-region ty = case ty of UApp (UCon name kind) region -> if name == "b.Io" && kind-equal (type-kind region) KRegion then Some region else None; other -> None
   contains-meta :: Nat -> List Nat -> Bool
@@ -10335,6 +10387,7 @@ module Cinch.Infer where
       UUsageArrow u arrow -> UUsageArrow u (substitute-rigids refs arrow)
       UForall qs body -> UForall qs (substitute-rigids refs body)
       UQual qs body -> UQual (map-uquals (substitute-rigids refs) qs) (substitute-rigids refs body)
+      UVia inner inst -> UVia (substitute-rigids refs inner) inst
       UCompare rel a b -> UCompare rel (substitute-rigids refs a) (substitute-rigids refs b)
       UPropAnd a b -> UPropAnd (substitute-rigids refs a) (substitute-rigids refs b)
       UPropOr a b -> UPropOr (substitute-rigids refs a) (substitute-rigids refs b)
@@ -10392,37 +10445,44 @@ module Cinch.Infer where
   null-bound-in ty = case type-free-bound ty of [] -> True; other -> False
   contains-nat-id :: Nat -> List Nat -> Bool
   contains-nat-id wanted ids = case ids of [] -> False; x : rest -> x == wanted || contains-nat-id wanted rest
+  gadt-is-meta :: UType -> Bool
+  gadt-is-meta t = case t of
+    UMeta _ _ -> True
+    UIndex _ term -> (case term of IMeta _ -> True; other -> False)
+    other -> False
+  gadt-rigid-index-id :: UType -> Option Nat
+  gadt-rigid-index-id t = case t of
+    UIndex _ term -> (case term of IRigid id _ _ -> Some id; other -> None)
+    other -> None
   gadt-refine-match :: Span -> List Nat -> UType -> UType -> List (Nat, UType) -> Store -> (List (Nat, UType), Store)
   gadt-refine-match sp local-ids raw-a raw-b refs st =
     let a = normalize st raw-a in
     let b = normalize st raw-b in
-    case a of
-      UMeta id k -> (refs, unify sp a b st)
-      UIndex c (IMeta id) -> (refs, unify sp a b st)
-      other-a -> case b of
-        UMeta id k -> (refs, unify sp a b st)
-        UIndex c (IMeta id) -> (refs, unify sp a b st)
-        URigid id name lvl k -> if same-shape a b then (refs, st) else ((id, a) : refs, st)
-        UIndex c (IRigid id name lvl) ->
+    if gadt-is-meta a || gadt-is-meta b then (refs, unify sp a b st)
+    else case b of
+      URigid id name lvl k -> if same-shape a b then (refs, st) else ((id, a) : refs, st)
+      other-b -> case gadt-rigid-index-id b of
+        Some id ->
           if same-shape a b then (refs, st)
-          else case a of
-            UIndex c2 (IRigid id2 _ _) | contains-nat-id id2 local-ids -> ((id2, b) : refs, st)
-            other2 -> ((id, a) : refs, st)
-        other-b -> case a of
-          UIndex c (IRigid id name lvl) -> if same-shape a b then (refs, st) else ((id, b) : refs, st)
-          URigid id name lvl k -> if same-shape a b then (refs, st) else ((id, b) : refs, st)
-          UApp f1 x1 -> (case b of
-            UApp f2 x2 -> case gadt-refine-match sp local-ids f1 f2 refs st of (r1, s1) -> gadt-refine-match sp local-ids x1 x2 r1 s1
-            other -> (refs, unify sp a b st))
-          UTuple xs -> (case b of UTuple ys -> gadt-refine-match sp local-ids xs ys refs st; other -> (refs, unify sp a b st))
-          UArg a1 r1 -> (case b of
-            UArg a2 r2 -> case gadt-refine-match sp local-ids a1 a2 refs st of (refs1, s1) -> gadt-refine-match sp local-ids r1 r2 refs1 s1
-            other -> (refs, unify sp a b st))
-          UEnd -> (case b of UEnd -> (refs, st); other -> (refs, unify sp a b st))
-          UFun a1 b1 -> (case b of
-            UFun a2 b2 -> case gadt-refine-match sp local-ids a1 a2 refs st of (r1, s1) -> gadt-refine-match sp local-ids b1 b2 r1 s1
-            other -> (refs, unify sp a b st))
-          other -> (refs, unify sp a b st)
+          else (case gadt-rigid-index-id a of
+            Some id2 | contains-nat-id id2 local-ids -> ((id2, b) : refs, st)
+            other2 -> ((id, a) : refs, st))
+        None -> case gadt-rigid-index-id a of
+          Some id -> if same-shape a b then (refs, st) else ((id, b) : refs, st)
+          None -> case a of
+            URigid id name lvl k -> if same-shape a b then (refs, st) else ((id, b) : refs, st)
+            UApp f1 x1 -> (case b of
+              UApp f2 x2 -> case gadt-refine-match sp local-ids f1 f2 refs st of (r1, s1) -> gadt-refine-match sp local-ids x1 x2 r1 s1
+              other -> (refs, unify sp a b st))
+            UTuple xs -> (case b of UTuple ys -> gadt-refine-match sp local-ids xs ys refs st; other -> (refs, unify sp a b st))
+            UArg a1 r1 -> (case b of
+              UArg a2 r2 -> case gadt-refine-match sp local-ids a1 a2 refs st of (refs1, s1) -> gadt-refine-match sp local-ids r1 r2 refs1 s1
+              other -> (refs, unify sp a b st))
+            UEnd -> (case b of UEnd -> (refs, st); other -> (refs, unify sp a b st))
+            UFun a1 b1 -> (case b of
+              UFun a2 b2 -> case gadt-refine-match sp local-ids a1 a2 refs st of (r1, s1) -> gadt-refine-match sp local-ids b1 b2 r1 s1
+              other -> (refs, unify sp a b st))
+            other -> (refs, unify sp a b st)
   types-coverage-apart :: Store -> UType -> UType -> Bool
   types-coverage-apart st a b = coverage-index-apart a b || types-apart (st.type-families) a b
   pattern-local-id :: CorePattern -> List Nat
@@ -12263,12 +12323,14 @@ module Cinch.Infer where
   law-input-type :: Span -> LawSyntax -> TypeExpr
   law-input-type sp syntax = case syntax of
     LawForall parameters body -> TForall sp (forall-param-spine sp parameters) (law-input-type sp body)
+    LawUsing bounds body -> TUsing sp bounds (law-input-type sp body)
     LawArrow domain body -> TFun (type-expr-span domain) domain (law-input-type sp body)
     other -> TName sp "Unit"
 
   law-operands :: List (String, Kind) -> TypeContext -> ConstructorFamilies -> List CheckedBinding -> List (String, UType) -> UType -> LawSyntax -> Store -> (List CorePattern, Option (CoreTerm, CoreTerm), Store)
   law-operands classes kinds families env locals inputs syntax st = case syntax of
     LawForall parameters body -> law-operands classes kinds families env locals inputs body st
+    LawUsing bounds body -> law-operands classes kinds families env locals inputs body st
     LawArrow domain body ->
       let pattern = case domain of TBound sp name ty tail -> PVar sp name; other -> PWild (type-expr-span domain) in
       (case bind-arrow-pattern classes kinds families env locals pattern inputs st of
@@ -12293,6 +12355,7 @@ module Cinch.Infer where
   primitive-law-equation :: String -> Nat -> List String -> LawSyntax -> Bool
   primitive-law-equation unit arity binders syntax = case syntax of
     LawForall parameters body -> primitive-law-equation unit arity binders body
+    LawUsing bounds body -> primitive-law-equation unit arity binders body
     LawArrow (TBound site name ty tail) body ->
       string-length name > 0 && not (has name binders) && primitive-law-equation unit arity (name : binders) body
     LawEquation left right -> list-length binders == arity && primitive-law-application unit binders left
@@ -12630,7 +12693,7 @@ module Cinch.Infer where
     case make-scheme False classes kinds parameters (law-input-type sp syntax) st of
       (sc, header) -> if store-error-count header /= store-error-count st then header else
         let self = applied-family (description.name) (description.kind) parameters in
-        let scheme = qualified (scheme-params sc) [Requirement "#self" self] (scheme-body sc) in
+        let scheme = qualified (scheme-params sc) ((Requirement "#self" self) : (scheme-requirements sc)) (scheme-body sc) in
         let level = header.level in
         case open-qualified True scheme (enter-level header) of
           (inputs, requirements, pairs, opened) ->
@@ -12974,6 +13037,7 @@ module Cinch.Infer where
   law-has-binders :: LawSyntax -> Bool
   law-has-binders syntax = case syntax of
     LawForall parameters body -> law-has-binders body
+    LawUsing bounds body -> law-has-binders body
     LawArrow domain body -> True
     other -> False
 
@@ -13233,7 +13297,7 @@ module Cinch.Infer where
     let imports = ElaborationImports interfaces classes (syntax, foreign-rows) ordered families nominal-rows read-usage plans (carrier-kinds, total-instances) in
     let prepared-mod = prepare-module-with-goals collect-goals imports label (module-decls m) in
     let bodies = (case prepared-mod of
-      PreparedModule unkinded ds specs clauses mod-classes mod-kinds mod-st -> source-total-bodies imports label m prepared-mod mod-classes mod-kinds) in
+      PreparedModule unkinded ds specs clauses mod-classes mod-kinds mod-st mod-reprs -> source-total-bodies imports label m prepared-mod mod-classes mod-kinds) in
     finish-module-tuned tuning cached imports True (m.name) prepared-mod bodies
   record PreparedModule where
     field0 :: List Decl
@@ -13243,6 +13307,7 @@ module Cinch.Infer where
     field4 :: List (String, Kind)
     field5 :: TypeContext
     field6 :: Store
+    field7 :: List ReprSpec
 
   -- Reenter the checker after preparing the declarations and their imported
   -- kinds. A total-body pass with the same declarations can share this state.
@@ -13254,7 +13319,7 @@ module Cinch.Infer where
   elaborate-module-with-source-bodies-tuned tuning cached imports retain label m =
     let prepared = prepare-module imports label (module-decls m) in
     let bodies = (case (retain, prepared) of
-      (True, PreparedModule unkinded ds specs clauses classes kinds st) -> source-total-bodies imports label m prepared classes kinds
+      (True, PreparedModule unkinded ds specs clauses classes kinds st reprs) -> source-total-bodies imports label m prepared classes kinds
       other -> []) in
     finish-module-tuned tuning cached imports retain (m.name) prepared bodies
 
@@ -13270,20 +13335,21 @@ module Cinch.Infer where
     let unmarked = if has-codata then unwrap-corec-declarations original else original in
     let (specs, declarations) = split-specifications (specification-names unmarked) unmarked in
     let unkinded = if record-definitions-present declarations then record-declarations (record-shapes declarations) declarations else declarations in
-    let initial = with-goal-collection collect-goals (empty-store label) in
+    let (repr-prepared, repr-specs, repr-prep-errs) = prepare-represent-decls unkinded in
+    let initial = add-diagnostics repr-prep-errs (with-active-reprs (repr-spec-implicit-pairs repr-specs) (with-goal-collection collect-goals (empty-store label))) in
     let guarded = if has-codata then check-codata-bodies (codata-headers original) (codata-cycle-index original) original initial else initial in
-    let contracts = check-imported-refinements unkinded hash-map-empty guarded in
+    let contracts = check-imported-refinements repr-prepared hash-map-empty guarded in
     -- Every data head registers before any constructor type converts
     -- (`collect-kinds`), so a data declaration may name one written later;
     -- `register` judges each declaration's strongly connected group
     -- (core specification section 2, mutual inductive groups).
-    let carrier-kinds = (case headers of Some ready -> ready; None -> imported-carrier-kinds unkinded primitive-kinds) in
+    let carrier-kinds = (case headers of Some ready -> ready; None -> imported-carrier-kinds repr-prepared primitive-kinds) in
     -- Retried source bodies share every top-level interface declaration.
-    let foreign-index = (case foreign-rows of Some ready -> ready; None -> index-foreign-declarations unkinded hash-map-empty) in
+    let foreign-index = (case foreign-rows of Some ready -> ready; None -> index-foreign-declarations repr-prepared hash-map-empty) in
     let base-kinds = context-with-import-indexes parsed foreign-index carrier-kinds in
-    let (preliminary-kinds, preliminary-store) = collect-kinds unkinded base-kinds contracts in
-    let groups = phantom-signature-groups unkinded hash-map-empty in
-    let (ds, source-kinds, source-store) = refine-phantom-data-kinds groups unkinded base-kinds preliminary-kinds contracts preliminary-store in
+    let (preliminary-kinds, preliminary-store) = collect-kinds repr-prepared base-kinds contracts in
+    let groups = phantom-signature-groups repr-prepared hash-map-empty in
+    let (ds, source-kinds, source-store) = refine-phantom-data-kinds groups repr-prepared base-kinds preliminary-kinds contracts preliminary-store in
     let (instance-kinds, instance-store) = source-instance-nominals ds rows source-kinds source-store in
     let (nominal-kinds, sk) = collect-nominal-kinds nominals plans ds instance-kinds instance-store in
     let (runtime-kinds, runtime-store) = imported-runtime-class-kinds ordered-classes nominal-kinds sk in
@@ -13298,7 +13364,7 @@ module Cinch.Infer where
     let admitted-bodies = (case interfaces of Ok checked -> Some checked; Err message -> None) in
     let (import-kinds, import-body-store) = collect-body-contracts admitted-bodies ds classes class-kinds class-store in
     let (method-kinds, method-store) = collect-imported-total-methods interfaces total-instances ds rows classes import-kinds import-body-store in
-    PreparedModule unkinded ds specs clauses classes (prepare-record-scopes method-kinds) (with-families-and-promoted (context-type-families method-kinds) (context-promoted-fns method-kinds) method-store)
+    PreparedModule unkinded ds specs clauses classes (prepare-record-scopes method-kinds) (with-families-and-promoted (context-type-families method-kinds) (context-promoted-fns method-kinds) method-store) repr-specs
 
   finish-module :: ElaborationImports -> Bool -> String -> PreparedModule -> List BodyBinding -> Elaboration
   finish-module imports retain home prepared bodies = finish-module-tuned default-tuning hash-map-empty imports retain home prepared bodies
@@ -13534,7 +13600,7 @@ module Cinch.Infer where
     [] -> None
     (DInlineHint sp name (Ok h)) : rest ->
       if name == wanted || ends-with-text wanted ("." <> name) then
-        if h == "no-alloc" || h == "fip" then Some 0
+        if h == "no-alloc" || h == "alloc=in-place" then Some 0
         else if h == "alloc=once" then Some 1
         else case parse-alloc-bounded-hint h of
           Some k -> Some k
@@ -13542,13 +13608,13 @@ module Cinch.Infer where
       else decl-callee-alloc-bound wanted rest
     other : rest -> decl-callee-alloc-bound wanted rest
 
-  decl-is-fip-or-no-alloc :: String -> List Decl -> Bool
-  decl-is-fip-or-no-alloc wanted decls = case decls of
+  decl-is-in-place-or-no-alloc :: String -> List Decl -> Bool
+  decl-is-in-place-or-no-alloc wanted decls = case decls of
     [] -> False
     (DInlineHint sp name (Ok h)) : rest ->
-      ((name == wanted || ends-with-text wanted ("." <> name)) && (h == "no-alloc" || h == "fip"))
-        || decl-is-fip-or-no-alloc wanted rest
-    other : rest -> decl-is-fip-or-no-alloc wanted rest
+      ((name == wanted || ends-with-text wanted ("." <> name)) && (h == "no-alloc" || h == "alloc=in-place"))
+        || decl-is-in-place-or-no-alloc wanted rest
+    other : rest -> decl-is-in-place-or-no-alloc wanted rest
 
   is-elided-ctor-in-datas :: List CoreData -> String -> Bool
   is-elided-ctor-in-datas datas cname = case datas of
@@ -13573,9 +13639,10 @@ module Cinch.Infer where
   core-zero-alloc-callee name =
     name == "+" || name == "-" || name == "*" || name == "/" || name == "%"
       || name == "==" || name == "/=" || name == "<" || name == "<=" || name == ">" || name == ">="
-      || name == "&&" || name == "||" || name == "not" || name == "negate"
+      || name == "&&" || name == "||" || name == "not" || name == "negate" || name == "compare"
       || name == "decide" || name == "ignore" || name == "id"
       || ends-with-text name ".+" || ends-with-text name ".-" || ends-with-text name ".*"
+      || ends-with-text name "./" || ends-with-text name ".%" || ends-with-text name ".negate" || ends-with-text name ".compare"
       || ends-with-text name ".==" || ends-with-text name "./=" || ends-with-text name ".<"
       || ends-with-text name ".<=" || ends-with-text name ".>" || ends-with-text name ".>="
       || ends-with-text name ".&&" || ends-with-text name ".||" || ends-with-text name ".not"
@@ -13585,6 +13652,11 @@ module Cinch.Infer where
       || string-starts-with "i.Prim$2eWide$2e" name || string-starts-with "i.Data$2eWide$2e" name
       || string-starts-with "Prim.Machine." name || string-starts-with "Data.Machine." name
       || string-starts-with "Prim.Wide." name || string-starts-with "Data.Wide." name
+      || string-starts-with "i.Algebra$2eArithmetic$2e" name || string-starts-with "Algebra.Arithmetic." name
+      || string-starts-with "i.Algebra$2eBits$2e" name || string-starts-with "Algebra.Bits." name
+      || string-starts-with "i.Data$2eCompare$2e" name || string-starts-with "Data.Compare." name
+      || string-starts-with "i.Relation$2eEq$2e" name || string-starts-with "Relation.Eq." name
+      || string-starts-with "i.Relation$2eOrd$2e" name || string-starts-with "Relation.Ord." name
       || ends-with-text name ".lt-i64" || ends-with-text name ".le-i64"
       || ends-with-text name ".nat-to-int" || ends-with-text name ".int-to-nat"
       || ends-with-text name ".nat-sub" || ends-with-text name ".nat-cmp"
@@ -13705,7 +13777,7 @@ module Cinch.Infer where
         if core-zero-alloc-callee mname then (na, s1)
         else case decl-callee-alloc-bound mname ds of
           Some k -> (na + k, s1)
-          None -> (na, s1)
+          None -> (na, add-error hsp ("`#[alloc \"bounded(" <> int-to-string (nat-to-int cap) <> ")\"]` on " <> def-name <> " asserts bounded allocation: method `" <> mname <> "` has no verified allocation bound") s1)
       CLocal hsp hty id lname actuals ->
         (na, add-error hsp ("`#[alloc \"bounded(" <> int-to-string (nat-to-int cap) <> ")\"]` on " <> def-name <> " asserts bounded allocation: indirect call to `" <> lname <> "` has no static allocation bound") s1)
       other ->
@@ -13720,7 +13792,7 @@ module Cinch.Infer where
       let (n2, s2) = eval-bounded-clauses def-name cap ds datas rest s1 in
       (core-max-nat n1 n2, s2)
 
-  -- `#[fip]` (fully in-place) credit-accounting checker over CoreTerm.
+  -- `#[alloc("in-place")]` credit-accounting checker over CoreTerm.
   count-cp-fields :: CorePattern -> Nat
   count-cp-fields p = case p of
     CPField sp first rest -> 1 + count-cp-fields rest
@@ -13752,110 +13824,110 @@ module Cinch.Infer where
     [] -> acc
     p : rest -> collect-clause-pat-credits datas rest body (collect-cp-credits datas p body acc)
 
-  consume-fip-credit :: Nat -> List Nat -> Option (List Nat)
-  consume-fip-credit arity credits = case credits of
+  consume-in-place-credit :: Nat -> List Nat -> Option (List Nat)
+  consume-in-place-credit arity credits = case credits of
     [] -> None
     c : rest ->
       if c == arity then Some rest
-      else case consume-fip-credit arity rest of
+      else case consume-in-place-credit arity rest of
         Some remaining -> Some (c : remaining)
         None -> None
 
-  check-fip-terms :: String -> List Decl -> List CoreData -> List CoreTerm -> List Nat -> Store -> (List Nat, Store)
-  check-fip-terms def-name ds datas terms credits st = case terms of
+  check-in-place-terms :: String -> List Decl -> List CoreData -> List CoreTerm -> List Nat -> Store -> (List Nat, Store)
+  check-in-place-terms def-name ds datas terms credits st = case terms of
     [] -> (credits, st)
     first : rest ->
-      let (c1, s1) = check-fip-term def-name ds datas first credits st in
-      check-fip-terms def-name ds datas rest c1 s1
+      let (c1, s1) = check-in-place-term def-name ds datas first credits st in
+      check-in-place-terms def-name ds datas rest c1 s1
 
-  check-fip-alts :: String -> List Decl -> List CoreData -> Option Nat -> CoreTerm -> List Nat -> Store -> Store
-  check-fip-alts def-name ds datas scrut-id alts credits st = case alts of
+  check-in-place-alts :: String -> List Decl -> List CoreData -> Option Nat -> CoreTerm -> List Nat -> Store -> Store
+  check-in-place-alts def-name ds datas scrut-id alts credits st = case alts of
     CAlternative sp pat body rest ->
       let earned = (case scrut-id of
         Some sid -> if recursive-member-use sid body then [] else collect-cp-credits datas pat body []
         None -> []) in
-      let (_, s1) = check-fip-term def-name ds datas body (earned <> credits) st in
-      check-fip-alts def-name ds datas scrut-id rest credits s1
+      let (_, s1) = check-in-place-term def-name ds datas body (earned <> credits) st in
+      check-in-place-alts def-name ds datas scrut-id rest credits s1
     other -> st
 
-  check-fip-term :: String -> List Decl -> List CoreData -> CoreTerm -> List Nat -> Store -> (List Nat, Store)
-  check-fip-term def-name ds datas term credits st = case term of
-    CApply sp ty fn arg -> check-fip-app sp def-name ds datas term credits st
-    CApplyEff sp ty row fn arg -> check-fip-app sp def-name ds datas term credits st
+  check-in-place-term :: String -> List Decl -> List CoreData -> CoreTerm -> List Nat -> Store -> (List Nat, Store)
+  check-in-place-term def-name ds datas term credits st = case term of
+    CApply sp ty fn arg -> check-in-place-app sp def-name ds datas term credits st
+    CApplyEff sp ty row fn arg -> check-in-place-app sp def-name ds datas term credits st
     CIf sp ty cond t1 t2 ->
-      let (c1, s1) = check-fip-term def-name ds datas cond credits st in
-      let (_, s2) = check-fip-term def-name ds datas t1 c1 s1 in
-      let (_, s3) = check-fip-term def-name ds datas t2 c1 s2 in
+      let (c1, s1) = check-in-place-term def-name ds datas cond credits st in
+      let (_, s2) = check-in-place-term def-name ds datas t1 c1 s1 in
+      let (_, s3) = check-in-place-term def-name ds datas t2 c1 s2 in
       ([], s3)
     CCase sp ty scrut alts ->
       let (scrut-id, c1, s1) = (case scrut of
         CLocal lsp lty sid sname sact -> (Some sid, credits, st)
-        other -> let (cs, ss) = check-fip-term def-name ds datas scrut credits st in (None, cs, ss)) in
-      ([], check-fip-alts def-name ds datas scrut-id alts c1 s1)
+        other -> let (cs, ss) = check-in-place-term def-name ds datas scrut credits st in (None, cs, ss)) in
+      ([], check-in-place-alts def-name ds datas scrut-id alts c1 s1)
     CLet sp ty id name sc rhs body ->
-      let (c1, s1) = check-fip-term def-name ds datas rhs credits st in
-      check-fip-term def-name ds datas body c1 s1
+      let (c1, s1) = check-in-place-term def-name ds datas rhs credits st in
+      check-in-place-term def-name ds datas body c1 s1
     CGuard sp ty g body ->
-      let (c1, s1) = check-fip-term def-name ds datas g credits st in
-      check-fip-term def-name ds datas body c1 s1
+      let (c1, s1) = check-in-place-term def-name ds datas g credits st in
+      check-in-place-term def-name ds datas body c1 s1
     CTuple sp ty fields ->
       let items = core-args-list fields in
       let arity = list-length items in
-      let (c1, s1) = check-fip-terms def-name ds datas items credits st in
+      let (c1, s1) = check-in-place-terms def-name ds datas items credits st in
       if arity == 0 then (c1, s1)
-      else case consume-fip-credit arity c1 of
+      else case consume-in-place-credit arity c1 of
         Some c2 -> (c2, s1)
-        None -> (c1, add-error sp ("`#[fip]` on " <> def-name <> " asserts fully in-place execution: tuple construction requires a matching in-place reuse credit") s1)
+        None -> (c1, add-error sp ("`#[alloc(\"in-place\")]` on " <> def-name <> " asserts in-place execution: tuple construction requires a matching in-place reuse credit") s1)
     CLambda sp ty pat body ->
-      (credits, add-error sp ("`#[fip]` on " <> def-name <> " asserts fully in-place execution: closure allocation is forbidden") st)
+      (credits, add-error sp ("`#[alloc(\"in-place\")]` on " <> def-name <> " asserts in-place execution: closure allocation is forbidden") st)
     CPrimitive sp ty op args ->
       let items = core-args-list args in
-      let (c1, s1) = check-fip-terms def-name ds datas items credits st in
+      let (c1, s1) = check-in-place-terms def-name ds datas items credits st in
       if core-allocating-prim op then
-        (c1, add-error sp ("`#[fip]` on " <> def-name <> " asserts fully in-place execution: allocating primitive `" <> op <> "` is forbidden") s1)
+        (c1, add-error sp ("`#[alloc(\"in-place\")]` on " <> def-name <> " asserts in-place execution: allocating primitive `" <> op <> "` is forbidden") s1)
       else (c1, s1)
     CRecursiveValues sp ty reg binds body ->
-      (credits, add-error sp ("`#[fip]` on " <> def-name <> " asserts fully in-place execution: recursive value box allocation is forbidden") st)
+      (credits, add-error sp ("`#[alloc(\"in-place\")]` on " <> def-name <> " asserts in-place execution: recursive value box allocation is forbidden") st)
     CRecursiveFunctions sp ty binds body ->
-      (credits, add-error sp ("`#[fip]` on " <> def-name <> " asserts fully in-place execution: local recursive closure allocation is forbidden") st)
-    other -> check-fip-terms def-name ds datas (term-children other) credits st
+      (credits, add-error sp ("`#[alloc(\"in-place\")]` on " <> def-name <> " asserts in-place execution: local recursive closure allocation is forbidden") st)
+    other -> check-in-place-terms def-name ds datas (term-children other) credits st
 
-  check-fip-app :: Span -> String -> List Decl -> List CoreData -> CoreTerm -> List Nat -> Store -> (List Nat, Store)
-  check-fip-app sp def-name ds datas term credits st =
+  check-in-place-app :: Span -> String -> List Decl -> List CoreData -> CoreTerm -> List Nat -> Store -> (List Nat, Store)
+  check-in-place-app sp def-name ds datas term credits st =
     let (head, args) = unwrap-core-app term [] in
-    let (c1, s1) = check-fip-terms def-name ds datas args credits st in
+    let (c1, s1) = check-in-place-terms def-name ds datas args credits st in
     let arity = list-length args in
     case head of
       CUse hsp hty cname "constructor" actuals ->
         if arity == 0 || is-elided-ctor-in-datas datas cname then (c1, s1)
-        else case consume-fip-credit arity c1 of
+        else case consume-in-place-credit arity c1 of
           Some c2 -> (c2, s1)
-          None -> (c1, add-error hsp ("`#[fip]` on " <> def-name <> " asserts fully in-place execution: constructor `" <> cname <> "` requires a matching in-place reuse credit") s1)
+          None -> (c1, add-error hsp ("`#[alloc(\"in-place\")]` on " <> def-name <> " asserts in-place execution: constructor `" <> cname <> "` requires a matching in-place reuse credit") s1)
       CQualifiedUse hsp hty cname "constructor" actuals evs ->
         if arity == 0 || is-elided-ctor-in-datas datas cname then (c1, s1)
-        else case consume-fip-credit arity c1 of
+        else case consume-in-place-credit arity c1 of
           Some c2 -> (c2, s1)
-          None -> (c1, add-error hsp ("`#[fip]` on " <> def-name <> " asserts fully in-place execution: constructor `" <> cname <> "` requires a matching in-place reuse credit") s1)
+          None -> (c1, add-error hsp ("`#[alloc(\"in-place\")]` on " <> def-name <> " asserts in-place execution: constructor `" <> cname <> "` requires a matching in-place reuse credit") s1)
       CUse hsp hty callee role actuals ->
-        if callee == def-name || core-zero-alloc-callee callee || decl-is-fip-or-no-alloc callee ds then (c1, s1)
-        else (c1, add-error hsp ("`#[fip]` on " <> def-name <> " asserts fully in-place execution: callee `" <> callee <> "` is not verified `#[no-alloc]` or `#[fip]`") s1)
+        if callee == def-name || core-zero-alloc-callee callee || decl-is-in-place-or-no-alloc callee ds then (c1, s1)
+        else (c1, add-error hsp ("`#[alloc(\"in-place\")]` on " <> def-name <> " asserts in-place execution: callee `" <> callee <> "` is not verified `#[no-alloc]` or `#[alloc(\"in-place\")]`") s1)
       CQualifiedUse hsp hty callee role actuals evs ->
-        if callee == def-name || core-zero-alloc-callee callee || decl-is-fip-or-no-alloc callee ds then (c1, s1)
-        else (c1, add-error hsp ("`#[fip]` on " <> def-name <> " asserts fully in-place execution: callee `" <> callee <> "` is not verified `#[no-alloc]` or `#[fip]`") s1)
+        if callee == def-name || core-zero-alloc-callee callee || decl-is-in-place-or-no-alloc callee ds then (c1, s1)
+        else (c1, add-error hsp ("`#[alloc(\"in-place\")]` on " <> def-name <> " asserts in-place execution: callee `" <> callee <> "` is not verified `#[no-alloc]` or `#[alloc(\"in-place\")]`") s1)
       CMethod hsp hty mname owner slot actuals evs ->
-        if core-zero-alloc-callee mname || decl-is-fip-or-no-alloc mname ds then (c1, s1)
-        else (c1, s1)
+        if core-zero-alloc-callee mname || decl-is-in-place-or-no-alloc mname ds then (c1, s1)
+        else (c1, add-error hsp ("`#[alloc(\"in-place\")]` on " <> def-name <> " asserts in-place execution: method `" <> mname <> "` is not verified `#[no-alloc]` or `#[alloc(\"in-place\")]`") s1)
       CLocal hsp hty id lname actuals ->
-        (c1, add-error hsp ("`#[fip]` on " <> def-name <> " asserts fully in-place execution: indirect call to `" <> lname <> "` is not verified `#[no-alloc]` or `#[fip]`") s1)
-      other -> check-fip-term def-name ds datas head c1 s1
+        (c1, add-error hsp ("`#[alloc(\"in-place\")]` on " <> def-name <> " asserts in-place execution: indirect call to `" <> lname <> "` is not verified `#[no-alloc]` or `#[alloc(\"in-place\")]`") s1)
+      other -> check-in-place-term def-name ds datas head c1 s1
 
-  check-fip-clauses :: String -> List Decl -> List CoreData -> List CoreClause -> Store -> Store
-  check-fip-clauses def-name ds datas clauses st = case clauses of
+  check-in-place-clauses :: String -> List Decl -> List CoreData -> List CoreClause -> Store -> Store
+  check-in-place-clauses def-name ds datas clauses st = case clauses of
     [] -> st
     (CoreClause sp ps body) : rest ->
       let earned = collect-clause-pat-credits datas ps body [] in
-      let (_, s1) = check-fip-term def-name ds datas body earned st in
-      check-fip-clauses def-name ds datas rest s1
+      let (_, s1) = check-in-place-term def-name ds datas body earned st in
+      check-in-place-clauses def-name ds datas rest s1
 
   check-value-defs :: Nat -> List Decl -> List CoreData -> List CoreDefinition -> Store -> Store
   check-value-defs word-bits ds datas defs st = case defs of
@@ -13871,15 +13943,102 @@ module Cinch.Infer where
             add-error sp ("`#[alloc \"bounded(" <> int-to-string (nat-to-int cap) <> ")\"]` on " <> name <> " asserts bounded allocation: worst-case path allocates " <> int-to-string (nat-to-int measured) <> " site(s), above the bound of " <> int-to-string (nat-to-int cap)) sb
           else sb
         None -> s1) in
-      let s3 = if decl-has-hint name "fip" ds then check-fip-clauses name ds datas clauses s2 else s2 in
+      let s3 = if decl-has-hint name "alloc=in-place" ds then check-in-place-clauses name ds datas clauses s2 else s2 in
       check-value-defs word-bits ds datas rest s3
+
+  decl-is-foreign-import :: String -> List Decl -> Bool
+  decl-is-foreign-import wanted ds = case ds of
+    [] -> False
+    (DForeign _ dir _ _ name _) : rest ->
+      (dir == "import" && (name == wanted || ends-with-text wanted ("." <> name) || ends-with-text name ("." <> wanted))) || decl-is-foreign-import wanted rest
+    other : rest -> decl-is-foreign-import wanted rest
+
+  collect-mod-global-alloc :: List Decl -> Option (Span, String) -> Store -> (Option (Span, String), Store)
+  collect-mod-global-alloc ds acc st = case ds of
+    [] -> (acc, st)
+    (DModuleProfile sp prof) : rest ->
+      if string-starts-with "global-allocator-err:" prof then
+        collect-mod-global-alloc rest acc (add-error sp (string-drop 21 prof) st)
+      else if string-starts-with "global-allocator=" prof then
+        case acc of
+          None -> collect-mod-global-alloc rest (Some (sp, prof)) st
+          Some (_, prev) ->
+            if prev == prof then collect-mod-global-alloc rest acc st
+            else collect-mod-global-alloc rest acc (add-error sp "conflicting `#[global-allocator]` policies across modules" st)
+      else collect-mod-global-alloc rest acc st
+    other : rest -> collect-mod-global-alloc rest acc st
+
+  collect-hook-global-alloc :: List Decl -> List Decl -> Option (Span, String) -> Option (Span, String) -> Option (Span, String) -> Store -> (Option (Span, String), Option (Span, String), Option (Span, String), Store)
+  collect-hook-global-alloc all-ds ds ha hf hr st = case ds of
+    [] -> (ha, hf, hr, st)
+    (DInlineHint sp name (Ok h)) : rest ->
+      if h == "global-allocator=alloc" || h == "global-allocator=free" || h == "global-allocator=realloc" then
+        let s1 =
+              if not (decl-is-foreign-import name all-ds) && not (decl-has-hint name "no-alloc" all-ds) && not (module-has-jpl-profile all-ds) then
+                add-error sp ("`#[" <> h <> "]` on " <> name <> " requires `#[no-alloc]` on Cinch-defined allocator hooks to prevent recursive re-entrancy") st
+              else st in
+        if h == "global-allocator=alloc" then
+          case ha of
+            Some _ -> collect-hook-global-alloc all-ds rest ha hf hr (add-error sp ("duplicate `#[global-allocator(\"alloc\")]` hook on " <> name) s1)
+            None -> collect-hook-global-alloc all-ds rest (Some (sp, name)) hf hr s1
+        else if h == "global-allocator=free" then
+          case hf of
+            Some _ -> collect-hook-global-alloc all-ds rest ha hf hr (add-error sp ("duplicate `#[global-allocator(\"free\")]` hook on " <> name) s1)
+            None -> collect-hook-global-alloc all-ds rest ha (Some (sp, name)) hr s1
+        else
+          case hr of
+            Some _ -> collect-hook-global-alloc all-ds rest ha hf hr (add-error sp ("duplicate `#[global-allocator(\"realloc\")]` hook on " <> name) s1)
+            None -> collect-hook-global-alloc all-ds rest ha hf (Some (sp, name)) s1
+      else collect-hook-global-alloc all-ds rest ha hf hr st
+    other : rest -> collect-hook-global-alloc all-ds rest ha hf hr st
+
+  find-main-def :: List CoreDefinition -> Option (Span, String)
+  find-main-def defs = case defs of
+    [] -> None
+    (CoreDefinition sp name _ _ _ _ _) : rest ->
+      if name == "main" || ends-with-text name ".main" then Some (sp, name)
+      else find-main-def rest
+
+  check-global-allocator-rules :: List Decl -> List CoreDefinition -> Store -> Store
+  check-global-allocator-rules ds defs st =
+    let (mod-pol, s1) = collect-mod-global-alloc ds None st in
+    let (ha, hf, hr, s2) = collect-hook-global-alloc ds ds None None None s1 in
+    let has-hooks = (case (ha, hf, hr) of (None, None, None) -> False; other -> True) in
+    let s3 =
+          if has-hooks then
+            let s-pol = (case mod-pol of
+              Some (msp, mp) ->
+                if mp /= "global-allocator=default" then
+                  add-error msp "module `#[global-allocator]` preset conflicts with custom `#[global-allocator(\"alloc\"|\"free\"|\"realloc\")]` hooks" s2
+                else s2
+              None -> s2) in
+            let s-a = (case ha of
+              None -> let sp = (case hf of Some (fsp, _) -> fsp; None -> (case hr of Some (rsp, _) -> rsp; None -> Span 0 0 0 0)) in
+                add-error sp "custom global allocator is missing a `#[global-allocator(\"alloc\")]` hook (both `alloc` and `free` are required)" s-pol
+              Some _ -> s-pol) in
+            (case hf of
+              None -> let sp = (case ha of Some (asp, _) -> asp; None -> Span 0 0 0 0) in
+                add-error sp "custom global allocator is missing a `#[global-allocator(\"free\")]` hook (both `alloc` and `free` are required)" s-a
+              Some _ -> s-a)
+          else s2 in
+    case mod-pol of
+      Some (msp, "global-allocator=pool") ->
+        (case find-main-def defs of
+          None -> s3
+          Some (main-sp, main-name) ->
+            case decl-callee-alloc-bound main-name ds of
+              Some _ -> s3
+              None ->
+                if module-has-jpl-profile ds then s3
+                else add-error main-sp ("`#[global-allocator(\"pool\")]` requires `" <> main-name <> "` to carry a verified allocation bound (`#[no-alloc]`, `#[alloc(\"in-place\")]`, `#[alloc(\"once\")]`, or `#[alloc(\"bounded(n)\")]`), or specify an explicit capacity with `#[global-allocator(\"pool(N)\")]`") s3)
+      other -> s3
 
   check-value-rules :: Nat -> List Decl -> List CoreData -> List CoreDefinition -> Store -> Store
   check-value-rules word-bits ds datas core st =
-    check-value-defs word-bits ds datas core st
+    check-global-allocator-rules ds core (check-value-defs word-bits ds datas core st)
 
   finish-module-tuned :: CompileTuning -> HashMap String CoreDefinition -> ElaborationImports -> Bool -> String -> PreparedModule -> List BodyBinding -> Elaboration
-  finish-module-tuned tuning cached imports retain home (PreparedModule unkinded ds specs clauses classes method-kinds method-store) bodies =
+  finish-module-tuned tuning cached imports retain home (PreparedModule unkinded ds specs clauses classes method-kinds method-store repr-specs) bodies =
     let (rows, ordered-classes, external-families, nominals, distinct, read-usage) = (case imports of
       ElaborationImports admitted signatures syntax ordered families (nominal-rows, unique) reader plans headers -> (signatures, ordered, families, nominal-rows, unique, reader)) in
     let (kinds, body-store) = add-source-bodies bodies method-kinds method-store in
@@ -13932,7 +14091,11 @@ module Cinch.Infer where
     let (rewrites, rewritten) = (case store-errors done of
       [] -> check-source-rewrites rw-cfg classes linked-kinds families env ds rows ds [] done
       other -> ([], done)) in
-    let finished = case store-errors rewritten of [] -> check-data-closed datas (check-global-core-tuned tuning cached linked-kinds env instances datas core usage rewritten); other -> rewritten in
+    let (repr-assumps, repr-j-errs) = (case (store-errors rewritten, repr-specs) of
+      ([], _ : _) -> verify-represent-justifications ds repr-specs
+      other -> ([], [])) in
+    let repr-checked = add-diagnostics repr-j-errs rewritten in
+    let finished = case store-errors repr-checked of [] -> check-data-closed datas (check-global-core-tuned tuning cached linked-kinds env instances datas core usage repr-checked); other -> repr-checked in
     let (verified, spec-todos) = case specs of
           first : more ->
             if (case store-errors finished of [] -> True; other -> False) || store-collect-goals finished then
@@ -13948,14 +14111,23 @@ module Cinch.Infer where
       (True, other) -> descriptions
       other -> []) in
     let (temporal-rows, temporal-store) = check-temporal-contracts home classes linked-kinds families env ds core datas instances todo-store in
+    let upgrade-store = case store-errors temporal-store of
+          [] -> check-upgrade-declarations linked-kinds env ds temporal-store
+          other -> temporal-store in
     -- Checked Core retains contextual phantom regions. Source provenance retains
     -- the defining header, so a later value signature cannot rewrite an export.
-    let (exports, export-store) = case store-errors temporal-store of
-          [] -> checked-export-declarations word-bits datas ds ds classes linked-kinds core temporal-store
-          other -> ([], temporal-store) in
+    let (exports, export-store) = case store-errors upgrade-store of
+          [] -> checked-export-declarations word-bits datas ds ds classes linked-kinds core upgrade-store
+          other -> ([], upgrade-store) in
+    let (final-core, repr-sites) = (case (retain, store-errors export-store, repr-specs) of
+      (True, [], _ : _) -> lower-represent-program repr-specs core
+      other -> (core, [])) in
+    let encoded-repr-sites = map (\pair -> case pair of (u, k) -> ("#repr-site:" <> u, k)) repr-sites in
+    let encoded-repr-assumps = map (\pair -> case pair of (m, e) -> ("#repr-assump:" <> m, e)) repr-assumps in
+    let all-proof-rows = proof-todo-rows <> encoded-repr-assumps <> encoded-repr-sites in
     if retain then
-      Elaboration (store-errors export-store) (exports <> finish-bindings export-store env) (contexts ds) core datas effects
-        (CoreClassContext classes retained-classes) instances unkinded law-observations rewrites temporal-rows (linked-kinds.family-context) proof-todo-rows (store-proof-goals export-store)
+      Elaboration (store-errors export-store) (exports <> finish-bindings export-store env) (contexts ds) final-core datas effects
+        (CoreClassContext classes retained-classes) instances unkinded law-observations rewrites temporal-rows (linked-kinds.family-context) all-proof-rows (store-proof-goals export-store)
     else Elaboration (store-errors export-store) (total-pass-bindings env) [] core datas []
       (CoreClassContext [] []) [] [] [] [] [] empty-family-context [] []
 
@@ -16431,3 +16603,88 @@ module Cinch.Infer where
     if verdict-verified verdict then
       (Some (TemporalRow (definition.name) name (contract-kind-keyword kind) formula assumptions (verdict-message verdict)), st)
     else (None, add-error s (verdict-message verdict) st)
+
+  -- Check `upgrade Old to New where { ... }` declarations (runtime evolution
+  -- specification sections 2-3, 10).
+  check-upgrade-declarations :: TypeContext -> List CheckedBinding -> List Decl -> Store -> Store
+  check-upgrade-declarations kinds env decls st = case decls of
+    [] -> st
+    (DUpgrade sp syn) : rest ->
+      check-upgrade-declarations kinds env rest (check-one-upgrade kinds env sp syn st)
+    other : rest -> check-upgrade-declarations kinds env rest st
+
+  upgrade-record-info :: TypeContext -> List CheckedBinding -> Store -> String -> Option (List (String, UType), UType)
+  upgrade-record-info kinds env st sym = case hash-map-lookup sym (context-records kinds) of
+    None -> None
+    Some (RecordShape name fields observations) ->
+      case lookup-binding (record-storage-name (has-observations observations) sym) env of
+        None -> None
+        Some ctor-binding ->
+          let ctor-ty = normalize st (scheme-body (checked-scheme ctor-binding)) in
+          case record-typed-fields fields (domains ctor-ty) of
+            Some typed -> Some (typed, result-type ctor-ty)
+            None -> None
+
+  upgrade-component-ty :: List CheckedBinding -> Store -> Span -> String -> Expr -> Result String UType
+  upgrade-component-ty env st sp what expr = case expr of
+    EVar _ name -> case lookup-binding name env of
+      Some binding -> Ok (normalize st (scheme-body (checked-scheme binding)))
+      None -> Err (string-concat-all ["unknown ", what, " function ", diagnostic-member-name name])
+    other -> Err (string-concat-all ["the ", what, " component must name a function"])
+
+  upgrade-is-linear-arrow :: UType -> UType -> UType -> Bool
+  upgrade-is-linear-arrow dom cod actual = case actual of
+    UUsageArrow UsageOne (UFun d c) -> same-shape dom d && same-shape cod c
+    UUsageArrow UsageOne (UFunEff d (URow UEnd) c) -> same-shape dom d && same-shape cod c
+    other -> False
+
+  upgrade-retyped-fields :: List (String, UType) -> List (String, UType) -> List String
+  upgrade-retyped-fields old-fields new-fields = case new-fields of
+    [] -> []
+    (name, new-ty) : rest ->
+      let more = upgrade-retyped-fields old-fields rest in
+      case lookup-typed-field name old-fields of
+        Some old-ty -> if same-shape old-ty new-ty then more else name : more
+        None -> more
+
+  upgrade-removed-fields :: List (String, UType) -> List (String, UType) -> List String
+  upgrade-removed-fields old-fields new-fields = case old-fields of
+    [] -> []
+    (name, old-ty) : rest ->
+      let more = upgrade-removed-fields rest new-fields in
+      case lookup-typed-field name new-fields of
+        Some _ -> more
+        None -> name : more
+
+  check-one-upgrade :: TypeContext -> List CheckedBinding -> Span -> UpgradeSyntax -> Store -> Store
+  check-one-upgrade kinds env sp syn st = case syn of
+    MkUpgradeSyntax old-sym new-sym mig-opt rb-opt rel-opt strat-opt ->
+      let old-short = diagnostic-member-name old-sym in
+      let new-short = diagnostic-member-name new-sym in
+      case (upgrade-record-info kinds env st old-sym, upgrade-record-info kinds env st new-sym) of
+        (Some (old-fields, old-res), Some (new-fields, new-res)) ->
+          let retyped = upgrade-retyped-fields old-fields new-fields in
+          let removed = upgrade-removed-fields old-fields new-fields in
+          let st1 = (case rb-opt of
+            None -> st
+            Some rb-expr -> case upgrade-component-ty env st sp "rollback" rb-expr of
+              Err msg -> add-error sp msg st
+              Ok actual-rb ->
+                if upgrade-is-linear-arrow new-res old-res actual-rb then st
+                else
+                  let expected-rb = UUsageArrow UsageOne (UFun new-res old-res) in
+                  add-error sp (string-concat-all ["the rollback must have type `", display-type-text expected-rb, "`, but it is declared `", display-type-text actual-rb, "` (runtime evolution specification section 10)"]) st) in
+          (case mig-opt of
+            Some mig-expr -> case upgrade-component-ty env st1 sp "migrate" mig-expr of
+              Err msg -> add-error sp msg st1
+              Ok actual-mig ->
+                if upgrade-is-linear-arrow old-res new-res actual-mig then st1
+                else
+                  let expected-mig = UUsageArrow UsageOne (UFun old-res new-res) in
+                  add-error sp (string-concat-all ["the migration must have type `", display-type-text expected-mig, "`, but it is declared `", display-type-text actual-mig, "` (runtime evolution specification section 3)"]) st1
+            None -> case retyped of
+              f : _ -> add-error sp (string-concat-all ["incompatible field change `", f, "` in the evolution of ", old-short, " to ", new-short, " needs a migration (runtime evolution specification section 2)"]) st1
+              [] -> case removed of
+                f : _ -> add-error sp (string-concat-all ["incompatible field removal `", f, "` in the evolution of ", old-short, " to ", new-short, " needs a migration (runtime evolution specification section 2)"]) st1
+                [] -> st1)
+        other -> add-error sp (string-concat-all ["upgrade requires record types: `", old-short, "` and `", new-short, "`"]) st

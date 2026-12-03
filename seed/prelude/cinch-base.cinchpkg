@@ -90,6 +90,11 @@
       "embedded": true
     },
     {
+      "name": "Prim.Wide",
+      "path": "Prim/Wide.cinch",
+      "embedded": true
+    },
+    {
       "name": "Data.Bytes",
       "path": "Data/Bytes.cinch",
       "embedded": true
@@ -102,11 +107,6 @@
     {
       "name": "Data.Map",
       "path": "Data/Map.cinch",
-      "embedded": true
-    },
-    {
-      "name": "Prim.Wide",
-      "path": "Prim/Wide.cinch",
       "embedded": true
     },
     {
@@ -207,6 +207,11 @@
     {
       "name": "Effect.Arena",
       "path": "Effect/Arena.cinch",
+      "embedded": true
+    },
+    {
+      "name": "Effect.Allocator",
+      "path": "Effect/Allocator.cinch",
       "embedded": true
     },
     {
@@ -400,10 +405,10 @@
     "Data.Char",
     "Data.Bool",
     "Data.Machine",
+    "Prim.Wide",
     "Data.Bytes",
     "Data.BytesBuilder",
     "Data.Map",
-    "Prim.Wide",
     "Data.String",
     "Data.Json",
     "Data.Producer",
@@ -423,6 +428,7 @@
     "Effect.Io",
     "Effect.Reader",
     "Effect.Arena",
+    "Effect.Allocator",
     "Effect.Throw",
     "Data.FromList",
     "Data.FromMap",

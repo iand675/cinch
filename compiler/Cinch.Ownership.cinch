@@ -899,6 +899,8 @@ module Cinch.Ownership where
     || same-str name "cinch.runtime.intFromNat"
     || same-str name "cinch.runtime.symIntern"
     || same-str name "cinch.runtime.textF64ToDecimal"
+    || same-str name "cinch.runtime.textNatToDecimal"
+    || same-str name "cinch.runtime.textIntToDecimal"
     || same-str name "cinch.runtime.textF64FromDecimal"
     || same-str name "cinch.prim.eqI64"
     || same-str name "cinch.prim.neI64"

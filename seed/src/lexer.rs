@@ -870,39 +870,7 @@ impl Lexer {
                 let mut depth = 1usize;
                 loop {
                     match self.peek() {
-                        Some('"') => {
-                            // Keep string contents opaque so a `)` inside
-                            // one does not close the arguments.
-                            text.push('"');
-                            self.bump();
-                            loop {
-                                match self.peek() {
-                                    Some('\\') => {
-                                        text.push('\\');
-                                        self.bump();
-                                        if let Some(c) = self.peek() {
-                                            text.push(c);
-                                            self.bump();
-                                        }
-                                    }
-                                    Some('"') => {
-                                        text.push('"');
-                                        self.bump();
-                                        break;
-                                    }
-                                    Some(c) => {
-                                        text.push(c);
-                                        self.bump();
-                                    }
-                                    None => {
-                                        return Err(Error::at(
-                                            span,
-                                            "unterminated attribute arguments",
-                                        ))
-                                    }
-                                }
-                            }
-                        }
+                        Some('"') => self.capture_attribute_string(&mut text, span)?,
                         Some('(') => {
                             depth += 1;
                             text.push('(');
@@ -928,12 +896,16 @@ impl Lexer {
             Some('=') => {
                 self.bump();
                 let mut text = "=".to_string();
+                // A close bracket in a string belongs to the literal.
                 while let Some(c) = self.peek() {
-                    if c == ']' {
-                        break;
+                    match c {
+                        ']' => break,
+                        '"' => self.capture_attribute_string(&mut text, span)?,
+                        _ => {
+                            text.push(c);
+                            self.bump();
+                        }
                     }
-                    text.push(c);
-                    self.bump();
                 }
                 args = Some(text.trim().to_string());
             }
@@ -950,35 +922,7 @@ impl Lexer {
                         self.bump();
                     }
                     let mut text = String::new();
-                    text.push('"');
-                    self.bump();
-                    loop {
-                        match self.peek() {
-                            Some('\\') => {
-                                text.push('\\');
-                                self.bump();
-                                if let Some(c) = self.peek() {
-                                    text.push(c);
-                                    self.bump();
-                                }
-                            }
-                            Some('"') => {
-                                text.push('"');
-                                self.bump();
-                                break;
-                            }
-                            Some(c) => {
-                                text.push(c);
-                                self.bump();
-                            }
-                            None => {
-                                return Err(Error::at(
-                                    span,
-                                    "unterminated attribute arguments",
-                                ))
-                            }
-                        }
-                    }
+                    self.capture_attribute_string(&mut text, span)?;
                     args = Some(text);
                 }
             }
@@ -989,6 +933,27 @@ impl Lexer {
         }
         self.bump();
         Ok(Tok::Attr { name, args })
+    }
+
+    /// Capture one raw string from its opening quote through its closing quote.
+    /// Delimiters inside this token belong to the string, including escaped quotes.
+    /// Compare the token boundary rules in https://doc.rust-lang.org/reference/tokens.html#string-literals.
+    fn capture_attribute_string(&mut self, text: &mut String, span: Span) -> Result<()> {
+        self.bump();
+        text.push('"');
+        while let Some(c) = self.bump() {
+            text.push(c);
+            match c {
+                '"' => return Ok(()),
+                '\\' => {
+                    if let Some(escaped) = self.bump() {
+                        text.push(escaped);
+                    }
+                }
+                _ => {}
+            }
+        }
+        Err(Error::at(span, "unterminated attribute arguments"))
     }
 
     /// `-` tight only to what follows (space before, digits after) is the
@@ -1322,6 +1287,29 @@ mod tests {
 
     fn kinds(src: &str) -> Vec<Tok> {
         lex(src).unwrap().into_iter().map(|t| t.tok).collect()
+    }
+
+    #[test]
+    fn assignment_attribute_preserves_quoted_delimiters() {
+        assert_eq!(
+            kinds(r#"#[tag="a\"b]c\\d" ] next"#),
+            vec![
+                Tok::Attr {
+                    name: "tag".into(),
+                    args: Some(r#"="a\"b]c\\d""#.into()),
+                },
+                Tok::VarId("next".into()),
+                Tok::Eof,
+            ]
+        );
+    }
+
+    #[test]
+    fn assignment_attribute_requires_an_unquoted_closing_bracket() {
+        for src in [r#"#[tag="foo]"#, r#"#[tag="foo]""#, "#[timeout=100"] {
+            let error = lex(src).unwrap_err();
+            assert!(error.to_string().contains("unterminated attribute"), "{error}");
+        }
     }
 
     #[test]

@@ -19,6 +19,7 @@ module Cinch.Borrow where
   import Cinch.Core
   import Cinch.Type
   import Cinch.Ownership (reuse-scrutinee-params, ImportedBorrows, empty-imported-borrows, lookup-imported-call-mask)
+  import Text.Scan (string-ends-with)
 
   export ImportedBorrows, empty-imported-borrows
   export compute-borrow-modes, same-borrow-modes, any-borrowed, borrow-eligible-definition
@@ -104,7 +105,7 @@ module Cinch.Borrow where
   borrow-eligible-definition :: CoreDefinition -> HashMap String (Nat, Nat) -> HashMap String Nat -> Option Nat
   borrow-eligible-definition d tail-groups group-counts =
     let name = d.name in
-    if same-text name "main" || same-text name "Main.main" then None
+    if same-text name "main" || same-text name "Main.main" || string-ends-with "$proxy_step" name || string-ends-with "_repr_proxy_step" name then None
     else if in-multi-tail-group name tail-groups group-counts then None
     else case (d.givens, d.openings, d.clauses) of
       ([], [], (CoreClause sp patterns body) : rest) ->

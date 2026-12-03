@@ -30,7 +30,8 @@ Every compiler-owned attribute accepted today is listed here. Variant arguments 
 | `#[recursion("...")]` | Function declaration | Verifies `"none"`, `"tail"`, or `"bounded(b)"` recursion | Yes | Current |
 | `#[stack("...")]` | Function declaration | Verifies `"constant"` or `"bounded(b)"` stack growth | Yes | Current |
 | `#[no-alloc]` | Function declaration | Verifies zero allocation sites in body | Yes | Current |
-| `#[alloc("once")]` | Function declaration | Verifies at most one allocation site per call (none under closures) | Yes | Current |
+| `#[alloc("once"\|"bounded(n)"\|"in-place")]` | Function declaration | Verifies at most one allocation, at most `n` allocations, or functional in-place reuse | Yes | Current |
+| `#[global-allocator("...")]` | Module header, function declaration, or `foreign import` | Selects global allocator policy (`"default"`, `"system"`, `"pool"`, `"pool(N)"`) or installs `"alloc"`/`"free"`/`"realloc"` hooks | Yes | Current |
 | `#[max-complexity(n)]` | Function declaration | Verifies cyclomatic complexity (branches + 1) ≤ `n` | Yes | Current |
 | `#[max-lines(n)]` | Function declaration | Verifies body source-line span ≤ `n` | Yes | Current |
 | `#[assert-min(n)]` | Function declaration | Verifies at least `n` runtime `decide` checks | Yes | Current |
@@ -583,9 +584,18 @@ module Main where
   main = with (s = TokenCap 42) in reveal
 ```
 
+## Live hotpatching (`#[hotpatch]`)
+
+`#[hotpatch]` registers a module, state record, or function as part of a live-hotpatchable contract (see [Chapter 17](17-upgrades-and-temporal-contracts.md)):
+
+- **Module header** (`#[hotpatch(strategy = "drain", version = 2)] module M where`): sets default activation strategy (`"drain"`, `"coexist"`, or `"checkpoint"`) and optional revision number.
+- **State record** (`#[hotpatch(state = 2)] record StateV2 where`): assigns a state representation ID (`state_repr`) tracked by `cinch hotpatch verify` and `Effect.Evolution`.
+- **Function** (`#[hotpatch(slot = "tick")]` or `#[hotpatch("tick")]`): registers a hotpatchable slot name and automatically applies `#[inline(never)]` so callers cannot inline a stale body across revisions.
+- Recorded in `.cinchif`'s `"hotpatch"` table and hashed into `iface_hash`.
+
 ## Contract identity
 
-Layout contracts (`#[repr]`, `#[unpack]`/`#[nounpack]`), capability markers (`#[capability]`), foreign ABI contracts (`#[byval]`, `#[sret]`), and verified safety assertions enter the module's interface and `iface_hash`; changing them invalidates dependents. Optimization hints (`#[inline]`, `#[noinline]`, `#[unroll]`, `#[cold]`, branch weights) and `#[meta(...)]` never alter `iface_hash`.
+Layout contracts (`#[repr]`, `#[unpack]`/`#[nounpack]`), capability markers (`#[capability]`), hotpatch registrations (`#[hotpatch]`), foreign ABI contracts (`#[byval]`, `#[sret]`), and verified safety assertions enter the module's interface and `iface_hash`; changing them invalidates dependents. Optimization hints (`#[inline]`, `#[noinline]`, `#[unroll]`, `#[cold]`, branch weights) and `#[meta(...)]` never alter `iface_hash`.
 
 ## Forms that are not attributes
 
@@ -600,14 +610,7 @@ These constructs look similar to attributes in other languages (Haskell pragmas,
 | `stage`, `macro`, `corec`, `proof`, `spec` | Declaration keywords before a declaration name. |
 | `nonnull`, `noundef`, `willreturn`, `nofree`, `nocapture`, `!range` | LLVM IR attributes derived by the backend from verified analyses, never source attributes. |
 
-# Planned and provisional attribute spellings
+# Retired and rejected attribute spellings
 
-<span class="support-tag support-tag--planned">Coming soon</span> The following spellings appear in design documents and are **not** accepted by the compiler today; their final syntax remains subject to the implementing design:
-
-| Design spelling | Intended role | Design document |
-| --- | --- | --- |
-| `#[global-allocator]` | Program-wide custom allocator selection | [Allocators](25-allocators.md) |
-| `#[fip]` | Fully-in-place update and reuse verification | [Allocators](25-allocators.md) |
-| `#[alloc("bounded(n)")]` | Proved allocation-count bounds beyond `"once"` | [Allocators](25-allocators.md) |
-
-`#[may-fault]` is not a planned attribute.
+- `#[fip]` was superseded by `#[alloc("in-place")]` and is rejected as an unknown attribute.
+- `#[may-fault]` is not a supported attribute.

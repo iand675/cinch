@@ -536,6 +536,6 @@ Compiled executables honor runtime environment variables for allocation accounti
 
 See [allocators and heap customization](25-allocators.md#environment-variables) for exact formats, examples, and measurement caveats (debug poisoning intentionally retains quarantined memory).
 
-# Planned extensions
+# Allocators and proven allocation bounds
 
-<span class="support-tag support-tag--partial">Partial</span> Region-delimited bump arenas with `O(1)` escape and typed byte budgets are available in [Effect.Arena](../library/Effect.Arena.md) (see [allocators](25-allocators.md#region-delimited-arenas-and-budgets-effectarena)). Replaceable global allocators, general `Heap r` capabilities, functional-in-place (`#[fip]`) reuse guarantees, and statically proven allocation bounds remain planned (see [allocators](25-allocators.md)). For currently available layout attributes and safety assertions, see [type layout](24-type-layout.md) and [safety assertions](22-safety-assertions-and-llvm.md).
+Region-delimited bump arenas with `O(1)` escape (`Effect.Arena`), Zig-style explicit `Allocator r` capabilities (`Effect.Allocator`), replaceable `#[global-allocator]` policies and hooks, proven-bound startup pools (`#[global-allocator("pool")]`), functional-in-place reuse checks (`#[alloc("in-place")]`), and static allocation bounds (`#[alloc("bounded(n)")]`) are documented in [allocators](25-allocators.md). For layout attributes and safety assertions, see [type layout](24-type-layout.md) and [safety assertions](22-safety-assertions-and-llvm.md).

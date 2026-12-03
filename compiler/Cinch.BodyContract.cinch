@@ -308,6 +308,7 @@ module Cinch.BodyContract where
     UPi id name domain row result -> body-type-authorized bindings domain && body-type-authorized bindings row && body-type-authorized bindings result
     UApp a b -> body-type-authorized bindings a && body-type-authorized bindings b
     UFun a b -> body-type-authorized bindings a && body-type-authorized bindings b
+    UVia inner _ -> body-type-authorized bindings inner
     UFunEff a row b -> body-type-authorized bindings a && body-type-authorized bindings row && body-type-authorized bindings b
     UUsageArrow usage arrow -> body-type-authorized bindings arrow
     UProofFun a row b -> body-type-authorized bindings a && body-type-authorized bindings row && body-type-authorized bindings b

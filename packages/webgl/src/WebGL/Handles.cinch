@@ -1,0 +1,56 @@
+-- Region-scoped phantom handles for WebGL2 resources.
+module WebGL.Handles where
+
+  import WebGL.Enums
+
+  export ArrayBuffer, MkArrayBuffer, ElementArrayBuffer, MkElementArrayBuffer
+  export BufferTarget, buffer-target-enum
+  export WebGlProgram, WebGlBuffer, WebGlUniform
+  export mk-webgl-program, webgl-program-id
+  export mk-webgl-buffer, webgl-buffer-id
+  export mk-webgl-uniform, webgl-uniform-loc
+
+  data ArrayBuffer where
+    MkArrayBuffer :: ArrayBuffer
+
+  data ElementArrayBuffer where
+    MkElementArrayBuffer :: ElementArrayBuffer
+
+  signature BufferTarget t where
+    buffer-target-enum :: t -> U32
+
+  implicit instance BufferTarget_Array :: BufferTarget ArrayBuffer where
+    buffer-target-enum _ = gl-array-buffer
+
+  implicit instance BufferTarget_ElementArray :: BufferTarget ElementArrayBuffer where
+    buffer-target-enum _ = gl-element-array-buffer
+
+  #[repr(transparent)]
+  record WebGlProgram (r :: Region) where
+    id :: U32
+
+  #[repr(transparent)]
+  record WebGlBuffer (r :: Region) tgt where
+    id :: U32
+
+  #[repr(transparent)]
+  record WebGlUniform ty where
+    loc :: I32
+
+  mk-webgl-program :: forall (r :: Region). U32 -> WebGlProgram r
+  mk-webgl-program h = WebGlProgram { id = h }
+
+  webgl-program-id :: forall (r :: Region). WebGlProgram r -> U32
+  webgl-program-id p = p.id
+
+  mk-webgl-buffer :: forall (r :: Region) tgt. U32 -> WebGlBuffer r tgt
+  mk-webgl-buffer h = WebGlBuffer { id = h }
+
+  webgl-buffer-id :: forall (r :: Region) tgt. WebGlBuffer r tgt -> U32
+  webgl-buffer-id b = b.id
+
+  mk-webgl-uniform :: forall ty. I32 -> WebGlUniform ty
+  mk-webgl-uniform l = WebGlUniform { loc = l }
+
+  webgl-uniform-loc :: forall ty. WebGlUniform ty -> I32
+  webgl-uniform-loc u = u.loc

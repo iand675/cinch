@@ -327,6 +327,8 @@ pub enum Type {
     Num(String, Span),
     /// A type-level string literal (`"batch"`, `"height"`).
     StrLit(String, Span),
+    /// Explicit representation selection (`List Bool via Dense`).
+    Via(Box<Type>, ConPath, Span),
 }
 
 impl Type {
@@ -350,7 +352,8 @@ impl Type {
             | Type::List(_, s)
             | Type::Infix(_, _, s)
             | Type::Num(_, s)
-            | Type::StrLit(_, s) => *s,
+            | Type::StrLit(_, s)
+            | Type::Via(_, _, s) => *s,
         }
     }
 }
@@ -672,6 +675,8 @@ pub enum Term {
     Handler(Box<HandlerExpr>),
     /// `with (x = e) in body`, a lexical capability supply.
     With { name: Name, value: Box<Term>, body: Box<Term>, span: Span },
+    /// `with (T via Inst) in body`, a lexical representation selection.
+    WithRepr { ty: Type, inst: ConPath, body: Box<Term>, span: Span },
     /// `f @{x = e, ...}`, explicit capability supplies at a call.
     CapApply { head: Box<Term>, supplies: Vec<(Name, Term)>, span: Span },
     /// The selected sequencing provider's `pure`/`bind` method, built by
@@ -749,6 +754,7 @@ impl Term {
             | Term::Do(_, s)
             | Term::Handle(_, _, s)
             | Term::With { span: s, .. }
+            | Term::WithRepr { span: s, .. }
             | Term::CapApply { span: s, .. }
             | Term::SeqOp(_, s)
             | Term::CpsWrap(_, s)
@@ -776,7 +782,7 @@ impl Type {
                 arg.visit_mut(visit);
                 res.visit_mut(visit);
             }
-            Type::AppRow(body, _, _) | Type::Lam(_, body, _) => body.visit_mut(visit),
+            Type::AppRow(body, _, _) | Type::Lam(_, body, _) | Type::Via(body, _, _) => body.visit_mut(visit),
             Type::Forall(binders, body, _) => {
                 visit_binder_types(binders, visit);
                 body.visit_mut(visit);
@@ -877,6 +883,10 @@ impl Term {
                 body.visit_types_mut(visit);
                 handler.visit_types_mut(visit);
             }
+            Term::WithRepr { ty, body, .. } => {
+                ty.visit_mut(visit);
+                body.visit_types_mut(visit);
+            }
             Term::Handler(handler) => {
                 if let Some(ty) = &mut handler.type_arg { ty.visit_mut(visit); }
                 handler.ret_body.visit_types_mut(visit);
@@ -932,6 +942,12 @@ impl Decl {
                 instance.target.visit_mut(visit);
                 for equation in &mut instance.methods { equation.visit_types_mut(visit); }
                 for (_, ty) in &mut instance.method_sigs { ty.visit_mut(visit); }
+                for b in &mut instance.repr_builders { b.body.visit_types_mut(visit); }
+                for j in &mut instance.repr_justifies { j.proof.visit_types_mut(visit); }
+                for s in &mut instance.repr_specializes {
+                    s.rhs.visit_types_mut(visit);
+                    if let Some(j) = &mut s.justify { j.visit_types_mut(visit); }
+                }
             }
             Decl::Data(data) => {
                 visit_binder_types(&mut data.params, visit);
@@ -1209,6 +1225,37 @@ pub struct Equation {
 }
 
 #[derive(Clone, Debug)]
+pub struct ReprBuilder {
+    pub ctor: Name,
+    pub pats: Vec<Pat>,
+    pub body: Term,
+    pub span: Span,
+}
+
+#[derive(Clone, Debug)]
+pub enum ReprJustifyTarget {
+    Ctor(Name),
+    View,
+}
+
+#[derive(Clone, Debug)]
+pub struct ReprJustify {
+    pub target: ReprJustifyTarget,
+    pub pats: Vec<Pat>,
+    pub proof: Term,
+    pub span: Span,
+}
+
+#[derive(Clone, Debug)]
+pub struct ReprSpecialize {
+    pub target: VarPath,
+    pub pats: Vec<Pat>,
+    pub rhs: Term,
+    pub justify: Option<Term>,
+    pub span: Span,
+}
+
+#[derive(Clone, Debug)]
 pub struct InstDecl {
     pub implicit: bool,
     pub name: Name,
@@ -1223,6 +1270,14 @@ pub struct InstDecl {
     /// a precondition only this instance has, discharged at every
     /// direct application of the method.
     pub method_sigs: Vec<(Name, Type)>,
+    /// Constructor builders in a `Represent` instance (`Nil = ...`, `Cons b bs = ...`).
+    pub repr_builders: Vec<ReprBuilder>,
+    /// Mandatory isomorphism justification clauses in a `Represent` instance
+    /// (`justify Nil = ...`, `justify Cons b bs = ...`, `justify view xs = ...`).
+    pub repr_justifies: Vec<ReprJustify>,
+    /// Fast-path function specializations in a `Represent` instance
+    /// (`specialize length = bit-list-length justify ...`).
+    pub repr_specializes: Vec<ReprSpecialize>,
     pub span: Span,
 }
 
@@ -1484,8 +1539,12 @@ pub struct UpgradeDecl {
     pub new: ConPath,
     /// The migration function `Old %1 -> New`, when this is a migration.
     pub migrate: Option<Term>,
+    /// Optional reverse migration function `New %1 -> Old` authorizing rollback.
+    pub rollback: Option<Term>,
     /// The state relation evidence, when supplied.
     pub related: Option<Term>,
+    /// Optional activation strategy (`"drain"`, `"coexist"`, or `"checkpoint"`).
+    pub strategy: Option<String>,
     pub span: Span,
 }
 
@@ -1858,6 +1917,11 @@ pub fn collect_term_refs(t: &Term, out: &mut Vec<RefSite>) {
             collect_term_refs(value, out);
             collect_term_refs(body, out);
         }
+        Term::WithRepr { ty, inst, body, .. } => {
+            collect_type_refs(ty, out);
+            out.push(ref_of_path(RefKind::Value, &inst.segments, inst.span()));
+            collect_term_refs(body, out);
+        }
         Term::CapApply { head, supplies, .. } => {
             collect_term_refs(head, out);
             for (_, e) in supplies {
@@ -2081,6 +2145,9 @@ pub fn collect_decl_refs(d: &Decl, out: &mut Vec<RefSite>) {
             if let Some(m) = &u.migrate {
                 collect_term_refs(m, out);
             }
+            if let Some(rb) = &u.rollback {
+                collect_term_refs(rb, out);
+            }
             if let Some(r) = &u.related {
                 collect_term_refs(r, out);
             }
@@ -2136,6 +2203,18 @@ pub fn collect_decl_refs(d: &Decl, out: &mut Vec<RefSite>) {
                 for term in m.terms() { collect_term_refs(term, out); }
                 for l in &m.locals {
                     collect_local_refs(l, out);
+                }
+            }
+            for b in &i.repr_builders {
+                collect_term_refs(&b.body, out);
+            }
+            for j in &i.repr_justifies {
+                collect_term_refs(&j.proof, out);
+            }
+            for s in &i.repr_specializes {
+                collect_term_refs(&s.rhs, out);
+                if let Some(j) = &s.justify {
+                    collect_term_refs(j, out);
                 }
             }
         }
@@ -2234,6 +2313,10 @@ pub fn collect_type_refs(t: &Type, out: &mut Vec<RefSite>) {
             collect_type_refs(b, out);
         }
         Type::AppRow(a, _, _) => collect_type_refs(a, out),
+        Type::Via(a, inst, _) => {
+            collect_type_refs(a, out);
+            out.push(ref_of_path(RefKind::Value, &inst.segments, inst.span()));
+        }
         Type::Fun { arg, res, .. } => {
             collect_type_refs(arg, out);
             collect_type_refs(res, out);
@@ -2708,6 +2791,7 @@ fn hyg_type_scoped(t: &Type, cx: &mut HygCx, sc: &mut HygScope) -> Result<Type> 
             Type::App(Box::new(hyg_type(a, cx, sc)?), Box::new(hyg_type(b, cx, sc)?), *s)
         }
         Type::AppRow(a, r, s) => Type::AppRow(Box::new(hyg_type(a, cx, sc)?), hyg_effect_row(r, cx, sc)?, *s),
+        Type::Via(a, inst, s) => Type::Via(Box::new(hyg_type(a, cx, sc)?), inst.clone(), *s),
         Type::Lam(n, b, s) => {
             let binder = fresh_value_name(cx, sc, n);
             sc.bind_value(n, &binder);
@@ -3267,6 +3351,12 @@ fn hyg_term_scoped(t: &Term, cx: &mut HygCx, sc: &mut HygScope) -> Result<Term> 
                 span: *span,
             }
         }
+        Term::WithRepr { ty, inst, body, span } => Term::WithRepr {
+            ty: hyg_type(ty, cx, sc)?,
+            inst: inst.clone(),
+            body: Box::new(hyg_term(body, cx, sc)?),
+            span: *span,
+        },
         Term::CapApply { head, supplies, span } => {
             let head = hyg_term(head, cx, sc)?;
             let mut out = Vec::new();
@@ -3429,6 +3519,9 @@ fn hyg_decl_scoped(d: &Decl, cx: &mut HygCx, sc: &mut HygScope) -> Result<Decl> 
             let mut u = u.clone();
             if let Some(m) = &u.migrate {
                 u.migrate = Some(hyg_term(m, cx, sc)?);
+            }
+            if let Some(rb) = &u.rollback {
+                u.rollback = Some(hyg_term(rb, cx, sc)?);
             }
             if let Some(r) = &u.related {
                 u.related = Some(hyg_term(r, cx, sc)?);
@@ -3844,6 +3937,12 @@ pub fn subst_holes(t: &Term, vals: &[Term]) -> Term {
             body: Box::new(subst_holes(body, vals)),
             span: *span,
         },
+        Term::WithRepr { ty, inst, body, span } => Term::WithRepr {
+            ty: ty.clone(),
+            inst: inst.clone(),
+            body: Box::new(subst_holes(body, vals)),
+            span: *span,
+        },
         Term::CapApply { head, supplies, span } => Term::CapApply {
             head: Box::new(subst_holes(head, vals)),
             supplies: supplies
@@ -3930,6 +4029,7 @@ pub fn subst_holes_decl(d: &Decl, vals: &[Term]) -> Decl {
         Decl::Upgrade(u) => {
             let mut u = u.clone();
             u.migrate = u.migrate.as_ref().map(|t| subst_holes(t, vals));
+            u.rollback = u.rollback.as_ref().map(|t| subst_holes(t, vals));
             u.related = u.related.as_ref().map(|t| subst_holes(t, vals));
             Decl::Upgrade(u)
         }
@@ -3983,6 +4083,12 @@ pub fn subst_holes_decl(d: &Decl, vals: &[Term]) -> Decl {
                     m
                 })
                 .collect();
+            for b in &mut i.repr_builders { b.body = subst_holes(&b.body, vals); }
+            for j in &mut i.repr_justifies { j.proof = subst_holes(&j.proof, vals); }
+            for s in &mut i.repr_specializes {
+                s.rhs = subst_holes(&s.rhs, vals);
+                s.justify = s.justify.as_ref().map(|t| subst_holes(t, vals));
+            }
             Decl::Instance(i)
         }
         Decl::Equation { modifier, eq } => {
@@ -4145,6 +4251,9 @@ fn collect_template_holes_with_macros(t: &mut Term, holes: &mut Vec<HoleExpr>, m
             collect_template_holes_with_macros(value, holes, macros);
             collect_template_holes_with_macros(body, holes, macros);
         }
+        Term::WithRepr { body, .. } => {
+            collect_template_holes_with_macros(body, holes, macros);
+        }
         Term::CapApply { head, supplies, .. } => {
             collect_template_holes_with_macros(head, holes, macros);
             for (_, e) in supplies {
@@ -4216,6 +4325,9 @@ fn collect_decl_holes(d: &mut Decl, holes: &mut Vec<HoleExpr>) {
             if let Some(m) = &mut u.migrate {
                 collect_template_holes_with_macros(m, holes, false);
             }
+            if let Some(rb) = &mut u.rollback {
+                collect_template_holes_with_macros(rb, holes, false);
+            }
             if let Some(r) = &mut u.related {
                 collect_template_holes_with_macros(r, holes, false);
             }
@@ -4272,6 +4384,12 @@ fn collect_decl_holes(d: &mut Decl, holes: &mut Vec<HoleExpr>) {
                         collect_template_holes_with_macros(body, holes, false);
                     }
                 }
+            }
+            for b in &mut i.repr_builders { collect_template_holes_with_macros(&mut b.body, holes, false); }
+            for j in &mut i.repr_justifies { collect_template_holes_with_macros(&mut j.proof, holes, false); }
+            for s in &mut i.repr_specializes {
+                collect_template_holes_with_macros(&mut s.rhs, holes, false);
+                if let Some(j) = &mut s.justify { collect_template_holes_with_macros(j, holes, false); }
             }
         }
         Decl::Data(_) | Decl::Record(_) | Decl::Codata(_) | Decl::Effect(_) => {}

@@ -1,11 +1,11 @@
 {
-  "commit": "fc17bac17f9b4ce2dada9a0f851e95e1e39ca67e",
-  "description": "ABI 10 seed with fused JSON classifiers and packed escape writes.",
+  "commit": "1982c316cbb16a7fb802bc0443c3222a2c6ddfba",
+  "description": "ABI 10 seed with hotpatching, Watch, and fresh arbitrary-precision decimal formatting.",
   "patch": "compiler/seed/stage0.patch",
   "patch_sha256": "e6d92d662b708b720d4b30109f1bda620ec140f45f00928bd67aaa1e6054daf8",
-  "revision": "fc17bac17f9b4ce2dada9a0f851e95e1e39ca67e",
+  "revision": "1982c316cbb16a7fb802bc0443c3222a2c6ddfba",
   "runtime_abi": 10,
   "schema": 1,
-  "source_hash": "9b52b23e10cd96c16b1c11107cbd8b6002e7595fcbb7df551801243d377248e3",
-  "source_sha256": "9b52b23e10cd96c16b1c11107cbd8b6002e7595fcbb7df551801243d377248e3"
+  "source_hash": "362c7c7c20b3ca265679e7a56883e5bf6985bd6879f935a2260fea5c603b5768",
+  "source_sha256": "362c7c7c20b3ca265679e7a56883e5bf6985bd6879f935a2260fea5c603b5768"
 }

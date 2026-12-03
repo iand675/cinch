@@ -55,7 +55,7 @@ module Text.Scan where
   import Data.Bytes
   import Data.String
   import Data.Machine
-  import Data.Wide (eq-u128, bit-and-u128, bit-or-u128, bit-xor-u128, simd-u8x16-splat, simd-u8x16-sub, simd-u8x16-cmpeq, simd-u8x16-cmplt, simd-u8x16-movemask)
+  import Data.Wide (bit-and-u128, bit-xor-u128, simd-u8x16-splat, simd-u8x16-sub, simd-u8x16-cmpeq, simd-u8x16-cmplt, simd-u8x16-movemask)
   import Text.Show
 
   export string-index-of, string-contains, string-starts-with, string-ends-with
@@ -190,7 +190,7 @@ module Text.Scan where
         Some t -> t
 
   -- -----------------------------------------------------------------
-  -- Byte classification, word equality, UTF-8 scalar counting, and SIMD search.
+  -- Byte classification and UTF-8 scalar width.
   -- -----------------------------------------------------------------
 
   is-ws-u8 :: U8 -> Bool
@@ -203,325 +203,27 @@ module Text.Scan where
     else if lt-u8 b 240 then 3
     else 4
 
-  count-scalars-i64 :: Bytes -> I64 -> I64
-  count-scalars-i64 raw end =
-    if 16 <= end && end <= bytes-len-i64 raw then
-      let end-n = nat-from-i64 end in
-      let lim16-n = end-n - 16 in
-      let lim16 = nat-to-i64 lim16-n in
-      count-scalars-loop16 raw lim16-n lim16 0 end 0
-    else count-scalars-swar8 raw 0 end 0
-
-  -- | Count UTF-8 scalars in valid UTF-8 prefix `[0, limit)` using 16-byte SIMD
-  -- + 8-byte SWAR + scalar tail (non-continuation bytes: `(b & 0xC0) != 0x80`).
-  count-scalars-prefix :: Bytes -> I64 -> Nat
-  count-scalars-prefix raw limit =
-    let n = bytes-len-i64 raw in
-    let end = if lt-i64 limit n then limit else n in
-    if le-i64 end 0 then 0
-    else
-      let total = count-scalars-i64 raw end in
-      if 0 <= total then nat-from-i64 total else 0
-
-  count-scalars-loop16 :: using (lim16-n + 16 <= bytes-len raw) => (raw :: Bytes) -> (lim16-n :: Nat) -> (lim16 :: refined (r == lim16-n) I64) -> I64 -> I64 -> I64 -> I64
-  count-scalars-loop16 raw lim16-n lim16 i end total =
-    if 0 <= i && i <= lim16 then
-      let chunk = bytes-load-u128-at raw i in
-      let top = bit-and-u128 chunk (simd-u8x16-splat 192) in
-      let cont = simd-u8x16-cmpeq top (simd-u8x16-splat 128) in
-      let mask = simd-u8x16-movemask cont in
-      let step = wrapping-sub-i64 16 (u32-to-i64 (count-ones-u32 mask)) in
-      count-scalars-loop16 raw lim16-n lim16 (wrapping-add-i64 i 16) end (wrapping-add-i64 total step)
-    else count-scalars-swar8 raw i end total
-
-  #[inline(never)]
-  count-scalars-swar8 :: Bytes -> I64 -> I64 -> I64 -> I64
-  count-scalars-swar8 raw i end total =
-    if 0 <= i && le-i64 (wrapping-add-i64 i 8) end then
-      let idx = nat-from-i64 i in
-      if idx + 8 <= bytes-len raw then
-        let word = bytes-load-le64 raw idx in
-        let noncont = bit-and-u64 (bit-or-u64 (bit-not-u64 word) (wrapping-shl-u64 word 1)) 9259542123273814144 in
-        let step = u32-to-i64 (count-ones-u64 noncont) in
-        count-scalars-tail raw (wrapping-add-i64 i 8) end (wrapping-add-i64 total step)
-      else count-scalars-tail raw i end total
-    else count-scalars-tail raw i end total
-
-  count-scalars-tail :: Bytes -> I64 -> I64 -> I64 -> I64
-  count-scalars-tail raw i end total =
-    if 0 <= i && i < bytes-len-i64 raw && lt-i64 i end then
-      let step = if ne-u8 (bit-and-u8 (bytes-get-u8-at raw i) 192) 128 then 1 else 0 in
-      count-scalars-tail raw (wrapping-add-i64 i 1) end (wrapping-add-i64 total step)
-    else total
-
-  -- | Compare `len` bytes at `a[oa..]` and `b[ob..]` using 16-byte U128 + 8-byte LE64 + tail.
-  bytes-eq-at :: Bytes -> I64 -> Bytes -> I64 -> I64 -> Bool
-  bytes-eq-at a oa b ob len =
-    let na = bytes-len a in
-    let nb = bytes-len b in
-    if ge-i64 len 16 && 16 <= na && 16 <= nb then
-      let lima-n = na - 16 in
-      let limb-n = nb - 16 in
-      bytes-eq-loop16 a lima-n (nat-to-i64 lima-n) b limb-n (nat-to-i64 limb-n) oa ob len
-    else if 8 <= na && 8 <= nb then
-      let lima-n = na - 8 in
-      let limb-n = nb - 8 in
-      bytes-eq-loop8 a lima-n (nat-to-i64 lima-n) b limb-n (nat-to-i64 limb-n) oa ob len
-    else bytes-eq-tail a oa b ob len
-
-  bytes-eq-loop16 :: using (lima-n + 16 <= bytes-len a, limb-n + 16 <= bytes-len b) => (a :: Bytes) -> (lima-n :: Nat) -> (lima :: refined (r == lima-n) I64) -> (b :: Bytes) -> (limb-n :: Nat) -> (limb :: refined (r == limb-n) I64) -> I64 -> I64 -> I64 -> Bool
-  bytes-eq-loop16 a lima-n lima b limb-n limb oa ob rem =
-    if ge-i64 rem 16 && 0 <= oa && oa <= lima && 0 <= ob && ob <= limb then
-      if eq-u128 (bytes-load-u128-at a oa) (bytes-load-u128-at b ob) then
-        bytes-eq-loop16 a lima-n lima b limb-n limb (wrapping-add-i64 oa 16) (wrapping-add-i64 ob 16) (wrapping-sub-i64 rem 16)
-      else False
-    else bytes-eq-tail a oa b ob rem
-
-  bytes-eq-loop8 :: using (lima-n + 8 <= bytes-len a, limb-n + 8 <= bytes-len b) => (a :: Bytes) -> (lima-n :: Nat) -> (lima :: refined (r == lima-n) I64) -> (b :: Bytes) -> (limb-n :: Nat) -> (limb :: refined (r == limb-n) I64) -> I64 -> I64 -> I64 -> Bool
-  bytes-eq-loop8 a lima-n lima b limb-n limb oa ob rem =
-    if ge-i64 rem 8 && 0 <= oa && oa <= lima && 0 <= ob && ob <= limb then
-      if eq-u64 (bytes-load-le64-at a oa) (bytes-load-le64-at b ob) then
-        bytes-eq-loop8 a lima-n lima b limb-n limb (wrapping-add-i64 oa 8) (wrapping-add-i64 ob 8) (wrapping-sub-i64 rem 8)
-      else False
-    else bytes-eq-tail a oa b ob rem
-
-  #[inline(never)]
-  bytes-eq-tail :: Bytes -> I64 -> Bytes -> I64 -> I64 -> Bool
-  bytes-eq-tail a oa b ob rem =
-    if le-i64 rem 0 then True
-    else if 0 <= oa && oa < bytes-len-i64 a && 0 <= ob && ob < bytes-len-i64 b then
-      if eq-u8 (bytes-get-u8-at a oa) (bytes-get-u8-at b ob) then
-        bytes-eq-tail a (wrapping-add-i64 oa 1) b (wrapping-add-i64 ob 1) (wrapping-sub-i64 rem 1)
-      else False
-    else False
-
-  -- | SIMD 64-byte + 16-byte single-byte scan over `buf[start..end)`; returns byte offset or `-1`.
-  find-byte-from :: Bytes -> I64 -> I64 -> U8 -> I64
-  find-byte-from buf start end needle =
-    let n = bytes-len-i64 buf in
-    let hi = if lt-i64 end n then end else n in
-    if le-i64 hi start || lt-i64 start 0 then -1
-    else if 16 <= hi then
-      let hi-n = nat-from-i64 hi in
-      if 16 <= hi-n && hi-n <= bytes-len buf then
-        let lim16-n = hi-n - 16 in
-        let lim16 = nat-to-i64 lim16-n in
-        find-byte-loop64 buf lim16-n lim16 start hi needle
-      else find-byte-tail buf start hi needle
-    else find-byte-tail buf start hi needle
-
-  find-byte-loop64 :: using (lim16-n + 16 <= bytes-len buf) => (buf :: Bytes) -> (lim16-n :: Nat) -> (lim16 :: refined (r == lim16-n) I64) -> I64 -> I64 -> U8 -> I64
-  find-byte-loop64 buf lim16-n lim16 i end needle =
-    let i1 = wrapping-add-i64 i 16 in
-    let i2 = wrapping-add-i64 i 32 in
-    let i3 = wrapping-add-i64 i 48 in
-    if 0 <= i && i <= lim16 && 0 <= i1 && i1 <= lim16 && 0 <= i2 && i2 <= lim16 && 0 <= i3 && i3 <= lim16 then
-      let nv = simd-u8x16-splat needle in
-      let m0 = simd-u8x16-cmpeq (bytes-load-u128-at buf i) nv in
-      let m1 = simd-u8x16-cmpeq (bytes-load-u128-at buf i1) nv in
-      let m2 = simd-u8x16-cmpeq (bytes-load-u128-at buf i2) nv in
-      let m3 = simd-u8x16-cmpeq (bytes-load-u128-at buf i3) nv in
-      let any = bit-or-u128 (bit-or-u128 m0 m1) (bit-or-u128 m2 m3) in
-      if eq-u128 any 0 then
-        find-byte-loop64 buf lim16-n lim16 (wrapping-add-i64 i 64) end needle
-      else
-        find-byte-loop16 buf lim16-n lim16 i end needle
-    else find-byte-loop16 buf lim16-n lim16 i end needle
-
-  #[inline(never)]
-  find-byte-hit :: I64 -> U128 -> I64
-  find-byte-hit i eq =
-    let mask = simd-u8x16-movemask eq in
-    wrapping-add-i64 i (u32-to-i64 (trailing-zeros-u32 mask))
-
-  find-byte-loop16 :: using (lim16-n + 16 <= bytes-len buf) => (buf :: Bytes) -> (lim16-n :: Nat) -> (lim16 :: refined (r == lim16-n) I64) -> I64 -> I64 -> U8 -> I64
-  find-byte-loop16 buf lim16-n lim16 i end needle =
-    if 0 <= i && i <= lim16 then
-      let chunk = bytes-load-u128-at buf i in
-      let eq = simd-u8x16-cmpeq chunk (simd-u8x16-splat needle) in
-      if eq-u128 eq 0 then
-        find-byte-loop16 buf lim16-n lim16 (wrapping-add-i64 i 16) end needle
-      else find-byte-hit i eq
-    else find-byte-tail buf i end needle
-
-  #[inline(never)]
-  find-byte-tail :: Bytes -> I64 -> I64 -> U8 -> I64
-  find-byte-tail buf i end needle =
-    if 0 <= i && i < bytes-len-i64 buf && lt-i64 i end then
-      if eq-u8 (bytes-get-u8-at buf i) needle then i
-      else find-byte-tail buf (wrapping-add-i64 i 1) end needle
-    else -1
-
-  -- | Muła's 16-byte SIMD first+last byte substring filter over `hay[start..hlen)`.
-  -- Returns the first matching byte offset, or `-1` if absent.
-  find-bytes-from :: Bytes -> I64 -> I64 -> Bytes -> I64 -> I64
-  find-bytes-from hay start hlen needle nlen =
-    if eq-i64 nlen 0 then
-      if le-i64 start hlen then start else -1
-    else if lt-i64 start 0 || gt-i64 nlen hlen then -1
-    else if eq-i64 nlen 1 then
-      if 0 < bytes-len-i64 needle then
-        find-byte-from hay start hlen (bytes-get-u8-at needle 0)
-      else -1
-    else
-      let hn = bytes-len-i64 hay in
-      let nn = bytes-len-i64 needle in
-      if 2 <= nn && 2 <= nlen && nlen <= nn && hlen <= hn && nlen <= hlen then
-        let last-off = wrapping-sub-i64 nlen 1 in
-        let mid-len = wrapping-sub-i64 nlen 2 in
-        if 0 <= last-off && last-off < nn then
-          let first = bytes-get-u8-at needle 0 in
-          let last = bytes-get-u8-at needle last-off in
-          let max-pos = wrapping-sub-i64 hlen nlen in
-          if gt-i64 start max-pos then -1
-          else if 16 <= bytes-len hay then
-            let lim16-n = bytes-len hay - 16 in
-            let lim16 = nat-to-i64 lim16-n in
-            let simd-end = wrapping-sub-i64 max-pos 15 in
-            if le-i64 start simd-end then
-              mula-loop16 hay lim16-n lim16 start simd-end max-pos needle last-off mid-len first last
-            else
-              mula-tail hay start max-pos needle last-off mid-len first last
-          else
-            mula-tail hay start max-pos needle last-off mid-len first last
-        else -1
-      else -1
-
-  mula-loop16 :: using (lim16-n + 16 <= bytes-len hay) => (hay :: Bytes) -> (lim16-n :: Nat) -> (lim16 :: refined (r == lim16-n) I64) -> I64 -> I64 -> I64 -> Bytes -> I64 -> I64 -> U8 -> U8 -> I64
-  mula-loop16 hay lim16-n lim16 i simd-end max-pos needle last-off mid-len first last =
-    let j = wrapping-add-i64 i last-off in
-    if 0 <= i && i <= simd-end && i <= lim16 && 0 <= j && j <= lim16 then
-      let c0 = bytes-load-u128-at hay i in
-      let c1 = bytes-load-u128-at hay j in
-      let eq = bit-and-u128 (simd-u8x16-cmpeq c0 (simd-u8x16-splat first)) (simd-u8x16-cmpeq c1 (simd-u8x16-splat last)) in
-      if eq-u128 eq 0 then
-        mula-loop16 hay lim16-n lim16 (wrapping-add-i64 i 16) simd-end max-pos needle last-off mid-len first last
-      else
-        mula-verify-hit hay lim16-n lim16 i simd-end max-pos needle last-off mid-len first last eq
-    else mula-tail hay i max-pos needle last-off mid-len first last
-
-  #[inline(never)]
-  mula-verify-hit :: using (lim16-n + 16 <= bytes-len hay) => (hay :: Bytes) -> (lim16-n :: Nat) -> (lim16 :: refined (r == lim16-n) I64) -> I64 -> I64 -> I64 -> Bytes -> I64 -> I64 -> U8 -> U8 -> U128 -> I64
-  mula-verify-hit hay lim16-n lim16 i simd-end max-pos needle last-off mid-len first last eq =
-    let mask = simd-u8x16-movemask eq in
-    let hit = mula-check-mask hay i mask needle mid-len in
-    if ge-i64 hit 0 then hit
-    else mula-loop16 hay lim16-n lim16 (wrapping-add-i64 i 16) simd-end max-pos needle last-off mid-len first last
-
-  mula-check-mask :: Bytes -> I64 -> U32 -> Bytes -> I64 -> I64
-  mula-check-mask hay base mask needle mid-len =
-    if eq-u32 mask 0 then -1
-    else
-      let bit = u32-to-i64 (trailing-zeros-u32 mask) in
-      let cand = wrapping-add-i64 base bit in
-      if eq-i64 mid-len 0 || bytes-eq-at hay (wrapping-add-i64 cand 1) needle 1 mid-len then cand
-      else
-        let next-mask = bit-and-u32 mask (wrapping-sub-u32 mask 1) in
-        mula-check-mask hay base next-mask needle mid-len
-
-  #[inline(never)]
-  mula-tail :: Bytes -> I64 -> I64 -> Bytes -> I64 -> I64 -> U8 -> U8 -> I64
-  mula-tail hay i max-pos needle last-off mid-len first last =
-    if le-i64 i max-pos && 0 <= i && i < bytes-len-i64 hay then
-      let j = wrapping-add-i64 i last-off in
-      if 0 <= j && j < bytes-len-i64 hay then
-        if eq-u8 (bytes-get-u8-at hay i) first && eq-u8 (bytes-get-u8-at hay j) last then
-          if eq-i64 mid-len 0 || bytes-eq-at hay (wrapping-add-i64 i 1) needle 1 mid-len then i
-          else mula-tail hay (wrapping-add-i64 i 1) max-pos needle last-off mid-len first last
-        else mula-tail hay (wrapping-add-i64 i 1) max-pos needle last-off mid-len first last
-      else -1
-    else -1
-
-  -- | Encode one Unicode scalar value into a fresh `%1`-linear 1..4 byte buffer.
-  encode-char-bytes :: Char -> Bytes
-  encode-char-bytes c =
-    let cp = char-to-u32 c in
-    if lt-u32 cp 128 then
-      put-u8-lin (bytes-new 1) 0 (wrapping-u32-to-u8 cp)
-    else if lt-u32 cp 2048 then
-      let b0 = bit-or-u8 192 (wrapping-u32-to-u8 (wrapping-shr-u32 cp 6)) in
-      let b1 = bit-or-u8 128 (bit-and-u8 (wrapping-u32-to-u8 cp) 63) in
-      put-u8-lin (put-u8-lin (bytes-new 2) 0 b0) 1 b1
-    else if lt-u32 cp 65536 then
-      let b0 = bit-or-u8 224 (wrapping-u32-to-u8 (wrapping-shr-u32 cp 12)) in
-      let b1 = bit-or-u8 128 (bit-and-u8 (wrapping-u32-to-u8 (wrapping-shr-u32 cp 6)) 63) in
-      let b2 = bit-or-u8 128 (bit-and-u8 (wrapping-u32-to-u8 cp) 63) in
-      put-u8-lin (put-u8-lin (put-u8-lin (bytes-new 3) 0 b0) 1 b1) 2 b2
-    else
-      let b0 = bit-or-u8 240 (wrapping-u32-to-u8 (wrapping-shr-u32 cp 18)) in
-      let b1 = bit-or-u8 128 (bit-and-u8 (wrapping-u32-to-u8 (wrapping-shr-u32 cp 12)) 63) in
-      let b2 = bit-or-u8 128 (bit-and-u8 (wrapping-u32-to-u8 (wrapping-shr-u32 cp 6)) 63) in
-      let b3 = bit-or-u8 128 (bit-and-u8 (wrapping-u32-to-u8 cp) 63) in
-      put-u8-lin (put-u8-lin (put-u8-lin (put-u8-lin (bytes-new 4) 0 b0) 1 b1) 2 b2) 3 b3
-
   -- -----------------------------------------------------------------
   -- Scanning (subject last).
   -- -----------------------------------------------------------------
 
-  -- The scalar index where `needle` first occurs in `s` (an empty
-  -- needle occurs at 0).
+  -- | The scalar index where the needle first occurs. An empty needle occurs at zero.
   string-index-of :: String -> String -> Option Nat
-  string-index-of needle s =
-    let nlen = string-byte-length needle in
-    if nlen == 0 then Some 0
-    else if nlen > string-byte-length s then None
-    else
-      let sb = string-to-bytes s in
-      let nb = string-to-bytes needle in
-      let pos = find-bytes-from sb 0 (bytes-len-i64 sb) nb (bytes-len-i64 nb) in
-      if lt-i64 pos 0 then None
-      else Some (count-scalars-prefix sb pos)
+  string-index-of needle s = string-substring-index needle s
 
-  -- Direct byte-level substring check (skips UTF-8 scalar counting completely).
+  -- | Test for a literal substring in the immutable UTF-8 backing.
   string-contains :: String -> String -> Bool
-  string-contains needle s =
-    let nlen = string-byte-length needle in
-    if nlen == 0 then True
-    else if nlen > string-byte-length s then False
-    else
-      let sb = string-to-bytes s in
-      let nb = string-to-bytes needle in
-      ge-i64 (find-bytes-from sb 0 (bytes-len-i64 sb) nb (bytes-len-i64 nb)) 0
+  string-contains needle s = string-has-substring needle s
 
-  find-char-byte-pos :: Char -> Bytes -> I64 -> I64
-  find-char-byte-pos c sb slen =
-    let cp = char-to-u32 c in
-    if lt-u32 cp 128 then find-byte-from sb 0 slen (wrapping-u32-to-u8 cp)
-    else
-      let nb = encode-char-bytes c in
-      find-bytes-from sb 0 slen nb (bytes-len-i64 nb)
-
-  -- The scalar index of the first occurrence of a single scalar.
+  -- | The scalar index of the first occurrence of a single scalar.
   string-char-index-of :: Char -> String -> Option Nat
-  string-char-index-of c s =
-    if string-byte-length s == 0 then None
-    else
-      let sb = string-to-bytes s in
-      let pos = find-char-byte-pos c sb (bytes-len-i64 sb) in
-      if lt-i64 pos 0 then None
-      else Some (count-scalars-prefix sb pos)
+  string-char-index-of c s = string-scalar-index c s
 
   string-starts-with :: String -> String -> Bool
-  string-starts-with pre s =
-    let plen = string-byte-length pre in
-    if plen == 0 then True
-    else if plen > string-byte-length s then False
-    else
-      let pb = string-to-bytes pre in
-      let sb = string-to-bytes s in
-      bytes-eq-at pb 0 sb 0 (bytes-len-i64 pb)
+  string-starts-with pre s = string-has-prefix pre s
 
   string-ends-with :: String -> String -> Bool
-  string-ends-with suf s =
-    let suflen = string-byte-length suf in
-    if suflen == 0 then True
-    else if suflen > string-byte-length s then False
-    else
-      let sufb = string-to-bytes suf in
-      let sb = string-to-bytes s in
-      let slen = bytes-len-i64 sb in
-      let flen = bytes-len-i64 sufb in
-      bytes-eq-at sufb 0 sb (wrapping-sub-i64 slen flen) flen
+  string-ends-with suf s = string-has-suffix suf s
 
   -- Split at every occurrence of the separator (the separators are
   -- removed). Trailing empty pieces are dropped (Ruby's default) and
@@ -551,7 +253,7 @@ module Text.Scan where
 
   split-byte-loop :: Bytes -> I64 -> I64 -> U8 -> List String -> List String
   split-byte-loop sb pos slen delim acc =
-    let hit = find-byte-from sb pos slen delim in
+    let hit = bytes-find-byte-from sb pos slen delim in
     if lt-i64 hit 0 then
       Cons (slice-bytes-to-string sb pos slen) acc
     else
@@ -560,7 +262,7 @@ module Text.Scan where
 
   split-bytes-loop :: Bytes -> I64 -> I64 -> Bytes -> I64 -> List String -> List String
   split-bytes-loop sb pos slen sepb seplen acc =
-    let hit = find-bytes-from sb pos slen sepb seplen in
+    let hit = bytes-find-substring-from sb pos sepb in
     if lt-i64 hit 0 then
       Cons (slice-bytes-to-string sb pos slen) acc
     else
@@ -979,7 +681,7 @@ module Text.Scan where
     else
       let sb = string-to-bytes s in
       let slen = bytes-len-i64 sb in
-      let first-cr = find-byte-from sb 0 slen 13 in
+      let first-cr = bytes-find-byte-from sb 0 slen 13 in
       if lt-i64 first-cr 0 then s
       else
         let out = norm-nl-loop-lin sb 0 slen first-cr (bytes-new (bytes-len sb)) 0 in
@@ -1002,7 +704,7 @@ module Text.Scan where
     let out-len2 = wrapping-add-i64 out-len1 1 in
     let after-cr = wrapping-add-i64 cr-pos 1 in
     let next-pos = if 0 <= after-cr && after-cr < bytes-len-i64 sb && eq-u8 (bytes-get-u8-at sb after-cr) 10 then wrapping-add-i64 cr-pos 2 else after-cr in
-    let next-cr = find-byte-from sb next-pos slen 13 in
+    let next-cr = bytes-find-byte-from sb next-pos slen 13 in
     if lt-i64 next-cr 0 then
       let tail-len = if lt-i64 next-pos slen then wrapping-sub-i64 slen next-pos else 0 in
       let out3 = copy-span-lin out2 sb out-len2 next-pos tail-len in

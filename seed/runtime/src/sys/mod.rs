@@ -427,8 +427,16 @@ pub(crate) fn dlopen(path: &[u8]) -> *mut std::ffi::c_void {
     with_name(path, back::dlopen).unwrap_or(std::ptr::null_mut())
 }
 
+pub(crate) fn dlopen_local(path: &[u8]) -> *mut std::ffi::c_void {
+    with_name(path, back::dlopen_local).unwrap_or(std::ptr::null_mut())
+}
+
 pub(crate) fn dlsym(handle: *mut std::ffi::c_void, sym: &[u8]) -> *mut std::ffi::c_void {
     with_name(sym, |s| back::dlsym(handle, s)).unwrap_or(std::ptr::null_mut())
+}
+
+pub(crate) fn dlclose(handle: *mut std::ffi::c_void) -> i32 {
+    back::dlclose(handle)
 }
 
 /// Query a boolean Darwin `sysctlbyname` flag by NUL-terminated name.
@@ -441,6 +449,63 @@ pub(crate) fn sysctl_flag_nul(name_nul: &[u8]) -> bool {
 #[cfg(target_os = "linux")]
 pub(crate) fn getauxval(kind: usize) -> usize {
     back::getauxval(kind)
+}
+
+#[cfg(target_os = "linux")]
+pub(crate) use back::PollFd;
+
+#[cfg(target_os = "linux")]
+pub(crate) fn inotify_init_nonblock() -> (i64, i64) {
+    back::inotify_init_nonblock()
+}
+
+#[cfg(target_os = "linux")]
+pub(crate) fn inotify_add_watch(fd: i64, path: &[u8], mask: u32) -> (i64, i64) {
+    match with_name(path, |p| back::inotify_add_watch(fd, p, mask)) {
+        Ok(res) => res,
+        Err(e) => (-1, e),
+    }
+}
+
+#[cfg(target_os = "linux")]
+pub(crate) fn inotify_rm_watch(fd: i64, wd: i32) -> (i64, i64) {
+    back::inotify_rm_watch(fd, wd)
+}
+
+#[cfg(target_os = "linux")]
+pub(crate) fn ppoll_fds(fds: &mut [PollFd], timeout_ms: Option<u64>) -> (i64, i64) {
+    back::ppoll_fds(fds, timeout_ms)
+}
+
+#[cfg(target_os = "macos")]
+pub(crate) use back::Kevent;
+
+#[cfg(target_os = "macos")]
+pub(crate) fn kqueue_create() -> (i64, i64) {
+    back::kqueue_create()
+}
+
+#[cfg(target_os = "macos")]
+pub(crate) fn kevent_wait(
+    kq: i64,
+    changes: &[Kevent],
+    events: &mut [Kevent],
+    timeout_ms: Option<u64>,
+) -> (i64, i64) {
+    back::kevent_wait(kq, changes, events, timeout_ms)
+}
+
+#[cfg(target_os = "macos")]
+pub(crate) fn open_evtonly(path: &[u8]) -> (i64, i64) {
+    match with_name(path, back::open_evtonly) {
+        Ok(res) => res,
+        Err(e) => (-1, e),
+    }
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+pub(crate) fn pipe_nonblock() -> Result<(i64, i64), i64> {
+    back::pipe_nonblock()
 }
 
 // ---------------------------------------------------------------------------

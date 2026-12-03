@@ -435,11 +435,117 @@ fn account(local: Option<&Heap>, size: usize, header: Option<bool>) {
     charge(local, size);
 }
 
-/// Memory for `layout`, already accounted: a small block from `local`
-/// when the request is small, otherwise (or when no page can be had)
-/// from the system allocator. Never null.
+// ===========================================================================
+// Replaceable `#[global-allocator]` policy hooks
+// ===========================================================================
+
+/// Built-in small-object allocator + OS system fallback (default).
+const MODE_DEFAULT: u8 = 0;
+/// Bypass small-object allocator; route directly to OS `System` under `Counting`.
+const MODE_SYSTEM: u8 = 1;
+/// Custom user-supplied `#[global-allocator]` hooks (`alloc`, `free`, optional `realloc`).
+const MODE_CUSTOM: u8 = 2;
+
+static GLOBAL_ALLOC_MODE: AtomicU8 = AtomicU8::new(MODE_DEFAULT);
+static CUSTOM_ALLOC_FN: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+static CUSTOM_FREE_FN: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+static CUSTOM_REALLOC_FN: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+type CustomAllocFn = extern "C" fn(u64, u64) -> u64;
+type CustomFreeFn = extern "C" fn(u64, u64, u64) -> i64;
+type CustomReallocFn = extern "C" fn(u64, u64, u64, u64) -> u64;
+
+/// Select the OS system allocator directly (under `Counting` accounting),
+/// bypassing the small-object allocator (`#[global-allocator("system")]`).
+#[unsafe(no_mangle)]
+pub extern "C" fn cinch_global_allocator_set_system() {
+    GLOBAL_ALLOC_MODE.store(MODE_SYSTEM, std::sync::atomic::Ordering::Release);
+}
+
+/// Install custom global allocator hooks (`alloc`, `free`, optional `realloc`
+/// which may be `0`) before user `main` executes (`#[global-allocator("alloc")]` /
+/// `#[global-allocator("free")]`).
+#[unsafe(no_mangle)]
+pub extern "C" fn cinch_global_allocator_install(
+    alloc_fn: *const (),
+    free_fn: *const (),
+    realloc_fn: *const (),
+) {
+    let alloc_addr = alloc_fn as usize;
+    let free_addr = free_fn as usize;
+    let realloc_addr = realloc_fn as usize;
+    if alloc_addr == 0 || free_addr == 0 {
+        crate::abi::panic_exit(b"compiler bug: global allocator requires both alloc and free hooks");
+    }
+    CUSTOM_ALLOC_FN.store(alloc_addr, std::sync::atomic::Ordering::Release);
+    CUSTOM_FREE_FN.store(free_addr, std::sync::atomic::Ordering::Release);
+    CUSTOM_REALLOC_FN.store(realloc_addr, std::sync::atomic::Ordering::Release);
+    GLOBAL_ALLOC_MODE.store(MODE_CUSTOM, std::sync::atomic::Ordering::Release);
+}
+
+/// Inspect the installed global allocator mode (`0=default`, `1=system`, `2=custom`, `3=pool`).
+#[unsafe(no_mangle)]
+pub extern "C" fn cinch_global_allocator_mode() -> i64 {
+    if crate::pool::startup_configured() {
+        return 3;
+    }
+    i64::from(GLOBAL_ALLOC_MODE.load(std::sync::atomic::Ordering::Acquire))
+}
+
+/// Whether `alloc_block` prefixes blocks with an inline 8-byte size word
+/// (true for `MODE_SYSTEM` and `MODE_CUSTOM`, eliminating `FALLBACK_SIZES`).
+#[inline(always)]
+pub(crate) fn inline_sized_mode() -> bool {
+    GLOBAL_ALLOC_MODE.load(Relaxed) != MODE_DEFAULT
+}
+
+/// Read the inline size prefix of a header block allocated under `MODE_SYSTEM`
+/// or `MODE_CUSTOM`.
+///
+/// # Safety
+///
+/// `base` must have been returned by [`alloc_block`] while [`inline_sized_mode`] was true.
+#[inline(always)]
+pub(crate) unsafe fn inline_sized_block_bytes(base: *const u8) -> Option<usize> {
+    if inline_sized_mode() {
+        Some(unsafe { base.sub(8).cast::<u64>().read() as usize })
+    } else {
+        None
+    }
+}
+
+#[inline]
+unsafe fn call_custom_alloc(size: usize, align: usize, zeroed: bool) -> *mut u8 {
+    let f_addr = CUSTOM_ALLOC_FN.load(std::sync::atomic::Ordering::Acquire);
+    let f: CustomAllocFn = unsafe { std::mem::transmute(f_addr) };
+    let p = f(size as u64, align.max(8) as u64) as usize as *mut u8;
+    let p = granted(p);
+    if zeroed {
+        unsafe { p.write_bytes(0, size) };
+    }
+    p
+}
+
+#[inline]
+unsafe fn call_custom_free(ptr: *mut u8, size: usize, align: usize) {
+    let f_addr = CUSTOM_FREE_FN.load(std::sync::atomic::Ordering::Acquire);
+    let f: CustomFreeFn = unsafe { std::mem::transmute(f_addr) };
+    f(ptr as usize as u64, size as u64, align.max(8) as u64);
+}
+
+/// Memory for `layout`, already accounted: startup pool if active, else
+/// custom/system global allocator if installed, else small block from `local`,
+/// otherwise OS system allocator. Never null.
 #[inline(always)]
 unsafe fn place(local: Option<&Heap>, layout: Layout, zeroed: bool) -> *mut u8 {
+    if crate::pool::startup_active() {
+        return crate::pool::startup_alloc(layout.size(), layout.align(), zeroed);
+    }
+    match GLOBAL_ALLOC_MODE.load(Relaxed) {
+        MODE_CUSTOM => return unsafe { call_custom_alloc(layout.size(), layout.align(), zeroed) },
+        MODE_SYSTEM => return unsafe { place_system(layout, zeroed) },
+        _ => {}
+    }
     if let (Some(heap), Some(class)) = (local, small::class_of(layout.size(), layout.align())) {
         let p = unsafe { heap.alloc(class) };
         if !p.is_null() {
@@ -475,16 +581,63 @@ unsafe fn place_system(layout: Layout, zeroed: bool) -> *mut u8 {
 #[inline]
 pub(crate) unsafe fn alloc_block(layout: Layout, immortal: bool, zeroed: bool) -> *mut u8 {
     let local = small::local();
+    if !immortal {
+        if let Some(p) = unsafe { crate::allocator::alloc_mortal(layout, zeroed) } {
+            account(local, layout.size(), Some(false));
+            return p;
+        }
+    }
     account(local, layout.size(), Some(immortal));
+    if crate::pool::startup_active() {
+        return crate::pool::startup_alloc(layout.size(), layout.align(), zeroed);
+    }
+    let mode = GLOBAL_ALLOC_MODE.load(Relaxed);
+    if mode != MODE_DEFAULT {
+        let total = match layout.size().checked_add(8) {
+            Some(t) => t,
+            None => request_too_large(layout.size()),
+        };
+        let align = layout.align().max(8);
+        let raw = if mode == MODE_CUSTOM {
+            unsafe { call_custom_alloc(total, align, false) }
+        } else {
+            let Ok(prefixed) = Layout::from_size_align(total, align) else {
+                request_too_large(total);
+            };
+            unsafe { place_system(prefixed, false) }
+        };
+        unsafe { raw.cast::<u64>().write(layout.size() as u64) };
+        let base = unsafe { raw.add(8) };
+        if zeroed {
+            unsafe { base.write_bytes(0, layout.size()) };
+        }
+        return base;
+    }
     unsafe { place(local, layout, zeroed) }
 }
 
+/// Allocate raw zeroed memory directly from the OS system allocator (bypassing
+/// `small::Heap` so raw buffers never collide with small slab ownership) while
+/// still accounting against `CINCH_HEAP_LIMIT` and `CINCH_ALLOC_STATS`.
+pub(crate) unsafe fn alloc_raw_system(layout: Layout) -> *mut u8 {
+    let local = small::local();
+    account(local, layout.size(), None);
+    let p = unsafe { System.alloc_zeroed(layout) };
+    if p.is_null() {
+        discharge(local, layout.size());
+    }
+    p
+}
+
+/// Free raw memory obtained from [`alloc_raw_system`].
+pub(crate) unsafe fn free_raw_system(ptr: *mut u8, layout: Layout) {
+    let local = small::local();
+    discharge(local, layout.size());
+    unsafe { System.dealloc(ptr, layout) };
+}
+
 /// Free the backing memory at `base` of a header block from
-/// [`alloc_block`], counting the header block freed. `local` is the
-/// calling thread's small heap ([`small::local`]), or `None`. `layout`
-/// gives the block's allocation layout; it is only asked for when the
-/// block came from the system allocator, since a small block's page
-/// knows its size.
+/// [`alloc_block`], counting the header block freed.
 ///
 /// # Safety
 ///
@@ -493,11 +646,31 @@ pub(crate) unsafe fn alloc_block(layout: Layout, immortal: bool, zeroed: bool) -
 #[inline(always)]
 pub(crate) unsafe fn free_block(local: Option<&Heap>, base: *mut u8, layout: impl FnOnce() -> Layout) {
     count_freed(local);
-    if small::owns(base) {
+    if let Some(freed) = unsafe { crate::allocator::try_free_custom(base) } {
+        discharge(local, freed);
+    } else if small::owns(base) {
         discharge(local, unsafe { small::block_size(base) });
         unsafe { small::free(base, local) }
+    } else if crate::pool::startup_owns(base) {
+        let freed = unsafe { crate::pool::startup_free(base) };
+        discharge(local, freed);
+    } else if let Some(freed) = unsafe { crate::pool::try_free_scoped(base) } {
+        discharge(local, freed);
     } else {
-        unsafe { free_system(local, base, layout()) }
+        let mode = GLOBAL_ALLOC_MODE.load(Relaxed);
+        if mode != MODE_DEFAULT {
+            let raw = unsafe { base.sub(8) };
+            let size = unsafe { raw.cast::<u64>().read() as usize };
+            discharge(local, size);
+            let total = size + 8;
+            if mode == MODE_CUSTOM {
+                unsafe { call_custom_free(raw, total, 8) };
+            } else if let Ok(prefixed) = Layout::from_size_align(total, 8) {
+                unsafe { System.dealloc(raw, prefixed) };
+            }
+        } else {
+            unsafe { free_system(local, base, layout()) }
+        }
     }
 }
 
@@ -649,6 +822,14 @@ extern "C" fn print_stats() {
         line.push(b" arena-bytes=");
         line.num(arena_bytes);
     }
+    if let Some((pool_used, pool_peak, _, pool_cap)) = crate::pool::startup_stats() {
+        line.push(b" pool-used=");
+        line.num(pool_used);
+        line.push(b" pool-peak=");
+        line.num(pool_peak);
+        line.push(b" pool-cap=");
+        line.num(pool_cap);
+    }
     line.push(b"\n");
     line.flush();
 }
@@ -748,6 +929,12 @@ unsafe impl GlobalAlloc for Counting {
         discharge(local, layout.size());
         if small::owns(ptr) {
             unsafe { small::free(ptr, local) }
+        } else if crate::pool::startup_owns(ptr) {
+            unsafe { crate::pool::startup_free(ptr) };
+        } else if unsafe { crate::pool::try_free_scoped(ptr) }.is_some() {
+            // Freed back to its scoped pool.
+        } else if GLOBAL_ALLOC_MODE.load(Relaxed) == MODE_CUSTOM {
+            unsafe { call_custom_free(ptr, layout.size(), layout.align()) };
         } else {
             unsafe { System.dealloc(ptr, layout) }
         }
@@ -757,18 +944,59 @@ unsafe impl GlobalAlloc for Counting {
         let local = small::local();
         discharge(local, layout.size());
         account(local, new_size, None);
-        if !small::owns(ptr) {
+        if crate::pool::startup_owns(ptr) {
+            let new = unsafe {
+                place(
+                    local,
+                    Layout::from_size_align_unchecked(new_size, layout.align()),
+                    false,
+                )
+            };
+            unsafe {
+                std::ptr::copy_nonoverlapping(ptr, new, layout.size().min(new_size));
+                crate::pool::startup_free(ptr);
+            }
+            return new;
+        }
+        if GLOBAL_ALLOC_MODE.load(Relaxed) == MODE_CUSTOM && !small::owns(ptr) {
+            let realloc_addr = CUSTOM_REALLOC_FN.load(std::sync::atomic::Ordering::Acquire);
+            if realloc_addr != 0 {
+                let f: CustomReallocFn = unsafe { std::mem::transmute(realloc_addr) };
+                return granted(
+                    f(
+                        ptr as usize as u64,
+                        layout.size() as u64,
+                        layout.align().max(8) as u64,
+                        new_size as u64,
+                    ) as usize as *mut u8,
+                );
+            }
+            let new = unsafe { call_custom_alloc(new_size, layout.align(), false) };
+            unsafe {
+                std::ptr::copy_nonoverlapping(ptr, new, layout.size().min(new_size));
+                call_custom_free(ptr, layout.size(), layout.align());
+            }
+            return new;
+        }
+        if !small::owns(ptr) && !crate::pool::startup_active() {
             return granted(unsafe { System.realloc(ptr, layout, new_size) });
         }
         // A small block stays put while its class still fits; otherwise
         // it moves to wherever the new size is placed.
-        if small::class_of(new_size, layout.align()) == Some(unsafe { small::class_at(ptr) }) {
+        if small::owns(ptr)
+            && !crate::pool::startup_active()
+            && small::class_of(new_size, layout.align()) == Some(unsafe { small::class_at(ptr) })
+        {
             return ptr;
         }
         let new = unsafe { place(local, Layout::from_size_align_unchecked(new_size, layout.align()), false) };
         unsafe {
             std::ptr::copy_nonoverlapping(ptr, new, layout.size().min(new_size));
-            small::free(ptr, local);
+            if small::owns(ptr) {
+                small::free(ptr, local);
+            } else {
+                System.dealloc(ptr, layout);
+            }
         }
         new
     }
