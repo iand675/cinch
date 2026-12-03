@@ -526,3 +526,44 @@ fn nonmonic_spoly_scaled_amgm_and_multibinding_stale_parity() {
         "stale evidence",
     );
 }
+
+#[test]
+fn symbolic_promoted_unfolding_in_grind_parity() {
+    checks(&format!(
+        r#"{HELPERS}
+  double :: Nat -> Nat
+  double x = x + x
+
+  sq :: Nat -> Nat
+  sq x = x * x
+
+  affine-mix :: Int -> Int -> Int
+  affine-mix a b = 2 * a + b
+
+  proof double-add :: (a :: Nat) -> (b :: Nat) -> double (a + b) == double a + double b
+  proof double-add a b = by grind
+
+  proof sq-binom :: (a :: Nat) -> (b :: Nat) -> sq (a + b) == sq a + 2 * a * b + sq b
+  proof sq-binom a b = by grind
+
+  proof congruence-over-unfold :: (a :: Nat) -> (b :: Nat) -> (h :: a == b) -> f (double a) == f (b + b)
+  proof congruence-over-unfold a b h = by grind
+
+  proof affine-combo :: (a :: Int) -> (b :: Int) -> affine-mix (a + 1) (2 * b) == 2 * (a + b) + 2
+  proof affine-combo a b = by grind
+"#
+    ));
+
+    refuses(
+        r#"
+  double :: Nat -> Nat
+  double x = x + x
+
+  unsafe-sym-unfold-stale :: forall region. Mut region Nat -> Option (Fin 5)
+  unsafe-sym-unfold-stale m = case decide (double (copyOut m) < 10) of
+    Yes h -> let u = refSet m 9 in Some (Fin (copyOut m) (by grind))
+    No _ -> None
+"#,
+        "stale evidence",
+    );
+}

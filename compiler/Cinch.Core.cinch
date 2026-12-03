@@ -5928,6 +5928,7 @@ module Cinch.Core where
     gg-consts :: List Int
     gg-ctors :: List (Int, String)
     gg-has-bin :: Bool
+    gg-unfolded :: GBitSet
 
   record GrindFact where
     gf-hyp :: Int
@@ -5938,7 +5939,7 @@ module Cinch.Core where
     ga-const :: Int
 
   grind-empty-graph :: GrindGraph
-  grind-empty-graph = GrindGraph 0 [] gm-empty gm-empty gm-empty gm-empty gm-empty [] [] False
+  grind-empty-graph = GrindGraph 0 [] gm-empty gm-empty gm-empty gm-empty gm-empty [] [] False gbs-empty
 
   grind-int-has :: Int -> List Int -> Bool
   grind-int-has x xs = case xs of
@@ -6055,7 +6056,11 @@ module Cinch.Core where
       let rank-v = grind-rank-of gg rv in
       let keep-u = rank-u < rank-v || (rank-u == rank-v && ru <= rv) in
       let uf1 = if keep-u then gm-set rv ru (gg.gg-uf) else gm-set ru rv (gg.gg-uf) in
-      (True, GrindGraph (gg.gg-count) (gg.gg-nodes) (gg.gg-node-map) (gg.gg-terms) uf1 proof1 (gg.gg-intern) (gg.gg-consts) (gg.gg-ctors) (gg.gg-has-bin))
+      (True, GrindGraph (gg.gg-count) (gg.gg-nodes) (gg.gg-node-map) (gg.gg-terms) uf1 proof1 (gg.gg-intern) (gg.gg-consts) (gg.gg-ctors) (gg.gg-has-bin) (gg.gg-unfolded))
+
+  grind-mark-unfolded :: Int -> GrindGraph -> GrindGraph
+  grind-mark-unfolded id gg =
+    GrindGraph (gg.gg-count) (gg.gg-nodes) (gg.gg-node-map) (gg.gg-terms) (gg.gg-uf) (gg.gg-proof) (gg.gg-intern) (gg.gg-consts) (gg.gg-ctors) (gg.gg-has-bin) (gbs-set id (gg.gg-unfolded))
 
   grind-alloc :: GrindNode -> Arithmetic -> GrindGraph -> (Int, GrindGraph)
   grind-alloc node term gg =
@@ -6071,7 +6076,7 @@ module Cinch.Core where
         let consts1 = case node of GNConst _ -> id : (gg.gg-consts); other -> gg.gg-consts in
         let ctors1 = case node of GNCtor s -> (id, s) : (gg.gg-ctors); other -> gg.gg-ctors in
         let has-bin1 = gg.gg-has-bin || (case node of GNBin _ _ _ -> True; other -> False) in
-        (id, GrindGraph (id + 1) ((id, node) : (gg.gg-nodes)) nmap1 terms1 (gg.gg-uf) (gg.gg-proof) intern1 consts1 ctors1 has-bin1)
+        (id, GrindGraph (id + 1) ((id, node) : (gg.gg-nodes)) nmap1 terms1 (gg.gg-uf) (gg.gg-proof) intern1 consts1 ctors1 has-bin1 (gg.gg-unfolded))
 
   grind-intern-const :: Int -> GrindGraph -> (Int, GrindGraph)
   grind-intern-const n gg = grind-alloc (GNConst n) (AInteger n) gg
@@ -6217,7 +6222,7 @@ module Cinch.Core where
         in grind-apply-justs gg rest next-q out
       GJEval pairs -> grind-apply-justs gg rest (pairs <> queue) out
 
-  grind-explain-loop :: Int -> GrindGraph -> List (Int, Int) -> List (Int, Int) -> List Int -> List Int
+  grind-explain-loop :: Int -> GrindGraph -> List (Int, Int) -> GMap (List (Int, Int)) -> List Int -> List Int
   grind-explain-loop fuel gg queue visited out = if fuel <= 0 then out else case queue of
     [] -> out
     (x, y) : rest ->
@@ -6225,16 +6230,18 @@ module Cinch.Core where
       else
         let a = if x < y then x else y in
         let b = if x < y then y else x in
-        if grind-pair-has a b visited then grind-explain-loop (fuel - 1) gg rest visited out
+        let vh = grind-mix-u64 (gm-u64-of-int a) (gm-u64-of-int b) in
+        let vbucket = case gm-lookup-u64 vh visited of Some ps -> ps; None -> [] in
+        if grind-pair-has a b vbucket then grind-explain-loop (fuel - 1) gg rest visited out
         else
           let ancs = grind-ancestors 256 x (gg.gg-proof) gbs-empty in
           let (lca, e1) = grind-walk-to-lca 256 y ancs (gg.gg-proof) [] in
           let e2 = grind-walk-until 256 x lca (gg.gg-proof) e1 in
           let (next-q, next-out) = grind-apply-justs gg e2 rest out in
-          grind-explain-loop (fuel - 1) gg next-q ((a, b) : visited) next-out
+          grind-explain-loop (fuel - 1) gg next-q (gm-set-u64 vh ((a, b) : vbucket) visited) next-out
 
   grind-explain :: GrindGraph -> Int -> Int -> List Int -> List Int
-  grind-explain gg u v out = grind-explain-loop 512 gg [(u, v)] [] out
+  grind-explain gg u v out = grind-explain-loop 512 gg [(u, v)] gm-empty out
 
   grind-class-const :: GrindGraph -> Int -> Option (Int, Int)
   grind-class-const gg root =
@@ -6375,7 +6382,43 @@ module Cinch.Core where
                 other -> grind-prop-eval rest changed gg))
     other : rest -> grind-prop-eval rest changed gg
 
-  grind-const-args :: GrindGraph -> List Int -> Option (PValList UType, List (Int, Int))
+  grind-arith-size-cap :: Arithmetic -> Nat -> Nat
+  grind-arith-size-cap term acc =
+    if acc > 48 then acc
+    else case term of
+      APlus a b -> let s1 = grind-arith-size-cap a (acc + 1) in grind-arith-size-cap b s1
+      AMinus a b -> let s1 = grind-arith-size-cap a (acc + 1) in grind-arith-size-cap b s1
+      ATimes a b -> let s1 = grind-arith-size-cap a (acc + 1) in grind-arith-size-cap b s1
+      ACall _ args -> grind-arith-size-cap args (acc + 1)
+      AArgument a rest -> let s1 = grind-arith-size-cap a acc in grind-arith-size-cap rest s1
+      other -> acc + 1
+
+  grind-arith-to-pval :: Arithmetic -> PVal Arithmetic
+  grind-arith-to-pval t = case t of
+    AInteger n -> PVNat n
+    APlus a b -> PVSymAdd (grind-arith-to-pval a) (grind-arith-to-pval b)
+    AMinus a b -> PVSymSub (grind-arith-to-pval a) (grind-arith-to-pval b)
+    ATimes a b -> PVSymMul (grind-arith-to-pval a) (grind-arith-to-pval b)
+    other -> PVOpaque other
+
+  grind-pval-to-arith :: PVal Arithmetic -> Option Arithmetic
+  grind-pval-to-arith v = case v of
+    PVNat z -> Some (AInteger z)
+    PVBool True -> Some (AVariable "#ctor:Bool.True")
+    PVBool False -> Some (AVariable "#ctor:Bool.False")
+    PVSymAdd l r -> (case (grind-pval-to-arith l, grind-pval-to-arith r) of
+      (Some a, Some b) -> Some (APlus a b)
+      other -> None)
+    PVSymSub l r -> (case (grind-pval-to-arith l, grind-pval-to-arith r) of
+      (Some a, Some b) -> Some (AMinus a b)
+      other -> None)
+    PVSymMul l r -> (case (grind-pval-to-arith l, grind-pval-to-arith r) of
+      (Some a, Some b) -> Some (ATimes a b)
+      other -> None)
+    PVOpaque t -> Some t
+    other -> None
+
+  grind-const-args :: GrindGraph -> List Int -> Option (PValList Arithmetic, List (Int, Int))
   grind-const-args gg args = case args of
     [] -> Some (PVEnd, [])
     a : rest -> case grind-class-const gg (grind-find gg a) of
@@ -6384,17 +6427,32 @@ module Cinch.Core where
         None -> None)
       None -> None
 
-  grind-eval-promoted :: List PromotedFn -> String -> PValList UType -> Option Arithmetic
+  grind-sym-args :: GrindGraph -> List Int -> Option (PValList Arithmetic, List (Int, Int))
+  grind-sym-args gg args = case args of
+    [] -> Some (PVEnd, [])
+    a : rest ->
+      let rep = grind-find gg a in
+      case grind-class-const gg rep of
+        Some (c, nc) -> (case grind-sym-args gg rest of
+          Some (pvals, pairs) -> Some (PVArg (PVNat c) pvals, (a, nc) : pairs)
+          None -> None)
+        None -> case grind-term-of gg rep of
+          Some t -> (case grind-sym-args gg rest of
+            Some (pvals, pairs) ->
+              let next-pairs = if a == rep then pairs else (a, rep) : pairs in
+              Some (PVArg (grind-arith-to-pval t) pvals, next-pairs)
+            None -> None)
+          None -> None
+
+  grind-eval-promoted :: List PromotedFn -> String -> PValList Arithmetic -> Option Arithmetic
   grind-eval-promoted proms name pvals = case proms of
     [] -> None
     _ : _ ->
       if ge-i64 (string-compare name "#tf:fn:") 0 && lt-i64 (string-compare name "#tf:fn;") 0 then
         let fn-id = string-slice name 7 (string-byte-length name) in
         case eval-promoted-call proms fn-id pvals of
-          Some (PVNat z) -> Some (AInteger z)
-          Some (PVBool True) -> Some (AVariable "#ctor:Bool.True")
-          Some (PVBool False) -> Some (AVariable "#ctor:Bool.False")
-          other -> None
+          Some res -> grind-pval-to-arith res
+          None -> None
       else None
 
   grind-prop-eval-apps :: List PromotedFn -> List (Int, GrindNode) -> Bool -> GrindGraph -> (Bool, GrindGraph)
@@ -6418,7 +6476,23 @@ module Cinch.Core where
                     let (did, g2) = grind-merge id rid (GJEval pairs) g1 in
                     grind-prop-eval-apps proms rest (changed || did) g2
                 None -> grind-prop-eval-apps proms rest changed gg)
-              None -> grind-prop-eval-apps proms rest changed gg)
+              None ->
+                if gbs-has id (gg.gg-unfolded) then grind-prop-eval-apps proms rest changed gg
+                else
+                  let g-mark = grind-mark-unfolded id gg in
+                  (case grind-sym-args g-mark args of
+                    Some (pvals, pairs) -> (case grind-eval-promoted proms name pvals of
+                      Some res | grind-arith-size-cap res 1 <= 48 ->
+                        let already = case grind-lookup-term g-mark res of
+                              Some rid -> grind-find g-mark rid == grind-find g-mark id
+                              None -> False in
+                        if already then grind-prop-eval-apps proms rest changed g-mark
+                        else
+                          let (rid, g1) = grind-intern res g-mark in
+                          let (did, g2) = grind-merge id rid (GJEval pairs) g1 in
+                          grind-prop-eval-apps proms rest (changed || did) g2
+                      other -> grind-prop-eval-apps proms rest changed g-mark)
+                    None -> grind-prop-eval-apps proms rest changed g-mark))
       other : rest -> grind-prop-eval-apps proms rest changed gg
 
   record GPoly where
@@ -7588,45 +7662,87 @@ module Cinch.Core where
     PNegate a -> PNegate (grind-rewrite-prop gg a)
     other -> p
 
+  grind-arith-hash :: Arithmetic -> U64
+  grind-arith-hash term = case term of
+    AInteger n -> grind-mix-u64 2166136261 (gm-u64-of-int n)
+    AVariable name -> grind-mix-u64 14695981039346656037 (grind-str-hash name)
+    APlus a b -> grind-mix-u64 (grind-mix-u64 31 (grind-arith-hash a)) (grind-arith-hash b)
+    AMinus a b -> grind-mix-u64 (grind-mix-u64 37 (grind-arith-hash a)) (grind-arith-hash b)
+    ATimes a b -> grind-mix-u64 (grind-mix-u64 41 (grind-arith-hash a)) (grind-arith-hash b)
+    ACall name args -> grind-mix-u64 (grind-mix-u64 43 (grind-str-hash name)) (grind-arith-hash args)
+    AArgument x rest -> grind-mix-u64 (grind-mix-u64 47 (grind-arith-hash x)) (grind-arith-hash rest)
+    AArgumentsEnd -> 53
+    other -> 59
+
+  grind-cmp-tag :: Comparison -> U64
+  grind-cmp-tag op = case op of
+    Equal -> 1
+    Unequal -> 2
+    Less -> 3
+    AtMost -> 4
+    Greater -> 5
+    AtLeast -> 6
+
+  grind-prop-hash :: Proposition -> U64
+  grind-prop-hash p = case p of
+    PTruth -> 11
+    PFalsehood -> 13
+    PCompare op a b ->
+      grind-mix-u64 (grind-mix-u64 (grind-cmp-tag op) (grind-arith-hash a)) (grind-arith-hash b)
+    PBoth a b -> grind-mix-u64 (grind-mix-u64 17 (grind-prop-hash a)) (grind-prop-hash b)
+    PEither a b -> grind-mix-u64 (grind-mix-u64 19 (grind-prop-hash a)) (grind-prop-hash b)
+    PNegate a -> grind-mix-u64 23 (grind-prop-hash a)
+
   grind-prop-has :: Proposition -> List Proposition -> Bool
   grind-prop-has p ps = case ps of
     [] -> False
     q : rest -> proposition-equal p q || grind-prop-has p rest
 
-  grind-la-hyps-facts :: GrindGraph -> List GrindFact -> List Proposition -> List Proposition
-  grind-la-hyps-facts gg facts acc = case facts of
-    [] -> acc
-    (GrindFact _ p) : rest ->
-      let rp = grind-rewrite-prop gg p in
-      let next = if grind-prop-has rp acc then acc else rp : acc in
-      grind-la-hyps-facts gg rest next
+  grind-prop-insert :: Proposition -> List Proposition -> GMap (List Proposition) -> (Bool, List Proposition, GMap (List Proposition))
+  grind-prop-insert p acc seen =
+    let h = grind-prop-hash p in
+    let bucket = case gm-lookup-u64 h seen of Some xs -> xs; None -> [] in
+    if grind-prop-has p bucket then (False, acc, seen)
+    else (True, p : acc, gm-set-u64 h (p : bucket) seen)
 
-  grind-la-bin-bridges :: GrindGraph -> List (Int, GrindNode) -> List Proposition -> List Proposition
-  grind-la-bin-bridges gg nodes acc = case nodes of
-    [] -> acc
+  grind-la-hyps-facts :: GrindGraph -> List GrindFact -> (List Proposition, GMap (List Proposition)) -> (List Proposition, GMap (List Proposition))
+  grind-la-hyps-facts gg facts state = case facts of
+    [] -> state
+    (GrindFact _ p) : rest ->
+      let (acc, seen) = state in
+      let rp = grind-rewrite-prop gg p in
+      let (_, acc1, seen1) = grind-prop-insert rp acc seen in
+      grind-la-hyps-facts gg rest (acc1, seen1)
+
+  grind-la-bin-bridges :: GrindGraph -> List (Int, GrindNode) -> (List Proposition, GMap (List Proposition)) -> (List Proposition, GMap (List Proposition))
+  grind-la-bin-bridges gg nodes state = case nodes of
+    [] -> state
     (id, GNBin _ _ _) : rest ->
       let rep = grind-find gg id in
-      if rep == id then grind-la-bin-bridges gg rest acc
+      if rep == id then grind-la-bin-bridges gg rest state
       else case (grind-term-of gg id, grind-term-of gg rep) of
         (Some tid, Some trep) ->
           let lhs = grind-rewrite-arith gg tid in
           let rhs = grind-rewrite-arith gg trep in
-          if arithmetic-equal lhs rhs then grind-la-bin-bridges gg rest acc
+          if arithmetic-equal lhs rhs then grind-la-bin-bridges gg rest state
           else
             let aff-diff = grind-aff-add (grind-affine lhs) (grind-aff-scale (-1) (grind-affine rhs)) in
             let same-aff = aff-diff.ga-const == 0 && (case aff-diff.ga-terms of [] -> True; _ : _ -> False) in
-            if same-aff then grind-la-bin-bridges gg rest acc
+            if same-aff then grind-la-bin-bridges gg rest state
             else
               let eq = PCompare Equal lhs rhs in
-              let next = if grind-prop-has eq acc then acc else eq : acc in
-              grind-la-bin-bridges gg rest next
-        other -> grind-la-bin-bridges gg rest acc
-    other : rest -> grind-la-bin-bridges gg rest acc
+              let (acc, seen) = state in
+              let (_, acc1, seen1) = grind-prop-insert eq acc seen in
+              grind-la-bin-bridges gg rest (acc1, seen1)
+        other -> grind-la-bin-bridges gg rest state
+    other : rest -> grind-la-bin-bridges gg rest state
 
-  grind-push-lemma :: Proposition -> Nat -> List Proposition -> (Nat, List Proposition)
-  grind-push-lemma lemma emitted acc =
-    if emitted >= 64 || grind-prop-has lemma acc then (emitted, acc)
-    else (emitted + 1, lemma : acc)
+  grind-push-lemma :: Proposition -> Nat -> List Proposition -> GMap (List Proposition) -> (Nat, List Proposition, GMap (List Proposition))
+  grind-push-lemma lemma emitted acc seen =
+    if emitted >= 64 then (emitted, acc, seen)
+    else
+      let (added, acc1, seen1) = grind-prop-insert lemma acc seen in
+      if added then (emitted + 1, acc1, seen1) else (emitted, acc, seen)
 
   grind-rewrite-node :: GrindGraph -> Int -> Option Arithmetic
   grind-rewrite-node gg id = case grind-term-of gg id of
@@ -7893,72 +8009,72 @@ module Cinch.Core where
       if scale == 1 && ra == rb then grind-collect-squares rest ((m, ra) : acc)
       else grind-collect-squares rest acc
 
-  grind-emit-sq-lemmas :: GrindGraph -> List (Int, Int, Int, Int, Int, Int) -> GrindSigns -> Nat -> List Proposition -> (Nat, List Proposition)
-  grind-emit-sq-lemmas gg muls s emitted acc =
-    if emitted >= 64 then (emitted, acc)
+  grind-emit-sq-lemmas :: GrindGraph -> List (Int, Int, Int, Int, Int, Int) -> GrindSigns -> Nat -> List Proposition -> GMap (List Proposition) -> (Nat, List Proposition, GMap (List Proposition))
+  grind-emit-sq-lemmas gg muls s emitted acc seen =
+    if emitted >= 64 then (emitted, acc, seen)
     else case muls of
-      [] -> (emitted, acc)
+      [] -> (emitted, acc, seen)
       (m, scale, _, _, rba, rbb) : rest ->
-        if rba /= rbb then grind-emit-sq-lemmas gg rest s emitted acc
+        if rba /= rbb then grind-emit-sq-lemmas gg rest s emitted acc seen
         else case grind-rewrite-node gg m of
-          None -> grind-emit-sq-lemmas gg rest s emitted acc
+          None -> grind-emit-sq-lemmas gg rest s emitted acc seen
           Some rm ->
             let cmp0 = if scale > 0 then AtLeast else AtMost in
-            let (e1, a1) = grind-push-lemma (PCompare cmp0 rm (AInteger 0)) emitted acc in
-            let (e2, a2) =
-                  if gbs-has rba (s.gs-nz) then grind-push-lemma (PCompare cmp0 rm (AInteger scale)) e1 a1
-                  else (e1, a1) in
-            grind-emit-sq-lemmas gg rest s e2 a2
+            let (e1, a1, s1) = grind-push-lemma (PCompare cmp0 rm (AInteger 0)) emitted acc seen in
+            let (e2, a2, s2) =
+                  if gbs-has rba (s.gs-nz) then grind-push-lemma (PCompare cmp0 rm (AInteger scale)) e1 a1 s1
+                  else (e1, a1, s1) in
+            grind-emit-sq-lemmas gg rest s e2 a2 s2
 
-  grind-emit-amgm-muls :: GrindGraph -> Int -> Int -> Int -> Int -> List (Int, Int, Int, Int, Int, Int) -> Nat -> List Proposition -> (Nat, List Proposition)
-  grind-emit-amgm-muls gg maa rx mbb ry muls emitted acc =
-    if emitted >= 64 then (emitted, acc)
+  grind-emit-amgm-muls :: GrindGraph -> Int -> Int -> Int -> Int -> List (Int, Int, Int, Int, Int, Int) -> Nat -> List Proposition -> GMap (List Proposition) -> (Nat, List Proposition, GMap (List Proposition))
+  grind-emit-amgm-muls gg maa rx mbb ry muls emitted acc seen =
+    if emitted >= 64 then (emitted, acc, seen)
     else case muls of
-      [] -> (emitted, acc)
+      [] -> (emitted, acc, seen)
       (mab, scale, _, _, rab-l, rab-r) : rest ->
         let abs-s = grind-abs-int scale in
         let match-xy = abs-s >= 1 && abs-s <= 16 && ((rab-l == rx && rab-r == ry) || (rab-l == ry && rab-r == rx)) in
-        let (e1, a1) =
+        let (e1, a1, s1) =
               if match-xy then
                 case (grind-rewrite-node gg maa, grind-rewrite-node gg mbb, grind-rewrite-node gg mab) of
                   (Some raa, Some rbb, Some rab) ->
                     let sum-sq = APlus raa rbb in
                     if int-rem abs-s 2 == 0 then
                       let rhs = grind-scale-arith (int-div abs-s 2) sum-sq in
-                      let (ea, aa) = grind-push-lemma (PCompare AtMost rab rhs) emitted acc in
-                      grind-push-lemma (PCompare AtLeast (APlus rhs rab) (AInteger 0)) ea aa
+                      let (ea, aa, sa) = grind-push-lemma (PCompare AtMost rab rhs) emitted acc seen in
+                      grind-push-lemma (PCompare AtLeast (APlus rhs rab) (AInteger 0)) ea aa sa
                     else
                       let two-ab = ATimes (AInteger 2) rab in
                       let rhs = grind-scale-arith abs-s sum-sq in
-                      let (ea, aa) = grind-push-lemma (PCompare AtMost two-ab rhs) emitted acc in
-                      grind-push-lemma (PCompare AtLeast (APlus rhs two-ab) (AInteger 0)) ea aa
-                  other -> (emitted, acc)
-              else (emitted, acc) in
-        grind-emit-amgm-muls gg maa rx mbb ry rest e1 a1
+                      let (ea, aa, sa) = grind-push-lemma (PCompare AtMost two-ab rhs) emitted acc seen in
+                      grind-push-lemma (PCompare AtLeast (APlus rhs two-ab) (AInteger 0)) ea aa sa
+                  other -> (emitted, acc, seen)
+              else (emitted, acc, seen) in
+        grind-emit-amgm-muls gg maa rx mbb ry rest e1 a1 s1
 
-  grind-emit-amgm-inner :: GrindGraph -> Int -> Int -> List (Int, Int) -> List (Int, Int, Int, Int, Int, Int) -> Nat -> List Proposition -> (Nat, List Proposition)
-  grind-emit-amgm-inner gg maa rx rest-sqs muls emitted acc =
-    if emitted >= 64 then (emitted, acc)
+  grind-emit-amgm-inner :: GrindGraph -> Int -> Int -> List (Int, Int) -> List (Int, Int, Int, Int, Int, Int) -> Nat -> List Proposition -> GMap (List Proposition) -> (Nat, List Proposition, GMap (List Proposition))
+  grind-emit-amgm-inner gg maa rx rest-sqs muls emitted acc seen =
+    if emitted >= 64 then (emitted, acc, seen)
     else case rest-sqs of
-      [] -> (emitted, acc)
+      [] -> (emitted, acc, seen)
       (mbb, ry) : more ->
-        let (e1, a1) = if rx /= ry then grind-emit-amgm-muls gg maa rx mbb ry muls emitted acc else (emitted, acc) in
-        grind-emit-amgm-inner gg maa rx more muls e1 a1
+        let (e1, a1, s1) = if rx /= ry then grind-emit-amgm-muls gg maa rx mbb ry muls emitted acc seen else (emitted, acc, seen) in
+        grind-emit-amgm-inner gg maa rx more muls e1 a1 s1
 
-  grind-emit-amgm-outer :: GrindGraph -> List (Int, Int) -> List (Int, Int, Int, Int, Int, Int) -> Nat -> List Proposition -> (Nat, List Proposition)
-  grind-emit-amgm-outer gg sqs muls emitted acc =
-    if emitted >= 64 then (emitted, acc)
+  grind-emit-amgm-outer :: GrindGraph -> List (Int, Int) -> List (Int, Int, Int, Int, Int, Int) -> Nat -> List Proposition -> GMap (List Proposition) -> (Nat, List Proposition, GMap (List Proposition))
+  grind-emit-amgm-outer gg sqs muls emitted acc seen =
+    if emitted >= 64 then (emitted, acc, seen)
     else case sqs of
-      [] -> (emitted, acc)
+      [] -> (emitted, acc, seen)
       (maa, rx) : rest ->
-        let (e1, a1) = grind-emit-amgm-inner gg maa rx rest muls emitted acc in
-        grind-emit-amgm-outer gg rest muls e1 a1
+        let (e1, a1, s1) = grind-emit-amgm-inner gg maa rx rest muls emitted acc seen in
+        grind-emit-amgm-outer gg rest muls e1 a1 s1
 
-  grind-emit-m2-lemmas :: GrindGraph -> List (Int, Int, Int, Int, Int, Int) -> GrindSigns -> Nat -> List Proposition -> (Nat, List Proposition)
-  grind-emit-m2-lemmas gg muls s emitted acc =
-    if emitted >= 64 then (emitted, acc)
+  grind-emit-m2-lemmas :: GrindGraph -> List (Int, Int, Int, Int, Int, Int) -> GrindSigns -> Nat -> List Proposition -> GMap (List Proposition) -> (Nat, List Proposition, GMap (List Proposition))
+  grind-emit-m2-lemmas gg muls s emitted acc seen =
+    if emitted >= 64 then (emitted, acc, seen)
     else case muls of
-      [] -> (emitted, acc)
+      [] -> (emitted, acc, seen)
       (m, scale, _, _, ra, rb) : rest ->
         let nn-a = gbs-has ra (s.gs-nonneg) in
         let nn-b = gbs-has rb (s.gs-nonneg) in
@@ -7969,14 +8085,14 @@ module Cinch.Core where
         let opp-a = nn-a && np-b in
         let opp-b = np-a && nn-b in
         if not same-nn && not same-np && not opp-a && not opp-b then
-          grind-emit-m2-lemmas gg rest s emitted acc
+          grind-emit-m2-lemmas gg rest s emitted acc seen
         else case grind-rewrite-node gg m of
-          None -> grind-emit-m2-lemmas gg rest s emitted acc
+          None -> grind-emit-m2-lemmas gg rest s emitted acc seen
           Some rm ->
             let same-sign = same-nn || same-np in
             let expect-nn = (scale > 0 && same-sign) || (scale < 0 && not same-sign) in
             let cmp0 = if expect-nn then AtLeast else AtMost in
-            let (e1, a1) = grind-push-lemma (PCompare cmp0 rm (AInteger 0)) emitted acc in
+            let (e1, a1, s1) = grind-push-lemma (PCompare cmp0 rm (AInteger 0)) emitted acc seen in
             let pa = gbs-has ra (s.gs-pos) in
             let pb = gbs-has rb (s.gs-pos) in
             let nga = gbs-has ra (s.gs-neg) in
@@ -7988,98 +8104,98 @@ module Cinch.Core where
                   else nga && pb in
             let abs-s = grind-abs-int scale in
             let bound = if expect-nn then abs-s else (0 - abs-s) in
-            let (e2, a2) =
-                  if strict then grind-push-lemma (PCompare cmp0 rm (AInteger bound)) e1 a1
-                  else (e1, a1) in
-            let (e3, a3) =
+            let (e2, a2, s2) =
+                  if strict then grind-push-lemma (PCompare cmp0 rm (AInteger bound)) e1 a1 s1
+                  else (e1, a1, s1) in
+            let (e3, a3, s3) =
                   if scale == 1 && same-nn then
                     (if pa && pb then
-                      let (ea, aa) = case grind-rewrite-node gg ra of Some wa -> grind-push-lemma (PCompare AtLeast rm wa) e2 a2; None -> (e2, a2) in
-                      case grind-rewrite-node gg rb of Some wb -> grind-push-lemma (PCompare AtLeast rm wb) ea aa; None -> (ea, aa)
+                      let (ea, aa, sa) = case grind-rewrite-node gg ra of Some wa -> grind-push-lemma (PCompare AtLeast rm wa) e2 a2 s2; None -> (e2, a2, s2) in
+                      case grind-rewrite-node gg rb of Some wb -> grind-push-lemma (PCompare AtLeast rm wb) ea aa sa; None -> (ea, aa, sa)
                     else if pb then
-                      case grind-rewrite-node gg ra of Some wa -> grind-push-lemma (PCompare AtLeast rm wa) e2 a2; None -> (e2, a2)
+                      case grind-rewrite-node gg ra of Some wa -> grind-push-lemma (PCompare AtLeast rm wa) e2 a2 s2; None -> (e2, a2, s2)
                     else if pa then
-                      case grind-rewrite-node gg rb of Some wb -> grind-push-lemma (PCompare AtLeast rm wb) e2 a2; None -> (e2, a2)
-                    else (e2, a2))
-                  else (e2, a2) in
-            grind-emit-m2-lemmas gg rest s e3 a3
+                      case grind-rewrite-node gg rb of Some wb -> grind-push-lemma (PCompare AtLeast rm wb) e2 a2 s2; None -> (e2, a2, s2)
+                    else (e2, a2, s2))
+                  else (e2, a2, s2) in
+            grind-emit-m2-lemmas gg rest s e3 a3 s3
 
-  grind-emit-m1-pair :: GrindGraph -> Int -> Int -> Int -> Int -> Int -> Int -> GrindSigns -> List (Int, Int, Int) -> Nat -> List Proposition -> (Nat, List Proposition)
-  grind-emit-m1-pair gg sc m1 m2 z rx1 rx2 s ords emitted acc =
+  grind-emit-m1-pair :: GrindGraph -> Int -> Int -> Int -> Int -> Int -> Int -> GrindSigns -> List (Int, Int, Int) -> Nat -> List Proposition -> GMap (List Proposition) -> (Nat, List Proposition, GMap (List Proposition))
+  grind-emit-m1-pair gg sc m1 m2 z rx1 rx2 s ords emitted acc seen =
     let z-nn = gbs-has z (s.gs-nonneg) in
     let z-np = gbs-has z (s.gs-nonpos) in
-    if emitted >= 64 || rx1 == rx2 || (not z-nn && not z-np) then (emitted, acc)
+    if emitted >= 64 || rx1 == rx2 || (not z-nn && not z-np) then (emitted, acc, seen)
     else case ords of
-      [] -> (emitted, acc)
+      [] -> (emitted, acc, seen)
       (ox, oy, delta) : rest ->
         let abs-s = grind-abs-int sc in
-        let (e1, a1) =
+        let (e1, a1, s1) =
               if ox == rx1 && oy == rx2 then
                 case (grind-rewrite-node gg m1, grind-rewrite-node gg m2) of
                   (Some rm1, Some rm2) ->
-                    let (ea, aa) =
+                    let (ea, aa, sa) =
                           if z-nn then
                             (if sc > 0 then
-                              if delta == 0 then grind-push-lemma (PCompare AtMost rm1 rm2) emitted acc
+                              if delta == 0 then grind-push-lemma (PCompare AtMost rm1 rm2) emitted acc seen
                               else (case grind-rewrite-node gg z of
-                                Some rz -> grind-push-lemma (PCompare AtMost (APlus rm1 (grind-scale-arith sc rz)) rm2) emitted acc
-                                None -> (emitted, acc))
+                                Some rz -> grind-push-lemma (PCompare AtMost (APlus rm1 (grind-scale-arith sc rz)) rm2) emitted acc seen
+                                None -> (emitted, acc, seen))
                             else
-                              if delta == 0 then grind-push-lemma (PCompare AtMost rm2 rm1) emitted acc
+                              if delta == 0 then grind-push-lemma (PCompare AtMost rm2 rm1) emitted acc seen
                               else (case grind-rewrite-node gg z of
-                                Some rz -> grind-push-lemma (PCompare AtMost (APlus rm2 (grind-scale-arith abs-s rz)) rm1) emitted acc
-                                None -> (emitted, acc)))
-                          else (emitted, acc) in
+                                Some rz -> grind-push-lemma (PCompare AtMost (APlus rm2 (grind-scale-arith abs-s rz)) rm1) emitted acc seen
+                                None -> (emitted, acc, seen)))
+                          else (emitted, acc, seen) in
                     if z-np then
                       (if sc > 0 then
-                        if delta == 0 then grind-push-lemma (PCompare AtMost rm2 rm1) ea aa
+                        if delta == 0 then grind-push-lemma (PCompare AtMost rm2 rm1) ea aa sa
                         else (case grind-rewrite-node gg z of
-                          Some rz -> grind-push-lemma (PCompare AtMost rm2 (APlus rm1 (grind-scale-arith sc rz))) ea aa
-                          None -> (ea, aa))
+                          Some rz -> grind-push-lemma (PCompare AtMost rm2 (APlus rm1 (grind-scale-arith sc rz))) ea aa sa
+                          None -> (ea, aa, sa))
                       else
-                        if delta == 0 then grind-push-lemma (PCompare AtMost rm1 rm2) ea aa
+                        if delta == 0 then grind-push-lemma (PCompare AtMost rm1 rm2) ea aa sa
                         else (case grind-rewrite-node gg z of
-                          Some rz -> grind-push-lemma (PCompare AtMost rm1 (APlus rm2 (grind-scale-arith abs-s rz))) ea aa
-                          None -> (ea, aa)))
-                    else (ea, aa)
-                  other -> (emitted, acc)
-              else (emitted, acc) in
-        grind-emit-m1-pair gg sc m1 m2 z rx1 rx2 s rest e1 a1
+                          Some rz -> grind-push-lemma (PCompare AtMost rm1 (APlus rm2 (grind-scale-arith abs-s rz))) ea aa sa
+                          None -> (ea, aa, sa)))
+                    else (ea, aa, sa)
+                  other -> (emitted, acc, seen)
+              else (emitted, acc, seen) in
+        grind-emit-m1-pair gg sc m1 m2 z rx1 rx2 s rest e1 a1 s1
 
-  grind-emit-m1-inner :: GrindGraph -> (Int, Int, Int, Int, Int, Int) -> List (Int, Int, Int, Int, Int, Int) -> GrindSigns -> List (Int, Int, Int) -> Nat -> List Proposition -> (Nat, List Proposition)
-  grind-emit-m1-inner gg lhs muls s ords emitted acc =
-    if emitted >= 64 then (emitted, acc)
+  grind-emit-m1-inner :: GrindGraph -> (Int, Int, Int, Int, Int, Int) -> List (Int, Int, Int, Int, Int, Int) -> GrindSigns -> List (Int, Int, Int) -> Nat -> List Proposition -> GMap (List Proposition) -> (Nat, List Proposition, GMap (List Proposition))
+  grind-emit-m1-inner gg lhs muls s ords emitted acc seen =
+    if emitted >= 64 then (emitted, acc, seen)
     else case muls of
-      [] -> (emitted, acc)
+      [] -> (emitted, acc, seen)
       (m2, sc2, _, _, ra2, rb2) : rest ->
         let (m1, sc1, _, _, ra1, rb1) = lhs in
-        let (e1, a1) =
-              if m1 == m2 || sc1 /= sc2 then (emitted, acc)
+        let (e1, a1, s1) =
+              if m1 == m2 || sc1 /= sc2 then (emitted, acc, seen)
               else
-                let (e-aa, a-aa) = if ra1 == ra2 then grind-emit-m1-pair gg sc1 m1 m2 ra1 rb1 rb2 s ords emitted acc else (emitted, acc) in
-                let (e-ab, a-ab) = if ra1 == rb2 then grind-emit-m1-pair gg sc1 m1 m2 ra1 rb1 ra2 s ords e-aa a-aa else (e-aa, a-aa) in
-                let (e-ba, a-ba) = if rb1 == ra2 then grind-emit-m1-pair gg sc1 m1 m2 rb1 ra1 rb2 s ords e-ab a-ab else (e-ab, a-ab) in
-                if rb1 == rb2 then grind-emit-m1-pair gg sc1 m1 m2 rb1 ra1 ra2 s ords e-ba a-ba else (e-ba, a-ba) in
-        grind-emit-m1-inner gg lhs rest s ords e1 a1
+                let (e-aa, a-aa, s-aa) = if ra1 == ra2 then grind-emit-m1-pair gg sc1 m1 m2 ra1 rb1 rb2 s ords emitted acc seen else (emitted, acc, seen) in
+                let (e-ab, a-ab, s-ab) = if ra1 == rb2 then grind-emit-m1-pair gg sc1 m1 m2 ra1 rb1 ra2 s ords e-aa a-aa s-aa else (e-aa, a-aa, s-aa) in
+                let (e-ba, a-ba, s-ba) = if rb1 == ra2 then grind-emit-m1-pair gg sc1 m1 m2 rb1 ra1 rb2 s ords e-ab a-ab s-ab else (e-ab, a-ab, s-ab) in
+                if rb1 == rb2 then grind-emit-m1-pair gg sc1 m1 m2 rb1 ra1 ra2 s ords e-ba a-ba s-ba else (e-ba, a-ba, s-ba) in
+        grind-emit-m1-inner gg lhs rest s ords e1 a1 s1
 
-  grind-emit-m1-outer :: GrindGraph -> List (Int, Int, Int, Int, Int, Int) -> List (Int, Int, Int, Int, Int, Int) -> GrindSigns -> List (Int, Int, Int) -> Nat -> List Proposition -> (Nat, List Proposition)
-  grind-emit-m1-outer gg cur all-muls s ords emitted acc =
-    if emitted >= 64 then (emitted, acc)
+  grind-emit-m1-outer :: GrindGraph -> List (Int, Int, Int, Int, Int, Int) -> List (Int, Int, Int, Int, Int, Int) -> GrindSigns -> List (Int, Int, Int) -> Nat -> List Proposition -> GMap (List Proposition) -> (Nat, List Proposition, GMap (List Proposition))
+  grind-emit-m1-outer gg cur all-muls s ords emitted acc seen =
+    if emitted >= 64 then (emitted, acc, seen)
     else case cur of
-      [] -> (emitted, acc)
+      [] -> (emitted, acc, seen)
       first : rest ->
-        let (e1, a1) = grind-emit-m1-inner gg first all-muls s ords emitted acc in
-        grind-emit-m1-outer gg rest all-muls s ords e1 a1
+        let (e1, a1, s1) = grind-emit-m1-inner gg first all-muls s ords emitted acc seen in
+        grind-emit-m1-outer gg rest all-muls s ords e1 a1 s1
 
-  grind-emit-m3-check :: GrindGraph -> Int -> Int -> Int -> Int -> Int -> Int -> Int -> GrindSigns -> List (Int, Int, Int) -> Nat -> List Proposition -> (Nat, List Proposition)
-  grind-emit-m3-check gg sc1 m1 ra1 rb1 m2 rx2 ry2 s ords emitted acc =
-    if emitted >= 64 || ra1 == rx2 || rb1 == ry2 then (emitted, acc)
+  grind-emit-m3-check :: GrindGraph -> Int -> Int -> Int -> Int -> Int -> Int -> Int -> GrindSigns -> List (Int, Int, Int) -> Nat -> List Proposition -> GMap (List Proposition) -> (Nat, List Proposition, GMap (List Proposition))
+  grind-emit-m3-check gg sc1 m1 ra1 rb1 m2 rx2 ry2 s ords emitted acc seen =
+    if emitted >= 64 || ra1 == rx2 || rb1 == ry2 then (emitted, acc, seen)
     else
       let nn-x1 = gbs-has ra1 (s.gs-nonneg) in
       let nn-y1 = gbs-has rb1 (s.gs-nonneg) in
       let cond-x = nn-x1 && gbs-has ry2 (s.gs-nonneg) in
       let cond-y = nn-y1 && gbs-has rx2 (s.gs-nonneg) in
-      if not cond-x && not cond-y then (emitted, acc)
+      if not cond-x && not cond-y then (emitted, acc, seen)
       else case (grind-find-ord ra1 rx2 ords, grind-find-ord rb1 ry2 ords) of
         (Some d1, Some d2) ->
           (case (grind-rewrite-node gg m1, grind-rewrite-node gg m2) of
@@ -8094,36 +8210,37 @@ module Cinch.Core where
                     else if sc1 == 1 && d2 >= 1 && nn-x1 then
                       case grind-rewrite-node gg ra1 of Some rxt -> APlus rm1 rxt; None -> rm1
                     else rm1 in
-              grind-push-lemma (PCompare AtMost lhs rm2) emitted acc
-            other -> (emitted, acc))
-        other -> (emitted, acc)
+              grind-push-lemma (PCompare AtMost lhs rm2) emitted acc seen
+            other -> (emitted, acc, seen))
+        other -> (emitted, acc, seen)
 
-  grind-emit-m3-inner :: GrindGraph -> (Int, Int, Int, Int, Int, Int) -> List (Int, Int, Int, Int, Int, Int) -> GrindSigns -> List (Int, Int, Int) -> Nat -> List Proposition -> (Nat, List Proposition)
-  grind-emit-m3-inner gg lhs muls s ords emitted acc =
-    if emitted >= 64 then (emitted, acc)
+  grind-emit-m3-inner :: GrindGraph -> (Int, Int, Int, Int, Int, Int) -> List (Int, Int, Int, Int, Int, Int) -> GrindSigns -> List (Int, Int, Int) -> Nat -> List Proposition -> GMap (List Proposition) -> (Nat, List Proposition, GMap (List Proposition))
+  grind-emit-m3-inner gg lhs muls s ords emitted acc seen =
+    if emitted >= 64 then (emitted, acc, seen)
     else case muls of
-      [] -> (emitted, acc)
+      [] -> (emitted, acc, seen)
       (m2, sc2, _, _, ra2, rb2) : rest ->
         let (m1, sc1, _, _, ra1, rb1) = lhs in
-        let (e1, a1) =
-              if m1 == m2 || sc1 /= sc2 then (emitted, acc)
+        let (e1, a1, s1) =
+              if m1 == m2 || sc1 /= sc2 then (emitted, acc, seen)
               else
-                let (ea, aa) = grind-emit-m3-check gg sc1 m1 ra1 rb1 m2 ra2 rb2 s ords emitted acc in
-                grind-emit-m3-check gg sc1 m1 ra1 rb1 m2 rb2 ra2 s ords ea aa in
-        grind-emit-m3-inner gg lhs rest s ords e1 a1
+                let (ea, aa, sa) = grind-emit-m3-check gg sc1 m1 ra1 rb1 m2 ra2 rb2 s ords emitted acc seen in
+                grind-emit-m3-check gg sc1 m1 ra1 rb1 m2 rb2 ra2 s ords ea aa sa in
+        grind-emit-m3-inner gg lhs rest s ords e1 a1 s1
 
-  grind-emit-m3-outer :: GrindGraph -> List (Int, Int, Int, Int, Int, Int) -> List (Int, Int, Int, Int, Int, Int) -> GrindSigns -> List (Int, Int, Int) -> Nat -> List Proposition -> (Nat, List Proposition)
-  grind-emit-m3-outer gg cur all-muls s ords emitted acc =
-    if emitted >= 64 then (emitted, acc)
+  grind-emit-m3-outer :: GrindGraph -> List (Int, Int, Int, Int, Int, Int) -> List (Int, Int, Int, Int, Int, Int) -> GrindSigns -> List (Int, Int, Int) -> Nat -> List Proposition -> GMap (List Proposition) -> (Nat, List Proposition, GMap (List Proposition))
+  grind-emit-m3-outer gg cur all-muls s ords emitted acc seen =
+    if emitted >= 64 then (emitted, acc, seen)
     else case cur of
-      [] -> (emitted, acc)
+      [] -> (emitted, acc, seen)
       first : rest ->
         let (_, sc1, _, _, _, _) = first in
-        let (e1, a1) = if sc1 > 0 then grind-emit-m3-inner gg first all-muls s ords emitted acc else (emitted, acc) in
-        grind-emit-m3-outer gg rest all-muls s ords e1 a1
+        let (e1, a1, s1) = if sc1 > 0 then grind-emit-m3-inner gg first all-muls s ords emitted acc seen else (emitted, acc, seen) in
+        grind-emit-m3-outer gg rest all-muls s ords e1 a1 s1
 
-  grind-la-mono-lemmas :: GrindGraph -> List GrindFact -> List Proposition -> List Proposition
-  grind-la-mono-lemmas gg facts acc =
+  grind-la-mono-lemmas :: GrindGraph -> List GrindFact -> (List Proposition, GMap (List Proposition)) -> List Proposition
+  grind-la-mono-lemmas gg facts state =
+    let (acc, seen) = state in
     let muls = grind-collect-mul-nodes gg (gg.gg-nodes) [] in
     case muls of
       [] -> acc
@@ -8132,20 +8249,20 @@ module Cinch.Core where
         let (s1, ords1) = grind-collect-fact-signs gg facts s0 [] in
         let (signs, ords) = case ords1 of [] -> (s1, ords1); _ : _ -> grind-close-signs-ords 4 s1 ords1 in
         let sqs = grind-collect-squares muls [] in
-        let (e1, a1) = grind-emit-sq-lemmas gg muls signs 0 acc in
-        let (e2, a2) = if list-length sqs >= (2 :: Nat) then grind-emit-amgm-outer gg sqs muls e1 a1 else (e1, a1) in
-        let (e3, a3) = grind-emit-m2-lemmas gg muls signs e2 a2 in
-        let (e4, a4) = case ords of [] -> (e3, a3); _ : _ -> grind-emit-m1-outer gg muls muls signs ords e3 a3 in
-        let (_, a5) = case (muls, ords) of
-              (_ : _ : _, _ : _) -> grind-emit-m3-outer gg muls muls signs ords e4 a4
-              other -> (e4, a4) in
+        let (e1, a1, sm1) = grind-emit-sq-lemmas gg muls signs 0 acc seen in
+        let (e2, a2, sm2) = if list-length sqs >= (2 :: Nat) then grind-emit-amgm-outer gg sqs muls e1 a1 sm1 else (e1, a1, sm1) in
+        let (e3, a3, sm3) = grind-emit-m2-lemmas gg muls signs e2 a2 sm2 in
+        let (e4, a4, sm4) = case ords of [] -> (e3, a3, sm3); _ : _ -> grind-emit-m1-outer gg muls muls signs ords e3 a3 sm3 in
+        let (_, a5, _) = case (muls, ords) of
+              (_ : _ : _, _ : _) -> grind-emit-m3-outer gg muls muls signs ords e4 a4 sm4
+              other -> (e4, a4, sm4) in
         a5
 
   grind-la-hyps :: GrindGraph -> List GrindFact -> List Proposition
   grind-la-hyps gg facts =
-    let h1 = grind-la-hyps-facts gg facts [] in
-    let h2 = grind-la-bin-bridges gg (gg.gg-nodes) h1 in
-    grind-la-mono-lemmas gg facts h2
+    let st1 = grind-la-hyps-facts gg facts ([], gm-empty) in
+    let st2 = grind-la-bin-bridges gg (gg.gg-nodes) st1 in
+    grind-la-mono-lemmas gg facts st2
 
   grind-la-proves :: List Proposition -> Proposition -> Bool
   grind-la-proves hyps goal = case prove hyps goal of
@@ -8377,18 +8494,6 @@ module Cinch.Core where
   data GDiffOutcome where
     GDUnsat :: GDiffOutcome
     GDEqs :: List GDiffEq -> GDiffOutcome
-
-  grind-arith-hash :: Arithmetic -> U64
-  grind-arith-hash term = case term of
-    AInteger n -> grind-mix-u64 2166136261 (gm-u64-of-int n)
-    AVariable name -> grind-mix-u64 14695981039346656037 (grind-str-hash name)
-    APlus a b -> grind-mix-u64 (grind-mix-u64 31 (grind-arith-hash a)) (grind-arith-hash b)
-    AMinus a b -> grind-mix-u64 (grind-mix-u64 37 (grind-arith-hash a)) (grind-arith-hash b)
-    ATimes a b -> grind-mix-u64 (grind-mix-u64 41 (grind-arith-hash a)) (grind-arith-hash b)
-    ACall name args -> grind-mix-u64 (grind-mix-u64 43 (grind-str-hash name)) (grind-arith-hash args)
-    AArgument x rest -> grind-mix-u64 (grind-mix-u64 47 (grind-arith-hash x)) (grind-arith-hash rest)
-    AArgumentsEnd -> 53
-    other -> 59
 
   record GVarTab where
     gvt-next :: Int

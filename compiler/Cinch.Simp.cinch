@@ -8,8 +8,11 @@ module Cinch.Simp where
 
   import Algebra.Semigroup
   import Cinch.Proof (Arithmetic, AInteger, AVariable, APlus, AMinus, ATimes, ACall, AArgument, AArgumentsEnd, Comparison, Less, AtMost, Equal, Unequal, AtLeast, Greater, Proposition, PTruth, PFalsehood, PCompare, PBoth, PEither, PNegate, comparison-equal)
-  import Data.Int (int-div)
-  import Data.String (string-compare)
+  import Data.Bytes (bytes-len, bytes-get)
+  import Data.Int (int-div, int-rem, int-to-i64)
+  import Data.Nat (nat-to-i64)
+  import Data.String (string-compare, string-to-bytes)
+  import Prim.Machine (wrapping-i64-to-u32, wrapping-i64-to-u64, wrapping-add-u32, wrapping-mul-u64, bit-and-u64, bit-or-u64, bit-xor-u64, wrapping-shl-u64, wrapping-shr-u64, eq-u64, ne-u64)
 
   export STerm, SInt, SVar, SAdd, SSub, SMul, SApp, SArg, SArgsEnd, sapp, sargs-from-list, sargs-to-list
   export SProp, SLit, SCmp, SNot, SAnd, SOr, SPred, SAtom
@@ -44,9 +47,91 @@ module Cinch.Simp where
     poly-terms :: List (List STerm, Int)
 
   record SContext where
-    ctx-rules :: List SRule
-    ctx-facts :: List SProp
+    ctx-rules :: SMap (List SRule)
+    ctx-facts :: SMap (List SProp)
     ctx-contra :: Bool
+
+  data SMap a where
+    SMEmpty :: SMap a
+    SMLeaf :: U64 -> a -> SMap a
+    SMNode :: SMap a -> SMap a -> SMap a -> SMap a -> SMap a
+
+  sm-empty :: forall a. SMap a
+  sm-empty = SMEmpty
+
+  sm-u64-of-int :: Int -> U64
+  sm-u64-of-int x =
+    if -9223372036854775808 <= x && x <= 9223372036854775807 then wrapping-i64-to-u64 (int-to-i64 x)
+    else
+      let r = int-rem x 9223372036854775807 in
+      if -9223372036854775808 <= r && r <= 9223372036854775807 then wrapping-i64-to-u64 (int-to-i64 r)
+      else 0
+
+  sm-lookup-u64-at :: forall a. Nat -> U32 -> U64 -> SMap a -> Option a
+  sm-lookup-u64-at fuel shift key m = case m of
+    SMEmpty -> None
+    SMLeaf k v -> if eq-u64 k key then Some v else None
+    SMNode c0 c1 c2 c3 ->
+      if fuel == 0 then None
+      else
+        let s = bit-and-u64 (wrapping-shr-u64 key shift) 3 in
+        let child = if eq-u64 s 0 then c0 else if eq-u64 s 1 then c1 else if eq-u64 s 2 then c2 else c3 in
+        sm-lookup-u64-at (fuel - 1) (wrapping-add-u32 shift 2) key child
+
+  sm-lookup-u64 :: forall a. U64 -> SMap a -> Option a
+  sm-lookup-u64 key m = sm-lookup-u64-at 32 0 key m
+
+  sm-node-with :: forall a. U64 -> SMap a -> SMap a
+  sm-node-with slot child =
+    if eq-u64 slot 0 then SMNode child SMEmpty SMEmpty SMEmpty
+    else if eq-u64 slot 1 then SMNode SMEmpty child SMEmpty SMEmpty
+    else if eq-u64 slot 2 then SMNode SMEmpty SMEmpty child SMEmpty
+    else SMNode SMEmpty SMEmpty SMEmpty child
+
+  sm-node-pair :: forall a. U64 -> SMap a -> U64 -> SMap a -> SMap a
+  sm-node-pair s1 l1 s2 l2 =
+    let c0 = if eq-u64 s1 0 then l1 else if eq-u64 s2 0 then l2 else SMEmpty in
+    let c1 = if eq-u64 s1 1 then l1 else if eq-u64 s2 1 then l2 else SMEmpty in
+    let c2 = if eq-u64 s1 2 then l1 else if eq-u64 s2 2 then l2 else SMEmpty in
+    let c3 = if eq-u64 s1 3 then l1 else if eq-u64 s2 3 then l2 else SMEmpty in
+    SMNode c0 c1 c2 c3
+
+  sm-set-u64-at :: forall a. Nat -> U32 -> U64 -> a -> SMap a -> SMap a
+  sm-set-u64-at fuel shift key val m = case m of
+    SMEmpty -> SMLeaf key val
+    SMLeaf k2 v2 ->
+      if eq-u64 key k2 || fuel == 0 then SMLeaf key val
+      else
+        let s1 = bit-and-u64 (wrapping-shr-u64 key shift) 3 in
+        let s2 = bit-and-u64 (wrapping-shr-u64 k2 shift) 3 in
+        if ne-u64 s1 s2 then sm-node-pair s1 (SMLeaf key val) s2 (SMLeaf k2 v2)
+        else sm-node-with s1 (sm-set-u64-at (fuel - 1) (wrapping-add-u32 shift 2) key val m)
+    SMNode c0 c1 c2 c3 ->
+      if fuel == 0 then SMLeaf key val
+      else
+        let s = bit-and-u64 (wrapping-shr-u64 key shift) 3 in
+        let ns = wrapping-add-u32 shift 2 in
+        let nf = fuel - 1 in
+        if eq-u64 s 0 then SMNode (sm-set-u64-at nf ns key val c0) c1 c2 c3
+        else if eq-u64 s 1 then SMNode c0 (sm-set-u64-at nf ns key val c1) c2 c3
+        else if eq-u64 s 2 then SMNode c0 c1 (sm-set-u64-at nf ns key val c2) c3
+        else SMNode c0 c1 c2 (sm-set-u64-at nf ns key val c3)
+
+  sm-set-u64 :: forall a. U64 -> a -> SMap a -> SMap a
+  sm-set-u64 key val m = sm-set-u64-at 32 0 key val m
+
+  sm-mix-u64 :: U64 -> U64 -> U64
+  sm-mix-u64 h x = wrapping-mul-u64 (bit-xor-u64 h x) 1099511628211
+
+  sm-bytes-hash :: Bytes -> Nat -> U64 -> U64
+  sm-bytes-hash bs i h =
+    if i < bytes-len bs then
+      let b = wrapping-i64-to-u64 (nat-to-i64 (bytes-get bs i)) in
+      sm-bytes-hash bs (i + 1) (sm-mix-u64 h b)
+    else h
+
+  sm-str-hash :: String -> U64
+  sm-str-hash s = sm-bytes-hash (string-to-bytes s) 0 14695981039346656037
 
   -- Overflow-safe integer arithmetic within +-HALF_MAX (i64::MAX / 2).
   -- Exceeding these bounds simply skips constant folding rather than wrapping.
@@ -200,7 +285,27 @@ module Cinch.Simp where
     if w /= 0 then w else sterm-compare-lex a b
 
   sterm-equal :: STerm -> STerm -> Bool
-  sterm-equal a b = sterm-compare a b == 0
+  sterm-equal a b = case (a, b) of
+    (SInt x, SInt y) -> x == y
+    (SVar x, SVar y) -> x == y
+    (SAdd x1 y1, SAdd x2 y2) -> sterm-equal x1 x2 && sterm-equal y1 y2
+    (SSub x1 y1, SSub x2 y2) -> sterm-equal x1 x2 && sterm-equal y1 y2
+    (SMul x1 y1, SMul x2 y2) -> sterm-equal x1 x2 && sterm-equal y1 y2
+    (SApp f1 xs1, SApp f2 xs2) -> f1 == f2 && sterm-equal xs1 xs2
+    (SArg x1 xs1, SArg x2 xs2) -> sterm-equal x1 x2 && sterm-equal xs1 xs2
+    (SArgsEnd, SArgsEnd) -> True
+    other -> False
+
+  sterm-hash :: STerm -> U64
+  sterm-hash t = case t of
+    SInt n -> sm-mix-u64 2166136261 (sm-u64-of-int n)
+    SVar s -> sm-mix-u64 14695981039346656037 (sm-str-hash s)
+    SAdd a b -> sm-mix-u64 (sm-mix-u64 31 (sterm-hash a)) (sterm-hash b)
+    SSub a b -> sm-mix-u64 (sm-mix-u64 37 (sterm-hash a)) (sterm-hash b)
+    SMul a b -> sm-mix-u64 (sm-mix-u64 41 (sterm-hash a)) (sterm-hash b)
+    SApp f args -> sm-mix-u64 (sm-mix-u64 43 (sm-str-hash f)) (sterm-hash args)
+    SArg x rest -> sm-mix-u64 (sm-mix-u64 47 (sterm-hash x)) (sterm-hash rest)
+    SArgsEnd -> 53
 
   sterm-contains :: STerm -> STerm -> Bool
   sterm-contains haystack needle =
@@ -260,7 +365,26 @@ module Cinch.Simp where
       other -> 0
 
   sprop-equal :: SProp -> SProp -> Bool
-  sprop-equal a b = sprop-compare a b == 0
+  sprop-equal a b = case (a, b) of
+    (SLit x, SLit y) -> (x && y) || (not x && not y)
+    (SAtom x, SAtom y) -> x == y
+    (SPred f1 a1, SPred f2 a2) -> f1 == f2 && sterm-equal a1 a2
+    (SCmp o1 a1 b1, SCmp o2 a2 b2) -> comparison-equal o1 o2 && sterm-equal a1 a2 && sterm-equal b1 b2
+    (SNot x, SNot y) -> sprop-equal x y
+    (SAnd a1 b1, SAnd a2 b2) -> sprop-equal a1 a2 && sprop-equal b1 b2
+    (SOr a1 b1, SOr a2 b2) -> sprop-equal a1 a2 && sprop-equal b1 b2
+    other -> False
+
+  sprop-hash :: SProp -> U64
+  sprop-hash p = case p of
+    SLit True -> 11
+    SLit False -> 13
+    SAtom s -> sm-mix-u64 17 (sm-str-hash s)
+    SPred f a -> sm-mix-u64 (sm-mix-u64 19 (sm-str-hash f)) (sterm-hash a)
+    SCmp op a b -> sm-mix-u64 (sm-mix-u64 (sm-u64-of-int (cmp-tag op)) (sterm-hash a)) (sterm-hash b)
+    SNot x -> sm-mix-u64 23 (sprop-hash x)
+    SAnd a b -> sm-mix-u64 (sm-mix-u64 29 (sprop-hash a)) (sprop-hash b)
+    SOr a b -> sm-mix-u64 (sm-mix-u64 31 (sprop-hash a)) (sprop-hash b)
 
   -- Bounded canonical multivariate polynomial over atomic STerm factors.
   max-poly-terms :: Nat
@@ -524,33 +648,38 @@ module Cinch.Simp where
     other -> (lhs, rhs)
 
   -- Term and proposition simplification with oriented rules + helper unfolding.
-  match-rule :: STerm -> List SRule -> Option STerm
-  match-rule term rules = case rules of
+  match-rule-bucket :: STerm -> List SRule -> Option STerm
+  match-rule-bucket term rules = case rules of
     [] -> None
-    (SRule lhs rhs) : rest -> if sterm-equal term lhs then Some rhs else match-rule term rest
+    (SRule lhs rhs) : rest -> if sterm-equal term lhs then Some rhs else match-rule-bucket term rest
 
-  simplify-sterm :: (String -> List STerm -> Option STerm) -> List SRule -> Nat -> STerm -> STerm
-  simplify-sterm unfold rules fuel term =
+  match-rule :: STerm -> SMap (List SRule) -> Option STerm
+  match-rule term rule-map = case sm-lookup-u64 (sterm-hash term) rule-map of
+    None -> None
+    Some bucket -> match-rule-bucket term bucket
+
+  simplify-sterm :: (String -> List STerm -> Option STerm) -> SMap (List SRule) -> Nat -> STerm -> STerm
+  simplify-sterm unfold rule-map fuel term =
     if fuel == 0 then term
     else
       let next-fuel = fuel - 1 in
       let cur0 = (case term of
-        SAdd a b -> SAdd (simplify-sterm unfold rules next-fuel a) (simplify-sterm unfold rules next-fuel b)
-        SSub a b -> SSub (simplify-sterm unfold rules next-fuel a) (simplify-sterm unfold rules next-fuel b)
-        SMul a b -> SMul (simplify-sterm unfold rules next-fuel a) (simplify-sterm unfold rules next-fuel b)
-        SApp f args -> SApp f (simplify-sterm unfold rules next-fuel args)
-        SArg x xs -> SArg (simplify-sterm unfold rules next-fuel x) (simplify-sterm unfold rules next-fuel xs)
+        SAdd a b -> SAdd (simplify-sterm unfold rule-map next-fuel a) (simplify-sterm unfold rule-map next-fuel b)
+        SSub a b -> SSub (simplify-sterm unfold rule-map next-fuel a) (simplify-sterm unfold rule-map next-fuel b)
+        SMul a b -> SMul (simplify-sterm unfold rule-map next-fuel a) (simplify-sterm unfold rule-map next-fuel b)
+        SApp f args -> SApp f (simplify-sterm unfold rule-map next-fuel args)
+        SArg x xs -> SArg (simplify-sterm unfold rule-map next-fuel x) (simplify-sterm unfold rule-map next-fuel xs)
         other -> other) in
-      case match-rule cur0 rules of
-        Some dst -> simplify-sterm unfold rules next-fuel dst
+      case match-rule cur0 rule-map of
+        Some dst -> simplify-sterm unfold rule-map next-fuel dst
         None ->
           let cur1 = poly-normalize cur0 in
-          let after-poly = (if sterm-equal cur1 cur0 then None else match-rule cur1 rules) in
+          let after-poly = (if sterm-equal cur1 cur0 then None else match-rule cur1 rule-map) in
           case after-poly of
-            Some dst -> simplify-sterm unfold rules next-fuel dst
+            Some dst -> simplify-sterm unfold rule-map next-fuel dst
             None -> case cur1 of
               SApp f args -> case unfold f (sargs-to-list args) of
-                Some unfolded -> if sterm-equal unfolded cur1 then cur1 else simplify-sterm unfold rules next-fuel unfolded
+                Some unfolded -> if sterm-equal unfolded cur1 then cur1 else simplify-sterm unfold rule-map next-fuel unfolded
                 None -> cur1
               other -> cur1
 
@@ -572,7 +701,7 @@ module Cinch.Simp where
   no-unfold name args = None
 
   is-complementary :: SProp -> SProp -> Bool
-  is-complementary a b = sprop-equal (simplify-sprop-once no-unfold [] (negate-sprop a)) b
+  is-complementary a b = sprop-equal (simplify-sprop-once no-unfold sm-empty (negate-sprop a)) b
 
   eval-cmp-from-diff :: Comparison -> STerm -> STerm -> Option Bool
   eval-cmp-from-diff op a b =
@@ -609,31 +738,31 @@ module Cinch.Simp where
               SCmp op b2 a2
             else SCmp op a2 b2
 
-  simplify-sprop-once :: (String -> List STerm -> Option STerm) -> List SRule -> SProp -> SProp
-  simplify-sprop-once unfold rules prop = case prop of
+  simplify-sprop-once :: (String -> List STerm -> Option STerm) -> SMap (List SRule) -> SProp -> SProp
+  simplify-sprop-once unfold rule-map prop = case prop of
     SLit b -> SLit b
     SAtom name -> SAtom name
     SCmp op a b ->
-      let sa = simplify-sterm unfold rules 32 a in
-      let sb = simplify-sterm unfold rules 32 b in
+      let sa = simplify-sterm unfold rule-map 32 a in
+      let sb = simplify-sterm unfold rule-map 32 b in
       simplify-scmp op sa sb
     SPred name a ->
-      let sa = simplify-sterm unfold rules 32 a in
+      let sa = simplify-sterm unfold rule-map 32 a in
       if name == "NonZero" then simplify-scmp Unequal sa (SInt 0)
       else SPred name sa
     SNot inner ->
-      let s = simplify-sprop-once unfold rules inner in
+      let s = simplify-sprop-once unfold rule-map inner in
       let neg = negate-sprop s in
       (case neg of
         SNot _ -> neg
         SLit _ -> neg
-        other -> simplify-sprop-once unfold rules neg)
+        other -> simplify-sprop-once unfold rule-map neg)
     SAnd a b ->
-      let sa = simplify-sprop-once unfold rules a in
+      let sa = simplify-sprop-once unfold rule-map a in
       (case sa of
         SLit False -> SLit False
         other ->
-          let sb = simplify-sprop-once unfold rules b in
+          let sb = simplify-sprop-once unfold rule-map b in
           (case (sa, sb) of
             (SLit True, _) -> sb
             (_, SLit True) -> sa
@@ -644,11 +773,11 @@ module Cinch.Simp where
               else if sprop-compare sa sb > 0 then SAnd sb sa
               else SAnd sa sb))
     SOr a b ->
-      let sa = simplify-sprop-once unfold rules a in
+      let sa = simplify-sprop-once unfold rule-map a in
       (case sa of
         SLit True -> SLit True
         other ->
-          let sb = simplify-sprop-once unfold rules b in
+          let sb = simplify-sprop-once unfold rule-map b in
           (case (sa, sb) of
             (SLit False, _) -> sb
             (_, SLit False) -> sa
@@ -659,16 +788,16 @@ module Cinch.Simp where
               else if sprop-compare sa sb > 0 then SOr sb sa
               else SOr sa sb))
 
-  simplify-sprop-loop :: (String -> List STerm -> Option STerm) -> List SRule -> Nat -> SProp -> SProp
-  simplify-sprop-loop unfold rules fuel prop =
+  simplify-sprop-loop :: (String -> List STerm -> Option STerm) -> SMap (List SRule) -> Nat -> SProp -> SProp
+  simplify-sprop-loop unfold rule-map fuel prop =
     if fuel == 0 then prop
     else
-      let next = simplify-sprop-once unfold rules prop in
+      let next = simplify-sprop-once unfold rule-map prop in
       if sprop-equal next prop then prop
-      else simplify-sprop-loop unfold rules (fuel - 1) next
+      else simplify-sprop-loop unfold rule-map (fuel - 1) next
 
-  simplify-sprop-fixpoint :: (String -> List STerm -> Option STerm) -> List SRule -> SProp -> SProp
-  simplify-sprop-fixpoint unfold rules prop = simplify-sprop-loop unfold rules 16 prop
+  simplify-sprop-fixpoint :: (String -> List STerm -> Option STerm) -> SMap (List SRule) -> SProp -> SProp
+  simplify-sprop-fixpoint unfold rule-map prop = simplify-sprop-loop unfold rule-map 16 prop
 
   -- Hypothesis unpacking, equality orientation, and bounded inter-reduction.
   unpack-sprop :: SProp -> List SProp
@@ -681,7 +810,7 @@ module Cinch.Simp where
   simplify-initial-hyps unfold hyps = case hyps of
     [] -> ([], False)
     first : rest ->
-      let sp = simplify-sprop-fixpoint unfold [] first in
+      let sp = simplify-sprop-fixpoint unfold sm-empty first in
       let is-false = (case sp of SLit False -> True; other -> False) in
       case simplify-initial-hyps unfold rest of
         (more, contra) -> (unpack-sprop sp <> more, is-false || contra)
@@ -692,84 +821,108 @@ module Cinch.Simp where
     (SCmp Equal l r) : rest -> (l, r) : (collect-direct-eqs rest)
     other : rest -> collect-direct-eqs rest
 
-  collect-antisym-pairs :: STerm -> STerm -> List SProp -> List (STerm, STerm)
-  collect-antisym-pairs a b rest = case rest of
+  spair-has :: STerm -> STerm -> List (STerm, STerm) -> Bool
+  spair-has a b xs = case xs of
+    [] -> False
+    (x, y) : rest -> (sterm-equal a x && sterm-equal b y) || spair-has a b rest
+
+  collect-antisym-scan :: List SProp -> SMap (List (STerm, STerm)) -> List (STerm, STerm)
+  collect-antisym-scan facts seen = case facts of
     [] -> []
-    (SCmp AtMost c d) : more ->
-      if sterm-equal a d && sterm-equal b c then (a, b) : (collect-antisym-pairs a b more)
-      else collect-antisym-pairs a b more
-    other : more -> collect-antisym-pairs a b more
+    (SCmp AtMost a b) : rest ->
+      let h-rev = sm-mix-u64 (sterm-hash b) (sterm-hash a) in
+      let has-rev = case sm-lookup-u64 h-rev seen of
+            Some bs -> spair-has b a bs
+            None -> False in
+      let h-fwd = sm-mix-u64 (sterm-hash a) (sterm-hash b) in
+      let fwd-b = case sm-lookup-u64 h-fwd seen of Some bs -> bs; None -> [] in
+      let next-seen = if spair-has a b fwd-b then seen else sm-set-u64 h-fwd ((a, b) : fwd-b) seen in
+      let tail = collect-antisym-scan rest next-seen in
+      if has-rev then (b, a) : tail else tail
+    other : rest -> collect-antisym-scan rest seen
 
-  collect-antisym-eqs :: List SProp -> List (STerm, STerm)
-  collect-antisym-eqs facts = case facts of
-    [] -> []
-    (SCmp AtMost a b) : rest -> collect-antisym-pairs a b rest <> collect-antisym-eqs rest
-    other : rest -> collect-antisym-eqs rest
+  rule-insert-map :: SRule -> SMap (List SRule) -> SMap (List SRule)
+  rule-insert-map rule rule-map = case rule of
+    SRule lhs _ ->
+      let h = sterm-hash lhs in
+      let bucket = case sm-lookup-u64 h rule-map of Some xs -> xs; None -> [] in
+      sm-set-u64 h (rule : bucket) rule-map
 
-  find-rule-with-lhs :: STerm -> List SRule -> Option STerm
-  find-rule-with-lhs lhs rules = case rules of
-    [] -> None
-    (SRule f t) : rest -> if sterm-equal f lhs then Some t else find-rule-with-lhs lhs rest
+  build-rule-map :: List SRule -> SMap (List SRule) -> SMap (List SRule)
+  build-rule-map rules acc = case rules of
+    [] -> acc
+    r : rest -> build-rule-map rest (rule-insert-map r acc)
 
-  replace-rule-rhs :: STerm -> STerm -> List SRule -> List SRule
-  replace-rule-rhs lhs new-rhs rules = case rules of
+  replace-rule-bucket :: STerm -> STerm -> List SRule -> List SRule
+  replace-rule-bucket lhs new-rhs rules = case rules of
     [] -> []
     (SRule f t) : rest ->
       if sterm-equal f lhs then (SRule f new-rhs) : rest
-      else (SRule f t) : (replace-rule-rhs lhs new-rhs rest)
+      else (SRule f t) : (replace-rule-bucket lhs new-rhs rest)
 
-  inter-reduce-rules :: (String -> List STerm -> Option STerm) -> SRule -> List SRule -> (List SRule, List (STerm, STerm))
-  inter-reduce-rules unfold new-rule rules = case new-rule of
+  replace-rule-rhs :: STerm -> STerm -> List SRule -> SMap (List SRule) -> (List SRule, SMap (List SRule))
+  replace-rule-rhs lhs new-rhs rules rule-map =
+    let h = sterm-hash lhs in
+    let bucket = case sm-lookup-u64 h rule-map of Some xs -> xs; None -> [] in
+    (replace-rule-bucket lhs new-rhs rules, sm-set-u64 h (replace-rule-bucket lhs new-rhs bucket) rule-map)
+
+  inter-reduce-rules :: (String -> List STerm -> Option STerm) -> SRule -> SMap (List SRule) -> List SRule -> (List SRule, List (STerm, STerm))
+  inter-reduce-rules unfold new-rule single-map rules = case new-rule of
     SRule lhs rhs -> case rules of
       [] -> ([], [])
-      (SRule olhs orhs) : rest -> case inter-reduce-rules unfold new-rule rest of
+      (SRule olhs orhs) : rest -> case inter-reduce-rules unfold new-rule single-map rest of
         (kept, requeued) ->
           if sterm-contains olhs lhs then (kept, (olhs, orhs) : requeued)
           else if sterm-contains orhs lhs then
-            let reduced-rhs = simplify-sterm unfold [new-rule] 32 orhs in
+            let reduced-rhs = simplify-sterm unfold single-map 32 orhs in
             if not (sterm-equal olhs reduced-rhs) && not (sterm-contains reduced-rhs olhs) then
               ((SRule olhs reduced-rhs) : kept, requeued)
             else (kept, (olhs, reduced-rhs) : requeued)
           else ((SRule olhs orhs) : kept, requeued)
 
-  complete-rules :: (String -> List STerm -> Option STerm) -> Nat -> List (STerm, STerm) -> List SRule -> Bool -> (List SRule, Bool)
-  complete-rules unfold fuel queue rules contra =
-    if fuel == 0 then (rules, contra)
+  complete-rules :: (String -> List STerm -> Option STerm) -> Nat -> List (STerm, STerm) -> List SRule -> SMap (List SRule) -> Bool -> (SMap (List SRule), Bool)
+  complete-rules unfold fuel queue rules rule-map contra =
+    if fuel == 0 then (rule-map, contra)
     else case queue of
-      [] -> (rules, contra)
+      [] -> (rule-map, contra)
       (raw-l, raw-r) : rest ->
-        let l0 = simplify-sterm unfold rules 32 raw-l in
-        let r0 = simplify-sterm unfold rules 32 raw-r in
+        let l0 = simplify-sterm unfold rule-map 32 raw-l in
+        let r0 = simplify-sterm unfold rule-map 32 raw-r in
         let (l, r) = cancel-common-additive l0 r0 in
-        if sterm-equal l r then complete-rules unfold (fuel - 1) rest rules contra
+        if sterm-equal l r then complete-rules unfold (fuel - 1) rest rules rule-map contra
         else case eval-cmp-from-diff Equal l r of
-          Some False -> complete-rules unfold (fuel - 1) rest rules True
+          Some False -> complete-rules unfold (fuel - 1) rest rules rule-map True
           other ->
             let ord = sterm-compare l r in
-            if ord == 0 then complete-rules unfold (fuel - 1) rest rules contra
+            if ord == 0 then complete-rules unfold (fuel - 1) rest rules rule-map contra
             else
               let (lhs, rhs) = if ord > 0 then (l, r) else (r, l) in
-              if sterm-contains rhs lhs then complete-rules unfold (fuel - 1) rest rules contra
-              else case find-rule-with-lhs lhs rules of
+              if sterm-contains rhs lhs then complete-rules unfold (fuel - 1) rest rules rule-map contra
+              else case match-rule lhs rule-map of
                 Some existing-rhs ->
-                  if sterm-equal existing-rhs rhs then complete-rules unfold (fuel - 1) rest rules contra
+                  if sterm-equal existing-rhs rhs then complete-rules unfold (fuel - 1) rest rules rule-map contra
                   else
-                    let next-rules = if sterm-compare existing-rhs rhs > 0 then replace-rule-rhs lhs rhs rules else rules in
-                    complete-rules unfold (fuel - 1) (rest <> [(existing-rhs, rhs)]) next-rules contra
+                    let (next-rules, next-map) =
+                          if sterm-compare existing-rhs rhs > 0 then replace-rule-rhs lhs rhs rules rule-map
+                          else (rules, rule-map) in
+                    complete-rules unfold (fuel - 1) (rest <> [(existing-rhs, rhs)]) next-rules next-map contra
                 None ->
-                  if list-length rules >= 64 then complete-rules unfold (fuel - 1) rest rules contra
+                  if list-length rules >= 64 then complete-rules unfold (fuel - 1) rest rules rule-map contra
                   else
                     let nr = SRule lhs rhs in
-                    case inter-reduce-rules unfold nr rules of
-                      (kept, requeued) -> complete-rules unfold (fuel - 1) (rest <> requeued) (kept <> [nr]) contra
+                    let single-map = rule-insert-map nr sm-empty in
+                    case inter-reduce-rules unfold nr single-map rules of
+                      (kept, requeued) ->
+                        let next-rules = kept <> [nr] in
+                        complete-rules unfold (fuel - 1) (rest <> requeued) next-rules (build-rule-map next-rules sm-empty) contra
 
-  simplify-hyps-with-rules :: (String -> List STerm -> Option STerm) -> List SRule -> List SProp -> (List SProp, Bool)
-  simplify-hyps-with-rules unfold rules facts = case facts of
+  simplify-hyps-with-rules :: (String -> List STerm -> Option STerm) -> SMap (List SRule) -> List SProp -> (List SProp, Bool)
+  simplify-hyps-with-rules unfold rule-map facts = case facts of
     [] -> ([], False)
     first : rest ->
-      let sp = simplify-sprop-fixpoint unfold rules first in
+      let sp = simplify-sprop-fixpoint unfold rule-map first in
       let is-false = (case sp of SLit False -> True; other -> False) in
-      case simplify-hyps-with-rules unfold rules rest of
+      case simplify-hyps-with-rules unfold rule-map rest of
         (more, contra) -> (unpack-sprop sp <> more, is-false || contra)
 
   sprop-member :: SProp -> List SProp -> Bool
@@ -777,24 +930,39 @@ module Cinch.Simp where
     [] -> False
     first : rest -> sprop-equal wanted first || sprop-member wanted rest
 
-  has-contradictory-pair :: List SProp -> Bool
-  has-contradictory-pair facts = case facts of
+  sprop-member-map :: SProp -> SMap (List SProp) -> Bool
+  sprop-member-map wanted fact-map = case sm-lookup-u64 (sprop-hash wanted) fact-map of
+    None -> False
+    Some bucket -> sprop-member wanted bucket
+
+  build-fact-map :: List SProp -> SMap (List SProp) -> SMap (List SProp)
+  build-fact-map facts acc = case facts of
+    [] -> acc
+    p : rest ->
+      let h = sprop-hash p in
+      let bucket = case sm-lookup-u64 h acc of Some xs -> xs; None -> [] in
+      let next-acc = if sprop-member p bucket then acc else sm-set-u64 h (p : bucket) acc in
+      build-fact-map rest next-acc
+
+  has-contradictory-pair :: List SProp -> SMap (List SProp) -> Bool
+  has-contradictory-pair facts fact-map = case facts of
     [] -> False
     first : rest ->
-      let neg = simplify-sprop-once no-unfold [] (negate-sprop first) in
-      sprop-member neg rest || has-contradictory-pair rest
+      let neg = simplify-sprop-once no-unfold sm-empty (negate-sprop first) in
+      sprop-member-map neg fact-map || has-contradictory-pair rest fact-map
 
   build-simp-context :: (String -> List STerm -> Option STerm) -> List SProp -> SContext
   build-simp-context unfold raw-hyps =
     case simplify-initial-hyps unfold raw-hyps of
       (initial-facts, contra0) ->
-        let eqs = collect-direct-eqs initial-facts <> collect-antisym-eqs initial-facts in
-        case complete-rules unfold 128 eqs [] contra0 of
-          (rules, contra1) ->
-            case simplify-hyps-with-rules unfold rules initial-facts of
+        let eqs = collect-direct-eqs initial-facts <> collect-antisym-scan initial-facts sm-empty in
+        case complete-rules unfold 128 eqs [] sm-empty contra0 of
+          (rule-map, contra1) ->
+            case simplify-hyps-with-rules unfold rule-map initial-facts of
               (simplified-facts, contra2) ->
-                let contra = contra1 || contra2 || has-contradictory-pair simplified-facts in
-                SContext rules simplified-facts contra
+                let fact-map = build-fact-map simplified-facts sm-empty in
+                let contra = contra1 || contra2 || has-contradictory-pair simplified-facts fact-map in
+                SContext rule-map fact-map contra
 
   prove-subgoal :: (String -> List STerm -> Option STerm) -> SContext -> Nat -> SProp -> Bool
   prove-subgoal unfold ctx depth goal =
@@ -802,7 +970,7 @@ module Cinch.Simp where
     case norm of
       SLit True -> True
       other ->
-        if sprop-member norm (ctx.ctx-facts) then True
+        if sprop-member-map norm (ctx.ctx-facts) then True
         else if depth > 0 then
           (case norm of
             SAnd a b -> prove-subgoal unfold ctx (depth - 1) a && prove-subgoal unfold ctx (depth - 1) b
@@ -812,7 +980,7 @@ module Cinch.Simp where
 
   simp-prove :: (String -> List STerm -> Option STerm) -> List SProp -> SProp -> Bool
   simp-prove unfold hyps goal =
-    case simplify-sprop-fixpoint unfold [] goal of
+    case simplify-sprop-fixpoint unfold sm-empty goal of
       SLit True -> True
       other ->
         let ctx = build-simp-context unfold hyps in

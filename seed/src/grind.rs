@@ -159,6 +159,53 @@ struct EGraph {
     ctor_nodes: Vec<NodeId>,
     has_bin: bool,
     has_app: bool,
+    unfolded_apps: BitSet,
+}
+
+fn iterm_node_count(t: &ITerm, cap: usize) -> usize {
+    let mut total = 1usize;
+    let mut stack = vec![t];
+    while let Some(cur) = stack.pop() {
+        if total > cap {
+            return total;
+        }
+        match cur {
+            ITerm::Bin(_, a, b) => {
+                total += 2;
+                stack.push(a);
+                stack.push(b);
+            }
+            ITerm::App(f, args) => {
+                total += 1 + args.len();
+                stack.push(f);
+                for a in args {
+                    stack.push(a);
+                }
+            }
+            ITerm::Lam(_, body) => {
+                total += 1;
+                stack.push(body);
+            }
+            ITerm::Inst(call) => {
+                for d in &call.dictionaries {
+                    total += 1;
+                    stack.push(d);
+                }
+                for a in &call.arguments {
+                    match a {
+                        crate::types::IndexArgument::Value { value, .. }
+                        | crate::types::IndexArgument::Evidence(value) => {
+                            total += 1;
+                            stack.push(value);
+                        }
+                        _ => {}
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    total
 }
 
 fn push_pair(out: &mut Vec<(NodeId, NodeId)>, a: NodeId, b: NodeId) {
@@ -757,6 +804,7 @@ impl EGraph {
             ctor_nodes: Vec::new(),
             has_bin: false,
             has_app: false,
+            unfolded_apps: BitSet::new(),
         }
     }
 
@@ -1288,6 +1336,36 @@ impl EGraph {
                                     .is_some_and(|rid| self.find(rid) == self.find(id));
                                 if !already {
                                     app_evals.push((id, reduced, Just::Eval(pairs)));
+                                }
+                            }
+                        } else if !self.unfolded_apps.contains(id) {
+                            self.unfolded_apps.insert(id);
+                            let mut sym_args: Vec<ITerm> = Vec::with_capacity(args.len());
+                            let mut sym_pairs: Vec<(NodeId, NodeId)> = Vec::with_capacity(args.len());
+                            for &a in args {
+                                let rep = self.find(a);
+                                if let Some((c, nc)) = self.class_const(rep) {
+                                    sym_args.push(ITerm::Num(c.to_string().into()));
+                                    sym_pairs.push((a, nc));
+                                } else {
+                                    sym_args.push(self.node_terms[rep].clone());
+                                    if rep != a {
+                                        sym_pairs.push((a, rep));
+                                    }
+                                }
+                            }
+                            let sym_app = ITerm::App(
+                                Box::new(self.node_terms[*f].clone()),
+                                sym_args,
+                            );
+                            if let Some(reduced) = eval_app(&sym_app) {
+                                if reduced != sym_app && iterm_node_count(&reduced, 49) <= 48 {
+                                    let already = self
+                                        .lookup(&reduced)
+                                        .is_some_and(|rid| self.find(rid) == self.find(id));
+                                    if !already {
+                                        app_evals.push((id, reduced, Just::Eval(sym_pairs)));
+                                    }
                                 }
                             }
                         }
