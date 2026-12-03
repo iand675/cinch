@@ -6357,13 +6357,16 @@ module Cinch.Core where
       if next == 1 then 1 else grind-terms-gcd rest next
 
   grind-scale-div-terms :: Int -> List (List Int, Int) -> List (List Int, Int)
-  grind-scale-div-terms g terms = case terms of
-    [] -> []
-    (m, c) : rest -> (m, int-div c g) : (grind-scale-div-terms g rest)
+  grind-scale-div-terms g terms =
+    if g == 0 then terms
+    else case terms of
+      [] -> []
+      (m, c) : rest -> (m, int-div c g) : (grind-scale-div-terms g rest)
 
   grind-gpoly-div-exact :: Int -> GPoly -> GPoly
   grind-gpoly-div-exact g p =
-    GPoly (int-div (p.gp-const) g) (grind-scale-div-terms g (p.gp-terms)) (p.gp-witness)
+    if g == 0 then p
+    else GPoly (int-div (p.gp-const) g) (grind-scale-div-terms g (p.gp-terms)) (p.gp-witness)
 
   grind-mono-div :: List Int -> List Int -> Option (List Int)
   grind-mono-div m d = case d of
