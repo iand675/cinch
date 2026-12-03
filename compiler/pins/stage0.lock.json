@@ -1,11 +1,11 @@
 {
-  "commit": "7a2f9551810d72f82fa80ccdf23cc608f30d2129",
-  "description": "ABI 10 seed with symbolic promoted unfolding in grind and O(1)/dense-ID speedups in grind, omega, and simp.",
+  "commit": "819e019414e852481bf2109fa4f0d69ab3edcf02",
+  "description": "ABI 10 seed with SWAR packed monomials, SoA e-graph, epoch tables, NEON explain, and fast-path Simplex/Rat.",
   "patch": "compiler/seed/stage0.patch",
   "patch_sha256": "e6d92d662b708b720d4b30109f1bda620ec140f45f00928bd67aaa1e6054daf8",
-  "revision": "7a2f9551810d72f82fa80ccdf23cc608f30d2129",
+  "revision": "819e019414e852481bf2109fa4f0d69ab3edcf02",
   "runtime_abi": 10,
   "schema": 1,
-  "source_hash": "dcc49b5569cd48ca9cbb39b1b0d620d3540bee3d651561a0b1fc4ba7182301dd",
-  "source_sha256": "dcc49b5569cd48ca9cbb39b1b0d620d3540bee3d651561a0b1fc4ba7182301dd"
+  "source_hash": "d615aec8b5b2f6948943cc4b8aaf3001cf31a4f6c1d3e4c7789763633463aee2",
+  "source_sha256": "d615aec8b5b2f6948943cc4b8aaf3001cf31a4f6c1d3e4c7789763633463aee2"
 }
