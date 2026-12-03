@@ -1910,7 +1910,10 @@ module Cinch.Infer where
       None -> (if is-promoted-length-call kinds locals name args then
         convert-promoted-fn-app external kinds locals sp "Data.List.length" 1 True args st
         else case lookup-promoted-fn-in kinds name of
-          Some (canon, arity, ret-idx) -> convert-promoted-fn-app external kinds locals sp canon arity ret-idx args st
+          Some (canon, arity, True) -> convert-promoted-fn-app external kinds locals sp canon arity True args st
+          Some (canon, arity, False) -> (case context-total-observation name kinds of
+            Some _ -> convert-total-call external kinds locals sp name args st
+            None -> convert-promoted-fn-app external kinds locals sp canon arity False args st)
           other -> (case builtin-index-measure name of
             Some WordToNat -> (case args of
               TArg arg input (TArgsEnd end) -> (case convert-predicate-index external kinds locals (primitive-type "U32") input st of
