@@ -1957,10 +1957,20 @@ module Cinch.Typing where
       let owned = if additive then capture-usage declared patterns (CaptureUsage [] []) else CaptureUsage [] [] in
       let abort-err = (case owned.ids2 of
         [] -> None
-        ids -> if linear-across-abort (context.effects) ids False body then
-            Some (sp, "multiplicity %1: linear binder must be used exactly once on every path, and cannot stay live across an aborting effect")
+        ids -> if linear-across-abort context [] ids False body then
+            Some (sp, "multiplicity %1: linear binder must be used exactly once on every path, and cannot stay live across an aborting or cross-call effect")
           else None) in
-      case first-task-error abort-err (par-term-error context owned bound body) of
+      let multishot-aff-err = (case owned.ids of
+        [] -> None
+        ids -> if resource-across-multishot (context.effects) ids False body then
+            Some (sp, "multiplicity %aff: binder must be used at most once, and cannot stay live across a #[multishot] effect")
+          else None) in
+      let multishot-mut-err = (case mut-binding-ids bound of
+        [] -> None
+        ids -> if resource-across-multishot (context.effects) ids False body then
+            Some (sp, "an exclusive `Mut` borrow cannot stay live across a #[multishot] effect")
+          else None) in
+      case first-task-error abort-err (first-task-error multishot-aff-err (first-task-error multishot-mut-err (par-term-error context owned bound body))) of
         Some error -> Some error
         None -> par-clauses-error context additive prefix declared rest
   -- The `%1`/`%aff` parameters of this clause, by the binder's position: a
@@ -1996,50 +2006,120 @@ module Cinch.Typing where
     CPErasedValue sp ty id name -> (id, name, ty) : acc
     CPAs sp ty id name inner -> (id, name, ty) : acc
     other -> acc
+  mut-binding-ids :: List (Nat, String, UType) -> List Nat
+  mut-binding-ids bound = case bound of
+    [] -> []
+    (id, name, ty) : rest -> if task-type-holds-mut ty then id : (mut-binding-ids rest) else mut-binding-ids rest
+  type-holds-borrow :: UType -> Bool
+  type-holds-borrow ty = let base = task-base ty in case borrowed-carrier base of
+    Some _ -> True
+    None -> (case base of
+      UApp f x -> type-holds-borrow f || type-holds-borrow x
+      UFun a b -> type-holds-borrow a || type-holds-borrow b
+      UFunEff a row b -> type-holds-borrow a || type-holds-borrow b
+      UUsageArrow usage arrow -> type-holds-borrow arrow
+      UPi id name a row b -> type-holds-borrow a || type-holds-borrow b
+      UTuple fields -> type-holds-borrow fields
+      USigma id name domain body -> type-holds-borrow domain || type-holds-borrow body
+      UForall qs body -> type-holds-borrow body
+      UArg first rest -> type-holds-borrow first || type-holds-borrow rest
+      other -> False)
+  escaping-k-captures-region :: List (Nat, UType) -> Bool
+  escaping-k-captures-region free = case free of
+    [] -> False
+    (id, ty) : rest -> type-holds-borrow ty || task-type-holds-memo ty || task-scoped-type ty || escaping-k-captures-region rest
   par-term-error :: TypingContext -> CaptureUsage -> List (Nat, String, UType) -> CoreTerm -> Option (Span, String)
-  par-term-error context owned bound term = case term of
+  par-term-error context owned bound term = par-term-error-in context False False owned bound term
+  par-term-error-in :: TypingContext -> Bool -> Bool -> CaptureUsage -> List (Nat, String, UType) -> CoreTerm -> Option (Span, String)
+  par-term-error-in context in-scope in-memo owned bound term = case term of
     CPrimitive sp ty op (CArgument at f (CArgument bt g (CArgumentsEnd end))) | (op == "par-both") ->
       first-task-error (par-callback-error context (owned.ids) bound sp "parBoth" False f)
         (first-task-error (par-callback-error context (owned.ids) bound sp "parBoth" False g)
-          (first-task-error (par-term-error context owned bound f) (par-term-error context owned bound g)))
-    -- `parTabulate` takes (count, callback); `parMap` takes
-    -- (callback, array), so the callback is the first argument there.
+          (first-task-error (par-term-error-in context in-scope in-memo owned bound f) (par-term-error-in context in-scope in-memo owned bound g)))
     CPrimitive sp ty op (CArgument at first (CArgument bt second (CArgumentsEnd end))) | (op == "par-tabulate") ->
       first-task-error (par-callback-error context (owned.ids) bound sp "parTabulate" True second)
-        (first-task-error (par-term-error context owned bound first) (par-term-error context owned bound second))
-    -- `parMap`'s input becomes one array every participant reads, so its
-    -- element type must be `Share` (section 2.3). The elaboration lowered
-    -- the list through `array-from-list`, so the checked input's type is
-    -- already `Array elem` and `element-of` reads the element directly.
-    -- Results have no constraint: each is built by one participant and
-    -- moves to the caller at the join, like a task result.
+        (first-task-error (par-term-error-in context in-scope in-memo owned bound first) (par-term-error-in context in-scope in-memo owned bound second))
     CPrimitive sp ty op (CArgument at callback (CArgument bt input (CArgumentsEnd end))) | (op == "par-map") ->
       first-task-error (par-element-error context sp (core-type input))
         (first-task-error (par-callback-error context (owned.ids) bound sp "parMap" True callback)
-          (first-task-error (par-term-error context owned bound callback) (par-term-error context owned bound input)))
-    CPrimitive sp ty op args -> par-children-error context owned bound (term-children term)
+          (first-task-error (par-term-error-in context in-scope in-memo owned bound callback) (par-term-error-in context in-scope in-memo owned bound input)))
+    CPrimitive sp ty op (CArgument at inner (CArgumentsEnd end)) | (op == "val-local-scope") ->
+      let ms-err = (if row-has-multishot-effect (context.effects) (core-effects inner) then
+            Some (sp, "a #[multishot] effect cannot escape a `withLocal` stack-allocated scope")
+          else None) in
+      first-task-error ms-err (par-term-error-in context in-scope in-memo owned bound inner)
+    CPrimitive sp ty op args -> par-children-error-in context in-scope in-memo owned bound (term-children term)
+    CScope sp ty region evidence callback ->
+      let cb-row = (case scope-callback-parts (core-type callback) of
+            Some (owner, r, row, res) -> row
+            None -> empty-row) in
+      let ms-err = (if row-has-multishot-effect (context.effects) cb-row || row-has-multishot-effect (context.effects) (core-effects term) then
+            Some (sp, "a #[multishot] effect cannot escape a `withScope` structured concurrency boundary")
+          else None) in
+      first-task-error ms-err (par-term-error-in context True in-memo owned bound callback)
+    CMemoScope sp ty region body ->
+      let ms-err = (if row-has-multishot-effect (context.effects) (core-effects body) then
+            Some (sp, "a #[multishot] effect cannot cross a memo group (`~`) or active region boundary")
+          else None) in
+      first-task-error ms-err (par-term-error-in context in-scope True owned bound body)
+    CApplyEff sp ty row f x ->
+      let ms-err = (if row-has-multishot-effect (context.effects) row then
+            (if in-scope then Some (sp, "a #[multishot] effect cannot cross a `withScope` structured concurrency boundary")
+             else if in-memo then Some (sp, "a #[multishot] effect cannot cross a memo group (`~`) or active region boundary")
+             else None)
+          else None) in
+      first-task-error ms-err (par-children-error-in context in-scope in-memo owned bound [f, x])
+    CErasedApply sp ty row f witness ->
+      let ms-err = (if row-has-multishot-effect (context.effects) row then
+            (if in-scope then Some (sp, "a #[multishot] effect cannot cross a `withScope` structured concurrency boundary")
+             else if in-memo then Some (sp, "a #[multishot] effect cannot cross a memo group (`~`) or active region boundary")
+             else None)
+          else None) in
+      first-task-error ms-err (par-term-error-in context in-scope in-memo owned bound f)
     CHandler sp ty returned operations -> first-task-error (handler-usage-error context sp False term)
-      (par-children-error context owned bound [returned, operations])
+      (par-children-error-in context in-scope in-memo owned bound [returned, operations])
     CHandle sp ty label row body handled-by -> let ids = owned.ids2 in
       let needs-exact = case ids of [] -> False; other -> linear-continuation label ids False body in
-      first-task-error (if needs-exact then handler-usage-error context sp True handled-by else None)
-        (par-children-error context owned bound [body, handled-by])
+      let exact-err = if needs-exact then handler-usage-error context sp True handled-by else None in
+      let escape-err = (if handler-escapes-k handled-by then
+            (if in-scope then Some (sp, "region escape: a handler that lets its continuation escape cannot run inside `withScope`")
+             else if escaping-k-captures-region (task-free [] body) then
+               Some (sp, "region escape: borrowed or scoped value cannot be captured by an escaping continuation")
+             else None)
+          else None) in
+      first-task-error exact-err (first-task-error escape-err
+        (par-children-error-in context in-scope in-memo owned bound [body, handled-by]))
     CLambda sp ty p body ->
       let next-owned = capture-usage ty [p] owned in
+      let next-bound = par-binding p bound in
       let abort-err = (case next-owned.ids2 of
         [] -> None
-        ids -> if linear-across-abort (context.effects) ids False body then
-            Some (sp, "multiplicity %1: linear binder must be used exactly once on every path, and cannot stay live across an aborting effect")
+        ids -> if linear-across-abort context [] ids False body then
+            Some (sp, "multiplicity %1: linear binder must be used exactly once on every path, and cannot stay live across an aborting or cross-call effect")
           else None) in
-      first-task-error abort-err (par-term-error context next-owned (par-binding p bound) body)
-    CLet sp ty id name sc rhs body -> first-task-error (par-term-error context owned bound rhs) (par-term-error context owned ((id, name, scheme-body sc) : bound) body)
-    CWith sp ty given value body -> first-task-error (par-term-error context owned bound value) (par-term-error (with-copy-givens context [given]) owned bound body)
-    CQualIntro sp ty givens body -> par-term-error (with-copy-givens context givens) owned bound body
-    other -> par-children-error context owned bound (runtime-term-children term)
-  par-children-error :: TypingContext -> CaptureUsage -> List (Nat, String, UType) -> List CoreTerm -> Option (Span, String)
-  par-children-error context owned bound terms = case terms of
+      let multishot-aff-err = (case next-owned.ids of
+        [] -> None
+        ids -> if resource-across-multishot (context.effects) ids False body then
+            Some (sp, "multiplicity %aff: binder must be used at most once, and cannot stay live across a #[multishot] effect")
+          else None) in
+      let multishot-mut-err = (case mut-binding-ids next-bound of
+        [] -> None
+        ids -> if resource-across-multishot (context.effects) ids False body then
+            Some (sp, "an exclusive `Mut` borrow cannot stay live across a #[multishot] effect")
+          else None) in
+      first-task-error abort-err (first-task-error multishot-aff-err (first-task-error multishot-mut-err (par-term-error-in context in-scope in-memo next-owned next-bound body)))
+    CLet sp ty id name sc rhs body ->
+      let mut-err = (if task-type-holds-mut (scheme-body sc) && resource-across-multishot (context.effects) [id] False body then
+            Some (sp, "an exclusive `Mut` borrow cannot stay live across a #[multishot] effect")
+          else None) in
+      first-task-error mut-err (first-task-error (par-term-error-in context in-scope in-memo owned bound rhs) (par-term-error-in context in-scope in-memo owned ((id, name, scheme-body sc) : bound) body))
+    CWith sp ty given value body -> first-task-error (par-term-error-in context in-scope in-memo owned bound value) (par-term-error-in (with-copy-givens context [given]) in-scope in-memo owned bound body)
+    CQualIntro sp ty givens body -> par-term-error-in (with-copy-givens context givens) in-scope in-memo owned bound body
+    other -> par-children-error-in context in-scope in-memo owned bound (runtime-term-children term)
+  par-children-error-in :: TypingContext -> Bool -> Bool -> CaptureUsage -> List (Nat, String, UType) -> List CoreTerm -> Option (Span, String)
+  par-children-error-in context in-scope in-memo owned bound terms = case terms of
     [] -> None
-    first : rest -> first-task-error (par-term-error context owned bound first) (par-children-error context owned bound rest)
+    first : rest -> first-task-error (par-term-error-in context in-scope in-memo owned bound first) (par-children-error-in context in-scope in-memo owned bound rest)
   -- `parMap`'s element type (section 2.3): the input array is read by every
   -- participant, so a non-`Share` element is refused. The checked input is
   -- the `Array elem` the elaboration produced, so `element-of` reads the
@@ -2088,32 +2168,65 @@ module Cinch.Typing where
     CGuard sp ty guard body -> linear-continuation label ids (after || linear-reference ids body || linear-reference ids rest) guard
       || linear-continuation label ids after body
     other -> linear-continuation label ids after arm
-  linear-across-abort :: List CoreEffect -> List Nat -> Bool -> CoreTerm -> Bool
-  linear-across-abort effects ids after term = case term of
-    CApplyEff sp ty row f x -> (after && row-has-uninhabited-effect effects row) || linear-abort-sequence effects ids after [f, x]
-    CErasedApply sp ty row f witness -> (after && row-has-uninhabited-effect effects row) || linear-across-abort effects ids after f
-    CIf sp ty condition yes no -> linear-across-abort effects ids (after || linear-reference ids yes || linear-reference ids no) condition
-      || linear-across-abort effects ids after yes || linear-across-abort effects ids after no
-    CAlternative sp pat body rest -> linear-abort-arm effects ids after body rest || linear-across-abort effects ids after rest
+  handler-is-exact :: TypingContext -> CoreTerm -> Bool
+  handler-is-exact context term = case term of
+    CHandler sp ty returned clauses -> case handler-usage-error context sp True term of
+      None -> True
+      Some _ -> False
+    other -> False
+  linear-across-abort :: TypingContext -> List UType -> List Nat -> Bool -> CoreTerm -> Bool
+  linear-across-abort context exact-labels ids after term = case term of
+    CApplyEff sp ty row f x -> (after && row-has-unhandled-abort-effect (context.effects) exact-labels row) || linear-abort-sequence context exact-labels ids after [f, x]
+    CErasedApply sp ty row f witness -> (after && row-has-unhandled-abort-effect (context.effects) exact-labels row) || linear-across-abort context exact-labels ids after f
+    CIf sp ty condition yes no -> linear-across-abort context exact-labels ids (after || linear-reference ids yes || linear-reference ids no) condition
+      || linear-across-abort context exact-labels ids after yes || linear-across-abort context exact-labels ids after no
+    CAlternative sp pat body rest -> linear-abort-arm context exact-labels ids after body rest || linear-across-abort context exact-labels ids after rest
     CHandle sp ty inner residual body handled-by ->
-      (after && row-has-uninhabited-effect effects (core-effects term))
-      || linear-across-abort effects ids after body
-      || linear-across-abort effects ids after handled-by
+      let next-exact = if handler-is-exact context handled-by then inner : exact-labels else exact-labels in
+      (after && row-has-unhandled-abort-effect (context.effects) exact-labels (core-effects term))
+      || linear-across-abort context next-exact ids after body
+      || linear-across-abort context exact-labels ids after handled-by
     CLambda sp ty pat body -> False
     CHandler sp ty returned operations -> False
     CPolyIntro sp ty openings body -> False
     CQualIntro sp ty givens body -> False
     CPrimitive sp ty op args | (op == "thunk-delay") -> False
-    other -> linear-abort-sequence effects ids after (runtime-term-children term)
-  linear-abort-sequence :: List CoreEffect -> List Nat -> Bool -> List CoreTerm -> Bool
-  linear-abort-sequence effects ids after terms = case terms of
+    other -> linear-abort-sequence context exact-labels ids after (runtime-term-children term)
+  linear-abort-sequence :: TypingContext -> List UType -> List Nat -> Bool -> List CoreTerm -> Bool
+  linear-abort-sequence context exact-labels ids after terms = case terms of
     [] -> False
-    first : rest -> linear-across-abort effects ids (after || linear-suffix ids rest) first || linear-abort-sequence effects ids after rest
-  linear-abort-arm :: List CoreEffect -> List Nat -> Bool -> CoreTerm -> CoreTerm -> Bool
-  linear-abort-arm effects ids after arm rest = case arm of
-    CGuard sp ty guard body -> linear-across-abort effects ids (after || linear-reference ids body || linear-reference ids rest) guard
-      || linear-across-abort effects ids after body
-    other -> linear-across-abort effects ids after arm
+    first : rest -> linear-across-abort context exact-labels ids (after || linear-suffix ids rest) first || linear-abort-sequence context exact-labels ids after rest
+  linear-abort-arm :: TypingContext -> List UType -> List Nat -> Bool -> CoreTerm -> CoreTerm -> Bool
+  linear-abort-arm context exact-labels ids after arm rest = case arm of
+    CGuard sp ty guard body -> linear-across-abort context exact-labels ids (after || linear-reference ids body || linear-reference ids rest) guard
+      || linear-across-abort context exact-labels ids after body
+    other -> linear-across-abort context exact-labels ids after arm
+  resource-across-multishot :: List CoreEffect -> List Nat -> Bool -> CoreTerm -> Bool
+  resource-across-multishot effects ids after term = case term of
+    CApplyEff sp ty row f x -> (after && row-has-multishot-effect effects row) || resource-multishot-sequence effects ids after [f, x]
+    CErasedApply sp ty row f witness -> (after && row-has-multishot-effect effects row) || resource-across-multishot effects ids after f
+    CIf sp ty condition yes no -> resource-across-multishot effects ids (after || linear-reference ids yes || linear-reference ids no) condition
+      || resource-across-multishot effects ids after yes || resource-across-multishot effects ids after no
+    CAlternative sp pat body rest -> resource-multishot-arm effects ids after body rest || resource-across-multishot effects ids after rest
+    CHandle sp ty inner residual body handled-by ->
+      (after && row-has-multishot-effect effects (core-effects term))
+      || resource-across-multishot effects ids after body
+      || resource-across-multishot effects ids after handled-by
+    CLambda sp ty pat body -> False
+    CHandler sp ty returned operations -> False
+    CPolyIntro sp ty openings body -> False
+    CQualIntro sp ty givens body -> False
+    CPrimitive sp ty op args | (op == "thunk-delay") -> False
+    other -> resource-multishot-sequence effects ids after (runtime-term-children term)
+  resource-multishot-sequence :: List CoreEffect -> List Nat -> Bool -> List CoreTerm -> Bool
+  resource-multishot-sequence effects ids after terms = case terms of
+    [] -> False
+    first : rest -> resource-across-multishot effects ids (after || linear-suffix ids rest) first || resource-multishot-sequence effects ids after rest
+  resource-multishot-arm :: List CoreEffect -> List Nat -> Bool -> CoreTerm -> CoreTerm -> Bool
+  resource-multishot-arm effects ids after arm rest = case arm of
+    CGuard sp ty guard body -> resource-across-multishot effects ids (after || linear-reference ids body || linear-reference ids rest) guard
+      || resource-across-multishot effects ids after body
+    other -> resource-across-multishot effects ids after arm
   handler-usage-error :: TypingContext -> Span -> Bool -> CoreTerm -> Option (Span, String)
   handler-usage-error context site exact term = case term of
     CHandler sp ty returned clauses -> (case handler-parts ty of
@@ -2125,8 +2238,8 @@ module Cinch.Typing where
   handler-clause-usage :: Bool -> CoreEffect -> UType -> List CoreOperation -> CoreTerm -> Option (Span, String)
   handler-clause-usage exact decl label ops clauses = case (ops, clauses) of
     (operation : rest, CHandlerOperation sp slot openings row closure more) -> (case handler-operation-scheme decl label operation of
-      Some sc -> if handler-resumption-count exact (substitute-bound openings (scheme-body sc)) closure then handler-clause-usage exact decl label rest more
-        else Some (sp, if exact then "a handler resumption that captures a linear value must be used exactly once" else "a one-shot handler resumption must be used at most once and within its handler clause")
+      Some sc -> if handler-resumption-count-for exact (operation.operation-multishot) (substitute-bound openings (scheme-body sc)) closure then handler-clause-usage exact decl label rest more
+        else Some (sp, if exact then "multiplicity %1: a handler resumption that captures a linear value must be used exactly once" else "multiplicity %aff: a one-shot handler resumption must be used at most once")
       None -> None)
     other -> None
 
@@ -2270,7 +2383,7 @@ module Cinch.Typing where
           && (case openings-scope context scope openings of
             Some opened -> let actual = substitute-bound openings (scheme-body sc) in
               wf context opened row && equal-type (handler-clause-type actual output row) (core-type closure)
-                && checked-term context opened gamma facts closure && handler-resumption-safe actual closure
+                && checked-term context opened gamma facts closure && handler-resumption-safe-for (operation.operation-multishot) actual closure
             None -> False)
         None -> False)
       && handler-operations-typed context scope gamma facts declaration label output more rest

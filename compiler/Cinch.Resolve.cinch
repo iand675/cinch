@@ -718,6 +718,7 @@ module Cinch.Resolve where
     TUsageArrow s usage arrow -> TUsageArrow s usage (rename-type visible locals arrow)
     TEvidenceField s name ty -> TEvidenceField s name (rename-type visible locals ty)
     TUnpackField s enabled ty -> rename-type visible locals ty
+    TMultishotOp s ty -> TMultishotOp s (rename-type visible locals ty)
     TRow s labels tail -> TRow s (rename-cell-effects visible locals labels) tail
     TTuple s args -> TTuple s (rename-type visible locals args)
     TList s args -> TList s (rename-type visible locals args)

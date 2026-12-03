@@ -152,10 +152,9 @@ module Main where
 "#,
         1,
     );
-    // A non-tail-resumptive handler reaching the label through a call is
-    // rejected: non-tail handlers dispatch only from the handled computation's
-    // own expression.
-    expect_err(
+    // A non-tail-resumptive handler reaching the label through a call now
+    // captures the continuation across the call via cooperative yield bubbling.
+    expect_ok(
         "handled-through-call-nontail",
         r#"
 module Main where
@@ -170,7 +169,7 @@ module Main where
     return x -> x
     poke u resume k -> k 1 + 1)
 "#,
-        "performed through a called computation",
+        2,
     );
 }
 
@@ -630,7 +629,7 @@ module Main where
 "#,
         6,
     );
-    expect_err(
+    expect_ok(
         "do-let-group-handled",
         r#"
 module Main where
@@ -648,7 +647,7 @@ module Main where
   main :: Int
   main = handled 1
 "#,
-        "local functions and memo bindings under a handled computation",
+        7,
     );
 }
 
@@ -908,7 +907,7 @@ fn operation_values_are_pure_and_preserve_handler_boundaries() {
     return x -> x
     poke unit resume k -> k 44)
 "#, 44);
-    expect_err("first class call under non-tail handler retains local dispatch boundary", r#"module Main where
+    expect_ok("first class call under non-tail handler dispatches via evidence passing", r#"module Main where
   effect Poke where
     poke :: Unit ->{Poke} Int
   apply :: forall e. (Unit ->{|e} Int) ->{|e} Int
@@ -917,7 +916,7 @@ fn operation_values_are_pure_and_preserve_handler_boundaries() {
   main = handle apply poke with (handler Poke where
     return x -> x
     poke unit resume k -> k 43 + 1)
-"#, "performed through a called computation");
+"#, 44);
     expect_err("operation value cannot erase effect", r#"module Main where
   effect Poke where
     poke :: Unit ->{Poke} Int

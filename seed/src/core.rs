@@ -1531,16 +1531,22 @@ pub enum PrimOp {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum EvOp {
     Push,
+    PushEx,
     Pop,
     Lookup,
     VtableSlot,
     EntryMarker,
     EntrySlotAborts,
+    EntrySlotMode,
     Abort,
+    Capture,
     IsYielding,
     IsCaught,
     YieldSlot,
     TakeYieldArg,
+    YieldExtend,
+    YieldRehandle,
+    TakeYieldCont,
     IdClosure,
 }
 
@@ -1548,16 +1554,22 @@ impl EvOp {
     pub fn name(self) -> &'static str {
         match self {
             EvOp::Push => "evPush",
+            EvOp::PushEx => "evPushEx",
             EvOp::Pop => "evPop",
             EvOp::Lookup => "evLookup",
             EvOp::VtableSlot => "evVtableSlot",
             EvOp::EntryMarker => "evEntryMarker",
             EvOp::EntrySlotAborts => "evEntrySlotAborts",
+            EvOp::EntrySlotMode => "evEntrySlotMode",
             EvOp::Abort => "evAbort",
+            EvOp::Capture => "evCapture",
             EvOp::IsYielding => "evIsYielding",
             EvOp::IsCaught => "evIsCaught",
             EvOp::YieldSlot => "evYieldSlot",
             EvOp::TakeYieldArg => "evTakeYieldArg",
+            EvOp::YieldExtend => "evYieldExtend",
+            EvOp::YieldRehandle => "evYieldRehandle",
+            EvOp::TakeYieldCont => "evTakeYieldCont",
             EvOp::IdClosure => "evIdClosure",
         }
     }
@@ -1565,26 +1577,33 @@ impl EvOp {
     pub fn extern_name(self) -> &'static str {
         match self {
             EvOp::Push => "cinch_ev_push",
+            EvOp::PushEx => "cinch_ev_push_ex",
             EvOp::Pop => "cinch_ev_pop",
             EvOp::Lookup => "cinch_ev_lookup",
             EvOp::VtableSlot => "cinch_ev_vtable_slot",
             EvOp::EntryMarker => "cinch_ev_entry_marker",
             EvOp::EntrySlotAborts => "cinch_ev_entry_slot_aborts",
+            EvOp::EntrySlotMode => "cinch_ev_entry_slot_mode",
             EvOp::Abort => "cinch_ev_abort",
+            EvOp::Capture => "cinch_ev_capture",
             EvOp::IsYielding => "cinch_ev_is_yielding",
             EvOp::IsCaught => "cinch_ev_is_caught",
             EvOp::YieldSlot => "cinch_ev_yield_slot",
             EvOp::TakeYieldArg => "cinch_ev_take_yield_arg",
+            EvOp::YieldExtend => "cinch_ev_yield_extend",
+            EvOp::YieldRehandle => "cinch_ev_yield_rehandle",
+            EvOp::TakeYieldCont => "cinch_ev_take_yield_cont",
             EvOp::IdClosure => "cinch_ev_id_closure",
         }
     }
 
     pub fn arity(self) -> usize {
         match self {
+            EvOp::PushEx | EvOp::YieldRehandle | EvOp::TakeYieldCont => 5,
             EvOp::Push => 4,
-            EvOp::Abort => 3,
-            EvOp::VtableSlot | EvOp::EntrySlotAborts => 2,
-            EvOp::Pop | EvOp::Lookup | EvOp::EntryMarker | EvOp::IsCaught => 1,
+            EvOp::Abort | EvOp::Capture => 3,
+            EvOp::VtableSlot | EvOp::EntrySlotAborts | EvOp::EntrySlotMode => 2,
+            EvOp::Pop | EvOp::Lookup | EvOp::EntryMarker | EvOp::IsCaught | EvOp::YieldExtend => 1,
             // Zero-arg runtime queries take a dummy Unit/0 arg in Core::App so
             // they are never treated as unapplied zero-arg values.
             EvOp::IsYielding | EvOp::YieldSlot | EvOp::TakeYieldArg | EvOp::IdClosure => 1,
@@ -1592,7 +1611,7 @@ impl EvOp {
     }
 
     pub fn uses_class(self) -> bool {
-        matches!(self, EvOp::Abort | EvOp::TakeYieldArg)
+        matches!(self, EvOp::Abort | EvOp::Capture | EvOp::TakeYieldArg)
     }
 }
 
