@@ -608,6 +608,7 @@ module Cinch.BodyContract where
     UPi id name domain row result -> if pi-dependent (UPi id name domain row result) then UPi id name domain row result else
       if same-shape row (URow UEnd) then UFun domain result else UFunEff domain row result
     UFunEff domain (URow UEnd) result -> UFun domain result
+    UVia inner _ -> inner
     other -> other
   body-types-equal :: UType -> UType -> Bool
   body-types-equal first second = same-shape (body-contract-shape (without-index-levels first)) (body-contract-shape (without-index-levels second))

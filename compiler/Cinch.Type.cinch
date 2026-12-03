@@ -4385,6 +4385,7 @@ module Cinch.Type where
     USigma id name domain body -> USigma id name (f domain) (f body)
     UForall quants body -> UForall (map-type-quants f quants) (f body)
     UQual requirements body -> UQual (map-uquals f requirements) (f body)
+    UVia inner inst -> UVia (f inner) inst
     UArg first rest -> UArg (f first) (f rest)
     UCon name kind -> if kind-is-ground kind then ty else UCon name (map-type-kind f kind)
     UBound id name kind -> if kind-is-ground kind then ty else UBound id name (map-type-kind f kind)

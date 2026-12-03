@@ -14451,7 +14451,6 @@ module Cinch.RuntimeIr where
 
   view-force-helper :: Bool -> Bool -> Bool -> String
   view-force-helper wasm32 reclaim debug = cat [
-    if reclaim && not debug then "declare void @cinch_drop(i64)\n" else "",
     if reclaim then "declare void @cinch_mark_mt(i64)\n" else "",
     "define internal i64 @cinch.view.force(i64 %w)", function-open wasm32, "\nentry:\n",
     "  %p = inttoptr i64 %w to ptr\n",

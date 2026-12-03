@@ -125,7 +125,7 @@ module Cinch.Typing where
     checked-body-type-authorized (context-body-context context) first
       && checked-body-type-authorized (context-body-context context) second
       && valid-type first && valid-type second
-      && body-types-equal (reduce-in-scope context gamma first) (reduce-in-scope context gamma second)
+      && body-types-equal (reduce-in-scope context gamma (strip-via first)) (reduce-in-scope context gamma (strip-via second))
   typing-type-head :: UType -> UType
   typing-type-head ty = case ty of UVia inner _ -> typing-type-head inner; UApp f _ -> typing-type-head f; other -> ty
   same-data-head :: UType -> UType -> Bool

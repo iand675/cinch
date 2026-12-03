@@ -1,11 +1,11 @@
 {
-  "commit": "1982c316cbb16a7fb802bc0443c3222a2c6ddfba",
-  "description": "ABI 10 seed with hotpatching, Watch, and fresh arbitrary-precision decimal formatting.",
+  "commit": "bdda395ce07f374b21043eac134d4a7a82bd1bef",
+  "description": "ABI 10 seed with Wave 0F recovery, Round 1 perf fixes, PR #24/#25/#26 features, decimal formatting, and pool/TRMC runtime fixes.",
   "patch": "compiler/seed/stage0.patch",
   "patch_sha256": "e6d92d662b708b720d4b30109f1bda620ec140f45f00928bd67aaa1e6054daf8",
-  "revision": "1982c316cbb16a7fb802bc0443c3222a2c6ddfba",
+  "revision": "bdda395ce07f374b21043eac134d4a7a82bd1bef",
   "runtime_abi": 10,
   "schema": 1,
-  "source_hash": "362c7c7c20b3ca265679e7a56883e5bf6985bd6879f935a2260fea5c603b5768",
-  "source_sha256": "362c7c7c20b3ca265679e7a56883e5bf6985bd6879f935a2260fea5c603b5768"
+  "source_hash": "e728d4f8d655d6b6584b55ec0d6705ff1291629df665d3aba7bd8e11e4217182",
+  "source_sha256": "e728d4f8d655d6b6584b55ec0d6705ff1291629df665d3aba7bd8e11e4217182"
 }
