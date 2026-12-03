@@ -50,13 +50,15 @@ else
 fi
 
 # Inputs read by `astro build` (astro.config.mjs, src/loaders/safelang-docs.ts,
-# src/lib/stdlib.ts), excluding non-build design notes and screenshots.
+# src/lib/stdlib.ts, src/lib/telemetry.ts), excluding non-build design notes and screenshots.
 if git -C "$REPO_ROOT" diff --quiet "$BASE" HEAD -- \
   website \
   documentation.md \
   learn \
   reference \
   library \
+  compiler/evidence/other/bootstrap-telemetry-baseline.json \
+  compiler/evidence/other/bootstrap-telemetry-history.jsonl \
   ':(glob)seed/prelude/**/*.cinch' \
   tooling/editors/vscode/syntaxes/cinch.tmLanguage.json \
   ':(exclude)website/design' \

@@ -1,0 +1,1071 @@
+---
+import PlatformLayout from '../../layouts/PlatformLayout.astro';
+import { project } from '../../lib/project';
+import {
+  evaluateThresholds,
+  formatBytes,
+  formatDelta,
+  formatFullUtc,
+  formatMetricValue,
+  formatSeconds,
+  formatShortDate,
+  formatTickValue,
+  loadTelemetryDataset,
+  METRIC_META,
+  metricValue,
+  snapshotMaxRss,
+  STAGE_META,
+  stageBinBytes,
+  stageCpuMs,
+  stageCpkBytes,
+  stageIrBytes,
+  type MetricKey,
+  type StageSelection,
+  type TelemetrySnapshot,
+} from '../../lib/telemetry';
+import '../../styles/telemetry.css';
+
+const dataset = loadTelemetryDataset();
+const snapshots = dataset.snapshots;
+const latest = snapshots.at(-1)!;
+const previous = snapshots.length >= 2 ? snapshots[snapshots.length - 2] : null;
+const oldest = snapshots[0];
+
+const defaultStage: StageSelection = 'stage3';
+const defaultMetric: MetricKey = 'wall';
+const defaultStageData = latest.stage3;
+const prevStageData = previous?.stage3 ?? null;
+
+const stageReadings = [
+  {
+    key: 'wall',
+    label: 'Wall clock',
+    value: formatSeconds(defaultStageData.totals.wall_ms),
+    delta: formatDelta(defaultStageData.totals.wall_ms, prevStageData?.totals.wall_ms),
+  },
+  {
+    key: 'cpu',
+    label: 'CPU time',
+    value: formatSeconds(stageCpuMs(defaultStageData)),
+    delta: formatDelta(stageCpuMs(defaultStageData), prevStageData ? stageCpuMs(prevStageData) : null),
+  },
+  {
+    key: 'rss',
+    label: 'Peak RSS',
+    value: formatBytes(defaultStageData.totals.peak_rss_bytes),
+    delta: formatDelta(defaultStageData.totals.peak_rss_bytes, prevStageData?.totals.peak_rss_bytes),
+  },
+  {
+    key: 'ir',
+    label: 'LLVM IR',
+    value: formatBytes(stageIrBytes(defaultStageData)),
+    delta: formatDelta(stageIrBytes(defaultStageData), prevStageData ? stageIrBytes(prevStageData) : null),
+  },
+  {
+    key: 'bin',
+    label: 'Compiler binary',
+    value: formatBytes(stageBinBytes(defaultStageData)),
+    delta: formatDelta(stageBinBytes(defaultStageData), prevStageData ? stageBinBytes(prevStageData) : null),
+  },
+  {
+    key: 'maxfn',
+    label: 'Max fn IR',
+    value: formatBytes(defaultStageData.ir_stats.max_fn_bytes),
+    delta: formatDelta(defaultStageData.ir_stats.max_fn_bytes, prevStageData?.ir_stats.max_fn_bytes),
+  },
+];
+
+const checks = evaluateThresholds(latest, previous, dataset.thresholds);
+
+// Build SSR chart SVG for default Stage 3 Wall clock so the chart renders immediately before hydration.
+const CHART_W = 920;
+const CHART_H = 310;
+const PAD_L = 66;
+const PAD_R = 28;
+const PAD_T = 24;
+const PAD_B = 54;
+const PLOT_W = CHART_W - PAD_L - PAD_R;
+const PLOT_H = CHART_H - PAD_T - PAD_B;
+
+const defaultValues = snapshots.map((s) => metricValue(s, defaultStage, defaultMetric));
+const maxVal = Math.max(...defaultValues, 1) * 1.12;
+const minVal = 0;
+
+function pointX(idx: number, count: number): number {
+  if (count <= 1) return PAD_L + PLOT_W / 2;
+  return PAD_L + (idx / (count - 1)) * PLOT_W;
+}
+function pointY(val: number, lo: number, hi: number): number {
+  const ratio = hi > lo ? (val - lo) / (hi - lo) : 0.5;
+  return PAD_T + PLOT_H - ratio * PLOT_H;
+}
+
+const ssrCoords = snapshots.map((snap, idx) => ({
+  snap,
+  idx,
+  x: pointX(idx, snapshots.length),
+  y: pointY(defaultValues[idx], minVal, maxVal),
+  val: defaultValues[idx],
+}));
+const ssrPolyline = ssrCoords.map((p) => `${p.x.toFixed(1)},${p.y.toFixed(1)}`).join(' ');
+const ssrArea = ssrCoords.length
+  ? `${PAD_L.toFixed(1)},${(PAD_T + PLOT_H).toFixed(1)} ${ssrPolyline} ${ssrCoords.at(-1)!.x.toFixed(1)},${(PAD_T + PLOT_H).toFixed(1)}`
+  : '';
+const yTicks = [0, 0.25, 0.5, 0.75, 1].map((t) => ({
+  y: PAD_T + PLOT_H - t * PLOT_H,
+  label: formatTickValue(defaultMetric, minVal + t * (maxVal - minVal)),
+}));
+
+const summaryMetrics: MetricKey[] = ['wall', 'cpu', 'rss', 'ir'];
+const summaryCards = summaryMetrics.map((metric) => {
+  const vals = snapshots.map((s) => metricValue(s, defaultStage, metric));
+  const firstVal = vals[0];
+  const lastVal = vals[vals.length - 1];
+  const spanMin = Math.min(...vals) * 0.92;
+  const spanMax = Math.max(...vals) * 1.06;
+  const pts = vals
+    .map((v, i) => {
+      const sx = vals.length === 1 ? 60 : 4 + (i / (vals.length - 1)) * 112;
+      const sy = spanMax > spanMin ? 24 - ((v - spanMin) / (spanMax - spanMin)) * 20 : 14;
+      return `${sx.toFixed(1)},${sy.toFixed(1)}`;
+    })
+    .join(' ');
+  return {
+    metric,
+    label: METRIC_META[metric].label,
+    latestText: formatMetricValue(metric, lastVal),
+    delta: formatDelta(lastVal, oldest === latest ? null : firstVal),
+    points: pts,
+  };
+});
+
+const STEP_PALETTE = ['#e88448', '#b8762d', '#6d7c49', '#8f7d60', '#c76840', '#58613f', '#a68c5a'];
+
+const ssrSteps = defaultStageData.steps;
+const ssrTotalStepWall = Math.max(ssrSteps.reduce((acc, st) => acc + st.wall_ms, 0), 1);
+const ssrArtifacts = Object.entries(defaultStageData.artifacts_bytes).sort(([a], [b]) => a.localeCompare(b));
+const historyNewestFirst: Array<{ snap: TelemetrySnapshot; index: number }> = snapshots
+  .map((snap, index) => ({ snap, index }))
+  .reverse();
+
+const stageOptions: Array<{ key: StageSelection; symbol: string; title: string; subtitle: string }> = [
+  { key: 'stage3', symbol: 'S3', title: 'Stage 3', subtitle: 'Fixed point + PGO' },
+  { key: 'stage2', symbol: 'S2', title: 'Stage 2', subtitle: 'PGO train + shards' },
+  { key: 'stage1', symbol: 'S1', title: 'Stage 1', subtitle: 'Emitted by Rust seed' },
+  { key: 'stage0', symbol: 'S0', title: 'Stage 0', subtitle: 'Rust seed binary' },
+  { key: 'all', symbol: 'Σ', title: 'All stages', subtitle: '0 → 3 ladder view' },
+];
+---
+<PlatformLayout
+  title="Compiler Telemetry"
+  description="Bootstrap wall clock, CPU time, peak RSS, LLVM IR footprint, and regression guardrails tracked across Cinch compiler revisions."
+  section="telemetry"
+  sample={false}
+>
+  <section class="platform-banner telemetry-banner">
+    <div class="platform-eyebrow mono">
+      <span>BOOTSTRAP TELEMETRY</span>
+      <span class="telemetry-eyebrow-meta">
+        <span>Revision <a href={`${project.repository}/commit/${latest.revision}`}>{latest.revision.slice(0, 12)}</a></span>
+        <span>·</span>
+        <span>{formatFullUtc(latest.recorded_at)}</span>
+        <span>·</span>
+        <span>{snapshots.length} snapshots</span>
+      </span>
+    </div>
+    <h1>Compiler telemetry.</h1>
+    <p>Wall time, CPU cost, peak memory, and emitted LLVM IR size recorded across Stage 0–3 bootstrap fixed-point builds.</p>
+  </section>
+
+  <section class="platform-content" data-telemetry-root>
+    <div class="telemetry-top-row">
+      <div>
+        <span class="section-rule mono">01 / LATEST SNAPSHOT</span>
+        <p data-stage-description>{STAGE_META[defaultStage].description}</p>
+      </div>
+      <a class="telemetry-json-link" href="/telemetry/data.json">Telemetry JSON ↗</a>
+    </div>
+
+    <fieldset class="telemetry-stage-choices">
+      <legend class="section-rule mono">STAGE VIEW</legend>
+      <div>
+        {stageOptions.map((opt) => (
+          <label class="platform-choice">
+            <input type="radio" name="telemetry-stage" value={opt.key} checked={opt.key === defaultStage} />
+            <span class="platform-symbol" aria-hidden="true">{opt.symbol}</span>
+            <span><strong>{opt.title}</strong><small>{opt.subtitle}</small></span>
+            <i aria-hidden="true"></i>
+          </label>
+        ))}
+      </div>
+    </fieldset>
+
+    <div class="telemetry-overview-grid">
+      <article class="telemetry-plate" aria-live="polite">
+        <div class="telemetry-plate-top mono">
+          <span data-plate-stage>{STAGE_META[defaultStage].label.toUpperCase()} · {defaultStageData.timestamp_utc}</span>
+          <a data-plate-rev href={`${project.repository}/commit/${latest.revision}`}>{latest.revision.slice(0, 12)} ↗</a>
+        </div>
+        <div class="telemetry-plate-hero">
+          <h2 data-plate-headline>{STAGE_META[defaultStage].label}: {formatSeconds(defaultStageData.totals.wall_ms)}</h2>
+          <span class="telemetry-delta" data-plate-delta data-kind={stageReadings[0].delta.kind}>
+            {stageReadings[0].delta.text} vs prev
+          </span>
+        </div>
+        <p class="telemetry-plate-sub" data-plate-env>
+          {defaultStageData.host.cores}-core {defaultStageData.host.machine} {defaultStageData.host.system} · -O{defaultStageData.config.opt_level} · {defaultStageData.config.pgo ? 'PGO on' : 'no PGO'} · {defaultStageData.config.shards} shards · {defaultStageData.config.jobs} jobs{latest.label ? ` · ${latest.label}` : ''}
+        </p>
+        <dl class="telemetry-readings" data-plate-readings>
+          {stageReadings.map((item) => (
+            <div class="telemetry-reading">
+              <dt>{item.label}</dt>
+              <dd>{item.value}</dd>
+              <span class="telemetry-delta" data-kind={item.delta.kind}>{item.delta.text} vs prev</span>
+            </div>
+          ))}
+        </dl>
+      </article>
+
+      <aside class="telemetry-guardrails">
+        <span class="section-rule mono">REGRESSION GUARDRAILS</span>
+        <h2>Threshold status.</h2>
+        <p>Checked automatically by <code>cinch-bootstrap</code> against the previous recorded baseline.</p>
+        <ul class="telemetry-guardrail-list">
+          {checks.map((item) => (
+            <li class="telemetry-guardrail-item">
+              <div>
+                <strong>{item.label} <span class="mono">({item.rule})</span></strong>
+                <span class="telemetry-guardrail-detail">{item.detail}</span>
+              </div>
+              <span class="telemetry-status-pill" data-status={item.status}>
+                {item.status === 'ok' ? 'OK' : 'WARN'}
+              </span>
+            </li>
+          ))}
+        </ul>
+      </aside>
+    </div>
+
+    <section class="telemetry-section" id="trends" aria-labelledby="trends-title">
+      <div class="telemetry-section-head">
+        <div>
+          <span class="section-rule mono">02 / TRENDS OVER TIME</span>
+          <h2 id="trends-title">Bootstrap trajectory.</h2>
+        </div>
+        <div class="telemetry-metrics" role="group" aria-label="Telemetry metric">
+          {(['wall', 'cpu', 'rss', 'ir', 'bin', 'maxfn'] as MetricKey[]).map((key) => (
+            <button type="button" data-metric-btn={key} aria-pressed={key === defaultMetric ? 'true' : 'false'}>
+              {METRIC_META[key].label}
+            </button>
+          ))}
+        </div>
+      </div>
+
+      <div class="telemetry-chart-shell">
+        <div class="telemetry-readout-strip" data-chart-readout>
+          <div class="telemetry-readout-primary">
+            <span class="mono" data-readout-series>{STAGE_META[defaultStage].label} · {METRIC_META[defaultMetric].label}</span>
+            <strong class="telemetry-readout-value" data-readout-value>{formatMetricValue(defaultMetric, defaultValues.at(-1)!)}</strong>
+            <span class="telemetry-delta" data-readout-delta data-kind={stageReadings[0].delta.kind}>
+              {stageReadings[0].delta.text} vs prev
+            </span>
+          </div>
+          <div class="telemetry-readout-meta">
+            <a data-readout-rev href={`${project.repository}/commit/${latest.revision}`}>{latest.revision.slice(0, 12)} ↗</a>
+            <span data-readout-date>{formatFullUtc(latest.recorded_at)}</span>
+            {latest.label && <span data-readout-label>{latest.label}</span>}
+          </div>
+        </div>
+
+        <div class="telemetry-legend" data-chart-legend hidden>
+          <span class="telemetry-legend-item"><i class="telemetry-legend-swatch" style="background:#9a9178"></i>Stage 0 (Seed)</span>
+          <span class="telemetry-legend-item"><i class="telemetry-legend-swatch" style="background:var(--platform-olive)"></i>Stage 1</span>
+          <span class="telemetry-legend-item"><i class="telemetry-legend-swatch" style="background:#c98833"></i>Stage 2 (PGO)</span>
+          <span class="telemetry-legend-item"><i class="telemetry-legend-swatch" style="background:#e06d2e"></i>Stage 3 (Fixed point)</span>
+        </div>
+
+        <div class="telemetry-chart-frame">
+          <svg
+            class="telemetry-chart-svg"
+            data-telemetry-svg
+            viewBox={`0 0 ${CHART_W} ${CHART_H}`}
+            role="img"
+            aria-label="Bootstrap telemetry trend chart over recorded revisions"
+          >
+            <g data-svg-grid>
+              {yTicks.map((tick) => (
+                <g>
+                  <line class="telemetry-gridline" x1={PAD_L} y1={tick.y} x2={CHART_W - PAD_R} y2={tick.y} />
+                  <text class="telemetry-tick-label" x={PAD_L - 10} y={tick.y + 4} text-anchor="end">{tick.label}</text>
+                </g>
+              ))}
+              <line class="telemetry-axis-base" x1={PAD_L} y1={PAD_T + PLOT_H} x2={CHART_W - PAD_R} y2={PAD_T + PLOT_H} />
+            </g>
+            <g data-svg-series>
+              {ssrArea && <polygon points={ssrArea} fill="#d96228" fill-opacity="0.11" />}
+              {ssrPolyline && <polyline points={ssrPolyline} fill="none" stroke="#d96228" stroke-width="2.5" stroke-linejoin="round" stroke-linecap="round" />}
+              {ssrCoords.map((pt) => (
+                <g
+                  class="telemetry-point-node"
+                  data-point-index={pt.idx}
+                  tabindex="0"
+                  role="button"
+                  aria-label={`${pt.snap.revision.slice(0, 8)} ${formatMetricValue(defaultMetric, pt.val)}`}
+                >
+                  <line class="telemetry-gridline" x1={pt.x} y1={PAD_T} x2={pt.x} y2={PAD_T + PLOT_H} />
+                  <circle class="telemetry-point-hit" cx={pt.x} cy={pt.y} r="14" />
+                  {pt.idx === snapshots.length - 1 && (
+                    <circle cx={pt.x} cy={pt.y} r="9" fill="none" stroke="#d96228" stroke-width="1.5" stroke-opacity="0.65" />
+                  )}
+                  <circle cx={pt.x} cy={pt.y} r="4.5" fill="#d96228" stroke="#191a17" stroke-width="1.5" />
+                  <text class="telemetry-axis-label" x={pt.x} y={CHART_H - 22} text-anchor="middle">
+                    {pt.snap.revision.slice(0, 7)}
+                  </text>
+                  <text class="telemetry-tick-label" x={pt.x} y={CHART_H - 7} text-anchor="middle">
+                    {formatShortDate(pt.snap.recorded_at)}
+                  </text>
+                </g>
+              ))}
+            </g>
+          </svg>
+        </div>
+      </div>
+
+      <div class="telemetry-summary-strip" data-summary-strip>
+        {summaryCards.map((card) => (
+          <button
+            type="button"
+            class="telemetry-summary-button"
+            data-summary-metric={card.metric}
+            aria-pressed={card.metric === defaultMetric ? 'true' : 'false'}
+          >
+            <span class="telemetry-summary-head">
+              <span>{card.label.toUpperCase()}</span>
+              <span class="telemetry-delta" data-kind={card.delta.kind}>{card.delta.text}</span>
+            </span>
+            <div class="telemetry-summary-value">
+              <strong>{card.latestText}</strong>
+              <span class="mono">total span</span>
+            </div>
+            <svg class="telemetry-sparkline" viewBox="0 0 120 28" aria-hidden="true">
+              <polyline points={card.points} fill="none" stroke="var(--platform-accent)" stroke-width="2" stroke-linejoin="round" stroke-linecap="round" />
+            </svg>
+          </button>
+        ))}
+      </div>
+    </section>
+
+    <section class="telemetry-section" id="breakdown" aria-labelledby="breakdown-title">
+      <div class="telemetry-section-head">
+        <div>
+          <span class="section-rule mono">03 / STAGE PIPELINE BREAKDOWN</span>
+          <h2 id="breakdown-title">Step &amp; artifact profile.</h2>
+        </div>
+        <label class="telemetry-snapshot-picker">
+          <span>SNAPSHOT</span>
+          <select id="telemetry-snapshot-select" data-snapshot-select>
+            {historyNewestFirst.map(({ snap, index }) => (
+              <option value={index} selected={index === snapshots.length - 1}>
+                {snap.revision.slice(0, 8)} · {formatShortDate(snap.recorded_at)}{snap.label ? ` · ${snap.label}` : ''}
+              </option>
+            ))}
+          </select>
+        </label>
+      </div>
+
+      <div class="telemetry-step-bar" data-step-bar aria-label="Stage step duration breakdown">
+        {ssrSteps.map((step, i) => {
+          const pct = Math.max((step.wall_ms / ssrTotalStepWall) * 100, 0.5);
+          return (
+            <span
+              class="telemetry-step-segment"
+              style={`width:${pct.toFixed(2)}%;background:${STEP_PALETTE[i % STEP_PALETTE.length]}`}
+              title={`${step.name}: ${formatSeconds(step.wall_ms)} (${pct.toFixed(1)}%)`}
+            />
+          );
+        })}
+      </div>
+
+      <div class="telemetry-table-wrap">
+        <table class="telemetry-table" data-step-table>
+          <thead>
+            <tr>
+              <th>Step</th>
+              <th class="num">Wall</th>
+              <th class="num">Share</th>
+              <th class="num">CPU (User + Sys)</th>
+              <th class="num">Parallelism</th>
+              <th class="num">Peak RSS</th>
+              <th class="num">Exit</th>
+            </tr>
+          </thead>
+          <tbody>
+            {ssrSteps.map((step, i) => {
+              const stepCpu = step.user_cpu_ms + step.sys_cpu_ms;
+              const share = (step.wall_ms / ssrTotalStepWall) * 100;
+              const par = step.wall_ms > 0 ? stepCpu / step.wall_ms : 0;
+              return (
+                <tr>
+                  <td>
+                    <span class="telemetry-step-dot" style={`background:${STEP_PALETTE[i % STEP_PALETTE.length]}`} aria-hidden="true" />
+                    <code>{step.name}</code>
+                  </td>
+                  <td class="num">{formatSeconds(step.wall_ms)}</td>
+                  <td class="num">{share.toFixed(1)}%</td>
+                  <td class="num">{formatSeconds(stepCpu)}</td>
+                  <td class="num">{par.toFixed(2)}x</td>
+                  <td class="num">{formatBytes(step.max_rss_bytes)}</td>
+                  <td class="num">{step.exit_code}</td>
+                </tr>
+              );
+            })}
+          </tbody>
+        </table>
+      </div>
+
+      <div class="telemetry-manifest" data-manifest-panel>
+        <div>
+          <h3>LLVM IR &amp; PGO stats</h3>
+          <dl class="telemetry-kv" data-ir-stats>
+            <div><dt>LLVM functions (defines)</dt><dd>{defaultStageData.ir_stats.define_count.toLocaleString('en-US')}</dd></div>
+            <div><dt>LLVM globals</dt><dd>{defaultStageData.ir_stats.global_count.toLocaleString('en-US')}</dd></div>
+            <div><dt>Largest function</dt><dd>{defaultStageData.ir_stats.max_fn_name || '—'}</dd></div>
+            <div><dt>Largest function IR</dt><dd>{formatBytes(defaultStageData.ir_stats.max_fn_bytes)}</dd></div>
+            <div><dt>PGO hash mismatches</dt><dd>{defaultStageData.ir_stats.pgo_hash_mismatch_warnings}</dd></div>
+          </dl>
+        </div>
+        <div>
+          <h3>Emitted artifact sizes</h3>
+          <dl class="telemetry-kv" data-artifact-sizes>
+            {ssrArtifacts.map(([name, size]) => (
+              <div><dt><code>{name}</code></dt><dd>{formatBytes(size)}</dd></div>
+            ))}
+          </dl>
+        </div>
+      </div>
+    </section>
+
+    <section class="telemetry-section" id="history" aria-labelledby="history-title">
+      <div class="telemetry-section-head">
+        <div>
+          <span class="section-rule mono">04 / RECORDED HISTORY</span>
+          <h2 id="history-title">Bootstrap ledger.</h2>
+        </div>
+      </div>
+      <div class="telemetry-table-wrap">
+        <table class="telemetry-table" data-history-table>
+          <thead>
+            <tr>
+              <th>Recorded (UTC)</th>
+              <th>Revision &amp; Snapshot</th>
+              <th class="num">Stage 0</th>
+              <th class="num">Stage 1</th>
+              <th class="num">Stage 2 (PGO)</th>
+              <th class="num">Stage 3</th>
+              <th class="num">Max RSS</th>
+              <th class="num">S3 IR / Bin</th>
+              <th class="num">Inspect</th>
+            </tr>
+          </thead>
+          <tbody>
+            {historyNewestFirst.map(({ snap, index }) => {
+              const s3Cpk = stageCpkBytes(snap.stage3);
+              return (
+                <tr data-history-row={index} aria-current={index === snapshots.length - 1 ? 'true' : undefined}>
+                  <td class="mono">{formatShortDate(snap.recorded_at)}</td>
+                  <td>
+                    <a class="telemetry-rev-link" href={`${project.repository}/commit/${snap.revision}`}>
+                      {snap.revision.slice(0, 12)} ↗
+                    </a>
+                    {snap.label && <span class="telemetry-history-label">{snap.label}</span>}
+                  </td>
+                  <td class="num">{formatSeconds(snap.stage0.totals.wall_ms)}</td>
+                  <td class="num">{formatSeconds(snap.stage1.totals.wall_ms)}</td>
+                  <td class="num">{formatSeconds(snap.stage2.totals.wall_ms)}</td>
+                  <td class="num">{formatSeconds(snap.stage3.totals.wall_ms)}</td>
+                  <td class="num">{formatBytes(snapshotMaxRss(snap))}</td>
+                  <td class="num">{formatBytes(stageIrBytes(snap.stage3))} · {formatBytes(s3Cpk)}</td>
+                  <td class="num">
+                    <button
+                      type="button"
+                      class="telemetry-inspect-btn"
+                      data-inspect-index={index}
+                      aria-pressed={index === snapshots.length - 1 ? 'true' : 'false'}
+                    >
+                      {index === snapshots.length - 1 ? 'Inspecting' : 'Inspect'}
+                    </button>
+                  </td>
+                </tr>
+              );
+            })}
+          </tbody>
+        </table>
+      </div>
+    </section>
+
+    <section class="source-build" id="record">
+      <div class="section-rule mono">05 / RECORDING NEW SNAPSHOTS</div>
+      <div>
+        <h2>Append every bootstrap.</h2>
+        <div>
+          <p><code>./tooling/bootstrap.sh check</code> writes per-stage measurements to <code>build/bootstrap/stage0..3/telemetry.json</code>. Recording those snapshots updates both <code>bootstrap-telemetry-baseline.json</code> and the append-only ledger in <code>bootstrap-telemetry-history.jsonl</code>.</p>
+          <div class="source-actions">
+            <a href="/telemetry/data.json">Raw dataset (JSON) ↗</a>
+            <a href="/downloads/">Compiler downloads →</a>
+            <a href={project.repository}>Repository on GitHub ↗</a>
+          </div>
+        </div>
+      </div>
+      <pre><code>{`./tooling/bootstrap.sh check
+node tooling/record-telemetry.mjs --label "Perf round N summary"`}</code></pre>
+    </section>
+  </section>
+
+  <script type="application/json" id="telemetry-dataset" set:html={JSON.stringify(dataset).replace(/</g, '\\u003c')} />
+</PlatformLayout>
+
+<script>
+  import {
+    formatBytes,
+    formatDelta,
+    formatFullUtc,
+    formatMetricValue,
+    formatSeconds,
+    formatShortDate,
+    formatTickValue,
+    METRIC_META,
+    metricValue,
+    STAGE_KEYS,
+    STAGE_META,
+    stageCpuMs,
+    type MetricKey,
+    type StageKey,
+    type StageSelection,
+    type TelemetryDataset,
+  } from '../../lib/telemetry-shared';
+  import { project } from '../../lib/project';
+
+  const STEP_PALETTE = ['#e88448', '#b8762d', '#6d7c49', '#8f7d60', '#c76840', '#58613f', '#a68c5a'];
+  const STAGE_SERIES_META: Array<{ key: StageKey; color: string; label: string }> = [
+    { key: 'stage0', color: '#9a9178', label: 'Stage 0' },
+    { key: 'stage1', color: 'var(--platform-olive)', label: 'Stage 1' },
+    { key: 'stage2', color: '#c98833', label: 'Stage 2' },
+    { key: 'stage3', color: '#e06d2e', label: 'Stage 3' },
+  ];
+
+  const dataset = JSON.parse(document.querySelector('#telemetry-dataset')!.textContent!) as TelemetryDataset;
+  const snapshots = dataset.snapshots;
+  if (snapshots.length > 0) {
+    const root = document.querySelector<HTMLElement>('[data-telemetry-root]')!;
+    const params = new URL(location.href).searchParams;
+    const validStages = new Set<StageSelection>(['stage0', 'stage1', 'stage2', 'stage3', 'all']);
+    const validMetrics = new Set<MetricKey>(['wall', 'cpu', 'rss', 'ir', 'bin', 'maxfn']);
+
+    let stage: StageSelection = validStages.has(params.get('stage') as StageSelection)
+      ? (params.get('stage') as StageSelection)
+      : 'stage3';
+    let metric: MetricKey = validMetrics.has(params.get('metric') as MetricKey)
+      ? (params.get('metric') as MetricKey)
+      : 'wall';
+    let activeIndex = snapshots.length - 1;
+
+    const svgEl = root.querySelector<SVGSVGElement>('[data-telemetry-svg]')!;
+    const gridGroup = svgEl.querySelector<SVGGElement>('[data-svg-grid]')!;
+    const seriesGroup = svgEl.querySelector<SVGGElement>('[data-svg-series]')!;
+    const snapshotSelect = root.querySelector<HTMLSelectElement>('[data-snapshot-select]')!;
+
+    const CHART_W = 920;
+    const CHART_H = 310;
+    const PAD_L = 66;
+    const PAD_R = 28;
+    const PAD_T = 24;
+    const PAD_B = 54;
+    const PLOT_W = CHART_W - PAD_L - PAD_R;
+    const PLOT_H = CHART_H - PAD_T - PAD_B;
+
+    function svgNode(tag: string, attrs: Record<string, string | number> = {}): SVGElement {
+      const el = document.createElementNS('http://www.w3.org/2000/svg', tag);
+      for (const [k, v] of Object.entries(attrs)) el.setAttribute(k, String(v));
+      return el;
+    }
+
+    function syncUrl() {
+      const url = new URL(location.href);
+      url.searchParams.set('stage', stage);
+      url.searchParams.set('metric', metric);
+      history.replaceState(null, '', url);
+    }
+
+    function renderOverviewPlate() {
+      const latest = snapshots[snapshots.length - 1];
+      const prev = snapshots.length >= 2 ? snapshots[snapshots.length - 2] : null;
+      const stageMeta = STAGE_META[stage];
+
+      root.querySelector('[data-stage-description]')!.textContent = stageMeta.description;
+      const stageData = stage === 'all' ? latest.stage3 : latest[stage];
+      root.querySelector('[data-plate-stage]')!.textContent = `${stageMeta.label.toUpperCase()} · ${stageData.timestamp_utc}`;
+      const revLink = root.querySelector<HTMLAnchorElement>('[data-plate-rev]')!;
+      revLink.href = `${project.repository}/commit/${latest.revision}`;
+      revLink.textContent = `${latest.revision.slice(0, 12)} ↗`;
+
+      const wallNow = metricValue(latest, stage, 'wall');
+      const wallPrev = prev ? metricValue(prev, stage, 'wall') : null;
+      const wallDelta = formatDelta(wallNow, wallPrev);
+
+      root.querySelector('[data-plate-headline]')!.textContent = `${stageMeta.label}: ${formatSeconds(wallNow)}`;
+      const deltaEl = root.querySelector<HTMLElement>('[data-plate-delta]')!;
+      deltaEl.textContent = `${wallDelta.text} vs prev`;
+      deltaEl.dataset.kind = wallDelta.kind;
+
+      const labelSuffix = latest.label ? ` · ${latest.label}` : '';
+      root.querySelector('[data-plate-env]')!.textContent =
+        `${stageData.host.cores}-core ${stageData.host.machine} ${stageData.host.system} · -O${stageData.config.opt_level} · ${stage === 'all' ? 'Stage 2/3 PGO' : stageData.config.pgo ? 'PGO on' : 'no PGO'} · ${stageData.config.shards} shards · ${stageData.config.jobs} jobs${labelSuffix}`;
+
+      const items: Array<{ key: MetricKey; title: string }> = [
+        { key: 'wall', title: stage === 'all' ? 'Total wall (0→3)' : 'Wall clock' },
+        { key: 'cpu', title: stage === 'all' ? 'Total CPU (0→3)' : 'CPU time' },
+        { key: 'rss', title: stage === 'all' ? 'Peak ladder RSS' : 'Peak RSS' },
+        { key: 'ir', title: stage === 'all' ? 'Max stage IR' : 'LLVM IR' },
+        { key: 'bin', title: stage === 'all' ? 'Stage 3 binary' : 'Compiler binary' },
+        { key: 'maxfn', title: 'Max fn IR' },
+      ];
+
+      const dl = root.querySelector('[data-plate-readings]')!;
+      dl.innerHTML = '';
+      for (const item of items) {
+        const now = metricValue(latest, stage, item.key);
+        const before = prev ? metricValue(prev, stage, item.key) : null;
+        const delta = formatDelta(now, before);
+        const cell = document.createElement('div');
+        cell.className = 'telemetry-reading';
+        const dt = document.createElement('dt');
+        dt.textContent = item.title;
+        const dd = document.createElement('dd');
+        dd.textContent = formatMetricValue(item.key, now);
+        const span = document.createElement('span');
+        span.className = 'telemetry-delta';
+        span.dataset.kind = delta.kind;
+        span.textContent = `${delta.text} vs prev`;
+        cell.append(dt, dd, span);
+        dl.append(cell);
+      }
+    }
+
+    function renderReadout() {
+      const snap = snapshots[activeIndex];
+      const prev = activeIndex > 0 ? snapshots[activeIndex - 1] : null;
+      const valNow = metricValue(snap, stage, metric);
+      const valPrev = prev ? metricValue(prev, stage, metric) : null;
+      const delta = formatDelta(valNow, valPrev);
+
+      root.querySelector('[data-readout-series]')!.textContent =
+        `${STAGE_META[stage].label} · ${METRIC_META[metric].label}`;
+      root.querySelector('[data-readout-value]')!.textContent = formatMetricValue(metric, valNow);
+      const deltaEl = root.querySelector<HTMLElement>('[data-readout-delta]')!;
+      deltaEl.textContent = `${delta.text} vs prev`;
+      deltaEl.dataset.kind = delta.kind;
+
+      const revLink = root.querySelector<HTMLAnchorElement>('[data-readout-rev]')!;
+      revLink.href = `${project.repository}/commit/${snap.revision}`;
+      revLink.textContent = `${snap.revision.slice(0, 12)} ↗`;
+      root.querySelector('[data-readout-date]')!.textContent = formatFullUtc(snap.recorded_at);
+
+      const labelEl = root.querySelector<HTMLElement>('[data-readout-label]');
+      if (labelEl) {
+        labelEl.textContent = snap.label ?? '';
+        labelEl.hidden = !snap.label;
+      }
+    }
+
+    function selectSnapshot(idx: number) {
+      activeIndex = Math.max(0, Math.min(snapshots.length - 1, idx));
+      snapshotSelect.value = String(activeIndex);
+      renderReadout();
+      renderChart();
+      renderBreakdown();
+      syncHistoryHighlight();
+    }
+
+    function pointX(idx: number): number {
+      if (snapshots.length <= 1) return PAD_L + PLOT_W / 2;
+      return PAD_L + (idx / (snapshots.length - 1)) * PLOT_W;
+    }
+
+    function pointY(val: number, maxVal: number): number {
+      const ratio = maxVal > 0 ? val / maxVal : 0.5;
+      return PAD_T + PLOT_H - ratio * PLOT_H;
+    }
+
+    function renderChart() {
+      const legend = root.querySelector<HTMLElement>('[data-chart-legend]')!;
+      legend.hidden = stage !== 'all';
+
+      const seriesList =
+        stage === 'all'
+          ? STAGE_SERIES_META
+          : [{ key: stage as StageKey, color: '#d96228', label: STAGE_META[stage].label }];
+
+      const allVals = seriesList.flatMap((ser) =>
+        snapshots.map((snap) => metricValue(snap, ser.key, metric)),
+      );
+      if (metric === 'maxfn') {
+        allVals.push(dataset.thresholds.maxFnBytes);
+      }
+      const maxVal = Math.max(...allVals, 1) * 1.12;
+
+      gridGroup.innerHTML = '';
+      for (const t of [0, 0.25, 0.5, 0.75, 1]) {
+        const y = PAD_T + PLOT_H - t * PLOT_H;
+        gridGroup.append(
+          svgNode('line', { class: 'telemetry-gridline', x1: PAD_L, y1: y, x2: CHART_W - PAD_R, y2: y }),
+        );
+        const label = svgNode('text', {
+          class: 'telemetry-tick-label',
+          x: PAD_L - 10,
+          y: y + 4,
+          'text-anchor': 'end',
+        });
+        label.textContent = formatTickValue(metric, t * maxVal);
+        gridGroup.append(label);
+      }
+      gridGroup.append(
+        svgNode('line', {
+          class: 'telemetry-axis-base',
+          x1: PAD_L,
+          y1: PAD_T + PLOT_H,
+          x2: CHART_W - PAD_R,
+          y2: PAD_T + PLOT_H,
+        }),
+      );
+
+      if (metric === 'maxfn') {
+        const limitY = pointY(dataset.thresholds.maxFnBytes, maxVal);
+        gridGroup.append(
+          svgNode('line', {
+            class: 'telemetry-threshold-line',
+            x1: PAD_L,
+            y1: limitY,
+            x2: CHART_W - PAD_R,
+            y2: limitY,
+          }),
+        );
+        const limText = svgNode('text', {
+          class: 'telemetry-threshold-label',
+          x: CHART_W - PAD_R - 4,
+          y: limitY - 6,
+          'text-anchor': 'end',
+        });
+        limText.textContent = '5.0 MiB regression limit';
+        gridGroup.append(limText);
+      }
+
+      seriesGroup.innerHTML = '';
+
+      // Vertical revision guides + X labels (thin out labels cleanly if many points exist).
+      const labelStep = snapshots.length > 10 ? Math.ceil(snapshots.length / 8) : 1;
+      for (let i = 0; i < snapshots.length; i++) {
+        const x = pointX(i);
+        seriesGroup.append(
+          svgNode('line', {
+            class: 'telemetry-gridline',
+            x1: x,
+            y1: PAD_T,
+            x2: x,
+            y2: PAD_T + PLOT_H,
+          }),
+        );
+        if (i % labelStep === 0 || i === snapshots.length - 1) {
+          const revText = svgNode('text', {
+            class: 'telemetry-axis-label',
+            x,
+            y: CHART_H - 22,
+            'text-anchor': 'middle',
+          });
+          revText.textContent = snapshots[i].revision.slice(0, 7);
+          const dateText = svgNode('text', {
+            class: 'telemetry-tick-label',
+            x,
+            y: CHART_H - 7,
+            'text-anchor': 'middle',
+          });
+          dateText.textContent = formatShortDate(snapshots[i].recorded_at);
+          seriesGroup.append(revText, dateText);
+        }
+      }
+
+      for (const ser of seriesList) {
+        const pts = snapshots.map((snap, i) => ({
+          i,
+          snap,
+          val: metricValue(snap, ser.key, metric),
+          x: pointX(i),
+          y: pointY(metricValue(snap, ser.key, metric), maxVal),
+        }));
+        const linePts = pts.map((p) => `${p.x.toFixed(1)},${p.y.toFixed(1)}`).join(' ');
+        if (stage !== 'all' && pts.length > 0) {
+          const areaPts = `${PAD_L.toFixed(1)},${(PAD_T + PLOT_H).toFixed(1)} ${linePts} ${pts[pts.length - 1].x.toFixed(1)},${(PAD_T + PLOT_H).toFixed(1)}`;
+          seriesGroup.append(svgNode('polygon', { points: areaPts, fill: ser.color, 'fill-opacity': '0.11' }));
+        }
+        seriesGroup.append(
+          svgNode('polyline', {
+            points: linePts,
+            fill: 'none',
+            stroke: ser.color,
+            'stroke-width': stage === 'all' ? '2.2' : '2.5',
+            'stroke-linejoin': 'round',
+            'stroke-linecap': 'round',
+          }),
+        );
+
+        for (const pt of pts) {
+          const node = svgNode('g', {
+            class: 'telemetry-point-node',
+            tabindex: '0',
+            role: 'button',
+            'aria-label': `${ser.label} ${pt.snap.revision.slice(0, 8)} ${formatMetricValue(metric, pt.val)}`,
+          });
+          node.append(svgNode('circle', { class: 'telemetry-point-hit', cx: pt.x, cy: pt.y, r: 14 }));
+          if (pt.i === activeIndex) {
+            node.append(
+              svgNode('circle', {
+                cx: pt.x,
+                cy: pt.y,
+                r: 8.5,
+                fill: 'none',
+                stroke: ser.color,
+                'stroke-width': 1.5,
+                'stroke-opacity': 0.7,
+              }),
+            );
+          }
+          node.append(
+            svgNode('circle', {
+              cx: pt.x,
+              cy: pt.y,
+              r: stage === 'all' ? 3.8 : 4.5,
+              fill: ser.color,
+              stroke: '#191a17',
+              'stroke-width': 1.5,
+            }),
+          );
+          node.addEventListener('click', () => selectSnapshot(pt.i));
+          node.addEventListener('keydown', (e) => {
+            if (e.key === 'Enter' || e.key === ' ') {
+              e.preventDefault();
+              selectSnapshot(pt.i);
+            }
+          });
+          seriesGroup.append(node);
+        }
+      }
+    }
+
+    function renderSummaryStrip() {
+      const strip = root.querySelector('[data-summary-strip]')!;
+      const cards = ['wall', 'cpu', 'rss', 'ir'] as MetricKey[];
+      strip.innerHTML = '';
+      for (const m of cards) {
+        const vals = snapshots.map((s) => metricValue(s, stage, m));
+        const first = vals[0];
+        const last = vals[vals.length - 1];
+        const delta = formatDelta(last, snapshots.length > 1 ? first : null);
+        const spanMin = Math.min(...vals) * 0.92;
+        const spanMax = Math.max(...vals) * 1.06;
+        const pts = vals
+          .map((v, i) => {
+            const sx = vals.length === 1 ? 60 : 4 + (i / (vals.length - 1)) * 112;
+            const sy = spanMax > spanMin ? 24 - ((v - spanMin) / (spanMax - spanMin)) * 20 : 14;
+            return `${sx.toFixed(1)},${sy.toFixed(1)}`;
+          })
+          .join(' ');
+
+        const btn = document.createElement('button');
+        btn.type = 'button';
+        btn.className = 'telemetry-summary-button';
+        btn.dataset.summaryMetric = m;
+        btn.setAttribute('aria-pressed', m === metric ? 'true' : 'false');
+        btn.innerHTML = `<span class="telemetry-summary-head"><span>${METRIC_META[m].label.toUpperCase()}</span><span class="telemetry-delta" data-kind="${delta.kind}">${delta.text}</span></span><div class="telemetry-summary-value"><strong>${formatMetricValue(m, last)}</strong><span class="mono">total span</span></div><svg class="telemetry-sparkline" viewBox="0 0 120 28" aria-hidden="true"><polyline points="${pts}" fill="none" stroke="var(--platform-accent)" stroke-width="2" stroke-linejoin="round" stroke-linecap="round" /></svg>`;
+        btn.addEventListener('click', () => setMetric(m));
+        strip.append(btn);
+      }
+    }
+
+    function renderBreakdown() {
+      const snap = snapshots[activeIndex];
+      const bar = root.querySelector<HTMLElement>('[data-step-bar]')!;
+      const tbody = root.querySelector<HTMLTableSectionElement>('[data-step-table] tbody')!;
+      const irStatsDl = root.querySelector<HTMLElement>('[data-ir-stats]')!;
+      const artDl = root.querySelector<HTMLElement>('[data-artifact-sizes]')!;
+
+      bar.innerHTML = '';
+      tbody.innerHTML = '';
+
+      if (stage === 'all') {
+        const totalWall = Math.max(
+          STAGE_KEYS.reduce((acc, k) => acc + snap[k].totals.wall_ms, 0),
+          1,
+        );
+        STAGE_KEYS.forEach((k, idx) => {
+          const st = snap[k];
+          const cpu = stageCpuMs(st);
+          const pct = (st.totals.wall_ms / totalWall) * 100;
+          const par = st.totals.wall_ms > 0 ? cpu / st.totals.wall_ms : 0;
+
+          const seg = document.createElement('span');
+          seg.className = 'telemetry-step-segment';
+          seg.style.width = `${Math.max(pct, 0.5).toFixed(2)}%`;
+          seg.style.background = STEP_PALETTE[idx % STEP_PALETTE.length];
+          seg.title = `${STAGE_META[k].label}: ${formatSeconds(st.totals.wall_ms)} (${pct.toFixed(1)}%)`;
+          bar.append(seg);
+
+          const tr = document.createElement('tr');
+          tr.innerHTML = `<td><span class="telemetry-step-dot" style="background:${STEP_PALETTE[idx % STEP_PALETTE.length]}" aria-hidden="true"></span><code>${STAGE_META[k].label}</code></td><td class="num">${formatSeconds(st.totals.wall_ms)}</td><td class="num">${pct.toFixed(1)}%</td><td class="num">${formatSeconds(cpu)}</td><td class="num">${par.toFixed(2)}x</td><td class="num">${formatBytes(st.totals.peak_rss_bytes)}</td><td class="num">0</td>`;
+          tbody.append(tr);
+        });
+      } else {
+        const st = snap[stage];
+        const totalWall = Math.max(
+          st.steps.reduce((acc, s) => acc + s.wall_ms, 0),
+          1,
+        );
+        st.steps.forEach((step, idx) => {
+          const cpu = step.user_cpu_ms + step.sys_cpu_ms;
+          const pct = (step.wall_ms / totalWall) * 100;
+          const par = step.wall_ms > 0 ? cpu / step.wall_ms : 0;
+
+          const seg = document.createElement('span');
+          seg.className = 'telemetry-step-segment';
+          seg.style.width = `${Math.max(pct, 0.5).toFixed(2)}%`;
+          seg.style.background = STEP_PALETTE[idx % STEP_PALETTE.length];
+          seg.title = `${step.name}: ${formatSeconds(step.wall_ms)} (${pct.toFixed(1)}%)`;
+          bar.append(seg);
+
+          const tr = document.createElement('tr');
+          const tdName = document.createElement('td');
+          const dot = document.createElement('span');
+          dot.className = 'telemetry-step-dot';
+          dot.style.background = STEP_PALETTE[idx % STEP_PALETTE.length];
+          dot.setAttribute('aria-hidden', 'true');
+          const code = document.createElement('code');
+          code.textContent = step.name;
+          tdName.append(dot, code);
+
+          tr.append(tdName);
+          for (const val of [
+            formatSeconds(step.wall_ms),
+            `${pct.toFixed(1)}%`,
+            formatSeconds(cpu),
+            `${par.toFixed(2)}x`,
+            formatBytes(step.max_rss_bytes),
+            String(step.exit_code),
+          ]) {
+            const td = document.createElement('td');
+            td.className = 'num';
+            td.textContent = val;
+            tr.append(td);
+          }
+          tbody.append(tr);
+        });
+      }
+
+      const manifestStage = stage === 'all' ? snap.stage3 : snap[stage];
+      const irRows: Array<[string, string]> = [
+        ['LLVM functions (defines)', manifestStage.ir_stats.define_count.toLocaleString('en-US')],
+        ['LLVM globals', manifestStage.ir_stats.global_count.toLocaleString('en-US')],
+        ['Largest function', manifestStage.ir_stats.max_fn_name || '—'],
+        ['Largest function IR', formatBytes(manifestStage.ir_stats.max_fn_bytes)],
+        ['PGO hash mismatches', String(manifestStage.ir_stats.pgo_hash_mismatch_warnings)],
+      ];
+      irStatsDl.innerHTML = '';
+      for (const [k, v] of irRows) {
+        const row = document.createElement('div');
+        const dt = document.createElement('dt');
+        dt.textContent = k;
+        const dd = document.createElement('dd');
+        dd.textContent = v;
+        row.append(dt, dd);
+        irStatsDl.append(row);
+      }
+
+      artDl.innerHTML = '';
+      for (const [name, size] of Object.entries(manifestStage.artifacts_bytes).sort(([a], [b]) => a.localeCompare(b))) {
+        const row = document.createElement('div');
+        const dt = document.createElement('dt');
+        const code = document.createElement('code');
+        code.textContent = name;
+        dt.append(code);
+        const dd = document.createElement('dd');
+        dd.textContent = formatBytes(size);
+        row.append(dt, dd);
+        artDl.append(row);
+      }
+    }
+
+    function syncHistoryHighlight() {
+      root.querySelectorAll<HTMLTableRowElement>('[data-history-row]').forEach((tr) => {
+        const isCurrent = Number(tr.dataset.historyRow) === activeIndex;
+        if (isCurrent) tr.setAttribute('aria-current', 'true');
+        else tr.removeAttribute('aria-current');
+      });
+      root.querySelectorAll<HTMLButtonElement>('[data-inspect-index]').forEach((btn) => {
+        const isCurrent = Number(btn.dataset.inspectIndex) === activeIndex;
+        btn.setAttribute('aria-pressed', isCurrent ? 'true' : 'false');
+        btn.textContent = isCurrent ? 'Inspecting' : 'Inspect';
+      });
+    }
+
+    function setStage(nextStage: StageSelection) {
+      stage = nextStage;
+      root.querySelectorAll<HTMLInputElement>('input[name="telemetry-stage"]').forEach((input) => {
+        input.checked = input.value === stage;
+      });
+      syncUrl();
+      renderOverviewPlate();
+      renderSummaryStrip();
+      renderReadout();
+      renderChart();
+      renderBreakdown();
+    }
+
+    function setMetric(nextMetric: MetricKey) {
+      metric = nextMetric;
+      root.querySelectorAll<HTMLButtonElement>('[data-metric-btn]').forEach((btn) => {
+        btn.setAttribute('aria-pressed', btn.dataset.metricBtn === metric ? 'true' : 'false');
+      });
+      syncUrl();
+      renderSummaryStrip();
+      renderReadout();
+      renderChart();
+    }
+
+    root.querySelectorAll<HTMLInputElement>('input[name="telemetry-stage"]').forEach((input) => {
+      input.addEventListener('change', () => {
+        if (validStages.has(input.value as StageSelection)) {
+          setStage(input.value as StageSelection);
+        }
+      });
+    });
+
+    root.querySelectorAll<HTMLButtonElement>('[data-metric-btn]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const key = btn.dataset.metricBtn as MetricKey;
+        if (validMetrics.has(key)) setMetric(key);
+      });
+    });
+
+    snapshotSelect.addEventListener('change', () => {
+      selectSnapshot(Number(snapshotSelect.value));
+    });
+
+    root.querySelectorAll<HTMLButtonElement>('[data-inspect-index]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        selectSnapshot(Number(btn.dataset.inspectIndex));
+        root.querySelector('#breakdown')?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+      });
+    });
+
+    setStage(stage);
+    setMetric(metric);
+    selectSnapshot(activeIndex);
+  }
+</script>

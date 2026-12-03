@@ -12,9 +12,15 @@ function page(file) {
 }
 const fileAt = (...parts) => path.join(root, ...parts);
 const check = (condition, ...message) => assert(condition, message.map((part) => typeof part === 'string' ? part : JSON.stringify(part)).join(', '));
-const pages = [...filesUnder(fileAt('packages'), '.html'), fileAt('downloads/index.html'), fileAt('playground/index.html')];
+const pages = [...filesUnder(fileAt('packages'), '.html'), fileAt('downloads/index.html'), fileAt('playground/index.html'), fileAt('telemetry/index.html')];
 assert(existsSync(fileAt('packages/index.html')), 'the package catalogue page must be built');
 assert(existsSync(fileAt('playground/index.html')), 'the WebGL + Web Audio playground page must be built');
+assert(existsSync(fileAt('telemetry/index.html')), 'the compiler telemetry dashboard page must be built');
+assert(existsSync(fileAt('telemetry/data.json')), 'the telemetry dataset endpoint must be built');
+const telemetryData = readJson(fileAt('telemetry/data.json'));
+assert(Array.isArray(telemetryData.snapshots) && telemetryData.snapshots.length >= 3, 'telemetry/data.json must carry recorded snapshots');
+const telemetryHtml = readText(fileAt('telemetry/index.html')).toLowerCase();
+assert(!telemetryHtml.includes('sample data'), 'telemetry page must not advertise sample data');
 for (const wasmName of ['harmonic-scope.wasm', 'acoustic-field.wasm', 'orbital-clock.wasm', 'resonant-swarm.wasm', 'subtractive-synth.wasm']) {
   assert(existsSync(fileAt('playground', wasmName)), `missing compiled playground wasm: ${wasmName}`);
 }

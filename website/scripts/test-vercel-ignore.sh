@@ -9,7 +9,7 @@ TMPDIR_ROOT="$(mktemp -d)"
 trap 'rm -rf "$TMPDIR_ROOT"' EXIT
 
 REPO="$TMPDIR_ROOT/repo"
-mkdir -p "$REPO/website/src" "$REPO/website/design" "$REPO/compiler" "$REPO/learn" \
+mkdir -p "$REPO/website/src" "$REPO/website/design" "$REPO/compiler/evidence/other" "$REPO/learn" \
   "$REPO/reference" "$REPO/library" "$REPO/seed/prelude/Data" \
   "$REPO/tooling/editors/vscode/syntaxes"
 
@@ -21,6 +21,8 @@ touch "$REPO/website/src/index.astro" \
   "$REPO/website/design/notes.md" \
   "$REPO/website/README.md" \
   "$REPO/compiler/Bootstrap.Check.cinch" \
+  "$REPO/compiler/evidence/other/bootstrap-telemetry-baseline.json" \
+  "$REPO/compiler/evidence/other/bootstrap-telemetry-history.jsonl" \
   "$REPO/documentation.md" \
   "$REPO/learn/01-first-program.md" \
   "$REPO/reference/00-guide.md" \
@@ -95,6 +97,8 @@ for external in \
   "learn/01-first-program.md" \
   "reference/00-guide.md" \
   "library/Data.List.md" \
+  "compiler/evidence/other/bootstrap-telemetry-baseline.json" \
+  "compiler/evidence/other/bootstrap-telemetry-history.jsonl" \
   "seed/prelude/Data/List.cinch" \
   "tooling/editors/vscode/syntaxes/cinch.tmLanguage.json"; do
   PREV="$(git -C "$REPO" rev-parse HEAD)"
